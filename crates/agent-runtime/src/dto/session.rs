@@ -83,12 +83,25 @@ pub struct SessionSummaryDto {
     pub created_at_ms: i64,
     pub updated_at_ms: i64,
     pub is_active: bool,
+    /// 会话已落库步骤与压缩检查点的累计费用（微美元）；至少含 1 条已定价记录时为 `Some`，严格区分免费 `Some(0)` 与未知 `None`。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cost_micro_usd: Option<u64>,
 }
 
 impl SessionSummaryDto {
-    /// 由底层 `SessionRecord` 与当前活跃运行态构造摘要 DTO。
+    /// 由底层 `SessionRecord` 与当前活跃运行态构造摘要 DTO（不含累计费用）。
     #[must_use]
     pub fn from_record(record: SessionRecord, is_active: bool) -> Self {
+        Self::from_record_with_cost(record, is_active, None)
+    }
+
+    /// 由底层 `SessionRecord`、当前活跃运行态与可选累计费用构造摘要 DTO。
+    #[must_use]
+    pub fn from_record_with_cost(
+        record: SessionRecord,
+        is_active: bool,
+        cost_micro_usd: Option<u64>,
+    ) -> Self {
         Self {
             id: record.id,
             title: record.title,
@@ -97,8 +110,20 @@ impl SessionSummaryDto {
             created_at_ms: record.created_at_ms,
             updated_at_ms: record.updated_at_ms,
             is_active,
+            cost_micro_usd,
         }
     }
+}
+
+/// 会话级微美元费用汇总（至少含 1 条已定价步骤或压缩检查点时输出，ADR-0027）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct SessionCostSummaryDto {
+    pub total_micro_usd: u64,
+    pub priced_steps: u32,
+    pub unpriced_steps: u32,
+    pub priced_compactions: u32,
+    pub unpriced_compactions: u32,
 }
 
 /// `delete_session` 的幂等应答。
@@ -239,6 +264,9 @@ pub struct SessionDetailDto {
     pub compactions: Vec<SessionCompactionDto>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub context_status: Option<ContextStatusDto>,
+    /// 会话累计费用明细与覆盖统计；无任何已定价记录时为 `None` 并省略序列化。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cost_summary: Option<SessionCostSummaryDto>,
 }
 
 /// 模型停止原因 DTO，与内核 `StopReason` 的 `{ kind, value? }` 序列化结构一致。
@@ -395,6 +423,8 @@ pub struct TraceStepDto {
     pub stop_reason: Option<StopReasonDto>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub usage: Option<TokenUsageDto>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cost_micro_usd: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub thinking_text: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]

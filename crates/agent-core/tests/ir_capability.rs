@@ -556,6 +556,7 @@ fn ir_roundtrip_covers_agent_events_and_none_field_omission() {
             model: Some("claude-sonnet-4-5-20250929".into()),
             first_token_ms: Some(120),
             model_duration_ms: 280,
+            cost_micro_usd: Some(420),
         },
         AgentEvent::ToolCallStarted {
             session_id: "sess_1".into(),
@@ -598,6 +599,7 @@ fn ir_roundtrip_covers_agent_events_and_none_field_omission() {
             usage: full_usage,
             stop_reason: Some(StopReason::ToolUse),
             model: Some("claude-sonnet-4-5".into()),
+            cost_micro_usd: Some(420),
         },
         AgentEvent::RunFinished {
             session_id: "sess_1".into(),
@@ -623,10 +625,12 @@ fn ir_roundtrip_covers_agent_events_and_none_field_omission() {
         model: None,
         first_token_ms: None,
         model_duration_ms: 50,
+        cost_micro_usd: None,
     })
     .unwrap();
     assert!(none_model_completed.get("model").is_none());
     assert!(none_model_completed.get("first_token_ms").is_none());
+    assert!(none_model_completed.get("cost_micro_usd").is_none());
     let none_step_finished = serde_json::to_value(AgentEvent::StepFinished {
         session_id: "sess_1".into(),
         step_index: 0,
@@ -636,10 +640,12 @@ fn ir_roundtrip_covers_agent_events_and_none_field_omission() {
         usage: full_usage,
         stop_reason: None,
         model: None,
+        cost_micro_usd: None,
     })
     .unwrap();
     assert!(none_step_finished.get("first_token_ms").is_none());
     assert!(none_step_finished.get("model_duration_ms").is_none());
+    assert!(none_step_finished.get("cost_micro_usd").is_none());
 }
 
 #[test]
@@ -786,6 +792,7 @@ fn ir_roundtrip_covers_trace_entries_legacy_compat_and_approval_decisions() {
         context_through_seq: Some(5),
         context_hard_truncated: false,
         context_compaction_id: Some("cmp_1".into()),
+        cost_micro_usd: Some(420),
         created_at_ms: 1_700_000_000_500,
     };
     assert_json_roundtrip(&trace);
@@ -1749,6 +1756,7 @@ fn spi_storage_dyn_contract_covers_crud_rename_and_workspace_updates() {
         context_through_seq: None,
         context_hard_truncated: false,
         context_compaction_id: None,
+        cost_micro_usd: None,
         created_at_ms: 4,
     };
     block_on_with_timeout(
@@ -1869,6 +1877,7 @@ fn spi_storage_dyn_contract_covers_turn_outcomes_cascade_delete_and_noop() {
         context_through_seq: None,
         context_hard_truncated: false,
         context_compaction_id: None,
+        cost_micro_usd: None,
         created_at_ms: 4,
     };
     block_on_with_timeout(
@@ -2144,6 +2153,7 @@ fn sample_compaction_record() -> agent_core::CompactionRecord {
             tokens_before: 180_000,
             tokens_after: 22_000,
             usage: Some(sample_full_usage()),
+            cost_micro_usd: Some(321),
             read_files: vec!["src/lib.rs".into()],
             modified_files: vec!["src/spi.rs".into()],
             focus_prompt: Some("保留 Schema 不变量".into()),

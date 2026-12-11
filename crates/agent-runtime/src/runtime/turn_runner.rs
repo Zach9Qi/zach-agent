@@ -28,6 +28,7 @@ use super::context_support::{
     ActiveModelSnapshot, resolve_active_profile_and_model_from_store, resolve_initial_last_usage,
     resolve_window_and_anthropic_output,
 };
+use super::cost_support::RuntimeCostCalculator;
 use super::progress::LiveModelProgressTracker;
 use super::registry::{RunApprovalContext, RunTerminalGuard, SlotAcquireGuard, StreamEmitter};
 use super::session_ops::derive_session_title;
@@ -158,12 +159,17 @@ impl ChatRuntime {
             &prep.model.active.active_connection,
             Arc::clone(self.orchestrator.credentials()),
         )?;
+        let cost_calculator = Arc::new(RuntimeCostCalculator::from_profile(
+            &prep.model.active.active_profile,
+            prep.model.active.active_connection.protocol.into(),
+        ));
         let agent_runtime = AgentRuntime::new(provider)
             .with_storage(Arc::clone(self.sessions.storage()))
             .with_context(Arc::clone(self.orchestrator.context()))
             .with_tools(assembled.tools)
             .with_hooks(assembled.hooks)
-            .with_approval_handler(approval_broker);
+            .with_approval_handler(approval_broker)
+            .with_cost_calculator(cost_calculator);
 
         let used_profile_id = prep.model.active.active_profile.id.clone();
         let used_model = prep.model.active.active_model.clone();

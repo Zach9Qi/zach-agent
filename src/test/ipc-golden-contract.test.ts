@@ -4,7 +4,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import CHAT_SERVICE_SOURCE from "@/services/chat.ts?raw";
 
 import { buildStepRows } from "@/features/chat/timeline/step-projection";
-import { applyStepEvent } from "@/features/chat/timeline/step-reducer";
+import { applyStepEvent, stripLiveOutput } from "@/features/chat/timeline/step-reducer";
 import { fetchAppInfo } from "@/services/app-info";
 import {
   cancelRun,
@@ -58,6 +58,7 @@ import type {
   RewindSessionInput,
   RewindSessionResultDto,
   SessionCompactionDto,
+  SessionCostSummaryDto,
   SessionDetailDto,
   SessionIdInput,
   SessionSummaryDto,
@@ -167,6 +168,32 @@ describe("双端黄金 DTO 契约对齐（共享 src/test/fixtures/session-ipc-g
 
     const ack: DeleteSessionAck = await deleteSession(sidInput);
     expect(ack).toEqual(GOLDEN.deleteSessionAck);
+
+    const summaryWithCost: SessionSummaryDto = GOLDEN.sessionSummaryWithCost;
+    expect(summaryWithCost.costMicroUsd).toBe(1250);
+    const detailWithCost = GOLDEN.sessionDetailWithCost as unknown as SessionDetailDto;
+    const costSummary: SessionCostSummaryDto | undefined = detailWithCost.costSummary;
+    expect(costSummary).toEqual({
+      totalMicroUsd: 1250,
+      pricedSteps: 1,
+      unpricedSteps: 1,
+      pricedCompactions: 1,
+      unpricedCompactions: 0,
+    });
+    expect(detailWithCost.messages[1]?.steps?.[0]?.costMicroUsd).toBe(700);
+    expect("costMicroUsd" in (detailWithCost.messages[1]?.steps?.[1] ?? {})).toBe(false);
+    expect(detailWithCost.compactions[0]?.costMicroUsd).toBe(550);
+
+    const billedEnvelopes = GOLDEN.billedStreamEvents as ChatStreamEnvelope[];
+    const billedSteps = billedEnvelopes.reduce<TimelineStep[]>(
+      (acc, envelope) => applyStepEvent(acc, envelope.runId, envelope, 1000),
+      [],
+    );
+    expect(billedSteps[0]?.costMicroUsd).toBe(700);
+    expect(billedSteps[1]?.costMicroUsd).toBe(0);
+    const strippedBilled = stripLiveOutput(billedSteps);
+    expect(strippedBilled[0]?.costMicroUsd).toBe(700);
+    expect(strippedBilled[1]?.costMicroUsd).toBe(0);
   });
 
   it("带步骤时间轴的会话详情按 Rust 生成的黄金 JSON 解析，字段名与枚举精确对齐且无密文残留", async () => {
@@ -1515,5 +1542,16 @@ describe("G-09 双端 DTO 枚举与运行时错误码集合双向扫描", () => 
     expect(extractTsInterfaceFields(ipcTsSources, "AppInfo")).toEqual(
       extractRustStructCamelFields(RUST_DTO_SOURCES, "AppInfo"),
     );
+    for (const structName of [
+      "SessionSummaryDto",
+      "SessionCostSummaryDto",
+      "SessionDetailDto",
+      "TraceStepDto",
+      "SessionCompactionDto",
+    ]) {
+      expect(extractTsInterfaceFields(ipcTsSources, structName), `${structName} 字段集合漂移`).toEqual(
+        extractRustStructCamelFields(RUST_DTO_SOURCES, structName),
+      );
+    }
   });
 });

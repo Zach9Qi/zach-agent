@@ -153,6 +153,7 @@ fn golden_steps_traces(secret_args: Value) -> Vec<TraceEntry> {
             context_through_seq: None,
             context_hard_truncated: false,
             context_compaction_id: None,
+            cost_micro_usd: None,
             created_at_ms: 1_733_200_000_020,
         },
         TraceEntry {
@@ -194,6 +195,7 @@ fn golden_steps_traces(secret_args: Value) -> Vec<TraceEntry> {
             context_through_seq: None,
             context_hard_truncated: false,
             context_compaction_id: None,
+            cost_micro_usd: None,
             created_at_ms: 1_733_200_000_010,
         },
         TraceEntry {
@@ -214,6 +216,7 @@ fn golden_steps_traces(secret_args: Value) -> Vec<TraceEntry> {
             context_through_seq: None,
             context_hard_truncated: false,
             context_compaction_id: None,
+            cost_micro_usd: None,
             created_at_ms: 1_733_200_000_040,
         },
         TraceEntry {
@@ -245,6 +248,7 @@ fn golden_steps_traces(secret_args: Value) -> Vec<TraceEntry> {
             context_through_seq: None,
             context_hard_truncated: false,
             context_compaction_id: None,
+            cost_micro_usd: None,
             created_at_ms: 1_733_200_000_060,
         },
     ]

@@ -73,6 +73,7 @@ fn plain_trace(id: &str, session_id: &str, step_index: u32, created_at_ms: i64) 
         context_through_seq: None,
         context_hard_truncated: false,
         context_compaction_id: None,
+        cost_micro_usd: None,
         created_at_ms,
     }
 }
@@ -197,6 +198,7 @@ fn sample_reopen_traces() -> (TraceEntry, TraceEntry, TraceEntry, TraceEntry) {
         context_through_seq: None,
         context_hard_truncated: false,
         context_compaction_id: None,
+        cost_micro_usd: None,
         created_at_ms: 5000,
     };
     let trace_step0_b = TraceEntry {
@@ -235,6 +237,7 @@ fn sample_reopen_traces() -> (TraceEntry, TraceEntry, TraceEntry, TraceEntry) {
         context_through_seq: None,
         context_hard_truncated: false,
         context_compaction_id: None,
+        cost_micro_usd: None,
         created_at_ms: 4000,
     };
     let trace_step0_early_z = TraceEntry {
@@ -259,6 +262,7 @@ fn sample_reopen_traces() -> (TraceEntry, TraceEntry, TraceEntry, TraceEntry) {
         context_through_seq: None,
         context_hard_truncated: false,
         context_compaction_id: None,
+        cost_micro_usd: None,
         created_at_ms: 3500,
     };
     let trace_step0_a = TraceEntry {
@@ -286,6 +290,7 @@ fn sample_reopen_traces() -> (TraceEntry, TraceEntry, TraceEntry, TraceEntry) {
         context_through_seq: None,
         context_hard_truncated: false,
         context_compaction_id: None,
+        cost_micro_usd: None,
         created_at_ms: 4000,
     };
     (
@@ -870,6 +875,7 @@ async fn concurrent_wal_reads_and_writes_across_tasks_and_instances() {
                             context_through_seq: None,
                             context_hard_truncated: false,
                             context_compaction_id: None,
+                            cost_micro_usd: None,
                             created_at_ms: ts,
                         }],
                     )
@@ -1090,6 +1096,7 @@ fn sample_redaction_trace(base64_img: &str) -> TraceEntry {
         context_through_seq: None,
         context_hard_truncated: false,
         context_compaction_id: None,
+        cost_micro_usd: None,
         created_at_ms: 250,
     }
 }
@@ -1742,6 +1749,7 @@ async fn rename_session_preserves_updated_at_order_and_delete_cascades_all_child
                 context_through_seq: None,
                 context_hard_truncated: false,
                 context_compaction_id: None,
+                cost_micro_usd: None,
                 created_at_ms: 1200,
             }],
         )
@@ -1874,6 +1882,7 @@ fn v2_trace(id: &str, run_id: &str, turn_seq: u64, step_index: u32, created: i64
         context_through_seq: None,
         context_hard_truncated: false,
         context_compaction_id: None,
+        cost_micro_usd: None,
         created_at_ms: created,
     }
 }
@@ -2008,8 +2017,8 @@ async fn file_db_orders_traces_by_turn_across_reopen_and_rejects_unknown_status(
     let version: i32 = raw
         .pragma_query_value(None, "user_version", |row| row.get(0))
         .expect("读 user_version 失败");
-    assert_eq!(version, 7);
-    assert_eq!(CURRENT_SCHEMA_VERSION, 7);
+    assert_eq!(version, 8);
+    assert_eq!(CURRENT_SCHEMA_VERSION, 8);
     let index_names: Vec<String> = raw
         .prepare("SELECT name FROM sqlite_master WHERE type = 'index' AND tbl_name = 'traces' AND name LIKE 'idx_%'")
         .expect("查询索引失败")
@@ -2893,6 +2902,7 @@ async fn seed_v6_four_tables(storage: &SqliteStorage) {
                     context_through_seq: None,
                     context_hard_truncated: false,
                     context_compaction_id: None,
+                    cost_micro_usd: None,
                     created_at_ms: 1_300,
                 },
                 TraceEntry {
@@ -2913,6 +2923,7 @@ async fn seed_v6_four_tables(storage: &SqliteStorage) {
                     context_through_seq: None,
                     context_hard_truncated: false,
                     context_compaction_id: None,
+                    cost_micro_usd: None,
                     created_at_ms: 3_200,
                 },
             ],
@@ -2988,8 +2999,8 @@ async fn schema_v6_rejects_v5_and_validates_turn_outcome_inputs() {
     // 2. 入参校验与不存在会话拒绝
     let dir = TempDir::new().expect("创建临时目录失败");
     let path = dir.path().join("v6.sqlite");
-    let storage = SqliteStorage::open(&path).expect("创建 v7 库失败");
-    assert_eq!(CURRENT_SCHEMA_VERSION, 7);
+    let storage = SqliteStorage::open(&path).expect("创建 v8 库失败");
+    assert_eq!(CURRENT_SCHEMA_VERSION, 8);
 
     for bad in [
         TurnOutcomeRecord {
@@ -3324,6 +3335,7 @@ fn sample_compaction(
             read_files: vec!["src/lib.rs".into()],
             modified_files: vec!["src/schema.rs".into()],
             focus_prompt: focus_prompt.map(str::to_owned),
+            cost_micro_usd: None,
         },
         created_at_ms,
     }
@@ -3357,8 +3369,8 @@ async fn schema_v7_rejects_v6_and_roundtrips_trace_context_columns() {
 
     // 2. traces 新列（context_through_seq / context_hard_truncated / context_compaction_id）完整往返与损坏行拦截
     let (_dir, path) = temp_db_path();
-    let storage = SqliteStorage::open(&path).expect("打开 v7 库失败");
-    assert_eq!(CURRENT_SCHEMA_VERSION, 7);
+    let storage = SqliteStorage::open(&path).expect("打开 v8 库失败");
+    assert_eq!(CURRENT_SCHEMA_VERSION, 8);
     storage
         .create_session(make_session("sess-v7", "v7 会话", None, 1_000, 1_000))
         .await
@@ -3619,4 +3631,198 @@ async fn schema_v7_rewind_preserves_untouched_compactions_and_recalculates_updat
             .unwrap()
             .is_empty()
     );
+}
+
+#[tokio::test]
+async fn schema_v8_rejects_v7_file_db_without_modifying_it() {
+    let v7_dir = TempDir::new().expect("创建临时目录失败");
+    let v7_path = v7_dir.path().join("legacy-v7.sqlite");
+    {
+        let raw = Connection::open(&v7_path).expect("建 v7 样例库失败");
+        raw.execute_batch("PRAGMA user_version = 7;")
+            .expect("写 user_version=7 失败");
+    }
+    assert!(matches!(
+        SqliteStorage::open(&v7_path),
+        Err(CoreError::Storage { message }) if message.contains("删除") && message.contains("7")
+    ));
+    let raw = Connection::open(&v7_path).expect("复查 v7 库失败");
+    let version: i32 = raw
+        .pragma_query_value(None, "user_version", |row| row.get(0))
+        .expect("读 user_version 失败");
+    assert_eq!(version, 7);
+    let journal_mode: String = raw
+        .pragma_query_value(None, "journal_mode", |row| row.get(0))
+        .expect("读 journal_mode 失败");
+    assert_ne!(journal_mode.to_ascii_lowercase(), "wal");
+}
+
+#[tokio::test]
+async fn schema_v8_roundtrips_cost_and_aggregates_session_costs() {
+    // 1. traces.cost_micro_usd 与 CompactionDetails.cost_micro_usd 精确往返（含 NULL 与 0 免费）
+    let (_dir, path) = temp_db_path();
+    let storage = SqliteStorage::open(&path).expect("打开 v8 库失败");
+    assert_eq!(CURRENT_SCHEMA_VERSION, 8);
+
+    for (sid, title) in [
+        ("sess-unpriced", "纯未定价"),
+        ("sess-free", "免费模型"),
+        ("sess-mixed", "混合与压缩"),
+    ] {
+        storage
+            .create_session(make_session(sid, title, None, 1_000, 1_000))
+            .await
+            .expect("创建测试会话失败");
+    }
+
+    // 越界 cost_micro_usd (> i64::MAX) 写入返回 InvalidInput
+    let mut bad_trace = plain_trace("run-bad:step:0", "sess-unpriced", 0, 1_100);
+    bad_trace.cost_micro_usd = Some((i64::MAX as u64) + 1);
+    assert!(matches!(
+        storage.append_traces("sess-unpriced", &[bad_trace]).await,
+        Err(CoreError::InvalidInput { .. })
+    ));
+
+    let unpriced_trace = plain_trace("run-u:step:0", "sess-unpriced", 0, 1_100);
+    storage
+        .append_traces("sess-unpriced", std::slice::from_ref(&unpriced_trace))
+        .await
+        .unwrap();
+
+    let mut free_trace = plain_trace("run-f:step:0", "sess-free", 0, 1_200);
+    free_trace.cost_micro_usd = Some(0);
+    storage
+        .append_traces("sess-free", std::slice::from_ref(&free_trace))
+        .await
+        .unwrap();
+
+    let mut priced_t0 = plain_trace("run-m:step:0", "sess-mixed", 0, 1_300);
+    priced_t0.turn_seq = 0;
+    priced_t0.cost_micro_usd = Some(42_500);
+    let mut unpriced_t1 = plain_trace("run-m:step:1", "sess-mixed", 1, 1_400);
+    unpriced_t1.turn_seq = 0;
+    let mut priced_t2 = plain_trace("run-m2:step:0", "sess-mixed", 0, 2_500);
+    priced_t2.turn_seq = 2;
+    priced_t2.cost_micro_usd = Some(10_000);
+    storage
+        .append_traces(
+            "sess-mixed",
+            &[priced_t0.clone(), unpriced_t1.clone(), priced_t2.clone()],
+        )
+        .await
+        .unwrap();
+
+    let mut cmp = sample_compaction("cmp-cost", "sess-mixed", (0, 1, 2), "压缩摘要", None, 2_000);
+    cmp.details.cost_micro_usd = Some(7_500);
+    storage.append_compaction(&cmp).await.unwrap();
+
+    // 验证 load_traces 与 load_compactions 精确往返
+    assert_eq!(
+        storage.load_traces("sess-unpriced").await.unwrap(),
+        vec![unpriced_trace]
+    );
+    assert_eq!(
+        storage.load_traces("sess-free").await.unwrap(),
+        vec![free_trace]
+    );
+    assert_eq!(
+        storage.load_traces("sess-mixed").await.unwrap(),
+        vec![priced_t0, unpriced_t1, priced_t2]
+    );
+    assert_eq!(
+        storage.load_compactions("sess-mixed").await.unwrap()[0]
+            .details
+            .cost_micro_usd,
+        Some(7_500)
+    );
+
+    // 3. 会话累计费用聚合：NULL（未知）vs Some(0)（免费）vs traces+compactions 求和
+    assert_eq!(
+        storage
+            .load_session_cost_micro_usd("sess-unpriced")
+            .await
+            .unwrap(),
+        None
+    );
+    assert_eq!(
+        storage
+            .load_session_cost_micro_usd("sess-free")
+            .await
+            .unwrap(),
+        Some(0)
+    );
+    assert_eq!(
+        storage
+            .load_session_cost_micro_usd("sess-mixed")
+            .await
+            .unwrap(),
+        Some(60_000)
+    );
+    let all_costs = storage.load_all_session_costs_micro_usd().await.unwrap();
+    assert_eq!(all_costs.get("sess-unpriced"), None);
+    assert_eq!(all_costs.get("sess-free"), Some(&0));
+    assert_eq!(all_costs.get("sess-mixed"), Some(&60_000));
+
+    // 4. 回退截断后，已截断轮次的 Trace 费用不得继续计入会话累计费用
+    storage
+        .append_messages(
+            "sess-mixed",
+            &[
+                StoredMessage {
+                    id: "m0".into(),
+                    session_id: "sess-mixed".into(),
+                    seq: 0,
+                    message: text_message(Role::User, "u0"),
+                    created_at_ms: 1_050,
+                },
+                StoredMessage {
+                    id: "m1".into(),
+                    session_id: "sess-mixed".into(),
+                    seq: 1,
+                    message: text_message(Role::Assistant, "a0"),
+                    created_at_ms: 1_300,
+                },
+                StoredMessage {
+                    id: "m2".into(),
+                    session_id: "sess-mixed".into(),
+                    seq: 2,
+                    message: text_message(Role::User, "u1"),
+                    created_at_ms: 2_100,
+                },
+            ],
+        )
+        .await
+        .unwrap();
+    storage.rewind_session_to("sess-mixed", 2, 2).await.unwrap();
+    assert_eq!(
+        storage
+            .load_session_cost_micro_usd("sess-mixed")
+            .await
+            .unwrap(),
+        Some(50_000)
+    );
+
+    // 5. 数据库负数损坏行必须在 load_traces 与费用聚合中拦截为 CoreError::Storage
+    drop(storage);
+    {
+        let raw = Connection::open(&path).expect("原生连接失败");
+        raw.execute(
+            "UPDATE traces SET cost_micro_usd = -5 WHERE id = 'run-m:step:0'",
+            [],
+        )
+        .expect("篡改负数费用失败");
+    }
+    let reopened = SqliteStorage::open(&path).expect("重开库失败");
+    assert!(matches!(
+        reopened.load_traces("sess-mixed").await,
+        Err(CoreError::Storage { message }) if message.contains("cost_micro_usd")
+    ));
+    assert!(matches!(
+        reopened.load_session_cost_micro_usd("sess-mixed").await,
+        Err(CoreError::Storage { message }) if message.contains("cost_micro_usd")
+    ));
+    assert!(matches!(
+        reopened.load_all_session_costs_micro_usd().await,
+        Err(CoreError::Storage { message }) if message.contains("cost_micro_usd")
+    ));
 }

@@ -26,7 +26,7 @@ updated: 2026-12-11
 | `crates/security-redact/`、`crates/workspace-sandbox/`、`crates/command-guard/` | 零存储/零策略/零桌面壳依赖的基础安全原语 crate：全仓统一凭据与流式脱敏（`security-redact`）、跨平台工作区路径边界校验与禁用模式匹配（`workspace-sandbox`）、跨平台命令词法切分/高危基线与安全前缀白名单（`command-guard`），见 [ADR-0020](adr/0020-architecture-boundaries-and-primitives-extraction.md) |
 | `crates/provider-common/` | 多协议模型适配器共享的传输、退避重试、编码辅助、错误脱敏与 SSE 字节切行基础设施，见 [ADR-0020](adr/0020-architecture-boundaries-and-primitives-extraction.md) |
 | `crates/terminal-pty/` | 独立跨平台唯一真 PTY 引擎（`portable-pty` + `vt100` + 一次性 Agent 命令 `run_ephemeral_command` 原子销毁进程树与 ConPTY + 全局人类交互终端 `PtyManager` + 转义白名单与 Rust `CSI 6 n` 代答 + `seq` 原子快照与安全 SGR/纯文本双轨脱敏），`#![forbid(unsafe_code)]` 且零策略/工具/存储/桌面壳依赖，见 [ADR-0026](adr/0026-three-column-workbench-and-pty-terminal.md) |
-| `crates/`（其余子包） | 官方底座插件 crate（如 SQLite Schema v7 会话/Trace/回合终态/文件快照/压缩检查点存储、三协议模型适配器、无状态审批策略引擎、4 项文件沙箱与 3 项受控终端工具共 7 项内置受控工具、独立上下文管理与四层递进压缩 `crates/context-manager`） |
+| `crates/`（其余子包） | 官方底座插件 crate（如 SQLite Schema v8 会话/Trace/回合终态/文件快照/压缩检查点存储、三协议模型适配器、无状态审批策略引擎、4 项文件沙箱与 3 项受控终端工具共 7 项内置受控工具、独立上下文管理与四层递进压缩 `crates/context-manager`） |
 | `src-tauri/` | **纯桌面宿主薄壳**：窗口装配与导航、Tauri plugin 初始化、操作系统钥匙串适配、capabilities 最小权限声明（含终端 7 项命令与 `RunEvent::Exit` PTY 清理）、以薄 `#[tauri::command]` 与 `TauriChannelSink` 转发至 `agent-runtime::ChatRuntime` |
 | `src/` | React 前端（左中右三栏无边框桌面界面、会话流与带内嵌终端样式的步骤时间轴、按需展开的全局用户 `@xterm/xterm` 终端面板、设置与管理视图） |
 | `e2e/` | Playwright 端到端测试 |

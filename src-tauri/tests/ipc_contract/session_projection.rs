@@ -1,14 +1,17 @@
 use agent_core::{
-    ContentBlock, Message, ProtocolKind, ReasoningOpaque, Role, SessionRecord, StoredMessage,
-    ToolResultContent,
+    AgentEvent, CompactionDetails, CompactionRecord, CompactionTriggerKind, ContentBlock, Message,
+    ModelResponse, ProtocolKind, ReasoningOpaque, Role, SessionRecord, StopReason, StoredMessage,
+    TokenUsage, ToolResultContent, TraceEntry, TraceStepStatus,
 };
 use agent_runtime::{
-    ChatMessageDto, ChatMessageRoleDto, DeleteSessionAck, RenameSessionInput, SessionIdInput,
-    SessionSummaryDto, ToolCallStatusDto, TraceStepStatusDto, project_session_detail,
+    ChatMessageDto, ChatMessageRoleDto, ChatStreamEnvelope, DeleteSessionAck, RenameSessionInput,
+    SessionCostSummaryDto, SessionIdInput, SessionSummaryDto, ToolCallStatusDto,
+    TraceStepStatusDto, project_agent_event, project_session_detail,
+    project_session_detail_with_context,
 };
 use serde_json::json;
 
-use super::support::golden_fixture;
+use super::support::{assert_no_json_null, golden_fixture};
 
 fn redact_check_msg(
     id: &str,
@@ -229,6 +232,10 @@ fn session_dtos_align_with_shared_golden_fixture_and_deny_unknown_fields() {
         without_model_val.get("workspaceRoot").is_none(),
         "workspaceRoot 为 None 时必须省略该键"
     );
+    assert!(
+        without_model_val.get("costMicroUsd").is_none(),
+        "costMicroUsd 为 None 时必须省略该键"
+    );
 
     let delete_ack = DeleteSessionAck { deleted: true };
     assert_eq!(
@@ -399,4 +406,246 @@ fn project_session_detail_excludes_tool_results_opaque_and_all_secret_patterns()
             "SessionDetailDto 序列化 JSON 泄露禁止字段 `{forbidden}`：{serialized}"
         );
     }
+}
+
+#[test]
+fn billing_golden_dtos_match_shared_fixture_and_omit_none() {
+    let golden = golden_fixture();
+    let session = SessionRecord {
+        id: "sess-golden-cost".into(),
+        title: "计费会话样本".into(),
+        model: Some("claude-sonnet-4-5".into()),
+        workspace_root: None,
+        created_at_ms: 1_733_200_000_000,
+        updated_at_ms: 1_733_200_200_000,
+    };
+    let summary = SessionSummaryDto::from_record_with_cost(session.clone(), false, Some(1250));
+    let summary_val = serde_json::to_value(&summary).unwrap();
+    assert_no_json_null(&summary_val, "sessionSummaryWithCost");
+    assert_eq!(summary_val, golden["sessionSummaryWithCost"]);
+
+    let messages = vec![
+        StoredMessage {
+            id: "m-cost-u1".into(),
+            session_id: "sess-golden-cost".into(),
+            seq: 0,
+            message: Message {
+                role: Role::User,
+                content: vec![ContentBlock::Text {
+                    text: "汇总费用".into(),
+                }],
+            },
+            created_at_ms: 1_733_200_000_000,
+        },
+        StoredMessage {
+            id: "m-cost-a1".into(),
+            session_id: "sess-golden-cost".into(),
+            seq: 1,
+            message: Message {
+                role: Role::Assistant,
+                content: vec![ContentBlock::Text {
+                    text: "完成步骤 0".into(),
+                }],
+            },
+            created_at_ms: 1_733_200_050_000,
+        },
+        StoredMessage {
+            id: "m-cost-a2".into(),
+            session_id: "sess-golden-cost".into(),
+            seq: 2,
+            message: Message {
+                role: Role::Assistant,
+                content: vec![ContentBlock::Text {
+                    text: "完成步骤 1".into(),
+                }],
+            },
+            created_at_ms: 1_733_200_100_000,
+        },
+    ];
+    let traces = vec![
+        TraceEntry {
+            id: "run-cost:step:0".into(),
+            session_id: "sess-golden-cost".into(),
+            run_id: "run-cost".into(),
+            turn_seq: 0,
+            step_index: 0,
+            status: TraceStepStatus::Completed,
+            error: None,
+            model: Some("claude-sonnet-4-5".into()),
+            duration_ms: 500,
+            first_token_ms: Some(100),
+            model_duration_ms: Some(450),
+            stop_reason: Some(StopReason::ToolUse),
+            usage: TokenUsage {
+                input_tokens: 200,
+                output_tokens: 40,
+                ..TokenUsage::default()
+            },
+            tool_calls: Vec::new(),
+            context_through_seq: None,
+            context_hard_truncated: false,
+            context_compaction_id: None,
+            cost_micro_usd: Some(700),
+            created_at_ms: 1_733_200_050_000,
+        },
+        TraceEntry {
+            id: "run-cost:step:1".into(),
+            session_id: "sess-golden-cost".into(),
+            run_id: "run-cost".into(),
+            turn_seq: 0,
+            step_index: 1,
+            status: TraceStepStatus::Completed,
+            error: None,
+            model: Some("unknown-unpriced-model".into()),
+            duration_ms: 300,
+            first_token_ms: None,
+            model_duration_ms: None,
+            stop_reason: Some(StopReason::EndTurn),
+            usage: TokenUsage {
+                input_tokens: 100,
+                output_tokens: 30,
+                ..TokenUsage::default()
+            },
+            tool_calls: Vec::new(),
+            context_through_seq: None,
+            context_hard_truncated: false,
+            context_compaction_id: None,
+            cost_micro_usd: None,
+            created_at_ms: 1_733_200_100_000,
+        },
+    ];
+    let compactions = vec![CompactionRecord {
+        id: "cmp-cost-1".into(),
+        session_id: "sess-golden-cost".into(),
+        anchor_turn_seq: 0,
+        source_max_seq: 1,
+        first_kept_seq: 2,
+        summary_text: "压缩摘要".into(),
+        details: CompactionDetails {
+            trigger_kind: CompactionTriggerKind::Manual,
+            model: Some("claude-sonnet-4-5".into()),
+            tokens_before: 12_000,
+            tokens_after: 2_000,
+            usage: Some(TokenUsage {
+                input_tokens: 150,
+                output_tokens: 20,
+                ..TokenUsage::default()
+            }),
+            cost_micro_usd: Some(550),
+            read_files: Vec::new(),
+            modified_files: Vec::new(),
+            focus_prompt: None,
+        },
+        created_at_ms: 1_733_200_150_000,
+    }];
+    let detail = project_session_detail_with_context(
+        session,
+        &messages,
+        &traces,
+        &[],
+        &compactions,
+        None,
+        false,
+    );
+    assert_eq!(
+        detail.cost_summary,
+        Some(SessionCostSummaryDto {
+            total_micro_usd: 1250,
+            priced_steps: 1,
+            unpriced_steps: 1,
+            priced_compactions: 1,
+            unpriced_compactions: 0,
+        })
+    );
+    let detail_val = serde_json::to_value(&detail).unwrap();
+    assert_no_json_null(&detail_val, "sessionDetailWithCost");
+    assert_eq!(detail_val, golden["sessionDetailWithCost"]);
+}
+
+#[test]
+fn billing_golden_stream_events_match_fixture_and_preserve_zero() {
+    let golden = golden_fixture();
+    let events = [
+        AgentEvent::ModelCompleted {
+            session_id: "s1".into(),
+            step_index: 0,
+            response: ModelResponse {
+                id: None,
+                model: Some("claude-sonnet-4-5".into()),
+                content: Vec::new(),
+                stop_reason: StopReason::EndTurn,
+                usage: TokenUsage {
+                    input_tokens: 200,
+                    output_tokens: 40,
+                    ..TokenUsage::default()
+                },
+            },
+            model: Some("claude-sonnet-4-5".into()),
+            first_token_ms: None,
+            model_duration_ms: 450,
+            cost_micro_usd: Some(700),
+        },
+        AgentEvent::StepFinished {
+            session_id: "s1".into(),
+            step_index: 0,
+            duration_ms: 500,
+            first_token_ms: None,
+            model_duration_ms: Some(450),
+            usage: TokenUsage {
+                input_tokens: 200,
+                output_tokens: 40,
+                ..TokenUsage::default()
+            },
+            stop_reason: Some(StopReason::EndTurn),
+            model: Some("claude-sonnet-4-5".into()),
+            cost_micro_usd: Some(700),
+        },
+        AgentEvent::ModelCompleted {
+            session_id: "s1".into(),
+            step_index: 1,
+            response: ModelResponse {
+                id: None,
+                model: Some("free-model".into()),
+                content: Vec::new(),
+                stop_reason: StopReason::EndTurn,
+                usage: TokenUsage {
+                    input_tokens: 50,
+                    output_tokens: 10,
+                    ..TokenUsage::default()
+                },
+            },
+            model: Some("free-model".into()),
+            first_token_ms: None,
+            model_duration_ms: 100,
+            cost_micro_usd: Some(0),
+        },
+        AgentEvent::StepFinished {
+            session_id: "s1".into(),
+            step_index: 1,
+            duration_ms: 120,
+            first_token_ms: None,
+            model_duration_ms: Some(100),
+            usage: TokenUsage {
+                input_tokens: 50,
+                output_tokens: 10,
+                ..TokenUsage::default()
+            },
+            stop_reason: Some(StopReason::EndTurn),
+            model: Some("free-model".into()),
+            cost_micro_usd: Some(0),
+        },
+    ];
+    let envelopes: Vec<ChatStreamEnvelope> = events
+        .iter()
+        .enumerate()
+        .map(|(seq, ev)| ChatStreamEnvelope {
+            session_id: "s1".into(),
+            run_id: "r-bill".into(),
+            seq: seq as u64,
+            event: project_agent_event(ev).expect("计费流事件必须投影"),
+        })
+        .collect();
+    let envelopes_val = serde_json::to_value(&envelopes).unwrap();
+    assert_no_json_null(&envelopes_val, "billedStreamEvents");
+    assert_eq!(envelopes_val, golden["billedStreamEvents"]);
 }

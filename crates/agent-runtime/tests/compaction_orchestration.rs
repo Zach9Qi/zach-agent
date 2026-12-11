@@ -337,6 +337,7 @@ fn make_completed_trace(spec: TraceSpec<'_>) -> TraceEntry {
         context_through_seq: spec.context_through_seq,
         context_hard_truncated: spec.context_hard_truncated,
         context_compaction_id: spec.context_compaction_id.map(str::to_owned),
+        cost_micro_usd: None,
         created_at_ms: 1_500 + (spec.turn_seq as i64) * 100 + i64::from(spec.step_index),
     }
 }
@@ -363,6 +364,7 @@ async fn run_usage_filter_case(
                 tokens_before: 400,
                 tokens_after: 80,
                 usage: None,
+                cost_micro_usd: None,
                 read_files: vec![],
                 modified_files: vec![],
                 focus_prompt: None,

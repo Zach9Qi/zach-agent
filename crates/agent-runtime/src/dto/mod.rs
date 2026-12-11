@@ -41,7 +41,7 @@ pub use session::{
     CancelRunAck, CancelRunInput, ChatMessageDto, ChatMessageRoleDto, DeleteSessionAck,
     ImageSourceDto, RenameSessionInput, RewindAffectedFileDto, RewindFileActionDto,
     RewindPreviewDto, RewindSessionInput, RewindSessionResultDto, RunFinishedOutcomeDto,
-    SendMessageInput, SessionDetailDto, SessionIdInput, SessionSummaryDto,
+    SendMessageInput, SessionCostSummaryDto, SessionDetailDto, SessionIdInput, SessionSummaryDto,
     SetSessionWorkspaceInput, StartRunAck, StopReasonDto, TokenUsageDto, ToolCallStatusDto,
     ToolOutputDto, ToolResultContentDto, TraceStepDto, TraceStepStatusDto, TraceToolCallDto,
 };

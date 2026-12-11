@@ -118,6 +118,7 @@ pub(super) fn trace_from(spec: &TraceSpec<'_>) -> TraceEntry {
         context_through_seq: None,
         context_hard_truncated: false,
         context_compaction_id: None,
+        cost_micro_usd: None,
         created_at_ms: spec.created,
     }
 }

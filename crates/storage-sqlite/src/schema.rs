@@ -7,7 +7,7 @@ use agent_core::CoreError;
 use rusqlite::{Connection, TransactionBehavior};
 
 /// 当前单文件 SQLite Schema 版本（写入 `PRAGMA user_version`）；改 Schema 时直接改 DDL 并递增。
-pub const CURRENT_SCHEMA_VERSION: u32 = 7;
+pub const CURRENT_SCHEMA_VERSION: u32 = 8;
 
 /// 连接锁等待超时（毫秒），防止 WAL 并发写时瞬时触发 `SQLITE_BUSY`。
 pub(crate) const BUSY_TIMEOUT_MS: u32 = 5000;
@@ -59,7 +59,8 @@ CREATE TABLE traces (
     model_duration_ms INTEGER NULL,
     context_through_seq INTEGER NULL,
     context_hard_truncated INTEGER NOT NULL DEFAULT 0,
-    context_compaction_id TEXT NULL
+    context_compaction_id TEXT NULL,
+    cost_micro_usd INTEGER NULL
 );
 CREATE INDEX idx_traces_session_turn_step
     ON traces (session_id, turn_seq ASC, step_index ASC, created_at_ms ASC, id ASC);

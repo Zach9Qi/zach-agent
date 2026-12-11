@@ -16,17 +16,21 @@ const SESSION_TITLE_MAX_RENAME_CHARS: usize = 120;
 impl ChatRuntime {
     /// 列出全部持久化会话摘要（保持存储层时间降序并附带实时 `isActive` 状态）。
     pub async fn list_sessions(&self) -> Result<Vec<SessionSummaryDto>, IpcError> {
-        let records = self
-            .sessions
-            .storage()
+        let storage = self.sessions.storage();
+        let records = storage
             .list_sessions()
+            .await
+            .map_err(|err| to_ipc_error(&err))?;
+        let costs = storage
+            .load_all_session_costs_micro_usd()
             .await
             .map_err(|err| to_ipc_error(&err))?;
         Ok(records
             .into_iter()
             .map(|record| {
                 let is_active = self.sessions.is_active(&record.id);
-                SessionSummaryDto::from_record(record, is_active)
+                let cost = costs.get(&record.id).copied();
+                SessionSummaryDto::from_record_with_cost(record, is_active, cost)
             })
             .collect())
     }
@@ -65,7 +69,15 @@ impl ChatRuntime {
             )));
         };
         let is_active = self.sessions.is_active(&updated.id);
-        Ok(SessionSummaryDto::from_record(updated, is_active))
+        let cost = self
+            .sessions
+            .storage()
+            .load_session_cost_micro_usd(&updated.id)
+            .await
+            .map_err(|err| to_ipc_error(&err))?;
+        Ok(SessionSummaryDto::from_record_with_cost(
+            updated, is_active, cost,
+        ))
     }
 
     /// 删除指定会话及其子表：运行中、删除中或更新工作区中同步拒绝 `RUN_ALREADY_ACTIVE`；
@@ -123,7 +135,15 @@ impl ChatRuntime {
             )));
         };
         self.approvals.clear_session(&input.session_id);
-        Ok(SessionSummaryDto::from_record(updated, false))
+        let cost = self
+            .sessions
+            .storage()
+            .load_session_cost_micro_usd(&updated.id)
+            .await
+            .map_err(|err| to_ipc_error(&err))?;
+        Ok(SessionSummaryDto::from_record_with_cost(
+            updated, false, cost,
+        ))
     }
 }
 

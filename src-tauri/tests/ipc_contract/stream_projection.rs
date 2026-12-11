@@ -100,6 +100,7 @@ fn golden_stream_model_events() -> Vec<AgentEvent> {
             model: Some("claude-sonnet-4-5-20250929".into()),
             first_token_ms: Some(240),
             model_duration_ms: 1180,
+            cost_micro_usd: None,
         },
     ]
 }
@@ -178,6 +179,7 @@ fn golden_stream_tool_and_step_events() -> Vec<AgentEvent> {
             },
             stop_reason: Some(StopReason::Other("custom".into())),
             model: Some("claude-sonnet-4-5-20250929".into()),
+            cost_micro_usd: None,
         },
     ]
 }
@@ -363,6 +365,7 @@ fn chat_stream_events_and_trace_step_dto_omit_none_without_json_null() {
             model_duration_ms: 42,
             usage: TokenUsageDto::default(),
             stop_reason: None,
+            cost_micro_usd: None,
         },
         ChatStreamEvent::StepFinished {
             step_index: 0,
@@ -372,6 +375,7 @@ fn chat_stream_events_and_trace_step_dto_omit_none_without_json_null() {
             usage: TokenUsageDto::default(),
             stop_reason: None,
             model: None,
+            cost_micro_usd: None,
         },
         ChatStreamEvent::ApprovalResolved {
             step_index: 0,
@@ -410,6 +414,7 @@ fn chat_stream_events_and_trace_step_dto_omit_none_without_json_null() {
         model_duration_ms: None,
         stop_reason: None,
         usage: None,
+        cost_micro_usd: None,
         thinking_text: None,
         has_redacted_thinking: None,
         text: None,
@@ -426,6 +431,7 @@ fn chat_stream_events_and_trace_step_dto_omit_none_without_json_null() {
         "modelDurationMs",
         "stopReason",
         "usage",
+        "costMicroUsd",
         "thinkingText",
         "hasRedactedThinking",
         "text",
@@ -462,6 +468,7 @@ fn model_completed_projection_preserves_model_priority_and_omits_fallback_timing
             model: effective.map(str::to_owned),
             first_token_ms: None,
             model_duration_ms: 88,
+            cost_micro_usd: None,
         };
 
     let rewritten = project_agent_event(&make_completed(Some("gpt-4o-mini"), None))
@@ -479,6 +486,7 @@ fn model_completed_projection_preserves_model_priority_and_omits_fallback_timing
                 ..TokenUsageDto::default()
             },
             stop_reason: Some(StopReasonDto::EndTurn),
+            cost_micro_usd: None,
         }
     );
     let rewritten_val = serde_json::to_value(&rewritten).unwrap();

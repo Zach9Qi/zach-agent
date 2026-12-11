@@ -27,9 +27,11 @@ pub(super) struct StepTrace {
     model_started: Option<Instant>,
     pub(super) first_token_ms: Option<u64>,
     model_duration_ms: Option<u64>,
+    request_model: String,
     pub(super) model: Option<String>,
     stop_reason: Option<StopReason>,
     pub(super) usage: TokenUsage,
+    pub(super) cost_micro_usd: Option<u64>,
     tool_calls: Vec<TraceToolRecord>,
     context_through_seq: Option<u64>,
     pub(super) context_hard_truncated: bool,
@@ -46,9 +48,11 @@ impl StepTrace {
             model_started: None,
             first_token_ms: None,
             model_duration_ms: None,
+            request_model: model.clone(),
             model: Some(model),
             stop_reason: None,
             usage: TokenUsage::default(),
+            cost_micro_usd: None,
             tool_calls: Vec::new(),
             context_through_seq: None,
             context_hard_truncated: false,
@@ -70,18 +74,35 @@ impl StepTrace {
         self.model_started = None;
         self.first_token_ms = None;
         self.model_duration_ms = None;
+        self.request_model = default_model.to_owned();
         self.model = Some(default_model.to_owned());
         self.stop_reason = None;
         self.usage = TokenUsage::default();
+        self.cost_micro_usd = None;
         self.context_through_seq = None;
         self.context_hard_truncated = false;
         self.context_compaction_id = None;
+    }
+
+    pub(super) fn observe_request_model(&mut self, model: &str) {
+        if !model.trim().is_empty() {
+            self.request_model = model.to_owned();
+            self.model = Some(model.to_owned());
+        }
     }
 
     pub(super) fn observe_model(&mut self, model: &str) {
         if !model.trim().is_empty() {
             self.model = Some(model.to_owned());
         }
+    }
+
+    pub(super) fn request_model(&self) -> &str {
+        &self.request_model
+    }
+
+    pub(super) fn observe_cost(&mut self, cost_micro_usd: Option<u64>) {
+        self.cost_micro_usd = cost_micro_usd;
     }
 
     pub(super) fn begin_model_call(&mut self) {
@@ -196,6 +217,7 @@ impl StepTrace {
             context_through_seq: self.context_through_seq,
             context_hard_truncated: self.context_hard_truncated,
             context_compaction_id: self.context_compaction_id.clone(),
+            cost_micro_usd: self.cost_micro_usd,
             created_at_ms: now_unix_ms(),
         }
     }
@@ -257,6 +279,7 @@ impl AgentRuntime {
                 usage: entry.usage,
                 stop_reason: entry.stop_reason,
                 model: entry.model,
+                cost_micro_usd: entry.cost_micro_usd,
             },
             created_at_ms,
         ))

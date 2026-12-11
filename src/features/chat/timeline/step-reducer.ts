@@ -256,6 +256,7 @@ export function applyStepEvent(
           ...(event.firstTokenMs !== undefined ? { firstTokenMs: event.firstTokenMs } : {}),
           modelDurationMs: event.modelDurationMs,
           usage: event.usage,
+          ...(event.costMicroUsd !== undefined ? { costMicroUsd: event.costMicroUsd } : {}),
           ...(event.stopReason ? { stopReason: event.stopReason } : {}),
         };
         delete next.liveUsage;
@@ -315,6 +316,7 @@ export function applyStepEvent(
             ? { modelDurationMs: event.modelDurationMs }
             : {}),
           usage: event.usage,
+          ...(event.costMicroUsd !== undefined ? { costMicroUsd: event.costMicroUsd } : {}),
           ...(event.stopReason ? { stopReason: event.stopReason } : {}),
           ...(event.model && event.model.trim() !== "" ? { model: event.model } : {}),
           status: "completed",

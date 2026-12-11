@@ -318,7 +318,7 @@ impl AgentRuntime {
         }
 
         if !model_request.model.trim().is_empty() {
-            step.observe_model(&model_request.model);
+            step.observe_request_model(&model_request.model);
         }
         StepFlow::Continue(model_request)
     }
@@ -427,6 +427,14 @@ impl AgentRuntime {
         let model_duration_ms = step.finish_model_call();
         state.total_usage = add_token_usage(state.total_usage, response.usage);
         step.observe_response(&response);
+        let cost_micro_usd = self.cost_calculator.as_deref().and_then(|calc| {
+            calc.calculate_cost_micro_usd(
+                step.request_model(),
+                step.model.as_deref(),
+                &response.usage,
+            )
+        });
+        step.observe_cost(cost_micro_usd);
         emit_event(
             &self.hooks,
             event_sink,
@@ -437,6 +445,7 @@ impl AgentRuntime {
                 model: step.model.clone(),
                 first_token_ms: step.first_token_ms,
                 model_duration_ms,
+                cost_micro_usd,
             },
         )
         .await;

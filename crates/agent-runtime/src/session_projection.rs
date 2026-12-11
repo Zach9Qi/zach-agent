@@ -13,8 +13,9 @@ use agent_core::{
 
 use crate::dto::{
     ChatMessageDto, ChatMessageRoleDto, ContextStatusDto, RunFinishedOutcomeDto,
-    SessionCompactionDto, SessionDetailDto, SessionSummaryDto, StopReasonDto, TokenUsageDto,
-    ToolCallStatusDto, ToolOutputDto, TraceStepDto, TraceStepStatusDto, TraceToolCallDto,
+    SessionCompactionDto, SessionCostSummaryDto, SessionDetailDto, SessionSummaryDto,
+    StopReasonDto, TokenUsageDto, ToolCallStatusDto, ToolOutputDto, TraceStepDto,
+    TraceStepStatusDto, TraceToolCallDto,
 };
 
 /// 以 `Role::User` 划分的一个逻辑回合；`user == None` 为首条 User 之前的虚拟前置区间。
@@ -139,14 +140,64 @@ pub fn project_session_detail_with_context(
         .iter()
         .map(SessionCompactionDto::from_record)
         .collect();
+    let cost_summary = compute_session_cost_summary(traces, compactions);
+    let total_cost_micro_usd = cost_summary.map(|summary| summary.total_micro_usd);
 
     SessionDetailDto {
-        session: SessionSummaryDto::from_record(session, is_active),
+        session: SessionSummaryDto::from_record_with_cost(session, is_active, total_cost_micro_usd),
         messages: projected,
         is_active,
         compactions: projected_compactions,
         context_status,
+        cost_summary,
     }
+}
+
+fn trace_consumed_model_usage(trace: &TraceEntry) -> bool {
+    trace.stop_reason.is_some()
+        || trace.usage.input_tokens > 0
+        || trace.usage.output_tokens > 0
+        || trace.usage.cache_read_tokens.unwrap_or(0) > 0
+        || trace.usage.cache_creation_tokens.unwrap_or(0) > 0
+        || trace.usage.reasoning_tokens.unwrap_or(0) > 0
+        || trace.usage.total_tokens.unwrap_or(0) > 0
+}
+
+fn compute_session_cost_summary(
+    traces: &[TraceEntry],
+    compactions: &[CompactionRecord],
+) -> Option<SessionCostSummaryDto> {
+    let mut total_micro_usd: u64 = 0;
+    let mut priced_steps: u32 = 0;
+    let mut unpriced_steps: u32 = 0;
+    let mut priced_compactions: u32 = 0;
+    let mut unpriced_compactions: u32 = 0;
+
+    for trace in traces {
+        if let Some(cost) = trace.cost_micro_usd {
+            total_micro_usd = total_micro_usd.saturating_add(cost);
+            priced_steps = priced_steps.saturating_add(1);
+        } else if trace_consumed_model_usage(trace) {
+            unpriced_steps = unpriced_steps.saturating_add(1);
+        }
+    }
+
+    for record in compactions {
+        if let Some(cost) = record.details.cost_micro_usd {
+            total_micro_usd = total_micro_usd.saturating_add(cost);
+            priced_compactions = priced_compactions.saturating_add(1);
+        } else if record.details.usage.is_some() {
+            unpriced_compactions = unpriced_compactions.saturating_add(1);
+        }
+    }
+
+    (priced_steps > 0 || priced_compactions > 0).then_some(SessionCostSummaryDto {
+        total_micro_usd,
+        priced_steps,
+        unpriced_steps,
+        priced_compactions,
+        unpriced_compactions,
+    })
 }
 
 /// 同一回合可能含多次运行（如空入参重试）：按运行首次出现时间分组，组内按 `step_index` 排列。
@@ -328,6 +379,7 @@ fn step_from_trace(trace: &TraceEntry, message: Option<&StoredMessage>) -> Trace
         model_duration_ms: trace.model_duration_ms,
         stop_reason: trace.stop_reason.as_ref().map(StopReasonDto::from),
         usage: Some(TokenUsageDto::from(trace.usage)),
+        cost_micro_usd: trace.cost_micro_usd,
         thinking_text,
         has_redacted_thinking: has_redacted.then_some(true),
         text,
@@ -396,6 +448,7 @@ fn fallback_step(
         model_duration_ms: None,
         stop_reason: None,
         usage: None,
+        cost_micro_usd: None,
         thinking_text,
         has_redacted_thinking: has_redacted.then_some(true),
         text,

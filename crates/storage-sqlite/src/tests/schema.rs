@@ -112,7 +112,7 @@ fn file_init_enables_wal_normal_sync_foreign_keys_and_busy_timeout() {
 
 #[test]
 fn rejects_non_current_user_version() {
-    for bad_version in [1, 2, 3, 4, 5, 6, 8, 99, -1] {
+    for bad_version in [1, 2, 3, 4, 5, 6, 7, 9, 99, -1] {
         let mut conn = Connection::open_in_memory().expect("打开内存库失败");
         conn.pragma_update(None, "user_version", bad_version)
             .expect("写入测试 user_version 失败");
@@ -267,6 +267,7 @@ fn fresh_schema_creates_current_session_and_trace_columns_directly() {
             "context_through_seq",
             "context_hard_truncated",
             "context_compaction_id",
+            "cost_micro_usd",
         ]
     );
     assert_eq!(
@@ -331,5 +332,17 @@ fn fresh_schema_creates_current_session_and_trace_columns_directly() {
             ("status".to_owned(), None),
         ],
         "turn_seq/run_id/status 不设回填默认值"
+    );
+    let cost_col: (Option<String>, i64) = fresh
+        .query_row(
+            "SELECT dflt_value, \"notnull\" FROM pragma_table_info('traces') WHERE name = 'cost_micro_usd'",
+            [],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .expect("查询 traces.cost_micro_usd 列元信息失败");
+    assert_eq!(
+        cost_col,
+        (None, 0),
+        "traces.cost_micro_usd 必须允许 NULL 且不设默认值"
     );
 }

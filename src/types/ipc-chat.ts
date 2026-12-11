@@ -57,6 +57,15 @@ export interface SessionSummaryDto {
   createdAtMs: number;
   updatedAtMs: number;
   isActive: boolean;
+  costMicroUsd?: number;
+}
+
+export interface SessionCostSummaryDto {
+  totalMicroUsd: number;
+  pricedSteps: number;
+  unpricedSteps: number;
+  pricedCompactions: number;
+  unpricedCompactions: number;
 }
 
 export interface DeleteSessionAck {
@@ -133,6 +142,7 @@ export interface TraceStepDto {
   modelDurationMs?: number;
   stopReason?: StopReasonDto;
   usage?: TokenUsageDto;
+  costMicroUsd?: number;
   thinkingText?: string;
   hasRedactedThinking?: boolean;
   text?: string;
@@ -172,6 +182,7 @@ export interface SessionCompactionDto {
   tokensBefore: number;
   tokensAfter: number;
   usage?: TokenUsageDto;
+  costMicroUsd?: number;
   readFiles: string[];
   modifiedFiles: string[];
   focusPrompt?: string;
@@ -198,6 +209,7 @@ export interface SessionDetailDto {
   isActive: boolean;
   compactions: SessionCompactionDto[];
   contextStatus?: ContextStatusDto;
+  costSummary?: SessionCostSummaryDto;
 }
 
 export interface CompactSessionInput {
@@ -275,6 +287,7 @@ export type ChatStreamEvent =
       modelDurationMs: number;
       usage: TokenUsageDto;
       stopReason?: StopReasonDto;
+      costMicroUsd?: number;
     }
   | {
       type: "tool_call_started";
@@ -323,6 +336,7 @@ export type ChatStreamEvent =
       usage: TokenUsageDto;
       stopReason?: StopReasonDto;
       model?: string;
+      costMicroUsd?: number;
     }
   | {
       type: "context_status_updated";

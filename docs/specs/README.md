@@ -9,7 +9,7 @@ updated: 2026-12-11
 
 任务状态只写在各 spec 的 frontmatter `status` 中（`todo / doing / blocked / done`）。验收通过准备提 PR 时，在同一 PR 内把对应 spec 的 frontmatter `status` 改为 `done`；卡住时改成 `blocked` 并在 spec 的“待澄清”写明原因。按表中顺序取第一个 frontmatter 为 `todo` 且依赖已完成的任务。
 
-里程碑收尾时只将已完成条目归档至 `archive-M*.md` 子索引，不移动原 `T-xxx-*.md` 文件，以保持 ADR 与跨文档链接稳定（下一可用编号：`T-098`）。
+里程碑收尾时只将已完成条目归档至 `archive-M*.md` 子索引，不移动原 `T-xxx-*.md` 文件，以保持 ADR 与跨文档链接稳定（下一可用编号：`T-100`）。
 
 | 任务 | 规格 | 风险 | 依赖 |
 |---|---|---|---|
@@ -18,6 +18,8 @@ updated: 2026-12-11
 | T-095 | [下一代内置工具集契约、审批与上下文对齐及协议同步](T-095-builtin-tools-redesign.md) | high | - |
 | T-096 | [前端语法高亮、展示一致性收口与响应式 Diff 视图](T-096-syntax-highlight-and-responsive-diff.md) | medium | T-095 |
 | T-097 | [前端模型元数据展示与单模型稀疏覆写 UI](T-097-model-metadata-and-overrides-ui.md) | medium | - |
+| T-098 | [后端、SQLite v8 存储与会话微美元计费契约闭环](T-098-session-billing-backend.md) | high | - |
+| T-099 | [前端会话账单与步骤费用展示 UI](T-099-session-billing-ui.md) | medium | T-098 |
 
 ## 已归档索引
 - [M1（含工程骨架与设计系统，T-001～T-034，共 33 项）](archive-M1.md)

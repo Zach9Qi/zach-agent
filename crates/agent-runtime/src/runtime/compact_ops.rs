@@ -16,6 +16,7 @@ use super::ChatRuntime;
 use super::context_support::{
     resolve_active_profile_and_model_from_store, resolve_window_and_anthropic_output,
 };
+use super::cost_support::RuntimeCostCalculator;
 
 /// `compact_session` 可选 `focus` 指引允许的最大字符数。
 pub const MAX_COMPACT_FOCUS_CHARS: usize = 1_000;
@@ -106,6 +107,10 @@ impl ChatRuntime {
             &active.active_connection,
             Arc::clone(self.orchestrator.credentials()),
         )?;
+        let cost_calculator = RuntimeCostCalculator::from_profile(
+            &active.active_profile,
+            active.active_connection.protocol.into(),
+        );
 
         let request = CompactionRequest {
             session_id: input.session_id.clone(),
@@ -128,6 +133,7 @@ impl ChatRuntime {
                 provider: provider.as_ref(),
                 storage: storage.as_ref(),
                 hooks: self.orchestrator.hooks(),
+                cost_calculator: Some(&cost_calculator),
             },
             request,
             &cancel_token,

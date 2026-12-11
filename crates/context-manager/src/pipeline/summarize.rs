@@ -125,6 +125,7 @@ pub(crate) async fn compact_context(
             tokens_before,
             tokens_after: 0,
             usage: Some(response.usage),
+            cost_micro_usd: None,
             read_files,
             modified_files,
             focus_prompt: req.focus_prompt,

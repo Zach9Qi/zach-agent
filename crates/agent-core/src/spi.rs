@@ -3,6 +3,7 @@
 //! 全部异步 trait 使用 `BoxFuture` / `BoxStream` 而非 RPITIT，
 //! 以便宿主按 `Arc<dyn Trait>` 动态组合异构插件。
 
+use std::collections::HashMap;
 use std::future::Future;
 use std::pin::Pin;
 
@@ -17,11 +18,12 @@ pub use crate::ir::ToolOutput;
 use crate::ir::{
     AgentEvent, ApprovalDecision, ApprovalRequest, CapturedFileChange, CompactionRecord,
     ContextTelemetry, FileSnapshotRecord, LastStepUsage, Message, ModelRequest, ModelStreamEvent,
-    ProtocolKind, RiskLevel, SessionRecord, StoredMessage, ToolDefinition, TraceEntry,
+    ProtocolKind, RiskLevel, SessionRecord, StoredMessage, TokenUsage, ToolDefinition, TraceEntry,
     TurnOutcomeRecord,
 };
 pub use crate::progress::ToolProgress;
 pub(crate) use crate::progress::{ProgressQueue, lock_queue};
+use crate::records::sum_recorded_cost_micro_usd;
 use crate::secret::SecretString;
 
 /// 动态分发使用的堆装箱 `Future`。
@@ -404,6 +406,56 @@ pub trait Storage: Send + Sync {
         from_seq: u64,
         from_turn_seq: u64,
     ) -> BoxFuture<'a, Result<SessionRecord, CoreError>>;
+
+    /// 计算指定会话已落库 Trace 步骤与压缩检查点的累计微美元费用；
+    /// 至少有一条带费用记录时返回 `Ok(Some(total))`（免费 `$0` 返回 `Ok(Some(0))`），全部未定价返回 `Ok(None)`。
+    fn load_session_cost_micro_usd<'a>(
+        &'a self,
+        session_id: &'a str,
+    ) -> BoxFuture<'a, Result<Option<u64>, CoreError>> {
+        Box::pin(async move {
+            let traces = self.load_traces(session_id).await?;
+            let compactions = self.load_compactions(session_id).await?;
+            Ok(sum_recorded_cost_micro_usd(
+                traces
+                    .iter()
+                    .filter_map(|entry| entry.cost_micro_usd)
+                    .chain(
+                        compactions
+                            .iter()
+                            .filter_map(|record| record.details.cost_micro_usd),
+                    ),
+            ))
+        })
+    }
+
+    /// 批量加载所有至少含一条已定价记录的会话累计微美元费用（`session_id -> total_micro_usd`）。
+    fn load_all_session_costs_micro_usd(
+        &self,
+    ) -> BoxFuture<'_, Result<HashMap<String, u64>, CoreError>> {
+        Box::pin(async move {
+            let sessions = self.list_sessions().await?;
+            let mut costs = HashMap::new();
+            for session in sessions {
+                if let Some(total) = self.load_session_cost_micro_usd(&session.id).await? {
+                    costs.insert(session.id, total);
+                }
+            }
+            Ok(costs)
+        })
+    }
+}
+
+/// 模型调用单步/压缩微美元计费 SPI（核心不绑定外部模型目录或定价数据源）。
+pub trait CostCalculator: Send + Sync {
+    /// 根据请求模型名（已反映 `before_model` 改模）、权威响应模型名与实际用量计算微美元费用；
+    /// 无定价配置返回 `None`，严格区分于 `$0` 免费模型返回 `Some(0)`。
+    fn calculate_cost_micro_usd(
+        &self,
+        request_model: &str,
+        effective_model: Option<&str>,
+        usage: &TokenUsage,
+    ) -> Option<u64>;
 }
 
 /// 上下文准备、预算裁剪与摘要压缩 SPI。
