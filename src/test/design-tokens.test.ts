@@ -6,6 +6,7 @@
 import ANTI_PATTERNS_DOC from "../../docs/design/anti-patterns.md?raw";
 import DESIGN_README_DOC from "../../docs/design/README.md?raw";
 import TOKENS_DOC from "../../docs/design/tokens.md?raw";
+import { DARK_SURFACE_CANVAS_HEX, LIGHT_SURFACE_CANVAS_HEX } from "../lib/theme";
 import SCALES_SOURCE from "../dev/design-specimen/Scales.tsx?raw";
 import STYLES_SOURCE from "../styles.css?raw";
 import { describe, expect, it } from "vitest";
@@ -581,5 +582,13 @@ describe("tokens.md 与 styles.css 语义色及终端 Token 同步", () => {
     }
     expect(TOKENS_DOC).toContain("--terminal-ansi-0");
     expect(TOKENS_DOC).toContain("--terminal-ansi-15");
+  });
+
+  it("theme.ts 亮/暗画布底色常量与 styles.css --surface-canvas 及根容器底色声明保持同步", () => {
+    const blocks = parseBlocks(CSS);
+    expect(LIGHT_SURFACE_CANVAS_HEX.toLowerCase()).toBe(blocks.light.get("--surface-canvas"));
+    expect(DARK_SURFACE_CANVAS_HEX.toLowerCase()).toBe(blocks.darkAttr.get("--surface-canvas"));
+    const css = stripComments(CSS);
+    expect(css).toMatch(/html,\s*body,\s*#root\s*\{[^}]*background-color:\s*var\(--surface-canvas\);/);
   });
 });

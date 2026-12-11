@@ -5,6 +5,7 @@ import {
   isTauriDesktop,
   isWindowMaximized,
   minimizeWindow,
+  setWindowBackgroundColor,
   toggleMaximizeWindow,
 } from "./window";
 
@@ -56,9 +57,10 @@ describe("window 服务与桌面运行时判定", () => {
     await expect(toggleMaximizeWindow()).resolves.toBeUndefined();
     await expect(isWindowMaximized()).resolves.toBe(false);
     await expect(closeWindow()).resolves.toBeUndefined();
+    await expect(setWindowBackgroundColor("#161920")).resolves.toBeUndefined();
   });
 
-  it("Tauri 运行时通过 IPC 派发窗口最小化、最大化、状态查询与关闭命令", async () => {
+  it("Tauri 运行时通过 IPC 派发窗口最小化、最大化、状态查询、关闭与画布底色同步命令", async () => {
     const invoke = vi.fn().mockImplementation((cmd: string) => {
       if (cmd === "plugin:window|is_maximized") return Promise.resolve(true);
       return Promise.resolve(undefined);
@@ -77,12 +79,17 @@ describe("window 服务与桌面运行时判定", () => {
     await toggleMaximizeWindow();
     await expect(isWindowMaximized()).resolves.toBe(true);
     await closeWindow();
+    await setWindowBackgroundColor("#161920");
 
     expect(invoke.mock.calls.map(([cmd]) => cmd)).toEqual([
       "plugin:window|minimize",
       "plugin:window|toggle_maximize",
       "plugin:window|is_maximized",
       "plugin:window|close",
+      "plugin:window|set_background_color",
+      "plugin:webview|set_webview_background_color",
     ]);
+    expect(invoke.mock.calls[4]?.[1]).toEqual({ label: "main", value: "#161920" });
+    expect(invoke.mock.calls[5]?.[1]).toEqual({ label: "main", value: "#161920" });
   });
 });

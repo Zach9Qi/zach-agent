@@ -19,6 +19,21 @@ pub use keychain::{
 };
 pub use navigation::is_app_navigation;
 
+/// 与 `src/styles.css` 中的亮/暗 `--surface-canvas` 保持一致（`#FAFBFD` / `#161920`），
+/// 确保 Win32 `WM_ERASEBKGND` 与 WebView2 默认背景在冷启动及快速拖拽缩放时均与右侧画布同色、不透出纯黑底板。
+pub const LIGHT_CANVAS_BACKGROUND: tauri::window::Color =
+    tauri::window::Color(0xFA, 0xFB, 0xFD, 0xFF);
+pub const DARK_CANVAS_BACKGROUND: tauri::window::Color =
+    tauri::window::Color(0x16, 0x19, 0x20, 0xFF);
+
+/// 按系统主题映射主窗口与 WebView 初始画布底色。
+pub fn canvas_background_for_theme(theme: tauri::Theme) -> tauri::window::Color {
+    match theme {
+        tauri::Theme::Dark => DARK_CANVAS_BACKGROUND,
+        _ => LIGHT_CANVAS_BACKGROUND,
+    }
+}
+
 /// 按 `tauri.conf.json` 主窗口配置构造跨平台主窗口：
 /// macOS 启用 `Overlay` 原生交通灯并隐藏原生标题文字；Windows/Linux 维持 `decorations: false`。
 /// 纵深防御：WebView 只能在应用自身来源内导航，新窗口请求（中键、`target=_blank`、`window.open`）一律拒绝，
@@ -29,15 +44,34 @@ fn build_main_window<R: tauri::Runtime>(
     let Some(window_config) = app.config().app.windows.first() else {
         return Ok(None);
     };
-    let window_builder = tauri::WebviewWindowBuilder::from_config(app, window_config)?
+    let initially_visible = window_config.visible;
+    let mut window_builder = tauri::WebviewWindowBuilder::from_config(app, window_config)?
+        .background_color(LIGHT_CANVAS_BACKGROUND)
         .on_navigation(is_app_navigation)
         .on_new_window(|_url, _features| tauri::webview::NewWindowResponse::Deny);
+    if initially_visible {
+        // 先隐藏构建窗口，待按系统主题收敛底色后再显窗，避免深色系统冷启动首帧闪亮。
+        window_builder = window_builder.visible(false);
+    }
     #[cfg(target_os = "macos")]
-    let window_builder = window_builder
-        .decorations(true)
-        .title_bar_style(tauri::TitleBarStyle::Overlay)
-        .hidden_title(true);
+    {
+        window_builder = window_builder
+            .decorations(true)
+            .title_bar_style(tauri::TitleBarStyle::Overlay)
+            .hidden_title(true);
+    }
     let window = window_builder.build()?;
+    if let Ok(theme) = window.theme() {
+        let initial_bg = canvas_background_for_theme(theme);
+        if initial_bg != LIGHT_CANVAS_BACKGROUND
+            && let Err(_err) = window.set_background_color(Some(initial_bg))
+        {
+            // 非致命：保留构造期默认底色，前端挂载后会按当前主题再次同步。
+        }
+    }
+    if initially_visible {
+        window.show()?;
+    }
     Ok(Some(window))
 }
 

@@ -1,6 +1,7 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useLayoutEffect, useMemo, useState } from "react";
 
 import { parseCompactSlashCommand } from "@/features/chat/compaction/compaction-helpers";
+import { useWindowBackground } from "@/features/window-chrome/use-window-background";
 import { useWindowMaximized } from "@/features/window-chrome/use-window-maximized";
 import {
   applyThemePreference,
@@ -156,9 +157,12 @@ export function useWorkbenchController(
       ? compaction.newSessionNotice
       : chatSessions.currentCompactionNotice;
 
-  useEffect(() => {
+  // 先于首次绘制与 useWindowBackground 的 CSS 变量读取写入 data-theme，避免亮暗切换首帧错拍。
+  useLayoutEffect(() => {
     applyThemePreference(theme);
   }, [theme]);
+
+  useWindowBackground(isDesktop, theme);
 
   function handleThemeChange(next: ThemePreference) {
     saveThemePreference(next);
