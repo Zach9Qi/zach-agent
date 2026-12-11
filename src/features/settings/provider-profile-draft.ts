@@ -10,6 +10,7 @@ import type {
   ProviderPresetDto,
   ProviderPresetId,
   ProviderProfileDto,
+  ResolvedModelMetaDto,
   RuntimeStatusDto,
   SaveProviderProfileInput,
   SyncProviderModelsInput,
@@ -17,16 +18,15 @@ import type {
 } from "@/types/ipc-provider";
 
 import {
-  collectValidModelContextWindows,
-  mergeModelOverridesWithContextWindows,
-  parseModelContextWindowInput,
-  pruneModelContextWindowInputs,
-  pruneModelOverrides,
-  toModelContextWindowInputs,
-  validateModelContextWindowInputs,
-} from "./model-context-window";
-
-export { parseModelContextWindowInput };
+  cloneModelOverrides,
+  cloneResolvedModels,
+  collectValidModelOverrides,
+  isModelOverrideDraftEmpty,
+  pruneRecordByModels,
+  toModelOverrideDraftInputs,
+  validateModelOverrideInputs,
+  type ModelOverrideDraftInput,
+} from "./model-overrides-draft";
 
 export const PROTOCOL_OPTIONS: readonly SelectOption<ProtocolKind>[] = [
   { value: "anthropic_messages", label: "Anthropic Messages" },
@@ -62,7 +62,8 @@ export interface ProfileDraft {
   customModels: string[];
   preferredModel: string | null;
   baseModelOverrides: Record<string, ModelOverrideDto>;
-  modelContextWindowInputs: Record<string, string>;
+  modelOverrideInputs: Record<string, ModelOverrideDraftInput>;
+  resolvedModels: Record<string, ResolvedModelMetaDto>;
   apiKeyInput: string;
   // 仅新建草稿使用：记录当前服务商自动预填的名称，切换服务商时据此判断是否保留用户手改名。
   autoFilledName?: string;
@@ -211,13 +212,9 @@ export function createDraftFromProfile(
     syncedModels: [...profile.syncedModels],
     customModels: [...profile.customModels],
     preferredModel: preferred,
-    baseModelOverrides: Object.fromEntries(
-      Object.entries(profile.modelOverrides).map(([k, v]) => [
-        k,
-        v.pricing ? { ...v, pricing: { ...v.pricing } } : { ...v },
-      ]),
-    ),
-    modelContextWindowInputs: toModelContextWindowInputs(profile.modelOverrides),
+    baseModelOverrides: cloneModelOverrides(profile.modelOverrides),
+    modelOverrideInputs: toModelOverrideDraftInputs(profile.modelOverrides),
+    resolvedModels: cloneResolvedModels(profile.resolvedModels),
     apiKeyInput: "",
     savedProtocol: profile.protocol,
     savedBaseUrl: profile.baseUrl,
@@ -248,7 +245,8 @@ function buildPresetDraftFields(
     customModels: defaultModels,
     preferredModel: defaultModels[0] ?? null,
     baseModelOverrides: {} as Record<string, ModelOverrideDto>,
-    modelContextWindowInputs: {} as Record<string, string>,
+    modelOverrideInputs: {} as Record<string, ModelOverrideDraftInput>,
+    resolvedModels: {} as Record<string, ResolvedModelMetaDto>,
   };
 }
 
@@ -322,36 +320,40 @@ export function removeModelFromDraft(prev: ProfileDraft, modelId: string): Profi
     syncedModels: nextSynced,
     customModels: nextCustom,
     preferredModel: nextPreferred,
-    baseModelOverrides: pruneModelOverrides(prev.baseModelOverrides, remainingIds),
-    modelContextWindowInputs: pruneModelContextWindowInputs(
-      prev.modelContextWindowInputs,
-      remainingIds,
+    baseModelOverrides: pruneRecordByModels(prev.baseModelOverrides, remainingIds, (v) =>
+      v.pricing ? { ...v, pricing: { ...v.pricing } } : { ...v },
+    ),
+    modelOverrideInputs: pruneRecordByModels(prev.modelOverrideInputs, remainingIds, (v) => ({
+      ...v,
+    })),
+    resolvedModels: cloneResolvedModels(
+      pruneRecordByModels(prev.resolvedModels, remainingIds),
     ),
   };
 }
 
-export function setModelContextWindowInput(
+export function setModelOverrideInput(
   prev: ProfileDraft,
   modelId: string,
-  rawValue: string,
+  nextInput: ModelOverrideDraftInput,
 ): ProfileDraft {
-  const nextInputs =
-    rawValue === ""
-      ? Object.fromEntries(
-          Object.entries(prev.modelContextWindowInputs).filter(([key]) => key !== modelId),
-        )
-      : { ...prev.modelContextWindowInputs, [modelId]: rawValue };
-  return { ...prev, modelContextWindowInputs: nextInputs };
+  const nextInputs = isModelOverrideDraftEmpty(nextInput)
+    ? Object.fromEntries(
+        Object.entries(prev.modelOverrideInputs).filter(([key]) => key !== modelId),
+      )
+    : { ...prev.modelOverrideInputs, [modelId]: { ...nextInput } };
+  return { ...prev, modelOverrideInputs: nextInputs };
 }
 
-export function validateDraftModelContextWindows(draft: ProfileDraft) {
+export function validateDraftModelOverrides(draft: ProfileDraft) {
   const orderedIds = combineModels(draft.syncedModels, draft.customModels).map((m) => m.id);
-  return validateModelContextWindowInputs(draft.modelContextWindowInputs, orderedIds);
+  return validateModelOverrideInputs(draft.modelOverrideInputs, orderedIds);
 }
 
 export function applySyncedModelsToDraft(
   prev: ProfileDraft,
   nextSynced: readonly string[],
+  nextResolvedModels?: Readonly<Record<string, ResolvedModelMetaDto>>,
 ): ProfileDraft {
   // 严格保留 customModels，仅替换 syncedModels（ADR-0013 第 2 节）。
   const syncedCopy = [...nextSynced];
@@ -361,15 +363,20 @@ export function applySyncedModelsToDraft(
       ? prev.preferredModel
       : (available[0]?.id ?? null);
   const availableIds = new Set(available.map((m) => m.id));
+  const mergedResolved = nextResolvedModels
+    ? { ...prev.resolvedModels, ...cloneResolvedModels(nextResolvedModels) }
+    : cloneResolvedModels(prev.resolvedModels);
   return {
     ...prev,
     syncedModels: syncedCopy,
     preferredModel: nextPreferred,
-    baseModelOverrides: pruneModelOverrides(prev.baseModelOverrides, availableIds),
-    modelContextWindowInputs: pruneModelContextWindowInputs(
-      prev.modelContextWindowInputs,
-      availableIds,
+    baseModelOverrides: pruneRecordByModels(prev.baseModelOverrides, availableIds, (v) =>
+      v.pricing ? { ...v, pricing: { ...v.pricing } } : { ...v },
     ),
+    modelOverrideInputs: pruneRecordByModels(prev.modelOverrideInputs, availableIds, (v) => ({
+      ...v,
+    })),
+    resolvedModels: pruneRecordByModels(mergedResolved, availableIds),
   };
 }
 
@@ -434,7 +441,7 @@ export function buildSaveProfilePayload(
     clearApiKey?: boolean;
     activate?: boolean;
     maxOutputTokens?: number | null;
-    modelContextWindows?: Record<string, number>;
+    modelOverrides?: Record<string, ModelOverrideDto>;
     savedKeyConfigured?: boolean;
   },
 ): SaveProviderProfileInput {
@@ -458,14 +465,10 @@ export function buildSaveProfilePayload(
           const parsed = parseMaxOutputTokensInput(current.maxOutputTokensInput);
           return parsed.ok ? parsed.value : null;
         })();
-  const modelContextWindows =
-    options.modelContextWindows !== undefined
-      ? { ...options.modelContextWindows }
-      : collectValidModelContextWindows(current.modelContextWindowInputs);
-  const modelOverrides = mergeModelOverridesWithContextWindows(
-    current.baseModelOverrides,
-    modelContextWindows,
-  );
+  const modelOverrides =
+    options.modelOverrides !== undefined
+      ? cloneModelOverrides(options.modelOverrides)
+      : collectValidModelOverrides(current.modelOverrideInputs);
   return {
     id: current.id.trim(),
     name: current.name.trim(),

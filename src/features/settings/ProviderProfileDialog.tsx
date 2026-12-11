@@ -28,12 +28,12 @@ import {
   ORIGIN_CHANGE_KEY_REQUIRED_MESSAGE,
   parseMaxOutputTokensInput,
   removeModelFromDraft,
-  setModelContextWindowInput,
+  setModelOverrideInput,
   shouldAutoRefreshAfterSave,
-  validateDraftModelContextWindows,
+  validateDraftModelOverrides,
   type ProfileDraft,
 } from "./provider-profile-draft";
-import { ProviderModelsGroup, type ModelWindowEditorState } from "./ProviderModelsGroup";
+import { ProviderModelsGroup, type ModelOverrideEditorState } from "./ProviderModelsGroup";
 import { ProviderAdvancedGroup, ProviderConnectionGroup } from "./ProviderProfileFormSections";
 import { useProfileDraftProbes } from "./use-profile-draft-probes";
 
@@ -77,7 +77,7 @@ export function ProviderProfileDialog({
 }: ProviderProfileDialogProps) {
   const [draft, setDraft] = useState<ProfileDraft>(initialDraft);
   const [advancedOpen, setAdvancedOpen] = useState(false);
-  const [windowEditor, setWindowEditor] = useState<ModelWindowEditorState>({
+  const [overrideEditor, setOverrideEditor] = useState<ModelOverrideEditorState>({
     modelId: null,
     revealNonce: 0,
   });
@@ -134,8 +134,8 @@ export function ProviderProfileDialog({
     try {
       const result = await onSyncModels(buildSyncModelsPayload(draft));
       if (!mountedRef.current) return;
-      setDraft((prev) => applySyncedModelsToDraft(prev, result.models));
-      setWindowEditor((prev) =>
+      setDraft((prev) => applySyncedModelsToDraft(prev, result.models, result.resolvedModels));
+      setOverrideEditor((prev) =>
         prev.modelId &&
         !result.models.includes(prev.modelId) &&
         !draft.customModels.includes(prev.modelId)
@@ -183,15 +183,15 @@ export function ProviderProfileDialog({
       maxOutputTokens = parsed.value;
     }
 
-    const parsedContextWindows = validateDraftModelContextWindows(draft);
-    if (!parsedContextWindows.ok) {
-      setWindowEditor((prev) => ({
-        modelId: parsedContextWindows.modelId,
+    const parsedOverrides = validateDraftModelOverrides(draft);
+    if (!parsedOverrides.ok) {
+      setOverrideEditor((prev) => ({
+        modelId: parsedOverrides.modelId,
         revealNonce: prev.revealNonce + 1,
       }));
       setDialogError({
         code: "INVALID_INPUT",
-        message: parsedContextWindows.message,
+        message: parsedOverrides.message,
         retryable: false,
       });
       setDialogFeedback(null);
@@ -206,7 +206,7 @@ export function ProviderProfileDialog({
       const payload = buildSaveProfilePayload(draft, {
         activate: activateAfterSave || draft.isNew || draft.id === activeProfileId,
         maxOutputTokens,
-        modelContextWindows: parsedContextWindows.value,
+        modelOverrides: parsedOverrides.value,
         savedKeyConfigured: effectiveKeyConfigured,
       });
       const updatedStatus = await onSaveProfile(payload);
@@ -300,7 +300,7 @@ export function ProviderProfileDialog({
           clearingKey={clearingKey}
           onPresetChange={(nextPreset) => {
             invalidateDialogProbes();
-            setWindowEditor((prev) => ({ modelId: null, revealNonce: prev.revealNonce }));
+            setOverrideEditor((prev) => ({ modelId: null, revealNonce: prev.revealNonce }));
             setDraft((prev) =>
               applyPresetChangeToDraft(
                 prev,
@@ -345,7 +345,7 @@ export function ProviderProfileDialog({
           syncing={syncing}
           probeStates={activeProbeMap}
           canTestModel={canTestDraftModel}
-          windowEditor={windowEditor}
+          overrideEditor={overrideEditor}
           onSyncModels={() => void handleSyncModels()}
           onAddManualModel={(modelId) => {
             setDraft((prev) => addManualModelToDraft(prev, modelId));
@@ -353,18 +353,18 @@ export function ProviderProfileDialog({
           }}
           onRemoveModel={(modelId) => {
             setDraft((prev) => removeModelFromDraft(prev, modelId));
-            setWindowEditor((prev) =>
+            setOverrideEditor((prev) =>
               prev.modelId === modelId ? { modelId: null, revealNonce: prev.revealNonce } : prev,
             );
           }}
           onSelectPreferredModel={(modelId) => {
             setDraft((prev) => ({ ...prev, preferredModel: modelId }));
           }}
-          onToggleWindowEditor={(modelId) => {
-            setWindowEditor((prev) => ({ modelId, revealNonce: prev.revealNonce }));
+          onToggleOverrideEditor={(modelId) => {
+            setOverrideEditor((prev) => ({ modelId, revealNonce: prev.revealNonce }));
           }}
-          onChangeModelContextWindow={(modelId, rawValue) => {
-            setDraft((prev) => setModelContextWindowInput(prev, modelId, rawValue));
+          onChangeModelOverride={(modelId, nextInput) => {
+            setDraft((prev) => setModelOverrideInput(prev, modelId, nextInput));
             setDialogError(null);
             setDialogFeedback(null);
           }}

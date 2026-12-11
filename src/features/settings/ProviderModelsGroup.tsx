@@ -4,23 +4,26 @@ import { useRef, useState } from "react";
 import { cn } from "@/lib/cn";
 import { Button } from "@/lib/ui/button";
 import { ModelName } from "@/shared/model-name";
+import { getDistinctModelDisplayName } from "@/shared/model-metadata";
 import { combineModels } from "@/shared/provider-models";
 import { SearchField } from "@/lib/ui/search-field";
 import { SettingsGroup, SettingsRow } from "@/shared/settings-group";
 import { FieldCluster, TextField } from "@/lib/ui/text-field";
 
 import {
+  EMPTY_MODEL_OVERRIDE_INPUT,
+  resolveEffectiveModelMeta,
+  type ModelOverrideDraftInput,
+} from "./model-overrides-draft";
+import {
   ModelProbeButton,
   ModelProbeErrorRow,
   type ModelProbeState,
 } from "./model-probe-state";
-import {
-  ModelContextWindowButton,
-  ModelContextWindowSubRow,
-} from "./ModelContextWindowControl";
+import { ModelOverrideButton, ModelOverrideSubRow } from "./ModelOverrideControl";
 import type { ProfileDraft } from "./provider-profile-draft";
 
-export interface ModelWindowEditorState {
+export interface ModelOverrideEditorState {
   modelId: string | null;
   revealNonce: number;
 }
@@ -32,13 +35,13 @@ export interface ProviderModelsGroupProps {
   syncing: boolean;
   probeStates?: Readonly<Record<string, ModelProbeState>>;
   canTestModel?: boolean;
-  windowEditor?: ModelWindowEditorState;
+  overrideEditor?: ModelOverrideEditorState;
   onSyncModels: () => void;
   onAddManualModel: (modelId: string) => void;
   onRemoveModel: (modelId: string) => void;
   onSelectPreferredModel: (modelId: string) => void;
-  onToggleWindowEditor: (modelId: string | null) => void;
-  onChangeModelContextWindow: (modelId: string, rawValue: string) => void;
+  onToggleOverrideEditor: (modelId: string | null) => void;
+  onChangeModelOverride: (modelId: string, nextInput: ModelOverrideDraftInput) => void;
   onTestModel?: (modelId: string) => void;
 }
 
@@ -49,13 +52,13 @@ export function ProviderModelsGroup({
   syncing,
   probeStates = {},
   canTestModel = false,
-  windowEditor = { modelId: null, revealNonce: 0 },
+  overrideEditor = { modelId: null, revealNonce: 0 },
   onSyncModels,
   onAddManualModel,
   onRemoveModel,
   onSelectPreferredModel,
-  onToggleWindowEditor,
-  onChangeModelContextWindow,
+  onToggleOverrideEditor,
+  onChangeModelOverride,
   onTestModel,
 }: ProviderModelsGroupProps) {
   const [manualModelInput, setManualModelInput] = useState("");
@@ -63,19 +66,27 @@ export function ProviderModelsGroup({
     nonce: 0,
     query: "",
   });
-  const windowTriggerRefs = useRef<Map<string, HTMLButtonElement>>(new Map());
+  const overrideTriggerRefs = useRef<Map<string, HTMLButtonElement>>(new Map());
 
   // 提交校验定位非法模型时 revealNonce 递增，自动清空筛选词以保证目标行立即可见。
-  const modelFilter = filterState.nonce === windowEditor.revealNonce ? filterState.query : "";
+  const modelFilter = filterState.nonce === overrideEditor.revealNonce ? filterState.query : "";
   const setModelFilter = (query: string) => {
-    setFilterState({ nonce: windowEditor.revealNonce, query });
+    setFilterState({ nonce: overrideEditor.revealNonce, query });
   };
 
   const combinedDraftModels = combineModels(draft.syncedModels, draft.customModels);
   const trimmedFilter = modelFilter.trim();
   const normalizedFilter = trimmedFilter.toLowerCase();
   const filteredDraftModels = normalizedFilter
-    ? combinedDraftModels.filter((item) => item.id.toLowerCase().includes(normalizedFilter))
+    ? combinedDraftModels.filter((item) => {
+        if (item.id.toLowerCase().includes(normalizedFilter)) return true;
+        const effectiveDisplayName = resolveEffectiveModelMeta(
+          draft.resolvedModels[item.id],
+          draft.baseModelOverrides[item.id],
+          draft.modelOverrideInputs[item.id],
+        ).displayName;
+        return effectiveDisplayName?.toLowerCase().includes(normalizedFilter) ?? false;
+      })
     : combinedDraftModels;
 
   function handleAddManual() {
@@ -184,8 +195,19 @@ export function ProviderModelsGroup({
             {filteredDraftModels.map((entry) => {
               const isPreferred = draft.preferredModel === entry.id;
               const probe = probeStates[entry.id];
-              const rawWindowInput = draft.modelContextWindowInputs[entry.id] ?? "";
-              const isWindowOpen = windowEditor.modelId === entry.id;
+              const overrideInput =
+                draft.modelOverrideInputs[entry.id] ?? EMPTY_MODEL_OVERRIDE_INPUT;
+              const resolvedMeta = draft.resolvedModels[entry.id];
+              const preview = resolveEffectiveModelMeta(
+                resolvedMeta,
+                draft.baseModelOverrides[entry.id],
+                overrideInput,
+              );
+              const distinctDisplayName = getDistinctModelDisplayName(
+                entry.id,
+                preview.displayName,
+              );
+              const isOverrideOpen = overrideEditor.modelId === entry.id;
               return (
                 <li key={entry.id} className={isPreferred ? "bg-fill-selected" : undefined}>
                   <div
@@ -207,26 +229,36 @@ export function ProviderModelsGroup({
                       <span className="flex size-3.5 shrink-0 items-center justify-center">
                         {isPreferred && <Check size={14} strokeWidth={1.8} aria-hidden />}
                       </span>
-                      <ModelName model={entry.id} selected={isPreferred} />
-                      {!entry.synced && entry.custom && (
-                        <span className="shrink-0 text-meta text-fg-secondary">自定义</span>
-                      )}
+                      <span className="flex min-w-0 flex-1 items-center gap-1.5">
+                        <ModelName model={entry.id} selected={isPreferred} />
+                        {distinctDisplayName && (
+                          <span
+                            title={distinctDisplayName}
+                            className="min-w-0 truncate text-meta text-fg-secondary"
+                          >
+                            {distinctDisplayName}
+                          </span>
+                        )}
+                        {!entry.synced && entry.custom && (
+                          <span className="shrink-0 text-meta text-fg-secondary">自定义</span>
+                        )}
+                      </span>
                     </button>
 
                     <div className="relative z-10 flex shrink-0 items-center gap-0.5">
-                      <ModelContextWindowButton
+                      <ModelOverrideButton
                         buttonRef={(node) => {
                           if (node) {
-                            windowTriggerRefs.current.set(entry.id, node);
+                            overrideTriggerRefs.current.set(entry.id, node);
                           } else {
-                            windowTriggerRefs.current.delete(entry.id);
+                            overrideTriggerRefs.current.delete(entry.id);
                           }
                         }}
                         modelId={entry.id}
-                        rawValue={rawWindowInput}
-                        expanded={isWindowOpen}
+                        preview={preview}
+                        expanded={isOverrideOpen}
                         disabled={!configReady || editorBusy}
-                        onToggle={() => onToggleWindowEditor(isWindowOpen ? null : entry.id)}
+                        onToggle={() => onToggleOverrideEditor(isOverrideOpen ? null : entry.id)}
                       />
                       {onTestModel && (
                         <ModelProbeButton
@@ -249,16 +281,18 @@ export function ProviderModelsGroup({
                       </Button>
                     </div>
                   </div>
-                  {isWindowOpen && (
-                    <ModelContextWindowSubRow
+                  {isOverrideOpen && (
+                    <ModelOverrideSubRow
                       modelId={entry.id}
-                      rawValue={rawWindowInput}
-                      revealNonce={windowEditor.revealNonce}
+                      overrideInput={overrideInput}
+                      {...(resolvedMeta ? { resolvedMeta } : {})}
+                      errorMessage={preview.errorMessage}
+                      revealNonce={overrideEditor.revealNonce}
                       disabled={!configReady || editorBusy}
-                      onChange={(value) => onChangeModelContextWindow(entry.id, value)}
+                      onChange={(nextInput) => onChangeModelOverride(entry.id, nextInput)}
                       onClose={() => {
-                        onToggleWindowEditor(null);
-                        windowTriggerRefs.current.get(entry.id)?.focus();
+                        onToggleOverrideEditor(null);
+                        overrideTriggerRefs.current.get(entry.id)?.focus();
                       }}
                     />
                   )}

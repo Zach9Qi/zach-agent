@@ -1,6 +1,12 @@
 import { Check, Star } from "lucide-react";
+import { useId } from "react";
 
 import { cn } from "@/lib/cn";
+import {
+  formatContextWindowCompact,
+  formatModelMetaTooltip,
+  formatModelPricingCompact,
+} from "@/shared/model-metadata";
 import { ModelName } from "@/shared/model-name";
 import { ProviderIcon } from "@/shared/provider-icon";
 import type { ProviderProfileDto } from "@/types/ipc-provider";
@@ -29,6 +35,20 @@ export function ModelSwitcherRow({
   onPick,
   onToggleFavorite,
 }: ModelSwitcherRowProps) {
+  const metaId = useId();
+  const resolvedMeta = profile.resolvedModels[model];
+  const compactContext = resolvedMeta
+    ? formatContextWindowCompact(resolvedMeta.contextWindow)
+    : null;
+  const compactPricing = resolvedMeta ? formatModelPricingCompact(resolvedMeta.pricing) : null;
+  const compactSummary =
+    compactContext !== null
+      ? compactPricing !== null
+        ? `${compactContext} · ${compactPricing}`
+        : compactContext
+      : null;
+  const metaTooltip = resolvedMeta ? formatModelMetaTooltip(model, resolvedMeta) : undefined;
+
   return (
     <li>
       <div
@@ -40,6 +60,8 @@ export function ModelSwitcherRow({
         <button
           type="button"
           disabled={busy}
+          aria-describedby={compactSummary ? metaId : undefined}
+          title={metaTooltip}
           onClick={onPick}
           className={cn(
             "flex h-full min-w-0 flex-1 items-center gap-1.5 rounded-sm pr-1 pl-1.5 text-left transition-colors duration-140 ease-apple focus-visible:outline-none disabled:opacity-50",
@@ -62,6 +84,16 @@ export function ModelSwitcherRow({
           )}
           {showProviderMeta && !profile.apiKeyConfigured && (
             <span className="shrink-0 text-meta text-warning">未配密钥</span>
+          )}
+          {compactSummary && (
+            <span
+              id={metaId}
+              aria-hidden="true"
+              data-model-meta
+              className="shrink-0 font-mono text-meta whitespace-nowrap text-fg-secondary tabular-nums"
+            >
+              {compactSummary}
+            </span>
           )}
         </button>
 

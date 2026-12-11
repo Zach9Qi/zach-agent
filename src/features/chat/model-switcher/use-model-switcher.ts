@@ -187,7 +187,11 @@ export function useModelSwitcher({
       return { entries: [], totalCount: 0, showProviderMeta: false, placeholder: "搜索模型…" };
     }
     const allModels = profileAvailableModels(selectedProvider);
-    const visibleModels = filterProfileModels(allModels, localQuery);
+    const visibleModels = filterProfileModels(
+      allModels,
+      localQuery,
+      selectedProvider.resolvedModels,
+    );
     return {
       entries: visibleModels.map((model) => ({
         key: modelRefKey(selectedProvider.id, model),
