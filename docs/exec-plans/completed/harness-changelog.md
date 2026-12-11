@@ -1,6 +1,6 @@
 ---
 status: active
-updated: 2026-12-10
+updated: 2026-12-12
 ---
 
 # harness 改进归档记录
@@ -33,3 +33,5 @@ updated: 2026-12-10
 | H-054 | `.claude/worktrees/` 并行 worktree 下主仓库 `fe-lint` 因多 `tsconfigRootDir` 报 454 项解析错 | 2026-12-10 T-082 与 PR #161 并行 worktree 期间复现 | `eslint.config.js` 顶层 `ignores` 增加 `.claude` 并设 `parserOptions: { tsconfigRootDir: import.meta.dirname }` | 已修复（2026-12-10）：更新 `eslint.config.js` 并同步修复 `D-002` `ENTRY` 提示文案与 `layering.test.ts` |
 | H-055 | 私有子模块 `pub struct` 作为公开返回类型漏重导出时 Clippy 默认不报错 | 2026-12-10 T-084 底座 PR 审查 R1 major `gate_gap` | 在根 `Cargo.toml` `[workspace.lints.rust]` 启用 `unnameable_types = "warn"` | 已修复（2026-12-10）：根 `Cargo.toml` 启用 `unnameable_types = "warn"` 并由 `test_checks.py` 锁定配置 |
 | H-056 | 前端输入框 `onKeyDown` 监听 `Enter` 提交偶发遗漏 `!event.nativeEvent.isComposing` 致中文 IME 误提交 | 2026-12-10 T-085 审查 R1 major `gate_gap`；M2 收尾实扫再发现 3 处设置页遗漏（PR #169 已修） | 新增 ESLint 规则拦截非阻止类 `Enter` 业务提交漏检 `isComposing` | 已修复（2026-12-10）：新增 `harness/eslint/ime-enter-guard.js` 接入 `arch-guard.js` 与 `eslint.config.js`，并在 `arch-guard.test.ts` 补齐正反用例 |
+| H-061 | 改动 `src/features/chat/timeline/` 视觉结构时，本地 `hx gate` 仅执行静态 `e2e-guards` 且推 PR 前常规只跑 `e2e/smoke.spec.ts`，导致同域 `e2e/step-timeline*.spec.ts` 旧 DOM 断言破坏直到审查或 CI 才暴露 | T-094 首轮审查两处 `major` / `gate_gap`（`e2e/step-timeline.spec.ts:384` 与 `e2e/step-timeline-live.spec.ts:105` 仍断言旧 `$ cmd` / `0px` 边框） | 在 `harness/bin/ci_scope.py` 新增 `recommended_e2e_specs` 并由 `hx gate`（非 `--fast`）输出定向 E2E 命令提醒 | 已修复（2026-12-12）：`ci_scope.recommended_e2e_specs` 映射时间轴与壳层路径并在 `hx.cmd_gate` 通过后打印 `bun run test:e2e -- <specs>` 提醒，补齐 `test_ci_scope.py` 与 `test_checks.py` 单测 |
+| H-062 | 改动内嵌滚动容器（如 `tool-details.tsx`、`use-stick-to-bottom.ts`）时，仅跑 `e2e/smoke.spec.ts` 与 `e2e/step-timeline*.spec.ts` 会漏检 `e2e/chat-scroll.spec.ts` 对嵌套滚动容器的隔离与滚轮断言 | `feat/inline-terminal-native-ux` 首轮审查 `major` / `gate_gap`（内嵌终端滚动容器由 `[data-live-output]` 迁至 `[data-inline-terminal-viewport]` 后，初版未同步 `e2e/chat-scroll.spec.ts:328-353`） | 将内嵌滚动容器相关路径纳入 `recommended_e2e_specs` 触发 `e2e/chat-scroll.spec.ts` | 已修复（2026-12-12）：与 `H-061` 一并在 `ci_scope.recommended_e2e_specs` 与 `hx.cmd_gate` 落地，并补全多域去重与单测豁免正反单测 |

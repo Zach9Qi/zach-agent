@@ -27,9 +27,18 @@ DOCS_ONLY_FILES = frozenset({
 DOCS_ONLY_GLOBS = ("LICENSE*",)
 
 FRONTEND_PREFIXES = ("src/", "public/")
-# 仅影响前端单测/构建，不驱动 Playwright 浏览器运行态。
+# 仅影响前端单测/构建，不驱动 Playwright 浏览器运行态（含 scripts/ 下 Node/Bun TS/JS 工具与 JSON 覆写清单）。
 FRONTEND_UNIT_ONLY_FILES = frozenset({"vitest.config.ts", "src/test/setup.ts"})
-FRONTEND_UNIT_ONLY_GLOBS = ("vitest.config.*",)
+FRONTEND_UNIT_ONLY_GLOBS = (
+    "vitest.config.*",
+    "scripts/*.ts",
+    "scripts/*.mts",
+    "scripts/*.cts",
+    "scripts/*.js",
+    "scripts/*.mjs",
+    "scripts/*.cjs",
+    "scripts/*.json",
+)
 # 仅影响 Playwright E2E，不需要重跑 Vitest 全量单测（e2e/tauri-mock.ts 与 e2e/screenshot*.ts 除外，前者受单测扫描、后者由 Vitest 守卫校验）。
 E2E_ONLY_PREFIXES = ("e2e/",)
 E2E_ONLY_FILES = frozenset({"tsconfig.e2e.json"})
@@ -80,6 +89,33 @@ BOTH_RS_HARNESS_FILES = frozenset({"Cargo.toml", "clippy.toml"})
 HARNESS_PREFIXES = ("harness/", ".githooks/", ".claude/", ".agents/", ".pi/", ".github/")
 HARNESS_FILES = frozenset({"AGENTS.md", "CLAUDE.md", ".gitignore"})
 
+# 本地 hx gate 定向 E2E 提醒映射（H-061 / H-062）：按路径分类提示推 PR 前需补跑的 Playwright 用例。
+E2E_HINT_ORDER = (
+    "e2e/smoke.spec.ts",
+    "e2e/step-timeline.spec.ts",
+    "e2e/step-timeline-live.spec.ts",
+    "e2e/chat-scroll.spec.ts",
+)
+E2E_SMOKE_FILES = frozenset({
+    "src/app/App.tsx",
+    "src/features/window-chrome/TitleBar.tsx",
+    "src/features/window-chrome/Sidebar.tsx",
+    "src/features/window-chrome/use-window-maximized.ts",
+    "src/features/settings/SettingsView.tsx",
+    "src/styles.css",
+    "src/app/hooks/use-right-pane.ts",
+})
+E2E_SMOKE_PREFIXES = ("src/features/right-pane/",)
+E2E_TIMELINE_PREFIXES = ("src/features/chat/timeline/",)
+E2E_CHAT_SCROLL_FILES = frozenset({
+    "src/features/chat/timeline/tool-details.tsx",
+    "src/features/chat/timeline/TerminalLiveOutput.tsx",
+    "src/features/chat/timeline/code-surface.tsx",
+    "src/features/chat/timeline/responsive-diff-view.tsx",
+    "src/lib/ui/use-stick-to-bottom.ts",
+    "src/lib/ui/scrollbar-activity.ts",
+})
+
 
 def _normalize(path: str) -> str:
     s = path.strip().replace("\\", "/")
@@ -95,6 +131,30 @@ def _matches_any_glob(path: str, globs: tuple[str, ...]) -> bool:
 def _is_frontend_unit_test(path: str) -> bool:
     """src/ 下的 *.test.* 单测文件不被 Playwright E2E 引用，改动时跳过 E2E。"""
     return path.startswith("src/") and ".test." in path.rsplit("/", 1)[-1]
+
+
+def _is_non_runtime_src(path: str) -> bool:
+    name = path.rsplit("/", 1)[-1]
+    return ".test." in name or ".spec." in name or path.startswith("src/test/") or "/tests/" in path
+
+
+def recommended_e2e_specs(paths: list[str]) -> list[str]:
+    """根据变更路径推荐推 PR 前需本地补跑的定向 Playwright E2E 文件（有序、去重）。"""
+    needed: set[str] = set()
+    for raw in paths:
+        if not raw or not raw.strip():
+            continue
+        p = _normalize(raw)
+        if _is_non_runtime_src(p):
+            continue
+        if p in E2E_SMOKE_FILES or p.startswith(E2E_SMOKE_PREFIXES):
+            needed.add("e2e/smoke.spec.ts")
+        if p.startswith(E2E_TIMELINE_PREFIXES):
+            needed.add("e2e/step-timeline.spec.ts")
+            needed.add("e2e/step-timeline-live.spec.ts")
+        if p in E2E_CHAT_SCROLL_FILES:
+            needed.add("e2e/chat-scroll.spec.ts")
+    return [spec for spec in E2E_HINT_ORDER if spec in needed]
 
 
 def classify_paths(paths: list[str]) -> dict[str, bool]:

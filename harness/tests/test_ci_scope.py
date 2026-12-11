@@ -65,6 +65,35 @@ class ClassifyPathsTest(unittest.TestCase):
                 path,
             )
 
+    def test_scripts_paths_enable_only_frontend_without_e2e_rust_or_harness(self):
+        for path in (
+            "scripts/sync-model-catalog.ts",
+            "scripts/model-catalog-schema.ts",
+            "scripts/sync-model-catalog.test.ts",
+            "scripts/model-catalog-overrides.json",
+            "scripts/nested/helper.mts",
+            "scripts/check.mjs",
+        ):
+            self.assertEqual(
+                ci_scope.classify_paths([path]),
+                {"frontend": True, "e2e": False, "rust": False, "harness": False},
+                path,
+            )
+        # 负向：实际生成进 Rust crate 的内嵌目录 JSON 变更必须触发 rust=True
+        self.assertEqual(
+            ci_scope.classify_paths(["crates/agent-runtime/data/model-catalog.generated.json"]),
+            {"frontend": False, "e2e": False, "rust": True, "harness": False},
+        )
+        self.assertEqual(
+            ci_scope.classify_paths([
+                "scripts/sync-model-catalog.ts",
+                "crates/agent-runtime/data/model-catalog.generated.json",
+            ]),
+            {"frontend": True, "e2e": False, "rust": True, "harness": False},
+        )
+        # 负向：未纳管后缀（如 scripts/release.py）仍保守回退全量
+        self.assertEqual(ci_scope.classify_paths(["scripts/release.py"]), FULL)
+
     def test_e2e_spec_and_playwright_config_skip_vitest_unit_suite(self):
         for path in ("e2e/smoke.spec.ts", "e2e/layout-invariants.ts", "playwright.config.ts", "tsconfig.e2e.json"):
             self.assertEqual(
@@ -176,6 +205,7 @@ class ClassifyPathsTest(unittest.TestCase):
         """结构守卫：各 Vitest 守卫项目扫描的仓库测试目录变更时，必须触发其所属域执行 AST 条件注册守卫。"""
         self.assertTrue(ci_scope.classify_paths(["src/app/App.test.tsx"])["frontend"])
         self.assertTrue(ci_scope.classify_paths(["src/features/chat/cache-stats.test.ts"])["frontend"])
+        self.assertTrue(ci_scope.classify_paths(["scripts/sync-model-catalog.test.ts"])["frontend"])
         self.assertTrue(ci_scope.classify_paths(["e2e/smoke.spec.ts"])["e2e"])
         self.assertTrue(ci_scope.classify_paths([".pi/extensions/hx/index.test.ts"])["harness"])
         # 三域共享守卫本体变更必须同时触发三域
@@ -253,6 +283,82 @@ class ClassifyPathsTest(unittest.TestCase):
                 ci_scope.classify_paths([path])["rust"],
                 f"Rust 编译期读取的 {path} 未触发 rust=True，请将其加入 ci_scope.py",
             )
+
+
+class RecommendedE2ESpecsTest(unittest.TestCase):
+    def test_single_domain_hits(self):
+        for path in (
+            "src/app/App.tsx",
+            "src/features/window-chrome/TitleBar.tsx",
+            "src/features/window-chrome/Sidebar.tsx",
+            "src/features/settings/SettingsView.tsx",
+            "src/styles.css",
+            "src/app/hooks/use-right-pane.ts",
+            "src/features/right-pane/RightPane.tsx",
+        ):
+            self.assertEqual(ci_scope.recommended_e2e_specs([path]), ["e2e/smoke.spec.ts"], path)
+
+        for path in (
+            "src/features/chat/timeline/StepTimeline.tsx",
+            "src/features/chat/timeline/ProcessStream.tsx",
+        ):
+            self.assertEqual(
+                ci_scope.recommended_e2e_specs([path]),
+                ["e2e/step-timeline.spec.ts", "e2e/step-timeline-live.spec.ts"],
+                path,
+            )
+
+        for path in ("src/lib/ui/use-stick-to-bottom.ts", "src/lib/ui/scrollbar-activity.ts"):
+            self.assertEqual(ci_scope.recommended_e2e_specs([path]), ["e2e/chat-scroll.spec.ts"], path)
+
+        # timeline 下的内嵌滚动容器同时覆盖时间轴（H-061）与内嵌滚动（H-062）
+        for path in (
+            "src/features/chat/timeline/tool-details.tsx",
+            "src/features/chat/timeline/TerminalLiveOutput.tsx",
+            "src/features/chat/timeline/code-surface.tsx",
+        ):
+            self.assertEqual(
+                ci_scope.recommended_e2e_specs([path]),
+                ["e2e/step-timeline.spec.ts", "e2e/step-timeline-live.spec.ts", "e2e/chat-scroll.spec.ts"],
+                path,
+            )
+
+    def test_multi_domain_deduplicates_and_keeps_deterministic_order(self):
+        specs = ci_scope.recommended_e2e_specs([
+            "src\\lib\\ui\\use-stick-to-bottom.ts",
+            "./src/features/chat/timeline/tool-details.tsx",
+            "src/features/chat/timeline/StepGroup.tsx",
+            "src/app/App.tsx",
+            "src/styles.css",
+        ])
+        self.assertEqual(
+            specs,
+            [
+                "e2e/smoke.spec.ts",
+                "e2e/step-timeline.spec.ts",
+                "e2e/step-timeline-live.spec.ts",
+                "e2e/chat-scroll.spec.ts",
+            ],
+        )
+
+    def test_unrelated_and_unit_test_paths_return_empty(self):
+        self.assertEqual(ci_scope.recommended_e2e_specs([]), [])
+        self.assertEqual(ci_scope.recommended_e2e_specs(["", "   "]), [])
+        self.assertEqual(
+            ci_scope.recommended_e2e_specs([
+                "docs/a.md",
+                "crates/agent-core/src/lib.rs",
+                "scripts/sync-model-catalog.ts",
+                "src/features/settings/ModelOverrideControl.tsx",
+                "src/features/chat/MarkdownContent.tsx",
+                "src/app/App.test.tsx",
+                "src/features/chat/timeline/ansi-render.test.ts",
+                "src/features/right-pane/RightPane.test.tsx",
+                "src/lib/ui/use-stick-to-bottom.test.tsx",
+                "e2e/smoke.spec.ts",
+            ]),
+            [],
+        )
 
 
 class CliTest(IsolatedGitTestCase):
