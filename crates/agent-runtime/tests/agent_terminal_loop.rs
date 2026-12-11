@@ -113,7 +113,7 @@ async fn terminal_exec_ephemeral_pty_streams_sgr_persists_display_text_and_never
     let (base_url, recorded_reqs) = spawn_sse_server(vec![
         anthropic_sse_tool_use(
             "tu_color_1",
-            "terminal_exec",
+            "exec",
             json!({ "command": color_and_secret_cmd(&shell, secret) }),
         ),
         anthropic_sse_text("执行完成"),
@@ -265,21 +265,21 @@ async fn create_human_terminal_with_marker(
     }
 }
 
-async fn save_terminal_read_action(
+async fn save_terminals_action(
     runtime: &agent_runtime::ChatRuntime,
     action: BuiltinToolPolicyActionDto,
 ) {
     runtime
         .save_security_policy(SaveSecurityPolicyInput {
             builtin_defaults: BuiltinToolDefaultsDto {
-                terminal_read: action,
+                terminals: action,
                 ..Default::default()
             },
             custom_rules: Vec::new(),
             denied_path_patterns: runtime.get_security_policy().denied_path_patterns,
         })
         .await
-        .expect("保存 terminal_read 策略失败");
+        .expect("保存 terminals 策略失败");
 }
 
 fn find_tool_finished_output(
@@ -300,32 +300,31 @@ fn find_tool_finished_output(
 }
 
 #[tokio::test]
-async fn terminal_read_defaults_to_allow_works_in_unbound_sessions_and_honors_ask_and_deny_policy()
-{
+async fn terminals_defaults_to_allow_works_in_unbound_sessions_and_honors_ask_and_deny_policy() {
     let secret = "ghp_0123456789abcdefghijklmnopqrstuvwxyzABCD";
     let (base_url, recorded_reqs) = spawn_sse_server(vec![
-        anthropic_sse_tool_use("tu_list_1", "terminal_list", json!({})),
+        anthropic_sse_tool_use("tu_list_1", "terminals", json!({})),
         anthropic_sse_tool_use(
             "tu_read_1",
-            "terminal_read",
-            json!({ "terminal_id": "term_1", "lines": 40 }),
+            "terminals",
+            json!({ "id": "term_1", "lines": 40 }),
         ),
         anthropic_sse_text("已读取用户终端"),
         anthropic_sse_tool_use(
             "tu_read_ask_1",
-            "terminal_read",
-            json!({ "terminal_id": "term_1", "lines": 20 }),
+            "terminals",
+            json!({ "id": "term_1", "lines": 20 }),
         ),
         anthropic_sse_tool_use(
             "tu_read_ask_2",
-            "terminal_read",
-            json!({ "terminal_id": "term_1", "lines": 20 }),
+            "terminals",
+            json!({ "id": "term_1", "lines": 20 }),
         ),
         anthropic_sse_text("审批后读取完成"),
         anthropic_sse_tool_use(
             "tu_read_deny_1",
-            "terminal_read",
-            json!({ "terminal_id": "term_1", "lines": 20 }),
+            "terminals",
+            json!({ "id": "term_1", "lines": 20 }),
         ),
         anthropic_sse_text("已被策略拒绝"),
     ])
@@ -334,10 +333,10 @@ async fn terminal_read_defaults_to_allow_works_in_unbound_sessions_and_honors_as
     let (tmp, runtime) = make_configured_runtime("unbound-read-policy", base_url).await;
     let ws = tmp.workspace("ws");
 
-    // 1. 默认策略：全部 7 项内置工具均为 Allow（含 terminal_read）
+    // 1. 默认策略：全部 7 项内置工具均为 Allow（含 terminals）
     let defaults = BuiltinToolDefaultsDto::default();
-    assert_eq!(defaults.terminal_read, BuiltinToolPolicyActionDto::Allow);
-    assert_eq!(defaults.terminal_list, BuiltinToolPolicyActionDto::Allow);
+    assert_eq!(defaults.terminals, BuiltinToolPolicyActionDto::Allow);
+    assert_eq!(defaults.exec, BuiltinToolPolicyActionDto::Allow);
 
     // 2. 人类启动全局用户终端并执行含凭据命令
     let tid = create_human_terminal_with_marker(&runtime, &ws, "HUMAN_DEV_LOG_READY", secret).await;
@@ -384,11 +383,11 @@ async fn terminal_read_defaults_to_allow_works_in_unbound_sessions_and_honors_as
             .iter()
             .filter_map(|t| t["name"].as_str())
             .collect();
-        assert_eq!(tool_names, vec!["terminal_list", "terminal_read"]);
+        assert_eq!(tool_names, vec!["terminals"]);
     }
 
-    // 4. 在设置中把 terminal_read 改为 Ask：未绑定会话支持单次与 Always（ToolName）审批
-    save_terminal_read_action(&runtime, BuiltinToolPolicyActionDto::Ask).await;
+    // 4. 在设置中把 terminals 改为 Ask：未绑定会话支持单次与 Always（ToolName）审批
+    save_terminals_action(&runtime, BuiltinToolPolicyActionDto::Ask).await;
     let (ch2, stream2) = capture_channel(None);
     let ack2 = runtime
         .send_message(
@@ -409,7 +408,7 @@ async fn terminal_read_defaults_to_allow_works_in_unbound_sessions_and_honors_as
             ..
         } => {
             assert_eq!(tool_use_id, "tu_read_ask_1");
-            assert_eq!(tool_name, "terminal_read");
+            assert_eq!(tool_name, "terminals");
         }
         other => panic!("期望 ApprovalRequested，实际：{other:?}"),
     }
@@ -421,7 +420,7 @@ async fn terminal_read_defaults_to_allow_works_in_unbound_sessions_and_honors_as
             decision: ApprovalDecisionDto::Always,
             reason: None,
         })
-        .expect("terminal_read 设为 Ask 后应允许在会话内升级为 Always");
+        .expect("terminals 设为 Ask 后应允许在会话内升级为 Always");
     assert!(always_ack.resolved);
     stream2.wait_finished().await;
     let approvals_in_turn2 = stream2
@@ -431,11 +430,11 @@ async fn terminal_read_defaults_to_allow_works_in_unbound_sessions_and_honors_as
         .count();
     assert_eq!(
         approvals_in_turn2, 1,
-        "升级 Always 后同会话第二次 terminal_read 必须自动放行"
+        "升级 Always 后同会话第二次 terminals 必须自动放行"
     );
 
-    // 5. 把 terminal_read 改为 Deny：清空会话记忆并直接拒绝，不触发审批
-    save_terminal_read_action(&runtime, BuiltinToolPolicyActionDto::Deny).await;
+    // 5. 把 terminals 改为 Deny：清空会话记忆并直接拒绝，不触发审批
+    save_terminals_action(&runtime, BuiltinToolPolicyActionDto::Deny).await;
     let (ch3, stream3) = capture_channel(None);
     let _ack3 = runtime
         .send_message(
@@ -470,24 +469,24 @@ async fn terminal_exec_timeout_cancel_and_explicit_outside_cwd_enforce_zero_resi
         // 轮次 1：测试显式越界 cwd 升格 High（禁 Always，Once 放行）+ 拒绝已移除参数 + 短超时自动终止
         anthropic_sse_tool_use(
             "tu_outside",
-            "terminal_exec",
+            "exec",
             json!({ "command": "echo outside_ok", "cwd": ".." }),
         ),
         anthropic_sse_tool_use(
             "tu_bad_param",
-            "terminal_exec",
+            "exec",
             json!({ "command": "echo nope", "background": true }),
         ),
         anthropic_sse_tool_use(
             "tu_timeout",
-            "terminal_exec",
+            "exec",
             json!({ "command": sleep_cmd(&shell, 20), "timeout_ms": 1_000 }),
         ),
         anthropic_sse_text("轮次 1 收尾"),
         // 轮次 2：长耗时命令执行中途 cancel_run
         anthropic_sse_tool_use(
             "tu_cancel",
-            "terminal_exec",
+            "exec",
             json!({ "command": sleep_cmd(&shell, 20), "timeout_ms": 20_000 }),
         ),
     ])
@@ -578,7 +577,7 @@ async fn terminal_exec_timeout_cancel_and_explicit_outside_cwd_enforce_zero_resi
         Some(ToolResultContentDto::Text { text }) => text.as_str(),
         _ => "",
     };
-    assert!(timeout_text.contains("超时"), "{timeout_text}");
+    assert!(timeout_text.contains("timeout "), "{timeout_text}");
     assert!(runtime.terminal_list_sessions().unwrap().is_empty());
 
     // 轮次 2：工具运行中途取消
@@ -626,5 +625,69 @@ async fn terminal_exec_timeout_cancel_and_explicit_outside_cwd_enforce_zero_resi
     )));
     assert!(runtime.terminal_list_sessions().unwrap().is_empty());
 
+    runtime.shutdown_terminals();
+}
+
+#[tokio::test]
+async fn exec_spill_log_persists_per_session_and_is_deleted_on_delete_session() {
+    let shell = host_shell();
+    let flood_cmd = if matches!(shell.kind, ShellKind::Pwsh | ShellKind::WindowsPowerShell) {
+        "[Console]::Out.WriteLine('SPILL_START'); $line = 'X' * 120; 1..450 | ForEach-Object { [Console]::Out.WriteLine($line) }; [Console]::Out.WriteLine('SPILL_END')"
+    } else {
+        "awk 'BEGIN { print \"SPILL_START\"; for (i = 0; i < 450; i++) printf \"%0120d\\n\", i; print \"SPILL_END\" }'"
+    };
+    let (base_url, _reqs) = spawn_sse_server(vec![
+        anthropic_sse_tool_use("tu_spill_1", "exec", json!({ "command": flood_cmd })),
+        anthropic_sse_text("完成大输出"),
+    ])
+    .await;
+
+    let (tmp, runtime) = make_configured_runtime("spill-cleanup", base_url).await;
+    let ws = tmp.workspace("ws");
+
+    let (ch, stream) = capture_channel(None);
+    let ack = runtime
+        .send_message(
+            SendMessageInput {
+                session_id: None,
+                content: "运行海量输出命令".into(),
+                workspace_root: Some(ws.to_string_lossy().into_owned()),
+            },
+            ch,
+        )
+        .await
+        .expect("发起运行失败");
+    stream.wait_finished().await;
+
+    let out = find_tool_finished_output(&stream.snapshot(), "tu_spill_1");
+    assert!(!out.is_error);
+    let out_text = match out.content.first() {
+        Some(ToolResultContentDto::Text { text }) => text.as_str(),
+        _ => "",
+    };
+    let marker = "full log saved to ";
+    let idx = out_text
+        .find(marker)
+        .unwrap_or_else(|| panic!("应包含溢写路径提示: {out_text}"));
+    let rest = &out_text[idx + marker.len()..];
+    let log_path_str = rest
+        .split(" (use read")
+        .next()
+        .expect("应可提取溢写日志路径");
+    let log_path = std::path::PathBuf::from(log_path_str);
+    assert!(log_path.is_file(), "溢写日志文件必须真实落盘: {log_path:?}");
+    let log_dir = log_path.parent().expect("应有父目录").to_path_buf();
+
+    let deleted = runtime
+        .delete_session(SessionIdInput {
+            session_id: ack.session_id.clone(),
+        })
+        .await
+        .expect("删除会话失败");
+    assert!(deleted.deleted);
+    assert!(
+        !log_dir.exists(),
+        "delete_session 后必须清理该会话的受控执行日志目录: {log_dir:?}"
+    );
     runtime.shutdown_terminals();
 }

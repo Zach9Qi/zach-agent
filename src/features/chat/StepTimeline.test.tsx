@@ -268,7 +268,7 @@ describe("StepTimeline", () => {
           {
             id: "s:step:0",
             stepIndex: 0,
-            toolCalls: [{ toolUseId: "tu-g", toolName: "grep", arguments: { pattern: "unwrap" }, status: "cancelled" }],
+            toolCalls: [{ toolUseId: "tu-g", toolName: "code_scan", arguments: { pattern: "unwrap" }, status: "cancelled" }],
             status: "cancelled",
           },
         ]}
@@ -276,9 +276,9 @@ describe("StepTimeline", () => {
       />,
     );
     expect(screen.getByRole("button", { name: /已停止 1 步/ })).toHaveAttribute("aria-expanded", "true");
-    const toolRow = screen.getByRole("button", { name: /^grep unwrap/ });
+    const toolRow = screen.getByRole("button", { name: /^code_scan unwrap/ });
     await userEvent.click(toolRow);
-    const detail = screen.getByRole("region", { name: "grep unwrap 的详情" });
+    const detail = screen.getByRole("region", { name: "code_scan unwrap 的详情" });
     expect(detail).toHaveTextContent("已中止");
     expect(detail).not.toHaveTextContent("无输出");
   });
@@ -291,18 +291,18 @@ describe("StepTimeline", () => {
           {
             id: "r:step:0",
             stepIndex: 0,
-            toolCalls: [{ toolUseId: "t", toolName: "grep", arguments: { pattern: "unwrap" }, status: "running" }],
+            toolCalls: [{ toolUseId: "t", toolName: "code_scan", arguments: { pattern: "unwrap" }, status: "running" }],
             status: "running",
           },
         ]}
-        summary="正在执行 grep unwrap"
+        summary="正在执行 code_scan unwrap"
       />,
     );
-    expect(screen.getByRole("button", { name: /正在执行 grep unwrap/ })).toHaveAttribute("aria-expanded", "true");
-    const toolRow = screen.getByRole("button", { name: /^grep unwrap/ });
+    expect(screen.getByRole("button", { name: /正在执行 code_scan unwrap/ })).toHaveAttribute("aria-expanded", "true");
+    const toolRow = screen.getByRole("button", { name: /^code_scan unwrap/ });
     expect(toolRow.querySelector(".animate-breathe")).not.toBeNull();
     await userEvent.click(toolRow);
-    expect(screen.getByRole("region", { name: "grep unwrap 的详情" })).toHaveTextContent("执行中");
+    expect(screen.getByRole("region", { name: "code_scan unwrap 的详情" })).toHaveTextContent("执行中");
   });
 
   it("内置工具行显示中文动作、精简目标与对应图标，展开区名称为“动作 目标 的详情”", async () => {
@@ -315,7 +315,7 @@ describe("StepTimeline", () => {
             toolCalls: [
               {
                 toolUseId: "b-1",
-                toolName: "file_read",
+                toolName: "read",
                 arguments: { path: "src/main.tsx", offset: 1, limit: 200 },
                 output: { content: [{ type: "text", text: "1| import x" }], isError: false },
                 durationMs: 3,
@@ -323,7 +323,7 @@ describe("StepTimeline", () => {
               },
               {
                 toolUseId: "b-2",
-                toolName: "file_list",
+                toolName: "find",
                 arguments: { path: "." },
                 output: { content: [{ type: "text", text: "src/" }], isError: false },
                 durationMs: 2,
@@ -331,9 +331,9 @@ describe("StepTimeline", () => {
               },
               {
                 toolUseId: "b-3",
-                toolName: "terminal_exec",
+                toolName: "exec",
                 arguments: { command: "cargo test" },
-                output: { content: [{ type: "text", text: "exit_code: 0\nstdout:\nok\n" }], isError: false },
+                output: { content: [{ type: "text", text: "exit 0\nok\n" }], isError: false },
                 durationMs: 900,
                 status: "completed",
               },
@@ -347,14 +347,14 @@ describe("StepTimeline", () => {
     await userEvent.click(screen.getByRole("button", { name: /已完成 1 步/ }));
 
     const readRow = screen.getByRole("button", { name: /^读取 src\/main\.tsx · 第 1–200 行/ });
-    expect(readRow).not.toHaveTextContent("file_read");
+    expect(readRow).not.toHaveTextContent("read");
     expect(screen.getByRole("button", { name: /^列出 工作区根目录/ })).toBeVisible();
     const execRow = screen.getByRole("button", { name: /^运行 cargo test/ });
 
     await userEvent.click(execRow);
     const detail = screen.getByRole("region", { name: "运行 cargo test 的详情" });
     expect(detail).toHaveAttribute("data-inline-terminal");
-    expect(detail).not.toHaveTextContent("terminal_exec");
+    expect(detail).not.toHaveTextContent("exec");
     expect(detail.querySelector("[data-inline-terminal-prompt]")).not.toBeNull();
     expect(detail).toHaveTextContent("cargo test");
     expect(detail).not.toHaveTextContent("退出码 0");
@@ -362,7 +362,7 @@ describe("StepTimeline", () => {
     expect(within(detail).queryByRole("alert")).toBeNull();
   });
 
-  it("terminal_exec 报错时说明行为解析出的“退出码 1”；解析失败回退出参首行", async () => {
+  it("exec 报错时说明行为解析出的“退出码 1”；解析失败回退出参首行", async () => {
     render(
       <StepTimeline
         steps={[
@@ -372,15 +372,15 @@ describe("StepTimeline", () => {
             toolCalls: [
               {
                 toolUseId: "e-1",
-                toolName: "terminal_exec",
+                toolName: "exec",
                 arguments: { command: "cargo test" },
-                output: { content: [{ type: "text", text: "exit_code: 1\nstderr:\nerror: 1 failed\n" }], isError: true },
+                output: { content: [{ type: "text", text: "exit 1\nerror: 1 failed\n" }], isError: true },
                 durationMs: 1200,
                 status: "error",
               },
               {
                 toolUseId: "e-2",
-                toolName: "terminal_exec",
+                toolName: "exec",
                 arguments: { command: "rm -rf /" },
                 output: { content: [{ type: "text", text: "命令命中内置高危拦截基线\n详情" }], isError: true },
                 durationMs: 1,
@@ -418,9 +418,9 @@ describe("StepTimeline", () => {
             toolCalls: [
               {
                 toolUseId: "c-1",
-                toolName: "terminal_exec",
+                toolName: "exec",
                 arguments: { command: "sleep 60" },
-                output: { content: [{ type: "text", text: "exit_code: 1" }], isError: true },
+                output: { content: [{ type: "text", text: "exit 1" }], isError: true },
                 status: "cancelled",
               },
             ],
@@ -441,17 +441,17 @@ describe("StepTimeline", () => {
   });
 
   it("同一内置工具调用分别来自历史 DTO 与实时归并时，行文字与展开区文字完全相同", async () => {
-    const args = { path: "src/lib.rs", old_string: "fn a() {\n  old();\n}", new_string: "fn a() {\n  new();\n}" };
-    const output = { content: [{ type: "text" as const, text: "已在 src/lib.rs 中替换 1 处匹配（共 20 字节）" }], isError: false };
+    const args = { path: "src/lib.rs", edits: [{ old: "fn a() {\n  old();\n}", new: "fn a() {\n  new();\n}" }] };
+    const output = { content: [{ type: "text" as const, text: "edited src/lib.rs (1 edit(s), +1 -1)" }], isError: false };
     const history: TraceStepDto = {
       id: "run-h:step:0",
       stepIndex: 0,
-      toolCalls: [{ toolUseId: "h-1", toolName: "file_edit", arguments: args, output, durationMs: 5, status: "completed" }],
+      toolCalls: [{ toolUseId: "h-1", toolName: "edit", arguments: args, output, durationMs: 5, status: "completed" }],
       status: "completed",
     };
     const live = [
-      { type: "tool_call_started", stepIndex: 0, toolUseId: "h-1", toolName: "file_edit", arguments: args },
-      { type: "tool_call_finished", stepIndex: 0, toolUseId: "h-1", toolName: "file_edit", output, durationMs: 5 },
+      { type: "tool_call_started", stepIndex: 0, toolUseId: "h-1", toolName: "edit", arguments: args },
+      { type: "tool_call_finished", stepIndex: 0, toolUseId: "h-1", toolName: "edit", output, durationMs: 5 },
     ] satisfies ChatStreamEvent[];
     const liveSteps = live.reduce<TimelineStep[]>((steps, event) => applyStepEvent(steps, "run-h", event), []);
 
@@ -472,7 +472,7 @@ describe("StepTimeline", () => {
     expect(fromHistory.detail).toContain("+   new();");
   });
 
-  it("运行中 terminal_exec 随流式时间轴自动展开显示实时输出与截断提示，结束后外层收折、点开外层即全步展开并按需查看最终输出", async () => {
+  it("运行中 exec 随流式时间轴自动展开显示实时输出与截断提示，结束后外层收折、点开外层即全步展开并按需查看最终输出", async () => {
     const runningSteps: TimelineStep[] = [
       {
         id: "r-live:step:0",
@@ -480,7 +480,7 @@ describe("StepTimeline", () => {
         toolCalls: [
           {
             toolUseId: "tu-term",
-            toolName: "terminal_exec",
+            toolName: "exec",
             arguments: { command: "cargo test" },
             status: "running",
             liveOutput: {
@@ -497,7 +497,7 @@ describe("StepTimeline", () => {
       <StepTimeline running status="streaming" steps={runningSteps} summary="正在运行 cargo test" />,
     );
 
-    // T-036：流式期间外层与当前步默认展开，运行中 terminal_exec 立即自动展开显示实时文本与截断提示。
+    // T-036：流式期间外层与当前步默认展开，运行中 exec 立即自动展开显示实时文本与截断提示。
     const capsule = screen.getByRole("button", { name: /正在运行 cargo test/ });
     expect(capsule).toHaveAttribute("aria-expanded", "true");
     const execRow = screen.getByRole("button", { name: /^运行 cargo test/ });
@@ -517,8 +517,8 @@ describe("StepTimeline", () => {
       type: "tool_call_finished",
       stepIndex: 0,
       toolUseId: "tu-term",
-      toolName: "terminal_exec",
-      output: { content: [{ type: "text", text: "exit_code: 0\nstdout:\nall passed\n" }], isError: false },
+      toolName: "exec",
+      output: { content: [{ type: "text", text: "exit 0\nall passed\n" }], isError: false },
       durationMs: 420,
     });
     rerender(<StepTimeline status="completed" steps={finishedSteps} summary="已完成 1 步" />);
@@ -536,7 +536,7 @@ describe("StepTimeline", () => {
     expect(finalDetail).toHaveTextContent("all passed");
   });
 
-  it("用户手动收起运行中的 terminal_exec 行后，后续增量不会重新抢夺展开状态", async () => {
+  it("用户手动收起运行中的 exec 行后，后续增量不会重新抢夺展开状态", async () => {
     const stepWith = (text: string): TimelineStep[] => [
       {
         id: "r-manual:step:0",
@@ -544,7 +544,7 @@ describe("StepTimeline", () => {
         toolCalls: [
           {
             toolUseId: "tu-term",
-            toolName: "terminal_exec",
+            toolName: "exec",
             arguments: { command: "npm test" },
             status: "running",
             liveOutput: { text, truncated: false },
@@ -573,7 +573,7 @@ describe("StepTimeline", () => {
         toolCalls: [
           {
             toolUseId: "tu-term",
-            toolName: "terminal_exec",
+            toolName: "exec",
             arguments: { command: "cargo check" },
             status: "running",
             liveOutput: { text: "Checking agent-core\n", truncated: false },

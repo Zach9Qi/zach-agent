@@ -205,6 +205,105 @@ pub(crate) fn optional_bool(
         .ok_or_else(|| format!("参数 `{key}` 必须为布尔值"))
 }
 
+/// 拒绝不在 `allowed` 列表内的未知参数（与 schema `additionalProperties: false` 一致）。
+pub(crate) fn reject_unknown_keys(
+    obj: &Map<String, Value>,
+    allowed: &[&str],
+    tool_name: &str,
+) -> Result<(), String> {
+    for key in obj.keys() {
+        if !allowed.contains(&key.as_str()) {
+            return Err(format!("unknown argument `{key}` for `{tool_name}`"));
+        }
+    }
+    Ok(())
+}
+
+/// 提取可选字符串参数（缺省或 `null` 返回 `Ok(None)`）。
+pub(crate) fn optional_string(
+    obj: &Map<String, Value>,
+    key: &str,
+) -> Result<Option<String>, String> {
+    let Some(val) = obj.get(key) else {
+        return Ok(None);
+    };
+    if val.is_null() {
+        return Ok(None);
+    }
+    val.as_str()
+        .map(|s| Some(s.to_owned()))
+        .ok_or_else(|| format!("argument `{key}` must be a string"))
+}
+
+/// 提取可选非负整数参数（`>= 0`，缺省或 `null` 取 `default`）。
+pub(crate) fn optional_non_negative_usize(
+    obj: &Map<String, Value>,
+    key: &str,
+    default: usize,
+) -> Result<usize, String> {
+    let Some(val) = obj.get(key) else {
+        return Ok(default);
+    };
+    if val.is_null() {
+        return Ok(default);
+    }
+    let Some(n) = val.as_u64() else {
+        return Err(format!("argument `{key}` must be a non-negative integer"));
+    };
+    Ok(usize::try_from(n).unwrap_or(usize::MAX))
+}
+
+/// 优先返回工作区相对路径，区外路径返回剥离逐字前缀后的规范路径字符串。
+pub(crate) fn display_rel_or_abs(relative: Option<&str>, path: &Path) -> String {
+    match relative.filter(|r| !r.is_empty()) {
+        Some(rel) => rel.to_owned(),
+        None => strip_display_path(path).to_string_lossy().into_owned(),
+    }
+}
+
+/// 将 `\r\n` 统一归一为 `\n`。
+pub(crate) fn normalize_to_lf(text: &str) -> String {
+    text.replace("\r\n", "\n")
+}
+
+/// 统计文本逻辑行数（空串为 0，末尾单独换行不额外计空行）。
+pub(crate) fn count_lines(text: &str) -> usize {
+    if text.is_empty() {
+        return 0;
+    }
+    let lf = normalize_to_lf(text);
+    let count = lf.split('\n').count();
+    if lf.ends_with('\n') {
+        count.saturating_sub(1).max(1)
+    } else {
+        count
+    }
+}
+
+/// 单行超长字符截断，超出 `max_chars` 后追加 `...[+{N} chars]`。
+pub(crate) fn truncate_single_line_chars(line: &str, max_chars: usize) -> String {
+    let total_chars = line.chars().count();
+    if total_chars <= max_chars {
+        return line.to_owned();
+    }
+    let prefix: String = line.chars().take(max_chars).collect();
+    format!("{prefix}...[+{} chars]", total_chars - max_chars)
+}
+
+/// 统计文本中的 ASCII 字符数与非 ASCII 字符数，供增量 Token 预算检查复用。
+pub(crate) fn count_char_classes(text: &str) -> (u64, u64) {
+    let mut ascii = 0u64;
+    let mut non_ascii = 0u64;
+    for ch in text.chars() {
+        if ch.is_ascii() {
+            ascii += 1;
+        } else {
+            non_ascii += 1;
+        }
+    }
+    (ascii, non_ascii)
+}
+
 /// 在存在 Tokio 运行时时卸载阻塞文件 I/O 至 `spawn_blocking` 并与 `CancelToken` 竞态；
 /// 若调用方处于无 Tokio 运行时的同步/自定义执行器环境中则直接协作执行，避免 panic。
 pub(crate) async fn run_blocking_cancellable<F>(

@@ -641,7 +641,7 @@ describe("App 桌面工作台：流式对话、步骤时间轴与进度投影", 
       type: "tool_call_started",
       stepIndex: 0,
       toolUseId: "tu-bg",
-      toolName: "terminal_exec",
+      toolName: "exec",
       arguments: { command: "cargo check" },
     });
 

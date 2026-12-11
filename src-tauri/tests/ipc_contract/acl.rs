@@ -160,13 +160,13 @@ fn all_acl_command_fixtures() -> Vec<(&'static str, Value)> {
             json!({
                 "input": {
                     "builtinDefaults": {
-                        "fileRead": "allow",
-                        "fileList": "allow",
-                        "fileWrite": "ask",
-                        "fileEdit": "ask",
-                        "terminalExec": "ask",
-                        "terminalList": "allow",
-                        "terminalRead": "allow"
+                        "read": "allow",
+                        "write": "ask",
+                        "edit": "ask",
+                        "grep": "allow",
+                        "find": "allow",
+                        "exec": "ask",
+                        "terminals": "allow"
                     },
                     "customRules": [],
                     "deniedPathPatterns": []
@@ -389,13 +389,13 @@ fn acl_allows_config_provider_shell_and_policy_commands_from_main_local_origin()
             json!({
                 "input": {
                     "builtinDefaults": {
-                        "fileRead": "allow",
-                        "fileList": "allow",
-                        "fileWrite": "ask",
-                        "fileEdit": "ask",
-                        "terminalExec": "ask",
-                        "terminalList": "allow",
-                        "terminalRead": "allow"
+                        "read": "allow",
+                        "write": "ask",
+                        "edit": "ask",
+                        "grep": "allow",
+                        "find": "allow",
+                        "exec": "ask",
+                        "terminals": "allow"
                     },
                     "customRules": [],
                     "deniedPathPatterns": ["**/.env"]

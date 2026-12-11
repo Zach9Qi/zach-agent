@@ -302,7 +302,7 @@ for (const scheme of DUAL_SCHEMES) {
                   type: "tool_call_started",
                   stepIndex: 0,
                   toolUseId: "tu-live",
-                  toolName: "terminal_exec",
+                  toolName: "exec",
                   arguments: { command: "cargo build", cwd: "crates/agent-core" },
                 },
               },

@@ -95,6 +95,8 @@ pub struct TerminalConfig {
     /// 可选自定义原始继承环境变量源（默认 `None` 使用 `std::env::vars_os()`；
     /// 注入的键值仍经过同一套敏感键过滤与非交互覆盖，便于零 `unsafe` 测试环境隔离）。
     pub base_env: Option<Vec<(OsString, OsString)>>,
+    /// 命令输出超限时写入全量脱敏纯文本溢写日志的受控只读目录（按会话隔离）。
+    pub spill_log_dir: Option<PathBuf>,
 }
 
 impl TerminalConfig {
@@ -112,6 +114,7 @@ impl TerminalConfig {
             max_timeout_ms: DEFAULT_MAX_TIMEOUT_MS,
             enable_high_risk_baseline: true,
             base_env: None,
+            spill_log_dir: None,
         }
     }
 
@@ -191,6 +194,13 @@ impl TerminalConfig {
     #[must_use]
     pub fn with_base_env(mut self, env: impl IntoIterator<Item = (OsString, OsString)>) -> Self {
         self.base_env = Some(env.into_iter().collect());
+        self
+    }
+
+    /// 配置命令输出超限时全量脱敏日志的受控溢写目录（供 `read` 分页查阅）。
+    #[must_use]
+    pub fn with_spill_log_dir(mut self, dir: impl Into<PathBuf>) -> Self {
+        self.spill_log_dir = Some(dir.into());
         self
     }
 

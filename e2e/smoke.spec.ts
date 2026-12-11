@@ -1302,13 +1302,13 @@ for (const scheme of DUAL_SCHEMES) {
                   toolCalls: [
                     {
                       toolUseId: "tu-hist",
-                      toolName: "terminal_exec",
+                      toolName: "exec",
                       arguments: { command: "cargo test -p terminal-pty" },
                       output: {
                         content: [
                           {
                             type: "text",
-                            text: "exit_code: 0\nstdout:\ntest result: ok. 26 passed",
+                            text: "exit 0\ntest result: ok. 26 passed",
                           },
                         ],
                         isError: false,
@@ -1396,7 +1396,7 @@ for (const scheme of DUAL_SCHEMES) {
       await expect(histInline.locator('[data-cmd-token="cmdlet"]')).toHaveText("cargo");
       await expect(histInline).not.toContainText("退出码 0");
       await expect(histInline).toContainText("test result: ok. 26 passed");
-      await expect(histInline).not.toContainText("terminal_exec");
+      await expect(histInline).not.toContainText("exec");
       await expect(histInline).not.toContainText("\x1b");
       await expect(histInline.locator("[data-ansi-styled]").first()).toHaveText("test result: ok.");
       await expect(histInline.getByRole("button", { name: "复制命令" })).toBeVisible();
@@ -1415,7 +1415,7 @@ for (const scheme of DUAL_SCHEMES) {
       expect(Number.parseFloat(histStyle.lineHeight)).toBeCloseTo(19.5, 0);
       await expect(page.locator("[data-open-terminal]")).toHaveCount(0);
 
-      // 3. 发起新轮次执行 terminal_exec：流式输出折叠 \r 并保留 ANSI 色彩，不自动弹开右栏也不生成 Agent 标签。
+      // 3. 发起新轮次执行 exec：流式输出折叠 \r 并保留 ANSI 色彩，不自动弹开右栏也不生成 Agent 标签。
       await sendChatMessage(page, "再执行一次单元测试");
       await emitMockEvent(page, "run-live-exec", {
         sessionId: "sess-link",
@@ -1432,7 +1432,7 @@ for (const scheme of DUAL_SCHEMES) {
         type: "tool_call_started",
         stepIndex: 0,
         toolUseId: "tu-live",
-        toolName: "terminal_exec",
+        toolName: "exec",
         arguments: { command: "cargo test -p security-redact" },
       });
       await emitMockEvent(page, "run-live-exec", {
@@ -1460,9 +1460,9 @@ for (const scheme of DUAL_SCHEMES) {
         type: "tool_call_finished",
         stepIndex: 0,
         toolUseId: "tu-live",
-        toolName: "terminal_exec",
+        toolName: "exec",
         output: {
-          content: [{ type: "text", text: "exit_code: 0\nstdout:\nrunning 18 tests\nall passed" }],
+          content: [{ type: "text", text: "exit 0\nrunning 18 tests\nall passed" }],
           isError: false,
           displayText: "\x1b[32mrunning 18 tests\x1b[0m\nall passed",
         },

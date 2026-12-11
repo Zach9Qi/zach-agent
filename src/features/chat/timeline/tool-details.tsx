@@ -1,12 +1,13 @@
 // 内置工具展开区的渲染组件；按工具解析入参与出参的逻辑在 tool-presenters.tsx。
 // 普通工具展开区外层已是 bg-surface-subtle 等宽限高块（patterns.md 第 4 节）；
-// terminal_exec 使用独立 bg-terminal-bg 内嵌只读终端面，直接对齐右侧真终端色板且零框套框（T-094）。
+// exec 使用独立 bg-terminal-bg 内嵌只读终端面，直接对齐右侧真终端色板且零框套框（T-094）。
 
 import { Check, Copy } from "lucide-react";
 import { Fragment, useLayoutEffect, useRef, type ReactNode } from "react";
 
 import { cn } from "@/lib/cn";
-import type { DiffLine } from "@/lib/line-diff";
+import { diffLines, type DiffLine } from "@/lib/line-diff";
+import type { EditOp } from "@/shared/builtin-tools";
 import { useCopyFeedback } from "@/lib/ui/use-copy-feedback";
 import type { LiveOutput } from "@/types/ui-chat";
 
@@ -145,6 +146,44 @@ export function DiffBlock({
         </span>
       ))}
     </pre>
+  );
+}
+
+/** 共用多段 edit 变更渲染：逐段计算按行 LCS diff，超限单段自动降级原文/新文对照。 */
+export function EditOpsDiff({
+  ops,
+  containerClassName,
+  fallbackTextClassName = "whitespace-pre-wrap",
+}: {
+  ops: readonly EditOp[];
+  containerClassName?: string;
+  fallbackTextClassName?: string;
+}) {
+  return (
+    <div className={containerClassName}>
+      {ops.map((op, idx) => {
+        const lines = diffLines(op.old, op.new);
+        return (
+          <div key={idx} className={idx > 0 ? "mt-2 border-t border-hairline pt-2" : undefined}>
+            {ops.length > 1 && (
+              <p className="font-sans text-meta text-fg-secondary">
+                第 {idx + 1} 处{op.all ? "（全部替换）" : ""}
+              </p>
+            )}
+            {lines ? (
+              <DiffBlock lines={lines} className={idx === 0 && ops.length === 1 ? "whitespace-pre-wrap" : "mt-1 whitespace-pre-wrap"} />
+            ) : (
+              <div>
+                <Caption>原文</Caption>
+                <pre className={fallbackTextClassName}>{op.old}</pre>
+                <Caption>新文</Caption>
+                <pre className={fallbackTextClassName}>{op.new}</pre>
+              </div>
+            )}
+          </div>
+        );
+      })}
+    </div>
   );
 }
 

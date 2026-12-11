@@ -23,8 +23,8 @@ use serde_json::{Value, json};
 use tempfile::TempDir;
 use tokio::sync::Notify;
 use tool_terminal::{
-    MAX_OUTPUT_BYTES, MAX_STREAM_CAPTURE_BYTES, OutsidePolicy, ResolvedShell, ShellKind,
-    TERMINAL_TOOL_NAME, TerminalConfig, TerminalTool,
+    MAX_DISPLAY_BYTES, MAX_OUTPUT_BYTES, MAX_OUTPUT_TOKENS, MAX_STREAM_CAPTURE_BYTES,
+    OutsidePolicy, ResolvedShell, ShellKind, TOOL_EXEC, TerminalConfig, TerminalTool,
 };
 
 /// 共享 shell 夹具：Windows 取 Windows PowerShell 5.1 固定路径（PowerShell 5.1 与 7 都能运行本文件的命令），
@@ -46,7 +46,7 @@ fn make_call(arguments: Value) -> ToolCallContext {
         session_id: "sess_it".into(),
         step_index: 0,
         tool_use_id: "call_it".into(),
-        tool_name: TERMINAL_TOOL_NAME.into(),
+        tool_name: TOOL_EXEC.into(),
         arguments,
     }
 }
@@ -345,7 +345,7 @@ async fn executes_stdout_stderr_quotes_pipes_short_circuit_relative_cwd_and_nonz
         .expect("stdout/stderr 命令不应抛出宿主错误");
     assert!(!out.is_error, "正常命令应返回 is_error = false: {out:?}");
     let text = output_text(&out);
-    assert!(text.contains("exit_code: 0"), "{text}");
+    assert!(text.contains("exit 0"), "{text}");
     assert!(text.contains("out-line"), "{text}");
     assert!(text.contains("err-line"), "{text}");
 
@@ -438,7 +438,7 @@ async fn executes_stdout_stderr_quotes_pipes_short_circuit_relative_cwd_and_nonz
         .expect("非 0 退出码应返回 ToolOutput");
     assert!(out.is_error, "非 0 退出码必须置 is_error = true");
     let text = output_text(&out);
-    assert!(text.contains("exit_code: 7"), "{text}");
+    assert!(text.contains("exit 7"), "{text}");
     assert!(text.contains("failing-msg"), "{text}");
 }
 
@@ -542,20 +542,24 @@ async fn stdin_waiting_command_times_out_cleanly_in_ephemeral_pty() {
     .expect("命令超时不应抛出宿主错误");
 
     assert!(out.is_error, "{out:?}");
-    assert!(output_text(&out).contains("超时"), "{out:?}");
+    assert!(output_text(&out).contains("timeout "), "{out:?}");
 }
 
 #[tokio::test]
-async fn massive_output_above_1mib_is_truncated_within_64kib_without_deadlock() {
+async fn massive_output_above_1mib_is_truncated_and_spills_full_log_without_deadlock() {
     let temp = TempDir::new().expect("创建临时目录失败");
-    let tool =
-        TerminalTool::new(TerminalConfig::new(temp.path(), test_shell())).expect("初始化工具失败");
+    let spill_dir = temp.path().join("exec_spill");
+    let tool = TerminalTool::new(
+        TerminalConfig::new(temp.path(), test_shell()).with_spill_log_dir(&spill_dir),
+    )
+    .expect("初始化工具失败");
     let cancel = CancelSource::new();
 
+    // 1. 超过 1 MiB 洪峰输出：无死锁、模型侧 <= 32 KiB / 10k tokens、保留尾部并溢写完整日志
     let flood_cmd = if cfg!(windows) {
-        "$s = 'A' * 65536; 1..20 | ForEach-Object { [Console]::Out.Write($s) }; 1..4 | ForEach-Object { [Console]::Error.Write($s) }"
+        "$s = 'A' * 65536; 1..20 | ForEach-Object { [Console]::Out.Write($s) }; 1..4 | ForEach-Object { [Console]::Error.Write($s) }; [Console]::Out.WriteLine('TAIL_FLOOD_MARKER')"
     } else {
-        "awk 'BEGIN { s = \"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA\"; s = s s s s s s s s s s s s s s s s; for (i = 0; i < 1200; i++) print s; for (i = 0; i < 250; i++) print s > \"/dev/stderr\" }'"
+        "awk 'BEGIN { s = \"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA\"; s = s s s s s s s s s s s s s s s s; for (i = 0; i < 1200; i++) print s; for (i = 0; i < 250; i++) print s > \"/dev/stderr\"; print \"TAIL_FLOOD_MARKER\" }'"
     };
 
     let out = tokio::time::timeout(
@@ -573,31 +577,65 @@ async fn massive_output_above_1mib_is_truncated_within_64kib_without_deadlock() 
     assert!(!out.is_error, "{out:?}");
     let text = output_text(&out);
     assert!(
-        text.len() <= MAX_OUTPUT_BYTES,
-        "最终输出 {} 字节超过 64 KiB 上限",
+        text.len() <= MAX_OUTPUT_BYTES
+            && agent_core::estimate_text_tokens(&text) <= MAX_OUTPUT_TOKENS,
+        "最终输出 {} 字节超过 32 KiB / 10k tokens 上限",
         text.len()
     );
-    assert!(text.contains("[输出已截断：丢弃了 "), "{text}");
+    assert!(text.contains("TAIL_FLOOD_MARKER"), "{text}");
+    assert!(
+        text.contains("[truncated: ") && text.contains("full log saved to "),
+        "{text}"
+    );
     if let Some(display) = out.display_text.as_deref() {
         assert!(
-            display.len() <= MAX_OUTPUT_BYTES,
+            display.len() <= MAX_DISPLAY_BYTES,
             "display_text {} 字节超过 64 KiB 上限",
             display.len()
         );
     }
 
-    let marker_start = text
-        .rfind("[输出已截断：丢弃了 ")
-        .expect("必须存在截断标记");
-    let rest = &text[marker_start + "[输出已截断：丢弃了 ".len()..];
-    let digits = rest
-        .split_whitespace()
-        .next()
-        .expect("截断标记应包含字节数");
-    let discarded: usize = digits.parse().expect("丢弃字节数必须为有效整数");
+    let marker_start = text.rfind("[truncated: ").expect("必须存在截断标记");
+    let rest = &text[marker_start + "[truncated: ".len()..];
+    let bytes_token = rest.split('B').next().expect("截断标记应包含字节数");
+    let discarded: usize = bytes_token.parse().expect("丢弃字节数必须为有效整数");
     assert!(
         discarded > 0,
-        "海量输出经虚拟终端回滚截断后丢弃字节数必须大于 0，实际 {discarded}"
+        "海量输出经单级截断后丢弃字节数必须大于 0，实际 {discarded}"
+    );
+    let spill_files: Vec<_> = fs::read_dir(&spill_dir)
+        .expect("溢写目录应存在")
+        .filter_map(Result::ok)
+        .collect();
+    assert_eq!(spill_files.len(), 1, "应落盘 1 份全量脱敏溢写日志");
+    let spilled_raw = fs::read_to_string(spill_files[0].path()).expect("读取溢写日志失败");
+    assert!(spilled_raw.len() > MAX_OUTPUT_BYTES);
+    assert!(spilled_raw.contains("TAIL_FLOOD_MARKER"));
+
+    // 2. ~60 KiB 输出（在虚拟终端回滚窗口内）：单级裁剪应同时保留头部 2 KiB、尾部堆栈与完整溢写文件
+    let head_tail_cmd = if cfg!(windows) {
+        "[Console]::Out.WriteLine('HEAD_60K_MARKER'); $line = 'B' * 100; 1..600 | ForEach-Object { [Console]::Out.WriteLine($line) }; [Console]::Out.WriteLine('TAIL_60K_MARKER')"
+    } else {
+        "awk 'BEGIN { print \"HEAD_60K_MARKER\"; for (i = 0; i < 600; i++) printf \"%0100d\\n\", i; print \"TAIL_60K_MARKER\" }'"
+    };
+    let ht_out = tokio::time::timeout(
+        Duration::from_secs(15),
+        tool.execute(
+            make_call(json!({ "command": head_tail_cmd })),
+            cancel.token(),
+            agent_core::ToolProgress::noop(),
+        ),
+    )
+    .await
+    .expect("60 KiB 输出不应超时")
+    .expect("不应抛出宿主错误");
+    assert!(!ht_out.is_error, "{ht_out:?}");
+    let ht_text = output_text(&ht_out);
+    assert!(
+        ht_text.len() <= MAX_OUTPUT_BYTES
+            && ht_text.contains("HEAD_60K_MARKER")
+            && ht_text.contains("TAIL_60K_MARKER"),
+        "{ht_text}"
     );
 }
 
@@ -628,7 +666,10 @@ async fn timeout_kills_child_and_grandchild_process_tree() {
 
     assert!(out.is_error, "超时必须返回 is_error = true");
     let text = output_text(&out);
-    assert!(text.contains("超时"), "超时输出必须包含明确提示: {text}");
+    assert!(
+        text.contains("timeout "),
+        "超时输出必须包含明确提示: {text}"
+    );
 
     let pids = wait_for_recorded_pids(&pid_file, Duration::from_secs(4)).await;
     assert_all_pids_exited(&pids, Duration::from_secs(5)).await;
@@ -682,7 +723,7 @@ async fn agent_runtime_race_cancel_drops_execute_future_and_kills_grandchild_tre
 
     let provider = ScriptedProvider::new(vec![tool_use_turn(
         "call_long_cmd",
-        TERMINAL_TOOL_NAME,
+        TOOL_EXEC,
         &json!({ "command": cmd }),
     )]);
     let tool = Arc::new(
@@ -814,7 +855,7 @@ async fn agent_runtime_with_policy_engine_and_broker_denies_high_risk_and_gates_
         let provider = ScriptedProvider::new(vec![
             tool_use_turn(
                 "call_hr_1",
-                TERMINAL_TOOL_NAME,
+                TOOL_EXEC,
                 &json!({ "command": "echo bad > high_risk_marker.txt && rm -rf /" }),
             ),
             final_text_turn("高危命令已被策略拦截"),
@@ -855,7 +896,7 @@ async fn agent_runtime_with_policy_engine_and_broker_denies_high_risk_and_gates_
         let provider = ScriptedProvider::new(vec![
             tool_use_turn(
                 "call_approve_1",
-                TERMINAL_TOOL_NAME,
+                TOOL_EXEC,
                 &json!({ "command": if cfg!(windows) {
                     "Set-Content -Path approved_ok.txt -Value approved-payload; Write-Output ran-ok"
                 } else {
@@ -924,7 +965,7 @@ async fn agent_runtime_with_policy_engine_and_broker_denies_high_risk_and_gates_
         let provider = ScriptedProvider::new(vec![
             tool_use_turn(
                 "call_reject_1",
-                TERMINAL_TOOL_NAME,
+                TOOL_EXEC,
                 &json!({ "command": "echo nope > rejected_should_not_exist.txt" }),
             ),
             final_text_turn("已按拒绝跳过命令"),
@@ -1286,9 +1327,9 @@ async fn stream_deltas_stop_at_capture_cap_and_final_output_unchanged() {
     let text = output_text(&out_stream);
     assert!(
         text.len() <= MAX_OUTPUT_BYTES,
-        "最终输出仍受 64 KiB 上限约束"
+        "最终输出仍受 32 KiB 上限约束"
     );
-    assert!(text.contains("[输出已截断：丢弃了 "), "{text}");
+    assert!(text.contains("[truncated: "), "{text}");
     assert_eq!(
         out_stream.is_error, out_noop.is_error,
         "增量推送不得改变最终执行状态"
@@ -1416,8 +1457,8 @@ async fn timeout_streams_partial_output_then_reports_timeout() {
     assert!(out.is_error, "超时必须置 is_error = true");
     let final_text = output_text(&out);
     assert!(
-        final_text.starts_with("timeout: "),
-        "最终输出状态头必须以 timeout: 开头：{final_text}"
+        final_text.starts_with("timeout "),
+        "最终输出状态头必须以 timeout 开头：{final_text}"
     );
 
     let events = recorded.lock().expect("delta lock").clone();
@@ -1598,7 +1639,7 @@ async fn powershell_exit_codes_utf8_output_and_parameter_split_for_each_detected
         ] {
             let (is_error, text) = run_in_shell(&tool, command).await;
             assert!(
-                text.contains(&format!("exit_code: {code}")),
+                text.contains(&format!("exit {code}")),
                 "{kind:?} 执行 `{command}` 应得到 exit_code {code}：{text}"
             );
             assert_eq!(is_error, code != 0, "{kind:?} `{command}`：{text}");
@@ -1659,7 +1700,7 @@ async fn powershell_timeout_kills_process_tree_for_each_detected_shell() {
         .expect("超时命令应在设定时限内返回")
         .expect("超时应返回 ToolOutput");
         assert!(out.is_error, "{kind:?} 超时必须返回 is_error = true");
-        assert!(output_text(&out).contains("超时"), "{kind:?}");
+        assert!(output_text(&out).contains("timeout "), "{kind:?}");
 
         let pids = wait_for_recorded_pids(&pid_file, Duration::from_secs(4)).await;
         assert_all_pids_exited(&pids, Duration::from_secs(5)).await;
@@ -1730,12 +1771,12 @@ async fn git_bash_preserves_literals_multiline_clean_env_tools_exit_code_and_tim
     // 4. ls、grep、sed、git 四个程序全部解析成功（即便宿主 PATH 未包含 Git 目录）。
     let (is_error, text) = run_in_shell(&tool, "command -v ls grep sed git").await;
     assert!(!is_error, "ls/grep/sed/git 必须全部解析成功：{text}");
-    assert!(text.contains("exit_code: 0"), "{text}");
+    assert!(text.contains("exit 0"), "{text}");
 
     // 5. 退出码透传 exit 7。
     let (is_error, text) = run_in_shell(&tool, "exit 7").await;
     assert!(is_error, "exit 7 必须判 is_error = true：{text}");
-    assert!(text.contains("exit_code: 7"), "{text}");
+    assert!(text.contains("exit 7"), "{text}");
 
     // 6. 超时整棵进程树终止（通过 MSYS2 /proc/<pid>/winpid 记录真实 Windows PID 校验父子孙全灭）。
     let pid_file = temp.path().join("gitbash_timeout.pid");
@@ -1757,7 +1798,7 @@ async fn git_bash_preserves_literals_multiline_clean_env_tools_exit_code_and_tim
     .expect("Git Bash 超时命令应在时限内返回")
     .expect("超时应返回 ToolOutput");
     assert!(out.is_error, "Git Bash 超时必须返回 is_error = true");
-    assert!(output_text(&out).contains("超时"));
+    assert!(output_text(&out).contains("timeout "));
 
     let pids = wait_for_recorded_pids(&pid_file, Duration::from_secs(4)).await;
     assert_all_pids_exited(&pids, Duration::from_secs(5)).await;
@@ -1791,7 +1832,7 @@ async fn unix_bash_preference_runs_bash_with_non_empty_bash_version() {
         .expect("bash 执行不应抛出宿主错误");
     assert!(!out.is_error, "bash 执行应成功：{out:?}");
     let text = output_text(&out);
-    assert!(text.contains("exit_code: 0"), "{text}");
+    assert!(text.contains("exit 0"), "{text}");
     let ver_line = text
         .lines()
         .find_map(|line| line.strip_prefix("BASH_VER="))

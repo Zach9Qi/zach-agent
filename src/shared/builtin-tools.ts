@@ -11,27 +11,17 @@ export interface BuiltinToolMeta {
 }
 
 export const BUILTIN_TOOLS: readonly BuiltinToolMeta[] = [
-  { key: "fileRead", toolName: "file_read", label: "读取文件", approvalTitle: "请求读取文件" },
-  { key: "fileList", toolName: "file_list", label: "列举目录", approvalTitle: "请求列出目录" },
-  { key: "fileWrite", toolName: "file_write", label: "写入文件", approvalTitle: "请求写入文件" },
-  { key: "fileEdit", toolName: "file_edit", label: "编辑文件", approvalTitle: "请求编辑文件" },
+  { key: "read", toolName: "read", label: "读取文件", approvalTitle: "请求读取文件" },
+  { key: "write", toolName: "write", label: "写入文件", approvalTitle: "请求写入文件" },
+  { key: "edit", toolName: "edit", label: "编辑文件", approvalTitle: "请求编辑文件" },
+  { key: "grep", toolName: "grep", label: "搜索内容", approvalTitle: "请求搜索文件内容" },
+  { key: "find", toolName: "find", label: "查找文件", approvalTitle: "请求查找工作区文件" },
+  { key: "exec", toolName: "exec", label: "终端命令", approvalTitle: "请求执行终端命令" },
   {
-    key: "terminalExec",
-    toolName: "terminal_exec",
-    label: "终端命令",
-    approvalTitle: "请求执行终端命令",
-  },
-  {
-    key: "terminalList",
-    toolName: "terminal_list",
-    label: "列举终端",
-    approvalTitle: "请求列举终端列表",
-  },
-  {
-    key: "terminalRead",
-    toolName: "terminal_read",
-    label: "读取终端",
-    approvalTitle: "请求读取终端输出",
+    key: "terminals",
+    toolName: "terminals",
+    label: "终端管理",
+    approvalTitle: "请求查看终端会话",
   },
 ];
 
@@ -39,10 +29,10 @@ const BUILTIN_BY_NAME: ReadonlyMap<string, BuiltinToolMeta> = new Map(
   BUILTIN_TOOLS.map((meta) => [meta.toolName, meta]),
 );
 
-// 与 tool-fs（crates/tool-fs/src/lib.rs MAX_READ_LIMIT）保持一致的默认读取窗口与上限。
+// 与 tool-fs（crates/tool-fs/src/read.rs DEFAULT_READ_MAX_LINES）保持一致的默认读取窗口与上限。
 const DEFAULT_READ_OFFSET = 1;
-const DEFAULT_READ_LIMIT = 200;
-const MAX_READ_LIMIT = 1000;
+const DEFAULT_READ_LIMIT = 2000;
+const MAX_READ_LIMIT = 2000;
 
 /** 返回工具的界面展示名；空值回退为 `emptyFallback`（默认“全部工具”），未知工具名原样返回。 */
 export function formatBuiltinToolLabel(
@@ -70,7 +60,7 @@ function readPositiveInt(record: Record<string, unknown>, key: string): number |
   return typeof value === "number" && Number.isInteger(value) && value >= 1 ? value : undefined;
 }
 
-/** 根据 `file_read` 入参的 `offset`/`limit` 生成“第 X–Y 行”说明；均未传正整数时返回 undefined。 */
+/** 根据 `read` 入参的 `offset`/`limit` 生成“第 X–Y 行”说明；均未传正整数时返回 undefined。 */
 export function formatFileReadRange(record: Record<string, unknown>): string | undefined {
   const offset = readPositiveInt(record, "offset");
   const limit = readPositiveInt(record, "limit");
@@ -78,4 +68,29 @@ export function formatFileReadRange(record: Record<string, unknown>): string | u
   const start = offset ?? DEFAULT_READ_OFFSET;
   const end = start + Math.min(limit ?? DEFAULT_READ_LIMIT, MAX_READ_LIMIT) - 1;
   return `第 ${start}–${end} 行`;
+}
+
+export interface EditOp {
+  readonly old: string;
+  readonly new: string;
+  readonly all: boolean;
+}
+
+/** 从 `edit` 入参提取合法的 `edits` 段落数组；忽略结构不合法的条目。 */
+export function parseEditOps(record: Record<string, unknown>): EditOp[] {
+  const raw = record.edits;
+  if (!Array.isArray(raw)) return [];
+  const ops: EditOp[] = [];
+  for (const item of raw) {
+    const obj = asArgRecord(item);
+    if (!obj) continue;
+    if (typeof obj.old === "string" && typeof obj.new === "string") {
+      ops.push({
+        old: obj.old,
+        new: obj.new,
+        all: obj.all === true,
+      });
+    }
+  }
+  return ops;
 }

@@ -9,8 +9,9 @@ use agent_core::{
 use serde_json::json;
 use tempfile::TempDir;
 use tool_fs::{
-    FileEditTool, FileWriteTool, FsSandboxConfig, MAX_WRITE_BYTES, OutsidePolicy, RestoreConfig,
-    RestoreFilePlan, TOOL_FILE_EDIT, TOOL_FILE_WRITE, execute_restore, preflight_restore,
+    EditTool, FsSandboxConfig, MAX_WRITE_CONTENT_BYTES as MAX_WRITE_BYTES, OutsidePolicy,
+    RestoreConfig, RestoreFilePlan, TOOL_EDIT, TOOL_WRITE, WriteTool, execute_restore,
+    preflight_restore,
 };
 use workspace_sandbox::snapshot_path_key;
 
@@ -79,14 +80,14 @@ async fn write_and_edit_capture_absent_non_utf8_bytes_oversized_and_created_pare
     let recorder = RecordingSnapshots::new();
     let cfg = FsSandboxConfig::new(workspace)
         .with_snapshot_recorder(Arc::clone(&recorder) as Arc<dyn FileSnapshotRecorder>);
-    let writer = FileWriteTool::new(cfg.clone()).expect("初始化 file_write 失败");
-    let editor = FileEditTool::new(cfg).expect("初始化 file_edit 失败");
+    let writer = WriteTool::new(cfg.clone()).expect("初始化 file_write 失败");
+    let editor = EditTool::new(cfg).expect("初始化 file_edit 失败");
 
     // 1. 新建嵌套文件：仅记录本次新建的 a 与 a/b，不计入原本存在的 existing_dir
     let out_new = writer
         .execute(
             make_call(
-                TOOL_FILE_WRITE,
+                TOOL_WRITE,
                 json!({ "path": "existing_dir/a/b/new.txt", "content": "hello" }),
             ),
             CancelToken::default(),
@@ -103,7 +104,7 @@ async fn write_and_edit_capture_absent_non_utf8_bytes_oversized_and_created_pare
     let out_bin = writer
         .execute(
             make_call(
-                TOOL_FILE_WRITE,
+                TOOL_WRITE,
                 json!({ "path": "raw.bin", "content": "replaced" }),
             ),
             CancelToken::default(),
@@ -119,7 +120,7 @@ async fn write_and_edit_capture_absent_non_utf8_bytes_oversized_and_created_pare
     let out_huge = writer
         .execute(
             make_call(
-                TOOL_FILE_WRITE,
+                TOOL_WRITE,
                 json!({ "path": "huge.txt", "content": "small" }),
             ),
             CancelToken::default(),
@@ -134,8 +135,8 @@ async fn write_and_edit_capture_absent_non_utf8_bytes_oversized_and_created_pare
     let out_miss = editor
         .execute(
             make_call(
-                TOOL_FILE_EDIT,
-                json!({ "path": "note.txt", "old_string": "missing", "new_string": "x" }),
+                TOOL_EDIT,
+                json!({ "path": "note.txt", "edits": [{ "old": "missing", "new": "x" }] }),
             ),
             CancelToken::default(),
             ToolProgress::noop(),
@@ -147,8 +148,8 @@ async fn write_and_edit_capture_absent_non_utf8_bytes_oversized_and_created_pare
     let out_hit = editor
         .execute(
             make_call(
-                TOOL_FILE_EDIT,
-                json!({ "path": "note.txt", "old_string": "beta", "new_string": "gamma" }),
+                TOOL_EDIT,
+                json!({ "path": "note.txt", "edits": [{ "old": "beta", "new": "gamma" }] }),
             ),
             CancelToken::default(),
             ToolProgress::noop(),
@@ -188,10 +189,7 @@ async fn write_and_edit_capture_absent_non_utf8_bytes_oversized_and_created_pare
     *recorder.fail_message.lock().expect("fail lock") = Some("recorder failed".into());
     let err = writer
         .execute(
-            make_call(
-                TOOL_FILE_WRITE,
-                json!({ "path": "err.txt", "content": "x" }),
-            ),
+            make_call(TOOL_WRITE, json!({ "path": "err.txt", "content": "x" })),
             CancelToken::default(),
             ToolProgress::noop(),
         )
@@ -215,7 +213,7 @@ async fn restore_restores_bytes_deletes_absent_cleans_only_empty_created_parents
     fs::write(ws_canon.join("big.dat"), vec![b'H'; huge_len]).expect("写 big.dat 失败");
 
     let recorder = RecordingSnapshots::new();
-    let writer = FileWriteTool::new(
+    let writer = WriteTool::new(
         FsSandboxConfig::new(&ws_canon)
             .with_snapshot_recorder(Arc::clone(&recorder) as Arc<dyn FileSnapshotRecorder>),
     )
@@ -229,7 +227,7 @@ async fn restore_restores_bytes_deletes_absent_cleans_only_empty_created_parents
     ] {
         let out = writer
             .execute(
-                make_call(TOOL_FILE_WRITE, json!({ "path": path, "content": content })),
+                make_call(TOOL_WRITE, json!({ "path": path, "content": content })),
                 CancelToken::default(),
                 ToolProgress::noop(),
             )
@@ -308,7 +306,7 @@ async fn restore_handles_manually_deleted_parents_for_absent_and_inside_or_outsi
     fs::write(&outside_existing, "orig-out").expect("写区外文件失败");
 
     let recorder = RecordingSnapshots::new();
-    let writer = FileWriteTool::new(
+    let writer = WriteTool::new(
         FsSandboxConfig::new(&ws_canon)
             .with_outside_workspace(OutsidePolicy::AllowViaApprovalGate)
             .with_snapshot_recorder(Arc::clone(&recorder) as Arc<dyn FileSnapshotRecorder>),
@@ -325,7 +323,7 @@ async fn restore_handles_manually_deleted_parents_for_absent_and_inside_or_outsi
     ] {
         let out = writer
             .execute(
-                make_call(TOOL_FILE_WRITE, json!({ "path": path, "content": content })),
+                make_call(TOOL_WRITE, json!({ "path": path, "content": content })),
                 CancelToken::default(),
                 ToolProgress::noop(),
             )
@@ -486,7 +484,7 @@ async fn restore_supports_extra_allowed_roots_and_unnormalized_workspace_config(
     fs::write(&extra_file, "original-extra").expect("写 extra 文件失败");
 
     let recorder = RecordingSnapshots::new();
-    let writer = FileWriteTool::new(
+    let writer = WriteTool::new(
         FsSandboxConfig::new(&ws_canon)
             .with_extra_allowed_root(&extra_canon)
             .with_snapshot_recorder(Arc::clone(&recorder) as Arc<dyn FileSnapshotRecorder>),
@@ -496,7 +494,7 @@ async fn restore_supports_extra_allowed_roots_and_unnormalized_workspace_config(
     let out = writer
         .execute(
             make_call(
-                TOOL_FILE_WRITE,
+                TOOL_WRITE,
                 json!({ "path": extra_file.to_string_lossy(), "content": "changed-extra" }),
             ),
             CancelToken::default(),

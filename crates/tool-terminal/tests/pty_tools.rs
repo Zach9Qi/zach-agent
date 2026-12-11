@@ -19,9 +19,8 @@ use terminal_pty::{
     resolve_host_shell,
 };
 use tool_terminal::{
-    OutsidePolicy, TERMINAL_TOOL_NAME, TOOL_TERMINAL_LIST, TOOL_TERMINAL_READ, TerminalConfig,
-    TerminalListTool, TerminalReadTool, TerminalTool, builtin_terminal_aux_tools,
-    builtin_terminal_tool_metadata,
+    OutsidePolicy, TOOL_EXEC, TOOL_TERMINALS, TerminalConfig, TerminalTool, TerminalsTool,
+    builtin_terminal_aux_tools, builtin_terminal_tool_metadata,
 };
 
 fn host_shell() -> ResolvedShell {
@@ -96,26 +95,22 @@ fn spawn_user_pty(pty: &PtyManager, cwd: &Path) -> String {
 #[test]
 fn metadata_and_aux_tools_match_adr_0026_single_engine_semantics() {
     let meta = builtin_terminal_tool_metadata();
-    assert_eq!(meta.len(), 3);
+    assert_eq!(meta.len(), 2);
     let by_name: HashMap<&str, _> = meta.into_iter().collect();
 
     assert_eq!(
-        by_name[TERMINAL_TOOL_NAME].session_always,
+        by_name[TOOL_EXEC].session_always,
         SessionAlwaysScope::CommandPrefix
     );
     assert_eq!(
-        by_name[TOOL_TERMINAL_LIST].session_always,
-        SessionAlwaysScope::ToolName
-    );
-    assert_eq!(
-        by_name[TOOL_TERMINAL_READ].session_always,
+        by_name[TOOL_TERMINALS].session_always,
         SessionAlwaysScope::ToolName
     );
 
     let pty = Arc::new(PtyManager::new());
     let aux = builtin_terminal_aux_tools(pty);
     let names: Vec<String> = aux.iter().map(|t| t.definition().name).collect();
-    assert_eq!(names, vec![TOOL_TERMINAL_LIST, TOOL_TERMINAL_READ]);
+    assert_eq!(names, vec![TOOL_TERMINALS]);
     for forbidden in [
         "terminal_write_input",
         "terminal_read_user",
@@ -146,7 +141,7 @@ async fn terminal_exec_ephemeral_pty_emits_dual_outputs_redacts_split_secrets_an
     ] {
         let rejected = tool
             .execute(
-                make_call("sess_a", TERMINAL_TOOL_NAME, legacy_args),
+                make_call("sess_a", TOOL_EXEC, legacy_args),
                 cancel.token(),
                 ToolProgress::noop(),
             )
@@ -166,7 +161,7 @@ async fn terminal_exec_ephemeral_pty_emits_dual_outputs_redacts_split_secrets_an
         .execute(
             make_call(
                 "sess_a",
-                TERMINAL_TOOL_NAME,
+                TOOL_EXEC,
                 json!({ "command": echo_ansi_and_secret_cmd(&shell, secret) }),
             ),
             cancel.token(),
@@ -178,7 +173,7 @@ async fn terminal_exec_ephemeral_pty_emits_dual_outputs_redacts_split_secrets_an
 
     // 发给模型的 content：纯文本、无 ANSI、100% 脱敏
     let plain = output_text(&out);
-    assert!(plain.contains("exit_code: 0"), "{plain}");
+    assert!(plain.contains("exit 0"), "{plain}");
     assert!(plain.contains("COLOR_OK"), "{plain}");
     assert!(!plain.contains('\x1b'), "纯文本不得含 ANSI：{plain:?}");
     assert!(
@@ -216,13 +211,23 @@ async fn terminal_exec_ephemeral_pty_emits_dual_outputs_redacts_split_secrets_an
 }
 
 #[tokio::test]
-async fn terminal_list_and_terminal_read_observe_all_global_user_terminals_across_sessions_with_redaction()
- {
+async fn terminals_tool_lists_and_reads_all_global_user_terminals_across_sessions_with_redaction() {
     let temp = TempDir::new().expect("创建临时目录失败");
     let pty = Arc::new(PtyManager::new());
-    let list_tool = TerminalListTool::new(Arc::clone(&pty));
-    let read_tool = TerminalReadTool::new(Arc::clone(&pty));
+    let terminals_tool = TerminalsTool::new(Arc::clone(&pty));
     let cancel = CancelSource::new();
+
+    // 空列表态
+    let empty_list = terminals_tool
+        .execute(
+            make_call("sess_alpha", TOOL_TERMINALS, json!({})),
+            cancel.token(),
+            ToolProgress::noop(),
+        )
+        .await
+        .expect("terminals list 不应失败");
+    assert!(!empty_list.is_error);
+    assert_eq!(output_text(&empty_list), "[no open terminals]");
 
     // 人类打开 2 个全局终端
     let user_tid_1 = spawn_user_pty(&pty, temp.path());
@@ -251,42 +256,41 @@ async fn terminal_list_and_terminal_read_observe_all_global_user_terminals_acros
 
     // 任意不同对话会话（sess_alpha / sess_beta）均可全局列出并按需读取所有用户终端
     for sid in ["sess_alpha", "sess_beta"] {
-        let listed = list_tool
+        let listed = terminals_tool
             .execute(
-                make_call(sid, TOOL_TERMINAL_LIST, json!({})),
+                make_call(sid, TOOL_TERMINALS, json!({})),
                 cancel.token(),
                 ToolProgress::noop(),
             )
             .await
-            .expect("terminal_list 不应失败");
+            .expect("terminals list 不应失败");
         assert!(!listed.is_error);
-        let parsed: Value =
-            serde_json::from_str(&output_text(&listed)).expect("terminal_list 输出应为合法 JSON");
-        let ids: Vec<&str> = parsed["terminals"]
-            .as_array()
-            .expect("terminals 应为数组")
-            .iter()
-            .filter_map(|v| v["terminal_id"].as_str())
-            .collect();
+        let list_text = output_text(&listed);
         assert!(
-            ids.contains(&user_tid_1.as_str()) && ids.contains(&user_tid_2.as_str()),
-            "会话 {sid} 必须可见全部用户终端，实际：{ids:?}"
+            list_text.contains(&user_tid_1) && list_text.contains(&user_tid_2),
+            "会话 {sid} 必须可见全部用户终端，实际：\n{list_text}"
+        );
+        assert!(
+            list_text.contains(" | "),
+            "列表应为紧凑单行格式：{list_text}"
         );
 
-        let read = read_tool
+        let read = terminals_tool
             .execute(
                 make_call(
                     sid,
-                    TOOL_TERMINAL_READ,
-                    json!({ "terminal_id": user_tid_1, "lines": 50 }),
+                    TOOL_TERMINALS,
+                    json!({ "id": user_tid_1, "lines": 50 }),
                 ),
                 cancel.token(),
                 ToolProgress::noop(),
             )
             .await
-            .expect("terminal_read 不应失败");
+            .expect("terminals read 不应失败");
         assert!(!read.is_error, "{}", output_text(&read));
         let body = output_text(&read);
+        assert!(body.starts_with(&format!("id={user_tid_1} ")), "{body}");
+        assert!(body.contains("\n---\n"), "{body}");
         assert!(body.contains("USER_GLOBAL_READY"), "{body}");
         assert!(
             !body.contains(secret) && body.contains("[REDACTED]"),
@@ -295,13 +299,13 @@ async fn terminal_list_and_terminal_read_observe_all_global_user_terminals_acros
         assert!(!body.contains('\x1b'), "发给模型的读屏纯文本不得含 ANSI");
     }
 
-    // 读取不存在的 terminal_id 返回清晰业务错误
-    let missing = read_tool
+    // 读取不存在的 id 返回清晰业务错误
+    let missing = terminals_tool
         .execute(
             make_call(
                 "sess_alpha",
-                TOOL_TERMINAL_READ,
-                json!({ "terminal_id": "term_not_exists" }),
+                TOOL_TERMINALS,
+                json!({ "id": "term_not_exists" }),
             ),
             cancel.token(),
             ToolProgress::noop(),

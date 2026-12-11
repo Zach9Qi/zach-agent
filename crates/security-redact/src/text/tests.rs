@@ -352,7 +352,7 @@ fn redacts_bare_inline_prefixed_and_pgp_pem_private_key_blocks() {
     let bare_inline = "note -----BEGIN RSA PRIVATE KEY-----\\nBARE_INLINE_BODY\\n-----END RSA PRIVATE KEY----- tail";
     assert_eq!(redact_text(bare_inline, 0), "note [REDACTED] tail");
 
-    // 3. 三种前缀变体：file_read 行号、YAML 缩进、git diff +/-
+    // 3. 三种前缀变体：read 行号、YAML 缩进、git diff +/-
     let line_numbered = concat!(
         "1| header\n",
         "2| -----BEGIN RSA PRIVATE KEY-----\n",

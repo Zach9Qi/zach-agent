@@ -18,7 +18,7 @@ describe("StepTimeline 折叠策略、审批穿透锁定与终端自动展开", 
       toolCalls: [
         {
           toolUseId: "tu-read",
-          toolName: "file_read",
+          toolName: "read",
           arguments: { path: "README.md" },
           output: { content: [{ type: "text", text: "1| ok" }], isError: false },
           durationMs: 8,
@@ -208,7 +208,7 @@ describe("StepTimeline 折叠策略、审批穿透锁定与终端自动展开", 
       toolCalls: [
         {
           toolUseId: "tu-approve",
-          toolName: "terminal_exec",
+          toolName: "exec",
           arguments: { command: "cargo test" },
           status: "running",
         },
@@ -220,7 +220,7 @@ describe("StepTimeline 折叠策略、审批穿透锁定与终端自动展开", 
       runId: "run-a",
       stepIndex: 0,
       toolUseId: "tu-approve",
-      toolName: "terminal_exec",
+      toolName: "exec",
       arguments: { command: "cargo test" },
       reason: "需要确认终端命令",
       riskLevel: "medium",
@@ -326,7 +326,7 @@ describe("StepTimeline 折叠策略、审批穿透锁定与终端自动展开", 
       runId: "run-tail",
       stepIndex: 0,
       toolUseId: "tu-unstarted",
-      toolName: "file_read",
+      toolName: "read",
       arguments: { path: "/etc/shadow" },
       reason: "路径超出工作区",
       riskLevel: "high",
@@ -357,7 +357,7 @@ describe("StepTimeline 折叠策略、审批穿透锁定与终端自动展开", 
       {
         id: "r-abn:step:0",
         stepIndex: 0,
-        toolCalls: [{ toolUseId: "t0", toolName: "file_read", arguments: { path: "a.rs" }, status: "completed" }],
+        toolCalls: [{ toolUseId: "t0", toolName: "read", arguments: { path: "a.rs" }, status: "completed" }],
         status: "completed",
       },
       {
@@ -366,9 +366,9 @@ describe("StepTimeline 折叠策略、审批穿透锁定与终端自动展开", 
         toolCalls: [
           {
             toolUseId: "t1",
-            toolName: "terminal_exec",
+            toolName: "exec",
             arguments: { command: "cargo test" },
-            output: { content: [{ type: "text", text: "exit_code: 1" }], isError: true },
+            output: { content: [{ type: "text", text: "exit 1" }], isError: true },
             status: "error",
           },
         ],
@@ -378,7 +378,7 @@ describe("StepTimeline 折叠策略、审批穿透锁定与终端自动展开", 
         id: "r-abn:step:2",
         stepIndex: 2,
         text: "达到步数上限前的最后一步",
-        toolCalls: [{ toolUseId: "t2", toolName: "file_list", arguments: { path: "." }, status: "completed" }],
+        toolCalls: [{ toolUseId: "t2", toolName: "find", arguments: { path: "." }, status: "completed" }],
         status: "completed",
       },
     ];
@@ -402,7 +402,7 @@ describe("StepTimeline 折叠策略、审批穿透锁定与终端自动展开", 
     }
   });
 
-  it("外层先折叠时挂载的运行中 terminal_exec 在展开外层后自动展开一次，手动收起后不抢夺且结束后保持当前态", async () => {
+  it("外层先折叠时挂载的运行中 exec 在展开外层后自动展开一次，手动收起后不抢夺且结束后保持当前态", async () => {
     const initialStep: TimelineStep = {
       id: "r-delayed:step:0",
       stepIndex: 0,
@@ -415,7 +415,7 @@ describe("StepTimeline 折叠策略、审批穿透锁定与终端自动展开", 
       toolCalls: [
         {
           toolUseId: "tu-delayed",
-          toolName: "terminal_exec",
+          toolName: "exec",
           arguments: { command: "cargo test" },
           status: "running",
           liveOutput: { text: "running...\n", truncated: false },
@@ -435,7 +435,7 @@ describe("StepTimeline 折叠策略、审批穿透锁定与终端自动展开", 
     await userEvent.click(outer);
     expect(outer).toHaveAttribute("aria-expanded", "false");
 
-    // 外层收起状态下 terminal_exec 挂载，此时 stepVisible=false，不应提前自动展开。
+    // 外层收起状态下 exec 挂载，此时 stepVisible=false，不应提前自动展开。
     rerender(
       <StepTimeline
         running
@@ -459,9 +459,9 @@ describe("StepTimeline 折叠策略、审批穿透锁定与终端自动展开", 
       toolCalls: [
         {
           toolUseId: "tu-delayed",
-          toolName: "terminal_exec",
+          toolName: "exec",
           arguments: { command: "cargo test" },
-          output: { content: [{ type: "text", text: "exit_code: 0\nstdout:\nok\n" }], isError: false },
+          output: { content: [{ type: "text", text: "exit 0\nok\n" }], isError: false },
           durationMs: 120,
           status: "completed",
         },
@@ -484,7 +484,7 @@ describe("StepTimeline 折叠策略、审批穿透锁定与终端自动展开", 
   it("ExpandableRow 在 autoExpand 激活前被用户手动展开再收起，后续 autoExpand 变真时不覆盖用户选择", async () => {
     const runningCall: TimelineStep["toolCalls"][number] = {
       toolUseId: "tu-pre-manual",
-      toolName: "terminal_exec",
+      toolName: "exec",
       arguments: { command: "bun test" },
       status: "running",
       liveOutput: { text: "starting...\n", truncated: false },

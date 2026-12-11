@@ -1,6 +1,10 @@
 //! 离线确定性 Token 估算与三项分布拆分（纯整数饱和算术，零外部依赖与网络访问）。
 
-use agent_core::{ContentBlock, Message, ReasoningOpaque, ToolDefinition, ToolResultContent};
+pub use agent_core::estimate_text_tokens;
+use agent_core::{
+    ContentBlock, Message, ReasoningOpaque, ToolDefinition, ToolResultContent,
+    tokens_from_char_counts,
+};
 use serde_json::Value;
 
 pub const REQUEST_OVERHEAD_TOKENS: u64 = 8;
@@ -21,28 +25,6 @@ pub(crate) struct TokenBreakdown {
     pub system: u64,
     pub tools: u64,
     pub messages: u64,
-}
-
-/// 单一字符计数到 Token 数的纯整数公式（ASCII 每 4 字符向上取整计 1 token，非 ASCII 每字符计 2 tokens）。
-const fn tokens_from_char_counts(ascii_chars: u64, non_ascii_chars: u64) -> u64 {
-    ascii_chars
-        .div_ceil(4)
-        .saturating_add(non_ascii_chars.saturating_mul(2))
-}
-
-/// 估算纯文本的 Token 数（ASCII 每 4 字符向上取整计 1 token，非 ASCII 每字符计 2 tokens）。
-#[must_use]
-pub fn estimate_text_tokens(text: &str) -> u64 {
-    let mut ascii_chars: u64 = 0;
-    let mut non_ascii_chars: u64 = 0;
-    for ch in text.chars() {
-        if ch.is_ascii() {
-            ascii_chars = ascii_chars.saturating_add(1);
-        } else {
-            non_ascii_chars = non_ascii_chars.saturating_add(1);
-        }
-    }
-    tokens_from_char_counts(ascii_chars, non_ascii_chars)
 }
 
 /// 向下对齐至不超过 `max_bytes` 的合法 UTF-8 字符边界。

@@ -34,14 +34,15 @@ describe("胶囊文案与格式化", () => {
     const running = (toolName: string, args: unknown): TimelineStep[] => [
       { id: "r", stepIndex: 0, toolCalls: [{ toolUseId: "t", toolName, arguments: args, status: "running" }], status: "running" },
     ];
-    expect(describeRunningAction(running("terminal_exec", { command: "cargo test\n--all", cwd: "crates" }))).toBe(
+    expect(describeRunningAction(running("exec", { command: "cargo test\n--all", cwd: "crates" }))).toBe(
       "正在运行 cargo test",
     );
-    expect(describeRunningAction(running("file_read", { path: "src/main.tsx", offset: 5 }))).toBe(
+    expect(describeRunningAction(running("read", { path: "src/main.tsx", offset: 5 }))).toBe(
       "正在读取 src/main.tsx",
     );
-    expect(describeRunningAction(running("file_list", { path: "." }))).toBe("正在列出 工作区根目录");
-    expect(describeRunningAction(running("grep", { pattern: "unwrap" }))).toBe("正在执行 grep unwrap");
+    expect(describeRunningAction(running("find", { path: "." }))).toBe("正在列出 工作区根目录");
+    expect(describeRunningAction(running("grep", { pattern: "unwrap" }))).toBe("正在搜索 unwrap");
+    expect(describeRunningAction(running("code_scan", { pattern: "unwrap" }))).toBe("正在执行 code_scan unwrap");
   });
 
   const steps: TraceStepDto[] = [
@@ -370,7 +371,7 @@ describe("T-040 实时计时纯函数、真实 Token 聚合与 5 阶段流式文
     expect(
       isStepWaitingForFirstToken({
         ...base,
-        toolCalls: [{ toolUseId: "t1", toolName: "file_read", arguments: { path: "a.rs" }, status: "running" }],
+        toolCalls: [{ toolUseId: "t1", toolName: "read", arguments: { path: "a.rs" }, status: "running" }],
       }),
     ).toBe(false);
   });
@@ -381,7 +382,7 @@ describe("T-040 实时计时纯函数、真实 Token 聚合与 5 阶段流式文
       stepIndex: 0,
       startedAtMs: 1000,
       toolCalls: [
-        { toolUseId: "t1", toolName: "terminal_exec", arguments: { command: "cargo test" }, status: "running" },
+        { toolUseId: "t1", toolName: "exec", arguments: { command: "cargo test" }, status: "running" },
       ],
       status: "running",
     };
@@ -461,7 +462,7 @@ describe("T-040 实时计时纯函数、真实 Token 聚合与 5 阶段流式文
       stepIndex: 0,
       text: "先查看配置文件",
       toolCalls: [
-        { toolUseId: "t0", toolName: "file_read", arguments: { path: "Cargo.toml" }, status: "completed" },
+        { toolUseId: "t0", toolName: "read", arguments: { path: "Cargo.toml" }, status: "completed" },
       ],
       status: "completed",
     };

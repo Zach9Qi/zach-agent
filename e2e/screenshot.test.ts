@@ -267,7 +267,7 @@ describe("Playwright E2E 注册清单不变量（日常单模式 vs 全量双模
         { file: "settings-providers-policy.spec.ts", titlePart: "同协议多配置管理" },
         { file: "settings-providers-policy.spec.ts", titlePart: "T-060 服务商预设新建自动同步" },
         { file: "step-timeline.spec.ts", titlePart: "历史步骤：完成态胶囊" },
-        { file: "step-timeline.spec.ts", titlePart: "内置工具：file_edit 灰阶差异" },
+        { file: "step-timeline.spec.ts", titlePart: "内置工具：edit 灰阶差异" },
         { file: "step-timeline.spec.ts", titlePart: "T-040 三档视口" },
         { file: "step-timeline.spec.ts", titlePart: "T-052 双模式展示" },
       ];

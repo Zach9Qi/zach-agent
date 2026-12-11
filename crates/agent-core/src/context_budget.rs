@@ -299,3 +299,26 @@ pub fn effective_output_tokens(context_window: u64, config: &ContextBudgetConfig
     let max_output = cap.saturating_sub(config.safety_margin_tokens);
     config.output_reserve_tokens.min(max_output).max(1)
 }
+
+/// 单一字符计数到 Token 数的确定性估算公式（ASCII 每 4 字符向上取整计 1 token，非 ASCII 每字符计 2 tokens）。
+#[must_use]
+pub const fn tokens_from_char_counts(ascii_chars: u64, non_ascii_chars: u64) -> u64 {
+    ascii_chars
+        .div_ceil(4)
+        .saturating_add(non_ascii_chars.saturating_mul(2))
+}
+
+/// 估算纯文本的确定性 Token 数（供上下文管理与内置工具预算上限单源共用）。
+#[must_use]
+pub fn estimate_text_tokens(text: &str) -> u64 {
+    let mut ascii_chars: u64 = 0;
+    let mut non_ascii_chars: u64 = 0;
+    for ch in text.chars() {
+        if ch.is_ascii() {
+            ascii_chars = ascii_chars.saturating_add(1);
+        } else {
+            non_ascii_chars = non_ascii_chars.saturating_add(1);
+        }
+    }
+    tokens_from_char_counts(ascii_chars, non_ascii_chars)
+}

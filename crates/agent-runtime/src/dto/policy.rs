@@ -19,25 +19,25 @@ pub enum BuiltinToolPolicyActionDto {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct BuiltinToolDefaultsDto {
-    pub file_read: BuiltinToolPolicyActionDto,
-    pub file_list: BuiltinToolPolicyActionDto,
-    pub file_write: BuiltinToolPolicyActionDto,
-    pub file_edit: BuiltinToolPolicyActionDto,
-    pub terminal_exec: BuiltinToolPolicyActionDto,
-    pub terminal_list: BuiltinToolPolicyActionDto,
-    pub terminal_read: BuiltinToolPolicyActionDto,
+    pub read: BuiltinToolPolicyActionDto,
+    pub write: BuiltinToolPolicyActionDto,
+    pub edit: BuiltinToolPolicyActionDto,
+    pub grep: BuiltinToolPolicyActionDto,
+    pub find: BuiltinToolPolicyActionDto,
+    pub exec: BuiltinToolPolicyActionDto,
+    pub terminals: BuiltinToolPolicyActionDto,
 }
 
 impl Default for BuiltinToolDefaultsDto {
     fn default() -> Self {
         Self {
-            file_read: BuiltinToolPolicyActionDto::Allow,
-            file_list: BuiltinToolPolicyActionDto::Allow,
-            file_write: BuiltinToolPolicyActionDto::Allow,
-            file_edit: BuiltinToolPolicyActionDto::Allow,
-            terminal_exec: BuiltinToolPolicyActionDto::Allow,
-            terminal_list: BuiltinToolPolicyActionDto::Allow,
-            terminal_read: BuiltinToolPolicyActionDto::Allow,
+            read: BuiltinToolPolicyActionDto::Allow,
+            write: BuiltinToolPolicyActionDto::Allow,
+            edit: BuiltinToolPolicyActionDto::Allow,
+            grep: BuiltinToolPolicyActionDto::Allow,
+            find: BuiltinToolPolicyActionDto::Allow,
+            exec: BuiltinToolPolicyActionDto::Allow,
+            terminals: BuiltinToolPolicyActionDto::Allow,
         }
     }
 }

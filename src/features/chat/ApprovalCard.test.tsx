@@ -12,7 +12,7 @@ function makeItem(overrides?: Partial<ApprovalCardItem>): ApprovalCardItem {
     runId: "run-1",
     stepIndex: 0,
     toolUseId: "tu-1",
-    toolName: "terminal_exec",
+    toolName: "exec",
     arguments: { command: "git status --short" },
     reason: "终端命令需人工确认",
     riskLevel: "medium",
@@ -60,12 +60,12 @@ describe("ApprovalCard 流内审批卡行为、焦点与高低风险约束", () 
     expect(onResolve).toHaveBeenLastCalledWith(item, "once");
   });
 
-  it("常规 file_list 过滤后端默认回退黑话、统一动词为“列出”并还原工作区真实目录", () => {
-    const defaultReason = "工具 `file_list` 未命中任何放行规则，按默认策略需人工审批";
+  it("常规 find 过滤后端默认回退黑话、并还原工作区真实目录", () => {
+    const defaultReason = "工具 `find` 未命中任何放行规则，按默认策略需人工审批";
     const { rerender } = render(
       <ApprovalCard
         item={makeItem({
-          toolName: "file_list",
+          toolName: "find",
           arguments: { path: "." },
           reason: defaultReason,
           riskLevel: "medium",
@@ -76,7 +76,7 @@ describe("ApprovalCard 流内审批卡行为、焦点与高低风险约束", () 
       />,
     );
 
-    const card = screen.getByRole("group", { name: "请求列出目录" });
+    const card = screen.getByRole("group", { name: "请求查找工作区文件" });
     expect(within(card).queryByText(/未命中任何放行规则/)).toBeNull();
     expect(within(card).queryByText("高风险")).toBeNull();
     expect(card.querySelector("pre")).toHaveTextContent("C:\\work\\zach-agent");
@@ -85,9 +85,9 @@ describe("ApprovalCard 流内审批卡行为、焦点与高低风险约束", () 
     rerender(
       <ApprovalCard
         item={makeItem({
-          toolName: "file_list",
-          arguments: { path: "." },
-          reason: "子命令 `file_list` 命中自定义规则，需人工确认",
+          toolName: "find",
+          arguments: {},
+          reason: "子命令 `find` 命中自定义规则，需人工确认",
           riskLevel: "medium",
         })}
         autoFocus={false}
@@ -98,15 +98,15 @@ describe("ApprovalCard 流内审批卡行为、焦点与高低风险约束", () 
     // 非默认原因保留，并将反引号片段渲染为行内 code 元素而非裸露反引号。
     const inlineCode = card.querySelector("p code");
     expect(inlineCode).not.toBeNull();
-    expect(inlineCode).toHaveTextContent("file_list");
+    expect(inlineCode).toHaveTextContent("find");
     expect(card.querySelector("p")?.textContent).not.toContain("`");
   });
 
-  it("file_write 与 file_edit 在路径下方完整展示写入内容与 diff 预览，file_read 附带行范围", () => {
+  it("write 与 edit 在路径下方完整展示写入内容与多段 diff 预览，read 附带行范围", () => {
     const { rerender } = render(
       <ApprovalCard
         item={makeItem({
-          toolName: "file_write",
+          toolName: "write",
           arguments: { path: "src/app.ts", content: "const a = 1;\nconst b = 2;" },
           reason: "",
         })}
@@ -122,12 +122,10 @@ describe("ApprovalCard 流内审批卡行为、焦点与高低风险约束", () 
     rerender(
       <ApprovalCard
         item={makeItem({
-          toolName: "file_edit",
+          toolName: "edit",
           arguments: {
             path: "src/app.ts",
-            old_string: "const a = 1;",
-            new_string: "const a = 2;",
-            replace_all: true,
+            edits: [{ old: "const a = 1;", new: "const a = 2;", all: true }],
           },
           reason: "",
         })}
@@ -144,7 +142,7 @@ describe("ApprovalCard 流内审批卡行为、焦点与高低风险约束", () 
     rerender(
       <ApprovalCard
         item={makeItem({
-          toolName: "file_read",
+          toolName: "read",
           arguments: { path: "README.md", offset: 10, limit: 20 },
           reason: "",
         })}
@@ -170,14 +168,14 @@ describe("ApprovalCard 流内审批卡行为、焦点与高低风险约束", () 
     expect(genericCard.querySelector("pre")).toHaveTextContent('"target": "demo"');
   });
 
-  it("file_edit 超过 400 行无法 diff 时完整回退原文/新文，无文本入参支持全部替换标签，高风险写/改标注高风险并保留回退原因", () => {
+  it("edit 超过 400 行无法 diff 时完整回退原文/新文，残缺入参回退路径，高风险写/改标注高风险并保留回退原因", () => {
     const oldBig = Array.from({ length: 405 }, (_, i) => `old-line-${i + 1}`).join("\n");
     const newBig = Array.from({ length: 405 }, (_, i) => `new-line-${i + 1}`).join("\n");
     const { rerender } = render(
       <ApprovalCard
         item={makeItem({
-          toolName: "file_edit",
-          arguments: { path: "src/huge.ts", old_string: oldBig, new_string: newBig },
+          toolName: "edit",
+          arguments: { path: "src/huge.ts", edits: [{ old: oldBig, new: newBig }] },
           reason: "",
           riskLevel: "high",
         })}
@@ -196,8 +194,8 @@ describe("ApprovalCard 流内审批卡行为、焦点与高低风险约束", () 
     rerender(
       <ApprovalCard
         item={makeItem({
-          toolName: "file_edit",
-          arguments: { path: "src/simple.ts", replace_all: true },
+          toolName: "edit",
+          arguments: { path: "src/simple.ts" },
           reason: "",
           riskLevel: "medium",
         })}
@@ -205,14 +203,14 @@ describe("ApprovalCard 流内审批卡行为、焦点与高低风险约束", () 
         onResolve={vi.fn()}
       />,
     );
-    expect(bigCard.querySelector("pre")).toHaveTextContent("src/simple.ts · 全部替换");
+    expect(bigCard.querySelector("pre")).toHaveTextContent("src/simple.ts");
 
     rerender(
       <ApprovalCard
         item={makeItem({
-          toolName: "file_write",
+          toolName: "write",
           arguments: { path: "/etc/outside.conf", content: "key=value" },
-          reason: "工具 `file_write` 未命中任何放行规则，按默认策略需人工审批",
+          reason: "工具 `write` 未命中任何放行规则，按默认策略需人工审批",
           riskLevel: "high",
         })}
         autoFocus={false}
@@ -224,13 +222,13 @@ describe("ApprovalCard 流内审批卡行为、焦点与高低风险约束", () 
     expect(within(highWriteCard).getByText("高风险")).toBeInTheDocument();
     // 高风险即便遇到默认回退话术也必须保留原因行，并将工具名渲染为行内 code。
     expect(highWriteCard.querySelector("p")).toHaveTextContent("未命中任何放行规则");
-    expect(highWriteCard.querySelector("p code")).toHaveTextContent("file_write");
+    expect(highWriteCard.querySelector("p code")).toHaveTextContent("write");
   });
 
   it("高风险卡显示高风险标识并隐藏本会话始终允许，完整展示越界路径与原因且默认聚焦拒绝", () => {
     const item = makeItem({
       toolUseId: "tu-high",
-      toolName: "file_read",
+      toolName: "read",
       arguments: { path: "/etc/hosts/very/long/outside/workspace/path/secret.conf" },
       reason: "参数 `path` 位于工作区之外",
       riskLevel: "high",

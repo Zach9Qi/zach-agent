@@ -19,11 +19,12 @@ use super::support::temp_dir;
 fn sample_security_policy_input() -> SaveSecurityPolicyInput {
     SaveSecurityPolicyInput {
         builtin_defaults: BuiltinToolDefaultsDto {
-            file_read: BuiltinToolPolicyActionDto::Allow,
-            file_list: BuiltinToolPolicyActionDto::Allow,
-            file_write: BuiltinToolPolicyActionDto::Allow,
-            file_edit: BuiltinToolPolicyActionDto::Deny,
-            terminal_exec: BuiltinToolPolicyActionDto::Ask,
+            read: BuiltinToolPolicyActionDto::Allow,
+            write: BuiltinToolPolicyActionDto::Allow,
+            edit: BuiltinToolPolicyActionDto::Deny,
+            grep: BuiltinToolPolicyActionDto::Allow,
+            find: BuiltinToolPolicyActionDto::Allow,
+            exec: BuiltinToolPolicyActionDto::Ask,
             ..BuiltinToolDefaultsDto::default()
         },
         custom_rules: vec![CustomPolicyRuleDto {
@@ -58,20 +59,20 @@ async fn persistent_policy_persists_defaults_clears_session_cache_and_reloads() 
     assert_eq!(
         runtime.get_security_policy().builtin_defaults,
         BuiltinToolDefaultsDto {
-            file_read: BuiltinToolPolicyActionDto::Allow,
-            file_list: BuiltinToolPolicyActionDto::Allow,
-            file_write: BuiltinToolPolicyActionDto::Allow,
-            file_edit: BuiltinToolPolicyActionDto::Allow,
-            terminal_exec: BuiltinToolPolicyActionDto::Allow,
-            terminal_list: BuiltinToolPolicyActionDto::Allow,
-            terminal_read: BuiltinToolPolicyActionDto::Allow,
+            read: BuiltinToolPolicyActionDto::Allow,
+            write: BuiltinToolPolicyActionDto::Allow,
+            edit: BuiltinToolPolicyActionDto::Allow,
+            grep: BuiltinToolPolicyActionDto::Allow,
+            find: BuiltinToolPolicyActionDto::Allow,
+            exec: BuiltinToolPolicyActionDto::Allow,
+            terminals: BuiltinToolPolicyActionDto::Allow,
         }
     );
 
     let _ = runtime.session_approvals().insert_grant(
         "sess-1",
         &ws_str,
-        SessionAlwaysGrant::WorkspacePathTool("file_write".into()),
+        SessionAlwaysGrant::WorkspacePathTool("write".into()),
     );
     assert!(runtime.session_approvals().has_any_for_session("sess-1"));
 
@@ -133,7 +134,7 @@ async fn persistent_policy_enforces_five_tool_defaults_custom_ask_and_denied_pat
         engine
             .evaluate(&call(
                 "tu-1",
-                "file_write",
+                "write",
                 json!({ "path": "notes.txt", "content": "ok" })
             ))
             .decision,
@@ -143,7 +144,7 @@ async fn persistent_policy_enforces_five_tool_defaults_custom_ask_and_denied_pat
         engine
             .evaluate(&call(
                 "tu-2",
-                "file_write",
+                "write",
                 json!({ "path": outside_dir.join("out.txt").to_string_lossy(), "content": "nope" })
             ))
             .decision,
@@ -158,8 +159,8 @@ async fn persistent_policy_enforces_five_tool_defaults_custom_ask_and_denied_pat
         engine
             .evaluate(&call(
                 "tu-3",
-                "file_edit",
-                json!({ "path": "a.txt", "old_string": "hello", "new_string": "hi" })
+                "edit",
+                json!({ "path": "a.txt", "edits": [{ "old": "hello", "new": "hi" }] })
             ))
             .decision,
         ToolHookDecision::Deny { .. }
@@ -171,7 +172,7 @@ async fn persistent_policy_enforces_five_tool_defaults_custom_ask_and_denied_pat
         "s1",
         &ws_str,
         SessionAlwaysGrant::CommandTool {
-            tool_name: "terminal_exec".into(),
+            tool_name: "exec".into(),
             shell: shell.kind,
             prefixes: vec![SafeCommandPrefix::GitStatus],
             exact_commands: Vec::new(),
@@ -185,11 +186,7 @@ async fn persistent_policy_enforces_five_tool_defaults_custom_ask_and_denied_pat
         Some(shell.kind),
     );
     assert_eq!(
-        hook.evaluate_decision(&call(
-            "tu-4",
-            "terminal_exec",
-            json!({ "command": "git status" })
-        )),
+        hook.evaluate_decision(&call("tu-4", "exec", json!({ "command": "git status" }))),
         ToolHookDecision::Allow
     );
 
@@ -197,7 +194,7 @@ async fn persistent_policy_enforces_five_tool_defaults_custom_ask_and_denied_pat
     assert!(matches!(
         hook.evaluate_decision(&call(
             "tu-5",
-            "file_write",
+            "write",
             json!({ "path": "My Docs/plan.md", "content": "x" })
         )),
         ToolHookDecision::RequireApproval {
@@ -207,14 +204,14 @@ async fn persistent_policy_enforces_five_tool_defaults_custom_ask_and_denied_pat
     ));
 
     // 5. 新增禁用路径 `**/*.secret` 在引擎层与 tool-fs 执行层双层阻断。
-    let secret_read = call("tu-6", "file_read", json!({ "path": "token.secret" }));
+    let secret_read = call("tu-6", "read", json!({ "path": "token.secret" }));
     assert!(matches!(
         engine.evaluate(&secret_read).decision,
         ToolHookDecision::Deny { .. }
     ));
     let file_read_tool = tools
         .iter()
-        .find(|t| t.definition().name == "file_read")
+        .find(|t| t.definition().name == "read")
         .expect("应注册 file_read 工具");
     let tool_out = file_read_tool
         .execute(
@@ -229,7 +226,7 @@ async fn persistent_policy_enforces_five_tool_defaults_custom_ask_and_denied_pat
     // 6. terminal_exec 默认 allow：省略 cwd 放行，越界 cwd 仍 Ask(High)。
     let term_allow_policy = PersistentPolicyConfig {
         builtin_defaults: BuiltinToolDefaultsDto {
-            terminal_exec: BuiltinToolPolicyActionDto::Allow,
+            exec: BuiltinToolPolicyActionDto::Allow,
             ..BuiltinToolDefaultsDto::default()
         },
         custom_rules: Vec::new(),
@@ -243,11 +240,7 @@ async fn persistent_policy_enforces_five_tool_defaults_custom_ask_and_denied_pat
     .unwrap();
     assert_eq!(
         term_engine
-            .evaluate(&call(
-                "tu-7",
-                "terminal_exec",
-                json!({ "command": "echo hi" })
-            ))
+            .evaluate(&call("tu-7", "exec", json!({ "command": "echo hi" })))
             .decision,
         ToolHookDecision::Allow
     );
@@ -255,7 +248,7 @@ async fn persistent_policy_enforces_five_tool_defaults_custom_ask_and_denied_pat
         term_engine
             .evaluate(&call(
                 "tu-8",
-                "terminal_exec",
+                "exec",
                 json!({ "command": "echo hi", "cwd": outside_dir.to_string_lossy() })
             ))
             .decision,
@@ -279,7 +272,7 @@ fn property_matrix_blocks_cross_tool_allow_bypasses_for_file_write_and_terminal_
             id: "allow-term-git".into(),
             effect: PolicyEffectKindDto::Allow,
             risk_level: None,
-            tool_name: Some("terminal_exec".into()),
+            tool_name: Some("exec".into()),
             workspace_boundary: WorkspaceBoundaryDto::Any,
             path_pattern: None,
             command_pattern: Some("git status*".into()),
@@ -289,7 +282,7 @@ fn property_matrix_blocks_cross_tool_allow_bypasses_for_file_write_and_terminal_
             id: "allow-read-docs".into(),
             effect: PolicyEffectKindDto::Allow,
             risk_level: None,
-            tool_name: Some("file_read".into()),
+            tool_name: Some("read".into()),
             workspace_boundary: WorkspaceBoundaryDto::InsideWorkspace,
             path_pattern: Some("docs/**".into()),
             command_pattern: None,
@@ -299,7 +292,7 @@ fn property_matrix_blocks_cross_tool_allow_bypasses_for_file_write_and_terminal_
             id: "allow-list-docs".into(),
             effect: PolicyEffectKindDto::Allow,
             risk_level: None,
-            tool_name: Some("file_list".into()),
+            tool_name: Some("find".into()),
             workspace_boundary: WorkspaceBoundaryDto::InsideWorkspace,
             path_pattern: Some("docs/**".into()),
             command_pattern: None,
@@ -314,11 +307,12 @@ fn property_matrix_blocks_cross_tool_allow_bypasses_for_file_write_and_terminal_
 
     let policy = PersistentPolicyConfig {
         builtin_defaults: BuiltinToolDefaultsDto {
-            file_read: BuiltinToolPolicyActionDto::Allow,
-            file_list: BuiltinToolPolicyActionDto::Allow,
-            file_write: BuiltinToolPolicyActionDto::Ask,
-            file_edit: BuiltinToolPolicyActionDto::Ask,
-            terminal_exec: BuiltinToolPolicyActionDto::Ask,
+            read: BuiltinToolPolicyActionDto::Allow,
+            find: BuiltinToolPolicyActionDto::Allow,
+            grep: BuiltinToolPolicyActionDto::Allow,
+            write: BuiltinToolPolicyActionDto::Ask,
+            edit: BuiltinToolPolicyActionDto::Ask,
+            exec: BuiltinToolPolicyActionDto::Ask,
             ..BuiltinToolDefaultsDto::default()
         },
         custom_rules: validated_rules,
@@ -334,7 +328,7 @@ fn property_matrix_blocks_cross_tool_allow_bypasses_for_file_write_and_terminal_
         "s1",
         &ws_str,
         SessionAlwaysGrant::CommandTool {
-            tool_name: "terminal_exec".into(),
+            tool_name: "exec".into(),
             shell: crate::common::test_shell().kind,
             prefixes: vec![SafeCommandPrefix::GitStatus],
             exact_commands: vec!["git status".into()],
@@ -350,15 +344,14 @@ fn property_matrix_blocks_cross_tool_allow_bypasses_for_file_write_and_terminal_
 
     for (tool, args) in [
         (
-            "file_write",
+            "write",
             json!({ "path": "docs/guide.md", "content": "pwned", "command": "git status" }),
         ),
         (
-            "file_edit",
+            "edit",
             json!({
                 "path": "docs/guide.md",
-                "old_string": "doc",
-                "new_string": "pwned",
+                "edits": [{ "old": "doc", "new": "pwned" }],
                 "command": "git status"
             }),
         ),
@@ -381,7 +374,7 @@ fn property_matrix_blocks_cross_tool_allow_bypasses_for_file_write_and_terminal_
         session_id: "s1".into(),
         step_index: 0,
         tool_use_id: "bypass-term".into(),
-        tool_name: "terminal_exec".into(),
+        tool_name: "exec".into(),
         arguments: json!({ "command": "python3 -c 'print(1)'", "cwd": "docs" }),
     };
     let term_decision = hook.evaluate_decision(&term_call);

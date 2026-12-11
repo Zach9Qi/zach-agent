@@ -1,7 +1,7 @@
 [package]
 name = "tool-fs"
 version = "0.1.0"
-description = "受工作区沙箱与审批策略约束的内置文件工具集（file_read / file_write / file_edit / file_list）"
+description = "受工作区沙箱与审批策略约束的内置文件工具集（read / write / edit / grep / find）"
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
@@ -14,8 +14,14 @@ path = "tests/integration.rs"
 
 [dependencies]
 agent-core = { path = "../agent-core" }
+base64 = "0.23.1"
+globset = "0.4.20"
+ignore = "0.4.33"
+regex = "1.13.2"
+security-redact = { path = "../security-redact" }
 serde = { version = "1.0.229", features = ["derive"] }
 serde_json = "1.0.154"
+similar = "2.7.0"
 tokio = { version = "1.54.1", features = ["rt", "macros"] }
 workspace-sandbox = { path = "../workspace-sandbox" }
 

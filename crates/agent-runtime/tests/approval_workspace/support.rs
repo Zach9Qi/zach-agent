@@ -123,11 +123,12 @@ pub async fn configure_ask_for_mutating_tools(runtime: &ChatRuntime) {
     runtime
         .save_security_policy(SaveSecurityPolicyInput {
             builtin_defaults: BuiltinToolDefaultsDto {
-                file_read: BuiltinToolPolicyActionDto::Allow,
-                file_list: BuiltinToolPolicyActionDto::Allow,
-                file_write: BuiltinToolPolicyActionDto::Ask,
-                file_edit: BuiltinToolPolicyActionDto::Ask,
-                terminal_exec: BuiltinToolPolicyActionDto::Ask,
+                read: BuiltinToolPolicyActionDto::Allow,
+                find: BuiltinToolPolicyActionDto::Allow,
+                grep: BuiltinToolPolicyActionDto::Allow,
+                write: BuiltinToolPolicyActionDto::Ask,
+                edit: BuiltinToolPolicyActionDto::Ask,
+                exec: BuiltinToolPolicyActionDto::Ask,
                 ..BuiltinToolDefaultsDto::default()
             },
             custom_rules: Vec::new(),

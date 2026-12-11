@@ -216,6 +216,33 @@ impl VirtualScreen {
     /// 一次性提取同源双轨脱敏内容（纯文本发给模型，安全 SGR 仅用于前端展示）；
     /// 行数上限可到 `DEFAULT_SCROLLBACK_ROWS`（4,000 行），最终均受 `MAX_MODEL_OUTPUT_BYTES` 字节上限约束。
     pub fn read_sanitized_dual(&mut self, max_lines: Option<usize>) -> CapturedScreenOutput {
+        let (plain_joined, sgr_joined) = self.collect_joined_dual(max_lines);
+
+        let plain = redact_and_truncate_utf8(&plain_joined, MAX_MODEL_OUTPUT_BYTES);
+        let display_ansi = redact_display_and_truncate_utf8(&sgr_joined, MAX_MODEL_OUTPUT_BYTES);
+        CapturedScreenOutput {
+            plain,
+            display_ansi,
+        }
+    }
+
+    /// 一次性提取同源双轨脱敏内容，保留全量脱敏纯文本（不执行 64 KiB 尾部截断），
+    /// 供 `tool-terminal` 执行统一单级 32 KiB / 10k tokens 截断与完整日志溢写。
+    pub fn read_sanitized_dual_full_plain(
+        &mut self,
+        max_lines: Option<usize>,
+    ) -> CapturedScreenOutput {
+        let (plain_joined, sgr_joined) = self.collect_joined_dual(max_lines);
+
+        let plain = security_redact::redact_text(&plain_joined);
+        let display_ansi = redact_display_and_truncate_utf8(&sgr_joined, MAX_MODEL_OUTPUT_BYTES);
+        CapturedScreenOutput {
+            plain,
+            display_ansi,
+        }
+    }
+
+    fn collect_joined_dual(&mut self, max_lines: Option<usize>) -> (String, String) {
         let limit = max_lines
             .unwrap_or(DEFAULT_SCROLLBACK_ROWS)
             .clamp(1, DEFAULT_SCROLLBACK_ROWS);
@@ -226,15 +253,7 @@ impl VirtualScreen {
             plain_lines.push(plain);
             sgr_lines.push(sgr);
         }
-        let plain_joined = plain_lines.join("\n");
-        let sgr_joined = sgr_lines.join("\n");
-
-        let plain = redact_and_truncate_utf8(&plain_joined, MAX_MODEL_OUTPUT_BYTES);
-        let display_ansi = redact_display_and_truncate_utf8(&sgr_joined, MAX_MODEL_OUTPUT_BYTES);
-        CapturedScreenOutput {
-            plain,
-            display_ansi,
-        }
+        (plain_lines.join("\n"), sgr_lines.join("\n"))
     }
 
     fn collect_rows_dual(&mut self, limit: usize) -> Vec<(String, String)> {

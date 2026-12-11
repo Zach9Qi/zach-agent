@@ -265,7 +265,7 @@ async fn live_model_progress_tracker_propagates_rewritten_model_and_first_token_
             index: 2,
             kind: StreamBlockKind::ToolUse {
                 id: "tu-1".into(),
-                name: "file_read".into(),
+                name: "read".into(),
             },
         },
     });

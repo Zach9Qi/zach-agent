@@ -717,7 +717,7 @@ describe("ChatWorkspace 键盘交互、流式状态、空态与回底控件", ()
           runId: "run-1",
           stepIndex: 0,
           toolUseId: "tu-1",
-          toolName: "terminal_exec",
+          toolName: "exec",
           arguments: { command: "echo hi" },
           reason: "执行命令",
           riskLevel: "medium",

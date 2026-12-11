@@ -59,6 +59,19 @@ impl ShellKind {
         }
     }
 
+    /// 写进英文工具描述的紧凑语法提示。
+    #[must_use]
+    pub const fn english_syntax_hint(self) -> &'static str {
+        match self {
+            Self::Pwsh => "PowerShell 7 syntax: ; or &&/||, env $env:NAME",
+            Self::WindowsPowerShell => "PowerShell 5.1 syntax: ; (no &&/||), env $env:NAME",
+            Self::GitBash => "Git Bash POSIX syntax: use forward slashes /",
+            Self::Sh => "POSIX sh syntax",
+            Self::Bash => "bash syntax",
+            Self::Zsh => "zsh syntax",
+        }
+    }
+
     /// 写进工具描述的语法提示。
     #[must_use]
     pub const fn syntax_hint(self) -> &'static str {

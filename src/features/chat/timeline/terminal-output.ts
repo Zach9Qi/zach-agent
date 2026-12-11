@@ -1,6 +1,6 @@
 import { formatDuration } from "./step-format";
 
-// ---- terminal_exec 出参解析（格式见 crates/tool-terminal/src/{output.rs,pty_exec.rs}）----
+// ---- exec 出参解析（格式见 crates/tool-terminal/src/{output.rs,pty_exec.rs}）----
 
 export type TerminalStatus =
   | { kind: "exit"; code: number }
@@ -15,17 +15,13 @@ export interface TerminalOutput {
   truncatedNotice?: string;
 }
 
-const TRUNCATION_NOTICE = /\n(\[输出已截断：丢弃了 \d+ 字节\])$/;
-const STDOUT_HEADER = "stdout:\n";
-const STDERR_HEADER = "stderr:\n";
+const TRUNCATION_LINE_RE =
+  /^\[truncated: \d+B omitted(?:; full log saved to .+ \(use read with offset\/limit\))?\]$/;
 
 function parseStatusHeader(line: string): TerminalStatus | null {
-  if (line === "exit_code: unknown") return { kind: "unknown" };
-  const exit = /^exit_code: (-?\d+)$/.exec(line);
+  const exit = /^exit (-?\d+)$/.exec(line);
   if (exit) return { kind: "exit", code: Number(exit[1]) };
-  const signal = /^terminated_by_signal: (-?\d+)$/.exec(line);
-  if (signal) return { kind: "signal", signal: Number(signal[1]) };
-  const timeout = /^timeout: 命令执行超时（超过 (\d+) ms），已终止进程树$/.exec(line);
+  const timeout = /^timeout (\d+)ms$/.exec(line);
   if (timeout) return { kind: "timeout", ms: Number(timeout[1]) };
   return null;
 }
@@ -35,40 +31,39 @@ function trimSectionEnd(text: string): string {
   return text.replace(/\r?\n$/, "");
 }
 
-/** 解析 terminal_exec 出参；格式不符返回 null，由展示层回退为原文。 */
+/** 解析 exec 出参；格式不符返回 null，由展示层回退为原文。 */
 export function parseTerminalOutput(text: string): TerminalOutput | null {
-  let body = text;
-  let truncatedNotice: string | undefined;
-  const notice = TRUNCATION_NOTICE.exec(body);
-  if (notice) {
-    truncatedNotice = notice[1];
-    body = body.slice(0, notice.index);
-  }
-
-  const headerEnd = body.indexOf("\n");
-  const status = parseStatusHeader(headerEnd === -1 ? body : body.slice(0, headerEnd));
+  const headerEnd = text.indexOf("\n");
+  const header = headerEnd === -1 ? text : text.slice(0, headerEnd);
+  const status = parseStatusHeader(header);
   if (!status) return null;
-  const result: TerminalOutput = { status };
-  let rest = headerEnd === -1 ? "" : body.slice(headerEnd + 1);
 
-  if (rest.startsWith(STDOUT_HEADER)) {
-    const stdout = rest.slice(STDOUT_HEADER.length);
-    // stdout 之后的 stderr 段总从新行开始（output.rs 在 stdout 不以换行结尾时补一个）。
-    const separator = stdout.indexOf(`\n${STDERR_HEADER}`);
-    if (separator === -1) {
-      result.stdout = trimSectionEnd(stdout);
-      rest = "";
-    } else {
-      result.stdout = trimSectionEnd(stdout.slice(0, separator + 1));
-      rest = stdout.slice(separator + 1);
+  const result: TerminalOutput = { status };
+  if (headerEnd === -1) return result;
+
+  const rest = trimSectionEnd(text.slice(headerEnd + 1));
+  if (rest === "") return result;
+
+  const lines = rest.split("\n");
+  const markerIndex = lines.findIndex((line) => TRUNCATION_LINE_RE.test(line));
+  if (markerIndex !== -1) {
+    const markerLine = lines[markerIndex];
+    if (markerLine !== undefined) {
+      result.truncatedNotice = markerLine;
     }
+    const headLines = lines.slice(0, markerIndex);
+    const tailLines = lines.slice(markerIndex + 1);
+    if (headLines.length > 0 && tailLines.length > 0) {
+      result.stdout = [...headLines, "…", ...tailLines].join("\n");
+    } else if (headLines.length > 0) {
+      result.stdout = headLines.join("\n");
+    } else if (tailLines.length > 0) {
+      result.stdout = tailLines.join("\n");
+    }
+    return result;
   }
-  if (rest.startsWith(STDERR_HEADER)) {
-    result.stderr = trimSectionEnd(rest.slice(STDERR_HEADER.length));
-    rest = "";
-  }
-  if (rest !== "") return null;
-  if (truncatedNotice) result.truncatedNotice = truncatedNotice;
+
+  result.stdout = rest;
   return result;
 }
 

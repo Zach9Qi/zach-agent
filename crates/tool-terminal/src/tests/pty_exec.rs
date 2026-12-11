@@ -8,7 +8,7 @@ use terminal_pty::{DEFAULT_READ_LINES, MAX_READ_LINES};
 use tokio::sync::mpsc;
 
 use super::spawn_delta_forwarder;
-use crate::aux_tools::parse_read_args;
+use crate::aux_tools::{TerminalsAction, parse_terminals_args};
 use crate::output::MAX_STREAM_CAPTURE_BYTES;
 
 #[tokio::test]
@@ -40,25 +40,39 @@ async fn delta_forwarder_preserves_safe_sgr_and_latches_capture_cap() {
 }
 
 #[test]
-fn parse_read_args_validates_bounds_unknown_keys_and_clamps_max_lines() {
+fn parse_terminals_args_validates_bounds_unknown_keys_and_clamps_max_lines() {
     assert_eq!(
-        parse_read_args(&json!({ "terminal_id": "term_1" })).unwrap(),
-        ("term_1".to_owned(), DEFAULT_READ_LINES)
+        parse_terminals_args(&json!({})).expect("空对象应进入列举态"),
+        TerminalsAction::List
     );
     assert_eq!(
-        parse_read_args(&json!({ "terminal_id": "term_1", "lines": 9999 })).unwrap(),
-        ("term_1".to_owned(), MAX_READ_LINES)
+        parse_terminals_args(&json!({ "id": "term_1" })).expect("默认行数"),
+        TerminalsAction::Read {
+            id: "term_1".to_owned(),
+            lines: DEFAULT_READ_LINES,
+        }
+    );
+    assert_eq!(
+        parse_terminals_args(&json!({ "id": "term_1", "lines": 9999 })).expect("超大行数应钳位"),
+        TerminalsAction::Read {
+            id: "term_1".to_owned(),
+            lines: MAX_READ_LINES,
+        }
     );
     for bad in [
-        json!({}),
-        json!({ "terminal_id": "   " }),
-        json!({ "terminal_id": "term 1" }),
-        json!({ "terminal_id": "term_1", "lines": 0 }),
-        json!({ "terminal_id": "term_1", "lines": -5 }),
-        json!({ "terminal_id": "term_1", "lines": 1.5 }),
-        json!({ "terminal_id": "term_1", "lines": "80" }),
-        json!({ "terminal_id": "term_1", "extra": true }),
+        json!("not-object"),
+        json!({ "lines": 10 }),
+        json!({ "id": "   " }),
+        json!({ "id": "term 1" }),
+        json!({ "id": "term_1", "lines": 0 }),
+        json!({ "id": "term_1", "lines": -5 }),
+        json!({ "id": "term_1", "lines": 1.5 }),
+        json!({ "id": "term_1", "lines": "80" }),
+        json!({ "id": "term_1", "extra": true }),
     ] {
-        assert!(parse_read_args(&bad).is_err(), "非法入参必须拒绝：{bad}");
+        assert!(
+            parse_terminals_args(&bad).is_err(),
+            "非法入参必须拒绝：{bad}"
+        );
     }
 }

@@ -1,6 +1,5 @@
 import {
   ChevronRight,
-  Eye,
   FilePen,
   FilePlus2,
   FileText,
@@ -8,6 +7,7 @@ import {
   List,
   Pencil,
   Plus,
+  Search,
   Shield,
   Terminal,
   Trash2,
@@ -64,20 +64,20 @@ const TOOL_ICON_PROPS = { size: 16, strokeWidth: 1.6, "aria-hidden": true } as c
 
 function BuiltinToolIcon({ toolKey }: { toolKey: keyof BuiltinToolDefaultsDto }) {
   switch (toolKey) {
-    case "fileRead":
+    case "read":
       return <FileText {...TOOL_ICON_PROPS} />;
-    case "fileList":
-      return <FolderOpen {...TOOL_ICON_PROPS} />;
-    case "fileWrite":
+    case "write":
       return <FilePlus2 {...TOOL_ICON_PROPS} />;
-    case "fileEdit":
+    case "edit":
       return <FilePen {...TOOL_ICON_PROPS} />;
-    case "terminalExec":
+    case "grep":
+      return <Search {...TOOL_ICON_PROPS} />;
+    case "find":
+      return <FolderOpen {...TOOL_ICON_PROPS} />;
+    case "exec":
       return <Terminal {...TOOL_ICON_PROPS} />;
-    case "terminalList":
+    case "terminals":
       return <List {...TOOL_ICON_PROPS} />;
-    case "terminalRead":
-      return <Eye {...TOOL_ICON_PROPS} />;
   }
 }
 

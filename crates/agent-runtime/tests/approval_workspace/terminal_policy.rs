@@ -25,52 +25,44 @@ async fn terminal_safe_prefix_recheck_blocks_high_risk_redirection_glob_and_forb
     fs::write(ws.join("README.md"), "hello").expect("写入 README 失败");
 
     let (base_url, _) = spawn_sse_server(vec![
-        anthropic_sse_tool_use("c_hr", "terminal_exec", json!({ "command": "rm -rf /" })),
-        anthropic_sse_tool_use("c_gs1", "terminal_exec", json!({ "command": "git status" })),
-        anthropic_sse_tool_use(
-            "c_gs2",
-            "terminal_exec",
-            json!({ "command": "git status --short" }),
-        ),
+        anthropic_sse_tool_use("c_hr", "exec", json!({ "command": "rm -rf /" })),
+        anthropic_sse_tool_use("c_gs1", "exec", json!({ "command": "git status" })),
+        anthropic_sse_tool_use("c_gs2", "exec", json!({ "command": "git status --short" })),
         anthropic_sse_tool_use(
             "c_gs_out",
-            "terminal_exec",
+            "exec",
             json!({ "command": "git status", "cwd": outside.to_string_lossy() }),
         ),
         anthropic_sse_tool_use(
             "c_gs_redir",
-            "terminal_exec",
+            "exec",
             json!({ "command": "git status > .env" }),
         ),
         anthropic_sse_tool_use(
             "c_gs_subshell_redir",
-            "terminal_exec",
+            "exec",
             json!({ "command": "(git status) > .env" }),
         ),
         anthropic_sse_tool_use(
             "c_gs_brace_redir",
-            "terminal_exec",
+            "exec",
             json!({ "command": "{ git status; } > .env" }),
         ),
-        anthropic_sse_tool_use("c_gd1", "terminal_exec", json!({ "command": "git diff" })),
-        anthropic_sse_tool_use(
-            "c_gd_glob",
-            "terminal_exec",
-            json!({ "command": "git diff /*" }),
-        ),
+        anthropic_sse_tool_use("c_gd1", "exec", json!({ "command": "git diff" })),
+        anthropic_sse_tool_use("c_gd_glob", "exec", json!({ "command": "git diff /*" })),
         anthropic_sse_tool_use(
             "c_gd_noindex",
-            "terminal_exec",
+            "exec",
             json!({ "command": "git diff --no-index a b" }),
         ),
         anthropic_sse_tool_use(
             "c_ct1",
-            "terminal_exec",
+            "exec",
             json!({ "command": "cargo test --version" }),
         ),
         anthropic_sse_tool_use(
             "c_ct_mp",
-            "terminal_exec",
+            "exec",
             json!({ "command": "cargo test --manifest-path=../Cargo.toml" }),
         ),
         anthropic_sse_text("prefix checks done"),
@@ -173,29 +165,17 @@ async fn terminal_cat_always_matches_exact_command_and_blocks_sensitive_or_redir
     fs::write(ws.join("README.md"), "hello").expect("写入 README 失败");
 
     let (base_url, _) = spawn_sse_server(vec![
-        anthropic_sse_tool_use(
-            "c_cat1",
-            "terminal_exec",
-            json!({ "command": "cat README.md" }),
-        ),
-        anthropic_sse_tool_use(
-            "c_cat_same",
-            "terminal_exec",
-            json!({ "command": "cat README.md" }),
-        ),
-        anthropic_sse_tool_use(
-            "c_cat_env",
-            "terminal_exec",
-            json!({ "command": "cat .env" }),
-        ),
+        anthropic_sse_tool_use("c_cat1", "exec", json!({ "command": "cat README.md" })),
+        anthropic_sse_tool_use("c_cat_same", "exec", json!({ "command": "cat README.md" })),
+        anthropic_sse_tool_use("c_cat_env", "exec", json!({ "command": "cat .env" })),
         anthropic_sse_tool_use(
             "c_cat_ssh",
-            "terminal_exec",
+            "exec",
             json!({ "command": "cat ~/.ssh/id_rsa" }),
         ),
         anthropic_sse_tool_use(
             "c_cat_subshell_redir",
-            "terminal_exec",
+            "exec",
             json!({ "command": "(cat README.md) > .env" }),
         ),
         anthropic_sse_text("cat checks done"),
@@ -264,7 +244,7 @@ async fn terminal_explicit_ask_rule_blocks_always_upgrade() {
         id: "org-explicit-ask-git-status".into(),
         effect: PolicyEffect::ask(RiskLevel::Medium),
         matcher: RuleMatcher {
-            tool_name: Some("terminal_exec".into()),
+            tool_name: Some("exec".into()),
             workspace_boundary: WorkspaceBoundary::Any,
             path_pattern: None,
             command_pattern: Some("git status*".into()),
@@ -272,7 +252,7 @@ async fn terminal_explicit_ask_rule_blocks_always_upgrade() {
         reason: "基线显式要求每次确认 git status".into(),
     };
     let (base_url, _) = spawn_sse_server(vec![
-        anthropic_sse_tool_use("e_1", "terminal_exec", json!({ "command": "git status" })),
+        anthropic_sse_tool_use("e_1", "exec", json!({ "command": "git status" })),
         anthropic_sse_text("explicit ask ok"),
     ])
     .await;

@@ -811,7 +811,7 @@ fn allow_command_rule(id: &str, pattern: &str) -> PolicyRule {
         id: id.into(),
         effect: PolicyEffect::Allow,
         matcher: RuleMatcher {
-            tool_name: Some("terminal_exec".into()),
+            tool_name: Some("run_shell".into()),
             workspace_boundary: WorkspaceBoundary::Any,
             path_pattern: None,
             command_pattern: Some(pattern.into()),
@@ -825,7 +825,7 @@ fn engine_with_allow_command_rules(
     syntax: command_guard::ShellSyntax,
 ) -> ApprovalPolicyEngine {
     let config = PolicyConfig::new(temp.path())
-        .with_command_tool(CommandToolSpec::new("terminal_exec", "command"))
+        .with_command_tool(CommandToolSpec::new("run_shell", "command"))
         .with_rules([
             allow_command_rule("allow-git-status", "git status*"),
             allow_command_rule("allow-git-diff", "git diff*"),
@@ -844,7 +844,7 @@ fn powershell_syntax_disables_allow_command_rules_for_conservatively_unsafe_comm
     let temp = TempDir::new().expect("创建临时目录失败");
     let ps_engine = engine_with_allow_command_rules(&temp, ShellSyntax::PowerShell);
     let decide = |engine: &ApprovalPolicyEngine, cmd: &str| -> ToolHookDecision {
-        engine.evaluate_decision(&make_call("terminal_exec", json!({ "command": cmd })))
+        engine.evaluate_decision(&make_call("run_shell", json!({ "command": cmd })))
     };
 
     assert_eq!(
@@ -887,4 +887,78 @@ fn powershell_syntax_disables_allow_command_rules_for_conservatively_unsafe_comm
         decide(&posix_engine, "git diff --output.env"),
         ToolHookDecision::Allow
     );
+}
+
+#[test]
+fn optional_path_with_default_evaluates_workspace_boundary_and_denied_patterns_when_omitted() {
+    let temp = TempDir::new().expect("创建临时目录失败");
+    let config = PolicyConfig::new(temp.path())
+        .with_tool_metadata(
+            "finder",
+            ToolPolicyMetadata::declared(
+                vec![PathArgSpec::optional_with_default(
+                    "path",
+                    PathArgAccess::Read,
+                    ".",
+                )],
+                Vec::new(),
+                SessionAlwaysScope::WorkspacePath,
+            ),
+        )
+        .with_rule(PolicyRule {
+            id: "allow-finder-inside".into(),
+            effect: PolicyEffect::Allow,
+            matcher: RuleMatcher {
+                tool_name: Some("finder".into()),
+                workspace_boundary: WorkspaceBoundary::InsideWorkspace,
+                path_pattern: None,
+                command_pattern: None,
+            },
+            reason: "允许在工作区内查找".into(),
+        });
+    let engine = ApprovalPolicyEngine::new(config).expect("初始化失败");
+
+    // 省略 path 或传 null 时按默认 `"."` 判定为 InsideWorkspace 且生成 path_check
+    for args in [json!({}), json!({ "path": null })] {
+        let eval = engine.evaluate(&make_call("finder", args));
+        assert_eq!(eval.decision, ToolHookDecision::Allow);
+        assert_eq!(eval.path_checks.len(), 1);
+        assert_eq!(eval.path_checks[0].arg_key, "path");
+        assert!(matches!(
+            eval.path_checks[0].outcome,
+            PathCheckOutcome::InsideWorkspace { .. }
+        ));
+    }
+
+    // 若禁用模式拦截工作区根目录本身，省略 path 时也必须拦截
+    let blocked_root = ApprovalPolicyEngine::new(
+        PolicyConfig::new(temp.path())
+            .with_tool_metadata(
+                "finder",
+                ToolPolicyMetadata::declared(
+                    vec![PathArgSpec::optional_with_default(
+                        "path",
+                        PathArgAccess::Read,
+                        ".",
+                    )],
+                    Vec::new(),
+                    SessionAlwaysScope::WorkspacePath,
+                ),
+            )
+            .with_denied_path_pattern("**")
+            .with_rule(rule("allow-finder", "finder", PolicyEffect::Allow, "allow")),
+    )
+    .expect("初始化失败");
+    assert!(matches!(
+        blocked_root.evaluate_decision(&make_call("finder", json!({}))),
+        ToolHookDecision::Deny { .. }
+    ));
+    // 显式传入越界路径时仍升格 High 风险人工审批
+    assert!(matches!(
+        engine.evaluate_decision(&make_call("finder", json!({ "path": "../outside" }))),
+        ToolHookDecision::RequireApproval {
+            risk_level: RiskLevel::High,
+            ..
+        }
+    ));
 }
