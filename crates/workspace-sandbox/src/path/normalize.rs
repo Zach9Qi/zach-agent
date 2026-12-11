@@ -43,6 +43,42 @@ fn starts_with_unc_keyword(rest: &str) -> bool {
         && (bytes[3] == b'\\' || bytes[3] == b'/')
 }
 
+/// Windows 路径分量合法性检查：硬拒绝 NTFS 备用数据流冒号 `:` 与 Win32 隐式剥离的尾随 `.`/空格（`.` 与 `..` 除外）。
+pub(super) fn validate_windows_segment(raw: &str, seg: &str) -> Result<(), PathViolation> {
+    if seg.is_empty() || seg == "." || seg == ".." {
+        return Ok(());
+    }
+    if seg.contains(':') {
+        return Err(PathViolation::InvalidPathSegment {
+            raw: raw.to_owned(),
+            detail: format!("路径分量 `{seg}` 包含 NTFS 备用数据流冒号 `:`"),
+        });
+    }
+    if seg.ends_with('.') || seg.ends_with(' ') {
+        return Err(PathViolation::InvalidPathSegment {
+            raw: raw.to_owned(),
+            detail: format!("路径分量 `{seg}` 包含 Windows 尾随点或空格"),
+        });
+    }
+    Ok(())
+}
+
+fn validate_windows_body_segments(raw: &str, body: &str) -> Result<(), PathViolation> {
+    for part in body.split(['\\', '/']) {
+        validate_windows_segment(raw, part)?;
+    }
+    Ok(())
+}
+
+/// Windows 路径分量/全文的 Unicode 大小写不敏感比较（ASCII 走零分配快路径）。
+pub(super) fn eq_windows_case_insensitive(a: &str, b: &str) -> bool {
+    if a.is_ascii() && b.is_ascii() {
+        a.eq_ignore_ascii_case(b)
+    } else {
+        a.to_lowercase() == b.to_lowercase()
+    }
+}
+
 /// 跨平台识别原始路径中的非法格式、设备命名空间、UNC 网络路径与驱动器相对路径。
 pub(super) fn classify_raw_path(raw: &str) -> RawPathKind<'_> {
     if raw.is_empty() {
@@ -76,6 +112,9 @@ pub(super) fn classify_raw_path(raw: &str) -> RawPathKind<'_> {
             });
         }
         if is_windows_drive_absolute(rest) {
+            if let Err(v) = validate_windows_body_segments(raw, &rest[2..]) {
+                return RawPathKind::Invalid(v);
+            }
             return RawPathKind::WindowsAbsolute(rest);
         }
         if is_windows_drive_relative(rest) {
@@ -97,6 +136,9 @@ pub(super) fn classify_raw_path(raw: &str) -> RawPathKind<'_> {
 
     // 4. Windows 盘符路径（区分盘符绝对路径与驱动器相对路径）
     if is_windows_drive_absolute(raw) {
+        if let Err(v) = validate_windows_body_segments(raw, &raw[2..]) {
+            return RawPathKind::Invalid(v);
+        }
         return RawPathKind::WindowsAbsolute(raw);
     }
     if is_windows_drive_relative(raw) {
@@ -115,6 +157,12 @@ pub(super) fn classify_raw_path(raw: &str) -> RawPathKind<'_> {
     // 6. Unix 绝对路径
     if raw.starts_with('/') {
         return RawPathKind::UnixAbsolute(raw);
+    }
+
+    if cfg!(windows)
+        && let Err(v) = validate_windows_body_segments(raw, raw)
+    {
+        return RawPathKind::Invalid(v);
     }
 
     RawPathKind::Relative(raw)
@@ -143,6 +191,7 @@ fn parse_windows_absolute_segments(abs: &str) -> Result<(char, Vec<String>), Pat
             }
             continue;
         }
+        validate_windows_segment(abs, part)?;
         segments.push(part.to_owned());
     }
     Ok((drive_upper, segments))
@@ -201,6 +250,9 @@ pub fn validate_windows_path_lexical(root: &str, candidate: &str) -> WindowsLexi
                     }
                     continue;
                 }
+                if let Err(v) = validate_windows_segment(candidate, part) {
+                    return WindowsLexicalOutcome::Violation(v);
+                }
                 segs.push(part.to_owned());
             }
             (root_drive, segs)
@@ -213,7 +265,7 @@ pub fn validate_windows_path_lexical(root: &str, candidate: &str) -> WindowsLexi
         && root_segments
             .iter()
             .zip(cand_segments.iter())
-            .all(|(r, c)| r.eq_ignore_ascii_case(c));
+            .all(|(r, c)| eq_windows_case_insensitive(r, c));
 
     if inside {
         let relative_path = cand_segments[root_segments.len()..].join("/");
@@ -281,7 +333,7 @@ impl NormalizedPathKey {
                 let prefix_matches = root_segs
                     .iter()
                     .zip(cand_segs.iter())
-                    .all(|(r, c)| r.eq_ignore_ascii_case(c));
+                    .all(|(r, c)| eq_windows_case_insensitive(r, c));
                 if prefix_matches {
                     Some(cand_segs[root_segs.len()..].join("/"))
                 } else {

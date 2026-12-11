@@ -61,7 +61,7 @@ fn has_posix_unsafe_syntax(raw: &str) -> bool {
             if matches!(ch, '\n' | '\r') {
                 return true;
             }
-            if ch == '\\' && matches!(chars.get(i + 1), Some('\\' | '"')) {
+            if ch == '\\' && matches!(chars.get(i + 1), Some('\\' | '"' | '$')) {
                 i += 2;
                 continue;
             }
@@ -70,7 +70,7 @@ fn has_posix_unsafe_syntax(raw: &str) -> bool {
                 i += 1;
                 continue;
             }
-            if ch == '`' || (ch == '$' && chars.get(i + 1) == Some(&'(')) {
+            if ch == '`' || ch == '$' {
                 return true;
             }
             i += 1;
@@ -86,13 +86,15 @@ fn has_posix_unsafe_syntax(raw: &str) -> bool {
             i += 1;
             continue;
         }
+        let at_word_start = i == 0 || matches!(chars[i - 1], ' ' | '\t');
         match ch {
             '\'' => in_single = true,
             '"' => in_double = true,
-            '>' | '<' | '*' | '?' | '[' | ']' | '(' | ')' | '{' | '}' | '`' | '\n' | '\r' => {
+            '>' | '<' | '*' | '?' | '[' | ']' | '(' | ')' | '{' | '}' | '`' | '$' | '\n' | '\r' => {
                 return true;
             }
-            '$' if chars.get(i + 1) == Some(&'(') => return true,
+            '~' if at_word_start || (i > 0 && matches!(chars[i - 1], '=' | ':')) => return true,
+            '#' if at_word_start => return true,
             _ => {}
         }
         i += 1;

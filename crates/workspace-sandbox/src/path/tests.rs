@@ -215,3 +215,78 @@ fn validator_rejects_nonexistent_or_file_workspace_root() {
     assert!(WorkspacePathValidator::new(&file, Vec::new()).is_err());
     assert!(WorkspacePathValidator::new(temp.path().join("missing"), Vec::new()).is_err());
 }
+
+#[test]
+fn windows_lexical_and_runtime_reject_ntfs_ads_trailing_dot_space_and_fold_unicode_case() {
+    let root = r"C:\workspace";
+    for bad in [
+        r".env::$DATA",
+        r"secrets/key.pem:stream",
+        r"C:\workspace\.env::$DATA",
+        r"\\?\C:\workspace\secret.key:$DATA",
+        r"C:\workspace\sub:ads\file.txt",
+        r".env.",
+        r"secret.pem ",
+        r"secret.pem..",
+        r"sub.\secret.pem",
+        r"sub \secret.pem",
+        r"...",
+        r"C:\workspace\secret.pem.",
+        r"C:\workspace\secret.pem ",
+    ] {
+        let outcome = validate_windows_path_lexical(root, bad);
+        assert!(
+            matches!(
+                &outcome,
+                WindowsLexicalOutcome::Violation(v @ PathViolation::InvalidPathSegment { .. })
+                    if v.is_hard_deny()
+            ),
+            "Windows 词法校验必须硬拒绝 `{bad}`，实际: {outcome:?}"
+        );
+    }
+
+    // 合法 `.`、`..` 与盘符路径继续放行；Unicode 大小写变体应视为工作区内等价目录。
+    assert!(matches!(
+        validate_windows_path_lexical(root, r"sub\.\file.txt"),
+        WindowsLexicalOutcome::InsideWorkspace { ref relative_path, .. } if relative_path == "sub/file.txt"
+    ));
+    assert!(matches!(
+        validate_windows_path_lexical(r"C:\Übung\proj", r"c:\übung\proj\src\lib.rs"),
+        WindowsLexicalOutcome::InsideWorkspace { ref relative_path, .. } if relative_path == "src/lib.rs"
+    ));
+
+    #[cfg(windows)]
+    {
+        let temp = TempDir::new().expect("创建临时目录失败");
+        let validator = WorkspacePathValidator::new(temp.path(), Vec::new()).expect("初始化失败");
+        for bad in [
+            ".env::$DATA",
+            "secrets/key.pem:stream",
+            ".env.",
+            "secret.pem ",
+            "sub./file.txt",
+            "...",
+        ] {
+            let outcome = validator.validate(bad);
+            assert!(
+                matches!(
+                    &outcome,
+                    PathCheckOutcome::Violation(v @ PathViolation::InvalidPathSegment { .. })
+                        if v.is_hard_deny()
+                ),
+                "Windows 运行期校验必须硬拒绝 `{bad}`，实际: {outcome:?}"
+            );
+        }
+        assert!(
+            paths_equivalent(
+                Path::new(r"C:\Übung\File.txt"),
+                Path::new(r"c:\übung\file.txt")
+            ),
+            "Windows Unicode 大小写路径应判定等价"
+        );
+        assert_eq!(
+            snapshot_path_key(Path::new(r"C:\Übung\File.txt")),
+            snapshot_path_key(Path::new(r"c:\übung\file.txt"))
+        );
+    }
+}

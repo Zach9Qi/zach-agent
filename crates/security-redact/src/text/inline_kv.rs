@@ -1,7 +1,9 @@
 //! 内联 `key[:=]value` 与 HTTP `Authorization` 头多方案凭据扫描脱敏。
 
 use super::pem::scan_unquoted_pem_end;
-use super::quotes::{find_closing_escaped_dquote, find_closing_quote, scan_unclosed_quoted_end};
+use super::quotes::{
+    find_closing_escaped_dquote, find_closing_quote, quote_scan_budget, scan_unclosed_quoted_end,
+};
 use super::{REDACTED, is_escape_boundary, scan_unquoted_value_end};
 
 /// 内联 `key[:=]value` 匹配用的敏感键名列表（按长度降序，避免短名称抢先截断长键名；
@@ -80,6 +82,7 @@ pub(super) fn redact_inline_key_values(input: &str) -> String {
     let lower = input.to_ascii_lowercase();
     let lower_bytes = lower.as_bytes();
     let mut out = String::with_capacity(input.len());
+    let mut scan_budget = quote_scan_budget(bytes.len());
     let mut i = 0;
 
     while i < bytes.len() {
@@ -91,7 +94,9 @@ pub(super) fn redact_inline_key_values(input: &str) -> String {
 
             // 1. 兼容日志中转义的 JSON 字符串值（如 `\"api_key\": \"secret\"`，含截断未闭合）。
             if pos + 1 < bytes.len() && bytes[pos] == b'\\' && bytes[pos + 1] == b'"' {
-                if let Some(close_pos) = find_closing_escaped_dquote(bytes, pos + 2) {
+                if let Some(close_pos) =
+                    find_closing_escaped_dquote(bytes, pos + 2, &mut scan_budget)
+                {
                     let inner = &input[pos + 2..close_pos];
                     out.push_str(&input[i..pos + 2]);
                     if !inner.is_empty() {
@@ -117,7 +122,9 @@ pub(super) fn redact_inline_key_values(input: &str) -> String {
             // 2. 引号包裹值（支持单行、跨行 PEM 私钥与截断未闭合引号，绝不静默跳过）。
             if pos < bytes.len() && matches!(bytes[pos], b'"' | b'\'') {
                 let quote = bytes[pos];
-                if let Some(close_quote) = find_closing_quote(bytes, pos + 1, quote) {
+                if let Some(close_quote) =
+                    find_closing_quote(bytes, pos + 1, quote, &mut scan_budget)
+                {
                     let inner = &input[pos + 1..close_quote];
                     out.push_str(&input[i..=pos]);
                     if !inner.is_empty() {
@@ -164,8 +171,14 @@ pub(super) fn redact_inline_key_values(input: &str) -> String {
                 // 任意自定义双段方案（ApiKey/Bot/SSWS 等）以及多段参数方案（Digest/AWS4-HMAC-SHA256）。
                 if key_name == "authorization" && bytes[after_sep - 1] == b':' {
                     if is_simple_auth_scheme(first_token)
-                        && let Some(next_pos) =
-                            redact_quoted_auth_scheme_credential(bytes, input, i, val_end, &mut out)
+                        && let Some(next_pos) = redact_quoted_auth_scheme_credential(
+                            bytes,
+                            input,
+                            i,
+                            val_end,
+                            &mut scan_budget,
+                            &mut out,
+                        )
                     {
                         i = next_pos;
                         continue;
@@ -203,6 +216,7 @@ fn redact_quoted_auth_scheme_credential(
     input: &str,
     entry_start: usize,
     scheme_end: usize,
+    scan_budget: &mut usize,
     out: &mut String,
 ) -> Option<usize> {
     let mut pos = scheme_end;
@@ -213,7 +227,7 @@ fn redact_quoted_auth_scheme_credential(
         return None;
     }
     if pos + 1 < bytes.len() && bytes[pos] == b'\\' && bytes[pos + 1] == b'"' {
-        if let Some(close_pos) = find_closing_escaped_dquote(bytes, pos + 2) {
+        if let Some(close_pos) = find_closing_escaped_dquote(bytes, pos + 2, scan_budget) {
             out.push_str(&input[entry_start..pos + 2]);
             if close_pos > pos + 2 {
                 out.push_str(REDACTED);
@@ -231,7 +245,7 @@ fn redact_quoted_auth_scheme_credential(
     }
     if matches!(bytes[pos], b'"' | b'\'') {
         let quote = bytes[pos];
-        if let Some(close_quote) = find_closing_quote(bytes, pos + 1, quote) {
+        if let Some(close_quote) = find_closing_quote(bytes, pos + 1, quote, scan_budget) {
             out.push_str(&input[entry_start..=pos]);
             if close_quote > pos + 1 {
                 out.push_str(REDACTED);

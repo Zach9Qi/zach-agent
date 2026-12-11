@@ -1,8 +1,13 @@
 //! 敏感值引号闭合扫描、截断收敛边界与单行未闭合敏感引号检测。
 
 use super::inline_kv::{is_simple_auth_scheme, match_sensitive_kv_prefix};
-use super::pem::scan_unquoted_pem_end;
+use super::pem::{PEM_MAX_SUPPRESS_BYTES, PEM_MAX_SUPPRESS_LINES, scan_unquoted_pem_end};
 use super::{REDACTED, is_word_boundary_before, scan_unquoted_value_end};
+
+/// 为单次文本扫描计算未闭合引号前向扫描步数总预算（线性上界，防对抗性大输入退化）。
+pub(super) fn quote_scan_budget(input_len: usize) -> usize {
+    input_len.saturating_mul(4).max(PEM_MAX_SUPPRESS_BYTES)
+}
 
 /// 敏感键后未闭合多行引号的定界形态：普通单/双引号或日志转义双引号（`\"`）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -12,8 +17,14 @@ pub enum SecretQuote {
 }
 
 /// 查找匹配的闭合引号；单行优先，PEM 块仅认 `-----END ...-----` 后的紧邻引号，
-/// 非 PEM 跨行遇到下一行的新字段起引号或成对字符串起引号时返回 `None`，交由行尾截断路径处理。
-pub(super) fn find_closing_quote(bytes: &[u8], start: usize, quote: u8) -> Option<usize> {
+/// 非 PEM 跨行遇到下一行的新字段起引号、认证方案起引号或超出有界行/字节/步数预算时返回 `None`，
+/// 交由行尾截断路径安全收敛。
+pub(super) fn find_closing_quote(
+    bytes: &[u8],
+    start: usize,
+    quote: u8,
+    scan_budget: &mut usize,
+) -> Option<usize> {
     // 已被 PEM 阶段替换且直接换行的 `[REDACTED]` 不得跨行窃取后续普通文本的引号。
     if bytes[start..].starts_with(REDACTED.as_bytes()) {
         let after = start + REDACTED.len();
@@ -43,7 +54,17 @@ pub(super) fn find_closing_quote(bytes: &[u8], start: usize, quote: u8) -> Optio
     let mut i = start;
     let mut escaped = false;
     let mut crossed_newline = false;
+    let mut lines_scanned = 0usize;
+    let mut bytes_scanned = 0usize;
     while i < bytes.len() {
+        if *scan_budget == 0
+            || bytes_scanned >= PEM_MAX_SUPPRESS_BYTES
+            || lines_scanned >= PEM_MAX_SUPPRESS_LINES
+        {
+            return None;
+        }
+        *scan_budget -= 1;
+        bytes_scanned += 1;
         let b = bytes[i];
         if escaped {
             escaped = false;
@@ -51,6 +72,9 @@ pub(super) fn find_closing_quote(bytes: &[u8], start: usize, quote: u8) -> Optio
             escaped = true;
         } else if b == b'\n' || b == b'\r' {
             crossed_newline = true;
+            if b == b'\n' || bytes.get(i + 1) != Some(&b'\n') {
+                lines_scanned += 1;
+            }
         } else if b == quote {
             if crossed_newline && is_next_line_opening_quote(bytes, i, quote) {
                 return None;
@@ -63,8 +87,12 @@ pub(super) fn find_closing_quote(bytes: &[u8], start: usize, quote: u8) -> Optio
 }
 
 /// 查找匹配的闭合转义双引号 `\"`，跳过 `\\` 等转义对；
-/// 与 `find_closing_quote` 对称：支持单行与 PEM 块，并在跨行遇下一行新起引号时拒绝窃取。
-pub(super) fn find_closing_escaped_dquote(bytes: &[u8], start: usize) -> Option<usize> {
+/// 与 `find_closing_quote` 对称：支持单行与 PEM 块，并在跨行遇下一行新起引号或超预算时拒绝窃取。
+pub(super) fn find_closing_escaped_dquote(
+    bytes: &[u8],
+    start: usize,
+    scan_budget: &mut usize,
+) -> Option<usize> {
     if bytes[start..].starts_with(REDACTED.as_bytes()) {
         let after = start + REDACTED.len();
         if after >= bytes.len() || matches!(bytes[after], b'\n' | b'\r') {
@@ -91,10 +119,23 @@ pub(super) fn find_closing_escaped_dquote(bytes: &[u8], start: usize) -> Option<
 
     let mut i = start;
     let mut crossed_newline = false;
+    let mut lines_scanned = 0usize;
+    let mut bytes_scanned = 0usize;
     while i < bytes.len() {
+        if *scan_budget == 0
+            || bytes_scanned >= PEM_MAX_SUPPRESS_BYTES
+            || lines_scanned >= PEM_MAX_SUPPRESS_LINES
+        {
+            return None;
+        }
         let b = bytes[i];
         if b == b'\n' || b == b'\r' {
+            *scan_budget -= 1;
+            bytes_scanned += 1;
             crossed_newline = true;
+            if b == b'\n' || bytes.get(i + 1) != Some(&b'\n') {
+                lines_scanned += 1;
+            }
             i += 1;
             continue;
         }
@@ -105,9 +146,13 @@ pub(super) fn find_closing_escaped_dquote(bytes: &[u8], start: usize) -> Option<
                 }
                 return Some(i);
             }
+            *scan_budget = scan_budget.saturating_sub(2);
+            bytes_scanned += 2;
             i += 2;
             continue;
         }
+        *scan_budget -= 1;
+        bytes_scanned += 1;
         i += 1;
     }
     None
@@ -127,13 +172,27 @@ fn is_next_line_opening_escaped_dquote(bytes: &[u8], backslash_pos: usize) -> bo
         || count_remaining_escaped_dquotes_in_line(bytes, backslash_pos + 2) % 2 == 1
 }
 
-/// 判断引号是否紧跟在 `=` 或 `:` 之后（即下一行 `key="...` 的值起引号）。
+/// 判断引号是否紧跟在 `=`、`:` 或简单认证方案词（`Bearer`/`Basic`/`Token`）之后
+/// （即下一行 `key="...` 或 `Authorization: Bearer "...` 的值起引号）。
 fn looks_like_new_kv_opening_quote(bytes: &[u8], quote_pos: usize) -> bool {
     let mut p = quote_pos;
     while p > 0 && matches!(bytes[p - 1], b' ' | b'\t') {
         p -= 1;
     }
-    p > 0 && matches!(bytes[p - 1], b'=' | b':')
+    if p > 0 && matches!(bytes[p - 1], b'=' | b':') {
+        return true;
+    }
+    if p == quote_pos || p == 0 {
+        return false;
+    }
+    let word_end = p;
+    while p > 0 && bytes[p - 1].is_ascii_alphabetic() {
+        p -= 1;
+    }
+    if p == word_end || !is_word_boundary_before(bytes, p) {
+        return false;
+    }
+    std::str::from_utf8(&bytes[p..word_end]).is_ok_and(is_simple_auth_scheme)
 }
 
 /// 判断 `quote_pos` 是否为带引号键名 `"<key>"[:=]` 的起引号。
@@ -233,6 +292,7 @@ pub fn unclosed_secret_quote(line: &str) -> Option<SecretQuote> {
     let bytes = trimmed.as_bytes();
     let lower = trimmed.to_ascii_lowercase();
     let lower_bytes = lower.as_bytes();
+    let mut scan_budget = quote_scan_budget(bytes.len());
     let mut i = 0;
 
     while i < bytes.len() {
@@ -245,7 +305,9 @@ pub fn unclosed_secret_quote(line: &str) -> Option<SecretQuote> {
                     pos += 1;
                 }
                 if pos + 1 < bytes.len() && bytes[pos] == b'\\' && bytes[pos + 1] == b'"' {
-                    if let Some(close) = find_closing_escaped_dquote(bytes, pos + 2) {
+                    if let Some(close) =
+                        find_closing_escaped_dquote(bytes, pos + 2, &mut scan_budget)
+                    {
                         i = close + 2;
                         continue;
                     }
@@ -253,7 +315,8 @@ pub fn unclosed_secret_quote(line: &str) -> Option<SecretQuote> {
                 }
                 if pos < bytes.len() && matches!(bytes[pos], b'"' | b'\'') {
                     let quote = bytes[pos];
-                    if let Some(close) = find_closing_quote(bytes, pos + 1, quote) {
+                    if let Some(close) = find_closing_quote(bytes, pos + 1, quote, &mut scan_budget)
+                    {
                         i = close + 1;
                         continue;
                     }
@@ -283,7 +346,7 @@ pub fn unclosed_secret_quote(line: &str) -> Option<SecretQuote> {
                 }
             }
             if pos + 1 < bytes.len() && bytes[pos] == b'\\' && bytes[pos + 1] == b'"' {
-                if let Some(close) = find_closing_escaped_dquote(bytes, pos + 2) {
+                if let Some(close) = find_closing_escaped_dquote(bytes, pos + 2, &mut scan_budget) {
                     i = close + 2;
                     continue;
                 }
@@ -291,7 +354,7 @@ pub fn unclosed_secret_quote(line: &str) -> Option<SecretQuote> {
             }
             if pos < bytes.len() && matches!(bytes[pos], b'"' | b'\'') {
                 let quote = bytes[pos];
-                if let Some(close) = find_closing_quote(bytes, pos + 1, quote) {
+                if let Some(close) = find_closing_quote(bytes, pos + 1, quote, &mut scan_budget) {
                     i = close + 1;
                     continue;
                 }

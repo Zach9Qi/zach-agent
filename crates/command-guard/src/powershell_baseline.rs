@@ -4,6 +4,64 @@ use crate::baseline::{contains_downloader_word, is_dangerous_delete_target};
 use crate::unwrap::normalize_posix_dash_flag;
 use crate::{HighRiskCategory, HighRiskMatch};
 
+/// 剥离单引号外的 PowerShell 反引号字符拆分混淆（如 ``c`u`r`l``、``i`e`x``、``-R`ecurse``），
+/// 同步跟踪双引号上下文避免 `"don't"` 内的撇号误切入单引号态；仅用于高危基线旁路扫描而不影响主词法分析结构。
+pub(crate) fn strip_powershell_backticks(raw: &str) -> String {
+    let chars: Vec<char> = raw.chars().collect();
+    let mut out = String::with_capacity(raw.len());
+    let mut in_single = false;
+    let mut in_double = false;
+    let mut i = 0usize;
+    while i < chars.len() {
+        let ch = chars[i];
+        if in_single {
+            out.push(ch);
+            if ch == '\'' {
+                in_single = false;
+            }
+            i += 1;
+            continue;
+        }
+        if in_double {
+            if ch == '\\' && i + 1 < chars.len() && matches!(chars[i + 1], '\\' | '"') {
+                out.push(ch);
+                out.push(chars[i + 1]);
+                i += 2;
+                continue;
+            }
+            if ch == '`' {
+                if chars.get(i + 1) == Some(&'"') {
+                    // PowerShell 双引号内 `` `" `` 为转义引号，保持为 `\"` 避免主 POSIX 词法器提前闭合双引号。
+                    out.push('\\');
+                    out.push('"');
+                    i += 2;
+                    continue;
+                }
+                i += 1;
+                continue;
+            }
+            out.push(ch);
+            if ch == '"' {
+                in_double = false;
+            }
+            i += 1;
+            continue;
+        }
+
+        if ch == '\'' {
+            in_single = true;
+            out.push(ch);
+        } else if ch == '"' {
+            in_double = true;
+            out.push(ch);
+        } else if ch != '`' {
+            out.push(ch);
+        }
+        i += 1;
+    }
+    out
+}
+
 /// POSIX 词法器把 `C:\ -Recurse` 中的 `\ ` 当作转义空格并合成一个词元，PowerShell 却把 `C:\` 当作独立参数；
 /// 删除类基线检测前对含空白的词元同时保留原词元（如 `'C:\Program Files'`）与按空白拆开的片段，只会让检测更严格。
 pub(crate) fn split_escaped_whitespace(args: &[String]) -> Vec<String> {

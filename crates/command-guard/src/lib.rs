@@ -27,7 +27,7 @@ use lexer::{
     push_unique_issue, split_pipeline_segments, split_statements_and_extract_subs,
     tokenize_simple_command,
 };
-use powershell_baseline::detect_scriptblock_remote_execution;
+use powershell_baseline::{detect_scriptblock_remote_execution, strip_powershell_backticks};
 use unwrap::{extract_effective_command, extract_shell_inline_script, unwrap_outer_command_group};
 
 const MAX_RECURSION_DEPTH: usize = 16;
@@ -176,6 +176,32 @@ impl CommandAnalyzer {
             parse_issues: Vec::new(),
         };
         self.analyze_recursive(raw_command, 0, true, &mut analysis);
+        // PowerShell 允许用成对/奇数反引号拆分程序名与参数（如 `c`u`r`l ... | s`h`、`R`emove-I`tem -R`ecurse C:\`）；
+        // 在保持主 POSIX 词法拆解结果不变的前提下，对单引号外去反引号的副本执行高危基线旁路扫描并合入命中项。
+        if self.enable_high_risk_baseline && raw_command.contains('`') {
+            let debackticked = strip_powershell_backticks(raw_command);
+            if debackticked != raw_command {
+                let mut ps_analysis = CommandAnalysis {
+                    raw_command: debackticked.clone(),
+                    statements: Vec::new(),
+                    simple_commands: Vec::new(),
+                    high_risk_matches: Vec::new(),
+                    parse_issues: Vec::new(),
+                };
+                self.analyze_recursive(&debackticked, 0, false, &mut ps_analysis);
+                let orig_snippet = raw_command.trim();
+                for mut hit in ps_analysis.high_risk_matches {
+                    hit.snippet = orig_snippet.to_owned();
+                    if !analysis
+                        .high_risk_matches
+                        .iter()
+                        .any(|m| m.category == hit.category && m.reason == hit.reason)
+                    {
+                        analysis.high_risk_matches.push(hit);
+                    }
+                }
+            }
+        }
         analysis
     }
 

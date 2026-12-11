@@ -40,6 +40,8 @@ pub enum PathViolation {
     UncPath { raw: String },
     /// 设备或内核命名空间路径（如 `\\.\PhysicalDrive0`、`\??\...`、非盘符 `\\?\...`）。
     DevicePath { raw: String },
+    /// 路径分量包含平台非法语法或等价别名混淆（如 Windows NTFS 备用数据流 `:`、尾随 `.` 或空格）。
+    InvalidPathSegment { raw: String, detail: String },
     /// 目标或祖先表现为悬空符号链接，无法安全解析真实位置。
     DanglingSymlink { raw: String },
     /// 目标不存在且未存在尾部包含 `..` 或非法前缀，存在穿越风险。
@@ -65,6 +67,7 @@ impl PathViolation {
                 | Self::DriveRelativePath { .. }
                 | Self::UncPath { .. }
                 | Self::DevicePath { .. }
+                | Self::InvalidPathSegment { .. }
                 | Self::DeniedByPattern { .. }
         )
     }
@@ -82,6 +85,9 @@ impl PathViolation {
             }
             Self::UncPath { raw } => format!("拦截 UNC 网络路径 `{raw}`"),
             Self::DevicePath { raw } => format!("拒绝设备命名空间路径 `{raw}`"),
+            Self::InvalidPathSegment { raw, detail } => {
+                format!("拒绝包含非法分量的路径 `{raw}`: {detail}")
+            }
             Self::DanglingSymlink { raw } => format!("路径 `{raw}` 涉及悬空符号链接，拒绝自动放行"),
             Self::TraversalInNonExistentTail { raw } => {
                 format!("不存在目标路径 `{raw}` 包含非法父目录穿越分量")

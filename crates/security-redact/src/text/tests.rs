@@ -534,3 +534,75 @@ fn unclosed_secret_quote_matches_only_open_quoted_values_after_sensitive_keys() 
         None
     );
 }
+
+#[test]
+fn unclosed_bearer_quoted_header_does_not_steal_next_line_opening_quote() {
+    let plain =
+        "Authorization: Bearer \"secret_first_999\nAuthorization: Bearer \"secret_second_888\n";
+    let clean = redact_text(plain, 0);
+    assert!(
+        !clean.contains("secret_first_999") && !clean.contains("secret_second_888"),
+        "跨行未闭合 Bearer 双引号不得吞并下一行起引号泄露第二凭据: {clean:?}"
+    );
+
+    let single = "Authorization: Basic 'basic_one_111\nAuthorization: Token 'token_two_222\n";
+    let clean_single = redact_text(single, 0);
+    assert!(
+        !clean_single.contains("basic_one_111") && !clean_single.contains("token_two_222"),
+        "跨行未闭合 Basic/Token 单引号不得泄露第二凭据: {clean_single:?}"
+    );
+
+    let escaped = "Authorization: Bearer \\\"esc_one_333\nAuthorization: Bearer \\\"esc_two_444\n";
+    let clean_escaped = redact_text(escaped, 0);
+    assert!(
+        !clean_escaped.contains("esc_one_333") && !clean_escaped.contains("esc_two_444"),
+        "跨行未闭合转义引号 Bearer 不得泄露第二凭据: {clean_escaped:?}"
+    );
+}
+
+#[test]
+fn unclosed_quoted_scan_is_bounded_and_linear_on_adversarial_logs() {
+    use std::fmt::Write as _;
+
+    // 构造大量未闭合单引号敏感键 + 尾部超大纯文本（无闭合单引号）：
+    // 若未设扫描预算，每次命中都会扫描到 EOF，导致 O(k * n) 退化。
+    let mut payload = String::with_capacity(260_000);
+    for idx in 0..400 {
+        let _ = writeln!(payload, "token='unclosed_secret_{idx}");
+        payload.push_str("plain_log_line_without_single_quote_0123456789abcdef\n");
+    }
+    for _ in 0..3_000 {
+        payload.push_str("tail_filler_line_without_any_quotes_0123456789abcdef0123456789\n");
+    }
+
+    let started = std::time::Instant::now();
+    let clean = redact_text(&payload, 0);
+    let elapsed = started.elapsed();
+
+    assert!(
+        !clean.contains("unclosed_secret_0") && !clean.contains("unclosed_secret_399"),
+        "所有未闭合引号敏感值都必须脱敏"
+    );
+    assert!(
+        clean.contains("tail_filler_line_without_any_quotes"),
+        "普通尾行日志不应被误删"
+    );
+    assert!(
+        elapsed < std::time::Duration::from_millis(500),
+        "有界线性扫描应在 500ms 内完成，实际耗时: {elapsed:?}"
+    );
+
+    // 远距离误配保护：未闭合单引号后隔超上限行出现普通缩写 `don't`，不得跨界吞掉中间全部正常日志。
+    let mut distant = String::from("token='unclosed_top_secret\n");
+    for i in 0..450 {
+        let _ = writeln!(distant, "normal_log_line_{i}");
+    }
+    distant.push_str("don't drop normal logs\n");
+    let clean_distant = redact_text(&distant, 0);
+    assert!(!clean_distant.contains("unclosed_top_secret"));
+    assert!(
+        clean_distant.contains("normal_log_line_0")
+            && clean_distant.contains("normal_log_line_449"),
+        "未闭合引号前向扫描必须受有界上限约束，不得吞噬后续 450 行普通日志"
+    );
+}
