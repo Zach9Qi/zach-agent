@@ -17,6 +17,7 @@ import {
 } from "./terminal-theme";
 import {
   applyTerminalRegistryEvent,
+  estimateInitialTerminalSize,
   formatTerminalTabTitle,
   hasActiveTerminalActivity,
   resolveActiveTerminalId,
@@ -158,6 +159,30 @@ describe("terminal-view-model：注册表归并、会话隔离与活跃呼吸点
     expect(resolveActiveTerminalId(list, "t-2")).toBe("t-2");
     expect(resolveActiveTerminalId(list, "t-missing")).toBe("t-1");
     expect(resolveActiveTerminalId([], "t-1")).toBeNull();
+  });
+
+  it("按右栏视口尺寸估算初始 PTY 行列数，无效尺寸返回 null 且受后端上下限钳位", () => {
+    expect(estimateInitialTerminalSize(null)).toBeNull();
+    expect(estimateInitialTerminalSize({ width: 0, height: 600 })).toBeNull();
+    expect(estimateInitialTerminalSize({ width: 460, height: 0 })).toBeNull();
+    expect(estimateInitialTerminalSize({ width: 20, height: 600 })).toBeNull();
+    expect(estimateInitialTerminalSize({ width: 460, height: 10 })).toBeNull();
+    expect(estimateInitialTerminalSize({ width: Number.NaN, height: 600 })).toBeNull();
+
+    // 460x600: (460 - 8 - 14) / 7.8 = 56 列，(600 - 16) / 19.5 = 29 行
+    expect(estimateInitialTerminalSize({ width: 460, height: 600 })).toEqual({
+      cols: 56,
+      rows: 29,
+    });
+    // 窄视口与超大视口按后端 MIN/MAX 钳位
+    expect(estimateInitialTerminalSize({ width: 80, height: 40 })).toEqual({
+      cols: 20,
+      rows: 5,
+    });
+    expect(estimateInitialTerminalSize({ width: 10_000, height: 10_000 })).toEqual({
+      cols: 500,
+      rows: 200,
+    });
   });
 });
 

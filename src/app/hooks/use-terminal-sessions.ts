@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 
 import {
   applyTerminalRegistryEvent,
+  estimateInitialTerminalSize,
   hasActiveTerminalActivity,
   resolveActiveTerminalId,
   selectVisibleTerminals,
@@ -29,6 +30,8 @@ export interface UseTerminalSessionsOptions {
   currentWorkspaceRoot: string | null;
   /** 仅当真实终端模块处于右栏展开前台时允许边沿自动创建首个 User 终端。 */
   terminalPaneForeground: boolean;
+  /** 读取当前右栏视口尺寸以估算新终端初始行列数，未度量时回退后端默认值。 */
+  getViewportRect?: () => { width: number; height: number } | null;
 }
 
 const GLOBAL_SCOPE_KEY = "__global__";
@@ -45,6 +48,7 @@ export function useTerminalSessions({
   activeSessionId,
   currentWorkspaceRoot,
   terminalPaneForeground,
+  getViewportRect,
 }: UseTerminalSessionsOptions) {
   const [allTerminals, setAllTerminals] = useState<TerminalSessionDto[]>([]);
   const [statusReady, setStatusReady] = useState(false);
@@ -60,10 +64,12 @@ export function useTerminalSessions({
   const pendingAutoCreateRef = useRef(false);
   const activeSessionIdRef = useRef(activeSessionId);
   const workspaceRootRef = useRef(currentWorkspaceRoot);
+  const getViewportRectRef = useRef(getViewportRect);
 
   useEffect(() => {
     activeSessionIdRef.current = activeSessionId;
     workspaceRootRef.current = currentWorkspaceRoot;
+    getViewportRectRef.current = getViewportRect;
   });
 
   useEffect(() => {
@@ -142,10 +148,12 @@ export function useTerminalSessions({
     setError(null);
     const targetSessionId = activeSessionIdRef.current;
     const targetScopeKey = targetSessionId ?? GLOBAL_SCOPE_KEY;
+    const initialSize = estimateInitialTerminalSize(getViewportRectRef.current?.());
     try {
       const created = await createTerminal({
         sessionId: targetSessionId,
         cwd: workspaceRootRef.current,
+        ...(initialSize ?? {}),
       });
       if (!mountedRef.current) return;
       setAllTerminals((prev) =>

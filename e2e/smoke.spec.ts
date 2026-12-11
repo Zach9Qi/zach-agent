@@ -1025,6 +1025,37 @@ for (const scheme of DUAL_SCHEMES) {
       const actualBg = await viewport.evaluate((el) => window.getComputedStyle(el).backgroundColor);
       expect(actualBg).toBe(expectedBg);
 
+      // 校验真实 Chromium 级联结果（覆写 xterm.css 默认黑底与运行期注入的 <style> 滑块样式）。
+      const xtermMetrics = await viewport.evaluate((el) => {
+        const vp = el.querySelector(".xterm-viewport");
+        const track = el.querySelector(".xterm-scrollable-element > .scrollbar.vertical");
+        const slider = track?.querySelector(":scope > .slider");
+        if (!vp || !track || !slider) return null;
+        const vpStyle = window.getComputedStyle(vp);
+        const trackStyle = window.getComputedStyle(track);
+        const sliderStyle = window.getComputedStyle(slider);
+        return {
+          vpBg: vpStyle.backgroundColor,
+          vpOverflowY: vpStyle.overflowY,
+          trackWidth: trackStyle.width,
+          sliderWidth: sliderStyle.width,
+          sliderRadius: sliderStyle.borderRadius,
+          sliderClip: sliderStyle.backgroundClip,
+          sliderBorderWidth: sliderStyle.borderLeftWidth,
+          trackRightGap: el.getBoundingClientRect().right - track.getBoundingClientRect().right,
+        };
+      });
+      expect(xtermMetrics).toEqual({
+        vpBg: "rgba(0, 0, 0, 0)",
+        vpOverflowY: "hidden",
+        trackWidth: "11px",
+        sliderWidth: "11px",
+        sliderRadius: "9999px",
+        sliderClip: "padding-box",
+        sliderBorderWidth: "3px",
+        trackRightGap: 0,
+      });
+
       await assertNoWorkbenchHorizontalOverflow(page, { expectWindowsCloseFlush: true });
       await settleTransitions(page);
       await saveAcceptanceScreenshot(page, testInfo, `t090-terminal-pane-1280-${scheme}.png`);

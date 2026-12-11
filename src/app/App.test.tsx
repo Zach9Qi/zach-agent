@@ -1139,6 +1139,40 @@ describe("T-087 三栏工作台右栏开关、1080px 双向互斥与设置页保
     await user.click(within(pane).getByRole("button", { name: "关闭终端 auto-repo" }));
     expect(await within(pane).findByText("当前会话暂无终端")).toBeVisible();
     expect(harness.invoke.mock.calls.filter(([cmd]) => cmd === "terminal_create")).toHaveLength(1);
+
+    // 视口完成有效度量后再次新建终端，应附带估算后的初始 cols/rows 减少起壳尺寸跳变。
+    const viewport = pane.querySelector("[data-right-pane-viewport]");
+    expect(viewport).not.toBeNull();
+    if (viewport) {
+      vi.spyOn(viewport, "getBoundingClientRect").mockReturnValue({
+        x: 0,
+        y: 0,
+        width: 640,
+        height: 600,
+        top: 0,
+        left: 0,
+        right: 640,
+        bottom: 600,
+        toJSON: () => ({}),
+      });
+      fireEvent(window, new Event("resize"));
+    }
+    const firstCreateButton = within(pane).getAllByRole("button", { name: "新建终端" })[0];
+    expect(firstCreateButton).toBeDefined();
+    if (!firstCreateButton) return;
+    await user.click(firstCreateButton);
+    await waitFor(() => {
+      expect(harness.invoke.mock.calls.filter(([cmd]) => cmd === "terminal_create")).toHaveLength(2);
+    });
+    const secondCreate = harness.invoke.mock.calls.filter(([cmd]) => cmd === "terminal_create")[1];
+    expect(secondCreate?.[1]).toEqual({
+      input: {
+        sessionId: "s-auto-term",
+        cwd: "C:\\Users\\demo\\auto-repo",
+        cols: 79,
+        rows: 29,
+      },
+    });
   });
 
   it("支持 Ctrl/Cmd+J 开关、1080px 双向窄屏互斥及设置页往返保活", async () => {
