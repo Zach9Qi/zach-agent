@@ -157,4 +157,47 @@ describe("model-switcher-filter 纯函数筛选、去重、引用解析与模型
       suffix: ":free",
     });
   });
+
+  it("全局、单服务商与收藏检索均支持按 resolvedModels.displayName 匹配", () => {
+    const withDisplayNames: ProviderProfileDto[] = [
+      makeProfile({
+        id: "ant-main",
+        name: "Anthropic 官方",
+        preset: "anthropic",
+        protocol: "anthropic_messages",
+        syncedModels: ["claude-sonnet-4-5", "claude-haiku-3-5"],
+        resolvedModels: {
+          "claude-sonnet-4-5": {
+            displayName: "主力编码模型",
+            contextWindow: 1_000_000,
+            contextWindowSource: "override",
+          },
+          "claude-haiku-3-5": {
+            displayName: "Claude Haiku 3.5",
+            contextWindow: 200_000,
+            contextWindowSource: "catalog",
+          },
+        },
+      }),
+    ];
+
+    expect(filterModelSwitcherGroups(withDisplayNames, "主力")[0]?.visibleModels).toEqual([
+      "claude-sonnet-4-5",
+    ]);
+    expect(
+      filterProfileModels(
+        profileAvailableModels(withDisplayNames[0] as ProviderProfileDto),
+        "主力",
+        withDisplayNames[0]?.resolvedModels,
+      ),
+    ).toEqual(["claude-sonnet-4-5"]);
+
+    const favEntries = resolveModelEntries(withDisplayNames, [
+      { profileId: "ant-main", model: "claude-sonnet-4-5" },
+      { profileId: "ant-main", model: "claude-haiku-3-5" },
+    ]);
+    expect(filterResolvedModelEntries(favEntries, "主力").map((e) => e.model)).toEqual([
+      "claude-sonnet-4-5",
+    ]);
+  });
 });

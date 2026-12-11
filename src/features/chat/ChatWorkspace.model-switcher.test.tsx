@@ -530,4 +530,79 @@ describe("ChatWorkspace ModelSwitcher 分栏切换、搜索与思考档位", () 
     expect(onOpenSettings).toHaveBeenCalledWith("providers");
     expect(screen.queryByRole("dialog", { name: "切换模型" })).toBeNull();
   });
+
+  it("ModelSwitcher 行内紧凑展示上下文上限与百万 Token 美元单价，且不改变按钮可访问名称与单行点击选择", async () => {
+    const user = userEvent.setup();
+    const onSelectActiveModel = vi.fn().mockResolvedValue(undefined);
+    const statusWithMeta: RuntimeStatusDto = {
+      ...structuredClone(readyStatus),
+      favoriteModels: [{ profileId: "chat-relay", model: "deepseek-chat" }],
+      profiles: readyStatus.profiles.map((p) =>
+        p.id === "ant-main"
+          ? {
+              ...p,
+              resolvedModels: {
+                "claude-sonnet-4-5": {
+                  displayName: "Claude Sonnet 4.5",
+                  contextWindow: 1_000_000,
+                  contextWindowSource: "override",
+                  pricing: { inputPerMillion: 3, outputPerMillion: 15 },
+                  pricingSource: "catalog",
+                },
+                "claude-opus-4-1": {
+                  contextWindow: 200_000,
+                  contextWindowSource: "default",
+                },
+              },
+            }
+          : {
+              ...p,
+              resolvedModels: {
+                "deepseek-chat": {
+                  displayName: "DeepSeek Free",
+                  contextWindow: 128_000,
+                  contextWindowSource: "catalog",
+                  pricing: { inputPerMillion: 0, outputPerMillion: 0 },
+                  pricingSource: "catalog",
+                },
+              },
+            },
+      ),
+    };
+
+    renderWorkspace({
+      runtimeStatus: statusWithMeta,
+      onSelectActiveModel,
+    });
+
+    await user.click(screen.getByRole("button", { name: "模型配置：claude-sonnet-4-5" }));
+    const dialog = screen.getByRole("dialog", { name: "切换模型" });
+
+    // 保留精确按钮名称的同时展示紧凑上下文与美元单价（无定价模型仅展示上下文）。
+    const sonnetBtn = within(dialog).getByRole("button", { name: "claude-sonnet-4-5" });
+    expect(sonnetBtn).toHaveTextContent("1M · $3 / $15");
+    expect(sonnetBtn).toHaveAccessibleDescription("1M · $3 / $15");
+
+    const opusBtn = within(dialog).getByRole("button", { name: "claude-opus-4-1" });
+    expect(opusBtn).toHaveTextContent("200k");
+    expect(opusBtn).not.toHaveTextContent("$");
+
+    // 收藏页签同样紧凑展示且可按 displayName 检索。
+    await user.click(
+      within(within(dialog).getByRole("navigation", { name: "模型分类与服务商" })).getByRole(
+        "button",
+        { name: /^收藏/ },
+      ),
+    );
+    const favBtn = within(dialog).getByRole("button", { name: /deepseek-chat.*OpenAI Chat 网关/ });
+    expect(favBtn).toHaveTextContent("128k · $0");
+    await user.type(
+      within(dialog).getByRole("searchbox", { name: "搜索当前列表模型" }),
+      "DeepSeek Free",
+    );
+    expect(within(dialog).getByRole("button", { name: /deepseek-chat.*OpenAI Chat 网关/ })).toBeVisible();
+
+    await user.click(favBtn);
+    expect(onSelectActiveModel).toHaveBeenCalledWith("chat-relay", "deepseek-chat");
+  });
 });

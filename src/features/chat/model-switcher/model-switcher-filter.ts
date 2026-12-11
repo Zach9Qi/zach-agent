@@ -1,6 +1,11 @@
 import { matchesAllTokens, tokenizeQuery } from "@/lib/search-query";
 import { profileAvailableModels, PROTOCOL_SHORT_LABELS } from "@/shared/provider-models";
-import type { ModelRefDto, ProviderProfileDto, ReasoningEffort } from "@/types/ipc-provider";
+import type {
+  ModelRefDto,
+  ProviderProfileDto,
+  ReasoningEffort,
+  ResolvedModelMetaDto,
+} from "@/types/ipc-provider";
 
 export const FAVORITES_TAB = "__favorites__";
 export const RECENT_TAB = "__recent__";
@@ -59,14 +64,16 @@ export function filterModelSwitcherGroups(
       continue;
     }
 
-    const directModelMatches = allModels.filter((model) => matchesAllTokens(tokens, model));
+    const directModelMatches = allModels.filter((model) =>
+      matchesAllTokens(tokens, model, profile.resolvedModels[model]?.displayName),
+    );
     if (directModelMatches.length > 0) {
       groups.push({ profile, allModels, visibleModels: directModelMatches });
       continue;
     }
 
     const combinedMatches = allModels.filter((model) =>
-      matchesAllTokens(tokens, ...haystacks, model),
+      matchesAllTokens(tokens, ...haystacks, model, profile.resolvedModels[model]?.displayName),
     );
     if (combinedMatches.length > 0) {
       groups.push({ profile, allModels, visibleModels: combinedMatches });
@@ -86,11 +93,17 @@ export function filterProviderProfiles(
   return profiles.filter((profile) => matchesAllTokens(tokens, ...providerHaystacks(profile)));
 }
 
-// 右侧单个服务商内部独立筛选模型：按模型 ID 执行多词 AND 匹配。
-export function filterProfileModels(models: readonly string[], query: string): string[] {
+// 右侧单个服务商内部独立筛选模型：按模型 ID 与展示名执行多词 AND 匹配。
+export function filterProfileModels(
+  models: readonly string[],
+  query: string,
+  resolvedModels?: Readonly<Record<string, ResolvedModelMetaDto>>,
+): string[] {
   const tokens = tokenizeQuery(query);
   if (tokens.length === 0) return [...models];
-  return models.filter((model) => matchesAllTokens(tokens, model));
+  return models.filter((model) =>
+    matchesAllTokens(tokens, model, resolvedModels?.[model]?.displayName),
+  );
 }
 
 // 将持久化的收藏/最近使用引用解析为当前有效服务商下的可展示模型条目（保序去重、忽略悬空引用）。
@@ -123,6 +136,11 @@ export function filterResolvedModelEntries(
   const tokens = tokenizeQuery(query);
   if (tokens.length === 0) return [...entries];
   return entries.filter((entry) =>
-    matchesAllTokens(tokens, entry.model, ...providerHaystacks(entry.profile)),
+    matchesAllTokens(
+      tokens,
+      entry.model,
+      entry.profile.resolvedModels[entry.model]?.displayName,
+      ...providerHaystacks(entry.profile),
+    ),
   );
 }

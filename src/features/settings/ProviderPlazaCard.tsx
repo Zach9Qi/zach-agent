@@ -1,6 +1,13 @@
 import { Pencil, RefreshCw, Trash2 } from "lucide-react";
 
 import { Button } from "@/lib/ui/button";
+import {
+  formatContextWindowCompact,
+  formatMetadataSourceLabel,
+  formatModelMetaTooltip,
+  formatModelPricingCompact,
+  getDistinctModelDisplayName,
+} from "@/shared/model-metadata";
 import { ProviderIconTile } from "@/shared/provider-icon";
 import { combineModels } from "@/shared/provider-models";
 import type { ProviderProfileDto } from "@/types/ipc-provider";
@@ -29,14 +36,24 @@ export function ProviderPlazaCard({
   onDelete,
 }: ProviderPlazaCardProps) {
   const models = combineModels(profile.syncedModels, profile.customModels);
+  const soleModelId = models.length === 1 ? models[0]?.id : undefined;
+  const featuredModel =
+    isCurrent && activeModel
+      ? activeModel
+      : soleModelId && profile.resolvedModels[soleModelId]
+        ? soleModelId
+        : null;
+  const featuredMeta = featuredModel ? profile.resolvedModels[featuredModel] : undefined;
+  const distinctDisplayName = featuredModel
+    ? getDistinctModelDisplayName(featuredModel, featuredMeta?.displayName)
+    : null;
+  const featuredTooltip =
+    featuredModel && featuredMeta ? formatModelMetaTooltip(featuredModel, featuredMeta) : undefined;
+  const compactPricing = featuredMeta ? formatModelPricingCompact(featuredMeta.pricing) : null;
 
-  const metaParts: string[] = [];
-  if (isCurrent && activeModel) {
-    metaParts.push(activeModel);
-  }
-  metaParts.push(`${models.length} 个模型`);
+  const summaryParts: string[] = [`${models.length} 个模型`];
   if (profile.preset === "custom" && profile.baseUrl) {
-    metaParts.push(formatCustomHost(profile.baseUrl));
+    summaryParts.push(formatCustomHost(profile.baseUrl));
   }
 
   return (
@@ -59,9 +76,52 @@ export function ProviderPlazaCard({
               <span className="text-meta text-warning">未配密钥</span>
             )}
           </div>
-          <p className="mt-0.5 truncate text-meta text-fg-secondary tabular-nums">
-            {metaParts.join(" · ")}
-          </p>
+          {featuredModel && (
+            <p
+              title={featuredTooltip || featuredModel}
+              className="mt-0.5 truncate text-meta text-fg-secondary tabular-nums"
+            >
+              {distinctDisplayName ? (
+                <>
+                  <span className="font-medium text-fg">{distinctDisplayName}</span>{" "}
+                  <span>({featuredModel})</span>
+                </>
+              ) : (
+                featuredModel
+              )}
+            </p>
+          )}
+          <div className="mt-0.5 flex flex-wrap items-center gap-x-2 gap-y-0.5 text-meta text-fg-secondary tabular-nums">
+            {featuredMeta && (
+              <span title={featuredTooltip} className="inline-flex shrink-0 items-center gap-1.5">
+                <span
+                  className={
+                    featuredMeta.contextWindowSource === "override"
+                      ? "font-medium text-fg"
+                      : undefined
+                  }
+                >
+                  {formatContextWindowCompact(featuredMeta.contextWindow)}{" "}
+                  {formatMetadataSourceLabel(featuredMeta.contextWindowSource)}
+                </span>
+                {compactPricing && (
+                  <>
+                    <span aria-hidden>·</span>
+                    <span
+                      className={
+                        featuredMeta.pricingSource === "override"
+                          ? "font-medium text-fg"
+                          : undefined
+                      }
+                    >
+                      {compactPricing}
+                    </span>
+                  </>
+                )}
+              </span>
+            )}
+            <span className="min-w-0 truncate">{summaryParts.join(" · ")}</span>
+          </div>
         </div>
 
         <div className="flex shrink-0 items-center gap-0.5">

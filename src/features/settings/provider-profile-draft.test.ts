@@ -1,13 +1,21 @@
 // @vitest-environment node
 import { describe, expect, it } from "vitest";
 
+import {
+  formatContextWindowCompact,
+} from "@/shared/model-metadata";
 import { combineModels } from "@/shared/provider-models";
 import type { ProviderPresetDto, ProviderProfileDto } from "@/types/ipc-provider";
 
 import {
-  formatContextWindowCompact,
-  mergeModelOverridesWithContextWindows,
-} from "./model-context-window";
+  collectValidModelOverrides,
+  EMPTY_MODEL_OVERRIDE_INPUT,
+  parseModelContextWindowInput,
+  parseModelDisplayNameInput,
+  parseModelMaxOutputTokensInput,
+  parseModelPriceInput,
+  resolveEffectiveModelMeta,
+} from "./model-overrides-draft";
 import {
   addManualModelToDraft,
   applyPresetChangeToDraft,
@@ -25,11 +33,10 @@ import {
   getAdvancedFieldsVisibility,
   hasCustomOriginChanged,
   parseMaxOutputTokensInput,
-  parseModelContextWindowInput,
   removeModelFromDraft,
-  setModelContextWindowInput,
+  setModelOverrideInput,
   shouldAutoRefreshAfterSave,
-  validateDraftModelContextWindows,
+  validateDraftModelOverrides,
 } from "./provider-profile-draft";
 
 const TEST_PRESETS: ProviderPresetDto[] = [
@@ -582,120 +589,211 @@ describe("provider-profile-draft 纯函数", () => {
     expect(formatCustomHost("not-a-url")).toBe("not-a-url");
   });
 
-  it("parseModelContextWindowInput 与 formatContextWindowCompact 校验边界并格式化紧凑缩写", () => {
-    expect(parseModelContextWindowInput("")).toEqual({ ok: true, value: null });
-    expect(parseModelContextWindowInput("   ")).toEqual({ ok: true, value: null });
-    expect(parseModelContextWindowInput("1024")).toEqual({ ok: true, value: 1_024 });
-    expect(parseModelContextWindowInput(" 128000 ")).toEqual({ ok: true, value: 128_000 });
-    expect(parseModelContextWindowInput("10000000")).toEqual({ ok: true, value: 10_000_000 });
-
-    for (const bad of ["0", "1023", "10000001", "-1024", "128.5", "abc"]) {
-      expect(parseModelContextWindowInput(bad).ok, `非法输入 ${bad}`).toBe(false);
-    }
-
-    expect(formatContextWindowCompact(1_024)).toBe("1k");
-    expect(formatContextWindowCompact(32_768)).toBe("32.8k");
-    expect(formatContextWindowCompact(128_000)).toBe("128k");
-    expect(formatContextWindowCompact(131_072)).toBe("131k");
-    expect(formatContextWindowCompact(200_000)).toBe("200k");
-    expect(formatContextWindowCompact(1_000_000)).toBe("1M");
-    expect(formatContextWindowCompact(1_500_000)).toBe("1.5M");
-    expect(formatContextWindowCompact(10_000_000)).toBe("10M");
-  });
-
-  it("modelOverrides 草稿初始化、更新清除、保留其他覆写字段、模型删除/同步清理与 payload 构造符合契约", () => {
+  it("modelOverrides 全字段校验边界、草稿初始化、同步/移除/切预设清理与实时预览合并符合契约", () => {
     const profileWithOverrides: ProviderProfileDto = {
       ...samplePresetProfile,
       modelOverrides: {
         "claude-sonnet-4-5": {
           displayName: "Sonnet 自定义",
           contextWindow: 200_000,
-          pricing: { inputPerMillion: 2.0, outputPerMillion: 10.0 },
+          pricing: { inputPerMillion: 2.0, outputPerMillion: 10.0, cacheReadPerMillion: 0.2 },
         },
         "claude-custom": {
           contextWindow: 128_000,
           maxOutputTokens: 16_384,
         },
       },
+      resolvedModels: {
+        "claude-sonnet-4-5": {
+          displayName: "Sonnet 自定义",
+          contextWindow: 200_000,
+          contextWindowSource: "override",
+          maxOutputTokens: 64_000,
+          pricing: { inputPerMillion: 2.0, outputPerMillion: 10.0, cacheReadPerMillion: 0.2 },
+          pricingSource: "override",
+        },
+        "claude-haiku-3-5": {
+          displayName: "Claude Haiku 3.5",
+          contextWindow: 200_000,
+          contextWindowSource: "catalog",
+          pricing: { inputPerMillion: 0.8, outputPerMillion: 4.0 },
+          pricingSource: "catalog",
+        },
+        "claude-custom": {
+          contextWindow: 128_000,
+          contextWindowSource: "override",
+          maxOutputTokens: 16_384,
+        },
+      },
     };
     let draft = createDraftFromProfile(profileWithOverrides, "ant-main", "claude-sonnet-4-5");
-    expect(draft.modelContextWindowInputs).toEqual({
-      "claude-sonnet-4-5": "200000",
-      "claude-custom": "128000",
+    expect(draft.modelOverrideInputs).toEqual({
+      "claude-sonnet-4-5": {
+        displayName: "Sonnet 自定义",
+        contextWindow: "200000",
+        maxOutputTokens: "",
+        inputPerMillion: "2",
+        outputPerMillion: "10",
+        cacheReadPerMillion: "0.2",
+        cacheWritePerMillion: "",
+      },
+      "claude-custom": {
+        displayName: "",
+        contextWindow: "128000",
+        maxOutputTokens: "16384",
+        inputPerMillion: "",
+        outputPerMillion: "",
+        cacheReadPerMillion: "",
+        cacheWritePerMillion: "",
+      },
     });
 
-    // 更新覆写与留空清除
-    draft = setModelContextWindowInput(draft, "claude-haiku-3-5", " 64000 ");
-    draft = setModelContextWindowInput(draft, "claude-custom", "");
-    expect(draft.modelContextWindowInputs).toEqual({
-      "claude-sonnet-4-5": "200000",
-      "claude-haiku-3-5": " 64000 ",
-    });
+    // 清空已加载的原覆写字段时，实时预览立即隐去已删覆写值，避免误展示旧覆写。
+    const clearedWindowPreview = resolveEffectiveModelMeta(
+      draft.resolvedModels["claude-sonnet-4-5"],
+      draft.baseModelOverrides["claude-sonnet-4-5"],
+      { ...EMPTY_MODEL_OVERRIDE_INPUT, displayName: "Sonnet 自定义" },
+    );
+    expect(clearedWindowPreview.contextWindow).toBeUndefined();
+    expect(clearedWindowPreview.pricing).toBeUndefined();
+    expect(clearedWindowPreview.displayName).toBe("Sonnet 自定义");
 
-    // 移除模型同步清理对应覆写键
+    // 更新覆写与全空恢复默认
+    draft = setModelOverrideInput(draft, "claude-haiku-3-5", {
+      ...EMPTY_MODEL_OVERRIDE_INPUT,
+      displayName: " Haiku 极速 ",
+      contextWindow: "64000",
+      maxOutputTokens: "2000000",
+      inputPerMillion: "0",
+      outputPerMillion: "0",
+      cacheReadPerMillion: "0.005",
+    });
+    draft = setModelOverrideInput(draft, "claude-custom", EMPTY_MODEL_OVERRIDE_INPUT);
+    expect(draft.modelOverrideInputs["claude-custom"]).toBeUndefined();
+    expect(draft.modelOverrideInputs["claude-haiku-3-5"]?.maxOutputTokens).toBe("2000000");
+
+    // 移除模型同步清理对应覆写键与 resolvedModels
     draft = removeModelFromDraft(draft, "claude-haiku-3-5");
-    expect(draft.modelContextWindowInputs).toEqual({
-      "claude-sonnet-4-5": "200000",
-    });
+    expect(draft.modelOverrideInputs["claude-haiku-3-5"]).toBeUndefined();
+    expect(draft.resolvedModels["claude-haiku-3-5"]).toBeUndefined();
 
-    // 非法输入校验定位首个非法模型并阻止通过
-    const invalidDraft = setModelContextWindowInput(draft, "claude-sonnet-4-5", "512");
-    const invalidResult = validateDraftModelContextWindows(invalidDraft);
-    expect(invalidResult.ok).toBe(false);
-    if (!invalidResult.ok) {
-      expect(invalidResult.modelId).toBe("claude-sonnet-4-5");
+    // 校验边界：窗口 < 1024 / > 10_000_000、最大输出 > 2_000_000、展示名超 160 字符或含控制字符、单价缺配或越界均拦截。
+    const badInputs = [
+      { ...EMPTY_MODEL_OVERRIDE_INPUT, contextWindow: "512" },
+      { ...EMPTY_MODEL_OVERRIDE_INPUT, contextWindow: "10000001" },
+      { ...EMPTY_MODEL_OVERRIDE_INPUT, maxOutputTokens: "0" },
+      { ...EMPTY_MODEL_OVERRIDE_INPUT, maxOutputTokens: "2000001" },
+      { ...EMPTY_MODEL_OVERRIDE_INPUT, displayName: "a".repeat(161) },
+      { ...EMPTY_MODEL_OVERRIDE_INPUT, displayName: "bad\u0007name" },
+      { ...EMPTY_MODEL_OVERRIDE_INPUT, inputPerMillion: "1.5" },
+      { ...EMPTY_MODEL_OVERRIDE_INPUT, inputPerMillion: "1", outputPerMillion: "100000.1" },
+      { ...EMPTY_MODEL_OVERRIDE_INPUT, inputPerMillion: "1", outputPerMillion: "2", cacheReadPerMillion: "-0.1" },
+    ];
+    for (const bad of badInputs) {
+      const invalidDraft = setModelOverrideInput(draft, "claude-sonnet-4-5", bad);
+      const invalidResult = validateDraftModelOverrides(invalidDraft);
+      expect(invalidResult.ok).toBe(false);
+      if (!invalidResult.ok) {
+        expect(invalidResult.modelId).toBe("claude-sonnet-4-5");
+      }
     }
 
-    // 同步模型保留仍在列表内的覆写，清理已消失同步模型的覆写与 baseModelOverrides
+    // 同步模型保留仍在列表内的自定义模型覆写，更新 synced resolvedModels 并清理已消失同步模型。
     const syncedDraft = applySyncedModelsToDraft(
-      setModelContextWindowInput(draft, "claude-custom", "131072"),
+      setModelOverrideInput(draft, "claude-custom", {
+        ...EMPTY_MODEL_OVERRIDE_INPUT,
+        contextWindow: "131072",
+        maxOutputTokens: "32768",
+        inputPerMillion: "0.5",
+        outputPerMillion: "1.5",
+        cacheWritePerMillion: "0.625",
+      }),
       ["claude-opus-4-1"],
+      {
+        "claude-opus-4-1": {
+          displayName: "Claude Opus 4.1",
+          contextWindow: 200_000,
+          contextWindowSource: "catalog",
+          pricing: { inputPerMillion: 15, outputPerMillion: 75 },
+          pricingSource: "catalog",
+        },
+      },
     );
-    expect(syncedDraft.modelContextWindowInputs).toEqual({
-      "claude-custom": "131072",
-    });
-    expect(syncedDraft.baseModelOverrides).toEqual({
-      "claude-custom": { contextWindow: 128_000, maxOutputTokens: 16_384 },
-    });
+    expect(syncedDraft.modelOverrideInputs["claude-sonnet-4-5"]).toBeUndefined();
+    expect(syncedDraft.resolvedModels["claude-sonnet-4-5"]).toBeUndefined();
+    expect(syncedDraft.resolvedModels["claude-opus-4-1"]?.displayName).toBe("Claude Opus 4.1");
+    expect(syncedDraft.resolvedModels["claude-custom"]?.contextWindow).toBe(128_000);
 
-    // 合法草稿校验与 payload 构造合并保留 maxOutputTokens 且空白窗口项不写空对象
-    const validDraft = setModelContextWindowInput(syncedDraft, "claude-opus-4-1", "   ");
-    const validated = validateDraftModelContextWindows(validDraft);
-    expect(validated).toEqual({ ok: true, value: { "claude-custom": 131_072 } });
-    const payload = buildSaveProfilePayload(validDraft, {});
-    expect(payload.modelOverrides).toEqual({
-      "claude-custom": { contextWindow: 131_072, maxOutputTokens: 16_384 },
+    // 空白条目不写入 modelOverrides；合法草稿完整输出规范化稀疏结构。
+    const withBlankDraft = setModelOverrideInput(syncedDraft, "claude-opus-4-1", {
+      ...EMPTY_MODEL_OVERRIDE_INPUT,
+      displayName: "   ",
     });
-
-    // 新建草稿切换服务商预设时清空旧模型窗口覆写
-    const newDraft = setModelContextWindowInput(
-      createNewDraft(TEST_PRESETS, [], [], "zhipu"),
-      "glm-5.4",
-      "128000",
-    );
-    const switched = applyPresetChangeToDraft(newDraft, "dashscope", TEST_PRESETS, [], []);
-    expect(switched.modelContextWindowInputs).toEqual({});
-    expect(switched.baseModelOverrides).toEqual({});
-
-    // baseOverrides 与 contextWindows 键含首尾空白时按规范化键合并，不丢弃 displayName/maxOutputTokens/pricing
-    expect(
-      mergeModelOverridesWithContextWindows(
-        {
-          " gpt-5 ": {
-            displayName: "GPT-5 内部别名",
-            maxOutputTokens: 64_000,
-            pricing: { inputPerMillion: 1.5, outputPerMillion: 8.0 },
+    const validated = validateDraftModelOverrides(withBlankDraft);
+    expect(validated).toEqual({
+      ok: true,
+      value: {
+        "claude-custom": {
+          contextWindow: 131_072,
+          maxOutputTokens: 32_768,
+          pricing: {
+            inputPerMillion: 0.5,
+            outputPerMillion: 1.5,
+            cacheWritePerMillion: 0.625,
           },
         },
-        { "gpt-5": 256_000 },
-      ),
-    ).toEqual({
-      "gpt-5": {
-        displayName: "GPT-5 内部别名",
-        contextWindow: 256_000,
-        maxOutputTokens: 64_000,
-        pricing: { inputPerMillion: 1.5, outputPerMillion: 8.0 },
       },
+    });
+    const payload = buildSaveProfilePayload(withBlankDraft, {});
+    expect(payload.modelOverrides).toEqual(validated.ok ? validated.value : {});
+    expect(formatContextWindowCompact(131_072)).toBe("131k");
+
+    // 新建草稿切换服务商预设时清空旧模型覆写与 resolvedModels。
+    const newDraft = setModelOverrideInput(
+      createNewDraft(TEST_PRESETS, [], [], "zhipu"),
+      "glm-5.4",
+      { ...EMPTY_MODEL_OVERRIDE_INPUT, contextWindow: "128000" },
+    );
+    const switched = applyPresetChangeToDraft(newDraft, "dashscope", TEST_PRESETS, [], []);
+    expect(switched.modelOverrideInputs).toEqual({});
+    expect(switched.baseModelOverrides).toEqual({});
+    expect(switched.resolvedModels).toEqual({});
+  });
+
+  it("model-overrides-draft 各字段单点边界校验与 collectValidModelOverrides 空条目剔除", () => {
+    expect(parseModelDisplayNameInput("  ")).toEqual({ ok: true, value: null });
+    expect(parseModelDisplayNameInput("  Claude 4.5  ")).toEqual({ ok: true, value: "Claude 4.5" });
+    expect(parseModelDisplayNameInput("a".repeat(160))).toEqual({ ok: true, value: "a".repeat(160) });
+    expect(parseModelDisplayNameInput("a".repeat(161)).ok).toBe(false);
+    expect(parseModelDisplayNameInput("bad\nname").ok).toBe(false);
+
+    expect(parseModelContextWindowInput("")).toEqual({ ok: true, value: null });
+    expect(parseModelContextWindowInput("1024")).toEqual({ ok: true, value: 1_024 });
+    expect(parseModelContextWindowInput("10000000")).toEqual({ ok: true, value: 10_000_000 });
+    expect(parseModelContextWindowInput("1023").ok).toBe(false);
+    expect(parseModelContextWindowInput("10000001").ok).toBe(false);
+
+    expect(parseModelMaxOutputTokensInput("")).toEqual({ ok: true, value: null });
+    expect(parseModelMaxOutputTokensInput("1")).toEqual({ ok: true, value: 1 });
+    expect(parseModelMaxOutputTokensInput("2000000")).toEqual({ ok: true, value: 2_000_000 });
+    expect(parseModelMaxOutputTokensInput("0").ok).toBe(false);
+    expect(parseModelMaxOutputTokensInput("2000001").ok).toBe(false);
+
+    expect(parseModelPriceInput("", "输入单价")).toEqual({ ok: true, value: null });
+    expect(parseModelPriceInput("0", "输入单价")).toEqual({ ok: true, value: 0 });
+    expect(parseModelPriceInput("100000", "输入单价")).toEqual({ ok: true, value: 100_000 });
+    expect(parseModelPriceInput(".5", "输入单价")).toEqual({ ok: true, value: 0.5 });
+    expect(parseModelPriceInput("100000.01", "输入单价").ok).toBe(false);
+    expect(parseModelPriceInput("-1", "输入单价").ok).toBe(false);
+
+    expect(
+      collectValidModelOverrides({
+        " gpt-5 ": { ...EMPTY_MODEL_OVERRIDE_INPUT, displayName: " GPT-5 " },
+        "empty-model": { ...EMPTY_MODEL_OVERRIDE_INPUT, displayName: "   " },
+        "bad-price": { ...EMPTY_MODEL_OVERRIDE_INPUT, inputPerMillion: "1" },
+      }),
+    ).toEqual({
+      "gpt-5": { displayName: "GPT-5" },
     });
   });
 });

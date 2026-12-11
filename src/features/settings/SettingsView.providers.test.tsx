@@ -672,89 +672,180 @@ describe("SettingsView 服务商连接配置弹窗与高级参数", () => {
     expect("includeUsage" in (submitted[2]?.custom ?? {})).toBe(false);
   });
 
-  it("服务商弹窗支持按模型编辑与清空上下文窗口覆写，提交时拦截非法值并自动清除筛选展开定位", async () => {
+  it("服务商弹窗展示 resolvedModels 元数据与同步后预览，支持全字段覆写编辑、清空及提交定位校验", async () => {
     const user = userEvent.setup();
     const submitted: SaveProviderProfileInput[] = [];
-    const statusWithWindows: RuntimeStatusDto = {
+    const statusWithMeta: RuntimeStatusDto = {
       ...baseStatus,
       profiles: baseStatus.profiles.map((p) =>
         p.id === "ant-main"
-          ? { ...p, modelOverrides: { "claude-sonnet-4-5": { contextWindow: 200_000 } } }
+          ? {
+              ...p,
+              modelOverrides: { "claude-sonnet-4-5": { contextWindow: 200_000 } },
+              resolvedModels: {
+                "claude-sonnet-4-5": {
+                  displayName: "Claude Sonnet 4.5",
+                  contextWindow: 200_000,
+                  contextWindowSource: "override",
+                  maxOutputTokens: 64_000,
+                  pricing: { inputPerMillion: 3, outputPerMillion: 15, cacheReadPerMillion: 0.3 },
+                  pricingSource: "catalog",
+                },
+                "claude-3-7-sonnet": {
+                  displayName: "claude-3-7-sonnet",
+                  contextWindow: 200_000,
+                  contextWindowSource: "catalog_inferred",
+                },
+                "claude-custom-preview": {
+                  contextWindow: 32_768,
+                  contextWindowSource: "default",
+                },
+              },
+            }
           : p,
       ),
     };
     const onSaveProfile = vi.fn(async (input: SaveProviderProfileInput) => {
       submitted.push(input);
-      return buildSavedStatus(statusWithWindows, input);
+      return buildSavedStatus(statusWithMeta, input);
+    });
+    const onSyncModels = vi.fn().mockResolvedValue({
+      models: ["claude-sonnet-4-5", "claude-opus-4-1"],
+      resolvedModels: {
+        "claude-sonnet-4-5": {
+          displayName: "Claude Sonnet 4.5",
+          contextWindow: 1_000_000,
+          contextWindowSource: "catalog",
+          pricing: { inputPerMillion: 3, outputPerMillion: 15 },
+          pricingSource: "catalog",
+        },
+        "claude-opus-4-1": {
+          displayName: "Claude Opus 4.1",
+          contextWindow: 200_000,
+          contextWindowSource: "catalog",
+          pricing: { inputPerMillion: 15, outputPerMillion: 75 },
+          pricingSource: "catalog",
+        },
+      },
     });
 
     renderSettings({
       initialTab: "providers",
-      runtimeStatus: statusWithWindows,
+      runtimeStatus: statusWithMeta,
       onSaveProfile,
+      onSyncModels,
       aboutSlot: null,
     });
 
     await user.click(screen.getByRole("button", { name: "编辑 Anthropic 官方" }));
     const dialog = screen.getByRole("dialog", { name: "编辑服务商：Anthropic 官方" });
+    const modelList = within(dialog).getByRole("list", { name: "模型列表" });
 
-    // 1. 已有覆写回显缩写（200k），未覆写模型点击原位展开编辑、回车收起且不提交表单。
-    const sonnetWindowBtn = within(dialog).getByRole("button", {
-      name: "设置模型 claude-sonnet-4-5 上下文窗口（当前 200k）",
-    });
-    expect(sonnetWindowBtn).toHaveTextContent("200k");
+    // 1. 列表展示展示名（仅当与模型 ID 不同时展示）、来源语义与百万 Token 美元单价。
+    expect(within(modelList).getByText("Claude Sonnet 4.5")).toBeVisible();
+    expect(within(modelList).getAllByText("claude-3-7-sonnet")).toHaveLength(1);
 
-    const haikuBtn = within(dialog).getByRole("button", {
-      name: "设置模型 claude-3-7-sonnet 上下文窗口",
+    const sonnetBtn = within(dialog).getByRole("button", {
+      name: "设置模型 claude-sonnet-4-5 覆写（200k 覆写 · $3 / $15）",
     });
-    await user.click(haikuBtn);
-    const haikuInput = within(dialog).getByLabelText("上下文窗口");
-    await pasteInto(user, haikuInput, "128000");
+    expect(sonnetBtn).toHaveTextContent("200k 覆写");
+    expect(sonnetBtn).toHaveTextContent("$3 / $15");
+
+    const sonnet37Btn = within(dialog).getByRole("button", {
+      name: "设置模型 claude-3-7-sonnet 覆写（200k 推断）",
+    });
+    expect(sonnet37Btn).toHaveTextContent("200k 推断");
+
+    expect(
+      within(dialog).getByRole("button", {
+        name: "设置模型 claude-custom-preview 覆写（32.8k 默认）",
+      }),
+    ).toHaveTextContent("32.8k 默认");
+
+    // 2. 展开编辑 displayName、contextWindow、maxOutputTokens 与平面 pricing，回车收起且不提交外层表单。
+    await user.click(sonnet37Btn);
+    await pasteInto(user, within(dialog).getByLabelText("展示名称"), "Sonnet 3.7 主力");
+    await pasteInto(user, within(dialog).getByLabelText("上下文窗口"), "128000");
+    await pasteInto(user, within(dialog).getByLabelText("输出 Token 上限"), "32768");
+    await pasteInto(user, within(dialog).getByLabelText("输入单价 ($/1M)"), "2.5");
+    await pasteInto(user, within(dialog).getByLabelText("输出单价 ($/1M)"), "12.5");
+    await pasteInto(user, within(dialog).getByLabelText("缓存读 ($/1M)"), "0.25");
     await user.keyboard("{Enter}");
     expect(submitted).toHaveLength(0);
     expect(within(dialog).queryByLabelText("上下文窗口")).toBeNull();
+    expect(within(modelList).getByText("Sonnet 3.7 主力")).toBeVisible();
     expect(
       within(dialog).getByRole("button", {
-        name: "设置模型 claude-3-7-sonnet 上下文窗口（当前 128k）",
+        name: "设置模型 claude-3-7-sonnet 覆写（128k 覆写 · $2.5 / $12.5）",
       }),
-    ).toHaveTextContent("128k");
+    ).toBeVisible();
 
-    // 2. 点击「恢复默认」清空既有覆写，按 Escape 仅收起子行不关闭弹窗。
-    await user.click(sonnetWindowBtn);
+    // 3. 点击「恢复默认」清空既有覆写并立即隐去旧覆写，按 Escape 仅收起子行不关闭弹窗。
+    await user.click(sonnetBtn);
     await user.click(within(dialog).getByRole("button", { name: "恢复默认" }));
     await user.keyboard("{Escape}");
     expect(screen.getByRole("dialog", { name: "编辑服务商：Anthropic 官方" })).toBeInTheDocument();
     expect(within(dialog).queryByLabelText("上下文窗口")).toBeNull();
     expect(
-      within(dialog).getByRole("button", { name: "设置模型 claude-sonnet-4-5 上下文窗口" }),
+      within(dialog).getByRole("button", {
+        name: "设置模型 claude-sonnet-4-5 覆写（$3 / $15）",
+      }),
     ).toHaveFocus();
 
-    // 3. 输入非法窗口值并收起且被模型筛选隐藏后提交：阻止提交、自动清空筛选并展开报错行。
+    // 4. 同步模型后立即预览 SyncProviderModelsResult.resolvedModels 返回的新模型元数据，并保留已编辑自定义模型覆写。
+    await user.click(within(dialog).getByRole("button", { name: "同步模型" }));
+    expect(within(modelList).getByText("Claude Opus 4.1")).toBeVisible();
+    expect(
+      within(dialog).getByRole("button", {
+        name: "设置模型 claude-opus-4-1 覆写（200k 目录 · $15 / $75）",
+      }),
+    ).toBeVisible();
+    expect(
+      within(dialog).getByRole("button", {
+        name: "设置模型 claude-sonnet-4-5 覆写（1M 目录 · $3 / $15）",
+      }),
+    ).toBeVisible();
+    // claude-3-7-sonnet 不在同步结果与 customModels 中，已被自动清理。
+    expect(within(modelList).queryByText("claude-3-7-sonnet")).toBeNull();
+
+    // 5. 输入不完整单价覆写并收起且被筛选隐藏后提交：阻止提交、清空筛选并自动展开定位报错。
     await user.click(
-      within(dialog).getByRole("button", { name: "设置模型 claude-custom-preview 上下文窗口" }),
+      within(dialog).getByRole("button", {
+        name: "设置模型 claude-custom-preview 覆写（32.8k 默认）",
+      }),
     );
-    await pasteInto(user, within(dialog).getByLabelText("上下文窗口"), "512");
+    await pasteInto(user, within(dialog).getByLabelText("输入单价 ($/1M)"), "1.5");
     await user.click(within(dialog).getByRole("button", { name: "完成" }));
 
     const filterInput = within(dialog).getByLabelText("筛选可用模型");
-    await pasteInto(user, filterInput, "sonnet");
-    expect(within(dialog).queryByText("claude-custom-preview")).toBeNull();
+    await pasteInto(user, filterInput, "opus");
+    expect(within(modelList).queryByText("claude-custom-preview")).toBeNull();
 
     await user.click(within(dialog).getByRole("button", { name: "保存配置" }));
     expect(submitted).toHaveLength(0);
     expect(filterInput).toHaveValue("");
     expect(within(dialog).getByRole("alert")).toHaveTextContent("claude-custom-preview");
-    const revealedInput = within(dialog).getByLabelText("上下文窗口");
-    expect(revealedInput).toHaveValue("512");
+    expect(within(dialog).getByLabelText("输入单价 ($/1M)")).toHaveValue("1.5");
 
-    // 4. 修正为合法值后提交成功，payload 携带规范化 modelOverrides 且不含已清空键。
-    await user.clear(revealedInput);
-    await pasteInto(user, revealedInput, "1000000");
+    // 6. 补全输出单价、设置展示名与窗口后保存，确认提交精确稀疏 modelOverrides 且不含已清空键。
+    await pasteInto(user, within(dialog).getByLabelText("展示名称"), "Preview 专属");
+    await pasteInto(user, within(dialog).getByLabelText("上下文窗口"), "1000000");
+    await pasteInto(user, within(dialog).getByLabelText("输出 Token 上限"), "65536");
+    await pasteInto(user, within(dialog).getByLabelText("输出单价 ($/1M)"), "6");
+    await pasteInto(user, within(dialog).getByLabelText("缓存写 ($/1M)"), "1.875");
     await user.click(within(dialog).getByRole("button", { name: "保存配置" }));
     expect(submitted).toHaveLength(1);
     expect(submitted[0]?.modelOverrides).toEqual({
-      "claude-3-7-sonnet": { contextWindow: 128_000 },
-      "claude-custom-preview": { contextWindow: 1_000_000 },
+      "claude-custom-preview": {
+        displayName: "Preview 专属",
+        contextWindow: 1_000_000,
+        maxOutputTokens: 65_536,
+        pricing: {
+          inputPerMillion: 1.5,
+          outputPerMillion: 6,
+          cacheWritePerMillion: 1.875,
+        },
+      },
     });
     expect(screen.queryByRole("dialog")).toBeNull();
   });

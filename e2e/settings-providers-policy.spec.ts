@@ -54,7 +54,34 @@ function createMultiProviderMockOptions(): TauriMockHandlers {
           supportsModelListing: true,
           apiKeyConfigured: true,
           modelOverrides: {},
-          resolvedModels: {},
+          resolvedModels: {
+            "claude-sonnet-4-5": {
+              displayName: "Claude Sonnet 4.5",
+              contextWindow: 1_000_000,
+              contextWindowSource: "catalog",
+              maxOutputTokens: 64_000,
+              pricing: { inputPerMillion: 3, outputPerMillion: 15, cacheReadPerMillion: 0.3 },
+              pricingSource: "catalog",
+            },
+            "claude-3-7-sonnet": {
+              displayName: "Claude Sonnet 3.7",
+              contextWindow: 200_000,
+              contextWindowSource: "catalog",
+              pricing: { inputPerMillion: 3, outputPerMillion: 15 },
+              pricingSource: "catalog",
+            },
+            "claude-opus-4-1": {
+              displayName: "Claude Opus 4.1",
+              contextWindow: 200_000,
+              contextWindowSource: "catalog",
+              pricing: { inputPerMillion: 15, outputPerMillion: 75 },
+              pricingSource: "catalog",
+            },
+            "claude-custom-lab": {
+              contextWindow: 32_768,
+              contextWindowSource: "default",
+            },
+          },
         },
         {
           id: "ant-relay",
@@ -73,7 +100,15 @@ function createMultiProviderMockOptions(): TauriMockHandlers {
           supportsModelListing: true,
           apiKeyConfigured: false,
           modelOverrides: {},
-          resolvedModels: {},
+          resolvedModels: {
+            "claude-sonnet-4-5": {
+              displayName: "Claude Sonnet 4.5",
+              contextWindow: 1_000_000,
+              contextWindowSource: "catalog_inferred",
+              pricing: { inputPerMillion: 3, outputPerMillion: 15 },
+              pricingSource: "catalog_inferred",
+            },
+          },
         },
         {
           id: "openai-chat-gw",
@@ -92,7 +127,22 @@ function createMultiProviderMockOptions(): TauriMockHandlers {
           supportsModelListing: true,
           apiKeyConfigured: true,
           modelOverrides: {},
-          resolvedModels: {},
+          resolvedModels: {
+            "deepseek-chat": {
+              displayName: "DeepSeek V3",
+              contextWindow: 128_000,
+              contextWindowSource: "catalog_inferred",
+              pricing: { inputPerMillion: 0.28, outputPerMillion: 0.42 },
+              pricingSource: "catalog_inferred",
+            },
+            "qwen-max": {
+              displayName: "Qwen Max",
+              contextWindow: 131_072,
+              contextWindowSource: "catalog_inferred",
+              pricing: { inputPerMillion: 1.6, outputPerMillion: 6.4 },
+              pricingSource: "catalog_inferred",
+            },
+          },
         },
         {
           id: "openai-resp-main",
@@ -106,7 +156,22 @@ function createMultiProviderMockOptions(): TauriMockHandlers {
           supportsModelListing: true,
           apiKeyConfigured: true,
           modelOverrides: {},
-          resolvedModels: {},
+          resolvedModels: {
+            "gpt-5": {
+              displayName: "GPT-5",
+              contextWindow: 400_000,
+              contextWindowSource: "catalog",
+              pricing: { inputPerMillion: 1.25, outputPerMillion: 10 },
+              pricingSource: "catalog",
+            },
+            "o4-mini": {
+              displayName: "o4-mini",
+              contextWindow: 200_000,
+              contextWindowSource: "catalog",
+              pricing: { inputPerMillion: 1.1, outputPerMillion: 4.4 },
+              pricingSource: "catalog",
+            },
+          },
         },
       ],
     },
