@@ -108,8 +108,11 @@ E2E_SMOKE_FILES = frozenset({
 E2E_SMOKE_PREFIXES = ("src/features/right-pane/",)
 E2E_TIMELINE_PREFIXES = ("src/features/chat/timeline/",)
 E2E_CHAT_SCROLL_FILES = frozenset({
+    "src/app/App.tsx",
+    "src/styles.css",
+    "src/features/chat/ChatWorkspace.tsx",
+    "src/features/chat/message/ChatMessageList.tsx",
     "src/features/chat/timeline/tool-details.tsx",
-    "src/features/chat/timeline/TerminalLiveOutput.tsx",
     "src/features/chat/timeline/code-surface.tsx",
     "src/features/chat/timeline/responsive-diff-view.tsx",
     "src/lib/ui/use-stick-to-bottom.ts",

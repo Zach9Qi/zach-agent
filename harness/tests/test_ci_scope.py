@@ -286,17 +286,32 @@ class ClassifyPathsTest(unittest.TestCase):
 
 
 class RecommendedE2ESpecsTest(unittest.TestCase):
+    def test_e2e_hint_mappings_point_to_existing_repo_paths(self):
+        """结构守卫：recommended_e2e_specs 引用的 E2E 规格与源码路径/目录均须在仓库真实存在。"""
+        for spec in ci_scope.E2E_HINT_ORDER:
+            self.assertTrue((ROOT / spec).is_file(), f"缺少 E2E 规格文件：{spec}")
+        for rel in ci_scope.E2E_SMOKE_FILES | ci_scope.E2E_CHAT_SCROLL_FILES:
+            self.assertTrue((ROOT / rel).is_file(), f"E2E 映射引用了不存在的源文件：{rel}")
+        for prefix in ci_scope.E2E_SMOKE_PREFIXES + ci_scope.E2E_TIMELINE_PREFIXES:
+            self.assertTrue((ROOT / prefix.rstrip("/")).is_dir(), f"E2E 映射引用了不存在的目录前缀：{prefix}")
+
     def test_single_domain_hits(self):
         for path in (
-            "src/app/App.tsx",
             "src/features/window-chrome/TitleBar.tsx",
             "src/features/window-chrome/Sidebar.tsx",
             "src/features/settings/SettingsView.tsx",
-            "src/styles.css",
             "src/app/hooks/use-right-pane.ts",
             "src/features/right-pane/RightPane.tsx",
         ):
             self.assertEqual(ci_scope.recommended_e2e_specs([path]), ["e2e/smoke.spec.ts"], path)
+
+        # 顶层画布滚动容器（App.tsx）与滚动条/composer-fade 样式（styles.css）同时涉及 smoke 与 chat-scroll
+        for path in ("src/app/App.tsx", "src/styles.css"):
+            self.assertEqual(
+                ci_scope.recommended_e2e_specs([path]),
+                ["e2e/smoke.spec.ts", "e2e/chat-scroll.spec.ts"],
+                path,
+            )
 
         for path in (
             "src/features/chat/timeline/StepTimeline.tsx",
@@ -308,14 +323,19 @@ class RecommendedE2ESpecsTest(unittest.TestCase):
                 path,
             )
 
-        for path in ("src/lib/ui/use-stick-to-bottom.ts", "src/lib/ui/scrollbar-activity.ts"):
+        for path in (
+            "src/features/chat/ChatWorkspace.tsx",
+            "src/features/chat/message/ChatMessageList.tsx",
+            "src/lib/ui/use-stick-to-bottom.ts",
+            "src/lib/ui/scrollbar-activity.ts",
+        ):
             self.assertEqual(ci_scope.recommended_e2e_specs([path]), ["e2e/chat-scroll.spec.ts"], path)
 
         # timeline 下的内嵌滚动容器同时覆盖时间轴（H-061）与内嵌滚动（H-062）
         for path in (
             "src/features/chat/timeline/tool-details.tsx",
-            "src/features/chat/timeline/TerminalLiveOutput.tsx",
             "src/features/chat/timeline/code-surface.tsx",
+            "src/features/chat/timeline/responsive-diff-view.tsx",
         ):
             self.assertEqual(
                 ci_scope.recommended_e2e_specs([path]),
