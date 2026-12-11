@@ -16,13 +16,17 @@ import {
 } from "./security-policy-draft";
 
 describe("security-policy-draft 纯函数", () => {
-  it("DEFAULT_BUILTIN_DEFAULTS 默认允许全部 5 项内置工具", () => {
+  it("DEFAULT_BUILTIN_DEFAULTS 默认放行文件与 Agent 终端工具，terminalReadUser 默认 ask", () => {
     expect(DEFAULT_BUILTIN_DEFAULTS).toEqual({
       fileRead: "allow",
       fileList: "allow",
       fileWrite: "allow",
       fileEdit: "allow",
       terminalExec: "allow",
+      terminalList: "allow",
+      terminalRead: "allow",
+      terminalReadUser: "ask",
+      terminalInterrupt: "allow",
     });
   });
   it("generateRuleId 避开既有规则编号", () => {

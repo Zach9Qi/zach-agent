@@ -194,18 +194,28 @@ impl TerminalSession {
         if st.tracker.dispatch_gate_active() {
             return;
         }
-        st.screen.process(bytes);
-        let alt = st.screen.alternate_screen();
-        st.tracker.set_alternate_screen(alt);
+        let SessionState {
+            screen,
+            tracker,
+            active_command,
+            last_output_at,
+            ..
+        } = st;
+        screen.process(bytes);
+        let alt = screen.alternate_screen();
+        tracker.set_alternate_screen(alt);
         emit_display.extend_from_slice(bytes);
-        if let Some(run) = st.active_command.as_mut() {
+        if let Some(run) = active_command.as_mut() {
             run.cmd_screen.process(bytes);
             if let Some(tx) = &run.delta_tx {
-                let chunk = String::from_utf8_lossy(bytes).into_owned();
-                ignore_cleanup_err(tx.send(chunk));
+                let raw = String::from_utf8_lossy(bytes);
+                let scrubbed = tracker.scrub_nonces(&raw);
+                if !scrubbed.is_empty() {
+                    ignore_cleanup_err(tx.send(scrubbed));
+                }
             }
         }
-        st.last_output_at = Instant::now();
+        *last_output_at = Instant::now();
     }
 
     fn apply_osc633_action(

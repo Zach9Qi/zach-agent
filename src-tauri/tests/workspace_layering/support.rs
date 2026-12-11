@@ -167,6 +167,10 @@ const BUILTIN_TOOL_LITERALS: &[&str] = &[
     "file_write",
     "file_edit",
     "terminal_exec",
+    "terminal_list",
+    "terminal_read",
+    "terminal_read_user",
+    "terminal_interrupt",
 ];
 
 pub(super) const DUPLICATE_LEXER_FNS: &[&str] = &[
@@ -341,7 +345,7 @@ pub(super) fn is_forbidden_command_lexer_fn(name: &str) -> bool {
 
 fn is_forbidden_tool_ident(ident: &str) -> bool {
     ident.starts_with("TOOL_FILE_")
-        || ident == "TOOL_TERMINAL_EXEC"
+        || ident.starts_with("TOOL_TERMINAL_")
         || ident == "TERMINAL_TOOL_NAME"
 }
 

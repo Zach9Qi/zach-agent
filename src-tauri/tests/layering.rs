@@ -568,6 +568,10 @@ const BUILTIN_TOOL_LITERALS: &[&str] = &[
     "file_write",
     "file_edit",
     "terminal_exec",
+    "terminal_list",
+    "terminal_read",
+    "terminal_read_user",
+    "terminal_interrupt",
 ];
 
 const APPROVAL_WHITELIST_ASSEMBLY_FN: &str = "append_builtin_tool_default_rules";
@@ -625,7 +629,7 @@ fn scan_approval_runtime_hardcoding(source: &str) -> ApprovalHardcodingScan {
                     seen_runtime_symbols.push(id.clone());
                 }
                 if id.starts_with("TOOL_FILE_")
-                    || id == "TOOL_TERMINAL_EXEC"
+                    || id.starts_with("TOOL_TERMINAL_")
                     || id == "TERMINAL_TOOL_NAME"
                     || id == "inspect_default_command_keys"
                 {

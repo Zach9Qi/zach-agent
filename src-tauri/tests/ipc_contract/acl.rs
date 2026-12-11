@@ -151,7 +151,11 @@ fn all_acl_command_fixtures() -> Vec<(&'static str, Value)> {
                         "fileList": "allow",
                         "fileWrite": "ask",
                         "fileEdit": "ask",
-                        "terminalExec": "ask"
+                        "terminalExec": "ask",
+                        "terminalList": "allow",
+                        "terminalRead": "allow",
+                        "terminalReadUser": "ask",
+                        "terminalInterrupt": "allow"
                     },
                     "customRules": [],
                     "deniedPathPatterns": []
@@ -378,7 +382,11 @@ fn acl_allows_config_provider_shell_and_policy_commands_from_main_local_origin()
                         "fileList": "allow",
                         "fileWrite": "ask",
                         "fileEdit": "ask",
-                        "terminalExec": "ask"
+                        "terminalExec": "ask",
+                        "terminalList": "allow",
+                        "terminalRead": "allow",
+                        "terminalReadUser": "ask",
+                        "terminalInterrupt": "allow"
                     },
                     "customRules": [],
                     "deniedPathPatterns": ["**/.env"]

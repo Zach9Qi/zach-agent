@@ -181,7 +181,11 @@ async fn with_policy_path_replaces_only_policy_file_without_touching_default_dir
                 "fileList": "allow",
                 "fileWrite": "deny",
                 "fileEdit": "ask",
-                "terminalExec": "ask"
+                "terminalExec": "ask",
+                "terminalList": "allow",
+                "terminalRead": "allow",
+                "terminalReadUser": "ask",
+                "terminalInterrupt": "allow"
             },
             "customRules": [],
             "deniedPathPatterns": ["**/.env"]
@@ -222,6 +226,7 @@ async fn with_policy_path_replaces_only_policy_file_without_touching_default_dir
                 file_write: BuiltinToolPolicyActionDto::Allow,
                 file_edit: BuiltinToolPolicyActionDto::Deny,
                 terminal_exec: BuiltinToolPolicyActionDto::Ask,
+                ..BuiltinToolDefaultsDto::default()
             },
             custom_rules: Vec::new(),
             denied_path_patterns: vec!["**/.env".into()],

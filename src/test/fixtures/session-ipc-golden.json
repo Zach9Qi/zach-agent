@@ -661,7 +661,11 @@
       "fileList": "allow",
       "fileWrite": "allow",
       "fileEdit": "allow",
-      "terminalExec": "allow"
+      "terminalExec": "allow",
+      "terminalList": "allow",
+      "terminalRead": "allow",
+      "terminalReadUser": "ask",
+      "terminalInterrupt": "allow"
     },
     "customRules": [
       {
@@ -711,7 +715,11 @@
       "fileList": "allow",
       "fileWrite": "allow",
       "fileEdit": "deny",
-      "terminalExec": "ask"
+      "terminalExec": "ask",
+      "terminalList": "allow",
+      "terminalRead": "allow",
+      "terminalReadUser": "ask",
+      "terminalInterrupt": "allow"
     },
     "customRules": [
       {

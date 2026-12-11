@@ -9,7 +9,8 @@ use std::sync::{Arc, Mutex};
 
 use agent_core::{ApprovalBroker, CancelSource, CancelToken, lock_unpoisoned};
 use approval_policy::ApprovalPolicyEngine;
-use tool_terminal::ShellKind;
+use terminal_pty::PtyManager;
+use tool_terminal::{ApprovedOmittedCwdStore, ShellKind};
 
 use crate::dto::IpcError;
 
@@ -21,6 +22,10 @@ pub(super) struct RunApprovalContext {
     pub(super) base_engine: Arc<ApprovalPolicyEngine>,
     /// 本轮 shell 快照的种类（ADR-0022 第 5 节），“始终允许”升级时写入命令规则键。
     pub(super) shell_kind: Option<ShellKind>,
+    /// 本轮关联的 PTY 管理器，用于 `resolve_approval(Once/Always)` 与 `before_tool` 同源投影持久 `cwd`。
+    pub(super) pty: Option<Arc<PtyManager>>,
+    /// 本轮共享的省略 `cwd` 审批凭证表，封堵 `before_tool`/`resolve_approval` 到 `execute` 的 TOCTOU 窗口。
+    pub(super) approved_omitted_cwds: Option<Arc<ApprovedOmittedCwdStore>>,
 }
 
 /// 活跃 `Running` 槽位暴露给审批解析流的只读句柄快照。

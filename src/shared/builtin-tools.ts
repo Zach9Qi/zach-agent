@@ -21,6 +21,30 @@ export const BUILTIN_TOOLS: readonly BuiltinToolMeta[] = [
     label: "终端命令",
     approvalTitle: "请求执行终端命令",
   },
+  {
+    key: "terminalList",
+    toolName: "terminal_list",
+    label: "列举终端",
+    approvalTitle: "请求列举终端列表",
+  },
+  {
+    key: "terminalRead",
+    toolName: "terminal_read",
+    label: "读取 Agent 终端",
+    approvalTitle: "请求读取 Agent 终端输出",
+  },
+  {
+    key: "terminalReadUser",
+    toolName: "terminal_read_user",
+    label: "读取用户终端",
+    approvalTitle: "请求读取用户终端输出",
+  },
+  {
+    key: "terminalInterrupt",
+    toolName: "terminal_interrupt",
+    label: "中断终端",
+    approvalTitle: "请求中断终端任务",
+  },
 ];
 
 const BUILTIN_BY_NAME: ReadonlyMap<string, BuiltinToolMeta> = new Map(

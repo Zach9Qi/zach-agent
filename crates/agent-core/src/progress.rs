@@ -115,7 +115,10 @@ fn floor_char_boundary(s: &str, max_bytes: usize) -> usize {
 #[derive(Clone)]
 enum ProgressSink {
     Queue(Arc<Mutex<ProgressQueue>>),
-    Callback(Arc<dyn Fn(ToolOutputDelta) + Send + Sync>),
+    Callback {
+        on_delta: Arc<dyn Fn(ToolOutputDelta) + Send + Sync>,
+        on_bind: Option<Arc<dyn Fn(String) + Send + Sync>>,
+    },
 }
 
 /// 工具执行期的非阻塞增量输出与终端绑定句柄（ADR-0015 第 1 节、ADR-0026 第 4 节）。
@@ -137,7 +140,24 @@ impl ToolProgress {
     #[must_use]
     pub fn from_fn(f: impl Fn(ToolOutputDelta) + Send + Sync + 'static) -> Self {
         Self {
-            sink: Some(ProgressSink::Callback(Arc::new(f))),
+            sink: Some(ProgressSink::Callback {
+                on_delta: Arc::new(f),
+                on_bind: None,
+            }),
+        }
+    }
+
+    /// 同时把增量输出与终端绑定事件交给回调，供工具 crate 测试验证 `emit` 与 `bind_terminal`。
+    #[must_use]
+    pub fn from_callbacks(
+        on_delta: impl Fn(ToolOutputDelta) + Send + Sync + 'static,
+        on_bind: impl Fn(String) + Send + Sync + 'static,
+    ) -> Self {
+        Self {
+            sink: Some(ProgressSink::Callback {
+                on_delta: Arc::new(on_delta),
+                on_bind: Some(Arc::new(on_bind)),
+            }),
         }
     }
 
@@ -151,7 +171,7 @@ impl ToolProgress {
     pub fn emit(&self, delta: ToolOutputDelta) {
         match &self.sink {
             None => {}
-            Some(ProgressSink::Callback(f)) => f(delta),
+            Some(ProgressSink::Callback { on_delta, .. }) => on_delta(delta),
             Some(ProgressSink::Queue(queue)) => {
                 // 锁内入队并取出 Waker，出锁后再唤醒，避免被唤醒方立即争用同一把锁。
                 let waker = lock_queue(queue).push(delta);
@@ -164,10 +184,22 @@ impl ToolProgress {
 
     /// 上报当前工具调用已绑定到的托管 PTY `terminal_id`，供前端实时关联时间轴卡片（ADR-0026 第 4 节）。
     pub fn bind_terminal(&self, terminal_id: impl Into<String>) {
-        if let Some(ProgressSink::Queue(queue)) = &self.sink {
-            let waker = lock_queue(queue).push_terminal_bound(terminal_id.into());
-            if let Some(waker) = waker {
-                waker.wake();
+        let id = terminal_id.into();
+        if id.trim().is_empty() {
+            return;
+        }
+        match &self.sink {
+            None => {}
+            Some(ProgressSink::Callback {
+                on_bind: Some(on_bind),
+                ..
+            }) => on_bind(id),
+            Some(ProgressSink::Callback { on_bind: None, .. }) => {}
+            Some(ProgressSink::Queue(queue)) => {
+                let waker = lock_queue(queue).push_terminal_bound(id);
+                if let Some(waker) = waker {
+                    waker.wake();
+                }
             }
         }
     }
@@ -178,7 +210,7 @@ impl fmt::Debug for ToolProgress {
         let kind = match &self.sink {
             None => "noop",
             Some(ProgressSink::Queue(_)) => "queue",
-            Some(ProgressSink::Callback(_)) => "callback",
+            Some(ProgressSink::Callback { .. }) => "callback",
         };
         f.debug_struct("ToolProgress").field("sink", &kind).finish()
     }

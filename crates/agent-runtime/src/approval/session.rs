@@ -22,8 +22,10 @@ use approval_policy::{
 use command_guard::{
     SafeCommandPrefix, classify_safe_command_prefix_for, has_unquoted_redirection_or_wildcard_for,
 };
-use tool_terminal::ShellKind;
+use terminal_pty::PtyManager;
+use tool_terminal::{ApprovedOmittedCwdStore, ShellKind};
 
+use super::pty_projection::project_call_with_pty_cwd;
 use crate::dto::IpcError;
 
 /// 核验本次评估是否命中了基线 `PolicyConfig.rules` 中的任意显式 `Ask` 或 `Deny` 规则。
@@ -464,6 +466,8 @@ pub struct SessionApprovalHook {
     base_engine: Arc<ApprovalPolicyEngine>,
     store: Arc<SessionApprovalStore>,
     shell: Option<ShellKind>,
+    pty: Option<Arc<PtyManager>>,
+    approved_omitted_cwds: Option<Arc<ApprovedOmittedCwdStore>>,
 }
 
 impl SessionApprovalHook {
@@ -481,41 +485,96 @@ impl SessionApprovalHook {
             base_engine,
             store,
             shell,
+            pty: None,
+            approved_omitted_cwds: None,
         }
+    }
+
+    /// 绑定运行时 `Arc<PtyManager>`，在评估省略 `cwd` 的命令调用前投影持久 `Agent` PTY 当前目录。
+    #[must_use]
+    pub fn with_pty(mut self, pty: Arc<PtyManager>) -> Self {
+        self.pty = Some(pty);
+        self
+    }
+
+    /// 绑定省略 `cwd` 审批凭证表，与 `resolve_approval` 及 `TerminalTool` 联动封堵 TOCTOU 窗口。
+    #[must_use]
+    pub fn with_approved_omitted_cwds(mut self, store: Arc<ApprovedOmittedCwdStore>) -> Self {
+        self.approved_omitted_cwds = Some(store);
+        self
     }
 
     /// 同步评估单次工具调用（与 `Hook::before_tool` 完全一致）。
     #[must_use]
     pub fn evaluate_decision(&self, call: &ToolCallContext) -> ToolHookDecision {
-        let eval = self.base_engine.evaluate(call);
-        match &eval.decision {
-            ToolHookDecision::Allow
-            | ToolHookDecision::Deny { .. }
-            | ToolHookDecision::RequireApproval {
-                risk_level: RiskLevel::High,
-                ..
-            } => eval.decision,
+        let projected =
+            project_call_with_pty_cwd(&self.base_engine, call, self.shell, self.pty.as_deref());
+        let effective_call = projected.call.as_ref();
+        let eval = self.base_engine.evaluate(effective_call);
+        let decision = if projected.untrusted_alternate_screen
+            && !matches!(eval.decision, ToolHookDecision::Deny { .. })
+        {
             ToolHookDecision::RequireApproval {
-                risk_level: RiskLevel::Low | RiskLevel::Medium,
-                ..
-            } => {
-                let metadata = self.base_engine.tool_metadata(&call.tool_name);
-                if is_eligible_for_session_always(&self.base_engine, call, &eval)
-                    && self.store.matches(
-                        &self.session_id,
-                        &self.canonical_workspace_root,
-                        &metadata,
-                        call,
-                        &eval,
-                        self.shell,
-                    )
-                {
-                    ToolHookDecision::Allow
-                } else {
-                    eval.decision
+                reason:
+                    "目标持久终端正处于全屏备用缓冲区且工作目录不可信，需高风险确认后重置目录执行"
+                        .to_owned(),
+                risk_level: RiskLevel::High,
+            }
+        } else {
+            match &eval.decision {
+                ToolHookDecision::Allow
+                | ToolHookDecision::Deny { .. }
+                | ToolHookDecision::RequireApproval {
+                    risk_level: RiskLevel::High,
+                    ..
+                } => eval.decision,
+                ToolHookDecision::RequireApproval {
+                    risk_level: RiskLevel::Low | RiskLevel::Medium,
+                    ..
+                } => {
+                    let metadata = self.base_engine.tool_metadata(&effective_call.tool_name);
+                    if is_eligible_for_session_always(&self.base_engine, effective_call, &eval)
+                        && self.store.matches(
+                            &self.session_id,
+                            &self.canonical_workspace_root,
+                            &metadata,
+                            effective_call,
+                            &eval,
+                            self.shell,
+                        )
+                    {
+                        ToolHookDecision::Allow
+                    } else {
+                        eval.decision
+                    }
+                }
+            }
+        };
+
+        if projected.omitted_cwd_eligible
+            && let Some(store) = &self.approved_omitted_cwds
+        {
+            match &decision {
+                ToolHookDecision::Allow => {
+                    store.clear_evaluated(&call.session_id, &call.tool_use_id);
+                    if let Some(target) = projected.projected_target {
+                        store.record_approved(&call.session_id, &call.tool_use_id, target);
+                    }
+                }
+                ToolHookDecision::RequireApproval { .. } => {
+                    store.record_evaluated(
+                        &call.session_id,
+                        &call.tool_use_id,
+                        projected.projected_target,
+                    );
+                }
+                ToolHookDecision::Deny { .. } => {
+                    store.clear_evaluated(&call.session_id, &call.tool_use_id);
                 }
             }
         }
+
+        decision
     }
 }
 

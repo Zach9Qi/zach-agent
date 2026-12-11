@@ -6,21 +6,24 @@
 //! - `approval::assembly` 唯一承接工作区内置工具装配与 `append_builtin_tool_default_rules` 默认开关映射。
 
 mod assembly;
+mod pty_projection;
 mod session;
 
 #[cfg(test)]
 mod tests;
 
 pub use assembly::{
-    DEFAULT_DENIED_PATH_PATTERNS, WorkspaceToolsAndEngine, build_default_policy_config,
-    build_policy_config_for_tools, build_policy_config_from_settings,
+    DEFAULT_DENIED_PATH_PATTERNS, WorkspaceRuntimeServices, WorkspaceToolsAndEngine,
+    build_default_policy_config, build_policy_config_for_tools, build_policy_config_from_settings,
     build_workspace_tools_and_engine, build_workspace_tools_and_engine_with_policy,
     build_workspace_tools_and_engine_with_policy_and_tools,
+    build_workspace_tools_and_engine_with_runtime_services,
     build_workspace_tools_and_engine_with_snapshot_recorder,
 };
 pub use command_guard::{
     SafeCommandPrefix, classify_safe_command_prefix_for, has_unquoted_redirection_or_wildcard_for,
 };
+pub(crate) use pty_projection::project_call_with_pty_cwd;
 pub use session::{
     AlwaysGrantRollback, SessionAlwaysGrant, SessionApprovalHook, SessionApprovalStore,
     has_explicit_ask_or_deny_rule, is_eligible_for_session_always, validate_always_upgrade,

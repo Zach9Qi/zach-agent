@@ -1,12 +1,16 @@
 import {
   ChevronRight,
+  Eye,
   FilePen,
   FilePlus2,
   FileText,
   FolderOpen,
+  List,
+  Monitor,
   Pencil,
   Plus,
   Shield,
+  Square,
   Terminal,
   Trash2,
 } from "lucide-react";
@@ -72,6 +76,14 @@ function BuiltinToolIcon({ toolKey }: { toolKey: keyof BuiltinToolDefaultsDto })
       return <FilePen {...TOOL_ICON_PROPS} />;
     case "terminalExec":
       return <Terminal {...TOOL_ICON_PROPS} />;
+    case "terminalList":
+      return <List {...TOOL_ICON_PROPS} />;
+    case "terminalRead":
+      return <Eye {...TOOL_ICON_PROPS} />;
+    case "terminalReadUser":
+      return <Monitor {...TOOL_ICON_PROPS} />;
+    case "terminalInterrupt":
+      return <Square {...TOOL_ICON_PROPS} />;
   }
 }
 

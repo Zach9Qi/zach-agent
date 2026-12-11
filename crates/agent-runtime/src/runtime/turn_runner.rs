@@ -9,10 +9,11 @@ use agent_core::{
     TokenUsage, Tool, TurnRequest, now_unix_ms,
 };
 use approval_policy::ApprovalPolicyEngine;
-use tool_terminal::{ResolvedShell, ShellKind};
+use tool_terminal::{ApprovedOmittedCwdStore, ResolvedShell, ShellKind};
 
 use crate::approval::{
-    SessionApprovalHook, build_workspace_tools_and_engine_with_snapshot_recorder,
+    SessionApprovalHook, WorkspaceRuntimeServices,
+    build_workspace_tools_and_engine_with_runtime_services,
 };
 use crate::dto::{
     CancelRunAck, CancelRunInput, ChatStreamEvent, IpcError, IpcErrorCode, RunFinishedOutcomeDto,
@@ -116,6 +117,7 @@ impl ChatRuntime {
             run_id.clone(),
             Arc::clone(self.sessions.storage()),
         ));
+        let approved_omitted_cwds = Arc::new(ApprovedOmittedCwdStore::new());
         let (resolved_workspace, bound_bundle) = self
             .resolve_run_workspace_and_session(
                 &session_id,
@@ -123,6 +125,7 @@ impl ChatRuntime {
                 &policy_snapshot,
                 shell_snapshot.as_ref(),
                 Arc::clone(&snapshot_hook),
+                Arc::clone(&approved_omitted_cwds),
             )
             .await?;
 
@@ -148,6 +151,7 @@ impl ChatRuntime {
             bound_bundle,
             shell_snapshot.as_ref().map(|shell| shell.kind),
             snapshot_hook,
+            approved_omitted_cwds,
         );
 
         let provider = self.orchestrator.build_provider_for_connection(
@@ -294,8 +298,13 @@ impl ChatRuntime {
         policy_snapshot: &PersistentPolicyConfig,
         shell_snapshot: Option<&ResolvedShell>,
         snapshot_hook: Arc<TurnFileSnapshotHook>,
+        approved_omitted_cwds: Arc<ApprovedOmittedCwdStore>,
     ) -> Result<(Option<String>, Option<WorkspaceBundle>), IpcError> {
-        let recorder: Arc<dyn FileSnapshotRecorder> = snapshot_hook;
+        let services = WorkspaceRuntimeServices {
+            snapshot_recorder: Some(snapshot_hook as Arc<dyn FileSnapshotRecorder>),
+            pty_manager: Some(Arc::clone(self.orchestrator.pty())),
+            approved_omitted_cwds: Some(approved_omitted_cwds),
+        };
         match target {
             RunSessionTarget::New {
                 content,
@@ -303,13 +312,13 @@ impl ChatRuntime {
                 workspace: new_session_workspace,
             } => {
                 let bundle = match &new_session_workspace {
-                    Some(ws) => Some(build_workspace_tools_and_engine_with_snapshot_recorder(
+                    Some(ws) => Some(build_workspace_tools_and_engine_with_runtime_services(
                         ws,
                         policy_snapshot,
                         self.approvals.extra_policy_rules(),
                         self.orchestrator.tools(),
                         shell_snapshot,
-                        Some(recorder),
+                        services,
                     )?),
                     None => None,
                 };
@@ -345,13 +354,13 @@ impl ChatRuntime {
                 match session.workspace_root {
                     Some(stored_ws) => {
                         let canonical = validate_and_canonicalize_workspace_root(&stored_ws)?;
-                        let bundle = build_workspace_tools_and_engine_with_snapshot_recorder(
+                        let bundle = build_workspace_tools_and_engine_with_runtime_services(
                             &canonical,
                             policy_snapshot,
                             self.approvals.extra_policy_rules(),
                             self.orchestrator.tools(),
                             shell_snapshot,
-                            Some(recorder),
+                            services,
                         )?;
                         Ok((Some(canonical), Some(bundle)))
                     }
@@ -361,6 +370,7 @@ impl ChatRuntime {
         }
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn assemble_run_tools_and_hooks(
         &self,
         session_id: &str,
@@ -369,6 +379,7 @@ impl ChatRuntime {
         bound_bundle: Option<WorkspaceBundle>,
         shell_kind: Option<ShellKind>,
         snapshot_hook: Arc<TurnFileSnapshotHook>,
+        approved_omitted_cwds: Arc<ApprovedOmittedCwdStore>,
     ) -> AssembledRunHooks {
         let mut run_tools: Vec<Arc<dyn Tool>> = Vec::new();
         let mut run_hooks: Vec<Arc<dyn Hook>> = Vec::new();
@@ -376,13 +387,17 @@ impl ChatRuntime {
             (resolved_workspace, bound_bundle)
         {
             run_tools.extend(all_tools);
-            let approval_hook = Arc::new(SessionApprovalHook::new(
-                session_id.to_owned(),
-                canonical_ws.to_owned(),
-                Arc::clone(&base_engine),
-                Arc::clone(self.approvals.session_approvals()),
-                shell_kind,
-            ));
+            let approval_hook = Arc::new(
+                SessionApprovalHook::new(
+                    session_id.to_owned(),
+                    canonical_ws.to_owned(),
+                    Arc::clone(&base_engine),
+                    Arc::clone(self.approvals.session_approvals()),
+                    shell_kind,
+                )
+                .with_pty(Arc::clone(self.orchestrator.pty()))
+                .with_approved_omitted_cwds(Arc::clone(&approved_omitted_cwds)),
+            );
             run_hooks.push(approval_hook);
             run_hooks.push(Arc::clone(&snapshot_hook) as Arc<dyn Hook>);
             self.sessions.runs().set_running_approval_context(
@@ -392,6 +407,8 @@ impl ChatRuntime {
                     canonical_workspace_root: canonical_ws.to_owned(),
                     base_engine,
                     shell_kind,
+                    pty: Some(Arc::clone(self.orchestrator.pty())),
+                    approved_omitted_cwds: Some(approved_omitted_cwds),
                 },
             );
             Some(snapshot_hook)

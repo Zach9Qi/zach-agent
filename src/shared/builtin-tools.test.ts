@@ -10,19 +10,25 @@ import {
 } from "./builtin-tools";
 
 describe("builtin-tools 内置工具元数据与入参辅助", () => {
-  it("BUILTIN_TOOLS 完整声明 5 项内置工具并正确映射标签与审批标题", () => {
+  it("BUILTIN_TOOLS 完整声明 9 项内置工具并正确映射标签与审批标题", () => {
     expect(BUILTIN_TOOLS.map((tool) => tool.toolName)).toEqual([
       "file_read",
       "file_list",
       "file_write",
       "file_edit",
       "terminal_exec",
+      "terminal_list",
+      "terminal_read",
+      "terminal_read_user",
+      "terminal_interrupt",
     ]);
     expect(formatBuiltinToolLabel("file_list")).toBe("列举目录");
+    expect(formatBuiltinToolLabel("terminal_read_user")).toBe("读取用户终端");
     expect(formatBuiltinToolLabel(undefined)).toBe("全部工具");
     expect(formatBuiltinToolLabel("mcp_custom")).toBe("mcp_custom");
     expect(formatBuiltinApprovalTitle("file_list")).toBe("请求列出目录");
     expect(formatBuiltinApprovalTitle("terminal_exec")).toBe("请求执行终端命令");
+    expect(formatBuiltinApprovalTitle("terminal_read_user")).toBe("请求读取用户终端输出");
     expect(formatBuiltinApprovalTitle("mcp_custom")).toBe("请求执行工具 mcp_custom");
   });
 

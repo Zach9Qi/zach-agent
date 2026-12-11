@@ -341,7 +341,7 @@ fn decode_stream(stream: &CapturedStream) -> (String, usize) {
     }
 }
 
-fn truncate_utf8(s: &str, max_bytes: usize) -> &str {
+pub(crate) fn truncate_utf8(s: &str, max_bytes: usize) -> &str {
     if s.len() <= max_bytes {
         return s;
     }
@@ -356,7 +356,7 @@ fn format_truncation_notice(discarded_bytes: usize) -> String {
     format!("\n[输出已截断：丢弃了 {discarded_bytes} 字节]")
 }
 
-fn truncate_formatted_text(
+pub(crate) fn truncate_formatted_text(
     raw_merged: &str,
     stream_discarded: usize,
     max_output_bytes: usize,
@@ -413,6 +413,20 @@ pub(crate) fn format_and_truncate_output(
     }
 
     truncate_formatted_text(&raw_merged, stream_discarded, max_output_bytes)
+}
+
+/// 格式化 PTY 模式下已完成/已退出命令的脱敏纯文本输出（与既有 `parseTerminalOutput` 契约一致）。
+#[must_use]
+pub(crate) fn format_pty_completed_output(exit_code: i32, sanitized_output: &str) -> String {
+    let header = format!("exit_code: {exit_code}");
+    if sanitized_output.is_empty() {
+        return header;
+    }
+    let mut raw = String::with_capacity(header.len() + 9 + sanitized_output.len());
+    raw.push_str(&header);
+    raw.push_str("\nstdout:\n");
+    raw.push_str(sanitized_output);
+    truncate_formatted_text(&raw, 0, MAX_OUTPUT_BYTES)
 }
 
 /// 按 ADR-0026 第 4 节契约格式化 `terminal_exec` 后台或超时保活运行态输出：

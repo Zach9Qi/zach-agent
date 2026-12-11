@@ -128,6 +128,7 @@ pub async fn configure_ask_for_mutating_tools(runtime: &ChatRuntime) {
                 file_write: BuiltinToolPolicyActionDto::Ask,
                 file_edit: BuiltinToolPolicyActionDto::Ask,
                 terminal_exec: BuiltinToolPolicyActionDto::Ask,
+                ..BuiltinToolDefaultsDto::default()
             },
             custom_rules: Vec::new(),
             denied_path_patterns: DEFAULT_DENIED_PATH_PATTERNS

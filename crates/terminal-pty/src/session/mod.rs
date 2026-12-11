@@ -98,6 +98,39 @@ fn clamp_dimensions(cols: Option<u16>, rows: Option<u16>) -> (u16, u16) {
     )
 }
 
+struct AgentCommandCancelGuard<'a> {
+    session: &'a TerminalSession,
+    armed: bool,
+}
+
+impl<'a> AgentCommandCancelGuard<'a> {
+    fn new(session: &'a TerminalSession) -> Self {
+        Self {
+            session,
+            armed: true,
+        }
+    }
+
+    fn disarm(&mut self) {
+        self.armed = false;
+    }
+
+    fn cancel_now(&mut self) {
+        if self.armed {
+            self.armed = false;
+            self.session.cancel_armed_command();
+        }
+    }
+}
+
+impl Drop for AgentCommandCancelGuard<'_> {
+    fn drop(&mut self) {
+        if self.armed {
+            self.session.cancel_armed_command();
+        }
+    }
+}
+
 impl TerminalSession {
     pub(crate) fn spawn(
         terminal_id: String,
@@ -221,6 +254,12 @@ impl TerminalSession {
     #[must_use]
     pub(crate) fn matches_session(&self, target_session_id: &str) -> bool {
         lock_unpoisoned(&self.state).session_id.as_deref() == Some(target_session_id)
+    }
+
+    #[must_use]
+    pub(crate) fn is_alive(&self) -> bool {
+        let st = lock_unpoisoned(&self.state);
+        !st.closed && !matches!(st.tracker.command_state(), CommandState::Exited { .. })
     }
 
     pub(crate) fn unbind_session(&self) -> Option<TerminalSessionMeta> {
@@ -357,48 +396,63 @@ impl TerminalSession {
             return Err(err);
         }
 
+        // RAII 取消守卫：兼容 `AgentRuntime` `ToolDrive::abort()` 直接 Drop Future 的取消路径，
+        // 确保即使 `select!` 未再被轮询，仍必发 `\x03`（或登记 `pending_cancel`）并释放 `delta_tx`。
+        let mut cancel_guard = AgentCommandCancelGuard::new(self);
+
         let outcome = tokio::select! {
             biased;
             () = cancel.cancelled() => {
-                // 若仍处于 dispatch_gate_active（shell 尚未写入 nonce 并进入 __zach_exec），禁止提前发 \x03 掐断命令行；
-                // 改为登记 pending_cancel，待 633;C;<nonce> 到达瞬间立即补发 \x03 保证会话干净回到 Idle。
-                let send_now = {
-                    let mut st = lock_unpoisoned(&self.state);
-                    if st.tracker.dispatch_gate_active() {
-                        st.tracker.mark_cancel_pending();
-                        false
-                    } else {
-                        true
-                    }
-                };
-                if send_now {
-                    ignore_cleanup_err(self.write_raw_bytes(b"\x03"));
-                }
-                let (output, cwd, cwd_trust) = self.snapshot_active_command();
+                cancel_guard.cancel_now();
+                let (output, cwd, cwd_trust) = self.detach_and_snapshot_active_command();
                 AgentCommandOutcome::Cancelled { output, cwd, cwd_trust }
             }
             () = tokio::time::sleep(timeout) => {
-                let (output, cwd, cwd_trust) = self.snapshot_active_command();
+                cancel_guard.disarm();
+                let (output, cwd, cwd_trust) = self.detach_and_snapshot_active_command();
                 AgentCommandOutcome::TimedOut { output, cwd, cwd_trust }
             }
-            res = done_rx => match res {
-                Ok(done) if done.process_exited => AgentCommandOutcome::Exited {
-                    exit_code: done.exit_code,
-                    output: done.output,
-                },
-                Ok(done) => AgentCommandOutcome::Completed {
-                    exit_code: done.exit_code,
-                    output: done.output,
-                    cwd: done.cwd,
-                    cwd_trust: done.cwd_trust,
-                },
-                Err(_) => {
-                    let (output, _, _) = self.snapshot_active_command();
-                    AgentCommandOutcome::Exited { exit_code: -1, output }
+            res = done_rx => {
+                cancel_guard.disarm();
+                match res {
+                    Ok(done) if done.process_exited => AgentCommandOutcome::Exited {
+                        exit_code: done.exit_code,
+                        output: done.output,
+                    },
+                    Ok(done) => AgentCommandOutcome::Completed {
+                        exit_code: done.exit_code,
+                        output: done.output,
+                        cwd: done.cwd,
+                        cwd_trust: done.cwd_trust,
+                    },
+                    Err(_) => {
+                        let (output, _, _) = self.detach_and_snapshot_active_command();
+                        AgentCommandOutcome::Exited { exit_code: -1, output }
+                    }
                 }
             }
         };
         Ok(outcome)
+    }
+
+    fn cancel_armed_command(&self) {
+        // 若仍处于 dispatch_gate_active（shell 尚未写入 nonce 并进入 __zach_exec），禁止提前发 \x03 掐断命令行；
+        // 改为登记 pending_cancel，待 633;C;<nonce> 到达瞬间立即补发 \x03 保证会话干净回到 Idle。
+        let send_now = {
+            let mut st = lock_unpoisoned(&self.state);
+            if let Some(run) = st.active_command.as_mut() {
+                run.delta_tx = None;
+            }
+            if st.tracker.dispatch_gate_active() {
+                st.tracker.mark_cancel_pending();
+                false
+            } else {
+                matches!(st.tracker.command_state(), CommandState::Running { .. })
+            }
+        };
+        if send_now {
+            ignore_cleanup_err(self.write_raw_bytes(b"\x03"));
+        }
     }
 
     fn validate_agent_command(&self, command: &str) -> Result<(), PtyError> {
@@ -486,6 +540,28 @@ impl TerminalSession {
                 () = notified.as_mut() => {}
             }
         }
+    }
+
+    fn detach_and_snapshot_active_command(&self) -> (String, PathBuf, CwdTrust) {
+        let mut st = lock_unpoisoned(&self.state);
+        if let Some(run) = st.active_command.as_mut() {
+            run.delta_tx = None;
+        }
+        let cwd = st.tracker.cwd().to_path_buf();
+        let trust = st.tracker.cwd_trust();
+        let SessionState {
+            active_command,
+            tracker,
+            ..
+        } = &mut *st;
+        let output = active_command
+            .as_mut()
+            .map(|run| {
+                run.cmd_screen
+                    .read_sanitized_plain_text(None, |s| tracker.scrub_nonces(s))
+            })
+            .unwrap_or_default();
+        (output, cwd, trust)
     }
 
     fn snapshot_active_command(&self) -> (String, PathBuf, CwdTrust) {

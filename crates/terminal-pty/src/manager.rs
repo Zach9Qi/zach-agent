@@ -9,7 +9,9 @@ use agent_core::{CancelToken, ignore_cleanup_err, lock_unpoisoned};
 use tokio::sync::{broadcast, mpsc};
 
 use crate::env::TerminalRole;
+use crate::osc633::CommandState;
 use crate::session::TerminalSession;
+use crate::shell::ShellKind;
 use crate::types::{
     AgentCommandOutcome, CreateSessionOptions, PtyError, TerminalRegistryEvent,
     TerminalSessionMeta, TerminalSnapshot, TerminalStreamEvent,
@@ -102,6 +104,33 @@ impl PtyManager {
             session: meta.clone(),
         }));
         Ok(meta)
+    }
+
+    /// 按 `terminal_id` 数字序号升序查找当前会话首个空闲 `Agent` 托管终端；
+    /// 传入 `shell_kind = Some(k)` 时额外要求终端 `shell_kind == k`，供审批投影与 `terminal_exec` 共享确定性选择顺序。
+    #[must_use]
+    pub fn find_idle_agent_session(
+        &self,
+        session_id: &str,
+        shell_kind: Option<ShellKind>,
+    ) -> Option<TerminalSessionMeta> {
+        let sessions: Vec<Arc<TerminalSession>> = {
+            let guard = lock_unpoisoned(&self.sessions);
+            guard.values().cloned().collect()
+        };
+        let mut candidates: Vec<TerminalSessionMeta> = sessions
+            .into_iter()
+            .filter(|s| s.role() == TerminalRole::Agent && s.matches_session(session_id))
+            .map(|s| s.meta())
+            .filter(|meta| {
+                matches!(meta.command_state, CommandState::Idle)
+                    && shell_kind.is_none_or(|expected| meta.shell_kind == expected)
+            })
+            .collect();
+        candidates.sort_by(|a, b| {
+            terminal_id_sort_key(&a.terminal_id).cmp(&terminal_id_sort_key(&b.terminal_id))
+        });
+        candidates.into_iter().next()
     }
 
     pub fn get_session_meta(&self, terminal_id: &str) -> Result<TerminalSessionMeta, PtyError> {
@@ -273,13 +302,23 @@ impl Drop for PtyManager {
     }
 }
 
+fn terminal_id_sort_key(terminal_id: &str) -> (u64, &str) {
+    let seq = terminal_id
+        .strip_prefix("term_")
+        .and_then(|s| s.parse::<u64>().ok())
+        .unwrap_or(u64::MAX);
+    (seq, terminal_id)
+}
+
 fn count_agent_sessions_locked(
     guard: &HashMap<String, Arc<TerminalSession>>,
     session_id: &str,
 ) -> usize {
     guard
         .values()
-        .filter(|s| s.role() == TerminalRole::Agent && s.matches_session(session_id))
+        .filter(|s| {
+            s.role() == TerminalRole::Agent && s.matches_session(session_id) && s.is_alive()
+        })
         .count()
 }
 
