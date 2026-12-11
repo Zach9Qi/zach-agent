@@ -345,15 +345,29 @@ fn workspace_base_and_tool_crate_prod_closures_are_clean() {
     // ADR-0026 / T-088 A1: terminal-pty 独立禁依闭包、[lints] workspace = true 与 #![forbid(unsafe_code)]
     assert_terminal_pty_closure_and_safety_guards(&root, &manifests);
 
+    let mut turn_runner_files = Vec::new();
     let turn_runner_path = root.join("crates/agent-runtime/src/runtime/turn_runner.rs");
-    let turn_runner_src =
-        std::fs::read_to_string(&turn_runner_path).expect("读取 turn_runner.rs 失败");
-    for forbidden_ident in ["context_manager", "context_budget"] {
-        let refs = find_ident_refs(&turn_runner_src, forbidden_ident);
-        assert!(
-            refs.is_empty(),
-            "turn_runner.rs 严禁静态直接引用 {forbidden_ident}，须通过 agent-core 与 Context SPI 解耦，命中行：{refs:#?}"
-        );
+    if turn_runner_path.is_file() {
+        turn_runner_files.push(turn_runner_path);
+    }
+    let turn_runner_dir = root.join("crates/agent-runtime/src/runtime/turn_runner");
+    if turn_runner_dir.is_dir() {
+        turn_runner_files.extend(rust_files(&turn_runner_dir));
+    }
+    assert!(
+        !turn_runner_files.is_empty(),
+        "未找到 turn_runner 源码文件（turn_runner.rs 或 turn_runner/）"
+    );
+    for file in turn_runner_files {
+        let turn_runner_src = std::fs::read_to_string(&file).expect("读取 turn_runner 源码失败");
+        for forbidden_ident in ["context_manager", "context_budget"] {
+            let refs = find_ident_refs(&turn_runner_src, forbidden_ident);
+            assert!(
+                refs.is_empty(),
+                "{} 严禁静态直接引用 {forbidden_ident}，须通过 agent-core 与 Context SPI 解耦，命中行：{refs:#?}",
+                file.display()
+            );
+        }
     }
 
     // G-01: tool-fs 与 tool-terminal 生产依赖与源码均不得依赖 approval-policy
