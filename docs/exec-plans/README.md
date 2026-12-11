@@ -13,6 +13,7 @@ updated: 2026-12-10
 
 当前进行中的计划：
 - [M1 日常主力使用的极简多模型桌面助手](active/M1-desktop-assistant.md)
+- [左中右三栏工作台、可扩展右侧面板与真 PTY 内置终端](active/three-column-workbench-and-pty-terminal.md)
 
 已完成的计划：
 - [M1.5 全仓架构边界重组与去债重构](completed/M1.5-architecture-refactor.md)
