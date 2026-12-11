@@ -1,5 +1,10 @@
 //! 会话列表、详情投影、重命名、删除与工作区绑定操作。
 
+use std::path::Path;
+use std::sync::Arc;
+
+use workspace_sandbox::workspace_roots_equivalent;
+
 use crate::dto::{
     DeleteSessionAck, IpcError, RenameSessionInput, SessionDetailDto, SessionIdInput,
     SessionSummaryDto, SetSessionWorkspaceInput, to_ipc_error,
@@ -83,6 +88,15 @@ impl ChatRuntime {
             .await
             .map_err(|err| to_ipc_error(&err))?;
         self.approvals.clear_session(&input.session_id);
+        // 终止本会话全部 Agent PTY，并将绑定本会话的 User PTY 解绑为全局（不强杀用户进程；ADR-0026 第 4 节）。
+        let pty = Arc::clone(self.orchestrator.pty());
+        let sid_for_pty = input.session_id.clone();
+        tokio::task::spawn_blocking(move || {
+            pty.close_agent_sessions_for(&sid_for_pty);
+            pty.unbind_user_sessions_for(&sid_for_pty);
+        })
+        .await
+        .map_err(|err| IpcError::internal_error(format!("清理会话终端后台任务异常中止: {err}")))?;
         Ok(DeleteSessionAck { deleted })
     }
 
@@ -104,6 +118,13 @@ impl ChatRuntime {
             Some(raw) => Some(validate_and_canonicalize_workspace_root(&raw)?),
             None => None,
         };
+        let prev_workspace = self
+            .sessions
+            .storage()
+            .get_session(&input.session_id)
+            .await
+            .map_err(|err| to_ipc_error(&err))?
+            .and_then(|session| session.workspace_root);
         let Some(updated) = self
             .sessions
             .storage()
@@ -117,7 +138,25 @@ impl ChatRuntime {
             )));
         };
         self.approvals.clear_session(&input.session_id);
+        // 工作区变更或解除绑定时关闭旧工作区 Agent PTY，确保后续 Agent 命令在目标工作区新建 PTY（ADR-0026 第 4 节）。
+        if workspaces_differ(prev_workspace.as_deref(), updated.workspace_root.as_deref()) {
+            let pty = Arc::clone(self.orchestrator.pty());
+            let sid_for_pty = input.session_id.clone();
+            tokio::task::spawn_blocking(move || pty.close_agent_sessions_for(&sid_for_pty))
+                .await
+                .map_err(|err| {
+                    IpcError::internal_error(format!("清理会话终端后台任务异常中止: {err}"))
+                })?;
+        }
         Ok(SessionSummaryDto::from_record(updated, false))
+    }
+}
+
+fn workspaces_differ(prev: Option<&str>, next: Option<&str>) -> bool {
+    match (prev, next) {
+        (None, None) => false,
+        (Some(a), Some(b)) => !workspace_roots_equivalent(Path::new(a), Path::new(b)),
+        _ => true,
     }
 }
 

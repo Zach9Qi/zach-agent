@@ -974,6 +974,12 @@ fn event_kind_label(event: &AgentEvent) -> String {
             text,
             ..
         } => format!("ToolOutputDelta({step_index},{tool_use_id},{channel:?},{text})"),
+        AgentEvent::ToolTerminalBound {
+            step_index,
+            tool_use_id,
+            terminal_id,
+            ..
+        } => format!("ToolTerminalBound({step_index},{tool_use_id},{terminal_id})"),
         AgentEvent::ToolCallFinished {
             step_index,
             tool_use_id,

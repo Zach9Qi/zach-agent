@@ -9,6 +9,7 @@
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 use agent_core::{ContentBlock, FileSnapshotPreState, FileSnapshotRecord, Role, StoredMessage};
 use tool_fs::{
@@ -124,6 +125,15 @@ impl ChatRuntime {
             .prepare_rewind_plan(&input.session_id, &input.message_id)
             .await?;
         let denied_patterns = self.config.policy_snapshot().denied_path_patterns;
+
+        // 在文件还原前终止本会话全部活跃 Agent PTY，防止后台进程与文件快照回滚竞态写盘（保留用户自建 User PTY；ADR-0026 第 4 节）。
+        let pty = Arc::clone(self.orchestrator.pty());
+        let sid_for_pty = input.session_id.clone();
+        tokio::task::spawn_blocking(move || pty.close_agent_sessions_for(&sid_for_pty))
+            .await
+            .map_err(|err| {
+                IpcError::internal_error(format!("清理会话终端后台任务异常中止: {err}"))
+            })?;
 
         // Phase 1 + Phase 2：先完成全量跨工作区预检与磁盘还原（失败回滚已改文件且绝不进入 Phase 3）。
         let summary =

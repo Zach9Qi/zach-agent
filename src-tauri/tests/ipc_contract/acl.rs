@@ -4,12 +4,12 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use agent_runtime::{
     CancelRunAck, ChatRuntime, DeleteSessionAck, ModelRefDto, ReasoningEffortDto,
     ResolveApprovalAck, RuntimeStatusDto, SecurityPolicyDto, SessionDetailDto, SessionSummaryDto,
-    StartRunAck, TerminalShellsDto,
+    StartRunAck, TerminalSessionDto, TerminalShellsDto, TerminalSnapshotDto,
 };
 use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
 use tauri::{Manager, WebviewWindow};
-use zach_agent_lib::{KeychainCredentialStore, configure_builder};
+use zach_agent_lib::{KeychainCredentialStore, configure_builder, handle_run_event};
 
 use crate::common::http_mock::{anthropic_sse_text, spawn_sse_server};
 use crate::common::{MemoryDriver, TempDir, no_proxy_client};
@@ -207,6 +207,28 @@ fn all_acl_command_fixtures() -> Vec<(&'static str, Value)> {
             "set_compaction_settings",
             json!({ "input": { "autoCompactEnabled": true, "autoCompactThresholdPercent": 80 } }),
         ),
+        ("terminal_create", json!({ "input": {} })),
+        (
+            "terminal_attach",
+            json!({ "input": { "terminalId": "term_1" }, "onData": "__CHANNEL__:2" }),
+        ),
+        (
+            "terminal_watch_status",
+            json!({ "onStatus": "__CHANNEL__:3" }),
+        ),
+        (
+            "terminal_write_input",
+            json!({ "input": { "terminalId": "term_1", "data": "echo hi\r" } }),
+        ),
+        (
+            "terminal_resize",
+            json!({ "input": { "terminalId": "term_1", "cols": 100, "rows": 30 } }),
+        ),
+        (
+            "terminal_close",
+            json!({ "input": { "terminalId": "term_1" } }),
+        ),
+        ("terminal_list_sessions", json!({ "input": {} })),
     ]
 }
 
@@ -587,5 +609,139 @@ fn acl_rejects_non_main_window_remote_origin_and_undeclared_event_listen() {
     assert!(
         verified.load(Ordering::SeqCst),
         "MockRuntime 应触发 RunEvent::Ready 并完成 ACL 负向断言"
+    );
+}
+
+#[test]
+fn acl_allows_terminal_commands_and_exit_event_shuts_down_live_ptys() {
+    let (tmp, app) = build_mock_app("acl-allow-term", "zach-agent-acl-term-test");
+    let pty_manager = Arc::clone(app.state::<ChatRuntime>().pty_manager());
+    let cwd_dir = tmp.path.join("ws-term");
+    std::fs::create_dir_all(&cwd_dir).expect("创建临时终端目录失败");
+    let cwd_str = cwd_dir.to_string_lossy().into_owned();
+
+    let verified = Arc::new(AtomicBool::new(false));
+    let verified_cb = Arc::clone(&verified);
+    let saw_exit = Arc::new(AtomicBool::new(false));
+    let saw_exit_cb = Arc::clone(&saw_exit);
+
+    app.run_return(move |app_handle, event| {
+        handle_run_event(app_handle, &event);
+        if matches!(event, tauri::RunEvent::Exit) {
+            saw_exit_cb.store(true, Ordering::SeqCst);
+            return;
+        }
+        if !matches!(event, tauri::RunEvent::Ready) {
+            return;
+        }
+        let main_window = app_handle
+            .get_webview_window("main")
+            .expect("configure_builder .setup 应自动创建 main 窗口");
+
+        let initial_watch: Vec<TerminalSessionDto> = invoke_local_ok(
+            &main_window,
+            "terminal_watch_status",
+            json!({ "onStatus": "__CHANNEL__:10" }),
+        );
+        assert!(initial_watch.is_empty());
+
+        // 非法 cwd 走通 ACL 后由业务校验返回 INVALID_INPUT。
+        assert_eq!(
+            invoke_local_business_err_code(
+                &main_window,
+                "terminal_create",
+                json!({ "input": { "cwd": "relative/not-allowed" } }),
+            ),
+            "INVALID_INPUT"
+        );
+
+        let created: TerminalSessionDto = invoke_local_ok(
+            &main_window,
+            "terminal_create",
+            json!({ "input": { "cwd": cwd_str, "cols": 96, "rows": 28 } }),
+        );
+        assert_eq!(created.role, agent_runtime::TerminalRoleDto::User);
+        assert_eq!(created.cols, 96);
+        assert_eq!(created.rows, 28);
+
+        let listed: Vec<TerminalSessionDto> = invoke_local_ok(
+            &main_window,
+            "terminal_list_sessions",
+            json!({ "input": {} }),
+        );
+        assert!(listed.iter().any(|s| s.terminal_id == created.terminal_id));
+
+        let snapshot: TerminalSnapshotDto = invoke_local_ok(
+            &main_window,
+            "terminal_attach",
+            json!({
+                "input": { "terminalId": created.terminal_id },
+                "onData": "__CHANNEL__:11"
+            }),
+        );
+        assert_eq!(snapshot.terminal_id, created.terminal_id);
+
+        let (): () = invoke_local_ok(
+            &main_window,
+            "terminal_write_input",
+            json!({ "input": { "terminalId": created.terminal_id, "data": "\r" } }),
+        );
+        assert_eq!(
+            invoke_local_business_err_code(
+                &main_window,
+                "terminal_write_input",
+                json!({
+                    "input": {
+                        "terminalId": created.terminal_id,
+                        "data": "x".repeat(terminal_pty::MAX_INPUT_WRITE_BYTES + 1)
+                    }
+                }),
+            ),
+            "INVALID_INPUT"
+        );
+
+        let (): () = invoke_local_ok(
+            &main_window,
+            "terminal_resize",
+            json!({ "input": { "terminalId": created.terminal_id, "cols": 110, "rows": 32 } }),
+        );
+        assert_eq!(
+            invoke_local_business_err_code(
+                &main_window,
+                "terminal_resize",
+                json!({ "input": { "terminalId": created.terminal_id, "cols": 0, "rows": 24 } }),
+            ),
+            "INVALID_INPUT"
+        );
+
+        let (): () = invoke_local_ok(
+            &main_window,
+            "terminal_close",
+            json!({ "input": { "terminalId": created.terminal_id } }),
+        );
+
+        // 再建一个活跃终端并保留至窗口关闭，验证 RunEvent::Exit -> handle_run_event -> shutdown_terminals 回收。
+        let survivor: TerminalSessionDto = invoke_local_ok(
+            &main_window,
+            "terminal_create",
+            json!({ "input": { "cwd": cwd_str } }),
+        );
+        assert!(!survivor.terminal_id.is_empty());
+
+        verified_cb.store(true, Ordering::SeqCst);
+        main_window.close().expect("关闭测试 main 窗口失败");
+    });
+
+    assert!(
+        verified.load(Ordering::SeqCst),
+        "MockRuntime 应完成 7 项终端命令 ACL 正向断言"
+    );
+    assert!(
+        saw_exit.load(Ordering::SeqCst),
+        "关闭唯一主窗口后 MockRuntime 应触发 RunEvent::Exit"
+    );
+    assert!(
+        pty_manager.list_sessions(None).is_empty(),
+        "RunEvent::Exit 后 PtyManager 必须清空全部活跃终端"
     );
 }

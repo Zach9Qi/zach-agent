@@ -13,6 +13,7 @@ mod model_probe;
 mod model_sync;
 mod profile_ops;
 mod progress;
+mod pty_ops;
 mod registry;
 mod rewind_ops;
 mod session_ops;
@@ -31,10 +32,10 @@ use std::sync::Arc;
 use agent_core::{Context, CoreError, CredentialStore, Hook, Storage, Tool, ToolOutputChannel};
 use approval_policy::PolicyRule;
 use security_redact::LineRedactor;
-use tool_terminal::ShellProbe;
+use terminal_pty::{PtyManager, ShellProbe};
 
 use crate::approval::SessionApprovalStore;
-use crate::dto::ChatStreamEnvelope;
+use crate::dto::{ChatStreamEnvelope, TerminalRegistryEventDto, TerminalStreamEventDto};
 
 pub use compact_ops::MAX_COMPACT_FOCUS_CHARS;
 pub use memory_storage::InMemoryStorage;
@@ -55,6 +56,18 @@ pub const DATABASE_FILENAME: &str = "zach-agent.sqlite";
 pub trait StreamSink: Send + Sync {
     /// 发送单条已脱敏事件信封；接收端关闭或发送失败时返回错误文本。
     fn send(&self, envelope: ChatStreamEnvelope) -> Result<(), String>;
+}
+
+/// 宿主无关的终端展示轨流式输出下发抽象（替代 `tauri::ipc::Channel<TerminalStreamEventDto>`，ADR-0026 第 3～4 节）。
+pub trait TerminalStreamSink: Send + Sync {
+    /// 发送单条有序终端展示轨事件；接收端关闭或发送失败时返回错误文本。
+    fn send(&self, event: TerminalStreamEventDto) -> Result<(), String>;
+}
+
+/// 宿主无关的终端注册表状态推送下发抽象（替代 `tauri::ipc::Channel<TerminalRegistryEventDto>`，ADR-0026 第 4 节）。
+pub trait TerminalRegistrySink: Send + Sync {
+    /// 发送单条终端注册表变更事件；接收端关闭或发送失败时返回错误文本。
+    fn send(&self, event: TerminalRegistryEventDto) -> Result<(), String>;
 }
 
 /// 按 `(tool_use_id, channel)` 维护的工具实时增量输出行缓冲与跨行脱敏器，直接复用 `security_redact::LineRedactor`。
@@ -183,6 +196,24 @@ impl ChatRuntime {
     pub fn with_shell_probe(mut self, probe: Arc<dyn ShellProbe>) -> Self {
         self.orchestrator.set_shell_probe(probe);
         self
+    }
+
+    /// 替换内部真 PTY 终端管理器（供测试或自定义生命周期宿主共享）。
+    #[must_use]
+    pub fn with_pty_manager(mut self, pty: Arc<PtyManager>) -> Self {
+        self.orchestrator.set_pty_manager(pty);
+        self
+    }
+
+    /// 返回当前托管的真 PTY 终端管理器引用。
+    #[must_use]
+    pub fn pty_manager(&self) -> &Arc<PtyManager> {
+        self.orchestrator.pty()
+    }
+
+    /// 显式关闭全部活跃 PTY 会话并停止全部状态监听任务（供桌面壳 `RunEvent::Exit` 调用，ADR-0026 第 4 节）。
+    pub fn shutdown_terminals(&self) {
+        self.orchestrator.shutdown_terminals();
     }
 
     /// 返回当前挂载的会话存储引用。

@@ -46,12 +46,15 @@ pub use dto::{
     SendMessageInput, SessionCompactionDto, SessionDetailDto, SessionIdInput, SessionSummaryDto,
     SetActiveModelInput, SetCompactionSettingsInput, SetMaxStepsInput, SetModelFavoriteInput,
     SetReasoningEffortInput, SetSessionWorkspaceInput, SetTerminalShellInput, StartRunAck,
-    StopReasonDto, SyncProviderModelsInput, SyncProviderModelsResult, TerminalShellKindDto,
-    TerminalShellOptionDto, TerminalShellPreferenceDto, TerminalShellSyntaxDto, TerminalShellsDto,
-    TestProviderModelInput, TestProviderModelResult, TokenUsageDto, ToolCallStatusDto,
-    ToolOutputChannelDto, ToolOutputDto, ToolResultContentDto, TraceStepDto, TraceStepStatusDto,
-    TraceToolCallDto, WorkspaceBoundaryDto, project_agent_event, redact_sensitive_text,
-    to_ipc_error,
+    StopReasonDto, SyncProviderModelsInput, SyncProviderModelsResult, TerminalAttachInput,
+    TerminalCloseInput, TerminalCommandStateDto, TerminalCreateInput, TerminalCwdTrustDto,
+    TerminalListInput, TerminalRegistryEventDto, TerminalResizeInput, TerminalRoleDto,
+    TerminalSessionDto, TerminalShellKindDto, TerminalShellOptionDto, TerminalShellPreferenceDto,
+    TerminalShellSyntaxDto, TerminalShellsDto, TerminalSnapshotDto, TerminalStreamEventDto,
+    TerminalWriteInput, TestProviderModelInput, TestProviderModelResult, TokenUsageDto,
+    ToolCallStatusDto, ToolOutputChannelDto, ToolOutputDto, ToolResultContentDto, TraceStepDto,
+    TraceStepStatusDto, TraceToolCallDto, WorkspaceBoundaryDto, project_agent_event,
+    redact_sensitive_text, to_ipc_error,
 };
 pub use policy_config::{
     CONTROLLED_BUILTIN_TOOLS, PersistentPolicyConfig, load_policy_config_or_default,
@@ -76,9 +79,9 @@ pub use provider_presets::{
 pub use runtime::{
     ChatRuntime, CompactSlotGuard, DATABASE_FILENAME, DEFAULT_MODEL_PROBE_TIMEOUT, DeleteSlotGuard,
     InMemoryStorage, LiveModelProgressTracker, MAX_COMPACT_FOCUS_CHARS, MAX_STREAM_LINE_BYTES,
-    OVERLONG_LINE_PLACEHOLDER, RewindSlotGuard, RunRegistry, StreamSink, ToolOutputLineRedactor,
-    TurnFileSnapshotHook, WorkspaceSlotGuard, finish_tool_output_redactor,
-    new_tool_output_line_redactor,
+    OVERLONG_LINE_PLACEHOLDER, RewindSlotGuard, RunRegistry, StreamSink, TerminalRegistrySink,
+    TerminalStreamSink, ToolOutputLineRedactor, TurnFileSnapshotHook, WorkspaceSlotGuard,
+    finish_tool_output_redactor, new_tool_output_line_redactor,
 };
 pub use session_projection::{project_session_detail, project_session_detail_with_context};
 pub use settings_config::{

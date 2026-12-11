@@ -34,7 +34,10 @@ pub use config::{
     DEFAULT_MAX_TIMEOUT_MS, DEFAULT_MIN_TIMEOUT_MS, DEFAULT_TIMEOUT_MS, OutsidePolicy,
     TerminalConfig, TerminalConfigError,
 };
-pub use output::{MAX_OUTPUT_BYTES, MAX_STREAM_CAPTURE_BYTES};
+pub use output::{
+    MAX_OUTPUT_BYTES, MAX_STREAM_CAPTURE_BYTES, TERMINAL_RUNNING_HEADER_PREFIX,
+    format_running_terminal_output, parse_running_terminal_id,
+};
 pub use process::MAX_COMMAND_UTF16_UNITS;
 pub use shell::{
     HostShellProbe, RegistryHive, ResolvedShell, ShellKind, ShellOption, ShellPreference,

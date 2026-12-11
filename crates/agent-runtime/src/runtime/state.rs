@@ -6,18 +6,20 @@
 
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, RwLock};
+use std::sync::{Arc, Mutex, RwLock};
 
 use agent_core::{
-    CancelSource, Context, CredentialStore, Hook, ModelProvider, Storage, Tool, now_unix_ms,
-    read_unpoisoned, write_unpoisoned,
+    CancelSource, CancelToken, Context, CredentialStore, Hook, ModelProvider, Storage, Tool,
+    lock_unpoisoned, now_unix_ms, read_unpoisoned, write_unpoisoned,
 };
 use approval_policy::PolicyRule;
 use context_manager::ContextManagerPlugin;
 use provider_anthropic::AnthropicProvider;
 use provider_openai_chat::OpenAiChatProvider;
 use provider_openai_responses::OpenAiResponsesProvider;
-use tool_terminal::{HostShellProbe, ResolvedShell, ShellPreference, ShellProbe, resolve_shell};
+use terminal_pty::{
+    HostShellProbe, PtyManager, ResolvedShell, ShellPreference, ShellProbe, resolve_shell,
+};
 
 use crate::approval::SessionApprovalStore;
 use crate::config_store::ConfigPaths;
@@ -242,13 +244,15 @@ impl RuntimeApprovalState {
     }
 }
 
-/// 运行编排与外部客户端域：托管凭据存储、上下文预算插件、附加工具、shell 探测与共享 HTTP 客户端。
+/// 运行编排与外部客户端域：托管凭据存储、上下文预算插件、附加工具、shell 探测、真 PTY 管理器与共享 HTTP 客户端。
 pub(super) struct RuntimeOrchestrator {
     credentials: Arc<dyn CredentialStore>,
     context: Arc<dyn Context>,
     tools: Vec<Arc<dyn Tool>>,
     hooks: Vec<Arc<dyn Hook>>,
     shell_probe: Arc<dyn ShellProbe>,
+    pty: Arc<PtyManager>,
+    terminal_watch_cancel: Mutex<CancelSource>,
     http_client: reqwest::Client,
 }
 
@@ -260,6 +264,8 @@ impl RuntimeOrchestrator {
             tools: Vec::new(),
             hooks: Vec::new(),
             shell_probe: Arc::new(HostShellProbe),
+            pty: Arc::new(PtyManager::new()),
+            terminal_watch_cancel: Mutex::new(CancelSource::new()),
             http_client,
         }
     }
@@ -280,6 +286,10 @@ impl RuntimeOrchestrator {
         self.shell_probe = probe;
     }
 
+    pub(super) fn set_pty_manager(&mut self, pty: Arc<PtyManager>) {
+        self.pty = pty;
+    }
+
     pub(super) fn credentials(&self) -> &Arc<dyn CredentialStore> {
         &self.credentials
     }
@@ -298,6 +308,24 @@ impl RuntimeOrchestrator {
 
     pub(super) fn shell_probe(&self) -> &Arc<dyn ShellProbe> {
         &self.shell_probe
+    }
+
+    pub(super) fn pty(&self) -> &Arc<PtyManager> {
+        &self.pty
+    }
+
+    pub(super) fn terminal_watch_cancel_token(&self) -> CancelToken {
+        lock_unpoisoned(&self.terminal_watch_cancel).token()
+    }
+
+    /// 显式关闭全部活跃 PTY 会话并取消全部状态监听任务（供 `RunEvent::Exit` 与 Drop 复用）。
+    pub(super) fn shutdown_terminals(&self) {
+        self.pty.shutdown_all();
+        let prev = std::mem::replace(
+            &mut *lock_unpoisoned(&self.terminal_watch_cancel),
+            CancelSource::new(),
+        );
+        prev.cancel();
     }
 
     /// 基于统一解析结果 [`ResolvedConnection`] 构造对应协议适配器（ADR-0021 第 3、4 节）。
@@ -408,5 +436,11 @@ impl RuntimeOrchestrator {
         tokio::task::spawn_blocking(move || resolve_shell(pref, probe.as_ref()).resolved)
             .await
             .map_err(|_| IpcError::internal_error("探测受控终端 shell 后台任务异常终止"))
+    }
+}
+
+impl Drop for RuntimeOrchestrator {
+    fn drop(&mut self) {
+        self.shutdown_terminals();
     }
 }

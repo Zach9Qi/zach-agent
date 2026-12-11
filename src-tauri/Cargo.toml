@@ -54,6 +54,7 @@ reqwest = { version = "0.13.5", default-features = false, features = ["json", "s
 serde = { version = "1.0.229", features = ["derive"] }
 serde_json = "1.0.154"
 tauri = { version = "2.13", features = ["test"] }
+terminal-pty = { path = "../crates/terminal-pty" }
 tokio = { version = "1.54.1", features = ["net", "io-util", "rt-multi-thread", "sync", "time", "macros"] }
 toml = "1"
 tool-fs = { path = "../crates/tool-fs" }

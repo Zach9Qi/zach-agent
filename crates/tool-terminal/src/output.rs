@@ -17,6 +17,8 @@ use crate::clixml::ClixmlFilter;
 pub const MAX_STREAM_CAPTURE_BYTES: usize = 128 * 1024;
 /// 合并格式化后的最终输出上限（64 KiB）。
 pub const MAX_OUTPUT_BYTES: usize = 64 * 1024;
+/// `terminal_exec` 后台或超时保活运行态文本头前缀（ADR-0026 第 4 节）。
+pub const TERMINAL_RUNNING_HEADER_PREFIX: &str = "running: terminal_id=";
 /// 子进程退出或被终止后等待管道排空 EOF 的短宽限期（500 ms）。
 pub(crate) const POST_EXIT_STREAM_GRACE: Duration = Duration::from_millis(500);
 /// 单流增量合并窗口：自首个待发字节起最多攒 50 ms 再推送。
@@ -354,6 +356,36 @@ fn format_truncation_notice(discarded_bytes: usize) -> String {
     format!("\n[输出已截断：丢弃了 {discarded_bytes} 字节]")
 }
 
+fn truncate_formatted_text(
+    raw_merged: &str,
+    stream_discarded: usize,
+    max_output_bytes: usize,
+) -> String {
+    if stream_discarded == 0 && raw_merged.len() <= max_output_bytes {
+        return raw_merged.to_owned();
+    }
+
+    // 截断提示本身的字节数随 N 位数变化，迭代不动点单调收敛（通常 2~3 次）。
+    let mut extra_discarded: usize = 0;
+    loop {
+        let total_discarded = stream_discarded.saturating_add(extra_discarded);
+        let notice = format_truncation_notice(total_discarded);
+        if notice.len() >= max_output_bytes {
+            return truncate_utf8(&notice, max_output_bytes).to_owned();
+        }
+        let budget = max_output_bytes - notice.len();
+        let prefix = truncate_utf8(raw_merged, budget);
+        let new_extra_discarded = raw_merged.len() - prefix.len();
+        if new_extra_discarded == extra_discarded {
+            let mut out = String::with_capacity(prefix.len() + notice.len());
+            out.push_str(prefix);
+            out.push_str(&notice);
+            return out;
+        }
+        extra_discarded = new_extra_discarded;
+    }
+}
+
 /// 合并执行状态、`stdout` 与 `stderr`，并在超过 `max_output_bytes` 或单流发生丢弃时
 /// 按 UTF-8 字符边界安全截断并附带 `[输出已截断：丢弃了 N 字节]` 标记（总长严格 `<= max_output_bytes`）。
 #[must_use]
@@ -380,29 +412,39 @@ pub(crate) fn format_and_truncate_output(
         raw_merged.push_str(&stderr_text);
     }
 
-    if stream_discarded == 0 && raw_merged.len() <= max_output_bytes {
-        return raw_merged;
-    }
+    truncate_formatted_text(&raw_merged, stream_discarded, max_output_bytes)
+}
 
-    // 截断提示本身的字节数随 N 位数变化，迭代不动点单调收敛（通常 2~3 次）。
-    let mut extra_discarded: usize = 0;
-    loop {
-        let total_discarded = stream_discarded.saturating_add(extra_discarded);
-        let notice = format_truncation_notice(total_discarded);
-        if notice.len() >= max_output_bytes {
-            return truncate_utf8(&notice, max_output_bytes).to_owned();
-        }
-        let budget = max_output_bytes - notice.len();
-        let prefix = truncate_utf8(&raw_merged, budget);
-        let new_extra_discarded = raw_merged.len() - prefix.len();
-        if new_extra_discarded == extra_discarded {
-            let mut out = String::with_capacity(prefix.len() + notice.len());
-            out.push_str(prefix);
-            out.push_str(&notice);
-            return out;
-        }
-        extra_discarded = new_extra_discarded;
+/// 按 ADR-0026 第 4 节契约格式化 `terminal_exec` 后台或超时保活运行态输出：
+/// `running: terminal_id=<id>`（若有脱敏纯文本则附 `\n<文本>`，总长严格 `<= MAX_OUTPUT_BYTES`）。
+#[must_use]
+pub fn format_running_terminal_output(terminal_id: &str, sanitized_screen_text: &str) -> String {
+    format_running_terminal_output_with_cap(terminal_id, sanitized_screen_text, MAX_OUTPUT_BYTES)
+}
+
+#[must_use]
+pub(crate) fn format_running_terminal_output_with_cap(
+    terminal_id: &str,
+    sanitized_screen_text: &str,
+    max_output_bytes: usize,
+) -> String {
+    let header = format!("{TERMINAL_RUNNING_HEADER_PREFIX}{terminal_id}");
+    if sanitized_screen_text.is_empty() {
+        return truncate_utf8(&header, max_output_bytes).to_owned();
     }
+    let mut raw = String::with_capacity(header.len() + 1 + sanitized_screen_text.len());
+    raw.push_str(&header);
+    raw.push('\n');
+    raw.push_str(sanitized_screen_text);
+    truncate_formatted_text(&raw, 0, max_output_bytes)
+}
+
+/// 从 `terminal_exec` 运行态出参首行提取 `terminal_id`；非运行态文本或空白 ID 返回 `None`。
+#[must_use]
+pub fn parse_running_terminal_id(text: &str) -> Option<&str> {
+    let first_line = text.split('\n').next()?.trim_end_matches('\r');
+    let id = first_line.strip_prefix(TERMINAL_RUNNING_HEADER_PREFIX)?;
+    (!id.is_empty() && !id.chars().any(char::is_whitespace)).then_some(id)
 }
 
 #[cfg(test)]

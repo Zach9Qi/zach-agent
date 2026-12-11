@@ -13,6 +13,7 @@ pub mod compaction;
 pub mod context_budget;
 pub mod error;
 pub mod ir;
+mod progress;
 pub mod records;
 pub mod runtime;
 pub mod secret;

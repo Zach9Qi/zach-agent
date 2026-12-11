@@ -47,6 +47,23 @@ impl TerminalSession {
             }
         });
 
+        let (exit_tx, exit_rx) = std_mpsc::sync_channel::<i32>(1);
+        let waiter_sess = Arc::clone(self);
+        let waiter_handle = thread::spawn(move || {
+            let exit_code = child
+                .wait()
+                .ok()
+                .and_then(|st| i32::try_from(st.exit_code()).ok())
+                .unwrap_or(-1);
+            ignore_cleanup_err(exit_tx.send(exit_code));
+            // Windows ConPTY 在子进程自然退出后仍由 conhost 保持输出管道打开，须在 reader 持续排空期间
+            // 释放 writer/master（ClosePseudoConsole）触发残余输出刷出并让 reader 收到 EOF；先释锁再 drop 防互阻。
+            let writer = lock_unpoisoned(&waiter_sess.writer).take();
+            drop(writer);
+            let master = lock_unpoisoned(&waiter_sess.master).take();
+            drop(master);
+        });
+
         let sess = Arc::clone(self);
         let pump_handle = thread::spawn(move || {
             let mut sanitizer = OutputSanitizer::new(sanitizer_config);
@@ -76,15 +93,12 @@ impl TerminalSession {
                 batch.clear();
             }
 
-            let exit_code = child
-                .wait()
-                .ok()
-                .and_then(|st| i32::try_from(st.exit_code()).ok())
-                .unwrap_or(-1);
+            let exit_code = exit_rx.recv().unwrap_or(-1);
             sess.handle_process_exit(exit_code);
         });
 
         let mut threads = lock_unpoisoned(&self.threads);
+        threads.push(waiter_handle);
         threads.push(reader_handle);
         threads.push(pump_handle);
     }
@@ -256,10 +270,10 @@ impl TerminalSession {
                 st.tracker.mark_exited(exit_code);
                 st.seq = st.seq.saturating_add(1);
                 let seq = st.seq;
-                st.subscribers.retain(|tx| {
-                    tx.send(TerminalStreamEvent::Exited { seq, exit_code })
-                        .is_ok()
-                });
+                // 终态 Exited 送达后排空订阅者，使上层转发任务及时退出零泄漏。
+                for tx in st.subscribers.drain(..) {
+                    ignore_cleanup_err(tx.send(TerminalStreamEvent::Exited { seq, exit_code }));
+                }
                 if let Some(mut run) = st.active_command.take() {
                     let output = run
                         .cmd_screen

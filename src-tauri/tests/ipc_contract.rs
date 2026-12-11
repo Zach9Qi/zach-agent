@@ -14,3 +14,4 @@ mod session_trace_golden;
 mod step_alignment;
 mod stream_projection;
 mod support;
+mod terminal_golden;

@@ -10,7 +10,7 @@ use crate::error::CoreError;
 use crate::ir::{
     AgentEvent, ContentBlock, Message, Role, RunResult, ToolOutput, ToolResultContent,
 };
-use crate::spi::{ProgressQueue, Tool, ToolCallContext, ToolProgress};
+use crate::spi::{ProgressQueue, ProgressSignal, Tool, ToolCallContext, ToolProgress};
 
 use super::AgentRuntime;
 use super::defaults::make_stored_batch;
@@ -293,24 +293,30 @@ impl AgentRuntime {
         );
         let driven = 'drive: loop {
             match std::future::poll_fn(|cx| drive.poll_step(cx)).await {
-                DriveStep::Deltas(batch) => {
-                    for delta in batch {
-                        // 每条增量发出前复查取消，批量中途取消即停发（ADR-0015 第 2 节）。
+                DriveStep::Signals(batch) => {
+                    for signal in batch {
+                        // 每条信号发出前复查取消，批量中途取消即停发（ADR-0015 第 2 节）。
                         if cancel.is_cancelled() {
                             break 'drive drive.abort();
                         }
-                        emit_event(
-                            &self.hooks,
-                            event_sink,
-                            AgentEvent::ToolOutputDelta {
+                        let event = match signal {
+                            ProgressSignal::Delta(delta) => AgentEvent::ToolOutputDelta {
                                 session_id: call.session_id.clone(),
                                 step_index: call.step_index,
                                 tool_use_id: call.tool_use_id.clone(),
                                 channel: delta.channel,
                                 text: delta.text,
                             },
-                        )
-                        .await;
+                            ProgressSignal::TerminalBound(terminal_id) => {
+                                AgentEvent::ToolTerminalBound {
+                                    session_id: call.session_id.clone(),
+                                    step_index: call.step_index,
+                                    tool_use_id: call.tool_use_id.clone(),
+                                    terminal_id,
+                                }
+                            }
+                        };
+                        emit_event(&self.hooks, event_sink, event).await;
                     }
                 }
                 DriveStep::Finished(result) => break DriveOutcome::Finished(result),

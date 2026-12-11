@@ -322,6 +322,7 @@ export function applyStepEvent(
       });
     case "run_started":
     case "user_message_committed":
+    case "tool_terminal_bound":
     case "context_status_updated":
     case "context_compaction_started":
     case "context_compacted":

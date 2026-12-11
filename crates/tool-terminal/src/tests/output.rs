@@ -9,7 +9,9 @@ use tokio::sync::oneshot;
 
 use super::{
     CapturedStream, DELTA_FLUSH_BYTES, DELTA_FLUSH_INTERVAL, DeltaEncoder, MAX_OUTPUT_BYTES,
-    MAX_STREAM_CAPTURE_BYTES, StreamCollector, format_and_truncate_output,
+    MAX_STREAM_CAPTURE_BYTES, StreamCollector, TERMINAL_RUNNING_HEADER_PREFIX,
+    format_and_truncate_output, format_running_terminal_output,
+    format_running_terminal_output_with_cap, parse_running_terminal_id,
     read_stream_bounded_with_stop,
 };
 
@@ -263,4 +265,48 @@ fn split_multibyte_utf8_at_stream_cap_is_trimmed_cleanly_without_replacement_cha
         rendered.contains("[输出已截断：丢弃了 9 字节]"),
         "实际输出: {rendered}"
     );
+}
+
+#[test]
+fn running_terminal_output_header_contract_formats_truncates_and_parses() {
+    assert_eq!(TERMINAL_RUNNING_HEADER_PREFIX, "running: terminal_id=");
+    assert_eq!(
+        format_running_terminal_output("term_1", ""),
+        "running: terminal_id=term_1"
+    );
+    let with_screen = format_running_terminal_output("term_7", "ready on :3000\nwatching...");
+    assert_eq!(
+        with_screen,
+        "running: terminal_id=term_7\nready on :3000\nwatching..."
+    );
+    assert_eq!(parse_running_terminal_id(&with_screen), Some("term_7"));
+    assert_eq!(
+        parse_running_terminal_id("running: terminal_id=term_9\r\nok"),
+        Some("term_9")
+    );
+    for invalid in [
+        "",
+        "exit_code: 0",
+        "running: terminal_id=",
+        "running: terminal_id=term 1",
+        "running: terminal_id=term_1 extra",
+    ] {
+        assert_eq!(
+            parse_running_terminal_id(invalid),
+            None,
+            "非法运行态头不应解析成功: {invalid:?}"
+        );
+    }
+
+    let long_screen = "日志输出中\u{20000}".repeat(200);
+    for cap in [96usize, 97, 98, 99, 128] {
+        let truncated = format_running_terminal_output_with_cap("term_4", &long_screen, cap);
+        assert!(
+            truncated.len() <= cap,
+            "超预算: {} > {cap}",
+            truncated.len()
+        );
+        assert_eq!(parse_running_terminal_id(&truncated), Some("term_4"));
+        assert!(truncated.contains("[输出已截断：丢弃了 "));
+    }
 }
