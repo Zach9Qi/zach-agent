@@ -34,7 +34,7 @@ describe("ChatWorkspace 消息时间戳、复制、回退与会话统计信息�
               toolCalls: [
                 {
                   toolUseId: "tu-1",
-                  toolName: "file_read",
+                  toolName: "read",
                   arguments: { path: "README.md" },
                   status: "completed",
                 },

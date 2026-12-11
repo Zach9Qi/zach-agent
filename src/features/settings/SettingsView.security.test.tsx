@@ -74,13 +74,13 @@ describe("SettingsView 安全与权限：分段器即时保存、规则弹窗与
       expect(savedPolicies).toHaveLength(2);
     });
     expect(savedPolicies[1]?.builtinDefaults).toEqual({
-      fileRead: "allow",
-      fileList: "allow",
-      fileWrite: "ask",
-      fileEdit: "deny",
-      terminalExec: "allow",
-      terminalList: "allow",
-      terminalRead: "allow",
+      read: "allow",
+      write: "ask",
+      edit: "deny",
+      grep: "allow",
+      find: "allow",
+      exec: "allow",
+      terminals: "allow",
     });
 
     // 新增自定义规则：打开模态对话框，测 allow 约束与 Esc 优先关闭 Select 不关对话框。
@@ -153,7 +153,7 @@ describe("SettingsView 安全与权限：分段器即时保存、规则弹窗与
         {
           id: "rule-0",
           effect: "deny",
-          toolName: "file_write",
+          toolName: "write",
           workspaceBoundary: "inside_workspace",
           pathPattern: "locked/**",
           reason: "禁止修改 locked",
@@ -162,7 +162,7 @@ describe("SettingsView 安全与权限：分段器即时保存、规则弹窗与
           id: "rule-1",
           effect: "ask",
           riskLevel: "medium",
-          toolName: "file_edit",
+          toolName: "edit",
           workspaceBoundary: "inside_workspace",
           pathPattern: "docs/**",
           reason: "修改文档前确认",
@@ -170,7 +170,7 @@ describe("SettingsView 安全与权限：分段器即时保存、规则弹窗与
         {
           id: "rule-2",
           effect: "allow",
-          toolName: "terminal_exec",
+          toolName: "exec",
           workspaceBoundary: "any",
           commandPattern: "git status*",
           reason: "允许 git status",
@@ -265,8 +265,8 @@ describe("SettingsView 安全与权限：分段器即时保存、规则弹窗与
       expect(savedPolicies).toHaveLength(countBeforeBurst + 2);
     });
     expect(savedPolicies.at(-1)?.builtinDefaults).toMatchObject({
-      fileWrite: "ask",
-      fileEdit: "deny",
+      write: "ask",
+      edit: "deny",
     });
   });
 
@@ -278,7 +278,7 @@ describe("SettingsView 安全与权限：分段器即时保存、规则弹窗与
         {
           id: "rule-0",
           effect: "deny",
-          toolName: "file_write",
+          toolName: "write",
           workspaceBoundary: "outside_workspace",
           reason: "禁止越界写入",
         },
@@ -286,7 +286,7 @@ describe("SettingsView 安全与权限：分段器即时保存、规则弹窗与
           id: "rule-1",
           effect: "ask",
           riskLevel: "medium",
-          toolName: "file_edit",
+          toolName: "edit",
           workspaceBoundary: "inside_workspace",
           reason: "编辑前确认",
         },
@@ -389,7 +389,7 @@ describe("SettingsView 安全与权限：分段器即时保存、规则弹窗与
       ["rule-1", "更新后的确认理由"],
     ]);
 
-    // 3) 连续连点两项工具权限：第 1 次成功、第 2 次失败 -> 回滚至第 1 次已持久化快照（fileWrite=ask, fileEdit=allow）。
+    // 3) 连续连点两项工具权限：第 1 次成功、第 2 次失败 -> 回滚至第 1 次已持久化快照（write=ask, edit=allow）。
     pendingGate.mode = "hold-resolve";
     pendingGate.rejectNext = true;
     await user.click(

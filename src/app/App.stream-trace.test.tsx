@@ -45,7 +45,7 @@ describe("App 桌面工作台：流式步骤归并、兜底去重与进度指标
       type: "tool_call_started",
       stepIndex: 0,
       toolUseId: "tu-a",
-      toolName: "file_read",
+      toolName: "read",
       arguments: { path: "src/app/App.tsx" },
     });
     harness.emit("run-1", {
@@ -54,7 +54,7 @@ describe("App 桌面工作台：流式步骤归并、兜底去重与进度指标
       type: "tool_call_finished",
       stepIndex: 0,
       toolUseId: "tu-a",
-      toolName: "file_read",
+      toolName: "read",
       output: { content: [{ type: "text", text: "1| ok" }], isError: false },
       durationMs: 5,
     });
@@ -202,7 +202,7 @@ describe("App 桌面工作台：流式步骤归并、兜底去重与进度指标
       type: "tool_call_started",
       stepIndex: 0,
       toolUseId: "tu-fb",
-      toolName: "file_read",
+      toolName: "read",
       arguments: { path: "a.rs" },
     });
     harness.emit("run-1", {
@@ -211,7 +211,7 @@ describe("App 桌面工作台：流式步骤归并、兜底去重与进度指标
       type: "tool_call_finished",
       stepIndex: 0,
       toolUseId: "tu-fb",
-      toolName: "file_read",
+      toolName: "read",
       output: { content: [{ type: "text", text: "1| ok" }], isError: false },
       durationMs: 6,
     });
@@ -244,7 +244,7 @@ describe("App 桌面工作台：流式步骤归并、兜底去重与进度指标
             toolCalls: [
               {
                 toolUseId: "tu-fb",
-                toolName: "file_read",
+                toolName: "read",
                 arguments: { path: "a.rs", api_key: "[REDACTED]" },
                 output: { content: [{ type: "text", text: "1| ok" }], isError: false },
                 status: "completed",
@@ -285,7 +285,7 @@ describe("App 桌面工作台：流式步骤归并、兜底去重与进度指标
       type: "tool_call_started",
       stepIndex: 0,
       toolUseId: "tu-cut",
-      toolName: "terminal_exec",
+      toolName: "exec",
       arguments: { command: "sleep 60" },
     });
     harness.emit("run-2", {
@@ -311,7 +311,7 @@ describe("App 桌面工作台：流式步骤归并、兜底去重与进度指标
             toolCalls: [
               {
                 toolUseId: "tu-cut",
-                toolName: "terminal_exec",
+                toolName: "exec",
                 arguments: { command: "sleep 60", api_key: "[REDACTED]" },
                 status: "completed",
               },
@@ -326,7 +326,7 @@ describe("App 桌面工作台：流式步骤归并、兜底去重与进度指标
     expect(await screen.findByText("已停止生成")).toBeVisible();
     expect(document.querySelectorAll("[data-timeline-step]")).toHaveLength(1);
     const cancelTimeline = document.querySelector("[data-step-timeline]") as HTMLElement;
-    expect(within(cancelTimeline).getByText("已中止", { selector: "p" })).toBeVisible();
+    expect(within(cancelTimeline).getByText("已中止", { selector: "[data-tool-status]" })).toBeVisible();
     expect(within(cancelTimeline).queryByRole("alert")).toBeNull();
 
     // 场景二：新建第 3 个后台会话，MessageStop 前断流失败，磁盘返回空 content 与无 text/thinking 的残缺 TraceEntry。
@@ -407,9 +407,12 @@ describe("App 桌面工作台：流式步骤归并、兜底去重与进度指标
       model: "router-auto",
     });
 
-    // 切至按步视图核查 step_started 即时显示初始模型与 model_finished 实时刷新上游快照模型与用量。
+    // 切至按步视图核查 step_started 即时显示初始模型与 model_finished 实时刷新上游快照模型与用量；
+    // 步内模型响应行不重复复读步头模型名。
     await userEvent.click(await screen.findByRole("button", { name: "切换为按步查看" }));
-    expect(await screen.findByRole("button", { name: /模型响应 router-auto/ })).toBeInTheDocument();
+    expect(await screen.findByRole("button", { name: /^第 1 步 router-auto/ })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: /^模型响应/ })).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: /模型响应 router-auto/ })).toBeNull();
 
     // model_finished 到达（尚未收到 step_finished），界面立即刷新为上游快照模型名与用量。
     harness.emit("run-1", {
@@ -424,16 +427,14 @@ describe("App 桌面工作台：流式步骤归并、兜底去重与进度指标
       stopReason: { kind: "tool_use" },
     });
 
+    // T-038/T-040：步头在 model_finished 到达后立即刷新为上游模型、TTFT、tok/s 与 ↑/↓。
     expect(
-      await screen.findByRole("button", { name: /模型响应 claude-sonnet-4-5-20250929/ }),
-    ).toBeInTheDocument();
-    expect(screen.queryByRole("button", { name: /模型响应 router-auto/ })).toBeNull();
-    // T-038/T-040：步头亦在 model_finished 到达后立即刷新为上游模型、TTFT、tok/s 与 ↑/↓。
-    expect(
-      screen.getByRole("button", {
+      await screen.findByRole("button", {
         name: /^第 1 步 claude-sonnet-4-5-20250929 \d+\.\ds 首字 240ms 66\.2 tok\/s ↑120 ↓45$/,
       }),
     ).toBeVisible();
+    expect(screen.queryByRole("button", { name: /^第 1 步 router-auto/ })).toBeNull();
+    expect(screen.queryByRole("button", { name: /模型响应 claude-sonnet-4-5-20250929/ })).toBeNull();
   });
 
   it("T-038 步 0 有落盘 Trace + 步 1 为 fallback_step 切回会话时补齐步指标并重算消息级 ↑/↓ 汇总条", async () => {
@@ -625,7 +626,7 @@ describe("App 桌面工作台：流式步骤归并、兜底去重与进度指标
         type: "tool_call_started",
         stepIndex: 0,
         toolUseId: "tu-live-app",
-        toolName: "terminal_exec",
+        toolName: "exec",
         arguments: { command: "cargo test" },
       });
       await waitFor(() => {
@@ -639,7 +640,7 @@ describe("App 桌面工作台：流式步骤归并、兜底去重与进度指标
         type: "approval_requested",
         stepIndex: 0,
         toolUseId: "tu-live-app",
-        toolName: "terminal_exec",
+        toolName: "exec",
         arguments: { command: "cargo test" },
         reason: "执行测试需审批",
         riskLevel: "medium",

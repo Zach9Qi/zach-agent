@@ -86,6 +86,8 @@ describe("ChatWorkspace 上下文占用 Popover、压缩分界线与压缩运行
 
     const dialog = screen.getByRole("dialog", { name: "上下文占用" });
     expect(within(dialog).getByText("64,000 / 100,000")).toBeInTheDocument();
+    expect(within(dialog).getByText("64%")).toBeInTheDocument();
+    expect(within(dialog).queryByText(/64\.0k/)).toBeNull();
     expect(within(dialog).getByText("精确")).toBeInTheDocument();
     expect(within(dialog).getByText("4,000")).toBeInTheDocument();
     expect(within(dialog).getByText("10,000")).toBeInTheDocument();
@@ -149,6 +151,7 @@ describe("ChatWorkspace 上下文占用 Popover、压缩分界线与压缩运行
 
     await user.click(toggle);
     expect(toggle).toHaveAttribute("aria-expanded", "true");
+    expect(screen.queryByText(/触发方式：/)).toBeNull();
     expect(screen.getByText("保持单向依赖并完成压缩 UI。")).toBeInTheDocument();
     expect(screen.getByText("保留 IPC 契约细节")).toBeInTheDocument();
     expect(screen.getByText("src/features/chat/ChatWorkspace.tsx")).toBeInTheDocument();

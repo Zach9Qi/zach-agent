@@ -129,7 +129,7 @@ describe("applyStepEvent 实时归并", () => {
         type: "tool_call_started",
         stepIndex: 0,
         toolUseId: "tu-9",
-        toolName: "file_read",
+        toolName: "read",
         arguments: { path: "README.md" },
       },
     ]);
@@ -277,7 +277,7 @@ describe("tool_output_delta 实时输出归并、尾部 64 KiB 截断与生命�
         type: "tool_call_started",
         stepIndex: 0,
         toolUseId: "tu-exec",
-        toolName: "terminal_exec",
+        toolName: "exec",
         arguments: { command: "cargo test" },
       },
       {
@@ -312,14 +312,14 @@ describe("tool_output_delta 实时输出归并、尾部 64 KiB 截断与生命�
       type: "tool_call_finished",
       stepIndex: 0,
       toolUseId: "tu-exec",
-      toolName: "terminal_exec",
-      output: { content: [{ type: "text", text: "exit_code: 0\nstdout:\nok\n" }], isError: false },
+      toolName: "exec",
+      output: { content: [{ type: "text", text: "exit 0\nok\n" }], isError: false },
       durationMs: 220,
     });
     const call = finished[0]?.toolCalls[0];
     expect(call?.status).toBe("completed");
     expect("liveOutput" in (call ?? {})).toBe(false);
-    expect(call?.output?.content).toEqual([{ type: "text", text: "exit_code: 0\nstdout:\nok\n" }]);
+    expect(call?.output?.content).toEqual([{ type: "text", text: "exit 0\nok\n" }]);
   });
 
   it("累计超过 64 KiB 时只保留尾部 64 KiB 并置 truncated，不在 UTF-16 代理对中间截断", () => {
@@ -332,7 +332,7 @@ describe("tool_output_delta 实时输出归并、尾部 64 KiB 截断与生命�
         type: "tool_call_started",
         stepIndex: 0,
         toolUseId: "tu-big",
-        toolName: "terminal_exec",
+        toolName: "exec",
         arguments: { command: "seq 1 10000" },
       },
       {
@@ -377,7 +377,7 @@ describe("tool_output_delta 实时输出归并、尾部 64 KiB 截断与生命�
         type: "tool_call_started",
         stepIndex: 0,
         toolUseId: "tu-stop",
-        toolName: "terminal_exec",
+        toolName: "exec",
         arguments: { command: "cargo build" },
       },
       {
@@ -521,7 +521,7 @@ describe("T-039/T-052 实时进度、审批等待计时与思考瞬态生命周�
         type: "tool_call_started",
         stepIndex: 0,
         toolUseId: "tu-exec",
-        toolName: "terminal_exec",
+        toolName: "exec",
         arguments: { command: "cargo test" },
       },
       1200,
@@ -550,7 +550,7 @@ describe("T-039/T-052 实时进度、审批等待计时与思考瞬态生命周�
         type: "approval_requested",
         stepIndex: 0,
         toolUseId: "tu-exec",
-        toolName: "terminal_exec",
+        toolName: "exec",
         arguments: { command: "cargo test" },
         reason: "需要确认",
         riskLevel: "medium",
@@ -564,7 +564,7 @@ describe("T-039/T-052 实时进度、审批等待计时与思考瞬态生命周�
         type: "approval_requested",
         stepIndex: 0,
         toolUseId: "tu-exec",
-        toolName: "terminal_exec",
+        toolName: "exec",
         arguments: { command: "cargo test" },
         reason: "重复通知",
         riskLevel: "medium",
@@ -714,7 +714,7 @@ describe("T-039/T-052 实时进度、审批等待计时与思考瞬态生命周�
         type: "tool_call_started",
         stepIndex: 0,
         toolUseId: "tu-th",
-        toolName: "file_read",
+        toolName: "read",
         arguments: { path: "README.md" },
       },
       2950,
@@ -762,7 +762,7 @@ describe("T-039/T-052 实时进度、审批等待计时与思考瞬态生命周�
         type: "tool_call_started",
         stepIndex: 0,
         toolUseId: "tu-term",
-        toolName: "terminal_exec",
+        toolName: "exec",
         arguments: { command: "echo ok" },
       },
       {
@@ -779,9 +779,9 @@ describe("T-039/T-052 实时进度、审批等待计时与思考瞬态生命周�
       type: "tool_call_finished",
       stepIndex: 0,
       toolUseId: "tu-term",
-      toolName: "terminal_exec",
+      toolName: "exec",
       output: {
-        content: [{ type: "text", text: "exit_code: 0\nstdout:\nok" }],
+        content: [{ type: "text", text: "exit 0\nok" }],
         isError: false,
         displayText: "\u001b[32mok\u001b[0m",
       },

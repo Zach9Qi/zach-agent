@@ -300,6 +300,7 @@ impl ChatRuntime {
         let services = WorkspaceRuntimeServices {
             snapshot_recorder: Some(snapshot_hook as Arc<dyn FileSnapshotRecorder>),
             pty_manager: Some(Arc::clone(self.orchestrator.pty())),
+            exec_log_dir: Some(self.config.session_exec_log_dir(session_id)),
         };
         let build_unbound = || {
             let anchor_dir = self.config.unbound_policy_anchor_dir();

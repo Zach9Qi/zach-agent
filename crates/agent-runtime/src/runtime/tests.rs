@@ -143,7 +143,7 @@ fn make_workspace_approval_context(dir: &TempTestDir) -> (String, RunApprovalCon
         .expect("规范化测试工作区失败");
     let ask_write_policy = PersistentPolicyConfig {
         builtin_defaults: BuiltinToolDefaultsDto {
-            file_write: BuiltinToolPolicyActionDto::Ask,
+            write: BuiltinToolPolicyActionDto::Ask,
             ..BuiltinToolDefaultsDto::default()
         },
         ..PersistentPolicyConfig::default()
@@ -168,7 +168,7 @@ fn make_file_write_approval_request(session_id: &str, tool_use_id: &str) -> Appr
         session_id: session_id.to_owned(),
         step_index: 0,
         tool_use_id: tool_use_id.to_owned(),
-        tool_name: "file_write".to_owned(),
+        tool_name: "write".to_owned(),
         arguments: json!({ "path": "notes.txt", "content": "hello" }),
         reason: "写入文件需要确认".to_owned(),
         risk_level: RiskLevel::Medium,
@@ -804,7 +804,7 @@ async fn resolve_approval_rechecks_slot_after_locking_on_release_and_context_att
             session_id: "s-recheck-ctx".into(),
             step_index: 1,
             tool_use_id: "call-next".into(),
-            tool_name: "file_write".into(),
+            tool_name: "write".into(),
             arguments: json!({ "path": "notes.txt", "content": "next" }),
         };
         assert_eq!(hook.evaluate_decision(&probe_call), ToolHookDecision::Allow);
@@ -1219,7 +1219,7 @@ async fn snapshot_hook_rejects_unanchored_record_skips_on_event_db_writes_and_re
         session_id: "s-snap".into(),
         step_index: 0,
         tool_use_id: "tu-1".into(),
-        tool_name: "file_write".into(),
+        tool_name: "write".into(),
         arguments: serde_json::json!({}),
     };
     let mut output = ToolOutput {
@@ -1739,7 +1739,7 @@ async fn seed_unbound_rewind_edge_session(
                         role: Role::Assistant,
                         content: vec![ContentBlock::ToolUse {
                             id: "tu-term-old".into(),
-                            name: "terminal_exec".into(),
+                            name: "exec".into(),
                             input: serde_json::json!({ "command": "echo old" }),
                         }],
                     },
@@ -2162,7 +2162,7 @@ async fn seed_turn_outcomes_parity_session(storage: &dyn Storage, sid: &str) {
                             },
                             ContentBlock::ToolUse {
                                 id: "tu-0".into(),
-                                name: "file_read".into(),
+                                name: "read".into(),
                                 input: json!({ "path": "a.txt" }),
                             },
                         ],
@@ -2232,7 +2232,7 @@ async fn seed_turn_outcomes_parity_session(storage: &dyn Storage, sid: &str) {
                     usage: TokenUsage::default(),
                     tool_calls: vec![TraceToolRecord {
                         tool_use_id: "tu-0".into(),
-                        tool_name: "file_read".into(),
+                        tool_name: "read".into(),
                         arguments: json!({ "path": "a.txt" }),
                         output: agent_core::ToolOutput {
                             content: vec![agent_core::ToolResultContent::Text("ok".into())],

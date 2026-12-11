@@ -4,6 +4,8 @@ import {
   FilePen,
   FileText,
   FolderOpen,
+  List,
+  Search,
   Terminal,
   TriangleAlert,
   Wrench,
@@ -11,21 +13,24 @@ import {
 import { Fragment, useEffect, useId, useRef, type ReactNode } from "react";
 
 import { cn } from "@/lib/cn";
+import { HighlightedCodeLines } from "@/lib/code-highlight/HighlightedCode";
 import { diffLines } from "@/lib/line-diff";
 import { Button } from "@/lib/ui/button";
 import {
   asArgRecord,
   formatBuiltinApprovalTitle,
   formatFileReadRange,
+  parseEditOps,
+  type EditOp,
 } from "@/shared/builtin-tools";
 import type { ApprovalDecision } from "@/types/ipc-common";
 import type { ApprovalCardItem } from "@/types/ui-chat";
 
-import { DiffBlock } from "../timeline/tool-details";
+import { EditOpsDiff } from "../timeline/tool-details";
 
 export interface ApprovalCardProps {
   item: ApprovalCardItem;
-  // 当前会话绑定的工作区根目录，用于将 file_list 的 "." 还原为可读目录路径。
+  // 当前会话绑定的工作区根目录，用于将 find/grep 缺省或 "." 路径还原为可读目录路径。
   workspaceRoot?: string | null | undefined;
   // 多张卡或跨会话并存时仅对当前可见会话的最新待审批卡传 true，避免后台或旧卡抢焦点。
   autoFocus?: boolean;
@@ -40,14 +45,18 @@ function ApprovalHeaderIcon({ toolName, high }: { toolName: string; high: boolea
   const className = cn("shrink-0", high ? "text-warning" : "text-accent");
   if (high) return <TriangleAlert size={16} strokeWidth={1.6} aria-hidden className={className} />;
   switch (toolName) {
-    case "terminal_exec":
+    case "exec":
       return <Terminal size={16} strokeWidth={1.6} aria-hidden className={className} />;
-    case "file_write":
-    case "file_edit":
+    case "terminals":
+      return <List size={16} strokeWidth={1.6} aria-hidden className={className} />;
+    case "write":
+    case "edit":
       return <FilePen size={16} strokeWidth={1.6} aria-hidden className={className} />;
-    case "file_read":
+    case "read":
       return <FileText size={16} strokeWidth={1.6} aria-hidden className={className} />;
-    case "file_list":
+    case "grep":
+      return <Search size={16} strokeWidth={1.6} aria-hidden className={className} />;
+    case "find":
       return <FolderOpen size={16} strokeWidth={1.6} aria-hidden className={className} />;
     default:
       return <Wrench size={16} strokeWidth={1.6} aria-hidden className={className} />;
@@ -79,7 +88,17 @@ function renderReasonInlineCode(reason: string): ReactNode {
 type ApprovalDetailModel =
   | { kind: "text"; text: string; compact: boolean }
   | { kind: "write"; path: string; content: string }
-  | { kind: "edit"; path: string; replaceAll: boolean; oldString: string; newString: string };
+  | { kind: "edit"; path: string; edits: EditOp[] };
+
+function resolveRootLabel(rawPath: string | undefined, workspaceRoot?: string | null): string {
+  const cleaned = rawPath?.trim();
+  if (!cleaned || cleaned === ".") {
+    return workspaceRoot && workspaceRoot.trim().length > 0
+      ? workspaceRoot.trim()
+      : "工作区根目录 (.)";
+  }
+  return cleaned;
+}
 
 // 完整展示命令、路径与文件变更，严禁省略号截断以免隐藏危险参数（patterns.md 第 5 节）。
 function buildApprovalDetail(
@@ -89,48 +108,49 @@ function buildApprovalDetail(
 ): ApprovalDetailModel {
   const record = asArgRecord(args);
   if (record) {
-    if (toolName === "terminal_exec" && typeof record.command === "string") {
+    if (toolName === "exec" && typeof record.command === "string") {
       const text =
         typeof record.cwd === "string" && record.cwd.length > 0
           ? `cwd: ${record.cwd}\n${record.command}`
           : record.command;
       return { kind: "text", text, compact: !text.includes("\n") };
     }
+    if (toolName === "terminals") {
+      const tid = typeof record.id === "string" && record.id.trim().length > 0 ? record.id.trim() : null;
+      const text = tid ? `读取终端 ${tid}` : "列举当前终端会话";
+      return { kind: "text", text, compact: true };
+    }
+    if (toolName === "find") {
+      const rawPath = typeof record.path === "string" ? record.path : undefined;
+      const displayPath = resolveRootLabel(rawPath, workspaceRoot);
+      const pattern = typeof record.pattern === "string" && record.pattern.length > 0 ? record.pattern : null;
+      const text = pattern ? `${displayPath} · ${pattern}` : displayPath;
+      return { kind: "text", text, compact: !text.includes("\n") };
+    }
+    if (toolName === "grep") {
+      const pattern = typeof record.pattern === "string" ? record.pattern : "";
+      const rawPath = typeof record.path === "string" ? record.path : undefined;
+      const scope = resolveRootLabel(rawPath, workspaceRoot);
+      const glob = typeof record.glob === "string" && record.glob.length > 0 ? record.glob : undefined;
+      const parts = [pattern ? `/${pattern}/` : undefined, scope, glob].filter(Boolean);
+      const text = parts.join(" · ");
+      if (text.length > 0) return { kind: "text", text, compact: !text.includes("\n") };
+    }
     if (typeof record.path === "string" && record.path.length > 0) {
       const rawPath = record.path;
-      if (toolName === "file_list") {
-        const displayPath =
-          rawPath === "."
-            ? workspaceRoot && workspaceRoot.trim().length > 0
-              ? workspaceRoot.trim()
-              : "工作区根目录 (.)"
-            : rawPath;
-        return { kind: "text", text: displayPath, compact: !displayPath.includes("\n") };
-      }
-      if (toolName === "file_read") {
+      if (toolName === "read") {
         const range = formatFileReadRange(record);
         const text = range ? `${rawPath} · ${range}` : rawPath;
         return { kind: "text", text, compact: !text.includes("\n") };
       }
-      if (toolName === "file_write" && typeof record.content === "string" && record.content.length > 0) {
+      if (toolName === "write" && typeof record.content === "string" && record.content.length > 0) {
         return { kind: "write", path: rawPath, content: record.content };
       }
-      if (
-        toolName === "file_edit" &&
-        typeof record.old_string === "string" &&
-        typeof record.new_string === "string"
-      ) {
-        return {
-          kind: "edit",
-          path: rawPath,
-          replaceAll: record.replace_all === true,
-          oldString: record.old_string,
-          newString: record.new_string,
-        };
-      }
-      if (toolName === "file_edit" && record.replace_all === true) {
-        const text = `${rawPath} · 全部替换`;
-        return { kind: "text", text, compact: !text.includes("\n") };
+      if (toolName === "edit") {
+        const edits = parseEditOps(record);
+        if (edits.length > 0) {
+          return { kind: "edit", path: rawPath, edits };
+        }
       }
       return { kind: "text", text: rawPath, compact: !rawPath.includes("\n") };
     }
@@ -164,37 +184,55 @@ function renderApprovalDetail(detail: ApprovalDetailModel, high: boolean): React
     return (
       <div
         data-approval-detail
-        className={cn("overflow-hidden rounded-sm font-mono text-code text-fg", surfaceClass)}
+        className="overflow-hidden rounded-sm bg-surface-subtle font-mono text-code text-fg"
       >
-        <div className="px-3 py-2 text-meta font-medium break-all text-fg">{detail.path}</div>
-        <pre className="max-h-40 overflow-y-auto border-t border-hairline px-3 py-2.5 break-all whitespace-pre-wrap text-fg">
-          <code>{detail.content}</code>
+        <div className={cn("px-3 py-2 text-meta font-medium break-all text-fg", high && "bg-warning-soft")}>
+          {detail.path}
+        </div>
+        <pre className="code-syntax max-h-40 overflow-y-auto overflow-x-hidden border-t border-hairline px-3 py-2.5 break-all whitespace-pre-wrap text-fg">
+          <code>
+            <HighlightedCodeLines code={detail.content} languageHint={detail.path} />
+          </code>
         </pre>
       </div>
     );
   }
-  const diff = diffLines(detail.oldString, detail.newString);
+  const hasAll = detail.edits.some((op) => op.all);
+  const allDiffable = detail.edits.every((op) => diffLines(op.old, op.new) !== null);
+  const editHeader = hasAll ? `${detail.path} · 全部替换` : detail.path;
+  if (allDiffable) {
+    return (
+      <div
+        data-approval-detail
+        className="overflow-hidden rounded-sm bg-surface-subtle font-mono text-code text-fg"
+      >
+        <EditOpsDiff
+          ops={detail.edits}
+          filePath={detail.path}
+          headerLabel={editHeader}
+          framed={false}
+          showHeader
+          maxHeightClassName="max-h-40"
+        />
+      </div>
+    );
+  }
   return (
     <div
       data-approval-detail
-      className={cn("overflow-hidden rounded-sm font-mono text-code text-fg", surfaceClass)}
+      className="overflow-hidden rounded-sm bg-surface-subtle font-mono text-code text-fg"
     >
-      <div className="px-3 py-2 text-meta font-medium break-all text-fg">
-        {detail.replaceAll ? `${detail.path} · 全部替换` : detail.path}
+      <div className={cn("px-3 py-2 text-meta font-medium break-all text-fg", high && "bg-warning-soft")}>
+        {editHeader}
       </div>
-      {diff ? (
-        <DiffBlock
-          lines={diff}
-          className="max-h-40 overflow-y-auto border-t border-hairline px-3 py-2.5 break-all whitespace-pre-wrap"
-        />
-      ) : (
-        <div className="max-h-40 overflow-y-auto border-t border-hairline px-3 py-2.5">
-          <p className="font-sans text-meta text-fg-secondary">原文</p>
-          <pre className="mt-1 break-all whitespace-pre-wrap text-fg-secondary">{detail.oldString}</pre>
-          <p className="mt-2 font-sans text-meta text-fg-secondary">新文</p>
-          <pre className="mt-1 break-all whitespace-pre-wrap text-fg">{detail.newString}</pre>
-        </div>
-      )}
+      <EditOpsDiff
+        ops={detail.edits}
+        filePath={detail.path}
+        framed={false}
+        showHeader={false}
+        containerClassName="max-h-40 overflow-y-auto overflow-x-hidden border-t border-hairline px-3 py-2.5"
+        fallbackTextClassName="code-syntax mt-1 break-all whitespace-pre-wrap text-fg"
+      />
     </div>
   );
 }

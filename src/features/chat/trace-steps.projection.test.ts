@@ -157,7 +157,7 @@ describe("T-036 按步文本归并、步头格式化、收尾步判定、审批�
             id: "r:step:0",
             stepIndex: 0,
             text: "先看",
-            toolCalls: [{ toolUseId: "t1", toolName: "file_read", arguments: {}, status: "completed" }],
+            toolCalls: [{ toolUseId: "t1", toolName: "read", arguments: {}, status: "completed" }],
             status: "completed",
           },
           { id: "r:step:1", stepIndex: 1, text: "最终结论", toolCalls: [], status: "completed" },
@@ -175,7 +175,7 @@ describe("T-036 按步文本归并、步头格式化、收尾步判定、审批�
             id: "r:step:0",
             stepIndex: 0,
             text: "只调工具",
-            toolCalls: [{ toolUseId: "t1", toolName: "file_read", arguments: {}, status: "completed" }],
+            toolCalls: [{ toolUseId: "t1", toolName: "read", arguments: {}, status: "completed" }],
             status: "completed",
           },
         ],
@@ -238,7 +238,7 @@ describe("T-036 按步文本归并、步头格式化、收尾步判定、审批�
       runId,
       stepIndex,
       toolUseId,
-      toolName: "terminal_exec",
+      toolName: "exec",
       arguments: { command: "cargo test" },
       reason: "需审批",
       riskLevel: "medium",
@@ -310,14 +310,14 @@ describe("T-036 按步文本归并、步头格式化、收尾步判定、审批�
         toolCalls: [
           {
             toolUseId: "tu-done",
-            toolName: "file_read",
+            toolName: "read",
             arguments: { path: "a.rs" },
             output: { content: [{ type: "text", text: "1| ok" }], isError: false },
             status: "completed",
           },
           {
             toolUseId: "tu-cut",
-            toolName: "terminal_exec",
+            toolName: "exec",
             arguments: { command: "sleep 60", api_key: "[REDACTED]" },
             status: "completed",
           },
@@ -330,8 +330,8 @@ describe("T-036 按步文本归并、步头格式化、收尾步判定、审批�
         id: "run-c:step:0",
         stepIndex: 0,
         toolCalls: [
-          { toolUseId: "tu-done", toolName: "file_read", arguments: { path: "a.rs" }, status: "completed" },
-          { toolUseId: "tu-cut", toolName: "terminal_exec", arguments: { command: "sleep 60" }, status: "cancelled" },
+          { toolUseId: "tu-done", toolName: "read", arguments: { path: "a.rs" }, status: "completed" },
+          { toolUseId: "tu-cut", toolName: "exec", arguments: { command: "sleep 60" }, status: "cancelled" },
         ],
         status: "cancelled",
       },
@@ -527,7 +527,7 @@ describe("hasTimelineCarryingChatError 错误收口判定", () => {
                 toolCalls: [
                   {
                     toolUseId: "tu-1",
-                    toolName: "file_write",
+                    toolName: "write",
                     arguments: {},
                     status: "error",
                     output: { content: [{ type: "text", text: "磁盘只读" }], isError: true },
@@ -558,7 +558,7 @@ describe("hasTimelineCarryingChatError 错误收口判定", () => {
                 toolCalls: [
                   {
                     toolUseId: "tu-2",
-                    toolName: "file_write",
+                    toolName: "write",
                     arguments: {},
                     status: "error",
                     output: { content: [{ type: "text", text: "磁盘只读" }], isError: true },
@@ -572,7 +572,7 @@ describe("hasTimelineCarryingChatError 错误收口判定", () => {
       ),
     ).toBe(false);
 
-    // terminal_exec 规范出参只渲染“退出码 1”，即使 stderr 含相同串也不得抑制输入舱横幅。
+    // exec 规范出参只渲染“退出码 1”，即使包含相同串也不得抑制输入舱横幅。
     expect(
       hasTimelineCarryingChatError(
         [
@@ -590,11 +590,11 @@ describe("hasTimelineCarryingChatError 错误收口判定", () => {
                 toolCalls: [
                   {
                     toolUseId: "tu-term",
-                    toolName: "terminal_exec",
+                    toolName: "exec",
                     arguments: { command: "curl x" },
                     status: "error",
                     output: {
-                      content: [{ type: "text", text: "exit_code: 1\nstderr:\n上游返回 503" }],
+                      content: [{ type: "text", text: "exit 1\n上游返回 503" }],
                       isError: true,
                     },
                   },
@@ -625,7 +625,7 @@ describe("hasTimelineCarryingChatError 错误收口判定", () => {
                 toolCalls: [
                   {
                     toolUseId: "tu-multi",
-                    toolName: "file_read",
+                    toolName: "read",
                     arguments: { path: "a.txt" },
                     status: "error",
                     output: {
@@ -661,7 +661,7 @@ describe("hasTimelineCarryingChatError 错误收口判定", () => {
                 toolCalls: [
                   {
                     toolUseId: "tu-denied",
-                    toolName: "file_write",
+                    toolName: "write",
                     arguments: { path: "a.txt" },
                     status: "error",
                   },
@@ -677,7 +677,7 @@ describe("hasTimelineCarryingChatError 错误收口判定", () => {
             runId: "run-denied",
             stepIndex: 0,
             toolUseId: "tu-denied",
-            toolName: "file_write",
+            toolName: "write",
             arguments: { path: "a.txt" },
             reason: "路径受限",
             riskLevel: "medium",
@@ -711,7 +711,7 @@ describe("hasTimelineCarryingChatError 错误收口判定", () => {
                 toolCalls: [
                   {
                     toolUseId: "tu-full-multi",
-                    toolName: "file_write",
+                    toolName: "write",
                     arguments: { path: "a.txt" },
                     status: "error",
                     output: {

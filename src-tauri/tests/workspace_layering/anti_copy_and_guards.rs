@@ -129,30 +129,32 @@ fn is_retryable_error_code() {}
     let bad_tools = "\
 fn check(name: &str) -> bool {
     let q = '\"';
-    matches!(name, \"file_read\" | \"file_list\" | \"file_write\" | \"file_edit\" | \"terminal_exec\")
-        || name == r#\"terminal_exec\"#
-        || name == TOOL_FILE_READ
-        || name == TOOL_TERMINAL_EXEC
-        || name == TERMINAL_TOOL_NAME
+    matches!(name, \"read\" | \"write\" | \"edit\" | \"grep\" | \"find\" | \"exec\" | \"terminals\")
+        || name == r#\"exec\"#
+        || name == TOOL_READ
+        || name == TOOL_EXEC
+        || name == TOOL_TERMINALS
 }
 ";
     assert_eq!(
         find_hardcoded_builtin_tool_refs(bad_tools),
         vec![
-            (3, "\"file_read\"".to_owned()),
-            (3, "\"file_list\"".to_owned()),
-            (3, "\"file_write\"".to_owned()),
-            (3, "\"file_edit\"".to_owned()),
-            (3, "\"terminal_exec\"".to_owned()),
-            (4, "\"terminal_exec\"".to_owned()),
-            (5, "TOOL_FILE_READ".to_owned()),
-            (6, "TOOL_TERMINAL_EXEC".to_owned()),
-            (7, "TERMINAL_TOOL_NAME".to_owned()),
+            (3, "\"read\"".to_owned()),
+            (3, "\"write\"".to_owned()),
+            (3, "\"edit\"".to_owned()),
+            (3, "\"grep\"".to_owned()),
+            (3, "\"find\"".to_owned()),
+            (3, "\"exec\"".to_owned()),
+            (3, "\"terminals\"".to_owned()),
+            (4, "\"exec\"".to_owned()),
+            (5, "TOOL_READ".to_owned()),
+            (6, "TOOL_EXEC".to_owned()),
+            (7, "TOOL_TERMINALS".to_owned()),
         ]
     );
     assert!(
         find_hardcoded_builtin_tool_refs(
-            "// \"terminal_exec\" TOOL_FILE_WRITE\n/* \"file_read\" TOOL_TERMINAL_EXEC */\npub fn inspect(key: &str) -> bool { matches!(key, \"path\" | \"command\" | \"cwd\") }\n#[cfg(test)]\nmod tests { const SAMPLE: &str = \"terminal_exec\"; }\n"
+            "// \"exec\" TOOL_WRITE\n/* \"read\" TOOL_EXEC */\npub fn inspect(key: &str) -> bool { matches!(key, \"path\" | \"command\" | \"cwd\") }\n#[cfg(test)]\nmod tests { const SAMPLE: &str = \"exec\"; }\n"
         )
         .is_empty()
     );

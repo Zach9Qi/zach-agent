@@ -23,7 +23,7 @@ use super::support::{
 async fn unbound_session_has_no_builtin_tools_and_deleted_workspace_returns_invalid_workspace() {
     let tmp = temp_dir("unbound-and-deleted");
     let (base_url, recorded) = spawn_sse_server(vec![
-        anthropic_sse_tool_use("call_ghost", "file_read", json!({ "path": "README.md" })),
+        anthropic_sse_tool_use("call_ghost", "read", json!({ "path": "README.md" })),
         anthropic_sse_text("无法读取未注册工具"),
     ])
     .await;
@@ -65,8 +65,8 @@ async fn unbound_session_has_no_builtin_tools_and_deleted_workspace_returns_inva
             .unwrap_or_default();
         assert_eq!(
             exposed_names,
-            vec!["terminal_list", "terminal_read"],
-            "未绑定工作区会话仅允许暴露全局用户终端只读观测工具，不得暴露 file_* 或 terminal_exec：{:?}",
+            vec!["terminals"],
+            "未绑定工作区会话仅允许暴露全局用户终端观测工具：{:?}",
             first_body.get("tools")
         );
     }
@@ -317,7 +317,7 @@ async fn concurrent_sessions_isolate_colliding_tool_use_ids_and_cancel_while_pen
     let (base_url_s1, _) = spawn_sse_server(vec![
         anthropic_sse_tool_use(
             "call_1",
-            "file_write",
+            "write",
             json!({ "path": "from_s1.txt", "content": "s1" }),
         ),
         anthropic_sse_text("s1 done"),
@@ -326,7 +326,7 @@ async fn concurrent_sessions_isolate_colliding_tool_use_ids_and_cancel_while_pen
     let (base_url_s2, _) = spawn_sse_server(vec![
         anthropic_sse_tool_use(
             "call_1",
-            "file_write",
+            "write",
             json!({ "path": "from_s2.txt", "content": "s2" }),
         ),
         anthropic_sse_text("s2 run1 done"),
@@ -442,13 +442,13 @@ async fn stale_run_id_ignored_and_concurrent_always_deny_race_never_leaks_rules(
     let (base_url, _) = spawn_sse_server(vec![
         anthropic_sse_tool_use(
             "call_1",
-            "file_write",
+            "write",
             json!({ "path": "from_s2.txt", "content": "s2" }),
         ),
         anthropic_sse_text("s2 run1 done"),
         anthropic_sse_tool_use(
             "call_1",
-            "file_write",
+            "write",
             json!({ "path": "from_s2_run2.txt", "content": "s2-2" }),
         ),
         anthropic_sse_text("s2 run2 done"),

@@ -120,3 +120,28 @@ fn redact_and_truncate_utf8_respects_64kib_cap_and_clean_sgr_line_boundaries() {
         "SGR 尾部截断必须对齐到完整行首，不产生半截转义序列：{first_kept_line:?}"
     );
 }
+
+#[test]
+fn read_sanitized_dual_full_plain_keeps_over_64kib_redacted_plain_while_capping_display_ansi() {
+    let mut screen = VirtualScreen::new(120, 40);
+    for i in 0..1_000 {
+        screen.process(
+            format!(
+                "\x1b[32mrow-{i:04}-payload-0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ\x1b[0m\r\n"
+            )
+            .as_bytes(),
+        );
+    }
+    screen.process(b"secret=sk-ant-api03-FULLPLAINSECRET12345678\r\n");
+
+    let full = screen.read_sanitized_dual_full_plain(Some(DEFAULT_SCROLLBACK_ROWS));
+    assert!(
+        full.plain.len() > MAX_MODEL_OUTPUT_BYTES,
+        "full_plain 应保留超过 64 KiB 的全量纯文本，实际 {}B",
+        full.plain.len()
+    );
+    assert!(full.plain.contains("row-0000-payload"));
+    assert!(full.plain.contains("secret=[REDACTED]"));
+    assert!(!full.plain.contains("FULLPLAINSECRET12345678"));
+    assert!(full.display_ansi.len() <= MAX_MODEL_OUTPUT_BYTES);
+}

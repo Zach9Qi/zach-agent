@@ -1,6 +1,6 @@
 import { expect, test } from "@playwright/test";
 
-import { expectNoRuntimeErrors, sendChatMessage, trackPageErrors } from "./helpers";
+import { expectNoRuntimeErrors, resolveCssTokenColor, sendChatMessage, trackPageErrors } from "./helpers";
 import { DUAL_SCHEMES, saveAcceptanceScreenshot } from "./screenshot";
 import { installTauriMock, readInvokedCalls } from "./tauri-mock";
 
@@ -130,6 +130,8 @@ for (const scheme of DUAL_SCHEMES) {
         whiteSpace: "pre",
         overflowX: "auto",
       });
+      const syntaxKeywordColor = await resolveCssTokenColor(page, "--syntax-keyword", "color");
+      await expect(pre.locator(".hljs-keyword").first()).toHaveCSS("color", syntaxKeywordColor);
 
       const link = assistant.getByRole("link", { name: "迁移文档" });
       await expect(link).toHaveAttribute("href", "https://example.com/migrate");

@@ -398,7 +398,7 @@ for (const scheme of DUAL_SCHEMES) {
 
       // 4. 跨分类搜索与关于 Tab 视觉核验。
       const searchBox = page.getByRole("searchbox", { name: "搜索设置" });
-      await searchBox.fill("terminal_exec");
+      await searchBox.fill("exec");
       await expect(page.getByRole("heading", { level: 1, name: "搜索结果" })).toBeVisible();
       await settleTransitions(page);
       await saveAcceptanceScreenshot(page, testInfo, `t062-settings-search-${scheme}.png`);
@@ -423,13 +423,13 @@ for (const scheme of DUAL_SCHEMES) {
       const lastPolicyPayload = (
         savePolicyCalls.at(-1)?.args as {
           input?: {
-            builtinDefaults?: { fileWrite?: string; fileEdit?: string };
+            builtinDefaults?: { write?: string; edit?: string };
             customRules?: Array<{ commandPattern?: string }>;
             deniedPathPatterns?: string[];
           };
         }
       )?.input;
-      expect(lastPolicyPayload?.builtinDefaults).toMatchObject({ fileWrite: "ask", fileEdit: "deny" });
+      expect(lastPolicyPayload?.builtinDefaults).toMatchObject({ write: "ask", edit: "deny" });
       expect(lastPolicyPayload?.customRules?.some((r) => r.commandPattern === "git status*")).toBe(true);
       expect(lastPolicyPayload?.deniedPathPatterns).toContain("**/*.secret");
       expectNoRuntimeErrors(errors);

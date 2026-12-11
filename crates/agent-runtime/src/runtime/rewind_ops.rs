@@ -15,7 +15,7 @@ use tool_fs::{
     RestoreBatch, RestoreConfig, RestoreExecutionSummary, RestoreFilePlan, execute_restore_batches,
     preflight_restore,
 };
-use tool_terminal::TERMINAL_TOOL_NAME;
+use tool_terminal::TOOL_EXEC;
 use workspace_sandbox::snapshot_path_key;
 
 use crate::dto::{
@@ -215,14 +215,14 @@ impl ChatRuntime {
                 && trace
                     .tool_calls
                     .iter()
-                    .any(|call| call.tool_name == TERMINAL_TOOL_NAME)
+                    .any(|call| call.tool_name == TOOL_EXEC)
         });
         let msg_has_terminal = messages.iter().any(|stored| {
             stored.seq >= target_seq
                 && stored.message.content.iter().any(|block| {
                     matches!(
                         block,
-                        ContentBlock::ToolUse { name, .. } if name == TERMINAL_TOOL_NAME
+                        ContentBlock::ToolUse { name, .. } if name == TOOL_EXEC
                     )
                 })
         });

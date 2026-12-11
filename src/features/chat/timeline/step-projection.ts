@@ -244,7 +244,7 @@ export function resolveToolErrorDisplay(
 ): { text: string; isAlert: boolean } {
   const rawOutput = call.output ? formatToolOutput(call.output).trim() : "";
   const terminalParsed =
-    call.toolName === "terminal_exec" && rawOutput !== ""
+    call.toolName === "exec" && rawOutput !== ""
       ? parseTerminalOutput(rawOutput)
       : null;
   const terminalErrorNote = terminalParsed ? terminalStatusLabel(terminalParsed.status) : undefined;
@@ -254,7 +254,7 @@ export function resolveToolErrorDisplay(
     normalizedAlert !== "" &&
     stepError?.trim() === normalizedAlert;
 
-  // 1. terminal_exec 规范出参优先展示状态摘要（如“退出码 1”），仅当摘要本身即完整错误时才算承接。
+  // 1. exec 规范出参优先展示状态摘要（如“退出码 1”），仅当摘要本身即完整错误时才算承接。
   if (terminalErrorNote) {
     return {
       text: terminalErrorNote,

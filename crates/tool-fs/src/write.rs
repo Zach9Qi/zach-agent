@@ -1,119 +1,121 @@
-//! `file_write` 内置工具：限制单次写入 ≤ 2 MiB，路径校验通过后按需创建父目录并写入 UTF-8 文件，
-//! 写入前二次核对 `symlink_metadata`/`canonicalize` 缩小 TOCTOU 窗口。
-
-use std::fs::{self, OpenOptions};
-use std::io::{ErrorKind, Write};
+use std::fs::File;
+use std::io::Write;
+use std::path::Path;
 use std::sync::Arc;
 
 use agent_core::{
-    BoxFuture, CancelToken, CoreError, PathArgAccess, PathArgSpec, SessionAlwaysScope, Tool,
-    ToolCallContext, ToolDefinition, ToolOutput, ToolPolicyMetadata,
+    CancelToken, CoreError, FileSnapshotPreState, PathArgAccess, PathArgSpec, SessionAlwaysScope,
+    Tool, ToolCallContext, ToolDefinition, ToolOutput, ToolPolicyMetadata, ToolProgress,
+    ToolResultContent,
 };
 use serde_json::json;
-use workspace_sandbox::SandboxError;
 
-use crate::sandbox::{
-    FsSandbox, FsSandboxConfig, capture_file_pre_state, err_text, is_symlink_or_reparse_link,
-    ok_text, parse_object, required_string, run_blocking_cancellable,
+use crate::diff::build_display_diff_json;
+use crate::helpers::{
+    capture_file_pre_state, count_lines, display_rel_or_abs, err_text, normalize_to_lf,
+    parse_object, reject_unknown_keys, required_string, run_blocking_cancellable,
 };
-use crate::{MAX_WRITE_BYTES, TOOL_FILE_WRITE};
+use crate::sandbox::FsSandbox;
+use crate::{FsSandboxConfig, SandboxError, TOOL_WRITE};
 
-/// 写入或新建工作区 UTF-8 文本文件的内置工具。
-#[derive(Debug, Clone)]
-pub struct FileWriteTool {
+/// `write` 单次允许写入的最大内容字节数（2 MiB）。
+pub const MAX_WRITE_CONTENT_BYTES: usize = 2 * 1024 * 1024;
+/// 变更前文件快照保留上限（2 MiB，超出登记 `Oversized`）。
+pub const MAX_SNAPSHOT_FILE_BYTES: usize = 2 * 1024 * 1024;
+/// 覆写生成 UI 结构化 Diff 的单文件大小上限（256 KiB）。
+pub const MAX_WRITE_DIFF_BYTES: usize = 256 * 1024;
+
+/// 创建或覆写工作区 UTF-8 文件（自动创建缺失父目录、写入前记录回退快照）。
+pub struct WriteTool {
     sandbox: Arc<FsSandbox>,
 }
 
-impl FileWriteTool {
-    /// 以独立配置构造 `file_write` 工具实例。
-    pub fn new(config: FsSandboxConfig) -> Result<Self, SandboxError> {
-        Ok(Self {
-            sandbox: Arc::new(FsSandbox::new(config)?),
-        })
-    }
-
-    pub(crate) fn from_sandbox(sandbox: Arc<FsSandbox>) -> Self {
-        Self { sandbox }
-    }
-
-    /// 返回 `file_write` 的声明式审批策略元数据。
-    #[must_use]
-    pub fn policy_metadata_spec() -> ToolPolicyMetadata {
-        ToolPolicyMetadata::declared(
-            vec![PathArgSpec::required("path", PathArgAccess::Write)],
-            Vec::new(),
-            SessionAlwaysScope::WorkspacePath,
-        )
+impl std::fmt::Debug for WriteTool {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("WriteTool").finish_non_exhaustive()
     }
 }
 
-impl Tool for FileWriteTool {
+impl WriteTool {
+    pub fn new(config: FsSandboxConfig) -> Result<Self, SandboxError> {
+        Ok(Self::with_sandbox(Arc::new(FsSandbox::new(config)?)))
+    }
+
+    #[must_use]
+    pub(crate) fn with_sandbox(sandbox: Arc<FsSandbox>) -> Self {
+        Self { sandbox }
+    }
+}
+
+impl Tool for WriteTool {
     fn definition(&self) -> ToolDefinition {
         ToolDefinition {
-            name: TOOL_FILE_WRITE.to_owned(),
-            description:
-                "在工作区内创建或覆写 UTF-8 文本文件（单次写入上限 2 MiB，自动创建缺失父目录）"
-                    .to_owned(),
+            name: TOOL_WRITE.to_owned(),
+            description: "Create or overwrite a UTF-8 file (creates parent dirs, max 2 MiB)."
+                .to_owned(),
             input_schema: json!({
                 "type": "object",
                 "properties": {
                     "path": {
                         "type": "string",
-                        "description": "相对于工作区根目录的文件路径或工作区内绝对路径"
+                        "description": "File path (workspace-relative or absolute)."
                     },
                     "content": {
                         "type": "string",
-                        "description": "要写入的完整 UTF-8 文本内容（上限 2 MiB）"
+                        "description": "Full UTF-8 content to write."
                     }
                 },
-                "required": ["path", "content"]
+                "required": ["path", "content"],
+                "additionalProperties": false
             }),
             strict: None,
         }
     }
 
     fn policy_metadata(&self) -> ToolPolicyMetadata {
-        Self::policy_metadata_spec()
+        ToolPolicyMetadata::declared(
+            vec![PathArgSpec::required("path", PathArgAccess::Write)],
+            Vec::new(),
+            SessionAlwaysScope::WorkspacePath,
+        )
     }
 
     fn execute(
         &self,
         call: ToolCallContext,
         cancel: CancelToken,
-        _progress: agent_core::ToolProgress,
-    ) -> BoxFuture<'_, Result<ToolOutput, CoreError>> {
+        _progress: ToolProgress,
+    ) -> agent_core::BoxFuture<'_, Result<ToolOutput, CoreError>> {
         let sandbox = Arc::clone(&self.sandbox);
         Box::pin(async move {
-            if cancel.is_cancelled() {
-                return Err(CoreError::Cancelled);
-            }
-
-            let (raw_path, content) = match parse_write_args(&call.arguments) {
-                Ok(parsed) => parsed,
+            let obj = match parse_object(&call.arguments) {
+                Ok(obj) => obj,
                 Err(msg) => return Ok(err_text(msg)),
             };
-
-            if content.len() > MAX_WRITE_BYTES {
+            if let Err(msg) = reject_unknown_keys(obj, &["path", "content"], TOOL_WRITE) {
+                return Ok(err_text(msg));
+            }
+            let raw_path = match required_string(obj, "path") {
+                Ok(v) => v.to_owned(),
+                Err(msg) => return Ok(err_text(msg)),
+            };
+            let content = match required_string(obj, "content") {
+                Ok(v) => v.to_owned(),
+                Err(msg) => return Ok(err_text(msg)),
+            };
+            if content.len() > MAX_WRITE_CONTENT_BYTES {
                 return Ok(err_text(format!(
-                    "写入内容大小 {} 字节超过 2 MiB（{} 字节）上限，已拒绝写入",
-                    content.len(),
-                    MAX_WRITE_BYTES
+                    "content exceeds {MAX_WRITE_CONTENT_BYTES}B limit ({}B)",
+                    content.len()
                 )));
             }
 
-            run_blocking_cancellable(cancel, move |token| {
-                execute_write_sync(&sandbox, &raw_path, &content, &token)
+            run_blocking_cancellable(cancel, move |worker_cancel| {
+                execute_write_sync(&sandbox, &raw_path, &content, &worker_cancel)
             })
             .await
         })
     }
-}
-
-fn parse_write_args(args: &serde_json::Value) -> Result<(String, String), String> {
-    let obj = parse_object(args)?;
-    let path = required_string(obj, "path")?.to_owned();
-    let content = required_string(obj, "content")?.to_owned();
-    Ok((path, content))
 }
 
 fn execute_write_sync(
@@ -122,98 +124,80 @@ fn execute_write_sync(
     content: &str,
     cancel: &CancelToken,
 ) -> Result<ToolOutput, CoreError> {
-    if cancel.is_cancelled() {
-        return Err(CoreError::Cancelled);
-    }
-
     let target = match sandbox.resolve_path(raw_path) {
         Ok(t) => t,
-        Err(reason) => return Ok(err_text(reason)),
+        Err(msg) => return Ok(err_text(msg)),
     };
-
-    // 先检查已存在目标是否为目录或符号链接，避免在非法目标上执行后续操作
-    match fs::symlink_metadata(&target.path) {
-        Ok(meta) => {
-            if is_symlink_or_reparse_link(&target.path, &meta) {
-                return Ok(err_text(format!(
-                    "目标路径是符号链接或目录联接，已拒绝写入: {}",
-                    target.path.display()
-                )));
-            }
-            if meta.is_dir() {
-                return Ok(err_text(format!(
-                    "目标路径是目录，无法作为文件写入: {}",
-                    target.path.display()
-                )));
-            }
-        }
-        Err(err) if err.kind() == ErrorKind::NotFound => {}
-        Err(err) => {
-            return Ok(err_text(format!(
-                "无法读取目标路径元数据 `{}`: {err}",
-                target.path.display()
-            )));
-        }
+    if let Err(msg) = sandbox.verify_writable(&target) {
+        return Ok(err_text(msg));
     }
-
     let created_parents = match sandbox.create_missing_parents_safely(&target) {
         Ok(parents) => parents,
-        Err(reason) => return Ok(err_text(reason)),
+        Err(msg) => return Ok(err_text(msg)),
+    };
+    let write_path = match sandbox.verify_before_write(&target) {
+        Ok(p) => p,
+        Err(msg) => return Ok(err_text(msg)),
+    };
+
+    let capture_limit = if sandbox.has_snapshot_recorder() {
+        MAX_SNAPSHOT_FILE_BYTES
+    } else {
+        MAX_WRITE_DIFF_BYTES
+    };
+    let pre_state = match capture_file_pre_state(&write_path, capture_limit, cancel)? {
+        Ok(state) => state,
+        Err(msg) => return Ok(err_text(msg)),
     };
 
     if cancel.is_cancelled() {
         return Err(CoreError::Cancelled);
     }
 
-    // 写入前二次核对父目录与目标文件规范路径，缩小 TOCTOU 窗口
-    let final_path = match sandbox.verify_before_write(&target) {
-        Ok(p) => p,
-        Err(reason) => return Ok(err_text(reason)),
-    };
-
-    // 仅在装配快照记录器时于截断写盘前捕获原状（上限 2 MiB，超限记 Oversized）
-    let pre_state = if sandbox.has_snapshot_recorder() {
-        match capture_file_pre_state(&final_path, MAX_WRITE_BYTES, cancel)? {
-            Ok(state) => Some(state),
-            Err(reason) => return Ok(err_text(reason)),
-        }
-    } else {
-        None
-    };
-
-    let mut file = match OpenOptions::new()
-        .write(true)
-        .create(true)
-        .truncate(true)
-        .open(&final_path)
-    {
-        Ok(f) => f,
-        Err(err) => {
-            return Ok(err_text(format!(
-                "无法打开文件用于写入 `{}`: {err}",
-                target.path.display()
-            )));
-        }
-    };
-
-    if let Err(err) = file
-        .write_all(content.as_bytes())
-        .and_then(|()| file.flush())
-    {
-        return Ok(err_text(format!(
-            "写入文件 `{}` 失败: {err}",
-            target.path.display()
-        )));
-    }
-    drop(file);
-
-    if let Some(state) = pre_state {
-        sandbox.record_snapshot(&target, state, created_parents)?;
+    if let Err(msg) = write_file_bytes(&write_path, content.as_bytes()) {
+        return Ok(err_text(msg));
     }
 
-    Ok(ok_text(format!(
-        "已写入 {} 字节到 {}",
-        content.len(),
-        target.path.display()
-    )))
+    let rel = display_rel_or_abs(target.relative_path.as_deref(), &write_path);
+    let after_lf = normalize_to_lf(content);
+    let lines = count_lines(&after_lf);
+    let bytes = content.len();
+
+    let (model_text, display_text) = match &pre_state {
+        FileSnapshotPreState::Absent => (format!("created {rel} ({lines}L, {bytes}B)"), None),
+        FileSnapshotPreState::Bytes(prev_bytes)
+            if prev_bytes.len() <= MAX_WRITE_DIFF_BYTES
+                && content.len() <= MAX_WRITE_DIFF_BYTES =>
+        {
+            if let Ok(prev_str) = std::str::from_utf8(prev_bytes)
+                && let Some((added, removed, diff_json)) =
+                    build_display_diff_json(&normalize_to_lf(prev_str), &after_lf)
+            {
+                (
+                    format!("wrote {rel} ({lines}L, {bytes}B, +{added}/-{removed})"),
+                    diff_json,
+                )
+            } else {
+                (format!("wrote {rel} ({lines}L, {bytes}B)"), None)
+            }
+        }
+        _ => (format!("wrote {rel} ({lines}L, {bytes}B)"), None),
+    };
+
+    sandbox.record_snapshot(&target, pre_state, created_parents)?;
+
+    Ok(ToolOutput {
+        content: vec![ToolResultContent::Text(model_text)],
+        is_error: false,
+        display_text,
+    })
+}
+
+fn write_file_bytes(path: &Path, bytes: &[u8]) -> Result<(), String> {
+    let mut file = File::create(path).map_err(|err| format!("failed to write file: {err}"))?;
+    file.write_all(bytes)
+        .map_err(|err| format!("failed to write file bytes: {err}"))?;
+    file.flush()
+        .map_err(|err| format!("failed to flush file: {err}"))?;
+    Ok(())
 }

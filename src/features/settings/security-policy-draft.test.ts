@@ -18,13 +18,13 @@ import {
 describe("security-policy-draft 纯函数", () => {
   it("DEFAULT_BUILTIN_DEFAULTS 默认放行全部 7 项受控内置工具（含全局用户终端只读）", () => {
     expect(DEFAULT_BUILTIN_DEFAULTS).toEqual({
-      fileRead: "allow",
-      fileList: "allow",
-      fileWrite: "allow",
-      fileEdit: "allow",
-      terminalExec: "allow",
-      terminalList: "allow",
-      terminalRead: "allow",
+      read: "allow",
+      write: "allow",
+      edit: "allow",
+      grep: "allow",
+      find: "allow",
+      exec: "allow",
+      terminals: "allow",
     });
   });
   it("generateRuleId 避开既有规则编号", () => {
@@ -49,28 +49,28 @@ describe("security-policy-draft 纯函数", () => {
       commandPattern: "rm -rf*",
     };
     const next = applyRuleEffectChange(draft, "allow");
-    expect(next.toolName).toBe("file_read");
+    expect(next.toolName).toBe("read");
     expect(next.workspaceBoundary).toBe("inside_workspace");
     expect(next.commandPattern).toBe("");
   });
 
-  it("applyRuleToolChange 切离 terminal_exec 时清空 commandPattern", () => {
+  it("applyRuleToolChange 切离 exec 时清空 commandPattern", () => {
     const draft = {
       ...createNewRuleDraft([]),
-      toolName: "terminal_exec",
+      toolName: "exec",
       commandPattern: "git status*",
     };
-    expect(applyRuleToolChange(draft, "file_read").commandPattern).toBe("");
-    expect(applyRuleToolChange(draft, "terminal_exec").commandPattern).toBe("git status*");
+    expect(applyRuleToolChange(draft, "read").commandPattern).toBe("");
+    expect(applyRuleToolChange(draft, "exec").commandPattern).toBe("git status*");
   });
 
   it("validateAndBuildCustomRule 拦截缺失字段、非终端命令模式与无目标 allow 规则", () => {
     const base = createNewRuleDraft([]);
-    expect(validateAndBuildCustomRule({ ...base, id: "  ", reason: "ok", toolName: "file_read" })).toEqual({
+    expect(validateAndBuildCustomRule({ ...base, id: "  ", reason: "ok", toolName: "read" })).toEqual({
       ok: false,
       message: "规则 ID 不能为空",
     });
-    expect(validateAndBuildCustomRule({ ...base, reason: "  ", toolName: "file_read" })).toEqual({
+    expect(validateAndBuildCustomRule({ ...base, reason: "  ", toolName: "read" })).toEqual({
       ok: false,
       message: "规则说明不能为空",
     });
@@ -81,7 +81,7 @@ describe("security-policy-draft 纯函数", () => {
     expect(
       validateAndBuildCustomRule({
         ...base,
-        toolName: "file_read",
+        toolName: "read",
         commandPattern: "git status*",
         reason: "误填命令模式",
       }),
@@ -124,7 +124,7 @@ describe("security-policy-draft 纯函数", () => {
     const okAllow = validateAndBuildCustomRule({
       ...base,
       effect: "allow",
-      toolName: "terminal_exec",
+      toolName: "exec",
       commandPattern: "git status*",
       reason: "放行只读状态查询",
     });
@@ -146,7 +146,7 @@ describe("security-policy-draft 纯函数", () => {
       id: "rule-docs",
       effect: "ask",
       riskLevel: "medium",
-      toolName: "file_edit",
+      toolName: "edit",
       workspaceBoundary: "inside_workspace",
       pathPattern: "docs/**",
       reason: "修改文档前确认",
@@ -154,7 +154,7 @@ describe("security-policy-draft 纯函数", () => {
     expect(createDraftFromRule(rule, 2)).toMatchObject({
       editingIndex: 2,
       id: "rule-docs",
-      toolName: "file_edit",
+      toolName: "edit",
       pathPattern: "docs/**",
     });
   });

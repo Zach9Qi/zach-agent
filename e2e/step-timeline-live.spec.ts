@@ -42,7 +42,7 @@ for (const scheme of DUAL_SCHEMES) {
                     type: "tool_call_started",
                     stepIndex: 0,
                     toolUseId: "tu-stream-stop",
-                    toolName: "terminal_exec",
+                    toolName: "exec",
                     arguments: { command: "cargo test --workspace", cwd: "crates/agent-core" },
                   },
                 },
@@ -158,9 +158,11 @@ for (const scheme of DUAL_SCHEMES) {
         await expect(transcript.getByRole("button", { name: /^已停止 1 步/ })).toBeVisible();
         await expect(execRow.locator("svg").first()).toHaveCSS("color", secondaryColor);
         await expect(execRow.locator("svg").first()).not.toHaveCSS("color", dangerColor);
-        const toolNote = transcript.locator('[data-timeline-row="tool"] > p');
-        await expect(toolNote).toHaveText("已中止");
-        await expect(toolNote).toHaveCSS("color", secondaryColor);
+        const toolStatus = execRow.locator("[data-tool-status]");
+        await expect(toolStatus).toHaveText("已中止");
+        await expect(toolStatus).toHaveCSS("color", secondaryColor);
+        await expect(transcript.locator('[data-timeline-row="tool"] > p')).toHaveCount(0);
+        await expect(execDetail.getByText("已中止")).toHaveCount(0);
         const dangerNodesInTimeline = await transcript.evaluate(
           (root, dangerRgb) =>
             Array.from(root.querySelectorAll("[data-step-timeline] *")).filter(
@@ -195,7 +197,7 @@ for (const scheme of DUAL_SCHEMES) {
         await sendChatMessage(page, "检查配置并运行测试");
         const transcript = getTranscript(page);
 
-        // Step 0：中间正文 + file_read。
+        // Step 0：中间正文 + read。
         await emitMockEvent(page, "run-t036", {
           sessionId: "sess-t036",
           runId: "run-t036",
@@ -212,7 +214,7 @@ for (const scheme of DUAL_SCHEMES) {
           type: "tool_call_started",
           stepIndex: 0,
           toolUseId: "tu-read-cfg",
-          toolName: "file_read",
+          toolName: "read",
           arguments: { path: "Cargo.toml" },
         });
         await emitMockEvent(page, "run-t036", {
@@ -222,7 +224,7 @@ for (const scheme of DUAL_SCHEMES) {
           type: "tool_call_finished",
           stepIndex: 0,
           toolUseId: "tu-read-cfg",
-          toolName: "file_read",
+          toolName: "read",
           output: { content: [{ type: "text", text: "1| [workspace]" }], isError: false },
           durationMs: 6,
         });
@@ -267,7 +269,7 @@ for (const scheme of DUAL_SCHEMES) {
           type: "tool_call_started",
           stepIndex: 1,
           toolUseId: "tu-exec-test",
-          toolName: "terminal_exec",
+          toolName: "exec",
           arguments: { command: "cargo test -p agent-core" },
         });
         await emitMockEvent(page, "run-t036", {
@@ -277,7 +279,7 @@ for (const scheme of DUAL_SCHEMES) {
           type: "approval_requested",
           stepIndex: 1,
           toolUseId: "tu-exec-test",
-          toolName: "terminal_exec",
+          toolName: "exec",
           arguments: { command: "cargo test -p agent-core" },
           reason: "执行终端测试命令需要确认",
           riskLevel: "medium",
@@ -316,8 +318,8 @@ for (const scheme of DUAL_SCHEMES) {
           type: "tool_call_finished",
           stepIndex: 1,
           toolUseId: "tu-exec-test",
-          toolName: "terminal_exec",
-          output: { content: [{ type: "text", text: "exit_code: 0\nstdout:\nok 42 passed\n" }], isError: false },
+          toolName: "exec",
+          output: { content: [{ type: "text", text: "exit 0\nok 42 passed\n" }], isError: false },
           durationMs: 850,
         });
         await emitMockEvent(page, "run-t036", {
@@ -416,7 +418,7 @@ for (const scheme of DUAL_SCHEMES) {
                 toolCalls: [
                   {
                     toolUseId: "tu-m-read",
-                    toolName: "file_read",
+                    toolName: "read",
                     arguments: { path: "Cargo.toml" },
                     output: { content: [{ type: "text", text: "1| [workspace]" }], isError: false },
                     durationMs: 14,
@@ -562,7 +564,7 @@ for (const scheme of DUAL_SCHEMES) {
           type: "tool_call_started",
           stepIndex: 0,
           toolUseId: "tu-t038-exec",
-          toolName: "terminal_exec",
+          toolName: "exec",
           arguments: { command: "cargo test -p agent-core" },
         });
         await emitMockEvent(page, "run-t038-live", {
@@ -572,7 +574,7 @@ for (const scheme of DUAL_SCHEMES) {
           type: "approval_requested",
           stepIndex: 0,
           toolUseId: "tu-t038-exec",
-          toolName: "terminal_exec",
+          toolName: "exec",
           arguments: { command: "cargo test -p agent-core" },
           reason: "执行测试命令需要审批确认",
           riskLevel: "medium",
@@ -695,7 +697,7 @@ for (const scheme of DUAL_SCHEMES) {
           type: "tool_call_started",
           stepIndex: 1,
           toolUseId: "tu-step1-read",
-          toolName: "file_read",
+          toolName: "read",
           arguments: { path: "Cargo.toml" },
         });
         await emitMockEvent(page, "run-t040-live", {
@@ -705,7 +707,7 @@ for (const scheme of DUAL_SCHEMES) {
           type: "tool_call_finished",
           stepIndex: 1,
           toolUseId: "tu-step1-read",
-          toolName: "file_read",
+          toolName: "read",
           output: { content: [{ type: "text", text: "1| [workspace]" }], isError: false },
           durationMs: 120,
         });
@@ -716,7 +718,7 @@ for (const scheme of DUAL_SCHEMES) {
           type: "tool_call_started",
           stepIndex: 1,
           toolUseId: "tu-step1-exec",
-          toolName: "terminal_exec",
+          toolName: "exec",
           arguments: { command: "cargo test -p agent-core" },
         });
 
@@ -745,14 +747,14 @@ for (const scheme of DUAL_SCHEMES) {
           type: "approval_requested",
           stepIndex: 1,
           toolUseId: "tu-step1-exec",
-          toolName: "terminal_exec",
+          toolName: "exec",
           arguments: { command: "cargo test -p agent-core" },
           reason: "执行测试命令需确认",
           riskLevel: "medium",
         });
 
         // 挂起期间：仅顶部汇总条显示唯一中性“等待审批”；步 1 右侧与待审工具行显示静态冻结耗时，
-        // 先前已完成的 file_read 保留 120ms，且总耗时冻结不动、审批卡外无警告色。
+        // 先前已完成的 read 保留 120ms，且总耗时冻结不动、审批卡外无警告色。
         await expect(status).toContainText("等待审批");
         await expect(step1.locator("[data-step-duration]")).toHaveText(/^\d+\.\ds$/);
         await expect(step1ExecRow).toHaveAttribute("aria-expanded", "false");

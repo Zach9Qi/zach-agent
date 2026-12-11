@@ -442,7 +442,7 @@ describe("SettingsView 服务商连接配置弹窗与高级参数", () => {
     });
     expect(onSaveSecurityPolicy).toHaveBeenLastCalledWith(
       expect.objectContaining({
-        builtinDefaults: expect.objectContaining({ fileWrite: "ask" }),
+        builtinDefaults: expect.objectContaining({ write: "ask" }),
       }),
     );
     expect(screen.queryByRole("alert")).toBeNull();

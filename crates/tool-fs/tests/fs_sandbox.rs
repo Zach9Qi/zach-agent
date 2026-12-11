@@ -9,15 +9,16 @@ use std::path::Path;
 #[cfg(windows)]
 use std::process::Command;
 
+use agent_core::estimate_text_tokens;
 use agent_core::{
     CancelSource, CancelToken, CoreError, Tool, ToolCallContext, ToolOutput, ToolResultContent,
 };
 use serde_json::{Value, json};
 use tempfile::TempDir;
 use tool_fs::{
-    FileEditTool, FileListTool, FileReadTool, FileWriteTool, FsSandboxConfig,
-    MAX_READ_OUTPUT_BYTES, OutsidePolicy, TOOL_FILE_EDIT, TOOL_FILE_LIST, TOOL_FILE_READ,
-    TOOL_FILE_WRITE, builtin_fs_tools,
+    DEFAULT_READ_MAX_BYTES, DEFAULT_READ_MAX_TOKENS, FindTool, FsSandboxConfig, GrepTool,
+    OutsidePolicy, ReadTool, TOOL_EDIT, TOOL_FIND, TOOL_GREP, TOOL_READ, TOOL_WRITE,
+    builtin_fs_tools,
 };
 
 /// 在临时目录内创建指向 `target` 的目录符号链接；在未开启开发者模式的非管理员 Windows 上
@@ -101,7 +102,7 @@ fn output_text(output: &ToolOutput) -> String {
 }
 
 #[tokio::test]
-async fn file_read_single_line_over_64kib_without_newlines_and_multiline_respect_strict_byte_cap() {
+async fn read_single_line_over_cap_and_multiline_respect_strict_budget() {
     let temp = TempDir::new().expect("创建临时目录失败");
 
     // 1. 单行 150 KiB 纯 ASCII，无任何换行符
@@ -110,22 +111,22 @@ async fn file_read_single_line_over_64kib_without_newlines_and_multiline_respect
 
     // 2. 单行 ~180 KiB 纯 3 字节中文字符，无任何换行符（验证 UTF-8 字符边界安全截断）
     let single_utf8 = "汉".repeat(60 * 1024);
-    assert!(single_utf8.len() > MAX_READ_OUTPUT_BYTES * 2);
+    assert!(single_utf8.len() > DEFAULT_READ_MAX_BYTES * 2);
     fs::write(temp.path().join("single_utf8.txt"), &single_utf8).expect("写入单行中文失败");
 
     // 3. 多行超 128 KiB 文件（1500 行，每行约 100 字节）
     let multiline: String = (1..=1500)
         .map(|i| format!("line-{i:04}: {}\n", "x".repeat(90)))
         .collect();
-    assert!(multiline.len() > MAX_READ_OUTPUT_BYTES * 2);
+    assert!(multiline.len() > DEFAULT_READ_MAX_BYTES * 2);
     fs::write(temp.path().join("multiline_large.txt"), &multiline).expect("写入多行大文件失败");
 
-    let reader = FileReadTool::new(FsSandboxConfig::new(temp.path())).expect("初始化工具失败");
+    let reader = ReadTool::new(FsSandboxConfig::new(temp.path())).expect("初始化工具失败");
 
     for file in ["single_ascii.txt", "single_utf8.txt"] {
         let out = reader
             .execute(
-                make_call(TOOL_FILE_READ, json!({ "path": file })),
+                make_call(TOOL_READ, json!({ "path": file })),
                 CancelToken::default(),
                 agent_core::ToolProgress::noop(),
             )
@@ -134,22 +135,22 @@ async fn file_read_single_line_over_64kib_without_newlines_and_multiline_respect
         assert!(!out.is_error, "文件 `{file}` 应成功读取并截断");
         let text = output_text(&out);
         assert!(
-            text.len() <= MAX_READ_OUTPUT_BYTES,
-            "文件 `{file}` 最终返回字节数 {} 超过 65536 上限",
+            text.len() <= DEFAULT_READ_MAX_BYTES
+                && estimate_text_tokens(&text) <= DEFAULT_READ_MAX_TOKENS,
+            "文件 `{file}` 最终返回超出 32 KiB / 10k tokens 上限: bytes={}",
             text.len()
         );
         assert!(text.starts_with("1| "), "应带第 1 行行号前缀");
         assert!(
-            text.ends_with("[已截断：共 1 行，当前展示第 1-1 行；可使用 offset/limit 继续读取]"),
-            "文件 `{file}` 截断提示不准确，末尾为: {:?}",
-            &text[text.floor_char_boundary(text.len().saturating_sub(120))..]
+            text.contains("...[+"),
+            "超 2000 字符单行 `{file}` 应标注省略字符数，实际: {text}"
         );
     }
 
     let multi_out = reader
         .execute(
             make_call(
-                TOOL_FILE_READ,
+                TOOL_READ,
                 json!({ "path": "multiline_large.txt", "offset": 1, "limit": 1000 }),
             ),
             CancelToken::default(),
@@ -160,14 +161,16 @@ async fn file_read_single_line_over_64kib_without_newlines_and_multiline_respect
     assert!(!multi_out.is_error);
     let multi_text = output_text(&multi_out);
     assert!(
-        multi_text.len() <= MAX_READ_OUTPUT_BYTES,
-        "多行大文件最终返回字节数 {} 超过 65536 上限",
+        multi_text.len() <= DEFAULT_READ_MAX_BYTES
+            && estimate_text_tokens(&multi_text) <= DEFAULT_READ_MAX_TOKENS,
+        "多行大文件最终返回超出 32 KiB / 10k tokens 上限: bytes={}",
         multi_text.len()
     );
     assert!(multi_text.starts_with("1| line-0001:"));
     assert!(
-        multi_text.contains("[已截断：共 1500 行，当前展示第 1-"),
-        "多行大文件应准确报告总行数 1500"
+        multi_text.contains("[truncated: showing lines 1-")
+            && multi_text.contains("of 1500; use offset="),
+        "多行大文件应准确报告总行数 1500 与续读偏移"
     );
 }
 
@@ -226,17 +229,18 @@ async fn file_list_never_follows_outside_or_cyclic_links_junctions_and_hides_den
         "**/*.pem",
         "**/*.key",
     ]);
-    let list_tool = FileListTool::new(config).expect("初始化 file_list 失败");
+    let list_tool = FindTool::new(config.clone()).expect("初始化 find 失败");
+    let grep_tool = GrepTool::new(config).expect("初始化 grep 失败");
 
     let out = list_tool
         .execute(
-            make_call(TOOL_FILE_LIST, json!({ "path": ".", "max_depth": 5 })),
+            make_call(TOOL_FIND, json!({ "path": ".", "depth": 5 })),
             CancelToken::default(),
             agent_core::ToolProgress::noop(),
         )
         .await
-        .expect("file_list 不应因循环软链或禁用目录失败");
-    assert!(!out.is_error, "file_list 应成功完成: {}", output_text(&out));
+        .expect("find 不应因循环软链或禁用目录失败");
+    assert!(!out.is_error, "find 应成功完成: {}", output_text(&out));
 
     let text = output_text(&out);
     let lines: Vec<&str> = text.lines().collect();
@@ -244,32 +248,28 @@ async fn file_list_never_follows_outside_or_cyclic_links_junctions_and_hides_den
     assert!(lines.contains(&"alpha.txt"), "应包含正常文件: {lines:?}");
     assert!(lines.contains(&"real_sub/"), "应包含真实子目录: {lines:?}");
     assert!(
-        lines.contains(&"real_sub/inside_child.txt"),
-        "应递归进入真实子目录: {lines:?}"
+        lines.contains(&"  inside_child.txt"),
+        "应缩进展示真实子目录文件: {lines:?}"
     );
-    assert!(
-        lines.contains(&"link_out [symlink]"),
-        "区外目录软链/Junction 应标注 [symlink]: {lines:?}"
-    );
-    assert!(
-        lines.contains(&"link_in [symlink]"),
-        "区内目录软链/Junction 应标注 [symlink] 且不展开: {lines:?}"
-    );
-    assert!(
-        lines.contains(&"real_sub/loop_parent [symlink]"),
-        "循环软链/Junction 应标注 [symlink] 且不死循环: {lines:?}"
-    );
-    assert!(
-        lines.contains(&"dangling_link [symlink]"),
-        "悬空链接应标注 [symlink] 且不报错: {lines:?}"
-    );
+
+    let grep_out = grep_tool
+        .execute(
+            make_call(TOOL_GREP, json!({ "pattern": "secret|token|db" })),
+            CancelToken::default(),
+            agent_core::ToolProgress::noop(),
+        )
+        .await
+        .expect("grep 不应失败");
+    assert!(!grep_out.is_error);
+    assert_eq!(output_text(&grep_out), "[no matches]");
 
     // 严禁泄露任何区外内容、展开软链子项或禁用目录结构
     for forbidden in [
         "outside_secret.txt",
-        "link_out/",
-        "link_in/inside_child.txt",
-        "loop_parent/",
+        "link_out",
+        "link_in",
+        "loop_parent",
+        "dangling_link",
         ".env",
         "secrets",
         "key.pem",
@@ -278,7 +278,7 @@ async fn file_list_never_follows_outside_or_cyclic_links_junctions_and_hides_den
     ] {
         assert!(
             !text.contains(forbidden),
-            "file_list 输出不得泄露 `{forbidden}`，实际输出:\n{text}"
+            "find 输出不得泄露 `{forbidden}`，实际输出:\n{text}"
         );
     }
 }
@@ -328,10 +328,11 @@ async fn symlink_escape_nonexistent_deep_ancestor_dangling_and_windows_special_p
         let name = tool.definition().name;
         for path in blocked_paths {
             let args = match name.as_str() {
-                TOOL_FILE_WRITE => json!({ "path": path, "content": "pwned" }),
-                TOOL_FILE_EDIT => {
-                    json!({ "path": path, "old_string": "original", "new_string": "pwned" })
+                TOOL_WRITE => json!({ "path": path, "content": "pwned" }),
+                TOOL_EDIT => {
+                    json!({ "path": path, "edits": [{ "old": "original", "new": "pwned" }] })
                 }
+                TOOL_GREP => json!({ "pattern": "x", "path": path }),
                 _ => json!({ "path": path }),
             };
             let out = tool
@@ -359,12 +360,12 @@ async fn symlink_escape_nonexistent_deep_ancestor_dangling_and_windows_special_p
     assert!(!outside.join("escape_new.txt").exists());
 
     // 2. AllowViaApprovalGate 下，悬空软链、不存在尾部穿越、UNC/设备/驱动器相对路径仍无条件拦截
-    let gate_write = FileWriteTool::new(
+    let gate_write = tool_fs::WriteTool::new(
         FsSandboxConfig::new(&workspace)
             .with_outside_workspace(OutsidePolicy::AllowViaApprovalGate),
     )
     .expect("初始化失败");
-    let gate_edit = FileEditTool::new(
+    let gate_edit = tool_fs::EditTool::new(
         FsSandboxConfig::new(&workspace)
             .with_outside_workspace(OutsidePolicy::AllowViaApprovalGate),
     )
@@ -383,7 +384,7 @@ async fn symlink_escape_nonexistent_deep_ancestor_dangling_and_windows_special_p
         let w = gate_write
             .execute(
                 make_call(
-                    TOOL_FILE_WRITE,
+                    TOOL_WRITE,
                     json!({ "path": always_blocked, "content": "x" }),
                 ),
                 CancelToken::default(),
@@ -398,8 +399,8 @@ async fn symlink_escape_nonexistent_deep_ancestor_dangling_and_windows_special_p
         let e = gate_edit
             .execute(
                 make_call(
-                    TOOL_FILE_EDIT,
-                    json!({ "path": always_blocked, "old_string": "a", "new_string": "b" }),
+                    TOOL_EDIT,
+                    json!({ "path": always_blocked, "edits": [{ "old": "a", "new": "b" }] }),
                 ),
                 CancelToken::default(),
                 agent_core::ToolProgress::noop(),
@@ -431,15 +432,15 @@ async fn cancellation_aborts_large_file_read_and_directory_list() {
         }
     }
 
-    let reader = FileReadTool::new(FsSandboxConfig::new(temp.path())).expect("初始化读取工具失败");
-    let lister = FileListTool::new(FsSandboxConfig::new(temp.path())).expect("初始化列举工具失败");
+    let reader = ReadTool::new(FsSandboxConfig::new(temp.path())).expect("初始化读取工具失败");
+    let lister = FindTool::new(FsSandboxConfig::new(temp.path())).expect("初始化查找工具失败");
 
     // 预取消场景直接返回 CoreError::Cancelled
     let read_cancel = CancelSource::new();
     read_cancel.cancel();
     let read_err = reader
         .execute(
-            make_call(TOOL_FILE_READ, json!({ "path": "large.txt" })),
+            make_call(TOOL_READ, json!({ "path": "large.txt" })),
             read_cancel.token(),
             agent_core::ToolProgress::noop(),
         )
@@ -451,7 +452,7 @@ async fn cancellation_aborts_large_file_read_and_directory_list() {
     list_cancel.cancel();
     let list_err = lister
         .execute(
-            make_call(TOOL_FILE_LIST, json!({ "path": ".", "max_depth": 5 })),
+            make_call(TOOL_FIND, json!({ "path": ".", "depth": 5 })),
             list_cancel.token(),
             agent_core::ToolProgress::noop(),
         )
@@ -525,11 +526,10 @@ async fn windows_directory_junction_metadata_behavior_is_classified_as_symlink_n
     assert!(entry_ft.is_symlink());
     assert!(!entry_ft.is_dir());
 
-    let lister =
-        FileListTool::new(FsSandboxConfig::new(&workspace)).expect("初始化 file_list 失败");
+    let lister = FindTool::new(FsSandboxConfig::new(&workspace)).expect("初始化 find 失败");
     let out = lister
         .execute(
-            make_call(TOOL_FILE_LIST, json!({ "path": ".", "max_depth": 5 })),
+            make_call(TOOL_FIND, json!({ "path": ".", "depth": 5 })),
             CancelToken::default(),
             agent_core::ToolProgress::noop(),
         )
@@ -537,6 +537,7 @@ async fn windows_directory_junction_metadata_behavior_is_classified_as_symlink_n
         .expect("列举不应失败");
     assert!(!out.is_error);
     let text = output_text(&out);
-    assert_eq!(text, "win_junction [symlink]");
+    assert_eq!(text, "[empty directory]");
+    assert!(!text.contains("win_junction"));
     assert!(!text.contains("junction_secret.txt"));
 }

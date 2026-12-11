@@ -158,6 +158,18 @@ impl ApprovalPolicyEngine {
                     && checked_keys.insert(spec.key.clone())
                 {
                     checks.push(self.check_single_path_arg(obj, &spec.key, false));
+                } else if let Some(default_val) = &spec.default_value
+                    && checked_keys.insert(spec.key.clone())
+                {
+                    let outcome = apply_denied_path_patterns(
+                        self.path_validator.validate(default_val),
+                        &self.config.denied_path_patterns,
+                    );
+                    checks.push(PathArgCheck {
+                        arg_key: spec.key.clone(),
+                        raw_value: None,
+                        outcome,
+                    });
                 }
             }
             for cmd_spec in &meta.command_args {

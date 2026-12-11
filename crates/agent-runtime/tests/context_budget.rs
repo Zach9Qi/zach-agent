@@ -16,7 +16,7 @@ use agent_runtime::{
     RunFinishedOutcomeDto, SaveProviderProfileInput, SendMessageInput, SetActiveModelInput,
     SetReasoningEffortInput, StreamSink,
 };
-use context_manager::{ContextManagerConfig, ContextManagerPlugin, MICRO_PRUNE_NOTICE_MARKER};
+use context_manager::{ContextManagerConfig, ContextManagerPlugin};
 use provider_anthropic::{AnthropicConfig, AnthropicProvider};
 use provider_openai_chat::{OpenAiChatConfig, OpenAiChatProvider};
 use provider_openai_responses::{OpenAiResponsesConfig, OpenAiResponsesProvider};
@@ -480,7 +480,7 @@ async fn anthropic_model_override_max_output_precedence_and_window_clamp() {
 
 fn parallel_tool_test_tools() -> Vec<ToolDefinition> {
     vec![ToolDefinition {
-        name: "file_read".into(),
+        name: "read".into(),
         description: "读取文件内容".into(),
         input_schema: json!({
             "type": "object",
@@ -532,12 +532,12 @@ fn dirty_parallel_tool_history() -> Vec<Message> {
             content: vec![
                 ContentBlock::ToolUse {
                     id: "old_p1".into(),
-                    name: "file_read".into(),
+                    name: "read".into(),
                     input: json!({ "path": "old1.toml" }),
                 },
                 ContentBlock::ToolUse {
                     id: "old_p2".into(),
-                    name: "file_read".into(),
+                    name: "read".into(),
                     input: json!({ "path": "old2.toml" }),
                 },
             ],
@@ -571,12 +571,12 @@ fn dirty_parallel_tool_history() -> Vec<Message> {
                 },
                 ContentBlock::ToolUse {
                     id: "new_p1".into(),
-                    name: "file_read".into(),
+                    name: "read".into(),
                     input: json!({ "path": "Cargo.toml" }),
                 },
                 ContentBlock::ToolUse {
                     id: "new_p2".into(),
-                    name: "file_read".into(),
+                    name: "read".into(),
                     input: json!({ "path": "README.md" }),
                 },
             ],
@@ -668,8 +668,8 @@ fn pruned_parallel_tool_history_retains_latest_group_and_truncates_oversized_out
     };
     assert!(prepared.telemetry.applied_micro_prune);
     assert!(
-        truncated_text.contains(MICRO_PRUNE_NOTICE_MARKER),
-        "超长工具输出应含第 1 层头尾软保护截断标记，实际={truncated_text:?}"
+        truncated_text.contains("...[内容已按上下文预算截断]"),
+        "当前步 <= 32 KiB 结果免受第 1 层 4 KiB 裁剪，超 800-token 小窗时由末级预算收口，实际={truncated_text:?}"
     );
 }
 

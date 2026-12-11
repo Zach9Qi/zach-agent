@@ -19,7 +19,7 @@ function makeReadStep(id: string, stepIndex: number, paths: string[], extra?: Pa
     stepIndex,
     toolCalls: paths.map((path, idx) => ({
       toolUseId: `${id}:read:${idx}`,
-      toolName: "file_read",
+      toolName: "read",
       arguments: { path },
       output: { content: [{ type: "text", text: `1| content of ${path}` }], isError: false },
       durationMs: 10,
@@ -41,7 +41,7 @@ describe("process-projection（过程叙事流纯函数投影）", () => {
         toolCalls: [
           {
             toolUseId: "tu-list",
-            toolName: "file_list",
+            toolName: "find",
             arguments: { path: "." },
             output: { content: [{ type: "text", text: "src/" }], isError: false },
             durationMs: 12,
@@ -49,7 +49,7 @@ describe("process-projection（过程叙事流纯函数投影）", () => {
           },
           {
             toolUseId: "tu-r1",
-            toolName: "file_read",
+            toolName: "read",
             arguments: { path: "src/app/App.tsx" },
             output: { content: [{ type: "text", text: "1| export function App()" }], isError: false },
             durationMs: 18,
@@ -65,7 +65,7 @@ describe("process-projection（过程叙事流纯函数投影）", () => {
         toolCalls: [
           {
             toolUseId: "tu-r2",
-            toolName: "file_read",
+            toolName: "read",
             arguments: { path: "src/features/chat/StepTimeline.tsx" },
             output: { content: [{ type: "text", text: "1| export function StepTimeline()" }], isError: false },
             durationMs: 25,
@@ -81,8 +81,8 @@ describe("process-projection（过程叙事流纯函数投影）", () => {
         toolCalls: [
           {
             toolUseId: "tu-edit",
-            toolName: "file_edit",
-            arguments: { path: "src/features/chat/StepGroup.tsx", old_string: "a\nb", new_string: "a\nc\nd" },
+            toolName: "edit",
+            arguments: { path: "src/features/chat/StepGroup.tsx", edits: [{ old: "a\nb", new: "a\nc\nd" }] },
             output: { content: [{ type: "text", text: "ok" }], isError: false },
             durationMs: 15,
             status: "completed",
@@ -110,6 +110,42 @@ describe("process-projection（过程叙事流纯函数投影）", () => {
       expect(exploration.totalDurationMs).toBe(55);
       expect(formatExplorationSummary(exploration)).toBe("已查阅 2 个文件、1 个目录");
     }
+
+    const searchSteps: TimelineStep[] = [
+      {
+        id: "s:step:0",
+        stepIndex: 0,
+        toolCalls: [
+          {
+            toolUseId: "tu-grep",
+            toolName: "grep",
+            arguments: { pattern: "search_target" },
+            durationMs: 12,
+            status: "completed",
+          },
+          {
+            toolUseId: "tu-find-glob",
+            toolName: "find",
+            arguments: { pattern: "**/*.ts" },
+            durationMs: 15,
+            status: "completed",
+          },
+          {
+            toolUseId: "tu-read-hit",
+            toolName: "read",
+            arguments: { path: "src/app/App.tsx" },
+            durationMs: 10,
+            status: "completed",
+          },
+        ],
+        status: "completed",
+      },
+    ];
+    const searchBlocks = buildProcessBlocks({ steps: searchSteps, isRunning: false });
+    expect(searchBlocks).toHaveLength(1);
+    if (searchBlocks[0]?.kind === "exploration") {
+      expect(formatExplorationSummary(searchBlocks[0])).toBe("已查阅 1 个文件、2 次搜索");
+    }
   });
 
   it("仅 1 项只读工具且无吸收思考时不套壳为探索簇，直接输出为独立单行 action", () => {
@@ -128,7 +164,7 @@ describe("process-projection（过程叙事流纯函数投影）", () => {
       runId: "r",
       stepIndex: 0,
       toolUseId: "tu-outside",
-      toolName: "file_read",
+      toolName: "read",
       arguments: { path: "/etc/hosts" },
       reason: "路径超出工作区",
       riskLevel: "high",
@@ -142,34 +178,34 @@ describe("process-projection（过程叙事流纯函数投影）", () => {
         toolCalls: [
           {
             toolUseId: "tu-ok1",
-            toolName: "file_read",
+            toolName: "read",
             arguments: { path: "a.ts" },
             durationMs: 5,
             status: "completed",
           },
           {
             toolUseId: "tu-ok2",
-            toolName: "file_read",
-            arguments: { path: "b.ts" },
+            toolName: "grep",
+            arguments: { pattern: "foo", path: "." },
             durationMs: 6,
             status: "completed",
           },
           {
             toolUseId: "tu-outside",
-            toolName: "file_read",
+            toolName: "read",
             arguments: { path: "/etc/hosts" },
             status: "running",
           },
           {
             toolUseId: "tu-err",
-            toolName: "file_read",
+            toolName: "read",
             arguments: { path: "missing.ts" },
             output: { content: [{ type: "text", text: "文件不存在" }], isError: true },
             status: "error",
           },
           {
             toolUseId: "tu-cancel",
-            toolName: "file_read",
+            toolName: "read",
             arguments: { path: "aborted.ts" },
             status: "cancelled",
           },
@@ -226,7 +262,7 @@ describe("process-projection（过程叙事流纯函数投影）", () => {
       steps: [
         {
           ...baseThinking,
-          toolCalls: [{ toolUseId: "tu-1", toolName: "file_read", arguments: { path: "a.ts" }, status: "running" }],
+          toolCalls: [{ toolUseId: "tu-1", toolName: "read", arguments: { path: "a.ts" }, status: "running" }],
         },
       ],
       isRunning: true,
@@ -252,7 +288,7 @@ describe("process-projection（过程叙事流纯函数投影）", () => {
           toolCalls: [
             {
               toolUseId: "na-r3",
-              toolName: "file_read",
+              toolName: "read",
               arguments: { path: "c.ts" },
               durationMs: 9,
               status: "completed",
@@ -277,9 +313,9 @@ describe("process-projection（过程叙事流纯函数投影）", () => {
         toolCalls: [
           {
             toolUseId: "tu-term-1",
-            toolName: "terminal_exec",
+            toolName: "exec",
             arguments: { command: "bun test" },
-            output: { content: [{ type: "text", text: "exit_code: 0\nstdout:\nok\n" }], isError: false },
+            output: { content: [{ type: "text", text: "exit 0\nok\n" }], isError: false },
             durationMs: 500,
             status: "completed",
           },
@@ -313,9 +349,9 @@ describe("process-projection（过程叙事流纯函数投影）", () => {
           toolCalls: [
             {
               toolUseId: "tu-term-1",
-              toolName: "terminal_exec",
+              toolName: "exec",
               arguments: { command: "bun test" },
-              output: { content: [{ type: "text", text: "exit_code: 0\nstdout:\nok\n" }], isError: false },
+              output: { content: [{ type: "text", text: "exit 0\nok\n" }], isError: false },
               durationMs: 500,
               status: "completed",
             },
@@ -339,10 +375,17 @@ describe("process-projection（过程叙事流纯函数投影）", () => {
   });
 
   it("formatEditDiffStats 准确统计增删行数，纯新增/纯删除省略零侧，无差异返回 null", () => {
-    expect(formatEditDiffStats({ old_string: "a\nb\nc", new_string: "a\nx\ny\nc" })).toBe("+2 -1");
-    expect(formatEditDiffStats({ old_string: "a", new_string: "a\nb\nc" })).toBe("+2");
-    expect(formatEditDiffStats({ old_string: "a\nb", new_string: "a" })).toBe("-1");
-    expect(formatEditDiffStats({ old_string: "same", new_string: "same" })).toBeNull();
+    expect(formatEditDiffStats({ edits: [{ old: "a\nb\nc", new: "a\nx\ny\nc" }] })).toBe("+2 -1");
+    expect(
+      formatEditDiffStats({
+        edits: [
+          { old: "a", new: "a\nb" },
+          { old: "c", new: "c\nd" },
+        ],
+      }),
+    ).toBe("+2");
+    expect(formatEditDiffStats({ edits: [{ old: "a\nb", new: "a" }] })).toBe("-1");
+    expect(formatEditDiffStats({ edits: [{ old: "same", new: "same" }] })).toBeNull();
     expect(formatEditDiffStats({ path: "x.ts" })).toBeNull();
   });
 
@@ -369,16 +412,16 @@ describe("process-projection（过程叙事流纯函数投影）", () => {
         toolCalls: [
           {
             toolUseId: "tu-e1",
-            toolName: "file_edit",
-            arguments: { path: "a.ts", old_string: "1", new_string: "2" },
+            toolName: "edit",
+            arguments: { path: "a.ts", edits: [{ old: "1", new: "2" }] },
             durationMs: 10,
             status: "completed",
           },
           {
             toolUseId: "tu-cmd1",
-            toolName: "terminal_exec",
+            toolName: "exec",
             arguments: { command: "bun test" },
-            output: { content: [{ type: "text", text: "exit_code: 1" }], isError: true },
+            output: { content: [{ type: "text", text: "exit 1" }], isError: true },
             durationMs: 400,
             status: "error",
           },
@@ -392,7 +435,7 @@ describe("process-projection（过程叙事流纯函数投影）", () => {
         toolCalls: [
           {
             toolUseId: "tu-e2",
-            toolName: "file_write",
+            toolName: "write",
             arguments: { path: "c.ts", content: "export const c = 1;" },
             durationMs: 8,
             status: "completed",
@@ -428,7 +471,7 @@ describe("process-projection（过程叙事流纯函数投影）", () => {
       runId: "long",
       stepIndex: 1,
       toolUseId: "tu-e1",
-      toolName: "file_edit",
+      toolName: "edit",
       arguments: { path: "a.ts" },
       reason: "需审批",
       riskLevel: "medium",
@@ -450,7 +493,7 @@ describe("process-projection（过程叙事流纯函数投影）", () => {
       runId: "r-ap",
       stepIndex: 0,
       toolUseId: "tu-list",
-      toolName: "file_list",
+      toolName: "find",
       arguments: { path: "." },
       reason: "默认策略",
       riskLevel: "medium",
@@ -462,7 +505,7 @@ describe("process-projection（过程叙事流纯函数投影）", () => {
       runId: "r-ap",
       stepIndex: 0,
       toolUseId: "tu-orphan-approved",
-      toolName: "file_read",
+      toolName: "read",
       arguments: { path: "README.md" },
       reason: "默认策略",
       riskLevel: "medium",
@@ -474,7 +517,7 @@ describe("process-projection（过程叙事流纯函数投影）", () => {
       runId: "r-ap",
       stepIndex: 1,
       toolUseId: "tu-denied",
-      toolName: "file_read",
+      toolName: "read",
       arguments: { path: "/etc/hosts" },
       reason: "越界读取",
       riskLevel: "high",
@@ -486,7 +529,7 @@ describe("process-projection（过程叙事流纯函数投影）", () => {
       runId: "r-ap",
       stepIndex: 1,
       toolUseId: "tu-aborted-running",
-      toolName: "file_read",
+      toolName: "read",
       arguments: { path: "notes.md" },
       reason: "读取需审批",
       riskLevel: "medium",
@@ -499,7 +542,7 @@ describe("process-projection（过程叙事流纯函数投影）", () => {
         toolCalls: [
           {
             toolUseId: "tu-list",
-            toolName: "file_list",
+            toolName: "find",
             arguments: { path: "." },
             durationMs: 20,
             status: "completed",
@@ -513,20 +556,20 @@ describe("process-projection（过程叙事流纯函数投影）", () => {
         toolCalls: [
           {
             toolUseId: "tu-read",
-            toolName: "file_read",
+            toolName: "read",
             arguments: { path: "Cargo.toml" },
             durationMs: 4,
             status: "completed",
           },
           {
             toolUseId: "tu-denied",
-            toolName: "file_read",
+            toolName: "read",
             arguments: { path: "/etc/hosts" },
             status: "running",
           },
           {
             toolUseId: "tu-aborted-running",
-            toolName: "file_read",
+            toolName: "read",
             arguments: { path: "notes.md" },
             startedAtMs: 1000,
             pausedAtMs: 1200,
@@ -546,7 +589,7 @@ describe("process-projection（过程叙事流纯函数投影）", () => {
       ]),
     });
 
-    // 已批准的 file_list 与相邻 file_read 合并为同一探索簇，approvedTrailing 不打断探索簇也不产生空块，
+    // 已批准的 find 与相邻 read 合并为同一探索簇，approvedTrailing 不打断探索簇也不产生空块，
     // 被拒绝与审批已中止（即便 call.status 仍为 running）的只读调用均独立露出，不丢失中止上下文。
     expect(blocks.map((b) => b.kind)).toEqual(["exploration", "action", "action"]);
     if (blocks[0]?.kind === "exploration") {

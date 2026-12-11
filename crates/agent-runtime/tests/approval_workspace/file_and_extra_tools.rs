@@ -31,23 +31,15 @@ async fn file_policy_enforces_auto_allow_denied_env_outside_high_risk_and_sessio
     fs::write(ws1.join(".env"), "API_SECRET=topsecret").expect("写入 .env 失败");
 
     let (base_url, _) = spawn_sse_server(vec![
-        anthropic_sse_tool_use("t1", "file_read", json!({ "path": "README.md" })),
-        anthropic_sse_tool_use("t2", "file_read", json!({ "path": ".env" })),
+        anthropic_sse_tool_use("t1", "read", json!({ "path": "README.md" })),
+        anthropic_sse_tool_use("t2", "read", json!({ "path": ".env" })),
         anthropic_sse_tool_use(
             "t3",
-            "file_read",
+            "read",
             json!({ "path": outside_file.to_string_lossy() }),
         ),
-        anthropic_sse_tool_use(
-            "t4",
-            "file_write",
-            json!({ "path": "a.txt", "content": "A" }),
-        ),
-        anthropic_sse_tool_use(
-            "t5",
-            "file_write",
-            json!({ "path": "b.txt", "content": "B" }),
-        ),
+        anthropic_sse_tool_use("t4", "write", json!({ "path": "a.txt", "content": "A" })),
+        anthropic_sse_tool_use("t5", "write", json!({ "path": "b.txt", "content": "B" })),
         anthropic_sse_text("turn1 ok"),
     ])
     .await;
@@ -78,7 +70,7 @@ async fn file_policy_enforces_auto_allow_denied_env_outside_high_risk_and_sessio
             ..
         } => {
             assert_eq!(tool_use_id, "t3");
-            assert_eq!(tool_name, "file_read");
+            assert_eq!(tool_name, "read");
             assert_eq!(*risk_level, ApprovalRiskLevelDto::High);
         }
         other => panic!("预期高风险审批事件，实际：{other:?}"),
@@ -120,7 +112,7 @@ async fn file_policy_enforces_auto_allow_denied_env_outside_high_risk_and_sessio
             tool_name,
             risk_level: ApprovalRiskLevelDto::Medium,
             ..
-        } if tool_use_id == "t4" && tool_name == "file_write"
+        } if tool_use_id == "t4" && tool_name == "write"
     ));
     assert!(resolve_approval(
         &runtime,
@@ -159,23 +151,11 @@ async fn file_policy_always_rules_isolate_sessions_and_clear_on_delete_or_worksp
     let ws2 = tmp.subdir("ws2");
 
     let (base_url, _) = spawn_sse_server(vec![
-        anthropic_sse_tool_use(
-            "t1",
-            "file_write",
-            json!({ "path": "a.txt", "content": "A" }),
-        ),
+        anthropic_sse_tool_use("t1", "write", json!({ "path": "a.txt", "content": "A" })),
         anthropic_sse_text("turn1 ok"),
-        anthropic_sse_tool_use(
-            "t7",
-            "file_write",
-            json!({ "path": "d.txt", "content": "D" }),
-        ),
+        anthropic_sse_tool_use("t7", "write", json!({ "path": "d.txt", "content": "D" })),
         anthropic_sse_text("turn2 ok"),
-        anthropic_sse_tool_use(
-            "t6",
-            "file_write",
-            json!({ "path": "c.txt", "content": "C" }),
-        ),
+        anthropic_sse_tool_use("t6", "write", json!({ "path": "c.txt", "content": "C" })),
         anthropic_sse_text("turn3 ok"),
     ])
     .await;

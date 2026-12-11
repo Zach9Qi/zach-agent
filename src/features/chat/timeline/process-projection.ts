@@ -3,7 +3,7 @@
 // 零 React/DOM 依赖，保持严格单向 DAG（G-02）。
 
 import { diffLines } from "@/lib/line-diff";
-import { asArgRecord } from "@/shared/builtin-tools";
+import { asArgRecord, parseEditOps } from "@/shared/builtin-tools";
 import type { ApprovalCardItem, TimelineStep, TimelineToolCall } from "@/types/ui-chat";
 
 import {
@@ -16,8 +16,19 @@ import {
 export const RECENT_VISIBLE_BLOCKS = 6;
 export const MIN_FOLDED_PREFIX_BLOCKS = 4;
 
-const EXPLORATION_TOOLS = new Set(["file_read", "file_list"]);
-const MUTATION_TOOLS = new Set(["file_edit", "file_write"]);
+const EXPLORATION_TOOLS = new Set(["read", "grep", "find"]);
+const MUTATION_TOOLS = new Set(["edit", "write"]);
+
+function classifyExplorationCall(call: TimelineToolCall): "file" | "dir" | "search" {
+  if (call.toolName === "grep") return "search";
+  if (call.toolName === "find") {
+    const record = asArgRecord(call.arguments);
+    return record && typeof record.pattern === "string" && record.pattern.length > 0
+      ? "search"
+      : "dir";
+  }
+  return "file";
+}
 
 export interface ProcessExplorationItem {
   key: string;
@@ -270,35 +281,37 @@ export function formatExplorationSummary(
 ): string {
   let fileCount = 0;
   let dirCount = 0;
+  let searchCount = 0;
   for (const item of block.items) {
-    if (item.call.toolName === "file_list") {
-      dirCount += 1;
-    } else {
-      fileCount += 1;
-    }
+    const kind = classifyExplorationCall(item.call);
+    if (kind === "dir") dirCount += 1;
+    else if (kind === "search") searchCount += 1;
+    else fileCount += 1;
   }
   const hasRunning = block.items.some((item) => item.call.status === "running");
   const verb = hasRunning ? "正在查阅" : "已查阅";
   const parts: string[] = [];
   if (fileCount > 0) parts.push(`${fileCount} 个文件`);
   if (dirCount > 0) parts.push(`${dirCount} 个目录`);
+  if (searchCount > 0) parts.push(`${searchCount} 次搜索`);
   return `${verb} ${parts.join("、")}`;
 }
 
-/** 为 file_edit 入参提取中性灰阶行变更统计（如 `+12 -4`、`+3`、`-2`），无法 diff 或无变更返回 null。 */
+/** 为 edit 入参提取中性灰阶行变更统计（如 `+12 -4`、`+3`、`-2`），无法 diff 或无变更返回 null。 */
 export function formatEditDiffStats(args: unknown): string | null {
   const record = asArgRecord(args);
   if (!record) return null;
-  const oldString = record.old_string;
-  const newString = record.new_string;
-  if (typeof oldString !== "string" || typeof newString !== "string") return null;
-  const lines = diffLines(oldString, newString);
-  if (!lines) return null;
+  const ops = parseEditOps(record);
+  if (ops.length === 0) return null;
   let added = 0;
   let removed = 0;
-  for (const line of lines) {
-    if (line.kind === "add") added += 1;
-    else if (line.kind === "del") removed += 1;
+  for (const op of ops) {
+    const lines = diffLines(op.old, op.new);
+    if (!lines) return null;
+    for (const line of lines) {
+      if (line.kind === "add") added += 1;
+      else if (line.kind === "del") removed += 1;
+    }
   }
   if (added === 0 && removed === 0) return null;
   const parts: string[] = [];
@@ -356,6 +369,7 @@ export function splitProcessBlocksForFolding(
 export function formatFoldedPrefixSummary(folded: readonly ProcessBlock[]): string {
   let readFiles = 0;
   let listedDirs = 0;
+  let searches = 0;
   let editedFiles = 0;
   let commands = 0;
   let otherTools = 0;
@@ -363,10 +377,13 @@ export function formatFoldedPrefixSummary(folded: readonly ProcessBlock[]): stri
 
   function countTool(call: TimelineToolCall): void {
     if (call.status === "error") failures += 1;
-    if (call.toolName === "file_read") readFiles += 1;
-    else if (call.toolName === "file_list") listedDirs += 1;
-    else if (MUTATION_TOOLS.has(call.toolName)) editedFiles += 1;
-    else if (call.toolName === "terminal_exec") commands += 1;
+    if (EXPLORATION_TOOLS.has(call.toolName)) {
+      const kind = classifyExplorationCall(call);
+      if (kind === "dir") listedDirs += 1;
+      else if (kind === "search") searches += 1;
+      else readFiles += 1;
+    } else if (MUTATION_TOOLS.has(call.toolName)) editedFiles += 1;
+    else if (call.toolName === "exec") commands += 1;
     else otherTools += 1;
   }
 
@@ -381,12 +398,12 @@ export function formatFoldedPrefixSummary(folded: readonly ProcessBlock[]): stri
   }
 
   const parts: string[] = [];
-  if (readFiles > 0 && listedDirs > 0) {
-    parts.push(`查阅 ${readFiles} 个文件、${listedDirs} 个目录`);
-  } else if (readFiles > 0) {
-    parts.push(`查阅 ${readFiles} 个文件`);
-  } else if (listedDirs > 0) {
-    parts.push(`列出 ${listedDirs} 个目录`);
+  const exploreParts: string[] = [];
+  if (readFiles > 0) exploreParts.push(`查阅 ${readFiles} 个文件`);
+  if (listedDirs > 0) exploreParts.push(`${readFiles > 0 ? "" : "列出 "}${listedDirs} 个目录`);
+  if (searches > 0) exploreParts.push(`${readFiles > 0 || listedDirs > 0 ? "" : "搜索 "}${searches} 次搜索`);
+  if (exploreParts.length > 0) {
+    parts.push(exploreParts.join("、"));
   }
   if (editedFiles > 0) parts.push(`修改 ${editedFiles} 个文件`);
   if (commands > 0) parts.push(`运行 ${commands} 次命令`);

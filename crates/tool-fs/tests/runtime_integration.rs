@@ -32,16 +32,17 @@ use futures_core::Stream;
 use serde_json::{Value, json};
 use tempfile::TempDir;
 use tool_fs::{
-    FsSandboxConfig, OutsidePolicy, TOOL_FILE_EDIT, TOOL_FILE_LIST, TOOL_FILE_READ,
-    TOOL_FILE_WRITE, builtin_fs_tools,
+    FsSandboxConfig, OutsidePolicy, TOOL_EDIT, TOOL_FIND, TOOL_GREP, TOOL_READ, TOOL_WRITE,
+    builtin_fs_tools,
 };
 
 fn fs_path_tool_specs() -> Vec<PathToolSpec> {
     vec![
-        PathToolSpec::required(TOOL_FILE_READ, ["path"]),
-        PathToolSpec::required(TOOL_FILE_WRITE, ["path"]),
-        PathToolSpec::required(TOOL_FILE_EDIT, ["path"]),
-        PathToolSpec::required(TOOL_FILE_LIST, ["path"]),
+        PathToolSpec::required(TOOL_READ, ["path"]),
+        PathToolSpec::required(TOOL_WRITE, ["path"]),
+        PathToolSpec::required(TOOL_EDIT, ["path"]),
+        PathToolSpec::required(TOOL_GREP, ["path"]),
+        PathToolSpec::required(TOOL_FIND, ["path"]),
     ]
 }
 
@@ -193,13 +194,13 @@ fn build_runtime(
     for pat in &denied {
         policy_config = policy_config.with_denied_path_pattern(pat.clone());
     }
-    // 对齐 ADR-0012 第 4 节默认基线：仅工作区内 file_read / file_list 自动放行
+    // 默认基线：仅工作区内 read / find / grep 自动放行
     policy_config = policy_config
         .with_rule(PolicyRule {
             id: "allow-inside-read".into(),
             effect: PolicyEffect::Allow,
             matcher: RuleMatcher {
-                tool_name: Some(TOOL_FILE_READ.into()),
+                tool_name: Some(TOOL_READ.into()),
                 workspace_boundary: WorkspaceBoundary::InsideWorkspace,
                 path_pattern: None,
                 command_pattern: None,
@@ -207,15 +208,26 @@ fn build_runtime(
             reason: "工作区内读取自动放行".into(),
         })
         .with_rule(PolicyRule {
-            id: "allow-inside-list".into(),
+            id: "allow-inside-find".into(),
             effect: PolicyEffect::Allow,
             matcher: RuleMatcher {
-                tool_name: Some(TOOL_FILE_LIST.into()),
+                tool_name: Some(TOOL_FIND.into()),
                 workspace_boundary: WorkspaceBoundary::InsideWorkspace,
                 path_pattern: None,
                 command_pattern: None,
             },
-            reason: "工作区内目录列举自动放行".into(),
+            reason: "工作区内目录查找自动放行".into(),
+        })
+        .with_rule(PolicyRule {
+            id: "allow-inside-grep".into(),
+            effect: PolicyEffect::Allow,
+            matcher: RuleMatcher {
+                tool_name: Some(TOOL_GREP.into()),
+                workspace_boundary: WorkspaceBoundary::InsideWorkspace,
+                path_pattern: None,
+                command_pattern: None,
+            },
+            reason: "工作区内文本搜索自动放行".into(),
         });
 
     let engine = Arc::new(ApprovalPolicyEngine::new(policy_config).expect("初始化策略引擎失败"));
@@ -288,36 +300,28 @@ async fn runtime_auto_allows_workspace_read_and_hard_denies_bypass_broker() {
     create_dangling_link(&workspace.join("dangling"), &scratch);
 
     let provider = ScriptedProvider::new(vec![
-        tool_use_turn(
-            "call_read_ok",
-            TOOL_FILE_READ,
-            &json!({ "path": "readme.md" }),
-        ),
-        tool_use_turn("call_deny_empty", TOOL_FILE_READ, &json!({ "path": "" })),
-        tool_use_turn(
-            "call_deny_nul",
-            TOOL_FILE_READ,
-            &json!({ "path": "a\0b.txt" }),
-        ),
+        tool_use_turn("call_read_ok", TOOL_READ, &json!({ "path": "readme.md" })),
+        tool_use_turn("call_deny_empty", TOOL_READ, &json!({ "path": "" })),
+        tool_use_turn("call_deny_nul", TOOL_READ, &json!({ "path": "a\0b.txt" })),
         tool_use_turn(
             "call_deny_drive",
-            TOOL_FILE_READ,
+            TOOL_READ,
             &json!({ "path": "C:rel.txt" }),
         ),
         tool_use_turn(
             "call_deny_unc",
-            TOOL_FILE_READ,
+            TOOL_READ,
             &json!({ "path": r"\\server\share\x" }),
         ),
         tool_use_turn(
             "call_deny_dev",
-            TOOL_FILE_READ,
+            TOOL_READ,
             &json!({ "path": r"\\.\PhysicalDrive0" }),
         ),
-        tool_use_turn("call_deny_env", TOOL_FILE_READ, &json!({ "path": ".env" })),
+        tool_use_turn("call_deny_env", TOOL_READ, &json!({ "path": ".env" })),
         tool_use_turn(
             "call_dangling",
-            TOOL_FILE_WRITE,
+            TOOL_WRITE,
             &json!({ "path": "dangling/new.txt", "content": "should-fail" }),
         ),
         final_text_turn("done"),
@@ -419,12 +423,12 @@ async fn runtime_outside_workspace_write_and_read_succeed_after_broker_approve()
     let provider = ScriptedProvider::new(vec![
         tool_use_turn(
             "call_out_write",
-            TOOL_FILE_WRITE,
+            TOOL_WRITE,
             &json!({ "path": "../outside/approved.txt", "content": "approved-body\n" }),
         ),
         tool_use_turn(
             "call_out_read",
-            TOOL_FILE_READ,
+            TOOL_READ,
             &json!({ "path": "../outside/approved.txt" }),
         ),
         final_text_turn("outside-ok"),
@@ -496,16 +500,15 @@ async fn runtime_outside_workspace_write_and_edit_skipped_after_broker_deny() {
     let provider = ScriptedProvider::new(vec![
         tool_use_turn(
             "call_deny_write",
-            TOOL_FILE_WRITE,
+            TOOL_WRITE,
             &json!({ "path": "../outside/protected.txt", "content": "overwritten" }),
         ),
         tool_use_turn(
             "call_deny_edit",
-            TOOL_FILE_EDIT,
+            TOOL_EDIT,
             &json!({
                 "path": "../outside/protected.txt",
-                "old_string": "original",
-                "new_string": "mutated"
+                "edits": [{ "old": "original", "new": "mutated" }]
             }),
         ),
         final_text_turn("denied-safely"),
@@ -574,7 +577,7 @@ async fn runtime_cancellation_during_approval_and_tool_execution_returns_cancell
     // 1. 审批挂起期间取消：立即返回 Cancelled、清理槽位且不写文件
     let provider = ScriptedProvider::new(vec![tool_use_turn(
         "call_cancel_approval",
-        TOOL_FILE_WRITE,
+        TOOL_WRITE,
         &json!({ "path": "../outside/never_written.txt", "content": "nope" }),
     )]);
     let broker = Arc::new(ApprovalBroker::new());
@@ -615,7 +618,7 @@ async fn runtime_cancellation_during_approval_and_tool_execution_returns_cancell
     let exec_cancel_trigger = exec_cancel.clone();
     let provider2 = ScriptedProvider::new(vec![tool_use_turn(
         "call_cancel_exec",
-        TOOL_FILE_READ,
+        TOOL_READ,
         &json!({ "path": "big_for_cancel.txt" }),
     )]);
     let runtime2 = build_runtime(&workspace, provider2, Arc::new(ApprovalBroker::new()));

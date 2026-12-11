@@ -252,6 +252,7 @@ export function StepGroup({
                   step={leadRow.step}
                   nowMs={nowMs}
                   stepAwaitingApproval={stepAwaitingApproval}
+                  suppressHeaderDuplicates
                 />
               )}
             </ul>

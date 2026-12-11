@@ -1,419 +1,529 @@
-//! `file_edit` 内置工具：精确局部替换文本内容（目标文件上限 2 MiB，拒绝二进制与非 UTF-8，
-//! 未命中或多处命中未开启 `replace_all` 时不写磁盘，写回前二次核对路径安全）。
-
-use std::fs::{File, OpenOptions};
+use std::fs::{self, File};
 use std::io::{Read, Write};
 use std::path::Path;
 use std::sync::Arc;
 
 use agent_core::{
-    BoxFuture, CancelToken, CoreError, FileSnapshotPreState, PathArgAccess, PathArgSpec,
-    SessionAlwaysScope, Tool, ToolCallContext, ToolDefinition, ToolOutput, ToolPolicyMetadata,
+    CancelToken, CoreError, FileSnapshotPreState, PathArgAccess, PathArgSpec, SessionAlwaysScope,
+    Tool, ToolCallContext, ToolDefinition, ToolOutput, ToolPolicyMetadata, ToolProgress,
+    ToolResultContent,
 };
-use serde_json::json;
-use workspace_sandbox::SandboxError;
+use serde_json::{Value, json};
+use similar::TextDiff;
 
-use crate::sandbox::{
-    FsSandbox, FsSandboxConfig, err_text, ok_text, optional_bool, parse_object, required_string,
-    run_blocking_cancellable,
+use crate::diff::{build_display_diff_json, format_edit_model_output};
+use crate::helpers::{
+    count_lines, display_rel_or_abs, err_text, normalize_to_lf, optional_bool, parse_object,
+    reject_unknown_keys, required_string, run_blocking_cancellable, truncate_single_line_chars,
 };
-use crate::{MAX_EDIT_FILE_BYTES, TOOL_FILE_EDIT};
+use crate::sandbox::FsSandbox;
+use crate::{FsSandboxConfig, SandboxError, TOOL_EDIT};
 
-const EDIT_READ_CHUNK_BYTES: usize = 8 * 1024;
+/// `edit` 支持编辑的最大单文件字节数（2 MiB）。
+pub const MAX_EDIT_FILE_BYTES: usize = 2 * 1024 * 1024;
+/// `edit` 返回给模型的紧凑 Diff 最大字节数（8 KiB）。
+pub const MAX_EDIT_MODEL_DIFF_BYTES: usize = 8 * 1024;
 
-/// 精确局部编辑工作区 UTF-8 文本文件的内置工具。
 #[derive(Debug, Clone)]
-pub struct FileEditTool {
+struct EditOperation {
+    old: String,
+    new: String,
+    all: bool,
+}
+
+/// 原子性执行单文件多段 `edits[]` 替换，内置 BOM/CRLF 保留与行尾空白容错匹配。
+pub struct EditTool {
     sandbox: Arc<FsSandbox>,
 }
 
-impl FileEditTool {
-    /// 以独立配置构造 `file_edit` 工具实例。
-    pub fn new(config: FsSandboxConfig) -> Result<Self, SandboxError> {
-        Ok(Self {
-            sandbox: Arc::new(FsSandbox::new(config)?),
-        })
-    }
-
-    pub(crate) fn from_sandbox(sandbox: Arc<FsSandbox>) -> Self {
-        Self { sandbox }
-    }
-
-    /// 返回 `file_edit` 的声明式审批策略元数据。
-    #[must_use]
-    pub fn policy_metadata_spec() -> ToolPolicyMetadata {
-        ToolPolicyMetadata::declared(
-            vec![PathArgSpec::required("path", PathArgAccess::Write)],
-            Vec::new(),
-            SessionAlwaysScope::WorkspacePath,
-        )
+impl std::fmt::Debug for EditTool {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("EditTool").finish_non_exhaustive()
     }
 }
 
-impl Tool for FileEditTool {
+impl EditTool {
+    pub fn new(config: FsSandboxConfig) -> Result<Self, SandboxError> {
+        Ok(Self::with_sandbox(Arc::new(FsSandbox::new(config)?)))
+    }
+
+    #[must_use]
+    pub(crate) fn with_sandbox(sandbox: Arc<FsSandbox>) -> Self {
+        Self { sandbox }
+    }
+}
+
+impl Tool for EditTool {
     fn definition(&self) -> ToolDefinition {
         ToolDefinition {
-            name: TOOL_FILE_EDIT.to_owned(),
-            description: "在工作区 UTF-8 文本文件中按精确字符串局部替换内容（目标文件上限 2 MiB，默认仅允许唯一命中，避免误改）".to_owned(),
+            name: TOOL_EDIT.to_owned(),
+            description: "Replace exact text in a UTF-8 file. Supports multiple sequential edits[] atomically."
+                .to_owned(),
             input_schema: json!({
                 "type": "object",
                 "properties": {
                     "path": {
                         "type": "string",
-                        "description": "相对于工作区根目录的文件路径或工作区内绝对路径"
+                        "description": "File path (workspace-relative or absolute)."
                     },
-                    "old_string": {
-                        "type": "string",
-                        "minLength": 1,
-                        "description": "待替换的精确原始文本片段（不能为空）"
-                    },
-                    "new_string": {
-                        "type": "string",
-                        "description": "替换后的新文本片段"
-                    },
-                    "replace_all": {
-                        "type": "boolean",
-                        "description": "是否替换全部命中项（默认 false）"
+                    "edits": {
+                        "type": "array",
+                        "minItems": 1,
+                        "description": "Sequential edits applied in order.",
+                        "items": {
+                            "type": "object",
+                            "properties": {
+                                "old": {
+                                    "type": "string",
+                                    "minLength": 1,
+                                    "description": "Text to locate in the file."
+                                },
+                                "new": {
+                                    "type": "string",
+                                    "description": "Replacement text."
+                                },
+                                "all": {
+                                    "type": "boolean",
+                                    "description": "Replace all occurrences instead of requiring a unique match."
+                                }
+                            },
+                            "required": ["old", "new"],
+                            "additionalProperties": false
+                        }
                     }
                 },
-                "required": ["path", "old_string", "new_string"]
+                "required": ["path", "edits"],
+                "additionalProperties": false
             }),
             strict: None,
         }
     }
 
     fn policy_metadata(&self) -> ToolPolicyMetadata {
-        Self::policy_metadata_spec()
+        ToolPolicyMetadata::declared(
+            vec![PathArgSpec::required("path", PathArgAccess::Write)],
+            Vec::new(),
+            SessionAlwaysScope::WorkspacePath,
+        )
     }
 
     fn execute(
         &self,
         call: ToolCallContext,
         cancel: CancelToken,
-        _progress: agent_core::ToolProgress,
-    ) -> BoxFuture<'_, Result<ToolOutput, CoreError>> {
+        _progress: ToolProgress,
+    ) -> agent_core::BoxFuture<'_, Result<ToolOutput, CoreError>> {
         let sandbox = Arc::clone(&self.sandbox);
         Box::pin(async move {
-            if cancel.is_cancelled() {
-                return Err(CoreError::Cancelled);
+            let obj = match parse_object(&call.arguments) {
+                Ok(obj) => obj,
+                Err(msg) => return Ok(err_text(msg)),
+            };
+            if let Err(msg) = reject_unknown_keys(obj, &["path", "edits"], TOOL_EDIT) {
+                return Ok(err_text(msg));
             }
-
-            let parsed = match parse_edit_args(&call.arguments) {
-                Ok(p) => p,
+            let raw_path = match required_string(obj, "path") {
+                Ok(v) => v.to_owned(),
+                Err(msg) => return Ok(err_text(msg)),
+            };
+            let edits = match parse_edit_operations(obj.get("edits")) {
+                Ok(ops) => ops,
                 Err(msg) => return Ok(err_text(msg)),
             };
 
-            run_blocking_cancellable(cancel, move |token| {
-                execute_edit_sync(&sandbox, &parsed, &token)
+            run_blocking_cancellable(cancel, move |worker_cancel| {
+                execute_edit_sync(&sandbox, &raw_path, &edits, &worker_cancel)
             })
             .await
         })
     }
 }
 
-struct EditArgs {
-    path: String,
-    old_string: String,
-    new_string: String,
-    replace_all: bool,
-}
-
-fn parse_edit_args(args: &serde_json::Value) -> Result<EditArgs, String> {
-    let obj = parse_object(args)?;
-    let path = required_string(obj, "path")?.to_owned();
-    let old_string = required_string(obj, "old_string")?.to_owned();
-    if old_string.is_empty() {
-        return Err("参数 `old_string` 不能为空字符串".to_owned());
+fn parse_edit_operations(raw: Option<&Value>) -> Result<Vec<EditOperation>, String> {
+    let Some(arr) = raw.and_then(Value::as_array) else {
+        return Err("missing or invalid array parameter `edits`".to_owned());
+    };
+    if arr.is_empty() {
+        return Err("parameter `edits` must contain at least 1 edit".to_owned());
     }
-    let new_string = required_string(obj, "new_string")?.to_owned();
-    let replace_all = optional_bool(obj, "replace_all", false)?;
-    Ok(EditArgs {
-        path,
-        old_string,
-        new_string,
-        replace_all,
-    })
+    let mut ops = Vec::with_capacity(arr.len());
+    for (idx, item) in arr.iter().enumerate() {
+        let Some(obj) = item.as_object() else {
+            return Err(format!("edits[{idx}] must be an object"));
+        };
+        reject_unknown_keys(obj, &["old", "new", "all"], TOOL_EDIT)
+            .map_err(|msg| format!("edits[{idx}]: {msg}"))?;
+        let old = required_string(obj, "old").map_err(|msg| format!("edits[{idx}]: {msg}"))?;
+        if old.is_empty() {
+            return Err(format!("edits[{idx}]: `old` cannot be empty"));
+        }
+        let new = required_string(obj, "new").map_err(|msg| format!("edits[{idx}]: {msg}"))?;
+        let all = optional_bool(obj, "all", false).map_err(|msg| format!("edits[{idx}]: {msg}"))?;
+        ops.push(EditOperation {
+            old: old.to_owned(),
+            new: new.to_owned(),
+            all,
+        });
+    }
+    Ok(ops)
 }
 
 fn execute_edit_sync(
     sandbox: &FsSandbox,
-    args: &EditArgs,
+    raw_path: &str,
+    edits: &[EditOperation],
     cancel: &CancelToken,
 ) -> Result<ToolOutput, CoreError> {
-    if cancel.is_cancelled() {
-        return Err(CoreError::Cancelled);
-    }
-
-    let target = match sandbox.resolve_path(&args.path) {
+    let target = match sandbox.resolve_path(raw_path) {
         Ok(t) => t,
-        Err(reason) => return Ok(err_text(reason)),
+        Err(msg) => return Ok(err_text(msg)),
     };
-
-    let (canon, meta) = match sandbox.verify_existing_file(&target) {
-        Ok(ok) => ok,
-        Err(reason) => return Ok(err_text(reason)),
+    if let Err(msg) = sandbox.verify_writable(&target) {
+        return Ok(err_text(msg));
+    }
+    let (file_path, meta) = match sandbox.verify_existing_file(&target) {
+        Ok(v) => v,
+        Err(msg) => return Ok(err_text(msg)),
     };
+    let rel = display_rel_or_abs(target.relative_path.as_deref(), &file_path);
 
     if meta.len() > MAX_EDIT_FILE_BYTES as u64 {
         return Ok(err_text(format!(
-            "目标文件大小 {} 字节超过 2 MiB（{} 字节）上限，已拒绝编辑",
-            meta.len(),
-            MAX_EDIT_FILE_BYTES
+            "file exceeds {MAX_EDIT_FILE_BYTES}B edit limit ({}B): {rel}",
+            meta.len()
         )));
     }
 
-    let mut file = match File::open(&canon) {
-        Ok(f) => f,
-        Err(err) => {
-            return Ok(err_text(format!(
-                "无法打开目标文件 `{}`: {err}",
-                target.path.display()
-            )));
+    let raw_bytes = match read_file_bytes_limited(&file_path, MAX_EDIT_FILE_BYTES, cancel)? {
+        Ok(b) => b,
+        Err(msg) => return Ok(err_text(format!("{msg}: {rel}"))),
+    };
+    let raw_text = match std::str::from_utf8(&raw_bytes) {
+        Ok(s) => s,
+        Err(_) => return Ok(err_text(format!("file is not valid UTF-8: {rel}"))),
+    };
+
+    let has_bom = raw_text.starts_with('\u{FEFF}');
+    let without_bom = raw_text.strip_prefix('\u{FEFF}').unwrap_or(raw_text);
+    let uses_crlf = detect_uses_crlf(without_bom);
+    let before_lf = normalize_to_lf(without_bom);
+
+    let mut working_lf = before_lf.clone();
+    for (idx, op) in edits.iter().enumerate() {
+        if cancel.is_cancelled() {
+            return Err(CoreError::Cancelled);
         }
-    };
-
-    // 读取阶段同样实施硬上限与取消检查，防止并发增长文件耗尽内存
-    let raw_bytes = match read_bounded_edit_bytes(&mut file, &target.path, meta.len(), cancel)? {
-        BoundedReadOutcome::Bytes(bytes) => bytes,
-        BoundedReadOutcome::ErrorOutput(out) => return Ok(out),
-    };
-    drop(file);
-
-    if raw_bytes.contains(&0) {
-        return Ok(err_text(format!(
-            "文件 `{}` 包含空字节 (\\0)，判定为二进制文件并拒绝编辑",
-            target.path.display()
-        )));
-    }
-
-    let original = match String::from_utf8(raw_bytes) {
-        Ok(text) => text,
-        Err(_) => {
-            return Ok(err_text(format!(
-                "文件 `{}` 不是有效的 UTF-8 文本文件，已拒绝编辑",
-                target.path.display()
-            )));
+        let old_lf = normalize_to_lf(&op.old);
+        let new_lf = normalize_to_lf(&op.new);
+        match apply_single_edit(&working_lf, &old_lf, &new_lf, op.all) {
+            Ok(updated) => working_lf = updated,
+            Err(reason) => {
+                return Ok(err_text(format!("edits[{idx}] failed in {rel}: {reason}")));
+            }
         }
-    };
-
-    let match_count = original.matches(&args.old_string).count();
-    if match_count == 0 {
-        return Ok(err_text(format!(
-            "未在文件 `{}` 中找到指定的 old_string，未做任何修改",
-            target.path.display()
-        )));
     }
-    if match_count > 1 && !args.replace_all {
-        return Ok(err_text(format!(
-            "old_string 在文件 `{}` 中匹配到 {match_count} 处，请提供更长上下文以唯一确定目标，或设置 replace_all: true",
-            target.path.display()
-        )));
-    }
-
-    let replaced_count = if args.replace_all { match_count } else { 1 };
-    let removed_bytes = args.old_string.len().saturating_mul(replaced_count);
-    let Some(added_bytes) = args.new_string.len().checked_mul(replaced_count) else {
-        return Ok(err_text(format!(
-            "编辑后文件内容将超过 2 MiB（{} 字节）上限，已拒绝编辑",
-            MAX_EDIT_FILE_BYTES
-        )));
-    };
-    let final_len = original
-        .len()
-        .saturating_sub(removed_bytes)
-        .saturating_add(added_bytes);
-    if final_len > MAX_EDIT_FILE_BYTES {
-        return Ok(err_text(format!(
-            "编辑后文件内容大小 {} 字节超过 2 MiB（{} 字节）上限，已拒绝编辑",
-            final_len, MAX_EDIT_FILE_BYTES
-        )));
-    }
-
-    let updated = if args.replace_all {
-        original.replace(&args.old_string, &args.new_string)
-    } else {
-        original.replacen(&args.old_string, &args.new_string, 1)
-    };
 
     if cancel.is_cancelled() {
         return Err(CoreError::Cancelled);
     }
 
-    // 写回前二次核对路径安全，缩小读-改-写之间的 TOCTOU 窗口
-    let final_path = match sandbox.verify_before_write(&target) {
-        Ok(p) => p,
-        Err(reason) => return Ok(err_text(reason)),
+    let final_body = if uses_crlf {
+        working_lf.replace('\n', "\r\n")
+    } else {
+        working_lf.clone()
+    };
+    let final_text = if has_bom {
+        format!("\u{FEFF}{final_body}")
+    } else {
+        final_body
     };
 
-    let mut out_file = match OpenOptions::new()
-        .write(true)
-        .truncate(true)
-        .open(&final_path)
-    {
-        Ok(f) => f,
-        Err(err) => {
-            return Ok(err_text(format!(
-                "无法打开文件用于写回 `{}`: {err}",
-                target.path.display()
-            )));
-        }
-    };
-
-    if let Err(err) = out_file
-        .write_all(updated.as_bytes())
-        .and_then(|()| out_file.flush())
-    {
-        return Ok(err_text(format!(
-            "写回文件 `{}` 失败: {err}",
-            target.path.display()
-        )));
-    }
-    drop(out_file);
-
-    if sandbox.has_snapshot_recorder() {
-        sandbox.record_snapshot(
-            &target,
-            FileSnapshotPreState::Bytes(original.into_bytes()),
-            Vec::new(),
-        )?;
+    if let Err(msg) = write_file_atomic(&file_path, final_text.as_bytes()) {
+        return Ok(err_text(msg));
     }
 
-    Ok(ok_text(format!(
-        "已在 {} 中替换 {replaced_count} 处匹配（共 {} 字节）",
-        target.path.display(),
-        updated.len()
-    )))
+    sandbox.record_snapshot(&target, FileSnapshotPreState::Bytes(raw_bytes), Vec::new())?;
+
+    let model_text =
+        format_edit_model_output(&rel, &before_lf, &working_lf, MAX_EDIT_MODEL_DIFF_BYTES);
+    let display_text = build_display_diff_json(&before_lf, &working_lf).and_then(|(_, _, d)| d);
+    Ok(ToolOutput {
+        content: vec![ToolResultContent::Text(model_text)],
+        is_error: false,
+        display_text,
+    })
 }
 
-enum BoundedReadOutcome {
-    Bytes(Vec<u8>),
-    ErrorOutput(ToolOutput),
-}
-
-fn read_bounded_edit_bytes<R: Read>(
-    reader: &mut R,
-    display_path: &Path,
-    hint_len: u64,
+fn read_file_bytes_limited(
+    path: &Path,
+    max_bytes: usize,
     cancel: &CancelToken,
-) -> Result<BoundedReadOutcome, CoreError> {
-    let mut raw_bytes = Vec::with_capacity(
-        usize::try_from(hint_len)
-            .unwrap_or(0)
-            .min(MAX_EDIT_FILE_BYTES),
-    );
-    let mut chunk = [0u8; EDIT_READ_CHUNK_BYTES];
+) -> Result<Result<Vec<u8>, String>, CoreError> {
+    let mut file = match File::open(path) {
+        Ok(f) => f,
+        Err(err) => return Ok(Err(format!("failed to open file: {err}"))),
+    };
+    let mut out = Vec::new();
+    let mut chunk = [0u8; 16 * 1024];
     loop {
         if cancel.is_cancelled() {
             return Err(CoreError::Cancelled);
         }
-        let n = match reader.read(&mut chunk) {
+        let n = match file.read(&mut chunk) {
             Ok(0) => break,
             Ok(n) => n,
-            Err(err) => {
-                return Ok(BoundedReadOutcome::ErrorOutput(err_text(format!(
-                    "读取文件 `{}` 失败: {err}",
-                    display_path.display()
-                ))));
-            }
+            Err(err) => return Ok(Err(format!("failed to read file: {err}"))),
         };
-        if raw_bytes.len().saturating_add(n) > MAX_EDIT_FILE_BYTES {
-            return Ok(BoundedReadOutcome::ErrorOutput(err_text(format!(
-                "目标文件实际内容超过 2 MiB（{} 字节）上限，已拒绝编辑",
-                MAX_EDIT_FILE_BYTES
-            ))));
+        if out.len().saturating_add(n) > max_bytes {
+            return Ok(Err(format!("file exceeds {max_bytes}B edit limit")));
         }
-        raw_bytes.extend_from_slice(&chunk[..n]);
+        out.extend_from_slice(&chunk[..n]);
     }
-    Ok(BoundedReadOutcome::Bytes(raw_bytes))
+    Ok(Ok(out))
 }
 
-#[cfg(test)]
-mod tests {
-    use std::io::{self, Read};
-    use std::path::Path;
-    use std::sync::Arc;
-    use std::sync::atomic::{AtomicUsize, Ordering};
+fn write_file_atomic(path: &Path, bytes: &[u8]) -> Result<(), String> {
+    let mut file =
+        fs::File::create(path).map_err(|err| format!("failed to open file for write: {err}"))?;
+    file.write_all(bytes)
+        .map_err(|err| format!("failed to write edited file: {err}"))?;
+    file.flush()
+        .map_err(|err| format!("failed to flush edited file: {err}"))?;
+    Ok(())
+}
 
-    use agent_core::{CancelSource, CancelToken, CoreError};
+fn detect_uses_crlf(text: &str) -> bool {
+    let crlf_count = text.matches("\r\n").count();
+    if crlf_count == 0 {
+        return false;
+    }
+    let lf_count = text.matches('\n').count();
+    crlf_count.saturating_mul(2) >= lf_count
+}
 
-    use super::{
-        BoundedReadOutcome, EDIT_READ_CHUNK_BYTES, MAX_EDIT_FILE_BYTES, read_bounded_edit_bytes,
-    };
-
-    struct CancellingEditReader {
-        total_chunks: usize,
-        cancel_after_chunk: Option<usize>,
-        chunks_read: Arc<AtomicUsize>,
-        cancel_source: CancelSource,
+fn apply_single_edit(
+    haystack: &str,
+    old_lf: &str,
+    new_lf: &str,
+    all: bool,
+) -> Result<String, String> {
+    let exact_spans: Vec<(usize, usize)> = haystack
+        .match_indices(old_lf)
+        .map(|(start, slice)| (start, start + slice.len()))
+        .collect();
+    if !exact_spans.is_empty() {
+        return replace_spans(haystack, &exact_spans, new_lf, all);
     }
 
-    impl Read for CancellingEditReader {
-        fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
-            let current = self.chunks_read.fetch_add(1, Ordering::SeqCst) + 1;
-            if current > self.total_chunks {
-                return Ok(0);
+    let tolerant_spans = find_trailing_ws_tolerant_spans(haystack, old_lf);
+    if !tolerant_spans.is_empty() {
+        return replace_spans(haystack, &tolerant_spans, new_lf, all);
+    }
+
+    Err(format_not_found_hint(haystack, old_lf))
+}
+
+fn replace_spans(
+    haystack: &str,
+    spans: &[(usize, usize)],
+    replacement: &str,
+    all: bool,
+) -> Result<String, String> {
+    if spans.len() > 1 && !all {
+        let lines = format_match_lines(haystack, spans);
+        return Err(format!(
+            "old matched {} times at lines {lines}; add context or set all: true",
+            spans.len()
+        ));
+    }
+    let mut out = String::with_capacity(haystack.len() + replacement.len());
+    let mut cursor = 0usize;
+    for &(start, end) in spans {
+        out.push_str(&haystack[cursor..start]);
+        out.push_str(replacement);
+        cursor = end;
+    }
+    out.push_str(&haystack[cursor..]);
+    Ok(out)
+}
+
+fn format_match_lines(haystack: &str, spans: &[(usize, usize)]) -> String {
+    let max_display = 10;
+    let mut nums: Vec<String> = spans
+        .iter()
+        .take(max_display)
+        .map(|&(start, _)| byte_offset_to_1based_line(haystack, start).to_string())
+        .collect();
+    if spans.len() > max_display {
+        nums.push(format!("...(+{} more)", spans.len() - max_display));
+    }
+    nums.join(", ")
+}
+
+fn byte_offset_to_1based_line(text: &str, offset: usize) -> usize {
+    text[..offset.min(text.len())]
+        .bytes()
+        .filter(|&b| b == b'\n')
+        .count()
+        + 1
+}
+
+struct LineSpan<'a> {
+    start: usize,
+    text_end: usize,
+    line_end: usize,
+    has_newline: bool,
+    trimmed_end: &'a str,
+}
+
+fn split_line_spans(text: &str) -> Vec<LineSpan<'_>> {
+    if text.is_empty() {
+        return Vec::new();
+    }
+    let mut spans = Vec::new();
+    let mut start = 0usize;
+    for (idx, byte) in text.bytes().enumerate() {
+        if byte == b'\n' {
+            spans.push(LineSpan {
+                start,
+                text_end: idx,
+                line_end: idx + 1,
+                has_newline: true,
+                trimmed_end: text[start..idx].trim_end_matches([' ', '\t']),
+            });
+            start = idx + 1;
+        }
+    }
+    if start < text.len() {
+        spans.push(LineSpan {
+            start,
+            text_end: text.len(),
+            line_end: text.len(),
+            has_newline: false,
+            trimmed_end: text[start..].trim_end_matches([' ', '\t']),
+        });
+    }
+    spans
+}
+
+fn find_trailing_ws_tolerant_spans(haystack: &str, old_lf: &str) -> Vec<(usize, usize)> {
+    let trailing_newline = old_lf.ends_with('\n');
+    let old_body = old_lf.strip_suffix('\n').unwrap_or(old_lf);
+    let old_lines: Vec<&str> = old_body
+        .split('\n')
+        .map(|l| l.trim_end_matches([' ', '\t']))
+        .collect();
+    if old_lines.is_empty() {
+        return Vec::new();
+    }
+
+    let hay_lines = split_line_spans(haystack);
+    if hay_lines.len() < old_lines.len() {
+        return Vec::new();
+    }
+
+    let mut matched = Vec::new();
+    let mut i = 0usize;
+    let width = old_lines.len();
+    while i + width <= hay_lines.len() {
+        let all_match = (0..width).all(|k| hay_lines[i + k].trimmed_end == old_lines[k]);
+        if all_match {
+            let last = &hay_lines[i + width - 1];
+            if trailing_newline && !last.has_newline {
+                i += 1;
+                continue;
             }
-            let n = buf.len().min(EDIT_READ_CHUNK_BYTES);
-            buf[..n].fill(b'x');
-            if self.cancel_after_chunk == Some(current) {
-                self.cancel_source.cancel();
+            let start = hay_lines[i].start;
+            let end = if trailing_newline {
+                last.line_end
+            } else {
+                last.text_end
+            };
+            matched.push((start, end));
+            i += width;
+        } else {
+            i += 1;
+        }
+    }
+    matched
+}
+
+fn format_not_found_hint(haystack: &str, old_lf: &str) -> String {
+    let total_lines = count_lines(haystack);
+    let hay_lines: Vec<&str> = haystack.lines().collect();
+    let old_body = old_lf.strip_suffix('\n').unwrap_or(old_lf);
+    let old_lines: Vec<&str> = old_body.split('\n').collect();
+    let window = old_lines.len().clamp(1, 20);
+
+    if hay_lines.is_empty() {
+        return "old text not found (file is empty, 0 lines)".to_owned();
+    }
+
+    let target_norm = old_lines
+        .iter()
+        .take(20)
+        .map(|l| l.trim())
+        .collect::<Vec<_>>()
+        .join("\n");
+
+    let mut best_score = 0.0f32;
+    let mut best_range = (0usize, 0usize);
+
+    let max_scan_windows = 1500usize;
+    if hay_lines.len() <= max_scan_windows {
+        let win_len = window.min(hay_lines.len());
+        for start in 0..=hay_lines.len() - win_len {
+            let candidate = hay_lines[start..start + win_len]
+                .iter()
+                .map(|l| l.trim())
+                .collect::<Vec<_>>()
+                .join("\n");
+            let score = TextDiff::from_chars(&target_norm, &candidate).ratio();
+            if score > best_score {
+                best_score = score;
+                best_range = (start, start + win_len);
             }
-            Ok(n)
+        }
+    } else if let Some(anchor) = old_lines
+        .iter()
+        .map(|l| l.trim())
+        .filter(|l| !l.is_empty())
+        .max_by_key(|l| l.len())
+    {
+        for (idx, line) in hay_lines.iter().enumerate() {
+            let trimmed = line.trim();
+            if trimmed.is_empty() {
+                continue;
+            }
+            if trimmed.contains(anchor) || anchor.contains(trimmed) {
+                let end = (idx + window).min(hay_lines.len());
+                best_score = 0.8;
+                best_range = (idx, end);
+                break;
+            }
         }
     }
 
-    #[test]
-    fn read_bounded_edit_bytes_cancels_mid_loop_after_first_chunk() {
-        let cancel_source = CancelSource::new();
-        let chunks_read = Arc::new(AtomicUsize::new(0));
-        let mut reader = CancellingEditReader {
-            total_chunks: 10,
-            cancel_after_chunk: Some(1),
-            chunks_read: Arc::clone(&chunks_read),
-            cancel_source: cancel_source.clone(),
-        };
-
-        let result = read_bounded_edit_bytes(
-            &mut reader,
-            Path::new("edit_large.txt"),
-            0,
-            &cancel_source.token(),
-        );
-        assert!(matches!(result, Err(CoreError::Cancelled)));
-        let observed = chunks_read.load(Ordering::SeqCst);
-        assert_eq!(
-            observed, 1,
-            "首块触发取消后 file_edit 读取循环必须立即中断，不得继续读完"
-        );
-        assert!(observed < 10);
+    if best_score < 0.35 || best_range.1 <= best_range.0 {
+        return format!("old text not found (file has {total_lines} lines)");
     }
 
-    #[test]
-    fn read_bounded_edit_bytes_rejects_growing_stream_over_2mib_without_unbounded_read() {
-        let chunks_read = Arc::new(AtomicUsize::new(0));
-        let chunks_needed_for_2mib = MAX_EDIT_FILE_BYTES / EDIT_READ_CHUNK_BYTES;
-        let mut reader = CancellingEditReader {
-            total_chunks: chunks_needed_for_2mib + 50,
-            cancel_after_chunk: None,
-            chunks_read: Arc::clone(&chunks_read),
-            cancel_source: CancelSource::new(),
-        };
-
-        let outcome = read_bounded_edit_bytes(
-            &mut reader,
-            Path::new("growing.txt"),
-            0,
-            &CancelToken::default(),
-        )
-        .expect("超限应返回业务 ErrorOutput 而非 CoreError");
-        match outcome {
-            BoundedReadOutcome::ErrorOutput(out) => assert!(out.is_error),
-            BoundedReadOutcome::Bytes(_) => panic!("超过 2 MiB 的流不得放行"),
-        }
-        assert_eq!(
-            chunks_read.load(Ordering::SeqCst),
-            chunks_needed_for_2mib + 1,
-            "超过 2 MiB 当块必须立刻停止读取"
-        );
-    }
+    let start_line = best_range.0 + 1;
+    let end_line = best_range.1;
+    let snippet = hay_lines[best_range.0..best_range.1]
+        .iter()
+        .take(12)
+        .enumerate()
+        .map(|(offset, text)| {
+            format!(
+                "{}| {}",
+                start_line + offset,
+                truncate_single_line_chars(text, 200)
+            )
+        })
+        .collect::<Vec<_>>()
+        .join("\n");
+    format!(
+        "old text not found (file has {total_lines} lines); closest match at lines {start_line}-{end_line}:\n{snippet}"
+    )
 }

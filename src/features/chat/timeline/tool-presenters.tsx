@@ -2,15 +2,26 @@
 // 其余名字（含 M2 插件工具）一律走通用兜底，不按名字猜测，避免名字带 read 的插件被当成文件工具。
 // 入参与出参都是宿主脱敏后的数据，字段缺失或类型不对时只丢弃派生部分，不抛异常。
 
-import { FilePen, FileText, FolderOpen, Terminal, Wrench, type LucideIcon } from "lucide-react";
+import {
+  FilePen,
+  FileText,
+  FolderOpen,
+  List,
+  Search,
+  Terminal,
+  Wrench,
+  type LucideIcon,
+} from "lucide-react";
 import type { ReactNode } from "react";
 
-import { diffLines } from "@/lib/line-diff";
+import { parseStructuredDiffPayload } from "@/lib/line-diff";
 import { workspaceBasename } from "@/lib/workspace-path";
-import { asArgRecord, formatFileReadRange } from "@/shared/builtin-tools";
+import { asArgRecord, formatFileReadRange, parseEditOps } from "@/shared/builtin-tools";
 import type { Platform } from "@/types/ipc-common";
 import type { TimelineToolCall } from "@/types/ui-chat";
 
+import { ToolDetailFrame } from "./code-surface";
+import { ResponsiveDiffView } from "./responsive-diff-view";
 import {
   ABORTED_TOOL_TEXT,
   describeToolTarget,
@@ -19,13 +30,22 @@ import {
 } from "./step-format";
 import { parseTerminalOutput, terminalStatusLabel } from "./terminal-output";
 import {
-  BuiltinDetail,
-  Caption,
-  DiffBlock,
+  EditOpsDiff,
   GenericDetail,
   InlineTerminalDetail,
-  TextBlock,
 } from "./tool-details";
+import {
+  extractReadImage,
+  parseGrepOutput,
+  parseTerminalsOutput,
+} from "./tool-output-parsers";
+import {
+  FramedTextDetail,
+  GrepDetailView,
+  ReadDetailView,
+  TerminalsDetailView,
+  WriteDetailView,
+} from "./tool-result-views";
 
 export interface ToolPresentation {
   icon: LucideIcon;
@@ -33,8 +53,8 @@ export interface ToolPresentation {
   target: string;
   runningLabel: string;
   detail: ReactNode;
-  /** 详情容器视觉面：terminal_exec 直接使用终端色板面（零框套框），其余工具走常规浅底卡片面。 */
-  detailSurface?: "subtle" | "terminal";
+  /** 详情容器视觉面：framed 对齐固定顶栏与滚动视口，exec 使用终端色板面，通用工具保留 subtle。 */
+  detailSurface?: "subtle" | "framed" | "terminal";
   /** status 为 error 时替代出参首行的说明行；缺省表示由调用方回退为出参首行。 */
   errorNote?: string;
 }
@@ -62,10 +82,9 @@ function outputPlaceholder(call: TimelineToolCall): string {
   return "无输出";
 }
 
-function outputBlock(call: TimelineToolCall, emptyText = "无输出"): ReactNode {
-  const text = outputText(call);
-  if (text === undefined) return <TextBlock text={outputPlaceholder(call)} />;
-  return <TextBlock text={text === "" ? emptyText : text} />;
+function normalizeScopeLabel(path: string | undefined): string | undefined {
+  if (!path || path === ".") return undefined;
+  return path;
 }
 
 function joinTarget(parts: readonly (string | undefined)[]): string {
@@ -129,7 +148,7 @@ function buildTerminalPrompt(
 
 // ---- 各内置工具 ----
 
-function presentFileRead(call: TimelineToolCall): ToolPresentation {
+function presentRead(call: TimelineToolCall): ToolPresentation {
   const args = argRecord(call.arguments);
   const path = stringField(args, "path");
   const range = path ? formatFileReadRange(args) : undefined;
@@ -138,85 +157,164 @@ function presentFileRead(call: TimelineToolCall): ToolPresentation {
     action: "读取",
     target: path ? joinTarget([path, range]) : "",
     runningLabel: withSubject("正在读取", path),
-    detail: <BuiltinDetail toolName={call.toolName}>{outputBlock(call, "空文件")}</BuiltinDetail>,
+    detailSurface: "framed",
+    detail: (
+      <ReadDetailView
+        path={path}
+        raw={outputText(call)}
+        placeholder={outputPlaceholder(call)}
+        image={extractReadImage(call.output)}
+      />
+    ),
   };
 }
 
-const WRITE_PREVIEW_LINES = 40;
-
-function presentFileWrite(call: TimelineToolCall): ToolPresentation {
+function presentWrite(call: TimelineToolCall): ToolPresentation {
   const args = argRecord(call.arguments);
   const path = stringField(args, "path");
-  const content = args.content;
-  let preview: ReactNode = null;
-  if (typeof content === "string" && content.length > 0) {
-    const lines = content.split(/\r?\n/);
-    // 结尾换行不算一行剩余内容。
-    if (lines.length > 1 && lines[lines.length - 1] === "") lines.pop();
-    const rest = lines.length - WRITE_PREVIEW_LINES;
-    preview = (
-      <>
-        <TextBlock text={lines.slice(0, WRITE_PREVIEW_LINES).join("\n")} />
-        {rest > 0 && <p className="mt-1">… 另有 {rest} 行</p>}
-      </>
-    );
-  }
+  const displayText = call.output?.displayText;
+  const hunks = displayText ? parseStructuredDiffPayload(displayText) : null;
   return {
     icon: FilePen,
     action: "写入",
     target: path ?? "",
     runningLabel: withSubject("正在写入", path),
+    detailSurface: "framed",
     detail: (
-      <BuiltinDetail toolName={call.toolName}>
-        {outputBlock(call)}
-        {preview}
-      </BuiltinDetail>
+      <WriteDetailView
+        path={path}
+        content={args.content}
+        hunks={hunks}
+        statusSummary={outputText(call) ?? outputPlaceholder(call)}
+      />
     ),
   };
 }
 
-function presentFileEdit(call: TimelineToolCall): ToolPresentation {
+function presentEdit(call: TimelineToolCall): ToolPresentation {
   const args = argRecord(call.arguments);
   const path = stringField(args, "path");
-  const oldString = args.old_string;
-  const newString = args.new_string;
-  let diff: ReactNode = null;
-  if (typeof oldString === "string" && typeof newString === "string") {
-    const lines = diffLines(oldString, newString);
-    diff = lines ? (
-      <DiffBlock lines={lines} />
-    ) : (
-      <>
-        <Caption>原文</Caption>
-        <pre className="whitespace-pre-wrap">{oldString}</pre>
-        <Caption>新文</Caption>
-        <pre className="whitespace-pre-wrap">{newString}</pre>
-      </>
+  const ops = parseEditOps(args);
+  const hasAllReplace = ops.some((op) => op.all);
+  const statusText = outputText(call) ?? outputPlaceholder(call);
+  const displayText = call.output?.displayText;
+  const structuredHunks = displayText ? parseStructuredDiffPayload(displayText) : null;
+  const headerLabel = path ? (hasAllReplace ? `${path} · 全部替换` : path) : undefined;
+
+  let detail: ReactNode;
+  if (structuredHunks && structuredHunks.length > 0) {
+    detail = (
+      <ResponsiveDiffView
+        hunks={structuredHunks}
+        filePath={path}
+        headerLabel={headerLabel}
+        statusText={statusText || undefined}
+      />
     );
+  } else if (ops.length > 0) {
+    detail = (
+      <EditOpsDiff
+        ops={ops}
+        filePath={path}
+        headerLabel={headerLabel}
+        statusText={statusText || undefined}
+        framed
+        showHeader
+      />
+    );
+  } else {
+    detail = <FramedTextDetail text={statusText || "无输出"} headerLabel={headerLabel} />;
   }
+
   return {
     icon: FilePen,
     action: "编辑",
-    target: path ? joinTarget([path, args.replace_all === true ? "全部替换" : undefined]) : "",
+    target: path ? joinTarget([path, hasAllReplace ? "全部替换" : undefined]) : "",
     runningLabel: withSubject("正在编辑", path),
-    detail: (
-      <BuiltinDetail toolName={call.toolName}>
-        {diff}
-        {outputBlock(call)}
-      </BuiltinDetail>
-    ),
+    detailSurface: "framed",
+    detail,
   };
 }
 
-function presentFileList(call: TimelineToolCall): ToolPresentation {
-  const path = stringField(argRecord(call.arguments), "path");
-  const subject = path === "." ? "工作区根目录" : path;
+function presentGrep(call: TimelineToolCall): ToolPresentation {
+  const args = argRecord(call.arguments);
+  const pattern = stringField(args, "pattern");
+  const path = normalizeScopeLabel(stringField(args, "path"));
+  const glob = stringField(args, "glob");
+  const literal = args.literal === true;
+  const ignoreCase = args.ignore_case === true;
+  const target = joinTarget([pattern ? `/${pattern}/` : undefined, path, glob]);
+  const raw = outputText(call);
+
+  const detail =
+    raw === undefined || call.status === "error" || call.output?.isError ? (
+      <FramedTextDetail
+        text={raw ?? outputPlaceholder(call)}
+        headerLabel={target || "搜索结果"}
+        copyText={raw}
+      />
+    ) : (
+      <GrepDetailView
+        parsed={parseGrepOutput(raw)}
+        raw={raw}
+        headerLabel={target || "搜索结果"}
+        pattern={pattern}
+        literal={literal}
+        ignoreCase={ignoreCase}
+      />
+    );
+
+  return {
+    icon: Search,
+    action: "搜索",
+    target,
+    runningLabel: withSubject("正在搜索", pattern ?? path),
+    detailSurface: "framed",
+    detail,
+  };
+}
+
+function presentFind(call: TimelineToolCall): ToolPresentation {
+  const rawRecord = asArgRecord(call.arguments);
+  const raw = outputText(call);
+  if (!rawRecord) {
+    return {
+      icon: FolderOpen,
+      action: "列出",
+      target: "",
+      runningLabel: "正在列出",
+      detailSurface: "framed",
+      detail: (
+        <FramedTextDetail
+          text={raw === undefined ? outputPlaceholder(call) : raw || "无输出"}
+          copyText={raw || undefined}
+        />
+      ),
+    };
+  }
+  const rawPath = stringField(rawRecord, "path");
+  const hasInvalidPattern = rawRecord.pattern !== undefined && typeof rawRecord.pattern !== "string";
+  const pattern = stringField(rawRecord, "pattern");
+  const scope =
+    rawPath === "." || (!rawPath && !pattern && !hasInvalidPattern)
+      ? "工作区根目录"
+      : normalizeScopeLabel(rawPath);
+  const target = joinTarget([scope, pattern]);
+  const detailText = raw === undefined ? outputPlaceholder(call) : raw === "" ? "无输出" : raw;
+
   return {
     icon: FolderOpen,
-    action: "列出",
-    target: subject ?? "",
-    runningLabel: withSubject("正在列出", subject),
-    detail: <BuiltinDetail toolName={call.toolName}>{outputBlock(call)}</BuiltinDetail>,
+    action: pattern ? "查找" : "列出",
+    target,
+    runningLabel: withSubject(pattern ? "正在查找" : "正在列出", pattern ?? scope),
+    detailSurface: "framed",
+    detail: (
+      <ToolDetailFrame headerLabel={target || "工作区目录"} copyText={raw || undefined}>
+        <pre className="whitespace-pre-wrap wrap-anywhere px-3 py-2 font-mono text-code text-fg">
+          {detailText}
+        </pre>
+      </ToolDetailFrame>
+    ),
   };
 }
 
@@ -226,10 +324,7 @@ export interface PresentToolOptions {
   awaitingApproval?: boolean;
 }
 
-function presentTerminalExec(
-  call: TimelineToolCall,
-  options?: PresentToolOptions,
-): ToolPresentation {
+function presentExec(call: TimelineToolCall, options?: PresentToolOptions): ToolPresentation {
   const args = argRecord(call.arguments);
   const command = stringField(args, "command");
   const explicitCwd = stringField(args, "cwd");
@@ -245,12 +340,6 @@ function presentTerminalExec(
   const awaitingApproval = Boolean(options?.awaitingApproval);
   // 审批挂起期间命令尚未放行执行，不渲染呼吸光标，避免与顶部汇总条重复（T-051）。
   const running = call.status === "running" && !awaitingApproval;
-  // 用户主动中止不是故障（T-026）；退出码 0 亦不是故障。
-  const failed =
-    parsed !== null
-      ? call.status !== "cancelled" &&
-        !(parsed.status.kind === "exit" && parsed.status.code === 0)
-      : call.status === "error";
 
   const liveOutput =
     text === undefined && call.liveOutput && call.liveOutput.text.length > 0
@@ -268,14 +357,6 @@ function presentTerminalExec(
         : text
       : undefined;
 
-  // 成功终态（退出码 0）静默收尾，对齐真实终端观感；仅异常终态与中止态在底部克制标注状态。
-  const detailStatusLabel =
-    call.status === "cancelled"
-      ? (statusLabel ?? ABORTED_TOOL_TEXT)
-      : failed
-        ? statusLabel
-        : undefined;
-
   return {
     icon: Terminal,
     action: "运行",
@@ -288,9 +369,7 @@ function presentTerminalExec(
         promptText={prompt.text}
         commandSyntax={prompt.syntax}
         cwdTitle={prompt.title}
-        statusLabel={detailStatusLabel}
         running={running}
-        failed={failed}
         liveOutput={liveOutput}
         displayAnsi={displayAnsi}
         stdout={parsed?.stdout}
@@ -303,25 +382,37 @@ function presentTerminalExec(
   };
 }
 
-function presentTerminalList(call: TimelineToolCall): ToolPresentation {
+function presentTerminals(call: TimelineToolCall): ToolPresentation {
+  const args = argRecord(call.arguments);
+  const tid = stringField(args, "id");
+  const raw = outputText(call);
+  const detail =
+    raw === undefined ? (
+      <FramedTextDetail
+        text={outputPlaceholder(call)}
+        headerLabel={tid ? `终端 ${tid}` : "用户终端列表"}
+      />
+    ) : (
+      <TerminalsDetailView parsed={parseTerminalsOutput(raw, Boolean(tid))} raw={raw} tid={tid} />
+    );
+
+  if (tid) {
+    return {
+      icon: Terminal,
+      action: "读取终端",
+      target: tid,
+      runningLabel: withSubject("正在读取终端", tid),
+      detailSurface: "framed",
+      detail,
+    };
+  }
   return {
-    icon: Terminal,
+    icon: List,
     action: "查看终端",
     target: "",
     runningLabel: "正在查看终端",
-    detail: <BuiltinDetail toolName={call.toolName}>{outputBlock(call)}</BuiltinDetail>,
-  };
-}
-
-function presentTerminalRead(call: TimelineToolCall): ToolPresentation {
-  const args = argRecord(call.arguments);
-  const tid = stringField(args, "terminal_id");
-  return {
-    icon: Terminal,
-    action: "读取终端",
-    target: tid ?? "",
-    runningLabel: withSubject("正在读取终端", tid),
-    detail: <BuiltinDetail toolName={call.toolName}>{outputBlock(call)}</BuiltinDetail>,
+    detailSurface: "framed",
+    detail,
   };
 }
 
@@ -354,13 +445,13 @@ type BuiltinPresenter = (
 ) => ToolPresentation;
 
 const BUILTIN_PRESENTERS: Readonly<Record<string, BuiltinPresenter>> = {
-  file_read: presentFileRead,
-  file_write: presentFileWrite,
-  file_edit: presentFileEdit,
-  file_list: presentFileList,
-  terminal_exec: presentTerminalExec,
-  terminal_list: presentTerminalList,
-  terminal_read: presentTerminalRead,
+  read: presentRead,
+  write: presentWrite,
+  edit: presentEdit,
+  grep: presentGrep,
+  find: presentFind,
+  exec: presentExec,
+  terminals: presentTerminals,
 };
 
 export function presentTool(

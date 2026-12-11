@@ -109,6 +109,8 @@ describe("MarkdownContent 渲染", () => {
     });
     const block = pre?.parentElement;
     expect(block).not.toBeNull();
+    expect(pre).toHaveClass("code-syntax");
+    expect(pre?.querySelector(".hljs-keyword")).toHaveTextContent("fn");
     expect(within(block as HTMLElement).getByText("rust")).toBeInTheDocument();
     expect(within(block as HTMLElement).getByRole("button", { name: "复制代码" })).toBeInTheDocument();
   });

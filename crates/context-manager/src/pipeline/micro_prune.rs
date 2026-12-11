@@ -2,7 +2,7 @@
 
 use std::collections::HashMap;
 
-use agent_core::{ContentBlock, ToolResultContent};
+use agent_core::{ContentBlock, Role, ToolResultContent};
 
 use crate::config::ContextManagerConfig;
 use crate::estimate::{
@@ -134,9 +134,20 @@ pub(super) fn apply_micro_prune(
     }
 
     let hints = collect_tool_source_hints(messages);
+    let latest_step_start_idx = messages
+        .iter()
+        .rposition(|m| m.message.role == Role::Assistant)
+        .map_or(usize::MAX, |idx| idx + 1);
     let mut applied = false;
 
-    for item in messages {
+    for (msg_idx, item) in messages.iter_mut().enumerate() {
+        let is_current_step_result = msg_idx >= latest_step_start_idx;
+        let effective_token_cap = if is_current_step_result {
+            // 当前步刚返回的工具结果只要未超 32 KiB / 12k tokens 软上限就不在当步二次暴力裁剪为 4 KiB。
+            config.micro_prune_soft_cap_tokens
+        } else {
+            token_cap
+        };
         for block in &mut item.message.content {
             if let ContentBlock::ToolResult {
                 tool_use_id,
@@ -147,8 +158,13 @@ pub(super) fn apply_micro_prune(
                 let source_hint = hints.get(tool_use_id).map_or("tool_result", String::as_str);
                 for entry in content {
                     if let ToolResultContent::Text(text) = entry
-                        && let Some(pruned) =
-                            soft_prune_single_text(text, source_hint, config, token_cap, byte_cap)
+                        && let Some(pruned) = soft_prune_single_text(
+                            text,
+                            source_hint,
+                            config,
+                            effective_token_cap,
+                            byte_cap,
+                        )
                     {
                         *text = pruned;
                         applied = true;

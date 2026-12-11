@@ -26,10 +26,10 @@ pub(super) fn collect_file_inventory(
                     .filter(|s| !s.is_empty())
             {
                 match name.as_str() {
-                    "file_read" | "file_list" => {
+                    "read" | "find" | "grep" => {
                         read_set.insert(path.to_owned());
                     }
-                    "file_write" | "file_edit" => {
+                    "write" | "edit" => {
                         modified_set.insert(path.to_owned());
                     }
                     _ => {}

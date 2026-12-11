@@ -250,7 +250,7 @@ fn workspace_and_approval_dtos_and_stream_events_align_with_golden_fixture_and_r
                 session_id: "s1".into(),
                 step_index: 0,
                 tool_use_id: "tu-approval-1".into(),
-                tool_name: "terminal_exec".into(),
+                tool_name: "exec".into(),
                 arguments: json!({
                     "command": "git status",
                     "api_key": "sk-ant-api03-APPROVALARGSECRET"
@@ -515,7 +515,7 @@ fn security_policy_and_terminal_shell_dtos_align_with_golden_fixture() {
                 id: "rule-git-status".into(),
                 effect: PolicyEffectKindDto::Allow,
                 risk_level: None,
-                tool_name: Some("terminal_exec".into()),
+                tool_name: Some("exec".into()),
                 workspace_boundary: WorkspaceBoundaryDto::Any,
                 path_pattern: None,
                 command_pattern: Some("git status*".into()),
@@ -550,11 +550,11 @@ fn security_policy_and_terminal_shell_dtos_align_with_golden_fixture() {
     let save_policy: SaveSecurityPolicyInput =
         serde_json::from_value(golden["saveSecurityPolicyInput"].clone()).unwrap();
     assert_eq!(
-        save_policy.builtin_defaults.file_write,
+        save_policy.builtin_defaults.write,
         BuiltinToolPolicyActionDto::Allow
     );
     assert_eq!(
-        save_policy.builtin_defaults.file_edit,
+        save_policy.builtin_defaults.edit,
         BuiltinToolPolicyActionDto::Deny
     );
     assert_eq!(

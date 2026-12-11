@@ -66,7 +66,7 @@ impl EphemeralRuntime {
 
     fn snapshot_dual(&self) -> (String, String) {
         let mut screen = lock_unpoisoned(&self.screen);
-        let captured = screen.read_sanitized_dual(Some(DEFAULT_SCROLLBACK_ROWS));
+        let captured = screen.read_sanitized_dual_full_plain(Some(DEFAULT_SCROLLBACK_ROWS));
         (captured.plain, captured.display_ansi)
     }
 

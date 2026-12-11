@@ -562,15 +562,8 @@ fn tauri_desktop_shell_only_contains_shell_modules() {
 
 // --- G-11：审批运行期作用域禁止硬编码内置工具名字面量、常量或 inspect_default_command_keys 补丁 ---
 
-const BUILTIN_TOOL_LITERALS: &[&str] = &[
-    "file_read",
-    "file_list",
-    "file_write",
-    "file_edit",
-    "terminal_exec",
-    "terminal_list",
-    "terminal_read",
-];
+const BUILTIN_TOOL_LITERALS: &[&str] =
+    &["read", "write", "edit", "grep", "find", "exec", "terminals"];
 
 const APPROVAL_WHITELIST_ASSEMBLY_FN: &str = "append_builtin_tool_default_rules";
 
@@ -626,11 +619,17 @@ fn scan_approval_runtime_hardcoding(source: &str) -> ApprovalHardcodingScan {
                 {
                     seen_runtime_symbols.push(id.clone());
                 }
-                if id.starts_with("TOOL_FILE_")
-                    || id.starts_with("TOOL_TERMINAL_")
-                    || id == "TERMINAL_TOOL_NAME"
-                    || id == "inspect_default_command_keys"
-                {
+                if matches!(
+                    id.as_str(),
+                    "TOOL_READ"
+                        | "TOOL_WRITE"
+                        | "TOOL_EDIT"
+                        | "TOOL_GREP"
+                        | "TOOL_FIND"
+                        | "TOOL_EXEC"
+                        | "TOOL_TERMINALS"
+                        | "inspect_default_command_keys"
+                ) {
                     violations.push((toks[i].line, id.clone()));
                 }
             }
@@ -649,26 +648,26 @@ fn scan_approval_runtime_hardcoding(source: &str) -> ApprovalHardcodingScan {
 #[test]
 fn approval_runtime_hardcoding_detector_catches_violations_and_allows_isolated_assembly() {
     let bad = "\
-use tool_fs::TOOL_FILE_READ;
+use tool_fs::TOOL_READ;
 fn append_builtin_tool_default_rules() {
-    let ok = \"terminal_exec\";
-    let _ = TOOL_FILE_WRITE;
+    let ok = \"exec\";
+    let _ = TOOL_WRITE;
 }
 pub fn is_eligible_for_session_always() -> bool {
     let q = '\"';
-    name == \"terminal_exec\" || name == TOOL_TERMINAL_EXEC
+    name == \"exec\" || name == TOOL_EXEC
 }
 pub fn validate_always_upgrade() {
-    let _ = r#\"file_write\"#;
+    let _ = r#\"write\"#;
     config.inspect_default_command_keys = false;
 }
 struct SessionApprovalStore;
 impl SessionApprovalStore {
-    fn matches() { let _ = \"file_read\"; }
+    fn matches() { let _ = \"read\"; }
 }
 struct SessionApprovalHook;
 impl SessionApprovalHook {
-    fn evaluate_decision() { let _ = TERMINAL_TOOL_NAME; }
+    fn evaluate_decision() { let _ = TOOL_TERMINALS; }
 }
 ";
     let bad_scan = scan_approval_runtime_hardcoding(bad);
@@ -676,22 +675,22 @@ impl SessionApprovalHook {
     assert_eq!(
         bad_scan.violations,
         vec![
-            (1, "TOOL_FILE_READ".to_owned()),
-            (8, "\"terminal_exec\"".to_owned()),
-            (8, "TOOL_TERMINAL_EXEC".to_owned()),
-            (11, "\"file_write\"".to_owned()),
+            (1, "TOOL_READ".to_owned()),
+            (8, "\"exec\"".to_owned()),
+            (8, "TOOL_EXEC".to_owned()),
+            (11, "\"write\"".to_owned()),
             (12, "inspect_default_command_keys".to_owned()),
-            (16, "\"file_read\"".to_owned()),
-            (20, "TERMINAL_TOOL_NAME".to_owned()),
+            (16, "\"read\"".to_owned()),
+            (20, "TOOL_TERMINALS".to_owned()),
         ]
     );
 
     let clean = "\
-// 注释允许提及 \"terminal_exec\" 与 TOOL_FILE_READ 与 inspect_default_command_keys
-/* 块注释允许提及 \"file_write\" 与 TOOL_TERMINAL_EXEC */
+// 注释允许提及 \"exec\" 与 TOOL_READ 与 inspect_default_command_keys
+/* 块注释允许提及 \"write\" 与 TOOL_EXEC */
 fn append_builtin_tool_default_rules() {
-    use tool_fs::{TOOL_FILE_READ, TOOL_FILE_WRITE};
-    let _ = \"terminal_exec\";
+    use tool_fs::{TOOL_READ, TOOL_WRITE};
+    let _ = \"exec\";
 }
 pub fn is_eligible_for_session_always() -> bool { true }
 pub fn validate_always_upgrade() {}
@@ -699,8 +698,8 @@ pub struct SessionApprovalStore;
 pub struct SessionApprovalHook;
 #[cfg(test)]
 mod tests {
-    const X: &str = \"terminal_exec\";
-    const Y: &str = \"file_write\";
+    const X: &str = \"exec\";
+    const Y: &str = \"write\";
 }
 ";
     let clean_scan = scan_approval_runtime_hardcoding(clean);

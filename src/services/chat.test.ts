@@ -161,13 +161,13 @@ describe("chat IPC 服务", () => {
     };
     const savePolicyInput: SaveSecurityPolicyInput = {
       builtinDefaults: {
-        fileRead: "allow",
-        fileList: "allow",
-        fileWrite: "allow",
-        fileEdit: "ask",
-        terminalExec: "ask",
-        terminalList: "allow",
-        terminalRead: "allow",
+        read: "allow",
+        write: "allow",
+        edit: "ask",
+        grep: "allow",
+        find: "allow",
+        exec: "ask",
+        terminals: "allow",
       },
       customRules: [],
       deniedPathPatterns: ["**/.env"],

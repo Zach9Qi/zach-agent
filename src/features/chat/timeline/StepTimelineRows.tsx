@@ -35,6 +35,10 @@ const DETAIL_BLOCK_BASE =
 
 const DETAIL_BLOCK = `${DETAIL_BLOCK_BASE} max-h-48 overflow-auto`;
 
+// 内置工具齐平壳：外层与终端块一致无外层 p-2.5 留白，由 ToolDetailFrame / ResponsiveDiffView 自身承接边线顶栏与滚动视口（T-096）。
+const DETAIL_BLOCK_FRAMED =
+  "mb-1.5 ml-2 overflow-hidden rounded-sm bg-surface-subtle font-mono text-code text-fg @lg:ml-7.5";
+
 // 内嵌只读终端面直接承载 bg-terminal-bg / text-terminal-fg，不再嵌套在 bg-surface-subtle 外壳中（零框套框）。
 const DETAIL_BLOCK_TERMINAL =
   "mt-1 mb-2 ml-2 overflow-hidden rounded-sm border border-hairline bg-terminal-bg text-terminal-fg @lg:ml-7.5";
@@ -56,14 +60,16 @@ interface ExpandableRowProps {
   autoCollapseWhenInactive?: boolean;
   // 审批挂起期间抑制自动展开，若尚未被用户手动操作则从 "auto" 退回 "idle"（T-051）。
   suppressAutoExpand?: boolean;
-  // 可选次级统计（如 file_edit 的中性灰 `+12 -4`），排在耗时之前。
+  // 可选次级统计（如 edit 的中性灰 `+12 -4`），排在耗时之前。
   statsText?: string | null | undefined;
   metric: ReactNode;
-  // 行下方的说明文字：报错原因用 text-danger，用户主动中止用中性灰。
-  note?: { text: string; tone: "danger" | "neutral"; isAlert?: boolean } | undefined;
+  // 行说明：常规错误/拒绝落在触发行下方；终端短状态（退出码/超时/信号/已中止且非 alert）收敛至触发行右侧耗时前单处呈现。
+  note?:
+    | { text: string; tone: "danger" | "neutral"; isAlert?: boolean; inline?: boolean }
+    | undefined;
   detailLabel: string;
-  // default：常规工具浅底限高块；unconstrained：推理/模型步不限外层高以防底部指标网格被裁切；terminal：内嵌只读终端面（零框套框）。
-  detailVariant?: "default" | "unconstrained" | "terminal";
+  // default：常规工具浅底限高块；framed：带固定顶栏与内部滚动视口的高亮/Diff 详情壳；unconstrained：推理/模型步不限高；terminal：内嵌只读终端面。
+  detailVariant?: "default" | "framed" | "unconstrained" | "terminal";
   afterDetail?: ReactNode;
   children: ReactNode;
 }
@@ -116,9 +122,11 @@ function ExpandableRow({
     (mode === "auto" && !shouldReleaseAuto) ||
     (mode === "idle" && autoExpand && !suppressAutoExpand);
   const detailId = useId();
-  // 终端展开后由下方内嵌终端流完整呈现命令，触发行视觉收口为「运行 + 耗时」避免上下重复两遍同一命令，
+  // 终端展开后由下方内嵌终端流完整呈现命令，触发行视觉收口为「运行 + 状态/耗时」避免上下重复两遍同一命令，
   // 同时以 sr-only 保留完整可访问名称供键盘与辅助技术识别。
   const hideExpandedTarget = open && detailVariant === "terminal";
+  const inlineNote = note && note.inline && !note.isAlert ? note : undefined;
+  const belowNote = note && !inlineNote ? note : undefined;
   return (
     <li data-timeline-row={label}>
       <button
@@ -151,19 +159,32 @@ function ExpandableRow({
             {renderDiffStats(statsText)}
           </span>
         )}
+        {inlineNote && " "}
+        {inlineNote && (
+          <span
+            data-tool-status
+            className={cn(
+              "shrink-0 text-meta tabular-nums",
+              inlineNote.tone === "danger" ? "font-medium text-danger" : "text-fg-secondary",
+            )}
+          >
+            {inlineNote.text}
+          </span>
+        )}
+        {inlineNote && metric && " "}
         {metric}
       </button>
-      {note && (
+      {belowNote && (
         <p
-          role={note.isAlert ? "alert" : undefined}
+          role={belowNote.isAlert ? "alert" : undefined}
           className={cn(
             "pb-1 pl-2 text-meta @lg:pl-7.5",
-            note.tone === "danger"
+            belowNote.tone === "danger"
               ? "whitespace-pre-wrap break-words text-danger"
               : "truncate text-fg-secondary",
           )}
         >
-          {note.text}
+          {belowNote.text}
         </p>
       )}
       <Collapse open={open} id={detailId}>
@@ -173,9 +194,11 @@ function ExpandableRow({
           className={
             detailVariant === "terminal"
               ? DETAIL_BLOCK_TERMINAL
-              : detailVariant === "unconstrained"
-                ? DETAIL_BLOCK_BASE
-                : DETAIL_BLOCK
+              : detailVariant === "framed"
+                ? DETAIL_BLOCK_FRAMED
+                : detailVariant === "unconstrained"
+                  ? DETAIL_BLOCK_BASE
+                  : DETAIL_BLOCK
           }
         >
           {children}
@@ -232,25 +255,31 @@ export function ModelRow({
   step,
   nowMs,
   stepAwaitingApproval,
+  suppressHeaderDuplicates = false,
 }: {
   step: TimelineStep;
   nowMs: number;
   stepAwaitingApproval: boolean;
+  /** 按步视图中步头已呈现模型名与整步耗时，隐藏子行重复展示（无步头的过程流回落仍完整显示）。 */
+  suppressHeaderDuplicates?: boolean;
 }) {
   const modelName = step.model && step.model.trim() !== "" ? step.model : null;
   const running = step.status === "running" && step.modelDurationMs === undefined;
   const liveMs = running ? computeLiveElapsedMs(step, nowMs) : undefined;
+  const rowDurationMs = suppressHeaderDuplicates
+    ? undefined
+    : (step.durationMs ?? step.modelDurationMs);
   return (
     <ExpandableRow
       label="model"
       icon={MessageSquareText}
       action="模型响应"
-      target={modelName ?? ""}
+      target={suppressHeaderDuplicates ? "" : (modelName ?? "")}
       metric={
         <Metric
           running={running}
           awaitingApproval={running && stepAwaitingApproval}
-          durationMs={step.durationMs ?? step.modelDurationMs}
+          durationMs={rowDurationMs}
           liveMs={liveMs}
         />
       }
@@ -313,24 +342,29 @@ export function ToolRow({
     platform,
     awaitingApproval: toolAwaitingApproval,
   });
+  const isTerminal = presentation.detailSurface === "terminal";
   const deniedNote = formatDeniedApprovalNote(deniedCard);
   // 用户主动停止不是故障：cancelled 工具中性显示，说明固定为中止文案；出参（可能带 isError 的真实输出）只在展开区审计。
   // 归属工具行的拒绝/中止卡不保留大卡片（T-053）：错误文案经 resolveToolErrorDisplay 与 hasTimelineCarryingChatError 共享同一判定。
+  // terminal_exec 的短状态摘要（退出码/超时/信号/已中止）直接收敛到触发行右侧耗时前单处呈现，避免与展开终端面重复。
   const note = cancelled
-    ? { text: ABORTED_TOOL_TEXT, tone: "neutral" as const }
+    ? { text: ABORTED_TOOL_TEXT, tone: "neutral" as const, inline: isTerminal }
     : isError
       ? (() => {
           const resolved = resolveToolErrorDisplay(call, step.error, deniedNote, alertError);
+          const inlineTerminalStatus =
+            isTerminal && !resolved.isAlert && presentation.errorNote === resolved.text;
           return {
             text: resolved.text,
             tone: "danger" as const,
             isAlert: resolved.isAlert,
+            inline: inlineTerminalStatus,
           };
         })()
       : deniedNote
         ? { text: deniedNote, tone: "danger" as const }
         : abortedCard
-          ? { text: ABORTED_TOOL_TEXT, tone: "neutral" as const }
+          ? { text: ABORTED_TOOL_TEXT, tone: "neutral" as const, inline: isTerminal }
           : undefined;
   const { icon, action, target } = presentation;
   const liveMs = toolRunning ? computeLiveElapsedMs(call, nowMs) : undefined;
@@ -360,7 +394,7 @@ export function ToolRow({
     call.liveOutput.text.length > 0;
   const defaultAutoExpand =
     stepVisible &&
-    call.toolName === "terminal_exec" &&
+    call.toolName === "exec" &&
     !toolAwaitingApproval &&
     (toolRunning || hasLiveOutputToPreserve);
   // 已中止终端仅在当屏保留实时输出时自动展开；切离重载剥离 liveOutput 后自动恢复收起，避免空“已中止”详情块卡在展开态。
@@ -388,7 +422,13 @@ export function ToolRow({
       }
       note={note}
       detailLabel={`${action}${target ? ` ${target}` : ""} 的详情`}
-      detailVariant={presentation.detailSurface === "terminal" ? "terminal" : "default"}
+      detailVariant={
+        presentation.detailSurface === "terminal"
+          ? "terminal"
+          : presentation.detailSurface === "framed"
+            ? "framed"
+            : "default"
+      }
       afterDetail={afterDetail}
     >
       {presentation.detail}

@@ -111,13 +111,13 @@ describe("App 桌面工作台：独立设置页、服务商同步与模型连通
     });
 
     // 通过设置搜索跨 Tab 定位并修改写入文件默认工具权限（即时自动保存，无需再点保存按钮）。
-    await pasteInto(screen.getByRole("searchbox", { name: "搜索设置" }), "file_write");
+    await pasteInto(screen.getByRole("searchbox", { name: "搜索设置" }), "write");
     const writeGroup = screen.getByRole("radiogroup", { name: "写入文件" });
     await user.click(within(writeGroup).getByRole("radio", { name: "询问" }));
     await waitFor(() => {
       expect(harness.savePolicyInputs).toHaveLength(1);
     });
-    expect(harness.savePolicyInputs[0]?.builtinDefaults.fileWrite).toBe("ask");
+    expect(harness.savePolicyInputs[0]?.builtinDefaults.write).toBe("ask");
 
     // 返回对话并在 ModelSwitcher 切换到新配置同步出来的 claude-opus-4-1 模型。
     await user.click(screen.getByRole("button", { name: "返回对话" }));

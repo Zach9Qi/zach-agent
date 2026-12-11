@@ -12,10 +12,7 @@ use workspace_sandbox::{
 };
 pub(crate) use workspace_sandbox::{paths_equivalent, snapshot_path_key, strip_display_path};
 
-pub(crate) use crate::helpers::{
-    capture_file_pre_state, err_text, is_symlink_or_reparse_link, ok_text, optional_bool,
-    optional_positive_usize, parse_object, required_string, run_blocking_cancellable,
-};
+pub(crate) use crate::helpers::is_symlink_or_reparse_link;
 
 /// 路径越出工作区边界时的工具层处理策略。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -34,9 +31,11 @@ pub enum OutsidePolicy {
 pub struct FsSandboxConfig {
     pub workspace_root: PathBuf,
     pub extra_allowed_roots: Vec<PathBuf>,
+    /// 仅允许只读访问的额外根目录（如会话命令溢写日志目录）；`write`/`edit` 严禁写入。
+    pub read_only_roots: Vec<PathBuf>,
     pub denied_path_patterns: Vec<String>,
     pub outside_workspace: OutsidePolicy,
-    /// 可选文件变更前快照记录器（`file_write` / `file_edit` 写盘成功后同步上报；ADR-0023 第 2 节）。
+    /// 可选文件变更前快照记录器（`write` / `edit` 写盘成功后同步上报；ADR-0023 第 2 节）。
     pub snapshot_recorder: Option<Arc<dyn FileSnapshotRecorder>>,
 }
 
@@ -45,6 +44,7 @@ impl fmt::Debug for FsSandboxConfig {
         f.debug_struct("FsSandboxConfig")
             .field("workspace_root", &self.workspace_root)
             .field("extra_allowed_roots", &self.extra_allowed_roots)
+            .field("read_only_roots", &self.read_only_roots)
             .field("denied_path_patterns", &self.denied_path_patterns)
             .field("outside_workspace", &self.outside_workspace)
             .field("has_snapshot_recorder", &self.snapshot_recorder.is_some())
@@ -61,6 +61,7 @@ impl PartialEq for FsSandboxConfig {
         };
         self.workspace_root == other.workspace_root
             && self.extra_allowed_roots == other.extra_allowed_roots
+            && self.read_only_roots == other.read_only_roots
             && self.denied_path_patterns == other.denied_path_patterns
             && self.outside_workspace == other.outside_workspace
             && recorders_eq
@@ -76,6 +77,7 @@ impl FsSandboxConfig {
         Self {
             workspace_root: workspace_root.into(),
             extra_allowed_roots: Vec::new(),
+            read_only_roots: Vec::new(),
             denied_path_patterns: Vec::new(),
             outside_workspace: OutsidePolicy::Deny,
             snapshot_recorder: None,
@@ -93,6 +95,20 @@ impl FsSandboxConfig {
     #[must_use]
     pub fn with_extra_allowed_roots(mut self, roots: impl IntoIterator<Item = PathBuf>) -> Self {
         self.extra_allowed_roots.extend(roots);
+        self
+    }
+
+    /// 追加单个只读授权根目录（可供 `read` 读取，禁止 `write`/`edit` 修改）。
+    #[must_use]
+    pub fn with_read_only_root(mut self, root: impl Into<PathBuf>) -> Self {
+        self.read_only_roots.push(root.into());
+        self
+    }
+
+    /// 批量追加只读授权根目录。
+    #[must_use]
+    pub fn with_read_only_roots(mut self, roots: impl IntoIterator<Item = PathBuf>) -> Self {
+        self.read_only_roots.extend(roots);
         self
     }
 
@@ -121,7 +137,7 @@ impl FsSandboxConfig {
         self
     }
 
-    /// 注入文件变更前快照记录器（仅 `file_write` / `file_edit` 写盘成功后同步触发）。
+    /// 注入文件变更前快照记录器（仅 `write` / `edit` 写盘成功后同步触发）。
     #[must_use]
     pub fn with_snapshot_recorder(mut self, recorder: Arc<dyn FileSnapshotRecorder>) -> Self {
         self.snapshot_recorder = Some(recorder);
@@ -144,6 +160,7 @@ pub(crate) struct ResolvedTarget {
 #[derive(Clone)]
 pub(crate) struct FsSandbox {
     validator: WorkspacePathValidator,
+    read_only_validators: Vec<WorkspacePathValidator>,
     workspace_root_display: String,
     denied_path_patterns: Vec<String>,
     outside_workspace: OutsidePolicy,
@@ -154,6 +171,7 @@ impl fmt::Debug for FsSandbox {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("FsSandbox")
             .field("workspace_root", &self.workspace_root_display)
+            .field("read_only_roots", &self.read_only_validators.len())
             .field("denied_path_patterns", &self.denied_path_patterns)
             .field("outside_workspace", &self.outside_workspace)
             .field("has_snapshot_recorder", &self.snapshot_recorder.is_some())
@@ -164,18 +182,51 @@ impl fmt::Debug for FsSandbox {
 impl FsSandbox {
     /// 校验并规范化工作区根目录与额外授权目录，初始化共享沙箱上下文。
     pub(crate) fn new(config: FsSandboxConfig) -> Result<Self, SandboxError> {
-        let validator =
-            WorkspacePathValidator::new(&config.workspace_root, config.extra_allowed_roots)?;
+        let mut read_only_validators = Vec::with_capacity(config.read_only_roots.len());
+        for ro in &config.read_only_roots {
+            read_only_validators.push(WorkspacePathValidator::new(
+                ro,
+                std::iter::empty::<PathBuf>(),
+            )?);
+        }
+        let all_extra = config
+            .extra_allowed_roots
+            .into_iter()
+            .chain(config.read_only_roots);
+        let validator = WorkspacePathValidator::new(&config.workspace_root, all_extra)?;
         let workspace_root_display = strip_display_path(validator.workspace_root())
             .to_string_lossy()
             .into_owned();
         Ok(Self {
             validator,
+            read_only_validators,
             workspace_root_display,
             denied_path_patterns: config.denied_path_patterns,
             outside_workspace: config.outside_workspace,
             snapshot_recorder: config.snapshot_recorder,
         })
+    }
+
+    /// 拒绝向只读授权目录（如会话命令溢写日志目录）执行写/改操作。
+    pub(crate) fn verify_writable(&self, target: &ResolvedTarget) -> Result<(), String> {
+        if self.read_only_validators.is_empty() {
+            return Ok(());
+        }
+        let display_str = strip_display_path(&target.path)
+            .to_string_lossy()
+            .into_owned();
+        if self.read_only_validators.iter().any(|v| {
+            matches!(
+                v.validate(&display_str),
+                PathCheckOutcome::InsideWorkspace { .. }
+            )
+        }) {
+            return Err(format!(
+                "目标路径位于只读授权目录中，已拒绝修改: {}",
+                target.path.display()
+            ));
+        }
+        Ok(())
     }
 
     pub(crate) fn has_snapshot_recorder(&self) -> bool {

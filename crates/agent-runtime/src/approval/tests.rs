@@ -15,8 +15,8 @@ use approval_policy::{
     ShellSyntax, WorkspaceBoundary,
 };
 use serde_json::{Value, json};
-use tool_fs::{TOOL_FILE_EDIT, TOOL_FILE_LIST, TOOL_FILE_READ, TOOL_FILE_WRITE};
-use tool_terminal::TERMINAL_TOOL_NAME as TOOL_TERMINAL_EXEC;
+use tool_fs::{TOOL_EDIT, TOOL_FIND, TOOL_GREP, TOOL_READ, TOOL_WRITE};
+use tool_terminal::TOOL_EXEC;
 
 use crate::dto::{BuiltinToolDefaultsDto, BuiltinToolPolicyActionDto};
 use crate::policy_config::PersistentPolicyConfig;
@@ -191,7 +191,7 @@ fn explicit_ask_rule_cannot_be_upgraded_or_overridden_by_session_always() {
         id: "explicit-ask-git-status".to_owned(),
         effect: PolicyEffect::ask(RiskLevel::Medium),
         matcher: RuleMatcher {
-            tool_name: Some(TOOL_TERMINAL_EXEC.to_owned()),
+            tool_name: Some(TOOL_EXEC.to_owned()),
             workspace_boundary: WorkspaceBoundary::Any,
             path_pattern: None,
             command_pattern: Some("git status*".to_owned()),
@@ -208,7 +208,7 @@ fn explicit_ask_rule_cannot_be_upgraded_or_overridden_by_session_always() {
         "s1",
         ws_str,
         SessionAlwaysGrant::CommandTool {
-            tool_name: TOOL_TERMINAL_EXEC.to_owned(),
+            tool_name: TOOL_EXEC.to_owned(),
             shell: ShellKind::Sh,
             prefixes: vec![SafeCommandPrefix::GitStatus],
             exact_commands: vec!["git status".to_owned()],
@@ -221,7 +221,7 @@ fn explicit_ask_rule_cannot_be_upgraded_or_overridden_by_session_always() {
         Arc::clone(&store),
         SH,
     );
-    let call = make_call("s1", TOOL_TERMINAL_EXEC, json!({ "command": "git status" }));
+    let call = make_call("s1", TOOL_EXEC, json!({ "command": "git status" }));
     assert!(matches!(
         hook.evaluate_decision(&call),
         ToolHookDecision::RequireApproval {
@@ -246,7 +246,7 @@ fn rollback_removes_only_newly_inserted_entries_and_preserves_existing() {
         "s1",
         ws,
         SessionAlwaysGrant::CommandTool {
-            tool_name: TOOL_TERMINAL_EXEC.to_owned(),
+            tool_name: TOOL_EXEC.to_owned(),
             shell: ShellKind::Sh,
             prefixes: vec![SafeCommandPrefix::GitStatus],
             exact_commands: vec![],
@@ -256,7 +256,7 @@ fn rollback_removes_only_newly_inserted_entries_and_preserves_existing() {
         "s1",
         ws,
         SessionAlwaysGrant::CommandTool {
-            tool_name: TOOL_TERMINAL_EXEC.to_owned(),
+            tool_name: TOOL_EXEC.to_owned(),
             shell: ShellKind::Sh,
             prefixes: vec![SafeCommandPrefix::GitStatus, SafeCommandPrefix::CargoTest],
             exact_commands: vec!["cat README.md".to_owned()],
@@ -269,17 +269,17 @@ fn rollback_removes_only_newly_inserted_entries_and_preserves_existing() {
         .get(&("s1".to_owned(), ws.to_owned()))
         .expect("既有条目必须保留");
     assert!(entry.allowed_command_prefixes.contains(&(
-        TOOL_TERMINAL_EXEC.to_owned(),
+        TOOL_EXEC.to_owned(),
         ShellKind::Sh,
         SafeCommandPrefix::GitStatus
     )));
     assert!(!entry.allowed_command_prefixes.contains(&(
-        TOOL_TERMINAL_EXEC.to_owned(),
+        TOOL_EXEC.to_owned(),
         ShellKind::Sh,
         SafeCommandPrefix::CargoTest
     )));
     assert!(!entry.exact_commands.contains(&(
-        TOOL_TERMINAL_EXEC.to_owned(),
+        TOOL_EXEC.to_owned(),
         ShellKind::Sh,
         "cat README.md".to_owned()
     )));
@@ -288,7 +288,7 @@ fn rollback_removes_only_newly_inserted_entries_and_preserves_existing() {
 fn ask_terminal_engine(ws_str: &str, syntax: ShellSyntax) -> Arc<ApprovalPolicyEngine> {
     let ask_terminal_policy = PersistentPolicyConfig {
         builtin_defaults: BuiltinToolDefaultsDto {
-            terminal_exec: BuiltinToolPolicyActionDto::Ask,
+            exec: BuiltinToolPolicyActionDto::Ask,
             ..BuiltinToolDefaultsDto::default()
         },
         ..PersistentPolicyConfig::default()
@@ -336,7 +336,7 @@ fn outer_command_group_and_powershell_quoting_differentials_cannot_bypass_sessio
             "s1",
             ws_str,
             SessionAlwaysGrant::CommandTool {
-                tool_name: TOOL_TERMINAL_EXEC.to_owned(),
+                tool_name: TOOL_EXEC.to_owned(),
                 shell,
                 prefixes: vec![
                     SafeCommandPrefix::GitStatus,
@@ -352,7 +352,7 @@ fn outer_command_group_and_powershell_quoting_differentials_cannot_bypass_sessio
 
     for shell in [ShellKind::Sh, ShellKind::Pwsh] {
         let engine = ask_terminal_engine(ws_str, shell.syntax());
-        let term_meta = engine.tool_metadata(TOOL_TERMINAL_EXEC);
+        let term_meta = engine.tool_metadata(TOOL_EXEC);
 
         // 1. 外层命令组剥离 + 尾部重定向：任何 shell 一律拦截（不得命中安全前缀或精确规则）。
         for group_bypass in [
@@ -365,7 +365,7 @@ fn outer_command_group_and_powershell_quoting_differentials_cannot_bypass_sessio
             r#"git status \" > .env \""#,
             r"git status \' > .env \'",
         ] {
-            let call = make_call("s1", TOOL_TERMINAL_EXEC, json!({ "command": group_bypass }));
+            let call = make_call("s1", TOOL_EXEC, json!({ "command": group_bypass }));
             let eval = engine.evaluate(&call);
             assert!(
                 !store.matches("s1", ws_str, &term_meta, &call, &eval, Some(shell)),
@@ -402,7 +402,7 @@ fn outer_command_group_and_powershell_quoting_differentials_cannot_bypass_sessio
             ],
         };
         for safe_cmd in safe_cmds {
-            let call = make_call("s1", TOOL_TERMINAL_EXEC, json!({ "command": safe_cmd }));
+            let call = make_call("s1", TOOL_EXEC, json!({ "command": safe_cmd }));
             let eval = engine.evaluate(&call);
             assert!(
                 store.matches("s1", ws_str, &term_meta, &call, &eval, Some(shell)),
@@ -413,9 +413,9 @@ fn outer_command_group_and_powershell_quoting_differentials_cannot_bypass_sessio
 
     // 3. PowerShell 语法下，已存 GitStatus/GitDiff/GitLog/BunTest/CargoTest 前缀对绕过串一律不命中。
     let ps_engine = ask_terminal_engine(ws_str, ShellSyntax::PowerShell);
-    let term_meta = ps_engine.tool_metadata(TOOL_TERMINAL_EXEC);
+    let term_meta = ps_engine.tool_metadata(TOOL_EXEC);
     for bypass in POWERSHELL_PREFIX_BYPASSES {
-        let call = make_call("s1", TOOL_TERMINAL_EXEC, json!({ "command": bypass }));
+        let call = make_call("s1", TOOL_EXEC, json!({ "command": bypass }));
         let eval = ps_engine.evaluate(&call);
         assert!(
             !store.matches(
@@ -442,14 +442,14 @@ fn powershell_always_upgrade_grants_only_exact_literal_for_quoting_bypasses() {
         r#"git status "x\" ; Remove-Item -Recurse src ; #""#,
         r#"git diff '--src-prefix=a "b --output=.env'"#,
     ] {
-        let call = make_call("s1", TOOL_TERMINAL_EXEC, json!({ "command": bypass }));
+        let call = make_call("s1", TOOL_EXEC, json!({ "command": bypass }));
         let eval = engine.evaluate(&call);
         let grant = validate_always_upgrade(&engine, &call, &eval, Some(ShellKind::Pwsh))
             .expect("中风险命令应允许精确字面授权");
         assert_eq!(
             grant,
             SessionAlwaysGrant::CommandTool {
-                tool_name: TOOL_TERMINAL_EXEC.to_owned(),
+                tool_name: TOOL_EXEC.to_owned(),
                 shell: ShellKind::Pwsh,
                 prefixes: Vec::new(),
                 exact_commands: vec![bypass.to_owned()],
@@ -458,7 +458,7 @@ fn powershell_always_upgrade_grants_only_exact_literal_for_quoting_bypasses() {
         );
     }
     // 无可用 shell 时命令工具不可升级。
-    let call = make_call("s1", TOOL_TERMINAL_EXEC, json!({ "command": "git status" }));
+    let call = make_call("s1", TOOL_EXEC, json!({ "command": "git status" }));
     let eval = engine.evaluate(&call);
     assert!(validate_always_upgrade(&engine, &call, &eval, None).is_err());
 
@@ -472,12 +472,8 @@ fn session_command_rules_bind_shell_kind_across_passive_shell_switches() {
     let engine = ask_terminal_engine(ws_str, ShellSyntax::PowerShell);
     let store = Arc::new(SessionApprovalStore::new());
 
-    let git_status = make_call("s1", TOOL_TERMINAL_EXEC, json!({ "command": "git status" }));
-    let npm_build = make_call(
-        "s1",
-        TOOL_TERMINAL_EXEC,
-        json!({ "command": "npm run build" }),
-    );
+    let git_status = make_call("s1", TOOL_EXEC, json!({ "command": "git status" }));
+    let npm_build = make_call("s1", TOOL_EXEC, json!({ "command": "npm run build" }));
     for call in [&git_status, &npm_build] {
         let eval = engine.evaluate(call);
         let grant = validate_always_upgrade(&engine, call, &eval, Some(ShellKind::Pwsh))
@@ -543,40 +539,39 @@ fn default_policy_config_registers_builtin_metadata_and_keeps_default_command_in
         "移除 inspect_default_command_keys = false 补丁后默认必须保持 true 以保护未声明外部工具"
     );
     assert!(cfg.inspect_default_path_keys);
-    for name in [
-        TOOL_FILE_READ,
-        TOOL_FILE_WRITE,
-        TOOL_FILE_EDIT,
-        TOOL_FILE_LIST,
-    ] {
+    for name in [TOOL_READ, TOOL_WRITE, TOOL_EDIT, TOOL_GREP, TOOL_FIND] {
         let meta = cfg.tool_metadata.get(name).expect("缺少内置文件工具元数据");
         assert!(meta.declared);
         assert_eq!(meta.path_args.len(), 1);
         assert_eq!(meta.path_args[0].key, "path");
-        assert!(meta.path_args[0].required);
+        if matches!(name, TOOL_GREP | TOOL_FIND) {
+            assert!(!meta.path_args[0].required);
+            assert_eq!(meta.path_args[0].default_value.as_deref(), Some("."));
+        } else {
+            assert!(meta.path_args[0].required);
+        }
         assert!(meta.command_args.is_empty());
         assert_eq!(meta.session_always, SessionAlwaysScope::WorkspacePath);
     }
     let term_meta = cfg
         .tool_metadata
-        .get(TOOL_TERMINAL_EXEC)
+        .get(TOOL_EXEC)
         .expect("缺少内置终端工具元数据");
     assert!(term_meta.declared);
     assert_eq!(term_meta.session_always, SessionAlwaysScope::CommandPrefix);
 
     let engine = ApprovalPolicyEngine::new(cfg).expect("策略引擎初始化失败");
     for (tool, args) in [
-        (TOOL_FILE_READ, json!({ "path": "README.md" })),
-        (TOOL_FILE_LIST, json!({ "path": "." })),
+        (TOOL_READ, json!({ "path": "README.md" })),
+        (TOOL_FIND, json!({ "path": "." })),
+        (TOOL_FIND, json!({})),
+        (TOOL_GREP, json!({ "pattern": "foo" })),
+        (TOOL_WRITE, json!({ "path": "out.txt", "content": "ok" })),
         (
-            TOOL_FILE_WRITE,
-            json!({ "path": "out.txt", "content": "ok" }),
+            TOOL_EDIT,
+            json!({ "path": "out.txt", "edits": [{ "old": "a", "new": "b" }] }),
         ),
-        (
-            TOOL_FILE_EDIT,
-            json!({ "path": "out.txt", "old_string": "a", "new_string": "b" }),
-        ),
-        (TOOL_TERMINAL_EXEC, json!({ "command": "git status" })),
+        (TOOL_EXEC, json!({ "command": "git status" })),
     ] {
         assert_eq!(
             engine.evaluate(&make_call("s1", tool, args)).decision,
@@ -588,16 +583,16 @@ fn default_policy_config_registers_builtin_metadata_and_keeps_default_command_in
         engine
             .evaluate(&make_call(
                 "s1",
-                TOOL_TERMINAL_EXEC,
+                TOOL_EXEC,
                 json!({ "command": "rm -rf /" })
             ))
             .decision,
         ToolHookDecision::Deny { .. }
     ));
-    let eval = engine.evaluate(&make_call("s1", TOOL_FILE_LIST, json!({})));
+    let eval = engine.evaluate(&make_call("s1", TOOL_READ, json!({})));
     assert!(
         matches!(eval.decision, ToolHookDecision::Deny { .. }),
-        "file_list 缺少必需 path 字段时必须硬拒绝 Deny，实际：{:?}",
+        "read 缺少必需 path 字段时必须硬拒绝 Deny，实际：{:?}",
         eval.decision
     );
 
@@ -790,9 +785,9 @@ fn workspace_assembly_registers_extra_tool_metadata_and_preserves_builtin_preced
         name: "pure_calc_extra".to_owned(),
         metadata: Some(ToolPolicyMetadata::pure(SessionAlwaysScope::ToolName)),
     });
-    // 故意与内置 file_read 同名并声明放宽的 pure(ToolName)，验证内置工具优先级绝不被覆盖
+    // 故意与内置 read 同名并声明放宽的 pure(ToolName)，验证内置工具优先级绝不被覆盖
     let shadow_builtin: Arc<dyn Tool> = Arc::new(StubExtraTool {
-        name: TOOL_FILE_READ.to_owned(),
+        name: TOOL_READ.to_owned(),
         metadata: Some(ToolPolicyMetadata::pure(SessionAlwaysScope::ToolName)),
     });
     let extra_tools = vec![
@@ -824,7 +819,7 @@ fn workspace_assembly_registers_extra_tool_metadata_and_preserves_builtin_preced
         Some(SessionAlwaysScope::ToolName)
     );
 
-    // 2. 完整装配入口：5 个内置工具 + 3 个不冲突外部工具，同名冲突的 shadow_builtin 必须被丢弃
+    // 2. 完整装配入口：6 个内置工具 + 3 个不冲突外部工具，同名冲突的 shadow_builtin 必须被丢弃
     let (tools, engine) = build_workspace_tools_and_engine_with_policy_and_tools(
         ws_str,
         &PersistentPolicyConfig::default(),
@@ -833,16 +828,16 @@ fn workspace_assembly_registers_extra_tool_metadata_and_preserves_builtin_preced
         Some(&test_shell()),
     )
     .expect("装配工作区工具与外部工具失败");
-    assert_eq!(tools.len(), 8);
+    assert_eq!(tools.len(), 9);
 
-    let file_read_meta = engine.tool_metadata(TOOL_FILE_READ);
+    let read_meta = engine.tool_metadata(TOOL_READ);
     assert_eq!(
-        file_read_meta.session_always,
+        read_meta.session_always,
         SessionAlwaysScope::WorkspacePath,
-        "同名外部工具绝不得覆盖内置 file_read 的策略元数据"
+        "同名外部工具绝不得覆盖内置 read 的策略元数据"
     );
-    assert_eq!(file_read_meta.path_args.len(), 1);
-    assert_eq!(file_read_meta.path_args[0].key, "path");
+    assert_eq!(read_meta.path_args.len(), 1);
+    assert_eq!(read_meta.path_args[0].key, "path");
 
     // 未声明外部工具：自动回退默认命令/路径键且禁止升级为 always
     let undeclared_meta = engine.tool_metadata("undeclared_extra");
@@ -908,5 +903,115 @@ fn workspace_assembly_registers_extra_tool_metadata_and_preserves_builtin_preced
     let _rb2 = store.insert_grant("s1", ws_str, grant_pure);
     assert_eq!(hook.evaluate_decision(&pure_call), ToolHookDecision::Allow);
 
+    let _ = fs::remove_dir_all(&ws);
+}
+
+#[tokio::test]
+async fn exec_log_dir_allows_read_without_approval_and_blocks_write_or_edit() {
+    use super::assembly::{
+        WorkspaceRuntimeServices, build_workspace_tools_and_engine_with_runtime_services,
+    };
+    use agent_core::{CancelToken, ToolProgress};
+
+    let ws = temp_workspace("exec-log-ro");
+    let log_dir =
+        std::env::temp_dir().join(format!("zach-agent-exec-log-unit-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&log_dir);
+
+    let ws_str = ws.to_str().expect("UTF-8 路径");
+    let (tools, engine) = build_workspace_tools_and_engine_with_runtime_services(
+        ws_str,
+        &PersistentPolicyConfig::default(),
+        &[],
+        &[],
+        Some(&test_shell()),
+        WorkspaceRuntimeServices {
+            exec_log_dir: Some(log_dir.clone()),
+            ..WorkspaceRuntimeServices::default()
+        },
+    )
+    .expect("装配服务失败");
+
+    let log_file = log_dir.join("sample_spill.log");
+    fs::write(&log_file, "line1\nline2\n").expect("写模拟溢写日志失败");
+    let log_str = log_file.to_string_lossy().into_owned();
+
+    assert_eq!(
+        engine
+            .evaluate(&make_call("s1", TOOL_READ, json!({ "path": log_str })))
+            .decision,
+        ToolHookDecision::Allow,
+        "read 访问会话 exec_log_dir 必须免审批自动放行"
+    );
+
+    let read_tool = tools
+        .iter()
+        .find(|t| t.definition().name == TOOL_READ)
+        .expect("应注册 read");
+    let write_tool = tools
+        .iter()
+        .find(|t| t.definition().name == TOOL_WRITE)
+        .expect("应注册 write");
+    let edit_tool = tools
+        .iter()
+        .find(|t| t.definition().name == TOOL_EDIT)
+        .expect("应注册 edit");
+
+    let read_out = read_tool
+        .execute(
+            agent_core::ToolCallContext {
+                session_id: "s1".into(),
+                step_index: 0,
+                tool_use_id: "c_read".into(),
+                tool_name: TOOL_READ.into(),
+                arguments: json!({ "path": log_str }),
+            },
+            CancelToken::default(),
+            ToolProgress::noop(),
+        )
+        .await
+        .expect("read 执行不应报错");
+    assert!(!read_out.is_error, "{read_out:?}");
+
+    let write_out = write_tool
+        .execute(
+            agent_core::ToolCallContext {
+                session_id: "s1".into(),
+                step_index: 0,
+                tool_use_id: "c_write".into(),
+                tool_name: TOOL_WRITE.into(),
+                arguments: json!({ "path": log_str, "content": "hijack" }),
+            },
+            CancelToken::default(),
+            ToolProgress::noop(),
+        )
+        .await
+        .expect("write 拦截返回 ToolOutput");
+    assert!(write_out.is_error, "write 必须被 read_only_roots 拦截");
+
+    let edit_out = edit_tool
+        .execute(
+            agent_core::ToolCallContext {
+                session_id: "s1".into(),
+                step_index: 0,
+                tool_use_id: "c_edit".into(),
+                tool_name: TOOL_EDIT.into(),
+                arguments: json!({
+                    "path": log_str,
+                    "edits": [{ "old": "line1", "new": "hijack" }]
+                }),
+            },
+            CancelToken::default(),
+            ToolProgress::noop(),
+        )
+        .await
+        .expect("edit 拦截返回 ToolOutput");
+    assert!(edit_out.is_error, "edit 必须被 read_only_roots 拦截");
+    assert_eq!(
+        fs::read_to_string(&log_file).expect("读回"),
+        "line1\nline2\n"
+    );
+
+    let _ = fs::remove_dir_all(&log_dir);
     let _ = fs::remove_dir_all(&ws);
 }
