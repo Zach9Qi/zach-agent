@@ -1,4 +1,4 @@
-//! PTY 会话与管理器对外公开的数据模型、事件与错误类型（ADR-0026 第 2～4 节）。
+//! PTY 会话与一次性命令执行对外公开的数据模型、事件与错误类型（ADR-0026 第 2～4 节）。
 
 use std::ffi::OsString;
 use std::fmt;
@@ -7,7 +7,6 @@ use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
 
-use crate::env::TerminalRole;
 use crate::filter::SanitizerConfig;
 use crate::osc633::{CommandState, CwdTrust};
 use crate::shell::{ResolvedShell, ShellKind};
@@ -21,17 +20,18 @@ pub const BATCH_FLUSH_BYTES: usize = 8 * 1024;
 /// 单次人类写键上限（16 KiB，ADR-0026 第 4 节）。
 pub const MAX_INPUT_WRITE_BYTES: usize = 16 * 1024;
 
+/// 单条一次性命令允许的最大 UTF-16 码元数（低于 Windows `CreateProcess` 32,767 上限）。
+pub const MAX_EPHEMERAL_COMMAND_UTF16_UNITS: usize = 8_192;
+
 /// 默认 PTY 尺寸。
 pub const DEFAULT_PTY_COLS: u16 = 100;
 pub const DEFAULT_PTY_ROWS: u16 = 30;
 
-/// 终端会话元数据快照（用于列举与状态推送，绝不含内部 `nonce`）。
+/// 全局人类交互终端元数据快照（用于列举与状态推送）。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct TerminalSessionMeta {
     pub terminal_id: String,
-    pub session_id: Option<String>,
-    pub role: TerminalRole,
     pub shell_kind: ShellKind,
     pub cwd: PathBuf,
     pub cwd_trust: CwdTrust,
@@ -71,28 +71,34 @@ pub enum TerminalRegistryEvent {
     Closed { terminal_id: String },
 }
 
-/// `Agent` 托管终端执行单条命令的终态结果。
+/// 一次性 Agent 命令真 PTY 执行入参。
+#[derive(Debug, Clone)]
+pub struct EphemeralCommandOptions {
+    pub shell: ResolvedShell,
+    pub command: String,
+    pub cwd: PathBuf,
+    pub timeout: Duration,
+    pub cols: Option<u16>,
+    pub rows: Option<u16>,
+    pub base_env: Option<Vec<(OsString, OsString)>>,
+    pub sanitizer: SanitizerConfig,
+}
+
+/// 一次性 Agent 命令真 PTY 执行终态结果（双轨脱敏：纯文本给模型，安全 SGR 给前端展示）。
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub enum AgentCommandOutcome {
+pub enum EphemeralCommandOutcome {
     Completed {
         exit_code: i32,
-        output: String,
-        cwd: PathBuf,
-        cwd_trust: CwdTrust,
+        plain_output: String,
+        display_ansi: String,
     },
     TimedOut {
-        output: String,
-        cwd: PathBuf,
-        cwd_trust: CwdTrust,
+        plain_output: String,
+        display_ansi: String,
     },
     Cancelled {
-        output: String,
-        cwd: PathBuf,
-        cwd_trust: CwdTrust,
-    },
-    Exited {
-        exit_code: i32,
-        output: String,
+        plain_output: String,
+        display_ansi: String,
     },
 }
 
@@ -101,34 +107,25 @@ pub enum AgentCommandOutcome {
 pub enum PtyError {
     NotFound(String),
     InvalidInput(String),
-    RoleMismatch(String),
-    Busy(String),
     Exited(String),
-    LimitExceeded(String),
     Io(String),
 }
 
 impl fmt::Display for PtyError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::NotFound(m)
-            | Self::InvalidInput(m)
-            | Self::RoleMismatch(m)
-            | Self::Busy(m)
-            | Self::Exited(m)
-            | Self::LimitExceeded(m)
-            | Self::Io(m) => f.write_str(m),
+            Self::NotFound(m) | Self::InvalidInput(m) | Self::Exited(m) | Self::Io(m) => {
+                f.write_str(m)
+            }
         }
     }
 }
 
 impl std::error::Error for PtyError {}
 
-/// 创建 PTY 会话的参数。
+/// 创建全局人类交互 PTY 会话的参数。
 #[derive(Debug, Clone)]
 pub struct CreateSessionOptions {
-    pub session_id: Option<String>,
-    pub role: TerminalRole,
     pub shell: ResolvedShell,
     pub cwd: PathBuf,
     pub cols: Option<u16>,

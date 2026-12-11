@@ -1,7 +1,7 @@
 [package]
 name = "tool-terminal"
 version = "0.1.0"
-description = "受控终端命令执行工具，提供 PowerShell / POSIX sh 执行、有界输出截断与整棵进程树清理"
+description = "基于单一真 PTY 引擎的受控终端工具（按需一次性命令执行 + 用户终端按需只读观测）"
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
@@ -9,19 +9,15 @@ publish = false
 
 [dependencies]
 agent-core = { path = "../agent-core" }
-base64 = "0.23"
 command-guard = { path = "../command-guard" }
 serde = { version = "1.0.229", features = ["derive"] }
 serde_json = "1.0.154"
 terminal-pty = { path = "../terminal-pty" }
-tokio = { version = "1.54.1", features = ["process", "io-util", "time", "sync", "rt"] }
+tokio = { version = "1.54.1", features = ["time", "sync", "rt"] }
 workspace-sandbox = { path = "../workspace-sandbox" }
 
-[target.'cfg(unix)'.dependencies]
+[target.'cfg(unix)'.dev-dependencies]
 nix = { version = "0.29", default-features = false, features = ["signal"] }
-
-[target.'cfg(windows)'.dependencies]
-win32job = "2.1.0"
 
 [lints]
 workspace = true

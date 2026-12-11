@@ -100,10 +100,50 @@ pub enum ToolResultContent {
 pub struct ToolOutput {
     pub content: Vec<ToolResultContent>,
     pub is_error: bool,
+    /// 可选 UI 展示文本（如保留安全 SGR 色彩的终端输出），仅供前端展示与 Trace 落盘，绝不拼入发往模型的 `ToolResult`。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub display_text: Option<String>,
 }
 
 impl ToolOutput {
-    /// 统一遍历输出内容项，对文本与图片 URL 分别执行变换，Base64 图片原样保留。
+    /// 统一遍历输出内容项与可选 UI 展示文本，对正文、图片 URL 与展示文本分别执行变换，Base64 图片原样保留。
+    #[must_use]
+    pub fn map_text_and_url_with_display<FText, FUrl, FDisplay>(
+        &self,
+        mut map_text: FText,
+        mut map_url: FUrl,
+        mut map_display: FDisplay,
+    ) -> Self
+    where
+        FText: FnMut(&str) -> String,
+        FUrl: FnMut(&str) -> String,
+        FDisplay: FnMut(&str) -> String,
+    {
+        let content = self
+            .content
+            .iter()
+            .map(|item| match item {
+                ToolResultContent::Text(text) => ToolResultContent::Text(map_text(text)),
+                ToolResultContent::Image(ImageSource::Url { url }) => {
+                    ToolResultContent::Image(ImageSource::Url { url: map_url(url) })
+                }
+                ToolResultContent::Image(ImageSource::Base64 { media_type, data }) => {
+                    ToolResultContent::Image(ImageSource::Base64 {
+                        media_type: media_type.clone(),
+                        data: data.clone(),
+                    })
+                }
+            })
+            .collect();
+        let display_text = self.display_text.as_deref().map(&mut map_display);
+        Self {
+            content,
+            is_error: self.is_error,
+            display_text,
+        }
+    }
+
+    /// 统一遍历输出内容项与可选 UI 展示文本，对文本与图片 URL 分别执行变换，Base64 图片原样保留。
     #[must_use]
     pub fn map_text_and_url<FText, FUrl>(&self, mut map_text: FText, mut map_url: FUrl) -> Self
     where
@@ -126,9 +166,11 @@ impl ToolOutput {
                 }
             })
             .collect();
+        let display_text = self.display_text.as_deref().map(&mut map_text);
         Self {
             content,
             is_error: self.is_error,
+            display_text,
         }
     }
 }
@@ -442,13 +484,6 @@ pub enum AgentEvent {
         approved: bool,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         reason: Option<String>,
-    },
-    /// 终端工具已绑定或分配托管 PTY 会话标识，供前端运行中卡片定位终端（不落盘；ADR-0026 第 4 节）。
-    ToolTerminalBound {
-        session_id: String,
-        step_index: u32,
-        tool_use_id: String,
-        terminal_id: String,
     },
     /// 工具执行期增量输出，仅供实时显示，不进 Trace、消息与 `after_tool`（ADR-0015 第 2–3 节）。
     ToolOutputDelta {

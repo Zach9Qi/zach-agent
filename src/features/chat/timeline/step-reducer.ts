@@ -272,22 +272,6 @@ export function applyStepEvent(
           startedAtMs: call?.startedAtMs ?? nowMs,
         })),
       );
-    case "tool_terminal_bound":
-      return upsertStep(steps, runId, event.stepIndex, nowMs, (step) =>
-        updateToolCall(step, event.toolUseId, (call) => ({
-          toolUseId: event.toolUseId,
-          toolName: call?.toolName ?? "",
-          arguments: call?.arguments ?? {},
-          status: call?.status ?? "running",
-          ...(call?.output ? { output: call.output } : {}),
-          ...(call?.liveOutput ? { liveOutput: call.liveOutput } : {}),
-          ...(call?.durationMs !== undefined ? { durationMs: call.durationMs } : {}),
-          ...(call?.startedAtMs !== undefined ? { startedAtMs: call.startedAtMs } : {}),
-          ...(call?.pausedAtMs !== undefined ? { pausedAtMs: call.pausedAtMs } : {}),
-          ...(call?.excludedWaitMs !== undefined ? { excludedWaitMs: call.excludedWaitMs } : {}),
-          terminalId: event.terminalId,
-        })),
-      );
     case "tool_output_delta":
       return upsertStep(steps, runId, event.stepIndex, nowMs, (step) =>
         updateToolCall(step, event.toolUseId, (call) => ({

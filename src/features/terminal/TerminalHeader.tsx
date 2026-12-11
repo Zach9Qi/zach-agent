@@ -94,8 +94,7 @@ export function TerminalHeader({
             const selected = session.terminalId === activeTerminalId;
             const commandLabel = commandLabels?.get(session.terminalId) ?? null;
             const title = formatTerminalTabTitle(session, { workspaceRoot, commandLabel });
-            const roleLabel = session.role === "agent" ? "Agent" : "用户";
-            const tooltip = `${roleLabel} · ${shellShortLabel(session.shellKind)} · ${session.cwd || title}`;
+            const tooltip = `${shellShortLabel(session.shellKind)} · ${session.cwd || title}`;
             return (
               <div
                 key={session.terminalId}
@@ -122,11 +121,6 @@ export function TerminalHeader({
                 >
                   <TerminalShellIcon shell={session.shellKind} size={12} />
                   <span className="truncate font-medium">{title}</span>
-                  {session.role === "agent" && (
-                    <span className="shrink-0 rounded-xs border border-accent-border bg-accent-tint px-1 text-meta text-accent">
-                      Agent
-                    </span>
-                  )}
                   <TerminalStatusDot session={session} />
                 </button>
                 <button

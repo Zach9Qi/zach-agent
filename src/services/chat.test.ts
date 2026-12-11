@@ -168,8 +168,6 @@ describe("chat IPC 服务", () => {
         terminalExec: "ask",
         terminalList: "allow",
         terminalRead: "allow",
-        terminalReadUser: "ask",
-        terminalInterrupt: "allow",
       },
       customRules: [],
       deniedPathPatterns: ["**/.env"],

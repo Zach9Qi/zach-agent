@@ -238,6 +238,7 @@ impl Tool for RecordingTool {
         Box::pin(std::future::ready(Ok(ToolOutput {
             content: vec![ToolResultContent::Text(text)],
             is_error: false,
+            display_text: None,
         })))
     }
 }
@@ -302,7 +303,6 @@ fn event_labels(events: &[AgentEvent]) -> Vec<&'static str> {
             AgentEvent::ToolCallStarted { .. } => "ToolCallStarted",
             AgentEvent::ApprovalRequested { .. } => "ApprovalRequested",
             AgentEvent::ApprovalResolved { .. } => "ApprovalResolved",
-            AgentEvent::ToolTerminalBound { .. } => "ToolTerminalBound",
             AgentEvent::ToolOutputDelta { .. } => "ToolOutputDelta",
             AgentEvent::ToolCallFinished { .. } => "ToolCallFinished",
             AgentEvent::StepFinished { .. } => "StepFinished",

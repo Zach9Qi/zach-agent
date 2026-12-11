@@ -161,6 +161,7 @@ fn golden_stream_tool_and_step_events() -> Vec<AgentEvent> {
                     }),
                 ],
                 is_error: true,
+                display_text: None,
             },
             duration_ms: 42,
         },
@@ -301,12 +302,18 @@ fn stream_projection_redacts_tool_payloads_and_strips_redacted_thinking_cipherte
     let finished: ChatStreamEnvelope = serde_json::from_value(projected[9].clone()).unwrap();
     match finished.event {
         ChatStreamEvent::ToolCallFinished {
-            output: ToolOutputDto { is_error, content },
+            output:
+                ToolOutputDto {
+                    is_error,
+                    content,
+                    display_text,
+                },
             duration_ms,
             ..
         } => {
             assert!(is_error);
             assert_eq!(duration_ms, 42);
+            assert_eq!(display_text, None);
             assert!(
                 matches!(&content[0], ToolResultContentDto::Text { text } if text.contains("[REDACTED]"))
             );

@@ -88,6 +88,7 @@ export type ToolResultContentDto =
 export interface ToolOutputDto {
   content: ToolResultContentDto[];
   isError: boolean;
+  displayText?: string;
 }
 
 // 历史 Trace 投影中的单次工具调用终态；仅前端实时归并产生的 "running" 态定义在 src/types/ui-chat.ts（G-03 / ADR-0024 第 3 节）。
@@ -281,12 +282,6 @@ export type ChatStreamEvent =
       toolUseId: string;
       toolName: string;
       arguments: unknown;
-    }
-  | {
-      type: "tool_terminal_bound";
-      stepIndex: number;
-      toolUseId: string;
-      terminalId: string;
     }
   | {
       type: "tool_output_delta";

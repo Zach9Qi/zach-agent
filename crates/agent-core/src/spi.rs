@@ -21,7 +21,7 @@ use crate::ir::{
     TurnOutcomeRecord,
 };
 pub use crate::progress::ToolProgress;
-pub(crate) use crate::progress::{ProgressQueue, ProgressSignal, lock_queue};
+pub(crate) use crate::progress::{ProgressQueue, lock_queue};
 use crate::secret::SecretString;
 
 /// 动态分发使用的堆装箱 `Future`。
@@ -504,6 +504,7 @@ mod tests {
             Box::pin(std::future::ready(Ok(ToolOutput {
                 content: Vec::new(),
                 is_error: false,
+                display_text: None,
             })))
         }
     }

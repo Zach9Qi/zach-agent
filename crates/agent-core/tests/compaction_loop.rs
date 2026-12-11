@@ -416,6 +416,7 @@ impl Tool for StubTool {
         Box::pin(std::future::ready(Ok(ToolOutput {
             content: vec![ToolResultContent::Text("ok".into())],
             is_error: false,
+            display_text: None,
         })))
     }
 }

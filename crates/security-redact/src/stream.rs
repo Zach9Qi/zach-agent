@@ -6,6 +6,7 @@
 use std::collections::HashMap;
 use std::hash::Hash;
 
+use crate::sgr::{sanitize_sgr_only, strip_ansi_sequences};
 use crate::text::{
     PEM_MAX_SUPPRESS_BYTES, PEM_MAX_SUPPRESS_LINES, REDACTED_PLACEHOLDER, SecretQuote,
     pem_end_marker_end_offset, redact_text_with_depth, scan_pem_line_inline, unclosed_secret_quote,
@@ -233,10 +234,18 @@ fn transition_from_tail(tail: &str) -> SuppressState {
 
 fn process_complete_line(
     state: &mut ChannelBuffer,
-    content: &str,
+    raw_content: &str,
     ending_len: usize,
     out: &mut Vec<String>,
 ) {
+    let has_ansi = raw_content.contains('\x1b');
+    let safe_sgr = has_ansi.then(|| sanitize_sgr_only(raw_content));
+    let plain_cow = match &safe_sgr {
+        Some(s) => strip_ansi_sequences(s),
+        None => std::borrow::Cow::Borrowed(raw_content),
+    };
+    let content = plain_cow.as_ref();
+
     match &mut state.suppress {
         SuppressState::Pem {
             lines_after_begin,
@@ -291,8 +300,14 @@ fn process_complete_line(
         return;
     }
 
-    // 3. 常规完整行：单遍统一脱敏，不再二次叠跑。
+    // 3. 常规完整行：单遍统一脱敏；若原行含安全 SGR 且纯文本未命中任何凭据，保留安全 SGR 色彩。
     let clean = redact_line_inline(&prefix_redacted);
+    if let Some(ref sgr_line) = safe_sgr
+        && clean == content
+    {
+        out.push(format!("{sgr_line}\n"));
+        return;
+    }
     out.push(format!("{clean}\n"));
 }
 
@@ -373,5 +388,36 @@ mod tests {
         assert!(redactor.push(2, "dangling_two").is_empty());
         redactor.clear_all();
         assert_eq!(redactor.push(2, "after_clear\n"), vec!["after_clear\n"]);
+    }
+
+    #[test]
+    fn preserves_clean_sgr_lines_and_blocks_sgr_split_secrets_and_colored_pem() {
+        let mut redactor: LineRedactor<u8> = LineRedactor::new();
+
+        assert_eq!(
+            redactor.push(1, "\x1b[32mPASS\x1b[0m all ok\n"),
+            vec!["\x1b[32mPASS\x1b[0m all ok\n"]
+        );
+        assert_eq!(
+            redactor.push(
+                1,
+                "\x1b[31msk-\x1b[33mant-api03-streamsecret123456\x1b[0m\n"
+            ),
+            vec!["[REDACTED]\n"]
+        );
+        assert!(
+            redactor
+                .push(1, "\x1b[33m-----BEGIN RSA PRIVATE KEY-----\x1b[0m\n")
+                .is_empty()
+        );
+        assert!(
+            redactor
+                .push(1, "\x1b[33mMIIEowIBAAKCAQEAsecret\x1b[0m\n")
+                .is_empty()
+        );
+        assert_eq!(
+            redactor.push(1, "\x1b[33m-----END RSA PRIVATE KEY-----\x1b[0m\n"),
+            vec!["[REDACTED]\n"]
+        );
     }
 }

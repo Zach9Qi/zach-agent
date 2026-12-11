@@ -88,6 +88,7 @@ impl AgentRuntime {
                 let output = ToolOutput {
                     content: vec![ToolResultContent::Text(reason)],
                     is_error: true,
+                    display_text: None,
                 };
                 self.finish_skipped_tool(ctx, call, output).await;
                 ApprovalGateOutcome::Denied
@@ -117,6 +118,7 @@ impl AgentRuntime {
                     call.tool_name
                 ))],
                 is_error: true,
+                display_text: None,
             };
             self.finish_skipped_tool(ctx, call, output).await;
             return ApprovalGateOutcome::Denied;
@@ -179,6 +181,7 @@ impl AgentRuntime {
                 let output = ToolOutput {
                     content: vec![ToolResultContent::Text(reason)],
                     is_error: true,
+                    display_text: None,
                 };
                 self.finish_skipped_tool(ctx, call, output).await;
                 ApprovalGateOutcome::Denied

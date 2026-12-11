@@ -51,7 +51,6 @@ import type {
   TerminalAttachInput,
   TerminalCloseInput,
   TerminalCreateInput,
-  TerminalListInput,
   TerminalRegistryEvent,
   TerminalResizeInput,
   TerminalSessionDto,
@@ -350,8 +349,6 @@ export function makeDefaultSecurityPolicy(
           terminalExec: "allow",
           terminalList: "allow",
           terminalRead: "allow",
-          terminalReadUser: "ask",
-          terminalInterrupt: "allow",
         },
     customRules: (override?.customRules ?? []).map((r) => ({ ...r })),
     deniedPathPatterns: [...(override?.deniedPathPatterns ?? DEFAULT_DENIED_PATTERNS)],
@@ -2001,16 +1998,7 @@ export function createTauriMockCore(config: TauriMockCoreConfig): TauriMockCore 
       }
 
       case "terminal_list_sessions": {
-        const input = args.input as TerminalListInput | undefined;
-        const targetSessionId = input?.sessionId ?? null;
-        const list = [...terminals.values()]
-          .filter((term) => {
-            if (targetSessionId === null) return true;
-            if (term.role === "agent") return term.sessionId === targetSessionId;
-            return term.sessionId === undefined || term.sessionId === targetSessionId;
-          })
-          .map(cloneTerminal);
-        return Promise.resolve(list);
+        return Promise.resolve([...terminals.values()].map(cloneTerminal));
       }
 
       case "terminal_create": {
@@ -2027,8 +2015,6 @@ export function createTauriMockCore(config: TauriMockCoreConfig): TauriMockCore 
         const cwd = input.cwd?.trim() || defaultCwd;
         const session: TerminalSessionDto = {
           terminalId,
-          ...(input.sessionId ? { sessionId: input.sessionId } : {}),
-          role: "user",
           shellKind: defaultTerminalShellKind(),
           cwd,
           cwdTrust: "verified",

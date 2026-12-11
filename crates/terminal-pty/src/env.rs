@@ -1,19 +1,16 @@
-//! 敏感环境变量过滤与按终端角色区分的 PTY 环境变量构造（ADR-0012 / ADR-0026 第 2 节）。
+//! 敏感环境变量过滤与按终端用途区分的 PTY 环境变量构造（ADR-0012 / ADR-0026 第 2 节）。
 
 use std::ffi::{OsStr, OsString};
 
-use serde::{Deserialize, Serialize};
-
 use crate::shell::{ResolvedShell, ShellKind, git_bash_root_from_exe, windows_join};
 
-/// 终端会话角色：区分人类交互终端与 Agent 托管终端。
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub enum TerminalRole {
-    /// 人类自建交互终端：加载用户配置，不注入 `PAGER=cat`/`GIT_TERMINAL_PROMPT=0`。
-    User,
-    /// Agent 托管执行终端：隔离用户 rc，强制注入 `PAGER=cat`/`GIT_TERMINAL_PROMPT=0` 与抗伪造 OSC 633。
-    Agent,
+/// PTY 环境变量配置档：区分人类交互终端与 Agent 一次性受控命令 PTY。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum PtyEnvProfile {
+    /// 人类交互终端：保留用户原生 `PAGER` / `GIT_TERMINAL_PROMPT`。
+    Interactive,
+    /// Agent 一次性命令 PTY：强制注入 `PAGER=cat` 与 `GIT_TERMINAL_PROMPT=0` 防交互阻塞。
+    EphemeralCommand,
 }
 
 /// 按 ADR-0012 第 2 节剔除的敏感环境变量名子串（ASCII 大小写不敏感）。
@@ -34,8 +31,8 @@ const SHARED_PTY_ENV: [(&str, &str); 2] = [("TERM", "xterm-256color"), ("COLORTE
 /// 真 PTY 终端一律剥离的旧非交互抑制变量（避免彩色与真终端能力被宿主环境意外关掉）。
 const STRIPPED_NON_TTY_KEYS: [&str; 2] = ["CI", "NO_COLOR"];
 
-/// 仅注入 `TerminalRole::Agent` 托管终端的非阻塞默认变量（ADR-0026 第 2 节）。
-const AGENT_ONLY_ENV: [(&str, &str); 2] = [("PAGER", "cat"), ("GIT_TERMINAL_PROMPT", "0")];
+/// 仅注入 `PtyEnvProfile::EphemeralCommand` 的非阻塞默认变量（ADR-0026 第 2 节）。
+const EPHEMERAL_ONLY_ENV: [(&str, &str); 2] = [("PAGER", "cat"), ("GIT_TERMINAL_PROMPT", "0")];
 
 /// 判断环境变量名是否命中敏感密钥模式（ASCII 大小写不敏感）。
 #[must_use]
@@ -51,14 +48,14 @@ fn key_matches_any(key: &OsStr, names: &[&str]) -> bool {
     names.iter().any(|name| lossy.eq_ignore_ascii_case(name))
 }
 
-/// 按终端角色与 shell 快照构造脱敏后的 PTY 子进程环境变量列表。
+/// 按终端用途与 shell 快照构造脱敏后的 PTY 子进程环境变量列表。
 ///
 /// - 两者均剔除全部敏感密钥环境变量，移除 `CI`/`NO_COLOR` 并注入 `TERM=xterm-256color`、`COLORTERM=truecolor`；
-/// - 仅 `TerminalRole::Agent` 强制覆盖 `PAGER=cat`、`GIT_TERMINAL_PROMPT=0`；`TerminalRole::User` 保留用户原值；
+/// - 仅 `PtyEnvProfile::EphemeralCommand` 强制覆盖 `PAGER=cat`、`GIT_TERMINAL_PROMPT=0`；`Interactive` 保留用户原值；
 /// - Git Bash 自动在 `PATH` 最前补齐 `<root>\usr\bin;<root>\mingw64\bin`。
 #[must_use]
 pub fn build_pty_env(
-    role: TerminalRole,
+    profile: PtyEnvProfile,
     shell: &ResolvedShell,
     raw_env: impl IntoIterator<Item = (OsString, OsString)>,
 ) -> Vec<(OsString, OsString)> {
@@ -71,7 +68,7 @@ pub fn build_pty_env(
             {
                 return false;
             }
-            if role == TerminalRole::Agent
+            if profile == PtyEnvProfile::EphemeralCommand
                 && key_matches_any(key, &["PAGER", "GIT_TERMINAL_PROMPT"])
             {
                 return false;
@@ -83,8 +80,8 @@ pub fn build_pty_env(
     for (key, val) in SHARED_PTY_ENV {
         sanitized.push((OsString::from(key), OsString::from(val)));
     }
-    if role == TerminalRole::Agent {
-        for (key, val) in AGENT_ONLY_ENV {
+    if profile == PtyEnvProfile::EphemeralCommand {
+        for (key, val) in EPHEMERAL_ONLY_ENV {
             sanitized.push((OsString::from(key), OsString::from(val)));
         }
     }
@@ -134,7 +131,7 @@ fn prepend_git_bash_path(env: &mut Vec<(OsString, OsString)>, root: &str) {
 mod tests {
     use std::ffi::{OsStr, OsString};
 
-    use super::{TerminalRole, build_pty_env, is_sensitive_env_key};
+    use super::{PtyEnvProfile, build_pty_env, is_sensitive_env_key};
     use crate::shell::{ResolvedShell, ShellKind};
 
     fn env_val<'a>(env: &'a [(OsString, OsString)], name: &str) -> Option<&'a str> {
@@ -144,7 +141,7 @@ mod tests {
     }
 
     #[test]
-    fn pty_env_strips_secrets_and_isolates_agent_only_overrides() {
+    fn pty_env_strips_secrets_and_isolates_ephemeral_only_overrides() {
         let raw: Vec<(OsString, OsString)> = vec![
             ("PATH".into(), r"C:\Windows\System32".into()),
             ("ANTHROPIC_API_KEY".into(), "sk-ant-secret".into()),
@@ -159,33 +156,31 @@ mod tests {
         ];
         let pwsh = ResolvedShell::new(ShellKind::Pwsh, r"C:\Program Files\PowerShell\7\pwsh.exe");
 
-        let agent_env = build_pty_env(TerminalRole::Agent, &pwsh, raw.clone());
+        let ephemeral_env = build_pty_env(PtyEnvProfile::EphemeralCommand, &pwsh, raw.clone());
         assert!(!is_sensitive_env_key(OsStr::new("SAFE_FLAG")));
         assert!(is_sensitive_env_key(OsStr::new("ANTHROPIC_API_KEY")));
-        assert_eq!(env_val(&agent_env, "ANTHROPIC_API_KEY"), None);
-        assert_eq!(env_val(&agent_env, "github_token"), None);
-        assert_eq!(env_val(&agent_env, "AWS_SECRET_ACCESS_KEY"), None);
-        assert_eq!(env_val(&agent_env, "CI"), None);
-        assert_eq!(env_val(&agent_env, "NO_COLOR"), None);
-        assert_eq!(env_val(&agent_env, "TERM"), Some("xterm-256color"));
-        assert_eq!(env_val(&agent_env, "COLORTERM"), Some("truecolor"));
-        assert_eq!(env_val(&agent_env, "PAGER"), Some("cat"));
-        assert_eq!(env_val(&agent_env, "GIT_TERMINAL_PROMPT"), Some("0"));
-        assert_eq!(env_val(&agent_env, "SAFE_FLAG"), Some("ok"));
+        assert_eq!(env_val(&ephemeral_env, "ANTHROPIC_API_KEY"), None);
+        assert_eq!(env_val(&ephemeral_env, "github_token"), None);
+        assert_eq!(env_val(&ephemeral_env, "AWS_SECRET_ACCESS_KEY"), None);
+        assert_eq!(env_val(&ephemeral_env, "CI"), None);
+        assert_eq!(env_val(&ephemeral_env, "NO_COLOR"), None);
+        assert_eq!(env_val(&ephemeral_env, "TERM"), Some("xterm-256color"));
+        assert_eq!(env_val(&ephemeral_env, "COLORTERM"), Some("truecolor"));
+        assert_eq!(env_val(&ephemeral_env, "PAGER"), Some("cat"));
+        assert_eq!(env_val(&ephemeral_env, "GIT_TERMINAL_PROMPT"), Some("0"));
+        assert_eq!(env_val(&ephemeral_env, "SAFE_FLAG"), Some("ok"));
 
-        let user_env = build_pty_env(TerminalRole::User, &pwsh, raw);
+        let user_env = build_pty_env(PtyEnvProfile::Interactive, &pwsh, raw);
         assert_eq!(env_val(&user_env, "ANTHROPIC_API_KEY"), None);
         assert_eq!(env_val(&user_env, "CI"), None);
         assert_eq!(env_val(&user_env, "NO_COLOR"), None);
         assert_eq!(env_val(&user_env, "TERM"), Some("xterm-256color"));
         assert_eq!(env_val(&user_env, "COLORTERM"), Some("truecolor"));
-        // User 终端绝不覆盖或强制注入 PAGER=cat / GIT_TERMINAL_PROMPT=0
         assert_eq!(env_val(&user_env, "PAGER"), Some("less -R"));
         assert_eq!(env_val(&user_env, "GIT_TERMINAL_PROMPT"), Some("1"));
 
-        // 当宿主原本未设置 PAGER / GIT_TERMINAL_PROMPT 时，User 终端也不得凭空注入。
         let minimal_user = build_pty_env(
-            TerminalRole::User,
+            PtyEnvProfile::Interactive,
             &pwsh,
             vec![("PATH".into(), "/usr/bin".into())],
         );
@@ -197,7 +192,7 @@ mod tests {
     fn pty_env_prepends_git_bash_usr_and_mingw_bins() {
         let git_bash = ResolvedShell::new(ShellKind::GitBash, r"C:\Program Files\Git\bin\bash.exe");
         let env = build_pty_env(
-            TerminalRole::Agent,
+            PtyEnvProfile::EphemeralCommand,
             &git_bash,
             vec![("PATH".into(), r"C:\Windows\System32".into())],
         );

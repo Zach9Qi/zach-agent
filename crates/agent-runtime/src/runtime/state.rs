@@ -83,6 +83,16 @@ impl RuntimeConfigState {
         &self.policy_path
     }
 
+    /// 返回用于未绑定工作区会话的策略锚点目录（优先使用已存在的配置目录，否则回退系统临时目录）。
+    pub(super) fn unbound_policy_anchor_dir(&self) -> String {
+        if let Some(parent) = self.policy_path.parent()
+            && parent.is_dir()
+        {
+            return parent.to_string_lossy().into_owned();
+        }
+        std::env::temp_dir().to_string_lossy().into_owned()
+    }
+
     pub(super) fn replace_policy_path(&mut self, policy_path: PathBuf) {
         let loaded = load_policy_config_or_default(&policy_path);
         self.policy_path = policy_path;

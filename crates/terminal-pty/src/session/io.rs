@@ -1,4 +1,4 @@
-//! PTY 后台读线程、16ms/8KiB 合批泵、白名单动作分发与进程退出收口。
+//! 人类交互 PTY 后台读线程、16ms/8KiB 合批泵、白名单动作分发与进程退出收口。
 
 use std::io::{Read, Write};
 use std::sync::atomic::Ordering;
@@ -8,13 +8,12 @@ use std::time::Instant;
 
 use agent_core::{ignore_cleanup_err, lock_unpoisoned};
 
-use super::{CommandCompletion, SessionState, TerminalSession};
+use super::{SessionState, TerminalSession};
 use crate::filter::{
     MAX_DSR_REPLIES_PER_CHUNK, OutputSanitizer, SanitizedAction, SanitizerConfig,
     format_dsr_cursor_reply,
 };
-use crate::osc633::{CommandState, Osc633Event, Osc633Transition};
-use crate::process::is_foreground_idle;
+use crate::osc633::{CommandState, Osc633Transition};
 use crate::types::{
     BATCH_FLUSH_BYTES, BATCH_FLUSH_INTERVAL, TerminalRegistryEvent, TerminalSessionMeta,
     TerminalStreamEvent,
@@ -25,7 +24,6 @@ impl TerminalSession {
         self: &Arc<Self>,
         mut reader: Box<dyn Read + Send>,
         mut child: Box<dyn portable_pty::Child + Send + Sync>,
-        shell_pid: Option<u32>,
         sanitizer_config: SanitizerConfig,
     ) {
         let (raw_tx, raw_rx) = std_mpsc::sync_channel::<Vec<u8>>(64);
@@ -88,7 +86,7 @@ impl TerminalSession {
                     }
                 }
                 if !batch.is_empty() && !sess.closing.load(Ordering::Relaxed) {
-                    sess.process_raw_batch(&mut sanitizer, &batch, shell_pid);
+                    sess.process_raw_batch(&mut sanitizer, &batch);
                 }
                 batch.clear();
             }
@@ -103,27 +101,13 @@ impl TerminalSession {
         threads.push(pump_handle);
     }
 
-    fn process_raw_batch(
-        &self,
-        sanitizer: &mut OutputSanitizer,
-        raw: &[u8],
-        shell_pid: Option<u32>,
-    ) {
+    fn process_raw_batch(&self, sanitizer: &mut OutputSanitizer, raw: &[u8]) {
         let actions = sanitizer.feed(raw);
         if actions.is_empty() {
             return;
         }
 
-        let fg_idle = {
-            let master_guard = lock_unpoisoned(&self.master);
-            master_guard
-                .as_deref()
-                .is_none_or(|m| is_foreground_idle(m, shell_pid))
-        };
-
         let mut dsr_replies: Vec<Vec<u8>> = Vec::new();
-        let mut deferred_ctrl_c = false;
-        let mut notify_ready = false;
         let mut registry_update: Option<TerminalSessionMeta> = None;
 
         {
@@ -142,20 +126,11 @@ impl TerminalSession {
                         }
                     }
                     SanitizedAction::Osc633(ev) => {
-                        let (updated, need_ctrl_c) =
-                            self.apply_osc633_action(&mut st, &ev, fg_idle, &mut emit_display);
-                        if matches!(ev, Osc633Event::PromptEnd)
-                            && matches!(st.tracker.command_state(), CommandState::Idle)
-                            && !st.prompt_ready
-                        {
-                            st.prompt_ready = true;
-                            notify_ready = true;
-                        }
-                        if updated {
+                        if matches!(
+                            st.tracker.apply_event(&ev),
+                            Osc633Transition::CwdChanged { .. } | Osc633Transition::StateChanged
+                        ) {
                             registry_update = Some(self.meta_locked(&st));
-                        }
-                        if need_ctrl_c {
-                            deferred_ctrl_c = true;
                         }
                     }
                 }
@@ -176,12 +151,6 @@ impl TerminalSession {
         }
 
         self.write_dsr_replies(&dsr_replies);
-        if deferred_ctrl_c {
-            ignore_cleanup_err(self.write_raw_bytes(b"\x03"));
-        }
-        if notify_ready {
-            self.ready_notify.notify_waiters();
-        }
         if let Some(meta) = registry_update {
             ignore_cleanup_err(
                 self.registry_tx
@@ -191,71 +160,11 @@ impl TerminalSession {
     }
 
     fn apply_display_bytes(st: &mut SessionState, bytes: &[u8], emit_display: &mut Vec<u8>) {
-        if st.tracker.dispatch_gate_active() {
-            return;
-        }
-        let SessionState {
-            screen,
-            tracker,
-            active_command,
-            last_output_at,
-            ..
-        } = st;
-        screen.process(bytes);
-        let alt = screen.alternate_screen();
-        tracker.set_alternate_screen(alt);
+        st.screen.process(bytes);
+        let alt = st.screen.alternate_screen();
+        st.tracker.set_alternate_screen(alt);
         emit_display.extend_from_slice(bytes);
-        if let Some(run) = active_command.as_mut() {
-            run.cmd_screen.process(bytes);
-            if let Some(tx) = &run.delta_tx {
-                let raw = String::from_utf8_lossy(bytes);
-                let scrubbed = tracker.scrub_nonces(&raw);
-                if !scrubbed.is_empty() {
-                    ignore_cleanup_err(tx.send(scrubbed));
-                }
-            }
-        }
-        *last_output_at = Instant::now();
-    }
-
-    fn apply_osc633_action(
-        &self,
-        st: &mut SessionState,
-        ev: &Osc633Event,
-        fg_idle: bool,
-        emit_display: &mut Vec<u8>,
-    ) -> (bool, bool) {
-        match st.tracker.apply_event(ev, fg_idle) {
-            Osc633Transition::AgentDispatchConfirmed { .. } => {
-                if let Some(run) = st.active_command.as_ref() {
-                    let echo = format!("{}\r\n", run.display_command);
-                    let b = echo.as_bytes();
-                    st.screen.process(b);
-                    emit_display.extend_from_slice(b);
-                }
-                let need_ctrl_c = st.tracker.take_pending_cancel();
-                (false, need_ctrl_c)
-            }
-            Osc633Transition::AgentCommandFinished { exit_code, .. } => {
-                if let Some(mut run) = st.active_command.take() {
-                    let output = run
-                        .cmd_screen
-                        .read_sanitized_plain_text(None, |s| st.tracker.scrub_nonces(s));
-                    if let Some(tx) = run.done_tx.take() {
-                        ignore_cleanup_err(tx.send(CommandCompletion {
-                            exit_code,
-                            output,
-                            cwd: st.tracker.cwd().to_path_buf(),
-                            cwd_trust: st.tracker.cwd_trust(),
-                            process_exited: false,
-                        }));
-                    }
-                }
-                (true, false)
-            }
-            Osc633Transition::CwdChanged { .. } | Osc633Transition::StateChanged => (true, false),
-            Osc633Transition::None => (false, false),
-        }
+        st.last_output_at = Instant::now();
     }
 
     fn write_dsr_replies(&self, replies: &[Vec<u8>]) {
@@ -284,24 +193,9 @@ impl TerminalSession {
                 for tx in st.subscribers.drain(..) {
                     ignore_cleanup_err(tx.send(TerminalStreamEvent::Exited { seq, exit_code }));
                 }
-                if let Some(mut run) = st.active_command.take() {
-                    let output = run
-                        .cmd_screen
-                        .read_sanitized_plain_text(None, |s| st.tracker.scrub_nonces(s));
-                    if let Some(tx) = run.done_tx.take() {
-                        ignore_cleanup_err(tx.send(CommandCompletion {
-                            exit_code,
-                            output,
-                            cwd: st.tracker.cwd().to_path_buf(),
-                            cwd_trust: st.tracker.cwd_trust(),
-                            process_exited: true,
-                        }));
-                    }
-                }
                 !st.closed
             }
         };
-        self.ready_notify.notify_waiters();
         if should_emit {
             ignore_cleanup_err(self.registry_tx.send(TerminalRegistryEvent::Exited {
                 terminal_id: self.terminal_id.clone(),

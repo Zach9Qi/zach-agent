@@ -30,20 +30,8 @@ export const BUILTIN_TOOLS: readonly BuiltinToolMeta[] = [
   {
     key: "terminalRead",
     toolName: "terminal_read",
-    label: "读取 Agent 终端",
-    approvalTitle: "请求读取 Agent 终端输出",
-  },
-  {
-    key: "terminalReadUser",
-    toolName: "terminal_read_user",
-    label: "读取用户终端",
-    approvalTitle: "请求读取用户终端输出",
-  },
-  {
-    key: "terminalInterrupt",
-    toolName: "terminal_interrupt",
-    label: "中断终端",
-    approvalTitle: "请求中断终端任务",
+    label: "读取终端",
+    approvalTitle: "请求读取终端输出",
   },
 ];
 

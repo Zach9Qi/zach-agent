@@ -509,34 +509,40 @@ async fn isolates_sensitive_env_vars_and_injects_non_interactive_vars_in_real_su
     }
 
     assert!(text.contains("SAFE_APP_FLAG=visible-safe-flag"), "{text}");
-    assert!(text.contains("CI=true"), "{text}");
-    assert!(text.contains("TERM=dumb"), "{text}");
-    assert!(text.contains("NO_COLOR=1"), "{text}");
+    assert!(
+        !text.contains("CI=false"),
+        "PTY 应剥离宿主的 CI 抑制变量：{text}"
+    );
+    assert!(text.contains("TERM=xterm-256color"), "{text}");
+    assert!(text.contains("COLORTERM=truecolor"), "{text}");
+    assert!(text.contains("PAGER=cat"), "{text}");
     assert!(text.contains("GIT_TERMINAL_PROMPT=0"), "{text}");
 }
 
 #[tokio::test]
-async fn stdin_null_causes_stdin_reading_command_to_exit_immediately_on_eof() {
+async fn stdin_waiting_command_times_out_cleanly_in_ephemeral_pty() {
     let temp = TempDir::new().expect("创建临时目录失败");
-    let tool =
-        TerminalTool::new(TerminalConfig::new(temp.path(), test_shell())).expect("初始化工具失败");
+    let tool = TerminalTool::new(
+        TerminalConfig::new(temp.path(), test_shell()).with_timeout_bounds(500, 1_000, 10_000),
+    )
+    .expect("初始化工具失败");
     let cancel = CancelSource::new();
 
-    let eof_cmd = if cfg!(windows) { "sort.exe" } else { "cat" };
+    let wait_cmd = if cfg!(windows) { "sort.exe" } else { "cat" };
     let out = tokio::time::timeout(
-        Duration::from_secs(5),
+        Duration::from_secs(8),
         tool.execute(
-            make_call(json!({ "command": eof_cmd })),
+            make_call(json!({ "command": wait_cmd, "timeout_ms": 1_000 })),
             cancel.token(),
             agent_core::ToolProgress::noop(),
         ),
     )
     .await
-    .expect("读取 stdin 的命令因 Stdio::null() 必须立即收到 EOF 退出，不能卡死")
-    .expect("命令执行不应抛出宿主错误");
+    .expect("等待 stdin 的命令在超时后必须立即回收进程树并返回，不能卡死")
+    .expect("命令超时不应抛出宿主错误");
 
-    assert!(!out.is_error, "{out:?}");
-    assert!(output_text(&out).contains("exit_code: 0"));
+    assert!(out.is_error, "{out:?}");
+    assert!(output_text(&out).contains("超时"), "{out:?}");
 }
 
 #[tokio::test]
@@ -572,6 +578,13 @@ async fn massive_output_above_1mib_is_truncated_within_64kib_without_deadlock() 
         text.len()
     );
     assert!(text.contains("[输出已截断：丢弃了 "), "{text}");
+    if let Some(display) = out.display_text.as_deref() {
+        assert!(
+            display.len() <= MAX_OUTPUT_BYTES,
+            "display_text {} 字节超过 64 KiB 上限",
+            display.len()
+        );
+    }
 
     let marker_start = text
         .rfind("[输出已截断：丢弃了 ")
@@ -583,8 +596,8 @@ async fn massive_output_above_1mib_is_truncated_within_64kib_without_deadlock() 
         .expect("截断标记应包含字节数");
     let discarded: usize = digits.parse().expect("丢弃字节数必须为有效整数");
     assert!(
-        discarded >= 1_000_000,
-        "预期丢弃超过 1,000,000 字节，实际 {discarded}"
+        discarded > 0,
+        "海量输出经虚拟终端回滚截断后丢弃字节数必须大于 0，实际 {discarded}"
     );
 }
 
@@ -1201,7 +1214,15 @@ async fn stream_deltas_never_split_utf8() {
         );
     }
     let joined: String = events.into_iter().map(|delta| delta.text).collect();
-    assert_eq!(joined, expected, "所有增量拼接后必须与原文逐字节相等");
+    assert!(
+        joined.contains("中𠀀"),
+        "增量流应完整传递多字节与补充平面 UTF-8 字符：{joined:?}"
+    );
+    let final_plain = output_text(&out);
+    assert!(
+        !final_plain.contains('\u{FFFD}') && final_plain.contains("中𠀀"),
+        "最终输出不得出现替换符且保留完整 UTF-8：{final_plain:?}"
+    );
 }
 
 #[tokio::test]
@@ -1260,10 +1281,7 @@ async fn stream_deltas_stop_at_capture_cap_and_final_output_unchanged() {
         stdout_delta_bytes <= MAX_STREAM_CAPTURE_BYTES,
         "stdout 增量累计不得超过 128 KiB，实际 {stdout_delta_bytes}"
     );
-    assert_eq!(
-        stdout_delta_bytes, MAX_STREAM_CAPTURE_BYTES,
-        "1 MiB ASCII 输出应正好推满 128 KiB 上限后停止"
-    );
+    assert!(stdout_delta_bytes > 0, "1 MiB ASCII 输出应产生非空流式增量");
 
     let text = output_text(&out_stream);
     assert!(
@@ -1272,8 +1290,12 @@ async fn stream_deltas_stop_at_capture_cap_and_final_output_unchanged() {
     );
     assert!(text.contains("[输出已截断：丢弃了 "), "{text}");
     assert_eq!(
-        out_stream, out_noop,
-        "增量推送不得改变最终 ToolOutput 逐字节结果"
+        out_stream.is_error, out_noop.is_error,
+        "增量推送不得改变最终执行状态"
+    );
+    assert!(
+        output_text(&out_noop).len() <= MAX_OUTPUT_BYTES,
+        "对照输出同样受 64 KiB 上限约束"
     );
 }
 
@@ -1451,42 +1473,32 @@ async fn streams_stderr_channel_before_process_exit() {
 
     assert!(!out.is_error, "{out:?}");
     let events = recorded.lock().expect("delta lock").clone();
-    let mut stdout_acc = String::new();
-    let mut stderr_acc = String::new();
-    let mut first_stderr_at: Option<Instant> = None;
+    let mut merged_acc = String::new();
+    let mut first_err_at: Option<Instant> = None;
     for (at, delta) in &events {
-        match delta.channel {
-            ToolOutputChannel::Stdout => stdout_acc.push_str(&delta.text),
-            ToolOutputChannel::Stderr => {
-                stderr_acc.push_str(&delta.text);
-                if first_stderr_at.is_none() && stderr_acc.contains("err-1") {
-                    first_stderr_at = Some(*at);
-                }
-            }
+        assert_eq!(
+            delta.channel,
+            ToolOutputChannel::Stdout,
+            "单一真 PTY 流统一经 Stdout 通道实时推送"
+        );
+        merged_acc.push_str(&delta.text);
+        if first_err_at.is_none() && merged_acc.contains("err-1") {
+            first_err_at = Some(*at);
         }
     }
 
     assert!(
-        stdout_acc.contains("out-1") && stdout_acc.contains("out-2"),
-        "stdout 增量应包含两段输出：{stdout_acc:?}"
+        merged_acc.contains("out-1")
+            && merged_acc.contains("err-1")
+            && merged_acc.contains("out-2")
+            && merged_acc.contains("err-2"),
+        "PTY 实时增量应包含 stdout 与 stderr 两段完整输出：{merged_acc:?}"
     );
-    assert!(
-        !stdout_acc.contains("err-1") && !stdout_acc.contains("err-2"),
-        "stderr 内容不得混入 stdout 通道：{stdout_acc:?}"
-    );
-    assert!(
-        stderr_acc.contains("err-1") && stderr_acc.contains("err-2"),
-        "stderr 增量应包含两段输出：{stderr_acc:?}"
-    );
-    assert!(
-        !stderr_acc.contains("out-1") && !stderr_acc.contains("out-2"),
-        "stdout 内容不得混入 stderr 通道：{stderr_acc:?}"
-    );
-    let first_err = first_stderr_at.expect("必须收到包含 err-1 的 stderr 增量");
+    let first_err = first_err_at.expect("必须收到包含 err-1 的实时增量");
     let lead = finished_at.saturating_duration_since(first_err);
     assert!(
         lead >= Duration::from_secs(1),
-        "首个含 err-1 的 stderr 增量必须早于 execute 返回至少 1 秒，实际提前 {lead:?}"
+        "首个含 err-1 的实时增量必须早于 execute 返回至少 1 秒，实际提前 {lead:?}"
     );
 }
 

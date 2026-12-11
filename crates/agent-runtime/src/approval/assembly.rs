@@ -3,7 +3,7 @@
 use std::fmt;
 use std::sync::Arc;
 
-use agent_core::{FileSnapshotRecorder, Tool};
+use agent_core::{FileSnapshotRecorder, SessionAlwaysScope, Tool, ToolPolicyMetadata};
 use approval_policy::{
     ApprovalPolicyEngine, PolicyConfig, PolicyEffect, PolicyError, PolicyRule, RuleMatcher,
     WorkspaceBoundary,
@@ -14,8 +14,8 @@ use tool_fs::{
     FsSandboxConfig, OutsidePolicy as FsOutsidePolicy, builtin_fs_tool_metadata, builtin_fs_tools,
 };
 use tool_terminal::{
-    ApprovedOmittedCwdStore, OutsidePolicy as TerminalOutsidePolicy, ResolvedShell, TerminalConfig,
-    TerminalConfigError, TerminalTool, builtin_terminal_aux_tools, builtin_terminal_tool_metadata,
+    OutsidePolicy as TerminalOutsidePolicy, ResolvedShell, TerminalConfig, TerminalConfigError,
+    TerminalTool, builtin_terminal_aux_tools, builtin_terminal_tool_metadata,
 };
 
 use crate::dto::{BuiltinToolDefaultsDto, BuiltinToolPolicyActionDto, IpcError};
@@ -37,6 +37,9 @@ pub const DEFAULT_DENIED_PATH_PATTERNS: [&str; 9] = [
 /// 无可用 shell 时策略层采用的命令语法：PowerShell 保守判定比 POSIX 更严，用于兜底附加命令工具。
 const FALLBACK_COMMAND_SYNTAX: ShellSyntax = ShellSyntax::PowerShell;
 
+/// 未绑定工作区会话在 `SessionApprovalStore` 中的隔离键（不与任意磁盘路径冲突）。
+pub const UNBOUND_WORKSPACE_APPROVAL_KEY: &str = "__unbound__";
+
 /// 按工作区装配好的内置工具列表与审批策略引擎。
 pub type WorkspaceToolsAndEngine = (Vec<Arc<dyn Tool>>, Arc<ApprovalPolicyEngine>);
 
@@ -45,7 +48,6 @@ pub type WorkspaceToolsAndEngine = (Vec<Arc<dyn Tool>>, Arc<ApprovalPolicyEngine
 pub struct WorkspaceRuntimeServices {
     pub snapshot_recorder: Option<Arc<dyn FileSnapshotRecorder>>,
     pub pty_manager: Option<Arc<PtyManager>>,
-    pub approved_omitted_cwds: Option<Arc<ApprovedOmittedCwdStore>>,
 }
 
 impl fmt::Debug for WorkspaceRuntimeServices {
@@ -56,20 +58,15 @@ impl fmt::Debug for WorkspaceRuntimeServices {
                 &self.snapshot_recorder.as_ref().map(|_| ".."),
             )
             .field("pty_manager", &self.pty_manager.is_some())
-            .field(
-                "approved_omitted_cwds",
-                &self.approved_omitted_cwds.is_some(),
-            )
             .finish()
     }
 }
 
-/// 唯一允许读取冻结 IPC `BuiltinToolDefaultsDto` 并将 9 个内置工具默认开关映射为基线规则的装配函数。
+/// 唯一允许读取冻结 IPC `BuiltinToolDefaultsDto` 并将 7 个内置工具默认开关映射为基线规则的装配函数。
 fn append_builtin_tool_default_rules(config: &mut PolicyConfig, defaults: &BuiltinToolDefaultsDto) {
     use tool_fs::{TOOL_FILE_EDIT, TOOL_FILE_LIST, TOOL_FILE_READ, TOOL_FILE_WRITE};
     use tool_terminal::{
-        TERMINAL_TOOL_NAME as TOOL_TERMINAL_EXEC, TOOL_TERMINAL_INTERRUPT, TOOL_TERMINAL_LIST,
-        TOOL_TERMINAL_READ, TOOL_TERMINAL_READ_USER,
+        TERMINAL_TOOL_NAME as TOOL_TERMINAL_EXEC, TOOL_TERMINAL_LIST, TOOL_TERMINAL_READ,
     };
 
     let file_tool_defaults = [
@@ -119,22 +116,12 @@ fn append_builtin_tool_default_rules(config: &mut PolicyConfig, defaults: &Built
         (
             TOOL_TERMINAL_LIST,
             defaults.terminal_list,
-            "列举当前会话可见终端元数据",
+            "按需列举用户打开的全局终端元数据",
         ),
         (
             TOOL_TERMINAL_READ,
             defaults.terminal_read,
-            "读取当前会话 Agent 托管终端输出",
-        ),
-        (
-            TOOL_TERMINAL_READ_USER,
-            defaults.terminal_read_user,
-            "读取当前会话关联或全局用户终端输出",
-        ),
-        (
-            TOOL_TERMINAL_INTERRUPT,
-            defaults.terminal_interrupt,
-            "中断当前会话 Agent 托管终端",
+            "按需读取用户打开的全局终端输出",
         ),
     ];
     for (tool_name, action, desc) in terminal_tool_defaults {
@@ -317,9 +304,9 @@ pub fn build_workspace_tools_and_engine_with_snapshot_recorder(
     )
 }
 
-/// 完整工作区工具装配入口：向文件工具注入可选写前快照采集器，向终端工具族注入可选无头 `Arc<PtyManager>`
-/// 与省略 `cwd` 审批凭证表。当 `pty_manager = Some(pty)` 时，`terminal_exec`（若有可用 shell）走真 PTY 模式并同步装配
-/// `terminal_list` / `terminal_read` / `terminal_read_user` / `terminal_interrupt` 4 项语义拆分工具。
+/// 完整工作区工具装配入口：向文件工具注入可选写前快照采集器，向只读用户终端观测工具注入可选 `Arc<PtyManager>`。
+/// `terminal_exec`（若有可用 shell）固定经一次性真 PTY 引擎执行，与 `PtyManager` 零共享；
+/// 当 `pty_manager = Some(pty)` 时同步装配全局用户终端只读观测工具 `terminal_list` / `terminal_read`。
 pub fn build_workspace_tools_and_engine_with_runtime_services(
     canonical_workspace_root: &str,
     policy: &PersistentPolicyConfig,
@@ -348,7 +335,6 @@ pub fn build_workspace_tools_and_engine_with_runtime_services(
     let WorkspaceRuntimeServices {
         snapshot_recorder,
         pty_manager,
-        approved_omitted_cwds,
     } = services;
 
     let mut fs_config = FsSandboxConfig::new(canonical_workspace_root)
@@ -363,14 +349,7 @@ pub fn build_workspace_tools_and_engine_with_runtime_services(
         let terminal_config = TerminalConfig::new(canonical_workspace_root, shell.clone())
             .with_denied_path_patterns(policy.denied_path_patterns.iter().cloned())
             .with_outside_workspace(TerminalOutsidePolicy::AllowViaApprovalGate);
-        let mut terminal_tool = match &pty_manager {
-            Some(pty) => TerminalTool::with_pty_manager(terminal_config, Arc::clone(pty)),
-            None => TerminalTool::new(terminal_config),
-        }
-        .map_err(map_terminal_err)?;
-        if let Some(store) = approved_omitted_cwds {
-            terminal_tool = terminal_tool.with_approved_omitted_cwds(store);
-        }
+        let terminal_tool = TerminalTool::new(terminal_config).map_err(map_terminal_err)?;
         tools.push(Arc::new(terminal_tool));
     }
 
@@ -395,5 +374,63 @@ pub fn build_workspace_tools_and_engine_with_runtime_services(
     );
     let engine = ApprovalPolicyEngine::new(policy_config).map_err(map_policy_err)?;
 
+    Ok((tools, Arc::new(engine)))
+}
+
+/// 为未绑定工作区的纯对话会话装配全局用户终端只读观测工具（`terminal_list` / `terminal_read`）
+/// 与不可变审批策略引擎（仍严格执行 `policy.builtin_defaults` / `custom_rules` 与 `SessionApprovalHook`）。
+///
+/// 不装配任何工作区文件工具或 `terminal_exec`；测试期通过 `extra_tools` 注入的附加工具保持放行。
+pub fn build_unbound_terminal_tools_and_engine(
+    anchor_dir: &str,
+    policy: &PersistentPolicyConfig,
+    extra_rules: &[PolicyRule],
+    extra_tools: &[Arc<dyn Tool>],
+    pty_manager: Arc<PtyManager>,
+) -> Result<WorkspaceToolsAndEngine, IpcError> {
+    let aux_tools = builtin_terminal_aux_tools(pty_manager);
+    let mut tools = aux_tools.clone();
+    let mut extra_only_names = Vec::new();
+    for extra in extra_tools {
+        let extra_name = extra.definition().name;
+        if !tools.iter().any(|t| t.definition().name == extra_name) {
+            extra_only_names.push(extra_name);
+            tools.push(Arc::clone(extra));
+        }
+    }
+
+    let mut config = PolicyConfig::new(anchor_dir).with_command_syntax(FALLBACK_COMMAND_SYNTAX);
+    for tool in &aux_tools {
+        config = config.with_tool(tool.as_ref());
+    }
+    for name in &extra_only_names {
+        config = config.with_tool_metadata(
+            name.clone(),
+            ToolPolicyMetadata::pure(SessionAlwaysScope::Disabled),
+        );
+    }
+    let mut policy_config = apply_policy_settings_rules(config, policy, extra_rules);
+    for name in extra_only_names {
+        policy_config.rules.push(PolicyRule {
+            id: format!("unbound-extra-allow-{name}"),
+            effect: PolicyEffect::Allow,
+            matcher: RuleMatcher {
+                tool_name: Some(name),
+                workspace_boundary: WorkspaceBoundary::Any,
+                path_pattern: None,
+                command_pattern: None,
+            },
+            reason: "未绑定工作区下的运行期附加工具放行".to_owned(),
+        });
+    }
+
+    let engine = ApprovalPolicyEngine::new(policy_config).map_err(|err| match err {
+        PolicyError::InvalidWorkspaceRoot { reason, .. } => {
+            IpcError::internal_error(format!("未绑定会话策略锚点目录不可用: {reason}"))
+        }
+        PolicyError::InvalidConfig { message } => {
+            IpcError::internal_error(format!("审批策略配置无效: {message}"))
+        }
+    })?;
     Ok((tools, Arc::new(engine)))
 }

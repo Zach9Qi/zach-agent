@@ -234,6 +234,7 @@ impl Tool for ReadFileTool {
                     call.arguments["path"].as_str().unwrap_or("")
                 ))],
                 is_error: false,
+                display_text: None,
             })
         })
     }
@@ -261,6 +262,7 @@ impl Tool for GetStatusTool {
             Ok(ToolOutput {
                 content: vec![ToolResultContent::Text("运行正常".into())],
                 is_error: false,
+                display_text: None,
             })
         })
     }

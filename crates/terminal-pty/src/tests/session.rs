@@ -4,7 +4,6 @@ use tempfile::TempDir;
 use tokio::sync::broadcast;
 use tokio::sync::mpsc::error::TryRecvError;
 
-use crate::env::TerminalRole;
 use crate::filter::SanitizerConfig;
 use crate::session::TerminalSession;
 use crate::shell::{ResolvedShell, ShellPreference, resolve_host_shell};
@@ -18,8 +17,6 @@ fn resolve_test_shell() -> ResolvedShell {
 
 fn make_user_opts(shell: ResolvedShell, cwd: &std::path::Path) -> CreateSessionOptions {
     CreateSessionOptions {
-        role: TerminalRole::User,
-        session_id: None,
         shell,
         cwd: cwd.to_path_buf(),
         cols: Some(80),

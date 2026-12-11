@@ -527,6 +527,7 @@ fn ir_roundtrip_covers_agent_events_and_none_field_omission() {
     let tool_output = ToolOutput {
         content: vec![ToolResultContent::Text("On branch main".into())],
         is_error: false,
+        display_text: Some("\x1b[32mOn branch main\x1b[0m".into()),
     };
     let events = vec![
         AgentEvent::RunStarted {
@@ -758,6 +759,7 @@ fn ir_roundtrip_covers_trace_entries_legacy_compat_and_approval_decisions() {
     let tool_output = ToolOutput {
         content: vec![ToolResultContent::Text("On branch main".into())],
         is_error: false,
+        display_text: Some("\x1b[32mOn branch main\x1b[0m".into()),
     };
     let trace = TraceEntry {
         id: "run_1:step:0".into(),
@@ -1136,6 +1138,7 @@ impl Tool for MockTool {
             Ok(ToolOutput {
                 content: vec![ToolResultContent::Text(call.arguments.to_string())],
                 is_error: false,
+                display_text: None,
             })
         })
     }

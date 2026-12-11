@@ -570,8 +570,6 @@ const BUILTIN_TOOL_LITERALS: &[&str] = &[
     "terminal_exec",
     "terminal_list",
     "terminal_read",
-    "terminal_read_user",
-    "terminal_interrupt",
 ];
 
 const APPROVAL_WHITELIST_ASSEMBLY_FN: &str = "append_builtin_tool_default_rules";

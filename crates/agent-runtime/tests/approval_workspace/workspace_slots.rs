@@ -59,10 +59,14 @@ async fn unbound_session_has_no_builtin_tools_and_deleted_workspace_returns_inva
     {
         let reqs = recorded.lock().expect("锁中毒");
         let first_body = reqs[0].body_json();
-        assert!(
-            first_body.get("tools").is_none()
-                || first_body["tools"].as_array().is_some_and(Vec::is_empty),
-            "未绑定工作区会话不得向模型暴露内置工具：{:?}",
+        let exposed_names: Vec<&str> = first_body["tools"]
+            .as_array()
+            .map(|arr| arr.iter().filter_map(|t| t["name"].as_str()).collect())
+            .unwrap_or_default();
+        assert_eq!(
+            exposed_names,
+            vec!["terminal_list", "terminal_read"],
+            "未绑定工作区会话仅允许暴露全局用户终端只读观测工具，不得暴露 file_* 或 terminal_exec：{:?}",
             first_body.get("tools")
         );
     }

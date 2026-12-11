@@ -25,8 +25,6 @@ export interface SetTerminalShellInput {
   shell: TerminalShellPreference | null;
 }
 
-export type TerminalRole = "user" | "agent";
-
 export type TerminalCwdTrust = "verified" | "untrusted";
 
 export type TerminalCommandState =
@@ -36,8 +34,6 @@ export type TerminalCommandState =
 
 export interface TerminalSessionDto {
   terminalId: string;
-  sessionId?: string;
-  role: TerminalRole;
   shellKind: TerminalShellKind;
   cwd: string;
   cwdTrust: TerminalCwdTrust;
@@ -67,7 +63,6 @@ export type TerminalRegistryEvent =
   | { kind: "closed"; terminalId: string };
 
 export interface TerminalCreateInput {
-  sessionId?: string | null;
   cwd?: string | null;
   cols?: number | null;
   rows?: number | null;
@@ -90,8 +85,4 @@ export interface TerminalResizeInput {
 
 export interface TerminalCloseInput {
   terminalId: string;
-}
-
-export interface TerminalListInput {
-  sessionId?: string | null;
 }

@@ -176,6 +176,7 @@ async fn in_memory_storage_roundtrip_and_validation_errors() {
                         output: ToolOutput {
                             content: vec![ToolResultContent::Text("x".into())],
                             is_error: false,
+                            display_text: None,
                         },
                         duration_ms: u64::MAX,
                         status: TraceToolStatus::Completed,

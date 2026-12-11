@@ -183,9 +183,7 @@ async fn with_policy_path_replaces_only_policy_file_without_touching_default_dir
                 "fileEdit": "ask",
                 "terminalExec": "ask",
                 "terminalList": "allow",
-                "terminalRead": "allow",
-                "terminalReadUser": "ask",
-                "terminalInterrupt": "allow"
+                "terminalRead": "allow"
             },
             "customRules": [],
             "deniedPathPatterns": ["**/.env"]

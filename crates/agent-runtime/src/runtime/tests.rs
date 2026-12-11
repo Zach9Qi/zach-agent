@@ -159,8 +159,6 @@ fn make_workspace_approval_context(dir: &TempTestDir) -> (String, RunApprovalCon
         canonical_workspace_root: canonical.clone(),
         base_engine: engine,
         shell_kind: Some(crate::test_support::test_shell().kind),
-        pty: None,
-        approved_omitted_cwds: None,
     };
     (canonical, ctx)
 }
@@ -1227,6 +1225,7 @@ async fn snapshot_hook_rejects_unanchored_record_skips_on_event_db_writes_and_re
     let mut output = ToolOutput {
         content: vec![ToolResultContent::Text("ok".into())],
         is_error: false,
+        display_text: None,
     };
     let flush_err = hook
         .after_tool(&call, &mut output)
@@ -2200,6 +2199,7 @@ async fn seed_turn_outcomes_parity_session(storage: &dyn Storage, sid: &str) {
                         output: agent_core::ToolOutput {
                             content: vec![agent_core::ToolResultContent::Text("ok".into())],
                             is_error: false,
+                            display_text: None,
                         },
                         duration_ms: 10,
                         status: TraceToolStatus::Completed,

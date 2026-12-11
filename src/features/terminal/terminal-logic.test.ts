@@ -29,7 +29,6 @@ import {
 function makeSession(overrides: Partial<TerminalSessionDto> = {}): TerminalSessionDto {
   return {
     terminalId: "term-1",
-    role: "user",
     shellKind: "zsh",
     cwd: "/Users/demo/project",
     cwdTrust: "verified",
@@ -130,26 +129,14 @@ describe("terminal-view-model：注册表归并、会话隔离与活跃呼吸点
     expect(afterClose).toEqual([]);
   });
 
-  it("按会话隔离 Agent 终端，同时保留全局与当前会话 User 终端", () => {
+  it("全局用户终端在切换会话或无活跃会话时保持全部可见", () => {
     const all = [
-      makeSession({ terminalId: "u-global", role: "user" }),
-      makeSession({ terminalId: "u-s1", role: "user", sessionId: "s-1" }),
-      makeSession({ terminalId: "a-s1", role: "agent", sessionId: "s-1" }),
-      makeSession({ terminalId: "u-s2", role: "user", sessionId: "s-2" }),
-      makeSession({ terminalId: "a-s2", role: "agent", sessionId: "s-2" }),
+      makeSession({ terminalId: "u-1" }),
+      makeSession({ terminalId: "u-2" }),
+      makeSession({ terminalId: "u-3" }),
     ];
 
-    expect(selectVisibleTerminals(all, "s-1").map((t) => t.terminalId)).toEqual([
-      "u-global",
-      "u-s1",
-      "a-s1",
-    ]);
-    expect(selectVisibleTerminals(all, "s-2").map((t) => t.terminalId)).toEqual([
-      "u-global",
-      "u-s2",
-      "a-s2",
-    ]);
-    expect(selectVisibleTerminals(all, null).map((t) => t.terminalId)).toEqual(["u-global"]);
+    expect(selectVisibleTerminals(all).map((t) => t.terminalId)).toEqual(["u-1", "u-2", "u-3"]);
   });
 
   it("派生去冗余标签标题、底部路径与活动标签回退", () => {
@@ -161,13 +148,6 @@ describe("terminal-view-model：注册表归并、会话隔离与活跃呼吸点
         workspaceRoot: "c:/users/demo/zach-agent",
       }),
     ).toBe("pwsh");
-    // Agent 终端优先展示当前命令短名
-    expect(
-      formatTerminalTabTitle(makeSession({ role: "agent", cwd: "/Users/demo/zach-agent", shellKind: "pwsh" }), {
-        workspaceRoot: "/Users/demo/zach-agent",
-        commandLabel: "bun run dev",
-      }),
-    ).toBe("bun run dev");
     expect(formatTerminalTabTitle(makeSession({ cwd: "/", shellKind: "zsh" }))).toBe("zsh");
     expect(formatTerminalTabTitle(makeSession({ cwd: "C:\\", shellKind: "pwsh" }))).toBe("pwsh");
 

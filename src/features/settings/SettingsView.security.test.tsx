@@ -81,8 +81,6 @@ describe("SettingsView 安全与权限：分段器即时保存、规则弹窗与
       terminalExec: "allow",
       terminalList: "allow",
       terminalRead: "allow",
-      terminalReadUser: "ask",
-      terminalInterrupt: "allow",
     });
 
     // 新增自定义规则：打开模态对话框，测 allow 约束与 Esc 优先关闭 Select 不关对话框。

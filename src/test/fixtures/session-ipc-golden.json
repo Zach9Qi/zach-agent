@@ -663,9 +663,7 @@
       "fileEdit": "allow",
       "terminalExec": "allow",
       "terminalList": "allow",
-      "terminalRead": "allow",
-      "terminalReadUser": "ask",
-      "terminalInterrupt": "allow"
+      "terminalRead": "allow"
     },
     "customRules": [
       {
@@ -717,9 +715,7 @@
       "fileEdit": "deny",
       "terminalExec": "ask",
       "terminalList": "allow",
-      "terminalRead": "allow",
-      "terminalReadUser": "ask",
-      "terminalInterrupt": "allow"
+      "terminalRead": "allow"
     },
     "customRules": [
       {
@@ -1100,19 +1096,27 @@
     },
     "finishedAtMs": 1733100030000
   },
-  "toolTerminalBoundEvent": {
+  "toolCallFinishedWithDisplayText": {
     "sessionId": "s1",
     "runId": "r1",
-    "seq": 6,
-    "type": "tool_terminal_bound",
+    "seq": 7,
+    "type": "tool_call_finished",
     "stepIndex": 0,
-    "toolUseId": "tu-1",
-    "terminalId": "term_2"
+    "toolUseId": "tu-term-1",
+    "toolName": "terminal_exec",
+    "output": {
+      "content": [
+        {
+          "type": "text",
+          "text": "exit_code: 0\nstdout:\nok\ntoken=[REDACTED]"
+        }
+      ],
+      "isError": false,
+      "displayText": "\u001b[32mok\u001b[0m\ntoken=[REDACTED]"
+    },
+    "durationMs": 85
   },
-  "terminalExecRunningOutput": "running: terminal_id=term_2\nServer listening on http://127.0.0.1:3000",
-  "terminalExecRunningOutputEmpty": "running: terminal_id=term_2",
   "terminalCreateInput": {
-    "sessionId": "sess-golden-1",
     "cwd": "/repo/app",
     "cols": 120,
     "rows": 36
@@ -1120,7 +1124,6 @@
   "terminalCreateInputMinimal": {},
   "terminalSessionUser": {
     "terminalId": "term_1",
-    "role": "user",
     "shellKind": "zsh",
     "cwd": "/Users/dev",
     "cwdTrust": "verified",
@@ -1132,10 +1135,8 @@
     "alternateScreen": false,
     "awaitingInput": false
   },
-  "terminalSessionAgentRunning": {
+  "terminalSessionRunning": {
     "terminalId": "term_2",
-    "sessionId": "sess-golden-1",
-    "role": "agent",
     "shellKind": "pwsh",
     "cwd": "/repo/app",
     "cwdTrust": "untrusted",
@@ -1151,8 +1152,6 @@
   },
   "terminalSessionExited": {
     "terminalId": "term_3",
-    "sessionId": "sess-golden-1",
-    "role": "agent",
     "shellKind": "bash",
     "cwd": "/repo/app",
     "cwdTrust": "verified",
@@ -1192,7 +1191,6 @@
       "kind": "created",
       "session": {
         "terminalId": "term_1",
-        "role": "user",
         "shellKind": "zsh",
         "cwd": "/Users/dev",
         "cwdTrust": "verified",
@@ -1209,8 +1207,6 @@
       "kind": "updated",
       "session": {
         "terminalId": "term_2",
-        "sessionId": "sess-golden-1",
-        "role": "agent",
         "shellKind": "pwsh",
         "cwd": "/repo/app",
         "cwdTrust": "untrusted",
@@ -1246,9 +1242,5 @@
   },
   "terminalCloseInput": {
     "terminalId": "term_1"
-  },
-  "terminalListInput": {
-    "sessionId": "sess-golden-1"
-  },
-  "terminalListInputAll": {}
+  }
 }

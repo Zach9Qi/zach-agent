@@ -1,4 +1,4 @@
-//! `vt100` 虚拟屏封装：4,000 行回滚、白名单重放快照、纯文本抽取、64 KiB UTF-8 截断与统一脱敏（ADR-0026 第 2～3 节）。
+//! `vt100` 虚拟屏封装：4,000 行回滚、白名单重放快照、纯文本与防绕过安全 SGR 双轨抽取与 64 KiB UTF-8 截断（ADR-0026 第 2～3 节）。
 
 use std::fmt;
 use std::num::NonZeroU16;
@@ -18,6 +18,109 @@ pub const DEFAULT_READ_LINES: usize = 80;
 pub const MAX_READ_LINES: usize = 400;
 
 const TRUNCATED_PREFIX: &str = "[已截断较早输出]\n";
+
+/// 从虚拟屏抽取的同源双轨脱敏结果：纯文本发给模型，安全 SGR 仅用于前端终端样式展示。
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct CapturedScreenOutput {
+    pub plain: String,
+    pub display_ansi: String,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+struct CellStyle {
+    fg: vt100::Color,
+    bg: vt100::Color,
+    bold: bool,
+    dim: bool,
+    italic: bool,
+    underline: bool,
+    inverse: bool,
+}
+
+impl CellStyle {
+    fn from_cell(cell: &vt100::Cell) -> Self {
+        Self {
+            fg: cell.fgcolor(),
+            bg: cell.bgcolor(),
+            bold: cell.bold(),
+            dim: cell.dim(),
+            italic: cell.italic(),
+            underline: cell.underline(),
+            inverse: cell.inverse(),
+        }
+    }
+
+    fn is_default(self) -> bool {
+        self == Self::default()
+    }
+
+    fn is_visible_empty_space(self) -> bool {
+        self.bg != vt100::Color::Default || self.underline || self.inverse
+    }
+
+    fn write_sgr(self, out: &mut String) {
+        if self.is_default() {
+            out.push_str("\x1b[0m");
+            return;
+        }
+        out.push_str("\x1b[0");
+        if self.bold {
+            out.push_str(";1");
+        }
+        if self.dim {
+            out.push_str(";2");
+        }
+        if self.italic {
+            out.push_str(";3");
+        }
+        if self.underline {
+            out.push_str(";4");
+        }
+        if self.inverse {
+            out.push_str(";7");
+        }
+        write_sgr_color(out, self.fg, false);
+        write_sgr_color(out, self.bg, true);
+        out.push('m');
+    }
+}
+
+fn push_u8_param(out: &mut String, value: u8) {
+    out.push(';');
+    out.push_str(&value.to_string());
+}
+
+fn write_sgr_color(out: &mut String, color: vt100::Color, is_bg: bool) {
+    match color {
+        vt100::Color::Default => {}
+        vt100::Color::Idx(idx) => {
+            if idx < 8 {
+                let code = if is_bg { 40 + idx } else { 30 + idx };
+                push_u8_param(out, code);
+            } else if idx < 16 {
+                let code = if is_bg {
+                    100 + (idx - 8)
+                } else {
+                    90 + (idx - 8)
+                };
+                push_u8_param(out, code);
+            } else {
+                let prefix = if is_bg { 48 } else { 38 };
+                push_u8_param(out, prefix);
+                out.push_str(";5");
+                push_u8_param(out, idx);
+            }
+        }
+        vt100::Color::Rgb(r, g, b) => {
+            let prefix = if is_bg { 48 } else { 38 };
+            push_u8_param(out, prefix);
+            out.push_str(";2");
+            push_u8_param(out, r);
+            push_u8_param(out, g);
+            push_u8_param(out, b);
+        }
+    }
+}
 
 /// 内嵌 `vt100::Parser` 的虚拟终端状态封装。
 pub struct VirtualScreen {
@@ -96,31 +199,54 @@ impl VirtualScreen {
         sanitize_replay_ansi(&formatted, config)
     }
 
-    /// 读取纯文本屏幕内容（含历史回滚；全屏备用缓冲区时自动降级可见帧），并完成 `nonce` 擦除、`security_redact` 脱敏与 64 KiB UTF-8 安全截断。
-    pub fn read_sanitized_plain_text(
-        &mut self,
-        max_lines: Option<usize>,
-        scrub_nonce: impl Fn(&str) -> String,
-    ) -> String {
+    /// 读取纯文本屏幕内容（含历史回滚；全屏备用缓冲区时自动降级可见帧），并完成 `security_redact` 脱敏与 64 KiB 截断。
+    pub fn read_sanitized_plain_text(&mut self, max_lines: Option<usize>) -> String {
         let limit = max_lines
             .unwrap_or(DEFAULT_READ_LINES)
             .clamp(1, MAX_READ_LINES);
-        let raw_lines = self.collect_plain_lines(limit);
-        let joined = raw_lines.join("\n");
-        let scrubbed = scrub_nonce(&joined);
-        redact_and_truncate_utf8(&scrubbed, MAX_MODEL_OUTPUT_BYTES)
+        let rows = self.collect_rows_dual(limit);
+        let plain_joined: String = rows
+            .iter()
+            .map(|(plain, _)| plain.as_str())
+            .collect::<Vec<_>>()
+            .join("\n");
+        redact_and_truncate_utf8(&plain_joined, MAX_MODEL_OUTPUT_BYTES)
     }
 
-    fn collect_plain_lines(&mut self, limit: usize) -> Vec<String> {
+    /// 一次性提取同源双轨脱敏内容（纯文本发给模型，安全 SGR 仅用于前端展示）；
+    /// 行数上限可到 `DEFAULT_SCROLLBACK_ROWS`（4,000 行），最终均受 `MAX_MODEL_OUTPUT_BYTES` 字节上限约束。
+    pub fn read_sanitized_dual(&mut self, max_lines: Option<usize>) -> CapturedScreenOutput {
+        let limit = max_lines
+            .unwrap_or(DEFAULT_SCROLLBACK_ROWS)
+            .clamp(1, DEFAULT_SCROLLBACK_ROWS);
+        let rows = self.collect_rows_dual(limit);
+        let mut plain_lines = Vec::with_capacity(rows.len());
+        let mut sgr_lines = Vec::with_capacity(rows.len());
+        for (plain, sgr) in rows {
+            plain_lines.push(plain);
+            sgr_lines.push(sgr);
+        }
+        let plain_joined = plain_lines.join("\n");
+        let sgr_joined = sgr_lines.join("\n");
+
+        let plain = redact_and_truncate_utf8(&plain_joined, MAX_MODEL_OUTPUT_BYTES);
+        let display_ansi = redact_display_and_truncate_utf8(&sgr_joined, MAX_MODEL_OUTPUT_BYTES);
+        CapturedScreenOutput {
+            plain,
+            display_ansi,
+        }
+    }
+
+    fn collect_rows_dual(&mut self, limit: usize) -> Vec<(String, String)> {
         let cols = self.cols;
         let screen_rows = usize::from(self.rows);
         let screen = self.parser.screen_mut();
         screen.set_scrollback(0);
 
-        let mut lines = Vec::new();
+        let mut rows = Vec::new();
         if screen.alternate_screen() {
-            for row in screen.rows(0, cols) {
-                lines.push(row.trim_end().to_owned());
+            for r in 0..self.rows {
+                rows.push(render_visible_row(screen, r, cols));
             }
         } else {
             let sb_len = screen.scrollback_len();
@@ -128,34 +254,110 @@ impl VirtualScreen {
             while remaining > 0 {
                 screen.set_scrollback(remaining);
                 let take = remaining.min(screen_rows);
-                for row in screen.rows(0, cols).take(take) {
-                    lines.push(row.trim_end().to_owned());
+                for r in 0..take {
+                    let row_idx = u16::try_from(r).unwrap_or(u16::MAX);
+                    rows.push(render_visible_row(screen, row_idx, cols));
                 }
                 remaining -= take;
             }
             screen.set_scrollback(0);
-            for row in screen.rows(0, cols) {
-                lines.push(row.trim_end().to_owned());
+            for r in 0..self.rows {
+                rows.push(render_visible_row(screen, r, cols));
             }
         }
 
-        while lines.last().is_some_and(String::is_empty) {
-            lines.pop();
+        while rows
+            .last()
+            .is_some_and(|(plain, sgr)| plain.is_empty() && sgr.is_empty())
+        {
+            rows.pop();
         }
-        if lines.len() > limit {
-            let drop_count = lines.len() - limit;
-            lines.drain(..drop_count);
+        if rows.len() > limit {
+            let drop_count = rows.len() - limit;
+            rows.drain(..drop_count);
         }
-        lines
+        rows
     }
+}
+
+fn render_visible_row(screen: &vt100::Screen, row: u16, cols: u16) -> (String, String) {
+    let mut last_plain_col = 0u16;
+    let mut last_sgr_col = 0u16;
+
+    for c in 0..cols {
+        let Some(cell) = screen.cell(row, c) else {
+            continue;
+        };
+        if cell.is_wide_continuation() {
+            continue;
+        }
+        let text = cell.contents();
+        let has_non_space = !text.is_empty() && !text.chars().all(|ch| ch == ' ');
+        let style = CellStyle::from_cell(cell);
+        let end_col = if cell.is_wide() {
+            c.saturating_add(2).min(cols)
+        } else {
+            c.saturating_add(1)
+        };
+        if has_non_space {
+            last_plain_col = end_col;
+            last_sgr_col = end_col;
+        } else if style.is_visible_empty_space() {
+            last_sgr_col = end_col;
+        }
+    }
+
+    let mut plain = String::new();
+    let mut sgr = String::new();
+    let mut active_style = CellStyle::default();
+    let render_cols = last_plain_col.max(last_sgr_col);
+
+    for c in 0..render_cols {
+        let Some(cell) = screen.cell(row, c) else {
+            continue;
+        };
+        if cell.is_wide_continuation() {
+            continue;
+        }
+        let text = cell.contents();
+        let ch_str = if text.is_empty() { " " } else { text };
+        if c < last_plain_col {
+            plain.push_str(ch_str);
+        }
+        if c < last_sgr_col {
+            let style = CellStyle::from_cell(cell);
+            if style != active_style {
+                style.write_sgr(&mut sgr);
+                active_style = style;
+            }
+            sgr.push_str(ch_str);
+        }
+    }
+    if !active_style.is_default() {
+        sgr.push_str("\x1b[0m");
+    }
+    let plain_trimmed = plain.trim_end().to_owned();
+    (plain_trimmed, sgr)
 }
 
 /// 将自由文本先经 `security_redact::redact_text` 全量脱敏，再按 `max_bytes` 保留尾部最新内容并做 UTF-8 字符边界安全截断。
 #[must_use]
 pub fn redact_and_truncate_utf8(raw: &str, max_bytes: usize) -> String {
     let redacted = security_redact::redact_text(raw);
+    truncate_tail_utf8(&redacted, max_bytes, false)
+}
+
+/// 将含安全 SGR 的展示文本先经防绕过 `security_redact::redact_display_text` 脱敏，
+/// 再按 `max_bytes` 保留尾部最新完整行（不切裂 SGR 转义序列）。
+#[must_use]
+pub fn redact_display_and_truncate_utf8(raw: &str, max_bytes: usize) -> String {
+    let redacted = security_redact::redact_display_text(raw);
+    truncate_tail_utf8(&redacted, max_bytes, true)
+}
+
+fn truncate_tail_utf8(redacted: &str, max_bytes: usize, align_sgr_line: bool) -> String {
     if redacted.len() <= max_bytes {
-        return redacted;
+        return redacted.to_owned();
     }
     if max_bytes == 0 {
         return String::new();
@@ -175,8 +377,34 @@ pub fn redact_and_truncate_utf8(raw: &str, max_bytes: usize) -> String {
     while start < redacted.len() && !redacted.is_char_boundary(start) {
         start += 1;
     }
+    if align_sgr_line {
+        // 优先对齐到下一完整行起点，保证截断后的 SGR 状态干净、不出现半截转义序列。
+        if let Some(nl) = redacted[start..].find('\n') {
+            start += nl + 1;
+        } else if let Some(after_sgr) = skip_leading_broken_sgr(&redacted[start..]) {
+            start += after_sgr;
+        }
+    }
     let mut out = String::with_capacity(prefix_len + (redacted.len() - start));
     out.push_str(TRUNCATED_PREFIX);
     out.push_str(&redacted[start..]);
     out
+}
+
+fn skip_leading_broken_sgr(tail: &str) -> Option<usize> {
+    let bytes = tail.as_bytes();
+    let limit = bytes.len().min(32);
+    let mut i = 0;
+    while i < limit {
+        let b = bytes[i];
+        if b == b'm' && i > 0 {
+            return Some(i + 1);
+        }
+        if b == b'[' || b.is_ascii_digit() || b == b';' || b == b':' {
+            i += 1;
+            continue;
+        }
+        break;
+    }
+    None
 }

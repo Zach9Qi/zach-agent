@@ -166,9 +166,7 @@ fn all_acl_command_fixtures() -> Vec<(&'static str, Value)> {
                         "fileEdit": "ask",
                         "terminalExec": "ask",
                         "terminalList": "allow",
-                        "terminalRead": "allow",
-                        "terminalReadUser": "ask",
-                        "terminalInterrupt": "allow"
+                        "terminalRead": "allow"
                     },
                     "customRules": [],
                     "deniedPathPatterns": []
@@ -397,9 +395,7 @@ fn acl_allows_config_provider_shell_and_policy_commands_from_main_local_origin()
                         "fileEdit": "ask",
                         "terminalExec": "ask",
                         "terminalList": "allow",
-                        "terminalRead": "allow",
-                        "terminalReadUser": "ask",
-                        "terminalInterrupt": "allow"
+                        "terminalRead": "allow"
                     },
                     "customRules": [],
                     "deniedPathPatterns": ["**/.env"]
@@ -697,15 +693,11 @@ fn acl_allows_terminal_commands_and_exit_event_shuts_down_live_ptys() {
             "terminal_create",
             json!({ "input": { "cwd": cwd_str, "cols": 96, "rows": 28 } }),
         );
-        assert_eq!(created.role, agent_runtime::TerminalRoleDto::User);
         assert_eq!(created.cols, 96);
         assert_eq!(created.rows, 28);
 
-        let listed: Vec<TerminalSessionDto> = invoke_local_ok(
-            &main_window,
-            "terminal_list_sessions",
-            json!({ "input": {} }),
-        );
+        let listed: Vec<TerminalSessionDto> =
+            invoke_local_ok(&main_window, "terminal_list_sessions", json!({}));
         assert!(listed.iter().any(|s| s.terminal_id == created.terminal_id));
 
         let snapshot: TerminalSnapshotDto = invoke_local_ok(
@@ -778,7 +770,7 @@ fn acl_allows_terminal_commands_and_exit_event_shuts_down_live_ptys() {
         "关闭唯一主窗口后 MockRuntime 应触发 RunEvent::Exit"
     );
     assert!(
-        pty_manager.list_sessions(None).is_empty(),
+        pty_manager.list_sessions().is_empty(),
         "RunEvent::Exit 后 PtyManager 必须清空全部活跃终端"
     );
 }

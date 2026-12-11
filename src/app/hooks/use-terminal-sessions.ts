@@ -106,8 +106,8 @@ export function useTerminalSessions({
 
   const scopeKey = activeSessionId ?? GLOBAL_SCOPE_KEY;
   const visibleTerminals = useMemo(
-    () => selectVisibleTerminals(allTerminals, activeSessionId),
-    [allTerminals, activeSessionId],
+    () => selectVisibleTerminals(allTerminals),
+    [allTerminals],
   );
   const visibleTerminalIds = useMemo(
     () => new Set(visibleTerminals.map((item) => item.terminalId)),
@@ -151,7 +151,6 @@ export function useTerminalSessions({
     const initialSize = estimateInitialTerminalSize(getViewportRectRef.current?.());
     try {
       const created = await createTerminal({
-        sessionId: targetSessionId,
         cwd: workspaceRootRef.current,
         ...(initialSize ?? {}),
       });
@@ -213,7 +212,7 @@ export function useTerminalSessions({
     if (!isDesktop) return;
     setError(null);
     try {
-      const sessions = await listTerminalSessions({ sessionId: null });
+      const sessions = await listTerminalSessions();
       if (!mountedRef.current) return;
       setAllTerminals(sessions);
       setStatusReady(true);

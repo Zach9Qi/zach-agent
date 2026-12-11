@@ -169,8 +169,6 @@ const BUILTIN_TOOL_LITERALS: &[&str] = &[
     "terminal_exec",
     "terminal_list",
     "terminal_read",
-    "terminal_read_user",
-    "terminal_interrupt",
 ];
 
 pub(super) const DUPLICATE_LEXER_FNS: &[&str] = &[

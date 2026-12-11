@@ -10,7 +10,6 @@ import { TerminalPane } from "./TerminalPane";
 function makeSession(overrides: Partial<TerminalSessionDto> = {}): TerminalSessionDto {
   return {
     terminalId: "term-1",
-    role: "user",
     shellKind: "zsh",
     cwd: "/Users/demo/zach-agent",
     cwdTrust: "verified",
@@ -72,7 +71,7 @@ describe("TerminalHeader 与 TerminalPane 交互契约", () => {
     expect(onCreate).not.toHaveBeenCalled();
   });
 
-  it("多标签头去冗余展示命令/目录与仅 Agent 徽标，支持键盘切换、关闭、清屏与新建", async () => {
+  it("多标签头展示全局用户终端目录与状态点，支持键盘切换、关闭、清屏与新建", async () => {
     const user = userEvent.setup();
     const onSelect = vi.fn();
     const onClose = vi.fn();
@@ -80,20 +79,17 @@ describe("TerminalHeader 与 TerminalPane 交互契约", () => {
     const onCreate = vi.fn();
     const sessions = [
       makeSession({
-        terminalId: "t-agent",
-        role: "agent",
+        terminalId: "t-run",
         cwd: "/repo/api",
         commandState: { kind: "running", commandId: "cmd-1", startedAtMs: 1 },
       }),
       makeSession({
         terminalId: "t-user",
-        role: "user",
         cwd: "/repo/web",
         awaitingInput: true,
       }),
       makeSession({
         terminalId: "t-done",
-        role: "user",
         cwd: "/repo/cli",
         commandState: { kind: "exited", exitCode: 0 },
       }),
@@ -103,9 +99,8 @@ describe("TerminalHeader 与 TerminalPane 交互契约", () => {
       <TerminalHeader
         isDesktop
         terminals={sessions}
-        activeTerminalId="t-agent"
+        activeTerminalId="t-run"
         workspaceRoot="/repo/api"
-        commandLabels={new Map([["t-agent", "cargo test"]])}
         creating={false}
         onSelect={onSelect}
         onCreate={onCreate}
@@ -117,9 +112,9 @@ describe("TerminalHeader 与 TerminalPane 交互契约", () => {
     const tabs = screen.getAllByRole("tab");
     expect(tabs).toHaveLength(3);
     expect(tabs[0]).toHaveAttribute("aria-selected", "true");
-    expect(tabs[0]).toHaveTextContent("cargo test");
-    expect(tabs[0]).toHaveTextContent("Agent");
-    expect(tabs[1]).not.toHaveTextContent("用户");
+    expect(tabs[0]).toHaveTextContent("zsh");
+    expect(tabs[0]).not.toHaveTextContent("Agent");
+    expect(tabs[1]).toHaveTextContent("web");
     expect(screen.getByLabelText("运行中")).toBeVisible();
     expect(screen.getByLabelText("等待输入")).toBeVisible();
     expect(screen.getByLabelText("已退出（0）")).toBeVisible();

@@ -33,85 +33,81 @@ updated: 2026-12-11
   - 对话主工作台与工作面板在切入设置页时以 `hidden` + `inert` 常驻隐藏挂载，**绝不卸载 `@xterm/xterm` 实例或断开终端 `Channel`**，返回对话页立即恢复原展开态与连接。
   - 前端在 `src/types/ui-navigation.ts` 定义统一模块标识 `RightPaneModuleId` 与停靠方位 `WorkbenchPaneDock`（首期启用 `"terminal"`，接口预留 `"browser"` / `"preview"` 扩展位）；面板顶部设 `36px` 与主体同底色的一体化面板头，仅当模块 `>= 2` 时渲染模块切换段，最右仅放停靠方位切换钮（不重复渲染收起按钮）。
 
-### 2. 独立 PTY 引擎与跨平台 Shell Integration（`crates/terminal-pty/`）
+### 2. 独立单一 PTY 引擎、全局用户终端与一次性 Agent PTY（`crates/terminal-pty/`）
 
-- **Crate 边界**：新建 `crates/terminal-pty/`（`[lints] workspace = true`、`#![forbid(unsafe_code)]`），供 `agent-runtime` 与 `tool-terminal` 共同依赖；**生产依赖闭包严禁包含** `approval-policy`、`tool-fs`、`tool-terminal`、`tauri*`、`wry`、`tao`、`zach-agent`、`storage-sqlite`、`rusqlite`、`keyring`、`agent-runtime`、`reqwest`（对齐 `G-01` 依赖闭环守卫）。
-- **跨平台 PTY 托管**：引入 `portable-pty` 封装 Windows ConPTY 与 Unix `openpty`/`forkpty`，由 `PtyManager` 集中管理多实例 `TerminalSession`：
-  - 元数据：`terminal_id`、`session_id: Option<String>`（`Agent` 终端必填，`User` 终端可绑定会话或为全局 `None`）、`role: TerminalRole { User, Agent }`、`shell: ResolvedShell`、`cwd: PathBuf`（随 OSC 633 同步更新并记录可信度）、`cols: u16`、`rows: u16`、`command_state: Idle | Running { command_id, nonce, started_at_ms } | Exited(i32)`。
-  - **环境变量按角色区分**：`Agent` 与 `User` 终端均复用 [ADR-0022](0022-terminal-shell-selection-and-syntax-scoped-approval.md) 的 shell 探测与 `build_sanitized_env` 敏感键剔除，并注入 `TERM=xterm-256color`、`COLORTERM=truecolor`（不再注入 `CI=true`/`TERM=dumb`/`NO_COLOR=1`）；但 `PAGER=cat` 与 `GIT_TERMINAL_PROMPT=0` **仅注入 `role: Agent` 托管终端**，`role: User` 保留用户原生分页器与 git 交互认证体验。
-  - **进程树与 ConPTY 清理**：沿用 Windows Job Object（`KILL_ON_JOB_CLOSE`）+ `taskkill /T /F` 与 Unix 进程组 `SIGTERM -> 200ms -> SIGKILL`；显式控制 ConPTY 伪控制台句柄关闭与排空顺序，保证取消、关闭标签、删会话与退出时无 `conhost.exe` 或孙进程残留。
-- **虚拟屏与抗伪造 OSC 633 Shell Integration**：
-  - 每个 `TerminalSession` 内嵌 `vt100` 虚拟终端状态机（回滚上限 `4_000` 行）与 **OSC 633 命令边界解析器**（`633;A/B` Prompt 起止、`633;C` 命令开始、`633;D;<exitCode>;<nonce>` 命令结束与退出码、`633;E;<cmd>` 命令行、`633;P;Cwd=<path>` 工作目录变更）。
-  - **抗子进程伪造边界**：宿主在 `Agent` 终端执行每条命令前生成单次随机 `nonce`（存于 shell 私有变量且在发送结束后立即清除，不暴露给模型输出），仅校验匹配当前 `nonce` 的 `633;D` 并结合前景进程组状态确认回到 `Idle`，防止子进程自行打印 `\x1b]633;A\x07` 伪造空闲状态。
-  - 为 `pwsh`、`Windows PowerShell 5.1`、`Git Bash`、`bash`、`zsh` 提供内置初始化脚本：`Agent` 终端不加载用户 rc，注入 OSC 633 钩子与 Oh My Zsh 风格提示符（`➜ <basename> `）；`User` 终端加载用户配置后追加 OSC 633 钩子；无法发射 OSC 633 的 shell 或全屏 TUI 自动降级为虚拟屏可见帧读取（且将 `cwd` 标记为不可信）。
+- **Crate 边界**：`crates/terminal-pty/`（`[lints] workspace = true`、`#![forbid(unsafe_code)]`）是全仓唯一终端执行与 PTY 引擎，供 `agent-runtime` 与 `tool-terminal` 共同依赖（删除 `tool-terminal` 旧 `Stdio::piped()` 管道路径）；**生产依赖闭包严禁包含** `approval-policy`、`tool-fs`、`tool-terminal`、`tauri*`、`wry`、`tao`、`zach-agent`、`storage-sqlite`、`rusqlite`、`keyring`、`agent-runtime`、`reqwest`（对齐 `G-01` 依赖闭环守卫）。
+- **两类明确分工（零两套终端）**：
+  - **全局人类交互终端（`PtyManager` + `TerminalSession`）**：用户在右侧/底部终端工作面板中创建，属于应用级全局终端（不绑定对话 `session_id`，切换/删除对话不隐藏也不中断），初始 `cwd` 默认取当前工作区或用户主目录。加载用户 shell 配置并追加 OSC 633 钩子（同步 `cwd` 与运行态，不支持时自动降级虚拟屏可见帧），不注入 `PAGER=cat`/`GIT_TERMINAL_PROMPT=0` 以保留原生交互体验。
+  - **一次性按需 Agent 命令 PTY（`run_ephemeral_command`）**：每次 `terminal_exec` 在校验后的目标 `cwd` 上按需启动一次性真 PTY 执行单条命令（不进 `PtyManager`、不显示在终端面板、不创建磁盘临时初始化脚本 `TempInitDir`、不需要持久交互 shell 与 OSC 633 `nonce` 状态机），注入 `TERM=xterm-256color`、`COLORTERM=truecolor`、`PAGER=cat`、`GIT_TERMINAL_PROMPT=0` 并剔除敏感环境变量，直接取 OS 退出码。
+- **全路径零残留保障**：
+  - 全部 PTY 均受 Windows Job Object（`KILL_ON_JOB_CLOSE`）+ `taskkill /T /F` 与 Unix 进程组 `SIGTERM -> 200ms -> SIGKILL` 管控，并显式按“置关闭标记 → 终止进程树 → 关写端 → 关 Master/ConPTY → 回收 IO 线程”顺序排空，防止 `conhost.exe` 或孙进程残留。
+  - 一次性 Agent 命令挂接 RAII 清理守卫：无论正常退出（退出后仍清扫可能逃逸的后台孙进程）、超时强杀、用户取消、上层 Future 被直接 `Drop`/`abort` 还是宿主崩溃退出，均原子回收进程树与 ConPTY。
 
 ### 3. 双轨流传输、转义序列白名单与脱敏边界
 
-- **展示轨（面向前端 `xterm.js`）与 `seq` 原子订阅**：
-  - PTY 读线程每 `16 ms` 或满 `8 KiB` 合批写入会话状态。每个 `TerminalSession` 在同一互斥锁内递增单调 `seq: u64`、推进 `vt100` 并向已挂载订阅者广播 `TerminalStreamEvent { seq, ... }`；`terminal_attach` 在同一锁内登记 `Channel` 并截取 `TerminalSnapshotDto { terminalId, seq, cols, rows, replayAnsi }`，随后严格仅转发 `event.seq > snapshot.seq` 的事件，彻底消除并发丢字节与重复回放。
-  - `replayAnsi` 由 Rust 侧 `vt100::Screen::contents_formatted()` 生成并过同一转义白名单（保留色彩与布局）；实时展示轨按已拍板方案走逐字低延迟渲染以保障彩色与原地进度条，模型与 Trace 轨由 `vt100` 纯文本统一脱敏。
+- **展示轨（人类终端 `xterm.js` 与对话嵌入式终端面）**：
+  - 人类交互终端：PTY 读线程每 `16 ms` 或满 `8 KiB` 合批写入状态，同锁递增单调 `seq: u64`、推进 `vt100`（回滚上限 `4_000` 行）并向订阅者广播 `TerminalStreamEvent { seq, ... }`；`terminal_attach` 同锁登记 `Channel` 并截取 `TerminalSnapshotDto { terminalId, seq, cols, rows, replayAnsi }`，仅转发 `event.seq > snapshot.seq`，消除并发丢字节与重复回放。
+  - 对话内 Agent 命令展示轨：同一 `vt100` 虚拟屏处理 `\r` 原地进度刷新，按行提取纯文本与安全 SGR 色彩；每行先对纯文本执行 `security_redact::redact_text`，若命中脱敏则整行回落为纯文本脱敏结果（彻底杜绝转义码拆分密钥绕过脱敏），未命中则输出仅含安全 SGR 的彩色展示文本，通过 `ToolOutput.display_text`（落盘 Trace、**绝不**写入发给模型的 `ContentBlock::ToolResult`）与流式 `ToolOutputDelta` 呈现给前端。
 - **转义序列安全白名单与 Rust 侧 `CSI 6 n` 代答**：
-  - Rust 侧过滤后再发前端，精确放行：① C0 安全子集（`\r` 原地进度刷新、`\n`、`\b` 退格、`\t`、`\x07`）；② SGR（色彩/字形）与标准 CSI（光标移动、清屏/清行、滚动区）；③ 显式枚举的 DEC 私有模式 CSI（`?25h/l` 光标显隐、`?1049h/l` 与 `?47h/l` 全屏 TUI 备用缓冲区、`?2004h/l` 括号粘贴、`?1h/l` 应用光标键、`?7h/l` 自动换行）；④ 基础非 CSI ESC（`ESC 7`/`8` 保存恢复光标、`ESC M` 逆向换行、`ESC =`/`>`）。
-  - **显式剥离**：OSC 52（剪贴板读写）、OSC 0/1/2（窗口标题操控）、DCS/APC/PM 私有指令及白名单外序列；**OSC 8 超链接默认关闭，即使开启也仅允许 `http://` 与 `https://`，严禁 `file://`**（与 `src-tauri/capabilities/default.json` 及 `config_contract.rs` 的 `opener` 最小权限严格一致）。
-  - **禁用前端自动回注 + Rust 代答 DSR**：前端 `xterm.js` 禁用任何终端查询响应自动写回 stdin；Rust 侧拦截 `CSI 6 n`（光标位置查询）并按 `vt100` 当前坐标有界代答 `ESC[<row>;<col>R`，消除 `bash`/`zsh`/`PSReadLine`/`vim` 启动等待卡顿且零前端按键注入面。
+  - Rust 侧过滤后再发前端，精确放行：① C0 安全子集（`\r`、`\n`、`\b`、`\t`、`\x07`）；② SGR（色彩/字形）与标准 CSI（光标移动、清屏/清行、滚动区）；③ 显式枚举的 DEC 私有模式 CSI（`?25h/l`、`?1049h/l`、`?47h/l`、`?2004h/l`、`?1h/l`、`?7h/l`）；④ 基础非 CSI ESC（`ESC 7`/`8`、`ESC M`、`ESC =`/`>`）。
+  - **显式剥离**：OSC 52（剪贴板读写）、OSC 0/1/2（窗口标题操控）、DCS/APC/PM 私有指令及白名单外序列；**OSC 8 超链接默认关闭，即使开启也仅允许 `http://` 与 `https://`，严禁 `file://`**（与 `src-tauri/capabilities/default.json` 及 `config_contract.rs` 一致）。
+  - **禁用前端自动回注 + Rust 代答 DSR**：前端 `xterm.js` 禁用任何终端查询响应自动写回 stdin；Rust 侧拦截 `CSI 6 n` 并按 `vt100` 当前坐标有界代答 `ESC[<row>;<col>R`。
 - **模型与审计轨（零泄露）**：
-  - 发给模型的 `ToolOutput`、写入 SQLite Trace 的出参以及终端读取工具的返回值，均由 `vt100` 提取纯文本（剥离全部转义码、折叠 `\r` 原地覆写，上限 `64 KiB` UTF-8 安全截断）并统一经 `security_redact::redact_text` 脱敏。
+  - 发给模型的 `ContentBlock::ToolResult` 与 `terminal_read` 返回值均为 `vt100` 提取的纯文本（剥离全部转义码、上限 `64 KiB` UTF-8 安全截断）并经 `security_redact::redact_text` 脱敏。
   - **人类敏感击键隔离**：前端敲入 PTY 的原始字节直写 PTY master，严禁落盘、严禁写进 Trace、严禁回传模型；密码输入（`ECHO` off）亦不会留存在 `vt100` 屏幕中。
 
-### 4. Agent 终端工具集演进、审批边界与 IPC 契约
+### 4. Agent 终端工具集、审批边界与 IPC 契约
 
-- **审批红线与持久 `cwd` 二次校验（防绕过、防忙碌注入、守 `G-01`/`G-11`）**：
-  - **持久 `cwd` 重评**：当 `terminal_exec` 省略 `cwd` 复用持久 `Agent` PTY 时，宿主在进入无状态 `ApprovalPolicyEngine::evaluate` 之前，必须将目标 PTY 当前可信规范化 `cwd` 投影为有效 `cwd` 送入路径与禁用模式复检（命中 `OutsideWorkspace` 或 `denied_path_patterns` 按既有规则升格高危或拒绝）；若持久 PTY 的 `cwd` 不可信/未就绪，按 `Unresolvable` 高危处理或强制重置回 `workspace_root`，彻底堵死 `cd ..` / `cd secrets` 后省略 `cwd` 绕过沙箱。
-  - **忙碌 PTY 绝对禁写**：目标 `Agent` PTY 处于 `Running` 态时，严禁写入新命令——显式传入忙碌 `terminal_id` 直接返回业务错误；省略 `terminal_id` 时自动分配新空闲 `Agent` PTY（每会话上限 4 个）。
-  - **自由写键人类独占**：`terminal_write_input` 仅作为人类前端 Tauri command 暴露，Agent 侧绝不注册任意 stdin 写入工具。
-  - **按安全语义拆分工具名（保持 `ApprovalPolicyEngine` 无状态与零硬编码）**：为避免在无状态引擎或 `SessionApprovalHook` 里按 `terminal_id` 查 `PtyManager` 违反 `G-01`/`G-11`，将读取拆为独立工具并统一登记至 `BuiltinToolDefaultsDto` / `CONTROLLED_BUILTIN_TOOLS`：
-    1. `terminal_exec`（演进）：入参 `command`、`cwd?`、`timeout_ms?`、`terminal_id?`、`background?: bool`。执行期硬校验 `session_id == 当前会话 && role == Agent`（传入 `User` 或跨会话 `terminal_id` 一律拒）；通过带 `nonce` 的 OSC 633 精确等待完成；`background: true` 或超时未退出时保持运行并返回 `ToolOutput { is_error: false }`，约定状态头 `running: terminal_id=<id>\n<脱敏后的当前屏幕纯文本>`（同步扩展 `src/features/chat/timeline/terminal-output.ts` 解析，并继续复用 [ADR-0015](0015-streaming-tool-output-channel.md) `ToolOutputDelta` 驱动时间轴紧凑预览）。
-    2. `terminal_list`（新增，只读、`ToolPolicyMetadata::pure(SessionAlwaysScope::ToolName)`，默认 `WorkspaceBoundary::Any` 放行）：仅返回当前会话的 `Agent` 终端及当前会话关联/全局 `User` 终端元数据，严禁暴露其他对话会话终端。
-    3. `terminal_read`（新增，只读、`ToolPolicyMetadata::pure(SessionAlwaysScope::ToolName)`，默认 `WorkspaceBoundary::Any` 放行）：入参 `terminal_id`、`lines?`（默认 `80`，上限 `400`），执行期硬校验仅允许读取 `session_id == 当前会话 && role == Agent` 终端，返回 `vt100` 脱敏纯文本与运行态。
-    4. `terminal_read_user`（新增，只读、`ToolPolicyMetadata::pure(SessionAlwaysScope::Disabled)`，默认 `Ask` 且**禁止升级为会话“始终允许”**）：入参同上，执行期硬校验仅允许读取当前会话关联或全局 `User` 终端（禁跨其他会话），返回脱敏纯文本。
-    5. `terminal_interrupt`（新增、`ToolPolicyMetadata::pure(SessionAlwaysScope::ToolName)`，登记至 `CONTROLLED_BUILTIN_TOOLS`，`BuiltinToolDefaultsDto` 默认 `WorkspaceBoundary::Any` 放行）：入参 `terminal_id`、`force?: bool`，仅允许中断 `session_id == 当前会话 && role == Agent` 终端，严禁中断 `User` 或跨会话终端。
+- **受控内置工具收口（共 7 项：4 文件 + 3 终端，零硬编码守住 `G-01`/`G-11`）**：
+  - 移除持久 Agent 终端带来的 `terminal_id`/`background` 参数、`terminal_read_user` 拆分、`terminal_interrupt`、`pty_projection` 与 `ApprovedOmittedCwdStore`，回归极简无状态审批模型，统一登记至 `BuiltinToolDefaultsDto` / `CONTROLLED_BUILTIN_TOOLS`：
+    1. `terminal_exec`：入参仅保留 `command`、`cwd?`、`timeout_ms?`。仅在已绑定工作区的会话装配；按需拉起一次性真 PTY 执行命令，超时（默认 `30s`、上限 `120s`）或取消时强杀整棵进程树并销毁 PTY，返回脱敏纯文本（发模型）与安全 SGR 展示文本（`display_text`，仅前端/Trace）；禁止后台挂起残留进程。
+    2. `terminal_list`（只读、`ToolPolicyMetadata::pure(SessionAlwaysScope::ToolName)`，默认 `Allow`）：按需列举当前用户打开的**全部**全局终端元数据（`terminal_id`、`shell`、`cwd`、`cwd_trust`、`state`、`alternate_screen`、`awaiting_input`）。在已绑定工作区与未绑定工作区的纯对话会话中均装配。
+    3. `terminal_read`（只读、`ToolPolicyMetadata::pure(SessionAlwaysScope::ToolName)`，默认 `Allow`，设置页可随时切为 `Ask`/`Deny`）：入参 `terminal_id`、`lines?`（默认 `80`，上限 `400`），按需读取指定用户打开终端的 `vt100` 脱敏纯文本与运行态。在已绑定工作区与未绑定工作区的纯对话会话中均装配。
+  - **自由写键人类独占**：`terminal_write_input` 仅作为人类前端 Tauri command 暴露，Agent 侧绝不注册任何 stdin 写入工具；不把用户终端内容常驻塞进系统提示词，严格按需调用获取。
 - **无头运行时生命周期与 IPC 契约（演进 [ADR-0024](0024-headless-agent-runtime-and-turn-outcomes.md)）**：
-  - `ChatRuntime` 持有 `Arc<PtyManager>`，显式覆盖四类生命周期：① `rewind_session` 在文件还原前终止当前会话全部活跃 `Agent` PTY（防后台进程与文件快照回滚竞态写盘）；② `delete_session` 终止该会话全部 `Agent` PTY，并将绑定该会话的 `User` PTY 解绑为全局（`session_id = None`）不强杀用户进程；③ `set_session_workspace` 变更后后续 `Agent` 命令切换/新建目标工作区 PTY；④ `src-tauri/src/lib.rs` 注册 `RunEvent::Exit` 显式调用 `PtyManager::shutdown_all()`。
-  - 新增 7 项 Tauri IPC 命令（同步登记 `capabilities/default.json`、`config_contract.rs` 与双端黄金契约；继续遵守 [ADR-0010](0010-tauri-ipc-streaming-and-window-shell.md) 禁用全局 `core:event:*`）：
-    - `terminal_create(TerminalCreateInput { sessionId?, cwd? }) -> TerminalSessionDto`（前端固定仅创建 `role: User`，服务端强校验 `cwd` 有效且无 `\0`）
+  - `ChatRuntime` 持有 `Arc<PtyManager>` 托管全部全局人类终端，用户终端不受会话删除、回退或工作区切换影响；`src-tauri/src/lib.rs` 注册 `RunEvent::Exit` 显式调用 `PtyManager::shutdown_all()`。
+  - 保留 7 项 Tauri IPC 命令（同步登记 `capabilities/default.json`、`config_contract.rs` 与双端黄金契约；继续遵守 [ADR-0010](0010-tauri-ipc-streaming-and-window-shell.md) 禁用全局 `core:event:*`）：
+    - `terminal_create(TerminalCreateInput { cwd?, cols?, rows? }) -> TerminalSessionDto`（创建全局人类终端，服务端强校验 `cwd` 有效且无 `\0`）
     - `terminal_attach(TerminalAttachInput { terminalId }, onData: Channel<TerminalStreamEvent>) -> TerminalSnapshotDto`
-    - `terminal_watch_status(onStatus: Channel<TerminalRegistryEvent>) -> Vec<TerminalSessionDto>`（推送终端创建、状态/目录变化、疑似待交互与退出事件，驱动顶栏 6px 指示点与多标签实时同步）
+    - `terminal_watch_status(onStatus: Channel<TerminalRegistryEvent>) -> Vec<TerminalSessionDto>`（推送人类终端创建、状态/目录变化、疑似待交互与退出事件）
     - `terminal_write_input(TerminalWriteInput { terminalId, data }) -> ()`（人类 UI 独占，单次写入限 `16 KiB`）
     - `terminal_resize(TerminalResizeInput { terminalId, cols, rows }) -> ()`
     - `terminal_close(TerminalCloseInput { terminalId }) -> ()`
-    - `terminal_list_sessions(TerminalListInput { sessionId? }) -> Vec<TerminalSessionDto>`
-  - 对话流事件 `ChatStreamEvent` 新增 `ToolTerminalBound { stepIndex, toolUseId, terminalId }`，使运行中 `terminal_exec` 卡片立刻绑定对应终端以支持「在终端中查看/接管」。
+    - `terminal_list_sessions() -> Vec<TerminalSessionDto>`（返回全部全局人类终端元数据）
+  - 移除 `ChatStreamEvent::ToolTerminalBound`；`ToolOutputDto` 新增可选只读展示字段 `displayText?: string`（仅前端展示与 Trace 落盘，严禁回传模型）。
 
-### 5. 前端内置终端 UI、macOS Zsh 风格视觉与后续浏览器预留
+### 5. 前端内置终端 UI、对话内嵌终端面与后续浏览器预留
 
-- **终端渲染与语义 Token**：前端引入 `@xterm/xterm` 与 `@xterm/addon-fit`（按需 `@xterm/addon-webgl` 带 Canvas/DOM 自动回退），全本地资源打包兼容 `default-src 'self'` CSP。在 `src/styles.css` 新增配对的 `--terminal-bg` / `--terminal-fg` / `--terminal-cursor` / `--terminal-selection` 与 `--terminal-ansi-0..15` 变量（同步写入亮色与两份暗色块，受 `design-tokens.test.ts` 与 `frontend-hygiene.test.ts` 锁定），跟随应用主题呈现浅色/暗色双态 macOS Oh My Zsh 风格（亮色主题采用浅色石板底 + 深色高对比 ANSI 配色，暗色主题采用冷暗石板底 + 亮色高对比 ANSI 配色），采用 `"SF Mono", "JetBrains Mono", "Cascadia Mono", ui-monospace, Menlo, Consolas, monospace`（`13px` / `1.5` 行高）。
-- **交互与时间轴联动**：右栏支持多标签、新建/清屏/关闭、`ResizeObserver` 同步 `cols/rows`；焦点在 `xterm.js` 内时优先向终端投递 `Ctrl+C`、`Escape` 与方向键，不误触发对话停止；时间轴 `terminal_exec` 卡片改用 `useLayoutEffect` 贴底并支持一键「在终端中查看/接管」聚焦对应标签；浏览器预览模式（`!isTauriDesktop()`）展示克制空态，不调用 Tauri 命令。
+- **统一终端视觉语言**：右侧/底部交互终端（`@xterm/xterm` + `@xterm/addon-fit`）与对话时间轴中 `terminal_exec` 展开块共用 [styles.css](../../../src/styles.css) 同一套亮/暗双态语义 Token（`--terminal-bg` / `--terminal-fg` / `--terminal-cursor` / `--terminal-selection` 与 `--terminal-ansi-0..15`，受 `design-tokens.test.ts` 与 `frontend-hygiene.test.ts` 锁定）及等宽排版（`13px` / `1.5` 行高）。
+- **职责清晰的交互边界**：
+  - 右侧/底部终端工作面板纯粹承接人类打开的全局终端（多标签、新建/清屏/关闭、`ResizeObserver` 同步 `cols/rows`、焦点在 `xterm.js` 内优先投递 `Ctrl+C`/`Escape`/方向键），不出现任何 Agent 标签页或跨栏「在终端中查看/接管」入口；浏览器预览模式（`!isTauriDesktop()`）展示克制空态，零 Tauri 调用。
+  - 对话时间轴中 `terminal_exec` 展开区渲染为嵌入式只读终端面：顶部呈 Oh My Zsh 风格命令行（`➜ <目录名> <command>`）及精简状态/退出码，主体使用轻量只读 ANSI SGR 渲染器（复用 `--terminal-ansi-0..15` 并处理运行中 `\r` 行覆盖，避免多条历史命令同时挂载 `@xterm/xterm` 导致内存膨胀与复制断行），运行中通过 `useLayoutEffect` 贴底跟随（手动上翻暂不抢滚），与历史 SQLite 加载视觉同构。
 - **未来内置浏览器扩展契约**：`src/features/right-pane/`、`src/features/terminal/` 与 `src/features/chat/` 严格零互导（由 `src/app/` 组装插槽）；右栏内容视口容器通过 `ResizeObserver` 暴露稳定 `DOMRect`，供后续内置浏览器以 **Tauri 2 原生子 Webview（`tauri::WebviewBuilder`）** 挂载外部页面，无需放宽主窗口 CSP 嵌入 `<iframe>`；模块切换保持“后台保活 / 前台挂起”。
 
 ## 备选方案与放弃原因
 
-- **保留普通管道仅优化前端**：无法启用真 TTY 彩色/原地进度、持久环境与人工交互输入。
-- **三栏各自独立顶栏并动态搬迁 Windows 三键**：展开/收起与拖拽宽会导致三键移位且与面板头拥挤；改为全窗统一 `40px` 底座顶栏。
-- **单工具 `terminal_read` 在审批引擎内查 `PtyManager` 区分角色**：破坏 `ApprovalPolicyEngine` 无状态契约并违反 `G-01`/`G-11`；拆为 `terminal_read`（仅 `Agent`）与 `terminal_read_user`（仅 `User`、禁 `always`）彻底解耦。
+- **保留普通管道与真 PTY 双执行路径**：导致 `tool-terminal` 维护两套启动、环境、输出采集与进程树清理代码；收口到单一 `terminal-pty` 引擎。
+- **在终端工作面板中混显持久 Agent 终端标签**：Agent 命令嵌在对话流中执行完毕后无后续交互价值，留标签污染工作区且易引入持久 `cwd` 漂移与后台进程残留；改为对话内一次性按需真 PTY 并在退出/超时/取消/Drop 时原子清理。
+- **在每条历史对话命令中挂载 `@xterm/xterm` 实例**：长对话多条命令会造成 Canvas/DOM 实例膨胀、高度难自适应且选中复制断行；改用共用终端语义 Token 的轻量只读 ANSI SGR 渲染器。
 - **主窗口放宽 CSP 用 `<iframe>` 承接内置浏览器**：多数网页拒绝被嵌且弱化主窗口安全边界；改由右栏几何坐标挂载 Tauri 2 原生子 Webview。
 
 ## 后果（好的和坏的）
 
-- **好的**：终端输入输出体验与系统终端一致；右栏一次性提供可扩展的三栏工作台骨架，后续接入浏览器不改顶层壳与窗口三键物理；Agent 读写与操控终端全链路守住工作区沙箱、忙碌禁写、跨会话隔离与脱敏底线。
-- **坏的**：新增 `portable-pty`、`vt100` 与 `@xterm/xterm` 依赖，跨平台 ConPTY 集成与 5 种 shell OSC 633 维护成本上升；PTY 天然合并 `stdout`/`stderr`；工具清单新增 4 项工具需同步更新策略默认配置与双端黄金契约。
+- **好的**：全仓只有一套真 PTY 引擎与一套终端视觉语言；Agent 命令零持久状态污染、零后台孤儿/ConPTY 残留；终端面板专注服务人类交互且跨会话全局可见；Agent 可按需列出并读取用户打开的所有终端；工具集与审批链路大幅简化（去掉 `pty_projection`、`ApprovedOmittedCwdStore`、`ToolTerminalBound`、`terminal_read_user` 与 `terminal_interrupt`）。
+- **坏的**：Agent 连续多次 `terminal_exec` 不共享内存环境变量与隐式 `cd`（每次须显式传 `cwd` 或在单条命令中组合），且不支持 Agent 在后台挂起长驻进程（常驻服务由人在终端面板启动、Agent 按需 `terminal_read` 读取日志）。
 
 ## 如何机械地守住这个决策
 
-- **依赖与零 `unsafe` 守卫**：`src-tauri/tests/workspace_layering/dep_closures.rs` 的 `workspace_base_and_tool_crate_prod_closures_are_clean` 新增 `terminal-pty` 独立禁依闭包断言（含 `approval-policy`/`tool-*`/`tauri*`/`wry`/`tao`/`zach-agent`/`storage-sqlite`/`rusqlite`/`keyring`/`agent-runtime`/`reqwest`），并校验 `lints.workspace = true` 与 `#![forbid(unsafe_code)]`；`eslint.config.js` 锁定 `right-pane`/`terminal`/`chat` 零互导。
-- **安全与协议守卫**：`crates/terminal-pty` 单测与集成测试锁死 C0/DEC 私有模式放行矩阵、OSC 52 剥离、Rust `CSI 6 n` 代答、带 `nonce` 的 OSC 633 抗伪造、`vt100` 脱敏输出与 Windows/Unix 进程树零孤儿清理；`src-tauri/tests/config_contract.rs` 锁死新增 7 项 IPC 命令最小权限与 OSC 8 白名单不得包含 `opener` 未授权协议（禁 `file://`）；`agent-runtime` 测试锁死持久 `cwd` 沙箱重评、忙碌 PTY 禁写、跨会话/跨角色拒绝、`terminal_read_user` 禁 `always` 与 `rewind_session` 终止后台 PTY。
-- **布局与视觉守卫**：`e2e/layout-invariants.ts` 锁定整窗与 `[data-canvas-sheet]` 横向溢出及 220px 侧栏宽度；`e2e/smoke.spec.ts` 覆盖 `1440×860`、`1320px` 临界态、`1280×800` 互斥与底部停靠及 `880×560` 窄屏、Windows 三键贴角与切设置页保活；`design-tokens.test.ts` 与 `frontend-hygiene.test.ts` 锁死终端语义 Token 亮暗配对与零死导出。
+- **依赖与零 `unsafe` 守卫**：`src-tauri/tests/workspace_layering/dep_closures.rs` 的 `workspace_base_and_tool_crate_prod_closures_are_clean` 锁定 `terminal-pty` 独立禁依闭包、`lints.workspace = true` 与 `#![forbid(unsafe_code)]`；`src-tauri/tests/layering.rs` 与 `workspace_layering` 锁定 `G-11` 7 项内置工具零硬编码；`eslint.config.js` 锁定 `right-pane`/`terminal`/`chat` 零互导。
+- **安全与零残留守卫**：`crates/terminal-pty` 单测与集成测试锁死 C0/DEC 私有模式放行矩阵、OSC 52 剥离、Rust `CSI 6 n` 代答、一次性 Agent PTY 正常/超时/取消/Future Drop 零孤儿进程与 `conhost.exe` 清理、`vt100` 纯文本与防转义码绕过脱敏的 SGR 输出；`src-tauri/tests/config_contract.rs` 锁死 7 项终端 IPC 最小权限与 OSC 8 白名单；`agent-runtime` 测试锁死全局用户终端跨会话可见、未绑定工作区只读终端工具受策略管控、无 `terminal_write_input` 与 `displayText` 严禁进入发给模型的 `ContentBlock::ToolResult`。
+- **布局与视觉守卫**：`e2e/layout-invariants.ts` 与 `e2e/smoke.spec.ts` 锁定三栏/底部停靠布局、窄屏互斥、Windows 三键贴角、切设置页保活、对话内嵌入式终端样式与用户全局终端；`design-tokens.test.ts` 与 `frontend-hygiene.test.ts` 锁死终端语义 Token 亮暗配对与零死导出。
 
-## 已拍板默认值（2026-12-11）
+## 已拍板默认值（2026-12-11 二次收口）
 
-下列 5 项均已由人类确认定稿，作为 `T-087`～`T-092` 的正式规格依据：
+下列 5 项均已由人类确认定稿，作为 `T-093`～`T-094` 的正式规格依据：
 
-1. **亮色主题下的终端底色**：**跟随应用主题切换**——亮色应用主题下采用浅色终端底面与深色高对比 ANSI 配色，暗色应用主题下采用冷暗石板终端底面与高对比 ANSI 配色（两套语义 Token 均由 `design-tokens.test.ts` 锁死对比度与暗色块同步）。
-2. **Agent 读取用户自建终端（`terminal_read_user`）默认权限**：默认 `Ask` 且禁止升级为会话“始终允许”（`SessionAlwaysScope::Disabled`）；读取 Agent 托管终端（`terminal_read`）默认放行。
-3. **Agent 运行终端命令时是否自动展开右栏**：默认不强行弹开；顶栏图标亮 6px 呼吸点，点击时间轴或顶栏一键展开，疑似等待人工输入时轻提示引导展开。
-4. **终端标签归属策略**：按当前会话隔离 Agent 终端标签（切会话切换视角，后台运行不中断），用户自建终端支持全局常驻或跟随当前工作区。
-5. **展示轨实时脱敏策略**：默认逐字低延迟渲染（保障彩色与原地进度条刷新），发模型 `ToolOutput`、终端读取工具与 SQLite Trace 保持 100% 严格脱敏。
+1. **亮色主题下的终端底色**：**跟随应用主题切换**——亮色应用主题下采用浅色终端底面与深色高对比 ANSI 配色，暗色应用主题下采用冷暗石板终端底面与高对比 ANSI 配色，右侧终端面板与对话内嵌命令块共用同一套 Token。
+2. **终端面板与对话命令职责划分**：右侧/底部终端面板仅展示人启动的全局终端（切会话不隐藏、删会话不中断），不显示任何 Agent 终端标签；Agent 命令内置在对话中按需一次性启动、结束/超时/取消即原子销毁，不留后台常驻进程（常驻服务由人在终端面板启动、Agent 按需读取日志）。
+3. **Agent 按需读取人打开终端的权限默认值**：`terminal_list` 与 `terminal_read` 默认 `Allow`（仍全量经 `security-redact` 脱敏、严格只读禁写 stdin、密码 `ECHO off` 不入屏，且可在「设置 → 安全策略」随时切为 `Ask` 或 `Deny`）；未绑定工作区的纯对话会话也按需装配这两项只读工具，不常驻注入系统提示词。
+4. **对话命令输出双轨色彩策略**：发给模型的 `ContentBlock::ToolResult` 保持脱敏纯文本不增加 Token；实时流与持久化 Trace `displayText` 保留脱敏后的安全 ANSI SGR 色彩（命中脱敏的行整行回落纯文本防绕过），历史重开与实时渲染样式一致。
+5. **展示轨实时脱敏策略**：人类交互终端逐字低延迟渲染（保障彩色与原地进度刷新），Agent 命令实时流与 Trace、发模型 `ToolOutput`、终端读取工具均保持 100% 严格脱敏。

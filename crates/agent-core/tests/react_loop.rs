@@ -294,6 +294,7 @@ impl MockTool {
             behavior: ToolBehavior::Ok(ToolOutput {
                 content: vec![ToolResultContent::Text(text.to_owned())],
                 is_error: false,
+                display_text: None,
             }),
             call_count: AtomicUsize::new(0),
             order_log,
@@ -306,6 +307,7 @@ impl MockTool {
             behavior: ToolBehavior::Ok(ToolOutput {
                 content: vec![ToolResultContent::Text(text.to_owned())],
                 is_error: true,
+                display_text: None,
             }),
             call_count: AtomicUsize::new(0),
             order_log,
@@ -341,6 +343,7 @@ impl MockTool {
                 ToolOutput {
                     content: vec![ToolResultContent::Text(text.to_owned())],
                     is_error: false,
+                    display_text: None,
                 },
             ),
             call_count: AtomicUsize::new(0),
@@ -974,12 +977,6 @@ fn event_kind_label(event: &AgentEvent) -> String {
             text,
             ..
         } => format!("ToolOutputDelta({step_index},{tool_use_id},{channel:?},{text})"),
-        AgentEvent::ToolTerminalBound {
-            step_index,
-            tool_use_id,
-            terminal_id,
-            ..
-        } => format!("ToolTerminalBound({step_index},{tool_use_id},{terminal_id})"),
         AgentEvent::ToolCallFinished {
             step_index,
             tool_use_id,
@@ -2357,6 +2354,7 @@ fn enforces_hook_priority_after_tool_mutation_and_before_model_abort() {
         after_tool_replacement: Some(ToolOutput {
             content: vec![ToolResultContent::Text("[redacted_by_hook]".into())],
             is_error: false,
+            display_text: None,
         }),
     });
     let runtime2 = AgentRuntime::new(Arc::clone(&provider2) as Arc<dyn ModelProvider>)
@@ -3147,6 +3145,7 @@ fn handles_after_tool_errors_and_storage_cancel_without_ghost_messages() {
         ToolOutput {
             content: vec![ToolResultContent::Text("kept_result".into())],
             is_error: false,
+            display_text: None,
         }
     );
 
@@ -4064,6 +4063,7 @@ fn after_tool_cancel_with_real_error_output_records_cancelled_and_keeps_original
         ToolOutput {
             content: vec![ToolResultContent::Text("退出码 2".into())],
             is_error: true,
+            display_text: None,
         }
     );
 
@@ -4498,6 +4498,7 @@ fn text_output(text: &str) -> ToolOutput {
     ToolOutput {
         content: vec![ToolResultContent::Text(text.to_owned())],
         is_error: false,
+        display_text: None,
     }
 }
 
@@ -5215,6 +5216,7 @@ fn cancel_during_drain_after_tool_error_records_error_output() {
         ToolOutput {
             content: vec![ToolResultContent::Text(err.to_string())],
             is_error: true,
+            display_text: None,
         }
     );
 }
@@ -7540,4 +7542,56 @@ fn runtime_forwards_stored_message_seqs_and_compaction_request_fields_to_context
     assert_eq!(inputs[0].history.len(), 1);
     assert_eq!(inputs[0].history[0].seq, 0);
     assert_eq!(inputs[0].history[0].message.role, Role::User);
+}
+
+#[test]
+fn tool_output_display_text_stays_in_events_and_trace_but_never_enters_llm_tool_result() {
+    let styled_output = ToolOutput {
+        content: vec![ToolResultContent::Text("exit_code: 0\n\nhello".into())],
+        is_error: false,
+        display_text: Some("\x1b[32mhello\x1b[0m".into()),
+    };
+    let tool = StreamingTool::new(Vec::new(), Ok(styled_output.clone()));
+    let storage = RecordingStorage::new();
+    let step0 = tool_use_stream(&[("tu_disp", "stream_tool", "{}")], PartialUsage::default());
+    let step1 = text_only_stream("done", PartialUsage::default(), StopReason::EndTurn);
+    let provider = ScriptedProvider::from_event_batches(vec![step0, step1]);
+    let runtime = AgentRuntime::new(Arc::clone(&provider) as Arc<dyn ModelProvider>)
+        .with_storage(Arc::clone(&storage) as Arc<dyn Storage>)
+        .with_tools(vec![Arc::clone(&tool) as Arc<dyn Tool>]);
+
+    let (result, events) = run_stream(&runtime, "sess_display_text", CancelSource::new().token());
+    assert_eq!(result.expect("应成功完成").outcome, RunOutcome::Completed);
+
+    let finished_output = events
+        .iter()
+        .find_map(|ev| match ev {
+            AgentEvent::ToolCallFinished { output, .. } => Some(output.clone()),
+            _ => None,
+        })
+        .expect("必须收到 ToolCallFinished");
+    assert_eq!(finished_output, styled_output);
+
+    let trace_output = &storage.traces()[0].tool_calls[0].output;
+    assert_eq!(trace_output, &styled_output);
+
+    // 发给模型第二步请求的 ToolResult 绝不包含 display_text 的 ANSI 色彩文本。
+    let requests = provider.recorded_requests();
+    assert_eq!(requests.len(), 2);
+    let tool_msg = requests[1]
+        .messages
+        .iter()
+        .find(|m| m.role == Role::Tool)
+        .expect("第二步请求应含 Tool 消息");
+    let (sent_content, sent_is_error) = tool_result_of(tool_msg, "tu_disp");
+    assert!(!sent_is_error);
+    assert_eq!(
+        sent_content,
+        &[ToolResultContent::Text("exit_code: 0\n\nhello".into())]
+    );
+    let serialized_req = serde_json::to_string(&requests[1]).expect("序列化请求失败");
+    assert!(
+        !serialized_req.contains("\\u001b[32m"),
+        "display_text 的 ANSI 序列绝不得进入模型请求: {serialized_req}"
+    );
 }

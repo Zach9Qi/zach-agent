@@ -764,6 +764,7 @@ impl Tool for StubExtraTool {
         Box::pin(std::future::ready(Ok(ToolOutput {
             content: vec![ToolResultContent::Text("ok".to_owned())],
             is_error: false,
+            display_text: None,
         })))
     }
 }

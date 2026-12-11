@@ -327,7 +327,6 @@ export function XtermViewport({
   return (
     <div
       data-terminal-viewport={session.terminalId}
-      data-terminal-role={session.role}
       data-terminal-active={String(active)}
       className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden bg-terminal-bg py-3 pl-3.5 pr-0 text-terminal-fg"
       onMouseDown={() => {

@@ -335,6 +335,7 @@ impl Tool for EchoChunkTool {
         Box::pin(std::future::ready(Ok(ToolOutput {
             content: vec![ToolResultContent::Text(body)],
             is_error: false,
+            display_text: None,
         })))
     }
 }
