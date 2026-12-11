@@ -295,8 +295,9 @@ for (const scheme of DUAL_SCHEMES) {
       await settleTransitions(page);
       await saveAcceptanceScreenshot(page, testInfo, `t019-timeline-${scheme}.png`, { fullPage: true });
 
-      const html = await page.content();
-      expect(html).not.toMatch(/opaque|signature|sk-ant-|ghp_/);
+      // 仅扫描 body 内业务 DOM，避免 Vite dev server 内联进 <head><style> 的第三方样式注释（如 xterm.css 中的 "opaque"）误报。
+      const bodyHtml = await page.locator("body").innerHTML();
+      expect(bodyHtml).not.toMatch(/opaque|signature|sk-ant-|ghp_/);
       expectNoRuntimeErrors(errors);
     });
 
