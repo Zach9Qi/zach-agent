@@ -12,6 +12,8 @@ export type CommandTokenKind =
   | "operator"
   | "comment";
 
+export type CommandHighlightSyntax = "powerShell" | "posix";
+
 export interface CommandToken {
   readonly kind: CommandTokenKind;
   readonly text: string;
@@ -98,11 +100,13 @@ function scanSingleQuoted(input: string, start: number): number {
   return i;
 }
 
-function scanDoubleQuoted(input: string, start: number): number {
+function scanDoubleQuoted(input: string, start: number, syntax: CommandHighlightSyntax): number {
   let i = start + 1;
   while (i < input.length) {
     const ch = input[i];
-    if ((ch === "\\" || ch === "`") && i + 1 < input.length) {
+    // PowerShell 双引号仅使用反引号转义（避免 `"C:\Users\demo\"` 误吞闭合引号）；POSIX 使用反斜杠转义。
+    const isEscape = syntax === "powerShell" ? ch === "`" : ch === "\\";
+    if (isEscape && i + 1 < input.length) {
       i += 2;
       continue;
     }
@@ -148,7 +152,10 @@ function matchRedirectOperator(input: string, start: number): number {
 }
 
 /** 将 shell / PowerShell 命令行拆分为轻量语义高亮片段。 */
-export function tokenizeShellCommand(command: string): CommandToken[] {
+export function tokenizeShellCommand(
+  command: string,
+  syntax: CommandHighlightSyntax = "posix",
+): CommandToken[] {
   if (command.length === 0) return [];
   if (command.length > MAX_HIGHLIGHT_LENGTH) {
     return [{ kind: "plain", text: command }];
@@ -204,7 +211,7 @@ export function tokenizeShellCommand(command: string): CommandToken[] {
       continue;
     }
     if (ch === '"') {
-      const end = scanDoubleQuoted(command, i);
+      const end = scanDoubleQuoted(command, i, syntax);
       pushToken(tokens, "string", command.slice(i, end));
       expectCommand = false;
       prevWasVar = false;

@@ -54,6 +54,24 @@ describe("tokenizeShellCommand", () => {
     expect(hashCmdlets).toEqual(["Select-String"]);
   });
 
+  it("按 syntax 区分双引号转义规则：PowerShell 仅认反引号且不被尾反斜杠吞掉闭合引号，POSIX 认反斜杠", () => {
+    const psCmd = 'Get-ChildItem "C:\\Users\\demo\\" | Select-Object -First 5';
+    const psTokens = tokenizeShellCommand(psCmd, "powerShell");
+    expect(psTokens.map((t) => t.text).join("")).toBe(psCmd);
+    expect(psTokens.filter((t) => t.kind === "string").map((t) => t.text)).toEqual(['"C:\\Users\\demo\\"']);
+    expect(psTokens.filter((t) => t.kind === "cmdlet").map((t) => t.text)).toEqual([
+      "Get-ChildItem",
+      "Select-Object",
+    ]);
+    expect(psTokens.filter((t) => t.kind === "flag").map((t) => t.text)).toEqual(["-First"]);
+
+    const posixCmd = 'echo "a\\"b" | wc -c';
+    const posixTokens = tokenizeShellCommand(posixCmd, "posix");
+    expect(posixTokens.map((t) => t.text).join("")).toBe(posixCmd);
+    expect(posixTokens.filter((t) => t.kind === "string").map((t) => t.text)).toEqual(['"a\\"b"']);
+    expect(posixTokens.filter((t) => t.kind === "cmdlet").map((t) => t.text)).toEqual(["echo", "wc"]);
+  });
+
   it("超长命令自动退回单一 plain 片段以避免 DOM 膨胀", () => {
     const longCmd = `echo ${"a".repeat(5000)}`;
     expect(tokenizeShellCommand(longCmd)).toEqual([{ kind: "plain", text: longCmd }]);

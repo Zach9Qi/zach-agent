@@ -11,7 +11,11 @@ import { useCopyFeedback } from "@/lib/ui/use-copy-feedback";
 import type { LiveOutput } from "@/types/ui-chat";
 
 import { parseAnsiSegments } from "./ansi-render";
-import { tokenizeShellCommand, type CommandTokenKind } from "./command-highlight";
+import {
+  tokenizeShellCommand,
+  type CommandHighlightSyntax,
+  type CommandTokenKind,
+} from "./command-highlight";
 
 /** 内置工具展开区首行：原始工具名。 */
 export function BuiltinDetail({
@@ -200,8 +204,14 @@ const COMMAND_TOKEN_CLASS: Readonly<Record<CommandTokenKind, string | undefined>
   comment: "inline-terminal-cmd-comment italic",
 };
 
-function HighlightedCommand({ command }: { command: string }) {
-  const tokens = tokenizeShellCommand(command);
+function HighlightedCommand({
+  command,
+  syntax,
+}: {
+  command: string;
+  syntax: CommandHighlightSyntax;
+}) {
+  const tokens = tokenizeShellCommand(command, syntax);
   if (tokens.length === 0) return null;
   return (
     <>
@@ -238,6 +248,7 @@ function TerminalBarCursor() {
 export interface InlineTerminalDetailProps {
   command?: string | undefined;
   promptText?: string | undefined;
+  commandSyntax?: CommandHighlightSyntax | undefined;
   cwdTitle?: string | undefined;
   statusLabel?: string | undefined;
   running?: boolean;
@@ -259,6 +270,7 @@ export interface InlineTerminalDetailProps {
 export function InlineTerminalDetail({
   command,
   promptText,
+  commandSyntax = "posix",
   cwdTitle,
   statusLabel,
   running = false,
@@ -333,7 +345,7 @@ export function InlineTerminalDetail({
               </>
             )}
             <code data-inline-terminal-cmd className="text-terminal-fg">
-              <HighlightedCommand command={command} />
+              <HighlightedCommand command={command} syntax={commandSyntax} />
             </code>
           </div>
         </div>

@@ -1369,9 +1369,22 @@ for (const scheme of DUAL_SCHEMES) {
         page.getByRole("button", { name: "展开右侧面板" }).getByLabel("右侧面板有活跃任务"),
       ).toBeVisible();
 
-      // 2. 展开历史步骤中的 terminal_exec：呈现与真终端同底色/同字体/同排版标尺的内嵌只读终端面、快捷复制与安全 ANSI 色彩。
+      // 2. 展开历史步骤中的 terminal_exec：呈现与真终端同底色/同字体/同排版标尺的内嵌只读终端面、快捷复制与安全 ANSI 色彩，
+      //    同时触发行在展开态视觉收口重复命令（保留完整可访问名），收起后恢复可见。
       await page.getByRole("button", { name: /已完成 2 步/ }).click();
-      await page.getByRole("button", { name: /^运行 cargo test -p terminal-pty/ }).click();
+      const histExecRow = page.getByRole("button", { name: /^运行 cargo test -p terminal-pty/ });
+      const histExecTarget = histExecRow.getByText("cargo test -p terminal-pty", { exact: true });
+      const collapsedTargetBox = await histExecTarget.boundingBox();
+      expect(collapsedTargetBox?.width ?? 0).toBeGreaterThan(20);
+      await histExecRow.click();
+      const expandedTargetBox = await histExecTarget.boundingBox();
+      expect(expandedTargetBox?.width ?? 0).toBeLessThanOrEqual(1);
+      expect(expandedTargetBox?.height ?? 0).toBeLessThanOrEqual(1);
+      await expect(histExecRow).toHaveAccessibleName(/^运行 cargo test -p terminal-pty/);
+      await histExecRow.click();
+      const restoredTargetBox = await histExecTarget.boundingBox();
+      expect(restoredTargetBox?.width ?? 0).toBeGreaterThan(20);
+      await histExecRow.click();
       const histInline = page.locator("[data-inline-terminal]").first();
       await expect(histInline).toBeVisible();
       await expect(histInline.locator("[data-inline-terminal-prompt]")).toHaveText(

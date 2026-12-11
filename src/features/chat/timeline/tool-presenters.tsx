@@ -105,7 +105,7 @@ function resolveTerminalCwdPath(
 function buildTerminalPrompt(
   cwdPath: string | undefined,
   platform: Platform | null | undefined,
-): { text: string; title?: string } {
+): { text: string; title?: string; syntax: "powerShell" | "posix" } {
   const windowsStyle =
     platform === "windows" || (platform == null && cwdPath !== undefined && isWindowsPath(cwdPath));
   if (windowsStyle) {
@@ -113,6 +113,7 @@ function buildTerminalPrompt(
     return {
       text: normalized ? `PS ${normalized}>` : "PS>",
       ...(normalized ? { title: normalized } : {}),
+      syntax: "powerShell",
     };
   }
   if (cwdPath) {
@@ -120,9 +121,10 @@ function buildTerminalPrompt(
     return {
       text: `${label} $`,
       title: cwdPath,
+      syntax: "posix",
     };
   }
-  return { text: "$" };
+  return { text: "$", syntax: "posix" };
 }
 
 // ---- 各内置工具 ----
@@ -284,6 +286,7 @@ function presentTerminalExec(
       <InlineTerminalDetail
         command={command}
         promptText={prompt.text}
+        commandSyntax={prompt.syntax}
         cwdTitle={prompt.title}
         statusLabel={detailStatusLabel}
         running={running}
