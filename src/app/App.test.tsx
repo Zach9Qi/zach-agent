@@ -895,7 +895,8 @@ describe("App 桌面工作台：窗口外观、冷启动与会话管理", () => 
     });
     expect(within(main).getByRole("heading", { level: 1, name: "开始新对话" })).toBeVisible();
     expect(within(nav).getByRole("button", { name: "多轮回退会话" })).toBeInTheDocument();
-    expect(within(screen.getByRole("banner")).getByText("demo")).toBeVisible();
+    expect(within(main).getByRole("button", { name: /当前工作区：.*demo/ })).toBeVisible();
+    expect(within(screen.getByRole("banner")).queryByText("demo")).toBeNull();
     expect(composer).toHaveValue("第一轮提问");
     expect(composer).toHaveFocus();
 
@@ -1132,11 +1133,13 @@ describe("T-087 三栏工作台右/底双停靠、1320px 双向互斥与设置�
     // 冷启动右栏收起：零 terminal_create。
     expect(harness.invoke.mock.calls.filter(([cmd]) => cmd === "terminal_create")).toHaveLength(0);
 
-    // 首次展开右栏：空视角自动触发 1 次 terminal_create；cwd 与工作区一致时标签去冗余显示 shell 简名，底栏展示目录。
+    // 首次展开右栏：空视角自动触发 1 次 terminal_create；cwd 与工作区一致时标签去冗余显示 shell 简名，不再渲染冗余底栏。
     await user.click(screen.getByRole("button", { name: "展开右侧面板" }));
     const pane = await screen.findByRole("complementary", { name: "右侧工作面板" });
-    expect(await within(pane).findByRole("tab", { name: /pwsh/ })).toBeVisible();
-    expect(pane.querySelector("[data-terminal-footer]")).toHaveTextContent("auto-repo");
+    const autoTab = await within(pane).findByRole("tab", { name: /pwsh/ });
+    expect(autoTab).toBeVisible();
+    expect(autoTab).toHaveAttribute("title", expect.stringContaining("auto-repo"));
+    expect(pane.querySelector("[data-terminal-footer]")).toBeNull();
 
     const createCalls = harness.invoke.mock.calls.filter(([cmd]) => cmd === "terminal_create");
     expect(createCalls).toHaveLength(1);
@@ -1178,7 +1181,7 @@ describe("T-087 三栏工作台右/底双停靠、1320px 双向互斥与设置�
       input: {
         cwd: "C:\\Users\\demo\\auto-repo",
         cols: 78,
-        rows: 28,
+        rows: 29,
       },
     });
   });

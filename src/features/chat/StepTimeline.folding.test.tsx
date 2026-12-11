@@ -76,10 +76,10 @@ describe("StepTimeline 折叠策略、审批穿透锁定与终端自动展开", 
     expect(step1Header).toHaveAttribute("aria-expanded", "true");
     expect(step2Header).toHaveAttribute("aria-expanded", "true");
 
-    // 第 1 步中间正文与工具行直接可见；第 2 步命中 closingStepId 仅见模型响应行，绝不重复渲染收尾正文。
+    // 第 1 步中间正文与工具行直接可见；第 2 步命中 closingStepId 仅见模型响应行（不复读步头模型名），绝不重复渲染收尾正文。
     expect(screen.getByText("先读取配置并排查。")).toBeVisible();
     expect(screen.getByRole("button", { name: /^读取 README\.md/ })).toBeVisible();
-    expect(screen.getByRole("button", { name: /模型响应 claude-sonnet-4-5/ })).toBeVisible();
+    expect(screen.getByRole("button", { name: "模型响应" })).toBeVisible();
     expect(screen.queryByText("最终回复结论")).not.toBeInTheDocument();
   });
 

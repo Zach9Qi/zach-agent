@@ -79,7 +79,6 @@ export function CompactionDivider({ compaction }: CompactionDividerProps) {
         <div className="mt-2 rounded-md bg-surface-subtle px-4 py-3 text-ui text-fg">
           <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-meta text-fg-secondary tabular-nums">
             <span>已压缩较早对话，最近若干轮保留原文</span>
-            <span>触发方式：{triggerLabel}</span>
             <span>用量：{exactTokenRange}</span>
             {compaction.model && (
               <span className="font-mono break-all">模型：{compaction.model}</span>

@@ -376,8 +376,11 @@ describe("presentTool 展开区（详情）", () => {
     expect(command).toBeInTheDocument();
     expect(container.querySelector("[data-inline-terminal-prompt]")?.textContent).toBe("crates $");
     expect(container.querySelector('[data-cmd-token="cmdlet"]')?.textContent).toBe("cargo");
-    expect(screen.getByText("退出码 1")).toBeInTheDocument();
+    // 退出码由 ToolRow 触发行单处呈现，内嵌终端视口内不再重复印状态行。
+    expect(screen.queryByText("退出码 1")).not.toBeInTheDocument();
     expect(screen.queryByText("exec")).not.toBeInTheDocument();
+    expect(screen.queryByText("stdout")).not.toBeInTheDocument();
+    expect(screen.queryByText("stderr")).not.toBeInTheDocument();
     expect(screen.getByText("[truncated: 12B omitted]")).toBeInTheDocument();
     const text = screen.getByRole("region", { name: "详情" }).textContent ?? "";
     expect(text.indexOf("running 3 tests")).toBeLessThan(text.indexOf("error: 1 failed"));
@@ -411,7 +414,7 @@ describe("presentTool 展开区（详情）", () => {
     winRendered.unmount();
   });
 
-  it("exec 成功终态静默收尾（无退出码 0 噪音），超时的状态文案及 errorNote 区分正常与异常终态", () => {
+  it("exec 成功终态静默收尾，超时仅经 errorNote 交由触发行单处呈现而不在终端视口重复", () => {
     const okCall = call("exec", { command: "ls" }, { output: "exit 0\na\n" });
     const { unmount } = renderDetail(okCall);
     expect(screen.queryByText("退出码 0")).not.toBeInTheDocument();
@@ -424,15 +427,16 @@ describe("presentTool 展开区（详情）", () => {
       { output: "timeout 30000ms", isError: true },
     );
     const timeout = renderDetail(timeoutCall);
-    expect(screen.getByText("超时（30.0s）已终止")).toBeInTheDocument();
+    expect(screen.queryByText("超时（30.0s）已终止")).not.toBeInTheDocument();
     expect(presentTool(timeoutCall).errorNote).toBe("超时（30.0s）已终止");
     timeout.unmount();
   });
 
-  it("exec 被用户中止（cancelled）时保留状态行文案且不产出报错说明", () => {
+  it("exec 被用户中止（cancelled）时不在终端视口重复状态文案且不产出报错说明", () => {
     const cancelled = call("exec", { command: "sleep 60" }, { output: "exit 1", status: "cancelled" });
     renderDetail(cancelled);
-    expect(screen.getByText("退出码 1")).toBeInTheDocument();
+    expect(screen.queryByText("退出码 1")).not.toBeInTheDocument();
+    expect(screen.queryByText("已中止")).not.toBeInTheDocument();
     expect(presentTool(cancelled).errorNote).toBeUndefined();
   });
 

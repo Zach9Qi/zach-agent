@@ -110,8 +110,6 @@ export interface TitleBarProps {
   sidebar?: TitleBarSidebarControl;
   /** 设置页等非对话态的左侧定宽插槽（占宽 220px，承载返回按钮与视图名）。 */
   leadingAction?: ReactNode;
-  /** 标题紧邻的轻量上下文徽标（如已绑定的工作区目录名）。 */
-  badge?: ReactNode;
   /** 标题之后、面板开关与窗口三键之前的可选只读状态插槽。 */
   trailing?: ReactNode;
   /** 工作面板唯一开关（仅在已注册至少 1 个模块时传入，随停靠方位切换图标与文案）。 */
@@ -129,7 +127,6 @@ export function TitleBar({
   onToggleMaximize,
   sidebar,
   leadingAction,
-  badge,
   trailing,
   rightPaneToggle,
 }: TitleBarProps) {
@@ -221,7 +218,6 @@ export function TitleBar({
             {title}
           </span>
         )}
-        {badge}
       </div>
 
       {trailing && (

@@ -114,9 +114,12 @@ describe("TerminalHeader 与 TerminalPane 交互契约", () => {
     expect(tabs[0]).toHaveTextContent("zsh");
     expect(tabs[0]).not.toHaveTextContent("Agent");
     expect(tabs[1]).toHaveTextContent("web");
-    expect(screen.getByLabelText("运行中")).toBeVisible();
-    expect(screen.getByLabelText("等待输入")).toBeVisible();
-    expect(screen.getByLabelText("已退出（0）")).toBeVisible();
+    expect(tabs[0]).toHaveAttribute("title", "zsh · /repo/api · 运行中");
+    expect(tabs[1]).toHaveAttribute("title", "zsh · /repo/web · 等待输入");
+    expect(tabs[2]).toHaveAttribute("title", "zsh · /repo/cli · 已退出（0）");
+    expect(screen.getByLabelText("运行中")).toHaveAttribute("title", "运行中");
+    expect(screen.getByLabelText("等待输入")).toHaveAttribute("title", "等待输入");
+    expect(screen.getByLabelText("已退出（0）")).toHaveAttribute("title", "已退出（0）");
 
     tabs[0]?.focus();
     await user.keyboard("{ArrowRight}");
@@ -176,7 +179,7 @@ describe("TerminalHeader 与 TerminalPane 交互契约", () => {
 
       const host = container.querySelector(".terminal-xterm-host");
       expect(host).not.toBeNull();
-      expect(container.querySelector("[data-terminal-footer]")).toHaveTextContent("80×24");
+      expect(container.querySelector("[data-terminal-footer]")).toBeNull();
       if (!host) return;
 
       fireEvent.keyDown(host, { key: "Escape", bubbles: true });

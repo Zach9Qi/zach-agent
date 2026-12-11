@@ -173,7 +173,7 @@ describe("StepTimeline", () => {
       "model",
       "abnormal",
     ]);
-    expect(within(rows[0] as HTMLElement).getByRole("button")).toHaveTextContent("模型响应 claude-sonnet-4-5");
+    expect(within(rows[0] as HTMLElement).getByRole("button")).toHaveTextContent(/^模型响应$/);
 
     const failedRow = rows[2] as HTMLElement;
     expect(failedRow).toHaveTextContent("执行失败");
@@ -397,8 +397,12 @@ describe("StepTimeline", () => {
 
     const rows = timelineRows();
     const failed = rows[0] as HTMLElement;
-    // 说明行是 li 的直接子段落；折叠的展开区仍在 DOM 中，其中的状态行也叫“退出码 1”。
-    expect(within(failed).getByText("退出码 1", { selector: "li > p" })).toBeVisible();
+    // terminal_exec 的退出码收敛在触发行右侧单处呈现，展开前后均不重复出现第二份“退出码 1”。
+    expect(within(failed).getByText("退出码 1", { selector: "[data-tool-status]" })).toBeVisible();
+    expect(within(failed).getAllByText("退出码 1")).toHaveLength(1);
+    expect(failed.querySelector(":scope > p")).toBeNull();
+    await userEvent.click(within(failed).getByRole("button", { name: /^运行 cargo test/ }));
+    expect(within(failed).getAllByText("退出码 1")).toHaveLength(1);
     const blocked = rows[1] as HTMLElement;
     expect(within(blocked).getByText("命令命中内置高危拦截基线", { selector: "li > p" })).toBeVisible();
   });
@@ -429,8 +433,10 @@ describe("StepTimeline", () => {
     expect(screen.getByRole("button", { name: /已停止 1 步/ })).toHaveAttribute("aria-expanded", "true");
 
     const toolRow = timelineRows()[0] as HTMLElement;
-    expect(within(toolRow).getByText("已中止", { selector: "li > p" })).toBeVisible();
-    expect(within(toolRow).queryByText("退出码 1", { selector: "li > p" })).not.toBeInTheDocument();
+    expect(within(toolRow).getByText("已中止", { selector: "[data-tool-status]" })).toBeVisible();
+    expect(within(toolRow).getAllByText("已中止")).toHaveLength(1);
+    expect(toolRow.querySelector(":scope > p")).toBeNull();
+    expect(within(toolRow).queryByText("退出码 1")).not.toBeInTheDocument();
     expect(within(toolRow).queryByRole("alert")).toBeNull();
   });
 
@@ -581,7 +587,9 @@ describe("StepTimeline", () => {
     render(<StepTimeline status="cancelled" steps={cancelled} summary="已停止 1 步" />);
     expect(screen.getByRole("button", { name: /已停止 1 步/ })).toHaveAttribute("aria-expanded", "true");
     const toolItem = timelineRows()[0] as HTMLElement;
-    expect(within(toolItem).getByText("已中止", { selector: "li > p" })).toBeVisible();
+    expect(within(toolItem).getByText("已中止", { selector: "[data-tool-status]" })).toBeVisible();
+    expect(within(toolItem).getAllByText("已中止")).toHaveLength(1);
+    expect(toolItem.querySelector(":scope > p")).toBeNull();
     expect(within(toolItem).queryByRole("alert")).toBeNull();
 
     // T-052：带当屏实时输出的已中止终端默认保持展开，立即可见实时输出，且支持点击收起。

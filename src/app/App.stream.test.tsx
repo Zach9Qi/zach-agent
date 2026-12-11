@@ -710,9 +710,10 @@ describe("App 桌面工作台：流式对话、步骤时间轴与进度投影", 
     const stoppedCapsule = await screen.findByRole("button", { name: /^已停止 1 步/ });
     expect(stoppedCapsule).toHaveAttribute("aria-expanded", "true");
     const execRow = screen.getByRole("button", { name: /^运行 cargo check/ });
+    expect(within(execRow).getByText("已中止", { selector: "[data-tool-status]" })).toBeVisible();
     await userEvent.click(execRow);
     const reloadedDetail = screen.getByRole("region", { name: "运行 cargo check 的详情" });
-    expect(reloadedDetail).toHaveTextContent("已中止");
+    expect(reloadedDetail).not.toHaveTextContent("已中止");
     expect(reloadedDetail).not.toHaveTextContent("Checking background-crate");
     expect(reloadedDetail).not.toHaveTextContent("batch-line-49");
   });
