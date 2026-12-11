@@ -1,5 +1,7 @@
 //! 会话列表、详情投影、重命名、删除与工作区绑定操作。
 
+use agent_core::ignore_cleanup_err;
+
 use crate::dto::{
     DeleteSessionAck, IpcError, RenameSessionInput, SessionDetailDto, SessionIdInput,
     SessionSummaryDto, SetSessionWorkspaceInput, to_ipc_error,
@@ -83,6 +85,10 @@ impl ChatRuntime {
             .await
             .map_err(|err| to_ipc_error(&err))?;
         self.approvals.clear_session(&input.session_id);
+        let exec_log_dir = self.config.session_exec_log_dir(&input.session_id);
+        if exec_log_dir.exists() {
+            ignore_cleanup_err(std::fs::remove_dir_all(&exec_log_dir));
+        }
         Ok(DeleteSessionAck { deleted })
     }
 

@@ -23,7 +23,7 @@ fn grant_pwsh_git_status(runtime: &ChatRuntime, session_id: &str, canonical_ws: 
         session_id,
         canonical_ws,
         SessionAlwaysGrant::CommandTool {
-            tool_name: "terminal_exec".into(),
+            tool_name: "exec".into(),
             shell: ShellKind::Pwsh,
             prefixes: vec![SafeCommandPrefix::GitStatus],
             exact_commands: Vec::new(),
@@ -262,7 +262,7 @@ async fn terminal_shell_uninstall_fallback_and_auto_reset_preserve_session_rules
         .as_array()
         .unwrap()
         .iter()
-        .find(|t| t["name"] == "terminal_exec")
+        .find(|t| t["name"] == "exec")
         .and_then(|t| t["description"].as_str())
         .unwrap()
         .to_owned();
@@ -303,7 +303,7 @@ async fn terminal_shell_uninstall_fallback_and_auto_reset_preserve_session_rules
         .as_array()
         .unwrap()
         .iter()
-        .find(|t| t["name"] == "terminal_exec")
+        .find(|t| t["name"] == "exec")
         .and_then(|t| t["description"].as_str())
         .unwrap()
         .to_owned();

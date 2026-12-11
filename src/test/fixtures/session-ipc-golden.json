@@ -439,7 +439,7 @@
       "type": "approval_requested",
       "stepIndex": 0,
       "toolUseId": "tu-approval-1",
-      "toolName": "terminal_exec",
+      "toolName": "exec",
       "arguments": {
         "api_key": "[REDACTED]",
         "command": "git status"
@@ -657,19 +657,19 @@
   },
   "securityPolicy": {
     "builtinDefaults": {
-      "fileRead": "allow",
-      "fileList": "allow",
-      "fileWrite": "allow",
-      "fileEdit": "allow",
-      "terminalExec": "allow",
-      "terminalList": "allow",
-      "terminalRead": "allow"
+      "read": "allow",
+      "write": "allow",
+      "edit": "allow",
+      "grep": "allow",
+      "find": "allow",
+      "exec": "allow",
+      "terminals": "allow"
     },
     "customRules": [
       {
         "id": "rule-git-status",
         "effect": "allow",
-        "toolName": "terminal_exec",
+        "toolName": "exec",
         "workspaceBoundary": "any",
         "commandPattern": "git status*",
         "reason": "允许只读 git status"
@@ -709,19 +709,19 @@
   },
   "saveSecurityPolicyInput": {
     "builtinDefaults": {
-      "fileRead": "allow",
-      "fileList": "allow",
-      "fileWrite": "allow",
-      "fileEdit": "deny",
-      "terminalExec": "ask",
-      "terminalList": "allow",
-      "terminalRead": "allow"
+      "read": "allow",
+      "write": "allow",
+      "edit": "deny",
+      "grep": "allow",
+      "find": "allow",
+      "exec": "ask",
+      "terminals": "allow"
     },
     "customRules": [
       {
         "id": "rule-git-status",
         "effect": "allow",
-        "toolName": "terminal_exec",
+        "toolName": "exec",
         "workspaceBoundary": "any",
         "commandPattern": "git status*",
         "reason": "允许只读 git status"
@@ -1103,12 +1103,12 @@
     "type": "tool_call_finished",
     "stepIndex": 0,
     "toolUseId": "tu-term-1",
-    "toolName": "terminal_exec",
+    "toolName": "exec",
     "output": {
       "content": [
         {
           "type": "text",
-          "text": "exit_code: 0\nstdout:\nok\ntoken=[REDACTED]"
+          "text": "exit 0\nok\ntoken=[REDACTED]"
         }
       ],
       "isError": false,

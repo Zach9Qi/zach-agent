@@ -1,6 +1,7 @@
 //! 宿主工作区工具与不可变审批策略配置装配器。
 
 use std::fmt;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use agent_core::{FileSnapshotRecorder, SessionAlwaysScope, Tool, ToolPolicyMetadata};
@@ -48,6 +49,8 @@ pub type WorkspaceToolsAndEngine = (Vec<Arc<dyn Tool>>, Arc<ApprovalPolicyEngine
 pub struct WorkspaceRuntimeServices {
     pub snapshot_recorder: Option<Arc<dyn FileSnapshotRecorder>>,
     pub pty_manager: Option<Arc<PtyManager>>,
+    /// 受控会话级命令溢写日志目录（配置后 `exec` 超限溢写到此，且 `read` 只读可读、`write`/`edit` 禁写）。
+    pub exec_log_dir: Option<PathBuf>,
 }
 
 impl fmt::Debug for WorkspaceRuntimeServices {
@@ -58,22 +61,22 @@ impl fmt::Debug for WorkspaceRuntimeServices {
                 &self.snapshot_recorder.as_ref().map(|_| ".."),
             )
             .field("pty_manager", &self.pty_manager.is_some())
+            .field("exec_log_dir", &self.exec_log_dir)
             .finish()
     }
 }
 
 /// 唯一允许读取冻结 IPC `BuiltinToolDefaultsDto` 并将 7 个内置工具默认开关映射为基线规则的装配函数。
 fn append_builtin_tool_default_rules(config: &mut PolicyConfig, defaults: &BuiltinToolDefaultsDto) {
-    use tool_fs::{TOOL_FILE_EDIT, TOOL_FILE_LIST, TOOL_FILE_READ, TOOL_FILE_WRITE};
-    use tool_terminal::{
-        TERMINAL_TOOL_NAME as TOOL_TERMINAL_EXEC, TOOL_TERMINAL_LIST, TOOL_TERMINAL_READ,
-    };
+    use tool_fs::{TOOL_EDIT, TOOL_FIND, TOOL_GREP, TOOL_READ, TOOL_WRITE};
+    use tool_terminal::{TOOL_EXEC, TOOL_TERMINALS};
 
     let file_tool_defaults = [
-        (TOOL_FILE_READ, defaults.file_read, "读取工作区内文件"),
-        (TOOL_FILE_LIST, defaults.file_list, "列举工作区内目录"),
-        (TOOL_FILE_WRITE, defaults.file_write, "写入工作区内文件"),
-        (TOOL_FILE_EDIT, defaults.file_edit, "编辑工作区内文件"),
+        (TOOL_READ, defaults.read, "读取工作区内文件"),
+        (TOOL_WRITE, defaults.write, "写入工作区内文件"),
+        (TOOL_EDIT, defaults.edit, "编辑工作区内文件"),
+        (TOOL_GREP, defaults.grep, "搜索工作区内文本"),
+        (TOOL_FIND, defaults.find, "查找与列举工作区目录文件"),
     ];
     for (tool_name, action, desc) in file_tool_defaults {
         match action {
@@ -108,20 +111,11 @@ fn append_builtin_tool_default_rules(config: &mut PolicyConfig, defaults: &Built
     }
 
     let terminal_tool_defaults = [
+        (TOOL_EXEC, defaults.exec, "在工作区内执行受控终端命令"),
         (
-            TOOL_TERMINAL_EXEC,
-            defaults.terminal_exec,
-            "在工作区内执行受控终端命令",
-        ),
-        (
-            TOOL_TERMINAL_LIST,
-            defaults.terminal_list,
-            "按需列举用户打开的全局终端元数据",
-        ),
-        (
-            TOOL_TERMINAL_READ,
-            defaults.terminal_read,
-            "按需读取用户打开的全局终端输出",
+            TOOL_TERMINALS,
+            defaults.terminals,
+            "按需查看用户打开的全局终端面板",
         ),
     ];
     for (tool_name, action, desc) in terminal_tool_defaults {
@@ -222,12 +216,57 @@ pub fn build_policy_config_for_tools(
     tools: &[Arc<dyn Tool>],
     command_syntax: ShellSyntax,
 ) -> PolicyConfig {
-    let mut config =
-        PolicyConfig::new(canonical_workspace_root).with_command_syntax(command_syntax);
+    build_policy_config_for_tools_with_extra_roots(
+        canonical_workspace_root,
+        policy,
+        extra_rules,
+        tools,
+        command_syntax,
+        &[],
+    )
+}
+
+/// 为已实例化的一组工具构造对应的策略引擎配置，并附带受控只读/额外授权目录。
+#[must_use]
+pub fn build_policy_config_for_tools_with_extra_roots(
+    canonical_workspace_root: &str,
+    policy: &PersistentPolicyConfig,
+    extra_rules: &[PolicyRule],
+    tools: &[Arc<dyn Tool>],
+    command_syntax: ShellSyntax,
+    extra_allowed_roots: &[PathBuf],
+) -> PolicyConfig {
+    let mut config = PolicyConfig::new(canonical_workspace_root)
+        .with_command_syntax(command_syntax)
+        .with_extra_allowed_roots(extra_allowed_roots.iter().cloned());
     for tool in tools {
         config = config.with_tool(tool.as_ref());
     }
     apply_policy_settings_rules(config, policy, extra_rules)
+}
+
+fn ensure_safe_exec_log_dir(dir: &Path) -> Result<PathBuf, IpcError> {
+    if let Ok(meta) = std::fs::symlink_metadata(dir)
+        && meta.file_type().is_symlink()
+    {
+        return Err(IpcError::internal_error(format!(
+            "会话执行日志目录禁止为符号链接: {}",
+            dir.display()
+        )));
+    }
+    std::fs::create_dir_all(dir).map_err(|err| {
+        IpcError::internal_error(format!(
+            "无法创建会话执行日志目录 `{}`: {err}",
+            dir.display()
+        ))
+    })?;
+    let canon = std::fs::canonicalize(dir).map_err(|err| {
+        IpcError::internal_error(format!(
+            "无法规范化会话执行日志目录 `{}`: {err}",
+            dir.display()
+        ))
+    })?;
+    Ok(workspace_sandbox::strip_display_path(&canon))
 }
 
 /// 按规范化工作区根目录、默认安全策略与本轮 shell 快照装配内置工具与策略引擎。
@@ -264,7 +303,7 @@ pub fn build_workspace_tools_and_engine_with_policy(
 }
 
 /// 按规范化工作区根目录、持久化安全策略快照、附加工具与本轮 shell 快照装配完整工具列表与策略引擎
-/// （所有工具均经 `Tool::policy_metadata()` 注册）。`shell` 为 `None`（本轮无可用 shell）时不装配 `terminal_exec`。
+/// （所有工具均经 `Tool::policy_metadata()` 注册）。`shell` 为 `None`（本轮无可用 shell）时不装配 `exec`。
 pub fn build_workspace_tools_and_engine_with_policy_and_tools(
     canonical_workspace_root: &str,
     policy: &PersistentPolicyConfig,
@@ -305,8 +344,8 @@ pub fn build_workspace_tools_and_engine_with_snapshot_recorder(
 }
 
 /// 完整工作区工具装配入口：向文件工具注入可选写前快照采集器，向只读用户终端观测工具注入可选 `Arc<PtyManager>`。
-/// `terminal_exec`（若有可用 shell）固定经一次性真 PTY 引擎执行，与 `PtyManager` 零共享；
-/// 当 `pty_manager = Some(pty)` 时同步装配全局用户终端只读观测工具 `terminal_list` / `terminal_read`。
+/// `exec`（若有可用 shell）固定经一次性真 PTY 引擎执行，与 `PtyManager` 零共享；
+/// 当 `pty_manager = Some(pty)` 时同步装配全局用户终端观测工具 `terminals`。
 pub fn build_workspace_tools_and_engine_with_runtime_services(
     canonical_workspace_root: &str,
     policy: &PersistentPolicyConfig,
@@ -335,20 +374,37 @@ pub fn build_workspace_tools_and_engine_with_runtime_services(
     let WorkspaceRuntimeServices {
         snapshot_recorder,
         pty_manager,
+        exec_log_dir,
     } = services;
+
+    let mut extra_allowed_roots = Vec::new();
+    let canon_log_dir = match exec_log_dir {
+        Some(dir) => {
+            let canon = ensure_safe_exec_log_dir(&dir)?;
+            extra_allowed_roots.push(canon.clone());
+            Some(canon)
+        }
+        None => None,
+    };
 
     let mut fs_config = FsSandboxConfig::new(canonical_workspace_root)
         .with_denied_path_patterns(policy.denied_path_patterns.iter().cloned())
         .with_outside_workspace(FsOutsidePolicy::AllowViaApprovalGate);
+    if let Some(ref log_dir) = canon_log_dir {
+        fs_config = fs_config.with_read_only_root(log_dir.clone());
+    }
     if let Some(recorder) = snapshot_recorder {
         fs_config = fs_config.with_snapshot_recorder(recorder);
     }
     let mut tools = builtin_fs_tools(fs_config).map_err(|err| map_policy_err(err.into()))?;
 
     if let Some(shell) = shell {
-        let terminal_config = TerminalConfig::new(canonical_workspace_root, shell.clone())
+        let mut terminal_config = TerminalConfig::new(canonical_workspace_root, shell.clone())
             .with_denied_path_patterns(policy.denied_path_patterns.iter().cloned())
             .with_outside_workspace(TerminalOutsidePolicy::AllowViaApprovalGate);
+        if let Some(ref log_dir) = canon_log_dir {
+            terminal_config = terminal_config.with_spill_log_dir(log_dir.clone());
+        }
         let terminal_tool = TerminalTool::new(terminal_config).map_err(map_terminal_err)?;
         tools.push(Arc::new(terminal_tool));
     }
@@ -365,22 +421,23 @@ pub fn build_workspace_tools_and_engine_with_runtime_services(
     }
 
     let command_syntax = shell.map_or(FALLBACK_COMMAND_SYNTAX, |shell| shell.kind.syntax());
-    let policy_config = build_policy_config_for_tools(
+    let policy_config = build_policy_config_for_tools_with_extra_roots(
         canonical_workspace_root,
         policy,
         extra_rules,
         &tools,
         command_syntax,
+        &extra_allowed_roots,
     );
     let engine = ApprovalPolicyEngine::new(policy_config).map_err(map_policy_err)?;
 
     Ok((tools, Arc::new(engine)))
 }
 
-/// 为未绑定工作区的纯对话会话装配全局用户终端只读观测工具（`terminal_list` / `terminal_read`）
+/// 为未绑定工作区的纯对话会话装配全局用户终端只读观测工具（`terminals`）
 /// 与不可变审批策略引擎（仍严格执行 `policy.builtin_defaults` / `custom_rules` 与 `SessionApprovalHook`）。
 ///
-/// 不装配任何工作区文件工具或 `terminal_exec`；测试期通过 `extra_tools` 注入的附加工具保持放行。
+/// 不装配任何工作区文件工具或 `exec`；测试期通过 `extra_tools` 注入的附加工具保持放行。
 pub fn build_unbound_terminal_tools_and_engine(
     anchor_dir: &str,
     policy: &PersistentPolicyConfig,

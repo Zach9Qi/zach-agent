@@ -3,7 +3,7 @@
 //! 安全不变量：
 //! - 高危命令内置拒绝基线恒强制为 `true`，不接受通过配置或 IPC 关闭；
 //! - 自定义 `Allow` 规则强制绑定 5 个受控内置工具之一且禁 `outside_workspace`，堵住跨工具审批绕过；
-//! - 含 `commandPattern` 的规则强制绑定 `terminal_exec`；
+//! - 含 `commandPattern` 的规则强制绑定 `exec`；
 //! - 可选匹配条件在 `Some(s)` 时禁止纯空白、`\0` 与控制字符，其中 `toolName` 禁任何空白而 `pathPattern`/`commandPattern` 允许内部普通空格 `' '`。
 
 use std::collections::HashSet;
@@ -11,10 +11,8 @@ use std::fs;
 use std::path::Path;
 
 use serde::{Deserialize, Serialize};
-use tool_fs::{TOOL_FILE_EDIT, TOOL_FILE_LIST, TOOL_FILE_READ, TOOL_FILE_WRITE};
-use tool_terminal::{
-    TERMINAL_TOOL_NAME as TOOL_TERMINAL_EXEC, TOOL_TERMINAL_LIST, TOOL_TERMINAL_READ,
-};
+use tool_fs::{TOOL_EDIT, TOOL_FIND, TOOL_GREP, TOOL_READ, TOOL_WRITE};
+use tool_terminal::{TOOL_EXEC, TOOL_TERMINALS};
 
 use crate::approval::DEFAULT_DENIED_PATH_PATTERNS;
 use crate::config_store::{POLICY_CONFIG_FILENAME, write_json_atomic};
@@ -25,13 +23,13 @@ use crate::dto::{
 
 /// 允许出现在自定义 `Allow` 规则中的受控内置工具清单。
 pub const CONTROLLED_BUILTIN_TOOLS: [&str; 7] = [
-    TOOL_FILE_READ,
-    TOOL_FILE_LIST,
-    TOOL_FILE_WRITE,
-    TOOL_FILE_EDIT,
-    TOOL_TERMINAL_EXEC,
-    TOOL_TERMINAL_LIST,
-    TOOL_TERMINAL_READ,
+    TOOL_READ,
+    TOOL_WRITE,
+    TOOL_EDIT,
+    TOOL_GREP,
+    TOOL_FIND,
+    TOOL_EXEC,
+    TOOL_TERMINALS,
 ];
 
 const MAX_RULE_ID_BYTES: usize = 64;
@@ -192,9 +190,9 @@ pub fn validate_custom_policy_rule(
         ));
     }
 
-    if command_pattern.is_some() && tool_name.as_deref() != Some(TOOL_TERMINAL_EXEC) {
+    if command_pattern.is_some() && tool_name.as_deref() != Some(TOOL_EXEC) {
         return Err(IpcError::invalid_input(
-            "包含 commandPattern 的规则必须将 toolName 精确指定为 terminal_exec",
+            "包含 commandPattern 的规则必须将 toolName 精确指定为 exec",
         ));
     }
 
@@ -307,7 +305,7 @@ mod tests {
             id: "rule-git-status".into(),
             effect: PolicyEffectKindDto::Allow,
             risk_level: None,
-            tool_name: Some("terminal_exec".into()),
+            tool_name: Some("exec".into()),
             workspace_boundary: WorkspaceBoundaryDto::Any,
             path_pattern: None,
             command_pattern: Some("git status*".into()),
@@ -357,7 +355,7 @@ mod tests {
             },
         ] {
             if bad.command_pattern.as_deref() == Some("   ") {
-                bad.tool_name = Some("terminal_exec".into());
+                bad.tool_name = Some("exec".into());
             }
             assert_eq!(
                 validate_custom_policy_rule(&bad).unwrap_err().code,
@@ -390,7 +388,7 @@ mod tests {
                 id: "bad-outside".into(),
                 effect: PolicyEffectKindDto::Allow,
                 risk_level: None,
-                tool_name: Some("file_read".into()),
+                tool_name: Some("read".into()),
                 workspace_boundary: WorkspaceBoundaryDto::OutsideWorkspace,
                 path_pattern: Some("/tmp/**".into()),
                 command_pattern: None,
@@ -401,8 +399,8 @@ mod tests {
             IpcErrorCode::InvalidInput
         );
 
-        // 3. commandPattern 绑定非 terminal_exec 必须拒绝。
-        for bad_tool in [None, Some("*"), Some("file_write")] {
+        // 3. commandPattern 绑定非 exec 必须拒绝。
+        for bad_tool in [None, Some("*"), Some("write")] {
             assert_eq!(
                 validate_custom_policy_rule(&CustomPolicyRuleDto {
                     id: "bad-cmd-tool".into(),
@@ -449,7 +447,7 @@ mod tests {
                 id: "ask-no-risk".into(),
                 effect: PolicyEffectKindDto::Ask,
                 risk_level: None,
-                tool_name: Some("file_write".into()),
+                tool_name: Some("write".into()),
                 workspace_boundary: WorkspaceBoundaryDto::Any,
                 path_pattern: None,
                 command_pattern: None,
@@ -478,12 +476,13 @@ mod tests {
 
         let policy = PersistentPolicyConfig {
             builtin_defaults: BuiltinToolDefaultsDto {
-                file_read: BuiltinToolPolicyActionDto::Allow,
-                file_list: BuiltinToolPolicyActionDto::Allow,
-                file_write: BuiltinToolPolicyActionDto::Allow,
-                file_edit: BuiltinToolPolicyActionDto::Deny,
-                terminal_exec: BuiltinToolPolicyActionDto::Ask,
-                ..BuiltinToolDefaultsDto::default()
+                read: BuiltinToolPolicyActionDto::Allow,
+                write: BuiltinToolPolicyActionDto::Allow,
+                edit: BuiltinToolPolicyActionDto::Deny,
+                grep: BuiltinToolPolicyActionDto::Allow,
+                find: BuiltinToolPolicyActionDto::Allow,
+                exec: BuiltinToolPolicyActionDto::Ask,
+                terminals: BuiltinToolPolicyActionDto::Allow,
             },
             custom_rules: vec![sample_rule()],
             denied_path_patterns: vec!["**/.env".into(), "**/*.secret".into()],

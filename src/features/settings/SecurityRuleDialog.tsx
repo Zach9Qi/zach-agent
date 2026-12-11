@@ -196,7 +196,7 @@ export function SecurityRuleDialog({
           )}
         />
 
-        {draft.toolName === "terminal_exec" && (
+        {draft.toolName === "exec" && (
           <SettingsRow
             label="命令模式"
             control={(ids) => (

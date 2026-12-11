@@ -177,13 +177,13 @@ async fn with_policy_path_replaces_only_policy_file_without_touching_default_dir
         paths_tmp.policy_path(),
         json!({
             "builtinDefaults": {
-                "fileRead": "allow",
-                "fileList": "allow",
-                "fileWrite": "deny",
-                "fileEdit": "ask",
-                "terminalExec": "ask",
-                "terminalList": "allow",
-                "terminalRead": "allow"
+                "read": "allow",
+                "write": "deny",
+                "edit": "ask",
+                "grep": "allow",
+                "find": "allow",
+                "exec": "ask",
+                "terminals": "allow"
             },
             "customRules": [],
             "deniedPathPatterns": ["**/.env"]
@@ -197,7 +197,7 @@ async fn with_policy_path_replaces_only_policy_file_without_touching_default_dir
         default_paths_rt
             .get_security_policy()
             .builtin_defaults
-            .file_write,
+            .write,
         BuiltinToolPolicyActionDto::Deny
     );
     let default_policy_before = fs::read_to_string(paths_tmp.policy_path()).unwrap();
@@ -213,18 +213,19 @@ async fn with_policy_path_replaces_only_policy_file_without_touching_default_dir
         custom_policy_rt
             .get_security_policy()
             .builtin_defaults
-            .file_write,
+            .write,
         BuiltinToolPolicyActionDto::Allow
     );
     custom_policy_rt
         .save_security_policy(SaveSecurityPolicyInput {
             builtin_defaults: BuiltinToolDefaultsDto {
-                file_read: BuiltinToolPolicyActionDto::Allow,
-                file_list: BuiltinToolPolicyActionDto::Allow,
-                file_write: BuiltinToolPolicyActionDto::Allow,
-                file_edit: BuiltinToolPolicyActionDto::Deny,
-                terminal_exec: BuiltinToolPolicyActionDto::Ask,
-                ..BuiltinToolDefaultsDto::default()
+                read: BuiltinToolPolicyActionDto::Allow,
+                write: BuiltinToolPolicyActionDto::Allow,
+                edit: BuiltinToolPolicyActionDto::Deny,
+                grep: BuiltinToolPolicyActionDto::Allow,
+                find: BuiltinToolPolicyActionDto::Allow,
+                exec: BuiltinToolPolicyActionDto::Ask,
+                terminals: BuiltinToolPolicyActionDto::Allow,
             },
             custom_rules: Vec::new(),
             denied_path_patterns: vec!["**/.env".into()],

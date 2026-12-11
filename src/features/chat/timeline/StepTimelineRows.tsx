@@ -56,7 +56,7 @@ interface ExpandableRowProps {
   autoCollapseWhenInactive?: boolean;
   // 审批挂起期间抑制自动展开，若尚未被用户手动操作则从 "auto" 退回 "idle"（T-051）。
   suppressAutoExpand?: boolean;
-  // 可选次级统计（如 file_edit 的中性灰 `+12 -4`），排在耗时之前。
+  // 可选次级统计（如 edit 的中性灰 `+12 -4`），排在耗时之前。
   statsText?: string | null | undefined;
   metric: ReactNode;
   // 行下方的说明文字：报错原因用 text-danger，用户主动中止用中性灰。
@@ -360,7 +360,7 @@ export function ToolRow({
     call.liveOutput.text.length > 0;
   const defaultAutoExpand =
     stepVisible &&
-    call.toolName === "terminal_exec" &&
+    call.toolName === "exec" &&
     !toolAwaitingApproval &&
     (toolRunning || hasLiveOutputToPreserve);
   // 已中止终端仅在当屏保留实时输出时自动展开；切离重载剥离 liveOutput 后自动恢复收起，避免空“已中止”详情块卡在展开态。

@@ -93,6 +93,32 @@ impl RuntimeConfigState {
         std::env::temp_dir().to_string_lossy().into_owned()
     }
 
+    /// 计算受控会话级 `exec` 超限溢写日志隔离目录（位于系统临时目录且按实例配置哈希分桶）。
+    pub(super) fn session_exec_log_dir(&self, session_id: &str) -> PathBuf {
+        let mut sanitized: String = session_id
+            .chars()
+            .map(|ch| {
+                if ch.is_ascii_alphanumeric() || matches!(ch, '-' | '_') {
+                    ch
+                } else {
+                    '_'
+                }
+            })
+            .collect();
+        sanitized.truncate(64);
+        if sanitized.is_empty() {
+            sanitized.push_str("session");
+        }
+        let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
+        for byte in self.policy_path.to_string_lossy().as_bytes() {
+            hash ^= u64::from(*byte);
+            hash = hash.wrapping_mul(0x0100_0000_01b3);
+        }
+        std::env::temp_dir()
+            .join("zach-agent-exec-logs")
+            .join(format!("{hash:016x}_{sanitized}"))
+    }
+
     pub(super) fn replace_policy_path(&mut self, policy_path: PathBuf) {
         let loaded = load_policy_config_or_default(&policy_path);
         self.policy_path = policy_path;

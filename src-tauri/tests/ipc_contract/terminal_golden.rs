@@ -198,10 +198,10 @@ fn pty_terminal_dtos_events_and_display_text_align_with_shared_golden_fixture() 
         session_id: "s1".into(),
         step_index: 0,
         tool_use_id: "tu-term-1".into(),
-        tool_name: "terminal_exec".into(),
+        tool_name: "exec".into(),
         output: ToolOutput {
             content: vec![ToolResultContent::Text(
-                "exit_code: 0\nstdout:\nok\ntoken=sk-ant-api03-SECRET1234567890".into(),
+                "exit 0\nok\ntoken=sk-ant-api03-SECRET1234567890".into(),
             )],
             is_error: false,
             display_text: Some(

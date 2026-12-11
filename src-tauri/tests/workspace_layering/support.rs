@@ -161,15 +161,8 @@ pub(super) const FORBIDDEN_SHARED_PROVIDER_FNS: &[&str] = &[
     "fetch_openai_models",
 ];
 
-const BUILTIN_TOOL_LITERALS: &[&str] = &[
-    "file_read",
-    "file_list",
-    "file_write",
-    "file_edit",
-    "terminal_exec",
-    "terminal_list",
-    "terminal_read",
-];
+const BUILTIN_TOOL_LITERALS: &[&str] =
+    &["read", "write", "edit", "grep", "find", "exec", "terminals"];
 
 pub(super) const DUPLICATE_LEXER_FNS: &[&str] = &[
     "code_only",
@@ -342,9 +335,16 @@ pub(super) fn is_forbidden_command_lexer_fn(name: &str) -> bool {
 }
 
 fn is_forbidden_tool_ident(ident: &str) -> bool {
-    ident.starts_with("TOOL_FILE_")
-        || ident.starts_with("TOOL_TERMINAL_")
-        || ident == "TERMINAL_TOOL_NAME"
+    matches!(
+        ident,
+        "TOOL_READ"
+            | "TOOL_WRITE"
+            | "TOOL_EDIT"
+            | "TOOL_GREP"
+            | "TOOL_FIND"
+            | "TOOL_EXEC"
+            | "TOOL_TERMINALS"
+    )
 }
 
 pub(super) fn find_hardcoded_builtin_tool_refs(source: &str) -> Vec<(usize, String)> {

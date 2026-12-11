@@ -39,13 +39,13 @@ export const CONTROLLED_TOOL_OPTIONS: ReadonlyArray<SelectOption<string>> = BUIL
 );
 
 export const DEFAULT_BUILTIN_DEFAULTS: BuiltinToolDefaultsDto = {
-  fileRead: "allow",
-  fileList: "allow",
-  fileWrite: "allow",
-  fileEdit: "allow",
-  terminalExec: "allow",
-  terminalList: "allow",
-  terminalRead: "allow",
+  read: "allow",
+  write: "allow",
+  edit: "allow",
+  grep: "allow",
+  find: "allow",
+  exec: "allow",
+  terminals: "allow",
 };
 
 export const EFFECT_LABELS: Record<PolicyEffectKind, string> = {
@@ -123,13 +123,13 @@ export function applyRuleEffectChange(prev: RuleDraft, nextEffect: PolicyEffectK
   const nextTool =
     nextEffect === "allow" &&
     !CONTROLLED_TOOL_OPTIONS.some((opt) => opt.value === prev.toolName)
-      ? "file_read"
+      ? "read"
       : prev.toolName;
   const nextBoundary =
     nextEffect === "allow" && prev.workspaceBoundary === "outside_workspace"
       ? "inside_workspace"
       : prev.workspaceBoundary;
-  const nextCommand = nextTool === "terminal_exec" ? prev.commandPattern : "";
+  const nextCommand = nextTool === "exec" ? prev.commandPattern : "";
   return {
     ...prev,
     effect: nextEffect,
@@ -143,7 +143,7 @@ export function applyRuleToolChange(prev: RuleDraft, nextTool: string): RuleDraf
   return {
     ...prev,
     toolName: nextTool,
-    commandPattern: nextTool === "terminal_exec" ? prev.commandPattern : "",
+    commandPattern: nextTool === "exec" ? prev.commandPattern : "",
   };
 }
 
@@ -163,7 +163,7 @@ export function validateAndBuildCustomRule(draft: RuleDraft): RuleValidationResu
   if (!toolName && !pathPattern && !commandPattern) {
     return { ok: false, message: "目标工具、路径模式与命令模式至少填写一项" };
   }
-  if (commandPattern && toolName !== "terminal_exec") {
+  if (commandPattern && toolName !== "exec") {
     return { ok: false, message: "填写命令模式时目标工具必须选择终端命令" };
   }
   if (

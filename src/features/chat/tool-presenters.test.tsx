@@ -1,5 +1,5 @@
 import { fireEvent, render, screen } from "@testing-library/react";
-import { FilePen, FileText, FolderOpen, Terminal, Wrench } from "lucide-react";
+import { FilePen, FileText, FolderOpen, List, Search, Terminal, Wrench } from "lucide-react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import type { Platform } from "@/types/ipc-common";
@@ -59,26 +59,26 @@ afterEach(() => {
 });
 
 describe("presentTool 行内（折叠态）", () => {
-  it("file_read：读取 + path；offset/limit 派生 第 A–B 行，缺省取 1 与 200，limit 超过 1000 按 1000 截取", () => {
-    expect(inline(call("file_read", { path: "src/main.tsx" }))).toEqual({
+  it("read：读取 + path；offset/limit 派生 第 A–B 行，缺省取 1 与 2000，limit 超过 2000 按 2000 截取", () => {
+    expect(inline(call("read", { path: "src/main.tsx" }))).toEqual({
       icon: FileText,
       action: "读取",
       target: "src/main.tsx",
       runningLabel: "正在读取 src/main.tsx",
     });
-    expect(presentTool(call("file_read", { path: "a.ts", offset: 1, limit: 200 })).target).toBe("a.ts · 第 1–200 行");
-    expect(presentTool(call("file_read", { path: "a.ts", offset: 301 })).target).toBe("a.ts · 第 301–500 行");
-    expect(presentTool(call("file_read", { path: "a.ts", limit: 50 })).target).toBe("a.ts · 第 1–50 行");
-    expect(presentTool(call("file_read", { path: "a.ts", offset: 11, limit: 5000 })).target).toBe(
-      "a.ts · 第 11–1010 行",
+    expect(presentTool(call("read", { path: "a.ts", offset: 1, limit: 200 })).target).toBe("a.ts · 第 1–200 行");
+    expect(presentTool(call("read", { path: "a.ts", offset: 301 })).target).toBe("a.ts · 第 301–2300 行");
+    expect(presentTool(call("read", { path: "a.ts", limit: 50 })).target).toBe("a.ts · 第 1–50 行");
+    expect(presentTool(call("read", { path: "a.ts", offset: 11, limit: 5000 })).target).toBe(
+      "a.ts · 第 11–2010 行",
     );
-    expect(presentTool(call("file_read", { path: "a.ts", offset: 11, limit: 5000 })).runningLabel).toBe(
+    expect(presentTool(call("read", { path: "a.ts", offset: 11, limit: 5000 })).runningLabel).toBe(
       "正在读取 a.ts",
     );
   });
 
-  it("file_write：写入 + path", () => {
-    expect(inline(call("file_write", { path: "out/a.txt", content: "x" }))).toEqual({
+  it("write：写入 + path", () => {
+    expect(inline(call("write", { path: "out/a.txt", content: "x" }))).toEqual({
       icon: FilePen,
       action: "写入",
       target: "out/a.txt",
@@ -86,39 +86,55 @@ describe("presentTool 行内（折叠态）", () => {
     });
   });
 
-  it("file_edit：编辑 + path，replace_all 为 true 时追加“全部替换”", () => {
-    const args = { path: "src/lib.rs", old_string: "a", new_string: "b" };
-    expect(inline(call("file_edit", args))).toEqual({
+  it("edit：编辑 + path，edits[].all 为 true 时追加“全部替换”", () => {
+    const args = { path: "src/lib.rs", edits: [{ old: "a", new: "b" }] };
+    expect(inline(call("edit", args))).toEqual({
       icon: FilePen,
       action: "编辑",
       target: "src/lib.rs",
       runningLabel: "正在编辑 src/lib.rs",
     });
-    expect(presentTool(call("file_edit", { ...args, replace_all: true })).target).toBe("src/lib.rs · 全部替换");
-    expect(presentTool(call("file_edit", { ...args, replace_all: false })).target).toBe("src/lib.rs");
+    expect(
+      presentTool(call("edit", { path: "src/lib.rs", edits: [{ old: "a", new: "b", all: true }] })).target,
+    ).toBe("src/lib.rs · 全部替换");
+    expect(
+      presentTool(call("edit", { path: "src/lib.rs", edits: [{ old: "a", new: "b", all: false }] })).target,
+    ).toBe("src/lib.rs");
   });
 
-  it("file_list：列出 + path，\".\" 显示为工作区根目录", () => {
-    expect(inline(call("file_list", { path: "." }))).toEqual({
+  it("grep 与 find：搜索/列出/查找清晰映射", () => {
+    expect(inline(call("grep", { pattern: "fn main", path: "crates", glob: "*.rs" }))).toEqual({
+      icon: Search,
+      action: "搜索",
+      target: "/fn main/ · crates · *.rs",
+      runningLabel: "正在搜索 fn main",
+    });
+    expect(inline(call("find", { path: "." }))).toEqual({
       icon: FolderOpen,
       action: "列出",
       target: "工作区根目录",
       runningLabel: "正在列出 工作区根目录",
     });
-    expect(inline(call("file_list", { path: "crates", max_depth: 2 }))).toMatchObject({
+    expect(inline(call("find", { path: "crates", depth: 2 }))).toMatchObject({
       target: "crates",
       runningLabel: "正在列出 crates",
     });
+    expect(inline(call("find", { pattern: "**/*.ts" }))).toEqual({
+      icon: FolderOpen,
+      action: "查找",
+      target: "**/*.ts",
+      runningLabel: "正在查找 **/*.ts",
+    });
   });
 
-  it("terminal_exec：运行 + 命令第一行，多行追加省略号，有 cwd 时追加 · cwd", () => {
-    expect(inline(call("terminal_exec", { command: "cargo test" }))).toEqual({
+  it("exec：运行 + 命令第一行，多行追加省略号，有 cwd 时追加 · cwd", () => {
+    expect(inline(call("exec", { command: "cargo test" }))).toEqual({
       icon: Terminal,
       action: "运行",
       target: "cargo test",
       runningLabel: "正在运行 cargo test",
     });
-    expect(inline(call("terminal_exec", { command: "cd web\nbun run build", cwd: "packages" }))).toEqual({
+    expect(inline(call("exec", { command: "cd web\nbun run build", cwd: "packages" }))).toEqual({
       icon: Terminal,
       action: "运行",
       target: "cd web … · packages",
@@ -128,13 +144,15 @@ describe("presentTool 行内（折叠态）", () => {
 
   it("入参缺失、被整体脱敏或字段类型错误时动作不变、目标为空，不抛异常", () => {
     const cases: [string, unknown, string][] = [
-      ["file_read", "[REDACTED]", "读取"],
-      ["file_read", { path: 42, offset: 3 }, "读取"],
-      ["file_write", null, "写入"],
-      ["file_edit", { replace_all: true }, "编辑"],
-      ["file_list", [], "列出"],
-      ["terminal_exec", { command: 42, cwd: "x" }, "运行"],
-      ["terminal_exec", undefined, "运行"],
+      ["read", "[REDACTED]", "读取"],
+      ["read", { path: 42, offset: 3 }, "读取"],
+      ["write", null, "写入"],
+      ["edit", { edits: [{ old: "a", new: "b", all: true }] }, "编辑"],
+      ["grep", [], "搜索"],
+      ["find", { pattern: 42 }, "列出"],
+      ["exec", { command: 42, cwd: "x" }, "运行"],
+      ["exec", undefined, "运行"],
+      ["terminals", { id: 123 }, "查看终端"],
     ];
     for (const [name, args, action] of cases) {
       const presentation = presentTool(call(name, args));
@@ -142,12 +160,12 @@ describe("presentTool 行内（折叠态）", () => {
       expect(presentation.target).toBe("");
       expect(() => renderDetail(call(name, args, { output: "x" })).unmount()).not.toThrow();
     }
-    expect(presentTool(call("file_read", "[REDACTED]")).runningLabel).toBe("正在读取");
+    expect(presentTool(call("read", "[REDACTED]")).runningLabel).toBe("正在读取");
     // 可选字段类型错误或非法边界（0、负数、小数）只丢弃派生部分，path 仍然显示。
-    expect(presentTool(call("file_read", { path: "a.ts", offset: "3", limit: -1 })).target).toBe("a.ts");
-    expect(presentTool(call("file_read", { path: "a.ts", offset: 0 })).target).toBe("a.ts");
-    expect(presentTool(call("file_read", { path: "a.ts", limit: 0 })).target).toBe("a.ts");
-    expect(presentTool(call("file_read", { path: "a.ts", offset: 1.5, limit: 2.5 })).target).toBe("a.ts");
+    expect(presentTool(call("read", { path: "a.ts", offset: "3", limit: -1 })).target).toBe("a.ts");
+    expect(presentTool(call("read", { path: "a.ts", offset: 0 })).target).toBe("a.ts");
+    expect(presentTool(call("read", { path: "a.ts", limit: 0 })).target).toBe("a.ts");
+    expect(presentTool(call("read", { path: "a.ts", offset: 1.5, limit: 2.5 })).target).toBe("a.ts");
   });
 
   it("未知工具兜底：Wrench 图标、原始工具名、现有目标规则与“正在执行”格式，名字带 read 也不当文件工具", () => {
@@ -173,150 +191,151 @@ describe("presentTool 行内（折叠态）", () => {
 });
 
 describe("parseTerminalOutput", () => {
-  it("exit_code: 0 且无输出", () => {
-    expect(parseTerminalOutput("exit_code: 0")).toEqual({ status: { kind: "exit", code: 0 } });
+  it("exit 0 且无输出", () => {
+    expect(parseTerminalOutput("exit 0")).toEqual({ status: { kind: "exit", code: 0 } });
   });
 
-  it("exit_code 非 0（含 Windows 负数退出码）", () => {
-    expect(parseTerminalOutput("exit_code: 101")).toEqual({ status: { kind: "exit", code: 101 } });
-    expect(parseTerminalOutput("exit_code: -1073741819")).toEqual({
+  it("exit 非 0（含 Windows 负数退出码）", () => {
+    expect(parseTerminalOutput("exit 101")).toEqual({ status: { kind: "exit", code: 101 } });
+    expect(parseTerminalOutput("exit -1073741819")).toEqual({
       status: { kind: "exit", code: -1073741819 },
     });
   });
 
-  it("terminated_by_signal", () => {
-    expect(parseTerminalOutput("terminated_by_signal: 9")).toEqual({ status: { kind: "signal", signal: 9 } });
-  });
-
-  it("exit_code: unknown", () => {
-    expect(parseTerminalOutput("exit_code: unknown")).toEqual({ status: { kind: "unknown" } });
-  });
-
   it("timeout 状态头，附带已收集的输出", () => {
-    expect(parseTerminalOutput("timeout: 命令执行超时（超过 30000 ms），已终止进程树\nstdout:\npartial")).toEqual({
+    expect(parseTerminalOutput("timeout 30000ms\npartial")).toEqual({
       status: { kind: "timeout", ms: 30000 },
       stdout: "partial",
     });
   });
 
-  it("只有 stdout", () => {
-    expect(parseTerminalOutput("exit_code: 0\nstdout:\nhello stdout\n")).toEqual({
+  it("普通合并流输出", () => {
+    expect(parseTerminalOutput("exit 0\nhello stdout\n")).toEqual({
       status: { kind: "exit", code: 0 },
       stdout: "hello stdout",
     });
   });
 
-  it("只有 stderr", () => {
-    expect(parseTerminalOutput("exit_code: 1\nstderr:\nwarn stderr\n")).toEqual({
+  it("中间截断溢写提示单独提取，保留头尾输出并用省略符分隔", () => {
+    expect(
+      parseTerminalOutput(
+        "exit 1\nhead context\n[truncated: 999999B omitted; full log saved to C:\\temp\\exec_1.log (use read with offset/limit)]\ntail error",
+      ),
+    ).toEqual({
       status: { kind: "exit", code: 1 },
-      stderr: "warn stderr",
+      stdout: "head context\n…\ntail error",
+      truncatedNotice:
+        "[truncated: 999999B omitted; full log saved to C:\\temp\\exec_1.log (use read with offset/limit)]",
     });
-  });
-
-  it("stdout 与 stderr 都有：stdout 末尾有无换行都能切开", () => {
-    expect(parseTerminalOutput("exit_code: 0\nstdout:\nhello stdout\nstderr:\nwarn stderr\n")).toEqual({
-      status: { kind: "exit", code: 0 },
-      stdout: "hello stdout",
-      stderr: "warn stderr",
-    });
-    expect(parseTerminalOutput("exit_code: 2\nstdout:\na\nb\nstderr:\nc")).toEqual({
-      status: { kind: "exit", code: 2 },
-      stdout: "a\nb",
-      stderr: "c",
-    });
-  });
-
-  it("末尾截断提示单独返回", () => {
-    expect(parseTerminalOutput("exit_code: 0\nstdout:\nshort head\n[输出已截断：丢弃了 999999 字节]")).toEqual({
+    expect(parseTerminalOutput("exit 0\nshort head\n[truncated: 120B omitted]")).toEqual({
       status: { kind: "exit", code: 0 },
       stdout: "short head",
-      truncatedNotice: "[输出已截断：丢弃了 999999 字节]",
+      truncatedNotice: "[truncated: 120B omitted]",
     });
   });
 
   it("格式不符返回 null", () => {
     expect(parseTerminalOutput("")).toBeNull();
     expect(parseTerminalOutput("命令被策略拒绝")).toBeNull();
-    expect(parseTerminalOutput("exit_code: 0\nunexpected")).toBeNull();
-    expect(parseTerminalOutput("exit_code: 0\nstd")).toBeNull();
-    expect(parseTerminalOutput("exit_code: abc")).toBeNull();
+    expect(parseTerminalOutput("exit abc")).toBeNull();
     expect(parseTerminalOutput("running: terminal_id=term_1")).toBeNull();
   });
 });
 
 describe("presentTool 展开区（详情）", () => {
-  it("内置工具首行显示原始工具名；file_read 直接显示带行号出参，不重复入参 JSON", () => {
-    renderDetail(call("file_read", { path: "a.ts" }, { output: "1| import x\n2| run()" }));
-    expect(screen.getByText("file_read")).toBeInTheDocument();
+  it("内置工具首行显示原始工具名；read 直接显示带行号出参，不重复入参 JSON", () => {
+    renderDetail(call("read", { path: "a.ts" }, { output: "1| import x\n2| run()" }));
+    expect(screen.getByText("read")).toBeInTheDocument();
     const detail = screen.getByRole("region", { name: "详情" });
     expect(detail).toHaveTextContent("1| import x 2| run()");
     expect(detail).not.toHaveTextContent('"path"');
   });
 
-  it("file_read 输出为空显示“空文件”，运行中显示“执行中”", () => {
-    const { unmount } = renderDetail(call("file_read", { path: "a.ts" }, { output: "" }));
+  it("read 输出为空显示“空文件”，运行中显示“执行中”", () => {
+    const { unmount } = renderDetail(call("read", { path: "a.ts" }, { output: "" }));
     expect(screen.getByRole("region", { name: "详情" })).toHaveTextContent("空文件");
     unmount();
-    renderDetail(call("file_read", { path: "a.ts" }, { status: "running" }));
+    renderDetail(call("read", { path: "a.ts" }, { status: "running" }));
     expect(screen.getByRole("region", { name: "详情" })).toHaveTextContent("执行中");
   });
 
-  it("file_write 先显示出参一行，再预览 content 前 40 行并提示剩余行数", () => {
+  it("write 先显示出参一行，再预览 content 前 40 行（覆写带 displayText 结构化 diff 时渲染 diff）", () => {
     const content = Array.from({ length: 45 }, (_, i) => `line-${i + 1}`).join("\n");
-    renderDetail(call("file_write", { path: "a.txt", content }, { output: "已写入 300 字节到 a.txt" }));
+    const { unmount } = renderDetail(
+      call("write", { path: "a.txt", content }, { output: "wrote 300B to a.txt" }),
+    );
     const detail = screen.getByRole("region", { name: "详情" });
-    expect(detail.textContent?.indexOf("已写入 300 字节到 a.txt")).toBeLessThan(
+    expect(detail.textContent?.indexOf("wrote 300B to a.txt")).toBeLessThan(
       detail.textContent?.indexOf("line-1") ?? -1,
     );
     expect(detail).toHaveTextContent("line-40");
     expect(detail).not.toHaveTextContent("line-41");
     expect(detail).toHaveTextContent("… 另有 5 行");
+    unmount();
+
+    const structuredPayload = JSON.stringify({
+      hunks: [
+        {
+          oldStart: 1,
+          newStart: 1,
+          lines: [
+            { kind: "del", text: "old line" },
+            { kind: "add", text: "new line" },
+          ],
+        },
+      ],
+    });
+    renderDetail(
+      call("write", { path: "a.txt", content: "new line" }, { output: "wrote 8B to a.txt", displayText: structuredPayload }),
+    );
+    expect(document.querySelector('[data-diff-line="del"]')).toHaveTextContent("- old line");
+    expect(document.querySelector('[data-diff-line="add"]')).toHaveTextContent("+ new line");
   });
 
-  it("file_write 带结尾换行符时剥离末尾空行：恰好 40 行不提示剩余，45 行仍计 5 行", () => {
+  it("write 带结尾换行符时剥离末尾空行：恰好 40 行不提示剩余，45 行仍计 5 行", () => {
     const exact40 = `${Array.from({ length: 40 }, (_, i) => `line-${i + 1}`).join("\n")}\n`;
-    const { unmount } = renderDetail(call("file_write", { path: "a.txt", content: exact40 }, { output: "已写入" }));
+    const { unmount } = renderDetail(call("write", { path: "a.txt", content: exact40 }, { output: "wrote 40 lines" }));
     const first = screen.getByRole("region", { name: "详情" });
     expect(first).toHaveTextContent("line-40");
     expect(first).not.toHaveTextContent("另有");
     unmount();
 
     const with45 = `${Array.from({ length: 45 }, (_, i) => `line-${i + 1}`).join("\n")}\n`;
-    renderDetail(call("file_write", { path: "a.txt", content: with45 }, { output: "已写入" }));
+    renderDetail(call("write", { path: "a.txt", content: with45 }, { output: "wrote 45 lines" }));
     const second = screen.getByRole("region", { name: "详情" });
     expect(second).toHaveTextContent("line-40");
     expect(second).not.toHaveTextContent("line-41");
     expect(second).toHaveTextContent("… 另有 5 行");
   });
 
-  it("file_write 运行中出参位置显示“执行中”，仍显示入参预览", () => {
-    renderDetail(call("file_write", { path: "a.txt", content: "hello\n" }, { status: "running" }));
+  it("write 运行中出参位置显示“执行中”，仍显示入参预览", () => {
+    renderDetail(call("write", { path: "a.txt", content: "hello\n" }, { status: "running" }));
     const detail = screen.getByRole("region", { name: "详情" });
     expect(detail).toHaveTextContent("执行中");
     expect(detail).toHaveTextContent("hello");
     expect(detail).not.toHaveTextContent("另有");
   });
 
-  it("file_edit 按行差异：- 删除行 text-danger/bg-danger-soft、+ 新增行 text-success/bg-success-soft、上下文两空格，之后显示出参", () => {
+  it("edit 按行差异：- 删除行 text-danger/bg-danger-soft、+ 新增行 text-success/bg-success-soft、上下文两空格，之后显示出参", () => {
     renderDetail(
       call(
-        "file_edit",
-        { path: "a.rs", old_string: "fn a() {\n  old();\n}", new_string: "fn a() {\n  new();\n}" },
-        { output: "已在 a.rs 中替换 1 处匹配（共 20 字节）" },
+        "edit",
+        { path: "a.rs", edits: [{ old: "fn a() {\n  old();\n}", new: "fn a() {\n  new();\n}" }] },
+        { output: "edited a.rs (1 edit(s), +1 -1)" },
       ),
     );
     const lines = Array.from(document.querySelectorAll("[data-diff-line]"));
     expect(lines.map((line) => line.textContent)).toEqual(["  fn a() {", "-   old();", "+   new();", "  }"]);
     expect(lines.map((line) => (line as HTMLElement).dataset.diffLine)).toEqual(["same", "del", "add", "same"]);
     const detail = screen.getByRole("region", { name: "详情" });
-    expect(detail.textContent?.indexOf("已在 a.rs 中替换 1 处匹配")).toBeGreaterThan(
+    expect(detail.textContent?.indexOf("edited a.rs")).toBeGreaterThan(
       detail.textContent?.indexOf("new();") ?? Infinity,
     );
   });
 
-  it("file_edit 任一侧超过 400 行时不算差异，改为原文与新文两段", () => {
+  it("edit 任一侧超过 400 行时不算差异，改为原文与新文两段", () => {
     const big = Array.from({ length: 401 }, (_, i) => `l${i}`).join("\n");
-    renderDetail(call("file_edit", { path: "a.rs", old_string: big, new_string: "short" }, { status: "running" }));
+    renderDetail(call("edit", { path: "a.rs", edits: [{ old: big, new: "short" }] }, { status: "running" }));
     expect(document.querySelector("[data-diff-line]")).toBeNull();
     expect(screen.getByText("原文")).toBeInTheDocument();
     expect(screen.getByText("新文")).toBeInTheDocument();
@@ -331,19 +350,20 @@ describe("presentTool 展开区（详情）", () => {
     expect(detail).toHaveTextContent("执行中");
   });
 
-  it("file_list 直接显示出参", () => {
-    renderDetail(call("file_list", { path: "." }, { output: "src/\nsrc/main.tsx\nlink [symlink]" }));
+  it("find 直接显示出参", () => {
+    renderDetail(call("find", { path: "." }, { output: "src/\n  main.tsx\nlink [symlink]" }));
     const detail = screen.getByRole("region", { name: "详情" });
-    expect(detail).toHaveTextContent("src/ src/main.tsx link [symlink]");
+    expect(detail).toHaveTextContent("src/ main.tsx link [symlink]");
     expect(detail).not.toHaveTextContent('"path"');
   });
 
-  it("terminal_exec：按平台呈现原生提示符（Windows PS 完整路径 / POSIX 目录 $）、命令高亮、复制按钮与异常状态收口", async () => {
+  it("exec：按平台呈现原生提示符（Windows PS 完整路径 / POSIX 目录 $）、命令高亮、复制按钮与异常状态收口", async () => {
     const execCall = call(
-      "terminal_exec",
+      "exec",
       { command: "cargo test\n--all", cwd: "crates" },
       {
-        output: "exit_code: 1\nstdout:\nrunning 3 tests\nstderr:\nerror: 1 failed\n[输出已截断：丢弃了 12 字节]",
+        output:
+          "exit 1\nrunning 3 tests\n[truncated: 12B omitted]\nerror: 1 failed",
         isError: true,
       },
     );
@@ -357,13 +377,11 @@ describe("presentTool 展开区（详情）", () => {
     expect(container.querySelector("[data-inline-terminal-prompt]")?.textContent).toBe("crates $");
     expect(container.querySelector('[data-cmd-token="cmdlet"]')?.textContent).toBe("cargo");
     expect(screen.getByText("退出码 1")).toBeInTheDocument();
-    expect(screen.queryByText("terminal_exec")).not.toBeInTheDocument();
-    expect(screen.queryByText("stdout")).not.toBeInTheDocument();
-    expect(screen.queryByText("stderr")).not.toBeInTheDocument();
-    expect(screen.getByText("[输出已截断：丢弃了 12 字节]")).toBeInTheDocument();
+    expect(screen.queryByText("exec")).not.toBeInTheDocument();
+    expect(screen.getByText("[truncated: 12B omitted]")).toBeInTheDocument();
     const text = screen.getByRole("region", { name: "详情" }).textContent ?? "";
     expect(text.indexOf("running 3 tests")).toBeLessThan(text.indexOf("error: 1 failed"));
-    expect(text.indexOf("[输出已截断：丢弃了 12 字节]")).toBeGreaterThan(text.indexOf("error: 1 failed"));
+    expect(text.indexOf("[truncated: 12B omitted]")).toBeGreaterThan(text.indexOf("error: 1 failed"));
 
     // 复制快捷按钮复制原始命令并切至已复制反馈态
     const writeText = vi.fn().mockResolvedValue(undefined);
@@ -381,7 +399,7 @@ describe("presentTool 展开区（详情）", () => {
 
     // Windows 路径自动呈 PowerShell 原生提示符 `PS <完整路径>>`
     const winRendered = renderDetail(
-      call("terminal_exec", { command: "Get-ChildItem -File", cwd: "crates/core" }, { output: "exit_code: 0" }),
+      call("exec", { command: "Get-ChildItem -File", cwd: "crates/core" }, { output: "exit 0" }),
       "C:\\Users\\demo\\zach-agent",
       "windows",
     );
@@ -393,44 +411,39 @@ describe("presentTool 展开区（详情）", () => {
     winRendered.unmount();
   });
 
-  it("terminal_exec 成功终态静默收尾（无退出码 0 噪音），超时与信号的状态文案及 errorNote 区分正常与异常终态", () => {
-    const okCall = call("terminal_exec", { command: "ls" }, { output: "exit_code: 0\nstdout:\na\n" });
+  it("exec 成功终态静默收尾（无退出码 0 噪音），超时的状态文案及 errorNote 区分正常与异常终态", () => {
+    const okCall = call("exec", { command: "ls" }, { output: "exit 0\na\n" });
     const { unmount } = renderDetail(okCall);
     expect(screen.queryByText("退出码 0")).not.toBeInTheDocument();
     expect(presentTool(okCall).errorNote).toBeUndefined();
     unmount();
 
     const timeoutCall = call(
-      "terminal_exec",
+      "exec",
       { command: "sleep 99" },
-      { output: "timeout: 命令执行超时（超过 30000 ms），已终止进程树", isError: true },
+      { output: "timeout 30000ms", isError: true },
     );
     const timeout = renderDetail(timeoutCall);
     expect(screen.getByText("超时（30.0s）已终止")).toBeInTheDocument();
     expect(presentTool(timeoutCall).errorNote).toBe("超时（30.0s）已终止");
     timeout.unmount();
-
-    const signalCall = call("terminal_exec", { command: "yes" }, { output: "terminated_by_signal: 9", isError: true });
-    renderDetail(signalCall);
-    expect(screen.getByText("被信号 9 终止")).toBeInTheDocument();
-    expect(presentTool(signalCall).errorNote).toBe("被信号 9 终止");
   });
 
-  it("terminal_exec 被用户中止（cancelled）时保留状态行文案且不产出报错说明", () => {
-    const cancelled = call("terminal_exec", { command: "sleep 60" }, { output: "exit_code: 1", status: "cancelled" });
+  it("exec 被用户中止（cancelled）时保留状态行文案且不产出报错说明", () => {
+    const cancelled = call("exec", { command: "sleep 60" }, { output: "exit 1", status: "cancelled" });
     renderDetail(cancelled);
     expect(screen.getByText("退出码 1")).toBeInTheDocument();
     expect(presentTool(cancelled).errorNote).toBeUndefined();
   });
 
-  it("terminal_exec 解析失败时输出区回退为原文；运行中首字节未到呈呼吸光标而非冗余文案", () => {
+  it("exec 解析失败时输出区回退为原文；运行中首字节未到呈呼吸光标而非冗余文案", () => {
     const { unmount } = renderDetail(
-      call("terminal_exec", { command: "rm -rf /" }, { output: "命令被策略拒绝：危险命令", isError: true }),
+      call("exec", { command: "rm -rf /" }, { output: "命令被策略拒绝：危险命令", isError: true }),
     );
     expect(screen.getByRole("region", { name: "详情" })).toHaveTextContent("命令被策略拒绝：危险命令");
     unmount();
     const { container } = renderDetail(
-      call("terminal_exec", { command: "cargo build" }, { status: "running" }),
+      call("exec", { command: "cargo build" }, { status: "running" }),
       "/Users/demo/zach-agent",
       "macos",
     );
@@ -442,14 +455,13 @@ describe("presentTool 展开区（详情）", () => {
     expect(detail).not.toHaveTextContent("执行中");
   });
 
-  it("terminal_exec 报错说明行取解析出的状态，解析失败时不提供（由调用方回退出参首行）", () => {
+  it("exec 报错说明行取解析出的状态，解析失败时不提供（由调用方回退出参首行）", () => {
     const failed = (output: string) =>
-      presentTool(call("terminal_exec", { command: "x" }, { output, isError: true })).errorNote;
-    expect(failed("exit_code: 1\nstderr:\nboom")).toBe("退出码 1");
-    expect(failed("timeout: 命令执行超时（超过 30000 ms），已终止进程树")).toBe("超时（30.0s）已终止");
-    expect(failed("terminated_by_signal: 9")).toBe("被信号 9 终止");
+      presentTool(call("exec", { command: "x" }, { output, isError: true })).errorNote;
+    expect(failed("exit 1\nboom")).toBe("退出码 1");
+    expect(failed("timeout 30000ms")).toBe("超时（30.0s）已终止");
     expect(failed("工作目录不存在")).toBeUndefined();
-    expect(presentTool(call("run_cmd", { cmd: "x" }, { output: "exit_code: 1", isError: true })).errorNote).toBeUndefined();
+    expect(presentTool(call("run_cmd", { cmd: "x" }, { output: "exit 1", isError: true })).errorNote).toBeUndefined();
   });
 
   it("未知工具保持“入参 JSON + 出参文本”两段，不加工具名首行", () => {
@@ -460,13 +472,13 @@ describe("presentTool 展开区（详情）", () => {
     expect(screen.queryByText("run_cmd")).not.toBeInTheDocument();
   });
 
-  it("T-094 内嵌终端优先消费 displayText 渲染安全 ANSI 色彩与实时 \\r 折叠，并收口为 3 项终端工具", () => {
+  it("T-094 内嵌终端优先消费 displayText 渲染安全 ANSI 色彩与实时 \\r 折叠，并收口 terminals 为单工具双态", () => {
     // 1. 终态/历史重载优先使用 output.displayText 渲染彩色 span 且绝不裸露 \x1b 转义字符
     const coloredCall = call(
-      "terminal_exec",
+      "exec",
       { command: "cargo test -p terminal-pty" },
       {
-        output: "exit_code: 0\nstdout:\ntest result: ok. 26 passed",
+        output: "exit 0\ntest result: ok. 26 passed",
         displayText: "\x1b[1;32mtest result: ok.\x1b[0m 26 passed",
       },
     );
@@ -481,7 +493,7 @@ describe("presentTool 展开区（详情）", () => {
 
     // 2. 运行期 liveOutput 折叠 \r 进度并渲染 ANSI 色彩
     const liveCall: TimelineToolCall = {
-      ...call("terminal_exec", { command: "bun run build" }, { status: "running" }),
+      ...call("exec", { command: "bun run build" }, { status: "running" }),
       liveOutput: { text: "Building 30%\r\x1b[32mBuilt in 1.2s\x1b[0m", truncated: false },
     };
     const liveRendered = renderDetail(liveCall, "/Users/demo/zach-agent");
@@ -490,20 +502,20 @@ describe("presentTool 展开区（详情）", () => {
     expect(liveRendered.container.querySelector("[data-ansi-styled]")?.textContent).toBe("Built in 1.2s");
     liveRendered.unmount();
 
-    // 3. 3 项受控终端工具语义展示，已移除旧工具名回落通用展示
-    expect(inline(call("terminal_list", {}))).toMatchObject({ icon: Terminal, action: "查看终端", target: "" });
-    expect(inline(call("terminal_read", { terminal_id: "term_1" }))).toMatchObject({
+    // 3. terminals 合并列举/读取双态展示，旧 terminal_* 工具名回落通用展示
+    expect(inline(call("terminals", {}))).toMatchObject({ icon: List, action: "查看终端", target: "" });
+    expect(inline(call("terminals", { id: "term_1" }))).toMatchObject({
       icon: Terminal,
       action: "读取终端",
       target: "term_1",
     });
-    expect(inline(call("terminal_read_user", { terminal_id: "term_u1" }))).toMatchObject({
+    expect(inline(call("terminal_list", {}))).toMatchObject({
       icon: Wrench,
-      action: "terminal_read_user",
+      action: "terminal_list",
     });
-    expect(inline(call("terminal_interrupt", { terminal_id: "term_1" }))).toMatchObject({
+    expect(inline(call("terminal_read", { terminal_id: "term_1" }))).toMatchObject({
       icon: Wrench,
-      action: "terminal_interrupt",
+      action: "terminal_read",
     });
   });
 

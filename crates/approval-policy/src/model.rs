@@ -286,6 +286,12 @@ impl PolicyConfig {
     }
 
     #[must_use]
+    pub fn with_extra_allowed_roots(mut self, roots: impl IntoIterator<Item = PathBuf>) -> Self {
+        self.extra_allowed_roots.extend(roots);
+        self
+    }
+
+    #[must_use]
     pub fn with_rule(mut self, rule: PolicyRule) -> Self {
         self.rules.push(rule);
         self

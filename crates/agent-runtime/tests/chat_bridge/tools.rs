@@ -314,7 +314,7 @@ async fn streaming_tool_emits_redacted_line_deltas_with_contiguous_seq() {
     let final_output = ToolOutput {
         content: vec![ToolResultContent::Text(
             concat!(
-                "exit_code: 0\nstdout:\nrunning tests\nexport API_KEY=sk-ant-api03-BRIDGE_DELTA_SECRET\n",
+                "exit 0\nstdout:\nrunning tests\nexport API_KEY=sk-ant-api03-BRIDGE_DELTA_SECRET\n",
                 "-----BEGIN PRIVATE KEY-----\nMIIE_BRIDGE_PEM_BODY_SECRET\n-----END PRIVATE KEY-----\n",
                 "unterminated_tail"
             )
@@ -326,7 +326,7 @@ async fn streaming_tool_emits_redacted_line_deltas_with_contiguous_seq() {
     let runtime = make_runtime_with_tool(
         &tmp,
         ScriptedTool {
-            name: "terminal_exec",
+            name: "exec",
             script: ToolScript::StreamThenOutput {
                 deltas: vec![
                     (ToolOutputChannel::Stdout, "running tests\nexport API_"),
@@ -349,7 +349,7 @@ async fn streaming_tool_emits_redacted_line_deltas_with_contiguous_seq() {
         vec![
             MockReply::sse(sse_redacted_then_tool_use(
                 "tu_stream_1",
-                "terminal_exec",
+                "exec",
                 &json!({ "command": "cargo test" }),
             )),
             MockReply::sse(anthropic_sse_text("全部完成")),
@@ -449,7 +449,7 @@ async fn streaming_tool_cancel_stops_deltas_and_drops_unterminated_tail() {
     let runtime = make_runtime_with_tool(
         &tmp,
         ScriptedTool {
-            name: "terminal_exec",
+            name: "exec",
             script: ToolScript::StreamThenHang {
                 deltas: vec![
                     (ToolOutputChannel::Stdout, "before-cancel\n"),
@@ -463,7 +463,7 @@ async fn streaming_tool_cancel_stops_deltas_and_drops_unterminated_tail() {
         &runtime,
         vec![MockReply::sse(sse_redacted_then_tool_use(
             "tu_stream_cancel",
-            "terminal_exec",
+            "exec",
             &json!({ "command": "sleep 30" }),
         ))],
     )

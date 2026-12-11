@@ -124,6 +124,9 @@ pub struct PathArgSpec {
     pub key: String,
     pub required: bool,
     pub access: PathArgAccess,
+    /// 可选参数省略或为 `null` 时按该默认相对路径（如 `"."`）参与边界与禁用模式校验。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub default_value: Option<String>,
 }
 
 impl PathArgSpec {
@@ -134,16 +137,33 @@ impl PathArgSpec {
             key: key.into(),
             required: true,
             access,
+            default_value: None,
         }
     }
 
-    /// 构造可选路径参数规格。
+    /// 构造可选路径参数规格（省略时不执行路径校验）。
     #[must_use]
     pub fn optional(key: impl Into<String>, access: PathArgAccess) -> Self {
         Self {
             key: key.into(),
             required: false,
             access,
+            default_value: None,
+        }
+    }
+
+    /// 构造带默认路径的可选路径参数规格（省略或为 `null` 时按 `default_value` 校验边界）。
+    #[must_use]
+    pub fn optional_with_default(
+        key: impl Into<String>,
+        access: PathArgAccess,
+        default_value: impl Into<String>,
+    ) -> Self {
+        Self {
+            key: key.into(),
+            required: false,
+            access,
+            default_value: Some(default_value.into()),
         }
     }
 }
@@ -527,12 +547,14 @@ mod tests {
             vec![
                 PathArgSpec::required("file", PathArgAccess::Write),
                 PathArgSpec::optional("cwd", PathArgAccess::Read),
+                PathArgSpec::optional_with_default("root", PathArgAccess::Read, "."),
             ],
             vec![CommandArgSpec::required("command").with_optional_cwd("cwd")],
             SessionAlwaysScope::CommandPrefix,
         );
         assert!(declared.declared);
-        assert_eq!(declared.path_args.len(), 2);
+        assert_eq!(declared.path_args.len(), 3);
+        assert_eq!(declared.path_args[2].default_value.as_deref(), Some("."));
         assert_eq!(declared.command_args.len(), 1);
         assert_eq!(
             declared.command_args[0].optional_cwd_key.as_deref(),

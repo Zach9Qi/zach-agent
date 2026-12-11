@@ -178,8 +178,8 @@ fn tool_res(id: &str, text: &str) -> Message {
 
 fn sample_tools() -> Vec<ToolDefinition> {
     vec![ToolDefinition {
-        name: "file_read".into(),
-        description: "读取文件".into(),
+        name: "read".into(),
+        description: "Read file".into(),
         input_schema: json!({"type": "object", "properties": {"path": {"type": "string"}}}),
         strict: None,
     }]
@@ -390,7 +390,7 @@ fn layer1_micro_prune_keeps_early_turns_untouched_and_soft_prunes_huge_tool_resu
         stored(0, user_text("第一轮稳定问题")),
         stored(1, asst_text("第一轮稳定回复")),
         stored(2, user_text("第二轮读取大文件")),
-        stored(3, asst_tool("call_big", "file_read", "logs/app.log")),
+        stored(3, asst_tool("call_big", "read", "logs/app.log")),
         stored(4, tool_res("call_big", &long_lines)),
     ];
 
@@ -425,8 +425,64 @@ fn layer1_micro_prune_keeps_early_turns_untouched_and_soft_prunes_huge_tool_resu
     assert!(pruned.starts_with("line-0000"));
     assert!(pruned.ends_with("工作区日志与状态快照内容"));
     assert!(pruned.contains(MICRO_PRUNE_NOTICE_MARKER));
-    assert!(pruned.contains("file_read(logs/app.log)"));
+    assert!(pruned.contains("read(logs/app.log)"));
     assert!(pruned.contains("1200 行"));
+}
+
+#[test]
+fn layer1_micro_prune_protects_latest_step_tool_result_within_32kib_while_pruning_older_steps() {
+    let plugin = ContextManagerPlugin::default();
+    // ~9,000 tokens / ~13.5 KiB（小于 32 KiB 与 12k tokens，但大于小窗口 input_budget / 3 ≈ 7,600 tokens）
+    let mid_cjk = "中".repeat(4_500);
+    assert!(mid_cjk.len() < 32 * 1024);
+
+    let history = vec![
+        stored(0, user_text("检查历史与最新文件")),
+        stored(1, asst_tool("old_call", "grep", "src")),
+        stored(2, tool_res("old_call", &mid_cjk)),
+        stored(3, asst_tool("new_call", "read", "src/lib.rs")),
+        stored(4, tool_res("new_call", &mid_cjk)),
+    ];
+
+    let prepared = plugin
+        .prepare_sync(ContextInput {
+            session_id: "s1".into(),
+            protocol: ProtocolKind::AnthropicMessages,
+            model: "claude-sonnet-4-5".into(),
+            system: None,
+            history,
+            tools: Vec::new(),
+            latest_compaction: None,
+            last_usage: None,
+            max_context_tokens: Some(28_000),
+            max_output_tokens: None,
+            auto_compact_enabled: None,
+            auto_compact_threshold_percent: None,
+        })
+        .expect("小窗口保护成功");
+
+    assert!(prepared.telemetry.applied_micro_prune);
+    let ContentBlock::ToolResult { content: old_c, .. } = &prepared.messages[2].content[0] else {
+        panic!("应保留旧 ToolResult");
+    };
+    let ToolResultContent::Text(old_text) = &old_c[0] else {
+        panic!("应保留旧文本");
+    };
+    assert!(
+        old_text.contains(MICRO_PRUNE_NOTICE_MARKER),
+        "旧步 ToolResult 超 input_budget/3 应软裁剪"
+    );
+
+    let ContentBlock::ToolResult { content: new_c, .. } = &prepared.messages[4].content[0] else {
+        panic!("应保留新 ToolResult");
+    };
+    let ToolResultContent::Text(new_text) = &new_c[0] else {
+        panic!("应保留新文本");
+    };
+    assert_eq!(
+        new_text, &mid_cjk,
+        "当前步新返回的 <=32KiB/12k tokens 结果不得被二次裁剪为 4 KiB"
+    );
 }
 
 #[test]
@@ -461,12 +517,14 @@ fn layer2_compact_splits_turns_merges_inventory_disables_tools_and_supports_shor
         stored(0, user_text("t0")),
         stored(1, asst_text("a0")),
         stored(2, user_text("t1")),
-        stored(3, asst_tool("c1", "file_read", "c.rs")),
+        stored(3, asst_tool("c1", "read", "c.rs")),
         stored(4, tool_res("c1", "c contents")),
-        stored(5, asst_tool("c2", "file_edit", "b.rs")),
+        stored(5, asst_tool("c2", "edit", "b.rs")),
         stored(6, tool_res("c2", "edited b")),
-        stored(7, user_text("t2 最新保留轮")),
-        stored(8, asst_text("a2")),
+        stored(7, asst_tool("c3", "grep", "d.rs")),
+        stored(8, tool_res("c3", "matched d")),
+        stored(9, user_text("t2 最新保留轮")),
+        stored(10, asst_text("a2")),
     ];
 
     let record = block_on(plugin.compact(
@@ -492,10 +550,10 @@ fn layer2_compact_splits_turns_merges_inventory_disables_tools_and_supports_shor
 
     record.validate().expect("满足 CompactionRecord 不变量");
     assert_eq!(record.anchor_turn_seq, 2);
-    assert_eq!(record.source_max_seq, 6);
-    assert_eq!(record.first_kept_seq, 7);
+    assert_eq!(record.source_max_seq, 8);
+    assert_eq!(record.first_kept_seq, 9);
     assert_eq!(record.details.modified_files, vec!["b.rs", "m0.rs"]);
-    assert_eq!(record.details.read_files, vec!["a.rs", "c.rs"]);
+    assert_eq!(record.details.read_files, vec!["a.rs", "c.rs", "d.rs"]);
     assert_eq!(
         record.details.focus_prompt.as_deref(),
         Some("保留 API 契约")

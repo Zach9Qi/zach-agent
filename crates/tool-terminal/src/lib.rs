@@ -27,14 +27,15 @@ pub use terminal_pty::MAX_EPHEMERAL_COMMAND_UTF16_UNITS as MAX_COMMAND_UTF16_UNI
 use workspace_sandbox::WorkspacePathValidator;
 
 pub use aux_tools::{
-    TOOL_TERMINAL_LIST, TOOL_TERMINAL_READ, TerminalListTool, TerminalReadTool,
-    builtin_terminal_aux_metadata, builtin_terminal_aux_tools,
+    TOOL_TERMINALS, TerminalsTool, builtin_terminal_aux_metadata, builtin_terminal_aux_tools,
 };
 pub use config::{
     DEFAULT_MAX_TIMEOUT_MS, DEFAULT_MIN_TIMEOUT_MS, DEFAULT_TIMEOUT_MS, OutsidePolicy,
     TerminalConfig, TerminalConfigError,
 };
-pub use output::{MAX_OUTPUT_BYTES, MAX_STREAM_CAPTURE_BYTES};
+pub use output::{
+    MAX_DISPLAY_BYTES, MAX_OUTPUT_BYTES, MAX_OUTPUT_TOKENS, MAX_STREAM_CAPTURE_BYTES,
+};
 pub use shell::{
     HostShellProbe, RegistryHive, ResolvedShell, ShellKind, ShellOption, ShellPreference,
     ShellProbe, ShellResolution, list_host_shell_options, list_shell_options, probe_git_bash,
@@ -43,19 +44,19 @@ pub use shell::{
 };
 
 /// 暴露给模型与策略引擎的终端命令执行工具标准名称。
-pub const TERMINAL_TOOL_NAME: &str = "terminal_exec";
+pub const TOOL_EXEC: &str = "exec";
 
 /// 返回受控终端执行工具的 `(工具名, 声明式策略元数据)`（与 `Tool::policy_metadata` 单源同步）。
 #[must_use]
 pub fn terminal_tool_metadata() -> (&'static str, ToolPolicyMetadata) {
-    (TERMINAL_TOOL_NAME, TerminalTool::policy_metadata_spec())
+    (TOOL_EXEC, TerminalTool::policy_metadata_spec())
 }
 
-/// 返回全部 3 项内置终端工具的 `(工具名, 声明式策略元数据)`（与各工具 `Tool::policy_metadata` 单源同步）。
+/// 返回全部 2 项内置终端工具的 `(工具名, 声明式策略元数据)`（与各工具 `Tool::policy_metadata` 单源同步）。
 #[must_use]
-pub fn builtin_terminal_tool_metadata() -> [(&'static str, ToolPolicyMetadata); 3] {
-    let [list, read] = builtin_terminal_aux_metadata();
-    [terminal_tool_metadata(), list, read]
+pub fn builtin_terminal_tool_metadata() -> [(&'static str, ToolPolicyMetadata); 2] {
+    let [terminals] = builtin_terminal_aux_metadata();
+    [terminal_tool_metadata(), terminals]
 }
 
 /// 校验命令 UTF-16 长度上限（与 `terminal_pty` 单源同步）。
@@ -182,11 +183,11 @@ impl Tool for TerminalTool {
     fn definition(&self) -> ToolDefinition {
         let kind = self.config.shell.kind;
         ToolDefinition {
-            name: TERMINAL_TOOL_NAME.to_owned(),
+            name: TOOL_EXEC.to_owned(),
             description: format!(
-                "按需启动一次性受控终端执行单条命令，执行完毕或超时后自动终止进程树，不保留后台进程。支持可选工作目录与超时控制。当前 shell：{}。{}",
+                "Run a one-shot command in {} PTY ({}). Kills process tree on exit/timeout.",
                 kind.display_name(),
-                kind.syntax_hint()
+                kind.english_syntax_hint()
             ),
             input_schema: json!({
                 "type": "object",
@@ -194,19 +195,19 @@ impl Tool for TerminalTool {
                     "command": {
                         "type": "string",
                         "description": format!(
-                            "要执行的命令行，按 {} 语法书写",
+                            "Shell command to execute using {} syntax.",
                             kind.display_name()
                         )
                     },
                     "cwd": {
                         "type": "string",
-                        "description": "可选工作目录，省略时默认工作区根目录，相对路径基于工作区根目录解析"
+                        "description": "Working directory (defaults to workspace root)."
                     },
                     "timeout_ms": {
                         "type": "integer",
                         "minimum": self.config.min_timeout_ms,
                         "maximum": self.config.max_timeout_ms,
-                        "description": "可选超时毫秒数，默认 30000，超出区间时自动钳位；超时后会终止整棵进程树"
+                        "description": "Timeout in ms (default 30000; clamped to allowed range)."
                     }
                 },
                 "required": ["command"],
@@ -304,8 +305,8 @@ mod tests {
     use tempfile::TempDir;
 
     use super::{
-        ResolvedShell, ShellKind, TERMINAL_TOOL_NAME, TerminalConfig, TerminalTool,
-        parse_arguments, terminal_tool_metadata,
+        ResolvedShell, ShellKind, TOOL_EXEC, TerminalConfig, TerminalTool, parse_arguments,
+        terminal_tool_metadata,
     };
     use crate::shell::test_shell;
 
@@ -314,7 +315,7 @@ mod tests {
             session_id: "sess_unit".into(),
             step_index: 0,
             tool_use_id: "call_unit".into(),
-            tool_name: TERMINAL_TOOL_NAME.into(),
+            tool_name: TOOL_EXEC.into(),
             arguments,
         }
     }
@@ -350,9 +351,11 @@ mod tests {
         let tool = TerminalTool::new(TerminalConfig::new(temp.path(), test_shell()))
             .expect("初始化工具失败");
         let def = tool.definition();
-        assert_eq!(def.name, "terminal_exec");
+        assert_eq!(def.name, "exec");
+        assert!(def.description.is_ascii(), "exec 描述必须为纯英文");
         assert_eq!(def.strict, None);
         assert_eq!(def.input_schema["required"], json!(["command"]));
+        assert_eq!(def.input_schema["additionalProperties"], json!(false));
         let props = def.input_schema["properties"]
             .as_object()
             .expect("properties 应为对象");
@@ -373,28 +376,27 @@ mod tests {
             vec![CommandArgSpec::required("command").with_optional_cwd("cwd")]
         );
         assert_eq!(meta.session_always, SessionAlwaysScope::CommandPrefix);
-        assert_eq!(terminal_tool_metadata(), (TERMINAL_TOOL_NAME, meta));
+        assert_eq!(terminal_tool_metadata(), (TOOL_EXEC, meta));
     }
 
     #[test]
     fn tool_description_names_current_shell_and_syntax_family() {
         let temp = TempDir::new().expect("创建临时目录失败");
-        for (kind, name, family) in [
-            (ShellKind::Pwsh, "PowerShell 7", "PowerShell 语法"),
-            (
-                ShellKind::WindowsPowerShell,
-                "Windows PowerShell 5.1",
-                "PowerShell 语法",
-            ),
-            (ShellKind::GitBash, "Git Bash", "正斜杠"),
-            (ShellKind::Sh, "/bin/sh", "POSIX sh 语法"),
-            (ShellKind::Bash, "bash", "bash（POSIX 兼容）语法"),
-            (ShellKind::Zsh, "zsh", "zsh（POSIX 兼容）语法"),
+        for kind in [
+            ShellKind::Pwsh,
+            ShellKind::WindowsPowerShell,
+            ShellKind::GitBash,
+            ShellKind::Sh,
+            ShellKind::Bash,
+            ShellKind::Zsh,
         ] {
+            let name = kind.display_name();
+            let family = kind.english_syntax_hint();
             let shell = ResolvedShell::new(kind, "shell-path-unused");
             let tool =
                 TerminalTool::new(TerminalConfig::new(temp.path(), shell)).expect("初始化工具失败");
             let def = tool.definition();
+            assert!(def.description.is_ascii(), "{}", def.description);
             assert!(def.description.contains(name), "{}", def.description);
             assert!(def.description.contains(family), "{}", def.description);
             let command_desc = def.input_schema["properties"]["command"]["description"]
@@ -408,8 +410,8 @@ mod tests {
         ))
         .expect("初始化工具失败");
         assert!(
-            ps51.definition().description.contains("不支持 `&&`/`||`"),
-            "Windows PowerShell 5.1 的描述必须说明不支持 `&&`/`||`"
+            ps51.definition().description.contains("no &&/||"),
+            "Windows PowerShell 5.1 的描述必须说明不支持 &&/||"
         );
     }
 

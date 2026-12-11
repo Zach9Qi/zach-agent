@@ -5,13 +5,13 @@ import type { ApprovalRiskLevel } from "./ipc-common";
 export type BuiltinToolPolicyAction = "allow" | "ask" | "deny";
 
 export interface BuiltinToolDefaultsDto {
-  fileRead: BuiltinToolPolicyAction;
-  fileList: BuiltinToolPolicyAction;
-  fileWrite: BuiltinToolPolicyAction;
-  fileEdit: BuiltinToolPolicyAction;
-  terminalExec: BuiltinToolPolicyAction;
-  terminalList: BuiltinToolPolicyAction;
-  terminalRead: BuiltinToolPolicyAction;
+  read: BuiltinToolPolicyAction;
+  write: BuiltinToolPolicyAction;
+  edit: BuiltinToolPolicyAction;
+  grep: BuiltinToolPolicyAction;
+  find: BuiltinToolPolicyAction;
+  exec: BuiltinToolPolicyAction;
+  terminals: BuiltinToolPolicyAction;
 }
 
 export type PolicyEffectKind = "allow" | "ask" | "deny";

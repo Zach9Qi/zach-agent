@@ -39,7 +39,7 @@ describe("StepTimeline 双模式展示、过程叙事流与审批卡归属收敛
         toolCalls: [
           {
             toolUseId: "tu-list",
-            toolName: "file_list",
+            toolName: "find",
             arguments: { path: "." },
             output: { content: [{ type: "text", text: "src/" }], isError: false },
             durationMs: 10,
@@ -47,7 +47,7 @@ describe("StepTimeline 双模式展示、过程叙事流与审批卡归属收敛
           },
           {
             toolUseId: "tu-r1",
-            toolName: "file_read",
+            toolName: "read",
             arguments: { path: "src/features/chat/StepTimeline.tsx" },
             output: { content: [{ type: "text", text: "1| export function StepTimeline" }], isError: false },
             durationMs: 15,
@@ -64,7 +64,7 @@ describe("StepTimeline 双模式展示、过程叙事流与审批卡归属收敛
         toolCalls: [
           {
             toolUseId: "tu-r2",
-            toolName: "file_read",
+            toolName: "read",
             arguments: { path: "src/features/chat/StepGroup.tsx" },
             output: { content: [{ type: "text", text: "1| export function StepGroup" }], isError: false },
             durationMs: 20,
@@ -80,11 +80,15 @@ describe("StepTimeline 双模式展示、过程叙事流与审批卡归属收敛
         toolCalls: [
           {
             toolUseId: "tu-edit",
-            toolName: "file_edit",
+            toolName: "edit",
             arguments: {
               path: "src/features/chat/StepGroup.tsx",
-              old_string: "if (totalSteps === 1) return true;\nreturn step.status === 'failed';",
-              new_string: "return true;",
+              edits: [
+                {
+                  old: "if (totalSteps === 1) return true;\nreturn step.status === 'failed';",
+                  new: "return true;",
+                },
+              ],
             },
             output: { content: [{ type: "text", text: "已替换 1 处" }], isError: false },
             durationMs: 8,
@@ -123,14 +127,14 @@ describe("StepTimeline 双模式展示、过程叙事流与审批卡归属收敛
     expect(Array.from(statsEl.children).map((el) => el.textContent)).toEqual(["+1", "-2"]);
   });
 
-  it("过程叙事流中 terminal_exec 运行中展开、成功离场后自动收起、失败保持展开，且始终尊重用户手动切换", async () => {
+  it("过程叙事流中 exec 运行中展开、成功离场后自动收起、失败保持展开，且始终尊重用户手动切换", async () => {
     const runningTerm: TimelineStep = {
       id: "pt:step:0",
       stepIndex: 0,
       toolCalls: [
         {
           toolUseId: "tu-ok-term",
-          toolName: "terminal_exec",
+          toolName: "exec",
           arguments: { command: "bun run lint" },
           liveOutput: { text: "checking...\n", truncated: false },
           status: "running",
@@ -154,9 +158,9 @@ describe("StepTimeline 双模式展示、过程叙事流与审批卡归属收敛
         toolCalls: [
           {
             toolUseId: "tu-ok-term",
-            toolName: "terminal_exec",
+            toolName: "exec",
             arguments: { command: "bun run lint" },
-            output: { content: [{ type: "text", text: "exit_code: 0\nstdout:\nok\n" }], isError: false },
+            output: { content: [{ type: "text", text: "exit 0\nok\n" }], isError: false },
             durationMs: 320,
             status: "completed",
           },
@@ -169,10 +173,10 @@ describe("StepTimeline 双模式展示、过程叙事流与审批卡归属收敛
         toolCalls: [
           {
             toolUseId: "tu-fail-term",
-            toolName: "terminal_exec",
+            toolName: "exec",
             arguments: { command: "bun run test" },
             output: {
-              content: [{ type: "text", text: "exit_code: 1\nstderr:\nAssertionError: failed\n" }],
+              content: [{ type: "text", text: "exit 1\nAssertionError: failed\n" }],
               isError: true,
             },
             durationMs: 680,
@@ -253,7 +257,7 @@ describe("StepTimeline 双模式展示、过程叙事流与审批卡归属收敛
         toolCalls: [
           {
             toolUseId: "tu-r",
-            toolName: "file_read",
+            toolName: "read",
             arguments: { path: "README.md" },
             durationMs: 10,
             status: "completed",
@@ -329,7 +333,7 @@ describe("StepTimeline 双模式展示、过程叙事流与审批卡归属收敛
         toolCalls: [
           {
             toolUseId: "tu-ex-1",
-            toolName: "file_list",
+            toolName: "find",
             arguments: { path: "." },
             output: { content: [{ type: "text", text: "src/" }], isError: false },
             durationMs: 5,
@@ -337,7 +341,7 @@ describe("StepTimeline 双模式展示、过程叙事流与审批卡归属收敛
           },
           {
             toolUseId: "tu-ex-2",
-            toolName: "file_read",
+            toolName: "read",
             arguments: { path: "src/app/App.tsx" },
             status: "running",
           },
@@ -359,7 +363,7 @@ describe("StepTimeline 双模式展示、过程叙事流与审批卡归属收敛
         toolCalls: [
           {
             toolUseId: "tu-ex-1",
-            toolName: "file_list",
+            toolName: "find",
             arguments: { path: "." },
             output: { content: [{ type: "text", text: "src/" }], isError: false },
             durationMs: 5,
@@ -367,7 +371,7 @@ describe("StepTimeline 双模式展示、过程叙事流与审批卡归属收敛
           },
           {
             toolUseId: "tu-ex-2",
-            toolName: "file_read",
+            toolName: "read",
             arguments: { path: "src/app/App.tsx" },
             output: { content: [{ type: "text", text: "1| ok" }], isError: false },
             durationMs: 8,
@@ -382,8 +386,8 @@ describe("StepTimeline 双模式展示、过程叙事流与审批卡归属收敛
         toolCalls: [
           {
             toolUseId: "tu-ex-edit",
-            toolName: "file_edit",
-            arguments: { path: "src/app/App.tsx", old_string: "a", new_string: "b" },
+            toolName: "edit",
+            arguments: { path: "src/app/App.tsx", edits: [{ old: "a", new: "b" }] },
             status: "running",
           },
         ],
@@ -468,14 +472,14 @@ describe("StepTimeline 双模式展示、过程叙事流与审批卡归属收敛
     expect(fullThinkRegion.querySelector("pre")).not.toBeNull();
     expect(fullThinkRegion).toHaveTextContent("第二行思考");
 
-    // 3) 过程流中被审批拒绝的 terminal_exec（card.status === "denied"）在 streaming 中不自动弹开重复报错详情。
+    // 3) 过程流中被审批拒绝的 exec（card.status === "denied"）在 streaming 中不自动弹开重复报错详情。
     const deniedStep: TimelineStep = {
       id: "dn:step:0",
       stepIndex: 0,
       toolCalls: [
         {
           toolUseId: "tu-dn",
-          toolName: "terminal_exec",
+          toolName: "exec",
           arguments: { command: "rm -rf /tmp/demo" },
           output: { content: [{ type: "text", text: "用户拒绝了本次工具调用" }], isError: true },
           status: "error",
@@ -488,7 +492,7 @@ describe("StepTimeline 双模式展示、过程叙事流与审批卡归属收敛
       runId: "dn",
       stepIndex: 0,
       toolUseId: "tu-dn",
-      toolName: "terminal_exec",
+      toolName: "exec",
       arguments: { command: "rm -rf /tmp/demo" },
       reason: "高危命令需确认",
       riskLevel: "high",
@@ -526,20 +530,20 @@ describe("StepTimeline 双模式展示、过程叙事流与审批卡归属收敛
       toolCalls: [
         {
           toolUseId: "tu-ok",
-          toolName: "file_list",
+          toolName: "find",
           arguments: { path: "." },
           durationMs: 20,
           status: "completed",
         },
         {
           toolUseId: "tu-denied-no-out",
-          toolName: "terminal_exec",
+          toolName: "exec",
           arguments: { command: "rm -rf /tmp/x" },
           status: "error",
         },
         {
           toolUseId: "tu-aborted",
-          toolName: "file_write",
+          toolName: "write",
           arguments: { path: "notes.md" },
           status: "cancelled",
         },
@@ -551,7 +555,7 @@ describe("StepTimeline 双模式展示、过程叙事流与审批卡归属收敛
       runId: "t53",
       stepIndex: 0,
       toolUseId: "tu-ok",
-      toolName: "file_list",
+      toolName: "find",
       arguments: { path: "." },
       reason: "默认策略",
       riskLevel: "medium",
@@ -563,7 +567,7 @@ describe("StepTimeline 双模式展示、过程叙事流与审批卡归属收敛
       runId: "t53",
       stepIndex: 0,
       toolUseId: "tu-denied-no-out",
-      toolName: "terminal_exec",
+      toolName: "exec",
       arguments: { command: "rm -rf /tmp/x" },
       reason: "高危命令",
       riskLevel: "high",
@@ -575,7 +579,7 @@ describe("StepTimeline 双模式展示、过程叙事流与审批卡归属收敛
       runId: "t53",
       stepIndex: 0,
       toolUseId: "tu-aborted",
-      toolName: "file_write",
+      toolName: "write",
       arguments: { path: "notes.md" },
       reason: "写入文件",
       riskLevel: "medium",
@@ -586,7 +590,7 @@ describe("StepTimeline 双模式展示、过程叙事流与审批卡归属收敛
       runId: "t53",
       stepIndex: 0,
       toolUseId: "tu-trailing-approved",
-      toolName: "file_read",
+      toolName: "read",
       arguments: { path: "README.md" },
       reason: "默认策略",
       riskLevel: "medium",
@@ -649,7 +653,7 @@ describe("StepTimeline 双模式展示、过程叙事流与审批卡归属收敛
       toolCalls: [
         {
           toolUseId: "tu-race-abort",
-          toolName: "terminal_exec",
+          toolName: "exec",
           arguments: { command: "cargo test" },
           startedAtMs: 1000,
           pausedAtMs: 1500,
@@ -657,7 +661,7 @@ describe("StepTimeline 双模式展示、过程叙事流与审批卡归属收敛
         },
         {
           toolUseId: "tu-race-deny",
-          toolName: "file_write",
+          toolName: "write",
           arguments: { path: "draft.md" },
           startedAtMs: 1000,
           pausedAtMs: 1600,
@@ -671,7 +675,7 @@ describe("StepTimeline 双模式展示、过程叙事流与审批卡归属收敛
       runId: "t53-race",
       stepIndex: 0,
       toolUseId: "tu-race-abort",
-      toolName: "terminal_exec",
+      toolName: "exec",
       arguments: { command: "cargo test" },
       reason: "终端命令需审批",
       riskLevel: "medium",
@@ -682,7 +686,7 @@ describe("StepTimeline 双模式展示、过程叙事流与审批卡归属收敛
       runId: "t53-race",
       stepIndex: 0,
       toolUseId: "tu-race-deny",
-      toolName: "file_write",
+      toolName: "write",
       arguments: { path: "draft.md" },
       reason: "写入需审批",
       riskLevel: "medium",

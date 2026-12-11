@@ -300,11 +300,13 @@ fn sync_preset_profile_and_policy_inputs_reject_unknown_and_removed_fields() {
     assert!(
         serde_json::from_value::<SaveSecurityPolicyInput>(json!({
             "builtinDefaults": {
-                "fileRead": "allow",
-                "fileList": "allow",
-                "fileWrite": "ask",
-                "fileEdit": "ask",
-                "terminalExec": "ask"
+                "read": "allow",
+                "write": "ask",
+                "edit": "ask",
+                "grep": "allow",
+                "find": "allow",
+                "exec": "ask",
+                "terminals": "allow"
             },
             "customRules": [],
             "deniedPathPatterns": [],

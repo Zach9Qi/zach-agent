@@ -42,7 +42,7 @@ fn workspace_assembly_follows_turn_shell_snapshot() {
     let terminal_of = |tools: &[Arc<dyn Tool>]| {
         tools
             .iter()
-            .find(|tool| tool.definition().name == "terminal_exec")
+            .find(|tool| tool.definition().name == "exec")
             .map(|tool| tool.definition().description)
     };
 
@@ -101,14 +101,14 @@ fn terminal_shell_assembly_git_bash_uses_posix_syntax_and_allows_git_status_poli
         .into_owned();
     let allow_git_policy = PersistentPolicyConfig {
         builtin_defaults: BuiltinToolDefaultsDto {
-            terminal_exec: BuiltinToolPolicyActionDto::Ask,
+            exec: BuiltinToolPolicyActionDto::Ask,
             ..BuiltinToolDefaultsDto::default()
         },
         custom_rules: vec![CustomPolicyRuleDto {
             id: "allow-git-status".into(),
             effect: PolicyEffectKindDto::Allow,
             risk_level: None,
-            tool_name: Some("terminal_exec".into()),
+            tool_name: Some("exec".into()),
             workspace_boundary: WorkspaceBoundaryDto::Any,
             path_pattern: None,
             command_pattern: Some("git status*".into()),
@@ -126,17 +126,17 @@ fn terminal_shell_assembly_git_bash_uses_posix_syntax_and_allows_git_status_poli
     .expect("Git Bash 装配失败");
     let git_term_def = git_tools
         .iter()
-        .find(|t| t.definition().name == "terminal_exec")
+        .find(|t| t.definition().name == "exec")
         .expect("应装配 terminal_exec")
         .definition();
     assert!(git_term_def.description.contains("Git Bash"));
-    assert!(git_term_def.description.contains("正斜杠"));
+    assert!(git_term_def.description.contains("forward slashes"));
     assert_eq!(git_engine.config().command_syntax, ShellSyntax::Posix);
     let git_status_call = ToolCallContext {
         session_id: "s-a8".into(),
         step_index: 0,
         tool_use_id: "tu-git-1".into(),
-        tool_name: "terminal_exec".into(),
+        tool_name: "exec".into(),
         arguments: json!({ "command": "git status --short" }),
     };
     assert_eq!(
@@ -155,11 +155,7 @@ async fn terminal_shell_preference_git_bash_aligns_description_and_approval_key_
         .to_string_lossy()
         .into_owned();
     let (base_url, recorded_reqs) = spawn_sse_server(vec![
-        anthropic_sse_tool_use(
-            "tu_git_always",
-            "terminal_exec",
-            json!({ "command": "git status" }),
-        ),
+        anthropic_sse_tool_use("tu_git_always", "exec", json!({ "command": "git status" })),
         anthropic_sse_text("git turn done"),
     ])
     .await;
@@ -183,7 +179,7 @@ async fn terminal_shell_preference_git_bash_aligns_description_and_approval_key_
     runtime
         .save_security_policy(SaveSecurityPolicyInput {
             builtin_defaults: BuiltinToolDefaultsDto {
-                terminal_exec: BuiltinToolPolicyActionDto::Ask,
+                exec: BuiltinToolPolicyActionDto::Ask,
                 ..BuiltinToolDefaultsDto::default()
             },
             custom_rules: Vec::new(),
@@ -227,7 +223,7 @@ async fn terminal_shell_preference_git_bash_aligns_description_and_approval_key_
             .as_array()
             .unwrap()
             .iter()
-            .find(|t| t["name"] == "terminal_exec")
+            .find(|t| t["name"] == "exec")
             .and_then(|t| t["description"].as_str())
             .expect("应向模型下发 terminal_exec");
         assert!(
@@ -241,7 +237,7 @@ async fn terminal_shell_preference_git_bash_aligns_description_and_approval_key_
         &canonical_ws,
         &PersistentPolicyConfig {
             builtin_defaults: BuiltinToolDefaultsDto {
-                terminal_exec: BuiltinToolPolicyActionDto::Ask,
+                exec: BuiltinToolPolicyActionDto::Ask,
                 ..BuiltinToolDefaultsDto::default()
             },
             custom_rules: Vec::new(),
@@ -255,7 +251,7 @@ async fn terminal_shell_preference_git_bash_aligns_description_and_approval_key_
         session_id: ack1.session_id.clone(),
         step_index: 1,
         tool_use_id: "tu-check".into(),
-        tool_name: "terminal_exec".into(),
+        tool_name: "exec".into(),
         arguments: json!({ "command": "git status -s" }),
     };
     let git_hook = SessionApprovalHook::new(
@@ -294,7 +290,7 @@ async fn terminal_shell_preference_windows_powershell_falls_back_b1_allow_rule_t
     let ws = tmp.workspace("ws");
     let b1_bypass = r#"git status "x\" ; Remove-Item -Recurse src ; #""#;
     let (base_url, recorded_reqs) = spawn_sse_server(vec![
-        anthropic_sse_tool_use("tu_ps_b1", "terminal_exec", json!({ "command": b1_bypass })),
+        anthropic_sse_tool_use("tu_ps_b1", "exec", json!({ "command": b1_bypass })),
         anthropic_sse_text("ps b1 turn done"),
     ])
     .await;
@@ -318,14 +314,14 @@ async fn terminal_shell_preference_windows_powershell_falls_back_b1_allow_rule_t
     runtime
         .save_security_policy(SaveSecurityPolicyInput {
             builtin_defaults: BuiltinToolDefaultsDto {
-                terminal_exec: BuiltinToolPolicyActionDto::Ask,
+                exec: BuiltinToolPolicyActionDto::Ask,
                 ..BuiltinToolDefaultsDto::default()
             },
             custom_rules: vec![CustomPolicyRuleDto {
                 id: "allow-git-status".into(),
                 effect: PolicyEffectKindDto::Allow,
                 risk_level: None,
-                tool_name: Some("terminal_exec".into()),
+                tool_name: Some("exec".into()),
                 workspace_boundary: WorkspaceBoundaryDto::Any,
                 path_pattern: None,
                 command_pattern: Some("git status*".into()),
@@ -369,7 +365,7 @@ async fn terminal_shell_preference_windows_powershell_falls_back_b1_allow_rule_t
         .as_array()
         .unwrap()
         .iter()
-        .find(|t| t["name"] == "terminal_exec")
+        .find(|t| t["name"] == "exec")
         .and_then(|t| t["description"].as_str())
         .expect("应向模型下发 terminal_exec");
     assert!(
@@ -394,7 +390,7 @@ async fn terminal_shell_preference_git_bash_executes_command_end_to_end_on_windo
     let (live_url, _) = spawn_sse_server(vec![
         anthropic_sse_tool_use(
             "tu_live_git",
-            "terminal_exec",
+            "exec",
             json!({ "command": r#"printf '%s' "gitbash-live-ok""# }),
         ),
         anthropic_sse_text("live gitbash done"),

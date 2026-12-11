@@ -45,7 +45,7 @@ describe("App 桌面工作台：流式步骤归并、兜底去重与进度指标
       type: "tool_call_started",
       stepIndex: 0,
       toolUseId: "tu-a",
-      toolName: "file_read",
+      toolName: "read",
       arguments: { path: "src/app/App.tsx" },
     });
     harness.emit("run-1", {
@@ -54,7 +54,7 @@ describe("App 桌面工作台：流式步骤归并、兜底去重与进度指标
       type: "tool_call_finished",
       stepIndex: 0,
       toolUseId: "tu-a",
-      toolName: "file_read",
+      toolName: "read",
       output: { content: [{ type: "text", text: "1| ok" }], isError: false },
       durationMs: 5,
     });
@@ -202,7 +202,7 @@ describe("App 桌面工作台：流式步骤归并、兜底去重与进度指标
       type: "tool_call_started",
       stepIndex: 0,
       toolUseId: "tu-fb",
-      toolName: "file_read",
+      toolName: "read",
       arguments: { path: "a.rs" },
     });
     harness.emit("run-1", {
@@ -211,7 +211,7 @@ describe("App 桌面工作台：流式步骤归并、兜底去重与进度指标
       type: "tool_call_finished",
       stepIndex: 0,
       toolUseId: "tu-fb",
-      toolName: "file_read",
+      toolName: "read",
       output: { content: [{ type: "text", text: "1| ok" }], isError: false },
       durationMs: 6,
     });
@@ -244,7 +244,7 @@ describe("App 桌面工作台：流式步骤归并、兜底去重与进度指标
             toolCalls: [
               {
                 toolUseId: "tu-fb",
-                toolName: "file_read",
+                toolName: "read",
                 arguments: { path: "a.rs", api_key: "[REDACTED]" },
                 output: { content: [{ type: "text", text: "1| ok" }], isError: false },
                 status: "completed",
@@ -285,7 +285,7 @@ describe("App 桌面工作台：流式步骤归并、兜底去重与进度指标
       type: "tool_call_started",
       stepIndex: 0,
       toolUseId: "tu-cut",
-      toolName: "terminal_exec",
+      toolName: "exec",
       arguments: { command: "sleep 60" },
     });
     harness.emit("run-2", {
@@ -311,7 +311,7 @@ describe("App 桌面工作台：流式步骤归并、兜底去重与进度指标
             toolCalls: [
               {
                 toolUseId: "tu-cut",
-                toolName: "terminal_exec",
+                toolName: "exec",
                 arguments: { command: "sleep 60", api_key: "[REDACTED]" },
                 status: "completed",
               },
@@ -625,7 +625,7 @@ describe("App 桌面工作台：流式步骤归并、兜底去重与进度指标
         type: "tool_call_started",
         stepIndex: 0,
         toolUseId: "tu-live-app",
-        toolName: "terminal_exec",
+        toolName: "exec",
         arguments: { command: "cargo test" },
       });
       await waitFor(() => {
@@ -639,7 +639,7 @@ describe("App 桌面工作台：流式步骤归并、兜底去重与进度指标
         type: "approval_requested",
         stepIndex: 0,
         toolUseId: "tu-live-app",
-        toolName: "terminal_exec",
+        toolName: "exec",
         arguments: { command: "cargo test" },
         reason: "执行测试需审批",
         riskLevel: "medium",

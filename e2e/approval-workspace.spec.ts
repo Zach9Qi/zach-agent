@@ -177,7 +177,7 @@ for (const scheme of DUAL_SCHEMES) {
         page.getByRole("button", { name: "当前工作区：C:\\work\\zach-agent" }),
       ).toBeDisabled();
 
-      // 0) 常规 file_list（path: "." + 后端默认回退黑话）：统一标题动词为“列出”、过滤黑话、还原工作区目录路径、整卡中性静谧。
+      // 0) 常规 find（path: "." + 后端默认回退黑话）：还原工作区目录路径、过滤黑话、整卡中性静谧。
       await emitMockEvent(page, "run-app", {
         sessionId: "sess-app",
         runId: "run-app",
@@ -185,7 +185,7 @@ for (const scheme of DUAL_SCHEMES) {
         type: "tool_call_started",
         stepIndex: 0,
         toolUseId: "tu-list",
-        toolName: "file_list",
+        toolName: "find",
         arguments: { path: "." },
       });
       await emitMockEvent(page, "run-app", {
@@ -195,15 +195,15 @@ for (const scheme of DUAL_SCHEMES) {
         type: "approval_requested",
         stepIndex: 0,
         toolUseId: "tu-list",
-        toolName: "file_list",
+        toolName: "find",
         arguments: { path: "." },
-        reason: "工具 `file_list` 未命中任何放行规则，按默认策略需人工审批",
+        reason: "工具 `find` 未命中任何放行规则，按默认策略需人工审批",
         riskLevel: "medium",
       });
 
       const listCard = transcript.locator('[data-approval-card="tu-list"]');
       await expect(listCard).toBeVisible();
-      await expect(listCard).toContainText("请求列出目录");
+      await expect(listCard).toContainText("请求查找工作区文件");
       await expect(listCard).not.toContainText("普通风险");
       await expect(listCard).not.toContainText("未命中任何放行规则");
       await expect(listCard).toContainText("C:\\work\\zach-agent");
@@ -228,7 +228,7 @@ for (const scheme of DUAL_SCHEMES) {
         type: "tool_call_finished",
         stepIndex: 0,
         toolUseId: "tu-list",
-        toolName: "file_list",
+        toolName: "find",
         output: { content: [{ type: "text", text: "Cargo.toml\ndocs/\nsrc/" }], isError: false },
         durationMs: 18,
       });
@@ -239,7 +239,7 @@ for (const scheme of DUAL_SCHEMES) {
         type: "tool_call_started",
         stepIndex: 0,
         toolUseId: "tu-read-cargo",
-        toolName: "file_read",
+        toolName: "read",
         arguments: { path: "Cargo.toml" },
       });
       await emitMockEvent(page, "run-app", {
@@ -249,7 +249,7 @@ for (const scheme of DUAL_SCHEMES) {
         type: "tool_call_finished",
         stepIndex: 0,
         toolUseId: "tu-read-cargo",
-        toolName: "file_read",
+        toolName: "read",
         output: { content: [{ type: "text", text: "[workspace]" }], isError: false },
         durationMs: 5,
       });
@@ -265,7 +265,7 @@ for (const scheme of DUAL_SCHEMES) {
         type: "approval_requested",
         stepIndex: 0,
         toolUseId: "tu-normal",
-        toolName: "terminal_exec",
+        toolName: "exec",
         arguments: { command: longCommand, cwd: "C:\\work\\zach-agent" },
         reason: "执行终端命令需要用户审批",
         riskLevel: "medium",
@@ -309,7 +309,7 @@ for (const scheme of DUAL_SCHEMES) {
         type: "approval_requested",
         stepIndex: 0,
         toolUseId: "tu-high",
-        toolName: "file_read",
+        toolName: "read",
         arguments: { path: outsidePath },
         reason: "目标路径位于当前会话工作区之外，需高风险审批",
         riskLevel: "high",
@@ -345,7 +345,7 @@ for (const scheme of DUAL_SCHEMES) {
         type: "tool_call_started",
         stepIndex: 0,
         toolUseId: "tu-denied-row",
-        toolName: "terminal_exec",
+        toolName: "exec",
         arguments: { command: "rm -rf /tmp/demo" },
       });
       await emitMockEvent(page, "run-app", {
@@ -355,7 +355,7 @@ for (const scheme of DUAL_SCHEMES) {
         type: "approval_requested",
         stepIndex: 0,
         toolUseId: "tu-denied-row",
-        toolName: "terminal_exec",
+        toolName: "exec",
         arguments: { command: "rm -rf /tmp/demo" },
         reason: "删除命令需高风险确认",
         riskLevel: "high",
@@ -371,7 +371,7 @@ for (const scheme of DUAL_SCHEMES) {
         type: "tool_call_finished",
         stepIndex: 0,
         toolUseId: "tu-denied-row",
-        toolName: "terminal_exec",
+        toolName: "exec",
         output: { content: [{ type: "text", text: "用户拒绝了本次工具调用" }], isError: true },
         durationMs: 2,
       });
@@ -379,7 +379,7 @@ for (const scheme of DUAL_SCHEMES) {
         transcript.locator('[data-timeline-row="tool"]', { hasText: "rm -rf /tmp/demo" }).locator("> p"),
       ).toHaveText("用户拒绝了本次工具调用");
 
-      // 2.5) file_edit 审批卡：路径下方呈现 diff 变更预览，获批后直接退场不留大 diff 框。
+      // 2.5) edit 审批卡：路径下方呈现 diff 变更预览，获批后直接退场不留大 diff 框。
       await emitMockEvent(page, "run-app", {
         sessionId: "sess-app",
         runId: "run-app",
@@ -387,11 +387,10 @@ for (const scheme of DUAL_SCHEMES) {
         type: "approval_requested",
         stepIndex: 0,
         toolUseId: "tu-edit",
-        toolName: "file_edit",
+        toolName: "edit",
         arguments: {
           path: "src/features/chat/ApprovalCard.tsx",
-          old_string: 'return "请求列举目录";',
-          new_string: 'return "请求列出目录";',
+          edits: [{ old: 'return "请求列举目录";', new: 'return "请求列出目录";' }],
         },
         reason: "编辑工作区内源码文件需要确认",
         riskLevel: "medium",
@@ -414,7 +413,7 @@ for (const scheme of DUAL_SCHEMES) {
         type: "approval_requested",
         stepIndex: 0,
         toolUseId: "tu-abort",
-        toolName: "file_write",
+        toolName: "write",
         arguments: { path: "C:\\work\\zach-agent\\notes.md" },
         reason: "写入文件需要审批",
         riskLevel: "medium",

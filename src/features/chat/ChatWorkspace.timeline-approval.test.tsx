@@ -21,7 +21,7 @@ describe("ChatWorkspace 步骤时间轴联动、审批卡归步与错误收口",
           runId: "run-1",
           stepIndex: 0,
           toolUseId: "tu-1",
-          toolName: "terminal_exec",
+          toolName: "exec",
           arguments: { command: "git status" },
           reason: "需确认",
           riskLevel: "medium",
@@ -32,7 +32,7 @@ describe("ChatWorkspace 步骤时间轴联动、审批卡归步与错误收口",
           runId: "run-1",
           stepIndex: 0,
           toolUseId: "tu-2",
-          toolName: "file_read",
+          toolName: "read",
           arguments: { path: "/etc/hosts" },
           reason: "越界读取",
           riskLevel: "high",
@@ -114,7 +114,7 @@ describe("ChatWorkspace 步骤时间轴联动、审批卡归步与错误收口",
               toolCalls: [
                 {
                   toolUseId: "tu-approval",
-                  toolName: "terminal_exec",
+                  toolName: "exec",
                   arguments: { command: "cargo test" },
                   status: "running",
                 },
@@ -130,7 +130,7 @@ describe("ChatWorkspace 步骤时间轴联动、审批卡归步与错误收口",
           runId: "run-live-metrics",
           stepIndex: 0,
           toolUseId: "tu-approval",
-          toolName: "terminal_exec",
+          toolName: "exec",
           arguments: { command: "cargo test" },
           reason: "执行测试命令需确认",
           riskLevel: "medium",
@@ -232,7 +232,7 @@ describe("ChatWorkspace 步骤时间轴联动、审批卡归步与错误收口",
               toolCalls: [
                 {
                   toolUseId: "tu-in-step",
-                  toolName: "terminal_exec",
+                  toolName: "exec",
                   arguments: { command: "cargo test" },
                   status: "running",
                 },
@@ -248,7 +248,7 @@ describe("ChatWorkspace 步骤时间轴联动、审批卡归步与错误收口",
           runId: "run-2",
           stepIndex: 1,
           toolUseId: "tu-in-step",
-          toolName: "terminal_exec",
+          toolName: "exec",
           arguments: { command: "cargo test" },
           reason: "步骤内审批",
           riskLevel: "medium",
@@ -259,7 +259,7 @@ describe("ChatWorkspace 步骤时间轴联动、审批卡归步与错误收口",
           runId: "run-2",
           stepIndex: 0,
           toolUseId: "tu-turn-fallback",
-          toolName: "file_read",
+          toolName: "read",
           arguments: { path: "/etc/hosts" },
           reason: "同轮尚未建步兜底",
           riskLevel: "high",
@@ -270,7 +270,7 @@ describe("ChatWorkspace 步骤时间轴联动、审批卡归步与错误收口",
           runId: "run-orphan",
           stepIndex: 0,
           toolUseId: "tu-orphan",
-          toolName: "file_write",
+          toolName: "write",
           arguments: { path: "/tmp/a.txt" },
           reason: "跨轮孤立审批",
           riskLevel: "high",
@@ -319,7 +319,7 @@ describe("ChatWorkspace 步骤时间轴联动、审批卡归步与错误收口",
               id: "r-max:step:0",
               stepIndex: 0,
               text: "步 1 文本",
-              toolCalls: [{ toolUseId: "t0", toolName: "file_read", arguments: { path: "a.rs" }, status: "completed" }],
+              toolCalls: [{ toolUseId: "t0", toolName: "read", arguments: { path: "a.rs" }, status: "completed" }],
               status: "completed",
             },
             {
@@ -329,9 +329,9 @@ describe("ChatWorkspace 步骤时间轴联动、审批卡归步与错误收口",
               toolCalls: [
                 {
                   toolUseId: "t1",
-                  toolName: "terminal_exec",
+                  toolName: "exec",
                   arguments: { command: "cargo test" },
-                  output: { content: [{ type: "text", text: "exit_code: 1" }], isError: true },
+                  output: { content: [{ type: "text", text: "exit 1" }], isError: true },
                   status: "error",
                 },
               ],
@@ -362,7 +362,7 @@ describe("ChatWorkspace 步骤时间轴联动、审批卡归步与错误收口",
   });
 
 
-  it("T-051 透传 workspaceRoot 还原 file_list 目录路径，并在审批收敛后恢复输入舱默认占位符与实心停止按钮", () => {
+  it("T-051 透传 workspaceRoot 还原 find 目录路径，并在审批收敛后恢复输入舱默认占位符与实心停止按钮", () => {
     const step: ChatMessage = {
       id: "a-ws",
       role: "assistant",
@@ -376,7 +376,7 @@ describe("ChatWorkspace 步骤时间轴联动、审批卡归步与错误收口",
           toolCalls: [
             {
               toolUseId: "tu-list",
-              toolName: "file_list",
+              toolName: "find",
               arguments: { path: "." },
               status: "running",
             },
@@ -390,9 +390,9 @@ describe("ChatWorkspace 步骤时间轴联动、审批卡归步与错误收口",
       runId: "run-ws",
       stepIndex: 0,
       toolUseId: "tu-list",
-      toolName: "file_list",
+      toolName: "find",
       arguments: { path: "." },
-      reason: "工具 `file_list` 未命中任何放行规则，按默认策略需人工审批",
+      reason: "工具 `find` 未命中任何放行规则，按默认策略需人工审批",
       riskLevel: "medium",
       status: "pending",
     };
@@ -404,7 +404,7 @@ describe("ChatWorkspace 步骤时间轴联动、审批卡归步与错误收口",
       approvals: [pendingCard],
     });
 
-    const card = screen.getByRole("group", { name: "请求列出目录" });
+    const card = screen.getByRole("group", { name: "请求查找工作区文件" });
     expect(card.querySelector("pre")).toHaveTextContent("C:\\work\\zach-agent");
     expect(within(card).queryByText(/未命中任何放行规则/)).toBeNull();
     expect(screen.getByLabelText("输入消息")).toHaveAttribute("placeholder", "请先处理上方审批请求");
@@ -574,7 +574,7 @@ describe("ChatWorkspace 步骤时间轴联动、审批卡归步与错误收口",
     expect(orphanDenied).toHaveTextContent("已拒绝：用户拒绝");
   });
 
-  it("含报错工具的失败步：多行工具同文错误完整不截断单处展示，terminal_exec 退出码与拒绝审批不吞掉步级错误", () => {
+  it("含报错工具的失败步：多行工具同文错误完整不截断单处展示，exec 退出码与拒绝审批不吞掉步级错误", () => {
     const multiLineMessage = "第一行错误原因\n第二行完整细节";
     const { rerender } = renderWorkspace({
       messages: [
@@ -594,7 +594,7 @@ describe("ChatWorkspace 步骤时间轴联动、审批卡归步与错误收口",
               toolCalls: [
                 {
                   toolUseId: "tu-multi-err",
-                  toolName: "file_write",
+                  toolName: "write",
                   arguments: { path: "out.txt" },
                   status: "error",
                   output: {
@@ -617,7 +617,7 @@ describe("ChatWorkspace 步骤时间轴联动、审批卡归步与错误收口",
     expect(screen.getAllByRole("alert")).toHaveLength(1);
     expect(screen.queryByText(/模型服务请求失败/)).toBeNull();
 
-    // terminal_exec 规范出参仅渲染“退出码 1”时，输入舱保留单处步级错误横幅，绝不吞掉“上游返回 503”。
+    // exec 规范出参仅渲染“退出码 1”时，输入舱保留单处步级错误横幅，绝不吞掉“上游返回 503”。
     rerender(
       <ChatWorkspace
         isDesktop
@@ -645,11 +645,11 @@ describe("ChatWorkspace 步骤时间轴联动、审批卡归步与错误收口",
                           toolCalls: [
                             {
                               toolUseId: "tu-term-err",
-                              toolName: "terminal_exec",
+                              toolName: "exec",
                               arguments: { command: "curl api" },
                               status: "error",
                               output: {
-                                content: [{ type: "text", text: "exit_code: 1\nstderr:\n上游返回 503" }],
+                                content: [{ type: "text", text: "exit 1\n上游返回 503" }],
                                 isError: true,
                               },
                             },
@@ -699,7 +699,7 @@ describe("ChatWorkspace 步骤时间轴联动、审批卡归步与错误收口",
                           toolCalls: [
                             {
                               toolUseId: "tu-denied-err",
-                              toolName: "file_write",
+                              toolName: "write",
                               arguments: { path: "a.txt" },
                               status: "error",
                             },
@@ -722,7 +722,7 @@ describe("ChatWorkspace 步骤时间轴联动、审批卡归步与错误收口",
                       runId: "run-err-3",
                       stepIndex: 0,
                       toolUseId: "tu-denied-err",
-                      toolName: "file_write",
+                      toolName: "write",
                       arguments: { path: "a.txt" },
                       reason: "写入工作区外",
                       riskLevel: "medium",

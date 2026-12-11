@@ -33,40 +33,40 @@ fn three_turn_rewind_replies() -> Vec<MockReply> {
     vec![
         MockReply::sse(anthropic_sse_tool_use(
             "t1_edit",
-            "file_edit",
-            json!({ "path": "notes.txt", "old_string": "orig-v1", "new_string": "turn1-v2" }),
+            "edit",
+            json!({ "path": "notes.txt", "edits": [{ "old": "orig-v1", "new": "turn1-v2" }] }),
         )),
         MockReply::sse(anthropic_sse_tool_use(
             "t1_write",
-            "file_write",
+            "write",
             json!({ "path": "nested/sub/created.txt", "content": "created-in-t1" }),
         )),
         MockReply::sse(anthropic_sse_tool_use(
             "t1_term",
-            "terminal_exec",
+            "exec",
             json!({ "command": "echo turn1-ok" }),
         )),
         MockReply::sse(anthropic_sse_text("第 1 轮完成")),
         MockReply::sse(anthropic_sse_tool_use(
             "t2_edit",
-            "file_edit",
-            json!({ "path": "notes.txt", "old_string": "turn1-v2", "new_string": "turn2-v3" }),
+            "edit",
+            json!({ "path": "notes.txt", "edits": [{ "old": "turn1-v2", "new": "turn2-v3" }] }),
         )),
         MockReply::sse(anthropic_sse_tool_use(
             "t2_big",
-            "file_write",
+            "write",
             json!({ "path": "big.bin", "content": "overwritten-small" }),
         )),
         MockReply::sse(anthropic_sse_text("第 2 轮完成")),
         MockReply::sse(anthropic_sse_tool_use(
             "t3_write",
-            "file_write",
+            "write",
             json!({ "path": "w2_dir/added.txt", "content": "added-in-ws2" }),
         )),
         MockReply::sse(anthropic_sse_tool_use(
             "t3_edit",
-            "file_edit",
-            json!({ "path": "w2_file.txt", "old_string": "w2-orig", "new_string": "w2-mod" }),
+            "edit",
+            json!({ "path": "w2_file.txt", "edits": [{ "old": "w2-orig", "new": "w2-mod" }] }),
         )),
         MockReply::sse(anthropic_sse_text("第 3 轮完成")),
     ]
@@ -101,9 +101,9 @@ async fn setup_three_turn_cross_workspace_session(tmp: &TempDir) -> ThreeTurnRew
         custom_rules: Vec::new(),
         denied_path_patterns: runtime.get_security_policy().denied_path_patterns,
     };
-    policy_in.builtin_defaults.file_write = BuiltinToolPolicyActionDto::Allow;
-    policy_in.builtin_defaults.file_edit = BuiltinToolPolicyActionDto::Allow;
-    policy_in.builtin_defaults.terminal_exec = BuiltinToolPolicyActionDto::Allow;
+    policy_in.builtin_defaults.write = BuiltinToolPolicyActionDto::Allow;
+    policy_in.builtin_defaults.edit = BuiltinToolPolicyActionDto::Allow;
+    policy_in.builtin_defaults.exec = BuiltinToolPolicyActionDto::Allow;
     runtime
         .save_security_policy(policy_in.clone())
         .await
@@ -372,7 +372,7 @@ async fn rewind_blocks_on_denied_pattern_without_truncation_and_restores_first_t
     let _ = fx.runtime.session_approvals().insert_grant(
         &fx.sid,
         &fx.canonical_ws2,
-        SessionAlwaysGrant::WorkspacePathTool("file_write".into()),
+        SessionAlwaysGrant::WorkspacePathTool("write".into()),
     );
     assert!(fx.runtime.session_approvals().has_any_for_session(&fx.sid));
 
@@ -548,7 +548,7 @@ async fn snapshot_flush_failure_surfaces_as_run_failed_instead_of_silent_complet
         custom_rules: Vec::new(),
         denied_path_patterns: runtime.get_security_policy().denied_path_patterns,
     };
-    policy_in.builtin_defaults.file_write = BuiltinToolPolicyActionDto::Allow;
+    policy_in.builtin_defaults.write = BuiltinToolPolicyActionDto::Allow;
     runtime.save_security_policy(policy_in).await.unwrap();
 
     configure_mock(
@@ -556,7 +556,7 @@ async fn snapshot_flush_failure_surfaces_as_run_failed_instead_of_silent_complet
         vec![
             MockReply::sse(anthropic_sse_tool_use(
                 "tu_w",
-                "file_write",
+                "write",
                 json!({ "path": "hello.txt", "content": "hi" }),
             )),
             MockReply::sse(anthropic_sse_text("不会到达")),
@@ -620,7 +620,7 @@ async fn rewind_nested_parent_to_child_workspace_preserves_original_relative_den
         custom_rules: Vec::new(),
         denied_path_patterns: runtime.get_security_policy().denied_path_patterns,
     };
-    policy_in.builtin_defaults.file_edit = BuiltinToolPolicyActionDto::Allow;
+    policy_in.builtin_defaults.edit = BuiltinToolPolicyActionDto::Allow;
     policy_in.denied_path_patterns.push("private/**".into());
     runtime
         .save_security_policy(policy_in)
@@ -632,21 +632,19 @@ async fn rewind_nested_parent_to_child_workspace_preserves_original_relative_den
         vec![
             MockReply::sse(anthropic_sse_tool_use(
                 "nested_t1",
-                "file_edit",
+                "edit",
                 json!({
                     "path": "sub/private/a.txt",
-                    "old_string": "parent-orig",
-                    "new_string": "parent-edited"
+                    "edits": [{ "old": "parent-orig", "new": "parent-edited" }]
                 }),
             )),
             MockReply::sse(anthropic_sse_text("父工作区写入完成")),
             MockReply::sse(anthropic_sse_tool_use(
                 "nested_t2",
-                "file_edit",
+                "edit",
                 json!({
                     "path": "b.txt",
-                    "old_string": "child-orig",
-                    "new_string": "child-edited"
+                    "edits": [{ "old": "child-orig", "new": "child-edited" }]
                 }),
             )),
             MockReply::sse(anthropic_sse_text("子工作区写入完成")),

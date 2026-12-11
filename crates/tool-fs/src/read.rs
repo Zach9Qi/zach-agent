@@ -1,482 +1,583 @@
-//! `file_read` 内置工具：有界分块流式读取文本文件，拒绝目录与二进制/非 UTF-8 文件，
-//! 严格保证含行号前缀与截断提示的最终输出 ≤ 65536 字节（64 KiB）。
-
 use std::fs::File;
 use std::io::Read;
 use std::path::Path;
 use std::sync::Arc;
 
 use agent_core::{
-    BoxFuture, CancelToken, CoreError, PathArgAccess, PathArgSpec, SessionAlwaysScope, Tool,
-    ToolCallContext, ToolDefinition, ToolOutput, ToolPolicyMetadata,
+    CancelToken, CoreError, ImageSource, PathArgAccess, PathArgSpec, SessionAlwaysScope, Tool,
+    ToolCallContext, ToolDefinition, ToolOutput, ToolPolicyMetadata, ToolProgress,
+    ToolResultContent, tokens_from_char_counts,
 };
+use base64::Engine as _;
 use serde_json::json;
-use workspace_sandbox::SandboxError;
 
-use crate::sandbox::{
-    FsSandbox, FsSandboxConfig, err_text, ok_text, optional_positive_usize, parse_object,
-    required_string, run_blocking_cancellable,
+use crate::helpers::{
+    count_char_classes, display_rel_or_abs, err_text, ok_text, optional_positive_usize,
+    parse_object, reject_unknown_keys, required_string, run_blocking_cancellable,
+    truncate_single_line_chars,
 };
-use crate::{DEFAULT_READ_LIMIT, MAX_READ_LIMIT, MAX_READ_OUTPUT_BYTES, TOOL_FILE_READ};
+use crate::sandbox::FsSandbox;
+use crate::{FsSandboxConfig, SandboxError, TOOL_READ};
 
-/// 流式分块读取使用的固定缓冲大小（8 KiB），杜绝无界 `BufRead::read_line` 导致的超长单行 OOM。
-const READ_CHUNK_BYTES: usize = 8 * 1024;
-/// UTF-8 单字符最长为 4 字节，保留最多 3 字节跨块残片空间。
-const UTF8_MAX_CARRY_BYTES: usize = 4;
+/// `read` 单次默认最大行数。
+pub const DEFAULT_READ_MAX_LINES: usize = 2000;
+/// `read` 单次文本返回最大字节上限（32 KiB）。
+pub const DEFAULT_READ_MAX_BYTES: usize = 32 * 1024;
+/// `read` 单次文本返回最大估算 Token 上限（与 `exec` 及 `micro_prune` 对齐）。
+pub const DEFAULT_READ_MAX_TOKENS: u64 = 10_000;
+/// 单行最大保留字符数，超出截断并提示省略字符数。
+pub const READ_MAX_LINE_CHARS: usize = 2000;
+/// 支持读取的图片最大字节数（5 MiB）。
+pub const MAX_IMAGE_FILE_BYTES: usize = 5 * 1024 * 1024;
 
-/// 读取工作区文本文件的内置工具。
-#[derive(Debug, Clone)]
-pub struct FileReadTool {
+const READ_CHUNK_BYTES: usize = 16 * 1024;
+
+/// 读取工作区文本文件（带行号、分页与双上限）或常见图片（PNG/JPEG/WebP/GIF）。
+pub struct ReadTool {
     sandbox: Arc<FsSandbox>,
 }
 
-impl FileReadTool {
-    /// 以独立配置构造 `file_read` 工具实例。
-    pub fn new(config: FsSandboxConfig) -> Result<Self, SandboxError> {
-        Ok(Self {
-            sandbox: Arc::new(FsSandbox::new(config)?),
-        })
-    }
-
-    pub(crate) fn from_sandbox(sandbox: Arc<FsSandbox>) -> Self {
-        Self { sandbox }
-    }
-
-    /// 返回 `file_read` 的声明式审批策略元数据。
-    #[must_use]
-    pub fn policy_metadata_spec() -> ToolPolicyMetadata {
-        ToolPolicyMetadata::declared(
-            vec![PathArgSpec::required("path", PathArgAccess::Read)],
-            Vec::new(),
-            SessionAlwaysScope::WorkspacePath,
-        )
+impl std::fmt::Debug for ReadTool {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ReadTool").finish_non_exhaustive()
     }
 }
 
-impl Tool for FileReadTool {
+impl ReadTool {
+    pub fn new(config: FsSandboxConfig) -> Result<Self, SandboxError> {
+        Ok(Self::with_sandbox(Arc::new(FsSandbox::new(config)?)))
+    }
+
+    #[must_use]
+    pub(crate) fn with_sandbox(sandbox: Arc<FsSandbox>) -> Self {
+        Self { sandbox }
+    }
+}
+
+impl Tool for ReadTool {
     fn definition(&self) -> ToolDefinition {
         ToolDefinition {
-            name: TOOL_FILE_READ.to_owned(),
-            description: "按行号范围读取工作区内的 UTF-8 文本文件（返回带行号内容，自动拦截目录与二进制文件，单次输出上限 64 KiB）".to_owned(),
+            name: TOOL_READ.to_owned(),
+            description: "Read a UTF-8 text file (line-numbered) or image (PNG/JPEG/WebP/GIF, <=5 MiB). Capped at 2000 lines / 32 KiB / 10k tokens.".to_owned(),
             input_schema: json!({
                 "type": "object",
                 "properties": {
                     "path": {
                         "type": "string",
-                        "description": "相对于工作区根目录的文件路径或工作区内绝对路径"
+                        "description": "File path (workspace-relative or absolute)."
                     },
                     "offset": {
                         "type": "integer",
                         "minimum": 1,
-                        "description": "起始行号（从 1 开始，默认 1）"
+                        "description": "1-based start line (default 1)."
                     },
                     "limit": {
                         "type": "integer",
                         "minimum": 1,
-                        "maximum": MAX_READ_LIMIT,
-                        "description": "最多读取行数（默认 200，上限 1000）"
+                        "maximum": DEFAULT_READ_MAX_LINES,
+                        "description": "Max lines to read (default 2000)."
                     }
                 },
-                "required": ["path"]
+                "required": ["path"],
+                "additionalProperties": false
             }),
             strict: None,
         }
     }
 
     fn policy_metadata(&self) -> ToolPolicyMetadata {
-        Self::policy_metadata_spec()
+        ToolPolicyMetadata::declared(
+            vec![PathArgSpec::required("path", PathArgAccess::Read)],
+            Vec::new(),
+            SessionAlwaysScope::WorkspacePath,
+        )
     }
 
     fn execute(
         &self,
         call: ToolCallContext,
         cancel: CancelToken,
-        _progress: agent_core::ToolProgress,
-    ) -> BoxFuture<'_, Result<ToolOutput, CoreError>> {
+        _progress: ToolProgress,
+    ) -> agent_core::BoxFuture<'_, Result<ToolOutput, CoreError>> {
         let sandbox = Arc::clone(&self.sandbox);
         Box::pin(async move {
-            if cancel.is_cancelled() {
-                return Err(CoreError::Cancelled);
+            let obj = match parse_object(&call.arguments) {
+                Ok(obj) => obj,
+                Err(msg) => return Ok(err_text(msg)),
+            };
+            if let Err(msg) = reject_unknown_keys(obj, &["path", "offset", "limit"], TOOL_READ) {
+                return Ok(err_text(msg));
             }
-
-            let (raw_path, offset, limit) = match parse_read_args(&call.arguments) {
-                Ok(parsed) => parsed,
+            let raw_path = match required_string(obj, "path") {
+                Ok(v) => v.to_owned(),
+                Err(msg) => return Ok(err_text(msg)),
+            };
+            let has_explicit_range = obj.get("offset").is_some_and(|v| !v.is_null())
+                || obj.get("limit").is_some_and(|v| !v.is_null());
+            let offset = match optional_positive_usize(obj, "offset", 1) {
+                Ok(v) => v,
+                Err(msg) => return Ok(err_text(msg)),
+            };
+            let limit = match optional_positive_usize(obj, "limit", DEFAULT_READ_MAX_LINES) {
+                Ok(v) => v.min(DEFAULT_READ_MAX_LINES),
                 Err(msg) => return Ok(err_text(msg)),
             };
 
-            run_blocking_cancellable(cancel, move |token| {
-                execute_read_sync(&sandbox, &raw_path, offset, limit, &token)
+            run_blocking_cancellable(cancel, move |worker_cancel| {
+                let target = match sandbox.resolve_path(&raw_path) {
+                    Ok(t) => t,
+                    Err(msg) => return Ok(err_text(msg)),
+                };
+                let (file_path, meta) = match sandbox.verify_existing_file(&target) {
+                    Ok(v) => v,
+                    Err(msg) => return Ok(err_text(msg)),
+                };
+                let display_path =
+                    display_rel_or_abs(target.relative_path.as_deref(), &target.path);
+
+                if let Some(media_type) = detect_image_media_type(&file_path) {
+                    if has_explicit_range {
+                        return Ok(err_text("offset and limit cannot be used with image files"));
+                    }
+                    return execute_read_image(
+                        &file_path,
+                        meta.len(),
+                        media_type,
+                        &display_path,
+                        &worker_cancel,
+                    );
+                }
+
+                execute_read_text(&file_path, &display_path, offset, limit, &worker_cancel)
             })
             .await
         })
     }
 }
 
-fn parse_read_args(args: &serde_json::Value) -> Result<(String, usize, usize), String> {
-    let obj = parse_object(args)?;
-    let path = required_string(obj, "path")?.to_owned();
-    let offset = optional_positive_usize(obj, "offset", 1)?;
-    let raw_limit = optional_positive_usize(obj, "limit", DEFAULT_READ_LIMIT)?;
-    let limit = raw_limit.min(MAX_READ_LIMIT);
-    Ok((path, offset, limit))
-}
-
-fn execute_read_sync(
-    sandbox: &FsSandbox,
-    raw_path: &str,
-    offset: usize,
-    limit: usize,
-    cancel: &CancelToken,
-) -> Result<ToolOutput, CoreError> {
-    if cancel.is_cancelled() {
-        return Err(CoreError::Cancelled);
+fn detect_image_media_type(path: &Path) -> Option<&'static str> {
+    let ext = path.extension()?.to_str()?.to_ascii_lowercase();
+    match ext.as_str() {
+        "png" => Some("image/png"),
+        "jpg" | "jpeg" => Some("image/jpeg"),
+        "webp" => Some("image/webp"),
+        "gif" => Some("image/gif"),
+        _ => None,
     }
-
-    let target = match sandbox.resolve_path(raw_path) {
-        Ok(t) => t,
-        Err(reason) => return Ok(err_text(reason)),
-    };
-
-    let (canon, _meta) = match sandbox.verify_existing_file(&target) {
-        Ok(ok) => ok,
-        Err(reason) => return Ok(err_text(reason)),
-    };
-
-    let mut file = match File::open(&canon) {
-        Ok(f) => f,
-        Err(err) => {
-            return Ok(err_text(format!(
-                "无法打开文件 `{}`: {err}",
-                target.path.display()
-            )));
-        }
-    };
-
-    read_stream_chunks(&mut file, &target.path, offset, limit, cancel)
 }
 
-fn read_stream_chunks<R: Read>(
-    reader: &mut R,
-    display_path: &Path,
-    offset: usize,
-    limit: usize,
+fn execute_read_image(
+    path: &Path,
+    expected_len: u64,
+    media_type: &'static str,
+    display_path: &str,
     cancel: &CancelToken,
 ) -> Result<ToolOutput, CoreError> {
-    let mut buf = vec![0u8; READ_CHUNK_BYTES + UTF8_MAX_CARRY_BYTES];
-    let mut carry_len = 0usize;
-    let mut scanner = StreamLineScanner::new(offset, limit);
+    if expected_len > MAX_IMAGE_FILE_BYTES as u64 {
+        return Ok(err_text(format!(
+            "image file exceeds {MAX_IMAGE_FILE_BYTES}B limit ({expected_len}B): {display_path}"
+        )));
+    }
+    let bytes = match read_image_bytes_cancellable(path, MAX_IMAGE_FILE_BYTES, cancel) {
+        Ok(Ok(data)) => data,
+        Ok(Err(msg)) => return Ok(err_text(format!("{msg}: {display_path}"))),
+        Err(core_err) => return Err(core_err),
+    };
+    if bytes.is_empty() {
+        return Ok(err_text(format!("image file is empty: {display_path}")));
+    }
+    let data = base64::engine::general_purpose::STANDARD.encode(&bytes);
+    Ok(ToolOutput {
+        content: vec![
+            ToolResultContent::Text(format!("[image {display_path} {}B]", bytes.len())),
+            ToolResultContent::Image(ImageSource::Base64 {
+                media_type: media_type.to_owned(),
+                data,
+            }),
+        ],
+        is_error: false,
+        display_text: None,
+    })
+}
 
+fn read_image_bytes_cancellable(
+    path: &Path,
+    max_bytes: usize,
+    cancel: &CancelToken,
+) -> Result<Result<Vec<u8>, String>, CoreError> {
+    let mut file = match File::open(path) {
+        Ok(f) => f,
+        Err(err) => return Ok(Err(format!("failed to open image: {err}"))),
+    };
+    let mut bytes = Vec::new();
+    let mut chunk = [0u8; READ_CHUNK_BYTES];
     loop {
         if cancel.is_cancelled() {
             return Err(CoreError::Cancelled);
         }
-
-        let read_end = carry_len + READ_CHUNK_BYTES;
-        let bytes_read = match reader.read(&mut buf[carry_len..read_end]) {
+        let n = match file.read(&mut chunk) {
+            Ok(0) => break,
             Ok(n) => n,
-            Err(err) => {
-                return Ok(err_text(format!(
-                    "读取文件 `{}` 失败: {err}",
-                    display_path.display()
-                )));
-            }
+            Err(err) => return Ok(Err(format!("failed to read image: {err}"))),
         };
-
-        if bytes_read == 0 {
-            if carry_len > 0 {
-                return Ok(err_text(format!(
-                    "文件 `{}` 包含不完整的 UTF-8 字节序列，已拒绝按文本读取",
-                    display_path.display()
-                )));
-            }
-            break;
+        if bytes.len().saturating_add(n) > max_bytes {
+            return Ok(Err(format!("image file exceeds {max_bytes}B limit")));
         }
-
-        let total = carry_len + bytes_read;
-        let slice = &buf[..total];
-
-        if slice.contains(&0) {
-            return Ok(err_text(format!(
-                "文件 `{}` 包含空字节 (\\0)，判定为二进制文件并拒绝读取",
-                display_path.display()
-            )));
-        }
-
-        match std::str::from_utf8(slice) {
-            Ok(valid_text) => {
-                scanner.feed_text(valid_text);
-                carry_len = 0;
-            }
-            Err(utf8_err) => {
-                if utf8_err.error_len().is_some() {
-                    return Ok(err_text(format!(
-                        "文件 `{}` 不是有效的 UTF-8 文本文件，已拒绝读取",
-                        display_path.display()
-                    )));
-                }
-                // 仅当末尾 1..=3 字节是被分块截断的多字节 UTF-8 前缀时保留到下一块拼接
-                let valid_up_to = utf8_err.valid_up_to();
-                if valid_up_to > 0 {
-                    let valid_prefix = std::str::from_utf8(&slice[..valid_up_to]).map_err(|e| {
-                        CoreError::Internal {
-                            message: format!("UTF-8 前缀内部不变量破坏: {e}"),
-                        }
-                    })?;
-                    scanner.feed_text(valid_prefix);
-                }
-                let rem = total - valid_up_to;
-                if rem > UTF8_MAX_CARRY_BYTES {
-                    return Ok(err_text(format!(
-                        "文件 `{}` 包含非法 UTF-8 字节序列，已拒绝读取",
-                        display_path.display()
-                    )));
-                }
-                buf.copy_within(valid_up_to..total, 0);
-                carry_len = rem;
-            }
-        }
+        bytes.extend_from_slice(&chunk[..n]);
     }
-
-    if cancel.is_cancelled() {
-        return Err(CoreError::Cancelled);
-    }
-
-    Ok(ok_text(scanner.finish()))
+    Ok(Ok(bytes))
 }
 
-/// 有界内存流式行扫描器：单块处理任意长度行，总输出严格不超过 `MAX_READ_OUTPUT_BYTES`。
-struct StreamLineScanner {
+fn execute_read_text(
+    path: &Path,
+    display_path: &str,
+    offset: usize,
+    limit: usize,
+    cancel: &CancelToken,
+) -> Result<ToolOutput, CoreError> {
+    let file = match File::open(path) {
+        Ok(f) => f,
+        Err(err) => {
+            return Ok(err_text(format!(
+                "failed to open file {display_path}: {err}"
+            )));
+        }
+    };
+    let scanned = match read_stream_chunks(file, offset, limit, cancel) {
+        Ok(Ok(res)) => res,
+        Ok(Err(msg)) => return Ok(err_text(format!("{msg}: {display_path}"))),
+        Err(core_err) => return Err(core_err),
+    };
+
+    if scanned.total_lines == 0 {
+        return Ok(ok_text("[empty file]".to_owned()));
+    }
+    if offset > scanned.total_lines {
+        return Ok(err_text(format!(
+            "[offset {offset} out of range: file has {} lines]",
+            scanned.total_lines
+        )));
+    }
+
+    Ok(ok_text(assemble_read_output(offset, &scanned)))
+}
+
+struct CapturedLine {
+    line_no: usize,
+    formatted: String,
+    ascii_chars: u64,
+    non_ascii_chars: u64,
+}
+
+struct ScannedText {
+    total_lines: usize,
+    captured: Vec<CapturedLine>,
+}
+
+struct LineStreamState {
     offset: usize,
     limit: usize,
     total_lines: usize,
-    at_line_start: bool,
+    captured: Vec<CapturedLine>,
+    captured_bytes: usize,
+    stop_capturing: bool,
+    at_stream_start: bool,
+    in_line: bool,
     pending_cr: bool,
-    output: String,
-    first_shown_line: Option<usize>,
-    last_shown_line: Option<usize>,
-    byte_truncated: bool,
+    current_chars: usize,
+    current_preview: String,
 }
 
-impl StreamLineScanner {
+impl LineStreamState {
     fn new(offset: usize, limit: usize) -> Self {
         Self {
             offset,
             limit,
             total_lines: 0,
-            at_line_start: true,
+            captured: Vec::new(),
+            captured_bytes: 0,
+            stop_capturing: false,
+            at_stream_start: true,
+            in_line: false,
             pending_cr: false,
-            output: String::new(),
-            first_shown_line: None,
-            last_shown_line: None,
-            byte_truncated: false,
+            current_chars: 0,
+            current_preview: String::new(),
         }
     }
 
-    fn in_window(&self) -> bool {
-        self.total_lines >= self.offset && self.total_lines < self.offset.saturating_add(self.limit)
+    fn current_line_no(&self) -> usize {
+        self.total_lines + 1
     }
 
-    fn ensure_line_started(&mut self) {
-        if !self.at_line_start {
-            return;
-        }
-        self.total_lines = self.total_lines.saturating_add(1);
-        self.at_line_start = false;
+    fn should_capture_current(&self) -> bool {
+        !self.stop_capturing && self.current_line_no() >= self.offset
+    }
 
-        if !self.in_window() || self.byte_truncated {
-            return;
+    fn push_char_to_current(&mut self, ch: char) {
+        self.in_line = true;
+        if self.should_capture_current() && self.current_chars < READ_MAX_LINE_CHARS {
+            self.current_preview.push(ch);
         }
+        self.current_chars += 1;
+    }
 
-        let prefix = format!("{}| ", self.total_lines);
-        let sep_len = usize::from(self.first_shown_line.is_some());
-        if self.output.len().saturating_add(sep_len + prefix.len()) <= MAX_READ_OUTPUT_BYTES {
-            if self.first_shown_line.is_some() {
-                self.output.push('\n');
+    fn finish_current_line(&mut self) {
+        self.total_lines += 1;
+        let line_no = self.total_lines;
+        if !self.stop_capturing && line_no >= self.offset {
+            let truncated = if self.current_chars > READ_MAX_LINE_CHARS {
+                let omitted = self.current_chars - READ_MAX_LINE_CHARS;
+                format!("{}...[+{omitted} chars]", self.current_preview)
             } else {
-                self.first_shown_line = Some(self.total_lines);
+                truncate_single_line_chars(&self.current_preview, READ_MAX_LINE_CHARS)
+            };
+            let formatted = format!("{line_no}| {truncated}");
+            let (ascii_chars, non_ascii_chars) = count_char_classes(&formatted);
+            self.captured_bytes = self.captured_bytes.saturating_add(formatted.len() + 1);
+            self.captured.push(CapturedLine {
+                line_no,
+                formatted,
+                ascii_chars,
+                non_ascii_chars,
+            });
+            if self.captured.len() >= self.limit
+                || self.captured_bytes > DEFAULT_READ_MAX_BYTES.saturating_add(4096)
+            {
+                self.stop_capturing = true;
             }
-            self.output.push_str(&prefix);
-            self.last_shown_line = Some(self.total_lines);
-        } else {
-            self.byte_truncated = true;
         }
+        self.in_line = false;
+        self.current_chars = 0;
+        self.current_preview.clear();
     }
 
-    fn append_content(&mut self, text: &str) {
-        if text.is_empty() {
-            return;
+    fn push_str(&mut self, mut text: &str) {
+        if self.at_stream_start {
+            self.at_stream_start = false;
+            text = text.strip_prefix('\u{FEFF}').unwrap_or(text);
         }
-        self.ensure_line_started();
-        if !self.in_window() || self.byte_truncated {
-            return;
-        }
-
-        let remaining = MAX_READ_OUTPUT_BYTES.saturating_sub(self.output.len());
-        if text.len() <= remaining {
-            self.output.push_str(text);
-        } else {
-            let cut = text.floor_char_boundary(remaining);
-            self.output.push_str(&text[..cut]);
-            self.byte_truncated = true;
-        }
-    }
-
-    fn feed_text(&mut self, mut text: &str) {
-        while !text.is_empty() {
+        for ch in text.chars() {
             if self.pending_cr {
                 self.pending_cr = false;
-                if let Some(rest) = text.strip_prefix('\n') {
-                    self.at_line_start = true;
-                    text = rest;
+                if ch == '\n' {
+                    self.finish_current_line();
                     continue;
                 }
-                self.append_content("\r");
+                self.push_char_to_current('\r');
             }
-
-            if let Some(nl_idx) = text.find('\n') {
-                let segment = &text[..nl_idx];
-                let line_part = segment.strip_suffix('\r').unwrap_or(segment);
-                self.ensure_line_started();
-                self.append_content(line_part);
-                self.at_line_start = true;
-                text = &text[nl_idx + 1..];
-            } else if let Some(before_cr) = text.strip_suffix('\r') {
-                self.ensure_line_started();
-                self.append_content(before_cr);
+            if ch == '\r' {
+                self.in_line = true;
                 self.pending_cr = true;
-                break;
+            } else if ch == '\n' {
+                self.finish_current_line();
             } else {
-                self.append_content(text);
-                break;
+                self.push_char_to_current(ch);
             }
         }
     }
 
-    fn finish(mut self) -> String {
+    fn finish(mut self) -> ScannedText {
         if self.pending_cr {
             self.pending_cr = false;
-            self.append_content("\r");
+            self.push_char_to_current('\r');
         }
-
-        if self.total_lines == 0 {
-            return String::new();
+        if self.in_line {
+            self.finish_current_line();
         }
-        if self.offset > self.total_lines {
-            return format!(
-                "[偏移超出范围：共 {} 行，请求起始行 {}]",
-                self.total_lines, self.offset
-            );
+        ScannedText {
+            total_lines: self.total_lines,
+            captured: self.captured,
         }
-
-        let first = self.first_shown_line.unwrap_or(self.offset);
-        let mut last = self.last_shown_line.unwrap_or(first);
-        let truncated = self.byte_truncated || last < self.total_lines;
-
-        if truncated {
-            let format_notice = |total: usize, a: usize, b: usize| {
-                format!(
-                    "\n[已截断：共 {total} 行，当前展示第 {a}-{b} 行；可使用 offset/limit 继续读取]"
-                )
-            };
-            let mut notice = format_notice(self.total_lines, first, last);
-            if self.output.len().saturating_add(notice.len()) > MAX_READ_OUTPUT_BYTES {
-                let budget = MAX_READ_OUTPUT_BYTES.saturating_sub(notice.len());
-                let cut = self.output.floor_char_boundary(budget);
-                self.output.truncate(cut);
-                while self.output.ends_with('\n') {
-                    self.output.pop();
-                }
-                // 若截断落在末行行号前缀中间（不含 `| `），回退到上一行末尾保持输出可读
-                if let Some(last_nl) = self.output.rfind('\n') {
-                    let tail = &self.output[last_nl + 1..];
-                    if !tail.contains("| ") {
-                        self.output.truncate(last_nl);
-                    }
-                }
-                let shown_lines = if self.output.is_empty() {
-                    0
-                } else {
-                    1 + self.output.bytes().filter(|&b| b == b'\n').count()
-                };
-                last = if shown_lines == 0 {
-                    first
-                } else {
-                    first.saturating_add(shown_lines - 1)
-                };
-                notice = format_notice(self.total_lines, first, last);
-                if self.output.len().saturating_add(notice.len()) > MAX_READ_OUTPUT_BYTES {
-                    let final_budget = MAX_READ_OUTPUT_BYTES.saturating_sub(notice.len());
-                    let final_cut = self.output.floor_char_boundary(final_budget);
-                    self.output.truncate(final_cut);
-                }
-            }
-            self.output.push_str(&notice);
-        }
-
-        self.output
     }
+}
+
+fn read_stream_chunks<R: Read>(
+    mut reader: R,
+    offset: usize,
+    limit: usize,
+    cancel: &CancelToken,
+) -> Result<Result<ScannedText, String>, CoreError> {
+    let mut state = LineStreamState::new(offset, limit);
+    let mut chunk = [0u8; READ_CHUNK_BYTES];
+    let mut work = Vec::with_capacity(READ_CHUNK_BYTES + 4);
+    let mut pending = [0u8; 4];
+    let mut pending_len = 0usize;
+
+    loop {
+        if cancel.is_cancelled() {
+            return Err(CoreError::Cancelled);
+        }
+        let n = match reader.read(&mut chunk) {
+            Ok(0) => break,
+            Ok(n) => n,
+            Err(err) => return Ok(Err(format!("failed to read file: {err}"))),
+        };
+        if chunk[..n].contains(&0) {
+            return Ok(Err("file appears to be binary".to_owned()));
+        }
+        work.clear();
+        work.extend_from_slice(&pending[..pending_len]);
+        work.extend_from_slice(&chunk[..n]);
+        pending_len = 0;
+
+        match std::str::from_utf8(&work) {
+            Ok(valid) => state.push_str(valid),
+            Err(err) => {
+                if err.error_len().is_some() {
+                    return Ok(Err("file is not valid UTF-8".to_owned()));
+                }
+                let valid_up_to = err.valid_up_to();
+                if valid_up_to > 0 {
+                    // `valid_up_to` 由 `from_utf8` 验证为合法 UTF-8 边界。
+                    let valid = std::str::from_utf8(&work[..valid_up_to]).map_err(|_| {
+                        CoreError::Internal {
+                            message: "UTF-8 boundary invariant broken".to_owned(),
+                        }
+                    })?;
+                    state.push_str(valid);
+                }
+                pending_len = work.len() - valid_up_to;
+                pending[..pending_len].copy_from_slice(&work[valid_up_to..]);
+            }
+        }
+    }
+
+    if pending_len > 0 {
+        return Ok(Err("file is not valid UTF-8".to_owned()));
+    }
+
+    Ok(Ok(state.finish()))
+}
+
+fn assemble_read_output(offset: usize, scanned: &ScannedText) -> String {
+    let mut body = String::new();
+    let mut body_ascii = 0u64;
+    let mut body_non_ascii = 0u64;
+    let mut included_count = 0usize;
+
+    for line in &scanned.captured {
+        let sep_len = usize::from(included_count > 0);
+        let next_bytes = body.len() + sep_len + line.formatted.len();
+        let next_ascii = body_ascii + u64::from(included_count > 0) + line.ascii_chars;
+        let next_non_ascii = body_non_ascii + line.non_ascii_chars;
+        let end_line = line.line_no;
+
+        let footer = (end_line < scanned.total_lines).then(|| {
+            format!(
+                "\n[truncated: showing lines {offset}-{end_line} of {}; use offset={} to continue]",
+                scanned.total_lines,
+                end_line + 1
+            )
+        });
+        let (footer_bytes, footer_ascii, footer_non_ascii) = match &footer {
+            Some(f) => {
+                let (fa, fna) = count_char_classes(f);
+                (f.len(), fa, fna)
+            }
+            None => (0, 0, 0),
+        };
+
+        let within_bytes = next_bytes + footer_bytes <= DEFAULT_READ_MAX_BYTES;
+        let within_tokens =
+            tokens_from_char_counts(next_ascii + footer_ascii, next_non_ascii + footer_non_ascii)
+                <= DEFAULT_READ_MAX_TOKENS;
+
+        if !(within_bytes && within_tokens) {
+            break;
+        }
+        if included_count > 0 {
+            body.push('\n');
+        }
+        body.push_str(&line.formatted);
+        body_ascii = next_ascii;
+        body_non_ascii = next_non_ascii;
+        included_count += 1;
+    }
+
+    let last_line = scanned
+        .captured
+        .get(included_count.saturating_sub(1))
+        .map_or(offset.saturating_sub(1), |l| l.line_no);
+    if included_count > 0 && last_line < scanned.total_lines {
+        body.push_str(&format!(
+            "\n[truncated: showing lines {offset}-{last_line} of {}; use offset={} to continue]",
+            scanned.total_lines,
+            last_line + 1
+        ));
+    }
+    body
 }
 
 #[cfg(test)]
 mod tests {
     use std::io::{self, Read};
-    use std::path::Path;
-    use std::sync::Arc;
-    use std::sync::atomic::{AtomicUsize, Ordering};
 
-    use agent_core::{CancelSource, CoreError};
+    use agent_core::{CancelSource, CoreError, estimate_text_tokens};
 
-    use super::{READ_CHUNK_BYTES, read_stream_chunks};
+    use super::{
+        DEFAULT_READ_MAX_BYTES, DEFAULT_READ_MAX_TOKENS, READ_MAX_LINE_CHARS, assemble_read_output,
+        read_stream_chunks,
+    };
 
-    struct CancellingChunkReader {
-        total_chunks: usize,
-        cancel_after_chunk: usize,
-        chunks_read: Arc<AtomicUsize>,
-        cancel_source: CancelSource,
+    struct CancelAfterFirstChunkReader {
+        source: CancelSource,
+        calls: usize,
     }
 
-    impl Read for CancellingChunkReader {
+    impl Read for CancelAfterFirstChunkReader {
         fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
-            let current = self.chunks_read.fetch_add(1, Ordering::SeqCst) + 1;
-            if current > self.total_chunks {
-                return Ok(0);
-            }
-            let n = buf.len().min(READ_CHUNK_BYTES);
-            buf[..n].fill(b'a');
-            if n > 0 {
-                buf[n - 1] = b'\n';
-            }
-            if current == self.cancel_after_chunk {
-                self.cancel_source.cancel();
+            self.calls += 1;
+            let text = b"line one\n";
+            let n = text.len().min(buf.len());
+            buf[..n].copy_from_slice(&text[..n]);
+            if self.calls == 1 {
+                self.source.cancel();
             }
             Ok(n)
         }
     }
 
     #[test]
-    fn read_stream_chunks_cancels_mid_loop_after_first_chunk() {
-        let cancel_source = CancelSource::new();
-        let chunks_read = Arc::new(AtomicUsize::new(0));
-        let mut reader = CancellingChunkReader {
-            total_chunks: 10,
-            cancel_after_chunk: 1,
-            chunks_read: Arc::clone(&chunks_read),
-            cancel_source: cancel_source.clone(),
+    fn read_stream_chunks_aborts_when_cancelled_mid_stream() {
+        let cancel = CancelSource::new();
+        let reader = CancelAfterFirstChunkReader {
+            source: cancel.clone(),
+            calls: 0,
         };
+        let err = read_stream_chunks(reader, 1, 100, &cancel.token())
+            .err()
+            .expect("must abort on cancel");
+        assert!(matches!(err, CoreError::Cancelled));
+    }
 
-        let result = read_stream_chunks(
-            &mut reader,
-            Path::new("stream_large.txt"),
-            1,
-            200,
-            &cancel_source.token(),
-        );
-        assert_eq!(result, Err(CoreError::Cancelled));
-        let observed = chunks_read.load(Ordering::SeqCst);
-        assert_eq!(
-            observed, 1,
-            "首块触发取消后循环必须立即中断，不得继续读取剩余数据块"
-        );
-        assert!(observed < 10);
+    #[test]
+    fn read_stream_chunks_handles_bom_crlf_and_long_line_truncation() {
+        let cancel = CancelSource::new();
+        let long_line = "x".repeat(READ_MAX_LINE_CHARS + 123);
+        let raw = format!("\u{FEFF}first\r\n{long_line}\r\n");
+        let scanned = read_stream_chunks(raw.as_bytes(), 1, 100, &cancel.token())
+            .expect("no cancel")
+            .expect("valid utf8");
+        assert_eq!(scanned.total_lines, 2);
+        let out = assemble_read_output(1, &scanned);
+        assert!(out.starts_with("1| first\n2| "));
+        assert!(out.contains("...[+123 chars]"));
+    }
+
+    #[test]
+    fn read_output_enforces_token_cap_on_cjk_lines() {
+        let cancel = CancelSource::new();
+        // 每行 1000 个中文字符（约 3000B、2000 tokens）；8 行约 24 KiB < 32 KiB，但 ~16,000 tokens > 10k tokens。
+        let line = "中".repeat(1000);
+        let content = std::iter::repeat_n(line.as_str(), 8)
+            .collect::<Vec<_>>()
+            .join("\n");
+        let scanned = read_stream_chunks(content.as_bytes(), 1, 2000, &cancel.token())
+            .expect("no cancel")
+            .expect("valid utf8");
+        let out = assemble_read_output(1, &scanned);
+        assert!(out.len() <= DEFAULT_READ_MAX_BYTES);
+        assert!(estimate_text_tokens(&out) <= DEFAULT_READ_MAX_TOKENS);
+        assert!(out.contains("use offset="));
     }
 }

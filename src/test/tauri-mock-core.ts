@@ -339,16 +339,16 @@ export function makeDefaultSecurityPolicy(
   override?: Partial<SecurityPolicyDto>,
 ): SecurityPolicyDto {
   return {
-    builtinDefaults: override?.builtinDefaults
+        builtinDefaults: override?.builtinDefaults
       ? { ...override.builtinDefaults }
       : {
-          fileRead: "allow",
-          fileList: "allow",
-          fileWrite: "allow",
-          fileEdit: "allow",
-          terminalExec: "allow",
-          terminalList: "allow",
-          terminalRead: "allow",
+          read: "allow",
+          write: "allow",
+          edit: "allow",
+          grep: "allow",
+          find: "allow",
+          exec: "allow",
+          terminals: "allow",
         },
     customRules: (override?.customRules ?? []).map((r) => ({ ...r })),
     deniedPathPatterns: [...(override?.deniedPathPatterns ?? DEFAULT_DENIED_PATTERNS)],

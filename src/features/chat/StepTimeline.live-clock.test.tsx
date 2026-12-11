@@ -163,7 +163,7 @@ describe("StepTimeline 实时秒表、Anthropic 流首无 ↓0 与审批挂起�
         type: "tool_call_started",
         stepIndex: 0,
         toolUseId: "tu-done",
-        toolName: "file_read",
+        toolName: "read",
         arguments: { path: "README.md" },
       },
       20_050,
@@ -175,7 +175,7 @@ describe("StepTimeline 实时秒表、Anthropic 流首无 ↓0 与审批挂起�
         type: "tool_call_finished",
         stepIndex: 0,
         toolUseId: "tu-done",
-        toolName: "file_read",
+        toolName: "read",
         output: { content: [{ type: "text", text: "1| ok" }], isError: false },
         durationMs: 180,
       },
@@ -189,7 +189,7 @@ describe("StepTimeline 实时秒表、Anthropic 流首无 ↓0 与审批挂起�
         type: "tool_call_started",
         stepIndex: 0,
         toolUseId: "tu-wait",
-        toolName: "terminal_exec",
+        toolName: "exec",
         arguments: { command: "cargo test" },
       },
       20_300,
@@ -220,7 +220,7 @@ describe("StepTimeline 实时秒表、Anthropic 流首无 ↓0 与审批挂起�
         type: "approval_requested",
         stepIndex: 0,
         toolUseId: "tu-wait",
-        toolName: "terminal_exec",
+        toolName: "exec",
         arguments: { command: "cargo test" },
         reason: "执行测试命令需确认",
         riskLevel: "medium",
@@ -232,7 +232,7 @@ describe("StepTimeline 实时秒表、Anthropic 流首无 ↓0 与审批挂起�
       runId: "run-ap",
       stepIndex: 0,
       toolUseId: "tu-wait",
-      toolName: "terminal_exec",
+      toolName: "exec",
       arguments: { command: "cargo test" },
       reason: "执行测试命令需确认",
       riskLevel: "medium",
@@ -330,7 +330,7 @@ describe("StepTimeline 实时秒表、Anthropic 流首无 ↓0 与审批挂起�
       toolCalls: [
         {
           toolUseId: "tu-cwd",
-          toolName: "terminal_exec",
+          toolName: "exec",
           arguments: { command: "echo a · b", cwd: "crates/agent-core" },
           startedAtMs: 29_700,
           status: "running",
@@ -377,7 +377,7 @@ describe("StepTimeline 实时秒表、Anthropic 流首无 ↓0 与审批挂起�
         toolCalls: [
           {
             toolUseId: "tu-untimed",
-            toolName: "file_read",
+            toolName: "read",
             arguments: { path: "README.md" },
             status: "running",
           },
@@ -413,7 +413,7 @@ describe("StepTimeline 实时秒表、Anthropic 流首无 ↓0 与审批挂起�
       toolCalls: [
         {
           toolUseId: "tu-list",
-          toolName: "file_list",
+          toolName: "find",
           arguments: { path: "." },
           startedAtMs: 2980,
           pausedAtMs: 3000,
@@ -427,9 +427,9 @@ describe("StepTimeline 实时秒表、Anthropic 流首无 ↓0 与审批挂起�
       runId: "r-quick",
       stepIndex: 0,
       toolUseId: "tu-list",
-      toolName: "file_list",
+      toolName: "find",
       arguments: { path: "." },
-      reason: "工具 `file_list` 未命中任何放行规则，按默认策略需人工审批",
+      reason: "工具 `find` 未命中任何放行规则，按默认策略需人工审批",
       riskLevel: "medium",
       status: "pending",
     };
@@ -454,7 +454,7 @@ describe("StepTimeline 实时秒表、Anthropic 流首无 ↓0 与审批挂起�
     expect(document.querySelector('[data-timeline-row="tool"] [data-row-metric]')).toBeNull();
     expect(document.body.textContent).not.toContain("0.0s");
     // 审批卡展示还原后的工作区路径。
-    const card = screen.getByRole("group", { name: "请求列出目录" });
+    const card = screen.getByRole("group", { name: "请求查找工作区文件" });
     expect(card.querySelector("pre")).toHaveTextContent("C:\\work\\zach-agent");
     // 切入按步视图核验步头右侧静态冻结耗时 2.0s 且不重复“等待审批”。
     fireEvent.click(screen.getByRole("button", { name: "切换为按步查看" }));
@@ -462,10 +462,10 @@ describe("StepTimeline 实时秒表、Anthropic 流首无 ↓0 与审批挂起�
     expect(document.querySelectorAll("[data-step-timeline] .animate-breathe")).toHaveLength(1);
   });
 
-  it("T-051 terminal_exec 两阶段事件序（先 tool_call_started 再 approval_requested）暂收自动展开，获批恢复、拒绝不弹开且尊重手动展开", async () => {
+  it("T-051 exec 两阶段事件序（先 tool_call_started 再 approval_requested）暂收自动展开，获批恢复、拒绝不弹开且尊重手动展开", async () => {
     const runningCall: TimelineStep["toolCalls"][number] = {
       toolUseId: "tu-exec-wait",
-      toolName: "terminal_exec",
+      toolName: "exec",
       arguments: { command: "cargo test" },
       startedAtMs: 1000,
       status: "running",
@@ -482,7 +482,7 @@ describe("StepTimeline 实时秒表、Anthropic 流首无 ↓0 与审批挂起�
       runId: "r-exec",
       stepIndex: 0,
       toolUseId: "tu-exec-wait",
-      toolName: "terminal_exec",
+      toolName: "exec",
       arguments: { command: "cargo test" },
       reason: "执行终端命令需确认",
       riskLevel: "medium",
@@ -608,7 +608,7 @@ describe("StepTimeline 实时秒表、Anthropic 流首无 ↓0 与审批挂起�
       toolCalls: [
         {
           toolUseId: "tu-detached",
-          toolName: "file_read",
+          toolName: "read",
           arguments: { path: "README.md" },
           startedAtMs: 1200,
           pausedAtMs: 1500,

@@ -100,7 +100,7 @@ const HISTORY: ChatMessageDto[] = [
   },
 ];
 
-// T-032 内置工具语义化展示：file_edit 入参差异与 terminal_exec 非 0 退出码。
+// T-032 内置工具语义化展示：edit 入参差异与 exec 非 0 退出码。
 const BUILTIN_HISTORY: ChatMessageDto[] = [
   { id: "m-u1", role: "user", content: "修复失败的测试", createdAtMs: 1_733_200_020_000 },
   {
@@ -122,11 +122,15 @@ const BUILTIN_HISTORY: ChatMessageDto[] = [
         toolCalls: [
           {
             toolUseId: "tu-edit",
-            toolName: "file_edit",
+            toolName: "edit",
             arguments: {
               path: "src/lib.rs",
-              old_string: "fn total(items: &[u32]) -> u32 {\n    items.iter().count() as u32\n}",
-              new_string: "fn total(items: &[u32]) -> u32 {\n    items.iter().sum()\n}",
+              edits: [
+                {
+                  old: "fn total(items: &[u32]) -> u32 {\n    items.iter().count() as u32\n}",
+                  new: "fn total(items: &[u32]) -> u32 {\n    items.iter().sum()\n}",
+                },
+              ],
             },
             output: { content: [{ type: "text", text: "已在 src/lib.rs 中替换 1 处匹配（共 58 字节）" }], isError: false },
             durationMs: 4,
@@ -134,13 +138,13 @@ const BUILTIN_HISTORY: ChatMessageDto[] = [
           },
           {
             toolUseId: "tu-test",
-            toolName: "terminal_exec",
+            toolName: "exec",
             arguments: { command: "cargo test", cwd: "crates/core" },
             output: {
               content: [
                 {
                   type: "text",
-                  text: "exit_code: 101\nstdout:\nrunning 3 tests\ntest total_sums ... FAILED\nstderr:\nerror: test failed, to rerun pass `--lib`\n",
+                  text: "exit 101\nrunning 3 tests\ntest total_sums ... FAILED\nerror: test failed, to rerun pass `--lib`\n",
                 },
               ],
               isError: true,
@@ -301,7 +305,7 @@ for (const scheme of DUAL_SCHEMES) {
       expectNoRuntimeErrors(errors);
     });
 
-    test("内置工具：file_edit 灰阶差异与 terminal_exec 非 0 退出码", async ({ page }, testInfo) => {
+    test("内置工具：edit 灰阶差异与 exec 非 0 退出码", async ({ page }, testInfo) => {
       const errors = trackPageErrors(page);
       const now = Date.now();
       await installTauriMock(page, {
@@ -335,7 +339,7 @@ for (const scheme of DUAL_SCHEMES) {
       await editRow.click();
       const editDetail = page.getByRole("region", { name: "编辑 src/lib.rs 的详情" });
       await expect(editDetail).toBeVisible();
-      await expect(editDetail).toContainText("file_edit");
+      await expect(editDetail).toContainText("edit");
       const diffLines = editDetail.locator("[data-diff-line]");
       await expect(diffLines).toHaveText([
         "  fn total(items: &[u32]) -> u32 {",
@@ -388,7 +392,7 @@ for (const scheme of DUAL_SCHEMES) {
       await expect(execDetail.locator("code", { hasText: "cargo test" })).toBeVisible();
       await expect(execDetail.getByRole("button", { name: "复制命令" })).toBeVisible();
       await expect(execDetail.getByText("退出码 101", { exact: true })).toHaveCSS("color", dangerColor);
-      await expect(execDetail).not.toContainText("terminal_exec");
+      await expect(execDetail).not.toContainText("exec");
       await expect(execDetail.getByText("stdout", { exact: true })).toHaveCount(0);
       await expect(execDetail.getByText("stderr", { exact: true })).toHaveCount(0);
       await expect(execDetail).toContainText("running 3 tests");
@@ -439,7 +443,7 @@ for (const scheme of DUAL_SCHEMES) {
               toolCalls: [
                 {
                   toolUseId: "tu-vp-1",
-                  toolName: "file_read",
+                  toolName: "read",
                   arguments: { path: "docs/design/patterns.md" },
                   output: { content: [{ type: "text", text: "1| # 交互模式" }], isError: false },
                   durationMs: 18,
@@ -460,7 +464,7 @@ for (const scheme of DUAL_SCHEMES) {
               toolCalls: [
                 {
                   toolUseId: "tu-vp-2",
-                  toolName: "file_list",
+                  toolName: "find",
                   arguments: { path: "src/features/chat" },
                   output: { content: [{ type: "text", text: "StepTimeline.tsx" }], isError: false },
                   durationMs: 9,
@@ -627,7 +631,7 @@ for (const scheme of DUAL_SCHEMES) {
         type: "tool_call_started",
         stepIndex: 0,
         toolUseId: "tu-vp-long-path",
-        toolName: "file_read",
+        toolName: "read",
         arguments: { path: longPath },
       });
       const liveStatus = transcript.locator(
@@ -696,16 +700,16 @@ for (const scheme of DUAL_SCHEMES) {
       await emitMockEvent(page, "run-t052", { ...base, seq: 10, type: "step_started", stepIndex: 0, model: "claude-sonnet-4-5" });
       await emitMockEvent(page, "run-t052", { ...base, seq: 11, type: "thinking_delta", stepIndex: 0, blockIndex: 0, delta: "先确认时间轴模块分布" });
       await emitMockEvent(page, "run-t052", { ...base, seq: 12, type: "text_delta", stepIndex: 0, blockIndex: 1, delta: "我先检查时间轴与步骤折叠逻辑，定位问题所在。" });
-      await emitMockEvent(page, "run-t052", { ...base, seq: 13, type: "tool_call_started", stepIndex: 0, toolUseId: "tu-list", toolName: "file_list", arguments: { path: "src/features/chat" } });
-      await emitMockEvent(page, "run-t052", { ...base, seq: 14, type: "tool_call_finished", stepIndex: 0, toolUseId: "tu-list", toolName: "file_list", output: { content: [{ type: "text", text: "StepTimeline.tsx\nStepGroup.tsx" }], isError: false }, durationMs: 8 });
-      await emitMockEvent(page, "run-t052", { ...base, seq: 15, type: "tool_call_started", stepIndex: 0, toolUseId: "tu-r1", toolName: "file_read", arguments: { path: "src/features/chat/StepTimeline.tsx" } });
-      await emitMockEvent(page, "run-t052", { ...base, seq: 16, type: "tool_call_finished", stepIndex: 0, toolUseId: "tu-r1", toolName: "file_read", output: { content: [{ type: "text", text: "1| export function StepTimeline()" }], isError: false }, durationMs: 14 });
+      await emitMockEvent(page, "run-t052", { ...base, seq: 13, type: "tool_call_started", stepIndex: 0, toolUseId: "tu-list", toolName: "find", arguments: { path: "src/features/chat" } });
+      await emitMockEvent(page, "run-t052", { ...base, seq: 14, type: "tool_call_finished", stepIndex: 0, toolUseId: "tu-list", toolName: "find", output: { content: [{ type: "text", text: "StepTimeline.tsx\nStepGroup.tsx" }], isError: false }, durationMs: 8 });
+      await emitMockEvent(page, "run-t052", { ...base, seq: 15, type: "tool_call_started", stepIndex: 0, toolUseId: "tu-r1", toolName: "read", arguments: { path: "src/features/chat/StepTimeline.tsx" } });
+      await emitMockEvent(page, "run-t052", { ...base, seq: 16, type: "tool_call_finished", stepIndex: 0, toolUseId: "tu-r1", toolName: "read", output: { content: [{ type: "text", text: "1| export function StepTimeline()" }], isError: false }, durationMs: 14 });
       await emitMockEvent(page, "run-t052", { ...base, seq: 17, type: "step_finished", stepIndex: 0, durationMs: 900, firstTokenMs: 280, modelDurationMs: 820, usage: { inputTokens: 1200, outputTokens: 160 }, stopReason: { kind: "tool_use" }, model: "claude-sonnet-4-5" });
 
       await emitMockEvent(page, "run-t052", { ...base, seq: 18, type: "step_started", stepIndex: 1, model: "claude-sonnet-4-5" });
       await emitMockEvent(page, "run-t052", { ...base, seq: 19, type: "thinking_delta", stepIndex: 1, blockIndex: 0, delta: "核对 StepGroup 默认展开条件" });
-      await emitMockEvent(page, "run-t052", { ...base, seq: 20, type: "tool_call_started", stepIndex: 1, toolUseId: "tu-r2", toolName: "file_read", arguments: { path: "src/features/chat/StepGroup.tsx" } });
-      await emitMockEvent(page, "run-t052", { ...base, seq: 21, type: "tool_call_finished", stepIndex: 1, toolUseId: "tu-r2", toolName: "file_read", output: { content: [{ type: "text", text: "1| export function StepGroup()" }], isError: false }, durationMs: 12 });
+      await emitMockEvent(page, "run-t052", { ...base, seq: 20, type: "tool_call_started", stepIndex: 1, toolUseId: "tu-r2", toolName: "read", arguments: { path: "src/features/chat/StepGroup.tsx" } });
+      await emitMockEvent(page, "run-t052", { ...base, seq: 21, type: "tool_call_finished", stepIndex: 1, toolUseId: "tu-r2", toolName: "read", output: { content: [{ type: "text", text: "1| export function StepGroup()" }], isError: false }, durationMs: 12 });
       await emitMockEvent(page, "run-t052", { ...base, seq: 22, type: "step_finished", stepIndex: 1, durationMs: 700, firstTokenMs: 240, modelDurationMs: 650, usage: { inputTokens: 1600, outputTokens: 120 }, stopReason: { kind: "tool_use" }, model: "claude-sonnet-4-5" });
 
       await emitMockEvent(page, "run-t052", { ...base, seq: 23, type: "step_started", stepIndex: 2, model: "claude-sonnet-4-5" });
@@ -716,21 +720,25 @@ for (const scheme of DUAL_SCHEMES) {
         type: "tool_call_started",
         stepIndex: 2,
         toolUseId: "tu-edit-1",
-        toolName: "file_edit",
+        toolName: "edit",
         arguments: {
           path: "src/features/chat/StepGroup.tsx",
-          old_string: "if (totalSteps === 1) return true;\nreturn step.status === 'failed';",
-          new_string: "return true;",
+          edits: [
+            {
+              old: "if (totalSteps === 1) return true;\nreturn step.status === 'failed';",
+              new: "return true;",
+            },
+          ],
         },
       });
-      await emitMockEvent(page, "run-t052", { ...base, seq: 26, type: "tool_call_finished", stepIndex: 2, toolUseId: "tu-edit-1", toolName: "file_edit", output: { content: [{ type: "text", text: "已替换 1 处" }], isError: false }, durationMs: 6 });
-      await emitMockEvent(page, "run-t052", { ...base, seq: 27, type: "tool_call_started", stepIndex: 2, toolUseId: "tu-test-1", toolName: "terminal_exec", arguments: { command: "bun run test -- StepTimeline" } });
-      await emitMockEvent(page, "run-t052", { ...base, seq: 28, type: "tool_call_finished", stepIndex: 2, toolUseId: "tu-test-1", toolName: "terminal_exec", output: { content: [{ type: "text", text: "exit_code: 1\nstderr:\nFAIL StepTimeline > old assertion\n" }], isError: true }, durationMs: 840 });
+      await emitMockEvent(page, "run-t052", { ...base, seq: 26, type: "tool_call_finished", stepIndex: 2, toolUseId: "tu-edit-1", toolName: "edit", output: { content: [{ type: "text", text: "已替换 1 处" }], isError: false }, durationMs: 6 });
+      await emitMockEvent(page, "run-t052", { ...base, seq: 27, type: "tool_call_started", stepIndex: 2, toolUseId: "tu-test-1", toolName: "exec", arguments: { command: "bun run test -- StepTimeline" } });
+      await emitMockEvent(page, "run-t052", { ...base, seq: 28, type: "tool_call_finished", stepIndex: 2, toolUseId: "tu-test-1", toolName: "exec", output: { content: [{ type: "text", text: "exit 1\nFAIL StepTimeline > old assertion\n" }], isError: true }, durationMs: 840 });
       await emitMockEvent(page, "run-t052", { ...base, seq: 29, type: "step_finished", stepIndex: 2, durationMs: 1200, firstTokenMs: 310, modelDurationMs: 350, usage: { inputTokens: 2100, outputTokens: 210 }, stopReason: { kind: "tool_use" }, model: "claude-sonnet-4-5" });
 
       await emitMockEvent(page, "run-t052", { ...base, seq: 30, type: "step_started", stepIndex: 3, model: "claude-sonnet-4-5" });
       await emitMockEvent(page, "run-t052", { ...base, seq: 31, type: "text_delta", stepIndex: 3, blockIndex: 0, delta: "同步更新 1 条旧测试断言后再验证。" });
-      await emitMockEvent(page, "run-t052", { ...base, seq: 32, type: "tool_call_started", stepIndex: 3, toolUseId: "tu-test-2", toolName: "terminal_exec", arguments: { command: "bun run test" } });
+      await emitMockEvent(page, "run-t052", { ...base, seq: 32, type: "tool_call_started", stepIndex: 3, toolUseId: "tu-test-2", toolName: "exec", arguments: { command: "bun run test" } });
       await emitMockEvent(page, "run-t052", { ...base, seq: 33, type: "tool_output_delta", stepIndex: 3, toolUseId: "tu-test-2", channel: "stdout", text: "✓ StepTimeline (43 tests)\n✓ process-projection (6 tests)\n" });
 
       const timeline = transcript.locator("[data-step-timeline]");
@@ -762,7 +770,7 @@ for (const scheme of DUAL_SCHEMES) {
       await assertChatLayoutInvariants(page);
       await saveAcceptanceScreenshot(page, testInfo, `t052-live-process-${scheme}.png`, { fullPage: true });
 
-      await emitMockEvent(page, "run-t052", { ...base, seq: 34, type: "tool_call_finished", stepIndex: 3, toolUseId: "tu-test-2", toolName: "terminal_exec", output: { content: [{ type: "text", text: "exit_code: 0\nstdout:\nall passed\n" }], isError: false }, durationMs: 600 });
+      await emitMockEvent(page, "run-t052", { ...base, seq: 34, type: "tool_call_finished", stepIndex: 3, toolUseId: "tu-test-2", toolName: "exec", output: { content: [{ type: "text", text: "exit 0\nall passed\n" }], isError: false }, durationMs: 600 });
       await emitMockEvent(page, "run-t052", { ...base, seq: 35, type: "step_finished", stepIndex: 3, durationMs: 900, usage: { inputTokens: 2400, outputTokens: 180 }, stopReason: { kind: "tool_use" }, model: "claude-sonnet-4-5" });
       for (let s = 4; s <= 7; s += 1) {
         await emitMockEvent(page, "run-t052", { ...base, seq: 30 + s * 3, type: "step_started", stepIndex: s, model: "claude-sonnet-4-5" });

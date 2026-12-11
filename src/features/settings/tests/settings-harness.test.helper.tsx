@@ -102,19 +102,19 @@ export const baseStatus: RuntimeStatusDto = {
 
 export const basePolicy: SecurityPolicyDto = {
   builtinDefaults: {
-    fileRead: "allow",
-    fileList: "allow",
-    fileWrite: "allow",
-    fileEdit: "allow",
-    terminalExec: "allow",
-    terminalList: "allow",
-    terminalRead: "allow",
+    read: "allow",
+    write: "allow",
+    edit: "allow",
+    grep: "allow",
+    find: "allow",
+    exec: "allow",
+    terminals: "allow",
   },
   customRules: [
     {
       id: "rule-git-status",
       effect: "allow",
-      toolName: "terminal_exec",
+      toolName: "exec",
       workspaceBoundary: "any",
       commandPattern: "git status*",
       reason: "允许只读 git status",
