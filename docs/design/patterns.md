@@ -1,6 +1,6 @@
 ---
 status: active
-updated: 2026-12-11
+updated: 2026-12-12
 ---
 
 # 核心界面原型与组件模式
@@ -104,10 +104,10 @@ Agent 执行推理、中间正文输出、文件读写与命令执行时，按�
   - **多选项下拉（自定义 Select 原语）**：全站禁止使用浏览器原生 `<select>`，统一复用 `src/lib/ui/select.tsx` 的受控 `Select`（`role="combobox"` + Portal `role="listbox"`、`shadow-popover`、键盘导航与 `bg-fill-selected` 选中态）。
   - **单行文本输入（TextField 原语）**：设置行与对话框表单的文本输入统一复用 `src/lib/ui/text-field.tsx` 的 `TextField`（`h-8 rounded-sm border-border-strong bg-surface-canvas`，等宽标识加 `mono`），输入框 + 按钮的组合包进 `FieldCluster`；`SettingsRow` 控件槽里禁止原生 `<input>` / `<textarea>`。带图标与清空按钮的搜索框走 `SearchField`，不进宽度阶梯。
   - **按钮尺寸档位（Button 原语）**：`Button` 的 `outline` 变体采用 `bg-surface-raised` 实底以在浅灰分组内保持明确可点击感；设置域统一使用 `size` 档位（`xs` 24px / `sm` 28px / `md` 32px / `icon-xs` 20px / `icon-sm` 24px / `icon-md` 28px，图标按钮统一 `rounded-xs`）。
-  - **行内控件宽度与高度**：设置行右侧控件按 `src/lib/ui/control-width.ts` 的三档取宽，`TextField` / `Select` 不收 `className`，调用点不得手写宽度：
-    - `field`（`w-60 max-w-full`，240px）：文本输入、`Select` 与“输入框 + 按钮”组合（`FieldCluster` 整体 240px，内部输入框用 `fill`）的统一宽度，同组控件等宽、同高（32px）且右缘对齐，`Select` 不按选中文字缩窄。
-    - `compact`（`w-24`）：仅限与开关或按钮同排的短数字（如单轮步数上限）。
-    - Switch、`SegmentedControl`（默认 32px 高）、纯文字值保持自身宽度。
+  - **行内控件宽度与高度**：设置行右侧控件按 `src/lib/ui/control-width.ts` 三档取宽（`TextField` / `Select` 不收 `className`，禁手写宽度）：
+    - `field`（`w-60 max-w-full`，240px）：文本输入、`Select` 与 `FieldCluster`（内嵌 `fill` 输入框）统一宽度，同高 32px、右缘对齐，`Select` 不随选项缩窄。
+    - `compact`（`w-24`）：仅限同排短数字（如步数上限）。`fill`（`w-full min-w-0 flex-1`）：兼容 `FieldCluster` 剩余宽与块级/网格填满（防 `size=20` 溢出）。
+    - Switch、`SegmentedControl`（32px 高）、纯文字保持自身宽度。
     - 机械防线：`design-guard` 拦截控件槽内的原生文本输入与全站原生 `<select>`；E2E `assertSettingsControlWidths`（`e2e/layout-invariants.ts`）断言同一作用域内 field 档控件均为 240px、行内 `field` 控件与 `SegmentedControl` 同高 32px 且右缘对齐、行内文本输入与下拉框都挂了宽度档位。
   - **即时保存优先**：设置项变更（外观、工具权限、规则、禁止访问路径等）优先采用自动即时保存（带并发串行化与失败回滚报错），去掉底部常驻大按钮的心智负担，且不在分组标题右侧常驻多余的“已保存”小字，仅在失败时内联报错并回滚。
   - **短模式集合**：禁用路径等短等宽模式列表采用流式 Tag 胶囊组（`flex flex-wrap gap-1.5`，单项 `bg-surface-raised border-hairline rounded-xs`），替代占满整宽的沉重竖表。
