@@ -1,6 +1,6 @@
 ---
 status: active
-updated: 2026-12-10
+updated: 2026-12-11
 ---
 
 # harness 改进清单
@@ -9,9 +9,8 @@ updated: 2026-12-10
 
 每条写清：现象（附 PR、CI 运行或命令输出里的证据）、建议的机械化方案，以及**替换/删除什么**（写不出来默认只记录不实施）。同一问题出现两次以上才值得改 harness。
 
-已修复条目归档于 [completed/harness-changelog.md](completed/harness-changelog.md)（下一可用编号：`H-057`）。
+已修复条目归档于 [completed/harness-changelog.md](completed/harness-changelog.md)（下一可用编号：`H-058`）。
 
 | 编号 | 现象 | 证据 | 建议 | 替换/删除 | 状态 |
 |---|---|---|---|---|---|
-
-当前无待办条目（M2 前收尾已清空 `H-039`、`H-047`、`H-050`～`H-056`）。
+| H-057 | `frontend-hygiene.test.ts` 的 `scanDeadExports` 仅追踪文件级 `import` 绑定，若把未消费的服务导出收拢到 Hook 返回对象属性中（且全仓无调用点读取该属性），不会触发死导出告警 | T-089 第 1 轮独立审查 `minor` / `gate_gap`（`src/app/hooks/use-workbench-controller.ts:228` 预挂 `terminalActions` 返回属性） | 在 `frontend-hygiene.test.ts` 扩展返回对象字段引用检查或服务层实调点守卫，识别仅被重包进未读 Hook 字段的间接保活导出（如后续再次出现同类预挂模式时实施） | 无（纯增量守卫；先记录，出现 2 次以上再实施） | 待观察 |

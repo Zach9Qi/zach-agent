@@ -225,6 +225,7 @@ export function useWorkbenchController(rightPaneModuleIds: readonly RightPaneMod
     }
   }
 
+  // T-089 契约批次预挂 7 项终端 IPC 服务封装，零挂载副作用，供阶段 4 右栏内置终端 UI 直接消费。
   const terminalActions = useMemo(
     () => ({
       create: createTerminal,

@@ -253,6 +253,11 @@ impl TerminalSession {
         (snapshot, rx)
     }
 
+    #[cfg(test)]
+    pub(crate) fn subscriber_count(&self) -> usize {
+        lock_unpoisoned(&self.state).subscribers.len()
+    }
+
     /// 原始字节写入 PTY master（人类交互输入，绝不落盘、不写日志，单次上限 16 KiB）。
     pub(crate) fn write_input(&self, data: &[u8]) -> Result<(), PtyError> {
         if data.len() > MAX_INPUT_WRITE_BYTES {
@@ -520,8 +525,10 @@ impl TerminalSession {
         if let Some(mut proc_handle) = lock_unpoisoned(&self.process).take() {
             proc_handle.terminate_tree();
         }
-        drop(lock_unpoisoned(&self.writer).take());
-        drop(lock_unpoisoned(&self.master).take());
+        let writer = lock_unpoisoned(&self.writer).take();
+        drop(writer);
+        let master = lock_unpoisoned(&self.master).take();
+        drop(master);
 
         for handle in std::mem::take(&mut *lock_unpoisoned(&self.threads)) {
             ignore_cleanup_err(handle.join());

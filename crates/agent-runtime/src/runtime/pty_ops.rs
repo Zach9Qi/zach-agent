@@ -552,4 +552,148 @@ mod tests {
             TerminalRegistryEventDto::Created { session } if session.terminal_id == "term_2"
         ));
     }
+
+    #[tokio::test]
+    async fn run_registry_watcher_recovers_from_broadcast_lagged_and_stops_on_cancel() {
+        use std::sync::{Arc, Mutex};
+        use std::time::Duration;
+
+        use agent_core::{CancelSource, lock_unpoisoned};
+        use terminal_pty::{
+            CreateSessionOptions, PtyManager, SanitizerConfig, ShellPreference, resolve_host_shell,
+        };
+        use tokio::sync::{Notify, broadcast};
+
+        use super::{TerminalRegistrySink, run_registry_watcher};
+
+        struct RecordingSink {
+            events: Mutex<Vec<TerminalRegistryEventDto>>,
+            notify: Notify,
+        }
+        impl RecordingSink {
+            fn new() -> Self {
+                Self {
+                    events: Mutex::new(Vec::new()),
+                    notify: Notify::new(),
+                }
+            }
+            async fn wait_for<F>(&self, timeout: Duration, pred: F)
+            where
+                F: Fn(&[TerminalRegistryEventDto]) -> bool,
+            {
+                let deadline = tokio::time::Instant::now() + timeout;
+                loop {
+                    let notified = self.notify.notified();
+                    if pred(&lock_unpoisoned(&self.events)) {
+                        return;
+                    }
+                    let remain = deadline.saturating_duration_since(tokio::time::Instant::now());
+                    assert!(
+                        !remain.is_zero(),
+                        "等待 Lagged 自愈事件超时，已收到：{:?}",
+                        lock_unpoisoned(&self.events)
+                    );
+                    let _ = tokio::time::timeout(remain, notified).await;
+                }
+            }
+        }
+        impl TerminalRegistrySink for RecordingSink {
+            fn send(&self, event: TerminalRegistryEventDto) -> Result<(), String> {
+                lock_unpoisoned(&self.events).push(event);
+                self.notify.notify_waiters();
+                Ok(())
+            }
+        }
+
+        let tmp_dir = std::env::temp_dir().join(format!(
+            "zach-agent-pty-lag-{}",
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap_or_default()
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(&tmp_dir).expect("创建临时测试目录失败");
+
+        let shell = resolve_host_shell(ShellPreference::Auto)
+            .resolved
+            .expect("宿主必须有可用 shell");
+        let pty = Arc::new(PtyManager::new());
+        let make_opts = || CreateSessionOptions {
+            role: TerminalRole::User,
+            session_id: None,
+            shell: shell.clone(),
+            cwd: tmp_dir.clone(),
+            cols: Some(80),
+            rows: Some(24),
+            sanitizer: SanitizerConfig::default(),
+            base_env: None,
+        };
+        let keep_meta = pty.create_session(make_opts()).expect("创建保留终端失败");
+        let new_meta = pty.create_session(make_opts()).expect("创建新增终端失败");
+
+        // 容量 2 的广播通道预先写入 4 条事件，确保 watcher 首次 recv 必然命中 RecvError::Lagged。
+        let (lag_tx, lag_rx) = broadcast::channel::<TerminalRegistryEvent>(2);
+        for idx in 0..4 {
+            let _ = lag_tx.send(TerminalRegistryEvent::Closed {
+                terminal_id: format!("noise_{idx}"),
+            });
+        }
+
+        let sink = Arc::new(RecordingSink::new());
+        let cancel = CancelSource::new();
+        let initial_metas = vec![
+            keep_meta.clone(),
+            sample_meta("term_gone", CommandState::Idle, false),
+        ];
+
+        let handle = tokio::task::spawn(run_registry_watcher(
+            Arc::clone(&pty),
+            lag_rx,
+            initial_metas,
+            Arc::clone(&sink) as Arc<dyn TerminalRegistrySink>,
+            cancel.token(),
+            Duration::from_secs(60),
+        ));
+
+        let keep_id = keep_meta.terminal_id.clone();
+        let new_id = new_meta.terminal_id.clone();
+        sink.wait_for(Duration::from_secs(5), |events| {
+            let saw_closed = events.iter().any(|ev| {
+                matches!(ev, TerminalRegistryEventDto::Closed { terminal_id } if terminal_id == "term_gone")
+            });
+            let saw_updated = events.iter().any(|ev| {
+                matches!(ev, TerminalRegistryEventDto::Updated { session } if session.terminal_id == keep_id)
+            });
+            let saw_created = events.iter().any(|ev| {
+                matches!(ev, TerminalRegistryEventDto::Created { session } if session.terminal_id == new_id)
+            });
+            saw_closed && saw_updated && saw_created
+        })
+        .await;
+
+        // Lagged 自愈后 watcher 应保持存活并继续转发后续实时事件。
+        let _ = lag_tx.send(TerminalRegistryEvent::Closed {
+            terminal_id: "term_live_after_lag".into(),
+        });
+        sink.wait_for(Duration::from_secs(5), |events| {
+            events.iter().any(|ev| {
+                matches!(ev, TerminalRegistryEventDto::Closed { terminal_id } if terminal_id == "term_live_after_lag")
+            })
+        })
+        .await;
+
+        cancel.cancel();
+        tokio::time::timeout(Duration::from_secs(3), handle)
+            .await
+            .expect("取消后 watcher 必须及时退出")
+            .expect("watcher 任务不得 panic");
+        assert_eq!(
+            Arc::strong_count(&sink),
+            1,
+            "watcher 退出后必须释放 TerminalRegistrySink 引用"
+        );
+
+        pty.shutdown_all();
+        let _ = std::fs::remove_dir_all(&tmp_dir);
+    }
 }

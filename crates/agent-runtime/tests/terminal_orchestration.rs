@@ -386,6 +386,88 @@ async fn terminal_attach_enforces_strict_seq_order_and_write_resize_close_bounda
             .code,
         IpcErrorCode::InvalidInput
     );
+    wait_arc_unique(
+        &stream_sink,
+        Duration::from_secs(3),
+        "terminal_close 后 terminal_attach 转发任务必须退出并释放 sink",
+    )
+    .await;
+
+    runtime.shutdown_terminals();
+}
+
+async fn wait_arc_unique<T>(arc: &Arc<T>, timeout: Duration, msg: &str) {
+    let deadline = tokio::time::Instant::now() + timeout;
+    while Arc::strong_count(arc) > 1 {
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "{msg}（当前 strong_count={}）",
+            Arc::strong_count(arc)
+        );
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+}
+
+#[tokio::test]
+async fn attach_task_exits_and_releases_sink_after_natural_process_exit() {
+    let (tmp, runtime) = build_runtime("attach-exit-release");
+    let ws = tmp.workspace("ws-exit");
+
+    let created = runtime
+        .terminal_create(TerminalCreateInput {
+            cwd: Some(ws.to_string_lossy().into_owned()),
+            cols: Some(80),
+            rows: Some(24),
+            ..TerminalCreateInput::default()
+        })
+        .await
+        .expect("创建终端失败");
+
+    let stream_sink = Arc::new(RecordingStreamSink::default());
+    let _snapshot = runtime
+        .terminal_attach(
+            TerminalAttachInput {
+                terminal_id: created.terminal_id.clone(),
+            },
+            Arc::clone(&stream_sink) as Arc<dyn TerminalStreamSink>,
+        )
+        .await
+        .expect("attach 应成功");
+    assert!(
+        Arc::strong_count(&stream_sink) >= 2,
+        "活跃终端 attach 后转发任务必须持有 stream_sink"
+    );
+
+    runtime
+        .terminal_write_input(TerminalWriteInput {
+            terminal_id: created.terminal_id.clone(),
+            data: "exit\r".into(),
+        })
+        .await
+        .expect("写入 exit 命令失败");
+
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+    loop {
+        if stream_sink
+            .snapshot()
+            .iter()
+            .any(|ev| matches!(ev, TerminalStreamEventDto::Exited { .. }))
+        {
+            break;
+        }
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "自然退出后必须经 terminal_attach 收到 Exited 事件"
+        );
+        tokio::time::sleep(Duration::from_millis(40)).await;
+    }
+
+    wait_arc_unique(
+        &stream_sink,
+        Duration::from_secs(3),
+        "终端自然退出后 terminal_attach 转发任务必须退出并释放 sink",
+    )
+    .await;
 
     runtime.shutdown_terminals();
 }
@@ -461,22 +543,14 @@ async fn terminal_list_sessions_strictly_isolates_other_sessions() {
     runtime.shutdown_terminals();
 }
 
-#[tokio::test]
-async fn rewind_delete_and_workspace_change_clean_up_ptys_per_adr_0026() {
-    let (tmp, runtime) = build_runtime("lifecycle-cleanups");
-    let ws_a = tmp.workspace("ws-a");
-    let ws_b = tmp.workspace("ws-b");
-    seed_session(&runtime, "sess-main", Some(&ws_a)).await;
-    seed_session(&runtime, "sess-other", Some(&ws_a)).await;
-
-    // 写入一条用户消息作为回退锚点。
+async fn seed_rewind_anchor(runtime: &ChatRuntime, session_id: &str) {
     runtime
         .storage()
         .append_messages(
-            "sess-main",
+            session_id,
             &[StoredMessage {
-                id: "sess-main:msg:0".into(),
-                session_id: "sess-main".into(),
+                id: format!("{session_id}:msg:0"),
+                session_id: session_id.into(),
                 seq: 0,
                 message: Message {
                     role: Role::User,
@@ -489,6 +563,16 @@ async fn rewind_delete_and_workspace_change_clean_up_ptys_per_adr_0026() {
         )
         .await
         .expect("写入锚点消息失败");
+}
+
+#[tokio::test]
+async fn rewind_delete_and_workspace_change_clean_up_ptys_per_adr_0026() {
+    let (tmp, runtime) = build_runtime("lifecycle-cleanups");
+    let ws_a = tmp.workspace("ws-a");
+    let ws_b = tmp.workspace("ws-b");
+    seed_session(&runtime, "sess-main", Some(&ws_a)).await;
+    seed_session(&runtime, "sess-other", Some(&ws_a)).await;
+    seed_rewind_anchor(&runtime, "sess-main").await;
 
     let reg_sink = Arc::new(RecordingRegistrySink::default());
     let _ = runtime
@@ -618,7 +702,11 @@ async fn rewind_delete_and_workspace_change_clean_up_ptys_per_adr_0026() {
         })
         .await;
 
-    // 4. shutdown_terminals：回收剩余所有活跃 PTY（含其他会话 Agent 与全局 User）。
+    // 4. shutdown_terminals：回收剩余所有活跃 PTY，并中止全部 terminal_watch_status 后台监听任务。
+    assert!(
+        Arc::strong_count(&reg_sink) >= 2,
+        "shutdown_terminals 前状态监听任务必须处于运行态并持有 reg_sink"
+    );
     runtime.shutdown_terminals();
     assert!(
         runtime
@@ -626,6 +714,12 @@ async fn rewind_delete_and_workspace_change_clean_up_ptys_per_adr_0026() {
             .unwrap()
             .is_empty()
     );
+    wait_arc_unique(
+        &reg_sink,
+        Duration::from_secs(3),
+        "shutdown_terminals 必须取消状态监听任务并释放 TerminalRegistrySink",
+    )
+    .await;
 }
 
 #[tokio::test]
