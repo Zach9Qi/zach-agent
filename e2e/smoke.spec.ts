@@ -1028,6 +1028,8 @@ test.describe("桌面双栏工作台端到端冒烟路径", () => {
     await toggleBtn.click();
     const pane = page.getByRole("complementary", { name: "右侧工作面板" });
     await expect(pane).toBeVisible();
+    await expect(page.locator("[data-titlebar-workspace]")).toHaveCount(0);
+    await expect(pane.locator("[data-terminal-footer]")).toHaveCount(0);
     await expect(pane.locator('[data-terminal-tab="term-user-a"]')).toBeVisible();
     await expect(pane.getByLabel("运行中")).toBeVisible();
     await expect(pane.locator('[data-terminal-viewport="term-user-a"] .xterm')).toBeVisible();

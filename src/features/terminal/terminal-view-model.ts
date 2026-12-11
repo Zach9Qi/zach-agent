@@ -13,7 +13,6 @@ const MIN_INITIAL_PTY_ROWS = 5;
 const MAX_INITIAL_PTY_ROWS = 200;
 const VIEWPORT_HORIZONTAL_PADDING_PX = 14;
 const VIEWPORT_VERTICAL_PADDING_PX = 24;
-const TERMINAL_FOOTER_HEIGHT_PX = 26;
 const XTERM_SCROLLBAR_RESERVE_PX = 14;
 const ESTIMATED_MONO_CHAR_WIDTH_RATIO = 0.6;
 
@@ -26,7 +25,7 @@ const SHELL_SHORT_LABELS: Record<TerminalShellKind, string> = {
   sh: "sh",
 };
 
-/** 返回终端 shell 的紧凑显示名（用于标签回退与底部状态条）。 */
+/** 返回终端 shell 的紧凑显示名（用于标签回退与悬停提示）。 */
 export function shellShortLabel(shellKind: TerminalShellKind): string {
   return SHELL_SHORT_LABELS[shellKind];
 }
@@ -109,36 +108,6 @@ export function formatTerminalTabTitle(
   return SHELL_SHORT_LABELS[session.shellKind];
 }
 
-/** 格式化底部状态条展示路径：在当前工作区内优先展示工作区相对路径，否则保留末两级目录。 */
-export function formatTerminalFooterPath(
-  cwd: string,
-  workspaceRoot?: string | null,
-): string {
-  const trimmed = cwd.trim();
-  if (trimmed.length === 0) return "—";
-
-  const normCwd = normalizePathForCompare(trimmed);
-  const normRoot = workspaceRoot ? normalizePathForCompare(workspaceRoot) : "";
-  if (normRoot.length > 0) {
-    const rootBase = workspaceBasename(workspaceRoot ?? "");
-    if (normCwd === normRoot) {
-      return rootBase || trimmed;
-    }
-    if (normCwd.startsWith(`${normRoot}/`)) {
-      const unifiedCwd = trimmed.replace(/\\/g, "/").replace(/\/+$/, "");
-      const rel = unifiedCwd.slice(normRoot.length + 1);
-      return rootBase ? `${rootBase}/${rel}` : rel;
-    }
-  }
-
-  const segments = trimmed
-    .replace(/\\/g, "/")
-    .split("/")
-    .filter((part) => part.length > 0);
-  if (segments.length <= 2) return trimmed;
-  return `…/${segments.slice(-2).join("/")}`;
-}
-
 /** 在当前可见终端集合中解析有效活动标签 ID（原选中项仍存在则保留，否则回退至首项）。 */
 export function resolveActiveTerminalId(
   visibleSessions: readonly TerminalSessionDto[],
@@ -154,7 +123,7 @@ export function resolveActiveTerminalId(
 }
 
 /**
- * 按当前工作面板视口尺寸估算新 PTY 的初始行列数（与 XtermViewport 内边距、状态底栏及后端钳位对齐），
+ * 按当前工作面板视口尺寸估算新 PTY 的初始行列数（与 XtermViewport 内边距及后端钳位对齐），
  * 减少起壳瞬间的宽度跳变；视口未度量或无效时返回 null 交由后端使用默认尺寸。
  */
 export function estimateInitialTerminalSize(
@@ -170,7 +139,7 @@ export function estimateInitialTerminalSize(
     return null;
   }
   const contentWidth = rect.width - VIEWPORT_HORIZONTAL_PADDING_PX - XTERM_SCROLLBAR_RESERVE_PX;
-  const contentHeight = rect.height - VIEWPORT_VERTICAL_PADDING_PX - TERMINAL_FOOTER_HEIGHT_PX;
+  const contentHeight = rect.height - VIEWPORT_VERTICAL_PADDING_PX;
   if (contentWidth <= 0 || contentHeight <= 0) {
     return null;
   }

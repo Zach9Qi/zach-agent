@@ -245,12 +245,6 @@ function presentTerminalExec(
   const awaitingApproval = Boolean(options?.awaitingApproval);
   // 审批挂起期间命令尚未放行执行，不渲染呼吸光标，避免与顶部汇总条重复（T-051）。
   const running = call.status === "running" && !awaitingApproval;
-  // 用户主动中止不是故障（T-026）；退出码 0 亦不是故障。
-  const failed =
-    parsed !== null
-      ? call.status !== "cancelled" &&
-        !(parsed.status.kind === "exit" && parsed.status.code === 0)
-      : call.status === "error";
 
   const liveOutput =
     text === undefined && call.liveOutput && call.liveOutput.text.length > 0
@@ -268,14 +262,6 @@ function presentTerminalExec(
         : text
       : undefined;
 
-  // 成功终态（退出码 0）静默收尾，对齐真实终端观感；仅异常终态与中止态在底部克制标注状态。
-  const detailStatusLabel =
-    call.status === "cancelled"
-      ? (statusLabel ?? ABORTED_TOOL_TEXT)
-      : failed
-        ? statusLabel
-        : undefined;
-
   return {
     icon: Terminal,
     action: "运行",
@@ -288,9 +274,7 @@ function presentTerminalExec(
         promptText={prompt.text}
         commandSyntax={prompt.syntax}
         cwdTitle={prompt.title}
-        statusLabel={detailStatusLabel}
         running={running}
-        failed={failed}
         liveOutput={liveOutput}
         displayAnsi={displayAnsi}
         stdout={parsed?.stdout}

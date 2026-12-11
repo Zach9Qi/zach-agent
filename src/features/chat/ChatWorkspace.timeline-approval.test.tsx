@@ -82,12 +82,12 @@ describe("ChatWorkspace 步骤时间轴联动、审批卡归步与错误收口",
     expect(screen.getAllByText("你好，有什么可以帮你的？")).toHaveLength(1);
 
     await userEvent.click(summary);
-    // 单步完成态点开外层即展开该步，仅见模型响应行，绝不重复渲染正文。
+    // 单步完成态点开外层即展开该步，仅见模型响应行（不重复步头已展示的模型名），绝不重复渲染正文。
     expect(screen.getByRole("button", { name: "第 1 步 claude-sonnet-4-5 800ms ↑80 ↓40" })).toHaveAttribute(
       "aria-expanded",
       "true",
     );
-    expect(screen.getByRole("button", { name: /模型响应 claude-sonnet-4-5/ })).toBeVisible();
+    expect(screen.getByRole("button", { name: "模型响应" })).toBeVisible();
     expect(screen.getAllByText("你好，有什么可以帮你的？")).toHaveLength(1);
   });
 
@@ -667,7 +667,8 @@ describe("ChatWorkspace 步骤时间轴联动、审批卡归步与错误收口",
         }}
       />,
     );
-    expect(screen.getByText("退出码 1", { selector: "li > p" })).toBeVisible();
+    expect(screen.getByText("退出码 1", { selector: "[data-tool-status]" })).toBeVisible();
+    expect(screen.getAllByText("退出码 1")).toHaveLength(1);
     const termAlert = screen.getByRole("alert");
     expect(termAlert).toHaveTextContent("模型服务请求失败（可重试）：上游返回 503");
 

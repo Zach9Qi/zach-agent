@@ -356,7 +356,8 @@ describe("presentTool 展开区（详情）", () => {
     expect(command).toBeInTheDocument();
     expect(container.querySelector("[data-inline-terminal-prompt]")?.textContent).toBe("crates $");
     expect(container.querySelector('[data-cmd-token="cmdlet"]')?.textContent).toBe("cargo");
-    expect(screen.getByText("退出码 1")).toBeInTheDocument();
+    // 退出码由 ToolRow 触发行单处呈现，内嵌终端视口内不再重复印状态行。
+    expect(screen.queryByText("退出码 1")).not.toBeInTheDocument();
     expect(screen.queryByText("terminal_exec")).not.toBeInTheDocument();
     expect(screen.queryByText("stdout")).not.toBeInTheDocument();
     expect(screen.queryByText("stderr")).not.toBeInTheDocument();
@@ -393,7 +394,7 @@ describe("presentTool 展开区（详情）", () => {
     winRendered.unmount();
   });
 
-  it("terminal_exec 成功终态静默收尾（无退出码 0 噪音），超时与信号的状态文案及 errorNote 区分正常与异常终态", () => {
+  it("terminal_exec 成功终态静默收尾，超时与信号仅经 errorNote 交由触发行单处呈现而不在终端视口重复", () => {
     const okCall = call("terminal_exec", { command: "ls" }, { output: "exit_code: 0\nstdout:\na\n" });
     const { unmount } = renderDetail(okCall);
     expect(screen.queryByText("退出码 0")).not.toBeInTheDocument();
@@ -406,20 +407,21 @@ describe("presentTool 展开区（详情）", () => {
       { output: "timeout: 命令执行超时（超过 30000 ms），已终止进程树", isError: true },
     );
     const timeout = renderDetail(timeoutCall);
-    expect(screen.getByText("超时（30.0s）已终止")).toBeInTheDocument();
+    expect(screen.queryByText("超时（30.0s）已终止")).not.toBeInTheDocument();
     expect(presentTool(timeoutCall).errorNote).toBe("超时（30.0s）已终止");
     timeout.unmount();
 
     const signalCall = call("terminal_exec", { command: "yes" }, { output: "terminated_by_signal: 9", isError: true });
     renderDetail(signalCall);
-    expect(screen.getByText("被信号 9 终止")).toBeInTheDocument();
+    expect(screen.queryByText("被信号 9 终止")).not.toBeInTheDocument();
     expect(presentTool(signalCall).errorNote).toBe("被信号 9 终止");
   });
 
-  it("terminal_exec 被用户中止（cancelled）时保留状态行文案且不产出报错说明", () => {
+  it("terminal_exec 被用户中止（cancelled）时不在终端视口重复状态文案且不产出报错说明", () => {
     const cancelled = call("terminal_exec", { command: "sleep 60" }, { output: "exit_code: 1", status: "cancelled" });
     renderDetail(cancelled);
-    expect(screen.getByText("退出码 1")).toBeInTheDocument();
+    expect(screen.queryByText("退出码 1")).not.toBeInTheDocument();
+    expect(screen.queryByText("已中止")).not.toBeInTheDocument();
     expect(presentTool(cancelled).errorNote).toBeUndefined();
   });
 
