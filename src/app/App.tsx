@@ -1,4 +1,3 @@
-import { FolderOpen } from "lucide-react";
 import { lazy, Suspense, useEffect, useMemo } from "react";
 
 import { AppInfoPanel } from "@/features/app-info/AppInfoPanel";
@@ -12,7 +11,6 @@ import { Sidebar } from "@/features/window-chrome/Sidebar";
 import { TitleBar } from "@/features/window-chrome/TitleBar";
 import { cn } from "@/lib/cn";
 import { attachScrollbarActivity } from "@/lib/ui/scrollbar-activity";
-import { workspaceBasename } from "@/lib/workspace-path";
 import type { RightPaneModuleId } from "@/types/ui-navigation";
 
 import { useWorkbenchController } from "./hooks/use-workbench-controller";
@@ -120,7 +118,6 @@ function WorkbenchShell() {
     () => ({
       terminals: terminalSessions,
       activeTerminalId,
-      workspaceRoot: workspace.currentWorkspaceRoot,
       clearSignals,
       creating: terminalCreating,
       error: terminalError,
@@ -131,7 +128,6 @@ function WorkbenchShell() {
       terminalCreating,
       terminalError,
       terminalSessions,
-      workspace.currentWorkspaceRoot,
     ],
   );
 
@@ -219,17 +215,6 @@ function WorkbenchShell() {
   const isSettings = view === "settings";
   const isBottomDock = rightPane.dock === "bottom";
 
-  const workspaceBadge = workspace.currentWorkspaceRoot ? (
-    <span
-      data-titlebar-workspace
-      title={workspace.currentWorkspaceRoot}
-      className="pointer-events-none hidden max-w-[180px] shrink-0 items-center gap-1 rounded-xs border border-accent-border bg-accent-tint px-1.5 py-0.5 font-mono text-meta text-accent sm:inline-flex"
-    >
-      <FolderOpen size={11} strokeWidth={1.8} aria-hidden className="shrink-0" />
-      <span className="truncate">{workspaceBasename(workspace.currentWorkspaceRoot)}</span>
-    </span>
-  ) : undefined;
-
   const rightPaneToggle = rightPane.hasModules
     ? {
         open: rightPane.open,
@@ -261,7 +246,6 @@ function WorkbenchShell() {
             collapsed: sidebarCollapsed,
             onToggle: rightPane.handleToggleSidebar,
           }}
-          badge={workspaceBadge}
           {...(rightPaneToggle ? { rightPaneToggle } : {})}
         />
 

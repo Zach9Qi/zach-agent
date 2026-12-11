@@ -158,9 +158,11 @@ for (const scheme of DUAL_SCHEMES) {
         await expect(transcript.getByRole("button", { name: /^已停止 1 步/ })).toBeVisible();
         await expect(execRow.locator("svg").first()).toHaveCSS("color", secondaryColor);
         await expect(execRow.locator("svg").first()).not.toHaveCSS("color", dangerColor);
-        const toolNote = transcript.locator('[data-timeline-row="tool"] > p');
-        await expect(toolNote).toHaveText("已中止");
-        await expect(toolNote).toHaveCSS("color", secondaryColor);
+        const toolStatus = execRow.locator("[data-tool-status]");
+        await expect(toolStatus).toHaveText("已中止");
+        await expect(toolStatus).toHaveCSS("color", secondaryColor);
+        await expect(transcript.locator('[data-timeline-row="tool"] > p')).toHaveCount(0);
+        await expect(execDetail.getByText("已中止")).toHaveCount(0);
         const dangerNodesInTimeline = await transcript.evaluate(
           (root, dangerRgb) =>
             Array.from(root.querySelectorAll("[data-step-timeline] *")).filter(

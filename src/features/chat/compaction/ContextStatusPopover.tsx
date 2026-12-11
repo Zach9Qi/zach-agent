@@ -11,7 +11,7 @@ import {
   computePopoverHorizontalBounds,
   observePopoverBounds,
 } from "../composer/popover-bounds";
-import { formatCompactTokenCount, formatTokenCount } from "../timeline/step-format";
+import { formatTokenCount } from "../timeline/step-format";
 
 import {
   computeContextBreakdownBar,
@@ -191,9 +191,7 @@ export function ContextStatusPopover({
             <span className={VALUE_TONE_CLASS[pressure]}>
               {formatTokenCount(status.usedTokens)} / {formatTokenCount(status.windowTokens)}
             </span>
-            <span className="text-fg-secondary">
-              {formatCompactTokenCount(status.usedTokens)} · {percentLabel}
-            </span>
+            <span className="text-fg-secondary">{percentLabel}</span>
           </div>
 
           <div className="relative mt-1.5 py-0.5">

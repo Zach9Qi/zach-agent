@@ -376,8 +376,10 @@ for (const scheme of DUAL_SCHEMES) {
       const execRow = execItem.getByRole("button");
       await expect(execRow).toHaveAccessibleName(/^运行 cargo test · crates\/core/);
       await expect(execRow.locator("svg").first()).toHaveCSS("color", dangerColor);
-      await expect(execItem.locator(":scope > p")).toHaveText("退出码 101");
-      await expect(execItem.locator(":scope > p")).toHaveCSS("color", dangerColor);
+      const execStatus = execRow.locator("[data-tool-status]");
+      await expect(execStatus).toHaveText("退出码 101");
+      await expect(execStatus).toHaveCSS("color", dangerColor);
+      await expect(execItem.locator(":scope > p")).toHaveCount(0);
       await execRow.click();
       const execDetail = page.getByRole("region", { name: "运行 cargo test · crates/core 的详情" });
       await expect(execDetail).toBeVisible();
@@ -387,7 +389,9 @@ for (const scheme of DUAL_SCHEMES) {
       );
       await expect(execDetail.locator("code", { hasText: "cargo test" })).toBeVisible();
       await expect(execDetail.getByRole("button", { name: "复制命令" })).toBeVisible();
-      await expect(execDetail.getByText("退出码 101", { exact: true })).toHaveCSS("color", dangerColor);
+      // 退出码仅在触发行右侧单处标红呈现，展开后的终端视口内不再重复印第二份。
+      await expect(execDetail.getByText("退出码 101")).toHaveCount(0);
+      await expect(execItem.getByText("退出码 101", { exact: true })).toHaveCount(1);
       await expect(execDetail).not.toContainText("terminal_exec");
       await expect(execDetail.getByText("stdout", { exact: true })).toHaveCount(0);
       await expect(execDetail.getByText("stderr", { exact: true })).toHaveCount(0);

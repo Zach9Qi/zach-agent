@@ -20,12 +20,22 @@ export interface TerminalHeaderProps {
   onClose: (terminalId: string) => void;
 }
 
+function describeTerminalStatus(session: TerminalSessionDto): string | null {
+  if (session.awaitingInput) return "等待输入";
+  if (session.commandState.kind === "running") return "运行中";
+  if (session.commandState.kind === "exited") {
+    return `已退出（${session.commandState.exitCode}）`;
+  }
+  return null;
+}
+
 function TerminalStatusDot({ session }: { session: TerminalSessionDto }) {
   // 待输入仅在命令运行期出现，优先级高于普通运行中呼吸点，避免运行态遮盖琥珀等待输入提示。
   if (session.awaitingInput) {
     return (
       <span
         aria-label="等待输入"
+        title="等待输入"
         className="size-1.5 shrink-0 rounded-full bg-warning"
       />
     );
@@ -34,14 +44,17 @@ function TerminalStatusDot({ session }: { session: TerminalSessionDto }) {
     return (
       <span
         aria-label="运行中"
+        title="运行中"
         className="size-1.5 shrink-0 rounded-full bg-accent dot-accent-halo animate-breathe"
       />
     );
   }
   if (session.commandState.kind === "exited") {
+    const label = `已退出（${session.commandState.exitCode}）`;
     return (
       <span
-        aria-label={`已退出（${session.commandState.exitCode}）`}
+        aria-label={label}
+        title={label}
         className="size-1.5 shrink-0 rounded-full bg-border-strong"
       />
     );
@@ -90,7 +103,10 @@ export function TerminalHeader({
           {terminals.map((session, index) => {
             const selected = session.terminalId === activeTerminalId;
             const title = formatTerminalTabTitle(session, { workspaceRoot });
-            const tooltip = `${shellShortLabel(session.shellKind)} · ${session.cwd || title}`;
+            const statusText = describeTerminalStatus(session);
+            const tooltip = [shellShortLabel(session.shellKind), session.cwd || title, statusText]
+              .filter((part): part is string => Boolean(part))
+              .join(" · ");
             return (
               <div
                 key={session.terminalId}

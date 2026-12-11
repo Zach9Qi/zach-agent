@@ -460,7 +460,8 @@ describe("StepTimeline 指标微分组、Token 平滑、速率缓存与模型详
     });
     expect(step1Header).toHaveAttribute("aria-expanded", "true");
     const step1Item = step1Header.closest("[data-timeline-step]") as HTMLElement;
-    await userEvent.click(within(step1Item).getByRole("button", { name: /^模型响应 claude-sonnet-4-5-20250929/ }));
+    const modelRowBtn1 = within(step1Item).getByRole("button", { name: "模型响应" });
+    await userEvent.click(modelRowBtn1);
     const modelDetail1 = within(step1Item).getByRole("region", { name: "模型步详情" });
     const identity1 = modelDetail1.querySelector('dl[data-usage-section="identity"]') as HTMLElement;
     const timing1 = modelDetail1.querySelector('dl[data-usage-section="timing"]') as HTMLElement;

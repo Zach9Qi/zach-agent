@@ -703,9 +703,10 @@ describe("StepTimeline 双模式展示、过程叙事流与审批卡归属收敛
     const rows = Array.from(document.querySelectorAll('[data-timeline-row="tool"]')) as HTMLElement[];
     expect(rows).toHaveLength(2);
 
-    // aborted 竞态行：显示“已中止”，不倒退显示“等待审批”或呼吸点，且终端不自动展开。
+    // aborted 竞态行：终端触发行单处内联显示“已中止”，不倒退显示“等待审批”或呼吸点，且终端不自动展开。
     const abortRow = rows[0] as HTMLElement;
-    expect(abortRow.querySelector("p")).toHaveTextContent("已中止");
+    expect(abortRow.querySelector("[data-tool-status]")).toHaveTextContent("已中止");
+    expect(abortRow.querySelector("p")).toBeNull();
     expect(within(abortRow).queryByRole("alert")).toBeNull();
     expect(abortRow.querySelector("[data-row-metric]")).toBeNull();
     expect(within(abortRow).getByRole("button")).toHaveAttribute("aria-expanded", "false");

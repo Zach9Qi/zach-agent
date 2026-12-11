@@ -250,9 +250,7 @@ export interface InlineTerminalDetailProps {
   promptText?: string | undefined;
   commandSyntax?: CommandHighlightSyntax | undefined;
   cwdTitle?: string | undefined;
-  statusLabel?: string | undefined;
   running?: boolean;
-  failed?: boolean;
   liveOutput?: LiveOutput | undefined;
   displayAnsi?: string | undefined;
   stdout?: string | undefined;
@@ -265,16 +263,15 @@ export interface InlineTerminalDetailProps {
  * 对话内嵌只读终端块：
  * 与右侧 XtermViewport 共用字体栈、13px/1.5 排版标尺、选区色与 --terminal-* 语义色板；
  * 上方固定呈现「原生提示符 + 轻量语法高亮命令 + 快捷复制按钮」（长命令自身限高防挤占），
- * 下方独立滚动视口承载着色流式输出与异常状态，运行期同步贴底跟随并在末尾展示终端呼吸光标。
+ * 下方独立滚动视口承载着色流式输出与截断提示，运行期同步贴底跟随并在末尾展示终端呼吸光标；
+ * 退出码与中止状态统一收敛在触发行单处呈现，终端视口内不再重复印状态行。
  */
 export function InlineTerminalDetail({
   command,
   promptText,
   commandSyntax = "posix",
   cwdTitle,
-  statusLabel,
   running = false,
-  failed = false,
   liveOutput,
   displayAnsi,
   stdout,
@@ -309,8 +306,7 @@ export function InlineTerminalDetail({
     hasParsedBody ||
     fallbackText !== undefined ||
     running ||
-    Boolean(truncatedNotice) ||
-    (!running && Boolean(statusLabel));
+    Boolean(truncatedNotice);
 
   return (
     <div
@@ -425,18 +421,6 @@ export function InlineTerminalDetail({
 
           {truncatedNotice && (
             <p className="mt-1.5 font-sans text-meta text-fg-secondary">{truncatedNotice}</p>
-          )}
-
-          {!running && statusLabel && (
-            <div
-              data-inline-terminal-status
-              className={cn(
-                "mt-1.5 font-sans text-meta tabular-nums",
-                failed ? "font-medium text-danger" : "text-fg-secondary",
-              )}
-            >
-              {statusLabel}
-            </div>
           )}
         </div>
       )}
