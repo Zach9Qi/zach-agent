@@ -498,3 +498,32 @@ body {
 .terminal-xterm-host .xterm {
   height: 100%;
 }
+
+/* @xterm/xterm v6 改由 .xterm-scrollable-element 承载滚动与主题底色，不再同步背景到遗留 .xterm-viewport；
+   容器高度非单行像素高整倍数时底部零头会透出 #000，此处置透明并关闭空原生滚动槽。 */
+.terminal-xterm-host .xterm .xterm-viewport {
+  background-color: transparent;
+  overflow-y: hidden;
+}
+
+/* 对齐全站 macOS 风格细胶囊滚动条（11px 槽宽、圆角胶囊、静止 5px / 悬停拖动 7px），覆盖 xterm v6 自绘 14px 方块滑块。 */
+.terminal-xterm-host .xterm .xterm-scrollable-element > .scrollbar.vertical {
+  width: 11px !important;
+  background-color: transparent;
+}
+
+.terminal-xterm-host .xterm .xterm-scrollable-element > .scrollbar.vertical > .slider {
+  left: 0 !important;
+  width: 11px !important;
+  box-sizing: border-box;
+  border: 3px solid transparent;
+  border-radius: 9999px;
+  background-color: var(--scrollbar-thumb);
+  background-clip: padding-box;
+}
+
+.terminal-xterm-host .xterm .xterm-scrollable-element > .scrollbar.vertical > .slider:hover,
+.terminal-xterm-host .xterm .xterm-scrollable-element > .scrollbar.vertical > .slider.active {
+  border-width: 2px;
+  background-color: var(--scrollbar-thumb-hover);
+}

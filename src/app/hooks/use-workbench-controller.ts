@@ -92,6 +92,7 @@ export function useWorkbenchController(
     currentWorkspaceRoot: workspace.currentWorkspaceRoot,
     terminalPaneForeground:
       !devRightPanePreview && rightPane.open && rightPane.activeModuleId === "terminal",
+    getViewportRect: rightPane.getViewportRect,
   });
 
   // 对话流贴底跟随：切换会话或进入新的空白会话时重新贴底。

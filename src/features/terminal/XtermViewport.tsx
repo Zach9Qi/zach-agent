@@ -329,7 +329,7 @@ export function XtermViewport({
       data-terminal-viewport={session.terminalId}
       data-terminal-role={session.role}
       data-terminal-active={String(active)}
-      className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden bg-terminal-bg p-2 text-terminal-fg"
+      className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden bg-terminal-bg py-2 pl-2 pr-0 text-terminal-fg"
       onMouseDown={() => {
         termRef.current?.focus();
       }}

@@ -41,6 +41,7 @@ export interface RightPaneController {
   resetWidth: () => void;
   handleExpandSidebar: () => void;
   handleViewportRectChange: (rect: RightPaneViewportRect | null) => void;
+  getViewportRect: () => RightPaneViewportRect | null;
 }
 
 function matchesRightPaneShortcut(event: KeyboardEvent, platform: Platform | null): boolean {
@@ -218,6 +219,8 @@ export function useRightPane({
     viewportRectRef.current = rect;
   }, []);
 
+  const getViewportRect = useCallback(() => viewportRectRef.current, []);
+
   return {
     hasModules,
     open: effectiveOpen,
@@ -234,5 +237,6 @@ export function useRightPane({
     resetWidth,
     handleExpandSidebar,
     handleViewportRectChange,
+    getViewportRect,
   };
 }
