@@ -171,7 +171,7 @@ async fn chat_runtime_resolves_and_injects_model_window_across_three_protocols()
                 clear_api_key: false,
                 activate: Some(true),
                 preferred_model: Some(model.into()),
-                model_context_windows: Default::default(),
+                model_overrides: Default::default(),
             })
             .await
             .expect("保存测试配置失败");
@@ -253,7 +253,7 @@ async fn anthropic_max_tokens_aligns_context_input_and_wire_body_across_effort_a
             clear_api_key: false,
             activate: Some(true),
             preferred_model: Some("claude-sonnet-4-5".into()),
-            model_context_windows: Default::default(),
+            model_overrides: Default::default(),
         })
         .await
         .expect("保存 Anthropic 配置失败");
@@ -320,7 +320,7 @@ async fn anthropic_max_tokens_aligns_context_input_and_wire_body_across_effort_a
             clear_api_key: false,
             activate: Some(true),
             preferred_model: Some("claude-sonnet-4-5".into()),
-            model_context_windows: Default::default(),
+            model_overrides: Default::default(),
         })
         .await
         .expect("保存 maxOutputTokens 失败");

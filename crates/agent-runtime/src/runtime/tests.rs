@@ -567,7 +567,7 @@ async fn configure_active_profile(runtime: &ChatRuntime) {
             clear_api_key: false,
             activate: Some(true),
             preferred_model: Some("claude-sonnet-4-5".into()),
-            model_context_windows: Default::default(),
+            model_overrides: Default::default(),
         })
         .await
         .expect("配置测试 Profile 失败");
@@ -922,7 +922,7 @@ async fn persist_connection_store_keeps_five_config_ops_and_keychain_atomicity_c
             clear_api_key: false,
             activate: Some(true),
             preferred_model: Some("gpt-5".into()),
-            model_context_windows: Default::default(),
+            model_overrides: Default::default(),
         })
         .await
         .expect("保存配置失败");
@@ -1513,146 +1513,184 @@ async fn compact_slot_guard_reclaims_on_error_panic_future_drop_and_prevents_aba
     assert_eq!(registry.active_slot_count(), 0);
 }
 
+fn build_openai_override_save_input(
+    id: &str,
+    name: &str,
+    api_key: Option<&str>,
+    preferred: Option<&str>,
+    model_overrides: std::collections::BTreeMap<String, crate::dto::ModelOverrideDto>,
+) -> SaveProviderProfileInput {
+    SaveProviderProfileInput {
+        id: id.into(),
+        name: name.into(),
+        preset: ProviderPresetIdDto::Openai,
+        custom: None,
+        max_output_tokens: None,
+        synced_models: vec!["custom-llm".into(), "gpt-5".into()],
+        custom_models: vec![],
+        api_key: api_key.map(SecretString::new),
+        clear_api_key: false,
+        activate: Some(true),
+        preferred_model: preferred.map(str::to_owned),
+        model_overrides,
+    }
+}
+
 #[tokio::test]
-async fn save_provider_profile_round_trips_and_validates_model_context_windows() {
+async fn save_provider_profile_round_trips_and_validates_model_overrides() {
     use std::collections::BTreeMap;
 
-    let dir = TempTestDir::new("roundtrip-ctx-win");
+    use crate::dto::{FlatModelPricingDto, MetadataSourceDto, ModelOverrideDto};
+    use crate::model_overrides::ModelOverrideConfig;
+
+    let dir = TempTestDir::new("roundtrip-model-overrides");
     let providers_path = dir.path().join(crate::PROVIDERS_CONFIG_FILENAME);
     let runtime = build_test_runtime(&dir, Arc::new(MapCredentials::default()));
 
-    // 1. 新建 Profile 时直接写入并校验归一化 modelContextWindows（内存、DTO 与落盘一致）。
-    let initial_windows = BTreeMap::from([(" custom-llm ".to_owned(), 160_000u64)]);
-    let status = runtime
-        .save_provider_profile(SaveProviderProfileInput {
-            id: "prof-existing".into(),
-            name: "初始配置".into(),
-            preset: ProviderPresetIdDto::Openai,
-            custom: None,
-            max_output_tokens: None,
-            synced_models: vec!["custom-llm".into(), "gpt-5".into()],
-            custom_models: vec![],
-            api_key: Some(SecretString::new("sk-initial-key")),
-            clear_api_key: false,
-            activate: Some(true),
-            preferred_model: Some("custom-llm".into()),
-            model_context_windows: initial_windows,
-        })
-        .await
-        .expect("带 modelContextWindows 保存配置应成功");
+    let expected_override = ModelOverrideDto {
+        display_name: Some("自建大模型".into()),
+        context_window: Some(160_000),
+        max_output_tokens: Some(8_192),
+        pricing: Some(FlatModelPricingDto {
+            input_per_million: 1.5,
+            output_per_million: 6.0,
+            cache_read_per_million: Some(0.15),
+            cache_write_per_million: None,
+        }),
+    };
+    let mut raw_override = expected_override.clone();
+    raw_override.display_name = Some(" 自建大模型 ".into());
 
-    let expected_initial = BTreeMap::from([("custom-llm".to_owned(), 160_000u64)]);
+    // 1. 新建 Profile 时校验归一化 modelOverrides 并返回 resolvedModels。
+    let status = runtime
+        .save_provider_profile(build_openai_override_save_input(
+            "prof-existing",
+            "初始配置",
+            Some("sk-initial-key"),
+            Some("custom-llm"),
+            BTreeMap::from([(" custom-llm ".to_owned(), raw_override)]),
+        ))
+        .await
+        .expect("带 modelOverrides 保存配置应成功");
+
+    let expected_dto = BTreeMap::from([("custom-llm".to_owned(), expected_override.clone())]);
+    let expected_cfg = BTreeMap::from([(
+        "custom-llm".to_owned(),
+        ModelOverrideConfig::from(&expected_override),
+    )]);
     let profile_dto = status
         .profiles
         .iter()
         .find(|p| p.id == "prof-existing")
         .expect("应返回新建配置");
-    assert_eq!(profile_dto.model_context_windows, expected_initial);
+    assert_eq!(profile_dto.model_overrides, expected_dto);
+    assert_eq!(
+        profile_dto.resolved_models["custom-llm"].context_window,
+        160_000
+    );
+    assert_eq!(
+        profile_dto.resolved_models["custom-llm"].context_window_source,
+        MetadataSourceDto::Override
+    );
+    assert_eq!(
+        profile_dto.resolved_models["gpt-5"].context_window_source,
+        MetadataSourceDto::Catalog
+    );
     assert_eq!(
         crate::load_provider_store_or_default(&providers_path)
             .find_profile("prof-existing")
             .unwrap()
-            .model_context_windows,
-        expected_initial
+            .model_overrides,
+        expected_cfg
     );
 
-    // 2. 非法窗口值（< 1024 或 > 10_000_000 或空白模型键）必须被拒绝且不改写磁盘。
+    // 2. 非法窗口值必须被拒绝且不改写磁盘。
     for bad_window in [1_023u64, 10_000_001u64] {
+        let bad = BTreeMap::from([(
+            "custom-llm".to_owned(),
+            ModelOverrideDto {
+                context_window: Some(bad_window),
+                ..ModelOverrideDto::default()
+            },
+        )]);
         let err = runtime
-            .save_provider_profile(SaveProviderProfileInput {
-                id: "prof-existing".into(),
-                name: "新名称".into(),
-                preset: ProviderPresetIdDto::Openai,
-                custom: None,
-                max_output_tokens: None,
-                synced_models: vec!["custom-llm".into(), "gpt-5".into()],
-                custom_models: vec![],
-                api_key: None,
-                clear_api_key: false,
-                activate: Some(true),
-                preferred_model: Some("custom-llm".into()),
-                model_context_windows: BTreeMap::from([("custom-llm".to_owned(), bad_window)]),
-            })
+            .save_provider_profile(build_openai_override_save_input(
+                "prof-existing",
+                "新名称",
+                None,
+                Some("custom-llm"),
+                bad,
+            ))
             .await
             .expect_err("越界窗口覆写应被拒绝");
         assert_eq!(err.code, IpcErrorCode::InvalidInput);
-        assert_eq!(
-            crate::load_provider_store_or_default(&providers_path)
-                .find_profile("prof-existing")
-                .unwrap()
-                .model_context_windows,
-            expected_initial
-        );
     }
-
-    // 3. 更新为新映射（替换键与窗口）时透传落盘，并在 get_runtime_status 中回传。
-    let updated_windows = BTreeMap::from([("gpt-5".to_owned(), 256_000u64)]);
-    let updated_status = runtime
-        .save_provider_profile(SaveProviderProfileInput {
-            id: "prof-existing".into(),
-            name: "新名称".into(),
-            preset: ProviderPresetIdDto::Openai,
-            custom: None,
-            max_output_tokens: None,
-            synced_models: vec!["custom-llm".into(), "gpt-5".into()],
-            custom_models: vec!["custom-2".into()],
-            api_key: Some(SecretString::new("sk-updated-key")),
-            clear_api_key: false,
-            activate: Some(true),
-            preferred_model: Some("gpt-5".into()),
-            model_context_windows: updated_windows.clone(),
-        })
-        .await
-        .expect("更新 modelContextWindows 应成功");
-    assert_eq!(
-        updated_status
-            .profiles
-            .iter()
-            .find(|p| p.id == "prof-existing")
-            .unwrap()
-            .model_context_windows,
-        updated_windows
-    );
     assert_eq!(
         crate::load_provider_store_or_default(&providers_path)
             .find_profile("prof-existing")
             .unwrap()
-            .model_context_windows,
-        updated_windows
+            .model_overrides,
+        expected_cfg
     );
 
-    // 4. 新建另一 Profile 传入空 map 默认为空，同时不影响既有 Profile 的 modelContextWindows。
+    // 3. 更新为仅改窗口覆写时仍继承目录定价，新建另一 Profile 不影响既有覆写。
+    let updated_entry = ModelOverrideDto {
+        context_window: Some(256_000),
+        ..ModelOverrideDto::default()
+    };
+    let updated_dto = BTreeMap::from([("gpt-5".to_owned(), updated_entry.clone())]);
+    let updated_cfg = BTreeMap::from([(
+        "gpt-5".to_owned(),
+        ModelOverrideConfig::from(&updated_entry),
+    )]);
+    let updated_status = runtime
+        .save_provider_profile(build_openai_override_save_input(
+            "prof-existing",
+            "新名称",
+            Some("sk-updated-key"),
+            Some("gpt-5"),
+            updated_dto.clone(),
+        ))
+        .await
+        .expect("更新 modelOverrides 应成功");
+    let updated_profile = updated_status
+        .profiles
+        .iter()
+        .find(|p| p.id == "prof-existing")
+        .unwrap();
+    assert_eq!(updated_profile.model_overrides, updated_dto);
+    assert_eq!(
+        updated_profile.resolved_models["gpt-5"].context_window,
+        256_000
+    );
+    assert_eq!(
+        updated_profile.resolved_models["gpt-5"].pricing_source,
+        Some(MetadataSourceDto::Catalog)
+    );
+
     runtime
-        .save_provider_profile(SaveProviderProfileInput {
-            id: "prof-new".into(),
-            name: "新建配置".into(),
-            preset: ProviderPresetIdDto::Anthropic,
-            custom: None,
-            max_output_tokens: Some(4096),
-            synced_models: vec!["claude-sonnet-4-5".into()],
-            custom_models: vec![],
-            api_key: Some(SecretString::new("sk-new-key")),
-            clear_api_key: false,
-            activate: Some(false),
-            preferred_model: None,
-            model_context_windows: BTreeMap::new(),
-        })
+        .save_provider_profile(build_openai_override_save_input(
+            "prof-new",
+            "新建配置",
+            Some("sk-new-key"),
+            None,
+            BTreeMap::new(),
+        ))
         .await
         .expect("新建 Profile 应成功");
-
-    let reloaded_after_new = crate::load_provider_store_or_default(&providers_path);
+    let reloaded = crate::load_provider_store_or_default(&providers_path);
     assert_eq!(
-        reloaded_after_new
+        reloaded
             .find_profile("prof-existing")
             .unwrap()
-            .model_context_windows,
-        updated_windows
+            .model_overrides,
+        updated_cfg
     );
     assert!(
-        reloaded_after_new
+        reloaded
             .find_profile("prof-new")
             .unwrap()
-            .model_context_windows
+            .model_overrides
             .is_empty()
     );
 }

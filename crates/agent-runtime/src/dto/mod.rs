@@ -3,6 +3,7 @@
 mod approval;
 mod common;
 mod compaction;
+mod model_catalog;
 mod policy;
 mod provider;
 mod session;
@@ -19,6 +20,10 @@ pub use common::{
 pub use compaction::{
     CompactSessionInput, CompactSessionOutcomeDto, CompactSessionResultDto,
     CompactionTriggerKindDto, ContextStatusDto, ContextUsageSourceDto, SessionCompactionDto,
+};
+pub use model_catalog::{
+    ContextPricingTierDto, FlatModelPricingDto, MetadataSourceDto, ModelOverrideDto,
+    ModelPricingDto, ResolvedModelMetaDto,
 };
 pub use policy::{
     BuiltinToolDefaultsDto, BuiltinToolPolicyActionDto, CustomPolicyRuleDto, PolicyEffectKindDto,

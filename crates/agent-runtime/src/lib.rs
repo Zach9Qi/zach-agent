@@ -7,6 +7,8 @@
 pub mod approval;
 pub mod config_store;
 pub mod dto;
+pub mod model_catalog;
+pub mod model_overrides;
 pub mod model_refs;
 pub mod policy_config;
 pub mod provider_config;
@@ -38,25 +40,37 @@ pub use dto::{
     AppInfo, ApprovalDecisionDto, ApprovalRiskLevelDto, AuthModeDto, BuiltinToolDefaultsDto,
     BuiltinToolPolicyActionDto, CancelRunAck, CancelRunInput, ChatMessageDto, ChatMessageRoleDto,
     ChatStreamEnvelope, ChatStreamEvent, CompactSessionInput, CompactSessionOutcomeDto,
-    CompactSessionResultDto, CompactionTriggerKindDto, ContextStatusDto, ContextUsageSourceDto,
-    CustomConnectionDto, CustomPolicyRuleDto, DeleteProviderProfileInput, DeleteSessionAck,
-    ImageSourceDto, IpcError, IpcErrorCode, ModelRefDto, PartialUsageDto, PlatformDto,
-    PolicyEffectKindDto, ProtocolKindDto, ProviderPresetDto, ProviderPresetIdDto,
+    CompactSessionResultDto, CompactionTriggerKindDto, ContextPricingTierDto, ContextStatusDto,
+    ContextUsageSourceDto, CustomConnectionDto, CustomPolicyRuleDto, DeleteProviderProfileInput,
+    DeleteSessionAck, FlatModelPricingDto, ImageSourceDto, IpcError, IpcErrorCode,
+    MetadataSourceDto, ModelOverrideDto, ModelPricingDto, ModelRefDto, PartialUsageDto,
+    PlatformDto, PolicyEffectKindDto, ProtocolKindDto, ProviderPresetDto, ProviderPresetIdDto,
     ProviderProfileDto, ReasoningEffortDto, RefreshProviderModelsInput, RenameSessionInput,
-    ResolveApprovalAck, ResolveApprovalInput, RewindAffectedFileDto, RewindFileActionDto,
-    RewindPreviewDto, RewindSessionInput, RewindSessionResultDto, RunFinishedOutcomeDto,
-    RuntimeStatusDto, SaveProviderProfileInput, SaveSecurityPolicyInput, SecurityPolicyDto,
-    SendMessageInput, SessionCompactionDto, SessionDetailDto, SessionIdInput, SessionSummaryDto,
-    SetActiveModelInput, SetCompactionSettingsInput, SetMaxStepsInput, SetModelFavoriteInput,
-    SetReasoningEffortInput, SetSessionWorkspaceInput, SetTerminalShellInput, StartRunAck,
-    StopReasonDto, SyncProviderModelsInput, SyncProviderModelsResult, TerminalAttachInput,
-    TerminalCloseInput, TerminalCommandStateDto, TerminalCreateInput, TerminalCwdTrustDto,
-    TerminalRegistryEventDto, TerminalResizeInput, TerminalSessionDto, TerminalShellKindDto,
-    TerminalShellOptionDto, TerminalShellPreferenceDto, TerminalShellSyntaxDto, TerminalShellsDto,
-    TerminalSnapshotDto, TerminalStreamEventDto, TerminalWriteInput, TestProviderModelInput,
-    TestProviderModelResult, TokenUsageDto, ToolCallStatusDto, ToolOutputChannelDto, ToolOutputDto,
-    ToolResultContentDto, TraceStepDto, TraceStepStatusDto, TraceToolCallDto, WorkspaceBoundaryDto,
-    project_agent_event, redact_sensitive_text, to_ipc_error,
+    ResolveApprovalAck, ResolveApprovalInput, ResolvedModelMetaDto, RewindAffectedFileDto,
+    RewindFileActionDto, RewindPreviewDto, RewindSessionInput, RewindSessionResultDto,
+    RunFinishedOutcomeDto, RuntimeStatusDto, SaveProviderProfileInput, SaveSecurityPolicyInput,
+    SecurityPolicyDto, SendMessageInput, SessionCompactionDto, SessionDetailDto, SessionIdInput,
+    SessionSummaryDto, SetActiveModelInput, SetCompactionSettingsInput, SetMaxStepsInput,
+    SetModelFavoriteInput, SetReasoningEffortInput, SetSessionWorkspaceInput,
+    SetTerminalShellInput, StartRunAck, StopReasonDto, SyncProviderModelsInput,
+    SyncProviderModelsResult, TerminalAttachInput, TerminalCloseInput, TerminalCommandStateDto,
+    TerminalCreateInput, TerminalCwdTrustDto, TerminalRegistryEventDto, TerminalResizeInput,
+    TerminalSessionDto, TerminalShellKindDto, TerminalShellOptionDto, TerminalShellPreferenceDto,
+    TerminalShellSyntaxDto, TerminalShellsDto, TerminalSnapshotDto, TerminalStreamEventDto,
+    TerminalWriteInput, TestProviderModelInput, TestProviderModelResult, TokenUsageDto,
+    ToolCallStatusDto, ToolOutputChannelDto, ToolOutputDto, ToolResultContentDto, TraceStepDto,
+    TraceStepStatusDto, TraceToolCallDto, WorkspaceBoundaryDto, project_agent_event,
+    redact_sensitive_text, to_ipc_error,
+};
+pub use model_catalog::{
+    CatalogIndex, CatalogModelSpec, ModelCatalog, calculate_step_cost_micro_usd, embedded_catalog,
+    parse_embedded_catalog_strict, preset_catalog_key, resolve_model_meta,
+    resolve_models_for_preset,
+};
+pub use model_overrides::{
+    FlatModelPricingConfig, MAX_MODEL_DISPLAY_NAME_CHARS, MAX_MODEL_MAX_OUTPUT_TOKENS,
+    MAX_MODEL_PRICE_PER_MILLION, MIN_MODEL_MAX_OUTPUT_TOKENS, ModelOverrideConfig,
+    validate_model_override_dtos, validate_model_overrides, validate_single_model_override,
 };
 pub use policy_config::{
     CONTROLLED_BUILTIN_TOOLS, PersistentPolicyConfig, load_policy_config_or_default,
@@ -70,8 +84,8 @@ pub use provider_config::{
     extract_normalized_origin, infer_openai_chat_system_role, load_provider_store_or_default,
     profile_credential_key, record_recent_model, save_provider_store_atomic, validate_base_url,
     validate_custom_connection, validate_max_output_tokens,
-    validate_max_output_tokens_for_protocol, validate_model, validate_model_context_windows,
-    validate_model_list, validate_profile_id, validate_profile_name, validate_provider_profile,
+    validate_max_output_tokens_for_protocol, validate_model, validate_model_list,
+    validate_profile_id, validate_profile_name, validate_provider_profile,
     validate_provider_store_config,
 };
 pub use provider_presets::{

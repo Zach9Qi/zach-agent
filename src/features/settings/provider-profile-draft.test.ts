@@ -50,7 +50,8 @@ const samplePresetProfile: ProviderProfileDto = {
   customModels: ["claude-haiku-3-5", "claude-custom"],
   supportsModelListing: true,
   apiKeyConfigured: true,
-  modelContextWindows: {},
+  modelOverrides: {},
+  resolvedModels: {},
 };
 
 const sampleCustomChatProfile: ProviderProfileDto = {
@@ -69,7 +70,8 @@ const sampleCustomChatProfile: ProviderProfileDto = {
   customModels: [],
   supportsModelListing: true,
   apiKeyConfigured: true,
-  modelContextWindows: {},
+  modelOverrides: {},
+  resolvedModels: {},
 };
 
 const sampleUnkeyedCustomProfile: ProviderProfileDto = {
@@ -413,7 +415,8 @@ describe("provider-profile-draft 纯函数", () => {
       customModels: [],
       supportsModelListing: true,
       apiKeyConfigured: true,
-      modelContextWindows: {},
+      modelOverrides: {},
+  resolvedModels: {},
     };
     expect(shouldAutoRefreshAfterSave(newDeepSeekDraft, newDeepSeekPayload, savedDeepSeek)).toBe(
       true,
@@ -597,15 +600,22 @@ describe("provider-profile-draft 纯函数", () => {
     expect(formatContextWindowCompact(10_000_000)).toBe("10M");
   });
 
-  it("modelContextWindows 草稿初始化、更新清除、模型删除/同步清理、提交校验与 payload 构造符合契约", () => {
-    const profileWithWindows: ProviderProfileDto = {
+  it("modelOverrides 草稿初始化、更新清除、保留其他覆写字段、模型删除/同步清理与 payload 构造符合契约", () => {
+    const profileWithOverrides: ProviderProfileDto = {
       ...samplePresetProfile,
-      modelContextWindows: {
-        "claude-sonnet-4-5": 200_000,
-        "claude-custom": 128_000,
+      modelOverrides: {
+        "claude-sonnet-4-5": {
+          displayName: "Sonnet 自定义",
+          contextWindow: 200_000,
+          pricing: { inputPerMillion: 2.0, outputPerMillion: 10.0 },
+        },
+        "claude-custom": {
+          contextWindow: 128_000,
+          maxOutputTokens: 16_384,
+        },
       },
     };
-    let draft = createDraftFromProfile(profileWithWindows, "ant-main", "claude-sonnet-4-5");
+    let draft = createDraftFromProfile(profileWithOverrides, "ant-main", "claude-sonnet-4-5");
     expect(draft.modelContextWindowInputs).toEqual({
       "claude-sonnet-4-5": "200000",
       "claude-custom": "128000",
@@ -633,7 +643,7 @@ describe("provider-profile-draft 纯函数", () => {
       expect(invalidResult.modelId).toBe("claude-sonnet-4-5");
     }
 
-    // 同步模型保留仍在列表内的覆写，清理已消失同步模型的覆写
+    // 同步模型保留仍在列表内的覆写，清理已消失同步模型的覆写与 baseModelOverrides
     const syncedDraft = applySyncedModelsToDraft(
       setModelContextWindowInput(draft, "claude-custom", "131072"),
       ["claude-opus-4-1"],
@@ -641,13 +651,18 @@ describe("provider-profile-draft 纯函数", () => {
     expect(syncedDraft.modelContextWindowInputs).toEqual({
       "claude-custom": "131072",
     });
+    expect(syncedDraft.baseModelOverrides).toEqual({
+      "claude-custom": { contextWindow: 128_000, maxOutputTokens: 16_384 },
+    });
 
-    // 合法草稿校验与 payload 构造输出规范化 Record<string, number>（空白项省略）
+    // 合法草稿校验与 payload 构造合并保留 maxOutputTokens 且空白窗口项不写空对象
     const validDraft = setModelContextWindowInput(syncedDraft, "claude-opus-4-1", "   ");
     const validated = validateDraftModelContextWindows(validDraft);
     expect(validated).toEqual({ ok: true, value: { "claude-custom": 131_072 } });
     const payload = buildSaveProfilePayload(validDraft, {});
-    expect(payload.modelContextWindows).toEqual({ "claude-custom": 131_072 });
+    expect(payload.modelOverrides).toEqual({
+      "claude-custom": { contextWindow: 131_072, maxOutputTokens: 16_384 },
+    });
 
     // 新建草稿切换服务商预设时清空旧模型窗口覆写
     const newDraft = setModelContextWindowInput(
@@ -657,5 +672,6 @@ describe("provider-profile-draft 纯函数", () => {
     );
     const switched = applyPresetChangeToDraft(newDraft, "dashscope", TEST_PRESETS, [], []);
     expect(switched.modelContextWindowInputs).toEqual({});
+    expect(switched.baseModelOverrides).toEqual({});
   });
 });

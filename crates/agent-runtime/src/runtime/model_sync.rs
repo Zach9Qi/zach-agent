@@ -9,6 +9,7 @@ use crate::dto::{
     IpcError, ProviderPresetIdDto, RefreshProviderModelsInput, RuntimeStatusDto,
     SyncProviderModelsInput, SyncProviderModelsResult, to_ipc_error,
 };
+use crate::model_catalog::resolve_models_for_preset;
 use crate::provider_config::{
     CustomConnectionConfig, validate_model_list, validate_profile_id,
     validate_provider_store_config,
@@ -166,7 +167,27 @@ impl ChatRuntime {
             .orchestrator
             .fetch_models_for_connection(&resolved, credentials, credential_key)
             .await?;
-        Ok(SyncProviderModelsResult { models })
+        let saved_overrides = input
+            .profile_id
+            .as_deref()
+            .and_then(|id| validate_profile_id(id).ok())
+            .and_then(|id| {
+                self.config
+                    .providers_snapshot()
+                    .find_profile(&id)
+                    .map(|p| p.model_overrides.clone())
+            })
+            .unwrap_or_default();
+        let resolved_models = resolve_models_for_preset(
+            resolved.preset,
+            resolved.protocol.into(),
+            models.iter().map(String::as_str),
+            &saved_overrides,
+        );
+        Ok(SyncProviderModelsResult {
+            models,
+            resolved_models,
+        })
     }
 
     /// 按已落盘连接配置拉取上游模型列表并原子写回 `syncedModels`（ADR-0021 第 5、6 节）。

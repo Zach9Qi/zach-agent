@@ -8,13 +8,13 @@ use crate::dto::{
     SecurityPolicyDto, SetActiveModelInput, SetCompactionSettingsInput, SetMaxStepsInput,
     SetModelFavoriteInput, SetReasoningEffortInput, to_ipc_error,
 };
+use crate::model_overrides::validate_model_override_dtos;
 use crate::policy_config::{PersistentPolicyConfig, validate_persistent_policy_config};
 use crate::provider_config::{
     CustomConnectionConfig, ModelRefConfig, ProviderProfileConfig, ProviderStoreConfig,
     extract_normalized_origin, profile_credential_key, record_recent_model,
-    validate_max_output_tokens_for_protocol, validate_model, validate_model_context_windows,
-    validate_model_list, validate_profile_id, validate_profile_name,
-    validate_provider_store_config,
+    validate_max_output_tokens_for_protocol, validate_model, validate_model_list,
+    validate_profile_id, validate_profile_name, validate_provider_store_config,
 };
 use crate::provider_presets::{list_provider_preset_dtos, resolve_connection_spec};
 use crate::settings_config::{
@@ -145,7 +145,7 @@ impl ChatRuntime {
             validate_max_output_tokens_for_protocol(resolved.protocol, input.max_output_tokens)?;
         let synced_models = validate_model_list(&input.synced_models)?;
         let custom_models = validate_model_list(&input.custom_models)?;
-        let model_context_windows = validate_model_context_windows(&input.model_context_windows)?;
+        let model_overrides = validate_model_override_dtos(&input.model_overrides)?;
 
         let next_profile = ProviderProfileConfig {
             id: id.clone(),
@@ -155,7 +155,7 @@ impl ChatRuntime {
             max_output_tokens,
             synced_models,
             custom_models,
-            model_context_windows,
+            model_overrides,
         };
 
         let preferred_model = match input.preferred_model {

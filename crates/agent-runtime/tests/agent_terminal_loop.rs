@@ -80,7 +80,7 @@ async fn make_configured_runtime(tag: &str, base_url: String) -> (TempDir, ChatR
             max_output_tokens: None,
             synced_models: vec!["claude-sonnet-4-5".into()],
             custom_models: Vec::new(),
-            model_context_windows: Default::default(),
+            model_overrides: Default::default(),
             activate: Some(true),
             preferred_model: Some("claude-sonnet-4-5".into()),
         })

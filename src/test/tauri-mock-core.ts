@@ -29,12 +29,14 @@ import type { IpcError, Platform } from "../types/ipc-common";
 import type { SaveSecurityPolicyInput, SecurityPolicyDto } from "../types/ipc-policy";
 import type {
   DeleteProviderProfileInput,
+  ModelOverrideDto,
   ModelRefDto,
   ProtocolKind,
   ProviderPresetDto,
   ProviderProfileDto,
   ReasoningEffort,
   RefreshProviderModelsInput,
+  ResolvedModelMetaDto,
   RuntimeStatusDto,
   SaveProviderProfileInput,
   SetActiveModelInput,
@@ -391,7 +393,8 @@ export function makeDefaultStatus(options: {
             customModels: [],
             supportsModelListing: defaultAnthropicPreset.supportsModelListing,
             apiKeyConfigured: options.apiKeyConfigured,
-            modelContextWindows: {},
+            modelOverrides: {},
+            resolvedModels: {},
           },
         ]
       : [];
@@ -402,7 +405,8 @@ export function makeDefaultStatus(options: {
         ...(p.custom ? { custom: { ...p.custom } } : {}),
         syncedModels: [...p.syncedModels],
         customModels: [...p.customModels],
-        modelContextWindows: { ...p.modelContextWindows },
+        modelOverrides: cloneModelOverrides(p.modelOverrides),
+        resolvedModels: cloneResolvedModels(p.resolvedModels),
       }))
     : fallbackProfiles;
 
@@ -461,7 +465,8 @@ export function cloneStatus(status: RuntimeStatusDto): RuntimeStatusDto {
       ...(p.custom ? { custom: { ...p.custom } } : {}),
       syncedModels: [...p.syncedModels],
       customModels: [...p.customModels],
-      modelContextWindows: { ...p.modelContextWindows },
+      modelOverrides: cloneModelOverrides(p.modelOverrides),
+      resolvedModels: cloneResolvedModels(p.resolvedModels),
     })),
   };
 }
@@ -632,28 +637,102 @@ function resolveProviderConnection(
   };
 }
 
-function validateModelContextWindows(
-  raw: Record<string, number> | undefined,
-): { ok: true; value: Record<string, number> } | { ok: false; error: IpcError } {
-  const out: Record<string, number> = {};
+function cloneModelOverrides(
+  raw: Readonly<Record<string, ModelOverrideDto>> | undefined,
+): Record<string, ModelOverrideDto> {
+  const out: Record<string, ModelOverrideDto> = {};
+  if (!raw) return out;
+  for (const [key, entry] of Object.entries(raw)) {
+    out[key] = entry.pricing ? { ...entry, pricing: { ...entry.pricing } } : { ...entry };
+  }
+  return out;
+}
+
+function cloneResolvedModels(
+  raw: Readonly<Record<string, ResolvedModelMetaDto>> | undefined,
+): Record<string, ResolvedModelMetaDto> {
+  const out: Record<string, ResolvedModelMetaDto> = {};
+  if (!raw) return out;
+  for (const [key, entry] of Object.entries(raw)) {
+    out[key] = entry.pricing
+      ? {
+          ...entry,
+          pricing: {
+            ...entry.pricing,
+            ...(entry.pricing.contextTiers
+              ? { contextTiers: entry.pricing.contextTiers.map((t) => ({ ...t })) }
+              : {}),
+          },
+        }
+      : { ...entry };
+  }
+  return out;
+}
+
+function validateModelOverrides(
+  raw: Record<string, ModelOverrideDto> | undefined,
+): { ok: true; value: Record<string, ModelOverrideDto> } | { ok: false; error: IpcError } {
+  const out: Record<string, ModelOverrideDto> = {};
   if (!raw) return { ok: true, value: out };
-  for (const [rawModel, windowTokens] of Object.entries(raw)) {
+  for (const [rawModel, entry] of Object.entries(raw)) {
     const model = rawModel.trim();
     if (!model || hasControlChar(model)) {
       return { ok: false, error: invalidInput("模型名不能为空或包含控制字符") };
     }
-    if (!Number.isInteger(windowTokens) || windowTokens < 1024 || windowTokens > 10_000_000) {
-      return {
-        ok: false,
-        error: invalidInput(
-          `模型 \`${model}\` 的上下文窗口须在 1024 到 10000000 之间，当前为 ${String(windowTokens)}`,
-        ),
-      };
-    }
     if (model in out) {
-      return { ok: false, error: invalidInput(`模型 \`${model}\` 的上下文窗口覆写存在重复键`) };
+      return { ok: false, error: invalidInput(`模型 \`${model}\` 的覆写配置存在重复键`) };
     }
-    out[model] = windowTokens;
+    const normalized: ModelOverrideDto = {};
+    if (entry.displayName !== undefined) {
+      const trimmedName = entry.displayName.trim();
+      if (!trimmedName || hasControlChar(entry.displayName)) {
+        return { ok: false, error: invalidInput(`模型 \`${model}\` 的展示名称无效`) };
+      }
+      normalized.displayName = trimmedName;
+    }
+    if (entry.contextWindow !== undefined) {
+      const w = entry.contextWindow;
+      if (!Number.isInteger(w) || w < 1024 || w > 10_000_000) {
+        return {
+          ok: false,
+          error: invalidInput(
+            `模型 \`${model}\` 的上下文窗口须在 1024 到 10000000 之间，当前为 ${String(w)}`,
+          ),
+        };
+      }
+      normalized.contextWindow = w;
+    }
+    if (entry.maxOutputTokens !== undefined) {
+      const m = entry.maxOutputTokens;
+      if (!Number.isInteger(m) || m < 1 || m > 2_000_000) {
+        return {
+          ok: false,
+          error: invalidInput(`模型 \`${model}\` 的最大输出 Token 越界：${String(m)}`),
+        };
+      }
+      normalized.maxOutputTokens = m;
+    }
+    if (entry.pricing !== undefined) {
+      const p = entry.pricing;
+      const prices = [
+        p.inputPerMillion,
+        p.outputPerMillion,
+        ...(p.cacheReadPerMillion !== undefined ? [p.cacheReadPerMillion] : []),
+        ...(p.cacheWritePerMillion !== undefined ? [p.cacheWritePerMillion] : []),
+      ];
+      if (prices.some((v) => !Number.isFinite(v) || v < 0 || v > 100_000)) {
+        return { ok: false, error: invalidInput(`模型 \`${model}\` 的单价配置无效`) };
+      }
+      normalized.pricing = { ...p };
+    }
+    if (
+      normalized.displayName !== undefined ||
+      normalized.contextWindow !== undefined ||
+      normalized.maxOutputTokens !== undefined ||
+      normalized.pricing !== undefined
+    ) {
+      out[model] = normalized;
+    }
   }
   return { ok: true, value: out };
 }
@@ -976,8 +1055,8 @@ export function createTauriMockCore(config: TauriMockCoreConfig): TauriMockCore 
     const conn = resolveProviderConnection(status.providerPresets, input.preset, input.custom);
     if (!conn.ok) return Promise.reject(conn.error);
 
-    const windowsResult = validateModelContextWindows(input.modelContextWindows);
-    if (!windowsResult.ok) return Promise.reject(windowsResult.error);
+    const overridesResult = validateModelOverrides(input.modelOverrides);
+    if (!overridesResult.ok) return Promise.reject(overridesResult.error);
 
     const hasApiKey = input.apiKey !== undefined && input.apiKey !== null;
     if (hasApiKey && input.apiKey?.trim() === "") {
@@ -1009,7 +1088,8 @@ export function createTauriMockCore(config: TauriMockCoreConfig): TauriMockCore 
       customModels: [...input.customModels],
       supportsModelListing: conn.value.supportsModelListing,
       apiKeyConfigured: input.clearApiKey ? false : hasApiKey ? true : prevConfigured,
-      modelContextWindows: windowsResult.value,
+      modelOverrides: overridesResult.value,
+      resolvedModels: cloneResolvedModels(existingProfile?.resolvedModels),
     };
 
     const nextProfiles = [...status.profiles];
@@ -1086,6 +1166,7 @@ export function createTauriMockCore(config: TauriMockCoreConfig): TauriMockCore 
       models: Array.isArray(config.syncModelsResponse)
         ? [...config.syncModelsResponse]
         : [...DEFAULT_SYNCED_MODELS],
+      resolvedModels: {},
     });
   }
 

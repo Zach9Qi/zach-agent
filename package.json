@@ -14,6 +14,8 @@
     "test:e2e-guards": "vitest run --project e2e-guards",
     "test:harness": "vitest run --project harness-guards",
     "test:e2e": "playwright test",
+    "catalog:sync": "bun run scripts/sync-model-catalog.ts",
+    "catalog:check": "bun run scripts/sync-model-catalog.ts --check",
     "tauri": "tauri"
   },
   "dependencies": {

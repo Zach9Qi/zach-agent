@@ -150,7 +150,7 @@ describe("chat IPC 服务", () => {
       apiKey: "sk-ant-test-key",
       activate: true,
       preferredModel: "claude-sonnet-4-5",
-      modelContextWindows: {},
+      modelOverrides: {},
     };
     const syncInput: SyncProviderModelsInput = {
       profileId: "ant-main",
@@ -264,7 +264,8 @@ describe("chat IPC 服务", () => {
           customModels: [],
           supportsModelListing: true,
           apiKeyConfigured: false,
-          modelContextWindows: {},
+          modelOverrides: {},
+          resolvedModels: {},
         },
       ],
     };
@@ -285,7 +286,7 @@ describe("chat IPC 服务", () => {
       .mockResolvedValueOnce(configuredStatus)
       .mockResolvedValueOnce(configuredStatus)
       .mockResolvedValueOnce(configuredStatus)
-      .mockResolvedValueOnce({ models: ["claude-sonnet-4-5", "claude-opus-4-1"] })
+      .mockResolvedValueOnce({ models: ["claude-sonnet-4-5", "claude-opus-4-1"], resolvedModels: {} })
       .mockResolvedValueOnce(policy)
       .mockResolvedValueOnce(policy)
       .mockResolvedValueOnce({ accepted: true })
@@ -337,6 +338,7 @@ describe("chat IPC 服务", () => {
 
     await expect(syncProviderModels(syncInput)).resolves.toEqual({
       models: ["claude-sonnet-4-5", "claude-opus-4-1"],
+      resolvedModels: {},
     });
     expect(mock.invoke).toHaveBeenNthCalledWith(
       5,

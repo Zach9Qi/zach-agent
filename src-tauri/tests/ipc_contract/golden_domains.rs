@@ -5,15 +5,16 @@ use agent_core::{
 use agent_runtime::{
     ApprovalDecisionDto, ApprovalRiskLevelDto, AuthModeDto, BuiltinToolDefaultsDto,
     BuiltinToolPolicyActionDto, ChatStreamEnvelope, ChatStreamEvent, CustomConnectionDto,
-    CustomPolicyRuleDto, DEFAULT_DENIED_PATH_PATTERNS, DeleteProviderProfileInput, IpcError,
+    CustomPolicyRuleDto, DEFAULT_DENIED_PATH_PATTERNS, DeleteProviderProfileInput,
+    FlatModelPricingDto, IpcError, MetadataSourceDto, ModelOverrideDto, ModelPricingDto,
     ModelRefDto, PlatformDto, PolicyEffectKindDto, ProtocolKindDto, ProviderPresetIdDto,
     ProviderProfileDto, ReasoningEffortDto, RefreshProviderModelsInput, ResolveApprovalAck,
-    ResolveApprovalInput, RewindAffectedFileDto, RewindFileActionDto, RewindPreviewDto,
-    RewindSessionInput, RewindSessionResultDto, RunFinishedOutcomeDto, RuntimeStatusDto,
-    SaveProviderProfileInput, SaveSecurityPolicyInput, SecurityPolicyDto, SessionDetailDto,
-    SessionSummaryDto, SetActiveModelInput, SetMaxStepsInput, SetModelFavoriteInput,
-    SetReasoningEffortInput, SetSessionWorkspaceInput, SetTerminalShellInput,
-    SyncProviderModelsInput, SyncProviderModelsResult, TerminalShellKindDto,
+    ResolveApprovalInput, ResolvedModelMetaDto, RewindAffectedFileDto, RewindFileActionDto,
+    RewindPreviewDto, RewindSessionInput, RewindSessionResultDto, RunFinishedOutcomeDto,
+    RuntimeStatusDto, SaveProviderProfileInput, SaveSecurityPolicyInput, SecurityPolicyDto,
+    SessionDetailDto, SessionSummaryDto, SetActiveModelInput, SetMaxStepsInput,
+    SetModelFavoriteInput, SetReasoningEffortInput, SetSessionWorkspaceInput,
+    SetTerminalShellInput, SyncProviderModelsInput, SyncProviderModelsResult, TerminalShellKindDto,
     TerminalShellOptionDto, TerminalShellPreferenceDto, TerminalShellSyntaxDto, TerminalShellsDto,
     TestProviderModelInput, TestProviderModelResult, TokenUsageDto, WorkspaceBoundaryDto,
     list_provider_preset_dtos, project_agent_event, project_session_detail,
@@ -66,7 +67,31 @@ fn golden_runtime_status_dto() -> RuntimeStatusDto {
                 custom_models: vec!["claude-opus-4-1".into()],
                 supports_model_listing: true,
                 api_key_configured: true,
-                model_context_windows: Default::default(),
+                model_overrides: Default::default(),
+                resolved_models: std::collections::BTreeMap::from([
+                    (
+                        "claude-opus-4-1".into(),
+                        ResolvedModelMetaDto {
+                            display_name: None,
+                            context_window: 200_000,
+                            context_window_source: MetadataSourceDto::CatalogInferred,
+                            max_output_tokens: None,
+                            pricing: None,
+                            pricing_source: None,
+                        },
+                    ),
+                    (
+                        "claude-sonnet-4-5".into(),
+                        ResolvedModelMetaDto {
+                            display_name: None,
+                            context_window: 200_000,
+                            context_window_source: MetadataSourceDto::CatalogInferred,
+                            max_output_tokens: None,
+                            pricing: None,
+                            pricing_source: None,
+                        },
+                    ),
+                ]),
             },
             ProviderProfileDto {
                 id: "chat-relay".into(),
@@ -85,7 +110,18 @@ fn golden_runtime_status_dto() -> RuntimeStatusDto {
                 custom_models: Vec::new(),
                 supports_model_listing: true,
                 api_key_configured: false,
-                model_context_windows: Default::default(),
+                model_overrides: Default::default(),
+                resolved_models: std::collections::BTreeMap::from([(
+                    "deepseek-chat".into(),
+                    ResolvedModelMetaDto {
+                        display_name: None,
+                        context_window: 128_000,
+                        context_window_source: MetadataSourceDto::CatalogInferred,
+                        max_output_tokens: None,
+                        pricing: None,
+                        pricing_source: None,
+                    },
+                )]),
             },
             ProviderProfileDto {
                 id: "resp-official".into(),
@@ -99,7 +135,37 @@ fn golden_runtime_status_dto() -> RuntimeStatusDto {
                 custom_models: vec!["o4-mini".into()],
                 supports_model_listing: true,
                 api_key_configured: true,
-                model_context_windows: Default::default(),
+                model_overrides: Default::default(),
+                resolved_models: std::collections::BTreeMap::from([
+                    (
+                        "gpt-5".into(),
+                        ResolvedModelMetaDto {
+                            display_name: Some("GPT-5".into()),
+                            context_window: 400_000,
+                            context_window_source: MetadataSourceDto::Catalog,
+                            max_output_tokens: Some(128_000),
+                            pricing: Some(ModelPricingDto {
+                                input_per_million: 1.25,
+                                output_per_million: 10.0,
+                                cache_read_per_million: Some(0.125),
+                                cache_write_per_million: None,
+                                context_tiers: Vec::new(),
+                            }),
+                            pricing_source: Some(MetadataSourceDto::Catalog),
+                        },
+                    ),
+                    (
+                        "o4-mini".into(),
+                        ResolvedModelMetaDto {
+                            display_name: None,
+                            context_window: 200_000,
+                            context_window_source: MetadataSourceDto::CatalogInferred,
+                            max_output_tokens: None,
+                            pricing: None,
+                            pricing_source: None,
+                        },
+                    ),
+                ]),
             },
         ],
     }
@@ -254,8 +320,21 @@ fn multi_profile_runtime_status_and_model_actions_align_with_golden_fixture() {
     assert_eq!(save_profile.activate, Some(true));
     assert_eq!(save_profile.max_output_tokens, None);
     assert_eq!(
-        save_profile.model_context_windows,
-        std::collections::BTreeMap::from([("claude-custom".to_owned(), 128_000u64)])
+        save_profile.model_overrides,
+        std::collections::BTreeMap::from([(
+            "claude-custom".to_owned(),
+            ModelOverrideDto {
+                display_name: Some("Claude Custom".into()),
+                context_window: Some(128_000),
+                max_output_tokens: Some(16_384),
+                pricing: Some(FlatModelPricingDto {
+                    input_per_million: 2.5,
+                    output_per_million: 10.0,
+                    cache_read_per_million: Some(0.25),
+                    cache_write_per_million: None,
+                }),
+            }
+        )])
     );
     assert_eq!(
         save_profile.custom,
@@ -333,6 +412,30 @@ fn provider_sync_refresh_and_probe_dtos_align_with_golden_fixture() {
 
     let sync_result = SyncProviderModelsResult {
         models: vec!["claude-sonnet-4-5".into(), "claude-opus-4-1".into()],
+        resolved_models: std::collections::BTreeMap::from([
+            (
+                "claude-opus-4-1".into(),
+                ResolvedModelMetaDto {
+                    display_name: None,
+                    context_window: 200_000,
+                    context_window_source: MetadataSourceDto::CatalogInferred,
+                    max_output_tokens: None,
+                    pricing: None,
+                    pricing_source: None,
+                },
+            ),
+            (
+                "claude-sonnet-4-5".into(),
+                ResolvedModelMetaDto {
+                    display_name: None,
+                    context_window: 200_000,
+                    context_window_source: MetadataSourceDto::CatalogInferred,
+                    max_output_tokens: None,
+                    pricing: None,
+                    pricing_source: None,
+                },
+            ),
+        ]),
     };
     assert_eq!(
         serde_json::to_value(&sync_result).unwrap(),

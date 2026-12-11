@@ -1,4 +1,5 @@
 import { parseBoundedIntInput } from "@/lib/format";
+import type { ModelOverrideDto } from "@/types/ipc-provider";
 
 const MIN_MODEL_CONTEXT_WINDOW = 1_024;
 const MAX_MODEL_CONTEXT_WINDOW = 10_000_000;
@@ -34,12 +35,56 @@ export function formatContextWindowCompact(tokens: number): string {
 }
 
 export function toModelContextWindowInputs(
-  windows: Readonly<Record<string, number>>,
+  overrides: Readonly<Record<string, ModelOverrideDto>>,
 ): Record<string, string> {
   const out: Record<string, string> = {};
-  for (const [modelId, tokens] of Object.entries(windows)) {
+  for (const [modelId, entry] of Object.entries(overrides)) {
     const trimmed = modelId.trim();
-    if (trimmed) out[trimmed] = String(tokens);
+    if (trimmed && entry.contextWindow !== undefined) {
+      out[trimmed] = String(entry.contextWindow);
+    }
+  }
+  return out;
+}
+
+export function pruneModelOverrides(
+  overrides: Readonly<Record<string, ModelOverrideDto>>,
+  validModels: ReadonlySet<string>,
+): Record<string, ModelOverrideDto> {
+  const next: Record<string, ModelOverrideDto> = {};
+  for (const [modelId, entry] of Object.entries(overrides)) {
+    if (validModels.has(modelId)) {
+      next[modelId] = entry.pricing ? { ...entry, pricing: { ...entry.pricing } } : { ...entry };
+    }
+  }
+  return next;
+}
+
+/** 合并已存单模型覆写与当前表单上下文窗口，保留 displayName/maxOutputTokens/pricing 且剔除空条目。 */
+export function mergeModelOverridesWithContextWindows(
+  baseOverrides: Readonly<Record<string, ModelOverrideDto>>,
+  contextWindows: Readonly<Record<string, number>>,
+): Record<string, ModelOverrideDto> {
+  const allIds = new Set<string>([...Object.keys(baseOverrides), ...Object.keys(contextWindows)]);
+  const out: Record<string, ModelOverrideDto> = {};
+  for (const rawId of allIds) {
+    const trimmedId = rawId.trim();
+    if (!trimmedId) continue;
+    const base = baseOverrides[rawId];
+    const windowTokens = contextWindows[rawId];
+    const next: ModelOverrideDto = {};
+    if (base?.displayName !== undefined) next.displayName = base.displayName;
+    if (windowTokens !== undefined) next.contextWindow = windowTokens;
+    if (base?.maxOutputTokens !== undefined) next.maxOutputTokens = base.maxOutputTokens;
+    if (base?.pricing !== undefined) next.pricing = { ...base.pricing };
+    if (
+      next.displayName !== undefined ||
+      next.contextWindow !== undefined ||
+      next.maxOutputTokens !== undefined ||
+      next.pricing !== undefined
+    ) {
+      out[trimmedId] = next;
+    }
   }
   return out;
 }

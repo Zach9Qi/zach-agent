@@ -57,8 +57,8 @@ export default tseslint.config(
     languageOptions: { globals: globals.node },
   },
   {
-    // .pi/extensions/ 下的 pi CLI 扩展跑在 Node 环境，不是 React 组件模块。
-    files: [".pi/**/*.{ts,mts,cts}"],
+    // .pi/extensions/ 下的 pi CLI 扩展与 scripts/ 下的构建维护脚本跑在 Node/Bun 环境，不是 React 组件模块。
+    files: [".pi/**/*.{ts,mts,cts}", "scripts/**/*.{ts,mts,cts}"],
     languageOptions: { globals: globals.node },
     rules: { "react-refresh/only-export-components": "off" },
   },

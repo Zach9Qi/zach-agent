@@ -59,7 +59,8 @@ export const baseStatus: RuntimeStatusDto = {
       customModels: ["claude-custom-preview"],
       supportsModelListing: true,
       apiKeyConfigured: true,
-      modelContextWindows: {},
+      modelOverrides: {},
+    resolvedModels: {},
     },
     {
       id: "ant-relay",
@@ -77,7 +78,8 @@ export const baseStatus: RuntimeStatusDto = {
       customModels: [],
       supportsModelListing: true,
       apiKeyConfigured: false,
-      modelContextWindows: {},
+      modelOverrides: {},
+    resolvedModels: {},
     },
     {
       id: "chat-gateway",
@@ -95,7 +97,8 @@ export const baseStatus: RuntimeStatusDto = {
       customModels: [],
       supportsModelListing: true,
       apiKeyConfigured: true,
-      modelContextWindows: {},
+      modelOverrides: {},
+    resolvedModels: {},
     },
   ],
 };
@@ -215,7 +218,8 @@ export function buildSavedStatus(
     customModels: [...input.customModels],
     supportsModelListing,
     apiKeyConfigured,
-    modelContextWindows: { ...input.modelContextWindows },
+    modelOverrides: { ...input.modelOverrides },
+    resolvedModels: existing ? { ...existing.resolvedModels } : {},
   };
   const nextProfiles = existing
     ? status.profiles.map((p) => (p.id === input.id ? nextProfile : p))
@@ -292,7 +296,10 @@ export function buildSettingsProps(overrides?: RenderSettingsOverrides): {
   const onDeleteProfile = overrides?.onDeleteProfile ?? vi.fn().mockResolvedValue(undefined);
   const onSyncModels =
     overrides?.onSyncModels ??
-    vi.fn().mockResolvedValue({ models: ["claude-sonnet-4-5", "claude-opus-4-1"] });
+    vi.fn().mockResolvedValue({
+      models: ["claude-sonnet-4-5", "claude-opus-4-1"],
+      resolvedModels: {},
+    });
   const onRefreshModels =
     overrides?.onRefreshModels ??
     vi.fn(

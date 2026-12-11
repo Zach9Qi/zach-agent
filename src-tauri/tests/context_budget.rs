@@ -158,7 +158,7 @@ async fn chat_runtime_with_sqlite_trims_outbound_request_but_retains_full_histor
             clear_api_key: false,
             activate: Some(true),
             preferred_model: Some("gpt-4".into()),
-            model_context_windows: Default::default(),
+            model_overrides: Default::default(),
         })
         .await
         .expect("保存 GPT-4 配置失败");
