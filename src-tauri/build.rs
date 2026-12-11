@@ -30,6 +30,13 @@ fn main() {
             "rewind_session",
             "compact_session",
             "set_compaction_settings",
+            "terminal_create",
+            "terminal_attach",
+            "terminal_watch_status",
+            "terminal_write_input",
+            "terminal_resize",
+            "terminal_close",
+            "terminal_list_sessions",
         ]),
     ))
     .expect("tauri-build 失败：检查 tauri.conf.json 与 capabilities/");

@@ -35,6 +35,15 @@ import {
   syncProviderModels,
   testProviderModel,
 } from "@/services/chat";
+import {
+  attachTerminal,
+  closeTerminal,
+  createTerminal,
+  listTerminalSessions,
+  resizeTerminal,
+  watchTerminalStatus,
+  writeTerminalInput,
+} from "@/services/terminal";
 import type { AppInfo } from "@/types/ipc-app-info";
 import type {
   ChatStreamEnvelope,
@@ -57,7 +66,20 @@ import type {
   TraceToolCallDto,
 } from "@/types/ipc-chat";
 import type { SaveSecurityPolicyInput, SecurityPolicyDto } from "@/types/ipc-policy";
-import type { SetTerminalShellInput, TerminalShellsDto } from "@/types/ipc-terminal";
+import type {
+  SetTerminalShellInput,
+  TerminalAttachInput,
+  TerminalCloseInput,
+  TerminalCreateInput,
+  TerminalListInput,
+  TerminalRegistryEvent,
+  TerminalResizeInput,
+  TerminalSessionDto,
+  TerminalShellsDto,
+  TerminalSnapshotDto,
+  TerminalStreamEvent,
+  TerminalWriteInput,
+} from "@/types/ipc-terminal";
 import type {
   DeleteProviderProfileInput,
   RefreshProviderModelsInput,
@@ -801,6 +823,118 @@ describe("双端黄金 DTO 契约对齐（共享 src/test/fixtures/session-ipc-g
       streamEvents.reduce<TimelineStep[]>((acc, env) => applyStepEvent(acc, env.runId, env), []),
     ).toEqual([]);
   });
+
+  it("内置 PTY 终端 7 项命令、tool_terminal_bound 与运行态文本头契约与 ADR-0026 黄金样本逐字段对齐", async () => {
+    const createIn: TerminalCreateInput = GOLDEN.terminalCreateInput;
+    const attachIn: TerminalAttachInput = GOLDEN.terminalAttachInput;
+    const writeIn: TerminalWriteInput = GOLDEN.terminalWriteInput;
+    const resizeIn: TerminalResizeInput = GOLDEN.terminalResizeInput;
+    const closeIn: TerminalCloseInput = GOLDEN.terminalCloseInput;
+    const listIn: TerminalListInput = GOLDEN.terminalListInput;
+
+    // 浏览器预览态守卫：7 项终端 IPC 命令一律结构化拒登且零 IPC 调用。
+    await expect(createTerminal(createIn)).rejects.toMatchObject({ code: "INTERNAL_ERROR" });
+    await expect(attachTerminal(attachIn, { onEvent: vi.fn() })).rejects.toMatchObject({
+      code: "INTERNAL_ERROR",
+    });
+    await expect(watchTerminalStatus({ onEvent: vi.fn() })).rejects.toMatchObject({
+      code: "INTERNAL_ERROR",
+    });
+    await expect(writeTerminalInput(writeIn)).rejects.toMatchObject({ code: "INTERNAL_ERROR" });
+    await expect(resizeTerminal(resizeIn)).rejects.toMatchObject({ code: "INTERNAL_ERROR" });
+    await expect(closeTerminal(closeIn)).rejects.toMatchObject({ code: "INTERNAL_ERROR" });
+    await expect(listTerminalSessions(listIn)).rejects.toMatchObject({ code: "INTERNAL_ERROR" });
+
+    const invoke = vi.fn(async (cmd: string, args?: Record<string, unknown>) => {
+      switch (cmd) {
+        case "terminal_create":
+          expect(args).toEqual({ input: GOLDEN.terminalCreateInput });
+          return GOLDEN.terminalSessionUser;
+        case "terminal_attach":
+          expect(args?.input).toEqual(GOLDEN.terminalAttachInput);
+          expect(args?.onData).toBeDefined();
+          return GOLDEN.terminalSnapshot;
+        case "terminal_watch_status":
+          expect(args?.onStatus).toBeDefined();
+          return [GOLDEN.terminalSessionUser, GOLDEN.terminalSessionAgentRunning];
+        case "terminal_write_input":
+          expect(args).toEqual({ input: GOLDEN.terminalWriteInput });
+          return undefined;
+        case "terminal_resize":
+          expect(args).toEqual({ input: GOLDEN.terminalResizeInput });
+          return undefined;
+        case "terminal_close":
+          expect(args).toEqual({ input: GOLDEN.terminalCloseInput });
+          return undefined;
+        case "terminal_list_sessions":
+          expect(args).toEqual({ input: GOLDEN.terminalListInput });
+          return [
+            GOLDEN.terminalSessionUser,
+            GOLDEN.terminalSessionAgentRunning,
+            GOLDEN.terminalSessionExited,
+          ];
+        default:
+          throw new Error(`未预期命令: ${cmd}`);
+      }
+    });
+    const win = window as TauriTestWindow & {
+      __TAURI_INTERNALS__?: TauriTestWindow["__TAURI_INTERNALS__"] & {
+        transformCallback?: (cb?: (payload: unknown) => void) => number;
+        unregisterCallback?: (id: number) => void;
+      };
+    };
+    win.isTauri = true;
+    win.__TAURI_INTERNALS__ = {
+      invoke,
+      transformCallback: () => 1,
+      unregisterCallback: () => undefined,
+      metadata: {
+        currentWindow: { label: "main" },
+        currentWebview: { label: "main", windowLabel: "main" },
+      },
+    };
+
+    const created: TerminalSessionDto = await createTerminal(createIn);
+    expect(created).toEqual(GOLDEN.terminalSessionUser);
+    expect("sessionId" in created).toBe(false);
+
+    const snapshot: TerminalSnapshotDto = await attachTerminal(attachIn, { onEvent: vi.fn() });
+    expect(snapshot).toEqual(GOLDEN.terminalSnapshot);
+
+    const watched: TerminalSessionDto[] = await watchTerminalStatus({ onEvent: vi.fn() });
+    expect(watched).toEqual([GOLDEN.terminalSessionUser, GOLDEN.terminalSessionAgentRunning]);
+
+    await expect(writeTerminalInput(writeIn)).resolves.toBeUndefined();
+    await expect(resizeTerminal(resizeIn)).resolves.toBeUndefined();
+    await expect(closeTerminal(closeIn)).resolves.toBeUndefined();
+
+    const listed: TerminalSessionDto[] = await listTerminalSessions(listIn);
+    expect(listed.map((s) => [s.terminalId, s.role, s.commandState.kind])).toEqual([
+      ["term_1", "user", "idle"],
+      ["term_2", "agent", "running"],
+      ["term_3", "agent", "exited"],
+    ]);
+
+    const streamEvents = GOLDEN.terminalStreamEvents as TerminalStreamEvent[];
+    expect(streamEvents.map((e) => [e.kind, e.seq])).toEqual([
+      ["data", 5],
+      ["exited", 6],
+    ]);
+
+    const registryEvents = GOLDEN.terminalRegistryEvents as TerminalRegistryEvent[];
+    expect(registryEvents.map((e) => e.kind)).toEqual(["created", "updated", "exited", "closed"]);
+
+    const boundEvent = GOLDEN.toolTerminalBoundEvent as unknown as ChatStreamEnvelope;
+    expect(boundEvent.type).toBe("tool_terminal_bound");
+    if (boundEvent.type === "tool_terminal_bound") {
+      expect(boundEvent.terminalId).toBe("term_2");
+      expect(boundEvent.toolUseId).toBe("tu-1");
+    }
+    expect(applyStepEvent([], boundEvent.runId, boundEvent)).toEqual([]);
+
+    expect(GOLDEN.terminalExecRunningOutput.startsWith("running: terminal_id=term_2\n")).toBe(true);
+    expect(GOLDEN.terminalExecRunningOutputEmpty).toBe("running: terminal_id=term_2");
+  });
 });
 
 // ---- G-09：Rust DTO 枚举与前端 TS 类型 / 运行时错误码集合双向对齐扫描 ----
@@ -848,6 +982,11 @@ const DUAL_ENUM_MAPPINGS: readonly RustEnumMapping[] = [
   { rustEnum: "TerminalShellPreferenceDto", tsType: "TerminalShellPreference" },
   { rustEnum: "TerminalShellKindDto", tsType: "TerminalShellKind" },
   { rustEnum: "TerminalShellSyntaxDto", tsType: "TerminalShellSyntax" },
+  { rustEnum: "TerminalRoleDto", tsType: "TerminalRole" },
+  { rustEnum: "TerminalCwdTrustDto", tsType: "TerminalCwdTrust" },
+  { rustEnum: "TerminalCommandStateDto", tsType: "TerminalCommandState", tagField: "kind" },
+  { rustEnum: "TerminalStreamEventDto", tsType: "TerminalStreamEvent", tagField: "kind" },
+  { rustEnum: "TerminalRegistryEventDto", tsType: "TerminalRegistryEvent", tagField: "kind" },
   { rustEnum: "ChatMessageRoleDto", tsType: "ChatMessageDto", interfaceField: "role" },
   { rustEnum: "RunFinishedOutcomeDto", tsType: "RunFinishedOutcome" },
   { rustEnum: "RewindFileActionDto", tsType: "RewindFileAction" },
@@ -1358,7 +1497,7 @@ describe("G-09 双端 DTO 枚举与运行时错误码集合双向扫描", () => 
     expect(issues.some((i) => i.includes("IPC_ERROR_CODES"))).toBe(true);
   });
 
-  it("真仓断言：crates/agent-runtime/src/dto 全部 27 个 pub enum、AppInfo 与 src/types 与 src/services/chat.ts 100% 一致", () => {
+  it("真仓断言：crates/agent-runtime/src/dto 全部 32 个 pub enum、AppInfo 与 src/types 与 src/services/chat.ts 100% 一致", () => {
     expect(Object.keys(RUST_DTO_SOURCES).length).toBeGreaterThanOrEqual(7);
     expect(Object.keys(TS_TYPE_SOURCES).length).toBeGreaterThanOrEqual(6);
     // G-03：src/types/ 下所有文件均须遵循 ipc-*.ts 或 ui-*.ts 命名，防止绕过类型分层。

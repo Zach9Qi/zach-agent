@@ -302,6 +302,7 @@ fn event_labels(events: &[AgentEvent]) -> Vec<&'static str> {
             AgentEvent::ToolCallStarted { .. } => "ToolCallStarted",
             AgentEvent::ApprovalRequested { .. } => "ApprovalRequested",
             AgentEvent::ApprovalResolved { .. } => "ApprovalResolved",
+            AgentEvent::ToolTerminalBound { .. } => "ToolTerminalBound",
             AgentEvent::ToolOutputDelta { .. } => "ToolOutputDelta",
             AgentEvent::ToolCallFinished { .. } => "ToolCallFinished",
             AgentEvent::StepFinished { .. } => "StepFinished",

@@ -283,6 +283,12 @@ export type ChatStreamEvent =
       arguments: unknown;
     }
   | {
+      type: "tool_terminal_bound";
+      stepIndex: number;
+      toolUseId: string;
+      terminalId: string;
+    }
+  | {
       type: "tool_output_delta";
       stepIndex: number;
       toolUseId: string;

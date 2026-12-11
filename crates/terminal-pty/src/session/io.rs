@@ -256,10 +256,10 @@ impl TerminalSession {
                 st.tracker.mark_exited(exit_code);
                 st.seq = st.seq.saturating_add(1);
                 let seq = st.seq;
-                st.subscribers.retain(|tx| {
-                    tx.send(TerminalStreamEvent::Exited { seq, exit_code })
-                        .is_ok()
-                });
+                // 终态 Exited 送达后排空订阅者，使上层转发任务及时退出零泄漏。
+                for tx in st.subscribers.drain(..) {
+                    ignore_cleanup_err(tx.send(TerminalStreamEvent::Exited { seq, exit_code }));
+                }
                 if let Some(mut run) = st.active_command.take() {
                     let output = run
                         .cmd_screen

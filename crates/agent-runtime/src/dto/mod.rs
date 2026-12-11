@@ -45,6 +45,9 @@ pub use stream::{
 };
 pub(crate) use stream::{project_message_start_usage, project_partial_usage};
 pub use terminal::{
-    SetTerminalShellInput, TerminalShellKindDto, TerminalShellOptionDto,
-    TerminalShellPreferenceDto, TerminalShellSyntaxDto, TerminalShellsDto,
+    SetTerminalShellInput, TerminalAttachInput, TerminalCloseInput, TerminalCommandStateDto,
+    TerminalCreateInput, TerminalCwdTrustDto, TerminalListInput, TerminalRegistryEventDto,
+    TerminalResizeInput, TerminalRoleDto, TerminalSessionDto, TerminalShellKindDto,
+    TerminalShellOptionDto, TerminalShellPreferenceDto, TerminalShellSyntaxDto, TerminalShellsDto,
+    TerminalSnapshotDto, TerminalStreamEventDto, TerminalWriteInput,
 };

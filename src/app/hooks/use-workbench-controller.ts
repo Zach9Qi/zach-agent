@@ -9,6 +9,15 @@ import {
   type ThemePreference,
 } from "@/lib/theme";
 import { useStickToBottom } from "@/lib/ui/use-stick-to-bottom";
+import {
+  attachTerminal,
+  closeTerminal,
+  createTerminal,
+  listTerminalSessions,
+  resizeTerminal,
+  watchTerminalStatus,
+  writeTerminalInput,
+} from "@/services/terminal";
 import { isTauriDesktop } from "@/services/window";
 import type { SessionSummaryDto } from "@/types/ipc-chat";
 import type { RightPaneModuleId, SettingsTabId, WorkbenchView } from "@/types/ui-navigation";
@@ -216,6 +225,19 @@ export function useWorkbenchController(rightPaneModuleIds: readonly RightPaneMod
     }
   }
 
+  const terminalActions = useMemo(
+    () => ({
+      create: createTerminal,
+      attach: attachTerminal,
+      watchStatus: watchTerminalStatus,
+      writeInput: writeTerminalInput,
+      resize: resizeTerminal,
+      close: closeTerminal,
+      listSessions: listTerminalSessions,
+    }),
+    [],
+  );
+
   return {
     isDesktop,
     theme,
@@ -229,6 +251,7 @@ export function useWorkbenchController(rightPaneModuleIds: readonly RightPaneMod
     pinChatToBottom,
     windowMaximized,
     rightPane,
+    terminalActions,
     runtime,
     chatSessions,
     workspace,

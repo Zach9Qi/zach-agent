@@ -15,7 +15,10 @@ use agent_runtime::{
     SessionDetailDto, SessionIdInput, SessionSummaryDto, SetActiveModelInput,
     SetCompactionSettingsInput, SetMaxStepsInput, SetModelFavoriteInput, SetReasoningEffortInput,
     SetSessionWorkspaceInput, SetTerminalShellInput, StartRunAck, StreamSink,
-    SyncProviderModelsInput, SyncProviderModelsResult, TerminalShellsDto, TestProviderModelInput,
+    SyncProviderModelsInput, SyncProviderModelsResult, TerminalAttachInput, TerminalCloseInput,
+    TerminalCreateInput, TerminalListInput, TerminalRegistryEventDto, TerminalRegistrySink,
+    TerminalResizeInput, TerminalSessionDto, TerminalShellsDto, TerminalSnapshotDto,
+    TerminalStreamEventDto, TerminalStreamSink, TerminalWriteInput, TestProviderModelInput,
     TestProviderModelResult,
 };
 use tauri::ipc::Channel;
@@ -40,6 +43,52 @@ impl fmt::Debug for TauriChannelSink {
 impl StreamSink for TauriChannelSink {
     fn send(&self, envelope: ChatStreamEnvelope) -> Result<(), String> {
         self.0.send(envelope).map_err(|err| err.to_string())
+    }
+}
+
+/// 将 Tauri `Channel<TerminalStreamEventDto>` 适配为无头 [`TerminalStreamSink`] 的桌面薄桥接。
+pub struct TauriTerminalStreamSink(Channel<TerminalStreamEventDto>);
+
+impl TauriTerminalStreamSink {
+    #[must_use]
+    pub const fn new(channel: Channel<TerminalStreamEventDto>) -> Self {
+        Self(channel)
+    }
+}
+
+impl fmt::Debug for TauriTerminalStreamSink {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("TauriTerminalStreamSink")
+            .finish_non_exhaustive()
+    }
+}
+
+impl TerminalStreamSink for TauriTerminalStreamSink {
+    fn send(&self, event: TerminalStreamEventDto) -> Result<(), String> {
+        self.0.send(event).map_err(|err| err.to_string())
+    }
+}
+
+/// 将 Tauri `Channel<TerminalRegistryEventDto>` 适配为无头 [`TerminalRegistrySink`] 的桌面薄桥接。
+pub struct TauriTerminalRegistrySink(Channel<TerminalRegistryEventDto>);
+
+impl TauriTerminalRegistrySink {
+    #[must_use]
+    pub const fn new(channel: Channel<TerminalRegistryEventDto>) -> Self {
+        Self(channel)
+    }
+}
+
+impl fmt::Debug for TauriTerminalRegistrySink {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("TauriTerminalRegistrySink")
+            .finish_non_exhaustive()
+    }
+}
+
+impl TerminalRegistrySink for TauriTerminalRegistrySink {
+    fn send(&self, event: TerminalRegistryEventDto) -> Result<(), String> {
+        self.0.send(event).map_err(|err| err.to_string())
     }
 }
 
@@ -283,4 +332,72 @@ pub async fn set_compaction_settings(
     input: SetCompactionSettingsInput,
 ) -> Result<RuntimeStatusDto, IpcError> {
     state.set_compaction_settings(input).await
+}
+
+/// 创建人类交互真 PTY 终端（固定 `role: User`，严检 `cwd` 有效性并规范化路径）。
+#[tauri::command]
+pub async fn terminal_create(
+    state: State<'_, ChatRuntime>,
+    input: TerminalCreateInput,
+) -> Result<TerminalSessionDto, IpcError> {
+    state.terminal_create(input).await
+}
+
+/// 原子订阅终端展示轨输出流并返回当前 `seq` 快照，后续事件严格满足 `event.seq > snapshot.seq`。
+#[tauri::command]
+pub async fn terminal_attach(
+    state: State<'_, ChatRuntime>,
+    input: TerminalAttachInput,
+    on_data: Channel<TerminalStreamEventDto>,
+) -> Result<TerminalSnapshotDto, IpcError> {
+    state
+        .terminal_attach(input, Arc::new(TauriTerminalStreamSink::new(on_data)))
+        .await
+}
+
+/// 订阅终端注册表状态推送流（创建、状态/目录变化、疑似待交互、退出与关闭），返回当前初始快照列表。
+#[tauri::command]
+pub async fn terminal_watch_status(
+    state: State<'_, ChatRuntime>,
+    on_status: Channel<TerminalRegistryEventDto>,
+) -> Result<Vec<TerminalSessionDto>, IpcError> {
+    state
+        .terminal_watch_status(Arc::new(TauriTerminalRegistrySink::new(on_status)))
+        .await
+}
+
+/// 人类 UI 独占写入终端原始击键字节（单次限 16 KiB，严禁落盘、进 Trace 或暴露给 Agent 工具）。
+#[tauri::command]
+pub async fn terminal_write_input(
+    state: State<'_, ChatRuntime>,
+    input: TerminalWriteInput,
+) -> Result<(), IpcError> {
+    state.terminal_write_input(input).await
+}
+
+/// 调整指定终端 PTY 与虚拟屏尺寸（拒绝 0 行/列）。
+#[tauri::command]
+pub async fn terminal_resize(
+    state: State<'_, ChatRuntime>,
+    input: TerminalResizeInput,
+) -> Result<(), IpcError> {
+    state.terminal_resize(input).await
+}
+
+/// 关闭指定终端会话并回收完整子进程树。
+#[tauri::command]
+pub async fn terminal_close(
+    state: State<'_, ChatRuntime>,
+    input: TerminalCloseInput,
+) -> Result<(), IpcError> {
+    state.terminal_close(input).await
+}
+
+/// 列举终端会话元数据（传入 `sessionId` 时仅返回本会话终端与全局 `User` 终端，严禁跨会话泄露）。
+#[tauri::command]
+pub fn terminal_list_sessions(
+    state: State<'_, ChatRuntime>,
+    input: TerminalListInput,
+) -> Result<Vec<TerminalSessionDto>, IpcError> {
+    state.terminal_list_sessions(input)
 }

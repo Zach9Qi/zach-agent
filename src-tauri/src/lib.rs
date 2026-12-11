@@ -11,7 +11,9 @@ use storage_sqlite::SqliteStorage;
 use tauri::Manager;
 
 pub use agent_runtime::{AppInfo, ChatRuntime, DATABASE_FILENAME};
-pub use commands::{TauriChannelSink, app_info};
+pub use commands::{
+    TauriChannelSink, TauriTerminalRegistrySink, TauriTerminalStreamSink, app_info,
+};
 pub use keychain::{
     DEFAULT_SERVICE_NAME, KeychainCredentialStore, KeychainDriver, OsKeychainDriver,
 };
@@ -97,12 +99,34 @@ pub fn configure_builder<R: tauri::Runtime>(
             commands::rewind_session,
             commands::compact_session,
             commands::set_compaction_settings,
+            commands::terminal_create,
+            commands::terminal_attach,
+            commands::terminal_watch_status,
+            commands::terminal_write_input,
+            commands::terminal_resize,
+            commands::terminal_close,
+            commands::terminal_list_sessions,
         ])
+}
+
+/// 处理应用级生命周期事件（供生产 `run()` 与测试共享，确保 `RunEvent::Exit` 显式回收全部 PTY 进程树）。
+pub fn handle_run_event<R: tauri::Runtime>(
+    app_handle: &tauri::AppHandle<R>,
+    event: &tauri::RunEvent,
+) {
+    if matches!(event, tauri::RunEvent::Exit)
+        && let Some(runtime) = app_handle.try_state::<ChatRuntime>()
+    {
+        runtime.shutdown_terminals();
+    }
 }
 
 /// 启动桌面应用。只在 `main` 里调用一次。
 pub fn run() {
-    configure_builder(tauri::Builder::default(), None)
-        .run(tauri::generate_context!())
-        .expect("Tauri 应用启动失败");
+    let app = configure_builder(tauri::Builder::default(), None)
+        .build(tauri::generate_context!())
+        .expect("Tauri 应用构建失败");
+    app.run(|app_handle, event| {
+        handle_run_event(app_handle, &event);
+    });
 }

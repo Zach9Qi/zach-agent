@@ -443,6 +443,13 @@ pub enum AgentEvent {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         reason: Option<String>,
     },
+    /// 终端工具已绑定或分配托管 PTY 会话标识，供前端运行中卡片定位终端（不落盘；ADR-0026 第 4 节）。
+    ToolTerminalBound {
+        session_id: String,
+        step_index: u32,
+        tool_use_id: String,
+        terminal_id: String,
+    },
     /// 工具执行期增量输出，仅供实时显示，不进 Trace、消息与 `after_tool`（ADR-0015 第 2–3 节）。
     ToolOutputDelta {
         session_id: String,

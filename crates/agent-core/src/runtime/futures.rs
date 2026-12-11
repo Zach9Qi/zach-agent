@@ -8,8 +8,8 @@ use std::time::{Duration, Instant};
 
 use crate::cancel::{CancelFuture, CancelToken};
 use crate::error::CoreError;
-use crate::ir::{ModelStreamEvent, ToolOutput, ToolOutputDelta};
-use crate::spi::{ModelStream, ProgressQueue, lock_queue};
+use crate::ir::{ModelStreamEvent, ToolOutput};
+use crate::spi::{ModelStream, ProgressQueue, ProgressSignal, lock_queue};
 
 /// 在零 `unsafe` 前提下将任意 `Unpin` 异步操作与 `CancelToken` 竞速，
 /// 防止未自行轮询取消信号的流、工具或审批回调阻塞循环退出。
@@ -45,8 +45,8 @@ where
 
 /// 驱动组合子单次推进的结果。
 pub(super) enum DriveStep {
-    /// 队列中取出的一批增量，由外层逐条发出后再继续推进。
-    Deltas(Vec<ToolOutputDelta>),
+    /// 队列中取出的一批进度信号（终端绑定或输出增量），由外层逐条发出后再继续推进。
+    Signals(Vec<ProgressSignal>),
     /// 工具已返回且队列已排空。
     Finished(Result<ToolOutput, CoreError>),
     /// 推进时发现取消。
@@ -99,7 +99,7 @@ where
         }
         let batch = lock_queue(&self.queue).take_or_register(cx.waker());
         if !batch.is_empty() {
-            return Poll::Ready(DriveStep::Deltas(batch));
+            return Poll::Ready(DriveStep::Signals(batch));
         }
         match self.result.take() {
             Some(result) => Poll::Ready(DriveStep::Finished(result)),

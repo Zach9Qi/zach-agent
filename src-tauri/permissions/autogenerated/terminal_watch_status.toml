@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-terminal-watch-status"
+description = "Enables the terminal_watch_status command without any pre-configured scope."
+commands.allow = ["terminal_watch_status"]
+
+[[permission]]
+identifier = "deny-terminal-watch-status"
+description = "Denies the terminal_watch_status command without any pre-configured scope."
+commands.deny = ["terminal_watch_status"]

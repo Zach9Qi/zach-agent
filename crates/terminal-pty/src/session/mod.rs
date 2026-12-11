@@ -229,6 +229,7 @@ impl TerminalSession {
     }
 
     /// 同锁内登记订阅者并截取 `seq` 原子快照，确保所有后续增量事件均严格满足 `event.seq > snapshot.seq`。
+    /// 若会话已退出或关闭，不再滞留空闲订阅通道，仅返回终态快照。
     pub(crate) fn attach(
         &self,
     ) -> (
@@ -238,7 +239,9 @@ impl TerminalSession {
         let (tx, rx) = mpsc::unbounded_channel();
         let snapshot = {
             let mut st = lock_unpoisoned(&self.state);
-            st.subscribers.push(tx);
+            if !st.closed && !matches!(st.tracker.command_state(), CommandState::Exited { .. }) {
+                st.subscribers.push(tx);
+            }
             TerminalSnapshot {
                 terminal_id: self.terminal_id.clone(),
                 seq: st.seq,
@@ -523,6 +526,7 @@ impl TerminalSession {
         for handle in std::mem::take(&mut *lock_unpoisoned(&self.threads)) {
             ignore_cleanup_err(handle.join());
         }
+        lock_unpoisoned(&self.state).subscribers.clear();
         drop(lock_unpoisoned(&self._temp_dir).take());
         self.ready_notify.notify_waiters();
         ignore_cleanup_err(self.registry_tx.send(TerminalRegistryEvent::Closed {

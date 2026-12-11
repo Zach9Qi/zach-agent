@@ -206,6 +206,7 @@ function processStreamEnvelope(envelope: ChatStreamEnvelope, ctx: StreamEventCon
       );
       break;
     case "run_started":
+    case "tool_terminal_bound":
       break;
     default: {
       const _exhaustive: never = envelope;

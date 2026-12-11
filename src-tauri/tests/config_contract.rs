@@ -34,6 +34,13 @@ const EXPECTED_COMMANDS: &[&str] = &[
     "rewind_session",
     "compact_session",
     "set_compaction_settings",
+    "terminal_create",
+    "terminal_attach",
+    "terminal_watch_status",
+    "terminal_write_input",
+    "terminal_resize",
+    "terminal_close",
+    "terminal_list_sessions",
 ];
 
 const EXPECTED_WINDOW_PERMISSIONS: &[&str] = &[
@@ -477,6 +484,10 @@ fn build_rs_commands_lib_and_capabilities_are_in_sync() {
         lib_src.contains("NewWindowResponse::Deny"),
         "src/lib.rs 主窗口必须通过 on_new_window 拒绝新窗口请求"
     );
+    assert!(
+        lib_src.contains("RunEvent::Exit") && lib_src.contains("shutdown_terminals"),
+        "src/lib.rs 必须在 RunEvent::Exit 中显式调用 shutdown_terminals 回收全部 PTY 进程树（ADR-0026）"
+    );
     let handler_cmds: BTreeSet<String> = parse_generate_handler_commands(&lib_src)
         .into_iter()
         .collect();
@@ -674,4 +685,96 @@ fn all_three_provider_crates_enforce_list_models_safety_test_matrix() {
             );
         }
     }
+}
+
+#[test]
+fn osc8_hyperlink_whitelist_is_disabled_by_default_and_subset_of_opener_capability_schemes() {
+    // ADR-0026 第 3 节 / T-089：OSC 8 超链接默认关闭；即便开启，允许的协议也必须严格是
+    // capabilities/default.json 中 opener:allow-open-url 授权协议的子集，严禁 file:// 与 javascript:。
+    assert!(
+        !terminal_pty::SanitizerConfig::default().allow_osc8_hyperlinks,
+        "SanitizerConfig 默认必须关闭 OSC 8 超链接"
+    );
+
+    let entries = default_capability_permissions();
+    let opener = entries
+        .iter()
+        .find(|e| e.identifier == "opener:allow-open-url")
+        .expect("capabilities/default.json 缺少 opener:allow-open-url");
+    let opener_schemes: BTreeSet<String> = opener
+        .allow
+        .as_ref()
+        .expect("opener:allow-open-url 必须显式声明 allow scope")
+        .iter()
+        .map(|item| {
+            let pattern = item["url"]
+                .as_str()
+                .expect("opener allow 条目必须包含字符串 url 字段");
+            let prefix = pattern
+                .strip_suffix('*')
+                .expect("opener url scope 应以通配符 * 结尾");
+            prefix.to_ascii_lowercase()
+        })
+        .collect();
+    assert!(!opener_schemes.is_empty(), "opener 授权协议集合不应为空");
+
+    assert!(
+        !terminal_pty::ALLOWED_OSC8_SCHEMES.is_empty(),
+        "ALLOWED_OSC8_SCHEMES 不应为空"
+    );
+    for &scheme in terminal_pty::ALLOWED_OSC8_SCHEMES {
+        let lower = scheme.to_ascii_lowercase();
+        assert!(
+            opener_schemes.contains(&lower),
+            "OSC 8 白名单协议 `{scheme}` 未在 capabilities/default.json opener:allow-open-url 中授权（已授权：{opener_schemes:?}）"
+        );
+    }
+    for forbidden in ["file://", "javascript:", "data:", "ms-msdt:"] {
+        assert!(
+            !terminal_pty::ALLOWED_OSC8_SCHEMES
+                .iter()
+                .any(|s| s.eq_ignore_ascii_case(forbidden)),
+            "OSC 8 白名单严禁包含 `{forbidden}`"
+        );
+    }
+
+    // 运行期二次验证：默认过滤一切 OSC 8；开启后放行 https:// 且拦截 file:// 与 javascript:。
+    let mut default_sanitizer =
+        terminal_pty::OutputSanitizer::new(terminal_pty::SanitizerConfig::default());
+    let default_out: Vec<u8> = default_sanitizer
+        .feed(b"\x1b]8;;https://example.com\x07link\x1b]8;;\x07")
+        .into_iter()
+        .flat_map(|a| match a {
+            terminal_pty::SanitizedAction::Display(b) => b,
+            _ => Vec::new(),
+        })
+        .collect();
+    assert_eq!(default_out, b"link", "默认配置必须剥离所有 OSC 8 超链接");
+
+    let mut osc8_sanitizer = terminal_pty::OutputSanitizer::new(terminal_pty::SanitizerConfig {
+        allow_osc8_hyperlinks: true,
+    });
+    let mixed_out: Vec<u8> = osc8_sanitizer
+        .feed(
+            b"\x1b]8;;file:///etc/passwd\x07bad1\x1b]8;;\x07\x1b]8;;javascript:alert(1)\x07bad2\x1b]8;;\x07\x1b]8;;https://example.com\x07ok\x1b]8;;\x07",
+        )
+        .into_iter()
+        .flat_map(|a| match a {
+            terminal_pty::SanitizedAction::Display(b) => b,
+            _ => Vec::new(),
+        })
+        .collect();
+    let mixed_text = String::from_utf8(mixed_out).expect("UTF-8");
+    assert!(
+        !mixed_text.contains("file://"),
+        "必须拦截 file:// OSC 8：{mixed_text:?}"
+    );
+    assert!(
+        !mixed_text.contains("javascript:"),
+        "必须拦截 javascript: OSC 8：{mixed_text:?}"
+    );
+    assert!(
+        mixed_text.contains("https://example.com"),
+        "应放行 https:// OSC 8：{mixed_text:?}"
+    );
 }
