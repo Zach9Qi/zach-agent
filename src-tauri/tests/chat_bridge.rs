@@ -52,7 +52,7 @@ fn anthropic_profile_input(
         clear_api_key,
         activate: Some(true),
         preferred_model: Some(model.into()),
-        model_context_windows: Default::default(),
+        model_overrides: Default::default(),
     }
 }
 

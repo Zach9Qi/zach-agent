@@ -48,9 +48,10 @@ impl Default for ContextBudgetConfig {
     }
 }
 
-/// 规范化模型标识：去空白转小写、取最后一个 `/` 非空段、剥离厂商与区域前缀、
+/// 规范化目录查询用模型键：去空白转小写、取最后一个 `/` 非空段、剥离厂商与区域前缀、
 /// 去除 `@`/`:` 标签，并循环剥离尾部 `-latest` / `-YYYY-MM-DD` / `-YYYYMMDD` 后缀。
-fn normalize_model_id(raw: &str) -> String {
+#[must_use]
+pub fn normalize_catalog_model_key(raw: &str) -> String {
     let lower = raw.trim().to_ascii_lowercase();
     if lower.is_empty() {
         return String::new();
@@ -136,17 +137,17 @@ fn strip_hyphen_yyyymmdd(name: &str) -> Option<&str> {
     matches_pattern.then(|| &name[..start])
 }
 
-/// 按协议与模型标识解析模型总上下文窗口大小（tokens）。
+/// 按协议与模型标识在内置静态模型族表中查找总上下文窗口大小（tokens）。
 ///
-/// 未知模型或空串回落至保守默认值 [`DEFAULT_CONTEXT_WINDOW_TOKENS`]。
+/// 未命中任何已知模型族或输入为空串时返回 `None`。
 #[must_use]
-pub fn resolve_model_context_window(protocol: ProtocolKind, model: &str) -> u64 {
+pub fn lookup_model_context_window(protocol: ProtocolKind, model: &str) -> Option<u64> {
     // 网关与中转站允许任意协议承载跨厂商模型，因此优先按规范化模型族查表，
     // 协议参数保留给未来协议级覆盖而不强行按协议猜大窗口。
     let _ = protocol;
-    let name = normalize_model_id(model);
+    let name = normalize_catalog_model_key(model);
     if name.is_empty() {
-        return DEFAULT_CONTEXT_WINDOW_TOKENS;
+        return None;
     }
 
     // 1. Anthropic 系列（先具体后宽泛：`claude-2` / `2.0` / `instant` 100k，其余 `claude-*` 200k）
@@ -155,21 +156,21 @@ pub fn resolve_model_context_window(protocol: ProtocolKind, model: &str) -> u64 
         || name.starts_with("claude-2.0-")
         || name.starts_with("claude-instant")
     {
-        return 100_000;
+        return Some(100_000);
     }
     if name.starts_with("claude-") {
-        return 200_000;
+        return Some(200_000);
     }
 
     // 2. OpenAI 系列（先具体版本后宽泛前缀）
     if name.starts_with("gpt-4.1") {
-        return 1_000_000;
+        return Some(1_000_000);
     }
     if name.starts_with("gpt-5-chat") {
-        return 128_000;
+        return Some(128_000);
     }
     if name.starts_with("gpt-5") {
-        return 400_000;
+        return Some(400_000);
     }
     if name.starts_with("gpt-4o")
         || name.starts_with("chatgpt-4o")
@@ -179,19 +180,19 @@ pub fn resolve_model_context_window(protocol: ProtocolKind, model: &str) -> u64 
         || name.starts_with("gpt-4-vision")
         || name.starts_with("gpt-oss")
     {
-        return 128_000;
+        return Some(128_000);
     }
     if name.starts_with("gpt-4-32k") {
-        return 32_768;
+        return Some(32_768);
     }
     if name == "gpt-4" || name.starts_with("gpt-4-0314") || name.starts_with("gpt-4-0613") {
-        return 8_192;
+        return Some(8_192);
     }
     if name.starts_with("gpt-3.5") {
-        return 16_384;
+        return Some(16_384);
     }
     if name.starts_with("o1-preview") || name.starts_with("o1-mini") {
-        return 128_000;
+        return Some(128_000);
     }
     if name == "o1"
         || name.starts_with("o1-")
@@ -200,7 +201,7 @@ pub fn resolve_model_context_window(protocol: ProtocolKind, model: &str) -> u64 
         || name.starts_with("o4-mini")
         || name.starts_with("codex-mini")
     {
-        return 200_000;
+        return Some(200_000);
     }
 
     // 3. 第三方常见模型族
@@ -209,14 +210,14 @@ pub fn resolve_model_context_window(protocol: ProtocolKind, model: &str) -> u64 
         || name.starts_with("gemini-2.5")
         || name.starts_with("qwen-long")
     {
-        return 1_000_000;
+        return Some(1_000_000);
     }
     if name.starts_with("qwen-max")
         || name.starts_with("mistral-small")
         || name.starts_with("mixtral")
         || name.starts_with("moonshot-v1-32k")
     {
-        return 32_768;
+        return Some(32_768);
     }
     if name.starts_with("moonshot-v1-128k")
         || name.starts_with("deepseek-")
@@ -239,13 +240,21 @@ pub fn resolve_model_context_window(protocol: ProtocolKind, model: &str) -> u64 
         || name.starts_with("mistral-large")
         || name.starts_with("codestral")
     {
-        return 128_000;
+        return Some(128_000);
     }
     if name.starts_with("moonshot-v1-8k") || name.starts_with("llama-3") {
-        return 8_192;
+        return Some(8_192);
     }
 
-    DEFAULT_CONTEXT_WINDOW_TOKENS
+    None
+}
+
+/// 按协议与模型标识解析模型总上下文窗口大小（tokens）。
+///
+/// 未知模型或空串回落至保守默认值 [`DEFAULT_CONTEXT_WINDOW_TOKENS`]。
+#[must_use]
+pub fn resolve_model_context_window(protocol: ProtocolKind, model: &str) -> u64 {
+    lookup_model_context_window(protocol, model).unwrap_or(DEFAULT_CONTEXT_WINDOW_TOKENS)
 }
 
 /// 按“显式覆写 > 静态模型族表 > 保守默认值 (`32_768`)”解析生效上下文窗口大小（tokens）。

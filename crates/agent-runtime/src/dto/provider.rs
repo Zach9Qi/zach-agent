@@ -8,6 +8,7 @@ use provider_anthropic::AuthMode;
 use serde::{Deserialize, Serialize};
 
 use super::common::PlatformDto;
+use super::model_catalog::{ModelOverrideDto, ResolvedModelMetaDto};
 
 /// 支持的三大模型协议 DTO（与 `agent_core::ProtocolKind` 逐项互转，ADR-0013 第 2 节）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
@@ -150,10 +151,10 @@ impl From<ReasoningEffortDto> for ReasoningEffort {
     }
 }
 
-/// 面向前端展示的单条非敏感连接配置 DTO，绝不含明文密钥（ADR-0021 第 5 节）。
+/// 面向前端展示的单条非敏感连接配置 DTO，绝不含明文密钥（ADR-0021 第 5 节、ADR-0027）。
 ///
-/// `protocol`、`base_url`、`supports_model_listing` 为解析后的只读值。
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+/// `protocol`、`base_url`、`supports_model_listing`、`resolved_models` 为解析后的只读值。
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct ProviderProfileDto {
     pub id: String,
@@ -170,7 +171,9 @@ pub struct ProviderProfileDto {
     pub supports_model_listing: bool,
     pub api_key_configured: bool,
     #[serde(default)]
-    pub model_context_windows: BTreeMap<String, u64>,
+    pub model_overrides: BTreeMap<String, ModelOverrideDto>,
+    #[serde(default)]
+    pub resolved_models: BTreeMap<String, ResolvedModelMetaDto>,
 }
 
 /// 跨服务商指向具体模型的轻量引用 DTO（收藏与最近使用模型列表，均不含密钥）。
@@ -182,7 +185,7 @@ pub struct ModelRefDto {
 }
 
 /// 运行时非敏感状态摘要（ADR-0013 / ADR-0014 / ADR-0021），绝不含任何密钥明文。
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct RuntimeStatusDto {
     pub platform: PlatformDto,
@@ -229,7 +232,7 @@ pub struct SaveProviderProfileInput {
     #[serde(default)]
     pub preferred_model: Option<String>,
     #[serde(default)]
-    pub model_context_windows: BTreeMap<String, u64>,
+    pub model_overrides: BTreeMap<String, ModelOverrideDto>,
 }
 
 impl fmt::Debug for SaveProviderProfileInput {
@@ -246,7 +249,7 @@ impl fmt::Debug for SaveProviderProfileInput {
             .field("clear_api_key", &self.clear_api_key)
             .field("activate", &self.activate)
             .field("preferred_model", &self.preferred_model)
-            .field("model_context_windows", &self.model_context_windows)
+            .field("model_overrides", &self.model_overrides)
             .finish()
     }
 }
@@ -325,11 +328,13 @@ impl fmt::Debug for SyncProviderModelsInput {
     }
 }
 
-/// `sync_provider_models` 返回的归一化模型列表。
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+/// `sync_provider_models` 返回的归一化模型列表及按目录解析的元数据。
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SyncProviderModelsResult {
     pub models: Vec<String>,
+    #[serde(default)]
+    pub resolved_models: BTreeMap<String, ResolvedModelMetaDto>,
 }
 
 /// 按已落盘连接配置刷新上游模型列表并原子写回 `syncedModels` 的入参（ADR-0021 第 5、6 节）。

@@ -32,8 +32,8 @@ pub use context_budget::{
     DEFAULT_MAX_RESERVE_PERCENT, DEFAULT_OUTPUT_RESERVE_TOKENS, DEFAULT_SAFETY_MARGIN_TOKENS,
     MAX_ALLOWED_RESERVE_PERCENT, MAX_AUTO_COMPACT_THRESHOLD_PERCENT,
     MIN_AUTO_COMPACT_THRESHOLD_PERCENT, compute_input_budget, effective_output_tokens,
-    estimate_text_tokens, resolve_effective_context_window, resolve_model_context_window,
-    tokens_from_char_counts,
+    estimate_text_tokens, lookup_model_context_window, normalize_catalog_model_key,
+    resolve_effective_context_window, resolve_model_context_window, tokens_from_char_counts,
 };
 pub use error::CoreError;
 pub use ir::{

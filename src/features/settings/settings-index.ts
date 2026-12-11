@@ -147,7 +147,7 @@ const PROVIDERS_SYNONYM_KEYWORDS = [
   "模型上下文窗口",
   "窗口覆写",
   "窗口上限",
-  "modelContextWindows",
+  "modelOverrides",
   "context window",
   "contextWindow",
   "window",

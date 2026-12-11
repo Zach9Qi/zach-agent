@@ -6,7 +6,7 @@ use std::sync::Arc;
 use agent_core::{
     CompactionRecord, ContextBudgetConfig, ContextInput, LastStepUsage, ReasoningEffort,
     SessionRecord, StoredMessage, ToolDefinition, TraceEntry, TraceStepStatus,
-    effective_output_tokens, resolve_effective_context_window,
+    effective_output_tokens,
 };
 
 use crate::approval::{
@@ -16,6 +16,7 @@ use crate::dto::{
     ContextStatusDto, IpcError, ProtocolKindDto, SessionDetailDto, TerminalShellPreferenceDto,
     to_ipc_error,
 };
+use crate::model_catalog::resolve_model_meta;
 use crate::policy_config::PersistentPolicyConfig;
 use crate::provider_config::{ProviderProfileConfig, ProviderStoreConfig};
 use crate::provider_presets::ResolvedConnection;
@@ -63,7 +64,7 @@ pub(super) fn resolve_active_profile_and_model_from_store(
     })
 }
 
-/// 解析模型上下文窗口上限（优先取 `providers.json` 的 `model_context_windows` 覆写），
+/// 解析模型上下文窗口上限（经四级目录合并解析，优先取 `providers.json` 的 `model_overrides`），
 /// 并返回对应 Anthropic `max_tokens`（非 Anthropic 返回 `None`）。
 #[must_use]
 pub(super) fn resolve_window_and_anthropic_output(
@@ -72,15 +73,21 @@ pub(super) fn resolve_window_and_anthropic_output(
     model: &str,
     reasoning_effort: Option<ReasoningEffort>,
 ) -> (u64, Option<u64>) {
-    let custom_override = profile.model_context_windows.get(model).copied();
-    let max_context_tokens =
-        resolve_effective_context_window(connection.protocol.into(), model, custom_override);
+    let model_override = profile.model_overrides.get(model);
+    let resolved = resolve_model_meta(
+        profile.preset,
+        connection.protocol.into(),
+        model,
+        model_override,
+    );
+    let max_context_tokens = resolved.context_window;
     let max_output_tokens = if connection.protocol == ProtocolKindDto::AnthropicMessages {
-        let desired = profile
-            .max_output_tokens
-            .unwrap_or_else(|| provider_anthropic::default_max_tokens(reasoning_effort));
+        let desired = model_override
+            .and_then(|ov| ov.max_output_tokens)
+            .or_else(|| profile.max_output_tokens.map(u64::from))
+            .unwrap_or_else(|| u64::from(provider_anthropic::default_max_tokens(reasoning_effort)));
         let budget_cfg = ContextBudgetConfig {
-            output_reserve_tokens: u64::from(desired),
+            output_reserve_tokens: desired,
             ..ContextBudgetConfig::default()
         };
         let effective = effective_output_tokens(max_context_tokens, &budget_cfg);

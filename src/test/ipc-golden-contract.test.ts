@@ -539,7 +539,9 @@ describe("双端黄金 DTO 契约对齐（共享 src/test/fixtures/session-ipc-g
     expect(status.maxSteps).toBe(32);
     expect(status.autoCompactEnabled).toBe(true);
     expect(status.autoCompactThresholdPercent).toBe(85);
-    expect(status.profiles[0]?.modelContextWindows).toEqual({});
+    expect(status.profiles[0]?.modelOverrides).toEqual({});
+    expect(status.profiles[2]?.resolvedModels["gpt-5"]?.contextWindow).toBe(400_000);
+    expect(status.profiles[2]?.resolvedModels["gpt-5"]?.pricingSource).toBe("catalog");
     expect(status.favoriteModels).toEqual([{ profileId: "ant-main", model: "claude-sonnet-4-5" }]);
     expect(status.recentModels).toEqual([
       { profileId: "ant-main", model: "claude-sonnet-4-5" },
@@ -976,6 +978,7 @@ const DUAL_ENUM_MAPPINGS: readonly RustEnumMapping[] = [
   { rustEnum: "WorkspaceBoundaryDto", tsType: "WorkspaceBoundary" },
   { rustEnum: "ProtocolKindDto", tsType: "ProtocolKind" },
   { rustEnum: "ProviderPresetIdDto", tsType: "ProviderPresetId" },
+  { rustEnum: "MetadataSourceDto", tsType: "MetadataSource" },
   { rustEnum: "AuthModeDto", tsType: "AuthMode" },
   { rustEnum: "ReasoningEffortDto", tsType: "ReasoningEffort" },
   { rustEnum: "TerminalShellPreferenceDto", tsType: "TerminalShellPreference" },
@@ -1495,7 +1498,7 @@ describe("G-09 双端 DTO 枚举与运行时错误码集合双向扫描", () => 
     expect(issues.some((i) => i.includes("IPC_ERROR_CODES"))).toBe(true);
   });
 
-  it("真仓断言：crates/agent-runtime/src/dto 全部 32 个 pub enum、AppInfo 与 src/types 与 src/services/chat.ts 100% 一致", () => {
+  it("真仓断言：crates/agent-runtime/src/dto 全部 33 个 pub enum、AppInfo 与 src/types 与 src/services/chat.ts 100% 一致", () => {
     expect(Object.keys(RUST_DTO_SOURCES).length).toBeGreaterThanOrEqual(7);
     expect(Object.keys(TS_TYPE_SOURCES).length).toBeGreaterThanOrEqual(6);
     // G-03：src/types/ 下所有文件均须遵循 ipc-*.ts 或 ui-*.ts 命名，防止绕过类型分层。

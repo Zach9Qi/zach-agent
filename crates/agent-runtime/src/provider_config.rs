@@ -15,9 +15,11 @@ use serde::{Deserialize, Serialize};
 
 use crate::config_store::{PROVIDERS_CONFIG_FILENAME, write_json_atomic};
 use crate::dto::{
-    AuthModeDto, CustomConnectionDto, IpcError, ProtocolKindDto, ProviderPresetIdDto,
-    ProviderProfileDto,
+    AuthModeDto, CustomConnectionDto, IpcError, ModelOverrideDto, ProtocolKindDto,
+    ProviderPresetIdDto, ProviderProfileDto,
 };
+use crate::model_catalog::resolve_models_for_preset;
+use crate::model_overrides::{ModelOverrideConfig, validate_model_overrides};
 pub use crate::model_refs::{
     MAX_RECENT_MODELS, ModelRefConfig, converge_model_refs, record_recent_model,
 };
@@ -106,8 +108,8 @@ impl From<&CustomConnectionConfig> for CustomConnectionDto {
     }
 }
 
-/// 落盘至 `providers.json` 的单条非敏感连接配置（ADR-0021 第 4 节）。
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+/// 落盘至 `providers.json` 的单条非敏感连接配置（ADR-0021 第 4 节、ADR-0027）。
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct ProviderProfileConfig {
     pub id: String,
@@ -122,7 +124,7 @@ pub struct ProviderProfileConfig {
     #[serde(default)]
     pub custom_models: Vec<String>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
-    pub model_context_windows: BTreeMap<String, u64>,
+    pub model_overrides: BTreeMap<String, ModelOverrideConfig>,
 }
 
 impl ProviderProfileConfig {
@@ -163,6 +165,20 @@ impl ProviderProfileConfig {
                 PROVIDER_PRESETS[0].to_resolved_connection()
             }
         };
+        let model_overrides = self
+            .model_overrides
+            .iter()
+            .map(|(k, v)| (k.clone(), ModelOverrideDto::from(v)))
+            .collect();
+        let resolved_models = resolve_models_for_preset(
+            self.preset,
+            resolved.protocol.into(),
+            self.synced_models
+                .iter()
+                .chain(self.custom_models.iter())
+                .map(String::as_str),
+            &self.model_overrides,
+        );
         ProviderProfileDto {
             id: self.id.clone(),
             name: self.name.clone(),
@@ -175,7 +191,8 @@ impl ProviderProfileConfig {
             custom_models: self.custom_models.clone(),
             supports_model_listing: resolved.supports_model_listing,
             api_key_configured,
-            model_context_windows: self.model_context_windows.clone(),
+            model_overrides,
+            resolved_models,
         }
     }
 }
@@ -183,7 +200,7 @@ impl ProviderProfileConfig {
 /// 落盘至 `providers.json` 的多配置服务商存储根结构。
 ///
 /// 未配置服务商或 `providers.json` 不存在/损坏回退时默认为空，不预置任何默认服务商或模型。
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct ProviderStoreConfig {
     pub active_profile_id: Option<String>,
@@ -302,28 +319,6 @@ pub fn validate_model_list(raw: &[String]) -> Result<Vec<String>, IpcError> {
         let normalized = validate_model(item)?;
         if seen.insert(normalized.clone()) {
             out.push(normalized);
-        }
-    }
-    Ok(out)
-}
-
-/// 校验并归一化模型上下文窗口显式覆写表：每个键经 [`validate_model`] 校验且归一化后不得重复，
-/// 每个值必须在 `1_024..=10_000_000` 内（ADR-0025 第 1 节）。
-pub fn validate_model_context_windows(
-    raw: &BTreeMap<String, u64>,
-) -> Result<BTreeMap<String, u64>, IpcError> {
-    let mut out = BTreeMap::new();
-    for (raw_model, &window) in raw {
-        let model = validate_model(raw_model)?;
-        if !(MIN_MODEL_CONTEXT_WINDOW..=MAX_MODEL_CONTEXT_WINDOW).contains(&window) {
-            return Err(IpcError::invalid_input(format!(
-                "模型 `{model}` 的上下文窗口须在 {MIN_MODEL_CONTEXT_WINDOW} 到 {MAX_MODEL_CONTEXT_WINDOW} 之间，当前为 {window}"
-            )));
-        }
-        if out.insert(model.clone(), window).is_some() {
-            return Err(IpcError::invalid_input(format!(
-                "模型 `{model}` 的上下文窗口覆写存在重复键"
-            )));
         }
     }
     Ok(out)
@@ -463,7 +458,7 @@ pub fn validate_provider_profile(
         validate_max_output_tokens_for_protocol(resolved.protocol, profile.max_output_tokens)?;
     let synced_models = validate_model_list(&profile.synced_models)?;
     let custom_models = validate_model_list(&profile.custom_models)?;
-    let model_context_windows = validate_model_context_windows(&profile.model_context_windows)?;
+    let model_overrides = validate_model_overrides(&profile.model_overrides)?;
     Ok(ProviderProfileConfig {
         id,
         name,
@@ -472,7 +467,7 @@ pub fn validate_provider_profile(
         max_output_tokens,
         synced_models,
         custom_models,
-        model_context_windows,
+        model_overrides,
     })
 }
 

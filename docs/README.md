@@ -16,7 +16,7 @@ docs/ 是项目的系统记录：没写进这里的决定等于没做过。入�
 | [exec-plans/](exec-plans/README.md) | 跨任务计划、技术债、harness 改进清单 | planner、代理 |
 | [quality/](quality/review-rubric.md) | [测试策略](quality/testing-strategy.md)、[审查标准](quality/review-rubric.md)、[写作规范](quality/anti-slop.md)、[质量评分](quality/scorecard.md)、[程序化约束](quality/mechanical-guards.md) | reviewer、代理 |
 | [runbooks/](runbooks/README.md) | 操作手册（人类指南、子代理与审查、发布） | 人类 + 代理 |
-| [archive/](archive/2026-11-harness-research.md) | 历史调研与归档文档 | 历史参考 |
+| [archive/](archive/2026-11-harness-research.md) | 历史调研与归档文档（[模型目录与计费方案](archive/2026-12-model-catalog-and-pricing-research.md)） | 历史参考 |
 
 ## 规则
 - 每个文档开头要有 frontmatter（status: draft/active/accepted/done/deprecated，updated: YYYY-MM-DD）。

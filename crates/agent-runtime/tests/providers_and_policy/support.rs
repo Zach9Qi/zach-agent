@@ -51,7 +51,7 @@ pub fn preset_profile_input(
         clear_api_key: false,
         activate: Some(false),
         preferred_model: None,
-        model_context_windows: Default::default(),
+        model_overrides: Default::default(),
     }
 }
 
@@ -80,7 +80,7 @@ pub fn custom_chat_profile_input(
         clear_api_key: false,
         activate: Some(false),
         preferred_model: None,
-        model_context_windows: Default::default(),
+        model_overrides: Default::default(),
     }
 }
 
@@ -110,7 +110,7 @@ pub fn custom_anthropic_profile_input(
         clear_api_key: false,
         activate: Some(false),
         preferred_model: None,
-        model_context_windows: Default::default(),
+        model_overrides: Default::default(),
     }
 }
 
@@ -139,7 +139,7 @@ pub fn custom_responses_profile_input(
         clear_api_key: false,
         activate: Some(false),
         preferred_model: None,
-        model_context_windows: Default::default(),
+        model_overrides: Default::default(),
     }
 }
 

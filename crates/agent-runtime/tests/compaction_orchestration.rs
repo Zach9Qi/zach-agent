@@ -174,6 +174,18 @@ fn custom_profile_input(
     preferred: &str,
     model_context_windows: BTreeMap<String, u64>,
 ) -> SaveProviderProfileInput {
+    let model_overrides = model_context_windows
+        .into_iter()
+        .map(|(model, window)| {
+            (
+                model,
+                agent_runtime::ModelOverrideDto {
+                    context_window: Some(window),
+                    ..agent_runtime::ModelOverrideDto::default()
+                },
+            )
+        })
+        .collect();
     SaveProviderProfileInput {
         id: profile_id.into(),
         name: format!("Test-{profile_id}"),
@@ -192,7 +204,7 @@ fn custom_profile_input(
         clear_api_key: false,
         activate: Some(true),
         preferred_model: Some(preferred.into()),
-        model_context_windows,
+        model_overrides,
     }
 }
 

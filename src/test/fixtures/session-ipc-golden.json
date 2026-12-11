@@ -553,7 +553,17 @@
         "customModels": ["claude-opus-4-1"],
         "supportsModelListing": true,
         "apiKeyConfigured": true,
-        "modelContextWindows": {}
+        "modelOverrides": {},
+        "resolvedModels": {
+          "claude-opus-4-1": {
+            "contextWindow": 200000,
+            "contextWindowSource": "catalog_inferred"
+          },
+          "claude-sonnet-4-5": {
+            "contextWindow": 200000,
+            "contextWindowSource": "catalog_inferred"
+          }
+        }
       },
       {
         "id": "chat-relay",
@@ -571,7 +581,13 @@
         "customModels": [],
         "supportsModelListing": true,
         "apiKeyConfigured": false,
-        "modelContextWindows": {}
+        "modelOverrides": {},
+        "resolvedModels": {
+          "deepseek-chat": {
+            "contextWindow": 128000,
+            "contextWindowSource": "catalog_inferred"
+          }
+        }
       },
       {
         "id": "resp-official",
@@ -584,7 +600,25 @@
         "customModels": ["o4-mini"],
         "supportsModelListing": true,
         "apiKeyConfigured": true,
-        "modelContextWindows": {}
+        "modelOverrides": {},
+        "resolvedModels": {
+          "gpt-5": {
+            "displayName": "GPT-5",
+            "contextWindow": 400000,
+            "contextWindowSource": "catalog",
+            "maxOutputTokens": 128000,
+            "pricing": {
+              "inputPerMillion": 1.25,
+              "outputPerMillion": 10.0,
+              "cacheReadPerMillion": 0.125
+            },
+            "pricingSource": "catalog"
+          },
+          "o4-mini": {
+            "contextWindow": 200000,
+            "contextWindowSource": "catalog_inferred"
+          }
+        }
       }
     ]
   },
@@ -603,8 +637,17 @@
     "clearApiKey": false,
     "activate": true,
     "preferredModel": "claude-sonnet-4-5",
-    "modelContextWindows": {
-      "claude-custom": 128000
+    "modelOverrides": {
+      "claude-custom": {
+        "displayName": "Claude Custom",
+        "contextWindow": 128000,
+        "maxOutputTokens": 16384,
+        "pricing": {
+          "inputPerMillion": 2.5,
+          "outputPerMillion": 10.0,
+          "cacheReadPerMillion": 0.25
+        }
+      }
     }
   },
   "deleteProviderProfileInput": {
@@ -641,7 +684,17 @@
     "preset": "anthropic"
   },
   "syncProviderModelsResult": {
-    "models": ["claude-sonnet-4-5", "claude-opus-4-1"]
+    "models": ["claude-sonnet-4-5", "claude-opus-4-1"],
+    "resolvedModels": {
+      "claude-opus-4-1": {
+        "contextWindow": 200000,
+        "contextWindowSource": "catalog_inferred"
+      },
+      "claude-sonnet-4-5": {
+        "contextWindow": 200000,
+        "contextWindowSource": "catalog_inferred"
+      }
+    }
   },
   "refreshProviderModelsInput": {
     "profileId": "ant-main"

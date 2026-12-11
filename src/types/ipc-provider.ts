@@ -46,6 +46,47 @@ export interface CustomConnectionDto {
   includeUsage?: boolean;
 }
 
+export type MetadataSource = "override" | "catalog" | "catalog_inferred" | "default";
+
+export interface FlatModelPricingDto {
+  inputPerMillion: number;
+  outputPerMillion: number;
+  cacheReadPerMillion?: number;
+  cacheWritePerMillion?: number;
+}
+
+export interface ContextPricingTierDto {
+  aboveInputTokens: number;
+  inputPerMillion: number;
+  outputPerMillion: number;
+  cacheReadPerMillion?: number;
+  cacheWritePerMillion?: number;
+}
+
+export interface ModelPricingDto {
+  inputPerMillion: number;
+  outputPerMillion: number;
+  cacheReadPerMillion?: number;
+  cacheWritePerMillion?: number;
+  contextTiers?: ContextPricingTierDto[];
+}
+
+export interface ModelOverrideDto {
+  displayName?: string;
+  contextWindow?: number;
+  maxOutputTokens?: number;
+  pricing?: FlatModelPricingDto;
+}
+
+export interface ResolvedModelMetaDto {
+  displayName?: string;
+  contextWindow: number;
+  contextWindowSource: MetadataSource;
+  maxOutputTokens?: number;
+  pricing?: ModelPricingDto;
+  pricingSource?: MetadataSource;
+}
+
 export interface ProviderProfileDto {
   id: string;
   name: string;
@@ -58,7 +99,8 @@ export interface ProviderProfileDto {
   customModels: string[];
   supportsModelListing: boolean;
   apiKeyConfigured: boolean;
-  modelContextWindows: Record<string, number>;
+  modelOverrides: Record<string, ModelOverrideDto>;
+  resolvedModels: Record<string, ResolvedModelMetaDto>;
 }
 
 export interface ModelRefDto {
@@ -93,7 +135,7 @@ export interface SaveProviderProfileInput {
   clearApiKey?: boolean;
   activate?: boolean;
   preferredModel?: string | null;
-  modelContextWindows: Record<string, number>;
+  modelOverrides: Record<string, ModelOverrideDto>;
 }
 
 export interface DeleteProviderProfileInput {
@@ -133,6 +175,7 @@ export interface SyncProviderModelsInput {
 
 export interface SyncProviderModelsResult {
   models: string[];
+  resolvedModels: Record<string, ResolvedModelMetaDto>;
 }
 
 export interface RefreshProviderModelsInput {

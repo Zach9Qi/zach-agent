@@ -24,7 +24,8 @@ function makeProfile(
     customModels: [],
     supportsModelListing: true,
     apiKeyConfigured: true,
-    modelContextWindows: {},
+    modelOverrides: {},
+    resolvedModels: {},
     ...overrides,
   };
 }

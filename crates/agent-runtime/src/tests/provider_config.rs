@@ -144,7 +144,7 @@ fn validates_profile_id_name_models_preset_custom_exclusivity_and_max_output_tok
         max_output_tokens: None,
         synced_models: vec![],
         custom_models: vec!["deepseek-chat".into()],
-        model_context_windows: BTreeMap::new(),
+        model_overrides: BTreeMap::new(),
     };
     assert_eq!(
         validate_provider_profile(&preset_with_custom)
@@ -162,7 +162,7 @@ fn validates_profile_id_name_models_preset_custom_exclusivity_and_max_output_tok
         max_output_tokens: None,
         synced_models: vec![],
         custom_models: vec![],
-        model_context_windows: BTreeMap::new(),
+        model_overrides: BTreeMap::new(),
     };
     assert_eq!(
         validate_provider_profile(&custom_without_spec)
@@ -234,7 +234,7 @@ fn builds_provider_configs_from_resolved_preset_and_custom_connections() {
         max_output_tokens: None,
         synced_models: vec!["deepseek-chat".into()],
         custom_models: vec![],
-        model_context_windows: BTreeMap::new(),
+        model_overrides: BTreeMap::new(),
     };
     let ds_resolved = deepseek.resolve().expect("应解析 DeepSeek 连接");
     let ds_cfg = ds_resolved
@@ -266,7 +266,7 @@ fn builds_provider_configs_from_resolved_preset_and_custom_connections() {
         max_output_tokens: None,
         synced_models: vec![],
         custom_models: vec!["glm-5.4".into()],
-        model_context_windows: BTreeMap::new(),
+        model_overrides: BTreeMap::new(),
     };
     let zp_cfg = zhipu
         .resolve()
@@ -286,7 +286,7 @@ fn builds_provider_configs_from_resolved_preset_and_custom_connections() {
         max_output_tokens: None,
         synced_models: vec!["gpt-5".into()],
         custom_models: vec![],
-        model_context_windows: BTreeMap::new(),
+        model_overrides: BTreeMap::new(),
     };
     let oa_cfg = openai_preset
         .resolve()
@@ -310,7 +310,7 @@ fn builds_provider_configs_from_resolved_preset_and_custom_connections() {
         max_output_tokens: None,
         synced_models: vec!["gpt-4o".into()],
         custom_models: vec![],
-        model_context_windows: BTreeMap::new(),
+        model_overrides: BTreeMap::new(),
     };
     let custom_oa_cfg = custom_openai
         .resolve()
@@ -334,7 +334,7 @@ fn builds_provider_configs_from_resolved_preset_and_custom_connections() {
         max_output_tokens: None,
         synced_models: vec![],
         custom_models: vec![],
-        model_context_windows: BTreeMap::new(),
+        model_overrides: BTreeMap::new(),
     };
     assert_eq!(
         custom_ant_default
@@ -455,7 +455,7 @@ fn enforces_store_cross_field_invariants_and_falls_back_on_t057_shape_or_corrupt
         max_output_tokens: None,
         synced_models: Vec::new(),
         custom_models: vec!["claude-sonnet-4-5".into()],
-        model_context_windows: BTreeMap::new(),
+        model_overrides: BTreeMap::new(),
     };
 
     let model_without_profile = ProviderStoreConfig {
@@ -518,7 +518,7 @@ fn enforces_store_cross_field_invariants_and_falls_back_on_t057_shape_or_corrupt
                 max_output_tokens: Some(8192),
                 synced_models: vec!["claude-sonnet-4-5".into()],
                 custom_models: vec!["claude-opus-4-1".into()],
-                model_context_windows: BTreeMap::new(),
+                model_overrides: BTreeMap::new(),
             },
             ProviderProfileConfig {
                 id: "chat-relay".into(),
@@ -533,7 +533,7 @@ fn enforces_store_cross_field_invariants_and_falls_back_on_t057_shape_or_corrupt
                 max_output_tokens: None,
                 synced_models: vec!["deepseek-chat".into()],
                 custom_models: Vec::new(),
-                model_context_windows: BTreeMap::new(),
+                model_overrides: BTreeMap::new(),
             },
         ],
     };
@@ -547,7 +547,7 @@ fn enforces_store_cross_field_invariants_and_falls_back_on_t057_shape_or_corrupt
         "预设配置落盘 JSON 不得包含 protocol 或 baseUrl 键：{preset_obj:?}"
     );
     assert!(!preset_obj.contains_key("custom"));
-    assert!(!preset_obj.contains_key("modelContextWindows"));
+    assert!(!preset_obj.contains_key("modelOverrides"));
     assert_eq!(load_provider_store_or_default(&path), multi);
 
     let names: Vec<String> = fs::read_dir(path.parent().unwrap())
@@ -638,7 +638,7 @@ fn sanitizes_and_converges_dirty_favorite_and_recent_model_refs_without_fallback
         max_output_tokens: None,
         synced_models: models.clone(),
         custom_models: vec!["custom-1".into()],
-        model_context_windows: BTreeMap::new(),
+        model_overrides: BTreeMap::new(),
     };
 
     // 1. 直接验证 converge_model_refs 的悬空剪除、保序去重与上限截断分支。
@@ -739,28 +739,86 @@ fn sanitizes_and_converges_dirty_favorite_and_recent_model_refs_without_fallback
 }
 
 #[test]
-fn validates_and_roundtrips_model_context_windows() {
+fn validates_and_roundtrips_model_overrides() {
+    use crate::model_overrides::{
+        FlatModelPricingConfig, MAX_MODEL_MAX_OUTPUT_TOKENS, MIN_MODEL_MAX_OUTPUT_TOKENS,
+        ModelOverrideConfig, validate_model_overrides,
+    };
+
     let dir = std::env::temp_dir().join(format!(
-        "zach-agent-config-context-windows-{}",
+        "zach-agent-config-model-overrides-{}",
         std::process::id()
     ));
     let path = dir.join("providers.json");
     let _ = fs::remove_dir_all(&dir);
     fs::create_dir_all(&dir).unwrap();
 
-    // 1. 合法边界值（1_024 与 10_000_000）与键去空白归一化读写往返，且空 map 序列化省略。
-    let valid_windows = BTreeMap::from([
-        ("  custom-min  ".into(), MIN_MODEL_CONTEXT_WINDOW),
-        ("custom-max".into(), MAX_MODEL_CONTEXT_WINDOW),
-        ("custom-llm".into(), 131_072),
+    // 1. 合法边界值、展示名与单价归一化读写往返，空覆写条目自动剔除，空 map 序列化省略。
+    let valid_overrides = BTreeMap::from([
+        (
+            "  custom-min  ".into(),
+            ModelOverrideConfig {
+                context_window: Some(MIN_MODEL_CONTEXT_WINDOW),
+                max_output_tokens: Some(MIN_MODEL_MAX_OUTPUT_TOKENS),
+                ..ModelOverrideConfig::default()
+            },
+        ),
+        (
+            "custom-max".into(),
+            ModelOverrideConfig {
+                display_name: Some("  企业定制版  ".into()),
+                context_window: Some(MAX_MODEL_CONTEXT_WINDOW),
+                max_output_tokens: Some(MAX_MODEL_MAX_OUTPUT_TOKENS),
+                pricing: Some(FlatModelPricingConfig {
+                    input_per_million: 2.5,
+                    output_per_million: 10.0,
+                    cache_read_per_million: Some(0.25),
+                    cache_write_per_million: Some(3.125),
+                }),
+            },
+        ),
+        (
+            "custom-llm".into(),
+            ModelOverrideConfig {
+                context_window: Some(131_072),
+                ..ModelOverrideConfig::default()
+            },
+        ),
+        ("empty-entry".into(), ModelOverrideConfig::default()),
     ]);
-    let normalized = validate_model_context_windows(&valid_windows).unwrap();
+    let normalized = validate_model_overrides(&valid_overrides).unwrap();
     assert_eq!(
         normalized,
         BTreeMap::from([
-            ("custom-min".into(), 1_024),
-            ("custom-max".into(), 10_000_000),
-            ("custom-llm".into(), 131_072),
+            (
+                "custom-min".into(),
+                ModelOverrideConfig {
+                    context_window: Some(1_024),
+                    max_output_tokens: Some(1),
+                    ..ModelOverrideConfig::default()
+                }
+            ),
+            (
+                "custom-max".into(),
+                ModelOverrideConfig {
+                    display_name: Some("企业定制版".into()),
+                    context_window: Some(10_000_000),
+                    max_output_tokens: Some(2_000_000),
+                    pricing: Some(FlatModelPricingConfig {
+                        input_per_million: 2.5,
+                        output_per_million: 10.0,
+                        cache_read_per_million: Some(0.25),
+                        cache_write_per_million: Some(3.125),
+                    }),
+                }
+            ),
+            (
+                "custom-llm".into(),
+                ModelOverrideConfig {
+                    context_window: Some(131_072),
+                    ..ModelOverrideConfig::default()
+                }
+            ),
         ])
     );
 
@@ -770,23 +828,23 @@ fn validates_and_roundtrips_model_context_windows() {
         profiles: vec![
             ProviderProfileConfig {
                 id: "p-win".into(),
-                name: "带窗口覆写".into(),
+                name: "带覆写".into(),
                 preset: ProviderPresetIdDto::Openai,
                 custom: None,
                 max_output_tokens: None,
                 synced_models: vec!["custom-llm".into()],
                 custom_models: vec![],
-                model_context_windows: valid_windows,
+                model_overrides: valid_overrides,
             },
             ProviderProfileConfig {
                 id: "p-empty".into(),
-                name: "无窗口覆写".into(),
+                name: "无覆写".into(),
                 preset: ProviderPresetIdDto::Anthropic,
                 custom: None,
                 max_output_tokens: None,
                 synced_models: vec![],
                 custom_models: vec![],
-                model_context_windows: BTreeMap::new(),
+                model_overrides: BTreeMap::new(),
             },
         ],
         ..Default::default()
@@ -795,71 +853,127 @@ fn validates_and_roundtrips_model_context_windows() {
     let disk_val: serde_json::Value =
         serde_json::from_str(&fs::read_to_string(&path).unwrap()).unwrap();
     assert_eq!(
-        disk_val["profiles"][0]["modelContextWindows"],
-        serde_json::json!({
-            "custom-min": 1_024,
-            "custom-max": 10_000_000,
-            "custom-llm": 131_072
-        })
+        disk_val["profiles"][0]["modelOverrides"]["custom-llm"],
+        serde_json::json!({ "contextWindow": 131_072 })
+    );
+    assert!(
+        disk_val["profiles"][0]["modelOverrides"]
+            .as_object()
+            .unwrap()
+            .get("empty-entry")
+            .is_none(),
+        "空覆写条目不应落盘"
     );
     assert!(
         disk_val["profiles"][1]
             .as_object()
             .unwrap()
-            .get("modelContextWindows")
+            .get("modelOverrides")
             .is_none(),
-        "空 modelContextWindows 序列化必须省略"
+        "空 modelOverrides 序列化必须省略"
     );
 
     let loaded = load_provider_store_or_default(&path);
-    assert_eq!(loaded.profiles[0].model_context_windows, normalized);
-    assert!(loaded.profiles[1].model_context_windows.is_empty());
+    assert_eq!(loaded.profiles[0].model_overrides, normalized);
+    assert!(loaded.profiles[1].model_overrides.is_empty());
 
-    // 2. 越界值（< 1_024 / > 10_000_000）拒绝写盘且不覆盖既有文件。
-    for bad_window in [0u64, 1_023, 10_000_001] {
+    // 2. 越界窗口、越界输出上限、负价/NaN/空白展示名一律拒绝写盘且不覆盖既有文件。
+    for bad_override in [
+        ModelOverrideConfig {
+            context_window: Some(1_023),
+            ..ModelOverrideConfig::default()
+        },
+        ModelOverrideConfig {
+            context_window: Some(10_000_001),
+            ..ModelOverrideConfig::default()
+        },
+        ModelOverrideConfig {
+            max_output_tokens: Some(0),
+            ..ModelOverrideConfig::default()
+        },
+        ModelOverrideConfig {
+            display_name: Some("   ".into()),
+            ..ModelOverrideConfig::default()
+        },
+        ModelOverrideConfig {
+            pricing: Some(FlatModelPricingConfig {
+                input_per_million: -1.0,
+                output_per_million: 1.0,
+                cache_read_per_million: None,
+                cache_write_per_million: None,
+            }),
+            ..ModelOverrideConfig::default()
+        },
+        ModelOverrideConfig {
+            pricing: Some(FlatModelPricingConfig {
+                input_per_million: f64::NAN,
+                output_per_million: 1.0,
+                cache_read_per_million: None,
+                cache_write_per_million: None,
+            }),
+            ..ModelOverrideConfig::default()
+        },
+    ] {
         let mut bad_store = store.clone();
-        bad_store.profiles[0].model_context_windows =
-            BTreeMap::from([("custom-llm".into(), bad_window)]);
-        let err = save_provider_store_atomic(&path, &bad_store).expect_err(&format!(
-            "越界上下文窗口 {bad_window} 必须返回 INVALID_INPUT"
-        ));
+        bad_store.profiles[0].model_overrides =
+            BTreeMap::from([("custom-llm".into(), bad_override)]);
+        let err = save_provider_store_atomic(&path, &bad_store).expect_err("非法覆写必须拒绝");
         assert_eq!(err.code, IpcErrorCode::InvalidInput);
     }
 
-    // 3. 非法模型键（空串、纯空白、控制字符、超长、归一化后重复键冲突）一律拒绝。
+    // 3. 非法模型键与归一化重复键冲突一律拒绝。
     let overlong_model = "m".repeat(MAX_MODEL_ID_CHARS + 1);
     for bad_key in ["", "   ", "bad\nmodel", overlong_model.as_str()] {
-        let bad_map = BTreeMap::from([(bad_key.to_owned(), 32_768)]);
+        let bad_map = BTreeMap::from([(
+            bad_key.to_owned(),
+            ModelOverrideConfig {
+                context_window: Some(32_768),
+                ..ModelOverrideConfig::default()
+            },
+        )]);
         assert_eq!(
-            validate_model_context_windows(&bad_map).unwrap_err().code,
+            validate_model_overrides(&bad_map).unwrap_err().code,
             IpcErrorCode::InvalidInput,
             "非法模型键 {bad_key:?} 必须拒绝"
         );
     }
-    let dup_after_norm = BTreeMap::from([("gpt-5".into(), 128_000), ("  gpt-5  ".into(), 200_000)]);
+    let dup_after_norm = BTreeMap::from([
+        (
+            "gpt-5".into(),
+            ModelOverrideConfig {
+                context_window: Some(128_000),
+                ..ModelOverrideConfig::default()
+            },
+        ),
+        (
+            "  gpt-5  ".into(),
+            ModelOverrideConfig {
+                context_window: Some(200_000),
+                ..ModelOverrideConfig::default()
+            },
+        ),
+    ]);
     assert_eq!(
-        validate_model_context_windows(&dup_after_norm)
-            .unwrap_err()
-            .code,
+        validate_model_overrides(&dup_after_norm).unwrap_err().code,
         IpcErrorCode::InvalidInput
     );
     assert_eq!(
-        load_provider_store_or_default(&path).profiles[0].model_context_windows,
+        load_provider_store_or_default(&path).profiles[0].model_overrides,
         normalized
     );
 
-    // 4. 磁盘含越界值、非法模型键或归一化重复键时加载回退默认。
+    // 4. 磁盘含越界值、非法键、负单价或旧 modelContextWindows 字段时加载回退默认。
     for bad_json in [
-        r#"{"activeProfileId":null,"activeModel":null,"profiles":[{"id":"p1","name":"P1","preset":"openai","syncedModels":[],"customModels":[],"modelContextWindows":{"m":1023}}]}"#,
-        r#"{"activeProfileId":null,"activeModel":null,"profiles":[{"id":"p1","name":"P1","preset":"openai","syncedModels":[],"customModels":[],"modelContextWindows":{"m":10000001}}]}"#,
-        r#"{"activeProfileId":null,"activeModel":null,"profiles":[{"id":"p1","name":"P1","preset":"openai","syncedModels":[],"customModels":[],"modelContextWindows":{"   ":8192}}]}"#,
-        r#"{"activeProfileId":null,"activeModel":null,"profiles":[{"id":"p1","name":"P1","preset":"openai","syncedModels":[],"customModels":[],"modelContextWindows":{"gpt-5":128000," gpt-5 ":200000}}]}"#,
+        r#"{"activeProfileId":null,"activeModel":null,"profiles":[{"id":"p1","name":"P1","preset":"openai","syncedModels":[],"customModels":[],"modelOverrides":{"m":{"contextWindow":1023}}}]}"#,
+        r#"{"activeProfileId":null,"activeModel":null,"profiles":[{"id":"p1","name":"P1","preset":"openai","syncedModels":[],"customModels":[],"modelOverrides":{"m":{"pricing":{"inputPerMillion":-1,"outputPerMillion":1}}}}]}"#,
+        r#"{"activeProfileId":null,"activeModel":null,"profiles":[{"id":"p1","name":"P1","preset":"openai","syncedModels":[],"customModels":[],"modelOverrides":{"   ":{"contextWindow":8192}}}]}"#,
+        r#"{"activeProfileId":null,"activeModel":null,"profiles":[{"id":"p1","name":"P1","preset":"openai","syncedModels":[],"customModels":[],"modelContextWindows":{"m":8192}}]}"#,
     ] {
         fs::write(&path, bad_json).unwrap();
         assert_eq!(
             load_provider_store_or_default(&path),
             ProviderStoreConfig::default(),
-            "磁盘含非法 modelContextWindows 应回退默认：{bad_json}"
+            "磁盘含非法或旧字段配置应回退默认：{bad_json}"
         );
     }
 

@@ -33,7 +33,8 @@ export const readyStatus: RuntimeStatusDto = {
       customModels: ["claude-opus-4-1"],
       supportsModelListing: true,
       apiKeyConfigured: true,
-      modelContextWindows: {},
+      modelOverrides: {},
+      resolvedModels: {},
     },
     {
       id: "chat-relay",
@@ -51,7 +52,8 @@ export const readyStatus: RuntimeStatusDto = {
       customModels: [],
       supportsModelListing: true,
       apiKeyConfigured: false,
-      modelContextWindows: {},
+      modelOverrides: {},
+      resolvedModels: {},
     },
   ],
 };

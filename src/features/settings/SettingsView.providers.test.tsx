@@ -161,7 +161,7 @@ describe("SettingsView 服务商连接配置弹窗与高级参数", () => {
     const savedInputs: SaveProviderProfileInput[] = [];
     const onSyncModels = vi.fn(async (input: SyncProviderModelsInput) => {
       syncedInputs.push(input);
-      return { models: ["gpt-5", "gpt-5-mini"] };
+      return { models: ["gpt-5", "gpt-5-mini"], resolvedModels: {} };
     });
     const onSaveProfile = vi.fn(async (input: SaveProviderProfileInput) => {
       savedInputs.push(input);
@@ -377,7 +377,9 @@ describe("SettingsView 服务商连接配置弹窗与高级参数", () => {
       submittedProfiles.push(input);
       return buildSavedStatus(baseStatus, input);
     });
-    const onSyncModels = vi.fn().mockResolvedValue({ models: ["claude-sonnet-4-5"] });
+    const onSyncModels = vi
+      .fn()
+      .mockResolvedValue({ models: ["claude-sonnet-4-5"], resolvedModels: {} });
     const onSaveSecurityPolicy = vi.fn().mockResolvedValue(undefined);
 
     renderSettings({
@@ -677,7 +679,7 @@ describe("SettingsView 服务商连接配置弹窗与高级参数", () => {
       ...baseStatus,
       profiles: baseStatus.profiles.map((p) =>
         p.id === "ant-main"
-          ? { ...p, modelContextWindows: { "claude-sonnet-4-5": 200_000 } }
+          ? { ...p, modelOverrides: { "claude-sonnet-4-5": { contextWindow: 200_000 } } }
           : p,
       ),
     };
@@ -745,14 +747,14 @@ describe("SettingsView 服务商连接配置弹窗与高级参数", () => {
     const revealedInput = within(dialog).getByLabelText("上下文窗口");
     expect(revealedInput).toHaveValue("512");
 
-    // 4. 修正为合法值后提交成功，payload 携带规范化 modelContextWindows 且不含已清空键。
+    // 4. 修正为合法值后提交成功，payload 携带规范化 modelOverrides 且不含已清空键。
     await user.clear(revealedInput);
     await pasteInto(user, revealedInput, "1000000");
     await user.click(within(dialog).getByRole("button", { name: "保存配置" }));
     expect(submitted).toHaveLength(1);
-    expect(submitted[0]?.modelContextWindows).toEqual({
-      "claude-3-7-sonnet": 128_000,
-      "claude-custom-preview": 1_000_000,
+    expect(submitted[0]?.modelOverrides).toEqual({
+      "claude-3-7-sonnet": { contextWindow: 128_000 },
+      "claude-custom-preview": { contextWindow: 1_000_000 },
     });
     expect(screen.queryByRole("dialog")).toBeNull();
   });
