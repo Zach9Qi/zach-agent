@@ -35,6 +35,10 @@ const DETAIL_BLOCK_BASE =
 
 const DETAIL_BLOCK = `${DETAIL_BLOCK_BASE} max-h-48 overflow-auto`;
 
+// 内置工具齐平壳：外层与终端块一致无外层 p-2.5 留白，由 ToolDetailFrame / ResponsiveDiffView 自身承接边线顶栏与滚动视口（T-096）。
+const DETAIL_BLOCK_FRAMED =
+  "mb-1.5 ml-2 overflow-hidden rounded-sm bg-surface-subtle font-mono text-code text-fg @lg:ml-7.5";
+
 // 内嵌只读终端面直接承载 bg-terminal-bg / text-terminal-fg，不再嵌套在 bg-surface-subtle 外壳中（零框套框）。
 const DETAIL_BLOCK_TERMINAL =
   "mt-1 mb-2 ml-2 overflow-hidden rounded-sm border border-hairline bg-terminal-bg text-terminal-fg @lg:ml-7.5";
@@ -64,8 +68,8 @@ interface ExpandableRowProps {
     | { text: string; tone: "danger" | "neutral"; isAlert?: boolean; inline?: boolean }
     | undefined;
   detailLabel: string;
-  // default：常规工具浅底限高块；unconstrained：推理/模型步不限外层高以防底部指标网格被裁切；terminal：内嵌只读终端面（零框套框）。
-  detailVariant?: "default" | "unconstrained" | "terminal";
+  // default：常规工具浅底限高块；framed：带固定顶栏与内部滚动视口的高亮/Diff 详情壳；unconstrained：推理/模型步不限高；terminal：内嵌只读终端面。
+  detailVariant?: "default" | "framed" | "unconstrained" | "terminal";
   afterDetail?: ReactNode;
   children: ReactNode;
 }
@@ -190,9 +194,11 @@ function ExpandableRow({
           className={
             detailVariant === "terminal"
               ? DETAIL_BLOCK_TERMINAL
-              : detailVariant === "unconstrained"
-                ? DETAIL_BLOCK_BASE
-                : DETAIL_BLOCK
+              : detailVariant === "framed"
+                ? DETAIL_BLOCK_FRAMED
+                : detailVariant === "unconstrained"
+                  ? DETAIL_BLOCK_BASE
+                  : DETAIL_BLOCK
           }
         >
           {children}
@@ -416,7 +422,13 @@ export function ToolRow({
       }
       note={note}
       detailLabel={`${action}${target ? ` ${target}` : ""} 的详情`}
-      detailVariant={presentation.detailSurface === "terminal" ? "terminal" : "default"}
+      detailVariant={
+        presentation.detailSurface === "terminal"
+          ? "terminal"
+          : presentation.detailSurface === "framed"
+            ? "framed"
+            : "default"
+      }
       afterDetail={afterDetail}
     >
       {presentation.detail}

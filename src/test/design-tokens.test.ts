@@ -214,6 +214,27 @@ const PAIRS: { fg: string[]; bg: string[][]; min: number }[] = [
   { fg: ["fg", "fg-secondary"], bg: [["terminal-bg", "fill-hover"]], min: 4.5 },
   { fg: ["on-ink"], bg: [["ink"], ["ink-hover"]], min: 4.5 },
   { fg: ["on-danger"], bg: [["danger"]], min: 4.5 },
+  {
+    fg: [
+      "syntax-keyword",
+      "syntax-string",
+      "syntax-number",
+      "syntax-comment",
+      "syntax-fn",
+      "syntax-type",
+      "syntax-attr",
+    ],
+    bg: [
+      ["surface-subtle"],
+      ["surface-subtle", "success-soft"],
+      ["surface-subtle", "danger-soft"],
+      ["surface-subtle", "success-soft", "success-soft"],
+      ["surface-subtle", "danger-soft", "danger-soft"],
+      ["surface-canvas", "warning-soft"],
+      ["surface-raised", "warning-soft"],
+    ],
+    min: 4.5,
+  },
   { fg: ["accent"], bg: SURFACES.map((s) => [s]), min: 3 },
 ];
 
@@ -584,6 +605,19 @@ describe("tokens.md 与 styles.css 语义色及终端 Token 同步", () => {
     }
     expect(TOKENS_DOC).toContain("--terminal-ansi-0");
     expect(TOKENS_DOC).toContain("--terminal-ansi-15");
+
+    const syntaxVars = [
+      "--syntax-keyword",
+      "--syntax-string",
+      "--syntax-number",
+      "--syntax-comment",
+      "--syntax-fn",
+      "--syntax-type",
+      "--syntax-attr",
+    ];
+    for (const name of syntaxVars) {
+      expect(TOKENS_DOC, `docs/design/tokens.md 缺少 ${name}`).toContain(`\`${name}\``);
+    }
   });
 
   it("theme.ts 亮/暗外壳底座底色常量与 styles.css --surface-sidebar 及根容器底色声明保持同步", () => {

@@ -10,6 +10,7 @@ import {
 import Markdown, { type Components, type ExtraProps } from "react-markdown";
 import remarkGfm from "remark-gfm";
 
+import { HighlightedCodeLines } from "@/lib/code-highlight/HighlightedCode";
 import { Button } from "@/lib/ui/button";
 import { useCopyFeedback } from "@/lib/ui/use-copy-feedback";
 import { isExternalHttpUrl, openExternalUrl } from "@/services/opener";
@@ -83,8 +84,10 @@ function CodeBlock({ language, code }: { language: string | null; code: string }
           )}
         </Button>
       </div>
-      <pre className="overflow-x-auto px-3 pb-3 font-mono text-code whitespace-pre text-fg">
-        <code>{code}</code>
+      <pre className="code-syntax overflow-x-auto px-3 pb-3 font-mono text-code whitespace-pre text-fg">
+        <code>
+          <HighlightedCodeLines code={code} languageHint={language} />
+        </code>
       </pre>
     </div>
   );

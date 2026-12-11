@@ -1,12 +1,14 @@
 // 内置工具展开区的渲染组件；按工具解析入参与出参的逻辑在 tool-presenters.tsx。
-// 普通工具展开区外层已是 bg-surface-subtle 等宽限高块（patterns.md 第 4 节）；
-// exec 使用独立 bg-terminal-bg 内嵌只读终端面，直接对齐右侧真终端色板且零框套框（T-094）。
+// 普通工具展开区通过 ToolDetailFrame / CodeSurface / ResponsiveDiffView 对齐 InlineTerminalDetail 的
+// 「单层 bg-surface-subtle + border-b border-hairline 固定顶栏 + max-h-72 滚动视口」风格，
+// 移除冗余原始工具名（BuiltinDetail）且绝不框套框（T-096）。
 
 import { Check, Copy } from "lucide-react";
 import { Fragment, useLayoutEffect, useRef, type ReactNode } from "react";
 
 import { cn } from "@/lib/cn";
-import { diffLines, type DiffLine } from "@/lib/line-diff";
+import { HighlightedCodeLines } from "@/lib/code-highlight/HighlightedCode";
+import { diffLines } from "@/lib/line-diff";
 import type { EditOp } from "@/shared/builtin-tools";
 import { useCopyFeedback } from "@/lib/ui/use-copy-feedback";
 import type { LiveOutput } from "@/types/ui-chat";
@@ -17,26 +19,7 @@ import {
   type CommandHighlightSyntax,
   type CommandTokenKind,
 } from "./command-highlight";
-
-/** 内置工具展开区首行：原始工具名。 */
-export function BuiltinDetail({
-  toolName,
-  children,
-}: {
-  toolName: string;
-  children: ReactNode;
-}) {
-  return (
-    <>
-      <p className="text-meta text-fg-secondary">{toolName}</p>
-      {children}
-    </>
-  );
-}
-
-export function TextBlock({ text }: { text: string }) {
-  return <pre className="mt-2 break-words whitespace-pre-wrap">{text}</pre>;
-}
+import { ResponsiveDiffView, type DiffHunkInput } from "./responsive-diff-view";
 
 export function Caption({ children }: { children: ReactNode }) {
   return <p className="mt-2 text-fg">{children}</p>;
@@ -122,67 +105,106 @@ export function GenericDetail({
   );
 }
 
-const DIFF_PREFIX: Record<DiffLine["kind"], string> = { same: "  ", del: "- ", add: "+ " };
-
-// 增删行采用克制语义信号色（翡翠绿 / 宝石红），上下文保持中性次级灰，统一 px-1 保持列首像素对齐。
-const DIFF_TONE: Record<DiffLine["kind"], string | undefined> = {
-  same: "px-1 text-fg-secondary",
-  del: "rounded-xs bg-danger-soft px-1 text-danger",
-  add: "rounded-xs bg-success-soft px-1 text-success",
-};
-
-export function DiffBlock({
-  lines,
-  className = "mt-2 whitespace-pre-wrap",
-}: {
-  lines: readonly DiffLine[];
-  className?: string;
-}) {
-  return (
-    <pre className={className}>
-      {lines.map((line, index) => (
-        <span key={index} data-diff-line={line.kind} className={cn("block", DIFF_TONE[line.kind])}>
-          {DIFF_PREFIX[line.kind] + line.text}
-        </span>
-      ))}
-    </pre>
-  );
-}
-
-/** 共用多段 edit 变更渲染：逐段计算按行 LCS diff，超限单段自动降级原文/新文对照。 */
+/** 共用多段 edit 变更渲染：全部段落在 400 行阈值内时聚合成响应式 Unified/Split Diff；超限单段无损降级高亮原文/新文对照。 */
 export function EditOpsDiff({
   ops,
+  filePath,
+  headerLabel,
+  statusText,
+  framed = true,
+  showHeader = true,
+  maxHeightClassName,
   containerClassName,
-  fallbackTextClassName = "whitespace-pre-wrap",
+  fallbackTextClassName = "code-syntax whitespace-pre-wrap",
 }: {
   ops: readonly EditOp[];
-  containerClassName?: string;
-  fallbackTextClassName?: string;
+  filePath?: string | undefined;
+  headerLabel?: string | undefined;
+  statusText?: string | undefined;
+  framed?: boolean | undefined;
+  showHeader?: boolean | undefined;
+  maxHeightClassName?: string | undefined;
+  containerClassName?: string | undefined;
+  fallbackTextClassName?: string | undefined;
 }) {
+  const computed = ops.map((op, idx) => ({
+    op,
+    idx,
+    lines: diffLines(op.old, op.new),
+  }));
+  const allDiffable = computed.every((item) => item.lines !== null);
+
+  if (allDiffable && computed.length > 0) {
+    const hunks: DiffHunkInput[] = computed.map(({ op, idx, lines }) => ({
+      oldStart: 1,
+      newStart: 1,
+      lines: lines ?? [],
+      hideLineNumbers: true,
+      ...(ops.length > 1
+        ? { label: `第 ${idx + 1} 处${op.all ? "（全部替换）" : ""}` }
+        : {}),
+    }));
+    return (
+      <ResponsiveDiffView
+        hunks={hunks}
+        filePath={filePath}
+        headerLabel={headerLabel}
+        statusText={statusText}
+        framed={framed}
+        showHeader={showHeader}
+        maxHeightClassName={maxHeightClassName}
+      />
+    );
+  }
+
   return (
     <div className={containerClassName}>
-      {ops.map((op, idx) => {
-        const lines = diffLines(op.old, op.new);
-        return (
-          <div key={idx} className={idx > 0 ? "mt-2 border-t border-hairline pt-2" : undefined}>
-            {ops.length > 1 && (
-              <p className="font-sans text-meta text-fg-secondary">
-                第 {idx + 1} 处{op.all ? "（全部替换）" : ""}
-              </p>
-            )}
-            {lines ? (
-              <DiffBlock lines={lines} className={idx === 0 && ops.length === 1 ? "whitespace-pre-wrap" : "mt-1 whitespace-pre-wrap"} />
-            ) : (
-              <div>
-                <Caption>原文</Caption>
-                <pre className={fallbackTextClassName}>{op.old}</pre>
-                <Caption>新文</Caption>
-                <pre className={fallbackTextClassName}>{op.new}</pre>
-              </div>
-            )}
-          </div>
-        );
-      })}
+      {headerLabel && !framed && (
+        <div className="px-3 py-2 text-meta font-medium break-all text-fg">{headerLabel}</div>
+      )}
+      {computed.map(({ op, idx, lines }) => (
+        <div
+          key={idx}
+          className={cn(
+            idx > 0 ? "mt-2 border-t border-hairline pt-2" : undefined,
+            framed ? "px-3 py-2" : undefined,
+          )}
+        >
+          {ops.length > 1 && (
+            <p className="font-sans text-meta text-fg-secondary">
+              第 {idx + 1} 处{op.all ? "（全部替换）" : ""}
+            </p>
+          )}
+          {lines ? (
+            <ResponsiveDiffView
+              hunks={[{ oldStart: 1, newStart: 1, lines, hideLineNumbers: true }]}
+              filePath={filePath}
+              framed={false}
+              showHeader={false}
+            />
+          ) : (
+            <div>
+              <Caption>原文</Caption>
+              <pre className={fallbackTextClassName}>
+                <code>
+                  <HighlightedCodeLines code={op.old} languageHint={filePath} />
+                </code>
+              </pre>
+              <Caption>新文</Caption>
+              <pre className={fallbackTextClassName}>
+                <code>
+                  <HighlightedCodeLines code={op.new} languageHint={filePath} />
+                </code>
+              </pre>
+            </div>
+          )}
+        </div>
+      ))}
+      {statusText && (
+        <p className="border-t border-hairline px-3 py-1.5 font-sans text-meta text-fg-secondary">
+          {statusText}
+        </p>
+      )}
     </div>
   );
 }

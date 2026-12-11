@@ -13,6 +13,8 @@ import {
 import { Fragment, useEffect, useId, useRef, type ReactNode } from "react";
 
 import { cn } from "@/lib/cn";
+import { HighlightedCodeLines } from "@/lib/code-highlight/HighlightedCode";
+import { diffLines } from "@/lib/line-diff";
 import { Button } from "@/lib/ui/button";
 import {
   asArgRecord,
@@ -185,25 +187,47 @@ function renderApprovalDetail(detail: ApprovalDetailModel, high: boolean): React
         className={cn("overflow-hidden rounded-sm font-mono text-code text-fg", surfaceClass)}
       >
         <div className="px-3 py-2 text-meta font-medium break-all text-fg">{detail.path}</div>
-        <pre className="max-h-40 overflow-y-auto border-t border-hairline px-3 py-2.5 break-all whitespace-pre-wrap text-fg">
-          <code>{detail.content}</code>
+        <pre className="code-syntax max-h-40 overflow-y-auto overflow-x-hidden border-t border-hairline px-3 py-2.5 break-all whitespace-pre-wrap text-fg">
+          <code>
+            <HighlightedCodeLines code={detail.content} languageHint={detail.path} />
+          </code>
         </pre>
       </div>
     );
   }
   const hasAll = detail.edits.some((op) => op.all);
+  const allDiffable = detail.edits.every((op) => diffLines(op.old, op.new) !== null);
+  const editHeader = hasAll ? `${detail.path} · 全部替换` : detail.path;
+  if (allDiffable) {
+    return (
+      <div
+        data-approval-detail
+        className={cn("overflow-hidden rounded-sm font-mono text-code text-fg", surfaceClass)}
+      >
+        <EditOpsDiff
+          ops={detail.edits}
+          filePath={detail.path}
+          headerLabel={editHeader}
+          framed={false}
+          showHeader
+          maxHeightClassName="max-h-40"
+        />
+      </div>
+    );
+  }
   return (
     <div
       data-approval-detail
       className={cn("overflow-hidden rounded-sm font-mono text-code text-fg", surfaceClass)}
     >
-      <div className="px-3 py-2 text-meta font-medium break-all text-fg">
-        {hasAll ? `${detail.path} · 全部替换` : detail.path}
-      </div>
+      <div className="px-3 py-2 text-meta font-medium break-all text-fg">{editHeader}</div>
       <EditOpsDiff
         ops={detail.edits}
-        containerClassName="max-h-40 overflow-y-auto border-t border-hairline px-3 py-2.5"
-        fallbackTextClassName="mt-1 break-all whitespace-pre-wrap text-fg"
+        filePath={detail.path}
+        framed={false}
+        showHeader={false}
+        containerClassName="max-h-40 overflow-y-auto overflow-x-hidden border-t border-hairline px-3 py-2.5"
+        fallbackTextClassName="code-syntax mt-1 break-all whitespace-pre-wrap text-fg"
       />
     </div>
   );

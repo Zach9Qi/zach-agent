@@ -3,6 +3,7 @@ import { FilePen, FileText, FolderOpen, List, Search, Terminal, Wrench } from "l
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import type { Platform } from "@/types/ipc-common";
+import type { ToolOutputDto } from "@/types/ipc-chat";
 import type { TimelineToolCall, TimelineToolCallStatus } from "@/types/ui-chat";
 
 import { parseTerminalOutput } from "./timeline/terminal-output";
@@ -14,21 +15,23 @@ function call(
   args: unknown,
   extra: {
     output?: string;
+    content?: ToolOutputDto["content"];
     displayText?: string;
     isError?: boolean;
     status?: TimelineToolCallStatus;
   } = {},
 ): TimelineToolCall {
   const status = extra.status ?? (extra.isError ? "error" : "completed");
+  const hasOutput = extra.output !== undefined || extra.content !== undefined;
   return {
     toolUseId: "tu",
     toolName,
     arguments: args,
     status,
-    ...(extra.output !== undefined
+    ...(hasOutput
       ? {
           output: {
-            content: [{ type: "text", text: extra.output }],
+            content: extra.content ?? [{ type: "text", text: extra.output ?? "" }],
             isError: extra.isError ?? false,
             ...(extra.displayText !== undefined ? { displayText: extra.displayText } : {}),
           },
@@ -243,12 +246,60 @@ describe("parseTerminalOutput", () => {
 });
 
 describe("presentTool 展开区（详情）", () => {
-  it("内置工具首行显示原始工具名；read 直接显示带行号出参，不重复入参 JSON", () => {
+  it("移除冗余内部工具名；read 展示高亮代码、对齐行号槽与纯净复制，不重复入参 JSON", async () => {
     renderDetail(call("read", { path: "a.ts" }, { output: "1| import x\n2| run()" }));
-    expect(screen.getByText("read")).toBeInTheDocument();
+    expect(screen.queryByText("read")).not.toBeInTheDocument();
     const detail = screen.getByRole("region", { name: "详情" });
-    expect(detail).toHaveTextContent("1| import x 2| run()");
+    expect(detail).toHaveTextContent("a.ts");
+    expect(detail).toHaveTextContent("第 1–2 行");
+    expect(detail.querySelectorAll("[data-code-line-no]")).toHaveLength(2);
+    expect(detail.querySelector(".hljs-keyword")).toHaveTextContent("import");
+    expect(detail.querySelector(".hljs-title.function_")).toHaveTextContent("run");
     expect(detail).not.toHaveTextContent('"path"');
+
+    const writeText = vi.fn().mockResolvedValue(undefined);
+    Object.defineProperty(navigator, "clipboard", { value: { writeText }, configurable: true });
+    fireEvent.click(screen.getByRole("button", { name: "复制代码" }));
+    await vi.waitFor(() => {
+      expect(writeText).toHaveBeenCalledWith("import x\nrun()");
+    });
+  });
+
+  it("read 图片返回渲染原生图片预览并附带格式尺寸，绝不输出 base64 文本", () => {
+    const { unmount } = renderDetail(
+      call(
+        "read",
+        { path: "assets/arch.png" },
+        {
+          output: "",
+          content: [
+            { type: "text", text: "[image assets/arch.png 2048B]" },
+            { type: "image", source: { type: "base64", mediaType: "image/png", data: "QUJD" } },
+          ],
+        },
+      ),
+    );
+    const img = screen.getByRole("img", { name: "assets/arch.png" }) as HTMLImageElement;
+    expect(img.src).toBe("data:image/png;base64,QUJD");
+    expect(screen.getByRole("region", { name: "详情" })).toHaveTextContent("image/png · 2.0 KB");
+    expect(screen.getByRole("region", { name: "详情" })).not.toHaveTextContent("QUJD");
+    unmount();
+
+    // 非安全光栅类型（如 SVG 脚本载体）绝不作为 img data URI 渲染
+    renderDetail(
+      call(
+        "read",
+        { path: "xss.svg" },
+        {
+          output: "",
+          content: [
+            { type: "text", text: "[image xss.svg 10B]" },
+            { type: "image", source: { type: "base64", mediaType: "image/svg+xml", data: "PHN2Zz4=" } },
+          ],
+        },
+      ),
+    );
+    expect(screen.queryByRole("img")).toBeNull();
   });
 
   it("read 输出为空显示“空文件”，运行中显示“执行中”", () => {
@@ -316,7 +367,7 @@ describe("presentTool 展开区（详情）", () => {
     expect(detail).not.toHaveTextContent("另有");
   });
 
-  it("edit 按行差异：- 删除行 text-danger/bg-danger-soft、+ 新增行 text-success/bg-success-soft、上下文两空格，之后显示出参", () => {
+  it("edit 渲染响应式 Unified / Split 语法高亮差异及行内字符级强调，支持手动切换单双栏与出参落底", () => {
     renderDetail(
       call(
         "edit",
@@ -324,13 +375,63 @@ describe("presentTool 展开区（详情）", () => {
         { output: "edited a.rs (1 edit(s), +1 -1)" },
       ),
     );
-    const lines = Array.from(document.querySelectorAll("[data-diff-line]"));
-    expect(lines.map((line) => line.textContent)).toEqual(["  fn a() {", "-   old();", "+   new();", "  }"]);
-    expect(lines.map((line) => (line as HTMLElement).dataset.diffLine)).toEqual(["same", "del", "add", "same"]);
+    expect(screen.queryByText("edit")).not.toBeInTheDocument();
+    const unified = document.querySelector('[data-diff-layout="unified"]') as HTMLElement;
+    const split = document.querySelector('[data-diff-layout="split"]') as HTMLElement;
+    expect(unified).not.toBeNull();
+    expect(split).not.toBeNull();
+
+    const unifiedLines = Array.from(unified.querySelectorAll("[data-diff-line]"));
+    expect(unifiedLines.map((line) => line.textContent)).toEqual(["  fn a() {", "-   old();", "+   new();", "  }"]);
+    expect(unifiedLines.map((line) => (line as HTMLElement).dataset.diffLine)).toEqual([
+      "same",
+      "del",
+      "add",
+      "same",
+    ]);
+    expect(unified.querySelector(".diff-inline-del")).toHaveTextContent("old");
+    expect(unified.querySelector(".diff-inline-add")).toHaveTextContent("new");
+    expect(unified.querySelector(".hljs-keyword")).toHaveTextContent("fn");
+
+    const toggle = screen.getByRole("button", { name: "切换单双栏对比" });
+    fireEvent.click(toggle);
+    expect(document.querySelector('[data-diff-layout="split"]')).toBeNull();
+    expect(screen.getByRole("button", { name: "切换为双栏对比" })).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole("button", { name: "切换为双栏对比" }));
+    expect(document.querySelector('[data-diff-layout="unified"]')).toBeNull();
+    expect(document.querySelector('[data-diff-layout="split"]')).not.toBeNull();
+
     const detail = screen.getByRole("region", { name: "详情" });
     expect(detail.textContent?.indexOf("edited a.rs")).toBeGreaterThan(
       detail.textContent?.indexOf("new();") ?? Infinity,
     );
+  });
+
+  it("grep 分组展示内容命中、统计、文件列表且去除原始工具名", () => {
+    const { unmount } = renderDetail(
+      call(
+        "grep",
+        { pattern: "alpha", path: "src" },
+        { output: "src/a.ts:10:const alpha = 1;\nsrc/a.ts-11-const beta = 2;\nsrc/b.ts:3:alpha();" },
+      ),
+    );
+    expect(screen.queryByText("grep")).not.toBeInTheDocument();
+    const detail = screen.getByRole("region", { name: "详情" });
+    expect(detail).toHaveTextContent("2 个文件 · 2 处匹配");
+    expect(detail).toHaveTextContent("L10");
+    expect(detail).toHaveTextContent("src/a.ts");
+    unmount();
+
+    const { unmount: unmountList } = renderDetail(
+      call("terminals", {}, { output: "term_1 | PowerShell | idle | C:\\repo (awaiting_input)" }),
+    );
+    const listDetail = screen.getByRole("region", { name: "详情" });
+    expect(screen.queryByText("terminals")).not.toBeInTheDocument();
+    expect(listDetail).toHaveTextContent("term_1");
+    expect(listDetail).toHaveTextContent("PowerShell");
+    expect(listDetail).toHaveTextContent("awaiting_input");
+    unmountList();
   });
 
   it("edit 任一侧超过 400 行时不算差异，改为原文与新文两段", () => {

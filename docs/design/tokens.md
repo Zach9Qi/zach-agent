@@ -122,6 +122,20 @@ updated: 2026-12-11
 | `--terminal-ansi-0`～`7` | - | `#1F242D`、`#C41E3A`、`#146C34`、`#8A5300`、`#1D56B8`、`#8E2AA0`、`#0D6E6E`、`#565E6C` | `#1F2532`、`#F87171`、`#4ADE80`、`#FBBF24`、`#60A5FA`、`#C084FC`、`#2DD4BF`、`#CBD5E1` | ANSI 标准 8 色（`--terminal-ansi-0`～`--terminal-ansi-7`，1..7 与底色 ≥ 4.5:1） |
 | `--terminal-ansi-8`～`15` | - | `#5E6776`、`#B8182E`、`#0F652F`、`#7D4A00`、`#184B9E`、`#7C228E`、`#0A6262`、`#181A1F` | `#8B95A8`、`#FCA5A5`、`#86EFAC`、`#FDE047`、`#93C5FD`、`#D8B4FE`、`#5EEAD4`、`#F8FAFC` | ANSI 高亮 8 色（`--terminal-ansi-8`～`--terminal-ansi-15`，全部 ≥ 4.5:1） |
 
+### 语法高亮语义色（Syntax，T-096）
+
+由 `lowlight` HAST `.hljs-*` 类与 `.code-syntax` CSS 规则消费（零内联 `style`），亮/暗全部满足 `surface-subtle` 及 Diff/高危浅底叠层 WCAG AA ≥ 4.5:1：
+
+| CSS 变量 | Tailwind 语义类 | 亮色值 | 暗色值 | 语法角色 |
+|---|---|---|---|---|
+| `--syntax-keyword` | - | `#7C228E` | `#E9D5FF` | 关键字、控制流、内建声明（`keyword` / `selector-tag` / `built_in`） |
+| `--syntax-string` | - | `#0A6262` | `#99F6E4` | 字符串、正则、模板插值（`string` / `regexp` / `subst`） |
+| `--syntax-number` | - | `#8A4300` | `#FDE047` | 数字、字面常量、列表符（`number` / `literal` / `symbol` / `bullet`） |
+| `--syntax-comment` | - | `#4C5361` | `#ABB3C2` | 注释、文档注释与引用块（`comment` / `quote` / `doctag`） |
+| `--syntax-fn` | - | `#184B9E` | `#BFDBFE` | 函数/方法名、章节标题（`title.function_` / `section` / `name`） |
+| `--syntax-type` | - | `#7D4A00` | `#FEF08A` | 类型、类名、语言内置变量（`type` / `title` / `title.class_`） |
+| `--syntax-attr` | - | `#9E1427` | `#FECACA` | 属性、键名、宏与元数据（`attr` / `attribute` / `property` / `meta`） |
+
 ### 2.1 对比度配对矩阵（`src/test/design-tokens.test.ts` 逐项断言）
 
 半透明值先按普通 alpha 混合（`c = fg·a + base·(1−a)`，0–255 sRGB 通道）合成到“底”列指定的表面，再按 WCAG 2.x 相对亮度公式计算。亮、暗两套各算一遍。
@@ -142,6 +156,7 @@ updated: 2026-12-11
 | `on-ink` | `ink`、`ink-hover` | 4.5 |
 | `on-danger` | `danger` | 4.5 |
 | `terminal-fg`、`terminal-ansi-1..15`（亮含 `0`） | `terminal-bg`、`terminal-bg` + `terminal-selection`（正文） | 4.5 |
+| `syntax-*`（7 色） | `surface-subtle`、`surface-subtle` + `success-soft`（含双重行内高亮）、`surface-subtle` + `danger-soft`（含双重行内高亮）、`canvas`/`raised` + `warning-soft` | 4.5 |
 | `accent`（非文字）、`terminal-cursor` | canvas/sidebar/subtle/raised、`terminal-bg` | 3.0 |
 
 新增 Token 或新增“前景放在某表面上”的用法时，必须同步扩展此表与测试。
