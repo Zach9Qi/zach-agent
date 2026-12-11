@@ -1022,18 +1022,83 @@ describe("T-087 三栏工作台右栏开关、1080px 双向互斥与设置页保
     setWindowWidth(initialInnerWidth);
   });
 
-  it("默认路径无注册右栏模块时不露空壳按钮，按 Ctrl+J 不展开且不污染 localStorage", async () => {
+  it("默认路径注册终端模块但冷启动保持收起、零主动 terminal_create 且不污染 localStorage，展开后接入真终端与顶栏呼吸点", async () => {
+    const user = userEvent.setup();
     setWindowWidth(1280);
-    setupDesktopMock({ platform: "windows", apiKeyConfigured: true });
+    const harness = setupDesktopMock({
+      platform: "windows",
+      apiKeyConfigured: true,
+      initialSessions: [
+        {
+          id: "s-term-1",
+          title: "终端联动会话",
+          createdAtMs: 1000,
+          updatedAtMs: 2000,
+          isActive: false,
+        },
+        {
+          id: "s-term-2",
+          title: "另一会话",
+          createdAtMs: 500,
+          updatedAtMs: 1000,
+          isActive: false,
+        },
+      ],
+      initialTerminals: [
+        {
+          terminalId: "term-agent-1",
+          sessionId: "s-term-1",
+          role: "agent",
+          shellKind: "pwsh",
+          cwd: "C:\\repo\\agent-work",
+          cwdTrust: "verified",
+          cols: 80,
+          rows: 24,
+          commandState: { kind: "running", commandId: "cmd-1", startedAtMs: 1 },
+          alternateScreen: false,
+          awaitingInput: false,
+        },
+      ],
+    });
     render(<App />);
-    await screen.findByRole("heading", { level: 1, name: "开始新对话" });
+    await screen.findByRole("button", { name: "终端联动会话" });
 
-    expect(screen.queryByRole("button", { name: /右侧面板/ })).toBeNull();
+    // 默认路径展示右栏开关，但冷启动右栏收起、未主动调用 terminal_create 且零 localStorage 写入。
+    const toggleBtn = screen.getByRole("button", { name: "展开右侧面板" });
+    expect(toggleBtn).toBeVisible();
+    expect(document.querySelector("[data-right-pane]")).toBeNull();
+    expect(window.localStorage.length).toBe(0);
+    expect(harness.invoke.mock.calls.filter(([cmd]) => cmd === "terminal_create")).toHaveLength(0);
+
+    // 运行中的 Agent 终端点亮顶栏 6px 呼吸点。
+    expect(await within(toggleBtn).findByLabelText("右侧面板有活跃任务")).toBeVisible();
+
+    // 按 Ctrl+J 展开右栏：直接展示已有的 Agent 终端而不重复自动创建。
     act(() => {
       window.dispatchEvent(new KeyboardEvent("keydown", { key: "j", ctrlKey: true, bubbles: true }));
     });
-    expect(document.querySelector("[data-right-pane]")).toBeNull();
-    expect(window.localStorage.length).toBe(0);
+    const pane = await screen.findByRole("complementary", { name: "右侧工作面板" });
+    expect(pane).toBeVisible();
+    expect(within(pane).getByRole("tab", { name: /agent-work/ })).toBeVisible();
+    expect(harness.invoke.mock.calls.filter(([cmd]) => cmd === "terminal_create")).toHaveLength(0);
+
+    // 切到另一会话：自动隔离掉 s-term-1 的 Agent 终端，顶栏呼吸点同步熄灭。
+    await user.click(screen.getByRole("button", { name: "另一会话" }));
+    await waitFor(() => {
+      expect(within(pane).queryByRole("tab", { name: /agent-work/ })).toBeNull();
+      expect(within(toggleBtn).queryByLabelText("右侧面板有活跃任务")).toBeNull();
+    });
+  });
+
+  it("浏览器预览态展开右栏展示终端空态且零 IPC 调用", async () => {
+    const user = userEvent.setup();
+    setWindowWidth(1280);
+    render(<App />);
+
+    await user.click(screen.getByRole("button", { name: "展开右侧面板" }));
+    const pane = await screen.findByRole("complementary", { name: "右侧工作面板" });
+    expect(within(pane).getByText("内置终端仅在桌面应用中可用")).toBeVisible();
+    expect(within(pane).getByRole("button", { name: "新建终端" })).toBeDisabled();
   });
 
   it("支持 Ctrl/Cmd+J 开关、1080px 双向窄屏互斥及设置页往返保活", async () => {

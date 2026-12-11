@@ -11,9 +11,10 @@ import {
   trackPageErrors,
 } from "./helpers";
 import { assertNoWorkbenchHorizontalOverflow } from "./layout-invariants";
-import { saveAcceptanceScreenshot } from "./screenshot";
+import { DUAL_SCHEMES, saveAcceptanceScreenshot } from "./screenshot";
 import {
   emitMockEvent,
+  emitMockTerminalRegistryEvent,
   finishMockRun,
   installTauriMock,
   readInvokedCalls,
@@ -89,8 +90,8 @@ test.describe("桌面双栏工作台端到端冒烟路径", () => {
     await expect(page.getByRole("button", { name: "最大化" })).toBeVisible();
     await expectFlushChrome();
 
-    // 默认无已启用右栏模块时，顶栏不暴露空右栏开关且整窗零横向溢出。
-    await expect(page.getByRole("button", { name: /右侧面板/ })).toHaveCount(0);
+    // 生产态已注册内置终端右栏模块：顶栏展示右栏开关，但冷启动默认收起且整窗零横向溢出。
+    await expect(page.getByRole("button", { name: "展开右侧面板" })).toBeVisible();
     await expect(page.locator("[data-right-pane]")).toHaveCount(0);
     await assertNoWorkbenchHorizontalOverflow(page, { expectWindowsCloseFlush: true });
 
@@ -155,6 +156,8 @@ test.describe("桌面双栏工作台端到端冒烟路径", () => {
 
     const invoked = await readInvokedCommands(page);
     expect(invoked).toContain("get_runtime_status");
+    expect(invoked).toContain("terminal_watch_status");
+    expect(invoked).not.toContain("terminal_create");
     expect(invoked).toContain("plugin:window|minimize");
     expect(invoked).toContain("plugin:window|toggle_maximize");
     expectNoRuntimeErrors(errors);
@@ -545,6 +548,15 @@ test.describe("桌面双栏工作台端到端冒烟路径", () => {
     await expect(page.getByRole("status")).toContainText("对话与本地工具仅在桌面应用中可用");
     await expect(page.getByRole("button", { name: "发送" })).toBeDisabled();
 
+    // 浏览器预览态展开右栏终端展示克制空态并禁用终端写操作。
+    await page.getByRole("button", { name: "展开右侧面板" }).click();
+    const previewPane = page.getByRole("complementary", { name: "右侧工作面板" });
+    await expect(previewPane).toBeVisible();
+    await expect(previewPane.getByText("内置终端仅在桌面应用中可用")).toBeVisible();
+    await expect(previewPane.getByRole("button", { name: "新建终端" })).toBeDisabled();
+    await expect(previewPane.getByRole("button", { name: "清空终端屏幕" })).toBeDisabled();
+    await previewPane.getByRole("button", { name: "收起右侧面板" }).click();
+
     // 切入独立设置页各 Tab 验证无运行时降级与禁用控件默认指针（无红框报错且无未捕获异常）。
     await openSettingsTab(page, "通用");
     await expect(page.getByRole("heading", { level: 1, name: "通用" })).toBeVisible();
@@ -760,4 +772,275 @@ test.describe("桌面双栏工作台端到端冒烟路径", () => {
 
     expectNoRuntimeErrors(errors);
   });
+
+  test("T-090 右栏真终端：多标签新建/键入回显/清屏/关闭、会话隔离、顶栏呼吸点与键盘焦点隔离", async ({
+    page,
+  }) => {
+    const errors = trackPageErrors(page);
+    const now = Date.now();
+    await page.setViewportSize({ width: 1280, height: 800 });
+    await installTauriMock(page, {
+      platform: "windows",
+      apiKeyConfigured: true,
+      initialSessions: [
+        {
+          id: "sess-term-a",
+          title: "终端联调会话",
+          model: "claude-sonnet-4-5",
+          workspaceRoot: "C:\\Users\\demo\\zach-agent",
+          createdAtMs: now - 2_000,
+          updatedAtMs: now,
+          isActive: false,
+        },
+        {
+          id: "sess-term-b",
+          title: "隔离对照会话",
+          model: "claude-sonnet-4-5",
+          createdAtMs: now - 5_000,
+          updatedAtMs: now - 4_000,
+          isActive: false,
+        },
+      ],
+      initialMessages: {
+        "sess-term-a": [
+          { id: "m-a1", role: "user", content: "运行本地验证", createdAtMs: now - 1_500 },
+          {
+            id: "m-a2",
+            role: "assistant",
+            content: "已启动后台终端检查。",
+            createdAtMs: now - 1_000,
+            status: "completed",
+          },
+        ],
+        "sess-term-b": [
+          { id: "m-b1", role: "user", content: "对照消息", createdAtMs: now - 4_500 },
+          {
+            id: "m-b2",
+            role: "assistant",
+            content: "该会话暂无专属终端。",
+            createdAtMs: now - 4_000,
+            status: "completed",
+          },
+        ],
+      },
+      initialTerminals: [
+        {
+          terminalId: "term-agent-a",
+          sessionId: "sess-term-a",
+          role: "agent",
+          shellKind: "pwsh",
+          cwd: "C:\\Users\\demo\\zach-agent",
+          cwdTrust: "verified",
+          cols: 80,
+          rows: 24,
+          commandState: { kind: "running", commandId: "cmd-1", startedAtMs: now - 500 },
+          alternateScreen: false,
+          awaitingInput: false,
+        },
+      ],
+      initialTerminalReplay: {
+        "term-agent-a":
+          "\x1b[1;32m➜\x1b[0m  \x1b[36mzach-agent\x1b[0m \x1b[90mgit:(\x1b[31mmain\x1b[90m)\x1b[0m bun run test\r\n\x1b[32m✓\x1b[0m running test suite...\r\n",
+      },
+      sendPlans: [
+        {
+          kind: "stream",
+          sessionId: "sess-term-a",
+          runId: "run-term-focus",
+          chunks: [{ delayMs: 10, delta: "正在生成对比说明..." }],
+          holdOpen: true,
+        },
+      ],
+    });
+
+    await page.goto("/");
+    await expect(page.getByText("已启动后台终端检查。")).toBeVisible();
+
+    // 冷启动右栏收起、未主动创建新终端，且运行中 Agent 终端点亮顶栏 6px 呼吸点。
+    const toggleBtn = page.getByRole("button", { name: "展开右侧面板" });
+    await expect(toggleBtn).toBeVisible();
+    await expect(toggleBtn.getByLabel("右侧面板有活跃任务")).toBeVisible();
+    await expect(page.locator("[data-right-pane]")).toHaveCount(0);
+    expect(await readInvokedCommands(page)).not.toContain("terminal_create");
+
+    // 展开右栏：直接展示既有 Agent 终端标签与运行中呼吸点，不重复新建。
+    await toggleBtn.click();
+    const pane = page.getByRole("complementary", { name: "右侧工作面板" });
+    await expect(pane).toBeVisible();
+    await expect(pane.locator('[data-terminal-tab="term-agent-a"]')).toBeVisible();
+    await expect(pane.getByLabel("运行中")).toBeVisible();
+    await expect(pane.locator('[data-terminal-viewport="term-agent-a"] .xterm')).toBeVisible();
+
+    // 点击「新建终端」创建 User 终端，聚焦并真实键入命令 + Enter 验证回显。
+    await pane.getByRole("button", { name: "新建终端" }).click();
+    const userViewport = pane.locator('[data-terminal-role="user"][data-terminal-active="true"]');
+    await expect(userViewport).toBeVisible();
+    await userViewport.click();
+    await page.keyboard.type("echo hello-t090");
+    await page.keyboard.press("Enter");
+    await expect(userViewport.locator(".xterm")).toContainText("hello-t090");
+
+    // 清屏按钮可正常触发。
+    await pane.getByRole("button", { name: "清空终端屏幕" }).click();
+
+    // 流式对话运行期间，焦点在终端内按 Escape 不得触发全局对话停止，按 Ctrl+J 正常收起右栏。
+    await sendChatMessage(page, "请保持流式输出以验证焦点隔离");
+    await expect(page.getByText("正在生成对比说明...")).toBeVisible();
+    await expect(page.getByRole("button", { name: "停止生成" })).toBeVisible();
+
+    await userViewport.click();
+    await page.keyboard.press("Escape");
+    await expect(page.getByRole("button", { name: "停止生成" })).toBeVisible();
+    expect((await readInvokedCommands(page)).filter((c) => c === "cancel_run")).toHaveLength(0);
+
+    await page.keyboard.press("Control+j");
+    await expect(pane).toHaveCount(0);
+    await page.keyboard.press("Control+j");
+    await expect(pane).toBeVisible();
+
+    await finishMockRun(page, "run-term-focus", "completed");
+    await expect(page.getByRole("button", { name: "停止生成" })).toHaveCount(0);
+
+    // 切换至另一会话：隐藏 sess-term-a 的 Agent 终端，顶栏呼吸点同步熄灭；切回后恢复。
+    await getSidebar(page).getByRole("button", { name: "隔离对照会话", exact: true }).click();
+    await expect(page.getByText("该会话暂无专属终端。")).toBeVisible();
+    await expect(pane.locator('[data-terminal-tab="term-agent-a"]')).toHaveCount(0);
+    await expect(page.getByRole("button", { name: "收起右侧面板" }).getByLabel("右侧面板有活跃任务")).toHaveCount(0);
+
+    await getSidebar(page).getByRole("button", { name: "终端联调会话", exact: true }).click();
+    await expect(pane.locator('[data-terminal-tab="term-agent-a"]')).toBeVisible();
+
+    // 收到 Agent 退出事件后呼吸点熄灭；关闭新建的 User 标签调用 terminal_close。
+    await emitMockTerminalRegistryEvent(page, {
+      kind: "exited",
+      terminalId: "term-agent-a",
+      exitCode: 0,
+    });
+    await expect(pane.getByLabel("已退出（0）")).toBeVisible();
+
+    const userTab = pane.locator('[data-terminal-tab]:not([data-terminal-tab="term-agent-a"])');
+    await expect(userTab).toHaveCount(1);
+    await userTab.getByRole("button", { name: /^关闭终端/ }).click();
+    await expect(userTab).toHaveCount(0);
+
+    const invoked = await readInvokedCommands(page);
+    expect(invoked).toContain("terminal_create");
+    expect(invoked).toContain("terminal_attach");
+    expect(invoked).toContain("terminal_write_input");
+    expect(invoked).toContain("terminal_close");
+    await assertNoWorkbenchHorizontalOverflow(page, { expectWindowsCloseFlush: true });
+    expectNoRuntimeErrors(errors);
+  });
 });
+
+for (const scheme of DUAL_SCHEMES) {
+  test.describe(`T-090 内置终端亮暗双模式视觉验收（${scheme}）`, () => {
+    test.use({ colorScheme: scheme });
+
+    test("macOS Zsh 风格终端面与主题同步、热切换及整窗零溢出", async ({ page }, testInfo) => {
+      const errors = trackPageErrors(page);
+      const now = Date.now();
+      await page.setViewportSize({ width: 1280, height: 800 });
+      await installTauriMock(page, {
+        platform: "windows",
+        apiKeyConfigured: true,
+        initialSessions: [
+          {
+            id: "sess-visual",
+            title: "内置终端主题验收",
+            model: "claude-sonnet-4-5",
+            workspaceRoot: "C:\\Users\\demo\\zach-agent",
+            createdAtMs: now - 3_000,
+            updatedAtMs: now,
+            isActive: false,
+          },
+        ],
+        initialMessages: {
+          "sess-visual": [
+            { id: "v-1", role: "user", content: "检查当前分支与测试门禁", createdAtMs: now - 2_000 },
+            {
+              id: "v-2",
+              role: "assistant",
+              content: "右侧终端已连接本地工作区，可直接查看 ANSI 彩色输出与运行交互命令。",
+              createdAtMs: now - 1_000,
+              status: "completed",
+            },
+          ],
+        },
+        initialTerminals: [
+          {
+            terminalId: "term-zsh-1",
+            sessionId: "sess-visual",
+            role: "user",
+            shellKind: "zsh",
+            cwd: "/Users/demo/zach-agent",
+            cwdTrust: "verified",
+            cols: 64,
+            rows: 30,
+            commandState: { kind: "idle" },
+            alternateScreen: false,
+            awaitingInput: false,
+          },
+          {
+            terminalId: "term-agent-1",
+            sessionId: "sess-visual",
+            role: "agent",
+            shellKind: "pwsh",
+            cwd: "/Users/demo/zach-agent",
+            cwdTrust: "verified",
+            cols: 64,
+            rows: 30,
+            commandState: { kind: "running", commandId: "cmd-visual", startedAtMs: now - 400 },
+            alternateScreen: false,
+            awaitingInput: false,
+          },
+        ],
+        initialTerminalReplay: {
+          "term-zsh-1": [
+            "\x1b[1;32m➜\x1b[0m  \x1b[36mzach-agent\x1b[0m \x1b[90mgit:(\x1b[31mtask/T-090\x1b[90m)\x1b[0m git status -sb\r\n",
+            "\x1b[32m## task/T-090-terminal-pane-ui\x1b[0m\r\n",
+            "\x1b[33m M\x1b[0m src/styles.css\r\n",
+            "\x1b[32m A\x1b[0m src/features/terminal/XtermViewport.tsx\r\n",
+            "\r\n",
+            "\x1b[1;32m➜\x1b[0m  \x1b[36mzach-agent\x1b[0m \x1b[90mgit:(\x1b[31mtask/T-090\x1b[90m)\x1b[0m bun run test\r\n",
+            "\x1b[32m✓\x1b[0m \x1b[90msrc/test/design-tokens.test.ts\x1b[0m \x1b[36m(131 tests)\x1b[0m\r\n",
+            "\x1b[32m✓\x1b[0m \x1b[90msrc/features/terminal/terminal-logic.test.ts\x1b[0m \x1b[36m(7 tests)\x1b[0m\r\n",
+            "\r\n",
+            "\x1b[1;32m➜\x1b[0m  \x1b[36mzach-agent\x1b[0m \x1b[90mgit:(\x1b[31mtask/T-090\x1b[90m)\x1b[0m ",
+          ].join(""),
+          "term-agent-1":
+            "\x1b[1;32m➜\x1b[0m  \x1b[36mzach-agent\x1b[0m cargo test --workspace\r\n\x1b[33mCompiling\x1b[0m terminal-pty v0.1.0\r\n",
+        },
+      });
+
+      await page.goto("/");
+      await expect(page.getByText("右侧终端已连接本地工作区")).toBeVisible();
+      await page.getByRole("button", { name: "展开右侧面板" }).click();
+
+      const viewport = page.locator('[data-terminal-viewport="term-zsh-1"]');
+      await expect(viewport).toBeVisible();
+      await expect(viewport.locator(".xterm")).toContainText("git status -sb");
+
+      const expectedBg = scheme === "dark" ? "rgb(18, 21, 28)" : "rgb(246, 248, 251)";
+      const actualBg = await viewport.evaluate((el) => window.getComputedStyle(el).backgroundColor);
+      expect(actualBg).toBe(expectedBg);
+
+      await assertNoWorkbenchHorizontalOverflow(page, { expectWindowsCloseFlush: true });
+      await settleTransitions(page);
+      await saveAcceptanceScreenshot(page, testInfo, `t090-terminal-pane-1280-${scheme}.png`);
+
+      // 在线切换对立主题并返回对话：验证已有终端实时热更新底色且未重载丢失内容。
+      await openSettingsTab(page, "通用");
+      await switchTheme(page, scheme === "dark" ? "浅色" : "深色");
+      await page.getByRole("button", { name: "返回对话" }).click();
+
+      const toggledBg = scheme === "dark" ? "rgb(246, 248, 251)" : "rgb(18, 21, 28)";
+      await expect(viewport).toBeVisible();
+      const updatedBg = await viewport.evaluate((el) => window.getComputedStyle(el).backgroundColor);
+      expect(updatedBg).toBe(toggledBg);
+      await expect(viewport.locator(".xterm")).toContainText("git status -sb");
+
+      expectNoRuntimeErrors(errors);
+    });
+  });
+}
