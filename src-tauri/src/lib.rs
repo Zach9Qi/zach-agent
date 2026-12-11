@@ -19,19 +19,72 @@ pub use keychain::{
 };
 pub use navigation::is_app_navigation;
 
-/// 与 `src/styles.css` 中的亮/暗 `--surface-canvas` 保持一致（`#FAFBFD` / `#161920`），
-/// 确保 Win32 `WM_ERASEBKGND` 与 WebView2 默认背景在冷启动及快速拖拽缩放时均与右侧画布同色、不透出纯黑底板。
-pub const LIGHT_CANVAS_BACKGROUND: tauri::window::Color =
-    tauri::window::Color(0xFA, 0xFB, 0xFD, 0xFF);
-pub const DARK_CANVAS_BACKGROUND: tauri::window::Color =
-    tauri::window::Color(0x16, 0x19, 0x20, 0xFF);
+/// 与 `src/styles.css` 中的亮/暗 `--surface-sidebar` 保持一致（`#EEF1F5` / `#101216`），
+/// 匹配统一顶栏与外框底座色，确保 Win32 `WM_ERASEBKGND` 与 WebView2 默认背景在冷启动及快速拖拽缩放时不透出黑块或色差缝。
+pub const LIGHT_SHELL_BACKGROUND: tauri::window::Color =
+    tauri::window::Color(0xEE, 0xF1, 0xF5, 0xFF);
+pub const DARK_SHELL_BACKGROUND: tauri::window::Color =
+    tauri::window::Color(0x10, 0x12, 0x16, 0xFF);
 
-/// 按系统主题映射主窗口与 WebView 初始画布底色。
-pub fn canvas_background_for_theme(theme: tauri::Theme) -> tauri::window::Color {
+/// 默认窗体高于显示器可用工作区时保留的安全留边（避免顶到任务栏或屏幕边缘）。
+const WORK_AREA_MARGIN_PX: f64 = 24.0;
+
+/// 按系统主题映射主窗口与 WebView 初始外框底座底色。
+pub fn shell_background_for_theme(theme: tauri::Theme) -> tauri::window::Color {
     match theme {
-        tauri::Theme::Dark => DARK_CANVAS_BACKGROUND,
-        _ => LIGHT_CANVAS_BACKGROUND,
+        tauri::Theme::Dark => DARK_SHELL_BACKGROUND,
+        _ => LIGHT_SHELL_BACKGROUND,
     }
+}
+
+fn clamp_axis_to_work_area(desired: f64, min_val: f64, work_extent: f64) -> f64 {
+    if !desired.is_finite() || desired <= 0.0 || !work_extent.is_finite() || work_extent <= 0.0 {
+        return desired;
+    }
+    let safe_min = if min_val.is_finite() && min_val > 0.0 {
+        min_val.min(work_extent)
+    } else {
+        0.0
+    };
+    let max_fit = (work_extent - WORK_AREA_MARGIN_PX)
+        .max(safe_min)
+        .min(work_extent);
+    desired.min(max_fit)
+}
+
+/// 将期望初始窗口尺寸安全钳位到当前显示器可用工作区内：
+/// 宽裕屏幕保持配置值（如 `1400 × 860`），1080p@125%/150% 等紧凑屏幕按工作区单调收缩，
+/// 尽量保留安全留边与最小尺寸下限且不超出可用工作区。
+pub fn clamp_window_size_to_work_area(
+    desired_w: f64,
+    desired_h: f64,
+    min_w: f64,
+    min_h: f64,
+    work_w: f64,
+    work_h: f64,
+) -> (f64, f64) {
+    (
+        clamp_axis_to_work_area(desired_w, min_w, work_w),
+        clamp_axis_to_work_area(desired_h, min_h, work_h),
+    )
+}
+
+/// 计算窗体在显示器可用工作区（物理像素）内居中的左上角坐标，
+/// 确保 Windows 任务栏或 macOS 菜单栏/Dock 位于任意边时都不遮挡窗体。
+pub fn centered_work_area_position(
+    work_origin_x: i32,
+    work_origin_y: i32,
+    work_width: u32,
+    work_height: u32,
+    window_width: u32,
+    window_height: u32,
+) -> (i32, i32) {
+    let offset_x = i32::try_from(work_width.saturating_sub(window_width) / 2).unwrap_or(i32::MAX);
+    let offset_y = i32::try_from(work_height.saturating_sub(window_height) / 2).unwrap_or(i32::MAX);
+    (
+        work_origin_x.saturating_add(offset_x),
+        work_origin_y.saturating_add(offset_y),
+    )
 }
 
 /// 按 `tauri.conf.json` 主窗口配置构造跨平台主窗口：
@@ -46,11 +99,11 @@ fn build_main_window<R: tauri::Runtime>(
     };
     let initially_visible = window_config.visible;
     let mut window_builder = tauri::WebviewWindowBuilder::from_config(app, window_config)?
-        .background_color(LIGHT_CANVAS_BACKGROUND)
+        .background_color(LIGHT_SHELL_BACKGROUND)
         .on_navigation(is_app_navigation)
         .on_new_window(|_url, _features| tauri::webview::NewWindowResponse::Deny);
     if initially_visible {
-        // 先隐藏构建窗口，待按系统主题收敛底色后再显窗，避免深色系统冷启动首帧闪亮。
+        // 先隐藏构建窗口，待按系统主题收敛底色并按显示器工作区钳位尺寸后再显窗，避免深色冷启动闪亮或顶出任务栏。
         window_builder = window_builder.visible(false);
     }
     #[cfg(target_os = "macos")]
@@ -62,11 +115,53 @@ fn build_main_window<R: tauri::Runtime>(
     }
     let window = window_builder.build()?;
     if let Ok(theme) = window.theme() {
-        let initial_bg = canvas_background_for_theme(theme);
-        if initial_bg != LIGHT_CANVAS_BACKGROUND
+        let initial_bg = shell_background_for_theme(theme);
+        if initial_bg != LIGHT_SHELL_BACKGROUND
             && let Err(_err) = window.set_background_color(Some(initial_bg))
         {
             // 非致命：保留构造期默认底色，前端挂载后会按当前主题再次同步。
+        }
+    }
+    if let Some(monitor) = window
+        .current_monitor()
+        .ok()
+        .flatten()
+        .or_else(|| window.primary_monitor().ok().flatten())
+    {
+        let scale = monitor.scale_factor();
+        if scale.is_finite() && scale > 0.0 {
+            let work_area = monitor.work_area();
+            let work = work_area.size.to_logical::<f64>(scale);
+            let (clamped_w, clamped_h) = clamp_window_size_to_work_area(
+                window_config.width,
+                window_config.height,
+                window_config.min_width.unwrap_or(0.0),
+                window_config.min_height.unwrap_or(0.0),
+                work.width,
+                work.height,
+            );
+            let resized = (clamped_w - window_config.width).abs() > 0.5
+                || (clamped_h - window_config.height).abs() > 0.5;
+            if resized
+                && let Err(_err) = window.set_size(tauri::LogicalSize::new(clamped_w, clamped_h))
+            {
+                // 非致命：保留构造期默认尺寸，不阻断窗口启动。
+            }
+            if window_config.center {
+                let phys_window =
+                    tauri::LogicalSize::new(clamped_w, clamped_h).to_physical::<u32>(scale);
+                let (pos_x, pos_y) = centered_work_area_position(
+                    work_area.position.x,
+                    work_area.position.y,
+                    work_area.size.width,
+                    work_area.size.height,
+                    phys_window.width,
+                    phys_window.height,
+                );
+                if let Err(_err) = window.set_position(tauri::PhysicalPosition::new(pos_x, pos_y)) {
+                    // 非致命：Wayland 等禁止客户端定位的平台保持系统默认居中。
+                }
+            }
         }
     }
     if initially_visible {
@@ -163,4 +258,67 @@ pub fn run() {
     app.run(|app_handle, event| {
         handle_run_event(app_handle, &event);
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{centered_work_area_position, clamp_window_size_to_work_area};
+
+    #[test]
+    fn clamp_window_size_preserves_default_on_spacious_displays_and_clamps_compact_screens() {
+        // 1440p / MacBook 14" 等宽裕屏幕：保持 1400 × 860。
+        assert_eq!(
+            clamp_window_size_to_work_area(1400.0, 860.0, 880.0, 560.0, 1512.0, 945.0),
+            (1400.0, 860.0)
+        );
+        // 紧贴 1400 × 860 的工作区：单调保留 24px 安全留边，避免贴死边缘。
+        assert_eq!(
+            clamp_window_size_to_work_area(1400.0, 860.0, 880.0, 560.0, 1400.0, 860.0),
+            (1376.0, 836.0)
+        );
+        // 1080p@125%（1536 × 816 可用工作区）：宽保持 1400，高收缩至 792 避开任务栏。
+        assert_eq!(
+            clamp_window_size_to_work_area(1400.0, 860.0, 880.0, 560.0, 1536.0, 816.0),
+            (1400.0, 792.0)
+        );
+        // 1080p@150%（1280 × 672 可用工作区）：宽高均收缩留边且不低于最小下限。
+        assert_eq!(
+            clamp_window_size_to_work_area(1400.0, 860.0, 880.0, 560.0, 1280.0, 672.0),
+            (1256.0, 648.0)
+        );
+        // 紧贴最小下限的极小工作区（890 × 570）：优先守住 min_w / min_h。
+        assert_eq!(
+            clamp_window_size_to_work_area(1400.0, 860.0, 880.0, 560.0, 890.0, 570.0),
+            (880.0, 560.0)
+        );
+        // 工作区本身小于 min_w / min_h 时不超出实际屏幕。
+        assert_eq!(
+            clamp_window_size_to_work_area(1400.0, 860.0, 880.0, 560.0, 800.0, 500.0),
+            (800.0, 500.0)
+        );
+        // 非法或零工作区安全回退期望值。
+        assert_eq!(
+            clamp_window_size_to_work_area(1400.0, 860.0, 880.0, 560.0, 0.0, f64::NAN),
+            (1400.0, 860.0)
+        );
+    }
+
+    #[test]
+    fn centered_work_area_position_respects_origin_and_never_underflows() {
+        // 1080p@125% 底部 60px 物理任务栏（work_area 1920 × 1020），窗体物理尺寸 1750 × 990：居中于工作区。
+        assert_eq!(
+            centered_work_area_position(0, 0, 1920, 1020, 1750, 990),
+            (85, 15)
+        );
+        // 多屏左侧副屏（负起点）且顶部存在 50px 菜单栏：基于工作区原点居中。
+        assert_eq!(
+            centered_work_area_position(-1920, 50, 1920, 1030, 1400, 860),
+            (-1660, 135)
+        );
+        // 窗体大于工作区时饱和归零偏移，不产生负溢出。
+        assert_eq!(
+            centered_work_area_position(100, 40, 800, 500, 880, 560),
+            (100, 40)
+        );
+    }
 }

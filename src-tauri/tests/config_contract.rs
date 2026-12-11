@@ -592,6 +592,18 @@ fn tauri_conf_main_window_uses_manual_frameless_creation() {
         Some(false),
         "主窗口基础配置应保持 decorations: false"
     );
+    assert_eq!(
+        main["width"].as_u64(),
+        Some(1400),
+        "主窗口默认宽度应为 1400px（满足 >= 1320px 舒适三栏）"
+    );
+    assert_eq!(
+        main["height"].as_u64(),
+        Some(860),
+        "主窗口默认高度应为 860px"
+    );
+    assert_eq!(main["minWidth"].as_u64(), Some(880));
+    assert_eq!(main["minHeight"].as_u64(), Some(560));
 }
 
 fn parse_hex_color(hex: &str) -> tauri::window::Color {
@@ -605,7 +617,7 @@ fn parse_hex_color(hex: &str) -> tauri::window::Color {
     tauri::window::Color(r, g, b, 0xFF)
 }
 
-fn extract_surface_canvas_after(css: &str, selector: &str) -> String {
+fn extract_surface_sidebar_after(css: &str, selector: &str) -> String {
     let start = css
         .find(selector)
         .unwrap_or_else(|| panic!("src/styles.css 缺少选择器 `{selector}`"));
@@ -616,19 +628,19 @@ fn extract_surface_canvas_after(css: &str, selector: &str) -> String {
         .unwrap_or_else(|| panic!("`{selector}` 块缺少闭合花括号"));
     let block = &rest[..block_end];
     let var_pos = block
-        .find("--surface-canvas:")
-        .unwrap_or_else(|| panic!("`{selector}` 块内缺少 `--surface-canvas`"));
-    let value_tail = &block[var_pos + "--surface-canvas:".len()..];
+        .find("--surface-sidebar:")
+        .unwrap_or_else(|| panic!("`{selector}` 块内缺少 `--surface-sidebar`"));
+    let value_tail = &block[var_pos + "--surface-sidebar:".len()..];
     let end = value_tail
         .find(';')
-        .expect("`--surface-canvas` 声明缺少分号");
+        .expect("`--surface-sidebar` 声明缺少分号");
     value_tail[..end].trim().to_owned()
 }
 
 #[test]
-fn main_window_canvas_background_matches_styles_css_tokens() {
-    // 防止 Rust 启动期窗口底色与 src/styles.css 亮/暗 --surface-canvas 漂移，
-    // 确保 Win32 WM_ERASEBKGND 与 WebView2 默认背景在快速拖拽缩放时不透出黑块。
+fn main_window_shell_background_matches_styles_css_tokens_and_clamps_to_work_area() {
+    // 防止 Rust 启动期窗口底色与 src/styles.css 亮/暗 --surface-sidebar 漂移，
+    // 确保 Win32 WM_ERASEBKGND 与 WebView2 默认背景在快速拖拽缩放时与统一外框同色。
     let css_path = manifest_dir()
         .parent()
         .expect("src-tauri 应位于仓库根目录下")
@@ -636,33 +648,38 @@ fn main_window_canvas_background_matches_styles_css_tokens() {
         .join("styles.css");
     let css = std::fs::read_to_string(&css_path)
         .unwrap_or_else(|err| panic!("读取 {} 失败：{err}", css_path.display()));
-    let light_hex = extract_surface_canvas_after(&css, ":root {");
-    let dark_hex = extract_surface_canvas_after(&css, ":root[data-theme=\"dark\"] {");
+    let light_hex = extract_surface_sidebar_after(&css, ":root {");
+    let dark_hex = extract_surface_sidebar_after(&css, ":root[data-theme=\"dark\"] {");
 
     assert_eq!(
-        zach_agent_lib::canvas_background_for_theme(tauri::Theme::Light),
+        zach_agent_lib::shell_background_for_theme(tauri::Theme::Light),
         parse_hex_color(&light_hex),
-        "亮色初始窗口底色必须与 src/styles.css --surface-canvas ({light_hex}) 一致"
+        "亮色初始窗口底色必须与 src/styles.css --surface-sidebar ({light_hex}) 一致"
     );
     assert_eq!(
-        zach_agent_lib::canvas_background_for_theme(tauri::Theme::Dark),
+        zach_agent_lib::shell_background_for_theme(tauri::Theme::Dark),
         parse_hex_color(&dark_hex),
-        "暗色初始窗口底色必须与 src/styles.css --surface-canvas ({dark_hex}) 一致"
+        "暗色初始窗口底色必须与 src/styles.css --surface-sidebar ({dark_hex}) 一致"
     );
 
     let lib_src = read_text("src/lib.rs");
     assert!(
-        lib_src.contains(".background_color(LIGHT_CANVAS_BACKGROUND)"),
+        lib_src.contains(".background_color(LIGHT_SHELL_BACKGROUND)"),
         "src/lib.rs 主窗口构造必须显式设置初始 background_color"
     );
     assert!(
-        lib_src.contains("canvas_background_for_theme(theme)")
+        lib_src.contains("shell_background_for_theme(theme)")
             && lib_src.contains("window.set_background_color(Some(initial_bg))"),
         "src/lib.rs 主窗口构造后必须按系统主题收敛底色"
     );
     assert!(
+        lib_src.contains("clamp_window_size_to_work_area")
+            && lib_src.contains("centered_work_area_position"),
+        "src/lib.rs 主窗口显窗前必须按显示器可用工作区钳位初始尺寸并在工作区内居中"
+    );
+    assert!(
         lib_src.contains(".visible(false)") && lib_src.contains("window.show()?"),
-        "src/lib.rs 主窗口构造须先隐藏收敛底色后再 show，防深色冷启动闪亮"
+        "src/lib.rs 主窗口构造须先隐藏收敛底色与尺寸后再 show，防深色冷启动闪亮或顶出任务栏"
     );
 }
 
