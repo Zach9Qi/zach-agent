@@ -2,13 +2,16 @@
 // 普通工具展开区外层已是 bg-surface-subtle 等宽限高块（patterns.md 第 4 节）；
 // terminal_exec 使用独立 bg-terminal-bg 内嵌只读终端面，直接对齐右侧真终端色板且零框套框（T-094）。
 
+import { Check, Copy } from "lucide-react";
 import { Fragment, useLayoutEffect, useRef, type ReactNode } from "react";
 
 import { cn } from "@/lib/cn";
 import type { DiffLine } from "@/lib/line-diff";
+import { useCopyFeedback } from "@/lib/ui/use-copy-feedback";
 import type { LiveOutput } from "@/types/ui-chat";
 
 import { parseAnsiSegments } from "./ansi-render";
+import { tokenizeShellCommand, type CommandTokenKind } from "./command-highlight";
 
 /** 内置工具展开区首行：原始工具名。 */
 export function BuiltinDetail({
@@ -53,7 +56,7 @@ export function AnsiText({ text }: { text: string }) {
               key={index}
               data-ansi-styled=""
               className={cn(
-                seg.bold && "font-semibold",
+                seg.bold && "font-bold",
                 seg.dim && "opacity-70",
                 seg.italic && "italic",
                 seg.underline && "underline",
@@ -70,7 +73,7 @@ export function AnsiText({ text }: { text: string }) {
             className={cn(
               hasFg && "inline-terminal-ansi-fg",
               hasBg && "inline-terminal-ansi-bg",
-              seg.bold && "font-semibold",
+              seg.bold && "font-bold",
               seg.dim && "opacity-70",
               seg.italic && "italic",
               seg.underline && "underline",
@@ -143,15 +146,13 @@ export function DiffBlock({
 
 const LIVE_STICK_THRESHOLD_PX = 24;
 
-/** 运行中或刚中止时的实时输出区：采用 useLayoutEffect 同步贴底跟随（用户手动上翻后暂不抢滚，滚回底部恢复）。 */
+/** 运行中或刚中止时的实时输出区（供通用工具使用）：采用 useLayoutEffect 同步贴底跟随（手动上翻暂不抢滚，滚回底部恢复）。 */
 export function TerminalLiveOutput({
   liveOutput,
   running,
-  variant = "default",
 }: {
   liveOutput: LiveOutput;
   running: boolean;
-  variant?: "default" | "terminal";
 }) {
   const preRef = useRef<HTMLPreElement | null>(null);
   const stickRef = useRef(true);
@@ -170,14 +171,10 @@ export function TerminalLiveOutput({
     stickRef.current = pre.scrollHeight - pre.scrollTop - pre.clientHeight <= LIVE_STICK_THRESHOLD_PX;
   }
 
-  const isTerminal = variant === "terminal";
   return (
     <>
       {liveOutput.truncated && (
-        <p
-          data-live-truncated
-          className={cn("font-sans text-meta text-fg-secondary", isTerminal ? "mb-1.5" : "mt-2")}
-        >
+        <p data-live-truncated className="mt-2 font-sans text-meta text-fg-secondary">
           仅显示最近 64 KiB 输出
         </p>
       )}
@@ -185,21 +182,63 @@ export function TerminalLiveOutput({
         ref={preRef}
         data-live-output
         onScroll={handleScroll}
-        className={
-          isTerminal
-            ? "m-0 max-h-60 overflow-auto font-mono text-code break-words whitespace-pre-wrap text-terminal-fg"
-            : "mt-1.5 max-h-24 overflow-auto whitespace-pre-wrap"
-        }
+        className="mt-1.5 max-h-24 overflow-auto whitespace-pre-wrap"
       >
-        {isTerminal ? <AnsiText text={liveOutput.text} /> : liveOutput.text}
+        {liveOutput.text}
       </pre>
     </>
   );
 }
 
+const COMMAND_TOKEN_CLASS: Readonly<Record<CommandTokenKind, string | undefined>> = {
+  plain: undefined,
+  cmdlet: "inline-terminal-cmd-cmdlet",
+  var: "inline-terminal-cmd-var",
+  flag: "inline-terminal-cmd-flag",
+  string: "inline-terminal-cmd-string",
+  operator: "inline-terminal-cmd-operator",
+  comment: "inline-terminal-cmd-comment italic",
+};
+
+function HighlightedCommand({ command }: { command: string }) {
+  const tokens = tokenizeShellCommand(command);
+  if (tokens.length === 0) return null;
+  return (
+    <>
+      {tokens.map((token, index) => {
+        const tone = COMMAND_TOKEN_CLASS[token.kind];
+        if (!tone) {
+          return <Fragment key={index}>{token.text}</Fragment>;
+        }
+        return (
+          <span key={index} data-cmd-token={token.kind} className={tone}>
+            {token.text}
+          </span>
+        );
+      })}
+    </>
+  );
+}
+
+/** 折叠终端输出开头连续 2 行及以上的多余空白行，保留单行自然间距（如 PowerShell Format-Table 表头前空行）。 */
+function normalizeTerminalLeadingBlankLines(text: string): string {
+  return text.replace(/^(?:[ \t]*\r?\n){2,}/, "\n");
+}
+
+function TerminalBarCursor() {
+  return (
+    <span
+      data-inline-terminal-cursor
+      aria-label="运行中"
+      className="inline-terminal-cursor ml-0.5 inline-block h-3.5 w-0.5 align-text-bottom animate-breathe"
+    />
+  );
+}
+
 export interface InlineTerminalDetailProps {
   command?: string | undefined;
-  cwdLabel?: string | undefined;
+  promptText?: string | undefined;
+  cwdTitle?: string | undefined;
   statusLabel?: string | undefined;
   running?: boolean;
   failed?: boolean;
@@ -208,18 +247,19 @@ export interface InlineTerminalDetailProps {
   stdout?: string | undefined;
   stderr?: string | undefined;
   fallbackText?: string | undefined;
-  placeholderText?: string | undefined;
   truncatedNotice?: string | undefined;
 }
 
 /**
- * 对话内嵌只读终端块（T-094 / ADR-0026 第 5 节）：
- * 与右侧 XtermViewport 共用 bg-terminal-bg / text-terminal-fg 与 13px/1.55 等宽字号，
- * 顶部以 Oh My Zsh 风格 `➜ <目录名> <command>` 与运行态/退出码收口，去 `terminal_exec`/`stdout:` 内部标签。
+ * 对话内嵌只读终端块：
+ * 与右侧 XtermViewport 共用字体栈、13px/1.5 排版标尺、选区色与 --terminal-* 语义色板；
+ * 单一连续流式视口内呈「原生提示符 + 轻量语法高亮命令 + 快捷复制按钮」并直接衔接着色流式输出，
+ * 运行期采用 useLayoutEffect 同步贴底跟随并在末尾展示终端呼吸光标，去内部分割线与多余成功态噪音。
  */
 export function InlineTerminalDetail({
   command,
-  cwdLabel,
+  promptText,
+  cwdTitle,
   statusLabel,
   running = false,
   failed = false,
@@ -228,106 +268,138 @@ export function InlineTerminalDetail({
   stdout,
   stderr,
   fallbackText,
-  placeholderText,
   truncatedNotice,
 }: InlineTerminalDetailProps) {
+  const { copied, copy } = useCopyFeedback();
+  const viewportRef = useRef<HTMLDivElement | null>(null);
+  const stickRef = useRef(true);
+
+  useLayoutEffect(() => {
+    if (!running || !stickRef.current) return;
+    const viewport = viewportRef.current;
+    if (viewport) {
+      viewport.scrollTop = viewport.scrollHeight;
+    }
+  }, [liveOutput?.text, running]);
+
+  function handleViewportScroll() {
+    const viewport = viewportRef.current;
+    if (!viewport) return;
+    stickRef.current =
+      viewport.scrollHeight - viewport.scrollTop - viewport.clientHeight <= LIVE_STICK_THRESHOLD_PX;
+  }
+
   const hasDisplayAnsi = displayAnsi !== undefined && displayAnsi.length > 0;
   const hasParsedBody = stdout !== undefined || stderr !== undefined;
-  const hasBody =
-    liveOutput !== undefined ||
-    hasDisplayAnsi ||
-    hasParsedBody ||
-    fallbackText !== undefined ||
-    placeholderText !== undefined ||
-    truncatedNotice !== undefined;
 
   return (
-    <div className="flex min-w-0 flex-col">
-      {(command !== undefined || running || statusLabel !== undefined) && (
-        <div
-          data-inline-terminal-header
-          className={cn(
-            "flex items-start justify-between gap-3 px-3 py-2",
-            hasBody && "border-b border-hairline",
-          )}
-        >
-          <div className="flex min-w-0 flex-1 items-baseline gap-1.5">
-            <span
-              aria-hidden
-              className="inline-terminal-prompt-arrow shrink-0 font-semibold select-none"
-            >
-              ➜
-            </span>
-            {cwdLabel && (
-              <span className="inline-terminal-prompt-cwd shrink-0 font-medium">{cwdLabel}</span>
+    <div
+      ref={viewportRef}
+      data-inline-terminal-viewport
+      onScroll={handleViewportScroll}
+      className="inline-terminal-viewport max-h-72 min-w-0 overflow-auto px-3.5 py-2.5 text-terminal-fg"
+    >
+      {command !== undefined && (
+        <div data-inline-terminal-command className="flow-root min-w-0">
+          <button
+            type="button"
+            data-inline-terminal-copy
+            aria-label={copied ? "已复制命令" : "复制命令"}
+            title={copied ? "已复制命令" : "复制命令"}
+            onClick={() => void copy(command)}
+            className={cn(
+              "float-right -mt-0.5 ml-2 inline-flex size-6 items-center justify-center rounded-xs transition-colors duration-140 ease-apple",
+              "hover:bg-fill-hover focus-visible:ring-2 focus-visible:ring-accent focus-visible:outline-none",
+              copied ? "text-accent" : "text-fg-secondary hover:text-fg",
             )}
-            {command && (
-              <code className="min-w-0 flex-1 break-all whitespace-pre-wrap text-terminal-fg">
-                {command}
-              </code>
+          >
+            {copied ? (
+              <Check size={13} strokeWidth={1.6} aria-hidden />
+            ) : (
+              <Copy size={13} strokeWidth={1.6} aria-hidden />
             )}
+          </button>
+          <div className="min-w-0 break-words whitespace-pre-wrap">
+            {promptText && (
+              <>
+                <span
+                  data-inline-terminal-prompt
+                  title={cwdTitle}
+                  className="select-none text-terminal-fg"
+                >
+                  {promptText}
+                </span>
+                {" "}
+              </>
+            )}
+            <code data-inline-terminal-cmd className="text-terminal-fg">
+              <HighlightedCommand command={command} />
+            </code>
           </div>
-          {running ? (
-            <span className="inline-flex shrink-0 items-center gap-1.5 pt-0.5 font-sans text-meta text-accent tabular-nums">
-              <span
-                aria-hidden
-                className="size-1.5 shrink-0 rounded-full bg-accent dot-accent-halo animate-breathe"
-              />
-              <span>运行中</span>
-            </span>
-          ) : (
-            statusLabel && (
-              <span
-                data-inline-terminal-status
-                className={cn(
-                  "shrink-0 pt-0.5 font-sans text-meta tabular-nums",
-                  failed ? "font-medium text-danger" : "text-fg-secondary",
-                )}
-              >
-                {statusLabel}
-              </span>
-            )
-          )}
         </div>
       )}
 
-      {hasBody && (
-        <div className="px-3 py-2">
-          {liveOutput ? (
-            <TerminalLiveOutput liveOutput={liveOutput} running={running} variant="terminal" />
-          ) : hasDisplayAnsi ? (
-            <pre
-              data-terminal-output
-              className="m-0 max-h-60 overflow-auto font-mono text-code break-words whitespace-pre-wrap text-terminal-fg"
-            >
-              <AnsiText text={displayAnsi} />
-            </pre>
-          ) : hasParsedBody ? (
-            <pre
-              data-terminal-output
-              className="m-0 max-h-60 overflow-auto font-mono text-code break-words whitespace-pre-wrap text-terminal-fg"
-            >
-              {stdout !== undefined && <AnsiText text={stdout} />}
-              {stdout !== undefined && stderr !== undefined && "\n"}
-              {stderr !== undefined && (
-                <span className="text-danger">
-                  <AnsiText text={stderr} />
-                </span>
-              )}
-            </pre>
-          ) : fallbackText !== undefined ? (
-            <pre
-              data-terminal-output
-              className="m-0 max-h-60 overflow-auto font-mono text-code break-words whitespace-pre-wrap text-terminal-fg"
-            >
-              <AnsiText text={fallbackText} />
-            </pre>
-          ) : placeholderText !== undefined ? (
-            <p className="m-0 font-sans text-meta text-fg-secondary">{placeholderText}</p>
-          ) : null}
-          {truncatedNotice && (
-            <p className="mt-1.5 font-sans text-meta text-fg-secondary">{truncatedNotice}</p>
+      {liveOutput ? (
+        <>
+          {liveOutput.truncated && (
+            <p data-live-truncated className="my-1 font-sans text-meta text-fg-secondary">
+              仅显示最近 64 KiB 输出
+            </p>
           )}
+          <pre
+            data-live-output
+            className="m-0 font-mono break-words whitespace-pre-wrap text-terminal-fg"
+          >
+            <AnsiText text={normalizeTerminalLeadingBlankLines(liveOutput.text)} />
+            {running && <TerminalBarCursor />}
+          </pre>
+        </>
+      ) : hasDisplayAnsi ? (
+        <pre
+          data-terminal-output
+          className="m-0 font-mono break-words whitespace-pre-wrap text-terminal-fg"
+        >
+          <AnsiText text={normalizeTerminalLeadingBlankLines(displayAnsi)} />
+        </pre>
+      ) : hasParsedBody ? (
+        <pre
+          data-terminal-output
+          className="m-0 font-mono break-words whitespace-pre-wrap text-terminal-fg"
+        >
+          {stdout !== undefined && <AnsiText text={normalizeTerminalLeadingBlankLines(stdout)} />}
+          {stdout !== undefined && stderr !== undefined && "\n"}
+          {stderr !== undefined && (
+            <span className="text-danger">
+              <AnsiText text={normalizeTerminalLeadingBlankLines(stderr)} />
+            </span>
+          )}
+        </pre>
+      ) : fallbackText !== undefined ? (
+        <pre
+          data-terminal-output
+          className="m-0 font-mono break-words whitespace-pre-wrap text-terminal-fg"
+        >
+          <AnsiText text={normalizeTerminalLeadingBlankLines(fallbackText)} />
+        </pre>
+      ) : running ? (
+        <div data-inline-terminal-running className="mt-0.5 flex items-center">
+          <TerminalBarCursor />
+        </div>
+      ) : null}
+
+      {truncatedNotice && (
+        <p className="mt-1.5 font-sans text-meta text-fg-secondary">{truncatedNotice}</p>
+      )}
+
+      {!running && statusLabel && (
+        <div
+          data-inline-terminal-status
+          className={cn(
+            "mt-1.5 font-sans text-meta tabular-nums",
+            failed ? "font-medium text-danger" : "text-fg-secondary",
+          )}
+        >
+          {statusLabel}
         </div>
       )}
     </div>

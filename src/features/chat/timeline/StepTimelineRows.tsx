@@ -12,7 +12,7 @@ import { Fragment, useId, useState, type ReactNode } from "react";
 import { cn } from "@/lib/cn";
 import { firstNonEmptyLine } from "@/lib/format";
 import { Collapse } from "@/lib/ui/collapse";
-import type { ApprovalDecision } from "@/types/ipc-common";
+import type { ApprovalDecision, Platform } from "@/types/ipc-common";
 import type {
   ApprovalCardItem,
   TimelineStep,
@@ -37,7 +37,7 @@ const DETAIL_BLOCK = `${DETAIL_BLOCK_BASE} max-h-48 overflow-auto`;
 
 // 内嵌只读终端面直接承载 bg-terminal-bg / text-terminal-fg，不再嵌套在 bg-surface-subtle 外壳中（零框套框）。
 const DETAIL_BLOCK_TERMINAL =
-  "mb-1.5 ml-2 overflow-hidden rounded-sm border border-hairline bg-terminal-bg font-mono text-code text-terminal-fg @lg:ml-7.5";
+  "mt-1 mb-2 ml-2 overflow-hidden rounded-sm border border-hairline bg-terminal-bg text-terminal-fg @lg:ml-7.5";
 
 // 4 态有限状态机：区分自动展开（"auto"）与用户手动展开/收起（"open"/"closed"），
 // 使两阶段事件序（tool_call_started -> approval_requested）可暂收未手动操作的自动展开并在获批后恢复，
@@ -116,6 +116,9 @@ function ExpandableRow({
     (mode === "auto" && !shouldReleaseAuto) ||
     (mode === "idle" && autoExpand && !suppressAutoExpand);
   const detailId = useId();
+  // 终端展开后由下方内嵌终端流完整呈现命令，触发行视觉收口为「运行 + 耗时」避免上下重复两遍同一命令，
+  // 同时以 sr-only 保留完整可访问名称供键盘与辅助技术识别。
+  const hideExpandedTarget = open && detailVariant === "terminal";
   return (
     <li data-timeline-row={label}>
       <button
@@ -131,11 +134,13 @@ function ExpandableRow({
           aria-hidden
           className={cn("shrink-0", danger ? "text-danger" : "text-fg-secondary")}
         />
-        <span className="min-w-0 flex-1 truncate">
+        <span className="relative min-w-0 flex-1 truncate">
           <span className="text-fg">{action}</span>
           {/* 空格须作为独立文本节点，写进 span 内会在可访问名称计算中被裁掉 */}
           {target && " "}
-          {target && <span className="text-fg-secondary">{target}</span>}
+          {target && (
+            <span className={hideExpandedTarget ? "sr-only" : "text-fg-secondary"}>{target}</span>
+          )}
         </span>
         {statsText && " "}
         {statsText && (
@@ -268,6 +273,7 @@ export function ToolRow({
   nowMs,
   stepVisible,
   workspaceRoot,
+  platform,
   approvals,
   latestPendingApprovalKey,
   alertError,
@@ -281,6 +287,7 @@ export function ToolRow({
   nowMs: number;
   stepVisible: boolean;
   workspaceRoot?: string | null | undefined;
+  platform?: Platform | null | undefined;
   approvals: readonly ApprovalCardItem[];
   latestPendingApprovalKey: string | null;
   alertError?: string | undefined;
@@ -303,6 +310,7 @@ export function ToolRow({
     toolRunning && (hasPendingAttachedApproval || call.pausedAtMs !== undefined);
   const presentation = presentTool(call, {
     workspaceRoot,
+    platform,
     awaitingApproval: toolAwaitingApproval,
   });
   const deniedNote = formatDeniedApprovalNote(deniedCard);

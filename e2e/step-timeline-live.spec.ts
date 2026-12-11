@@ -97,16 +97,20 @@ for (const scheme of DUAL_SCHEMES) {
         await expect(execDetail.locator("[data-live-output]")).toContainText("running integration suite...");
         await expect(execDetail.locator("[data-live-output]")).not.toContainText("module-0000");
 
-        // 单层发丝边框内嵌终端面（无嵌套卡片与阴影），输出区限高可滚动并自动跟随底部，命令与截断提示留在顶部可见。
+        // 单层发丝边框内嵌终端面（无嵌套卡片、无内部分割线与阴影），统一视口限高可滚动并自动跟随底部。
         await expect(execDetail).toHaveAttribute("data-inline-terminal");
         const detailFrame = await execDetail.evaluate((el) => {
           const style = window.getComputedStyle(el);
           return { border: style.borderTopWidth, shadow: style.boxShadow };
         });
         expect(detailFrame).toEqual({ border: "1px", shadow: "none" });
-        await expect(execDetail).toContainText("➜");
+        await expect(execDetail.locator("[data-inline-terminal-prompt]")).toHaveText(
+          /PS .*crates\\agent-core>/,
+        );
         await expect(execDetail.locator("code", { hasText: "cargo test --workspace" })).toBeVisible();
-        const liveMetrics = await execDetail.locator("[data-live-output]").evaluate((el) => ({
+        await expect(execDetail.getByRole("button", { name: "复制命令" })).toBeVisible();
+        await expect(execDetail.locator("[data-inline-terminal-cursor]")).toBeVisible();
+        const liveMetrics = await execDetail.locator("[data-inline-terminal-viewport]").evaluate((el) => ({
           scrollTop: el.scrollTop,
           scrollHeight: el.scrollHeight,
           clientHeight: el.clientHeight,

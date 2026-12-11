@@ -1,11 +1,12 @@
 import { fireEvent, render, screen } from "@testing-library/react";
 import { FilePen, FileText, FolderOpen, Terminal, Wrench } from "lucide-react";
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 
+import type { Platform } from "@/types/ipc-common";
 import type { TimelineToolCall, TimelineToolCallStatus } from "@/types/ui-chat";
 
 import { parseTerminalOutput } from "./timeline/terminal-output";
-import { TerminalLiveOutput } from "./timeline/tool-details";
+import { InlineTerminalDetail, TerminalLiveOutput } from "./timeline/tool-details";
 import { presentTool } from "./timeline/tool-presenters";
 
 function call(
@@ -41,9 +42,21 @@ function inline(toolCall: TimelineToolCall) {
   return { icon, action, target, runningLabel };
 }
 
-function renderDetail(toolCall: TimelineToolCall, workspaceRoot?: string | null) {
-  return render(<section aria-label="详情">{presentTool(toolCall, workspaceRoot).detail}</section>);
+function renderDetail(
+  toolCall: TimelineToolCall,
+  workspaceRoot?: string | null,
+  platform?: Platform | null,
+) {
+  return render(
+    <section aria-label="详情">
+      {presentTool(toolCall, { workspaceRoot, platform }).detail}
+    </section>,
+  );
 }
+
+afterEach(() => {
+  vi.restoreAllMocks();
+});
 
 describe("presentTool 行内（折叠态）", () => {
   it("file_read：读取 + path；offset/limit 派生 第 A–B 行，缺省取 1 与 200，limit 超过 1000 按 1000 截取", () => {
@@ -325,7 +338,7 @@ describe("presentTool 展开区（详情）", () => {
     expect(detail).not.toHaveTextContent('"path"');
   });
 
-  it("terminal_exec：内嵌终端头（➜ 目录名 命令 + 退出码）、去内部标签与末尾截断提示按序呈现", () => {
+  it("terminal_exec：按平台呈现原生提示符（Windows PS 完整路径 / POSIX 目录 $）、命令高亮、复制按钮与异常状态收口", async () => {
     const execCall = call(
       "terminal_exec",
       { command: "cargo test\n--all", cwd: "crates" },
@@ -334,12 +347,15 @@ describe("presentTool 展开区（详情）", () => {
         isError: true,
       },
     );
-    expect(presentTool(execCall, "/Users/demo/zach-agent").detailSurface).toBe("terminal");
-    renderDetail(execCall, "/Users/demo/zach-agent");
+    expect(presentTool(execCall, { workspaceRoot: "/Users/demo/zach-agent", platform: "macos" }).detailSurface).toBe(
+      "terminal",
+    );
+    const { container, unmount } = renderDetail(execCall, "/Users/demo/zach-agent", "macos");
 
     const command = screen.getByText((_, node) => node?.tagName === "CODE" && node.textContent === "cargo test\n--all");
     expect(command).toBeInTheDocument();
-    expect(screen.getByText("crates")).toBeInTheDocument();
+    expect(container.querySelector("[data-inline-terminal-prompt]")?.textContent).toBe("crates $");
+    expect(container.querySelector('[data-cmd-token="cmdlet"]')?.textContent).toBe("cargo");
     expect(screen.getByText("退出码 1")).toBeInTheDocument();
     expect(screen.queryByText("terminal_exec")).not.toBeInTheDocument();
     expect(screen.queryByText("stdout")).not.toBeInTheDocument();
@@ -347,13 +363,40 @@ describe("presentTool 展开区（详情）", () => {
     expect(screen.getByText("[输出已截断：丢弃了 12 字节]")).toBeInTheDocument();
     const text = screen.getByRole("region", { name: "详情" }).textContent ?? "";
     expect(text.indexOf("running 3 tests")).toBeLessThan(text.indexOf("error: 1 failed"));
-    expect(text.trimEnd().endsWith("[输出已截断：丢弃了 12 字节]")).toBe(true);
+    expect(text.indexOf("[输出已截断：丢弃了 12 字节]")).toBeGreaterThan(text.indexOf("error: 1 failed"));
+
+    // 复制快捷按钮复制原始命令并切至已复制反馈态
+    const writeText = vi.fn().mockResolvedValue(undefined);
+    Object.defineProperty(navigator, "clipboard", {
+      value: { writeText },
+      configurable: true,
+    });
+    const copyBtn = screen.getByRole("button", { name: "复制命令" });
+    fireEvent.click(copyBtn);
+    await vi.waitFor(() => {
+      expect(writeText).toHaveBeenCalledWith("cargo test\n--all");
+      expect(screen.getByRole("button", { name: "已复制命令" })).toBeInTheDocument();
+    });
+    unmount();
+
+    // Windows 路径自动呈 PowerShell 原生提示符 `PS <完整路径>>`
+    const winRendered = renderDetail(
+      call("terminal_exec", { command: "Get-ChildItem -File", cwd: "crates/core" }, { output: "exit_code: 0" }),
+      "C:\\Users\\demo\\zach-agent",
+      "windows",
+    );
+    expect(winRendered.container.querySelector("[data-inline-terminal-prompt]")?.textContent).toBe(
+      "PS C:\\Users\\demo\\zach-agent\\crates\\core>",
+    );
+    expect(winRendered.container.querySelector('[data-cmd-token="cmdlet"]')?.textContent).toBe("Get-ChildItem");
+    expect(winRendered.container.querySelector('[data-cmd-token="flag"]')?.textContent).toBe("-File");
+    winRendered.unmount();
   });
 
-  it("terminal_exec 成功、超时与信号的状态行文案及 errorNote 区分正常与异常终态", () => {
+  it("terminal_exec 成功终态静默收尾（无退出码 0 噪音），超时与信号的状态文案及 errorNote 区分正常与异常终态", () => {
     const okCall = call("terminal_exec", { command: "ls" }, { output: "exit_code: 0\nstdout:\na\n" });
     const { unmount } = renderDetail(okCall);
-    expect(screen.getByText("退出码 0")).toBeInTheDocument();
+    expect(screen.queryByText("退出码 0")).not.toBeInTheDocument();
     expect(presentTool(okCall).errorNote).toBeUndefined();
     unmount();
 
@@ -380,20 +423,23 @@ describe("presentTool 展开区（详情）", () => {
     expect(presentTool(cancelled).errorNote).toBeUndefined();
   });
 
-  it("terminal_exec 解析失败时输出区回退为原文；运行中只显示命令与“执行中”", () => {
+  it("terminal_exec 解析失败时输出区回退为原文；运行中首字节未到呈呼吸光标而非冗余文案", () => {
     const { unmount } = renderDetail(
       call("terminal_exec", { command: "rm -rf /" }, { output: "命令被策略拒绝：危险命令", isError: true }),
     );
     expect(screen.getByRole("region", { name: "详情" })).toHaveTextContent("命令被策略拒绝：危险命令");
     unmount();
-    renderDetail(call("terminal_exec", { command: "cargo build" }, { status: "running" }), "/Users/demo/zach-agent");
+    const { container } = renderDetail(
+      call("terminal_exec", { command: "cargo build" }, { status: "running" }),
+      "/Users/demo/zach-agent",
+      "macos",
+    );
     const detail = screen.getByRole("region", { name: "详情" });
-    expect(detail).toHaveTextContent("➜");
-    expect(detail).toHaveTextContent("zach-agent");
+    expect(container.querySelector("[data-inline-terminal-prompt]")?.textContent).toBe("zach-agent $");
     expect(detail).toHaveTextContent("cargo build");
-    expect(detail).toHaveTextContent("运行中");
-    expect(detail).toHaveTextContent("执行中");
+    expect(container.querySelector("[data-inline-terminal-cursor]")).toBeInTheDocument();
     expect(detail).not.toHaveTextContent("退出码");
+    expect(detail).not.toHaveTextContent("执行中");
   });
 
   it("terminal_exec 报错说明行取解析出的状态，解析失败时不提供（由调用方回退出参首行）", () => {
@@ -459,6 +505,59 @@ describe("presentTool 展开区（详情）", () => {
       icon: Wrench,
       action: "terminal_interrupt",
     });
+  });
+
+  it("InlineTerminalDetail 统一视口运行期同步贴底，用户上翻后暂停抢滚，滚回底部恢复", () => {
+    const { rerender, container } = render(
+      <InlineTerminalDetail
+        command="cargo test"
+        promptText="PS C:\demo>"
+        running
+        liveOutput={{ text: "line 1\n", truncated: false }}
+      />,
+    );
+    const viewport = container.querySelector("[data-inline-terminal-viewport]") as HTMLDivElement;
+    expect(viewport).not.toBeNull();
+    let scrollHeight = 200;
+    Object.defineProperty(viewport, "scrollHeight", { get: () => scrollHeight, configurable: true });
+    Object.defineProperty(viewport, "clientHeight", { get: () => 80, configurable: true });
+
+    scrollHeight = 260;
+    rerender(
+      <InlineTerminalDetail
+        command="cargo test"
+        promptText="PS C:\demo>"
+        running
+        liveOutput={{ text: "line 1\nline 2\n", truncated: false }}
+      />,
+    );
+    expect(viewport.scrollTop).toBe(260);
+
+    viewport.scrollTop = 20;
+    fireEvent.scroll(viewport);
+    scrollHeight = 320;
+    rerender(
+      <InlineTerminalDetail
+        command="cargo test"
+        promptText="PS C:\demo>"
+        running
+        liveOutput={{ text: "line 1\nline 2\nline 3\n", truncated: false }}
+      />,
+    );
+    expect(viewport.scrollTop).toBe(20);
+
+    viewport.scrollTop = 230;
+    fireEvent.scroll(viewport);
+    scrollHeight = 400;
+    rerender(
+      <InlineTerminalDetail
+        command="cargo test"
+        promptText="PS C:\demo>"
+        running
+        liveOutput={{ text: "line 1\nline 2\nline 3\nline 4\n", truncated: false }}
+      />,
+    );
+    expect(viewport.scrollTop).toBe(400);
   });
 
   it("TerminalLiveOutput 使用 useLayoutEffect 同步贴底，用户上翻后暂停自动滚底，滚回底部恢复（T-092）", () => {

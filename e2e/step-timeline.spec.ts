@@ -382,9 +382,11 @@ for (const scheme of DUAL_SCHEMES) {
       const execDetail = page.getByRole("region", { name: "运行 cargo test · crates/core 的详情" });
       await expect(execDetail).toBeVisible();
       await expect(execDetail).toHaveAttribute("data-inline-terminal");
-      await expect(execDetail).toContainText("➜");
-      await expect(execDetail).toContainText("core");
+      await expect(execDetail.locator("[data-inline-terminal-prompt]")).toHaveText(
+        /PS .*crates\\core>/,
+      );
       await expect(execDetail.locator("code", { hasText: "cargo test" })).toBeVisible();
+      await expect(execDetail.getByRole("button", { name: "复制命令" })).toBeVisible();
       await expect(execDetail.getByText("退出码 101", { exact: true })).toHaveCSS("color", dangerColor);
       await expect(execDetail).not.toContainText("terminal_exec");
       await expect(execDetail.getByText("stdout", { exact: true })).toHaveCount(0);

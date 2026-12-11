@@ -8,6 +8,7 @@ import type { ReactNode } from "react";
 import { diffLines } from "@/lib/line-diff";
 import { workspaceBasename } from "@/lib/workspace-path";
 import { asArgRecord, formatFileReadRange } from "@/shared/builtin-tools";
+import type { Platform } from "@/types/ipc-common";
 import type { TimelineToolCall } from "@/types/ui-chat";
 
 import {
@@ -75,14 +76,53 @@ function withSubject(verb: string, subject: string | undefined): string {
   return subject ? `${verb} ${subject}` : verb;
 }
 
-function resolveTerminalCwdLabel(
+function isAbsolutePath(path: string): boolean {
+  return /^[a-zA-Z]:[\\/]/.test(path) || path.startsWith("/") || path.startsWith("\\\\");
+}
+
+function isWindowsPath(path: string): boolean {
+  return /^[a-zA-Z]:[\\/]/.test(path) || path.includes("\\");
+}
+
+function resolveTerminalCwdPath(
   explicitCwd: string | undefined,
   workspaceRoot: string | null | undefined,
 ): string | undefined {
-  const raw = explicitCwd && explicitCwd !== "." ? explicitCwd : workspaceRoot ?? undefined;
-  if (!raw) return undefined;
-  const base = workspaceBasename(raw);
-  return base.length > 0 ? base : raw;
+  const cleanedExplicit = explicitCwd?.trim();
+  const root = workspaceRoot?.trim() || undefined;
+  if (!cleanedExplicit || cleanedExplicit === ".") {
+    return root;
+  }
+  if (isAbsolutePath(cleanedExplicit) || !root) {
+    return cleanedExplicit;
+  }
+  const sep = isWindowsPath(root) ? "\\" : "/";
+  const trimmedRoot = root.replace(/[\\/]+$/, "");
+  const normalizedRel = cleanedExplicit.replace(/^(?:\.[\\/])+/, "").replace(/[\\/]+/g, sep);
+  return normalizedRel.length > 0 ? `${trimmedRoot}${sep}${normalizedRel}` : trimmedRoot;
+}
+
+function buildTerminalPrompt(
+  cwdPath: string | undefined,
+  platform: Platform | null | undefined,
+): { text: string; title?: string } {
+  const windowsStyle =
+    platform === "windows" || (platform == null && cwdPath !== undefined && isWindowsPath(cwdPath));
+  if (windowsStyle) {
+    const normalized = cwdPath ? cwdPath.replaceAll("/", "\\") : undefined;
+    return {
+      text: normalized ? `PS ${normalized}>` : "PS>",
+      ...(normalized ? { title: normalized } : {}),
+    };
+  }
+  if (cwdPath) {
+    const label = isAbsolutePath(cwdPath) ? workspaceBasename(cwdPath) : cwdPath;
+    return {
+      text: `${label} $`,
+      title: cwdPath,
+    };
+  }
+  return { text: "$" };
 }
 
 // ---- 各内置工具 ----
@@ -180,6 +220,7 @@ function presentFileList(call: TimelineToolCall): ToolPresentation {
 
 export interface PresentToolOptions {
   workspaceRoot?: string | null | undefined;
+  platform?: Platform | null | undefined;
   awaitingApproval?: boolean;
 }
 
@@ -193,13 +234,14 @@ function presentTerminalExec(
   const lines = command?.trim().split(/\r?\n/) ?? [];
   const head = lines[0];
   const target = head ? joinTarget([lines.length > 1 ? `${head} …` : head, explicitCwd]) : "";
-  const cwdLabel = resolveTerminalCwdLabel(explicitCwd, options?.workspaceRoot);
+  const cwdPath = resolveTerminalCwdPath(explicitCwd, options?.workspaceRoot);
+  const prompt = buildTerminalPrompt(cwdPath, options?.platform);
 
   const text = outputText(call);
   const parsed = text === undefined ? null : parseTerminalOutput(text);
   const statusLabel = parsed ? terminalStatusLabel(parsed.status) : undefined;
   const awaitingApproval = Boolean(options?.awaitingApproval);
-  // 审批挂起期间命令尚未放行执行，不渲染运行中呼吸点，避免与顶部汇总条重复（T-051）。
+  // 审批挂起期间命令尚未放行执行，不渲染呼吸光标，避免与顶部汇总条重复（T-051）。
   const running = call.status === "running" && !awaitingApproval;
   // 用户主动中止不是故障（T-026）；退出码 0 亦不是故障。
   const failed =
@@ -223,13 +265,14 @@ function presentTerminalExec(
         ? "无输出"
         : text
       : undefined;
-  // cancelled 状态已在终端头显示「已中止」，无输出时不再重复打印一条“已中止”段落；仅运行中尚未产出首字节时显示“执行中”。
-  const placeholderText =
-    text === undefined && !liveOutput && running ? "执行中" : undefined;
 
-  // 审批挂起期间由顶部汇总条与审批卡承载状态，不在终端头重复打印“等待审批”（T-051）。
-  const headerStatusLabel =
-    statusLabel ?? (call.status === "cancelled" ? ABORTED_TOOL_TEXT : undefined);
+  // 成功终态（退出码 0）静默收尾，对齐真实终端观感；仅异常终态与中止态在底部克制标注状态。
+  const detailStatusLabel =
+    call.status === "cancelled"
+      ? (statusLabel ?? ABORTED_TOOL_TEXT)
+      : failed
+        ? statusLabel
+        : undefined;
 
   return {
     icon: Terminal,
@@ -240,8 +283,9 @@ function presentTerminalExec(
     detail: (
       <InlineTerminalDetail
         command={command}
-        cwdLabel={cwdLabel}
-        statusLabel={headerStatusLabel}
+        promptText={prompt.text}
+        cwdTitle={prompt.title}
+        statusLabel={detailStatusLabel}
         running={running}
         failed={failed}
         liveOutput={liveOutput}
@@ -249,7 +293,6 @@ function presentTerminalExec(
         stdout={parsed?.stdout}
         stderr={parsed?.stderr}
         fallbackText={fallbackText}
-        placeholderText={placeholderText}
         truncatedNotice={parsed?.truncatedNotice}
       />
     ),
