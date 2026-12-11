@@ -165,6 +165,10 @@ fn agent_dispatch_line_is_single_line_and_safe_for_quotes_and_newlines() {
                 !body.contains("633;P;"),
                 "/bin/sh 降级派发行不得伪造可信 Cwd"
             );
+            assert!(
+                !body.contains("eval --"),
+                "POSIX /bin/sh（dash）不支持 eval --，必须使用跨实现兼容写法"
+            );
         } else {
             assert!(body.starts_with("__zach_exec "));
         }

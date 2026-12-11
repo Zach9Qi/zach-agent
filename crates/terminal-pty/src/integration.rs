@@ -87,7 +87,7 @@ pub fn format_agent_dispatch_line(kind: ShellKind, command: &str, nonce: &str) -
             // POSIX `/bin/sh` 无 PROMPT_COMMAND 钩子：在单行内联私有非导出 nonce、SIGINT 清理与 633;C/D 边界；
             // 不发射 633;P;Cwd 以保持 cwd_trust 恒为 Untrusted（ADR-0026 第 2 节降级契约）。
             format!(
-                "__zach_n='{nonce}'; trap 'if [ -n \"$__zach_n\" ]; then __zach_t=\"$__zach_n\"; __zach_n=\"\"; printf \"\\033]633;D;130;%s\\007\" \"$__zach_t\"; fi; trap - INT' INT; __zach_c=\"$(printf '%s' '{encoded}' | (base64 -d 2>/dev/null || base64 -D))\"; printf '\\033]633;C;%s\\007' \"$__zach_n\"; eval -- \"$__zach_c\"; __zach_rc=$?; if [ -n \"$__zach_n\" ]; then __zach_t=\"$__zach_n\"; __zach_n=\"\"; printf '\\033]633;D;%s;%s\\007' \"$__zach_rc\" \"$__zach_t\"; fi; trap - INT\r"
+                "__zach_n='{nonce}'; trap 'if [ -n \"$__zach_n\" ]; then __zach_t=\"$__zach_n\"; __zach_n=\"\"; printf \"\\033]633;D;130;%s\\007\" \"$__zach_t\"; fi; trap - INT' INT; __zach_c=\"$(printf '%s' '{encoded}' | (base64 -d 2>/dev/null || base64 -D))\"; printf '\\033]633;C;%s\\007' \"$__zach_n\"; eval \" $__zach_c\"; __zach_rc=$?; if [ -n \"$__zach_n\" ]; then __zach_t=\"$__zach_n\"; __zach_n=\"\"; printf '\\033]633;D;%s;%s\\007' \"$__zach_rc\" \"$__zach_t\"; fi; trap - INT\r"
             )
         }
     }
