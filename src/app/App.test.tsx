@@ -1101,6 +1101,46 @@ describe("T-087 三栏工作台右栏开关、1080px 双向互斥与设置页保
     expect(within(pane).getByRole("button", { name: "新建终端" })).toBeDisabled();
   });
 
+  it("桌面空视角首次展开自动创建 1 次 User 终端，手动关闭唯一标签停留引导空态且不自动重建", async () => {
+    const user = userEvent.setup();
+    setWindowWidth(1280);
+    const harness = setupDesktopMock({
+      platform: "windows",
+      apiKeyConfigured: true,
+      initialSessions: [
+        {
+          id: "s-auto-term",
+          title: "自动创建终端会话",
+          workspaceRoot: "C:\\Users\\demo\\auto-repo",
+          createdAtMs: 1000,
+          updatedAtMs: 2000,
+          isActive: false,
+        },
+      ],
+    });
+    render(<App />);
+    await screen.findByRole("button", { name: "自动创建终端会话" });
+
+    // 冷启动右栏收起：零 terminal_create。
+    expect(harness.invoke.mock.calls.filter(([cmd]) => cmd === "terminal_create")).toHaveLength(0);
+
+    // 首次展开右栏：空视角自动触发 1 次 terminal_create 并绑定当前会话与工作区。
+    await user.click(screen.getByRole("button", { name: "展开右侧面板" }));
+    const pane = await screen.findByRole("complementary", { name: "右侧工作面板" });
+    expect(await within(pane).findByRole("tab", { name: /auto-repo/ })).toBeVisible();
+
+    const createCalls = harness.invoke.mock.calls.filter(([cmd]) => cmd === "terminal_create");
+    expect(createCalls).toHaveLength(1);
+    expect(createCalls[0]?.[1]).toEqual({
+      input: { sessionId: "s-auto-term", cwd: "C:\\Users\\demo\\auto-repo" },
+    });
+
+    // 手动关闭唯一终端标签：停留在「当前会话暂无终端」引导空态，绝不自动重建。
+    await user.click(within(pane).getByRole("button", { name: "关闭终端 auto-repo" }));
+    expect(await within(pane).findByText("当前会话暂无终端")).toBeVisible();
+    expect(harness.invoke.mock.calls.filter(([cmd]) => cmd === "terminal_create")).toHaveLength(1);
+  });
+
   it("支持 Ctrl/Cmd+J 开关、1080px 双向窄屏互斥及设置页往返保活", async () => {
     const user = userEvent.setup();
     setWindowWidth(1280);

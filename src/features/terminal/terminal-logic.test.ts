@@ -1,6 +1,7 @@
 import { Terminal } from "@xterm/xterm";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
+import STYLES_SOURCE from "@/styles.css?raw";
 import type { TerminalSessionDto } from "@/types/ipc-terminal";
 
 import {
@@ -9,7 +10,11 @@ import {
   sanitizeTerminalUserInput,
   splitTerminalInputChunks,
 } from "./terminal-input-filter";
-import { readTerminalThemeFromCss, subscribeTerminalThemeChanges } from "./terminal-theme";
+import {
+  normalizeXtermColor,
+  readTerminalThemeFromCss,
+  subscribeTerminalThemeChanges,
+} from "./terminal-theme";
 import {
   applyTerminalRegistryEvent,
   formatTerminalTabTitle,
@@ -156,12 +161,170 @@ describe("terminal-view-model：注册表归并、会话隔离与活跃呼吸点
   });
 });
 
-describe("terminal-theme：CSS 变量读取与主题实时订阅", () => {
+describe("terminal-theme：CSS 变量读取、CSS Color 4 归一化与主题实时订阅", () => {
+  const injectedVars: string[] = [];
+
+  function extractCssBlock(rawCss: string, header: string): Map<string, string> {
+    const stripped = rawCss.replace(/\/\*[\s\S]*?\*\//g, "");
+    const escaped = header.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+    const match = new RegExp(`(?:^|[\\s}])${escaped}\\s*\\{`).exec(stripped);
+    if (!match) throw new Error(`未找到 CSS 块 ${header}`);
+    const start = match.index + match[0].length;
+    let depth = 1;
+    let end = start;
+    for (let i = start; i < stripped.length; i += 1) {
+      if (stripped[i] === "{") depth += 1;
+      else if (stripped[i] === "}") depth -= 1;
+      if (depth === 0) {
+        end = i;
+        break;
+      }
+    }
+    const vars = new Map<string, string>();
+    for (const m of stripped.slice(start, end).matchAll(/(--[a-z0-9-]+)\s*:\s*([^;]+);/gi)) {
+      if (m[1] && m[2]) vars.set(m[1], m[2].trim());
+    }
+    return vars;
+  }
+
   afterEach(() => {
     document.documentElement.removeAttribute("data-theme");
+    for (const name of injectedVars.splice(0)) {
+      document.documentElement.style.removeProperty(name);
+    }
     document.documentElement.style.removeProperty("--terminal-bg");
     document.documentElement.style.removeProperty("--terminal-fg");
     document.documentElement.style.removeProperty("--terminal-ansi-2");
+  });
+
+  it("将 CSS Color 4 空格 rgb(r g b / a)（含百分比 alpha）归一化为 xterm 可解析的 rgba()", () => {
+    expect(normalizeXtermColor("rgb(15 118 110 / 0.18)")).toBe("rgba(15, 118, 110, 0.18)");
+    expect(normalizeXtermColor("rgb(45 212 191 / 24%)")).toBe("rgba(45, 212, 191, 0.24)");
+    expect(normalizeXtermColor("rgb(15 23 42)")).toBe("rgb(15, 23, 42)");
+    expect(normalizeXtermColor("#F6F8FB")).toBe("#F6F8FB");
+    expect(normalizeXtermColor("rgba(15, 118, 110, 0.18)")).toBe("rgba(15, 118, 110, 0.18)");
+  });
+
+  it("真仓 styles.css 亮/暗终端与滚动条变量经归一化后被 xterm ThemeService 完整解析且无默认白底回退", () => {
+    const origMatchMedia = window.matchMedia;
+    const origGetContext = HTMLCanvasElement.prototype.getContext;
+    window.matchMedia = vi.fn().mockReturnValue({
+      matches: false,
+      media: "",
+      onchange: null,
+      addEventListener: vi.fn(),
+      removeEventListener: vi.fn(),
+      addListener: vi.fn(),
+      removeListener: vi.fn(),
+      dispatchEvent: vi.fn(),
+    });
+    HTMLCanvasElement.prototype.getContext = vi.fn().mockReturnValue({
+      fillRect: vi.fn(),
+      clearRect: vi.fn(),
+      getImageData: () => ({ data: new Uint8ClampedArray(4) }),
+      putImageData: vi.fn(),
+      createImageData: () => [],
+      setTransform: vi.fn(),
+      drawImage: vi.fn(),
+      save: vi.fn(),
+      fillText: vi.fn(),
+      restore: vi.fn(),
+      beginPath: vi.fn(),
+      moveTo: vi.fn(),
+      lineTo: vi.fn(),
+      closePath: vi.fn(),
+      stroke: vi.fn(),
+      translate: vi.fn(),
+      scale: vi.fn(),
+      rotate: vi.fn(),
+      arc: vi.fn(),
+      fill: vi.fn(),
+      measureText: () => ({ width: 8 }),
+      transform: vi.fn(),
+      rect: vi.fn(),
+      clip: vi.fn(),
+    }) as unknown as typeof HTMLCanvasElement.prototype.getContext;
+
+    const cases: Array<{ block: string; expectedSelectionCss: string; expectedSelectionHex: string }> = [
+      {
+        block: ":root",
+        expectedSelectionCss: "rgba(15, 118, 110, 0.18)",
+        expectedSelectionHex: "#0f766e2e",
+      },
+      {
+        block: ':root[data-theme="dark"]',
+        expectedSelectionCss: "rgba(45, 212, 191, 0.24)",
+        expectedSelectionHex: "#2dd4bf3d",
+      },
+    ];
+
+    try {
+      const readResolvedThemeColors = (term: Terminal) =>
+        (
+          term as unknown as {
+            _core?: {
+              _themeService?: {
+                colors?: {
+                  selectionBackgroundTransparent?: { css?: string };
+                  scrollbarSliderBackground?: { css?: string };
+                };
+              };
+            };
+          }
+        )._core?._themeService?.colors;
+
+      // 负向回归验证：未归一化的 CSS Color 4 空格语法会被 xterm ThemeService 静默退化为默认半透明白底。
+      const rawHost = document.createElement("div");
+      document.body.appendChild(rawHost);
+      const rawTerm = new Terminal({
+        cols: 40,
+        rows: 10,
+        theme: { selectionBackground: "rgb(15 118 110 / 0.18)" },
+      });
+      try {
+        rawTerm.open(rawHost);
+        expect(readResolvedThemeColors(rawTerm)?.selectionBackgroundTransparent?.css).toBe(
+          "rgba(255, 255, 255, 0.3)",
+        );
+      } finally {
+        rawTerm.dispose();
+        rawHost.remove();
+      }
+
+      for (const item of cases) {
+        const vars = extractCssBlock(STYLES_SOURCE, item.block);
+        for (const [name, value] of vars) {
+          if (name.startsWith("--terminal-") || name.startsWith("--scrollbar-thumb")) {
+            document.documentElement.style.setProperty(name, value);
+            injectedVars.push(name);
+          }
+        }
+
+        const theme = readTerminalThemeFromCss();
+        expect(theme.selectionBackground).toBe(item.expectedSelectionCss);
+        expect(theme.scrollbarSliderBackground).toMatch(/^rgba\(\d+, \d+, \d+, [\d.]+\)$/);
+        expect(theme.scrollbarSliderHoverBackground).toMatch(/^rgba\(\d+, \d+, \d+, [\d.]+\)$/);
+
+        const host = document.createElement("div");
+        document.body.appendChild(host);
+        const term = new Terminal({ cols: 40, rows: 10, theme });
+        try {
+          term.open(host);
+          const resolved = readResolvedThemeColors(term);
+          expect(resolved?.selectionBackgroundTransparent?.css).toBe(item.expectedSelectionHex);
+          expect(resolved?.scrollbarSliderBackground?.css).toMatch(/^#[0-9a-f]{8}$/i);
+        } finally {
+          term.dispose();
+          host.remove();
+          for (const name of injectedVars.splice(0)) {
+            document.documentElement.style.removeProperty(name);
+          }
+        }
+      }
+    } finally {
+      window.matchMedia = origMatchMedia;
+      HTMLCanvasElement.prototype.getContext = origGetContext;
+    }
   });
 
   it("从文档根计算样式构建 ITheme，并在 data-theme 切换时实时回调", async () => {

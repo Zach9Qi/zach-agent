@@ -35,9 +35,28 @@ const TERMINAL_CSS_VARS = {
 
 type ThemeKey = keyof typeof TERMINAL_CSS_VARS;
 
+const CSS4_RGB_RE =
+  /^rgba?\(\s*([\d.]+)\s+([\d.]+)\s+([\d.]+)\s*(?:\/\s*([\d.]+)(%?))?\s*\)$/i;
+
+/**
+ * 将 CSS Color 4 空格语法 rgb(r g b / a) 归一化为 xterm.js ThemeService 可解析的逗号分隔 rgba(r, g, b, a)。
+ */
+export function normalizeXtermColor(raw: string): string {
+  const trimmed = raw.trim();
+  const match = CSS4_RGB_RE.exec(trimmed);
+  if (!match) return trimmed;
+  const [, r, g, b, alphaRaw, percent] = match;
+  if (alphaRaw === undefined) {
+    return `rgb(${r}, ${g}, ${b})`;
+  }
+  const parsed = Number(alphaRaw);
+  const alpha = Math.max(0, Math.min(1, percent ? parsed / 100 : parsed));
+  return `rgba(${r}, ${g}, ${b}, ${alpha})`;
+}
+
 function readVar(style: CSSStyleDeclaration, name: string): string | undefined {
   const value = style.getPropertyValue(name).trim();
-  return value.length > 0 ? value : undefined;
+  return value.length > 0 ? normalizeXtermColor(value) : undefined;
 }
 
 /** 从当前文档根元素计算样式读取终端亮/暗语义 Token，构造 xterm.js ITheme。 */

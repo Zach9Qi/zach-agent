@@ -1,4 +1,4 @@
-import { fireEvent, render, screen } from "@testing-library/react";
+import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { describe, expect, it, vi } from "vitest";
 
@@ -189,6 +189,146 @@ describe("TerminalHeader 与 TerminalPane 交互契约", () => {
       expect(windowEvents).toEqual(["Ctrl+j"]);
     } finally {
       window.removeEventListener("keydown", onWindowKeyDown);
+    }
+  });
+
+  it("大段粘贴紧随回车时按串行写队列严格 FIFO 发送，且 IpcError 纯对象拒绝上报清晰文本", async () => {
+    const origMatchMedia = window.matchMedia;
+    const origGetContext = HTMLCanvasElement.prototype.getContext;
+    window.matchMedia = vi.fn().mockReturnValue({
+      matches: false,
+      media: "",
+      onchange: null,
+      addEventListener: vi.fn(),
+      removeEventListener: vi.fn(),
+      addListener: vi.fn(),
+      removeListener: vi.fn(),
+      dispatchEvent: vi.fn(),
+    });
+    HTMLCanvasElement.prototype.getContext = vi.fn().mockReturnValue({
+      fillRect: vi.fn(),
+      clearRect: vi.fn(),
+      getImageData: () => ({ data: new Uint8ClampedArray(4) }),
+      putImageData: vi.fn(),
+      createImageData: () => [],
+      setTransform: vi.fn(),
+      drawImage: vi.fn(),
+      save: vi.fn(),
+      fillText: vi.fn(),
+      restore: vi.fn(),
+      beginPath: vi.fn(),
+      moveTo: vi.fn(),
+      lineTo: vi.fn(),
+      closePath: vi.fn(),
+      stroke: vi.fn(),
+      translate: vi.fn(),
+      scale: vi.fn(),
+      rotate: vi.fn(),
+      arc: vi.fn(),
+      fill: vi.fn(),
+      measureText: () => ({ width: 8 }),
+      transform: vi.fn(),
+      rect: vi.fn(),
+      clip: vi.fn(),
+    }) as unknown as typeof HTMLCanvasElement.prototype.getContext;
+
+    const session = makeSession({ terminalId: "t-serial" });
+    const startedChunks: string[] = [];
+    const resolvers: Array<() => void> = [];
+    let shouldRejectNext = false;
+
+    const onWriteInput = vi.fn((_terminalId: string, data: string) => {
+      startedChunks.push(data);
+      if (shouldRejectNext) {
+        shouldRejectNext = false;
+        return Promise.reject({
+          code: "INVALID_INPUT",
+          message: "终端进程已关闭",
+          retryable: false,
+        });
+      }
+      return new Promise<void>((resolve) => {
+        resolvers.push(resolve);
+      });
+    });
+    const onViewportError = vi.fn();
+
+    try {
+      const { container } = render(
+        <TerminalPane
+          isDesktop
+          platform="windows"
+          active
+          viewportRect={{ width: 460, height: 600 }}
+          state={{
+            allTerminals: [session],
+            visibleTerminalIds: new Set(["t-serial"]),
+            activeTerminalId: "t-serial",
+            clearSignals: {},
+            creating: false,
+            error: null,
+          }}
+          actions={{
+            onCreate: vi.fn(),
+            onDismissError: vi.fn(),
+            onRefresh: vi.fn(),
+            onAttach: vi.fn().mockResolvedValue({
+              terminalId: "t-serial",
+              seq: 1,
+              cols: 80,
+              rows: 24,
+              replayAnsi: "",
+            }),
+            onWriteInput,
+            onResize: vi.fn().mockResolvedValue(undefined),
+            onViewportError,
+          }}
+        />,
+      );
+
+      const textarea = container.querySelector("textarea.xterm-helper-textarea");
+      expect(textarea).not.toBeNull();
+      if (!textarea) return;
+
+      // 连续触发 20 KiB 粘贴（会切为 2 片）与紧随其后的粘贴事件：片 1 未完成前绝不并发发出片 2 或后续输入。
+      const largePaste = "a".repeat(20 * 1024);
+      fireEvent.paste(textarea, {
+        clipboardData: { getData: () => largePaste },
+      });
+      fireEvent.paste(textarea, {
+        clipboardData: { getData: () => "TAIL" },
+      });
+
+      await waitFor(() => {
+        expect(startedChunks).toHaveLength(1);
+      });
+      expect(startedChunks[0]).toHaveLength(16 * 1024);
+      expect(onWriteInput).toHaveBeenCalledTimes(1);
+
+      resolvers.shift()?.();
+      await waitFor(() => {
+        expect(startedChunks).toHaveLength(2);
+      });
+      expect(startedChunks[1]).toHaveLength(4 * 1024);
+
+      resolvers.shift()?.();
+      await waitFor(() => {
+        expect(startedChunks).toHaveLength(3);
+      });
+      expect(startedChunks[2]).toBe("TAIL");
+      resolvers.shift()?.();
+
+      // 后端抛出纯对象 IpcError 时必须格式化出 message，不能输出 "[object Object]"。
+      shouldRejectNext = true;
+      fireEvent.paste(textarea, {
+        clipboardData: { getData: () => "x" },
+      });
+      await waitFor(() => {
+        expect(onViewportError).toHaveBeenCalledWith("终端进程已关闭");
+      });
+    } finally {
+      window.matchMedia = origMatchMedia;
+      HTMLCanvasElement.prototype.getContext = origGetContext;
     }
   });
 });

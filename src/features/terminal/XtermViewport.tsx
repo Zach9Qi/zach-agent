@@ -56,6 +56,20 @@ interface ViewportCallbacks {
   onError: XtermViewportProps["onError"];
 }
 
+function formatTerminalError(error: unknown, fallback: string): string {
+  if (error instanceof Error && error.message.trim().length > 0) {
+    return error.message;
+  }
+  if (typeof error === "object" && error !== null && "message" in error) {
+    const message = String((error as { message: unknown }).message).trim();
+    if (message.length > 0) return message;
+  }
+  if (typeof error === "string" && error.trim().length > 0) {
+    return error;
+  }
+  return fallback;
+}
+
 /**
  * 单个 PTY 会话的真实 xterm.js 视口（T-090 / ADR-0026 第 3、5 节）：
  * - 消费 terminal_attach 先重放 replayAnsi 再接续增量数据与退出提示；
@@ -155,25 +169,28 @@ export function XtermViewport({
       term.options.theme = nextTheme;
     });
 
+    const controller = new AbortController();
+    let writeChain: Promise<void> = Promise.resolve();
+
     const dataDisposable = term.onData((raw) => {
-      if (exitedRef.current) return;
+      if (controller.signal.aborted || exitedRef.current) return;
       const sanitized = sanitizeTerminalUserInput(raw);
       if (sanitized.length === 0) return;
       const chunks = splitTerminalInputChunks(sanitized);
-      void (async () => {
+      writeChain = writeChain.then(async () => {
         for (const chunk of chunks) {
+          if (controller.signal.aborted || exitedRef.current) return;
           try {
             await callbacksRef.current.onWriteInput(terminalId, chunk);
           } catch (error: unknown) {
-            const msg = error instanceof Error ? error.message : String(error);
-            callbacksRef.current.onError?.(msg);
+            if (controller.signal.aborted || exitedRef.current) return;
+            callbacksRef.current.onError?.(formatTerminalError(error, "终端输入写入失败"));
             break;
           }
         }
-      })();
+      });
     });
 
-    const controller = new AbortController();
     let exitNoticePrinted = false;
 
     void callbacksRef.current
@@ -205,11 +222,7 @@ export function XtermViewport({
       )
       .catch((error: unknown) => {
         if (controller.signal.aborted) return;
-        const msg =
-          typeof error === "object" && error !== null && "message" in error
-            ? String((error as { message: unknown }).message)
-            : "终端输出流连接失败";
-        callbacksRef.current.onError?.(msg);
+        callbacksRef.current.onError?.(formatTerminalError(error, "终端输出流连接失败"));
       });
 
     return () => {
