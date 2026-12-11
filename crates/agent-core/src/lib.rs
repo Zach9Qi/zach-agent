@@ -45,16 +45,17 @@ pub use ir::{
     ToolOutputChannel, ToolOutputDelta, ToolResultContent, TraceEntry, TraceStepStatus,
     TraceToolRecord, TraceToolStatus, TurnOutcomeRecord, UNIVERSAL_REASONING_EFFORTS,
 };
+pub use records::sum_recorded_cost_micro_usd;
 pub use runtime::{
     AgentRuntime, CompactionExecutionOutcome, CompactionRunEnv, NoopStorage, PassThroughContext,
     TurnRequest, duration_to_ms, is_first_token_event, now_unix_ms, run_compaction,
 };
 pub use secret::SecretString;
 pub use spi::{
-    ApprovalHandler, BoxFuture, BoxStream, CommandArgSpec, Context, ContextInput, CredentialStore,
-    FileSnapshotRecorder, Hook, ModelProvider, ModelStream, PathArgAccess, PathArgSpec,
-    PreparedContext, SessionAlwaysScope, Storage, Tool, ToolCallContext, ToolHookDecision,
-    ToolPolicyMetadata, ToolProgress,
+    ApprovalHandler, BoxFuture, BoxStream, CommandArgSpec, Context, ContextInput, CostCalculator,
+    CredentialStore, FileSnapshotRecorder, Hook, ModelProvider, ModelStream, PathArgAccess,
+    PathArgSpec, PreparedContext, SessionAlwaysScope, Storage, Tool, ToolCallContext,
+    ToolHookDecision, ToolPolicyMetadata, ToolProgress,
 };
 pub use sync::{ignore_cleanup_err, lock_unpoisoned, read_unpoisoned, write_unpoisoned};
 

@@ -144,6 +144,7 @@ async fn in_memory_storage_roundtrip_and_validation_errors() {
                     context_through_seq: None,
                     context_hard_truncated: false,
                     context_compaction_id: None,
+                    cost_micro_usd: None,
                     created_at_ms: 22,
                 }]
             )
@@ -184,6 +185,7 @@ async fn in_memory_storage_roundtrip_and_validation_errors() {
                     context_through_seq: None,
                     context_hard_truncated: false,
                     context_compaction_id: None,
+                    cost_micro_usd: None,
                     created_at_ms: 22,
                 }]
             )

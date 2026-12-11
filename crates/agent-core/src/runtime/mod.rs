@@ -24,7 +24,9 @@ use crate::error::CoreError;
 use crate::ir::{
     AgentEvent, LastStepUsage, Message, ModelResponse, ReasoningConfig, Role, RunResult, StopReason,
 };
-use crate::spi::{ApprovalHandler, BoxFuture, Context, Hook, ModelProvider, Storage, Tool};
+use crate::spi::{
+    ApprovalHandler, BoxFuture, Context, CostCalculator, Hook, ModelProvider, Storage, Tool,
+};
 
 pub use compaction::{CompactionExecutionOutcome, CompactionRunEnv, run_compaction};
 pub use defaults::{NoopStorage, PassThroughContext, now_unix_ms};
@@ -110,6 +112,7 @@ pub struct AgentRuntime {
     context: Arc<dyn Context>,
     hooks: Vec<Arc<dyn Hook>>,
     approval: Option<Arc<dyn ApprovalHandler>>,
+    cost_calculator: Option<Arc<dyn CostCalculator>>,
 }
 
 impl fmt::Debug for AgentRuntime {
@@ -120,6 +123,7 @@ impl fmt::Debug for AgentRuntime {
             .field("tool_count", &self.tools.len())
             .field("hook_count", &self.hooks.len())
             .field("has_approval", &self.approval.is_some())
+            .field("has_cost_calculator", &self.cost_calculator.is_some())
             .finish()
     }
 }
@@ -135,6 +139,7 @@ impl AgentRuntime {
             context: Arc::new(PassThroughContext),
             hooks: Vec::new(),
             approval: None,
+            cost_calculator: None,
         }
     }
 
@@ -170,6 +175,13 @@ impl AgentRuntime {
     #[must_use]
     pub fn with_approval_handler(mut self, approval: Arc<dyn ApprovalHandler>) -> Self {
         self.approval = Some(approval);
+        self
+    }
+
+    /// 注入模型单步与压缩微美元计费器。
+    #[must_use]
+    pub fn with_cost_calculator(mut self, cost_calculator: Arc<dyn CostCalculator>) -> Self {
+        self.cost_calculator = Some(cost_calculator);
         self
     }
 

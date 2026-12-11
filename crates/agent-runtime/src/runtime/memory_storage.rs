@@ -6,7 +6,7 @@ use std::sync::{Arc, RwLock};
 use agent_core::{
     BoxFuture, CompactionRecord, CoreError, FileSnapshotRecord, RunOutcome, SessionRecord, Storage,
     StoredMessage, TraceEntry, TraceToolRecord, TurnOutcomeRecord, read_unpoisoned,
-    write_unpoisoned,
+    sum_recorded_cost_micro_usd, write_unpoisoned,
 };
 
 #[derive(Debug, Default)]
@@ -535,6 +535,57 @@ impl Storage for InMemoryStorage {
             }
             session.updated_at_ms = updated;
             Ok(session.clone())
+        })
+    }
+
+    fn load_session_cost_micro_usd<'a>(
+        &'a self,
+        session_id: &'a str,
+    ) -> BoxFuture<'a, Result<Option<u64>, CoreError>> {
+        Box::pin(async move {
+            validate_non_empty_id("session_id", session_id)?;
+            let guard = read_unpoisoned(&self.inner);
+            let trace_costs = guard
+                .traces
+                .get(session_id)
+                .into_iter()
+                .flatten()
+                .filter_map(|entry| entry.cost_micro_usd);
+            let compaction_costs = guard
+                .compactions
+                .get(session_id)
+                .into_iter()
+                .flatten()
+                .filter_map(|record| record.details.cost_micro_usd);
+            Ok(sum_recorded_cost_micro_usd(
+                trace_costs.chain(compaction_costs),
+            ))
+        })
+    }
+
+    fn load_all_session_costs_micro_usd(
+        &self,
+    ) -> BoxFuture<'_, Result<HashMap<String, u64>, CoreError>> {
+        Box::pin(async move {
+            let guard = read_unpoisoned(&self.inner);
+            let mut totals: HashMap<String, u64> = HashMap::new();
+            for (sid, traces) in &guard.traces {
+                for trace in traces {
+                    if let Some(cost) = trace.cost_micro_usd {
+                        let entry = totals.entry(sid.clone()).or_insert(0);
+                        *entry = entry.saturating_add(cost);
+                    }
+                }
+            }
+            for (sid, compactions) in &guard.compactions {
+                for record in compactions {
+                    if let Some(cost) = record.details.cost_micro_usd {
+                        let entry = totals.entry(sid.clone()).or_insert(0);
+                        *entry = entry.saturating_add(cost);
+                    }
+                }
+            }
+            Ok(totals)
         })
     }
 }

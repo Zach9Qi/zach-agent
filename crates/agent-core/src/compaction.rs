@@ -25,6 +25,9 @@ pub struct CompactionDetails {
     pub tokens_after: u64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub usage: Option<TokenUsage>,
+    /// 本次摘要生成消耗的微美元费用；未配置定价、非模型生成或未记录时为 `None`。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cost_micro_usd: Option<u64>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub read_files: Vec<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]

@@ -286,6 +286,7 @@ describe("T-036 按步文本归并、步头格式化、收尾步判定、审批�
         stepIndex: 0,
         thinkingText: "内存思考",
         text: "内存正文",
+        costMicroUsd: 0,
         error: "Trace 写盘失败",
         toolCalls: [{ toolUseId: "tu-1", toolName: "read_file", arguments: { api_key: "raw" }, status: "completed" }],
         status: "failed",
@@ -297,6 +298,7 @@ describe("T-036 按步文本归并、步头格式化、收尾步判定、审批�
       id: "m-a1:step",
       thinkingText: "磁盘脱敏思考 [REDACTED]",
       text: "磁盘正文",
+      costMicroUsd: 0,
       error: "Trace 写盘失败",
       status: "failed",
     });

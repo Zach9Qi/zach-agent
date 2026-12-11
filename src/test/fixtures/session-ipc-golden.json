@@ -21,6 +21,184 @@
     "updatedAtMs": 1733000010000,
     "isActive": true
   },
+  "sessionSummaryWithCost": {
+    "id": "sess-golden-cost",
+    "title": "计费会话样本",
+    "model": "claude-sonnet-4-5",
+    "createdAtMs": 1733200000000,
+    "updatedAtMs": 1733200200000,
+    "isActive": false,
+    "costMicroUsd": 1250
+  },
+  "sessionDetailWithCost": {
+    "session": {
+      "id": "sess-golden-cost",
+      "title": "计费会话样本",
+      "model": "claude-sonnet-4-5",
+      "createdAtMs": 1733200000000,
+      "updatedAtMs": 1733200200000,
+      "isActive": false,
+      "costMicroUsd": 1250
+    },
+    "messages": [
+      {
+        "id": "m-cost-u1",
+        "role": "user",
+        "content": "汇总费用",
+        "createdAtMs": 1733200000000
+      },
+      {
+        "id": "m-cost-a1",
+        "role": "assistant",
+        "content": "完成步骤 0\n\n完成步骤 1",
+        "createdAtMs": 1733200100000,
+        "status": "completed",
+        "usage": {
+          "inputTokens": 300,
+          "outputTokens": 70
+        },
+        "steps": [
+          {
+            "id": "run-cost:step:0",
+            "stepIndex": 0,
+            "model": "claude-sonnet-4-5",
+            "durationMs": 500,
+            "firstTokenMs": 100,
+            "modelDurationMs": 450,
+            "stopReason": {
+              "kind": "tool_use"
+            },
+            "usage": {
+              "inputTokens": 200,
+              "outputTokens": 40
+            },
+            "costMicroUsd": 700,
+            "text": "完成步骤 0",
+            "toolCalls": [],
+            "status": "completed"
+          },
+          {
+            "id": "run-cost:step:1",
+            "stepIndex": 1,
+            "model": "unknown-unpriced-model",
+            "durationMs": 300,
+            "stopReason": {
+              "kind": "end_turn"
+            },
+            "usage": {
+              "inputTokens": 100,
+              "outputTokens": 30
+            },
+            "text": "完成步骤 1",
+            "toolCalls": [],
+            "status": "completed"
+          }
+        ]
+      }
+    ],
+    "isActive": false,
+    "compactions": [
+      {
+        "id": "cmp-cost-1",
+        "sessionId": "sess-golden-cost",
+        "anchorTurnSeq": 0,
+        "sourceMaxSeq": 1,
+        "firstKeptSeq": 2,
+        "summaryText": "压缩摘要",
+        "triggerKind": "manual",
+        "model": "claude-sonnet-4-5",
+        "tokensBefore": 12000,
+        "tokensAfter": 2000,
+        "usage": {
+          "inputTokens": 150,
+          "outputTokens": 20
+        },
+        "costMicroUsd": 550,
+        "readFiles": [],
+        "modifiedFiles": [],
+        "createdAtMs": 1733200150000
+      }
+    ],
+    "costSummary": {
+      "totalMicroUsd": 1250,
+      "pricedSteps": 1,
+      "unpricedSteps": 1,
+      "pricedCompactions": 1,
+      "unpricedCompactions": 0
+    }
+  },
+  "billedStreamEvents": [
+    {
+      "sessionId": "s1",
+      "runId": "r-bill",
+      "seq": 0,
+      "type": "model_finished",
+      "stepIndex": 0,
+      "model": "claude-sonnet-4-5",
+      "modelDurationMs": 450,
+      "usage": {
+        "inputTokens": 200,
+        "outputTokens": 40
+      },
+      "stopReason": {
+        "kind": "end_turn"
+      },
+      "costMicroUsd": 700
+    },
+    {
+      "sessionId": "s1",
+      "runId": "r-bill",
+      "seq": 1,
+      "type": "step_finished",
+      "stepIndex": 0,
+      "durationMs": 500,
+      "modelDurationMs": 450,
+      "usage": {
+        "inputTokens": 200,
+        "outputTokens": 40
+      },
+      "stopReason": {
+        "kind": "end_turn"
+      },
+      "model": "claude-sonnet-4-5",
+      "costMicroUsd": 700
+    },
+    {
+      "sessionId": "s1",
+      "runId": "r-bill",
+      "seq": 2,
+      "type": "model_finished",
+      "stepIndex": 1,
+      "model": "free-model",
+      "modelDurationMs": 100,
+      "usage": {
+        "inputTokens": 50,
+        "outputTokens": 10
+      },
+      "stopReason": {
+        "kind": "end_turn"
+      },
+      "costMicroUsd": 0
+    },
+    {
+      "sessionId": "s1",
+      "runId": "r-bill",
+      "seq": 3,
+      "type": "step_finished",
+      "stepIndex": 1,
+      "durationMs": 120,
+      "modelDurationMs": 100,
+      "usage": {
+        "inputTokens": 50,
+        "outputTokens": 10
+      },
+      "stopReason": {
+        "kind": "end_turn"
+      },
+      "model": "free-model",
+      "costMicroUsd": 0
+    }
+  ],
   "deleteSessionAck": {
     "deleted": true
   },

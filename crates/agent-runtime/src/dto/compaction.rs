@@ -69,6 +69,8 @@ pub struct SessionCompactionDto {
     pub tokens_after: u64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub usage: Option<TokenUsageDto>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cost_micro_usd: Option<u64>,
     #[serde(default)]
     pub read_files: Vec<String>,
     #[serde(default)]
@@ -94,6 +96,7 @@ impl SessionCompactionDto {
             tokens_before: record.details.tokens_before,
             tokens_after: record.details.tokens_after,
             usage: record.details.usage.map(TokenUsageDto::from),
+            cost_micro_usd: record.details.cost_micro_usd,
             read_files: record.details.read_files.clone(),
             modified_files: record.details.modified_files.clone(),
             focus_prompt: record

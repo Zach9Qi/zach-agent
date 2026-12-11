@@ -5,6 +5,7 @@
 //! `sessions.updated_at_ms` 同步更新的原子性，并在 `append_traces` 与 `record_turn_outcome` 落盘前强制脱敏敏感信息。
 
 mod compactions;
+mod costs;
 mod messages;
 mod redact;
 mod schema;
@@ -16,6 +17,7 @@ mod turn_outcomes;
 #[cfg(test)]
 mod tests;
 
+use std::collections::HashMap;
 use std::fmt;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -29,6 +31,7 @@ use serde_json::Value;
 use tokio::sync::Mutex;
 
 use crate::compactions::{append_compaction_sync, load_compactions_sync, prepare_compaction};
+use crate::costs::{load_all_session_costs_micro_usd_sync, load_session_cost_micro_usd_sync};
 use crate::messages::{append_messages_sync, load_messages_sync, prepare_messages_batch};
 use crate::sessions::{
     create_session_sync, delete_session_sync, get_session_sync, list_sessions_sync,
@@ -398,6 +401,31 @@ impl Storage for SqliteStorage {
             let sid = session_id.to_owned();
             self.run_blocking("rewind_session_to", move |conn| {
                 rewind_session_to_sync(conn, &sid, seq_i64, turn_seq_i64)
+            })
+            .await
+        })
+    }
+
+    fn load_session_cost_micro_usd<'a>(
+        &'a self,
+        session_id: &'a str,
+    ) -> BoxFuture<'a, Result<Option<u64>, CoreError>> {
+        Box::pin(async move {
+            validate_non_empty("session_id", session_id)?;
+            let sid = session_id.to_owned();
+            self.run_blocking("load_session_cost_micro_usd", move |conn| {
+                load_session_cost_micro_usd_sync(conn, &sid)
+            })
+            .await
+        })
+    }
+
+    fn load_all_session_costs_micro_usd(
+        &self,
+    ) -> BoxFuture<'_, Result<HashMap<String, u64>, CoreError>> {
+        Box::pin(async move {
+            self.run_blocking("load_all_session_costs_micro_usd", |conn| {
+                load_all_session_costs_micro_usd_sync(conn)
             })
             .await
         })

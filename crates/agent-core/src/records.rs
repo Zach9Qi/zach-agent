@@ -122,7 +122,18 @@ pub struct TraceEntry {
     /// 本步执行时所基于的最新压缩检查点 ID（ADR-0025 第 2 节）。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub context_compaction_id: Option<String>,
+    /// 本步模型调用的实际费用（微美元）；未配置模型定价或调用在返回用量前失败时为 `None`。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cost_micro_usd: Option<u64>,
     pub created_at_ms: i64,
+}
+
+/// 将多条已定价记录的微美元费用饱和累加；无任何已定价记录时返回 `None`，免费 `$0` 返回 `Some(0)`。
+#[must_use]
+pub fn sum_recorded_cost_micro_usd(costs: impl IntoIterator<Item = u64>) -> Option<u64> {
+    costs.into_iter().fold(None, |acc, cost| {
+        Some(acc.unwrap_or(0).saturating_add(cost))
+    })
 }
 
 /// 内置文件工具变更前的文件原状快照（ADR-0023 第 2 节）。

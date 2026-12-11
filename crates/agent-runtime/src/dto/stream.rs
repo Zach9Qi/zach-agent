@@ -146,6 +146,8 @@ pub enum ChatStreamEvent {
         usage: TokenUsageDto,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         stop_reason: Option<StopReasonDto>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        cost_micro_usd: Option<u64>,
     },
     /// 入参已经 `security_redact::redact_json_value` 脱敏。
     ToolCallStarted {
@@ -199,6 +201,8 @@ pub enum ChatStreamEvent {
         stop_reason: Option<StopReasonDto>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         model: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        cost_micro_usd: Option<u64>,
     },
     /// 实时上下文用量水位更新（每步模型调用前完成裁剪或组装后下发，ADR-0025 第 5 节）。
     ContextStatusUpdated {
@@ -328,6 +332,7 @@ pub fn project_agent_event(event: &AgentEvent) -> Option<ChatStreamEvent> {
             model,
             first_token_ms,
             model_duration_ms,
+            cost_micro_usd,
             ..
         } => Some(ChatStreamEvent::ModelFinished {
             step_index: *step_index,
@@ -337,6 +342,7 @@ pub fn project_agent_event(event: &AgentEvent) -> Option<ChatStreamEvent> {
             model_duration_ms: *model_duration_ms,
             usage: TokenUsageDto::from(response.usage),
             stop_reason: Some(StopReasonDto::from(&response.stop_reason)),
+            cost_micro_usd: *cost_micro_usd,
         }),
         AgentEvent::ModelStream {
             step_index, event, ..
@@ -375,6 +381,7 @@ pub fn project_agent_event(event: &AgentEvent) -> Option<ChatStreamEvent> {
             usage,
             stop_reason,
             model,
+            cost_micro_usd,
             ..
         } => Some(ChatStreamEvent::StepFinished {
             step_index: *step_index,
@@ -384,6 +391,7 @@ pub fn project_agent_event(event: &AgentEvent) -> Option<ChatStreamEvent> {
             usage: TokenUsageDto::from(*usage),
             stop_reason: stop_reason.as_ref().map(StopReasonDto::from),
             model: non_blank_model(model.as_deref()),
+            cost_micro_usd: *cost_micro_usd,
         }),
         AgentEvent::ApprovalRequested { request } => Some(ChatStreamEvent::ApprovalRequested {
             step_index: request.step_index,

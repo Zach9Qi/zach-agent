@@ -14,12 +14,12 @@ use agent_core::{
     AgentEvent, AgentRuntime, BoxFuture, CancelSource, CancelToken, CompactionDetails,
     CompactionExecutionOutcome, CompactionHookContext, CompactionHookDecision, CompactionRecord,
     CompactionRequest, CompactionRunEnv, CompactionTriggerKind, ContentBlock, Context,
-    ContextInput, ContextTelemetry, ContextUsageSource, CoreError, FileSnapshotRecord, Hook,
-    LastStepUsage, Message, ModelProvider, ModelRequest, ModelStream, ModelStreamEvent,
-    NoopStorage, PartialUsage, PreparedContext, ProtocolKind, Role, RunOutcome, SessionRecord,
-    StopReason, Storage, StoredMessage, StreamBlockDelta, StreamBlockKind, TokenUsage, Tool,
-    ToolCallContext, ToolDefinition, ToolOutput, ToolProgress, ToolResultContent, TraceEntry,
-    TurnOutcomeRecord, TurnRequest, lock_unpoisoned, run_compaction,
+    ContextInput, ContextTelemetry, ContextUsageSource, CoreError, CostCalculator,
+    FileSnapshotRecord, Hook, LastStepUsage, Message, ModelProvider, ModelRequest, ModelStream,
+    ModelStreamEvent, NoopStorage, PartialUsage, PreparedContext, ProtocolKind, Role, RunOutcome,
+    SessionRecord, StopReason, Storage, StoredMessage, StreamBlockDelta, StreamBlockKind,
+    TokenUsage, Tool, ToolCallContext, ToolDefinition, ToolOutput, ToolProgress, ToolResultContent,
+    TraceEntry, TurnOutcomeRecord, TurnRequest, lock_unpoisoned, run_compaction,
 };
 use futures_core::Stream;
 use serde_json::json;
@@ -86,6 +86,7 @@ fn sample_record(id: &str, session_id: &str) -> CompactionRecord {
             read_files: Vec::new(),
             modified_files: Vec::new(),
             focus_prompt: None,
+            cost_micro_usd: None,
         },
         created_at_ms: 1_700_000_000_000,
     }
@@ -557,17 +558,29 @@ fn compaction_helper_handles_skip_override_validation_after_hook_and_cancel() {
         after_calls: AtomicUsize::new(0),
     });
     let mut events = Vec::new();
-    let outcome = block_on_timeout(run_compaction(
-        CompactionRunEnv {
-            context: skip_ctx.as_ref(),
-            provider: provider.as_ref(),
-            storage: storage.as_ref(),
-            hooks: &[skip_hook],
-        },
-        make_req(),
+    let run_once = |store: &dyn Storage,
+                    hooks: &[Arc<dyn Hook>],
+                    cancel: &CancelToken,
+                    out: &mut Vec<AgentEvent>| {
+        block_on_timeout(run_compaction(
+            CompactionRunEnv {
+                context: skip_ctx.as_ref(),
+                provider: provider.as_ref(),
+                storage: store,
+                hooks,
+                cost_calculator: None,
+            },
+            make_req(),
+            cancel,
+            &mut |ev| out.push(ev.clone()),
+        ))
+    };
+    let outcome = run_once(
+        storage.as_ref(),
+        &[skip_hook],
         &CancelSource::new().token(),
-        &mut |ev| events.push(ev.clone()),
-    ))
+        &mut events,
+    )
     .expect("Skip 应正常短路");
     assert_eq!(outcome, CompactionExecutionOutcome::NoChange);
     assert_eq!(skip_ctx.compact_calls.load(Ordering::SeqCst), 0);
@@ -583,17 +596,12 @@ fn compaction_helper_handles_skip_override_validation_after_hook_and_cancel() {
         after_calls: Arc::clone(&after_calls),
     })];
     let mut events = Vec::new();
-    let err = block_on_timeout(run_compaction(
-        CompactionRunEnv {
-            context: skip_ctx.as_ref(),
-            provider: provider.as_ref(),
-            storage: storage.as_ref(),
-            hooks: &hooks,
-        },
-        make_req(),
+    let err = run_once(
+        storage.as_ref(),
+        &hooks,
         &CancelSource::new().token(),
-        &mut |ev| events.push(ev.clone()),
-    ))
+        &mut events,
+    )
     .expect_err("非法 Override 必须拒绝落库");
     assert!(matches!(err, CoreError::InvalidInput { .. }));
     assert!(storage.compactions().is_empty());
@@ -611,17 +619,12 @@ fn compaction_helper_handles_skip_override_validation_after_hook_and_cancel() {
         after_calls: Arc::clone(&after_calls),
     })];
     let mut events = Vec::new();
-    let outcome = block_on_timeout(run_compaction(
-        CompactionRunEnv {
-            context: skip_ctx.as_ref(),
-            provider: provider.as_ref(),
-            storage: storage.as_ref(),
-            hooks: &hooks,
-        },
-        make_req(),
+    let outcome = run_once(
+        storage.as_ref(),
+        &hooks,
         &CancelSource::new().token(),
-        &mut |ev| events.push(ev.clone()),
-    ))
+        &mut events,
+    )
     .expect("合法 Override 应落库");
     assert_eq!(
         outcome,
@@ -641,18 +644,8 @@ fn compaction_helper_handles_skip_override_validation_after_hook_and_cancel() {
     let precancel = CancelSource::new();
     precancel.cancel();
     let mut events = Vec::new();
-    let err = block_on_timeout(run_compaction(
-        CompactionRunEnv {
-            context: skip_ctx.as_ref(),
-            provider: provider.as_ref(),
-            storage: &NoopStorage,
-            hooks: &[],
-        },
-        make_req(),
-        &precancel.token(),
-        &mut |ev| events.push(ev.clone()),
-    ))
-    .expect_err("预取消返回 Cancelled");
+    let err = run_once(&NoopStorage, &[], &precancel.token(), &mut events)
+        .expect_err("预取消返回 Cancelled");
     assert!(matches!(err, CoreError::Cancelled));
     assert!(events.is_empty());
 }
@@ -1274,4 +1267,252 @@ fn circuit_breaker_after_two_auto_failures_also_blocks_overflow_recovery() {
             "consecutive_compaction_failures >= 2 必须同步阻止 Path 1 与 Path 2 OverflowRecovery"
         );
     }
+}
+
+struct BillingTestCostCalculator {
+    seen: Mutex<Vec<(String, Option<String>, TokenUsage)>>,
+}
+
+impl BillingTestCostCalculator {
+    fn new() -> Arc<Self> {
+        Arc::new(Self {
+            seen: Mutex::new(Vec::new()),
+        })
+    }
+}
+
+impl CostCalculator for BillingTestCostCalculator {
+    fn calculate_cost_micro_usd(
+        &self,
+        request_model: &str,
+        effective_model: Option<&str>,
+        usage: &TokenUsage,
+    ) -> Option<u64> {
+        lock_unpoisoned(&self.seen).push((
+            request_model.to_owned(),
+            effective_model.map(str::to_owned),
+            *usage,
+        ));
+        match effective_model.unwrap_or(request_model) {
+            "rewritten-model" => Some(usage.input_tokens * 2 + usage.output_tokens * 5),
+            "free-model" => Some(0),
+            _ => None,
+        }
+    }
+}
+
+#[test]
+fn cost_calculator_persists_step_and_compaction_costs_across_completion_and_tool_abort() {
+    struct RewriteModelAndFailToolHook;
+
+    impl Hook for RewriteModelAndFailToolHook {
+        fn before_model<'a>(
+            &'a self,
+            step: u32,
+            request: &'a mut ModelRequest,
+        ) -> BoxFuture<'a, Result<(), CoreError>> {
+            if step == 0 {
+                request.model = "rewritten-model".into();
+            }
+            Box::pin(std::future::ready(Ok(())))
+        }
+    }
+
+    struct FailTool;
+
+    impl Tool for FailTool {
+        fn definition(&self) -> ToolDefinition {
+            ToolDefinition {
+                name: "fail_tool".into(),
+                description: "fail".into(),
+                input_schema: json!({ "type": "object" }),
+                strict: None,
+            }
+        }
+        fn execute(
+            &self,
+            _call: ToolCallContext,
+            _cancel: CancelToken,
+            _progress: ToolProgress,
+        ) -> BoxFuture<'_, Result<ToolOutput, CoreError>> {
+            Box::pin(std::future::ready(Err(CoreError::Internal {
+                message: "tool boom".into(),
+            })))
+        }
+    }
+
+    // 1. Auto-compaction + Path-1 overflow retry + tool completion + tool-phase abort
+    let mut cmp_record = sample_record("cmp-billed", "s-bill");
+    cmp_record.details.trigger_kind = CompactionTriggerKind::Auto;
+    cmp_record.details.model = Some("rewritten-model".into());
+    cmp_record.details.usage = Some(TokenUsage {
+        input_tokens: 100,
+        output_tokens: 20,
+        ..Default::default()
+    });
+    let ctx = MockContext::new(
+        vec![
+            ContextTelemetry {
+                compaction_recommended: true,
+                ..Default::default()
+            },
+            ContextTelemetry::default(),
+            ContextTelemetry::default(),
+        ],
+        vec![Ok(Some(cmp_record))],
+    );
+    let storage = MemoryTestStorage::new(vec![StoredMessage {
+        id: "u0".into(),
+        session_id: "s-bill".into(),
+        seq: 0,
+        message: user_msg("old"),
+        created_at_ms: 1,
+    }]);
+    let calc = BillingTestCostCalculator::new();
+    let provider = QueueProvider::new(vec![
+        // Step 0 先遇到 PreStreamError(overflow) 触发 Path-1? 改为先测 Auto + ToolCall 后 Step 1 FailTool
+        ScriptStep::ToolCall {
+            id: "tc-1".into(),
+            name: "fail_tool".into(),
+            usage: TokenUsage {
+                input_tokens: 300,
+                output_tokens: 40,
+                ..Default::default()
+            },
+        },
+    ]);
+    let runtime = AgentRuntime::new(provider)
+        .with_storage(storage.clone())
+        .with_context(ctx)
+        .with_tools(vec![Arc::new(FailTool)])
+        .with_hooks(vec![Arc::new(RewriteModelAndFailToolHook)])
+        .with_cost_calculator(Arc::clone(&calc) as Arc<dyn CostCalculator>);
+
+    let mut req = TurnRequest::new("s-bill", "original-model", vec![user_msg("go")]);
+    req.auto_compact_enabled = Some(true);
+    let mut events = Vec::new();
+    let _ = block_on_timeout(
+        runtime.run_turn_with_sink(req, CancelSource::new().token(), |e| events.push(e.clone())),
+    )
+    .expect_err("FailTool 应终止运行");
+
+    // 压缩记录必须已落盘带费用（100*2 + 20*5 = 300），且 ContextCompacted 流事件携带同值
+    let compactions = storage.compactions();
+    assert_eq!(compactions.len(), 1);
+    assert_eq!(compactions[0].details.cost_micro_usd, Some(300));
+    assert!(events.iter().any(|e| matches!(
+        e,
+        AgentEvent::ContextCompacted { record, .. } if record.details.cost_micro_usd == Some(300)
+    )));
+
+    // ModelCompleted 后 FailTool 报错中止，aborted TraceEntry 仍须锁存本步已产生的费用（300*2 + 40*5 = 800）
+    let traces = storage.traces();
+    assert_eq!(traces.len(), 1);
+    assert_eq!(traces[0].cost_micro_usd, Some(800));
+    assert!(events.iter().any(|e| matches!(
+        e,
+        AgentEvent::ModelCompleted {
+            cost_micro_usd: Some(800),
+            ..
+        }
+    )));
+    let seen = lock_unpoisoned(&calc.seen);
+    assert_eq!(seen.len(), 2);
+    assert_eq!(seen[0].0, "original-model");
+    assert_eq!(seen[0].1.as_deref(), Some("rewritten-model"));
+    assert_eq!(seen[1].0, "rewritten-model");
+    assert_eq!(seen[1].1.as_deref(), Some("rewritten-model"));
+    drop(seen);
+}
+
+#[test]
+fn cost_calculator_handles_pre_stream_error_free_model_and_retry() {
+    let calc = BillingTestCostCalculator::new();
+
+    // 1. 流式中断于 ModelCompleted 之前：TraceEntry.cost_micro_usd 必须保持 None
+    let storage2 = MemoryTestStorage::new(Vec::new());
+    let runtime2 = AgentRuntime::new(QueueProvider::new(vec![ScriptStep::PreStreamError(
+        CoreError::Provider {
+            message: "auth failed".into(),
+            status_code: Some(401),
+            retryable: false,
+            code: None,
+        },
+    )]))
+    .with_storage(storage2.clone())
+    .with_cost_calculator(Arc::clone(&calc) as Arc<dyn CostCalculator>);
+    let _ = block_on_timeout(runtime2.run_turn(
+        TurnRequest::new("s-pre-err", "free-model", vec![user_msg("hi")]),
+        CancelSource::new().token(),
+    ))
+    .expect_err("401 应失败");
+    assert_eq!(storage2.traces()[0].cost_micro_usd, None);
+
+    // 2. 免费模型（Some(0)）在 StepFinished 与 TraceEntry 中均严格保留 Some(0)
+    let storage3 = MemoryTestStorage::new(Vec::new());
+    let runtime3 = AgentRuntime::new(QueueProvider::new(vec![ScriptStep::Text(
+        "free".into(),
+        TokenUsage {
+            input_tokens: 10,
+            output_tokens: 5,
+            ..Default::default()
+        },
+    )]))
+    .with_storage(storage3.clone())
+    .with_cost_calculator(calc);
+    let mut events3 = Vec::new();
+    block_on_timeout(runtime3.run_turn_with_sink(
+        TurnRequest::new("s-free", "free-model", vec![user_msg("hi")]),
+        CancelSource::new().token(),
+        |e| events3.push(e.clone()),
+    ))
+    .expect("免费模型应完成");
+    assert_eq!(storage3.traces()[0].cost_micro_usd, Some(0));
+    assert!(events3.iter().any(|e| matches!(
+        e,
+        AgentEvent::StepFinished {
+            cost_micro_usd: Some(0),
+            ..
+        }
+    )));
+
+    // 3. PreOutputOverflow 自动压缩并同步重试：Path-1 无实质输出重试后，StepFinished 与 Trace 须锁存重试步费用
+    let storage4 = MemoryTestStorage::new(Vec::new());
+    let ctx4 = MockContext::new(
+        Vec::new(),
+        vec![Ok(Some(sample_record("c-retry", "s-retry")))],
+    );
+    let calc4 = BillingTestCostCalculator::new();
+    let runtime4 = AgentRuntime::new(QueueProvider::new(vec![
+        ScriptStep::PreStreamError(overflow_err()),
+        ScriptStep::Text(
+            "retried-ok".into(),
+            TokenUsage {
+                input_tokens: 15,
+                output_tokens: 20,
+                ..Default::default()
+            },
+        ),
+    ]))
+    .with_storage(storage4.clone())
+    .with_context(ctx4)
+    .with_cost_calculator(calc4);
+    let mut events4 = Vec::new();
+    block_on_timeout(runtime4.run_turn_with_sink(
+        TurnRequest::new("s-retry", "rewritten-model", vec![user_msg("hi")]),
+        CancelSource::new().token(),
+        |e| events4.push(e.clone()),
+    ))
+    .expect("PreOutputOverflow 同步重试应完成");
+    // 预期费用：15*2 + 20*5 = 130
+    assert_eq!(storage4.traces().len(), 1);
+    assert_eq!(storage4.traces()[0].cost_micro_usd, Some(130));
+    assert!(events4.iter().any(|e| matches!(
+        e,
+        AgentEvent::StepFinished {
+            step_index: 0,
+            cost_micro_usd: Some(130),
+            ..
+        }
+    )));
 }

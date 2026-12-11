@@ -10,7 +10,7 @@ use crate::compaction::{
 };
 use crate::error::CoreError;
 use crate::ir::{AgentEvent, ProtocolKind};
-use crate::spi::{Context, Hook, ModelProvider, Storage};
+use crate::spi::{Context, CostCalculator, Hook, ModelProvider, Storage};
 
 use super::AgentRuntime;
 use super::TurnRequest;
@@ -25,6 +25,7 @@ pub struct CompactionRunEnv<'a> {
     pub provider: &'a dyn ModelProvider,
     pub storage: &'a dyn Storage,
     pub hooks: &'a [Arc<dyn Hook>],
+    pub cost_calculator: Option<&'a dyn CostCalculator>,
 }
 
 impl fmt::Debug for CompactionRunEnv<'_> {
@@ -33,6 +34,7 @@ impl fmt::Debug for CompactionRunEnv<'_> {
             .field("provider_id", &self.provider.id())
             .field("protocol", &self.provider.protocol())
             .field("hook_count", &self.hooks.len())
+            .field("has_cost_calculator", &self.cost_calculator.is_some())
             .finish()
     }
 }
@@ -116,6 +118,7 @@ where
     let record = if let Some(record) = override_record {
         record
     } else {
+        let request_model = hook_ctx.model.clone();
         request.model = hook_ctx.model;
         request.latest_compaction = hook_ctx.latest_compaction;
         request.focus_prompt = hook_ctx.focus_prompt;
@@ -127,7 +130,18 @@ where
         )
         .await
         {
-            Ok(Some(record)) => record,
+            Ok(Some(mut record)) => {
+                if let (Some(calc), Some(usage)) =
+                    (env.cost_calculator, record.details.usage.as_ref())
+                {
+                    record.details.cost_micro_usd = calc.calculate_cost_micro_usd(
+                        &request_model,
+                        record.details.model.as_deref(),
+                        usage,
+                    );
+                }
+                record
+            }
             Ok(None) => return Ok(CompactionExecutionOutcome::NoChange),
             Err(err) => {
                 return fail_or_cancel(
@@ -205,6 +219,7 @@ impl AgentRuntime {
                 provider: &*self.provider,
                 storage: &*self.storage,
                 hooks: &self.hooks,
+                cost_calculator: self.cost_calculator.as_deref(),
             },
             request,
             cancel,

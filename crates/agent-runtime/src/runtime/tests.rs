@@ -2245,6 +2245,7 @@ async fn seed_turn_outcomes_parity_session(storage: &dyn Storage, sid: &str) {
                     context_through_seq: None,
                     context_hard_truncated: false,
                     context_compaction_id: None,
+                    cost_micro_usd: None,
                     created_at_ms: 1_300,
                 },
                 TraceEntry {
@@ -2265,6 +2266,7 @@ async fn seed_turn_outcomes_parity_session(storage: &dyn Storage, sid: &str) {
                     context_through_seq: None,
                     context_hard_truncated: false,
                     context_compaction_id: None,
+                    cost_micro_usd: None,
                     created_at_ms: 3_200,
                 },
             ],
@@ -2456,6 +2458,7 @@ async fn in_memory_storage_compactions_validation_redaction_and_rewind_parity() 
                 read_files: Vec::new(),
                 modified_files: Vec::new(),
                 focus_prompt: Some("保留 sk-ant-api03-MEMLEAK01".into()),
+                cost_micro_usd: None,
             },
             created_at_ms: ts,
         }
@@ -2525,4 +2528,398 @@ async fn in_memory_storage_compactions_validation_redaction_and_rewind_parity() 
     ));
     assert!(storage.delete_session("s-cmp").await.unwrap());
     assert!(storage.load_compactions("s-cmp").await.unwrap().is_empty());
+}
+
+#[test]
+fn runtime_cost_calculator_precedence_free_cache_tiers_and_unpriced() {
+    use std::collections::BTreeMap;
+
+    use agent_core::{CostCalculator, ProtocolKind, TokenUsage};
+
+    use super::cost_support::RuntimeCostCalculator;
+    use crate::model_catalog::{calculate_step_cost_micro_usd, embedded_catalog};
+    use crate::model_overrides::{FlatModelPricingConfig, ModelOverrideConfig};
+
+    let (catalog_model, catalog_spec) = embedded_catalog()
+        .catalog()
+        .presets
+        .get("anthropic")
+        .expect("anthropic 目录存在")
+        .iter()
+        .find(|(_, spec)| spec.pricing.is_some())
+        .expect("anthropic 目录至少含 1 个带定价模型");
+    let catalog_pricing = catalog_spec.pricing.as_ref().unwrap();
+
+    let mut overrides = BTreeMap::new();
+    overrides.insert(
+        "custom-alias".to_owned(),
+        ModelOverrideConfig {
+            display_name: None,
+            context_window: None,
+            max_output_tokens: None,
+            pricing: Some(FlatModelPricingConfig {
+                input_per_million: 10.0,
+                output_per_million: 20.0,
+                cache_read_per_million: Some(1.0),
+                cache_write_per_million: Some(5.0),
+            }),
+        },
+    );
+    overrides.insert(
+        "eff-only".to_owned(),
+        ModelOverrideConfig {
+            display_name: None,
+            context_window: None,
+            max_output_tokens: None,
+            pricing: Some(FlatModelPricingConfig {
+                input_per_million: 2.0,
+                output_per_million: 4.0,
+                cache_read_per_million: None,
+                cache_write_per_million: None,
+            }),
+        },
+    );
+    overrides.insert(
+        "free-tier-model".to_owned(),
+        ModelOverrideConfig {
+            display_name: None,
+            context_window: None,
+            max_output_tokens: None,
+            pricing: Some(FlatModelPricingConfig {
+                input_per_million: 0.0,
+                output_per_million: 0.0,
+                cache_read_per_million: None,
+                cache_write_per_million: None,
+            }),
+        },
+    );
+    overrides.insert(
+        catalog_model.clone(),
+        ModelOverrideConfig {
+            display_name: Some("只覆写窗口".into()),
+            context_window: Some(128_000),
+            max_output_tokens: None,
+            pricing: None,
+        },
+    );
+
+    let calc = RuntimeCostCalculator::new(
+        ProviderPresetIdDto::Anthropic,
+        ProtocolKind::AnthropicMessages,
+        overrides,
+    );
+
+    // 1. L1 request_model 覆写（custom-alias）即使上游返回目录中存在的真实模型，仍优先取 L1 定价；
+    //    且 input_tokens 已含 cache_read + cache_creation：
+    //    uncached = 1000 - 400 - 100 = 500; cost = 500*10 + 400*1 + 100*5 + 50*20 = 6900
+    let usage_with_cache = TokenUsage {
+        input_tokens: 1_000,
+        output_tokens: 50,
+        cache_read_tokens: Some(400),
+        cache_creation_tokens: Some(100),
+        reasoning_tokens: Some(10),
+        total_tokens: Some(1_050),
+    };
+    assert_eq!(
+        calc.calculate_cost_micro_usd("custom-alias", Some(catalog_model), &usage_with_cache),
+        Some(6_900)
+    );
+
+    // 2. effective_model 自身有 L1 定价时优先于 request_model L1/目录（如 before_model/上游路由到 eff-only）
+    assert_eq!(
+        calc.calculate_cost_micro_usd(
+            "custom-alias",
+            Some("eff-only"),
+            &TokenUsage {
+                input_tokens: 100,
+                output_tokens: 50,
+                ..TokenUsage::default()
+            }
+        ),
+        Some(400)
+    );
+
+    // 3. 免费 $0 模型返回 Some(0)，严格区分于未知模型的 None
+    assert_eq!(
+        calc.calculate_cost_micro_usd("free-tier-model", None, &usage_with_cache),
+        Some(0)
+    );
+    assert_eq!(
+        calc.calculate_cost_micro_usd("unknown-no-catalog-model", Some("  "), &usage_with_cache),
+        None
+    );
+
+    // 4. 仅覆写 context_window 的 L1（pricing=None）继续沿用目录 L2/L3 单价，并与 calculate_step_cost_micro_usd 精确一致
+    let expected_catalog = calculate_step_cost_micro_usd(catalog_pricing, &usage_with_cache);
+    assert!(expected_catalog.is_some());
+    assert_eq!(
+        calc.calculate_cost_micro_usd(catalog_model, Some(catalog_model), &usage_with_cache),
+        expected_catalog
+    );
+
+    // 5. 纯目录回退（无 L1 定价覆写）：
+    // (a) request_model 命中目录且 effective_model 为未入目录内部部署名时，回退 request_model 目录单价
+    // (b) request_model 为未配置覆写的新别名且 effective_model 命中目录时，命中 effective_model 目录单价
+    let calc_no_override = RuntimeCostCalculator::new(
+        ProviderPresetIdDto::Anthropic,
+        ProtocolKind::AnthropicMessages,
+        BTreeMap::new(),
+    );
+    assert_eq!(
+        calc_no_override.calculate_cost_micro_usd(
+            catalog_model,
+            Some("internal-deploy-unknown"),
+            &usage_with_cache,
+        ),
+        expected_catalog
+    );
+    assert_eq!(
+        calc_no_override.calculate_cost_micro_usd(
+            "unconfigured-alias",
+            Some(catalog_model),
+            &usage_with_cache,
+        ),
+        expected_catalog
+    );
+}
+
+#[test]
+fn session_projection_compaction_only_cost_summary_and_unpriced_compactions() {
+    use agent_core::{CompactionDetails, CompactionRecord, CompactionTriggerKind, TokenUsage};
+
+    use crate::dto::SessionCostSummaryDto;
+    use crate::session_projection::project_session_detail_with_context;
+
+    let session = SessionRecord {
+        id: "s-cmp-proj".into(),
+        title: "仅压缩计费投影".into(),
+        model: Some("claude-sonnet-4-5".into()),
+        workspace_root: None,
+        created_at_ms: 1_000,
+        updated_at_ms: 2_000,
+    };
+    let mk_cmp = |id: &str, cost: Option<u64>, with_usage: bool| CompactionRecord {
+        id: id.into(),
+        session_id: "s-cmp-proj".into(),
+        anchor_turn_seq: 0,
+        source_max_seq: 1,
+        first_kept_seq: 2,
+        summary_text: "摘要".into(),
+        details: CompactionDetails {
+            trigger_kind: CompactionTriggerKind::Manual,
+            model: Some("claude-sonnet-4-5".into()),
+            tokens_before: 10_000,
+            tokens_after: 2_000,
+            usage: with_usage.then_some(TokenUsage {
+                input_tokens: 100,
+                output_tokens: 20,
+                ..TokenUsage::default()
+            }),
+            cost_micro_usd: cost,
+            read_files: Vec::new(),
+            modified_files: Vec::new(),
+            focus_prompt: None,
+        },
+        created_at_ms: 1_500,
+    };
+
+    // 1. 无步骤，仅 1 条压缩带收费（550）：必须输出 costSummary（pricedSteps=0, pricedCompactions=1）与 session.costMicroUsd
+    let detail_paid = project_session_detail_with_context(
+        session.clone(),
+        &[],
+        &[],
+        &[],
+        std::slice::from_ref(&mk_cmp("c-paid", Some(550), true)),
+        None,
+        false,
+    );
+    assert_eq!(detail_paid.session.cost_micro_usd, Some(550));
+    assert_eq!(
+        detail_paid.cost_summary,
+        Some(SessionCostSummaryDto {
+            total_micro_usd: 550,
+            priced_steps: 0,
+            unpriced_steps: 0,
+            priced_compactions: 1,
+            unpriced_compactions: 0,
+        })
+    );
+
+    // 2. 仅 1 条 $0 免费压缩：保留 Some(0)，不退化为 None
+    let detail_free = project_session_detail_with_context(
+        session.clone(),
+        &[],
+        &[],
+        &[],
+        std::slice::from_ref(&mk_cmp("c-free", Some(0), true)),
+        None,
+        false,
+    );
+    assert_eq!(detail_free.session.cost_micro_usd, Some(0));
+    assert_eq!(
+        detail_free.cost_summary,
+        Some(SessionCostSummaryDto {
+            total_micro_usd: 0,
+            priced_steps: 0,
+            unpriced_steps: 0,
+            priced_compactions: 1,
+            unpriced_compactions: 0,
+        })
+    );
+
+    // 3. 混合已定价压缩 + usage=Some 无费用压缩（计入 unpriced_compactions） + usage=None 非模型压缩（不计入）
+    let detail_mixed = project_session_detail_with_context(
+        session.clone(),
+        &[],
+        &[],
+        &[],
+        &[
+            mk_cmp("c-paid", Some(550), true),
+            mk_cmp("c-unpriced-model", None, true),
+            mk_cmp("c-non-model", None, false),
+        ],
+        None,
+        false,
+    );
+    assert_eq!(detail_mixed.session.cost_micro_usd, Some(550));
+    assert_eq!(
+        detail_mixed.cost_summary,
+        Some(SessionCostSummaryDto {
+            total_micro_usd: 550,
+            priced_steps: 0,
+            unpriced_steps: 0,
+            priced_compactions: 1,
+            unpriced_compactions: 1,
+        })
+    );
+
+    // 4. 全未定价压缩（即使含 usage=Some）无任何已定价记录时，仍返回 None
+    let detail_unpriced_only = project_session_detail_with_context(
+        session,
+        &[],
+        &[],
+        &[],
+        std::slice::from_ref(&mk_cmp("c-only-unpriced", None, true)),
+        None,
+        false,
+    );
+    assert_eq!(detail_unpriced_only.session.cost_micro_usd, None);
+    assert_eq!(detail_unpriced_only.cost_summary, None);
+}
+
+#[tokio::test]
+async fn in_memory_storage_cost_queries_distinguish_none_zero_and_rewind_parity() {
+    use agent_core::{
+        CompactionDetails, CompactionRecord, CompactionTriggerKind, StopReason, TokenUsage,
+        TraceStepStatus,
+    };
+
+    use crate::InMemoryStorage;
+
+    let storage = InMemoryStorage::new();
+    let create = |id: &str| SessionRecord {
+        id: id.into(),
+        title: id.into(),
+        model: None,
+        workspace_root: None,
+        created_at_ms: 100,
+        updated_at_ms: 100,
+    };
+    storage.create_session(create("s-none")).await.unwrap();
+    storage.create_session(create("s-zero")).await.unwrap();
+    storage.create_session(create("s-sum")).await.unwrap();
+
+    let mk_trace = |sid: &str, id: &str, turn_seq: u64, cost: Option<u64>, ts: i64| TraceEntry {
+        id: id.into(),
+        session_id: sid.into(),
+        run_id: format!("run-{turn_seq}"),
+        turn_seq,
+        step_index: 0,
+        status: TraceStepStatus::Completed,
+        error: None,
+        model: Some("m".into()),
+        duration_ms: 10,
+        first_token_ms: None,
+        model_duration_ms: None,
+        stop_reason: Some(StopReason::EndTurn),
+        usage: TokenUsage::default(),
+        tool_calls: Vec::new(),
+        context_through_seq: None,
+        context_hard_truncated: false,
+        context_compaction_id: None,
+        cost_micro_usd: cost,
+        created_at_ms: ts,
+    };
+    storage
+        .append_traces("s-none", &[mk_trace("s-none", "t-none", 0, None, 200)])
+        .await
+        .unwrap();
+    storage
+        .append_traces("s-zero", &[mk_trace("s-zero", "t-zero", 0, Some(0), 200)])
+        .await
+        .unwrap();
+    storage
+        .append_traces(
+            "s-sum",
+            &[
+                mk_trace("s-sum", "t-1", 0, Some(1_200), 200),
+                mk_trace("s-sum", "t-2", 2, Some(800), 300),
+            ],
+        )
+        .await
+        .unwrap();
+    storage
+        .append_compaction(&CompactionRecord {
+            id: "c-sum".into(),
+            session_id: "s-sum".into(),
+            anchor_turn_seq: 1,
+            source_max_seq: 1,
+            first_kept_seq: 2,
+            summary_text: "ok".into(),
+            details: CompactionDetails {
+                trigger_kind: CompactionTriggerKind::Auto,
+                model: Some("m".into()),
+                tokens_before: 1000,
+                tokens_after: 100,
+                usage: None,
+                cost_micro_usd: Some(500),
+                read_files: Vec::new(),
+                modified_files: Vec::new(),
+                focus_prompt: None,
+            },
+            created_at_ms: 250,
+        })
+        .await
+        .unwrap();
+
+    assert_eq!(
+        storage.load_session_cost_micro_usd("s-none").await.unwrap(),
+        None
+    );
+    assert_eq!(
+        storage.load_session_cost_micro_usd("s-zero").await.unwrap(),
+        Some(0)
+    );
+    assert_eq!(
+        storage.load_session_cost_micro_usd("s-sum").await.unwrap(),
+        Some(2_500)
+    );
+
+    let all = storage.load_all_session_costs_micro_usd().await.unwrap();
+    assert!(!all.contains_key("s-none"));
+    assert_eq!(all.get("s-zero"), Some(&0));
+    assert_eq!(all.get("s-sum"), Some(&2_500));
+
+    // rewind 截断 turn_seq >= 1 后仅保留 t-1 (1200)
+    storage.rewind_session_to("s-sum", 2, 1).await.unwrap();
+    assert_eq!(
+        storage.load_session_cost_micro_usd("s-sum").await.unwrap(),
+        Some(1_200)
+    );
+    // rewind 截断 turn_seq >= 0 后无任何计费记录，退回 None
+    storage.rewind_session_to("s-sum", 0, 0).await.unwrap();
+    assert_eq!(
+        storage.load_session_cost_micro_usd("s-sum").await.unwrap(),
+        None
+    );
 }

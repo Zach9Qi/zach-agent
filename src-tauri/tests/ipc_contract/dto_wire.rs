@@ -517,6 +517,7 @@ fn chat_stream_envelope_serializes_lifecycle_and_step_variants_with_snake_tags_a
                     model_duration_ms: 950,
                     usage: sample_usage,
                     stop_reason: Some(StopReasonDto::EndTurn),
+                    cost_micro_usd: None,
                 },
             ),
             json!({
@@ -543,6 +544,7 @@ fn chat_stream_envelope_serializes_lifecycle_and_step_variants_with_snake_tags_a
                     usage: sample_usage,
                     stop_reason: Some(StopReasonDto::EndTurn),
                     model: Some("claude-sonnet-4-5".into()),
+                    cost_micro_usd: None,
                 },
             ),
             json!({

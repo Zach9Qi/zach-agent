@@ -8,6 +8,7 @@
 mod approval_flow;
 mod compact_ops;
 mod context_support;
+mod cost_support;
 mod memory_storage;
 mod model_probe;
 mod model_sync;

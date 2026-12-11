@@ -35,6 +35,7 @@ fn make_golden_compaction_record() -> CompactionRecord {
             read_files: vec!["crates/agent-core/src/lib.rs".into()],
             modified_files: vec!["crates/agent-runtime/src/runtime/compact_ops.rs".into()],
             focus_prompt: Some("保留接口契约与未完成验证".into()),
+            cost_micro_usd: None,
         },
         created_at_ms: 1_733_100_060_000,
     }
@@ -244,6 +245,7 @@ fn compaction_stream_events_align_with_golden_and_redact_secrets() {
             tokens_before: 100,
             tokens_after: 20,
             usage: None,
+            cost_micro_usd: None,
             read_files: vec![],
             modified_files: vec![],
             focus_prompt: Some("focus Bearer tok_focus_333".into()),

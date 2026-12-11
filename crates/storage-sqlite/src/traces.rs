@@ -30,6 +30,7 @@ struct PreparedTraceRow {
     context_through_seq: Option<i64>,
     context_hard_truncated: i64,
     context_compaction_id: Option<String>,
+    cost_micro_usd: Option<i64>,
 }
 
 struct RawTraceRow {
@@ -56,6 +57,7 @@ struct RawTraceRow {
     context_through_seq: Option<i64>,
     context_hard_truncated: i64,
     context_compaction_id: Option<String>,
+    cost_micro_usd: Option<i64>,
 }
 
 pub(crate) fn validate_traces_batch(
@@ -89,6 +91,7 @@ pub(crate) fn validate_traces_batch(
         let _ = opt_u64_to_i64("trace.usage.reasoning_tokens", entry.usage.reasoning_tokens)?;
         let _ = opt_u64_to_i64("trace.usage.total_tokens", entry.usage.total_tokens)?;
         let _ = opt_u64_to_i64("trace.context_through_seq", entry.context_through_seq)?;
+        let _ = opt_u64_to_i64("trace.cost_micro_usd", entry.cost_micro_usd)?;
         for call in &entry.tool_calls {
             let _ = u64_to_i64("trace.tool_calls.duration_ms", call.duration_ms)?;
         }
@@ -152,6 +155,7 @@ fn prepare_traces_batch(entries: &[TraceEntry]) -> Result<Vec<PreparedTraceRow>,
             )?,
             context_hard_truncated: i64::from(entry.context_hard_truncated),
             context_compaction_id: entry.context_compaction_id.clone(),
+            cost_micro_usd: opt_u64_to_i64("trace.cost_micro_usd", entry.cost_micro_usd)?,
         });
     }
     Ok(prepared)
@@ -185,10 +189,11 @@ pub(crate) fn append_traces_sync(
                     input_tokens, output_tokens, cache_read_tokens, cache_creation_tokens,
                     reasoning_tokens, total_tokens, tool_calls_json, created_at_ms,
                     turn_seq, run_id, status, error, first_token_ms, model_duration_ms,
-                    context_through_seq, context_hard_truncated, context_compaction_id
+                    context_through_seq, context_hard_truncated, context_compaction_id,
+                    cost_micro_usd
                  ) VALUES (
                     ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14,
-                    ?15, ?16, ?17, ?18, ?19, ?20, ?21, ?22, ?23
+                    ?15, ?16, ?17, ?18, ?19, ?20, ?21, ?22, ?23, ?24
                  )",
             )
             .map_err(|err| CoreError::Storage {
@@ -221,6 +226,7 @@ pub(crate) fn append_traces_sync(
                     item.context_through_seq,
                     item.context_hard_truncated,
                     item.context_compaction_id,
+                    item.cost_micro_usd,
                 ])
                 .map_err(|err| CoreError::Storage {
                     message: format!("写入 Trace `{}` 失败: {err}", item.id),
@@ -263,7 +269,7 @@ pub(crate) fn load_traces_sync(
                 input_tokens, output_tokens, cache_read_tokens, cache_creation_tokens,
                 reasoning_tokens, total_tokens, tool_calls_json, created_at_ms,
                 turn_seq, run_id, status, error, first_token_ms, model_duration_ms,
-                context_through_seq, context_hard_truncated, context_compaction_id
+                context_through_seq, context_hard_truncated, context_compaction_id, cost_micro_usd
              FROM traces
              WHERE session_id = ?1
              ORDER BY turn_seq ASC, step_index ASC, created_at_ms ASC, id ASC",
@@ -297,6 +303,7 @@ pub(crate) fn load_traces_sync(
                 context_through_seq: row.get(20)?,
                 context_hard_truncated: row.get(21)?,
                 context_compaction_id: row.get(22)?,
+                cost_micro_usd: row.get(23)?,
             })
         })
         .map_err(|err| CoreError::Storage {
@@ -367,6 +374,10 @@ fn decode_trace_row(raw: RawTraceRow) -> Result<TraceEntry, CoreError> {
         .context_through_seq
         .map(|v| i64_to_u64("traces.context_through_seq", v))
         .transpose()?;
+    let cost_micro_usd = raw
+        .cost_micro_usd
+        .map(|v| i64_to_u64("traces.cost_micro_usd", v))
+        .transpose()?;
     let context_hard_truncated = match raw.context_hard_truncated {
         0 => false,
         1 => true,
@@ -397,6 +408,7 @@ fn decode_trace_row(raw: RawTraceRow) -> Result<TraceEntry, CoreError> {
         context_through_seq,
         context_hard_truncated,
         context_compaction_id: raw.context_compaction_id,
+        cost_micro_usd,
         created_at_ms: raw.created_at_ms,
     })
 }

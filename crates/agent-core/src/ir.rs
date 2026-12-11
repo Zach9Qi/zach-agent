@@ -466,6 +466,9 @@ pub enum AgentEvent {
         /// 纯模型请求与流式生成总耗时（毫秒，扣除上下文准备、Hook、工具执行与人工审批等待）。
         #[serde(default)]
         model_duration_ms: u64,
+        /// 本次模型响应的实际费用（微美元）；未配置模型定价时为 `None`。
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        cost_micro_usd: Option<u64>,
     },
     ToolCallStarted {
         session_id: String,
@@ -517,6 +520,9 @@ pub enum AgentEvent {
         stop_reason: Option<StopReason>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         model: Option<String>,
+        /// 本步模型调用的实际费用（微美元）；未配置模型定价或调用未完成时为 `None`。
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        cost_micro_usd: Option<u64>,
     },
     /// 步前上下文水位与遥测状态更新（ADR-0025 第 2 节）。
     ContextStatusUpdated {
