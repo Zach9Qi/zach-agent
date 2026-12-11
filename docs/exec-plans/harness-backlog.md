@@ -9,8 +9,10 @@ updated: 2026-12-11
 
 每条写清：现象（附 PR、CI 运行或命令输出里的证据）、建议的机械化方案，以及**替换/删除什么**（写不出来默认只记录不实施）。同一问题出现两次以上才值得改 harness。
 
-已修复条目归档于 [completed/harness-changelog.md](completed/harness-changelog.md)（下一可用编号：`H-058`）。
+已修复条目归档于 [completed/harness-changelog.md](completed/harness-changelog.md)（下一可用编号：`H-060`）。
 
 | 编号 | 现象 | 证据 | 建议 | 替换/删除 | 状态 |
 |---|---|---|---|---|---|
 | H-057 | `frontend-hygiene.test.ts` 的 `scanDeadExports` 仅追踪文件级 `import` 绑定，若把未消费的服务导出收拢到 Hook 返回对象属性中（且全仓无调用点读取该属性），不会触发死导出告警 | T-089 第 1 轮独立审查 `minor` / `gate_gap`（`src/app/hooks/use-workbench-controller.ts:228` 预挂 `terminalActions` 返回属性） | 在 `frontend-hygiene.test.ts` 扩展返回对象字段引用检查或服务层实调点守卫，识别仅被重包进未读 Hook 字段的间接保活导出（如后续再次出现同类预挂模式时实施） | 无（纯增量守卫；先记录，出现 2 次以上再实施） | 待观察 |
+| H-058 | `src-tauri/tests/ipc_contract/acl.rs` 对 34 项应用命令做了全量正/负向 ACL 遍历，但对 `EXPECTED_WINDOW_PERMISSIONS` 里的窗口/WebView 插件指令只做手写抽检，新增核心权限容易漏补运行期 ACL 集成测试 | `fix/window-resize-black-bar` 首轮审查 `major` / `gate_gap`（新增 `core:window:allow-set-background-color` 与 `core:webview:allow-set-webview-background-color` 时初版漏补 `acl.rs`） | 在 `acl.rs` 维护与 `config_contract.rs` 同步的窗口/WebView 可调用指令清单，新增权限时强制遍历验证 main 本地源放行与辅助窗口/远端 Origin 拒绝 | 替换 `acl.rs` 中零散手写的单条 `plugin:window|*` 断言 | 待观察 |
+| H-059 | 给既有异步 Hook 补加 `setTimeout` 防抖后，原有使用真实时钟与 `waitFor` 的在途串行合并/卸载清理用例可能碰巧等满真实防抖窗口而继续通过，掩盖分支未命中问题 | `fix/window-resize-black-bar` 首轮审查 `major` / `gate_gap`（`WindowChrome.test.tsx:127,171` 在引入 80ms 防抖后未命中 `pending=true` 与 `clearResizeTimer()`） | 约定或通过审查清单/测试助手要求涉及 `setTimeout` 防抖/节流的 Hook 单测统一使用 `vi.useFakeTimers()` 推进虚拟时间断言分支 | 无（待同类防抖 Hook 再次出现时纳入静态或评审清单约束） | 待观察 |
