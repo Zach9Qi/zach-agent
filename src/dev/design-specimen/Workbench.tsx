@@ -1,6 +1,7 @@
 import { BookOpen, ChartColumn, Ellipsis, PanelLeft, Puzzle, Settings, SquarePen, Terminal } from "lucide-react";
 import { useState } from "react";
 
+import { cn } from "@/lib/cn";
 import { Button } from "@/lib/ui/button";
 import { ListRow } from "@/lib/ui/list-row";
 
@@ -10,24 +11,10 @@ import { SESSION_GROUPS } from "./demo-data";
 
 const ICON = { size: 16, strokeWidth: 1.6, "aria-hidden": true } as const;
 
-function Sidebar({ current, onSelect, onCollapse }: { current: string; onSelect: (id: string) => void; onCollapse: () => void }) {
+function Sidebar({ current, onSelect }: { current: string; onSelect: (id: string) => void }) {
   return (
-    <nav aria-label="侧栏" className="flex w-[248px] shrink-0 flex-col bg-surface-sidebar">
-      <div data-tauri-drag-region className="flex h-11 shrink-0 items-center gap-2 pr-2 pl-3">
-        <span className="pointer-events-none inline-flex min-w-0 flex-1 items-center gap-2">
-          <span
-            aria-hidden
-            className="inline-flex size-5 shrink-0 items-center justify-center rounded-xs border border-accent-border bg-accent-tint text-accent"
-          >
-            <Terminal size={12} strokeWidth={1.9} />
-          </span>
-          <span className="truncate text-ui font-semibold text-fg">zach-agent</span>
-        </span>
-        <Button aria-label="收起侧栏" className="size-7 shrink-0" onClick={onCollapse}>
-          <PanelLeft {...ICON} />
-        </Button>
-      </div>
-      <div className="px-2.5 pb-2">
+    <nav aria-label="侧栏" className="flex w-[220px] shrink-0 flex-col bg-surface-sidebar">
+      <div className="px-2.5 pt-0.5 pb-2">
         <ListRow
           icon={<SquarePen size={15} strokeWidth={1.7} aria-hidden className="shrink-0 text-fg-secondary" />}
           label="新建会话"
@@ -48,7 +35,7 @@ function Sidebar({ current, onSelect, onCollapse }: { current: string; onSelect:
           </section>
         ))}
       </div>
-      <div className="border-t border-hairline p-2">
+      <div className="border-t border-hairline px-2 py-1.5">
         <ListRow icon={<BookOpen {...ICON} />} label="知识库" />
         <ListRow icon={<Puzzle {...ICON} />} label="插件" />
         <ListRow icon={<ChartColumn {...ICON} />} label="用量与审计" />
@@ -58,37 +45,59 @@ function Sidebar({ current, onSelect, onCollapse }: { current: string; onSelect:
   );
 }
 
-// 通顶双栏工作台实景（patterns.md 第 1、2 节）。浏览器预览里不渲染窗口控制按钮，避免出现失效按钮。
+// 统一 40px 底座顶栏与等高圆角嵌面工作台实景（patterns.md 第 1、2 节）。浏览器预览里不渲染窗口控制按钮。
 export function Workbench() {
   const [collapsed, setCollapsed] = useState(false);
   const [current, setCurrent] = useState("s1");
   const title = SESSION_GROUPS.flatMap((g) => g.sessions).find((s) => s.id === current)?.title ?? "";
 
   return (
-    <div className="flex h-[calc(100vh-44px)] min-h-[600px] border-y border-hairline bg-surface-sidebar">
-      {!collapsed && <Sidebar current={current} onSelect={setCurrent} onCollapse={() => setCollapsed(true)} />}
-      <div className="flex min-w-0 flex-1 flex-col overflow-hidden bg-surface-canvas shadow-sheet">
-        <header className="flex h-11 shrink-0 items-center gap-2 border-b border-hairline px-3">
-          {collapsed && (
-            <Button aria-label="展开侧栏" className="size-7" onClick={() => setCollapsed(false)}>
-              <PanelLeft {...ICON} />
-            </Button>
+    <div className="flex h-[calc(100vh-44px)] min-h-[600px] flex-col border-y border-hairline bg-surface-sidebar">
+      <header data-tauri-drag-region className="flex h-10 shrink-0 items-center bg-surface-sidebar pr-2.5 select-none">
+        <div
+          data-tauri-drag-region
+          className={cn(
+            "flex h-full shrink-0 items-center gap-2 pl-3",
+            collapsed ? "pr-1.5" : "w-[220px] justify-between pr-2",
           )}
-          <h2 className="min-w-0 flex-1 truncate text-ui font-medium text-fg">{title}</h2>
-          <Button aria-label="更多操作" className="size-7">
-            <Ellipsis {...ICON} />
-          </Button>
-        </header>
-        <div className="relative min-h-0 flex-1 overflow-y-auto">
-          <Conversation />
-          {/* T-044：停靠层整宽 + composer-fade 遮挡，与 patterns.md 第 6 节一致。 */}
-          <div className="sticky bottom-0 z-10 w-full">
-            <div
+        >
+          <span className="pointer-events-none inline-flex min-w-0 items-center gap-2">
+            <span
               aria-hidden
-              className="composer-fade pointer-events-none absolute inset-x-0 -top-8 bottom-0"
-            />
-            <div className="relative mx-auto w-full max-w-[1000px] px-6 pt-2 pb-4">
-              <Composer />
+              className="inline-flex size-5 shrink-0 items-center justify-center rounded-xs border border-accent-border bg-accent-tint text-accent"
+            >
+              <Terminal size={12} strokeWidth={1.9} />
+            </span>
+            <span className="truncate text-ui font-semibold text-fg">zach-agent</span>
+          </span>
+          <Button aria-label={collapsed ? "展开侧栏" : "收起侧栏"} className="size-7 shrink-0" onClick={() => setCollapsed((v) => !v)}>
+            <PanelLeft {...ICON} />
+          </Button>
+        </div>
+        {collapsed && <span aria-hidden className="pointer-events-none mr-2 h-3.5 w-px shrink-0 bg-hairline" />}
+        <h2 data-tauri-drag-region className={cn("min-w-0 flex-1 truncate text-ui font-medium text-fg", !collapsed && "pl-1")}>
+          {title}
+        </h2>
+        <Button aria-label="更多操作" className="size-7 shrink-0">
+          <Ellipsis {...ICON} />
+        </Button>
+      </header>
+      <div className="flex min-h-0 flex-1 overflow-hidden">
+        {!collapsed && <Sidebar current={current} onSelect={setCurrent} />}
+        <div className={cn("flex min-h-0 min-w-0 flex-1 pr-1.5 pb-1.5", collapsed && "pl-1.5")}>
+          <div className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden rounded-sm bg-surface-canvas shadow-sheet">
+            <div className="relative min-h-0 flex-1 overflow-y-auto">
+              <Conversation />
+              {/* T-044：停靠层整宽 + composer-fade 遮挡，与 patterns.md 第 6 节一致。 */}
+              <div className="sticky bottom-0 z-10 w-full">
+                <div
+                  aria-hidden
+                  className="composer-fade pointer-events-none absolute inset-x-0 -top-8 bottom-0"
+                />
+                <div className="relative mx-auto w-full max-w-[1000px] px-6 pt-2 pb-4">
+                  <Composer />
+                </div>
+              </div>
             </div>
           </div>
         </div>

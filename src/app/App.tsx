@@ -16,6 +16,7 @@ import { workspaceBasename } from "@/lib/workspace-path";
 import type { TimelineTerminalLink, TimelineTerminalLinkState } from "@/types/ui-chat";
 import type { RightPaneModuleId } from "@/types/ui-navigation";
 
+import { extractTerminalCommandLabels } from "./hooks/session-helpers";
 import { useWorkbenchController } from "./hooks/use-workbench-controller";
 
 // 生产构建里 import.meta.env.DEV 被替换成 false，整个三元连同动态 import 一起作为死代码删除，
@@ -88,7 +89,6 @@ function WorkbenchShell() {
     currentCompactionNotice,
     setView,
     setSettingsTab,
-    setSidebarCollapsed,
     handleThemeChange,
     openSettings,
     handleNewSession,
@@ -122,11 +122,17 @@ function WorkbenchShell() {
     handleResize,
   } = terminals;
 
+  const terminalCommandLabels = useMemo(
+    () => extractTerminalCommandLabels(chatSessions.currentMessages),
+    [chatSessions.currentMessages],
+  );
+
   const terminalPaneState = useMemo(
     () => ({
       allTerminals,
       visibleTerminalIds,
       activeTerminalId,
+      workspaceRoot: workspace.currentWorkspaceRoot,
       clearSignals,
       focusSignals,
       creating: terminalCreating,
@@ -140,6 +146,7 @@ function WorkbenchShell() {
       terminalCreating,
       terminalError,
       visibleTerminalIds,
+      workspace.currentWorkspaceRoot,
     ],
   );
 
@@ -198,11 +205,14 @@ function WorkbenchShell() {
       {
         id: "terminal",
         label: "终端",
+        surface: "terminal",
         headerContent: (
           <TerminalHeader
             isDesktop={isDesktop}
             terminals={visibleTerminals}
             activeTerminalId={activeTerminalId}
+            workspaceRoot={workspace.currentWorkspaceRoot}
+            commandLabels={terminalCommandLabels}
             creating={terminalCreating}
             onSelect={selectTerminal}
             onCreate={() => void createTerminalSession()}
@@ -232,19 +242,22 @@ function WorkbenchShell() {
     isDevRightPanePreview,
     runtime.effectivePlatform,
     selectTerminal,
+    terminalCommandLabels,
     terminalCreating,
     terminalPaneActions,
     terminalPaneState,
     visibleTerminals,
+    workspace.currentWorkspaceRoot,
   ]);
 
   const isSettings = view === "settings";
+  const isBottomDock = rightPane.dock === "bottom";
 
   const workspaceBadge = workspace.currentWorkspaceRoot ? (
     <span
       data-titlebar-workspace
       title={workspace.currentWorkspaceRoot}
-      className="pointer-events-none hidden max-w-[180px] shrink-0 items-center gap-1 rounded-xs bg-accent-soft px-1.5 py-0.5 font-mono text-meta text-accent sm:inline-flex"
+      className="pointer-events-none hidden max-w-[180px] shrink-0 items-center gap-1 rounded-xs border border-accent-border bg-accent-tint px-1.5 py-0.5 font-mono text-meta text-accent sm:inline-flex"
     >
       <FolderOpen size={11} strokeWidth={1.8} aria-hidden className="shrink-0" />
       <span className="truncate">{workspaceBasename(workspace.currentWorkspaceRoot)}</span>
@@ -254,6 +267,7 @@ function WorkbenchShell() {
   const rightPaneToggle = rightPane.hasModules
     ? {
         open: rightPane.open,
+        dock: rightPane.dock,
         onToggle: rightPane.toggle,
         hasActivity: !isDevRightPanePreview && terminalHasActivity,
       }
@@ -261,118 +275,132 @@ function WorkbenchShell() {
 
   return (
     <div className="flex h-screen w-full overflow-hidden bg-surface-sidebar text-fg">
-      {/* 对话主工作台与右栏在切入设置页时常驻挂载并以 hidden + inert 保活，不卸载终端等交互实例（ADR-0026）。 */}
+      {/* 对话主工作台与工作面板在切入设置页时常驻挂载并以 hidden + inert 保活，不卸载终端等交互实例（ADR-0026）。 */}
       <div
         data-workbench-chat
         hidden={isSettings}
         inert={isSettings || undefined}
         className={cn(
-          "min-h-0 min-w-0 flex-1 overflow-hidden",
+          "min-h-0 min-w-0 flex-1 flex-col overflow-hidden",
           isSettings ? "hidden" : "flex",
         )}
       >
-        {!sidebarCollapsed && (
-          <Sidebar
-            platform={runtime.effectivePlatform}
-            view={view}
-            sessions={chatSessions.sessions}
-            selectedSessionId={chatSessions.activeSessionId}
-            activeSessionIds={activeBusySessionIds}
-            sessionsLoading={chatSessions.sessionsLoading}
-            sidebarError={chatSessions.sidebarError}
-            onCollapse={() => setSidebarCollapsed(true)}
-            onNewSession={handleNewSession}
-            onSelectSession={handleSelectSession}
-            onRenameSession={chatSessions.renameSessionById}
-            onDeleteSession={handleDeleteSession}
-            onClearSidebarError={chatSessions.clearSidebarError}
-            onOpenSettings={() => openSettings("general")}
-          />
-        )}
-        {/* 画布贴齐窗口上、右、下边缘（patterns.md 第 1 节与 ADR-0026）：中右共享 44px 固定顶栏，
-            Windows/Linux 三键恒定在窗口右上角热区，右栏开关与拖拽调宽不引起三键移位。 */}
-        <div
-          data-canvas-sheet
-          className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden bg-surface-canvas shadow-sheet"
-        >
-          <TitleBar
-            title={chatSessions.sessionTitle}
-            platform={runtime.effectivePlatform}
-            isDesktop={isDesktop}
-            isMaximized={windowMaximized.isMaximized}
-            onToggleMaximize={windowMaximized.toggleMaximize}
-            sidebarCollapsed={sidebarCollapsed}
-            onExpandSidebar={rightPane.handleExpandSidebar}
-            badge={workspaceBadge}
-            {...(rightPaneToggle ? { rightPaneToggle } : {})}
-          />
-          <div className="flex min-h-0 min-w-0 flex-1 overflow-hidden">
+        <TitleBar
+          title={chatSessions.sessionTitle}
+          platform={runtime.effectivePlatform}
+          isDesktop={isDesktop}
+          isMaximized={windowMaximized.isMaximized}
+          onToggleMaximize={windowMaximized.toggleMaximize}
+          sidebar={{
+            collapsed: sidebarCollapsed,
+            onToggle: rightPane.handleToggleSidebar,
+          }}
+          badge={workspaceBadge}
+          {...(rightPaneToggle ? { rightPaneToggle } : {})}
+        />
+
+        {/* 统一 40px 底座顶栏下方：左栏与中/右（或底）圆角独立嵌面同高起跳，消除双层错位顶栏。 */}
+        <div className="flex min-h-0 min-w-0 flex-1 overflow-hidden">
+          {!sidebarCollapsed && (
+            <Sidebar
+              view={view}
+              sessions={chatSessions.sessions}
+              selectedSessionId={chatSessions.activeSessionId}
+              activeSessionIds={activeBusySessionIds}
+              sessionsLoading={chatSessions.sessionsLoading}
+              sidebarError={chatSessions.sidebarError}
+              onNewSession={handleNewSession}
+              onSelectSession={handleSelectSession}
+              onRenameSession={chatSessions.renameSessionById}
+              onDeleteSession={handleDeleteSession}
+              onClearSidebarError={chatSessions.clearSidebarError}
+              onOpenSettings={() => openSettings("general")}
+            />
+          )}
+
+          <div
+            data-workbench-stage
+            className={cn(
+              "flex min-h-0 min-w-0 flex-1 overflow-hidden pr-1.5 pb-1.5",
+              sidebarCollapsed && "pl-1.5",
+              isBottomDock ? "flex-col" : "flex-row",
+            )}
+          >
             <div
-              ref={chatScrollRef}
-              data-canvas-scroll
-              className="relative flex min-h-0 min-w-[min(420px,100%)] flex-1 flex-col overflow-y-auto"
+              data-canvas-sheet
+              className={cn(
+                "flex min-h-0 flex-1 flex-col overflow-hidden rounded-sm bg-surface-canvas shadow-sheet",
+                isBottomDock ? "min-w-0" : "min-w-[min(420px,100%)]",
+              )}
             >
-              <main ref={chatContentRef} className="flex min-w-0 flex-1 flex-col">
-                <ChatWorkspace
-                  sessionKey={sessionKey}
-                  isDesktop={isDesktop}
-                  active={!isSettings}
-                  onOpenSettings={openSettings}
-                  runtime={{
-                    status: runtime.runtimeStatus,
-                    loading: runtime.runtimeLoading,
-                    error: runtime.runtimeError,
-                    onSelectModel: handleSelectModelWithContextRefresh,
-                    onSetReasoningEffort: runtime.handleSetReasoningEffort,
-                    onSetModelFavorite: runtime.handleSetModelFavorite,
-                  }}
-                  conversation={{
-                    loading: chatSessions.isCurrentSessionLoading,
-                    messages: chatSessions.currentMessages,
-                    draft: chatSessions.currentDraft,
-                    isStreaming: runner.currentIsStreaming,
-                    error: chatSessions.currentChatError,
-                    onDraftChange: chatSessions.handleDraftChange,
-                    onSend: handleComposerSubmit,
-                    onStop: runner.handleStop,
-                    focusComposerSignal: rewind.focusComposerSignal,
-                  }}
-                  workspace={{
-                    root: workspace.currentWorkspaceRoot,
-                    recent: workspace.recentWorkspaces,
-                    saving: workspace.workspaceSaving,
-                    error: workspace.workspaceError,
-                    onPick: workspace.handlePickWorkspace,
-                    onSelect: workspace.handleSelectWorkspace,
-                    onClear: workspace.handleClearWorkspace,
-                    onClearError: workspace.clearWorkspaceError,
-                  }}
-                  approvals={{
-                    items: approvals.getSessionApprovals(chatSessions.activeSessionId),
-                    onResolve: approvals.handleResolveApproval,
-                  }}
-                  rewind={{
-                    busy: rewind.rewindBusy,
-                    onRequest: rewind.requestRewind,
-                  }}
-                  compaction={{
-                    items: chatSessions.currentCompactions,
-                    contextStatus: chatSessions.currentContextStatus,
-                    isManualCompacting: compaction.currentIsCompacting,
-                    streamCompactingTrigger: chatSessions.currentStreamCompactingTrigger,
-                    notice: currentCompactionNotice,
-                    onCompact: (focus) => void compaction.compactActiveSession(focus),
-                    onCancel: compaction.handleCancelCompaction,
-                    onDismissNotice: handleDismissCompactionNotice,
-                  }}
-                  scroll={{
-                    showToBottom: !isChatAtBottom,
-                    onScrollToBottom: pinChatToBottom,
-                  }}
-                  {...(chatTerminalLink ? { terminalLink: chatTerminalLink } : {})}
-                />
-              </main>
+              <div
+                ref={chatScrollRef}
+                data-canvas-scroll
+                className="relative flex min-h-0 min-w-0 flex-1 flex-col overflow-y-auto"
+              >
+                <main ref={chatContentRef} className="flex min-w-0 flex-1 flex-col">
+                  <ChatWorkspace
+                    sessionKey={sessionKey}
+                    isDesktop={isDesktop}
+                    active={!isSettings}
+                    onOpenSettings={openSettings}
+                    runtime={{
+                      status: runtime.runtimeStatus,
+                      loading: runtime.runtimeLoading,
+                      error: runtime.runtimeError,
+                      onSelectModel: handleSelectModelWithContextRefresh,
+                      onSetReasoningEffort: runtime.handleSetReasoningEffort,
+                      onSetModelFavorite: runtime.handleSetModelFavorite,
+                    }}
+                    conversation={{
+                      loading: chatSessions.isCurrentSessionLoading,
+                      messages: chatSessions.currentMessages,
+                      draft: chatSessions.currentDraft,
+                      isStreaming: runner.currentIsStreaming,
+                      error: chatSessions.currentChatError,
+                      onDraftChange: chatSessions.handleDraftChange,
+                      onSend: handleComposerSubmit,
+                      onStop: runner.handleStop,
+                      focusComposerSignal: rewind.focusComposerSignal,
+                    }}
+                    workspace={{
+                      root: workspace.currentWorkspaceRoot,
+                      recent: workspace.recentWorkspaces,
+                      saving: workspace.workspaceSaving,
+                      error: workspace.workspaceError,
+                      onPick: workspace.handlePickWorkspace,
+                      onSelect: workspace.handleSelectWorkspace,
+                      onClear: workspace.handleClearWorkspace,
+                      onClearError: workspace.clearWorkspaceError,
+                    }}
+                    approvals={{
+                      items: approvals.getSessionApprovals(chatSessions.activeSessionId),
+                      onResolve: approvals.handleResolveApproval,
+                    }}
+                    rewind={{
+                      busy: rewind.rewindBusy,
+                      onRequest: rewind.requestRewind,
+                    }}
+                    compaction={{
+                      items: chatSessions.currentCompactions,
+                      contextStatus: chatSessions.currentContextStatus,
+                      isManualCompacting: compaction.currentIsCompacting,
+                      streamCompactingTrigger: chatSessions.currentStreamCompactingTrigger,
+                      notice: currentCompactionNotice,
+                      onCompact: (focus) => void compaction.compactActiveSession(focus),
+                      onCancel: compaction.handleCancelCompaction,
+                      onDismissNotice: handleDismissCompactionNotice,
+                    }}
+                    scroll={{
+                      showToBottom: !isChatAtBottom,
+                      onScrollToBottom: pinChatToBottom,
+                    }}
+                    {...(chatTerminalLink ? { terminalLink: chatTerminalLink } : {})}
+                  />
+                </main>
+              </div>
             </div>
+
             <RightPane
               open={rightPane.open}
               visible={!isSettings}
@@ -380,19 +408,21 @@ function WorkbenchShell() {
               activeModuleId={rightPane.activeModuleId}
               visitedModuleIds={rightPane.visitedModuleIds}
               layout={{
-                width: rightPane.renderedWidth,
-                minWidth: rightPane.bounds.min,
-                maxWidth: rightPane.bounds.max,
-                onPreviewWidth: rightPane.previewWidth,
-                onCommitWidth: rightPane.commitWidth,
-                onResetWidth: rightPane.resetWidth,
+                dock: rightPane.dock,
+                size: rightPane.renderedSize,
+                minSize: rightPane.bounds.min,
+                maxSize: rightPane.bounds.max,
+                onToggleDock: rightPane.toggleDock,
+                onPreviewSize: rightPane.previewSize,
+                onCommitSize: rightPane.commitSize,
+                onResetSize: rightPane.resetSize,
               }}
               onSelectModule={rightPane.selectModule}
-              onClose={rightPane.close}
               onViewportRectChange={rightPane.handleViewportRectChange}
             />
           </div>
         </div>
+
         {rewind.preview && (
           <RewindConfirmDialog
             preview={rewind.preview}
@@ -418,13 +448,14 @@ function WorkbenchShell() {
                 chatSessions.refreshSessionContextStatus(chatSessions.activeSessionId);
               }
             }}
-            renderTopBar={(title) => (
+            renderTopBar={(leadingAction) => (
               <TitleBar
-                title={title}
+                title=""
                 platform={runtime.effectivePlatform}
                 isDesktop={isDesktop}
                 isMaximized={windowMaximized.isMaximized}
                 onToggleMaximize={windowMaximized.toggleMaximize}
+                leadingAction={leadingAction}
               />
             )}
             appearance={{

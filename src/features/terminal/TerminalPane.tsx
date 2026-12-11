@@ -1,4 +1,4 @@
-import { Plus, Terminal, X } from "lucide-react";
+import { FolderOpen, Plus, Terminal, X } from "lucide-react";
 
 import { cn } from "@/lib/cn";
 import { Button } from "@/lib/ui/button";
@@ -10,12 +10,14 @@ import type {
   TerminalSnapshotDto,
 } from "@/types/ipc-terminal";
 
+import { formatTerminalFooterPath, shellShortLabel } from "./terminal-view-model";
 import { XtermViewport, type TerminalViewportSize } from "./XtermViewport";
 
 export interface TerminalPaneState {
   allTerminals: readonly TerminalSessionDto[];
   visibleTerminalIds: ReadonlySet<string>;
   activeTerminalId: string | null;
+  workspaceRoot?: string | null;
   clearSignals: Readonly<Record<string, number>>;
   focusSignals?: Readonly<Record<string, number>>;
   creating: boolean;
@@ -44,10 +46,64 @@ export interface TerminalPaneProps {
   actions: TerminalPaneActions;
 }
 
-// 右侧终端工作面主体（ADR-0026 第 5 节）：
+function TerminalStatusFooter({
+  session,
+  workspaceRoot,
+}: {
+  session: TerminalSessionDto;
+  workspaceRoot?: string | null;
+}) {
+  const displayPath = formatTerminalFooterPath(session.cwd, workspaceRoot);
+  const statusText = session.awaitingInput
+    ? "等待输入"
+    : session.commandState.kind === "running"
+      ? "运行中"
+      : session.commandState.kind === "exited"
+        ? `已退出 (${session.commandState.exitCode})`
+        : null;
+
+  return (
+    <div
+      data-terminal-footer
+      className="flex h-[26px] shrink-0 items-center justify-between gap-3 border-t border-hairline bg-terminal-bg px-3.5 text-meta text-fg-secondary tabular-nums select-none"
+    >
+      <span
+        title={session.cwd || undefined}
+        className="inline-flex min-w-0 items-center gap-1.5 font-mono"
+      >
+        <FolderOpen size={11} strokeWidth={1.6} aria-hidden className="shrink-0" />
+        <span className="truncate">{displayPath}</span>
+      </span>
+
+      <div className="flex shrink-0 items-center gap-2">
+        {statusText !== null && (
+          <>
+            <span
+              className={cn(
+                session.awaitingInput && "font-medium text-warning",
+                !session.awaitingInput && session.commandState.kind === "running" && "text-accent",
+              )}
+            >
+              {statusText}
+            </span>
+            <span aria-hidden className="h-2.5 w-px bg-hairline" />
+          </>
+        )}
+        <span className="font-mono">{shellShortLabel(session.shellKind)}</span>
+        <span aria-hidden className="h-2.5 w-px bg-hairline" />
+        <span className="font-mono">
+          {session.cols}×{session.rows}
+        </span>
+      </div>
+    </div>
+  );
+}
+
+// 内置终端工作面主体（ADR-0026 第 5 节）：
 // - 浏览器预览态展示克制空态且零 IPC；
 // - 桌面态无可见终端时展示轻引导与新建入口；
-// - 活跃终端全量保活挂载，非当前标签以 hidden + inert 保留实例状态与历史输出。
+// - 活跃终端全量保活挂载，非当前标签以 hidden + inert 保留实例状态与历史输出；
+// - 底部 26px 轻量状态条承接 cwd / shell / 尺寸，解放顶部标签栏并与左中栏底部收口呼应。
 export function TerminalPane({
   isDesktop,
   platform,
@@ -71,7 +127,11 @@ export function TerminalPane({
     );
   }
 
-  const hasVisibleTerminal = state.visibleTerminalIds.size > 0 && state.activeTerminalId !== null;
+  const activeSession =
+    state.activeTerminalId !== null && state.visibleTerminalIds.has(state.activeTerminalId)
+      ? (state.allTerminals.find((item) => item.terminalId === state.activeTerminalId) ?? null)
+      : null;
+  const hasVisibleTerminal = activeSession !== null;
 
   return (
     <div className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden bg-terminal-bg text-terminal-fg">
@@ -143,6 +203,13 @@ export function TerminalPane({
           </div>
         );
       })}
+
+      {activeSession && (
+        <TerminalStatusFooter
+          session={activeSession}
+          workspaceRoot={state.workspaceRoot ?? null}
+        />
+      )}
     </div>
   );
 }

@@ -210,6 +210,8 @@ const PAIRS: { fg: string[]; bg: string[][]; min: number }[] = [
     min: 4.5,
   },
   { fg: ["danger", "fg-secondary"], bg: [["surface-canvas", "danger-soft"]], min: 4.5 },
+  { fg: ["fg", "fg-secondary", "accent", "warning"], bg: [["terminal-bg"]], min: 4.5 },
+  { fg: ["fg", "fg-secondary"], bg: [["terminal-bg", "fill-hover"]], min: 4.5 },
   { fg: ["on-ink"], bg: [["ink"], ["ink-hover"]], min: 4.5 },
   { fg: ["on-danger"], bg: [["danger"]], min: 4.5 },
   { fg: ["accent"], bg: SURFACES.map((s) => [s]), min: 3 },

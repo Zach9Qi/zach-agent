@@ -95,15 +95,13 @@ describe("App 入口与浏览器降级态", () => {
 });
 
 describe("App 桌面工作台：窗口外观、冷启动与会话管理", () => {
-  it("Windows 渲染三键，macOS 隐藏三键并在左栏与收折顶栏保留拖拽区且不触发窗口最大化查询", async () => {
+  it("Windows 渲染三键，macOS 隐藏三键并在统一顶栏保留拖拽区、侧栏开关且不触发窗口最大化查询", async () => {
     const harness = setupDesktopMock({ platform: "macos", apiKeyConfigured: true });
     render(<App />);
 
     await screen.findByRole("heading", { level: 1, name: "开始新对话" });
     expect(screen.queryByRole("button", { name: "最小化" })).not.toBeInTheDocument();
-
-    const sidebar = screen.getByRole("navigation", { name: "侧栏" });
-    expect(sidebar.querySelector("[data-tauri-drag-region]")).not.toBeNull();
+    expect(screen.getByRole("banner")).toHaveAttribute("data-tauri-drag-region");
 
     await userEvent.click(screen.getByRole("button", { name: "收起侧栏" }));
     expect(screen.queryByRole("navigation", { name: "侧栏" })).not.toBeInTheDocument();
@@ -126,17 +124,21 @@ describe("App 桌面工作台：窗口外观、冷启动与会话管理", () => 
     await screen.findByRole("heading", { level: 1, name: "开始新对话" });
 
     function expectChromeOutsideScroll() {
-      // 设置页正文大标题的 <header> 也会被识别为 banner，按拖拽区属性取窗口顶栏。
+      // 设置页正文大标题的 <header> 也会被识别为 banner，按拖拽区属性取窗口统一顶栏。
       const banner = screen
         .getAllByRole("banner")
         .find((node) => node.hasAttribute("data-tauri-drag-region"));
       expect(banner).toBeDefined();
       if (!banner) return;
-      const sheet = banner.closest("[data-canvas-sheet]");
+      const visibleSheets = Array.from(document.querySelectorAll("[data-canvas-sheet]")).filter(
+        (node) => node.closest("[hidden]") === null,
+      );
+      expect(visibleSheets).toHaveLength(1);
+      const sheet = visibleSheets[0];
       const scroll = sheet?.querySelector("[data-canvas-scroll]");
-      expect(sheet).not.toBeNull();
       expect(scroll).not.toBeNull();
       expect(banner.closest("[data-canvas-scroll]")).toBeNull();
+      expect(banner.closest("[data-canvas-sheet]")).toBeNull();
       expect(screen.getByRole("button", { name: "关闭" }).closest("[data-canvas-scroll]")).toBeNull();
       expect(scroll?.querySelector("main")).not.toBeNull();
     }
@@ -639,10 +641,9 @@ describe("App 桌面工作台：窗口外观、冷启动与会话管理", () => 
       });
       render(<App />);
 
-      // 等冷启动失败生效，macOS 回退态保留拖拽区且不渲染 Windows 三键。
+      // 等冷启动失败生效，macOS 回退态保留统一顶栏拖拽区且不渲染 Windows 三键。
       await waitFor(() => {
-        const nav = screen.getByRole("navigation", { name: "侧栏" });
-        expect(nav.querySelector("[data-tauri-drag-region]")).not.toBeNull();
+        expect(screen.getByRole("banner")).toHaveAttribute("data-tauri-drag-region");
         expect(screen.queryByRole("button", { name: "最小化" })).not.toBeInTheDocument();
         expect(screen.queryByRole("button", { name: "最大化" })).not.toBeInTheDocument();
         expect(screen.queryByRole("button", { name: "关闭" })).not.toBeInTheDocument();
@@ -1014,20 +1015,26 @@ describe("App 对样板页的引用方式", () => {
   });
 });
 
-describe("T-087 三栏工作台右栏开关、1080px 双向互斥与设置页保活", () => {
+describe("T-087 三栏工作台右/底双停靠、1320px 双向互斥与设置页保活", () => {
   const initialInnerWidth = window.innerWidth;
+  const initialInnerHeight = window.innerHeight;
 
   function setWindowWidth(width: number) {
     Object.defineProperty(window, "innerWidth", { value: width, configurable: true });
   }
 
+  function setWindowHeight(height: number) {
+    Object.defineProperty(window, "innerHeight", { value: height, configurable: true });
+  }
+
   afterEach(() => {
     setWindowWidth(initialInnerWidth);
+    setWindowHeight(initialInnerHeight);
   });
 
   it("默认路径注册终端模块但冷启动保持收起、零主动 terminal_create 且不污染 localStorage，展开后接入真终端与顶栏呼吸点", async () => {
     const user = userEvent.setup();
-    setWindowWidth(1280);
+    setWindowWidth(1400);
     const harness = setupDesktopMock({
       platform: "windows",
       apiKeyConfigured: true,
@@ -1106,7 +1113,7 @@ describe("T-087 三栏工作台右栏开关、1080px 双向互斥与设置页保
 
   it("桌面空视角首次展开自动创建 1 次 User 终端，手动关闭唯一标签停留引导空态且不自动重建", async () => {
     const user = userEvent.setup();
-    setWindowWidth(1280);
+    setWindowWidth(1400);
     const harness = setupDesktopMock({
       platform: "windows",
       apiKeyConfigured: true,
@@ -1127,10 +1134,11 @@ describe("T-087 三栏工作台右栏开关、1080px 双向互斥与设置页保
     // 冷启动右栏收起：零 terminal_create。
     expect(harness.invoke.mock.calls.filter(([cmd]) => cmd === "terminal_create")).toHaveLength(0);
 
-    // 首次展开右栏：空视角自动触发 1 次 terminal_create 并绑定当前会话与工作区。
+    // 首次展开右栏：空视角自动触发 1 次 terminal_create；cwd 与工作区一致时标签去冗余显示 shell 简名，底栏展示目录。
     await user.click(screen.getByRole("button", { name: "展开右侧面板" }));
     const pane = await screen.findByRole("complementary", { name: "右侧工作面板" });
-    expect(await within(pane).findByRole("tab", { name: /auto-repo/ })).toBeVisible();
+    expect(await within(pane).findByRole("tab", { name: /pwsh/ })).toBeVisible();
+    expect(pane.querySelector("[data-terminal-footer]")).toHaveTextContent("auto-repo");
 
     const createCalls = harness.invoke.mock.calls.filter(([cmd]) => cmd === "terminal_create");
     expect(createCalls).toHaveLength(1);
@@ -1139,7 +1147,7 @@ describe("T-087 三栏工作台右栏开关、1080px 双向互斥与设置页保
     });
 
     // 手动关闭唯一终端标签：停留在「当前会话暂无终端」引导空态，绝不自动重建。
-    await user.click(within(pane).getByRole("button", { name: "关闭终端 auto-repo" }));
+    await user.click(within(pane).getByRole("button", { name: "关闭终端 pwsh" }));
     expect(await within(pane).findByText("当前会话暂无终端")).toBeVisible();
     expect(harness.invoke.mock.calls.filter(([cmd]) => cmd === "terminal_create")).toHaveLength(1);
 
@@ -1172,21 +1180,22 @@ describe("T-087 三栏工作台右栏开关、1080px 双向互斥与设置页保
       input: {
         sessionId: "s-auto-term",
         cwd: "C:\\Users\\demo\\auto-repo",
-        cols: 79,
-        rows: 29,
+        cols: 78,
+        rows: 28,
       },
     });
   });
 
-  it("支持 Ctrl/Cmd+J 开关、1080px 双向窄屏互斥及设置页往返保活", async () => {
+  it("支持 Ctrl/Cmd+J 开关、1320px 双向互斥、底停靠与左栏并存及设置页往返保活", async () => {
     const user = userEvent.setup();
-    setWindowWidth(1280);
+    setWindowWidth(1400);
+    setWindowHeight(860);
     window.history.replaceState(null, "", "/?rightPanePreview=1");
     setupDesktopMock({ platform: "windows", apiKeyConfigured: true });
     render(<App />);
     await screen.findByRole("heading", { level: 1, name: "开始新对话" });
 
-    // 冷启动默认收起，宽屏按 Ctrl+J 展开并保留左栏（三栏并存）。
+    // 冷启动默认收起，宽屏（>= 1320px）按 Ctrl+J 展开并保留左栏（三栏并存）。
     expect(screen.queryByRole("complementary", { name: "右侧工作面板" })).toBeNull();
     act(() => {
       window.dispatchEvent(new KeyboardEvent("keydown", { key: "j", ctrlKey: true, bubbles: true }));
@@ -1212,28 +1221,106 @@ describe("T-087 三栏工作台右栏开关、1080px 双向互斥与设置页保
     expect(screen.getByRole("complementary", { name: "右侧工作面板" })).toBeVisible();
     expect(screen.getByLabelText("终端保活校验输入")).toHaveValue("保持终端会话状态");
 
-    // 规则 ②：右栏已展开时窗口缩窄跨过 1080px 自动收折左栏。
+    // 规则 ②：右停靠已展开时窗口缩窄跨过 1320px（1280px）自动收折左栏，拉宽回 >= 1320px 自动恢复左栏。
     act(() => {
-      setWindowWidth(1000);
+      setWindowWidth(1280);
       window.dispatchEvent(new Event("resize"));
     });
     expect(screen.queryByRole("navigation", { name: "侧栏" })).toBeNull();
     expect(screen.getByRole("complementary", { name: "右侧工作面板" })).toBeVisible();
 
-    // 规则 ③：窄屏且右栏展开态下点击「展开侧栏」自动互斥收起右栏。
+    act(() => {
+      setWindowWidth(1400);
+      window.dispatchEvent(new Event("resize"));
+    });
+    expect(screen.getByRole("navigation", { name: "侧栏" })).toBeVisible();
+    expect(screen.getByRole("complementary", { name: "右侧工作面板" })).toBeVisible();
+
+    // 再次缩窄跨过 1320px，切至底部停靠后自动恢复此前被动收折的左栏，二者和平并存。
+    act(() => {
+      setWindowWidth(1280);
+      window.dispatchEvent(new Event("resize"));
+    });
+    expect(screen.queryByRole("navigation", { name: "侧栏" })).toBeNull();
+
+    await user.click(screen.getByRole("button", { name: "停靠到底部" }));
+    expect(screen.getByRole("complementary", { name: "底部工作面板" })).toBeVisible();
+    expect(screen.getByRole("navigation", { name: "侧栏" })).toBeVisible();
+    expect(screen.getByLabelText("终端保活校验输入")).toHaveValue("保持终端会话状态");
+
+    // 在 1280px 下从底停靠切回右停靠：自动收折左栏。
+    await user.click(screen.getByRole("button", { name: "停靠到右侧" }));
+    expect(screen.queryByRole("navigation", { name: "侧栏" })).toBeNull();
+    expect(screen.getByRole("complementary", { name: "右侧工作面板" })).toBeVisible();
+
+    // 规则 ③：窄屏且右停靠展开态下点击「展开侧栏」自动互斥收起右栏。
     await user.click(screen.getByRole("button", { name: "展开侧栏" }));
     expect(screen.getByRole("navigation", { name: "侧栏" })).toBeVisible();
     expect(screen.queryByRole("complementary", { name: "右侧工作面板" })).toBeNull();
 
-    // 规则 ①：窄屏下手动展开右栏自动收折左栏，且原预览输入状态仍保持挂载。
+    // 规则 ①：窄屏下手动展开右栏自动收折左栏，收起右栏后被动收折的左栏自动恢复。
     await user.click(screen.getByRole("button", { name: "展开右侧面板" }));
     expect(screen.queryByRole("navigation", { name: "侧栏" })).toBeNull();
     expect(screen.getByRole("complementary", { name: "右侧工作面板" })).toBeVisible();
     expect(screen.getByLabelText("终端保活校验输入")).toHaveValue("保持终端会话状态");
+
+    await user.click(screen.getByRole("button", { name: "收起右侧面板" }));
+    expect(screen.queryByRole("complementary", { name: "右侧工作面板" })).toBeNull();
+    expect(screen.getByRole("navigation", { name: "侧栏" })).toBeVisible();
+
+    // 用户先手动收起左栏后，再在窄屏展开/收起右栏、切底停靠或拉宽至 1400px，均不得误覆盖手动收折态。
+    await user.click(screen.getByRole("button", { name: "收起侧栏" }));
+    expect(screen.queryByRole("navigation", { name: "侧栏" })).toBeNull();
+    await user.click(screen.getByRole("button", { name: "展开右侧面板" }));
+    await user.click(screen.getByRole("button", { name: "停靠到底部" }));
+    expect(screen.queryByRole("navigation", { name: "侧栏" })).toBeNull();
+    await user.click(screen.getByRole("button", { name: "停靠到右侧" }));
+    act(() => {
+      setWindowWidth(1400);
+      window.dispatchEvent(new Event("resize"));
+    });
+    expect(screen.queryByRole("navigation", { name: "侧栏" })).toBeNull();
+    await user.click(screen.getByRole("button", { name: "收起右侧面板" }));
+    expect(screen.queryByRole("navigation", { name: "侧栏" })).toBeNull();
+  });
+
+  it("底部停靠方位与高度拖拽/双击复位持久化并在重挂后完整恢复", async () => {
+    const user = userEvent.setup();
+    setWindowWidth(1400);
+    setWindowHeight(860);
+    window.history.replaceState(null, "", "/?rightPanePreview=1");
+    setupDesktopMock({ platform: "windows", apiKeyConfigured: true });
+    const { unmount } = render(<App />);
+    await screen.findByRole("heading", { level: 1, name: "开始新对话" });
+
+    await user.click(screen.getByRole("button", { name: "展开右侧面板" }));
+    await user.click(screen.getByRole("button", { name: "停靠到底部" }));
+    expect(window.localStorage.getItem("zach-agent:right-pane-dock")).toBe("bottom");
+
+    const hSep = await screen.findByRole("separator", { name: "调整底部面板高度" });
+    expect(hSep).toHaveAttribute("aria-valuenow", "260");
+
+    fireEvent.pointerDown(hSep, { button: 0, clientY: 500, pointerId: 1 });
+    fireEvent.pointerMove(window, { clientY: 440 });
+    fireEvent.pointerUp(window);
+    expect(window.localStorage.getItem("zach-agent:right-pane-height")).toBe("320");
+    expect(hSep).toHaveAttribute("aria-valuenow", "320");
+
+    // 卸载重挂后仍恢复为底部停靠及 320px 偏好高，双击分隔手柄复位至 260px。
+    unmount();
+    render(<App />);
+    await screen.findByRole("heading", { level: 1, name: "开始新对话" });
+    await user.click(screen.getByRole("button", { name: "展开底部面板" }));
+    const restoredSep = await screen.findByRole("separator", { name: "调整底部面板高度" });
+    expect(restoredSep).toHaveAttribute("aria-valuenow", "320");
+
+    await user.dblClick(restoredSep);
+    expect(window.localStorage.getItem("zach-agent:right-pane-height")).toBe("260");
+    expect(restoredSep).toHaveAttribute("aria-valuenow", "260");
   });
 
   it("窄屏钳位态单击或取消拖拽分隔线不覆写已保存偏好宽，宽屏恢复原宽", async () => {
-    setWindowWidth(1280);
+    setWindowWidth(1400);
     window.history.replaceState(null, "", "/?rightPanePreview=1");
     setupDesktopMock({ platform: "windows", apiKeyConfigured: true });
     render(<App />);
@@ -1244,35 +1331,35 @@ describe("T-087 三栏工作台右栏开关、1080px 双向互斥与设置页保
     });
     const separator = await screen.findByRole("separator", { name: "调整右侧面板宽度" });
 
-    // 在 1280px 拖拽至 560px 并持久化。
+    // 在 1400px（默认 480px）拖拽加宽 100px 至 580px 并持久化。
     fireEvent.pointerDown(separator, { button: 0, clientX: 800, pointerId: 1 });
     fireEvent.pointerMove(window, { clientX: 700 });
     fireEvent.pointerUp(window);
-    expect(window.localStorage.getItem("zach-agent:right-pane-width")).toBe("560");
-    expect(separator).toHaveAttribute("aria-valuenow", "560");
+    expect(window.localStorage.getItem("zach-agent:right-pane-width")).toBe("580");
+    expect(separator).toHaveAttribute("aria-valuenow", "580");
 
-    // 缩窄至 1080px（动态钳位至 411px），零位移单击及拖拽取消均不得覆写 560px 偏好宽。
+    // 缩窄至 900px（左栏互斥收起，S = 888，动态钳位至 460px），零位移单击及拖拽取消均不得覆写 580px 偏好宽。
     act(() => {
-      setWindowWidth(1080);
+      setWindowWidth(900);
       window.dispatchEvent(new Event("resize"));
     });
-    expect(separator).toHaveAttribute("aria-valuenow", "411");
+    expect(separator).toHaveAttribute("aria-valuenow", "460");
 
     fireEvent.pointerDown(separator, { button: 0, clientX: 660, pointerId: 2 });
     fireEvent.pointerUp(window);
-    expect(window.localStorage.getItem("zach-agent:right-pane-width")).toBe("560");
+    expect(window.localStorage.getItem("zach-agent:right-pane-width")).toBe("580");
 
     fireEvent.pointerDown(separator, { button: 0, clientX: 660, pointerId: 3 });
     fireEvent.pointerMove(window, { clientX: 700 });
     fireEvent.pointerCancel(window);
-    expect(window.localStorage.getItem("zach-agent:right-pane-width")).toBe("560");
+    expect(window.localStorage.getItem("zach-agent:right-pane-width")).toBe("580");
 
-    // 拉宽回 1280px 后完整恢复 560px。
+    // 拉宽回 1400px 后完整恢复 580px。
     act(() => {
-      setWindowWidth(1280);
+      setWindowWidth(1400);
       window.dispatchEvent(new Event("resize"));
     });
-    expect(separator).toHaveAttribute("aria-valuenow", "560");
+    expect(separator).toHaveAttribute("aria-valuenow", "580");
   });
 
   it("键盘从已展开工作区浮层进入设置页时自动收敛浮层，不吞掉设置弹窗的 Escape", async () => {
@@ -1352,7 +1439,7 @@ describe("T-087 三栏工作台右栏开关、1080px 双向互斥与设置页保
     render(<App />);
     await screen.findByRole("heading", { level: 1, name: "开始新对话" });
 
-    // 右栏收起时窗口缩窄至 960px 再展开右栏，应即时读取最新窗宽并触发 < 1080px 左栏互斥收折。
+    // 右栏收起时窗口缩窄至 960px 再展开右栏，应即时读取最新窗宽并触发 < 1320px 左栏互斥收折。
     act(() => {
       setWindowWidth(960);
       window.dispatchEvent(new Event("resize"));
@@ -1379,7 +1466,7 @@ describe("T-087 三栏工作台右栏开关、1080px 双向互斥与设置页保
   });
 
   it("useRightPane 收起期间窗口连续 resize 零额外重渲染，经 toggle 与 openModule 展开均按最新窗宽钳位", () => {
-    setWindowWidth(1280);
+    setWindowWidth(1400);
     let renderCount = 0;
     let collapsed = false;
     const latest: { current: RightPaneController | null } = { current: null };
@@ -1404,29 +1491,29 @@ describe("T-087 三栏工作台右栏开关、1080px 双向互斥与设置页保
 
     // 收起态下连续大幅缩放窗口至 880px，不得触发任何顶层重渲染。
     act(() => {
-      for (const width of [1180, 1020, 920, 880]) {
+      for (const width of [1280, 1120, 960, 880]) {
         setWindowWidth(width);
         window.dispatchEvent(new Event("resize"));
       }
     });
     expect(renderCount).toBe(rendersBeforeResize);
 
-    // 在 880px 下经 toggle 展开：自动互斥收折左栏，并按最新窗宽将默认 460px 钳位至 459px（880 - 420 - 1）。
+    // 在 880px 下经 toggle 展开：自动互斥收折左栏，S = 868，钳位至 440px（868 - 420 - 8）。
     act(() => {
       latest.current?.toggle();
     });
     expect(setSidebarCollapsed).toHaveBeenCalledWith(true);
     rerender(<Probe sidebarCollapsed={collapsed} />);
     expect(latest.current?.open).toBe(true);
-    expect(latest.current?.renderedWidth).toBe(459);
+    expect(latest.current?.renderedSize).toBe(440);
 
-    // 宽屏写入 560px 偏好宽后收起，在收起态缩窄至 900px（仍零重渲染），再经 openModule 展开立即钳位至 479px。
+    // 宽屏写入 560px 偏好宽后收起，在收起态缩窄至 900px（仍零重渲染），再经 openModule 展开立即钳位至 460px。
     act(() => {
-      setWindowWidth(1280);
+      setWindowWidth(1400);
       window.dispatchEvent(new Event("resize"));
     });
     act(() => {
-      latest.current?.commitWidth(560);
+      latest.current?.commitSize(560);
       latest.current?.close();
     });
     collapsed = false;
@@ -1446,6 +1533,6 @@ describe("T-087 三栏工作台右栏开关、1080px 双向互斥与设置页保
     expect(setSidebarCollapsed).toHaveBeenCalledWith(true);
     rerender(<Probe sidebarCollapsed={collapsed} />);
     expect(latest.current?.open).toBe(true);
-    expect(latest.current?.renderedWidth).toBe(479);
+    expect(latest.current?.renderedSize).toBe(460);
   });
 });

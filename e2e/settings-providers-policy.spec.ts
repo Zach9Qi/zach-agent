@@ -130,7 +130,7 @@ for (const scheme of DUAL_SCHEMES) {
       await installTauriMock(page, createMultiProviderMockOptions());
 
       await page.goto("/");
-      await assertSidebarWidth(getSidebar(page), 248);
+      await assertSidebarWidth(getSidebar(page), 220);
 
       // 1. ModelSwitcher 固定高度左右分栏浮层：全局/局部搜索、收藏/最近使用、思考开关与顶栏模型广场入口。
       const switcherTrigger = page.getByRole("button", { name: "模型配置：claude-sonnet-4-5" });
@@ -238,7 +238,7 @@ for (const scheme of DUAL_SCHEMES) {
       // 2. 模型广场：双列卡片布局、模型测试区定位与跨服务商同名区分、批量测试与单处报错。
       await expect(page.getByRole("navigation", { name: "侧栏" })).toHaveCount(0);
       const settingsNav = page.getByRole("navigation", { name: "设置导航" });
-      await assertSidebarWidth(settingsNav, 248);
+      await assertSidebarWidth(settingsNav, 220);
       await expect(page.getByRole("heading", { level: 1, name: "模型广场" })).toBeVisible();
 
       const antCard = page.getByRole("article", { name: "Anthropic 官方" });
@@ -547,7 +547,7 @@ for (const scheme of DUAL_SCHEMES) {
       });
 
       await page.goto("/");
-      await assertSidebarWidth(getSidebar(page), 248);
+      await assertSidebarWidth(getSidebar(page), 220);
       await openSettingsTab(page, "模型广场");
       await expect(page.getByRole("heading", { level: 1, name: "模型广场" })).toBeVisible();
 

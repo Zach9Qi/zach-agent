@@ -7,22 +7,19 @@ updated: 2026-12-11
 
 本文件定义 `zach-agent` 主工作台、核心 Agent 交互组件与设置视图的布局和细节规范。颜色、字号、圆角、阴影与动效一律使用 [tokens.md](tokens.md) 的语义类（如 `text-ui`、`rounded-sm`、`shadow-composer`），不写任意值括号；布局尺寸（宽、高、间距）可以用 Tailwind 间距类或 `max-w-[680px]` 这类布局括号。图标尺寸写 `lucide-react` 的 `size` 属性。
 
-## 1. 通顶三栏无边框窗口壳、共享顶栏与按需右栏
+## 1. 统一底座顶栏、等高独立嵌面与双停靠工作面板
 
-默认窗口 `1280 × 800`（最小 `880 × 560`），外框底色 `bg-surface-sidebar`，左栏与右侧主工作面独立通顶（[ADR-0026](../architecture/adr/0026-three-column-workbench-and-pty-terminal.md)）：
+外框底色 `bg-surface-sidebar`，顶设贯穿全窗的 `40px` 统一底座顶栏（`h-10`），下方左导航、中对话与按需工作面板等高齐平（[ADR-0026](../architecture/adr/0026-three-column-workbench-and-pty-terminal.md)）：
 
-- **左栏（Sidebar）**：宽 `248px`（可收折），`bg-surface-sidebar`，顶留 `44px` 拖拽区（`data-tauri-drag-region`）放品牌徽标与收折钮。
-- **主工作面（Main Canvas Sheet，中右共享顶栏）**：`flex-1 min-w-0`，`bg-surface-canvas`，上右下三边贴齐窗缘无圆角，仅以 `shadow-sheet` 与左栏分隔；顶部为中右共享 `44px` 固定导航条（`border-b border-hairline`，放标题、工作区微标签、条件显示的右栏开关 `Ctrl/Cmd+J` 及活跃 `6px` 呼吸点、Windows/Linux 右上贴角三键），下方分栏：
-  - **中栏对话画布（`data-canvas-scroll`）**：`min-w-[min(420px,100%)] flex-1`，唯一纵向对话滚动区（桌面端保底 `420px`，极端窄视口零裁切）。
-  - **右侧按需面板（`data-right-pane`）**：冷启动收起；展开默认 `460px`（持久化，分隔线支持拖拽/键盘/双击复位），渲染宽二次钳位 `clamp(preferred, 320, min(floor(S * 0.65), S - 420 - 1))`；窗宽 `< 1080px` 与左栏双向互斥，保 `880 × 560` 零横向溢出。顶设 `36px` 面板头（模块 `>= 2` 才显切换段，零占位；首期承载终端多标签、角色/状态点与清屏/新建/关闭），下以 `bg-terminal-bg` / `text-terminal-fg`（亮浅石板 / 暗冷石板 + 16 色 ANSI Token）挂 `@xterm/xterm`。切入设置页时对话与右栏以 `hidden` + `inert` 保活不卸载。
-- **跨平台窗口控制**：
-  - **macOS**：原生 `titleBarStyle: "Overlay"`，交通灯嵌左栏左上（顶留 `72px` 安全距）。
-  - **Windows**：`decorations: false`，右上自绘三键（`44×44px`、`rounded-none`、居中线性图标，最大化切换双框“还原”），关闭悬停 `bg-danger text-on-danger`。
-  - **浏览器预览 / 非 Tauri 环境**：隐藏窗口控制按钮。
+- **全局顶栏（TitleBar，`40px`）**：`bg-surface-sidebar`，挂 `data-tauri-drag-region`。左端放品牌与侧栏开关（展开态定宽 `220px` 对齐左栏；设置页放返回钮与“设置”），中部放会话标题与工作区微标签，右端放唯一工作面板开关（`Ctrl/Cmd+J`，随停靠切 `PanelRight` / `PanelBottom` 与 6px 呼吸点）及 Windows/Linux 三键（`44×40px`、`rounded-none`，关闭悬停 `bg-danger text-on-danger`）。macOS 原生 `Overlay` 交通灯恒留左上 `72px` 安全距；浏览器预览隐藏窗口三键。
+- **左栏（Sidebar）**：宽 `220px`（可收折），`bg-surface-sidebar`，紧贴顶栏下方与嵌面同高起跳。
+- **嵌面工作舞台（`data-workbench-stage`）**：右底（左栏收起含左缘）留 `6px` 外缝，随停靠在横/纵向切换，栏间 `8px` 缝隙即拖拽手柄（悬停/聚焦/拖动点亮居中 `2px` `bg-accent`）：
+  - **主对话嵌面（`data-canvas-sheet`）**：`rounded-sm bg-surface-canvas shadow-sheet`，内嵌唯一纵向滚动区 `data-canvas-scroll`（右停靠保底宽 `420px`，底停靠保底高 `240px`）。
+  - **按需工作面板（`data-right-pane`）**：独立 `rounded-sm shadow-sheet` 嵌面，冷启动收起，支持**右侧**（默认 `480px`，钳位 `[320, min(floor(S*0.65), S-428)]`，`< 1320px` 与左栏双向互斥）与**底部**（默认 `260px`，钳位 `[160, min(floor(H*0.60), H-248)]`，任意窗宽均与左栏共存）一键切换并持久化。顶设 `36px` 同色一体化面板头（模块 `>= 2` 才显切换段，最右仅放停靠切换钮；终端去冗余标签仅对 Agent 标徽、带状态点与清屏/新建），主体用 `bg-terminal-bg` / `text-terminal-fg`（亮 `#F1F4F8` / 暗 `#12151C`）挂 `@xterm/xterm`（`py-3 pl-3.5 pr-0`），底设 `26px` 状态条呈 `cwd` / `shell` / 尺寸与状态。切设置页时以 `hidden` + `inert` 保活。
 
 ## 2. 左栏导航与会话列表
 
-- **顶部区**：青瓷微染品牌徽标 + 收折侧栏图标按钮 + 微抬升「新建会话」操作行（`bg-surface-raised shadow-card`，图标保持中性 `text-fg-secondary`，不做高饱和整块彩底按钮）。
+- **顶部区**：紧贴全局统一顶栏下方，直接呈现微抬升「新建会话」操作行（`bg-surface-raised shadow-card`，图标保持中性 `text-fg-secondary`，不做高饱和整块彩底按钮）；品牌徽标与收折侧栏图标按钮由统一 `40px` 顶栏左端定宽 `220px` 承载。
 - **中间会话列表**：
   - 按时间分组（今天 / 昨天 / 更早），分组标题用 `text-meta text-fg-secondary`。
   - 每条会话高 `34px`、`rounded-sm`、单行 `truncate`、`text-ui`。
@@ -98,9 +95,7 @@ Agent 执行推理、中间正文输出、文件读写与命令执行时，按�
 ## 7. 独立设置页、现代控件与文案减负原则
 
 - **非必要零说明原则（T-062）**：全应用控件本身已一目了然的位置（主题、名称、路径、权限动作、默认空态、通用输入框快捷键等）严禁堆砌 `description` 解释小字或复述型页眉副标题；输入格式校验与边界约束后置到提交失败时的内联报错；界面不直出后端内部标识（如 `file_read`、`terminal_exec`）或架构词（如“三层拦截”“持久化”）。
-- **独立全页设置结构**：进入设置时隐藏聊天会话侧栏，采用类 macOS System Settings 的通顶双栏全页布局：
-  - 左栏（设置导航，`w-[248px]` 与聊天主侧栏等宽防切页跳动，`bg-surface-sidebar`）：顶部 `44px` 拖拽区放极简返回图标按钮（`Button size="icon-md"`）与“设置”标题（macOS 预留 `72px` 安全距）；下方放统一 `SearchField` 搜索框（左栏禁 `bg-surface-subtle`）以及垂直分类 Tab 列表（选中态使用 `bg-surface-raised shadow-card` 实体抬升卡配 `text-accent` 图标）。
-  - 右栏（内容区，与对话页同构的贴边画布）：顶部为滚动区之外的固定顶栏（`border-b border-hairline`）与 Windows/Linux 窗口控制条（不与正文大标题重复书写当前分类名），主体居中 `max-w-[760px] mx-auto px-6 pt-5 pb-12`，区块间距统一 `space-y-6`；输入搜索词时跨分类即时筛选并展示可交互的匹配设置区块，无匹配时展示克制空态。
+- **独立全页设置结构**：与对话页同构的 `40px` 底座顶栏 + 等高圆角嵌面（切页零跳动）：顶栏左 `220px` 放返回钮与“设置”（macOS 留 `72px`），右仅留 Windows/Linux 三键；左栏 `w-[220px]` 放 `SearchField` 与分类 Tab（选中态 `bg-surface-raised shadow-card` 配 `text-accent` 图标）；右栏 `rounded-sm bg-surface-canvas shadow-sheet` 主体居中 `max-w-[760px] mx-auto px-6 pt-5 pb-12`（`space-y-6`），搜索跨分类即时筛选。
 - **现代控件选型**：
   - **2–3 项小集合互斥切换**：统一复用 `src/lib/ui/segmented-control.tsx` 的 `SegmentedControl`（`role="radiogroup"` + `role="radio"`、键盘左右/Home/End 导航、`bg-control-track control-track-inset` 微内凹槽 + `bg-control-active control-thumb-raised` 轻微立体抬升滑块），替代呆板的 2–3 项下拉框（如默认工具权限、自定义规则动作/风险/范围）；默认 `md` 档高 `32px`（`h-8`，`text-ui`），与 `TextField`、`Select`、`Button size="md"` 同高同字号。
   - **二元开关（Switch 原语）**：统一复用 `src/lib/ui/switch.tsx` 的 `Switch`（不收 `className`，`h-5.5 w-10` 轨道，关闭态 `bg-control-track control-track-inset`、开启态 `bg-accent`，圆点始终使用洁净亮白 `bg-control-knob control-thumb-raised`），替代各处手写 `role="switch"`。

@@ -104,7 +104,7 @@ export async function assertSettingsControlWidths(
   return metrics;
 }
 
-export async function assertSidebarWidth(nav: Locator, expectedWidthPx = 248): Promise<number> {
+export async function assertSidebarWidth(nav: Locator, expectedWidthPx = 220): Promise<number> {
   const box = await nav.boundingBox();
   expect(box).not.toBeNull();
   const width = box?.width ?? 0;
@@ -133,7 +133,11 @@ export async function measureWorkbenchOverflow(page: Page): Promise<WorkbenchOve
       throw new Error("未找到可见的 [data-canvas-sheet]");
     }
     const scroller = sheet.querySelector("[data-canvas-scroll]");
-    const closeBtn = sheet.querySelector('button[aria-label="关闭"]');
+    const visibleCloseBtns = [...document.querySelectorAll('button[aria-label="关闭"]')].filter((el) => {
+      const rect = el.getBoundingClientRect();
+      return rect.width > 0 && rect.height > 0;
+    });
+    const closeBtn = visibleCloseBtns[0];
     const closeRect = closeBtn?.getBoundingClientRect();
     return {
       documentOverflow: doc.scrollWidth - doc.clientWidth,

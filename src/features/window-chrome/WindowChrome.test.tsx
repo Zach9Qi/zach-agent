@@ -257,7 +257,7 @@ describe("TitleBar 跨平台顶栏", () => {
     expect(invoke).not.toHaveBeenCalled();
   });
 
-  it("macOS 隐藏三键、不触发窗口控制 IPC，左栏收折后在展开按钮前追加 72px 安全距", async () => {
+  it("macOS 隐藏三键、不触发窗口控制 IPC，统一顶栏左侧保留 72px 安全距与侧栏开关", async () => {
     const invoke = vi.fn().mockResolvedValue(false);
     const win = window as TauriTestWindow;
     win.isTauri = true;
@@ -268,14 +268,13 @@ describe("TitleBar 跨平台顶栏", () => {
         currentWebview: { label: "main", windowLabel: "main" },
       },
     };
-    const onExpand = vi.fn();
+    const onToggleSidebar = vi.fn();
     render(
       <TitleBar
         title="新对话"
         platform="macos"
         isDesktop
-        sidebarCollapsed
-        onExpandSidebar={onExpand}
+        sidebar={{ collapsed: true, onToggle: onToggleSidebar }}
       />,
     );
 
@@ -292,7 +291,7 @@ describe("TitleBar 跨平台顶栏", () => {
 
     const expandButton = screen.getByRole("button", { name: "展开侧栏" });
     await userEvent.click(expandButton);
-    expect(onExpand).toHaveBeenCalledOnce();
+    expect(onToggleSidebar).toHaveBeenCalledOnce();
   });
 
   it("非 Tauri 浏览器预览自动隐藏三键", () => {
@@ -331,13 +330,13 @@ describe("TitleBar 跨平台顶栏", () => {
         title="新对话"
         platform="macos"
         isDesktop
-        rightPaneToggle={{ open: true, onToggle }}
+        rightPaneToggle={{ open: true, dock: "bottom", onToggle }}
       />,
     );
-    const closeToggle = screen.getByRole("button", { name: "收起右侧面板" });
+    const closeToggle = screen.getByRole("button", { name: "收起底部面板" });
     expect(closeToggle).toHaveAttribute("aria-expanded", "true");
-    expect(closeToggle).toHaveAttribute("title", "收起右侧面板 (⌘J)");
-    expect(within(closeToggle).queryByLabelText("右侧面板有活跃任务")).toBeNull();
+    expect(closeToggle).toHaveAttribute("title", "收起底部面板 (⌘J)");
+    expect(within(closeToggle).queryByLabelText("底部面板有活跃任务")).toBeNull();
   });
 });
 
@@ -376,8 +375,7 @@ describe("groupSessionsByDate 本地日期分组", () => {
 });
 
 describe("Sidebar 与 SessionList 左栏交互与对比度防退化", () => {
-  it("macOS 顶部挂载拖拽区，底部不渲染未开放占位且设置可用", async () => {
-    const onCollapse = vi.fn();
+  it("底部不渲染未开放占位且新建会话与设置入口可用", async () => {
     const onNewSession = vi.fn();
     const onSelectSession = vi.fn();
     const onRenameSession = vi.fn(async () => true);
@@ -386,11 +384,9 @@ describe("Sidebar 与 SessionList 左栏交互与对比度防退化", () => {
 
     render(
       <Sidebar
-        platform="macos"
         view="chat"
         sessions={[]}
         selectedSessionId={null}
-        onCollapse={onCollapse}
         onNewSession={onNewSession}
         onSelectSession={onSelectSession}
         onRenameSession={onRenameSession}
@@ -399,8 +395,7 @@ describe("Sidebar 与 SessionList 左栏交互与对比度防退化", () => {
       />,
     );
 
-    const nav = screen.getByRole("navigation", { name: "侧栏" });
-    expect(nav.querySelector("[data-tauri-drag-region]")).not.toBeNull();
+    expect(screen.getByRole("navigation", { name: "侧栏" })).toBeInTheDocument();
 
     // T-062：未开放模块不显示灰置的“后续版本”占位项，底栏仅保留可用的“设置”入口。
     for (const label of ["知识库", "插件", "用量与审计"]) {
@@ -415,9 +410,6 @@ describe("Sidebar 与 SessionList 左栏交互与对比度防退化", () => {
     expect(settingsBtn).toBeEnabled();
     await userEvent.click(settingsBtn);
     expect(onOpenSettings).toHaveBeenCalledOnce();
-
-    await userEvent.click(screen.getByRole("button", { name: "收起侧栏" }));
-    expect(onCollapse).toHaveBeenCalledOnce();
   });
 
   it("渲染时间分组、中性选中态、运行态呼吸点与行内重命名及删除轻确认", async () => {

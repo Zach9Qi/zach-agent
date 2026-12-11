@@ -72,7 +72,7 @@ describe("TerminalHeader 与 TerminalPane 交互契约", () => {
     expect(onCreate).not.toHaveBeenCalled();
   });
 
-  it("多标签头展示角色标识与状态点，支持键盘切换、关闭、清屏与新建", async () => {
+  it("多标签头去冗余展示命令/目录与仅 Agent 徽标，支持键盘切换、关闭、清屏与新建", async () => {
     const user = userEvent.setup();
     const onSelect = vi.fn();
     const onClose = vi.fn();
@@ -104,6 +104,8 @@ describe("TerminalHeader 与 TerminalPane 交互契约", () => {
         isDesktop
         terminals={sessions}
         activeTerminalId="t-agent"
+        workspaceRoot="/repo/api"
+        commandLabels={new Map([["t-agent", "cargo test"]])}
         creating={false}
         onSelect={onSelect}
         onCreate={onCreate}
@@ -115,6 +117,9 @@ describe("TerminalHeader 与 TerminalPane 交互契约", () => {
     const tabs = screen.getAllByRole("tab");
     expect(tabs).toHaveLength(3);
     expect(tabs[0]).toHaveAttribute("aria-selected", "true");
+    expect(tabs[0]).toHaveTextContent("cargo test");
+    expect(tabs[0]).toHaveTextContent("Agent");
+    expect(tabs[1]).not.toHaveTextContent("用户");
     expect(screen.getByLabelText("运行中")).toBeVisible();
     expect(screen.getByLabelText("等待输入")).toBeVisible();
     expect(screen.getByLabelText("已退出（0）")).toBeVisible();
@@ -178,6 +183,7 @@ describe("TerminalHeader 与 TerminalPane 交互契约", () => {
 
       const host = container.querySelector(".terminal-xterm-host");
       expect(host).not.toBeNull();
+      expect(container.querySelector("[data-terminal-footer]")).toHaveTextContent("80×24");
       if (!host) return;
 
       fireEvent.keyDown(host, { key: "Escape", bubbles: true });

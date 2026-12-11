@@ -18,20 +18,20 @@ updated: 2026-12-11
 
 ## 决策
 
-### 1. 左/中/右三栏工作台壳层与右侧按需展开工作区
+### 1. 统一底座顶栏、等高独立嵌面与双停靠可扩展工作区
 
-- **通顶结构与窗口控制守恒**：维持“左栏通顶 + 右侧主工作面（`[data-canvas-sheet]`）贴齐窗口上、右、下边缘”的物理骨架，**中栏对话与右栏工作区共享主工作面顶部一条 `44px` 固定 `TitleBar`**。
-  - **Windows / Linux**：最小化/最大化/关闭三键恒定在共享 `TitleBar` 最右端贴角热区，右栏展开、收起或拖拽调宽时三键位置零跳动，关闭键悬停红底始终贴紧窗口右上角。
-  - **macOS**：原生 `Overlay` 交通灯继续嵌在左栏左上（`72px` 安全距），左栏收折时 `TitleBar` 左侧自动让出 `72px`。
-  - **顶栏布局**：左侧维持会话标题与已绑定工作区微标签；`trailing` 插槽放置轻量的「右栏开关」图标按钮（`PanelRight`，快捷键 `Ctrl/Cmd + J`；存在运行中或待交互终端时附 6px 呼吸点，无已启用右栏模块时不渲染入口）；最右侧为 Windows/Linux 三键。
-- **中/右分栏几何与零溢出钳位**：
-  - 记窗口宽 `W`、左栏宽 `L = sidebarOpen ? 248 : 0`、主工作面宽 `S = W - L`、分隔线占宽 `D = 1px`（`6px` 拖拽热区绝对定位不占布局宽）、中栏硬下限 `M_min = 420px`、右栏硬下限 `R_min = 320px`。
-  - `TitleBar` 下方为横向 Flex 容器（`flex min-h-0 flex-1 overflow-hidden`）：中栏保留唯一对话纵向滚动容器 `[data-canvas-scroll]`（`min-w-[420px] flex-1`）；分隔手柄（`role="separator"`、`aria-orientation="vertical"`、支持拖拽、键盘微调与双击复位）悬停/拖动高亮 `bg-accent`；右栏（`[data-right-pane]`）冷启动默认**收起**（双栏零回归）。
-  - **动态二次钳位**：右栏默认偏好宽 `460px`（持久化于前端本地存储），渲染宽严格按 `clamp(preferredWidth, R_min, min(floor(S * 0.65), S - M_min - D))` 计算，数学上绝不突破 `M_min` 或触发横向溢出。
-  - **窄屏双向互斥（阈值 `W < 1080px`）**：三栏仅在 `W >= 1080px`（确保 `248 + 420 + 411 >= 1079px`）并存；当 `W < 1080px` 时左栏与右栏严格互斥：① 手动展开右栏时自动收折左栏；② 右栏已展开且窗口拖窄跨过 `1080px` 时自动收折左栏；③ `W < 1080px` 且右栏展开态下点击 `TitleBar`「展开侧栏」按钮时自动互斥收起右栏。最小窗口 `880 × 560` 下最多两栏并存，严格保证整窗与 `[data-canvas-sheet]` 零横向溢出且 Windows 关闭键贴角 `<= 0.5px`。
+- **统一 `40px` 底座顶栏与窗口控制守恒**：窗口外框与顶栏统一使用 `bg-surface-sidebar`，顶栏位于所有工作嵌面之外，使左导航、中对话与右侧/底部工作面板站在同一水平起点，彻底消除主顶栏与面板头叠层错位及重复收起按钮：
+  - **Windows / Linux**：最小化/最大化/关闭三键（`44×40px`）恒定在统一顶栏最右端贴角 `0px` 热区，工作面板展开/收起、拖拽调宽调高与切入设置页均零跳动。
+  - **macOS**：原生 `Overlay` 交通灯恒嵌在统一顶栏左上角，左侧固定预留 `72px` 安全距（侧栏展开/收折及设置页一致）。
+  - **顶栏布局**：左端（展开态定宽 `220px` 与左栏对齐）放品牌徽标与侧栏收折/展开开关；中部放会话标题与已绑定工作区微标签；右侧放**唯一**工作面板开关（`Ctrl/Cmd + J`，随停靠方位切 `PanelRight` / `PanelBottom` 并附活跃 6px 呼吸点，无模块时不渲染入口）；最右侧为 Windows/Linux 三键。
+- **等高嵌面几何、右侧/底部双停靠与零溢出钳位**：
+  - 记窗口宽 `W`、高 `V`、左栏宽 `L = sidebarOpen ? 220 : 0`、统一顶栏高 `40px`、外缝 `G = 6px`、嵌面间拖拽缝 `P = 8px`、中栏硬下限 `M_min = 420px` / `M_h_min = 240px`、右停靠硬下限 `R_min = 320px`、底停靠硬下限 `B_min = 160px`。
+  - 统一顶栏下方为左栏与嵌面工作舞台 `[data-workbench-stage]`：主对话嵌面 `[data-canvas-sheet]`（`rounded-sm bg-surface-canvas shadow-sheet`）内嵌唯一对话纵向滚动容器 `[data-canvas-scroll]`；嵌面间以 `8px` 底座缝隙作为拖拽手柄（`role="separator"`，悬停/聚焦/拖动点亮居中 `2px` `bg-accent` 细条，支持指针拖动、键盘微调与双击复位）；工作面板 `[data-right-pane]`（独立 `rounded-sm shadow-sheet` 嵌面）冷启动默认**收起**，支持**右侧并排**与**底部宽幅**一键切换并持久化方位、偏好宽（默认 `480px`）与偏好高（默认 `260px`）。
+  - **动态二次钳位**：右停靠可用宽 `S = W - (sidebarOpen ? 220 + 6 : 12)`，渲染宽按 `clamp(preferredWidth, min(320, upper), min(floor(S * 0.65), S - 420 - 8))`；底停靠可用高 `H = V - 40 - 6`，渲染高按 `clamp(preferredHeight, min(160, upper), min(floor(H * 0.60), H - 240 - 8))`。
+  - **窄屏双向互斥（仅右停靠，阈值 `W < 1320px`）**：右停靠三栏仅在 `W >= 1320px` 并存；当 `dock === "right"` 且 `W < 1320px` 时左栏与右栏严格互斥：① 展开右栏或从底停靠切回右停靠时自动收折左栏；② 右栏已展开且窗口拖窄跨过 `1320px` 时自动收折左栏；③ `W < 1320px` 且右栏展开态下点击顶栏「展开侧栏」时自动互斥收起右栏。**底部停靠在任意窗宽（含 `880 × 560`）下均与左栏和平并存**，严格保证整窗与 `[data-canvas-sheet]` 零横向溢出且 Windows 关闭键贴角 `<= 0.5px`。
 - **设置页隐藏保活与可扩展模块注册表**：
-  - 改造 `src/app/App.tsx:62-119` 对 `view === "settings"` 的早退卸载模式：对话主工作面与右栏在切入设置页时改为 `hidden` + `inert` 常驻隐藏挂载（对齐 `SettingsView.tsx:271` 样式），**绝不卸载 `@xterm/xterm` 实例或断开终端 `Channel`**，返回对话页立即恢复原展开态与连接。
-  - 前端在 `src/types/ui-navigation.ts` 定义统一右栏模块标识 `RightPaneModuleId`（首期启用 `"terminal"`，接口预留 `"browser"` / `"preview"` 扩展位）；右栏顶部设独立 `36px` 面板头，仅当已注册可见模块 `>= 2` 时才渲染模块切换段（遵循 [patterns.md](../../design/patterns.md) 零占位项原则）；首期仅含终端时面板头直接承载终端标签栏与新建/清屏/收起按钮。
+  - 对话主工作台与工作面板在切入设置页时以 `hidden` + `inert` 常驻隐藏挂载，**绝不卸载 `@xterm/xterm` 实例或断开终端 `Channel`**，返回对话页立即恢复原展开态与连接。
+  - 前端在 `src/types/ui-navigation.ts` 定义统一模块标识 `RightPaneModuleId` 与停靠方位 `WorkbenchPaneDock`（首期启用 `"terminal"`，接口预留 `"browser"` / `"preview"` 扩展位）；面板顶部设 `36px` 与主体同底色的一体化面板头，仅当模块 `>= 2` 时渲染模块切换段，最右仅放停靠方位切换钮（不重复渲染收起按钮）。
 
 ### 2. 独立 PTY 引擎与跨平台 Shell Integration（`crates/terminal-pty/`）
 
@@ -91,7 +91,7 @@ updated: 2026-12-11
 ## 备选方案与放弃原因
 
 - **保留普通管道仅优化前端**：无法启用真 TTY 彩色/原地进度、持久环境与人工交互输入。
-- **三栏各自独立顶栏并动态搬迁 Windows 三键**：展开/收起与拖拽宽会导致三键移位且与右栏面板头拥挤；改为中右共享 `44px` 顶栏。
+- **三栏各自独立顶栏并动态搬迁 Windows 三键**：展开/收起与拖拽宽会导致三键移位且与面板头拥挤；改为全窗统一 `40px` 底座顶栏。
 - **单工具 `terminal_read` 在审批引擎内查 `PtyManager` 区分角色**：破坏 `ApprovalPolicyEngine` 无状态契约并违反 `G-01`/`G-11`；拆为 `terminal_read`（仅 `Agent`）与 `terminal_read_user`（仅 `User`、禁 `always`）彻底解耦。
 - **主窗口放宽 CSP 用 `<iframe>` 承接内置浏览器**：多数网页拒绝被嵌且弱化主窗口安全边界；改由右栏几何坐标挂载 Tauri 2 原生子 Webview。
 
@@ -104,7 +104,7 @@ updated: 2026-12-11
 
 - **依赖与零 `unsafe` 守卫**：`src-tauri/tests/workspace_layering/dep_closures.rs` 的 `workspace_base_and_tool_crate_prod_closures_are_clean` 新增 `terminal-pty` 独立禁依闭包断言（含 `approval-policy`/`tool-*`/`tauri*`/`wry`/`tao`/`zach-agent`/`storage-sqlite`/`rusqlite`/`keyring`/`agent-runtime`/`reqwest`），并校验 `lints.workspace = true` 与 `#![forbid(unsafe_code)]`；`eslint.config.js` 锁定 `right-pane`/`terminal`/`chat` 零互导。
 - **安全与协议守卫**：`crates/terminal-pty` 单测与集成测试锁死 C0/DEC 私有模式放行矩阵、OSC 52 剥离、Rust `CSI 6 n` 代答、带 `nonce` 的 OSC 633 抗伪造、`vt100` 脱敏输出与 Windows/Unix 进程树零孤儿清理；`src-tauri/tests/config_contract.rs` 锁死新增 7 项 IPC 命令最小权限与 OSC 8 白名单不得包含 `opener` 未授权协议（禁 `file://`）；`agent-runtime` 测试锁死持久 `cwd` 沙箱重评、忙碌 PTY 禁写、跨会话/跨角色拒绝、`terminal_read_user` 禁 `always` 与 `rewind_session` 终止后台 PTY。
-- **布局与视觉守卫**：`e2e/layout-invariants.ts` 新增整窗与 `[data-canvas-sheet]` 横向溢出断言；`e2e/smoke.spec.ts` 覆盖 `1280×800`、`1080px` 临界态与 `880×560` 窄屏三栏互斥、Windows 三键贴角与切设置页保活；`design-tokens.test.ts` 与 `frontend-hygiene.test.ts` 锁死终端语义 Token 亮暗配对与零死导出。
+- **布局与视觉守卫**：`e2e/layout-invariants.ts` 锁定整窗与 `[data-canvas-sheet]` 横向溢出及 220px 侧栏宽度；`e2e/smoke.spec.ts` 覆盖 `1440×860`、`1320px` 临界态、`1280×800` 互斥与底部停靠及 `880×560` 窄屏、Windows 三键贴角与切设置页保活；`design-tokens.test.ts` 与 `frontend-hygiene.test.ts` 锁死终端语义 Token 亮暗配对与零死导出。
 
 ## 已拍板默认值（2026-12-11）
 
