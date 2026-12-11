@@ -661,6 +661,41 @@ test.describe("桌面双栏工作台端到端冒烟路径", () => {
     await settleTransitions(page);
     await saveAcceptanceScreenshot(page, testInfo, "t087-narrow-880-light.png");
 
+    // 420px 窄中栏下打开 ModelSwitcher 与 WorkspacePicker：弹层收缩在 [data-canvas-scroll] 内，零溢出且右上角操作键完整可见。
+    const scrollerBoxAt880 = await page.locator("[data-canvas-scroll]").boundingBox();
+    expect(scrollerBoxAt880).not.toBeNull();
+    await page.getByRole("button", { name: /模型配置/ }).click();
+    const modelDialog = page.getByRole("dialog", { name: "切换模型" });
+    await expect(modelDialog).toBeVisible();
+    const modelDialogBox = await modelDialog.boundingBox();
+    const closeModelBtnBox = await modelDialog.getByRole("button", { name: "关闭模型切换面板" }).boundingBox();
+    expect(modelDialogBox && closeModelBtnBox && scrollerBoxAt880).toBeTruthy();
+    if (modelDialogBox && closeModelBtnBox && scrollerBoxAt880) {
+      expect(modelDialogBox.x).toBeGreaterThanOrEqual(scrollerBoxAt880.x - 0.5);
+      expect(modelDialogBox.x + modelDialogBox.width).toBeLessThanOrEqual(
+        scrollerBoxAt880.x + scrollerBoxAt880.width + 0.5,
+      );
+      expect(closeModelBtnBox.x + closeModelBtnBox.width).toBeLessThanOrEqual(
+        scrollerBoxAt880.x + scrollerBoxAt880.width + 0.5,
+      );
+    }
+    await assertNoWorkbenchHorizontalOverflow(page, { expectWindowsCloseFlush: true });
+    await saveAcceptanceScreenshot(page, testInfo, "t087-narrow-880-model-switcher-light.png");
+    await page.keyboard.press("Escape");
+
+    await page.getByRole("button", { name: "绑定会话工作区" }).click();
+    const wsDialog = page.getByRole("dialog", { name: "会话工作区" });
+    await expect(wsDialog).toBeVisible();
+    const wsDialogBox = await wsDialog.boundingBox();
+    if (wsDialogBox && scrollerBoxAt880) {
+      expect(wsDialogBox.x).toBeGreaterThanOrEqual(scrollerBoxAt880.x - 0.5);
+      expect(wsDialogBox.x + wsDialogBox.width).toBeLessThanOrEqual(
+        scrollerBoxAt880.x + scrollerBoxAt880.width + 0.5,
+      );
+    }
+    await assertNoWorkbenchHorizontalOverflow(page, { expectWindowsCloseFlush: true });
+    await page.keyboard.press("Escape");
+
     // 规则 ③：窄屏下点击 TitleBar「展开侧栏」互斥收起右栏。
     await page.getByRole("button", { name: "展开侧栏" }).click();
     await expect(getSidebar(page)).toBeVisible();

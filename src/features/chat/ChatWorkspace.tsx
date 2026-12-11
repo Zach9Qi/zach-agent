@@ -87,6 +87,8 @@ export interface ChatScrollSlice {
 export interface ChatWorkspaceProps {
   sessionKey?: string;
   isDesktop: boolean;
+  /** 工作区是否处于前台可见态（切入设置页保活隐藏时为 false，主动收敛已展开轻浮层）。 */
+  active?: boolean;
   runtime: ChatRuntimeSlice;
   conversation: ChatConversationSlice;
   workspace?: ChatWorkspaceBindingSlice;
@@ -130,6 +132,7 @@ const NOOP = () => undefined;
 export function ChatWorkspace({
   sessionKey = "default",
   isDesktop,
+  active = true,
   runtime,
   conversation,
   workspace,
@@ -356,6 +359,7 @@ export function ChatWorkspace({
       <div className="mt-2 flex items-center gap-1.5 border-t border-hairline pt-2">
         <ModelSwitcher
           isDesktop={isDesktop}
+          active={active}
           runtimeStatus={runtime.status}
           runtimeLoading={runtime.loading}
           onSelectModel={runtime.onSelectModel ?? NOOP_ASYNC_VOID}
@@ -366,6 +370,7 @@ export function ChatWorkspace({
         <WorkspacePicker
           key={sessionKey}
           isDesktop={isDesktop}
+          active={active}
           workspaceRoot={workspaceRoot}
           recentWorkspaces={recentWorkspaces}
           disabled={isStreaming || isManualCompacting || sessionLoading}
@@ -495,6 +500,7 @@ export function ChatWorkspace({
                     context: {
                       status: contextStatus,
                       isDesktop,
+                      active,
                       canCompact: canManualCompact,
                       isCompacting: isManualCompacting,
                       onCompact: onCompactSession,

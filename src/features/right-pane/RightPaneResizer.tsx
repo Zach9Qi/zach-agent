@@ -10,7 +10,7 @@ export interface RightPaneResizerProps {
   currentWidth: number;
   minWidth: number;
   maxWidth: number;
-  onPreviewWidth: (nextWidth: number) => void;
+  onPreviewWidth: (nextWidth: number | null) => void;
   onCommitWidth: (nextWidth: number) => void;
   onResetWidth: () => void;
 }
@@ -19,6 +19,7 @@ interface DragState {
   startX: number;
   startWidth: number;
   lastWidth: number;
+  moved: boolean;
 }
 
 function clampRange(value: number, min: number, max: number): number {
@@ -49,6 +50,8 @@ export function RightPaneResizer({
     const handlePointerMove = (event: globalThis.PointerEvent) => {
       const drag = dragRef.current;
       if (!drag) return;
+      if (event.clientX === drag.startX && !drag.moved) return;
+      drag.moved = true;
       const { minWidth: min, maxWidth: max, onPreviewWidth: preview } = latestRef.current;
       const nextWidth = clampRange(drag.startWidth + (drag.startX - event.clientX), min, max);
       drag.lastWidth = nextWidth;
@@ -59,8 +62,10 @@ export function RightPaneResizer({
       const drag = dragRef.current;
       dragRef.current = null;
       setDragging(false);
-      if (drag) {
+      if (drag?.moved) {
         latestRef.current.onCommitWidth(drag.lastWidth);
+      } else if (drag) {
+        latestRef.current.onPreviewWidth(null);
       }
     };
 
@@ -69,7 +74,7 @@ export function RightPaneResizer({
       dragRef.current = null;
       setDragging(false);
       if (drag) {
-        latestRef.current.onPreviewWidth(drag.startWidth);
+        latestRef.current.onPreviewWidth(null);
       }
     };
 
@@ -90,6 +95,7 @@ export function RightPaneResizer({
       startX: event.clientX,
       startWidth: currentWidth,
       lastWidth: currentWidth,
+      moved: false,
     };
     try {
       event.currentTarget.setPointerCapture?.(event.pointerId);

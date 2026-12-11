@@ -224,4 +224,42 @@ describe("useDismissibleLayer 共享轻浮层关闭 Hook", () => {
       { reason: "escape", version: 3 },
     ]);
   });
+
+  it("所在祖先处于 hidden 或 inert 时不拦截前台 Escape 或外部 pointerdown", () => {
+    const onDismiss = vi.fn();
+    const bubbleKeyDown = vi.fn();
+
+    function HiddenLayerHarness({ hidden, inert }: { hidden?: boolean; inert?: boolean }) {
+      const containerRef = useRef<HTMLDivElement>(null);
+      useDismissibleLayer({ open: true, refs: [containerRef], onDismiss });
+      return (
+        <div>
+          <div hidden={hidden} inert={inert || undefined}>
+            <div ref={containerRef}>
+              <div role="dialog" aria-label="后台保活浮层" />
+            </div>
+          </div>
+          <button type="button">前台按钮</button>
+        </div>
+      );
+    }
+
+    window.addEventListener("keydown", bubbleKeyDown);
+    try {
+      const { rerender } = render(<HiddenLayerHarness hidden inert />);
+      fireEvent.keyDown(document.body, { key: "Escape" });
+      fireEvent.pointerDown(screen.getByRole("button", { name: "前台按钮" }));
+      expect(onDismiss).not.toHaveBeenCalled();
+      expect(bubbleKeyDown).toHaveBeenCalledTimes(1);
+
+      // 恢复可见后立即恢复正常拦截。
+      bubbleKeyDown.mockClear();
+      rerender(<HiddenLayerHarness hidden={false} inert={false} />);
+      fireEvent.keyDown(document.body, { key: "Escape" });
+      expect(onDismiss).toHaveBeenCalledWith("escape");
+      expect(bubbleKeyDown).not.toHaveBeenCalled();
+    } finally {
+      window.removeEventListener("keydown", bubbleKeyDown);
+    }
+  });
 });

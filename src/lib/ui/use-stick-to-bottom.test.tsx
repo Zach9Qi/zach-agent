@@ -779,4 +779,37 @@ describe("useStickToBottom", () => {
     expect(el.scrollTop).toBe(1200);
     expect(isAtBottomFlag(container)).toBe(true);
   });
+
+  it("祖先 hidden（display: none 导致尺寸归零）恢复可见时保留未贴底阅读位与贴底跟随态", () => {
+    const { container } = render(<Harness resetKey="s1" />);
+    const el = scroller(container);
+
+    // 1. 未贴底态上翻至 200 后切入隐藏（0×0）：忽略 0×0 归零，恢复可见后还原至 200 且仍为未贴底。
+    userScrollTo(el, 200);
+    expect(isAtBottomFlag(container)).toBe(false);
+
+    geometry.scrollHeight = 0;
+    geometry.clientHeight = 0;
+    fireEvent.scroll(el);
+    act(() => fireResizeFor(el));
+    expect(isAtBottomFlag(container)).toBe(false);
+
+    geometry.scrollHeight = 1000;
+    geometry.clientHeight = 400;
+    act(() => fireResizeFor(el));
+    expect(el.scrollTop).toBe(200);
+    expect(isAtBottomFlag(container)).toBe(false);
+
+    // 2. 贴底态下切入隐藏且期间内容长高，恢复可见后继续落底。
+    act(() => pinTo(container));
+    expect(el.scrollTop).toBe(600);
+    geometry.scrollHeight = 0;
+    geometry.clientHeight = 0;
+    act(() => fireResizeFor(el));
+    geometry.scrollHeight = 1600;
+    geometry.clientHeight = 400;
+    act(() => fireResizeFor(el));
+    expect(el.scrollTop).toBe(1200);
+    expect(isAtBottomFlag(container)).toBe(true);
+  });
 });

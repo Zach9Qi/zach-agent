@@ -135,11 +135,14 @@ describe("RightPane 可扩展面板壳与分隔手柄", () => {
 
     await user.type(screen.getByLabelText("模块输入-terminal"), "保留的终端草稿");
 
-    // 键盘右箭头切换至预览模块，终端模块退入后台保持挂载。
+    // 键盘右箭头切换至预览模块，终端模块退入后台保持挂载且具备 hidden + inert。
     termTab.focus();
     await user.keyboard("{ArrowRight}");
     expect(previewTab).toHaveAttribute("aria-selected", "true");
     expect(previewTab).toHaveFocus();
+    const terminalPanel = document.querySelector('[data-right-pane-module="terminal"]');
+    expect(terminalPanel).toHaveAttribute("hidden");
+    expect(terminalPanel).toHaveAttribute("inert");
     expect(screen.getByTestId("mod-terminal")).toHaveAttribute("data-active", "false");
     expect(screen.getByTestId("mod-preview")).toHaveAttribute("data-active", "true");
 
@@ -179,20 +182,27 @@ describe("RightPane 可扩展面板壳与分隔手柄", () => {
     expect(separator).toHaveAttribute("aria-orientation", "vertical");
     expect(separator).toHaveAttribute("aria-valuenow", "460");
 
-    // 向左拖动 60px 加宽至 520px 并松手提交。
+    // 零位移单击分隔线（如点击聚焦）不得提交持久化宽度，仅清理预览态。
     fireEvent.pointerDown(separator, { button: 0, clientX: 800, pointerId: 1 });
+    fireEvent.pointerUp(window);
+    expect(onCommitWidth).not.toHaveBeenCalled();
+    expect(onPreviewWidth).toHaveBeenLastCalledWith(null);
+
+    // 向左拖动 60px 加宽至 520px 并松手提交。
+    onPreviewWidth.mockClear();
+    fireEvent.pointerDown(separator, { button: 0, clientX: 800, pointerId: 2 });
     fireEvent.pointerMove(window, { clientX: 740 });
     expect(onPreviewWidth).toHaveBeenLastCalledWith(520);
     fireEvent.pointerUp(window);
     expect(onCommitWidth).toHaveBeenLastCalledWith(520);
 
-    // 拖动中途 pointercancel 回退至起点宽度。
+    // 拖动中途 pointercancel 回退预览为 null（不以当前钳位宽覆写已保存偏好宽）。
     onPreviewWidth.mockClear();
     onCommitWidth.mockClear();
-    fireEvent.pointerDown(separator, { button: 0, clientX: 800, pointerId: 2 });
+    fireEvent.pointerDown(separator, { button: 0, clientX: 800, pointerId: 3 });
     fireEvent.pointerMove(window, { clientX: 760 });
     fireEvent.pointerCancel(window);
-    expect(onPreviewWidth).toHaveBeenLastCalledWith(460);
+    expect(onPreviewWidth).toHaveBeenLastCalledWith(null);
     expect(onCommitWidth).not.toHaveBeenCalled();
 
     // 键盘微调（普通 24px、Shift 64px、Home 最大、End 最小）与双击复位。
@@ -241,6 +251,22 @@ describe("RightPane 可扩展面板壳与分隔手柄", () => {
         onViewportRectChange={(rect) => rects.push(rect)}
       />,
     );
+    rerender(
+      <RightPane
+        open={false}
+        visible
+        modules={[makeModule("terminal", "终端")]}
+        activeModuleId="terminal"
+        visitedModuleIds={new Set(["terminal"])}
+        layout={baseLayout}
+        onSelectModule={vi.fn()}
+        onClose={vi.fn()}
+        onViewportRectChange={(rect) => rects.push(rect)}
+      />,
+    );
     expect(rects.at(-1)).toBeNull();
+    const collapsedAside = document.querySelector("[data-right-pane]");
+    expect(collapsedAside).toHaveAttribute("hidden");
+    expect(collapsedAside).toHaveAttribute("inert");
   });
 });

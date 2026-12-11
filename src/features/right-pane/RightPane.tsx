@@ -33,7 +33,7 @@ export interface RightPaneLayoutProps {
   width: number;
   minWidth: number;
   maxWidth: number;
-  onPreviewWidth: (nextWidth: number) => void;
+  onPreviewWidth: (nextWidth: number | null) => void;
   onCommitWidth: (nextWidth: number) => void;
   onResetWidth: () => void;
 }

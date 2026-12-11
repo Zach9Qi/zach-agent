@@ -35,7 +35,7 @@ export interface RightPaneController {
   toggle: () => void;
   close: () => void;
   selectModule: (moduleId: RightPaneModuleId) => void;
-  previewWidth: (nextWidth: number) => void;
+  previewWidth: (nextWidth: number | null) => void;
   commitWidth: (nextWidth: number) => void;
   resetWidth: () => void;
   handleExpandSidebar: () => void;
@@ -69,6 +69,7 @@ export function useRightPane({
   const [viewportWidth, setViewportWidth] = useState<number>(() => readViewportWidth());
   const [open, setOpen] = useState(false);
   const [preferredWidth, setPreferredWidth] = useState<number>(() => readRightPanePreferredWidth());
+  const [dragWidth, setDragWidth] = useState<number | null>(null);
   const [requestedModuleId, setRequestedModuleId] = useState<RightPaneModuleId>(fallbackModuleId);
   const [visitedModuleIds, setVisitedModuleIds] = useState<ReadonlySet<RightPaneModuleId>>(
     () => new Set(),
@@ -169,11 +170,11 @@ export function useRightPane({
 
   const sheetWidth = computeSheetWidth(viewportWidth, sidebarCollapsed);
   const bounds = computeRightPaneBounds(sheetWidth);
-  const renderedWidth = clampRightPaneWidth(preferredWidth, sheetWidth);
+  const renderedWidth = clampRightPaneWidth(dragWidth ?? preferredWidth, sheetWidth);
 
   const previewWidth = useCallback(
-    (nextWidth: number) => {
-      setPreferredWidth(clampRightPaneWidth(nextWidth, sheetWidth));
+    (nextWidth: number | null) => {
+      setDragWidth(nextWidth === null ? null : clampRightPaneWidth(nextWidth, sheetWidth));
     },
     [sheetWidth],
   );
@@ -181,6 +182,7 @@ export function useRightPane({
   const commitWidth = useCallback(
     (nextWidth: number) => {
       const clamped = clampRightPaneWidth(nextWidth, sheetWidth);
+      setDragWidth(null);
       setPreferredWidth(clamped);
       saveRightPanePreferredWidth(clamped);
     },
@@ -188,6 +190,7 @@ export function useRightPane({
   );
 
   const resetWidth = useCallback(() => {
+    setDragWidth(null);
     setPreferredWidth(DEFAULT_RIGHT_PANE_WIDTH_PX);
     saveRightPanePreferredWidth(DEFAULT_RIGHT_PANE_WIDTH_PX);
   }, []);

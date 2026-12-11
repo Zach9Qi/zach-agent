@@ -183,6 +183,7 @@ function WorkbenchShell() {
                 <ChatWorkspace
                   sessionKey={sessionKey}
                   isDesktop={isDesktop}
+                  active={!isSettings}
                   onOpenSettings={openSettings}
                   runtime={{
                     status: runtime.runtimeStatus,

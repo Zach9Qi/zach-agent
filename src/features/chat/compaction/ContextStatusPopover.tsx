@@ -6,7 +6,11 @@ import { TextField } from "@/lib/ui/text-field";
 import { useDismissibleLayer } from "@/lib/ui/use-dismissible-layer";
 import type { ContextStatusDto } from "@/types/ipc-chat";
 
-import { computeAvailablePopoverHeightAbove } from "../composer/popover-bounds";
+import {
+  computeAvailablePopoverHeightAbove,
+  computePopoverHorizontalBounds,
+  observePopoverBounds,
+} from "../composer/popover-bounds";
 import { formatCompactTokenCount, formatTokenCount } from "../timeline/step-format";
 
 import {
@@ -20,10 +24,12 @@ import {
 
 const MAX_POPOVER_HEIGHT = 360;
 const MIN_POPOVER_HEIGHT = 200;
+const CONTEXT_POPOVER_PREFERRED_WIDTH = 300;
 
 export interface ContextStatusPopoverProps {
   status: ContextStatusDto;
   isDesktop: boolean;
+  active?: boolean;
   canCompact: boolean;
   isCompacting: boolean;
   onCompact: (focus?: string) => void;
@@ -48,12 +54,17 @@ const BAR_PRIMARY_CLASS: Record<ContextPressureLevel, string> = {
 export function ContextStatusPopover({
   status,
   isDesktop,
+  active = true,
   canCompact,
   isCompacting,
   onCompact,
   onCancelCompact,
 }: ContextStatusPopoverProps) {
   const [open, setOpen] = useState(false);
+  if (!active && open) {
+    setOpen(false);
+  }
+  const effectiveOpen = open && active;
   const [focusInput, setFocusInput] = useState("");
   const [focusError, setFocusError] = useState<string | null>(null);
   const containerRef = useRef<HTMLDivElement>(null);
@@ -64,7 +75,7 @@ export function ContextStatusPopover({
 
   useLayoutEffect(() => {
     const dialog = dialogRef.current;
-    if (!open || !dialog) return;
+    if (!effectiveOpen || !dialog) return;
     const update = () => {
       const maxHeight = computeAvailablePopoverHeightAbove(
         triggerRef.current,
@@ -72,17 +83,33 @@ export function ContextStatusPopover({
         MAX_POPOVER_HEIGHT,
       );
       dialog.style.maxHeight = maxHeight !== null ? `${maxHeight}px` : "";
+      const horiz = computePopoverHorizontalBounds(
+        containerRef.current,
+        CONTEXT_POPOVER_PREFERRED_WIDTH,
+        { align: "center" },
+      );
+      if (horiz !== null) {
+        dialog.style.width = `${horiz.width}px`;
+        dialog.style.left = `${horiz.left}px`;
+        dialog.style.transform = "none";
+      } else {
+        dialog.style.width = "";
+        dialog.style.left = "";
+        dialog.style.transform = "";
+      }
     };
-    update();
-    window.addEventListener("resize", update);
+    const cleanup = observePopoverBounds(containerRef.current, update);
     return () => {
-      window.removeEventListener("resize", update);
+      cleanup();
       dialog.style.maxHeight = "";
+      dialog.style.width = "";
+      dialog.style.left = "";
+      dialog.style.transform = "";
     };
-  }, [open]);
+  }, [effectiveOpen]);
 
   useDismissibleLayer({
-    open,
+    open: effectiveOpen,
     refs: [containerRef],
     onDismiss: (reason) => {
       setOpen(false);
@@ -117,8 +144,8 @@ export function ContextStatusPopover({
         ref={triggerRef}
         type="button"
         data-session-context
-        aria-expanded={open}
-        aria-controls={open ? dialogId : undefined}
+        aria-expanded={effectiveOpen}
+        aria-controls={effectiveOpen ? dialogId : undefined}
         aria-haspopup="dialog"
         title={summaryTitle}
         onClick={() => setOpen((prev) => !prev)}
@@ -130,7 +157,7 @@ export function ContextStatusPopover({
         </span>
       </button>
 
-      {open && (
+      {effectiveOpen && (
         <div
           ref={dialogRef}
           id={dialogId}

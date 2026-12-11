@@ -14,6 +14,15 @@ export interface UseDismissibleLayerOptions {
   captureEscape?: boolean;
 }
 
+function isHiddenOrInert(node: Node): boolean {
+  let el: Element | null = node instanceof Element ? node : node.parentElement;
+  while (el) {
+    if (el.hasAttribute("hidden") || el.hasAttribute("inert")) return true;
+    el = el.parentElement;
+  }
+  return false;
+}
+
 export function useDismissibleLayer({
   open,
   refs,
@@ -29,13 +38,16 @@ export function useDismissibleLayer({
   useEffect(() => {
     if (!open) return;
 
+    const getMountedNodes = (): Node[] =>
+      latestRef.current.refs
+        .map((ref) => ref.current)
+        .filter((node): node is Node => node !== null);
+
     const handlePointerDown = (event: PointerEvent) => {
       const target = event.target;
       if (!(target instanceof Node)) return;
-      const mounted = latestRef.current.refs
-        .map((ref) => ref.current)
-        .filter((node): node is Node => node !== null);
-      if (mounted.length === 0) return;
+      const mounted = getMountedNodes();
+      if (mounted.length === 0 || mounted.every(isHiddenOrInert)) return;
       if (mounted.some((node) => node.contains(target))) return;
       latestRef.current.onDismiss("outside");
     };
@@ -43,6 +55,9 @@ export function useDismissibleLayer({
     const handleKeyDown = (event: KeyboardEvent) => {
       if (event.key !== "Escape") return;
       if (event.defaultPrevented || event.isComposing) return;
+      const mounted = getMountedNodes();
+      // 所在子树因切页保活或模块切换处于 hidden / inert 时，绝不吞掉前台视图的 Escape（T-087）。
+      if (mounted.length > 0 && mounted.every(isHiddenOrInert)) return;
       event.preventDefault();
       event.stopPropagation();
       latestRef.current.onDismiss("escape");

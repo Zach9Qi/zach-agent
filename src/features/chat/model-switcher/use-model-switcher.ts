@@ -12,7 +12,11 @@ import type {
   RuntimeStatusDto,
 } from "@/types/ipc-provider";
 
-import { computeAvailablePopoverHeightAbove } from "../composer/popover-bounds";
+import {
+  computeAvailablePopoverHeightAbove,
+  computePopoverHorizontalBounds,
+  observePopoverBounds,
+} from "../composer/popover-bounds";
 
 import {
   FAVORITES_TAB,
@@ -31,6 +35,8 @@ import {
 const DEFAULT_THINKING_EFFORT: ReasoningEffort = "medium";
 const MAX_SPLIT_POPOVER_HEIGHT = 380;
 const MIN_SPLIT_POPOVER_HEIGHT = 160;
+const SPLIT_POPOVER_PREFERRED_WIDTH = 496;
+const COMPACT_POPOVER_PREFERRED_WIDTH = 320;
 
 export interface RightPaneData {
   entries: ResolvedModelEntry[];
@@ -41,6 +47,7 @@ export interface RightPaneData {
 
 export interface UseModelSwitcherOptions {
   isDesktop: boolean;
+  active?: boolean;
   runtimeStatus: RuntimeStatusDto | null;
   runtimeLoading: boolean;
   onSelectModel: (profileId: string, model: string) => Promise<void>;
@@ -51,6 +58,7 @@ export interface UseModelSwitcherOptions {
 
 export function useModelSwitcher({
   isDesktop,
+  active = true,
   runtimeStatus,
   runtimeLoading,
   onSelectModel,
@@ -64,6 +72,14 @@ export function useModelSwitcher({
   const [providerQuery, setProviderQuery] = useState("");
   const [localQuery, setLocalQuery] = useState("");
   const [selectedTab, setSelectedTab] = useState<string | null>(null);
+  if (!active && open) {
+    setOpen(false);
+    setGlobalQuery("");
+    setProviderQuery("");
+    setLocalQuery("");
+    setSelectedTab(null);
+  }
+  const effectiveOpen = open && active;
   const [pendingEffort, setPendingEffort] = useState<{ effort: ReasoningEffort | null } | null>(
     null,
   );
@@ -210,7 +226,7 @@ export function useModelSwitcher({
   }
 
   useDismissibleLayer({
-    open,
+    open: effectiveOpen,
     refs: [containerRef],
     onDismiss: (reason) => {
       if (reason === "escape") {
@@ -336,29 +352,40 @@ export function useModelSwitcher({
 
   useLayoutEffect(() => {
     const dialog = dialogRef.current;
-    if (!open || !dialog) return;
-    if (!showSplitWorkbench) {
-      dialog.style.height = "";
-      return;
-    }
+    if (!effectiveOpen || !dialog) return;
+    const preferredWidth = showSplitWorkbench
+      ? SPLIT_POPOVER_PREFERRED_WIDTH
+      : COMPACT_POPOVER_PREFERRED_WIDTH;
     const update = () => {
-      const height = computeAvailablePopoverHeightAbove(
-        triggerRef.current,
-        MIN_SPLIT_POPOVER_HEIGHT,
-        MAX_SPLIT_POPOVER_HEIGHT,
-      );
-      dialog.style.height = height !== null ? `${height}px` : "";
+      if (showSplitWorkbench) {
+        const height = computeAvailablePopoverHeightAbove(
+          triggerRef.current,
+          MIN_SPLIT_POPOVER_HEIGHT,
+          MAX_SPLIT_POPOVER_HEIGHT,
+        );
+        dialog.style.height = height !== null ? `${height}px` : "";
+      } else {
+        dialog.style.height = "";
+      }
+      const horiz = computePopoverHorizontalBounds(containerRef.current, preferredWidth);
+      dialog.style.width = horiz !== null ? `${horiz.width}px` : "";
+      dialog.style.left = horiz !== null ? `${horiz.left}px` : "";
     };
-    update();
-    window.addEventListener("resize", update);
+    const cleanup = observePopoverBounds(containerRef.current, update);
+    if (showSplitWorkbench) {
+      // 在宽度与左偏移收敛后再聚焦全局搜索框，避免原生 autoFocus 在收敛前横向滚偏滚动容器。
+      globalSearchRef.current?.focus({ preventScroll: true });
+    }
     return () => {
-      window.removeEventListener("resize", update);
+      cleanup();
       dialog.style.height = "";
+      dialog.style.width = "";
+      dialog.style.left = "";
     };
-  }, [open, showSplitWorkbench]);
+  }, [effectiveOpen, showSplitWorkbench]);
 
   return {
-    open,
+    open: effectiveOpen,
     error,
     busy,
     showSplitWorkbench,
