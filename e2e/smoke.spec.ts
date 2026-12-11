@@ -936,7 +936,7 @@ test.describe("桌面双栏工作台端到端冒烟路径", () => {
     expectNoRuntimeErrors(errors);
   });
 
-  test("T-090 右栏真终端：多标签新建/键入回显/清屏/关闭、会话隔离、顶栏呼吸点与键盘焦点隔离", async ({
+  test("T-090 / T-093 右栏全局用户终端：多标签新建/键入回显/清屏/关闭、跨会话可见、顶栏呼吸点与键盘焦点隔离", async ({
     page,
   }) => {
     const errors = trackPageErrors(page);
@@ -980,7 +980,7 @@ test.describe("桌面双栏工作台端到端冒烟路径", () => {
           {
             id: "m-b2",
             role: "assistant",
-            content: "该会话暂无专属终端。",
+            content: "该会话同样可见全局用户终端。",
             createdAtMs: now - 4_000,
             status: "completed",
           },
@@ -988,9 +988,7 @@ test.describe("桌面双栏工作台端到端冒烟路径", () => {
       },
       initialTerminals: [
         {
-          terminalId: "term-agent-a",
-          sessionId: "sess-term-a",
-          role: "agent",
+          terminalId: "term-user-a",
           shellKind: "pwsh",
           cwd: "C:\\Users\\demo\\zach-agent",
           cwdTrust: "verified",
@@ -1002,7 +1000,7 @@ test.describe("桌面双栏工作台端到端冒烟路径", () => {
         },
       ],
       initialTerminalReplay: {
-        "term-agent-a":
+        "term-user-a":
           "\x1b[1;32m➜\x1b[0m  \x1b[36mzach-agent\x1b[0m \x1b[90mgit:(\x1b[31mmain\x1b[90m)\x1b[0m bun run test\r\n\x1b[32m✓\x1b[0m running test suite...\r\n",
       },
       sendPlans: [
@@ -1019,24 +1017,26 @@ test.describe("桌面双栏工作台端到端冒烟路径", () => {
     await page.goto("/");
     await expect(page.getByText("已启动后台终端检查。")).toBeVisible();
 
-    // 冷启动右栏收起、未主动创建新终端，且运行中 Agent 终端点亮顶栏 6px 呼吸点。
+    // 冷启动右栏收起、未主动创建新终端，且运行中全局终端点亮顶栏 6px 呼吸点。
     const toggleBtn = page.getByRole("button", { name: "展开右侧面板" });
     await expect(toggleBtn).toBeVisible();
     await expect(toggleBtn.getByLabel("右侧面板有活跃任务")).toBeVisible();
     await expect(page.locator("[data-right-pane]")).toHaveCount(0);
     expect(await readInvokedCommands(page)).not.toContain("terminal_create");
 
-    // 展开右栏：直接展示既有 Agent 终端标签与运行中呼吸点，不重复新建。
+    // 展开右栏：直接展示既有用户终端标签与运行中呼吸点，不重复新建。
     await toggleBtn.click();
     const pane = page.getByRole("complementary", { name: "右侧工作面板" });
     await expect(pane).toBeVisible();
-    await expect(pane.locator('[data-terminal-tab="term-agent-a"]')).toBeVisible();
+    await expect(pane.locator('[data-terminal-tab="term-user-a"]')).toBeVisible();
     await expect(pane.getByLabel("运行中")).toBeVisible();
-    await expect(pane.locator('[data-terminal-viewport="term-agent-a"] .xterm')).toBeVisible();
+    await expect(pane.locator('[data-terminal-viewport="term-user-a"] .xterm')).toBeVisible();
 
-    // 点击「新建终端」创建 User 终端，聚焦并真实键入命令 + Enter 验证回显。
+    // 点击「新建终端」创建第二个全局用户终端，聚焦并真实键入命令 + Enter 验证回显。
     await pane.getByRole("button", { name: "新建终端" }).click();
-    const userViewport = pane.locator('[data-terminal-role="user"][data-terminal-active="true"]');
+    const userViewport = pane.locator(
+      '[data-terminal-viewport][data-terminal-active="true"]:not([data-terminal-viewport="term-user-a"])',
+    );
     await expect(userViewport).toBeVisible();
     await userViewport.click();
     await page.keyboard.type("echo hello-t090");
@@ -1064,24 +1064,24 @@ test.describe("桌面双栏工作台端到端冒烟路径", () => {
     await finishMockRun(page, "run-term-focus", "completed");
     await expect(page.getByRole("button", { name: "停止生成" })).toHaveCount(0);
 
-    // 切换至另一会话：隐藏 sess-term-a 的 Agent 终端，顶栏呼吸点同步熄灭；切回后恢复。
+    // 切换至另一会话：全局用户终端跨会话保持可见，顶栏呼吸点保持点亮。
     await getSidebar(page).getByRole("button", { name: "隔离对照会话", exact: true }).click();
-    await expect(page.getByText("该会话暂无专属终端。")).toBeVisible();
-    await expect(pane.locator('[data-terminal-tab="term-agent-a"]')).toHaveCount(0);
-    await expect(page.getByRole("button", { name: "收起右侧面板" }).getByLabel("右侧面板有活跃任务")).toHaveCount(0);
+    await expect(page.getByText("该会话同样可见全局用户终端。")).toBeVisible();
+    await expect(pane.locator('[data-terminal-tab="term-user-a"]')).toBeVisible();
+    await expect(page.getByRole("button", { name: "收起右侧面板" }).getByLabel("右侧面板有活跃任务")).toBeVisible();
 
     await getSidebar(page).getByRole("button", { name: "终端联调会话", exact: true }).click();
-    await expect(pane.locator('[data-terminal-tab="term-agent-a"]')).toBeVisible();
+    await expect(pane.locator('[data-terminal-tab="term-user-a"]')).toBeVisible();
 
-    // 收到 Agent 退出事件后呼吸点熄灭；关闭新建的 User 标签调用 terminal_close。
+    // 收到终端退出事件后呼吸点熄灭；关闭新建的标签调用 terminal_close。
     await emitMockTerminalRegistryEvent(page, {
       kind: "exited",
-      terminalId: "term-agent-a",
+      terminalId: "term-user-a",
       exitCode: 0,
     });
     await expect(pane.getByLabel("已退出（0）")).toBeVisible();
 
-    const userTab = pane.locator('[data-terminal-tab]:not([data-terminal-tab="term-agent-a"])');
+    const userTab = pane.locator('[data-terminal-tab]:not([data-terminal-tab="term-user-a"])');
     await expect(userTab).toHaveCount(1);
     await userTab.getByRole("button", { name: /^关闭终端/ }).click();
     await expect(userTab).toHaveCount(0);
@@ -1133,8 +1133,6 @@ for (const scheme of DUAL_SCHEMES) {
         initialTerminals: [
           {
             terminalId: "term-zsh-1",
-            sessionId: "sess-visual",
-            role: "user",
             shellKind: "zsh",
             cwd: "/Users/demo/zach-agent",
             cwdTrust: "verified",
@@ -1145,9 +1143,7 @@ for (const scheme of DUAL_SCHEMES) {
             awaitingInput: false,
           },
           {
-            terminalId: "term-agent-1",
-            sessionId: "sess-visual",
-            role: "agent",
+            terminalId: "term-pwsh-2",
             shellKind: "pwsh",
             cwd: "/Users/demo/zach-agent",
             cwdTrust: "verified",
@@ -1171,7 +1167,7 @@ for (const scheme of DUAL_SCHEMES) {
             "\r\n",
             "\x1b[1;32m➜\x1b[0m  \x1b[36mzach-agent\x1b[0m \x1b[90mgit:(\x1b[31mtask/T-090\x1b[90m)\x1b[0m ",
           ].join(""),
-          "term-agent-1":
+          "term-pwsh-2":
             "\x1b[1;32m➜\x1b[0m  \x1b[36mzach-agent\x1b[0m cargo test --workspace\r\n\x1b[33mCompiling\x1b[0m terminal-pty v0.1.0\r\n",
         },
       });
@@ -1247,9 +1243,7 @@ for (const scheme of DUAL_SCHEMES) {
       expectNoRuntimeErrors(errors);
     });
 
-    test("T-092 时间轴终端块双向联动：ToolTerminalBound、运行态头、等待输入轻提示与一键展开聚焦", async ({
-      page,
-    }, testInfo) => {
+    test("T-093 Agent 命令内联输出与全局用户终端面板相互独立", async ({ page }, testInfo) => {
       const errors = trackPageErrors(page);
       const now = Date.now();
       await page.setViewportSize({ width: 1440, height: 860 });
@@ -1259,7 +1253,7 @@ for (const scheme of DUAL_SCHEMES) {
         initialSessions: [
           {
             id: "sess-link",
-            title: "时间轴终端联动验证",
+            title: "命令内联与用户终端联调",
             model: "claude-sonnet-4-5",
             workspaceRoot: "C:\\Users\\demo\\zach-agent",
             createdAtMs: now - 5_000,
@@ -1269,33 +1263,34 @@ for (const scheme of DUAL_SCHEMES) {
         ],
         initialMessages: {
           "sess-link": [
-            { id: "m-1", role: "user", content: "启动后台开发服务", createdAtMs: now - 4_000 },
+            { id: "m-1", role: "user", content: "运行本地测试并查看终端", createdAtMs: now - 4_000 },
             {
               id: "m-2",
               role: "assistant",
-              content: "后台开发服务已启动，可随时在终端中查看输出。",
+              content: "测试已完成，可在步骤中展开查看结果。",
               createdAtMs: now - 3_000,
               status: "completed",
               steps: [
                 {
-                  id: "run-bg:step:0",
+                  id: "run-hist:step:0",
                   stepIndex: 0,
                   model: "claude-sonnet-4-5",
                   durationMs: 420,
                   status: "completed",
                   toolCalls: [
                     {
-                      toolUseId: "tu-bg",
+                      toolUseId: "tu-hist",
                       toolName: "terminal_exec",
-                      arguments: { command: "bun run dev", background: true },
+                      arguments: { command: "cargo test -p terminal-pty" },
                       output: {
                         content: [
                           {
                             type: "text",
-                            text: "running: terminal_id=term-bg-1\nVITE v6.0 ready on http://localhost:5173",
+                            text: "exit_code: 0\n\nstdout:\ntest result: ok. 26 passed",
                           },
                         ],
                         isError: false,
+                        displayText: "\x1b[32mtest result: ok.\x1b[0m 26 passed",
                       },
                       durationMs: 310,
                       status: "completed",
@@ -1303,11 +1298,11 @@ for (const scheme of DUAL_SCHEMES) {
                   ],
                 },
                 {
-                  id: "run-bg:step:1",
+                  id: "run-hist:step:1",
                   stepIndex: 1,
                   model: "claude-sonnet-4-5",
                   durationMs: 120,
-                  text: "后台开发服务已启动，可随时在终端中查看输出。",
+                  text: "测试已完成，可在步骤中展开查看结果。",
                   toolCalls: [],
                   status: "completed",
                 },
@@ -1317,43 +1312,26 @@ for (const scheme of DUAL_SCHEMES) {
         },
         initialTerminals: [
           {
-            terminalId: "term-bg-1",
-            sessionId: "sess-link",
-            role: "agent",
+            terminalId: "term-user-1",
             shellKind: "pwsh",
             cwd: "C:\\Users\\demo\\zach-agent",
             cwdTrust: "verified",
             cols: 64,
             rows: 30,
-            commandState: { kind: "running", commandId: "cmd-bg", startedAtMs: now - 3_000 },
-            alternateScreen: false,
-            awaitingInput: false,
-          },
-          {
-            terminalId: "term-live-1",
-            sessionId: "sess-link",
-            role: "agent",
-            shellKind: "pwsh",
-            cwd: "C:\\Users\\demo\\zach-agent",
-            cwdTrust: "verified",
-            cols: 64,
-            rows: 30,
-            commandState: { kind: "running", commandId: "cmd-live", startedAtMs: now - 500 },
+            commandState: { kind: "running", commandId: "cmd-dev", startedAtMs: now - 3_000 },
             alternateScreen: false,
             awaitingInput: false,
           },
         ],
         initialTerminalReplay: {
-          "term-bg-1":
+          "term-user-1":
             "\x1b[1;32m➜\x1b[0m  \x1b[36mzach-agent\x1b[0m bun run dev\r\n\x1b[32mVITE v6.0\x1b[0m ready on http://localhost:5173\r\n",
-          "term-live-1":
-            "\x1b[1;32m➜\x1b[0m  \x1b[36mzach-agent\x1b[0m cargo test -p terminal-pty\r\n\x1b[33mContinue? [y/N]\x1b[0m ",
         },
         sendPlans: [
           {
             kind: "stream",
             sessionId: "sess-link",
-            runId: "run-live-link",
+            runId: "run-live-exec",
             chunks: [],
             holdOpen: true,
           },
@@ -1361,146 +1339,105 @@ for (const scheme of DUAL_SCHEMES) {
       });
 
       await page.goto("/");
-      await expect(page.getByText("后台开发服务已启动")).toBeVisible();
+      await expect(page.getByText("测试已完成，可在步骤中展开查看结果。")).toBeVisible();
 
-      // 1. 冷启动右栏默认收起，不强行弹开（ADR-0026 已拍板默认值 #3）。
+      // 1. 冷启动右栏默认收起，活跃用户终端点亮顶栏呼吸点。
       await expect(page.locator("[data-right-pane]")).toHaveCount(0);
       await expect(
         page.getByRole("button", { name: "展开右侧面板" }).getByLabel("右侧面板有活跃任务"),
       ).toBeVisible();
 
-      // 2. 展开历史步骤时间轴，确认 running: terminal_id=term-bg-1 渲染中性后台运行横幅与一键跳转。
-      await page.getByRole("button", { name: /已完成 2 步/ }).click();
-      const bgBanner = page.locator('[data-terminal-running-banner="term-bg-1"]');
-      await expect(bgBanner).toBeVisible();
-      await expect(bgBanner).toContainText("命令仍在内置终端中运行");
-      await bgBanner.getByRole("button", { name: "在终端中查看" }).click();
-
-      const pane = page.getByRole("complementary", { name: "右侧工作面板" });
-      await expect(pane).toBeVisible();
-      await expect(
-        pane.locator('[data-terminal-tab="term-bg-1"] button[role="tab"]'),
-      ).toHaveAttribute("aria-selected", "true");
-      await expect(pane.locator('[data-terminal-viewport="term-bg-1"] .xterm')).toContainText(
-        "VITE v6.0",
-      );
-      await expect(
-        pane.locator('[data-terminal-viewport="term-bg-1"] textarea.xterm-helper-textarea'),
-      ).toBeFocused();
-
-      // 3. 先收起右栏，再发起新轮次并推送 tool_call_started -> tool_terminal_bound -> tool_output_delta。
-      await expect(pane.locator('[data-terminal-tab="term-bg-1"]')).toContainText("bun run dev");
-      await page.getByRole("button", { name: "收起右侧面板" }).click();
-      await expect(pane).toHaveCount(0);
-
-      await sendChatMessage(page, "运行终端测试并等待交互");
-      await emitMockEvent(page, "run-live-link", {
+      // 2. 发起新轮次执行 terminal_exec：流式输出留在对话内联，不自动弹开右栏也不生成 Agent 标签。
+      await sendChatMessage(page, "再执行一次单元测试");
+      await emitMockEvent(page, "run-live-exec", {
         sessionId: "sess-link",
-        runId: "run-live-link",
+        runId: "run-live-exec",
         seq: 2,
         type: "step_started",
         stepIndex: 0,
         model: "claude-sonnet-4-5",
       });
-      await emitMockEvent(page, "run-live-link", {
+      await emitMockEvent(page, "run-live-exec", {
         sessionId: "sess-link",
-        runId: "run-live-link",
+        runId: "run-live-exec",
         seq: 3,
         type: "tool_call_started",
         stepIndex: 0,
         toolUseId: "tu-live",
         toolName: "terminal_exec",
-        arguments: { command: "cargo test -p terminal-pty" },
+        arguments: { command: "cargo test -p security-redact" },
       });
-      await emitMockEvent(page, "run-live-link", {
+      await emitMockEvent(page, "run-live-exec", {
         sessionId: "sess-link",
-        runId: "run-live-link",
+        runId: "run-live-exec",
         seq: 4,
-        type: "tool_terminal_bound",
-        stepIndex: 0,
-        toolUseId: "tu-live",
-        terminalId: "term-live-1",
-      });
-      await emitMockEvent(page, "run-live-link", {
-        sessionId: "sess-link",
-        runId: "run-live-link",
-        seq: 5,
         type: "tool_output_delta",
         stepIndex: 0,
         toolUseId: "tu-live",
         channel: "stdout",
-        text: "running 26 tests\nContinue? [y/N] ",
+        text: "running 16 tests\nall passed\n",
       });
 
-      // Agent 运行命令时仍不强行弹开右栏；点击展开区「在终端中查看」应切到 term-live-1。
+      const pane = page.getByRole("complementary", { name: "右侧工作面板" });
       await expect(pane).toHaveCount(0);
-      const openLiveBtn = page.locator('[data-open-terminal="term-live-1"]');
-      await expect(openLiveBtn).toBeVisible();
-      await openLiveBtn.click();
-      await expect(pane).toBeVisible();
-      await expect(
-        pane.locator('[data-terminal-tab="term-live-1"] button[role="tab"]'),
-      ).toHaveAttribute("aria-selected", "true");
+      await expect(page.locator("[data-live-output]")).toContainText("running 16 tests");
 
-      // 4. 收起右栏后推送 awaitingInput=true：时间轴露出克制琥珀色轻提示与「接管终端」按钮。
-      await page.getByRole("button", { name: "收起右侧面板" }).click();
-      await expect(pane).toHaveCount(0);
+      await emitMockEvent(page, "run-live-exec", {
+        sessionId: "sess-link",
+        runId: "run-live-exec",
+        seq: 5,
+        type: "tool_call_finished",
+        stepIndex: 0,
+        toolUseId: "tu-live",
+        toolName: "terminal_exec",
+        output: {
+          content: [{ type: "text", text: "exit_code: 0\n\nstdout:\nrunning 16 tests\nall passed" }],
+          isError: false,
+          displayText: "running 16 tests\n\x1b[32mall passed\x1b[0m",
+        },
+        durationMs: 180,
+      });
+      await finishMockRun(page, "run-live-exec", "completed");
+
+      // 3. 手动展开右栏：仅展示用户的全局终端，不含任何 Agent 临时标签；更新 awaitingInput 状态正常显示。
       await emitMockTerminalRegistryEvent(page, {
         kind: "updated",
         session: {
-          terminalId: "term-live-1",
-          sessionId: "sess-link",
-          role: "agent",
+          terminalId: "term-user-1",
           shellKind: "pwsh",
           cwd: "C:\\Users\\demo\\zach-agent",
           cwdTrust: "verified",
           cols: 64,
           rows: 30,
-          commandState: { kind: "running", commandId: "cmd-live", startedAtMs: now - 500 },
+          commandState: { kind: "running", commandId: "cmd-dev", startedAtMs: now - 3_000 },
           alternateScreen: false,
           awaitingInput: true,
         },
       });
-
-      const awaitingPrompt = page.locator('[data-terminal-awaiting-prompt="term-live-1"]');
-      await expect(awaitingPrompt).toBeVisible();
-      await expect(awaitingPrompt).toContainText("终端疑似等待人工输入");
-      await awaitingPrompt.getByRole("button", { name: "接管终端" }).click();
-
+      await page.getByRole("button", { name: "展开右侧面板" }).click();
       await expect(pane).toBeVisible();
+      await expect(pane.locator("[data-terminal-tab]")).toHaveCount(1);
       await expect(
-        pane.locator('[data-terminal-tab="term-live-1"] button[role="tab"]'),
-      ).toHaveAttribute("aria-selected", "true");
-      await expect(
-        pane.locator('[data-terminal-tab="term-live-1"]').getByLabel("等待输入"),
+        pane.locator('[data-terminal-tab="term-user-1"]').getByLabel("等待输入"),
       ).toBeVisible();
-      await expect(pane.locator('[data-terminal-viewport="term-live-1"] .xterm')).toContainText(
-        "Continue? [y/N]",
+      await expect(pane.locator('[data-terminal-viewport="term-user-1"] .xterm')).toContainText(
+        "VITE v6.0",
       );
-      await expect(
-        pane.locator('[data-terminal-viewport="term-live-1"] textarea.xterm-helper-textarea'),
-      ).toBeFocused();
 
       await assertNoWorkbenchHorizontalOverflow(page, { expectWindowsCloseFlush: true });
       await settleTransitions(page);
-      await saveAcceptanceScreenshot(page, testInfo, `t092-timeline-terminal-link-1440-${scheme}.png`);
+      await saveAcceptanceScreenshot(page, testInfo, `t093-inline-and-user-terminal-1440-${scheme}.png`);
 
-      // 5. < 1320px 窄屏下通过时间轴「接管终端」展开右栏：自动收折左栏、聚焦 xterm 且整窗零溢出。
+      // 4. < 1320px 窄屏展开右栏自动收折左栏且整窗零溢出。
       await page.getByRole("button", { name: "收起右侧面板" }).click();
       await expect(pane).toHaveCount(0);
       await page.setViewportSize({ width: 1280, height: 800 });
       await expect(getSidebar(page)).toBeVisible();
-      await awaitingPrompt.getByRole("button", { name: "接管终端" }).click();
+      await page.getByRole("button", { name: "展开右侧面板" }).click();
       await expect(pane).toBeVisible();
       await expect(getSidebar(page)).toHaveCount(0);
-      await expect(
-        pane.locator('[data-terminal-viewport="term-live-1"] textarea.xterm-helper-textarea'),
-      ).toBeFocused();
       await assertNoWorkbenchHorizontalOverflow(page, { expectWindowsCloseFlush: true });
-      await settleTransitions(page);
-      await saveAcceptanceScreenshot(page, testInfo, `t092-timeline-terminal-link-1280-${scheme}.png`);
 
-      await finishMockRun(page, "run-live-link", "completed");
       expectNoRuntimeErrors(errors);
     });
   });

@@ -137,6 +137,7 @@ pub(crate) fn ok_text(text: String) -> ToolOutput {
     ToolOutput {
         content: vec![ToolResultContent::Text(text)],
         is_error: false,
+        display_text: None,
     }
 }
 
@@ -145,6 +146,7 @@ pub(crate) fn err_text(message: impl Into<String>) -> ToolOutput {
     ToolOutput {
         content: vec![ToolResultContent::Text(message.into())],
         is_error: true,
+        display_text: None,
     }
 }
 

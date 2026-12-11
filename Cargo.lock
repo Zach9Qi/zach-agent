@@ -4742,7 +4742,6 @@ dependencies = [
  "libc",
  "mio",
  "pin-project-lite",
- "signal-hook-registry",
  "socket2",
  "tokio-macros",
  "windows-sys 0.61.2",
@@ -4865,7 +4864,6 @@ version = "0.1.0"
 dependencies = [
  "agent-core",
  "approval-policy",
- "base64 0.23.1",
  "command-guard",
  "futures-core",
  "nix 0.29.0",
@@ -4875,7 +4873,6 @@ dependencies = [
  "terminal-pty",
  "tokio",
  "toml",
- "win32job",
  "workspace-sandbox",
 ]
 

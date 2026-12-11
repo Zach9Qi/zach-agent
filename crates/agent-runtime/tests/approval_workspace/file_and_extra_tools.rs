@@ -334,6 +334,7 @@ impl Tool for PureCalcRuntimeTool {
         Box::pin(std::future::ready(Ok(ToolOutput {
             content: vec![ToolResultContent::Text("42".to_owned())],
             is_error: false,
+            display_text: None,
         })))
     }
 }
@@ -362,6 +363,7 @@ impl Tool for UndeclaredRuntimeTool {
         Box::pin(std::future::ready(Ok(ToolOutput {
             content: vec![ToolResultContent::Text("ran".to_owned())],
             is_error: false,
+            display_text: None,
         })))
     }
 }

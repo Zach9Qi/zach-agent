@@ -87,7 +87,6 @@ afterEach(() => {
 
 const SAMPLE_SESSION: TerminalSessionDto = {
   terminalId: "term_1",
-  role: "user",
   shellKind: "bash",
   cwd: "/repo",
   cwdTrust: "verified",
@@ -294,13 +293,8 @@ describe("terminal IPC 服务（ADR-0026 第 3～4 节）", () => {
       undefined,
     );
 
-    await expect(listTerminalSessions({ sessionId: "sess-1" })).resolves.toEqual([SAMPLE_SESSION]);
-    expect(mock.invoke).toHaveBeenNthCalledWith(
-      5,
-      "terminal_list_sessions",
-      { input: { sessionId: "sess-1" } },
-      undefined,
-    );
+    await expect(listTerminalSessions()).resolves.toEqual([SAMPLE_SESSION]);
+    expect(mock.invoke).toHaveBeenNthCalledWith(5, "terminal_list_sessions", {}, undefined);
 
     await expect(writeTerminalInput({ terminalId: "term_1", data: "x" })).rejects.toEqual({
       code: "INVALID_INPUT",

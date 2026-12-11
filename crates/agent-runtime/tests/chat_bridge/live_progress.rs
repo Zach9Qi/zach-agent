@@ -59,6 +59,7 @@ async fn live_model_progress_emits_start_input_tokens_and_first_token_before_del
             script: ToolScript::Output(ToolOutput {
                 content: vec![ToolResultContent::Text("ok".into())],
                 is_error: false,
+                display_text: None,
             }),
         },
     );

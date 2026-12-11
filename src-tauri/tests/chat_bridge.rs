@@ -205,6 +205,7 @@ impl Tool for StaticTool {
             Ok(ToolOutput {
                 content: vec![ToolResultContent::Text(text)],
                 is_error: false,
+                display_text: None,
             })
         })
     }

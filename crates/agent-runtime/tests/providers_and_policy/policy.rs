@@ -65,8 +65,6 @@ async fn persistent_policy_persists_defaults_clears_session_cache_and_reloads() 
             terminal_exec: BuiltinToolPolicyActionDto::Allow,
             terminal_list: BuiltinToolPolicyActionDto::Allow,
             terminal_read: BuiltinToolPolicyActionDto::Allow,
-            terminal_read_user: BuiltinToolPolicyActionDto::Ask,
-            terminal_interrupt: BuiltinToolPolicyActionDto::Allow,
         }
     );
 

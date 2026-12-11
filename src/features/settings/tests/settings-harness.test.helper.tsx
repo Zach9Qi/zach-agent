@@ -109,8 +109,6 @@ export const basePolicy: SecurityPolicyDto = {
     terminalExec: "allow",
     terminalList: "allow",
     terminalRead: "allow",
-    terminalReadUser: "ask",
-    terminalInterrupt: "allow",
   },
   customRules: [
     {

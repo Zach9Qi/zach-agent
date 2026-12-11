@@ -79,24 +79,11 @@ export function applyTerminalRegistryEvent(
   }
 }
 
-/**
- * 按当前会话隔离视角筛选可见终端（ADR-0026 已拍板默认值 #4）：
- * - Agent 终端：仅当归属当前会话（activeSessionId !== null && sessionId === activeSessionId）可见；
- * - User 终端：全局（sessionId === undefined）或归属当前会话可见。
- */
+/** 全局用户终端在任意会话下全部可见（ADR-0026 第 3 节）。 */
 export function selectVisibleTerminals(
   sessions: readonly TerminalSessionDto[],
-  activeSessionId: string | null,
 ): TerminalSessionDto[] {
-  return sessions.filter((session) => {
-    if (session.role === "agent") {
-      return activeSessionId !== null && session.sessionId === activeSessionId;
-    }
-    return (
-      session.sessionId === undefined ||
-      (activeSessionId !== null && session.sessionId === activeSessionId)
-    );
-  });
+  return [...sessions];
 }
 
 /** 当前可见终端是否存在运行中命令或疑似待人工交互状态，用于驱动顶栏 6px 呼吸点。 */
@@ -121,10 +108,6 @@ export function formatTerminalTabTitle(
   session: TerminalSessionDto,
   options?: FormatTerminalTabTitleOptions,
 ): string {
-  const command = options?.commandLabel?.trim() ?? "";
-  if (session.role === "agent" && command.length > 0) {
-    return command;
-  }
   const trimmed = session.cwd.trim();
   if (trimmed.length > 0 && !isSameDirectory(trimmed, options?.workspaceRoot)) {
     const base = workspaceBasename(trimmed);

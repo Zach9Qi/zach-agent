@@ -1,14 +1,13 @@
-//! ADR-0026 / T-089 内置真 PTY 终端双端黄金 DTO、`ToolTerminalBound` 与运行态文本头契约测试。
+//! ADR-0026 / T-093 单一真 PTY 引擎与全局用户终端双端黄金 DTO 契约测试。
 
-use agent_core::AgentEvent;
+use agent_core::{AgentEvent, ToolOutput, ToolResultContent};
 use agent_runtime::{
     ChatStreamEnvelope, TerminalAttachInput, TerminalCloseInput, TerminalCommandStateDto,
-    TerminalCreateInput, TerminalCwdTrustDto, TerminalListInput, TerminalRegistryEventDto,
-    TerminalResizeInput, TerminalRoleDto, TerminalSessionDto, TerminalShellKindDto,
-    TerminalSnapshotDto, TerminalStreamEventDto, TerminalWriteInput, project_agent_event,
+    TerminalCreateInput, TerminalCwdTrustDto, TerminalRegistryEventDto, TerminalResizeInput,
+    TerminalSessionDto, TerminalShellKindDto, TerminalSnapshotDto, TerminalStreamEventDto,
+    TerminalWriteInput, project_agent_event,
 };
-use serde_json::{Value, json};
-use tool_terminal::{format_running_terminal_output, parse_running_terminal_id};
+use serde_json::json;
 
 use super::support::{assert_no_json_null, golden_fixture, sorted_keys};
 
@@ -16,11 +15,10 @@ use super::support::{assert_no_json_null, golden_fixture, sorted_keys};
 fn pty_terminal_inputs_enforce_camel_case_deny_unknown_fields_and_redacted_debug() {
     let golden = golden_fixture();
 
-    // 1. 6 项入参 DTO 严格 camelCase + deny_unknown_fields（特别禁止前端传 role 伪造 Agent 终端）。
+    // 1. 5 项入参 DTO 严格 camelCase + deny_unknown_fields（禁止前端传 role、sessionId 或未知字段）。
     let create_in: TerminalCreateInput =
         serde_json::from_value(golden["terminalCreateInput"].clone())
             .expect("黄金 TerminalCreateInput 应反序列化成功");
-    assert_eq!(create_in.session_id.as_deref(), Some("sess-golden-1"));
     assert_eq!(create_in.cwd.as_deref(), Some("/repo/app"));
     assert_eq!(create_in.cols, Some(120));
     assert_eq!(create_in.rows, Some(36));
@@ -33,12 +31,13 @@ fn pty_terminal_inputs_enforce_camel_case_deny_unknown_fields_and_redacted_debug
     for rejected_create in [
         json!({ "role": "agent" }),
         json!({ "role": "user" }),
+        json!({ "sessionId": "s1" }),
         json!({ "session_id": "s1" }),
         json!({ "cwd": "/repo", "extra": true }),
     ] {
         assert!(
             serde_json::from_value::<TerminalCreateInput>(rejected_create.clone()).is_err(),
-            "TerminalCreateInput 必须拒绝 role、snake_case 或未知字段：{rejected_create}"
+            "TerminalCreateInput 必须拒绝 role、sessionId、snake_case 或未知字段：{rejected_create}"
         );
     }
 
@@ -87,25 +86,15 @@ fn pty_terminal_inputs_enforce_camel_case_deny_unknown_fields_and_redacted_debug
     assert!(
         serde_json::from_value::<TerminalCloseInput>(json!({ "terminal_id": "term_1" })).is_err()
     );
-
-    let list_in: TerminalListInput =
-        serde_json::from_value(golden["terminalListInput"].clone()).unwrap();
-    assert_eq!(list_in.session_id.as_deref(), Some("sess-golden-1"));
-    let list_all: TerminalListInput =
-        serde_json::from_value(golden["terminalListInputAll"].clone()).unwrap();
-    assert_eq!(list_all.session_id, None);
-    assert!(serde_json::from_value::<TerminalListInput>(json!({ "session_id": "s1" })).is_err());
 }
 
 #[test]
-fn pty_terminal_dtos_events_and_running_header_align_with_shared_golden_fixture() {
+fn pty_terminal_dtos_events_and_display_text_align_with_shared_golden_fixture() {
     let golden = golden_fixture();
 
-    // 2. TerminalSessionDto 三态（全局 User Idle / 会话 Agent Running / Exited）零 null 精确对齐。
-    let user_session = TerminalSessionDto {
+    // 2. 全局用户 TerminalSessionDto 三态（Idle / Running / Exited）零 null 精确对齐，不含 role 与 sessionId。
+    let idle_session = TerminalSessionDto {
         terminal_id: "term_1".into(),
-        session_id: None,
-        role: TerminalRoleDto::User,
         shell_kind: TerminalShellKindDto::Zsh,
         cwd: "/Users/dev".into(),
         cwd_trust: TerminalCwdTrustDto::Verified,
@@ -115,15 +104,14 @@ fn pty_terminal_dtos_events_and_running_header_align_with_shared_golden_fixture(
         alternate_screen: false,
         awaiting_input: false,
     };
-    let user_val = serde_json::to_value(&user_session).unwrap();
-    assert_eq!(user_val, golden["terminalSessionUser"]);
-    assert_no_json_null(&user_val, "terminalSessionUser");
-    assert!(user_val.get("sessionId").is_none());
+    let idle_val = serde_json::to_value(&idle_session).unwrap();
+    assert_eq!(idle_val, golden["terminalSessionUser"]);
+    assert_no_json_null(&idle_val, "terminalSessionUser");
+    assert!(idle_val.get("sessionId").is_none());
+    assert!(idle_val.get("role").is_none());
 
-    let agent_running = TerminalSessionDto {
+    let running_session = TerminalSessionDto {
         terminal_id: "term_2".into(),
-        session_id: Some("sess-golden-1".into()),
-        role: TerminalRoleDto::Agent,
         shell_kind: TerminalShellKindDto::Pwsh,
         cwd: "/repo/app".into(),
         cwd_trust: TerminalCwdTrustDto::Untrusted,
@@ -136,14 +124,12 @@ fn pty_terminal_dtos_events_and_running_header_align_with_shared_golden_fixture(
         alternate_screen: true,
         awaiting_input: true,
     };
-    let agent_val = serde_json::to_value(&agent_running).unwrap();
-    assert_eq!(agent_val, golden["terminalSessionAgentRunning"]);
-    assert_no_json_null(&agent_val, "terminalSessionAgentRunning");
+    let running_val = serde_json::to_value(&running_session).unwrap();
+    assert_eq!(running_val, golden["terminalSessionRunning"]);
+    assert_no_json_null(&running_val, "terminalSessionRunning");
 
     let exited_session = TerminalSessionDto {
         terminal_id: "term_3".into(),
-        session_id: Some("sess-golden-1".into()),
-        role: TerminalRoleDto::Agent,
         shell_kind: TerminalShellKindDto::Bash,
         cwd: "/repo/app".into(),
         cwd_trust: TerminalCwdTrustDto::Verified,
@@ -190,10 +176,10 @@ fn pty_terminal_dtos_events_and_running_header_align_with_shared_golden_fixture(
 
     let registry_events = vec![
         TerminalRegistryEventDto::Created {
-            session: user_session,
+            session: idle_session,
         },
         TerminalRegistryEventDto::Updated {
-            session: agent_running,
+            session: running_session,
         },
         TerminalRegistryEventDto::Exited {
             terminal_id: "term_2".into(),
@@ -207,37 +193,31 @@ fn pty_terminal_dtos_events_and_running_header_align_with_shared_golden_fixture(
     assert_eq!(reg_val, golden["terminalRegistryEvents"]);
     assert_no_json_null(&reg_val, "terminalRegistryEvents");
 
-    // 4. AgentEvent::ToolTerminalBound -> ChatStreamEvent::ToolTerminalBound 黄金对齐。
-    let bound_projected = project_agent_event(&AgentEvent::ToolTerminalBound {
+    // 4. ToolCallFinished 携带安全 SGR `displayText` 且自动脱敏跨 SGR 拆分凭据的黄金契约。
+    let styled_finished = project_agent_event(&AgentEvent::ToolCallFinished {
         session_id: "s1".into(),
         step_index: 0,
-        tool_use_id: "tu-1".into(),
-        terminal_id: "term_2".into(),
+        tool_use_id: "tu-term-1".into(),
+        tool_name: "terminal_exec".into(),
+        output: ToolOutput {
+            content: vec![ToolResultContent::Text(
+                "exit_code: 0\nstdout:\nok\ntoken=sk-ant-api03-SECRET1234567890".into(),
+            )],
+            is_error: false,
+            display_text: Some(
+                "\x1b[32mok\x1b[0m\ntoken=\x1b[31msk-ant-\x1b[0mapi03-SECRET1234567890".into(),
+            ),
+        },
+        duration_ms: 85,
     })
-    .expect("ToolTerminalBound 必须投影");
-    let bound_env = ChatStreamEnvelope {
+    .expect("ToolCallFinished 必须投影");
+    let styled_env = ChatStreamEnvelope {
         session_id: "s1".into(),
         run_id: "r1".into(),
-        seq: 6,
-        event: bound_projected,
+        seq: 7,
+        event: styled_finished,
     };
-    let bound_val = serde_json::to_value(&bound_env).unwrap();
-    assert_eq!(bound_val, golden["toolTerminalBoundEvent"]);
-    assert_no_json_null(&bound_val, "toolTerminalBoundEvent");
-
-    // 5. terminal_exec 运行态文本头黄金契约。
-    let running_text =
-        format_running_terminal_output("term_2", "Server listening on http://127.0.0.1:3000");
-    assert_eq!(
-        Value::String(running_text.clone()),
-        golden["terminalExecRunningOutput"]
-    );
-    assert_eq!(parse_running_terminal_id(&running_text), Some("term_2"));
-
-    let running_empty = format_running_terminal_output("term_2", "");
-    assert_eq!(
-        Value::String(running_empty.clone()),
-        golden["terminalExecRunningOutputEmpty"]
-    );
-    assert_eq!(parse_running_terminal_id(&running_empty), Some("term_2"));
+    let styled_val = serde_json::to_value(&styled_env).unwrap();
+    assert_eq!(styled_val, golden["toolCallFinishedWithDisplayText"]);
+    assert_no_json_null(&styled_val, "toolCallFinishedWithDisplayText");
 }

@@ -7,11 +7,13 @@
 //!    固定前缀密钥（含内嵌 `.` 的 `sk-` 令牌）、`Bearer` 与内联键值对清洗；
 //! 3. 泛型流式按行缓冲与跨行 PEM/未闭合敏感引号抑制状态机 [`LineRedactor`]。
 
+mod sgr;
 mod stream;
 mod text;
 
 use serde_json::Value;
 
+pub use crate::sgr::{redact_display_text, sanitize_sgr_only, strip_ansi_sequences};
 pub use crate::stream::{LineRedactor, MAX_STREAM_LINE_BYTES, OVERLONG_LINE_PLACEHOLDER};
 pub use crate::text::{
     PEM_MAX_SUPPRESS_BYTES, PEM_MAX_SUPPRESS_LINES, REDACTED_PLACEHOLDER, SecretQuote,

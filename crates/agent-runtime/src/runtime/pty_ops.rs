@@ -8,16 +8,16 @@ use std::time::Duration;
 use agent_core::CancelToken;
 use terminal_pty::{
     CommandState, CreateSessionOptions, MAX_INPUT_WRITE_BYTES, PtyError, PtyManager,
-    SanitizerConfig, TerminalRegistryEvent, TerminalRole, TerminalSessionMeta, TerminalStreamEvent,
+    SanitizerConfig, TerminalRegistryEvent, TerminalSessionMeta, TerminalStreamEvent,
 };
 use tokio::sync::broadcast;
 use tokio::time::{Instant, MissedTickBehavior};
 use workspace_sandbox::{SandboxError, canonicalize_workspace_root};
 
 use crate::dto::{
-    IpcError, TerminalAttachInput, TerminalCloseInput, TerminalCreateInput, TerminalListInput,
+    IpcError, TerminalAttachInput, TerminalCloseInput, TerminalCreateInput,
     TerminalRegistryEventDto, TerminalResizeInput, TerminalSessionDto, TerminalSnapshotDto,
-    TerminalStreamEventDto, TerminalWriteInput, to_ipc_error,
+    TerminalStreamEventDto, TerminalWriteInput,
 };
 
 use super::{ChatRuntime, TerminalRegistrySink, TerminalStreamSink};
@@ -25,7 +25,7 @@ use super::{ChatRuntime, TerminalRegistrySink, TerminalStreamSink};
 const AWAITING_INPUT_POLL_INTERVAL: Duration = Duration::from_secs(1);
 
 impl ChatRuntime {
-    /// 创建人类交互终端：强制固定 `role: User`，严检 `cwd` 有效性并规范化路径（ADR-0026 第 4 节）。
+    /// 创建全局人类交互终端：严检 `cwd` 有效性并规范化路径，默认优先落到调用方传入目录或用户主目录（ADR-0026 第 3 节）。
     pub async fn terminal_create(
         &self,
         input: TerminalCreateInput,
@@ -34,33 +34,13 @@ impl ChatRuntime {
             return Err(IpcError::invalid_input("终端列数与行数必须大于 0"));
         }
 
-        let (session_id, session_workspace) = match input.session_id {
-            Some(raw) => {
-                if raw.trim().is_empty() {
-                    return Err(IpcError::invalid_input("sessionId 不能为空白"));
-                }
-                let Some(record) = self
-                    .sessions
-                    .storage()
-                    .get_session(&raw)
-                    .await
-                    .map_err(|err| to_ipc_error(&err))?
-                else {
-                    return Err(IpcError::invalid_input(format!("会话 `{raw}` 不存在")));
-                };
-                (Some(raw), record.workspace_root)
-            }
-            None => (None, None),
-        };
-
         let explicit_cwd = input.cwd;
-        let resolved_cwd = tokio::task::spawn_blocking(move || {
-            resolve_create_cwd(explicit_cwd.as_deref(), session_workspace.as_deref())
-        })
-        .await
-        .map_err(|err| {
-            IpcError::internal_error(format!("校验终端工作目录后台任务异常中止: {err}"))
-        })??;
+        let resolved_cwd =
+            tokio::task::spawn_blocking(move || resolve_create_cwd(explicit_cwd.as_deref()))
+                .await
+                .map_err(|err| {
+                    IpcError::internal_error(format!("校验终端工作目录后台任务异常中止: {err}"))
+                })??;
 
         let terminal_shell_pref = self.config.settings_snapshot().terminal_shell;
         let Some(shell) = self
@@ -73,8 +53,6 @@ impl ChatRuntime {
 
         let pty = Arc::clone(self.orchestrator.pty());
         let opts = CreateSessionOptions {
-            session_id: session_id.clone(),
-            role: TerminalRole::User,
             shell,
             cwd: resolved_cwd,
             cols: input.cols,
@@ -82,36 +60,10 @@ impl ChatRuntime {
             base_env: None,
             sanitizer: SanitizerConfig::default(),
         };
-        let mut meta = tokio::task::spawn_blocking(move || pty.create_session(opts))
+        let meta = tokio::task::spawn_blocking(move || pty.create_session(opts))
             .await
             .map_err(|err| IpcError::internal_error(format!("启动终端后台任务异常中止: {err}")))?
             .map_err(map_pty_error)?;
-
-        // 若创建期间绑定会话被并发删除，立即解绑为全局 User 终端，避免滞留无效 sessionId 引用。
-        if let Some(ref sid) = session_id
-            && self
-                .sessions
-                .storage()
-                .get_session(sid)
-                .await
-                .map_err(|err| to_ipc_error(&err))?
-                .is_none()
-        {
-            let pty_unbind = Arc::clone(self.orchestrator.pty());
-            let sid_owned = sid.clone();
-            let tid_owned = meta.terminal_id.clone();
-            let refreshed = tokio::task::spawn_blocking(move || {
-                pty_unbind.unbind_user_sessions_for(&sid_owned);
-                pty_unbind.get_session_meta(&tid_owned).ok()
-            })
-            .await
-            .map_err(|err| {
-                IpcError::internal_error(format!("刷新终端状态后台任务异常中止: {err}"))
-            })?;
-            if let Some(updated) = refreshed {
-                meta = updated;
-            }
-        }
 
         Ok(TerminalSessionDto::from(meta))
     }
@@ -156,7 +108,7 @@ impl ChatRuntime {
         let pty = Arc::clone(self.orchestrator.pty());
         let cancel = self.orchestrator.terminal_watch_cancel_token();
         let rx = pty.subscribe_registry();
-        let initial_metas = pty.list_sessions(None);
+        let initial_metas = pty.list_sessions();
         let initial_dtos: Vec<TerminalSessionDto> = initial_metas
             .iter()
             .cloned()
@@ -221,22 +173,12 @@ impl ChatRuntime {
             .map_err(map_pty_error)
     }
 
-    /// 列举终端会话：传入 `sessionId` 时仅返回本会话终端与全局 `User` 终端，严格隔离其他会话。
-    pub fn terminal_list_sessions(
-        &self,
-        input: TerminalListInput,
-    ) -> Result<Vec<TerminalSessionDto>, IpcError> {
-        if input
-            .session_id
-            .as_deref()
-            .is_some_and(|s| s.trim().is_empty())
-        {
-            return Err(IpcError::invalid_input("sessionId 不能为空白"));
-        }
+    /// 列举全部全局用户终端会话元数据。
+    pub fn terminal_list_sessions(&self) -> Result<Vec<TerminalSessionDto>, IpcError> {
         Ok(self
             .orchestrator
             .pty()
-            .list_sessions(input.session_id.as_deref())
+            .list_sessions()
             .into_iter()
             .map(TerminalSessionDto::from)
             .collect())
@@ -258,17 +200,9 @@ fn validate_terminal_cwd(raw: &str) -> Result<PathBuf, IpcError> {
         })
 }
 
-fn resolve_create_cwd(
-    explicit_cwd: Option<&str>,
-    session_workspace: Option<&str>,
-) -> Result<PathBuf, IpcError> {
+fn resolve_create_cwd(explicit_cwd: Option<&str>) -> Result<PathBuf, IpcError> {
     if let Some(raw) = explicit_cwd {
         return validate_terminal_cwd(raw);
-    }
-    if let Some(ws) = session_workspace
-        && let Ok(valid) = validate_terminal_cwd(ws)
-    {
-        return Ok(valid);
     }
     resolve_default_host_cwd()
 }
@@ -304,12 +238,9 @@ fn resolve_default_host_cwd() -> Result<PathBuf, IpcError> {
 
 fn map_pty_error(err: PtyError) -> IpcError {
     match err {
-        PtyError::NotFound(msg)
-        | PtyError::InvalidInput(msg)
-        | PtyError::RoleMismatch(msg)
-        | PtyError::Busy(msg)
-        | PtyError::Exited(msg)
-        | PtyError::LimitExceeded(msg) => IpcError::invalid_input(msg),
+        PtyError::NotFound(msg) | PtyError::InvalidInput(msg) | PtyError::Exited(msg) => {
+            IpcError::invalid_input(msg)
+        }
         PtyError::Io(msg) => IpcError::internal_error(msg),
     }
 }
@@ -424,7 +355,7 @@ fn resync_watcher_state(
     running_awaiting: &mut HashMap<String, bool>,
     sink: &dyn TerminalRegistrySink,
 ) -> bool {
-    let current = pty.list_sessions(None);
+    let current = pty.list_sessions();
     let events = compute_resync_events(known_ids, &current);
 
     known_ids.clear();
@@ -482,7 +413,7 @@ mod tests {
     use std::path::PathBuf;
 
     use terminal_pty::{
-        CommandState, CwdTrust, ShellKind, TerminalRegistryEvent, TerminalRole, TerminalSessionMeta,
+        CommandState, CwdTrust, ShellKind, TerminalRegistryEvent, TerminalSessionMeta,
     };
 
     use crate::dto::TerminalRegistryEventDto;
@@ -492,8 +423,6 @@ mod tests {
     fn sample_meta(id: &str, state: CommandState, awaiting_input: bool) -> TerminalSessionMeta {
         TerminalSessionMeta {
             terminal_id: id.to_owned(),
-            session_id: Some("sess-1".to_owned()),
-            role: TerminalRole::Agent,
             shell_kind: ShellKind::Bash,
             cwd: PathBuf::from("/repo"),
             cwd_trust: CwdTrust::Verified,
@@ -621,8 +550,6 @@ mod tests {
             .expect("宿主必须有可用 shell");
         let pty = Arc::new(PtyManager::new());
         let make_opts = || CreateSessionOptions {
-            role: TerminalRole::User,
-            session_id: None,
             shell: shell.clone(),
             cwd: tmp_dir.clone(),
             cols: Some(80),

@@ -294,12 +294,14 @@ pub enum ToolResultContentDto {
     Image { source: ImageSourceDto },
 }
 
-/// 经脱敏的工具输出 DTO（`isError` 映射内核 `is_error`）。
+/// 经脱敏的工具输出 DTO（`isError` 映射内核 `is_error`，`displayText` 承载保留安全 SGR 色彩的 UI 展示文本）。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ToolOutputDto {
     pub content: Vec<ToolResultContentDto>,
     pub is_error: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub display_text: Option<String>,
 }
 
 impl From<ToolOutput> for ToolOutputDto {
@@ -323,17 +325,20 @@ impl From<ToolOutput> for ToolOutputDto {
                 })
                 .collect(),
             is_error: output.is_error,
+            display_text: output.display_text,
         }
     }
 }
 
 impl ToolOutputDto {
-    /// 先经 `ToolOutput::map_text_and_url` 与 `security-redact` 统一脱敏，再转换为传输 DTO；任何工具输出出 Rust 前都必须经过这里。
+    /// 先经 `ToolOutput::map_text_and_url_with_display` 与 `security-redact` 统一脱敏，再转换为传输 DTO；任何工具输出出 Rust 前都必须经过这里。
     #[must_use]
     pub fn redacted(output: &ToolOutput) -> Self {
-        Self::from(
-            output.map_text_and_url(security_redact::redact_text, security_redact::redact_url),
-        )
+        Self::from(output.map_text_and_url_with_display(
+            security_redact::redact_text,
+            security_redact::redact_url,
+            security_redact::redact_display_text,
+        ))
     }
 }
 

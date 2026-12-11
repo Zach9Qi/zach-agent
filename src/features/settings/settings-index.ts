@@ -226,8 +226,6 @@ export const SECURITY_BUILTIN_KEYWORDS = [
   "terminal_exec",
   "terminal_list",
   "terminal_read",
-  "terminal_read_user",
-  "terminal_interrupt",
   "allow",
   "ask",
   "deny",

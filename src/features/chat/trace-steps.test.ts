@@ -755,7 +755,7 @@ describe("T-039/T-052 实时进度、审批等待计时与思考瞬态生命周�
     expect("thinkingStartedAtMs" in (closeRunningSteps(redactedThink, "cancelled")[0] ?? {})).toBe(false);
   });
 
-  it("tool_terminal_bound 绑定 terminalId 并贯穿 delta/finished，stripLiveOutput 剥离该视图字段（T-092）", () => {
+  it("tool_call_finished 保留 displayText 且 stripLiveOutput 仅剥离实时流视图字段（T-093）", () => {
     const steps = reduce([
       { type: "step_started", stepIndex: 0 },
       {
@@ -763,24 +763,17 @@ describe("T-039/T-052 实时进度、审批等待计时与思考瞬态生命周�
         stepIndex: 0,
         toolUseId: "tu-term",
         toolName: "terminal_exec",
-        arguments: { command: "bun run dev" },
-      },
-      {
-        type: "tool_terminal_bound",
-        stepIndex: 0,
-        toolUseId: "tu-term",
-        terminalId: "term_9",
+        arguments: { command: "echo ok" },
       },
       {
         type: "tool_output_delta",
         stepIndex: 0,
         toolUseId: "tu-term",
         channel: "stdout",
-        text: "ready\n",
+        text: "\u001b[32mok\u001b[0m\n",
       },
     ]);
-    expect(steps[0]?.toolCalls[0]?.terminalId).toBe("term_9");
-    expect(steps[0]?.toolCalls[0]?.liveOutput?.text).toBe("ready\n");
+    expect(steps[0]?.toolCalls[0]?.liveOutput?.text).toBe("\u001b[32mok\u001b[0m\n");
 
     const finished = applyStepEvent(steps, "run-1", {
       type: "tool_call_finished",
@@ -788,16 +781,18 @@ describe("T-039/T-052 实时进度、审批等待计时与思考瞬态生命周�
       toolUseId: "tu-term",
       toolName: "terminal_exec",
       output: {
-        content: [{ type: "text", text: "running: terminal_id=term_9\nready" }],
+        content: [{ type: "text", text: "exit_code: 0\nstdout:\nok" }],
         isError: false,
+        displayText: "\u001b[32mok\u001b[0m",
       },
       durationMs: 320,
     });
-    expect(finished[0]?.toolCalls[0]?.terminalId).toBe("term_9");
+    expect(finished[0]?.toolCalls[0]?.output?.displayText).toBe("\u001b[32mok\u001b[0m");
     expect(finished[0]?.toolCalls[0]?.status).toBe("completed");
 
     const stripped = stripLiveOutput(finished);
-    expect("terminalId" in (stripped[0]?.toolCalls[0] ?? {})).toBe(false);
+    expect("liveOutput" in (stripped[0]?.toolCalls[0] ?? {})).toBe(false);
+    expect(stripped[0]?.toolCalls[0]?.output?.displayText).toBe("\u001b[32mok\u001b[0m");
   });
 
 });

@@ -21,9 +21,14 @@ pub(crate) fn redact_tool_record(record: &TraceToolRecord) -> TraceToolRecord {
     }
 }
 
-/// 工具输出深拷贝脱敏：文本清洗内联凭据，URL 图片清洗 userinfo 与敏感查询参数，Base64 原样保留。
+/// 工具输出深拷贝脱敏：文本清洗内联凭据，`display_text` 在保持安全 SGR 色彩的同时按行防拆分脱敏，
+/// URL 图片清洗 userinfo 与敏感查询参数，Base64 原样保留。
 pub(crate) fn redact_tool_output(output: &ToolOutput) -> ToolOutput {
-    output.map_text_and_url(security_redact::redact_text, security_redact::redact_url)
+    output.map_text_and_url_with_display(
+        security_redact::redact_text,
+        security_redact::redact_url,
+        security_redact::redact_display_text,
+    )
 }
 
 #[cfg(test)]
@@ -55,6 +60,10 @@ mod tests {
                     }),
                 ],
                 is_error: false,
+                display_text: Some(
+                    "\x1b[32mok\x1b[0m\nBearer \x1b[31msk-ant-\x1b[0mapi03-SPLITSECRET123456"
+                        .into(),
+                ),
             },
             duration_ms: 12,
             status: TraceToolStatus::Cancelled,
@@ -92,5 +101,18 @@ mod tests {
             }
             other => panic!("预期 Base64，实际：{other:?}"),
         }
+        let display = out
+            .output
+            .display_text
+            .as_deref()
+            .expect("display_text 应保留");
+        assert!(
+            display.starts_with("\x1b[32mok\x1b[0m\n"),
+            "安全行应保留 SGR 色彩：{display:?}"
+        );
+        assert!(
+            !display.contains("SPLITSECRET") && display.contains(REDACTED_PLACEHOLDER),
+            "被 SGR 拆分的敏感凭据行必须脱敏并退回纯文本：{display:?}"
+        );
     }
 }

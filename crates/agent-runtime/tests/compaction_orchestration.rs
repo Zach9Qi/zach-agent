@@ -449,8 +449,8 @@ fn anthropic_sse_with_usage(
 async fn model_context_windows_override_and_compaction_settings_flow_into_turn_and_detail() {
     let tmp = temp_dir("window-and-settings");
     let (base_url, _reqs) = spawn_sse_server(vec![
-        anthropic_sse_text("turn-1-ok"),
-        anthropic_sse_text("turn-2-ok"),
+        anthropic_sse_with_usage("claude-sonnet-4-5", "turn-1-ok", 600, 40),
+        anthropic_sse_with_usage("claude-sonnet-4-5", "turn-2-ok", 800, 40),
     ])
     .await;
 

@@ -227,6 +227,7 @@ fn sample_reopen_traces() -> (TraceEntry, TraceEntry, TraceEntry, TraceEntry) {
             output: ToolOutput {
                 content: vec![ToolResultContent::Text("ok".into())],
                 is_error: false,
+                display_text: None,
             },
             duration_ms: 18,
             status: TraceToolStatus::Completed,
@@ -1081,6 +1082,7 @@ fn sample_redaction_trace(base64_img: &str) -> TraceEntry {
                     }),
                 ],
                 is_error: false,
+                display_text: None,
             },
             duration_ms: 85,
             status: TraceToolStatus::Completed,
@@ -1359,6 +1361,7 @@ impl Tool for EchoTool {
                     call.tool_name, call.arguments
                 ))],
                 is_error: false,
+                display_text: None,
             })
         })
     }
@@ -2101,6 +2104,7 @@ async fn persists_status_and_redacts_trace_error_and_exposes_shared_redaction_he
             }),
         ],
         is_error: true,
+        display_text: None,
     });
     assert!(output.is_error);
     assert_eq!(
@@ -2129,6 +2133,7 @@ fn tool_record(id: &str, status: TraceToolStatus, text: &str, is_error: bool) ->
         output: ToolOutput {
             content: vec![ToolResultContent::Text(text.to_owned())],
             is_error,
+            display_text: None,
         },
         duration_ms: 7,
         status,

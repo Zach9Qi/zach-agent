@@ -16,7 +16,7 @@ import {
 } from "./security-policy-draft";
 
 describe("security-policy-draft 纯函数", () => {
-  it("DEFAULT_BUILTIN_DEFAULTS 默认放行文件与 Agent 终端工具，terminalReadUser 默认 ask", () => {
+  it("DEFAULT_BUILTIN_DEFAULTS 默认放行全部 7 项受控内置工具（含全局用户终端只读）", () => {
     expect(DEFAULT_BUILTIN_DEFAULTS).toEqual({
       fileRead: "allow",
       fileList: "allow",
@@ -25,8 +25,6 @@ describe("security-policy-draft 纯函数", () => {
       terminalExec: "allow",
       terminalList: "allow",
       terminalRead: "allow",
-      terminalReadUser: "ask",
-      terminalInterrupt: "allow",
     });
   });
   it("generateRuleId 避开既有规则编号", () => {

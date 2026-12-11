@@ -1,4 +1,4 @@
-//! 工具执行期的非阻塞进度队列与句柄：增量输出（ADR-0015）与终端绑定通知（ADR-0026）。
+//! 工具执行期的非阻塞增量输出队列与句柄（ADR-0015）。
 
 use std::fmt;
 use std::sync::{Arc, Mutex, MutexGuard};
@@ -8,22 +8,13 @@ use crate::ir::ToolOutputDelta;
 
 /// 单次工具调用中排队未发出的增量文本上限（256 KiB），超过后新增量直接丢弃（ADR-0015 第 2 节）。
 const MAX_QUEUED_DELTA_BYTES: usize = 256 * 1024;
-const MAX_QUEUED_TERMINAL_BINDS: usize = 16;
 
-/// 工具执行期经 [`ToolProgress`] 排队上报的有序进度信号。
-#[derive(Debug)]
-pub(crate) enum ProgressSignal {
-    Delta(ToolOutputDelta),
-    TerminalBound(String),
-}
-
-/// 运行时与 `ToolProgress` 共享的单次调用进度队列。
+/// 运行时与 `ToolProgress` 共享的单次调用增量队列。
 #[derive(Debug, Default)]
 pub(crate) struct ProgressQueue {
-    items: Vec<ProgressSignal>,
+    items: Vec<ToolOutputDelta>,
     queued_bytes: usize,
-    queued_binds: usize,
-    /// 工具已返回或调用已取消：此后 `emit`/`bind_terminal` 为空操作。
+    /// 工具已返回或调用已取消：此后 `emit` 为空操作。
     closed: bool,
     waker: Option<Waker>,
 }
@@ -47,28 +38,16 @@ impl ProgressQueue {
             self.queued_bytes += delta.text.len();
         }
         match self.items.last_mut() {
-            Some(ProgressSignal::Delta(last)) if last.channel == delta.channel => {
+            Some(last) if last.channel == delta.channel => {
                 last.text.push_str(&delta.text);
             }
-            _ => self.items.push(ProgressSignal::Delta(delta)),
+            _ => self.items.push(delta),
         }
         self.waker.take()
     }
 
-    fn push_terminal_bound(&mut self, terminal_id: String) -> Option<Waker> {
-        if self.closed
-            || terminal_id.trim().is_empty()
-            || self.queued_binds >= MAX_QUEUED_TERMINAL_BINDS
-        {
-            return None;
-        }
-        self.queued_binds += 1;
-        self.items.push(ProgressSignal::TerminalBound(terminal_id));
-        self.waker.take()
-    }
-
-    /// 取出全部排队信号；队列为空时在同一临界区内登记 `Waker`，避免与跨线程上报之间丢唤醒。
-    pub(crate) fn take_or_register(&mut self, waker: &Waker) -> Vec<ProgressSignal> {
+    /// 取出全部排队增量；队列为空时在同一临界区内登记 `Waker`，避免与跨线程上报之间丢唤醒。
+    pub(crate) fn take_or_register(&mut self, waker: &Waker) -> Vec<ToolOutputDelta> {
         if self.items.is_empty() {
             match &self.waker {
                 Some(existing) if existing.will_wake(waker) => {}
@@ -77,21 +56,19 @@ impl ProgressQueue {
             return Vec::new();
         }
         self.queued_bytes = 0;
-        self.queued_binds = 0;
         std::mem::take(&mut self.items)
     }
 
-    /// 工具已返回：拒绝后续上报，保留已排队信号供排空。
+    /// 工具已返回：拒绝后续上报，保留已排队增量供排空。
     pub(crate) fn close(&mut self) {
         self.closed = true;
     }
 
-    /// 调用被取消或驱动被丢弃：拒绝后续上报并丢弃未发出的信号。
+    /// 调用被取消或驱动被丢弃：拒绝后续上报并丢弃未发出的增量。
     pub(crate) fn close_and_clear(&mut self) {
         self.closed = true;
         self.items.clear();
         self.queued_bytes = 0;
-        self.queued_binds = 0;
         self.waker = None;
     }
 }
@@ -115,15 +92,12 @@ fn floor_char_boundary(s: &str, max_bytes: usize) -> usize {
 #[derive(Clone)]
 enum ProgressSink {
     Queue(Arc<Mutex<ProgressQueue>>),
-    Callback {
-        on_delta: Arc<dyn Fn(ToolOutputDelta) + Send + Sync>,
-        on_bind: Option<Arc<dyn Fn(String) + Send + Sync>>,
-    },
+    Callback(Arc<dyn Fn(ToolOutputDelta) + Send + Sync>),
 }
 
-/// 工具执行期的非阻塞增量输出与终端绑定句柄（ADR-0015 第 1 节、ADR-0026 第 4 节）。
+/// 工具执行期的非阻塞增量输出句柄（ADR-0015 第 1 节）。
 ///
-/// `emit` 与 `bind_terminal` 同步、不阻塞、不返回错误；`execute` 返回或调用被取消之后调用为空操作。
+/// `emit` 同步、不阻塞、不返回错误；`execute` 返回或调用被取消之后调用为空操作。
 #[derive(Clone)]
 pub struct ToolProgress {
     sink: Option<ProgressSink>,
@@ -140,24 +114,7 @@ impl ToolProgress {
     #[must_use]
     pub fn from_fn(f: impl Fn(ToolOutputDelta) + Send + Sync + 'static) -> Self {
         Self {
-            sink: Some(ProgressSink::Callback {
-                on_delta: Arc::new(f),
-                on_bind: None,
-            }),
-        }
-    }
-
-    /// 同时把增量输出与终端绑定事件交给回调，供工具 crate 测试验证 `emit` 与 `bind_terminal`。
-    #[must_use]
-    pub fn from_callbacks(
-        on_delta: impl Fn(ToolOutputDelta) + Send + Sync + 'static,
-        on_bind: impl Fn(String) + Send + Sync + 'static,
-    ) -> Self {
-        Self {
-            sink: Some(ProgressSink::Callback {
-                on_delta: Arc::new(on_delta),
-                on_bind: Some(Arc::new(on_bind)),
-            }),
+            sink: Some(ProgressSink::Callback(Arc::new(f))),
         }
     }
 
@@ -171,32 +128,10 @@ impl ToolProgress {
     pub fn emit(&self, delta: ToolOutputDelta) {
         match &self.sink {
             None => {}
-            Some(ProgressSink::Callback { on_delta, .. }) => on_delta(delta),
+            Some(ProgressSink::Callback(on_delta)) => on_delta(delta),
             Some(ProgressSink::Queue(queue)) => {
                 // 锁内入队并取出 Waker，出锁后再唤醒，避免被唤醒方立即争用同一把锁。
                 let waker = lock_queue(queue).push(delta);
-                if let Some(waker) = waker {
-                    waker.wake();
-                }
-            }
-        }
-    }
-
-    /// 上报当前工具调用已绑定到的托管 PTY `terminal_id`，供前端实时关联时间轴卡片（ADR-0026 第 4 节）。
-    pub fn bind_terminal(&self, terminal_id: impl Into<String>) {
-        let id = terminal_id.into();
-        if id.trim().is_empty() {
-            return;
-        }
-        match &self.sink {
-            None => {}
-            Some(ProgressSink::Callback {
-                on_bind: Some(on_bind),
-                ..
-            }) => on_bind(id),
-            Some(ProgressSink::Callback { on_bind: None, .. }) => {}
-            Some(ProgressSink::Queue(queue)) => {
-                let waker = lock_queue(queue).push_terminal_bound(id);
                 if let Some(waker) = waker {
                     waker.wake();
                 }
@@ -210,7 +145,7 @@ impl fmt::Debug for ToolProgress {
         let kind = match &self.sink {
             None => "noop",
             Some(ProgressSink::Queue(_)) => "queue",
-            Some(ProgressSink::Callback { .. }) => "callback",
+            Some(ProgressSink::Callback(_)) => "callback",
         };
         f.debug_struct("ToolProgress").field("sink", &kind).finish()
     }

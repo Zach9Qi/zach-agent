@@ -29,6 +29,7 @@ async fn mock_tool_run_streams_redacted_tool_events_and_projects_persisted_steps
                     "token={TOOL_SECRET_OUTPUT} 内容正常"
                 ))],
                 is_error: false,
+                display_text: None,
             }),
         },
     );
@@ -320,6 +321,7 @@ async fn streaming_tool_emits_redacted_line_deltas_with_contiguous_seq() {
             .into(),
         )],
         is_error: false,
+        display_text: None,
     };
     let runtime = make_runtime_with_tool(
         &tmp,

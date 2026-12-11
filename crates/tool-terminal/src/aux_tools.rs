@@ -1,8 +1,6 @@
-//! 按安全语义拆分的 4 项内置终端只读/中断工具（ADR-0026 第 4 节）：
-//! - `terminal_list`：列举当前会话 Agent 终端及当前会话关联/全局 User 终端；
-//! - `terminal_read`：读取当前会话 Agent 终端脱敏纯文本（默认放行、`SessionAlwaysScope::ToolName`）；
-//! - `terminal_read_user`：读取当前会话关联/全局 User 终端脱敏纯文本（默认 `Ask` 且 `SessionAlwaysScope::Disabled` 禁升级始终允许）；
-//! - `terminal_interrupt`：中断当前会话 Agent 终端（`force = false` 发 Ctrl+C，`force = true` 强杀并关闭）。
+//! 用户终端面板按需只读观测工具（ADR-0026 第 4 节）：
+//! - `terminal_list`：按需列举用户当前在终端面板中打开的全部全局终端元数据；
+//! - `terminal_read`：按需读取指定用户终端最近输出的脱敏纯文本与运行态（只读、默认放行、支持用户在设置中改为询问或拒绝）。
 
 use std::sync::Arc;
 
@@ -12,47 +10,32 @@ use agent_core::{
 };
 use serde_json::{Value, json};
 use terminal_pty::{
-    CommandState, CwdTrust, DEFAULT_READ_LINES, MAX_READ_LINES, PtyError, PtyManager, TerminalRole,
-    TerminalSessionMeta,
+    CommandState, CwdTrust, DEFAULT_READ_LINES, MAX_READ_LINES, PtyManager, TerminalSessionMeta,
 };
 
 use crate::error_output;
 use crate::output::{MAX_OUTPUT_BYTES, truncate_formatted_text};
 
-/// 列举当前会话可见终端元数据的工具标准名。
+/// 按需列举用户当前打开的全部终端元数据的工具标准名。
 pub const TOOL_TERMINAL_LIST: &str = "terminal_list";
-/// 读取当前会话 `Agent` 托管终端输出的工具标准名。
+/// 按需读取指定用户终端脱敏纯文本输出的工具标准名。
 pub const TOOL_TERMINAL_READ: &str = "terminal_read";
-/// 读取当前会话关联或全局 `User` 交互终端输出的工具标准名（默认 `Ask` 且禁止升级“始终允许”）。
-pub const TOOL_TERMINAL_READ_USER: &str = "terminal_read_user";
-/// 中断当前会话 `Agent` 托管终端的工具标准名。
-pub const TOOL_TERMINAL_INTERRUPT: &str = "terminal_interrupt";
 
-/// 返回 4 项辅助终端工具的 `(工具名, 声明式策略元数据)`。
+/// 返回 2 项辅助只读终端工具的 `(工具名, 声明式策略元数据)`。
 #[must_use]
-pub fn builtin_terminal_aux_metadata() -> [(&'static str, ToolPolicyMetadata); 4] {
+pub fn builtin_terminal_aux_metadata() -> [(&'static str, ToolPolicyMetadata); 2] {
     [
         (TOOL_TERMINAL_LIST, TerminalListTool::policy_metadata_spec()),
         (TOOL_TERMINAL_READ, TerminalReadTool::policy_metadata_spec()),
-        (
-            TOOL_TERMINAL_READ_USER,
-            TerminalReadUserTool::policy_metadata_spec(),
-        ),
-        (
-            TOOL_TERMINAL_INTERRUPT,
-            TerminalInterruptTool::policy_metadata_spec(),
-        ),
     ]
 }
 
-/// 构造 4 项共享同一 `Arc<PtyManager>` 的内置终端只读/中断工具。
+/// 构造 2 项共享同一 `Arc<PtyManager>` 的内置用户终端只读观测工具。
 #[must_use]
 pub fn builtin_terminal_aux_tools(pty: Arc<PtyManager>) -> Vec<Arc<dyn Tool>> {
     vec![
         Arc::new(TerminalListTool::new(Arc::clone(&pty))),
-        Arc::new(TerminalReadTool::new(Arc::clone(&pty))),
-        Arc::new(TerminalReadUserTool::new(Arc::clone(&pty))),
-        Arc::new(TerminalInterruptTool::new(pty)),
+        Arc::new(TerminalReadTool::new(pty)),
     ]
 }
 
@@ -60,6 +43,7 @@ fn ok_text(text: String) -> ToolOutput {
     ToolOutput {
         content: vec![ToolResultContent::Text(text)],
         is_error: false,
+        display_text: None,
     }
 }
 
@@ -86,6 +70,11 @@ fn parse_terminal_id(arguments: &Value) -> Result<String, String> {
 pub(crate) fn parse_read_args(arguments: &Value) -> Result<(String, usize), String> {
     let terminal_id = parse_terminal_id(arguments)?;
     let map = arguments.as_object().expect("已由 parse_terminal_id 校验");
+    for key in map.keys() {
+        if key != "terminal_id" && key != "lines" {
+            return Err(format!("不支持的未知参数 `{key}`"));
+        }
+    }
     let lines = match map.get("lines") {
         None | Some(Value::Null) => DEFAULT_READ_LINES,
         Some(val) => {
@@ -111,13 +100,6 @@ fn format_command_state(state: &CommandState) -> String {
     }
 }
 
-fn format_role(role: TerminalRole) -> &'static str {
-    match role {
-        TerminalRole::Agent => "agent",
-        TerminalRole::User => "user",
-    }
-}
-
 fn format_cwd_trust(trust: CwdTrust) -> &'static str {
     match trust {
         CwdTrust::Verified => "verified",
@@ -127,9 +109,8 @@ fn format_cwd_trust(trust: CwdTrust) -> &'static str {
 
 fn format_read_output(meta: &TerminalSessionMeta, plain_text: &str) -> String {
     let header = format!(
-        "terminal_id: {}\nrole: {}\nstate: {}\ncwd: {}\ncwd_trust: {}\nalternate_screen: {}\nawaiting_input: {}",
+        "terminal_id: {}\nstate: {}\ncwd: {}\ncwd_trust: {}\nalternate_screen: {}\nawaiting_input: {}",
         meta.terminal_id,
-        format_role(meta.role),
         format_command_state(&meta.command_state),
         meta.cwd.display(),
         format_cwd_trust(meta.cwd_trust),
@@ -143,7 +124,7 @@ fn format_read_output(meta: &TerminalSessionMeta, plain_text: &str) -> String {
     truncate_formatted_text(&raw, 0, MAX_OUTPUT_BYTES)
 }
 
-/// `terminal_list`：只读列举当前会话可见的终端元数据。
+/// `terminal_list`：按需只读列举用户终端面板中全部全局终端元数据。
 #[derive(Debug, Clone)]
 pub struct TerminalListTool {
     pty: Arc<PtyManager>,
@@ -165,7 +146,7 @@ impl Tool for TerminalListTool {
     fn definition(&self) -> ToolDefinition {
         ToolDefinition {
             name: TOOL_TERMINAL_LIST.to_owned(),
-            description: "列举当前对话会话可见的内置终端列表（包含本会话 Agent 终端与本会话关联/全局用户终端元数据），不暴露其他会话终端。".to_owned(),
+            description: "按需列举用户在终端面板中当前打开的全部终端（全局可见，返回 terminal_id、shell、cwd 与运行态）。仅在需要查看用户终端里的服务日志、构建输出或报错时调用，不要盲目轮询。".to_owned(),
             input_schema: json!({
                 "type": "object",
                 "properties": {},
@@ -189,22 +170,18 @@ impl Tool for TerminalListTool {
             if cancel.is_cancelled() {
                 return Err(CoreError::Cancelled);
             }
-            if !call.arguments.is_object() {
+            let Some(map) = call.arguments.as_object() else {
                 return Ok(error_output("工具入参必须为 JSON 对象".to_owned()));
+            };
+            if let Some(unknown) = map.keys().next() {
+                return Ok(error_output(format!("不支持的未知参数 `{unknown}`")));
             }
-            let metas = self.pty.list_sessions(Some(&call.session_id));
+            let metas = self.pty.list_sessions();
             let items: Vec<Value> = metas
                 .into_iter()
                 .map(|m| {
-                    let scope = if m.session_id.is_some() {
-                        "session"
-                    } else {
-                        "global"
-                    };
                     json!({
                         "terminal_id": m.terminal_id,
-                        "role": format_role(m.role),
-                        "scope": scope,
                         "shell": m.shell_kind.display_name(),
                         "cwd": m.cwd.to_string_lossy(),
                         "cwd_trust": format_cwd_trust(m.cwd_trust),
@@ -225,7 +202,7 @@ impl Tool for TerminalListTool {
     }
 }
 
-/// `terminal_read`：只读观测当前会话 `Agent` 托管终端的脱敏纯文本与运行态。
+/// `terminal_read`：按需只读观测用户在终端面板中打开的指定终端（全量脱敏纯文本，禁止任何写入）。
 #[derive(Debug, Clone)]
 pub struct TerminalReadTool {
     pty: Arc<PtyManager>,
@@ -247,13 +224,13 @@ impl Tool for TerminalReadTool {
     fn definition(&self) -> ToolDefinition {
         ToolDefinition {
             name: TOOL_TERMINAL_READ.to_owned(),
-            description: "读取当前对话会话下指定 Agent 托管终端的脱敏纯文本输出与运行态（仅限 Agent 终端；读取用户终端请使用 terminal_read_user）。".to_owned(),
+            description: "按需读取用户终端面板中指定终端最近输出的脱敏纯文本与运行态（全局只读，不向终端发送输入）。请先调用 terminal_list 获取 terminal_id。".to_owned(),
             input_schema: json!({
                 "type": "object",
                 "properties": {
                     "terminal_id": {
                         "type": "string",
-                        "description": "要读取的当前会话 Agent 托管终端 ID"
+                        "description": "要读取的用户终端 ID（来自 terminal_list）"
                     },
                     "lines": {
                         "type": "integer",
@@ -291,222 +268,9 @@ impl Tool for TerminalReadTool {
                 Ok(meta) => meta,
                 Err(err) => return Ok(error_output(err.to_string())),
             };
-            if meta.role != TerminalRole::Agent {
-                return Ok(error_output(
-                    "terminal_read 仅允许读取当前会话的 Agent 托管终端；读取用户终端请使用 terminal_read_user"
-                        .to_owned(),
-                ));
-            }
-            if meta.session_id.as_deref() != Some(call.session_id.as_str()) {
-                return Ok(error_output(
-                    "拒绝跨会话读取终端：目标终端不属于当前对话会话".to_owned(),
-                ));
-            }
             match self.pty.read_plain_text(&terminal_id, Some(lines)) {
                 Ok(plain) => Ok(ok_text(format_read_output(&meta, &plain))),
                 Err(err) => Ok(error_output(err.to_string())),
-            }
-        })
-    }
-}
-
-/// `terminal_read_user`：只读观测当前会话关联或全局 `User` 交互终端（默认 `Ask` 且禁止升级为会话“始终允许”）。
-#[derive(Debug, Clone)]
-pub struct TerminalReadUserTool {
-    pty: Arc<PtyManager>,
-}
-
-impl TerminalReadUserTool {
-    #[must_use]
-    pub fn new(pty: Arc<PtyManager>) -> Self {
-        Self { pty }
-    }
-
-    #[must_use]
-    pub fn policy_metadata_spec() -> ToolPolicyMetadata {
-        ToolPolicyMetadata::pure(SessionAlwaysScope::Disabled)
-    }
-}
-
-impl Tool for TerminalReadUserTool {
-    fn definition(&self) -> ToolDefinition {
-        ToolDefinition {
-            name: TOOL_TERMINAL_READ_USER.to_owned(),
-            description: "在人工确认后读取当前会话关联或全局用户交互终端的脱敏纯文本输出（禁止跨其他会话读取，且严禁升级为始终允许）。".to_owned(),
-            input_schema: json!({
-                "type": "object",
-                "properties": {
-                    "terminal_id": {
-                        "type": "string",
-                        "description": "要读取的当前会话关联或全局用户终端 ID"
-                    },
-                    "lines": {
-                        "type": "integer",
-                        "minimum": 1,
-                        "maximum": MAX_READ_LINES,
-                        "description": "可选：返回最近行数，默认 80，上限 400"
-                    }
-                },
-                "required": ["terminal_id"],
-                "additionalProperties": false
-            }),
-            strict: None,
-        }
-    }
-
-    fn policy_metadata(&self) -> ToolPolicyMetadata {
-        Self::policy_metadata_spec()
-    }
-
-    fn execute(
-        &self,
-        call: ToolCallContext,
-        cancel: CancelToken,
-        _progress: ToolProgress,
-    ) -> BoxFuture<'_, Result<ToolOutput, CoreError>> {
-        Box::pin(async move {
-            if cancel.is_cancelled() {
-                return Err(CoreError::Cancelled);
-            }
-            let (terminal_id, lines) = match parse_read_args(&call.arguments) {
-                Ok(args) => args,
-                Err(msg) => return Ok(error_output(msg)),
-            };
-            let meta = match self.pty.get_session_meta(&terminal_id) {
-                Ok(meta) => meta,
-                Err(err) => return Ok(error_output(err.to_string())),
-            };
-            if meta.role != TerminalRole::User {
-                return Ok(error_output(
-                    "terminal_read_user 仅允许读取用户终端；读取 Agent 托管终端请使用 terminal_read"
-                        .to_owned(),
-                ));
-            }
-            if let Some(bound_sid) = meta.session_id.as_deref()
-                && bound_sid != call.session_id
-            {
-                return Ok(error_output(
-                    "拒绝跨会话读取终端：目标用户终端绑定在其他对话会话".to_owned(),
-                ));
-            }
-            match self.pty.read_plain_text(&terminal_id, Some(lines)) {
-                Ok(plain) => Ok(ok_text(format_read_output(&meta, &plain))),
-                Err(err) => Ok(error_output(err.to_string())),
-            }
-        })
-    }
-}
-
-/// `terminal_interrupt`：中断当前会话 `Agent` 托管终端中的运行任务（`force = false` 发 Ctrl+C，`force = true` 强杀并关闭）。
-#[derive(Debug, Clone)]
-pub struct TerminalInterruptTool {
-    pty: Arc<PtyManager>,
-}
-
-impl TerminalInterruptTool {
-    #[must_use]
-    pub fn new(pty: Arc<PtyManager>) -> Self {
-        Self { pty }
-    }
-
-    #[must_use]
-    pub fn policy_metadata_spec() -> ToolPolicyMetadata {
-        ToolPolicyMetadata::pure(SessionAlwaysScope::ToolName)
-    }
-}
-
-impl Tool for TerminalInterruptTool {
-    fn definition(&self) -> ToolDefinition {
-        ToolDefinition {
-            name: TOOL_TERMINAL_INTERRUPT.to_owned(),
-            description: "中断当前对话会话的 Agent 托管终端（force=false 发送 Ctrl+C，force=true 强制终止进程树并关闭该终端；严禁操作用户终端或跨会话终端）。".to_owned(),
-            input_schema: json!({
-                "type": "object",
-                "properties": {
-                    "terminal_id": {
-                        "type": "string",
-                        "description": "要中断的当前会话 Agent 托管终端 ID"
-                    },
-                    "force": {
-                        "type": "boolean",
-                        "description": "可选：默认 false 发送 Ctrl+C；为 true 时强制终止进程树并关闭终端"
-                    }
-                },
-                "required": ["terminal_id"],
-                "additionalProperties": false
-            }),
-            strict: None,
-        }
-    }
-
-    fn policy_metadata(&self) -> ToolPolicyMetadata {
-        Self::policy_metadata_spec()
-    }
-
-    fn execute(
-        &self,
-        call: ToolCallContext,
-        cancel: CancelToken,
-        _progress: ToolProgress,
-    ) -> BoxFuture<'_, Result<ToolOutput, CoreError>> {
-        Box::pin(async move {
-            if cancel.is_cancelled() {
-                return Err(CoreError::Cancelled);
-            }
-            let terminal_id = match parse_terminal_id(&call.arguments) {
-                Ok(id) => id,
-                Err(msg) => return Ok(error_output(msg)),
-            };
-            let force = match call.arguments.as_object().and_then(|m| m.get("force")) {
-                None | Some(Value::Null) => false,
-                Some(Value::Bool(b)) => *b,
-                Some(_) => return Ok(error_output("参数 `force` 必须为布尔值".to_owned())),
-            };
-            let meta = match self.pty.get_session_meta(&terminal_id) {
-                Ok(meta) => meta,
-                Err(err) => return Ok(error_output(err.to_string())),
-            };
-            if meta.role != TerminalRole::Agent {
-                return Ok(error_output(
-                    "拒绝中断用户交互终端：terminal_interrupt 仅允许操作当前会话的 Agent 托管终端"
-                        .to_owned(),
-                ));
-            }
-            if meta.session_id.as_deref() != Some(call.session_id.as_str()) {
-                return Ok(error_output(
-                    "拒绝跨会话中断终端：目标终端不属于当前对话会话".to_owned(),
-                ));
-            }
-            let pty = Arc::clone(&self.pty);
-            let tid_owned = terminal_id.clone();
-            let res = tokio::task::spawn_blocking(move || pty.interrupt(&tid_owned, force))
-                .await
-                .map_err(|err| CoreError::Tool {
-                    tool_name: TOOL_TERMINAL_INTERRUPT.to_owned(),
-                    message: format!("中断终端后台任务异常中止: {err}"),
-                })?;
-
-            match res {
-                Ok(()) => {
-                    let msg = if force {
-                        format!("已强制终止进程树并关闭 Agent 终端 `{terminal_id}`")
-                    } else {
-                        format!("已向 Agent 终端 `{terminal_id}` 发送中断信号（Ctrl+C）")
-                    };
-                    Ok(ok_text(msg))
-                }
-                Err(
-                    PtyError::NotFound(m)
-                    | PtyError::Exited(m)
-                    | PtyError::InvalidInput(m)
-                    | PtyError::RoleMismatch(m)
-                    | PtyError::Busy(m)
-                    | PtyError::LimitExceeded(m),
-                ) => Ok(error_output(m)),
-                Err(PtyError::Io(m)) => Err(CoreError::Tool {
-                    tool_name: TOOL_TERMINAL_INTERRUPT.to_owned(),
-                    message: m,
-                }),
             }
         })
     }

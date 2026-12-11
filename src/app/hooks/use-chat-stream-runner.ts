@@ -185,7 +185,6 @@ function processStreamEnvelope(envelope: ChatStreamEnvelope, ctx: StreamEventCon
     case "model_progress":
     case "model_finished":
     case "tool_call_started":
-    case "tool_terminal_bound":
     case "tool_call_finished":
     case "step_finished":
       syncSteps();

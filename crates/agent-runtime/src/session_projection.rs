@@ -448,6 +448,7 @@ fn collect_tool_results<'a>(bucket: &[&'a StoredMessage]) -> HashMap<&'a str, To
                     ToolOutput {
                         content: content.clone(),
                         is_error: *is_error,
+                        display_text: None,
                     },
                 );
             }

@@ -156,7 +156,7 @@ function WorkbenchShell() {
     for (const session of visibleTerminals) {
       terminalsById.set(session.terminalId, {
         terminalId: session.terminalId,
-        role: session.role,
+        role: "user",
         running: session.commandState.kind === "running",
         awaitingInput: session.awaitingInput,
       });

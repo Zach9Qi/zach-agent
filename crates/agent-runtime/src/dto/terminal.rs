@@ -6,8 +6,7 @@ use command_guard::ShellSyntax;
 use serde::{Deserialize, Serialize};
 use terminal_pty::{
     CommandState, CwdTrust, ResolvedShell, ShellKind, ShellOption, ShellPreference,
-    TerminalRegistryEvent, TerminalRole, TerminalSessionMeta, TerminalSnapshot,
-    TerminalStreamEvent,
+    TerminalRegistryEvent, TerminalSessionMeta, TerminalSnapshot, TerminalStreamEvent,
 };
 
 /// 持久化至 `settings.json` 与 `set_terminal_shell` 入参使用的 shell 偏好（不含 `sh`）。
@@ -158,23 +157,6 @@ pub struct SetTerminalShellInput {
     pub shell: Option<TerminalShellPreferenceDto>,
 }
 
-/// 终端会话角色 DTO（区分人类自建终端与 Agent 托管终端，ADR-0026 第 2 节）。
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub enum TerminalRoleDto {
-    User,
-    Agent,
-}
-
-impl From<TerminalRole> for TerminalRoleDto {
-    fn from(value: TerminalRole) -> Self {
-        match value {
-            TerminalRole::User => Self::User,
-            TerminalRole::Agent => Self::Agent,
-        }
-    }
-}
-
 /// 终端工作目录可信度 DTO（ADR-0026 第 2 节）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -226,14 +208,11 @@ impl From<CommandState> for TerminalCommandStateDto {
     }
 }
 
-/// 终端会话元数据 DTO（供 `terminal_create`、`terminal_list_sessions` 与 `terminal_watch_status` 返回）。
+/// 全局用户终端会话元数据 DTO（供 `terminal_create`、`terminal_list_sessions` 与 `terminal_watch_status` 返回）。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct TerminalSessionDto {
     pub terminal_id: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub session_id: Option<String>,
-    pub role: TerminalRoleDto,
     pub shell_kind: TerminalShellKindDto,
     pub cwd: String,
     pub cwd_trust: TerminalCwdTrustDto,
@@ -248,8 +227,6 @@ impl From<TerminalSessionMeta> for TerminalSessionDto {
     fn from(meta: TerminalSessionMeta) -> Self {
         Self {
             terminal_id: meta.terminal_id,
-            session_id: meta.session_id,
-            role: TerminalRoleDto::from(meta.role),
             shell_kind: TerminalShellKindDto::from(meta.shell_kind),
             cwd: meta.cwd.to_string_lossy().into_owned(),
             cwd_trust: TerminalCwdTrustDto::from(meta.cwd_trust),
@@ -341,12 +318,10 @@ impl From<TerminalRegistryEvent> for TerminalRegistryEventDto {
     }
 }
 
-/// `terminal_create` 入参：前端固定创建 `role: User`，禁止传入 `role` 或未知字段。
+/// `terminal_create` 入参：创建全局用户交互终端，禁止传入未知字段。
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct TerminalCreateInput {
-    #[serde(default)]
-    pub session_id: Option<String>,
     #[serde(default)]
     pub cwd: Option<String>,
     #[serde(default)]
@@ -393,12 +368,4 @@ pub struct TerminalResizeInput {
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct TerminalCloseInput {
     pub terminal_id: String,
-}
-
-/// `terminal_list_sessions` 入参。
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub struct TerminalListInput {
-    #[serde(default)]
-    pub session_id: Option<String>,
 }

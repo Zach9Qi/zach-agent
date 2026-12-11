@@ -9,10 +9,11 @@ use agent_core::{
     TokenUsage, Tool, TurnRequest, now_unix_ms,
 };
 use approval_policy::ApprovalPolicyEngine;
-use tool_terminal::{ApprovedOmittedCwdStore, ResolvedShell, ShellKind};
+use tool_terminal::{ResolvedShell, ShellKind};
 
 use crate::approval::{
-    SessionApprovalHook, WorkspaceRuntimeServices,
+    SessionApprovalHook, UNBOUND_WORKSPACE_APPROVAL_KEY, WorkspaceRuntimeServices,
+    build_unbound_terminal_tools_and_engine,
     build_workspace_tools_and_engine_with_runtime_services,
 };
 use crate::dto::{
@@ -117,7 +118,6 @@ impl ChatRuntime {
             run_id.clone(),
             Arc::clone(self.sessions.storage()),
         ));
-        let approved_omitted_cwds = Arc::new(ApprovedOmittedCwdStore::new());
         let (resolved_workspace, bound_bundle) = self
             .resolve_run_workspace_and_session(
                 &session_id,
@@ -125,7 +125,6 @@ impl ChatRuntime {
                 &policy_snapshot,
                 shell_snapshot.as_ref(),
                 Arc::clone(&snapshot_hook),
-                Arc::clone(&approved_omitted_cwds),
             )
             .await?;
 
@@ -151,7 +150,6 @@ impl ChatRuntime {
             bound_bundle,
             shell_snapshot.as_ref().map(|shell| shell.kind),
             snapshot_hook,
-            approved_omitted_cwds,
         );
 
         let provider = self.orchestrator.build_provider_for_connection(
@@ -298,12 +296,20 @@ impl ChatRuntime {
         policy_snapshot: &PersistentPolicyConfig,
         shell_snapshot: Option<&ResolvedShell>,
         snapshot_hook: Arc<TurnFileSnapshotHook>,
-        approved_omitted_cwds: Arc<ApprovedOmittedCwdStore>,
-    ) -> Result<(Option<String>, Option<WorkspaceBundle>), IpcError> {
+    ) -> Result<(Option<String>, WorkspaceBundle), IpcError> {
         let services = WorkspaceRuntimeServices {
             snapshot_recorder: Some(snapshot_hook as Arc<dyn FileSnapshotRecorder>),
             pty_manager: Some(Arc::clone(self.orchestrator.pty())),
-            approved_omitted_cwds: Some(approved_omitted_cwds),
+        };
+        let build_unbound = || {
+            let anchor_dir = self.config.unbound_policy_anchor_dir();
+            build_unbound_terminal_tools_and_engine(
+                &anchor_dir,
+                policy_snapshot,
+                self.approvals.extra_policy_rules(),
+                self.orchestrator.tools(),
+                Arc::clone(self.orchestrator.pty()),
+            )
         };
         match target {
             RunSessionTarget::New {
@@ -312,15 +318,15 @@ impl ChatRuntime {
                 workspace: new_session_workspace,
             } => {
                 let bundle = match &new_session_workspace {
-                    Some(ws) => Some(build_workspace_tools_and_engine_with_runtime_services(
+                    Some(ws) => build_workspace_tools_and_engine_with_runtime_services(
                         ws,
                         policy_snapshot,
                         self.approvals.extra_policy_rules(),
                         self.orchestrator.tools(),
                         shell_snapshot,
                         services,
-                    )?),
-                    None => None,
+                    )?,
+                    None => build_unbound()?,
                 };
                 let now = now_unix_ms();
                 let record = SessionRecord {
@@ -362,61 +368,51 @@ impl ChatRuntime {
                             shell_snapshot,
                             services,
                         )?;
-                        Ok((Some(canonical), Some(bundle)))
+                        Ok((Some(canonical), bundle))
                     }
-                    None => Ok((None, None)),
+                    None => Ok((None, build_unbound()?)),
                 }
             }
         }
     }
 
-    #[allow(clippy::too_many_arguments)]
     fn assemble_run_tools_and_hooks(
         &self,
         session_id: &str,
         run_id: &str,
         resolved_workspace: Option<&str>,
-        bound_bundle: Option<WorkspaceBundle>,
+        bundle: WorkspaceBundle,
         shell_kind: Option<ShellKind>,
         snapshot_hook: Arc<TurnFileSnapshotHook>,
-        approved_omitted_cwds: Arc<ApprovedOmittedCwdStore>,
     ) -> AssembledRunHooks {
-        let mut run_tools: Vec<Arc<dyn Tool>> = Vec::new();
+        let (all_tools, base_engine) = bundle;
+        let (approval_scope_key, effective_shell_kind, active_snapshot_hook) =
+            match resolved_workspace {
+                Some(canonical_ws) => (canonical_ws.to_owned(), shell_kind, Some(snapshot_hook)),
+                None => (UNBOUND_WORKSPACE_APPROVAL_KEY.to_owned(), None, None),
+            };
+
         let mut run_hooks: Vec<Arc<dyn Hook>> = Vec::new();
-        let active_snapshot_hook = if let (Some(canonical_ws), Some((all_tools, base_engine))) =
-            (resolved_workspace, bound_bundle)
-        {
-            run_tools.extend(all_tools);
-            let approval_hook = Arc::new(
-                SessionApprovalHook::new(
-                    session_id.to_owned(),
-                    canonical_ws.to_owned(),
-                    Arc::clone(&base_engine),
-                    Arc::clone(self.approvals.session_approvals()),
-                    shell_kind,
-                )
-                .with_pty(Arc::clone(self.orchestrator.pty()))
-                .with_approved_omitted_cwds(Arc::clone(&approved_omitted_cwds)),
-            );
-            run_hooks.push(approval_hook);
-            run_hooks.push(Arc::clone(&snapshot_hook) as Arc<dyn Hook>);
-            self.sessions.runs().set_running_approval_context(
-                session_id,
-                run_id,
-                RunApprovalContext {
-                    canonical_workspace_root: canonical_ws.to_owned(),
-                    base_engine,
-                    shell_kind,
-                    pty: Some(Arc::clone(self.orchestrator.pty())),
-                    approved_omitted_cwds: Some(approved_omitted_cwds),
-                },
-            );
-            Some(snapshot_hook)
-        } else {
-            // 未绑定工作区的纯对话会话不装配内置 file_* / terminal_exec 工具，仅保留测试注入的附加工具。
-            run_tools.extend(self.orchestrator.tools().iter().cloned());
-            None
-        };
+        let approval_hook = Arc::new(SessionApprovalHook::new(
+            session_id.to_owned(),
+            approval_scope_key.clone(),
+            Arc::clone(&base_engine),
+            Arc::clone(self.approvals.session_approvals()),
+            effective_shell_kind,
+        ));
+        run_hooks.push(approval_hook);
+        if let Some(ref hook) = active_snapshot_hook {
+            run_hooks.push(Arc::clone(hook) as Arc<dyn Hook>);
+        }
+        self.sessions.runs().set_running_approval_context(
+            session_id,
+            run_id,
+            RunApprovalContext {
+                canonical_workspace_root: approval_scope_key,
+                base_engine,
+                shell_kind: effective_shell_kind,
+            },
+        );
 
         run_hooks.extend(self.orchestrator.hooks().iter().cloned());
 
@@ -424,7 +420,7 @@ impl ChatRuntime {
         // 固定追加在 run_hooks 末位，确保仅在 context.prepare 与前序 before_model 完成后才启表并捕获改模结果。
         run_hooks.push(progress_tracker.hook());
         AssembledRunHooks {
-            tools: run_tools,
+            tools: all_tools,
             hooks: run_hooks,
             progress_tracker,
             snapshot_hook: active_snapshot_hook,

@@ -46,8 +46,6 @@ export const DEFAULT_BUILTIN_DEFAULTS: BuiltinToolDefaultsDto = {
   terminalExec: "allow",
   terminalList: "allow",
   terminalRead: "allow",
-  terminalReadUser: "ask",
-  terminalInterrupt: "allow",
 };
 
 export const EFFECT_LABELS: Record<PolicyEffectKind, string> = {

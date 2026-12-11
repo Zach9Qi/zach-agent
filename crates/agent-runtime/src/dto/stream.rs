@@ -171,13 +171,7 @@ pub enum ChatStreamEvent {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         reason: Option<String>,
     },
-    /// 工具调用已绑定托管 PTY 终端，供前端时间轴卡片定位并接管（ADR-0026 第 4 节）。
-    ToolTerminalBound {
-        step_index: u32,
-        tool_use_id: String,
-        terminal_id: String,
-    },
-    /// 工具执行期逐行脱敏后的实时增量输出；仅供时间轴实时显示，不落盘（ADR-0015 第 5 节）。
+    /// 工具执行期逐行脱敏后的实时增量输出（安全行保留 SGR 色彩）；仅供时间轴实时显示，不落盘（ADR-0015 第 5 节）。
     ToolOutputDelta {
         step_index: u32,
         tool_use_id: String,
@@ -412,16 +406,6 @@ pub fn project_agent_event(event: &AgentEvent) -> Option<ChatStreamEvent> {
             reason: reason.as_deref().map(security_redact::redact_text),
         }),
         AgentEvent::RunFinished { .. } => None,
-        AgentEvent::ToolTerminalBound {
-            step_index,
-            tool_use_id,
-            terminal_id,
-            ..
-        } => Some(ChatStreamEvent::ToolTerminalBound {
-            step_index: *step_index,
-            tool_use_id: tool_use_id.clone(),
-            terminal_id: security_redact::redact_text(terminal_id),
-        }),
         // 增量须先经有状态 `ToolOutputLineRedactor` 行缓冲脱敏才能下发（runtime 拦截处理），
         // 无状态的 `project_agent_event` 不得直接透传原始增量。
         AgentEvent::ToolOutputDelta { .. } => None,

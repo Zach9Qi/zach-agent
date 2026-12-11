@@ -224,6 +224,7 @@ async fn integrates_with_agent_runtime_for_two_step_tool_use_turn() {
                         call.arguments["path"].as_str().unwrap_or("")
                     ))],
                     is_error: false,
+                    display_text: None,
                 })
             })
         }
@@ -250,6 +251,7 @@ async fn integrates_with_agent_runtime_for_two_step_tool_use_turn() {
                 Ok(ToolOutput {
                     content: vec![ToolResultContent::Text("运行正常".into())],
                     is_error: false,
+                    display_text: None,
                 })
             })
         }

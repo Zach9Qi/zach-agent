@@ -70,6 +70,7 @@ pub(super) fn text_output(text: &str, is_error: bool) -> ToolOutput {
     ToolOutput {
         content: vec![ToolResultContent::Text(text.into())],
         is_error,
+        display_text: None,
     }
 }
 

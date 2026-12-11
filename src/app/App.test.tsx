@@ -1056,11 +1056,9 @@ describe("T-087 三栏工作台右/底双停靠、1320px 双向互斥与设置�
       ],
       initialTerminals: [
         {
-          terminalId: "term-agent-1",
-          sessionId: "s-term-1",
-          role: "agent",
+          terminalId: "term-global-1",
           shellKind: "pwsh",
-          cwd: "C:\\repo\\agent-work",
+          cwd: "C:\\repo\\dev-work",
           cwdTrust: "verified",
           cols: 80,
           rows: 24,
@@ -1080,23 +1078,23 @@ describe("T-087 三栏工作台右/底双停靠、1320px 双向互斥与设置�
     expect(window.localStorage.length).toBe(0);
     expect(harness.invoke.mock.calls.filter(([cmd]) => cmd === "terminal_create")).toHaveLength(0);
 
-    // 运行中的 Agent 终端点亮顶栏 6px 呼吸点。
+    // 运行中的全局用户终端点亮顶栏 6px 呼吸点。
     expect(await within(toggleBtn).findByLabelText("右侧面板有活跃任务")).toBeVisible();
 
-    // 按 Ctrl+J 展开右栏：直接展示已有的 Agent 终端而不重复自动创建。
+    // 按 Ctrl+J 展开右栏：直接展示已有的全局用户终端而不重复自动创建。
     act(() => {
       window.dispatchEvent(new KeyboardEvent("keydown", { key: "j", ctrlKey: true, bubbles: true }));
     });
     const pane = await screen.findByRole("complementary", { name: "右侧工作面板" });
     expect(pane).toBeVisible();
-    expect(within(pane).getByRole("tab", { name: /agent-work/ })).toBeVisible();
+    expect(within(pane).getByRole("tab", { name: /dev-work/ })).toBeVisible();
     expect(harness.invoke.mock.calls.filter(([cmd]) => cmd === "terminal_create")).toHaveLength(0);
 
-    // 切到另一会话：自动隔离掉 s-term-1 的 Agent 终端，顶栏呼吸点同步熄灭。
+    // 切到另一会话：全局用户终端与顶栏呼吸点保持可见，不被会话切换隐藏。
     await user.click(screen.getByRole("button", { name: "另一会话" }));
     await waitFor(() => {
-      expect(within(pane).queryByRole("tab", { name: /agent-work/ })).toBeNull();
-      expect(within(toggleBtn).queryByLabelText("右侧面板有活跃任务")).toBeNull();
+      expect(within(pane).getByRole("tab", { name: /dev-work/ })).toBeVisible();
+      expect(within(toggleBtn).getByLabelText("右侧面板有活跃任务")).toBeVisible();
     });
   });
 
@@ -1143,7 +1141,7 @@ describe("T-087 三栏工作台右/底双停靠、1320px 双向互斥与设置�
     const createCalls = harness.invoke.mock.calls.filter(([cmd]) => cmd === "terminal_create");
     expect(createCalls).toHaveLength(1);
     expect(createCalls[0]?.[1]).toEqual({
-      input: { sessionId: "s-auto-term", cwd: "C:\\Users\\demo\\auto-repo" },
+      input: { cwd: "C:\\Users\\demo\\auto-repo" },
     });
 
     // 手动关闭唯一终端标签：停留在「当前会话暂无终端」引导空态，绝不自动重建。
@@ -1178,7 +1176,6 @@ describe("T-087 三栏工作台右/底双停靠、1320px 双向互斥与设置�
     const secondCreate = harness.invoke.mock.calls.filter(([cmd]) => cmd === "terminal_create")[1];
     expect(secondCreate?.[1]).toEqual({
       input: {
-        sessionId: "s-auto-term",
         cwd: "C:\\Users\\demo\\auto-repo",
         cols: 78,
         rows: 28,

@@ -139,11 +139,11 @@ fn sanitizer_intercepts_csi_6n_and_extracts_osc633_with_bel_or_st() {
         "pre",
         "\x1b[6n",
         "\x1b]633;A\x07",
-        "\x1b]633;C;deadbeef\x1b\\",
+        "\x1b]633;C\x1b\\",
         "mid",
         "\x1b[?6n",
-        "\x1b]633;P;Nonce=deadbeef;Cwd=C:\\work\\dir\x07",
-        "\x1b]633;D;0;deadbeef\x07",
+        "\x1b]633;P;Cwd=C:\\work\\dir\x07",
+        "\x1b]633;D;0\x07",
         "post"
     );
 
@@ -167,18 +167,12 @@ fn sanitizer_intercepts_csi_6n_and_extracts_osc633_with_bel_or_st() {
         events,
         vec![
             Osc633Event::PromptStart,
-            Osc633Event::CommandStart {
-                nonce: Some("deadbeef".to_owned()),
-            },
+            Osc633Event::CommandStart,
             Osc633Event::Property {
                 key: "Cwd".to_owned(),
                 value: r"C:\work\dir".to_owned(),
-                nonce: Some("deadbeef".to_owned()),
             },
-            Osc633Event::CommandFinished {
-                exit_code: Some(0),
-                nonce: Some("deadbeef".to_owned()),
-            },
+            Osc633Event::CommandFinished { exit_code: Some(0) },
         ]
     );
     assert_eq!(format_dsr_cursor_reply(3, 12), b"\x1b[3;12R");
@@ -199,12 +193,4 @@ fn sanitizer_bounds_unterminated_sequences_and_sanitizes_replay_ansi() {
         SanitizerConfig::default(),
     );
     assert_eq!(replay, "\x1b[?25h\x1b[32mOK\x1b[0m");
-
-    let echoed = crate::filter::sanitize_echo_command(
-        "echo ok\x1b]52;c;c2VjcmV0\x07\x1b[?1049h\x1b[31mred\x1b[0m\nline2\u{009b}2J",
-    );
-    assert_eq!(echoed, "echo okred line22J");
-    assert!(!echoed.contains("c2VjcmV0"));
-    assert!(!echoed.contains('\x1b'));
-    assert!(!echoed.contains("1049"));
 }

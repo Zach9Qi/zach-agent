@@ -243,36 +243,30 @@ impl TerminalConfig {
     }
 }
 
-/// 经沙箱与禁用模式校验后的执行期工作目录结果。
-pub(crate) struct ValidatedCwd {
-    pub(crate) path: PathBuf,
-    pub(crate) outside_workspace: bool,
-}
-
-fn check_outcome_against_policy_detailed(
+fn check_outcome_against_policy(
     outcome: PathCheckOutcome,
     config: &TerminalConfig,
-) -> Result<(PathBuf, bool), String> {
+) -> Result<PathBuf, String> {
     match apply_denied_path_patterns(outcome, &config.denied_path_patterns) {
-        PathCheckOutcome::InsideWorkspace { resolved_path, .. } => Ok((resolved_path, false)),
+        PathCheckOutcome::InsideWorkspace { resolved_path, .. } => Ok(resolved_path),
         PathCheckOutcome::Violation(PathViolation::OutsideWorkspace { resolved }) => {
             match config.outside_workspace {
                 OutsidePolicy::Deny => Err(PathViolation::OutsideWorkspace { resolved }.reason()),
-                OutsidePolicy::AllowViaApprovalGate => Ok((PathBuf::from(resolved), true)),
+                OutsidePolicy::AllowViaApprovalGate => Ok(PathBuf::from(resolved)),
             }
         }
         PathCheckOutcome::Violation(other) => Err(other.reason()),
     }
 }
 
-/// 校验并解析执行期 `cwd`，返回规范目录路径及是否位于工作区外。
-pub(crate) fn resolve_and_validate_cwd_detailed(
+/// 校验并解析执行期 `cwd`，返回剥离 Windows 逐字长路径前缀的已存在规范目录路径。
+pub(crate) fn resolve_and_validate_cwd(
     validator: &WorkspacePathValidator,
     config: &TerminalConfig,
     raw_cwd: Option<&str>,
-) -> Result<ValidatedCwd, String> {
+) -> Result<PathBuf, String> {
     let candidate = match raw_cwd {
-        Some(raw) => check_outcome_against_policy_detailed(validator.validate(raw), config)?.0,
+        Some(raw) => check_outcome_against_policy(validator.validate(raw), config)?,
         None => {
             let root = validator.workspace_root().to_path_buf();
             let root_str = root.to_string_lossy().into_owned();
@@ -304,21 +298,8 @@ pub(crate) fn resolve_and_validate_cwd_detailed(
     // 子进程当前目录统一使用常规盘符路径：剥离 `\\?\` 逐字前缀（部分程序不接受该前缀作为当前目录）并复核边界。
     let display_canon = strip_display_path(&canonical);
     let display_str = display_canon.to_string_lossy();
-    let (rechecked, outside_workspace) =
-        check_outcome_against_policy_detailed(validator.validate(&display_str), config)?;
-    Ok(ValidatedCwd {
-        path: strip_display_path(&rechecked),
-        outside_workspace,
-    })
-}
-
-/// 校验并解析执行期 `cwd`，返回剥离 Windows 逐字长路径前缀的已存在规范目录路径。
-pub(crate) fn resolve_and_validate_cwd(
-    validator: &WorkspacePathValidator,
-    config: &TerminalConfig,
-    raw_cwd: Option<&str>,
-) -> Result<PathBuf, String> {
-    resolve_and_validate_cwd_detailed(validator, config, raw_cwd).map(|v| v.path)
+    let rechecked = check_outcome_against_policy(validator.validate(&display_str), config)?;
+    Ok(strip_display_path(&rechecked))
 }
 
 #[cfg(test)]

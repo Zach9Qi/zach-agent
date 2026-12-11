@@ -12,8 +12,6 @@ export interface BuiltinToolDefaultsDto {
   terminalExec: BuiltinToolPolicyAction;
   terminalList: BuiltinToolPolicyAction;
   terminalRead: BuiltinToolPolicyAction;
-  terminalReadUser: BuiltinToolPolicyAction;
-  terminalInterrupt: BuiltinToolPolicyAction;
 }
 
 export type PolicyEffectKind = "allow" | "ask" | "deny";

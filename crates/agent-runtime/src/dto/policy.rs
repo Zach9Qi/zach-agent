@@ -6,7 +6,7 @@ use serde::{Deserialize, Serialize};
 
 use super::approval::ApprovalRiskLevelDto;
 
-/// 内置 9 项受控工具的默认策略动作 DTO。
+/// 内置 7 项受控工具的默认策略动作 DTO。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum BuiltinToolPolicyActionDto {
@@ -15,7 +15,7 @@ pub enum BuiltinToolPolicyActionDto {
     Deny,
 }
 
-/// 内置 9 项受控工具默认动作配置（文件工具、Agent 终端工具默认 `allow`；`terminal_read_user` 默认 `ask` 且禁止升级始终允许）。
+/// 内置 7 项受控工具默认动作配置（文件工具 4 项、终端工具 3 项均默认 `allow`；用户可在设置中调整为 `ask` 或 `deny`）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct BuiltinToolDefaultsDto {
@@ -26,8 +26,6 @@ pub struct BuiltinToolDefaultsDto {
     pub terminal_exec: BuiltinToolPolicyActionDto,
     pub terminal_list: BuiltinToolPolicyActionDto,
     pub terminal_read: BuiltinToolPolicyActionDto,
-    pub terminal_read_user: BuiltinToolPolicyActionDto,
-    pub terminal_interrupt: BuiltinToolPolicyActionDto,
 }
 
 impl Default for BuiltinToolDefaultsDto {
@@ -40,8 +38,6 @@ impl Default for BuiltinToolDefaultsDto {
             terminal_exec: BuiltinToolPolicyActionDto::Allow,
             terminal_list: BuiltinToolPolicyActionDto::Allow,
             terminal_read: BuiltinToolPolicyActionDto::Allow,
-            terminal_read_user: BuiltinToolPolicyActionDto::Ask,
-            terminal_interrupt: BuiltinToolPolicyActionDto::Allow,
         }
     }
 }

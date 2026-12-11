@@ -1,11 +1,10 @@
 //! 跨平台 PTY 子进程树托管与零孤儿回收（Windows ConPTY + Job Object + taskkill；Unix 进程组 SIGTERM -> 200ms -> SIGKILL）。
 
-use std::time::Duration;
 #[cfg(unix)]
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use agent_core::ignore_cleanup_err;
-use portable_pty::{Child, ChildKiller, MasterPty};
+use portable_pty::{Child, ChildKiller};
 
 #[cfg(windows)]
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
@@ -15,6 +14,7 @@ const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 pub(crate) struct PtyProcessHandle {
     pid: Option<u32>,
     killer: Box<dyn ChildKiller + Send + Sync>,
+    terminated: bool,
     #[cfg(windows)]
     job: Option<win32job::Job>,
 }
@@ -29,18 +29,15 @@ impl PtyProcessHandle {
         Self {
             pid,
             killer,
+            terminated: false,
             #[cfg(windows)]
             job,
         }
     }
 
-    #[must_use]
-    pub(crate) fn pid(&self) -> Option<u32> {
-        self.pid
-    }
-
     /// 终止整棵进程树（Windows：`taskkill /T /F` -> drop Job -> `killer.kill()`；Unix：`SIGTERM -> 200ms -> SIGKILL` -> `killer.kill()`）。
     pub(crate) fn terminate_tree(&mut self) {
+        self.terminated = true;
         #[cfg(windows)]
         {
             if let Some(pid) = self.pid {
@@ -63,35 +60,52 @@ impl PtyProcessHandle {
             ignore_cleanup_err(self.killer.kill());
         }
     }
-}
 
-impl Drop for PtyProcessHandle {
-    fn drop(&mut self) {
+    /// 同步快速强杀路径（供 RAII `Drop` 调用，不等待优雅退出窗口，避免阻塞异步运行时工作线程）。
+    pub(crate) fn terminate_tree_immediate(&mut self) {
+        self.terminated = true;
         #[cfg(windows)]
         {
+            // 先关闭带 KILL_ON_JOB_CLOSE 的 Job Object 原子终止已绑定子树，再用 taskkill 兜底脱链进程。
             drop(self.job.take());
+            if let Some(pid) = self.pid {
+                run_taskkill_sync(pid);
+            }
+            ignore_cleanup_err(self.killer.kill());
+        }
+
+        #[cfg(unix)]
+        {
+            if let Some(pid) = self.pid {
+                send_signal_pg(pid, nix::sys::signal::Signal::SIGKILL);
+            }
+            ignore_cleanup_err(self.killer.kill());
+        }
+
+        #[cfg(not(any(windows, unix)))]
+        {
+            ignore_cleanup_err(self.killer.kill());
         }
     }
 }
 
-/// 判断 PTY 当前前景进程组是否已归还给 shell 自身（防 Unix 子进程占终端时伪造 `633;D` 空闲）。
-#[must_use]
-pub(crate) fn is_foreground_idle(master: &(dyn MasterPty + Send), shell_pid: Option<u32>) -> bool {
-    #[cfg(unix)]
-    {
-        let (Some(fg_pgid), Some(pid)) = (master.process_group_leader(), shell_pid) else {
-            return true;
-        };
-        let Ok(shell_pgid) = i32::try_from(pid) else {
-            return true;
-        };
-        fg_pgid == shell_pgid
+impl Drop for PtyProcessHandle {
+    fn drop(&mut self) {
+        if !self.terminated {
+            self.terminate_tree_immediate();
+        }
     }
-    #[cfg(not(unix))]
-    {
-        let _ = (master, shell_pid);
-        true
-    }
+}
+
+/// 启动阶段中途出错时强制清理已派生子进程与 PTY 主句柄，并回收 child 避免 Unix 僵尸进程。
+pub(crate) fn cleanup_failed_spawn(
+    mut proc_handle: PtyProcessHandle,
+    mut child: Box<dyn Child + Send + Sync>,
+    master: Box<dyn portable_pty::MasterPty + Send>,
+) {
+    proc_handle.terminate_tree_immediate();
+    drop(master);
+    ignore_cleanup_err(child.wait());
 }
 
 #[cfg(windows)]
@@ -159,13 +173,4 @@ fn terminate_unix_process_group(pid: u32) {
         std::thread::sleep(Duration::from_millis(20));
     }
     send_signal_pg(pid, nix::sys::signal::Signal::SIGKILL);
-}
-
-/// 生成单调毫秒时间戳，供运行中命令的 `started_at_ms` 字段使用。
-#[must_use]
-pub(crate) fn now_unix_ms() -> u64 {
-    let dur = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .unwrap_or(Duration::ZERO);
-    u64::try_from(dur.as_millis()).unwrap_or(u64::MAX)
 }

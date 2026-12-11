@@ -5,7 +5,6 @@ import type {
   TerminalAttachInput,
   TerminalCloseInput,
   TerminalCreateInput,
-  TerminalListInput,
   TerminalRegistryEvent,
   TerminalResizeInput,
   TerminalSessionDto,
@@ -216,14 +215,12 @@ export async function closeTerminal(input: TerminalCloseInput): Promise<void> {
   }
 }
 
-export async function listTerminalSessions(
-  input: TerminalListInput = {},
-): Promise<TerminalSessionDto[]> {
+export async function listTerminalSessions(): Promise<TerminalSessionDto[]> {
   if (!isTauriDesktop()) {
     throw previewTerminalUnavailableError("列举内置终端会话");
   }
   try {
-    return await invoke<TerminalSessionDto[]>("terminal_list_sessions", { input });
+    return await invoke<TerminalSessionDto[]>("terminal_list_sessions");
   } catch (error) {
     throw normalizeIpcError(error);
   }

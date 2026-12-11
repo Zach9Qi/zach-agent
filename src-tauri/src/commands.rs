@@ -16,10 +16,9 @@ use agent_runtime::{
     SetCompactionSettingsInput, SetMaxStepsInput, SetModelFavoriteInput, SetReasoningEffortInput,
     SetSessionWorkspaceInput, SetTerminalShellInput, StartRunAck, StreamSink,
     SyncProviderModelsInput, SyncProviderModelsResult, TerminalAttachInput, TerminalCloseInput,
-    TerminalCreateInput, TerminalListInput, TerminalRegistryEventDto, TerminalRegistrySink,
-    TerminalResizeInput, TerminalSessionDto, TerminalShellsDto, TerminalSnapshotDto,
-    TerminalStreamEventDto, TerminalStreamSink, TerminalWriteInput, TestProviderModelInput,
-    TestProviderModelResult,
+    TerminalCreateInput, TerminalRegistryEventDto, TerminalRegistrySink, TerminalResizeInput,
+    TerminalSessionDto, TerminalShellsDto, TerminalSnapshotDto, TerminalStreamEventDto,
+    TerminalStreamSink, TerminalWriteInput, TestProviderModelInput, TestProviderModelResult,
 };
 use tauri::ipc::Channel;
 use tauri::{AppHandle, Manager, Runtime, State};
@@ -334,7 +333,7 @@ pub async fn set_compaction_settings(
     state.set_compaction_settings(input).await
 }
 
-/// 创建人类交互真 PTY 终端（固定 `role: User`，严检 `cwd` 有效性并规范化路径）。
+/// 创建全局人类交互真 PTY 终端（严检 `cwd` 有效性并规范化路径）。
 #[tauri::command]
 pub async fn terminal_create(
     state: State<'_, ChatRuntime>,
@@ -393,11 +392,10 @@ pub async fn terminal_close(
     state.terminal_close(input).await
 }
 
-/// 列举终端会话元数据（传入 `sessionId` 时仅返回本会话终端与全局 `User` 终端，严禁跨会话泄露）。
+/// 列举全部全局用户终端会话元数据。
 #[tauri::command]
 pub fn terminal_list_sessions(
     state: State<'_, ChatRuntime>,
-    input: TerminalListInput,
 ) -> Result<Vec<TerminalSessionDto>, IpcError> {
-    state.terminal_list_sessions(input)
+    state.terminal_list_sessions()
 }

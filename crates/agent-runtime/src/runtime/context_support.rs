@@ -157,7 +157,7 @@ impl ChatRuntime {
     }
 
     /// 组装会话在当前工作区与策略配置下可见的 `ToolDefinition` 清单；
-    /// 历史会话绑定目录已不可用时优雅退回至运行时附加工具，避免详情与压缩估算因旧路径失效报错。
+    /// 未绑定工作区或历史目录不可用时，仍保留全局用户终端只读观测工具与运行时附加工具。
     pub(super) async fn resolve_session_tool_definitions(
         &self,
         workspace_root: Option<&str>,
@@ -188,7 +188,18 @@ impl ChatRuntime {
                 return tools.into_iter().map(|tool| tool.definition()).collect();
             }
         }
-        extra_tools.iter().map(|tool| tool.definition()).collect()
+        let mut defs: Vec<ToolDefinition> =
+            tool_terminal::builtin_terminal_aux_tools(Arc::clone(self.orchestrator.pty()))
+                .into_iter()
+                .map(|tool| tool.definition())
+                .collect();
+        for tool in extra_tools {
+            let def = tool.definition();
+            if !defs.iter().any(|existing| existing.name == def.name) {
+                defs.push(def);
+            }
+        }
+        defs
     }
 
     async fn compute_context_status_for_session(
