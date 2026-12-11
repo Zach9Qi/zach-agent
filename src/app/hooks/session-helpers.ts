@@ -2,6 +2,7 @@ import { upsertCompactionRecord } from "@/features/chat/compaction/compaction-he
 import type { FrameBatcher } from "@/features/chat/timeline/frame-batcher";
 import { sumStepUsages } from "@/features/chat/timeline/step-format";
 import { joinStepTexts, mergeTerminalSteps } from "@/features/chat/timeline/step-reducer";
+import { parseTerminalOutput } from "@/features/chat/timeline/terminal-output";
 import { firstNonEmptyLine } from "@/lib/format";
 import type {
   ChatStreamEnvelope,
@@ -512,4 +513,44 @@ export function computeRecentWorkspaces(
     }
   }
   return list;
+}
+
+/** 从当前会话时间轴提取 terminal_exec 绑定的最新命令短标题，供 Agent 终端标签区分用途。 */
+export function extractTerminalCommandLabels(
+  messages: readonly ChatMessage[],
+): ReadonlyMap<string, string> {
+  const labels = new Map<string, string>();
+  for (const message of messages) {
+    for (const step of message.steps ?? []) {
+      for (const call of step.toolCalls) {
+        if (call.toolName !== "terminal_exec") continue;
+        const args =
+          typeof call.arguments === "object" && call.arguments !== null
+            ? (call.arguments as Record<string, unknown>)
+            : null;
+        const rawCommand = typeof args?.command === "string" ? args.command : "";
+        const command = firstNonEmptyLine(rawCommand).replace(/\s+/g, " ").trim();
+        if (!command) continue;
+
+        let terminalId = call.terminalId;
+        if (!terminalId && call.output) {
+          for (const block of call.output.content) {
+            if (block.type !== "text") continue;
+            const parsed = parseTerminalOutput(block.text);
+            if (parsed?.status.kind === "running") {
+              terminalId = parsed.status.terminalId;
+              break;
+            }
+          }
+        }
+        if (!terminalId && typeof args?.terminal_id === "string" && args.terminal_id.trim()) {
+          terminalId = args.terminal_id.trim();
+        }
+        if (terminalId) {
+          labels.set(terminalId, command);
+        }
+      }
+    }
+  }
+  return labels;
 }

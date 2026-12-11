@@ -51,8 +51,8 @@ describe("SettingsView 导航、搜索、通用步数上限与状态提示", () 
     expect(screen.queryByRole("button", { name: /展开 .* 模型列表/ })).toBeNull();
     expect(screen.getByRole("region", { name: "模型测试" })).toBeVisible();
 
-    // 点击左栏返回图标按钮触发 onBack。
-    await user.click(within(nav).getByRole("button", { name: "返回对话" }));
+    // 点击顶栏返回图标按钮触发 onBack。
+    await user.click(screen.getByRole("button", { name: "返回对话" }));
     expect(onBack).toHaveBeenCalledOnce();
   });
 
@@ -198,11 +198,15 @@ describe("SettingsView 导航、搜索、通用步数上限与状态提示", () 
     expect(screen.getByRole("button", { name: "添加规则" })).toBeDisabled();
   });
 
-  it("macOS 与 Windows 平台设置导航顶部均挂载拖拽区与返回对话入口", () => {
+  it("macOS 与 Windows 平台设置顶栏均挂载拖拽区与返回对话入口", () => {
     const { rerender } = renderSettings({ platform: "macos" });
-    const macNav = screen.getByRole("navigation", { name: "设置导航" });
-    expect(macNav.querySelector("[data-tauri-drag-region]")).not.toBeNull();
-    expect(within(macNav).getByRole("button", { name: "返回对话" })).toBeVisible();
+    const macHeader = screen
+      .getAllByRole("banner")
+      .find((node) => node.hasAttribute("data-tauri-drag-region"));
+    expect(macHeader).toBeDefined();
+    if (macHeader) {
+      expect(within(macHeader).getByRole("button", { name: "返回对话" })).toBeVisible();
+    }
 
     rerender(
       <SettingsView
@@ -215,9 +219,13 @@ describe("SettingsView 导航、搜索、通用步数上限与状态提示", () 
         }).props}
       />,
     );
-    const winNav = screen.getByRole("navigation", { name: "设置导航" });
-    expect(winNav.querySelector("[data-tauri-drag-region]")).not.toBeNull();
-    expect(within(winNav).getByRole("button", { name: "返回对话" })).toBeVisible();
+    const winHeader = screen
+      .getAllByRole("banner")
+      .find((node) => node.hasAttribute("data-tauri-drag-region"));
+    expect(winHeader).toBeDefined();
+    if (winHeader) {
+      expect(within(winHeader).getByRole("button", { name: "返回对话" })).toBeVisible();
+    }
   });
 
   it("通用 Tab 单轮步数上限支持不限开关收放、整数校验、持久化保存与搜索命中", async () => {

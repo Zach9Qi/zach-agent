@@ -18,10 +18,12 @@ import {
 import {
   applyTerminalRegistryEvent,
   estimateInitialTerminalSize,
+  formatTerminalFooterPath,
   formatTerminalTabTitle,
   hasActiveTerminalActivity,
   resolveActiveTerminalId,
   selectVisibleTerminals,
+  shellShortLabel,
 } from "./terminal-view-model";
 
 function makeSession(overrides: Partial<TerminalSessionDto> = {}): TerminalSessionDto {
@@ -150,10 +152,31 @@ describe("terminal-view-model：注册表归并、会话隔离与活跃呼吸点
     expect(selectVisibleTerminals(all, null).map((t) => t.terminalId)).toEqual(["u-global"]);
   });
 
-  it("派生标签目录标题与活动标签回退", () => {
+  it("派生去冗余标签标题、底部路径与活动标签回退", () => {
+    expect(shellShortLabel("windowsPowerShell")).toBe("powershell");
     expect(formatTerminalTabTitle(makeSession({ cwd: "C:\\Users\\demo\\zach-agent\\" }))).toBe("zach-agent");
+    // cwd 与当前工作区一致时不重复目录名，改用 shell 简名
+    expect(
+      formatTerminalTabTitle(makeSession({ cwd: "C:\\Users\\demo\\zach-agent\\", shellKind: "pwsh" }), {
+        workspaceRoot: "c:/users/demo/zach-agent",
+      }),
+    ).toBe("pwsh");
+    // Agent 终端优先展示当前命令短名
+    expect(
+      formatTerminalTabTitle(makeSession({ role: "agent", cwd: "/Users/demo/zach-agent", shellKind: "pwsh" }), {
+        workspaceRoot: "/Users/demo/zach-agent",
+        commandLabel: "bun run dev",
+      }),
+    ).toBe("bun run dev");
     expect(formatTerminalTabTitle(makeSession({ cwd: "/", shellKind: "zsh" }))).toBe("zsh");
     expect(formatTerminalTabTitle(makeSession({ cwd: "C:\\", shellKind: "pwsh" }))).toBe("pwsh");
+
+    expect(formatTerminalFooterPath("/Users/demo/zach-agent", "/Users/demo/zach-agent")).toBe("zach-agent");
+    expect(
+      formatTerminalFooterPath("/Users/demo/zach-agent/crates/pty", "/Users/demo/zach-agent"),
+    ).toBe("zach-agent/crates/pty");
+    expect(formatTerminalFooterPath("/opt/tools/bin/sub", "/Users/demo/zach-agent")).toBe("…/bin/sub");
+    expect(formatTerminalFooterPath("")).toBe("—");
 
     const list = [makeSession({ terminalId: "t-1" }), makeSession({ terminalId: "t-2" })];
     expect(resolveActiveTerminalId(list, "t-2")).toBe("t-2");
@@ -161,21 +184,21 @@ describe("terminal-view-model：注册表归并、会话隔离与活跃呼吸点
     expect(resolveActiveTerminalId([], "t-1")).toBeNull();
   });
 
-  it("按右栏视口尺寸估算初始 PTY 行列数，无效尺寸返回 null 且受后端上下限钳位", () => {
+  it("按工作面板视口尺寸估算初始 PTY 行列数（扣减内边距与 26px 底栏），无效尺寸返回 null 且受后端上下限钳位", () => {
     expect(estimateInitialTerminalSize(null)).toBeNull();
     expect(estimateInitialTerminalSize({ width: 0, height: 600 })).toBeNull();
-    expect(estimateInitialTerminalSize({ width: 460, height: 0 })).toBeNull();
-    expect(estimateInitialTerminalSize({ width: 20, height: 600 })).toBeNull();
-    expect(estimateInitialTerminalSize({ width: 460, height: 10 })).toBeNull();
+    expect(estimateInitialTerminalSize({ width: 480, height: 0 })).toBeNull();
+    expect(estimateInitialTerminalSize({ width: 24, height: 600 })).toBeNull();
+    expect(estimateInitialTerminalSize({ width: 480, height: 48 })).toBeNull();
     expect(estimateInitialTerminalSize({ width: Number.NaN, height: 600 })).toBeNull();
 
-    // 460x600: (460 - 8 - 14) / 7.8 = 56 列，(600 - 16) / 19.5 = 29 行
-    expect(estimateInitialTerminalSize({ width: 460, height: 600 })).toEqual({
-      cols: 56,
-      rows: 29,
+    // 480x600: (480 - 14 - 14) / 7.8 = 57 列，(600 - 24 - 26) / 19.5 = 28 行
+    expect(estimateInitialTerminalSize({ width: 480, height: 600 })).toEqual({
+      cols: 57,
+      rows: 28,
     });
     // 窄视口与超大视口按后端 MIN/MAX 钳位
-    expect(estimateInitialTerminalSize({ width: 80, height: 40 })).toEqual({
+    expect(estimateInitialTerminalSize({ width: 80, height: 80 })).toEqual({
       cols: 20,
       rows: 5,
     });

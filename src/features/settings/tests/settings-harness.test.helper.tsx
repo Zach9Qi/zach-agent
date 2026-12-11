@@ -237,7 +237,7 @@ export interface RenderSettingsOverrides {
   initialTab?: SettingsTabId;
   onTabChange?: (tab: SettingsTabId) => void;
   onBack?: () => void;
-  renderTopBar?: (title: string) => ReactNode;
+  renderTopBar?: (leadingAction: ReactNode) => ReactNode;
   runtimeStatus?: RuntimeStatusDto | null;
   runtimeLoading?: boolean;
   runtimeError?: IpcError | null;

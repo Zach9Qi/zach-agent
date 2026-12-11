@@ -1,6 +1,7 @@
-import { ChevronRight, Search } from "lucide-react";
+import { ArrowLeft, ChevronRight, Search } from "lucide-react";
 import { useId, useMemo, useState, type ReactNode } from "react";
 
+import { cn } from "@/lib/cn";
 import { tokenizeQuery } from "@/lib/search-query";
 import type { ThemePreference } from "@/lib/theme";
 import { Button } from "@/lib/ui/button";
@@ -76,8 +77,8 @@ export interface SettingsViewProps {
   initialTab?: SettingsTabId;
   onTabChange?: (tab: SettingsTabId) => void;
   onBack?: () => void;
-  // 由 src/app/ 经 slot 注入 TitleBar，遵守 features 之间互不依赖的分层约束。
-  renderTopBar?: (title: string) => ReactNode;
+  // 由 src/app/ 经 slot 注入全局统一 40px TitleBar，遵守 features 之间互不依赖的分层约束。
+  renderTopBar?: (leadingAction: ReactNode) => ReactNode;
   appearance: SettingsAppearanceSlice;
   runtime: SettingsRuntimeSlice;
   security: SettingsSecuritySlice;
@@ -196,30 +197,66 @@ export function SettingsView({
     onTabChange?.(nextTab);
   }
 
-  return (
-    <div className="flex h-full min-h-0 w-full overflow-hidden bg-surface-sidebar text-fg">
-      <SettingsSidebar
-        baseId={baseId}
-        platform={platform}
-        currentTab={currentTab}
-        isSearching={isSearching}
-        searchQuery={searchQuery}
-        onSearchQueryChange={setSearchQuery}
-        onSelectTab={selectTab}
-        {...(onBack ? { onBack } : {})}
-      />
-
-      {/* 与对话页同构（patterns.md 第 1 节）：画布贴齐窗口边缘，顶栏固定在滚动区之外。 */}
-      <div
-        data-canvas-sheet
-        className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden bg-surface-canvas shadow-sheet"
-      >
-        {/* 右栏顶栏保持简洁，仅承接窗口拖拽与系统三键，不与正文大标题重复显示分类名。 */}
-        {renderTopBar?.("")}
-        <div
-          data-canvas-scroll
-          className="relative flex min-h-0 min-w-0 flex-1 flex-col overflow-y-auto"
+  const leadingHeader = (
+    <>
+      {onBack && (
+        <Button
+          size="icon-md"
+          aria-label="返回对话"
+          title="返回对话"
+          className="shrink-0"
+          onClick={onBack}
         >
+          <ArrowLeft size={16} strokeWidth={1.6} aria-hidden />
+        </Button>
+      )}
+      <span data-tauri-drag-region className="truncate text-ui font-medium text-fg">
+        设置
+      </span>
+    </>
+  );
+
+  return (
+    <div className="flex h-full min-h-0 w-full flex-col overflow-hidden bg-surface-sidebar text-fg">
+      {renderTopBar ? (
+        renderTopBar(leadingHeader)
+      ) : (
+        <header
+          data-tauri-drag-region
+          className="flex h-10 shrink-0 items-center bg-surface-sidebar select-none"
+        >
+          <div
+            data-tauri-drag-region
+            className={cn(
+              "flex h-full w-[220px] shrink-0 items-center gap-1.5 pr-2.5",
+              platform === "macos" ? "pl-[72px]" : "pl-2.5",
+            )}
+          >
+            {leadingHeader}
+          </div>
+        </header>
+      )}
+
+      <div className="flex min-h-0 min-w-0 flex-1 overflow-hidden">
+        <SettingsSidebar
+          baseId={baseId}
+          currentTab={currentTab}
+          isSearching={isSearching}
+          searchQuery={searchQuery}
+          onSearchQueryChange={setSearchQuery}
+          onSelectTab={selectTab}
+        />
+
+        {/* 与对话页同构的等高圆角嵌面（patterns.md 第 1、7 节）：顶栏位于外部，切页零跳动。 */}
+        <div className="flex min-h-0 min-w-0 flex-1 pr-1.5 pb-1.5">
+          <div
+            data-canvas-sheet
+            className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden rounded-sm bg-surface-canvas shadow-sheet"
+          >
+            <div
+              data-canvas-scroll
+              className="relative flex min-h-0 min-w-0 flex-1 flex-col overflow-y-auto"
+            >
           <main className="flex flex-1 flex-col">
             <section
               aria-label="设置"
@@ -356,6 +393,8 @@ export function SettingsView({
               </div>
             </section>
           </main>
+            </div>
+          </div>
         </div>
       </div>
     </div>

@@ -140,8 +140,11 @@ describe("App 桌面工作台：独立设置页、服务商同步与模型连通
     await screen.findByRole("heading", { level: 1, name: "开始新对话" });
     await user.click(screen.getByRole("button", { name: "设置" }));
 
-    const settingsNav = await screen.findByRole("navigation", { name: "设置导航" });
-    expect(settingsNav.querySelector("[data-tauri-drag-region]")).not.toBeNull();
+    await screen.findByRole("navigation", { name: "设置导航" });
+    const dragHeader = screen
+      .getAllByRole("banner")
+      .find((node) => node.hasAttribute("data-tauri-drag-region"));
+    expect(dragHeader).toBeDefined();
     expect(screen.queryByRole("button", { name: "最小化" })).not.toBeInTheDocument();
     expect(screen.queryByRole("button", { name: "最大化" })).not.toBeInTheDocument();
     expect(screen.queryByRole("button", { name: "关闭" })).not.toBeInTheDocument();

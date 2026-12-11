@@ -6,19 +6,22 @@ import { cn } from "@/lib/cn";
 const KEYBOARD_STEP_PX = 24;
 const KEYBOARD_FAST_STEP_PX = 64;
 
+export type ResizerOrientation = "vertical" | "horizontal";
+
 export interface RightPaneResizerProps {
-  currentWidth: number;
-  minWidth: number;
-  maxWidth: number;
-  onPreviewWidth: (nextWidth: number | null) => void;
-  onCommitWidth: (nextWidth: number) => void;
-  onResetWidth: () => void;
+  orientation: ResizerOrientation;
+  currentSize: number;
+  minSize: number;
+  maxSize: number;
+  onPreviewSize: (nextSize: number | null) => void;
+  onCommitSize: (nextSize: number) => void;
+  onResetSize: () => void;
 }
 
 interface DragState {
-  startX: number;
-  startWidth: number;
-  lastWidth: number;
+  startPos: number;
+  startSize: number;
+  lastSize: number;
   moved: boolean;
 }
 
@@ -26,22 +29,23 @@ function clampRange(value: number, min: number, max: number): number {
   return Math.min(Math.max(Math.round(value), min), max);
 }
 
-// 中/右栏 1px 分隔线与 7px 绝对定位拖拽热区（ADR-0026 第 1 节）：
-// 布局中严格占宽 D = 1px，支持指针拖动、键盘微调与双击复位，悬停/聚焦/拖动高亮 bg-accent。
+// 嵌面工作区间的 8px 底座缝隙拖拽手柄（vertical 用于右侧停靠调宽，horizontal 用于底部停靠调高）：
+// 空闲态透明自然露出底座色，悬停/聚焦/拖动点亮居中 2px 青瓷松石细条，支持指针拖动、键盘微调与双击复位。
 export function RightPaneResizer({
-  currentWidth,
-  minWidth,
-  maxWidth,
-  onPreviewWidth,
-  onCommitWidth,
-  onResetWidth,
+  orientation,
+  currentSize,
+  minSize,
+  maxSize,
+  onPreviewSize,
+  onCommitSize,
+  onResetSize,
 }: RightPaneResizerProps) {
   const [dragging, setDragging] = useState(false);
   const dragRef = useRef<DragState | null>(null);
-  const latestRef = useRef({ minWidth, maxWidth, onPreviewWidth, onCommitWidth });
+  const latestRef = useRef({ orientation, minSize, maxSize, onPreviewSize, onCommitSize });
 
   useLayoutEffect(() => {
-    latestRef.current = { minWidth, maxWidth, onPreviewWidth, onCommitWidth };
+    latestRef.current = { orientation, minSize, maxSize, onPreviewSize, onCommitSize };
   });
 
   useEffect(() => {
@@ -50,12 +54,14 @@ export function RightPaneResizer({
     const handlePointerMove = (event: globalThis.PointerEvent) => {
       const drag = dragRef.current;
       if (!drag) return;
-      if (event.clientX === drag.startX && !drag.moved) return;
+      const { orientation: dir, minSize: min, maxSize: max, onPreviewSize: preview } =
+        latestRef.current;
+      const currentPos = dir === "vertical" ? event.clientX : event.clientY;
+      if (currentPos === drag.startPos && !drag.moved) return;
       drag.moved = true;
-      const { minWidth: min, maxWidth: max, onPreviewWidth: preview } = latestRef.current;
-      const nextWidth = clampRange(drag.startWidth + (drag.startX - event.clientX), min, max);
-      drag.lastWidth = nextWidth;
-      preview(nextWidth);
+      const nextSize = clampRange(drag.startSize + (drag.startPos - currentPos), min, max);
+      drag.lastSize = nextSize;
+      preview(nextSize);
     };
 
     const handlePointerUp = () => {
@@ -63,9 +69,9 @@ export function RightPaneResizer({
       dragRef.current = null;
       setDragging(false);
       if (drag?.moved) {
-        latestRef.current.onCommitWidth(drag.lastWidth);
+        latestRef.current.onCommitSize(drag.lastSize);
       } else if (drag) {
-        latestRef.current.onPreviewWidth(null);
+        latestRef.current.onPreviewSize(null);
       }
     };
 
@@ -74,7 +80,7 @@ export function RightPaneResizer({
       dragRef.current = null;
       setDragging(false);
       if (drag) {
-        latestRef.current.onPreviewWidth(null);
+        latestRef.current.onPreviewSize(null);
       }
     };
 
@@ -91,10 +97,11 @@ export function RightPaneResizer({
   function handlePointerDown(event: PointerEvent<HTMLDivElement>) {
     if (event.button !== 0) return;
     event.preventDefault();
+    const startPos = orientation === "vertical" ? event.clientX : event.clientY;
     dragRef.current = {
-      startX: event.clientX,
-      startWidth: currentWidth,
-      lastWidth: currentWidth,
+      startPos,
+      startSize: currentSize,
+      lastSize: currentSize,
       moved: false,
     };
     try {
@@ -107,47 +114,53 @@ export function RightPaneResizer({
 
   function handleKeyDown(event: KeyboardEvent<HTMLDivElement>) {
     const step = event.shiftKey ? KEYBOARD_FAST_STEP_PX : KEYBOARD_STEP_PX;
-    if (event.key === "ArrowLeft") {
+    const growKey = orientation === "vertical" ? "ArrowLeft" : "ArrowUp";
+    const shrinkKey = orientation === "vertical" ? "ArrowRight" : "ArrowDown";
+    if (event.key === growKey) {
       event.preventDefault();
-      onCommitWidth(clampRange(currentWidth + step, minWidth, maxWidth));
-    } else if (event.key === "ArrowRight") {
+      onCommitSize(clampRange(currentSize + step, minSize, maxSize));
+    } else if (event.key === shrinkKey) {
       event.preventDefault();
-      onCommitWidth(clampRange(currentWidth - step, minWidth, maxWidth));
+      onCommitSize(clampRange(currentSize - step, minSize, maxSize));
     } else if (event.key === "Home") {
       event.preventDefault();
-      onCommitWidth(maxWidth);
+      onCommitSize(maxSize);
     } else if (event.key === "End") {
       event.preventDefault();
-      onCommitWidth(minWidth);
+      onCommitSize(minSize);
     }
   }
 
+  const isVertical = orientation === "vertical";
+
   return (
-    <div className="relative w-px shrink-0 bg-hairline select-none">
-      <div
-        role="separator"
-        tabIndex={0}
-        aria-orientation="vertical"
-        aria-label="调整右侧面板宽度"
-        aria-valuemin={minWidth}
-        aria-valuemax={maxWidth}
-        aria-valuenow={currentWidth}
-        data-right-pane-resizer
-        onPointerDown={handlePointerDown}
-        onDoubleClick={onResetWidth}
-        onKeyDown={handleKeyDown}
-        className="group absolute inset-y-0 -left-[3px] z-10 flex w-[7px] cursor-col-resize items-stretch justify-center focus-visible:outline-none"
-      >
-        <span
-          aria-hidden
-          className={cn(
-            "h-full w-[2px] transition-colors duration-140",
-            dragging
-              ? "bg-accent"
-              : "bg-transparent group-hover:bg-accent group-focus-visible:bg-accent",
-          )}
-        />
-      </div>
+    <div
+      role="separator"
+      tabIndex={0}
+      aria-orientation={orientation}
+      aria-label={isVertical ? "调整右侧面板宽度" : "调整底部面板高度"}
+      aria-valuemin={minSize}
+      aria-valuemax={maxSize}
+      aria-valuenow={currentSize}
+      data-right-pane-resizer
+      onPointerDown={handlePointerDown}
+      onDoubleClick={onResetSize}
+      onKeyDown={handleKeyDown}
+      className={cn(
+        "group relative flex shrink-0 items-center justify-center select-none focus-visible:outline-none",
+        isVertical ? "w-2 cursor-col-resize py-2" : "h-2 cursor-row-resize px-2",
+      )}
+    >
+      <span
+        aria-hidden
+        className={cn(
+          "rounded-full transition-colors duration-140",
+          isVertical ? "h-full w-[2px]" : "h-[2px] w-full",
+          dragging
+            ? "bg-accent"
+            : "bg-transparent group-hover:bg-accent group-focus-visible:bg-accent",
+        )}
+      />
     </div>
   );
 }

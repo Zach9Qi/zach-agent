@@ -115,7 +115,7 @@ updated: 2026-12-11
 
 | CSS 变量 | Tailwind 语义类 | 亮色值 | 暗色值 | 用途 |
 |---|---|---|---|---|
-| `--terminal-bg` | `bg-terminal-bg` | `#F6F8FB` | `#12151C` | 右栏内置终端底面（浅石板 / 冷暗石板） |
+| `--terminal-bg` | `bg-terminal-bg` | `#F1F4F8` | `#12151C` | 独立终端嵌面底色（含面板头、视口与底部状态条；浅冷石板 / 深冷石板） |
 | `--terminal-fg` | `text-terminal-fg` | `#1A1E26` | `#E6EAF2` | 终端正文前景色（与 `terminal-bg` ≥ 4.5:1） |
 | `--terminal-cursor` | - | `#0F766E` | `#2DD4BF` | 终端光标色（与 `terminal-bg` ≥ 3:1） |
 | `--terminal-selection` | - | `rgb(15 118 110 / 0.18)` | `rgb(45 212 191 / 0.24)` | 终端选区底色（叠层文字 ≥ 4.5:1，通道差 ≥ 7/255） |
@@ -137,6 +137,8 @@ updated: 2026-12-11
 | `fg`、`fg-secondary`、`danger`、`success` | canvas + `fill-selected` | 4.5 |
 | `warning` | canvas、subtle、raised、canvas + `warning-soft`、subtle + `warning-soft`、raised + `warning-soft` | 4.5 |
 | `danger`、`fg-secondary` | canvas + `danger-soft` | 4.5 |
+| `fg`、`fg-secondary`、`accent`、`warning` | `terminal-bg` | 4.5 |
+| `fg`、`fg-secondary` | `terminal-bg` + `fill-hover` | 4.5 |
 | `on-ink` | `ink`、`ink-hover` | 4.5 |
 | `on-danger` | `danger` | 4.5 |
 | `terminal-fg`、`terminal-ansi-1..15`（亮含 `0`） | `terminal-bg`、`terminal-bg` + `terminal-selection`（正文） | 4.5 |

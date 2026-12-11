@@ -1,10 +1,8 @@
-import { ArrowLeft, Blocks, Info, Shield, SlidersHorizontal } from "lucide-react";
+import { Blocks, Info, Shield, SlidersHorizontal } from "lucide-react";
 import { useRef, type KeyboardEvent } from "react";
 
 import { cn } from "@/lib/cn";
-import { Button } from "@/lib/ui/button";
 import { SearchField } from "@/lib/ui/search-field";
-import type { Platform } from "@/types/ipc-common";
 
 import { SETTINGS_TABS, type SettingsTabId } from "./settings-index";
 
@@ -26,24 +24,21 @@ export function SettingsTabIcon({ tabId, active = false }: { tabId: SettingsTabI
 
 export interface SettingsSidebarProps {
   baseId: string;
-  platform: Platform | null;
   currentTab: SettingsTabId;
   isSearching: boolean;
   searchQuery: string;
   onSearchQueryChange: (next: string) => void;
   onSelectTab: (nextTab: SettingsTabId) => void;
-  onBack?: () => void;
 }
 
+// 与对话主侧栏同宽（220px）的设置分类导航，紧贴统一 40px 顶栏下方，切页零跳动。
 export function SettingsSidebar({
   baseId,
-  platform,
   currentTab,
   isSearching,
   searchQuery,
   onSearchQueryChange,
   onSelectTab,
-  onBack,
 }: SettingsSidebarProps) {
   const tabRefs = useRef<Record<SettingsTabId, HTMLButtonElement | null>>({
     general: null,
@@ -74,33 +69,9 @@ export function SettingsSidebar({
   return (
     <nav
       aria-label="设置导航"
-      className="flex h-full w-[248px] shrink-0 flex-col bg-surface-sidebar select-none"
+      className="flex h-full w-[220px] shrink-0 flex-col bg-surface-sidebar select-none"
     >
-      <div
-        data-tauri-drag-region
-        className={cn(
-          "flex h-11 shrink-0 items-center gap-1.5 pr-2.5",
-          // macOS 原生 Overlay 交通灯嵌在左栏左上角，预留 72px 安全距。
-          platform === "macos" ? "pl-[72px]" : "pl-2.5",
-        )}
-      >
-        {onBack && (
-          <Button
-            size="icon-md"
-            aria-label="返回对话"
-            title="返回对话"
-            className="shrink-0"
-            onClick={onBack}
-          >
-            <ArrowLeft size={16} strokeWidth={1.6} aria-hidden />
-          </Button>
-        )}
-        <span data-tauri-drag-region className="truncate text-ui font-medium text-fg">
-          设置
-        </span>
-      </div>
-
-      <div className="px-2.5 pt-1 pb-2.5">
+      <div className="px-2.5 pt-0.5 pb-2.5">
         <SearchField
           value={searchQuery}
           onValueChange={onSearchQueryChange}

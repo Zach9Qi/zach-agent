@@ -1,10 +1,10 @@
-import { PanelRightClose } from "lucide-react";
+import { PanelBottom, PanelRight } from "lucide-react";
 import { useId, useLayoutEffect, useRef, useState } from "react";
 import type { KeyboardEvent, ReactNode } from "react";
 
 import { cn } from "@/lib/cn";
 import { Button } from "@/lib/ui/button";
-import type { RightPaneModuleId } from "@/types/ui-navigation";
+import type { RightPaneModuleId, WorkbenchPaneDock } from "@/types/ui-navigation";
 
 import { RightPaneResizer } from "./RightPaneResizer";
 
@@ -23,6 +23,8 @@ export interface RightPaneModuleRenderContext {
 export interface RightPaneModuleDescriptor {
   id: RightPaneModuleId;
   label: string;
+  /** 面板底面材质：终端模块使用 terminal 统一顶栏与主体底色，其余模块使用 canvas。 */
+  surface?: "canvas" | "terminal";
   /** 可选模块自定义顶栏内容（如终端标签栏与新建/清屏操作），由 36px 面板头直接承载。 */
   headerContent?: ReactNode;
   /** 模块视口渲染函数，接收前台活跃态与稳定视口矩形。 */
@@ -30,12 +32,14 @@ export interface RightPaneModuleDescriptor {
 }
 
 export interface RightPaneLayoutProps {
-  width: number;
-  minWidth: number;
-  maxWidth: number;
-  onPreviewWidth: (nextWidth: number | null) => void;
-  onCommitWidth: (nextWidth: number) => void;
-  onResetWidth: () => void;
+  dock: WorkbenchPaneDock;
+  size: number;
+  minSize: number;
+  maxSize: number;
+  onToggleDock: () => void;
+  onPreviewSize: (nextSize: number | null) => void;
+  onCommitSize: (nextSize: number) => void;
+  onResetSize: () => void;
 }
 
 export interface RightPaneProps {
@@ -47,7 +51,6 @@ export interface RightPaneProps {
   visitedModuleIds: ReadonlySet<RightPaneModuleId>;
   layout: RightPaneLayoutProps;
   onSelectModule: (moduleId: RightPaneModuleId) => void;
-  onClose: () => void;
   onViewportRectChange?: (rect: RightPaneViewportRect | null) => void;
 }
 
@@ -57,8 +60,10 @@ function sameRect(a: RightPaneViewportRect | null, b: RightPaneViewportRect | nu
   return a.x === b.x && a.y === b.y && a.width === b.width && a.height === b.height;
 }
 
-// 右侧按需可扩展工作面板壳层（ADR-0026 第 1、5 节）：
-// 含 36px 独立面板头（仅模块数 >= 2 时渲染模块切换段）、多模块 hidden + inert 后台保活与视口 DOMRect 观测。
+// 可扩展嵌面工作面板壳层（支持右侧并排与底部宽幅切换，ADR-0026 第 1、5 节）：
+// - 独立圆角嵌面（rounded-sm shadow-sheet），底色与模块主体统一，收起入口收敛至全局顶栏避免重复图标；
+// - 36px 面板头仅在模块数 >= 2 时渲染切换段，最右提供一键切换右侧/底部停靠按钮；
+// - 多模块与收起态维持 hidden + inert 后台保活与视口 DOMRect 观测。
 export function RightPane({
   open,
   visible,
@@ -67,7 +72,6 @@ export function RightPane({
   visitedModuleIds,
   layout,
   onSelectModule,
-  onClose,
   onViewportRectChange,
 }: RightPaneProps) {
   const baseId = useId();
@@ -84,6 +88,7 @@ export function RightPane({
   const activeModule = modules.find((mod) => mod.id === activeModuleId) ?? modules[0] ?? null;
   const hasMountedOnce = open || visitedModuleIds.size > 0;
   const isPaneForeground = open && visible && activeModule !== null;
+  const isBottom = layout.dock === "bottom";
 
   useLayoutEffect(() => {
     const commitRect = (next: RightPaneViewportRect | null) => {
@@ -119,13 +124,16 @@ export function RightPane({
       observer?.disconnect();
       window.removeEventListener("resize", measure);
     };
-  }, [isPaneForeground, layout.width, activeModule?.id]);
+  }, [isPaneForeground, layout.dock, layout.size, activeModule?.id]);
 
   if (activeModule === null || !hasMountedOnce) {
     return null;
   }
 
   const showModuleSwitcher = modules.length >= 2;
+  const surfaceClass =
+    activeModule.surface === "terminal" ? "bg-terminal-bg" : "bg-surface-canvas";
+  const dockToggleLabel = isBottom ? "停靠到右侧" : "停靠到底部";
 
   function handleTabKeyDown(event: KeyboardEvent<HTMLButtonElement>, index: number) {
     let nextIndex: number | null = null;
@@ -145,33 +153,39 @@ export function RightPane({
     <>
       {open && (
         <RightPaneResizer
-          currentWidth={layout.width}
-          minWidth={layout.minWidth}
-          maxWidth={layout.maxWidth}
-          onPreviewWidth={layout.onPreviewWidth}
-          onCommitWidth={layout.onCommitWidth}
-          onResetWidth={layout.onResetWidth}
+          orientation={isBottom ? "horizontal" : "vertical"}
+          currentSize={layout.size}
+          minSize={layout.minSize}
+          maxSize={layout.maxSize}
+          onPreviewSize={layout.onPreviewSize}
+          onCommitSize={layout.onCommitSize}
+          onResetSize={layout.onResetSize}
         />
       )}
       <aside
         data-right-pane
-        aria-label="右侧工作面板"
+        data-right-pane-dock={layout.dock}
+        aria-label={isBottom ? "底部工作面板" : "右侧工作面板"}
         hidden={!open}
         inert={!open || undefined}
-        style={{ width: `${layout.width}px` }}
+        style={{
+          width: isBottom ? undefined : `${layout.size}px`,
+          height: isBottom ? `${layout.size}px` : undefined,
+        }}
         className={cn(
-          "min-h-0 shrink-0 flex-col overflow-hidden bg-surface-canvas",
+          "min-h-0 min-w-0 shrink-0 flex-col overflow-hidden rounded-sm shadow-sheet",
+          surfaceClass,
           open ? "flex" : "hidden",
         )}
       >
         <div
           data-right-pane-header
-          className="flex h-9 shrink-0 items-center gap-2 border-b border-hairline bg-surface-canvas px-2 select-none"
+          className="flex h-9 shrink-0 items-center gap-1.5 border-b border-hairline px-2.5 select-none"
         >
           {showModuleSwitcher ? (
             <div
               role="tablist"
-              aria-label="右侧面板模块"
+              aria-label="工作面板模块"
               className="flex shrink-0 items-center gap-0.5 rounded-sm bg-control-track p-0.5 control-track-inset"
             >
               {modules.map((mod, index) => {
@@ -213,14 +227,20 @@ export function RightPane({
               ) : null)}
           </div>
 
+          <span aria-hidden className="h-3.5 w-px shrink-0 bg-hairline" />
+
           <Button
             size="icon-sm"
-            aria-label="收起右侧面板"
-            title="收起右侧面板"
+            aria-label={dockToggleLabel}
+            title={dockToggleLabel}
             className="shrink-0"
-            onClick={onClose}
+            onClick={layout.onToggleDock}
           >
-            <PanelRightClose size={14} strokeWidth={1.6} aria-hidden />
+            {isBottom ? (
+              <PanelRight size={14} strokeWidth={1.6} aria-hidden />
+            ) : (
+              <PanelBottom size={14} strokeWidth={1.6} aria-hidden />
+            )}
           </Button>
         </div>
 
