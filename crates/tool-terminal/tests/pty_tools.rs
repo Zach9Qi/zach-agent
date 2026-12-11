@@ -25,6 +25,14 @@ use tool_terminal::{
 };
 
 fn host_shell() -> ResolvedShell {
+    #[cfg(unix)]
+    for pref in [ShellPreference::Bash, ShellPreference::Zsh] {
+        if let Some(shell) = resolve_host_shell(pref).resolved
+            && shell.kind.supports_osc633_integration()
+        {
+            return shell;
+        }
+    }
     resolve_host_shell(ShellPreference::Auto)
         .resolved
         .expect("宿主机应至少探测到一个可用 shell")

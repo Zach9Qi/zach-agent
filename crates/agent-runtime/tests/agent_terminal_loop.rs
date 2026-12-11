@@ -15,6 +15,8 @@ use agent_runtime::{
     SessionApprovalHook, TerminalCreateInput, TerminalRoleDto, ToolResultContentDto,
     WorkspaceRuntimeServices, build_workspace_tools_and_engine_with_runtime_services,
 };
+#[cfg(unix)]
+use agent_runtime::{SetTerminalShellInput, TerminalShellPreferenceDto};
 use serde_json::json;
 use terminal_pty::{
     CommandState, CreateSessionOptions, CwdTrust, ResolvedShell, SanitizerConfig, ShellKind,
@@ -28,6 +30,14 @@ use crate::common::http_mock::{
 use crate::common::{MemoryDriver, TempDir, TestCredentialStore, no_proxy_client};
 
 fn host_shell() -> ResolvedShell {
+    #[cfg(unix)]
+    for pref in [ShellPreference::Bash, ShellPreference::Zsh] {
+        if let Some(shell) = resolve_host_shell(pref).resolved
+            && shell.kind.supports_osc633_integration()
+        {
+            return shell;
+        }
+    }
     resolve_host_shell(ShellPreference::Auto)
         .resolved
         .expect("宿主机应至少探测到一个可用 shell")
@@ -70,6 +80,22 @@ async fn make_configured_runtime(tag: &str, base_url: String) -> (TempDir, ChatR
         })
         .await
         .expect("保存测试 provider 失败");
+    #[cfg(unix)]
+    {
+        let pref = match host_shell().kind {
+            ShellKind::Bash => Some(TerminalShellPreferenceDto::Bash),
+            ShellKind::Zsh => Some(TerminalShellPreferenceDto::Zsh),
+            _ => None,
+        };
+        if let Some(shell_pref) = pref {
+            runtime
+                .set_terminal_shell(SetTerminalShellInput {
+                    shell: Some(shell_pref),
+                })
+                .await
+                .expect("配置 Unix OSC 633 测试 shell 失败");
+        }
+    }
     (tmp, runtime)
 }
 
