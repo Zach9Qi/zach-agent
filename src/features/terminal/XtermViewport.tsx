@@ -39,6 +39,7 @@ export interface XtermViewportProps {
   active: boolean;
   viewportRect: TerminalViewportSize | null;
   clearSignal: number;
+  focusSignal?: number;
   onAttach: (
     input: TerminalAttachInput,
     options: TerminalAttachOptions,
@@ -83,6 +84,7 @@ export function XtermViewport({
   active,
   viewportRect,
   clearSignal,
+  focusSignal = 0,
   onAttach,
   onWriteInput,
   onResize,
@@ -97,6 +99,7 @@ export function XtermViewport({
   });
   const exitedRef = useRef(session.commandState.kind === "exited");
   const lastClearRef = useRef(clearSignal);
+  const lastFocusRef = useRef(0);
   const callbacksRef = useRef<ViewportCallbacks>({
     platform,
     onAttach,
@@ -247,6 +250,18 @@ export function XtermViewport({
     lastClearRef.current = clearSignal;
     termRef.current?.clear();
   }, [clearSignal]);
+
+  // 时间轴「在终端中查看/接管」触发的显式聚焦：仅当本标签切到前台后执行一次 focus，便于人类直接键入。
+  useEffect(() => {
+    if (!active || focusSignal <= lastFocusRef.current) return;
+    lastFocusRef.current = focusSignal;
+    const rafId = window.requestAnimationFrame(() => {
+      termRef.current?.focus();
+    });
+    return () => {
+      window.cancelAnimationFrame(rafId);
+    };
+  }, [active, focusSignal]);
 
   // 仅前台可见且容器具有有效宽高时执行 fit 与节流 resize。
   useEffect(() => {

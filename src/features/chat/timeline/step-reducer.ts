@@ -272,6 +272,22 @@ export function applyStepEvent(
           startedAtMs: call?.startedAtMs ?? nowMs,
         })),
       );
+    case "tool_terminal_bound":
+      return upsertStep(steps, runId, event.stepIndex, nowMs, (step) =>
+        updateToolCall(step, event.toolUseId, (call) => ({
+          toolUseId: event.toolUseId,
+          toolName: call?.toolName ?? "",
+          arguments: call?.arguments ?? {},
+          status: call?.status ?? "running",
+          ...(call?.output ? { output: call.output } : {}),
+          ...(call?.liveOutput ? { liveOutput: call.liveOutput } : {}),
+          ...(call?.durationMs !== undefined ? { durationMs: call.durationMs } : {}),
+          ...(call?.startedAtMs !== undefined ? { startedAtMs: call.startedAtMs } : {}),
+          ...(call?.pausedAtMs !== undefined ? { pausedAtMs: call.pausedAtMs } : {}),
+          ...(call?.excludedWaitMs !== undefined ? { excludedWaitMs: call.excludedWaitMs } : {}),
+          terminalId: event.terminalId,
+        })),
+      );
     case "tool_output_delta":
       return upsertStep(steps, runId, event.stepIndex, nowMs, (step) =>
         updateToolCall(step, event.toolUseId, (call) => ({
@@ -280,6 +296,7 @@ export function applyStepEvent(
           arguments: call?.arguments ?? {},
           status: call?.status ?? "running",
           ...(call?.output ? { output: call.output } : {}),
+          ...(call?.terminalId ? { terminalId: call.terminalId } : {}),
           ...(call?.durationMs !== undefined ? { durationMs: call.durationMs } : {}),
           ...(call?.startedAtMs !== undefined ? { startedAtMs: call.startedAtMs } : {}),
           ...(call?.pausedAtMs !== undefined ? { pausedAtMs: call.pausedAtMs } : {}),
@@ -295,6 +312,7 @@ export function applyStepEvent(
           arguments: call?.arguments ?? {},
           output: event.output,
           durationMs: event.durationMs,
+          ...(call?.terminalId ? { terminalId: call.terminalId } : {}),
           status: event.output.isError ? "error" : "completed",
         })),
       );
@@ -322,7 +340,6 @@ export function applyStepEvent(
       });
     case "run_started":
     case "user_message_committed":
-    case "tool_terminal_bound":
     case "context_status_updated":
     case "context_compaction_started":
     case "context_compacted":
@@ -343,6 +360,7 @@ export function stripLiveOutput(steps: readonly TimelineStep[]): TraceStepDto[] 
       toolCalls: step.toolCalls.map((call): TraceToolCallDto => {
         const callCopy: TimelineToolCall = clearToolTransientTiming(call);
         delete callCopy.liveOutput;
+        delete callCopy.terminalId;
         return {
           ...callCopy,
           status: callCopy.status === "running" ? "cancelled" : callCopy.status,

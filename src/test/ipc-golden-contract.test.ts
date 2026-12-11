@@ -5,6 +5,7 @@ import CHAT_SERVICE_SOURCE from "@/services/chat.ts?raw";
 
 import { buildStepRows } from "@/features/chat/timeline/step-projection";
 import { applyStepEvent } from "@/features/chat/timeline/step-reducer";
+import { parseTerminalOutput } from "@/features/chat/timeline/terminal-output";
 import { fetchAppInfo } from "@/services/app-info";
 import {
   cancelRun,
@@ -930,10 +931,21 @@ describe("双端黄金 DTO 契约对齐（共享 src/test/fixtures/session-ipc-g
       expect(boundEvent.terminalId).toBe("term_2");
       expect(boundEvent.toolUseId).toBe("tu-1");
     }
-    expect(applyStepEvent([], boundEvent.runId, boundEvent)).toEqual([]);
+    const boundSteps = applyStepEvent([], boundEvent.runId, boundEvent);
+    expect(boundSteps[0]?.toolCalls[0]).toMatchObject({
+      toolUseId: "tu-1",
+      terminalId: "term_2",
+      status: "running",
+    });
 
     expect(GOLDEN.terminalExecRunningOutput.startsWith("running: terminal_id=term_2\n")).toBe(true);
+    expect(parseTerminalOutput(GOLDEN.terminalExecRunningOutput)).toMatchObject({
+      status: { kind: "running", terminalId: "term_2" },
+    });
     expect(GOLDEN.terminalExecRunningOutputEmpty).toBe("running: terminal_id=term_2");
+    expect(parseTerminalOutput(GOLDEN.terminalExecRunningOutputEmpty)).toEqual({
+      status: { kind: "running", terminalId: "term_2" },
+    });
   });
 });
 

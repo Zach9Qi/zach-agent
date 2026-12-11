@@ -1,6 +1,6 @@
 ---
 status: active
-updated: 2026-12-10
+updated: 2026-12-11
 ---
 
 # 架构决策记录（ADR）
@@ -34,4 +34,4 @@ updated: 2026-12-10
 | [0023](0023-message-timestamps-and-session-rewind.md) | 对话消息时间戳、用户消息复制与会话回退（含文件快照还原）契约 | accepted |
 | [0024](0024-headless-agent-runtime-and-turn-outcomes.md) | 无头运行时抽离、显式回合终态记录与前端共享/开发隔离层契约（演进 0003、0006、0010、0011、0020、0021、0023） | accepted |
 | [0025](0025-context-management-and-compaction.md) | 独立上下文管理、四层管线与检查点滚动压缩契约（演进 0007、0008、0011、0021、0023、0024） | accepted |
-| [0026](0026-three-column-workbench-and-pty-terminal.md) | 左中右三栏工作台、可扩展右侧面板与真 PTY 内置终端契约（演进 0006、0010、0012、0015、0022、0024） | proposed |
+| [0026](0026-three-column-workbench-and-pty-terminal.md) | 左中右三栏工作台、可扩展右侧面板与真 PTY 内置终端契约（演进 0006、0010、0012、0015、0022、0024） | accepted |

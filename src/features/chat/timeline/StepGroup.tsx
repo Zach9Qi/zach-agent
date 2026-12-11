@@ -7,7 +7,12 @@ import { useId, useState } from "react";
 import { cn } from "@/lib/cn";
 import { Collapse } from "@/lib/ui/collapse";
 import type { ApprovalDecision } from "@/types/ipc-common";
-import type { ApprovalCardItem, ChatMessageStatus, TimelineStep } from "@/types/ui-chat";
+import type {
+  ApprovalCardItem,
+  ChatMessageStatus,
+  TimelineStep,
+  TimelineTerminalLink,
+} from "@/types/ui-chat";
 
 import { ApprovalCard } from "../approval/ApprovalCard";
 import { MarkdownContent } from "../MarkdownContent";
@@ -67,6 +72,7 @@ export interface StepGroupProps {
   latestPendingApprovalKey: string | null;
   alertError?: string | undefined;
   onResolveApproval: (item: ApprovalCardItem, decision: ApprovalDecision) => void;
+  terminalLink?: TimelineTerminalLink | undefined;
 }
 
 export function StepGroup({
@@ -82,6 +88,7 @@ export function StepGroup({
   latestPendingApprovalKey,
   alertError,
   onResolveApproval,
+  terminalLink,
 }: StepGroupProps) {
   const stepAutoOpen = computeStepAutoOpen(turnStatus, step, isLastStep);
   const stepLockedOpen = approvals.some(isPendingApproval);
@@ -271,6 +278,7 @@ export function StepGroup({
                   latestPendingApprovalKey={latestPendingApprovalKey}
                   alertError={alertError}
                   onResolveApproval={onResolveApproval}
+                  terminalLink={terminalLink}
                 />
               ))}
             </ul>

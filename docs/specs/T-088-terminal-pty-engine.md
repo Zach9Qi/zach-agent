@@ -19,7 +19,7 @@ task: T-088
   - 实现 5 种 shell（`pwsh`、`Windows PowerShell 5.1`、`Git Bash`、`bash`、`zsh`）内置初始化脚本与抗伪造 OSC 633 状态机：`Agent` 终端不加载用户 rc、提供 Oh My Zsh 风格提示符（`➜ <basename> `）与单次密码学随机 `nonce`（存 shell 私有非导出变量，结束后立即清除且不暴露给模型输出），仅匹配当前 `nonce` 的 `633;D` 并结合前景进程组状态确认回到 `Idle`；`User` 终端加载用户配置后追加 OSC 633 钩子；不支持 OSC 633 的 shell 或进入全屏备用缓冲区时将 `cwd` 标为 `Untrusted` 并降级可见帧读取。
   - 实现多会话 `PtyManager`、`16 ms / 8 KiB` 读流合批、同锁内 `seq` 原子快照与 `attach` 订阅（`replay_ansi` 经 `vt100::Screen::contents_formatted()` 再过白名单）、`vt100`（`4_000` 行回滚）纯文本提取（上限 `64 KiB` UTF-8 安全截断 + `security_redact::redact_text` 脱敏）、单次写键上限 `16 KiB` 且不落盘，以及 Windows ConPTY + `win32job`（`KILL_ON_JOB_CLOSE`）+ `taskkill /T /F` 与 Unix 进程组 `SIGTERM -> 200ms -> SIGKILL` 零孤儿清理。
 - 不做：
-  - 不改造 `ChatRuntime`、不新增 Tauri IPC 命令、不改动 `capabilities/default.json` 或 `config_contract.rs`（归属后续运行时与 IPC 批次，见 [执行计划](../exec-plans/active/three-column-workbench-and-pty-terminal.md)）。
+  - 不改造 `ChatRuntime`、不新增 Tauri IPC 命令、不改动 `capabilities/default.json` 或 `config_contract.rs`（归属后续运行时与 IPC 批次，见 [执行计划](../exec-plans/completed/three-column-workbench-and-pty-terminal.md)）。
   - 不改写 `terminal_exec` 工具切换至 PTY 执行，也不新增 `terminal_list`/`terminal_read`/`terminal_read_user`/`terminal_interrupt` 工具（归属后续 Agent 工具批次）。
   - 不改动任何前端代码与样式 Token。
 
@@ -41,7 +41,7 @@ task: T-088
 | A5 | 全仓 Rust 门禁（fmt、all-targets clippy、prod clippy、全 workspace 测试与 `hx check`）全绿 | `python harness/bin/hx.py gate` |
 
 ## 设计要点
-- 架构依据：[ADR-0026](../architecture/adr/0026-three-column-workbench-and-pty-terminal.md) 第 2 节与第 3 节、[ADR-0022](../architecture/adr/0022-terminal-shell-selection-and-syntax-scoped-approval.md)、[执行计划](../exec-plans/active/three-column-workbench-and-pty-terminal.md)。
+- 架构依据：[ADR-0026](../architecture/adr/0026-three-column-workbench-and-pty-terminal.md) 第 2 节与第 3 节、[ADR-0022](../architecture/adr/0022-terminal-shell-selection-and-syntax-scoped-approval.md)、[执行计划](../exec-plans/completed/three-column-workbench-and-pty-terminal.md)。
 - 零 `unsafe` 的 Windows Job Object 绑定：`portable-pty` 0.9 的 `Child::as_raw_handle()` 直接返回 `Option<RawHandle>`，与 `win32job::Job::assign_process(handle as isize)` 配合即可在 `#![forbid(unsafe_code)]` 下实现 `KILL_ON_JOB_CLOSE`；清理时严格按“终止进程树（`taskkill /T /F` -> drop `Job` -> `killer.kill()`）-> 关闭输入管道 -> 在后台读线程持续排空状态下 drop `MasterPty` 触发 `ClosePseudoConsole` -> 回收子进程与读线程”顺序执行，消除 ConPTY 关柄死锁。
 - 抗伪造与零泄露 `nonce`：`Agent` 命令通过内建包装函数（PowerShell 使用点源 `. __zach_exec` 保留全局持久变量与 `cwd`，POSIX shell 使用 `eval` 保留当前 shell 状态）将 128-bit `getrandom` 随机 `nonce` 写入非导出 shell 私有变量并在 `prompt`/`PROMPT_COMMAND`/`precmd` 发射 `633;D;<exitCode>;<nonce>` 后立即清除；派发命令至 `633;C;<nonce>` 间的内部调度回显静默屏蔽并替换为干净命令展示，辅以纯文本抽取期 `nonce` 擦除纵深兜底。
 - 同步原语统一：全部内部互斥锁与清理错误统一调用 `agent_core::{lock_unpoisoned, ignore_cleanup_err}`，满足 G-12 守卫与生产目标 `-D clippy::let_underscore_must_use`。

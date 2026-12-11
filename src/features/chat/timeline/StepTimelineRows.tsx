@@ -1,13 +1,25 @@
 // 步骤时间轴内的四类子行（推理、模型响应、工具调用、异常/中止）与可展开详情壳。
 
-import { CircleSlash, CircleX, Lightbulb, MessageSquareText, type LucideIcon } from "lucide-react";
+import {
+  CircleSlash,
+  CircleX,
+  Lightbulb,
+  MessageSquareText,
+  Terminal,
+  type LucideIcon,
+} from "lucide-react";
 import { Fragment, useId, useState, type ReactNode } from "react";
 
 import { cn } from "@/lib/cn";
 import { firstNonEmptyLine } from "@/lib/format";
 import { Collapse } from "@/lib/ui/collapse";
 import type { ApprovalDecision } from "@/types/ipc-common";
-import type { ApprovalCardItem, TimelineStep, TimelineToolCall } from "@/types/ui-chat";
+import type {
+  ApprovalCardItem,
+  TimelineStep,
+  TimelineTerminalLink,
+  TimelineToolCall,
+} from "@/types/ui-chat";
 
 import { ApprovalCard } from "../approval/ApprovalCard";
 import { ABORTED_TOOL_TEXT, computeLiveElapsedMs } from "./step-format";
@@ -251,6 +263,7 @@ export function ToolRow({
   latestPendingApprovalKey,
   alertError,
   onResolveApproval,
+  terminalLink,
   autoExpandOverride,
   autoCollapseWhenInactive = false,
   statsText,
@@ -264,13 +277,14 @@ export function ToolRow({
   latestPendingApprovalKey: string | null;
   alertError?: string | undefined;
   onResolveApproval: (item: ApprovalCardItem, decision: ApprovalDecision) => void;
+  terminalLink?: TimelineTerminalLink | undefined;
   autoExpandOverride?: boolean | undefined;
   autoCollapseWhenInactive?: boolean | undefined;
   statsText?: string | null | undefined;
 }) {
   const isError = call.status === "error";
   const cancelled = call.status === "cancelled";
-  const presentation = presentTool(call);
+  const presentation = presentTool(call, terminalLink);
   const pendingApprovals = approvals.filter(isPendingApproval);
   const deniedCard = approvals.find((card) => card.status === "denied");
   const abortedCard = approvals.find((card) => card.status === "aborted");
@@ -302,8 +316,54 @@ export function ToolRow({
   const toolAwaitingApproval =
     toolRunning && (hasPendingAttachedApproval || call.pausedAtMs !== undefined);
   const liveMs = toolRunning ? computeLiveElapsedMs(call, nowMs) : undefined;
+  const onOpenTerminal = terminalLink?.onOpenTerminal;
+  const terminalBanner = presentation.terminalBanner;
+  const terminalBannerNode =
+    terminalBanner && onOpenTerminal ? (
+      terminalBanner.kind === "awaiting_input" ? (
+        <div
+          data-terminal-awaiting-prompt={terminalBanner.terminalId}
+          role="status"
+          className="mb-1.5 ml-7.5 flex items-center justify-between gap-2 rounded-sm bg-warning-soft px-2.5 py-1 text-meta text-warning"
+        >
+          <span className="min-w-0 truncate">终端疑似等待人工输入</span>
+          <button
+            type="button"
+            data-open-terminal={terminalBanner.terminalId}
+            onClick={() => onOpenTerminal(terminalBanner.terminalId)}
+            className="inline-flex shrink-0 items-center gap-1 rounded-xs px-1.5 py-0.5 font-medium text-warning transition-colors duration-140 hover:bg-fill-hover focus-visible:ring-2 focus-visible:ring-accent focus-visible:outline-none"
+          >
+            <Terminal size={12} strokeWidth={1.6} aria-hidden className="shrink-0" />
+            <span>接管终端</span>
+          </button>
+        </div>
+      ) : (
+        <div
+          data-terminal-running-banner={terminalBanner.terminalId}
+          className="mb-1.5 ml-7.5 flex items-center justify-between gap-2 rounded-sm bg-surface-subtle px-2.5 py-1 text-meta text-fg-secondary"
+        >
+          <span className="inline-flex min-w-0 items-center gap-1.5 truncate">
+            <span
+              className="size-1.5 shrink-0 rounded-full bg-accent dot-accent-halo animate-breathe"
+              aria-hidden
+            />
+            <span className="truncate">命令仍在内置终端中运行</span>
+          </span>
+          <button
+            type="button"
+            data-open-terminal={terminalBanner.terminalId}
+            onClick={() => onOpenTerminal(terminalBanner.terminalId)}
+            className="inline-flex shrink-0 items-center gap-1 rounded-xs px-1.5 py-0.5 font-medium text-accent transition-colors duration-140 hover:bg-accent-soft focus-visible:ring-2 focus-visible:ring-accent focus-visible:outline-none"
+          >
+            <Terminal size={12} strokeWidth={1.6} aria-hidden className="shrink-0" />
+            <span>在终端中查看</span>
+          </button>
+        </div>
+      )
+    ) : null;
+
   // 仅未决审批卡挂载在工具行正下方；已批准、已拒绝、已中止均退场由工具行自身状态承接（T-053）。
-  const afterDetail =
+  const pendingApprovalNodes =
     pendingApprovals.length > 0 ? (
       <div className="px-2">
         {pendingApprovals.map((card) => {
@@ -319,6 +379,14 @@ export function ToolRow({
           );
         })}
       </div>
+    ) : null;
+
+  const afterDetail =
+    terminalBannerNode || pendingApprovalNodes ? (
+      <>
+        {terminalBannerNode}
+        {pendingApprovalNodes}
+      </>
     ) : undefined;
   const hasLiveOutputToPreserve =
     call.status === "cancelled" &&

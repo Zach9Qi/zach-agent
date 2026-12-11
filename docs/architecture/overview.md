@@ -1,11 +1,11 @@
 ---
 status: active
-updated: 2026-12-10
+updated: 2026-12-11
 ---
 
 # 架构总览
 
-> 工程骨架与技术选型见 [ADR-0002](adr/0002-tech-stack-and-workspace.md)，分层守卫见 [ADR-0003](adr/0003-layering-enforcement.md)，无头运行时抽离与前端共享/开发隔离层见 [ADR-0024](adr/0024-headless-agent-runtime-and-turn-outcomes.md)，独立上下文管理与检查点压缩见 [ADR-0025](adr/0025-context-management-and-compaction.md)。
+> 工程骨架与技术选型见 [ADR-0002](adr/0002-tech-stack-and-workspace.md)，分层守卫见 [ADR-0003](adr/0003-layering-enforcement.md)，无头运行时抽离与前端共享/开发隔离层见 [ADR-0024](adr/0024-headless-agent-runtime-and-turn-outcomes.md)，独立上下文管理与检查点压缩见 [ADR-0025](adr/0025-context-management-and-compaction.md)，三栏工作台、可扩展右侧面板与真 PTY 内置终端见 [ADR-0026](adr/0026-three-column-workbench-and-pty-terminal.md)。
 
 ## 技术栈基线
 - **桌面壳与后端**：Tauri 2 + Rust（Cargo Workspace 多 crate 组织）
@@ -25,9 +25,10 @@ updated: 2026-12-10
 | `crates/agent-runtime/` | **无头运行时 crate**：承接多配置与服务商预设、IPC DTO 契约、会话/Trace 投影、运行期审批与会话豁免、工作区与回退编排及 `ChatRuntime`/`StreamSink` 抽象，**严禁依赖 `tauri*`/钥匙串/SQLite**（通过参数注入 `Storage` 与 `CredentialStore`），见 [ADR-0024](adr/0024-headless-agent-runtime-and-turn-outcomes.md) |
 | `crates/security-redact/`、`crates/workspace-sandbox/`、`crates/command-guard/` | 零存储/零策略/零桌面壳依赖的基础安全原语 crate：全仓统一凭据与流式脱敏（`security-redact`）、跨平台工作区路径边界校验与禁用模式匹配（`workspace-sandbox`）、跨平台命令词法切分/高危基线与安全前缀白名单（`command-guard`），见 [ADR-0020](adr/0020-architecture-boundaries-and-primitives-extraction.md) |
 | `crates/provider-common/` | 多协议模型适配器共享的传输、退避重试、编码辅助、错误脱敏与 SSE 字节切行基础设施，见 [ADR-0020](adr/0020-architecture-boundaries-and-primitives-extraction.md) |
-| `crates/`（其余子包） | 官方底座插件 crate（如 SQLite Schema v7 会话/Trace/回合终态/文件快照/压缩检查点存储、三协议模型适配器、无状态审批策略引擎、内置文件沙箱与受控终端工具、独立上下文管理与四层递进压缩 `crates/context-manager`） |
-| `src-tauri/` | **纯桌面宿主薄壳**（约 640 行生产代码）：窗口装配与导航、Tauri plugin 初始化、操作系统钥匙串适配、capabilities 最小权限声明、以薄 `#[tauri::command]` 与 `TauriChannelSink` 转发至 `agent-runtime::ChatRuntime` |
-| `src/` | React 前端（双栏无边框桌面界面、会话流与内联步骤时间轴、设置与管理视图） |
+| `crates/terminal-pty/` | 独立跨平台真 PTY 引擎（`portable-pty` + `vt100` + 抗伪造 `nonce` OSC 633 + 转义序列白名单与 Rust `CSI 6 n` 代答 + `seq` 原子快照与纯文本脱敏），`#![forbid(unsafe_code)]` 且零策略/工具/存储/桌面壳依赖，见 [ADR-0026](adr/0026-three-column-workbench-and-pty-terminal.md) |
+| `crates/`（其余子包） | 官方底座插件 crate（如 SQLite Schema v7 会话/Trace/回合终态/文件快照/压缩检查点存储、三协议模型适配器、无状态审批策略引擎、4 项文件沙箱与 5 项受控终端工具共 9 项内置受控工具、独立上下文管理与四层递进压缩 `crates/context-manager`） |
+| `src-tauri/` | **纯桌面宿主薄壳**：窗口装配与导航、Tauri plugin 初始化、操作系统钥匙串适配、capabilities 最小权限声明（含终端 7 项命令与 `RunEvent::Exit` PTY 清理）、以薄 `#[tauri::command]` 与 `TauriChannelSink` 转发至 `agent-runtime::ChatRuntime` |
+| `src/` | React 前端（左中右三栏无边框桌面界面、会话流与内联步骤时间轴、右侧可扩展工作面板与 `@xterm/xterm` 真 PTY 终端、设置与管理视图） |
 | `e2e/` | Playwright 端到端测试 |
 | `harness/` | 代理钩子守卫、机械检查（`hx gate` / `hx check`）与子代理定义，见 [ADR-0016](adr/0016-harness-v3.md) |
 | `docs/` | 产品、架构、规格与计划的系统记录 |
@@ -37,7 +38,7 @@ updated: 2026-12-10
 
 - **前端单向依赖**：`types → lib（纯通用工具与 src/lib/ui 无头基础原语，零业务类型依赖）→ shared（跨 feature 业务共享组件与纯元数据） / services → features → app`，每层只能依赖左边的层（`shared` 与 `services` 平级互不依赖）；另设独立 `dev-only`（`src/dev/`）隔离层，仅可依赖 `types`/`lib`/`shared`（禁止依赖 `services`/`features`/`app`），且仅允许 `src/app/App.tsx` 经 `import.meta.env.DEV ? lazy(...) : null` 动态加载且不进生产构建。`services` 是唯一允许 import `@tauri-apps/*`（含动态 `import()`）的层；`features` 之间禁止互相 import。`src/` 下的文件必须属于上述层之一，入口 `src/main.tsx` 与测试基础设施 `src/test/` 除外。由 `eslint.config.js` 的 `boundaries/*` 规则检查，`src/test/layering.test.ts` 锁住规则本身。
 - **Rust 侧单向依赖**：
-  - Crate 级：`src-tauri`（桌面薄壳）→ `agent-runtime`（无头运行时）→ 官方插件 crates → `agent-core`；安全原语 crates（`security-redact`/`workspace-sandbox`/`command-guard`）零 `agent-core`/DB/HTTP/Tauri 依赖，`approval-policy` 零 `tool-*`/`dto` 依赖，`agent-runtime` 生产依赖闭包零 `zach-agent`/`tauri*`/`wry`/`tao`/`keyring`/`storage-sqlite`/`rusqlite`/`libsqlite3-sys`，`agent-core` 零桌面壳/异步运行时/HTTP/TLS/数据库/钥匙串依赖，由 `crates/agent-core/tests/{layering,manifest}.rs` 与 `src-tauri/tests/workspace_layering.rs` 机械检查（详见 [ADR-0007](adr/0007-protocol-agnostic-ir-and-plugin-spi.md)、[ADR-0020](adr/0020-architecture-boundaries-and-primitives-extraction.md) 与 [ADR-0024](adr/0024-headless-agent-runtime-and-turn-outcomes.md)）。
+  - Crate 级：`src-tauri`（桌面薄壳）→ `agent-runtime`（无头运行时）→ 官方插件 crates → `agent-core`；安全原语 crates（`security-redact`/`workspace-sandbox`/`command-guard`）零 `agent-core`/DB/HTTP/Tauri 依赖，`terminal-pty` 零 `approval-policy`/`tool-*`/存储/HTTP/Tauri 依赖，`approval-policy` 零 `tool-*`/`dto` 依赖，`agent-runtime` 生产依赖闭包零 `zach-agent`/`tauri*`/`wry`/`tao`/`keyring`/`storage-sqlite`/`rusqlite`/`libsqlite3-sys`，`agent-core` 零桌面壳/异步运行时/HTTP/TLS/数据库/钥匙串依赖，由 `crates/agent-core/tests/{layering,manifest}.rs` 与 `src-tauri/tests/workspace_layering.rs` 机械检查（详见 [ADR-0007](adr/0007-protocol-agnostic-ir-and-plugin-spi.md)、[ADR-0020](adr/0020-architecture-boundaries-and-primitives-extraction.md)、[ADR-0024](adr/0024-headless-agent-runtime-and-turn-outcomes.md) 与 [ADR-0026](adr/0026-three-column-workbench-and-pty-terminal.md)）。
   - `src-tauri` 内部：仅 `lib.rs` 负责组装并注入 `SqliteStorage` 与 `KeychainCredentialStore`，业务模块与 `commands.rs` 禁止直接引用 `storage_sqlite::`；`#[tauri::command]` 只能写在 `src/commands.rs` 或 `src/commands/` 下，`lib.rs` 以私有 `mod commands;` 声明并逐项 `pub use`，由 `src-tauri/tests/layering.rs` 检查。
 
 ## 安全基线

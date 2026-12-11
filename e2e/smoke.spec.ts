@@ -1042,5 +1042,240 @@ for (const scheme of DUAL_SCHEMES) {
 
       expectNoRuntimeErrors(errors);
     });
+
+    test("T-092 时间轴终端块双向联动：ToolTerminalBound、运行态头、等待输入轻提示与一键展开聚焦", async ({
+      page,
+    }, testInfo) => {
+      const errors = trackPageErrors(page);
+      const now = Date.now();
+      await page.setViewportSize({ width: 1280, height: 800 });
+      await installTauriMock(page, {
+        platform: "windows",
+        apiKeyConfigured: true,
+        initialSessions: [
+          {
+            id: "sess-link",
+            title: "时间轴终端联动验证",
+            model: "claude-sonnet-4-5",
+            workspaceRoot: "C:\\Users\\demo\\zach-agent",
+            createdAtMs: now - 5_000,
+            updatedAtMs: now,
+            isActive: false,
+          },
+        ],
+        initialMessages: {
+          "sess-link": [
+            { id: "m-1", role: "user", content: "启动后台开发服务", createdAtMs: now - 4_000 },
+            {
+              id: "m-2",
+              role: "assistant",
+              content: "后台开发服务已启动，可随时在终端中查看输出。",
+              createdAtMs: now - 3_000,
+              status: "completed",
+              steps: [
+                {
+                  id: "run-bg:step:0",
+                  stepIndex: 0,
+                  model: "claude-sonnet-4-5",
+                  durationMs: 420,
+                  status: "completed",
+                  toolCalls: [
+                    {
+                      toolUseId: "tu-bg",
+                      toolName: "terminal_exec",
+                      arguments: { command: "bun run dev", background: true },
+                      output: {
+                        content: [
+                          {
+                            type: "text",
+                            text: "running: terminal_id=term-bg-1\nVITE v6.0 ready on http://localhost:5173",
+                          },
+                        ],
+                        isError: false,
+                      },
+                      durationMs: 310,
+                      status: "completed",
+                    },
+                  ],
+                },
+                {
+                  id: "run-bg:step:1",
+                  stepIndex: 1,
+                  model: "claude-sonnet-4-5",
+                  durationMs: 120,
+                  text: "后台开发服务已启动，可随时在终端中查看输出。",
+                  toolCalls: [],
+                  status: "completed",
+                },
+              ],
+            },
+          ],
+        },
+        initialTerminals: [
+          {
+            terminalId: "term-bg-1",
+            sessionId: "sess-link",
+            role: "agent",
+            shellKind: "pwsh",
+            cwd: "C:\\Users\\demo\\zach-agent",
+            cwdTrust: "verified",
+            cols: 64,
+            rows: 30,
+            commandState: { kind: "running", commandId: "cmd-bg", startedAtMs: now - 3_000 },
+            alternateScreen: false,
+            awaitingInput: false,
+          },
+          {
+            terminalId: "term-live-1",
+            sessionId: "sess-link",
+            role: "agent",
+            shellKind: "pwsh",
+            cwd: "C:\\Users\\demo\\zach-agent",
+            cwdTrust: "verified",
+            cols: 64,
+            rows: 30,
+            commandState: { kind: "running", commandId: "cmd-live", startedAtMs: now - 500 },
+            alternateScreen: false,
+            awaitingInput: false,
+          },
+        ],
+        initialTerminalReplay: {
+          "term-bg-1":
+            "\x1b[1;32m➜\x1b[0m  \x1b[36mzach-agent\x1b[0m bun run dev\r\n\x1b[32mVITE v6.0\x1b[0m ready on http://localhost:5173\r\n",
+          "term-live-1":
+            "\x1b[1;32m➜\x1b[0m  \x1b[36mzach-agent\x1b[0m cargo test -p terminal-pty\r\n\x1b[33mContinue? [y/N]\x1b[0m ",
+        },
+        sendPlans: [
+          {
+            kind: "stream",
+            sessionId: "sess-link",
+            runId: "run-live-link",
+            chunks: [],
+            holdOpen: true,
+          },
+        ],
+      });
+
+      await page.goto("/");
+      await expect(page.getByText("后台开发服务已启动")).toBeVisible();
+
+      // 1. 冷启动右栏默认收起，不强行弹开（ADR-0026 已拍板默认值 #3）。
+      await expect(page.locator("[data-right-pane]")).toHaveCount(0);
+      await expect(
+        page.getByRole("button", { name: "展开右侧面板" }).getByLabel("右侧面板有活跃任务"),
+      ).toBeVisible();
+
+      // 2. 展开历史步骤时间轴，确认 running: terminal_id=term-bg-1 渲染中性后台运行横幅与一键跳转。
+      await page.getByRole("button", { name: /已完成 2 步/ }).click();
+      const bgBanner = page.locator('[data-terminal-running-banner="term-bg-1"]');
+      await expect(bgBanner).toBeVisible();
+      await expect(bgBanner).toContainText("命令仍在内置终端中运行");
+      await bgBanner.getByRole("button", { name: "在终端中查看" }).click();
+
+      const pane = page.getByRole("complementary", { name: "右侧工作面板" });
+      await expect(pane).toBeVisible();
+      await expect(
+        pane.locator('[data-terminal-tab="term-bg-1"] button[role="tab"]'),
+      ).toHaveAttribute("aria-selected", "true");
+      await expect(pane.locator('[data-terminal-viewport="term-bg-1"] .xterm')).toContainText(
+        "VITE v6.0",
+      );
+
+      // 3. 先收起右栏，再发起新轮次并推送 tool_call_started -> tool_terminal_bound -> tool_output_delta。
+      await pane.getByRole("button", { name: "收起右侧面板" }).click();
+      await expect(pane).toHaveCount(0);
+
+      await sendChatMessage(page, "运行终端测试并等待交互");
+      await emitMockEvent(page, "run-live-link", {
+        sessionId: "sess-link",
+        runId: "run-live-link",
+        seq: 2,
+        type: "step_started",
+        stepIndex: 0,
+        model: "claude-sonnet-4-5",
+      });
+      await emitMockEvent(page, "run-live-link", {
+        sessionId: "sess-link",
+        runId: "run-live-link",
+        seq: 3,
+        type: "tool_call_started",
+        stepIndex: 0,
+        toolUseId: "tu-live",
+        toolName: "terminal_exec",
+        arguments: { command: "cargo test -p terminal-pty" },
+      });
+      await emitMockEvent(page, "run-live-link", {
+        sessionId: "sess-link",
+        runId: "run-live-link",
+        seq: 4,
+        type: "tool_terminal_bound",
+        stepIndex: 0,
+        toolUseId: "tu-live",
+        terminalId: "term-live-1",
+      });
+      await emitMockEvent(page, "run-live-link", {
+        sessionId: "sess-link",
+        runId: "run-live-link",
+        seq: 5,
+        type: "tool_output_delta",
+        stepIndex: 0,
+        toolUseId: "tu-live",
+        channel: "stdout",
+        text: "running 26 tests\nContinue? [y/N] ",
+      });
+
+      // Agent 运行命令时仍不强行弹开右栏；点击展开区「在终端中查看」应切到 term-live-1。
+      await expect(pane).toHaveCount(0);
+      const openLiveBtn = page.locator('[data-open-terminal="term-live-1"]');
+      await expect(openLiveBtn).toBeVisible();
+      await openLiveBtn.click();
+      await expect(pane).toBeVisible();
+      await expect(
+        pane.locator('[data-terminal-tab="term-live-1"] button[role="tab"]'),
+      ).toHaveAttribute("aria-selected", "true");
+
+      // 4. 收起右栏后推送 awaitingInput=true：时间轴露出克制琥珀色轻提示与「接管终端」按钮。
+      await pane.getByRole("button", { name: "收起右侧面板" }).click();
+      await expect(pane).toHaveCount(0);
+      await emitMockTerminalRegistryEvent(page, {
+        kind: "updated",
+        session: {
+          terminalId: "term-live-1",
+          sessionId: "sess-link",
+          role: "agent",
+          shellKind: "pwsh",
+          cwd: "C:\\Users\\demo\\zach-agent",
+          cwdTrust: "verified",
+          cols: 64,
+          rows: 30,
+          commandState: { kind: "running", commandId: "cmd-live", startedAtMs: now - 500 },
+          alternateScreen: false,
+          awaitingInput: true,
+        },
+      });
+
+      const awaitingPrompt = page.locator('[data-terminal-awaiting-prompt="term-live-1"]');
+      await expect(awaitingPrompt).toBeVisible();
+      await expect(awaitingPrompt).toContainText("终端疑似等待人工输入");
+      await awaitingPrompt.getByRole("button", { name: "接管终端" }).click();
+
+      await expect(pane).toBeVisible();
+      await expect(
+        pane.locator('[data-terminal-tab="term-live-1"] button[role="tab"]'),
+      ).toHaveAttribute("aria-selected", "true");
+      await expect(
+        pane.locator('[data-terminal-tab="term-live-1"]').getByLabel("等待输入"),
+      ).toBeVisible();
+      await expect(pane.locator('[data-terminal-viewport="term-live-1"] .xterm')).toContainText(
+        "Continue? [y/N]",
+      );
+
+      await assertNoWorkbenchHorizontalOverflow(page, { expectWindowsCloseFlush: true });
+      await settleTransitions(page);
+      await saveAcceptanceScreenshot(page, testInfo, `t092-timeline-terminal-link-1280-${scheme}.png`);
+
+      await finishMockRun(page, "run-live-link", "completed");
+      expectNoRuntimeErrors(errors);
+    });
   });
 }

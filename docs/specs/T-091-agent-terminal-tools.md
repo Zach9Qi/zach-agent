@@ -23,7 +23,7 @@ task: T-091
     - 扩展 `BuiltinToolDefaultsDto`（9 项：`terminal_read_user` 默认 `Ask`，`terminal_list`/`terminal_read`/`terminal_interrupt` 默认 `Allow`）与 `CONTROLLED_BUILTIN_TOOLS`（9 项），`append_builtin_tool_default_rules` 统一以 `WorkspaceBoundary::Any` 映射 5 项终端工具；`ChatRuntime` 装配工作区工具与估算上下文工具定义时注入 `Arc<PtyManager>`，绝不向 Agent 注册 `terminal_write_input`。
   - 扩展 `src-tauri/tests/layering.rs` 与 `src-tauri/tests/workspace_layering/support.rs` 的 `G-11` 内置工具硬编码守卫覆盖全部 9 项内置工具；同步前端策略类型、设置页权限行、设置搜索索引与双端黄金契约（`src/types/ipc-policy.ts`、`src/shared/builtin-tools.ts`、`src/features/settings/`、`src/test/fixtures/session-ipc-golden.json`、`src/test/ipc-golden-contract.test.ts`、`src-tauri/tests/ipc_contract/golden_domains.rs`）。
 - 不做：
-  - 不实现前端右栏 `@xterm/xterm` 终端界面与终端样式 Token（归属阶段 4 前端右栏终端 UI 批次，见 [执行计划](../exec-plans/active/three-column-workbench-and-pty-terminal.md)）。
+  - 不实现前端右栏 `@xterm/xterm` 终端界面与终端样式 Token（归属阶段 4 前端右栏终端 UI 批次，见 [执行计划](../exec-plans/completed/three-column-workbench-and-pty-terminal.md)）。
   - 不改造对话时间轴 `terminal-output.ts` 运行态卡片呈现与「在终端中查看/接管」交互（归属阶段 6 时间轴联动批次）。
   - 不向 Agent 注册任何自由写键（`terminal_write_input`）工具。
 
@@ -55,7 +55,7 @@ task: T-091
 | A5 | 全仓门禁（Rust fmt/clippy/prod-clippy/workspace test + 前端 lint/typecheck/test + hx check）全绿 | `python harness/bin/hx.py gate` |
 
 ## 设计要点
-- 架构依据：[ADR-0026](../architecture/adr/0026-three-column-workbench-and-pty-terminal.md) 第 4 节、[ADR-0020](../architecture/adr/0020-architecture-boundaries-and-primitives-extraction.md)、[ADR-0022](../architecture/adr/0022-terminal-shell-selection-and-syntax-scoped-approval.md)、[执行计划](../exec-plans/active/three-column-workbench-and-pty-terminal.md)。
+- 架构依据：[ADR-0026](../architecture/adr/0026-three-column-workbench-and-pty-terminal.md) 第 4 节、[ADR-0020](../architecture/adr/0020-architecture-boundaries-and-primitives-extraction.md)、[ADR-0022](../architecture/adr/0022-terminal-shell-selection-and-syntax-scoped-approval.md)、[执行计划](../exec-plans/completed/three-column-workbench-and-pty-terminal.md)。
 - 零硬编码 `cwd` 投影：`SessionApprovalHook` 与 `resolve_approval` 共享 `project_call_with_pty_cwd`，完全依赖 `ToolPolicyMetadata.command_args` 的 `optional_cwd_key` 识别需要持久 `cwd` 投影的命令工具，不引用任何工具名字面量或常量，天然通过 `G-11` 守卫。
 - 安全 `chdir` 包装：在持久 PTY 复用且需要切换目录（显式传入不同 `cwd` 或 `cwd_trust == Untrusted` 强制重置回 `workspace_root`）时，PowerShell 使用单引号字面量 `Set-Location -LiteralPath '...' -ErrorAction Stop`，POSIX shell 使用 `if cd -- '...'; then ... else false; fi`，避免子 shell 丢失持久环境并杜绝目录切换失败后在错误目录继续执行。
 - 独立模块拆分：在 `crates/tool-terminal/src/` 下拆分 `pty_exec.rs` 与 `aux_tools.rs`，控制单文件体量远低于 650 行上限并符合 `clippy::too_many_lines`。

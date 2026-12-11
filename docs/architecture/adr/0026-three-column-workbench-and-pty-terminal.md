@@ -1,11 +1,11 @@
 ---
-status: proposed
+status: accepted
 updated: 2026-12-11
 ---
 
 # ADR-0026 左中右三栏工作台、可扩展右侧面板与真 PTY 内置终端契约
 
-演进 [ADR-0006](0006-ui-design-system-and-harness.md)、[ADR-0010](0010-tauri-ipc-streaming-and-window-shell.md)、[ADR-0012](0012-builtin-tools-session-workspace-and-in-stream-approval.md)、[ADR-0015](0015-streaming-tool-output-channel.md)、[ADR-0022](0022-terminal-shell-selection-and-syntax-scoped-approval.md) 与 [ADR-0024](0024-headless-agent-runtime-and-turn-outcomes.md)；配套分阶段实施计划与愿景同步清单见 [执行计划](../../exec-plans/active/three-column-workbench-and-pty-terminal.md)。
+演进 [ADR-0006](0006-ui-design-system-and-harness.md)、[ADR-0010](0010-tauri-ipc-streaming-and-window-shell.md)、[ADR-0012](0012-builtin-tools-session-workspace-and-in-stream-approval.md)、[ADR-0015](0015-streaming-tool-output-channel.md)、[ADR-0022](0022-terminal-shell-selection-and-syntax-scoped-approval.md) 与 [ADR-0024](0024-headless-agent-runtime-and-turn-outcomes.md)；配套分阶段实施计划与愿景同步清单见 [执行计划](../../exec-plans/completed/three-column-workbench-and-pty-terminal.md)。
 
 ## 背景
 

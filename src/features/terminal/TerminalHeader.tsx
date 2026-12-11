@@ -20,19 +20,20 @@ export interface TerminalHeaderProps {
 }
 
 function TerminalStatusDot({ session }: { session: TerminalSessionDto }) {
-  if (session.commandState.kind === "running") {
-    return (
-      <span
-        aria-label="运行中"
-        className="size-1.5 shrink-0 rounded-full bg-accent dot-accent-halo animate-breathe"
-      />
-    );
-  }
+  // 待输入仅在命令运行期出现，优先级高于普通运行中呼吸点，避免运行态遮盖琥珀等待输入提示。
   if (session.awaitingInput) {
     return (
       <span
         aria-label="等待输入"
         className="size-1.5 shrink-0 rounded-full bg-warning"
+      />
+    );
+  }
+  if (session.commandState.kind === "running") {
+    return (
+      <span
+        aria-label="运行中"
+        className="size-1.5 shrink-0 rounded-full bg-accent dot-accent-halo animate-breathe"
       />
     );
   }

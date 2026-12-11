@@ -50,6 +50,7 @@ export function useTerminalSessions({
   const [statusReady, setStatusReady] = useState(false);
   const [selectedByScope, setSelectedByScope] = useState<Record<string, string>>({});
   const [clearSignals, setClearSignals] = useState<Record<string, number>>({});
+  const [focusSignals, setFocusSignals] = useState<Record<string, number>>({});
   const [creating, setCreating] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
@@ -121,6 +122,19 @@ export function useTerminalSessions({
     [scopeKey],
   );
 
+  const focusTerminal = useCallback(
+    (terminalId: string) => {
+      setSelectedByScope((prev) =>
+        prev[scopeKey] === terminalId ? prev : { ...prev, [scopeKey]: terminalId },
+      );
+      setFocusSignals((prev) => ({
+        ...prev,
+        [terminalId]: (prev[terminalId] ?? 0) + 1,
+      }));
+    },
+    [scopeKey],
+  );
+
   const createTerminalSession = useCallback(async () => {
     if (!isDesktop || creatingRef.current) return;
     creatingRef.current = true;
@@ -160,6 +174,12 @@ export function useTerminalSessions({
           applyTerminalRegistryEvent(prev, { kind: "closed", terminalId }),
         );
         setClearSignals((prev) => {
+          if (!(terminalId in prev)) return prev;
+          return Object.fromEntries(
+            Object.entries(prev).filter(([key]) => key !== terminalId),
+          );
+        });
+        setFocusSignals((prev) => {
           if (!(terminalId in prev)) return prev;
           return Object.fromEntries(
             Object.entries(prev).filter(([key]) => key !== terminalId),
@@ -245,10 +265,12 @@ export function useTerminalSessions({
     visibleTerminalIds,
     activeTerminalId,
     clearSignals,
+    focusSignals,
     creating,
     error,
     hasActivity,
     selectTerminal,
+    focusTerminal,
     createTerminalSession,
     closeTerminalSession,
     clearActiveTerminal,

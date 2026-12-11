@@ -17,6 +17,7 @@ export interface TerminalPaneState {
   visibleTerminalIds: ReadonlySet<string>;
   activeTerminalId: string | null;
   clearSignals: Readonly<Record<string, number>>;
+  focusSignals?: Readonly<Record<string, number>>;
   creating: boolean;
   error: string | null;
 }
@@ -133,6 +134,7 @@ export function TerminalPane({
               active={isForeground}
               viewportRect={isForeground ? viewportRect : null}
               clearSignal={state.clearSignals[session.terminalId] ?? 0}
+              focusSignal={state.focusSignals?.[session.terminalId] ?? 0}
               onAttach={actions.onAttach}
               onWriteInput={actions.onWriteInput}
               onResize={actions.onResize}
