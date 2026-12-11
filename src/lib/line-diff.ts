@@ -101,3 +101,273 @@ export function diffLines(before: string, after: string): DiffLine[] | null {
   }
   return result;
 }
+
+export interface InlineDiffSegment {
+  text: string;
+  changed: boolean;
+}
+
+export interface SplitDiffCell {
+  kind: DiffLineKind;
+  lineNo: number;
+  text: string;
+  inlineSegments?: readonly InlineDiffSegment[];
+}
+
+export interface SplitDiffRow {
+  left: SplitDiffCell | null;
+  right: SplitDiffCell | null;
+}
+
+export interface UnifiedDiffRow {
+  kind: DiffLineKind;
+  oldLineNo: number | null;
+  newLineNo: number | null;
+  text: string;
+  inlineSegments?: readonly InlineDiffSegment[];
+}
+
+const MAX_INLINE_LCS_TOKENS = 240;
+const INLINE_TOKEN_RE = /[A-Za-z0-9_]+|./gsu;
+
+function tokenizeInlineUnits(text: string): string[] {
+  return text.match(INLINE_TOKEN_RE) ?? [];
+}
+
+function mergeAdjacentSegments(segments: InlineDiffSegment[]): InlineDiffSegment[] {
+  const merged: InlineDiffSegment[] = [];
+  for (const seg of segments) {
+    if (seg.text.length === 0) continue;
+    const prev = merged[merged.length - 1];
+    if (prev && prev.changed === seg.changed) {
+      prev.text += seg.text;
+    } else {
+      merged.push({ text: seg.text, changed: seg.changed });
+    }
+  }
+  return merged;
+}
+
+/**
+ * 计算一对删改行之间的语义粒度行内差异：按标识符与单字符分词（不拆碎变量名），
+ * 先裁前后相同缀再对中段做受限 LCS。
+ */
+export function computeInlineCharDiff(
+  oldText: string,
+  newText: string,
+): { oldSegments: InlineDiffSegment[]; newSegments: InlineDiffSegment[] } {
+  if (oldText === newText) {
+    return {
+      oldSegments: oldText.length > 0 ? [{ text: oldText, changed: false }] : [],
+      newSegments: newText.length > 0 ? [{ text: newText, changed: false }] : [],
+    };
+  }
+
+  const a = tokenizeInlineUnits(oldText);
+  const b = tokenizeInlineUnits(newText);
+  let prefix = 0;
+  while (prefix < a.length && prefix < b.length && a[prefix] === b[prefix]) {
+    prefix += 1;
+  }
+  let suffix = 0;
+  while (
+    suffix + prefix < a.length &&
+    suffix + prefix < b.length &&
+    a[a.length - 1 - suffix] === b[b.length - 1 - suffix]
+  ) {
+    suffix += 1;
+  }
+
+  const prefixText = a.slice(0, prefix).join("");
+  const suffixText = suffix > 0 ? a.slice(a.length - suffix).join("") : "";
+  const aMid = a.slice(prefix, a.length - suffix);
+  const bMid = b.slice(prefix, b.length - suffix);
+
+  const oldSegs: InlineDiffSegment[] = [];
+  const newSegs: InlineDiffSegment[] = [];
+  if (prefixText) {
+    oldSegs.push({ text: prefixText, changed: false });
+    newSegs.push({ text: prefixText, changed: false });
+  }
+
+  if (aMid.length === 0 || bMid.length === 0 || aMid.length > MAX_INLINE_LCS_TOKENS || bMid.length > MAX_INLINE_LCS_TOKENS) {
+    if (aMid.length > 0) oldSegs.push({ text: aMid.join(""), changed: true });
+    if (bMid.length > 0) newSegs.push({ text: bMid.join(""), changed: true });
+  } else {
+    const width = bMid.length + 1;
+    const lcs = new Uint16Array((aMid.length + 1) * width);
+    for (let i = aMid.length - 1; i >= 0; i -= 1) {
+      for (let j = bMid.length - 1; j >= 0; j -= 1) {
+        lcs[i * width + j] =
+          aMid[i] === bMid[j]
+            ? (lcs[(i + 1) * width + j + 1] ?? 0) + 1
+            : Math.max(lcs[(i + 1) * width + j] ?? 0, lcs[i * width + j + 1] ?? 0);
+      }
+    }
+    let i = 0;
+    let j = 0;
+    while (i < aMid.length || j < bMid.length) {
+      const chA = aMid[i];
+      const chB = bMid[j];
+      if (chA !== undefined && chB !== undefined && chA === chB) {
+        oldSegs.push({ text: chA, changed: false });
+        newSegs.push({ text: chB, changed: false });
+        i += 1;
+        j += 1;
+      } else if (
+        chA !== undefined &&
+        (chB === undefined || (lcs[(i + 1) * width + j] ?? 0) >= (lcs[i * width + j + 1] ?? 0))
+      ) {
+        oldSegs.push({ text: chA, changed: true });
+        i += 1;
+      } else if (chB !== undefined) {
+        newSegs.push({ text: chB, changed: true });
+        j += 1;
+      }
+    }
+  }
+
+  if (suffixText) {
+    oldSegs.push({ text: suffixText, changed: false });
+    newSegs.push({ text: suffixText, changed: false });
+  }
+
+  return {
+    oldSegments: mergeAdjacentSegments(oldSegs),
+    newSegments: mergeAdjacentSegments(newSegs),
+  };
+}
+
+/**
+ * 将 Hunk 差异行配对为严格水平对齐的左右分栏 Split Diff 行模型（单侧缺行补 null 占位槽）。
+ */
+export function pairDiffLinesToSplitRows(
+  lines: readonly DiffLine[],
+  oldStart = 1,
+  newStart = 1,
+): SplitDiffRow[] {
+  const rows: SplitDiffRow[] = [];
+  let oldNo = oldStart;
+  let newNo = newStart;
+  let i = 0;
+
+  while (i < lines.length) {
+    const cur = lines[i];
+    if (!cur) break;
+    if (cur.kind === "same") {
+      rows.push({
+        left: { kind: "same", lineNo: oldNo, text: cur.text },
+        right: { kind: "same", lineNo: newNo, text: cur.text },
+      });
+      oldNo += 1;
+      newNo += 1;
+      i += 1;
+      continue;
+    }
+
+    const dels: string[] = [];
+    while (i < lines.length && lines[i]?.kind === "del") {
+      dels.push(lines[i]?.text ?? "");
+      i += 1;
+    }
+    const adds: string[] = [];
+    while (i < lines.length && lines[i]?.kind === "add") {
+      adds.push(lines[i]?.text ?? "");
+      i += 1;
+    }
+
+    const span = Math.max(dels.length, adds.length);
+    for (let k = 0; k < span; k += 1) {
+      const delText = dels[k];
+      const addText = adds[k];
+      const inlineDiff =
+        delText !== undefined && addText !== undefined
+          ? computeInlineCharDiff(delText, addText)
+          : null;
+
+      let left: SplitDiffCell | null = null;
+      if (delText !== undefined) {
+        left = inlineDiff
+          ? { kind: "del", lineNo: oldNo, text: delText, inlineSegments: inlineDiff.oldSegments }
+          : { kind: "del", lineNo: oldNo, text: delText };
+        oldNo += 1;
+      }
+
+      let right: SplitDiffCell | null = null;
+      if (addText !== undefined) {
+        right = inlineDiff
+          ? { kind: "add", lineNo: newNo, text: addText, inlineSegments: inlineDiff.newSegments }
+          : { kind: "add", lineNo: newNo, text: addText };
+        newNo += 1;
+      }
+
+      rows.push({ left, right });
+    }
+  }
+  return rows;
+}
+
+/**
+ * 为单栏 Unified Diff 附加真实旧/新双行号及成对删改的行内字符级高亮区间。
+ */
+export function annotateUnifiedDiffRows(
+  lines: readonly DiffLine[],
+  oldStart = 1,
+  newStart = 1,
+): UnifiedDiffRow[] {
+  const rows: UnifiedDiffRow[] = [];
+  let oldNo = oldStart;
+  let newNo = newStart;
+  let i = 0;
+
+  while (i < lines.length) {
+    const cur = lines[i];
+    if (!cur) break;
+    if (cur.kind === "same") {
+      rows.push({ kind: "same", oldLineNo: oldNo, newLineNo: newNo, text: cur.text });
+      oldNo += 1;
+      newNo += 1;
+      i += 1;
+      continue;
+    }
+
+    const dels: string[] = [];
+    while (i < lines.length && lines[i]?.kind === "del") {
+      dels.push(lines[i]?.text ?? "");
+      i += 1;
+    }
+    const adds: string[] = [];
+    while (i < lines.length && lines[i]?.kind === "add") {
+      adds.push(lines[i]?.text ?? "");
+      i += 1;
+    }
+
+    const pairCount = Math.min(dels.length, adds.length);
+    const pairDiffs = Array.from({ length: pairCount }, (_, idx) =>
+      computeInlineCharDiff(dels[idx] ?? "", adds[idx] ?? ""),
+    );
+
+    for (let k = 0; k < dels.length; k += 1) {
+      const delText = dels[k] ?? "";
+      const segs = pairDiffs[k]?.oldSegments;
+      rows.push(
+        segs
+          ? { kind: "del", oldLineNo: oldNo, newLineNo: null, text: delText, inlineSegments: segs }
+          : { kind: "del", oldLineNo: oldNo, newLineNo: null, text: delText },
+      );
+      oldNo += 1;
+    }
+
+    for (let k = 0; k < adds.length; k += 1) {
+      const addText = adds[k] ?? "";
+      const segs = pairDiffs[k]?.newSegments;
+      rows.push(
+        segs
+          ? { kind: "add", oldLineNo: null, newLineNo: newNo, text: addText, inlineSegments: segs }
+          : { kind: "add", oldLineNo: null, newLineNo: newNo, text: addText },
+      );
+      newNo += 1;
+    }
+  }
+  return rows;
+}

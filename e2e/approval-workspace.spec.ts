@@ -398,8 +398,8 @@ for (const scheme of DUAL_SCHEMES) {
       const editCard = transcript.locator('[data-approval-card="tu-edit"]');
       await expect(editCard).toBeVisible();
       await expect(editCard).toContainText("src/features/chat/ApprovalCard.tsx");
-      await expect(editCard.locator('[data-diff-line="del"]')).toContainText("请求列举目录");
-      await expect(editCard.locator('[data-diff-line="add"]')).toContainText("请求列出目录");
+      await expect(editCard.locator('[data-diff-line="del"]:visible')).toContainText("请求列举目录");
+      await expect(editCard.locator('[data-diff-line="add"]:visible')).toContainText("请求列出目录");
       await settleTransitions(page);
       await saveAcceptanceScreenshot(page, testInfo, `t051-approval-file-edit-${scheme}.png`);
       await editCard.getByRole("button", { name: "仅本次允许" }).click();

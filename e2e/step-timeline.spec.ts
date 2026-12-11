@@ -339,27 +339,34 @@ for (const scheme of DUAL_SCHEMES) {
       await editRow.click();
       const editDetail = page.getByRole("region", { name: "编辑 src/lib.rs 的详情" });
       await expect(editDetail).toBeVisible();
-      await expect(editDetail).toContainText("edit");
-      const diffLines = editDetail.locator("[data-diff-line]");
-      await expect(diffLines).toHaveText([
-        "  fn total(items: &[u32]) -> u32 {",
-        "-     items.iter().count() as u32",
-        "+     items.iter().sum()",
-        "  }",
-      ]);
-      await expect(editDetail).toContainText("已在 src/lib.rs 中替换 1 处匹配");
+      await expect(editDetail).not.toContainText("edit");
+      const splitLayout = editDetail.locator('[data-diff-layout="split"]');
+      const unifiedLayout = editDetail.locator('[data-diff-layout="unified"]');
+      await expect(splitLayout).toBeVisible();
+      await expect(unifiedLayout).toBeHidden();
+      await expect(splitLayout.locator(".hljs-keyword").first()).toHaveText("fn");
+      const syntaxKeywordColor = await resolveCssTokenColor(page, "--syntax-keyword", "color");
+      await expect(splitLayout.locator(".hljs-keyword").first()).toHaveCSS("color", syntaxKeywordColor);
+
       const frame = await editDetail.evaluate((el) => {
         const style = window.getComputedStyle(el);
-        return { border: style.borderTopWidth, shadow: style.boxShadow };
+        const viewport = el.querySelector("[data-diff-viewport]") as HTMLElement | null;
+        return {
+          border: style.borderTopWidth,
+          shadow: style.boxShadow,
+          horizontalOverflow: viewport ? viewport.scrollWidth - viewport.clientWidth : 0,
+        };
       });
-      expect(frame).toEqual({ border: "0px", shadow: "none" });
-      const lineBackgrounds = await diffLines.evaluateAll((els) =>
+      expect(frame).toEqual({ border: "0px", shadow: "none", horizontalOverflow: 0 });
+
+      const splitLineBackgrounds = await splitLayout.locator("[data-diff-line]").evaluateAll((els) =>
         els.map((el) => ({
           kind: (el as HTMLElement).dataset.diffLine,
           bg: window.getComputedStyle(el).backgroundColor,
         })),
       );
-      for (const item of lineBackgrounds) {
+      expect(splitLineBackgrounds).toHaveLength(6);
+      for (const item of splitLineBackgrounds) {
         if (item.kind === "same") {
           expect(item.bg).toBe("rgba(0, 0, 0, 0)");
         } else if (item.kind === "del") {
@@ -372,6 +379,52 @@ for (const scheme of DUAL_SCHEMES) {
           );
         }
       }
+
+      // 先在 auto 模式下验证视口缩窄时（@container < 640px）自动切单栏，并实测 640~671px 临界区间。
+      const diffContainer = editDetail.locator("[data-responsive-diff]");
+      const prevViewport = page.viewportSize();
+      await page.setViewportSize({ width: 680, height: 800 });
+      await expect(unifiedLayout).toBeVisible();
+      await expect(splitLayout).toBeHidden();
+
+      const narrowBox = await diffContainer.boundingBox();
+      if (narrowBox) {
+        const firstAttemptWidth = Math.round(680 - narrowBox.width + 652);
+        await page.setViewportSize({ width: firstAttemptWidth, height: 800 });
+        const firstAttemptBox = await diffContainer.boundingBox();
+        if (firstAttemptBox && (firstAttemptBox.width < 640 || firstAttemptBox.width >= 672)) {
+          await page.setViewportSize({
+            width: Math.round(firstAttemptWidth + (652 - firstAttemptBox.width)),
+            height: 800,
+          });
+        }
+        const boundaryBox = await diffContainer.boundingBox();
+        expect(boundaryBox?.width).toBeGreaterThanOrEqual(640);
+        expect(boundaryBox?.width).toBeLessThan(672);
+        await expect(splitLayout).toBeVisible();
+        await expect(unifiedLayout).toBeHidden();
+      }
+
+      // 在 640~671px 边界宽度的 auto 态首次点击开关即应立即切为单栏 Unified（无需点两次）。
+      await editDetail.locator("[data-diff-layout-toggle]").click();
+      await expect(editDetail.locator('[data-diff-layout="split"]')).toHaveCount(0);
+      const lockedUnified = editDetail.locator('[data-diff-layout="unified"]');
+      await expect(lockedUnified).toBeVisible();
+      await expect(lockedUnified.locator("[data-diff-line]")).toHaveText([
+        "  fn total(items: &[u32]) -> u32 {",
+        "-     items.iter().count() as u32",
+        "+     items.iter().sum()",
+        "  }",
+      ]);
+      await expect(lockedUnified.locator(".diff-inline-del").first()).toHaveText("count");
+      await expect(lockedUnified.locator(".diff-inline-add").first()).toHaveText("sum");
+
+      await editDetail.locator("[data-diff-layout-toggle]").click();
+      if (prevViewport) {
+        await page.setViewportSize(prevViewport);
+      }
+      await expect(editDetail.locator('[data-diff-layout="split"]')).toBeVisible();
+      await expect(editDetail).toContainText("已在 src/lib.rs 中替换 1 处匹配");
       await settleTransitions(page);
       await saveAcceptanceScreenshot(page, testInfo, `t032-edit-diff-${scheme}.png`, { fullPage: true });
 

@@ -20,6 +20,8 @@ import { asArgRecord, formatFileReadRange, parseEditOps } from "@/shared/builtin
 import type { Platform } from "@/types/ipc-common";
 import type { TimelineToolCall } from "@/types/ui-chat";
 
+import { ToolDetailFrame } from "./code-surface";
+import { ResponsiveDiffView } from "./responsive-diff-view";
 import {
   ABORTED_TOOL_TEXT,
   describeToolTarget,
@@ -28,13 +30,22 @@ import {
 } from "./step-format";
 import { parseTerminalOutput, terminalStatusLabel } from "./terminal-output";
 import {
-  BuiltinDetail,
-  DiffBlock,
   EditOpsDiff,
   GenericDetail,
   InlineTerminalDetail,
-  TextBlock,
 } from "./tool-details";
+import {
+  extractReadImage,
+  parseGrepOutput,
+  parseTerminalsOutput,
+} from "./tool-output-parsers";
+import {
+  FramedTextDetail,
+  GrepDetailView,
+  ReadDetailView,
+  TerminalsDetailView,
+  WriteDetailView,
+} from "./tool-result-views";
 
 export interface ToolPresentation {
   icon: LucideIcon;
@@ -42,8 +53,8 @@ export interface ToolPresentation {
   target: string;
   runningLabel: string;
   detail: ReactNode;
-  /** 详情容器视觉面：exec 直接使用终端色板面（零框套框），其余工具走常规浅底卡片面。 */
-  detailSurface?: "subtle" | "terminal";
+  /** 详情容器视觉面：framed 对齐固定顶栏与滚动视口，exec 使用终端色板面，通用工具保留 subtle。 */
+  detailSurface?: "subtle" | "framed" | "terminal";
   /** status 为 error 时替代出参首行的说明行；缺省表示由调用方回退为出参首行。 */
   errorNote?: string;
 }
@@ -71,10 +82,9 @@ function outputPlaceholder(call: TimelineToolCall): string {
   return "无输出";
 }
 
-function outputBlock(call: TimelineToolCall, emptyText = "无输出"): ReactNode {
-  const text = outputText(call);
-  if (text === undefined) return <TextBlock text={outputPlaceholder(call)} />;
-  return <TextBlock text={text === "" ? emptyText : text} />;
+function normalizeScopeLabel(path: string | undefined): string | undefined {
+  if (!path || path === ".") return undefined;
+  return path;
 }
 
 function joinTarget(parts: readonly (string | undefined)[]): string {
@@ -147,50 +157,36 @@ function presentRead(call: TimelineToolCall): ToolPresentation {
     action: "读取",
     target: path ? joinTarget([path, range]) : "",
     runningLabel: withSubject("正在读取", path),
-    detail: <BuiltinDetail toolName={call.toolName}>{outputBlock(call, "空文件")}</BuiltinDetail>,
+    detailSurface: "framed",
+    detail: (
+      <ReadDetailView
+        path={path}
+        raw={outputText(call)}
+        placeholder={outputPlaceholder(call)}
+        image={extractReadImage(call.output)}
+      />
+    ),
   };
-}
-
-const WRITE_PREVIEW_LINES = 40;
-
-function renderStructuredDiffBlock(displayText: string | undefined): ReactNode {
-  if (!displayText) return null;
-  const hunks = parseStructuredDiffPayload(displayText);
-  if (!hunks || hunks.length === 0) return null;
-  const flatLines = hunks.flatMap((hunk) => hunk.lines);
-  return flatLines.length > 0 ? <DiffBlock lines={flatLines} /> : null;
 }
 
 function presentWrite(call: TimelineToolCall): ToolPresentation {
   const args = argRecord(call.arguments);
   const path = stringField(args, "path");
-  const structuredDiff = renderStructuredDiffBlock(call.output?.displayText);
-  let preview: ReactNode = structuredDiff;
-  if (!preview) {
-    const content = args.content;
-    if (typeof content === "string" && content.length > 0) {
-      const lines = content.split(/\r?\n/);
-      // 结尾换行不算一行剩余内容。
-      if (lines.length > 1 && lines[lines.length - 1] === "") lines.pop();
-      const rest = lines.length - WRITE_PREVIEW_LINES;
-      preview = (
-        <>
-          <TextBlock text={lines.slice(0, WRITE_PREVIEW_LINES).join("\n")} />
-          {rest > 0 && <p className="mt-1">… 另有 {rest} 行</p>}
-        </>
-      );
-    }
-  }
+  const displayText = call.output?.displayText;
+  const hunks = displayText ? parseStructuredDiffPayload(displayText) : null;
   return {
     icon: FilePen,
     action: "写入",
     target: path ?? "",
     runningLabel: withSubject("正在写入", path),
+    detailSurface: "framed",
     detail: (
-      <BuiltinDetail toolName={call.toolName}>
-        {outputBlock(call)}
-        {preview}
-      </BuiltinDetail>
+      <WriteDetailView
+        path={path}
+        content={args.content}
+        hunks={hunks}
+        statusSummary={outputText(call) ?? outputPlaceholder(call)}
+      />
     ),
   };
 }
@@ -200,27 +196,44 @@ function presentEdit(call: TimelineToolCall): ToolPresentation {
   const path = stringField(args, "path");
   const ops = parseEditOps(args);
   const hasAllReplace = ops.some((op) => op.all);
-  let diff: ReactNode = renderStructuredDiffBlock(call.output?.displayText);
-  if (!diff && ops.length > 0) {
-    diff = <EditOpsDiff ops={ops} containerClassName="mt-2" />;
+  const statusText = outputText(call) ?? outputPlaceholder(call);
+  const displayText = call.output?.displayText;
+  const structuredHunks = displayText ? parseStructuredDiffPayload(displayText) : null;
+  const headerLabel = path ? (hasAllReplace ? `${path} · 全部替换` : path) : undefined;
+
+  let detail: ReactNode;
+  if (structuredHunks && structuredHunks.length > 0) {
+    detail = (
+      <ResponsiveDiffView
+        hunks={structuredHunks}
+        filePath={path}
+        headerLabel={headerLabel}
+        statusText={statusText || undefined}
+      />
+    );
+  } else if (ops.length > 0) {
+    detail = (
+      <EditOpsDiff
+        ops={ops}
+        filePath={path}
+        headerLabel={headerLabel}
+        statusText={statusText || undefined}
+        framed
+        showHeader
+      />
+    );
+  } else {
+    detail = <FramedTextDetail text={statusText || "无输出"} headerLabel={headerLabel} />;
   }
+
   return {
     icon: FilePen,
     action: "编辑",
     target: path ? joinTarget([path, hasAllReplace ? "全部替换" : undefined]) : "",
     runningLabel: withSubject("正在编辑", path),
-    detail: (
-      <BuiltinDetail toolName={call.toolName}>
-        {diff}
-        {outputBlock(call)}
-      </BuiltinDetail>
-    ),
+    detailSurface: "framed",
+    detail,
   };
-}
-
-function normalizeScopeLabel(path: string | undefined): string | undefined {
-  if (!path || path === ".") return undefined;
-  return path;
 }
 
 function presentGrep(call: TimelineToolCall): ToolPresentation {
@@ -228,25 +241,55 @@ function presentGrep(call: TimelineToolCall): ToolPresentation {
   const pattern = stringField(args, "pattern");
   const path = normalizeScopeLabel(stringField(args, "path"));
   const glob = stringField(args, "glob");
+  const literal = args.literal === true;
+  const ignoreCase = args.ignore_case === true;
   const target = joinTarget([pattern ? `/${pattern}/` : undefined, path, glob]);
+  const raw = outputText(call);
+
+  const detail =
+    raw === undefined || call.status === "error" || call.output?.isError ? (
+      <FramedTextDetail
+        text={raw ?? outputPlaceholder(call)}
+        headerLabel={target || "搜索结果"}
+        copyText={raw}
+      />
+    ) : (
+      <GrepDetailView
+        parsed={parseGrepOutput(raw)}
+        raw={raw}
+        headerLabel={target || "搜索结果"}
+        pattern={pattern}
+        literal={literal}
+        ignoreCase={ignoreCase}
+      />
+    );
+
   return {
     icon: Search,
     action: "搜索",
     target,
     runningLabel: withSubject("正在搜索", pattern ?? path),
-    detail: <BuiltinDetail toolName={call.toolName}>{outputBlock(call)}</BuiltinDetail>,
+    detailSurface: "framed",
+    detail,
   };
 }
 
 function presentFind(call: TimelineToolCall): ToolPresentation {
   const rawRecord = asArgRecord(call.arguments);
+  const raw = outputText(call);
   if (!rawRecord) {
     return {
       icon: FolderOpen,
       action: "列出",
       target: "",
       runningLabel: "正在列出",
-      detail: <BuiltinDetail toolName={call.toolName}>{outputBlock(call)}</BuiltinDetail>,
+      detailSurface: "framed",
+      detail: (
+        <FramedTextDetail
+          text={raw === undefined ? outputPlaceholder(call) : raw || "无输出"}
+          copyText={raw || undefined}
+        />
+      ),
     };
   }
   const rawPath = stringField(rawRecord, "path");
@@ -256,12 +299,22 @@ function presentFind(call: TimelineToolCall): ToolPresentation {
     rawPath === "." || (!rawPath && !pattern && !hasInvalidPattern)
       ? "工作区根目录"
       : normalizeScopeLabel(rawPath);
+  const target = joinTarget([scope, pattern]);
+  const detailText = raw === undefined ? outputPlaceholder(call) : raw === "" ? "无输出" : raw;
+
   return {
     icon: FolderOpen,
     action: pattern ? "查找" : "列出",
-    target: joinTarget([scope, pattern]),
+    target,
     runningLabel: withSubject(pattern ? "正在查找" : "正在列出", pattern ?? scope),
-    detail: <BuiltinDetail toolName={call.toolName}>{outputBlock(call)}</BuiltinDetail>,
+    detailSurface: "framed",
+    detail: (
+      <ToolDetailFrame headerLabel={target || "工作区目录"} copyText={raw || undefined}>
+        <pre className="whitespace-pre-wrap wrap-anywhere px-3 py-2 font-mono text-code text-fg">
+          {detailText}
+        </pre>
+      </ToolDetailFrame>
+    ),
   };
 }
 
@@ -332,13 +385,25 @@ function presentExec(call: TimelineToolCall, options?: PresentToolOptions): Tool
 function presentTerminals(call: TimelineToolCall): ToolPresentation {
   const args = argRecord(call.arguments);
   const tid = stringField(args, "id");
+  const raw = outputText(call);
+  const detail =
+    raw === undefined ? (
+      <FramedTextDetail
+        text={outputPlaceholder(call)}
+        headerLabel={tid ? `终端 ${tid}` : "用户终端列表"}
+      />
+    ) : (
+      <TerminalsDetailView parsed={parseTerminalsOutput(raw, Boolean(tid))} raw={raw} tid={tid} />
+    );
+
   if (tid) {
     return {
       icon: Terminal,
       action: "读取终端",
       target: tid,
       runningLabel: withSubject("正在读取终端", tid),
-      detail: <BuiltinDetail toolName={call.toolName}>{outputBlock(call)}</BuiltinDetail>,
+      detailSurface: "framed",
+      detail,
     };
   }
   return {
@@ -346,7 +411,8 @@ function presentTerminals(call: TimelineToolCall): ToolPresentation {
     action: "查看终端",
     target: "",
     runningLabel: "正在查看终端",
-    detail: <BuiltinDetail toolName={call.toolName}>{outputBlock(call)}</BuiltinDetail>,
+    detailSurface: "framed",
+    detail,
   };
 }
 
