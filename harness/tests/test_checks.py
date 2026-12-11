@@ -910,12 +910,41 @@ class AgentsTest(unittest.TestCase):
             self.assertTrue((repo / ".claude" / "agents" / "planner.md").is_file())
             self.assertEqual((repo / ".claude" / "agents" / "planner.md").read_bytes(), b"a\nb\n")
 
-    def test_writers_include_multi_replace_tool(self):
+    def test_agy_roles_use_current_runtime_tools_and_readonly_roles_omit_writers(self):
         roles = core.read_json(ROOT / "harness" / "agents" / "roles.json")
-        self.assertIn("multi_replace_file_content", roles["planner"]["agy"]["tools"])
-        self.assertIn("multi_replace_file_content", read(".agents/agents/planner.md"))
+        legacy_tools = {
+            "view_file",
+            "write_to_file",
+            "replace_file_content",
+            "multi_replace_file_content",
+            "grep_search",
+            "find_by_name",
+            "list_dir",
+            "read_url_content",
+        }
+        write_tools = {"write_file", "edit_file", "write_to_file", "replace_file_content", "multi_replace_file_content"}
+
+        self.assertEqual(
+            set(roles["planner"]["agy"]["tools"]),
+            {"read_file", "write_file", "edit_file", "run_command", "search_web"},
+        )
+        self.assertEqual(roles["explorer"]["agy"]["tools"], ["read_file"])
+        self.assertEqual(set(roles["reviewer"]["agy"]["tools"]), {"read_file", "run_command"})
+
         for name in ("explorer", "reviewer"):
-            self.assertNotIn("multi_replace_file_content", roles[name]["agy"]["tools"], name)
+            self.assertTrue(write_tools.isdisjoint(roles[name]["agy"]["tools"]), name)
+        self.assertNotIn("run_command", roles["explorer"]["agy"]["tools"])
+
+        for name in ("planner", "explorer", "reviewer"):
+            agy_tools = roles[name]["agy"]["tools"]
+            self.assertTrue(legacy_tools.isdisjoint(agy_tools), (name, agy_tools))
+            agent_text = read(f".agents/agents/{name}.md").replace("\r\n", "\n")
+            frontmatter = agent_text[:agent_text.index("\n---\n", 4)]
+            for tool in agy_tools:
+                self.assertIn(f"  - {tool}", frontmatter, (name, tool))
+            banned_in_md = legacy_tools | (write_tools if name in ("explorer", "reviewer") else set())
+            for banned in banned_in_md:
+                self.assertNotIn(f"  - {banned}", frontmatter, (name, banned))
 
     def test_review_schema_supports_static_review(self):
         schema = core.read_json(ROOT / "harness" / "templates" / "review-schema.json")

@@ -2,10 +2,7 @@
 name: reviewer
 description: "独立审查员：门禁全绿后按风险等级调用（low 免审；medium/非放宽 harness 首轮 1 次，仅 blocker 复审至最多 2 轮；high 与放宽类 harness 最多 2 轮），静态审查分支 diff 寻找可复现的正确性、安全或契约缺陷并标出门禁缺口。不运行构建和测试，不改文件，按 schema 输出结构化审查结果。"
 tools:
-  - view_file
-  - grep_search
-  - find_by_name
-  - list_dir
+  - read_file
   - run_command
 model: pro
 subagent: true
