@@ -210,8 +210,10 @@ function presentTerminalExec(
   const liveTerminal = resolveLiveTerminal(boundTerminalId, terminalLink);
   const onOpenTerminal = terminalLink?.onOpenTerminal;
 
+  const isCallActiveInTerminal =
+    call.status === "running" || (isRunningInBackground && Boolean(liveTerminal?.running));
   let terminalBanner: ToolTerminalBanner | undefined;
-  if (liveTerminal && onOpenTerminal) {
+  if (liveTerminal && onOpenTerminal && isCallActiveInTerminal) {
     if (liveTerminal.awaitingInput) {
       terminalBanner = { kind: "awaiting_input", terminalId: liveTerminal.terminalId };
     } else if (isRunningInBackground && liveTerminal.running) {
@@ -222,7 +224,6 @@ function presentTerminalExec(
     liveTerminal && onOpenTerminal && !terminalBanner ? (
       <TerminalLinkButton
         terminalId={liveTerminal.terminalId}
-        awaitingInput={liveTerminal.awaitingInput}
         onOpenTerminal={onOpenTerminal}
       />
     ) : undefined;
@@ -296,7 +297,6 @@ function presentTerminalRead(
     liveTerminal && terminalLink?.onOpenTerminal ? (
       <TerminalLinkButton
         terminalId={liveTerminal.terminalId}
-        awaitingInput={liveTerminal.awaitingInput}
         onOpenTerminal={terminalLink.onOpenTerminal}
       />
     ) : undefined;
@@ -325,7 +325,6 @@ function presentTerminalInterrupt(
     liveTerminal && terminalLink?.onOpenTerminal ? (
       <TerminalLinkButton
         terminalId={liveTerminal.terminalId}
-        awaitingInput={liveTerminal.awaitingInput}
         onOpenTerminal={terminalLink.onOpenTerminal}
       />
     ) : undefined;

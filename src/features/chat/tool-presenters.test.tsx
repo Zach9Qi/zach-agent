@@ -464,6 +464,29 @@ describe("presentTool 展开区（详情）", () => {
     expect(screen.queryByRole("button", { name: /终端/ })).not.toBeInTheDocument();
     unmountWait();
 
+    // 3b. 多步复用同一持久 PTY 时，历史已完成/失败/中止的前台命令绝不误报等待输入横幅，仅留中性「在终端中查看」
+    for (const finishedReuse of [
+      {
+        ...call("terminal_exec", { command: "git status" }, { output: "exit_code: 0\nstdout:\nok" }),
+        terminalId: "term_wait",
+      },
+      {
+        ...call("terminal_exec", { command: "false" }, { output: "exit_code: 1", isError: true }),
+        terminalId: "term_wait",
+      },
+      {
+        ...call("terminal_exec", { command: "sleep 30" }, { status: "cancelled" }),
+        terminalId: "term_wait",
+      },
+    ]) {
+      const reusedPres = presentTool(finishedReuse, link);
+      expect(reusedPres.terminalBanner).toBeUndefined();
+      const { unmount } = render(<section aria-label="详情">{reusedPres.detail}</section>);
+      expect(screen.getByRole("button", { name: "在终端中查看" })).toBeInTheDocument();
+      expect(screen.queryByRole("button", { name: "接管终端" })).not.toBeInTheDocument();
+      unmount();
+    }
+
     // 4. 目标终端已关闭（不在 terminalsById）：零死按钮与零横幅
     const closedCall: TimelineToolCall = {
       ...call("terminal_exec", { command: "echo done" }, { output: "exit_code: 0" }),

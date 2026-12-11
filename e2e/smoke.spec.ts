@@ -1180,6 +1180,9 @@ for (const scheme of DUAL_SCHEMES) {
       await expect(pane.locator('[data-terminal-viewport="term-bg-1"] .xterm')).toContainText(
         "VITE v6.0",
       );
+      await expect(
+        pane.locator('[data-terminal-viewport="term-bg-1"] textarea.xterm-helper-textarea'),
+      ).toBeFocused();
 
       // 3. 先收起右栏，再发起新轮次并推送 tool_call_started -> tool_terminal_bound -> tool_output_delta。
       await pane.getByRole("button", { name: "收起右侧面板" }).click();
@@ -1269,10 +1272,26 @@ for (const scheme of DUAL_SCHEMES) {
       await expect(pane.locator('[data-terminal-viewport="term-live-1"] .xterm')).toContainText(
         "Continue? [y/N]",
       );
+      await expect(
+        pane.locator('[data-terminal-viewport="term-live-1"] textarea.xterm-helper-textarea'),
+      ).toBeFocused();
 
       await assertNoWorkbenchHorizontalOverflow(page, { expectWindowsCloseFlush: true });
       await settleTransitions(page);
       await saveAcceptanceScreenshot(page, testInfo, `t092-timeline-terminal-link-1280-${scheme}.png`);
+
+      // 5. < 1080px 窄屏下通过时间轴「接管终端」展开右栏：自动收折左栏、聚焦 xterm 且整窗零溢出。
+      await pane.getByRole("button", { name: "收起右侧面板" }).click();
+      await expect(pane).toHaveCount(0);
+      await page.setViewportSize({ width: 980, height: 720 });
+      await expect(getSidebar(page)).toBeVisible();
+      await awaitingPrompt.getByRole("button", { name: "接管终端" }).click();
+      await expect(pane).toBeVisible();
+      await expect(getSidebar(page)).toHaveCount(0);
+      await expect(
+        pane.locator('[data-terminal-viewport="term-live-1"] textarea.xterm-helper-textarea'),
+      ).toBeFocused();
+      await assertNoWorkbenchHorizontalOverflow(page, { expectWindowsCloseFlush: true });
 
       await finishMockRun(page, "run-live-link", "completed");
       expectNoRuntimeErrors(errors);

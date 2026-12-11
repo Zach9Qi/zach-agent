@@ -251,12 +251,15 @@ export function XtermViewport({
     termRef.current?.clear();
   }, [clearSignal]);
 
-  // 时间轴「在终端中查看/接管」触发的显式聚焦：仅当本标签切到前台后执行一次 focus，便于人类直接键入。
+  // 时间轴「在终端中查看/接管」触发的显式聚焦：仅当本标签切到前台后执行一次 focus，便于人类直接键入；
+  // lastFocusRef 在 rAF 真正执行聚焦时更新，避免 StrictMode 首次清理取消 rAF 后吞掉聚焦信号。
   useEffect(() => {
     if (!active || focusSignal <= lastFocusRef.current) return;
-    lastFocusRef.current = focusSignal;
     const rafId = window.requestAnimationFrame(() => {
-      termRef.current?.focus();
+      const term = termRef.current;
+      if (!term) return;
+      lastFocusRef.current = focusSignal;
+      term.focus();
     });
     return () => {
       window.cancelAnimationFrame(rafId);
