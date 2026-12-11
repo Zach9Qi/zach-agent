@@ -996,6 +996,7 @@ describe("App 对样板页的引用方式", () => {
 
   it("不静态 import 样板页模块", () => {
     expect(source).not.toMatch(/^\s*import\s[^;]*["']@\/dev\/design-specimen/m);
+    expect(source).not.toMatch(/^\s*import\s[^;]*["']@\/dev\/right-pane-preview/m);
   });
 
   it("只在 import.meta.env.DEV 为真的分支里用 lazy 动态 import", () => {
@@ -1003,5 +1004,86 @@ describe("App 对样板页的引用方式", () => {
       /import\.meta\.env\.DEV\s*\?\s*lazy\(\s*\(\)\s*=>\s*import\(\s*["']@\/dev\/design-specimen\//,
     );
     expect(source.match(/@\/dev\/design-specimen/g)).toHaveLength(1);
+    expect(source).toMatch(
+      /import\.meta\.env\.DEV\s*\?\s*lazy\(\s*\(\)\s*=>\s*import\(\s*["']@\/dev\/right-pane-preview\//,
+    );
+    expect(source.match(/@\/dev\/right-pane-preview/g)).toHaveLength(1);
+  });
+});
+
+describe("T-087 三栏工作台右栏开关、1080px 双向互斥与设置页保活", () => {
+  const initialInnerWidth = window.innerWidth;
+
+  function setWindowWidth(width: number) {
+    Object.defineProperty(window, "innerWidth", { value: width, configurable: true });
+  }
+
+  afterEach(() => {
+    setWindowWidth(initialInnerWidth);
+  });
+
+  it("默认路径无注册右栏模块时不露空壳按钮，按 Ctrl+J 不展开且不污染 localStorage", async () => {
+    setWindowWidth(1280);
+    setupDesktopMock({ platform: "windows", apiKeyConfigured: true });
+    render(<App />);
+    await screen.findByRole("heading", { level: 1, name: "开始新对话" });
+
+    expect(screen.queryByRole("button", { name: /右侧面板/ })).toBeNull();
+    act(() => {
+      window.dispatchEvent(new KeyboardEvent("keydown", { key: "j", ctrlKey: true, bubbles: true }));
+    });
+    expect(document.querySelector("[data-right-pane]")).toBeNull();
+    expect(window.localStorage.length).toBe(0);
+  });
+
+  it("支持 Ctrl/Cmd+J 开关、1080px 双向窄屏互斥及设置页往返保活", async () => {
+    const user = userEvent.setup();
+    setWindowWidth(1280);
+    window.history.replaceState(null, "", "/?rightPanePreview=1");
+    setupDesktopMock({ platform: "windows", apiKeyConfigured: true });
+    render(<App />);
+    await screen.findByRole("heading", { level: 1, name: "开始新对话" });
+
+    // 冷启动默认收起，宽屏按 Ctrl+J 展开并保留左栏（三栏并存）。
+    expect(screen.queryByRole("complementary", { name: "右侧工作面板" })).toBeNull();
+    act(() => {
+      window.dispatchEvent(new KeyboardEvent("keydown", { key: "j", ctrlKey: true, bubbles: true }));
+    });
+    const pane = await screen.findByRole("complementary", { name: "右侧工作面板" });
+    expect(pane).toBeVisible();
+    expect(screen.getByRole("navigation", { name: "侧栏" })).toBeVisible();
+
+    // 在右栏输入内容后切入设置页：设置页内 Ctrl+J 不误触发，返回对话后右栏仍展开且状态完整保留。
+    const previewInput = await screen.findByLabelText("终端保活校验输入");
+    await user.type(previewInput, "保持终端会话状态");
+    await user.click(screen.getByRole("button", { name: "设置" }));
+    await screen.findByRole("navigation", { name: "设置导航" });
+    expect(screen.queryByRole("complementary", { name: "右侧工作面板" })).toBeNull();
+
+    act(() => {
+      window.dispatchEvent(new KeyboardEvent("keydown", { key: "j", ctrlKey: true, bubbles: true }));
+    });
+    await user.click(screen.getByRole("button", { name: "返回对话" }));
+    expect(screen.getByRole("complementary", { name: "右侧工作面板" })).toBeVisible();
+    expect(screen.getByLabelText("终端保活校验输入")).toHaveValue("保持终端会话状态");
+
+    // 规则 ②：右栏已展开时窗口缩窄跨过 1080px 自动收折左栏。
+    act(() => {
+      setWindowWidth(1000);
+      window.dispatchEvent(new Event("resize"));
+    });
+    expect(screen.queryByRole("navigation", { name: "侧栏" })).toBeNull();
+    expect(screen.getByRole("complementary", { name: "右侧工作面板" })).toBeVisible();
+
+    // 规则 ③：窄屏且右栏展开态下点击「展开侧栏」自动互斥收起右栏。
+    await user.click(screen.getByRole("button", { name: "展开侧栏" }));
+    expect(screen.getByRole("navigation", { name: "侧栏" })).toBeVisible();
+    expect(screen.queryByRole("complementary", { name: "右侧工作面板" })).toBeNull();
+
+    // 规则 ①：窄屏下手动展开右栏自动收折左栏，且原预览输入状态仍保持挂载。
+    await user.click(screen.getByRole("button", { name: "展开右侧面板" }));
+    expect(screen.queryByRole("navigation", { name: "侧栏" })).toBeNull();
+    expect(screen.getByRole("complementary", { name: "右侧工作面板" })).toBeVisible();
+    expect(screen.getByLabelText("终端保活校验输入")).toHaveValue("保持终端会话状态");
   });
 });

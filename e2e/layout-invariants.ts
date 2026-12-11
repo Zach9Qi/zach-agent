@@ -111,3 +111,53 @@ export async function assertSidebarWidth(nav: Locator, expectedWidthPx = 248): P
   expect(Math.abs(width - expectedWidthPx)).toBeLessThanOrEqual(1);
   return width;
 }
+
+export interface WorkbenchOverflowMetrics {
+  documentOverflow: number;
+  sheetOverflow: number;
+  chatOverflow: number;
+  closeTop: number | null;
+  closeRightGap: number | null;
+}
+
+/** 测量整窗、可见主工作面与中栏滚动容器的横向溢出及 Windows 关闭键贴角几何（ADR-0026）。 */
+export async function measureWorkbenchOverflow(page: Page): Promise<WorkbenchOverflowMetrics> {
+  return page.evaluate(() => {
+    const doc = document.documentElement;
+    const sheets = [...document.querySelectorAll("[data-canvas-sheet]")].filter((el) => {
+      const rect = el.getBoundingClientRect();
+      return rect.width > 0 && rect.height > 0;
+    });
+    const sheet = sheets[0];
+    if (!sheet) {
+      throw new Error("未找到可见的 [data-canvas-sheet]");
+    }
+    const scroller = sheet.querySelector("[data-canvas-scroll]");
+    const closeBtn = sheet.querySelector('button[aria-label="关闭"]');
+    const closeRect = closeBtn?.getBoundingClientRect();
+    return {
+      documentOverflow: doc.scrollWidth - doc.clientWidth,
+      sheetOverflow: sheet.scrollWidth - sheet.clientWidth,
+      chatOverflow: scroller ? scroller.scrollWidth - scroller.clientWidth : 0,
+      closeTop: closeRect ? closeRect.top : null,
+      closeRightGap: closeRect ? window.innerWidth - closeRect.right : null,
+    };
+  });
+}
+
+export async function assertNoWorkbenchHorizontalOverflow(
+  page: Page,
+  options?: { expectWindowsCloseFlush?: boolean },
+): Promise<WorkbenchOverflowMetrics> {
+  const metrics = await measureWorkbenchOverflow(page);
+  expect(metrics.documentOverflow).toBeLessThanOrEqual(1);
+  expect(metrics.sheetOverflow).toBeLessThanOrEqual(1);
+  expect(metrics.chatOverflow).toBeLessThanOrEqual(1);
+  if (options?.expectWindowsCloseFlush) {
+    expect(metrics.closeTop).not.toBeNull();
+    expect(metrics.closeRightGap).not.toBeNull();
+    expect(metrics.closeTop ?? 999).toBeLessThanOrEqual(0.5);
+    expect(metrics.closeRightGap ?? 999).toBeLessThanOrEqual(0.5);
+  }
+  return metrics;
+}

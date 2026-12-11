@@ -286,6 +286,43 @@ describe("TitleBar 跨平台顶栏", () => {
     expect(screen.queryByRole("button", { name: "最大化" })).not.toBeInTheDocument();
     expect(screen.queryByRole("button", { name: "关闭" })).not.toBeInTheDocument();
   });
+
+  it("T-087 rightPaneToggle 仅在传入时渲染，位于三键之前并按平台展示快捷键提示与活跃指示点", async () => {
+    const onToggle = vi.fn();
+    const { rerender } = render(<TitleBar title="新对话" platform="windows" isDesktop />);
+    expect(screen.queryByRole("button", { name: /右侧面板/ })).not.toBeInTheDocument();
+
+    rerender(
+      <TitleBar
+        title="新对话"
+        platform="windows"
+        isDesktop
+        rightPaneToggle={{ open: false, hasActivity: true, onToggle }}
+      />,
+    );
+    const toggleBtn = screen.getByRole("button", { name: "展开右侧面板" });
+    const minBtn = screen.getByRole("button", { name: "最小化" });
+    expect(toggleBtn).toHaveAttribute("aria-expanded", "false");
+    expect(toggleBtn).toHaveAttribute("title", "展开右侧面板 (Ctrl+J)");
+    expect(toggleBtn.compareDocumentPosition(minBtn) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(within(toggleBtn).getByLabelText("右侧面板有活跃任务")).toBeInTheDocument();
+
+    await userEvent.click(toggleBtn);
+    expect(onToggle).toHaveBeenCalledOnce();
+
+    rerender(
+      <TitleBar
+        title="新对话"
+        platform="macos"
+        isDesktop
+        rightPaneToggle={{ open: true, onToggle }}
+      />,
+    );
+    const closeToggle = screen.getByRole("button", { name: "收起右侧面板" });
+    expect(closeToggle).toHaveAttribute("aria-expanded", "true");
+    expect(closeToggle).toHaveAttribute("title", "收起右侧面板 (⌘J)");
+    expect(within(closeToggle).queryByLabelText("右侧面板有活跃任务")).toBeNull();
+  });
 });
 
 describe("groupSessionsByDate 本地日期分组", () => {
