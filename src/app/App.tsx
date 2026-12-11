@@ -6,6 +6,8 @@ import { ChatWorkspace } from "@/features/chat/ChatWorkspace";
 import { RewindConfirmDialog } from "@/features/chat/RewindConfirmDialog";
 import { RightPane, type RightPaneModuleDescriptor } from "@/features/right-pane/RightPane";
 import { SettingsView } from "@/features/settings/SettingsView";
+import { TerminalHeader } from "@/features/terminal/TerminalHeader";
+import { TerminalPane } from "@/features/terminal/TerminalPane";
 import { Sidebar } from "@/features/window-chrome/Sidebar";
 import { TitleBar } from "@/features/window-chrome/TitleBar";
 import { cn } from "@/lib/cn";
@@ -45,6 +47,8 @@ function readDevRightPanePreviewIds(): readonly RightPaneModuleId[] {
   return [];
 }
 
+const PRODUCTION_RIGHT_PANE_MODULE_IDS: readonly RightPaneModuleId[] = ["terminal"];
+
 const PREVIEW_MODULE_LABELS: Record<RightPaneModuleId, string> = {
   terminal: "终端",
   browser: "浏览器",
@@ -52,24 +56,11 @@ const PREVIEW_MODULE_LABELS: Record<RightPaneModuleId, string> = {
 };
 
 function WorkbenchShell() {
-  const rightPaneModules = useMemo<RightPaneModuleDescriptor[]>(() => {
-    const Preview = RightPanePreviewContent;
-    if (!Preview) return [];
-    return readDevRightPanePreviewIds().map((id) => ({
-      id,
-      label: PREVIEW_MODULE_LABELS[id],
-      renderContent: ({ active, viewportRect }) => (
-        <Suspense fallback={null}>
-          <Preview moduleId={id} active={active} viewportRect={viewportRect} />
-        </Suspense>
-      ),
-    }));
-  }, []);
-
-  const rightPaneModuleIds = useMemo(
-    () => rightPaneModules.map((mod) => mod.id),
-    [rightPaneModules],
-  );
+  const devPreviewIds = useMemo(() => readDevRightPanePreviewIds(), []);
+  const isDevRightPanePreview = RightPanePreviewContent !== null && devPreviewIds.length > 0;
+  const rightPaneModuleIds = isDevRightPanePreview
+    ? devPreviewIds
+    : PRODUCTION_RIGHT_PANE_MODULE_IDS;
 
   const {
     isDesktop,
@@ -84,6 +75,7 @@ function WorkbenchShell() {
     pinChatToBottom,
     windowMaximized,
     rightPane,
+    terminals,
     runtime,
     chatSessions,
     workspace,
@@ -104,7 +96,125 @@ function WorkbenchShell() {
     handleComposerSubmit,
     handleDismissCompactionNotice,
     handleSelectModelWithContextRefresh,
-  } = useWorkbenchController(rightPaneModuleIds);
+  } = useWorkbenchController(rightPaneModuleIds, isDevRightPanePreview);
+
+  const {
+    allTerminals,
+    visibleTerminals,
+    visibleTerminalIds,
+    activeTerminalId,
+    clearSignals,
+    creating: terminalCreating,
+    error: terminalError,
+    hasActivity: terminalHasActivity,
+    selectTerminal,
+    createTerminalSession,
+    closeTerminalSession,
+    clearActiveTerminal,
+    refreshTerminals,
+    dismissError: dismissTerminalError,
+    reportViewportError,
+    handleAttach,
+    handleWriteInput,
+    handleResize,
+  } = terminals;
+
+  const terminalPaneState = useMemo(
+    () => ({
+      allTerminals,
+      visibleTerminalIds,
+      activeTerminalId,
+      clearSignals,
+      creating: terminalCreating,
+      error: terminalError,
+    }),
+    [
+      activeTerminalId,
+      allTerminals,
+      clearSignals,
+      terminalCreating,
+      terminalError,
+      visibleTerminalIds,
+    ],
+  );
+
+  const terminalPaneActions = useMemo(
+    () => ({
+      onCreate: () => void createTerminalSession(),
+      onDismissError: dismissTerminalError,
+      onRefresh: () => void refreshTerminals(),
+      onAttach: handleAttach,
+      onWriteInput: handleWriteInput,
+      onResize: handleResize,
+      onViewportError: reportViewportError,
+    }),
+    [
+      createTerminalSession,
+      dismissTerminalError,
+      handleAttach,
+      handleResize,
+      handleWriteInput,
+      refreshTerminals,
+      reportViewportError,
+    ],
+  );
+
+  const rightPaneModules = useMemo<RightPaneModuleDescriptor[]>(() => {
+    const Preview = RightPanePreviewContent;
+    if (Preview && isDevRightPanePreview) {
+      return devPreviewIds.map((id) => ({
+        id,
+        label: PREVIEW_MODULE_LABELS[id],
+        renderContent: ({ active, viewportRect }) => (
+          <Suspense fallback={null}>
+            <Preview moduleId={id} active={active} viewportRect={viewportRect} />
+          </Suspense>
+        ),
+      }));
+    }
+    return [
+      {
+        id: "terminal",
+        label: "终端",
+        headerContent: (
+          <TerminalHeader
+            isDesktop={isDesktop}
+            terminals={visibleTerminals}
+            activeTerminalId={activeTerminalId}
+            creating={terminalCreating}
+            onSelect={selectTerminal}
+            onCreate={() => void createTerminalSession()}
+            onClear={clearActiveTerminal}
+            onClose={(id) => void closeTerminalSession(id)}
+          />
+        ),
+        renderContent: ({ active, viewportRect }) => (
+          <TerminalPane
+            isDesktop={isDesktop}
+            platform={runtime.effectivePlatform}
+            active={active}
+            viewportRect={viewportRect}
+            state={terminalPaneState}
+            actions={terminalPaneActions}
+          />
+        ),
+      },
+    ];
+  }, [
+    activeTerminalId,
+    clearActiveTerminal,
+    closeTerminalSession,
+    createTerminalSession,
+    devPreviewIds,
+    isDesktop,
+    isDevRightPanePreview,
+    runtime.effectivePlatform,
+    selectTerminal,
+    terminalCreating,
+    terminalPaneActions,
+    terminalPaneState,
+    visibleTerminals,
+  ]);
 
   const isSettings = view === "settings";
 
@@ -123,6 +233,7 @@ function WorkbenchShell() {
     ? {
         open: rightPane.open,
         onToggle: rightPane.toggle,
+        hasActivity: !isDevRightPanePreview && terminalHasActivity,
       }
     : undefined;
 

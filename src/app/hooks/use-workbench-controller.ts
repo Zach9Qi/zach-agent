@@ -9,15 +9,6 @@ import {
   type ThemePreference,
 } from "@/lib/theme";
 import { useStickToBottom } from "@/lib/ui/use-stick-to-bottom";
-import {
-  attachTerminal,
-  closeTerminal,
-  createTerminal,
-  listTerminalSessions,
-  resizeTerminal,
-  watchTerminalStatus,
-  writeTerminalInput,
-} from "@/services/terminal";
 import { isTauriDesktop } from "@/services/window";
 import type { SessionSummaryDto } from "@/types/ipc-chat";
 import type { RightPaneModuleId, SettingsTabId, WorkbenchView } from "@/types/ui-navigation";
@@ -30,13 +21,17 @@ import { useSessionApprovals } from "./use-session-approvals";
 import { useSessionCompaction } from "./use-session-compaction";
 import { useSessionRewind } from "./use-session-rewind";
 import { useSessionWorkspace } from "./use-session-workspace";
+import { useTerminalSessions } from "./use-terminal-sessions";
 import { createWorkbenchCoordinator } from "./workbench-coordinator";
 
 /**
  * 顶层工作台编排控制器：
- * 持有单一稳定 WorkbenchCoordinator 实例，并按最小权限窄端口组装会话、流式运行、工作区、审批、回退、压缩、右栏与设置 8 个领域 hook。
+ * 持有单一稳定 WorkbenchCoordinator 实例，并按最小权限窄端口组装会话、流式运行、工作区、审批、回退、压缩、右栏、终端与设置 9 个领域 hook。
  */
-export function useWorkbenchController(rightPaneModuleIds: readonly RightPaneModuleId[] = []) {
+export function useWorkbenchController(
+  rightPaneModuleIds: readonly RightPaneModuleId[] = [],
+  devRightPanePreview = false,
+) {
   const [isDesktop] = useState<boolean>(() => isTauriDesktop());
   const [theme, setTheme] = useState<ThemePreference>(() => readThemePreference());
   const [view, setView] = useState<WorkbenchView>("chat");
@@ -90,6 +85,13 @@ export function useWorkbenchController(rightPaneModuleIds: readonly RightPaneMod
     sidebarCollapsed,
     setSidebarCollapsed,
     shortcutDisabled: rewind.preview !== null,
+  });
+  const terminals = useTerminalSessions({
+    isDesktop,
+    activeSessionId: chatSessions.activeSessionId,
+    currentWorkspaceRoot: workspace.currentWorkspaceRoot,
+    terminalPaneForeground:
+      !devRightPanePreview && rightPane.open && rightPane.activeModuleId === "terminal",
   });
 
   // 对话流贴底跟随：切换会话或进入新的空白会话时重新贴底。
@@ -225,20 +227,6 @@ export function useWorkbenchController(rightPaneModuleIds: readonly RightPaneMod
     }
   }
 
-  // T-089 契约批次预挂 7 项终端 IPC 服务封装，零挂载副作用，供阶段 4 右栏内置终端 UI 直接消费。
-  const terminalActions = useMemo(
-    () => ({
-      create: createTerminal,
-      attach: attachTerminal,
-      watchStatus: watchTerminalStatus,
-      writeInput: writeTerminalInput,
-      resize: resizeTerminal,
-      close: closeTerminal,
-      listSessions: listTerminalSessions,
-    }),
-    [],
-  );
-
   return {
     isDesktop,
     theme,
@@ -252,7 +240,7 @@ export function useWorkbenchController(rightPaneModuleIds: readonly RightPaneMod
     pinChatToBottom,
     windowMaximized,
     rightPane,
-    terminalActions,
+    terminals,
     runtime,
     chatSessions,
     workspace,

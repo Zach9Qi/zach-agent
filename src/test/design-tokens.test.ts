@@ -512,3 +512,47 @@ describe("Scales.tsx 色卡与 styles.css @theme 同步", () => {
     expect(missingSwatchTokens(stale, CSS)).toEqual(["bg-surface-glass"]);
   });
 });
+
+describe("T-090 亮/暗双模式终端语义 Token 对比度（ADR-0026 第 5 节）", () => {
+  const blocks = parseBlocks(CSS);
+  const themes: [string, Map<string, string>][] = [
+    ["亮色", blocks.light],
+    ["暗色", blocks.darkAttr],
+  ];
+  const readableAnsiTokens = Array.from({ length: 15 }, (_, idx) => `terminal-ansi-${idx + 1}`);
+
+  for (const [theme, vars] of themes) {
+    it(`${theme}：终端正文与选区叠层达到 WCAG AA ≥ 4.5:1，光标 ≥ 3:1，ANSI 1..15 全部 ≥ 4.5:1`, () => {
+      const fgRatio = measure(vars, theme, "terminal-fg", ["terminal-bg"]);
+      expect(fgRatio, `${theme} terminal-fg / terminal-bg 实测 ${fgRatio.toFixed(2)}:1`).toBeGreaterThanOrEqual(4.5);
+
+      const selectedFgRatio = measure(vars, theme, "terminal-fg", ["terminal-bg", "terminal-selection"]);
+      expect(
+        selectedFgRatio,
+        `${theme} terminal-fg / (terminal-bg + terminal-selection) 实测 ${selectedFgRatio.toFixed(2)}:1`,
+      ).toBeGreaterThanOrEqual(4.5);
+
+      const cursorRatio = measure(vars, theme, "terminal-cursor", ["terminal-bg"]);
+      expect(
+        cursorRatio,
+        `${theme} terminal-cursor / terminal-bg 实测 ${cursorRatio.toFixed(2)}:1`,
+      ).toBeGreaterThanOrEqual(3);
+
+      // 校验 ANSI 0 格式合法（亮色下兼顾 ≥ 4.5:1，暗色作为黑块底色只要求可解析）
+      const ansi0Ratio = measure(vars, theme, "terminal-ansi-0", ["terminal-bg"]);
+      if (theme === "亮色") {
+        expect(ansi0Ratio, `${theme} terminal-ansi-0 实测 ${ansi0Ratio.toFixed(2)}:1`).toBeGreaterThanOrEqual(4.5);
+      }
+
+      for (const token of readableAnsiTokens) {
+        const ratio = measure(vars, theme, token, ["terminal-bg"]);
+        expect(ratio, `${theme} ${token} / terminal-bg 实测 ${ratio.toFixed(2)}:1`).toBeGreaterThanOrEqual(4.5);
+      }
+
+      const selectionStep = channelStep(vars, theme, ["terminal-bg"], ["terminal-bg", "terminal-selection"]);
+      expect(selectionStep, `${theme} 终端选区与底色通道差 ${selectionStep.toFixed(1)}/255`).toBeGreaterThanOrEqual(
+        MIN_FILL_STEP,
+      );
+    });
+  }
+});

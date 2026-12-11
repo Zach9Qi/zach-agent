@@ -48,7 +48,12 @@ import type {
   SyncProviderModelsInput,
   TestProviderModelInput,
 } from "@/types/ipc-provider";
-import type { SetTerminalShellInput, TerminalShellsDto } from "@/types/ipc-terminal";
+import type {
+  SetTerminalShellInput,
+  TerminalRegistryEvent,
+  TerminalSessionDto,
+  TerminalShellsDto,
+} from "@/types/ipc-terminal";
 
 export interface TauriTestWindow extends Window {
   isTauri?: boolean;
@@ -73,6 +78,9 @@ export interface DesktopTestHarness {
   channels: Map<string, string>;
   messagesBySession: Map<string, ChatMessageDto[]>;
   emit: (runId: string, envelope: ChatStreamEnvelope) => void;
+  emitTerminalData: (terminalId: string, data: string) => void;
+  emitTerminalExited: (terminalId: string, exitCode: number) => void;
+  emitTerminalRegistryEvent: (event: TerminalRegistryEvent) => void;
   setStatus: (status: RuntimeStatusDto) => void;
   sendInputs: SendMessageInput[];
   cancelInputs: CancelRunInput[];
@@ -161,6 +169,9 @@ export function setupDesktopMock(options?: {
   initialMessages?: Record<string, ChatMessageDto[]>;
   initialCompactions?: Record<string, SessionCompactionDto[]>;
   initialContextStatus?: Record<string, ContextStatusDto>;
+  initialTerminals?: TerminalSessionDto[];
+  initialTerminalReplay?: Record<string, string>;
+  terminalCreateError?: IpcError;
   deferInitialList?: boolean;
   failRuntimeStatus?: IpcError;
   failSecurityPolicy?: IpcError;
@@ -211,6 +222,11 @@ export function setupDesktopMock(options?: {
     ...(options?.initialContextStatus
       ? { initialContextStatus: options.initialContextStatus }
       : {}),
+    ...(options?.initialTerminals ? { initialTerminals: options.initialTerminals } : {}),
+    ...(options?.initialTerminalReplay
+      ? { initialTerminalReplay: options.initialTerminalReplay }
+      : {}),
+    ...(options?.terminalCreateError ? { terminalCreateError: options.terminalCreateError } : {}),
     streamMode: "manual",
     unknownCommandBehavior: "resolve-undefined",
     normalizeAssistantStatusOnDetail: true,
@@ -480,6 +496,9 @@ export function setupDesktopMock(options?: {
     failNextDetail: options?.failNextDetail,
     setStatus: (next) => core.setStatus(next),
     emit: (runId, envelope) => core.emit(runId, envelope),
+    emitTerminalData: (terminalId, data) => core.emitTerminalData(terminalId, data),
+    emitTerminalExited: (terminalId, exitCode) => core.emitTerminalExited(terminalId, exitCode),
+    emitTerminalRegistryEvent: (event) => core.emitTerminalRegistryEvent(event),
   };
 
   const win = window as TauriTestWindow;

@@ -48,8 +48,19 @@ import type {
 } from "../types/ipc-provider";
 import type {
   SetTerminalShellInput,
+  TerminalAttachInput,
+  TerminalCloseInput,
+  TerminalCreateInput,
+  TerminalListInput,
+  TerminalRegistryEvent,
+  TerminalResizeInput,
+  TerminalSessionDto,
+  TerminalShellKind,
   TerminalShellOptionDto,
   TerminalShellsDto,
+  TerminalSnapshotDto,
+  TerminalStreamEvent,
+  TerminalWriteInput,
 } from "../types/ipc-terminal";
 
 export type CommandOutcome<T> =
@@ -151,6 +162,9 @@ export interface TauriMockCoreConfig {
   initialMessages?: Record<string, ChatMessageDto[]>;
   initialCompactions?: Record<string, SessionCompactionDto[]>;
   initialContextStatus?: Record<string, ContextStatusDto>;
+  initialTerminals?: TerminalSessionDto[];
+  initialTerminalReplay?: Record<string, string>;
+  terminalCreateError?: IpcError;
   sendPlans?: MockSendPlan[];
   dialogPaths?: Array<string | null>;
   invalidWorkspaces?: string[];
@@ -178,6 +192,9 @@ export interface TauriMockCore {
   createInternals: (invokeOverride?: TauriInternalsBridge["invoke"]) => TauriInternalsBridge;
   emit: (runId: string, envelope: ChatStreamEnvelope) => void;
   finish: (runId: string, outcome: RunFinishedOutcome, error?: IpcError) => void;
+  emitTerminalData: (terminalId: string, data: string) => void;
+  emitTerminalExited: (terminalId: string, exitCode: number) => void;
+  emitTerminalRegistryEvent: (event: TerminalRegistryEvent) => void;
   getStatus: () => RuntimeStatusDto;
   setStatus: (next: RuntimeStatusDto) => void;
   applyRefreshedModels: (
@@ -725,11 +742,85 @@ export function createTauriMockCore(config: TauriMockCoreConfig): TauriMockCore 
   const runs = new Map<string, ActiveMockRun>();
   const pendingApprovalSteps = new Map<string, number>();
 
+  const terminals = new Map<string, TerminalSessionDto>();
+  const terminalReplays = new Map<string, string>();
+  const terminalSeqs = new Map<string, number>();
+  const terminalLineBuffers = new Map<string, string>();
+  const terminalStatusChannelIds = new Set<number>();
+  const terminalAttachChannelIds = new Map<string, Set<number>>();
+  for (const term of config.initialTerminals ?? []) {
+    terminals.set(term.terminalId, { ...term, commandState: { ...term.commandState } });
+    terminalReplays.set(term.terminalId, config.initialTerminalReplay?.[term.terminalId] ?? "");
+    terminalSeqs.set(term.terminalId, 1);
+    terminalLineBuffers.set(term.terminalId, "");
+  }
+
   let nextCallbackId = 1;
   let runCounter = 0;
   let sessionCounter = 0;
   let messageCounter = 0;
+  let terminalCounter = terminals.size;
   let windowMaximized = false;
+
+  function cloneTerminal(term: TerminalSessionDto): TerminalSessionDto {
+    return { ...term, commandState: { ...term.commandState } };
+  }
+
+  function terminalBasename(cwd: string): string {
+    const trimmed = cwd.replace(/[\\/]+$/, "");
+    const parts = trimmed.split(/[\\/]/);
+    return parts[parts.length - 1] || trimmed || "~";
+  }
+
+  function defaultTerminalShellKind(): TerminalShellKind {
+    if (status.platform === "macos") return "zsh";
+    if (status.platform === "windows") return "pwsh";
+    return "bash";
+  }
+
+  function buildZshPrompt(cwd: string): string {
+    const dir = terminalBasename(cwd);
+    return `\x1b[1;32m➜\x1b[0m  \x1b[36m${dir}\x1b[0m \x1b[90mgit:(\x1b[31mmain\x1b[90m)\x1b[0m `;
+  }
+
+  function broadcastTerminalRegistry(event: TerminalRegistryEvent): void {
+    const payload =
+      event.kind === "created" || event.kind === "updated"
+        ? { ...event, session: cloneTerminal(event.session) }
+        : { ...event };
+    for (const chId of terminalStatusChannelIds) {
+      pushPacket(chId, { message: payload });
+    }
+  }
+
+  function emitTerminalDataInternal(terminalId: string, data: string): void {
+    if (!terminals.has(terminalId)) return;
+    const nextSeq = (terminalSeqs.get(terminalId) ?? 0) + 1;
+    terminalSeqs.set(terminalId, nextSeq);
+    terminalReplays.set(terminalId, (terminalReplays.get(terminalId) ?? "") + data);
+    const event: TerminalStreamEvent = { kind: "data", seq: nextSeq, data };
+    for (const chId of terminalAttachChannelIds.get(terminalId) ?? []) {
+      pushPacket(chId, { message: event });
+    }
+  }
+
+  function emitTerminalExitedInternal(terminalId: string, exitCode: number): void {
+    const existing = terminals.get(terminalId);
+    if (!existing) return;
+    const updated: TerminalSessionDto = {
+      ...existing,
+      commandState: { kind: "exited", exitCode },
+      awaitingInput: false,
+    };
+    terminals.set(terminalId, updated);
+    const nextSeq = (terminalSeqs.get(terminalId) ?? 0) + 1;
+    terminalSeqs.set(terminalId, nextSeq);
+    const streamEv: TerminalStreamEvent = { kind: "exited", seq: nextSeq, exitCode };
+    for (const chId of terminalAttachChannelIds.get(terminalId) ?? []) {
+      pushPacket(chId, { message: streamEv });
+    }
+    broadcastTerminalRegistry({ kind: "exited", terminalId, exitCode });
+  }
 
   function isSessionRunning(sessionId: string): boolean {
     for (const run of runs.values()) {
@@ -1899,6 +1990,153 @@ export function createTauriMockCore(config: TauriMockCoreConfig): TauriMockCore 
         return Promise.resolve(result);
       }
 
+      case "terminal_watch_status": {
+        const { id } = parseChannelToken(args.onStatus);
+        terminalStatusChannelIds.add(id);
+        return Promise.resolve([...terminals.values()].map(cloneTerminal));
+      }
+
+      case "terminal_list_sessions": {
+        const input = args.input as TerminalListInput | undefined;
+        const targetSessionId = input?.sessionId ?? null;
+        const list = [...terminals.values()]
+          .filter((term) => {
+            if (targetSessionId === null) return true;
+            if (term.role === "agent") return term.sessionId === targetSessionId;
+            return term.sessionId === undefined || term.sessionId === targetSessionId;
+          })
+          .map(cloneTerminal);
+        return Promise.resolve(list);
+      }
+
+      case "terminal_create": {
+        if (config.terminalCreateError) {
+          return Promise.reject(config.terminalCreateError);
+        }
+        const input = (args.input as TerminalCreateInput | undefined) ?? {};
+        if (input.cwd && input.cwd.includes("\0")) {
+          return Promise.reject(invalidInput("终端工作目录包含非法字符"));
+        }
+        const terminalId = `term-${++terminalCounter}`;
+        const defaultCwd =
+          status.platform === "windows" ? "C:\\Users\\demo\\zach-agent" : "/Users/demo/zach-agent";
+        const cwd = input.cwd?.trim() || defaultCwd;
+        const session: TerminalSessionDto = {
+          terminalId,
+          ...(input.sessionId ? { sessionId: input.sessionId } : {}),
+          role: "user",
+          shellKind: defaultTerminalShellKind(),
+          cwd,
+          cwdTrust: "verified",
+          cols: input.cols ?? 80,
+          rows: input.rows ?? 24,
+          commandState: { kind: "idle" },
+          alternateScreen: false,
+          awaitingInput: false,
+        };
+        terminals.set(terminalId, session);
+        terminalSeqs.set(terminalId, 1);
+        terminalReplays.set(terminalId, buildZshPrompt(cwd));
+        terminalLineBuffers.set(terminalId, "");
+        broadcastTerminalRegistry({ kind: "created", session });
+        return Promise.resolve(cloneTerminal(session));
+      }
+
+      case "terminal_attach": {
+        const input = args.input as TerminalAttachInput | undefined;
+        if (!input?.terminalId || !terminals.has(input.terminalId)) {
+          return Promise.reject(invalidInput(`终端 \`${input?.terminalId ?? ""}\` 不存在`));
+        }
+        const { id } = parseChannelToken(args.onData);
+        const set = terminalAttachChannelIds.get(input.terminalId) ?? new Set<number>();
+        set.add(id);
+        terminalAttachChannelIds.set(input.terminalId, set);
+        const term = terminals.get(input.terminalId);
+        const snapshot: TerminalSnapshotDto = {
+          terminalId: input.terminalId,
+          seq: terminalSeqs.get(input.terminalId) ?? 1,
+          cols: term?.cols ?? 80,
+          rows: term?.rows ?? 24,
+          replayAnsi: terminalReplays.get(input.terminalId) ?? "",
+        };
+        return Promise.resolve(snapshot);
+      }
+
+      case "terminal_write_input": {
+        const input = args.input as TerminalWriteInput | undefined;
+        if (!input?.terminalId || !terminals.has(input.terminalId)) {
+          return Promise.reject(invalidInput(`终端 \`${input?.terminalId ?? ""}\` 不存在`));
+        }
+        if (input.data.length > 16384) {
+          return Promise.reject(invalidInput("单次终端输入超过上限 16384 字节"));
+        }
+        const term = terminals.get(input.terminalId);
+        if (!term) return Promise.resolve(undefined);
+        if (input.data === "\x03") {
+          terminalLineBuffers.set(input.terminalId, "");
+          emitTerminalDataInternal(input.terminalId, `^C\r\n${buildZshPrompt(term.cwd)}`);
+          return Promise.resolve(undefined);
+        }
+        let line = terminalLineBuffers.get(input.terminalId) ?? "";
+        let echo = "";
+        for (const ch of input.data) {
+          if (ch === "\r" || ch === "\n") {
+            const cmd = line.trim();
+            line = "";
+            echo += "\r\n";
+            if (cmd.startsWith("echo ")) {
+              echo += `${cmd.slice(5)}\r\n`;
+            } else if (cmd === "pwd") {
+              echo += `${term.cwd}\r\n`;
+            } else if (cmd.length > 0) {
+              echo += `\x1b[32m✓\x1b[0m ${cmd}\r\n`;
+            }
+            echo += buildZshPrompt(term.cwd);
+          } else if (ch === "\x7f" || ch === "\b") {
+            if (line.length > 0) {
+              line = line.slice(0, -1);
+              echo += "\b \b";
+            }
+          } else if (ch === "\x1b") {
+            // ESC 按键本身不回显可见文本
+          } else {
+            line += ch;
+            echo += ch;
+          }
+        }
+        terminalLineBuffers.set(input.terminalId, line);
+        if (echo.length > 0) {
+          emitTerminalDataInternal(input.terminalId, echo);
+        }
+        return Promise.resolve(undefined);
+      }
+
+      case "terminal_resize": {
+        const input = args.input as TerminalResizeInput | undefined;
+        if (!input?.terminalId || !terminals.has(input.terminalId)) {
+          return Promise.reject(invalidInput(`终端 \`${input?.terminalId ?? ""}\` 不存在`));
+        }
+        const term = terminals.get(input.terminalId);
+        if (term) {
+          terminals.set(input.terminalId, { ...term, cols: input.cols, rows: input.rows });
+        }
+        return Promise.resolve(undefined);
+      }
+
+      case "terminal_close": {
+        const input = args.input as TerminalCloseInput | undefined;
+        if (!input?.terminalId || !terminals.has(input.terminalId)) {
+          return Promise.reject(invalidInput(`终端 \`${input?.terminalId ?? ""}\` 不存在`));
+        }
+        terminals.delete(input.terminalId);
+        terminalReplays.delete(input.terminalId);
+        terminalSeqs.delete(input.terminalId);
+        terminalLineBuffers.delete(input.terminalId);
+        terminalAttachChannelIds.delete(input.terminalId);
+        broadcastTerminalRegistry({ kind: "closed", terminalId: input.terminalId });
+        return Promise.resolve(undefined);
+      }
+
       default:
         return unknownCommandBehavior === "resolve-undefined"
           ? Promise.resolve(undefined)
@@ -1949,6 +2187,29 @@ export function createTauriMockCore(config: TauriMockCoreConfig): TauriMockCore 
       const run = runs.get(runId);
       if (!run) return;
       concludeRun(run, outcome, error);
+    },
+    emitTerminalData: emitTerminalDataInternal,
+    emitTerminalExited: emitTerminalExitedInternal,
+    emitTerminalRegistryEvent(event) {
+      if (event.kind === "created" || event.kind === "updated") {
+        const cloned = cloneTerminal(event.session);
+        terminals.set(cloned.terminalId, cloned);
+        if (!terminalReplays.has(cloned.terminalId)) {
+          terminalReplays.set(cloned.terminalId, buildZshPrompt(cloned.cwd));
+          terminalSeqs.set(cloned.terminalId, 1);
+          terminalLineBuffers.set(cloned.terminalId, "");
+        }
+      } else if (event.kind === "closed") {
+        terminals.delete(event.terminalId);
+        terminalReplays.delete(event.terminalId);
+        terminalSeqs.delete(event.terminalId);
+        terminalLineBuffers.delete(event.terminalId);
+        terminalAttachChannelIds.delete(event.terminalId);
+      } else if (event.kind === "exited") {
+        emitTerminalExitedInternal(event.terminalId, event.exitCode);
+        return;
+      }
+      broadcastTerminalRegistry(event);
     },
     getStatus: () => cloneStatus(status),
     setStatus(next) {

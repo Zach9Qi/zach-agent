@@ -28,7 +28,11 @@ import type {
 import type { IpcError, Platform } from "../src/types/ipc-common";
 import type { SecurityPolicyDto } from "../src/types/ipc-policy";
 import type { ProviderPresetDto, RuntimeStatusDto } from "../src/types/ipc-provider";
-import type { TerminalShellsDto } from "../src/types/ipc-terminal";
+import type {
+  TerminalRegistryEvent,
+  TerminalSessionDto,
+  TerminalShellsDto,
+} from "../src/types/ipc-terminal";
 
 export type {
   CommandOutcome,
@@ -59,6 +63,9 @@ export interface TauriMockHandlers {
   testModelResponses?: MockTestModelOutcome[];
   initialSessions?: SessionSummaryDto[];
   initialMessages?: Record<string, ChatMessageDto[]>;
+  initialTerminals?: TerminalSessionDto[];
+  initialTerminalReplay?: Record<string, string>;
+  terminalCreateError?: IpcError;
   sendPlans?: MockSendPlan[];
   dialogPaths?: Array<string | null>;
   invalidWorkspaces?: string[];
@@ -70,6 +77,9 @@ export interface TauriMockHandlers {
 interface TauriMockControl {
   emit: (runId: string, envelope: ChatStreamEnvelope) => void;
   finish: (runId: string, outcome: RunFinishedOutcome, error?: IpcError) => void;
+  emitTerminalData: (terminalId: string, data: string) => void;
+  emitTerminalExited: (terminalId: string, exitCode: number) => void;
+  emitTerminalRegistryEvent: (event: TerminalRegistryEvent) => void;
 }
 
 interface TauriMockCoreModule {
@@ -133,6 +143,9 @@ export async function installTauriMock(page: Page, handlers: TauriMockHandlers =
       win.__ZACH_E2E_CONTROL__ = {
         emit: (runId, envelope) => core.emit(runId, envelope),
         finish: (runId, outcome, error) => core.finish(runId, outcome, error),
+        emitTerminalData: (terminalId, data) => core.emitTerminalData(terminalId, data),
+        emitTerminalExited: (terminalId, exitCode) => core.emitTerminalExited(terminalId, exitCode),
+        emitTerminalRegistryEvent: (event) => core.emitTerminalRegistryEvent(event),
       };
       win.isTauri = true;
       win.__TAURI_INTERNALS__ = core.createInternals();
@@ -181,5 +194,32 @@ export async function finishMockRun(
       win.__ZACH_E2E_CONTROL__?.finish(targetRunId, targetOutcome, targetError);
     },
     { targetRunId: runId, targetOutcome: outcome, targetError: error },
+  );
+}
+
+export async function emitMockTerminalData(
+  page: Page,
+  terminalId: string,
+  data: string,
+): Promise<void> {
+  await page.evaluate(
+    ({ targetId, chunk }) => {
+      const win = window as TauriMockWindow;
+      win.__ZACH_E2E_CONTROL__?.emitTerminalData(targetId, chunk);
+    },
+    { targetId: terminalId, chunk: data },
+  );
+}
+
+export async function emitMockTerminalRegistryEvent(
+  page: Page,
+  event: TerminalRegistryEvent,
+): Promise<void> {
+  await page.evaluate(
+    ({ payload }) => {
+      const win = window as TauriMockWindow;
+      win.__ZACH_E2E_CONTROL__?.emitTerminalRegistryEvent(payload);
+    },
+    { payload: event },
   );
 }

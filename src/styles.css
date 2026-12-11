@@ -49,6 +49,8 @@
   --color-danger: var(--danger);
   --color-danger-soft: var(--danger-soft);
   --color-on-danger: var(--on-danger);
+  --color-terminal-bg: var(--terminal-bg);
+  --color-terminal-fg: var(--terminal-fg);
 
   --font-sans: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Segoe UI Variable", "Segoe UI",
     "PingFang SC", "Microsoft YaHei", sans-serif;
@@ -148,6 +150,26 @@
   --elevation-card: 0 2px 6px -1px rgb(15 23 42 / 0.06), 0 1px 2px rgb(15 23 42 / 0.04), 0 0 0 1px rgb(15 23 42 / 0.08);
   --elevation-composer: 0 8px 24px -6px rgb(15 23 42 / 0.09), 0 2px 6px -1px rgb(15 23 42 / 0.05), 0 0 0 1px rgb(15 23 42 / 0.09);
   --elevation-popover: 0 10px 30px -4px rgb(15 23 42 / 0.12), 0 0 0 1px rgb(15 23 42 / 0.08);
+  --terminal-bg: #F6F8FB;
+  --terminal-fg: #1A1E26;
+  --terminal-cursor: #0F766E;
+  --terminal-selection: rgb(15 118 110 / 0.18);
+  --terminal-ansi-0: #1F242D;
+  --terminal-ansi-1: #C41E3A;
+  --terminal-ansi-2: #146C34;
+  --terminal-ansi-3: #8A5300;
+  --terminal-ansi-4: #1D56B8;
+  --terminal-ansi-5: #8E2AA0;
+  --terminal-ansi-6: #0D6E6E;
+  --terminal-ansi-7: #565E6C;
+  --terminal-ansi-8: #5E6776;
+  --terminal-ansi-9: #B8182E;
+  --terminal-ansi-10: #0F652F;
+  --terminal-ansi-11: #7D4A00;
+  --terminal-ansi-12: #184B9E;
+  --terminal-ansi-13: #7C228E;
+  --terminal-ansi-14: #0A6262;
+  --terminal-ansi-15: #181A1F;
 }
 
 :root[data-theme="light"] {
@@ -197,6 +219,26 @@
     --elevation-card: 0 4px 12px rgb(0 0 0 / 0.32), 0 0 0 1px rgb(255 255 255 / 0.09), inset 0 1px 0 rgb(255 255 255 / 0.05);
     --elevation-composer: 0 12px 30px -6px rgb(0 0 0 / 0.55), 0 0 0 1px rgb(255 255 255 / 0.11), inset 0 1px 0 rgb(255 255 255 / 0.07);
     --elevation-popover: 0 14px 36px rgb(0 0 0 / 0.56), 0 0 0 1px rgb(255 255 255 / 0.12);
+    --terminal-bg: #12151C;
+    --terminal-fg: #E6EAF2;
+    --terminal-cursor: #2DD4BF;
+    --terminal-selection: rgb(45 212 191 / 0.24);
+    --terminal-ansi-0: #1F2532;
+    --terminal-ansi-1: #F87171;
+    --terminal-ansi-2: #4ADE80;
+    --terminal-ansi-3: #FBBF24;
+    --terminal-ansi-4: #60A5FA;
+    --terminal-ansi-5: #C084FC;
+    --terminal-ansi-6: #2DD4BF;
+    --terminal-ansi-7: #CBD5E1;
+    --terminal-ansi-8: #8B95A8;
+    --terminal-ansi-9: #FCA5A5;
+    --terminal-ansi-10: #86EFAC;
+    --terminal-ansi-11: #FDE047;
+    --terminal-ansi-12: #93C5FD;
+    --terminal-ansi-13: #D8B4FE;
+    --terminal-ansi-14: #5EEAD4;
+    --terminal-ansi-15: #F8FAFC;
   }
 }
 
@@ -242,6 +284,26 @@
   --elevation-card: 0 4px 12px rgb(0 0 0 / 0.32), 0 0 0 1px rgb(255 255 255 / 0.09), inset 0 1px 0 rgb(255 255 255 / 0.05);
   --elevation-composer: 0 12px 30px -6px rgb(0 0 0 / 0.55), 0 0 0 1px rgb(255 255 255 / 0.11), inset 0 1px 0 rgb(255 255 255 / 0.07);
   --elevation-popover: 0 14px 36px rgb(0 0 0 / 0.56), 0 0 0 1px rgb(255 255 255 / 0.12);
+  --terminal-bg: #12151C;
+  --terminal-fg: #E6EAF2;
+  --terminal-cursor: #2DD4BF;
+  --terminal-selection: rgb(45 212 191 / 0.24);
+  --terminal-ansi-0: #1F2532;
+  --terminal-ansi-1: #F87171;
+  --terminal-ansi-2: #4ADE80;
+  --terminal-ansi-3: #FBBF24;
+  --terminal-ansi-4: #60A5FA;
+  --terminal-ansi-5: #C084FC;
+  --terminal-ansi-6: #2DD4BF;
+  --terminal-ansi-7: #CBD5E1;
+  --terminal-ansi-8: #8B95A8;
+  --terminal-ansi-9: #FCA5A5;
+  --terminal-ansi-10: #86EFAC;
+  --terminal-ansi-11: #FDE047;
+  --terminal-ansi-12: #93C5FD;
+  --terminal-ansi-13: #D8B4FE;
+  --terminal-ansi-14: #5EEAD4;
+  --terminal-ansi-15: #F8FAFC;
 }
 
 /* 局部主题预览作用域（仅用于设置页外观缩略图），变量值由 src/test/design-tokens.test.ts 锁定与全局亮/暗块一致。
@@ -431,4 +493,8 @@ body {
   margin: 0;
   font-family: var(--font-sans);
   -webkit-font-smoothing: antialiased;
+}
+
+.terminal-xterm-host .xterm {
+  height: 100%;
 }
