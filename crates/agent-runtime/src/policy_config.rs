@@ -12,7 +12,10 @@ use std::path::Path;
 
 use serde::{Deserialize, Serialize};
 use tool_fs::{TOOL_FILE_EDIT, TOOL_FILE_LIST, TOOL_FILE_READ, TOOL_FILE_WRITE};
-use tool_terminal::TERMINAL_TOOL_NAME as TOOL_TERMINAL_EXEC;
+use tool_terminal::{
+    TERMINAL_TOOL_NAME as TOOL_TERMINAL_EXEC, TOOL_TERMINAL_INTERRUPT, TOOL_TERMINAL_LIST,
+    TOOL_TERMINAL_READ, TOOL_TERMINAL_READ_USER,
+};
 
 use crate::approval::DEFAULT_DENIED_PATH_PATTERNS;
 use crate::config_store::{POLICY_CONFIG_FILENAME, write_json_atomic};
@@ -22,12 +25,16 @@ use crate::dto::{
 };
 
 /// 允许出现在自定义 `Allow` 规则中的受控内置工具清单。
-pub const CONTROLLED_BUILTIN_TOOLS: [&str; 5] = [
+pub const CONTROLLED_BUILTIN_TOOLS: [&str; 9] = [
     TOOL_FILE_READ,
     TOOL_FILE_LIST,
     TOOL_FILE_WRITE,
     TOOL_FILE_EDIT,
     TOOL_TERMINAL_EXEC,
+    TOOL_TERMINAL_LIST,
+    TOOL_TERMINAL_READ,
+    TOOL_TERMINAL_READ_USER,
+    TOOL_TERMINAL_INTERRUPT,
 ];
 
 const MAX_RULE_ID_BYTES: usize = 64;
@@ -479,6 +486,7 @@ mod tests {
                 file_write: BuiltinToolPolicyActionDto::Allow,
                 file_edit: BuiltinToolPolicyActionDto::Deny,
                 terminal_exec: BuiltinToolPolicyActionDto::Ask,
+                ..BuiltinToolDefaultsDto::default()
             },
             custom_rules: vec![sample_rule()],
             denied_path_patterns: vec!["**/.env".into(), "**/*.secret".into()],

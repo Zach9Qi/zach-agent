@@ -12,7 +12,7 @@ use approval_policy::ApprovalPolicyEngine;
 use tool_terminal::{ResolvedShell, ShellKind};
 
 use crate::approval::{
-    SessionApprovalHook, build_workspace_tools_and_engine_with_snapshot_recorder,
+    SessionApprovalHook, build_workspace_tools_and_engine_with_runtime_services,
 };
 use crate::dto::{
     CancelRunAck, CancelRunInput, ChatStreamEvent, IpcError, IpcErrorCode, RunFinishedOutcomeDto,
@@ -303,13 +303,14 @@ impl ChatRuntime {
                 workspace: new_session_workspace,
             } => {
                 let bundle = match &new_session_workspace {
-                    Some(ws) => Some(build_workspace_tools_and_engine_with_snapshot_recorder(
+                    Some(ws) => Some(build_workspace_tools_and_engine_with_runtime_services(
                         ws,
                         policy_snapshot,
                         self.approvals.extra_policy_rules(),
                         self.orchestrator.tools(),
                         shell_snapshot,
                         Some(recorder),
+                        Some(Arc::clone(self.orchestrator.pty())),
                     )?),
                     None => None,
                 };
@@ -345,13 +346,14 @@ impl ChatRuntime {
                 match session.workspace_root {
                     Some(stored_ws) => {
                         let canonical = validate_and_canonicalize_workspace_root(&stored_ws)?;
-                        let bundle = build_workspace_tools_and_engine_with_snapshot_recorder(
+                        let bundle = build_workspace_tools_and_engine_with_runtime_services(
                             &canonical,
                             policy_snapshot,
                             self.approvals.extra_policy_rules(),
                             self.orchestrator.tools(),
                             shell_snapshot,
                             Some(recorder),
+                            Some(Arc::clone(self.orchestrator.pty())),
                         )?;
                         Ok((Some(canonical), Some(bundle)))
                     }
@@ -376,13 +378,16 @@ impl ChatRuntime {
             (resolved_workspace, bound_bundle)
         {
             run_tools.extend(all_tools);
-            let approval_hook = Arc::new(SessionApprovalHook::new(
-                session_id.to_owned(),
-                canonical_ws.to_owned(),
-                Arc::clone(&base_engine),
-                Arc::clone(self.approvals.session_approvals()),
-                shell_kind,
-            ));
+            let approval_hook = Arc::new(
+                SessionApprovalHook::new(
+                    session_id.to_owned(),
+                    canonical_ws.to_owned(),
+                    Arc::clone(&base_engine),
+                    Arc::clone(self.approvals.session_approvals()),
+                    shell_kind,
+                )
+                .with_pty(Arc::clone(self.orchestrator.pty())),
+            );
             run_hooks.push(approval_hook);
             run_hooks.push(Arc::clone(&snapshot_hook) as Arc<dyn Hook>);
             self.sessions.runs().set_running_approval_context(
@@ -392,6 +397,7 @@ impl ChatRuntime {
                     canonical_workspace_root: canonical_ws.to_owned(),
                     base_engine,
                     shell_kind,
+                    pty: Some(Arc::clone(self.orchestrator.pty())),
                 },
             );
             Some(snapshot_hook)

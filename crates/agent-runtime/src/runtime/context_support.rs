@@ -1,6 +1,7 @@
 //! 无头运行时上下文预算、激活模型凭据校验、跨轮用量恢复与会话详情聚合共享辅助。
 
 use std::cmp::Ordering;
+use std::sync::Arc;
 
 use agent_core::{
     CompactionRecord, ContextBudgetConfig, ContextInput, LastStepUsage, ReasoningEffort,
@@ -8,7 +9,7 @@ use agent_core::{
     effective_output_tokens, resolve_effective_context_window,
 };
 
-use crate::approval::build_workspace_tools_and_engine_with_policy_and_tools;
+use crate::approval::build_workspace_tools_and_engine_with_runtime_services;
 use crate::dto::{
     ContextStatusDto, IpcError, ProtocolKindDto, SessionDetailDto, TerminalShellPreferenceDto,
     to_ipc_error,
@@ -171,12 +172,14 @@ impl ChatRuntime {
                 .await
                 .ok()
                 .flatten();
-            if let Ok((tools, _engine)) = build_workspace_tools_and_engine_with_policy_and_tools(
+            if let Ok((tools, _engine)) = build_workspace_tools_and_engine_with_runtime_services(
                 &canonical_ws,
                 policy,
                 self.approvals.extra_policy_rules(),
                 extra_tools,
                 shell.as_ref(),
+                None,
+                Some(Arc::clone(self.orchestrator.pty())),
             ) {
                 return tools.into_iter().map(|tool| tool.definition()).collect();
             }

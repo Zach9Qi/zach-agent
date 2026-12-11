@@ -2,6 +2,7 @@
 
 mod common;
 
+mod agent_terminal_loop;
 mod approval_workspace;
 mod chat_bridge;
 mod compaction_orchestration;

@@ -9,6 +9,7 @@
 //! 5. 命令工具安全前缀白名单在每次调用期均复用 `command-guard` 按本轮 shell 语法重新复检，其余命令仅作精确字面匹配；
 //! 6. 命令规则键含授予时的 `ShellKind`（ADR-0022 第 5 节），本轮 shell 与授予时不同则不命中。
 
+use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Mutex};
 
@@ -22,9 +23,87 @@ use approval_policy::{
 use command_guard::{
     SafeCommandPrefix, classify_safe_command_prefix_for, has_unquoted_redirection_or_wildcard_for,
 };
+use serde_json::Value;
+use terminal_pty::{CommandState, CwdTrust, PtyManager, TerminalRole};
 use tool_terminal::ShellKind;
 
 use crate::dto::IpcError;
+
+/// 将持久 `Agent` PTY 的可信 `cwd` 投影至命令调用参数后的结果（完全由 `ToolPolicyMetadata` 驱动，零硬编码工具名）。
+pub(crate) struct ProjectedToolCall<'a> {
+    pub(crate) call: Cow<'a, ToolCallContext>,
+    pub(crate) untrusted_alternate_screen: bool,
+}
+
+/// 当声明式命令工具（`metadata.command_args` 含 `optional_cwd_key`）省略 `cwd` 复用持久 `Agent` PTY 时，
+/// 将目标 PTY 当前可信 `cwd` 投影为有效 `cwd` 送入无状态 `ApprovalPolicyEngine::evaluate` 重评沙箱边界；
+/// 若目标 PTY 处于全屏备用缓冲区且 `cwd_trust == Untrusted`，标记 `untrusted_alternate_screen` 升格高风险审批。
+pub(crate) fn project_call_with_pty_cwd<'a>(
+    base_engine: &ApprovalPolicyEngine,
+    call: &'a ToolCallContext,
+    shell: Option<ShellKind>,
+    pty: Option<&PtyManager>,
+) -> ProjectedToolCall<'a> {
+    let unchanged = || ProjectedToolCall {
+        call: Cow::Borrowed(call),
+        untrusted_alternate_screen: false,
+    };
+    let Some(pty) = pty else {
+        return unchanged();
+    };
+    let metadata = base_engine.tool_metadata(&call.tool_name);
+    if !metadata.declared {
+        return unchanged();
+    }
+    let Some(cwd_key) = metadata
+        .command_args
+        .iter()
+        .find_map(|spec| spec.optional_cwd_key.as_deref())
+    else {
+        return unchanged();
+    };
+    let Some(obj) = call.arguments.as_object() else {
+        return unchanged();
+    };
+    if obj.get(cwd_key).is_some_and(|v| !v.is_null()) {
+        return unchanged();
+    }
+
+    let target_meta = if let Some(raw_tid) = obj.get("terminal_id").and_then(Value::as_str) {
+        let tid = raw_tid.trim();
+        pty.get_session_meta(tid).ok().filter(|meta| {
+            meta.role == TerminalRole::Agent
+                && meta.session_id.as_deref() == Some(call.session_id.as_str())
+                && matches!(meta.command_state, CommandState::Idle)
+                && shell.is_none_or(|expected| meta.shell_kind == expected)
+        })
+    } else {
+        pty.find_idle_agent_session(&call.session_id, shell)
+    };
+    let Some(meta) = target_meta else {
+        return unchanged();
+    };
+
+    match meta.cwd_trust {
+        CwdTrust::Verified => {
+            let mut cloned = call.clone();
+            if let Some(map) = cloned.arguments.as_object_mut() {
+                map.insert(
+                    cwd_key.to_owned(),
+                    Value::String(meta.cwd.to_string_lossy().into_owned()),
+                );
+            }
+            ProjectedToolCall {
+                call: Cow::Owned(cloned),
+                untrusted_alternate_screen: false,
+            }
+        }
+        CwdTrust::Untrusted => ProjectedToolCall {
+            call: Cow::Borrowed(call),
+            untrusted_alternate_screen: meta.alternate_screen,
+        },
+    }
+}
 
 /// 核验本次评估是否命中了基线 `PolicyConfig.rules` 中的任意显式 `Ask` 或 `Deny` 规则。
 #[must_use]
@@ -464,6 +543,7 @@ pub struct SessionApprovalHook {
     base_engine: Arc<ApprovalPolicyEngine>,
     store: Arc<SessionApprovalStore>,
     shell: Option<ShellKind>,
+    pty: Option<Arc<PtyManager>>,
 }
 
 impl SessionApprovalHook {
@@ -481,13 +561,34 @@ impl SessionApprovalHook {
             base_engine,
             store,
             shell,
+            pty: None,
         }
+    }
+
+    /// 绑定运行时 `Arc<PtyManager>`，在评估省略 `cwd` 的命令调用前投影持久 `Agent` PTY 当前目录。
+    #[must_use]
+    pub fn with_pty(mut self, pty: Arc<PtyManager>) -> Self {
+        self.pty = Some(pty);
+        self
     }
 
     /// 同步评估单次工具调用（与 `Hook::before_tool` 完全一致）。
     #[must_use]
     pub fn evaluate_decision(&self, call: &ToolCallContext) -> ToolHookDecision {
-        let eval = self.base_engine.evaluate(call);
+        let projected =
+            project_call_with_pty_cwd(&self.base_engine, call, self.shell, self.pty.as_deref());
+        let effective_call = projected.call.as_ref();
+        let eval = self.base_engine.evaluate(effective_call);
+        if projected.untrusted_alternate_screen
+            && !matches!(eval.decision, ToolHookDecision::Deny { .. })
+        {
+            return ToolHookDecision::RequireApproval {
+                reason:
+                    "目标持久终端正处于全屏备用缓冲区且工作目录不可信，需高风险确认后重置目录执行"
+                        .to_owned(),
+                risk_level: RiskLevel::High,
+            };
+        }
         match &eval.decision {
             ToolHookDecision::Allow
             | ToolHookDecision::Deny { .. }
@@ -499,13 +600,13 @@ impl SessionApprovalHook {
                 risk_level: RiskLevel::Low | RiskLevel::Medium,
                 ..
             } => {
-                let metadata = self.base_engine.tool_metadata(&call.tool_name);
-                if is_eligible_for_session_always(&self.base_engine, call, &eval)
+                let metadata = self.base_engine.tool_metadata(&effective_call.tool_name);
+                if is_eligible_for_session_always(&self.base_engine, effective_call, &eval)
                     && self.store.matches(
                         &self.session_id,
                         &self.canonical_workspace_root,
                         &metadata,
-                        call,
+                        effective_call,
                         &eval,
                         self.shell,
                     )

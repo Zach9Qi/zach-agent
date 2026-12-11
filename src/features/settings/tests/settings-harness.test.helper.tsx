@@ -107,6 +107,10 @@ export const basePolicy: SecurityPolicyDto = {
     fileWrite: "allow",
     fileEdit: "allow",
     terminalExec: "allow",
+    terminalList: "allow",
+    terminalRead: "allow",
+    terminalReadUser: "ask",
+    terminalInterrupt: "allow",
   },
   customRules: [
     {

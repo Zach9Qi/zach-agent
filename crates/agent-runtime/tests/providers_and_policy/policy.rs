@@ -24,6 +24,7 @@ fn sample_security_policy_input() -> SaveSecurityPolicyInput {
             file_write: BuiltinToolPolicyActionDto::Allow,
             file_edit: BuiltinToolPolicyActionDto::Deny,
             terminal_exec: BuiltinToolPolicyActionDto::Ask,
+            ..BuiltinToolDefaultsDto::default()
         },
         custom_rules: vec![CustomPolicyRuleDto {
             id: "rule-docs-confirm".into(),
@@ -62,6 +63,10 @@ async fn persistent_policy_persists_defaults_clears_session_cache_and_reloads() 
             file_write: BuiltinToolPolicyActionDto::Allow,
             file_edit: BuiltinToolPolicyActionDto::Allow,
             terminal_exec: BuiltinToolPolicyActionDto::Allow,
+            terminal_list: BuiltinToolPolicyActionDto::Allow,
+            terminal_read: BuiltinToolPolicyActionDto::Allow,
+            terminal_read_user: BuiltinToolPolicyActionDto::Ask,
+            terminal_interrupt: BuiltinToolPolicyActionDto::Allow,
         }
     );
 
@@ -316,6 +321,7 @@ fn property_matrix_blocks_cross_tool_allow_bypasses_for_file_write_and_terminal_
             file_write: BuiltinToolPolicyActionDto::Ask,
             file_edit: BuiltinToolPolicyActionDto::Ask,
             terminal_exec: BuiltinToolPolicyActionDto::Ask,
+            ..BuiltinToolDefaultsDto::default()
         },
         custom_rules: validated_rules,
         denied_path_patterns: vec!["**/.env".into()],

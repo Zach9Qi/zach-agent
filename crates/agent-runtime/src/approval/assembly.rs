@@ -8,12 +8,13 @@ use approval_policy::{
     WorkspaceBoundary,
 };
 use command_guard::ShellSyntax;
+use terminal_pty::PtyManager;
 use tool_fs::{
     FsSandboxConfig, OutsidePolicy as FsOutsidePolicy, builtin_fs_tool_metadata, builtin_fs_tools,
 };
 use tool_terminal::{
     OutsidePolicy as TerminalOutsidePolicy, ResolvedShell, TerminalConfig, TerminalConfigError,
-    TerminalTool, terminal_tool_metadata,
+    TerminalTool, builtin_terminal_aux_tools, builtin_terminal_tool_metadata,
 };
 
 use crate::dto::{BuiltinToolDefaultsDto, BuiltinToolPolicyActionDto, IpcError};
@@ -38,10 +39,13 @@ const FALLBACK_COMMAND_SYNTAX: ShellSyntax = ShellSyntax::PowerShell;
 /// 按工作区装配好的内置工具列表与审批策略引擎。
 pub type WorkspaceToolsAndEngine = (Vec<Arc<dyn Tool>>, Arc<ApprovalPolicyEngine>);
 
-/// 唯一允许读取冻结 IPC `BuiltinToolDefaultsDto` 并将 5 个内置工具默认开关映射为基线规则的装配函数。
+/// 唯一允许读取冻结 IPC `BuiltinToolDefaultsDto` 并将 9 个内置工具默认开关映射为基线规则的装配函数。
 fn append_builtin_tool_default_rules(config: &mut PolicyConfig, defaults: &BuiltinToolDefaultsDto) {
     use tool_fs::{TOOL_FILE_EDIT, TOOL_FILE_LIST, TOOL_FILE_READ, TOOL_FILE_WRITE};
-    use tool_terminal::TERMINAL_TOOL_NAME as TOOL_TERMINAL_EXEC;
+    use tool_terminal::{
+        TERMINAL_TOOL_NAME as TOOL_TERMINAL_EXEC, TOOL_TERMINAL_INTERRUPT, TOOL_TERMINAL_LIST,
+        TOOL_TERMINAL_READ, TOOL_TERMINAL_READ_USER,
+    };
 
     let file_tool_defaults = [
         (TOOL_FILE_READ, defaults.file_read, "读取工作区内文件"),
@@ -81,34 +85,64 @@ fn append_builtin_tool_default_rules(config: &mut PolicyConfig, defaults: &Built
         }
     }
 
-    match defaults.terminal_exec {
-        BuiltinToolPolicyActionDto::Allow => {
-            // 省略 cwd 时 observed_boundary 为 None，需使用 Any；显式越界 cwd 已由 summarize_path_checks 升格 Ask(High)。
-            config.rules.push(PolicyRule {
-                id: format!("default-allow-{TOOL_TERMINAL_EXEC}"),
-                effect: PolicyEffect::Allow,
-                matcher: RuleMatcher {
-                    tool_name: Some(TOOL_TERMINAL_EXEC.to_owned()),
-                    workspace_boundary: WorkspaceBoundary::Any,
-                    path_pattern: None,
-                    command_pattern: None,
-                },
-                reason: "默认允许在工作区内执行受控终端命令".to_owned(),
-            });
-        }
-        BuiltinToolPolicyActionDto::Ask => {}
-        BuiltinToolPolicyActionDto::Deny => {
-            config.rules.push(PolicyRule {
-                id: format!("default-deny-{TOOL_TERMINAL_EXEC}"),
-                effect: PolicyEffect::Deny,
-                matcher: RuleMatcher {
-                    tool_name: Some(TOOL_TERMINAL_EXEC.to_owned()),
-                    workspace_boundary: WorkspaceBoundary::Any,
-                    path_pattern: None,
-                    command_pattern: None,
-                },
-                reason: "策略禁止调用受控终端工具".to_owned(),
-            });
+    let terminal_tool_defaults = [
+        (
+            TOOL_TERMINAL_EXEC,
+            defaults.terminal_exec,
+            "在工作区内执行受控终端命令",
+        ),
+        (
+            TOOL_TERMINAL_LIST,
+            defaults.terminal_list,
+            "列举当前会话可见终端元数据",
+        ),
+        (
+            TOOL_TERMINAL_READ,
+            defaults.terminal_read,
+            "读取当前会话 Agent 托管终端输出",
+        ),
+        (
+            TOOL_TERMINAL_READ_USER,
+            defaults.terminal_read_user,
+            "读取当前会话关联或全局用户终端输出",
+        ),
+        (
+            TOOL_TERMINAL_INTERRUPT,
+            defaults.terminal_interrupt,
+            "中断当前会话 Agent 托管终端",
+        ),
+    ];
+    for (tool_name, action, desc) in terminal_tool_defaults {
+        match action {
+            BuiltinToolPolicyActionDto::Allow => {
+                // 省略 cwd 时 observed_boundary 为 None，纯终端工具亦无路径检查，需使用 Any；
+                // 显式或投影越界 cwd 已由 summarize_path_checks 升格 Ask(High) 并击穿工具级 Allow。
+                config.rules.push(PolicyRule {
+                    id: format!("default-allow-{tool_name}"),
+                    effect: PolicyEffect::Allow,
+                    matcher: RuleMatcher {
+                        tool_name: Some(tool_name.to_owned()),
+                        workspace_boundary: WorkspaceBoundary::Any,
+                        path_pattern: None,
+                        command_pattern: None,
+                    },
+                    reason: format!("默认允许{desc}"),
+                });
+            }
+            BuiltinToolPolicyActionDto::Ask => {}
+            BuiltinToolPolicyActionDto::Deny => {
+                config.rules.push(PolicyRule {
+                    id: format!("default-deny-{tool_name}"),
+                    effect: PolicyEffect::Deny,
+                    matcher: RuleMatcher {
+                        tool_name: Some(tool_name.to_owned()),
+                        workspace_boundary: WorkspaceBoundary::Any,
+                        path_pattern: None,
+                        command_pattern: None,
+                    },
+                    reason: format!("策略禁止调用 `{tool_name}`"),
+                });
+            }
         }
     }
 }
@@ -160,8 +194,9 @@ pub fn build_policy_config_from_settings(
     for (name, meta) in builtin_fs_tool_metadata() {
         config = config.with_tool_metadata(name, meta);
     }
-    let (term_name, term_meta) = terminal_tool_metadata();
-    config = config.with_tool_metadata(term_name, term_meta);
+    for (name, meta) in builtin_terminal_tool_metadata() {
+        config = config.with_tool_metadata(name, meta);
+    }
     apply_policy_settings_rules(config, policy, extra_rules)
 }
 
@@ -244,6 +279,29 @@ pub fn build_workspace_tools_and_engine_with_snapshot_recorder(
     shell: Option<&ResolvedShell>,
     snapshot_recorder: Option<Arc<dyn FileSnapshotRecorder>>,
 ) -> Result<WorkspaceToolsAndEngine, IpcError> {
+    build_workspace_tools_and_engine_with_runtime_services(
+        canonical_workspace_root,
+        policy,
+        extra_rules,
+        extra_tools,
+        shell,
+        snapshot_recorder,
+        None,
+    )
+}
+
+/// 完整工作区工具装配入口：向文件工具注入可选写前快照采集器，向终端工具族注入可选无头 `Arc<PtyManager>`。
+/// 当 `pty_manager = Some(pty)` 时，`terminal_exec`（若有可用 shell）走真 PTY 模式并同步装配
+/// `terminal_list` / `terminal_read` / `terminal_read_user` / `terminal_interrupt` 4 项语义拆分工具。
+pub fn build_workspace_tools_and_engine_with_runtime_services(
+    canonical_workspace_root: &str,
+    policy: &PersistentPolicyConfig,
+    extra_rules: &[PolicyRule],
+    extra_tools: &[Arc<dyn Tool>],
+    shell: Option<&ResolvedShell>,
+    snapshot_recorder: Option<Arc<dyn FileSnapshotRecorder>>,
+    pty_manager: Option<Arc<PtyManager>>,
+) -> Result<WorkspaceToolsAndEngine, IpcError> {
     let map_policy_err = |err: PolicyError| match err {
         PolicyError::InvalidWorkspaceRoot { reason, .. } => {
             IpcError::invalid_workspace(format!("工作区目录不可用: {reason}"))
@@ -273,8 +331,16 @@ pub fn build_workspace_tools_and_engine_with_snapshot_recorder(
         let terminal_config = TerminalConfig::new(canonical_workspace_root, shell.clone())
             .with_denied_path_patterns(policy.denied_path_patterns.iter().cloned())
             .with_outside_workspace(TerminalOutsidePolicy::AllowViaApprovalGate);
-        let terminal_tool = TerminalTool::new(terminal_config).map_err(map_terminal_err)?;
+        let terminal_tool = match &pty_manager {
+            Some(pty) => TerminalTool::with_pty_manager(terminal_config, Arc::clone(pty)),
+            None => TerminalTool::new(terminal_config),
+        }
+        .map_err(map_terminal_err)?;
         tools.push(Arc::new(terminal_tool));
+    }
+
+    if let Some(pty) = pty_manager {
+        tools.extend(builtin_terminal_aux_tools(pty));
     }
 
     for extra in extra_tools {

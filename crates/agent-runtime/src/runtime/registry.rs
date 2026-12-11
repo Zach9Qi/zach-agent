@@ -9,6 +9,7 @@ use std::sync::{Arc, Mutex};
 
 use agent_core::{ApprovalBroker, CancelSource, CancelToken, lock_unpoisoned};
 use approval_policy::ApprovalPolicyEngine;
+use terminal_pty::PtyManager;
 use tool_terminal::ShellKind;
 
 use crate::dto::IpcError;
@@ -21,6 +22,8 @@ pub(super) struct RunApprovalContext {
     pub(super) base_engine: Arc<ApprovalPolicyEngine>,
     /// 本轮 shell 快照的种类（ADR-0022 第 5 节），“始终允许”升级时写入命令规则键。
     pub(super) shell_kind: Option<ShellKind>,
+    /// 本轮关联的 PTY 管理器，用于 `resolve_approval(Always)` 与 `before_tool` 同源投影持久 `cwd`。
+    pub(super) pty: Option<Arc<PtyManager>>,
 }
 
 /// 活跃 `Running` 槽位暴露给审批解析流的只读句柄快照。

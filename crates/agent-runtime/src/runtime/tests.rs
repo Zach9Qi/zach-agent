@@ -159,6 +159,7 @@ fn make_workspace_approval_context(dir: &TempTestDir) -> (String, RunApprovalCon
         canonical_workspace_root: canonical.clone(),
         base_engine: engine,
         shell_kind: Some(crate::test_support::test_shell().kind),
+        pty: None,
     };
     (canonical, ctx)
 }

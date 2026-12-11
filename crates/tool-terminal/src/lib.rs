@@ -9,16 +9,19 @@
 //! - 显式 RAII `ProcessTreeGuard` 兼容 `AgentRuntime` `race_cancel` 立即 Drop，正常路径 `disarm()` 防 PID 复用误杀；
 //! - 执行期复用 `command-guard` 的 `CommandAnalyzer` 与 `workspace-sandbox` 的 `WorkspacePathValidator` 纵深防御。
 
+mod aux_tools;
 mod clixml;
 pub mod config;
 mod env;
 mod output;
 mod process;
+mod pty_exec;
 pub mod shell;
 
 use std::io;
 use std::path::Path;
 use std::process::ExitStatus;
+use std::sync::Arc;
 use std::time::Duration;
 
 use agent_core::{
@@ -28,7 +31,14 @@ use agent_core::{
 };
 use command_guard::CommandAnalyzer;
 use serde_json::{Value, json};
+use terminal_pty::PtyManager;
 use workspace_sandbox::WorkspacePathValidator;
+
+pub use aux_tools::{
+    TOOL_TERMINAL_INTERRUPT, TOOL_TERMINAL_LIST, TOOL_TERMINAL_READ, TOOL_TERMINAL_READ_USER,
+    TerminalInterruptTool, TerminalListTool, TerminalReadTool, TerminalReadUserTool,
+    builtin_terminal_aux_metadata, builtin_terminal_aux_tools,
+};
 
 pub use config::{
     DEFAULT_MAX_TIMEOUT_MS, DEFAULT_MIN_TIMEOUT_MS, DEFAULT_TIMEOUT_MS, OutsidePolicy,
@@ -64,19 +74,29 @@ pub fn terminal_tool_metadata() -> (&'static str, ToolPolicyMetadata) {
     (TERMINAL_TOOL_NAME, TerminalTool::policy_metadata_spec())
 }
 
+/// 返回全部 5 项内置终端工具的 `(工具名, 声明式策略元数据)`（与各工具 `Tool::policy_metadata` 单源同步）。
+#[must_use]
+pub fn builtin_terminal_tool_metadata() -> [(&'static str, ToolPolicyMetadata); 5] {
+    let [list, read, read_user, interrupt] = builtin_terminal_aux_metadata();
+    [terminal_tool_metadata(), list, read, read_user, interrupt]
+}
+
 /// 受控终端执行工具，实现 `agent_core::Tool`。
 #[derive(Debug, Clone)]
 pub struct TerminalTool {
     config: TerminalConfig,
     path_validator: WorkspacePathValidator,
     command_analyzer: CommandAnalyzer,
+    pty_manager: Option<Arc<PtyManager>>,
 }
 
 #[derive(Debug)]
-struct ParsedTerminalArgs {
-    command: String,
-    cwd: Option<String>,
-    timeout_ms: u64,
+pub(crate) struct ParsedTerminalArgs {
+    pub(crate) command: String,
+    pub(crate) cwd: Option<String>,
+    pub(crate) timeout_ms: u64,
+    pub(crate) terminal_id: Option<String>,
+    pub(crate) background: bool,
 }
 
 enum WaitOutcome {
@@ -86,8 +106,23 @@ enum WaitOutcome {
 }
 
 impl TerminalTool {
-    /// 校验配置、规范化工作区与额外授权目录并构建 `TerminalTool`。
-    pub fn new(mut config: TerminalConfig) -> Result<Self, TerminalConfigError> {
+    /// 校验配置、规范化工作区与额外授权目录并构建独立管道模式 `TerminalTool`。
+    pub fn new(config: TerminalConfig) -> Result<Self, TerminalConfigError> {
+        Self::build(config, None)
+    }
+
+    /// 构造接入无头运行时 `Arc<PtyManager>` 的真 PTY 模式 `TerminalTool`（ADR-0026 第 4 节）。
+    pub fn with_pty_manager(
+        config: TerminalConfig,
+        pty_manager: Arc<PtyManager>,
+    ) -> Result<Self, TerminalConfigError> {
+        Self::build(config, Some(pty_manager))
+    }
+
+    fn build(
+        mut config: TerminalConfig,
+        pty_manager: Option<Arc<PtyManager>>,
+    ) -> Result<Self, TerminalConfigError> {
         config.validate_timeouts()?;
         let path_validator = WorkspacePathValidator::new(
             &config.workspace_root,
@@ -100,6 +135,7 @@ impl TerminalTool {
             config,
             path_validator,
             command_analyzer,
+            pty_manager,
         })
     }
 
@@ -166,6 +202,26 @@ impl TerminalTool {
 
         if let Err(message) = self.validate_command(&parsed.command) {
             return Ok(error_output(message));
+        }
+
+        if let Some(pty) = &self.pty_manager {
+            return pty_exec::execute_via_pty(
+                pty,
+                &self.path_validator,
+                &self.config,
+                &call,
+                &parsed,
+                cancel,
+                progress,
+            )
+            .await;
+        }
+
+        if parsed.terminal_id.is_some() || parsed.background {
+            return Ok(error_output(
+                "当前运行未装配托管 PTY 管理器，无法使用 `terminal_id` 或 `background` 模式"
+                    .to_owned(),
+            ));
         }
 
         let cwd = match resolve_and_validate_cwd(
@@ -305,7 +361,15 @@ impl Tool for TerminalTool {
                         "type": "integer",
                         "minimum": self.config.min_timeout_ms,
                         "maximum": self.config.max_timeout_ms,
-                        "description": "可选超时毫秒数，默认 30000，超出区间时自动钳位"
+                        "description": "可选超时毫秒数，默认 30000，超出区间时自动钳位；PTY 模式下超时保持运行并返回 running: terminal_id=<id>"
+                    },
+                    "terminal_id": {
+                        "type": "string",
+                        "description": "可选：复用当前会话中指定的空闲 Agent 托管终端 ID；省略时自动复用空闲 Agent 终端或新建"
+                    },
+                    "background": {
+                        "type": "boolean",
+                        "description": "可选：设为 true 时在后台 Agent 终端启动长耗时命令并立即返回运行态终端 ID"
                     }
                 },
                 "required": ["command"],
@@ -329,7 +393,7 @@ impl Tool for TerminalTool {
     }
 }
 
-fn error_output(message: String) -> ToolOutput {
+pub(crate) fn error_output(message: String) -> ToolOutput {
     ToolOutput {
         content: vec![ToolResultContent::Text(message)],
         is_error: true,
@@ -370,10 +434,24 @@ fn parse_arguments(
         }
     };
 
+    let terminal_id = match map.get("terminal_id") {
+        None | Some(Value::Null) => None,
+        Some(Value::String(s)) => Some(s.clone()),
+        Some(_) => return Err("参数 `terminal_id` 必须为字符串".to_owned()),
+    };
+
+    let background = match map.get("background") {
+        None | Some(Value::Null) => false,
+        Some(Value::Bool(b)) => *b,
+        Some(_) => return Err("参数 `background` 必须为布尔值".to_owned()),
+    };
+
     Ok(ParsedTerminalArgs {
         command: command.to_owned(),
         cwd,
         timeout_ms,
+        terminal_id,
+        background,
     })
 }
 

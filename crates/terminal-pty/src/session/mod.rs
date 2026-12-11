@@ -223,6 +223,12 @@ impl TerminalSession {
         lock_unpoisoned(&self.state).session_id.as_deref() == Some(target_session_id)
     }
 
+    #[must_use]
+    pub(crate) fn is_alive(&self) -> bool {
+        let st = lock_unpoisoned(&self.state);
+        !st.closed && !matches!(st.tracker.command_state(), CommandState::Exited { .. })
+    }
+
     pub(crate) fn unbind_session(&self) -> Option<TerminalSessionMeta> {
         let mut st = lock_unpoisoned(&self.state);
         st.session_id.take().map(|_| self.meta_locked(&st))
@@ -374,11 +380,11 @@ impl TerminalSession {
                 if send_now {
                     ignore_cleanup_err(self.write_raw_bytes(b"\x03"));
                 }
-                let (output, cwd, cwd_trust) = self.snapshot_active_command();
+                let (output, cwd, cwd_trust) = self.detach_and_snapshot_active_command();
                 AgentCommandOutcome::Cancelled { output, cwd, cwd_trust }
             }
             () = tokio::time::sleep(timeout) => {
-                let (output, cwd, cwd_trust) = self.snapshot_active_command();
+                let (output, cwd, cwd_trust) = self.detach_and_snapshot_active_command();
                 AgentCommandOutcome::TimedOut { output, cwd, cwd_trust }
             }
             res = done_rx => match res {
@@ -486,6 +492,28 @@ impl TerminalSession {
                 () = notified.as_mut() => {}
             }
         }
+    }
+
+    fn detach_and_snapshot_active_command(&self) -> (String, PathBuf, CwdTrust) {
+        let mut st = lock_unpoisoned(&self.state);
+        if let Some(run) = st.active_command.as_mut() {
+            run.delta_tx = None;
+        }
+        let cwd = st.tracker.cwd().to_path_buf();
+        let trust = st.tracker.cwd_trust();
+        let SessionState {
+            active_command,
+            tracker,
+            ..
+        } = &mut *st;
+        let output = active_command
+            .as_mut()
+            .map(|run| {
+                run.cmd_screen
+                    .read_sanitized_plain_text(None, |s| tracker.scrub_nonces(s))
+            })
+            .unwrap_or_default();
+        (output, cwd, trust)
     }
 
     fn snapshot_active_command(&self) -> (String, PathBuf, CwdTrust) {

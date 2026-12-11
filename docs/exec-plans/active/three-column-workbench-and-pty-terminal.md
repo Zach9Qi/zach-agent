@@ -83,3 +83,4 @@ updated: 2026-12-11
 - 2026-12-11：完成阶段 2 `T-088`（独立 `crates/terminal-pty/` 跨平台 PTY 引擎、抗伪造 OSC 633、转义白名单、`vt100` 脱敏与 Windows/Unix 零孤儿回收）。
 - 2026-12-11：完成阶段 3 `T-089`（`ChatRuntime` 终端编排与四类生命周期清理、7 项最小授权 IPC 命令与双通道流、`ToolTerminalBound`、`terminal_exec` 运行态文本头契约、OSC 8 协议门禁与双端黄金契约）。
 - 2026-12-11：完成阶段 4 `T-090`（前端右栏 `@xterm/xterm` 多标签真终端 UI、亮/暗双模式 macOS Zsh 风格语义 Token 与对比度锁死、自动查询应答拦截、键盘焦点隔离、浏览器预览空态与亮暗视觉验收）。
+- 2026-12-11：完成阶段 5 `T-091`（`terminal_exec` 接入真 PTY 与持久 `cwd` 投影审批、忙碌禁写与后台/超时保活，按安全语义拆分新增 `terminal_list`/`terminal_read`/`terminal_read_user`/`terminal_interrupt` 4 项工具并同步 9 项内置工具策略、G-11 守卫与双端黄金契约）。

@@ -2,7 +2,7 @@
 
 use agent_core::{ApprovalDecision, RiskLevel, ToolCallContext, lock_unpoisoned};
 
-use crate::approval::validate_always_upgrade;
+use crate::approval::{project_call_with_pty_cwd, validate_always_upgrade};
 use crate::dto::{
     ApprovalDecisionDto, IpcError, ResolveApprovalAck, ResolveApprovalInput, redact_sensitive_text,
 };
@@ -96,9 +96,23 @@ impl ChatRuntime {
                     tool_name: pending.tool_name.clone(),
                     arguments: pending.arguments.clone(),
                 };
-                let eval = ctx.base_engine.evaluate(&call);
-                let grant =
-                    validate_always_upgrade(&ctx.base_engine, &call, &eval, ctx.shell_kind)?;
+                let projected = project_call_with_pty_cwd(
+                    &ctx.base_engine,
+                    &call,
+                    ctx.shell_kind,
+                    ctx.pty.as_deref(),
+                );
+                if projected.untrusted_alternate_screen {
+                    return Err(IpcError::invalid_input("高风险操作禁止设为始终允许"));
+                }
+                let effective_call = projected.call.as_ref();
+                let eval = ctx.base_engine.evaluate(effective_call);
+                let grant = validate_always_upgrade(
+                    &ctx.base_engine,
+                    effective_call,
+                    &eval,
+                    ctx.shell_kind,
+                )?;
 
                 let rollback = self.approvals.session_approvals().insert_grant(
                     &input.session_id,
