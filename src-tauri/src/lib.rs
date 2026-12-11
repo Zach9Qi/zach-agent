@@ -44,15 +44,22 @@ fn build_main_window<R: tauri::Runtime>(
     let Some(window_config) = app.config().app.windows.first() else {
         return Ok(None);
     };
-    let window_builder = tauri::WebviewWindowBuilder::from_config(app, window_config)?
+    let initially_visible = window_config.visible;
+    let mut window_builder = tauri::WebviewWindowBuilder::from_config(app, window_config)?
         .background_color(LIGHT_CANVAS_BACKGROUND)
         .on_navigation(is_app_navigation)
         .on_new_window(|_url, _features| tauri::webview::NewWindowResponse::Deny);
+    if initially_visible {
+        // 先隐藏构建窗口，待按系统主题收敛底色后再显窗，避免深色系统冷启动首帧闪亮。
+        window_builder = window_builder.visible(false);
+    }
     #[cfg(target_os = "macos")]
-    let window_builder = window_builder
-        .decorations(true)
-        .title_bar_style(tauri::TitleBarStyle::Overlay)
-        .hidden_title(true);
+    {
+        window_builder = window_builder
+            .decorations(true)
+            .title_bar_style(tauri::TitleBarStyle::Overlay)
+            .hidden_title(true);
+    }
     let window = window_builder.build()?;
     if let Ok(theme) = window.theme() {
         let initial_bg = canvas_background_for_theme(theme);
@@ -61,6 +68,9 @@ fn build_main_window<R: tauri::Runtime>(
         {
             // 非致命：保留构造期默认底色，前端挂载后会按当前主题再次同步。
         }
+    }
+    if initially_visible {
+        window.show()?;
     }
     Ok(Some(window))
 }

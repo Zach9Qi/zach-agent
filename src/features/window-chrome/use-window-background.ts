@@ -10,24 +10,20 @@ import { setWindowBackgroundColor } from "@/services/window";
  * - 失败静默降级不阻断界面渲染，且不污染已同步缓存以便后续重试。
  */
 export function useWindowBackground(enabled: boolean, theme: ThemePreference): void {
-  const unmountedRef = useRef(false);
+  const activeRef = useRef(false);
   const inFlightRef = useRef(false);
   const pendingColorRef = useRef<string | null>(null);
   const lastAppliedColorRef = useRef<string | null>(null);
 
   useEffect(() => {
-    unmountedRef.current = false;
-    return () => {
-      unmountedRef.current = true;
+    activeRef.current = enabled;
+    if (!enabled) {
       pendingColorRef.current = null;
-    };
-  }, []);
-
-  useEffect(() => {
-    if (!enabled) return;
+      return;
+    }
 
     const flush = (color: string) => {
-      if (unmountedRef.current) return;
+      if (!activeRef.current) return;
       if (inFlightRef.current) {
         pendingColorRef.current = color;
         return;
@@ -37,14 +33,20 @@ export function useWindowBackground(enabled: boolean, theme: ThemePreference): v
       inFlightRef.current = true;
       setWindowBackgroundColor(color)
         .then(() => {
-          if (!unmountedRef.current) {
+          if (activeRef.current) {
             lastAppliedColorRef.current = color;
           }
         })
-        .catch(() => undefined)
+        .catch(() => {
+          // 窗口与 WebView 两步同步半失败时清空已同步缓存，确保回切原主题时仍强制重新对齐两层底色。
+          lastAppliedColorRef.current = null;
+        })
         .finally(() => {
           inFlightRef.current = false;
-          if (unmountedRef.current) return;
+          if (!activeRef.current) {
+            pendingColorRef.current = null;
+            return;
+          }
           const next = pendingColorRef.current;
           pendingColorRef.current = null;
           if (next !== null && next !== lastAppliedColorRef.current) {
@@ -59,22 +61,22 @@ export function useWindowBackground(enabled: boolean, theme: ThemePreference): v
 
     syncFromDom();
 
-    if (
-      theme !== "system" ||
-      typeof window === "undefined" ||
-      typeof window.matchMedia !== "function"
-    ) {
-      return;
+    const media =
+      theme === "system" &&
+      typeof window !== "undefined" &&
+      typeof window.matchMedia === "function"
+        ? window.matchMedia("(prefers-color-scheme: dark)")
+        : null;
+    if (media && typeof media.addEventListener === "function") {
+      media.addEventListener("change", syncFromDom);
     }
 
-    const media = window.matchMedia("(prefers-color-scheme: dark)");
-    if (typeof media.addEventListener !== "function") {
-      return;
-    }
-
-    media.addEventListener("change", syncFromDom);
     return () => {
-      media.removeEventListener("change", syncFromDom);
+      activeRef.current = false;
+      pendingColorRef.current = null;
+      if (media && typeof media.removeEventListener === "function") {
+        media.removeEventListener("change", syncFromDom);
+      }
     };
   }, [enabled, theme]);
 }

@@ -124,87 +124,101 @@ describe("TitleBar 跨平台顶栏", () => {
     ]);
   });
 
-  it("窗口在途查询合并：连续 resize 只保留最终状态且不并发乱序", async () => {
-    const resolvers: Array<(value: boolean) => void> = [];
-    const invoke = vi.fn().mockImplementation((cmd: string) => {
-      if (cmd === "plugin:window|is_maximized") {
-        return new Promise<boolean>((resolve) => {
-          resolvers.push(resolve);
-        });
-      }
-      return Promise.resolve(undefined);
-    });
-    const win = window as TauriTestWindow;
-    win.isTauri = true;
-    win.__TAURI_INTERNALS__ = {
-      invoke,
-      metadata: {
-        currentWindow: { label: "main" },
-        currentWebview: { label: "main", windowLabel: "main" },
-      },
-    };
+  it("窗口在途查询合并：防抖命中在途查询时不并发，落定后补发最终状态", async () => {
+    vi.useFakeTimers();
+    try {
+      const resolvers: Array<(value: boolean) => void> = [];
+      const invoke = vi.fn().mockImplementation((cmd: string) => {
+        if (cmd === "plugin:window|is_maximized") {
+          return new Promise<boolean>((resolve) => {
+            resolvers.push(resolve);
+          });
+        }
+        return Promise.resolve(undefined);
+      });
+      const win = window as TauriTestWindow;
+      win.isTauri = true;
+      win.__TAURI_INTERNALS__ = {
+        invoke,
+        metadata: {
+          currentWindow: { label: "main" },
+          currentWebview: { label: "main", windowLabel: "main" },
+        },
+      };
 
-    render(<TitleBar title="新对话" platform="windows" isDesktop />);
-    expect(resolvers).toHaveLength(1);
+      render(<TitleBar title="新对话" platform="windows" isDesktop />);
+      expect(resolvers).toHaveLength(1);
 
-    // 首次查询尚在途中时连续触发多次 resize，应合并为 1 次尾随复查而非发出多条并发 IPC。
-    act(() => {
-      window.dispatchEvent(new Event("resize"));
-      window.dispatchEvent(new Event("resize"));
-      window.dispatchEvent(new Event("resize"));
-    });
-    expect(resolvers).toHaveLength(1);
+      // 首次查询尚在途中时连续触发多次 resize 并推进越过 80ms 防抖，命中 inFlight -> pending=true 且不并发发第 2 条 IPC。
+      act(() => {
+        window.dispatchEvent(new Event("resize"));
+        window.dispatchEvent(new Event("resize"));
+        window.dispatchEvent(new Event("resize"));
+        vi.advanceTimersByTime(100);
+      });
+      expect(resolvers).toHaveLength(1);
 
-    // 首次查询落定后自动补发 1 次尾随查询并采用最新结果。
-    act(() => {
-      resolvers[0]?.(false);
-    });
-    await waitFor(() => {
+      // 首次查询落定后立即（无需再推进定时器）由 pending 分支补发唯一 1 次尾随查询并采用最新结果。
+      await act(async () => {
+        resolvers[0]?.(false);
+        await Promise.resolve();
+      });
       expect(resolvers).toHaveLength(2);
-    });
-    act(() => {
-      resolvers[1]?.(true);
-    });
-    expect(await screen.findByRole("button", { name: "还原" })).toBeInTheDocument();
+
+      await act(async () => {
+        resolvers[1]?.(true);
+        await Promise.resolve();
+      });
+      expect(screen.getByRole("button", { name: "还原" })).toBeInTheDocument();
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
-  it("组件卸载时注销 resize 监听并丢弃在途与待补发查询", async () => {
-    const resolvers: Array<(value: boolean) => void> = [];
-    const invoke = vi.fn().mockImplementation((cmd: string) => {
-      if (cmd === "plugin:window|is_maximized") {
-        return new Promise<boolean>((resolve) => {
-          resolvers.push(resolve);
-        });
-      }
-      return Promise.resolve(undefined);
-    });
-    const win = window as TauriTestWindow;
-    win.isTauri = true;
-    win.__TAURI_INTERNALS__ = {
-      invoke,
-      metadata: {
-        currentWindow: { label: "main" },
-        currentWebview: { label: "main", windowLabel: "main" },
-      },
-    };
+  it("组件卸载时注销 resize 监听并清理挂起防抖定时器、在途与待补发查询", async () => {
+    vi.useFakeTimers();
+    try {
+      const resolvers: Array<(value: boolean) => void> = [];
+      const invoke = vi.fn().mockImplementation((cmd: string) => {
+        if (cmd === "plugin:window|is_maximized") {
+          return new Promise<boolean>((resolve) => {
+            resolvers.push(resolve);
+          });
+        }
+        return Promise.resolve(undefined);
+      });
+      const win = window as TauriTestWindow;
+      win.isTauri = true;
+      win.__TAURI_INTERNALS__ = {
+        invoke,
+        metadata: {
+          currentWindow: { label: "main" },
+          currentWebview: { label: "main", windowLabel: "main" },
+        },
+      };
 
-    const { unmount } = render(<TitleBar title="新对话" platform="windows" isDesktop />);
-    expect(resolvers).toHaveLength(1);
+      const { unmount } = render(<TitleBar title="新对话" platform="windows" isDesktop />);
+      expect(resolvers).toHaveLength(1);
 
-    // 在途查询未完成时先记入一次 pending resize，随后立即卸载组件。
-    act(() => {
-      window.dispatchEvent(new Event("resize"));
-    });
-    unmount();
+      // 在途查询未完成时挂起 80ms resize 防抖定时器，随后立即卸载组件。
+      act(() => {
+        window.dispatchEvent(new Event("resize"));
+      });
+      unmount();
 
-    // 卸载后再完成旧 Promise 并继续派发 resize，不应补发尾随查询或再次触发 IPC。
-    await act(async () => {
-      resolvers[0]?.(true);
-      await Promise.resolve();
-      window.dispatchEvent(new Event("resize"));
-      await Promise.resolve();
-    });
-    expect(invoke.mock.calls.filter(([cmd]) => cmd === "plugin:window|is_maximized")).toHaveLength(1);
+      // 卸载后推进时间越过防抖窗口、完成旧 Promise 并继续派发 resize，均不得触发任何后续 IPC。
+      await act(async () => {
+        vi.advanceTimersByTime(150);
+        resolvers[0]?.(true);
+        await Promise.resolve();
+        window.dispatchEvent(new Event("resize"));
+        vi.advanceTimersByTime(150);
+        await Promise.resolve();
+      });
+      expect(invoke.mock.calls.filter(([cmd]) => cmd === "plugin:window|is_maximized")).toHaveLength(1);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it("受控模式下复用外部 isMaximized/onToggleMaximize 且不发起重复窗口查询", async () => {
@@ -698,7 +712,66 @@ describe("useWindowBackground 原生窗口画布底色同步", () => {
     expect(appliedWebviewColors).toEqual(["#161920"]);
   });
 
-  it("useWindowMaximized 在连续高频 resize 期间通过防抖合并，仅在停手后发一次查询", async () => {
+  it("两步背景同步半失败时失效缓存以便回切重同步，enabled 关闭时取消挂起同步", async () => {
+    let failDarkWebview = true;
+    let holdLightWindow: (() => void) | null = null;
+    const invoke = vi.fn().mockImplementation((cmd: string, args?: { value?: string }) => {
+      if (cmd === "plugin:webview|set_webview_background_color" && args?.value === "#161920" && failDarkWebview) {
+        return Promise.reject(new Error("webview failed"));
+      }
+      if (cmd === "plugin:window|set_background_color" && args?.value === "#FAFBFD" && !failDarkWebview) {
+        return new Promise<void>((resolve) => {
+          holdLightWindow = resolve;
+        });
+      }
+      return Promise.resolve(undefined);
+    });
+    const win = window as TauriTestWindow;
+    win.isTauri = true;
+    win.__TAURI_INTERNALS__ = {
+      invoke,
+      metadata: {
+        currentWindow: { label: "main" },
+        currentWebview: { label: "main", windowLabel: "main" },
+      },
+    };
+
+    // 1. 亮色初始同步成功（#FAFBFD），切暗色时窗口成功但 WebView 拒绝（半失败）。
+    const { rerender } = render(<WindowBackgroundProbe enabled theme="light" />);
+    await waitFor(() => {
+      expect(invoke.mock.calls.filter(([cmd]) => cmd === "plugin:webview|set_webview_background_color")).toHaveLength(1);
+    });
+
+    rerender(<WindowBackgroundProbe enabled theme="dark" />);
+    await waitFor(() => {
+      expect(invoke.mock.calls.filter(([cmd]) => cmd === "plugin:webview|set_webview_background_color")).toHaveLength(2);
+    });
+
+    // 2. 回切亮色：半失败已清空缓存，必须再次发起亮色双层同步而非被旧缓存短路。
+    failDarkWebview = false;
+    rerender(<WindowBackgroundProbe enabled theme="light" />);
+    await waitFor(() => {
+      expect(holdLightWindow).not.toBeNull();
+    });
+
+    // 3. 亮色同步在途期间切暗色并随即关闭 enabled，旧在途结束后不得在禁用态继续派发暗色 IPC。
+    rerender(<WindowBackgroundProbe enabled theme="dark" />);
+    rerender(<WindowBackgroundProbe enabled={false} theme="dark" />);
+    const callsBeforeFinish = invoke.mock.calls.length;
+    await act(async () => {
+      holdLightWindow?.();
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    // 允许已完成的首步进入 webview 步骤，但不得再开启新的暗色 window 同步。
+    expect(
+      invoke.mock.calls
+        .slice(callsBeforeFinish)
+        .filter(([cmd, args]) => cmd === "plugin:window|set_background_color" && (args as { value?: string })?.value === "#161920"),
+    ).toHaveLength(0);
+  });
+
+  it("useWindowMaximized 在连续高频 resize 期间防抖合并，点击最大化立即取消挂起防抖", async () => {
     vi.useFakeTimers();
     try {
       const invoke = vi.fn().mockResolvedValue(false);
@@ -733,6 +806,23 @@ describe("useWindowBackground 原生窗口画布底色同步", () => {
         await Promise.resolve();
       });
       expect(invoke.mock.calls.filter(([cmd]) => cmd === "plugin:window|is_maximized")).toHaveLength(2);
+
+      // 挂起 resize 防抖期间立即点击最大化按钮，应取消旧定时器不产生额外重复查询。
+      act(() => {
+        window.dispatchEvent(new Event("resize"));
+      });
+      await act(async () => {
+        screen.getByRole("button", { name: "最大化" }).click();
+        await Promise.resolve();
+        await Promise.resolve();
+      });
+      expect(invoke.mock.calls.filter(([cmd]) => cmd === "plugin:window|is_maximized")).toHaveLength(3);
+
+      await act(async () => {
+        vi.advanceTimersByTime(150);
+        await Promise.resolve();
+      });
+      expect(invoke.mock.calls.filter(([cmd]) => cmd === "plugin:window|is_maximized")).toHaveLength(3);
     } finally {
       vi.useRealTimers();
     }

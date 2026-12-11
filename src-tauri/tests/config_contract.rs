@@ -609,11 +609,16 @@ fn extract_surface_canvas_after(css: &str, selector: &str) -> String {
     let start = css
         .find(selector)
         .unwrap_or_else(|| panic!("src/styles.css 缺少选择器 `{selector}`"));
-    let rest = &css[start..];
-    let var_pos = rest
+    let body_start = start + selector.len();
+    let rest = &css[body_start..];
+    let block_end = rest
+        .find('}')
+        .unwrap_or_else(|| panic!("`{selector}` 块缺少闭合花括号"));
+    let block = &rest[..block_end];
+    let var_pos = block
         .find("--surface-canvas:")
         .unwrap_or_else(|| panic!("`{selector}` 块内缺少 `--surface-canvas`"));
-    let value_tail = &rest[var_pos + "--surface-canvas:".len()..];
+    let value_tail = &block[var_pos + "--surface-canvas:".len()..];
     let end = value_tail
         .find(';')
         .expect("`--surface-canvas` 声明缺少分号");
@@ -649,6 +654,15 @@ fn main_window_canvas_background_matches_styles_css_tokens() {
     assert!(
         lib_src.contains(".background_color(LIGHT_CANVAS_BACKGROUND)"),
         "src/lib.rs 主窗口构造必须显式设置初始 background_color"
+    );
+    assert!(
+        lib_src.contains("canvas_background_for_theme(theme)")
+            && lib_src.contains("window.set_background_color(Some(initial_bg))"),
+        "src/lib.rs 主窗口构造后必须按系统主题收敛底色"
+    );
+    assert!(
+        lib_src.contains(".visible(false)") && lib_src.contains("window.show()?"),
+        "src/lib.rs 主窗口构造须先隐藏收敛底色后再 show，防深色冷启动闪亮"
     );
 }
 

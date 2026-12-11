@@ -100,6 +100,19 @@ fn save_acl_mock_profile(
     )
 }
 
+fn window_and_webview_bg_acl_fixtures(label: &str) -> Vec<(&'static str, Value)> {
+    vec![
+        (
+            "plugin:window|set_background_color",
+            json!({ "label": label, "value": "#161920" }),
+        ),
+        (
+            "plugin:webview|set_webview_background_color",
+            json!({ "label": label, "value": "#161920" }),
+        ),
+    ]
+}
+
 fn all_acl_command_fixtures() -> Vec<(&'static str, Value)> {
     vec![
         ("app_info", json!({})),
@@ -518,13 +531,16 @@ fn acl_allows_chat_session_approval_rewind_and_window_commands_from_main_local_o
             "INVALID_INPUT"
         );
 
-        // main 本地源调用 plugin:window|is_maximized 应通过 ACL，供自绘标题栏同步最大化/还原图标。
+        // main 本地源调用已授权的窗口与 WebView 插件指令应通过 ACL（状态同步与画布底色对齐）。
         let is_max: bool = invoke_local_ok(
             &main_window,
             "plugin:window|is_maximized",
             json!({ "label": "main" }),
         );
         assert!(!is_max);
+        for (cmd, body) in window_and_webview_bg_acl_fixtures("main") {
+            let _: Value = invoke_local_ok(&main_window, cmd, body);
+        }
 
         verified_cb.store(true, Ordering::SeqCst);
         main_window.close().expect("关闭测试 main 窗口失败");
@@ -608,6 +624,19 @@ fn acl_rejects_non_main_window_remote_origin_and_undeclared_event_listen() {
             "plugin:window|is_maximized",
             json!({ "label": "main" }),
             "远端 Origin",
+        );
+        for (cmd, body) in window_and_webview_bg_acl_fixtures("secondary") {
+            assert_acl_denied(&secondary_window, local_origin(), cmd, body, "非 main 窗口");
+        }
+        for (cmd, body) in window_and_webview_bg_acl_fixtures("main") {
+            assert_acl_denied(&main_window, remote_origin(), cmd, body, "远端 Origin");
+        }
+        assert_acl_denied(
+            &main_window,
+            local_origin(),
+            "plugin:webview|set_webview_zoom",
+            json!({ "label": "main", "value": 1.25 }),
+            "main 本地源未声明 webview 缩放",
         );
 
         verified_cb.store(true, Ordering::SeqCst);
