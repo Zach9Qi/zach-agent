@@ -5,7 +5,6 @@ import {
   CircleX,
   Lightbulb,
   MessageSquareText,
-  Terminal,
   type LucideIcon,
 } from "lucide-react";
 import { Fragment, useId, useState, type ReactNode } from "react";
@@ -17,7 +16,6 @@ import type { ApprovalDecision } from "@/types/ipc-common";
 import type {
   ApprovalCardItem,
   TimelineStep,
-  TimelineTerminalLink,
   TimelineToolCall,
 } from "@/types/ui-chat";
 
@@ -36,6 +34,10 @@ const DETAIL_BLOCK_BASE =
   "mb-1.5 ml-2 rounded-sm bg-surface-subtle p-2.5 font-mono text-meta text-fg-secondary @lg:ml-7.5";
 
 const DETAIL_BLOCK = `${DETAIL_BLOCK_BASE} max-h-48 overflow-auto`;
+
+// 内嵌只读终端面直接承载 bg-terminal-bg / text-terminal-fg，不再嵌套在 bg-surface-subtle 外壳中（零框套框）。
+const DETAIL_BLOCK_TERMINAL =
+  "mb-1.5 ml-2 overflow-hidden rounded-sm border border-hairline bg-terminal-bg font-mono text-code text-terminal-fg @lg:ml-7.5";
 
 // 4 态有限状态机：区分自动展开（"auto"）与用户手动展开/收起（"open"/"closed"），
 // 使两阶段事件序（tool_call_started -> approval_requested）可暂收未手动操作的自动展开并在获批后恢复，
@@ -60,8 +62,8 @@ interface ExpandableRowProps {
   // 行下方的说明文字：报错原因用 text-danger，用户主动中止用中性灰。
   note?: { text: string; tone: "danger" | "neutral"; isAlert?: boolean } | undefined;
   detailLabel: string;
-  // 工具出参详情整体限高可滚动；推理/模型步仅对长文本正文限高，避免底部 <dl> 指标网格在窄屏被裁切。
-  constrainDetailHeight?: boolean;
+  // default：常规工具浅底限高块；unconstrained：推理/模型步不限外层高以防底部指标网格被裁切；terminal：内嵌只读终端面（零框套框）。
+  detailVariant?: "default" | "unconstrained" | "terminal";
   afterDetail?: ReactNode;
   children: ReactNode;
 }
@@ -96,7 +98,7 @@ function ExpandableRow({
   metric,
   note,
   detailLabel,
-  constrainDetailHeight = true,
+  detailVariant = "default",
   afterDetail,
   children,
 }: ExpandableRowProps) {
@@ -162,7 +164,14 @@ function ExpandableRow({
       <Collapse open={open} id={detailId}>
         <section
           aria-label={detailLabel}
-          className={constrainDetailHeight ? DETAIL_BLOCK : DETAIL_BLOCK_BASE}
+          data-inline-terminal={detailVariant === "terminal" ? "" : undefined}
+          className={
+            detailVariant === "terminal"
+              ? DETAIL_BLOCK_TERMINAL
+              : detailVariant === "unconstrained"
+                ? DETAIL_BLOCK_BASE
+                : DETAIL_BLOCK
+          }
         >
           {children}
         </section>
@@ -201,7 +210,7 @@ export function ReasoningRow({
         />
       }
       detailLabel="推理与 Token 详情"
-      constrainDetailHeight={false}
+      detailVariant="unconstrained"
     >
       {step.thinkingText && (
         <pre className="max-h-48 overflow-auto whitespace-pre-wrap">{step.thinkingText}</pre>
@@ -241,7 +250,7 @@ export function ModelRow({
         />
       }
       detailLabel="模型步详情"
-      constrainDetailHeight={false}
+      detailVariant="unconstrained"
     >
       <UsageDetail
         step={step}
@@ -263,7 +272,6 @@ export function ToolRow({
   latestPendingApprovalKey,
   alertError,
   onResolveApproval,
-  terminalLink,
   autoExpandOverride,
   autoCollapseWhenInactive = false,
   statsText,
@@ -277,17 +285,26 @@ export function ToolRow({
   latestPendingApprovalKey: string | null;
   alertError?: string | undefined;
   onResolveApproval: (item: ApprovalCardItem, decision: ApprovalDecision) => void;
-  terminalLink?: TimelineTerminalLink | undefined;
   autoExpandOverride?: boolean | undefined;
   autoCollapseWhenInactive?: boolean | undefined;
   statsText?: string | null | undefined;
 }) {
   const isError = call.status === "error";
   const cancelled = call.status === "cancelled";
-  const presentation = presentTool(call, terminalLink);
   const pendingApprovals = approvals.filter(isPendingApproval);
   const deniedCard = approvals.find((card) => card.status === "denied");
   const abortedCard = approvals.find((card) => card.status === "aborted");
+  const hasPendingAttachedApproval = pendingApprovals.length > 0;
+  // 附着审批已收敛为拒绝或中止（如 { resolved: false } 竞态或 max_steps_exceeded）时，工具不再处于运行/等待审批态。
+  const approvalHalted =
+    !hasPendingAttachedApproval && (deniedCard !== undefined || abortedCard !== undefined);
+  const toolRunning = call.status === "running" && !approvalHalted;
+  const toolAwaitingApproval =
+    toolRunning && (hasPendingAttachedApproval || call.pausedAtMs !== undefined);
+  const presentation = presentTool(call, {
+    workspaceRoot,
+    awaitingApproval: toolAwaitingApproval,
+  });
   const deniedNote = formatDeniedApprovalNote(deniedCard);
   // 用户主动停止不是故障：cancelled 工具中性显示，说明固定为中止文案；出参（可能带 isError 的真实输出）只在展开区审计。
   // 归属工具行的拒绝/中止卡不保留大卡片（T-053）：错误文案经 resolveToolErrorDisplay 与 hasTimelineCarryingChatError 共享同一判定。
@@ -308,62 +325,10 @@ export function ToolRow({
           ? { text: ABORTED_TOOL_TEXT, tone: "neutral" as const }
           : undefined;
   const { icon, action, target } = presentation;
-  const hasPendingAttachedApproval = pendingApprovals.length > 0;
-  // 附着审批已收敛为拒绝或中止（如 { resolved: false } 竞态或 max_steps_exceeded）时，工具不再处于运行/等待审批态。
-  const approvalHalted =
-    !hasPendingAttachedApproval && (deniedCard !== undefined || abortedCard !== undefined);
-  const toolRunning = call.status === "running" && !approvalHalted;
-  const toolAwaitingApproval =
-    toolRunning && (hasPendingAttachedApproval || call.pausedAtMs !== undefined);
   const liveMs = toolRunning ? computeLiveElapsedMs(call, nowMs) : undefined;
-  const onOpenTerminal = terminalLink?.onOpenTerminal;
-  const terminalBanner = presentation.terminalBanner;
-  const terminalBannerNode =
-    terminalBanner && onOpenTerminal ? (
-      terminalBanner.kind === "awaiting_input" ? (
-        <div
-          data-terminal-awaiting-prompt={terminalBanner.terminalId}
-          role="status"
-          className="mb-1.5 ml-2 flex flex-wrap items-center justify-between gap-2 rounded-sm bg-warning-soft px-2.5 py-1 text-meta text-warning @lg:ml-7.5"
-        >
-          <span className="min-w-0 truncate">终端疑似等待人工输入</span>
-          <button
-            type="button"
-            data-open-terminal={terminalBanner.terminalId}
-            onClick={() => onOpenTerminal(terminalBanner.terminalId)}
-            className="inline-flex shrink-0 items-center gap-1 rounded-xs px-1.5 py-0.5 font-medium text-warning transition-colors duration-140 hover:bg-fill-hover focus-visible:ring-2 focus-visible:ring-accent focus-visible:outline-none"
-          >
-            <Terminal size={12} strokeWidth={1.6} aria-hidden className="shrink-0" />
-            <span>接管终端</span>
-          </button>
-        </div>
-      ) : (
-        <div
-          data-terminal-running-banner={terminalBanner.terminalId}
-          className="mb-1.5 ml-2 flex flex-wrap items-center justify-between gap-2 rounded-sm bg-surface-subtle px-2.5 py-1 text-meta text-fg-secondary @lg:ml-7.5"
-        >
-          <span className="inline-flex min-w-0 items-center gap-1.5 truncate">
-            <span
-              className="size-1.5 shrink-0 rounded-full bg-accent dot-accent-halo animate-breathe"
-              aria-hidden
-            />
-            <span className="truncate">命令仍在内置终端中运行</span>
-          </span>
-          <button
-            type="button"
-            data-open-terminal={terminalBanner.terminalId}
-            onClick={() => onOpenTerminal(terminalBanner.terminalId)}
-            className="inline-flex shrink-0 items-center gap-1 rounded-xs px-1.5 py-0.5 font-medium text-accent transition-colors duration-140 hover:bg-accent-soft focus-visible:ring-2 focus-visible:ring-accent focus-visible:outline-none"
-          >
-            <Terminal size={12} strokeWidth={1.6} aria-hidden className="shrink-0" />
-            <span>在终端中查看</span>
-          </button>
-        </div>
-      )
-    ) : null;
 
   // 仅未决审批卡挂载在工具行正下方；已批准、已拒绝、已中止均退场由工具行自身状态承接（T-053）。
-  const pendingApprovalNodes =
+  const afterDetail =
     pendingApprovals.length > 0 ? (
       <div className="px-2">
         {pendingApprovals.map((card) => {
@@ -379,14 +344,6 @@ export function ToolRow({
           );
         })}
       </div>
-    ) : null;
-
-  const afterDetail =
-    terminalBannerNode || pendingApprovalNodes ? (
-      <>
-        {terminalBannerNode}
-        {pendingApprovalNodes}
-      </>
     ) : undefined;
   const hasLiveOutputToPreserve =
     call.status === "cancelled" &&
@@ -423,6 +380,7 @@ export function ToolRow({
       }
       note={note}
       detailLabel={`${action}${target ? ` ${target}` : ""} 的详情`}
+      detailVariant={presentation.detailSurface === "terminal" ? "terminal" : "default"}
       afterDetail={afterDetail}
     >
       {presentation.detail}

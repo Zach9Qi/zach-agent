@@ -8,7 +8,7 @@ import { cn } from "@/lib/cn";
 import { firstNonEmptyLine } from "@/lib/format";
 import { Collapse } from "@/lib/ui/collapse";
 import type { ApprovalDecision } from "@/types/ipc-common";
-import type { ApprovalCardItem, TimelineStep, TimelineTerminalLink } from "@/types/ui-chat";
+import type { ApprovalCardItem, TimelineStep } from "@/types/ui-chat";
 
 import { ApprovalCard } from "../approval/ApprovalCard";
 import { MarkdownContent } from "../MarkdownContent";
@@ -137,7 +137,6 @@ function ExplorationClusterRow({
   workspaceRoot,
   latestPendingApprovalKey,
   onResolveApproval,
-  terminalLink,
 }: {
   block: Extract<ProcessBlock, { kind: "exploration" }>;
   nowMs: number;
@@ -145,7 +144,6 @@ function ExplorationClusterRow({
   workspaceRoot?: string | null | undefined;
   latestPendingApprovalKey: string | null;
   onResolveApproval: (item: ApprovalCardItem, decision: ApprovalDecision) => void;
-  terminalLink?: TimelineTerminalLink | undefined;
 }) {
   const [manualOpen, setManualOpen] = useState<boolean | null>(null);
   const open = manualOpen ?? block.active;
@@ -200,7 +198,6 @@ function ExplorationClusterRow({
               approvals={[]}
               latestPendingApprovalKey={latestPendingApprovalKey}
               onResolveApproval={onResolveApproval}
-              terminalLink={terminalLink}
             />
           ))}
         </ul>
@@ -247,7 +244,6 @@ function ProcessSegmentList({
   latestPendingApprovalKey,
   alertError,
   onResolveApproval,
-  terminalLink,
 }: {
   blocks: readonly ProcessBlock[];
   nowMs: number;
@@ -257,7 +253,6 @@ function ProcessSegmentList({
   latestPendingApprovalKey: string | null;
   alertError?: string | undefined;
   onResolveApproval: (item: ApprovalCardItem, decision: ApprovalDecision) => void;
-  terminalLink?: TimelineTerminalLink | undefined;
 }) {
   const segments = segmentBlocks(blocks);
 
@@ -305,7 +300,6 @@ function ProcessSegmentList({
                       workspaceRoot={workspaceRoot}
                       latestPendingApprovalKey={latestPendingApprovalKey}
                       onResolveApproval={onResolveApproval}
-                      terminalLink={terminalLink}
                     />
                   );
                 case "action": {
@@ -335,7 +329,6 @@ function ProcessSegmentList({
                       latestPendingApprovalKey={latestPendingApprovalKey}
                       alertError={alertError}
                       onResolveApproval={onResolveApproval}
-                      terminalLink={terminalLink}
                       autoExpandOverride={terminalAutoExpand}
                       autoCollapseWhenInactive={isTerminal}
                       statsText={statsText}
@@ -381,7 +374,6 @@ export interface ProcessStreamProps {
   latestPendingApprovalKey: string | null;
   alertError?: string | undefined;
   onResolveApproval: (item: ApprovalCardItem, decision: ApprovalDecision) => void;
-  terminalLink?: TimelineTerminalLink | undefined;
 }
 
 export function ProcessStream({
@@ -395,7 +387,6 @@ export function ProcessStream({
   latestPendingApprovalKey,
   alertError,
   onResolveApproval,
-  terminalLink,
 }: ProcessStreamProps) {
   const [olderOpen, setOlderOpen] = useState(false);
   const olderId = useId();
@@ -460,7 +451,6 @@ export function ProcessStream({
                 latestPendingApprovalKey={latestPendingApprovalKey}
                 alertError={alertError}
                 onResolveApproval={onResolveApproval}
-                terminalLink={terminalLink}
               />
             </div>
           </Collapse>
@@ -475,7 +465,6 @@ export function ProcessStream({
         latestPendingApprovalKey={latestPendingApprovalKey}
         alertError={alertError}
         onResolveApproval={onResolveApproval}
-        terminalLink={terminalLink}
       />
     </div>
   );

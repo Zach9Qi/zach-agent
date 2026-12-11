@@ -14,7 +14,6 @@ import type {
   ApprovalCardItem,
   ChatMessage,
   CompactionNotice,
-  TimelineTerminalLink,
 } from "@/types/ui-chat";
 import type { SettingsTabId } from "@/types/ui-navigation";
 
@@ -101,7 +100,6 @@ export interface ChatWorkspaceProps {
   rewind?: ChatRewindSlice;
   compaction?: ChatCompactionSlice;
   scroll?: ChatScrollSlice;
-  terminalLink?: TimelineTerminalLink;
   onOpenSettings: (tab?: SettingsTabId) => void;
 }
 
@@ -146,7 +144,6 @@ export function ChatWorkspace({
   rewind,
   compaction,
   scroll,
-  terminalLink,
   onOpenSettings,
 }: ChatWorkspaceProps) {
   const sessionLoading = conversation.loading ?? false;
@@ -455,7 +452,6 @@ export function ChatWorkspace({
           }}
           onResolveApproval={onResolveApproval}
           onRequestRewind={onRequestRewind}
-          terminalLink={terminalLink}
         />
       )}
 

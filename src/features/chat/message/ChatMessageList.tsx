@@ -2,7 +2,7 @@ import { Fragment, type ReactNode } from "react";
 
 import type { CompactionTriggerKind, SessionCompactionDto } from "@/types/ipc-chat";
 import type { ApprovalDecision, IpcError } from "@/types/ipc-common";
-import type { ApprovalCardItem, ChatMessage, TimelineTerminalLink } from "@/types/ui-chat";
+import type { ApprovalCardItem, ChatMessage } from "@/types/ui-chat";
 
 import { ApprovalCard } from "../approval/ApprovalCard";
 import {
@@ -85,7 +85,6 @@ export interface ChatMessageListProps {
   compaction?: ChatCompactionListSlice;
   onResolveApproval: (item: ApprovalCardItem, decision: ApprovalDecision) => void;
   onRequestRewind: (message: ChatMessage) => void;
-  terminalLink?: TimelineTerminalLink | undefined;
 }
 
 export function ChatMessageList({
@@ -102,7 +101,6 @@ export function ChatMessageList({
   compaction,
   onResolveApproval,
   onRequestRewind,
-  terminalLink,
 }: ChatMessageListProps) {
   const compactionItems = compaction?.items ?? [];
   const isManualCompacting = compaction?.isManualCompacting ?? false;
@@ -198,7 +196,6 @@ export function ChatMessageList({
             latestPendingApprovalKey={latestPendingKey}
             alertError={timelineAlertError}
             onResolveApproval={onResolveApproval}
-            terminalLink={terminalLink}
           />
         )}
         {turnFallbackApprovals.map((card) => {

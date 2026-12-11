@@ -137,7 +137,7 @@ updated: 2026-12-11
 | `fg`、`fg-secondary`、`danger`、`success` | canvas + `fill-selected` | 4.5 |
 | `warning` | canvas、subtle、raised、canvas + `warning-soft`、subtle + `warning-soft`、raised + `warning-soft` | 4.5 |
 | `danger`、`fg-secondary` | canvas + `danger-soft` | 4.5 |
-| `fg`、`fg-secondary`、`accent`、`warning` | `terminal-bg` | 4.5 |
+| `fg`、`fg-secondary`、`accent`、`warning`、`danger` | `terminal-bg` | 4.5 |
 | `fg`、`fg-secondary` | `terminal-bg` + `fill-hover` | 4.5 |
 | `on-ink` | `ink`、`ink-hover` | 4.5 |
 | `on-danger` | `danger` | 4.5 |

@@ -1,11 +1,10 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 
 import {
   applyTerminalRegistryEvent,
   estimateInitialTerminalSize,
   hasActiveTerminalActivity,
   resolveActiveTerminalId,
-  selectVisibleTerminals,
 } from "@/features/terminal/terminal-view-model";
 import { normalizeIpcError } from "@/services/chat";
 import {
@@ -26,35 +25,30 @@ import type {
 
 export interface UseTerminalSessionsOptions {
   isDesktop: boolean;
-  activeSessionId: string | null;
   currentWorkspaceRoot: string | null;
-  /** 仅当真实终端模块处于右栏展开前台时允许边沿自动创建首个 User 终端。 */
+  /** 仅当真实终端模块处于右栏展开前台时允许边沿自动创建首个全局用户终端。 */
   terminalPaneForeground: boolean;
   /** 读取当前右栏视口尺寸以估算新终端初始行列数，未度量时回退后端默认值。 */
   getViewportRect?: () => { width: number; height: number } | null;
 }
 
-const GLOBAL_SCOPE_KEY = "__global__";
-
 /**
- * 顶层内置终端状态编排 hook（T-090 / ADR-0026）：
- * - 桌面态挂载消费 terminal_watch_status 维护全量终端列表与顶栏呼吸点；
- * - 按当前会话隔离可见标签视角并记忆每会话选中标签；
- * - 冷启动右栏收起时不主动创建终端，仅首次从收起展开且当前视角为空时自动创建首个 User 终端；
+ * 顶层内置全局用户终端状态编排 hook（T-090 / T-094 / ADR-0026）：
+ * - 桌面态挂载消费 terminal_watch_status 维护全部人类交互终端列表与顶栏呼吸点；
+ * - 终端跨对话会话全局可见，切换/删除/回退会话均保持标签与选中态不断开；
+ * - 冷启动右栏收起时不主动创建终端，仅首次从收起展开且全局为空时自动创建首个终端（初始 cwd 跟随当前工作区）；
  * - 浏览器预览态（!isDesktop）零 IPC 调用。
  */
 export function useTerminalSessions({
   isDesktop,
-  activeSessionId,
   currentWorkspaceRoot,
   terminalPaneForeground,
   getViewportRect,
 }: UseTerminalSessionsOptions) {
-  const [allTerminals, setAllTerminals] = useState<TerminalSessionDto[]>([]);
+  const [terminals, setTerminals] = useState<TerminalSessionDto[]>([]);
   const [statusReady, setStatusReady] = useState(false);
-  const [selectedByScope, setSelectedByScope] = useState<Record<string, string>>({});
+  const [selectedTerminalId, setSelectedTerminalId] = useState<string | null>(null);
   const [clearSignals, setClearSignals] = useState<Record<string, number>>({});
-  const [focusSignals, setFocusSignals] = useState<Record<string, number>>({});
   const [creating, setCreating] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
@@ -62,12 +56,10 @@ export function useTerminalSessions({
   const creatingRef = useRef(false);
   const wasForegroundRef = useRef(false);
   const pendingAutoCreateRef = useRef(false);
-  const activeSessionIdRef = useRef(activeSessionId);
   const workspaceRootRef = useRef(currentWorkspaceRoot);
   const getViewportRectRef = useRef(getViewportRect);
 
   useEffect(() => {
-    activeSessionIdRef.current = activeSessionId;
     workspaceRootRef.current = currentWorkspaceRoot;
     getViewportRectRef.current = getViewportRect;
   });
@@ -87,12 +79,12 @@ export function useTerminalSessions({
       signal: controller.signal,
       onSnapshot: (initial) => {
         if (controller.signal.aborted || !mountedRef.current) return;
-        setAllTerminals(initial);
+        setTerminals(initial);
         setStatusReady(true);
       },
       onEvent: (event) => {
         if (controller.signal.aborted || !mountedRef.current) return;
-        setAllTerminals((prev) => applyTerminalRegistryEvent(prev, event));
+        setTerminals((prev) => applyTerminalRegistryEvent(prev, event));
       },
     }).catch((err: unknown) => {
       if (controller.signal.aborted || !mountedRef.current) return;
@@ -104,50 +96,18 @@ export function useTerminalSessions({
     };
   }, [isDesktop]);
 
-  const scopeKey = activeSessionId ?? GLOBAL_SCOPE_KEY;
-  const visibleTerminals = useMemo(
-    () => selectVisibleTerminals(allTerminals),
-    [allTerminals],
-  );
-  const visibleTerminalIds = useMemo(
-    () => new Set(visibleTerminals.map((item) => item.terminalId)),
-    [visibleTerminals],
-  );
-  const activeTerminalId = resolveActiveTerminalId(
-    visibleTerminals,
-    selectedByScope[scopeKey] ?? null,
-  );
-  const hasActivity = hasActiveTerminalActivity(visibleTerminals);
+  const activeTerminalId = resolveActiveTerminalId(terminals, selectedTerminalId);
+  const hasActivity = hasActiveTerminalActivity(terminals);
 
-  const selectTerminal = useCallback(
-    (terminalId: string) => {
-      setSelectedByScope((prev) =>
-        prev[scopeKey] === terminalId ? prev : { ...prev, [scopeKey]: terminalId },
-      );
-    },
-    [scopeKey],
-  );
-
-  const focusTerminal = useCallback(
-    (terminalId: string) => {
-      setSelectedByScope((prev) =>
-        prev[scopeKey] === terminalId ? prev : { ...prev, [scopeKey]: terminalId },
-      );
-      setFocusSignals((prev) => ({
-        ...prev,
-        [terminalId]: (prev[terminalId] ?? 0) + 1,
-      }));
-    },
-    [scopeKey],
-  );
+  const selectTerminal = useCallback((terminalId: string) => {
+    setSelectedTerminalId(terminalId);
+  }, []);
 
   const createTerminalSession = useCallback(async () => {
     if (!isDesktop || creatingRef.current) return;
     creatingRef.current = true;
     setCreating(true);
     setError(null);
-    const targetSessionId = activeSessionIdRef.current;
-    const targetScopeKey = targetSessionId ?? GLOBAL_SCOPE_KEY;
     const initialSize = estimateInitialTerminalSize(getViewportRectRef.current?.());
     try {
       const created = await createTerminal({
@@ -155,10 +115,10 @@ export function useTerminalSessions({
         ...(initialSize ?? {}),
       });
       if (!mountedRef.current) return;
-      setAllTerminals((prev) =>
+      setTerminals((prev) =>
         applyTerminalRegistryEvent(prev, { kind: "created", session: created }),
       );
-      setSelectedByScope((prev) => ({ ...prev, [targetScopeKey]: created.terminalId }));
+      setSelectedTerminalId(created.terminalId);
     } catch (err: unknown) {
       if (!mountedRef.current) return;
       setError(normalizeIpcError(err).message);
@@ -177,16 +137,10 @@ export function useTerminalSessions({
       try {
         await closeTerminal({ terminalId });
         if (!mountedRef.current) return;
-        setAllTerminals((prev) =>
+        setTerminals((prev) =>
           applyTerminalRegistryEvent(prev, { kind: "closed", terminalId }),
         );
         setClearSignals((prev) => {
-          if (!(terminalId in prev)) return prev;
-          return Object.fromEntries(
-            Object.entries(prev).filter(([key]) => key !== terminalId),
-          );
-        });
-        setFocusSignals((prev) => {
           if (!(terminalId in prev)) return prev;
           return Object.fromEntries(
             Object.entries(prev).filter(([key]) => key !== terminalId),
@@ -214,7 +168,7 @@ export function useTerminalSessions({
     try {
       const sessions = await listTerminalSessions();
       if (!mountedRef.current) return;
-      setAllTerminals(sessions);
+      setTerminals(sessions);
       setStatusReady(true);
     } catch (err: unknown) {
       if (!mountedRef.current) return;
@@ -248,8 +202,8 @@ export function useTerminalSessions({
     [],
   );
 
-  // 边沿检测：每次右栏终端面板从未展开切入前台时标记允许自动启动首个 User 终端；
-  // 若初始状态快照就绪且当前视角为空，则自动启动一次；手动关闭最后一个标签时不自动重建。
+  // 边沿检测：每次终端面板从未展开切入前台时标记允许自动启动首个全局终端；
+  // 若初始状态快照就绪且全局为空，则自动启动一次；手动关闭最后一个标签时不自动重建。
   useEffect(() => {
     if (!isDesktop) return;
     if (terminalPaneForeground && !wasForegroundRef.current) {
@@ -261,23 +215,19 @@ export function useTerminalSessions({
 
     if (!terminalPaneForeground || !statusReady || !pendingAutoCreateRef.current) return;
     pendingAutoCreateRef.current = false;
-    if (visibleTerminals.length === 0 && !creatingRef.current && error === null) {
+    if (terminals.length === 0 && !creatingRef.current && error === null) {
       void createTerminalSession();
     }
-  }, [createTerminalSession, error, isDesktop, statusReady, terminalPaneForeground, visibleTerminals.length]);
+  }, [createTerminalSession, error, isDesktop, statusReady, terminalPaneForeground, terminals.length]);
 
   return {
-    allTerminals,
-    visibleTerminals,
-    visibleTerminalIds,
+    terminals,
     activeTerminalId,
     clearSignals,
-    focusSignals,
     creating,
     error,
     hasActivity,
     selectTerminal,
-    focusTerminal,
     createTerminalSession,
     closeTerminalSession,
     clearActiveTerminal,

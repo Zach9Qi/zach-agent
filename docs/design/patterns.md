@@ -15,7 +15,7 @@ updated: 2026-12-11
 - **左栏（Sidebar）**：宽 `220px`（可收折），`bg-surface-sidebar`，紧贴顶栏下方与嵌面同高起跳。
 - **嵌面工作舞台（`data-workbench-stage`）**：右底（左栏收起含左缘）留 `6px` 外缝，随停靠在横/纵向切换，栏间 `8px` 缝隙即拖拽手柄（悬停/聚焦/拖动点亮居中 `2px` `bg-accent`）：
   - **主对话嵌面（`data-canvas-sheet`）**：`rounded-sm bg-surface-canvas shadow-sheet`，内嵌唯一纵向滚动区 `data-canvas-scroll`（右停靠保底宽 `420px`，底停靠保底高 `240px`）。
-  - **按需工作面板（`data-right-pane`）**：独立 `rounded-sm shadow-sheet` 嵌面，冷启动收起，支持**右侧**（默认 `480px`，钳位 `[320, min(floor(S*0.65), S-428)]`，`< 1320px` 与左栏双向互斥）与**底部**（默认 `260px`，钳位 `[160, min(floor(H*0.60), H-248)]`，任意窗宽均与左栏共存）一键切换并持久化。顶设 `36px` 同色一体化面板头（模块 `>= 2` 才显切换段，最右仅放停靠切换钮；终端去冗余标签仅对 Agent 标徽、带状态点与清屏/新建），主体用 `bg-terminal-bg` / `text-terminal-fg`（亮 `#F1F4F8` / 暗 `#12151C`）挂 `@xterm/xterm`（`py-3 pl-3.5 pr-0`），底设 `26px` 状态条呈 `cwd` / `shell` / 尺寸与状态。切设置页时以 `hidden` + `inert` 保活。
+  - **按需工作面板（`data-right-pane`）**：独立 `rounded-sm shadow-sheet` 嵌面，冷启动收起，支持**右侧**（默认 `480px`，钳位 `[320, min(floor(S*0.65), S-428)]`，`< 1320px` 与左栏双向互斥）与**底部**（默认 `260px`，钳位 `[160, min(floor(H*0.60), H-248)]`，任意窗宽均与左栏共存）一键切换并持久化。顶设 `36px` 同色一体化面板头（模块 `>= 2` 才显切换段，最右放停靠钮；终端仅承载全局人类标签，同目录显 shell 简名，带状态点与清屏/新建），主体用 `bg-terminal-bg` / `text-terminal-fg`（亮 `#F1F4F8` / 暗 `#12151C`）挂 `@xterm/xterm`（`py-3 pl-3.5 pr-0`），底设 `26px` 状态条呈 `cwd` / `shell` / 尺寸。切设置页以 `hidden` + `inert` 保活。
 
 ## 2. 左栏导航与会话列表
 
@@ -48,7 +48,7 @@ Agent 执行推理、中间正文输出、文件读写与命令执行时，按�
     1. **叙述正文**：中间说明文本与末段流式正文直接以 `text-body text-fg` 左对齐铺在阅读列（无气泡、无边框、无缩进），充当阶段分隔且在大循环结束切入落底正文时不跳动；
     2. **思考过程**：进行中自动展开限高（`max-h-24`）自动贴底的实时预览（加密思考仅呈单行占位），思考结束（开始输出正文或调工具）自动收折为单行 `已思考 …`，点击可看全文；
     3. **只读探索簇**：连续的 `file_read` / `file_list`（无报错、无中止、无未决、被拒或已中止审批卡）自动跨步合并并吸收其间无正文已完成思考；活跃时展开明细，离场后收折为单行语义摘要（如 `已查阅 3 个文件、1 个目录`）；仅 1 项只读工具且无吸收思考时直接渲染单行工具不套组；报错、中止或带未决/被拒/已中止审批卡的只读调用必须独立露出，审批获批放行后恢复正常合并；
-    4. **变更与终端里程碑**：`file_edit` / `file_write` / `terminal_exec` 与未知工具各自保留独立语义行；`file_edit` 附克制语义色 `+N`（`text-success`）与 `-M`（`text-danger`）行变更统计，展开 Diff 增删行同步采用 `bg-success-soft text-success` / `bg-danger-soft text-danger`；`terminal_exec` 运行中（非审批挂起）自动展开实时输出并采用 `useLayoutEffect` 同步贴底（手动上翻暂不抢滚），支持解析 `running: terminal_id=...` 后台保活态并在绑定存活终端时提供「在终端中查看」或待输入琥珀轻提示「接管终端」一键展开右栏聚焦对应标签（Agent 启动命令不强行弹开右栏），退出码 0 且推进到后续块后自动收起详情仅留单行，报错时自动保持展开；
+    4. **变更与终端里程碑**：`file_edit` / `file_write` / `terminal_exec` 与未知工具保留独立语义行；`file_edit` 附 `+N`（`text-success`）与 `-M`（`text-danger`）统计，Diff 增删行用 `bg-success-soft` / `bg-danger-soft`；`terminal_exec` 展开直接用内嵌只读终端面（`bg-terminal-bg text-terminal-fg border-hairline rounded-sm font-mono text-code`，零框套框），顶行呈 `➜ <目录名> <command>` 与运行态/退出码（去 `terminal_exec`/`stdout:`），运行中自动展开并同步贴底，实时与历史均经轻量安全 ANSI SGR 渲染映射 `--terminal-ansi-0..15` 并折叠 `\r`；退出码 0 离场后自动收起，报错保持展开；
     5. **超长任务按需折叠**：保留末尾至少 `6` 个语义块（且绝不折叠含运行中状态或未决审批卡的块）；当可折叠前序已完结块数 `>= 4` 时，在顶部收折为单行轻量 `更早过程 · …` 按钮，点击原位展开且后续推进不强行收回。
   - 审批挂起规则延续 `T-051`：存在 `pending`/`submitting` 审批卡时，全部计时暂停并仅在顶部汇总条保留唯一 `等待审批` 与呼吸点；正下方已挂载未决审批卡的工具行右侧不重复显示 `等待审批` 与呼吸点（已运行 ≥ 100ms 保留静态冻结秒表，刚起步拦截留白）；琥珀色严格限定于高风险 `ApprovalCard` 内部；锁定展开期间外层折叠按钮置 `aria-disabled="true"`、取消悬停反馈并隐去折叠箭头。禁止旋转、弹跳、彩虹环与边框扫光。
 - **克制视图切换入口**：仅在外层时间轴展开时，于顶部汇总行右侧提供无框无底色的轻量切换按钮（`12px` 线性图标 `ListTree` / `AlignLeft` + `按步` / `过程`，`text-meta text-fg-secondary hover:bg-fill-hover hover:text-fg`）；外层收折时完全隐藏，不增加收折态视觉密度；审批挂起时仍可切入按步视图核查模型与指标且不抢占审批卡默认焦点。手动切换仅在当前生命周期阶段（运行态或终态）生效，大循环结束时自然落回终态按步回溯视图。

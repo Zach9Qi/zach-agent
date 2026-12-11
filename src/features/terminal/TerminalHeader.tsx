@@ -13,7 +13,6 @@ export interface TerminalHeaderProps {
   terminals: readonly TerminalSessionDto[];
   activeTerminalId: string | null;
   workspaceRoot?: string | null;
-  commandLabels?: ReadonlyMap<string, string>;
   creating: boolean;
   onSelect: (terminalId: string) => void;
   onCreate: () => void;
@@ -51,14 +50,12 @@ function TerminalStatusDot({ session }: { session: TerminalSessionDto }) {
 }
 
 // 36px 终端面板头（与终端主体共用 bg-terminal-bg 一体化底色，ADR-0026 第 1、5 节）：
-// 去冗余标签（默认用户终端不印“用户”、工作区同目录不重复印目录名，Agent 终端优先展示命令短名），
-// 选中标签采用与侧栏一致的实体抬升卡面，右侧仅保留清屏与新建操作。
+// 仅承载全局人类交互终端标签，工作区同目录不重复印目录名，选中标签采用实体抬升卡面，右侧仅保留清屏与新建。
 export function TerminalHeader({
   isDesktop,
   terminals,
   activeTerminalId,
   workspaceRoot = null,
-  commandLabels,
   creating,
   onSelect,
   onCreate,
@@ -92,8 +89,7 @@ export function TerminalHeader({
         >
           {terminals.map((session, index) => {
             const selected = session.terminalId === activeTerminalId;
-            const commandLabel = commandLabels?.get(session.terminalId) ?? null;
-            const title = formatTerminalTabTitle(session, { workspaceRoot, commandLabel });
+            const title = formatTerminalTabTitle(session, { workspaceRoot });
             const tooltip = `${shellShortLabel(session.shellKind)} · ${session.cwd || title}`;
             return (
               <div

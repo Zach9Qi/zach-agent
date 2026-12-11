@@ -44,8 +44,7 @@ describe("TerminalHeader 与 TerminalPane 交互契约", () => {
           active
           viewportRect={{ width: 460, height: 600 }}
           state={{
-            allTerminals: [],
-            visibleTerminalIds: new Set(),
+            terminals: [],
             activeTerminalId: null,
             clearSignals: {},
             creating: false,
@@ -157,8 +156,7 @@ describe("TerminalHeader 与 TerminalPane 交互契约", () => {
           active
           viewportRect={{ width: 460, height: 600 }}
           state={{
-            allTerminals: [session],
-            visibleTerminalIds: new Set(["t-focus"]),
+            terminals: [session],
             activeTerminalId: "t-focus",
             clearSignals: {},
             creating: false,
@@ -262,8 +260,7 @@ describe("TerminalHeader 与 TerminalPane 交互契约", () => {
           active
           viewportRect={{ width: 460, height: 600 }}
           state={{
-            allTerminals: [session],
-            visibleTerminalIds: new Set(["t-serial"]),
+            terminals: [session],
             activeTerminalId: "t-serial",
             clearSignals: {},
             creating: false,

@@ -1,4 +1,4 @@
-// 工具调用展示注册表：按 toolName 精确匹配 9 个内置工具（crates/tool-fs、crates/tool-terminal），
+// 工具调用展示注册表：按 toolName 精确匹配 7 个受控内置工具（crates/tool-fs、crates/tool-terminal），
 // 其余名字（含 M2 插件工具）一律走通用兜底，不按名字猜测，避免名字带 read 的插件被当成文件工具。
 // 入参与出参都是宿主脱敏后的数据，字段缺失或类型不对时只丢弃派生部分，不抛异常。
 
@@ -6,24 +6,10 @@ import { FilePen, FileText, FolderOpen, Terminal, Wrench, type LucideIcon } from
 import type { ReactNode } from "react";
 
 import { diffLines } from "@/lib/line-diff";
+import { workspaceBasename } from "@/lib/workspace-path";
 import { asArgRecord, formatFileReadRange } from "@/shared/builtin-tools";
-import type {
-  TimelineTerminalLink,
-  TimelineTerminalLinkState,
-  TimelineToolCall,
-} from "@/types/ui-chat";
+import type { TimelineToolCall } from "@/types/ui-chat";
 
-import {
-  BuiltinDetail,
-  Caption,
-  DiffBlock,
-  GenericDetail,
-  TerminalCommand,
-  TerminalLinkButton,
-  TerminalLiveOutput,
-  TerminalResult,
-  TextBlock,
-} from "./tool-details";
 import {
   ABORTED_TOOL_TEXT,
   describeToolTarget,
@@ -31,11 +17,14 @@ import {
   formatToolOutput,
 } from "./step-format";
 import { parseTerminalOutput, terminalStatusLabel } from "./terminal-output";
-
-export interface ToolTerminalBanner {
-  readonly kind: "awaiting_input" | "running_background";
-  readonly terminalId: string;
-}
+import {
+  BuiltinDetail,
+  Caption,
+  DiffBlock,
+  GenericDetail,
+  InlineTerminalDetail,
+  TextBlock,
+} from "./tool-details";
 
 export interface ToolPresentation {
   icon: LucideIcon;
@@ -43,10 +32,10 @@ export interface ToolPresentation {
   target: string;
   runningLabel: string;
   detail: ReactNode;
+  /** 详情容器视觉面：terminal_exec 直接使用终端色板面（零框套框），其余工具走常规浅底卡片面。 */
+  detailSurface?: "subtle" | "terminal";
   /** status 为 error 时替代出参首行的说明行；缺省表示由调用方回退为出参首行。 */
   errorNote?: string;
-  /** 绑定活跃终端处于待输入或后台持续运行态时的行下轻提示条（与展开区按钮互斥，每行最多 1 个跳转入口）。 */
-  terminalBanner?: ToolTerminalBanner;
 }
 
 // ---- 入参读取 ----
@@ -84,6 +73,16 @@ function joinTarget(parts: readonly (string | undefined)[]): string {
 
 function withSubject(verb: string, subject: string | undefined): string {
   return subject ? `${verb} ${subject}` : verb;
+}
+
+function resolveTerminalCwdLabel(
+  explicitCwd: string | undefined,
+  workspaceRoot: string | null | undefined,
+): string | undefined {
+  const raw = explicitCwd && explicitCwd !== "." ? explicitCwd : workspaceRoot ?? undefined;
+  if (!raw) return undefined;
+  const base = workspaceBasename(raw);
+  return base.length > 0 ? base : raw;
 }
 
 // ---- 各内置工具 ----
@@ -179,98 +178,82 @@ function presentFileList(call: TimelineToolCall): ToolPresentation {
   };
 }
 
-function resolveLiveTerminal(
-  terminalId: string | undefined,
-  terminalLink?: TimelineTerminalLink,
-): TimelineTerminalLinkState | undefined {
-  if (!terminalId || !terminalLink?.terminalsById || !terminalLink.onOpenTerminal) {
-    return undefined;
-  }
-  return terminalLink.terminalsById.get(terminalId);
+export interface PresentToolOptions {
+  workspaceRoot?: string | null | undefined;
+  awaitingApproval?: boolean;
 }
 
 function presentTerminalExec(
   call: TimelineToolCall,
-  terminalLink?: TimelineTerminalLink,
+  options?: PresentToolOptions,
 ): ToolPresentation {
   const args = argRecord(call.arguments);
   const command = stringField(args, "command");
+  const explicitCwd = stringField(args, "cwd");
   const lines = command?.trim().split(/\r?\n/) ?? [];
   const head = lines[0];
-  const target = head ? joinTarget([lines.length > 1 ? `${head} …` : head, stringField(args, "cwd")]) : "";
+  const target = head ? joinTarget([lines.length > 1 ? `${head} …` : head, explicitCwd]) : "";
+  const cwdLabel = resolveTerminalCwdLabel(explicitCwd, options?.workspaceRoot);
 
   const text = outputText(call);
   const parsed = text === undefined ? null : parseTerminalOutput(text);
   const statusLabel = parsed ? terminalStatusLabel(parsed.status) : undefined;
-  const isRunningInBackground = parsed?.status.kind === "running";
-  const boundTerminalId =
-    call.terminalId ??
-    (parsed?.status.kind === "running" ? parsed.status.terminalId : undefined) ??
-    stringField(args, "terminal_id");
-  const liveTerminal = resolveLiveTerminal(boundTerminalId, terminalLink);
-  const onOpenTerminal = terminalLink?.onOpenTerminal;
+  const awaitingApproval = Boolean(options?.awaitingApproval);
+  // 审批挂起期间命令尚未放行执行，不渲染运行中呼吸点，避免与顶部汇总条重复（T-051）。
+  const running = call.status === "running" && !awaitingApproval;
+  // 用户主动中止不是故障（T-026）；退出码 0 亦不是故障。
+  const failed =
+    parsed !== null
+      ? call.status !== "cancelled" &&
+        !(parsed.status.kind === "exit" && parsed.status.code === 0)
+      : call.status === "error";
 
-  const isCallActiveInTerminal =
-    call.status === "running" || (isRunningInBackground && Boolean(liveTerminal?.running));
-  let terminalBanner: ToolTerminalBanner | undefined;
-  if (liveTerminal && onOpenTerminal && isCallActiveInTerminal) {
-    if (liveTerminal.awaitingInput) {
-      terminalBanner = { kind: "awaiting_input", terminalId: liveTerminal.terminalId };
-    } else if (isRunningInBackground && liveTerminal.running) {
-      terminalBanner = { kind: "running_background", terminalId: liveTerminal.terminalId };
-    }
-  }
-  const headerAction =
-    liveTerminal && onOpenTerminal && !terminalBanner ? (
-      <TerminalLinkButton
-        terminalId={liveTerminal.terminalId}
-        onOpenTerminal={onOpenTerminal}
-      />
-    ) : undefined;
+  const liveOutput =
+    text === undefined && call.liveOutput && call.liveOutput.text.length > 0
+      ? call.liveOutput
+      : undefined;
+  const displayAnsi =
+    text !== undefined && call.output?.displayText !== undefined && call.output.displayText.length > 0
+      ? call.output.displayText
+      : undefined;
 
-  let result: ReactNode;
-  if (text === undefined) {
-    // 运行中与刚取消收口且尚未有最终出参时显示已收到的实时输出（ADR-0015 第 6 节）。
-    result =
-      call.liveOutput && call.liveOutput.text.length > 0 ? (
-        <TerminalLiveOutput liveOutput={call.liveOutput} running={call.status === "running"} />
-      ) : (
-        <TextBlock text={outputPlaceholder(call)} />
-      );
-  } else if (parsed && statusLabel) {
-    result = (
-      <TerminalResult
-        sections={{
-          statusLabel,
-          // 用户主动中止不是故障（T-026）；running 保活态亦不是故障（ADR-0026 第 4 节）。
-          failed:
-            call.status !== "cancelled" &&
-            parsed.status.kind !== "running" &&
-            !(parsed.status.kind === "exit" && parsed.status.code === 0),
-          runningInTerminal: isRunningInBackground,
-          stdout: parsed.stdout,
-          stderr: parsed.stderr,
-          truncatedNotice: parsed.truncatedNotice,
-        }}
-      />
-    );
-  } else {
-    result = <TextBlock text={text === "" ? "无输出" : text} />;
-  }
+  const fallbackText =
+    text !== undefined && parsed === null && displayAnsi === undefined
+      ? text === ""
+        ? "无输出"
+        : text
+      : undefined;
+  // cancelled 状态已在终端头显示「已中止」，无输出时不再重复打印一条“已中止”段落；仅运行中尚未产出首字节时显示“执行中”。
+  const placeholderText =
+    text === undefined && !liveOutput && running ? "执行中" : undefined;
+
+  // 审批挂起期间由顶部汇总条与审批卡承载状态，不在终端头重复打印“等待审批”（T-051）。
+  const headerStatusLabel =
+    statusLabel ?? (call.status === "cancelled" ? ABORTED_TOOL_TEXT : undefined);
 
   return {
     icon: Terminal,
     action: "运行",
     target,
     runningLabel: withSubject("正在运行", head),
+    detailSurface: "terminal",
     detail: (
-      <BuiltinDetail toolName={call.toolName} headerAction={headerAction}>
-        {command && <TerminalCommand command={command} />}
-        {result}
-      </BuiltinDetail>
+      <InlineTerminalDetail
+        command={command}
+        cwdLabel={cwdLabel}
+        statusLabel={headerStatusLabel}
+        running={running}
+        failed={failed}
+        liveOutput={liveOutput}
+        displayAnsi={displayAnsi}
+        stdout={parsed?.stdout}
+        stderr={parsed?.stderr}
+        fallbackText={fallbackText}
+        placeholderText={placeholderText}
+        truncatedNotice={parsed?.truncatedNotice}
+      />
     ),
     ...(call.status === "error" && statusLabel ? { errorNote: statusLabel } : {}),
-    ...(terminalBanner ? { terminalBanner } : {}),
   };
 }
 
@@ -284,60 +267,15 @@ function presentTerminalList(call: TimelineToolCall): ToolPresentation {
   };
 }
 
-function presentTerminalRead(
-  call: TimelineToolCall,
-  terminalLink?: TimelineTerminalLink,
-): ToolPresentation {
+function presentTerminalRead(call: TimelineToolCall): ToolPresentation {
   const args = argRecord(call.arguments);
   const tid = stringField(args, "terminal_id");
-  const isUser = call.toolName === "terminal_read_user";
-  const action = isUser ? "读取用户终端" : "读取终端";
-  const liveTerminal = resolveLiveTerminal(tid, terminalLink);
-  const headerAction =
-    liveTerminal && terminalLink?.onOpenTerminal ? (
-      <TerminalLinkButton
-        terminalId={liveTerminal.terminalId}
-        onOpenTerminal={terminalLink.onOpenTerminal}
-      />
-    ) : undefined;
   return {
     icon: Terminal,
-    action,
+    action: "读取终端",
     target: tid ?? "",
-    runningLabel: withSubject(`正在${action}`, tid),
-    detail: (
-      <BuiltinDetail toolName={call.toolName} headerAction={headerAction}>
-        {outputBlock(call)}
-      </BuiltinDetail>
-    ),
-  };
-}
-
-function presentTerminalInterrupt(
-  call: TimelineToolCall,
-  terminalLink?: TimelineTerminalLink,
-): ToolPresentation {
-  const args = argRecord(call.arguments);
-  const tid = stringField(args, "terminal_id");
-  const action = args.force === true ? "强制终止终端" : "中断终端";
-  const liveTerminal = resolveLiveTerminal(tid, terminalLink);
-  const headerAction =
-    liveTerminal && terminalLink?.onOpenTerminal ? (
-      <TerminalLinkButton
-        terminalId={liveTerminal.terminalId}
-        onOpenTerminal={terminalLink.onOpenTerminal}
-      />
-    ) : undefined;
-  return {
-    icon: Terminal,
-    action,
-    target: tid ?? "",
-    runningLabel: withSubject(`正在${action}`, tid),
-    detail: (
-      <BuiltinDetail toolName={call.toolName} headerAction={headerAction}>
-        {outputBlock(call)}
-      </BuiltinDetail>
-    ),
+    runningLabel: withSubject("正在读取终端", tid),
+    detail: <BuiltinDetail toolName={call.toolName}>{outputBlock(call)}</BuiltinDetail>,
   };
 }
 
@@ -345,7 +283,9 @@ function presentGeneric(call: TimelineToolCall): ToolPresentation {
   const target = describeToolTarget(call.arguments);
   const text = outputText(call);
   const liveOutput =
-    text === undefined && call.liveOutput && call.liveOutput.text.length > 0 ? call.liveOutput : undefined;
+    text === undefined && call.liveOutput && call.liveOutput.text.length > 0
+      ? call.liveOutput
+      : undefined;
   return {
     icon: Wrench,
     action: call.toolName,
@@ -364,7 +304,7 @@ function presentGeneric(call: TimelineToolCall): ToolPresentation {
 
 type BuiltinPresenter = (
   call: TimelineToolCall,
-  terminalLink?: TimelineTerminalLink,
+  options?: PresentToolOptions,
 ) => ToolPresentation;
 
 const BUILTIN_PRESENTERS: Readonly<Record<string, BuiltinPresenter>> = {
@@ -375,14 +315,16 @@ const BUILTIN_PRESENTERS: Readonly<Record<string, BuiltinPresenter>> = {
   terminal_exec: presentTerminalExec,
   terminal_list: presentTerminalList,
   terminal_read: presentTerminalRead,
-  terminal_read_user: presentTerminalRead,
-  terminal_interrupt: presentTerminalInterrupt,
 };
 
 export function presentTool(
   call: TimelineToolCall,
-  terminalLink?: TimelineTerminalLink,
+  options?: PresentToolOptions | string | null,
 ): ToolPresentation {
-  const presenter = Object.hasOwn(BUILTIN_PRESENTERS, call.toolName) ? BUILTIN_PRESENTERS[call.toolName] : undefined;
-  return (presenter ?? presentGeneric)(call, terminalLink);
+  const normalized: PresentToolOptions | undefined =
+    typeof options === "string" || options === null ? { workspaceRoot: options } : options;
+  const presenter = Object.hasOwn(BUILTIN_PRESENTERS, call.toolName)
+    ? BUILTIN_PRESENTERS[call.toolName]
+    : undefined;
+  return (presenter ?? presentGeneric)(call, normalized);
 }

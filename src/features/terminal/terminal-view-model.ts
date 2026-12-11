@@ -79,14 +79,7 @@ export function applyTerminalRegistryEvent(
   }
 }
 
-/** 全局用户终端在任意会话下全部可见（ADR-0026 第 3 节）。 */
-export function selectVisibleTerminals(
-  sessions: readonly TerminalSessionDto[],
-): TerminalSessionDto[] {
-  return [...sessions];
-}
-
-/** 当前可见终端是否存在运行中命令或疑似待人工交互状态，用于驱动顶栏 6px 呼吸点。 */
+/** 当前全局终端是否存在运行中命令或疑似待人工交互状态，用于驱动顶栏 6px 呼吸点。 */
 export function hasActiveTerminalActivity(sessions: readonly TerminalSessionDto[]): boolean {
   return sessions.some(
     (session) => session.commandState.kind === "running" || session.awaitingInput,
@@ -95,12 +88,10 @@ export function hasActiveTerminalActivity(sessions: readonly TerminalSessionDto[
 
 export interface FormatTerminalTabTitleOptions {
   workspaceRoot?: string | null;
-  commandLabel?: string | null;
 }
 
 /**
  * 推导终端标签语义标题：
- * - Agent 终端优先展示当前/最近命令短名，便于多任务区分；
  * - 若 cwd 与当前会话工作区相同则不重复打印目录名，改展示 shell 简名；
  * - 切入其他目录或未绑定工作区时展示 cwd 末级目录名，空串或盘根回退为 shell 简名。
  */

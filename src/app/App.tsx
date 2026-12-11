@@ -13,10 +13,8 @@ import { TitleBar } from "@/features/window-chrome/TitleBar";
 import { cn } from "@/lib/cn";
 import { attachScrollbarActivity } from "@/lib/ui/scrollbar-activity";
 import { workspaceBasename } from "@/lib/workspace-path";
-import type { TimelineTerminalLink, TimelineTerminalLinkState } from "@/types/ui-chat";
 import type { RightPaneModuleId } from "@/types/ui-navigation";
 
-import { extractTerminalCommandLabels } from "./hooks/session-helpers";
 import { useWorkbenchController } from "./hooks/use-workbench-controller";
 
 // 生产构建里 import.meta.env.DEV 被替换成 false，整个三元连同动态 import 一起作为死代码删除，
@@ -97,16 +95,12 @@ function WorkbenchShell() {
     handleComposerSubmit,
     handleDismissCompactionNotice,
     handleSelectModelWithContextRefresh,
-    handleOpenTerminal,
   } = useWorkbenchController(rightPaneModuleIds, isDevRightPanePreview);
 
   const {
-    allTerminals,
-    visibleTerminals,
-    visibleTerminalIds,
+    terminals: terminalSessions,
     activeTerminalId,
     clearSignals,
-    focusSignals,
     creating: terminalCreating,
     error: terminalError,
     hasActivity: terminalHasActivity,
@@ -122,50 +116,24 @@ function WorkbenchShell() {
     handleResize,
   } = terminals;
 
-  const terminalCommandLabels = useMemo(
-    () => extractTerminalCommandLabels(chatSessions.currentMessages),
-    [chatSessions.currentMessages],
-  );
-
   const terminalPaneState = useMemo(
     () => ({
-      allTerminals,
-      visibleTerminalIds,
+      terminals: terminalSessions,
       activeTerminalId,
       workspaceRoot: workspace.currentWorkspaceRoot,
       clearSignals,
-      focusSignals,
       creating: terminalCreating,
       error: terminalError,
     }),
     [
       activeTerminalId,
-      allTerminals,
       clearSignals,
-      focusSignals,
       terminalCreating,
       terminalError,
-      visibleTerminalIds,
+      terminalSessions,
       workspace.currentWorkspaceRoot,
     ],
   );
-
-  const chatTerminalLink = useMemo<TimelineTerminalLink | undefined>(() => {
-    if (isDevRightPanePreview || !isDesktop || !rightPane.hasModules) return undefined;
-    const terminalsById = new Map<string, TimelineTerminalLinkState>();
-    for (const session of visibleTerminals) {
-      terminalsById.set(session.terminalId, {
-        terminalId: session.terminalId,
-        role: "user",
-        running: session.commandState.kind === "running",
-        awaitingInput: session.awaitingInput,
-      });
-    }
-    return {
-      terminalsById,
-      onOpenTerminal: handleOpenTerminal,
-    };
-  }, [handleOpenTerminal, isDesktop, isDevRightPanePreview, rightPane.hasModules, visibleTerminals]);
 
   const terminalPaneActions = useMemo(
     () => ({
@@ -209,10 +177,9 @@ function WorkbenchShell() {
         headerContent: (
           <TerminalHeader
             isDesktop={isDesktop}
-            terminals={visibleTerminals}
+            terminals={terminalSessions}
             activeTerminalId={activeTerminalId}
             workspaceRoot={workspace.currentWorkspaceRoot}
-            commandLabels={terminalCommandLabels}
             creating={terminalCreating}
             onSelect={selectTerminal}
             onCreate={() => void createTerminalSession()}
@@ -242,11 +209,10 @@ function WorkbenchShell() {
     isDevRightPanePreview,
     runtime.effectivePlatform,
     selectTerminal,
-    terminalCommandLabels,
     terminalCreating,
     terminalPaneActions,
     terminalPaneState,
-    visibleTerminals,
+    terminalSessions,
     workspace.currentWorkspaceRoot,
   ]);
 
@@ -395,7 +361,6 @@ function WorkbenchShell() {
                       showToBottom: !isChatAtBottom,
                       onScrollToBottom: pinChatToBottom,
                     }}
-                    {...(chatTerminalLink ? { terminalLink: chatTerminalLink } : {})}
                   />
                 </main>
               </div>
