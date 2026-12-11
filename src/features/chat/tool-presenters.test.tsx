@@ -507,7 +507,7 @@ describe("presentTool 展开区（详情）", () => {
     });
   });
 
-  it("InlineTerminalDetail 统一视口运行期同步贴底，用户上翻后暂停抢滚，滚回底部恢复", () => {
+  it("InlineTerminalDetail 命令区独立固定于输出滚动视口之外，输出区运行期同步贴底且无输出时省略空视口", () => {
     const { rerender, container } = render(
       <InlineTerminalDetail
         command="cargo test"
@@ -516,8 +516,12 @@ describe("presentTool 展开区（详情）", () => {
         liveOutput={{ text: "line 1\n", truncated: false }}
       />,
     );
+    const commandBar = container.querySelector("[data-inline-terminal-command]") as HTMLDivElement;
     const viewport = container.querySelector("[data-inline-terminal-viewport]") as HTMLDivElement;
+    expect(commandBar).not.toBeNull();
     expect(viewport).not.toBeNull();
+    expect(viewport.contains(commandBar)).toBe(false);
+    expect(commandBar.contains(viewport)).toBe(false);
     let scrollHeight = 200;
     Object.defineProperty(viewport, "scrollHeight", { get: () => scrollHeight, configurable: true });
     Object.defineProperty(viewport, "clientHeight", { get: () => 80, configurable: true });
@@ -558,6 +562,11 @@ describe("presentTool 展开区（详情）", () => {
       />,
     );
     expect(viewport.scrollTop).toBe(400);
+
+    // 静默成功退出且无输出时仅保留固定命令栏，不渲染空输出滚动视口
+    rerender(<InlineTerminalDetail command="touch a.txt" promptText="$" />);
+    expect(container.querySelector("[data-inline-terminal-command]")).not.toBeNull();
+    expect(container.querySelector("[data-inline-terminal-viewport]")).toBeNull();
   });
 
   it("TerminalLiveOutput 使用 useLayoutEffect 同步贴底，用户上翻后暂停自动滚底，滚回底部恢复（T-092）", () => {

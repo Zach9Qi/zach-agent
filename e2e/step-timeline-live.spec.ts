@@ -97,7 +97,7 @@ for (const scheme of DUAL_SCHEMES) {
         await expect(execDetail.locator("[data-live-output]")).toContainText("running integration suite...");
         await expect(execDetail.locator("[data-live-output]")).not.toContainText("module-0000");
 
-        // 单层发丝边框内嵌终端面（无嵌套卡片、无内部分割线与阴影），统一视口限高可滚动并自动跟随底部。
+        // 单层发丝边框内嵌终端面：顶部命令栏固定不动，仅下方输出视口独立限高滚动并自动跟随底部。
         await expect(execDetail).toHaveAttribute("data-inline-terminal");
         const detailFrame = await execDetail.evaluate((el) => {
           const style = window.getComputedStyle(el);
@@ -110,13 +110,44 @@ for (const scheme of DUAL_SCHEMES) {
         await expect(execDetail.locator("code", { hasText: "cargo test --workspace" })).toBeVisible();
         await expect(execDetail.getByRole("button", { name: "复制命令" })).toBeVisible();
         await expect(execDetail.locator("[data-inline-terminal-cursor]")).toBeVisible();
-        const liveMetrics = await execDetail.locator("[data-inline-terminal-viewport]").evaluate((el) => ({
-          scrollTop: el.scrollTop,
-          scrollHeight: el.scrollHeight,
-          clientHeight: el.clientHeight,
-        }));
-        expect(liveMetrics.scrollHeight).toBeGreaterThan(liveMetrics.clientHeight);
-        expect(liveMetrics.scrollTop).toBeGreaterThan(0);
+        const liveMetrics = await execDetail.evaluate((el) => {
+          const cmd = el.querySelector("[data-inline-terminal-command]");
+          const vp = el.querySelector("[data-inline-terminal-viewport]");
+          if (!cmd || !vp) return null;
+          const elRect = el.getBoundingClientRect();
+          const cmdRect = cmd.getBoundingClientRect();
+          const vpRect = vp.getBoundingClientRect();
+          return {
+            cmdInsideViewport: vp.contains(cmd),
+            cmdTopOffset: cmdRect.top - elRect.top,
+            vpStartsBelowCmd: vpRect.top >= cmdRect.bottom - 1,
+            scrollTop: vp.scrollTop,
+            scrollHeight: vp.scrollHeight,
+            clientHeight: vp.clientHeight,
+          };
+        });
+        expect(liveMetrics).not.toBeNull();
+        expect(liveMetrics?.cmdInsideViewport).toBe(false);
+        expect(liveMetrics?.cmdTopOffset).toBeLessThanOrEqual(2);
+        expect(liveMetrics?.vpStartsBelowCmd).toBe(true);
+        expect(liveMetrics?.scrollHeight ?? 0).toBeGreaterThan(liveMetrics?.clientHeight ?? 0);
+        expect(liveMetrics?.scrollTop ?? 0).toBeGreaterThan(0);
+
+        // 向上滚动输出区时，命令栏垂直位置保持固定不变，随后恢复贴底以便后续验收截图。
+        const cmdTopBeforeScroll = (
+          await execDetail.locator("[data-inline-terminal-command]").boundingBox()
+        )?.y;
+        await execDetail.locator("[data-inline-terminal-viewport]").evaluate((el) => {
+          el.scrollTop = 0;
+        });
+        const cmdTopAfterScroll = (
+          await execDetail.locator("[data-inline-terminal-command]").boundingBox()
+        )?.y;
+        expect(cmdTopBeforeScroll).toBeDefined();
+        expect(Math.abs((cmdTopAfterScroll ?? 0) - (cmdTopBeforeScroll ?? 0))).toBeLessThanOrEqual(1);
+        await execDetail.locator("[data-inline-terminal-viewport]").evaluate((el) => {
+          el.scrollTop = el.scrollHeight;
+        });
 
         await settleTransitions(page);
         await saveAcceptanceScreenshot(page, testInfo, `t034-terminal-live-${scheme}.png`);
@@ -732,8 +763,9 @@ for (const scheme of DUAL_SCHEMES) {
           (root, warnRgb) =>
             Array.from(root.querySelectorAll("*")).filter(
               (node) =>
-                node.closest("[data-approval-card]") === null &&
-                window.getComputedStyle(node).color === warnRgb,
+                node.closest(
+                  "[data-approval-card], [data-inline-terminal] [data-cmd-token], [data-inline-terminal] [data-ansi-styled]",
+                ) === null && window.getComputedStyle(node).color === warnRgb,
             ).length,
           warningColor,
         );
