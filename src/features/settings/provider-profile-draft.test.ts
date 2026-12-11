@@ -795,5 +795,44 @@ describe("provider-profile-draft 纯函数", () => {
     ).toEqual({
       "gpt-5": { displayName: "GPT-5" },
     });
+
+    // 极小正单价（< 1e-6）往返草稿初始化不得转为科学计数法而触发校验失败。
+    const tinyPriceDraft = createDraftFromProfile(
+      {
+        ...samplePresetProfile,
+        modelOverrides: {
+          "claude-sonnet-4-5": {
+            pricing: {
+              inputPerMillion: 0.0000005,
+              outputPerMillion: 0.0000015,
+              cacheReadPerMillion: 1e-8,
+            },
+          },
+        },
+      },
+      "ant-main",
+      "claude-sonnet-4-5",
+    );
+    expect(tinyPriceDraft.modelOverrideInputs["claude-sonnet-4-5"]).toEqual({
+      displayName: "",
+      contextWindow: "",
+      maxOutputTokens: "",
+      inputPerMillion: "0.0000005",
+      outputPerMillion: "0.0000015",
+      cacheReadPerMillion: "0.00000001",
+      cacheWritePerMillion: "",
+    });
+    expect(validateDraftModelOverrides(tinyPriceDraft)).toEqual({
+      ok: true,
+      value: {
+        "claude-sonnet-4-5": {
+          pricing: {
+            inputPerMillion: 0.0000005,
+            outputPerMillion: 0.0000015,
+            cacheReadPerMillion: 1e-8,
+          },
+        },
+      },
+    });
   });
 });

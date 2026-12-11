@@ -412,6 +412,69 @@ for (const scheme of DUAL_SCHEMES) {
       await settleTransitions(page);
       await assertSettingsControlWidths(profileDialog, { minFields: 4 });
       await saveAcceptanceScreenshot(page, testInfo, `t063-model-plaza-dialog-${scheme}.png`);
+
+      // T-097：展开单模型覆写子行，验证 7 个网格输入框无横向溢出且彼此盒模型不重叠。
+      await profileDialog
+        .getByRole("button", { name: /^设置模型 claude-sonnet-4-5 覆写/ })
+        .click();
+      await expect(profileDialog.getByLabel("输入单价 ($/1M)")).toBeVisible();
+      const subrowMetrics = await modelList.evaluate((listEl) => {
+        const labels = [
+          "展示名称",
+          "上下文窗口",
+          "输出 Token 上限",
+          "输入单价 ($/1M)",
+          "输出单价 ($/1M)",
+          "缓存读 ($/1M)",
+          "缓存写 ($/1M)",
+        ];
+        const rects = labels.map((labelText) => {
+          const label = Array.from(listEl.querySelectorAll("label")).find(
+            (el) => el.textContent?.trim() === labelText,
+          );
+          const inputId = label?.getAttribute("for");
+          const input = inputId ? document.getElementById(inputId) : null;
+          if (!input) {
+            throw new Error(`未找到模型覆写输入框：${labelText}`);
+          }
+          const rect = input.getBoundingClientRect();
+          return {
+            label: labelText,
+            left: rect.left,
+            right: rect.right,
+            top: rect.top,
+            bottom: rect.bottom,
+            width: rect.width,
+          };
+        });
+        return {
+          listOverflow: listEl.scrollWidth - listEl.clientWidth,
+          listRight: listEl.getBoundingClientRect().right,
+          rects,
+        };
+      });
+      expect(subrowMetrics.listOverflow).toBeLessThanOrEqual(1);
+      for (const r of subrowMetrics.rects) {
+        expect(r.width, r.label).toBeGreaterThan(40);
+        expect(r.right, r.label).toBeLessThanOrEqual(subrowMetrics.listRight + 1);
+      }
+      for (let i = 0; i < subrowMetrics.rects.length; i += 1) {
+        for (let j = i + 1; j < subrowMetrics.rects.length; j += 1) {
+          const a = subrowMetrics.rects[i];
+          const b = subrowMetrics.rects[j];
+          if (!a || !b) continue;
+          const overlaps =
+            a.left < b.right - 1 &&
+            a.right > b.left + 1 &&
+            a.top < b.bottom - 1 &&
+            a.bottom > b.top + 1;
+          expect(overlaps, `${a.label} 与 ${b.label} 发生重叠`).toBe(false);
+        }
+      }
+      await settleTransitions(page);
+      await saveAcceptanceScreenshot(page, testInfo, `t097-model-override-subrow-${scheme}.png`);
+      await profileDialog.getByRole("button", { name: "完成" }).click();
+
       await profileDialog.getByRole("button", { name: "保存配置" }).click();
       await expect(profileDialog).toHaveCount(0);
 

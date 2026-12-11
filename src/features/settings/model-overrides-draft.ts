@@ -98,6 +98,27 @@ export function cloneResolvedModels(
   return out;
 }
 
+function formatPriceInputValue(value: number): string {
+  if (!Number.isFinite(value) || value < 0) return "";
+  if (value === 0) return "0";
+  const raw = String(value);
+  if (!/[eE]/.test(raw)) return raw;
+  const match = /^(\d+)(?:\.(\d+))?[eE]([+-]?\d+)$/.exec(raw);
+  if (!match) return raw;
+  const intPart = match[1] ?? "0";
+  const fracPart = match[2] ?? "";
+  const exp = Number(match[3]);
+  const digits = `${intPart}${fracPart}`;
+  const decimalPos = intPart.length + exp;
+  if (decimalPos <= 0) {
+    return `0.${"0".repeat(-decimalPos)}${digits}`.replace(/\.?0+$/, "");
+  }
+  if (decimalPos >= digits.length) {
+    return `${digits}${"0".repeat(decimalPos - digits.length)}`;
+  }
+  return `${digits.slice(0, decimalPos)}.${digits.slice(decimalPos)}`.replace(/\.?0+$/, "");
+}
+
 export function toModelOverrideDraftInputs(
   overrides: Readonly<Record<string, ModelOverrideDto>>,
 ): Record<string, ModelOverrideDraftInput> {
@@ -110,16 +131,16 @@ export function toModelOverrideDraftInputs(
       contextWindow: entry.contextWindow !== undefined ? String(entry.contextWindow) : "",
       maxOutputTokens: entry.maxOutputTokens !== undefined ? String(entry.maxOutputTokens) : "",
       inputPerMillion:
-        entry.pricing !== undefined ? String(entry.pricing.inputPerMillion) : "",
+        entry.pricing !== undefined ? formatPriceInputValue(entry.pricing.inputPerMillion) : "",
       outputPerMillion:
-        entry.pricing !== undefined ? String(entry.pricing.outputPerMillion) : "",
+        entry.pricing !== undefined ? formatPriceInputValue(entry.pricing.outputPerMillion) : "",
       cacheReadPerMillion:
         entry.pricing?.cacheReadPerMillion !== undefined
-          ? String(entry.pricing.cacheReadPerMillion)
+          ? formatPriceInputValue(entry.pricing.cacheReadPerMillion)
           : "",
       cacheWritePerMillion:
         entry.pricing?.cacheWritePerMillion !== undefined
-          ? String(entry.pricing.cacheWritePerMillion)
+          ? formatPriceInputValue(entry.pricing.cacheWritePerMillion)
           : "",
     };
     if (!isModelOverrideDraftEmpty(draft)) {
