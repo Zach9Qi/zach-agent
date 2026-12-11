@@ -113,8 +113,22 @@ export type ParsedGrepOutput =
 
 const GREP_TRUNCATED_RE = /\n?(\[truncated: showing \d+ (?:files|matches);[^\]]*\])$/;
 const GREP_CONTENT_MATCH_RE = /^(.+?):(\d+):(.*)$/;
-const GREP_CONTENT_CTX_RE = /^(.+?)-(\d+)-(.*)$/;
 const GREP_COUNT_RE = /^(.+?):(\d+)$/;
+
+function parseGrepContextLine(
+  line: string,
+  sortedKnownFiles: readonly string[],
+): { filePath: string; lineNo: number; text: string } | null {
+  for (const filePath of sortedKnownFiles) {
+    const prefix = `${filePath}-`;
+    if (!line.startsWith(prefix)) continue;
+    const m = /^(\d+)-(.*)$/.exec(line.slice(prefix.length));
+    if (m?.[1] && m[2] !== undefined) {
+      return { filePath, lineNo: Number.parseInt(m[1], 10), text: m[2] };
+    }
+  }
+  return null;
+}
 
 /** 解析 grep 三模式（files / count / content）输出为清晰结构，保留无匹配与截断提示。 */
 export function parseGrepOutput(raw: string): ParsedGrepOutput {
@@ -147,6 +161,8 @@ export function parseGrepOutput(raw: string): ParsedGrepOutput {
   }
 
   if (hasContentMatch) {
+    // 按路径长度降序尝试已知命中文件前缀，防止文件名自身含 "-数字-"（如 T-096-...）截断误判。
+    const sortedKnownFiles = [...knownFiles].sort((a, b) => b.length - a.length);
     const groupMap = new Map<string, GrepFileGroup>();
     for (const line of lines) {
       if (line === "--") continue;
@@ -162,16 +178,14 @@ export function parseGrepOutput(raw: string): ParsedGrepOutput {
         group.entries.push({ lineNo, text: match[3], isContext: false });
         continue;
       }
-      const ctx = GREP_CONTENT_CTX_RE.exec(line);
-      if (ctx?.[1] && ctx[2] && ctx[3] !== undefined && knownFiles.has(ctx[1])) {
-        const filePath = ctx[1];
-        const lineNo = Number.parseInt(ctx[2], 10);
-        let group = groupMap.get(filePath);
+      const ctx = parseGrepContextLine(line, sortedKnownFiles);
+      if (ctx) {
+        let group = groupMap.get(ctx.filePath);
         if (!group) {
-          group = { filePath, entries: [] };
-          groupMap.set(filePath, group);
+          group = { filePath: ctx.filePath, entries: [] };
+          groupMap.set(ctx.filePath, group);
         }
-        group.entries.push({ lineNo, text: ctx[3], isContext: true });
+        group.entries.push({ lineNo: ctx.lineNo, text: ctx.text, isContext: true });
         continue;
       }
       return { kind: "raw", text: raw };
@@ -199,7 +213,15 @@ export function parseGrepOutput(raw: string): ParsedGrepOutput {
   }
 
   // 检查是否符合相对路径文件列表；含明显错误提示语句时退回 raw。
-  if (lines.some((line) => line.startsWith("invalid ") || line.startsWith("failed "))) {
+  if (
+    lines.some(
+      (line) =>
+        line.startsWith("invalid ") ||
+        line.startsWith("failed ") ||
+        line.startsWith("cannot ") ||
+        line.startsWith("parameter "),
+    )
+  ) {
     return { kind: "raw", text: raw };
   }
   return truncatedNotice
@@ -224,7 +246,8 @@ export type ParsedTerminalsOutput =
 const TERMINAL_LIST_TRUNCATED_RE = /\n(\[truncated: terminal list truncated\])$/;
 const TERMINAL_LIST_LINE_RE = /^([^\s|]+)\s+\|\s+([^|]+?)\s+\|\s+([^\s|]+)\s+\|\s+(.+)$/;
 const TERMINAL_FLAGS_SUFFIX_RE = /^(.*)\s+\(([^)]+)\)$/;
-const TERMINAL_DETAIL_HEADER_RE = /^(id=\S+\s+state=\S+\s+cwd=[^\n]+?)(?:\r?\n([\s\S]*))?$/;
+const TERMINAL_DETAIL_HEADER_RE = /^(id=\S+\s+state=\S+\s+cwd=[^\n]+?)(?:\n([\s\S]*))?$/;
+const TERMINAL_DETAIL_TRUNCATED_RE = /^(\[truncated: \d+B omitted\])(?:\n([\s\S]*))?$/;
 
 /** 解析 terminals 工具列表或单终端输出。 */
 export function parseTerminalsOutput(raw: string, hasId: boolean): ParsedTerminalsOutput {
@@ -236,10 +259,24 @@ export function parseTerminalsOutput(raw: string, hasId: boolean): ParsedTermina
   if (hasId) {
     const m = TERMINAL_DETAIL_HEADER_RE.exec(normalized);
     if (!m?.[1]) return { kind: "raw", text: raw };
+    let rest = (m[2] ?? "").replace(/^\n+/, "");
+    // Rust format_terminals_read_output 非空时在头信息后固定插入一行 `---`。
+    if (rest === "---") {
+      rest = "";
+    } else if (rest.startsWith("---\n")) {
+      rest = rest.slice(4);
+    }
+    let truncatedNotice: string | undefined;
+    const trunc = TERMINAL_DETAIL_TRUNCATED_RE.exec(rest);
+    if (trunc?.[1]) {
+      truncatedNotice = trunc[1];
+      rest = trunc[2] ?? "";
+    }
     return {
       kind: "detail",
       header: m[1].trim(),
-      body: (m[2] ?? "").replace(/^\n+/, ""),
+      body: rest,
+      ...(truncatedNotice ? { truncatedNotice } : {}),
     };
   }
 

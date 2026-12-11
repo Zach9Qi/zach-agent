@@ -235,6 +235,24 @@ const PAIRS: { fg: string[]; bg: string[][]; min: number }[] = [
     ],
     min: 4.5,
   },
+  {
+    fg: ["fg", "fg-secondary"],
+    bg: [
+      ["surface-subtle", "success-soft"],
+      ["surface-subtle", "danger-soft"],
+      ["surface-subtle", "warning-soft"],
+      ["surface-raised", "warning-soft"],
+    ],
+    min: 4.5,
+  },
+  {
+    fg: ["fg"],
+    bg: [
+      ["surface-subtle", "success-soft", "success-soft"],
+      ["surface-subtle", "danger-soft", "danger-soft"],
+    ],
+    min: 4.5,
+  },
   { fg: ["accent"], bg: SURFACES.map((s) => [s]), min: 3 },
 ];
 

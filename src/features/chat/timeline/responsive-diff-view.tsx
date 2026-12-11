@@ -341,8 +341,8 @@ function DiffToggleButton({
       onClick={onToggle}
       className={iconBtnClass}
     >
-      <Columns2 size={13} strokeWidth={1.6} aria-hidden className="@2xl:hidden" />
-      <Rows2 size={13} strokeWidth={1.6} aria-hidden className="hidden @2xl:block" />
+      <Columns2 size={13} strokeWidth={1.6} aria-hidden className="@[640px]:hidden" />
+      <Rows2 size={13} strokeWidth={1.6} aria-hidden className="hidden @[640px]:block" />
     </button>
   );
 }
@@ -427,15 +427,20 @@ export function ResponsiveDiffView({
       )}
       <div
         data-diff-viewport
-        className={cn("code-syntax min-h-0 min-w-0 flex-1 overflow-y-auto overflow-x-hidden", maxHeightClassName)}
+        className={cn(
+          "code-syntax min-w-0",
+          maxHeightClassName === ""
+            ? "overflow-visible"
+            : cn("min-h-0 flex-1 overflow-y-auto overflow-x-hidden", maxHeightClassName),
+        )}
       >
         {(viewMode === "auto" || viewMode === "unified") && (
-          <div data-diff-layout="unified" className={viewMode === "auto" ? "block @2xl:hidden" : undefined}>
+          <div data-diff-layout="unified" className={viewMode === "auto" ? "block @[640px]:hidden" : undefined}>
             <UnifiedHunks hunks={unified} />
           </div>
         )}
         {(viewMode === "auto" || viewMode === "split") && (
-          <div data-diff-layout="split" className={viewMode === "auto" ? "hidden @2xl:block" : undefined}>
+          <div data-diff-layout="split" className={viewMode === "auto" ? "hidden @[640px]:block" : undefined}>
             <SplitHunks hunks={split} />
           </div>
         )}

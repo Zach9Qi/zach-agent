@@ -218,7 +218,10 @@ describe("ApprovalCard 流内审批卡行为、焦点与高低风险约束", () 
       />,
     );
     const highWriteCard = screen.getByRole("group", { name: "请求写入文件" });
-    expect(highWriteCard.querySelector("[data-approval-detail]")).not.toBeNull();
+    const highWriteDetail = highWriteCard.querySelector("[data-approval-detail]");
+    expect(highWriteDetail).not.toBeNull();
+    // 高危标识留在顶栏，代码与 Diff 视口底色独立回落 bg-surface-subtle 保证暗色对比度 ≥ 4.5:1。
+    expect(highWriteDetail).toHaveClass("bg-surface-subtle");
     expect(within(highWriteCard).getByText("高风险")).toBeInTheDocument();
     // 高风险即便遇到默认回退话术也必须保留原因行，并将工具名渲染为行内 code。
     expect(highWriteCard.querySelector("p")).toHaveTextContent("未命中任何放行规则");

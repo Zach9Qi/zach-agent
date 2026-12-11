@@ -432,12 +432,38 @@ describe("presentTool 展开区（详情）", () => {
     expect(listDetail).toHaveTextContent("PowerShell");
     expect(listDetail).toHaveTextContent("awaiting_input");
     unmountList();
+
+    // grep 报错不误识别成文件列表
+    const { unmount: unmountGrepErr } = renderDetail(
+      call("grep", { pattern: "" }, { output: "parameter `pattern` cannot be empty", isError: true }),
+    );
+    const grepErrDetail = screen.getByRole("region", { name: "详情" });
+    expect(grepErrDetail).toHaveTextContent("parameter `pattern` cannot be empty");
+    expect(grepErrDetail).not.toHaveTextContent("个文件");
+    unmountGrepErr();
+
+    // terminals 单终端输出剥离 Rust `---` 分隔行并展示截断说明
+    const { unmount: unmountTermDetail } = renderDetail(
+      call(
+        "terminals",
+        { id: "term_1" },
+        { output: "id=term_1 state=idle cwd=/repo\n---\n[truncated: 128B omitted]\nline out" },
+      ),
+    );
+    const termDetail = screen.getByRole("region", { name: "详情" });
+    expect(termDetail).toHaveTextContent("line out");
+    expect(termDetail).toHaveTextContent("[truncated: 128B omitted]");
+    expect(termDetail.querySelector("pre")?.textContent).toBe("line out");
+    unmountTermDetail();
   });
 
-  it("edit 任一侧超过 400 行时不算差异，改为原文与新文两段", () => {
+  it("edit 任一侧超过 400 行时保留固定顶栏、滚动限高与原文/新文对照", () => {
     const big = Array.from({ length: 401 }, (_, i) => `l${i}`).join("\n");
     renderDetail(call("edit", { path: "a.rs", edits: [{ old: big, new: "short" }] }, { status: "running" }));
     expect(document.querySelector("[data-diff-line]")).toBeNull();
+    expect(document.querySelector("[data-tool-detail-frame]")).not.toBeNull();
+    expect(document.querySelector("[data-tool-detail-header]")).toHaveTextContent("a.rs");
+    expect(document.querySelector("[data-tool-detail-viewport]")).toHaveClass("max-h-72");
     expect(screen.getByText("原文")).toBeInTheDocument();
     expect(screen.getByText("新文")).toBeInTheDocument();
     const detail = screen.getByRole("region", { name: "详情" });

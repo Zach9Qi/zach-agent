@@ -247,8 +247,12 @@ function presentGrep(call: TimelineToolCall): ToolPresentation {
   const raw = outputText(call);
 
   const detail =
-    raw === undefined ? (
-      <FramedTextDetail text={outputPlaceholder(call)} headerLabel={target || "搜索结果"} />
+    raw === undefined || call.status === "error" || call.output?.isError ? (
+      <FramedTextDetail
+        text={raw ?? outputPlaceholder(call)}
+        headerLabel={target || "搜索结果"}
+        copyText={raw}
+      />
     ) : (
       <GrepDetailView
         parsed={parseGrepOutput(raw)}

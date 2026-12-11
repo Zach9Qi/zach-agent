@@ -57,11 +57,21 @@ describe("tool-output-parsers 工具出参解析", () => {
     expect(parseGrepOutput("[no matches]")).toEqual({ kind: "empty" });
     expect(
       parseGrepOutput(
-        "src/a.ts:12:let x = 1;\nsrc/a.ts-13-let y = 2;\n--\nsrc/b.ts:5:x();\n[truncated: showing 2 matches; refine pattern/glob or use offset read]",
+        "docs/specs/T-096-syntax-highlight-and-responsive-diff.md-10-before\n" +
+          "docs/specs/T-096-syntax-highlight-and-responsive-diff.md:11:const hit = 1;\n" +
+          "src/a.ts:12:let x = 1;\nsrc/a.ts-13-let y = 2;\n--\nsrc/b.ts:5:x();\n" +
+          "[truncated: showing 3 matches; refine pattern/glob or use offset read]",
       ),
     ).toEqual({
       kind: "content",
       groups: [
+        {
+          filePath: "docs/specs/T-096-syntax-highlight-and-responsive-diff.md",
+          entries: [
+            { lineNo: 10, text: "before", isContext: true },
+            { lineNo: 11, text: "const hit = 1;", isContext: false },
+          ],
+        },
         {
           filePath: "src/a.ts",
           entries: [
@@ -74,7 +84,11 @@ describe("tool-output-parsers 工具出参解析", () => {
           entries: [{ lineNo: 5, text: "x();", isContext: false }],
         },
       ],
-      truncatedNotice: "[truncated: showing 2 matches; refine pattern/glob or use offset read]",
+      truncatedNotice: "[truncated: showing 3 matches; refine pattern/glob or use offset read]",
+    });
+    expect(parseGrepOutput("parameter `pattern` cannot be empty")).toEqual({
+      kind: "raw",
+      text: "parameter `pattern` cannot be empty",
     });
     expect(parseGrepOutput("src/a.ts:4\nsrc/b.ts:1")).toEqual({
       kind: "count",
@@ -106,11 +120,22 @@ describe("tool-output-parsers 工具出参解析", () => {
       ],
     });
     expect(
-      parseTerminalsOutput("id=term_1 state=idle cwd=/repo\nhello world", true),
+      parseTerminalsOutput("id=term_1 state=idle cwd=/repo\n---\nhello world", true),
     ).toEqual({
       kind: "detail",
       header: "id=term_1 state=idle cwd=/repo",
       body: "hello world",
+    });
+    expect(
+      parseTerminalsOutput(
+        "id=term_1 state=exited(0) cwd=/repo\n---\n[truncated: 4096B omitted]\ntail output",
+        true,
+      ),
+    ).toEqual({
+      kind: "detail",
+      header: "id=term_1 state=exited(0) cwd=/repo",
+      body: "tail output",
+      truncatedNotice: "[truncated: 4096B omitted]",
     });
   });
 });

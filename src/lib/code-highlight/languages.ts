@@ -121,10 +121,12 @@ export function resolveHighlightLanguage(hint?: string | null): HighlightLanguag
   const trimmed = hint.trim().toLowerCase();
   if (!trimmed) return null;
 
-  // 若直接传入纯语言标签或 fence info（如 "rust"、"ts"、"bash title=..."）先尝试首词匹配。
-  const firstToken = trimmed.split(/\s+/)[0] ?? "";
-  if (Object.hasOwn(ALIAS_TO_LANGUAGE, firstToken)) {
-    return ALIAS_TO_LANGUAGE[firstToken] ?? null;
+  // 仅当输入不含路径分隔符时按语言/fence 首词匹配，防止 "rust notes/app.ts" 被首目录误判。
+  if (!trimmed.includes("/") && !trimmed.includes("\\")) {
+    const firstToken = trimmed.split(/\s+/)[0] ?? "";
+    if (Object.hasOwn(ALIAS_TO_LANGUAGE, firstToken)) {
+      return ALIAS_TO_LANGUAGE[firstToken] ?? null;
+    }
   }
 
   // 按路径提取基名与扩展名，兼容 Windows 反斜杠与 POSIX 斜杠。

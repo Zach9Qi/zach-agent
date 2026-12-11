@@ -380,17 +380,32 @@ for (const scheme of DUAL_SCHEMES) {
         }
       }
 
-      // 先在 auto 模式下验证视口缩窄时（@container < 640px）自动切单栏，复原后自动切回双栏。
+      // 先在 auto 模式下验证视口缩窄时（@container < 640px）自动切单栏，并实测 640~671px 临界区间。
+      const diffContainer = editDetail.locator("[data-responsive-diff]");
       const prevViewport = page.viewportSize();
       await page.setViewportSize({ width: 680, height: 800 });
       await expect(unifiedLayout).toBeVisible();
       await expect(splitLayout).toBeHidden();
-      if (prevViewport) {
-        await page.setViewportSize(prevViewport);
-      }
-      await expect(splitLayout).toBeVisible();
 
-      // 切换单双栏按钮后展示单栏 Unified、精确字符级行内差异及预期语义底色，再切回双栏截图。
+      const narrowBox = await diffContainer.boundingBox();
+      if (narrowBox) {
+        const firstAttemptWidth = Math.round(680 - narrowBox.width + 652);
+        await page.setViewportSize({ width: firstAttemptWidth, height: 800 });
+        const firstAttemptBox = await diffContainer.boundingBox();
+        if (firstAttemptBox && (firstAttemptBox.width < 640 || firstAttemptBox.width >= 672)) {
+          await page.setViewportSize({
+            width: Math.round(firstAttemptWidth + (652 - firstAttemptBox.width)),
+            height: 800,
+          });
+        }
+        const boundaryBox = await diffContainer.boundingBox();
+        expect(boundaryBox?.width).toBeGreaterThanOrEqual(640);
+        expect(boundaryBox?.width).toBeLessThan(672);
+        await expect(splitLayout).toBeVisible();
+        await expect(unifiedLayout).toBeHidden();
+      }
+
+      // 在 640~671px 边界宽度的 auto 态首次点击开关即应立即切为单栏 Unified（无需点两次）。
       await editDetail.locator("[data-diff-layout-toggle]").click();
       await expect(editDetail.locator('[data-diff-layout="split"]')).toHaveCount(0);
       const lockedUnified = editDetail.locator('[data-diff-layout="unified"]');
@@ -405,6 +420,9 @@ for (const scheme of DUAL_SCHEMES) {
       await expect(lockedUnified.locator(".diff-inline-add").first()).toHaveText("sum");
 
       await editDetail.locator("[data-diff-layout-toggle]").click();
+      if (prevViewport) {
+        await page.setViewportSize(prevViewport);
+      }
       await expect(editDetail.locator('[data-diff-layout="split"]')).toBeVisible();
       await expect(editDetail).toContainText("已在 src/lib.rs 中替换 1 处匹配");
       await settleTransitions(page);

@@ -157,6 +157,7 @@ updated: 2026-12-11
 | `on-danger` | `danger` | 4.5 |
 | `terminal-fg`、`terminal-ansi-1..15`（亮含 `0`） | `terminal-bg`、`terminal-bg` + `terminal-selection`（正文） | 4.5 |
 | `syntax-*`（7 色） | `surface-subtle`、`surface-subtle` + `success-soft`（含双重行内高亮）、`surface-subtle` + `danger-soft`（含双重行内高亮）、`canvas`/`raised` + `warning-soft` | 4.5 |
+| `fg`、`fg-secondary` | `surface-subtle` + `success-soft`/`danger-soft`/`warning-soft`、`raised` + `warning-soft`；`fg` 另覆盖双重行内高亮 | 4.5 |
 | `accent`（非文字）、`terminal-cursor` | canvas/sidebar/subtle/raised、`terminal-bg` | 3.0 |
 
 新增 Token 或新增“前景放在某表面上”的用法时，必须同步扩展此表与测试。

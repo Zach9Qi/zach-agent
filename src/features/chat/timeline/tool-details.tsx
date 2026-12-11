@@ -19,6 +19,7 @@ import {
   type CommandHighlightSyntax,
   type CommandTokenKind,
 } from "./command-highlight";
+import { ToolDetailFrame } from "./code-surface";
 import { ResponsiveDiffView, type DiffHunkInput } from "./responsive-diff-view";
 
 export function Caption({ children }: { children: ReactNode }) {
@@ -115,7 +116,7 @@ export function EditOpsDiff({
   showHeader = true,
   maxHeightClassName,
   containerClassName,
-  fallbackTextClassName = "code-syntax whitespace-pre-wrap",
+  fallbackTextClassName = "code-syntax whitespace-pre-wrap wrap-anywhere",
 }: {
   ops: readonly EditOp[];
   filePath?: string | undefined;
@@ -157,9 +158,9 @@ export function EditOpsDiff({
     );
   }
 
-  return (
+  const body = (
     <div className={containerClassName}>
-      {headerLabel && !framed && (
+      {headerLabel && !framed && showHeader && (
         <div className="px-3 py-2 text-meta font-medium break-all text-fg">{headerLabel}</div>
       )}
       {computed.map(({ op, idx, lines }) => (
@@ -181,6 +182,7 @@ export function EditOpsDiff({
               filePath={filePath}
               framed={false}
               showHeader={false}
+              maxHeightClassName=""
             />
           ) : (
             <div>
@@ -207,6 +209,18 @@ export function EditOpsDiff({
       )}
     </div>
   );
+
+  if (framed) {
+    return (
+      <ToolDetailFrame
+        headerLabel={showHeader ? headerLabel : undefined}
+        maxHeightClassName={maxHeightClassName ?? "max-h-72"}
+      >
+        {body}
+      </ToolDetailFrame>
+    );
+  }
+  return body;
 }
 
 const LIVE_STICK_THRESHOLD_PX = 24;

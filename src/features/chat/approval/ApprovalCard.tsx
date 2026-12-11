@@ -184,9 +184,11 @@ function renderApprovalDetail(detail: ApprovalDetailModel, high: boolean): React
     return (
       <div
         data-approval-detail
-        className={cn("overflow-hidden rounded-sm font-mono text-code text-fg", surfaceClass)}
+        className="overflow-hidden rounded-sm bg-surface-subtle font-mono text-code text-fg"
       >
-        <div className="px-3 py-2 text-meta font-medium break-all text-fg">{detail.path}</div>
+        <div className={cn("px-3 py-2 text-meta font-medium break-all text-fg", high && "bg-warning-soft")}>
+          {detail.path}
+        </div>
         <pre className="code-syntax max-h-40 overflow-y-auto overflow-x-hidden border-t border-hairline px-3 py-2.5 break-all whitespace-pre-wrap text-fg">
           <code>
             <HighlightedCodeLines code={detail.content} languageHint={detail.path} />
@@ -202,7 +204,7 @@ function renderApprovalDetail(detail: ApprovalDetailModel, high: boolean): React
     return (
       <div
         data-approval-detail
-        className={cn("overflow-hidden rounded-sm font-mono text-code text-fg", surfaceClass)}
+        className="overflow-hidden rounded-sm bg-surface-subtle font-mono text-code text-fg"
       >
         <EditOpsDiff
           ops={detail.edits}
@@ -218,9 +220,11 @@ function renderApprovalDetail(detail: ApprovalDetailModel, high: boolean): React
   return (
     <div
       data-approval-detail
-      className={cn("overflow-hidden rounded-sm font-mono text-code text-fg", surfaceClass)}
+      className="overflow-hidden rounded-sm bg-surface-subtle font-mono text-code text-fg"
     >
-      <div className="px-3 py-2 text-meta font-medium break-all text-fg">{editHeader}</div>
+      <div className={cn("px-3 py-2 text-meta font-medium break-all text-fg", high && "bg-warning-soft")}>
+        {editHeader}
+      </div>
       <EditOpsDiff
         ops={detail.edits}
         filePath={detail.path}

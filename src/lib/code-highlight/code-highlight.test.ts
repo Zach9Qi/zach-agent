@@ -41,6 +41,9 @@ describe("code-highlight 语言解析", () => {
     expect(resolveHighlightLanguage("pwsh")).toBe("powershell");
     expect(resolveHighlightLanguage("yml")).toBe("yaml");
     expect(resolveHighlightLanguage("html")).toBe("xml");
+    // 含空格与语言名相同首目录的路径仍应按真实扩展名识别，不被首目录名误导
+    expect(resolveHighlightLanguage("rust notes/app.ts")).toBe("typescript");
+    expect(resolveHighlightLanguage("sql migrations\\001.json")).toBe("json");
     expect(resolveHighlightLanguage("unknown.xyz")).toBeNull();
     expect(resolveHighlightLanguage("")).toBeNull();
     expect(resolveHighlightLanguage(null)).toBeNull();

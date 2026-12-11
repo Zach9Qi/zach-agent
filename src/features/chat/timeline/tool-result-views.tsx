@@ -345,9 +345,16 @@ export function TerminalsDetailView({
         headerMeta={parsed.header || undefined}
         copyText={parsed.body || undefined}
       >
-        <pre className="whitespace-pre-wrap wrap-anywhere px-3 py-2 font-mono text-code text-fg">
-          {parsed.body === "" ? "无输出" : parsed.body}
-        </pre>
+        <div className="px-3 py-2">
+          <pre className="whitespace-pre-wrap wrap-anywhere font-mono text-code text-fg">
+            {parsed.body === "" ? "无输出" : parsed.body}
+          </pre>
+          {parsed.truncatedNotice && (
+            <p className="mt-1.5 font-sans text-meta text-fg-secondary">
+              {parsed.truncatedNotice}
+            </p>
+          )}
+        </div>
       </ToolDetailFrame>
     );
   }
