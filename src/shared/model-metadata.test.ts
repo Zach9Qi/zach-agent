@@ -3,9 +3,11 @@ import { describe, expect, it } from "vitest";
 
 import {
   formatContextWindowCompact,
+  formatExactMicroUsdCost,
   formatExactTokenCount,
   formatMetadataSourceDescription,
   formatMetadataSourceLabel,
+  formatMicroUsdCost,
   formatModelMetaTooltip,
   formatModelPricingCompact,
   formatUsdPerMillion,
@@ -86,5 +88,28 @@ describe("model-metadata 纯函数格式化与来源语义", () => {
     expect(tooltip).toBe(
       "Claude Sonnet 4.5 (claude-sonnet-4-5) · 上下文：200,000 tokens（目录参考） · 最大输出：64,000 tokens · 定价（/1M）：输入 $3 / 输出 $15 / 缓存读 $0.3 / 缓存写 $3.75（目录推断，含长上下文阶梯）",
     );
+  });
+
+  it("formatMicroUsdCost 与 formatExactMicroUsdCost 区分免费 $0、亚毫级 < $0.001 与缺省 null", () => {
+    expect(formatMicroUsdCost(undefined)).toBeNull();
+    expect(formatMicroUsdCost(null)).toBeNull();
+    expect(formatMicroUsdCost(-1)).toBeNull();
+    expect(formatMicroUsdCost(Number.NaN)).toBeNull();
+    expect(formatMicroUsdCost(0)).toBe("$0");
+    expect(formatMicroUsdCost(1)).toBe("< $0.001");
+    expect(formatMicroUsdCost(700)).toBe("< $0.001");
+    expect(formatMicroUsdCost(999)).toBe("< $0.001");
+    expect(formatMicroUsdCost(1_000)).toBe("$0.001");
+    expect(formatMicroUsdCost(12_000)).toBe("$0.012");
+    expect(formatMicroUsdCost(100_000)).toBe("$0.1");
+    expect(formatMicroUsdCost(999_600)).toBe("$1");
+    expect(formatMicroUsdCost(1_250_000)).toBe("$1.25");
+
+    expect(formatExactMicroUsdCost(undefined)).toBeNull();
+    expect(formatExactMicroUsdCost(0)).toBe("$0");
+    expect(formatExactMicroUsdCost(1)).toBe("$0.000001");
+    expect(formatExactMicroUsdCost(700)).toBe("$0.0007");
+    expect(formatExactMicroUsdCost(12_000)).toBe("$0.012");
+    expect(formatExactMicroUsdCost(1_250_000)).toBe("$1.25");
   });
 });
