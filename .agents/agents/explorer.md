@@ -2,10 +2,7 @@
 name: explorer
 description: "只读检索员：需要大范围搜索或读很多文件才能回答的问题交给它，它只返回结论和 文件:行号，保护主上下文。"
 tools:
-  - view_file
-  - grep_search
-  - find_by_name
-  - list_dir
+  - read_file
 model: flash
 subagent: true
 mainAgent: false

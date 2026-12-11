@@ -118,16 +118,29 @@ class ConfigParityTest(unittest.TestCase):
         self.assertNotIn("Bash(gh pr merge --auto *)", perms["allow"])
         self.assertIn("Bash(gh pr merge *--admin*)", perms["deny"])
 
-    def test_claude_guard_matcher_covers_grep_and_glob_like_agy_and_pi(self):
+    def test_claude_and_pi_keep_full_guards_while_agy_narrows_to_run_command(self):
         claude = core.read_json(ROOT / ".claude" / "settings.json")
+        self.assertEqual(set(claude["hooks"]), {"SessionStart", "PreToolUse", "Stop"})
         matcher = claude["hooks"]["PreToolUse"][0]["matcher"].split("|")
+        for tool in ("Bash", "PowerShell", "Read", "Grep", "Glob"):
+            self.assertIn(tool, matcher)
+
+        pi_ext = (ROOT / ".pi" / "extensions" / "hx" / "index.ts").read_text(encoding="utf-8")
+        for snippet in (
+            'on("session_start"',
+            'on("tool_call"',
+            'on("agent_end"',
+            'CMD_TOOLS = new Set(["bash", "powershell"])',
+            'PATH_TOOLS = new Set(["read", "grep", "find", "ls"])',
+        ):
+            self.assertIn(snippet, pi_ext)
+
         agy = core.read_json(ROOT / ".agents" / "hooks.json")
-        agy_matcher = agy["hx-guard"]["PreToolUse"][0]["matcher"].split("|")
-        self.assertIn("Grep", matcher)
-        self.assertIn("Glob", matcher)
-        self.assertIn("grep_search", agy_matcher)
-        self.assertIn("find_by_name", agy_matcher)
-        self.assertIn("list_dir", agy_matcher)
+        agy_events = {ev for group in agy.values() for ev in group}
+        self.assertEqual(agy_events, {"SessionStart", "PreToolUse"})
+        self.assertNotIn("Stop", agy.get("hx-handoff", {}))
+        self.assertEqual(agy["hx-guard"]["PreToolUse"][0]["matcher"], "run_command")
+
         # CODEOWNERS 须与受保护规则目录对齐，含 /.pi/；settings.json 不再残留 pnpm
         codeowners = (ROOT / ".github" / "CODEOWNERS").read_text(encoding="utf-8")
         self.assertIn("/.pi/", codeowners)
