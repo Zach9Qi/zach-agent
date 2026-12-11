@@ -243,7 +243,7 @@ fn all_acl_command_fixtures() -> Vec<(&'static str, Value)> {
             "terminal_close",
             json!({ "input": { "terminalId": "term_1" } }),
         ),
-        ("terminal_list_sessions", json!({ "input": {} })),
+        ("terminal_list_sessions", json!({})),
     ]
 }
 

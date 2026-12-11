@@ -413,6 +413,52 @@ async fn ephemeral_command_cleans_descendant_tree_on_timeout_cancel_and_future_d
 }
 
 #[tokio::test]
+async fn ephemeral_command_early_abort_during_spawn_window_leaves_zero_orphan_processes() {
+    let temp = TempDir::new().expect("创建临时目录失败");
+    let shell = default_test_shell();
+    let kind = shell.kind;
+
+    // 覆盖 spawn_blocking 启动前/启动中/刚派生出子进程等多个 1~30ms 早期中止窗口，
+    // 验证前置 SpawnSlot + EphemeralPtyGuard 在任意时序被 abort/Drop 均零孤儿残留。
+    for (idx, delay_ms) in [1u64, 3, 8, 25].into_iter().enumerate() {
+        let pid_name = format!("early_abort_{idx}.pid");
+        let pid_file = temp.path().join(&pid_name);
+        let cmd = match kind {
+            ShellKind::Pwsh | ShellKind::WindowsPowerShell => format!(
+                "[System.IO.File]::WriteAllText('{pid_name}.tmp', $PID.ToString()); [System.IO.File]::Move('{pid_name}.tmp', '{pid_name}'); Start-Sleep -Seconds 30"
+            ),
+            ShellKind::GitBash => format!(
+                "printf '%s\\n' \"$(cat /proc/$$/winpid)\" > {pid_name}.tmp && mv {pid_name}.tmp {pid_name}; sleep 30"
+            ),
+            _ => format!(
+                "printf '%s\\n' \"$$\" > {pid_name}.tmp && mv {pid_name}.tmp {pid_name}; sleep 30"
+            ),
+        };
+
+        let handle = tokio::spawn(run_ephemeral_command(
+            make_ephemeral_opts(shell.clone(), temp.path(), &cmd, Duration::from_secs(20)),
+            CancelSource::new().token(),
+            None,
+        ));
+        tokio::time::sleep(Duration::from_millis(delay_ms)).await;
+        handle.abort();
+        let _ = handle.await;
+
+        // 给正在运行中的 spawn_blocking 留出完成启动检测与自毁的时间窗口，再复查 PID 文件。
+        tokio::time::sleep(Duration::from_millis(400)).await;
+        if let Ok(content) = std::fs::read_to_string(&pid_file) {
+            let pids: Vec<u32> = content
+                .lines()
+                .filter_map(|line| line.trim().parse::<u32>().ok())
+                .collect();
+            if !pids.is_empty() {
+                assert_all_pids_exited(&pids, Duration::from_secs(5)).await;
+            }
+        }
+    }
+}
+
+#[tokio::test]
 async fn user_pty_manager_supports_global_sessions_atomic_seq_snapshot_and_clean_close() {
     let temp = TempDir::new().expect("创建临时目录失败");
     let shell = default_test_shell();

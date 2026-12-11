@@ -18,7 +18,7 @@ use crate::filter::{
     MAX_DSR_REPLIES_PER_CHUNK, OutputSanitizer, SanitizedAction, format_dsr_cursor_reply,
 };
 use crate::integration::build_ephemeral_launch_plan;
-use crate::process::PtyProcessHandle;
+use crate::process::{PtyProcessHandle, cleanup_failed_spawn};
 use crate::screen::{DEFAULT_SCROLLBACK_ROWS, VirtualScreen};
 use crate::types::{
     BATCH_FLUSH_BYTES, BATCH_FLUSH_INTERVAL, DEFAULT_PTY_COLS, DEFAULT_PTY_ROWS,
@@ -84,28 +84,67 @@ impl EphemeralRuntime {
     }
 }
 
-/// RAII 一次性 PTY 清理守卫：确保 Future 无论正常返回、超时、取消还是被外层 `abort()` 直接 `Drop`，
+/// 前置跨线程启动槽位：在 `spawn_blocking` 启动之前即由 [`EphemeralPtyGuard`] 持有。
+/// 无论 Future 在 `spawn_blocking` 启动前、`spawn_command` 期间还是注册完成后被 Drop/abort，
+/// 均通过单一互斥锁建立全序关系，保证运行时必由调用方或启动线程原子终止并回收全部线程，杜绝启动窗口泄漏。
+struct SpawnSlot {
+    state: Mutex<SpawnSlotState>,
+}
+
+struct SpawnSlotState {
+    aborted: bool,
+    runtime: Option<Arc<EphemeralRuntime>>,
+}
+
+impl SpawnSlot {
+    fn new() -> Self {
+        Self {
+            state: Mutex::new(SpawnSlotState {
+                aborted: false,
+                runtime: None,
+            }),
+        }
+    }
+
+    fn is_aborted(&self) -> bool {
+        lock_unpoisoned(&self.state).aborted
+    }
+
+    /// 启动线程完成构造后登记运行时；若外层守卫已提前 Drop，立即返回 `Err(rt)` 交由启动线程原地强杀并回收。
+    fn install_or_abort(&self, rt: Arc<EphemeralRuntime>) -> Result<(), Arc<EphemeralRuntime>> {
+        let mut guard = lock_unpoisoned(&self.state);
+        if guard.aborted {
+            return Err(rt);
+        }
+        guard.runtime = Some(rt);
+        Ok(())
+    }
+
+    /// 标记中止并原子取出已登记的运行时（幂等，至多返回一次 `Some`）。
+    fn abort_and_take(&self) -> Option<Arc<EphemeralRuntime>> {
+        let mut guard = lock_unpoisoned(&self.state);
+        guard.aborted = true;
+        guard.runtime.take()
+    }
+}
+
+/// RAII 一次性 PTY 清理守卫：在调用 `spawn_blocking` 之前即创建并持有 [`SpawnSlot`]，
+/// 确保 Future 无论正常返回、超时、取消还是在任意启动/执行阶段被外层 `abort()` 直接 `Drop`，
 /// 均必终止整棵进程树、释放 ConPTY 句柄并回收后台 IO 线程。
 struct EphemeralPtyGuard {
-    rt: Arc<EphemeralRuntime>,
-    armed: bool,
+    slot: Arc<SpawnSlot>,
 }
 
 impl EphemeralPtyGuard {
-    fn new(rt: Arc<EphemeralRuntime>) -> Self {
-        Self { rt, armed: true }
-    }
-
-    fn disarm(&mut self) {
-        self.armed = false;
+    fn new(slot: Arc<SpawnSlot>) -> Self {
+        Self { slot }
     }
 
     /// 正常退出或超时/取消后的异步收尾：在阻塞线程池里彻底清扫残留孙进程、关柄并 `join` 全部线程。
     async fn finalize_blocking(&mut self, immediate: bool) {
-        if !self.armed {
+        let Some(rt) = self.slot.abort_and_take() else {
             return;
-        }
-        let rt = Arc::clone(&self.rt);
+        };
         ignore_cleanup_err(
             tokio::task::spawn_blocking(move || {
                 rt.terminate_and_close_blocking(immediate);
@@ -115,18 +154,16 @@ impl EphemeralPtyGuard {
             })
             .await,
         );
-        self.disarm();
     }
 }
 
 impl Drop for EphemeralPtyGuard {
     fn drop(&mut self) {
-        if !self.armed {
+        let Some(rt) = self.slot.abort_and_take() else {
             return;
-        }
-        self.armed = false;
-        self.rt.terminate_and_close_blocking(true);
-        let threads = self.rt.take_threads();
+        };
+        rt.terminate_and_close_blocking(true);
+        let threads = rt.take_threads();
         if !threads.is_empty() {
             // 将线程 join 交给独立回收线程，防止 Drop 在异步工作线程上阻塞，同时保证线程资源被完整回收。
             ignore_cleanup_err(
@@ -169,10 +206,20 @@ fn validate_ephemeral_options(opts: &EphemeralCommandOptions) -> Result<(), PtyE
     Ok(())
 }
 
+struct SpawnedEphemeral {
+    rt: Arc<EphemeralRuntime>,
+    done_rx: oneshot::Receiver<i32>,
+}
+
 fn spawn_ephemeral_runtime(
     opts: EphemeralCommandOptions,
     delta_tx: Option<mpsc::UnboundedSender<String>>,
-) -> Result<(Arc<EphemeralRuntime>, oneshot::Receiver<i32>), PtyError> {
+    slot: Arc<SpawnSlot>,
+) -> Result<Option<SpawnedEphemeral>, PtyError> {
+    if slot.is_aborted() {
+        return Ok(None);
+    }
+
     let cols = opts
         .cols
         .unwrap_or(DEFAULT_PTY_COLS)
@@ -204,6 +251,10 @@ fn spawn_ephemeral_runtime(
         })
         .map_err(|err| PtyError::Io(format!("打开 PTY 失败: {err}")))?;
 
+    if slot.is_aborted() {
+        return Ok(None);
+    }
+
     let mut cmd = CommandBuilder::new(&opts.shell.path);
     cmd.args(&plan.args);
     cmd.cwd(&opts.cwd);
@@ -219,14 +270,26 @@ fn spawn_ephemeral_runtime(
     drop(pair.slave);
 
     let proc_handle = PtyProcessHandle::from_child(child.as_ref());
-    let reader = pair
-        .master
-        .try_clone_reader()
-        .map_err(|err| PtyError::Io(format!("克隆 PTY 读句柄失败: {err}")))?;
-    let writer = pair
-        .master
-        .take_writer()
-        .map_err(|err| PtyError::Io(format!("获取 PTY 写句柄失败: {err}")))?;
+    if slot.is_aborted() {
+        cleanup_failed_spawn(proc_handle, child, pair.master);
+        return Ok(None);
+    }
+
+    let reader = match pair.master.try_clone_reader() {
+        Ok(reader) => reader,
+        Err(err) => {
+            cleanup_failed_spawn(proc_handle, child, pair.master);
+            return Err(PtyError::Io(format!("克隆 PTY 读句柄失败: {err}")));
+        }
+    };
+    let writer = match pair.master.take_writer() {
+        Ok(writer) => writer,
+        Err(err) => {
+            drop(reader);
+            cleanup_failed_spawn(proc_handle, child, pair.master);
+            return Err(PtyError::Io(format!("获取 PTY 写句柄失败: {err}")));
+        }
+    };
 
     let rt = Arc::new(EphemeralRuntime {
         screen: Mutex::new(VirtualScreen::new(cols, rows)),
@@ -239,7 +302,14 @@ fn spawn_ephemeral_runtime(
 
     let (done_tx, done_rx) = oneshot::channel();
     start_ephemeral_io_threads(&rt, reader, child, opts.sanitizer, delta_tx, done_tx);
-    Ok((rt, done_rx))
+    if let Err(orphaned_rt) = slot.install_or_abort(Arc::clone(&rt)) {
+        orphaned_rt.terminate_and_close_blocking(true);
+        for handle in orphaned_rt.take_threads() {
+            ignore_cleanup_err(handle.join());
+        }
+        return Ok(None);
+    }
+    Ok(Some(SpawnedEphemeral { rt, done_rx }))
 }
 
 fn start_ephemeral_io_threads(
@@ -449,12 +519,20 @@ pub async fn run_ephemeral_command(
     }
 
     let timeout = opts.timeout;
-    let (rt, mut done_rx) =
-        tokio::task::spawn_blocking(move || spawn_ephemeral_runtime(opts, delta_tx))
-            .await
-            .map_err(|err| PtyError::Io(format!("启动一次性 PTY 后台任务异常中止: {err}")))??;
+    let slot = Arc::new(SpawnSlot::new());
+    let mut guard = EphemeralPtyGuard::new(Arc::clone(&slot));
+    let spawn_slot = Arc::clone(&slot);
 
-    let mut guard = EphemeralPtyGuard::new(Arc::clone(&rt));
+    let Some(SpawnedEphemeral { rt, mut done_rx }) =
+        tokio::task::spawn_blocking(move || spawn_ephemeral_runtime(opts, delta_tx, spawn_slot))
+            .await
+            .map_err(|err| PtyError::Io(format!("启动一次性 PTY 后台任务异常中止: {err}")))??
+    else {
+        return Ok(EphemeralCommandOutcome::Cancelled {
+            plain_output: String::new(),
+            display_ansi: String::new(),
+        });
+    };
 
     if cancel.is_cancelled() {
         guard.finalize_blocking(true).await;
@@ -516,5 +594,62 @@ pub async fn run_ephemeral_command(
                 display_ansi,
             })
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn dummy_runtime() -> Arc<EphemeralRuntime> {
+        Arc::new(EphemeralRuntime {
+            screen: Mutex::new(VirtualScreen::new(80, 24)),
+            writer: Mutex::new(None),
+            master: Mutex::new(None),
+            process: Mutex::new(None),
+            closing: AtomicBool::new(false),
+            threads: Mutex::new(Vec::new()),
+        })
+    }
+
+    #[test]
+    fn spawn_slot_rejects_install_when_guard_dropped_during_spawn_window() {
+        let slot = Arc::new(SpawnSlot::new());
+        let guard = EphemeralPtyGuard::new(Arc::clone(&slot));
+        assert!(!slot.is_aborted());
+
+        // 模拟 Future 在 spawn_blocking 返回前直接被 Drop/abort
+        drop(guard);
+        assert!(slot.is_aborted());
+
+        let rt = dummy_runtime();
+        let rejected = slot
+            .install_or_abort(Arc::clone(&rt))
+            .expect_err("已中止的启动槽位必须拒绝登记并返回运行时供原地回收");
+        assert!(Arc::ptr_eq(&rejected, &rt));
+    }
+
+    #[test]
+    fn spawn_slot_hands_installed_runtime_to_guard_drop_atomically() {
+        let slot = Arc::new(SpawnSlot::new());
+        let guard = EphemeralPtyGuard::new(Arc::clone(&slot));
+        let rt = dummy_runtime();
+
+        assert!(
+            slot.install_or_abort(Arc::clone(&rt)).is_ok(),
+            "未中止的槽位应成功登记运行时"
+        );
+        assert!(!rt.closing.load(Ordering::SeqCst));
+
+        // 模拟 spawn_blocking 已安装运行时但 .await 尚未恢复时 Future 被 Drop
+        drop(guard);
+        assert!(
+            rt.closing.load(Ordering::SeqCst),
+            "Guard Drop 必须立即终止并关闭已登记的运行时"
+        );
+        assert!(
+            slot.abort_and_take().is_none(),
+            "运行时仅允许被原子取出一次"
+        );
     }
 }

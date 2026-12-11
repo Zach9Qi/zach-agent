@@ -30,43 +30,59 @@ fn match_sgr_sequence(bytes: &[u8], start: usize) -> Option<usize> {
 }
 
 /// 跳过 `bytes[start..]` 处从 `0x1B` 起始的任意非 SGR 转义序列，返回跳过后的下标。
+///
+/// 安全不变量：
+/// - 返回下标恒为合法 UTF-8 字符边界（绝不落入多字节字符内部）；
+/// - 严格按 ECMA-48 边界停止，绝不跨越换行符或非法字节吞并下一行内容（防止借畸形转义破坏凭据关键词脱敏）。
 fn skip_escape_sequence(bytes: &[u8], start: usize) -> usize {
     let Some(&next) = bytes.get(start + 1) else {
         return start + 1;
     };
     match next {
         b'[' => {
+            // ECMA-48 CSI：仅消费合法参数/中间字节 0x20..=0x3F，遇合法终结字节 0x40..=0x7E 消费 1 字节结束；
+            // 遇到换行、ESC、非 ASCII（>= 0x80）等非法字节立即在当前边界停止且不消费该字节。
             let mut i = start + 2;
-            while i < bytes.len() {
-                let b = bytes[i];
+            while i < bytes.len() && (0x20..=0x3F).contains(&bytes[i]) {
                 i += 1;
-                if (0x40..=0x7E).contains(&b) {
-                    break;
-                }
+            }
+            if let Some(&final_byte) = bytes.get(i)
+                && (0x40..=0x7E).contains(&final_byte)
+            {
+                i += 1;
             }
             i
         }
         b']' | b'P' | b'_' | b'^' | b'X' => {
+            // OSC/DCS/APC/PM/SOS：遇 BEL 或 ST（ESC \）正常结束；
+            // 若序列未闭合而遇到换行、回车或新的非 ST ESC，立即在当前边界停止，防止吞并后续行或密钥首字母。
             let mut i = start + 2;
             while i < bytes.len() {
-                if bytes[i] == 0x07 {
-                    return i + 1;
+                match bytes[i] {
+                    0x07 => return i + 1,
+                    0x1B if bytes.get(i + 1) == Some(&b'\\') => return i + 2,
+                    0x1B | b'\n' | b'\r' => return i,
+                    _ => i += 1,
                 }
-                if bytes[i] == 0x1B && bytes.get(i + 1) == Some(&b'\\') {
-                    return i + 2;
-                }
-                i += 1;
             }
             i
         }
         0x20..=0x2F => {
+            // nF 转义序列：消费 0x20..=0x2F 中间字节，仅当下一字节为合法 ASCII 终结字节 0x30..=0x7E 时消费。
             let mut i = start + 2;
             while i < bytes.len() && (0x20..=0x2F).contains(&bytes[i]) {
                 i += 1;
             }
-            (i + 1).min(bytes.len())
+            if let Some(&final_byte) = bytes.get(i)
+                && (0x30..=0x7E).contains(&final_byte)
+            {
+                i += 1;
+            }
+            i
         }
-        _ => (start + 2).min(bytes.len()),
+        0x30..=0x7E => start + 2,
+        // 控制字节（< 0x20）、DEL（0x7F）或非 ASCII 字节（>= 0x80）：仅丢弃孤立 ESC，保留后续字符与 UTF-8 边界。
+        _ => start + 1,
     }
 }
 
@@ -222,5 +238,59 @@ mod tests {
         assert!(!out.contains("secretbody"), "{out:?}");
         assert!(out.contains("[REDACTED]"), "{out:?}");
         assert!(out.contains("after"), "{out:?}");
+    }
+
+    #[test]
+    fn handles_non_ascii_after_escape_without_utf8_boundary_panic() {
+        for sample in [
+            "\x1b中",
+            "\x1b 中",
+            "\x1b(中",
+            "\x1b[31中",
+            "\x1b]0;未闭合标题中",
+            "前\x1b中\x1b 后",
+        ] {
+            let safe = sanitize_sgr_only(sample);
+            let stripped = strip_ansi_sequences(sample);
+            let redacted = redact_display_text(sample);
+            assert!(safe.is_char_boundary(safe.len()));
+            assert!(stripped.is_char_boundary(stripped.len()));
+            assert!(redacted.is_char_boundary(redacted.len()));
+        }
+        assert_eq!(sanitize_sgr_only("\x1b中"), "中");
+        assert_eq!(sanitize_sgr_only("\x1b 中"), "中");
+        assert_eq!(strip_ansi_sequences("\x1b中"), "中");
+        assert_eq!(strip_ansi_sequences("\x1b 中"), "中");
+
+        let mut redactor = crate::LineRedactor::new();
+        let flushed = redactor.push("stdout", "\x1b中\n\x1b 中\n");
+        assert_eq!(flushed, vec!["中\n".to_owned(), "中\n".to_owned()]);
+    }
+
+    #[test]
+    fn malformed_csi_and_osc_never_swallow_newline_or_bypass_secret_redaction() {
+        let bearer_sample = "\x1b[31\nBearer mysecret123456";
+        let bearer_out = redact_display_text(bearer_sample);
+        assert!(!bearer_out.contains("mysecret123456"), "{bearer_out:?}");
+        assert!(bearer_out.contains("[REDACTED]"), "{bearer_out:?}");
+
+        let kv_sample = "\x1b[31\npassword=mysecret123456";
+        let kv_out = redact_display_text(kv_sample);
+        assert!(!kv_out.contains("mysecret123456"), "{kv_out:?}");
+        assert!(kv_out.contains("[REDACTED]"), "{kv_out:?}");
+
+        let pem_sample = concat!(
+            "\x1b[31\n-----BEGIN RSA PRIVATE KEY-----\n",
+            "MIIEowIBAAKCAQEAsecret\n",
+            "-----END RSA PRIVATE KEY-----"
+        );
+        let pem_out = redact_display_text(pem_sample);
+        assert!(!pem_out.contains("MIIEowIBAAKCAQEAsecret"), "{pem_out:?}");
+        assert!(pem_out.contains("[REDACTED]"), "{pem_out:?}");
+
+        let osc_sample = "\x1b]0;unclosed\nB\x07earer mysecret123456";
+        let osc_out = redact_display_text(osc_sample);
+        assert!(!osc_out.contains("mysecret123456"), "{osc_out:?}");
+        assert!(osc_out.contains("[REDACTED]"), "{osc_out:?}");
     }
 }

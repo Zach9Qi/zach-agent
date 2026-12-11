@@ -14,6 +14,7 @@ const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 pub(crate) struct PtyProcessHandle {
     pid: Option<u32>,
     killer: Box<dyn ChildKiller + Send + Sync>,
+    terminated: bool,
     #[cfg(windows)]
     job: Option<win32job::Job>,
 }
@@ -28,6 +29,7 @@ impl PtyProcessHandle {
         Self {
             pid,
             killer,
+            terminated: false,
             #[cfg(windows)]
             job,
         }
@@ -35,6 +37,7 @@ impl PtyProcessHandle {
 
     /// 终止整棵进程树（Windows：`taskkill /T /F` -> drop Job -> `killer.kill()`；Unix：`SIGTERM -> 200ms -> SIGKILL` -> `killer.kill()`）。
     pub(crate) fn terminate_tree(&mut self) {
+        self.terminated = true;
         #[cfg(windows)]
         {
             if let Some(pid) = self.pid {
@@ -60,6 +63,7 @@ impl PtyProcessHandle {
 
     /// 同步快速强杀路径（供 RAII `Drop` 调用，不等待优雅退出窗口，避免阻塞异步运行时工作线程）。
     pub(crate) fn terminate_tree_immediate(&mut self) {
+        self.terminated = true;
         #[cfg(windows)]
         {
             // 先关闭带 KILL_ON_JOB_CLOSE 的 Job Object 原子终止已绑定子树，再用 taskkill 兜底脱链进程。
@@ -87,11 +91,21 @@ impl PtyProcessHandle {
 
 impl Drop for PtyProcessHandle {
     fn drop(&mut self) {
-        #[cfg(windows)]
-        {
-            drop(self.job.take());
+        if !self.terminated {
+            self.terminate_tree_immediate();
         }
     }
+}
+
+/// 启动阶段中途出错时强制清理已派生子进程与 PTY 主句柄，并回收 child 避免 Unix 僵尸进程。
+pub(crate) fn cleanup_failed_spawn(
+    mut proc_handle: PtyProcessHandle,
+    mut child: Box<dyn Child + Send + Sync>,
+    master: Box<dyn portable_pty::MasterPty + Send>,
+) {
+    proc_handle.terminate_tree_immediate();
+    drop(master);
+    ignore_cleanup_err(child.wait());
 }
 
 #[cfg(windows)]

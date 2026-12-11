@@ -115,14 +115,21 @@ impl TerminalSession {
         drop(pair.slave);
 
         let proc_handle = PtyProcessHandle::from_child(child.as_ref());
-        let reader = pair
-            .master
-            .try_clone_reader()
-            .map_err(|err| PtyError::Io(format!("克隆 PTY 读句柄失败: {err}")))?;
-        let writer = pair
-            .master
-            .take_writer()
-            .map_err(|err| PtyError::Io(format!("获取 PTY 写句柄失败: {err}")))?;
+        let reader = match pair.master.try_clone_reader() {
+            Ok(reader) => reader,
+            Err(err) => {
+                crate::process::cleanup_failed_spawn(proc_handle, child, pair.master);
+                return Err(PtyError::Io(format!("克隆 PTY 读句柄失败: {err}")));
+            }
+        };
+        let writer = match pair.master.take_writer() {
+            Ok(writer) => writer,
+            Err(err) => {
+                drop(reader);
+                crate::process::cleanup_failed_spawn(proc_handle, child, pair.master);
+                return Err(PtyError::Io(format!("获取 PTY 写句柄失败: {err}")));
+            }
+        };
 
         let state = Arc::new(Mutex::new(SessionState {
             seq: 0,
