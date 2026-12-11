@@ -528,3 +528,20 @@ body {
   border-width: 2px;
   background-color: var(--scrollbar-thumb-hover);
 }
+
+/* 对话内嵌只读终端块（T-094 / ADR-0026 第 5 节）：复用 --terminal-* 语义色板，随亮暗主题自动热同步。 */
+.inline-terminal-ansi-fg {
+  color: var(--inline-ansi-fg);
+}
+
+.inline-terminal-ansi-bg {
+  background-color: var(--inline-ansi-bg);
+}
+
+.inline-terminal-prompt-arrow {
+  color: var(--terminal-ansi-2);
+}
+
+.inline-terminal-prompt-cwd {
+  color: var(--terminal-ansi-6);
+}

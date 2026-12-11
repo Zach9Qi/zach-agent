@@ -89,7 +89,6 @@ export function useWorkbenchController(
   });
   const terminals = useTerminalSessions({
     isDesktop,
-    activeSessionId: chatSessions.activeSessionId,
     currentWorkspaceRoot: workspace.currentWorkspaceRoot,
     terminalPaneForeground:
       !devRightPanePreview && rightPane.open && rightPane.activeModuleId === "terminal",
@@ -232,17 +231,6 @@ export function useWorkbenchController(
     }
   }
 
-  const { openModule: openRightPaneModule } = rightPane;
-  const { focusTerminal: focusTerminalTab } = terminals;
-
-  const handleOpenTerminal = useCallback(
-    (terminalId: string) => {
-      openRightPaneModule("terminal");
-      focusTerminalTab(terminalId);
-    },
-    [focusTerminalTab, openRightPaneModule],
-  );
-
   return {
     isDesktop,
     theme,
@@ -277,6 +265,5 @@ export function useWorkbenchController(
     handleComposerSubmit,
     handleDismissCompactionNotice,
     handleSelectModelWithContextRefresh,
-    handleOpenTerminal,
   };
 }

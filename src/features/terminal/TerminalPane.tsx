@@ -14,12 +14,10 @@ import { formatTerminalFooterPath, shellShortLabel } from "./terminal-view-model
 import { XtermViewport, type TerminalViewportSize } from "./XtermViewport";
 
 export interface TerminalPaneState {
-  allTerminals: readonly TerminalSessionDto[];
-  visibleTerminalIds: ReadonlySet<string>;
+  terminals: readonly TerminalSessionDto[];
   activeTerminalId: string | null;
   workspaceRoot?: string | null;
   clearSignals: Readonly<Record<string, number>>;
-  focusSignals?: Readonly<Record<string, number>>;
   creating: boolean;
   error: string | null;
 }
@@ -128,8 +126,8 @@ export function TerminalPane({
   }
 
   const activeSession =
-    state.activeTerminalId !== null && state.visibleTerminalIds.has(state.activeTerminalId)
-      ? (state.allTerminals.find((item) => item.terminalId === state.activeTerminalId) ?? null)
+    state.activeTerminalId !== null
+      ? (state.terminals.find((item) => item.terminalId === state.activeTerminalId) ?? null)
       : null;
   const hasVisibleTerminal = activeSession !== null;
 
@@ -160,10 +158,10 @@ export function TerminalPane({
           <Terminal size={20} strokeWidth={1.6} aria-hidden className="text-fg-tertiary" />
           <div className="flex flex-col gap-1">
             <p className="text-ui font-medium text-fg">
-              {state.creating ? "正在启动终端..." : "当前会话暂无终端"}
+              {state.creating ? "正在启动终端..." : "暂无打开的终端"}
             </p>
             <p className="text-meta text-fg-secondary">
-              新建本地终端以运行命令，或在 Agent 执行命令时自动查看输出。
+              新建本地终端以运行命令，Agent 可在需要时读取这里的输出。
             </p>
           </div>
           <Button size="sm" variant="outline" disabled={state.creating} onClick={actions.onCreate}>
@@ -173,10 +171,8 @@ export function TerminalPane({
         </div>
       )}
 
-      {state.allTerminals.map((session) => {
-        const isSelected =
-          state.visibleTerminalIds.has(session.terminalId) &&
-          session.terminalId === state.activeTerminalId;
+      {state.terminals.map((session) => {
+        const isSelected = session.terminalId === state.activeTerminalId;
         const isForeground = active && isSelected;
         return (
           <div
@@ -194,7 +190,6 @@ export function TerminalPane({
               active={isForeground}
               viewportRect={isForeground ? viewportRect : null}
               clearSignal={state.clearSignals[session.terminalId] ?? 0}
-              focusSignal={state.focusSignals?.[session.terminalId] ?? 0}
               onAttach={actions.onAttach}
               onWriteInput={actions.onWriteInput}
               onResize={actions.onResize}

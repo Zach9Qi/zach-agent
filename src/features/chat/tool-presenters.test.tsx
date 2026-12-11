@@ -1,17 +1,22 @@
 import { fireEvent, render, screen } from "@testing-library/react";
 import { FilePen, FileText, FolderOpen, Terminal, Wrench } from "lucide-react";
-import { describe, expect, it, vi } from "vitest";
+import { describe, expect, it } from "vitest";
 
-import type { TimelineTerminalLink, TimelineToolCall, TimelineToolCallStatus } from "@/types/ui-chat";
+import type { TimelineToolCall, TimelineToolCallStatus } from "@/types/ui-chat";
 
-import { parseTerminalOutput, terminalStatusLabel } from "./timeline/terminal-output";
+import { parseTerminalOutput } from "./timeline/terminal-output";
 import { TerminalLiveOutput } from "./timeline/tool-details";
 import { presentTool } from "./timeline/tool-presenters";
 
 function call(
   toolName: string,
   args: unknown,
-  extra: { output?: string; isError?: boolean; status?: TimelineToolCallStatus } = {},
+  extra: {
+    output?: string;
+    displayText?: string;
+    isError?: boolean;
+    status?: TimelineToolCallStatus;
+  } = {},
 ): TimelineToolCall {
   const status = extra.status ?? (extra.isError ? "error" : "completed");
   return {
@@ -20,7 +25,13 @@ function call(
     arguments: args,
     status,
     ...(extra.output !== undefined
-      ? { output: { content: [{ type: "text", text: extra.output }], isError: extra.isError ?? false } }
+      ? {
+          output: {
+            content: [{ type: "text", text: extra.output }],
+            isError: extra.isError ?? false,
+            ...(extra.displayText !== undefined ? { displayText: extra.displayText } : {}),
+          },
+        }
       : {}),
   };
 }
@@ -30,8 +41,8 @@ function inline(toolCall: TimelineToolCall) {
   return { icon, action, target, runningLabel };
 }
 
-function renderDetail(toolCall: TimelineToolCall) {
-  return render(<section aria-label="详情">{presentTool(toolCall).detail}</section>);
+function renderDetail(toolCall: TimelineToolCall, workspaceRoot?: string | null) {
+  return render(<section aria-label="详情">{presentTool(toolCall, workspaceRoot).detail}</section>);
 }
 
 describe("presentTool 行内（折叠态）", () => {
@@ -216,26 +227,7 @@ describe("parseTerminalOutput", () => {
     expect(parseTerminalOutput("exit_code: 0\nunexpected")).toBeNull();
     expect(parseTerminalOutput("exit_code: 0\nstd")).toBeNull();
     expect(parseTerminalOutput("exit_code: abc")).toBeNull();
-    expect(parseTerminalOutput("running: terminal_id=")).toBeNull();
-    expect(parseTerminalOutput("running: terminal_id=term 1")).toBeNull();
-  });
-
-  it("running: terminal_id=<id> 解析后台/超时保活状态头、屏幕纯文本与截断提示（T-092）", () => {
-    expect(parseTerminalOutput("running: terminal_id=term_1")).toEqual({
-      status: { kind: "running", terminalId: "term_1" },
-    });
-    expect(parseTerminalOutput("running: terminal_id=term_2\nserver ready on :5173\n")).toEqual({
-      status: { kind: "running", terminalId: "term_2" },
-      stdout: "server ready on :5173",
-    });
-    expect(
-      parseTerminalOutput("running: terminal_id=term_3\nline1\nline2\n[输出已截断：丢弃了 128 字节]"),
-    ).toEqual({
-      status: { kind: "running", terminalId: "term_3" },
-      stdout: "line1\nline2",
-      truncatedNotice: "[输出已截断：丢弃了 128 字节]",
-    });
-    expect(terminalStatusLabel({ kind: "running", terminalId: "term_1" })).toBe("正在终端中运行");
+    expect(parseTerminalOutput("running: terminal_id=term_1")).toBeNull();
   });
 });
 
@@ -333,24 +325,25 @@ describe("presentTool 展开区（详情）", () => {
     expect(detail).not.toHaveTextContent('"path"');
   });
 
-  it("terminal_exec：$ 命令区、退出码状态行、stdout/stderr 小标题与末尾截断提示按序呈现", () => {
-    renderDetail(
-      call(
-        "terminal_exec",
-        { command: "cargo test\n--all", cwd: "crates" },
-        {
-          output: "exit_code: 1\nstdout:\nrunning 3 tests\nstderr:\nerror: 1 failed\n[输出已截断：丢弃了 12 字节]",
-          isError: true,
-        },
-      ),
+  it("terminal_exec：内嵌终端头（➜ 目录名 命令 + 退出码）、去内部标签与末尾截断提示按序呈现", () => {
+    const execCall = call(
+      "terminal_exec",
+      { command: "cargo test\n--all", cwd: "crates" },
+      {
+        output: "exit_code: 1\nstdout:\nrunning 3 tests\nstderr:\nerror: 1 failed\n[输出已截断：丢弃了 12 字节]",
+        isError: true,
+      },
     );
-    const command = screen.getByText((_, node) => node?.tagName === "PRE" && node.textContent === "$ cargo test\n--all");
+    expect(presentTool(execCall, "/Users/demo/zach-agent").detailSurface).toBe("terminal");
+    renderDetail(execCall, "/Users/demo/zach-agent");
+
+    const command = screen.getByText((_, node) => node?.tagName === "CODE" && node.textContent === "cargo test\n--all");
     expect(command).toBeInTheDocument();
+    expect(screen.getByText("crates")).toBeInTheDocument();
     expect(screen.getByText("退出码 1")).toBeInTheDocument();
-    expect(screen.getByText("stdout")).toBeInTheDocument();
-    expect(screen.getByText("running 3 tests")).toBeInTheDocument();
-    expect(screen.getByText("stderr")).toBeInTheDocument();
-    expect(screen.getByText("error: 1 failed")).toBeInTheDocument();
+    expect(screen.queryByText("terminal_exec")).not.toBeInTheDocument();
+    expect(screen.queryByText("stdout")).not.toBeInTheDocument();
+    expect(screen.queryByText("stderr")).not.toBeInTheDocument();
     expect(screen.getByText("[输出已截断：丢弃了 12 字节]")).toBeInTheDocument();
     const text = screen.getByRole("region", { name: "详情" }).textContent ?? "";
     expect(text.indexOf("running 3 tests")).toBeLessThan(text.indexOf("error: 1 failed"));
@@ -393,9 +386,12 @@ describe("presentTool 展开区（详情）", () => {
     );
     expect(screen.getByRole("region", { name: "详情" })).toHaveTextContent("命令被策略拒绝：危险命令");
     unmount();
-    renderDetail(call("terminal_exec", { command: "cargo build" }, { status: "running" }));
+    renderDetail(call("terminal_exec", { command: "cargo build" }, { status: "running" }), "/Users/demo/zach-agent");
     const detail = screen.getByRole("region", { name: "详情" });
-    expect(detail).toHaveTextContent("$ cargo build");
+    expect(detail).toHaveTextContent("➜");
+    expect(detail).toHaveTextContent("zach-agent");
+    expect(detail).toHaveTextContent("cargo build");
+    expect(detail).toHaveTextContent("运行中");
     expect(detail).toHaveTextContent("执行中");
     expect(detail).not.toHaveTextContent("退出码");
   });
@@ -418,102 +414,50 @@ describe("presentTool 展开区（详情）", () => {
     expect(screen.queryByText("run_cmd")).not.toBeInTheDocument();
   });
 
-  it("T-092 终端工具联动：running 头中性展示、展开区「在终端中查看」、awaitingInput 互斥提示与 4 项新增终端工具", () => {
-    const onOpenTerminal = vi.fn();
-    const terminalsById = new Map([
-      ["term_live", { terminalId: "term_live", role: "agent" as const, running: true, awaitingInput: false }],
-      ["term_wait", { terminalId: "term_wait", role: "agent" as const, running: true, awaitingInput: true }],
-    ]);
-    const link: TimelineTerminalLink = { terminalsById, onOpenTerminal };
-
-    // 1. 前台运行中由 tool_terminal_bound 绑定：展开区显示「在终端中查看」，点击回调聚焦目标终端
-    const fgCall: TimelineToolCall = {
-      ...call("terminal_exec", { command: "bun run dev" }, { status: "running" }),
-      terminalId: "term_live",
-    };
-    const fgPres = presentTool(fgCall, link);
-    expect(fgPres.terminalBanner).toBeUndefined();
-    const { unmount: unmountFg } = render(<section aria-label="详情">{fgPres.detail}</section>);
-    fireEvent.click(screen.getByRole("button", { name: "在终端中查看" }));
-    expect(onOpenTerminal).toHaveBeenCalledWith("term_live");
-    unmountFg();
-
-    // 2. 后台保活输出 running: terminal_id=term_live：非报错中性展示并产出 running_background 横幅，展开区不重复按钮
-    const bgCall = call(
+  it("T-094 内嵌终端优先消费 displayText 渲染安全 ANSI 色彩与实时 \\r 折叠，并收口为 3 项终端工具", () => {
+    // 1. 终态/历史重载优先使用 output.displayText 渲染彩色 span 且绝不裸露 \x1b 转义字符
+    const coloredCall = call(
       "terminal_exec",
-      { command: "bun run dev", background: true },
-      { output: "running: terminal_id=term_live\nlistening on :5173" },
+      { command: "cargo test -p terminal-pty" },
+      {
+        output: "exit_code: 0\nstdout:\ntest result: ok. 26 passed",
+        displayText: "\x1b[1;32mtest result: ok.\x1b[0m 26 passed",
+      },
     );
-    const bgPres = presentTool(bgCall, link);
-    expect(bgPres.errorNote).toBeUndefined();
-    expect(bgPres.terminalBanner).toEqual({ kind: "running_background", terminalId: "term_live" });
-    const { unmount: unmountBg } = render(<section aria-label="详情">{bgPres.detail}</section>);
-    expect(screen.getByText("正在终端中运行")).toBeInTheDocument();
-    expect(screen.getByText("listening on :5173")).toBeInTheDocument();
-    expect(screen.queryByRole("button", { name: "在终端中查看" })).not.toBeInTheDocument();
-    unmountBg();
-
-    // 3. awaitingInput 优先产出 awaiting_input 轻提示横幅，展开区不重复按钮
-    const waitCall: TimelineToolCall = {
-      ...call("terminal_exec", { command: "rm -i foo" }, { status: "running" }),
-      terminalId: "term_wait",
-    };
-    const waitPres = presentTool(waitCall, link);
-    expect(waitPres.terminalBanner).toEqual({ kind: "awaiting_input", terminalId: "term_wait" });
-    const { unmount: unmountWait } = render(<section aria-label="详情">{waitPres.detail}</section>);
+    const { container, unmount } = renderDetail(coloredCall, "C:\\Users\\demo\\zach-agent");
+    expect(container.textContent).not.toContain("\x1b");
+    expect(container.textContent).toContain("test result: ok. 26 passed");
+    const styled = container.querySelector("[data-ansi-styled]");
+    expect(styled).not.toBeNull();
+    expect(styled?.textContent).toBe("test result: ok.");
     expect(screen.queryByRole("button", { name: /终端/ })).not.toBeInTheDocument();
-    unmountWait();
+    unmount();
 
-    // 3b. 多步复用同一持久 PTY 时，历史已完成/失败/中止的前台命令绝不误报等待输入横幅，仅留中性「在终端中查看」
-    for (const finishedReuse of [
-      {
-        ...call("terminal_exec", { command: "git status" }, { output: "exit_code: 0\nstdout:\nok" }),
-        terminalId: "term_wait",
-      },
-      {
-        ...call("terminal_exec", { command: "false" }, { output: "exit_code: 1", isError: true }),
-        terminalId: "term_wait",
-      },
-      {
-        ...call("terminal_exec", { command: "sleep 30" }, { status: "cancelled" }),
-        terminalId: "term_wait",
-      },
-    ]) {
-      const reusedPres = presentTool(finishedReuse, link);
-      expect(reusedPres.terminalBanner).toBeUndefined();
-      const { unmount } = render(<section aria-label="详情">{reusedPres.detail}</section>);
-      expect(screen.getByRole("button", { name: "在终端中查看" })).toBeInTheDocument();
-      expect(screen.queryByRole("button", { name: "接管终端" })).not.toBeInTheDocument();
-      unmount();
-    }
-
-    // 4. 目标终端已关闭（不在 terminalsById）：零死按钮与零横幅
-    const closedCall: TimelineToolCall = {
-      ...call("terminal_exec", { command: "echo done" }, { output: "exit_code: 0" }),
-      terminalId: "term_gone",
+    // 2. 运行期 liveOutput 折叠 \r 进度并渲染 ANSI 色彩
+    const liveCall: TimelineToolCall = {
+      ...call("terminal_exec", { command: "bun run build" }, { status: "running" }),
+      liveOutput: { text: "Building 30%\r\x1b[32mBuilt in 1.2s\x1b[0m", truncated: false },
     };
-    const closedPres = presentTool(closedCall, link);
-    expect(closedPres.terminalBanner).toBeUndefined();
-    const { unmount: unmountClosed } = render(<section aria-label="详情">{closedPres.detail}</section>);
-    expect(screen.queryByRole("button", { name: /终端/ })).not.toBeInTheDocument();
-    unmountClosed();
+    const liveRendered = renderDetail(liveCall, "/Users/demo/zach-agent");
+    expect(liveRendered.container.textContent).toContain("Built in 1.2s");
+    expect(liveRendered.container.textContent).not.toContain("Building 30%");
+    expect(liveRendered.container.querySelector("[data-ansi-styled]")?.textContent).toBe("Built in 1.2s");
+    liveRendered.unmount();
 
-    // 5. T-091 新增 4 项内置终端工具语义展示
+    // 3. 3 项受控终端工具语义展示，已移除旧工具名回落通用展示
     expect(inline(call("terminal_list", {}))).toMatchObject({ icon: Terminal, action: "查看终端", target: "" });
-    expect(inline(call("terminal_read", { terminal_id: "term_live" }))).toMatchObject({
+    expect(inline(call("terminal_read", { terminal_id: "term_1" }))).toMatchObject({
       icon: Terminal,
       action: "读取终端",
-      target: "term_live",
+      target: "term_1",
     });
     expect(inline(call("terminal_read_user", { terminal_id: "term_u1" }))).toMatchObject({
-      icon: Terminal,
-      action: "读取用户终端",
-      target: "term_u1",
+      icon: Wrench,
+      action: "terminal_read_user",
     });
-    expect(inline(call("terminal_interrupt", { terminal_id: "term_live", force: true }))).toMatchObject({
-      icon: Terminal,
-      action: "强制终止终端",
-      target: "term_live",
+    expect(inline(call("terminal_interrupt", { terminal_id: "term_1" }))).toMatchObject({
+      icon: Wrench,
+      action: "terminal_interrupt",
     });
   });
 

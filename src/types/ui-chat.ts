@@ -24,27 +24,11 @@ export interface LiveOutput {
 export type TimelineToolCall = Omit<TraceToolCallDto, "status"> & {
   status: TimelineToolCallStatus;
   liveOutput?: LiveOutput;
-  // 运行期由 tool_terminal_bound 绑定的托管终端 ID（仅视图层，经 stripLiveOutput 剥离；ADR-0026 第 4 节）。
-  terminalId?: string;
   // 运行中工具的瞬态秒表与审批等待挂起状态（仅视图层，经 stripLiveOutput 剥离；ADR-0019 第 1 节）。
   startedAtMs?: number;
   pausedAtMs?: number;
   excludedWaitMs?: number;
 };
-
-/** 对话时间轴卡片消费的右侧内置终端窄只读状态（零跨 feature 导入；ADR-0026 第 5 节）。 */
-export interface TimelineTerminalLinkState {
-  readonly terminalId: string;
-  readonly role: "user" | "agent";
-  readonly running: boolean;
-  readonly awaitingInput: boolean;
-}
-
-/** 对话时间轴与右侧终端面板的双向联动窄端口。 */
-export interface TimelineTerminalLink {
-  readonly terminalsById?: ReadonlyMap<string, TimelineTerminalLinkState>;
-  readonly onOpenTerminal?: (terminalId: string) => void;
-}
 
 export type TimelineStep = Omit<TraceStepDto, "toolCalls" | "status"> & {
   status: TimelineStepStatus;

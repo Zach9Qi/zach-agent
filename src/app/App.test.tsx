@@ -1144,9 +1144,9 @@ describe("T-087 三栏工作台右/底双停靠、1320px 双向互斥与设置�
       input: { cwd: "C:\\Users\\demo\\auto-repo" },
     });
 
-    // 手动关闭唯一终端标签：停留在「当前会话暂无终端」引导空态，绝不自动重建。
+    // 手动关闭唯一终端标签：停留在「暂无打开的终端」引导空态，绝不自动重建。
     await user.click(within(pane).getByRole("button", { name: "关闭终端 pwsh" }));
-    expect(await within(pane).findByText("当前会话暂无终端")).toBeVisible();
+    expect(await within(pane).findByText("暂无打开的终端")).toBeVisible();
     expect(harness.invoke.mock.calls.filter(([cmd]) => cmd === "terminal_create")).toHaveLength(1);
 
     // 视口完成有效度量后再次新建终端，应附带估算后的初始 cols/rows 减少起壳尺寸跳变。

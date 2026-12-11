@@ -22,7 +22,6 @@ import {
   formatTerminalTabTitle,
   hasActiveTerminalActivity,
   resolveActiveTerminalId,
-  selectVisibleTerminals,
   shellShortLabel,
 } from "./terminal-view-model";
 
@@ -127,16 +126,6 @@ describe("terminal-view-model：注册表归并、会话隔离与活跃呼吸点
 
     const afterClose = applyTerminalRegistryEvent(afterExit, { kind: "closed", terminalId: "t-1" });
     expect(afterClose).toEqual([]);
-  });
-
-  it("全局用户终端在切换会话或无活跃会话时保持全部可见", () => {
-    const all = [
-      makeSession({ terminalId: "u-1" }),
-      makeSession({ terminalId: "u-2" }),
-      makeSession({ terminalId: "u-3" }),
-    ];
-
-    expect(selectVisibleTerminals(all).map((t) => t.terminalId)).toEqual(["u-1", "u-2", "u-3"]);
   });
 
   it("派生去冗余标签标题、底部路径与活动标签回退", () => {

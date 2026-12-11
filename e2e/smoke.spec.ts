@@ -1243,7 +1243,9 @@ for (const scheme of DUAL_SCHEMES) {
       expectNoRuntimeErrors(errors);
     });
 
-    test("T-093 Agent 命令内联输出与全局用户终端面板相互独立", async ({ page }, testInfo) => {
+    test("T-093 / T-094 对话内嵌终端样式（亮暗双模式 + ANSI 色彩 + \\r 折叠）与全局用户终端面板相互独立", async ({
+      page,
+    }, testInfo) => {
       const errors = trackPageErrors(page);
       const now = Date.now();
       await page.setViewportSize({ width: 1440, height: 860 });
@@ -1286,11 +1288,11 @@ for (const scheme of DUAL_SCHEMES) {
                         content: [
                           {
                             type: "text",
-                            text: "exit_code: 0\n\nstdout:\ntest result: ok. 26 passed",
+                            text: "exit_code: 0\nstdout:\ntest result: ok. 26 passed",
                           },
                         ],
                         isError: false,
-                        displayText: "\x1b[32mtest result: ok.\x1b[0m 26 passed",
+                        displayText: "\x1b[1;32mtest result: ok.\x1b[0m \x1b[36m26 passed\x1b[0m",
                       },
                       durationMs: 310,
                       status: "completed",
@@ -1341,13 +1343,32 @@ for (const scheme of DUAL_SCHEMES) {
       await page.goto("/");
       await expect(page.getByText("测试已完成，可在步骤中展开查看结果。")).toBeVisible();
 
+      const expectedTerminalBg = scheme === "dark" ? "rgb(18, 21, 28)" : "rgb(241, 244, 248)";
+
       // 1. 冷启动右栏默认收起，活跃用户终端点亮顶栏呼吸点。
       await expect(page.locator("[data-right-pane]")).toHaveCount(0);
       await expect(
         page.getByRole("button", { name: "展开右侧面板" }).getByLabel("右侧面板有活跃任务"),
       ).toBeVisible();
 
-      // 2. 发起新轮次执行 terminal_exec：流式输出留在对话内联，不自动弹开右栏也不生成 Agent 标签。
+      // 2. 展开历史步骤中的 terminal_exec：呈现与真终端同底色（--terminal-bg）的内嵌只读终端面与安全 ANSI 色彩。
+      await page.getByRole("button", { name: /已完成 2 步/ }).click();
+      await page.getByRole("button", { name: /^运行 cargo test -p terminal-pty/ }).click();
+      const histInline = page.locator("[data-inline-terminal]").first();
+      await expect(histInline).toBeVisible();
+      await expect(histInline).toContainText("➜");
+      await expect(histInline).toContainText("zach-agent");
+      await expect(histInline).toContainText("cargo test -p terminal-pty");
+      await expect(histInline).toContainText("退出码 0");
+      await expect(histInline).toContainText("test result: ok. 26 passed");
+      await expect(histInline).not.toContainText("terminal_exec");
+      await expect(histInline).not.toContainText("\x1b");
+      await expect(histInline.locator("[data-ansi-styled]").first()).toHaveText("test result: ok.");
+      const histBg = await histInline.evaluate((el) => window.getComputedStyle(el).backgroundColor);
+      expect(histBg).toBe(expectedTerminalBg);
+      await expect(page.locator("[data-open-terminal]")).toHaveCount(0);
+
+      // 3. 发起新轮次执行 terminal_exec：流式输出折叠 \r 并保留 ANSI 色彩，不自动弹开右栏也不生成 Agent 标签。
       await sendChatMessage(page, "再执行一次单元测试");
       await emitMockEvent(page, "run-live-exec", {
         sessionId: "sess-link",
@@ -1375,12 +1396,15 @@ for (const scheme of DUAL_SCHEMES) {
         stepIndex: 0,
         toolUseId: "tu-live",
         channel: "stdout",
-        text: "running 16 tests\nall passed\n",
+        text: "Compiling 50%\r\x1b[32mrunning 18 tests\x1b[0m\nall passed\n",
       });
 
       const pane = page.getByRole("complementary", { name: "右侧工作面板" });
       await expect(pane).toHaveCount(0);
-      await expect(page.locator("[data-live-output]")).toContainText("running 16 tests");
+      const livePre = page.locator("[data-live-output]");
+      await expect(livePre).toContainText("running 18 tests");
+      await expect(livePre).not.toContainText("Compiling 50%");
+      await expect(livePre.locator("[data-ansi-styled]").first()).toHaveText("running 18 tests");
 
       await emitMockEvent(page, "run-live-exec", {
         sessionId: "sess-link",
@@ -1391,15 +1415,15 @@ for (const scheme of DUAL_SCHEMES) {
         toolUseId: "tu-live",
         toolName: "terminal_exec",
         output: {
-          content: [{ type: "text", text: "exit_code: 0\n\nstdout:\nrunning 16 tests\nall passed" }],
+          content: [{ type: "text", text: "exit_code: 0\nstdout:\nrunning 18 tests\nall passed" }],
           isError: false,
-          displayText: "running 16 tests\n\x1b[32mall passed\x1b[0m",
+          displayText: "\x1b[32mrunning 18 tests\x1b[0m\nall passed",
         },
         durationMs: 180,
       });
       await finishMockRun(page, "run-live-exec", "completed");
 
-      // 3. 手动展开右栏：仅展示用户的全局终端，不含任何 Agent 临时标签；更新 awaitingInput 状态正常显示。
+      // 4. 手动展开右栏：仅展示用户的全局终端，不含任何 Agent 临时标签，且内嵌终端与右侧真终端像素级同底色。
       await emitMockTerminalRegistryEvent(page, {
         kind: "updated",
         session: {
@@ -1420,15 +1444,16 @@ for (const scheme of DUAL_SCHEMES) {
       await expect(
         pane.locator('[data-terminal-tab="term-user-1"]').getByLabel("等待输入"),
       ).toBeVisible();
-      await expect(pane.locator('[data-terminal-viewport="term-user-1"] .xterm')).toContainText(
-        "VITE v6.0",
-      );
+      const realViewport = pane.locator('[data-terminal-viewport="term-user-1"]');
+      await expect(realViewport.locator(".xterm")).toContainText("VITE v6.0");
+      const realBg = await realViewport.evaluate((el) => window.getComputedStyle(el).backgroundColor);
+      expect(realBg).toBe(histBg);
 
       await assertNoWorkbenchHorizontalOverflow(page, { expectWindowsCloseFlush: true });
       await settleTransitions(page);
-      await saveAcceptanceScreenshot(page, testInfo, `t093-inline-and-user-terminal-1440-${scheme}.png`);
+      await saveAcceptanceScreenshot(page, testInfo, `t094-inline-and-user-terminal-1440-${scheme}.png`);
 
-      // 4. < 1320px 窄屏展开右栏自动收折左栏且整窗零溢出。
+      // 5. < 1320px 窄屏展开右栏自动收折左栏且整窗零溢出。
       await page.getByRole("button", { name: "收起右侧面板" }).click();
       await expect(pane).toHaveCount(0);
       await page.setViewportSize({ width: 1280, height: 800 });

@@ -353,8 +353,10 @@ describe("StepTimeline", () => {
 
     await userEvent.click(execRow);
     const detail = screen.getByRole("region", { name: "运行 cargo test 的详情" });
-    expect(detail).toHaveTextContent("terminal_exec");
-    expect(detail).toHaveTextContent("$ cargo test");
+    expect(detail).toHaveAttribute("data-inline-terminal");
+    expect(detail).not.toHaveTextContent("terminal_exec");
+    expect(detail).toHaveTextContent("➜");
+    expect(detail).toHaveTextContent("cargo test");
     expect(detail).toHaveTextContent("退出码 0");
     expect(within(detail).queryByRole("alert")).toBeNull();
   });
@@ -494,7 +496,9 @@ describe("StepTimeline", () => {
     const execRow = screen.getByRole("button", { name: /^运行 cargo test/ });
     expect(execRow).toHaveAttribute("aria-expanded", "true");
     const detail = screen.getByRole("region", { name: "运行 cargo test 的详情" });
-    expect(detail).toHaveTextContent("$ cargo test");
+    expect(detail).toHaveAttribute("data-inline-terminal");
+    expect(detail).toHaveTextContent("➜");
+    expect(detail).toHaveTextContent("cargo test");
     const notice = within(detail).getByText("仅显示最近 64 KiB 输出");
     expect(notice).toBeVisible();
     expect(detail.querySelector("[data-live-output]")).toHaveTextContent("line 1");

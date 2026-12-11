@@ -10,7 +10,6 @@ import {
   deriveSessionTitle,
   deriveTitleFromContent,
   detectFallbackPlatform,
-  extractTerminalCommandLabels,
   mergeDetailWithTerminal,
   mergeInitialSessionsList,
   omitRecordKey,
@@ -269,59 +268,5 @@ describe("session-helpers 纯函数", () => {
     } finally {
       uaSpy.mockRestore();
     }
-  });
-
-  it("extractTerminalCommandLabels 提取绑定与后台运行命令短名，且报错/被拒调用不覆盖原终端标签", () => {
-    const messages: ChatMessage[] = [
-      {
-        id: "m-1",
-        role: "assistant",
-        content: "",
-        steps: [
-          {
-            id: "s-0",
-            stepIndex: 0,
-            model: "claude-sonnet-4-5",
-            status: "completed",
-            toolCalls: [
-              {
-                toolUseId: "tu-bg",
-                toolName: "terminal_exec",
-                arguments: { command: "bun run dev\n--host", background: true },
-                output: {
-                  content: [{ type: "text", text: "running: terminal_id=term-bg\nready" }],
-                  isError: false,
-                },
-                status: "completed",
-              },
-              {
-                toolUseId: "tu-live",
-                toolName: "terminal_exec",
-                arguments: { command: "cargo   test   -p terminal-pty" },
-                terminalId: "term-live",
-                status: "running",
-              },
-              {
-                toolUseId: "tu-denied",
-                toolName: "terminal_exec",
-                arguments: { terminal_id: "term-bg", command: "rm -rf dist" },
-                status: "error",
-              },
-              {
-                toolUseId: "tu-reuse",
-                toolName: "terminal_exec",
-                arguments: { terminal_id: "term-reused", command: "git status -sb" },
-                status: "completed",
-              },
-            ],
-          },
-        ],
-      },
-    ];
-
-    const labels = extractTerminalCommandLabels(messages);
-    expect(labels.get("term-bg")).toBe("bun run dev");
-    expect(labels.get("term-live")).toBe("cargo test -p terminal-pty");
-    expect(labels.get("term-reused")).toBe("git status -sb");
   });
 });
