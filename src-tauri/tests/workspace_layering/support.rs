@@ -94,6 +94,23 @@ pub(super) const FORBIDDEN_CONTEXT_MANAGER_DEPS: &[&str] = &[
     "keyring",
 ];
 
+pub(super) const FORBIDDEN_TERMINAL_PTY_DEPS: &[&str] = &[
+    "approval-policy",
+    "tool-fs",
+    "tool-terminal",
+    "tauri",
+    "wry",
+    "tao",
+    "zach-agent",
+    "storage-sqlite",
+    "rusqlite",
+    "libsqlite3-sys",
+    "keyring",
+    "agent-runtime",
+    "reqwest",
+    "hyper",
+];
+
 pub(super) const FORBIDDEN_SCANNER_FNS: &[&str] = &[
     "redact_sk_tokens",
     "redact_prefixed_secret",

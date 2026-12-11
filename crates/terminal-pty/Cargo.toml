@@ -1,0 +1,34 @@
+[package]
+name = "terminal-pty"
+version = "0.1.0"
+description = "跨平台真 PTY 终端会话引擎、抗伪造 OSC 633 解析器、转义序列白名单过滤与虚拟屏脱敏"
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish = false
+
+[dependencies]
+agent-core = { path = "../agent-core" }
+base64 = "0.23"
+command-guard = { path = "../command-guard" }
+getrandom = "0.2"
+portable-pty = "0.9"
+security-redact = { path = "../security-redact" }
+serde = { version = "1.0.229", features = ["derive"] }
+tokio = { version = "1.54.1", features = ["rt", "sync", "time"] }
+vt100 = "0.18"
+
+[target.'cfg(unix)'.dependencies]
+nix = { version = "0.29", default-features = false, features = ["signal"] }
+
+[target.'cfg(windows)'.dependencies]
+win32job = "2.1.0"
+windows-registry = "0.6.1"
+
+[lints]
+workspace = true
+
+[dev-dependencies]
+tempfile = "3.27.0"
+tokio = { version = "1.54.1", features = ["macros", "rt-multi-thread"] }
+toml = "1"

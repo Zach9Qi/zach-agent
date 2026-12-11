@@ -4,8 +4,9 @@ use crate::common::rust_lexer::rust_files;
 
 use super::support::{
     FORBIDDEN_AGENT_RUNTIME_DEPS, FORBIDDEN_APPROVAL_POLICY_DEPS, FORBIDDEN_BASE_CRATE_DEPS,
-    FORBIDDEN_CONTEXT_MANAGER_DEPS, FORBIDDEN_PROVIDER_COMMON_DEPS, closure_hits, find_ident_refs,
-    load_workspace_prod_manifests, missing_provider_common_dep, parse_prod_deps, workspace_root,
+    FORBIDDEN_CONTEXT_MANAGER_DEPS, FORBIDDEN_PROVIDER_COMMON_DEPS, FORBIDDEN_TERMINAL_PTY_DEPS,
+    closure_hits, find_ident_refs, load_workspace_prod_manifests, missing_provider_common_dep,
+    parse_prod_deps, workspace_root,
 };
 
 #[test]
@@ -187,6 +188,82 @@ fn prod_dep_closure_detectors_catch_runtime_approval_and_provider_common_reverse
 }
 
 #[test]
+fn prod_dep_closure_detector_catches_terminal_pty_violations_and_ignores_dev() {
+    let mut manifests = HashMap::new();
+    // terminal-pty 反向引入审批、工具、桌面壳、运行时、网络或 DB（ADR-0026 / T-088 A1）
+    for (label, manifest) in [
+        (
+            "approval-policy",
+            "[package]\nname = \"terminal-pty\"\n[dependencies]\napproval-policy = { path = \"../approval-policy\" }\n",
+        ),
+        (
+            "tool-terminal",
+            "[package]\nname = \"terminal-pty\"\n[dependencies]\ntool-terminal = { path = \"../tool-terminal\" }\n",
+        ),
+        (
+            "tauri-plugin",
+            "[package]\nname = \"terminal-pty\"\n[dependencies]\ntauri-plugin-opener = \"2\"\n",
+        ),
+        (
+            "storage-sqlite target",
+            "[package]\nname = \"terminal-pty\"\n[target.'cfg(windows)'.dependencies]\ndb = { package = \"storage_sqlite\", path = \"../storage-sqlite\" }\n",
+        ),
+        (
+            "agent-runtime",
+            "[package]\nname = \"terminal-pty\"\n[dependencies]\nagent-runtime = { path = \"../agent-runtime\" }\n",
+        ),
+        (
+            "reqwest",
+            "[package]\nname = \"terminal-pty\"\n[dependencies]\nreqwest = \"0.12\"\n",
+        ),
+    ] {
+        manifests.insert("terminal-pty".to_owned(), parse_prod_deps(manifest));
+        assert!(
+            !closure_hits(&manifests, "terminal-pty", FORBIDDEN_TERMINAL_PTY_DEPS).is_empty(),
+            "terminal-pty 违规依赖 `{label}` 必须被拦截"
+        );
+    }
+    manifests.insert(
+        "terminal-pty".to_owned(),
+        parse_prod_deps(
+            "[package]\nname = \"terminal-pty\"\n[dependencies]\nagent-core = { path = \"../agent-core\" }\nsecurity-redact = { path = \"../security-redact\" }\n[dev-dependencies]\ntool-terminal = { path = \"../tool-terminal\" }\ntauri = \"2\"\n",
+        ),
+    );
+    assert!(closure_hits(&manifests, "terminal-pty", FORBIDDEN_TERMINAL_PTY_DEPS).is_empty());
+}
+
+fn assert_terminal_pty_closure_and_safety_guards(
+    root: &std::path::Path,
+    manifests: &HashMap<String, Vec<String>>,
+) {
+    let terminal_pty_hits = closure_hits(manifests, "terminal-pty", FORBIDDEN_TERMINAL_PTY_DEPS);
+    assert!(
+        terminal_pty_hits.is_empty(),
+        "terminal-pty 生产依赖闭包不得包含审批、工具、桌面壳、运行时、网络或 DB：{terminal_pty_hits:#?}"
+    );
+    let terminal_pty_manifest =
+        std::fs::read_to_string(root.join("crates/terminal-pty/Cargo.toml"))
+            .expect("读取 crates/terminal-pty/Cargo.toml 失败");
+    let terminal_pty_parsed: toml::Value =
+        toml::from_str(&terminal_pty_manifest).expect("解析 crates/terminal-pty/Cargo.toml 失败");
+    assert_eq!(
+        terminal_pty_parsed
+            .get("lints")
+            .and_then(|v| v.get("workspace"))
+            .and_then(toml::Value::as_bool),
+        Some(true),
+        "crates/terminal-pty/Cargo.toml 必须显式配置 [lints] workspace = true"
+    );
+    let terminal_pty_lib = std::fs::read_to_string(root.join("crates/terminal-pty/src/lib.rs"))
+        .expect("读取 crates/terminal-pty/src/lib.rs 失败");
+    assert_eq!(
+        terminal_pty_lib.lines().next().unwrap_or_default().trim(),
+        "#![forbid(unsafe_code)]",
+        "crates/terminal-pty/src/lib.rs 顶行必须声明 #![forbid(unsafe_code)]"
+    );
+}
+
+#[test]
 fn workspace_base_and_tool_crate_prod_closures_are_clean() {
     let root = workspace_root();
     let manifests = load_workspace_prod_manifests(&root);
@@ -197,6 +274,7 @@ fn workspace_base_and_tool_crate_prod_closures_are_clean() {
         "context-manager",
         "provider-common",
         "security-redact",
+        "terminal-pty",
         "tool-fs",
         "tool-terminal",
         "workspace-sandbox",
@@ -263,6 +341,9 @@ fn workspace_base_and_tool_crate_prod_closures_are_clean() {
         context_manager_hits.is_empty(),
         "context-manager 生产依赖闭包不得引入上层运行时、异步运行时、网络/DB 或桌面壳：{context_manager_hits:#?}"
     );
+
+    // ADR-0026 / T-088 A1: terminal-pty 独立禁依闭包、[lints] workspace = true 与 #![forbid(unsafe_code)]
+    assert_terminal_pty_closure_and_safety_guards(&root, &manifests);
 
     let turn_runner_path = root.join("crates/agent-runtime/src/runtime/turn_runner.rs");
     let turn_runner_src =

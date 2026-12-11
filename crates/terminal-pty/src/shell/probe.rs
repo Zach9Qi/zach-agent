@@ -152,7 +152,7 @@ pub fn probe_unix_shell(target_name: &str, probe: &(impl ShellProbe + ?Sized)) -
 
 /// 从 Git Bash 可执行文件路径 `<root>\bin\bash.exe` 词法提取 `<root>`。
 #[must_use]
-pub(crate) fn git_bash_root_from_exe(exe: &Path) -> Option<String> {
+pub fn git_bash_root_from_exe(exe: &Path) -> Option<String> {
     let raw = exe.to_str()?;
     let (bin_dir, exe_name) = split_last_windows_segment(raw)?;
     if !exe_name.eq_ignore_ascii_case("bash.exe") {
@@ -271,6 +271,8 @@ pub(crate) fn is_windows_absolute(path: &str) -> bool {
         || path.starts_with(r"\\")
 }
 
-pub(crate) fn windows_join(dir: &str, tail: &str) -> PathBuf {
+/// 以 Windows 反斜杠拼接路径（用于词法级跨平台路径构造）。
+#[must_use]
+pub fn windows_join(dir: &str, tail: &str) -> PathBuf {
     PathBuf::from(format!("{}\\{tail}", dir.trim_end_matches(['\\', '/'])))
 }

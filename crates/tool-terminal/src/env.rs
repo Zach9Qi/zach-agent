@@ -2,17 +2,7 @@
 
 use std::ffi::{OsStr, OsString};
 
-/// 按 ADR-0012 第 2 节剔除的敏感环境变量名子串（ASCII 大小写不敏感）。
-const SENSITIVE_ENV_SUBSTRINGS: [&str; 8] = [
-    "API_KEY",
-    "SECRET",
-    "TOKEN",
-    "PASSWORD",
-    "CREDENTIAL",
-    "AWS_ACCESS_KEY_ID",
-    "AWS_SECRET_ACCESS_KEY",
-    "AWS_SESSION_TOKEN",
-];
+pub(crate) use terminal_pty::is_sensitive_env_key;
 
 /// 强制写入子进程的非交互式环境变量。
 const FORCED_NON_INTERACTIVE_ENV: [(&str, &str); 4] = [
@@ -21,15 +11,6 @@ const FORCED_NON_INTERACTIVE_ENV: [(&str, &str); 4] = [
     ("NO_COLOR", "1"),
     ("GIT_TERMINAL_PROMPT", "0"),
 ];
-
-/// 判断环境变量名是否命中敏感密钥模式（ASCII 大小写不敏感）。
-#[must_use]
-pub(crate) fn is_sensitive_env_key(key: &OsStr) -> bool {
-    let upper = key.to_string_lossy().to_ascii_uppercase();
-    SENSITIVE_ENV_SUBSTRINGS
-        .iter()
-        .any(|needle| upper.contains(needle))
-}
 
 fn is_forced_non_interactive_key(key: &OsStr) -> bool {
     let lossy = key.to_string_lossy();
