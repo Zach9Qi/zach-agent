@@ -123,7 +123,7 @@ export function TerminalHeader({
                   <TerminalShellIcon shell={session.shellKind} size={12} />
                   <span className="truncate font-medium">{title}</span>
                   {session.role === "agent" && (
-                    <span className="shrink-0 rounded-xs bg-accent-soft px-1 text-meta text-accent">
+                    <span className="shrink-0 rounded-xs border border-accent-border bg-accent-tint px-1 text-meta text-accent">
                       Agent
                     </span>
                   )}

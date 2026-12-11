@@ -682,13 +682,51 @@ test.describe("桌面双栏工作台端到端冒烟路径", () => {
     await settleTransitions(page);
     await saveAcceptanceScreenshot(page, testInfo, "t087-bottom-dock-1280-light.png");
 
-    // 切回右侧停靠：在 1280px (< 1320px) 下自动收折左栏。
+    // 底部停靠纵向拖拽调高 60px -> 320px，刷新重载后恢复底部方位与 320px 高度，双击复位回 260px。
+    const hResizer = page.getByRole("separator", { name: "调整底部面板高度" });
+    const hResizerBox = await hResizer.boundingBox();
+    expect(hResizerBox).not.toBeNull();
+    if (hResizerBox) {
+      const startX = hResizerBox.x + hResizerBox.width / 2;
+      const startY = hResizerBox.y + hResizerBox.height / 2;
+      await page.mouse.move(startX, startY);
+      await page.mouse.down();
+      await page.mouse.move(startX, startY - 60, { steps: 6 });
+      await page.mouse.up();
+    }
+    const draggedBottomBox = await bottomPane.boundingBox();
+    expect(Math.abs((draggedBottomBox?.height ?? 0) - 320)).toBeLessThanOrEqual(2);
+    expect(await page.evaluate(() => window.localStorage.getItem("zach-agent:right-pane-dock"))).toBe(
+      "bottom",
+    );
+    expect(await page.evaluate(() => window.localStorage.getItem("zach-agent:right-pane-height"))).toBe(
+      "320",
+    );
+
+    await page.reload();
+    await page.getByRole("button", { name: "展开底部面板" }).click();
+    const reloadedBottomBox = await bottomPane.boundingBox();
+    expect(Math.abs((reloadedBottomBox?.height ?? 0) - 320)).toBeLessThanOrEqual(2);
+    await page.getByRole("separator", { name: "调整底部面板高度" }).dblclick();
+    const resetBottomBox = await bottomPane.boundingBox();
+    expect(Math.abs((resetBottomBox?.height ?? 0) - 260)).toBeLessThanOrEqual(1);
+
+    // 880×560 最小窗口下底部停靠与 220px 左栏和平并存，对话区保持 >= 240px 高度且整窗零溢出。
+    await page.setViewportSize({ width: 880, height: 560 });
+    await expect(getSidebar(page)).toBeVisible();
+    await expect(bottomPane).toBeVisible();
+    const chatBoxBottom880 = await page.locator("[data-canvas-scroll]").boundingBox();
+    const bottomPane880 = await bottomPane.boundingBox();
+    expect(chatBoxBottom880?.height ?? 0).toBeGreaterThanOrEqual(239.5);
+    expect(Math.abs((bottomPane880?.height ?? 0) - 260)).toBeLessThanOrEqual(1);
+    await assertNoWorkbenchHorizontalOverflow(page, { expectWindowsCloseFlush: true });
+    await settleTransitions(page);
+    await saveAcceptanceScreenshot(page, testInfo, "t087-bottom-dock-880-light.png");
+
+    // 切回右侧停靠：在 880×560 (< 1320px) 下自动收折左栏，右栏钳位至 440px、中栏 >= 420px、整窗零溢出且关闭键贴角。
     await bottomPane.getByRole("button", { name: "停靠到右侧" }).click();
     await expect(pane).toBeVisible();
     await expect(getSidebar(page)).toHaveCount(0);
-
-    // 880×560 最小窗口：右栏钳位至 440px、中栏 >= 420px、整窗零溢出且关闭键贴角。
-    await page.setViewportSize({ width: 880, height: 560 });
     const minPaneBox = await pane.boundingBox();
     expect(Math.abs((minPaneBox?.width ?? 0) - 440)).toBeLessThanOrEqual(1);
     await assertNoWorkbenchHorizontalOverflow(page, { expectWindowsCloseFlush: true });
@@ -839,7 +877,7 @@ test.describe("桌面双栏工作台端到端冒烟路径", () => {
     await page.keyboard.press("Escape");
     await assertNoWorkbenchHorizontalOverflow(page, { expectWindowsCloseFlush: true });
 
-    // 极端窄视口（左栏 248px + 主画布 312px < 420px）：中栏贴齐主画布且零横向裁切溢出。
+    // 极端窄视口（左栏 220px + 主画布 334px < 420px）：中栏贴齐主画布且零横向裁切溢出。
     await page.getByRole("button", { name: "展开侧栏" }).click();
     await page.setViewportSize({ width: 560, height: 560 });
     await expect(getSidebar(page)).toBeVisible();

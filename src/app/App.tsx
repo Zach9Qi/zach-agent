@@ -257,7 +257,7 @@ function WorkbenchShell() {
     <span
       data-titlebar-workspace
       title={workspace.currentWorkspaceRoot}
-      className="pointer-events-none hidden max-w-[180px] shrink-0 items-center gap-1 rounded-xs bg-accent-soft px-1.5 py-0.5 font-mono text-meta text-accent sm:inline-flex"
+      className="pointer-events-none hidden max-w-[180px] shrink-0 items-center gap-1 rounded-xs border border-accent-border bg-accent-tint px-1.5 py-0.5 font-mono text-meta text-accent sm:inline-flex"
     >
       <FolderOpen size={11} strokeWidth={1.8} aria-hidden className="shrink-0" />
       <span className="truncate">{workspaceBasename(workspace.currentWorkspaceRoot)}</span>

@@ -543,7 +543,12 @@ export function extractTerminalCommandLabels(
             }
           }
         }
-        if (!terminalId && typeof args?.terminal_id === "string" && args.terminal_id.trim()) {
+        if (
+          !terminalId &&
+          call.status !== "error" &&
+          typeof args?.terminal_id === "string" &&
+          args.terminal_id.trim()
+        ) {
           terminalId = args.terminal_id.trim();
         }
         if (terminalId) {
