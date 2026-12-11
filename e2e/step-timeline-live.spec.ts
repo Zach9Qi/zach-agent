@@ -763,8 +763,9 @@ for (const scheme of DUAL_SCHEMES) {
           (root, warnRgb) =>
             Array.from(root.querySelectorAll("*")).filter(
               (node) =>
-                node.closest("[data-approval-card], [data-inline-terminal]") === null &&
-                window.getComputedStyle(node).color === warnRgb,
+                node.closest(
+                  "[data-approval-card], [data-inline-terminal] [data-cmd-token], [data-inline-terminal] [data-ansi-styled]",
+                ) === null && window.getComputedStyle(node).color === warnRgb,
             ).length,
           warningColor,
         );
