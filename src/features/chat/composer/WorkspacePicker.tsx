@@ -158,7 +158,7 @@ export function WorkspacePicker({
       : "工作区不可用";
 
   return (
-    <div ref={containerRef} className="relative">
+    <div ref={containerRef} className="relative min-w-0 max-w-[200px]">
       <Button
         ref={triggerRef}
         aria-label={workspaceRoot ? `当前工作区：${workspaceRoot}` : "绑定会话工作区"}
@@ -170,7 +170,7 @@ export function WorkspacePicker({
           (isDesktop ? "未绑定工作区（仅纯对话）" : "浏览器预览模式下工作区不可用")
         }
         disabled={disabled || saving}
-        className={`h-7 max-w-[200px] gap-1.5 rounded-sm border border-hairline bg-surface-subtle px-2 hover:border-border-strong hover:bg-fill-hover ${
+        className={`h-7 max-w-full min-w-0 gap-1.5 rounded-sm border border-hairline bg-surface-subtle px-2 hover:border-border-strong hover:bg-fill-hover ${
           workspaceRoot ? "text-fg" : "text-fg-secondary"
         }`}
         onClick={handleToggle}
@@ -180,7 +180,7 @@ export function WorkspacePicker({
         ) : (
           <Folder size={14} strokeWidth={1.6} aria-hidden className="shrink-0" />
         )}
-        <span className="truncate">{triggerLabel}</span>
+        <span className="min-w-0 truncate">{triggerLabel}</span>
         <ChevronDown size={14} strokeWidth={1.6} aria-hidden className="shrink-0 text-fg-secondary" />
       </Button>
 

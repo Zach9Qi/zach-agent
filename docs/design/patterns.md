@@ -13,7 +13,7 @@ updated: 2026-12-11
 
 - **左栏（Sidebar）**：宽 `248px`（可收折），`bg-surface-sidebar`，顶留 `44px` 拖拽区（`data-tauri-drag-region`）放品牌徽标与收折钮。
 - **主工作面（Main Canvas Sheet，中右共享顶栏）**：`flex-1 min-w-0`，`bg-surface-canvas`，上右下三边贴齐窗缘无圆角，仅以 `shadow-sheet` 与左栏分隔；顶部为中右共享 `44px` 固定导航条（`border-b border-hairline`，放标题、工作区微标签、条件显示的右栏开关 `Ctrl/Cmd+J` 及活跃 `6px` 呼吸点、Windows/Linux 右上贴角三键），下方分栏：
-  - **中栏对话画布（`data-canvas-scroll`）**：`min-w-[420px] flex-1`，唯一纵向对话滚动区。
+  - **中栏对话画布（`data-canvas-scroll`）**：`min-w-[min(420px,100%)] flex-1`，唯一纵向对话滚动区（桌面端保底 `420px`，极端窄视口零裁切）。
   - **右侧按需面板（`data-right-pane`）**：冷启动收起；展开默认 `460px`（持久化，分隔线支持拖拽/键盘/双击复位），渲染宽二次钳位 `clamp(preferred, 320, min(floor(S * 0.65), S - 420 - 1))`；窗宽 `< 1080px` 与左栏双向互斥，保 `880 × 560` 零横向溢出。顶设 `36px` 面板头（模块 `>= 2` 才显切换段，零占位；首期承载终端多标签、角色/状态点与清屏/新建/关闭），下以 `bg-terminal-bg` / `text-terminal-fg`（亮浅石板 / 暗冷石板 + 16 色 ANSI Token）挂 `@xterm/xterm`。切入设置页时对话与右栏以 `hidden` + `inert` 保活不卸载。
 - **跨平台窗口控制**：
   - **macOS**：原生 `titleBarStyle: "Overlay"`，交通灯嵌左栏左上（顶留 `72px` 安全距）。
@@ -33,8 +33,8 @@ updated: 2026-12-11
 
 ## 3. 主画布对话流
 
-- **工作列约束**：居中 `max-w-[840px] w-full mx-auto px-6`，扣除左右 `24px` 内边距后内宽 `792px`，在常规 `1280px` 窗口下保持约 84% 空间利用率，确保代码块、Diff、终端输出、步骤时间轴微分组与流内审批卡舒展清晰。轮次之间留白 `28px`，段落间距 `12px`。
-- **用户消息**：右对齐，最大宽度 `78%`，容器用 `border border-accent-border bg-accent-tint text-fg text-body rounded-lg px-4 py-2.5`（零大阴影）。气泡下方右对齐单行常显本地 24 小时制时间（`text-meta text-fg-secondary tabular-nums`），左侧固定占位放「复制」（1.5s 勾选）与「回退」`icon-sm` 按钮，默认 `opacity-0 pointer-events-none`，`group-hover` / `group-focus-within` 显现以防误点与时间跳动；回退复用 `Dialog` 确认（默认焦「取消」，详情见 [ADR-0023](../architecture/adr/0023-message-timestamps-and-session-rewind.md)）。
+- **工作列约束**：居中 `max-w-[1000px] w-full mx-auto px-4 @lg:px-6`（`@container` 窄栏 `< 512px` 收紧内边距、缩进并放宽用户气泡），内宽上限 `952px`，兼顾文本行长与代码、Diff、表格及时间轴舒展。轮次留白 `28px`，段距 `12px`。
+- **用户消息**：右对齐，`max-w-[88%] @lg:max-w-[78%]`，容器用 `border border-accent-border bg-accent-tint text-fg text-body rounded-lg px-4 py-2.5`（零阴影）。下方右对齐常显 24 小时制时间（`text-meta text-fg-secondary tabular-nums`），左侧固定占位放「复制」（1.5s 勾选）与「回退」`icon-sm` 按钮（默认隐藏，`group-hover`/`group-focus-within` 显现防误点与跳动）；回退用 `Dialog` 确认（默认焦「取消」，见 [ADR-0023](../architecture/adr/0023-message-timestamps-and-session-rewind.md)）。
 - **新会话空态与底部输入舱**：悬浮输入舱固定停靠画布底部（`data-composer-dock`）；桌面端就绪新会话仅留轻标志与 `开始新对话` 标题，非就绪态维持居中引导。
 - **助手消息**：**零气泡、零边框、零机器人头像**，直接左对齐铺在 `bg-surface-canvas` 上（`text-body`）；代码块用 `bg-surface-subtle border border-hairline rounded-md font-mono text-code` 配右上角复制按钮；仅在终态（`completed` / `cancelled` / `max_steps_exceeded` / `failed`）于整轮最底部左对齐常显一次 24 小时制时间（`text-meta text-fg-secondary tabular-nums`），`streaming` 隐藏。
 - **非破坏性压缩分界线**（[T-085](../specs/T-085-chat-compaction-ui.md)）：按 `createdAtMs` 交错入流，收折为发丝线居中单行钮，展开以 `bg-surface-subtle rounded-md` 呈摘要、文件与元信息；压缩中复用青瓷呼吸点状态行。
@@ -89,11 +89,11 @@ Agent 执行推理、中间正文输出、文件读写与命令执行时，按�
 
 ## 6. 底部悬浮输入舱（Floating Composer）
 
-- 停靠层与遮挡（T-044）：`sticky bottom-0 z-10 w-full` 整宽贴底，内铺 `.composer-fade`（`absolute inset-x-0 -top-8 bottom-0 pointer-events-none`，位于 `relative` 工作列之前防盖输入舱）遮住底缝与两侧滚出正文；工作列 `max-w-[840px] px-6 pt-2`（无统计 `pb-4`，有统计 `pb-2`）。
+- 停靠层与遮挡（T-044）：`sticky bottom-0 z-10 w-full` 整宽贴底，内铺 `.composer-fade`（`absolute inset-x-0 -top-8 bottom-0 pointer-events-none`，位于 `relative` 工作列之前防盖输入舱）遮住底缝与两侧滚出正文；工作列 `max-w-[1000px] px-4 @lg:px-6 pt-2`（无统计 `pb-4`，有统计 `pb-2`）。
 - 会话级指标信息带（[T-073](../specs/T-073-session-metrics-bar-ui.md)、[T-085](../specs/T-085-chat-compaction-ui.md)）：输入舱正下方无框居中带（`mt-2 text-meta text-fg-secondary tabular-nums`，发丝竖线分隔），按需呈耗时、速率、缓存命中与上下文占用（达阈值切 `text-warning`，硬裁剪/≥95% 切 `text-danger`）；点击上下文弹 `shadow-popover` 浮层呈三项分项条、阈值刻度与手动压缩入口；无数据隐藏。输入舱支持 `/compact [重点]`，压缩中主按钮切停止并响应 `Escape`。
-- 容器：`bg-surface-raised rounded-lg shadow-composer px-4 pt-3 pb-2.5`，聚焦实色 `focus-within:ring-1 focus-within:ring-accent`（≥ 3:1，禁透明度修饰）。
+- 容器：`bg-surface-raised rounded-lg shadow-composer px-3 @lg:px-4 pt-3 pb-2.5`，聚焦实色 `focus-within:ring-1 focus-within:ring-accent`（≥ 3:1，禁透明度修饰）。
 - 输入区：自适应多行文本框（`text-body`，带 `aria-label`），`min-h-11` 经 `useAutoResizeTextarea` 扩至 `min(140px, 22vh)` 后滚动。
-- 底部工具行：`border-t border-hairline` 分隔；左放模型选择胶囊（`border-hairline bg-surface-subtle`，思考强度 `bg-accent-soft text-accent`，浮层右上轻量 `Blocks` 跳模型广场）与工作区选择器胶囊（已绑定 `text-accent`）；右放单一 `32×32px` 青瓷实心主按钮（`rounded-full`，空输入禁用，生成/压缩中切停止，未决审批卡阻塞时临时退为 `variant="outline"` 把唯一实心主权重留给审批卡 `仅本次允许`）。上方回底按钮见第 3 节。
+- 底部工具行：`border-t border-hairline` 分隔；左 `min-w-0 flex-1` 承载模型胶囊（`border-hairline bg-surface-subtle`，思考强度 `bg-accent-soft text-accent`，右上 `Blocks` 跳模型广场，窄栏左栏收至 `140px`）与工作区胶囊（已绑 `text-accent`），窄栏自适应截断；右单一 `32×32px` 实心主按钮（`shrink-0 rounded-full`，空输入禁用，生成/压缩切停止，审批阻塞暂退 `outline`）。上方回底按钮见第 3 节。
 
 ## 7. 独立设置页、现代控件与文案减负原则
 

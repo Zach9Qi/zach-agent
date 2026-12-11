@@ -268,20 +268,20 @@ export function ChatWorkspace({
   const composerErrorAlert = showComposerError && (
     <div
       role="alert"
-      className="mb-2 flex items-center justify-between gap-3 rounded-sm bg-danger-soft px-3 py-2 text-ui text-danger"
+      className="mb-2 flex flex-wrap items-center justify-between gap-x-3 gap-y-2 rounded-sm bg-danger-soft px-3 py-2 text-ui text-danger"
     >
-      <span className="min-w-0 flex-1 break-words">{formatErrorHint(chatError)}</span>
+      <span className="min-w-[min(180px,100%)] flex-1 break-words">{formatErrorHint(chatError)}</span>
       {(chatError.code === "MISSING_API_KEY" || chatError.code === "CREDENTIAL_ERROR") && (
         <Button
           variant="outline"
-          className="h-7 shrink-0 px-2.5"
+          className="ml-auto h-7 shrink-0 px-2.5"
           onClick={() => onOpenSettings("providers")}
         >
           前往设置
         </Button>
       )}
       {chatError.code === "INVALID_WORKSPACE" && (
-        <div className="flex shrink-0 items-center gap-1.5">
+        <div className="ml-auto flex shrink-0 items-center gap-1.5">
           <Button
             variant="outline"
             className="h-7 px-2.5"
@@ -306,28 +306,30 @@ export function ChatWorkspace({
     <div
       data-compaction-notice
       role={compactionNotice.tone === "info" ? "status" : "alert"}
-      className={`mb-2 flex items-center justify-between gap-2 rounded-sm px-3 py-2 text-ui ${COMPACTION_NOTICE_CLASS[compactionNotice.tone]}`}
+      className={`mb-2 flex items-start justify-between gap-2 rounded-sm px-3 py-2 text-ui ${COMPACTION_NOTICE_CLASS[compactionNotice.tone]}`}
     >
-      <span className="min-w-0 flex-1 break-words">
-        {compactionNotice.tone === "error" && compactionNotice.errorCode
-          ? formatErrorHint({
-              code: compactionNotice.errorCode,
-              message: compactionNotice.message,
-              retryable: false,
-            })
-          : compactionNotice.message}
-      </span>
-      {compactionNotice.tone === "error" &&
-        (compactionNotice.errorCode === "MISSING_API_KEY" ||
-          compactionNotice.errorCode === "CREDENTIAL_ERROR") && (
-          <Button
-            variant="outline"
-            className="h-7 shrink-0 px-2.5"
-            onClick={() => onOpenSettings("providers")}
-          >
-            前往设置
-          </Button>
-        )}
+      <div className="flex min-w-0 flex-1 flex-wrap items-center gap-x-2 gap-y-1.5">
+        <span className="min-w-[min(180px,100%)] flex-1 break-words">
+          {compactionNotice.tone === "error" && compactionNotice.errorCode
+            ? formatErrorHint({
+                code: compactionNotice.errorCode,
+                message: compactionNotice.message,
+                retryable: false,
+              })
+            : compactionNotice.message}
+        </span>
+        {compactionNotice.tone === "error" &&
+          (compactionNotice.errorCode === "MISSING_API_KEY" ||
+            compactionNotice.errorCode === "CREDENTIAL_ERROR") && (
+            <Button
+              variant="outline"
+              className="ml-auto h-7 shrink-0 px-2.5"
+              onClick={() => onOpenSettings("providers")}
+            >
+              前往设置
+            </Button>
+          )}
+      </div>
       <Button
         variant="plain"
         size="icon-sm"
@@ -343,7 +345,7 @@ export function ChatWorkspace({
   const composerForm = (
     <form
       onSubmit={handleSubmit}
-      className="rounded-lg bg-surface-raised px-4 pt-3 pb-2.5 shadow-composer focus-within:ring-1 focus-within:ring-accent"
+      className="rounded-lg bg-surface-raised px-3 pt-3 pb-2.5 shadow-composer focus-within:ring-1 focus-within:ring-accent @lg:px-4"
     >
       <textarea
         ref={textareaRef}
@@ -363,36 +365,38 @@ export function ChatWorkspace({
         }
         className="block max-h-[min(140px,22vh)] min-h-11 w-full resize-none overflow-y-auto bg-transparent text-body text-fg outline-none placeholder:text-fg-tertiary"
       />
-      <div className="mt-2 flex items-center gap-1.5 border-t border-hairline pt-2">
-        <ModelSwitcher
-          isDesktop={isDesktop}
-          active={active}
-          runtimeStatus={runtime.status}
-          runtimeLoading={runtime.loading}
-          onSelectModel={runtime.onSelectModel ?? NOOP_ASYNC_VOID}
-          onSetReasoningEffort={runtime.onSetReasoningEffort ?? NOOP_ASYNC_VOID}
-          onSetModelFavorite={runtime.onSetModelFavorite ?? NOOP_ASYNC_VOID}
-          onOpenSettings={() => onOpenSettings("providers")}
-        />
-        <WorkspacePicker
-          key={sessionKey}
-          isDesktop={isDesktop}
-          active={active}
-          workspaceRoot={workspaceRoot}
-          recentWorkspaces={recentWorkspaces}
-          disabled={isStreaming || isManualCompacting || sessionLoading}
-          saving={workspaceSaving}
-          error={workspaceError}
-          onPickDirectory={onPickWorkspace}
-          onSelectWorkspace={onSelectWorkspace}
-          onClearWorkspace={onClearWorkspace}
-          onClearError={onClearWorkspaceError}
-        />
+      <div className="mt-2 flex min-w-0 items-center gap-1.5 border-t border-hairline pt-2">
+        <div className="flex min-w-0 flex-1 items-center gap-1.5">
+          <ModelSwitcher
+            isDesktop={isDesktop}
+            active={active}
+            runtimeStatus={runtime.status}
+            runtimeLoading={runtime.loading}
+            onSelectModel={runtime.onSelectModel ?? NOOP_ASYNC_VOID}
+            onSetReasoningEffort={runtime.onSetReasoningEffort ?? NOOP_ASYNC_VOID}
+            onSetModelFavorite={runtime.onSetModelFavorite ?? NOOP_ASYNC_VOID}
+            onOpenSettings={() => onOpenSettings("providers")}
+          />
+          <WorkspacePicker
+            key={sessionKey}
+            isDesktop={isDesktop}
+            active={active}
+            workspaceRoot={workspaceRoot}
+            recentWorkspaces={recentWorkspaces}
+            disabled={isStreaming || isManualCompacting || sessionLoading}
+            saving={workspaceSaving}
+            error={workspaceError}
+            onPickDirectory={onPickWorkspace}
+            onSelectWorkspace={onSelectWorkspace}
+            onClearWorkspace={onClearWorkspace}
+            onClearError={onClearWorkspaceError}
+          />
+        </div>
         {isStreaming ? (
           <Button
             variant={hasPendingApproval ? "outline" : "ink"}
             aria-label="停止生成"
-            className="ml-auto size-8 rounded-full"
+            className="size-8 shrink-0 rounded-full"
             onClick={conversation.onStop}
           >
             <Square size={12} strokeWidth={1.6} aria-hidden className="fill-current" />
@@ -401,7 +405,7 @@ export function ChatWorkspace({
           <Button
             variant="ink"
             aria-label="停止压缩"
-            className="ml-auto size-8 rounded-full"
+            className="size-8 shrink-0 rounded-full"
             onClick={onCancelCompaction}
           >
             <Square size={12} strokeWidth={1.6} aria-hidden className="fill-current" />
@@ -412,7 +416,7 @@ export function ChatWorkspace({
             variant="ink"
             aria-label="发送"
             disabled={!canSend}
-            className="ml-auto size-8 rounded-full"
+            className="size-8 shrink-0 rounded-full"
           >
             <ArrowUp size={16} strokeWidth={1.8} aria-hidden />
           </Button>
@@ -422,7 +426,7 @@ export function ChatWorkspace({
   );
 
   return (
-    <div className="flex flex-1 flex-col">
+    <div className="@container flex min-w-0 flex-1 flex-col">
       {!hasConversation ? (
         <ChatEmptyState
           isDesktop={isDesktop}
@@ -468,8 +472,8 @@ export function ChatWorkspace({
         <div
           className={
             showMetricsBar
-              ? "relative mx-auto w-full max-w-[840px] px-6 pt-2 pb-2"
-              : "relative mx-auto w-full max-w-[840px] px-6 pt-2 pb-4"
+              ? "relative mx-auto w-full max-w-[1000px] px-4 pt-2 pb-2 @lg:px-6"
+              : "relative mx-auto w-full max-w-[1000px] px-4 pt-2 pb-4 @lg:px-6"
           }
         >
           {showScrollToBottom && hasConversation && (

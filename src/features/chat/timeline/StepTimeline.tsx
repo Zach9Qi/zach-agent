@@ -172,53 +172,55 @@ export function StepTimeline({
               outerLockedOpen
                 ? `${ROW_BUTTON_BASE_CLASS} cursor-default`
                 : `${ROW_BUTTON_CLASS} hover:text-fg`,
-              "min-h-8 w-auto max-w-full flex-wrap gap-x-2 gap-y-1 bg-surface-raised px-2.5 py-1 text-ui text-fg-secondary shadow-card",
+              "min-h-8 w-auto max-w-full gap-2 bg-surface-raised px-2.5 py-1 text-ui text-fg-secondary shadow-card",
             )}
           >
-            <span className="inline-flex min-w-0 max-w-full items-center gap-2">
-              {isRunning ? (
-                <BreathingDot />
-              ) : (
-                <ListChecks
-                  size={14}
-                  strokeWidth={1.6}
-                  aria-hidden
-                  className={cn(
-                    "shrink-0",
-                    effectiveStatus === "failed" ? "text-danger" : "text-fg-secondary",
+            <span className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1">
+              <span className="inline-flex min-w-0 max-w-full items-center gap-2">
+                {isRunning ? (
+                  <BreathingDot />
+                ) : (
+                  <ListChecks
+                    size={14}
+                    strokeWidth={1.6}
+                    aria-hidden
+                    className={cn(
+                      "shrink-0",
+                      effectiveStatus === "failed" ? "text-danger" : "text-fg-secondary",
+                    )}
+                  />
+                )}
+                <span className="min-w-0 truncate font-medium text-fg tabular-nums" title={summary}>
+                  {summary}
+                </span>
+              </span>
+              {hasSummaryTiming && " "}
+              {hasSummaryTiming && (
+                <span data-metric-group="duration" className={MICRO_GROUP_CLASS}>
+                  {summaryDurationText && (
+                    <span data-summary-duration className="inline-flex items-center gap-1">
+                      <Clock size={12} strokeWidth={1.6} aria-hidden className="shrink-0 text-fg-secondary" />
+                      <span className="font-medium text-fg">{summaryDurationText}</span>
+                    </span>
                   )}
-                />
+                  {summaryDurationText && summaryRate !== null && (
+                    <>
+                      {" "}
+                      <HairlineDivider />
+                    </>
+                  )}
+                  {summaryRate !== null && (
+                    <RateMetric rate={summaryRate.rate} title={formatTurnRateTitle(summaryRate)} scope="turn" />
+                  )}
+                </span>
               )}
-              <span className="min-w-0 truncate font-medium text-fg tabular-nums" title={summary}>
-                {summary}
-              </span>
+              {hasSummaryTokens && summaryTokens && " "}
+              {hasSummaryTokens && summaryTokens && (
+                <TokenMicroGroup tokens={summaryTokens} dataAttr="summary" live={isRunning} />
+              )}
+              {summaryCache && " "}
+              {summaryCache && <CacheMicroGroup stats={summaryCache} scope="turn" />}
             </span>
-            {hasSummaryTiming && " "}
-            {hasSummaryTiming && (
-              <span data-metric-group="duration" className={MICRO_GROUP_CLASS}>
-                {summaryDurationText && (
-                  <span data-summary-duration className="inline-flex items-center gap-1">
-                    <Clock size={12} strokeWidth={1.6} aria-hidden className="shrink-0 text-fg-secondary" />
-                    <span className="font-medium text-fg">{summaryDurationText}</span>
-                  </span>
-                )}
-                {summaryDurationText && summaryRate !== null && (
-                  <>
-                    {" "}
-                    <HairlineDivider />
-                  </>
-                )}
-                {summaryRate !== null && (
-                  <RateMetric rate={summaryRate.rate} title={formatTurnRateTitle(summaryRate)} scope="turn" />
-                )}
-              </span>
-            )}
-            {hasSummaryTokens && summaryTokens && " "}
-            {hasSummaryTokens && summaryTokens && (
-              <TokenMicroGroup tokens={summaryTokens} dataAttr="summary" live={isRunning} />
-            )}
-            {summaryCache && " "}
-            {summaryCache && <CacheMicroGroup stats={summaryCache} scope="turn" />}
             {!outerLockedOpen && (
               <ChevronRight
                 size={14}

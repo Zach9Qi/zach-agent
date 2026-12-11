@@ -42,7 +42,7 @@ export function ModelSwitcherSidebar({
   return (
     <nav
       aria-label="模型分类与服务商"
-      className="flex w-[168px] shrink-0 flex-col border-r border-hairline bg-surface-subtle"
+      className="flex w-[140px] shrink-0 flex-col border-r border-hairline bg-surface-subtle @md:w-[168px]"
     >
       <div className="shrink-0 space-y-0.5 border-b border-hairline p-1.5">
         <button

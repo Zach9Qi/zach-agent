@@ -723,6 +723,109 @@ test.describe("桌面双栏工作台端到端冒烟路径", () => {
     expectNoRuntimeErrors(errors);
   });
 
+  test("宽屏工作列放宽至 1000px，窄中栏长模型与工作区名下发送按钮保持正圆且零溢出", async ({ page }) => {
+    const errors = trackPageErrors(page);
+    const now = Date.now();
+    await page.setViewportSize({ width: 1920, height: 800 });
+    await installTauriMock(page, {
+      platform: "windows",
+      apiKeyConfigured: true,
+      runtimeStatus: {
+        activeModel: "claude-sonnet-4-5-20250929-extended-thinking",
+        reasoningEffort: "high",
+      },
+      initialSessions: [
+        {
+          id: "sess-width-check",
+          title: "宽窄布局核验",
+          model: "claude-sonnet-4-5-20250929-extended-thinking",
+          workspaceRoot: "C:\\workspace\\super-long-workspace-directory-name",
+          createdAtMs: now - 5_000,
+          updatedAtMs: now,
+          isActive: false,
+        },
+      ],
+      initialMessages: {
+        "sess-width-check": [
+          {
+            id: "msg-user-1",
+            role: "user",
+            content: "检查宽屏与窄栏下的排版和输入舱几何约束。",
+            createdAtMs: now - 4_000,
+          },
+          {
+            id: "msg-assistant-1",
+            role: "assistant",
+            content: "已收到，检查消息流与输入舱容器宽度。",
+            createdAtMs: now - 3_000,
+            status: "completed",
+          },
+        ],
+      },
+    });
+
+    await page.goto("/?rightPanePreview=1");
+    const transcript = getTranscript(page);
+    await expect(transcript).toBeVisible();
+
+    // 宽屏（1920px）下工作列收敛在 1000px 上限。
+    const wideBox = await transcript.boundingBox();
+    expect(wideBox).not.toBeNull();
+    expect(Math.abs((wideBox?.width ?? 0) - 1000)).toBeLessThanOrEqual(1);
+    await assertNoWorkbenchHorizontalOverflow(page, { expectWindowsCloseFlush: true });
+
+    // 880×560 + 右栏展开 -> 中栏压至 420px：长模型名 + 思考标签 + 长工作区名均在表单内自适应截断，
+    // 发送按钮保持 32×32 正圆，不压扁、不溢出。
+    await page.getByRole("button", { name: "展开右侧面板" }).click();
+    await page.setViewportSize({ width: 880, height: 560 });
+    await expect(getSidebar(page)).toHaveCount(0);
+
+    const form = page.locator("main form");
+    const modelBtn = form.getByRole("button", { name: /模型配置/ });
+    const wsBtn = form.getByRole("button", { name: /当前工作区/ });
+    const sendBtn = form.getByRole("button", { name: "发送" });
+
+    const [formBox, modelBox, wsBox, sendBox] = await Promise.all([
+      form.boundingBox(),
+      modelBtn.boundingBox(),
+      wsBtn.boundingBox(),
+      sendBtn.boundingBox(),
+    ]);
+    expect(formBox && modelBox && wsBox && sendBox).toBeTruthy();
+    if (formBox && modelBox && wsBox && sendBox) {
+      expect(Math.abs(sendBox.width - 32)).toBeLessThanOrEqual(1);
+      expect(Math.abs(sendBox.height - 32)).toBeLessThanOrEqual(1);
+      expect(modelBox.x).toBeGreaterThanOrEqual(formBox.x);
+      expect(wsBox.x).toBeGreaterThanOrEqual(modelBox.x + modelBox.width - 0.5);
+      expect(sendBox.x).toBeGreaterThanOrEqual(wsBox.x + wsBox.width - 0.5);
+      expect(sendBox.x + sendBox.width).toBeLessThanOrEqual(formBox.x + formBox.width + 0.5);
+    }
+
+    // 420px 窄栏下 @container 收紧工作列内边距至 16px，打开模型切换浮层左栏收紧至 140px。
+    const narrowPaddingLeft = await transcript.evaluate((el) =>
+      Number.parseFloat(getComputedStyle(el).paddingLeft),
+    );
+    expect(narrowPaddingLeft).toBe(16);
+    await modelBtn.click();
+    const narrowModelDialog = page.getByRole("dialog", { name: "切换模型" });
+    await expect(narrowModelDialog).toBeVisible();
+    const modelNavBox = await narrowModelDialog
+      .getByRole("navigation", { name: "模型分类与服务商" })
+      .boundingBox();
+    expect(modelNavBox).not.toBeNull();
+    expect(Math.abs((modelNavBox?.width ?? 0) - 140)).toBeLessThanOrEqual(1);
+    await page.keyboard.press("Escape");
+    await assertNoWorkbenchHorizontalOverflow(page, { expectWindowsCloseFlush: true });
+
+    // 极端窄视口（左栏 248px + 主画布 312px < 420px）：中栏贴齐主画布且零横向裁切溢出。
+    await page.getByRole("button", { name: "展开侧栏" }).click();
+    await page.setViewportSize({ width: 560, height: 560 });
+    await expect(getSidebar(page)).toBeVisible();
+    await assertNoWorkbenchHorizontalOverflow(page, { expectWindowsCloseFlush: true });
+
+    expectNoRuntimeErrors(errors);
+  });
+
   test("T-087 切设置页与多模块切换保持右栏挂载状态，并核验暗色模式视觉与零溢出", async ({
     page,
   }, testInfo) => {

@@ -310,9 +310,9 @@ function WorkbenchShell() {
             <div
               ref={chatScrollRef}
               data-canvas-scroll
-              className="relative flex min-h-0 min-w-[420px] flex-1 flex-col overflow-y-auto"
+              className="relative flex min-h-0 min-w-[min(420px,100%)] flex-1 flex-col overflow-y-auto"
             >
-              <main ref={chatContentRef} className="flex flex-1 flex-col">
+              <main ref={chatContentRef} className="flex min-w-0 flex-1 flex-col">
                 <ChatWorkspace
                   sessionKey={sessionKey}
                   isDesktop={isDesktop}

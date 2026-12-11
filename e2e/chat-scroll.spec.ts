@@ -108,7 +108,7 @@ async function composerBottomBand(page: Page): Promise<{ band: Buffer; height: n
     if (!scroller || !form) throw new Error("缺少主画布滚动容器或输入舱表单");
     const formRect = form.getBoundingClientRect();
     const scrollerRect = scroller.getBoundingClientRect();
-    // 取样带覆盖完整 840px 工作列与两侧留白缝隙，避开画布左缘分隔阴影与右侧滚动条的合成抗锯齿。
+    // 取样带覆盖完整 1000px 工作列与两侧留白缝隙，避开画布左缘分隔阴影与右侧滚动条的合成抗锯齿。
     const cornerInset = 12;
     return {
       x: Math.round(scrollerRect.left) + cornerInset,
@@ -224,7 +224,8 @@ for (const scheme of DUAL_SCHEMES) {
       await expect.poll(() => distanceToBottom(scroller)).toBeGreaterThan(300);
       const parkedTop = await waitForScrollIdle(scroller);
       const heightBefore = await scroller.evaluate((el) => el.scrollHeight);
-      await emitParagraphs(page, 3);
+      // 1000px 工作列下每段约 58px，注入 4 段以确保高度增长超过 200px 阈值。
+      await emitParagraphs(page, 4);
       await expect.poll(() => scroller.evaluate((el) => el.scrollHeight)).toBeGreaterThan(heightBefore + 200);
       await afterTwoFrames(page);
       expect(await scroller.evaluate((el) => el.scrollTop)).toBe(parkedTop);
@@ -354,7 +355,8 @@ for (const scheme of DUAL_SCHEMES) {
       await expect(page.getByRole("button", { name: /回到底部/ })).toBeHidden();
 
       const heightBefore = await scroller.evaluate((el) => el.scrollHeight);
-      await emitParagraphs(page, 3);
+      // 1000px 工作列下每段约 58px，注入 4 段以确保高度增长超过 200px 阈值。
+      await emitParagraphs(page, 4);
       await expect.poll(() => scroller.evaluate((el) => el.scrollHeight)).toBeGreaterThan(heightBefore + 200);
       await expect.poll(() => distanceToBottom(scroller)).toBeLessThanOrEqual(2);
       await expect(page.getByRole("button", { name: /回到底部/ })).toBeHidden();

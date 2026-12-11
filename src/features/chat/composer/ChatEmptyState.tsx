@@ -25,7 +25,7 @@ export function ChatEmptyState({
 }: ChatEmptyStateProps) {
   if (!isDesktop) {
     return (
-      <div className="flex flex-1 flex-col items-center justify-center px-6 py-12 text-center">
+      <div className="flex flex-1 flex-col items-center justify-center px-4 py-12 text-center @lg:px-6">
         <Monitor size={24} strokeWidth={1.6} aria-hidden className="text-fg-tertiary" />
         <h1 className="mt-3 text-heading text-fg">当前为浏览器预览模式</h1>
         <p role="status" className="mt-1.5 max-w-[380px] text-ui text-balance text-fg-secondary">
@@ -40,7 +40,7 @@ export function ChatEmptyState({
 
   if (runtimeLoading && !runtimeStatus) {
     return (
-      <div className="flex flex-1 flex-col items-center justify-center px-6 py-12 text-center">
+      <div className="flex flex-1 flex-col items-center justify-center px-4 py-12 text-center @lg:px-6">
         <MessageSquare size={24} strokeWidth={1.6} aria-hidden className="text-fg-tertiary" />
         <h1 className="mt-3 text-heading text-fg">正在连接桌面运行时</h1>
         <p role="status" className="mt-1.5 text-ui text-fg-secondary">
@@ -52,7 +52,7 @@ export function ChatEmptyState({
 
   if (sessionLoading) {
     return (
-      <div className="flex flex-1 flex-col items-center justify-center px-6 py-12 text-center">
+      <div className="flex flex-1 flex-col items-center justify-center px-4 py-12 text-center @lg:px-6">
         <MessageSquare size={24} strokeWidth={1.6} aria-hidden className="text-fg-tertiary" />
         <h1 className="mt-3 text-heading text-fg">正在加载会话</h1>
         <p role="status" className="mt-1.5 text-ui text-fg-secondary">
@@ -64,7 +64,7 @@ export function ChatEmptyState({
 
   if (runtimeError && !runtimeStatus) {
     return (
-      <div className="flex flex-1 flex-col items-center justify-center px-6 py-12 text-center">
+      <div className="flex flex-1 flex-col items-center justify-center px-4 py-12 text-center @lg:px-6">
         <MessageSquare size={24} strokeWidth={1.6} aria-hidden className="text-fg-tertiary" />
         <h1 className="mt-3 text-heading text-fg">无法读取运行时状态</h1>
         <div role="alert" className="mt-3 max-w-[440px] rounded-sm bg-danger-soft px-3 py-2 text-ui text-danger">
@@ -81,7 +81,7 @@ export function ChatEmptyState({
 
   if (runtimeStatus && (!activeProfile || runtimeStatus.profiles.length === 0)) {
     return (
-      <div className="flex flex-1 flex-col items-center justify-center px-6 py-12 text-center">
+      <div className="flex flex-1 flex-col items-center justify-center px-4 py-12 text-center @lg:px-6">
         <SlidersHorizontal size={24} strokeWidth={1.6} aria-hidden className="text-fg-tertiary" />
         <h1 className="mt-3 text-heading text-fg">尚未配置模型连接</h1>
         <p className="mt-1.5 max-w-[360px] text-ui text-balance text-fg-secondary">
@@ -96,7 +96,7 @@ export function ChatEmptyState({
 
   if (runtimeStatus && activeProfile && !runtimeStatus.activeModel) {
     return (
-      <div className="flex flex-1 flex-col items-center justify-center px-6 py-12 text-center">
+      <div className="flex flex-1 flex-col items-center justify-center px-4 py-12 text-center @lg:px-6">
         <SlidersHorizontal size={24} strokeWidth={1.6} aria-hidden className="text-fg-tertiary" />
         <h1 className="mt-3 text-heading text-fg">尚未选择可用模型</h1>
         <p className="mt-1.5 max-w-[360px] text-ui text-balance text-fg-secondary">
@@ -111,7 +111,7 @@ export function ChatEmptyState({
 
   if (runtimeStatus && activeProfile && !activeProfile.apiKeyConfigured) {
     return (
-      <div className="flex flex-1 flex-col items-center justify-center px-6 py-12 text-center">
+      <div className="flex flex-1 flex-col items-center justify-center px-4 py-12 text-center @lg:px-6">
         <KeyRound size={24} strokeWidth={1.6} aria-hidden className="text-fg-tertiary" />
         <h1 className="mt-3 text-heading text-fg">尚未配置 API 密钥</h1>
         <p className="mt-1.5 max-w-[360px] text-ui text-balance text-fg-secondary">

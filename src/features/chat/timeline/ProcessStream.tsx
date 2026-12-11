@@ -107,7 +107,7 @@ function ProcessThinkingRow({
       <Collapse open={open} id={detailId}>
         <section
           aria-label="思考过程详情"
-          className="mb-1.5 ml-7.5 rounded-sm bg-surface-subtle p-2.5 text-meta text-fg-secondary"
+          className="mb-1.5 ml-2 rounded-sm bg-surface-subtle p-2.5 text-meta text-fg-secondary @lg:ml-7.5"
         >
           {step.thinkingText && (
             <pre
@@ -178,7 +178,7 @@ function ExplorationClusterRow({
         <Metric running={isRunning} durationMs={block.totalDurationMs} liveMs={liveMs} />
       </button>
       <Collapse open={open} id={bodyId}>
-        <ul aria-label="查阅明细" className="space-y-0.5 pl-4">
+        <ul aria-label="查阅明细" className="space-y-0.5 pl-2 @lg:pl-4">
           {block.absorbedThinking.map((entry) => (
             <ProcessThinkingRow
               key={entry.key}
