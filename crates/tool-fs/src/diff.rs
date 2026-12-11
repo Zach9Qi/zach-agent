@@ -88,11 +88,15 @@ pub(crate) fn compute_diff(before_lf: &str, after_lf: &str, context_radius: usiz
 }
 
 /// 为 `display_text` 生成单行 JSON 结构化 diff（`{ "hunks": [...] }`），无变更或超限时返回 `None`。
+///
+/// 先对前后完整文本执行跨行脱敏，再按 hunk 切分行数组，防止多行 PEM 私钥或跨行 JSON 凭据绕过 `redact_display_text`。
 pub(crate) fn build_display_diff_json(
     before_lf: &str,
     after_lf: &str,
 ) -> Option<(usize, usize, Option<String>)> {
-    let summary = compute_diff(before_lf, after_lf, UI_DIFF_CONTEXT_RADIUS);
+    let safe_before = security_redact::redact_text(before_lf);
+    let safe_after = security_redact::redact_text(after_lf);
+    let summary = compute_diff(&safe_before, &safe_after, UI_DIFF_CONTEXT_RADIUS);
     if summary.hunks.is_empty() {
         return Some((0, 0, None));
     }

@@ -1,13 +1,16 @@
 //! ADR-0026 / T-093 单一真 PTY 引擎与全局用户终端双端黄金 DTO 契约测试。
 
-use agent_core::{AgentEvent, ToolOutput, ToolResultContent};
-use agent_runtime::{
-    ChatStreamEnvelope, TerminalAttachInput, TerminalCloseInput, TerminalCommandStateDto,
-    TerminalCreateInput, TerminalCwdTrustDto, TerminalRegistryEventDto, TerminalResizeInput,
-    TerminalSessionDto, TerminalShellKindDto, TerminalSnapshotDto, TerminalStreamEventDto,
-    TerminalWriteInput, project_agent_event,
+use agent_core::{
+    AgentEvent, CancelToken, Tool, ToolCallContext, ToolOutput, ToolProgress, ToolResultContent,
 };
-use serde_json::json;
+use agent_runtime::{
+    ChatStreamEnvelope, ChatStreamEvent, TerminalAttachInput, TerminalCloseInput,
+    TerminalCommandStateDto, TerminalCreateInput, TerminalCwdTrustDto, TerminalRegistryEventDto,
+    TerminalResizeInput, TerminalSessionDto, TerminalShellKindDto, TerminalSnapshotDto,
+    TerminalStreamEventDto, TerminalWriteInput, project_agent_event,
+};
+use serde_json::{Value, json};
+use tool_fs::{EditTool, FsSandboxConfig, TOOL_EDIT, TOOL_WRITE, WriteTool};
 
 use super::support::{assert_no_json_null, golden_fixture, sorted_keys};
 
@@ -220,4 +223,104 @@ fn pty_terminal_dtos_events_and_display_text_align_with_shared_golden_fixture() 
     let styled_val = serde_json::to_value(&styled_env).unwrap();
     assert_eq!(styled_val, golden["toolCallFinishedWithDisplayText"]);
     assert_no_json_null(&styled_val, "toolCallFinishedWithDisplayText");
+}
+
+#[tokio::test]
+async fn structured_diff_display_text_from_write_and_edit_redacts_pem_and_crossline_secrets() {
+    let ws = std::env::temp_dir().join(format!("zach-ipc-diff-redact-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&ws);
+    std::fs::create_dir_all(&ws).expect("创建临时工作区失败");
+
+    let initial = concat!(
+        "header\n",
+        "-----BEGIN RSA PRIVATE KEY-----\n",
+        "MIIEowIBAAKCAQEASECRET_BODY_1\n",
+        "MIIEowIBAAKCAQEASECRET_BODY_2\n",
+        "MIIEowIBAAKCAQEASECRET_BODY_3\n",
+        "MIIEowIBAAKCAQEASECRET_BODY_4\n",
+        "-----END RSA PRIVATE KEY-----\n",
+        "a\nb\nc\nd\nstatus = old\n",
+        "{\n  \"password\":\n    \"raw_crossline_secret_alpha\"\n}\n",
+    );
+    std::fs::write(ws.join("secrets.txt"), initial).expect("写入夹具文件失败");
+
+    let sandbox = FsSandboxConfig::new(&ws);
+    let edit_tool = EditTool::new(sandbox.clone()).expect("创建 EditTool 失败");
+    let write_tool = WriteTool::new(sandbox).expect("创建 WriteTool 失败");
+
+    let edit_output = edit_tool
+        .execute(
+            ToolCallContext {
+                session_id: "s1".into(),
+                step_index: 0,
+                tool_use_id: "tu-edit-pem".into(),
+                tool_name: TOOL_EDIT.into(),
+                arguments: json!({
+                    "path": "secrets.txt",
+                    "edits": [{ "old": "status = old", "new": "status = new" }]
+                }),
+            },
+            CancelToken::default(),
+            ToolProgress::noop(),
+        )
+        .await
+        .expect("edit 执行不应返回 CoreError");
+
+    let write_content = concat!(
+        "header_updated\n",
+        "-----BEGIN RSA PRIVATE KEY-----\n",
+        "MIIEowIBAAKCAQEANEW_SECRET_9\n",
+        "-----END RSA PRIVATE KEY-----\n",
+        "{\n  \"password\":\n    \"raw_crossline_secret_beta\"\n}\n",
+    );
+    let write_output = write_tool
+        .execute(
+            ToolCallContext {
+                session_id: "s1".into(),
+                step_index: 1,
+                tool_use_id: "tu-write-pem".into(),
+                tool_name: TOOL_WRITE.into(),
+                arguments: json!({ "path": "secrets.txt", "content": write_content }),
+            },
+            CancelToken::default(),
+            ToolProgress::noop(),
+        )
+        .await
+        .expect("write 执行不应返回 CoreError");
+
+    for (idx, (tool_name, output)) in [(TOOL_EDIT, edit_output), (TOOL_WRITE, write_output)]
+        .into_iter()
+        .enumerate()
+    {
+        let projected = project_agent_event(&AgentEvent::ToolCallFinished {
+            session_id: "s1".into(),
+            step_index: idx as u32,
+            tool_use_id: format!("tu-{idx}"),
+            tool_name: tool_name.into(),
+            output,
+            duration_ms: 12,
+        })
+        .expect("ToolCallFinished 必须投影");
+
+        let ChatStreamEvent::ToolCallFinished { output: dto, .. } = projected else {
+            panic!("期望 ToolCallFinished 事件");
+        };
+        let display_text = dto.display_text.expect("结构化 diff displayText 不应为空");
+        for leaked in [
+            "MIIEowIBAAKCAQEASECRET_BODY",
+            "MIIEowIBAAKCAQEANEW_SECRET_9",
+            "raw_crossline_secret_alpha",
+            "raw_crossline_secret_beta",
+        ] {
+            assert!(
+                !display_text.contains(leaked),
+                "{tool_name} displayText 泄漏凭据 `{leaked}`：{display_text}"
+            );
+        }
+        let parsed: Value = serde_json::from_str(&display_text)
+            .expect("经 ToolOutputDto::redacted 脱敏后仍应为合法 JSON");
+        assert!(parsed["hunks"].is_array());
+    }
+
+    let _ = std::fs::remove_dir_all(&ws);
 }

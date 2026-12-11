@@ -244,28 +244,28 @@ fn parse_arguments(
     config: &TerminalConfig,
 ) -> Result<ParsedTerminalArgs, String> {
     let Some(map) = arguments.as_object() else {
-        return Err("工具入参必须为 JSON 对象".to_owned());
+        return Err("arguments must be a JSON object".to_owned());
     };
 
     for key in map.keys() {
         if key != "command" && key != "cwd" && key != "timeout_ms" {
             return Err(format!(
-                "不支持的参数 `{key}`：terminal_exec 仅接受 `command`、`cwd`、`timeout_ms`"
+                "unknown argument `{key}` for `exec`; expected `command`, `cwd`, or `timeout_ms`"
             ));
         }
     }
 
     let Some(cmd_val) = map.get("command") else {
-        return Err("缺少必需参数 `command`".to_owned());
+        return Err("missing required argument `command`".to_owned());
     };
     let Some(command) = cmd_val.as_str() else {
-        return Err("参数 `command` 必须为字符串".to_owned());
+        return Err("argument `command` must be a string".to_owned());
     };
 
     let cwd = match map.get("cwd") {
         None | Some(Value::Null) => None,
         Some(Value::String(s)) => Some(s.clone()),
-        Some(_) => return Err("参数 `cwd` 必须为字符串".to_owned()),
+        Some(_) => return Err("argument `cwd` must be a string".to_owned()),
     };
 
     let timeout_ms = match map.get("timeout_ms") {
@@ -276,7 +276,7 @@ fn parse_arguments(
             } else if let Some(i) = val.as_i64() {
                 config.clamp_timeout_ms(Some(i))
             } else {
-                return Err("参数 `timeout_ms` 必须为整数".to_owned());
+                return Err("argument `timeout_ms` must be an integer".to_owned());
             }
         }
     };
@@ -436,9 +436,16 @@ mod tests {
             .is_err(),
             "已移除的 terminal_id 参数必须被拒绝"
         );
+        let unknown_err =
+            parse_arguments(&json!({ "command": "echo hi", "background": true }), &cfg)
+                .expect_err("已移除的 background 参数必须被拒绝");
         assert!(
-            parse_arguments(&json!({ "command": "echo hi", "background": true }), &cfg).is_err(),
-            "已移除的 background 参数必须被拒绝"
+            unknown_err.contains("exec"),
+            "错误应提及 exec：{unknown_err}"
+        );
+        assert!(
+            !unknown_err.contains("terminal_exec"),
+            "错误不得残留旧工具名：{unknown_err}"
         );
 
         let low = parse_arguments(&json!({ "command": "echo hi", "timeout_ms": -10 }), &cfg)

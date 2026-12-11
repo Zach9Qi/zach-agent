@@ -78,6 +78,7 @@ fn tool_fs_cargo_toml_and_unsafe_code_guard() {
         "globset",
         "ignore",
         "regex",
+        "security-redact",
         "serde",
         "serde_json",
         "similar",
@@ -661,4 +662,85 @@ async fn find_renders_indented_tree_and_sorts_glob_by_mtime_descending() {
         .expect("不应 CoreError");
     assert!(!glob_out.is_error);
     assert_eq!(output_text(&glob_out), "crates/sub/new.ts\ncrates/old.ts");
+}
+
+#[tokio::test]
+async fn write_and_edit_display_diff_redacts_multiline_pem_and_crossline_secrets() {
+    let temp = TempDir::new().expect("创建临时目录失败");
+    let file_path = temp.path().join("notes.txt");
+    let pem_and_json_before = concat!(
+        "# config note\n",
+        "-----BEGIN RSA PRIVATE KEY-----\n",
+        "MIIEowIBAAKCAQEASECRETBODYLINE01\n",
+        "MIIEowIBAAKCAQEASECRETBODYLINE02\n",
+        "MIIEowIBAAKCAQEASECRETBODYLINE03\n",
+        "MIIEowIBAAKCAQEASECRETBODYLINE04\n",
+        "MIIEowIBAAKCAQEASECRETBODYLINE05\n",
+        "-----END RSA PRIVATE KEY-----\n",
+        "line_a\nline_b\nline_c\nline_d\ntarget = old_val\n",
+        "{\n  \"password\":\n    \"raw_crossline_secret_999\"\n}\n",
+    );
+    fs::write(&file_path, pem_and_json_before).expect("写初始文件失败");
+
+    let sandbox = FsSandboxConfig::new(temp.path());
+    let edit = EditTool::new(sandbox.clone()).expect("初始化 EditTool 失败");
+    let write = WriteTool::new(sandbox).expect("初始化 WriteTool 失败");
+
+    // edit 修改距 BEGIN > 3 行的 PEM 尾部后内容，确认整块 PEM 与跨行 JSON 凭据均未泄漏到 display_text。
+    let edit_out = edit
+        .execute(
+            make_call(
+                TOOL_EDIT,
+                json!({
+                    "path": "notes.txt",
+                    "edits": [{ "old": "target = old_val", "new": "target = new_val" }]
+                }),
+            ),
+            CancelToken::default(),
+            ToolProgress::noop(),
+        )
+        .await
+        .expect("不应 CoreError");
+    assert!(!edit_out.is_error);
+    let edit_display = edit_out
+        .display_text
+        .as_deref()
+        .expect("edit 应生成 display_text");
+    assert!(!edit_display.contains("MIIEowIBAAKCAQEASECRETBODYLINE"));
+    assert!(!edit_display.contains("raw_crossline_secret_999"));
+    assert!(edit_display.contains("target = new_val"));
+    let parsed_edit: Value =
+        serde_json::from_str(edit_display).expect("display_text 应为合法 JSON");
+    assert!(parsed_edit["hunks"].is_array());
+
+    // write 覆写包含跨行 PEM 与 JSON 秘密的文件时同样在 display_text 完整脱敏。
+    let pem_after = concat!(
+        "# config note updated\n",
+        "-----BEGIN RSA PRIVATE KEY-----\n",
+        "MIIEowIBAAKCAQEANEWPEMSECRET888\n",
+        "-----END RSA PRIVATE KEY-----\n",
+        "{\n  \"password\":\n    \"raw_crossline_secret_new\"\n}\n",
+    );
+    let write_out = write
+        .execute(
+            make_call(
+                TOOL_WRITE,
+                json!({ "path": "notes.txt", "content": pem_after }),
+            ),
+            CancelToken::default(),
+            ToolProgress::noop(),
+        )
+        .await
+        .expect("不应 CoreError");
+    assert!(!write_out.is_error);
+    let write_display = write_out
+        .display_text
+        .as_deref()
+        .expect("write 覆写应生成 display_text");
+    assert!(!write_display.contains("MIIEowIBAAKCAQEASECRETBODYLINE"));
+    assert!(!write_display.contains("MIIEowIBAAKCAQEANEWPEMSECRET888"));
+    assert!(!write_display.contains("raw_crossline_secret_new"));
+    let parsed_write: Value =
+        serde_json::from_str(write_display).expect("write display_text 应为合法 JSON");
+    assert!(parsed_write["hunks"].is_array());
 }
