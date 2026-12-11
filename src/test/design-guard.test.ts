@@ -598,6 +598,70 @@ describe("design-guard：侧栏表面禁用 bg-danger-soft（H-036）", () => {
   });
 });
 
+describe("design-guard：深底子树禁用半透明 bg-accent-soft + text-accent（H-060）", () => {
+  it.each([
+    [
+      'export const C = () => <nav className="bg-surface-sidebar bg-accent-soft text-accent">工作区</nav>;',
+      "bg-surface-sidebar",
+    ],
+    [
+      'export const C = () => <div className="bg-terminal-bg bg-accent-soft text-accent">Agent</div>;',
+      "bg-terminal-bg",
+    ],
+    [
+      'export const C = () => <nav className="bg-surface-sidebar"><div><span className="bg-accent-soft text-accent">徽标</span></div></nav>;',
+      "bg-surface-sidebar",
+    ],
+    [
+      'export const C = () => <div className="bg-terminal-bg"><header><span className="bg-accent-soft text-accent">Agent</span></header></div>;',
+      "bg-terminal-bg",
+    ],
+    [
+      'const TERM = "flex bg-terminal-bg"; export const C = () => <div className={TERM}><span className="hover:bg-accent-soft text-accent">Agent</span></div>;',
+      "bg-terminal-bg",
+    ],
+    [
+      'declare function cn(...v: unknown[]): string; declare const active: boolean; export const C = () => <aside className={cn("w-60", "bg-surface-sidebar")}><span className={cn("bg-accent-soft", active && "text-accent")}>徽标</span></aside>;',
+      "bg-surface-sidebar",
+    ],
+    [
+      'export const C = () => <div className="bg-terminal-bg"><div className="bg-accent-soft"><span className="text-accent">Agent</span></div></div>;',
+      "bg-terminal-bg",
+    ],
+    [
+      'declare const raised: boolean; export const C = () => <nav className="bg-surface-sidebar"><div className={raised ? "bg-surface-raised" : ""}><span className="bg-accent-soft text-accent">徽标</span></div></nav>;',
+      "bg-surface-sidebar",
+    ],
+    [
+      'export const C = () => <nav className="bg-surface-sidebar"><div className="bg-surface-subtle"><span className="bg-accent-soft text-accent">徽标</span></div></nav>;',
+      "bg-surface-sidebar",
+    ],
+  ])("深底子树内同时使用 bg-accent-soft 与 text-accent 被拦截：%s", async (code, surface) => {
+    await expectBlocked(`${code}\n`, surface);
+    await expectBlocked(`${code}\n`, "bg-accent-tint");
+  });
+
+  it("合法替代 bg-accent-tint、非深底表面（surface-raised / surface-canvas）与带原因 design-waiver 放行", async () => {
+    const code = [
+      'export const A = () => <nav className="bg-surface-sidebar"><span className="border border-accent-border bg-accent-tint text-accent">工作区</span></nav>;',
+      'export const B = () => <div className="bg-terminal-bg"><span className="border border-accent-border bg-accent-tint text-accent">Agent</span></div>;',
+      'export const C = () => <main className="bg-surface-canvas"><span className="bg-accent-soft text-accent">使用中</span></main>;',
+      'export const D = () => <nav className="bg-surface-sidebar"><div className="bg-surface-raised"><span className="bg-accent-soft text-accent">使用中</span></div></nav>;',
+      'export const E = () => <nav className="bg-surface-sidebar"><div className="bg-surface-canvas"><span className="bg-accent-soft text-accent">使用中</span></div></nav>;',
+      'export const F = () => <div className="bg-terminal-bg"><div className="bg-surface-raised"><span className="bg-accent-soft text-accent">Agent</span></div></div>;',
+      'export const G = () => <nav className="bg-surface-sidebar"><div className="bg-accent-soft text-fg">普通文本</div><span className="text-accent">纯文字</span></nav>;',
+      "export const H = () => (",
+      '  <div className="bg-terminal-bg">',
+      "    {/* design-waiver: 仅作演示色卡 */}",
+      '    <span className="bg-accent-soft text-accent">演示</span>',
+      "  </div>",
+      ");",
+      "",
+    ].join("\n");
+    expect(await guard(code)).toEqual([]);
+  });
+});
+
 describe("design-guard：data-tauri-drag-region 非交互后代透传（H-043）", () => {
   it.each([
     'export const C = () => <div data-tauri-drag-region><span>85%</span></div>;',
