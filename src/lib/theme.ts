@@ -5,9 +5,9 @@ export type EffectiveTheme = "light" | "dark";
 
 export const THEME_STORAGE_KEY = "zach-agent:theme";
 
-/** 与 src/styles.css 亮/暗 `--surface-canvas` 一致，由 design-tokens.test.ts 锁定同步。 */
-export const LIGHT_SURFACE_CANVAS_HEX = "#FAFBFD";
-export const DARK_SURFACE_CANVAS_HEX = "#161920";
+/** 与 src/styles.css 亮/暗 `--surface-sidebar`（外框底座）一致，由 design-tokens.test.ts 锁定同步。 */
+export const LIGHT_SURFACE_SIDEBAR_HEX = "#EEF1F5";
+export const DARK_SURFACE_SIDEBAR_HEX = "#101216";
 
 const HEX_COLOR_RE = /^#[0-9a-f]{6}$/i;
 
@@ -32,20 +32,20 @@ export function resolveEffectiveTheme(preference: ThemePreference): EffectiveThe
   return "light";
 }
 
-/** 读取当前生效画布背景色（优先取 CSS `--surface-canvas`，无样式环境回退与 tokens 一致的亮/暗常量）。 */
-export function resolveCanvasBackgroundColor(preference: ThemePreference): string {
+/** 读取当前生效窗口底座背景色（优先取 CSS `--surface-sidebar`，无样式环境回退与 tokens 一致的亮/暗常量）。 */
+export function resolveShellBackgroundColor(preference: ThemePreference): string {
   if (typeof window !== "undefined" && typeof window.getComputedStyle === "function") {
     const cssValue = window
       .getComputedStyle(document.documentElement)
-      .getPropertyValue("--surface-canvas")
+      .getPropertyValue("--surface-sidebar")
       .trim();
     if (HEX_COLOR_RE.test(cssValue)) {
       return cssValue.toUpperCase();
     }
   }
   return resolveEffectiveTheme(preference) === "dark"
-    ? DARK_SURFACE_CANVAS_HEX
-    : LIGHT_SURFACE_CANVAS_HEX;
+    ? DARK_SURFACE_SIDEBAR_HEX
+    : LIGHT_SURFACE_SIDEBAR_HEX;
 }
 
 export function applyThemePreference(preference: ThemePreference): void {

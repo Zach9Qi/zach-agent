@@ -618,10 +618,10 @@ describe("useWindowBackground 原生窗口画布底色同步", () => {
         const bgCalls = invoke.mock.calls.filter(
           ([cmd]) => cmd === "plugin:webview|set_webview_background_color",
         );
-        expect(bgCalls.at(-1)?.[1]).toEqual({ label: "main", value: "#FAFBFD" });
+        expect(bgCalls.at(-1)?.[1]).toEqual({ label: "main", value: "#EEF1F5" });
       });
 
-      // 系统深浅色切换后自动同步暗色画布底色。
+      // 系统深浅色切换后自动同步暗色外壳底座底色。
       systemDark = true;
       act(() => {
         for (const listener of listeners) listener();
@@ -630,7 +630,7 @@ describe("useWindowBackground 原生窗口画布底色同步", () => {
         const bgCalls = invoke.mock.calls.filter(
           ([cmd]) => cmd === "plugin:webview|set_webview_background_color",
         );
-        expect(bgCalls.at(-1)?.[1]).toEqual({ label: "main", value: "#161920" });
+        expect(bgCalls.at(-1)?.[1]).toEqual({ label: "main", value: "#101216" });
       });
 
       // 显式切回亮色后注销系统主题监听并同步亮色底色。
@@ -640,7 +640,7 @@ describe("useWindowBackground 原生窗口画布底色同步", () => {
         const bgCalls = invoke.mock.calls.filter(
           ([cmd]) => cmd === "plugin:webview|set_webview_background_color",
         );
-        expect(bgCalls.at(-1)?.[1]).toEqual({ label: "main", value: "#FAFBFD" });
+        expect(bgCalls.at(-1)?.[1]).toEqual({ label: "main", value: "#EEF1F5" });
       });
 
       unmount();
@@ -679,7 +679,7 @@ describe("useWindowBackground 原生窗口画布底色同步", () => {
 
     const { rerender } = render(<WindowBackgroundProbe enabled theme="light" />);
     expect(windowResolvers).toHaveLength(1);
-    expect(windowResolvers[0]?.value).toBe("#FAFBFD");
+    expect(windowResolvers[0]?.value).toBe("#EEF1F5");
 
     // 首次请求在途期间连续切换 Dark -> Light -> Dark，不并发派发，仅保留终态 Dark。
     rerender(<WindowBackgroundProbe enabled theme="dark" />);
@@ -695,23 +695,23 @@ describe("useWindowBackground 原生窗口画布底色同步", () => {
     await waitFor(() => {
       expect(windowResolvers).toHaveLength(2);
     });
-    expect(windowResolvers[1]?.value).toBe("#161920");
+    expect(windowResolvers[1]?.value).toBe("#101216");
 
     await act(async () => {
       windowResolvers[1]?.resolve();
       await Promise.resolve();
     });
-    expect(appliedWebviewColors).toEqual(["#161920"]);
+    expect(appliedWebviewColors).toEqual(["#101216"]);
   });
 
   it("两步背景同步半失败时失效缓存以便回切重同步，enabled 关闭时取消挂起同步", async () => {
     let failDarkWebview = true;
     let holdLightWindow: (() => void) | null = null;
     const invoke = vi.fn().mockImplementation((cmd: string, args?: { value?: string }) => {
-      if (cmd === "plugin:webview|set_webview_background_color" && args?.value === "#161920" && failDarkWebview) {
+      if (cmd === "plugin:webview|set_webview_background_color" && args?.value === "#101216" && failDarkWebview) {
         return Promise.reject(new Error("webview failed"));
       }
-      if (cmd === "plugin:window|set_background_color" && args?.value === "#FAFBFD" && !failDarkWebview) {
+      if (cmd === "plugin:window|set_background_color" && args?.value === "#EEF1F5" && !failDarkWebview) {
         return new Promise<void>((resolve) => {
           holdLightWindow = resolve;
         });
@@ -728,7 +728,7 @@ describe("useWindowBackground 原生窗口画布底色同步", () => {
       },
     };
 
-    // 1. 亮色初始同步成功（#FAFBFD），切暗色时窗口成功但 WebView 拒绝（半失败）。
+    // 1. 亮色初始同步成功（#EEF1F5），切暗色时窗口成功但 WebView 拒绝（半失败）。
     const { rerender } = render(<WindowBackgroundProbe enabled theme="light" />);
     await waitFor(() => {
       expect(invoke.mock.calls.filter(([cmd]) => cmd === "plugin:webview|set_webview_background_color")).toHaveLength(1);
@@ -759,7 +759,7 @@ describe("useWindowBackground 原生窗口画布底色同步", () => {
     expect(
       invoke.mock.calls
         .slice(callsBeforeFinish)
-        .filter(([cmd, args]) => cmd === "plugin:window|set_background_color" && (args as { value?: string })?.value === "#161920"),
+        .filter(([cmd, args]) => cmd === "plugin:window|set_background_color" && (args as { value?: string })?.value === "#101216"),
     ).toHaveLength(0);
   });
 

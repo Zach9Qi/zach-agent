@@ -1448,7 +1448,7 @@ describe("T-087 三栏工作台右/底双停靠、1320px 双向互斥与设置�
     expect(screen.queryByRole("navigation", { name: "侧栏" })).toBeNull();
     expect(screen.getByRole("complementary", { name: "右侧工作面板" })).toBeVisible();
 
-    // 切入设置页并切换深色主题，同步原生窗口与 WebView 画布底色为 #161920。
+    // 切入设置页并切换深色主题，同步原生窗口与 WebView 外壳底座底色为 #101216。
     await user.click(screen.getByRole("button", { name: "展开侧栏" }));
     await user.click(screen.getByRole("button", { name: "设置" }));
     await user.click(await screen.findByRole("radio", { name: /深色/ }));
@@ -1460,8 +1460,8 @@ describe("T-087 三栏工作台右/底双停靠、1320px 双向互斥与设置�
       const webviewBg = harness.invoke.mock.calls.filter(
         ([cmd]) => cmd === "plugin:webview|set_webview_background_color",
       );
-      expect(windowBg.at(-1)?.[1]).toEqual({ label: "main", value: "#161920" });
-      expect(webviewBg.at(-1)?.[1]).toEqual({ label: "main", value: "#161920" });
+      expect(windowBg.at(-1)?.[1]).toEqual({ label: "main", value: "#101216" });
+      expect(webviewBg.at(-1)?.[1]).toEqual({ label: "main", value: "#101216" });
     });
   });
 
