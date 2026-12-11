@@ -69,7 +69,7 @@ updated: 2026-12-11
     2. `terminal_list`（新增，只读、`ToolPolicyMetadata::pure(SessionAlwaysScope::ToolName)`，默认 `WorkspaceBoundary::Any` 放行）：仅返回当前会话的 `Agent` 终端及当前会话关联/全局 `User` 终端元数据，严禁暴露其他对话会话终端。
     3. `terminal_read`（新增，只读、`ToolPolicyMetadata::pure(SessionAlwaysScope::ToolName)`，默认 `WorkspaceBoundary::Any` 放行）：入参 `terminal_id`、`lines?`（默认 `80`，上限 `400`），执行期硬校验仅允许读取 `session_id == 当前会话 && role == Agent` 终端，返回 `vt100` 脱敏纯文本与运行态。
     4. `terminal_read_user`（新增，只读、`ToolPolicyMetadata::pure(SessionAlwaysScope::Disabled)`，默认 `Ask` 且**禁止升级为会话“始终允许”**）：入参同上，执行期硬校验仅允许读取当前会话关联或全局 `User` 终端（禁跨其他会话），返回脱敏纯文本。
-    5. `terminal_interrupt`（新增、`ToolPolicyMetadata::pure(SessionAlwaysScope::ToolName)`，登记至 `CONTROLLED_BUILTIN_TOOLS`）：入参 `terminal_id`、`force?: bool`，仅允许中断 `session_id == 当前会话 && role == Agent` 终端，严禁中断 `User` 或跨会话终端。
+    5. `terminal_interrupt`（新增、`ToolPolicyMetadata::pure(SessionAlwaysScope::ToolName)`，登记至 `CONTROLLED_BUILTIN_TOOLS`，`BuiltinToolDefaultsDto` 默认 `WorkspaceBoundary::Any` 放行）：入参 `terminal_id`、`force?: bool`，仅允许中断 `session_id == 当前会话 && role == Agent` 终端，严禁中断 `User` 或跨会话终端。
 - **无头运行时生命周期与 IPC 契约（演进 [ADR-0024](0024-headless-agent-runtime-and-turn-outcomes.md)）**：
   - `ChatRuntime` 持有 `Arc<PtyManager>`，显式覆盖四类生命周期：① `rewind_session` 在文件还原前终止当前会话全部活跃 `Agent` PTY（防后台进程与文件快照回滚竞态写盘）；② `delete_session` 终止该会话全部 `Agent` PTY，并将绑定该会话的 `User` PTY 解绑为全局（`session_id = None`）不强杀用户进程；③ `set_session_workspace` 变更后后续 `Agent` 命令切换/新建目标工作区 PTY；④ `src-tauri/src/lib.rs` 注册 `RunEvent::Exit` 显式调用 `PtyManager::shutdown_all()`。
   - 新增 7 项 Tauri IPC 命令（同步登记 `capabilities/default.json`、`config_contract.rs` 与双端黄金契约；继续遵守 [ADR-0010](0010-tauri-ipc-streaming-and-window-shell.md) 禁用全局 `core:event:*`）：
