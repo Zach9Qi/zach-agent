@@ -213,11 +213,18 @@ async fn terminal_create_enforces_user_role_validates_cwd_and_inherits_session_w
     assert_eq!(bound.session_id.as_deref(), Some("sess-ws"));
     assert_eq!(bound.cols, 90);
     assert_eq!(bound.rows, 25);
+    let expected_ws = workspace_sandbox::canonicalize_workspace_root(&ws.to_string_lossy())
+        .expect("规范化工作区");
     assert!(!bound.cwd.starts_with(r"\\?\"));
-    assert!(workspace_sandbox::workspace_roots_equivalent(
-        Path::new(&bound.cwd),
-        &ws
-    ));
+    assert!(
+        workspace_sandbox::workspace_roots_equivalent(
+            Path::new(&bound.cwd),
+            Path::new(&expected_ws)
+        ),
+        "bound.cwd={} 应等价于规范化工作区 {}",
+        bound.cwd,
+        expected_ws
+    );
 
     // 全局终端省略 sessionId 与 cwd 时回退宿主默认目录。
     let global = runtime
