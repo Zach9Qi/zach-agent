@@ -357,6 +357,38 @@ fn agent_idle_and_post_alt_screen_reject_unauthenticated_cwd_and_require_prompt_
     );
     assert_eq!(tracker.cwd(), Path::new("/workspace/real"));
     assert_eq!(tracker.scrub_nonces(&format!("leak={pnonce}")), "leak=");
+
+    // 长会话执行超过 64 条命令淘汰历史命令 nonce 后，会话级 prompt_nonce 仍持续被擦除
+    assert_eq!(
+        tracker.apply_event(
+            &Osc633Event::CommandFinished {
+                exit_code: Some(0),
+                nonce: Some("99998888777766665555444433332222".to_owned()),
+            },
+            true
+        ),
+        Osc633Transition::AgentCommandFinished {
+            command_id: "cmd_run".to_owned(),
+            exit_code: 0,
+        }
+    );
+    for i in 0..70u32 {
+        let n = format!("{i:032x}");
+        tracker
+            .begin_agent_command(format!("c_{i}"), n.clone(), u64::from(i))
+            .expect("连续命令应可启动");
+        tracker.apply_event(
+            &Osc633Event::CommandFinished {
+                exit_code: Some(0),
+                nonce: Some(n),
+            },
+            true,
+        );
+    }
+    assert_eq!(
+        tracker.scrub_nonces(&format!("after70={pnonce}")),
+        "after70="
+    );
 }
 
 #[test]

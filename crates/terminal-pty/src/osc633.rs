@@ -206,11 +206,7 @@ impl Osc633Tracker {
         osc633_supported: bool,
         prompt_nonce: Option<String>,
     ) -> Self {
-        let mut known_nonces = VecDeque::new();
         let valid_prompt_nonce = prompt_nonce.filter(|n| is_valid_nonce_token(n));
-        if let Some(ref pn) = valid_prompt_nonce {
-            known_nonces.push_back(pn.clone());
-        }
         Self {
             role,
             osc633_supported,
@@ -226,7 +222,7 @@ impl Osc633Tracker {
             prompt_nonce: valid_prompt_nonce,
             dispatch_gate_active: false,
             pending_cancel: false,
-            known_nonces,
+            known_nonces: VecDeque::new(),
         }
     }
 
@@ -473,10 +469,16 @@ impl Osc633Tracker {
         self.state = CommandState::Exited { exit_code };
     }
 
-    /// 纵深防御：擦除文本中可能残留的当前或历史单次 `nonce` 与会话级 `prompt_nonce`。
+    /// 纵深防御：擦除文本中可能残留的会话级 `prompt_nonce` 及当前/历史单次 `nonce`。
     #[must_use]
     pub fn scrub_nonces(&self, text: &str) -> String {
         let mut out = text.to_owned();
+        if let Some(ref pn) = self.prompt_nonce
+            && !pn.is_empty()
+            && out.contains(pn.as_str())
+        {
+            out = out.replace(pn.as_str(), "");
+        }
         for nonce in &self.known_nonces {
             if !nonce.is_empty() && out.contains(nonce.as_str()) {
                 out = out.replace(nonce.as_str(), "");
