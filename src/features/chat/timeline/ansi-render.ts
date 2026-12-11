@@ -162,27 +162,6 @@ function applySgrParams(state: SgrState, rawParams: string): void {
   }
 }
 
-/** 折叠 \r\n 为 \n，并按终端原地回车语义将单行内的裸 \r 进度更新折叠为最后有效帧。 */
-export function foldCarriageReturns(input: string): string {
-  if (!input.includes("\r")) return input;
-  const normalized = input.replaceAll("\r\n", "\n");
-  if (!normalized.includes("\r")) return normalized;
-  return normalized
-    .split("\n")
-    .map((line) => {
-      if (!line.includes("\r")) return line;
-      const frames = line.split("\r");
-      for (let i = frames.length - 1; i >= 0; i -= 1) {
-        const frame = frames[i];
-        if (frame !== undefined && frame.length > 0) {
-          return frame;
-        }
-      }
-      return "";
-    })
-    .join("\n");
-}
-
 function matchSgrEnd(input: string, start: number): number {
   if (input.charCodeAt(start) !== 0x1b || input.charCodeAt(start + 1) !== 0x5b) {
     return -1;
@@ -272,12 +251,28 @@ function sameStyle(a: AnsiSegment, b: AnsiSegment): boolean {
   );
 }
 
-/** 将终端展示文本解析为安全样式片段数组（合并相邻同样式片段以最小化 DOM 节点数）。 */
+function pushMergedSegment(target: AnsiSegment[], next: AnsiSegment): void {
+  if (next.text.length === 0) return;
+  const prev = target[target.length - 1];
+  if (prev && sameStyle(prev, next)) {
+    target[target.length - 1] = { ...prev, text: prev.text + next.text };
+  } else {
+    target.push(next);
+  }
+}
+
+/**
+ * 将终端展示文本解析为安全样式片段数组：
+ * - 单趟 SGR 状态机跨 `\r` 与 `\n` 保持样式连续，避免 `\x1b[32m20%\r100%\x1b[0m` 丢失前景色；
+ * - 遇到裸 `\r` 仅标记待覆盖，只有后续真实可见文本到达时才清空当前行旧帧，
+ *   确保 `\x1b[32mBuilding...\r\x1b[0m\ndone` 这类纯 SGR 尾帧仅更新状态而不抹除正文；
+ * - 合并相邻同样式片段以最小化 DOM 节点数。
+ */
 export function parseAnsiSegments(input: string): AnsiSegment[] {
-  const folded = foldCarriageReturns(input);
-  if (folded.length === 0) return [];
-  if (!folded.includes("\x1b")) {
-    return [{ text: folded }];
+  if (input.length === 0) return [];
+  const normalized = input.includes("\r\n") ? input.replaceAll("\r\n", "\n") : input;
+  if (!normalized.includes("\x1b") && !normalized.includes("\r")) {
+    return [{ text: normalized }];
   }
 
   const state: SgrState = {
@@ -287,37 +282,58 @@ export function parseAnsiSegments(input: string): AnsiSegment[] {
     underline: false,
     inverse: false,
   };
-  const segments: AnsiSegment[] = [];
-  let cursor = 0;
+  const output: AnsiSegment[] = [];
+  const lines = normalized.split("\n");
 
-  const pushText = (chunk: string) => {
-    if (chunk.length === 0) return;
-    const seg = buildSegment(chunk, state);
-    const prev = segments[segments.length - 1];
-    if (prev && sameStyle(prev, seg)) {
-      segments[segments.length - 1] = { ...prev, text: prev.text + seg.text };
-    } else {
-      segments.push(seg);
-    }
-  };
+  for (let lineIndex = 0; lineIndex < lines.length; lineIndex += 1) {
+    const line = lines[lineIndex] ?? "";
+    let lineSegs: AnsiSegment[] = [];
+    let pendingCarriageReturn = false;
+    let cursor = 0;
 
-  while (cursor < folded.length) {
-    const escIndex = folded.indexOf("\x1b", cursor);
-    if (escIndex === -1) {
-      pushText(folded.slice(cursor));
-      break;
+    const pushLineText = (chunk: string) => {
+      if (chunk.length === 0) return;
+      if (pendingCarriageReturn) {
+        lineSegs = [];
+        pendingCarriageReturn = false;
+      }
+      pushMergedSegment(lineSegs, buildSegment(chunk, state));
+    };
+
+    while (cursor < line.length) {
+      const ch = line.charCodeAt(cursor);
+      if (ch === 0x0d) {
+        pendingCarriageReturn = true;
+        cursor += 1;
+        continue;
+      }
+      if (ch === 0x1b) {
+        const sgrEnd = matchSgrEnd(line, cursor);
+        if (sgrEnd !== -1) {
+          applySgrParams(state, line.slice(cursor + 2, sgrEnd - 1));
+          cursor = sgrEnd;
+        } else {
+          cursor = skipNonSgrEscape(line, cursor);
+        }
+        continue;
+      }
+      let nextSpecial = cursor + 1;
+      while (nextSpecial < line.length) {
+        const code = line.charCodeAt(nextSpecial);
+        if (code === 0x1b || code === 0x0d) break;
+        nextSpecial += 1;
+      }
+      pushLineText(line.slice(cursor, nextSpecial));
+      cursor = nextSpecial;
     }
-    if (escIndex > cursor) {
-      pushText(folded.slice(cursor, escIndex));
+
+    for (const seg of lineSegs) {
+      pushMergedSegment(output, seg);
     }
-    const sgrEnd = matchSgrEnd(folded, escIndex);
-    if (sgrEnd !== -1) {
-      applySgrParams(state, folded.slice(escIndex + 2, sgrEnd - 1));
-      cursor = sgrEnd;
-    } else {
-      cursor = skipNonSgrEscape(folded, escIndex);
+    if (lineIndex < lines.length - 1) {
+      pushMergedSegment(output, { text: "\n" });
     }
   }
 
-  return segments;
+  return output;
 }

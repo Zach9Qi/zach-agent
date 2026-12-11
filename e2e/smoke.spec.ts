@@ -1262,8 +1262,26 @@ for (const scheme of DUAL_SCHEMES) {
             updatedAtMs: now,
             isActive: false,
           },
+          {
+            id: "sess-other",
+            title: "跨会话终端保活对照",
+            model: "claude-sonnet-4-5",
+            createdAtMs: now - 8_000,
+            updatedAtMs: now - 7_000,
+            isActive: false,
+          },
         ],
         initialMessages: {
+          "sess-other": [
+            { id: "m-o1", role: "user", content: "检查跨会话终端状态", createdAtMs: now - 7_500 },
+            {
+              id: "m-o2",
+              role: "assistant",
+              content: "全局用户终端应继续保持连接与可见。",
+              createdAtMs: now - 7_000,
+              status: "completed",
+            },
+          ],
           "sess-link": [
             { id: "m-1", role: "user", content: "运行本地测试并查看终端", createdAtMs: now - 4_000 },
             {
@@ -1452,6 +1470,16 @@ for (const scheme of DUAL_SCHEMES) {
       await assertNoWorkbenchHorizontalOverflow(page, { expectWindowsCloseFlush: true });
       await settleTransitions(page);
       await saveAcceptanceScreenshot(page, testInfo, `t094-inline-and-user-terminal-1440-${scheme}.png`);
+
+      // 4b. 切换至另一会话与新建空白会话：全局用户终端标签与输出保持可见不断开。
+      await getSidebar(page).getByRole("button", { name: "跨会话终端保活对照", exact: true }).click();
+      await expect(page.getByText("全局用户终端应继续保持连接与可见。")).toBeVisible();
+      await expect(pane.locator('[data-terminal-tab="term-user-1"]')).toBeVisible();
+      await expect(realViewport.locator(".xterm")).toContainText("VITE v6.0");
+
+      await getSidebar(page).getByRole("button", { name: "新建会话" }).click();
+      await expect(pane.locator('[data-terminal-tab="term-user-1"]')).toBeVisible();
+      await expect(realViewport.locator(".xterm")).toContainText("VITE v6.0");
 
       // 5. < 1320px 窄屏展开右栏自动收折左栏且整窗零溢出。
       await page.getByRole("button", { name: "收起右侧面板" }).click();

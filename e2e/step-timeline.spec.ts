@@ -381,10 +381,15 @@ for (const scheme of DUAL_SCHEMES) {
       await execRow.click();
       const execDetail = page.getByRole("region", { name: "运行 cargo test · crates/core 的详情" });
       await expect(execDetail).toBeVisible();
-      await expect(execDetail.locator("pre", { hasText: "$ cargo test" })).toBeVisible();
+      await expect(execDetail).toHaveAttribute("data-inline-terminal");
+      await expect(execDetail).toContainText("➜");
+      await expect(execDetail).toContainText("core");
+      await expect(execDetail.locator("code", { hasText: "cargo test" })).toBeVisible();
       await expect(execDetail.getByText("退出码 101", { exact: true })).toHaveCSS("color", dangerColor);
-      await expect(execDetail.getByText("stdout", { exact: true })).toBeVisible();
-      await expect(execDetail.getByText("stderr", { exact: true })).toBeVisible();
+      await expect(execDetail).not.toContainText("terminal_exec");
+      await expect(execDetail.getByText("stdout", { exact: true })).toHaveCount(0);
+      await expect(execDetail.getByText("stderr", { exact: true })).toHaveCount(0);
+      await expect(execDetail).toContainText("running 3 tests");
       await expect(execDetail).toContainText("error: test failed, to rerun pass `--lib`");
       await settleTransitions(page);
       await saveAcceptanceScreenshot(page, testInfo, `t032-terminal-error-${scheme}.png`, { fullPage: true });

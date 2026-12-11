@@ -97,13 +97,15 @@ for (const scheme of DUAL_SCHEMES) {
         await expect(execDetail.locator("[data-live-output]")).toContainText("running integration suite...");
         await expect(execDetail.locator("[data-live-output]")).not.toContainText("module-0000");
 
-        // 无嵌套卡片边框与阴影，输出区限高可滚动并自动跟随底部，同时命令与截断提示留在顶部可见。
+        // 单层发丝边框内嵌终端面（无嵌套卡片与阴影），输出区限高可滚动并自动跟随底部，命令与截断提示留在顶部可见。
+        await expect(execDetail).toHaveAttribute("data-inline-terminal");
         const detailFrame = await execDetail.evaluate((el) => {
           const style = window.getComputedStyle(el);
           return { border: style.borderTopWidth, shadow: style.boxShadow };
         });
-        expect(detailFrame).toEqual({ border: "0px", shadow: "none" });
-        await expect(execDetail.locator("pre", { hasText: "$ cargo test --workspace" })).toBeVisible();
+        expect(detailFrame).toEqual({ border: "1px", shadow: "none" });
+        await expect(execDetail).toContainText("➜");
+        await expect(execDetail.locator("code", { hasText: "cargo test --workspace" })).toBeVisible();
         const liveMetrics = await execDetail.locator("[data-live-output]").evaluate((el) => ({
           scrollTop: el.scrollTop,
           scrollHeight: el.scrollHeight,

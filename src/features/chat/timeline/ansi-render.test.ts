@@ -1,7 +1,7 @@
 // @vitest-environment node
 import { describe, expect, it } from "vitest";
 
-import { foldCarriageReturns, parseAnsiSegments } from "./ansi-render";
+import { parseAnsiSegments } from "./ansi-render";
 
 describe("ansi-render 轻量安全 ANSI SGR 解析与回车折叠", () => {
   it("纯文本快路径零拆分并完整保留换行", () => {
@@ -58,13 +58,23 @@ describe("ansi-render 轻量安全 ANSI SGR 解析与回车折叠", () => {
     ]);
   });
 
-  it("折叠 \\r\\n 与运行期裸 \\r 进度条覆盖，流末尾悬空 \\r 不闪烁为空行", () => {
-    expect(foldCarriageReturns("a\r\nb\r\n")).toBe("a\nb\n");
-    expect(foldCarriageReturns("10%\r50%\r100%\ndone")).toBe("100%\ndone");
-    expect(foldCarriageReturns("building...\r")).toBe("building...");
+  it("折叠 \\r\\n 与裸 \\r 进度条时跨 \\r 保持 SGR 样式，纯 SGR 尾帧与悬空 \\r 不抹除正文", () => {
+    expect(parseAnsiSegments("a\r\nb\r\n")).toEqual([{ text: "a\nb\n" }]);
+    expect(parseAnsiSegments("10%\r50%\r100%\ndone")).toEqual([{ text: "100%\ndone" }]);
+    expect(parseAnsiSegments("building...\r")).toEqual([{ text: "building..." }]);
 
-    const segs = parseAnsiSegments("Downloading 20%\r\x1b[32mDownloading 100%\x1b[0m\r\nOK");
-    expect(segs).toEqual([
+    // 跨 \r 保持前景色
+    expect(parseAnsiSegments("\x1b[32mDownloading 20%\rDownloading 100%\x1b[0m")).toEqual([
+      { text: "Downloading 100%", fg: "var(--terminal-ansi-2)" },
+    ]);
+
+    // 纯 SGR 尾帧仅更新状态，绝不覆盖同行可见正文
+    expect(parseAnsiSegments("\x1b[32mBuilding...\r\x1b[0m\ndone")).toEqual([
+      { text: "Building...", fg: "var(--terminal-ansi-2)" },
+      { text: "\ndone" },
+    ]);
+
+    expect(parseAnsiSegments("Downloading 20%\r\x1b[32mDownloading 100%\x1b[0m\r\nOK")).toEqual([
       { text: "Downloading 100%", fg: "var(--terminal-ansi-2)" },
       { text: "\nOK" },
     ]);
