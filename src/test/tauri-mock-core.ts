@@ -45,6 +45,7 @@ import type {
   SetModelFavoriteInput,
   SetReasoningEffortInput,
   SyncProviderModelsInput,
+  SyncProviderModelsResult,
   TestProviderModelInput,
   TestProviderModelResult,
 } from "../types/ipc-provider";
@@ -669,6 +670,65 @@ function cloneResolvedModels(
   return out;
 }
 
+function reconcileMockResolvedModels(
+  availableModels: readonly string[],
+  overrides: Readonly<Record<string, ModelOverrideDto>>,
+  existingResolved: Readonly<Record<string, ResolvedModelMetaDto>> | undefined,
+  existingOverrides: Readonly<Record<string, ModelOverrideDto>> | undefined,
+): Record<string, ResolvedModelMetaDto> {
+  const out: Record<string, ResolvedModelMetaDto> = {};
+  const seen = new Set<string>();
+  for (const modelId of availableModels) {
+    if (seen.has(modelId)) continue;
+    seen.add(modelId);
+    const prev = existingResolved?.[modelId];
+    const prevOv = existingOverrides?.[modelId];
+    const ov = overrides[modelId];
+    const preservedPrevWindow =
+      prev && prev.contextWindowSource !== "override"
+        ? { window: prev.contextWindow, source: prev.contextWindowSource }
+        : undefined;
+    const preservedPrevPricing =
+      prev?.pricing && prev.pricingSource !== "override"
+        ? {
+            pricing: {
+              ...prev.pricing,
+              ...(prev.pricing.contextTiers
+                ? { contextTiers: prev.pricing.contextTiers.map((t) => ({ ...t })) }
+                : {}),
+            },
+            source: prev.pricingSource,
+          }
+        : undefined;
+    if (!ov && !preservedPrevWindow && !preservedPrevPricing) continue;
+    const preservedDisplayName =
+      prev?.displayName !== undefined && prev.displayName !== prevOv?.displayName
+        ? prev.displayName
+        : undefined;
+    const preservedMaxOutput =
+      prev?.maxOutputTokens !== undefined && prev.maxOutputTokens !== prevOv?.maxOutputTokens
+        ? prev.maxOutputTokens
+        : undefined;
+    const displayName = ov?.displayName ?? preservedDisplayName;
+    const maxOutputTokens = ov?.maxOutputTokens ?? preservedMaxOutput;
+    const contextWindow = ov?.contextWindow ?? preservedPrevWindow?.window ?? 32_768;
+    const contextWindowSource =
+      ov?.contextWindow !== undefined ? "override" : (preservedPrevWindow?.source ?? "default");
+    const pricing = ov?.pricing ? { ...ov.pricing } : preservedPrevPricing?.pricing;
+    const pricingSource =
+      ov?.pricing !== undefined ? "override" : preservedPrevPricing?.source;
+    out[modelId] = {
+      ...(displayName !== undefined ? { displayName } : {}),
+      contextWindow,
+      contextWindowSource,
+      ...(maxOutputTokens !== undefined ? { maxOutputTokens } : {}),
+      ...(pricing !== undefined ? { pricing } : {}),
+      ...(pricingSource !== undefined ? { pricingSource } : {}),
+    };
+  }
+  return out;
+}
+
 function validateModelOverrides(
   raw: Record<string, ModelOverrideDto> | undefined,
 ): { ok: true; value: Record<string, ModelOverrideDto> } | { ok: false; error: IpcError } {
@@ -1089,7 +1149,12 @@ export function createTauriMockCore(config: TauriMockCoreConfig): TauriMockCore 
       supportsModelListing: conn.value.supportsModelListing,
       apiKeyConfigured: input.clearApiKey ? false : hasApiKey ? true : prevConfigured,
       modelOverrides: overridesResult.value,
-      resolvedModels: cloneResolvedModels(existingProfile?.resolvedModels),
+      resolvedModels: reconcileMockResolvedModels(
+        [...input.syncedModels, ...input.customModels],
+        overridesResult.value,
+        existingProfile?.resolvedModels,
+        existingProfile?.modelOverrides,
+      ),
     };
 
     const nextProfiles = [...status.profiles];
@@ -1157,17 +1222,22 @@ export function createTauriMockCore(config: TauriMockCoreConfig): TauriMockCore 
     }
     const dynamicModels = hooks?.getDynamicSyncModelsResult?.();
     if (dynamicModels) {
-      return Promise.resolve({ models: [...dynamicModels] });
+      const result: SyncProviderModelsResult = {
+        models: [...dynamicModels],
+        resolvedModels: {},
+      };
+      return Promise.resolve(result);
     }
     if (config.syncModelsResponse && !Array.isArray(config.syncModelsResponse)) {
       return Promise.reject(config.syncModelsResponse);
     }
-    return Promise.resolve({
+    const result: SyncProviderModelsResult = {
       models: Array.isArray(config.syncModelsResponse)
         ? [...config.syncModelsResponse]
         : [...DEFAULT_SYNCED_MODELS],
       resolvedModels: {},
-    });
+    };
+    return Promise.resolve(result);
   }
 
   function handleRefreshProviderModels(

@@ -2,7 +2,7 @@
 //! 注入 `TurnRequest.max_context_tokens` 以及三协议适配器真实 HTTP 编码往返合法性。
 //! （SQLite 持久化裁剪测试归属 `src-tauri/tests/context_budget.rs`。）
 
-use std::collections::HashSet;
+use std::collections::{BTreeMap, HashSet};
 use std::sync::{Arc, Mutex};
 
 use agent_core::{
@@ -12,8 +12,9 @@ use agent_core::{
 };
 use agent_runtime::{
     AuthModeDto, ChatRuntime, ChatStreamEnvelope, ChatStreamEvent, CustomConnectionDto,
-    ProtocolKindDto, ProviderPresetIdDto, ReasoningEffortDto, RunFinishedOutcomeDto,
-    SaveProviderProfileInput, SendMessageInput, SetReasoningEffortInput, StreamSink,
+    ModelOverrideDto, ProtocolKindDto, ProviderPresetIdDto, ReasoningEffortDto,
+    RunFinishedOutcomeDto, SaveProviderProfileInput, SendMessageInput, SetActiveModelInput,
+    SetReasoningEffortInput, StreamSink,
 };
 use context_manager::{ContextManagerConfig, ContextManagerPlugin, MICRO_PRUNE_NOTICE_MARKER};
 use provider_anthropic::{AnthropicConfig, AnthropicProvider};
@@ -360,6 +361,121 @@ async fn anthropic_max_tokens_aligns_context_input_and_wire_body_across_effort_a
         assert_eq!(body["thinking"], json!({ "type": "adaptive" }));
         assert_eq!(body["output_config"], json!({ "effort": expected_effort }));
     }
+}
+
+#[tokio::test]
+async fn anthropic_model_override_max_output_precedence_and_window_clamp() {
+    let tmp = temp_dir("anthropic-model-override-max-output");
+    let (base_url, recorded) = spawn_sse_server(vec![
+        anthropic_sse_text("per-model-override-ok"),
+        anthropic_sse_text("small-window-clamped-ok"),
+    ])
+    .await;
+
+    let driver = Arc::new(MemoryDriver::default());
+    let creds = Arc::new(TestCredentialStore::with_driver(
+        "zach-agent-ctx-model-ov-max",
+        driver,
+    ));
+    let (recording_ctx, seen_windows, seen_max_outputs) = RecordingContext::new();
+    let runtime = ChatRuntime::with_components(tmp.config_dir(), creds, no_proxy_client())
+        .expect("构造 ChatRuntime 失败")
+        .with_context(Arc::new(recording_ctx));
+
+    let model_overrides = BTreeMap::from([
+        (
+            "claude-sonnet-4-5".into(),
+            ModelOverrideDto {
+                max_output_tokens: Some(16_384),
+                ..ModelOverrideDto::default()
+            },
+        ),
+        (
+            "claude-small-win".into(),
+            ModelOverrideDto {
+                context_window: Some(32_768),
+                max_output_tokens: Some(100_000),
+                ..ModelOverrideDto::default()
+            },
+        ),
+    ]);
+
+    runtime
+        .save_provider_profile(SaveProviderProfileInput {
+            id: "ant-ov".into(),
+            name: "Anthropic 单模型覆写".into(),
+            preset: ProviderPresetIdDto::Custom,
+            custom: Some(CustomConnectionDto {
+                protocol: ProtocolKindDto::AnthropicMessages,
+                base_url,
+                auth_mode: Some(AuthModeDto::ApiKey),
+                include_usage: None,
+            }),
+            max_output_tokens: Some(8_192),
+            synced_models: Vec::new(),
+            custom_models: vec!["claude-sonnet-4-5".into(), "claude-small-win".into()],
+            api_key: Some(agent_core::SecretString::new("sk-ant-ov-max")),
+            clear_api_key: false,
+            activate: Some(true),
+            preferred_model: Some("claude-sonnet-4-5".into()),
+            model_overrides,
+        })
+        .await
+        .expect("保存 Anthropic 单模型覆写配置失败");
+
+    // 1. 单模型 max_output_tokens=16_384 覆盖 Profile 级 8_192，上下文窗口沿用 200k。
+    let (ch1, _) = make_event_collector();
+    let (_ack1, h1) = runtime
+        .spawn_message_run(
+            SendMessageInput {
+                session_id: None,
+                content: "验证单模型最大输出优先级".into(),
+                workspace_root: None,
+            },
+            ch1,
+        )
+        .await
+        .expect("启动单模型覆写运行失败");
+    h1.await.expect("单模型覆写运行异常退出");
+
+    // 2. 切至 32_768 小窗口且单模型 max_output_tokens=100_000 -> 钳位至 32_768*25% - 1_024 = 7_168。
+    runtime
+        .set_active_model(SetActiveModelInput {
+            profile_id: "ant-ov".into(),
+            model: "claude-small-win".into(),
+        })
+        .await
+        .expect("切换小窗口模型失败");
+
+    let (ch2, _) = make_event_collector();
+    let (_ack2, h2) = runtime
+        .spawn_message_run(
+            SendMessageInput {
+                session_id: None,
+                content: "验证小窗口输出封顶钳位".into(),
+                workspace_root: None,
+            },
+            ch2,
+        )
+        .await
+        .expect("启动小窗口模型运行失败");
+    h2.await.expect("小窗口模型运行异常退出");
+
+    assert_eq!(
+        seen_windows.lock().expect("windows 锁中毒").clone(),
+        vec![Some(200_000), Some(32_768)]
+    );
+    assert_eq!(
+        seen_max_outputs.lock().expect("max_outputs 锁中毒").clone(),
+        vec![Some(16_384), Some(7_168)]
+    );
+
+    let reqs = recorded.lock().expect("recorded 锁中毒").clone();
+    assert_eq!(reqs.len(), 2);
+    let body0: Value = serde_json::from_str(&reqs[0].body).expect("解析首次请求 JSON 失败");
+    let body1: Value = serde_json::from_str(&reqs[1].body).expect("解析二次请求 JSON 失败");
+    assert_eq!(body0["max_tokens"], 16_384);
+    assert_eq!(body1["max_tokens"], 7_168);
 }
 
 fn parallel_tool_test_tools() -> Vec<ToolDefinition> {

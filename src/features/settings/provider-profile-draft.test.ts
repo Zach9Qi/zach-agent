@@ -4,7 +4,10 @@ import { describe, expect, it } from "vitest";
 import { combineModels } from "@/shared/provider-models";
 import type { ProviderPresetDto, ProviderProfileDto } from "@/types/ipc-provider";
 
-import { formatContextWindowCompact } from "./model-context-window";
+import {
+  formatContextWindowCompact,
+  mergeModelOverridesWithContextWindows,
+} from "./model-context-window";
 import {
   addManualModelToDraft,
   applyPresetChangeToDraft,
@@ -673,5 +676,26 @@ describe("provider-profile-draft 纯函数", () => {
     const switched = applyPresetChangeToDraft(newDraft, "dashscope", TEST_PRESETS, [], []);
     expect(switched.modelContextWindowInputs).toEqual({});
     expect(switched.baseModelOverrides).toEqual({});
+
+    // baseOverrides 与 contextWindows 键含首尾空白时按规范化键合并，不丢弃 displayName/maxOutputTokens/pricing
+    expect(
+      mergeModelOverridesWithContextWindows(
+        {
+          " gpt-5 ": {
+            displayName: "GPT-5 内部别名",
+            maxOutputTokens: 64_000,
+            pricing: { inputPerMillion: 1.5, outputPerMillion: 8.0 },
+          },
+        },
+        { "gpt-5": 256_000 },
+      ),
+    ).toEqual({
+      "gpt-5": {
+        displayName: "GPT-5 内部别名",
+        contextWindow: 256_000,
+        maxOutputTokens: 64_000,
+        pricing: { inputPerMillion: 1.5, outputPerMillion: 8.0 },
+      },
+    });
   });
 });

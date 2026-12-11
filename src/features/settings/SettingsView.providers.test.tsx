@@ -377,7 +377,9 @@ describe("SettingsView 服务商连接配置弹窗与高级参数", () => {
       submittedProfiles.push(input);
       return buildSavedStatus(baseStatus, input);
     });
-    const onSyncModels = vi.fn().mockResolvedValue({ models: ["claude-sonnet-4-5"] });
+    const onSyncModels = vi
+      .fn()
+      .mockResolvedValue({ models: ["claude-sonnet-4-5"], resolvedModels: {} });
     const onSaveSecurityPolicy = vi.fn().mockResolvedValue(undefined);
 
     renderSettings({

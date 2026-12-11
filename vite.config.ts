@@ -118,6 +118,7 @@ export default defineConfig({
             "src/test/design-guard.test.ts",
             "src/test/frontend-hygiene.test.ts",
             "src/test/layering.test.ts",
+            "scripts/**/*.test.ts",
           ],
         },
       },

@@ -63,7 +63,7 @@ interface CatalogPricing {
   contextTiers?: ContextPricingTier[];
 }
 
-interface CatalogModelSpec {
+export interface CatalogModelSpec {
   displayName: string;
   contextWindow: number;
   maxOutputTokens?: number;
@@ -145,6 +145,7 @@ interface CliOptions {
   pretty: boolean;
   modelsDevInput?: string;
   openRouterInput?: string;
+  overridesInput?: string;
   outputPath: string;
 }
 
@@ -167,6 +168,8 @@ function parseCliArgs(argv: readonly string[]): CliOptions {
       opts.modelsDevInput = argv[++i];
     } else if (arg === "--input-openrouter" && i + 1 < argv.length) {
       opts.openRouterInput = argv[++i];
+    } else if (arg === "--overrides" && i + 1 < argv.length) {
+      opts.overridesInput = argv[++i];
     } else if (arg === "--output" && i + 1 < argv.length) {
       opts.outputPath = resolve(argv[++i] ?? OUTPUT_PATH);
     } else {
@@ -180,17 +183,26 @@ function roundPrice(raw: number): number {
   return Math.round(raw * 1_000_000) / 1_000_000;
 }
 
+function parseNumericInput(raw: unknown): number | undefined {
+  if (typeof raw === "number") return Number.isFinite(raw) ? raw : undefined;
+  if (typeof raw === "string") {
+    const trimmed = raw.trim();
+    if (!trimmed) return undefined;
+    const parsed = Number(trimmed);
+    return Number.isFinite(parsed) ? parsed : undefined;
+  }
+  return undefined;
+}
+
 function parseFinitePrice(raw: unknown): number | undefined {
-  if (raw === null || raw === undefined) return undefined;
-  const num = typeof raw === "number" ? raw : typeof raw === "string" ? Number(raw) : Number.NaN;
-  if (!Number.isFinite(num) || num < 0 || num > MAX_PRICE_PER_MILLION) return undefined;
+  const num = parseNumericInput(raw);
+  if (num === undefined || num < 0 || num > MAX_PRICE_PER_MILLION) return undefined;
   return roundPrice(num);
 }
 
 function parseOpenRouterPerMillion(raw: unknown): number | undefined {
-  if (raw === null || raw === undefined) return undefined;
-  const num = typeof raw === "number" ? raw : typeof raw === "string" ? Number(raw) : Number.NaN;
-  if (!Number.isFinite(num) || num < 0) return undefined;
+  const num = parseNumericInput(raw);
+  if (num === undefined || num < 0) return undefined;
   const perMillion = roundPrice(num * 1_000_000);
   return perMillion <= MAX_PRICE_PER_MILLION ? perMillion : undefined;
 }
@@ -298,10 +310,14 @@ function convertModelsDevModel(id: string, model: ModelsDevModel): CatalogModelS
   };
 }
 
+function isBatchModelId(id: string): boolean {
+  return id.toLowerCase().endsWith(":batch");
+}
+
 function convertOpenRouterModel(model: OpenRouterModel): [string, CatalogModelSpec] | undefined {
   if (typeof model.id !== "string") return undefined;
   const id = model.id.trim();
-  if (!id || id.endsWith(":batch")) return undefined;
+  if (!id || isBatchModelId(id)) return undefined;
   if (!hasTextOutputModality(model.architecture?.output_modalities)) return undefined;
 
   const contextWindow = parseBoundedInt(
@@ -375,35 +391,162 @@ function sortRecord<T>(record: Record<string, T>): Record<string, T> {
   return out;
 }
 
-function applyOverrides(
+function validateOverridePricing(label: string, raw: unknown): CatalogPricing {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) {
+    throw new Error(`覆写项 ${label}.pricing 必须为对象`);
+  }
+  const src = raw as Record<string, unknown>;
+  const input = parseFinitePrice(src.inputPerMillion);
+  const output = parseFinitePrice(src.outputPerMillion);
+  if (input === undefined || output === undefined) {
+    throw new Error(`覆写项 ${label}.pricing 缺少合法的 inputPerMillion/outputPerMillion`);
+  }
+  let cacheRead: number | undefined;
+  if (src.cacheReadPerMillion !== undefined) {
+    cacheRead = parseFinitePrice(src.cacheReadPerMillion);
+    if (cacheRead === undefined) {
+      throw new Error(`覆写项 ${label}.pricing.cacheReadPerMillion 无效`);
+    }
+  }
+  let cacheWrite: number | undefined;
+  if (src.cacheWritePerMillion !== undefined) {
+    cacheWrite = parseFinitePrice(src.cacheWritePerMillion);
+    if (cacheWrite === undefined) {
+      throw new Error(`覆写项 ${label}.pricing.cacheWritePerMillion 无效`);
+    }
+  }
+  let normalizedTiers: ContextPricingTier[] | undefined;
+  if (src.contextTiers !== undefined) {
+    if (!Array.isArray(src.contextTiers)) {
+      throw new Error(`覆写项 ${label}.pricing.contextTiers 必须为数组`);
+    }
+    const tiers: ContextPricingTier[] = [];
+    const seenThresholds = new Set<number>();
+    for (const rawTier of src.contextTiers) {
+      if (!rawTier || typeof rawTier !== "object" || Array.isArray(rawTier)) {
+        throw new Error(`覆写项 ${label}.pricing.contextTiers 含非法条目`);
+      }
+      const tier = rawTier as Record<string, unknown>;
+      const aboveInputTokens = parseBoundedInt(tier.aboveInputTokens, 1, MAX_CONTEXT_WINDOW);
+      const tierIn = parseFinitePrice(tier.inputPerMillion);
+      const tierOut = parseFinitePrice(tier.outputPerMillion);
+      if (aboveInputTokens === undefined || tierIn === undefined || tierOut === undefined) {
+        throw new Error(`覆写项 ${label}.pricing.contextTiers 阈值或单价无效`);
+      }
+      if (seenThresholds.has(aboveInputTokens)) {
+        throw new Error(`覆写项 ${label}.pricing.contextTiers 存在重复阈值 ${aboveInputTokens}`);
+      }
+      seenThresholds.add(aboveInputTokens);
+      let tierCr: number | undefined;
+      if (tier.cacheReadPerMillion !== undefined) {
+        tierCr = parseFinitePrice(tier.cacheReadPerMillion);
+        if (tierCr === undefined) {
+          throw new Error(`覆写项 ${label}.pricing.contextTiers.cacheReadPerMillion 无效`);
+        }
+      }
+      let tierCw: number | undefined;
+      if (tier.cacheWritePerMillion !== undefined) {
+        tierCw = parseFinitePrice(tier.cacheWritePerMillion);
+        if (tierCw === undefined) {
+          throw new Error(`覆写项 ${label}.pricing.contextTiers.cacheWritePerMillion 无效`);
+        }
+      }
+      tiers.push({
+        aboveInputTokens,
+        inputPerMillion: tierIn,
+        outputPerMillion: tierOut,
+        ...(tierCr !== undefined ? { cacheReadPerMillion: tierCr } : {}),
+        ...(tierCw !== undefined ? { cacheWritePerMillion: tierCw } : {}),
+      });
+    }
+    normalizedTiers = dedupeAndSortTiers(tiers);
+  }
+  return {
+    inputPerMillion: input,
+    outputPerMillion: output,
+    ...(cacheRead !== undefined ? { cacheReadPerMillion: cacheRead } : {}),
+    ...(cacheWrite !== undefined ? { cacheWritePerMillion: cacheWrite } : {}),
+    ...(normalizedTiers ? { contextTiers: normalizedTiers } : {}),
+  };
+}
+
+export function applyOverrides(
   target: Record<string, CatalogModelSpec>,
   patches: Record<string, Partial<CatalogModelSpec>> | undefined,
+  scopeLabel = "catalog",
 ): void {
   if (!patches) return;
-  for (const [modelId, patch] of Object.entries(patches)) {
+  for (const [rawModelId, rawPatch] of Object.entries(patches)) {
+    const modelId = rawModelId.trim();
+    const label = `${scopeLabel}/${modelId || rawModelId}`;
+    if (!modelId || isBatchModelId(modelId)) {
+      throw new Error(`覆写项键名无效：${label}`);
+    }
+    if (!rawPatch || typeof rawPatch !== "object" || Array.isArray(rawPatch)) {
+      throw new Error(`覆写项 ${label} 必须为对象`);
+    }
+    const patch = rawPatch as Record<string, unknown>;
+    let displayName: string | undefined;
+    if (patch.displayName !== undefined) {
+      if (typeof patch.displayName !== "string") {
+        throw new Error(`覆写项 ${label}.displayName 必须为非空字符串`);
+      }
+      const trimmedName = patch.displayName.trim();
+      if (!trimmedName || trimmedName.length > 160) {
+        throw new Error(`覆写项 ${label}.displayName 长度须在 1..160 之间`);
+      }
+      displayName = trimmedName;
+    }
+    let contextWindow: number | undefined;
+    if (patch.contextWindow !== undefined) {
+      contextWindow = parseBoundedInt(
+        patch.contextWindow,
+        MIN_CONTEXT_WINDOW,
+        MAX_CONTEXT_WINDOW,
+      );
+      if (contextWindow === undefined) {
+        throw new Error(
+          `覆写项 ${label}.contextWindow 须为 ${MIN_CONTEXT_WINDOW}..${MAX_CONTEXT_WINDOW} 整数`,
+        );
+      }
+    }
+    let maxOutputTokens: number | undefined;
+    if (patch.maxOutputTokens !== undefined) {
+      maxOutputTokens = parseBoundedInt(patch.maxOutputTokens, MIN_MAX_OUTPUT, MAX_MAX_OUTPUT);
+      if (maxOutputTokens === undefined) {
+        throw new Error(
+          `覆写项 ${label}.maxOutputTokens 须为 ${MIN_MAX_OUTPUT}..${MAX_MAX_OUTPUT} 整数`,
+        );
+      }
+    }
+    const pricing =
+      patch.pricing !== undefined ? validateOverridePricing(label, patch.pricing) : undefined;
+
     const existing = target[modelId];
     if (existing) {
       target[modelId] = {
-        displayName: patch.displayName ?? existing.displayName,
-        contextWindow: patch.contextWindow ?? existing.contextWindow,
-        ...(patch.maxOutputTokens !== undefined
-          ? { maxOutputTokens: patch.maxOutputTokens }
+        displayName: displayName ?? existing.displayName,
+        contextWindow: contextWindow ?? existing.contextWindow,
+        ...(maxOutputTokens !== undefined
+          ? { maxOutputTokens }
           : existing.maxOutputTokens !== undefined
             ? { maxOutputTokens: existing.maxOutputTokens }
             : {}),
-        ...(patch.pricing !== undefined
-          ? { pricing: patch.pricing }
+        ...(pricing !== undefined
+          ? { pricing }
           : existing.pricing !== undefined
             ? { pricing: existing.pricing }
             : {}),
       };
-    } else if (patch.contextWindow !== undefined) {
+    } else if (contextWindow !== undefined) {
       target[modelId] = {
-        displayName: patch.displayName ?? modelId,
-        contextWindow: patch.contextWindow,
-        ...(patch.maxOutputTokens !== undefined ? { maxOutputTokens: patch.maxOutputTokens } : {}),
-        ...(patch.pricing !== undefined ? { pricing: patch.pricing } : {}),
+        displayName: displayName ?? modelId,
+        contextWindow,
+        ...(maxOutputTokens !== undefined ? { maxOutputTokens } : {}),
+        ...(pricing !== undefined ? { pricing } : {}),
       };
+    } else {
+      throw new Error(`覆写项 ${label} 指向目录外新模型，必须提供 contextWindow`);
     }
   }
 }
@@ -421,12 +564,30 @@ async function loadJsonSource(url: string, localPath: string | undefined): Promi
   return (await resp.json()) as unknown;
 }
 
-function loadOverrides(): CatalogOverridesFile {
+function isEnoentError(err: unknown): boolean {
+  return (
+    typeof err === "object" &&
+    err !== null &&
+    "code" in err &&
+    (err as { code?: unknown }).code === "ENOENT"
+  );
+}
+
+export function loadOverrides(overridesPath: string = OVERRIDES_PATH): CatalogOverridesFile {
+  let rawText: string;
   try {
-    return JSON.parse(readFileSync(OVERRIDES_PATH, "utf-8")) as CatalogOverridesFile;
-  } catch {
-    return {};
+    rawText = readFileSync(overridesPath, "utf-8");
+  } catch (err: unknown) {
+    if (isEnoentError(err)) {
+      return {};
+    }
+    throw err;
   }
+  const parsed = JSON.parse(rawText) as unknown;
+  if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+    throw new Error(`覆写文件 ${overridesPath} 根结构必须为 JSON 对象`);
+  }
+  return parsed as CatalogOverridesFile;
 }
 
 export function buildCatalog(
@@ -441,7 +602,7 @@ export function buildCatalog(
     if (provider?.models) {
       for (const [rawId, model] of Object.entries(provider.models)) {
         const id = rawId.trim();
-        if (!id) continue;
+        if (!id || isBatchModelId(id)) continue;
         const converted = convertModelsDevModel(id, model);
         if (converted) bucket[id] = converted;
       }
@@ -454,7 +615,7 @@ export function buildCatalog(
         }
       }
     }
-    applyOverrides(bucket, overrides.presets?.[presetId]);
+    applyOverrides(bucket, overrides.presets?.[presetId], `presets.${presetId}`);
     presets[presetId] = sortRecord(bucket);
   }
 
@@ -465,13 +626,13 @@ export function buildCatalog(
     for (const [rawId, model] of Object.entries(provider.models)) {
       const id = rawId.trim();
       const key = id.toLowerCase();
-      // 跳过带厂商命名空间前缀的转售条目，确保 canonical 只由原生短名建索引。
-      if (!key || key.includes("/") || key in canonical) continue;
+      // 跳过带厂商命名空间前缀或 :batch 异步批处理后缀的条目，确保 canonical 只由原生在线短名建索引。
+      if (!key || key.includes("/") || isBatchModelId(key) || key in canonical) continue;
       const converted = convertModelsDevModel(id, model);
       if (converted) canonical[key] = converted;
     }
   }
-  applyOverrides(canonical, overrides.canonical);
+  applyOverrides(canonical, overrides.canonical, "canonical");
 
   const sources = openRouterModels.length > 0 ? ["models.dev", "openrouter"] : ["models.dev"];
   return {
@@ -482,8 +643,8 @@ export function buildCatalog(
   };
 }
 
-async function main(): Promise<void> {
-  const opts = parseCliArgs(process.argv.slice(2));
+export async function runCli(argv: readonly string[]): Promise<number> {
+  const opts = parseCliArgs(argv);
   const modelsDevData = (await loadJsonSource(
     MODELS_DEV_URL,
     opts.modelsDevInput,
@@ -498,7 +659,8 @@ async function main(): Promise<void> {
     openRouterList = Array.isArray(orPayload.data) ? orPayload.data : [];
   }
 
-  const catalog = buildCatalog(modelsDevData, openRouterList, loadOverrides());
+  const overridesPath = opts.overridesInput ? resolve(opts.overridesInput) : OVERRIDES_PATH;
+  const catalog = buildCatalog(modelsDevData, openRouterList, loadOverrides(overridesPath));
   const serialized = opts.pretty
     ? `${JSON.stringify(catalog, null, 2)}\n`
     : `${JSON.stringify(catalog)}\n`;
@@ -509,11 +671,10 @@ async function main(): Promise<void> {
       process.stderr.write(
         `模型目录已过时，请运行 bun run catalog:sync 更新 ${opts.outputPath}\n`,
       );
-      process.exitCode = 1;
-      return;
+      return 1;
     }
     process.stdout.write("模型目录校验一致。\n");
-    return;
+    return 0;
   }
 
   mkdirSync(dirname(opts.outputPath), { recursive: true });
@@ -528,6 +689,7 @@ async function main(): Promise<void> {
   process.stdout.write(
     `已生成 ${opts.outputPath}：presets=${presetTotal} 模型，canonical=${canonicalTotal} 模型，体积=${bytes} 字节。\n`,
   );
+  return 0;
 }
 
 function isDirectEntry(): boolean {
@@ -537,9 +699,13 @@ function isDirectEntry(): boolean {
 }
 
 if (isDirectEntry()) {
-  main().catch((err: unknown) => {
-    const msg = err instanceof Error ? err.message : String(err);
-    process.stderr.write(`同步模型目录失败：${msg}\n`);
-    process.exitCode = 1;
-  });
+  runCli(process.argv.slice(2))
+    .then((code) => {
+      if (code !== 0) process.exitCode = code;
+    })
+    .catch((err: unknown) => {
+      const msg = err instanceof Error ? err.message : String(err);
+      process.stderr.write(`同步模型目录失败：${msg}\n`);
+      process.exitCode = 1;
+    });
 }

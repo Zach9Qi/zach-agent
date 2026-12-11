@@ -65,13 +65,21 @@ export function mergeModelOverridesWithContextWindows(
   baseOverrides: Readonly<Record<string, ModelOverrideDto>>,
   contextWindows: Readonly<Record<string, number>>,
 ): Record<string, ModelOverrideDto> {
-  const allIds = new Set<string>([...Object.keys(baseOverrides), ...Object.keys(contextWindows)]);
-  const out: Record<string, ModelOverrideDto> = {};
-  for (const rawId of allIds) {
+  const normalizedBase = new Map<string, ModelOverrideDto>();
+  for (const [rawId, entry] of Object.entries(baseOverrides)) {
     const trimmedId = rawId.trim();
-    if (!trimmedId) continue;
-    const base = baseOverrides[rawId];
-    const windowTokens = contextWindows[rawId];
+    if (trimmedId) normalizedBase.set(trimmedId, entry);
+  }
+  const normalizedWindows = new Map<string, number>();
+  for (const [rawId, windowTokens] of Object.entries(contextWindows)) {
+    const trimmedId = rawId.trim();
+    if (trimmedId) normalizedWindows.set(trimmedId, windowTokens);
+  }
+  const allIds = new Set<string>([...normalizedBase.keys(), ...normalizedWindows.keys()]);
+  const out: Record<string, ModelOverrideDto> = {};
+  for (const modelId of allIds) {
+    const base = normalizedBase.get(modelId);
+    const windowTokens = normalizedWindows.get(modelId);
     const next: ModelOverrideDto = {};
     if (base?.displayName !== undefined) next.displayName = base.displayName;
     if (windowTokens !== undefined) next.contextWindow = windowTokens;
@@ -83,7 +91,7 @@ export function mergeModelOverridesWithContextWindows(
       next.maxOutputTokens !== undefined ||
       next.pricing !== undefined
     ) {
-      out[trimmedId] = next;
+      out[modelId] = next;
     }
   }
   return out;

@@ -10,6 +10,58 @@ use crate::model_catalog::{
 use crate::model_overrides::{FlatModelPricingConfig, ModelOverrideConfig};
 use crate::provider_presets::PROVIDER_PRESETS;
 
+fn assert_valid_price(label: &str, field: &str, price: f64) {
+    assert!(
+        price.is_finite() && (0.0..=100_000.0).contains(&price),
+        "{label} 的 {field} 非法：{price}"
+    );
+}
+
+fn assert_valid_catalog_spec(label: &str, spec: &CatalogModelSpec) {
+    assert!(
+        !spec.display_name.trim().is_empty(),
+        "{label} 展示名不能为空"
+    );
+    assert!(
+        (1_024..=10_000_000).contains(&spec.context_window),
+        "{label} 上下文窗口越界：{}",
+        spec.context_window
+    );
+    if let Some(max_out) = spec.max_output_tokens {
+        assert!(
+            (1..=2_000_000).contains(&max_out),
+            "{label} 最大输出 Token 越界：{max_out}"
+        );
+    }
+    if let Some(pricing) = &spec.pricing {
+        assert_valid_price(label, "input_per_million", pricing.input_per_million);
+        assert_valid_price(label, "output_per_million", pricing.output_per_million);
+        if let Some(cr) = pricing.cache_read_per_million {
+            assert_valid_price(label, "cache_read_per_million", cr);
+        }
+        if let Some(cw) = pricing.cache_write_per_million {
+            assert_valid_price(label, "cache_write_per_million", cw);
+        }
+        let mut prev_threshold = 0u64;
+        for tier in &pricing.context_tiers {
+            assert!(
+                tier.above_input_tokens > prev_threshold && tier.above_input_tokens <= 10_000_000,
+                "{label} 阶梯阈值未严格递增或越界：prev={prev_threshold}, cur={}",
+                tier.above_input_tokens
+            );
+            prev_threshold = tier.above_input_tokens;
+            assert_valid_price(label, "tier.input_per_million", tier.input_per_million);
+            assert_valid_price(label, "tier.output_per_million", tier.output_per_million);
+            if let Some(cr) = tier.cache_read_per_million {
+                assert_valid_price(label, "tier.cache_read_per_million", cr);
+            }
+            if let Some(cw) = tier.cache_write_per_million {
+                assert_valid_price(label, "tier.cache_write_per_million", cw);
+            }
+        }
+    }
+}
+
 #[test]
 fn embedded_catalog_parses_strictly_and_covers_all_presets_and_default_models() {
     let catalog = parse_embedded_catalog_strict().expect("内嵌模型目录 JSON 必须合法解析");
@@ -47,21 +99,14 @@ fn embedded_catalog_parses_strictly_and_covers_all_presets_and_default_models() 
         }
     }
 
-    // 校验所有目录条目价格非负有限且窗口合法。
+    // 校验所有预设桶与 canonical 条目的展示名、窗口、最大输出、基础/缓存单价与递增阶梯。
     for (bucket_name, models) in &catalog.presets {
         for (model_id, spec) in models {
-            assert!(
-                (1_024..=10_000_000).contains(&spec.context_window),
-                "{bucket_name}/{model_id} 上下文窗口越界：{}",
-                spec.context_window
-            );
-            if let Some(pricing) = &spec.pricing {
-                assert!(pricing.input_per_million.is_finite() && pricing.input_per_million >= 0.0);
-                assert!(
-                    pricing.output_per_million.is_finite() && pricing.output_per_million >= 0.0
-                );
-            }
+            assert_valid_catalog_spec(&format!("presets.{bucket_name}/{model_id}"), spec);
         }
+    }
+    for (model_id, spec) in &catalog.canonical {
+        assert_valid_catalog_spec(&format!("canonical/{model_id}"), spec);
     }
 
     // 全局单例返回与严格解析一致。
@@ -363,6 +408,21 @@ fn calculates_step_cost_micro_usd_with_cache_deduction_and_context_tiers() {
     assert_eq!(
         calculate_step_cost_micro_usd(&pricing, &tier1_usage),
         Some(790_000)
+    );
+
+    // 3b. 超过 500_000 命中最高阶梯（input=8, cache_read=0.8, cache_write 缺失回退基础档 2.5, output=30）：
+    //     total input = 600k, cache_read = 200k, cache_write = 50k -> uncached = 350k, output = 10k
+    //     cost = 350k*8 + 200k*0.8 + 50k*2.5 + 10k*30 = 2_800_000 + 160_000 + 125_000 + 300_000 = 3_385_000
+    let tier2_usage = TokenUsage {
+        input_tokens: 600_000,
+        output_tokens: 10_000,
+        cache_read_tokens: Some(200_000),
+        cache_creation_tokens: Some(50_000),
+        ..TokenUsage::default()
+    };
+    assert_eq!(
+        calculate_step_cost_micro_usd(&pricing, &tier2_usage),
+        Some(3_385_000)
     );
 
     // 4. 异常网关上报 cache_read > input_tokens 时 saturating_sub 防下溢，不会 panic。
