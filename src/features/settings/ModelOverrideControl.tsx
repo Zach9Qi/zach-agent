@@ -196,58 +196,52 @@ export function ModelOverrideSubRow({
           <label htmlFor={displayNameId} className="block text-meta text-fg-secondary">
             展示名称
           </label>
-          <div className="flex">
-            <TextField
-              ref={firstInputRef}
-              id={displayNameId}
-              width="fill"
-              value={overrideInput.displayName}
-              disabled={disabled}
-              onChange={(event) => updateField("displayName", event.target.value)}
-              onKeyDown={handleInputKeyDown}
-              placeholder={resolvedMeta?.displayName ?? "留空沿用默认"}
-            />
-          </div>
+          <TextField
+            ref={firstInputRef}
+            id={displayNameId}
+            width="fill"
+            value={overrideInput.displayName}
+            disabled={disabled}
+            onChange={(event) => updateField("displayName", event.target.value)}
+            onKeyDown={handleInputKeyDown}
+            placeholder={resolvedMeta?.displayName ?? "留空沿用默认"}
+          />
         </div>
         <div className="min-w-0 space-y-1">
           <label htmlFor={contextWindowId} className="block text-meta text-fg-secondary">
             上下文窗口
           </label>
-          <div className="flex">
-            <TextField
-              id={contextWindowId}
-              width="fill"
-              inputMode="numeric"
-              value={overrideInput.contextWindow}
-              disabled={disabled}
-              onChange={(event) => updateField("contextWindow", event.target.value)}
-              onKeyDown={handleInputKeyDown}
-              placeholder={
-                resolvedMeta ? `${resolvedMeta.contextWindow}（当前）` : "1024–10000000"
-              }
-            />
-          </div>
+          <TextField
+            id={contextWindowId}
+            width="fill"
+            inputMode="numeric"
+            value={overrideInput.contextWindow}
+            disabled={disabled}
+            onChange={(event) => updateField("contextWindow", event.target.value)}
+            onKeyDown={handleInputKeyDown}
+            placeholder={
+              resolvedMeta ? `${resolvedMeta.contextWindow}（当前）` : "1024–10000000"
+            }
+          />
         </div>
         <div className="min-w-0 space-y-1">
           <label htmlFor={maxOutputId} className="block text-meta text-fg-secondary">
             输出 Token 上限
           </label>
-          <div className="flex">
-            <TextField
-              id={maxOutputId}
-              width="fill"
-              inputMode="numeric"
-              value={overrideInput.maxOutputTokens}
-              disabled={disabled}
-              onChange={(event) => updateField("maxOutputTokens", event.target.value)}
-              onKeyDown={handleInputKeyDown}
-              placeholder={
-                resolvedMeta?.maxOutputTokens !== undefined
-                  ? `${resolvedMeta.maxOutputTokens}（当前）`
-                  : "1–2000000"
-              }
-            />
-          </div>
+          <TextField
+            id={maxOutputId}
+            width="fill"
+            inputMode="numeric"
+            value={overrideInput.maxOutputTokens}
+            disabled={disabled}
+            onChange={(event) => updateField("maxOutputTokens", event.target.value)}
+            onKeyDown={handleInputKeyDown}
+            placeholder={
+              resolvedMeta?.maxOutputTokens !== undefined
+                ? `${resolvedMeta.maxOutputTokens}（当前）`
+                : "1–2000000"
+            }
+          />
         </div>
       </div>
 
@@ -258,81 +252,73 @@ export function ModelOverrideSubRow({
             <label htmlFor={inputPriceId} className="block text-meta text-fg-secondary">
               输入单价 ($/1M)
             </label>
-            <div className="flex">
-              <TextField
-                id={inputPriceId}
-                width="fill"
-                inputMode="decimal"
-                value={overrideInput.inputPerMillion}
-                disabled={disabled}
-                onChange={(event) => updateField("inputPerMillion", event.target.value)}
-                onKeyDown={handleInputKeyDown}
-                placeholder={
-                  resolvedMeta?.pricing ? String(resolvedMeta.pricing.inputPerMillion) : "必填"
-                }
-              />
-            </div>
+            <TextField
+              id={inputPriceId}
+              width="fill"
+              inputMode="decimal"
+              value={overrideInput.inputPerMillion}
+              disabled={disabled}
+              onChange={(event) => updateField("inputPerMillion", event.target.value)}
+              onKeyDown={handleInputKeyDown}
+              placeholder={
+                resolvedMeta?.pricing ? String(resolvedMeta.pricing.inputPerMillion) : "必填"
+              }
+            />
           </div>
           <div className="min-w-0 space-y-1">
             <label htmlFor={outputPriceId} className="block text-meta text-fg-secondary">
               输出单价 ($/1M)
             </label>
-            <div className="flex">
-              <TextField
-                id={outputPriceId}
-                width="fill"
-                inputMode="decimal"
-                value={overrideInput.outputPerMillion}
-                disabled={disabled}
-                onChange={(event) => updateField("outputPerMillion", event.target.value)}
-                onKeyDown={handleInputKeyDown}
-                placeholder={
-                  resolvedMeta?.pricing ? String(resolvedMeta.pricing.outputPerMillion) : "必填"
-                }
-              />
-            </div>
+            <TextField
+              id={outputPriceId}
+              width="fill"
+              inputMode="decimal"
+              value={overrideInput.outputPerMillion}
+              disabled={disabled}
+              onChange={(event) => updateField("outputPerMillion", event.target.value)}
+              onKeyDown={handleInputKeyDown}
+              placeholder={
+                resolvedMeta?.pricing ? String(resolvedMeta.pricing.outputPerMillion) : "必填"
+              }
+            />
           </div>
           <div className="min-w-0 space-y-1">
             <label htmlFor={cacheReadPriceId} className="block text-meta text-fg-secondary">
               缓存读 ($/1M)
             </label>
-            <div className="flex">
-              <TextField
-                id={cacheReadPriceId}
-                width="fill"
-                inputMode="decimal"
-                value={overrideInput.cacheReadPerMillion}
-                disabled={disabled}
-                onChange={(event) => updateField("cacheReadPerMillion", event.target.value)}
-                onKeyDown={handleInputKeyDown}
-                placeholder={
-                  resolvedMeta?.pricing?.cacheReadPerMillion !== undefined
-                    ? String(resolvedMeta.pricing.cacheReadPerMillion)
-                    : "可选"
-                }
-              />
-            </div>
+            <TextField
+              id={cacheReadPriceId}
+              width="fill"
+              inputMode="decimal"
+              value={overrideInput.cacheReadPerMillion}
+              disabled={disabled}
+              onChange={(event) => updateField("cacheReadPerMillion", event.target.value)}
+              onKeyDown={handleInputKeyDown}
+              placeholder={
+                resolvedMeta?.pricing?.cacheReadPerMillion !== undefined
+                  ? String(resolvedMeta.pricing.cacheReadPerMillion)
+                  : "可选"
+              }
+            />
           </div>
           <div className="min-w-0 space-y-1">
             <label htmlFor={cacheWritePriceId} className="block text-meta text-fg-secondary">
               缓存写 ($/1M)
             </label>
-            <div className="flex">
-              <TextField
-                id={cacheWritePriceId}
-                width="fill"
-                inputMode="decimal"
-                value={overrideInput.cacheWritePerMillion}
-                disabled={disabled}
-                onChange={(event) => updateField("cacheWritePerMillion", event.target.value)}
-                onKeyDown={handleInputKeyDown}
-                placeholder={
-                  resolvedMeta?.pricing?.cacheWritePerMillion !== undefined
-                    ? String(resolvedMeta.pricing.cacheWritePerMillion)
-                    : "可选"
-                }
-              />
-            </div>
+            <TextField
+              id={cacheWritePriceId}
+              width="fill"
+              inputMode="decimal"
+              value={overrideInput.cacheWritePerMillion}
+              disabled={disabled}
+              onChange={(event) => updateField("cacheWritePerMillion", event.target.value)}
+              onKeyDown={handleInputKeyDown}
+              placeholder={
+                resolvedMeta?.pricing?.cacheWritePerMillion !== undefined
+                  ? String(resolvedMeta.pricing.cacheWritePerMillion)
+                  : "可选"
+              }
+            />
           </div>
         </div>
       </div>

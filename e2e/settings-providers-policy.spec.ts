@@ -411,6 +411,39 @@ for (const scheme of DUAL_SCHEMES) {
       await expect(modelList.getByText("claude-custom-lab")).toBeVisible();
       await settleTransitions(page);
       await assertSettingsControlWidths(profileDialog, { minFields: 4 });
+      const clusterMetrics = await profileDialog.evaluate((dialogEl) => {
+        const clusters = [...dialogEl.querySelectorAll('div[data-control-width="field"]')].filter((el) => {
+          const rect = el.getBoundingClientRect();
+          return rect.width > 0 && rect.height > 0;
+        });
+        return clusters.map((cluster) => {
+          const input = cluster.querySelector("input");
+          const button = cluster.querySelector("button");
+          if (!input || !button) {
+            throw new Error("FieldCluster 缺少 input 或 button 子控件");
+          }
+          const clusterRect = cluster.getBoundingClientRect();
+          const inputRect = input.getBoundingClientRect();
+          const buttonRect = button.getBoundingClientRect();
+          return {
+            overflow: cluster.scrollWidth - cluster.clientWidth,
+            clusterRight: clusterRect.right,
+            inputWidth: inputRect.width,
+            inputRight: inputRect.right,
+            buttonLeft: buttonRect.left,
+            buttonRight: buttonRect.right,
+            buttonWidth: buttonRect.width,
+          };
+        });
+      });
+      expect(clusterMetrics.length).toBeGreaterThanOrEqual(2);
+      for (const m of clusterMetrics) {
+        expect(m.overflow).toBeLessThanOrEqual(1);
+        expect(m.inputWidth).toBeGreaterThan(100);
+        expect(m.buttonWidth).toBeGreaterThanOrEqual(40);
+        expect(m.inputRight).toBeLessThanOrEqual(m.buttonLeft + 1);
+        expect(m.buttonRight).toBeLessThanOrEqual(m.clusterRight + 1);
+      }
       await saveAcceptanceScreenshot(page, testInfo, `t063-model-plaza-dialog-${scheme}.png`);
 
       // T-097：展开单模型覆写子行，验证 7 个网格输入框无横向溢出且彼此盒模型不重叠。

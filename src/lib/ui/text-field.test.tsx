@@ -1,6 +1,7 @@
 import { render, screen } from "@testing-library/react";
 import { describe, expect, it } from "vitest";
 
+import { CONTROL_WIDTH_CLASS } from "./control-width";
 import { Select } from "./select";
 import { FieldCluster, TextField } from "./text-field";
 
@@ -41,6 +42,11 @@ describe("行内控件宽度阶梯", () => {
     );
     const cluster = screen.getByRole("textbox", { name: "模型 ID" }).parentElement;
     expect(cluster).toHaveAttribute("data-control-width", "field");
+  });
+
+  it("CONTROL_WIDTH_CLASS.fill 同时声明 w-full、min-w-0 与 flex-1，兼容 flex 与块级/网格容器（H-063）", () => {
+    const tokens = CONTROL_WIDTH_CLASS.fill.split(/\s+/).filter(Boolean);
+    expect(tokens).toEqual(expect.arrayContaining(["w-full", "min-w-0", "flex-1"]));
   });
 
   it("TextField 透传原生属性，type 缺省为 text", () => {

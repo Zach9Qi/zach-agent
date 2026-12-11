@@ -61,7 +61,7 @@
     "max_prod_lines": 650,
     "max_inline_test_lines": 250,
     "baseline": "harness/arch-baseline.json",
-    "globs": ["src/*.ts", "src/*.tsx", "crates/*/src/*.rs", "src-tauri/src/*.rs", "harness/bin/*.py", "harness/hooks/*.py", "harness/eslint/*.js", ".pi/extensions/*.ts"],
+    "globs": ["src/*.ts", "src/*.tsx", "crates/*/src/*.rs", "src-tauri/src/*.rs", "harness/bin/*.py", "harness/hooks/*.py", "harness/eslint/*.js", ".pi/extensions/*.ts", "scripts/*.ts"],
     "css_globs": ["src/*.css"],
     "exclude": ["src/test/", "tests/", "harness/tests/", "*.test.ts", "*.test.tsx", "*.spec.ts", "*.spec.tsx", "*/tests.rs"]
   }

@@ -6,6 +6,7 @@ import { useId, useState } from "react";
 
 import { cn } from "@/lib/cn";
 import { Collapse } from "@/lib/ui/collapse";
+import { formatMicroUsdCost } from "@/shared/model-metadata";
 import type { ApprovalDecision, Platform } from "@/types/ipc-common";
 import type {
   ApprovalCardItem,
@@ -22,6 +23,7 @@ import {
   computeTokensPerSecond,
   formatDuration,
   formatLiveSeconds,
+  formatStepCostTitle,
 } from "./step-format";
 import {
   approvalCardKey,
@@ -34,6 +36,7 @@ import {
 import {
   BreathingDot,
   CacheMicroGroup,
+  CostMicroGroup,
   HairlineDivider,
   MICRO_GROUP_CLASS,
   RateMetric,
@@ -125,7 +128,10 @@ export function StepGroup({
     stepTokens !== undefined &&
     (stepTokens.inputTokens !== undefined || stepTokens.outputTokens !== undefined);
   const cacheStats = stepCacheStats(step);
-  const hasSecondaryRow = hasTimingGroup || hasTokenGroup || cacheStats !== undefined;
+  const formattedStepCost =
+    step.costMicroUsd !== undefined ? formatMicroUsdCost(step.costMicroUsd) : null;
+  const hasSecondaryRow =
+    hasTimingGroup || hasTokenGroup || cacheStats !== undefined || formattedStepCost !== null;
 
   const rows = buildStepRows(step, { hideText });
   const leadRow = rows.find((row) => row.kind === "reasoning" || row.kind === "model");
@@ -230,6 +236,16 @@ export function StepGroup({
               )}
               {(hasTimingGroup || hasTokenGroup) && cacheStats && " "}
               {cacheStats && <CacheMicroGroup stats={cacheStats} />}
+              {(hasTimingGroup || hasTokenGroup || cacheStats !== undefined) &&
+                formattedStepCost !== null &&
+                " "}
+              {formattedStepCost !== null && step.costMicroUsd !== undefined && (
+                <CostMicroGroup
+                  costMicroUsd={step.costMicroUsd}
+                  title={formatStepCostTitle(step.costMicroUsd)}
+                  scope="step"
+                />
+              )}
             </span>
           </>
         )}

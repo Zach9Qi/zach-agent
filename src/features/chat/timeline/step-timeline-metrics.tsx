@@ -3,6 +3,7 @@
 import { ArrowDown, ArrowUp, Gauge } from "lucide-react";
 
 import { cn } from "@/lib/cn";
+import { formatExactMicroUsdCost, formatMicroUsdCost } from "@/shared/model-metadata";
 import type { TimelineStep } from "@/types/ui-chat";
 
 import { formatCacheHitRate, formatCacheHitTitle, stepCacheStats, type CacheHitStats } from "../metrics/cache-stats";
@@ -136,6 +137,32 @@ export function CacheMicroGroup({
       <span className="text-fg-secondary">缓存</span>
       {" "}
       <span className="font-medium text-fg">{formatCacheHitRate(stats)}</span>
+    </span>
+  );
+}
+
+/** 费用微分组（T-099）：弱灰标签 + 美元金额（免费 `$0` / `< $0.001` / `$0.012`），未知彻底省略。 */
+export function CostMicroGroup({
+  costMicroUsd,
+  title,
+  scope = "step",
+}: {
+  costMicroUsd: number;
+  title: string;
+  scope?: "step" | "turn" | undefined;
+}) {
+  const formatted = formatMicroUsdCost(costMicroUsd);
+  if (formatted === null) return null;
+  return (
+    <span
+      data-metric-group="cost"
+      data-cost-scope={scope}
+      title={title}
+      className={MICRO_GROUP_CLASS}
+    >
+      <span className="text-fg-secondary">费用</span>
+      {" "}
+      <span className="font-medium text-fg">{formatted}</span>
     </span>
   );
 }
@@ -315,6 +342,10 @@ export function UsageDetail({
       label: "推理",
       value: formatTokenCount(effectiveUsage.reasoningTokens),
     });
+  }
+  const exactCost = formatExactMicroUsdCost(step.costMicroUsd);
+  if (exactCost !== null) {
+    tokenFields.push({ key: "cost", label: "费用", value: exactCost });
   }
 
   if (identityFields.length === 0 && timingFields.length === 0 && tokenFields.length === 0) {

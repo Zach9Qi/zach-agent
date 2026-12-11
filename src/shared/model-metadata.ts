@@ -75,6 +75,33 @@ export function formatModelPricingCompact(
   return `${formatUsdPerMillion(pricing.inputPerMillion)} / ${formatUsdPerMillion(pricing.outputPerMillion)}`;
 }
 
+function validateMicroUsdInput(microUsd: number | null | undefined): number | null {
+  if (microUsd === undefined || microUsd === null || !Number.isFinite(microUsd) || microUsd < 0) {
+    return null;
+  }
+  return Math.round(microUsd);
+}
+
+/** 紧凑格式化锁存的微美元费用：`$0` 免费、`1..999` 显示 `< $0.001`、其余 `$0.012`/`$1.25`；缺失返回 `null`。 */
+export function formatMicroUsdCost(microUsd: number | null | undefined): string | null {
+  const normalized = validateMicroUsdInput(microUsd);
+  if (normalized === null) return null;
+  if (normalized === 0) return "$0";
+  if (normalized < 1_000) return "< $0.001";
+  const usd = normalized / 1_000_000;
+  const decimals = usd >= 1 ? 2 : 3;
+  return `$${usd.toFixed(decimals).replace(/\.?0+$/, "")}`;
+}
+
+/** 精确格式化锁存的微美元费用（最多 6 位小数去尾零，无科学计数法）；缺失返回 `null`。 */
+export function formatExactMicroUsdCost(microUsd: number | null | undefined): string | null {
+  const normalized = validateMicroUsdInput(microUsd);
+  if (normalized === null) return null;
+  if (normalized === 0) return "$0";
+  const usd = normalized / 1_000_000;
+  return `$${usd.toFixed(6).replace(/\.?0+$/, "")}`;
+}
+
 /** 返回元数据来源的短标签（`覆写` / `目录` / `推断` / `默认`）。 */
 export function formatMetadataSourceLabel(source: MetadataSource): string {
   return SOURCE_SHORT_LABELS[source];

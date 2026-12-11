@@ -1,0 +1,326 @@
+//! 单轮对话发起前的输入校验、配置解析、工作区工具装配与 `TurnRequest` 构造。
+
+use std::num::NonZeroU32;
+use std::sync::Arc;
+
+use agent_core::{
+    ContentBlock, FileSnapshotRecorder, Hook, LastStepUsage, Message, ReasoningConfig,
+    ReasoningEffort, Role, SessionRecord, Storage, Tool, TurnRequest, now_unix_ms,
+};
+use approval_policy::ApprovalPolicyEngine;
+use tool_terminal::{ResolvedShell, ShellKind};
+
+use crate::approval::{
+    SessionApprovalHook, UNBOUND_WORKSPACE_APPROVAL_KEY, WorkspaceRuntimeServices,
+    build_unbound_terminal_tools_and_engine,
+    build_workspace_tools_and_engine_with_runtime_services,
+};
+use crate::dto::{IpcError, SendMessageInput, TerminalShellPreferenceDto, to_ipc_error};
+use crate::policy_config::PersistentPolicyConfig;
+use crate::workspace::validate_and_canonicalize_workspace_root;
+
+use super::super::ChatRuntime;
+use super::super::context_support::{
+    ActiveModelSnapshot, resolve_active_profile_and_model_from_store, resolve_initial_last_usage,
+    resolve_window_and_anthropic_output,
+};
+use super::super::progress::LiveModelProgressTracker;
+use super::super::registry::RunApprovalContext;
+use super::super::session_ops::derive_session_title;
+use super::super::snapshot_hook::TurnFileSnapshotHook;
+
+pub(super) struct TurnModelSnapshot {
+    pub(super) active: ActiveModelSnapshot,
+    pub(super) reasoning_effort: Option<ReasoningEffort>,
+    pub(super) max_steps: Option<NonZeroU32>,
+    pub(super) auto_compact_enabled: bool,
+    pub(super) auto_compact_threshold_percent: u8,
+}
+
+pub(super) struct ValidatedRunPrep {
+    pub(super) existing_session_id: Option<String>,
+    pub(super) new_session_workspace: Option<String>,
+    pub(super) terminal_shell: Option<TerminalShellPreferenceDto>,
+    pub(super) model: TurnModelSnapshot,
+}
+
+pub(super) type WorkspaceBundle = (Vec<Arc<dyn Tool>>, Arc<ApprovalPolicyEngine>);
+
+pub(super) enum RunSessionTarget<'a> {
+    New {
+        content: &'a str,
+        active_model: &'a str,
+        workspace: Option<String>,
+    },
+    Existing,
+}
+
+pub(super) struct AssembledRunHooks {
+    pub(super) tools: Vec<Arc<dyn Tool>>,
+    pub(super) hooks: Vec<Arc<dyn Hook>>,
+    pub(super) progress_tracker: LiveModelProgressTracker,
+    pub(super) snapshot_hook: Option<Arc<TurnFileSnapshotHook>>,
+}
+
+impl ChatRuntime {
+    pub(super) async fn validate_send_inputs_and_profile(
+        &self,
+        input: &SendMessageInput,
+    ) -> Result<ValidatedRunPrep, IpcError> {
+        if input.content.trim().is_empty() {
+            return Err(IpcError::invalid_input("消息内容不能为空"));
+        }
+        if input.session_id.is_some() && input.workspace_root.is_some() {
+            return Err(IpcError::invalid_input(
+                "已有会话不能在 send_message 中传入 workspaceRoot，请调用 set_session_workspace",
+            ));
+        }
+
+        let existing_session_id = match input.session_id.as_ref() {
+            Some(raw) => {
+                if raw.trim().is_empty() {
+                    return Err(IpcError::invalid_input("sessionId 不能为空白"));
+                }
+                let found = self
+                    .sessions
+                    .storage()
+                    .get_session(raw)
+                    .await
+                    .map_err(|err| to_ipc_error(&err))?;
+                if found.is_none() {
+                    return Err(IpcError::invalid_input(format!("会话 `{raw}` 不存在")));
+                }
+                Some(raw.clone())
+            }
+            None => None,
+        };
+
+        // 新会话附带 workspaceRoot 时，在凭据检查与建会话前即做路径校验，非法路径直接返回 INVALID_WORKSPACE。
+        let new_session_workspace = match input.workspace_root.as_deref() {
+            Some(raw) => Some(validate_and_canonicalize_workspace_root(raw)?),
+            None => None,
+        };
+
+        // 仅各读取一次服务商配置与通用偏好快照并复用至凭据校验与运行构建，消除并发修改导致的错配。
+        let providers_snapshot = self.config.providers_snapshot();
+        let settings_snapshot = self.config.settings_snapshot();
+        let active = resolve_active_profile_and_model_from_store(&providers_snapshot)?;
+
+        // 同步查验凭据存在性与凭据存储可用性，缺失或故障时绝不建空会话、不占锁、不发流事件。
+        self.ensure_active_credentials_configured(&active.active_profile)
+            .await?;
+
+        let reasoning_effort = settings_snapshot
+            .reasoning_effort
+            .map(ReasoningEffort::from);
+        let max_steps = settings_snapshot.max_steps.and_then(NonZeroU32::new);
+        let terminal_shell = settings_snapshot.terminal_shell;
+        Ok(ValidatedRunPrep {
+            existing_session_id,
+            new_session_workspace,
+            terminal_shell,
+            model: TurnModelSnapshot {
+                active,
+                reasoning_effort,
+                max_steps,
+                auto_compact_enabled: settings_snapshot.auto_compact_enabled,
+                auto_compact_threshold_percent: settings_snapshot.auto_compact_threshold_percent,
+            },
+        })
+    }
+
+    pub(super) async fn resolve_run_workspace_and_session(
+        &self,
+        session_id: &str,
+        target: RunSessionTarget<'_>,
+        policy_snapshot: &PersistentPolicyConfig,
+        shell_snapshot: Option<&ResolvedShell>,
+        snapshot_hook: Arc<TurnFileSnapshotHook>,
+    ) -> Result<(Option<String>, WorkspaceBundle), IpcError> {
+        let services = WorkspaceRuntimeServices {
+            snapshot_recorder: Some(snapshot_hook as Arc<dyn FileSnapshotRecorder>),
+            pty_manager: Some(Arc::clone(self.orchestrator.pty())),
+            exec_log_dir: Some(self.config.session_exec_log_dir(session_id)),
+        };
+        let build_unbound = || {
+            let anchor_dir = self.config.unbound_policy_anchor_dir();
+            build_unbound_terminal_tools_and_engine(
+                &anchor_dir,
+                policy_snapshot,
+                self.approvals.extra_policy_rules(),
+                self.orchestrator.tools(),
+                Arc::clone(self.orchestrator.pty()),
+            )
+        };
+        match target {
+            RunSessionTarget::New {
+                content,
+                active_model,
+                workspace: new_session_workspace,
+            } => {
+                let bundle = match &new_session_workspace {
+                    Some(ws) => build_workspace_tools_and_engine_with_runtime_services(
+                        ws,
+                        policy_snapshot,
+                        self.approvals.extra_policy_rules(),
+                        self.orchestrator.tools(),
+                        shell_snapshot,
+                        services,
+                    )?,
+                    None => build_unbound()?,
+                };
+                let now = now_unix_ms();
+                let record = SessionRecord {
+                    id: session_id.to_owned(),
+                    title: derive_session_title(content),
+                    model: Some(active_model.to_owned()),
+                    workspace_root: new_session_workspace.clone(),
+                    created_at_ms: now,
+                    updated_at_ms: now,
+                };
+                self.sessions
+                    .storage()
+                    .create_session(record)
+                    .await
+                    .map_err(|err| to_ipc_error(&err))?;
+                Ok((new_session_workspace, bundle))
+            }
+            RunSessionTarget::Existing => {
+                // 抢占 Running 槽位后二次读库确认会话存在及最终 workspace_root，消除与 delete/set_workspace 的 TOCTOU。
+                let Some(session) = self
+                    .sessions
+                    .storage()
+                    .get_session(session_id)
+                    .await
+                    .map_err(|err| to_ipc_error(&err))?
+                else {
+                    return Err(IpcError::invalid_input(format!(
+                        "会话 `{session_id}` 不存在"
+                    )));
+                };
+                match session.workspace_root {
+                    Some(stored_ws) => {
+                        let canonical = validate_and_canonicalize_workspace_root(&stored_ws)?;
+                        let bundle = build_workspace_tools_and_engine_with_runtime_services(
+                            &canonical,
+                            policy_snapshot,
+                            self.approvals.extra_policy_rules(),
+                            self.orchestrator.tools(),
+                            shell_snapshot,
+                            services,
+                        )?;
+                        Ok((Some(canonical), bundle))
+                    }
+                    None => Ok((None, build_unbound()?)),
+                }
+            }
+        }
+    }
+
+    pub(super) fn assemble_run_tools_and_hooks(
+        &self,
+        session_id: &str,
+        run_id: &str,
+        resolved_workspace: Option<&str>,
+        bundle: WorkspaceBundle,
+        shell_kind: Option<ShellKind>,
+        snapshot_hook: Arc<TurnFileSnapshotHook>,
+    ) -> AssembledRunHooks {
+        let (all_tools, base_engine) = bundle;
+        let (approval_scope_key, effective_shell_kind, active_snapshot_hook) =
+            match resolved_workspace {
+                Some(canonical_ws) => (canonical_ws.to_owned(), shell_kind, Some(snapshot_hook)),
+                None => (UNBOUND_WORKSPACE_APPROVAL_KEY.to_owned(), None, None),
+            };
+
+        let mut run_hooks: Vec<Arc<dyn Hook>> = Vec::new();
+        let approval_hook = Arc::new(SessionApprovalHook::new(
+            session_id.to_owned(),
+            approval_scope_key.clone(),
+            Arc::clone(&base_engine),
+            Arc::clone(self.approvals.session_approvals()),
+            effective_shell_kind,
+        ));
+        run_hooks.push(approval_hook);
+        if let Some(ref hook) = active_snapshot_hook {
+            run_hooks.push(Arc::clone(hook) as Arc<dyn Hook>);
+        }
+        self.sessions.runs().set_running_approval_context(
+            session_id,
+            run_id,
+            RunApprovalContext {
+                canonical_workspace_root: approval_scope_key,
+                base_engine,
+                shell_kind: effective_shell_kind,
+            },
+        );
+
+        run_hooks.extend(self.orchestrator.hooks().iter().cloned());
+
+        let progress_tracker = LiveModelProgressTracker::new();
+        // 固定追加在 run_hooks 末位，确保仅在 context.prepare 与前序 before_model 完成后才启表并捕获改模结果。
+        run_hooks.push(progress_tracker.hook());
+        AssembledRunHooks {
+            tools: all_tools,
+            hooks: run_hooks,
+            progress_tracker,
+            snapshot_hook: active_snapshot_hook,
+        }
+    }
+}
+
+pub(super) async fn load_initial_last_usage(
+    storage: &dyn Storage,
+    session_id: &str,
+    active_model: &str,
+) -> Result<Option<LastStepUsage>, IpcError> {
+    let traces = storage
+        .load_traces(session_id)
+        .await
+        .map_err(|err| to_ipc_error(&err))?;
+    let compactions = storage
+        .load_compactions(session_id)
+        .await
+        .map_err(|err| to_ipc_error(&err))?;
+    Ok(resolve_initial_last_usage(
+        &traces,
+        active_model,
+        compactions.last(),
+    ))
+}
+
+pub(super) fn build_turn_request(
+    session_id: &str,
+    run_id: &str,
+    snapshot: TurnModelSnapshot,
+    initial_last_usage: Option<LastStepUsage>,
+    content: String,
+) -> TurnRequest {
+    let (max_context_tokens, anthropic_max_output) = resolve_window_and_anthropic_output(
+        &snapshot.active.active_profile,
+        &snapshot.active.active_connection,
+        &snapshot.active.active_model,
+        snapshot.reasoning_effort,
+    );
+    let mut turn_request = TurnRequest::new(
+        session_id.to_owned(),
+        snapshot.active.active_model,
+        vec![Message {
+            role: Role::User,
+            content: vec![ContentBlock::Text { text: content }],
+        }],
+    );
+    turn_request.max_context_tokens = Some(max_context_tokens);
+    turn_request.reasoning = snapshot
+        .reasoning_effort
+        .map(|effort| ReasoningConfig { effort });
+    turn_request.max_steps = snapshot.max_steps;
+    turn_request.max_tokens =
+        anthropic_max_output.map(|value| u32::try_from(value).unwrap_or(u32::MAX));
+    turn_request.auto_compact_enabled = Some(snapshot.auto_compact_enabled);
+    turn_request.auto_compact_threshold_percent = Some(snapshot.auto_compact_threshold_percent);
+    turn_request.initial_last_usage = initial_last_usage;
+    // Trace 以宿主 run_id 为前缀，流事件信封与落盘 Trace 共用同一运行标识。
+    turn_request.run_id = Some(run_id.to_owned());
+    turn_request
+}

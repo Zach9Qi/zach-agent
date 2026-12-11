@@ -697,9 +697,13 @@ class ArchTest(IsolatedGitTestCase):
                 (repo / "harness" / "tests" / "big_test.py").write_text("x = 1\n" * 800, encoding="utf-8")
                 (repo / ".pi" / "extensions" / "hx" / "index.test.ts").write_text("const t = 1;\n" * 800, encoding="utf-8")
                 (repo / ".pi" / "extensions" / "hx" / "index.ts").write_text("export const x = 1;\n" * 651, encoding="utf-8")
+                (repo / "scripts").mkdir(parents=True)
+                (repo / "scripts" / "big.ts").write_text("export const s = 1;\n" * 651, encoding="utf-8")
+                (repo / "scripts" / "big.test.ts").write_text("const st = 1;\n" * 800, encoding="utf-8")
                 errs_ext, warns_ext = checks.check_arch(POLICY)
                 self.assertTrue(any(".pi/extensions/hx/index.ts" in e for e in errs_ext), errs_ext)
-                self.assertFalse(any("big_test.py" in e or "index.test.ts" in e for e in errs_ext), errs_ext)
+                self.assertTrue(any("scripts/big.ts" in e for e in errs_ext), errs_ext)
+                self.assertFalse(any("big_test.py" in e or "index.test.ts" in e or "big.test.ts" in e for e in errs_ext), errs_ext)
                 self.assertTrue(any("harness/bin/warn.py" in w and "500" in w for w in warns_ext), warns_ext)
                 self.assertFalse(any("old_warn.py" in w for w in warns_ext), warns_ext)
 
@@ -1038,6 +1042,42 @@ class GateTest(IsolatedGitTestCase):
         )
         self.assertEqual(checked, ["slop", "tests", "docs", "arch", "pr-size"])
         self.assertIn("e2e", out)
+
+    def test_gate_prints_recommended_e2e_specs_only_when_non_fast_passes(self):
+        target_changes = {
+            "src/app/App.tsx": {"status": "M", "added": [], "removed": []},
+            "src/features/chat/timeline/tool-details.tsx": {"status": "M", "added": [], "removed": []},
+        }
+        rc, _, _, out = self._run_gate(["gate"], target_changes, [])
+        self.assertEqual(rc, 0, out)
+        self.assertIn(
+            "[gate] 提醒：本次变更涉及浏览器几何/时间轴/滚动容器，推 PR 前请运行定向 E2E："
+            "bun run test:e2e -- e2e/smoke.spec.ts e2e/step-timeline.spec.ts e2e/step-timeline-live.spec.ts e2e/chat-scroll.spec.ts",
+            out,
+        )
+
+        # --fast 与无关路径不输出定向 E2E 提醒
+        rc_fast, _, _, out_fast = self._run_gate(["gate", "--staged", "--fast"], {}, ["src/app/App.tsx"])
+        self.assertEqual(rc_fast, 0, out_fast)
+        self.assertNotIn("bun run test:e2e --", out_fast)
+
+        rc_unrelated, _, _, out_unrelated = self._run_gate(
+            ["gate"],
+            {"scripts/sync-model-catalog.ts": {"status": "M", "added": [], "removed": []}},
+            [],
+        )
+        self.assertEqual(rc_unrelated, 0, out_unrelated)
+        self.assertNotIn("bun run test:e2e --", out_unrelated)
+
+        # 门禁失败时不输出通过后的定向 E2E 提醒
+        with mock.patch.object(core, "changes", return_value=target_changes), \
+                mock.patch.object(hx.subprocess, "run", return_value=subprocess.CompletedProcess([], 0, "", "")), \
+                mock.patch.object(hx, "cmd_check", return_value=1):
+            buf_fail = io.StringIO()
+            with contextlib.redirect_stdout(buf_fail):
+                rc_fail = hx.main(["gate"])
+        self.assertEqual(rc_fail, 1)
+        self.assertNotIn("bun run test:e2e --", buf_fail.getvalue())
 
     def test_hx_gate_runs_fast_static_checks_in_parallel_and_heavy_suites_serially(self):
         import threading

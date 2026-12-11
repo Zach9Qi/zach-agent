@@ -158,6 +158,49 @@ describe("ChatWorkspace 上下文占用 Popover、压缩分界线与压缩运行
     expect(
       screen.getByText("docs/architecture/adr/0025-context-management-and-compaction.md"),
     ).toBeInTheDocument();
+    expect(screen.queryByText(/费用：/)).toBeNull();
+  });
+
+  it("CompactionDivider 在存在 costMicroUsd 时展示摘要费用并同步计入 SessionMetricsBar", async () => {
+    const user = userEvent.setup();
+
+    render(
+      <ChatWorkspace
+        isDesktop
+        onOpenSettings={vi.fn()}
+        runtime={{ status: readyStatus, loading: false, error: null }}
+        conversation={{
+          messages: [
+            { id: "u1", role: "user", content: "第一轮提问", createdAtMs: 1_700_000_000_000 },
+            {
+              id: "a1",
+              role: "assistant",
+              content: "第一轮回答",
+              createdAtMs: 1_700_000_001_000,
+              status: "completed",
+            },
+          ],
+          draft: "",
+          isStreaming: false,
+          error: null,
+          onDraftChange: vi.fn(),
+          onSend: vi.fn(),
+          onStop: vi.fn(),
+        }}
+        compaction={{
+          items: [makeCompaction({ id: "cmp-billed", costMicroUsd: 12_000 })],
+        }}
+      />,
+    );
+
+    const sessionBar = screen.getByRole("region", { name: "会话统计" });
+    expect(sessionBar.querySelector("[data-session-cost]")).toHaveTextContent("费用 $0.012");
+
+    const toggle = screen.getByRole("button", { name: /已压缩上下文.*48\.2k.*11\.4k.*手动/ });
+    await user.click(toggle);
+    const dividerCost = document.querySelector("[data-compaction-cost]") as HTMLElement;
+    expect(dividerCost).toHaveTextContent("费用：$0.012");
+    expect(dividerCost).toHaveAttribute("title", "摘要请求费用 $0.012");
   });
 
   it("手动压缩态切换停止按钮并支持 Escape 取消；流内超窗压缩显示应急阶段文案", async () => {

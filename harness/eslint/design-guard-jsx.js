@@ -1,14 +1,30 @@
-// design-guard JSX 结构扩展（H-036 / H-043）：
+// design-guard JSX 结构扩展（H-036 / H-043 / H-060）：
 // 1) H-036：禁止在 bg-surface-sidebar 表面子树内直接使用 bg-danger-soft（除非经不透明表面隔断）；
-// 2) H-043：挂 data-tauri-drag-region 的非交互容器内，非交互后代元素须同样挂 data-tauri-drag-region 或位于 pointer-events-none 子树内。
+// 2) H-060：禁止在 bg-surface-sidebar 或 bg-terminal-bg 表面子树内同时使用 bg-accent-soft 与 text-accent（除非经 bg-surface-canvas / bg-surface-raised 隔断）；
+// 3) H-043：挂 data-tauri-drag-region 的非交互容器内，非交互后代元素须同样挂 data-tauri-drag-region 或位于 pointer-events-none 子树内。
 
 /** @typedef {{ type: string, [key: string]: any }} AnyNode */
 /** @typedef {{ elements: AnyNode[], hasNonElementOutput: boolean }} RenderInspect */
+
+const SIDEBAR_SURFACES = new Set(["bg-surface-sidebar"]);
 
 const OPAQUE_NON_SIDEBAR_SURFACES = new Set([
   "bg-surface-canvas",
   "bg-surface-raised",
   "bg-surface-subtle",
+]);
+
+const DARK_ACCENT_SOFT_SURFACES = new Set(["bg-surface-sidebar", "bg-terminal-bg"]);
+
+const OPAQUE_ACCENT_SOFT_SAFE_SURFACES = new Set([
+  "bg-surface-canvas",
+  "bg-surface-raised",
+]);
+
+const OPAQUE_ACCENT_TEXT_SELF_SURFACES = new Set([
+  "bg-surface-canvas",
+  "bg-surface-raised",
+  "bg-accent-tint",
 ]);
 
 const INTERACTIVE_HTML_TAGS = new Set([
@@ -314,11 +330,35 @@ export function createJsxStructureChecks({ parseClass, report }) {
   /** @type {Map<string, string[]>} */
   const constUnconditionalStrings = new Map();
 
+  function hasUnconditionalClass(/** @type {AnyNode} */ opening, /** @type {Set<string>} */ classSet) {
+    return getElementClassTokens(opening, constUnconditionalStrings, true).some((tok) => {
+      const parsed = parseClass(tok);
+      return !parsed.hasVariant && !parsed.hasModifier && classSet.has(parsed.base);
+    });
+  }
+
   function hasUnconditionalPointerEventsNone(/** @type {AnyNode} */ opening) {
     return getElementClassTokens(opening, constUnconditionalStrings, true).some((tok) => {
       const parsed = parseClass(tok);
       return parsed.base === "pointer-events-none" && !parsed.hasVariant;
     });
+  }
+
+  function findDangerousSurface(
+    /** @type {string[]} */ selfTokens,
+    /** @type {AnyNode[]} */ ancestors,
+    /** @type {Set<string>} */ targetSurfaces,
+    /** @type {Set<string>} */ opaqueBreakSurfaces,
+  ) {
+    const selfHit = selfTokens.find((tok) => targetSurfaces.has(parseClass(tok).base));
+    if (selfHit) return parseClass(selfHit).base;
+    for (const anc of ancestors) {
+      const ancTokens = getElementClassTokens(anc.openingElement, constAllStrings, false);
+      const ancHit = ancTokens.find((tok) => targetSurfaces.has(parseClass(tok).base));
+      if (ancHit) return parseClass(ancHit).base;
+      if (hasUnconditionalClass(anc.openingElement, opaqueBreakSurfaces)) return null;
+    }
+    return null;
   }
 
   return {
@@ -344,21 +384,56 @@ export function createJsxStructureChecks({ parseClass, report }) {
       const selfTokens = getElementClassTokens(opening, constAllStrings, false);
       const dangerToken = selfTokens.find((tok) => parseClass(tok).base === "bg-danger-soft");
       if (dangerToken) {
-        const selfHasSidebar = selfTokens.some((tok) => parseClass(tok).base === "bg-surface-sidebar");
-        if (selfHasSidebar) {
+        const sidebarSurface = findDangerousSurface(
+          selfTokens,
+          ancestors,
+          SIDEBAR_SURFACES,
+          OPAQUE_NON_SIDEBAR_SURFACES,
+        );
+        if (sidebarSurface) {
           report(opening, "sidebarDangerSoft", { token: dangerToken });
-        } else {
-          for (const anc of ancestors) {
-            const ancTokens = getElementClassTokens(anc.openingElement, constAllStrings, false);
-            if (ancTokens.some((tok) => parseClass(tok).base === "bg-surface-sidebar")) {
-              report(opening, "sidebarDangerSoft", { token: dangerToken });
-              break;
+        }
+      }
+
+      // ---- H-060：bg-surface-sidebar / bg-terminal-bg 子树内禁止同时使用 bg-accent-soft 与 text-accent ----
+      const softToken = selfTokens.find((tok) => parseClass(tok).base === "bg-accent-soft");
+      const accentTextToken = selfTokens.find((tok) => parseClass(tok).base === "text-accent");
+      if (softToken && accentTextToken) {
+        const darkSurface = findDangerousSurface(
+          selfTokens,
+          ancestors,
+          DARK_ACCENT_SOFT_SURFACES,
+          OPAQUE_ACCENT_SOFT_SAFE_SURFACES,
+        );
+        if (darkSurface) {
+          report(opening, "darkSurfaceAccentSoft", {
+            surface: darkSurface,
+            softToken,
+            accentToken: accentTextToken,
+          });
+        }
+      } else if (accentTextToken && !hasUnconditionalClass(opening, OPAQUE_ACCENT_TEXT_SELF_SURFACES)) {
+        /** @type {string | null} */
+        let inheritedSoftToken = null;
+        for (const anc of ancestors) {
+          const ancTokens = getElementClassTokens(anc.openingElement, constAllStrings, false);
+          if (!inheritedSoftToken) {
+            inheritedSoftToken = ancTokens.find((tok) => parseClass(tok).base === "bg-accent-soft") ?? null;
+          }
+          const ancSurface = ancTokens.find((tok) => DARK_ACCENT_SOFT_SURFACES.has(parseClass(tok).base));
+          if (ancSurface) {
+            if (inheritedSoftToken) {
+              report(opening, "darkSurfaceAccentSoft", {
+                surface: parseClass(ancSurface).base,
+                softToken: inheritedSoftToken,
+                accentToken: accentTextToken,
+              });
             }
-            const breaksSurface = ancTokens.some((tok) => {
-              const p = parseClass(tok);
-              return !p.hasVariant && !p.hasModifier && OPAQUE_NON_SIDEBAR_SURFACES.has(p.base);
-            });
-            if (breaksSurface) break;
+            break;
+          }
+          const ancHasSoft = ancTokens.some((tok) => parseClass(tok).base === "bg-accent-soft");
+          if (!ancHasSoft && hasUnconditionalClass(anc.openingElement, OPAQUE_ACCENT_TEXT_SELF_SURFACES)) {
+            break;
           }
         }
       }

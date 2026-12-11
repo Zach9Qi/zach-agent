@@ -1,5 +1,7 @@
-import { Clock, Database, Gauge } from "lucide-react";
+import { CircleDollarSign, Clock, Database, Gauge } from "lucide-react";
 import { Fragment, type ReactNode } from "react";
+
+import { formatMicroUsdCost } from "@/shared/model-metadata";
 
 import {
   ContextStatusPopover,
@@ -9,6 +11,7 @@ import { formatCompactRate } from "../timeline/step-format";
 
 import { formatCacheHitRate, formatCacheHitTitle } from "./cache-stats";
 import {
+  formatSessionCostTitle,
   formatSessionDuration,
   formatSessionDurationTitle,
   formatSessionRateTitle,
@@ -89,6 +92,32 @@ export function SessionMetricsBar({ metrics, context }: SessionMetricsBarProps) 
         </span>
       ),
     });
+  }
+
+  if (metrics?.cost) {
+    const formattedCost = formatMicroUsdCost(metrics.cost.totalMicroUsd);
+    if (formattedCost !== null) {
+      items.push({
+        key: "cost",
+        node: (
+          <span
+            data-session-cost
+            title={formatSessionCostTitle(metrics.cost)}
+            className="inline-flex items-center gap-1"
+          >
+            <CircleDollarSign
+              size={12}
+              strokeWidth={1.6}
+              aria-hidden
+              className="shrink-0 text-fg-secondary"
+            />
+            <span>
+              费用 <span className="font-medium text-fg">{formattedCost}</span>
+            </span>
+          </span>
+        ),
+      });
+    }
   }
 
   if (context) {

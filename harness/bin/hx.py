@@ -287,6 +287,14 @@ def cmd_gate(args) -> int:
         print("[gate] 失败：" + ", ".join(failed), flush=True)
         return 1
     print("[gate] 全部通过", flush=True)
+    if not args.fast:
+        e2e_specs = ci_scope.recommended_e2e_specs(paths)
+        if e2e_specs:
+            print(
+                "[gate] 提醒：本次变更涉及浏览器几何/时间轴/滚动容器，推 PR 前请运行定向 E2E："
+                f"bun run test:e2e -- {' '.join(e2e_specs)}",
+                flush=True,
+            )
     return 0
 
 

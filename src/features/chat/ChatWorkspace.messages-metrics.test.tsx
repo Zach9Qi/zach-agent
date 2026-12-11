@@ -400,5 +400,111 @@ describe("ChatWorkspace 消息时间戳、复制、回退与会话统计信息�
       "title",
       "本会话缓存命中 74%：缓存读 740 / 上行 1,000（统计 1 步）",
     );
+    expect(fullBar.querySelector("[data-session-cost]")).toBeNull();
+  });
+
+  it("SessionMetricsBar 按需渲染会话费用：区分 $0 免费与未知省略，混合未定价 tooltip 标明统计范围", () => {
+    const { rerender } = renderWorkspace({
+      messages: [
+        { id: "u1", role: "user", content: "免费模型" },
+        {
+          id: "a1",
+          role: "assistant",
+          content: "ok",
+          status: "completed",
+          steps: [
+            {
+              id: "s-free:0",
+              stepIndex: 0,
+              status: "completed",
+              durationMs: 200,
+              costMicroUsd: 0,
+              stopReason: { kind: "end_turn" },
+              toolCalls: [],
+            },
+          ],
+        },
+      ],
+    });
+
+    const freeBar = screen.getByRole("region", { name: "会话统计" });
+    expect(freeBar.querySelector("[data-session-cost]")).toHaveTextContent("费用 $0");
+    expect(freeBar.querySelector("[data-session-cost]")).toHaveAttribute(
+      "title",
+      "本会话累计费用 $0（统计 1 步）",
+    );
+
+    rerender(
+      <ChatWorkspace
+        isDesktop={true}
+        onOpenSettings={vi.fn()}
+        runtime={{ status: readyStatus, loading: false, error: null }}
+        conversation={{
+          messages: [
+            { id: "u1", role: "user", content: "混合费用" },
+            {
+              id: "a1",
+              role: "assistant",
+              content: "done",
+              status: "completed",
+              steps: [
+                {
+                  id: "s-mix:0",
+                  stepIndex: 0,
+                  status: "completed",
+                  durationMs: 300,
+                  costMicroUsd: 700,
+                  stopReason: { kind: "tool_use" },
+                  usage: { inputTokens: 100, outputTokens: 20 },
+                  toolCalls: [],
+                },
+                {
+                  id: "s-mix:1",
+                  stepIndex: 1,
+                  status: "completed",
+                  durationMs: 200,
+                  stopReason: { kind: "end_turn" },
+                  usage: { inputTokens: 50, outputTokens: 10 },
+                  toolCalls: [],
+                },
+              ],
+            },
+          ],
+          draft: "",
+          isStreaming: false,
+          error: null,
+          onDraftChange: vi.fn(),
+          onSend: vi.fn(),
+          onStop: vi.fn(),
+        }}
+        compaction={{
+          items: [
+            {
+              id: "cmp-cost",
+              sessionId: "sess-1",
+              anchorTurnSeq: 0,
+              sourceMaxSeq: 1,
+              firstKeptSeq: 2,
+              summaryText: "摘要",
+              triggerKind: "manual",
+              tokensBefore: 1000,
+              tokensAfter: 200,
+              costMicroUsd: 550,
+              readFiles: [],
+              modifiedFiles: [],
+              createdAtMs: 1_700_000_002_000,
+            },
+          ],
+        }}
+      />,
+    );
+
+    const mixBar = screen.getByRole("region", { name: "会话统计" });
+    const costNode = mixBar.querySelector("[data-session-cost]") as HTMLElement;
+    expect(costNode).toHaveTextContent("费用 $0.001");
+    expect(costNode).toHaveAttribute(
+      "title",
+      "本会话累计费用 $0.00125（仅统计已定价步骤：已统计 1 步 与 1 次压缩，另有 1 步未定价）",
+    );
   });
 });
