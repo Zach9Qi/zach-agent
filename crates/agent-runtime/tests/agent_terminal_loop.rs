@@ -6,21 +6,21 @@ use std::path::Path;
 use std::sync::Arc;
 use std::time::Duration;
 
-use agent_core::{RiskLevel, ToolCallContext, ToolHookDecision};
+use agent_core::{CancelSource, RiskLevel, ToolCallContext, ToolHookDecision, ToolProgress};
 use agent_runtime::{
     ApprovalDecisionDto, ApprovalRiskLevelDto, BuiltinToolDefaultsDto, BuiltinToolPolicyActionDto,
     ChatRuntime, ChatStreamEvent, CustomConnectionDto, IpcErrorCode, PersistentPolicyConfig,
     ProtocolKindDto, ProviderPresetIdDto, ResolveApprovalInput, RewindSessionInput,
-    RunFinishedOutcomeDto, SaveProviderProfileInput, SendMessageInput, SessionApprovalHook,
-    TerminalCreateInput, TerminalRoleDto, ToolResultContentDto,
-    build_workspace_tools_and_engine_with_runtime_services,
+    RunFinishedOutcomeDto, SaveProviderProfileInput, SaveSecurityPolicyInput, SendMessageInput,
+    SessionApprovalHook, TerminalCreateInput, TerminalRoleDto, ToolResultContentDto,
+    WorkspaceRuntimeServices, build_workspace_tools_and_engine_with_runtime_services,
 };
 use serde_json::json;
 use terminal_pty::{
-    CreateSessionOptions, ResolvedShell, SanitizerConfig, ShellKind, ShellPreference, TerminalRole,
-    resolve_host_shell,
+    CommandState, CreateSessionOptions, CwdTrust, ResolvedShell, SanitizerConfig, ShellKind,
+    ShellPreference, TerminalRole, resolve_host_shell,
 };
-use tool_terminal::{TERMINAL_TOOL_NAME, parse_running_terminal_id};
+use tool_terminal::{ApprovedOmittedCwdStore, TERMINAL_TOOL_NAME, parse_running_terminal_id};
 
 use crate::common::http_mock::{
     anthropic_sse_text, anthropic_sse_tool_use, capture_channel, spawn_sse_server,
@@ -101,8 +101,10 @@ async fn persistent_cwd_cd_outside_escalates_high_and_cd_secrets_denies() {
         &[],
         &[],
         Some(&shell),
-        None,
-        Some(Arc::clone(&pty)),
+        WorkspaceRuntimeServices {
+            pty_manager: Some(Arc::clone(&pty)),
+            ..WorkspaceRuntimeServices::default()
+        },
     )
     .expect("装配工作区工具失败");
 
@@ -505,20 +507,27 @@ async fn cancel_run_cancels_in_flight_pty_terminal_exec() {
         .await
         .expect("发起对话失败");
 
-    // 等待 ToolTerminalBound 出现表明命令已派发入 PTY
+    // 等待 ToolTerminalBound 出现表明命令已派发入 PTY，并捕获 bound terminal_id
     let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+    let mut bound_tid: Option<String> = None;
     while tokio::time::Instant::now() < deadline {
-        let bound = stream.snapshot().iter().any(|env| {
-            matches!(
-                &env.event,
-                ChatStreamEvent::ToolTerminalBound { tool_use_id, .. } if tool_use_id == "tu_cancel_pty"
-            )
-        });
-        if bound {
+        bound_tid = stream
+            .snapshot()
+            .into_iter()
+            .find_map(|env| match env.event {
+                ChatStreamEvent::ToolTerminalBound {
+                    tool_use_id,
+                    terminal_id,
+                    ..
+                } if tool_use_id == "tu_cancel_pty" => Some(terminal_id),
+                _ => None,
+            });
+        if bound_tid.is_some() {
             break;
         }
         tokio::time::sleep(Duration::from_millis(50)).await;
     }
+    let bound_tid = bound_tid.expect("取消前必须收到 ToolTerminalBound 事件");
 
     let cancel_ack = runtime
         .cancel_run(agent_runtime::CancelRunInput {
@@ -537,5 +546,478 @@ async fn cancel_run_cancels_in_flight_pty_terminal_exec() {
             _ => None,
         });
     assert_eq!(outcome, Some(RunFinishedOutcomeDto::Cancelled));
+
+    // 验证取消路径通过 RAII 守卫确实向 PTY 发送了 Ctrl+C 并干净恢复为 CommandState::Idle
+    let idle_deadline = tokio::time::Instant::now() + Duration::from_secs(6);
+    loop {
+        let meta = runtime
+            .pty_manager()
+            .get_session_meta(&bound_tid)
+            .expect("取消后托管 PTY 应保持存活");
+        if matches!(meta.command_state, CommandState::Idle) {
+            break;
+        }
+        assert!(
+            tokio::time::Instant::now() < idle_deadline,
+            "cancel_run 后 PTY 必须恢复 Idle，当前状态={:?}",
+            meta.command_state
+        );
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    runtime.shutdown_terminals();
+}
+
+#[tokio::test]
+async fn omitted_cwd_toctou_background_pty_finishing_outside_is_blocked_at_execute() {
+    let tmp = TempDir::created("agent-term", "toctou-bg", Some("config"));
+    let ws = tmp.workspace("ws");
+    let ws_canon = canonical_str(&ws);
+    let shell = host_shell();
+    let pty = Arc::new(terminal_pty::PtyManager::new());
+    let approved_cwds = Arc::new(ApprovedOmittedCwdStore::new());
+    let policy = PersistentPolicyConfig::default();
+
+    let (tools, engine) = build_workspace_tools_and_engine_with_runtime_services(
+        &ws_canon,
+        &policy,
+        &[],
+        &[],
+        Some(&shell),
+        WorkspaceRuntimeServices {
+            pty_manager: Some(Arc::clone(&pty)),
+            approved_omitted_cwds: Some(Arc::clone(&approved_cwds)),
+            ..WorkspaceRuntimeServices::default()
+        },
+    )
+    .expect("装配工作区工具失败");
+    let exec_tool = tools
+        .into_iter()
+        .find(|t| t.definition().name == TERMINAL_TOOL_NAME)
+        .expect("应装配 terminal_exec");
+
+    let store = Arc::new(agent_runtime::SessionApprovalStore::new());
+    let hook = SessionApprovalHook::new(
+        "sess_toctou_a".into(),
+        ws_canon,
+        Arc::clone(&engine),
+        store,
+        Some(shell.kind),
+    )
+    .with_pty(Arc::clone(&pty))
+    .with_approved_omitted_cwds(Arc::clone(&approved_cwds));
+
+    // 1. 启动后台命令：短暂 sleep 后切出工作区到父目录（此时处于 Running）
+    let move_cmd = match shell.kind {
+        ShellKind::Pwsh | ShellKind::WindowsPowerShell => {
+            "Start-Sleep -Milliseconds 600; Set-Location .."
+        }
+        _ => "sleep 0.6 && cd ..",
+    };
+    let cancel = CancelSource::new();
+    let bg_out = exec_tool
+        .execute(
+            ToolCallContext {
+                session_id: "sess_toctou_a".into(),
+                step_index: 0,
+                tool_use_id: "tu_bg_cd".into(),
+                tool_name: TERMINAL_TOOL_NAME.into(),
+                arguments: json!({ "command": move_cmd, "background": true }),
+            },
+            cancel.token(),
+            ToolProgress::noop(),
+        )
+        .await
+        .expect("后台启动不应失败");
+    let tid = parse_running_terminal_id(&match &bg_out.content[0] {
+        agent_core::ToolResultContent::Text(t) => t.clone(),
+        _ => panic!("期望文本输出"),
+    })
+    .expect("应返回 running: terminal_id")
+    .to_owned();
+
+    // 2. 在后台 PTY 仍为 Running 时评估省略 cwd 的新调用：before_tool 跳过忙碌终端返回 Allow（未登记区外凭证）
+    let toctou_call = ToolCallContext {
+        session_id: "sess_toctou_a".into(),
+        step_index: 1,
+        tool_use_id: "tu_toctou_exec".into(),
+        tool_name: TERMINAL_TOOL_NAME.into(),
+        arguments: json!({ "command": "echo SHOULD_NOT_RUN_OUTSIDE" }),
+    };
+    assert_eq!(
+        hook.evaluate_decision(&toctou_call),
+        ToolHookDecision::Allow,
+        "忙碌期间省略 cwd 评估默认 Allow 且不写区外凭证"
+    );
+
+    // 3. 等待该 PTY 完成 cd .. 并回到工作区外 Idle
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(8);
+    loop {
+        let meta = pty.get_session_meta(&tid).unwrap();
+        if matches!(meta.command_state, CommandState::Idle)
+            && meta.cwd_trust == CwdTrust::Verified
+            && !workspace_sandbox::paths_equivalent(&meta.cwd, &ws)
+        {
+            break;
+        }
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "等待后台 PTY 切出工作区并回到 Idle 超时：{meta:?}"
+        );
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+
+    // 4. 执行期复用该区外 PTY 时缺少一次性审批凭证，必须硬拒绝
+    let exec_out = exec_tool
+        .execute(toctou_call, cancel.token(), ToolProgress::noop())
+        .await
+        .expect("应返回业务错误而非运行时崩溃");
+    assert!(
+        exec_out.is_error,
+        "未核准的区外持久 PTY 复用必须被执行期拒绝"
+    );
+    let err_text = match &exec_out.content[0] {
+        agent_core::ToolResultContent::Text(t) => t.as_str(),
+        _ => "",
+    };
+    assert!(
+        err_text.contains("未经本次审批核准"),
+        "拒绝文案应明确指出未经审批核准：{err_text}"
+    );
+    pty.shutdown_all();
+}
+
+#[tokio::test]
+async fn resolve_approval_once_rejects_pty_moving_outside_while_pending() {
+    let shell = host_shell();
+    let (base_url, _reqs) = spawn_sse_server(vec![
+        anthropic_sse_tool_use(
+            "tu_once_1",
+            "terminal_exec",
+            json!({ "command": "echo init" }),
+        ),
+        anthropic_sse_tool_use(
+            "tu_once_2",
+            "terminal_exec",
+            json!({ "command": "echo after_move" }),
+        ),
+        anthropic_sse_text("已处理"),
+    ])
+    .await;
+
+    let (tmp, runtime) = make_configured_runtime("toctou-once", base_url).await;
+    let ws = tmp.workspace("ws");
+    // 将 terminal_exec 设为 Ask，使工作区内调用进入 Medium 审批挂起态
+    runtime
+        .save_security_policy(SaveSecurityPolicyInput {
+            builtin_defaults: BuiltinToolDefaultsDto {
+                terminal_exec: BuiltinToolPolicyActionDto::Ask,
+                ..BuiltinToolDefaultsDto::default()
+            },
+            denied_path_patterns: agent_runtime::DEFAULT_DENIED_PATH_PATTERNS
+                .iter()
+                .map(|s| (*s).to_owned())
+                .collect(),
+            custom_rules: Vec::new(),
+        })
+        .await
+        .expect("保存安全策略失败");
+
+    let (ch, stream) = capture_channel(None);
+    let ack = runtime
+        .send_message(
+            SendMessageInput {
+                session_id: None,
+                content: "两步命令".into(),
+                workspace_root: Some(ws.to_string_lossy().into_owned()),
+            },
+            ch,
+        )
+        .await
+        .expect("发起对话失败");
+
+    // 1. 等待第一步审批并放行，以建立工作区内持久 Agent PTY
+    let deadline1 = tokio::time::Instant::now() + Duration::from_secs(10);
+    while tokio::time::Instant::now() < deadline1 {
+        let seen = stream.snapshot().iter().any(|env| {
+            matches!(
+                &env.event,
+                ChatStreamEvent::ApprovalRequested { tool_use_id, .. } if tool_use_id == "tu_once_1"
+            )
+        });
+        if seen {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(30)).await;
+    }
+    let ack1 = runtime
+        .resolve_approval(ResolveApprovalInput {
+            session_id: ack.session_id.clone(),
+            run_id: ack.run_id.clone(),
+            tool_use_id: "tu_once_1".into(),
+            decision: ApprovalDecisionDto::Once,
+            reason: None,
+        })
+        .expect("第一步 Once 应成功");
+    assert!(ack1.resolved);
+
+    // 2. 等待第二步审批（此时为工作区内 Medium 风险）
+    let deadline2 = tokio::time::Instant::now() + Duration::from_secs(10);
+    let mut risk2 = None;
+    while tokio::time::Instant::now() < deadline2 {
+        risk2 = stream
+            .snapshot()
+            .into_iter()
+            .find_map(|env| match env.event {
+                ChatStreamEvent::ApprovalRequested {
+                    tool_use_id,
+                    risk_level,
+                    ..
+                } if tool_use_id == "tu_once_2" => Some(risk_level),
+                _ => None,
+            });
+        if risk2.is_some() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(30)).await;
+    }
+    assert_eq!(risk2, Some(ApprovalRiskLevelDto::Medium));
+
+    // 3. 挂起期间将持久 Agent PTY 切至工作区外（模拟并发/后台目录漂移）
+    let idle_meta = runtime
+        .pty_manager()
+        .find_idle_agent_session(&ack.session_id, Some(shell.kind))
+        .expect("应存在已创建的空闲 Agent PTY");
+    let cd_out = runtime
+        .pty_manager()
+        .run_agent_command(
+            &idle_meta.terminal_id,
+            match shell.kind {
+                ShellKind::Pwsh | ShellKind::WindowsPowerShell => "Set-Location ..",
+                _ => "cd ..",
+            },
+            Duration::from_secs(8),
+            CancelSource::new().token(),
+            None,
+        )
+        .await
+        .expect("切至父目录失败");
+    assert!(matches!(
+        cd_out,
+        terminal_pty::AgentCommandOutcome::Completed { exit_code: 0, .. }
+    ));
+
+    // 4. 此时点击 Once 必须因二次投影升格高风险而被拒绝，不得解锁挂起槽位
+    let once_err = runtime
+        .resolve_approval(ResolveApprovalInput {
+            session_id: ack.session_id.clone(),
+            run_id: ack.run_id.clone(),
+            tool_use_id: "tu_once_2".into(),
+            decision: ApprovalDecisionDto::Once,
+            reason: None,
+        })
+        .expect_err("等待审批期间 PTY 漂移至工作区外后，Once 必须返回 InvalidInput");
+    assert_eq!(once_err.code, IpcErrorCode::InvalidInput);
+
+    // 5. 拒绝以正常收尾本轮
+    let deny_ack = runtime
+        .resolve_approval(ResolveApprovalInput {
+            session_id: ack.session_id.clone(),
+            run_id: ack.run_id.clone(),
+            tool_use_id: "tu_once_2".into(),
+            decision: ApprovalDecisionDto::Deny,
+            reason: Some("目录漂移后拒绝".into()),
+        })
+        .expect("Deny 应成功");
+    assert!(deny_ack.resolved);
+
+    stream.wait_finished().await;
+    runtime.shutdown_terminals();
+}
+
+#[tokio::test]
+async fn untrusted_alternate_screen_escalates_high_preserves_deny_and_rejects_always() {
+    let shell = host_shell();
+    let enter_alt = match shell.kind {
+        ShellKind::Pwsh | ShellKind::WindowsPowerShell => {
+            r#"[Console]::Write("$([char]27)[?1049h")"#
+        }
+        _ => "printf '\\033[?1049h'",
+    };
+
+    // Part A: 验证 SessionApprovalHook 升格 High 且保留 Deny 优先级
+    let tmp = TempDir::created("agent-term", "alt-screen-hook", Some("config"));
+    let ws = tmp.workspace("ws");
+    let ws_canon = canonical_str(&ws);
+    let pty = Arc::new(terminal_pty::PtyManager::new());
+    let policy = PersistentPolicyConfig::default();
+    let (_tools, engine) = build_workspace_tools_and_engine_with_runtime_services(
+        &ws_canon,
+        &policy,
+        &[],
+        &[],
+        Some(&shell),
+        WorkspaceRuntimeServices {
+            pty_manager: Some(Arc::clone(&pty)),
+            ..WorkspaceRuntimeServices::default()
+        },
+    )
+    .expect("装配失败");
+    let hook = SessionApprovalHook::new(
+        "sess_alt".into(),
+        ws_canon,
+        engine,
+        Arc::new(agent_runtime::SessionApprovalStore::new()),
+        Some(shell.kind),
+    )
+    .with_pty(Arc::clone(&pty));
+
+    let alt_meta = pty
+        .create_session(CreateSessionOptions {
+            session_id: Some("sess_alt".into()),
+            role: TerminalRole::Agent,
+            shell: shell.clone(),
+            cwd: ws.clone(),
+            cols: Some(100),
+            rows: Some(30),
+            base_env: None,
+            sanitizer: SanitizerConfig::default(),
+        })
+        .expect("创建 Agent PTY 失败");
+    let entered = pty
+        .run_agent_command(
+            &alt_meta.terminal_id,
+            enter_alt,
+            Duration::from_secs(8),
+            CancelSource::new().token(),
+            None,
+        )
+        .await
+        .expect("进入 alt screen 失败");
+    assert!(matches!(
+        entered,
+        terminal_pty::AgentCommandOutcome::Completed { exit_code: 0, .. }
+    ));
+    let after = pty.get_session_meta(&alt_meta.terminal_id).unwrap();
+    assert!(
+        after.alternate_screen && after.cwd_trust == CwdTrust::Untrusted,
+        "前置状态须为 alternate_screen=true & cwd_trust=Untrusted：{after:?}"
+    );
+
+    // 普通命令即便 terminal_exec 默认 Allow 也必须升格 High 审批
+    let normal_decision = hook.evaluate_decision(&ToolCallContext {
+        session_id: "sess_alt".into(),
+        step_index: 0,
+        tool_use_id: "tu_alt_normal".into(),
+        tool_name: TERMINAL_TOOL_NAME.into(),
+        arguments: json!({ "command": "echo hi" }),
+    });
+    assert!(
+        matches!(
+            normal_decision,
+            ToolHookDecision::RequireApproval {
+                risk_level: RiskLevel::High,
+                ..
+            }
+        ),
+        "备用屏幕 + Untrusted 必须升格 RequireApproval(High)，实际：{normal_decision:?}"
+    );
+
+    // 命中高危基线 / Deny 的命令绝不可被降格为 RequireApproval（Deny 优先级保留）
+    let deny_decision = hook.evaluate_decision(&ToolCallContext {
+        session_id: "sess_alt".into(),
+        step_index: 1,
+        tool_use_id: "tu_alt_deny".into(),
+        tool_name: TERMINAL_TOOL_NAME.into(),
+        arguments: json!({ "command": "rm -rf /" }),
+    });
+    assert!(
+        matches!(deny_decision, ToolHookDecision::Deny { .. }),
+        "命中高危基线必须保持 Deny 优先级，实际：{deny_decision:?}"
+    );
+    pty.shutdown_all();
+}
+
+#[tokio::test]
+async fn untrusted_alternate_screen_end_to_end_rejects_always() {
+    let shell = host_shell();
+    let enter_alt = match shell.kind {
+        ShellKind::Pwsh | ShellKind::WindowsPowerShell => {
+            r#"[Console]::Write("$([char]27)[?1049h")"#
+        }
+        _ => "printf '\\033[?1049h'",
+    };
+
+    let (base_url, _reqs) = spawn_sse_server(vec![
+        anthropic_sse_tool_use(
+            "tu_enter_alt",
+            "terminal_exec",
+            json!({ "command": enter_alt }),
+        ),
+        anthropic_sse_tool_use(
+            "tu_after_alt",
+            "terminal_exec",
+            json!({ "command": "echo hi" }),
+        ),
+        anthropic_sse_text("完成"),
+    ])
+    .await;
+    let (tmp2, runtime) = make_configured_runtime("alt-screen-always", base_url).await;
+    let ws2 = tmp2.workspace("ws");
+    let (ch, stream) = capture_channel(None);
+    let ack = runtime
+        .send_message(
+            SendMessageInput {
+                session_id: None,
+                content: "触发备用屏幕后执行".into(),
+                workspace_root: Some(ws2.to_string_lossy().into_owned()),
+            },
+            ch,
+        )
+        .await
+        .expect("发起对话失败");
+
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(15);
+    let mut seen_risk = None;
+    while tokio::time::Instant::now() < deadline {
+        seen_risk = stream
+            .snapshot()
+            .into_iter()
+            .find_map(|env| match env.event {
+                ChatStreamEvent::ApprovalRequested {
+                    tool_use_id,
+                    risk_level,
+                    ..
+                } if tool_use_id == "tu_after_alt" => Some(risk_level),
+                _ => None,
+            });
+        if seen_risk.is_some() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    assert_eq!(seen_risk, Some(ApprovalRiskLevelDto::High));
+
+    let always_err = runtime
+        .resolve_approval(ResolveApprovalInput {
+            session_id: ack.session_id.clone(),
+            run_id: ack.run_id.clone(),
+            tool_use_id: "tu_after_alt".into(),
+            decision: ApprovalDecisionDto::Always,
+            reason: None,
+        })
+        .expect_err("untrusted_alternate_screen 升格 High 后必须拒绝 Always");
+    assert_eq!(always_err.code, IpcErrorCode::InvalidInput);
+
+    let deny_ack = runtime
+        .resolve_approval(ResolveApprovalInput {
+            session_id: ack.session_id.clone(),
+            run_id: ack.run_id.clone(),
+            tool_use_id: "tu_after_alt".into(),
+            decision: ApprovalDecisionDto::Deny,
+            reason: Some("拒绝测试".into()),
+        })
+        .expect("Deny 应成功");
+    assert!(deny_ack.resolved);
+    stream.wait_finished().await;
     runtime.shutdown_terminals();
 }

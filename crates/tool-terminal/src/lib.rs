@@ -9,6 +9,7 @@
 //! - 显式 RAII `ProcessTreeGuard` 兼容 `AgentRuntime` `race_cancel` 立即 Drop，正常路径 `disarm()` 防 PID 复用误杀；
 //! - 执行期复用 `command-guard` 的 `CommandAnalyzer` 与 `workspace-sandbox` 的 `WorkspacePathValidator` 纵深防御。
 
+mod approved_cwd;
 mod aux_tools;
 mod clixml;
 pub mod config;
@@ -34,6 +35,7 @@ use serde_json::{Value, json};
 use terminal_pty::PtyManager;
 use workspace_sandbox::WorkspacePathValidator;
 
+pub use approved_cwd::{ApprovedOmittedCwd, ApprovedOmittedCwdStore};
 pub use aux_tools::{
     TOOL_TERMINAL_INTERRUPT, TOOL_TERMINAL_LIST, TOOL_TERMINAL_READ, TOOL_TERMINAL_READ_USER,
     TerminalInterruptTool, TerminalListTool, TerminalReadTool, TerminalReadUserTool,
@@ -88,6 +90,7 @@ pub struct TerminalTool {
     path_validator: WorkspacePathValidator,
     command_analyzer: CommandAnalyzer,
     pty_manager: Option<Arc<PtyManager>>,
+    approved_omitted_cwds: Option<Arc<ApprovedOmittedCwdStore>>,
 }
 
 #[derive(Debug)]
@@ -136,7 +139,16 @@ impl TerminalTool {
             path_validator,
             command_analyzer,
             pty_manager,
+            approved_omitted_cwds: None,
         })
+    }
+
+    /// 绑定运行期省略 `cwd` 审批凭证表：当复用 `cwd_trust == Verified` 且位于工作区外的持久 PTY 时，
+    /// 强制核对与本次 `(session_id, tool_use_id)` 匹配的一次性核准凭证，封堵 TOCTOU 窗口。
+    #[must_use]
+    pub fn with_approved_omitted_cwds(mut self, store: Arc<ApprovedOmittedCwdStore>) -> Self {
+        self.approved_omitted_cwds = Some(store);
+        self
     }
 
     /// 返回规范化后的主工作区根目录路径。
@@ -209,6 +221,7 @@ impl TerminalTool {
                 pty,
                 &self.path_validator,
                 &self.config,
+                self.approved_omitted_cwds.as_deref(),
                 &call,
                 &parsed,
                 cancel,

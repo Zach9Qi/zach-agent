@@ -9,7 +9,9 @@ use agent_core::{
     effective_output_tokens, resolve_effective_context_window,
 };
 
-use crate::approval::build_workspace_tools_and_engine_with_runtime_services;
+use crate::approval::{
+    WorkspaceRuntimeServices, build_workspace_tools_and_engine_with_runtime_services,
+};
 use crate::dto::{
     ContextStatusDto, IpcError, ProtocolKindDto, SessionDetailDto, TerminalShellPreferenceDto,
     to_ipc_error,
@@ -178,8 +180,10 @@ impl ChatRuntime {
                 self.approvals.extra_policy_rules(),
                 extra_tools,
                 shell.as_ref(),
-                None,
-                Some(Arc::clone(self.orchestrator.pty())),
+                WorkspaceRuntimeServices {
+                    pty_manager: Some(Arc::clone(self.orchestrator.pty())),
+                    ..WorkspaceRuntimeServices::default()
+                },
             ) {
                 return tools.into_iter().map(|tool| tool.definition()).collect();
             }

@@ -1,5 +1,6 @@
 //! 宿主工作区工具与不可变审批策略配置装配器。
 
+use std::fmt;
 use std::sync::Arc;
 
 use agent_core::{FileSnapshotRecorder, Tool};
@@ -13,8 +14,8 @@ use tool_fs::{
     FsSandboxConfig, OutsidePolicy as FsOutsidePolicy, builtin_fs_tool_metadata, builtin_fs_tools,
 };
 use tool_terminal::{
-    OutsidePolicy as TerminalOutsidePolicy, ResolvedShell, TerminalConfig, TerminalConfigError,
-    TerminalTool, builtin_terminal_aux_tools, builtin_terminal_tool_metadata,
+    ApprovedOmittedCwdStore, OutsidePolicy as TerminalOutsidePolicy, ResolvedShell, TerminalConfig,
+    TerminalConfigError, TerminalTool, builtin_terminal_aux_tools, builtin_terminal_tool_metadata,
 };
 
 use crate::dto::{BuiltinToolDefaultsDto, BuiltinToolPolicyActionDto, IpcError};
@@ -38,6 +39,30 @@ const FALLBACK_COMMAND_SYNTAX: ShellSyntax = ShellSyntax::PowerShell;
 
 /// 按工作区装配好的内置工具列表与审批策略引擎。
 pub type WorkspaceToolsAndEngine = (Vec<Arc<dyn Tool>>, Arc<ApprovalPolicyEngine>);
+
+/// 工作区工具装配期注入的可选运行时服务句柄集合。
+#[derive(Default, Clone)]
+pub struct WorkspaceRuntimeServices {
+    pub snapshot_recorder: Option<Arc<dyn FileSnapshotRecorder>>,
+    pub pty_manager: Option<Arc<PtyManager>>,
+    pub approved_omitted_cwds: Option<Arc<ApprovedOmittedCwdStore>>,
+}
+
+impl fmt::Debug for WorkspaceRuntimeServices {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("WorkspaceRuntimeServices")
+            .field(
+                "snapshot_recorder",
+                &self.snapshot_recorder.as_ref().map(|_| ".."),
+            )
+            .field("pty_manager", &self.pty_manager.is_some())
+            .field(
+                "approved_omitted_cwds",
+                &self.approved_omitted_cwds.is_some(),
+            )
+            .finish()
+    }
+}
 
 /// 唯一允许读取冻结 IPC `BuiltinToolDefaultsDto` 并将 9 个内置工具默认开关映射为基线规则的装配函数。
 fn append_builtin_tool_default_rules(config: &mut PolicyConfig, defaults: &BuiltinToolDefaultsDto) {
@@ -285,13 +310,15 @@ pub fn build_workspace_tools_and_engine_with_snapshot_recorder(
         extra_rules,
         extra_tools,
         shell,
-        snapshot_recorder,
-        None,
+        WorkspaceRuntimeServices {
+            snapshot_recorder,
+            ..WorkspaceRuntimeServices::default()
+        },
     )
 }
 
-/// 完整工作区工具装配入口：向文件工具注入可选写前快照采集器，向终端工具族注入可选无头 `Arc<PtyManager>`。
-/// 当 `pty_manager = Some(pty)` 时，`terminal_exec`（若有可用 shell）走真 PTY 模式并同步装配
+/// 完整工作区工具装配入口：向文件工具注入可选写前快照采集器，向终端工具族注入可选无头 `Arc<PtyManager>`
+/// 与省略 `cwd` 审批凭证表。当 `pty_manager = Some(pty)` 时，`terminal_exec`（若有可用 shell）走真 PTY 模式并同步装配
 /// `terminal_list` / `terminal_read` / `terminal_read_user` / `terminal_interrupt` 4 项语义拆分工具。
 pub fn build_workspace_tools_and_engine_with_runtime_services(
     canonical_workspace_root: &str,
@@ -299,8 +326,7 @@ pub fn build_workspace_tools_and_engine_with_runtime_services(
     extra_rules: &[PolicyRule],
     extra_tools: &[Arc<dyn Tool>],
     shell: Option<&ResolvedShell>,
-    snapshot_recorder: Option<Arc<dyn FileSnapshotRecorder>>,
-    pty_manager: Option<Arc<PtyManager>>,
+    services: WorkspaceRuntimeServices,
 ) -> Result<WorkspaceToolsAndEngine, IpcError> {
     let map_policy_err = |err: PolicyError| match err {
         PolicyError::InvalidWorkspaceRoot { reason, .. } => {
@@ -319,6 +345,12 @@ pub fn build_workspace_tools_and_engine_with_runtime_services(
         }
     };
 
+    let WorkspaceRuntimeServices {
+        snapshot_recorder,
+        pty_manager,
+        approved_omitted_cwds,
+    } = services;
+
     let mut fs_config = FsSandboxConfig::new(canonical_workspace_root)
         .with_denied_path_patterns(policy.denied_path_patterns.iter().cloned())
         .with_outside_workspace(FsOutsidePolicy::AllowViaApprovalGate);
@@ -331,11 +363,14 @@ pub fn build_workspace_tools_and_engine_with_runtime_services(
         let terminal_config = TerminalConfig::new(canonical_workspace_root, shell.clone())
             .with_denied_path_patterns(policy.denied_path_patterns.iter().cloned())
             .with_outside_workspace(TerminalOutsidePolicy::AllowViaApprovalGate);
-        let terminal_tool = match &pty_manager {
+        let mut terminal_tool = match &pty_manager {
             Some(pty) => TerminalTool::with_pty_manager(terminal_config, Arc::clone(pty)),
             None => TerminalTool::new(terminal_config),
         }
         .map_err(map_terminal_err)?;
+        if let Some(store) = approved_omitted_cwds {
+            terminal_tool = terminal_tool.with_approved_omitted_cwds(store);
+        }
         tools.push(Arc::new(terminal_tool));
     }
 

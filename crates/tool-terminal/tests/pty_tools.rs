@@ -14,8 +14,8 @@ use agent_core::{
 use serde_json::{Value, json};
 use tempfile::TempDir;
 use terminal_pty::{
-    CommandState, CreateSessionOptions, MAX_AGENT_TERMINALS_PER_SESSION, PtyManager, ResolvedShell,
-    SanitizerConfig, ShellKind, ShellPreference, TerminalRole, resolve_host_shell,
+    CommandState, CreateSessionOptions, CwdTrust, MAX_AGENT_TERMINALS_PER_SESSION, PtyManager,
+    ResolvedShell, SanitizerConfig, ShellKind, ShellPreference, TerminalRole, resolve_host_shell,
 };
 use tool_terminal::{
     OutsidePolicy, TERMINAL_TOOL_NAME, TOOL_TERMINAL_INTERRUPT, TOOL_TERMINAL_LIST,
@@ -709,6 +709,228 @@ async fn per_session_agent_pty_limit_4_is_enforced() {
     assert!(
         over_cap.is_error,
         "超过单会话 4 个 Agent PTY 上限时必须返回 is_error=true"
+    );
+
+    pty.shutdown_all();
+}
+
+#[tokio::test]
+async fn terminal_interrupt_soft_ctrl_c_keeps_pty_alive_and_recovers_idle() {
+    let temp = TempDir::new().expect("创建临时目录失败");
+    let shell = host_shell();
+    let pty = Arc::new(PtyManager::new());
+    let cfg = TerminalConfig::new(temp.path(), shell.clone());
+    let exec_tool = TerminalTool::with_pty_manager(cfg, Arc::clone(&pty)).expect("构造 exec");
+    let interrupt_tool = TerminalInterruptTool::new(Arc::clone(&pty));
+    let cancel = CancelSource::new();
+
+    let bg = exec_tool
+        .execute(
+            make_call(
+                "sess_soft_int",
+                TERMINAL_TOOL_NAME,
+                json!({ "command": sleep_cmd(&shell, 30), "background": true }),
+            ),
+            cancel.token(),
+            ToolProgress::noop(),
+        )
+        .await
+        .expect("background 启动不应失败");
+    assert!(!bg.is_error, "background 启动应成功：{}", output_text(&bg));
+    let tid = parse_running_terminal_id(&output_text(&bg))
+        .expect("应返回 running: terminal_id=<id>")
+        .to_owned();
+
+    // force: false 软中断仅发 Ctrl+C，不销毁终端，且会话应干净回到 Idle
+    let int_out = interrupt_tool
+        .execute(
+            make_call(
+                "sess_soft_int",
+                TOOL_TERMINAL_INTERRUPT,
+                json!({ "terminal_id": tid, "force": false }),
+            ),
+            cancel.token(),
+            ToolProgress::noop(),
+        )
+        .await
+        .expect("软中断不应失败");
+    assert!(!int_out.is_error, "软中断应成功：{}", output_text(&int_out));
+
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(6);
+    loop {
+        let meta = pty
+            .get_session_meta(&tid)
+            .expect("force=false 软中断后终端必须保持存活");
+        if matches!(meta.command_state, CommandState::Idle) {
+            break;
+        }
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "等待软中断恢复 Idle 超时，当前状态={:?}",
+            meta.command_state
+        );
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+
+    // 回到 Idle 后仍可在同一终端继续执行命令
+    let follow = exec_tool
+        .execute(
+            make_call(
+                "sess_soft_int",
+                TERMINAL_TOOL_NAME,
+                json!({ "command": "echo AFTER_CTRL_C", "terminal_id": tid }),
+            ),
+            cancel.token(),
+            ToolProgress::noop(),
+        )
+        .await
+        .expect("后续命令不应失败");
+    assert!(!follow.is_error, "后续命令应成功：{}", output_text(&follow));
+    assert!(output_text(&follow).contains("AFTER_CTRL_C"));
+
+    pty.shutdown_all();
+}
+
+#[tokio::test]
+async fn dropping_terminal_exec_future_cancels_running_pty_to_idle() {
+    let temp = TempDir::new().expect("创建临时目录失败");
+    let shell = host_shell();
+    let pty = Arc::new(PtyManager::new());
+    let cfg = TerminalConfig::new(temp.path(), shell.clone());
+    let exec_tool = Arc::new(TerminalTool::with_pty_manager(cfg, Arc::clone(&pty)).unwrap());
+    let cancel = CancelSource::new();
+
+    let bound_id: Arc<Mutex<Option<String>>> = Arc::new(Mutex::new(None));
+    let bound_slot = Arc::clone(&bound_id);
+    let progress = ToolProgress::from_callbacks(
+        |_| {},
+        move |tid| {
+            *bound_slot.lock().unwrap() = Some(tid);
+        },
+    );
+
+    // 模拟 AgentRuntime `ToolDrive::abort()`：不轮询 cancel 分支而是直接 abort/drop 正在等待的 Future
+    let tool_clone = Arc::clone(&exec_tool);
+    let token = cancel.token();
+    let cmd = sleep_cmd(&shell, 25);
+    let handle = tokio::spawn(async move {
+        tool_clone
+            .execute(
+                make_call(
+                    "sess_drop",
+                    TERMINAL_TOOL_NAME,
+                    json!({ "command": cmd, "timeout_ms": 20_000 }),
+                ),
+                token,
+                progress,
+            )
+            .await
+    });
+
+    let wait_bound_deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+    let tid = loop {
+        if let Some(id) = bound_id.lock().unwrap().clone()
+            && matches!(
+                pty.get_session_meta(&id).map(|m| m.command_state),
+                Ok(CommandState::Running { .. })
+            )
+        {
+            break id;
+        }
+        assert!(
+            tokio::time::Instant::now() < wait_bound_deadline,
+            "等待命令进入 Running 超时"
+        );
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    };
+
+    handle.abort();
+    let _ = handle.await;
+
+    let idle_deadline = tokio::time::Instant::now() + Duration::from_secs(6);
+    loop {
+        let meta = pty.get_session_meta(&tid).expect("终端应保持存活");
+        if matches!(meta.command_state, CommandState::Idle) {
+            break;
+        }
+        assert!(
+            tokio::time::Instant::now() < idle_deadline,
+            "Future 被直接 Drop 后，RAII 取消守卫必须驱动 PTY 回到 Idle，当前状态={:?}",
+            meta.command_state
+        );
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+
+    pty.shutdown_all();
+}
+
+#[tokio::test]
+async fn untrusted_cwd_forces_reset_back_to_workspace_root_on_omitted_cwd() {
+    let temp = TempDir::new().expect("创建临时目录失败");
+    let ws = temp.path().join("ws_untrusted");
+    let sub = ws.join("nested_sub");
+    fs::create_dir_all(&sub).expect("创建子目录失败");
+
+    let shell = host_shell();
+    let pty = Arc::new(PtyManager::new());
+    let cfg = TerminalConfig::new(&ws, shell.clone())
+        .with_outside_workspace(OutsidePolicy::AllowViaApprovalGate);
+    let exec_tool = TerminalTool::with_pty_manager(cfg, Arc::clone(&pty)).expect("构造 exec");
+    let cancel = CancelSource::new();
+
+    // 1. 先切到 nested_sub 并输出 \x1b[?1049h 进入备用屏幕，触发 cwd_trust == Untrusted
+    let enter_alt = match shell.kind {
+        ShellKind::Pwsh | ShellKind::WindowsPowerShell => {
+            r#"Set-Location nested_sub; [Console]::Write("$([char]27)[?1049h")"#
+        }
+        _ => "cd nested_sub && printf '\\033[?1049h'",
+    };
+    let out1 = exec_tool
+        .execute(
+            make_call(
+                "sess_untrusted",
+                TERMINAL_TOOL_NAME,
+                json!({ "command": enter_alt }),
+            ),
+            cancel.token(),
+            ToolProgress::noop(),
+        )
+        .await
+        .expect("进入 alt screen 命令不应失败");
+    assert!(!out1.is_error, "步骤 1 应成功：{}", output_text(&out1));
+
+    let meta = pty
+        .find_idle_agent_session("sess_untrusted", Some(shell.kind))
+        .expect("应存在空闲 Agent PTY");
+    assert!(
+        meta.alternate_screen && meta.cwd_trust == CwdTrust::Untrusted,
+        "进入备用屏幕后应为 alternate_screen=true 且 cwd_trust=Untrusted，实际 meta={meta:?}"
+    );
+
+    // 2. 省略 cwd 再次执行：必须强制重置回 workspace_root（ws_untrusted），绝不残留在 nested_sub
+    let exit_alt_and_pwd = match shell.kind {
+        ShellKind::Pwsh | ShellKind::WindowsPowerShell => {
+            r#"[Console]::Write("$([char]27)[?1049l"); (Get-Location).ProviderPath"#
+        }
+        _ => "printf '\\033[?1049l'; pwd",
+    };
+    let out2 = exec_tool
+        .execute(
+            make_call(
+                "sess_untrusted",
+                TERMINAL_TOOL_NAME,
+                json!({ "command": exit_alt_and_pwd }),
+            ),
+            cancel.token(),
+            ToolProgress::noop(),
+        )
+        .await
+        .expect("重置目录执行不应失败");
+    let text2 = output_text(&out2);
+    assert!(!out2.is_error, "重置目录执行应成功：{text2}");
+    assert!(
+        text2.contains("ws_untrusted") && !text2.contains("nested_sub"),
+        "CwdTrust::Untrusted 省略 cwd 必须强制重置回工作区根 ws_untrusted，实际：{text2}"
     );
 
     pty.shutdown_all();

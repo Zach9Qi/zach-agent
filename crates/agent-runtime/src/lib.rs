@@ -20,7 +20,7 @@ pub mod workspace;
 
 pub use approval::{
     AlwaysGrantRollback, DEFAULT_DENIED_PATH_PATTERNS, SafeCommandPrefix, SessionAlwaysGrant,
-    SessionApprovalHook, SessionApprovalStore, WorkspaceToolsAndEngine,
+    SessionApprovalHook, SessionApprovalStore, WorkspaceRuntimeServices, WorkspaceToolsAndEngine,
     build_default_policy_config, build_policy_config_for_tools, build_policy_config_from_settings,
     build_workspace_tools_and_engine, build_workspace_tools_and_engine_with_policy,
     build_workspace_tools_and_engine_with_policy_and_tools,

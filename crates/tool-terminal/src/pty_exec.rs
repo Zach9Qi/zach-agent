@@ -16,7 +16,8 @@ use terminal_pty::{
 use tokio::sync::mpsc;
 use workspace_sandbox::{WorkspacePathValidator, paths_equivalent};
 
-use crate::config::{TerminalConfig, resolve_and_validate_cwd};
+use crate::approved_cwd::{ApprovedOmittedCwd, ApprovedOmittedCwdStore};
+use crate::config::{TerminalConfig, resolve_and_validate_cwd, resolve_and_validate_cwd_detailed};
 use crate::output::{
     MAX_STREAM_CAPTURE_BYTES, format_pty_completed_output, format_running_terminal_output,
     truncate_utf8,
@@ -123,11 +124,13 @@ fn validate_terminal_id_arg(raw: &str) -> Result<&str, String> {
     Ok(trimmed)
 }
 
-fn resolve_chdir_for_reused_pty(
+pub(crate) fn resolve_chdir_for_reused_pty(
     validator: &WorkspacePathValidator,
     config: &TerminalConfig,
     meta: &TerminalSessionMeta,
     raw_cwd: Option<&str>,
+    approved_grant: Option<&ApprovedOmittedCwd>,
+    require_outside_grant: bool,
 ) -> Result<Option<PathBuf>, String> {
     if let Some(explicit_cwd) = raw_cwd {
         let target_dir = resolve_and_validate_cwd(validator, config, Some(explicit_cwd))?;
@@ -138,9 +141,21 @@ fn resolve_chdir_for_reused_pty(
 
     match meta.cwd_trust {
         CwdTrust::Verified => {
-            // 纵深防御：即使审批钩子已投影，执行期仍复核持久 cwd 是否命中禁用模式或越界策略。
+            // 纵深防御：即使审批钩子已投影，执行期仍复核持久 cwd 是否命中禁用模式或越界策略，
+            // 若命中工作区外且宿主接入审批凭证存储，强制核对一次性核准凭证，封堵 TOCTOU 窗口。
             let persisted = meta.cwd.to_string_lossy();
-            resolve_and_validate_cwd(validator, config, Some(&persisted))?;
+            let validated = resolve_and_validate_cwd_detailed(validator, config, Some(&persisted))?;
+            if validated.outside_workspace && require_outside_grant {
+                let matched = approved_grant
+                    .is_some_and(|grant| grant.matches(&meta.terminal_id, &validated.path));
+                if !matched {
+                    return Err(format!(
+                        "目标持久化终端（{}）当前工作目录位于工作区外（`{}`）且未经本次审批核准，请显式传入 `cwd` 或重新发起调用",
+                        meta.terminal_id,
+                        validated.path.display()
+                    ));
+                }
+            }
             Ok(None)
         }
         CwdTrust::Untrusted => {
@@ -186,6 +201,8 @@ async fn resolve_or_spawn_pty_target(
     config: &TerminalConfig,
     session_id: &str,
     parsed: &ParsedTerminalArgs,
+    approved_grant: Option<&ApprovedOmittedCwd>,
+    require_outside_grant: bool,
 ) -> Result<Result<ResolvedPtyTarget, String>, CoreError> {
     if let Some(raw_tid) = parsed.terminal_id.as_deref() {
         let tid = match validate_terminal_id_arg(raw_tid) {
@@ -199,11 +216,17 @@ async fn resolve_or_spawn_pty_target(
         if let Err(msg) = verify_explicit_target_meta(&meta, session_id, config.shell.kind) {
             return Ok(Err(msg));
         }
-        let chdir =
-            match resolve_chdir_for_reused_pty(validator, config, &meta, parsed.cwd.as_deref()) {
-                Ok(dir) => dir,
-                Err(msg) => return Ok(Err(msg)),
-            };
+        let chdir = match resolve_chdir_for_reused_pty(
+            validator,
+            config,
+            &meta,
+            parsed.cwd.as_deref(),
+            approved_grant,
+            require_outside_grant,
+        ) {
+            Ok(dir) => dir,
+            Err(msg) => return Ok(Err(msg)),
+        };
         return Ok(Ok(ResolvedPtyTarget {
             terminal_id: meta.terminal_id,
             shell_kind: meta.shell_kind,
@@ -213,11 +236,17 @@ async fn resolve_or_spawn_pty_target(
     }
 
     if let Some(meta) = pty.find_idle_agent_session(session_id, Some(config.shell.kind)) {
-        let chdir =
-            match resolve_chdir_for_reused_pty(validator, config, &meta, parsed.cwd.as_deref()) {
-                Ok(dir) => dir,
-                Err(msg) => return Ok(Err(msg)),
-            };
+        let chdir = match resolve_chdir_for_reused_pty(
+            validator,
+            config,
+            &meta,
+            parsed.cwd.as_deref(),
+            approved_grant,
+            require_outside_grant,
+        ) {
+            Ok(dir) => dir,
+            Err(msg) => return Ok(Err(msg)),
+        };
         return Ok(Ok(ResolvedPtyTarget {
             terminal_id: meta.terminal_id,
             shell_kind: meta.shell_kind,
@@ -293,17 +322,57 @@ fn spawn_delta_forwarder(
     })
 }
 
+/// RAII 后台任务中止守卫：若上层 `ToolDrive::abort()` 直接 Drop `execute_via_pty` Future，
+/// 或排空宽限超时，立即中止增量转发任务，避免后台任务泄漏。
+struct AbortOnDrop(Option<tokio::task::JoinHandle<()>>);
+
+impl AbortOnDrop {
+    fn new(handle: tokio::task::JoinHandle<()>) -> Self {
+        Self(Some(handle))
+    }
+
+    async fn drain_or_abort(mut self, grace: Duration) {
+        if let Some(mut handle) = self.0.take()
+            && tokio::time::timeout(grace, &mut handle).await.is_err()
+        {
+            handle.abort();
+        }
+    }
+}
+
+impl Drop for AbortOnDrop {
+    fn drop(&mut self) {
+        if let Some(handle) = self.0.take() {
+            handle.abort();
+        }
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
 pub(crate) async fn execute_via_pty(
     pty: &Arc<PtyManager>,
     validator: &WorkspacePathValidator,
     config: &TerminalConfig,
+    approved_omitted_cwds: Option<&ApprovedOmittedCwdStore>,
     call: &ToolCallContext,
     parsed: &ParsedTerminalArgs,
     cancel: CancelToken,
     progress: ToolProgress,
 ) -> Result<ToolOutput, CoreError> {
-    let target = match resolve_or_spawn_pty_target(pty, validator, config, &call.session_id, parsed)
-        .await?
+    let approved_grant =
+        approved_omitted_cwds.and_then(|s| s.take_approved(&call.session_id, &call.tool_use_id));
+    let require_outside_grant = approved_omitted_cwds.is_some();
+
+    let target = match resolve_or_spawn_pty_target(
+        pty,
+        validator,
+        config,
+        &call.session_id,
+        parsed,
+        approved_grant.as_ref(),
+        require_outside_grant,
+    )
+    .await?
     {
         Ok(target) => target,
         Err(message) => return Ok(error_output(message)),
@@ -333,7 +402,7 @@ pub(crate) async fn execute_via_pty(
     };
 
     let (delta_tx, delta_rx) = mpsc::unbounded_channel();
-    let forwarder = spawn_delta_forwarder(delta_rx, progress);
+    let forwarder = AbortOnDrop::new(spawn_delta_forwarder(delta_rx, progress));
 
     let outcome = pty
         .run_agent_command(
@@ -345,12 +414,7 @@ pub(crate) async fn execute_via_pty(
         )
         .await;
 
-    if tokio::time::timeout(DELTA_FORWARD_DRAIN_GRACE, forwarder)
-        .await
-        .is_err()
-    {
-        // 极端情况下 forwarder 未及时退出，继续收口，不阻塞工具返回。
-    }
+    forwarder.drain_or_abort(DELTA_FORWARD_DRAIN_GRACE).await;
 
     match outcome {
         Err(
