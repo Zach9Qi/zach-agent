@@ -9,7 +9,7 @@ updated: 2026-12-12
 
 每条写清：现象（附 PR、CI 运行或命令输出里的证据）、建议的机械化方案，以及**替换/删除什么**（写不出来默认只记录不实施）。同一问题出现两次以上才值得改 harness。
 
-已修复条目归档于 [completed/harness-changelog.md](completed/harness-changelog.md)（下一可用编号：`H-064`）。
+已修复条目归档于 [completed/harness-changelog.md](completed/harness-changelog.md)（下一可用编号：`H-065`）。
 
 | 编号 | 现象 | 证据 | 建议 | 替换/删除 | 状态 |
 |---|---|---|---|---|---|
@@ -18,3 +18,4 @@ updated: 2026-12-12
 | H-059 | 给既有异步 Hook 补加 `setTimeout` 防抖后，原有使用真实时钟与 `waitFor` 的在途串行合并/卸载清理用例可能碰巧等满真实防抖窗口而继续通过，掩盖分支未命中问题 | `fix/window-resize-black-bar` 首轮审查 `major` / `gate_gap`（`WindowChrome.test.tsx:127,171` 在引入 80ms 防抖后未命中 `pending=true` 与 `clearResizeTimer()`） | 约定或通过审查清单/测试助手要求涉及 `setTimeout` 防抖/节流的 Hook 单测统一使用 `vi.useFakeTimers()` 推进虚拟时间断言分支 | 无（待同类防抖 Hook 再次出现时纳入静态或评审清单约束） | 待观察 |
 | H-061 | 改动 `src/features/chat/timeline/` 视觉结构时，本地 `hx gate` 仅执行静态 `e2e-guards` 且推 PR 前常规只跑 `e2e/smoke.spec.ts`，导致同域 `e2e/step-timeline*.spec.ts` 旧 DOM 断言破坏直到审查或 CI 才暴露 | T-094 首轮审查两处 `major` / `gate_gap`（`e2e/step-timeline.spec.ts:384` 与 `e2e/step-timeline-live.spec.ts:105` 仍断言旧 `$ cmd` / `0px` 边框） | 在 `harness` 或操作手册将 `src/features/chat/timeline/` 改动与定向 `bun run test:e2e -- e2e/step-timeline*.spec.ts` 提示/域映射关联 | 无（纯增量提醒；待里程碑结束统一评估） | 待观察 |
 | H-062 | 改动内嵌滚动容器（如 `tool-details.tsx`、`use-stick-to-bottom.ts`）时，仅跑 `e2e/smoke.spec.ts` 与 `e2e/step-timeline*.spec.ts` 会漏检 `e2e/chat-scroll.spec.ts` 对嵌套滚动容器的隔离与滚轮断言 | `feat/inline-terminal-native-ux` 首轮审查 `major` / `gate_gap`（内嵌终端滚动容器由 `[data-live-output]` 迁至 `[data-inline-terminal-viewport]` 后，初版未同步 `e2e/chat-scroll.spec.ts:328-353`） | 在 `docs/runbooks/README.md` 与 `harness` 域映射中将内嵌滚动容器改动（`tool-details.tsx` / `use-stick-to-bottom.ts`）纳入必跑 `e2e/chat-scroll.spec.ts` 触发清单（与改顶层滚动壳层跑 `e2e/smoke.spec.ts` 对等） | 无（与 `H-061` 同属定向 E2E 映射，里程碑结束统一落地） | 待观察 |
+| H-064 | `bg-surface-subtle`（亮色 `#F2F4F8`）上叠用半透明 `bg-accent-soft` + `text-accent` 亮色对比度仅 4.35:1（低于 WCAG AA 4.5:1），当前 `DARK_ACCENT_SOFT_SURFACES` 仅拦截 `bg-surface-sidebar` / `bg-terminal-bg` 且 `PAIRS` 矩阵未覆盖该组合 | `chore/harness-ui-design-guards` 首轮独立审查 `minor` / `gate_gap`（`src/features/chat/model-switcher/ModelSwitcher.tsx:109,121` 在 `bg-surface-subtle` 按钮内使用 `bg-accent-soft text-accent`） | 待 chat 域 PR 将 `ModelSwitcher.tsx:121`（及 `patterns.md:93`）改用不透明 `bg-accent-tint` 后，将 `bg-surface-subtle` 纳入 `design-guard-jsx.js` 的 `DARK_ACCENT_SOFT_SURFACES` | 无（纯增量守卫；待迁移 `ModelSwitcher` 或再现时收口） | 待观察 |
