@@ -1157,6 +1157,7 @@ struct MemoryStorage {
     messages: Mutex<HashMap<String, Vec<StoredMessage>>>,
     traces: Mutex<HashMap<String, Vec<TraceEntry>>>,
     turn_outcomes: Mutex<HashMap<String, Vec<TurnOutcomeRecord>>>,
+    compactions: Mutex<HashMap<String, Vec<agent_core::CompactionRecord>>>,
 }
 
 impl Storage for MemoryStorage {
@@ -1382,16 +1383,32 @@ impl Storage for MemoryStorage {
 
     fn append_compaction<'a>(
         &'a self,
-        _record: &'a agent_core::CompactionRecord,
+        record: &'a agent_core::CompactionRecord,
     ) -> BoxFuture<'a, Result<(), CoreError>> {
-        Box::pin(async move { Ok(()) })
+        Box::pin(async move {
+            self.compactions
+                .lock()
+                .expect("test lock")
+                .entry(record.session_id.clone())
+                .or_default()
+                .push(record.clone());
+            Ok(())
+        })
     }
 
     fn load_compactions<'a>(
         &'a self,
-        _session_id: &'a str,
+        session_id: &'a str,
     ) -> BoxFuture<'a, Result<Vec<agent_core::CompactionRecord>, CoreError>> {
-        Box::pin(async move { Ok(Vec::new()) })
+        Box::pin(async move {
+            Ok(self
+                .compactions
+                .lock()
+                .expect("test lock")
+                .get(session_id)
+                .cloned()
+                .unwrap_or_default())
+        })
     }
 
     fn rewind_session_to<'a>(
@@ -1934,6 +1951,115 @@ fn spi_storage_dyn_contract_covers_turn_outcomes_cascade_delete_and_noop() {
         None
     );
     assert!(!block_on_with_timeout(noop.delete_session("s1"), Duration::from_secs(1)).unwrap());
+}
+
+#[test]
+fn spi_storage_default_cost_aggregation_covers_none_zero_and_compactions() {
+    let storage: Arc<dyn Storage> = Arc::new(MemoryStorage::default());
+    let mk_sess = |id: &str| SessionRecord {
+        id: id.into(),
+        title: id.into(),
+        model: None,
+        workspace_root: None,
+        created_at_ms: 1,
+        updated_at_ms: 1,
+    };
+    let mk_trace = |sid: &str, id: &str, cost: Option<u64>| TraceEntry {
+        id: id.into(),
+        session_id: sid.into(),
+        run_id: "r1".into(),
+        turn_seq: 0,
+        step_index: 0,
+        status: TraceStepStatus::Completed,
+        error: None,
+        model: None,
+        duration_ms: 1,
+        first_token_ms: None,
+        model_duration_ms: None,
+        stop_reason: Some(StopReason::EndTurn),
+        usage: TokenUsage::default(),
+        tool_calls: Vec::new(),
+        context_through_seq: None,
+        context_hard_truncated: false,
+        context_compaction_id: None,
+        cost_micro_usd: cost,
+        created_at_ms: 2,
+    };
+    for sid in ["s-none", "s-free", "s-mixed"] {
+        block_on_with_timeout(storage.create_session(mk_sess(sid)), Duration::from_secs(1))
+            .unwrap();
+    }
+    block_on_with_timeout(
+        storage.append_traces("s-none", &[mk_trace("s-none", "t-n", None)]),
+        Duration::from_secs(1),
+    )
+    .unwrap();
+    block_on_with_timeout(
+        storage.append_traces("s-free", &[mk_trace("s-free", "t-f", Some(0))]),
+        Duration::from_secs(1),
+    )
+    .unwrap();
+    block_on_with_timeout(
+        storage.append_traces("s-mixed", &[mk_trace("s-mixed", "t-m", Some(400))]),
+        Duration::from_secs(1),
+    )
+    .unwrap();
+    let mut cmp = sample_compaction_record();
+    cmp.id = "cmp-mixed".into();
+    cmp.session_id = "s-mixed".into();
+    cmp.details.cost_micro_usd = Some(250);
+    block_on_with_timeout(storage.append_compaction(&cmp), Duration::from_secs(1)).unwrap();
+
+    assert_eq!(
+        block_on_with_timeout(
+            storage.load_session_cost_micro_usd("s-none"),
+            Duration::from_secs(1)
+        )
+        .unwrap(),
+        None
+    );
+    assert_eq!(
+        block_on_with_timeout(
+            storage.load_session_cost_micro_usd("s-free"),
+            Duration::from_secs(1)
+        )
+        .unwrap(),
+        Some(0)
+    );
+    assert_eq!(
+        block_on_with_timeout(
+            storage.load_session_cost_micro_usd("s-mixed"),
+            Duration::from_secs(1)
+        )
+        .unwrap(),
+        Some(650)
+    );
+    let all = block_on_with_timeout(
+        storage.load_all_session_costs_micro_usd(),
+        Duration::from_secs(1),
+    )
+    .unwrap();
+    assert!(!all.contains_key("s-none"));
+    assert_eq!(all.get("s-free"), Some(&0));
+    assert_eq!(all.get("s-mixed"), Some(&650));
+
+    let noop: Arc<dyn Storage> = Arc::new(agent_core::NoopStorage);
+    assert_eq!(
+        block_on_with_timeout(
+            noop.load_session_cost_micro_usd("s-none"),
+            Duration::from_secs(1)
+        )
+        .unwrap(),
+        None
+    );
+    assert!(
+        block_on_with_timeout(
+            noop.load_all_session_costs_micro_usd(),
+            Duration::from_secs(1)
+        )
+        .unwrap()
+        .is_empty()
+    );
 }
 
 #[test]

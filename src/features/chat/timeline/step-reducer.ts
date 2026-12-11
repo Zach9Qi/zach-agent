@@ -471,6 +471,9 @@ export function mergeTerminalSteps(
       if (next.usage === undefined && snap.usage !== undefined) {
         next.usage = snap.usage;
       }
+      if (next.costMicroUsd === undefined && snap.costMicroUsd !== undefined) {
+        next.costMicroUsd = snap.costMicroUsd;
+      }
       if (next.stopReason === undefined && snap.stopReason !== undefined) {
         next.stopReason = snap.stopReason;
       }

@@ -2656,6 +2656,155 @@ fn runtime_cost_calculator_precedence_free_cache_tiers_and_unpriced() {
         calc.calculate_cost_micro_usd(catalog_model, Some(catalog_model), &usage_with_cache),
         expected_catalog
     );
+
+    // 5. 纯目录回退（无 L1 定价覆写）：
+    // (a) request_model 命中目录且 effective_model 为未入目录内部部署名时，回退 request_model 目录单价
+    // (b) request_model 为未配置覆写的新别名且 effective_model 命中目录时，命中 effective_model 目录单价
+    let calc_no_override = RuntimeCostCalculator::new(
+        ProviderPresetIdDto::Anthropic,
+        ProtocolKind::AnthropicMessages,
+        BTreeMap::new(),
+    );
+    assert_eq!(
+        calc_no_override.calculate_cost_micro_usd(
+            catalog_model,
+            Some("internal-deploy-unknown"),
+            &usage_with_cache,
+        ),
+        expected_catalog
+    );
+    assert_eq!(
+        calc_no_override.calculate_cost_micro_usd(
+            "unconfigured-alias",
+            Some(catalog_model),
+            &usage_with_cache,
+        ),
+        expected_catalog
+    );
+}
+
+#[test]
+fn session_projection_compaction_only_cost_summary_and_unpriced_compactions() {
+    use agent_core::{CompactionDetails, CompactionRecord, CompactionTriggerKind, TokenUsage};
+
+    use crate::dto::SessionCostSummaryDto;
+    use crate::session_projection::project_session_detail_with_context;
+
+    let session = SessionRecord {
+        id: "s-cmp-proj".into(),
+        title: "仅压缩计费投影".into(),
+        model: Some("claude-sonnet-4-5".into()),
+        workspace_root: None,
+        created_at_ms: 1_000,
+        updated_at_ms: 2_000,
+    };
+    let mk_cmp = |id: &str, cost: Option<u64>, with_usage: bool| CompactionRecord {
+        id: id.into(),
+        session_id: "s-cmp-proj".into(),
+        anchor_turn_seq: 0,
+        source_max_seq: 1,
+        first_kept_seq: 2,
+        summary_text: "摘要".into(),
+        details: CompactionDetails {
+            trigger_kind: CompactionTriggerKind::Manual,
+            model: Some("claude-sonnet-4-5".into()),
+            tokens_before: 10_000,
+            tokens_after: 2_000,
+            usage: with_usage.then_some(TokenUsage {
+                input_tokens: 100,
+                output_tokens: 20,
+                ..TokenUsage::default()
+            }),
+            cost_micro_usd: cost,
+            read_files: Vec::new(),
+            modified_files: Vec::new(),
+            focus_prompt: None,
+        },
+        created_at_ms: 1_500,
+    };
+
+    // 1. 无步骤，仅 1 条压缩带收费（550）：必须输出 costSummary（pricedSteps=0, pricedCompactions=1）与 session.costMicroUsd
+    let detail_paid = project_session_detail_with_context(
+        session.clone(),
+        &[],
+        &[],
+        &[],
+        std::slice::from_ref(&mk_cmp("c-paid", Some(550), true)),
+        None,
+        false,
+    );
+    assert_eq!(detail_paid.session.cost_micro_usd, Some(550));
+    assert_eq!(
+        detail_paid.cost_summary,
+        Some(SessionCostSummaryDto {
+            total_micro_usd: 550,
+            priced_steps: 0,
+            unpriced_steps: 0,
+            priced_compactions: 1,
+            unpriced_compactions: 0,
+        })
+    );
+
+    // 2. 仅 1 条 $0 免费压缩：保留 Some(0)，不退化为 None
+    let detail_free = project_session_detail_with_context(
+        session.clone(),
+        &[],
+        &[],
+        &[],
+        std::slice::from_ref(&mk_cmp("c-free", Some(0), true)),
+        None,
+        false,
+    );
+    assert_eq!(detail_free.session.cost_micro_usd, Some(0));
+    assert_eq!(
+        detail_free.cost_summary,
+        Some(SessionCostSummaryDto {
+            total_micro_usd: 0,
+            priced_steps: 0,
+            unpriced_steps: 0,
+            priced_compactions: 1,
+            unpriced_compactions: 0,
+        })
+    );
+
+    // 3. 混合已定价压缩 + usage=Some 无费用压缩（计入 unpriced_compactions） + usage=None 非模型压缩（不计入）
+    let detail_mixed = project_session_detail_with_context(
+        session.clone(),
+        &[],
+        &[],
+        &[],
+        &[
+            mk_cmp("c-paid", Some(550), true),
+            mk_cmp("c-unpriced-model", None, true),
+            mk_cmp("c-non-model", None, false),
+        ],
+        None,
+        false,
+    );
+    assert_eq!(detail_mixed.session.cost_micro_usd, Some(550));
+    assert_eq!(
+        detail_mixed.cost_summary,
+        Some(SessionCostSummaryDto {
+            total_micro_usd: 550,
+            priced_steps: 0,
+            unpriced_steps: 0,
+            priced_compactions: 1,
+            unpriced_compactions: 1,
+        })
+    );
+
+    // 4. 全未定价压缩（即使含 usage=Some）无任何已定价记录时，仍返回 None
+    let detail_unpriced_only = project_session_detail_with_context(
+        session,
+        &[],
+        &[],
+        &[],
+        std::slice::from_ref(&mk_cmp("c-only-unpriced", None, true)),
+        None,
+        false,
+    );
+    assert_eq!(detail_unpriced_only.session.cost_micro_usd, None);
+    assert_eq!(detail_unpriced_only.cost_summary, None);
 }
 
 #[tokio::test]
