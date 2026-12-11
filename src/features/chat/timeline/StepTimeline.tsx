@@ -7,7 +7,7 @@ import { useId, useState } from "react";
 import { cn } from "@/lib/cn";
 import { Collapse } from "@/lib/ui/collapse";
 import type { TokenUsageDto } from "@/types/ipc-chat";
-import type { ApprovalDecision } from "@/types/ipc-common";
+import type { ApprovalDecision, Platform } from "@/types/ipc-common";
 import type {
   ApprovalCardItem,
   ChatMessageStatus,
@@ -58,6 +58,7 @@ export interface StepTimelineProps {
   status?: ChatMessageStatus;
   closingStepId?: string | null;
   workspaceRoot?: string | null | undefined;
+  platform?: Platform | null | undefined;
   approvalsByStepId?: ReadonlyMap<string, readonly ApprovalCardItem[]>;
   latestPendingApprovalKey?: string | null;
   alertError?: string | undefined;
@@ -73,6 +74,7 @@ export function StepTimeline({
   status,
   closingStepId = null,
   workspaceRoot,
+  platform,
   approvalsByStepId,
   latestPendingApprovalKey = null,
   alertError,
@@ -263,6 +265,7 @@ export function StepTimeline({
             outerOpen={effectiveOuterOpen}
             closingStepId={closingStepId}
             workspaceRoot={workspaceRoot}
+            platform={platform}
             approvalsByStepId={approvalsByStepId}
             latestPendingApprovalKey={latestPendingApprovalKey}
             alertError={alertError}
@@ -281,6 +284,7 @@ export function StepTimeline({
                 outerOpen={effectiveOuterOpen}
                 hideText={closingStepId === step.id}
                 workspaceRoot={workspaceRoot}
+                platform={platform}
                 approvals={approvalsByStepId?.get(step.id) ?? []}
                 latestPendingApprovalKey={latestPendingApprovalKey}
                 alertError={alertError}

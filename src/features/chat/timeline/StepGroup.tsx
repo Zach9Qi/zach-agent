@@ -6,7 +6,7 @@ import { useId, useState } from "react";
 
 import { cn } from "@/lib/cn";
 import { Collapse } from "@/lib/ui/collapse";
-import type { ApprovalDecision } from "@/types/ipc-common";
+import type { ApprovalDecision, Platform } from "@/types/ipc-common";
 import type {
   ApprovalCardItem,
   ChatMessageStatus,
@@ -67,6 +67,7 @@ export interface StepGroupProps {
   outerOpen: boolean;
   hideText: boolean;
   workspaceRoot?: string | null | undefined;
+  platform?: Platform | null | undefined;
   approvals: readonly ApprovalCardItem[];
   latestPendingApprovalKey: string | null;
   alertError?: string | undefined;
@@ -82,6 +83,7 @@ export function StepGroup({
   outerOpen,
   hideText,
   workspaceRoot,
+  platform,
   approvals,
   latestPendingApprovalKey,
   alertError,
@@ -271,6 +273,7 @@ export function StepGroup({
                   nowMs={nowMs}
                   stepVisible={stepVisible}
                   workspaceRoot={workspaceRoot}
+                  platform={platform}
                   approvals={approvalsByToolUseId.get(row.call.toolUseId) ?? []}
                   latestPendingApprovalKey={latestPendingApprovalKey}
                   alertError={alertError}

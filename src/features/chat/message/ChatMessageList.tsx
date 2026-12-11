@@ -1,7 +1,7 @@
 import { Fragment, type ReactNode } from "react";
 
 import type { CompactionTriggerKind, SessionCompactionDto } from "@/types/ipc-chat";
-import type { ApprovalDecision, IpcError } from "@/types/ipc-common";
+import type { ApprovalDecision, IpcError, Platform } from "@/types/ipc-common";
 import type { ApprovalCardItem, ChatMessage } from "@/types/ui-chat";
 
 import { ApprovalCard } from "../approval/ApprovalCard";
@@ -78,6 +78,7 @@ export interface ChatMessageListProps {
   messages: readonly ChatMessage[];
   approvals: readonly ApprovalCardItem[];
   workspaceRoot: string | null;
+  platform?: Platform | null | undefined;
   chatError: IpcError | null;
   timelineCarriesChatError: boolean;
   latestPendingKey: string | null;
@@ -94,6 +95,7 @@ export function ChatMessageList({
   messages,
   approvals,
   workspaceRoot,
+  platform,
   chatError,
   timelineCarriesChatError,
   latestPendingKey,
@@ -192,6 +194,7 @@ export function ChatMessageList({
             {...(message.status !== undefined ? { status: message.status } : {})}
             closingStepId={closingStepId}
             workspaceRoot={workspaceRoot}
+            platform={platform}
             approvalsByStepId={stepApprovals}
             latestPendingApprovalKey={latestPendingKey}
             alertError={timelineAlertError}

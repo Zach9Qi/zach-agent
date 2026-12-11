@@ -157,7 +157,7 @@ updated: 2026-12-11
 ## 3. 排版标尺（macOS 桌面原生密度）
 
 - **无衬线字族** `--font-sans`：`-apple-system, BlinkMacSystemFont, "SF Pro Text", "Segoe UI Variable", "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif`
-- **等宽字族** `--font-mono`：`"SF Mono", ui-monospace, "Cascadia Mono", "JetBrains Mono", Menlo, Consolas, monospace`
+- **等宽字族** `--font-mono`：`"SF Mono", "JetBrains Mono", "Cascadia Mono", ui-monospace, Menlo, Consolas, monospace`
 
 字号以 `--text-<名>` 定义，行高、字距、字重用 Tailwind v4 子属性 `--text-<名>--line-height`、`--text-<名>--letter-spacing`、`--text-<名>--font-weight` 绑定，一个类名即得到整套排版。任意字号括号（`text-[13px]`）由门禁拦截。
 

@@ -7,7 +7,7 @@ import { useEffect, useId, useRef, useState } from "react";
 import { cn } from "@/lib/cn";
 import { firstNonEmptyLine } from "@/lib/format";
 import { Collapse } from "@/lib/ui/collapse";
-import type { ApprovalDecision } from "@/types/ipc-common";
+import type { ApprovalDecision, Platform } from "@/types/ipc-common";
 import type { ApprovalCardItem, TimelineStep } from "@/types/ui-chat";
 
 import { ApprovalCard } from "../approval/ApprovalCard";
@@ -135,6 +135,7 @@ function ExplorationClusterRow({
   nowMs,
   containerVisible,
   workspaceRoot,
+  platform,
   latestPendingApprovalKey,
   onResolveApproval,
 }: {
@@ -142,6 +143,7 @@ function ExplorationClusterRow({
   nowMs: number;
   containerVisible: boolean;
   workspaceRoot?: string | null | undefined;
+  platform?: Platform | null | undefined;
   latestPendingApprovalKey: string | null;
   onResolveApproval: (item: ApprovalCardItem, decision: ApprovalDecision) => void;
 }) {
@@ -195,6 +197,7 @@ function ExplorationClusterRow({
               nowMs={nowMs}
               stepVisible={containerVisible && open}
               workspaceRoot={workspaceRoot}
+              platform={platform}
               approvals={[]}
               latestPendingApprovalKey={latestPendingApprovalKey}
               onResolveApproval={onResolveApproval}
@@ -240,6 +243,7 @@ function ProcessSegmentList({
   nowMs,
   containerVisible,
   workspaceRoot,
+  platform,
   approvalsByStepId,
   latestPendingApprovalKey,
   alertError,
@@ -249,6 +253,7 @@ function ProcessSegmentList({
   nowMs: number;
   containerVisible: boolean;
   workspaceRoot?: string | null | undefined;
+  platform?: Platform | null | undefined;
   approvalsByStepId?: ReadonlyMap<string, readonly ApprovalCardItem[]> | undefined;
   latestPendingApprovalKey: string | null;
   alertError?: string | undefined;
@@ -298,6 +303,7 @@ function ProcessSegmentList({
                       nowMs={nowMs}
                       containerVisible={containerVisible}
                       workspaceRoot={workspaceRoot}
+                      platform={platform}
                       latestPendingApprovalKey={latestPendingApprovalKey}
                       onResolveApproval={onResolveApproval}
                     />
@@ -325,6 +331,7 @@ function ProcessSegmentList({
                       nowMs={nowMs}
                       stepVisible={containerVisible}
                       workspaceRoot={workspaceRoot}
+                      platform={platform}
                       approvals={block.approvals}
                       latestPendingApprovalKey={latestPendingApprovalKey}
                       alertError={alertError}
@@ -370,6 +377,7 @@ export interface ProcessStreamProps {
   outerOpen: boolean;
   closingStepId?: string | null | undefined;
   workspaceRoot?: string | null | undefined;
+  platform?: Platform | null | undefined;
   approvalsByStepId?: ReadonlyMap<string, readonly ApprovalCardItem[]> | undefined;
   latestPendingApprovalKey: string | null;
   alertError?: string | undefined;
@@ -383,6 +391,7 @@ export function ProcessStream({
   outerOpen,
   closingStepId = null,
   workspaceRoot,
+  platform,
   approvalsByStepId,
   latestPendingApprovalKey,
   alertError,
@@ -447,6 +456,7 @@ export function ProcessStream({
                 nowMs={nowMs}
                 containerVisible={outerOpen && olderOpen}
                 workspaceRoot={workspaceRoot}
+                platform={platform}
                 approvalsByStepId={approvalsByStepId}
                 latestPendingApprovalKey={latestPendingApprovalKey}
                 alertError={alertError}
@@ -461,6 +471,7 @@ export function ProcessStream({
         nowMs={nowMs}
         containerVisible={outerOpen}
         workspaceRoot={workspaceRoot}
+        platform={platform}
         approvalsByStepId={approvalsByStepId}
         latestPendingApprovalKey={latestPendingApprovalKey}
         alertError={alertError}

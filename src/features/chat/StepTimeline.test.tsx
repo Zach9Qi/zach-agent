@@ -355,9 +355,10 @@ describe("StepTimeline", () => {
     const detail = screen.getByRole("region", { name: "运行 cargo test 的详情" });
     expect(detail).toHaveAttribute("data-inline-terminal");
     expect(detail).not.toHaveTextContent("terminal_exec");
-    expect(detail).toHaveTextContent("➜");
+    expect(detail.querySelector("[data-inline-terminal-prompt]")).not.toBeNull();
     expect(detail).toHaveTextContent("cargo test");
-    expect(detail).toHaveTextContent("退出码 0");
+    expect(detail).not.toHaveTextContent("退出码 0");
+    expect(within(detail).getByRole("button", { name: "复制命令" })).toBeVisible();
     expect(within(detail).queryByRole("alert")).toBeNull();
   });
 
@@ -497,14 +498,15 @@ describe("StepTimeline", () => {
     expect(execRow).toHaveAttribute("aria-expanded", "true");
     const detail = screen.getByRole("region", { name: "运行 cargo test 的详情" });
     expect(detail).toHaveAttribute("data-inline-terminal");
-    expect(detail).toHaveTextContent("➜");
+    expect(detail.querySelector("[data-inline-terminal-prompt]")).not.toBeNull();
     expect(detail).toHaveTextContent("cargo test");
     const notice = within(detail).getByText("仅显示最近 64 KiB 输出");
     expect(notice).toBeVisible();
     expect(detail.querySelector("[data-live-output]")).toHaveTextContent("line 1");
     expect(detail.querySelector("[data-live-output]")).toHaveTextContent("line 2");
+    expect(detail.querySelector("[data-inline-terminal-cursor]")).not.toBeNull();
 
-    // tool_call_finished 后进入 completed：外层自动收折并切回终态按步回溯视图；点开外层即全步展开，工具详情按需点开并呈 T-032 最终视图。
+    // tool_call_finished 后进入 completed：外层自动收折并切回终态按步回溯视图；点开外层即全步展开，工具详情按需点开并呈最终视图。
     const finishedSteps = applyStepEvent(runningSteps, "r-live", {
       type: "tool_call_finished",
       stepIndex: 0,
@@ -524,7 +526,7 @@ describe("StepTimeline", () => {
     const finalDetail = screen.getByRole("region", { name: "运行 cargo test 的详情" });
     expect(finalDetail.querySelector("[data-live-output]")).toBeNull();
     expect(within(finalDetail).queryByText("仅显示最近 64 KiB 输出")).not.toBeInTheDocument();
-    expect(finalDetail).toHaveTextContent("退出码 0");
+    expect(finalDetail).not.toHaveTextContent("退出码 0");
     expect(finalDetail).toHaveTextContent("all passed");
   });
 
@@ -583,7 +585,7 @@ describe("StepTimeline", () => {
     expect(within(toolItem).queryByRole("alert")).toBeNull();
 
     // T-052：带当屏实时输出的已中止终端默认保持展开，立即可见实时输出，且支持点击收起。
-    const toolBtn = within(toolItem).getByRole("button");
+    const toolBtn = within(toolItem).getByRole("button", { name: /^运行 cargo check/ });
     expect(toolBtn).toHaveAttribute("aria-expanded", "true");
     const detail = screen.getByRole("region", { name: "运行 cargo check 的详情" });
     expect(detail.querySelector("[data-live-output]")).toHaveTextContent("Checking agent-core");

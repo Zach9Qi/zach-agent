@@ -326,31 +326,32 @@ for (const scheme of DUAL_SCHEMES) {
       await sendChatMessage(page, "编译一下");
 
       const liveOutput = page.locator("[data-live-output]");
+      const inlineViewport = page.locator("[data-inline-terminal-viewport]");
       await expect(liveOutput).toContainText("module-199");
       const scroller = chatScroller(page);
       await expect.poll(() => distanceToBottom(scroller)).toBeLessThanOrEqual(2);
-      const innerBefore = await liveOutput.evaluate((el) => el.scrollTop);
+      const innerBefore = await inlineViewport.evaluate((el) => el.scrollTop);
       expect(innerBefore).toBeGreaterThan(400);
 
-      // 等实时输出自动滚底后的活跃窗口（data-scrolling）自然结束，再将指针悬停到外层主滚动容器内容区（远离内层终端输出框）：
-      // 外层显色而未悬停的内层 <pre> 必须保持透明，验证父级悬停不会经 CSS 变量继承泄漏到嵌套滚动容器。
-      await expect(liveOutput).not.toHaveAttribute("data-scrolling", { timeout: 2500 });
+      // 等实时输出自动滚底后的活跃窗口（data-scrolling）自然结束，再将指针悬停到外层主滚动容器内容区（远离内层终端视口）：
+      // 外层显色而未悬停的内层终端视口必须保持透明，验证父级悬停不会经 CSS 变量继承泄漏到嵌套滚动容器。
+      await expect(inlineViewport).not.toHaveAttribute("data-scrolling", { timeout: 2500 });
       const expectedThumbColor = await readRootThumbToken(page);
       const outerBox = await scroller.boundingBox();
-      const innerBox = await liveOutput.boundingBox();
+      const innerBox = await inlineViewport.boundingBox();
       expect(outerBox).not.toBeNull();
       expect(innerBox).not.toBeNull();
       if (outerBox && innerBox) {
         const hoverY = Math.max(outerBox.y + 24, Math.min(outerBox.y + 80, innerBox.y - 24));
         await page.mouse.move(outerBox.x + 120, hoverY);
         await expect.poll(() => readThumbColor(scroller)).toBe(expectedThumbColor);
-        expect(await readThumbColor(liveOutput)).toBe("transparent");
+        expect(await readThumbColor(inlineViewport)).toBe("transparent");
       }
 
-      await liveOutput.hover();
+      await inlineViewport.hover();
       await page.mouse.wheel(0, -150);
       await page.mouse.wheel(0, -150);
-      await expect.poll(() => liveOutput.evaluate((el) => el.scrollTop)).toBeLessThan(innerBefore - 100);
+      await expect.poll(() => inlineViewport.evaluate((el) => el.scrollTop)).toBeLessThan(innerBefore - 100);
       expect(await distanceToBottom(scroller)).toBeLessThanOrEqual(2);
       await expect(page.getByRole("button", { name: /回到底部/ })).toBeHidden();
 

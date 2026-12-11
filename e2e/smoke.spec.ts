@@ -1369,21 +1369,48 @@ for (const scheme of DUAL_SCHEMES) {
         page.getByRole("button", { name: "展开右侧面板" }).getByLabel("右侧面板有活跃任务"),
       ).toBeVisible();
 
-      // 2. 展开历史步骤中的 terminal_exec：呈现与真终端同底色（--terminal-bg）的内嵌只读终端面与安全 ANSI 色彩。
+      // 2. 展开历史步骤中的 terminal_exec：呈现与真终端同底色/同字体/同排版标尺的内嵌只读终端面、快捷复制与安全 ANSI 色彩，
+      //    同时触发行在展开态视觉收口重复命令（保留完整可访问名），收起后恢复可见。
       await page.getByRole("button", { name: /已完成 2 步/ }).click();
-      await page.getByRole("button", { name: /^运行 cargo test -p terminal-pty/ }).click();
+      const histExecRow = page.getByRole("button", { name: /^运行 cargo test -p terminal-pty/ });
+      const histExecTarget = histExecRow.getByText("cargo test -p terminal-pty", { exact: true });
+      const collapsedTargetBox = await histExecTarget.boundingBox();
+      expect(collapsedTargetBox?.width ?? 0).toBeGreaterThan(20);
+      await histExecRow.click();
+      const expandedTargetBox = await histExecTarget.boundingBox();
+      expect(expandedTargetBox?.width ?? 0).toBeLessThanOrEqual(1);
+      expect(expandedTargetBox?.height ?? 0).toBeLessThanOrEqual(1);
+      await expect(histExecRow).toHaveAccessibleName(/^运行 cargo test -p terminal-pty/);
+      await histExecRow.click();
+      const restoredTargetBox = await histExecTarget.boundingBox();
+      expect(restoredTargetBox?.width ?? 0).toBeGreaterThan(20);
+      await histExecRow.click();
       const histInline = page.locator("[data-inline-terminal]").first();
       await expect(histInline).toBeVisible();
-      await expect(histInline).toContainText("➜");
-      await expect(histInline).toContainText("zach-agent");
+      await expect(histInline.locator("[data-inline-terminal-prompt]")).toHaveText(
+        "PS C:\\Users\\demo\\zach-agent>",
+      );
       await expect(histInline).toContainText("cargo test -p terminal-pty");
-      await expect(histInline).toContainText("退出码 0");
+      await expect(histInline.locator('[data-cmd-token="cmdlet"]')).toHaveText("cargo");
+      await expect(histInline).not.toContainText("退出码 0");
       await expect(histInline).toContainText("test result: ok. 26 passed");
       await expect(histInline).not.toContainText("terminal_exec");
       await expect(histInline).not.toContainText("\x1b");
       await expect(histInline.locator("[data-ansi-styled]").first()).toHaveText("test result: ok.");
-      const histBg = await histInline.evaluate((el) => window.getComputedStyle(el).backgroundColor);
+      await expect(histInline.getByRole("button", { name: "复制命令" })).toBeVisible();
+      const histStyle = await histInline.evaluate((el) => {
+        const vp = el.querySelector("[data-inline-terminal-viewport]") ?? el;
+        const computed = window.getComputedStyle(vp);
+        return {
+          bg: window.getComputedStyle(el).backgroundColor,
+          fontSize: computed.fontSize,
+          lineHeight: computed.lineHeight,
+        };
+      });
+      const histBg = histStyle.bg;
       expect(histBg).toBe(expectedTerminalBg);
+      expect(histStyle.fontSize).toBe("13px");
+      expect(Number.parseFloat(histStyle.lineHeight)).toBeCloseTo(19.5, 0);
       await expect(page.locator("[data-open-terminal]")).toHaveCount(0);
 
       // 3. 发起新轮次执行 terminal_exec：流式输出折叠 \r 并保留 ANSI 色彩，不自动弹开右栏也不生成 Agent 标签。

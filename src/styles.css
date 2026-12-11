@@ -54,7 +54,7 @@
 
   --font-sans: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Segoe UI Variable", "Segoe UI",
     "PingFang SC", "Microsoft YaHei", sans-serif;
-  --font-mono: "SF Mono", ui-monospace, "Cascadia Mono", "JetBrains Mono", Menlo, Consolas, monospace;
+  --font-mono: "SF Mono", "JetBrains Mono", "Cascadia Mono", ui-monospace, Menlo, Consolas, monospace;
 
   --text-title: 20px;
   --text-title--line-height: 1.3;
@@ -529,7 +529,24 @@ body {
   background-color: var(--scrollbar-thumb-hover);
 }
 
-/* 对话内嵌只读终端块（T-094 / ADR-0026 第 5 节）：复用 --terminal-* 语义色板，随亮暗主题自动热同步。 */
+/* 对话内嵌只读终端块：与右侧 XtermViewport 共享字体栈、13px/1.5 排版标尺、选区与 --terminal-* 语义色板。 */
+.inline-terminal-viewport {
+  font-family: var(--font-mono);
+  font-size: var(--text-code);
+  line-height: 1.5;
+}
+
+.inline-terminal-viewport pre,
+.inline-terminal-viewport code {
+  font-family: inherit;
+  font-size: inherit;
+  line-height: inherit;
+}
+
+.inline-terminal-viewport ::selection {
+  background-color: var(--terminal-selection);
+}
+
 .inline-terminal-ansi-fg {
   color: var(--inline-ansi-fg);
 }
@@ -538,10 +555,30 @@ body {
   background-color: var(--inline-ansi-bg);
 }
 
-.inline-terminal-prompt-arrow {
+.inline-terminal-cmd-cmdlet {
+  color: var(--terminal-ansi-3);
+}
+
+.inline-terminal-cmd-var {
   color: var(--terminal-ansi-2);
 }
 
-.inline-terminal-prompt-cwd {
+.inline-terminal-cmd-flag {
+  color: var(--terminal-ansi-8);
+}
+
+.inline-terminal-cmd-string {
   color: var(--terminal-ansi-6);
+}
+
+.inline-terminal-cmd-operator {
+  color: var(--terminal-ansi-8);
+}
+
+.inline-terminal-cmd-comment {
+  color: var(--terminal-ansi-2);
+}
+
+.inline-terminal-cursor {
+  background-color: var(--terminal-cursor);
 }

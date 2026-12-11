@@ -441,6 +441,7 @@ export function ChatWorkspace({
           messages={messages}
           approvals={approvalItems}
           workspaceRoot={workspaceRoot}
+          platform={runtime.status?.platform ?? null}
           chatError={chatError}
           timelineCarriesChatError={timelineCarriesChatError}
           latestPendingKey={latestPendingKey}
