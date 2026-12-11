@@ -87,6 +87,89 @@ pub fn centered_work_area_position(
     )
 }
 
+/// 期望初始窗口规格（与 `tauri.conf.json` 主窗口配置对应）。
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct WindowSizeSpec {
+    pub width: f64,
+    pub height: f64,
+    pub min_width: f64,
+    pub min_height: f64,
+    pub center: bool,
+}
+
+/// 冷启动显窗前针对当前显示器可用工作区规划出的最终尺寸、最小尺寸放宽与物理居中坐标。
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct InitialWindowGeometry {
+    pub width: f64,
+    pub height: f64,
+    pub resized: bool,
+    pub min_size_override: Option<(f64, f64)>,
+    pub position: Option<(i32, i32)>,
+}
+
+/// 综合计算冷启动窗口在当前显示器 `work_area` 下的最终几何：
+/// - 宽裕屏幕保持配置尺寸（如 `1400 × 860`）与原始 `min_width`/`min_height`；
+/// - 1080p@125%/150% 等紧凑屏幕按工作区单调收缩并留边；
+/// - 工作区小于最小尺寸（如 1080p@200% 约 `960 × 500`）时同步输出 `min_size_override`，
+///   确保显窗前先放宽原生最小尺寸约束再 `set_size`，防止 OS 夹回旧下限导致溢出任务栏。
+pub fn plan_initial_window_geometry(
+    spec: WindowSizeSpec,
+    work_area: tauri::PhysicalRect<i32, u32>,
+    scale_factor: f64,
+) -> Option<InitialWindowGeometry> {
+    if !scale_factor.is_finite()
+        || scale_factor <= 0.0
+        || work_area.size.width == 0
+        || work_area.size.height == 0
+    {
+        return None;
+    }
+    let work = work_area.size.to_logical::<f64>(scale_factor);
+    let (width, height) = clamp_window_size_to_work_area(
+        spec.width,
+        spec.height,
+        spec.min_width,
+        spec.min_height,
+        work.width,
+        work.height,
+    );
+    let has_min_w = spec.min_width.is_finite() && spec.min_width > 0.0;
+    let has_min_h = spec.min_height.is_finite() && spec.min_height > 0.0;
+    let needs_min_relax =
+        (has_min_w && work.width < spec.min_width) || (has_min_h && work.height < spec.min_height);
+    let min_size_override = needs_min_relax.then_some((
+        if has_min_w {
+            spec.min_width.min(work.width)
+        } else {
+            0.0
+        },
+        if has_min_h {
+            spec.min_height.min(work.height)
+        } else {
+            0.0
+        },
+    ));
+    let resized = (width - spec.width).abs() > 0.5 || (height - spec.height).abs() > 0.5;
+    let position = spec.center.then(|| {
+        let phys_window = tauri::LogicalSize::new(width, height).to_physical::<u32>(scale_factor);
+        centered_work_area_position(
+            work_area.position.x,
+            work_area.position.y,
+            work_area.size.width,
+            work_area.size.height,
+            phys_window.width,
+            phys_window.height,
+        )
+    });
+    Some(InitialWindowGeometry {
+        width,
+        height,
+        resized,
+        min_size_override,
+        position,
+    })
+}
+
 /// 按 `tauri.conf.json` 主窗口配置构造跨平台主窗口：
 /// macOS 启用 `Overlay` 原生交通灯并隐藏原生标题文字；Windows/Linux 维持 `decorations: false`。
 /// 纵深防御：WebView 只能在应用自身来源内导航，新窗口请求（中键、`target=_blank`、`window.open`）一律拒绝，
@@ -128,39 +211,30 @@ fn build_main_window<R: tauri::Runtime>(
         .flatten()
         .or_else(|| window.primary_monitor().ok().flatten())
     {
-        let scale = monitor.scale_factor();
-        if scale.is_finite() && scale > 0.0 {
-            let work_area = monitor.work_area();
-            let work = work_area.size.to_logical::<f64>(scale);
-            let (clamped_w, clamped_h) = clamp_window_size_to_work_area(
-                window_config.width,
-                window_config.height,
-                window_config.min_width.unwrap_or(0.0),
-                window_config.min_height.unwrap_or(0.0),
-                work.width,
-                work.height,
-            );
-            let resized = (clamped_w - window_config.width).abs() > 0.5
-                || (clamped_h - window_config.height).abs() > 0.5;
-            if resized
-                && let Err(_err) = window.set_size(tauri::LogicalSize::new(clamped_w, clamped_h))
+        let spec = WindowSizeSpec {
+            width: window_config.width,
+            height: window_config.height,
+            min_width: window_config.min_width.unwrap_or(0.0),
+            min_height: window_config.min_height.unwrap_or(0.0),
+            center: window_config.center,
+        };
+        if let Some(plan) =
+            plan_initial_window_geometry(spec, *monitor.work_area(), monitor.scale_factor())
+        {
+            if let Some((min_w, min_h)) = plan.min_size_override
+                && let Err(_err) = window.set_min_size(Some(tauri::LogicalSize::new(min_w, min_h)))
+            {
+                // 非致命：保持配置下限，不阻断窗口启动。
+            }
+            if plan.resized
+                && let Err(_err) = window.set_size(tauri::LogicalSize::new(plan.width, plan.height))
             {
                 // 非致命：保留构造期默认尺寸，不阻断窗口启动。
             }
-            if window_config.center {
-                let phys_window =
-                    tauri::LogicalSize::new(clamped_w, clamped_h).to_physical::<u32>(scale);
-                let (pos_x, pos_y) = centered_work_area_position(
-                    work_area.position.x,
-                    work_area.position.y,
-                    work_area.size.width,
-                    work_area.size.height,
-                    phys_window.width,
-                    phys_window.height,
-                );
-                if let Err(_err) = window.set_position(tauri::PhysicalPosition::new(pos_x, pos_y)) {
-                    // 非致命：Wayland 等禁止客户端定位的平台保持系统默认居中。
-                }
+            if let Some((pos_x, pos_y)) = plan.position
+                && let Err(_err) = window.set_position(tauri::PhysicalPosition::new(pos_x, pos_y))
+            {
+                // 非致命：Wayland 等禁止客户端定位的平台保持系统默认居中。
             }
         }
     }
@@ -262,7 +336,27 @@ pub fn run() {
 
 #[cfg(test)]
 mod tests {
-    use super::{centered_work_area_position, clamp_window_size_to_work_area};
+    use super::{
+        WindowSizeSpec, centered_work_area_position, clamp_window_size_to_work_area,
+        plan_initial_window_geometry,
+    };
+
+    fn default_spec() -> WindowSizeSpec {
+        WindowSizeSpec {
+            width: 1400.0,
+            height: 860.0,
+            min_width: 880.0,
+            min_height: 560.0,
+            center: true,
+        }
+    }
+
+    fn phys_rect(x: i32, y: i32, w: u32, h: u32) -> tauri::PhysicalRect<i32, u32> {
+        tauri::PhysicalRect {
+            position: tauri::PhysicalPosition::new(x, y),
+            size: tauri::PhysicalSize::new(w, h),
+        }
+    }
 
     #[test]
     fn clamp_window_size_preserves_default_on_spacious_displays_and_clamps_compact_screens() {
@@ -319,6 +413,59 @@ mod tests {
         assert_eq!(
             centered_work_area_position(100, 40, 800, 500, 880, 560),
             (100, 40)
+        );
+    }
+
+    #[test]
+    fn plan_initial_window_geometry_relaxes_min_size_when_work_area_is_smaller_than_min() {
+        // 1080p@200% 扣 80px 物理任务栏（逻辑工作区 960 × 500，高度低于 minHeight 560）：
+        // 必须同步放宽 min_size_override 满足 effective_min <= clamped <= work，并贴齐工作区顶边不顶出任务栏。
+        let plan = plan_initial_window_geometry(default_spec(), phys_rect(0, 0, 1920, 1000), 2.0)
+            .expect("有效工作区应产出几何规划");
+        assert!(plan.resized);
+        assert_eq!((plan.width, plan.height), (936.0, 500.0));
+        let (eff_min_w, eff_min_h) = plan
+            .min_size_override
+            .expect("工作区高度小于 minHeight 时必须输出最小尺寸放宽值");
+        assert_eq!((eff_min_w, eff_min_h), (880.0, 500.0));
+        assert!(eff_min_w <= plan.width && plan.width <= 960.0);
+        assert!(eff_min_h <= plan.height && plan.height <= 500.0);
+        assert_eq!(plan.position, Some((24, 0)));
+
+        // 宽高均小于最小下限（800 × 500 @ 100%）：双轴同步放宽且贴齐工作区原点。
+        let tiny = plan_initial_window_geometry(default_spec(), phys_rect(10, 20, 800, 500), 1.0)
+            .expect("极小有效工作区应产出几何规划");
+        assert!(tiny.resized);
+        assert_eq!((tiny.width, tiny.height), (800.0, 500.0));
+        assert_eq!(tiny.min_size_override, Some((800.0, 500.0)));
+        assert_eq!(tiny.position, Some((10, 20)));
+
+        // 1080p@125%（逻辑工作区 1536 × 816）：无需放宽最小尺寸，仅收缩高度并居中。
+        let compact =
+            plan_initial_window_geometry(default_spec(), phys_rect(0, 0, 1920, 1020), 1.25)
+                .expect("1080p@125% 应产出几何规划");
+        assert!(compact.resized);
+        assert_eq!((compact.width, compact.height), (1400.0, 792.0));
+        assert_eq!(compact.min_size_override, None);
+        assert_eq!(compact.position, Some((85, 15)));
+
+        // 宽裕屏（2560 × 1392 @ 100%）：不缩尺寸、不放宽下限、在工作区内居中。
+        let spacious =
+            plan_initial_window_geometry(default_spec(), phys_rect(0, 0, 2560, 1392), 1.0)
+                .expect("宽裕屏应产出几何规划");
+        assert!(!spacious.resized);
+        assert_eq!((spacious.width, spacious.height), (1400.0, 860.0));
+        assert_eq!(spacious.min_size_override, None);
+        assert_eq!(spacious.position, Some((580, 266)));
+
+        // 非法缩放或零工作区安全跳过。
+        assert_eq!(
+            plan_initial_window_geometry(default_spec(), phys_rect(0, 0, 1920, 1000), 0.0),
+            None
+        );
+        assert_eq!(
+            plan_initial_window_geometry(default_spec(), phys_rect(0, 0, 0, 1000), 1.0),
+            None
         );
     }
 }

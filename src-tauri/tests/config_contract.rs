@@ -672,10 +672,17 @@ fn main_window_shell_background_matches_styles_css_tokens_and_clamps_to_work_are
             && lib_src.contains("window.set_background_color(Some(initial_bg))"),
         "src/lib.rs 主窗口构造后必须按系统主题收敛底色"
     );
+    let min_size_pos = lib_src
+        .find("window.set_min_size(")
+        .expect("src/lib.rs 主窗口在工作区小于最小尺寸时必须先调用 window.set_min_size");
+    let set_size_pos = lib_src
+        .find("window.set_size(")
+        .expect("src/lib.rs 主窗口必须调用 window.set_size");
     assert!(
-        lib_src.contains("clamp_window_size_to_work_area")
-            && lib_src.contains("centered_work_area_position"),
-        "src/lib.rs 主窗口显窗前必须按显示器可用工作区钳位初始尺寸并在工作区内居中"
+        lib_src.contains("plan_initial_window_geometry")
+            && min_size_pos < set_size_pos
+            && lib_src.contains("window.set_position("),
+        "src/lib.rs 主窗口显窗前必须通过 plan_initial_window_geometry 规划尺寸，先放宽 min_size 再 set_size 并于工作区内居中"
     );
     assert!(
         lib_src.contains(".visible(false)") && lib_src.contains("window.show()?"),
