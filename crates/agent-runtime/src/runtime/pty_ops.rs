@@ -584,6 +584,8 @@ mod tests {
                 let deadline = tokio::time::Instant::now() + timeout;
                 loop {
                     let notified = self.notify.notified();
+                    tokio::pin!(notified);
+                    notified.as_mut().enable();
                     if pred(&lock_unpoisoned(&self.events)) {
                         return;
                     }
@@ -593,7 +595,7 @@ mod tests {
                         "等待 Lagged 自愈事件超时，已收到：{:?}",
                         lock_unpoisoned(&self.events)
                     );
-                    let _ = tokio::time::timeout(remain, notified).await;
+                    let _ = tokio::time::timeout(remain, notified.as_mut()).await;
                 }
             }
         }
