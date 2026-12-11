@@ -18,7 +18,8 @@ mod tests;
 pub use env::{TerminalRole, build_pty_env, is_sensitive_env_key};
 pub use filter::{
     ALLOWED_OSC8_SCHEMES, MAX_DSR_REPLIES_PER_CHUNK, MAX_SEQUENCE_BYTES, OutputSanitizer,
-    SanitizedAction, SanitizerConfig, format_dsr_cursor_reply, sanitize_replay_ansi,
+    SanitizedAction, SanitizerConfig, format_dsr_cursor_reply, sanitize_echo_command,
+    sanitize_replay_ansi,
 };
 pub use integration::{
     ShellLaunchPlan, TempInitDir, build_launch_plan, format_agent_dispatch_line,

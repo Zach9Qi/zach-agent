@@ -740,6 +740,136 @@ async fn pty_user_terminal_preserves_env_and_agent_cancel_interrupts_cleanly() {
     manager.shutdown_all();
 }
 
+#[tokio::test]
+async fn pty_early_cancel_during_dispatch_gate_recovers_cleanly() {
+    let temp = TempDir::new().expect("创建临时目录失败");
+    let shell = default_test_shell();
+    let kind = shell.kind;
+    let manager = PtyManager::new();
+    let agent = manager
+        .create_session(make_opts(
+            TerminalRole::Agent,
+            Some("sess_early_cancel"),
+            shell,
+            temp.path(),
+        ))
+        .expect("创建 Agent 终端失败");
+    let sleep_cmd = match kind {
+        ShellKind::Pwsh | ShellKind::WindowsPowerShell => "Start-Sleep -Seconds 30",
+        _ => "sleep 30",
+    };
+
+    // 先跑一条暖机命令确保 prompt_ready，再立即派发并在 dispatch_gate_active 窗口取消
+    let warm = manager
+        .run_agent_command(
+            &agent.terminal_id,
+            "echo warm_ok",
+            Duration::from_secs(15),
+            CancelSource::new().token(),
+            None,
+        )
+        .await
+        .expect("暖机命令失败");
+    assert!(matches!(
+        warm,
+        AgentCommandOutcome::Completed { exit_code: 0, .. }
+    ));
+
+    let early_cancel = CancelSource::new();
+    let early_trigger = early_cancel.clone();
+    tokio::spawn(async move {
+        tokio::time::sleep(Duration::from_millis(2)).await;
+        early_trigger.cancel();
+    });
+    let early_out = manager
+        .run_agent_command(
+            &agent.terminal_id,
+            sleep_cmd,
+            Duration::from_secs(10),
+            early_cancel.token(),
+            None,
+        )
+        .await
+        .expect("早期取消不应抛错");
+    assert!(matches!(
+        early_out,
+        AgentCommandOutcome::Cancelled { .. } | AgentCommandOutcome::Completed { .. }
+    ));
+
+    let idle_deadline = Instant::now() + Duration::from_secs(10);
+    loop {
+        if matches!(
+            manager
+                .get_session_meta(&agent.terminal_id)
+                .expect("meta")
+                .command_state,
+            CommandState::Idle
+        ) {
+            break;
+        }
+        assert!(
+            Instant::now() < idle_deadline,
+            "早期取消后会话不得永久锁死在 Running"
+        );
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    let recovered = manager
+        .run_agent_command(
+            &agent.terminal_id,
+            "echo recovered_after_cancel",
+            Duration::from_secs(15),
+            CancelSource::new().token(),
+            None,
+        )
+        .await
+        .expect("恢复 Idle 后应可执行下一条命令");
+    let AgentCommandOutcome::Completed {
+        exit_code, output, ..
+    } = recovered
+    else {
+        panic!("恢复后命令应 Completed，实际：{recovered:?}");
+    };
+    assert_eq!(exit_code, 0);
+    assert!(output.contains("recovered_after_cancel"), "{output:?}");
+
+    manager.shutdown_all();
+}
+
+#[test]
+fn pty_manager_concurrent_create_session_never_exceeds_agent_limit() {
+    let temp = TempDir::new().expect("创建临时目录失败");
+    let shell = default_test_shell();
+    let manager = Arc::new(PtyManager::new());
+
+    let mut handles = Vec::new();
+    for _ in 0..8 {
+        let mgr = Arc::clone(&manager);
+        let sh = shell.clone();
+        let cwd = temp.path().to_path_buf();
+        handles.push(std::thread::spawn(move || {
+            mgr.create_session(make_opts(TerminalRole::Agent, Some("sess_race"), sh, &cwd))
+        }));
+    }
+
+    let mut ok_count = 0usize;
+    let mut limit_err_count = 0usize;
+    for h in handles {
+        match h.join().expect("并发创建线程 panic") {
+            Ok(_) => ok_count += 1,
+            Err(PtyError::LimitExceeded(_)) => limit_err_count += 1,
+            Err(other) => panic!("非预期错误：{other:?}"),
+        }
+    }
+
+    assert_eq!(ok_count, MAX_AGENT_TERMINALS_PER_SESSION);
+    assert_eq!(limit_err_count, 8 - MAX_AGENT_TERMINALS_PER_SESSION);
+    assert_eq!(
+        manager.list_sessions(Some("sess_race")).len(),
+        MAX_AGENT_TERMINALS_PER_SESSION
+    );
+    manager.shutdown_all();
+}
+
 #[cfg(unix)]
 #[tokio::test]
 async fn unix_agent_pty_supports_bash_osc633_anti_spoof_sh_fallback_and_zero_orphan_cleanup() {
@@ -749,7 +879,7 @@ async fn unix_agent_pty_supports_bash_osc633_anti_spoof_sh_fallback_and_zero_orp
 
     let manager = PtyManager::new();
 
-    // /bin/sh 不支持 OSC 633，cwd_trust 必须降级为 Untrusted
+    // /bin/sh 不支持 OSC 633 钩子：内联单次 nonce 可正常产出输出与退出码，且 cwd_trust 恒为 Untrusted
     let sh_meta = manager
         .create_session(make_opts(
             TerminalRole::Agent,
@@ -759,6 +889,28 @@ async fn unix_agent_pty_supports_bash_osc633_anti_spoof_sh_fallback_and_zero_orp
         ))
         .expect("创建 /bin/sh PTY 失败");
     assert_eq!(sh_meta.cwd_trust, CwdTrust::Untrusted);
+    let sh_out = manager
+        .run_agent_command(
+            &sh_meta.terminal_id,
+            "printf 'SH_FALLBACK_OK\\n'; (exit 5)",
+            Duration::from_secs(10),
+            CancelSource::new().token(),
+            None,
+        )
+        .await
+        .expect("/bin/sh 降级执行命令不应锁死");
+    let AgentCommandOutcome::Completed {
+        exit_code,
+        output,
+        cwd_trust,
+        ..
+    } = sh_out
+    else {
+        panic!("/bin/sh 命令应 Completed，实际：{sh_out:?}");
+    };
+    assert_eq!(exit_code, 5, "/bin/sh 应返回真实退出码 5：{output:?}");
+    assert!(output.contains("SH_FALLBACK_OK"), "{output:?}");
+    assert_eq!(cwd_trust, CwdTrust::Untrusted);
     manager
         .close_session(&sh_meta.terminal_id)
         .expect("关闭 sh 失败");

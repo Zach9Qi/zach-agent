@@ -15,7 +15,7 @@ use portable_pty::{CommandBuilder, MasterPty, PtySize, native_pty_system};
 use tokio::sync::{Notify, broadcast, mpsc, oneshot};
 
 use crate::env::{TerminalRole, build_pty_env};
-use crate::filter::SanitizerConfig;
+use crate::filter::{SanitizerConfig, sanitize_echo_command};
 use crate::integration::{TempInitDir, build_launch_plan, format_agent_dispatch_line};
 use crate::osc633::{CommandState, CwdTrust, Osc633Tracker, generate_nonce};
 use crate::process::{PtyProcessHandle, now_unix_ms};
@@ -90,13 +90,12 @@ impl fmt::Debug for TerminalSession {
 }
 
 fn clamp_dimensions(cols: Option<u16>, rows: Option<u16>) -> (u16, u16) {
-    let c = cols
-        .unwrap_or(DEFAULT_PTY_COLS)
-        .clamp(MIN_PTY_COLS, MAX_PTY_COLS);
-    let r = rows
-        .unwrap_or(DEFAULT_PTY_ROWS)
-        .clamp(MIN_PTY_ROWS, MAX_PTY_ROWS);
-    (c, r)
+    (
+        cols.unwrap_or(DEFAULT_PTY_COLS)
+            .clamp(MIN_PTY_COLS, MAX_PTY_COLS),
+        rows.unwrap_or(DEFAULT_PTY_ROWS)
+            .clamp(MIN_PTY_ROWS, MAX_PTY_ROWS),
+    )
 }
 
 impl TerminalSession {
@@ -109,15 +108,13 @@ impl TerminalSession {
         let plan = build_launch_plan(opts.role, &opts.shell)
             .map_err(|err| PtyError::Io(format!("构造 shell 初始化脚本失败: {err}")))?;
 
-        let raw_env: Vec<_> = match opts.base_env {
-            Some(custom) => custom,
-            None => std::env::vars_os().collect(),
-        };
+        let raw_env: Vec<_> = opts
+            .base_env
+            .unwrap_or_else(|| std::env::vars_os().collect());
         let mut clean_env = build_pty_env(opts.role, &opts.shell, raw_env);
         clean_env.extend(plan.extra_env);
 
-        let pty_system = native_pty_system();
-        let pair = pty_system
+        let pair = native_pty_system()
             .openpty(PtySize {
                 rows,
                 cols,
@@ -158,7 +155,12 @@ impl TerminalSession {
             cols,
             rows,
             screen: VirtualScreen::new(cols, rows),
-            tracker: Osc633Tracker::new(opts.role, opts.cwd, plan.osc633_supported),
+            tracker: Osc633Tracker::new_with_prompt_nonce(
+                opts.role,
+                opts.cwd,
+                plan.osc633_supported,
+                plan.prompt_nonce,
+            ),
             sanitizer_config: opts.sanitizer,
             subscribers: Vec::new(),
             active_command: None,
@@ -218,18 +220,12 @@ impl TerminalSession {
 
     #[must_use]
     pub(crate) fn matches_session(&self, target_session_id: &str) -> bool {
-        let st = lock_unpoisoned(&self.state);
-        st.session_id.as_deref() == Some(target_session_id)
+        lock_unpoisoned(&self.state).session_id.as_deref() == Some(target_session_id)
     }
 
     pub(crate) fn unbind_session(&self) -> Option<TerminalSessionMeta> {
         let mut st = lock_unpoisoned(&self.state);
-        if st.session_id.is_some() {
-            st.session_id = None;
-            Some(self.meta_locked(&st))
-        } else {
-            None
-        }
+        st.session_id.take().map(|_| self.meta_locked(&st))
     }
 
     /// 同锁内登记订阅者并截取 `seq` 原子快照，确保所有后续增量事件均严格满足 `event.seq > snapshot.seq`。
@@ -264,7 +260,7 @@ impl TerminalSession {
         self.write_raw_bytes(data)
     }
 
-    fn write_raw_bytes(&self, data: &[u8]) -> Result<(), PtyError> {
+    pub(super) fn write_raw_bytes(&self, data: &[u8]) -> Result<(), PtyError> {
         let mut writer_guard = lock_unpoisoned(&self.writer);
         let Some(writer) = writer_guard.as_mut() else {
             return Err(PtyError::Exited("终端输入通道已关闭".to_owned()));
@@ -317,7 +313,7 @@ impl TerminalSession {
         screen.read_sanitized_plain_text(max_lines, |s| tracker.scrub_nonces(s))
     }
 
-    /// 在 `Agent` 托管终端上执行单条命令，基于单次 `nonce` 认证 OSC 633 完成边界，支持超时保活与取消。
+    /// 在 `Agent` 托管终端上执行单条命令，基于单次 `nonce` 认证 OSC 633 完成边界，支持超时保活与安全取消。
     pub(crate) async fn run_agent_command(
         &self,
         command: &str,
@@ -325,22 +321,7 @@ impl TerminalSession {
         cancel: CancelToken,
         delta_tx: Option<mpsc::UnboundedSender<String>>,
     ) -> Result<AgentCommandOutcome, PtyError> {
-        if self.role != TerminalRole::Agent {
-            return Err(PtyError::RoleMismatch(
-                "严禁向用户交互终端派发 Agent 受控命令".to_owned(),
-            ));
-        }
-        if command.trim().is_empty() || command.contains('\0') {
-            return Err(PtyError::InvalidInput(
-                "命令为空或包含非法空字符".to_owned(),
-            ));
-        }
-        if command.encode_utf16().count() > 8_192 {
-            return Err(PtyError::InvalidInput(
-                "命令过长（超过 8192 个 UTF-16 码元），请拆分后执行".to_owned(),
-            ));
-        }
-
+        self.validate_agent_command(command)?;
         if cancel.is_cancelled() || !self.wait_until_prompt_ready(&cancel).await? {
             let (output, cwd, cwd_trust) = self.snapshot_active_command();
             return Ok(AgentCommandOutcome::Cancelled {
@@ -371,7 +352,20 @@ impl TerminalSession {
         let outcome = tokio::select! {
             biased;
             () = cancel.cancelled() => {
-                ignore_cleanup_err(self.write_raw_bytes(b"\x03"));
+                // 若仍处于 dispatch_gate_active（shell 尚未写入 nonce 并进入 __zach_exec），禁止提前发 \x03 掐断命令行；
+                // 改为登记 pending_cancel，待 633;C;<nonce> 到达瞬间立即补发 \x03 保证会话干净回到 Idle。
+                let send_now = {
+                    let mut st = lock_unpoisoned(&self.state);
+                    if st.tracker.dispatch_gate_active() {
+                        st.tracker.mark_cancel_pending();
+                        false
+                    } else {
+                        true
+                    }
+                };
+                if send_now {
+                    ignore_cleanup_err(self.write_raw_bytes(b"\x03"));
+                }
                 let (output, cwd, cwd_trust) = self.snapshot_active_command();
                 AgentCommandOutcome::Cancelled { output, cwd, cwd_trust }
             }
@@ -396,8 +390,26 @@ impl TerminalSession {
                 }
             }
         };
-
         Ok(outcome)
+    }
+
+    fn validate_agent_command(&self, command: &str) -> Result<(), PtyError> {
+        if self.role != TerminalRole::Agent {
+            return Err(PtyError::RoleMismatch(
+                "严禁向用户交互终端派发 Agent 受控命令".to_owned(),
+            ));
+        }
+        if command.trim().is_empty() || command.contains('\0') {
+            return Err(PtyError::InvalidInput(
+                "命令为空或包含非法空字符".to_owned(),
+            ));
+        }
+        if command.encode_utf16().count() > 8_192 {
+            return Err(PtyError::InvalidInput(
+                "命令过长（超过 8192 个 UTF-16 码元），请拆分后执行".to_owned(),
+            ));
+        }
+        Ok(())
     }
 
     fn arm_agent_command(
@@ -420,8 +432,11 @@ impl TerminalSession {
             };
         }
         let (c, r) = (st.cols, st.rows);
+        if self.shell.kind.supports_osc633_integration() {
+            st.prompt_ready = false;
+        }
         st.active_command = Some(ActiveCommandRun {
-            display_command: command.replace('\n', " "),
+            display_command: sanitize_echo_command(command),
             cmd_screen: VirtualScreen::new(c, r),
             delta_tx,
             done_tx: Some(done_tx),
@@ -434,10 +449,23 @@ impl TerminalSession {
         let deadline = tokio::time::Instant::now() + AGENT_PROMPT_READY_TIMEOUT;
         loop {
             let notified = self.ready_notify.notified();
+            tokio::pin!(notified);
+            // 先显式注册 waiter 再加锁检查状态，消除 notify_waiters() 丢唤醒竞态。
+            notified.as_mut().enable();
             {
                 let st = lock_unpoisoned(&self.state);
-                if matches!(st.tracker.command_state(), CommandState::Exited { .. }) {
-                    return Err(PtyError::Exited("终端在初始化完成前已退出".to_owned()));
+                match st.tracker.command_state() {
+                    CommandState::Running { .. } => {
+                        return Err(PtyError::Busy(
+                            "目标终端正在运行命令，严禁并发写入新命令".to_owned(),
+                        ));
+                    }
+                    CommandState::Exited { exit_code } => {
+                        return Err(PtyError::Exited(format!(
+                            "目标终端已退出（exit_code={exit_code}）"
+                        )));
+                    }
+                    CommandState::Idle => {}
                 }
                 if st.prompt_ready {
                     return Ok(true);
@@ -447,7 +475,7 @@ impl TerminalSession {
                 biased;
                 () = cancel.cancelled() => return Ok(false),
                 () = tokio::time::sleep_until(deadline) => return Ok(true),
-                () = notified => {}
+                () = notified.as_mut() => {}
             }
         }
     }
@@ -484,10 +512,7 @@ impl TerminalSession {
         if self.closing.swap(true, Ordering::SeqCst) {
             return;
         }
-        {
-            let mut st = lock_unpoisoned(&self.state);
-            st.closed = true;
-        }
+        lock_unpoisoned(&self.state).closed = true;
 
         if let Some(mut proc_handle) = lock_unpoisoned(&self.process).take() {
             proc_handle.terminate_tree();
@@ -495,11 +520,9 @@ impl TerminalSession {
         drop(lock_unpoisoned(&self.writer).take());
         drop(lock_unpoisoned(&self.master).take());
 
-        let handles: Vec<JoinHandle<()>> = std::mem::take(&mut *lock_unpoisoned(&self.threads));
-        for handle in handles {
+        for handle in std::mem::take(&mut *lock_unpoisoned(&self.threads)) {
             ignore_cleanup_err(handle.join());
         }
-
         drop(lock_unpoisoned(&self._temp_dir).take());
         self.ready_notify.notify_waiters();
         ignore_cleanup_err(self.registry_tx.send(TerminalRegistryEvent::Closed {

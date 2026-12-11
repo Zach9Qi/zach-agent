@@ -463,6 +463,40 @@ pub fn sanitize_replay_ansi(raw: &str, config: SanitizerConfig) -> String {
     String::from_utf8_lossy(&out).into_owned()
 }
 
+/// 净化单行回显命令文本：剥离一切转义序列（含 OSC 52 / CSI / DEC 私有模式）与控制字符，将换行折叠为空格。
+#[must_use]
+pub fn sanitize_echo_command(command: &str) -> String {
+    // 先借白名单过滤器吞掉全部 OSC/DCS/APC/PM/非白名单序列 payload，再移除所有残留合法转义与控制字符。
+    let filtered = sanitize_replay_ansi(command, SanitizerConfig::default());
+    let mut out = String::with_capacity(filtered.len());
+    let mut chars = filtered.chars().peekable();
+    while let Some(ch) = chars.next() {
+        if ch == '\x1b' {
+            match chars.peek().copied() {
+                Some('[') => {
+                    let _ = chars.next();
+                    for c in chars.by_ref() {
+                        if ('@'..='~').contains(&c) {
+                            break;
+                        }
+                    }
+                }
+                Some(_) => {
+                    let _ = chars.next();
+                }
+                None => {}
+            }
+            continue;
+        }
+        if matches!(ch, '\r' | '\n' | '\t') {
+            out.push(' ');
+        } else if !ch.is_control() {
+            out.push(ch);
+        }
+    }
+    out
+}
+
 /// 构造 `CSI 6 n` 对应的光标位置应答字节 `ESC[<row>;<col>R`（1-based 坐标）。
 #[must_use]
 pub fn format_dsr_cursor_reply(row_1based: u16, col_1based: u16) -> Vec<u8> {

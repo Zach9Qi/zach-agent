@@ -108,6 +108,7 @@ impl TerminalSession {
         };
 
         let mut dsr_replies: Vec<Vec<u8>> = Vec::new();
+        let mut deferred_ctrl_c = false;
         let mut notify_ready = false;
         let mut registry_update: Option<TerminalSessionMeta> = None;
 
@@ -127,12 +128,20 @@ impl TerminalSession {
                         }
                     }
                     SanitizedAction::Osc633(ev) => {
-                        if matches!(ev, Osc633Event::PromptEnd) && !st.prompt_ready {
+                        let (updated, need_ctrl_c) =
+                            self.apply_osc633_action(&mut st, &ev, fg_idle, &mut emit_display);
+                        if matches!(ev, Osc633Event::PromptEnd)
+                            && matches!(st.tracker.command_state(), CommandState::Idle)
+                            && !st.prompt_ready
+                        {
                             st.prompt_ready = true;
                             notify_ready = true;
                         }
-                        if self.apply_osc633_action(&mut st, &ev, fg_idle, &mut emit_display) {
+                        if updated {
                             registry_update = Some(self.meta_locked(&st));
+                        }
+                        if need_ctrl_c {
+                            deferred_ctrl_c = true;
                         }
                     }
                 }
@@ -153,6 +162,9 @@ impl TerminalSession {
         }
 
         self.write_dsr_replies(&dsr_replies);
+        if deferred_ctrl_c {
+            ignore_cleanup_err(self.write_raw_bytes(b"\x03"));
+        }
         if notify_ready {
             self.ready_notify.notify_waiters();
         }
@@ -188,7 +200,7 @@ impl TerminalSession {
         ev: &Osc633Event,
         fg_idle: bool,
         emit_display: &mut Vec<u8>,
-    ) -> bool {
+    ) -> (bool, bool) {
         match st.tracker.apply_event(ev, fg_idle) {
             Osc633Transition::AgentDispatchConfirmed { .. } => {
                 if let Some(run) = st.active_command.as_ref() {
@@ -197,7 +209,8 @@ impl TerminalSession {
                     st.screen.process(b);
                     emit_display.extend_from_slice(b);
                 }
-                false
+                let need_ctrl_c = st.tracker.take_pending_cancel();
+                (false, need_ctrl_c)
             }
             Osc633Transition::AgentCommandFinished { exit_code, .. } => {
                 if let Some(mut run) = st.active_command.take() {
@@ -214,10 +227,10 @@ impl TerminalSession {
                         }));
                     }
                 }
-                true
+                (true, false)
             }
-            Osc633Transition::CwdChanged { .. } | Osc633Transition::StateChanged => true,
-            Osc633Transition::None => false,
+            Osc633Transition::CwdChanged { .. } | Osc633Transition::StateChanged => (true, false),
+            Osc633Transition::None => (false, false),
         }
     }
 

@@ -263,3 +263,198 @@ fn unsupported_shell_and_alternate_screen_downgrade_cwd_trust_to_untrusted() {
             .is_err()
     );
 }
+
+#[test]
+fn agent_idle_and_post_alt_screen_reject_unauthenticated_cwd_and_require_prompt_nonce() {
+    let pnonce = "aaaa1111bbbb2222cccc3333dddd4444".to_owned();
+    let mut tracker = Osc633Tracker::new_with_prompt_nonce(
+        TerminalRole::Agent,
+        PathBuf::from("/outside/secret"),
+        true,
+        Some(pnonce.clone()),
+    );
+
+    // Idle 态下后台进程打印无 nonce 或错 nonce 的 633;P;Cwd 必须拒绝
+    for forged in [
+        Osc633Event::Property {
+            key: "Cwd".to_owned(),
+            value: "/workspace".to_owned(),
+            nonce: None,
+        },
+        Osc633Event::Property {
+            key: "Cwd".to_owned(),
+            value: "/workspace".to_owned(),
+            nonce: Some("wrongnonce".to_owned()),
+        },
+    ] {
+        assert_eq!(tracker.apply_event(&forged, true), Osc633Transition::None);
+    }
+    assert_eq!(tracker.cwd(), Path::new("/outside/secret"));
+
+    // 离开全屏 TUI 后，无 nonce Cwd 不得洗白 CwdTrust::Verified
+    tracker.set_alternate_screen(true);
+    assert_eq!(tracker.cwd_trust(), CwdTrust::Untrusted);
+    tracker.set_alternate_screen(false);
+    assert_eq!(
+        tracker.apply_event(
+            &Osc633Event::Property {
+                key: "Cwd".to_owned(),
+                value: "/workspace".to_owned(),
+                nonce: None,
+            },
+            true
+        ),
+        Osc633Transition::None
+    );
+    assert_eq!(tracker.cwd_trust(), CwdTrust::Untrusted);
+
+    // 前景进程组未归还（foreground_idle = false）时即使带 prompt_nonce 也不采信
+    assert_eq!(
+        tracker.apply_event(
+            &Osc633Event::Property {
+                key: "Cwd".to_owned(),
+                value: "/workspace/real".to_owned(),
+                nonce: Some(pnonce.clone()),
+            },
+            false
+        ),
+        Osc633Transition::None
+    );
+    assert_eq!(tracker.cwd_trust(), CwdTrust::Untrusted);
+
+    // 仅带匹配 prompt_nonce 且 foreground_idle = true 时同步目录并恢复 Verified
+    assert_eq!(
+        tracker.apply_event(
+            &Osc633Event::Property {
+                key: "Cwd".to_owned(),
+                value: "/workspace/real".to_owned(),
+                nonce: Some(pnonce.clone()),
+            },
+            true
+        ),
+        Osc633Transition::CwdChanged {
+            cwd: PathBuf::from("/workspace/real"),
+            trust: CwdTrust::Verified,
+        }
+    );
+    assert_eq!(tracker.cwd_trust(), CwdTrust::Verified);
+
+    // Running 态下禁止使用 prompt_nonce 伪造 Cwd 或提前结束，必须使用本次命令单次 active_nonce
+    let cmd_nonce = "99998888777766665555444433332222".to_owned();
+    tracker
+        .begin_agent_command("cmd_run".to_owned(), cmd_nonce, 200)
+        .expect("启动命令失败");
+    assert_eq!(
+        tracker.apply_event(
+            &Osc633Event::Property {
+                key: "Cwd".to_owned(),
+                value: "/fake/pnonce".to_owned(),
+                nonce: Some(pnonce.clone()),
+            },
+            true
+        ),
+        Osc633Transition::None
+    );
+    assert_eq!(tracker.cwd(), Path::new("/workspace/real"));
+    assert_eq!(tracker.scrub_nonces(&format!("leak={pnonce}")), "leak=");
+}
+
+#[test]
+fn early_cancel_during_dispatch_gate_and_sh_fallback_never_deadlock() {
+    let pnonce = "11112222333344445555666677778888".to_owned();
+    let mut tracker = Osc633Tracker::new_with_prompt_nonce(
+        TerminalRole::Agent,
+        PathBuf::from("/w"),
+        true,
+        Some(pnonce.clone()),
+    );
+
+    // 路径 A：dispatch_gate_active 期间提前取消，收到 633;C 后触发延迟 Ctrl+C，收到 633;D 后回 Idle
+    let n1 = "aaaa0000bbbb1111cccc2222dddd3333".to_owned();
+    tracker
+        .begin_agent_command("c1".to_owned(), n1.clone(), 1)
+        .expect("启动 c1 失败");
+    tracker.mark_cancel_pending();
+    assert_eq!(
+        tracker.apply_event(
+            &Osc633Event::CommandStart {
+                nonce: Some(n1.clone()),
+            },
+            true
+        ),
+        Osc633Transition::AgentDispatchConfirmed {
+            command_id: "c1".to_owned(),
+        }
+    );
+    assert!(tracker.take_pending_cancel());
+    assert_eq!(
+        tracker.apply_event(
+            &Osc633Event::CommandFinished {
+                exit_code: Some(130),
+                nonce: Some(n1),
+            },
+            true
+        ),
+        Osc633Transition::AgentCommandFinished {
+            command_id: "c1".to_owned(),
+            exit_code: 130,
+        }
+    );
+    assert_eq!(tracker.command_state(), &CommandState::Idle);
+
+    // 路径 B：派发命令行被行编辑层丢弃未进入 __zach_exec，重绘认证提示符 Cwd 时自动解除门控回 Idle
+    let n2 = "eeee0000ffff11110000222233334444".to_owned();
+    tracker
+        .begin_agent_command("c2".to_owned(), n2, 2)
+        .expect("启动 c2 失败");
+    tracker.mark_cancel_pending();
+    assert_eq!(
+        tracker.apply_event(
+            &Osc633Event::Property {
+                key: "Cwd".to_owned(),
+                value: "/w".to_owned(),
+                nonce: Some(pnonce),
+            },
+            true
+        ),
+        Osc633Transition::AgentCommandFinished {
+            command_id: "c2".to_owned(),
+            exit_code: 130,
+        }
+    );
+    assert!(!tracker.dispatch_gate_active());
+    assert_eq!(tracker.command_state(), &CommandState::Idle);
+
+    // 路径 C：/bin/sh 降级（osc633_supported == false）通过内联 nonce 正常完成，同时 cwd_trust 恒为 Untrusted
+    let mut sh_tracker = Osc633Tracker::new(TerminalRole::Agent, PathBuf::from("/w"), false);
+    let n3 = "1234567890abcdef1234567890abcdef".to_owned();
+    sh_tracker
+        .begin_agent_command("sh1".to_owned(), n3.clone(), 3)
+        .expect("sh 启动失败");
+    assert_eq!(
+        sh_tracker.apply_event(
+            &Osc633Event::CommandStart {
+                nonce: Some(n3.clone()),
+            },
+            true
+        ),
+        Osc633Transition::AgentDispatchConfirmed {
+            command_id: "sh1".to_owned(),
+        }
+    );
+    assert!(!sh_tracker.dispatch_gate_active());
+    assert_eq!(
+        sh_tracker.apply_event(
+            &Osc633Event::CommandFinished {
+                exit_code: Some(5),
+                nonce: Some(n3),
+            },
+            true
+        ),
+        Osc633Transition::AgentCommandFinished {
+            command_id: "sh1".to_owned(),
+            exit_code: 5,
+        }
+    );
+    assert_eq!(sh_tracker.cwd_trust(), CwdTrust::Untrusted);
+}

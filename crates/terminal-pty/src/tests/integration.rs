@@ -30,8 +30,31 @@ fn launch_plans_cover_five_shells_for_agent_and_user_roles_with_clean_temp_clean
             ShellKind::Pwsh | ShellKind::WindowsPowerShell => {
                 assert!(agent.args.iter().any(|a| a == "-NoProfile"));
                 assert!(agent.args.iter().any(|a| a == "-NoExit"));
+                let pnonce = agent
+                    .prompt_nonce
+                    .as_deref()
+                    .expect("PowerShell Agent 必须生成私有 prompt_nonce");
+                assert!(
+                    !agent.args.iter().any(|a| a.contains(pnonce)),
+                    "prompt_nonce 绝不能暴露在 PowerShell 命令行参数中"
+                );
+                let ps_dir = agent
+                    .temp_dir
+                    .as_ref()
+                    .expect("PowerShell Agent 应使用自毁临时脚本目录")
+                    .path()
+                    .to_path_buf();
+                let ps_script =
+                    std::fs::read_to_string(ps_dir.join("init.ps1")).expect("读取 init.ps1");
+                assert!(ps_script.contains("Remove-Item -LiteralPath $PSCommandPath"));
+                assert!(ps_script.contains("__zach_pnonce"));
+                assert!(ps_script.contains(pnonce));
+                assert!(!ps_script.contains("$env:__zach_nonce"));
                 assert!(!user.args.iter().any(|a| a == "-NoProfile"));
                 assert!(user.args.iter().any(|a| a == "-NoExit"));
+                assert!(user.prompt_nonce.is_none());
+                drop(agent);
+                assert!(!ps_dir.exists(), "TempInitDir Drop 后须清理临时目录");
             }
             ShellKind::GitBash | ShellKind::Bash => {
                 assert!(agent.args.iter().any(|a| a == "--rcfile"));
@@ -120,6 +143,7 @@ fn agent_dispatch_line_is_single_line_and_safe_for_quotes_and_newlines() {
         ShellKind::GitBash,
         ShellKind::Bash,
         ShellKind::Zsh,
+        ShellKind::Sh,
     ] {
         let line =
             format_agent_dispatch_line(kind, "echo 'a \"b\"'\necho 中文", "0123456789abcdef");
@@ -134,6 +158,12 @@ fn agent_dispatch_line_is_single_line_and_safe_for_quotes_and_newlines() {
             assert!(
                 body.starts_with(". __zach_exec "),
                 "PowerShell 必须使用点源保留全局持久作用域：{body:?}"
+            );
+        } else if kind == ShellKind::Sh {
+            assert!(body.contains("633;C;") && body.contains("633;D;") && body.contains("trap "));
+            assert!(
+                !body.contains("633;P;"),
+                "/bin/sh 降级派发行不得伪造可信 Cwd"
             );
         } else {
             assert!(body.starts_with("__zach_exec "));

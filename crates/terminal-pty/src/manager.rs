@@ -58,14 +58,12 @@ impl PtyManager {
     ) -> Result<TerminalSessionMeta, PtyError> {
         validate_create_options(&opts)?;
 
-        if opts.role == TerminalRole::Agent {
-            let sid = opts.session_id.as_deref().unwrap_or_default();
+        let role = opts.role;
+        let session_id_ref = opts.session_id.clone();
+        if role == TerminalRole::Agent {
+            let sid = session_id_ref.as_deref().unwrap_or_default();
             let guard = lock_unpoisoned(&self.sessions);
-            let count = guard
-                .values()
-                .filter(|s| s.role() == TerminalRole::Agent && s.matches_session(sid))
-                .count();
-            if count >= MAX_AGENT_TERMINALS_PER_SESSION {
+            if count_agent_sessions_locked(&guard, sid) >= MAX_AGENT_TERMINALS_PER_SESSION {
                 return Err(PtyError::LimitExceeded(format!(
                     "当前会话的 Agent 终端数量已达上限（{MAX_AGENT_TERMINALS_PER_SESSION} 个）"
                 )));
@@ -77,9 +75,27 @@ impl PtyManager {
         let session = TerminalSession::spawn(terminal_id.clone(), opts, self.registry_tx.clone())?;
         let meta = session.meta();
 
-        {
+        // 插入同一临界区内复检 Agent 数量上限，消除并发 create_session 的 TOCTOU 竞态。
+        let exceeded = {
             let mut guard = lock_unpoisoned(&self.sessions);
-            guard.insert(terminal_id, session);
+            if role == TerminalRole::Agent {
+                let sid = session_id_ref.as_deref().unwrap_or_default();
+                if count_agent_sessions_locked(&guard, sid) >= MAX_AGENT_TERMINALS_PER_SESSION {
+                    true
+                } else {
+                    guard.insert(terminal_id, Arc::clone(&session));
+                    false
+                }
+            } else {
+                guard.insert(terminal_id, Arc::clone(&session));
+                false
+            }
+        };
+        if exceeded {
+            session.close();
+            return Err(PtyError::LimitExceeded(format!(
+                "当前会话的 Agent 终端数量已达上限（{MAX_AGENT_TERMINALS_PER_SESSION} 个）"
+            )));
         }
 
         ignore_cleanup_err(self.registry_tx.send(TerminalRegistryEvent::Created {
@@ -255,6 +271,16 @@ impl Drop for PtyManager {
     fn drop(&mut self) {
         self.shutdown_all();
     }
+}
+
+fn count_agent_sessions_locked(
+    guard: &HashMap<String, Arc<TerminalSession>>,
+    session_id: &str,
+) -> usize {
+    guard
+        .values()
+        .filter(|s| s.role() == TerminalRole::Agent && s.matches_session(session_id))
+        .count()
 }
 
 fn validate_create_options(opts: &CreateSessionOptions) -> Result<(), PtyError> {

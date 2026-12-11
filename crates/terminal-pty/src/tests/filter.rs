@@ -199,4 +199,12 @@ fn sanitizer_bounds_unterminated_sequences_and_sanitizes_replay_ansi() {
         SanitizerConfig::default(),
     );
     assert_eq!(replay, "\x1b[?25h\x1b[32mOK\x1b[0m");
+
+    let echoed = crate::filter::sanitize_echo_command(
+        "echo ok\x1b]52;c;c2VjcmV0\x07\x1b[?1049h\x1b[31mred\x1b[0m\nline2\u{009b}2J",
+    );
+    assert_eq!(echoed, "echo okred line22J");
+    assert!(!echoed.contains("c2VjcmV0"));
+    assert!(!echoed.contains('\x1b'));
+    assert!(!echoed.contains("1049"));
 }

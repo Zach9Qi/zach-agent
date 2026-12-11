@@ -186,13 +186,31 @@ pub struct Osc633Tracker {
     alternate_screen: bool,
     state: CommandState,
     active_nonce: Option<String>,
+    prompt_nonce: Option<String>,
     dispatch_gate_active: bool,
+    pending_cancel: bool,
     known_nonces: VecDeque<String>,
 }
 
 impl Osc633Tracker {
     #[must_use]
     pub fn new(role: TerminalRole, initial_cwd: PathBuf, osc633_supported: bool) -> Self {
+        Self::new_with_prompt_nonce(role, initial_cwd, osc633_supported, None)
+    }
+
+    /// 创建带会话级私有 `prompt_nonce`（仅存 shell 私有变量）的状态机，用于在 `Agent` `Idle` 态认证提示符 `Cwd`。
+    #[must_use]
+    pub fn new_with_prompt_nonce(
+        role: TerminalRole,
+        initial_cwd: PathBuf,
+        osc633_supported: bool,
+        prompt_nonce: Option<String>,
+    ) -> Self {
+        let mut known_nonces = VecDeque::new();
+        let valid_prompt_nonce = prompt_nonce.filter(|n| is_valid_nonce_token(n));
+        if let Some(ref pn) = valid_prompt_nonce {
+            known_nonces.push_back(pn.clone());
+        }
         Self {
             role,
             osc633_supported,
@@ -205,8 +223,10 @@ impl Osc633Tracker {
             alternate_screen: false,
             state: CommandState::Idle,
             active_nonce: None,
+            prompt_nonce: valid_prompt_nonce,
             dispatch_gate_active: false,
-            known_nonces: VecDeque::new(),
+            pending_cancel: false,
+            known_nonces,
         }
     }
 
@@ -234,6 +254,19 @@ impl Osc633Tracker {
     #[must_use]
     pub fn dispatch_gate_active(&self) -> bool {
         self.dispatch_gate_active
+    }
+
+    /// 标记当前处于 `dispatch_gate_active` 的命令已被提前取消，待 `633;C;<nonce>` 到达后再安全补发 `^C`。
+    pub fn mark_cancel_pending(&mut self) {
+        if self.dispatch_gate_active {
+            self.pending_cancel = true;
+        }
+    }
+
+    /// 取出并重置待补发取消标记（在 `AgentDispatchConfirmed` 到达时消费）。
+    #[must_use]
+    pub fn take_pending_cancel(&mut self) -> bool {
+        std::mem::take(&mut self.pending_cancel)
     }
 
     /// 在空闲 `Agent` 终端上登记一次新命令执行并武装单次 `nonce`。
@@ -264,6 +297,7 @@ impl Osc633Tracker {
         self.known_nonces.push_back(nonce.clone());
         self.active_nonce = Some(nonce);
         self.dispatch_gate_active = true;
+        self.pending_cancel = false;
         self.state = CommandState::Running {
             command_id,
             started_at_ms,
@@ -276,10 +310,13 @@ impl Osc633Tracker {
         if matches!(self.state, CommandState::Exited { .. }) {
             return Osc633Transition::None;
         }
-        if self.role == TerminalRole::Agent && self.active_nonce.is_some() {
-            return self.apply_agent_running_event(event, foreground_idle);
+        if self.role == TerminalRole::Agent {
+            if self.active_nonce.is_some() {
+                return self.apply_agent_running_event(event, foreground_idle);
+            }
+            return self.apply_agent_idle_event(event, foreground_idle);
         }
-        self.apply_unauthenticated_event(event)
+        self.apply_user_event(event)
     }
 
     fn apply_agent_running_event(
@@ -313,10 +350,36 @@ impl Osc633Tracker {
                 };
                 self.active_nonce = None;
                 self.dispatch_gate_active = false;
+                self.pending_cancel = false;
                 self.state = CommandState::Idle;
                 Osc633Transition::AgentCommandFinished {
                     command_id,
                     exit_code: exit_code.unwrap_or(0),
+                }
+            }
+            // 若在派发门控期间已触发提前取消且 shell 未执行命令行而直接重绘出带认证 prompt_nonce 的提示符 Cwd，
+            // 则解除门控并按取消态恢复 Idle（防止永久锁死）。
+            Osc633Event::Property { key, value, nonce }
+                if self.dispatch_gate_active
+                    && self.pending_cancel
+                    && foreground_idle
+                    && key == "Cwd"
+                    && !value.is_empty()
+                    && self.prompt_nonce.is_some()
+                    && nonce.as_deref() == self.prompt_nonce.as_deref() =>
+            {
+                let command_id = match &self.state {
+                    CommandState::Running { command_id, .. } => command_id.clone(),
+                    _ => String::new(),
+                };
+                self.active_nonce = None;
+                self.dispatch_gate_active = false;
+                self.pending_cancel = false;
+                self.state = CommandState::Idle;
+                drop(self.update_cwd(value));
+                Osc633Transition::AgentCommandFinished {
+                    command_id,
+                    exit_code: 130,
                 }
             }
             // 运行中的 Agent 终端一律忽略伪造的 633;A/B、无 nonce 或错 nonce 的 C/D/P。
@@ -324,14 +387,32 @@ impl Osc633Tracker {
         }
     }
 
-    fn apply_unauthenticated_event(&mut self, event: &Osc633Event) -> Osc633Transition {
+    /// `Agent` 处于 `Idle` 态时，严禁采信无 `nonce` 或错 `nonce` 的 `633;P;Cwd`（防后台进程与 TUI 残留伪造/洗白目录）。
+    fn apply_agent_idle_event(
+        &mut self,
+        event: &Osc633Event,
+        foreground_idle: bool,
+    ) -> Osc633Transition {
+        match event {
+            Osc633Event::Property { key, value, nonce }
+                if foreground_idle
+                    && key == "Cwd"
+                    && !value.is_empty()
+                    && self.prompt_nonce.is_some()
+                    && nonce.as_deref() == self.prompt_nonce.as_deref() =>
+            {
+                self.update_cwd(value)
+            }
+            _ => Osc633Transition::None,
+        }
+    }
+
+    fn apply_user_event(&mut self, event: &Osc633Event) -> Osc633Transition {
         match event {
             Osc633Event::Property { key, value, .. } if key == "Cwd" && !value.is_empty() => {
                 self.update_cwd(value)
             }
-            Osc633Event::CommandStart { .. }
-                if self.role == TerminalRole::User && matches!(self.state, CommandState::Idle) =>
-            {
+            Osc633Event::CommandStart { .. } if matches!(self.state, CommandState::Idle) => {
                 self.state = CommandState::Running {
                     command_id: "user".to_owned(),
                     started_at_ms: 0,
@@ -339,8 +420,7 @@ impl Osc633Tracker {
                 Osc633Transition::StateChanged
             }
             Osc633Event::CommandFinished { .. } | Osc633Event::PromptStart
-                if self.role == TerminalRole::User
-                    && matches!(self.state, CommandState::Running { .. }) =>
+                if matches!(self.state, CommandState::Running { .. }) =>
             {
                 self.state = CommandState::Idle;
                 Osc633Transition::StateChanged
@@ -367,7 +447,7 @@ impl Osc633Tracker {
         }
     }
 
-    /// 切换备用缓冲区态：进入全屏 TUI 时将 `cwd_trust` 降为 `Untrusted`，离开后须等下次合法 `Cwd` 才恢复。
+    /// 切换备用缓冲区态：进入全屏 TUI 时将 `cwd_trust` 降为 `Untrusted`，离开后须等下次合法认证 `Cwd` 才恢复。
     pub fn set_alternate_screen(&mut self, active: bool) {
         self.alternate_screen = active;
         if active {
@@ -380,6 +460,7 @@ impl Osc633Tracker {
         if self.dispatch_gate_active {
             self.active_nonce = None;
             self.dispatch_gate_active = false;
+            self.pending_cancel = false;
             self.state = CommandState::Idle;
         }
     }
@@ -388,10 +469,11 @@ impl Osc633Tracker {
     pub fn mark_exited(&mut self, exit_code: i32) {
         self.active_nonce = None;
         self.dispatch_gate_active = false;
+        self.pending_cancel = false;
         self.state = CommandState::Exited { exit_code };
     }
 
-    /// 纵深防御：擦除文本中可能残留的当前或历史单次 `nonce`。
+    /// 纵深防御：擦除文本中可能残留的当前或历史单次 `nonce` 与会话级 `prompt_nonce`。
     #[must_use]
     pub fn scrub_nonces(&self, text: &str) -> String {
         let mut out = text.to_owned();
