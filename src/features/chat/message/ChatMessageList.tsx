@@ -138,7 +138,7 @@ export function ChatMessageList({
       });
       return (
         <div key={message.id} data-message-role="user" className="group flex flex-col items-end">
-          <div className="max-w-[78%] space-y-3 rounded-lg border border-accent-border bg-accent-tint px-4 py-2.5 text-body text-fg">
+          <div className="max-w-[88%] min-w-0 space-y-3 rounded-lg border border-accent-border bg-accent-tint px-4 py-2.5 text-body text-fg @lg:max-w-[78%]">
             {renderParagraphs(message.content)}
           </div>
           <UserMessageFooter
@@ -182,7 +182,7 @@ export function ChatMessageList({
       <article
         key={message.id}
         data-message-role="assistant"
-        className="space-y-3 text-body text-fg"
+        className="min-w-0 space-y-3 text-body text-fg"
       >
         {steps.length > 0 && (
           <StepTimeline
@@ -258,7 +258,7 @@ export function ChatMessageList({
   return (
     <div
       aria-label="对话记录"
-      className="mx-auto flex w-full max-w-[840px] flex-1 flex-col gap-7 px-6 pt-6 pb-8"
+      className="mx-auto flex w-full max-w-[1000px] min-w-0 flex-1 flex-col gap-7 px-4 pt-6 pb-8 @lg:px-6"
     >
       {renderedItems}
       {isManualCompacting && (

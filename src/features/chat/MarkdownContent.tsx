@@ -226,7 +226,7 @@ export function MarkdownContent({ content }: MarkdownContentProps) {
 
   return (
     <LinkFailureContext.Provider value={setLinkError}>
-      <div className="space-y-3 break-words">
+      <div className="min-w-0 space-y-3 break-words">
         <Markdown remarkPlugins={REMARK_PLUGINS} components={COMPONENTS}>
           {content}
         </Markdown>

@@ -99,14 +99,14 @@ export function ModelSwitcher({
   });
 
   return (
-    <div ref={containerRef} className="relative">
+    <div ref={containerRef} className="relative min-w-0">
       <Button
         ref={triggerRef}
         aria-label={`模型配置：${triggerLabel}`}
         aria-expanded={open}
         aria-controls={open ? dialogId : undefined}
         aria-haspopup="dialog"
-        className="h-7 gap-1.5 rounded-sm border border-hairline bg-surface-subtle px-2 text-fg tabular-nums hover:border-border-strong hover:bg-fill-hover"
+        className="h-7 max-w-full min-w-0 gap-1.5 rounded-sm border border-hairline bg-surface-subtle px-2 text-fg tabular-nums hover:border-border-strong hover:bg-fill-hover"
         onClick={() => (open ? closePopover() : openPopover())}
       >
         {activeProfile && (
@@ -116,7 +116,7 @@ export function ModelSwitcher({
             className="shrink-0 text-fg-secondary"
           />
         )}
-        <span className="max-w-[200px] truncate">{triggerText}</span>
+        <span className="min-w-0 max-w-[200px] truncate">{triggerText}</span>
         {isDesktop && activeModel && displayedEffort && (
           <span className="shrink-0 rounded-xs bg-accent-soft px-1 text-meta font-medium text-accent">
             {REASONING_EFFORT_LABELS[displayedEffort]}
@@ -133,7 +133,7 @@ export function ModelSwitcher({
           aria-labelledby={titleId}
           data-model-switcher-dialog
           className={cn(
-            "absolute bottom-full left-0 z-20 mb-2 rounded-md bg-surface-raised shadow-popover",
+            "@container absolute bottom-full left-0 z-20 mb-2 rounded-md bg-surface-raised shadow-popover",
             showSplitWorkbench
               ? "flex h-[min(380px,calc(100vh-172px))] w-[496px] max-w-[calc(100vw-3rem)] flex-col overflow-hidden"
               : "w-[320px] max-w-[calc(100vw-3rem)] p-2",
@@ -259,7 +259,7 @@ export function ModelSwitcher({
                 </div>
               )}
 
-              <div className="flex h-10 shrink-0 items-center justify-between gap-2 border-t border-hairline bg-surface-raised px-2.5">
+              <div className="flex min-h-10 shrink-0 flex-wrap items-center justify-between gap-2 border-t border-hairline bg-surface-raised px-2.5 py-1.5">
                 <Switch
                   label="思考"
                   checked={thinkingEnabled}

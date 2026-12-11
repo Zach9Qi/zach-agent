@@ -44,13 +44,19 @@ export function Composer() {
           <Button
             variant="ink"
             aria-label="停止生成"
-            className="ml-auto size-8 rounded-full"
+            className="ml-auto size-8 shrink-0 rounded-full"
             onClick={() => setGenerating(false)}
           >
             <Square size={12} strokeWidth={1.6} aria-hidden className="fill-current" />
           </Button>
         ) : (
-          <Button type="submit" variant="ink" aria-label="发送" disabled={text.trim() === ""} className="ml-auto size-8 rounded-full">
+          <Button
+            type="submit"
+            variant="ink"
+            aria-label="发送"
+            disabled={text.trim() === ""}
+            className="ml-auto size-8 shrink-0 rounded-full"
+          >
             <ArrowUp size={16} strokeWidth={1.8} aria-hidden />
           </Button>
         )}

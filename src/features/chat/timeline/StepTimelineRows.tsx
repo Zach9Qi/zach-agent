@@ -33,7 +33,7 @@ import { Metric, ROW_BUTTON_CLASS, UsageDetail } from "./step-timeline-metrics";
 import { presentTool } from "./tool-presenters";
 
 const DETAIL_BLOCK_BASE =
-  "mb-1.5 ml-7.5 rounded-sm bg-surface-subtle p-2.5 font-mono text-meta text-fg-secondary";
+  "mb-1.5 ml-2 rounded-sm bg-surface-subtle p-2.5 font-mono text-meta text-fg-secondary @lg:ml-7.5";
 
 const DETAIL_BLOCK = `${DETAIL_BLOCK_BASE} max-h-48 overflow-auto`;
 
@@ -150,7 +150,7 @@ function ExpandableRow({
         <p
           role={note.isAlert ? "alert" : undefined}
           className={cn(
-            "pb-1 pl-7.5 text-meta",
+            "pb-1 pl-2 text-meta @lg:pl-7.5",
             note.tone === "danger"
               ? "whitespace-pre-wrap break-words text-danger"
               : "truncate text-fg-secondary",
@@ -324,7 +324,7 @@ export function ToolRow({
         <div
           data-terminal-awaiting-prompt={terminalBanner.terminalId}
           role="status"
-          className="mb-1.5 ml-7.5 flex items-center justify-between gap-2 rounded-sm bg-warning-soft px-2.5 py-1 text-meta text-warning"
+          className="mb-1.5 ml-2 flex flex-wrap items-center justify-between gap-2 rounded-sm bg-warning-soft px-2.5 py-1 text-meta text-warning @lg:ml-7.5"
         >
           <span className="min-w-0 truncate">终端疑似等待人工输入</span>
           <button
@@ -340,7 +340,7 @@ export function ToolRow({
       ) : (
         <div
           data-terminal-running-banner={terminalBanner.terminalId}
-          className="mb-1.5 ml-7.5 flex items-center justify-between gap-2 rounded-sm bg-surface-subtle px-2.5 py-1 text-meta text-fg-secondary"
+          className="mb-1.5 ml-2 flex flex-wrap items-center justify-between gap-2 rounded-sm bg-surface-subtle px-2.5 py-1 text-meta text-fg-secondary @lg:ml-7.5"
         >
           <span className="inline-flex min-w-0 items-center gap-1.5 truncate">
             <span
@@ -453,7 +453,7 @@ export function AbnormalRow({
       {failed && step.error && (
         <p
           role={alertError !== undefined && step.error === alertError ? "alert" : undefined}
-          className="pb-1 pl-7.5 text-meta whitespace-pre-wrap break-words text-danger"
+          className="pb-1 pl-2 text-meta whitespace-pre-wrap break-words text-danger @lg:pl-7.5"
         >
           {step.error}
         </p>

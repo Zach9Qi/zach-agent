@@ -237,7 +237,7 @@ export function StepGroup({
       </button>
 
       <Collapse open={effectiveOpen} id={bodyId}>
-        <div className="space-y-1 pt-0.5 pb-1 pl-3">
+        <div className="space-y-1 pt-0.5 pb-1 pl-1.5 @lg:pl-3">
           {leadRow && (
             <ul aria-label={`${label}推理与响应`} className="space-y-0.5">
               {leadRow.kind === "reasoning" ? (

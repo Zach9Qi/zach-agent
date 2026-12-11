@@ -59,7 +59,7 @@ export function TerminalLinkButton({
 }
 
 export function TextBlock({ text }: { text: string }) {
-  return <pre className="mt-2 whitespace-pre-wrap">{text}</pre>;
+  return <pre className="mt-2 break-words whitespace-pre-wrap">{text}</pre>;
 }
 
 export function Caption({ children }: { children: ReactNode }) {
@@ -81,12 +81,12 @@ export function GenericDetail({
   return (
     <>
       <p className="text-fg">入参</p>
-      <pre className="whitespace-pre-wrap">{argumentsText}</pre>
+      <pre className="break-words whitespace-pre-wrap">{argumentsText}</pre>
       <Caption>出参</Caption>
       {liveOutput ? (
         <TerminalLiveOutput liveOutput={liveOutput} running={running} />
       ) : (
-        <pre className="whitespace-pre-wrap">{outputText}</pre>
+        <pre className="break-words whitespace-pre-wrap">{outputText}</pre>
       )}
     </>
   );
@@ -129,7 +129,7 @@ export interface TerminalSections {
 }
 
 export function TerminalCommand({ command }: { command: string }) {
-  return <pre className="mt-2 whitespace-pre-wrap text-code text-fg">{`$ ${command}`}</pre>;
+  return <pre className="mt-2 break-words whitespace-pre-wrap text-code text-fg">{`$ ${command}`}</pre>;
 }
 
 const LIVE_STICK_THRESHOLD_PX = 24;
@@ -185,13 +185,13 @@ export function TerminalResult({ sections }: { sections: TerminalSections }) {
       {sections.stdout !== undefined && (
         <>
           <Caption>{sections.runningInTerminal ? "当前屏幕" : "stdout"}</Caption>
-          <pre className="whitespace-pre-wrap">{sections.stdout}</pre>
+          <pre className="break-words whitespace-pre-wrap">{sections.stdout}</pre>
         </>
       )}
       {sections.stderr !== undefined && (
         <>
           <Caption>stderr</Caption>
-          <pre className="whitespace-pre-wrap">{sections.stderr}</pre>
+          <pre className="break-words whitespace-pre-wrap">{sections.stderr}</pre>
         </>
       )}
       {sections.truncatedNotice && <p className="mt-2 text-fg-secondary">{sections.truncatedNotice}</p>}

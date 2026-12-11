@@ -87,7 +87,7 @@ export function Workbench() {
               aria-hidden
               className="composer-fade pointer-events-none absolute inset-x-0 -top-8 bottom-0"
             />
-            <div className="relative mx-auto w-full max-w-[840px] px-6 pt-2 pb-4">
+            <div className="relative mx-auto w-full max-w-[1000px] px-6 pt-2 pb-4">
               <Composer />
             </div>
           </div>

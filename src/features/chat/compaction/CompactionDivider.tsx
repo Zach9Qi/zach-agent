@@ -34,27 +34,35 @@ export function CompactionDivider({ compaction }: CompactionDividerProps) {
   return (
     <div data-compaction-divider={compaction.id} className="my-1">
       <div className="flex items-center gap-3">
-        <span aria-hidden className="h-px flex-1 bg-hairline" />
+        <span aria-hidden className="h-px min-w-3 flex-1 bg-hairline" />
         <button
           type="button"
           aria-expanded={expanded}
           aria-controls={panelId}
           title={`查看压缩摘要（${exactTokenRange}）`}
           onClick={() => setExpanded((prev) => !prev)}
-          className="inline-flex max-w-full items-center gap-1.5 rounded-sm px-2.5 py-1 text-meta text-fg-secondary transition-colors duration-140 ease-apple hover:bg-fill-hover hover:text-fg focus-visible:ring-2 focus-visible:ring-accent focus-visible:outline-none"
+          className="inline-flex max-w-full min-w-0 items-center gap-1.5 rounded-sm px-2.5 py-1 text-meta text-fg-secondary transition-colors duration-140 ease-apple hover:bg-fill-hover hover:text-fg focus-visible:ring-2 focus-visible:ring-accent focus-visible:outline-none"
         >
-          <Minimize2 size={12} strokeWidth={1.6} aria-hidden className="shrink-0" />
-          <span className="shrink-0">已压缩上下文</span>
-          <span aria-hidden className="text-fg-tertiary">
-            ·
+          <span className="flex min-w-0 flex-wrap items-center justify-center gap-x-1.5 gap-y-0.5">
+            <span className="inline-flex shrink-0 items-center gap-1.5">
+              <Minimize2 size={12} strokeWidth={1.6} aria-hidden className="shrink-0" />
+              <span>已压缩上下文</span>
+            </span>
+            <span className="inline-flex shrink-0 items-center gap-1.5">
+              <span aria-hidden className="text-fg-tertiary">
+                ·
+              </span>
+              <span className="font-medium text-fg tabular-nums">
+                {compactBefore} → {compactAfter}
+              </span>
+            </span>
+            <span className="inline-flex shrink-0 items-center gap-1.5">
+              <span aria-hidden className="text-fg-tertiary">
+                ·
+              </span>
+              <span>{triggerLabel}</span>
+            </span>
           </span>
-          <span className="shrink-0 font-medium text-fg tabular-nums">
-            {compactBefore} → {compactAfter}
-          </span>
-          <span aria-hidden className="text-fg-tertiary">
-            ·
-          </span>
-          <span className="shrink-0">{triggerLabel}</span>
           <ChevronRight
             size={12}
             strokeWidth={1.6}
@@ -64,7 +72,7 @@ export function CompactionDivider({ compaction }: CompactionDividerProps) {
             }`}
           />
         </button>
-        <span aria-hidden className="h-px flex-1 bg-hairline" />
+        <span aria-hidden className="h-px min-w-3 flex-1 bg-hairline" />
       </div>
 
       <Collapse open={expanded} id={panelId}>
