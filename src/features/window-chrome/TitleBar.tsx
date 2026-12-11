@@ -1,4 +1,4 @@
-import { PanelLeft } from "lucide-react";
+import { PanelLeft, PanelRight } from "lucide-react";
 import type { ReactNode } from "react";
 
 import { cn } from "@/lib/cn";
@@ -84,6 +84,14 @@ function WindowCloseIcon() {
   );
 }
 
+export interface TitleBarRightPaneToggle {
+  open: boolean;
+  onToggle: () => void;
+  /** 存在运行中或待交互右栏任务时在按钮右上角展示 6px 呼吸点（ADR-0026）。 */
+  hasActivity?: boolean;
+  label?: string;
+}
+
 export interface TitleBarProps {
   title?: string;
   platform?: Platform | null;
@@ -98,6 +106,8 @@ export interface TitleBarProps {
   badge?: ReactNode;
   /** 标题之后、窗口三键之前的可选只读状态插槽。 */
   trailing?: ReactNode;
+  /** 右侧按需面板开关（仅在已注册至少 1 个右栏模块时传入，避免渲染空壳占位按钮）。 */
+  rightPaneToggle?: TitleBarRightPaneToggle;
 }
 
 // 右栏顶部固定导航条（patterns.md 第 1 节与 ADR-0010 第 5 节）：由外壳放在滚动区之外，正文不会滚到它下面，
@@ -114,6 +124,7 @@ export function TitleBar({
   leadingAction,
   badge,
   trailing,
+  rightPaneToggle,
 }: TitleBarProps) {
   const showWindowControls = isDesktop && (platform === "windows" || platform === "linux");
   const internalWindowState = useWindowMaximized(
@@ -123,6 +134,9 @@ export function TitleBar({
   const handleToggleMaximize = onToggleMaximize ?? internalWindowState.toggleMaximize;
   // macOS 原生 Overlay 交通灯嵌在窗口左上角：左栏收折后右栏顶栏须预留 72px 安全距再放“展开侧栏”按钮。
   const macosCollapsedInset = sidebarCollapsed && platform === "macos";
+  const rightPaneLabel =
+    rightPaneToggle?.label ?? (rightPaneToggle?.open ? "收起右侧面板" : "展开右侧面板");
+  const rightPaneShortcut = platform === "macos" ? "⌘J" : "Ctrl+J";
 
   return (
     <header
@@ -146,6 +160,27 @@ export function TitleBar({
         {badge}
       </div>
       {trailing}
+      {rightPaneToggle && (
+        <Button
+          size="icon-md"
+          aria-label={rightPaneLabel}
+          aria-expanded={rightPaneToggle.open}
+          title={`${rightPaneLabel} (${rightPaneShortcut})`}
+          className={cn(
+            "relative shrink-0",
+            rightPaneToggle.open && "bg-fill-selected text-fg hover:bg-fill-selected",
+          )}
+          onClick={rightPaneToggle.onToggle}
+        >
+          <PanelRight size={16} strokeWidth={1.6} aria-hidden />
+          {rightPaneToggle.hasActivity && (
+            <span
+              aria-label="右侧面板有活跃任务"
+              className="pointer-events-none absolute top-1 right-1 size-1.5 rounded-full bg-accent dot-accent-halo animate-breathe"
+            />
+          )}
+        </Button>
+      )}
       {showWindowControls && (
         <div className="flex h-full shrink-0">
           <Button

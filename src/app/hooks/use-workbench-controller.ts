@@ -11,10 +11,11 @@ import {
 import { useStickToBottom } from "@/lib/ui/use-stick-to-bottom";
 import { isTauriDesktop } from "@/services/window";
 import type { SessionSummaryDto } from "@/types/ipc-chat";
-import type { SettingsTabId, WorkbenchView } from "@/types/ui-navigation";
+import type { RightPaneModuleId, SettingsTabId, WorkbenchView } from "@/types/ui-navigation";
 
 import { useChatSessions } from "./use-chat-sessions";
 import { useChatStreamRunner } from "./use-chat-stream-runner";
+import { useRightPane } from "./use-right-pane";
 import { useRuntimeSettings } from "./use-runtime-settings";
 import { useSessionApprovals } from "./use-session-approvals";
 import { useSessionCompaction } from "./use-session-compaction";
@@ -24,9 +25,9 @@ import { createWorkbenchCoordinator } from "./workbench-coordinator";
 
 /**
  * 顶层工作台编排控制器：
- * 持有单一稳定 WorkbenchCoordinator 实例，并按最小权限窄端口组装会话、流式运行、工作区、审批、回退、压缩与设置 7 个领域 hook。
+ * 持有单一稳定 WorkbenchCoordinator 实例，并按最小权限窄端口组装会话、流式运行、工作区、审批、回退、压缩、右栏与设置 8 个领域 hook。
  */
-export function useWorkbenchController() {
+export function useWorkbenchController(rightPaneModuleIds: readonly RightPaneModuleId[] = []) {
   const [isDesktop] = useState<boolean>(() => isTauriDesktop());
   const [theme, setTheme] = useState<ThemePreference>(() => readThemePreference());
   const [view, setView] = useState<WorkbenchView>("chat");
@@ -73,6 +74,14 @@ export function useWorkbenchController() {
   const windowMaximized = useWindowMaximized(
     isDesktop && (runtime.effectivePlatform === "windows" || runtime.effectivePlatform === "linux"),
   );
+  const rightPane = useRightPane({
+    view,
+    platform: runtime.effectivePlatform,
+    moduleIds: rightPaneModuleIds,
+    sidebarCollapsed,
+    setSidebarCollapsed,
+    shortcutDisabled: rewind.preview !== null,
+  });
 
   // 对话流贴底跟随：切换会话或进入新的空白会话时重新贴底。
   const sessionKey = chatSessions.activeSessionId ?? `new:${chatSessions.newSessionViewId}`;
@@ -219,6 +228,7 @@ export function useWorkbenchController() {
     isChatAtBottom,
     pinChatToBottom,
     windowMaximized,
+    rightPane,
     runtime,
     chatSessions,
     workspace,

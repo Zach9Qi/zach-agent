@@ -35,6 +35,8 @@ export function useStickToBottom(resetKey: unknown): StickToBottom {
   const atBottomRef = useRef(true);
   const pinnedRef = useRef(true);
   const scrollElRef = useRef<HTMLElement | null>(null);
+  // 标记容器因祖先 hidden（display: none）进入 0×0 隐藏态，恢复可见时用于还原未贴底阅读位。
+  const wasHiddenRef = useRef(false);
   // 最近一次已知的实际滚动位置。程序滚动后立即写入（钳制后的真实值），
   // “scrollTop 减小”只与它比较，迟到的 scroll 事件不会拿过期位置误判。
   const lastTopRef = useRef(0);
@@ -75,6 +77,24 @@ export function useStickToBottom(resetKey: unknown): StickToBottom {
   const handleResize = useCallback(() => {
     const scroller = scrollElRef.current;
     if (!scroller) return;
+    if (scroller.clientHeight === 0 && scroller.scrollHeight === 0) {
+      wasHiddenRef.current = true;
+      return;
+    }
+    if (wasHiddenRef.current) {
+      wasHiddenRef.current = false;
+      if (pinnedRef.current) {
+        scrollToEnd(scroller);
+        syncAtBottom(true);
+        return;
+      }
+      const maxScrollTop = Math.max(0, scroller.scrollHeight - scroller.clientHeight);
+      scroller.scrollTop = Math.min(lastTopRef.current, maxScrollTop);
+      lastTopRef.current = scroller.scrollTop;
+      const restoredDistance = scroller.scrollHeight - scroller.scrollTop - scroller.clientHeight;
+      syncAtBottom(restoredDistance <= STICK_THRESHOLD_PX);
+      return;
+    }
     if (pinnedRef.current) {
       scrollToEnd(scroller);
       syncAtBottom(true);
@@ -105,6 +125,7 @@ export function useStickToBottom(resetKey: unknown): StickToBottom {
       // 只有 scrollTop 减小（滚轮、拖动滑块、键盘上翻）才算用户离开底部。浏览器在下一帧滚动步骤才派发
       // 程序滚动的 scroll 事件，那时新内容可能已排版、距底变大而 scrollTop 未变，不能据距离判为离开。
       const handleScroll = () => {
+        if (el.clientHeight === 0 && el.scrollHeight === 0) return;
         const top = el.scrollTop;
         const distance = el.scrollHeight - top - el.clientHeight;
         const wheelTop = wheelTopRef.current;

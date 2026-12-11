@@ -1,4 +1,4 @@
-import { act, render, screen, waitFor, within } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
@@ -996,6 +996,7 @@ describe("App 对样板页的引用方式", () => {
 
   it("不静态 import 样板页模块", () => {
     expect(source).not.toMatch(/^\s*import\s[^;]*["']@\/dev\/design-specimen/m);
+    expect(source).not.toMatch(/^\s*import\s[^;]*["']@\/dev\/right-pane-preview/m);
   });
 
   it("只在 import.meta.env.DEV 为真的分支里用 lazy 动态 import", () => {
@@ -1003,5 +1004,201 @@ describe("App 对样板页的引用方式", () => {
       /import\.meta\.env\.DEV\s*\?\s*lazy\(\s*\(\)\s*=>\s*import\(\s*["']@\/dev\/design-specimen\//,
     );
     expect(source.match(/@\/dev\/design-specimen/g)).toHaveLength(1);
+    expect(source).toMatch(
+      /import\.meta\.env\.DEV\s*\?\s*lazy\(\s*\(\)\s*=>\s*import\(\s*["']@\/dev\/right-pane-preview\//,
+    );
+    expect(source.match(/@\/dev\/right-pane-preview/g)).toHaveLength(1);
+  });
+});
+
+describe("T-087 三栏工作台右栏开关、1080px 双向互斥与设置页保活", () => {
+  const initialInnerWidth = window.innerWidth;
+
+  function setWindowWidth(width: number) {
+    Object.defineProperty(window, "innerWidth", { value: width, configurable: true });
+  }
+
+  afterEach(() => {
+    setWindowWidth(initialInnerWidth);
+  });
+
+  it("默认路径无注册右栏模块时不露空壳按钮，按 Ctrl+J 不展开且不污染 localStorage", async () => {
+    setWindowWidth(1280);
+    setupDesktopMock({ platform: "windows", apiKeyConfigured: true });
+    render(<App />);
+    await screen.findByRole("heading", { level: 1, name: "开始新对话" });
+
+    expect(screen.queryByRole("button", { name: /右侧面板/ })).toBeNull();
+    act(() => {
+      window.dispatchEvent(new KeyboardEvent("keydown", { key: "j", ctrlKey: true, bubbles: true }));
+    });
+    expect(document.querySelector("[data-right-pane]")).toBeNull();
+    expect(window.localStorage.length).toBe(0);
+  });
+
+  it("支持 Ctrl/Cmd+J 开关、1080px 双向窄屏互斥及设置页往返保活", async () => {
+    const user = userEvent.setup();
+    setWindowWidth(1280);
+    window.history.replaceState(null, "", "/?rightPanePreview=1");
+    setupDesktopMock({ platform: "windows", apiKeyConfigured: true });
+    render(<App />);
+    await screen.findByRole("heading", { level: 1, name: "开始新对话" });
+
+    // 冷启动默认收起，宽屏按 Ctrl+J 展开并保留左栏（三栏并存）。
+    expect(screen.queryByRole("complementary", { name: "右侧工作面板" })).toBeNull();
+    act(() => {
+      window.dispatchEvent(new KeyboardEvent("keydown", { key: "j", ctrlKey: true, bubbles: true }));
+    });
+    const pane = await screen.findByRole("complementary", { name: "右侧工作面板" });
+    expect(pane).toBeVisible();
+    expect(screen.getByRole("navigation", { name: "侧栏" })).toBeVisible();
+
+    // 在右栏输入内容后切入设置页：保活容器须显式挂 hidden + inert，设置页内 Ctrl+J 不误触发，返回对话后状态完整保留。
+    const previewInput = await screen.findByLabelText("终端保活校验输入");
+    await user.type(previewInput, "保持终端会话状态");
+    await user.click(screen.getByRole("button", { name: "设置" }));
+    await screen.findByRole("navigation", { name: "设置导航" });
+    const chatContainer = document.querySelector("[data-workbench-chat]");
+    expect(chatContainer).toHaveAttribute("hidden");
+    expect(chatContainer).toHaveAttribute("inert");
+    expect(screen.queryByRole("complementary", { name: "右侧工作面板" })).toBeNull();
+
+    act(() => {
+      window.dispatchEvent(new KeyboardEvent("keydown", { key: "j", ctrlKey: true, bubbles: true }));
+    });
+    await user.click(screen.getByRole("button", { name: "返回对话" }));
+    expect(screen.getByRole("complementary", { name: "右侧工作面板" })).toBeVisible();
+    expect(screen.getByLabelText("终端保活校验输入")).toHaveValue("保持终端会话状态");
+
+    // 规则 ②：右栏已展开时窗口缩窄跨过 1080px 自动收折左栏。
+    act(() => {
+      setWindowWidth(1000);
+      window.dispatchEvent(new Event("resize"));
+    });
+    expect(screen.queryByRole("navigation", { name: "侧栏" })).toBeNull();
+    expect(screen.getByRole("complementary", { name: "右侧工作面板" })).toBeVisible();
+
+    // 规则 ③：窄屏且右栏展开态下点击「展开侧栏」自动互斥收起右栏。
+    await user.click(screen.getByRole("button", { name: "展开侧栏" }));
+    expect(screen.getByRole("navigation", { name: "侧栏" })).toBeVisible();
+    expect(screen.queryByRole("complementary", { name: "右侧工作面板" })).toBeNull();
+
+    // 规则 ①：窄屏下手动展开右栏自动收折左栏，且原预览输入状态仍保持挂载。
+    await user.click(screen.getByRole("button", { name: "展开右侧面板" }));
+    expect(screen.queryByRole("navigation", { name: "侧栏" })).toBeNull();
+    expect(screen.getByRole("complementary", { name: "右侧工作面板" })).toBeVisible();
+    expect(screen.getByLabelText("终端保活校验输入")).toHaveValue("保持终端会话状态");
+  });
+
+  it("窄屏钳位态单击或取消拖拽分隔线不覆写已保存偏好宽，宽屏恢复原宽", async () => {
+    setWindowWidth(1280);
+    window.history.replaceState(null, "", "/?rightPanePreview=1");
+    setupDesktopMock({ platform: "windows", apiKeyConfigured: true });
+    render(<App />);
+    await screen.findByRole("heading", { level: 1, name: "开始新对话" });
+
+    act(() => {
+      window.dispatchEvent(new KeyboardEvent("keydown", { key: "j", ctrlKey: true, bubbles: true }));
+    });
+    const separator = await screen.findByRole("separator", { name: "调整右侧面板宽度" });
+
+    // 在 1280px 拖拽至 560px 并持久化。
+    fireEvent.pointerDown(separator, { button: 0, clientX: 800, pointerId: 1 });
+    fireEvent.pointerMove(window, { clientX: 700 });
+    fireEvent.pointerUp(window);
+    expect(window.localStorage.getItem("zach-agent:right-pane-width")).toBe("560");
+    expect(separator).toHaveAttribute("aria-valuenow", "560");
+
+    // 缩窄至 1080px（动态钳位至 411px），零位移单击及拖拽取消均不得覆写 560px 偏好宽。
+    act(() => {
+      setWindowWidth(1080);
+      window.dispatchEvent(new Event("resize"));
+    });
+    expect(separator).toHaveAttribute("aria-valuenow", "411");
+
+    fireEvent.pointerDown(separator, { button: 0, clientX: 660, pointerId: 2 });
+    fireEvent.pointerUp(window);
+    expect(window.localStorage.getItem("zach-agent:right-pane-width")).toBe("560");
+
+    fireEvent.pointerDown(separator, { button: 0, clientX: 660, pointerId: 3 });
+    fireEvent.pointerMove(window, { clientX: 700 });
+    fireEvent.pointerCancel(window);
+    expect(window.localStorage.getItem("zach-agent:right-pane-width")).toBe("560");
+
+    // 拉宽回 1280px 后完整恢复 560px。
+    act(() => {
+      setWindowWidth(1280);
+      window.dispatchEvent(new Event("resize"));
+    });
+    expect(separator).toHaveAttribute("aria-valuenow", "560");
+  });
+
+  it("键盘从已展开工作区浮层进入设置页时自动收敛浮层，不吞掉设置弹窗的 Escape", async () => {
+    const user = userEvent.setup();
+    setWindowWidth(1280);
+    setupDesktopMock({ platform: "windows", apiKeyConfigured: true });
+    render(<App />);
+    await screen.findByRole("heading", { level: 1, name: "开始新对话" });
+
+    // 打开工作区浮层后，直接用键盘在侧栏「设置」按 Enter（不触发外部 pointerdown）。
+    await user.click(screen.getByRole("button", { name: "绑定会话工作区" }));
+    expect(screen.getByRole("dialog", { name: "会话工作区" })).toBeVisible();
+    const settingsBtn = screen.getByRole("button", { name: "设置" });
+    settingsBtn.focus();
+    await user.keyboard("{Enter}");
+
+    // 进入设置页“模型广场”打开「添加服务商」模态框，一次 Escape 必须立刻关闭弹窗。
+    await user.click(await screen.findByRole("tab", { name: "模型广场" }));
+    await user.click(screen.getByRole("button", { name: "添加服务商" }));
+    expect(screen.getByRole("dialog", { name: "添加服务商" })).toBeVisible();
+    await user.keyboard("{Escape}");
+    expect(screen.queryByRole("dialog", { name: "添加服务商" })).toBeNull();
+
+    // 返回对话页，原工作区浮层已收敛关闭不残留。
+    await user.click(screen.getByRole("button", { name: "返回对话" }));
+    expect(screen.queryByRole("dialog", { name: "会话工作区" })).toBeNull();
+  });
+
+  it("回退确认模态框开启时按 Ctrl+J 不误展开右栏", async () => {
+    const user = userEvent.setup();
+    const t1 = new Date(2026, 11, 11, 10, 0, 0).getTime();
+    setWindowWidth(1280);
+    window.history.replaceState(null, "", "/?rightPanePreview=1");
+    setupDesktopMock({
+      platform: "windows",
+      apiKeyConfigured: true,
+      initialSessions: [
+        {
+          id: "s-modal",
+          title: "弹窗阻断会话",
+          model: "claude-sonnet-4-5",
+          createdAtMs: t1,
+          updatedAtMs: t1,
+          isActive: false,
+        },
+      ],
+      initialMessages: {
+        "s-modal": [
+          { id: "s-modal:msg:0", role: "user", content: "测试问题", createdAtMs: t1 },
+          { id: "s-modal:msg:1", role: "assistant", content: "测试回答", createdAtMs: t1 + 100, status: "completed" },
+        ],
+      },
+    });
+    render(<App />);
+    await screen.findByText("测试回答");
+
+    await user.click(screen.getByRole("button", { name: "回退到此消息" }));
+    expect(await screen.findByRole("dialog", { name: "回退到此消息" })).toBeVisible();
+
+    act(() => {
+      window.dispatchEvent(new KeyboardEvent("keydown", { key: "j", ctrlKey: true, bubbles: true }));
+    });
+    expect(screen.queryByRole("complementary", { name: "右侧工作面板" })).toBeNull();
+
+    await user.click(screen.getByRole("button", { name: "取消" }));
+    act(() => {
+      window.dispatchEvent(new KeyboardEvent("keydown", { key: "j", ctrlKey: true, bubbles: true }));
+    });
+    expect(await screen.findByRole("complementary", { name: "右侧工作面板" })).toBeVisible();
   });
 });

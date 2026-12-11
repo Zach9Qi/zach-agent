@@ -51,7 +51,7 @@ updated: 2026-12-11
 | `T-087` | **三栏工作台布局壳层与设置页隐藏保活**：改造 `App.tsx` 设置页早退为 `hidden` + `inert` 保活；新增 `src/features/right-pane/` 容器壳、拖拽分隔线（含宽度持久化）、`1080px` 双向窄屏互斥与视口 `DOMRect` 观测；由 `src/app/App.tsx` 直接挂载 `RightPane` 并消费 `RightPaneModuleId`（保证生产零死导出且不反向从 `src/dev/` 导入 `features/`）；演进 `TitleBar.tsx` 承载条件显示的右栏开关（`Ctrl/Cmd+J`，无注册模块时不露空壳按钮）；`T-090` 接入前可由 `App.tsx` 在 `import.meta.env.DEV` 下注入仅依赖 `types`/`lib`/`shared` 的 `src/dev/` 预览内容辅助 E2E 验收；扩充 `e2e/layout-invariants.ts` 整窗溢出检查与 `e2e/smoke.spec.ts` `1280×800`/`1080px`/`880×560` 用例 | - | medium | 阶段 1 |
 | `T-088` | **独立 PTY 引擎与抗伪造 OSC 633（`crates/terminal-pty/`）**：新建零 `approval-policy`/`tool-*`/`tauri*`/DB 依赖且 `#![forbid(unsafe_code)]` 的 crate 并纳入 `workspace_layering/dep_closures.rs` 闭包守卫；引入 `portable-pty` 与 `vt100`；实现多会话 `PtyManager`、按角色区分环境变量（`PAGER=cat`/`GIT_TERMINAL_PROMPT=0` 仅限 `Agent`）、5 种 shell 带 `nonce` 的 OSC 633 脚本与边界解析、精确白名单转义过滤（含 C0/DEC 私有模式、剥离 OSC 52、禁 OSC 8 `file://`、Rust 代答 `CSI 6 n`）、`seq` 原子快照与 `vt100` 纯文本脱敏、Windows ConPTY + Job Object 零孤儿回收测试 | - | high | 阶段 2 |
 | `T-089` | **无头运行时终端编排、状态通道与双端 IPC 契约**：`ChatRuntime` 接入 `Arc<PtyManager>` 及 `rewind_session` / `delete_session` / `set_session_workspace` / `RunEvent::Exit` 四类清理；新增 7 项 IPC 命令（`terminal_create` 固定 `User` + `cwd` 校验、`terminal_attach` 原子 `seq` 订阅、`terminal_watch_status` 状态推送流、`terminal_write_input` 人类独占、`terminal_resize`、`terminal_close`、`terminal_list_sessions`）及 `ChatStreamEvent::ToolTerminalBound`、`terminal_exec` 运行态文本头契约；同步 `capabilities/default.json`、`config_contract.rs`（含 OSC 8 协议门禁）与双端黄金契约 | T-088 | high | 阶段 3 |
-| `T-090` | **前端右栏真终端 UI 与 macOS Zsh 风格主题**：引入 `@xterm/xterm` 与 `@xterm/addon-fit`（按需 WebGL + Canvas 回退）；在 `src/styles.css` 新增亮/暗配对终端与 ANSI 16 色语义 Token（冷暗石板 Oh My Zsh 风格，过 `design-tokens.test.ts`/`design-guard`）；实现 `src/features/terminal/` 多标签栏、接入 `terminal_watch_status` 实时驱动顶栏 6px 呼吸点与角色标识、新建/清屏/关闭、终端焦点键盘隔离（不误触发全局 `Escape`）、`ResizeObserver` 同步 `cols/rows`、浏览器预览空态与亮暗双模式视觉验收 | T-087、T-089 | medium | 阶段 4 |
+| `T-090` | **前端右栏真终端 UI 与亮/暗双模式 macOS Zsh 风格主题**：引入 `@xterm/xterm` 与 `@xterm/addon-fit`（按需 WebGL + Canvas 回退）；在 `src/styles.css` 新增跟随应用主题切换的亮/暗终端与 ANSI 16 色语义 Token（亮色浅石板 / 暗色冷暗石板 Oh My Zsh 风格，过 `design-tokens.test.ts`/`design-guard`）；实现 `src/features/terminal/` 多标签栏、接入 `terminal_watch_status` 实时驱动顶栏 6px 呼吸点与角色标识、新建/清屏/关闭、终端焦点键盘隔离（不误触发全局 `Escape`）、`ResizeObserver` 同步 `cols/rows`、浏览器预览空态与亮暗双模式视觉验收 | T-087、T-089 | medium | 阶段 4 |
 | `T-091` | **Agent 读写与操控内置终端闭环**：演进 `terminal_exec` 接入本会话 `Agent` 托管 PTY（持久 `cwd` 投影至无状态审批引擎重评沙箱、忙碌 PTY 绝对禁写、支持 `background` 与超时保活返回 `running: terminal_id=...`）；按安全语义拆分新增 `terminal_list`、`terminal_read`（仅本会话 `Agent` 终端）、`terminal_read_user`（仅 `User` 终端，默认 `Ask` 且 `SessionAlwaysScope::Disabled` 禁整工具升级）、`terminal_interrupt`（仅 `Agent` 终端），统一登记至 `BuiltinToolDefaultsDto`/`CONTROLLED_BUILTIN_TOOLS` 并守住 `G-01`/`G-11` 与回退/取消测试 | T-089 | high | 阶段 5 |
 | `T-092` | **时间轴终端块双向联动、文档同步与收尾**：扩展 `terminal-output.ts` 解析 `running: terminal_id=...`；时间轴 `terminal_exec` 卡片改用 `useLayoutEffect` 贴底并接入 `ToolTerminalBound` 提供「在终端中查看/接管」一键展开右栏与聚焦对应标签；处理待交互轻提示与自动展开偏好；同步修订 [vision.md](../../product/vision.md)、[patterns.md](../../design/patterns.md)、[overview.md](../../architecture/overview.md)，将 [ADR-0026](../../architecture/adr/0026-three-column-workbench-and-pty-terminal.md) 转为 `accepted` 并将本计划归档至 `completed/` | T-090、T-091 | medium | 阶段 6 |
 
@@ -68,6 +68,7 @@ updated: 2026-12-11
 
 - 2026-12-11：起草 [ADR-0026](../../architecture/adr/0026-three-column-workbench-and-pty-terminal.md) 与本计划，确立“左栏通顶 + 中右共享 `44px` 顶栏 + 右侧按需可扩展面板”与“独立 `crates/terminal-pty` + 抗伪造 OSC 633 + `@xterm/xterm`”整体路线。
 - 2026-12-11（首轮独立审查修订）：补齐持久 `cwd` 沙箱二次校验、忙碌 PTY 禁写与 `nonce` 抗伪造、`terminal_read`/`terminal_read_user` 语义拆工具守住 `G-01`/`G-11`、`seq` 原子快照与 `terminal_watch_status`/`ToolTerminalBound` 状态推送、C0/DEC 私有模式放行与禁 OSC 8 `file://`、`1080px` 三栏互斥钳位与 `App.tsx` 设置页隐藏保活，以及收尾同步 `vision.md`。
+- 2026-12-11（人类拍板 5 项默认值）：终端底色跟随应用主题切换（亮色用浅色终端面、暗色用冷暗石板面）；其余 4 项采用推荐值（`terminal_read_user` 默认 `Ask` 且禁升级“始终允许”；Agent 跑命令默认不强行弹开右栏；Agent 终端按会话隔离且用户终端支持全局或随工作区；展示轨逐字低延迟渲染且模型/Trace 100% 脱敏）。确定由阶段 1 `T-087` 起手。
 
 ## 新会话开工步骤
 
@@ -78,3 +79,4 @@ updated: 2026-12-11
 ## 进展
 
 - 2026-12-11：在分支 `docs/workbench-pane-and-pty-terminal-plan` 完成总体方案落盘，并按首轮独立审查结论修补全部安全、契约与布局边界缺口。
+- 2026-12-11：完成 5 项默认值人类拍板与阶段 1 `T-087`（三栏工作台布局壳层、右栏容器与设置页保活）。

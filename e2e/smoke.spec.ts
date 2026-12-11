@@ -6,9 +6,12 @@ import {
   getTranscript,
   openSettingsTab,
   sendChatMessage,
+  settleTransitions,
   switchTheme,
   trackPageErrors,
 } from "./helpers";
+import { assertNoWorkbenchHorizontalOverflow } from "./layout-invariants";
+import { saveAcceptanceScreenshot } from "./screenshot";
 import {
   emitMockEvent,
   finishMockRun,
@@ -85,6 +88,11 @@ test.describe("桌面双栏工作台端到端冒烟路径", () => {
     await restoreBtn.click();
     await expect(page.getByRole("button", { name: "最大化" })).toBeVisible();
     await expectFlushChrome();
+
+    // 默认无已启用右栏模块时，顶栏不暴露空右栏开关且整窗零横向溢出。
+    await expect(page.getByRole("button", { name: /右侧面板/ })).toHaveCount(0);
+    await expect(page.locator("[data-right-pane]")).toHaveCount(0);
+    await assertNoWorkbenchHorizontalOverflow(page, { expectWindowsCloseFlush: true });
 
     // 左栏底部仅保留已实现的“设置”入口，未实现占位项不再渲染。
     for (const label of ["知识库", "插件", "用量与审计"]) {
@@ -217,14 +225,14 @@ test.describe("桌面双栏工作台端到端冒烟路径", () => {
     await switchTheme(page, "深色");
     await expect(page.locator("html")).toHaveAttribute("data-theme", "dark");
     const darkBg = await page
-      .locator("[data-canvas-sheet]")
+      .locator("[data-canvas-sheet]:visible")
       .evaluate((el) => window.getComputedStyle(el).backgroundColor);
     expect(darkBg).toBe("rgb(22, 25, 32)");
 
     await switchTheme(page, "浅色");
     await expect(page.locator("html")).toHaveAttribute("data-theme", "light");
     const lightBg = await page
-      .locator("[data-canvas-sheet]")
+      .locator("[data-canvas-sheet]:visible")
       .evaluate((el) => window.getComputedStyle(el).backgroundColor);
     expect(lightBg).toBe("rgb(250, 251, 253)");
 
@@ -560,6 +568,195 @@ test.describe("桌面双栏工作台端到端冒烟路径", () => {
     await page.getByRole("tab", { name: "关于" }).click();
     await expect(page.getByText("浏览器预览模式未连接桌面端运行时")).toBeVisible();
     await expect(page.getByRole("alert")).toHaveCount(0);
+
+    expectNoRuntimeErrors(errors);
+  });
+
+  test("T-087 三栏工作台在 1280×800、1080px 临界态与 880×560 窄屏互斥下零溢出、拖拽持久化且三键贴角", async ({
+    page,
+  }, testInfo) => {
+    const errors = trackPageErrors(page);
+    await page.setViewportSize({ width: 1280, height: 800 });
+    await installTauriMock(page, {
+      platform: "windows",
+      apiKeyConfigured: true,
+    });
+
+    await page.goto("/?rightPanePreview=1");
+    await expect(page.getByRole("heading", { level: 1, name: "开始新对话" })).toBeVisible();
+
+    // 冷启动默认收起右栏，保持双栏零回归。
+    const toggleBtn = page.getByRole("button", { name: "展开右侧面板" });
+    await expect(toggleBtn).toBeVisible();
+    await expect(page.getByRole("complementary", { name: "右侧工作面板" })).toHaveCount(0);
+    await assertNoWorkbenchHorizontalOverflow(page, { expectWindowsCloseFlush: true });
+
+    // Ctrl+J 展开右栏：单模块隐藏切换段、三栏并存且右栏默认 460px，上报非零视口 DOMRect。
+    await page.keyboard.press("Control+j");
+    const pane = page.getByRole("complementary", { name: "右侧工作面板" });
+    await expect(pane).toBeVisible();
+    await expect(pane.getByText("内置终端开发态预览")).toBeVisible();
+    await expect(getSidebar(page)).toBeVisible();
+    await expect(pane.getByRole("tablist")).toHaveCount(0);
+    const initialPaneBox = await pane.boundingBox();
+    expect(initialPaneBox).not.toBeNull();
+    expect(Math.abs((initialPaneBox?.width ?? 0) - 460)).toBeLessThanOrEqual(1);
+    const viewportEl = page.locator("[data-right-pane-viewport]");
+    await expect(viewportEl).toHaveAttribute("data-viewport-width", /^[1-9]\d*$/);
+    await expect(viewportEl).toHaveAttribute("data-viewport-height", /^[1-9]\d*$/);
+    await assertNoWorkbenchHorizontalOverflow(page, { expectWindowsCloseFlush: true });
+    await settleTransitions(page);
+    await saveAcceptanceScreenshot(page, testInfo, "t087-three-column-1280-light.png");
+
+    // 拖拽分隔手柄向左加宽 80px -> 约 540px，刷新重载后恢复持久化宽度。
+    const resizer = page.getByRole("separator", { name: "调整右侧面板宽度" });
+    const resizerBox = await resizer.boundingBox();
+    expect(resizerBox).not.toBeNull();
+    if (resizerBox) {
+      const startX = resizerBox.x + resizerBox.width / 2;
+      const startY = resizerBox.y + resizerBox.height / 2;
+      await page.mouse.move(startX, startY);
+      await page.mouse.down();
+      await page.mouse.move(startX - 80, startY, { steps: 6 });
+      await page.mouse.up();
+    }
+    const draggedBox = await pane.boundingBox();
+    expect(Math.abs((draggedBox?.width ?? 0) - 540)).toBeLessThanOrEqual(2);
+    expect(await page.evaluate(() => window.localStorage.getItem("zach-agent:right-pane-width"))).toBe(
+      "540",
+    );
+    await assertNoWorkbenchHorizontalOverflow(page, { expectWindowsCloseFlush: true });
+
+    await page.reload();
+    await page.getByRole("button", { name: "展开右侧面板" }).click();
+    const reloadedBox = await pane.boundingBox();
+    expect(Math.abs((reloadedBox?.width ?? 0) - 540)).toBeLessThanOrEqual(2);
+
+    // 双击分隔手柄复位至 460px。
+    await page.getByRole("separator", { name: "调整右侧面板宽度" }).dblclick();
+    const resetBox = await pane.boundingBox();
+    expect(Math.abs((resetBox?.width ?? 0) - 460)).toBeLessThanOrEqual(1);
+
+    // 1080px 精确临界态：三栏并存，右栏自动钳位至 411px，中栏保留 >= 420px，零横向溢出。
+    await page.setViewportSize({ width: 1080, height: 800 });
+    await expect(getSidebar(page)).toBeVisible();
+    await expect(pane).toBeVisible();
+    const boundaryBox = await pane.boundingBox();
+    expect(Math.abs((boundaryBox?.width ?? 0) - 411)).toBeLessThanOrEqual(1);
+    const chatBoxAt1080 = await page.locator("[data-canvas-scroll]").boundingBox();
+    expect(chatBoxAt1080?.width ?? 0).toBeGreaterThanOrEqual(419.5);
+    await assertNoWorkbenchHorizontalOverflow(page, { expectWindowsCloseFlush: true });
+
+    // 规则 ②：拖窄跨过 1080px（1079px）时自动收折左栏。
+    await page.setViewportSize({ width: 1079, height: 800 });
+    await expect(getSidebar(page)).toHaveCount(0);
+    await expect(pane).toBeVisible();
+    await assertNoWorkbenchHorizontalOverflow(page, { expectWindowsCloseFlush: true });
+
+    // 880×560 最小窗口：右栏钳位至 459px、中栏 >= 420px、整窗零溢出且关闭键贴角。
+    await page.setViewportSize({ width: 880, height: 560 });
+    const minPaneBox = await pane.boundingBox();
+    expect(Math.abs((minPaneBox?.width ?? 0) - 459)).toBeLessThanOrEqual(1);
+    await assertNoWorkbenchHorizontalOverflow(page, { expectWindowsCloseFlush: true });
+    await settleTransitions(page);
+    await saveAcceptanceScreenshot(page, testInfo, "t087-narrow-880-light.png");
+
+    // 420px 窄中栏下打开 ModelSwitcher 与 WorkspacePicker：弹层收缩在 [data-canvas-scroll] 内，零溢出且右上角操作键完整可见。
+    const scrollerBoxAt880 = await page.locator("[data-canvas-scroll]").boundingBox();
+    expect(scrollerBoxAt880).not.toBeNull();
+    await page.getByRole("button", { name: /模型配置/ }).click();
+    const modelDialog = page.getByRole("dialog", { name: "切换模型" });
+    await expect(modelDialog).toBeVisible();
+    const modelDialogBox = await modelDialog.boundingBox();
+    const closeModelBtnBox = await modelDialog.getByRole("button", { name: "关闭模型切换面板" }).boundingBox();
+    expect(modelDialogBox && closeModelBtnBox && scrollerBoxAt880).toBeTruthy();
+    if (modelDialogBox && closeModelBtnBox && scrollerBoxAt880) {
+      expect(modelDialogBox.x).toBeGreaterThanOrEqual(scrollerBoxAt880.x - 0.5);
+      expect(modelDialogBox.x + modelDialogBox.width).toBeLessThanOrEqual(
+        scrollerBoxAt880.x + scrollerBoxAt880.width + 0.5,
+      );
+      expect(closeModelBtnBox.x + closeModelBtnBox.width).toBeLessThanOrEqual(
+        scrollerBoxAt880.x + scrollerBoxAt880.width + 0.5,
+      );
+    }
+    await assertNoWorkbenchHorizontalOverflow(page, { expectWindowsCloseFlush: true });
+    await saveAcceptanceScreenshot(page, testInfo, "t087-narrow-880-model-switcher-light.png");
+    await page.keyboard.press("Escape");
+
+    await page.getByRole("button", { name: "绑定会话工作区" }).click();
+    const wsDialog = page.getByRole("dialog", { name: "会话工作区" });
+    await expect(wsDialog).toBeVisible();
+    const wsDialogBox = await wsDialog.boundingBox();
+    if (wsDialogBox && scrollerBoxAt880) {
+      expect(wsDialogBox.x).toBeGreaterThanOrEqual(scrollerBoxAt880.x - 0.5);
+      expect(wsDialogBox.x + wsDialogBox.width).toBeLessThanOrEqual(
+        scrollerBoxAt880.x + scrollerBoxAt880.width + 0.5,
+      );
+    }
+    await assertNoWorkbenchHorizontalOverflow(page, { expectWindowsCloseFlush: true });
+    await page.keyboard.press("Escape");
+
+    // 规则 ③：窄屏下点击 TitleBar「展开侧栏」互斥收起右栏。
+    await page.getByRole("button", { name: "展开侧栏" }).click();
+    await expect(getSidebar(page)).toBeVisible();
+    await expect(pane).toHaveCount(0);
+    await assertNoWorkbenchHorizontalOverflow(page, { expectWindowsCloseFlush: true });
+
+    // 规则 ①：窄屏下手动展开右栏互斥收折左栏。
+    await page.getByRole("button", { name: "展开右侧面板" }).click();
+    await expect(getSidebar(page)).toHaveCount(0);
+    await expect(pane).toBeVisible();
+    await assertNoWorkbenchHorizontalOverflow(page, { expectWindowsCloseFlush: true });
+
+    expectNoRuntimeErrors(errors);
+  });
+
+  test("T-087 切设置页与多模块切换保持右栏挂载状态，并核验暗色模式视觉与零溢出", async ({
+    page,
+  }, testInfo) => {
+    const errors = trackPageErrors(page);
+    await page.setViewportSize({ width: 1280, height: 800 });
+    await installTauriMock(page, {
+      platform: "windows",
+      apiKeyConfigured: true,
+    });
+
+    await page.goto("/?rightPanePreview=multi");
+    await page.getByRole("button", { name: "展开右侧面板" }).click();
+
+    const pane = page.getByRole("complementary", { name: "右侧工作面板" });
+    await expect(pane.getByRole("tablist", { name: "右侧面板模块" })).toBeVisible();
+
+    const termInput = pane.getByLabel("终端保活校验输入");
+    await termInput.fill("keep-alive-terminal-state");
+
+    // 切换至预览模块再切回终端，局部输入状态均保留。
+    await pane.getByRole("tab", { name: "预览" }).click();
+    const previewInput = pane.getByLabel("预览保活校验输入");
+    await previewInput.fill("keep-alive-preview-state");
+    await pane.getByRole("tab", { name: "终端" }).click();
+    await expect(termInput).toHaveValue("keep-alive-terminal-state");
+
+    // 切入设置页切换为深色外观并返回对话：右栏仍保持展开且局部输入状态完整保留。
+    await openSettingsTab(page, "通用");
+    await expect(getSidebar(page)).toHaveCount(0);
+    await expect(page.getByRole("complementary", { name: "右侧工作面板" })).toHaveCount(0);
+    await switchTheme(page, "深色");
+    await expect(page.locator("html")).toHaveAttribute("data-theme", "dark");
+
+    await page.getByRole("button", { name: "返回对话" }).click();
+    await expect(pane).toBeVisible();
+    await expect(termInput).toHaveValue("keep-alive-terminal-state");
+    await assertNoWorkbenchHorizontalOverflow(page, { expectWindowsCloseFlush: true });
+    await settleTransitions(page);
+    await saveAcceptanceScreenshot(page, testInfo, "t087-three-column-1280-dark.png");
+
+    // 收起右栏再重新展开，已挂载模块状态同样不丢失。
+    await page.keyboard.press("Control+j");
+    await expect(pane).toHaveCount(0);
+    await page.keyboard.press("Control+j");
+    await expect(pane).toBeVisible();
+    await expect(termInput).toHaveValue("keep-alive-terminal-state");
 
     expectNoRuntimeErrors(errors);
   });

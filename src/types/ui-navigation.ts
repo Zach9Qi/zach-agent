@@ -3,3 +3,6 @@
 export type WorkbenchView = "chat" | "settings";
 
 export type SettingsTabId = "general" | "providers" | "security" | "about";
+
+/** 右侧可扩展工作区模块标识：首期由 T-090 接入 terminal，预留 browser / preview 扩展位（ADR-0026）。 */
+export type RightPaneModuleId = "terminal" | "browser" | "preview";

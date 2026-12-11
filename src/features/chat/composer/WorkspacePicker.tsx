@@ -6,10 +6,15 @@ import { useDismissibleLayer } from "@/lib/ui/use-dismissible-layer";
 import { workspaceBasename } from "@/lib/workspace-path";
 import type { IpcError } from "@/types/ipc-common";
 
-import { computeAvailablePopoverHeightAbove } from "./popover-bounds";
+import {
+  computeAvailablePopoverHeightAbove,
+  computePopoverHorizontalBounds,
+  observePopoverBounds,
+} from "./popover-bounds";
 
 export interface WorkspacePickerProps {
   isDesktop: boolean;
+  active?: boolean;
   workspaceRoot: string | null;
   recentWorkspaces?: readonly string[];
   disabled: boolean;
@@ -23,11 +28,13 @@ export interface WorkspacePickerProps {
 
 const MAX_WORKSPACE_POPOVER_HEIGHT = 360;
 const MIN_WORKSPACE_POPOVER_HEIGHT = 180;
+const WORKSPACE_POPOVER_PREFERRED_WIDTH = 320;
 
 // 输入舱底部工作区纯选择器与 shadow-popover 弹层（ADR-0012 第 3、5 节）：
 // 仅支持选择“不使用工作区”、历史已选工作区或通过系统原生对话框打开文件夹，不提供手动输入路径。
 export function WorkspacePicker({
   isDesktop,
+  active = true,
   workspaceRoot,
   recentWorkspaces = [],
   disabled,
@@ -45,11 +52,12 @@ export function WorkspacePicker({
   const dialogId = useId();
   const titleId = useId();
 
-  // 仅当展开态切入运行/禁用态时同步复位 open，避免流式结束后未关闭的浮层自动弹出，同时不在关闭态产生多余重渲染。
-  if (disabled && open) {
+  // 仅当展开态切入运行/禁用态或视图切离对话页时同步复位 open，避免后台浮层残留或流式结束后自动弹出。
+  const suppressed = disabled || !active;
+  if (suppressed && open) {
     setOpen(false);
   }
-  const effectiveOpen = open && !disabled;
+  const effectiveOpen = open && !suppressed;
 
   useLayoutEffect(() => {
     const dialog = dialogRef.current;
@@ -61,12 +69,19 @@ export function WorkspacePicker({
         MAX_WORKSPACE_POPOVER_HEIGHT,
       );
       dialog.style.maxHeight = maxHeight !== null ? `${maxHeight}px` : "";
+      const horiz = computePopoverHorizontalBounds(
+        containerRef.current,
+        WORKSPACE_POPOVER_PREFERRED_WIDTH,
+      );
+      dialog.style.width = horiz !== null ? `${horiz.width}px` : "";
+      dialog.style.left = horiz !== null ? `${horiz.left}px` : "";
     };
-    update();
-    window.addEventListener("resize", update);
+    const cleanup = observePopoverBounds(containerRef.current, update);
     return () => {
-      window.removeEventListener("resize", update);
+      cleanup();
       dialog.style.maxHeight = "";
+      dialog.style.width = "";
+      dialog.style.left = "";
     };
   }, [effectiveOpen]);
 

@@ -19,6 +19,7 @@ import { useModelSwitcher } from "./use-model-switcher";
 
 export interface ModelSwitcherProps {
   isDesktop: boolean;
+  active?: boolean;
   runtimeStatus: RuntimeStatusDto | null;
   runtimeLoading?: boolean;
   onSelectModel: (profileId: string, model: string) => Promise<void>;
@@ -32,6 +33,7 @@ export interface ModelSwitcherProps {
 // 右侧单行紧凑模型列表；底部统一提供全局「思考」开关与跨协议通用强度档位，保持浮层定高零抖动。
 export function ModelSwitcher({
   isDesktop,
+  active = true,
   runtimeStatus,
   runtimeLoading = false,
   onSelectModel,
@@ -87,6 +89,7 @@ export function ModelSwitcher({
     handleManageClick,
   } = useModelSwitcher({
     isDesktop,
+    active,
     runtimeStatus,
     runtimeLoading,
     onSelectModel,
@@ -208,7 +211,6 @@ export function ModelSwitcher({
                   size="sm"
                   surface="subtle"
                   preventEnterSubmit
-                  autoFocus
                 />
               </div>
 

@@ -14,7 +14,7 @@ updated: 2026-12-11
 3. **人类已明确的核心产品诉求（2026-12-11）**：
    - 将主工作台升级为**左 / 中 / 右三栏**，右侧按需展开，统一承载内置终端与后续内置浏览器等交互面；
    - 内置终端做到与真实系统终端一致的输入输出体验（真 PTY、持续会话、彩色与原地刷新、人机协作），Agent 可按安全边界读取和操作内置终端；
-   - 终端界面采用 macOS / Oh My Zsh 风格（冷暗石板底、高对比 ANSI 配色、清爽提示符与等宽排版），同时遵守本仓 Quiet Precision 设计系统与安全基线。
+   - 终端界面采用 macOS / Oh My Zsh 风格（跟随应用主题切换亮/暗终端面：亮色主题用高对比浅色终端面、暗色主题用冷暗石板终端面，配清爽提示符与等宽排版），同时遵守本仓 Quiet Precision 设计系统与安全基线。
 
 ## 决策
 
@@ -49,7 +49,7 @@ updated: 2026-12-11
 
 - **展示轨（面向前端 `xterm.js`）与 `seq` 原子订阅**：
   - PTY 读线程每 `16 ms` 或满 `8 KiB` 合批写入会话状态。每个 `TerminalSession` 在同一互斥锁内递增单调 `seq: u64`、推进 `vt100` 并向已挂载订阅者广播 `TerminalStreamEvent { seq, ... }`；`terminal_attach` 在同一锁内登记 `Channel` 并截取 `TerminalSnapshotDto { terminalId, seq, cols, rows, replayAnsi }`，随后严格仅转发 `event.seq > snapshot.seq` 的事件，彻底消除并发丢字节与重复回放。
-  - `replayAnsi` 由 Rust 侧 `vt100::Screen::contents_formatted()` 生成并过同一转义白名单（保留色彩与布局）；若“待人类拍板项”第 5 项启用屏幕行级脱敏模式，则实时流与快照均改为基于脱敏后的行文本重渲染（绝不对含 ANSI 字节流裸跑正则）。
+  - `replayAnsi` 由 Rust 侧 `vt100::Screen::contents_formatted()` 生成并过同一转义白名单（保留色彩与布局）；实时展示轨按已拍板方案走逐字低延迟渲染以保障彩色与原地进度条，模型与 Trace 轨由 `vt100` 纯文本统一脱敏。
 - **转义序列安全白名单与 Rust 侧 `CSI 6 n` 代答**：
   - Rust 侧过滤后再发前端，精确放行：① C0 安全子集（`\r` 原地进度刷新、`\n`、`\b` 退格、`\t`、`\x07`）；② SGR（色彩/字形）与标准 CSI（光标移动、清屏/清行、滚动区）；③ 显式枚举的 DEC 私有模式 CSI（`?25h/l` 光标显隐、`?1049h/l` 与 `?47h/l` 全屏 TUI 备用缓冲区、`?2004h/l` 括号粘贴、`?1h/l` 应用光标键、`?7h/l` 自动换行）；④ 基础非 CSI ESC（`ESC 7`/`8` 保存恢复光标、`ESC M` 逆向换行、`ESC =`/`>`）。
   - **显式剥离**：OSC 52（剪贴板读写）、OSC 0/1/2（窗口标题操控）、DCS/APC/PM 私有指令及白名单外序列；**OSC 8 超链接默认关闭，即使开启也仅允许 `http://` 与 `https://`，严禁 `file://`**（与 `src-tauri/capabilities/default.json` 及 `config_contract.rs` 的 `opener` 最小权限严格一致）。
@@ -84,7 +84,7 @@ updated: 2026-12-11
 
 ### 5. 前端内置终端 UI、macOS Zsh 风格视觉与后续浏览器预留
 
-- **终端渲染与语义 Token**：前端引入 `@xterm/xterm` 与 `@xterm/addon-fit`（按需 `@xterm/addon-webgl` 带 Canvas/DOM 自动回退），全本地资源打包兼容 `default-src 'self'` CSP。在 `src/styles.css` 新增配对的 `--terminal-bg` / `--terminal-fg` / `--terminal-cursor` / `--terminal-selection` 与 `--terminal-ansi-0..15` 变量（同步写入亮色与两份暗色块，受 `design-tokens.test.ts` 与 `frontend-hygiene.test.ts` 锁定），还原冷暗石板底 + 翠绿提示符/青色路径/紫蓝目录高对比配色，采用 `"SF Mono", "JetBrains Mono", "Cascadia Mono", ui-monospace, Menlo, Consolas, monospace`（`13px` / `1.5` 行高）。
+- **终端渲染与语义 Token**：前端引入 `@xterm/xterm` 与 `@xterm/addon-fit`（按需 `@xterm/addon-webgl` 带 Canvas/DOM 自动回退），全本地资源打包兼容 `default-src 'self'` CSP。在 `src/styles.css` 新增配对的 `--terminal-bg` / `--terminal-fg` / `--terminal-cursor` / `--terminal-selection` 与 `--terminal-ansi-0..15` 变量（同步写入亮色与两份暗色块，受 `design-tokens.test.ts` 与 `frontend-hygiene.test.ts` 锁定），跟随应用主题呈现浅色/暗色双态 macOS Oh My Zsh 风格（亮色主题采用浅色石板底 + 深色高对比 ANSI 配色，暗色主题采用冷暗石板底 + 亮色高对比 ANSI 配色），采用 `"SF Mono", "JetBrains Mono", "Cascadia Mono", ui-monospace, Menlo, Consolas, monospace`（`13px` / `1.5` 行高）。
 - **交互与时间轴联动**：右栏支持多标签、新建/清屏/关闭、`ResizeObserver` 同步 `cols/rows`；焦点在 `xterm.js` 内时优先向终端投递 `Ctrl+C`、`Escape` 与方向键，不误触发对话停止；时间轴 `terminal_exec` 卡片改用 `useLayoutEffect` 贴底并支持一键「在终端中查看/接管」聚焦对应标签；浏览器预览模式（`!isTauriDesktop()`）展示克制空态，不调用 Tauri 命令。
 - **未来内置浏览器扩展契约**：`src/features/right-pane/`、`src/features/terminal/` 与 `src/features/chat/` 严格零互导（由 `src/app/` 组装插槽）；右栏内容视口容器通过 `ResizeObserver` 暴露稳定 `DOMRect`，供后续内置浏览器以 **Tauri 2 原生子 Webview（`tauri::WebviewBuilder`）** 挂载外部页面，无需放宽主窗口 CSP 嵌入 `<iframe>`；模块切换保持“后台保活 / 前台挂起”。
 
@@ -106,12 +106,12 @@ updated: 2026-12-11
 - **安全与协议守卫**：`crates/terminal-pty` 单测与集成测试锁死 C0/DEC 私有模式放行矩阵、OSC 52 剥离、Rust `CSI 6 n` 代答、带 `nonce` 的 OSC 633 抗伪造、`vt100` 脱敏输出与 Windows/Unix 进程树零孤儿清理；`src-tauri/tests/config_contract.rs` 锁死新增 7 项 IPC 命令最小权限与 OSC 8 白名单不得包含 `opener` 未授权协议（禁 `file://`）；`agent-runtime` 测试锁死持久 `cwd` 沙箱重评、忙碌 PTY 禁写、跨会话/跨角色拒绝、`terminal_read_user` 禁 `always` 与 `rewind_session` 终止后台 PTY。
 - **布局与视觉守卫**：`e2e/layout-invariants.ts` 新增整窗与 `[data-canvas-sheet]` 横向溢出断言；`e2e/smoke.spec.ts` 覆盖 `1280×800`、`1080px` 临界态与 `880×560` 窄屏三栏互斥、Windows 三键贴角与切设置页保活；`design-tokens.test.ts` 与 `frontend-hygiene.test.ts` 锁死终端语义 Token 亮暗配对与零死导出。
 
-## 待人类拍板项
+## 已拍板默认值（2026-12-11）
 
-下列 5 项均给出推荐默认值；新会话开工前可直接沿用推荐值或按人类回复修订并定稿：
+下列 5 项均已由人类确认定稿，作为 `T-087`～`T-092` 的正式规格依据：
 
-1. **亮色主题下的终端底色**：推荐**默认保持冷暗石板终端面（与截图一致，亮/暗应用主题下均清晰耐看）**，还是跟随应用主题切浅色终端面（或提供开关）？
-2. **Agent 读取用户自建终端（`terminal_read_user`）默认权限**：推荐**默认 `Ask` 且禁止升级会话“始终允许”**，读取 Agent 托管终端（`terminal_read`）默认放行；是否接受？
-3. **Agent 运行终端命令时是否自动展开右栏**：推荐**默认不强行弹开（顶栏图标亮 6px 呼吸点，点击时间轴或顶栏一键展开；疑似等待人工输入时轻提示引导展开）**，还是每次跑终端命令都自动滑出右栏？
-4. **终端标签归属策略**：推荐**按当前会话隔离 Agent 终端标签（切会话切换视角，后台运行不中断），用户自建终端支持全局常驻或跟随当前工作区**；是否符合使用习惯？
-5. **展示轨实时脱敏策略**：推荐**默认逐字低延迟渲染（保证原地进度条与彩色丝滑，同时 `vt100` 发模型/落盘 Trace 保持 100% 严格脱敏）**，还是开启“屏幕行级脱敏模式”（不达换行不上屏，牺牲部分原地刷新换取屏幕上零瞬时明文）？
+1. **亮色主题下的终端底色**：**跟随应用主题切换**——亮色应用主题下采用浅色终端底面与深色高对比 ANSI 配色，暗色应用主题下采用冷暗石板终端底面与高对比 ANSI 配色（两套语义 Token 均由 `design-tokens.test.ts` 锁死对比度与暗色块同步）。
+2. **Agent 读取用户自建终端（`terminal_read_user`）默认权限**：默认 `Ask` 且禁止升级为会话“始终允许”（`SessionAlwaysScope::Disabled`）；读取 Agent 托管终端（`terminal_read`）默认放行。
+3. **Agent 运行终端命令时是否自动展开右栏**：默认不强行弹开；顶栏图标亮 6px 呼吸点，点击时间轴或顶栏一键展开，疑似等待人工输入时轻提示引导展开。
+4. **终端标签归属策略**：按当前会话隔离 Agent 终端标签（切会话切换视角，后台运行不中断），用户自建终端支持全局常驻或跟随当前工作区。
+5. **展示轨实时脱敏策略**：默认逐字低延迟渲染（保障彩色与原地进度条刷新），发模型 `ToolOutput`、终端读取工具与 SQLite Trace 保持 100% 严格脱敏。

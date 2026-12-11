@@ -1,14 +1,17 @@
 import { FolderOpen } from "lucide-react";
-import { lazy, Suspense, useEffect } from "react";
+import { lazy, Suspense, useEffect, useMemo } from "react";
 
 import { AppInfoPanel } from "@/features/app-info/AppInfoPanel";
 import { ChatWorkspace } from "@/features/chat/ChatWorkspace";
 import { RewindConfirmDialog } from "@/features/chat/RewindConfirmDialog";
+import { RightPane, type RightPaneModuleDescriptor } from "@/features/right-pane/RightPane";
 import { SettingsView } from "@/features/settings/SettingsView";
 import { Sidebar } from "@/features/window-chrome/Sidebar";
 import { TitleBar } from "@/features/window-chrome/TitleBar";
+import { cn } from "@/lib/cn";
 import { attachScrollbarActivity } from "@/lib/ui/scrollbar-activity";
 import { workspaceBasename } from "@/lib/workspace-path";
+import type { RightPaneModuleId } from "@/types/ui-navigation";
 
 import { useWorkbenchController } from "./hooks/use-workbench-controller";
 
@@ -20,11 +23,54 @@ const DesignSpecimen = import.meta.env.DEV
     )
   : null;
 
+// T-090 真终端接入前，仅在开发态显式带 ?rightPanePreview=1|multi 时懒加载纯预览内容辅助 E2E 与视觉验收，
+// 生产构建零打入且默认 / 零占位模块（ADR-0026）。
+const RightPanePreviewContent = import.meta.env.DEV
+  ? lazy(() =>
+      import("@/dev/right-pane-preview/RightPanePreviewContent").then((m) => ({
+        default: m.RightPanePreviewContent,
+      })),
+    )
+  : null;
+
 function specimenRequested(): boolean {
   return new URLSearchParams(window.location.search).get("specimen") === "1";
 }
 
+function readDevRightPanePreviewIds(): readonly RightPaneModuleId[] {
+  if (!RightPanePreviewContent) return [];
+  const mode = new URLSearchParams(window.location.search).get("rightPanePreview");
+  if (mode === "1") return ["terminal"];
+  if (mode === "multi") return ["terminal", "preview"];
+  return [];
+}
+
+const PREVIEW_MODULE_LABELS: Record<RightPaneModuleId, string> = {
+  terminal: "终端",
+  browser: "浏览器",
+  preview: "预览",
+};
+
 function WorkbenchShell() {
+  const rightPaneModules = useMemo<RightPaneModuleDescriptor[]>(() => {
+    const Preview = RightPanePreviewContent;
+    if (!Preview) return [];
+    return readDevRightPanePreviewIds().map((id) => ({
+      id,
+      label: PREVIEW_MODULE_LABELS[id],
+      renderContent: ({ active, viewportRect }) => (
+        <Suspense fallback={null}>
+          <Preview moduleId={id} active={active} viewportRect={viewportRect} />
+        </Suspense>
+      ),
+    }));
+  }, []);
+
+  const rightPaneModuleIds = useMemo(
+    () => rightPaneModules.map((mod) => mod.id),
+    [rightPaneModules],
+  );
+
   const {
     isDesktop,
     theme,
@@ -37,6 +83,7 @@ function WorkbenchShell() {
     isChatAtBottom,
     pinChatToBottom,
     windowMaximized,
+    rightPane,
     runtime,
     chatSessions,
     workspace,
@@ -57,66 +104,9 @@ function WorkbenchShell() {
     handleComposerSubmit,
     handleDismissCompactionNotice,
     handleSelectModelWithContextRefresh,
-  } = useWorkbenchController();
+  } = useWorkbenchController(rightPaneModuleIds);
 
-  if (view === "settings") {
-    return (
-      <div className="h-screen overflow-hidden bg-surface-sidebar text-fg">
-        <SettingsView
-          isDesktop={isDesktop}
-          platform={runtime.effectivePlatform}
-          activeTab={settingsTab}
-          onTabChange={setSettingsTab}
-          onBack={() => {
-            setView("chat");
-            if (chatSessions.activeSessionId !== null) {
-              chatSessions.refreshSessionContextStatus(chatSessions.activeSessionId);
-            }
-          }}
-          renderTopBar={(title) => (
-            <TitleBar
-              title={title}
-              platform={runtime.effectivePlatform}
-              isDesktop={isDesktop}
-              isMaximized={windowMaximized.isMaximized}
-              onToggleMaximize={windowMaximized.toggleMaximize}
-            />
-          )}
-          appearance={{
-            theme,
-            onThemeChange: handleThemeChange,
-          }}
-          runtime={{
-            status: runtime.runtimeStatus,
-            loading: runtime.runtimeLoading,
-            error: runtime.runtimeError,
-            onSaveProfile: runtime.handleSaveProfile,
-            onDeleteProfile: runtime.handleDeleteProfile,
-            onSyncModels: runtime.handleSyncModels,
-            onRefreshModels: runtime.handleRefreshModels,
-            onTestModel: runtime.handleTestModel,
-            onSetMaxSteps: runtime.handleSetMaxSteps,
-            onSetCompactionSettings: runtime.handleSetCompactionSettings,
-          }}
-          security={{
-            policy: runtime.securityPolicy,
-            loading: runtime.securityPolicyLoading,
-            error: runtime.securityPolicyError,
-            onSavePolicy: runtime.handleSaveSecurityPolicy,
-          }}
-          terminal={{
-            shells: runtime.terminalShells,
-            loading: runtime.terminalShellsLoading,
-            error: runtime.terminalShellsError,
-            onSetShell: runtime.handleSetTerminalShell,
-          }}
-          aboutSlot={
-            <AppInfoPanel runtimeAvailable={isDesktop} platform={runtime.effectivePlatform} />
-          }
-        />
-      </div>
-    );
-  }
+  const isSettings = view === "settings";
 
   const workspaceBadge = workspace.currentWorkspaceRoot ? (
     <span
@@ -129,116 +119,213 @@ function WorkbenchShell() {
     </span>
   ) : undefined;
 
+  const rightPaneToggle = rightPane.hasModules
+    ? {
+        open: rightPane.open,
+        onToggle: rightPane.toggle,
+      }
+    : undefined;
+
   return (
-    <div className="flex h-screen overflow-hidden bg-surface-sidebar text-fg">
-      {!sidebarCollapsed && (
-        <Sidebar
-          platform={runtime.effectivePlatform}
-          view={view}
-          sessions={chatSessions.sessions}
-          selectedSessionId={chatSessions.activeSessionId}
-          activeSessionIds={activeBusySessionIds}
-          sessionsLoading={chatSessions.sessionsLoading}
-          sidebarError={chatSessions.sidebarError}
-          onCollapse={() => setSidebarCollapsed(true)}
-          onNewSession={handleNewSession}
-          onSelectSession={handleSelectSession}
-          onRenameSession={chatSessions.renameSessionById}
-          onDeleteSession={handleDeleteSession}
-          onClearSidebarError={chatSessions.clearSidebarError}
-          onOpenSettings={() => openSettings("general")}
-        />
-      )}
-      {/* 画布贴齐窗口上、右、下边缘（patterns.md 第 1 节）：窗口三键始终落在窗口右上角热区；
-          顶栏是画布内独立的固定行，只有其下方的正文区滚动，滚动条不会延伸到顶栏与三键旁。 */}
+    <div className="flex h-screen w-full overflow-hidden bg-surface-sidebar text-fg">
+      {/* 对话主工作台与右栏在切入设置页时常驻挂载并以 hidden + inert 保活，不卸载终端等交互实例（ADR-0026）。 */}
       <div
-        data-canvas-sheet
-        className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden bg-surface-canvas shadow-sheet"
+        data-workbench-chat
+        hidden={isSettings}
+        inert={isSettings || undefined}
+        className={cn(
+          "min-h-0 min-w-0 flex-1 overflow-hidden",
+          isSettings ? "hidden" : "flex",
+        )}
       >
-        <TitleBar
-          title={chatSessions.sessionTitle}
-          platform={runtime.effectivePlatform}
-          isDesktop={isDesktop}
-          isMaximized={windowMaximized.isMaximized}
-          onToggleMaximize={windowMaximized.toggleMaximize}
-          sidebarCollapsed={sidebarCollapsed}
-          onExpandSidebar={() => setSidebarCollapsed(false)}
-          badge={workspaceBadge}
-        />
+        {!sidebarCollapsed && (
+          <Sidebar
+            platform={runtime.effectivePlatform}
+            view={view}
+            sessions={chatSessions.sessions}
+            selectedSessionId={chatSessions.activeSessionId}
+            activeSessionIds={activeBusySessionIds}
+            sessionsLoading={chatSessions.sessionsLoading}
+            sidebarError={chatSessions.sidebarError}
+            onCollapse={() => setSidebarCollapsed(true)}
+            onNewSession={handleNewSession}
+            onSelectSession={handleSelectSession}
+            onRenameSession={chatSessions.renameSessionById}
+            onDeleteSession={handleDeleteSession}
+            onClearSidebarError={chatSessions.clearSidebarError}
+            onOpenSettings={() => openSettings("general")}
+          />
+        )}
+        {/* 画布贴齐窗口上、右、下边缘（patterns.md 第 1 节与 ADR-0026）：中右共享 44px 固定顶栏，
+            Windows/Linux 三键恒定在窗口右上角热区，右栏开关与拖拽调宽不引起三键移位。 */}
         <div
-          ref={chatScrollRef}
-          data-canvas-scroll
-          className="relative flex min-h-0 min-w-0 flex-1 flex-col overflow-y-auto"
+          data-canvas-sheet
+          className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden bg-surface-canvas shadow-sheet"
         >
-          <main ref={chatContentRef} className="flex flex-1 flex-col">
-            <ChatWorkspace
-              sessionKey={sessionKey}
-              isDesktop={isDesktop}
-              onOpenSettings={openSettings}
-              runtime={{
-                status: runtime.runtimeStatus,
-                loading: runtime.runtimeLoading,
-                error: runtime.runtimeError,
-                onSelectModel: handleSelectModelWithContextRefresh,
-                onSetReasoningEffort: runtime.handleSetReasoningEffort,
-                onSetModelFavorite: runtime.handleSetModelFavorite,
+          <TitleBar
+            title={chatSessions.sessionTitle}
+            platform={runtime.effectivePlatform}
+            isDesktop={isDesktop}
+            isMaximized={windowMaximized.isMaximized}
+            onToggleMaximize={windowMaximized.toggleMaximize}
+            sidebarCollapsed={sidebarCollapsed}
+            onExpandSidebar={rightPane.handleExpandSidebar}
+            badge={workspaceBadge}
+            {...(rightPaneToggle ? { rightPaneToggle } : {})}
+          />
+          <div className="flex min-h-0 min-w-0 flex-1 overflow-hidden">
+            <div
+              ref={chatScrollRef}
+              data-canvas-scroll
+              className="relative flex min-h-0 min-w-[420px] flex-1 flex-col overflow-y-auto"
+            >
+              <main ref={chatContentRef} className="flex flex-1 flex-col">
+                <ChatWorkspace
+                  sessionKey={sessionKey}
+                  isDesktop={isDesktop}
+                  active={!isSettings}
+                  onOpenSettings={openSettings}
+                  runtime={{
+                    status: runtime.runtimeStatus,
+                    loading: runtime.runtimeLoading,
+                    error: runtime.runtimeError,
+                    onSelectModel: handleSelectModelWithContextRefresh,
+                    onSetReasoningEffort: runtime.handleSetReasoningEffort,
+                    onSetModelFavorite: runtime.handleSetModelFavorite,
+                  }}
+                  conversation={{
+                    loading: chatSessions.isCurrentSessionLoading,
+                    messages: chatSessions.currentMessages,
+                    draft: chatSessions.currentDraft,
+                    isStreaming: runner.currentIsStreaming,
+                    error: chatSessions.currentChatError,
+                    onDraftChange: chatSessions.handleDraftChange,
+                    onSend: handleComposerSubmit,
+                    onStop: runner.handleStop,
+                    focusComposerSignal: rewind.focusComposerSignal,
+                  }}
+                  workspace={{
+                    root: workspace.currentWorkspaceRoot,
+                    recent: workspace.recentWorkspaces,
+                    saving: workspace.workspaceSaving,
+                    error: workspace.workspaceError,
+                    onPick: workspace.handlePickWorkspace,
+                    onSelect: workspace.handleSelectWorkspace,
+                    onClear: workspace.handleClearWorkspace,
+                    onClearError: workspace.clearWorkspaceError,
+                  }}
+                  approvals={{
+                    items: approvals.getSessionApprovals(chatSessions.activeSessionId),
+                    onResolve: approvals.handleResolveApproval,
+                  }}
+                  rewind={{
+                    busy: rewind.rewindBusy,
+                    onRequest: rewind.requestRewind,
+                  }}
+                  compaction={{
+                    items: chatSessions.currentCompactions,
+                    contextStatus: chatSessions.currentContextStatus,
+                    isManualCompacting: compaction.currentIsCompacting,
+                    streamCompactingTrigger: chatSessions.currentStreamCompactingTrigger,
+                    notice: currentCompactionNotice,
+                    onCompact: (focus) => void compaction.compactActiveSession(focus),
+                    onCancel: compaction.handleCancelCompaction,
+                    onDismissNotice: handleDismissCompactionNotice,
+                  }}
+                  scroll={{
+                    showToBottom: !isChatAtBottom,
+                    onScrollToBottom: pinChatToBottom,
+                  }}
+                />
+              </main>
+            </div>
+            <RightPane
+              open={rightPane.open}
+              visible={!isSettings}
+              modules={rightPaneModules}
+              activeModuleId={rightPane.activeModuleId}
+              visitedModuleIds={rightPane.visitedModuleIds}
+              layout={{
+                width: rightPane.renderedWidth,
+                minWidth: rightPane.bounds.min,
+                maxWidth: rightPane.bounds.max,
+                onPreviewWidth: rightPane.previewWidth,
+                onCommitWidth: rightPane.commitWidth,
+                onResetWidth: rightPane.resetWidth,
               }}
-              conversation={{
-                loading: chatSessions.isCurrentSessionLoading,
-                messages: chatSessions.currentMessages,
-                draft: chatSessions.currentDraft,
-                isStreaming: runner.currentIsStreaming,
-                error: chatSessions.currentChatError,
-                onDraftChange: chatSessions.handleDraftChange,
-                onSend: handleComposerSubmit,
-                onStop: runner.handleStop,
-                focusComposerSignal: rewind.focusComposerSignal,
-              }}
-              workspace={{
-                root: workspace.currentWorkspaceRoot,
-                recent: workspace.recentWorkspaces,
-                saving: workspace.workspaceSaving,
-                error: workspace.workspaceError,
-                onPick: workspace.handlePickWorkspace,
-                onSelect: workspace.handleSelectWorkspace,
-                onClear: workspace.handleClearWorkspace,
-                onClearError: workspace.clearWorkspaceError,
-              }}
-              approvals={{
-                items: approvals.getSessionApprovals(chatSessions.activeSessionId),
-                onResolve: approvals.handleResolveApproval,
-              }}
-              rewind={{
-                busy: rewind.rewindBusy,
-                onRequest: rewind.requestRewind,
-              }}
-              compaction={{
-                items: chatSessions.currentCompactions,
-                contextStatus: chatSessions.currentContextStatus,
-                isManualCompacting: compaction.currentIsCompacting,
-                streamCompactingTrigger: chatSessions.currentStreamCompactingTrigger,
-                notice: currentCompactionNotice,
-                onCompact: (focus) => void compaction.compactActiveSession(focus),
-                onCancel: compaction.handleCancelCompaction,
-                onDismissNotice: handleDismissCompactionNotice,
-              }}
-              scroll={{
-                showToBottom: !isChatAtBottom,
-                onScrollToBottom: pinChatToBottom,
-              }}
+              onSelectModule={rightPane.selectModule}
+              onClose={rightPane.close}
+              onViewportRectChange={rightPane.handleViewportRectChange}
             />
-          </main>
+          </div>
         </div>
+        {rewind.preview && (
+          <RewindConfirmDialog
+            preview={rewind.preview}
+            currentWorkspaceRoot={workspace.currentWorkspaceRoot}
+            submitting={rewind.submitting}
+            submitError={rewind.submitError}
+            onConfirm={rewind.confirmRewind}
+            onClose={rewind.closeDialog}
+          />
+        )}
       </div>
-      {rewind.preview && (
-        <RewindConfirmDialog
-          preview={rewind.preview}
-          currentWorkspaceRoot={workspace.currentWorkspaceRoot}
-          submitting={rewind.submitting}
-          submitError={rewind.submitError}
-          onConfirm={rewind.confirmRewind}
-          onClose={rewind.closeDialog}
-        />
+
+      {isSettings && (
+        <div className="h-full min-h-0 min-w-0 flex-1 overflow-hidden">
+          <SettingsView
+            isDesktop={isDesktop}
+            platform={runtime.effectivePlatform}
+            activeTab={settingsTab}
+            onTabChange={setSettingsTab}
+            onBack={() => {
+              setView("chat");
+              if (chatSessions.activeSessionId !== null) {
+                chatSessions.refreshSessionContextStatus(chatSessions.activeSessionId);
+              }
+            }}
+            renderTopBar={(title) => (
+              <TitleBar
+                title={title}
+                platform={runtime.effectivePlatform}
+                isDesktop={isDesktop}
+                isMaximized={windowMaximized.isMaximized}
+                onToggleMaximize={windowMaximized.toggleMaximize}
+              />
+            )}
+            appearance={{
+              theme,
+              onThemeChange: handleThemeChange,
+            }}
+            runtime={{
+              status: runtime.runtimeStatus,
+              loading: runtime.runtimeLoading,
+              error: runtime.runtimeError,
+              onSaveProfile: runtime.handleSaveProfile,
+              onDeleteProfile: runtime.handleDeleteProfile,
+              onSyncModels: runtime.handleSyncModels,
+              onRefreshModels: runtime.handleRefreshModels,
+              onTestModel: runtime.handleTestModel,
+              onSetMaxSteps: runtime.handleSetMaxSteps,
+              onSetCompactionSettings: runtime.handleSetCompactionSettings,
+            }}
+            security={{
+              policy: runtime.securityPolicy,
+              loading: runtime.securityPolicyLoading,
+              error: runtime.securityPolicyError,
+              onSavePolicy: runtime.handleSaveSecurityPolicy,
+            }}
+            terminal={{
+              shells: runtime.terminalShells,
+              loading: runtime.terminalShellsLoading,
+              error: runtime.terminalShellsError,
+              onSetShell: runtime.handleSetTerminalShell,
+            }}
+            aboutSlot={
+              <AppInfoPanel runtimeAvailable={isDesktop} platform={runtime.effectivePlatform} />
+            }
+          />
+        </div>
       )}
     </div>
   );
