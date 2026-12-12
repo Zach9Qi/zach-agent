@@ -257,7 +257,6 @@ export function useChatDomain({
     isManualCompacting: compaction.currentIsCompacting,
     streamCompactingTrigger: chatSessions.currentStreamCompactingTrigger,
     notice: currentCompactionNotice,
-    onCompact: (focus?: string) => void compaction.compactActiveSession(focus),
     onCancel: compaction.handleCancelCompaction,
     onDismissNotice: handleDismissCompactionNotice,
   };

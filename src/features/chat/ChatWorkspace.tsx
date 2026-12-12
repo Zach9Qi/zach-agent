@@ -18,6 +18,7 @@ import type {
 } from "@/types/ui-chat";
 import type { SettingsTabId } from "@/types/ui-navigation";
 
+import { isDisplayableExactContextStatus } from "./compaction/compaction-helpers";
 import {
   hasVisibleOpenDialog,
   isApprovalModeCycleShortcut,
@@ -94,7 +95,6 @@ export interface ChatCompactionSlice {
   isManualCompacting?: boolean;
   streamCompactingTrigger?: CompactionTriggerKind | null;
   notice?: CompactionNotice | null;
-  onCompact?: (focus?: string) => void;
   onCancel?: () => void;
   onDismissNotice?: () => void;
 }
@@ -194,7 +194,6 @@ export function ChatWorkspace({
   const isManualCompacting = compaction?.isManualCompacting ?? false;
   const streamCompactingTrigger = compaction?.streamCompactingTrigger ?? null;
   const compactionNotice = compaction?.notice ?? null;
-  const onCompactSession = compaction?.onCompact ?? NOOP;
   const onCancelCompaction = compaction?.onCancel ?? NOOP;
   const onDismissCompactionNotice = compaction?.onDismissNotice ?? NOOP;
 
@@ -228,15 +227,6 @@ export function ChatWorkspace({
     !approvalModeSaving &&
     !rewindBusy &&
     draft.trim() !== "";
-
-  const canManualCompact =
-    isDesktop &&
-    messages.length > 0 &&
-    !isStreaming &&
-    !isManualCompacting &&
-    !sessionLoading &&
-    !workspaceSaving &&
-    !rewindBusy;
 
   const hasPendingApproval = approvalItems.some(isPendingApproval);
 
@@ -316,7 +306,8 @@ export function ChatWorkspace({
     }),
     [compactionItems, isManualCompacting, streamCompactingTrigger],
   );
-  const showContextInBar = hasConversation && contextStatus !== null;
+  const showContextInBar =
+    hasConversation && isDisplayableExactContextStatus(contextStatus);
   const showMetricsBar = sessionMetrics !== null || showContextInBar;
   const scrollToBottomLabel = isStreaming ? "回到底部（正在生成）" : "回到底部";
 
@@ -608,16 +599,11 @@ export function ChatWorkspace({
             <SessionMetricsBar
               key={sessionKey}
               metrics={sessionMetrics}
-              {...(showContextInBar
+              {...(showContextInBar && contextStatus !== null
                 ? {
                     context: {
                       status: contextStatus,
-                      isDesktop,
                       active,
-                      canCompact: canManualCompact,
-                      isCompacting: isManualCompacting,
-                      onCompact: onCompactSession,
-                      onCancelCompact: onCancelCompaction,
                     },
                   }
                 : {})}

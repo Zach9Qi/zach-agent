@@ -26,9 +26,9 @@ export interface SessionMetricsBarProps {
 }
 
 /**
- * 悬浮输入舱正下方的会话级信息带（T-073 / T-085）：
- * 无边框、无底色、无阴影，按需渲染「耗时 | tok/s | 缓存命中 | 上下文」，以 1px 发丝竖线分隔，
- * 不与上方抬升输入舱争夺视觉重心；点击上下文微项向上弹出状态与手动压缩浮层。
+ * 悬浮输入舱正下方的会话级信息带（T-073 / T-085 / T-099 / T-120）：
+ * 无边框、无底色、无阴影，按需渲染「耗时 | tok/s | 缓存命中 | 费用 | 上下文」，以 1px 发丝竖线分隔，
+ * 不与上方抬升输入舱争夺视觉重心；点击上下文微项向上弹出精简只读上下文占用浮层。
  */
 export function SessionMetricsBar({ metrics, context }: SessionMetricsBarProps) {
   const items: Array<{ key: string; node: ReactNode }> = [];
