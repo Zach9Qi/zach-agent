@@ -203,13 +203,15 @@ function parsePlainSlashCommand(
   };
 }
 
-/** 单段 `/xxx` 且无任何候选命令匹配时返回 true，用于阻断回车与按钮提交防误发模型。 */
+/**
+ * 单段未完整/未知斜杠输入（满足 `/[^\s/]*` 且非已注册精确命令，如 `/`、`/co`、`/comp`、`/摘要`、`/compcat`）
+ * 返回 true，阻断回车与发送按钮提交，防误将未确认的斜杠文本发送给模型。
+ */
 export function isUnknownSingleSegmentSlash(draft: ComposerDraft): boolean {
   if (draft.commandId !== null) return false;
-  const match = NON_EMPTY_SINGLE_SLASH_RE.exec(draft.text.trim());
-  if (!match) return false;
-  const query = match[1] ?? "";
-  return !SLASH_COMMANDS.some((definition) => matchesCommandQuery(query, definition));
+  const trimmed = draft.text.trim();
+  if (!SLASH_QUERY_RE.test(trimmed)) return false;
+  return findExactSlashCommand(trimmed) === null;
 }
 
 /**

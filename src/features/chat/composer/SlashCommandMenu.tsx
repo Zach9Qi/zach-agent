@@ -18,6 +18,8 @@ export interface SlashCommandMenuProps {
   open: boolean;
   menuId: string;
   anchorRef: RefObject<HTMLDivElement | null>;
+  /** 仅包含输入区节点（`<textarea>`），避免点击输入舱底栏选择器时误判为浮层内部导致双弹层叠加。 */
+  dismissAnchorRef: RefObject<HTMLElement | null>;
   items: readonly EvaluatedSlashCommand[];
   highlightedIndex: number;
   onHighlight: (index: number) => void;
@@ -38,6 +40,7 @@ export function SlashCommandMenu({
   open,
   menuId,
   anchorRef,
+  dismissAnchorRef,
   items,
   highlightedIndex,
   onHighlight,
@@ -49,7 +52,7 @@ export function SlashCommandMenu({
 
   useDismissibleLayer({
     open,
-    refs: [anchorRef, menuRef],
+    refs: [dismissAnchorRef, menuRef],
     onDismiss,
   });
 

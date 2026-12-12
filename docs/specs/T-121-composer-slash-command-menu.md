@@ -29,14 +29,14 @@ task: T-121
 1. **斜杠查询与路径边界**：
    - 给定输入舱处于普通态（`commandId === null`）且用户输入满足 `/^\/([^\s/]*)$/`（如 `/`、`/co`、`/压缩`、`/compcat`）；
    - 当输入舱处于前台且非忙碌态时；
-   - 那么在输入舱正上方弹出命令菜单并按命令名与中文用途说明大小写不敏感模糊过滤；若无匹配候选则展示中性空态「未找到匹配的命令」，且对满足 `/^\/([^\s/]+)$/` 且无候选的未知单段命令阻断回车与按钮提交。
+   - 那么在输入舱正上方弹出命令菜单并按命令名与中文用途说明大小写不敏感模糊过滤；若无匹配候选则展示中性空态「未找到匹配的命令」；对未命中已注册精确命令的单段斜杠输入（满足 `/^\/[^\s/]*$/`，含 `/`、`/co`、`/comp`、`/摘要`、`/compcat`）一律阻断作为普通消息提交（发送按钮禁用、关闭菜单后回车不发给模型）。
    - 当输入包含第二个 `/`（如 `/usr/local/bin`）时，自动退出命令菜单并允许按普通消息正常发送。
 2. **命令菜单交互与键盘优先级**：
    - 给定命令菜单已展开；
    - 当用户按 `ArrowUp` / `ArrowDown` / `Home` / `End` 时，在可用候选项间循环定位并调用 `scrollIntoView({ block: "nearest" })`；
    - 当用户对非精确查询（如 `/` 或 `/co`）按非 IME 合成态 `Enter`、按非 Shift `Tab` 或鼠标点击可用候选项（`onMouseDown` 阻止失焦）时，进入 `{ commandId: "compact", text: "" }` 命令态并保持 `<textarea>` 聚焦，不直接触发无参压缩；
    - 当用户已完整输入已知命令（如 `/compact`）并直接按非 IME 合成态 `Enter` 时，按既有快捷路径提交执行；输入 `/compact `（或 `/COMPACT `）后跟空格或整段粘贴 `/compact 保留接口` 时自动解析进入命令态；
-   - 当菜单展开时按 `Shift+Tab`，事件被拦截且不触发权限模式切换；按 `Escape` 或点击外部区域优先关闭菜单，不抢占取消生成/压缩；切离对话页（`active === false`）或进入运行/压缩/保存/回退态时菜单自动关闭且恢复后不意外弹回。
+   - 当菜单展开时按 `Shift+Tab`，事件被拦截且不触发权限模式切换；按 `Escape`、点击外部区域或点击输入舱底栏选择器（模型/工作区/权限模式）时优先关闭菜单，不抢占取消生成/压缩且避免双浮层叠加；切离对话页（`active === false`）或进入运行/压缩/保存/回退态时菜单自动关闭且恢复后不意外弹回。
 3. **顶部命令胶囊与三条退出路径**：
    - 给定草稿处于命令态（`commandId === "compact"`）；
    - 那么在 `<textarea>` 正上方独立渲染含 `/compact` 与「退出命令」按钮的语义胶囊及右侧用途说明，`<textarea>` 仅承载可选参数且 `placeholder` 切为「输入保留重点（可选），按 Enter 执行压缩」，主提交按钮在命令可用时支持空参数提交且 `aria-label` / `title` 为「执行 /compact」；
@@ -52,7 +52,7 @@ task: T-121
 |---|---|---|
 | A1 | `slash-commands.ts` 底层纯单测覆盖查询提取、路径放行、未知命令阻断、大小写与粘贴解析、可用性评估与草稿相等判断 | `bunx vitest run src/features/chat/composer/slash-commands.test.ts` |
 | A2 | 输入舱/菜单交互测试及压缩、回退、权限模式、列表性能回归全绿 | `bunx vitest run src/features/chat/ src/app/App.compaction.test.tsx src/app/App.rewind.test.tsx` |
-| A3 | 样式仅用 `docs/design/tokens.md` 语义类（命令胶囊采用 `bg-accent-tint`），`design-guard`、`arch-guard`、`boundaries` 与完整 `hx gate` 全绿，且 `ChatWorkspace.tsx` 远低于 550 行 | `python harness/bin/hx.py gate` |
+| A3 | 样式仅用 `docs/design/tokens.md` 语义类（命令胶囊采用 `bg-accent-tint`），`design-guard`、`arch-guard`、`boundaries` 与完整 `hx gate` 全绿，亮/暗对比度符合 `anti-patterns.md` 第 2 节与 `design-tokens.test.ts`，且 `ChatWorkspace.tsx` 远低于 550 行 | `python harness/bin/hx.py gate` |
 | A4 | 真实 Chromium 冒烟与滚动/几何 E2E 全绿，窄栏与小窗下无横向溢出 | `bun run test:e2e -- e2e/smoke.spec.ts e2e/chat-scroll.spec.ts` |
 
 ## 设计要点

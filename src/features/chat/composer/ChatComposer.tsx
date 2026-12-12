@@ -347,6 +347,7 @@ export function ChatComposer({
         open={menuOpen}
         menuId={menuId}
         anchorRef={anchorRef}
+        dismissAnchorRef={textareaRef}
         items={menuItems}
         highlightedIndex={highlightedIndex}
         onHighlight={(index) => {

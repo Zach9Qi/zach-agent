@@ -142,23 +142,27 @@ describe("applyComposerTextChange、findExactSlashCommand 与 resolveComposerSub
     });
   });
 
-  it("精确单段命令匹配与未知单段命令判定边界准确", () => {
+  it("精确单段命令匹配与未完整/未知单段斜杠阻断判定边界准确", () => {
     expect(findExactSlashCommand("/compact")?.id).toBe("compact");
     expect(findExactSlashCommand("  /COMPACT  ")?.id).toBe("compact");
     expect(findExactSlashCommand("/co")).toBeNull();
     expect(findExactSlashCommand("/compacts")).toBeNull();
     expect(findExactSlashCommand("/usr/local/bin")).toBeNull();
 
+    expect(isUnknownSingleSegmentSlash(plainDraft("/"))).toBe(true);
+    expect(isUnknownSingleSegmentSlash(plainDraft("/co"))).toBe(true);
+    expect(isUnknownSingleSegmentSlash(plainDraft("/comp"))).toBe(true);
+    expect(isUnknownSingleSegmentSlash(plainDraft("/摘要"))).toBe(true);
     expect(isUnknownSingleSegmentSlash(plainDraft("/compcat"))).toBe(true);
     expect(isUnknownSingleSegmentSlash(plainDraft("/help"))).toBe(true);
     expect(isUnknownSingleSegmentSlash(plainDraft("/compacts"))).toBe(true);
-    expect(isUnknownSingleSegmentSlash(plainDraft("/"))).toBe(false);
-    expect(isUnknownSingleSegmentSlash(plainDraft("/co"))).toBe(false);
+    expect(isUnknownSingleSegmentSlash(plainDraft("/compact"))).toBe(false);
+    expect(isUnknownSingleSegmentSlash(plainDraft("/COMPACT"))).toBe(false);
     expect(isUnknownSingleSegmentSlash(plainDraft("/usr/local/bin"))).toBe(false);
     expect(isUnknownSingleSegmentSlash({ commandId: "compact", text: "/compcat" })).toBe(false);
   });
 
-  it("提交分派优先命令态，兼容普通态粘贴已知命令，阻断未知命令并放行多段路径", () => {
+  it("提交分派优先命令态，兼容普通态粘贴已知命令，阻断未完整/未知单段斜杠并放行多段路径", () => {
     expect(resolveComposerSubmission({ commandId: "compact", text: "" })).toEqual({
       kind: "command",
       commandId: "compact",
@@ -187,10 +191,12 @@ describe("applyComposerTextChange、findExactSlashCommand 与 resolveComposerSub
       kind: "blocked",
       reason: "empty",
     });
-    expect(resolveComposerSubmission(plainDraft("/compcat"))).toEqual({
-      kind: "blocked",
-      reason: "unknown_command",
-    });
+    for (const raw of ["/", "/co", "/comp", "/摘要", "/compcat"]) {
+      expect(resolveComposerSubmission(plainDraft(raw))).toEqual({
+        kind: "blocked",
+        reason: "unknown_command",
+      });
+    }
     expect(resolveComposerSubmission(plainDraft("/usr/local/bin"))).toEqual({
       kind: "message",
       content: "/usr/local/bin",

@@ -95,11 +95,17 @@ describe("ChatWorkspace 斜杠命令菜单与结构化命令输入态（T-121）
     expect(option).toHaveTextContent("保留重点（可选）");
     expect(option).toHaveAttribute("aria-selected", "true");
 
-    // 按中文用途过滤仍匹配。
+    // 裸 / 与部分查询 /摘要 均禁用发送按钮，防按 Esc 收起菜单后回车或点击发送误发给模型。
+    expect(screen.getByRole("button", { name: "发送" })).toBeDisabled();
     await user.type(textarea, "摘要");
     expect(within(screen.getByRole("listbox", { name: "斜杠命令" })).getByRole("option")).toHaveTextContent(
       "/compact",
     );
+    expect(screen.getByRole("button", { name: "发送" })).toBeDisabled();
+    await user.keyboard("{Escape}");
+    expect(screen.queryByRole("listbox", { name: "斜杠命令" })).toBeNull();
+    await user.keyboard("{Enter}");
+    expect(onSend).not.toHaveBeenCalled();
 
     // 未知命令展示中性空态且阻断回车与按钮提交。
     await user.clear(textarea);
@@ -109,9 +115,10 @@ describe("ChatWorkspace 斜杠命令菜单与结构化命令输入态（T-121）
     await user.keyboard("{Enter}");
     expect(onSend).not.toHaveBeenCalled();
 
-    // 改回 /co 后按非 IME Enter 进入命令态（不直接执行压缩且保持 textarea 聚焦）。
+    // 改回 /co 后按钮仍禁用（防误发），按非 IME Enter 激活命令进入命令态（不直接执行压缩且保持 textarea 聚焦）。
     await user.clear(textarea);
     await user.type(textarea, "/co");
+    expect(screen.getByRole("button", { name: "发送" })).toBeDisabled();
     await user.keyboard("{Enter}");
 
     expect(onSend).not.toHaveBeenCalled();
@@ -328,6 +335,39 @@ describe("ChatWorkspace 斜杠命令菜单与结构化命令输入态（T-121）
     await user.click(option);
     await user.keyboard("{Tab}{Enter}");
     expect(screen.queryByRole("button", { name: "退出命令" })).toBeNull();
+    expect(screen.getByRole("button", { name: "发送" })).toBeDisabled();
     expect(onSend).not.toHaveBeenCalled();
+  });
+
+  it("斜杠菜单展开时点击输入舱底栏选择器会立即关闭斜杠菜单，避免双浮层叠加", async () => {
+    const user = userEvent.setup({ delay: null });
+    render(<ControlledWorkspace />);
+
+    const textarea = screen.getByRole("textbox", { name: "输入消息" });
+    await user.click(textarea);
+    await user.type(textarea, "/");
+    expect(screen.getByRole("listbox", { name: "斜杠命令" })).toBeInTheDocument();
+
+    // 点击模型选择器：斜杠菜单关闭且模型弹窗正常打开。
+    await user.click(screen.getByRole("button", { name: "模型配置：claude-sonnet-4-5" }));
+    expect(screen.queryByRole("listbox", { name: "斜杠命令" })).toBeNull();
+    expect(screen.getByRole("dialog", { name: "切换模型" })).toBeInTheDocument();
+    await user.keyboard("{Escape}");
+
+    // 再次触发斜杠菜单后点击工作区与权限模式选择器，均不产生双浮层重叠。
+    await user.click(textarea);
+    await user.type(textarea, "c");
+    expect(screen.getByRole("listbox", { name: "斜杠命令" })).toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: "绑定会话工作区" }));
+    expect(screen.queryByRole("listbox", { name: "斜杠命令" })).toBeNull();
+    expect(screen.getByRole("dialog", { name: "会话工作区" })).toBeInTheDocument();
+    await user.keyboard("{Escape}");
+
+    await user.click(textarea);
+    await user.type(textarea, "o");
+    expect(screen.getByRole("listbox", { name: "斜杠命令" })).toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: "权限模式：标准协作" }));
+    expect(screen.queryByRole("listbox", { name: "斜杠命令" })).toBeNull();
+    expect(screen.getByRole("dialog", { name: "会话权限模式" })).toBeInTheDocument();
   });
 });
