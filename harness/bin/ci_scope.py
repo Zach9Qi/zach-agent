@@ -28,9 +28,12 @@ DOCS_ONLY_FILES = frozenset({
 DOCS_ONLY_GLOBS = ("LICENSE*",)
 
 FRONTEND_PREFIXES = ("src/", "public/")
-# 仅影响前端单测/构建，不驱动 Playwright 浏览器运行态（含 scripts/ 下 Node/Bun TS/JS 工具、JSON 覆写清单及 design-tokens.test.ts 直读的设计规范文档）。
+# 仅影响前端单测/构建，不驱动 Playwright 浏览器运行态（含 scripts/ 下 Node/Bun TS/JS 工具、e2e-tauri/ 真窗 Smoke 脚本、JSON 覆写清单及 design-tokens.test.ts 直读的设计规范文档）。
+FRONTEND_UNIT_ONLY_PREFIXES = ("e2e-tauri/",)
 FRONTEND_UNIT_ONLY_FILES = frozenset({
     "vitest.config.ts",
+    "vitest.tauri-e2e.config.ts",
+    "tsconfig.tauri-e2e.json",
     "src/test/setup.ts",
     "docs/design/tokens.md",
     "docs/design/anti-patterns.md",
@@ -230,7 +233,12 @@ def classify_paths(paths: list[str]) -> dict[str, bool]:
         if p in E2E_ONLY_FILES or p.startswith(E2E_ONLY_PREFIXES) or _matches_any_glob(p, E2E_ONLY_GLOBS):
             scope["e2e"] = True
             continue
-        if p in FRONTEND_UNIT_ONLY_FILES or _matches_any_glob(p, FRONTEND_UNIT_ONLY_GLOBS) or _is_frontend_unit_test(p):
+        if (
+            p in FRONTEND_UNIT_ONLY_FILES
+            or p.startswith(FRONTEND_UNIT_ONLY_PREFIXES)
+            or _matches_any_glob(p, FRONTEND_UNIT_ONLY_GLOBS)
+            or _is_frontend_unit_test(p)
+        ):
             scope["frontend"] = True
             continue
         matched = False

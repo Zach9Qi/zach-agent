@@ -79,6 +79,10 @@ class ClassifyPathsTest(unittest.TestCase):
             "src/features/chat/trace-steps.test.ts",
             "src/test/setup.ts",
             "vitest.config.ts",
+            "vitest.tauri-e2e.config.ts",
+            "tsconfig.tauri-e2e.json",
+            "e2e-tauri/smoke.tauri.test.ts",
+            "e2e-tauri/app-harness.ts",
             "docs/design/tokens.md",
             "docs/design/anti-patterns.md",
             "docs/design/README.md",
@@ -635,6 +639,16 @@ class WorkflowContractAlignmentTest(unittest.TestCase):
             ci_scope.classify_paths([".cargo/config.toml"]),
             scope_dict(rust=True, ipc_contract=True),
         )
+
+    def test_tauri_smoke_job_runs_only_on_schedule_or_manual_dispatch_on_windows(self):
+        workflow = (ROOT / ".github" / "workflows" / "ci.yml").read_text(encoding="utf-8")
+        smoke_block = self._extract_job_block(workflow, "tauri-smoke")
+        self.assertTrue(smoke_block, "ci.yml 缺少 tauri-smoke job")
+        self.assertIn("github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'", smoke_block)
+        self.assertIn("runs-on: windows-latest", smoke_block)
+        self.assertIn("bun run test:e2e:tauri", smoke_block)
+        self.assertIn("cargo test -p zach-agent --lib --features e2e-harness e2e_harness", smoke_block)
+        self.assertIn("test-results/tauri-smoke", smoke_block)
 
 
 if __name__ == "__main__":

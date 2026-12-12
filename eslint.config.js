@@ -64,8 +64,9 @@ export default tseslint.config(
     rules: { "react-refresh/only-export-components": "off" },
   },
   {
-    files: ["e2e/**/*.{ts,mts,cts}"],
+    files: ["e2e/**/*.{ts,mts,cts}", "e2e-tauri/**/*.{ts,mts,cts}"],
     languageOptions: { globals: { ...globals.browser, ...globals.node } },
+    rules: { "react-refresh/only-export-components": "off" },
   },
   // 防 AI 味视觉门禁（ADR-0006 第二层）：拦截 docs/design/anti-patterns.md 第 1 节的禁止模式，
   // 合法例外用 `design-waiver: 原因` 注释豁免。规则由 src/test/design-guard.test.ts 用正反样例锁住。

@@ -521,12 +521,94 @@ fn tauri_desktop_shell_only_contains_shell_modules() {
         actual,
         vec![
             "commands.rs",
+            "e2e_harness.rs",
             "keychain.rs",
             "lib.rs",
             "main.rs",
             "navigation.rs",
         ],
-        "src-tauri/src/ 仅允许保留纯桌面薄壳模块，领域子系统须归属 crates/agent-runtime/src/"
+        "src-tauri/src/ 仅允许保留纯桌面薄壳模块（含 feature 隔离的 e2e_harness.rs），领域子系统须归属 crates/agent-runtime/src/"
+    );
+}
+
+/// 校验 `lib.rs` 中 `mod e2e_harness;` 必须为私有声明且紧邻 `#[cfg(feature = "e2e-harness")]`，绝不进入默认生产构建。
+fn e2e_harness_module_is_strictly_gated(lib_source: &str) -> bool {
+    let toks = prod_tokens(lib_source);
+    let mut found = false;
+    for i in 0..toks.len().saturating_sub(2) {
+        if toks[i].kind == TokKind::Ident("mod".to_owned())
+            && toks[i + 1].kind == TokKind::Ident("e2e_harness".to_owned())
+            && toks[i + 2].kind == TokKind::Punct(';')
+        {
+            if i > 0 && toks[i - 1].kind == TokKind::Ident("pub".to_owned()) {
+                return false;
+            }
+            if i > 1 && toks[i - 1].kind == TokKind::Punct(')') {
+                return false;
+            }
+            let Some(attr_start) = i.checked_sub(9) else {
+                return false;
+            };
+            let expected = [
+                TokKind::Punct('#'),
+                TokKind::Punct('['),
+                TokKind::Ident("cfg".to_owned()),
+                TokKind::Punct('('),
+                TokKind::Ident("feature".to_owned()),
+                TokKind::Punct('='),
+                TokKind::StrLit("e2e-harness".to_owned()),
+                TokKind::Punct(')'),
+                TokKind::Punct(']'),
+            ];
+            let actual: Vec<&TokKind> = toks[attr_start..i].iter().map(|t| &t.kind).collect();
+            if actual.len() != expected.len()
+                || actual.iter().zip(expected.iter()).any(|(a, b)| *a != b)
+            {
+                return false;
+            }
+            found = true;
+        }
+        if toks[i].kind == TokKind::Ident("use".to_owned())
+            && i > 0
+            && (toks[i - 1].kind == TokKind::Ident("pub".to_owned())
+                || toks[i - 1].kind == TokKind::Punct(')'))
+        {
+            let end = toks[i..]
+                .iter()
+                .position(|t| t.kind == TokKind::Punct(';'))
+                .map_or(toks.len(), |p| i + p);
+            if toks[i + 1..end]
+                .iter()
+                .any(|t| t.kind == TokKind::Ident("e2e_harness".to_owned()))
+            {
+                return false;
+            }
+        }
+    }
+    found
+}
+
+#[test]
+fn e2e_harness_module_is_private_and_feature_gated() {
+    assert!(e2e_harness_module_is_strictly_gated(
+        "#[cfg(feature = \"e2e-harness\")]\nmod e2e_harness;\n"
+    ));
+    for bad in [
+        "mod e2e_harness;\n",
+        "#[cfg(feature = \"e2e-harness\")]\npub mod e2e_harness;\n",
+        "#[cfg(debug_assertions)]\nmod e2e_harness;\n",
+        "#[cfg(feature = \"e2e-harness\")]\nmod e2e_harness;\npub use e2e_harness::E2ePaths;\n",
+    ] {
+        assert!(
+            !e2e_harness_module_is_strictly_gated(bad),
+            "非法 e2e_harness 暴露必须被拦截：{bad}"
+        );
+    }
+
+    let lib = std::fs::read_to_string(src_dir().join("lib.rs")).expect("读取 lib.rs 失败");
+    assert!(
+        e2e_harness_module_is_strictly_gated(&lib),
+        "src-tauri/src/lib.rs 中的 e2e_harness 模块必须为私有且严格由 #[cfg(feature = \"e2e-harness\")] 门控，且禁止 pub use"
     );
 }
 
