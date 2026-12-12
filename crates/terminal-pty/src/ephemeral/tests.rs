@@ -152,6 +152,132 @@ async fn windows_ephemeral_normal_exit_and_future_drop_skip_taskkill() {
     );
 }
 
+#[cfg(windows)]
+#[test]
+fn windows_ephemeral_guard_drop_defers_fallback_taskkill_to_pty_reaper_before_close() {
+    use std::io::{self, Write};
+    use std::path::Path;
+    use std::sync::mpsc;
+    use std::thread::ThreadId;
+    use std::time::Duration;
+
+    use tempfile::TempDir;
+
+    use crate::process::{PtyProcessHandle, taskkill_call_records_for_pid};
+    use crate::tests::process::{
+        assert_all_pids_exited_sync, make_grandchild_cmd, spawn_raw_pty_ps, wait_for_pids_sync,
+    };
+
+    struct DropOrderWriter {
+        inner: Box<dyn Write + Send>,
+        child_pid: u32,
+        tx: Option<mpsc::Sender<(ThreadId, Option<String>, bool)>>,
+    }
+
+    impl Write for DropOrderWriter {
+        fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+            self.inner.write(buf)
+        }
+
+        fn flush(&mut self) -> io::Result<()> {
+            self.inner.flush()
+        }
+    }
+
+    impl Drop for DropOrderWriter {
+        fn drop(&mut self) {
+            let current = std::thread::current();
+            let taskkill_completed = !taskkill_call_records_for_pid(self.child_pid).is_empty();
+            if let Some(tx) = self.tx.take() {
+                let _ = tx.send((
+                    current.id(),
+                    current.name().map(ToOwned::to_owned),
+                    taskkill_completed,
+                ));
+            }
+        }
+    }
+
+    let temp = TempDir::new().expect("创建临时目录失败");
+    let (pid_file, cmd) = make_grandchild_cmd(temp.path(), "guard_drop_reaper", true);
+    let mut pty = spawn_raw_pty_ps(temp.path(), &cmd);
+    let appx_shell = Path::new(r"C:\Users\alice\AppData\Local\Microsoft\WindowsApps\pwsh.exe");
+    let handle = PtyProcessHandle::from_child(pty.child.as_ref(), appx_shell);
+    assert!(handle.has_windows_job());
+    assert!(
+        handle.needs_blocking_fallback(),
+        "WindowsApps 路径应触发 EphemeralPtyGuard::drop 的 defer_proc 串行回收分支"
+    );
+    let child_pid = pty.child.process_id().expect("应获取到主进程 PID");
+    let pids = wait_for_pids_sync(&pid_file, 2, Duration::from_secs(10));
+
+    let inner_writer = pty
+        .writer
+        .lock()
+        .expect("writer lock")
+        .take()
+        .expect("raw PTY 应持有写句柄");
+    let (drop_tx, drop_rx) = mpsc::channel();
+    let observing_writer: Box<dyn Write + Send> = Box::new(DropOrderWriter {
+        inner: inner_writer,
+        child_pid,
+        tx: Some(drop_tx),
+    });
+
+    // 刻意留空 threads：同时锁定 `Some(h) if h.needs_blocking_fallback() => true` 与
+    // `if threads.is_empty() && !defer_proc` 两条分支，防止退化为在调用线程关柄或与 pty-taskkill 竞态。
+    let rt = Arc::new(EphemeralRuntime {
+        screen: Mutex::new(VirtualScreen::new(80, 24)),
+        writer: Mutex::new(Some(observing_writer)),
+        master: Mutex::new(Some(pty.master)),
+        process: Mutex::new(Some(handle)),
+        closing: AtomicBool::new(false),
+        threads: Mutex::new(Vec::new()),
+    });
+    let slot = Arc::new(SpawnSlot::new());
+    let guard = EphemeralPtyGuard::new(Arc::clone(&slot));
+    assert!(slot.install_or_abort(rt).is_ok());
+
+    let caller_tid = std::thread::current().id();
+    drop(guard);
+
+    let (writer_drop_tid, writer_drop_name, taskkill_done_before_close) = drop_rx
+        .recv_timeout(Duration::from_secs(5))
+        .expect("pty-reaper 应在 5s 内完成 taskkill 并关闭句柄");
+    let _ = pty.child.wait();
+    let _ = pty.drain.join();
+
+    let records = taskkill_call_records_for_pid(child_pid);
+    assert!(
+        !records.is_empty(),
+        "兜底 Guard Drop 必须在 pty-reaper 中触发 taskkill /T /F"
+    );
+    assert!(
+        records.iter().all(|rec| rec.thread_id != caller_tid),
+        "Guard Drop 不得在调用线程同步执行 taskkill（caller={caller_tid:?}, records={records:?}）"
+    );
+    assert!(
+        records
+            .iter()
+            .all(|rec| rec.thread_name.as_deref() == Some("pty-reaper")),
+        "兜底 taskkill 必须由 pty-reaper 串行执行，不得落回并发 pty-taskkill（records={records:?}）"
+    );
+    assert_eq!(
+        writer_drop_name.as_deref(),
+        Some("pty-reaper"),
+        "close_handles 必须在 pty-reaper 线程执行，不得提前在调用线程关闭 ConPTY"
+    );
+    assert_eq!(
+        writer_drop_tid, records[0].thread_id,
+        "taskkill 与 close_handles 必须运行于同一 pty-reaper 线程"
+    );
+    assert!(
+        taskkill_done_before_close,
+        "兜底 taskkill /T /F 必须先于 close_handles / ClosePseudoConsole 完成"
+    );
+    assert_all_pids_exited_sync(&pids, Duration::from_secs(5));
+}
+
 #[tokio::test]
 async fn ephemeral_bounded_delta_channel_never_blocks_when_receiver_closes_or_fills() {
     use std::time::Duration;

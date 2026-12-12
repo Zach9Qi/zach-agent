@@ -349,11 +349,14 @@ async fn ephemeral_command_timeout_kills_descendant_tree() {
     let shell = default_test_shell();
     let temp = TempDir::new().expect("创建临时目录失败");
     let timeout_cmd = make_descendant_spawn_cmd(shell.kind, "timeout.pid");
-    let timeout_dur = if cfg!(windows) {
-        Duration::from_millis(1_500)
+    #[cfg(windows)]
+    let timeout_dur = Duration::from_millis(if std::env::var_os("CI").is_some() {
+        2_500
     } else {
-        Duration::from_millis(900)
-    };
+        1_800
+    });
+    #[cfg(not(windows))]
+    let timeout_dur = Duration::from_millis(900);
 
     let timeout_out = run_ephemeral_command(
         make_ephemeral_opts(shell, temp.path(), &timeout_cmd, timeout_dur),

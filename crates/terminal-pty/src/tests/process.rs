@@ -19,13 +19,13 @@ fn test_ps_shell() -> ResolvedShell {
     ResolvedShell::new(ShellKind::WindowsPowerShell, path)
 }
 
-type SharedPtyWriter = Arc<Mutex<Option<Box<dyn Write + Send>>>>;
+pub(crate) type SharedPtyWriter = Arc<Mutex<Option<Box<dyn Write + Send>>>>;
 
-struct SpawnedRawPty {
-    master: Box<dyn portable_pty::MasterPty + Send>,
-    writer: SharedPtyWriter,
-    drain: std::thread::JoinHandle<()>,
-    child: Box<dyn portable_pty::Child + Send + Sync>,
+pub(crate) struct SpawnedRawPty {
+    pub(crate) master: Box<dyn portable_pty::MasterPty + Send>,
+    pub(crate) writer: SharedPtyWriter,
+    pub(crate) drain: std::thread::JoinHandle<()>,
+    pub(crate) child: Box<dyn portable_pty::Child + Send + Sync>,
 }
 
 impl SpawnedRawPty {
@@ -37,7 +37,7 @@ impl SpawnedRawPty {
     }
 }
 
-fn spawn_raw_pty_ps(cwd: &Path, command: &str) -> SpawnedRawPty {
+pub(crate) fn spawn_raw_pty_ps(cwd: &Path, command: &str) -> SpawnedRawPty {
     let shell = test_ps_shell();
     let plan = build_ephemeral_launch_plan(shell.kind, command);
     let pair = native_pty_system()
@@ -81,7 +81,7 @@ fn spawn_raw_pty_ps(cwd: &Path, command: &str) -> SpawnedRawPty {
     }
 }
 
-fn wait_for_pids_sync(path: &Path, min_count: usize, timeout: Duration) -> Vec<u32> {
+pub(crate) fn wait_for_pids_sync(path: &Path, min_count: usize, timeout: Duration) -> Vec<u32> {
     let deadline = Instant::now() + timeout;
     loop {
         if let Ok(raw) = fs::read_to_string(path) {
@@ -146,7 +146,7 @@ fn alive_pids(pids: &[u32]) -> Vec<u32> {
         .collect()
 }
 
-fn assert_all_pids_exited_sync(pids: &[u32], timeout: Duration) {
+pub(crate) fn assert_all_pids_exited_sync(pids: &[u32], timeout: Duration) {
     let deadline = Instant::now() + timeout;
     loop {
         let alive = alive_pids(pids);
@@ -161,7 +161,7 @@ fn assert_all_pids_exited_sync(pids: &[u32], timeout: Duration) {
     }
 }
 
-fn make_grandchild_cmd(
+pub(crate) fn make_grandchild_cmd(
     dir: &Path,
     stem: &str,
     wait_grandchild: bool,
@@ -327,4 +327,33 @@ fn windows_appx_path_detection_distinguishes_store_msix_from_standard_shells() {
     assert!(!is_windows_appx_path(Path::new(
         r"C:\Program Files\Git\bin\bash.exe"
     )));
+}
+
+#[test]
+fn windows_appx_from_child_enables_taskkill_fallback_and_reaps_descendants() {
+    let temp = TempDir::new().expect("创建临时目录失败");
+    let (pid_file, cmd) = make_grandchild_cmd(temp.path(), "appx_from_child", true);
+    let mut pty = spawn_raw_pty_ps(temp.path(), &cmd);
+    let appx_shell = Path::new(r"C:\Users\alice\AppData\Local\Microsoft\WindowsApps\pwsh.exe");
+    let mut handle = PtyProcessHandle::from_child(pty.child.as_ref(), appx_shell);
+    assert!(
+        handle.has_windows_job(),
+        "普通测试进程应成功绑定 Job，确保仅由 WindowsApps 路径触发兜底接线"
+    );
+    assert!(
+        handle.needs_blocking_fallback(),
+        "from_child 对 WindowsApps/MSIX 壳层路径必须启用 taskkill_fallback"
+    );
+    let child_pid = pty.child.process_id().expect("应获取到主进程 PID");
+    let pids = wait_for_pids_sync(&pid_file, 2, Duration::from_secs(10));
+
+    handle.terminate_tree();
+    let _ = pty.child.wait();
+    pty.close();
+
+    assert!(
+        !taskkill_calls_for_pid(child_pid).is_empty(),
+        "WindowsApps 路径经由 from_child 接线后，主动 terminate_tree 必须执行 taskkill /T /F"
+    );
+    assert_all_pids_exited_sync(&pids, Duration::from_secs(5));
 }

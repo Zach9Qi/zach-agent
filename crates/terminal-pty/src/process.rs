@@ -279,15 +279,30 @@ fn attach_windows_job(
 }
 
 #[cfg(all(windows, test))]
-static TASKKILL_CALLS: OnceLock<Mutex<Vec<(u32, ThreadId)>>> = OnceLock::new();
+#[derive(Debug, Clone)]
+pub(crate) struct TaskkillCallRecord {
+    pub(crate) thread_id: ThreadId,
+    pub(crate) thread_name: Option<String>,
+}
+
+#[cfg(all(windows, test))]
+static TASKKILL_CALLS: OnceLock<Mutex<Vec<(u32, TaskkillCallRecord)>>> = OnceLock::new();
 
 #[cfg(all(windows, test))]
 pub(crate) fn taskkill_calls_for_pid(pid: u32) -> Vec<ThreadId> {
+    taskkill_call_records_for_pid(pid)
+        .into_iter()
+        .map(|rec| rec.thread_id)
+        .collect()
+}
+
+#[cfg(all(windows, test))]
+pub(crate) fn taskkill_call_records_for_pid(pid: u32) -> Vec<TaskkillCallRecord> {
     let log = TASKKILL_CALLS.get_or_init(|| Mutex::new(Vec::new()));
     lock_unpoisoned(log)
         .iter()
-        .filter(|&&(recorded_pid, _)| recorded_pid == pid)
-        .map(|&(_, tid)| tid)
+        .filter(|(recorded_pid, _)| *recorded_pid == pid)
+        .map(|(_, rec)| rec.clone())
         .collect()
 }
 
@@ -295,12 +310,6 @@ pub(crate) fn taskkill_calls_for_pid(pid: u32) -> Vec<ThreadId> {
 fn run_taskkill_sync(pid: u32) {
     use std::os::windows::process::CommandExt;
     use std::process::Stdio;
-
-    #[cfg(test)]
-    {
-        let log = TASKKILL_CALLS.get_or_init(|| Mutex::new(Vec::new()));
-        lock_unpoisoned(log).push((pid, std::thread::current().id()));
-    }
 
     ignore_cleanup_err(
         std::process::Command::new("taskkill")
@@ -311,6 +320,19 @@ fn run_taskkill_sync(pid: u32) {
             .stderr(Stdio::null())
             .status(),
     );
+
+    #[cfg(test)]
+    {
+        let current = std::thread::current();
+        let log = TASKKILL_CALLS.get_or_init(|| Mutex::new(Vec::new()));
+        lock_unpoisoned(log).push((
+            pid,
+            TaskkillCallRecord {
+                thread_id: current.id(),
+                thread_name: current.name().map(ToOwned::to_owned),
+            },
+        ));
+    }
 }
 
 #[cfg(unix)]

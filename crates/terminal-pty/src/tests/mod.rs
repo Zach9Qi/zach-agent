@@ -1,6 +1,6 @@
 mod filter;
 mod integration;
 mod osc633;
-mod process;
+pub(crate) mod process;
 mod screen;
 mod session;

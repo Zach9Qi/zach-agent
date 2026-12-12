@@ -671,14 +671,27 @@ async fn massive_output_above_1mib_is_truncated_and_spills_full_log_without_dead
     );
 }
 
+/// Windows 并发测试下为 shell 冷启动预留的超时裕量：
+/// 本地多核环境取 2.0s（与并行矩阵耗时持平且规避抖动），CI 受限环境取 2.5s。
+#[cfg(windows)]
+fn windows_timeout_margin_ms() -> u64 {
+    if std::env::var_os("CI").is_some() {
+        2_500
+    } else {
+        2_000
+    }
+}
+
 #[tokio::test]
 async fn timeout_kills_child_and_grandchild_process_tree() {
     let temp = TempDir::new().expect("创建临时目录失败");
     let pid_file = temp.path().join("timeout_grandchild.pid");
     let cmd = grandchild_spawn_command("timeout_grandchild.pid");
 
-    // Windows 下 PowerShell 启动写 PID 约 0.5~0.9s，留 1.6s 裕量；Unix 用 0.9s。
-    let timeout_ms: u64 = if cfg!(windows) { 1_600 } else { 900 };
+    #[cfg(windows)]
+    let timeout_ms: u64 = windows_timeout_margin_ms();
+    #[cfg(not(windows))]
+    let timeout_ms: u64 = 900;
     let cfg =
         TerminalConfig::new(temp.path(), test_shell()).with_timeout_bounds(100, timeout_ms, 10_000);
     let tool = TerminalTool::new(cfg).expect("初始化工具失败");
@@ -1453,8 +1466,10 @@ async fn cancel_during_streaming_kills_tree_and_stops_deltas() {
 #[tokio::test]
 async fn timeout_streams_partial_output_then_reports_timeout() {
     let temp = TempDir::new().expect("创建临时目录失败");
-    // Windows 下并发启动多个 PowerShell 进程时留 1.5s 裕量确保先写出 before-timeout 再触发超时。
-    let timeout_ms: u64 = if cfg!(windows) { 1_500 } else { 900 };
+    #[cfg(windows)]
+    let timeout_ms: u64 = windows_timeout_margin_ms();
+    #[cfg(not(windows))]
+    let timeout_ms: u64 = 900;
     let cfg =
         TerminalConfig::new(temp.path(), test_shell()).with_timeout_bounds(100, timeout_ms, 5_000);
     let tool = TerminalTool::new(cfg).expect("初始化工具失败");
@@ -1756,22 +1771,24 @@ async fn git_bash_preserves_literals_multiline_clean_env_tools_exit_code_and_tim
     .expect("初始化 Git Bash 工具失败");
 
     let pid_file = temp.path().join("gitbash_timeout.pid");
-    let timeout_ms: u64 = 1_500;
+    let timeout_ms: u64 = windows_timeout_margin_ms();
     let timeout_tool = TerminalTool::new(
         TerminalConfig::new(temp.path(), shell).with_timeout_bounds(100, timeout_ms, 10_000),
     )
     .expect("初始化 Git Bash 超时工具失败");
     let timeout_cmd = "sleep 30 & gpid=$!; printf '%s\\n%s\\n' \"$(cat /proc/$$/winpid)\" \"$(cat /proc/$gpid/winpid)\" > gitbash_timeout.pid.tmp && mv gitbash_timeout.pid.tmp gitbash_timeout.pid; wait";
 
-    // 6 项独立契约并发执行，消除串行 MSYS2 启动累计延迟。
-    let (lit_res, multi_res, env_res, tools_res, exit_res, timeout_res) = tokio::join!(
-        run_in_shell(&tool, r#"printf '%s|' "a  b" 'c*d' 'e\f' "中文""#),
-        run_in_shell(&tool, "echo one\necho two"),
-        run_in_shell(
-            &tool,
-            r#"[ -z "${ZACH_AGENT_COMMAND+set}" ] && echo absent"#
-        ),
-        run_in_shell(&tool, "command -v ls grep sed git"),
+    // 将 4 项 exit 0 契约合并进单次多行脚本，与 exit 7 及超时进程树回收并发（3 次 MSYS2 启动替代 6 次），
+    // 降低并发冷启动竞争同时完整锁定字面量、多行执行、环境变量清理、核心工具 PATH 与零孤儿回收。
+    let combined_ok_cmd = concat!(
+        "printf '%s|' \"a  b\" 'c*d' 'e\\f' \"中文\"\n",
+        "echo one\n",
+        "echo two\n",
+        "[ -z \"${ZACH_AGENT_COMMAND+set}\" ] && echo absent\n",
+        "command -v ls grep sed git",
+    );
+    let (ok_res, exit_res, timeout_res) = tokio::join!(
+        run_in_shell(&tool, combined_ok_cmd),
         run_in_shell(&tool, "exit 7"),
         tokio::time::timeout(
             Duration::from_secs(15),
@@ -1783,30 +1800,24 @@ async fn git_bash_preserves_literals_multiline_clean_env_tools_exit_code_and_tim
         ),
     );
 
-    let (is_error, text) = lit_res;
-    assert!(!is_error, "字面量保真命令应成功：{text}");
+    let (is_error, text) = ok_res;
+    assert!(!is_error, "Git Bash 综合契约命令应成功：{text}");
     assert!(
         text.contains(r"a  b|c*d|e\f|中文|"),
         "Git Bash 必须原样保留多空格、通配符、反斜杠与中文：{text}"
     );
-
-    let (is_error, text) = multi_res;
-    assert!(!is_error, "两行命令应成功：{text}");
     assert!(
         text.contains("one") && text.contains("two"),
-        "两行命令都必须执行：{text}"
+        "多行命令都必须执行：{text}"
     );
-
-    let (is_error, text) = env_res;
-    assert!(!is_error, "环境变量检查应成功：{text}");
     assert!(
         text.contains("absent"),
         "ZACH_AGENT_COMMAND 必须在 eval 前 unset 不泄漏：{text}"
     );
-
-    let (is_error, text) = tools_res;
-    assert!(!is_error, "ls/grep/sed/git 必须全部解析成功：{text}");
-    assert!(text.contains("exit 0"), "{text}");
+    assert!(
+        text.contains("exit 0"),
+        "ls/grep/sed/git 必须全部解析成功：{text}"
+    );
 
     let (is_error, text) = exit_res;
     assert!(is_error, "exit 7 必须判 is_error = true：{text}");
