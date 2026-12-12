@@ -471,6 +471,21 @@ describe("sync-model-catalog 目录生成与校验", () => {
     await expect(loadJsonSource(url, undefined, 5_000)).rejects.toThrow(
       `解析 ${url} 响应 JSON 失败`,
     );
+
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async () => ({
+        ok: true,
+        status: 200,
+        statusText: "OK",
+        json: async () => {
+          throw new DOMException("body timed out", "TimeoutError");
+        },
+      })),
+    );
+    await expect(loadJsonSource(url, undefined, 2_345)).rejects.toThrow(
+      `拉取 ${url} 超时（超过 2345ms）`,
+    );
   });
 
   it("PRESET_TO_MODELS_DEV 与 CANONICAL_PROVIDER_PRIORITY 和 Rust 内置预设注册表及 preset_catalog_key 严格一致", () => {

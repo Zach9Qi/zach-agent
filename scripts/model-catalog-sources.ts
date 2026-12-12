@@ -197,6 +197,9 @@ export async function loadJsonSource(
   try {
     return (await resp.json()) as unknown;
   } catch (err: unknown) {
+    if (isTimeoutError(err)) {
+      throw new Error(`拉取 ${url} 超时（超过 ${timeoutMs}ms）`, { cause: err });
+    }
     throw new Error(`解析 ${url} 响应 JSON 失败：${errorMessage(err)}`, { cause: err });
   }
 }
