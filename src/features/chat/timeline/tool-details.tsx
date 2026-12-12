@@ -318,31 +318,13 @@ function HighlightedCommand({
 
 function TerminalPrompt({
   promptDir,
-  promptText,
   syntax,
   cwdTitle,
 }: {
   promptDir?: string | undefined;
-  promptText?: string | undefined;
   syntax: CommandHighlightSyntax;
   cwdTitle?: string | undefined;
 }) {
-  if (promptText !== undefined) {
-    if (promptText.length === 0) return null;
-    return (
-      <>
-        <span
-          data-inline-terminal-prompt
-          data-prompt-syntax={syntax}
-          title={cwdTitle}
-          className="select-none text-terminal-fg"
-        >
-          {promptText}
-        </span>
-        {" "}
-      </>
-    );
-  }
   const isPosix = syntax === "posix";
   return (
     <>
@@ -388,7 +370,6 @@ function TerminalBarCursor() {
 export interface InlineTerminalDetailProps {
   command?: string | undefined;
   promptDir?: string | undefined;
-  promptText?: string | undefined;
   commandSyntax?: CommandHighlightSyntax | undefined;
   cwdTitle?: string | undefined;
   running?: boolean;
@@ -409,7 +390,6 @@ export interface InlineTerminalDetailProps {
 export function InlineTerminalDetail({
   command,
   promptDir,
-  promptText,
   commandSyntax = "posix",
   cwdTitle,
   running = false,
@@ -464,7 +444,6 @@ export function InlineTerminalDetail({
           <div className="max-h-28 min-w-0 flex-1 overflow-auto break-words whitespace-pre-wrap">
             <TerminalPrompt
               promptDir={promptDir}
-              promptText={promptText}
               syntax={commandSyntax}
               cwdTitle={cwdTitle}
             />

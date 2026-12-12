@@ -587,6 +587,19 @@ describe("presentTool 展开区（详情）", () => {
     ).toEqual(["echo", "wc"]);
     expect(gitBashRendered.container.querySelector('[data-cmd-token="string"]')?.textContent).toBe('"a\\"b"');
     gitBashRendered.unmount();
+
+    // 无工作区且无 cwd 时精确回退为纯 `➜`，不带 title 与目录节点
+    const bareRendered = renderDetail(
+      call("exec", { command: "pwd" }, { output: "exit 0\n/\n" }),
+      null,
+      "linux",
+      "posix",
+    );
+    const barePrompt = bareRendered.container.querySelector("[data-inline-terminal-prompt]");
+    expect(barePrompt?.textContent).toBe("➜");
+    expect(barePrompt?.hasAttribute("title")).toBe(false);
+    expect(bareRendered.container.querySelector("[data-inline-terminal-prompt-dir]")).toBeNull();
+    bareRendered.unmount();
   });
 
   it("exec 成功终态静默收尾，超时仅经 errorNote 交由触发行单处呈现而不在终端视口重复", () => {
@@ -702,7 +715,8 @@ describe("presentTool 展开区（详情）", () => {
     const { rerender, container } = render(
       <InlineTerminalDetail
         command="cargo test"
-        promptText="PS C:\demo>"
+        promptDir="demo"
+        commandSyntax="powerShell"
         running
         liveOutput={{ text: "line 1\n", truncated: false }}
       />,
@@ -721,7 +735,8 @@ describe("presentTool 展开区（详情）", () => {
     rerender(
       <InlineTerminalDetail
         command="cargo test"
-        promptText="PS C:\demo>"
+        promptDir="demo"
+        commandSyntax="powerShell"
         running
         liveOutput={{ text: "line 1\nline 2\n", truncated: false }}
       />,
@@ -734,7 +749,8 @@ describe("presentTool 展开区（详情）", () => {
     rerender(
       <InlineTerminalDetail
         command="cargo test"
-        promptText="PS C:\demo>"
+        promptDir="demo"
+        commandSyntax="powerShell"
         running
         liveOutput={{ text: "line 1\nline 2\nline 3\n", truncated: false }}
       />,
@@ -747,7 +763,8 @@ describe("presentTool 展开区（详情）", () => {
     rerender(
       <InlineTerminalDetail
         command="cargo test"
-        promptText="PS C:\demo>"
+        promptDir="demo"
+        commandSyntax="powerShell"
         running
         liveOutput={{ text: "line 1\nline 2\nline 3\nline 4\n", truncated: false }}
       />,
@@ -755,7 +772,7 @@ describe("presentTool 展开区（详情）", () => {
     expect(viewport.scrollTop).toBe(400);
 
     // 静默成功退出且无输出时仅保留固定命令栏，不渲染空输出滚动视口
-    rerender(<InlineTerminalDetail command="touch a.txt" promptText="$" />);
+    rerender(<InlineTerminalDetail command="touch a.txt" />);
     expect(container.querySelector("[data-inline-terminal-command]")).not.toBeNull();
     expect(container.querySelector("[data-inline-terminal-viewport]")).toBeNull();
   });
