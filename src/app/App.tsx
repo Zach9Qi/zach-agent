@@ -23,8 +23,8 @@ const DesignSpecimen = import.meta.env.DEV
     )
   : null;
 
-// T-090 真终端接入前，仅在开发态显式带 ?rightPanePreview=1|multi 时懒加载纯预览内容辅助 E2E 与视觉验收，
-// 生产构建零打入且默认 / 零占位模块（ADR-0026）。
+// 仅在开发态显式带 ?rightPanePreview=1|multi 时懒加载占位预览内容，辅助单/多模块右栏布局单测与 E2E 验收；
+// 生产构建零打入，默认直接挂载真实终端模块（ADR-0026）。
 const RightPanePreviewContent = import.meta.env.DEV
   ? lazy(() =>
       import("@/dev/right-pane-preview/RightPanePreviewContent").then((m) => ({

@@ -1,12 +1,12 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 
 import type { RefreshProviderModelsOutcome } from "@/features/settings/provider-profile-draft";
+import { normalizeIpcError } from "@/services/ipc-error";
 import {
   deleteProviderProfile,
   getRuntimeStatus,
   getSecurityPolicy,
   getTerminalShells,
-  normalizeIpcError,
   refreshProviderModels,
   saveProviderProfile,
   saveSecurityPolicy,
@@ -18,7 +18,7 @@ import {
   setTerminalShell,
   syncProviderModels,
   testProviderModel,
-} from "@/services/chat";
+} from "@/services/settings";
 import type { IpcError, Platform } from "@/types/ipc-common";
 import type { SaveSecurityPolicyInput, SecurityPolicyDto } from "@/types/ipc-policy";
 import type {

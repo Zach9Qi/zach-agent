@@ -2,7 +2,7 @@
 import { Fragment, type ReactNode } from "react";
 
 import { cn } from "@/lib/cn";
-import type { StructuredDiffHunk } from "@/lib/line-diff";
+import type { StructuredDiffHunk } from "@/shared/structured-diff";
 
 import { CodeSurface, ToolDetailFrame } from "./code-surface";
 import { ResponsiveDiffView } from "./responsive-diff-view";

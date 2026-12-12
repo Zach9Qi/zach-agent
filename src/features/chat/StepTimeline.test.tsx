@@ -397,7 +397,7 @@ describe("StepTimeline", () => {
 
     const rows = timelineRows();
     const failed = rows[0] as HTMLElement;
-    // terminal_exec 的退出码收敛在触发行右侧单处呈现，展开前后均不重复出现第二份“退出码 1”。
+    // exec 的退出码收敛在触发行右侧单处呈现，展开前后均不重复出现第二份“退出码 1”。
     expect(within(failed).getByText("退出码 1", { selector: "[data-tool-status]" })).toBeVisible();
     expect(within(failed).getAllByText("退出码 1")).toHaveLength(1);
     expect(failed.querySelector(":scope > p")).toBeNull();

@@ -4,14 +4,11 @@ import { formatDuration } from "./step-format";
 
 export type TerminalStatus =
   | { kind: "exit"; code: number }
-  | { kind: "signal"; signal: number }
-  | { kind: "timeout"; ms: number }
-  | { kind: "unknown" };
+  | { kind: "timeout"; ms: number };
 
 export interface TerminalOutput {
   status: TerminalStatus;
   stdout?: string;
-  stderr?: string;
   truncatedNotice?: string;
 }
 
@@ -71,11 +68,7 @@ export function terminalStatusLabel(status: TerminalStatus): string {
   switch (status.kind) {
     case "exit":
       return `退出码 ${status.code}`;
-    case "signal":
-      return `被信号 ${status.signal} 终止`;
     case "timeout":
       return `超时（${formatDuration(status.ms)}）已终止`;
-    case "unknown":
-      return "退出码未知";
   }
 }

@@ -3,7 +3,7 @@
 // 零 React/DOM 依赖，保持严格单向 DAG（G-02）。
 
 import { diffLines } from "@/lib/line-diff";
-import { asArgRecord, parseEditOps } from "@/shared/builtin-tools";
+import { asArgRecord, getBuiltinToolCategory, parseEditOps } from "@/shared/builtin-tools";
 import type { ApprovalCardItem, TimelineStep, TimelineToolCall } from "@/types/ui-chat";
 
 import {
@@ -15,9 +15,6 @@ import {
 /** 超长任务按需折叠参数：末尾保留 6 块直接可见，前序至少满 4 块才折叠避免无意义套壳。 */
 export const RECENT_VISIBLE_BLOCKS = 6;
 export const MIN_FOLDED_PREFIX_BLOCKS = 4;
-
-const EXPLORATION_TOOLS = new Set(["read", "grep", "find"]);
-const MUTATION_TOOLS = new Set(["edit", "write"]);
 
 function classifyExplorationCall(call: TimelineToolCall): "file" | "dir" | "search" {
   if (call.toolName === "grep") return "search";
@@ -102,7 +99,7 @@ function isExplorationToolCall(
 ): boolean {
   // 仅已知只读内置工具可归入探索簇；报错、中止或存在未决/被拒/已中止审批的调用必须独立露出，
   // 审批通过后卡片退场，恢复正常探索簇合并（T-053）。
-  if (!EXPLORATION_TOOLS.has(call.toolName)) return false;
+  if (getBuiltinToolCategory(call.toolName) !== "exploration") return false;
   if (call.status === "error" || call.status === "cancelled") return false;
   if (
     attachedApprovals.some(
@@ -377,12 +374,13 @@ export function formatFoldedPrefixSummary(folded: readonly ProcessBlock[]): stri
 
   function countTool(call: TimelineToolCall): void {
     if (call.status === "error") failures += 1;
-    if (EXPLORATION_TOOLS.has(call.toolName)) {
+    const category = getBuiltinToolCategory(call.toolName);
+    if (category === "exploration") {
       const kind = classifyExplorationCall(call);
       if (kind === "dir") listedDirs += 1;
       else if (kind === "search") searches += 1;
       else readFiles += 1;
-    } else if (MUTATION_TOOLS.has(call.toolName)) editedFiles += 1;
+    } else if (category === "mutation") editedFiles += 1;
     else if (call.toolName === "exec") commands += 1;
     else otherTools += 1;
   }

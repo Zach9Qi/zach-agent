@@ -1,0 +1,200 @@
+import { invoke } from "@tauri-apps/api/core";
+
+import type { SaveSecurityPolicyInput, SecurityPolicyDto } from "@/types/ipc-policy";
+import type {
+  DeleteProviderProfileInput,
+  RefreshProviderModelsInput,
+  RuntimeStatusDto,
+  SaveProviderProfileInput,
+  SetActiveModelInput,
+  SetCompactionSettingsInput,
+  SetMaxStepsInput,
+  SetModelFavoriteInput,
+  SetReasoningEffortInput,
+  SyncProviderModelsInput,
+  SyncProviderModelsResult,
+  TestProviderModelInput,
+  TestProviderModelResult,
+} from "@/types/ipc-provider";
+import type { SetTerminalShellInput, TerminalShellsDto } from "@/types/ipc-terminal";
+
+import { normalizeIpcError, previewRuntimeUnavailableError } from "./ipc-error";
+import { isTauriDesktop } from "./window";
+
+export async function getRuntimeStatus(): Promise<RuntimeStatusDto> {
+  try {
+    return await invoke<RuntimeStatusDto>("get_runtime_status");
+  } catch (error) {
+    throw normalizeIpcError(error);
+  }
+}
+
+export async function saveProviderProfile(
+  input: SaveProviderProfileInput,
+): Promise<RuntimeStatusDto> {
+  if (!isTauriDesktop()) {
+    throw previewRuntimeUnavailableError("保存连接配置与钥匙串密钥");
+  }
+  try {
+    return await invoke<RuntimeStatusDto>("save_provider_profile", { input });
+  } catch (error) {
+    throw normalizeIpcError(error);
+  }
+}
+
+export async function deleteProviderProfile(
+  input: DeleteProviderProfileInput,
+): Promise<RuntimeStatusDto> {
+  if (!isTauriDesktop()) {
+    throw previewRuntimeUnavailableError("删除连接配置");
+  }
+  try {
+    return await invoke<RuntimeStatusDto>("delete_provider_profile", { input });
+  } catch (error) {
+    throw normalizeIpcError(error);
+  }
+}
+
+export async function setActiveModel(input: SetActiveModelInput): Promise<RuntimeStatusDto> {
+  if (!isTauriDesktop()) {
+    throw previewRuntimeUnavailableError("切换激活模型");
+  }
+  try {
+    return await invoke<RuntimeStatusDto>("set_active_model", { input });
+  } catch (error) {
+    throw normalizeIpcError(error);
+  }
+}
+
+export async function setReasoningEffort(
+  input: SetReasoningEffortInput,
+): Promise<RuntimeStatusDto> {
+  if (!isTauriDesktop()) {
+    throw previewRuntimeUnavailableError("设置全局思考强度");
+  }
+  try {
+    return await invoke<RuntimeStatusDto>("set_reasoning_effort", { input });
+  } catch (error) {
+    throw normalizeIpcError(error);
+  }
+}
+
+export async function setModelFavorite(input: SetModelFavoriteInput): Promise<RuntimeStatusDto> {
+  if (!isTauriDesktop()) {
+    throw previewRuntimeUnavailableError("收藏或取消收藏模型");
+  }
+  try {
+    return await invoke<RuntimeStatusDto>("set_model_favorite", { input });
+  } catch (error) {
+    throw normalizeIpcError(error);
+  }
+}
+
+export async function setMaxSteps(input: SetMaxStepsInput): Promise<RuntimeStatusDto> {
+  if (!isTauriDesktop()) {
+    throw previewRuntimeUnavailableError("设置单轮最大步数");
+  }
+  try {
+    return await invoke<RuntimeStatusDto>("set_max_steps", { input });
+  } catch (error) {
+    throw normalizeIpcError(error);
+  }
+}
+
+export async function setCompactionSettings(
+  input: SetCompactionSettingsInput,
+): Promise<RuntimeStatusDto> {
+  if (!isTauriDesktop()) {
+    throw previewRuntimeUnavailableError("设置上下文自动压缩参数");
+  }
+  try {
+    return await invoke<RuntimeStatusDto>("set_compaction_settings", { input });
+  } catch (error) {
+    throw normalizeIpcError(error);
+  }
+}
+
+export async function getTerminalShells(): Promise<TerminalShellsDto> {
+  if (!isTauriDesktop()) {
+    throw previewRuntimeUnavailableError("读取受控终端 shell 配置");
+  }
+  try {
+    return await invoke<TerminalShellsDto>("get_terminal_shells");
+  } catch (error) {
+    throw normalizeIpcError(error);
+  }
+}
+
+export async function setTerminalShell(input: SetTerminalShellInput): Promise<TerminalShellsDto> {
+  if (!isTauriDesktop()) {
+    throw previewRuntimeUnavailableError("设置受控终端 shell");
+  }
+  try {
+    return await invoke<TerminalShellsDto>("set_terminal_shell", { input });
+  } catch (error) {
+    throw normalizeIpcError(error);
+  }
+}
+
+export async function syncProviderModels(
+  input: SyncProviderModelsInput,
+): Promise<SyncProviderModelsResult> {
+  if (!isTauriDesktop()) {
+    throw previewRuntimeUnavailableError("同步远端模型列表");
+  }
+  try {
+    return await invoke<SyncProviderModelsResult>("sync_provider_models", { input });
+  } catch (error) {
+    throw normalizeIpcError(error);
+  }
+}
+
+export async function refreshProviderModels(
+  input: RefreshProviderModelsInput,
+): Promise<RuntimeStatusDto> {
+  if (!isTauriDesktop()) {
+    throw previewRuntimeUnavailableError("刷新远端模型列表");
+  }
+  try {
+    return await invoke<RuntimeStatusDto>("refresh_provider_models", { input });
+  } catch (error) {
+    throw normalizeIpcError(error);
+  }
+}
+
+export async function testProviderModel(
+  input: TestProviderModelInput,
+): Promise<TestProviderModelResult> {
+  if (!isTauriDesktop()) {
+    throw previewRuntimeUnavailableError("测试模型连通性");
+  }
+  try {
+    return await invoke<TestProviderModelResult>("test_provider_model", { input });
+  } catch (error) {
+    throw normalizeIpcError(error);
+  }
+}
+
+export async function getSecurityPolicy(): Promise<SecurityPolicyDto> {
+  if (!isTauriDesktop()) {
+    throw previewRuntimeUnavailableError("读取持久化安全策略");
+  }
+  try {
+    return await invoke<SecurityPolicyDto>("get_security_policy");
+  } catch (error) {
+    throw normalizeIpcError(error);
+  }
+}
+
+export async function saveSecurityPolicy(
+  input: SaveSecurityPolicyInput,
+): Promise<SecurityPolicyDto> {
+  if (!isTauriDesktop()) {
+    throw previewRuntimeUnavailableError("保存安全策略配置");
+  }
+  try {
+    return await invoke<SecurityPolicyDto>("save_security_policy", { input });
+  } catch (error) {
+    throw normalizeIpcError(error);
+  }
+}

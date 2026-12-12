@@ -1,4 +1,4 @@
-// 按行 LCS 差异，供审批预览与兼容回退展示“模型要求的替换”；真实行号结构化 Diff 由后端 displayText 提供。
+// 按行与行内字符级 LCS 差异纯算法，供审批预览、兼容回退与响应式 Diff 视图共用。
 
 /** 任一侧超过该行数时不计算差异（O(n·m) 表在时间轴里不划算），由展示层降级为原文/新文两段。 */
 export const MAX_DIFF_LINES = 400;
@@ -8,52 +8,6 @@ export type DiffLineKind = "same" | "del" | "add";
 export interface DiffLine {
   kind: DiffLineKind;
   text: string;
-}
-
-export interface StructuredDiffHunk {
-  oldStart: number;
-  newStart: number;
-  lines: DiffLine[];
-}
-
-function isDiffLine(value: unknown): value is DiffLine {
-  if (typeof value !== "object" || value === null) return false;
-  const item = value as Record<string, unknown>;
-  return (
-    (item.kind === "same" || item.kind === "del" || item.kind === "add") &&
-    typeof item.text === "string"
-  );
-}
-
-/** 解析后端 write/edit 写入 ToolOutput.displayText 的结构化 JSON diff；格式不符返回 null。 */
-export function parseStructuredDiffPayload(raw: string): StructuredDiffHunk[] | null {
-  try {
-    const parsed: unknown = JSON.parse(raw);
-    if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) return null;
-    const hunksRaw = (parsed as Record<string, unknown>).hunks;
-    if (!Array.isArray(hunksRaw)) return null;
-    const hunks: StructuredDiffHunk[] = [];
-    for (const entry of hunksRaw) {
-      if (typeof entry !== "object" || entry === null || Array.isArray(entry)) return null;
-      const obj = entry as Record<string, unknown>;
-      if (
-        typeof obj.oldStart !== "number" ||
-        typeof obj.newStart !== "number" ||
-        !Array.isArray(obj.lines) ||
-        !obj.lines.every(isDiffLine)
-      ) {
-        return null;
-      }
-      hunks.push({
-        oldStart: obj.oldStart,
-        newStart: obj.newStart,
-        lines: obj.lines,
-      });
-    }
-    return hunks;
-  } catch {
-    return null;
-  }
 }
 
 function splitLines(text: string): string[] {

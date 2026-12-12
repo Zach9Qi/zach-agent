@@ -42,16 +42,12 @@ function ProcessThinkingRow({
 }) {
   const hasPlainText = Boolean(step.thinkingText && step.thinkingText.trim().length > 0);
   const autoExpand = containerVisible && running && hasPlainText && !stepAwaitingApproval;
-  const [mode, setMode] = useState<ExpandMode>(() => (autoExpand ? "auto" : "idle"));
+  const [manualMode, setManualMode] = useState<"open" | "closed" | null>(null);
   const preRef = useRef<HTMLPreElement | null>(null);
   const detailId = useId();
 
-  if (!autoExpand && mode === "auto") {
-    setMode("idle");
-  } else if (autoExpand && mode === "idle") {
-    setMode("auto");
-  }
-  const open = mode === "open" || (mode === "auto" && autoExpand) || (mode === "idle" && autoExpand);
+  const mode: ExpandMode = manualMode ?? (autoExpand ? "auto" : "idle");
+  const open = mode === "open" || mode === "auto";
 
   // 自动预览态随思考增量滚到底部；用户手动点开看全文（mode === "open"）时不抢滚动位置。
   useEffect(() => {
@@ -88,7 +84,7 @@ function ProcessThinkingRow({
         type="button"
         aria-expanded={open}
         aria-controls={detailId}
-        onClick={() => setMode(open ? "closed" : "open")}
+        onClick={() => setManualMode(open ? "closed" : "open")}
         className={cn(ROW_BUTTON_CLASS, "h-7 text-ui")}
       >
         <Lightbulb size={14} strokeWidth={1.6} aria-hidden className="shrink-0 text-fg-secondary" />
@@ -337,7 +333,6 @@ function ProcessSegmentList({
                       alertError={alertError}
                       onResolveApproval={onResolveApproval}
                       autoExpandOverride={terminalAutoExpand}
-                      autoCollapseWhenInactive={isTerminal}
                       statsText={statsText}
                     />
                   );

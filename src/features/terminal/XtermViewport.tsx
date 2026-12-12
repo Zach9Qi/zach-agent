@@ -2,9 +2,10 @@ import "@xterm/xterm/css/xterm.css";
 
 import { FitAddon } from "@xterm/addon-fit";
 import { Terminal } from "@xterm/xterm";
-import { useEffect, useRef } from "react";
+import { useEffect, useLayoutEffect, useRef } from "react";
 
 import type { TerminalAttachOptions } from "@/services/terminal";
+import { isRightPaneToggleKey } from "@/shared/workbench-shortcuts";
 import type { Platform } from "@/types/ipc-common";
 import type {
   TerminalAttachInput,
@@ -14,7 +15,6 @@ import type {
 
 import {
   installTerminalQueryBlocker,
-  isRightPaneToggleKey,
   sanitizeTerminalUserInput,
   splitTerminalInputChunks,
 } from "./terminal-input-filter";
@@ -48,8 +48,11 @@ export interface XtermViewportProps {
   onError?: (message: string) => void;
 }
 
-interface ViewportCallbacks {
+interface ViewportLatest {
+  terminalId: string;
   platform: Platform | null;
+  exited: boolean;
+  viewportRect: TerminalViewportSize | null;
   onAttach: XtermViewportProps["onAttach"];
   onWriteInput: XtermViewportProps["onWriteInput"];
   onResize: XtermViewportProps["onResize"];
@@ -95,23 +98,34 @@ export function XtermViewport({
     cols: session.cols,
     rows: session.rows,
   });
-  const exitedRef = useRef(session.commandState.kind === "exited");
+  const scheduleFitRef = useRef<(() => void) | null>(null);
   const lastClearRef = useRef(clearSignal);
-  const callbacksRef = useRef<ViewportCallbacks>({
+  const latestRef = useRef<ViewportLatest>({
+    terminalId: session.terminalId,
     platform,
+    exited: session.commandState.kind === "exited",
+    viewportRect,
     onAttach,
     onWriteInput,
     onResize,
     onError,
   });
 
-  useEffect(() => {
-    callbacksRef.current = { platform, onAttach, onWriteInput, onResize, onError };
+  useLayoutEffect(() => {
+    latestRef.current = {
+      terminalId: session.terminalId,
+      platform,
+      exited:
+        latestRef.current.terminalId === session.terminalId
+          ? latestRef.current.exited || session.commandState.kind === "exited"
+          : session.commandState.kind === "exited",
+      viewportRect,
+      onAttach,
+      onWriteInput,
+      onResize,
+      onError,
+    };
   });
-
-  useEffect(() => {
-    exitedRef.current = session.commandState.kind === "exited";
-  }, [session.commandState.kind]);
 
   // 创建并挂载唯一 xterm 实例，生命周期与 terminalId 绑定（切标签/切设置页保持挂载不重连）。
   useEffect(() => {
@@ -119,6 +133,7 @@ export function XtermViewport({
     if (!host) return;
 
     const terminalId = session.terminalId;
+    syncedSizeRef.current = { cols: session.cols, rows: session.rows };
     const term = new Terminal({
       cols: Math.max(2, session.cols || 80),
       rows: Math.max(1, session.rows || 24),
@@ -141,7 +156,7 @@ export function XtermViewport({
     const queryDisposables = installTerminalQueryBlocker(term.parser);
 
     term.attachCustomKeyEventHandler((event) => {
-      if (isRightPaneToggleKey(event, callbacksRef.current.platform)) {
+      if (isRightPaneToggleKey(event, latestRef.current.platform)) {
         return false;
       }
       return true;
@@ -158,7 +173,7 @@ export function XtermViewport({
 
     // 原生 DOM 冒泡层拦截非 Ctrl/Cmd+J 按键，确保在到达 window 全局监听器前止步。
     const handleNativeKeyDown = (event: KeyboardEvent) => {
-      if (isRightPaneToggleKey(event, callbacksRef.current.platform)) {
+      if (isRightPaneToggleKey(event, latestRef.current.platform)) {
         return;
       }
       event.stopPropagation();
@@ -173,18 +188,18 @@ export function XtermViewport({
     let writeChain: Promise<void> = Promise.resolve();
 
     const dataDisposable = term.onData((raw) => {
-      if (controller.signal.aborted || exitedRef.current) return;
+      if (controller.signal.aborted || latestRef.current.exited) return;
       const sanitized = sanitizeTerminalUserInput(raw);
       if (sanitized.length === 0) return;
       const chunks = splitTerminalInputChunks(sanitized);
       writeChain = writeChain.then(async () => {
         for (const chunk of chunks) {
-          if (controller.signal.aborted || exitedRef.current) return;
+          if (controller.signal.aborted || latestRef.current.exited) return;
           try {
-            await callbacksRef.current.onWriteInput(terminalId, chunk);
+            await latestRef.current.onWriteInput(terminalId, chunk);
           } catch (error: unknown) {
-            if (controller.signal.aborted || exitedRef.current) return;
-            callbacksRef.current.onError?.(formatTerminalError(error, "终端输入写入失败"));
+            if (controller.signal.aborted || latestRef.current.exited) return;
+            latestRef.current.onError?.(formatTerminalError(error, "终端输入写入失败"));
             break;
           }
         }
@@ -193,7 +208,7 @@ export function XtermViewport({
 
     let exitNoticePrinted = false;
 
-    void callbacksRef.current
+    void latestRef.current
       .onAttach(
         { terminalId },
         {
@@ -211,7 +226,7 @@ export function XtermViewport({
             if (event.kind === "data") {
               term.write(event.data);
             } else if (event.kind === "exited") {
-              exitedRef.current = true;
+              latestRef.current.exited = true;
               if (!exitNoticePrinted) {
                 exitNoticePrinted = true;
                 term.write(`\r\n\x1b[90m[进程已退出，退出码 ${event.exitCode}]\x1b[0m\r\n`);
@@ -222,7 +237,7 @@ export function XtermViewport({
       )
       .catch((error: unknown) => {
         if (controller.signal.aborted) return;
-        callbacksRef.current.onError?.(formatTerminalError(error, "终端输出流连接失败"));
+        latestRef.current.onError?.(formatTerminalError(error, "终端输出流连接失败"));
       });
 
     return () => {
@@ -237,7 +252,7 @@ export function XtermViewport({
       termRef.current = null;
       term.dispose();
     };
-    // 仅随 terminalId 重建终端实例，其余回调经 callbacksRef 读取。
+    // 仅随 terminalId 重建终端实例，其余回调与状态经 latestRef 读取。
     // eslint-disable-next-line react-hooks/exhaustive-deps -- cols/rows 仅作初始尺寸，后续变化由 FitAddon 同步
   }, [session.terminalId]);
 
@@ -248,19 +263,39 @@ export function XtermViewport({
     termRef.current?.clear();
   }, [clearSignal]);
 
-  // 仅前台可见且容器具有有效宽高时执行 fit 与节流 resize。
+  // 仅前台可见且容器具有有效宽高时执行 fit 与 leading + trailing 节流 resize；
+  // 仅随 active / terminalId 生命周期建立 ResizeObserver，避免拖拽期间 viewportRect 变化导致反复卸载重建。
   useEffect(() => {
-    if (!active || viewportRect === null || viewportRect.width <= 0 || viewportRect.height <= 0) {
+    if (!active) {
+      scheduleFitRef.current = null;
       return;
     }
     const host = hostRef.current;
     if (!host) return;
 
-    let timer: ReturnType<typeof setTimeout> | null = null;
+    let trailingTimer: ReturnType<typeof setTimeout> | null = null;
+    let lastSyncAt: number | null = null;
     let disposed = false;
+
+    const sendResizeNow = () => {
+      if (disposed) return;
+      const currentTerm = termRef.current;
+      if (!currentTerm || currentTerm.cols <= 0 || currentTerm.rows <= 0) return;
+      const latest = syncedSizeRef.current;
+      if (currentTerm.cols === latest.cols && currentTerm.rows === latest.rows) return;
+      const nextCols = currentTerm.cols;
+      const nextRows = currentTerm.rows;
+      syncedSizeRef.current = { cols: nextCols, rows: nextRows };
+      lastSyncAt = Date.now();
+      void latestRef.current.onResize(session.terminalId, nextCols, nextRows).catch(() => {
+        // 终端在节流期间已关闭时静默忽略 resize 报错。
+      });
+    };
 
     const fitAndSync = () => {
       if (disposed) return;
+      const rect = latestRef.current.viewportRect;
+      if (rect === null || rect.width <= 0 || rect.height <= 0) return;
       const term = termRef.current;
       const fitAddon = fitRef.current;
       if (!term || !fitAddon) return;
@@ -277,34 +312,46 @@ export function XtermViewport({
       const prev = syncedSizeRef.current;
       if (cols === prev.cols && rows === prev.rows) return;
 
-      if (timer !== null) clearTimeout(timer);
-      timer = setTimeout(() => {
-        timer = null;
-        if (disposed) return;
-        const currentTerm = termRef.current;
-        if (!currentTerm || currentTerm.cols <= 0 || currentTerm.rows <= 0) return;
-        const latest = syncedSizeRef.current;
-        if (currentTerm.cols === latest.cols && currentTerm.rows === latest.rows) return;
-        const nextCols = currentTerm.cols;
-        const nextRows = currentTerm.rows;
-        syncedSizeRef.current = { cols: nextCols, rows: nextRows };
-        void callbacksRef.current.onResize(session.terminalId, nextCols, nextRows).catch(() => {
-          // 终端在节流期间已关闭时静默忽略 resize 报错。
-        });
-      }, RESIZE_THROTTLE_MS);
+      const now = Date.now();
+      const elapsed = lastSyncAt === null ? RESIZE_THROTTLE_MS : now - lastSyncAt;
+      if (elapsed >= RESIZE_THROTTLE_MS) {
+        if (trailingTimer !== null) {
+          clearTimeout(trailingTimer);
+          trailingTimer = null;
+        }
+        sendResizeNow();
+        return;
+      }
+
+      if (trailingTimer === null) {
+        const remaining = RESIZE_THROTTLE_MS - elapsed;
+        trailingTimer = setTimeout(() => {
+          trailingTimer = null;
+          sendResizeNow();
+        }, remaining);
+      }
     };
 
+    scheduleFitRef.current = fitAndSync;
     const rafId = window.requestAnimationFrame(fitAndSync);
     const observer = typeof ResizeObserver !== "undefined" ? new ResizeObserver(fitAndSync) : null;
     observer?.observe(host);
 
     return () => {
       disposed = true;
+      scheduleFitRef.current = null;
       window.cancelAnimationFrame(rafId);
       observer?.disconnect();
-      if (timer !== null) clearTimeout(timer);
+      if (trailingTimer !== null) clearTimeout(trailingTimer);
     };
-  }, [active, session.terminalId, viewportRect]);
+  }, [active, session.terminalId]);
+
+  const viewportWidth = viewportRect?.width ?? 0;
+  const viewportHeight = viewportRect?.height ?? 0;
+  useEffect(() => {
+    if (!active || viewportWidth <= 0 || viewportHeight <= 0) return;
+    scheduleFitRef.current?.();
+  }, [active, viewportWidth, viewportHeight]);
 
   return (
     <div

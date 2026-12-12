@@ -1,7 +1,5 @@
 import type { IDisposable, IParser } from "@xterm/xterm";
 
-import type { Platform } from "@/types/ipc-common";
-
 // 与 Rust 端 terminal_write_input 单次写入 16 KiB 上限对齐（ADR-0026 第 4 节）。
 const MAX_WRITE_CHUNK_BYTES = 16 * 1024;
 const UTF8_ENCODER = new TextEncoder();
@@ -70,16 +68,4 @@ export function splitTerminalInputChunks(
     chunks.push(current);
   }
   return chunks;
-}
-
-/** 与 use-right-pane.ts 同口径的右栏开关快捷键判定（Ctrl+J / macOS Cmd+J）。 */
-export function isRightPaneToggleKey(
-  event: Pick<KeyboardEvent, "key" | "ctrlKey" | "metaKey" | "altKey" | "shiftKey" | "isComposing">,
-  platform: Platform | null,
-): boolean {
-  if (event.isComposing || event.altKey || event.shiftKey) return false;
-  if (event.key.toLowerCase() !== "j") return false;
-  if (platform === "macos") return event.metaKey && !event.ctrlKey;
-  if (platform === null) return event.ctrlKey !== event.metaKey;
-  return event.ctrlKey && !event.metaKey;
 }

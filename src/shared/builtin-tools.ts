@@ -3,36 +3,92 @@
 
 import type { BuiltinToolDefaultsDto } from "@/types/ipc-policy";
 
+export type BuiltinToolName = keyof BuiltinToolDefaultsDto;
+
+export type BuiltinToolCategory = "exploration" | "mutation" | "terminal";
+
 export interface BuiltinToolMeta {
-  readonly key: keyof BuiltinToolDefaultsDto;
-  readonly toolName: string;
+  readonly key: BuiltinToolName;
+  readonly toolName: BuiltinToolName;
+  readonly category: BuiltinToolCategory;
   readonly label: string;
   readonly approvalTitle: string;
 }
 
-export const BUILTIN_TOOLS: readonly BuiltinToolMeta[] = [
-  { key: "read", toolName: "read", label: "读取文件", approvalTitle: "请求读取文件" },
-  { key: "write", toolName: "write", label: "写入文件", approvalTitle: "请求写入文件" },
-  { key: "edit", toolName: "edit", label: "编辑文件", approvalTitle: "请求编辑文件" },
-  { key: "grep", toolName: "grep", label: "搜索内容", approvalTitle: "请求搜索文件内容" },
-  { key: "find", toolName: "find", label: "查找文件", approvalTitle: "请求查找工作区文件" },
-  { key: "exec", toolName: "exec", label: "终端命令", approvalTitle: "请求执行终端命令" },
-  {
+export const BUILTIN_TOOL_META: Readonly<Record<BuiltinToolName, BuiltinToolMeta>> = {
+  read: {
+    key: "read",
+    toolName: "read",
+    category: "exploration",
+    label: "读取文件",
+    approvalTitle: "请求读取文件",
+  },
+  write: {
+    key: "write",
+    toolName: "write",
+    category: "mutation",
+    label: "写入文件",
+    approvalTitle: "请求写入文件",
+  },
+  edit: {
+    key: "edit",
+    toolName: "edit",
+    category: "mutation",
+    label: "编辑文件",
+    approvalTitle: "请求编辑文件",
+  },
+  grep: {
+    key: "grep",
+    toolName: "grep",
+    category: "exploration",
+    label: "搜索内容",
+    approvalTitle: "请求搜索文件内容",
+  },
+  find: {
+    key: "find",
+    toolName: "find",
+    category: "exploration",
+    label: "查找文件",
+    approvalTitle: "请求查找工作区文件",
+  },
+  exec: {
+    key: "exec",
+    toolName: "exec",
+    category: "terminal",
+    label: "终端命令",
+    approvalTitle: "请求执行终端命令",
+  },
+  terminals: {
     key: "terminals",
     toolName: "terminals",
+    category: "terminal",
     label: "终端管理",
     approvalTitle: "请求查看终端会话",
   },
-];
+};
 
-const BUILTIN_BY_NAME: ReadonlyMap<string, BuiltinToolMeta> = new Map(
-  BUILTIN_TOOLS.map((meta) => [meta.toolName, meta]),
-);
+export const BUILTIN_TOOLS: readonly BuiltinToolMeta[] = [
+  BUILTIN_TOOL_META.read,
+  BUILTIN_TOOL_META.write,
+  BUILTIN_TOOL_META.edit,
+  BUILTIN_TOOL_META.grep,
+  BUILTIN_TOOL_META.find,
+  BUILTIN_TOOL_META.exec,
+  BUILTIN_TOOL_META.terminals,
+];
 
 // 与 tool-fs（crates/tool-fs/src/read.rs DEFAULT_READ_MAX_LINES）保持一致的默认读取窗口与上限。
 const DEFAULT_READ_OFFSET = 1;
 const DEFAULT_READ_LIMIT = 2000;
 const MAX_READ_LIMIT = 2000;
+
+export function isBuiltinToolName(toolName: string): toolName is BuiltinToolName {
+  return Object.hasOwn(BUILTIN_TOOL_META, toolName);
+}
+
+export function getBuiltinToolCategory(toolName: string): BuiltinToolCategory | undefined {
+  return isBuiltinToolName(toolName) ? BUILTIN_TOOL_META[toolName].category : undefined;
+}
 
 /** 返回工具的界面展示名；空值回退为 `emptyFallback`（默认“全部工具”），未知工具名原样返回。 */
 export function formatBuiltinToolLabel(
@@ -40,12 +96,14 @@ export function formatBuiltinToolLabel(
   emptyFallback = "全部工具",
 ): string {
   if (!toolName) return emptyFallback;
-  return BUILTIN_BY_NAME.get(toolName)?.label ?? toolName;
+  return isBuiltinToolName(toolName) ? BUILTIN_TOOL_META[toolName].label : toolName;
 }
 
 /** 返回审批卡标题文案；未知或插件工具统一回落为“请求执行工具 <name>”。 */
 export function formatBuiltinApprovalTitle(toolName: string): string {
-  return BUILTIN_BY_NAME.get(toolName)?.approvalTitle ?? `请求执行工具 ${toolName}`;
+  return isBuiltinToolName(toolName)
+    ? BUILTIN_TOOL_META[toolName].approvalTitle
+    : `请求执行工具 ${toolName}`;
 }
 
 /** 将未知工具入参窄化为普通键值对象；非对象或数组返回 null。 */

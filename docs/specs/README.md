@@ -9,7 +9,7 @@ updated: 2026-12-12
 
 任务状态只写在各 spec 的 frontmatter `status` 中（`todo / doing / blocked / done`）。验收通过准备提 PR 时，在同一 PR 内把对应 spec 的 frontmatter `status` 改为 `done`；卡住时改成 `blocked` 并在 spec 的“待澄清”写明原因。按表中顺序取第一个 frontmatter 为 `todo` 且依赖已完成的任务。
 
-里程碑收尾时只将已完成条目归档至 `archive-M*.md` 子索引，不移动原 `T-xxx-*.md` 文件，以保持 ADR 与跨文档链接稳定（下一可用编号：`T-103`）。
+里程碑收尾时只将已完成条目归档至 `archive-M*.md` 子索引，不移动原 `T-xxx-*.md` 文件，以保持 ADR 与跨文档链接稳定（下一可用编号：`T-105`）。
 
 | 任务 | 规格 | 风险 | 依赖 |
 |---|---|---|---|
@@ -23,6 +23,7 @@ updated: 2026-12-12
 | T-100 | [后端 P0 安全边界加固与脱敏防护补盲](T-100-security-boundary-hardening.md) | high | - |
 | T-101 | [终端 PTY Windows 退出性能修复与 Rust 慢测压降](T-101-pty-perf-and-slow-tests.md) | high | - |
 | T-102 | [P0 安全基线补盲、跨源凭据快照、原子写与活跃投影修复](T-102-p0-security-and-runtime-hardening.md) | high | - |
+| T-104 | [前端稳定性修复、过期残留清理与工具元数据收敛](T-104-frontend-stability-and-tool-metadata.md) | medium | - |
 
 ## 已归档索引
 - [M1（含工程骨架与设计系统，T-001～T-034，共 33 项）](archive-M1.md)
