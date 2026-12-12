@@ -21,6 +21,7 @@ import {
   type RightPaneBounds,
 } from "@/features/right-pane/right-pane-layout";
 import type { RightPaneViewportRect } from "@/features/right-pane/RightPane";
+import { matchesRightPaneShortcut } from "@/shared/workbench-shortcuts";
 import type { Platform } from "@/types/ipc-common";
 import type { RightPaneModuleId, WorkbenchPaneDock, WorkbenchView } from "@/types/ui-navigation";
 
@@ -65,15 +66,6 @@ function readViewportSize(): ViewportSize {
     width: readViewportWidth(),
     height: readViewportHeight(),
   };
-}
-
-function matchesRightPaneShortcut(event: KeyboardEvent, platform: Platform | null): boolean {
-  if (event.defaultPrevented || event.isComposing || event.repeat) return false;
-  if (event.altKey || event.shiftKey) return false;
-  if (event.key.toLowerCase() !== "j") return false;
-  if (platform === "macos") return event.metaKey && !event.ctrlKey;
-  if (platform === null) return event.ctrlKey !== event.metaKey;
-  return event.ctrlKey && !event.metaKey;
 }
 
 /**

@@ -1,12 +1,12 @@
 import { Terminal } from "@xterm/xterm";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
+import { isRightPaneToggleKey } from "@/shared/workbench-shortcuts";
 import STYLES_SOURCE from "@/styles.css?raw";
 import type { TerminalSessionDto } from "@/types/ipc-terminal";
 
 import {
   installTerminalQueryBlocker,
-  isRightPaneToggleKey,
   sanitizeTerminalUserInput,
   splitTerminalInputChunks,
 } from "./terminal-input-filter";
