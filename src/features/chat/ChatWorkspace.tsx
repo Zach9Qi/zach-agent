@@ -261,6 +261,7 @@ export function ChatWorkspace({
         !isStreaming &&
         !isManualCompacting &&
         !sessionLoading &&
+        !workspaceSaving &&
         !rewindBusy &&
         !approvalModeSaving &&
         !hasVisibleOpenDialog()
@@ -447,7 +448,7 @@ export function ChatWorkspace({
             active={active}
             workspaceRoot={workspaceRoot}
             recentWorkspaces={recentWorkspaces}
-            disabled={isStreaming || isManualCompacting || sessionLoading}
+            disabled={isStreaming || isManualCompacting || sessionLoading || approvalModeSaving}
             saving={workspaceSaving}
             error={workspaceError}
             onPickDirectory={onPickWorkspace}
@@ -461,7 +462,9 @@ export function ChatWorkspace({
               isDesktop={isDesktop}
               active={active}
               mode={approvalMode.mode}
-              disabled={isStreaming || isManualCompacting || sessionLoading || rewindBusy}
+              disabled={
+                isStreaming || isManualCompacting || sessionLoading || rewindBusy || workspaceSaving
+              }
               saving={approvalModeSaving}
               error={approvalModeError}
               onSelectMode={approvalMode.onSelect ?? NOOP_ASYNC_FALSE}

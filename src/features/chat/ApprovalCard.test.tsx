@@ -125,6 +125,28 @@ describe("ApprovalCard 流内审批卡行为、焦点与记忆选项约束", () 
     expect(sessionBtn).toBeEnabled();
     expect(workspaceBtn).toBeDisabled();
 
+    // 多条规则提供 roving tabIndex 与方向键/Home/End 导航，且 aria-describedby 仅描述当前已选规则。
+    const firstRadio = screen.getByRole("radio", { name: /\/etc\/custom/ });
+    const secondRadio = screen.getByRole("radio", { name: /\/opt\/shared/ });
+    expect(firstRadio).toHaveAttribute("tabindex", "0");
+    expect(secondRadio).toHaveAttribute("tabindex", "-1");
+    expect(sessionBtn).toHaveAccessibleDescription("当前记住授权规则：允许读取目录 /etc/custom");
+
+    firstRadio.focus();
+    await userEvent.keyboard("{ArrowRight}");
+    expect(secondRadio).toHaveFocus();
+    expect(secondRadio).toHaveAttribute("aria-checked", "true");
+    expect(secondRadio).toHaveAttribute("tabindex", "0");
+    expect(firstRadio).toHaveAttribute("tabindex", "-1");
+    expect(sessionBtn).toHaveAccessibleDescription("当前记住授权规则：允许读取目录 /opt/shared");
+
+    await userEvent.keyboard("{Home}");
+    expect(firstRadio).toHaveFocus();
+    expect(firstRadio).toHaveAttribute("aria-checked", "true");
+    await userEvent.keyboard("{End}");
+    expect(secondRadio).toHaveFocus();
+    expect(secondRadio).toHaveAttribute("aria-checked", "true");
+
     // 绑定工作区后恢复可用，并支持切换选择第 2 条规则。
     rerender(
       <ApprovalCard
@@ -135,7 +157,6 @@ describe("ApprovalCard 流内审批卡行为、焦点与记忆选项约束", () 
       />,
     );
     expect(screen.getByRole("button", { name: "本工作区持久允许" })).toBeEnabled();
-    await userEvent.click(screen.getByRole("radio", { name: /\/opt\/shared/ }));
     await userEvent.click(screen.getByRole("button", { name: "本工作区持久允许" }));
     expect(onResolve).toHaveBeenLastCalledWith(item, {
       kind: "approve_and_remember",

@@ -106,6 +106,12 @@ describe("ChatWorkspace 权限模式胶囊、Shift+Tab 快捷键与 read_only �
     expect(screen.queryByRole("dialog", { name: "会话权限模式" })).toBeNull();
     expect(trigger).toHaveFocus();
 
+    // 点击右上角关闭按钮关闭面板并归焦触发胶囊。
+    await user.click(trigger);
+    await user.click(screen.getByRole("button", { name: "关闭权限模式面板" }));
+    expect(screen.queryByRole("dialog", { name: "会话权限模式" })).toBeNull();
+    expect(trigger).toHaveFocus();
+
     // 切换失败时保持浮层打开并内联显示错误；成功切换后关闭并按模式呈现 read_only 克制单行提示。
     onSelectMode.mockResolvedValueOnce(false);
     await user.click(trigger);
@@ -267,14 +273,88 @@ describe("ChatWorkspace 权限模式胶囊、Shift+Tab 快捷键与 read_only �
     expect(onSelectMode).toHaveBeenCalledTimes(3);
     await user.keyboard("{Escape}");
 
-    // 5. 运行中、压缩中、回退弹窗中按 Shift+Tab 均不触发。
+    // 5. 运行中、压缩中、回退弹窗中或工作区保存中按 Shift+Tab 均不触发；工作区与权限模式保存互锁禁用对方控件。
     rerender(renderCurrent({ isStreaming: true }));
     textarea.dispatchEvent(new KeyboardEvent("keydown", { key: "Tab", shiftKey: true, bubbles: true, cancelable: true }));
     rerender(renderCurrent({ isManualCompacting: true }));
     textarea.dispatchEvent(new KeyboardEvent("keydown", { key: "Tab", shiftKey: true, bubbles: true, cancelable: true }));
     rerender(renderCurrent({ rewindBusy: true }));
     textarea.dispatchEvent(new KeyboardEvent("keydown", { key: "Tab", shiftKey: true, bubbles: true, cancelable: true }));
+    rerender(
+      <ChatWorkspace
+        sessionKey="sess-kbd"
+        isDesktop
+        active
+        onOpenSettings={vi.fn()}
+        runtime={{ status: readyStatus, loading: false, error: null }}
+        conversation={{
+          loading: false,
+          messages: [],
+          draft: "",
+          isStreaming: false,
+          error: null,
+          onDraftChange: vi.fn(),
+          onSend: vi.fn(),
+          onStop: vi.fn(),
+        }}
+        workspace={{
+          root: null,
+          recent: [],
+          saving: true,
+          error: null,
+          onPick: vi.fn(async () => true),
+          onClear: vi.fn(async () => true),
+          onClearError: vi.fn(),
+        }}
+        approvalMode={{
+          mode: currentMode,
+          saving: false,
+          error: null,
+          onSelect: onSelectMode,
+          onClearError: vi.fn(),
+        }}
+      />,
+    );
+    expect(screen.getByRole("button", { name: "权限模式：仅查看" })).toBeDisabled();
+    textarea.dispatchEvent(new KeyboardEvent("keydown", { key: "Tab", shiftKey: true, bubbles: true, cancelable: true }));
     expect(onSelectMode).toHaveBeenCalledTimes(3);
+
+    rerender(
+      <ChatWorkspace
+        sessionKey="sess-kbd"
+        isDesktop
+        active
+        onOpenSettings={vi.fn()}
+        runtime={{ status: readyStatus, loading: false, error: null }}
+        conversation={{
+          loading: false,
+          messages: [],
+          draft: "",
+          isStreaming: false,
+          error: null,
+          onDraftChange: vi.fn(),
+          onSend: vi.fn(),
+          onStop: vi.fn(),
+        }}
+        workspace={{
+          root: null,
+          recent: [],
+          saving: false,
+          error: null,
+          onPick: vi.fn(async () => true),
+          onClear: vi.fn(async () => true),
+          onClearError: vi.fn(),
+        }}
+        approvalMode={{
+          mode: currentMode,
+          saving: true,
+          error: null,
+          onSelect: onSelectMode,
+          onClearError: vi.fn(),
+        }}
+      />,
+    );
+    expect(screen.getByRole("button", { name: "绑定会话工作区" })).toBeDisabled();
 
     // 6. 浮层关闭时发生切换报错，输入舱上方展示单处错误条。
     rerender(

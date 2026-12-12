@@ -102,7 +102,8 @@ export interface SessionStoreCoordPort {
   isSessionCompacting(sessionId: string): boolean;
   isSessionDeleted(sessionId: string): boolean;
   markUserActed(): void;
-  recordWorkspacePersisted(): void;
+  recordWorkspacePersisted(sessionId: string): void;
+  recordApprovalModePersisted(sessionId: string): void;
   recordSessionRenamed(sessionId: string, title: string): void;
   recordSessionDeleted(sessionId: string): {
     readonly clearedActive: boolean;
@@ -175,6 +176,13 @@ export function createWorkbenchCoordinator(): WorkbenchCoordinator {
     };
     for (const listener of runSetListeners) {
       listener(snapshot);
+    }
+  }
+
+  function invalidateSummarySync(sessionId: string) {
+    listSeq += 1;
+    if (activeSessionId === sessionId) {
+      loadSeq += 1;
     }
   }
 
@@ -338,8 +346,12 @@ export function createWorkbenchCoordinator(): WorkbenchCoordinator {
       } as const;
     },
 
-    recordWorkspacePersisted() {
-      listSeq += 1;
+    recordWorkspacePersisted(sessionId: string) {
+      invalidateSummarySync(sessionId);
+    },
+
+    recordApprovalModePersisted(sessionId: string) {
+      invalidateSummarySync(sessionId);
     },
 
     recordSessionRenamed(sessionId: string, title: string) {

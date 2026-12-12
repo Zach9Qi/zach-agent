@@ -1,5 +1,5 @@
 import { CircleSlash, CircleX, MessageSquarePlus, X } from "lucide-react";
-import { Fragment, useEffect, useId, useRef, useState, type ReactNode } from "react";
+import { useEffect, useId, useRef, useState, type ReactNode } from "react";
 
 import { cn } from "@/lib/cn";
 import { HighlightedCodeLines } from "@/lib/code-highlight/HighlightedCode";
@@ -18,6 +18,9 @@ import type { ApprovalDecision } from "@/types/ipc-common";
 import type { ApprovalCardItem } from "@/types/ui-chat";
 
 import { EditOpsDiff } from "../timeline/tool-details";
+import { stripInlineBackticks } from "./approval-format";
+import { InlineCodeText } from "./InlineCodeText";
+import { RememberOptionsSelector } from "./RememberOptionsSelector";
 
 export interface ApprovalCardProps {
   item: ApprovalCardItem;
@@ -30,34 +33,6 @@ export interface ApprovalCardProps {
 
 function ApprovalHeaderIcon({ toolName }: { toolName: string }) {
   return <BuiltinToolIcon toolName={toolName} size={16} className="shrink-0 text-accent" />;
-}
-
-const INLINE_CODE_RE = /`([^`]+)`/g;
-
-function renderInlineCode(text: string): ReactNode {
-  const parts: ReactNode[] = [];
-  let lastIndex = 0;
-  for (const match of text.matchAll(INLINE_CODE_RE)) {
-    const start = match.index ?? 0;
-    if (start > lastIndex) {
-      parts.push(<Fragment key={`t-${lastIndex}`}>{text.slice(lastIndex, start)}</Fragment>);
-    }
-    parts.push(
-      <code key={`c-${start}`} className="rounded-xs bg-surface-subtle px-1 font-mono text-fg">
-        {match[1]}
-      </code>,
-    );
-    lastIndex = start + match[0].length;
-  }
-  if (lastIndex === 0) return text;
-  if (lastIndex < text.length) {
-    parts.push(<Fragment key={`t-${lastIndex}`}>{text.slice(lastIndex)}</Fragment>);
-  }
-  return parts;
-}
-
-function stripInlineBackticks(text: string): string {
-  return text.replace(/`/g, "");
 }
 
 type ApprovalDetailModel =
@@ -321,54 +296,20 @@ export function ApprovalCard({
       <div className="px-3.5 py-3">
         {showReason && (
           <p className="mb-2 break-words text-meta text-fg-secondary">
-            {renderInlineCode(trimmedReason)}
+            <InlineCodeText text={trimmedReason} />
           </p>
         )}
 
         {renderApprovalDetail(detail)}
 
-        {activeRememberOption && item.rememberOptions.length === 1 && (
-          <div
-            id={rememberDescId}
-            data-approval-remember-label
-            className="mt-2.5 flex flex-wrap items-center gap-1 text-meta text-fg-secondary"
-          >
-            <span>记住授权：</span>
-            <span>{renderInlineCode(activeRememberOption.label)}</span>
-          </div>
-        )}
-
-        {activeRememberOption && item.rememberOptions.length > 1 && (
-          <div
-            id={rememberDescId}
-            data-approval-remember-options
-            role="radiogroup"
-            aria-label="选择要记住的授权规则"
-            className="mt-2.5 flex flex-wrap items-center gap-1.5"
-          >
-            <span className="text-meta text-fg-secondary">记住授权：</span>
-            {item.rememberOptions.map((option) => {
-              const selected = option.optionId === activeRememberOption.optionId;
-              return (
-                <button
-                  key={option.optionId}
-                  type="button"
-                  role="radio"
-                  aria-checked={selected}
-                  disabled={submitting}
-                  onClick={() => setSelectedOptionId(option.optionId)}
-                  className={cn(
-                    "inline-flex items-center rounded-xs px-2 py-0.5 text-meta transition-colors duration-140 ease-apple focus-visible:ring-2 focus-visible:ring-accent focus-visible:outline-none disabled:opacity-50",
-                    selected
-                      ? "bg-fill-selected font-medium text-fg"
-                      : "bg-surface-subtle text-fg-secondary hover:bg-fill-hover hover:text-fg",
-                  )}
-                >
-                  {renderInlineCode(option.label)}
-                </button>
-              );
-            })}
-          </div>
+        {activeRememberOption && (
+          <RememberOptionsSelector
+            options={item.rememberOptions}
+            selectedOptionId={selectedOptionId}
+            rememberDescId={rememberDescId}
+            submitting={submitting}
+            onSelect={setSelectedOptionId}
+          />
         )}
 
         {!feedbackOpen ? (

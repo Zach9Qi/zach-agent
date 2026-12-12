@@ -90,13 +90,19 @@ function ApprovalModeSwitcherContent({
     };
   }, [effectiveOpen]);
 
+  function closeAndFocusTrigger() {
+    setOpen(false);
+    triggerRef.current?.focus();
+  }
+
   useDismissibleLayer({
     open: effectiveOpen,
     refs: [containerRef],
     onDismiss: (reason) => {
-      setOpen(false);
       if (reason === "escape") {
-        triggerRef.current?.focus();
+        closeAndFocusTrigger();
+      } else {
+        setOpen(false);
       }
     },
   });
@@ -186,7 +192,7 @@ function ApprovalModeSwitcherContent({
                 aria-label="关闭权限模式面板"
                 title="关闭"
                 size="icon-sm"
-                onClick={() => setOpen(false)}
+                onClick={closeAndFocusTrigger}
               >
                 <X size={14} strokeWidth={1.6} aria-hidden />
               </Button>
