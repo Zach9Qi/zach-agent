@@ -227,81 +227,83 @@ class TestIntegrityTest(IsolatedGitTestCase):
             self.assertEqual(errs_ok, [], errs_ok)
 
     def test_h052_aggregates_assertion_deltas_across_split_test_modules(self):
-        # 1. Rust 巨型测试拆为薄入口 + 子模块：1:1 等价搬迁零提醒；漏搬 2 条则发聚焦模块级提醒
-        clean_rs_split = {
-            "crates/agent-runtime/tests/providers_and_policy.rs": {
-                "status": "M", "added": [], "removed": ["assert_eq!(1, 1);"] * 5,
-            },
-            "crates/agent-runtime/tests/providers_and_policy/model_refresh.rs": {
-                "status": "A", "added": ["assert_eq!(1, 1);"] * 3, "removed": [],
-            },
-            "crates/agent-runtime/tests/providers_and_policy/policy.rs": {
-                "status": "A", "added": ["assert_eq!(1, 1);"] * 2, "removed": [],
-            },
-        }
-        with mock.patch.object(core, "changes", return_value=clean_rs_split):
-            errs, warns = checks.check_tests(POLICY)
-        self.assertEqual(errs, [])
-        self.assertEqual(warns, [])
+        # 隔离仓库根，避免读取真实仓库的 harness/test-waivers.json 污染模拟 diff 断言
+        with tempfile.TemporaryDirectory() as tmp, mock.patch.object(core, "ROOT", Path(tmp)):
+            # 1. Rust 巨型测试拆为薄入口 + 子模块：1:1 等价搬迁零提醒；漏搬 2 条则发聚焦模块级提醒
+            clean_rs_split = {
+                "crates/agent-runtime/tests/providers_and_policy.rs": {
+                    "status": "M", "added": [], "removed": ["assert_eq!(1, 1);"] * 5,
+                },
+                "crates/agent-runtime/tests/providers_and_policy/model_refresh.rs": {
+                    "status": "A", "added": ["assert_eq!(1, 1);"] * 3, "removed": [],
+                },
+                "crates/agent-runtime/tests/providers_and_policy/policy.rs": {
+                    "status": "A", "added": ["assert_eq!(1, 1);"] * 2, "removed": [],
+                },
+            }
+            with mock.patch.object(core, "changes", return_value=clean_rs_split):
+                errs, warns = checks.check_tests(POLICY)
+            self.assertEqual(errs, [])
+            self.assertEqual(warns, [])
 
-        leaky_rs_split = {
-            **clean_rs_split,
-            "crates/agent-runtime/tests/providers_and_policy/policy.rs": {
-                "status": "A", "added": [], "removed": [],
-            },
-        }
-        with mock.patch.object(core, "changes", return_value=leaky_rs_split):
-            errs, warns = checks.check_tests(POLICY)
-        self.assertEqual(errs, [])
-        self.assertEqual(len(warns), 1, warns)
-        self.assertIn("providers_and_policy（3 个测试文件聚合）", warns[0])
-        self.assertIn("净减少 2 条", warns[0])
+            leaky_rs_split = {
+                **clean_rs_split,
+                "crates/agent-runtime/tests/providers_and_policy/policy.rs": {
+                    "status": "A", "added": [], "removed": [],
+                },
+            }
+            with mock.patch.object(core, "changes", return_value=leaky_rs_split):
+                errs, warns = checks.check_tests(POLICY)
+            self.assertEqual(errs, [])
+            self.assertEqual(len(warns), 1, warns)
+            self.assertIn("providers_and_policy（3 个测试文件聚合）", warns[0])
+            self.assertIn("净减少 2 条", warns[0])
 
-        # 2. TS 点号拆分与 E2E 连字符拆分同样聚合；同模块两文件同时净减则逐文件提醒不隐藏
-        ts_clean_split = {
-            "src/features/chat/StepTimeline.test.tsx": {"status": "M", "added": [], "removed": ["expect(a).toBe(1);"] * 4},
-            "src/features/chat/StepTimeline.live.test.tsx": {"status": "A", "added": ["expect(a).toBe(1);"] * 4, "removed": []},
-        }
-        with mock.patch.object(core, "changes", return_value=ts_clean_split):
-            _, warns_ts = checks.check_tests(POLICY)
-        self.assertEqual(warns_ts, [])
+            # 2. TS 点号拆分与 E2E 连字符拆分同样聚合；同模块两文件同时净减则逐文件提醒不隐藏
+            ts_clean_split = {
+                "src/features/chat/StepTimeline.test.tsx": {"status": "M", "added": [], "removed": ["expect(a).toBe(1);"] * 4},
+                "src/features/chat/StepTimeline.live.test.tsx": {"status": "A", "added": ["expect(a).toBe(1);"] * 4, "removed": []},
+            }
+            with mock.patch.object(core, "changes", return_value=ts_clean_split):
+                _, warns_ts = checks.check_tests(POLICY)
+            self.assertEqual(warns_ts, [])
 
-        e2e_leaky_split = {
-            "e2e/step-timeline.spec.ts": {"status": "M", "added": [], "removed": ["expect(a).toBe(1);"] * 4},
-            "e2e/step-timeline-live.spec.ts": {"status": "A", "added": ["expect(a).toBe(1);"] * 2, "removed": []},
-        }
-        with mock.patch.object(core, "changes", return_value=e2e_leaky_split):
-            _, warns_e2e = checks.check_tests(POLICY)
-        self.assertEqual(len(warns_e2e), 1, warns_e2e)
-        self.assertIn("e2e/step-timeline.spec（2 个测试文件聚合）", warns_e2e[0])
-        self.assertIn("净减少 2 条", warns_e2e[0])
+            e2e_leaky_split = {
+                "e2e/step-timeline.spec.ts": {"status": "M", "added": [], "removed": ["expect(a).toBe(1);"] * 4},
+                "e2e/step-timeline-live.spec.ts": {"status": "A", "added": ["expect(a).toBe(1);"] * 2, "removed": []},
+            }
+            with mock.patch.object(core, "changes", return_value=e2e_leaky_split):
+                _, warns_e2e = checks.check_tests(POLICY)
+            self.assertEqual(len(warns_e2e), 1, warns_e2e)
+            self.assertIn("e2e/step-timeline.spec（2 个测试文件聚合）", warns_e2e[0])
+            self.assertIn("净减少 2 条", warns_e2e[0])
 
-        both_drop = {
-            "src/features/chat/StepTimeline.test.tsx": {"status": "M", "added": [], "removed": ["expect(a).toBe(1);"]},
-            "src/features/chat/StepTimeline.live.test.tsx": {"status": "M", "added": [], "removed": ["expect(b).toBe(2);"]},
-        }
-        with mock.patch.object(core, "changes", return_value=both_drop):
-            _, warns_both = checks.check_tests(POLICY)
-        self.assertEqual(len(warns_both), 2, warns_both)
+            both_drop = {
+                "src/features/chat/StepTimeline.test.tsx": {"status": "M", "added": [], "removed": ["expect(a).toBe(1);"]},
+                "src/features/chat/StepTimeline.live.test.tsx": {"status": "M", "added": [], "removed": ["expect(b).toBe(2);"]},
+            }
+            with mock.patch.object(core, "changes", return_value=both_drop):
+                _, warns_both = checks.check_tests(POLICY)
+            self.assertEqual(len(warns_both), 2, warns_both)
 
-        # 3. crate 单元测试 src/tests.rs 拆入 src/tests/*.rs 同样按模块聚合
-        src_tests_clean = {
-            "crates/storage-sqlite/src/tests.rs": {"status": "M", "added": [], "removed": ["assert_eq!(1, 1);"] * 3},
-            "crates/storage-sqlite/src/tests/schema.rs": {"status": "A", "added": ["assert_eq!(1, 1);"] * 3, "removed": []},
-        }
-        with mock.patch.object(core, "changes", return_value=src_tests_clean):
-            _, warns_src_ok = checks.check_tests(POLICY)
-        self.assertEqual(warns_src_ok, [])
+            # 3. crate 单元测试 src/tests.rs 拆入 src/tests/*.rs 同样按模块聚合
+            src_tests_clean = {
+                "crates/storage-sqlite/src/tests.rs": {"status": "M", "added": [], "removed": ["assert_eq!(1, 1);"] * 3},
+                "crates/storage-sqlite/src/tests/schema.rs": {"status": "A", "added": ["assert_eq!(1, 1);"] * 3, "removed": []},
+            }
+            with mock.patch.object(core, "changes", return_value=src_tests_clean):
+                _, warns_src_ok = checks.check_tests(POLICY)
+            self.assertEqual(warns_src_ok, [])
 
-        src_tests_leaky = {
-            "crates/storage-sqlite/src/tests.rs": {"status": "M", "added": [], "removed": ["assert_eq!(1, 1);"] * 3},
-            "crates/storage-sqlite/src/tests/schema.rs": {"status": "A", "added": ["assert_eq!(1, 1);"], "removed": []},
-        }
-        with mock.patch.object(core, "changes", return_value=src_tests_leaky):
-            _, warns_src_leaky = checks.check_tests(POLICY)
-        self.assertEqual(len(warns_src_leaky), 1, warns_src_leaky)
-        self.assertIn("crates/storage-sqlite/src/tests（2 个测试文件聚合）", warns_src_leaky[0])
-        self.assertIn("净减少 2 条", warns_src_leaky[0])
+            src_tests_leaky = {
+                "crates/storage-sqlite/src/tests.rs": {"status": "M", "added": [], "removed": ["assert_eq!(1, 1);"] * 3},
+                "crates/storage-sqlite/src/tests/schema.rs": {"status": "A", "added": ["assert_eq!(1, 1);"], "removed": []},
+            }
+            with mock.patch.object(core, "changes", return_value=src_tests_leaky):
+                _, warns_src_leaky = checks.check_tests(POLICY)
+            self.assertEqual(len(warns_src_leaky), 1, warns_src_leaky)
+            self.assertIn("crates/storage-sqlite/src/tests（2 个测试文件聚合）", warns_src_leaky[0])
+            self.assertIn("净减少 2 条", warns_src_leaky[0])
 
 
 class DocsTest(IsolatedGitTestCase):

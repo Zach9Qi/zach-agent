@@ -15,8 +15,9 @@ use agent_core::{
 };
 use serde::{Deserialize, Serialize};
 
+use runtime_dto::{IpcError, ReasoningEffortDto, TerminalShellPreferenceDto};
+
 use crate::config_store::{SETTINGS_CONFIG_FILENAME, write_json_atomic};
-use crate::dto::{IpcError, ReasoningEffortDto, TerminalShellPreferenceDto};
 
 /// 单轮最大执行步数允许最小值（ADR-0014 决策 7）。
 pub const MIN_MAX_STEPS: u32 = 1;
@@ -194,7 +195,7 @@ pub fn save_settings_config_atomic(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::dto::IpcErrorCode;
+    use runtime_dto::IpcErrorCode;
     use serde_json::{Value, json};
 
     fn test_path(tag: &str) -> (std::path::PathBuf, std::path::PathBuf) {

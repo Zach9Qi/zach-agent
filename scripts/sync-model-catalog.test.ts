@@ -492,7 +492,7 @@ describe("sync-model-catalog 目录生成与校验", () => {
     const stripLineComments = (src: string) => src.replace(/\/\/[^\n]*/g, "");
     const presetsRs = stripLineComments(
       readFileSync(
-        resolve(REPO_ROOT, "crates", "agent-runtime", "src", "provider_presets.rs"),
+        resolve(REPO_ROOT, "crates", "runtime-config", "src", "provider_presets.rs"),
         "utf-8",
       ),
     );
@@ -508,7 +508,7 @@ describe("sync-model-catalog 目录生成与校验", () => {
 
     const catalogRs = stripLineComments(
       readFileSync(
-        resolve(REPO_ROOT, "crates", "agent-runtime", "src", "model_catalog.rs"),
+        resolve(REPO_ROOT, "crates", "runtime-config", "src", "model_catalog.rs"),
         "utf-8",
       ),
     );

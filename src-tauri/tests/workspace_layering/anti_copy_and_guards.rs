@@ -84,47 +84,6 @@ fn inspect_command_high_risk_baseline_copy() {}
         vec![1]
     );
 
-    // G-08: provider-common 公共函数与 MAX_MODEL_ID_CHARS
-    let bad_provider = "\
-let q = '\"'; fn is_retryable_status(status: u16) -> bool { status == 429 }
-#[cfg(test)]
-use std::time::Duration;
-fn parse_retry_after() {}
-#[cfg(test)]
-mod unit { fn backoff_delay() {} }
-pub fn normalize_model_id(raw: &str) -> Option<String> { None }
-fn redact_tokens(s: &str) -> String { s.into() }
-fn encode_image_url() {}
-fn deserialize_null_default() {}
-fn is_retryable_error_code() {}
-";
-    assert_eq!(
-        find_fn_defs_matching(bad_provider, |n| FORBIDDEN_SHARED_PROVIDER_FNS.contains(&n)),
-        vec![
-            (1, "is_retryable_status".to_owned()),
-            (4, "parse_retry_after".to_owned()),
-            (7, "normalize_model_id".to_owned()),
-            (8, "redact_tokens".to_owned()),
-            (9, "encode_image_url".to_owned()),
-            (10, "deserialize_null_default".to_owned()),
-            (11, "is_retryable_error_code".to_owned()),
-        ]
-    );
-    assert_eq!(
-        find_const_def(
-            "pub const MAX_MODEL_ID_CHARS: usize = 128;\n",
-            "MAX_MODEL_ID_CHARS"
-        ),
-        vec![1]
-    );
-    assert!(
-        find_const_def(
-            "pub use provider_common::MAX_MODEL_ID_CHARS;\n",
-            "MAX_MODEL_ID_CHARS"
-        )
-        .is_empty()
-    );
-
     // G-11: approval-policy 内置工具名硬编码检测
     let bad_tools = "\
 fn check(name: &str) -> bool {
@@ -155,6 +114,69 @@ fn check(name: &str) -> bool {
     assert!(
         find_hardcoded_builtin_tool_refs(
             "// \"exec\" TOOL_WRITE\n/* \"read\" TOOL_EXEC */\npub fn inspect(key: &str) -> bool { matches!(key, \"path\" | \"command\" | \"cwd\") }\n#[cfg(test)]\nmod tests { const SAMPLE: &str = \"exec\"; }\n"
+        )
+        .is_empty()
+    );
+}
+
+#[test]
+fn provider_and_agent_core_primitive_scanners_catch_redefinitions() {
+    // G-08: provider-common 公共函数与 agent-core 模型原语常量/函数唯一真相源
+    let bad_provider = "\
+let q = '\"'; fn is_retryable_status(status: u16) -> bool { status == 429 }
+#[cfg(test)]
+use std::time::Duration;
+fn parse_retry_after() {}
+#[cfg(test)]
+mod unit { fn backoff_delay() {} }
+fn redact_tokens(s: &str) -> String { s.into() }
+fn encode_image_url() {}
+fn deserialize_null_default() {}
+fn is_retryable_error_code() {}
+";
+    assert_eq!(
+        find_fn_defs_matching(bad_provider, |n| FORBIDDEN_SHARED_PROVIDER_FNS.contains(&n)),
+        vec![
+            (1, "is_retryable_status".to_owned()),
+            (4, "parse_retry_after".to_owned()),
+            (7, "redact_tokens".to_owned()),
+            (8, "encode_image_url".to_owned()),
+            (9, "deserialize_null_default".to_owned()),
+            (10, "is_retryable_error_code".to_owned()),
+        ]
+    );
+    assert_eq!(
+        find_fn_defs_matching(
+            "pub fn normalize_model_id(raw: &str) -> Option<String> { None }\n",
+            |n| n == "normalize_model_id"
+        ),
+        vec![(1, "normalize_model_id".to_owned())]
+    );
+    assert_eq!(
+        find_const_def(
+            "pub const MAX_MODEL_ID_CHARS: usize = 128;\npub const DEFAULT_API_PATH_PREFIX: &str = \"/v1\";\n",
+            "MAX_MODEL_ID_CHARS"
+        ),
+        vec![1]
+    );
+    assert_eq!(
+        find_const_def(
+            "pub const DEFAULT_API_PATH_PREFIX: &str = \"/v1\";\n",
+            "DEFAULT_API_PATH_PREFIX"
+        ),
+        vec![1]
+    );
+    assert!(
+        find_const_def(
+            "pub use agent_core::{DEFAULT_API_PATH_PREFIX, MAX_MODEL_ID_CHARS};\n",
+            "MAX_MODEL_ID_CHARS"
+        )
+        .is_empty()
+    );
+    assert!(
+        find_const_def(
+            "pub use agent_core::{DEFAULT_API_PATH_PREFIX, MAX_MODEL_ID_CHARS};\n",
+            "DEFAULT_API_PATH_PREFIX"
         )
         .is_empty()
     );
@@ -216,10 +238,6 @@ fn workspace_anti_copy_and_provider_common_single_source_guards_hold() {
     );
 
     let mut dup_fns = Vec::new();
-    let mut const_scan_dirs = vec![
-        root.join("src-tauri/src"),
-        root.join("crates/agent-runtime/src"),
-    ];
     for entry in std::fs::read_dir(root.join("crates")).expect("读取 crates/ 失败") {
         let dir = entry.expect("读取目录项失败").path();
         let name = dir.file_name().and_then(|n| n.to_str()).unwrap_or_default();
@@ -235,28 +253,31 @@ fn workspace_anti_copy_and_provider_common_single_source_guards_hold() {
                 dup_fns.push(format!("{}:{line}: fn {func}", file.display()));
             }
         }
-        const_scan_dirs.push(src_dir);
     }
     assert!(
         dup_fns.is_empty(),
         "provider-* 生产源码不得重定义已下沉至 provider-common 的公共传输/重试/脱敏函数（G-08）：{dup_fns:#?}"
     );
 
-    let mut dup_consts = Vec::new();
-    for dir in const_scan_dirs {
+    // ADR-0029 / T-112: MAX_MODEL_ID_CHARS、DEFAULT_API_PATH_PREFIX 与 normalize_model_id 唯一真相源为 crates/agent-core
+    let mut dup_core_primitives = Vec::new();
+    for dir in workspace_src_dirs_except(&root, "agent-core") {
         for file in rust_files(&dir) {
             let source = std::fs::read_to_string(&file).expect("读取源码失败");
-            for line in find_const_def(&source, "MAX_MODEL_ID_CHARS") {
-                dup_consts.push(format!(
-                    "{}:{line}: const MAX_MODEL_ID_CHARS",
-                    file.display()
-                ));
+            for const_name in ["MAX_MODEL_ID_CHARS", "DEFAULT_API_PATH_PREFIX"] {
+                for line in find_const_def(&source, const_name) {
+                    dup_core_primitives
+                        .push(format!("{}:{line}: const {const_name}", file.display()));
+                }
+            }
+            for (line, func) in find_fn_defs_matching(&source, |n| n == "normalize_model_id") {
+                dup_core_primitives.push(format!("{}:{line}: fn {func}", file.display()));
             }
         }
     }
     assert!(
-        dup_consts.is_empty(),
-        "MAX_MODEL_ID_CHARS 唯一真相源为 crates/provider-common，发现重复定义：{dup_consts:#?}"
+        dup_core_primitives.is_empty(),
+        "MAX_MODEL_ID_CHARS / DEFAULT_API_PATH_PREFIX / normalize_model_id 唯一真相源为 crates/agent-core，发现重复定义：{dup_core_primitives:#?}"
     );
 }
 

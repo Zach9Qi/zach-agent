@@ -18,10 +18,11 @@ approval-policy = { path = "../approval-policy" }
 command-guard = { path = "../command-guard" }
 context-manager = { path = "../context-manager" }
 provider-anthropic = { path = "../provider-anthropic" }
-provider-common = { path = "../provider-common" }
 provider-openai-chat = { path = "../provider-openai-chat" }
 provider-openai-responses = { path = "../provider-openai-responses" }
 reqwest = { version = "0.13.5", default-features = false, features = ["json", "stream", "native-tls", "http2", "charset", "system-proxy"] }
+runtime-config = { path = "../runtime-config" }
+runtime-dto = { path = "../runtime-dto" }
 security-redact = { path = "../security-redact" }
 serde = { version = "1.0.229", features = ["derive"] }
 serde_json = "1.0.154"
@@ -29,7 +30,6 @@ terminal-pty = { path = "../terminal-pty" }
 tokio = { version = "1.54.1", features = ["rt", "sync", "time", "macros"] }
 tool-fs = { path = "../tool-fs" }
 tool-terminal = { path = "../tool-terminal" }
-url = "2.5.9"
 workspace-sandbox = { path = "../workspace-sandbox" }
 
 [dev-dependencies]

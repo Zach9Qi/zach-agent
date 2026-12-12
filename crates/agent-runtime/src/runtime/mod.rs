@@ -14,6 +14,7 @@ mod model_probe;
 mod model_sync;
 mod profile_ops;
 mod progress;
+pub mod provider_builders;
 mod pty_ops;
 mod registry;
 mod rewind_ops;
@@ -41,6 +42,10 @@ pub use compact_ops::MAX_COMPACT_FOCUS_CHARS;
 pub use memory_storage::InMemoryStorage;
 pub use model_probe::DEFAULT_MODEL_PROBE_TIMEOUT;
 pub use progress::LiveModelProgressTracker;
+pub use provider_builders::{
+    to_anthropic_config, to_openai_chat_config, to_openai_responses_config,
+};
+pub use pty_ops::TerminalOrchestrator;
 pub use registry::{
     CompactSlotGuard, DeleteSlotGuard, RewindSlotGuard, RunRegistry, WorkspaceSlotGuard,
 };
@@ -87,12 +92,13 @@ pub fn finish_tool_output_redactor(redactor: &mut ToolOutputLineRedactor, tool_u
 
 /// 无头对话运行时（多配置三协议路由、凭据隔离、通用运行偏好与持久化安全策略）。
 ///
-/// 内部组合 4 个职责清晰的子状态：配置与写锁域、会话与执行槽位域、审批域、运行编排与外部客户端域。
+/// 内部组合 5 个职责清晰的子状态：配置与写锁域、会话与执行槽位域、审批域、运行编排与外部客户端域、独立终端编排域。
 pub struct ChatRuntime {
     config: RuntimeConfigState,
     sessions: SessionExecutionState,
     approvals: RuntimeApprovalState,
     orchestrator: RuntimeOrchestrator,
+    terminals: TerminalOrchestrator,
 }
 
 impl fmt::Debug for ChatRuntime {
@@ -138,6 +144,7 @@ impl ChatRuntime {
             sessions: SessionExecutionState::new(),
             approvals: RuntimeApprovalState::new(),
             orchestrator: RuntimeOrchestrator::new(credentials, http_client),
+            terminals: TerminalOrchestrator::default(),
         })
     }
 
@@ -187,26 +194,26 @@ impl ChatRuntime {
     /// 为测试注入自定义终端 shell 探测实现（隔离宿主机平台、注册表与文件探测，支持运行期动态模拟卸载/安装）。
     #[must_use]
     pub fn with_shell_probe(mut self, probe: Arc<dyn ShellProbe>) -> Self {
-        self.orchestrator.set_shell_probe(probe);
+        self.terminals.set_shell_probe(probe);
         self
     }
 
     /// 替换内部真 PTY 终端管理器（供测试或自定义生命周期宿主共享）。
     #[must_use]
     pub fn with_pty_manager(mut self, pty: Arc<PtyManager>) -> Self {
-        self.orchestrator.set_pty_manager(pty);
+        self.terminals.set_pty_manager(pty);
         self
     }
 
     /// 返回当前托管的真 PTY 终端管理器引用。
     #[must_use]
     pub fn pty_manager(&self) -> &Arc<PtyManager> {
-        self.orchestrator.pty()
+        self.terminals.pty()
     }
 
     /// 显式关闭全部活跃 PTY 会话并停止全部状态监听任务（供桌面壳 `RunEvent::Exit` 调用，ADR-0026 第 4 节）。
     pub fn shutdown_terminals(&self) {
-        self.orchestrator.shutdown_terminals();
+        self.terminals.shutdown();
     }
 
     /// 返回当前挂载的会话存储引用。

@@ -4,11 +4,12 @@ use std::path::Path;
 use agent_core::{ApprovalMode, PathAccessKind, RememberPayload, ShellKind};
 use workspace_sandbox::strip_display_path;
 
-use super::*;
-use crate::dto::{
+use runtime_dto::{
     CommandPrefixRuleDto, RevokeTrustTargetDto, RevokeWorkspaceTrustInput, SaveSecurityPolicyInput,
     WorkspaceExtraDirDto, WorkspaceTrustEntryDto,
 };
+
+use super::*;
 
 #[test]
 fn default_policy_matches_adr_0028_defaults() {

@@ -1,0 +1,20 @@
+[package]
+name = "runtime-config"
+version = "0.1.0"
+description = "zach-agent 静态配置持久化、服务商预设注册表、内嵌模型目录与计费（纯同步零网络/异步/协议适配器依赖）"
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish = false
+
+[dependencies]
+agent-core = { path = "../agent-core" }
+command-guard = { path = "../command-guard" }
+runtime-dto = { path = "../runtime-dto" }
+serde = { version = "1.0.229", features = ["derive"] }
+serde_json = "1.0.154"
+url = "2.5.9"
+workspace-sandbox = { path = "../workspace-sandbox" }
+
+[lints]
+workspace = true

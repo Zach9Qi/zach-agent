@@ -49,7 +49,7 @@ impl ChatRuntime {
         // 每轮开始按本轮偏好快照解析一次 shell（ADR-0022 第 5 节）：同一快照注入终端工具、策略语法、审批钩子与审批上下文，
         // 运行中切换偏好或外部安装/卸载只影响下一轮。
         let shell_snapshot = self
-            .orchestrator
+            .terminals
             .resolve_turn_shell_snapshot(prep.terminal_shell)
             .await?;
 

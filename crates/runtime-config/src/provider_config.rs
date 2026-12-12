@@ -10,23 +10,24 @@ use std::collections::{BTreeMap, HashSet};
 use std::fs;
 use std::path::Path;
 
-use provider_openai_chat::SystemRole;
-use serde::{Deserialize, Serialize};
-
-use crate::config_store::{PROVIDERS_CONFIG_FILENAME, write_json_atomic};
-use crate::dto::{
+use runtime_dto::{
     AuthModeDto, CustomConnectionDto, IpcError, ModelOverrideDto, ProtocolKindDto,
     ProviderPresetIdDto, ProviderProfileDto,
 };
+use serde::{Deserialize, Serialize};
+
+use crate::config_store::{PROVIDERS_CONFIG_FILENAME, write_json_atomic};
 use crate::model_catalog::resolve_models_for_preset;
 use crate::model_overrides::{ModelOverrideConfig, validate_model_overrides};
 pub use crate::model_refs::{
     MAX_RECENT_MODELS, ModelRefConfig, converge_model_refs, record_recent_model,
 };
-use crate::provider_presets::{PROVIDER_PRESETS, ResolvedConnection, resolve_connection_spec};
+use crate::provider_presets::{
+    OpenAiChatSystemRole, PROVIDER_PRESETS, ResolvedConnection, resolve_connection_spec,
+};
 
-/// 模型标识最大字符数（复用 `provider-common` 唯一真相源，与三协议 `list_models` 归一化口径完全一致）。
-pub use provider_common::MAX_MODEL_ID_CHARS;
+/// 模型标识最大字符数（复用 `agent-core` 唯一真相源，与三协议 `list_models` 归一化口径完全一致）。
+pub use agent_core::MAX_MODEL_ID_CHARS;
 
 /// Profile ID 最大字节数（ASCII `[a-zA-Z0-9_-]`）。
 pub const MAX_PROFILE_ID_BYTES: usize = 64;
@@ -229,15 +230,17 @@ impl ProviderStoreConfig {
 
 /// 按自定义 OpenAI Chat 的 `baseUrl` 主机名推断系统提示词角色（ADR-0021 第 3 节）。
 ///
-/// 仅当解析出的主机名小写全等 `api.openai.com` 时返回 `SystemRole::Developer`，其余一律返回 `SystemRole::System`。
+/// 仅当解析出的主机名小写全等 `api.openai.com` 时返回 `OpenAiChatSystemRole::Developer`，其余一律返回 `OpenAiChatSystemRole::System`。
 #[must_use]
-pub fn infer_openai_chat_system_role(base_url: &str) -> SystemRole {
+pub fn infer_openai_chat_system_role(base_url: &str) -> OpenAiChatSystemRole {
     let Ok(parsed) = url::Url::parse(base_url.trim()) else {
-        return SystemRole::System;
+        return OpenAiChatSystemRole::System;
     };
     match parsed.host_str() {
-        Some(host) if host.eq_ignore_ascii_case(OPENAI_OFFICIAL_HOST) => SystemRole::Developer,
-        _ => SystemRole::System,
+        Some(host) if host.eq_ignore_ascii_case(OPENAI_OFFICIAL_HOST) => {
+            OpenAiChatSystemRole::Developer
+        }
+        _ => OpenAiChatSystemRole::System,
     }
 }
 
@@ -296,7 +299,7 @@ pub fn validate_profile_name(raw: &str) -> Result<String, IpcError> {
 
 /// 校验并归一化模型名称：`trim()` 后非空、无控制字符且 `<= 128` 字符（与三协议 `list_models` 一致）。
 pub fn validate_model(raw: &str) -> Result<String, IpcError> {
-    if let Some(normalized) = provider_common::normalize_model_id(raw) {
+    if let Some(normalized) = agent_core::normalize_model_id(raw) {
         return Ok(normalized);
     }
     let trimmed = raw.trim();
