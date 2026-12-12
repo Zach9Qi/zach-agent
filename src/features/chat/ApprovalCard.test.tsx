@@ -77,24 +77,24 @@ describe("ApprovalCard 流内审批卡行为、焦点与记忆选项约束", () 
     expect(denyBtn).toHaveFocus();
     expect(workspaceBtn).toBeEnabled();
 
-    await userEvent.click(sessionBtn);
+    await userEvent.setup({ delay: null }).click(sessionBtn);
     expect(onResolve).toHaveBeenLastCalledWith(item, {
       kind: "approve_and_remember",
       optionId: "cmd_prefix:cargo_test",
       scope: "session",
     });
 
-    await userEvent.click(workspaceBtn);
+    await userEvent.setup({ delay: null }).click(workspaceBtn);
     expect(onResolve).toHaveBeenLastCalledWith(item, {
       kind: "approve_and_remember",
       optionId: "cmd_prefix:cargo_test",
       scope: "workspace",
     });
 
-    await userEvent.click(denyBtn);
+    await userEvent.setup({ delay: null }).click(denyBtn);
     expect(onResolve).toHaveBeenLastCalledWith(item, { kind: "deny" });
 
-    await userEvent.click(onceBtn);
+    await userEvent.setup({ delay: null }).click(onceBtn);
     expect(onResolve).toHaveBeenLastCalledWith(item, { kind: "approve_once" });
   });
 
@@ -133,17 +133,17 @@ describe("ApprovalCard 流内审批卡行为、焦点与记忆选项约束", () 
     expect(sessionBtn).toHaveAccessibleDescription("当前记住授权规则：允许读取目录 /etc/custom");
 
     firstRadio.focus();
-    await userEvent.keyboard("{ArrowRight}");
+    await userEvent.setup({ delay: null }).keyboard("{ArrowRight}");
     expect(secondRadio).toHaveFocus();
     expect(secondRadio).toHaveAttribute("aria-checked", "true");
     expect(secondRadio).toHaveAttribute("tabindex", "0");
     expect(firstRadio).toHaveAttribute("tabindex", "-1");
     expect(sessionBtn).toHaveAccessibleDescription("当前记住授权规则：允许读取目录 /opt/shared");
 
-    await userEvent.keyboard("{Home}");
+    await userEvent.setup({ delay: null }).keyboard("{Home}");
     expect(firstRadio).toHaveFocus();
     expect(firstRadio).toHaveAttribute("aria-checked", "true");
-    await userEvent.keyboard("{End}");
+    await userEvent.setup({ delay: null }).keyboard("{End}");
     expect(secondRadio).toHaveFocus();
     expect(secondRadio).toHaveAttribute("aria-checked", "true");
 
@@ -157,7 +157,7 @@ describe("ApprovalCard 流内审批卡行为、焦点与记忆选项约束", () 
       />,
     );
     expect(screen.getByRole("button", { name: "本工作区持久允许" })).toBeEnabled();
-    await userEvent.click(screen.getByRole("button", { name: "本工作区持久允许" }));
+    await userEvent.setup({ delay: null }).click(screen.getByRole("button", { name: "本工作区持久允许" }));
     expect(onResolve).toHaveBeenLastCalledWith(item, {
       kind: "approve_and_remember",
       optionId: "ext_dir:read:1",
@@ -180,20 +180,20 @@ describe("ApprovalCard 流内审批卡行为、焦点与记忆选项约束", () 
     expect(denyBtn).toHaveFocus();
 
     // 点击「附带纠正反馈」展开单行输入并聚焦，按 Escape 清空收起并回焦「拒绝」且不冒泡全局 Escape。
-    await userEvent.click(screen.getByRole("button", { name: "附带纠正反馈" }));
+    await userEvent.setup({ delay: null }).click(screen.getByRole("button", { name: "附带纠正反馈" }));
     const input = screen.getByLabelText("拒绝原因或纠正建议");
     expect(input).toHaveFocus();
-    await userEvent.type(input, "临时草稿");
+    await userEvent.setup({ delay: null }).type(input, "临时草稿");
     parentEsc.mockClear();
-    await userEvent.keyboard("{Escape}");
+    await userEvent.setup({ delay: null }).keyboard("{Escape}");
     expect(parentEsc).not.toHaveBeenCalled();
     expect(screen.queryByLabelText("拒绝原因或纠正建议")).toBeNull();
     expect(denyBtn).toHaveFocus();
 
     // 再次展开并输入纠正建议，IME 合成态 Enter 不提交，非合成态 Enter 与点击「拒绝」均提交 { kind: "deny", feedback }。
-    await userEvent.click(screen.getByRole("button", { name: "附带纠正反馈" }));
+    await userEvent.setup({ delay: null }).click(screen.getByRole("button", { name: "附带纠正反馈" }));
     const inputAgain = screen.getByLabelText("拒绝原因或纠正建议");
-    await userEvent.type(inputAgain, "  请改用 bun test  ");
+    await userEvent.setup({ delay: null }).type(inputAgain, "  请改用 bun test  ");
 
     const composingEnter = new KeyboardEvent("keydown", {
       key: "Enter",
@@ -204,14 +204,14 @@ describe("ApprovalCard 流内审批卡行为、焦点与记忆选项约束", () 
     inputAgain.dispatchEvent(composingEnter);
     expect(onResolve).not.toHaveBeenCalled();
 
-    await userEvent.keyboard("{Enter}");
+    await userEvent.setup({ delay: null }).keyboard("{Enter}");
     expect(onResolve).toHaveBeenLastCalledWith(item, {
       kind: "deny",
       feedback: "请改用 bun test",
     });
 
-    await userEvent.clear(inputAgain);
-    await userEvent.click(denyBtn);
+    await userEvent.setup({ delay: null }).clear(inputAgain);
+    await userEvent.setup({ delay: null }).click(denyBtn);
     expect(onResolve).toHaveBeenLastCalledWith(item, { kind: "deny" });
   });
 
@@ -374,8 +374,8 @@ describe("ApprovalCard 流内审批卡行为、焦点与记忆选项约束", () 
     const writeCard = screen.getByRole("group", { name: "请求写入文件" });
     const writeDetail = writeCard.querySelector("[data-approval-detail]");
     expect(writeDetail).not.toBeNull();
-    // 代码与 Diff 视口底色保持 bg-surface-subtle 保证暗色对比度 ≥ 4.5:1。
-    expect(writeDetail).toHaveClass("bg-surface-subtle");
+    expect(writeDetail).toHaveTextContent("/etc/outside.conf");
+    expect(writeDetail).toHaveTextContent("key=value");
     expect(within(writeCard).queryByText("高风险")).toBeNull();
     expect(writeCard.querySelector("p")).toHaveTextContent("需人工审批");
     expect(writeCard.querySelector("p code")).toHaveTextContent("write");

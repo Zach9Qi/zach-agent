@@ -43,7 +43,7 @@ function ControlledSearch({
 
 describe("SearchField 搜索输入原语", () => {
   it("支持输入、点击清空与 Escape 清空，清空后焦点归还至输入框", async () => {
-    const user = userEvent.setup();
+    const user = userEvent.setup({ delay: null });
     render(<ControlledSearch />);
 
     const box = screen.getByRole("searchbox", { name: "搜索设置" });
@@ -63,7 +63,7 @@ describe("SearchField 搜索输入原语", () => {
   });
 
   it("紧凑档位与默认阻止表单回车提交正常工作", async () => {
-    const user = userEvent.setup();
+    const user = userEvent.setup({ delay: null });
     const onSubmit = vi.fn();
     render(
       <ControlledSearch
@@ -80,7 +80,7 @@ describe("SearchField 搜索输入原语", () => {
   });
 
   it("嵌在 Dialog 内时按 Escape 先清空搜索词而不关闭外层对话框，空态再按 Escape 才关闭", async () => {
-    const user = userEvent.setup();
+    const user = userEvent.setup({ delay: null });
 
     function DialogWithSearch() {
       const [open, setOpen] = useState(true);

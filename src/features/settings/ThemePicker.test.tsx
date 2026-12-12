@@ -28,7 +28,7 @@ function ControlledThemePicker({
 
 describe("ThemePicker 外观微型预览选择卡", () => {
   it("支持受控漫游 tabIndex、ArrowRight/ArrowLeft/ArrowDown/ArrowUp 回绕、Home/End 导航及重复点击防重入", async () => {
-    const user = userEvent.setup();
+    const user = userEvent.setup({ delay: null });
     const onSpy = vi.fn();
 
     render(<ControlledThemePicker initial="light" onSpy={onSpy} />);

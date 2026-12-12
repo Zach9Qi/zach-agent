@@ -71,7 +71,7 @@ describe("TerminalHeader 与 TerminalPane 交互契约", () => {
   });
 
   it("多标签头展示全局用户终端目录与状态点，支持键盘切换、关闭、清屏与新建", async () => {
-    const user = userEvent.setup();
+    const user = userEvent.setup({ delay: null });
     const onSelect = vi.fn();
     const onClose = vi.fn();
     const onClear = vi.fn();

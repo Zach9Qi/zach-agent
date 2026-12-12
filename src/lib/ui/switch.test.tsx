@@ -32,7 +32,7 @@ function ControlledSwitch({
 
 describe("Switch 二元开关原语", () => {
   it("点击切换选中态并回调受控值", async () => {
-    const user = userEvent.setup();
+    const user = userEvent.setup({ delay: null });
     const onSpy = vi.fn();
 
     render(<ControlledSwitch initial={false} onSpy={onSpy} />);
@@ -46,7 +46,7 @@ describe("Switch 二元开关原语", () => {
   });
 
   it("支持前置文字标签作为可访问名称，禁用时不响应点击", async () => {
-    const user = userEvent.setup();
+    const user = userEvent.setup({ delay: null });
     const onSpy = vi.fn();
 
     render(<ControlledSwitch initial label="不限" disabled onSpy={onSpy} />);

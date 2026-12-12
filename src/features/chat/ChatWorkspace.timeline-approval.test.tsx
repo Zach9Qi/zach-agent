@@ -81,7 +81,7 @@ describe("ChatWorkspace 步骤时间轴联动、审批卡归步与错误收口",
     expect(summary).toHaveAttribute("aria-expanded", "false");
     expect(screen.getAllByText("你好，有什么可以帮你的？")).toHaveLength(1);
 
-    await userEvent.click(summary);
+    await userEvent.click(summary, { delay: null });
     // 单步完成态点开外层即展开该步，仅见模型响应行（不重复步头已展示的模型名），绝不重复渲染正文。
     expect(screen.getByRole("button", { name: "第 1 步 claude-sonnet-4-5 800ms ↑80 ↓40" })).toHaveAttribute(
       "aria-expanded",
@@ -146,7 +146,7 @@ describe("ChatWorkspace 步骤时间轴联动、审批卡归步与错误收口",
     expect(screen.getByRole("button", { name: "停止生成" })).toBeEnabled();
 
     // 审批挂起期间允许通过顶部轻量切换按钮切入按步视图核查模型与指标，且切换后审批卡仍锁定展开并聚焦“拒绝”。
-    await userEvent.click(screen.getByRole("button", { name: "切换为按步查看" }));
+    await userEvent.click(screen.getByRole("button", { name: "切换为按步查看" }), { delay: null });
     const stepButton = screen.getByRole("button", {
       name: "第 1 步 claude-sonnet-4-5-20250929 首字 320ms 80.0 tok/s ↑1.5k ↓80",
     });
@@ -297,7 +297,7 @@ describe("ChatWorkspace 步骤时间轴联动、审批卡归步与错误收口",
     ).not.toBeNull();
 
     // 切入按步视图进一步验证精确归步：run-2:step:1 吸附 tu-in-step，run-1:step:0 绝不吸附 run-2 的 step 0 卡。
-    await userEvent.click(screen.getByRole("button", { name: "切换为按步查看" }));
+    await userEvent.click(screen.getByRole("button", { name: "切换为按步查看" }), { delay: null });
     const stepOld = document.querySelector('[data-timeline-step="run-1:step:0"]') as HTMLElement;
     const stepNew = document.querySelector('[data-timeline-step="run-2:step:1"]') as HTMLElement;
     expect(stepNew.querySelector('[data-approval-card="tu-in-step"]')).not.toBeNull();
@@ -362,7 +362,7 @@ describe("ChatWorkspace 步骤时间轴联动、审批卡归步与错误收口",
   });
 
 
-  it("T-051 透传 workspaceRoot 还原 find 目录路径，并在审批收敛后恢复输入舱默认占位符与实心停止按钮", () => {
+  it("T-051 透传 workspaceRoot 还原 find 目录路径，并在审批通过后退场恢复输入舱默认占位", () => {
     const step: ChatMessage = {
       id: "a-ws",
       role: "assistant",
@@ -414,11 +414,7 @@ describe("ChatWorkspace 步骤时间轴联动、审批卡归步与错误收口",
       <ChatWorkspace
         isDesktop
         onOpenSettings={vi.fn()}
-        runtime={{
-          status: readyStatus,
-          loading: false,
-          error: null,
-        }}
+        runtime={{ status: readyStatus, loading: false, error: null }}
         conversation={{
           messages: [{ id: "u-ws", role: "user", content: "看看根目录" }, step],
           draft: "",
@@ -428,9 +424,7 @@ describe("ChatWorkspace 步骤时间轴联动、审批卡归步与错误收口",
           onSend: vi.fn(),
           onStop: vi.fn(),
         }}
-        workspace={{
-          root: "C:\\work\\zach-agent",
-        }}
+        workspace={{ root: "C:\\work\\zach-agent" }}
         approvals={{
           items: [{ ...pendingCard, status: "approved", submittedDecision: { kind: "approve_once" } }],
         }}
@@ -439,11 +433,23 @@ describe("ChatWorkspace 步骤时间轴联动、审批卡归步与错误收口",
 
     expect(screen.getByLabelText("输入消息")).toHaveAttribute("placeholder", "输入消息…");
     expect(screen.getByRole("button", { name: "停止生成" })).toBeEnabled();
-    // 审批通过后卡片从工具行下方退场，不残留大框占位。
     expect(document.querySelector('[data-approval-card="tu-list"]')).toBeNull();
     expect(screen.queryByText("已允许本次")).toBeNull();
+  });
 
-    // 无步骤时的同轮兜底卡获批退场后，流式阶段提示恢复展示且无空卡片残留。
+  it("兜底与孤立审批卡退场规则：获批不留占位、空会话孤立 approved 维持空态、孤立 denied 收敛为轻量状态行", () => {
+    const baseCard: ApprovalCardItem = {
+      sessionId: "sess-1",
+      runId: "run-fallback",
+      stepIndex: 0,
+      toolUseId: "tu-fb-approved",
+      toolName: "find",
+      arguments: { path: "." },
+      reason: "",
+      rememberOptions: [],
+      status: "approved",
+      submittedDecision: { kind: "approve_once" },
+    };
     const streamingNoSteps: ChatMessage = {
       id: "a-empty-steps",
       role: "assistant",
@@ -452,53 +458,20 @@ describe("ChatWorkspace 步骤时间轴联动、审批卡归步与错误收口",
       runId: "run-fallback",
       steps: [],
     };
-    rerender(
-      <ChatWorkspace
-        isDesktop
-        onOpenSettings={vi.fn()}
-        runtime={{
-          status: readyStatus,
-          loading: false,
-          error: null,
-        }}
-        conversation={{
-          messages: [{ id: "u-fb", role: "user", content: "检查环境" }, streamingNoSteps],
-          draft: "",
-          isStreaming: true,
-          error: null,
-          onDraftChange: vi.fn(),
-          onSend: vi.fn(),
-          onStop: vi.fn(),
-        }}
-        workspace={{
-          root: "C:\\work\\zach-agent",
-        }}
-        approvals={{
-          items: [
-                    {
-                      ...pendingCard,
-                      runId: "run-fallback",
-                      toolUseId: "tu-fb-approved",
-                      status: "approved",
-                      submittedDecision: { kind: "approve_once" },
-                    },
-                  ],
-        }}
-      />,
-    );
+    const { rerender } = renderWorkspace({
+      isStreaming: true,
+      workspaceRoot: "C:\\work\\zach-agent",
+      messages: [{ id: "u-fb", role: "user", content: "检查环境" }, streamingNoSteps],
+      approvals: [baseCard],
+    });
     expect(document.querySelector('[data-approval-card="tu-fb-approved"]')).toBeNull();
     expect(screen.getByRole("status")).toHaveTextContent("等待模型响应");
 
-    // 空消息会话仅含孤立 approved 卡时：不误判 hasConversation，维持“开始新对话”空态且不显示回到底部按钮。
     rerender(
       <ChatWorkspace
         isDesktop
         onOpenSettings={vi.fn()}
-        runtime={{
-          status: readyStatus,
-          loading: false,
-          error: null,
-        }}
+        runtime={{ status: readyStatus, loading: false, error: null }}
         conversation={{
           messages: [],
           draft: "",
@@ -508,39 +481,20 @@ describe("ChatWorkspace 步骤时间轴联动、审批卡归步与错误收口",
           onSend: vi.fn(),
           onStop: vi.fn(),
         }}
-        workspace={{
-          root: "C:\\work\\zach-agent",
-        }}
-        approvals={{
-          items: [
-                    {
-                      ...pendingCard,
-                      runId: "run-orphan",
-                      toolUseId: "tu-orphan-approved",
-                      status: "approved",
-                      submittedDecision: { kind: "approve_once" },
-                    },
-                  ],
-        }}
-        scroll={{
-          showToBottom: true,
-        }}
+        workspace={{ root: "C:\\work\\zach-agent" }}
+        approvals={{ items: [{ ...baseCard, runId: "run-orphan", toolUseId: "tu-orphan-approved" }] }}
+        scroll={{ showToBottom: true }}
       />,
     );
     expect(screen.getByRole("heading", { level: 1, name: "开始新对话" })).toBeInTheDocument();
     expect(document.querySelector("[data-approval-card]")).toBeNull();
     expect(screen.queryByRole("button", { name: "回到底部" })).toBeNull();
 
-    // 空消息会话含孤立 denied 卡时：以单行轻量状态行呈现且不保留大卡片框。
     rerender(
       <ChatWorkspace
         isDesktop
         onOpenSettings={vi.fn()}
-        runtime={{
-          status: readyStatus,
-          loading: false,
-          error: null,
-        }}
+        runtime={{ status: readyStatus, loading: false, error: null }}
         conversation={{
           messages: [],
           draft: "",
@@ -550,19 +504,17 @@ describe("ChatWorkspace 步骤时间轴联动、审批卡归步与错误收口",
           onSend: vi.fn(),
           onStop: vi.fn(),
         }}
-        workspace={{
-          root: "C:\\work\\zach-agent",
-        }}
+        workspace={{ root: "C:\\work\\zach-agent" }}
         approvals={{
           items: [
-                    {
-                      ...pendingCard,
-                      runId: "run-orphan",
-                      toolUseId: "tu-orphan-denied",
-                      status: "denied",
-                      resolvedReason: "用户拒绝",
-                    },
-                  ],
+            {
+              ...baseCard,
+              runId: "run-orphan",
+              toolUseId: "tu-orphan-denied",
+              status: "denied",
+              resolvedReason: "用户拒绝",
+            },
+          ],
         }}
       />,
     );
@@ -574,9 +526,9 @@ describe("ChatWorkspace 步骤时间轴联动、审批卡归步与错误收口",
     expect(orphanDenied).toHaveTextContent("已拒绝：用户拒绝");
   });
 
-  it("含报错工具的失败步：多行工具同文错误完整不截断单处展示，exec 退出码与拒绝审批不吞掉步级错误", () => {
+  it("含报错工具的失败步：多行工具同文错误完整不截断且单处展示", () => {
     const multiLineMessage = "第一行错误原因\n第二行完整细节";
-    const { rerender } = renderWorkspace({
+    renderWorkspace({
       messages: [
         { id: "u-err-1", role: "user", content: "写文件" },
         {
@@ -597,10 +549,7 @@ describe("ChatWorkspace 步骤时间轴联动、审批卡归步与错误收口",
                   toolName: "write",
                   arguments: { path: "out.txt" },
                   status: "error",
-                  output: {
-                    content: [{ type: "text", text: multiLineMessage }],
-                    isError: true,
-                  },
+                  output: { content: [{ type: "text", text: multiLineMessage }], isError: true },
                 },
               ],
             },
@@ -610,105 +559,80 @@ describe("ChatWorkspace 步骤时间轴联动、审批卡归步与错误收口",
       chatError: { code: "PROVIDER_ERROR", message: multiLineMessage, retryable: false },
     });
 
-    // 多行失败原因在工具行完整呈现（含第 2 行，不被 firstLine 截断）且输入舱不重复弹红框。
     const singleAlert = screen.getByRole("alert");
     expect(singleAlert).toHaveTextContent("第一行错误原因");
     expect(singleAlert).toHaveTextContent("第二行完整细节");
     expect(screen.getAllByRole("alert")).toHaveLength(1);
     expect(screen.queryByText(/模型服务请求失败/)).toBeNull();
+  });
 
-    // exec 规范出参仅渲染“退出码 1”时，输入舱保留单处步级错误横幅，绝不吞掉“上游返回 503”。
-    rerender(
-      <ChatWorkspace
-        isDesktop
-        onOpenSettings={vi.fn()}
-        runtime={{
-          status: readyStatus,
-          loading: false,
-          error: null,
-        }}
-        conversation={{
-          messages: [
-                    { id: "u-err-2", role: "user", content: "跑命令" },
-                    {
-                      id: "a-err-2",
-                      role: "assistant",
-                      content: "",
-                      status: "failed",
-                      runId: "run-err-2",
-                      steps: [
-                        {
-                          id: "run-err-2:step:0",
-                          stepIndex: 0,
-                          status: "failed",
-                          error: "上游返回 503",
-                          toolCalls: [
-                            {
-                              toolUseId: "tu-term-err",
-                              toolName: "exec",
-                              arguments: { command: "curl api" },
-                              status: "error",
-                              output: {
-                                content: [{ type: "text", text: "exit 1\n上游返回 503" }],
-                                isError: true,
-                              },
-                            },
-                          ],
-                        },
-                      ],
-                    },
-                  ],
-          draft: "",
-          isStreaming: false,
-          error: { code: "PROVIDER_ERROR", message: "上游返回 503", retryable: true },
-          onDraftChange: vi.fn(),
-          onSend: vi.fn(),
-          onStop: vi.fn(),
-        }}
-      />,
-    );
+  it("含报错工具的失败步：exec 退出码与拒绝审批均不吞掉输入舱步级错误横幅", () => {
+    const { rerender } = renderWorkspace({
+      messages: [
+        { id: "u-err-2", role: "user", content: "跑命令" },
+        {
+          id: "a-err-2",
+          role: "assistant",
+          content: "",
+          status: "failed",
+          runId: "run-err-2",
+          steps: [
+            {
+              id: "run-err-2:step:0",
+              stepIndex: 0,
+              status: "failed",
+              error: "上游返回 503",
+              toolCalls: [
+                {
+                  toolUseId: "tu-term-err",
+                  toolName: "exec",
+                  arguments: { command: "curl api" },
+                  status: "error",
+                  output: { content: [{ type: "text", text: "exit 1\n上游返回 503" }], isError: true },
+                },
+              ],
+            },
+          ],
+        },
+      ],
+      chatError: { code: "PROVIDER_ERROR", message: "上游返回 503", retryable: true },
+    });
     expect(screen.getByText("退出码 1", { selector: "[data-tool-status]" })).toBeVisible();
     expect(screen.getAllByText("退出码 1")).toHaveLength(1);
-    const termAlert = screen.getByRole("alert");
-    expect(termAlert).toHaveTextContent("模型服务请求失败（可重试）：上游返回 503");
+    expect(screen.getByRole("alert")).toHaveTextContent("模型服务请求失败（可重试）：上游返回 503");
 
-    // 无出参报错工具带 denied 审批卡时，工具行显示“已拒绝：用户拒绝”，输入舱保留单处“上游返回 503”。
     rerender(
       <ChatWorkspace
         isDesktop
         onOpenSettings={vi.fn()}
-        runtime={{
-          status: readyStatus,
-          loading: false,
-          error: null,
-        }}
+        runtime={{ status: readyStatus, loading: false, error: null }}
         conversation={{
           messages: [
-                    { id: "u-err-3", role: "user", content: "修改文件" },
+            { id: "u-err-3", role: "user", content: "修改文件" },
+            {
+              id: "a-err-3",
+              role: "assistant",
+              content: "",
+              status: "failed",
+              runId: "run-err-3",
+              steps: [
+                {
+                  id: "run-err-3:step:0",
+                  stepIndex: 0,
+                  status: "failed",
+                  error: "上游返回 503",
+                  toolCalls: [
                     {
-                      id: "a-err-3",
-                      role: "assistant",
-                      content: "",
-                      status: "failed",
-                      runId: "run-err-3",
-                      steps: [
-                        {
-                          id: "run-err-3:step:0",
-                          stepIndex: 0,
-                          status: "failed",
-                          error: "上游返回 503",
-                          toolCalls: [
-                            {
-                              toolUseId: "tu-denied-err",
-                              toolName: "write",
-                              arguments: { path: "a.txt" },
-                              status: "error",
-                            },
-                          ],
-                        },
-                      ],
+                      toolUseId: "tu-denied-err",
+                      toolName: "write",
+                      arguments: { path: "a.txt" },
+                      status: "error",
                     },
                   ],
+                },
+              ],
+            },
+          ],
           draft: "",
           isStreaming: false,
           error: { code: "PROVIDER_ERROR", message: "上游返回 503", retryable: true },
@@ -718,19 +642,19 @@ describe("ChatWorkspace 步骤时间轴联动、审批卡归步与错误收口",
         }}
         approvals={{
           items: [
-                    {
-                      sessionId: "sess-1",
-                      runId: "run-err-3",
-                      stepIndex: 0,
-                      toolUseId: "tu-denied-err",
-                      toolName: "write",
-                      arguments: { path: "a.txt" },
-                      reason: "写入工作区外",
-                      rememberOptions: [],
-                      status: "denied",
-                      resolvedReason: "用户拒绝",
-                    },
-                  ],
+            {
+              sessionId: "sess-1",
+              runId: "run-err-3",
+              stepIndex: 0,
+              toolUseId: "tu-denied-err",
+              toolName: "write",
+              arguments: { path: "a.txt" },
+              reason: "写入工作区外",
+              rememberOptions: [],
+              status: "denied",
+              resolvedReason: "用户拒绝",
+            },
+          ],
         }}
       />,
     );
@@ -739,7 +663,7 @@ describe("ChatWorkspace 步骤时间轴联动、审批卡归步与错误收口",
   });
 
   it("多张待审批卡动态追加、裁决/提交与流式刷新期间：始终仅最新 pending 卡拿焦点，回落准确且不抢夺用户手动焦点", async () => {
-    const user = userEvent.setup();
+    const user = userEvent.setup({ delay: null });
     const card1: ApprovalCardItem = {
       sessionId: "sess-1",
       runId: "run-multi-focus",

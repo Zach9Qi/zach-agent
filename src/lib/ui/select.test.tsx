@@ -49,7 +49,7 @@ function ControlledSelect({
 
 describe("Select 自定义下拉选择原语", () => {
   it("与外部 label 关联，点击展开经 Portal 渲染的 listbox，选中项触发回调并归还焦点", async () => {
-    const user = userEvent.setup();
+    const user = userEvent.setup({ delay: null });
     const onChange = vi.fn();
     render(<ControlledSelect onChange={onChange} />);
 
@@ -79,7 +79,7 @@ describe("Select 自定义下拉选择原语", () => {
   });
 
   it("支持键盘 ArrowDown/ArrowUp/Home/End/Enter 导航并自动跳过禁用项", async () => {
-    const user = userEvent.setup();
+    const user = userEvent.setup({ delay: null });
     const onChange = vi.fn();
     const optionsWithDisabled: readonly SelectOption<"system" | "light" | "dark">[] = [
       { value: "system", label: "跟随系统" },
@@ -130,7 +130,7 @@ describe("Select 自定义下拉选择原语", () => {
   });
 
   it("按 Escape 关闭弹层、阻断向全局监听器冒泡并归还焦点；点击外部自动关闭", async () => {
-    const user = userEvent.setup();
+    const user = userEvent.setup({ delay: null });
     const windowEsc = vi.fn();
     window.addEventListener("keydown", windowEsc);
     try {
@@ -161,7 +161,7 @@ describe("Select 自定义下拉选择原语", () => {
   });
 
   it("禁用态无法展开；空值匹配时展示 placeholder", async () => {
-    const user = userEvent.setup();
+    const user = userEvent.setup({ delay: null });
     render(
       <>
         <ControlledSelect disabled />
@@ -185,7 +185,7 @@ describe("Select 自定义下拉选择原语", () => {
   });
 
   it("展开态切为禁用时同步收起，解除禁用后不意外自动重弹", async () => {
-    const user = userEvent.setup();
+    const user = userEvent.setup({ delay: null });
     const { rerender } = render(
       <Select
         aria-label="动态禁用"
@@ -223,7 +223,7 @@ describe("Select 自定义下拉选择原语", () => {
   });
 
   it("视口底部不足时向上展开、右半区右对齐触发器，且列表内滚动不关、触发器滚出视口自动关闭", async () => {
-    const user = userEvent.setup();
+    const user = userEvent.setup({ delay: null });
     const origInnerWidth = window.innerWidth;
     const origInnerHeight = window.innerHeight;
     Object.defineProperty(window, "innerWidth", { value: 800, configurable: true });
@@ -273,7 +273,7 @@ describe("Select 自定义下拉选择原语", () => {
   });
 
   it("支持选项前置图标并在触发器与弹层渲染，allowReselect 开启时重选当前项也触发回调", async () => {
-    const user = userEvent.setup();
+    const user = userEvent.setup({ delay: null });
     const onDefaultChange = vi.fn();
     const onReselectChange = vi.fn();
     const iconOptions: readonly SelectOption<"auto" | "pwsh">[] = [

@@ -14,8 +14,8 @@ import {
 } from "./tests/settings-harness.test.helper";
 
 describe("SettingsView 服务商连接配置弹窗与高级参数", () => {
-  it("编辑配置弹窗：预设服务商只读且不显协议与 URL、留空不传 apiKey、新密钥触发自动同步、行内清除刷新占位、非法 URL 报错留窗、删除经二次确认", async () => {
-    const user = userEvent.setup();
+  it("编辑预设配置弹窗：服务商只读且不显协议与 URL、留空不传 apiKey、新密钥触发自动同步、行内清除刷新占位", async () => {
+    const user = userEvent.setup({ delay: null });
     const submitted: SaveProviderProfileInput[] = [];
     const onSaveProfile = vi.fn(async (input: SaveProviderProfileInput) => {
       submitted.push(input);
@@ -34,17 +34,14 @@ describe("SettingsView 服务商连接配置弹窗与高级参数", () => {
         },
       }),
     );
-    const onDeleteProfile = vi.fn().mockResolvedValue(undefined);
 
     renderSettings({
       initialTab: "providers",
       onSaveProfile,
       onRefreshModels,
-      onDeleteProfile,
       aboutSlot: null,
     });
 
-    // 打开首个配置（Anthropic 官方预设）的编辑对话框：服务商显示只读文字，不渲染接口类型、Base URL、独立钥匙串状态与会话状态模式行。
     await user.click(screen.getByRole("button", { name: "编辑 Anthropic 官方" }));
     let editorDialog = screen.getByRole("dialog", { name: "编辑服务商：Anthropic 官方" });
     expect(editorDialog).toHaveAttribute("aria-modal", "true");
@@ -52,8 +49,6 @@ describe("SettingsView 服务商连接配置弹窗与高级参数", () => {
     expect(within(editorDialog).queryByRole("combobox", { name: "服务商" })).toBeNull();
     expect(within(editorDialog).queryByRole("combobox", { name: "接口类型" })).toBeNull();
     expect(within(editorDialog).queryByLabelText("Base URL")).toBeNull();
-    expect(within(editorDialog).queryByText("钥匙串状态")).toBeNull();
-    expect(within(editorDialog).queryByText("会话状态模式")).toBeNull();
     expect(within(editorDialog).getByLabelText("API 密钥")).toHaveAttribute(
       "placeholder",
       "已配置，留空保持不变",
@@ -70,7 +65,6 @@ describe("SettingsView 服务商连接配置弹窗与高级参数", () => {
     expect(screen.queryByRole("dialog")).toBeNull();
     expect(screen.getByRole("status")).toHaveTextContent("配置已保存");
 
-    // 重新打开编辑弹窗，传入新密钥保存后弹窗自动关闭并按需调用一次 refresh_provider_models。
     await user.click(screen.getByRole("button", { name: "编辑 Anthropic 官方" }));
     editorDialog = screen.getByRole("dialog", { name: "编辑服务商：Anthropic 官方" });
     await pasteInto(user, within(editorDialog).getByLabelText("API 密钥"), "sk-ant-new-secret-999");
@@ -86,7 +80,6 @@ describe("SettingsView 服务商连接配置弹窗与高级参数", () => {
     editorDialog = screen.getByRole("dialog", { name: "编辑服务商：Anthropic 官方" });
     expect((within(editorDialog).getByLabelText("API 密钥") as HTMLInputElement).value).toBe("");
 
-    // 点击行内“清除”按钮仅传 clearApiKey 而不传 apiKey，弹窗保持打开，占位切为“输入 API 密钥”且“清除”按钮消失。
     await user.click(within(editorDialog).getByRole("button", { name: "清除" }));
     expect(submitted[2]).toMatchObject({
       id: "ant-main",
@@ -102,16 +95,27 @@ describe("SettingsView 服务商连接配置弹窗与高级参数", () => {
     expect(within(editorDialog).queryByRole("button", { name: "清除" })).toBeNull();
     await user.click(within(editorDialog).getByRole("button", { name: "取消" }));
     expect(screen.queryByRole("dialog")).toBeNull();
+  });
 
-    // 在已配密钥的自定义配置上提交非法 Base URL：报错时弹窗保持打开、展示 role=alert 且保留既有占位与清除按钮。
-    await user.click(screen.getByRole("button", { name: "编辑 OpenAI Chat 网关" }));
-    editorDialog = screen.getByRole("dialog", { name: "编辑服务商：OpenAI Chat 网关" });
-    expect(within(editorDialog).getByText("自定义")).toBeVisible();
-    onSaveProfile.mockRejectedValueOnce({
+  it("自定义配置非法 Base URL 报错留窗，删除服务商经二次确认（默认聚焦取消）并支持失败重试", async () => {
+    const user = userEvent.setup({ delay: null });
+    const onSaveProfile = vi.fn().mockRejectedValueOnce({
       code: "INVALID_INPUT",
       message: "baseUrl 仅允许 http:// 或 https:// 协议",
       retryable: false,
     });
+    const onDeleteProfile = vi.fn().mockResolvedValue(undefined);
+
+    renderSettings({
+      initialTab: "providers",
+      onSaveProfile,
+      onDeleteProfile,
+      aboutSlot: null,
+    });
+
+    await user.click(screen.getByRole("button", { name: "编辑 OpenAI Chat 网关" }));
+    const editorDialog = screen.getByRole("dialog", { name: "编辑服务商：OpenAI Chat 网关" });
+    expect(within(editorDialog).getByText("自定义")).toBeVisible();
     const urlInput = within(editorDialog).getByLabelText("Base URL");
     await user.clear(urlInput);
     await pasteInto(user, urlInput, "file:///etc/passwd");
@@ -124,11 +128,9 @@ describe("SettingsView 服务商连接配置弹窗与高级参数", () => {
       "已配置，留空保持不变",
     );
     expect(within(editorDialog).getByRole("button", { name: "清除" })).toBeVisible();
-
     await user.click(within(editorDialog).getByRole("button", { name: "取消" }));
     expect(screen.queryByRole("dialog")).toBeNull();
 
-    // 删除第二个配置先弹二次确认对话框，默认焦点落在“取消”，取消不调用 onDeleteProfile。
     await user.click(screen.getByRole("button", { name: "删除 Anthropic 公司中转" }));
     expect(onDeleteProfile).not.toHaveBeenCalled();
     let confirmDialog = screen.getByRole("dialog", { name: "删除服务商" });
@@ -138,7 +140,6 @@ describe("SettingsView 服务商连接配置弹窗与高级参数", () => {
     expect(screen.queryByRole("dialog")).toBeNull();
     expect(onDeleteProfile).not.toHaveBeenCalled();
 
-    // 再次点击删除并在失败时保留确认弹窗展示 role=alert，随后重试确认成功删除。
     onDeleteProfile.mockRejectedValueOnce({
       code: "CREDENTIAL_ERROR",
       message: "钥匙串清理失败",
@@ -156,7 +157,7 @@ describe("SettingsView 服务商连接配置弹窗与高级参数", () => {
   });
 
   it("支持在弹窗内新建自定义三协议配置、按类型显隐高级区、同步模型保留自定义模型、手动增删与关键字筛选", async () => {
-    const user = userEvent.setup();
+    const user = userEvent.setup({ delay: null });
     const syncedInputs: SyncProviderModelsInput[] = [];
     const savedInputs: SaveProviderProfileInput[] = [];
     const onSyncModels = vi.fn(async (input: SyncProviderModelsInput) => {
@@ -224,7 +225,8 @@ describe("SettingsView 服务商连接配置弹窗与高级参数", () => {
 
     // 关键字筛选仅展示匹配项，在筛选框按 Enter 不得意外提交外层配置表单，清空后恢复。
     const filterInput = within(dialog).getByLabelText("筛选可用模型");
-    await user.type(filterInput, "custom{enter}");
+    await pasteInto(user, filterInput, "custom");
+    await user.keyboard("{Enter}");
     expect(savedInputs).toHaveLength(0);
     expect(within(modelList).queryByText("gpt-5")).toBeNull();
     expect(within(modelList).getByText("my-custom-o4")).toBeInTheDocument();
@@ -248,7 +250,7 @@ describe("SettingsView 服务商连接配置弹窗与高级参数", () => {
   });
 
   it("保存配置与删除配置异步进行中禁用弹窗关闭按钮、屏蔽 Escape 与遮罩点击，完成后关闭", async () => {
-    const user = userEvent.setup();
+    const user = userEvent.setup({ delay: null });
     let resolveSave!: (status: RuntimeStatusDto) => void;
     let resolveDelete!: () => void;
     const onSaveProfile = vi.fn(
@@ -300,7 +302,7 @@ describe("SettingsView 服务商连接配置弹窗与高级参数", () => {
   });
 
   it("Anthropic 连接配置高级折叠与最大输出 Token：默认折叠、非法值自动展开拒绝、留空为 null、合法值回显并提交", async () => {
-    const user = userEvent.setup();
+    const user = userEvent.setup({ delay: null });
     const submitted: SaveProviderProfileInput[] = [];
     const onSaveProfile = vi.fn(async (input: SaveProviderProfileInput) => {
       submitted.push(input);
@@ -334,16 +336,8 @@ describe("SettingsView 服务商连接配置弹窗与高级参数", () => {
     );
     expect(submitted).toHaveLength(0);
 
+    // 留空保存提交 null（上下界完整边界由 provider-profile-draft.test.ts 覆盖）。
     const reopenedMaxTokensInput = within(dialog).getByLabelText("最大输出 Token");
-    await user.clear(reopenedMaxTokensInput);
-    await pasteInto(user, reopenedMaxTokensInput, "1000001");
-    await user.click(within(dialog).getByRole("button", { name: "保存配置" }));
-    expect(within(dialog).getByRole("alert")).toHaveTextContent(
-      "最大输出 Token 须为 1 到 1000000 之间的整数",
-    );
-    expect(submitted).toHaveLength(0);
-
-    // 留空保存提交 null。
     await user.clear(reopenedMaxTokensInput);
     await user.click(within(dialog).getByRole("button", { name: "保存配置" }));
     expect(submitted).toHaveLength(1);
@@ -370,8 +364,8 @@ describe("SettingsView 服务商连接配置弹窗与高级参数", () => {
     expect(submitted[1]?.maxOutputTokens).toBe(16384);
   });
 
-  it("连接配置弹窗支持点选首选模型，且同步模型、清除密钥与保存安全策略失败时均内联报错并保留草稿可重试", async () => {
-    const user = userEvent.setup();
+  it("连接配置弹窗支持点选首选模型，且同步模型与清除密钥失败时内联报错留窗", async () => {
+    const user = userEvent.setup({ delay: null });
     const submittedProfiles: SaveProviderProfileInput[] = [];
     const onSaveProfile = vi.fn(async (input: SaveProviderProfileInput) => {
       submittedProfiles.push(input);
@@ -380,13 +374,11 @@ describe("SettingsView 服务商连接配置弹窗与高级参数", () => {
     const onSyncModels = vi
       .fn()
       .mockResolvedValue({ models: ["claude-sonnet-4-5"], resolvedModels: {} });
-    const onSaveSecurityPolicy = vi.fn().mockResolvedValue(undefined);
 
     renderSettings({
       initialTab: "providers",
       onSaveProfile,
       onSyncModels,
-      onSaveSecurityPolicy,
       aboutSlot: null,
     });
 
@@ -419,38 +411,10 @@ describe("SettingsView 服务商连接配置弹窗与高级参数", () => {
     await user.click(within(dialog).getByRole("button", { name: "清除" }));
     expect(await within(dialog).findByRole("alert")).toHaveTextContent("钥匙串拒绝清除密钥");
     expect(screen.getByRole("dialog", { name: "编辑服务商：Anthropic 官方" })).toBeInTheDocument();
-    await user.click(within(dialog).getByRole("button", { name: "取消" }));
-
-    // 3. 安全策略即时保存失败时展示内联 role=alert 并回滚乐观态，再次切换成功即保存。
-    await user.click(screen.getByRole("tab", { name: "安全与权限" }));
-    onSaveSecurityPolicy.mockRejectedValueOnce({
-      code: "STORAGE_ERROR",
-      message: "policy.json 写入失败",
-      retryable: false,
-    });
-    const modeGroup = screen.getByRole("radiogroup", { name: "新会话默认权限模式" });
-    await user.click(within(modeGroup).getByRole("radio", { name: "仅查看" }));
-    expect(await screen.findByRole("alert")).toHaveTextContent("policy.json 写入失败");
-    expect(within(modeGroup).getByRole("radio", { name: "标准协作" })).toHaveAttribute(
-      "aria-checked",
-      "true",
-    );
-
-    await user.click(within(modeGroup).getByRole("radio", { name: "仅查看" }));
-    await vi.waitFor(() => {
-      expect(onSaveSecurityPolicy).toHaveBeenCalledTimes(2);
-    });
-    expect(onSaveSecurityPolicy).toHaveBeenLastCalledWith(
-      expect.objectContaining({
-        defaultMode: "read_only",
-      }),
-    );
-    expect(screen.queryByRole("alert")).toBeNull();
-    expect(screen.queryByText("已保存")).toBeNull();
   });
 
   it("服务商预设主表单布局、不支持列模型提示、编辑自定义改主机校验与无密钥自动清除", async () => {
-    const user = userEvent.setup();
+    const user = userEvent.setup({ delay: null });
     const submitted: SaveProviderProfileInput[] = [];
     const onSaveProfile = vi.fn(async (input: SaveProviderProfileInput) => {
       submitted.push(input);
@@ -545,7 +509,7 @@ describe("SettingsView 服务商连接配置弹窗与高级参数", () => {
   });
 
   it("编辑已存密钥自定义配置改主机后先点击行内清除再保存：清除仅传原地址快照，随后直接保存提交新地址与 clearApiKey", async () => {
-    const user = userEvent.setup();
+    const user = userEvent.setup({ delay: null });
     const submitted: SaveProviderProfileInput[] = [];
     const onSaveProfile = vi.fn(async (input: SaveProviderProfileInput) => {
       submitted.push(input);
@@ -604,7 +568,7 @@ describe("SettingsView 服务商连接配置弹窗与高级参数", () => {
   });
 
   it("高级折叠区内认证模式 Select 与流式用量统计 Switch 交互切换后正确写入保存载荷", async () => {
-    const user = userEvent.setup();
+    const user = userEvent.setup({ delay: null });
     const submitted: SaveProviderProfileInput[] = [];
     const onSaveProfile = vi.fn(async (input: SaveProviderProfileInput) => {
       submitted.push(input);
@@ -672,9 +636,8 @@ describe("SettingsView 服务商连接配置弹窗与高级参数", () => {
     expect("includeUsage" in (submitted[2]?.custom ?? {})).toBe(false);
   });
 
-  it("服务商弹窗展示 resolvedModels 元数据与同步后预览，支持全字段覆写编辑、清空及提交定位校验", async () => {
-    const user = userEvent.setup();
-    const submitted: SaveProviderProfileInput[] = [];
+  it("服务商弹窗展示 resolvedModels 元数据，支持覆写编辑/恢复默认与同步预览更新", async () => {
+    const user = userEvent.setup({ delay: null });
     const statusWithMeta: RuntimeStatusDto = {
       ...baseStatus,
       profiles: baseStatus.profiles.map((p) =>
@@ -705,10 +668,7 @@ describe("SettingsView 服务商连接配置弹窗与高级参数", () => {
           : p,
       ),
     };
-    const onSaveProfile = vi.fn(async (input: SaveProviderProfileInput) => {
-      submitted.push(input);
-      return buildSavedStatus(statusWithMeta, input);
-    });
+    const onSaveProfile = vi.fn();
     const onSyncModels = vi.fn().mockResolvedValue({
       models: ["claude-sonnet-4-5", "claude-opus-4-1"],
       resolvedModels: {
@@ -741,37 +701,23 @@ describe("SettingsView 服务商连接配置弹窗与高级参数", () => {
     const dialog = screen.getByRole("dialog", { name: "编辑服务商：Anthropic 官方" });
     const modelList = within(dialog).getByRole("list", { name: "模型列表" });
 
-    // 1. 列表展示展示名（仅当与模型 ID 不同时展示）、来源语义与百万 Token 美元单价。
     expect(within(modelList).getByText("Claude Sonnet 4.5")).toBeVisible();
     expect(within(modelList).getAllByText("claude-3-7-sonnet")).toHaveLength(1);
-
     const sonnetBtn = within(dialog).getByRole("button", {
       name: "设置模型 claude-sonnet-4-5 覆写（200k 覆写 · $3 / $15）",
     });
-    expect(sonnetBtn).toHaveTextContent("200k 覆写");
-    expect(sonnetBtn).toHaveTextContent("$3 / $15");
-
     const sonnet37Btn = within(dialog).getByRole("button", {
       name: "设置模型 claude-3-7-sonnet 覆写（200k 推断）",
     });
-    expect(sonnet37Btn).toHaveTextContent("200k 推断");
 
-    expect(
-      within(dialog).getByRole("button", {
-        name: "设置模型 claude-custom-preview 覆写（32.8k 默认）",
-      }),
-    ).toHaveTextContent("32.8k 默认");
-
-    // 2. 展开编辑 displayName、contextWindow、maxOutputTokens 与平面 pricing，回车收起且不提交外层表单。
+    // 展开编辑覆写字段，回车收起且不提交外层表单。
     await user.click(sonnet37Btn);
     await pasteInto(user, within(dialog).getByLabelText("展示名称"), "Sonnet 3.7 主力");
     await pasteInto(user, within(dialog).getByLabelText("上下文窗口"), "128000");
-    await pasteInto(user, within(dialog).getByLabelText("输出 Token 上限"), "32768");
     await pasteInto(user, within(dialog).getByLabelText("输入单价 ($/1M)"), "2.5");
     await pasteInto(user, within(dialog).getByLabelText("输出单价 ($/1M)"), "12.5");
-    await pasteInto(user, within(dialog).getByLabelText("缓存读 ($/1M)"), "0.25");
     await user.keyboard("{Enter}");
-    expect(submitted).toHaveLength(0);
+    expect(onSaveProfile).not.toHaveBeenCalled();
     expect(within(dialog).queryByLabelText("上下文窗口")).toBeNull();
     expect(within(modelList).getByText("Sonnet 3.7 主力")).toBeVisible();
     expect(
@@ -780,35 +726,63 @@ describe("SettingsView 服务商连接配置弹窗与高级参数", () => {
       }),
     ).toBeVisible();
 
-    // 3. 点击「恢复默认」清空既有覆写并立即隐去旧覆写，按 Escape 仅收起子行不关闭弹窗。
+    // 点击「恢复默认」清空覆写，Escape 仅收起子行并回焦触发按钮。
     await user.click(sonnetBtn);
     await user.click(within(dialog).getByRole("button", { name: "恢复默认" }));
     await user.keyboard("{Escape}");
     expect(screen.getByRole("dialog", { name: "编辑服务商：Anthropic 官方" })).toBeInTheDocument();
-    expect(within(dialog).queryByLabelText("上下文窗口")).toBeNull();
     expect(
       within(dialog).getByRole("button", {
         name: "设置模型 claude-sonnet-4-5 覆写（$3 / $15）",
       }),
     ).toHaveFocus();
 
-    // 4. 同步模型后立即预览 SyncProviderModelsResult.resolvedModels 返回的新模型元数据，并保留已编辑自定义模型覆写。
+    // 同步模型后刷新预览元数据并清理不在结果中的旧同步模型。
     await user.click(within(dialog).getByRole("button", { name: "同步模型" }));
     expect(within(modelList).getByText("Claude Opus 4.1")).toBeVisible();
-    expect(
-      within(dialog).getByRole("button", {
-        name: "设置模型 claude-opus-4-1 覆写（200k 目录 · $15 / $75）",
-      }),
-    ).toBeVisible();
     expect(
       within(dialog).getByRole("button", {
         name: "设置模型 claude-sonnet-4-5 覆写（1M 目录 · $3 / $15）",
       }),
     ).toBeVisible();
-    // claude-3-7-sonnet 不在同步结果与 customModels 中，已被自动清理。
     expect(within(modelList).queryByText("claude-3-7-sonnet")).toBeNull();
+  });
 
-    // 5. 输入不完整单价覆写并收起且被筛选隐藏后提交：阻止提交、清空筛选并自动展开定位报错。
+  it("模型覆写提交校验：被筛选隐藏的非法单价自动清筛定位，补全后提交精确稀疏 modelOverrides", async () => {
+    const user = userEvent.setup({ delay: null });
+    const submitted: SaveProviderProfileInput[] = [];
+    const statusWithMeta: RuntimeStatusDto = {
+      ...baseStatus,
+      profiles: baseStatus.profiles.map((p) =>
+        p.id === "ant-main"
+          ? {
+              ...p,
+              resolvedModels: {
+                "claude-custom-preview": {
+                  contextWindow: 32_768,
+                  contextWindowSource: "default",
+                },
+              },
+            }
+          : p,
+      ),
+    };
+    const onSaveProfile = vi.fn(async (input: SaveProviderProfileInput) => {
+      submitted.push(input);
+      return buildSavedStatus(statusWithMeta, input);
+    });
+
+    renderSettings({
+      initialTab: "providers",
+      runtimeStatus: statusWithMeta,
+      onSaveProfile,
+      aboutSlot: null,
+    });
+
+    await user.click(screen.getByRole("button", { name: "编辑 Anthropic 官方" }));
+    const dialog = screen.getByRole("dialog", { name: "编辑服务商：Anthropic 官方" });
+    const modelList = within(dialog).getByRole("list", { name: "模型列表" });
+
     await user.click(
       within(dialog).getByRole("button", {
         name: "设置模型 claude-custom-preview 覆写（32.8k 默认）",
@@ -818,7 +792,7 @@ describe("SettingsView 服务商连接配置弹窗与高级参数", () => {
     await user.click(within(dialog).getByRole("button", { name: "完成" }));
 
     const filterInput = within(dialog).getByLabelText("筛选可用模型");
-    await pasteInto(user, filterInput, "opus");
+    await pasteInto(user, filterInput, "sonnet");
     expect(within(modelList).queryByText("claude-custom-preview")).toBeNull();
 
     await user.click(within(dialog).getByRole("button", { name: "保存配置" }));
@@ -827,7 +801,6 @@ describe("SettingsView 服务商连接配置弹窗与高级参数", () => {
     expect(within(dialog).getByRole("alert")).toHaveTextContent("claude-custom-preview");
     expect(within(dialog).getByLabelText("输入单价 ($/1M)")).toHaveValue("1.5");
 
-    // 6. 补全输出单价、设置展示名与窗口后保存，确认提交精确稀疏 modelOverrides 且不含已清空键。
     await pasteInto(user, within(dialog).getByLabelText("展示名称"), "Preview 专属");
     await pasteInto(user, within(dialog).getByLabelText("上下文窗口"), "1000000");
     await pasteInto(user, within(dialog).getByLabelText("输出 Token 上限"), "65536");

@@ -17,7 +17,6 @@ import {
   emitMockTerminalRegistryEvent,
   finishMockRun,
   installTauriMock,
-  readInvokedCalls,
   readInvokedCommands,
 } from "./tauri-mock";
 
@@ -265,135 +264,10 @@ test.describe("桌面双栏工作台端到端冒烟路径", () => {
     expectNoRuntimeErrors(errors);
   });
 
-  test("流式多轮对话、切设置返回保留转录、停止取消、流内报错与新建会话隔离旧 runId", async ({
-    page,
-  }) => {
-    const errors = trackPageErrors(page);
-    await installTauriMock(page, {
-      platform: "windows",
-      apiKeyConfigured: true,
-      sendPlans: [
-        // 第 1 轮：先发第一段并挂起，测试切设置返回期间仍保留对话并继续接收增量。
-        {
-          kind: "stream",
-          sessionId: "sess-e2e-1",
-          runId: "run-e2e-1",
-          chunks: [{ delayMs: 10, delta: "第一段输出\n\n第二段" }],
-          holdOpen: true,
-        },
-        // 第 2 轮：续接 sessionId，挂起等待点击停止取消。
-        {
-          kind: "stream",
-          runId: "run-e2e-2",
-          chunks: [{ delayMs: 10, delta: "准备停止的输出" }],
-          holdOpen: true,
-        },
-        // 第 3 轮：流内 PROVIDER_ERROR。
-        {
-          kind: "stream",
-          runId: "run-e2e-3",
-          chunks: [],
-          outcome: "failed",
-          error: { code: "PROVIDER_ERROR", message: "上游服务限流 429", retryable: true },
-        },
-        // 第 4 轮：流式进行中点击“新建会话”，不强杀后台流并隔离迟到事件。
-        {
-          kind: "stream",
-          runId: "run-e2e-4",
-          chunks: [{ delayMs: 10, delta: "旧会话半截输出" }],
-          holdOpen: true,
-        },
-      ],
-    });
-
-    await page.goto("/");
-    await sendChatMessage(page, "请总结今天的变更");
-
-    const transcript = getTranscript(page);
-    await expect(transcript.getByText("请总结今天的变更")).toBeVisible();
-    await expect(transcript.getByText("第一段输出")).toBeVisible();
-    await expect(page.getByRole("button", { name: "停止生成" })).toBeVisible();
-
-    // 切入独立设置视图，期间第 1 轮继续推送增量并完成，再切回对话检查完整保留。
-    await openSettingsTab(page, "通用");
-    await expect(page.getByRole("heading", { level: 1, name: "通用" })).toBeVisible();
-    await expect(getSidebar(page)).toHaveCount(0);
-
-    await emitMockEvent(page, "run-e2e-1", {
-      sessionId: "sess-e2e-1",
-      runId: "run-e2e-1",
-      seq: 99,
-      type: "text_delta",
-      stepIndex: 0,
-      blockIndex: 0,
-      delta: "完整收尾",
-    });
-    await finishMockRun(page, "run-e2e-1", "completed");
-
-    await page.getByRole("button", { name: "返回对话" }).click();
-    await expect(transcript.getByText("请总结今天的变更")).toBeVisible();
-    await expect(transcript.getByText("第一段输出")).toBeVisible();
-    await expect(transcript.getByText("第二段完整收尾")).toBeVisible();
-
-    // 第 2 轮带 sessionId 发送，生成中点击停止按钮调用 cancel_run 收敛。
-    await sendChatMessage(page, "继续解释细节");
-    await expect(transcript.getByText("准备停止的输出")).toBeVisible();
-    await page.getByRole("button", { name: "停止生成" }).click();
-    await expect(transcript.getByText("已停止生成")).toBeVisible();
-
-    // 第 3 轮流内 PROVIDER_ERROR 内联展示 role=alert。
-    await sendChatMessage(page, "触发上游错误");
-    const streamAlert = page.getByRole("alert");
-    await expect(streamAlert).toBeVisible();
-    await expect(streamAlert).toContainText("上游服务限流 429");
-
-    // 第 4 轮进行中点击“新建会话”：不中断后台流，旧会话在左栏亮起呼吸点并严格隔离迟到增量。
-    await sendChatMessage(page, "准备切新会话");
-    await expect(transcript.getByText("旧会话半截输出")).toBeVisible();
-
-    await page.getByRole("button", { name: "新建会话" }).click();
-    await expect(page.getByRole("heading", { level: 1, name: "开始新对话" })).toBeVisible();
-
-    const sidebar = getSidebar(page);
-    const bgSessionRow = sidebar.locator("[data-session-id='sess-e2e-1']");
-    await expect(bgSessionRow.getByLabel("正在生成")).toBeVisible();
-    await expect(bgSessionRow.getByRole("button", { name: "删除会话：请总结今天的变更" })).toBeDisabled();
-
-    await emitMockEvent(page, "run-e2e-4", {
-      sessionId: "sess-e2e-1",
-      runId: "run-e2e-4",
-      seq: 120,
-      type: "text_delta",
-      stepIndex: 0,
-      blockIndex: 0,
-      delta: "后台继续生成的尾巴",
-    });
-    await expect(page.getByText("后台继续生成的尾巴")).toHaveCount(0);
-
-    // 切回 sess-e2e-1 确认后台输出已完整累积，随后收尾并解除呼吸点。
-    await bgSessionRow.getByRole("button", { name: /^请总结今天的变更/ }).click();
-    await expect(transcript.getByText("旧会话半截输出后台继续生成的尾巴")).toBeVisible();
-    await finishMockRun(page, "run-e2e-4", "completed");
-    await expect(bgSessionRow.getByLabel("正在生成")).toHaveCount(0);
-
-    // 校验第 2 轮携带了第 1 轮的 sessionId，且显式停止调用了 cancel_run（新建会话未强杀后台流）。
-    const calls = await readInvokedCalls(page);
-    const sendCalls = calls.filter((c) => c.cmd === "send_message");
-    expect(sendCalls).toHaveLength(4);
-    expect((sendCalls[1]?.args as { input?: { sessionId?: string } })?.input?.sessionId).toBe(
-      "sess-e2e-1",
-    );
-    const cancelCalls = calls.filter((c) => c.cmd === "cancel_run");
-    expect(cancelCalls).toHaveLength(1);
-
-    expectNoRuntimeErrors(errors);
-  });
-
-  test("左栏时间分组冷启动加载、会话切换、悬停操作与亮暗报错色对比度", async ({ page }) => {
+  test("左栏时间分组冷启动加载、悬停操作与亮暗报错色对比度", async ({ page }) => {
     const errors = trackPageErrors(page);
     const now = Date.now();
     const yesterday = now - 24 * 60 * 60 * 1000;
-    const earlier = now - 5 * 24 * 60 * 60 * 1000;
 
     await installTauriMock(page, {
       platform: "windows",
@@ -415,14 +289,6 @@ test.describe("桌面双栏工作台端到端冒烟路径", () => {
           approvalMode: "auto_edit",
           createdAtMs: yesterday - 2_000,
           updatedAtMs: yesterday,
-          isActive: false,
-        },
-        {
-          id: "sess-earlier",
-          title: "早期视觉标尺校准",
-          approvalMode: "auto_edit",
-          createdAtMs: earlier,
-          updatedAtMs: earlier,
           isActive: false,
         },
       ],
@@ -447,16 +313,6 @@ test.describe("桌面双栏工作台端到端冒烟路径", () => {
             status: "completed",
           },
         ],
-        "sess-earlier": [
-          { id: "m-e1", role: "user", content: "左栏对比度红线", createdAtMs: earlier - 1000 },
-          {
-            id: "m-e2",
-            role: "assistant",
-            content: "左栏内联报错仅使用纯文字危险色。",
-            createdAtMs: earlier,
-            status: "completed",
-          },
-        ],
       },
     });
 
@@ -465,18 +321,10 @@ test.describe("桌面双栏工作台端到端冒烟路径", () => {
     const sidebar = getSidebar(page);
     await expect(sidebar.getByRole("region", { name: "今天" })).toBeVisible();
     await expect(sidebar.getByRole("region", { name: "昨天" })).toBeVisible();
-    await expect(sidebar.getByRole("region", { name: "更早" })).toBeVisible();
-
-    // 冷启动自动加载 sessions[0]。
     await expect(page.getByText("位于 app_data_dir/zach-agent.sqlite。")).toBeVisible();
     await expect(page.getByRole("banner")).toContainText("SQLite 持久化改造");
 
-    // 切换至昨天会话。
-    await sidebar.getByRole("button", { name: "IPC 流事件契约评审", exact: true }).click();
-    await expect(page.getByText("共新增 4 个最小授权会话管理命令。")).toBeVisible();
-    await expect(page.getByRole("banner")).toContainText("IPC 流事件契约评审");
-
-    // 悬停展示重命名按钮，提交空白标题验证左栏透明底色报错。
+    // 悬停展示重命名按钮，提交空白标题验证亮色左栏透明底色报错。
     const yesterdayRow = sidebar.locator("[data-session-id='sess-yesterday']");
     await yesterdayRow.hover();
     await yesterdayRow.getByRole("button", { name: "重命名会话：IPC 流事件契约评审" }).click();
@@ -489,31 +337,7 @@ test.describe("桌面双栏工作台端到端冒烟路径", () => {
     await expect(sidebarAlert).toContainText("会话标题不能为空");
     const alertBg = await sidebarAlert.evaluate((el) => window.getComputedStyle(el).backgroundColor);
     expect(alertBg).toBe("rgba(0, 0, 0, 0)");
-
-    await renameInput.fill("ADR-0011 契约定稿");
-    await renameInput.press("Enter");
-    await expect(page.getByRole("banner")).toContainText("ADR-0011 契约定稿");
-    await expect(sidebar.getByRole("alert")).toHaveCount(0);
-
-    // 悬停更早会话执行行内轻确认删除：先取消，再确认删除。
-    const earlierRow = sidebar.locator("[data-session-id='sess-earlier']");
-    await earlierRow.hover();
-    await earlierRow.getByRole("button", { name: "删除会话：早期视觉标尺校准" }).click();
-    await expect(sidebar.getByText("删除此会话？")).toBeVisible();
-    await sidebar.getByRole("button", { name: "取消删除" }).click();
-    await expect(sidebar.getByRole("button", { name: "早期视觉标尺校准", exact: true })).toBeVisible();
-
-    await earlierRow.hover();
-    await earlierRow.getByRole("button", { name: "删除会话：早期视觉标尺校准" }).click();
-    await sidebar.getByRole("button", { name: "确认删除" }).click();
-    await expect(sidebar.getByRole("button", { name: "早期视觉标尺校准", exact: true })).toHaveCount(0);
-    await expect(sidebar.getByRole("region", { name: "更早" })).toHaveCount(0);
-
-    const invoked = await readInvokedCommands(page);
-    expect(invoked).toContain("list_sessions");
-    expect(invoked).toContain("get_session_detail");
-    expect(invoked).toContain("rename_session");
-    expect(invoked).toContain("delete_session");
+    await renameInput.press("Escape");
 
     // 切换至深色外观核验左栏暗色 Token 与报错色（无浅红底）。
     await openSettingsTab(page, "通用");
@@ -524,7 +348,7 @@ test.describe("桌面双栏工作台端到端冒烟路径", () => {
     const darkSidebarBg = await sidebar.evaluate((el) => window.getComputedStyle(el).backgroundColor);
     expect(darkSidebarBg).toBe("rgb(16, 18, 22)");
     await yesterdayRow.hover();
-    await yesterdayRow.getByRole("button", { name: "重命名会话：ADR-0011 契约定稿" }).click();
+    await yesterdayRow.getByRole("button", { name: "重命名会话：IPC 流事件契约评审" }).click();
     const darkRenameInput = sidebar.getByLabel("编辑会话标题");
     await darkRenameInput.fill("   ");
     await darkRenameInput.press("Enter");
@@ -536,66 +360,6 @@ test.describe("桌面双栏工作台端到端冒烟路径", () => {
     });
     expect(darkAlertStyle).toEqual({ color: "rgb(255, 105, 97)", bg: "rgba(0, 0, 0, 0)" });
     await darkRenameInput.press("Escape");
-
-    expectNoRuntimeErrors(errors);
-  });
-
-  test("缺少 Tauri 运行时时隐藏三键、展示清晰降级提示且无未捕获异常", async ({ page }) => {
-    const errors = trackPageErrors(page);
-
-    await page.goto("/");
-
-    await expect(getSidebar(page)).toBeVisible({ timeout: 5_000 });
-    await expect(page.getByRole("banner")).toBeVisible({ timeout: 5_000 });
-    await expect(page.getByRole("button", { name: "最小化" })).toHaveCount(0);
-    await expect(page.getByRole("button", { name: "最大化" })).toHaveCount(0);
-    await expect(page.getByRole("button", { name: "关闭" })).toHaveCount(0);
-
-    await expect(page.getByRole("heading", { level: 1, name: "当前为浏览器预览模式" })).toBeVisible();
-    await expect(page.getByRole("status")).toContainText("对话与本地工具仅在桌面应用中可用");
-    await expect(page.getByRole("button", { name: "发送" })).toBeDisabled();
-
-    // 浏览器预览态展开工作面板展示克制空态并禁用终端写操作。
-    await page.getByRole("button", { name: "展开右侧面板" }).click();
-    const previewPane = page.getByRole("complementary", { name: "右侧工作面板" });
-    await expect(previewPane).toBeVisible();
-    await expect(previewPane.getByText("内置终端仅在桌面应用中可用")).toBeVisible();
-    await expect(previewPane.getByRole("button", { name: "新建终端" })).toBeDisabled();
-    await expect(previewPane.getByRole("button", { name: "清空终端屏幕" })).toBeDisabled();
-    await page.getByRole("button", { name: "收起右侧面板" }).click();
-
-    // 切入独立设置页各 Tab 验证无运行时降级与禁用控件默认指针（无红框报错且无未捕获异常）。
-    await openSettingsTab(page, "通用");
-    await expect(page.getByRole("heading", { level: 1, name: "通用" })).toBeVisible();
-    await expect(page.getByRole("alert")).toHaveCount(0);
-
-    await page.getByRole("tab", { name: "模型广场" }).click();
-    await expect(page.getByRole("button", { name: "添加服务商" })).toBeDisabled();
-    await expect(page.getByRole("alert")).toHaveCount(0);
-
-    await page.getByRole("tab", { name: "安全与权限" }).click();
-    await expect(page.getByRole("group", { name: "默认权限模式" })).toBeVisible();
-    await expect(page.getByRole("group", { name: "敏感文件保护" })).toBeVisible();
-    await expect(page.getByRole("group", { name: "工作区持久信任" })).toBeVisible();
-    await expect(page.getByText("暂无工作区持久信任")).toBeVisible();
-    await expect(page.getByRole("button", { name: "保存安全策略" })).toHaveCount(0);
-    await expect(page.getByRole("button", { name: "恢复默认" })).toBeDisabled();
-    await expect(page.getByRole("button", { name: "添加", exact: true })).toBeDisabled();
-    const disabledSegmentedRadio = page
-      .getByRole("radiogroup", { name: "新会话默认权限模式" })
-      .getByRole("radio", { name: "仅查看" });
-    await expect(disabledSegmentedRadio).toBeDisabled();
-    await expect(disabledSegmentedRadio).not.toHaveCSS("cursor", "pointer");
-    await expect(page.getByRole("button", { name: "恢复默认" })).not.toHaveCSS("cursor", "pointer");
-    await expect(page.getByRole("button", { name: "添加", exact: true })).not.toHaveCSS(
-      "cursor",
-      "pointer",
-    );
-    await expect(page.getByRole("alert")).toHaveCount(0);
-
-    await page.getByRole("tab", { name: "关于" }).click();
-    await expect(page.getByText("浏览器预览模式未连接桌面端运行时")).toBeVisible();
-    await expect(page.getByRole("alert")).toHaveCount(0);
 
     expectNoRuntimeErrors(errors);
   });

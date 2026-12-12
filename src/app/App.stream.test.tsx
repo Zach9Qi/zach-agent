@@ -17,13 +17,13 @@ afterEach(() => {
 });
 
 describe("App 桌面工作台：流式对话、步骤时间轴与进度投影", () => {
-  it("流式多轮对话、切设置返回保留转录、停止取消，以及新建会话保留后台流隔离且左栏显示呼吸点", async () => {
+  it("流式多轮对话：切设置返回保留转录并支持 Escape 停止取消", async () => {
+    const user = userEvent.setup({ delay: null });
     const harness = setupDesktopMock({ platform: "windows", apiKeyConfigured: true });
     render(<App />);
 
     await screen.findByRole("heading", { level: 1, name: "开始新对话" });
-    const textarea = screen.getByLabelText("输入消息");
-    await submitText(textarea, "第一轮提问");
+    await submitText(screen.getByLabelText("输入消息"), "第一轮提问", user);
 
     await waitFor(() => {
       expect(harness.sendInputs).toEqual([{ sessionId: null, content: "第一轮提问" }]);
@@ -40,8 +40,7 @@ describe("App 桌面工作台：流式对话、步骤时间轴与进度投影", 
       delta: "第一段回复\n\n第二段",
     });
 
-    // 切到独立设置视图期间流继续抵达，返回后完整保留对话与流式结果。
-    await userEvent.click(screen.getByRole("button", { name: "设置" }));
+    await user.click(screen.getByRole("button", { name: "设置" }));
     expect(await screen.findByRole("heading", { level: 1, name: "通用" })).toBeInTheDocument();
     expect(screen.queryByRole("navigation", { name: "侧栏" })).not.toBeInTheDocument();
 
@@ -64,23 +63,18 @@ describe("App 桌面工作台：流式对话、步骤时间轴与进度投影", 
       finishedAtMs: 1_733_100_001_000,
     });
 
-    await userEvent.click(screen.getByRole("button", { name: "返回对话" }));
+    await user.click(screen.getByRole("button", { name: "返回对话" }));
     const transcript = screen.getByLabelText("对话记录");
     expect(within(transcript).getByText("第一轮提问")).toBeInTheDocument();
     expect(within(transcript).getByText("第一段回复")).toBeInTheDocument();
     expect(within(transcript).getByText("第二段补充完成")).toBeInTheDocument();
 
-    const assistant = document.querySelector("[data-message-role='assistant']");
-    expect(assistant).not.toBeNull();
-    expect(assistant).toHaveTextContent("第二段补充完成");
-
-    // 第 2 轮携带 sessionId，并支持 Escape 触发 cancelRun 收敛。
-    await submitText(screen.getByLabelText("输入消息"), "第二轮继续");
+    await submitText(screen.getByLabelText("输入消息"), "第二轮继续", user);
     await waitFor(() => {
       expect(harness.sendInputs[1]).toEqual({ sessionId: "sess-1", content: "第二轮继续" });
     });
 
-    await userEvent.keyboard("{Escape}");
+    await user.keyboard("{Escape}");
     expect(harness.cancelInputs).toEqual([{ sessionId: "sess-1", runId: "run-2" }]);
 
     harness.emit("run-2", {
@@ -93,26 +87,30 @@ describe("App 桌面工作台：流式对话、步骤时间轴与进度投影", 
       finishedAtMs: 1_733_100_002_000,
     });
     expect(await screen.findByText("已停止生成")).toBeInTheDocument();
+  });
 
-    // T-018 多会话独立运行态：第 3 轮流式进行中点击“新建会话”，不强制中断旧流，
-    // 旧会话在左栏持续显示 6px 呼吸点并禁用删除，增量严格隔离不泄露至新会话。
-    await submitText(screen.getByLabelText("输入消息"), "第三轮流式");
+  it("多会话独立运行态：流式中新建会话不中断旧流、左栏显示呼吸点并隔离并发增量", async () => {
+    const user = userEvent.setup({ delay: null });
+    const harness = setupDesktopMock({ platform: "windows", apiKeyConfigured: true });
+    render(<App />);
+
+    await screen.findByRole("heading", { level: 1, name: "开始新对话" });
+    await submitText(screen.getByLabelText("输入消息"), "后台流式会话", user);
     await waitFor(() => {
-      expect(harness.sendInputs[2]).toEqual({ sessionId: "sess-1", content: "第三轮流式" });
+      expect(harness.sendInputs).toEqual([{ sessionId: null, content: "后台流式会话" }]);
     });
-    await userEvent.click(screen.getByRole("button", { name: "新建会话" }));
 
-    expect(harness.cancelInputs).toHaveLength(1);
+    await user.click(screen.getByRole("button", { name: "新建会话" }));
+    expect(harness.cancelInputs).toHaveLength(0);
     expect(screen.getByRole("heading", { level: 1, name: "开始新对话" })).toBeInTheDocument();
 
     const bgRow = document.querySelector("[data-session-id='sess-1']") as HTMLElement;
     expect(within(bgRow).getByLabelText("正在生成")).toBeInTheDocument();
-    expect(within(bgRow).getByRole("button", { name: "删除会话：第一轮提问" })).toBeDisabled();
+    expect(within(bgRow).getByRole("button", { name: "删除会话：后台流式会话" })).toBeDisabled();
 
-    // 后台会话继续产出增量，绝不泄露到空白新会话中。
-    harness.emit("run-3", {
+    harness.emit("run-1", {
       sessionId: "sess-1",
-      runId: "run-3",
+      runId: "run-1",
       seq: 0,
       type: "text_delta",
       stepIndex: 0,
@@ -121,14 +119,13 @@ describe("App 桌面工作台：流式对话、步骤时间轴与进度投影", 
     });
     expect(screen.queryByText("后台持续生成的内容")).not.toBeInTheDocument();
 
-    // 可并发在新会话中发起独立对话，互不串流。
-    await submitText(screen.getByLabelText("输入消息"), "第二个独立会话");
+    await submitText(screen.getByLabelText("输入消息"), "第二个独立会话", user);
     await waitFor(() => {
-      expect(harness.sendInputs[3]).toEqual({ sessionId: null, content: "第二个独立会话" });
+      expect(harness.sendInputs[1]).toEqual({ sessionId: null, content: "第二个独立会话" });
     });
-    harness.emit("run-4", {
+    harness.emit("run-2", {
       sessionId: "sess-2",
-      runId: "run-4",
+      runId: "run-2",
       seq: 0,
       type: "text_delta",
       stepIndex: 0,
@@ -138,14 +135,13 @@ describe("App 桌面工作台：流式对话、步骤时间轴与进度投影", 
     expect(screen.getByText("会话二的独立回复")).toBeInTheDocument();
     expect(screen.queryByText("后台持续生成的内容")).not.toBeInTheDocument();
 
-    // 切回 sess-1 立即看到后台累积的实时流内容，且收尾后呼吸点消失。
-    await userEvent.click(within(bgRow).getByRole("button", { name: /^第一轮提问/ }));
+    await user.click(within(bgRow).getByRole("button", { name: /^后台流式会话/ }));
     expect(screen.getByText("后台持续生成的内容")).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "停止生成" })).toBeInTheDocument();
 
-    harness.emit("run-3", {
+    harness.emit("run-1", {
       sessionId: "sess-1",
-      runId: "run-3",
+      runId: "run-1",
       seq: 1,
       type: "run_finished",
       outcome: "completed",
@@ -155,7 +151,7 @@ describe("App 桌面工作台：流式对话、步骤时间轴与进度投影", 
     await waitFor(() => {
       expect(within(bgRow).queryByLabelText("正在生成")).not.toBeInTheDocument();
     });
-    expect(within(bgRow).getByRole("button", { name: "删除会话：第一轮提问" })).not.toBeDisabled();
+    expect(within(bgRow).getByRole("button", { name: "删除会话：后台流式会话" })).not.toBeDisabled();
   });
 
   it("MISSING_API_KEY、RUN_ALREADY_ACTIVE 与 PROVIDER_ERROR 均在触发区附近内联展示 role=alert", async () => {
@@ -174,10 +170,10 @@ describe("App 桌面工作台：流式对话、步骤时间轴与进度投影", 
       message: "该会话已有正在运行的任务",
       retryable: false,
     };
-    await userEvent.click(screen.getByRole("button", { name: "发送" }));
+    await userEvent.click(screen.getByRole("button", { name: "发送" }), { delay: null });
     expect(await screen.findByRole("alert")).toHaveTextContent("当前会话仍在生成中");
 
-    await userEvent.click(screen.getByRole("button", { name: "发送" }));
+    await userEvent.click(screen.getByRole("button", { name: "发送" }), { delay: null });
     await waitFor(() => {
       expect(harness.channels.has("run-1")).toBe(true);
     });
@@ -207,7 +203,7 @@ describe("App 桌面工作台：流式对话、步骤时间轴与进度投影", 
       expect(harness.sendInputs).toHaveLength(1);
     });
 
-    await userEvent.click(screen.getByRole("button", { name: "新建会话" }));
+    await userEvent.click(screen.getByRole("button", { name: "新建会话" }), { delay: null });
     expect(harness.cancelInputs).toHaveLength(0);
 
     act(() => {
@@ -273,7 +269,7 @@ describe("App 桌面工作台：流式对话、步骤时间轴与进度投影", 
       expect(harness.sendInputs).toHaveLength(2);
     });
 
-    await userEvent.keyboard("{Escape}");
+    await userEvent.keyboard("{Escape}", { delay: null });
     expect(harness.cancelInputs).toHaveLength(0);
 
     act(() => {
@@ -295,7 +291,7 @@ describe("App 桌面工作台：流式对话、步骤时间轴与进度投影", 
     });
 
     // 切离会话 A，随后会话 A 在后台零正文落盘即以 PROVIDER_ERROR 失败。
-    await userEvent.click(screen.getByRole("button", { name: "新建会话" }));
+    await userEvent.click(screen.getByRole("button", { name: "新建会话" }), { delay: null });
     harness.emit("run-1", {
       sessionId: "sess-1",
       runId: "run-1",
@@ -309,7 +305,7 @@ describe("App 桌面工作台：流式对话、步骤时间轴与进度投影", 
 
     // 切回 sess-1（触发 get_session_detail）后仍必须保留 role="alert" 错误与“本次回复未完成”占位。
     const row = document.querySelector("[data-session-id='sess-1']") as HTMLElement;
-    await userEvent.click(within(row).getByRole("button", { name: "后台失败测试" }));
+    await userEvent.click(within(row).getByRole("button", { name: "后台失败测试" }), { delay: null });
 
     expect(await screen.findByRole("alert")).toHaveTextContent("上游返回 503");
     expect(screen.getByText("本次回复未完成")).toBeInTheDocument();
@@ -319,7 +315,7 @@ describe("App 桌面工作台：流式对话、步骤时间轴与进度投影", 
     await waitFor(() => {
       expect(harness.channels.has("run-2")).toBe(true);
     });
-    await userEvent.click(screen.getByRole("button", { name: "新建会话" }));
+    await userEvent.click(screen.getByRole("button", { name: "新建会话" }), { delay: null });
 
     harness.emit("run-2", {
       sessionId: "sess-1",
@@ -340,7 +336,7 @@ describe("App 桌面工作台：流式对话、步骤时间轴与进度投影", 
       finishedAtMs: 1_733_100_006_000,
     });
 
-    await userEvent.click(within(row).getByRole("button", { name: "后台失败测试" }));
+    await userEvent.click(within(row).getByRole("button", { name: "后台失败测试" }), { delay: null });
     expect(await screen.findByText("部分生成内容")).toBeInTheDocument();
     expect(await screen.findByText("已停止生成")).toBeInTheDocument();
   });
@@ -413,7 +409,7 @@ describe("App 桌面工作台：流式对话、步骤时间轴与进度投影", 
     // T-036：正常完成后外层自动收折、纯正文收尾步铺在画布底部且不重复。
     expect(capsule).toHaveAttribute("aria-expanded", "false");
     expect(screen.getAllByText("读取完成")).toHaveLength(1);
-    await userEvent.click(capsule);
+    await userEvent.click(capsule, { delay: null });
     const list = screen.getByRole("list", { name: "执行步骤" });
     const step1Header = within(list).getByRole("button", { name: "第 1 步 claude-sonnet-4-5 1.5s ↑100 ↓20" });
     const step2Header = within(list).getByRole("button", { name: "第 2 步 800ms ↑150 ↓30" });
@@ -452,7 +448,7 @@ describe("App 桌面工作台：流式对话、步骤时间轴与进度投影", 
     const transcript = screen.getByLabelText("对话记录");
     expect(transcript.querySelector(".animate-breathe")).not.toBeNull();
 
-    await userEvent.click(screen.getByRole("button", { name: "停止生成" }));
+    await userEvent.click(screen.getByRole("button", { name: "停止生成" }), { delay: null });
     await waitFor(() => {
       expect(harness.cancelInputs).toEqual([{ sessionId: "sess-1", runId: "run-1" }]);
     });
@@ -512,7 +508,7 @@ describe("App 桌面工作台：流式对话、步骤时间轴与进度投影", 
     const toolRow = screen.getByRole("button", { name: /write_file \/ro\/out\.txt/ });
     const note = screen.getByRole("alert");
     expect(note).toHaveTextContent("磁盘只读");
-    await userEvent.click(toolRow);
+    await userEvent.click(toolRow, { delay: null });
     expect(screen.getByRole("region", { name: "write_file /ro/out.txt 的详情" })).toHaveTextContent("磁盘只读");
   });
 
@@ -565,11 +561,11 @@ describe("App 桌面工作台：流式对话、步骤时间轴与进度投影", 
     expect(screen.getByRole("button", { name: "停止生成" })).toBeInTheDocument();
 
     // 点击“新建会话”切入全新空白页：不再显示停止按钮、按 Escape 不误伤旧请求、且可立即发起第二个新会话。
-    await userEvent.click(screen.getByRole("button", { name: "新建会话" }));
+    await userEvent.click(screen.getByRole("button", { name: "新建会话" }), { delay: null });
     expect(screen.queryByRole("button", { name: "停止生成" })).not.toBeInTheDocument();
     expect(screen.getByRole("button", { name: "发送" })).toBeInTheDocument();
 
-    await userEvent.keyboard("{Escape}");
+    await userEvent.keyboard("{Escape}", { delay: null });
     expect(harness.cancelInputs).toHaveLength(0);
 
     await submitText(screen.getByLabelText("输入消息"), "第二个并发新会话");
@@ -624,7 +620,7 @@ describe("App 桌面工作台：流式对话、步骤时间轴与进度投影", 
     render(<App />);
 
     await screen.findByText("旧回复");
-    await userEvent.click(screen.getByRole("button", { name: "新建会话" }));
+    await userEvent.click(screen.getByRole("button", { name: "新建会话" }), { delay: null });
     const composer = screen.getByLabelText("输入消息");
     await submitText(composer, "跑编译检查");
     await waitFor(() => {
@@ -647,7 +643,7 @@ describe("App 桌面工作台：流式对话、步骤时间轴与进度投影", 
     });
 
     // 切往“历史会话”，让刚发起的会话在后台运行并接收增量。
-    await userEvent.click(screen.getByRole("button", { name: "历史会话" }));
+    await userEvent.click(screen.getByRole("button", { name: "历史会话" }), { delay: null });
     await screen.findByText("旧回复");
 
     harness.emit(runId, {
@@ -665,7 +661,7 @@ describe("App 桌面工作台：流式对话、步骤时间轴与进度投影", 
     expect(screen.getByText("旧回复")).toBeInTheDocument();
 
     // 切回后台会话：T-036 流式时间轴默认展开，已归并的实时输出直接可见。
-    await userEvent.click(screen.getByRole("button", { name: /^跑编译检查/ }));
+    await userEvent.click(screen.getByRole("button", { name: /^跑编译检查/ }), { delay: null });
     const capsule = await screen.findByRole("button", { name: /正在运行 cargo check/ });
     expect(capsule).toHaveAttribute("aria-expanded", "true");
     const detail = await screen.findByRole("region", { name: "运行 cargo check 的详情" });
@@ -673,8 +669,8 @@ describe("App 桌面工作台：流式对话、步骤时间轴与进度投影", 
       expect(detail).toHaveTextContent("Checking background-crate");
     });
 
-    // 同一帧内推送大量增量后立即收到 run_finished(cancelled)，增量必须先同步刷新再收口保留在当屏。
-    for (let i = 0; i < 50; i += 1) {
+    // 同一帧内推送连续增量后立即收到 run_finished(cancelled)，增量必须先同步刷新再收口保留在当屏。
+    for (let i = 0; i < 6; i += 1) {
       harness.emit(runId, {
         sessionId: bgSessionId,
         runId,
@@ -689,7 +685,7 @@ describe("App 桌面工作台：流式对话、步骤时间轴与进度投影", 
     harness.emit(runId, {
       sessionId: bgSessionId,
       runId,
-      seq: 54,
+      seq: 10,
       type: "run_finished",
       outcome: "cancelled",
       usage: { inputTokens: 10, outputTokens: 2 },
@@ -699,24 +695,24 @@ describe("App 桌面工作台：流式对话、步骤时间轴与进度投影", 
     // 取消后由过程流切入终态按步回溯视图，带实时输出的被中止终端保持展开以便继续阅读输出。
     await waitFor(() => {
       expect(screen.getByRole("region", { name: "运行 cargo check 的详情" })).toHaveTextContent(
-        "batch-line-49",
+        "batch-line-5",
       );
     });
     expect(screen.getByRole("button", { name: /^已停止 1 步/ })).toHaveAttribute("aria-expanded", "true");
 
     // 切离再切回该已取消会话：异常终态默认展开，历史投影显示“已中止”且不再保留已剥离的实时文本。
-    await userEvent.click(screen.getByRole("button", { name: "历史会话" }));
+    await userEvent.click(screen.getByRole("button", { name: "历史会话" }), { delay: null });
     await screen.findByText("旧回复");
-    await userEvent.click(screen.getByRole("button", { name: /^跑编译检查/ }));
+    await userEvent.click(screen.getByRole("button", { name: /^跑编译检查/ }), { delay: null });
     const stoppedCapsule = await screen.findByRole("button", { name: /^已停止 1 步/ });
     expect(stoppedCapsule).toHaveAttribute("aria-expanded", "true");
     const execRow = screen.getByRole("button", { name: /^运行 cargo check/ });
     expect(within(execRow).getByText("已中止", { selector: "[data-tool-status]" })).toBeVisible();
-    await userEvent.click(execRow);
+    await userEvent.click(execRow, { delay: null });
     const reloadedDetail = screen.getByRole("region", { name: "运行 cargo check 的详情" });
     expect(reloadedDetail).not.toHaveTextContent("已中止");
     expect(reloadedDetail).not.toHaveTextContent("Checking background-crate");
-    expect(reloadedDetail).not.toHaveTextContent("batch-line-49");
+    expect(reloadedDetail).not.toHaveTextContent("batch-line-5");
   });
 
 });

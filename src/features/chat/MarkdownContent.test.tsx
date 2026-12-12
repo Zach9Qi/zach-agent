@@ -93,7 +93,7 @@ describe("MarkdownContent 渲染", () => {
       expect(box).not.toHaveAttribute("tabindex");
     }
 
-    await userEvent.click(boxes[0] as HTMLElement);
+    await userEvent.setup({ delay: null }).click(boxes[0] as HTMLElement);
     expect(boxes[0]).toHaveAttribute("aria-checked", "false");
     expect(boxes[0]?.closest("li")).toHaveTextContent("未完成项");
   });
@@ -184,7 +184,7 @@ describe("MarkdownContent 渲染", () => {
     expect(container.querySelector("img")).toBeNull();
     const link = screen.getByRole("link", { name: "[图片] 架构图" });
     expect(link).toHaveAttribute("href", "https://example.com/a.png");
-    await userEvent.click(link);
+    await userEvent.setup({ delay: null }).click(link);
     expect(openExternalUrl).toHaveBeenCalledTimes(1);
     expect(openExternalUrl).toHaveBeenCalledWith("https://example.com/a.png");
   });
@@ -331,7 +331,7 @@ describe("MarkdownContent 链接", () => {
   it("openExternalUrl 返回失败时显示“无法打开链接”提示", async () => {
     openExternalUrl.mockResolvedValue({ ok: false, message: "无法打开链接" });
     render(<MarkdownContent content="[文档](https://example.com/x)" />);
-    await userEvent.click(screen.getByRole("link", { name: "文档" }));
+    await userEvent.setup({ delay: null }).click(screen.getByRole("link", { name: "文档" }));
     expect(await screen.findByRole("alert")).toHaveTextContent("无法打开链接");
   });
 });

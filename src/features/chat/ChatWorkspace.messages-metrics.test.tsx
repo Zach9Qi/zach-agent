@@ -147,7 +147,7 @@ describe("ChatWorkspace 消息时间戳、复制、回退与会话统计信息�
   });
 
   it("用户消息回退按钮覆盖流式、非桌面、未落盘与繁忙禁用态，就绪态触发回退回调", async () => {
-    const user = userEvent.setup();
+    const user = userEvent.setup({ delay: null });
     const onRequestRewind = vi.fn();
     const committedMsg: ChatMessage = {
       id: "s1:msg:0",

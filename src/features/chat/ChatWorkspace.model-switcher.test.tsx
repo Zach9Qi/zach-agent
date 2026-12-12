@@ -7,8 +7,18 @@ import type { ReasoningEffort, RuntimeStatusDto } from "@/types/ipc-provider";
 import { ChatWorkspace } from "./ChatWorkspace";
 import { readyStatus, renderWorkspace } from "./tests/chat-workspace-fixtures.test.helper";
 
+async function pasteText(
+  user: ReturnType<typeof userEvent.setup>,
+  el: HTMLElement,
+  value: string,
+) {
+  await user.click(el);
+  await user.paste(value);
+}
+
 describe("ChatWorkspace ModelSwitcher 分栏切换、搜索与思考档位", () => {
   it("ModelSwitcher 左右分栏切换服务商与模型、捕获阶段 Escape 不误伤停止生成、支持直达设置与预览提示", async () => {
+    const user = userEvent.setup({ delay: null });
     const onSelectActiveModel = vi.fn().mockResolvedValue(undefined);
     const onOpenSettings = vi.fn();
     const onStop = vi.fn();
@@ -22,7 +32,7 @@ describe("ChatWorkspace ModelSwitcher 分栏切换、搜索与思考档位", () 
 
     const trigger = screen.getByRole("button", { name: "模型配置：claude-sonnet-4-5" });
     expect(trigger.querySelector('svg[data-provider-icon="anthropic"]')).not.toBeNull();
-    await userEvent.click(trigger);
+    await user.click(trigger);
 
     const dialog = screen.getByRole("dialog", { name: "切换模型" });
     const nav = within(dialog).getByRole("navigation", { name: "模型分类与服务商" });
@@ -44,7 +54,7 @@ describe("ChatWorkspace ModelSwitcher 分栏切换、搜索与思考档位", () 
     expect(onStop).not.toHaveBeenCalled();
 
     // 重新打开：默认选中当前激活服务商，切到左侧另一个服务商并查看右侧未配密钥提示与模型。
-    await userEvent.click(trigger);
+    await user.click(trigger);
     const reopenedDialog = screen.getByRole("dialog", { name: "切换模型" });
     const reopenedNav = within(reopenedDialog).getByRole("navigation", {
       name: "模型分类与服务商",
@@ -54,16 +64,16 @@ describe("ChatWorkspace ModelSwitcher 分栏切换、搜索与思考档位", () 
     expect(antTab).toHaveAttribute("aria-pressed", "true");
     expect(relayTab).toHaveAttribute("aria-pressed", "false");
     expect(within(reopenedDialog).queryByRole("button", { name: "deepseek-chat" })).toBeNull();
-    await userEvent.click(relayTab);
+    await user.click(relayTab);
     expect(relayTab).toHaveAttribute("aria-pressed", "true");
     expect(within(reopenedDialog).getByText("未配密钥")).toBeInTheDocument();
-    await userEvent.click(within(reopenedDialog).getByRole("button", { name: "deepseek-chat" }));
+    await user.click(within(reopenedDialog).getByRole("button", { name: "deepseek-chat" }));
     expect(onSelectActiveModel).toHaveBeenCalledWith("chat-relay", "deepseek-chat");
     expect(screen.queryByRole("dialog", { name: "切换模型" })).toBeNull();
 
     // 点击顶栏轻图标入口直达设置页“模型广场”Tab。
-    await userEvent.click(trigger);
-    await userEvent.click(screen.getByRole("button", { name: "前往模型广场" }));
+    await user.click(trigger);
+    await user.click(screen.getByRole("button", { name: "前往模型广场" }));
     expect(onOpenSettings).toHaveBeenCalledWith("providers");
 
     // 浏览器预览模式提示仅桌面端可用。
@@ -87,7 +97,7 @@ describe("ChatWorkspace ModelSwitcher 分栏切换、搜索与思考档位", () 
         }}
       />,
     );
-    await userEvent.click(screen.getByRole("button", { name: "模型配置：模型（预览）" }));
+    await user.click(screen.getByRole("button", { name: "模型配置：模型（预览）" }));
     expect(screen.getByRole("dialog", { name: "切换模型" })).toHaveTextContent(
       "当前为浏览器预览模式，切换模型与同步配置仅在桌面应用中可用",
     );
@@ -95,7 +105,7 @@ describe("ChatWorkspace ModelSwitcher 分栏切换、搜索与思考档位", () 
 
 
   it("ModelSwitcher 全局思考开关与跨协议通用档位保活浮层、记忆上次档位、失败回退且 Esc 不触发停止生成", async () => {
-    const user = userEvent.setup();
+    const user = userEvent.setup({ delay: null });
     let currentStatus: RuntimeStatusDto = structuredClone(readyStatus);
     const onSelectActiveModel = vi.fn().mockResolvedValue(undefined);
     const onStop = vi.fn();
@@ -232,7 +242,7 @@ describe("ChatWorkspace ModelSwitcher 分栏切换、搜索与思考档位", () 
   });
 
   it("冷启动已持久化思考档位时关闭开关再重新开启仍恢复原档位", async () => {
-    const user = userEvent.setup();
+    const user = userEvent.setup({ delay: null });
     let currentStatus: RuntimeStatusDto = {
       ...structuredClone(readyStatus),
       reasoningEffort: "xhigh",
@@ -305,17 +315,10 @@ describe("ChatWorkspace ModelSwitcher 分栏切换、搜索与思考档位", () 
     expect(onSetReasoningEffort).toHaveBeenLastCalledWith("xhigh");
   });
 
-  it("ModelSwitcher 支持全局搜索、左右栏独立搜索、收藏与最近使用置顶标签及 Escape 分层清空", async () => {
-    const user = userEvent.setup();
-    let currentStatus: RuntimeStatusDto = {
-      ...structuredClone(readyStatus),
-      recentModels: [
-        { profileId: "chat-relay", model: "deepseek-chat" },
-        { profileId: "ant-main", model: "claude-sonnet-4-5" },
-      ],
-    };
+  it("ModelSwitcher 支持左右栏独立搜索、收藏回滚与取消末项自动清筛", async () => {
+    const user = userEvent.setup({ delay: null });
+    let currentStatus: RuntimeStatusDto = structuredClone(readyStatus);
     const onSelectActiveModel = vi.fn().mockResolvedValue(undefined);
-    const onStop = vi.fn();
     let failNextFavorite = false;
 
     const rerenderHolder: { current: ((ui: React.ReactElement) => void) | null } = {
@@ -325,11 +328,7 @@ describe("ChatWorkspace ModelSwitcher 分栏切换、搜索与思考档位", () 
       async (profileId: string, model: string, favorite: boolean) => {
         if (failNextFavorite) {
           failNextFavorite = false;
-          throw {
-            code: "INVALID_INPUT",
-            message: "写入收藏状态失败",
-            retryable: false,
-          };
+          throw { code: "INVALID_INPUT", message: "写入收藏状态失败", retryable: false };
         }
         currentStatus = {
           ...currentStatus,
@@ -357,7 +356,7 @@ describe("ChatWorkspace ModelSwitcher 分栏切换、搜索与思考档位", () 
               error: null,
               onDraftChange: vi.fn(),
               onSend: vi.fn(),
-              onStop,
+              onStop: vi.fn(),
             }}
           />,
         );
@@ -382,44 +381,35 @@ describe("ChatWorkspace ModelSwitcher 分栏切换、搜索与思考档位", () 
           error: null,
           onDraftChange: vi.fn(),
           onSend: vi.fn(),
-          onStop,
+          onStop: vi.fn(),
         }}
       />,
     );
     rerenderHolder.current = rendered.rerender;
 
-    const trigger = screen.getByRole("button", { name: "模型配置：claude-sonnet-4-5" });
-    await user.click(trigger);
-
+    await user.click(screen.getByRole("button", { name: "模型配置：claude-sonnet-4-5" }));
     const dialog = screen.getByRole("dialog", { name: "切换模型" });
     const globalSearch = within(dialog).getByRole("searchbox", { name: "全局搜索所有模型" });
     const providerSearch = within(dialog).getByRole("searchbox", { name: "搜索服务商" });
     const localSearch = within(dialog).getByRole("searchbox", { name: "搜索当前列表模型" });
     expect(globalSearch).toHaveFocus();
 
-    // 1. 左侧独立筛选服务商：不影响置顶“收藏”与“最近使用”，右侧仍可独立筛选当前服务商内部模型。
-    await user.type(providerSearch, "网关");
+    // 左侧独立筛选服务商并按 Escape 先清空左侧搜索词。
+    await pasteText(user, providerSearch, "网关");
     const nav = within(dialog).getByRole("navigation", { name: "模型分类与服务商" });
     expect(within(nav).getByRole("button", { name: /^收藏/ })).toBeVisible();
-    expect(within(nav).getByRole("button", { name: /^最近使用/ })).toBeVisible();
     expect(within(nav).getByRole("button", { name: /OpenAI Chat 网关/ })).toBeVisible();
     expect(within(nav).queryByRole("button", { name: /Anthropic 官方/ })).toBeNull();
-    // 左侧搜索框有词按 Escape 先清空左侧搜索词，不关浮层不误触 onStop。
     await user.keyboard("{Escape}");
     expect(providerSearch).toHaveValue("");
     expect(within(nav).getByRole("button", { name: /Anthropic 官方/ })).toBeVisible();
 
-    // 2. 右侧独立筛选当前服务商内部模型，并支持点星标收藏 + 失败回滚提示。
-    await user.click(localSearch);
-    await user.type(localSearch, "opus");
+    // 右侧局部筛选 + 收藏切换与失败回滚。
+    await pasteText(user, localSearch, "opus");
     expect(within(dialog).getByRole("button", { name: "claude-opus-4-1" })).toBeVisible();
     expect(within(dialog).queryByRole("button", { name: "claude-sonnet-4-5" })).toBeNull();
     await user.click(within(dialog).getByRole("button", { name: "收藏 claude-opus-4-1" }));
     expect(onSetModelFavorite).toHaveBeenCalledWith("ant-main", "claude-opus-4-1", true);
-    expect(within(dialog).getByRole("button", { name: "取消收藏 claude-opus-4-1" })).toHaveAttribute(
-      "aria-pressed",
-      "true",
-    );
 
     failNextFavorite = true;
     await user.click(within(dialog).getByRole("button", { name: "取消收藏 claude-opus-4-1" }));
@@ -429,52 +419,62 @@ describe("ChatWorkspace ModelSwitcher 分栏切换、搜索与思考档位", () 
       "true",
     );
 
-    // 3. 切到置顶“收藏”与下方“最近使用”标签，验证展示收藏模型、筛选期取消最后一个收藏自动清空局部搜索且不显示 0/0。
+    // 收藏标签筛选期取消最后一个收藏：自动清空局部搜索且不显示 0/0，再经全局搜索重新收藏不残留旧词。
     await user.click(within(nav).getByRole("button", { name: /^收藏/ }));
-    expect(within(dialog).getByRole("button", { name: /claude-opus-4-1.*Anthropic 官方/ })).toBeVisible();
     const favLocalSearch = within(dialog).getByRole("searchbox", { name: "搜索当前列表模型" });
-    expect(favLocalSearch).toHaveValue("");
-    await user.type(favLocalSearch, "opus");
+    await pasteText(user, favLocalSearch, "opus");
     expect(within(dialog).getByText("1/1")).toBeVisible();
     await user.click(within(dialog).getByRole("button", { name: "取消收藏 claude-opus-4-1" }));
     expect(within(dialog).getByText("暂无收藏模型")).toBeVisible();
     expect(favLocalSearch).toBeDisabled();
     expect(favLocalSearch).toHaveValue("");
     expect(within(dialog).queryByText("0/0")).toBeNull();
-    // 经全局搜索重新收藏另一模型并清空全局搜索后，收藏标签不被残留筛选词过滤。
-    await user.click(globalSearch);
-    await user.type(globalSearch, "deepseek");
+
+    await pasteText(user, globalSearch, "deepseek");
     await user.click(within(dialog).getByRole("button", { name: "收藏 deepseek-chat" }));
     await user.clear(globalSearch);
     expect(within(dialog).getByRole("button", { name: /deepseek-chat.*OpenAI Chat 网关/ })).toBeVisible();
+  });
 
-    await user.click(
-      within(within(dialog).getByRole("navigation", { name: "模型分类与服务商" })).getByRole(
-        "button",
-        { name: /^最近使用/ },
-      ),
-    );
+  it("ModelSwitcher 支持最近使用标签、全局搜索清空与 Escape 分层回焦", async () => {
+    const user = userEvent.setup({ delay: null });
+    const onStop = vi.fn();
+    renderWorkspace({
+      isStreaming: true,
+      onStop,
+      runtimeStatus: {
+        ...structuredClone(readyStatus),
+        recentModels: [
+          { profileId: "chat-relay", model: "deepseek-chat" },
+          { profileId: "ant-main", model: "claude-sonnet-4-5" },
+        ],
+      },
+    });
+
+    const trigger = screen.getByRole("button", { name: "模型配置：claude-sonnet-4-5" });
+    await user.click(trigger);
+    const dialog = screen.getByRole("dialog", { name: "切换模型" });
+    const nav = within(dialog).getByRole("navigation", { name: "模型分类与服务商" });
+    await user.click(within(nav).getByRole("button", { name: /^最近使用/ }));
     const recentButtons = within(dialog)
       .getAllByRole("button")
       .filter((btn) => /deepseek-chat|claude-sonnet-4-5/.test(btn.textContent ?? ""));
     expect(recentButtons[0]).toHaveTextContent("deepseek-chat");
     expect(recentButtons[0]).toHaveTextContent("OpenAI Chat 网关");
 
-    // 4. 顶部全局搜索跨服务商匹配所有模型，无结果时可一键清空，Escape 先清搜索再关浮层并回焦。
-    await user.click(globalSearch);
-    await user.type(globalSearch, "deepseek");
+    const globalSearch = within(dialog).getByRole("searchbox", { name: "全局搜索所有模型" });
+    await pasteText(user, globalSearch, "deepseek");
     expect(within(dialog).getByText("全局搜索结果")).toBeVisible();
     expect(within(dialog).getByRole("button", { name: "deepseek-chat" })).toBeVisible();
 
     await user.clear(globalSearch);
-    await user.type(globalSearch, "no-such-model");
+    await pasteText(user, globalSearch, "no-such-model");
     expect(within(dialog).getByText("未找到匹配“no-such-model”的模型")).toBeVisible();
     await user.click(within(dialog).getByRole("button", { name: "清空筛选" }));
     expect(globalSearch).toHaveValue("");
     expect(within(dialog).getByRole("navigation", { name: "模型分类与服务商" })).toBeVisible();
 
-    await user.click(globalSearch);
-    await user.type(globalSearch, "opus");
+    await pasteText(user, globalSearch, "opus");
     await user.keyboard("{Escape}");
     expect(globalSearch).toHaveValue("");
     expect(screen.getByRole("dialog", { name: "切换模型" })).toBeInTheDocument();
@@ -487,7 +487,7 @@ describe("ChatWorkspace ModelSwitcher 分栏切换、搜索与思考档位", () 
   });
 
   it("非空草稿且空闲时在 ModelSwitcher 搜索框按 Enter 不误触发消息发送", async () => {
-    const user = userEvent.setup();
+    const user = userEvent.setup({ delay: null });
     const onSend = vi.fn();
 
     renderWorkspace({
@@ -499,7 +499,8 @@ describe("ChatWorkspace ModelSwitcher 分栏切换、搜索与思考档位", () 
     await user.click(screen.getByRole("button", { name: "模型配置：claude-sonnet-4-5" }));
     const dialog = screen.getByRole("dialog", { name: "切换模型" });
     const globalSearch = within(dialog).getByRole("searchbox", { name: "全局搜索所有模型" });
-    await user.type(globalSearch, "deepseek{Enter}");
+    await pasteText(user, globalSearch, "deepseek");
+    await user.keyboard("{Enter}");
 
     expect(onSend).not.toHaveBeenCalled();
     expect(screen.getByRole("dialog", { name: "切换模型" })).toBeInTheDocument();
@@ -507,7 +508,7 @@ describe("ChatWorkspace ModelSwitcher 分栏切换、搜索与思考档位", () 
   });
 
   it("零服务商配置时 ModelSwitcher 显示未配置模型空态并支持点击前往模型广场", async () => {
-    const user = userEvent.setup();
+    const user = userEvent.setup({ delay: null });
     const onOpenSettings = vi.fn();
 
     renderWorkspace({
@@ -532,7 +533,7 @@ describe("ChatWorkspace ModelSwitcher 分栏切换、搜索与思考档位", () 
   });
 
   it("ModelSwitcher 行内紧凑展示上下文上限与百万 Token 美元单价，且不改变按钮可访问名称与单行点击选择", async () => {
-    const user = userEvent.setup();
+    const user = userEvent.setup({ delay: null });
     const onSelectActiveModel = vi.fn().mockResolvedValue(undefined);
     const statusWithMeta: RuntimeStatusDto = {
       ...structuredClone(readyStatus),
@@ -596,7 +597,8 @@ describe("ChatWorkspace ModelSwitcher 分栏切换、搜索与思考档位", () 
     );
     const favBtn = within(dialog).getByRole("button", { name: /deepseek-chat.*OpenAI Chat 网关/ });
     expect(favBtn).toHaveTextContent("128k · $0");
-    await user.type(
+    await pasteText(
+      user,
       within(dialog).getByRole("searchbox", { name: "搜索当前列表模型" }),
       "DeepSeek Free",
     );

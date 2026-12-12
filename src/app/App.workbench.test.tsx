@@ -21,7 +21,7 @@ describe("App 桌面工作台：右侧终端联动与弹窗快捷键收敛", () 
   });
 
   it("默认路径注册终端模块但冷启动保持收起、零主动 terminal_create 且不污染 localStorage，展开后接入真终端与顶栏呼吸点", async () => {
-    const user = userEvent.setup();
+    const user = userEvent.setup({ delay: null });
     setWindowWidth(1400);
     const harness = setupDesktopMock({
       platform: "windows",
@@ -89,7 +89,7 @@ describe("App 桌面工作台：右侧终端联动与弹窗快捷键收敛", () 
   });
 
   it("浏览器预览态展开右栏展示终端空态且零 IPC 调用", async () => {
-    const user = userEvent.setup();
+    const user = userEvent.setup({ delay: null });
     setWindowWidth(1280);
     render(<App />);
 
@@ -100,7 +100,7 @@ describe("App 桌面工作台：右侧终端联动与弹窗快捷键收敛", () 
   });
 
   it("桌面空视角首次展开自动创建 1 次 User 终端，手动关闭唯一标签停留引导空态且不自动重建", async () => {
-    const user = userEvent.setup();
+    const user = userEvent.setup({ delay: null });
     setWindowWidth(1400);
     const harness = setupDesktopMock({
       platform: "windows",
@@ -177,7 +177,7 @@ describe("App 桌面工作台：右侧终端联动与弹窗快捷键收敛", () 
   });
 
   it("键盘从已展开工作区浮层进入设置页时自动收敛浮层，不吞掉设置弹窗的 Escape", async () => {
-    const user = userEvent.setup();
+    const user = userEvent.setup({ delay: null });
     setWindowWidth(1280);
     setupDesktopMock({ platform: "windows", apiKeyConfigured: true });
     render(<App />);
@@ -203,7 +203,7 @@ describe("App 桌面工作台：右侧终端联动与弹窗快捷键收敛", () 
   });
 
   it("回退确认模态框开启时按 Ctrl+J 不误展开右栏", async () => {
-    const user = userEvent.setup();
+    const user = userEvent.setup({ delay: null });
     const t1 = new Date(2026, 11, 11, 10, 0, 0).getTime();
     setWindowWidth(1280);
     window.history.replaceState(null, "", "/?rightPanePreview=1");

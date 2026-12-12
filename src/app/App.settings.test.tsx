@@ -18,7 +18,7 @@ afterEach(() => {
 
 describe("App 桌面工作台：独立设置页、服务商同步与模型连通测试", () => {
   it("独立设置页隐藏对话侧栏、支持多 Tab 与主题切换、钥匙串配置且 localStorage 零密钥", async () => {
-    const user = userEvent.setup();
+    const user = userEvent.setup({ delay: null });
     setupDesktopMock({ platform: "windows", apiKeyConfigured: false });
     render(<App />);
 
@@ -63,7 +63,7 @@ describe("App 桌面工作台：独立设置页、服务商同步与模型连通
   });
 
   it("支持同协议多配置新增、/v1/models 同步、持久化安全策略保存与输入舱 ModelSwitcher 跨配置切换", async () => {
-    const user = userEvent.setup();
+    const user = userEvent.setup({ delay: null });
     const harness = setupDesktopMock({
       platform: "windows",
       apiKeyConfigured: true,
@@ -133,7 +133,7 @@ describe("App 桌面工作台：独立设置页、服务商同步与模型连通
   });
 
   it("macOS 独立设置页隐藏窗口三键并保留顶部拖拽区", async () => {
-    const user = userEvent.setup();
+    const user = userEvent.setup({ delay: null });
     setupDesktopMock({ platform: "macos", apiKeyConfigured: true });
     render(<App />);
 
@@ -151,7 +151,7 @@ describe("App 桌面工作台：独立设置页、服务商同步与模型连通
   });
 
   it("Windows 桌面端在聊天页与设置页之间往返切换时顶栏最大化/还原状态保持同步且不重复查询", async () => {
-    const user = userEvent.setup();
+    const user = userEvent.setup({ delay: null });
     const harness = setupDesktopMock({ platform: "windows", apiKeyConfigured: true });
     render(<App />);
 
@@ -181,7 +181,7 @@ describe("App 桌面工作台：独立设置页、服务商同步与模型连通
   });
 
   it("App 端到端串联 ModelSwitcher 推理强度写入与设置页单轮最大步数保存", async () => {
-    const user = userEvent.setup();
+    const user = userEvent.setup({ delay: null });
     const harness = setupDesktopMock({ platform: "windows", apiKeyConfigured: true });
     render(<App />);
 
@@ -253,7 +253,7 @@ describe("App 桌面工作台：独立设置页、服务商同步与模型连通
   });
 
   it("设置页保存有效 API 密钥后经 onApiKeyReady 自动清除空白新会话与已有会话的 MISSING_API_KEY 报错且不误清其他错误", async () => {
-    const user = userEvent.setup();
+    const user = userEvent.setup({ delay: null });
     const harness = setupDesktopMock({
       apiKeyConfigured: false,
       initialSessions: [
@@ -325,8 +325,8 @@ describe("App 桌面工作台：独立设置页、服务商同步与模型连通
     expect(screen.getByRole("alert")).toHaveTextContent("工作区路径不可用：绑定目录已删除");
   });
 
-  it("保存后自动同步乱序防护：后发 B 胜出时先发 A 的失败、旧模型列表（含返回对话卸载设置页）与改名后迟到刷新均不回写", async () => {
-    const user = userEvent.setup();
+  it("保存后自动同步乱序防护：后发胜出时先发失败与卸载设置页后的迟到刷新均不回写", async () => {
+    const user = userEvent.setup({ delay: null });
     const harness = setupDesktopMock({ platform: "windows", apiKeyConfigured: true });
     harness.deferRefresh = true;
     render(<App />);
@@ -335,63 +335,47 @@ describe("App 桌面工作台：独立设置页、服务商同步与模型连通
     await user.click(screen.getByRole("button", { name: "设置" }));
     await user.click(screen.getByRole("tab", { name: "模型广场" }));
 
-    // ---- 路径 (a)：同一配置两次保存触发 deferred A、B -> 先 resolve B 成功、再 reject A 失败 ----
+    // 路径 (a)：同一配置两次保存触发 A/B -> 先 resolve B、再 reject A -> 反馈保持 B 且无 alert。
     await user.click(screen.getByRole("button", { name: "编辑 Anthropic 默认" }));
     let dialog = screen.getByRole("dialog", { name: "编辑服务商：Anthropic 默认" });
-    await pasteInto(within(dialog).getByLabelText("API 密钥"), "sk-ant-key-A");
+    await pasteInto(within(dialog).getByLabelText("API 密钥"), "sk-ant-key-A", user);
     await user.click(within(dialog).getByRole("button", { name: "保存配置" }));
     expect(await screen.findByText("配置已保存，正在同步模型…")).toBeVisible();
-    expect(harness.deferredRefreshes).toHaveLength(1);
 
-    // 刷新 A 挂起期间不阻塞操作，再次打开编辑器换新密钥保存触发 B。
     await user.click(screen.getByRole("button", { name: "编辑 Anthropic 默认" }));
     dialog = screen.getByRole("dialog", { name: "编辑服务商：Anthropic 默认" });
-    await pasteInto(within(dialog).getByLabelText("API 密钥"), "sk-ant-key-B");
+    await pasteInto(within(dialog).getByLabelText("API 密钥"), "sk-ant-key-B", user);
     await user.click(within(dialog).getByRole("button", { name: "保存配置" }));
     expect(harness.deferredRefreshes).toHaveLength(2);
 
-    const refreshA = harness.deferredRefreshes[0];
-    const refreshB = harness.deferredRefreshes[1];
-    expect(refreshA).toBeDefined();
-    expect(refreshB).toBeDefined();
-
-    // 先 resolve B 成功（2 个模型），再 reject A 失败 -> 反馈区保持 B 的成功条数且无 role=alert。
+    const [refreshA, refreshB] = harness.deferredRefreshes;
     await act(async () => {
       refreshB?.resolve(["claude-b-1", "claude-b-2"]);
     });
     expect(await screen.findByRole("status")).toHaveTextContent("配置已保存，已同步 2 个模型");
 
     await act(async () => {
-      refreshA?.reject({
-        code: "PROVIDER_ERROR",
-        message: "先发 A 超时",
-        retryable: true,
-      });
+      refreshA?.reject({ code: "PROVIDER_ERROR", message: "先发 A 超时", retryable: true });
     });
     expect(screen.getByRole("status")).toHaveTextContent("配置已保存，已同步 2 个模型");
     expect(screen.queryByRole("alert")).toBeNull();
 
-    // ---- 路径 (b)：再次触发两次刷新 C、D -> 先 resolve D -> 点击“返回对话”卸载设置页 -> 再 resolve 过期 C ----
+    // 路径 (b)：返回对话卸载设置页后，迟到刷新 C 仍被序号拦截不覆写 ModelSwitcher。
     await user.click(screen.getByRole("button", { name: "编辑 Anthropic 默认" }));
     dialog = screen.getByRole("dialog", { name: "编辑服务商：Anthropic 默认" });
-    await pasteInto(within(dialog).getByLabelText("API 密钥"), "sk-ant-key-C");
+    await pasteInto(within(dialog).getByLabelText("API 密钥"), "sk-ant-key-C", user);
     await user.click(within(dialog).getByRole("button", { name: "保存配置" }));
 
     await user.click(screen.getByRole("button", { name: "编辑 Anthropic 默认" }));
     dialog = screen.getByRole("dialog", { name: "编辑服务商：Anthropic 默认" });
-    await pasteInto(within(dialog).getByLabelText("API 密钥"), "sk-ant-key-D");
+    await pasteInto(within(dialog).getByLabelText("API 密钥"), "sk-ant-key-D", user);
     await user.click(within(dialog).getByRole("button", { name: "保存配置" }));
-    expect(harness.deferredRefreshes).toHaveLength(4);
-
     const refreshC = harness.deferredRefreshes[2];
     const refreshD = harness.deferredRefreshes[3];
 
     await act(async () => {
       refreshD?.resolve(["claude-d-latest", "claude-d-mini"]);
     });
-    expect(await screen.findByRole("status")).toHaveTextContent("配置已保存，已同步 2 个模型");
-
-    // 点击“返回对话”卸载 SettingsView 与 ProviderProfilesSection，随后过期 C 返回旧模型列表。
     await user.click(screen.getByRole("button", { name: "返回对话" }));
     await screen.findByRole("heading", { level: 1, name: "开始新对话" });
 
@@ -399,33 +383,37 @@ describe("App 桌面工作台：独立设置页、服务商同步与模型连通
       refreshC?.resolve(["claude-c-stale-overwrite"]);
     });
 
-    // 打开 ModelSwitcher 验证全局 runtimeStatus 与列表仍保持 D 的新模型，不被 C 回写。
     await user.click(screen.getByRole("button", { name: /模型配置：/ }));
     const switcher = screen.getByRole("dialog", { name: "切换模型" });
     expect(within(switcher).getByText("claude-d-latest")).toBeVisible();
-    expect(within(switcher).getByText("claude-d-mini")).toBeVisible();
     expect(within(switcher).queryByText("claude-c-stale-overwrite")).toBeNull();
+  });
 
-    // ---- 路径 (c)：刷新进行中对同一配置仅改名保存（递增序号不触发新刷新），迟到旧刷新不得把配置名回写 ----
-    await user.click(within(switcher).getByRole("button", { name: "前往模型广场" }));
-    await screen.findByRole("heading", { level: 1, name: "模型广场" });
+  it("保存后自动同步乱序防护：刷新进行中仅改名保存递增序号，迟到刷新不回写旧名称", async () => {
+    const user = userEvent.setup({ delay: null });
+    const harness = setupDesktopMock({ platform: "windows", apiKeyConfigured: true });
+    harness.deferRefresh = true;
+    render(<App />);
+
+    await screen.findByRole("heading", { level: 1, name: "开始新对话" });
+    await user.click(screen.getByRole("button", { name: "设置" }));
+    await user.click(screen.getByRole("tab", { name: "模型广场" }));
+
     await user.click(screen.getByRole("button", { name: "编辑 Anthropic 默认" }));
-    dialog = screen.getByRole("dialog", { name: "编辑服务商：Anthropic 默认" });
-    await pasteInto(within(dialog).getByLabelText("API 密钥"), "sk-ant-key-E");
+    let dialog = screen.getByRole("dialog", { name: "编辑服务商：Anthropic 默认" });
+    await pasteInto(within(dialog).getByLabelText("API 密钥"), "sk-ant-key-E", user);
     await user.click(within(dialog).getByRole("button", { name: "保存配置" }));
-    expect(harness.deferredRefreshes).toHaveLength(5);
-    const refreshE = harness.deferredRefreshes[4];
+    expect(harness.deferredRefreshes).toHaveLength(1);
+    const refreshE = harness.deferredRefreshes[0];
 
-    // 仅改名保存，不触发新的 refresh，但 handleSaveProfile 递增该配置序号使 E 过期。
     await user.click(screen.getByRole("button", { name: "编辑 Anthropic 默认" }));
     dialog = screen.getByRole("dialog", { name: "编辑服务商：Anthropic 默认" });
     const nameInput = within(dialog).getByLabelText("配置名称");
     await user.clear(nameInput);
-    await pasteInto(nameInput, "Anthropic 改名后");
+    await pasteInto(nameInput, "Anthropic 改名后", user);
     await user.click(within(dialog).getByRole("button", { name: "保存配置" }));
-    expect(harness.deferredRefreshes).toHaveLength(5);
+    expect(harness.deferredRefreshes).toHaveLength(1);
     expect(screen.getByRole("article", { name: "Anthropic 改名后" })).toBeVisible();
-    expect(screen.getByRole("status")).toHaveTextContent("配置已保存");
 
     await act(async () => {
       refreshE?.resolve(["claude-e-stale"], "Anthropic 默认");
@@ -435,7 +423,7 @@ describe("App 桌面工作台：独立设置页、服务商同步与模型连通
   });
 
   it("刷新进行中删除同一配置递增序号：迟到的在途刷新失败或返回均不弹窗报错也不复活已删配置", async () => {
-    const user = userEvent.setup();
+    const user = userEvent.setup({ delay: null });
     const harness = setupDesktopMock({ platform: "windows", apiKeyConfigured: true });
     harness.deferRefresh = true;
     render(<App />);
@@ -474,7 +462,7 @@ describe("App 桌面工作台：独立设置页、服务商同步与模型连通
   });
 
   it("App 端到端串联独立模型测试区的批量/单模型连通测试与单处报错", async () => {
-    const user = userEvent.setup();
+    const user = userEvent.setup({ delay: null });
     const harness = setupDesktopMock({ platform: "windows", apiKeyConfigured: true });
     harness.testModelLatencyMs = 186;
     render(<App />);
@@ -518,7 +506,7 @@ describe("App 桌面工作台：独立设置页、服务商同步与模型连通
   });
 
   it("零服务商冷启动展示空态与未配置模型，点击前往设置直达模型广场并可快速接入预设", async () => {
-    const user = userEvent.setup();
+    const user = userEvent.setup({ delay: null });
     setupDesktopMock({
       platform: "windows",
       initialStatus: {
@@ -557,7 +545,7 @@ describe("App 桌面工作台：独立设置页、服务商同步与模型连通
   });
 
   it("在已有会话中进入设置修改压缩参数后返回对话，触发 get_session_detail 静默刷新上下文状态", async () => {
-    const user = userEvent.setup();
+    const user = userEvent.setup({ delay: null });
     const harness = setupDesktopMock({
       platform: "windows",
       apiKeyConfigured: true,

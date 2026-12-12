@@ -41,7 +41,7 @@ describe("RewindConfirmDialog", () => {
   });
 
   it("完整展示后续清除轮数、各类受影响文件、工作区外与跨工作区标注及终端警示", async () => {
-    const user = userEvent.setup();
+    const user = userEvent.setup({ delay: null });
     const onConfirm = vi.fn();
 
     render(
@@ -115,7 +115,7 @@ describe("RewindConfirmDialog", () => {
   });
 
   it("存在 blockedReason 时内联提示阻断原因并禁用确认按钮", async () => {
-    const user = userEvent.setup();
+    const user = userEvent.setup({ delay: null });
     const onConfirm = vi.fn();
 
     render(
@@ -143,7 +143,7 @@ describe("RewindConfirmDialog", () => {
   });
 
   it("提交中禁用取消与确认并阻止 Escape 关闭，失败时在底栏展示错误", async () => {
-    const user = userEvent.setup();
+    const user = userEvent.setup({ delay: null });
     const onClose = vi.fn();
 
     const { rerender } = render(

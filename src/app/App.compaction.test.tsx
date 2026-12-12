@@ -127,7 +127,7 @@ describe("App 上下文压缩端到端接线（/compact、取消、流事件）"
   });
 
   it("空会话输入 /compact 给出中性提示而不发起 IPC；压缩进行中支持点击停止取消", async () => {
-    const user = userEvent.setup();
+    const user = userEvent.setup({ delay: null });
     const harness = setupDesktopMock({
       initialSessions: [],
     });
@@ -327,10 +327,10 @@ describe("App 上下文压缩端到端接线（/compact、取消、流事件）"
     // 挂起压缩并在等待期间改写为新草稿，压缩返回后不得覆盖新草稿
     harness.deferNextCompact = true;
     await submitText(composer, "");
-    await userEvent.setup().clear(composer);
+    await userEvent.setup({ delay: null }).clear(composer);
     await submitText(composer, "/compact 保留旧重点");
     await screen.findByRole("button", { name: "停止压缩" });
-    await userEvent.setup().clear(composer);
+    await userEvent.setup({ delay: null }).clear(composer);
     await pasteInto(composer, "下一条待发送的新消息");
 
     const created = makeCompaction();

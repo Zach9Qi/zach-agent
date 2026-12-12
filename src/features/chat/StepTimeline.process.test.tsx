@@ -114,7 +114,7 @@ describe("StepTimeline 双模式展示、过程叙事流与审批卡归属收敛
     const clusterBtn = screen.getByRole("button", { name: /^已查阅 2 个文件、1 个目录/ });
     expect(clusterBtn).toHaveAttribute("aria-expanded", "false");
     expect(clusterBtn).toHaveTextContent("45ms");
-    await userEvent.click(clusterBtn);
+    await userEvent.click(clusterBtn, { delay: null });
     expect(clusterBtn).toHaveAttribute("aria-expanded", "true");
     const detailList = screen.getByRole("list", { name: "查阅明细" });
     expect(within(detailList).getByRole("button", { name: /^已思考 再看 StepGroup/ })).toBeVisible();
@@ -202,7 +202,7 @@ describe("StepTimeline 双模式展示、过程叙事流与审批卡归属收敛
     const failBtn = screen.getByRole("button", { name: /^运行 bun run test/ });
     expect(failBtn).toHaveAttribute("aria-expanded", "true");
     // 用户手动收起失败终端后，后续更新不再强行重新展开。
-    await userEvent.click(failBtn);
+    await userEvent.click(failBtn, { delay: null });
     expect(failBtn).toHaveAttribute("aria-expanded", "false");
     rerender(<StepTimeline running status="streaming" steps={[...nextSteps]} summary="正在生成" />);
     expect(failBtn).toHaveAttribute("aria-expanded", "false");
@@ -226,7 +226,7 @@ describe("StepTimeline 双模式展示、过程叙事流与审批卡归属收敛
     expect(screen.getByText("阶段说明 11")).toBeVisible();
     expect(screen.getByText("阶段说明 1").closest("[inert]")).not.toBeNull();
 
-    await userEvent.click(olderBtn);
+    await userEvent.click(olderBtn, { delay: null });
     expect(olderBtn).toHaveAttribute("aria-expanded", "true");
     expect(screen.getByText("阶段说明 1")).toBeVisible();
 
@@ -282,9 +282,9 @@ describe("StepTimeline 双模式展示、过程叙事流与审批卡归属收敛
     expect(document.querySelector("[data-step-timeline]")).toHaveAttribute("data-timeline-view", "process");
 
     // 运行中手动切到按步视图再切回过程视图，大循环结束仍自动落回终态按步视图。
-    await userEvent.click(screen.getByRole("button", { name: "切换为按步查看" }));
+    await userEvent.click(screen.getByRole("button", { name: "切换为按步查看" }), { delay: null });
     expect(document.querySelector("[data-step-timeline]")).toHaveAttribute("data-timeline-view", "steps");
-    await userEvent.click(screen.getByRole("button", { name: "切换为过程视图" }));
+    await userEvent.click(screen.getByRole("button", { name: "切换为过程视图" }), { delay: null });
     expect(document.querySelector("[data-step-timeline]")).toHaveAttribute("data-timeline-view", "process");
 
     const doneSteps: TimelineStep[] = [
@@ -302,12 +302,12 @@ describe("StepTimeline 双模式展示、过程叙事流与审批卡归属收敛
     // 收折态隐藏切换按钮；展开后默认按步视图且两步全展开。
     expect(document.querySelector("[data-step-timeline]")).toHaveAttribute("data-timeline-view", "steps");
     expect(screen.queryByRole("button", { name: /切换为/ })).toBeNull();
-    await userEvent.click(screen.getByRole("button", { name: /^已完成 2 步/ }));
+    await userEvent.click(screen.getByRole("button", { name: /^已完成 2 步/ }), { delay: null });
     expect(screen.getByRole("button", { name: /^第 1 步/ })).toHaveAttribute("aria-expanded", "true");
     expect(screen.getByRole("button", { name: /^第 2 步/ })).toHaveAttribute("aria-expanded", "true");
 
     // 终态展开后可切到过程视图：展示中间正文与工具，绝不重复渲染 closingStepId 的收尾正文。
-    await userEvent.click(screen.getByRole("button", { name: "切换为过程视图" }));
+    await userEvent.click(screen.getByRole("button", { name: "切换为过程视图" }), { delay: null });
     expect(document.querySelector("[data-step-timeline]")).toHaveAttribute("data-timeline-view", "process");
     expect(screen.getByText("中间检查结论")).toBeVisible();
     expect(screen.queryByText("最终答案正文")).not.toBeInTheDocument();
@@ -324,8 +324,8 @@ describe("StepTimeline 双模式展示、过程叙事流与审批卡归属收敛
     expect(screen.getByRole("button", { name: /模型响应 claude-sonnet-4-5/ })).toBeVisible();
   });
 
-  it("过程叙事流细节约束：活跃探索簇默认展开并在离场后自动收起（尊重手动切换）；思考流中手动收起、已思考点开全文与纯加密思考不弹空框；被拒终端不自动展开", async () => {
-    // 1) 活跃探索簇（block.active=true）默认展开显示“正在查阅 …”，离场后自动收起，手动切换在后续 rerender 中保持。
+  it("过程叙事流探索簇默认展开、离场自动收起且尊重手动切换，收折外层时隐藏视图切换", async () => {
+    const user = userEvent.setup({ delay: null });
     const activeExploreSteps: TimelineStep[] = [
       {
         id: "ex:step:0",
@@ -352,10 +352,11 @@ describe("StepTimeline 双模式展示、过程叙事流与审批卡归属收敛
     const { rerender } = render(
       <StepTimeline running status="streaming" steps={activeExploreSteps} summary="正在读取 src/app/App.tsx" />,
     );
-    const activeClusterBtn = screen.getByRole("button", { name: /^正在查阅 1 个文件、1 个目录/ });
-    expect(activeClusterBtn).toHaveAttribute("aria-expanded", "true");
+    expect(screen.getByRole("button", { name: /^正在查阅 1 个文件、1 个目录/ })).toHaveAttribute(
+      "aria-expanded",
+      "true",
+    );
 
-    // 探索完成且后续进入编辑动作：自动收起为 false。
     const settledExploreSteps: TimelineStep[] = [
       {
         id: "ex:step:0",
@@ -400,8 +401,7 @@ describe("StepTimeline 双模式展示、过程叙事流与审批卡归属收敛
     const settledClusterBtn = screen.getByRole("button", { name: /^已查阅 1 个文件、1 个目录/ });
     expect(settledClusterBtn).toHaveAttribute("aria-expanded", "false");
 
-    // 手动展开探索簇后，后续重渲染不得把它重新收起。
-    await userEvent.click(settledClusterBtn);
+    await user.click(settledClusterBtn);
     expect(settledClusterBtn).toHaveAttribute("aria-expanded", "true");
     rerender(
       <StepTimeline
@@ -416,7 +416,19 @@ describe("StepTimeline 双模式展示、过程叙事流与审批卡归属收敛
       "true",
     );
 
-    // 2) ProcessThinkingRow：流中手动收起后后续增量不强行弹开；点开“已思考”展开全文（max-h-48）；纯加密思考流中保持收起。
+    // 运行中手动收折外层时间轴时隐藏视图切换按钮，重新展开后恢复显示。
+    const liveOuter = screen.getByRole("button", { name: /正在生成/ });
+    expect(screen.getByRole("button", { name: "切换为按步查看" })).toBeVisible();
+    await user.click(liveOuter);
+    expect(liveOuter).toHaveAttribute("aria-expanded", "false");
+    expect(screen.queryByRole("button", { name: /切换为/ })).toBeNull();
+    await user.click(liveOuter);
+    expect(liveOuter).toHaveAttribute("aria-expanded", "true");
+    expect(screen.getByRole("button", { name: "切换为按步查看" })).toBeVisible();
+  });
+
+  it("过程叙事流思考行手动收起/展开全文与纯加密收起，被审批拒绝的 exec 不自动弹开", async () => {
+    const user = userEvent.setup({ delay: null });
     const thinkStep: TimelineStep = {
       id: "th-ui:step:0",
       stepIndex: 0,
@@ -431,7 +443,7 @@ describe("StepTimeline 双模式展示、过程叙事流与审批卡归属收敛
       toolCalls: [],
       status: "running",
     };
-    rerender(
+    const { rerender } = render(
       <StepTimeline running status="streaming" steps={[thinkStep, redactedStep]} summary="正在思考" />,
     );
     const plainThinkBtn = screen.getByRole("button", { name: /^思考$/ });
@@ -439,8 +451,7 @@ describe("StepTimeline 双模式展示、过程叙事流与审批卡归属收敛
     expect(plainThinkBtn).toHaveAttribute("aria-expanded", "true");
     expect(redactedThinkBtn).toHaveAttribute("aria-expanded", "false");
 
-    // 手动收起明文思考后追加思考增量，仍保持收起。
-    await userEvent.click(plainThinkBtn);
+    await user.click(plainThinkBtn);
     expect(plainThinkBtn).toHaveAttribute("aria-expanded", "false");
     rerender(
       <StepTimeline
@@ -455,7 +466,6 @@ describe("StepTimeline 双模式展示、过程叙事流与审批卡归属收敛
       "false",
     );
 
-    // 进入已思考态后点击可手动展开全文（max-h-48）。
     rerender(
       <StepTimeline
         running
@@ -466,13 +476,12 @@ describe("StepTimeline 双模式展示、过程叙事流与审批卡归属收敛
     );
     const doneThinkBtn = screen.getByRole("button", { name: /^已思考 第一行思考/ });
     expect(doneThinkBtn).toHaveAttribute("aria-expanded", "false");
-    await userEvent.click(doneThinkBtn);
+    await user.click(doneThinkBtn);
     expect(doneThinkBtn).toHaveAttribute("aria-expanded", "true");
     const fullThinkRegion = screen.getByRole("region", { name: "思考过程详情" });
     expect(fullThinkRegion.querySelector("pre")).not.toBeNull();
     expect(fullThinkRegion).toHaveTextContent("第二行思考");
 
-    // 3) 过程流中被审批拒绝的 exec（card.status === "denied"）在 streaming 中不自动弹开重复报错详情。
     const deniedStep: TimelineStep = {
       id: "dn:step:0",
       stepIndex: 0,
@@ -511,16 +520,6 @@ describe("StepTimeline 双模式展示、过程叙事流与审批卡归属收敛
       "aria-expanded",
       "false",
     );
-
-    // 4) 运行中手动收折外层时间轴时隐藏视图切换按钮，重新展开后恢复显示。
-    const liveOuter = screen.getByRole("button", { name: /正在生成/ });
-    expect(screen.getByRole("button", { name: "切换为按步查看" })).toBeVisible();
-    await userEvent.click(liveOuter);
-    expect(liveOuter).toHaveAttribute("aria-expanded", "false");
-    expect(screen.queryByRole("button", { name: /切换为/ })).toBeNull();
-    await userEvent.click(liveOuter);
-    expect(liveOuter).toHaveAttribute("aria-expanded", "true");
-    expect(screen.getByRole("button", { name: "切换为按步查看" })).toBeVisible();
   });
 
   it("T-053 已归属工具行的批准/拒绝/中止审批卡不再工具行下方渲染大卡片，拒绝无出参时由工具行回退承接，兜底仅渲染非批准状态", async () => {
@@ -610,7 +609,7 @@ describe("StepTimeline 双模式展示、过程叙事流与审批卡归属收敛
       />,
     );
 
-    await userEvent.click(screen.getByRole("button", { name: /已完成 1 步/ }));
+    await userEvent.click(screen.getByRole("button", { name: /已完成 1 步/ }), { delay: null });
     // 归属工具行的全部已决卡与已批准兜底卡均退场，零 [data-approval-card] 与零空 [data-step-approvals]。
     expect(document.querySelectorAll("[data-approval-card]")).toHaveLength(0);
     expect(document.querySelector("[data-step-approvals]")).toBeNull();

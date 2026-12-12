@@ -32,7 +32,7 @@ describe("ErrorBoundary 应用顶层错误边界", () => {
   });
 
   it("捕获子组件渲染异常后展示中文错误提示与原因，支持尝试恢复与重新加载操作", async () => {
-    const user = userEvent.setup();
+    const user = userEvent.setup({ delay: null });
     const consoleErrorSpy = vi.spyOn(console, "error").mockImplementation(() => undefined);
     const onError = vi.fn();
     const onReset = vi.fn();

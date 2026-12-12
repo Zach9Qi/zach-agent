@@ -48,7 +48,7 @@ function makeCompaction(override?: Partial<SessionCompactionDto>): SessionCompac
 
 describe("ChatWorkspace 上下文占用 Popover、压缩分界线与压缩运行态", () => {
   it("指标带展示上下文微项，点击弹出分项浮层并支持携带可选保留重点触发压缩", async () => {
-    const user = userEvent.setup();
+    const user = userEvent.setup({ delay: null });
     const onCompact = vi.fn();
 
     render(
@@ -115,7 +115,7 @@ describe("ChatWorkspace 上下文占用 Popover、压缩分界线与压缩运行
   });
 
   it("非破坏性压缩分界线默认收折，点击原位展开显示摘要正文、保留重点与涉及文件", async () => {
-    const user = userEvent.setup();
+    const user = userEvent.setup({ delay: null });
 
     render(
       <ChatWorkspace
@@ -162,7 +162,7 @@ describe("ChatWorkspace 上下文占用 Popover、压缩分界线与压缩运行
   });
 
   it("CompactionDivider 在存在 costMicroUsd 时展示摘要费用并同步计入 SessionMetricsBar", async () => {
-    const user = userEvent.setup();
+    const user = userEvent.setup({ delay: null });
 
     render(
       <ChatWorkspace
@@ -204,7 +204,7 @@ describe("ChatWorkspace 上下文占用 Popover、压缩分界线与压缩运行
   });
 
   it("手动压缩态切换停止按钮并支持 Escape 取消；流内超窗压缩显示应急阶段文案", async () => {
-    const user = userEvent.setup();
+    const user = userEvent.setup({ delay: null });
     const onCancel = vi.fn();
 
     const { rerender } = render(
@@ -267,7 +267,7 @@ describe("ChatWorkspace 上下文占用 Popover、压缩分界线与压缩运行
   });
 
   it("ContextStatusPopover 切离对话页（active=false）自动关闭，返回（active=true）不自动弹开", async () => {
-    const user = userEvent.setup();
+    const user = userEvent.setup({ delay: null });
     const baseProps = {
       isDesktop: true,
       onOpenSettings: vi.fn(),
