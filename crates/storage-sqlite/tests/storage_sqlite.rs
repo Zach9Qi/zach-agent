@@ -4405,7 +4405,10 @@ async fn schema_v11_load_attachment_states_and_in_memory_blob_roundtrip() {
         Some(AttachmentContent::Missing { .. })
     ));
 
-    // open_in_memory() 内存字节映射与 SHA-256 一致性校验
+    // open_in_memory() 内存字节映射与单/多块 SHA-256 一致性校验
+    let mut parity_200 = test_png_bytes(64, 32, 7);
+    parity_200.pop();
+    parity_200.resize(200, 7);
     let mem = SqliteStorage::open_in_memory().expect("打开内存库失败");
     mem.create_session(make_session("ms", "mem", None, 10, 10))
         .await
@@ -4413,11 +4416,18 @@ async fn schema_v11_load_attachment_states_and_in_memory_blob_roundtrip() {
     let (_, mem_atts) = mem
         .persist_user_message_with_attachments(
             "ms",
-            vec![NewAttachment {
-                filename: "m.png".into(),
-                media_type: "image/png".into(),
-                bytes: png_bytes.clone(),
-            }],
+            vec![
+                NewAttachment {
+                    filename: "m.png".into(),
+                    media_type: "image/png".into(),
+                    bytes: png_bytes.clone(),
+                },
+                NewAttachment {
+                    filename: "m200.png".into(),
+                    media_type: "image/png".into(),
+                    bytes: parity_200,
+                },
+            ],
             20,
             Box::new(|_| text_message(Role::User, "mem")),
         )
@@ -4427,9 +4437,172 @@ async fn schema_v11_load_attachment_states_and_in_memory_blob_roundtrip() {
         mem_atts[0].sha256,
         "b4f508e7a145f966a4fa1772bb3ecfff7b3596e710ecf47c3e04b8e44ffbcc69"
     );
+    assert_eq!(
+        mem_atts[1].sha256,
+        "efb3560af58569e313869270a19009627abbeb5faea8f770fab52f9f2f8a4324"
+    );
     assert!(matches!(
         mem.load_attachment("ms", &mem_atts[0].id).await.unwrap(),
         Some(AttachmentContent::Active { bytes, .. }) if bytes == png_bytes
+    ));
+}
+
+#[tokio::test]
+async fn schema_v11_rolls_back_newly_written_blobs_without_deleting_shared_blobs() {
+    use agent_core::{AttachmentCleanupReport, AttachmentContent, NewAttachment};
+
+    let shared_bytes = test_png_bytes(16, 12, 1);
+    let fresh_bytes = test_png_bytes(24, 18, 9);
+
+    // 1. 文件库：写完磁盘原件后在写入 messages 时触发主键冲突，验证仅回滚新建原件且保留已存在共享原件
+    let (dir, db_path) = temp_db_path();
+    let storage = SqliteStorage::open(&db_path).expect("打开 v11 库失败");
+    for sid in ["s1", "s2"] {
+        storage
+            .create_session(make_session(sid, sid, None, 1_000, 1_000))
+            .await
+            .unwrap();
+    }
+    let (_, shared_atts) = storage
+        .persist_user_message_with_attachments(
+            "s2",
+            vec![NewAttachment {
+                filename: "shared.png".into(),
+                media_type: "image/png".into(),
+                bytes: shared_bytes.clone(),
+            }],
+            1_100,
+            Box::new(|_| text_message(Role::User, "seed shared")),
+        )
+        .await
+        .unwrap();
+
+    // 预置 seq=0 且 id="s1:msg:1"，使下一次 seq=1 的 persist_user_message_with_attachments 落盘后在写 messages 时冲突
+    storage
+        .append_messages(
+            "s1",
+            &[StoredMessage {
+                id: "s1:msg:1".into(),
+                session_id: "s1".into(),
+                seq: 0,
+                message: text_message(Role::User, "occupied"),
+                created_at_ms: 1_200,
+            }],
+        )
+        .await
+        .unwrap();
+
+    let err = storage
+        .persist_user_message_with_attachments(
+            "s1",
+            vec![
+                NewAttachment {
+                    filename: "shared.png".into(),
+                    media_type: "image/png".into(),
+                    bytes: shared_bytes.clone(),
+                },
+                NewAttachment {
+                    filename: "fresh.png".into(),
+                    media_type: "image/png".into(),
+                    bytes: fresh_bytes.clone(),
+                },
+            ],
+            1_300,
+            Box::new(|_| text_message(Role::User, "will conflict")),
+        )
+        .await
+        .expect_err("消息主键冲突必须回滚");
+    assert!(matches!(err, CoreError::Storage { .. }));
+    assert!(
+        storage
+            .list_session_attachments("s1")
+            .await
+            .unwrap()
+            .is_empty()
+    );
+    assert_eq!(storage.load_messages("s1").await.unwrap().len(), 1);
+
+    let att_dir = dir.path().join("attachments");
+    let entries: Vec<String> = std::fs::read_dir(&att_dir)
+        .unwrap()
+        .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+        .collect();
+    assert_eq!(
+        entries,
+        vec![format!("{}.png", shared_atts[0].sha256)],
+        "回滚必须删除新建文件与临时文件，并完好保留 s2 共享文件"
+    );
+    assert!(matches!(
+        storage
+            .load_attachment("s2", &shared_atts[0].id)
+            .await
+            .unwrap(),
+        Some(AttachmentContent::Active { .. })
+    ));
+
+    // 2. open_in_memory()：同源回滚不得残留内存孤儿且保留 s2 共享映射
+    let mem = SqliteStorage::open_in_memory().expect("打开内存库失败");
+    for sid in ["s1", "s2"] {
+        mem.create_session(make_session(sid, sid, None, 10, 10))
+            .await
+            .unwrap();
+    }
+    let (_, mem_shared) = mem
+        .persist_user_message_with_attachments(
+            "s2",
+            vec![NewAttachment {
+                filename: "shared.png".into(),
+                media_type: "image/png".into(),
+                bytes: shared_bytes.clone(),
+            }],
+            20,
+            Box::new(|_| text_message(Role::User, "seed")),
+        )
+        .await
+        .unwrap();
+    mem.append_messages(
+        "s1",
+        &[StoredMessage {
+            id: "s1:msg:1".into(),
+            session_id: "s1".into(),
+            seq: 0,
+            message: text_message(Role::User, "occupied"),
+            created_at_ms: 25,
+        }],
+    )
+    .await
+    .unwrap();
+    assert!(matches!(
+        mem.persist_user_message_with_attachments(
+            "s1",
+            vec![
+                NewAttachment {
+                    filename: "shared.png".into(),
+                    media_type: "image/png".into(),
+                    bytes: shared_bytes,
+                },
+                NewAttachment {
+                    filename: "fresh.png".into(),
+                    media_type: "image/png".into(),
+                    bytes: fresh_bytes,
+                },
+            ],
+            30,
+            Box::new(|_| text_message(Role::User, "conflict")),
+        )
+        .await,
+        Err(CoreError::Storage { .. })
+    ));
+    assert_eq!(
+        mem.cleanup_attachments(0, 10_000_000, &[], 40)
+            .await
+            .unwrap(),
+        AttachmentCleanupReport::default(),
+        "内存映射回滚后不应残留孤儿键"
+    );
+    assert!(matches!(
+        mem.load_attachment("s2", &mem_shared[0].id).await.unwrap(),
+        Some(AttachmentContent::Active { .. })
     ));
 }
 

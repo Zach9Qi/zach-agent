@@ -998,17 +998,34 @@ async fn in_memory_storage_attachments_validation_and_dedup_parity() {
 
     // 空会话 seq = 0、seq_no = 1、用户正文不脱敏、文件名清洗、SHA-256 与 SqliteStorage 精确一致
     let raw_secret_text = "keep sk-ant-api03-USERSECRET1234567890 intact";
+    let mut b_200 = Vec::with_capacity(200);
+    b_200.extend_from_slice(&[0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A]);
+    b_200.extend_from_slice(&13u32.to_be_bytes());
+    b_200.extend_from_slice(b"IHDR");
+    b_200.extend_from_slice(&64u32.to_be_bytes());
+    b_200.extend_from_slice(&32u32.to_be_bytes());
+    b_200.extend_from_slice(&[8, 2, 0, 0, 0, 0, 0, 0, 0]);
+    b_200.resize(200, 7);
+
     let (m0, a0) = storage
         .persist_user_message_with_attachments(
             "s1",
-            vec![NewAttachment {
-                filename: "/evil/path/[img]|1.png".into(),
-                media_type: "image/png".into(),
-                bytes: b_shared.clone(),
-            }],
+            vec![
+                NewAttachment {
+                    filename: "/evil/path/[img]|1.png".into(),
+                    media_type: "image/png".into(),
+                    bytes: b_shared.clone(),
+                },
+                NewAttachment {
+                    filename: "multi-block.png".into(),
+                    media_type: "image/png".into(),
+                    bytes: b_200,
+                },
+            ],
             1_000_000,
             Box::new(move |recs| {
                 assert_eq!((recs[0].seq_no, recs[0].message_seq), (1, 0));
+                assert_eq!((recs[1].seq_no, recs[1].message_seq), (2, 0));
                 assert_eq!(recs[0].filename, "img1.png");
                 Message {
                     role: Role::User,
@@ -1026,6 +1043,10 @@ async fn in_memory_storage_attachments_validation_and_dedup_parity() {
         "b4f508e7a145f966a4fa1772bb3ecfff7b3596e710ecf47c3e04b8e44ffbcc69"
     );
     assert_eq!(
+        a0[1].sha256,
+        "efb3560af58569e313869270a19009627abbeb5faea8f770fab52f9f2f8a4324"
+    );
+    assert_eq!(
         storage.load_attachment("s2", &a0[0].id).await.unwrap(),
         None
     );
@@ -1037,7 +1058,9 @@ async fn in_memory_storage_attachments_validation_and_dedup_parity() {
 
 #[tokio::test]
 async fn in_memory_storage_attachments_rewind_and_delete_parity() {
-    use agent_core::{AttachmentContent, ContentBlock, Message, NewAttachment, Role};
+    use agent_core::{
+        AttachmentCleanupReport, AttachmentContent, ContentBlock, Message, NewAttachment, Role,
+    };
 
     use crate::InMemoryStorage;
 
@@ -1111,8 +1134,21 @@ async fn in_memory_storage_attachments_rewind_and_delete_parity() {
         .unwrap();
     assert_eq!(a_s2[0].sha256, a0[0].sha256);
 
-    // rewind 截断 + 续编 seq_no；delete_session 回收独享 blob 并保留共享 blob
+    // rewind 截断 + 立即回收无引用 blob + 续编 seq_no；delete_session 立即回收独享 blob 并保留共享 blob
     storage.rewind_session_to("s1", 1, 1).await.unwrap();
+    assert_eq!(
+        storage.list_session_attachments("s1").await.unwrap().len(),
+        1
+    );
+    assert_eq!(
+        storage
+            .cleanup_attachments(0, 10_000_000, &[], 1_000_250)
+            .await
+            .unwrap(),
+        AttachmentCleanupReport::default(),
+        "rewind_session_to 必须在事务内直接回收无引用 blob，不得滞留到 cleanup_attachments"
+    );
+
     let (_, a1_new) = storage
         .persist_user_message_with_attachments(
             "s1",
@@ -1132,6 +1168,18 @@ async fn in_memory_storage_attachments_rewind_and_delete_parity() {
     assert_eq!(a1_new[0].seq_no, 2);
 
     assert!(storage.delete_session("s2").await.unwrap());
+    assert_eq!(
+        storage.load_attachment("s2", &a_s2[1].id).await.unwrap(),
+        None
+    );
+    assert_eq!(
+        storage
+            .cleanup_attachments(0, 10_000_000, &[], 1_000_400)
+            .await
+            .unwrap(),
+        AttachmentCleanupReport::default(),
+        "delete_session 必须在当次清理内直接回收 s2 独享 blob"
+    );
     assert!(matches!(
         storage.load_attachment("s1", &a0[0].id).await.unwrap(),
         Some(AttachmentContent::Active { .. })
