@@ -91,8 +91,9 @@ describe("ChatWorkspace 斜杠命令菜单与结构化命令输入态（T-121）
     const listbox = screen.getByRole("listbox", { name: "斜杠命令" });
     const option = within(listbox).getByRole("option");
     expect(option).toHaveTextContent("/compact");
-    expect(option).toHaveTextContent("压缩较早对话历史为摘要，释放上下文窗口");
-    expect(option).toHaveTextContent("保留重点（可选）");
+    expect(option).toHaveTextContent("压缩对话历史");
+    expect(option).not.toHaveTextContent("保留重点（可选）");
+    expect(option).toHaveAttribute("title", "/compact · 压缩对话历史");
     expect(option).toHaveAttribute("aria-selected", "true");
 
     // 裸 / 与部分查询 /摘要 均禁用发送按钮，防按 Esc 收起菜单后回车或点击发送误发给模型。
@@ -125,9 +126,9 @@ describe("ChatWorkspace 斜杠命令菜单与结构化命令输入态（T-121）
     expect(screen.queryByRole("listbox", { name: "斜杠命令" })).toBeNull();
     expect(textarea).toHaveFocus();
     expect(textarea).toHaveValue("");
-    expect(textarea).toHaveAttribute("placeholder", "输入保留重点（可选），按 Enter 执行压缩");
+    expect(textarea).toHaveAttribute("placeholder", "保留重点（可选），Enter 执行");
     expect(screen.getByRole("button", { name: "退出命令" })).toBeInTheDocument();
-    expect(screen.getByText("压缩较早对话历史为摘要")).toBeInTheDocument();
+    expect(screen.getByText("压缩对话历史")).toBeInTheDocument();
 
     // 退出后再用鼠标点击选项，同样进入命令态且保持 textarea 聚焦。
     await user.click(screen.getByRole("button", { name: "退出命令" }));
@@ -330,7 +331,8 @@ describe("ChatWorkspace 斜杠命令菜单与结构化命令输入态（T-121）
 
     const option = within(screen.getByRole("listbox", { name: "斜杠命令" })).getByRole("option");
     expect(option).toHaveAttribute("aria-disabled", "true");
-    expect(option).toHaveTextContent("当前对话暂无历史消息");
+    expect(option).toHaveTextContent("暂无历史消息");
+    expect(option).toHaveAttribute("title", "/compact · 压缩对话历史（暂无历史消息）");
 
     await user.click(option);
     await user.keyboard("{Tab}{Enter}");

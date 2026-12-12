@@ -54,8 +54,7 @@ export interface SlashCommandDefinition {
   readonly name: string;
   readonly command: `/${string}`;
   readonly description: string;
-  readonly shortDescription: string;
-  readonly argPlaceholder?: string;
+  readonly keywords?: readonly string[];
   readonly composerPlaceholder: string;
   readonly submitLabel: string;
   readonly evaluateAvailability: (ctx: SlashCommandContext) => SlashCommandAvailability;
@@ -70,28 +69,28 @@ export interface EvaluatedSlashCommand {
 
 function evaluateCompactAvailability(ctx: SlashCommandContext): SlashCommandAvailability {
   if (!ctx.isDesktop) {
-    return { enabled: false, disabledReason: "仅桌面应用可用" };
+    return { enabled: false, disabledReason: "仅桌面可用" };
   }
   if (ctx.isManualCompacting) {
-    return { enabled: false, disabledReason: "正在压缩上下文" };
+    return { enabled: false, disabledReason: "正在压缩" };
   }
   if (ctx.isStreaming) {
-    return { enabled: false, disabledReason: "请先等待或停止生成" };
+    return { enabled: false, disabledReason: "正在生成" };
   }
   if (ctx.sessionLoading) {
-    return { enabled: false, disabledReason: "正在加载对话" };
+    return { enabled: false, disabledReason: "正在加载" };
   }
   if (ctx.workspaceSaving) {
     return { enabled: false, disabledReason: "正在保存工作区" };
   }
   if (ctx.approvalModeSaving) {
-    return { enabled: false, disabledReason: "正在切换权限模式" };
+    return { enabled: false, disabledReason: "正在切换权限" };
   }
   if (ctx.rewindBusy) {
-    return { enabled: false, disabledReason: "正在执行回退" };
+    return { enabled: false, disabledReason: "正在回退" };
   }
   if (!ctx.hasMessages) {
-    return { enabled: false, disabledReason: "当前对话暂无历史消息" };
+    return { enabled: false, disabledReason: "暂无历史消息" };
   }
   return { enabled: true };
 }
@@ -101,10 +100,9 @@ export const SLASH_COMMANDS: readonly SlashCommandDefinition[] = [
     id: "compact",
     name: "compact",
     command: "/compact",
-    description: "压缩较早对话历史为摘要，释放上下文窗口",
-    shortDescription: "压缩较早对话历史为摘要",
-    argPlaceholder: "保留重点（可选）",
-    composerPlaceholder: "输入保留重点（可选），按 Enter 执行压缩",
+    description: "压缩对话历史",
+    keywords: ["摘要", "上下文"],
+    composerPlaceholder: "保留重点（可选），Enter 执行",
     submitLabel: "执行 /compact",
     evaluateAvailability: evaluateCompactAvailability,
   },
@@ -133,7 +131,7 @@ function matchesCommandQuery(query: string, definition: SlashCommandDefinition):
     definition.name,
     definition.command,
     definition.description,
-    definition.argPlaceholder,
+    ...(definition.keywords ?? []),
   );
 }
 
