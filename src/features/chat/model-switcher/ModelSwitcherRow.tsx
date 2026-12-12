@@ -5,7 +5,6 @@ import { cn } from "@/lib/cn";
 import {
   formatContextWindowCompact,
   formatModelMetaTooltip,
-  formatModelPricingCompact,
 } from "@/shared/model-metadata";
 import { ModelName } from "@/shared/model-name";
 import { ProviderIcon } from "@/shared/provider-icon";
@@ -40,13 +39,6 @@ export function ModelSwitcherRow({
   const compactContext = resolvedMeta
     ? formatContextWindowCompact(resolvedMeta.contextWindow)
     : null;
-  const compactPricing = resolvedMeta ? formatModelPricingCompact(resolvedMeta.pricing) : null;
-  const compactSummary =
-    compactContext !== null
-      ? compactPricing !== null
-        ? `${compactContext} · ${compactPricing}`
-        : compactContext
-      : null;
   const metaTooltip = resolvedMeta ? formatModelMetaTooltip(model, resolvedMeta) : undefined;
 
   return (
@@ -60,7 +52,7 @@ export function ModelSwitcherRow({
         <button
           type="button"
           disabled={busy}
-          aria-describedby={compactSummary ? metaId : undefined}
+          aria-describedby={compactContext ? metaId : undefined}
           title={metaTooltip}
           onClick={onPick}
           className={cn(
@@ -85,14 +77,14 @@ export function ModelSwitcherRow({
           {showProviderMeta && !profile.apiKeyConfigured && (
             <span className="shrink-0 text-meta text-warning">未配密钥</span>
           )}
-          {compactSummary && (
+          {compactContext && (
             <span
               id={metaId}
               aria-hidden="true"
               data-model-meta
-              className="shrink-0 font-mono text-meta whitespace-nowrap text-fg-secondary tabular-nums"
+              className="min-w-11 shrink-0 text-right font-mono text-meta whitespace-nowrap text-fg-secondary tabular-nums"
             >
-              {compactSummary}
+              {compactContext}
             </span>
           )}
         </button>

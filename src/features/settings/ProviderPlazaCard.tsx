@@ -4,7 +4,6 @@ import { Button } from "@/lib/ui/button";
 import {
   formatContextWindowCompact,
   formatModelMetaTooltip,
-  formatModelPricingCompact,
   getDistinctModelDisplayName,
 } from "@/shared/model-metadata";
 import { ProviderIconTile } from "@/shared/provider-icon";
@@ -48,7 +47,6 @@ export function ProviderPlazaCard({
     : null;
   const featuredTooltip =
     featuredModel && featuredMeta ? formatModelMetaTooltip(featuredModel, featuredMeta) : undefined;
-  const compactPricing = featuredMeta ? formatModelPricingCompact(featuredMeta.pricing) : null;
 
   const summaryParts: string[] = [`${models.length} 个模型`];
   if (profile.preset === "custom" && profile.baseUrl) {
@@ -92,14 +90,11 @@ export function ProviderPlazaCard({
           )}
           <div className="mt-0.5 flex flex-wrap items-center gap-x-2 gap-y-0.5 text-meta text-fg-secondary tabular-nums">
             {featuredMeta && (
-              <span title={featuredTooltip} className="inline-flex shrink-0 items-center gap-1.5">
-                <span>{formatContextWindowCompact(featuredMeta.contextWindow)}</span>
-                {compactPricing && (
-                  <>
-                    <span aria-hidden>·</span>
-                    <span>{compactPricing}</span>
-                  </>
-                )}
+              <span
+                title={featuredTooltip}
+                className="shrink-0 font-mono text-meta whitespace-nowrap tabular-nums"
+              >
+                {formatContextWindowCompact(featuredMeta.contextWindow)}
               </span>
             )}
             <span className="min-w-0 truncate">{summaryParts.join(" · ")}</span>

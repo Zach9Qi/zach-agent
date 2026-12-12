@@ -731,7 +731,7 @@ describe("SettingsView 模型广场、按需同步与独立模型测试区", () 
     ).toBeNull();
   });
 
-  it("服务商卡片展示激活模型或单模型已解析展示名（仅不同时）、上下文上限与百万 Token 美元单价", () => {
+  it("服务商卡片展示激活模型或单模型已解析展示名（仅不同时）与上下文上限，价格收进悬浮提示", () => {
     const richStatus: RuntimeStatusDto = {
       ...baseStatus,
       activeProfileId: "ant-main",
@@ -775,11 +775,15 @@ describe("SettingsView 模型广场、按需同步与独立模型测试区", () 
     expect(antCard).toHaveTextContent("Claude Sonnet 4.5");
     expect(antCard).toHaveTextContent("claude-sonnet-4-5");
     expect(antCard).toHaveTextContent("1M");
-    expect(antCard).toHaveTextContent("$3 / $15");
+    expect(antCard).not.toHaveTextContent("$");
+    expect(within(antCard).getByText("1M")).toHaveAttribute(
+      "title",
+      expect.stringContaining("输入 $3 / 输出 $15"),
+    );
 
     const gwCard = screen.getByRole("article", { name: "OpenAI Chat 网关" });
     expect(within(gwCard).getAllByText("deepseek-chat")).toHaveLength(1);
     expect(gwCard).toHaveTextContent("128k");
-    expect(gwCard).toHaveTextContent("$0");
+    expect(gwCard).not.toHaveTextContent("$");
   });
 });

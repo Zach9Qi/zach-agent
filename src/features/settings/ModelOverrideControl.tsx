@@ -6,7 +6,6 @@ import { TextField } from "@/lib/ui/text-field";
 import {
   formatContextWindowCompact,
   formatModelMetaTooltip,
-  formatModelPricingCompact,
 } from "@/shared/model-metadata";
 import type { ResolvedModelMetaDto } from "@/types/ipc-provider";
 
@@ -54,14 +53,14 @@ export function ModelOverrideButton({
 
   const compactWindow =
     preview.contextWindow !== undefined ? formatContextWindowCompact(preview.contextWindow) : null;
-  const compactPricing = formatModelPricingCompact(preview.pricing);
-  const hasAnyDisplay = compactWindow !== null || compactPricing !== null || preview.hasOverride;
+  const hasAnyDisplay = compactWindow !== null || preview.hasOverride;
 
-  const ariaParts = [compactWindow, compactPricing].filter((part): part is string => Boolean(part));
-
-  const ariaLabel = hasAnyDisplay
-    ? `设置模型 ${modelId} 覆写（${ariaParts.length > 0 ? ariaParts.join(" · ") : "已覆写"}）`
-    : `设置模型 ${modelId} 覆写`;
+  const ariaLabel =
+    compactWindow !== null
+      ? `设置模型 ${modelId} 覆写（${compactWindow}）`
+      : preview.hasOverride
+        ? `设置模型 ${modelId} 覆写（已覆写）`
+        : `设置模型 ${modelId} 覆写`;
   const tooltip = hasAnyDisplay
     ? formatModelMetaTooltip(modelId, preview) || "已配置单模型覆写"
     : "配置展示名、上下文窗口与单价覆写";
@@ -78,20 +77,19 @@ export function ModelOverrideButton({
       onClick={onToggle}
     >
       <SlidersHorizontal size={12} strokeWidth={1.6} aria-hidden className="shrink-0" />
-      {!hasAnyDisplay ? (
-        <span>覆写</span>
+      {compactWindow !== null ? (
+        <span className="min-w-11 text-right font-mono text-meta whitespace-nowrap tabular-nums">
+          {compactWindow}
+        </span>
       ) : (
-        <span className="inline-flex items-center gap-1">
-          {compactWindow !== null && <span>{compactWindow}</span>}
-          {compactWindow !== null && compactPricing !== null && (
-            <span aria-hidden className="text-fg-tertiary">
-              ·
-            </span>
-          )}
-          {compactPricing !== null && <span>{compactPricing}</span>}
-          {compactWindow === null && compactPricing === null && (
-            <span className="font-medium text-fg">已覆写</span>
-          )}
+        <span
+          className={
+            preview.hasOverride
+              ? "min-w-11 text-right font-medium whitespace-nowrap text-fg"
+              : "min-w-11 text-right whitespace-nowrap"
+          }
+        >
+          {preview.hasOverride ? "已覆写" : "覆写"}
         </span>
       )}
     </Button>

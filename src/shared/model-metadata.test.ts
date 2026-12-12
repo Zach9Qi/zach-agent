@@ -7,7 +7,6 @@ import {
   formatExactTokenCount,
   formatMicroUsdCost,
   formatModelMetaTooltip,
-  formatModelPricingCompact,
   formatUsdPerMillion,
   getDistinctModelDisplayName,
 } from "./model-metadata";
@@ -26,7 +25,7 @@ describe("model-metadata 纯函数格式化与 tooltip 组装", () => {
     expect(formatContextWindowCompact(10_000_000)).toBe("10M");
   });
 
-  it("formatUsdPerMillion 与 formatModelPricingCompact 按 USD 口径处理整数、小单价、免费与缺省", () => {
+  it("formatUsdPerMillion 按 USD 口径处理整数、小单价、免费与缺省", () => {
     expect(formatUsdPerMillion(0)).toBe("$0");
     expect(formatUsdPerMillion(-0)).toBe("$0");
     expect(formatUsdPerMillion(3)).toBe("$3");
@@ -40,22 +39,6 @@ describe("model-metadata 纯函数格式化与 tooltip 组装", () => {
     expect(formatUsdPerMillion(0.00025)).toBe("$0.00025");
     expect(formatUsdPerMillion(-1)).toBe("");
     expect(formatUsdPerMillion(Number.NaN)).toBe("");
-
-    expect(formatModelPricingCompact(undefined)).toBeNull();
-    expect(formatModelPricingCompact(null)).toBeNull();
-    expect(formatModelPricingCompact({ inputPerMillion: 0, outputPerMillion: 0 })).toBe("$0");
-    expect(formatModelPricingCompact({ inputPerMillion: 0.13, outputPerMillion: 0 })).toBe(
-      "$0.13 / $0",
-    );
-    expect(formatModelPricingCompact({ inputPerMillion: 3, outputPerMillion: 15 })).toBe(
-      "$3 / $15",
-    );
-    expect(formatModelPricingCompact({ inputPerMillion: 0.007, outputPerMillion: 0.025 })).toBe(
-      "$0.007 / $0.025",
-    );
-    expect(
-      formatModelPricingCompact({ inputPerMillion: Number.POSITIVE_INFINITY, outputPerMillion: 1 }),
-    ).toBeNull();
   });
 
   it("distinct displayName 与完整 tooltip 组装正确（不带来源后缀）", () => {

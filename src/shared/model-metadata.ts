@@ -1,4 +1,4 @@
-import type { ModelPricingDto, ResolvedModelMetaDto } from "@/types/ipc-provider";
+import type { ResolvedModelMetaDto } from "@/types/ipc-provider";
 
 /** 格式化精确 Token 计数为千分位整数串（用于 tooltip 与精确标注）。 */
 export function formatExactTokenCount(tokens: number): string {
@@ -40,25 +40,6 @@ export function formatUsdPerMillion(usd: number): string {
   }
   const rounded = Number(usd.toFixed(decimals));
   return `$${rounded.toFixed(decimals).replace(/\.?0+$/, "")}`;
-}
-
-/** 紧凑展示百万 Token 输入/输出美元单价；全免费返回 `"$0"`，无定价返回 `null`。 */
-export function formatModelPricingCompact(
-  pricing: Pick<ModelPricingDto, "inputPerMillion" | "outputPerMillion"> | null | undefined,
-): string | null {
-  if (!pricing) return null;
-  if (
-    !Number.isFinite(pricing.inputPerMillion) ||
-    !Number.isFinite(pricing.outputPerMillion) ||
-    pricing.inputPerMillion < 0 ||
-    pricing.outputPerMillion < 0
-  ) {
-    return null;
-  }
-  if (pricing.inputPerMillion === 0 && pricing.outputPerMillion === 0) {
-    return "$0";
-  }
-  return `${formatUsdPerMillion(pricing.inputPerMillion)} / ${formatUsdPerMillion(pricing.outputPerMillion)}`;
 }
 
 function validateMicroUsdInput(microUsd: number | null | undefined): number | null {
