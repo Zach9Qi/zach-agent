@@ -4,6 +4,7 @@ use crate::lexer::{
     RedirectionTokenKind, classify_redirection_token, is_only_shell_redirections,
     strip_leading_bangs,
 };
+use crate::powershell_baseline::normalize_dash_flag;
 
 pub(crate) struct EffectiveCommand<'a> {
     pub(crate) program: Option<String>,
@@ -203,18 +204,32 @@ pub(crate) fn unescape_posix_shell_chars(s: &str) -> String {
     out
 }
 
+/// 剥离首尾空白及最外层成对单引号或双引号（用于 PowerShell 冒号绑定参数值剥离）。
+pub(crate) fn strip_matching_outer_quotes(s: &str) -> &str {
+    let trimmed = s.trim();
+    if trimmed.len() >= 2
+        && ((trimmed.starts_with('"') && trimmed.ends_with('"'))
+            || (trimmed.starts_with('\'') && trimmed.ends_with('\'')))
+    {
+        &trimmed[1..trimmed.len() - 1]
+    } else {
+        trimmed
+    }
+}
+
 /// 归一化 POSIX 选项词元，剥离前导与内部单字符反斜杠混淆（如 `\-R`、`\-\-reference=ref.txt`、`\-c`、`\+O`）。
 ///
-/// 若词元含 `=`，仅对 `=` 左侧的选项名执行反斜杠去混淆并保留右侧路径/值原文；
+/// 若词元含 `=` 或 `:`，仅对首个分隔符左侧的选项名执行反斜杠去混淆并保留右侧路径/值原文；
 /// 仅当归一化结果以 `-` 或 `+` 开头时返回 `Some(...)`，防止将 Windows 路径误判为选项。
 pub(crate) fn normalize_posix_flag_token(arg: &str) -> Option<String> {
     if !arg.contains('\\') {
         return (arg.starts_with('-') || arg.starts_with('+')).then(|| arg.to_owned());
     }
-    if let Some((lhs, rhs)) = arg.split_once('=') {
+    if let Some(sep_idx) = arg.find(['=', ':']) {
+        let (lhs, rest) = arg.split_at(sep_idx);
         let clean_lhs = unescape_posix_shell_chars(lhs);
         if clean_lhs.starts_with('-') || clean_lhs.starts_with('+') {
-            return Some(format!("{clean_lhs}={rhs}"));
+            return Some(format!("{clean_lhs}{rest}"));
         }
         return None;
     }
@@ -354,124 +369,210 @@ pub(crate) fn extract_effective_command(tokens: &[String]) -> EffectiveCommand<'
     }
 }
 
-/// 提取 `sh -c "..."`、`bash -c -- "..."`、`cmd /c "..."`、`powershell -Command:...` 中的内联脚本文本。
+/// 提取 `sh -c "..."`、`bash -c -- "..."`、`cmd /c "..."`、`powershell -Command:...` 与省略 `-Command` 的位置内联脚本。
 pub(crate) fn extract_shell_inline_script(prog: &str, args: &[String]) -> Option<String> {
     match prog {
-        "sh" | "bash" | "zsh" | "dash" | "ash" | "ksh" => {
-            // 按 POSIX sh 语义：`-c` 是开关标志，其对应脚本为跳过后续选项及 `--` 后的第一个位置参数。
-            let mut saw_c = false;
-            let mut after_double_dash = false;
-            let mut i = 0usize;
-            while i < args.len() {
-                let raw_arg = args[i].as_str();
-                if after_double_dash {
-                    if saw_c {
-                        return Some(raw_arg.to_owned());
-                    }
-                    return None;
+        "sh" | "bash" | "zsh" | "dash" | "ash" | "ksh" => extract_posix_shell_inline_script(args),
+        "cmd" => extract_cmd_inline_script(args),
+        "powershell" | "pwsh" => extract_powershell_inline_script(args),
+        _ => None,
+    }
+}
+
+fn extract_posix_shell_inline_script(args: &[String]) -> Option<String> {
+    // 按 POSIX sh 语义：`-c` 是开关标志，其对应脚本为跳过后续选项及 `--` 后的第一个位置参数。
+    let mut saw_c = false;
+    let mut after_double_dash = false;
+    let mut i = 0usize;
+    while i < args.len() {
+        let raw_arg = args[i].as_str();
+        if after_double_dash {
+            return saw_c.then(|| raw_arg.to_owned());
+        }
+        let Some(flag) = normalize_posix_flag_token(raw_arg) else {
+            return saw_c.then(|| raw_arg.to_owned());
+        };
+        if flag == "--" {
+            after_double_dash = true;
+            i += 1;
+            continue;
+        }
+        if matches!(
+            flag.as_str(),
+            "-o" | "+o" | "-O" | "+O" | "--rcfile" | "--init-file"
+        ) {
+            // `-o`/`+o`（set）、`-O`/`+O`（bash shopt）与 `--rcfile`/`--init-file` 消费 1 个选项值
+            i += 2;
+            continue;
+        }
+        if flag == "-c" {
+            saw_c = true;
+            i += 1;
+            continue;
+        }
+        if flag.starts_with('-') && !flag.starts_with("--") && flag.len() > 2 {
+            if let Some(pos) = flag[1..].find('c') {
+                let after_c = &flag[1 + pos + 1..];
+                // 支持 `-c"rm -rf /"` 无空格紧贴内联脚本，同时兼容 `-ce` / `-lc` 等组合短标志
+                if pos == 0 && (after_c.contains(' ') || after_c.contains('/')) {
+                    return Some(after_c.to_owned());
                 }
-                let Some(flag) = normalize_posix_flag_token(raw_arg) else {
-                    if saw_c {
-                        return Some(raw_arg.to_owned());
-                    }
-                    return None;
+                saw_c = true;
+            }
+            // 组合短选项以 `o` 或 `O` 结尾时（如 `-eO extglob`）消费后续 1 个选项名
+            if flag.ends_with('o') || flag.ends_with('O') {
+                i += 2;
+            } else {
+                i += 1;
+            }
+            continue;
+        }
+        if flag.starts_with('+') && flag.len() > 2 && (flag.ends_with('o') || flag.ends_with('O')) {
+            i += 2;
+            continue;
+        }
+        i += 1;
+    }
+    None
+}
+
+fn extract_cmd_inline_script(args: &[String]) -> Option<String> {
+    for (i, arg) in args.iter().enumerate() {
+        let lower = arg.to_ascii_lowercase();
+        if lower == "/c" || lower == "/k" {
+            let rest = &args[i + 1..];
+            if !rest.is_empty() {
+                return Some(rest.join(" "));
+            }
+        } else if (lower.starts_with("/c") || lower.starts_with("/k")) && arg.len() > 2 {
+            let mut parts = vec![arg[2..].to_owned()];
+            parts.extend(args[i + 1..].iter().cloned());
+            return Some(parts.join(" "));
+        }
+    }
+    None
+}
+
+fn is_powershell_version_value(token: &str) -> bool {
+    !token.is_empty()
+        && token.as_bytes()[0].is_ascii_digit()
+        && token
+            .bytes()
+            .all(|b| b.is_ascii_digit() || matches!(b, b'.' | b'-'))
+}
+
+fn is_powershell_command_flag(opt_name: &str) -> bool {
+    opt_name == "cwa"
+        || (!opt_name.is_empty() && "command".starts_with(opt_name))
+        || (opt_name.len() >= 8 && "commandwithargs".starts_with(opt_name))
+}
+
+fn is_powershell_non_inline_terminal_flag(opt_name: &str) -> bool {
+    opt_name == "?"
+        || opt_name == "e"
+        || opt_name == "ec"
+        || (!opt_name.is_empty() && "file".starts_with(opt_name))
+        || (!opt_name.is_empty() && "help".starts_with(opt_name))
+        || (opt_name.len() >= 2 && "encodedcommand".starts_with(opt_name))
+}
+
+fn is_powershell_value_flag(opt_name: &str) -> bool {
+    matches!(opt_name, "ep" | "w" | "wd" | "if" | "of" | "ea")
+        || (!opt_name.is_empty() && "outputformat".starts_with(opt_name))
+        || (opt_name.len() >= 2
+            && ("executionpolicy".starts_with(opt_name)
+                || "windowstyle".starts_with(opt_name)
+                || "workingdirectory".starts_with(opt_name)
+                || "inputformat".starts_with(opt_name)
+                || "custompipename".starts_with(opt_name)
+                || "settingsfile".starts_with(opt_name)
+                || "psconsolefile".starts_with(opt_name)))
+        || (opt_name.len() >= 4
+            && ("configurationname".starts_with(opt_name)
+                || "configurationfile".starts_with(opt_name)))
+        || (opt_name.len() >= 8 && "encodedarguments".starts_with(opt_name))
+}
+
+fn is_powershell_switch_flag(opt_name: &str) -> bool {
+    matches!(opt_name, "sta" | "mta" | "i" | "sshs")
+        || (!opt_name.is_empty() && "login".starts_with(opt_name))
+        || (opt_name.len() >= 3
+            && ("noprofile".starts_with(opt_name)
+                || "nologo".starts_with(opt_name)
+                || "noninteractive".starts_with(opt_name)
+                || "noexit".starts_with(opt_name)
+                || "interactive".starts_with(opt_name)
+                || "importsystemmodules".starts_with(opt_name)
+                || "sshservermode".starts_with(opt_name)
+                || "removeworkingdirectorytrailingcharacter".starts_with(opt_name)))
+        || (opt_name.len() >= 10 && "noprofileloadtime".starts_with(opt_name))
+}
+
+fn join_powershell_command_tail(inline_val: Option<&str>, rest: &[String]) -> Option<String> {
+    let mut parts = Vec::new();
+    if let Some(val) = inline_val {
+        let unquoted = strip_matching_outer_quotes(val);
+        if !unquoted.is_empty() {
+            parts.push(unquoted.to_owned());
+        }
+    }
+    parts.extend(rest.iter().cloned());
+    (!parts.is_empty()).then(|| parts.join(" "))
+}
+
+fn extract_powershell_inline_script(args: &[String]) -> Option<String> {
+    let mut i = 0usize;
+    while i < args.len() {
+        let arg = args[i].as_str();
+        if arg == "-" {
+            return None;
+        }
+        let dash_norm = normalize_dash_flag(arg);
+        let slash_norm = if dash_norm.is_none() && arg.starts_with('/') {
+            Some(arg.replace('`', ""))
+        } else {
+            None
+        };
+        let effective = dash_norm.as_deref().or(slash_norm.as_deref());
+        if let Some(eff) = effective {
+            if eff.eq_ignore_ascii_case("--help") || eff.eq_ignore_ascii_case("--version") {
+                return None;
+            }
+            if let Some(rest_raw) = eff.strip_prefix('-').or_else(|| eff.strip_prefix('/')) {
+                let (opt_raw, inline_val) = match rest_raw.split_once(':') {
+                    Some((k, v)) => (k, Some(v)),
+                    None => (rest_raw, None),
                 };
-                if flag == "--" {
-                    after_double_dash = true;
-                    i += 1;
+                let opt_name = opt_raw.to_ascii_lowercase();
+                if is_powershell_command_flag(&opt_name) {
+                    return join_powershell_command_tail(inline_val, &args[i + 1..]);
+                }
+                if is_powershell_non_inline_terminal_flag(&opt_name) {
+                    return None;
+                }
+                if is_powershell_value_flag(&opt_name) {
+                    i += if inline_val.is_some() { 1 } else { 2 };
                     continue;
                 }
-                if matches!(
-                    flag.as_str(),
-                    "-o" | "+o" | "-O" | "+O" | "--rcfile" | "--init-file"
-                ) {
-                    // `-o`/`+o`（set）、`-O`/`+O`（bash shopt）与 `--rcfile`/`--init-file` 消费 1 个选项值
-                    i += 2;
-                    continue;
-                }
-                if flag == "-c" {
-                    saw_c = true;
-                    i += 1;
-                    continue;
-                }
-                if flag.starts_with('-') && !flag.starts_with("--") && flag.len() > 2 {
-                    if let Some(pos) = flag[1..].find('c') {
-                        let after_c = &flag[1 + pos + 1..];
-                        // 支持 `-c"rm -rf /"` 无空格紧贴内联脚本，同时兼容 `-ce` / `-lc` 等组合短标志
-                        if pos == 0 && (after_c.contains(' ') || after_c.contains('/')) {
-                            return Some(after_c.to_owned());
-                        }
-                        saw_c = true;
-                    }
-                    // 组合短选项以 `o` 或 `O` 结尾时（如 `-eO extglob`）消费后续 1 个选项名
-                    if flag.ends_with('o') || flag.ends_with('O') {
+                if !opt_name.is_empty() && "version".starts_with(opt_name.as_str()) {
+                    if inline_val.is_none()
+                        && args
+                            .get(i + 1)
+                            .is_some_and(|next| is_powershell_version_value(next))
+                    {
                         i += 2;
                     } else {
                         i += 1;
                     }
                     continue;
                 }
-                if flag.starts_with('+')
-                    && flag.len() > 2
-                    && (flag.ends_with('o') || flag.ends_with('O'))
-                {
-                    i += 2;
+                if is_powershell_switch_flag(&opt_name) {
+                    i += 1;
                     continue;
                 }
-                i += 1;
             }
-            None
         }
-        "cmd" => {
-            for (i, arg) in args.iter().enumerate() {
-                let lower = arg.to_ascii_lowercase();
-                if lower == "/c" || lower == "/k" {
-                    let rest = &args[i + 1..];
-                    if !rest.is_empty() {
-                        return Some(rest.join(" "));
-                    }
-                } else if (lower.starts_with("/c") || lower.starts_with("/k")) && arg.len() > 2 {
-                    let mut parts = vec![arg[2..].to_owned()];
-                    parts.extend(args[i + 1..].iter().cloned());
-                    return Some(parts.join(" "));
-                }
-            }
-            None
-        }
-        "powershell" | "pwsh" => {
-            for (i, arg) in args.iter().enumerate() {
-                let normalized = normalize_posix_dash_flag(arg);
-                let effective_arg = normalized.as_deref().unwrap_or(arg.as_str());
-                let Some(rest_raw) = effective_arg
-                    .strip_prefix('-')
-                    .or_else(|| effective_arg.strip_prefix('/'))
-                else {
-                    continue;
-                };
-                if let Some((opt_name, inline_val)) = rest_raw.split_once(':') {
-                    let lower_name = opt_name.to_ascii_lowercase();
-                    if !lower_name.is_empty() && "command".starts_with(&lower_name) {
-                        let mut parts = Vec::new();
-                        if !inline_val.is_empty() {
-                            parts.push(inline_val.to_owned());
-                        }
-                        parts.extend(args[i + 1..].iter().cloned());
-                        if !parts.is_empty() {
-                            return Some(parts.join(" "));
-                        }
-                    }
-                } else {
-                    let lower_name = rest_raw.to_ascii_lowercase();
-                    if !lower_name.is_empty() && "command".starts_with(&lower_name) {
-                        let rest = &args[i + 1..];
-                        if !rest.is_empty() {
-                            return Some(rest.join(" "));
-                        }
-                    }
-                }
-            }
-            None
-        }
-        _ => None,
+        return Some(args[i..].join(" "));
     }
+    None
 }

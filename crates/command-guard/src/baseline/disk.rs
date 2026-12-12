@@ -2,6 +2,8 @@
 
 use crate::{HighRiskCategory, HighRiskMatch};
 
+use super::delete::fold_segments;
+
 /// 检查磁盘格式化、分区或 `dd` 裸设备写入命令；若命中相关命令族返回 `true`（无论参数是否触发告警）。
 pub(super) fn check_disk_command(
     prog: &str,
@@ -82,11 +84,16 @@ fn is_raw_device_path(target: &str) -> bool {
     if lower.starts_with(r"\\.\") || lower.starts_with("//./") {
         return true;
     }
-    if lower.starts_with("/dev/") {
-        return !matches!(
-            lower.as_str(),
-            "/dev/null" | "/dev/stdout" | "/dev/stderr" | "/dev/tty"
-        ) && !lower.starts_with("/dev/fd/");
+    if lower.starts_with('/') {
+        let (_, stack) = fold_segments(&lower);
+        if stack.first() == Some(&"dev") && stack.len() >= 2 {
+            let is_safe_dev = match stack.as_slice() {
+                ["dev", "null" | "stdout" | "stderr" | "tty"] => true,
+                ["dev", "fd", fd] => !fd.is_empty() && fd.bytes().all(|b| b.is_ascii_digit()),
+                _ => false,
+            };
+            return !is_safe_dev;
+        }
     }
     false
 }

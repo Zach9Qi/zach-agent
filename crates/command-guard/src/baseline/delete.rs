@@ -1,7 +1,9 @@
 //! 破坏性递归删除基线（`rm`、`del`/`erase`、`rd`/`rmdir`）与受保护系统根目录表。
 
 use crate::powershell_baseline::{
-    expand_powershell_env_target, normalize_dash_flag, recurse_switch_value,
+    expand_powershell_env_target, extract_powershell_colon_path_target,
+    is_powershell_remove_item_non_recursive_flag, normalize_dash_flag,
+    push_powershell_colon_targets, recurse_switch_value,
 };
 use crate::{HighRiskCategory, HighRiskMatch};
 
@@ -19,7 +21,7 @@ pub(super) fn check_rm_command(raw: &str, args: &[String], matches: &mut Vec<Hig
     let mut recursive = false;
     let mut no_preserve_root = false;
     let mut positional_only = false;
-    let mut targets: Vec<&str> = Vec::new();
+    let mut targets: Vec<String> = Vec::new();
 
     for arg in args {
         if !positional_only && let Some(clean) = normalize_dash_flag(arg) {
@@ -37,16 +39,28 @@ pub(super) fn check_rm_command(raw: &str, args: &[String], matches: &mut Vec<Hig
                 continue;
             }
             if clean.len() > 1 {
-                // 兼容 PowerShell `rm -Recurse` 与 Unix 短标志 `-rf` / `-R`（含 `\-rf` 混淆）
-                if clean.eq_ignore_ascii_case("-recurse")
-                    || clean[1..].chars().any(|c| c == 'r' || c == 'R')
+                if let Some(enabled) = recurse_switch_value(&clean) {
+                    if enabled {
+                        recursive = true;
+                    }
+                    continue;
+                }
+                if clean.contains(':') {
+                    if let Some(path_val) = extract_powershell_colon_path_target(&clean) {
+                        push_powershell_colon_targets(path_val, &mut targets);
+                    }
+                    continue;
+                }
+                // 兼容 Unix 短标志 `-rf` / `-R`（含 `\-rf` 混淆），同时排除 PowerShell 非递归参数
+                if !is_powershell_remove_item_non_recursive_flag(&clean)
+                    && clean[1..].chars().any(|c| c == 'r' || c == 'R')
                 {
                     recursive = true;
                 }
                 continue;
             }
         }
-        targets.push(arg.as_str());
+        targets.push(arg.clone());
     }
 
     if no_preserve_root {
@@ -91,7 +105,7 @@ pub(super) fn check_windows_recursive_delete_command(
     matches: &mut Vec<HighRiskMatch>,
 ) {
     let mut recursive = false;
-    let mut targets: Vec<&str> = Vec::new();
+    let mut targets: Vec<String> = Vec::new();
     for arg in args {
         let lower = arg.to_ascii_lowercase();
         if let Some(switches) = parse_windows_slash_switches(&lower) {
@@ -101,9 +115,11 @@ pub(super) fn check_windows_recursive_delete_command(
         } else if let Some(flag) = normalize_dash_flag(arg) {
             if recurse_switch_value(&flag) == Some(true) {
                 recursive = true;
+            } else if let Some(path_val) = extract_powershell_colon_path_target(&flag) {
+                push_powershell_colon_targets(path_val, &mut targets);
             }
         } else {
-            targets.push(arg.as_str());
+            targets.push(arg.clone());
         }
     }
     if recursive && targets.iter().any(|t| is_dangerous_delete_target(t)) {
@@ -116,7 +132,7 @@ pub(super) fn check_windows_recursive_delete_command(
 }
 
 /// 对斜杠分隔路径段执行栈式 `.` / `..` 折叠，返回 `(净向上穿越层数, 折叠后的剩余路径段)`。
-fn fold_segments(path: &str) -> (usize, Vec<&str>) {
+pub(super) fn fold_segments(path: &str) -> (usize, Vec<&str>) {
     let mut parent_escapes = 0usize;
     let mut stack: Vec<&str> = Vec::new();
     for seg in path.split('/').filter(|s| !s.is_empty() && *s != ".") {
