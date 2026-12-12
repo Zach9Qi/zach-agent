@@ -1,4 +1,5 @@
 use std::fs;
+#[cfg(windows)]
 use std::path::Path;
 use std::sync::Arc;
 
