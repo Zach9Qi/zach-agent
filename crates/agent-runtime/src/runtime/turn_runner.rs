@@ -5,9 +5,12 @@ mod prep;
 
 use std::sync::Arc;
 
-use agent_core::AgentRuntime;
+use agent_core::{AgentRuntime, NewAttachment, SessionAttachmentRecord, Storage, now_unix_ms};
 
-use crate::dto::{CancelRunAck, CancelRunInput, IpcError, SendMessageInput, StartRunAck};
+use crate::dto::{
+    CancelRunAck, CancelRunInput, IpcError, SendMessageInput, SessionAttachmentDto, StartRunAck,
+    to_ipc_error,
+};
 
 use super::cost_support::RuntimeCostCalculator;
 use super::registry::{RunTerminalGuard, SlotAcquireGuard, StreamEmitter};
@@ -15,7 +18,10 @@ use super::snapshot_hook::TurnFileSnapshotHook;
 use super::{ChatRuntime, StreamSink};
 
 pub(super) use background::spawn_background_turn;
-use prep::{RunSessionTarget, build_turn_request, load_initial_last_usage};
+use prep::{
+    RunSessionTarget, build_turn_request, build_user_attachment_message, load_initial_last_usage,
+    resolve_reattached_attachments,
+};
 
 impl ChatRuntime {
     /// 同步校验输入、会话存在性与凭据并抢占会话锁，随后在后台启动单轮对话并立即返回确认。
@@ -53,10 +59,26 @@ impl ChatRuntime {
             .resolve_turn_shell_snapshot(prep.terminal_shell)
             .await?;
 
+        let reattached = if is_new_session {
+            Vec::new()
+        } else {
+            resolve_reattached_attachments(
+                self.sessions.storage().as_ref(),
+                &session_id,
+                &input.referenced_attachment_ids,
+                prep.new_attachments.len(),
+                prep.model.active.supports_vision,
+                &prep.model.active.active_model,
+            )
+            .await?
+        };
+
         // 在 `Running` 槽位保护下传递本轮模型名给 `resolve_run_workspace_and_session`。
         let session_target = if is_new_session {
             RunSessionTarget::New {
                 content: &input.content,
+                first_attachment_name: prep.first_attachment_name.as_deref(),
+                has_attachments: !prep.new_attachments.is_empty(),
                 active_model: &prep.model.active.active_model,
                 workspace: prep.new_session_workspace,
                 approval_mode: prep.new_session_approval_mode,
@@ -109,6 +131,7 @@ impl ChatRuntime {
             &policy_snapshot,
             shell_snapshot.as_ref().map(|shell| shell.kind),
             snapshot_hook,
+            prep.model.active.supports_vision,
         );
 
         let provider = self.orchestrator.build_provider_for_connection(
@@ -130,12 +153,22 @@ impl ChatRuntime {
 
         let used_profile_id = prep.model.active.active_profile.id.clone();
         let used_model = prep.model.active.active_model.clone();
+        let (ack_attachments, pre_persisted_user_seq) = persist_turn_attachments_if_needed(
+            self.sessions.storage().as_ref(),
+            &session_id,
+            &input.content,
+            prep.new_attachments,
+            &reattached,
+        )
+        .await?;
+
         let turn_request = build_turn_request(
             &session_id,
             &run_id,
             prep.model,
             initial_last_usage,
             input.content,
+            pre_persisted_user_seq,
         );
 
         // 仅在实际发起会话轮次并通过全部前置校验与工具/适配器装配后记录最近使用模型。
@@ -165,6 +198,7 @@ impl ChatRuntime {
                 run_id,
                 workspace_root: resolved_workspace,
                 approval_mode: resolved_approval_mode,
+                attachments: ack_attachments,
             },
             join_handle,
         ))
@@ -186,4 +220,34 @@ impl ChatRuntime {
             .cancel(&input.session_id, input.run_id.as_deref());
         Ok(CancelRunAck { accepted })
     }
+}
+
+async fn persist_turn_attachments_if_needed(
+    storage: &dyn Storage,
+    session_id: &str,
+    content: &str,
+    new_attachments: Vec<NewAttachment>,
+    reattached: &[SessionAttachmentRecord],
+) -> Result<(Vec<SessionAttachmentDto>, Option<u64>), IpcError> {
+    if new_attachments.is_empty() && reattached.is_empty() {
+        return Ok((Vec::new(), None));
+    }
+    let msg_content = content.to_owned();
+    let reattached_for_msg = reattached.to_vec();
+    let (stored_user, persisted_records) = storage
+        .persist_user_message_with_attachments(
+            session_id,
+            new_attachments,
+            now_unix_ms(),
+            Box::new(move |new_recs| {
+                build_user_attachment_message(msg_content, &reattached_for_msg, new_recs)
+            }),
+        )
+        .await
+        .map_err(|err| to_ipc_error(&err))?;
+    let dto_atts = persisted_records
+        .iter()
+        .map(SessionAttachmentDto::from)
+        .collect();
+    Ok((dto_atts, Some(stored_user.seq)))
 }

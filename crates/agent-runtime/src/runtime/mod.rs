@@ -6,9 +6,12 @@
 //! - 通过 RAII Drop Guard 在预抢占失败/取消或后台任务 panic / abort 时自动回收槽位与审批锁。
 
 mod approval_flow;
+mod attachment_ops;
 mod compact_ops;
 mod context_support;
 mod cost_support;
+mod image_hydration;
+mod image_intake;
 mod memory_storage;
 mod model_probe;
 mod model_sync;
@@ -39,6 +42,7 @@ use crate::approval::SessionTrust;
 use crate::dto::{ChatStreamEnvelope, TerminalRegistryEventDto, TerminalStreamEventDto};
 
 pub use compact_ops::MAX_COMPACT_FOCUS_CHARS;
+pub use image_intake::{intake_image_pathbufs, intake_image_paths};
 pub use memory_storage::InMemoryStorage;
 pub use model_probe::DEFAULT_MODEL_PROBE_TIMEOUT;
 pub use progress::LiveModelProgressTracker;

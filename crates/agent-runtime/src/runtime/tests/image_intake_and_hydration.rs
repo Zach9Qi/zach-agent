@@ -1,0 +1,298 @@
+use std::fs;
+use std::path::Path;
+use std::sync::Arc;
+
+use agent_core::{
+    ContentBlock, Hook, ImageSource, MAX_RAW_IMAGE_INTAKE_BYTES, Message, ModelRequest,
+    NewAttachment, Role, Storage,
+};
+
+use super::super::image_hydration::ImageHydrationHook;
+use super::super::image_intake::{intake_image_pathbufs, intake_image_paths};
+use super::super::memory_storage::InMemoryStorage;
+use super::TempTestDir;
+
+fn valid_1x1_png_bytes() -> Vec<u8> {
+    let mut bytes = vec![
+        0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A, // PNG sig
+        0x00, 0x00, 0x00, 0x0D, // IHDR len
+        b'I', b'H', b'D', b'R', // IHDR type
+        0x00, 0x00, 0x00, 0x02, // width = 2
+        0x00, 0x00, 0x00, 0x03, // height = 3
+        8, 2, 0, 0, 0, // bit depth, color type, ...
+        0, 0, 0, 0, // CRC placeholder (not validated by header inspector)
+    ];
+    bytes.extend_from_slice(&[0; 16]);
+    bytes
+}
+
+#[cfg(windows)]
+fn create_junction_for_test(link: &Path, target: &Path) {
+    let status = std::process::Command::new("cmd")
+        .args([
+            "/C",
+            "mklink",
+            "/J",
+            &link.to_string_lossy(),
+            &target.to_string_lossy(),
+        ])
+        .status()
+        .expect("mklink /J 应可执行");
+    assert!(status.success(), "创建测试目录联接失败");
+}
+
+#[test]
+fn image_intake_rejects_traversal_unc_device_symlinks_protected_and_oversized_files() {
+    let dir = TempTestDir::new("img_intake");
+    let valid_path = dir.path().join("screen [1] v2.png");
+    fs::write(&valid_path, valid_1x1_png_bytes()).expect("写入有效测试 PNG");
+
+    let secret_dir = dir.path().join("secrets");
+    fs::create_dir_all(&secret_dir).expect("创建秘密目录");
+    let secret_png = secret_dir.join("leak.png");
+    fs::write(&secret_png, valid_1x1_png_bytes()).expect("写入受保护 PNG");
+
+    let fake_png = dir.path().join("fake.png");
+    fs::write(&fake_png, b"not a real png file").expect("写入伪造 PNG");
+
+    let huge_png = dir.path().join("huge.png");
+    let mut huge_bytes = valid_1x1_png_bytes();
+    huge_bytes.resize(MAX_RAW_IMAGE_INTAKE_BYTES + 1, 0);
+    fs::write(&huge_png, huge_bytes).expect("写入超限 PNG");
+
+    let real_sub = dir.path().join("real_sub");
+    fs::create_dir_all(&real_sub).expect("创建子目录");
+    fs::write(real_sub.join("linked.png"), valid_1x1_png_bytes()).expect("写入目标 PNG");
+    let linked_sub = dir.path().join("link_sub");
+    #[cfg(unix)]
+    std::os::unix::fs::symlink(&real_sub, &linked_sub).expect("Unix 创建目录软链");
+    #[cfg(windows)]
+    create_junction_for_test(&linked_sub, &real_sub);
+    let via_symlink_dir = linked_sub.join("linked.png");
+
+    let protected = vec!["**/secrets/**".to_owned()];
+
+    // 1. 合法本地图片正常读取并清洗文件名、计算尺寸
+    let ok = intake_image_pathbufs(std::slice::from_ref(&valid_path), &protected, 10);
+    assert_eq!(ok.rejected_count, 0, "{ok:?}");
+    assert_eq!(ok.files.len(), 1);
+    assert_eq!(ok.files[0].filename, "screen 1 v2.png");
+    assert_eq!(ok.files[0].media_type, "image/png");
+    assert_eq!((ok.files[0].width, ok.files[0].height), (2, 3));
+
+    // 2. max_count 截断计入 rejected_count
+    let second_path = dir.path().join("b.png");
+    fs::write(&second_path, valid_1x1_png_bytes()).expect("写入第 2 张 PNG");
+    let capped = intake_image_pathbufs(&[valid_path, second_path], &protected, 1);
+    assert_eq!(capped.files.len(), 1);
+    assert_eq!(capped.rejected_count, 1);
+
+    // 3. 相对路径、..、控制字符、UNC、设备命名空间、符号链接/重解析点、protected_paths、魔数、超 20 MiB 一律拒绝
+    let bad_inputs = [
+        "relative/pic.png".to_owned(),
+        format!("{}/../link_sub/linked.png", real_sub.display()),
+        "/tmp/bad\0null.png".to_owned(),
+        "/tmp/bad\nline.png".to_owned(),
+        r"\\server\share\pic.png".to_owned(),
+        "//server/share/pic.png".to_owned(),
+        r"\\?\UNC\server\share\pic.png".to_owned(),
+        r"\\.\PhysicalDrive0".to_owned(),
+        r"\??\C:\Windows\pic.png".to_owned(),
+        via_symlink_dir.to_string_lossy().into_owned(),
+        secret_png.to_string_lossy().into_owned(),
+        fake_png.to_string_lossy().into_owned(),
+        huge_png.to_string_lossy().into_owned(),
+    ];
+    let bad = intake_image_paths(&bad_inputs, &protected, 10);
+    assert!(bad.files.is_empty(), "非法路径/魔数/越限不得放行: {bad:?}");
+    assert_eq!(bad.rejected_count as usize, bad_inputs.len());
+    assert_eq!(bad.errors.len(), bad_inputs.len());
+    // 错误文本绝不泄露 base64Data 或全盘父目录
+    for err in &bad.errors {
+        assert!(!err.contains("iVBOR"), "{err}");
+    }
+}
+
+async fn seed_hydration_session() -> (Arc<InMemoryStorage>, String) {
+    let storage = Arc::new(InMemoryStorage::new());
+    storage
+        .create_session(agent_core::SessionRecord {
+            id: "s-hyd".into(),
+            title: "hyd".into(),
+            model: None,
+            workspace_root: None,
+            approval_mode: Default::default(),
+            created_at_ms: 1,
+            updated_at_ms: 1,
+        })
+        .await
+        .unwrap();
+
+    let (_stored, records) = storage
+        .persist_user_message_with_attachments(
+            "s-hyd",
+            vec![NewAttachment {
+                filename: "a.png".into(),
+                media_type: "image/png".into(),
+                bytes: valid_1x1_png_bytes(),
+            }],
+            100,
+            Box::new(|recs| Message {
+                role: Role::User,
+                content: vec![ContentBlock::ImageRef {
+                    attachment_id: recs[0].id.clone(),
+                    seq_no: recs[0].seq_no,
+                    filename: recs[0].filename.clone(),
+                    media_type: recs[0].media_type.clone(),
+                    reattached: false,
+                }],
+            }),
+        )
+        .await
+        .unwrap();
+    (storage, records[0].id.clone())
+}
+
+fn single_user_request(blocks: Vec<ContentBlock>) -> ModelRequest {
+    ModelRequest {
+        model: "claude-sonnet-4-5".into(),
+        system: None,
+        messages: vec![Message {
+            role: Role::User,
+            content: blocks,
+        }],
+        tools: Vec::new(),
+        max_tokens: None,
+        temperature: None,
+        stop_sequences: Vec::new(),
+        reasoning: None,
+    }
+}
+
+#[tokio::test]
+async fn image_hydration_hook_handles_active_reattached_and_missing() {
+    let (storage, att_id) = seed_hydration_session().await;
+    let vision_hook = ImageHydrationHook::new(
+        "s-hyd".into(),
+        Arc::clone(&storage) as Arc<dyn Storage>,
+        Some(true),
+    );
+    let mut req = single_user_request(vec![
+        ContentBlock::ImageRef {
+            attachment_id: att_id.clone(),
+            seq_no: 1,
+            filename: "a.png".into(),
+            media_type: "image/png".into(),
+            reattached: false,
+        },
+        ContentBlock::ImageRef {
+            attachment_id: att_id,
+            seq_no: 1,
+            filename: "a.png".into(),
+            media_type: "image/png".into(),
+            reattached: true,
+        },
+        ContentBlock::ImageRef {
+            attachment_id: "missing-att".into(),
+            seq_no: 9,
+            filename: "gone.png".into(),
+            media_type: "image/png".into(),
+            reattached: false,
+        },
+        ContentBlock::Text {
+            text: "请分析".into(),
+        },
+    ]);
+    vision_hook.before_model(0, &mut req).await.unwrap();
+    assert_eq!(req.messages[0].content.len(), 6);
+    assert_eq!(
+        req.messages[0].content[0],
+        ContentBlock::Text {
+            text: "[Image #1 | filename: a.png]".into()
+        }
+    );
+    assert!(matches!(
+        &req.messages[0].content[1],
+        ContentBlock::Image {
+            source: ImageSource::Base64 { media_type, data }
+        } if media_type == "image/png" && !data.is_empty()
+    ));
+    assert_eq!(
+        req.messages[0].content[2],
+        ContentBlock::Text {
+            text: "[Re-attached Image #1 | filename: a.png]".into()
+        }
+    );
+    assert!(matches!(
+        req.messages[0].content[3],
+        ContentBlock::Image { .. }
+    ));
+    assert_eq!(
+        req.messages[0].content[4],
+        ContentBlock::Text {
+            text: "[Image #9 | filename: gone.png | local image expired and cleaned up]".into()
+        }
+    );
+    assert_eq!(
+        req.messages[0].content[5],
+        ContentBlock::Text {
+            text: "请分析".into()
+        }
+    );
+}
+
+#[tokio::test]
+async fn image_hydration_hook_handles_non_vision_downgrade_and_expired_cleanup() {
+    let (storage, att_id) = seed_hydration_session().await;
+    let non_vision_hook = ImageHydrationHook::new(
+        "s-hyd".into(),
+        Arc::clone(&storage) as Arc<dyn Storage>,
+        Some(false),
+    );
+    let mut downgraded = single_user_request(vec![
+        ContentBlock::ImageRef {
+            attachment_id: att_id.clone(),
+            seq_no: 1,
+            filename: "a.png".into(),
+            media_type: "image/png".into(),
+            reattached: false,
+        },
+        ContentBlock::Text {
+            text: "文字总结".into(),
+        },
+    ]);
+    non_vision_hook
+        .before_model(0, &mut downgraded)
+        .await
+        .unwrap();
+    assert_eq!(
+        downgraded.messages[0].content[0],
+        ContentBlock::Text {
+            text: "[Image #1 | filename: a.png | omitted: active model does not support vision]"
+                .into()
+        }
+    );
+
+    let report = storage
+        .cleanup_attachments(1, 500 * 1024 * 1024, &[], 1_000_000_000_000)
+        .await
+        .unwrap();
+    assert_eq!(report.expired_attachments, 1);
+
+    let vision_hook =
+        ImageHydrationHook::new("s-hyd".into(), storage as Arc<dyn Storage>, Some(true));
+    let mut expired_req = single_user_request(vec![ContentBlock::ImageRef {
+        attachment_id: att_id,
+        seq_no: 1,
+        filename: "a.png".into(),
+        media_type: "image/png".into(),
+        reattached: false,
+    }]);
+    vision_hook.before_model(0, &mut expired_req).await.unwrap();
+    assert_eq!(
+        expired_req.messages[0].content,
+        vec![ContentBlock::Text {
+            text: "[Image #1 | filename: a.png | local image expired and cleaned up]".into()
+        }]
+    );
+}

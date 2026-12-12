@@ -646,3 +646,38 @@ fn encodes_all_seven_reasoning_efforts_and_omits_when_none() {
         assert_eq!(body["include"], json!(["reasoning.encrypted_content"]));
     }
 }
+
+#[test]
+fn fails_closed_on_unhydrated_image_ref() {
+    let cfg = OpenAiResponsesConfig::default();
+    let image_ref = ContentBlock::ImageRef {
+        attachment_id: "att-1".into(),
+        seq_no: 1,
+        filename: "pic.png".into(),
+        media_type: "image/png".into(),
+        reattached: false,
+    };
+    for (role, block) in [
+        (Role::User, image_ref.clone()),
+        (Role::Assistant, image_ref.clone()),
+        (Role::Tool, image_ref),
+    ] {
+        let req = ModelRequest {
+            model: "gpt-5".into(),
+            system: None,
+            messages: vec![Message {
+                role,
+                content: vec![block],
+            }],
+            tools: vec![],
+            max_tokens: None,
+            temperature: None,
+            stop_sequences: vec![],
+            reasoning: None,
+        };
+        assert!(
+            matches!(encode_request(&req, &cfg), Err(CoreError::Internal { .. })),
+            "未水化 ImageRef ({role:?}) 必须 fail-closed 返回 CoreError::Internal"
+        );
+    }
+}

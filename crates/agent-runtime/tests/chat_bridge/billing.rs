@@ -127,6 +127,7 @@ async fn run_turn_and_collect(
                 content: content.into(),
                 workspace_root: None,
                 approval_mode: None,
+                ..Default::default()
             },
             ch,
         )
@@ -203,6 +204,7 @@ async fn billing_locks_snapshot_across_mid_run_override_edit() {
                 content: "快照隔离测试".into(),
                 workspace_root: None,
                 approval_mode: None,
+                ..Default::default()
             },
             ch1,
         )

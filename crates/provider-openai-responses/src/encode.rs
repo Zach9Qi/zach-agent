@@ -92,7 +92,15 @@ struct WireSummaryPart {
     text: String,
 }
 
-fn encode_user_message(msg: &Message) -> Option<WireInputItem> {
+fn unhydrated_image_ref_error(attachment_id: &str, seq_no: u32) -> CoreError {
+    CoreError::Internal {
+        message: format!(
+            "未水化的 ImageRef 不允许直接发送至模型: attachment_id={attachment_id}, seq_no={seq_no}"
+        ),
+    }
+}
+
+fn encode_user_message(msg: &Message) -> Result<Option<WireInputItem>, CoreError> {
     let mut parts = Vec::with_capacity(msg.content.len());
     for block in &msg.content {
         match block {
@@ -106,6 +114,11 @@ fn encode_user_message(msg: &Message) -> Option<WireInputItem> {
                     image_url: encode_image_url(source),
                 });
             }
+            ContentBlock::ImageRef {
+                attachment_id,
+                seq_no,
+                ..
+            } => return Err(unhydrated_image_ref_error(attachment_id, *seq_no)),
             // 用户消息中不应携带推理或工具块，静默过滤。
             ContentBlock::ToolUse { .. }
             | ContentBlock::ToolResult { .. }
@@ -115,13 +128,13 @@ fn encode_user_message(msg: &Message) -> Option<WireInputItem> {
     }
 
     if parts.is_empty() {
-        return None;
+        return Ok(None);
     }
 
-    Some(WireInputItem::Message {
+    Ok(Some(WireInputItem::Message {
         role: "user",
         content: parts,
-    })
+    }))
 }
 
 fn encode_reasoning_item(
@@ -200,6 +213,11 @@ fn encode_assistant_items(
                     arguments,
                 });
             }
+            ContentBlock::ImageRef {
+                attachment_id,
+                seq_no,
+                ..
+            } => return Err(unhydrated_image_ref_error(attachment_id, *seq_no)),
             // 助手消息中不应携带 Image 或 ToolResult，静默过滤。
             ContentBlock::Image { .. } | ContentBlock::ToolResult { .. } => {}
         }
@@ -207,24 +225,29 @@ fn encode_assistant_items(
     Ok(())
 }
 
-fn encode_tool_items(msg: &Message, out: &mut Vec<WireInputItem>) {
+fn encode_tool_items(msg: &Message, out: &mut Vec<WireInputItem>) -> Result<(), CoreError> {
     for block in &msg.content {
-        let ContentBlock::ToolResult {
-            tool_use_id,
-            content,
-            is_error,
-        } = block
-        else {
-            continue;
-        };
-
-        let rendered = render_tool_result_text(content, *is_error);
-
-        out.push(WireInputItem::FunctionCallOutput {
-            call_id: tool_use_id.clone(),
-            output: rendered,
-        });
+        match block {
+            ContentBlock::ToolResult {
+                tool_use_id,
+                content,
+                is_error,
+            } => {
+                let rendered = render_tool_result_text(content, *is_error);
+                out.push(WireInputItem::FunctionCallOutput {
+                    call_id: tool_use_id.clone(),
+                    output: rendered,
+                });
+            }
+            ContentBlock::ImageRef {
+                attachment_id,
+                seq_no,
+                ..
+            } => return Err(unhydrated_image_ref_error(attachment_id, *seq_no)),
+            _ => {}
+        }
     }
+    Ok(())
 }
 
 /// 将协议无关 `ModelRequest` 编码为 OpenAI Responses 请求 JSON。
@@ -251,7 +274,7 @@ pub(crate) fn encode_request(
     for msg in &request.messages {
         match msg.role {
             Role::User => {
-                if let Some(item) = encode_user_message(msg) {
+                if let Some(item) = encode_user_message(msg)? {
                     input.push(item);
                 }
             }
@@ -259,7 +282,7 @@ pub(crate) fn encode_request(
                 encode_assistant_items(msg, stateful, &mut input)?;
             }
             Role::Tool => {
-                encode_tool_items(msg, &mut input);
+                encode_tool_items(msg, &mut input)?;
             }
         }
     }

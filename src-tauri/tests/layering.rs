@@ -522,6 +522,7 @@ fn tauri_desktop_shell_only_contains_shell_modules() {
         vec![
             "commands.rs",
             "e2e_harness.rs",
+            "image_intake.rs",
             "keychain.rs",
             "lib.rs",
             "main.rs",
@@ -961,5 +962,84 @@ fn provider_adapter_config_builders_are_single_source_and_used() {
         violations.is_empty(),
         "适配器配置构造器唯一真相源守卫失败:\n{}",
         violations.join("\n")
+    );
+}
+
+fn direct_fs_bypass_lines(source: &str) -> Vec<usize> {
+    let toks = prod_tokens(source);
+    let mut lines = Vec::new();
+    for i in 0..toks.len() {
+        let TokKind::Ident(ref id) = toks[i].kind else {
+            continue;
+        };
+        let is_std_or_tokio_fs = matches!(id.as_str(), "std" | "tokio")
+            && toks
+                .get(i + 1)
+                .is_some_and(|t| t.kind == TokKind::Punct(':'))
+            && toks
+                .get(i + 2)
+                .is_some_and(|t| t.kind == TokKind::Punct(':'))
+            && toks
+                .get(i + 3)
+                .is_some_and(|t| t.kind == TokKind::Ident("fs".to_owned()));
+        let is_file_ctor = id == "File"
+            && toks
+                .get(i + 1)
+                .is_some_and(|t| t.kind == TokKind::Punct(':'))
+            && toks
+                .get(i + 2)
+                .is_some_and(|t| t.kind == TokKind::Punct(':'))
+            && toks.get(i + 3).is_some_and(|t| {
+                matches!(
+                    &t.kind,
+                    TokKind::Ident(m) if matches!(m.as_str(), "open" | "create" | "options")
+                )
+            });
+        let is_open_options = id == "OpenOptions";
+        if (is_std_or_tokio_fs || is_file_ctor || is_open_options) && !lines.contains(&toks[i].line)
+        {
+            lines.push(toks[i].line);
+        }
+    }
+    lines
+}
+
+#[test]
+fn desktop_command_and_intake_modules_do_not_bypass_runtime_with_direct_fs() {
+    let bad = "\
+use std::fs;
+fn bypass(p: &std::path::Path) {
+    let _ = tokio::fs::read(p);
+    let _ = File::open(p);
+    let _ = OpenOptions::new().read(true).open(p);
+}
+";
+    assert_eq!(direct_fs_bypass_lines(bad), vec![1, 3, 4, 5]);
+    let clean = "\
+// std::fs 与 tokio::fs 只存在于注释
+pub fn pick(rt: &ChatRuntime) { rt.intake_image_files(&[], None); }
+#[cfg(test)]
+mod tests { fn t() { let _ = std::fs::read(\"x\"); } }
+";
+    assert!(direct_fs_bypass_lines(clean).is_empty());
+
+    let root = src_dir();
+    let mut offending = Vec::new();
+    for file in rust_files(&root) {
+        let relative = file.strip_prefix(&root).expect("文件不在 src 下");
+        let rel = relative.to_string_lossy().replace('\\', "/");
+        if is_commands_module(relative) || rel == "image_intake.rs" {
+            let text = std::fs::read_to_string(&file).expect("读取桌面入口/intake 模块失败");
+            for line in direct_fs_bypass_lines(&text) {
+                offending.push(format!("{rel}:{line}"));
+            }
+            for line in manual_let_underscore_lines(&text) {
+                offending.push(format!("{rel}:{line} (manual let _ =)"));
+            }
+        }
+    }
+    assert!(
+        offending.is_empty(),
+        "桌面命令/选图拖拽薄桥接模块严禁绕过 agent-runtime 直调 std::fs / tokio::fs（也禁手写 `let _ =`）：{offending:#?}"
     );
 }

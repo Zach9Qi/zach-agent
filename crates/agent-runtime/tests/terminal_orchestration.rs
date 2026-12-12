@@ -505,6 +505,7 @@ async fn streaming_tool_sgr_deltas_preserve_clean_color_and_redact_split_secrets
                 content: "运行彩色流式工具".into(),
                 workspace_root: None,
                 approval_mode: Some(agent_runtime::ApprovalMode::FullAuto),
+                ..Default::default()
             },
             ch,
         )

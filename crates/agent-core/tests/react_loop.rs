@@ -7580,3 +7580,113 @@ fn tool_output_display_text_stays_in_events_and_trace_but_never_enters_llm_tool_
         "display_text 的 ANSI 序列绝不得进入模型请求: {serialized_req}"
     );
 }
+
+#[test]
+fn pre_persisted_user_seq_reuses_persisted_message_and_fails_on_invalid_anchor() {
+    // 1. 预落盘 User 消息存在：不重复 append，继承 turn_seq=seq，照常发射 UserMessagePersisted。
+    let storage = RecordingStorage::new();
+    let pre_user = StoredMessage {
+        id: "sess_pre:msg:2".into(),
+        session_id: "sess_pre".into(),
+        seq: 2,
+        message: Message {
+            role: Role::User,
+            content: vec![ContentBlock::ImageRef {
+                attachment_id: "att-1".into(),
+                seq_no: 1,
+                filename: "ui.png".into(),
+                media_type: "image/png".into(),
+                reattached: false,
+            }],
+        },
+        created_at_ms: 1_700_000_000_002,
+    };
+    storage.messages.lock().expect("messages lock").insert(
+        "sess_pre".into(),
+        vec![
+            StoredMessage {
+                id: "sess_pre:msg:0".into(),
+                session_id: "sess_pre".into(),
+                seq: 0,
+                message: user_text("首轮文本"),
+                created_at_ms: 1_700_000_000_000,
+            },
+            StoredMessage {
+                id: "sess_pre:msg:1".into(),
+                session_id: "sess_pre".into(),
+                seq: 1,
+                message: Message {
+                    role: Role::Assistant,
+                    content: vec![ContentBlock::Text {
+                        text: "首轮回复".into(),
+                    }],
+                },
+                created_at_ms: 1_700_000_000_001,
+            },
+            pre_user,
+        ],
+    );
+
+    let provider = ScriptedProvider::from_steps(vec![text_step("已收到预落盘图片")]);
+    let collector = EventCollectorHook::new();
+    let runtime = AgentRuntime::new(Arc::clone(&provider) as Arc<dyn ModelProvider>)
+        .with_storage(Arc::clone(&storage) as Arc<dyn Storage>)
+        .with_hooks(vec![Arc::clone(&collector) as Arc<dyn Hook>]);
+
+    let mut req = TurnRequest::new("sess_pre", "mock-model", Vec::new());
+    req.pre_persisted_user_seq = Some(2);
+    let result = run_sync(&runtime, with_run_id(req, "run-pre-ok")).expect("预落盘轮次应完成");
+    assert_eq!(result.outcome, RunOutcome::Completed);
+
+    let all_msgs = storage.all_messages("sess_pre");
+    assert_eq!(
+        all_msgs.len(),
+        4,
+        "仅追加 seq=3 的助手消息，不得重复落盘 seq=2"
+    );
+    assert_eq!(all_msgs[3].seq, 3);
+    assert_eq!(all_msgs[3].message.role, Role::Assistant);
+
+    let traces = storage.traces();
+    assert_eq!(traces.len(), 1);
+    assert_eq!(traces[0].turn_seq, 2);
+
+    let events = collector.events();
+    assert!(events.iter().any(|ev| matches!(
+        ev,
+        AgentEvent::UserMessagePersisted {
+            session_id,
+            message_id,
+            turn_seq: 2,
+            created_at_ms: 1_700_000_000_002,
+        } if session_id == "sess_pre" && message_id == "sess_pre:msg:2"
+    )));
+
+    // 2. 缺失或非 User 角色：fail-closed 返回 CoreError::Storage。
+    for bad_seq in [99u64, 1u64] {
+        let bad_provider = ScriptedProvider::from_steps(vec![text_step("不应调用")]);
+        let bad_collector = EventCollectorHook::new();
+        let bad_runtime = AgentRuntime::new(Arc::clone(&bad_provider) as Arc<dyn ModelProvider>)
+            .with_storage(Arc::clone(&storage) as Arc<dyn Storage>)
+            .with_hooks(vec![Arc::clone(&bad_collector) as Arc<dyn Hook>]);
+        let mut bad_req = TurnRequest::new("sess_pre", "mock-model", Vec::new());
+        bad_req.pre_persisted_user_seq = Some(bad_seq);
+        let err =
+            run_sync(&bad_runtime, bad_req).expect_err("无效预落盘 seq 必须返回 Storage 错误");
+        assert!(matches!(err, CoreError::Storage { .. }), "{err:?}");
+        assert!(bad_provider.recorded_requests().is_empty());
+        assert!(bad_collector.events().iter().any(|ev| matches!(
+            ev,
+            AgentEvent::RunFinished {
+                outcome: RunOutcome::Failed { .. },
+                ..
+            }
+        )));
+    }
+
+    // 3. pre_persisted_user_seq 与非空 messages 互斥：返回 InvalidInput。
+    let mut conflict_req = TurnRequest::new("sess_pre", "mock-model", vec![user_text("重复")]);
+    conflict_req.pre_persisted_user_seq = Some(2);
+    let err = run_sync(&runtime, conflict_req).expect_err("冲突请求应返回 InvalidInput");
+    assert!(matches!(err, CoreError::InvalidInput { .. }), "{err:?}");
+}

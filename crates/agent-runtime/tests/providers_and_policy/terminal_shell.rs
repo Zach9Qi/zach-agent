@@ -253,6 +253,7 @@ async fn terminal_shell_uninstall_fallback_and_auto_reset_preserve_session_rules
                 content: "卸载回退自动测试".into(),
                 workspace_root: Some(ws.to_string_lossy().into_owned()),
                 approval_mode: None,
+                ..Default::default()
             },
             ch_fb,
         )
@@ -295,6 +296,7 @@ async fn terminal_shell_uninstall_fallback_and_auto_reset_preserve_session_rules
                 content: "自动偏好测试".into(),
                 workspace_root: Some(ws.to_string_lossy().into_owned()),
                 approval_mode: None,
+                ..Default::default()
             },
             ch_auto,
         )

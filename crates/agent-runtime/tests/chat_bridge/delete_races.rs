@@ -217,6 +217,7 @@ async fn delete_session_rejected_while_running_and_allowed_after_finish() {
                 content: "运行中禁止删除".into(),
                 workspace_root: None,
                 approval_mode: None,
+                ..Default::default()
             },
             ch,
         )
@@ -311,6 +312,7 @@ async fn deleting_slot_blocks_concurrent_send_duplicate_delete_and_ignores_cance
                     content: "并发发消息".into(),
                     workspace_root: None,
                     approval_mode: None,
+                    ..Default::default()
                 },
                 ch,
             )
@@ -406,6 +408,7 @@ async fn toctou_delete_during_precheck_window_releases_running_slot_without_leak
                     content: "窗口期并发消息".into(),
                     workspace_root: None,
                     approval_mode: None,
+                    ..Default::default()
                 },
                 ch,
             )

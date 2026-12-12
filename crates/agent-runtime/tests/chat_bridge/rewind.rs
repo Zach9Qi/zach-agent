@@ -117,6 +117,7 @@ async fn setup_three_turn_cross_workspace_session(tmp: &TempDir) -> ThreeTurnRew
                 content: "第 1 轮提问".into(),
                 workspace_root: Some(ws1.to_string_lossy().into_owned()),
                 approval_mode: None,
+                ..Default::default()
             },
             ch1,
         )
@@ -133,6 +134,7 @@ async fn setup_three_turn_cross_workspace_session(tmp: &TempDir) -> ThreeTurnRew
                 content: "第 2 轮提问".into(),
                 workspace_root: None,
                 approval_mode: None,
+                ..Default::default()
             },
             ch2,
         )
@@ -157,6 +159,7 @@ async fn setup_three_turn_cross_workspace_session(tmp: &TempDir) -> ThreeTurnRew
                 content: "第 3 轮提问".into(),
                 workspace_root: None,
                 approval_mode: None,
+                ..Default::default()
             },
             ch3,
         )
@@ -585,6 +588,7 @@ async fn snapshot_flush_failure_surfaces_as_run_failed_instead_of_silent_complet
                 content: "写入文件".into(),
                 workspace_root: Some(ws.to_string_lossy().into_owned()),
                 approval_mode: None,
+                ..Default::default()
             },
             ch,
         )
@@ -672,6 +676,7 @@ async fn rewind_nested_parent_to_child_workspace_preserves_original_relative_den
                 content: "修改父工作区深层文件".into(),
                 workspace_root: Some(parent_ws.to_string_lossy().into_owned()),
                 approval_mode: None,
+                ..Default::default()
             },
             ch1,
         )
@@ -695,6 +700,7 @@ async fn rewind_nested_parent_to_child_workspace_preserves_original_relative_den
                 content: "修改子工作区文件".into(),
                 workspace_root: None,
                 approval_mode: None,
+                ..Default::default()
             },
             ch2,
         )

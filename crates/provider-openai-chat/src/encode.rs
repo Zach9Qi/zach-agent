@@ -110,7 +110,15 @@ struct WireFunctionCall {
     arguments: String,
 }
 
-fn encode_user_message(msg: &Message) -> Option<WireMessage> {
+fn unhydrated_image_ref_error(attachment_id: &str, seq_no: u32) -> CoreError {
+    CoreError::Internal {
+        message: format!(
+            "未水化的 ImageRef 不允许直接发送至模型: attachment_id={attachment_id}, seq_no={seq_no}"
+        ),
+    }
+}
+
+fn encode_user_message(msg: &Message) -> Result<Option<WireMessage>, CoreError> {
     let mut parts = Vec::with_capacity(msg.content.len());
     for block in &msg.content {
         match block {
@@ -126,6 +134,11 @@ fn encode_user_message(msg: &Message) -> Option<WireMessage> {
                     },
                 });
             }
+            ContentBlock::ImageRef {
+                attachment_id,
+                seq_no,
+                ..
+            } => return Err(unhydrated_image_ref_error(attachment_id, *seq_no)),
             // 用户消息中不应携带推理或工具块，静默过滤。
             ContentBlock::ToolUse { .. }
             | ContentBlock::ToolResult { .. }
@@ -135,23 +148,23 @@ fn encode_user_message(msg: &Message) -> Option<WireMessage> {
     }
 
     if parts.is_empty() {
-        return None;
+        return Ok(None);
     }
 
     let content = if parts.len() == 1 {
         match parts.pop() {
             Some(WireUserPart::Text { text }) => WireUserContent::Text(text),
             Some(other) => WireUserContent::Parts(vec![other]),
-            None => return None,
+            None => return Ok(None),
         }
     } else {
         WireUserContent::Parts(parts)
     };
 
-    Some(WireMessage::User {
+    Ok(Some(WireMessage::User {
         role: "user",
         content,
-    })
+    }))
 }
 
 fn encode_assistant_message(msg: &Message) -> Result<Option<WireMessage>, CoreError> {
@@ -176,6 +189,11 @@ fn encode_assistant_message(msg: &Message) -> Result<Option<WireMessage>, CoreEr
                     },
                 });
             }
+            ContentBlock::ImageRef {
+                attachment_id,
+                seq_no,
+                ..
+            } => return Err(unhydrated_image_ref_error(attachment_id, *seq_no)),
             // 按 ADR-0007 规则，Chat Completions 出站严格丢弃全部 Thinking 与 RedactedThinking，
             // 绝不降级伪装为普通 assistant 文本；其余角色错位块同样静默过滤。
             ContentBlock::Thinking { .. }
@@ -202,25 +220,30 @@ fn encode_assistant_message(msg: &Message) -> Result<Option<WireMessage>, CoreEr
     }))
 }
 
-fn encode_tool_messages(msg: &Message, out: &mut Vec<WireMessage>) {
+fn encode_tool_messages(msg: &Message, out: &mut Vec<WireMessage>) -> Result<(), CoreError> {
     for block in &msg.content {
-        let ContentBlock::ToolResult {
-            tool_use_id,
-            content,
-            is_error,
-        } = block
-        else {
-            continue;
-        };
-
-        let rendered = render_tool_result_text(content, *is_error);
-
-        out.push(WireMessage::Tool {
-            role: "tool",
-            tool_call_id: tool_use_id.clone(),
-            content: rendered,
-        });
+        match block {
+            ContentBlock::ToolResult {
+                tool_use_id,
+                content,
+                is_error,
+            } => {
+                let rendered = render_tool_result_text(content, *is_error);
+                out.push(WireMessage::Tool {
+                    role: "tool",
+                    tool_call_id: tool_use_id.clone(),
+                    content: rendered,
+                });
+            }
+            ContentBlock::ImageRef {
+                attachment_id,
+                seq_no,
+                ..
+            } => return Err(unhydrated_image_ref_error(attachment_id, *seq_no)),
+            _ => {}
+        }
     }
+    Ok(())
 }
 
 /// 将协议无关 `ModelRequest` 编码为 OpenAI Chat Completions 请求 JSON。
@@ -246,7 +269,7 @@ pub(crate) fn encode_request(
     for msg in &request.messages {
         match msg.role {
             Role::User => {
-                if let Some(encoded) = encode_user_message(msg) {
+                if let Some(encoded) = encode_user_message(msg)? {
                     messages.push(encoded);
                     conversation_count += 1;
                 }
@@ -259,7 +282,7 @@ pub(crate) fn encode_request(
             }
             Role::Tool => {
                 let before = messages.len();
-                encode_tool_messages(msg, &mut messages);
+                encode_tool_messages(msg, &mut messages)?;
                 conversation_count += messages.len() - before;
             }
         }

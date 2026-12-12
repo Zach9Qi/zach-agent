@@ -27,6 +27,7 @@ const SUMMARY_SYSTEM_PROMPT: &str = "\
 请将历史对话与既有摘要整合成客观、紧凑、可跨模型恢复工作的明文结构化摘要。\
 必须严格保留以下五个一级小节标题（即使某节暂无内容也简明写“无”）：\
 \n## 当前目标与约束\n## 已完成进展与关键决策\n## 涉及文件与变更\n## 未解决问题与下一步\n## 用户指定保留重点\n\
+若对话出现 `[Image #N | filename]` 等图片引用标记，必须在对应进展、决策或关键事实中保留图片编号（如 `#1`）与已确认的视觉结论，便于后续继续引用或回注原图。\
 禁止虚构未发生的结果或调用任何工具，直接输出明文 Markdown 摘要正文。";
 
 /// 执行第 2 层安全切点摘要并产出新的 `CompactionRecord`。
@@ -166,6 +167,9 @@ fn format_message_for_transcript(item: &StoredMessage) -> String {
         match block {
             ContentBlock::Text { text } if !text.is_empty() => parts.push(text.clone()),
             ContentBlock::Image { .. } => parts.push("[image]".into()),
+            ContentBlock::ImageRef {
+                seq_no, filename, ..
+            } => parts.push(format!("[Image #{seq_no} | {filename}]")),
             ContentBlock::ToolUse { name, input, .. } => {
                 let raw = serde_json::to_string(input).unwrap_or_else(|_| "{}".into());
                 let clipped = take_utf8_prefix_within_tokens(&raw, 128);

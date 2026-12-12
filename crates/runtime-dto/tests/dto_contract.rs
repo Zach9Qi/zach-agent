@@ -5,10 +5,13 @@ use agent_core::{
     ShellKind, StreamBlockDelta, StreamBlockKind,
 };
 use runtime_dto::{
-    ChatStreamEvent, IpcError, IpcErrorCode, ModelOverrideDto, PartialUsageDto,
-    ResolvedModelMetaDto, TerminalShellKindDto, TerminalShellPreferenceDto, TerminalWriteInput,
-    non_blank_model, project_agent_event, project_message_start_usage, project_partial_usage,
-    to_ipc_error,
+    AttachmentDataDto, AttachmentDataStatusDto, ChatMessageDto, ChatMessageRoleDto,
+    ChatStreamEvent, GetAttachmentDataInput, ImageAttachmentInput, ImageDropEventDto, IpcError,
+    IpcErrorCode, ModelOverrideDto, PartialUsageDto, PickImageFilesInput, PickedImageFileDto,
+    PickedImageFilesDto, ResolvedModelMetaDto, SendMessageInput, SessionAttachmentDto,
+    SetAttachmentRetentionDaysInput, StartRunAck, TerminalShellKindDto, TerminalShellPreferenceDto,
+    TerminalWriteInput, non_blank_model, project_agent_event, project_message_start_usage,
+    project_partial_usage, to_ipc_error,
 };
 use serde_json::json;
 
@@ -199,4 +202,170 @@ fn model_override_and_resolved_meta_export_optional_supports_vision_without_null
         "ResolvedModelMetaDto TS 声明缺少 optional supportsVision：{meta_ts}"
     );
     assert!(!ov_ts.contains("null") && !meta_ts.contains("null"));
+}
+
+fn contains_json_null(val: &serde_json::Value) -> bool {
+    match val {
+        serde_json::Value::Null => true,
+        serde_json::Value::Array(items) => items.iter().any(contains_json_null),
+        serde_json::Value::Object(map) => map.values().any(contains_json_null),
+        _ => false,
+    }
+}
+
+#[test]
+fn image_attachment_and_retention_dtos_redaction_and_zero_null_contract() {
+    let img_input = ImageAttachmentInput {
+        filename: "pic.png".into(),
+        media_type: "image/png".into(),
+        base64_data: "SECRET_BASE64_PAYLOAD_XYZ".into(),
+    };
+    assert!(!format!("{img_input:?}").contains("SECRET_BASE64_PAYLOAD_XYZ"));
+
+    let picked_file = PickedImageFileDto {
+        filename: "pic.png".into(),
+        media_type: "image/png".into(),
+        width: 100,
+        height: 80,
+        byte_size: 2048,
+        base64_data: "SECRET_PICKED_PAYLOAD_XYZ".into(),
+    };
+    assert!(!format!("{picked_file:?}").contains("SECRET_PICKED_PAYLOAD_XYZ"));
+
+    let data_active = AttachmentDataDto {
+        status: AttachmentDataStatusDto::Active,
+        data_url: Some("data:image/png;base64,SECRET_DATA_URL_XYZ".into()),
+    };
+    assert!(!format!("{data_active:?}").contains("SECRET_DATA_URL_XYZ"));
+    let data_expired = AttachmentDataDto {
+        status: AttachmentDataStatusDto::Expired,
+        data_url: None,
+    };
+    let expired_val = serde_json::to_value(&data_expired).unwrap();
+    assert_eq!(expired_val, json!({ "status": "expired" }));
+    assert!(!contains_json_null(&expired_val));
+
+    let att = SessionAttachmentDto {
+        id: "att-1".into(),
+        seq_no: 1,
+        message_seq: 0,
+        filename: "pic.png".into(),
+        media_type: "image/png".into(),
+        byte_size: 2048,
+        width: 100,
+        height: 80,
+        created_at_ms: 1_700_000_000_000,
+        expired_at_ms: None,
+    };
+    let att_val = serde_json::to_value(&att).unwrap();
+    assert!(!contains_json_null(&att_val));
+    assert!(att_val.get("expiredAtMs").is_none());
+
+    let ack_empty = StartRunAck {
+        session_id: "s1".into(),
+        run_id: "r1".into(),
+        workspace_root: None,
+        approval_mode: Default::default(),
+        attachments: Vec::new(),
+    };
+    assert!(
+        serde_json::to_value(&ack_empty)
+            .unwrap()
+            .get("attachments")
+            .is_none()
+    );
+
+    let msg_empty = ChatMessageDto {
+        id: "m1".into(),
+        role: ChatMessageRoleDto::User,
+        content: "hi".into(),
+        created_at_ms: 1,
+        status: None,
+        usage: None,
+        steps: Vec::new(),
+        attachments: Vec::new(),
+    };
+    assert!(
+        serde_json::to_value(&msg_empty)
+            .unwrap()
+            .get("attachments")
+            .is_none()
+    );
+
+    let drop_ev = ImageDropEventDto::Drop {
+        files: vec![picked_file],
+        rejected_count: 1,
+        errors: Vec::new(),
+    };
+    let drop_val = serde_json::to_value(&drop_ev).unwrap();
+    assert_eq!(drop_val["kind"], "drop");
+    assert_eq!(drop_val["rejectedCount"], 1);
+    assert!(drop_val.get("errors").is_none());
+    assert!(!contains_json_null(&drop_val));
+
+    let picked_empty = PickedImageFilesDto {
+        files: Vec::new(),
+        rejected_count: 0,
+        errors: Vec::new(),
+    };
+    let picked_val = serde_json::to_value(&picked_empty).unwrap();
+    assert!(picked_val.get("errors").is_none());
+    assert!(!contains_json_null(&picked_val));
+
+    // deny_unknown_fields on all new *Input types
+    assert!(
+        serde_json::from_value::<ImageAttachmentInput>(json!({
+            "filename": "a.png", "mediaType": "image/png", "base64Data": "AA==", "extra": 1
+        }))
+        .is_err()
+    );
+    assert!(
+        serde_json::from_value::<GetAttachmentDataInput>(json!({
+            "sessionId": "s1", "attachmentId": "a1", "extra": 1
+        }))
+        .is_err()
+    );
+    assert!(serde_json::from_value::<PickImageFilesInput>(json!({ "extra": 1 })).is_err());
+    assert!(serde_json::from_value::<PickImageFilesInput>(json!({})).is_ok());
+    assert!(
+        serde_json::from_value::<SetAttachmentRetentionDaysInput>(json!({
+            "retentionDays": 30, "extra": 1
+        }))
+        .is_err()
+    );
+    assert!(serde_json::from_value::<SendMessageInput>(json!({
+        "sessionId": null,
+        "content": "",
+        "attachments": [{ "filename": "a.png", "mediaType": "image/png", "base64Data": "AA==" }],
+        "referencedAttachmentIds": ["att-1"]
+    }))
+    .is_ok());
+}
+
+#[cfg(feature = "ts-export")]
+#[test]
+fn attachment_dtos_export_clean_ts_without_null_outputs() {
+    use ts_rs::TS;
+
+    let cfg = ts_rs::Config::default();
+    for decl in [
+        SessionAttachmentDto::decl(&cfg),
+        AttachmentDataDto::decl(&cfg),
+        PickedImageFilesDto::decl(&cfg),
+        ImageDropEventDto::decl(&cfg),
+        StartRunAck::decl(&cfg),
+        ChatMessageDto::decl(&cfg),
+    ] {
+        assert!(!decl.contains("null"), "输出 DTO 不得含 null：{decl}");
+    }
+    let drop_ts = ImageDropEventDto::decl(&cfg);
+    assert!(
+        drop_ts.contains("rejectedCount") && drop_ts.contains("kind"),
+        "ImageDropEventDto 字段名未按 camelCase/kind 导出：{drop_ts}"
+    );
+    let pick_input_ts = PickImageFilesInput::decl(&cfg);
+    assert!(
+        pick_input_ts.contains("maxCount?: number | null"),
+        "PickImageFilesInput.maxCount 必须按 optional = nullable 导出：{pick_input_ts}"
+    );
 }

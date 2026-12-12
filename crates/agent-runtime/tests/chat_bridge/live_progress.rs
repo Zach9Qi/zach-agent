@@ -75,6 +75,7 @@ async fn live_model_progress_emits_start_input_tokens_and_first_token_before_del
                 content: "验证实时进度事件".into(),
                 workspace_root: None,
                 approval_mode: Some(ApprovalMode::FullAuto),
+                ..Default::default()
             },
             channel,
         )
@@ -224,6 +225,7 @@ async fn live_model_progress_hook_excludes_context_prepare_duration_matching_mod
                 content: "验证排除 context.prepare 耗时".into(),
                 workspace_root: None,
                 approval_mode: Some(ApprovalMode::FullAuto),
+                ..Default::default()
             },
             channel,
         )
@@ -310,6 +312,7 @@ async fn live_model_progress_and_model_finished_agree_on_empty_and_redacted_firs
                     content: label.into(),
                     workspace_root: None,
                     approval_mode: None,
+                    ..Default::default()
                 },
                 ch,
             )

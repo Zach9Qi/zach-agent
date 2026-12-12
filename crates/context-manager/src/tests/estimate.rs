@@ -250,3 +250,30 @@ fn take_utf8_prefix_and_suffix_within_tokens_match_estimate_formula() {
         assert!(sample.ends_with(suffix));
     }
 }
+
+#[test]
+fn image_ref_estimation_uses_fixed_image_token_constant() {
+    let short_ref = Message {
+        role: Role::User,
+        content: vec![ContentBlock::ImageRef {
+            attachment_id: "att-1".into(),
+            seq_no: 1,
+            filename: "a.png".into(),
+            media_type: "image/png".into(),
+            reattached: false,
+        }],
+    };
+    let long_ref = Message {
+        role: Role::User,
+        content: vec![ContentBlock::ImageRef {
+            attachment_id: "att-".repeat(256),
+            seq_no: 99,
+            filename: format!("{}.png", "long".repeat(256)),
+            media_type: "image/webp".into(),
+            reattached: true,
+        }],
+    };
+    let expected = MESSAGE_OVERHEAD_TOKENS + BLOCK_OVERHEAD_TOKENS + IMAGE_TOKEN_ESTIMATE;
+    assert_eq!(estimate_message_tokens(&short_ref), expected);
+    assert_eq!(estimate_message_tokens(&long_ref), expected);
+}

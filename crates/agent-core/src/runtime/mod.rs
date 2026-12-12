@@ -6,6 +6,7 @@
 mod compaction;
 mod defaults;
 mod futures;
+mod init;
 mod state;
 mod step;
 mod tool_approval;
@@ -78,6 +79,9 @@ pub struct TurnRequest {
     /// 跨轮恢复的最近一步真实模型 Token 用量锚点。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub initial_last_usage: Option<LastStepUsage>,
+    /// 已由上层原子落盘的用户消息序号；存在时复用该记录作本轮锚点并跳过追加。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pre_persisted_user_seq: Option<u64>,
 }
 
 impl TurnRequest {
@@ -104,6 +108,7 @@ impl TurnRequest {
             auto_compact_enabled: None,
             auto_compact_threshold_percent: None,
             initial_last_usage: None,
+            pre_persisted_user_seq: None,
         }
     }
 }

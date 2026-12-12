@@ -3,6 +3,7 @@
 mod commands;
 #[cfg(feature = "e2e-harness")]
 mod e2e_harness;
+mod image_intake;
 mod keychain;
 mod navigation;
 
@@ -260,12 +261,20 @@ pub fn configure_builder<R: tauri::Runtime>(
     runtime: Option<ChatRuntime>,
 ) -> tauri::Builder<R> {
     let has_injected = runtime.is_some();
+    builder = builder.manage(image_intake::ImageDropSubscription::default());
     if let Some(injected) = runtime {
         builder = builder.manage(injected);
     }
     let builder = builder
         .plugin(tauri_plugin_dialog::init())
-        .plugin(tauri_plugin_opener::init());
+        .plugin(tauri_plugin_opener::init())
+        .on_window_event(|window, event| {
+            if window.label() == "main"
+                && let tauri::WindowEvent::DragDrop(drag_event) = event
+            {
+                image_intake::handle_window_drag_drop(window.app_handle(), drag_event);
+            }
+        });
     #[cfg(feature = "e2e-harness")]
     let builder = builder.plugin(tauri_plugin_wdio_webdriver::init());
     builder
@@ -306,6 +315,16 @@ pub fn configure_builder<R: tauri::Runtime>(
             } else {
                 None
             };
+            let cleanup_handle = app.handle().clone();
+            drop(tauri::async_runtime::spawn(async move {
+                if let Some(runtime) = cleanup_handle.try_state::<ChatRuntime>()
+                    && let Err(_err) = runtime
+                        .cleanup_attachments_now(agent_core::now_unix_ms())
+                        .await
+                {
+                    // 非致命：首次初始化或无持久存储测试态下不阻断窗口启动。
+                }
+            }));
             if app.get_webview_window("main").is_none() {
                 build_main_window(app.handle(), webview_data_dir)?;
             }
@@ -341,6 +360,10 @@ pub fn configure_builder<R: tauri::Runtime>(
             commands::rewind_session,
             commands::compact_session,
             commands::set_compaction_settings,
+            commands::get_attachment_data,
+            commands::pick_image_files,
+            commands::watch_image_drops,
+            commands::set_attachment_retention_days,
             commands::terminal_create,
             commands::terminal_attach,
             commands::terminal_watch_status,

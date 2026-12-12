@@ -410,6 +410,7 @@ async fn run_usage_filter_case(
                 content: "后续消息".into(),
                 workspace_root: None,
                 approval_mode: None,
+                ..Default::default()
             },
             sink,
         )
@@ -536,6 +537,7 @@ async fn model_context_windows_override_and_compaction_settings_flow_into_turn_a
                 content: "第 1 轮验证窗口覆写与 settings 注入".into(),
                 workspace_root: None,
                 approval_mode: None,
+                ..Default::default()
             },
             sink1,
         )
@@ -593,6 +595,7 @@ async fn model_context_windows_override_and_compaction_settings_flow_into_turn_a
                 content: "第 2 轮".into(),
                 workspace_root: None,
                 approval_mode: None,
+                ..Default::default()
             },
             sink2,
         )
@@ -1194,6 +1197,7 @@ async fn compact_session_holds_slot_guard_through_detail_projection() {
                 content: "投影竞态消息".into(),
                 workspace_root: None,
                 approval_mode: None,
+                ..Default::default()
             },
             sink,
         )
@@ -1307,6 +1311,7 @@ async fn compact_session_enforces_slot_exclusion_and_returns_cancelled_without_p
                 content: "互斥".into(),
                 workspace_root: None,
                 approval_mode: None,
+                ..Default::default()
             },
             sink_busy,
         )
@@ -1445,6 +1450,7 @@ async fn rewind_session_and_overflow_recovery_maintain_compaction_and_step_align
                 content: "第 3 轮触发 Path-2 溢流恢复".into(),
                 workspace_root: None,
                 approval_mode: None,
+                ..Default::default()
             },
             sink,
         )
@@ -1590,6 +1596,7 @@ async fn send_and_wait_detail(
                 content: content.into(),
                 workspace_root: None,
                 approval_mode: None,
+                ..Default::default()
             },
             sink,
         )

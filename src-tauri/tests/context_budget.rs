@@ -191,6 +191,7 @@ async fn chat_runtime_with_sqlite_trims_outbound_request_but_retains_full_histor
                 content: "TURN3_CURRENT_MARKER 请只回答最新问题".into(),
                 workspace_root: None,
                 approval_mode: None,
+                ..Default::default()
             },
             sink,
         )

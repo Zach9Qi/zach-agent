@@ -7,6 +7,7 @@ mod billing;
 mod cancel_and_panics;
 mod config_and_recovery;
 mod delete_races;
+mod image_attachments;
 mod live_progress;
 mod rewind;
 mod streaming_and_errors;

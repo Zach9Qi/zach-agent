@@ -15,6 +15,7 @@ path = "tests/integration.rs"
 [dependencies]
 agent-core = { path = "../agent-core" }
 approval-policy = { path = "../approval-policy" }
+base64 = "0.23.1"
 command-guard = { path = "../command-guard" }
 context-manager = { path = "../context-manager" }
 provider-anthropic = { path = "../provider-anthropic" }

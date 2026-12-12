@@ -5,6 +5,7 @@
 //! 零网络、零异步运行时、零协议适配器、零命令/终端/审批/工具/存储/桌面壳依赖。
 
 mod approval;
+mod attachments;
 mod common;
 mod compaction;
 mod model_catalog;
@@ -20,6 +21,11 @@ mod ts_export;
 pub use approval::{
     ApprovalDecisionDto, ApprovalMode, ApprovalPrompt, PathAccessKind, RememberOption,
     RememberPayload, RememberScope, ResolveApprovalAck, ResolveApprovalInput, ShellKind,
+};
+pub use attachments::{
+    AttachmentDataDto, AttachmentDataStatusDto, GetAttachmentDataInput, ImageAttachmentInput,
+    ImageDropEventDto, PickImageFilesInput, PickedImageFileDto, PickedImageFilesDto,
+    SessionAttachmentDto, SetAttachmentRetentionDaysInput,
 };
 pub use common::{
     AppInfo, IpcError, IpcErrorCode, PlatformDto, non_blank_model, redact_sensitive_text,

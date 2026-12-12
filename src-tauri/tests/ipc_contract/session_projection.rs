@@ -1,13 +1,13 @@
 use agent_core::{
     AgentEvent, CompactionDetails, CompactionRecord, CompactionTriggerKind, ContentBlock, Message,
-    ModelResponse, ProtocolKind, ReasoningOpaque, Role, SessionRecord, StopReason, StoredMessage,
-    TokenUsage, ToolResultContent, TraceEntry, TraceStepStatus,
+    ModelResponse, ProtocolKind, ReasoningOpaque, Role, SessionAttachmentRecord, SessionRecord,
+    StopReason, StoredMessage, TokenUsage, ToolResultContent, TraceEntry, TraceStepStatus,
 };
 use agent_runtime::{
     ChatMessageDto, ChatMessageRoleDto, ChatStreamEnvelope, DeleteSessionAck, RenameSessionInput,
-    SessionCostSummaryDto, SessionIdInput, SessionSummaryDto, ToolCallStatusDto,
-    TraceStepStatusDto, project_agent_event, project_session_detail,
-    project_session_detail_with_context,
+    SessionAttachmentDto, SessionCostSummaryDto, SessionIdInput, SessionSummaryDto,
+    ToolCallStatusDto, TraceStepStatusDto, project_agent_event, project_session_detail,
+    project_session_detail_with_attachments, project_session_detail_with_context,
 };
 use serde_json::json;
 
@@ -306,6 +306,7 @@ fn session_dtos_align_with_shared_golden_fixture_and_deny_unknown_fields() {
             status: None,
             usage: None,
             steps: Vec::new(),
+            attachments: Vec::new(),
         }
     );
     // 无 Trace 且无推理/工具块的旧会话：不输出 usage 与 steps 键，保持 T-018 冻结形状。
@@ -661,4 +662,109 @@ fn billing_golden_stream_events_match_fixture_and_preserve_zero() {
     let envelopes_val = serde_json::to_value(&envelopes).unwrap();
     assert_no_json_null(&envelopes_val, "billedStreamEvents");
     assert_eq!(envelopes_val, golden["billedStreamEvents"]);
+}
+
+#[test]
+fn project_session_detail_with_attachments_projects_only_new_image_refs() {
+    let session = SessionRecord {
+        id: "s-img".into(),
+        title: "图片投影".into(),
+        model: Some("claude-sonnet-4-5".into()),
+        workspace_root: None,
+        created_at_ms: 1000,
+        updated_at_ms: 3000,
+        approval_mode: Default::default(),
+    };
+    let messages = vec![
+        StoredMessage {
+            id: "s-img:msg:0".into(),
+            session_id: "s-img".into(),
+            seq: 0,
+            message: Message {
+                role: Role::User,
+                content: vec![
+                    ContentBlock::ImageRef {
+                        attachment_id: "att-1".into(),
+                        seq_no: 1,
+                        filename: "chart.png".into(),
+                        media_type: "image/png".into(),
+                        reattached: false,
+                    },
+                    ContentBlock::Text {
+                        text: "看这张图".into(),
+                    },
+                ],
+            },
+            created_at_ms: 1100,
+        },
+        StoredMessage {
+            id: "s-img:msg:1".into(),
+            session_id: "s-img".into(),
+            seq: 1,
+            message: Message {
+                role: Role::User,
+                content: vec![
+                    ContentBlock::ImageRef {
+                        attachment_id: "att-1".into(),
+                        seq_no: 1,
+                        filename: "chart.png".into(),
+                        media_type: "image/png".into(),
+                        reattached: true,
+                    },
+                    ContentBlock::Text {
+                        text: "再追问图一".into(),
+                    },
+                ],
+            },
+            created_at_ms: 2100,
+        },
+    ];
+    let records = vec![SessionAttachmentRecord {
+        id: "att-1".into(),
+        session_id: "s-img".into(),
+        seq_no: 1,
+        message_seq: 0,
+        sha256: "deadbeef".into(),
+        filename: "chart.png".into(),
+        media_type: "image/png".into(),
+        byte_size: 1024,
+        width: 640,
+        height: 480,
+        created_at_ms: 1100,
+        expired_at_ms: None,
+    }];
+    let detail = project_session_detail_with_attachments(
+        session,
+        &messages,
+        &[],
+        &[],
+        &[],
+        None,
+        &records,
+        false,
+    );
+    assert_eq!(detail.messages.len(), 2);
+    assert_eq!(
+        detail.messages[0].attachments,
+        vec![SessionAttachmentDto {
+            id: "att-1".into(),
+            seq_no: 1,
+            message_seq: 0,
+            filename: "chart.png".into(),
+            media_type: "image/png".into(),
+            byte_size: 1024,
+            width: 640,
+            height: 480,
+            created_at_ms: 1100,
+            expired_at_ms: None,
+        }]
+    );
+    assert!(
+        detail.messages[1].attachments.is_empty(),
+        "reattached=true 的自动回注引用不得投影到 ChatMessageDto.attachments"
+    );
+    let json_val = serde_json::to_value(&detail).unwrap();
+    assert_no_json_null(&json_val, "sessionDetailWithAttachments");
+    assert!(json_val["messages"][0].get("attachments").is_some());
+    assert!(json_val["messages"][1].get("attachments").is_none());
 }

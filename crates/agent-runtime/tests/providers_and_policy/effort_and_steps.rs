@@ -314,6 +314,7 @@ async fn send_message_snapshots_effort_and_max_steps_across_mid_run_mutations() 
                 content: "运行中修改配置".into(),
                 workspace_root: None,
                 approval_mode: Some(ApprovalMode::FullAuto),
+                ..Default::default()
             },
             ch1,
         )
@@ -355,6 +356,7 @@ async fn send_message_snapshots_effort_and_max_steps_across_mid_run_mutations() 
                 content: "新快照应命中步数上限 1".into(),
                 workspace_root: None,
                 approval_mode: Some(ApprovalMode::FullAuto),
+                ..Default::default()
             },
             ch2,
         )
@@ -429,6 +431,7 @@ async fn send_message_applies_model_effort_and_runs_past_16_steps_when_unbounded
                 content: "验证 m2 档位".into(),
                 workspace_root: None,
                 approval_mode: None,
+                ..Default::default()
             },
             ch3,
         )
@@ -455,6 +458,7 @@ async fn send_message_applies_model_effort_and_runs_past_16_steps_when_unbounded
                 content: "跑满 19 步".into(),
                 workspace_root: None,
                 approval_mode: Some(ApprovalMode::FullAuto),
+                ..Default::default()
             },
             ch4,
         )
@@ -527,6 +531,7 @@ async fn send_message_surfaces_redacted_provider_400_without_retry() {
                 content: "触发上游 400".into(),
                 workspace_root: None,
                 approval_mode: None,
+                ..Default::default()
             },
             ch,
         )

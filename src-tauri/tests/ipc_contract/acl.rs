@@ -295,6 +295,16 @@ fn all_acl_command_fixtures() -> Vec<(&'static str, Value)> {
             "set_compaction_settings",
             json!({ "input": { "autoCompactEnabled": true, "autoCompactThresholdPercent": 80 } }),
         ),
+        (
+            "get_attachment_data",
+            json!({ "input": { "sessionId": "s1", "attachmentId": "att-1" } }),
+        ),
+        ("pick_image_files", json!({ "input": {} })),
+        ("watch_image_drops", json!({ "onEvent": "__CHANNEL__:4" })),
+        (
+            "set_attachment_retention_days",
+            json!({ "input": { "retentionDays": 30 } }),
+        ),
         ("terminal_create", json!({ "input": {} })),
         (
             "terminal_attach",
@@ -444,6 +454,7 @@ fn acl_allows_config_provider_shell_and_policy_commands_from_main_local_origin()
         );
 
         assert_acl_allows_terminal_and_policy_commands(&main_window);
+        assert_acl_allows_attachment_and_retention_commands(&main_window);
 
         verified_cb.store(true, Ordering::SeqCst);
         main_window.close().expect("关闭测试 main 窗口失败");
@@ -521,6 +532,55 @@ fn assert_acl_allows_terminal_and_policy_commands(
     assert!(
         !is_acl_error_text(&hijack_text),
         "save_security_policy 拒绝 workspaceTrust 应来自参数反序列化而非 ACL：{hijack_text}"
+    );
+}
+
+fn assert_acl_allows_attachment_and_retention_commands(
+    main_window: &tauri::WebviewWindow<tauri::test::MockRuntime>,
+) {
+    let retention_dto: RuntimeStatusDto = invoke_local_ok(
+        main_window,
+        "set_attachment_retention_days",
+        json!({ "input": { "retentionDays": 90 } }),
+    );
+    assert_eq!(retention_dto.attachment_retention_days, 90);
+    assert_eq!(
+        invoke_local_business_err_code(
+            main_window,
+            "set_attachment_retention_days",
+            json!({ "input": { "retentionDays": 366 } }),
+        ),
+        "INVALID_INPUT"
+    );
+
+    assert_eq!(
+        invoke_local_business_err_code(
+            main_window,
+            "get_attachment_data",
+            json!({ "input": { "sessionId": "non-existent-acl-session", "attachmentId": "att-1" } }),
+        ),
+        "INVALID_INPUT"
+    );
+
+    // maxCount: 0 在弹出系统文件框之前即由参数校验拒绝，安全验证 ACL 放行与输入绑定。
+    assert_eq!(
+        invoke_local_business_err_code(
+            main_window,
+            "pick_image_files",
+            json!({ "input": { "maxCount": 0 } }),
+        ),
+        "INVALID_INPUT"
+    );
+
+    let (): () = invoke_local_ok(
+        main_window,
+        "watch_image_drops",
+        json!({ "onEvent": "__CHANNEL__:12" }),
+    );
+    let (): () = invoke_local_ok(
+        main_window,
+        "watch_image_drops",
+        json!({ "onEvent": "__CHANNEL__:13" }),
     );
 }
 

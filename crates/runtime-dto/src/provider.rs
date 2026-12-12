@@ -240,6 +240,7 @@ pub struct RuntimeStatusDto {
     pub max_steps: Option<u32>,
     pub auto_compact_enabled: bool,
     pub auto_compact_threshold_percent: u8,
+    pub attachment_retention_days: u32,
 }
 
 /// 新增或更新单条连接配置与可选钥匙串凭据的入参（ADR-0021 第 5 节）。

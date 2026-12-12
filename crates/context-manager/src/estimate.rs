@@ -112,8 +112,8 @@ fn estimate_opaque_tokens(opaque: &ReasoningOpaque) -> u64 {
 fn estimate_block_tokens(block: &ContentBlock) -> u64 {
     let body = match block {
         ContentBlock::Text { text } => estimate_text_tokens(text),
-        // 图片按固定视觉 token 常量估算，绝不读取 Base64 或 URL 长度以免单图撑爆窗口。
-        ContentBlock::Image { .. } => IMAGE_TOKEN_ESTIMATE,
+        // 图片与引用锚点按固定视觉 token 常量估算，绝不读取 Base64、URL 或文件长度以免撑爆窗口。
+        ContentBlock::Image { .. } | ContentBlock::ImageRef { .. } => IMAGE_TOKEN_ESTIMATE,
         ContentBlock::ToolUse { id, name, input } => TOOL_USE_OVERHEAD_TOKENS
             .saturating_add(estimate_text_tokens(id))
             .saturating_add(estimate_text_tokens(name))

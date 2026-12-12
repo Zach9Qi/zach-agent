@@ -385,6 +385,7 @@ async fn custom_openai_chat_local_compat_and_anthropic_bearer_sync_inheritance()
                 content: "测试兼容参数".into(),
                 workspace_root: None,
                 approval_mode: None,
+                ..Default::default()
             },
             ch,
         )
