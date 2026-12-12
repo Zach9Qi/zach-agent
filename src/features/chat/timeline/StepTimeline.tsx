@@ -8,6 +8,7 @@ import { cn } from "@/lib/cn";
 import { Collapse } from "@/lib/ui/collapse";
 import type { TokenUsageDto } from "@/types/ipc-chat";
 import type { ApprovalDecision, Platform } from "@/types/ipc-common";
+import type { TerminalShellSyntax } from "@/types/ipc-terminal";
 import type {
   ApprovalCardItem,
   ChatMessageStatus,
@@ -63,6 +64,7 @@ export interface StepTimelineProps {
   closingStepId?: string | null;
   workspaceRoot?: string | null | undefined;
   platform?: Platform | null | undefined;
+  terminalShellSyntax?: TerminalShellSyntax | null | undefined;
   approvalsByStepId?: ReadonlyMap<string, readonly ApprovalCardItem[]>;
   latestPendingApprovalKey?: string | null;
   alertError?: string | undefined;
@@ -79,6 +81,7 @@ export const StepTimeline = memo(function StepTimeline({
   closingStepId = null,
   workspaceRoot,
   platform,
+  terminalShellSyntax,
   approvalsByStepId,
   latestPendingApprovalKey = null,
   alertError,
@@ -291,6 +294,7 @@ export const StepTimeline = memo(function StepTimeline({
             closingStepId={closingStepId}
             workspaceRoot={workspaceRoot}
             platform={platform}
+            terminalShellSyntax={terminalShellSyntax}
             approvalsByStepId={approvalsByStepId}
             latestPendingApprovalKey={latestPendingApprovalKey}
             alertError={alertError}
@@ -313,6 +317,7 @@ export const StepTimeline = memo(function StepTimeline({
                   hideText={closingStepId === step.id}
                   workspaceRoot={workspaceRoot}
                   platform={platform}
+                  terminalShellSyntax={terminalShellSyntax}
                   approvals={approvalsByStepId?.get(step.id) ?? EMPTY_APPROVALS}
                   latestPendingApprovalKey={latestPendingApprovalKey}
                   alertError={alertError}

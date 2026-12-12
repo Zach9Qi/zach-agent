@@ -110,6 +110,20 @@ export function useRuntimeSettings({ isDesktop, onApiKeyReady }: UseRuntimeSetti
         setSecurityPolicyLoading(false);
       },
     );
+    const shellSeq = terminalShellSeqRef.current;
+    getTerminalShells().then(
+      (shells) => {
+        if (!active || terminalShellSeqRef.current !== shellSeq) return;
+        setTerminalShells(shells);
+        setTerminalShellsError(null);
+        setTerminalShellsLoading(false);
+      },
+      (error: unknown) => {
+        if (!active || terminalShellSeqRef.current !== shellSeq) return;
+        setTerminalShellsError(normalizeIpcError(error));
+        setTerminalShellsLoading(false);
+      },
+    );
     return () => {
       active = false;
     };
@@ -356,6 +370,7 @@ export function useRuntimeSettings({ isDesktop, onApiKeyReady }: UseRuntimeSetti
       status: runtimeStatus,
       loading: runtimeLoading,
       error: runtimeError,
+      terminalShellSyntax: terminalShells?.effective?.syntax ?? null,
       onSetReasoningEffort: handleSetReasoningEffort,
       onSetModelFavorite: handleSetModelFavorite,
     },

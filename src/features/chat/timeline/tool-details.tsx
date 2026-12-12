@@ -269,7 +269,7 @@ export function TerminalLiveOutput({
   );
 }
 
-const COMMAND_TOKEN_CLASS: Readonly<Record<CommandTokenKind, string | undefined>> = {
+const POWERSHELL_TOKEN_CLASS: Readonly<Record<CommandTokenKind, string | undefined>> = {
   plain: undefined,
   cmdlet: "inline-terminal-cmd-cmdlet",
   var: "inline-terminal-cmd-var",
@@ -277,6 +277,16 @@ const COMMAND_TOKEN_CLASS: Readonly<Record<CommandTokenKind, string | undefined>
   string: "inline-terminal-cmd-string",
   operator: "inline-terminal-cmd-operator",
   comment: "inline-terminal-cmd-comment italic",
+};
+
+const POSIX_TOKEN_CLASS: Readonly<Record<CommandTokenKind, string | undefined>> = {
+  plain: undefined,
+  cmdlet: "inline-terminal-posix-cmdlet",
+  var: "inline-terminal-posix-var",
+  flag: "inline-terminal-cmd-flag",
+  string: "inline-terminal-cmd-string",
+  operator: "inline-terminal-cmd-operator",
+  comment: "inline-terminal-posix-comment italic",
 };
 
 function HighlightedCommand({
@@ -288,10 +298,11 @@ function HighlightedCommand({
 }) {
   const tokens = tokenizeShellCommand(command, syntax);
   if (tokens.length === 0) return null;
+  const tokenClasses = syntax === "powerShell" ? POWERSHELL_TOKEN_CLASS : POSIX_TOKEN_CLASS;
   return (
     <>
       {tokens.map((token, index) => {
-        const tone = COMMAND_TOKEN_CLASS[token.kind];
+        const tone = tokenClasses[token.kind];
         if (!tone) {
           return <Fragment key={index}>{token.text}</Fragment>;
         }
@@ -301,6 +312,60 @@ function HighlightedCommand({
           </span>
         );
       })}
+    </>
+  );
+}
+
+function TerminalPrompt({
+  promptDir,
+  promptText,
+  syntax,
+  cwdTitle,
+}: {
+  promptDir?: string | undefined;
+  promptText?: string | undefined;
+  syntax: CommandHighlightSyntax;
+  cwdTitle?: string | undefined;
+}) {
+  if (promptText !== undefined) {
+    if (promptText.length === 0) return null;
+    return (
+      <>
+        <span
+          data-inline-terminal-prompt
+          data-prompt-syntax={syntax}
+          title={cwdTitle}
+          className="select-none text-terminal-fg"
+        >
+          {promptText}
+        </span>
+        {" "}
+      </>
+    );
+  }
+  const isPosix = syntax === "posix";
+  return (
+    <>
+      <span
+        data-inline-terminal-prompt
+        data-prompt-syntax={syntax}
+        title={cwdTitle}
+        className="select-none text-terminal-fg"
+      >
+        <span className={isPosix ? "inline-terminal-prompt-arrow" : undefined}>➜</span>
+        {promptDir ? (
+          <>
+            {" "}
+            <span
+              data-inline-terminal-prompt-dir
+              className={cn("font-medium", isPosix && "inline-terminal-prompt-dir")}
+            >
+              {promptDir}
+            </span>
+          </>
+        ) : null}
+      </span>
+      {" "}
     </>
   );
 }
@@ -322,6 +387,7 @@ function TerminalBarCursor() {
 
 export interface InlineTerminalDetailProps {
   command?: string | undefined;
+  promptDir?: string | undefined;
   promptText?: string | undefined;
   commandSyntax?: CommandHighlightSyntax | undefined;
   cwdTitle?: string | undefined;
@@ -336,12 +402,13 @@ export interface InlineTerminalDetailProps {
 /**
  * 对话内嵌只读终端块：
  * 与右侧 XtermViewport 共用字体栈、13px/1.5 排版标尺、选区色与 --terminal-* 语义色板；
- * 上方固定呈现「原生提示符 + 轻量语法高亮命令 + 快捷复制按钮」（长命令自身限高防挤占），
+ * 上方固定呈现「统一 zsh 风格短目录提示符 + 按生效 shell 语法区分的轻量高亮命令 + 快捷复制按钮」（长命令自身限高防挤占），
  * 下方独立滚动视口承载着色流式输出与截断提示，运行期同步贴底跟随并在末尾展示终端呼吸光标；
  * 退出码与中止状态统一收敛在触发行单处呈现，终端视口内不再重复印状态行。
  */
 export function InlineTerminalDetail({
   command,
+  promptDir,
   promptText,
   commandSyntax = "posix",
   cwdTitle,
@@ -395,19 +462,17 @@ export function InlineTerminalDetail({
           )}
         >
           <div className="max-h-28 min-w-0 flex-1 overflow-auto break-words whitespace-pre-wrap">
-            {promptText && (
-              <>
-                <span
-                  data-inline-terminal-prompt
-                  title={cwdTitle}
-                  className="select-none text-terminal-fg"
-                >
-                  {promptText}
-                </span>
-                {" "}
-              </>
-            )}
-            <code data-inline-terminal-cmd className="text-terminal-fg">
+            <TerminalPrompt
+              promptDir={promptDir}
+              promptText={promptText}
+              syntax={commandSyntax}
+              cwdTitle={cwdTitle}
+            />
+            <code
+              data-inline-terminal-cmd
+              data-cmd-syntax={commandSyntax}
+              className="text-terminal-fg"
+            >
               <HighlightedCommand command={command} syntax={commandSyntax} />
             </code>
           </div>

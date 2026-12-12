@@ -57,6 +57,14 @@
   background-color: var(--inline-ansi-bg);
 }
 
+.inline-terminal-prompt-arrow {
+  color: var(--terminal-ansi-2);
+}
+
+.inline-terminal-prompt-dir {
+  color: var(--terminal-ansi-3);
+}
+
 .inline-terminal-cmd-cmdlet {
   color: var(--terminal-ansi-3);
 }
@@ -79,6 +87,18 @@
 
 .inline-terminal-cmd-comment {
   color: var(--terminal-ansi-2);
+}
+
+.inline-terminal-posix-cmdlet {
+  color: var(--terminal-ansi-2);
+}
+
+.inline-terminal-posix-var {
+  color: var(--terminal-ansi-4);
+}
+
+.inline-terminal-posix-comment {
+  color: var(--terminal-ansi-8);
 }
 
 .inline-terminal-cursor {

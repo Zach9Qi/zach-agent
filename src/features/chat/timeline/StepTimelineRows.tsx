@@ -13,6 +13,7 @@ import { cn } from "@/lib/cn";
 import { firstNonEmptyLine } from "@/lib/format";
 import { Collapse } from "@/lib/ui/collapse";
 import type { ApprovalDecision, Platform } from "@/types/ipc-common";
+import type { TerminalShellSyntax } from "@/types/ipc-terminal";
 import type {
   ApprovalCardItem,
   TimelineStep,
@@ -284,6 +285,7 @@ export function ToolRow({
   stepVisible,
   workspaceRoot,
   platform,
+  terminalShellSyntax,
   approvals,
   latestPendingApprovalKey,
   alertError,
@@ -297,6 +299,7 @@ export function ToolRow({
   stepVisible: boolean;
   workspaceRoot?: string | null | undefined;
   platform?: Platform | null | undefined;
+  terminalShellSyntax?: TerminalShellSyntax | null | undefined;
   approvals: readonly ApprovalCardItem[];
   latestPendingApprovalKey: string | null;
   alertError?: string | undefined;
@@ -324,6 +327,7 @@ export function ToolRow({
   const presentation = presentTool(call, {
     workspaceRoot,
     platform,
+    terminalShellSyntax,
     awaitingApproval: toolAwaitingApproval,
   });
   const isTerminal = presentation.detailSurface === "terminal";

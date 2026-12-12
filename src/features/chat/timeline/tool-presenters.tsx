@@ -16,6 +16,7 @@ import {
 } from "@/shared/builtin-tools";
 import { parseStructuredDiffPayload } from "@/shared/structured-diff";
 import type { Platform } from "@/types/ipc-common";
+import type { TerminalShellSyntax } from "@/types/ipc-terminal";
 import type { TimelineToolCall } from "@/types/ui-chat";
 
 import { ToolDetailFrame } from "./code-surface";
@@ -119,29 +120,32 @@ function resolveTerminalCwdPath(
   return normalizedRel.length > 0 ? `${trimmedRoot}${sep}${normalizedRel}` : trimmedRoot;
 }
 
+function resolveTerminalSyntax(
+  shellSyntax: TerminalShellSyntax | null | undefined,
+  platform: Platform | null | undefined,
+  cwdPath: string | undefined,
+): "powerShell" | "posix" {
+  if (shellSyntax === "powerShell" || shellSyntax === "posix") {
+    return shellSyntax;
+  }
+  const windowsStyle =
+    platform === "windows" || (platform == null && cwdPath !== undefined && isWindowsPath(cwdPath));
+  return windowsStyle ? "powerShell" : "posix";
+}
+
 function buildTerminalPrompt(
   cwdPath: string | undefined,
   platform: Platform | null | undefined,
-): { text: string; title?: string; syntax: "powerShell" | "posix" } {
-  const windowsStyle =
-    platform === "windows" || (platform == null && cwdPath !== undefined && isWindowsPath(cwdPath));
-  if (windowsStyle) {
-    const normalized = cwdPath ? cwdPath.replaceAll("/", "\\") : undefined;
-    return {
-      text: normalized ? `PS ${normalized}>` : "PS>",
-      ...(normalized ? { title: normalized } : {}),
-      syntax: "powerShell",
-    };
+  shellSyntax?: TerminalShellSyntax | null | undefined,
+): { dir?: string; title?: string; syntax: "powerShell" | "posix" } {
+  const syntax = resolveTerminalSyntax(shellSyntax, platform, cwdPath);
+  if (!cwdPath) {
+    return { syntax };
   }
-  if (cwdPath) {
-    const label = isAbsolutePath(cwdPath) ? workspaceBasename(cwdPath) : cwdPath;
-    return {
-      text: `${label} $`,
-      title: cwdPath,
-      syntax: "posix",
-    };
-  }
-  return { text: "$", syntax: "posix" };
+  const dir = isAbsolutePath(cwdPath) ? workspaceBasename(cwdPath) : cwdPath;
+  const title =
+    platform === "windows" || isWindowsPath(cwdPath) ? cwdPath.replaceAll("/", "\\") : cwdPath;
+  return { dir, title, syntax };
 }
 
 // ---- 各内置工具 ----
@@ -319,6 +323,7 @@ function presentFind(call: TimelineToolCall): ToolPresentation {
 export interface PresentToolOptions {
   workspaceRoot?: string | null | undefined;
   platform?: Platform | null | undefined;
+  terminalShellSyntax?: TerminalShellSyntax | null | undefined;
   awaitingApproval?: boolean;
 }
 
@@ -330,7 +335,7 @@ function presentExec(call: TimelineToolCall, options?: PresentToolOptions): Tool
   const head = lines[0];
   const target = head ? joinTarget([lines.length > 1 ? `${head} …` : head, explicitCwd]) : "";
   const cwdPath = resolveTerminalCwdPath(explicitCwd, options?.workspaceRoot);
-  const prompt = buildTerminalPrompt(cwdPath, options?.platform);
+  const prompt = buildTerminalPrompt(cwdPath, options?.platform, options?.terminalShellSyntax);
 
   const text = outputText(call);
   const parsed = text === undefined ? null : parseTerminalOutput(text);
@@ -364,7 +369,7 @@ function presentExec(call: TimelineToolCall, options?: PresentToolOptions): Tool
     detail: (
       <InlineTerminalDetail
         command={command}
-        promptText={prompt.text}
+        promptDir={prompt.dir}
         commandSyntax={prompt.syntax}
         cwdTitle={prompt.title}
         running={running}
