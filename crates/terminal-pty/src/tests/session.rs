@@ -255,8 +255,10 @@ async fn pump_loop_emits_awaiting_input_after_idle_threshold_and_resets_on_new_o
         pump_sess.run_pump_loop(raw_rx, exit_rx, SanitizerConfig::default());
     });
 
-    // 1. 发送 OSC 633;C 进入 Running，先收到 Running(awaiting_input=false)。
-    raw_tx.send(b"\x1b]633;C\x07prompt? ".to_vec()).unwrap();
+    // 1. 先在 Idle 态静默超过阈值，再仅发送 OSC 633;C（无显示输出）进入 Running：
+    //    必须刷新 last_output_at，首个 Updated 的 awaiting_input 必须为 false，不得沿用空闲期旧时间瞬间误报。
+    tokio::time::sleep(Duration::from_millis(65)).await;
+    raw_tx.send(b"\x1b]633;C\x07".to_vec()).unwrap();
     let started = tokio::time::timeout(Duration::from_millis(500), registry_rx.recv())
         .await
         .expect("等待 CommandStart Updated 超时")
@@ -361,18 +363,32 @@ async fn pump_loop_does_not_emit_awaiting_input_after_close() {
         .expect("应收到进入 Running 的 Updated")
         .expect("广播通道不应关闭");
 
-    // 静默尚未满阈值时关闭会话，泵线程退出期间绝不得补发 awaiting_input=true。
+    // 静默尚未满阈值时关闭会话，但保持 raw_tx 存活并跨过阈值窗口（模拟真实 ConPTY 排空慢于阈值）：
+    // 泵线程必须通过 closing/closed 防护阻断 awaiting_input=true 补发且不自旋卡死。
     session.close();
+    let closed_ev = tokio::time::timeout(Duration::from_millis(500), registry_rx.recv())
+        .await
+        .expect("close() 必须发出 Closed 广播")
+        .expect("广播通道不应关闭");
+    assert!(matches!(
+        closed_ev,
+        TerminalRegistryEvent::Closed { ref terminal_id } if terminal_id == "term_pump_close"
+    ));
+    assert!(
+        tokio::time::timeout(Duration::from_millis(110), registry_rx.recv())
+            .await
+            .is_err(),
+        "会话关闭后跨过阈值窗口时绝不得补发 awaiting_input=true"
+    );
+
     drop(raw_tx);
     exit_tx.send(0).unwrap();
-    pump_handle.join().expect("pump 线程应正常退出");
-
-    while let Ok(ev) = registry_rx.try_recv() {
-        if let TerminalRegistryEvent::Updated { session } = ev {
-            assert!(
-                !session.awaiting_input,
-                "会话关闭后不得再广播 awaiting_input=true"
-            );
-        }
-    }
+    let join_res = tokio::time::timeout(
+        Duration::from_secs(2),
+        tokio::task::spawn_blocking(move || pump_handle.join()),
+    )
+    .await
+    .expect("释放 raw_tx 后 pump 线程必须及时退出，不得空转卡死")
+    .expect("spawn_blocking 不得取消");
+    join_res.expect("pump 线程应正常退出");
 }

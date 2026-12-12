@@ -164,14 +164,20 @@ fn redact_display_tail_truncation_keeps_trailing_newline_last_line_and_plain_num
         "带尾换行的超长末行不得被裁空：{out_nl:?}"
     );
 
-    // 2. 截断点落在普通数字 "123ms" 处（前方无未闭合 ESC [）时，不得误吞 "123m"。
+    // 2. 截断点恰好落在普通数字 "123ms" 的 '1' 处（前方无未闭合 ESC [）时，不得误吞 "123m"。
     let plain_digits = format!("{}\x1b[0;32mok\x1b[0m 123ms elapsed_end", "z".repeat(40));
-    // "[已截断较早输出]\n" 为 25 字节，预算设为 25 + 17 = 42 恰好让 start 落在 "123ms elapsed_end" 的 '1' 上。
-    let out_digits = redact_display_and_truncate_utf8(&plain_digits, 42);
-    assert!(out_digits.len() <= 42);
-    assert!(
-        out_digits.ends_with("123ms elapsed_end"),
-        "普通数字加 m 不得被误判为残破 SGR 吞掉：{out_digits:?}"
+    let target_tail = "123ms elapsed_end";
+    assert_eq!(
+        truncate_utf8_suffix_preserving_sgr(&plain_digits, target_tail.len()),
+        target_tail,
+        "普通数字加 m 不得被误判为残破 SGR 吞掉"
+    );
+    let exact_budget = "[已截断较早输出]\n".len() + target_tail.len();
+    let out_digits = redact_display_and_truncate_utf8(&plain_digits, exact_budget);
+    assert_eq!(
+        out_digits,
+        format!("[已截断较早输出]\n{target_tail}"),
+        "截断点精准落于 '1' 时必须原样保留 123ms elapsed_end：{out_digits:?}"
     );
 }
 
@@ -195,12 +201,15 @@ fn sgr_prefix_and_suffix_truncation_primitives_preserve_utf8_and_complete_sgr() 
         "前\x1b[38;5;42m中"
     );
 
-    // 后缀截断：遍历所有字节预算，结果必须严格 <= max_bytes 且首尾不含半截 SGR 碎片。
+    // 后缀截断：遍历所有字节预算，结果必须严格 <= max_bytes 且首尾不含半截 SGR 参数碎片。
     for max_bytes in 0..=s.len() {
         let suf = truncate_utf8_suffix_preserving_sgr(s, max_bytes);
         assert!(suf.len() <= max_bytes);
         assert!(
-            !suf.starts_with('[') && !suf.starts_with(';') && !suf.starts_with('m'),
+            !suf.starts_with('[')
+                && !suf.starts_with(';')
+                && !suf.starts_with('m')
+                && !suf.as_bytes().first().is_some_and(u8::is_ascii_digit),
             "max_bytes={max_bytes} 不得残留半截 SGR：{suf:?}"
         );
     }
