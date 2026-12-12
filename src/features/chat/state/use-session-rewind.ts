@@ -1,12 +1,12 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 
-import { isCommittedUserMessage } from "@/features/chat/metrics/message-time";
 import { normalizeIpcError, previewRewind, rewindSession } from "@/services/chat";
 import type { RewindPreviewDto, RewindSessionResultDto } from "@/types/ipc-chat";
 import type { IpcError } from "@/types/ipc-common";
 import type { ChatMessage } from "@/types/ui-chat";
 
-import type { RewindCoordPort } from "./workbench-coordinator";
+import { isCommittedUserMessage } from "../metrics/message-time";
+import type { RewindCoordPort } from "./chat-coordinator";
 
 export interface UseSessionRewindOptions {
   isDesktop: boolean;

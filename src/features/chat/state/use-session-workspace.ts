@@ -4,8 +4,8 @@ import { normalizeIpcError, pickWorkspaceDirectory, setSessionWorkspace } from "
 import type { SessionSummaryDto } from "@/types/ipc-chat";
 import type { IpcError } from "@/types/ipc-common";
 
+import type { WorkspaceCoordPort } from "./chat-coordinator";
 import { computeRecentWorkspaces } from "./session-helpers";
-import type { WorkspaceCoordPort } from "./workbench-coordinator";
 
 export interface UseSessionWorkspaceOptions {
   isDesktop: boolean;

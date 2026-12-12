@@ -12,6 +12,7 @@ import designGuard from "./harness/eslint/design-guard.js";
 const ALL_ELEMENTS = ["types", "lib", "shared", "services", "features", "app", "dev-only", "test-support"];
 const ENTRY = { file: { categories: "entry" } };
 const APP_SHELL = { file: { categories: "app-shell" } };
+const SERVICES_SHELL = { file: { categories: "services-shell" } };
 const TYPES_IPC = { file: { categories: "types-ipc" } };
 const TYPES_UI = { file: { categories: "types-ui" } };
 const SCRIPT_EXTS = "{ts,tsx,mts,cts,js,jsx,mjs,cjs}";
@@ -94,10 +95,10 @@ export default tseslint.config(
     plugins: { arch: archGuard },
     rules: { "arch/no-global-dom-query": "error" },
   },
-  // 前端分层（docs/architecture/overview.md、ADR-0024 第 3 节）：
-  // types → lib（纯通用原语）→ shared / services → features → app，另设独立 dev-only（src/dev/）；
-  // services 是唯一能调用 Tauri IPC 的层；features 之间互不依赖；dev-only 仅允许 app 动态懒加载。
-  // 报错信息直接写修复方法，代理照着改即可。规则由 src/test/layering.test.ts 用违规样例锁住。
+  // 前端分层（docs/architecture/overview.md、ADR-0003、ADR-0024 第 3 节、ADR-0029 第 2 节）：
+  // types → lib（纯通用原语）→ shared / services → features（含 features/<domain>/state/）→ app，另设独立 dev-only（src/dev/）；
+  // services 是唯一能调用 Tauri IPC 的层；features 之间互不依赖；app 仅允许调用窗口壳 services-shell（src/services/window.ts），禁止直调业务 services；
+  // dev-only 仅允许 app（src/app/App.tsx）动态懒加载。报错信息直接写修复方法，规则由 src/test/layering.test.ts 用正反样例锁住。
   {
     files: [SRC_SCRIPTS],
     plugins: { boundaries },
@@ -117,10 +118,11 @@ export default tseslint.config(
         // 测试基础设施不属于业务分层，单独归类，避免被 no-unknown-files 误报。
         { type: "test-support", pattern: "src/test", partialMatch: false },
       ],
-      // 入口文件、应用壳入口与纯 IPC / UI 类型按文件描述符细分类别（G-03），覆盖全部脚本扩展名防止绕过。
+      // 入口文件、应用壳入口、窗口壳服务与纯 IPC / UI 类型按文件描述符细分类别（G-03 / ADR-0029），覆盖全部脚本扩展名防止绕过。
       "boundaries/files": [
         { pattern: "src/main.tsx", category: "entry" },
         { pattern: "src/app/App.tsx", category: "app-shell" },
+        { pattern: "src/services/window.ts", category: "services-shell" },
         { pattern: `src/types/**/ipc-*.${SCRIPT_EXTS}`, category: "types-ipc" },
         { pattern: `src/types/**/ui-*.${SCRIPT_EXTS}`, category: "types-ui" },
       ],
@@ -249,9 +251,19 @@ export default tseslint.config(
               from: { element: { type: "app" } },
               allow: {
                 to: {
-                  element: { type: ["types", "lib", "shared", "services", "features", "app"] },
+                  element: { type: ["types", "lib", "shared", "features", "app"] },
                 },
               },
+            },
+            {
+              from: { element: { type: "app" } },
+              disallow: { to: { element: { type: "services" } } },
+              message:
+                "app 层只负责工作台薄壳组合，不能直接依赖业务 services：请将领域状态机与 IPC 调用迁入 src/features/<domain>/state/（仅窗口壳 src/services/window.ts 放行）",
+            },
+            {
+              from: { element: { type: "app" } },
+              allow: { to: SERVICES_SHELL },
             },
             {
               from: { element: { type: "app" } },

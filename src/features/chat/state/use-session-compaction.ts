@@ -1,12 +1,12 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 
-import { validateCompactFocus } from "@/features/chat/compaction/compaction-helpers";
 import { cancelRun, compactSession, normalizeIpcError } from "@/services/chat";
 import type { SessionDetailDto } from "@/types/ipc-chat";
 import type { CompactionNotice } from "@/types/ui-chat";
 import type { WorkbenchView } from "@/types/ui-navigation";
 
-import type { CompactionCoordPort } from "./workbench-coordinator";
+import { validateCompactFocus } from "../compaction/compaction-helpers";
+import type { CompactionCoordPort } from "./chat-coordinator";
 
 export interface UseSessionCompactionOptions {
   isDesktop: boolean;

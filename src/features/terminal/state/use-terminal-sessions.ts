@@ -1,12 +1,6 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 
-import {
-  applyTerminalRegistryEvent,
-  estimateInitialTerminalSize,
-  hasActiveTerminalActivity,
-  resolveActiveTerminalId,
-} from "@/features/terminal/terminal-view-model";
-import { normalizeIpcError } from "@/services/chat";
+import { normalizeIpcError } from "@/services/ipc-error";
 import {
   attachTerminal,
   closeTerminal,
@@ -22,6 +16,14 @@ import type {
   TerminalSessionDto,
   TerminalSnapshotDto,
 } from "@/types/ipc-terminal";
+
+import {
+  applyTerminalRegistryEvent,
+  estimateInitialTerminalSize,
+  hasActiveTerminalActivity,
+  resolveActiveTerminalId,
+} from "../terminal-view-model";
+import type { TerminalPaneActions, TerminalPaneState } from "../TerminalPane";
 
 export interface UseTerminalSessionsOptions {
   isDesktop: boolean;
@@ -220,22 +222,63 @@ export function useTerminalSessions({
     }
   }, [createTerminalSession, error, isDesktop, statusReady, terminalPaneForeground, terminals.length]);
 
+  const paneState = useMemo<TerminalPaneState>(
+    () => ({
+      terminals,
+      activeTerminalId,
+      clearSignals,
+      creating,
+      error,
+    }),
+    [activeTerminalId, clearSignals, creating, error, terminals],
+  );
+
+  const paneActions = useMemo<TerminalPaneActions>(
+    () => ({
+      onCreate: () => void createTerminalSession(),
+      onDismissError: dismissError,
+      onRefresh: () => void refreshTerminals(),
+      onAttach: handleAttach,
+      onWriteInput: handleWriteInput,
+      onResize: handleResize,
+      onViewportError: reportViewportError,
+    }),
+    [
+      createTerminalSession,
+      dismissError,
+      handleAttach,
+      handleResize,
+      handleWriteInput,
+      refreshTerminals,
+      reportViewportError,
+    ],
+  );
+
+  const header = useMemo(
+    () => ({
+      terminals,
+      activeTerminalId,
+      creating,
+      onSelect: selectTerminal,
+      onCreate: () => void createTerminalSession(),
+      onClear: clearActiveTerminal,
+      onClose: (id: string) => void closeTerminalSession(id),
+    }),
+    [
+      activeTerminalId,
+      clearActiveTerminal,
+      closeTerminalSession,
+      createTerminalSession,
+      creating,
+      selectTerminal,
+      terminals,
+    ],
+  );
+
   return {
-    terminals,
-    activeTerminalId,
-    clearSignals,
-    creating,
-    error,
     hasActivity,
-    selectTerminal,
-    createTerminalSession,
-    closeTerminalSession,
-    clearActiveTerminal,
-    refreshTerminals,
-    dismissError,
-    reportViewportError,
-    handleAttach,
-    handleWriteInput,
-    handleResize,
+    header,
+    paneState,
+    paneActions,
   };
 }

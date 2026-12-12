@@ -311,6 +311,52 @@ describe("前端分层：违规必须被拦截并给出修复方法", () => {
     }
   });
 
+  it("app 层直接导入业务 services 被拦截并指引迁入 features/<domain>/state/，且非 app 层导入 services-shell 仍被拦截（ADR-0029）", async () => {
+    const businessServices = [
+      'import { listSessions } from "@/services/chat";\nexport const f = listSessions;\n',
+      'import { getRuntimeStatus } from "@/services/settings";\nexport const f = getRuntimeStatus;\n',
+      'import { createTerminal } from "@/services/terminal";\nexport const f = createTerminal;\n',
+      'import { fetchAppInfo } from "@/services/app-info";\nexport const f = fetchAppInfo;\n',
+      'import { openExternalUrl } from "@/services/opener";\nexport const f = openExternalUrl;\n',
+      'import { normalizeIpcError } from "@/services/ipc-error";\nexport const f = normalizeIpcError;\n',
+      'export const load = () => import("@/services/chat");\n',
+    ];
+    for (const caller of ["src/app/App.tsx", "src/app/hooks/sample.ts"]) {
+      for (const code of businessServices) {
+        const errors = await layerErrors(caller, code);
+        expect(errors, `${caller}: ${code}`).toHaveLength(1);
+        expect(errors[0], `${caller}: ${code}`).toContain("src/features/<domain>/state/");
+      }
+    }
+
+    // features/<domain>/state/ 之间跨特性互引仍被拦截。
+    const crossStateToSettings = await layerErrors(
+      "src/features/chat/state/sample.ts",
+      'import { useRuntimeSettings } from "@/features/settings/state/use-runtime-settings";\nexport const h = useRuntimeSettings;\n',
+    );
+    expect(crossStateToSettings).toHaveLength(1);
+    expect(crossStateToSettings[0]).toContain("features 之间不能互相依赖");
+
+    const crossStateToTerminal = await layerErrors(
+      "src/features/chat/state/sample.ts",
+      'import { useTerminalSessions } from "@/features/terminal/state/use-terminal-sessions";\nexport const h = useTerminalSessions;\n',
+    );
+    expect(crossStateToTerminal).toHaveLength(1);
+    expect(crossStateToTerminal[0]).toContain("features 之间不能互相依赖");
+
+    // 将 src/services/window.ts 标注为 services-shell 不得对非 app/features 层开洞。
+    const windowImport = 'import { isTauriDesktop } from "@/services/window";\nexport const f = isTauriDesktop;\n';
+    for (const caller of [
+      "src/lib/sample.ts",
+      "src/shared/sample.ts",
+      "src/dev/design-specimen/Sample.ts",
+      "src/main.tsx",
+    ]) {
+      const errors = await layerErrors(caller, windowImport);
+      expect(errors, caller).toHaveLength(1);
+    }
+  });
+
   it("services 和 lib 依赖 types-ui 时被拦截（G-03）", async () => {
     const serviceErrors = await layerErrors(
       "src/services/sample.ts",
@@ -432,14 +478,50 @@ describe("前端分层：合法依赖不被误伤", () => {
     ).toEqual([]);
   });
 
-  it("app 组装多个 feature", async () => {
+  it("app 组装多个 feature 且放行窗口壳 services-shell（src/services/window.ts）", async () => {
     expect(
       await layerErrors(
         "src/app/Sample.ts",
         [
           'import { AppInfoPanel } from "@/features/app-info/AppInfoPanel";',
           'import { TitleBar } from "@/features/window-chrome/TitleBar";',
-          "export const parts = [AppInfoPanel, TitleBar];",
+          'import { isTauriDesktop } from "@/services/window";',
+          "export const parts = [AppInfoPanel, TitleBar, isTauriDesktop];",
+          "",
+        ].join("\n"),
+      ),
+    ).toEqual([]);
+    expect(
+      await layerErrors(
+        "src/app/hooks/sample.ts",
+        'import { isTauriDesktop } from "@/services/window";\nexport const check = isTauriDesktop;\n',
+      ),
+    ).toEqual([]);
+  });
+
+  it("features/<domain>/state/ 导入同域模块、services、shared、lib 与 types 均放行（ADR-0029）", async () => {
+    expect(
+      await layerErrors(
+        "src/features/chat/state/sample.ts",
+        [
+          'import { parseCompactSlashCommand } from "@/features/chat/compaction/compaction-helpers";',
+          'import { firstNonEmptyLine } from "@/lib/format";',
+          'import { listSessions } from "@/services/chat";',
+          'import { detectFallbackPlatform } from "@/shared/platform";',
+          'import type { SessionSummaryDto } from "@/types/ipc-chat";',
+          "export const parts = [parseCompactSlashCommand, firstNonEmptyLine, listSessions, detectFallbackPlatform];",
+          "export type S = SessionSummaryDto;",
+          "",
+        ].join("\n"),
+      ),
+    ).toEqual([]);
+    expect(
+      await layerErrors(
+        "src/features/settings/state/sample.ts",
+        [
+          'import { getRuntimeStatus } from "@/services/settings";',
+          'import { detectFallbackPlatform } from "@/shared/platform";',
+          "export const parts = [getRuntimeStatus, detectFallbackPlatform];",
           "",
         ].join("\n"),
       ),

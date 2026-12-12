@@ -1,7 +1,3 @@
-import { upsertCompactionRecord } from "@/features/chat/compaction/compaction-helpers";
-import type { FrameBatcher } from "@/features/chat/timeline/frame-batcher";
-import { sumStepUsages } from "@/features/chat/timeline/step-format";
-import { joinStepTexts, mergeTerminalSteps } from "@/features/chat/timeline/step-reducer";
 import { firstNonEmptyLine } from "@/lib/format";
 import type {
   ChatStreamEnvelope,
@@ -12,8 +8,13 @@ import type {
   SessionSummaryDto,
   TraceStepDto,
 } from "@/types/ipc-chat";
-import type { ApprovalMode, IpcError, Platform } from "@/types/ipc-common";
+import type { ApprovalMode, IpcError } from "@/types/ipc-common";
 import type { ApprovalCardItem, ChatMessage, CompactionNotice, TimelineStep } from "@/types/ui-chat";
+
+import { upsertCompactionRecord } from "../compaction/compaction-helpers";
+import type { FrameBatcher } from "../timeline/frame-batcher";
+import { sumStepUsages } from "../timeline/step-format";
+import { joinStepTexts, mergeTerminalSteps } from "../timeline/step-reducer";
 
 export const NEW_SESSION_DRAFT_KEY = "__new__";
 export const SESSION_TITLE_MAX_CHARS = 48;
@@ -100,13 +101,6 @@ export interface SessionTerminalSnapshot {
   runId: string;
   finishedAtMs: number;
   steps: TraceStepDto[];
-}
-
-export function detectFallbackPlatform(): Platform {
-  if (typeof navigator !== "undefined" && /Mac/i.test(navigator.userAgent)) {
-    return "macos";
-  }
-  return "windows";
 }
 
 export function deriveTitleFromContent(content: string): string {

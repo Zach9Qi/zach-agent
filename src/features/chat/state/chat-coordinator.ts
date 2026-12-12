@@ -45,7 +45,7 @@ export interface PromoteRunOnAckOutcome {
   readonly shouldCancelImmediately: boolean;
 }
 
-/** 面向 useSessionWorkspace 的最小权限同步协调端口。 */
+/** 面向 useSessionWorkspace 与 useSessionApprovalMode 的最小权限同步协调端口。 */
 export interface WorkspaceCoordPort {
   markUserActed(): void;
   getActiveSessionId(): string | null;
@@ -136,7 +136,7 @@ export interface StreamRunnerCoordPort {
   abortAllRuns(): void;
 }
 
-export interface WorkbenchCoordinator
+export interface ChatCoordinator
   extends WorkspaceCoordPort,
     RewindCoordPort,
     CompactionCoordPort,
@@ -147,10 +147,10 @@ export interface WorkbenchCoordinator
 }
 
 /**
- * 集中封装工作台跨 hook 同步并发协调状态（会话视图序号、列表版本、已加载/删除/重命名集合、
+ * 集中封装对话域跨 hook 同步并发协调状态（会话视图序号、列表版本、已加载/删除/重命名集合、
  * 活跃流注册表与进程内终态快照缓存），仅在事件回调与 effect 中调用，消除跨 hook 裸传可变 RefObject。
  */
-export function createWorkbenchCoordinator(): WorkbenchCoordinator {
+export function createChatCoordinator(): ChatCoordinator {
   let activeSessionId: string | null = null;
   let newSessionViewId = 0;
   const loadedSessionIds = new Set<string>();

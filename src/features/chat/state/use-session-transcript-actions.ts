@@ -19,6 +19,7 @@ import type {
 import type { IpcError } from "@/types/ipc-common";
 import type { ChatMessage, CompactionNotice } from "@/types/ui-chat";
 
+import type { SessionStoreCoordPort } from "./chat-coordinator";
 import {
   appendAcceptedRunMessages,
   clearMissingApiKeyError,
@@ -38,7 +39,6 @@ import {
   type SessionTranscriptState,
   type StreamSessionSink,
 } from "./session-helpers";
-import type { SessionStoreCoordPort } from "./workbench-coordinator";
 
 export interface ActiveSessionTarget {
   activeSessionId: string | null;

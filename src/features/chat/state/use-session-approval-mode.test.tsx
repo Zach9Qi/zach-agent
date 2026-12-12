@@ -3,8 +3,8 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 
 import type { SessionSummaryDto } from "@/types/ipc-chat";
 
+import { createChatCoordinator } from "./chat-coordinator";
 import { useSessionApprovalMode } from "./use-session-approval-mode";
-import { createWorkbenchCoordinator } from "./workbench-coordinator";
 
 const setSessionApprovalModeMock = vi.fn();
 
@@ -40,7 +40,7 @@ afterEach(() => {
 
 describe("useSessionApprovalMode 会话权限模式状态与持久化", () => {
   it("空白新会话未手动修改时跟随 defaultMode，切换模式仅更新本地待发状态且可重置", async () => {
-    const coord = createWorkbenchCoordinator();
+    const coord = createChatCoordinator();
     const onPersisted = vi.fn();
 
     const { result, rerender } = renderHook(
@@ -83,7 +83,7 @@ describe("useSessionApprovalMode 会话权限模式状态与持久化", () => {
   });
 
   it("已有会话切换模式即时调用 setSessionApprovalMode 并回调持久化结果，切回空白不串用旧状态", async () => {
-    const coord = createWorkbenchCoordinator();
+    const coord = createChatCoordinator();
     coord.beginSelectSession("sess-1");
     const updatedSummary = makeSession({ id: "sess-1", approvalMode: "read_only" });
     setSessionApprovalModeMock.mockResolvedValueOnce(updatedSummary);
@@ -129,7 +129,7 @@ describe("useSessionApprovalMode 会话权限模式状态与持久化", () => {
   });
 
   it("运行中、压缩中或非桌面端拦截模式切换，IPC 报错仅在目标会话激活时呈现且并发防重入", async () => {
-    const coord = createWorkbenchCoordinator();
+    const coord = createChatCoordinator();
     coord.beginSelectSession("sess-1");
     const onPersisted = vi.fn();
 
