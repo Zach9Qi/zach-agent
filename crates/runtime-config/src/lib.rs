@@ -17,7 +17,7 @@ pub use config_store::{
 };
 pub use model_catalog::{
     CatalogIndex, CatalogModelSpec, ModelCatalog, calculate_step_cost_micro_usd, embedded_catalog,
-    parse_embedded_catalog_strict, resolve_model_meta, resolve_models,
+    has_known_context_window, parse_embedded_catalog_strict, resolve_model_meta, resolve_models,
 };
 pub use model_overrides::{
     FlatModelPricingConfig, MAX_MODEL_DISPLAY_NAME_CHARS, MAX_MODEL_MAX_OUTPUT_TOKENS,

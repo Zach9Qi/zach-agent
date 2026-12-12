@@ -94,6 +94,11 @@ impl CompactionRecord {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ContextUsageSource {
+    /// 纯权威上下文：来自最近一步正常完成的真实模型用量（扣除不回传推理 Token），
+    /// 且之后无未送模新增消息、未发生小窗微裁剪漂移或硬裁剪。
+    Exact,
+    /// 混合估算上下文：以最近一步真实用量为锚点并叠加未送模消息估算（或小窗微裁剪漂移），
+    /// 供后端自动压缩水位线与第 3 层硬裁剪护栏使用。
     ExactPlusDelta,
     #[default]
     Estimated,
@@ -105,6 +110,9 @@ pub struct LastStepUsage {
     pub through_seq: u64,
     pub input_tokens: u64,
     pub output_tokens: u64,
+    /// 本步输出中属于隐藏推理的 Token 数（`output_tokens` 已含此项，推算下轮起点时饱和扣减）。
+    #[serde(default)]
+    pub reasoning_tokens: u64,
 }
 
 /// `Context::prepare` 返回的上下文水位与裁剪观测遥测。
@@ -118,12 +126,72 @@ pub struct ContextTelemetry {
     #[serde(default)]
     pub messages_tokens: u64,
     pub window_tokens: u64,
+    /// `window_tokens` 是否来自模型目录或用户覆写的明确对齐值（`false` 表示回退 200k 兜底窗口）。
+    #[serde(default)]
+    pub window_tokens_known: bool,
     pub input_budget_tokens: u64,
     pub auto_compact_threshold_tokens: u64,
     pub usage_source: ContextUsageSource,
     pub compaction_recommended: bool,
     pub applied_micro_prune: bool,
     pub applied_hard_truncate: bool,
+}
+
+/// 计算单步模型请求上下文配置指纹（覆盖协议、系统指令与完整工具定义，128 位 FNV-1a 十六进制串）。
+///
+/// 用于跨轮与刷新时校验协议、工作区工具集或系统指令是否发生变化，变化时立即失效旧用量锚点。
+#[must_use]
+pub fn compute_context_fingerprint(
+    protocol: ProtocolKind,
+    system: Option<&str>,
+    tools: &[ToolDefinition],
+) -> String {
+    const FNV_OFFSET_BASIS_128: u128 = 0x6c62_272e_07bb_0142_62b8_2175_6295_c58d;
+    const FNV_PRIME_128: u128 = 0x0000_0000_0100_0000_0000_0000_0000_013b;
+
+    fn update_bytes(hash: &mut u128, bytes: &[u8]) {
+        for &byte in bytes {
+            *hash ^= u128::from(byte);
+            *hash = hash.wrapping_mul(FNV_PRIME_128);
+        }
+    }
+
+    fn update_len_prefixed(hash: &mut u128, bytes: &[u8]) {
+        update_bytes(hash, &(bytes.len() as u64).to_le_bytes());
+        update_bytes(hash, bytes);
+    }
+
+    let mut hash = FNV_OFFSET_BASIS_128;
+    let protocol_tag = match protocol {
+        ProtocolKind::AnthropicMessages => "anthropic_messages",
+        ProtocolKind::OpenAiResponses => "openai_responses",
+        ProtocolKind::OpenAiChatCompletions => "openai_chat_completions",
+    };
+    update_len_prefixed(&mut hash, protocol_tag.as_bytes());
+
+    match system {
+        Some(text) => {
+            update_bytes(&mut hash, &[1]);
+            update_len_prefixed(&mut hash, text.as_bytes());
+        }
+        None => update_bytes(&mut hash, &[0]),
+    }
+
+    update_bytes(&mut hash, &(tools.len() as u64).to_le_bytes());
+    for tool in tools {
+        update_len_prefixed(&mut hash, tool.name.as_bytes());
+        update_len_prefixed(&mut hash, tool.description.as_bytes());
+        let schema_json = serde_json::to_string(&tool.input_schema).unwrap_or_default();
+        update_len_prefixed(&mut hash, schema_json.as_bytes());
+        let strict_tag = match tool.strict {
+            None => 0u8,
+            Some(false) => 1u8,
+            Some(true) => 2u8,
+        };
+        update_bytes(&mut hash, &[strict_tag]);
+    }
+
+    format!("{hash:032x}")
 }
 
 /// 传给 `Context::compact` 的会话摘要压缩请求。

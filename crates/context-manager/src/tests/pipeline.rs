@@ -185,10 +185,8 @@ fn sample_tools() -> Vec<ToolDefinition> {
     }]
 }
 
-#[test]
-fn layer0_waterline_populates_breakdown_exact_plus_delta_and_threshold_clamping() {
-    let plugin = ContextManagerPlugin::default();
-    let cp = CompactionRecord {
+fn sample_waterline_compaction() -> CompactionRecord {
+    CompactionRecord {
         id: "cmp-1".into(),
         session_id: "s1".into(),
         anchor_turn_seq: 0,
@@ -207,7 +205,13 @@ fn layer0_waterline_populates_breakdown_exact_plus_delta_and_threshold_clamping(
             focus_prompt: None,
         },
         created_at_ms: 10,
-    };
+    }
+}
+
+#[test]
+fn layer0_waterline_populates_breakdown_exact_plus_delta_and_threshold_clamping() {
+    let plugin = ContextManagerPlugin::default();
+    let cp = sample_waterline_compaction();
 
     let history = vec![
         stored(0, user_text("已经被压缩的早期问题")),
@@ -229,6 +233,7 @@ fn layer0_waterline_populates_breakdown_exact_plus_delta_and_threshold_clamping(
             latest_compaction: Some(cp.clone()),
             last_usage: None,
             max_context_tokens: Some(200_000),
+            window_tokens_known: None,
             max_output_tokens: None,
             auto_compact_enabled: None,
             auto_compact_threshold_percent: None,
@@ -272,8 +277,10 @@ fn layer0_waterline_populates_breakdown_exact_plus_delta_and_threshold_clamping(
                 through_seq: 3,
                 input_tokens: 165_600,
                 output_tokens: 40,
+                reasoning_tokens: 0,
             }),
             max_context_tokens: Some(200_000),
+            window_tokens_known: None,
             max_output_tokens: None,
             auto_compact_enabled: Some(true),
             auto_compact_threshold_percent: Some(99), // 钳位到 85% -> 165_648
@@ -311,8 +318,10 @@ fn layer0_waterline_populates_breakdown_exact_plus_delta_and_threshold_clamping(
                 through_seq: 3,
                 input_tokens: 0,
                 output_tokens: 20,
+                reasoning_tokens: 0,
             }),
             max_context_tokens: Some(200_000),
+            window_tokens_known: None,
             max_output_tokens: None,
             auto_compact_enabled: Some(true),
             auto_compact_threshold_percent: Some(50),
@@ -336,8 +345,10 @@ fn layer0_waterline_populates_breakdown_exact_plus_delta_and_threshold_clamping(
                 through_seq: 1,
                 input_tokens: 50_000,
                 output_tokens: 100,
+                reasoning_tokens: 0,
             }),
             max_context_tokens: Some(200_000),
+            window_tokens_known: None,
             max_output_tokens: None,
             auto_compact_enabled: None,
             auto_compact_threshold_percent: None,
@@ -365,8 +376,10 @@ fn layer0_exact_plus_delta_caps_breakdown_on_tiny_last_usage() {
                 through_seq: 0,
                 input_tokens: 10,
                 output_tokens: 5,
+                reasoning_tokens: 0,
             }),
             max_context_tokens: Some(200_000),
+            window_tokens_known: None,
             max_output_tokens: None,
             auto_compact_enabled: None,
             auto_compact_threshold_percent: None,
@@ -406,6 +419,7 @@ fn layer1_micro_prune_keeps_early_turns_untouched_and_soft_prunes_huge_tool_resu
             latest_compaction: None,
             last_usage: None,
             max_context_tokens: Some(200_000),
+            window_tokens_known: None,
             max_output_tokens: None,
             auto_compact_enabled: None,
             auto_compact_threshold_percent: None,
@@ -456,6 +470,7 @@ fn layer1_micro_prune_protects_latest_step_tool_result_within_32kib_while_prunin
             latest_compaction: None,
             last_usage: None,
             max_context_tokens: Some(28_000),
+            window_tokens_known: None,
             max_output_tokens: None,
             auto_compact_enabled: None,
             auto_compact_threshold_percent: None,
@@ -734,8 +749,10 @@ fn layer0_exact_plus_delta_exceeding_input_budget_tightens_and_triggers_layer3()
                 through_seq: 1,
                 input_tokens: 950,
                 output_tokens: 50,
+                reasoning_tokens: 0,
             }),
             max_context_tokens: Some(1_200),
+            window_tokens_known: None,
             max_output_tokens: None,
             auto_compact_enabled: None,
             auto_compact_threshold_percent: None,
@@ -843,4 +860,187 @@ fn layer2_compact_cancels_mid_async_stream_wait_and_pending_stream_future() {
             .expect_err("异步等待期间取消必须立即返回 Cancelled");
         assert!(matches!(err, CoreError::Cancelled));
     }
+}
+
+#[test]
+fn layer0_distinguishes_exact_from_delta_deducts_reasoning_and_tracks_known_window() {
+    let plugin = ContextManagerPlugin::default();
+    let idle_history = vec![stored(0, user_text("hello")), stored(1, asst_text("world"))];
+
+    // 1. 静止态零 delta：扣除不回传的 reasoning_tokens，标记为纯权威 Exact 且窗口已知。
+    let exact = plugin
+        .prepare_sync(ContextInput {
+            session_id: "s-exact".into(),
+            protocol: ProtocolKind::OpenAiResponses,
+            model: "gpt-4o".into(),
+            system: None,
+            history: idle_history.clone(),
+            tools: Vec::new(),
+            latest_compaction: None,
+            last_usage: Some(LastStepUsage {
+                through_seq: 1,
+                input_tokens: 10_000,
+                output_tokens: 3_000,
+                reasoning_tokens: 2_400,
+            }),
+            max_context_tokens: Some(128_000),
+            window_tokens_known: Some(true),
+            max_output_tokens: None,
+            auto_compact_enabled: None,
+            auto_compact_threshold_percent: None,
+        })
+        .expect("Exact 准备成功");
+    assert_eq!(exact.telemetry.usage_source, ContextUsageSource::Exact);
+    assert_eq!(exact.telemetry.used_tokens, 10_600);
+    assert!(exact.telemetry.window_tokens_known);
+
+    // 2. reasoning_tokens > output_tokens 时饱和归零且不发生下溢；兜底窗口标记 window_tokens_known = false。
+    let saturated = plugin
+        .prepare_sync(ContextInput {
+            session_id: "s-sat".into(),
+            protocol: ProtocolKind::OpenAiChatCompletions,
+            model: "custom-unknown-model".into(),
+            system: None,
+            history: idle_history.clone(),
+            tools: Vec::new(),
+            latest_compaction: None,
+            last_usage: Some(LastStepUsage {
+                through_seq: 1,
+                input_tokens: 10_000,
+                output_tokens: 300,
+                reasoning_tokens: 900,
+            }),
+            max_context_tokens: Some(200_000),
+            window_tokens_known: Some(false),
+            max_output_tokens: None,
+            auto_compact_enabled: None,
+            auto_compact_threshold_percent: None,
+        })
+        .expect("饱和扣减成功");
+    assert_eq!(saturated.telemetry.usage_source, ContextUsageSource::Exact);
+    assert_eq!(saturated.telemetry.used_tokens, 10_000);
+    assert!(!saturated.telemetry.window_tokens_known);
+
+    // 3. 追加未送模消息（seq > through_seq）必须降级为 ExactPlusDelta 并累加估算 delta。
+    let mut with_delta = idle_history.clone();
+    let new_user = stored(2, user_text("follow up question"));
+    with_delta.push(new_user.clone());
+    let delta = plugin
+        .prepare_sync(ContextInput {
+            session_id: "s-delta".into(),
+            protocol: ProtocolKind::OpenAiResponses,
+            model: "gpt-4o".into(),
+            system: None,
+            history: with_delta,
+            tools: Vec::new(),
+            latest_compaction: None,
+            last_usage: Some(LastStepUsage {
+                through_seq: 1,
+                input_tokens: 10_000,
+                output_tokens: 3_000,
+                reasoning_tokens: 2_400,
+            }),
+            max_context_tokens: Some(128_000),
+            window_tokens_known: Some(true),
+            max_output_tokens: None,
+            auto_compact_enabled: None,
+            auto_compact_threshold_percent: None,
+        })
+        .expect("ExactPlusDelta 准备成功");
+    assert_eq!(
+        delta.telemetry.usage_source,
+        ContextUsageSource::ExactPlusDelta
+    );
+    assert_eq!(
+        delta.telemetry.used_tokens,
+        10_600 + estimate_message_tokens(&new_user.message)
+    );
+
+    // 4. 锚点序号不存在于清洗后历史（如回退或孤立消息被清洗）时，必须退化为 Estimated。
+    let dangling = plugin
+        .prepare_sync(ContextInput {
+            session_id: "s-dangling".into(),
+            protocol: ProtocolKind::OpenAiResponses,
+            model: "gpt-4o".into(),
+            system: None,
+            history: idle_history,
+            tools: Vec::new(),
+            latest_compaction: None,
+            last_usage: Some(LastStepUsage {
+                through_seq: 99,
+                input_tokens: 10_000,
+                output_tokens: 300,
+                reasoning_tokens: 0,
+            }),
+            max_context_tokens: Some(128_000),
+            window_tokens_known: Some(true),
+            max_output_tokens: None,
+            auto_compact_enabled: None,
+            auto_compact_threshold_percent: None,
+        })
+        .expect("悬空锚点准备成功");
+    assert_eq!(
+        dangling.telemetry.usage_source,
+        ContextUsageSource::Estimated
+    );
+}
+
+#[test]
+fn layer0_small_window_micro_prune_downgrades_exact_to_exact_plus_delta() {
+    let plugin = ContextManagerPlugin::default();
+    // ~9,000 tokens（超过 28k 窗口的 input_budget / 3 ≈ 7,626 tokens，但小于默认 12k 软上限）。
+    let huge_tool_output = "中".repeat(4_500);
+    let micro_history = vec![
+        stored(0, user_text("run")),
+        stored(
+            1,
+            Message {
+                role: Role::Assistant,
+                content: vec![ContentBlock::ToolUse {
+                    id: "call-1".into(),
+                    name: "read".into(),
+                    input: serde_json::json!({"path": "a.txt"}),
+                }],
+            },
+        ),
+        stored(
+            2,
+            Message {
+                role: Role::Tool,
+                content: vec![ContentBlock::ToolResult {
+                    tool_use_id: "call-1".into(),
+                    content: vec![ToolResultContent::Text(huge_tool_output)],
+                    is_error: false,
+                }],
+            },
+        ),
+        stored(3, asst_text("done")),
+    ];
+    let pruned_small_window = plugin
+        .prepare_sync(ContextInput {
+            session_id: "s-small-prune".into(),
+            protocol: ProtocolKind::AnthropicMessages,
+            model: "claude-sonnet-4-5".into(),
+            system: None,
+            history: micro_history,
+            tools: Vec::new(),
+            latest_compaction: None,
+            last_usage: Some(LastStepUsage {
+                through_seq: 3,
+                input_tokens: 10_000,
+                output_tokens: 100,
+                reasoning_tokens: 0,
+            }),
+            max_context_tokens: Some(28_000),
+            window_tokens_known: Some(true),
+            max_output_tokens: None,
+            auto_compact_enabled: None,
+            auto_compact_threshold_percent: None,
+        })
+        .expect("小窗微裁剪准备成功");
+    assert!(pruned_small_window.telemetry.applied_micro_prune);
+    assert_eq!(
+        pruned_small_window.telemetry.usage_source,
+        ContextUsageSource::ExactPlusDelta
+    );
 }

@@ -39,6 +39,7 @@ impl From<CompactionTriggerKind> for CompactionTriggerKindDto {
     ts(export, rename = "ContextUsageSource", export_to = "chat/")
 )]
 pub enum ContextUsageSourceDto {
+    Exact,
     ExactPlusDelta,
     #[default]
     Estimated,
@@ -47,6 +48,7 @@ pub enum ContextUsageSourceDto {
 impl From<ContextUsageSource> for ContextUsageSourceDto {
     fn from(value: ContextUsageSource) -> Self {
         match value {
+            ContextUsageSource::Exact => Self::Exact,
             ContextUsageSource::ExactPlusDelta => Self::ExactPlusDelta,
             ContextUsageSource::Estimated => Self::Estimated,
         }
@@ -158,6 +160,7 @@ pub struct ContextStatusDto {
     pub messages_tokens: u64,
     #[cfg_attr(feature = "ts-export", ts(type = "number"))]
     pub window_tokens: u64,
+    pub window_tokens_known: bool,
     #[cfg_attr(feature = "ts-export", ts(type = "number"))]
     pub input_budget_tokens: u64,
     #[cfg_attr(feature = "ts-export", ts(type = "number"))]
@@ -176,6 +179,7 @@ impl From<ContextTelemetry> for ContextStatusDto {
             tools_tokens: telemetry.tools_tokens,
             messages_tokens: telemetry.messages_tokens,
             window_tokens: telemetry.window_tokens,
+            window_tokens_known: telemetry.window_tokens_known,
             input_budget_tokens: telemetry.input_budget_tokens,
             auto_compact_threshold_tokens: telemetry.auto_compact_threshold_tokens,
             usage_source: ContextUsageSourceDto::from(telemetry.usage_source),

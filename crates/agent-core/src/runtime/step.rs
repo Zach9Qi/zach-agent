@@ -2,7 +2,7 @@
 
 use crate::accumulator::ResponseAccumulator;
 use crate::cancel::CancelToken;
-use crate::compaction::CompactionTriggerKind;
+use crate::compaction::{CompactionTriggerKind, compute_context_fingerprint};
 use crate::error::CoreError;
 use crate::ir::{
     AgentEvent, ContentBlock, Message, ModelRequest, ModelResponse, ModelStreamEvent, Role,
@@ -199,6 +199,7 @@ impl AgentRuntime {
             latest_compaction: state.latest_compaction.clone(),
             last_usage: state.last_usage,
             max_context_tokens: request.max_context_tokens,
+            window_tokens_known: request.window_tokens_known,
             max_output_tokens: request.max_tokens.map(u64::from),
             auto_compact_enabled: request.auto_compact_enabled,
             auto_compact_threshold_percent: request.auto_compact_threshold_percent,
@@ -316,6 +317,11 @@ impl AgentRuntime {
         if !model_request.model.trim().is_empty() {
             step.observe_request_model(&model_request.model);
         }
+        step.observe_context_fingerprint(compute_context_fingerprint(
+            self.provider.protocol(),
+            model_request.system.as_deref(),
+            &model_request.tools,
+        ));
         StepFlow::Continue(model_request)
     }
 

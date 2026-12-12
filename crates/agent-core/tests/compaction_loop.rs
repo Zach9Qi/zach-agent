@@ -212,6 +212,7 @@ impl ModelProvider for QueueProvider {
                             output_tokens: Some(usage.output_tokens),
                             cache_read_tokens: usage.cache_read_tokens,
                             cache_creation_tokens: usage.cache_creation_tokens,
+                            reasoning_tokens: usage.reasoning_tokens,
                             ..Default::default()
                         }),
                     }),
@@ -232,6 +233,7 @@ impl ModelProvider for QueueProvider {
                         usage: Some(PartialUsage {
                             input_tokens: Some(usage.input_tokens),
                             output_tokens: Some(usage.output_tokens),
+                            reasoning_tokens: usage.reasoning_tokens,
                             ..Default::default()
                         }),
                     }),
@@ -669,6 +671,7 @@ fn auto_compaction_reprepares_resets_last_usage_and_records_trace_columns() {
                 tools_tokens: 2_000,
                 messages_tokens: 177_000,
                 window_tokens: 200_000,
+                window_tokens_known: true,
                 input_budget_tokens: 194_880,
                 auto_compact_threshold_tokens: 165_648,
                 usage_source: ContextUsageSource::ExactPlusDelta,
@@ -682,6 +685,7 @@ fn auto_compaction_reprepares_resets_last_usage_and_records_trace_columns() {
                 tools_tokens: 2_000,
                 messages_tokens: 9_000,
                 window_tokens: 200_000,
+                window_tokens_known: true,
                 input_budget_tokens: 194_880,
                 auto_compact_threshold_tokens: 165_648,
                 usage_source: ContextUsageSource::Estimated,
@@ -736,6 +740,7 @@ fn auto_compaction_reprepares_resets_last_usage_and_records_trace_columns() {
         through_seq: 1,
         input_tokens: 170_000,
         output_tokens: 200,
+        reasoning_tokens: 0,
     });
 
     let mut events = Vec::new();
@@ -1061,6 +1066,7 @@ fn last_usage_discipline_updates_on_normal_step_and_resets_on_hard_truncate_or_z
             usage: TokenUsage {
                 input_tokens: 1_500,
                 output_tokens: 50,
+                reasoning_tokens: Some(12),
                 ..Default::default()
             },
         },
@@ -1111,6 +1117,7 @@ fn last_usage_discipline_updates_on_normal_step_and_resets_on_hard_truncate_or_z
             through_seq: 1,
             input_tokens: 1_500,
             output_tokens: 50,
+            reasoning_tokens: 12,
         })
     );
     assert_eq!(
@@ -1124,6 +1131,11 @@ fn last_usage_discipline_updates_on_normal_step_and_resets_on_hard_truncate_or_z
 
     let traces = storage.traces();
     assert_eq!(traces.len(), 4);
+    assert_eq!(
+        traces[0].request_model.as_deref(),
+        Some("claude-sonnet-4-5")
+    );
+    assert!(traces[0].context_fingerprint.is_some());
     assert_eq!(traces[0].context_through_seq, Some(1));
     assert!(!traces[0].context_hard_truncated);
     assert_eq!(traces[1].context_through_seq, Some(3));

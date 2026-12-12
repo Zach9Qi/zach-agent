@@ -99,6 +99,9 @@ pub struct TraceEntry {
     pub status: TraceStepStatus,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub error: Option<String>,
+    /// 本步发出模型请求时使用的配置模型名（经 `before_model` 钩子改写后落定，不受上游带日期返回名覆写）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub request_model: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub model: Option<String>,
     pub duration_ms: u64,
@@ -120,6 +123,9 @@ pub struct TraceEntry {
     /// 本步执行时所基于的最新压缩检查点 ID（ADR-0025 第 2 节）。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub context_compaction_id: Option<String>,
+    /// 本步发往模型的上下文配置指纹（覆盖协议、系统指令与工具定义），用于跨轮校验锚点有效性。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub context_fingerprint: Option<String>,
     /// 本步模型调用的实际费用（微美元）；未配置模型定价或调用在返回用量前失败时为 `None`。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cost_micro_usd: Option<u64>,

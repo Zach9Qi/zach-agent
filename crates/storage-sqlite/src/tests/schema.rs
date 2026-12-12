@@ -112,7 +112,7 @@ fn file_init_enables_wal_normal_sync_foreign_keys_and_busy_timeout() {
 
 #[test]
 fn rejects_non_current_user_version() {
-    for bad_version in [1, 2, 3, 4, 5, 6, 7, 8, 99, -1] {
+    for bad_version in [1, 2, 3, 4, 5, 6, 7, 8, 9, 99, -1] {
         let mut conn = Connection::open_in_memory().expect("打开内存库失败");
         conn.pragma_update(None, "user_version", bad_version)
             .expect("写入测试 user_version 失败");
@@ -248,6 +248,7 @@ fn fresh_schema_creates_current_session_and_trace_columns_directly() {
             "id",
             "session_id",
             "step_index",
+            "request_model",
             "model",
             "duration_ms",
             "stop_reason_json",
@@ -268,6 +269,7 @@ fn fresh_schema_creates_current_session_and_trace_columns_directly() {
             "context_through_seq",
             "context_hard_truncated",
             "context_compaction_id",
+            "context_fingerprint",
             "cost_micro_usd",
         ]
     );
