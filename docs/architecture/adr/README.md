@@ -37,3 +37,4 @@ updated: 2026-12-12
 | [0026](0026-three-column-workbench-and-pty-terminal.md) | 左中右三栏工作台、可扩展右侧面板与真 PTY 内置终端契约（演进 0006、0010、0012、0015、0022、0024） | accepted |
 | [0027](0027-model-catalog-and-provider-overrides.md) | 自动生成内嵌模型目录、单模型稀疏覆写与微美元计费契约（演进 0021、0025） | accepted |
 | [0028](0028-approval-mode-guardrails-and-trust-redesign.md) | 审批机制全面重构：会话权限模式、硬边界守卫、分级信任与 Hook 管线（演进 0007、0008、0010、0012、0013、0021、0022、0024，落地时取代 0009） | proposed |
+| [0029](0029-runtime-crate-split-frontend-state-and-ts-codegen.md) | 无头运行时子 crate 拆分、前端领域状态机下沉与 `ts-rs` 契约代码生成（演进 0003、0010、0024、0026、0027、0028） | proposed |
