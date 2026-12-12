@@ -19,21 +19,16 @@ use std::task::{Context as TaskContext, Poll};
 use std::time::Duration;
 
 use agent_core::{
-    AgentEvent, AgentRuntime, ApprovalBroker, ApprovalDecision, BoxFuture, CancelSource,
-    CancelToken, ContentBlock, CoreError, Message, ModelProvider, ModelRequest, ModelStream,
-    ModelStreamEvent, PartialUsage, ProtocolKind, RiskLevel, Role, RunOutcome, StopReason,
+    AgentEvent, AgentRuntime, ApprovalBroker, ApprovalDecision, ApprovalMode, BoxFuture,
+    CancelSource, CancelToken, ContentBlock, CoreError, Message, ModelProvider, ModelRequest,
+    ModelStream, ModelStreamEvent, PartialUsage, ProtocolKind, Role, RunOutcome, StopReason,
     StreamBlockDelta, StreamBlockKind, TurnRequest,
 };
-use approval_policy::{
-    ApprovalPolicyEngine, PolicyConfig, PolicyEffect, PolicyRule, RuleMatcher, WorkspaceBoundary,
-};
+use approval_policy::{ApprovalPolicyEngine, PolicyConfig};
 use futures_core::Stream;
 use serde_json::{Value, json};
 use tempfile::TempDir;
-use tool_fs::{
-    FsSandboxConfig, OutsidePolicy, TOOL_EDIT, TOOL_FIND, TOOL_GREP, TOOL_READ, TOOL_WRITE,
-    builtin_fs_tool_metadata, builtin_fs_tools,
-};
+use tool_fs::{FsSandboxConfig, OutsidePolicy, TOOL_EDIT, TOOL_READ, TOOL_WRITE, builtin_fs_tools};
 
 struct VecModelStream {
     events: VecDeque<Result<ModelStreamEvent, CoreError>>,
@@ -176,48 +171,9 @@ fn build_runtime(
     broker: Arc<ApprovalBroker>,
 ) -> AgentRuntime {
     let denied = default_denied_patterns();
-    let mut policy_config = PolicyConfig::new(workspace);
-    for (name, meta) in builtin_fs_tool_metadata() {
-        policy_config = policy_config.with_tool_metadata(name, meta);
-    }
-    for pat in &denied {
-        policy_config = policy_config.with_denied_path_pattern(pat.clone());
-    }
-    // 默认基线：仅工作区内 read / find / grep 自动放行
-    policy_config = policy_config
-        .with_rule(PolicyRule {
-            id: "allow-inside-read".into(),
-            effect: PolicyEffect::Allow,
-            matcher: RuleMatcher {
-                tool_name: Some(TOOL_READ.into()),
-                workspace_boundary: WorkspaceBoundary::InsideWorkspace,
-                path_pattern: None,
-                command_pattern: None,
-            },
-            reason: "工作区内读取自动放行".into(),
-        })
-        .with_rule(PolicyRule {
-            id: "allow-inside-find".into(),
-            effect: PolicyEffect::Allow,
-            matcher: RuleMatcher {
-                tool_name: Some(TOOL_FIND.into()),
-                workspace_boundary: WorkspaceBoundary::InsideWorkspace,
-                path_pattern: None,
-                command_pattern: None,
-            },
-            reason: "工作区内目录查找自动放行".into(),
-        })
-        .with_rule(PolicyRule {
-            id: "allow-inside-grep".into(),
-            effect: PolicyEffect::Allow,
-            matcher: RuleMatcher {
-                tool_name: Some(TOOL_GREP.into()),
-                workspace_boundary: WorkspaceBoundary::InsideWorkspace,
-                path_pattern: None,
-                command_pattern: None,
-            },
-            reason: "工作区内文本搜索自动放行".into(),
-        });
+    let policy_config = PolicyConfig::new(Some(workspace))
+        .with_mode(ApprovalMode::AutoEdit)
+        .with_protected_paths(denied.clone());
 
     let engine = Arc::new(ApprovalPolicyEngine::new(policy_config).expect("初始化策略引擎失败"));
     let tools = builtin_fs_tools(
@@ -319,17 +275,7 @@ async fn runtime_auto_allows_workspace_read_and_hard_denies_bypass_broker() {
     let broker = Arc::new(ApprovalBroker::new());
     let runtime = build_runtime(&workspace, provider, Arc::clone(&broker));
 
-    // 悬空链接触发高风险审批；即便人工误点 Approve，工具层纵深防御也必须拒绝执行
-    let broker_bg = Arc::clone(&broker);
-    let approver = tokio::spawn(async move {
-        wait_for_pending(&broker_bg, "call_dangling").await;
-        let pending = broker_bg.pending_requests();
-        assert_eq!(pending.len(), 1);
-        assert_eq!(pending[0].tool_use_id, "call_dangling");
-        assert_eq!(pending[0].risk_level, RiskLevel::High);
-        assert!(broker_bg.resolve("call_dangling", ApprovalDecision::Approve));
-    });
-
+    // Step 1 硬基线：7 类非法/高危路径与悬空链接全部在策略第 1 步直接 Deny，均不触发 ApprovalRequested
     let mut events = Vec::new();
     let result = runtime
         .run_turn_with_sink(
@@ -339,19 +285,20 @@ async fn runtime_auto_allows_workspace_read_and_hard_denies_bypass_broker() {
         )
         .await
         .expect("运行时不应报错");
-    approver.await.expect("后台审批任务异常");
 
     assert_eq!(result.outcome, RunOutcome::Completed);
 
-    // 确认 6 项硬拒绝均未触发任何 ApprovalRequested 事件
     let requested_ids: Vec<String> = events
         .iter()
         .filter_map(|ev| match ev {
-            AgentEvent::ApprovalRequested { request } => Some(request.tool_use_id.clone()),
+            AgentEvent::ApprovalRequested { request } => Some(request.prompt.tool_use_id.clone()),
             _ => None,
         })
         .collect();
-    assert_eq!(requested_ids, vec!["call_dangling".to_owned()]);
+    assert!(
+        requested_ids.is_empty(),
+        "悬空软链接与非法路径应在第 1 步硬拒绝，实际请求审批: {requested_ids:?}"
+    );
 
     // 验证 call_read_ok 成功，6 项硬拒绝与 call_dangling 均为 is_error: true
     let finished: Vec<(String, bool, String)> = events
@@ -433,9 +380,9 @@ async fn runtime_outside_workspace_write_and_read_succeed_after_broker_approve()
             let req = broker_bg
                 .pending_requests()
                 .into_iter()
-                .find(|r| r.tool_use_id == expected_id)
+                .find(|r| r.prompt.tool_use_id == expected_id)
                 .expect("应存在对应待审批请求");
-            assert_eq!(req.risk_level, RiskLevel::High);
+            assert!(!req.prompt.remember_options.is_empty());
             assert!(broker_bg.resolve(expected_id, ApprovalDecision::Approve));
         }
     });
@@ -513,7 +460,7 @@ async fn runtime_outside_workspace_write_and_edit_skipped_after_broker_deny() {
             assert!(broker_bg.resolve(
                 expected_id,
                 ApprovalDecision::Deny {
-                    reason: "用户拒绝修改区外文件".into(),
+                    reason: Some("用户拒绝修改区外文件".into()),
                 },
             ));
         }

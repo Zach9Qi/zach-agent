@@ -1,17 +1,16 @@
 use std::sync::Arc;
 
 use agent_core::{
-    CancelToken, CoreError, FileSnapshotPreState, PathArgAccess, PathArgSpec, SessionAlwaysScope,
-    Tool, ToolCallContext, ToolDefinition, ToolOutput, ToolPolicyMetadata, ToolProgress,
-    ToolResultContent,
+    CancelToken, CoreError, ExtractedPathArg, FileSnapshotPreState, PathAccessKind, Tool,
+    ToolCallContext, ToolCapability, ToolDefinition, ToolOutput, ToolProgress, ToolResultContent,
 };
-use serde_json::json;
+use serde_json::{Value, json};
 
 use crate::atomic_write::write_file_atomic;
 use crate::diff::build_display_diff_json;
 use crate::helpers::{
-    capture_file_pre_state, count_lines, display_rel_or_abs, err_text, normalize_to_lf,
-    parse_object, reject_unknown_keys, required_string, run_blocking_cancellable,
+    capture_file_pre_state, count_lines, display_rel_or_abs, err_text, extract_path_arg,
+    normalize_to_lf, parse_object, reject_unknown_keys, required_string, run_blocking_cancellable,
 };
 use crate::sandbox::FsSandbox;
 use crate::{FsSandboxConfig, SandboxError, TOOL_WRITE};
@@ -70,12 +69,12 @@ impl Tool for WriteTool {
         }
     }
 
-    fn policy_metadata(&self) -> ToolPolicyMetadata {
-        ToolPolicyMetadata::declared(
-            vec![PathArgSpec::required("path", PathArgAccess::Write)],
-            Vec::new(),
-            SessionAlwaysScope::WorkspacePath,
-        )
+    fn capability(&self) -> ToolCapability {
+        ToolCapability::WorkspaceWrite
+    }
+
+    fn extract_paths(&self, arguments: &Value) -> Vec<ExtractedPathArg> {
+        extract_path_arg(arguments, PathAccessKind::Write)
     }
 
     fn execute(

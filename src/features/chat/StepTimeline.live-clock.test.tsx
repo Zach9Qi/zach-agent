@@ -223,7 +223,7 @@ describe("StepTimeline 实时秒表、Anthropic 流首无 ↓0 与审批挂起�
         toolName: "exec",
         arguments: { command: "cargo test" },
         reason: "执行测试命令需确认",
-        riskLevel: "medium",
+        rememberOptions: [],
       },
       20_700,
     );
@@ -235,7 +235,7 @@ describe("StepTimeline 实时秒表、Anthropic 流首无 ↓0 与审批挂起�
       toolName: "exec",
       arguments: { command: "cargo test" },
       reason: "执行测试命令需确认",
-      riskLevel: "medium",
+      rememberOptions: [],
       status: "pending",
     };
     rerender(
@@ -286,7 +286,7 @@ describe("StepTimeline 实时秒表、Anthropic 流首无 ↓0 与审批挂起�
       },
       25_700,
     );
-    const approvedCard: ApprovalCardItem = { ...pendingCard, status: "approved", submittedDecision: "once" };
+    const approvedCard: ApprovalCardItem = { ...pendingCard, status: "approved", submittedDecision: { kind: "approve_once" } };
     rerender(
       <StepTimeline
         running
@@ -430,7 +430,7 @@ describe("StepTimeline 实时秒表、Anthropic 流首无 ↓0 与审批挂起�
       toolName: "find",
       arguments: { path: "." },
       reason: "工具 `find` 未命中任何放行规则，按默认策略需人工审批",
-      riskLevel: "medium",
+      rememberOptions: [],
       status: "pending",
     };
 
@@ -485,7 +485,7 @@ describe("StepTimeline 实时秒表、Anthropic 流首无 ↓0 与审批挂起�
       toolName: "exec",
       arguments: { command: "cargo test" },
       reason: "执行终端命令需确认",
-      riskLevel: "medium",
+      rememberOptions: [],
       status: "pending",
     };
 
@@ -529,7 +529,7 @@ describe("StepTimeline 实时秒表、Anthropic 流首无 ↓0 与审批挂起�
         summary="正在运行 cargo test"
         hasPendingApproval={false}
         approvalsByStepId={
-          new Map([[runningStep.id, [{ ...pendingCard, status: "approved", submittedDecision: "once" }]]])
+          new Map([[runningStep.id, [{ ...pendingCard, status: "approved", submittedDecision: { kind: "approve_once" } }]]])
         }
         latestPendingApprovalKey={null}
       />,

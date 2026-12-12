@@ -3,8 +3,8 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use agent_core::{
-    BoxFuture, CoreError, CredentialStore, SecretString, SessionRecord, Storage, StoredMessage,
-    TraceEntry,
+    ApprovalMode, BoxFuture, CoreError, CredentialStore, SecretString, SessionRecord, Storage,
+    StoredMessage, TraceEntry,
 };
 use agent_runtime::{
     AuthModeDto, CancelRunInput, ChatRuntime, InMemoryStorage, IpcErrorCode, SendMessageInput,
@@ -80,6 +80,13 @@ impl Storage for GatedDeleteStorage {
     ) -> BoxFuture<'a, Result<Option<SessionRecord>, CoreError>> {
         self.inner
             .update_session_workspace(session_id, workspace_root)
+    }
+    fn update_session_approval_mode<'a>(
+        &'a self,
+        session_id: &'a str,
+        mode: ApprovalMode,
+    ) -> BoxFuture<'a, Result<Option<SessionRecord>, CoreError>> {
+        self.inner.update_session_approval_mode(session_id, mode)
     }
     fn delete_session<'a>(&'a self, session_id: &'a str) -> BoxFuture<'a, Result<bool, CoreError>> {
         let entered = Arc::clone(&self.entered);
@@ -209,6 +216,7 @@ async fn delete_session_rejected_while_running_and_allowed_after_finish() {
                 session_id: None,
                 content: "运行中禁止删除".into(),
                 workspace_root: None,
+                approval_mode: None,
             },
             ch,
         )
@@ -256,6 +264,7 @@ async fn deleting_slot_blocks_concurrent_send_duplicate_delete_and_ignores_cance
             title: "删除互斥测试".into(),
             model: Some(TEST_MODEL.into()),
             workspace_root: None,
+            approval_mode: ApprovalMode::default(),
             created_at_ms: 100,
             updated_at_ms: 100,
         })
@@ -301,6 +310,7 @@ async fn deleting_slot_blocks_concurrent_send_duplicate_delete_and_ignores_cance
                     session_id: Some("sess-del-gate".into()),
                     content: "并发发消息".into(),
                     workspace_root: None,
+                    approval_mode: None,
                 },
                 ch,
             )
@@ -353,6 +363,7 @@ async fn toctou_delete_during_precheck_window_releases_running_slot_without_leak
             title: "窗口期被删会话".into(),
             model: Some(TEST_MODEL.into()),
             workspace_root: None,
+            approval_mode: ApprovalMode::default(),
             created_at_ms: 100,
             updated_at_ms: 100,
         })
@@ -394,6 +405,7 @@ async fn toctou_delete_during_precheck_window_releases_running_slot_without_leak
                     session_id: Some("sess-race-window".into()),
                     content: "窗口期并发消息".into(),
                     workspace_root: None,
+                    approval_mode: None,
                 },
                 ch,
             )

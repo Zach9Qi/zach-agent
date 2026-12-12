@@ -213,6 +213,19 @@ impl Storage for MemoryStorage {
         Box::pin(std::future::ready(Ok(updated)))
     }
 
+    fn update_session_approval_mode<'a>(
+        &'a self,
+        session_id: &'a str,
+        approval_mode: agent_core::ApprovalMode,
+    ) -> BoxFuture<'a, Result<Option<SessionRecord>, CoreError>> {
+        let mut sessions = self.sessions.lock().expect("sessions 锁中毒");
+        let updated = sessions.get_mut(session_id).map(|s| {
+            s.approval_mode = approval_mode;
+            s.clone()
+        });
+        Box::pin(std::future::ready(Ok(updated)))
+    }
+
     fn delete_session<'a>(&'a self, session_id: &'a str) -> BoxFuture<'a, Result<bool, CoreError>> {
         let existed = self
             .sessions

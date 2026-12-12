@@ -110,14 +110,14 @@ describe("App 桌面工作台：独立设置页、服务商同步与模型连通
       customModels: ["claude-custom-fast"],
     });
 
-    // 通过设置搜索跨 Tab 定位并修改写入文件默认工具权限（即时自动保存，无需再点保存按钮）。
-    await pasteInto(screen.getByRole("searchbox", { name: "搜索设置" }), "write");
-    const writeGroup = screen.getByRole("radiogroup", { name: "写入文件" });
-    await user.click(within(writeGroup).getByRole("radio", { name: "询问" }));
+    // 通过设置搜索跨 Tab 定位并修改新会话默认权限模式（即时自动保存，无需再点保存按钮）。
+    await pasteInto(screen.getByRole("searchbox", { name: "搜索设置" }), "默认权限模式");
+    const modeGroup = screen.getByRole("radiogroup", { name: "新会话默认权限模式" });
+    await user.click(within(modeGroup).getByRole("radio", { name: "仅查看" }));
     await waitFor(() => {
       expect(harness.savePolicyInputs).toHaveLength(1);
     });
-    expect(harness.savePolicyInputs[0]?.builtinDefaults.write).toBe("ask");
+    expect(harness.savePolicyInputs[0]?.defaultMode).toBe("read_only");
 
     // 返回对话并在 ModelSwitcher 切换到新配置同步出来的 claude-opus-4-1 模型。
     await user.click(screen.getByRole("button", { name: "返回对话" }));
@@ -257,8 +257,8 @@ describe("App 桌面工作台：独立设置页、服务商同步与模型连通
     const harness = setupDesktopMock({
       apiKeyConfigured: false,
       initialSessions: [
-        { id: "s-1", title: "缺密钥会话", createdAtMs: 2000, updatedAtMs: 2000, isActive: false },
-        { id: "s-2", title: "工作区报错会话", createdAtMs: 1000, updatedAtMs: 1000, isActive: false },
+        { id: "s-1", title: "缺密钥会话", approvalMode: "auto_edit", createdAtMs: 2000, updatedAtMs: 2000, isActive: false },
+        { id: "s-2", title: "工作区报错会话", approvalMode: "auto_edit", createdAtMs: 1000, updatedAtMs: 1000, isActive: false },
       ],
       initialMessages: {
         "s-1": [{ id: "m-1", role: "user", content: "旧提问一", createdAtMs: 2000 }],
@@ -566,6 +566,7 @@ describe("App 桌面工作台：独立设置页、服务商同步与模型连通
           id: "s-ctx",
           title: "上下文会话",
           model: "claude-sonnet-4-5",
+          approvalMode: "auto_edit",
           createdAtMs: 1_000,
           updatedAtMs: 2_000,
           isActive: false,

@@ -60,7 +60,7 @@ impl ApprovalBroker {
         guard
             .slots
             .values()
-            .any(|slot| slot.decision.is_none() && slot.request.tool_use_id == tool_use_id)
+            .any(|slot| slot.decision.is_none() && slot.request.prompt.tool_use_id == tool_use_id)
     }
 
     /// 按 `(session_id, tool_use_id)` 复合键读取当前待审批请求快照，避免多会话并发复用短 ID 误命中。
@@ -77,7 +77,7 @@ impl ApprovalBroker {
             .find(|slot| {
                 slot.decision.is_none()
                     && slot.request.session_id == session_id
-                    && slot.request.tool_use_id == tool_use_id
+                    && slot.request.prompt.tool_use_id == tool_use_id
             })
             .map(|slot| slot.request.clone())
     }
@@ -89,7 +89,7 @@ impl ApprovalBroker {
         guard.slots.values().any(|slot| {
             slot.decision.is_none()
                 && slot.request.session_id == session_id
-                && slot.request.tool_use_id == tool_use_id
+                && slot.request.prompt.tool_use_id == tool_use_id
         })
     }
 
@@ -99,11 +99,9 @@ impl ApprovalBroker {
         let mut matched = false;
         {
             let mut guard = lock_unpoisoned(&self.shared);
-            if let Some(slot) = guard
-                .slots
-                .values_mut()
-                .find(|slot| slot.decision.is_none() && slot.request.tool_use_id == tool_use_id)
-            {
+            if let Some(slot) = guard.slots.values_mut().find(|slot| {
+                slot.decision.is_none() && slot.request.prompt.tool_use_id == tool_use_id
+            }) {
                 slot.decision = Some(decision);
                 wake_target = slot.waker.take();
                 matched = true;
@@ -130,7 +128,7 @@ impl ApprovalBroker {
             if let Some(slot) = guard.slots.values_mut().find(|slot| {
                 slot.decision.is_none()
                     && slot.request.session_id == session_id
-                    && slot.request.tool_use_id == tool_use_id
+                    && slot.request.prompt.tool_use_id == tool_use_id
             }) {
                 slot.decision = Some(decision);
                 wake_target = slot.waker.take();

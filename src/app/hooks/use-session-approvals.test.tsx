@@ -28,7 +28,7 @@ describe("useSessionApprovals 内存状态清理与收敛", () => {
         toolName: "find",
         arguments: { path: "." },
         reason: "默认策略",
-        riskLevel: "medium",
+        rememberOptions: [],
       });
       result.current.recordApprovalRequested({
         sessionId: "sess-1",
@@ -40,7 +40,7 @@ describe("useSessionApprovals 内存状态清理与收敛", () => {
         toolName: "exec",
         arguments: { command: "cargo test" },
         reason: "终端命令需确认",
-        riskLevel: "medium",
+        rememberOptions: [],
       });
     });
 
@@ -86,7 +86,7 @@ describe("useSessionApprovals 内存状态清理与收敛", () => {
         toolName: "write",
         arguments: { path: "a.txt" },
         reason: "写入需确认",
-        riskLevel: "high",
+        rememberOptions: [],
       });
       result.current.recordApprovalResolved({
         sessionId: "sess-1",

@@ -5,8 +5,8 @@
 use std::sync::Arc;
 
 use agent_core::{
-    BoxFuture, CancelToken, CoreError, SessionAlwaysScope, Tool, ToolCallContext, ToolDefinition,
-    ToolOutput, ToolPolicyMetadata, ToolProgress, ToolResultContent, estimate_text_tokens,
+    BoxFuture, CancelToken, CoreError, Tool, ToolCallContext, ToolCapability, ToolDefinition,
+    ToolOutput, ToolProgress, ToolResultContent, estimate_text_tokens,
 };
 use serde_json::{Value, json};
 use terminal_pty::{
@@ -20,12 +20,6 @@ use crate::output::{
 
 /// 按需列举或读取用户终端面板的工具标准名。
 pub const TOOL_TERMINALS: &str = "terminals";
-
-/// 返回用户终端观测工具的 `(工具名, 声明式策略元数据)`。
-#[must_use]
-pub fn builtin_terminal_aux_metadata() -> [(&'static str, ToolPolicyMetadata); 1] {
-    [(TOOL_TERMINALS, TerminalsTool::policy_metadata_spec())]
-}
 
 /// 构造共享同一 `Arc<PtyManager>` 的内置用户终端只读观测工具。
 #[must_use]
@@ -183,11 +177,6 @@ impl TerminalsTool {
     pub fn new(pty: Arc<PtyManager>) -> Self {
         Self { pty }
     }
-
-    #[must_use]
-    pub fn policy_metadata_spec() -> ToolPolicyMetadata {
-        ToolPolicyMetadata::pure(SessionAlwaysScope::ToolName)
-    }
 }
 
 impl Tool for TerminalsTool {
@@ -217,8 +206,8 @@ impl Tool for TerminalsTool {
         }
     }
 
-    fn policy_metadata(&self) -> ToolPolicyMetadata {
-        Self::policy_metadata_spec()
+    fn capability(&self) -> ToolCapability {
+        ToolCapability::ReadOnly
     }
 
     fn execute(

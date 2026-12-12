@@ -23,6 +23,7 @@ import {
 function makeSession(overrides: Partial<SessionSummaryDto> & { id: string }): SessionSummaryDto {
   return {
     title: "测试会话",
+    approvalMode: "auto_edit",
     createdAtMs: 1000,
     updatedAtMs: 1000,
     isActive: false,

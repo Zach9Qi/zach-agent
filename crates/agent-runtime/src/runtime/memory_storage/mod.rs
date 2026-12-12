@@ -8,8 +8,8 @@ use std::collections::HashMap;
 use std::sync::{Arc, RwLock};
 
 use agent_core::{
-    BoxFuture, CompactionRecord, CoreError, FileSnapshotRecord, SessionRecord, Storage,
-    StoredMessage, TraceEntry, TurnOutcomeRecord,
+    ApprovalMode, BoxFuture, CompactionRecord, CoreError, FileSnapshotRecord, SessionRecord,
+    Storage, StoredMessage, TraceEntry, TurnOutcomeRecord,
 };
 
 #[derive(Debug, Default)]
@@ -119,6 +119,14 @@ impl Storage for InMemoryStorage {
         workspace_root: Option<&'a str>,
     ) -> BoxFuture<'a, Result<Option<SessionRecord>, CoreError>> {
         Box::pin(async move { self.update_session_workspace_sync(session_id, workspace_root) })
+    }
+
+    fn update_session_approval_mode<'a>(
+        &'a self,
+        session_id: &'a str,
+        mode: ApprovalMode,
+    ) -> BoxFuture<'a, Result<Option<SessionRecord>, CoreError>> {
+        Box::pin(async move { self.update_session_approval_mode_sync(session_id, mode) })
     }
 
     fn delete_session<'a>(&'a self, session_id: &'a str) -> BoxFuture<'a, Result<bool, CoreError>> {

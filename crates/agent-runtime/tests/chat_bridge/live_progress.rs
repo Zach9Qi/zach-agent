@@ -4,7 +4,9 @@ use std::time::Duration;
 use agent_core::{
     BoxFuture, Context, ContextInput, CoreError, PreparedContext, ToolOutput, ToolResultContent,
 };
-use agent_runtime::{ChatRuntime, ChatStreamEvent, InMemoryStorage, SendMessageInput};
+use agent_runtime::{
+    ApprovalMode, ChatRuntime, ChatStreamEvent, InMemoryStorage, SendMessageInput,
+};
 
 use crate::common::http_mock::{MockReply, anthropic_sse_text, capture_channel};
 use crate::common::{MemoryDriver, TestCredentialStore, no_proxy_client};
@@ -72,6 +74,7 @@ async fn live_model_progress_emits_start_input_tokens_and_first_token_before_del
                 session_id: None,
                 content: "验证实时进度事件".into(),
                 workspace_root: None,
+                approval_mode: Some(ApprovalMode::FullAuto),
             },
             channel,
         )
@@ -220,6 +223,7 @@ async fn live_model_progress_hook_excludes_context_prepare_duration_matching_mod
                 session_id: None,
                 content: "验证排除 context.prepare 耗时".into(),
                 workspace_root: None,
+                approval_mode: Some(ApprovalMode::FullAuto),
             },
             channel,
         )
@@ -305,6 +309,7 @@ async fn live_model_progress_and_model_finished_agree_on_empty_and_redacted_firs
                     session_id: None,
                     content: label.into(),
                     workspace_root: None,
+                    approval_mode: None,
                 },
                 ch,
             )

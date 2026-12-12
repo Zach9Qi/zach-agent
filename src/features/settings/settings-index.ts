@@ -24,7 +24,8 @@ export const SEARCH_EXAMPLE_KEYWORDS = [
   "模型",
   "密钥",
   "终端",
-  "禁用路径",
+  "权限模式",
+  "禁止访问的路径",
   "版本",
 ] as const;
 
@@ -188,103 +189,34 @@ export const PROVIDERS_SECTION_KEYWORDS = [
   ...PROVIDERS_SYNONYM_KEYWORDS,
 ].join(" ");
 
-export const SECURITY_BASELINE_KEYWORDS = [
-  "高危终端命令拦截",
-  "高危命令拒绝基线",
-  "始终开启",
-  "强制开启",
-  "根目录递归删除",
-  "磁盘格式化",
-  "远程脚本管道执行",
-  "提权",
-  "编码混淆命令",
-  "终端",
-  "exec",
-].join(" ");
-
-export const SECURITY_BUILTIN_KEYWORDS = [
+export const SECURITY_MODE_KEYWORDS = [
   "安全与权限",
-  "工具权限",
-  "默认工具权限",
-  "读取文件",
-  "写入文件",
-  "编辑文件",
-  "搜索内容",
-  "查找文件",
-  "终端命令",
-  "终端管理",
-  "受控终端",
-  "允许",
-  "询问",
-  "每次询问",
-  "拒绝",
-  "一律拒绝",
-  SECURITY_BASELINE_KEYWORDS,
+  "默认权限模式",
+  "新会话默认权限模式",
+  "权限模式",
+  "仅查看",
+  "标准协作",
+  "完全自主",
+  "read_only",
+  "auto_edit",
+  "full_auto",
   "security",
   "policy",
-  "builtin",
-  "tool",
-  "read",
-  "write",
-  "edit",
-  "grep",
-  "find",
-  "exec",
-  "terminals",
-  "allow",
-  "ask",
-  "deny",
-].join(" ");
-
-export const SECURITY_CUSTOM_RULES_KEYWORDS = [
-  "安全与权限",
-  "自定义规则",
-  "自定义审批规则",
-  "添加规则",
-  "新增自定义规则",
-  "新增规则",
-  "规则名称",
-  "规则 ID",
-  "策略动作",
-  "风险级别",
-  "目标工具",
-  "作用范围",
-  "工作区边界",
-  "路径模式",
-  "命令模式",
-  "原因说明",
-  "规则说明",
-  "工作区内",
-  "工作区外",
-  "任意位置",
-  "允许",
-  "询问",
-  "拒绝",
-  "security",
-  "policy",
-  "custom",
-  "rule",
   "approval",
-  "allow",
-  "ask",
-  "deny",
-  "risk",
-  "boundary",
+  "mode",
 ].join(" ");
 
-export const SECURITY_DENIED_PATHS_KEYWORDS = [
+export const SECURITY_PROTECTED_PATHS_KEYWORDS = [
   "安全与权限",
+  "敏感文件保护",
   "禁止访问的路径",
-  "敏感路径禁用模式",
-  "新增禁止访问路径",
-  "新增禁用路径",
+  "保护路径",
   "禁用路径",
-  "敏感路径",
-  "禁用模式",
-  "黑名单",
+  "新增禁止访问路径",
   "恢复默认",
   "security",
   "policy",
+  "protected",
   "denied",
   "path",
   "pattern",
@@ -292,6 +224,21 @@ export const SECURITY_DENIED_PATHS_KEYWORDS = [
   "secrets",
   "pem",
   "key",
+].join(" ");
+
+export const SECURITY_WORKSPACE_TRUST_KEYWORDS = [
+  "安全与权限",
+  "工作区持久信任",
+  "工作区信任",
+  "命令前缀",
+  "额外目录",
+  "外部工具",
+  "撤销",
+  "清空",
+  "security",
+  "policy",
+  "workspace",
+  "trust",
 ].join(" ");
 
 export const ABOUT_SECTION_KEYWORDS = [
@@ -332,9 +279,9 @@ export interface SettingsSearchMatch {
   generalCompaction: boolean;
   generalTerminal: boolean;
   providers: boolean;
-  securityBuiltin: boolean;
-  securityCustomRules: boolean;
-  securityDeniedPaths: boolean;
+  securityMode: boolean;
+  securityProtectedPaths: boolean;
+  securityWorkspaceTrust: boolean;
   about: boolean;
 }
 
@@ -351,9 +298,9 @@ export function evaluateSettingsSearch(
       generalCompaction: true,
       generalTerminal: true,
       providers: true,
-      securityBuiltin: true,
-      securityCustomRules: true,
-      securityDeniedPaths: true,
+      securityMode: true,
+      securityProtectedPaths: true,
+      securityWorkspaceTrust: true,
       about: true,
     };
   }
@@ -367,25 +314,23 @@ export function evaluateSettingsSearch(
     matchesQuery(query, PROVIDERS_SECTION_KEYWORDS) ||
     profiles.some((profile) => profileMatchesQuery(profile, query));
 
-  const securityBuiltin = matchesQuery(query, SECURITY_BUILTIN_KEYWORDS);
-  const customRules = policy?.customRules ?? [];
-  const securityCustomRules =
-    matchesQuery(query, SECURITY_CUSTOM_RULES_KEYWORDS) ||
-    customRules.some((rule) =>
+  const securityMode = matchesQuery(query, SECURITY_MODE_KEYWORDS);
+  const protectedPaths = policy?.protectedPaths ?? [];
+  const securityProtectedPaths =
+    matchesQuery(query, SECURITY_PROTECTED_PATHS_KEYWORDS) ||
+    protectedPaths.some((pattern) => matchesQuery(query, pattern));
+  const workspaceTrustEntries = Object.entries(policy?.workspaceTrust ?? {});
+  const securityWorkspaceTrust =
+    matchesQuery(query, SECURITY_WORKSPACE_TRUST_KEYWORDS) ||
+    workspaceTrustEntries.some(([wsKey, entry]) =>
       matchesQuery(
         query,
-        rule.id,
-        rule.effect,
-        rule.toolName,
-        rule.pathPattern,
-        rule.commandPattern,
-        rule.reason,
+        wsKey,
+        ...entry.allowedTools,
+        ...entry.extraDirs.map((dir) => dir.canonicalDir),
+        ...entry.commandPrefixes.map((rule) => `${rule.shell} ${rule.prefix.join(" ")}`),
       ),
     );
-  const deniedPatterns = policy?.deniedPathPatterns ?? [];
-  const securityDeniedPaths =
-    matchesQuery(query, SECURITY_DENIED_PATHS_KEYWORDS) ||
-    deniedPatterns.some((pattern) => matchesQuery(query, pattern));
   const about = matchesQuery(query, ABOUT_SECTION_KEYWORDS);
 
   return {
@@ -395,9 +340,9 @@ export function evaluateSettingsSearch(
     generalCompaction,
     generalTerminal,
     providers,
-    securityBuiltin,
-    securityCustomRules,
-    securityDeniedPaths,
+    securityMode,
+    securityProtectedPaths,
+    securityWorkspaceTrust,
     about,
   };
 }

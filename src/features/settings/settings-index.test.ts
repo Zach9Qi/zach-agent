@@ -23,9 +23,9 @@ function hasAnyMatch(match: SettingsSearchMatch): boolean {
   return (
     match.general ||
     match.providers ||
-    match.securityBuiltin ||
-    match.securityCustomRules ||
-    match.securityDeniedPaths ||
+    match.securityMode ||
+    match.securityProtectedPaths ||
+    match.securityWorkspaceTrust ||
     match.about
   );
 }
@@ -56,9 +56,9 @@ describe("settings-index 搜索语料与静态设置项一致性守卫", () => {
         emptyMatch.generalCompaction &&
         emptyMatch.generalTerminal &&
         emptyMatch.providers &&
-        emptyMatch.securityBuiltin &&
-        emptyMatch.securityCustomRules &&
-        emptyMatch.securityDeniedPaths &&
+        emptyMatch.securityMode &&
+        emptyMatch.securityProtectedPaths &&
+        emptyMatch.securityWorkspaceTrust &&
         emptyMatch.about,
     ).toBe(true);
     expect(hasAnyMatch(evaluateSettingsSearch("不存在的设置词xyz", [], null))).toBe(false);
@@ -89,7 +89,7 @@ describe("settings-index 搜索语料与静态设置项一致性守卫", () => {
         query: "Git Bash",
         check: (m) => m.general && m.generalTerminal && !m.generalAppearance && !m.generalExecution,
       },
-      { query: "终端", check: (m) => m.general && m.generalTerminal && m.securityBuiltin },
+      { query: "终端", check: (m) => m.general && m.generalTerminal },
       { query: "shell", check: (m) => m.general && m.generalTerminal },
       { query: "PowerShell", check: (m) => m.general && m.generalTerminal },
       { query: "pwsh", check: (m) => m.general && m.generalTerminal },
@@ -115,27 +115,21 @@ describe("settings-index 搜索语料与静态设置项一致性守卫", () => {
       { query: "API 密钥", check: (m) => m.providers },
       { query: "系统钥匙串", check: (m) => m.providers },
       { query: "同步可用模型", check: (m) => m.providers },
-      { query: "安全与权限", check: (m) => m.securityBuiltin && m.securityCustomRules && m.securityDeniedPaths },
-      { query: "工具权限", check: (m) => m.securityBuiltin },
-      { query: "默认工具权限", check: (m) => m.securityBuiltin },
-      { query: "读取文件", check: (m) => m.securityBuiltin },
-      { query: "搜索内容", check: (m) => m.securityBuiltin },
-      { query: "查找文件", check: (m) => m.securityBuiltin },
-      { query: "写入文件", check: (m) => m.securityBuiltin },
-      { query: "编辑文件", check: (m) => m.securityBuiltin },
-      { query: "终端命令", check: (m) => m.securityBuiltin },
-      { query: "终端管理", check: (m) => m.securityBuiltin },
-      { query: "受控终端", check: (m) => m.securityBuiltin },
-      { query: "高危终端命令拦截", check: (m) => m.securityBuiltin },
-      { query: "高危命令拒绝基线", check: (m) => m.securityBuiltin },
-      { query: "始终开启", check: (m) => m.securityBuiltin },
-      { query: "自定义规则", check: (m) => m.securityCustomRules },
-      { query: "自定义审批规则", check: (m) => m.securityCustomRules },
-      { query: "添加规则", check: (m) => m.securityCustomRules },
-      { query: "禁止访问的路径", check: (m) => m.securityDeniedPaths },
-      { query: "敏感路径禁用模式", check: (m) => m.securityDeniedPaths },
-      { query: "禁用路径", check: (m) => m.securityDeniedPaths },
-      { query: "新增禁止访问路径", check: (m) => m.securityDeniedPaths },
+      {
+        query: "安全与权限",
+        check: (m) =>
+          m.securityMode && m.securityProtectedPaths && m.securityWorkspaceTrust,
+      },
+      { query: "默认权限模式", check: (m) => m.securityMode },
+      { query: "新会话默认权限模式", check: (m) => m.securityMode },
+      { query: "仅查看", check: (m) => m.securityMode },
+      { query: "标准协作", check: (m) => m.securityMode },
+      { query: "完全自主", check: (m) => m.securityMode },
+      { query: "禁止访问的路径", check: (m) => m.securityProtectedPaths },
+      { query: "保护路径", check: (m) => m.securityProtectedPaths },
+      { query: "新增禁止访问路径", check: (m) => m.securityProtectedPaths },
+      { query: "工作区持久信任", check: (m) => m.securityWorkspaceTrust },
+      { query: "命令前缀", check: (m) => m.securityWorkspaceTrust },
       { query: "关于", check: (m) => m.about },
       { query: "运行环境", check: (m) => m.about },
       { query: "版本信息", check: (m) => m.about },

@@ -50,6 +50,7 @@ async fn seed_two_long_turns_with_opaque(
             created_at_ms: 1000,
             updated_at_ms: 1000,
             workspace_root: None,
+            approval_mode: Default::default(),
         })
         .await
         .expect("创建测试会话失败");
@@ -182,6 +183,7 @@ async fn chat_runtime_with_sqlite_trims_outbound_request_but_retains_full_histor
                 session_id: Some(session_id.into()),
                 content: "TURN3_CURRENT_MARKER 请只回答最新问题".into(),
                 workspace_root: None,
+                approval_mode: None,
             },
             sink,
         )

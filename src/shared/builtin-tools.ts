@@ -1,9 +1,7 @@
-// 内置受控工具的单一真相源元数据与纯入参解析辅助（零 React/DOM 依赖）：
-// 供设置页安全策略草稿、审批卡、工具调用展示器与过程投影共同复用。
+// 内置受控工具的展示元数据与纯入参解析辅助（零 React/DOM 依赖）：
+// 供审批卡、工具调用展示器与过程投影共同复用。
 
-import type { BuiltinToolDefaultsDto } from "@/types/ipc-policy";
-
-export type BuiltinToolName = keyof BuiltinToolDefaultsDto;
+export type BuiltinToolName = "read" | "write" | "edit" | "grep" | "find" | "exec" | "terminals";
 
 export type BuiltinToolCategory = "exploration" | "mutation" | "terminal";
 
@@ -67,16 +65,6 @@ export const BUILTIN_TOOL_META: Readonly<Record<BuiltinToolName, BuiltinToolMeta
   },
 };
 
-export const BUILTIN_TOOLS: readonly BuiltinToolMeta[] = [
-  BUILTIN_TOOL_META.read,
-  BUILTIN_TOOL_META.write,
-  BUILTIN_TOOL_META.edit,
-  BUILTIN_TOOL_META.grep,
-  BUILTIN_TOOL_META.find,
-  BUILTIN_TOOL_META.exec,
-  BUILTIN_TOOL_META.terminals,
-];
-
 // 与 tool-fs（crates/tool-fs/src/read.rs DEFAULT_READ_MAX_LINES）保持一致的默认读取窗口与上限。
 const DEFAULT_READ_OFFSET = 1;
 const DEFAULT_READ_LIMIT = 2000;
@@ -88,15 +76,6 @@ export function isBuiltinToolName(toolName: string): toolName is BuiltinToolName
 
 export function getBuiltinToolCategory(toolName: string): BuiltinToolCategory | undefined {
   return isBuiltinToolName(toolName) ? BUILTIN_TOOL_META[toolName].category : undefined;
-}
-
-/** 返回工具的界面展示名；空值回退为 `emptyFallback`（默认“全部工具”），未知工具名原样返回。 */
-export function formatBuiltinToolLabel(
-  toolName: string | undefined,
-  emptyFallback = "全部工具",
-): string {
-  if (!toolName) return emptyFallback;
-  return isBuiltinToolName(toolName) ? BUILTIN_TOOL_META[toolName].label : toolName;
 }
 
 /** 返回审批卡标题文案；未知或插件工具统一回落为“请求执行工具 <name>”。 */

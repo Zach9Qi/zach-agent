@@ -1,276 +1,140 @@
-//! 审批策略引擎规则模型、配置与错误类型。
+//! `approval-policy` 领域配置模型、信任表查询 SPI 与构造错误定义。
 
-use std::collections::BTreeMap;
 use std::fmt;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
-use agent_core::{CoreError, RiskLevel, Tool, ToolHookDecision, ToolPolicyMetadata};
-use command_guard::{CommandAnalysis, ShellSyntax};
-use serde::{Deserialize, Serialize};
-use workspace_sandbox::{PathCheckOutcome, SandboxError};
+use agent_core::{ApprovalMode, PathAccessKind, ShellKind};
+use workspace_sandbox::SandboxError;
 
-/// 默认自动识别的路径参数键清单（见 ADR-0009 第 3 节）。
-pub const DEFAULT_PATH_ARG_KEYS: [&str; 10] = [
-    "path",
-    "file_path",
-    "target_path",
-    "cwd",
-    "dir",
-    "directory",
-    "from",
-    "to",
-    "source",
-    "destination",
-];
+/// 第 5 步“记住”规则查询接口（由运行期 `SessionTrust` + `WorkspaceTrust` 联合视图实现）。
+pub trait TrustLookup: Send + Sync {
+    /// 查询给定 Shell 与安全前缀是否已记为信任命令。
+    fn has_command_prefix(&self, shell: ShellKind, prefix: &[String]) -> bool;
 
-/// 默认自动识别的命令参数键清单。
-pub const DEFAULT_COMMAND_ARG_KEYS: [&str; 2] = ["command", "cmd"];
+    /// 查询已解析外部路径是否在已记住外部目录信任范围内（`Write` 满足 `Read` 与 `Write`，`Read` 仅满足 `Read`）。
+    fn allows_external_dir(&self, canonical_path: &Path, access: PathAccessKind) -> bool;
 
-/// 策略引擎初始化或配置错误。
+    /// 查询纯工具是否已按工具名记为信任工具。
+    fn allows_tool(&self, tool_name: &str) -> bool;
+}
+
+/// 默认空信任表实现：不放行任何“记住”授权。
+#[derive(Debug, Clone, Copy, Default)]
+pub struct NoopTrustLookup;
+
+impl TrustLookup for NoopTrustLookup {
+    fn has_command_prefix(&self, _shell: ShellKind, _prefix: &[String]) -> bool {
+        false
+    }
+
+    fn allows_external_dir(&self, _canonical_path: &Path, _access: PathAccessKind) -> bool {
+        false
+    }
+
+    fn allows_tool(&self, _tool_name: &str) -> bool {
+        false
+    }
+}
+
+/// 策略引擎构造期间的初始化错误（主要来自工作区或只读授权目录规范化失败）。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum PolicyError {
-    /// 工作区根目录或额外授权目录不存在、不可规范化或不是目录。
-    InvalidWorkspaceRoot { path: PathBuf, reason: String },
-    /// 规则配置存在无效参数。
-    InvalidConfig { message: String },
+    Sandbox(SandboxError),
 }
 
 impl fmt::Display for PolicyError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::InvalidWorkspaceRoot { path, reason } => {
-                write!(f, "无效的工作区目录 `{}`: {reason}", path.display())
-            }
-            Self::InvalidConfig { message } => write!(f, "策略配置无效: {message}"),
+            Self::Sandbox(err) => write!(f, "工作区沙箱初始化失败: {err}"),
         }
     }
 }
 
-impl std::error::Error for PolicyError {}
+impl std::error::Error for PolicyError {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        match self {
+            Self::Sandbox(err) => Some(err),
+        }
+    }
+}
 
 impl From<SandboxError> for PolicyError {
     fn from(value: SandboxError) -> Self {
-        match value {
-            SandboxError::InvalidWorkspaceRoot { path, reason } => {
-                Self::InvalidWorkspaceRoot { path, reason }
-            }
-        }
+        Self::Sandbox(value)
     }
 }
 
-impl From<PolicyError> for CoreError {
-    fn from(value: PolicyError) -> Self {
-        Self::InvalidInput {
-            message: value.to_string(),
-        }
-    }
-}
-
-/// 单条策略规则的执行效果，裁决优先级严格遵循 `Deny > Ask > Allow`。
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(tag = "effect", rename_all = "snake_case")]
-pub enum PolicyEffect {
-    Allow,
-    Ask { risk_level: RiskLevel },
-    Deny,
-}
-
-impl PolicyEffect {
-    /// 构造指定风险等级的 `Ask` 效果。
-    #[must_use]
-    pub const fn ask(risk_level: RiskLevel) -> Self {
-        Self::Ask { risk_level }
-    }
-}
-
-/// 规则针对工作区路径边界的匹配条件。
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum WorkspaceBoundary {
-    InsideWorkspace,
-    OutsideWorkspace,
-    #[default]
-    Any,
-}
-
-/// 单条规则的匹配条件组合（所有非空条件按逻辑与同时成立）。
-#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
-pub struct RuleMatcher {
-    /// 工具名称通配模式（支持 `*` / `?`；`None` 匹配任意工具）。
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub tool_name: Option<String>,
-    /// 工作区路径边界条件（默认 `Any`）。
-    #[serde(default)]
-    pub workspace_boundary: WorkspaceBoundary,
-    /// 路径通配模式（支持 `*` / `?` / `**`，匹配工作区相对路径或规范化路径）。
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub path_pattern: Option<String>,
-    /// 命令通配模式（支持 `*` / `?`，对拆解后的简单命令逐段匹配）。
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub command_pattern: Option<String>,
-}
-
-/// 一条可序列化的审批策略规则。
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct PolicyRule {
-    pub id: String,
-    pub effect: PolicyEffect,
-    pub matcher: RuleMatcher,
-    pub reason: String,
-}
-
-const fn default_true() -> bool {
-    true
-}
-
-const fn default_fallback_risk_level() -> RiskLevel {
-    RiskLevel::Medium
-}
-
-const fn default_command_syntax() -> ShellSyntax {
-    ShellSyntax::Posix
-}
-
-/// `ShellSyntax` 的 serde 适配（`command-guard` 零依赖，不派生 serde），序列化为 `posix` / `powerShell`。
-mod command_syntax_serde {
-    use command_guard::ShellSyntax;
-    use serde::{Deserialize, Deserializer, Serializer};
-
-    pub(super) fn serialize<S: Serializer>(
-        value: &ShellSyntax,
-        serializer: S,
-    ) -> Result<S::Ok, S::Error> {
-        serializer.serialize_str(match value {
-            ShellSyntax::Posix => "posix",
-            ShellSyntax::PowerShell => "powerShell",
-        })
-    }
-
-    pub(super) fn deserialize<'de, D: Deserializer<'de>>(
-        deserializer: D,
-    ) -> Result<ShellSyntax, D::Error> {
-        match String::deserialize(deserializer)?.as_str() {
-            "posix" => Ok(ShellSyntax::Posix),
-            "powerShell" => Ok(ShellSyntax::PowerShell),
-            other => Err(serde::de::Error::custom(format!("未知命令语法 `{other}`"))),
-        }
-    }
-}
-
-/// 审批策略引擎完整配置。
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+/// `ApprovalPolicyEngine` 构造配置。
+#[derive(Clone)]
 pub struct PolicyConfig {
-    pub workspace_root: PathBuf,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub extra_allowed_roots: Vec<PathBuf>,
-    #[serde(default)]
-    pub rules: Vec<PolicyRule>,
-    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
-    pub tool_metadata: BTreeMap<String, ToolPolicyMetadata>,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub denied_path_patterns: Vec<String>,
-    #[serde(default = "default_true")]
-    pub inspect_default_path_keys: bool,
-    #[serde(default = "default_true")]
-    pub inspect_default_command_keys: bool,
-    #[serde(default = "default_true")]
-    pub enable_high_risk_command_baseline: bool,
-    #[serde(default = "default_fallback_risk_level")]
-    pub default_fallback_risk_level: RiskLevel,
-    /// 真正执行命令的 shell 语法（ADR-0022 第 4 节）：为 `PowerShell` 且整条原始命令不满足保守判定时，
-    /// 带 `command_pattern` 的 `Allow` 规则视为未命中；`Deny` / `Ask` 照常匹配。
-    #[serde(default = "default_command_syntax", with = "command_syntax_serde")]
-    pub command_syntax: ShellSyntax,
+    /// 当前会话绑定的工作区根目录；为 `None` 时表示未绑定工作区，禁止使用相对路径。
+    pub workspace_root: Option<PathBuf>,
+    /// 本回合生效的审批模式（`read_only` / `auto_edit` / `full_auto`）。
+    pub mode: ApprovalMode,
+    /// 当前运行绑定的终端 Shell 种类；用于命令词法复检与 `CommandPrefix` 记住选项构造。
+    pub shell_kind: Option<ShellKind>,
+    /// 全局受保护路径黑名单（由 `policy.json` 的 `protectedPaths` 下发）。
+    pub protected_paths: Vec<String>,
+    /// 只读授权目录列表（如命令溢写日志目录）；仅对 `PathAccessKind::Read` 放行，严禁放行写入。
+    pub read_only_allowed_roots: Vec<PathBuf>,
+    /// 第 5 步记住授权只读视图。
+    pub trust: Arc<dyn TrustLookup>,
+}
+
+impl fmt::Debug for PolicyConfig {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("PolicyConfig")
+            .field("workspace_root", &self.workspace_root)
+            .field("mode", &self.mode)
+            .field("shell_kind", &self.shell_kind)
+            .field("protected_paths", &self.protected_paths)
+            .field("read_only_allowed_roots", &self.read_only_allowed_roots)
+            .finish()
+    }
 }
 
 impl PolicyConfig {
-    /// 以指定工作区根目录创建默认安全配置（默认开启高危命令基线与默认参数键检测）。
+    /// 以指定可选工作区根目录构造默认配置（`AutoEdit` 模式、空受保护路径、空信任表）。
     #[must_use]
-    pub fn new(workspace_root: impl Into<PathBuf>) -> Self {
+    pub fn new(workspace_root: Option<impl Into<PathBuf>>) -> Self {
         Self {
-            workspace_root: workspace_root.into(),
-            extra_allowed_roots: Vec::new(),
-            rules: Vec::new(),
-            tool_metadata: BTreeMap::new(),
-            denied_path_patterns: Vec::new(),
-            inspect_default_path_keys: true,
-            inspect_default_command_keys: true,
-            enable_high_risk_command_baseline: true,
-            default_fallback_risk_level: RiskLevel::Medium,
-            command_syntax: ShellSyntax::Posix,
+            workspace_root: workspace_root.map(Into::into),
+            mode: ApprovalMode::AutoEdit,
+            shell_kind: None,
+            protected_paths: Vec::new(),
+            read_only_allowed_roots: Vec::new(),
+            trust: Arc::new(NoopTrustLookup),
         }
     }
 
-    /// 设置真正执行命令的 shell 语法（宿主按每轮 shell 快照注入）。
     #[must_use]
-    pub const fn with_command_syntax(mut self, syntax: ShellSyntax) -> Self {
-        self.command_syntax = syntax;
+    pub fn with_mode(mut self, mode: ApprovalMode) -> Self {
+        self.mode = mode;
         self
     }
 
     #[must_use]
-    pub fn with_extra_allowed_root(mut self, root: impl Into<PathBuf>) -> Self {
-        self.extra_allowed_roots.push(root.into());
+    pub fn with_shell_kind(mut self, shell_kind: Option<ShellKind>) -> Self {
+        self.shell_kind = shell_kind;
         self
     }
 
     #[must_use]
-    pub fn with_extra_allowed_roots(mut self, roots: impl IntoIterator<Item = PathBuf>) -> Self {
-        self.extra_allowed_roots.extend(roots);
+    pub fn with_protected_paths(mut self, protected_paths: Vec<String>) -> Self {
+        self.protected_paths = protected_paths;
         self
     }
 
     #[must_use]
-    pub fn with_rule(mut self, rule: PolicyRule) -> Self {
-        self.rules.push(rule);
+    pub fn with_read_only_allowed_roots(mut self, roots: Vec<PathBuf>) -> Self {
+        self.read_only_allowed_roots = roots;
         self
     }
 
     #[must_use]
-    pub fn with_rules(mut self, rules: impl IntoIterator<Item = PolicyRule>) -> Self {
-        self.rules.extend(rules);
+    pub fn with_trust(mut self, trust: Arc<dyn TrustLookup>) -> Self {
+        self.trust = trust;
         self
     }
-
-    /// 注册单个工具的声明式策略元数据（`declared == true` 时关闭默认猜键回退）。
-    #[must_use]
-    pub fn with_tool_metadata(
-        mut self,
-        tool_name: impl Into<String>,
-        metadata: ToolPolicyMetadata,
-    ) -> Self {
-        self.tool_metadata.insert(tool_name.into(), metadata);
-        self
-    }
-
-    /// 直接从 `agent_core::Tool` 读取工具名与 `Tool::policy_metadata()` 注册策略规格。
-    #[must_use]
-    pub fn with_tool(self, tool: &dyn Tool) -> Self {
-        let name = tool.definition().name;
-        let metadata = tool.policy_metadata();
-        self.with_tool_metadata(name, metadata)
-    }
-
-    #[must_use]
-    pub fn with_denied_path_pattern(mut self, pattern: impl Into<String>) -> Self {
-        self.denied_path_patterns.push(pattern.into());
-        self
-    }
-}
-
-/// 单个路径参数的边界检查结果。
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct PathArgCheck {
-    pub arg_key: String,
-    pub raw_value: Option<String>,
-    pub outcome: PathCheckOutcome,
-}
-
-/// 策略引擎同步评估的结构化诊断输出。
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct PolicyEvaluation {
-    pub decision: ToolHookDecision,
-    pub matched_rule_ids: Vec<String>,
-    pub path_checks: Vec<PathArgCheck>,
-    pub command_analysis: Option<CommandAnalysis>,
 }

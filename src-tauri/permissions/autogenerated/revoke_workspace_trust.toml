@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-revoke-workspace-trust"
+description = "Enables the revoke_workspace_trust command without any pre-configured scope."
+commands.allow = ["revoke_workspace_trust"]
+
+[[permission]]
+identifier = "deny-revoke-workspace-trust"
+description = "Denies the revoke_workspace_trust command without any pre-configured scope."
+commands.deny = ["revoke_workspace_trust"]

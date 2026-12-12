@@ -30,6 +30,7 @@ afterEach(() => {
 
 function makeSession(overrides: Partial<SessionSummaryDto> & { id: string; title: string }): SessionSummaryDto {
   return {
+    approvalMode: "auto_edit",
     createdAtMs: 1_733_100_000_000,
     updatedAtMs: 1_733_100_000_000,
     isActive: false,

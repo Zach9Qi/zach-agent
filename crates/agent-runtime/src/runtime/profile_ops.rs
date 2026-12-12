@@ -4,12 +4,14 @@ use agent_core::{SecretString, UNIVERSAL_REASONING_EFFORTS, ignore_cleanup_err};
 
 use crate::dto::{
     DeleteProviderProfileInput, IpcError, ModelRefDto, PlatformDto, ProviderPresetIdDto,
-    ReasoningEffortDto, RuntimeStatusDto, SaveProviderProfileInput, SaveSecurityPolicyInput,
-    SecurityPolicyDto, SetActiveModelInput, SetCompactionSettingsInput, SetMaxStepsInput,
-    SetModelFavoriteInput, SetReasoningEffortInput, to_ipc_error,
+    ReasoningEffortDto, RevokeWorkspaceTrustInput, RuntimeStatusDto, SaveProviderProfileInput,
+    SaveSecurityPolicyInput, SecurityPolicyDto, SetActiveModelInput, SetCompactionSettingsInput,
+    SetMaxStepsInput, SetModelFavoriteInput, SetReasoningEffortInput, to_ipc_error,
 };
 use crate::model_overrides::validate_model_override_dtos;
-use crate::policy_config::{PersistentPolicyConfig, validate_persistent_policy_config};
+use crate::policy_config::{
+    PersistentPolicyConfig, validate_persistent_policy_config, validate_protected_paths,
+};
 use crate::provider_config::{
     CustomConnectionConfig, ModelRefConfig, ProviderProfileConfig, ProviderStoreConfig,
     extract_normalized_origin, profile_credential_key, record_recent_model,
@@ -462,24 +464,49 @@ impl ChatRuntime {
         self.config.policy_snapshot().to_dto()
     }
 
-    /// 校验并原子保存持久化安全策略（`policy.json`），保存成功后立即清空全部会话内存“始终允许”缓存。
+    /// 校验并原子保存持久化安全策略（`policy.json`）：仅更新 `defaultMode` 与 `protectedPaths`，
+    /// 在持有 `policy_write_lock` 后读取最新 `workspaceTrust` 合并写盘，避免覆盖并发审批信任写入；
+    /// 保存成功后立即清空全部会话内存信任缓存。
     pub async fn save_security_policy(
         &self,
         input: SaveSecurityPolicyInput,
     ) -> Result<SecurityPolicyDto, IpcError> {
-        let candidate = PersistentPolicyConfig {
-            builtin_defaults: input.builtin_defaults,
-            custom_rules: input.custom_rules,
-            denied_path_patterns: input.denied_path_patterns,
-        };
-        let validated = validate_persistent_policy_config(&candidate)?;
-
+        let protected_paths = validate_protected_paths(&input.protected_paths)?;
         let write_guard = self.config.lock_policy_write().await;
+        let latest = self.config.policy_snapshot();
+        let mut candidate = PersistentPolicyConfig {
+            default_mode: input.default_mode,
+            protected_paths,
+            workspace_trust: latest.workspace_trust,
+        };
+        candidate.prune_forbidden_extra_dirs();
+        let validated = validate_persistent_policy_config(&candidate)?;
         self.config
             .persist_policy(&write_guard, validated.clone())
             .await?;
         self.approvals.clear_all();
+        drop(write_guard);
 
         Ok(validated.to_dto())
+    }
+
+    /// 单向收缩或清空指定工作区的持久化信任条目（`policy.json`）。
+    pub async fn revoke_workspace_trust(
+        &self,
+        input: RevokeWorkspaceTrustInput,
+    ) -> Result<SecurityPolicyDto, IpcError> {
+        let write_guard = self.config.lock_policy_write().await;
+        let mut next_policy = self.config.policy_snapshot();
+        let changed = next_policy.revoke_workspace_trust(&input.workspace_key, &input.target)?;
+        if changed {
+            let validated = validate_persistent_policy_config(&next_policy)?;
+            self.config
+                .persist_policy(&write_guard, validated.clone())
+                .await?;
+            drop(write_guard);
+            return Ok(validated.to_dto());
+        }
+        drop(write_guard);
+        Ok(next_policy.to_dto())
     }
 }

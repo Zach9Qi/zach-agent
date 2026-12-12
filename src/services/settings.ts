@@ -1,6 +1,10 @@
 import { invoke } from "@tauri-apps/api/core";
 
-import type { SaveSecurityPolicyInput, SecurityPolicyDto } from "@/types/ipc-policy";
+import type {
+  RevokeWorkspaceTrustInput,
+  SaveSecurityPolicyInput,
+  SecurityPolicyDto,
+} from "@/types/ipc-policy";
 import type {
   DeleteProviderProfileInput,
   RefreshProviderModelsInput,
@@ -194,6 +198,19 @@ export async function saveSecurityPolicy(
   }
   try {
     return await invoke<SecurityPolicyDto>("save_security_policy", { input });
+  } catch (error) {
+    throw normalizeIpcError(error);
+  }
+}
+
+export async function revokeWorkspaceTrust(
+  input: RevokeWorkspaceTrustInput,
+): Promise<SecurityPolicyDto> {
+  if (!isTauriDesktop()) {
+    throw previewRuntimeUnavailableError("撤销工作区持久信任");
+  }
+  try {
+    return await invoke<SecurityPolicyDto>("revoke_workspace_trust", { input });
   } catch (error) {
     throw normalizeIpcError(error);
   }

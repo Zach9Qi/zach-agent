@@ -90,7 +90,7 @@ pub struct TerminalConfig {
     pub min_timeout_ms: u64,
     /// 允许的最大超时毫秒数（默认 `120_000`）。
     pub max_timeout_ms: u64,
-    /// 是否在执行期启用 `command_guard::CommandAnalyzer` 高危命令基线（默认 `true`）。
+    /// 是否在执行期启用 `command_guard::inspect_command_high_risk_baseline` 高危命令基线（默认 `true`）。
     pub enable_high_risk_baseline: bool,
     /// 可选自定义原始继承环境变量源（默认 `None` 使用 `std::env::vars_os()`；
     /// 注入的键值仍经过同一套敏感键过滤与非交互覆盖，便于零 `unsafe` 测试环境隔离）。

@@ -13,7 +13,7 @@ import type {
   SessionSummaryDto,
   StartRunAck,
 } from "../../types/ipc-chat";
-import type { IpcError, Platform } from "../../types/ipc-common";
+import type { IpcError, Platform, RememberOption } from "../../types/ipc-common";
 import type { SecurityPolicyDto } from "../../types/ipc-policy";
 import type { ProviderPresetDto, RuntimeStatusDto } from "../../types/ipc-provider";
 import type {
@@ -207,6 +207,7 @@ export interface MockRuntimeContext {
   readonly channels: Map<string, string>;
   readonly runs: Map<string, ActiveMockRun>;
   readonly pendingApprovalSteps: Map<string, number>;
+  readonly pendingApprovalOptions: Map<string, RememberOption[]>;
   runCounter: number;
   sessionCounter: number;
   messageCounter: number;

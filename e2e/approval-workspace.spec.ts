@@ -32,6 +32,7 @@ for (const scheme of DUAL_SCHEMES) {
               title: "工作区绑定验证",
               model: "claude-sonnet-4-5",
               workspaceRoot: "C:\\work\\deleted-dir",
+              approvalMode: "auto_edit",
               createdAtMs: now - 5_000,
               updatedAtMs: now,
               isActive: false,
@@ -41,6 +42,7 @@ for (const scheme of DUAL_SCHEMES) {
               title: "既有工作区历史",
               model: "claude-sonnet-4-5",
               workspaceRoot: "C:\\work\\project-existing",
+              approvalMode: "auto_edit",
               createdAtMs: now - 10_000,
               updatedAtMs: now - 5_000,
               isActive: false,
@@ -146,6 +148,7 @@ for (const scheme of DUAL_SCHEMES) {
             title: "流内审批验证",
             model: "claude-sonnet-4-5",
             workspaceRoot: "C:\\work\\zach-agent",
+            approvalMode: "auto_edit",
             createdAtMs: now - 5_000,
             updatedAtMs: now,
             isActive: false,
@@ -164,7 +167,6 @@ for (const scheme of DUAL_SCHEMES) {
       await page.goto("/");
 
       const warningColor = await resolveCssTokenColor(page, "--warning", "color");
-      const warningSoftBg = await resolveCssTokenColor(page, "--warning-soft", "backgroundColor");
       const inkBg = await resolveCssTokenColor(page, "--ink", "backgroundColor");
 
       const composer = getComposer(page);
@@ -197,18 +199,20 @@ for (const scheme of DUAL_SCHEMES) {
         toolUseId: "tu-list",
         toolName: "find",
         arguments: { path: "." },
-        reason: "工具 `find` 未命中任何放行规则，按默认策略需人工审批",
-        riskLevel: "medium",
+        reason: "",
+        rememberOptions: [
+          { optionId: "tool:find", label: "列出工作区文件", payload: { kind: "tool", toolName: "find" } },
+        ],
       });
 
       const listCard = transcript.locator('[data-approval-card="tu-list"]');
       await expect(listCard).toBeVisible();
       await expect(listCard).toContainText("请求查找工作区文件");
       await expect(listCard).not.toContainText("普通风险");
-      await expect(listCard).not.toContainText("未命中任何放行规则");
+      await expect(listCard.locator("p")).toHaveCount(0);
       await expect(listCard).toContainText("C:\\work\\zach-agent");
       await expect(listCard.locator("svg").first()).not.toHaveCSS("color", warningColor);
-      await expect(listCard.getByRole("button", { name: "本会话始终允许" })).toBeVisible();
+      await expect(listCard.getByRole("button", { name: "本会话允许：列出工作区文件" })).toBeVisible();
       await expect(listCard.getByRole("button", { name: "拒绝" })).toBeFocused();
       await expect(composer).toHaveAttribute("placeholder", "请先处理上方审批请求");
       await expect(page.getByRole("button", { name: "停止生成" })).not.toHaveCSS(
@@ -268,7 +272,13 @@ for (const scheme of DUAL_SCHEMES) {
         toolName: "exec",
         arguments: { command: longCommand, cwd: "C:\\work\\zach-agent" },
         reason: "执行终端命令需要用户审批",
-        riskLevel: "medium",
+        rememberOptions: [
+          {
+            optionId: "cmd_prefix:cargo_test",
+            label: "执行 cargo test 命令",
+            payload: { kind: "command_prefix", shell: "gitBash", prefix: ["cargo", "test"] },
+          },
+        ],
       });
 
       const normalCard = transcript.locator('[data-approval-card="tu-normal"]');
@@ -277,7 +287,7 @@ for (const scheme of DUAL_SCHEMES) {
       await expect(normalCard).not.toContainText("普通风险");
       await expect(normalCard.locator("svg").first()).not.toHaveCSS("color", warningColor);
       await expect(normalCard).toContainText(longCommand);
-      await expect(normalCard.getByRole("button", { name: "本会话始终允许" })).toBeVisible();
+      await expect(normalCard.getByRole("button", { name: "本会话允许：执行 cargo test 命令" })).toBeVisible();
       await expect(normalCard.getByRole("button", { name: "拒绝" })).toBeFocused();
       await expect(normalCard.getByRole("button", { name: "仅本次允许" })).toBeVisible();
 
@@ -311,20 +321,16 @@ for (const scheme of DUAL_SCHEMES) {
         toolUseId: "tu-high",
         toolName: "read",
         arguments: { path: outsidePath },
-        reason: "目标路径位于当前会话工作区之外，需高风险审批",
-        riskLevel: "high",
+        reason: "目标路径位于当前会话工作区之外，需人工审批",
+        rememberOptions: [],
       });
 
       const highCard = transcript.locator('[data-approval-card="tu-high"]');
       await expect(highCard).toBeVisible();
-      await expect(highCard).toContainText("高风险");
-      await expect(highCard.locator("svg").first()).toHaveCSS("color", warningColor);
+      await expect(highCard).not.toContainText("高风险");
+      await expect(highCard.locator("svg").first()).not.toHaveCSS("color", warningColor);
       await expect(highCard).toContainText(outsidePath);
-      await expect(highCard.locator("[data-approval-detail]")).toHaveCSS(
-        "background-color",
-        warningSoftBg,
-      );
-      await expect(highCard.getByRole("button", { name: "本会话始终允许" })).toHaveCount(0);
+      await expect(highCard.getByRole("button", { name: /^本会话允许/ })).toHaveCount(0);
       await expect(highCard.getByRole("button", { name: "拒绝" })).toBeFocused();
       await settleTransitions(page);
       await saveAcceptanceScreenshot(page, testInfo, `t023-approval-high-${scheme}.png`);
@@ -357,8 +363,8 @@ for (const scheme of DUAL_SCHEMES) {
         toolUseId: "tu-denied-row",
         toolName: "exec",
         arguments: { command: "rm -rf /tmp/demo" },
-        reason: "删除命令需高风险确认",
-        riskLevel: "high",
+        reason: "删除命令需人工确认",
+        rememberOptions: [],
       });
       const deniedRowCard = transcript.locator('[data-approval-card="tu-denied-row"]');
       await expect(deniedRowCard).toBeVisible();
@@ -393,7 +399,7 @@ for (const scheme of DUAL_SCHEMES) {
           edits: [{ old: 'return "请求列举目录";', new: 'return "请求列出目录";' }],
         },
         reason: "编辑工作区内源码文件需要确认",
-        riskLevel: "medium",
+        rememberOptions: [],
       });
       const editCard = transcript.locator('[data-approval-card="tu-edit"]');
       await expect(editCard).toBeVisible();
@@ -416,7 +422,7 @@ for (const scheme of DUAL_SCHEMES) {
         toolName: "write",
         arguments: { path: "C:\\work\\zach-agent\\notes.md" },
         reason: "写入文件需要审批",
-        riskLevel: "medium",
+        rememberOptions: [],
       });
       const abortCard = transcript.locator('[data-approval-card="tu-abort"]');
       await expect(abortCard).toBeVisible();
@@ -444,7 +450,7 @@ for (const scheme of DUAL_SCHEMES) {
             sessionId: "sess-app",
             runId: "run-app",
             toolUseId: "tu-list",
-            decision: "once",
+            decision: { kind: "approve_once" },
           },
         },
         {
@@ -452,7 +458,7 @@ for (const scheme of DUAL_SCHEMES) {
             sessionId: "sess-app",
             runId: "run-app",
             toolUseId: "tu-normal",
-            decision: "once",
+            decision: { kind: "approve_once" },
           },
         },
         {
@@ -460,7 +466,7 @@ for (const scheme of DUAL_SCHEMES) {
             sessionId: "sess-app",
             runId: "run-app",
             toolUseId: "tu-high",
-            decision: "deny",
+            decision: { kind: "deny" },
           },
         },
         {
@@ -468,7 +474,7 @@ for (const scheme of DUAL_SCHEMES) {
             sessionId: "sess-app",
             runId: "run-app",
             toolUseId: "tu-denied-row",
-            decision: "deny",
+            decision: { kind: "deny" },
           },
         },
         {
@@ -476,7 +482,7 @@ for (const scheme of DUAL_SCHEMES) {
             sessionId: "sess-app",
             runId: "run-app",
             toolUseId: "tu-edit",
-            decision: "once",
+            decision: { kind: "approve_once" },
           },
         },
       ]);

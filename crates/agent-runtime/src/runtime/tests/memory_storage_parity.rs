@@ -199,6 +199,7 @@ async fn in_memory_storage_and_rewind_session_preserve_turn_outcomes_parity() {
             title: "内存终态测试".into(),
             model: Some("claude-sonnet-4-5".into()),
             workspace_root: None,
+            approval_mode: agent_core::ApprovalMode::default(),
             created_at_ms: 1_000,
             updated_at_ms: 1_000,
         })
@@ -317,6 +318,7 @@ async fn in_memory_storage_compactions_validation_redaction_and_rewind_parity() 
             title: "内存压缩".into(),
             model: None,
             workspace_root: None,
+            approval_mode: agent_core::ApprovalMode::default(),
             created_at_ms: 1_000,
             updated_at_ms: 1_000,
         })
@@ -427,6 +429,7 @@ async fn in_memory_storage_cost_queries_distinguish_none_zero_and_rewind_parity(
         title: id.into(),
         model: None,
         workspace_root: None,
+        approval_mode: agent_core::ApprovalMode::default(),
         created_at_ms: 100,
         updated_at_ms: 100,
     };
@@ -545,6 +548,7 @@ async fn in_memory_storage_trace_display_redaction_updated_at_and_ordering_match
             title: "排序与脱敏".into(),
             model: None,
             workspace_root: None,
+            approval_mode: agent_core::ApprovalMode::default(),
             created_at_ms: 1_000,
             updated_at_ms: 1_000,
         })
@@ -681,6 +685,7 @@ async fn seed_two_parity_sessions() -> crate::InMemoryStorage {
                 title: sid.into(),
                 model: None,
                 workspace_root: None,
+                approval_mode: agent_core::ApprovalMode::default(),
                 created_at_ms: 100,
                 updated_at_ms: 100,
             })

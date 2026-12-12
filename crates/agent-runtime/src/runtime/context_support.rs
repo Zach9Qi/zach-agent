@@ -10,9 +10,10 @@ use agent_core::{
     TraceEntry, TraceStepStatus, effective_output_tokens,
 };
 
-use crate::approval::{
-    WorkspaceRuntimeServices, build_workspace_tools_and_engine_with_runtime_services,
-};
+use agent_core::ApprovalMode;
+use approval_policy::NoopTrustLookup;
+
+use crate::approval::{WorkspaceRuntimeServices, build_tools_and_engine_with_runtime_services};
 use crate::dto::{
     ContextStatusDto, IpcError, ProtocolKindDto, SessionDetailDto, TerminalShellPreferenceDto,
     to_ipc_error,
@@ -261,10 +262,11 @@ impl ChatRuntime {
                 .await
                 .ok()
                 .flatten();
-            if let Ok((tools, _engine)) = build_workspace_tools_and_engine_with_runtime_services(
-                &canonical_ws,
+            if let Ok((tools, _engine)) = build_tools_and_engine_with_runtime_services(
+                Some(&canonical_ws),
+                ApprovalMode::AutoEdit,
                 policy,
-                self.approvals.extra_policy_rules(),
+                Arc::new(NoopTrustLookup),
                 extra_tools,
                 shell.as_ref(),
                 WorkspaceRuntimeServices {

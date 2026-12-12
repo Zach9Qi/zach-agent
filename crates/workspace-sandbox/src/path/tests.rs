@@ -7,8 +7,10 @@ use tempfile::TempDir;
 
 use super::{
     PathCheckOutcome, PathViolation, WindowsLexicalOutcome, WorkspacePathValidator,
-    canonicalize_workspace_root, paths_equivalent, snapshot_path_key,
-    strip_windows_verbatim_drive_prefix, validate_windows_path_lexical, workspace_roots_equivalent,
+    canonicalize_workspace_root, extract_external_directory_target,
+    is_forbidden_remember_directory, is_path_within_directory, paths_equivalent, snapshot_path_key,
+    strip_display_path, strip_windows_verbatim_drive_prefix, validate_path_without_workspace,
+    validate_windows_path_lexical, workspace_roots_equivalent,
 };
 
 #[test]
@@ -309,4 +311,77 @@ fn windows_lexical_and_runtime_reject_ntfs_ads_trailing_dot_space_and_fold_unico
             snapshot_path_key(Path::new(r"c:\übung\file.txt"))
         );
     }
+}
+
+#[test]
+fn rootless_validation_external_dir_extraction_and_forbidden_dirs() {
+    let temp = TempDir::new().expect("创建临时目录失败");
+    let ext_dir = temp.path().join("external_proj");
+    fs::create_dir_all(&ext_dir).expect("创建外部目录失败");
+    let ext_file = ext_dir.join("notes.txt");
+    fs::write(&ext_file, "ok").expect("写入测试文件失败");
+
+    // 无工作区模式：相对路径硬拒决；绝对路径正常解析
+    assert!(matches!(
+        validate_path_without_workspace("relative/file.txt"),
+        Err(PathViolation::RelativeWithoutWorkspace { .. })
+    ));
+    let resolved_file =
+        validate_path_without_workspace(&ext_file.to_string_lossy()).expect("绝对路径应通过解析");
+    let resolved_missing =
+        validate_path_without_workspace(&ext_dir.join("missing/sub/new.rs").to_string_lossy())
+            .expect("不存在绝对尾部应回溯至已存在祖先");
+
+    // 外部目录抽取：存在目录用自身，文件/不存在路径回溯到最深已存在祖先目录
+    let canon_ext = strip_display_path(&fs::canonicalize(&ext_dir).expect("规范目录"));
+    assert_eq!(
+        extract_external_directory_target(&canon_ext).as_deref(),
+        Some(canon_ext.as_path())
+    );
+    assert_eq!(
+        extract_external_directory_target(&resolved_file).as_deref(),
+        Some(canon_ext.as_path())
+    );
+    assert_eq!(
+        extract_external_directory_target(&resolved_missing).as_deref(),
+        Some(canon_ext.as_path())
+    );
+
+    assert!(is_path_within_directory(&resolved_file, &canon_ext));
+    assert!(is_path_within_directory(&resolved_missing, &canon_ext));
+    assert!(!is_path_within_directory(temp.path(), &canon_ext));
+
+    // 禁止记住边界：盘符根、系统根、用户家目录、protectedPaths
+    assert!(is_forbidden_remember_directory(Path::new("/"), &[]));
+    assert!(is_forbidden_remember_directory(Path::new("/etc"), &[]));
+    assert!(is_forbidden_remember_directory(
+        Path::new("/etc/nginx"),
+        &[]
+    ));
+    assert!(is_forbidden_remember_directory(Path::new("/usr"), &[]));
+    assert!(is_forbidden_remember_directory(Path::new("/System"), &[]));
+    #[cfg(windows)]
+    {
+        assert!(is_forbidden_remember_directory(Path::new(r"C:\"), &[]));
+        assert!(is_forbidden_remember_directory(
+            Path::new(r"C:\Windows"),
+            &[]
+        ));
+        assert!(is_forbidden_remember_directory(
+            Path::new(r"C:\Windows\System32"),
+            &[]
+        ));
+        assert!(is_forbidden_remember_directory(
+            Path::new(r"C:\Program Files"),
+            &[]
+        ));
+    }
+    if let Some(home) = std::env::var_os("HOME").or_else(|| std::env::var_os("USERPROFILE")) {
+        assert!(is_forbidden_remember_directory(Path::new(&home), &[]));
+    }
+    assert!(!is_forbidden_remember_directory(&canon_ext, &[]));
+    assert!(is_forbidden_remember_directory(
+        &canon_ext,
+        &["**/external_proj/**".to_owned()]
+    ));
 }

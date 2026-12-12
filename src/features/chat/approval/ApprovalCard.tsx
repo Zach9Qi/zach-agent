@@ -1,4 +1,4 @@
-import { CircleSlash, CircleX, TriangleAlert } from "lucide-react";
+import { CircleSlash, CircleX } from "lucide-react";
 import { Fragment, useEffect, useId, useRef, type ReactNode } from "react";
 
 import { cn } from "@/lib/cn";
@@ -27,15 +27,11 @@ export interface ApprovalCardProps {
   onResolve: (item: ApprovalCardItem, decision: ApprovalDecision) => void;
 }
 
-// 后端默认未命中规则时的机械回退话术（crates/approval-policy/src/engine.rs）：常规审批无需向用户复述策略内部回退原因。
-const DEFAULT_FALLBACK_REASON_RE = /^工具\s+`[^`]+`\s+未命中任何放行规则，按默认策略需人工审批$/;
-const INLINE_CODE_RE = /`([^`]+)`/g;
-
-function ApprovalHeaderIcon({ toolName, high }: { toolName: string; high: boolean }) {
-  const className = cn("shrink-0", high ? "text-warning" : "text-accent");
-  if (high) return <TriangleAlert size={16} strokeWidth={1.6} aria-hidden className={className} />;
-  return <BuiltinToolIcon toolName={toolName} size={16} className={className} />;
+function ApprovalHeaderIcon({ toolName }: { toolName: string }) {
+  return <BuiltinToolIcon toolName={toolName} size={16} className="shrink-0 text-accent" />;
 }
+
+const INLINE_CODE_RE = /`([^`]+)`/g;
 
 function renderReasonInlineCode(reason: string): ReactNode {
   const parts: ReactNode[] = [];
@@ -138,8 +134,8 @@ function buildApprovalDetail(
   }
 }
 
-function renderApprovalDetail(detail: ApprovalDetailModel, high: boolean): ReactNode {
-  const surfaceClass = high ? "bg-warning-soft" : "bg-surface-subtle";
+function renderApprovalDetail(detail: ApprovalDetailModel): ReactNode {
+  const surfaceClass = "bg-surface-subtle";
   if (detail.kind === "text") {
     return (
       <pre
@@ -160,7 +156,7 @@ function renderApprovalDetail(detail: ApprovalDetailModel, high: boolean): React
         data-approval-detail
         className="overflow-hidden rounded-sm bg-surface-subtle font-mono text-code text-fg"
       >
-        <div className={cn("px-3 py-2 text-meta font-medium break-all text-fg", high && "bg-warning-soft")}>
+        <div className="px-3 py-2 text-meta font-medium break-all text-fg">
           {detail.path}
         </div>
         <pre className="code-syntax max-h-40 overflow-y-auto overflow-x-hidden border-t border-hairline px-3 py-2.5 break-all whitespace-pre-wrap text-fg">
@@ -196,7 +192,7 @@ function renderApprovalDetail(detail: ApprovalDetailModel, high: boolean): React
       data-approval-detail
       className="overflow-hidden rounded-sm bg-surface-subtle font-mono text-code text-fg"
     >
-      <div className={cn("px-3 py-2 text-meta font-medium break-all text-fg", high && "bg-warning-soft")}>
+      <div className="px-3 py-2 text-meta font-medium break-all text-fg">
         {editHeader}
       </div>
       <EditOpsDiff
@@ -218,10 +214,9 @@ function resolvedStatusText(item: ApprovalCardItem): string {
   return "已中止";
 }
 
-// 正式流内审批卡（patterns.md 第 5 节、T-051、T-053）：
+// 正式流内审批卡（patterns.md 第 5 节、ADR-0028）：
 // - 仅 pending / submitting 渲染完整确认卡：无左侧彩色竖条、无扩散阴影，默认焦点落“拒绝”；
-// - 常规审批采用中性工具图标与静谧灰阶，不贴“普通风险”标签，过滤引擎默认回退话术；
-// - riskLevel === "high" 启用琥珀警告图标与“高风险”标签、隐藏“本会话始终允许”并切 bg-warning-soft 完整展示；
+// - 统一使用中性工具图标与静谧灰阶表面，仅在 `rememberOptions` 非空时展示“本会话允许：…”按钮；
 // - 批准（approved）直接退场（null）；无工具行承接的拒绝/中止收敛为无框单行轻量状态行。
 export function ApprovalCard({
   item,
@@ -232,12 +227,11 @@ export function ApprovalCard({
   const denyRef = useRef<HTMLButtonElement>(null);
   const focusedOnceRef = useRef(false);
   const titleId = useId();
-  const high = item.riskLevel === "high";
   const interactive = item.status === "pending" || item.status === "submitting";
   const submitting = item.status === "submitting";
   const trimmedReason = item.reason.trim();
-  const showReason =
-    trimmedReason.length > 0 && (high || !DEFAULT_FALLBACK_REASON_RE.test(trimmedReason));
+  const showReason = trimmedReason.length > 0;
+  const primaryRemember = item.rememberOptions[0];
 
   useEffect(() => {
     if (autoFocus && item.status === "pending") {
@@ -262,7 +256,6 @@ export function ApprovalCard({
         role="status"
         data-approval-card={item.toolUseId}
         data-approval-status={item.status}
-        data-approval-risk={item.riskLevel}
         className="flex min-h-7 items-start gap-2 py-1 text-ui text-fg-secondary"
       >
         <StatusIcon
@@ -289,21 +282,14 @@ export function ApprovalCard({
       role="group"
       data-approval-card={item.toolUseId}
       data-approval-status={item.status}
-      data-approval-risk={item.riskLevel}
       aria-labelledby={titleId}
       className="my-2 overflow-hidden rounded-md border border-border-strong bg-surface-raised shadow-card"
     >
-      <div
-        className={cn(
-          "flex items-center gap-2 border-b border-hairline px-3.5 py-2.5",
-          high ? "bg-warning-soft" : "bg-accent-tint",
-        )}
-      >
-        <ApprovalHeaderIcon toolName={item.toolName} high={high} />
+      <div className="flex items-center gap-2 border-b border-hairline bg-accent-tint px-3.5 py-2.5">
+        <ApprovalHeaderIcon toolName={item.toolName} />
         <h3 id={titleId} className="min-w-0 flex-1 text-heading text-fg">
           {formatBuiltinApprovalTitle(item.toolName)}
         </h3>
-        {high && <span className="shrink-0 text-meta font-medium text-warning">高风险</span>}
       </div>
 
       <div className="px-3.5 py-3">
@@ -313,7 +299,7 @@ export function ApprovalCard({
           </p>
         )}
 
-        {renderApprovalDetail(detail, high)}
+        {renderApprovalDetail(detail)}
 
         {item.error && (
           <div
@@ -325,14 +311,20 @@ export function ApprovalCard({
         )}
 
         <div className="mt-3 flex flex-wrap items-center justify-between gap-2">
-          {!high && (
+          {primaryRemember && (
             <Button
               className="-ml-2.5 h-7 px-2.5"
-              title="仅在当前会话与工作区内生效，关闭或切换会话后失效"
+              title="仅在当前会话内记住此授权，关闭或切换会话后失效"
               disabled={submitting}
-              onClick={() => onResolve(item, "always")}
+              onClick={() =>
+                onResolve(item, {
+                  kind: "approve_and_remember",
+                  optionId: primaryRemember.optionId,
+                  scope: "session",
+                })
+              }
             >
-              本会话始终允许
+              本会话允许：{primaryRemember.label}
             </Button>
           )}
           <div className="ml-auto flex items-center gap-2">
@@ -341,7 +333,7 @@ export function ApprovalCard({
               variant="outline"
               className="h-7 px-3"
               disabled={submitting}
-              onClick={() => onResolve(item, "deny")}
+              onClick={() => onResolve(item, { kind: "deny" })}
             >
               拒绝
             </Button>
@@ -349,7 +341,7 @@ export function ApprovalCard({
               variant="ink"
               className="h-7 px-3"
               disabled={submitting}
-              onClick={() => onResolve(item, "once")}
+              onClick={() => onResolve(item, { kind: "approve_once" })}
             >
               仅本次允许
             </Button>

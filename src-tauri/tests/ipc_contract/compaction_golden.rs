@@ -160,6 +160,7 @@ fn compaction_result_dtos_align_with_golden_fixture() {
         workspace_root: None,
         created_at_ms: 1_733_100_000_000,
         updated_at_ms: 1_733_100_060_000,
+        approval_mode: Default::default(),
     };
     let compacted_result = CompactSessionResultDto {
         status: CompactSessionOutcomeDto::Compacted,

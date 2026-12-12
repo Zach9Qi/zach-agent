@@ -1,6 +1,6 @@
 //! 语句分隔符切分、嵌套命令替换提取与命令组消费状态机。
 
-use crate::CommandParseIssue;
+use crate::LexParseIssue;
 
 use super::{StatementSplitResult, flush_non_empty, push_unique_issue};
 
@@ -25,7 +25,7 @@ struct StatementSplitter<'a> {
     current: String,
     statements: Vec<String>,
     subcommands: Vec<String>,
-    parse_issues: Vec<CommandParseIssue>,
+    parse_issues: Vec<LexParseIssue>,
 }
 
 impl<'a> StatementSplitter<'a> {
@@ -54,16 +54,10 @@ impl<'a> StatementSplitter<'a> {
         }
 
         if self.in_single {
-            push_unique_issue(
-                &mut self.parse_issues,
-                CommandParseIssue::UnclosedSingleQuote,
-            );
+            push_unique_issue(&mut self.parse_issues, LexParseIssue::UnclosedSingleQuote);
         }
         if self.in_double {
-            push_unique_issue(
-                &mut self.parse_issues,
-                CommandParseIssue::UnclosedDoubleQuote,
-            );
+            push_unique_issue(&mut self.parse_issues, LexParseIssue::UnclosedDoubleQuote);
         }
         flush_non_empty(&mut self.statements, &mut self.current);
 
@@ -110,7 +104,7 @@ impl<'a> StatementSplitter<'a> {
                 self.idx = i + 2;
             } else {
                 self.current.push(ch);
-                push_unique_issue(&mut self.parse_issues, CommandParseIssue::TrailingEscape);
+                push_unique_issue(&mut self.parse_issues, LexParseIssue::TrailingEscape);
                 self.idx = i + 1;
             }
             return;
@@ -153,7 +147,7 @@ impl<'a> StatementSplitter<'a> {
 
         if ch == '$' && i + 1 < len && self.chars[i + 1] == '\'' {
             // ANSI-C quoting ($'...') 可用 \xHH / \uHHHH 混淆任意命令名
-            push_unique_issue(&mut self.parse_issues, CommandParseIssue::AnsiCQuoting);
+            push_unique_issue(&mut self.parse_issues, LexParseIssue::AnsiCQuoting);
             self.idx =
                 consume_ansi_c_quote(self.chars, i, &mut self.current, &mut self.parse_issues);
             return true;
@@ -177,7 +171,7 @@ impl<'a> StatementSplitter<'a> {
                 self.idx = i + 2;
             } else {
                 self.current.push(ch);
-                push_unique_issue(&mut self.parse_issues, CommandParseIssue::TrailingEscape);
+                push_unique_issue(&mut self.parse_issues, LexParseIssue::TrailingEscape);
                 self.idx = i + 1;
             }
             return true;
@@ -291,7 +285,7 @@ fn consume_ansi_c_quote(
     chars: &[char],
     start: usize,
     out: &mut String,
-    parse_issues: &mut Vec<CommandParseIssue>,
+    parse_issues: &mut Vec<LexParseIssue>,
 ) -> usize {
     let len = chars.len();
     out.push('$');
@@ -313,7 +307,7 @@ fn consume_ansi_c_quote(
         }
     }
     if !closed {
-        push_unique_issue(parse_issues, CommandParseIssue::UnclosedSingleQuote);
+        push_unique_issue(parse_issues, LexParseIssue::UnclosedSingleQuote);
     }
     i
 }
@@ -322,7 +316,7 @@ fn consume_ansi_c_quote(
 fn consume_paren_group(
     chars: &[char],
     start: usize,
-    parse_issues: &mut Vec<CommandParseIssue>,
+    parse_issues: &mut Vec<LexParseIssue>,
 ) -> (usize, Option<String>) {
     consume_delimited_group(chars, start, '(', ')', parse_issues)
 }
@@ -331,7 +325,7 @@ fn consume_paren_group(
 fn consume_brace_group(
     chars: &[char],
     start: usize,
-    parse_issues: &mut Vec<CommandParseIssue>,
+    parse_issues: &mut Vec<LexParseIssue>,
 ) -> (usize, Option<String>) {
     consume_delimited_group(chars, start, '{', '}', parse_issues)
 }
@@ -341,7 +335,7 @@ fn consume_delimited_group(
     start: usize,
     open: char,
     close: char,
-    parse_issues: &mut Vec<CommandParseIssue>,
+    parse_issues: &mut Vec<LexParseIssue>,
 ) -> (usize, Option<String>) {
     let len = chars.len();
     let mut i = start;
@@ -375,7 +369,7 @@ fn consume_delimited_group(
             continue;
         }
         if ch == '$' && i + 1 < len && chars[i + 1] == '\'' {
-            push_unique_issue(parse_issues, CommandParseIssue::AnsiCQuoting);
+            push_unique_issue(parse_issues, LexParseIssue::AnsiCQuoting);
             i = consume_ansi_c_quote(chars, i, &mut content, parse_issues);
             continue;
         }
@@ -416,7 +410,7 @@ fn consume_delimited_group(
         i += 1;
     }
 
-    push_unique_issue(parse_issues, CommandParseIssue::UnclosedSubstitution);
+    push_unique_issue(parse_issues, LexParseIssue::UnclosedSubstitution);
     (len, Some(content))
 }
 
@@ -424,7 +418,7 @@ fn consume_delimited_group(
 fn consume_backtick_group(
     chars: &[char],
     start: usize,
-    parse_issues: &mut Vec<CommandParseIssue>,
+    parse_issues: &mut Vec<LexParseIssue>,
 ) -> (usize, Option<String>) {
     let len = chars.len();
     let mut i = start;
@@ -450,6 +444,6 @@ fn consume_backtick_group(
         i += 1;
     }
 
-    push_unique_issue(parse_issues, CommandParseIssue::UnclosedSubstitution);
+    push_unique_issue(parse_issues, LexParseIssue::UnclosedSubstitution);
     (len, Some(content))
 }

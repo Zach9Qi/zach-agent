@@ -236,6 +236,7 @@ async fn sqlite_rename_session_enforces_validation_trim_and_preserves_updated_at
                 session_id: None,
                 content: "你好，请记住这个项目".into(),
                 workspace_root: None,
+                approval_mode: None,
             },
             sink,
         )
@@ -331,6 +332,7 @@ async fn sqlite_persistence_recovers_after_restart_replays_opaque_and_deletes_id
                     session_id: None,
                     content: "你好，请记住这个项目".into(),
                     workspace_root: None,
+                    approval_mode: None,
                 },
                 sink,
             )
@@ -398,6 +400,7 @@ async fn sqlite_persistence_recovers_after_restart_replays_opaque_and_deletes_id
                 session_id: Some(session_id.clone()),
                 content: "继续上一轮".into(),
                 workspace_root: None,
+                approval_mode: None,
             },
             sink2,
         )
@@ -521,6 +524,7 @@ async fn mock_tool_run_projects_per_step_intermediate_and_final_text_from_sqlite
                 session_id: None,
                 content: "检查 README".into(),
                 workspace_root: None,
+                approval_mode: Some(agent_runtime::ApprovalMode::FullAuto),
             },
             sink,
         )
@@ -579,6 +583,7 @@ async fn tauri_channel_sink_streams_events_and_releases_slot_when_channel_errors
                 session_id: None,
                 content: "第一轮".into(),
                 workspace_root: None,
+                approval_mode: None,
             },
             sink,
         )
@@ -612,6 +617,7 @@ async fn tauri_channel_sink_streams_events_and_releases_slot_when_channel_errors
                 session_id: Some(ack.session_id.clone()),
                 content: "第二轮".into(),
                 workspace_root: None,
+                approval_mode: None,
             },
             failing_sink,
         )

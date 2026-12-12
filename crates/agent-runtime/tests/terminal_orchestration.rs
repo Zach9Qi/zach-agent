@@ -61,6 +61,7 @@ async fn seed_session(runtime: &ChatRuntime, session_id: &str, workspace_root: O
             title: format!("测试会话 {session_id}"),
             model: Some("claude-sonnet-4-5".to_owned()),
             workspace_root: ws,
+            approval_mode: agent_core::ApprovalMode::default(),
             created_at_ms: now,
             updated_at_ms: now,
         })
@@ -503,6 +504,7 @@ async fn streaming_tool_sgr_deltas_preserve_clean_color_and_redact_split_secrets
                 session_id: None,
                 content: "运行彩色流式工具".into(),
                 workspace_root: None,
+                approval_mode: Some(agent_runtime::ApprovalMode::FullAuto),
             },
             ch,
         )

@@ -10,7 +10,7 @@ use crate::error::CoreError;
 use crate::ir::{
     AgentEvent, ContentBlock, Message, Role, RunResult, ToolOutput, ToolResultContent,
 };
-use crate::spi::{ProgressQueue, Tool, ToolCallContext, ToolProgress};
+use crate::spi::{BeforeToolCall, ProgressQueue, Tool, ToolCallContext, ToolProgress};
 
 use super::AgentRuntime;
 use super::defaults::make_stored_batch;
@@ -217,7 +217,18 @@ impl AgentRuntime {
             return SingleToolOutcome::Done;
         };
 
-        let hook_decision = match evaluate_before_tool(&self.hooks, &call, ctx.cancel).await {
+        let before_call = BeforeToolCall {
+            session_id,
+            step_index: ctx.step.step_index,
+            tool_use_id: &call.tool_use_id,
+            tool_name: &call.tool_name,
+            capability: tool.capability(),
+            paths: tool.extract_paths(&call.arguments),
+            command: tool.extract_command(&call.arguments),
+            arguments: &call.arguments,
+        };
+        let hook_decision = match evaluate_before_tool(&self.hooks, &before_call, ctx.cancel).await
+        {
             Ok(decision) => decision,
             Err(CoreError::Cancelled) => {
                 ctx.step

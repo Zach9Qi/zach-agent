@@ -15,15 +15,16 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use agent_core::{
-    AgentEvent, ApprovalDecision, ApprovalHandler, ApprovalRequest, BoxFuture, CancelSource,
-    CancelToken, CapturedFileChange, ContentBlock, Context as ContextPlugin, ContextInput,
-    CoreError, CredentialStore, FileSnapshotPreState, FileSnapshotRecord, Hook, ImageSource,
-    Message, ModelProvider, ModelRequest, ModelResponse, ModelStream, ModelStreamEvent,
-    PartialUsage, PreparedContext, ProtocolKind, ReasoningConfig, ReasoningEffort, ReasoningOpaque,
-    RiskLevel, Role, RunOutcome, RunResult, SecretString, SessionRecord, StopReason, Storage,
-    StoredMessage, StreamBlockDelta, StreamBlockKind, TokenUsage, Tool, ToolCallContext,
-    ToolDefinition, ToolHookDecision, ToolOutput, ToolResultContent, TraceEntry, TraceStepStatus,
-    TraceToolRecord, TraceToolStatus, TurnOutcomeRecord,
+    AgentEvent, ApprovalDecision, ApprovalHandler, ApprovalMode, ApprovalPrompt, ApprovalRequest,
+    BeforeToolCall, BoxFuture, CancelSource, CancelToken, CapturedFileChange, ContentBlock,
+    Context as ContextPlugin, ContextInput, CoreError, CredentialStore, FileSnapshotPreState,
+    FileSnapshotRecord, Hook, ImageSource, Message, ModelProvider, ModelRequest, ModelResponse,
+    ModelStream, ModelStreamEvent, PartialUsage, PathAccessKind, PreparedContext, ProtocolKind,
+    ReasoningConfig, ReasoningEffort, ReasoningOpaque, RememberOption, RememberPayload,
+    RememberScope, Role, RunOutcome, RunResult, SecretString, SessionRecord, ShellKind, StopReason,
+    Storage, StoredMessage, StreamBlockDelta, StreamBlockKind, TokenUsage, Tool, ToolCallContext,
+    ToolCapability, ToolDefinition, ToolHookDecision, ToolOutput, ToolResultContent, TraceEntry,
+    TraceStepStatus, TraceToolRecord, TraceToolStatus, TurnOutcomeRecord,
 };
 use futures_core::Stream;
 use serde::Serialize;
@@ -518,11 +519,20 @@ fn ir_roundtrip_covers_agent_events_and_none_field_omission() {
     let approval_req = ApprovalRequest {
         session_id: "sess_1".into(),
         step_index: 0,
-        tool_use_id: "toolu_01".into(),
-        tool_name: "run_cmd".into(),
+        prompt: ApprovalPrompt {
+            tool_use_id: "toolu_01".into(),
+            tool_name: "run_cmd".into(),
+            reason: "执行外部命令需要确认".into(),
+            remember_options: vec![RememberOption {
+                option_id: "cmd_prefix:git_status".into(),
+                label: "总是允许 git status".into(),
+                payload: RememberPayload::CommandPrefix {
+                    shell: ShellKind::Pwsh,
+                    prefix: vec!["git".into(), "status".into()],
+                },
+            }],
+        },
         arguments: json!({ "cmd": "git status" }),
-        reason: "执行外部命令需要确认".into(),
-        risk_level: RiskLevel::Medium,
     };
     let tool_output = ToolOutput {
         content: vec![ToolResultContent::Text("On branch main".into())],
@@ -727,6 +737,7 @@ fn ir_roundtrip_covers_file_snapshots_outcomes_and_storage_records() {
         title: "重构内核".into(),
         model: Some("claude-sonnet-4-5".into()),
         workspace_root: Some("/tmp/workspace".into()),
+        approval_mode: ApprovalMode::FullAuto,
         created_at_ms: 1_700_000_000_000,
         updated_at_ms: 1_700_000_005_000,
     };
@@ -737,6 +748,7 @@ fn ir_roundtrip_covers_file_snapshots_outcomes_and_storage_records() {
         title: "纯对话".into(),
         model: None,
         workspace_root: None,
+        approval_mode: ApprovalMode::AutoEdit,
         created_at_ms: 1_700_000_000_000,
         updated_at_ms: 1_700_000_000_000,
     };
@@ -873,21 +885,49 @@ fn ir_roundtrip_covers_trace_entries_strict_schema_and_approval_decisions() {
 
     assert_json_roundtrip(&vec![
         ApprovalDecision::Approve,
+        ApprovalDecision::Deny { reason: None },
         ApprovalDecision::Deny {
-            reason: "用户拒绝".into(),
+            reason: Some("用户拒绝".into()),
         },
     ]);
     assert_json_roundtrip(&vec![
         ToolHookDecision::Allow,
-        ToolHookDecision::RequireApproval {
+        ToolHookDecision::RequireApproval(ApprovalPrompt {
+            tool_use_id: "tu_1".into(),
+            tool_name: "read".into(),
             reason: "越界路径".into(),
-            risk_level: RiskLevel::High,
-        },
+            remember_options: vec![RememberOption {
+                option_id: "ext_dir:read:/tmp".into(),
+                label: "允许读取 /tmp".into(),
+                payload: RememberPayload::ExternalDirectory {
+                    canonical_dir: std::path::PathBuf::from("/tmp"),
+                    access: PathAccessKind::Read,
+                },
+            }],
+        }),
         ToolHookDecision::Deny {
             reason: "黑名单命令".into(),
         },
     ]);
-    assert!(RiskLevel::Low < RiskLevel::Medium && RiskLevel::Medium < RiskLevel::High);
+    assert_json_roundtrip(&vec![
+        ApprovalMode::ReadOnly,
+        ApprovalMode::AutoEdit,
+        ApprovalMode::FullAuto,
+    ]);
+    assert_json_roundtrip(&vec![RememberScope::Session, RememberScope::Workspace]);
+    assert_json_roundtrip(&vec![
+        RememberPayload::CommandPrefix {
+            shell: ShellKind::GitBash,
+            prefix: vec!["cargo".into(), "test".into()],
+        },
+        RememberPayload::ExternalDirectory {
+            canonical_dir: std::path::PathBuf::from("/var/tmp/work"),
+            access: PathAccessKind::Write,
+        },
+        RememberPayload::Tool {
+            tool_name: "custom_tool".into(),
+        },
+    ]);
 }
 
 #[test]
@@ -1322,6 +1362,21 @@ impl Storage for MemoryStorage {
         })
     }
 
+    fn update_session_approval_mode<'a>(
+        &'a self,
+        session_id: &'a str,
+        mode: ApprovalMode,
+    ) -> BoxFuture<'a, Result<Option<SessionRecord>, CoreError>> {
+        Box::pin(async move {
+            let mut guard = self.sessions.lock().expect("test lock");
+            let Some(record) = guard.get_mut(session_id) else {
+                return Ok(None);
+            };
+            record.approval_mode = mode;
+            Ok(Some(record.clone()))
+        })
+    }
+
     fn delete_session<'a>(&'a self, session_id: &'a str) -> BoxFuture<'a, Result<bool, CoreError>> {
         Box::pin(async move {
             if session_id.trim().is_empty() {
@@ -1666,8 +1721,21 @@ fn spi_provider_context_hook_tool_and_approval_traits_are_dyn_compatible() {
         tool_name: "echo".into(),
         arguments: json!({ "k": "v" }),
     };
-    let hook_decision =
-        block_on_with_timeout(bundle.hooks[0].before_tool(&call), Duration::from_secs(1)).unwrap();
+    let before_call = BeforeToolCall {
+        session_id: &call.session_id,
+        step_index: call.step_index,
+        tool_use_id: &call.tool_use_id,
+        tool_name: &call.tool_name,
+        capability: ToolCapability::ExternalAction,
+        paths: Vec::new(),
+        command: None,
+        arguments: &call.arguments,
+    };
+    let hook_decision = block_on_with_timeout(
+        bundle.hooks[0].before_tool(&before_call),
+        Duration::from_secs(1),
+    )
+    .unwrap();
     assert_eq!(hook_decision, ToolHookDecision::Allow);
 
     let approval = block_on_with_timeout(
@@ -1675,11 +1743,13 @@ fn spi_provider_context_hook_tool_and_approval_traits_are_dyn_compatible() {
             ApprovalRequest {
                 session_id: "s1".into(),
                 step_index: 0,
-                tool_use_id: "tu_1".into(),
-                tool_name: "echo".into(),
+                prompt: ApprovalPrompt {
+                    tool_use_id: "tu_1".into(),
+                    tool_name: "echo".into(),
+                    reason: "confirm".into(),
+                    remember_options: Vec::new(),
+                },
                 arguments: call.arguments.clone(),
-                reason: "confirm".into(),
-                risk_level: RiskLevel::Low,
             },
             token.clone(),
         ),
@@ -1732,6 +1802,7 @@ fn spi_storage_dyn_contract_covers_crud_rename_and_workspace_updates() {
         title: "t".into(),
         model: None,
         workspace_root: None,
+        approval_mode: ApprovalMode::AutoEdit,
         created_at_ms: 1,
         updated_at_ms: 2,
     };
@@ -1873,6 +1944,7 @@ fn spi_storage_dyn_contract_covers_turn_outcomes_cascade_delete_and_noop() {
         title: "t".into(),
         model: None,
         workspace_root: None,
+        approval_mode: ApprovalMode::AutoEdit,
         created_at_ms: 1,
         updated_at_ms: 2,
     };
@@ -1977,6 +2049,7 @@ fn spi_storage_default_cost_aggregation_covers_none_zero_and_compactions() {
         title: id.into(),
         model: None,
         workspace_root: None,
+        approval_mode: ApprovalMode::AutoEdit,
         created_at_ms: 1,
         updated_at_ms: 1,
     };

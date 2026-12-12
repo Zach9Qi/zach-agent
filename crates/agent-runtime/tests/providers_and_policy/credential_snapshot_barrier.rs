@@ -33,6 +33,7 @@ async fn seed_two_turn_session(runtime: &ChatRuntime, sid: &str, model: &str) {
             title: "跨源快照测试会话".into(),
             model: Some(model.into()),
             workspace_root: None,
+            approval_mode: agent_core::ApprovalMode::default(),
             created_at_ms: 1_000,
             updated_at_ms: 2_000,
         })
@@ -223,6 +224,7 @@ async fn send_message_write_lock_barrier_blocks_cross_origin_toctou() {
                     session_id: None,
                     content: "不应把新密钥发往旧地址".into(),
                     workspace_root: None,
+                    approval_mode: None,
                 },
                 sink,
             )
@@ -287,6 +289,7 @@ async fn send_message_write_lock_barrier_blocks_cross_origin_toctou() {
                     session_id: None,
                     content: "并发删除不应漏发".into(),
                     workspace_root: None,
+                    approval_mode: None,
                 },
                 sink_del,
             )
@@ -460,6 +463,7 @@ async fn send_message_and_compact_freeze_credential_snapshot_across_key_overwrit
                 session_id: None,
                 content: "触发两步工具调用验证密钥快照冻结".into(),
                 workspace_root: None,
+                approval_mode: Some(agent_runtime::ApprovalMode::FullAuto),
             },
             sink,
         )

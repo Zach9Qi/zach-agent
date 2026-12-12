@@ -13,9 +13,9 @@ use std::time::{Duration, Instant};
 use agent_core::{
     AgentEvent, AgentRuntime, ApprovalBroker, ApprovalDecision, BoxFuture, CancelSource,
     CancelToken, ContentBlock, CoreError, Message, ModelProvider, ModelRequest, ModelStream,
-    ModelStreamEvent, PartialUsage, ProtocolKind, RiskLevel, Role, RunOutcome, StopReason,
-    StreamBlockDelta, StreamBlockKind, Tool, ToolCallContext, ToolOutput, ToolOutputChannel,
-    ToolOutputDelta, ToolProgress, ToolResultContent, TurnRequest,
+    ModelStreamEvent, PartialUsage, ProtocolKind, Role, RunOutcome, StopReason, StreamBlockDelta,
+    StreamBlockKind, Tool, ToolCallContext, ToolOutput, ToolOutputChannel, ToolOutputDelta,
+    ToolProgress, ToolResultContent, TurnRequest,
 };
 use approval_policy::{ApprovalPolicyEngine, PolicyConfig};
 use futures_core::Stream;
@@ -884,10 +884,9 @@ async fn agent_runtime_with_policy_engine_and_broker_denies_high_risk_and_gates_
         TerminalTool::new(TerminalConfig::new(workspace, test_shell()))
             .expect("终端工具初始化失败"),
     );
-    let policy_cfg = PolicyConfig::new(workspace)
-        .with_tool(terminal_tool.as_ref())
-        .with_denied_path_pattern("**/.env")
-        .with_denied_path_pattern("secrets/**");
+    let policy_cfg = PolicyConfig::new(Some(workspace))
+        .with_shell_kind(Some(terminal_tool.config().shell.kind))
+        .with_protected_paths(vec!["**/.env".to_owned(), "secrets/**".to_owned()]);
     let engine = Arc::new(ApprovalPolicyEngine::new(policy_cfg).expect("策略引擎初始化失败"));
 
     // 场景 1：高危命令由 Hook 直接 Deny，绝不触发 ApprovalRequested，也不产生副作用
@@ -961,8 +960,7 @@ async fn agent_runtime_with_policy_engine_and_broker_denies_high_risk_and_gates_
             notify_waiter.notified().await;
             let pending = broker_worker.pending_requests();
             assert_eq!(pending.len(), 1);
-            assert_eq!(pending[0].tool_use_id, "call_approve_1");
-            assert_eq!(pending[0].risk_level, RiskLevel::Medium);
+            assert_eq!(pending[0].prompt.tool_use_id, "call_approve_1");
             assert!(broker_worker.resolve("call_approve_1", ApprovalDecision::Approve));
         });
 
@@ -1027,7 +1025,7 @@ async fn agent_runtime_with_policy_engine_and_broker_denies_high_risk_and_gates_
             assert!(broker_worker.resolve(
                 "call_reject_1",
                 ApprovalDecision::Deny {
-                    reason: "用户拒绝执行终端命令".into(),
+                    reason: Some("用户拒绝执行终端命令".into()),
                 },
             ));
         });

@@ -241,7 +241,7 @@ describe("T-036 按步文本归并、步头格式化、收尾步判定、审批�
       toolName: "exec",
       arguments: { command: "cargo test" },
       reason: "需审批",
-      riskLevel: "medium",
+      rememberOptions: [],
       status: "pending",
     });
 
@@ -682,7 +682,7 @@ describe("hasTimelineCarryingChatError 错误收口判定", () => {
             toolName: "write",
             arguments: { path: "a.txt" },
             reason: "路径受限",
-            riskLevel: "medium",
+            rememberOptions: [],
             status: "denied",
             resolvedReason: "用户拒绝",
           },

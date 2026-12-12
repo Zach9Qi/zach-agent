@@ -2,8 +2,8 @@ use std::fs;
 use std::path::Path;
 
 use agent_core::{
-    CancelToken, ImageSource, PathArgAccess, Tool, ToolCallContext, ToolOutput, ToolProgress,
-    ToolResultContent, estimate_text_tokens,
+    CancelToken, ExtractedPathArg, ImageSource, PathAccessKind, Tool, ToolCallContext,
+    ToolCapability, ToolOutput, ToolProgress, ToolResultContent, estimate_text_tokens,
 };
 use serde_json::{Value, json};
 use tempfile::TempDir;
@@ -13,7 +13,7 @@ use crate::{
     DEFAULT_READ_MAX_LINES, DEFAULT_READ_MAX_TOKENS, EditTool, FindTool, FsSandboxConfig,
     GREP_MAX_LINE_CHARS, GrepTool, MAX_EDIT_FILE_BYTES, MAX_IMAGE_FILE_BYTES,
     MAX_WRITE_CONTENT_BYTES, OutsidePolicy, READ_MAX_LINE_CHARS, ReadTool, TOOL_EDIT, TOOL_FIND,
-    TOOL_GREP, TOOL_READ, TOOL_WRITE, WriteTool, builtin_fs_tool_metadata, builtin_fs_tools,
+    TOOL_GREP, TOOL_READ, TOOL_WRITE, WriteTool, builtin_fs_tools,
 };
 
 fn make_call(tool_name: &str, arguments: Value) -> ToolCallContext {
@@ -114,27 +114,52 @@ fn builtin_tools_and_schema_contracts_align() {
         vec![TOOL_READ, TOOL_WRITE, TOOL_EDIT, TOOL_GREP, TOOL_FIND]
     );
 
-    let metadata = builtin_fs_tool_metadata();
-    assert_eq!(metadata.len(), tools.len());
-    for (tool, (meta_name, meta_spec)) in tools.iter().zip(metadata.iter()) {
+    for tool in &tools {
         let def = tool.definition();
-        assert_eq!(def.name, *meta_name);
         assert!(def.description.is_ascii(), "{} 描述必须为纯英文", def.name);
         assert_eq!(def.strict, None);
         assert_strict_english_schema(&def.input_schema, &def.name);
-        assert_eq!(&tool.policy_metadata(), meta_spec);
 
-        let expected_access = match def.name.as_str() {
-            TOOL_READ | TOOL_GREP | TOOL_FIND => PathArgAccess::Read,
-            TOOL_WRITE | TOOL_EDIT => PathArgAccess::Write,
+        match def.name.as_str() {
+            TOOL_READ => {
+                assert_eq!(tool.capability(), ToolCapability::ReadOnly);
+                assert_eq!(
+                    tool.extract_paths(&json!({ "path": "src/lib.rs" })),
+                    vec![ExtractedPathArg {
+                        raw_path: "src/lib.rs".into(),
+                        access: PathAccessKind::Read,
+                    }]
+                );
+                assert!(tool.extract_paths(&json!({})).is_empty());
+            }
+            TOOL_WRITE | TOOL_EDIT => {
+                assert_eq!(tool.capability(), ToolCapability::WorkspaceWrite);
+                assert_eq!(
+                    tool.extract_paths(&json!({ "path": "src/lib.rs" })),
+                    vec![ExtractedPathArg {
+                        raw_path: "src/lib.rs".into(),
+                        access: PathAccessKind::Write,
+                    }]
+                );
+            }
+            TOOL_GREP | TOOL_FIND => {
+                assert_eq!(tool.capability(), ToolCapability::ReadOnly);
+                assert_eq!(
+                    tool.extract_paths(&json!({})),
+                    vec![ExtractedPathArg {
+                        raw_path: ".".into(),
+                        access: PathAccessKind::Read,
+                    }]
+                );
+                assert_eq!(
+                    tool.extract_paths(&json!({ "path": "src" })),
+                    vec![ExtractedPathArg {
+                        raw_path: "src".into(),
+                        access: PathAccessKind::Read,
+                    }]
+                );
+            }
             other => panic!("未知工具 {other}"),
-        };
-        assert_eq!(meta_spec.path_args[0].access, expected_access);
-        if matches!(def.name.as_str(), TOOL_GREP | TOOL_FIND) {
-            assert!(!meta_spec.path_args[0].required);
-            assert_eq!(meta_spec.path_args[0].default_value.as_deref(), Some("."));
-        } else {
-            assert!(meta_spec.path_args[0].required);
         }
     }
 }

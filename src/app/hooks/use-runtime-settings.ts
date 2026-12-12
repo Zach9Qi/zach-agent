@@ -8,6 +8,7 @@ import {
   getSecurityPolicy,
   getTerminalShells,
   refreshProviderModels,
+  revokeWorkspaceTrust,
   saveProviderProfile,
   saveSecurityPolicy,
   setActiveModel,
@@ -20,7 +21,11 @@ import {
   testProviderModel,
 } from "@/services/settings";
 import type { IpcError, Platform } from "@/types/ipc-common";
-import type { SaveSecurityPolicyInput, SecurityPolicyDto } from "@/types/ipc-policy";
+import type {
+  RevokeWorkspaceTrustInput,
+  SaveSecurityPolicyInput,
+  SecurityPolicyDto,
+} from "@/types/ipc-policy";
 import type {
   ReasoningEffort,
   RuntimeStatusDto,
@@ -56,6 +61,8 @@ export function useRuntimeSettings({ isDesktop, onApiKeyReady }: UseRuntimeSetti
   const profileEpochRef = useRef<Map<string, number>>(new Map());
   // 每次主动变更或拉取递增，确保发送消息后的后台刷新不会用过期快照覆盖更新后的配置。
   const statusSeqRef = useRef(0);
+  // 安全策略读取与保存/撤销共享单调序号，防止并发刷新用旧快照覆盖刚写入的工作区信任。
+  const securityPolicySeqRef = useRef(0);
   // 终端 shell 拉取与写入共享单调序号，拦截过期探测回写刚保存的新值。
   const terminalShellSeqRef = useRef(0);
   const mountedRef = useRef(true);
@@ -84,15 +91,16 @@ export function useRuntimeSettings({ isDesktop, onApiKeyReady }: UseRuntimeSetti
         setRuntimeLoading(false);
       },
     );
+    const policySeq = securityPolicySeqRef.current;
     getSecurityPolicy().then(
       (policy) => {
-        if (!active) return;
+        if (!active || securityPolicySeqRef.current !== policySeq) return;
         setSecurityPolicy(policy);
         setSecurityPolicyError(null);
         setSecurityPolicyLoading(false);
       },
       (error: unknown) => {
-        if (!active) return;
+        if (!active || securityPolicySeqRef.current !== policySeq) return;
         setSecurityPolicyError(normalizeIpcError(error));
         setSecurityPolicyLoading(false);
       },
@@ -256,10 +264,43 @@ export function useRuntimeSettings({ isDesktop, onApiKeyReady }: UseRuntimeSetti
     }
   }
 
+  const refreshSecurityPolicy = useCallback(() => {
+    if (!isDesktop) return;
+    const seq = ++securityPolicySeqRef.current;
+    getSecurityPolicy().then(
+      (policy) => {
+        if (!mountedRef.current || securityPolicySeqRef.current !== seq) return;
+        setSecurityPolicy(policy);
+        setSecurityPolicyError(null);
+        setSecurityPolicyLoading(false);
+      },
+      () => {
+        // 后台同步失败保持既有策略快照，避免设置页打开时闪烁覆盖。
+      },
+    );
+  }, [isDesktop]);
+
   async function handleSaveSecurityPolicy(input: SaveSecurityPolicyInput): Promise<void> {
+    const seq = ++securityPolicySeqRef.current;
     const updated = await saveSecurityPolicy(input);
-    setSecurityPolicy(updated);
-    setSecurityPolicyError(null);
+    if (mountedRef.current && securityPolicySeqRef.current === seq) {
+      setSecurityPolicy(updated);
+      setSecurityPolicyError(null);
+      setSecurityPolicyLoading(false);
+    }
+  }
+
+  async function handleRevokeWorkspaceTrust(
+    input: RevokeWorkspaceTrustInput,
+  ): Promise<SecurityPolicyDto> {
+    const seq = ++securityPolicySeqRef.current;
+    const updated = await revokeWorkspaceTrust(input);
+    if (mountedRef.current && securityPolicySeqRef.current === seq) {
+      setSecurityPolicy(updated);
+      setSecurityPolicyError(null);
+      setSecurityPolicyLoading(false);
+    }
+    return updated;
   }
 
   const effectivePlatform: Platform | null = runtimeStatus
@@ -280,6 +321,7 @@ export function useRuntimeSettings({ isDesktop, onApiKeyReady }: UseRuntimeSetti
     terminalShellsError,
     effectivePlatform,
     refreshRuntimeStatus,
+    refreshSecurityPolicy,
     refreshTerminalShells,
     handleSaveProfile,
     handleDeleteProfile,
@@ -293,5 +335,6 @@ export function useRuntimeSettings({ isDesktop, onApiKeyReady }: UseRuntimeSetti
     handleRefreshModels,
     handleTestModel,
     handleSaveSecurityPolicy,
+    handleRevokeWorkspaceTrust,
   };
 }

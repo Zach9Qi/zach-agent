@@ -167,7 +167,7 @@ describe("process-projection（过程叙事流纯函数投影）", () => {
       toolName: "read",
       arguments: { path: "/etc/hosts" },
       reason: "路径超出工作区",
-      riskLevel: "high",
+      rememberOptions: [],
       status: "pending",
     };
 
@@ -474,7 +474,7 @@ describe("process-projection（过程叙事流纯函数投影）", () => {
       toolName: "edit",
       arguments: { path: "a.ts" },
       reason: "需审批",
-      riskLevel: "medium",
+      rememberOptions: [],
       status: "pending",
     };
     const blocksWithEarlyPending = buildProcessBlocks({
@@ -496,9 +496,9 @@ describe("process-projection（过程叙事流纯函数投影）", () => {
       toolName: "find",
       arguments: { path: "." },
       reason: "默认策略",
-      riskLevel: "medium",
+      rememberOptions: [],
       status: "approved",
-      submittedDecision: "once",
+      submittedDecision: { kind: "approve_once" },
     };
     const approvedTrailing: ApprovalCardItem = {
       sessionId: "s1",
@@ -508,9 +508,9 @@ describe("process-projection（过程叙事流纯函数投影）", () => {
       toolName: "read",
       arguments: { path: "README.md" },
       reason: "默认策略",
-      riskLevel: "medium",
+      rememberOptions: [],
       status: "approved",
-      submittedDecision: "once",
+      submittedDecision: { kind: "approve_once" },
     };
     const deniedRead: ApprovalCardItem = {
       sessionId: "s1",
@@ -520,7 +520,7 @@ describe("process-projection（过程叙事流纯函数投影）", () => {
       toolName: "read",
       arguments: { path: "/etc/hosts" },
       reason: "越界读取",
-      riskLevel: "high",
+      rememberOptions: [],
       status: "denied",
       resolvedReason: "用户拒绝",
     };
@@ -532,7 +532,7 @@ describe("process-projection（过程叙事流纯函数投影）", () => {
       toolName: "read",
       arguments: { path: "notes.md" },
       reason: "读取需审批",
-      riskLevel: "medium",
+      rememberOptions: [],
       status: "aborted",
     };
     const steps: TimelineStep[] = [

@@ -125,6 +125,7 @@ async fn run_turn_and_collect(
                 session_id: session_id.map(str::to_owned),
                 content: content.into(),
                 workspace_root: None,
+                approval_mode: None,
             },
             ch,
         )
@@ -200,6 +201,7 @@ async fn billing_locks_snapshot_across_mid_run_override_edit() {
                 session_id: None,
                 content: "快照隔离测试".into(),
                 workspace_root: None,
+                approval_mode: None,
             },
             ch1,
         )

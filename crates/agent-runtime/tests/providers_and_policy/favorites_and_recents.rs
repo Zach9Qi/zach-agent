@@ -193,6 +193,7 @@ async fn recent_models_record_only_on_send_enforce_lru_cap_and_clean_on_delete()
                     session_id: None,
                     content: "缺密钥发送".into(),
                     workspace_root: None,
+                    approval_mode: None,
                 },
                 ch_fail,
             )
@@ -238,6 +239,7 @@ async fn recent_models_record_only_on_send_enforce_lru_cap_and_clean_on_delete()
                     session_id: None,
                     content: format!("使用 {model}"),
                     workspace_root: None,
+                    approval_mode: None,
                 },
                 ch,
             )
@@ -269,6 +271,7 @@ async fn recent_models_record_only_on_send_enforce_lru_cap_and_clean_on_delete()
                 session_id: None,
                 content: "再次使用 model-05".into(),
                 workspace_root: None,
+                approval_mode: None,
             },
             ch_promote,
         )

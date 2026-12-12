@@ -223,7 +223,7 @@ describe("StepTimeline 折叠策略、审批穿透锁定与终端自动展开", 
       toolName: "exec",
       arguments: { command: "cargo test" },
       reason: "需要确认终端命令",
-      riskLevel: "medium",
+      rememberOptions: [],
       status: "pending",
     };
 
@@ -270,7 +270,7 @@ describe("StepTimeline 折叠策略、审批穿透锁定与终端自动展开", 
     const submittingCard: ApprovalCardItem = {
       ...pendingCard,
       status: "submitting",
-      submittedDecision: "once",
+      submittedDecision: { kind: "approve_once" },
     };
     rerender(
       <StepTimeline
@@ -292,7 +292,7 @@ describe("StepTimeline 折叠策略、审批穿透锁定与终端自动展开", 
     expect(screen.getByRole("button", { name: "第 1 步" })).toHaveAttribute("aria-expanded", "true");
 
     // 审批裁决完成解除锁定：恢复先前手动收折状态（未被 pending/submitting 锁定期点击翻转）。
-    const resolvedCard: ApprovalCardItem = { ...pendingCard, status: "approved", submittedDecision: "once" };
+    const resolvedCard: ApprovalCardItem = { ...pendingCard, status: "approved", submittedDecision: { kind: "approve_once" } };
     rerender(
       <StepTimeline
         running
@@ -329,7 +329,7 @@ describe("StepTimeline 折叠策略、审批穿透锁定与终端自动展开", 
       toolName: "read",
       arguments: { path: "/etc/shadow" },
       reason: "路径超出工作区",
-      riskLevel: "high",
+      rememberOptions: [],
       status: "pending",
     };
 

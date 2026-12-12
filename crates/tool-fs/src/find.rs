@@ -4,14 +4,15 @@ use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use agent_core::{
-    CancelToken, CoreError, PathArgAccess, PathArgSpec, SessionAlwaysScope, Tool, ToolCallContext,
-    ToolDefinition, ToolOutput, ToolPolicyMetadata, ToolProgress, tokens_from_char_counts,
+    CancelToken, CoreError, ExtractedPathArg, Tool, ToolCallContext, ToolCapability,
+    ToolDefinition, ToolOutput, ToolProgress, tokens_from_char_counts,
 };
-use serde_json::json;
+use serde_json::{Value, json};
 
 use crate::helpers::{
-    count_char_classes, err_text, ok_text, optional_positive_usize, optional_string, parse_object,
-    reject_unknown_keys, run_blocking_cancellable,
+    count_char_classes, err_text, extract_optional_path_arg_default_dot, ok_text,
+    optional_positive_usize, optional_string, parse_object, reject_unknown_keys,
+    run_blocking_cancellable,
 };
 use crate::read::{DEFAULT_READ_MAX_BYTES, DEFAULT_READ_MAX_TOKENS};
 use crate::sandbox::FsSandbox;
@@ -87,16 +88,12 @@ impl Tool for FindTool {
         }
     }
 
-    fn policy_metadata(&self) -> ToolPolicyMetadata {
-        ToolPolicyMetadata::declared(
-            vec![PathArgSpec::optional_with_default(
-                "path",
-                PathArgAccess::Read,
-                ".",
-            )],
-            Vec::new(),
-            SessionAlwaysScope::WorkspacePath,
-        )
+    fn capability(&self) -> ToolCapability {
+        ToolCapability::ReadOnly
+    }
+
+    fn extract_paths(&self, arguments: &Value) -> Vec<ExtractedPathArg> {
+        extract_optional_path_arg_default_dot(arguments)
     }
 
     fn execute(

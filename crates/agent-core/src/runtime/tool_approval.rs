@@ -6,9 +6,9 @@ use std::time::Instant;
 use crate::cancel::CancelToken;
 use crate::error::CoreError;
 use crate::ir::{
-    AgentEvent, ApprovalDecision, ApprovalRequest, RiskLevel, ToolOutput, ToolResultContent,
+    AgentEvent, ApprovalDecision, ApprovalPrompt, ApprovalRequest, ToolOutput, ToolResultContent,
 };
-use crate::spi::{Hook, ToolCallContext, ToolHookDecision};
+use crate::spi::{BeforeToolCall, Hook, ToolCallContext, ToolHookDecision};
 
 use super::AgentRuntime;
 use super::futures::race_cancel;
@@ -24,25 +24,28 @@ pub(super) enum ApprovalGateOutcome {
     Failed(CoreError),
 }
 
-/// 汇聚多 Hook 的 `before_tool` 裁决，严格遵守 `Deny > RequireApproval（取高风险） > Allow`。
+/// 汇聚多 Hook 的 `before_tool` 裁决，遵守 `Deny > RequireApproval > Allow`。
+///
+/// 当多个 Hook 同时返回 `RequireApproval` 时合并 `reason` 并清空 `remember_options`，
+/// 防止单次记住选择绕过另一 Hook 的前置收紧拦截。
 pub(super) async fn evaluate_before_tool(
     hooks: &[Arc<dyn Hook>],
-    call: &ToolCallContext,
+    call: &BeforeToolCall<'_>,
     cancel: &CancelToken,
 ) -> Result<ToolHookDecision, CoreError> {
     let mut denied = false;
     let mut deny_reasons = Vec::new();
     let mut approval_reasons = Vec::new();
-    let mut max_risk: Option<RiskLevel> = None;
+    let mut approval_prompts: Vec<ApprovalPrompt> = Vec::new();
 
     for hook in hooks {
         match race_cancel(cancel, hook.before_tool(call)).await? {
             ToolHookDecision::Allow => {}
-            ToolHookDecision::RequireApproval { reason, risk_level } => {
-                if !reason.trim().is_empty() && !approval_reasons.contains(&reason) {
-                    approval_reasons.push(reason);
+            ToolHookDecision::RequireApproval(prompt) => {
+                if !prompt.reason.trim().is_empty() && !approval_reasons.contains(&prompt.reason) {
+                    approval_reasons.push(prompt.reason.clone());
                 }
-                max_risk = Some(max_risk.map_or(risk_level, |curr| curr.max(risk_level)));
+                approval_prompts.push(prompt);
             }
             ToolHookDecision::Deny { reason } => {
                 denied = true;
@@ -61,13 +64,19 @@ pub(super) async fn evaluate_before_tool(
         };
         return Ok(ToolHookDecision::Deny { reason });
     }
-    if let Some(risk_level) = max_risk {
-        let reason = if approval_reasons.is_empty() {
+    if let Some(mut first) = approval_prompts.first().cloned() {
+        let multiple = approval_prompts.len() > 1;
+        first.tool_use_id = call.tool_use_id.to_owned();
+        first.tool_name = call.tool_name.to_owned();
+        first.reason = if approval_reasons.is_empty() {
             "需要人工审批".into()
         } else {
             approval_reasons.join("; ")
         };
-        return Ok(ToolHookDecision::RequireApproval { reason, risk_level });
+        if multiple {
+            first.remember_options.clear();
+        }
+        return Ok(ToolHookDecision::RequireApproval(first));
     }
     Ok(ToolHookDecision::Allow)
 }
@@ -93,9 +102,8 @@ impl AgentRuntime {
                 self.finish_skipped_tool(ctx, call, output).await;
                 ApprovalGateOutcome::Denied
             }
-            ToolHookDecision::RequireApproval { reason, risk_level } => {
-                self.request_tool_approval(ctx, call, reason, risk_level)
-                    .await
+            ToolHookDecision::RequireApproval(prompt) => {
+                self.request_tool_approval(ctx, call, prompt).await
             }
         }
     }
@@ -104,8 +112,7 @@ impl AgentRuntime {
         &self,
         ctx: &mut ToolStepCtx<'_, F>,
         call: &ToolCallContext,
-        reason: String,
-        risk_level: RiskLevel,
+        prompt: ApprovalPrompt,
     ) -> ApprovalGateOutcome
     where
         F: FnMut(&AgentEvent) + Send,
@@ -114,8 +121,8 @@ impl AgentRuntime {
             // 未配置审批处理器时严格失败关闭，避免静默放行高风险工具。
             let output = ToolOutput {
                 content: vec![ToolResultContent::Text(format!(
-                    "工具 `{}` 需要审批但未配置审批处理器: {reason}",
-                    call.tool_name
+                    "工具 `{}` 需要审批但未配置审批处理器: {}",
+                    call.tool_name, prompt.reason
                 ))],
                 is_error: true,
                 display_text: None,
@@ -127,11 +134,8 @@ impl AgentRuntime {
         let approval_req = ApprovalRequest {
             session_id: call.session_id.clone(),
             step_index: call.step_index,
-            tool_use_id: call.tool_use_id.clone(),
-            tool_name: call.tool_name.clone(),
+            prompt,
             arguments: call.arguments.clone(),
-            reason,
-            risk_level,
         };
         // 先向审批处理器注册等待 Future，再广播 ApprovalRequested，
         // 确保监听该事件后同步或跨线程立即调用 resolve() 时槽位已就绪。
@@ -166,6 +170,11 @@ impl AgentRuntime {
                 ApprovalGateOutcome::Allow
             }
             Ok(ApprovalDecision::Deny { reason }) => {
+                let deny_text = reason
+                    .as_deref()
+                    .filter(|text| !text.trim().is_empty())
+                    .unwrap_or("用户拒绝执行工具调用")
+                    .to_owned();
                 emit_event(
                     &self.hooks,
                     ctx.event_sink,
@@ -174,12 +183,12 @@ impl AgentRuntime {
                         step_index: call.step_index,
                         tool_use_id: call.tool_use_id.clone(),
                         approved: false,
-                        reason: Some(reason.clone()),
+                        reason,
                     },
                 )
                 .await;
                 let output = ToolOutput {
-                    content: vec![ToolResultContent::Text(reason)],
+                    content: vec![ToolResultContent::Text(deny_text)],
                     is_error: true,
                     display_text: None,
                 };

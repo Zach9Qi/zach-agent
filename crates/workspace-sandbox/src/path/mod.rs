@@ -22,7 +22,10 @@ pub use display::{
 };
 pub(crate) use normalize::{RawPathKind, classify_raw_path, fold_windows_case_char};
 pub use normalize::{canonicalize_workspace_root, validate_windows_path_lexical};
-pub use validator::WorkspacePathValidator;
+pub use validator::{
+    WorkspacePathValidator, extract_external_directory_target, is_forbidden_remember_directory,
+    is_path_within_directory, validate_path_without_workspace,
+};
 
 /// 原始路径或边界校验的违规原因分类。
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -51,6 +54,8 @@ pub enum PathViolation {
     OutsideWorkspace { resolved: String },
     /// 文件系统元数据不可读或无法安全解析。
     Unresolvable { raw: String, detail: String },
+    /// 未绑定工作区时拒绝依赖相对路径。
+    RelativeWithoutWorkspace { raw: String },
     /// 命中明确配置的禁用路径模式。
     DeniedByPattern { pattern: String, resolved: String },
 }
@@ -69,6 +74,7 @@ impl PathViolation {
                 | Self::UncPath { .. }
                 | Self::DevicePath { .. }
                 | Self::InvalidPathSegment { .. }
+                | Self::RelativeWithoutWorkspace { .. }
                 | Self::DeniedByPattern { .. }
         )
     }
@@ -98,6 +104,9 @@ impl PathViolation {
             }
             Self::Unresolvable { raw, detail } => {
                 format!("路径 `{raw}` 无法安全解析: {detail}")
+            }
+            Self::RelativeWithoutWorkspace { raw } => {
+                format!("未绑定工作区，禁止解析相对路径 `{raw}`")
             }
             Self::DeniedByPattern { pattern, resolved } => {
                 format!("路径 `{resolved}` 命中禁用路径模式 `{pattern}`")

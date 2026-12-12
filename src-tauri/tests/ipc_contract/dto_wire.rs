@@ -301,21 +301,22 @@ fn sync_preset_profile_and_policy_inputs_reject_unknown_and_removed_fields() {
 
     assert!(
         serde_json::from_value::<SaveSecurityPolicyInput>(json!({
-            "builtinDefaults": {
-                "read": "allow",
-                "write": "ask",
-                "edit": "ask",
-                "grep": "allow",
-                "find": "allow",
-                "exec": "ask",
-                "terminals": "allow"
-            },
+            "defaultMode": "auto_edit",
+            "protectedPaths": [],
+            "workspaceTrust": {}
+        }))
+        .is_err(),
+        "SaveSecurityPolicyInput 必须拒绝通过保存策略直接注入 workspaceTrust"
+    );
+    assert!(
+        serde_json::from_value::<SaveSecurityPolicyInput>(json!({
+            "builtinDefaults": {},
             "customRules": [],
             "deniedPathPatterns": [],
             "enableHighRiskCommandBaseline": false
         }))
         .is_err(),
-        "SaveSecurityPolicyInput 必须在反序列化期拒绝试图关闭高危命令基线的字段"
+        "SaveSecurityPolicyInput 必须在反序列化期拒绝旧字段及任何未知字段"
     );
 }
 
@@ -378,28 +379,38 @@ fn send_message_and_cancel_run_inputs_enforce_camel_case_and_deny_unknown_fields
         session_id: "sess-1".into(),
         run_id: "run-1".into(),
         workspace_root: None,
+        approval_mode: Default::default(),
     })
     .unwrap();
-    assert_eq!(sorted_keys(&start_ack), ["runId", "sessionId"]);
+    assert_eq!(
+        sorted_keys(&start_ack),
+        ["approvalMode", "runId", "sessionId"]
+    );
 
     let start_ack_ws = serde_json::to_value(StartRunAck {
         session_id: "sess-1".into(),
         run_id: "run-1".into(),
         workspace_root: Some("/repo/app".into()),
+        approval_mode: Default::default(),
     })
     .unwrap();
     assert_eq!(
         sorted_keys(&start_ack_ws),
-        ["runId", "sessionId", "workspaceRoot"]
+        ["approvalMode", "runId", "sessionId", "workspaceRoot"]
     );
 
     let send_with_ws: SendMessageInput = serde_json::from_value(json!({
         "sessionId": null,
         "content": "读取代码",
-        "workspaceRoot": "/repo/app"
+        "workspaceRoot": "/repo/app",
+        "approvalMode": "full_auto"
     }))
     .unwrap();
     assert_eq!(send_with_ws.workspace_root.as_deref(), Some("/repo/app"));
+    assert_eq!(
+        send_with_ws.approval_mode,
+        Some(agent_runtime::ApprovalMode::FullAuto)
+    );
 
     let cancel_ack = serde_json::to_value(CancelRunAck { accepted: true }).unwrap();
     assert_eq!(sorted_keys(&cancel_ack), ["accepted"]);

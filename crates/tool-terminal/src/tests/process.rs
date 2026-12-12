@@ -2,12 +2,11 @@
 
 use std::sync::Arc;
 
-use agent_core::SessionAlwaysScope;
+use agent_core::ToolCapability;
 use terminal_pty::PtyManager;
 
 use crate::{
-    MAX_COMMAND_UTF16_UNITS, TOOL_EXEC, TOOL_TERMINALS, builtin_terminal_aux_metadata,
-    builtin_terminal_aux_tools, builtin_terminal_tool_metadata, check_command_length,
+    MAX_COMMAND_UTF16_UNITS, TOOL_TERMINALS, builtin_terminal_aux_tools, check_command_length,
 };
 
 #[test]
@@ -21,24 +20,12 @@ fn command_length_limit_counts_utf16_units() {
 }
 
 #[test]
-fn builtin_terminal_metadata_exposes_exact_two_tools_with_expected_scopes() {
-    let all = builtin_terminal_tool_metadata();
-    assert_eq!(all.len(), 2);
-    assert_eq!(all[0].0, TOOL_EXEC);
-    assert_eq!(all[0].1.session_always, SessionAlwaysScope::CommandPrefix);
-    assert_eq!(all[1].0, TOOL_TERMINALS);
-    assert_eq!(all[1].1.session_always, SessionAlwaysScope::ToolName);
-
-    let aux = builtin_terminal_aux_metadata();
-    assert_eq!(aux.len(), 1);
-    assert_eq!(aux[0].0, TOOL_TERMINALS);
-    assert_eq!(aux[0].1.session_always, SessionAlwaysScope::ToolName);
-
+fn builtin_terminal_aux_tools_expose_read_only_terminals_tool() {
     let pty = Arc::new(PtyManager::new());
     let tools = builtin_terminal_aux_tools(pty);
     let names: Vec<String> = tools.iter().map(|t| t.definition().name).collect();
     assert_eq!(names, vec![TOOL_TERMINALS]);
-    assert!(tools.iter().all(|t| t.policy_metadata().declared));
+    assert_eq!(tools[0].capability(), ToolCapability::ReadOnly);
     assert!(tools[0].definition().description.is_ascii());
     assert_eq!(
         tools[0].definition().input_schema["additionalProperties"],

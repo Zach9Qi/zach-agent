@@ -1,15 +1,14 @@
 use std::sync::Arc;
 
 use agent_core::{
-    BoxFuture, CoreError, SecretString, SessionRecord, Storage, StoredMessage, Tool, TraceEntry,
+    ApprovalMode, BoxFuture, CoreError, Hook, SecretString, SessionRecord, Storage, StoredMessage,
+    Tool, TraceEntry,
 };
 use agent_runtime::{
-    ApprovalDecisionDto, ApprovalRiskLevelDto, AuthModeDto, BuiltinToolDefaultsDto,
-    BuiltinToolPolicyActionDto, ChatRuntime, ChatStreamEvent, CustomConnectionDto,
-    DEFAULT_DENIED_PATH_PATTERNS, InMemoryStorage, ProtocolKindDto, ProviderPresetIdDto,
+    ApprovalDecisionDto, AuthModeDto, ChatRuntime, ChatStreamEvent, CustomConnectionDto,
+    DEFAULT_PROTECTED_PATHS, InMemoryStorage, ProtocolKindDto, ProviderPresetIdDto,
     ResolveApprovalInput, SaveProviderProfileInput, SaveSecurityPolicyInput,
 };
-use approval_policy::PolicyRule;
 use terminal_pty::ShellProbe;
 use tokio::sync::Notify;
 
@@ -57,7 +56,7 @@ pub async fn make_configured_runtime(
     tmp: &TempDir,
     base_url: String,
     storage: Option<Arc<dyn Storage>>,
-    extra_rules: Vec<PolicyRule>,
+    extra_hooks: Vec<Arc<dyn Hook>>,
 ) -> Arc<ChatRuntime> {
     let driver = Arc::new(MemoryDriver::default());
     let creds = Arc::new(TestCredentialStore::with_driver(
@@ -66,7 +65,7 @@ pub async fn make_configured_runtime(
     ));
     let mut rt = ChatRuntime::with_components(tmp.config_dir(), creds, no_proxy_client())
         .expect("构造 ChatRuntime 失败")
-        .with_policy_rules(extra_rules);
+        .with_hooks(extra_hooks);
     if let Some(s) = storage {
         rt = rt.with_storage(s);
     }
@@ -119,35 +118,25 @@ pub async fn make_runtime_with_extra_tools(
     rt
 }
 
-pub async fn configure_ask_for_mutating_tools(runtime: &ChatRuntime) {
+pub async fn configure_default_mode(runtime: &ChatRuntime, default_mode: ApprovalMode) {
     runtime
         .save_security_policy(SaveSecurityPolicyInput {
-            builtin_defaults: BuiltinToolDefaultsDto {
-                read: BuiltinToolPolicyActionDto::Allow,
-                find: BuiltinToolPolicyActionDto::Allow,
-                grep: BuiltinToolPolicyActionDto::Allow,
-                write: BuiltinToolPolicyActionDto::Ask,
-                edit: BuiltinToolPolicyActionDto::Ask,
-                exec: BuiltinToolPolicyActionDto::Ask,
-                ..BuiltinToolDefaultsDto::default()
-            },
-            custom_rules: Vec::new(),
-            denied_path_patterns: DEFAULT_DENIED_PATH_PATTERNS
+            default_mode,
+            protected_paths: DEFAULT_PROTECTED_PATHS
                 .iter()
                 .map(|p| (*p).to_owned())
                 .collect(),
         })
         .await
-        .expect("配置 ask 测试策略失败");
+        .expect("配置默认审批模式策略失败");
 }
 
-pub fn resolve_approval(
+pub async fn resolve_approval(
     runtime: &ChatRuntime,
     session_id: &str,
     run_id: &str,
     tool_use_id: &str,
     decision: ApprovalDecisionDto,
-    reason: Option<&str>,
 ) -> bool {
     runtime
         .resolve_approval(ResolveApprovalInput {
@@ -155,8 +144,8 @@ pub fn resolve_approval(
             run_id: run_id.to_owned(),
             tool_use_id: tool_use_id.to_owned(),
             decision,
-            reason: reason.map(str::to_owned),
         })
+        .await
         .expect("提交审批决议失败")
         .resolved
 }
@@ -166,14 +155,14 @@ pub async fn assert_and_resolve_approvals(
     stream: &CapturedStream,
     session_id: &str,
     run_id: &str,
-    expected: &[(&str, ApprovalRiskLevelDto, ApprovalDecisionDto)],
+    expected: &[(&str, &str, ApprovalDecisionDto)],
 ) {
-    for (idx, (expected_id, expected_risk, decision)) in expected.iter().enumerate() {
+    for (idx, (expected_id, expected_tool, decision)) in expected.iter().enumerate() {
         let ev = stream.wait_for_approval(idx + 1).await;
         match &ev.event {
             ChatStreamEvent::ApprovalRequested {
                 tool_use_id,
-                risk_level,
+                tool_name,
                 ..
             } => {
                 assert_eq!(
@@ -182,18 +171,13 @@ pub async fn assert_and_resolve_approvals(
                     "第 {} 张审批卡 tool_use_id 不符",
                     idx + 1
                 );
-                assert_eq!(risk_level, expected_risk, "工具 {expected_id} 风险等级不符");
+                assert_eq!(tool_name, expected_tool, "工具 {expected_id} 名称不符");
             }
             other => panic!("预期 approval_requested，实际：{other:?}"),
         }
-        assert!(resolve_approval(
-            runtime,
-            session_id,
-            run_id,
-            expected_id,
-            *decision,
-            None,
-        ));
+        assert!(
+            resolve_approval(runtime, session_id, run_id, expected_id, decision.clone(),).await
+        );
     }
 }
 
@@ -272,6 +256,14 @@ impl Storage for GatedWorkspaceStorage {
             release.notified().await;
             inner.update_session_workspace(&sid, ws.as_deref()).await
         })
+    }
+
+    fn update_session_approval_mode<'a>(
+        &'a self,
+        session_id: &'a str,
+        mode: ApprovalMode,
+    ) -> BoxFuture<'a, Result<Option<SessionRecord>, CoreError>> {
+        self.inner.update_session_approval_mode(session_id, mode)
     }
 
     fn delete_session<'a>(&'a self, session_id: &'a str) -> BoxFuture<'a, Result<bool, CoreError>> {

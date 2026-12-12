@@ -19,15 +19,13 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use agent_core::{
-    AgentEvent, AgentRuntime, ApprovalBroker, ApprovalDecision, BoxFuture, CancelSource,
-    CancelToken, ContentBlock, CoreError, Message, ModelProvider, ModelRequest, ModelStream,
-    ModelStreamEvent, PartialUsage, ProtocolKind, RiskLevel, Role, RunOutcome, StopReason,
-    StreamBlockDelta, StreamBlockKind, Tool, ToolCallContext, ToolDefinition, ToolOutput,
-    ToolResultContent, TurnRequest,
+    AgentEvent, AgentRuntime, ApprovalBroker, ApprovalDecision, ApprovalMode, BoxFuture,
+    CancelSource, CancelToken, ContentBlock, CoreError, ExtractedPathArg, Message, ModelProvider,
+    ModelRequest, ModelStream, ModelStreamEvent, PartialUsage, PathAccessKind, ProtocolKind, Role,
+    RunOutcome, ShellKind, StopReason, StreamBlockDelta, StreamBlockKind, Tool, ToolCallContext,
+    ToolCapability, ToolDefinition, ToolOutput, ToolResultContent, TurnRequest,
 };
-use approval_policy::{
-    ApprovalPolicyEngine, PolicyConfig, PolicyEffect, PolicyRule, RuleMatcher, WorkspaceBoundary,
-};
+use approval_policy::{ApprovalPolicyEngine, PolicyConfig};
 use futures_core::Stream;
 use serde_json::{Value, json};
 use tempfile::TempDir;
@@ -198,14 +196,42 @@ fn final_text_turn(text: &str) -> Vec<Result<ModelStreamEvent, CoreError>> {
 
 struct RecordingTool {
     name: String,
+    capability: ToolCapability,
+    path_key: Option<(&'static str, PathAccessKind)>,
+    command_key: Option<&'static str>,
     output_text: String,
     calls: AtomicUsize,
 }
 
 impl RecordingTool {
-    fn new(name: &str, output_text: &str) -> Arc<Self> {
+    fn new_read(name: &str, path_key: &'static str, output_text: &str) -> Arc<Self> {
         Arc::new(Self {
             name: name.into(),
+            capability: ToolCapability::ReadOnly,
+            path_key: Some((path_key, PathAccessKind::Read)),
+            command_key: None,
+            output_text: output_text.into(),
+            calls: AtomicUsize::new(0),
+        })
+    }
+
+    fn new_write(name: &str, path_key: &'static str, output_text: &str) -> Arc<Self> {
+        Arc::new(Self {
+            name: name.into(),
+            capability: ToolCapability::WorkspaceWrite,
+            path_key: Some((path_key, PathAccessKind::Write)),
+            command_key: None,
+            output_text: output_text.into(),
+            calls: AtomicUsize::new(0),
+        })
+    }
+
+    fn new_exec(name: &str, command_key: &'static str, output_text: &str) -> Arc<Self> {
+        Arc::new(Self {
+            name: name.into(),
+            capability: ToolCapability::ShellExec,
+            path_key: Some(("cwd", PathAccessKind::Read)),
+            command_key: Some(command_key),
             output_text: output_text.into(),
             calls: AtomicUsize::new(0),
         })
@@ -224,6 +250,34 @@ impl Tool for RecordingTool {
             input_schema: json!({ "type": "object" }),
             strict: None,
         }
+    }
+
+    fn capability(&self) -> ToolCapability {
+        self.capability
+    }
+
+    fn extract_paths(&self, arguments: &Value) -> Vec<ExtractedPathArg> {
+        let Some((key, access)) = self.path_key else {
+            return Vec::new();
+        };
+        arguments
+            .get(key)
+            .and_then(Value::as_str)
+            .map(|raw| {
+                vec![ExtractedPathArg {
+                    raw_path: raw.to_owned(),
+                    access,
+                }]
+            })
+            .unwrap_or_default()
+    }
+
+    fn extract_command(&self, arguments: &Value) -> Option<String> {
+        let key = self.command_key?;
+        arguments
+            .get(key)
+            .and_then(Value::as_str)
+            .map(str::to_owned)
     }
 
     fn execute(
@@ -250,68 +304,9 @@ fn user_message(text: &str) -> Message {
 }
 
 fn build_policy_engine(workspace: &std::path::Path) -> Arc<ApprovalPolicyEngine> {
-    use agent_core::{
-        CommandArgSpec, PathArgAccess, PathArgSpec, SessionAlwaysScope, ToolPolicyMetadata,
-    };
-
-    let config = PolicyConfig::new(workspace)
-        .with_tool_metadata(
-            "read_file",
-            ToolPolicyMetadata::declared(
-                vec![PathArgSpec::required("path", PathArgAccess::Read)],
-                Vec::new(),
-                SessionAlwaysScope::WorkspacePath,
-            ),
-        )
-        .with_tool_metadata(
-            "write_file",
-            ToolPolicyMetadata::declared(
-                vec![PathArgSpec::required("path", PathArgAccess::Write)],
-                Vec::new(),
-                SessionAlwaysScope::WorkspacePath,
-            ),
-        )
-        .with_tool_metadata(
-            "exec_command",
-            ToolPolicyMetadata::declared(
-                vec![PathArgSpec::optional("cwd", PathArgAccess::Read)],
-                vec![CommandArgSpec::required("command").with_optional_cwd("cwd")],
-                SessionAlwaysScope::CommandPrefix,
-            ),
-        )
-        .with_rule(PolicyRule {
-            id: "allow-workspace-read".into(),
-            effect: PolicyEffect::Allow,
-            matcher: RuleMatcher {
-                tool_name: Some("read_file".into()),
-                workspace_boundary: WorkspaceBoundary::InsideWorkspace,
-                path_pattern: None,
-                command_pattern: None,
-            },
-            reason: "工作区内只读文件自动放行".into(),
-        })
-        .with_rule(PolicyRule {
-            id: "allow-workspace-write".into(),
-            effect: PolicyEffect::Allow,
-            matcher: RuleMatcher {
-                tool_name: Some("write_file".into()),
-                workspace_boundary: WorkspaceBoundary::InsideWorkspace,
-                path_pattern: None,
-                command_pattern: None,
-            },
-            reason: "工作区内写入自动放行（越界仍强制高风险审批）".into(),
-        })
-        .with_rule(PolicyRule {
-            id: "allow-echo".into(),
-            effect: PolicyEffect::Allow,
-            matcher: RuleMatcher {
-                tool_name: Some("exec_command".into()),
-                workspace_boundary: WorkspaceBoundary::Any,
-                path_pattern: None,
-                command_pattern: Some("echo *".into()),
-            },
-            reason: "安全 echo 命令放行".into(),
-        });
+    let config = PolicyConfig::new(Some(workspace))
+        .with_mode(ApprovalMode::AutoEdit)
+        .with_shell_kind(Some(ShellKind::Bash));
     Arc::new(ApprovalPolicyEngine::new(config).expect("策略引擎初始化应成功"))
 }
 
@@ -377,7 +372,7 @@ fn runtime_allows_whitelisted_inside_workspace_read_directly() {
         tool_use_turn("call_read_1", "read_file", &json!({ "path": "src/lib.rs" })),
         final_text_turn("读取完成"),
     ]);
-    let read_tool = RecordingTool::new("read_file", "pub fn ok() {}");
+    let read_tool = RecordingTool::new_read("read_file", "path", "pub fn ok() {}");
     let broker = Arc::new(ApprovalBroker::new());
     let engine = build_policy_engine(temp.path());
 
@@ -441,7 +436,7 @@ fn runtime_denies_high_risk_command_without_touching_approval_broker() {
         ),
         final_text_turn("命令被安全策略拒绝"),
     ]);
-    let exec_tool = RecordingTool::new("exec_command", "should-never-run");
+    let exec_tool = RecordingTool::new_exec("exec_command", "command", "should-never-run");
     let broker = Arc::new(ApprovalBroker::new());
     let engine = build_policy_engine(temp.path());
 
@@ -496,7 +491,7 @@ fn runtime_suspends_on_outside_workspace_write_and_resumes_on_approve() {
         ),
         final_text_turn("审批通过并已写入"),
     ]);
-    let write_tool = RecordingTool::new("write_file", "written-ok");
+    let write_tool = RecordingTool::new_write("write_file", "path", "written-ok");
     let broker = Arc::new(ApprovalBroker::new());
     let engine = build_policy_engine(&workspace);
 
@@ -521,8 +516,8 @@ fn runtime_suspends_on_outside_workspace_write_and_resumes_on_approve() {
         }
         let pending = broker_worker.pending_requests();
         assert_eq!(pending.len(), 1);
-        assert_eq!(pending[0].tool_use_id, "call_write_approve");
-        assert_eq!(pending[0].risk_level, RiskLevel::High);
+        assert_eq!(pending[0].prompt.tool_use_id, "call_write_approve");
+        assert!(!pending[0].prompt.remember_options.is_empty());
         assert!(broker_worker.resolve("call_write_approve", ApprovalDecision::Approve));
     });
 
@@ -602,7 +597,7 @@ fn runtime_skips_tool_and_feeds_denial_reason_when_user_denies_approval() {
         ),
         final_text_turn("已按用户拒绝跳过写入"),
     ]);
-    let write_tool = RecordingTool::new("write_file", "must-not-execute");
+    let write_tool = RecordingTool::new_write("write_file", "path", "must-not-execute");
     let broker = Arc::new(ApprovalBroker::new());
     let engine = build_policy_engine(&workspace);
 
@@ -628,7 +623,7 @@ fn runtime_skips_tool_and_feeds_denial_reason_when_user_denies_approval() {
         assert!(broker_worker.resolve(
             "call_write_deny",
             ApprovalDecision::Deny {
-                reason: "用户拒绝写入工作区外目录".into(),
+                reason: Some("用户拒绝写入工作区外目录".into()),
             },
         ));
     });
@@ -699,7 +694,7 @@ fn runtime_fails_closed_when_approval_handler_is_missing() {
         ),
         final_text_turn("无法获得审批，已中止写入"),
     ]);
-    let write_tool = RecordingTool::new("write_file", "must-not-execute");
+    let write_tool = RecordingTool::new_write("write_file", "path", "must-not-execute");
     let engine = build_policy_engine(&workspace);
 
     // 刻意不调用 .with_approval_handler(...)
@@ -749,7 +744,7 @@ fn runtime_aborts_immediately_when_cancelled_while_waiting_for_approval() {
         "write_file",
         &json!({ "path": "../outside_cancel.txt" }),
     )]);
-    let write_tool = RecordingTool::new("write_file", "must-not-execute");
+    let write_tool = RecordingTool::new_write("write_file", "path", "must-not-execute");
     let broker = Arc::new(ApprovalBroker::new());
     let engine = build_policy_engine(&workspace);
 

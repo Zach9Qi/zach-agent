@@ -7,9 +7,7 @@ use std::collections::HashMap;
 use std::sync::Weak;
 use std::sync::{Arc, Mutex};
 
-use agent_core::{ApprovalBroker, CancelSource, CancelToken, lock_unpoisoned};
-use approval_policy::ApprovalPolicyEngine;
-use terminal_pty::ShellKind;
+use agent_core::{ApprovalBroker, CancelSource, CancelToken, ShellKind, lock_unpoisoned};
 
 use crate::dto::IpcError;
 
@@ -17,15 +15,15 @@ pub(super) use emitter::{RunTerminalGuard, StreamEmitter};
 
 #[derive(Debug, Clone)]
 pub(super) struct RunApprovalContext {
-    pub(super) canonical_workspace_root: String,
-    pub(super) base_engine: Arc<ApprovalPolicyEngine>,
-    /// 本轮 shell 快照的种类（ADR-0022 第 5 节），“始终允许”升级时写入命令规则键。
+    pub(super) canonical_workspace_root: Option<String>,
+    /// 本轮 shell 快照的种类（ADR-0022 第 5 节 / ADR-0028 第 4 节）。
     pub(super) shell_kind: Option<ShellKind>,
+    pub(super) protected_paths: Vec<String>,
 }
 
 /// 活跃 `Running` 槽位暴露给审批解析流的只读句柄快照。
 pub(super) struct RunningApprovalSlot {
-    pub(super) resolve_lock: Arc<Mutex<()>>,
+    pub(super) resolve_lock: Arc<tokio::sync::Mutex<()>>,
     pub(super) broker: Arc<ApprovalBroker>,
     pub(super) approval_context: Option<RunApprovalContext>,
 }
@@ -37,9 +35,8 @@ enum SessionSlot {
         cancel: CancelSource,
         approval_broker: Arc<ApprovalBroker>,
         approval_context: Option<RunApprovalContext>,
-        /// 单次运行专属的审批裁决串行锁：随 `Running` 槽位创建与释放，杜绝全局锁表泄漏与 ABA 双锁竞态。
-        /// 锁顺序严格单向：`resolve_lock -> RunRegistry::active`（持有 `active` 期间绝不锁 `resolve_lock`）。
-        resolve_lock: Arc<Mutex<()>>,
+        /// 单次运行专属的异步审批裁决串行锁：随 `Running` 槽位创建与释放，兼容 `policy_write_lock` await。
+        resolve_lock: Arc<tokio::sync::Mutex<()>>,
     },
     Compacting {
         cancel: CancelSource,
@@ -208,7 +205,7 @@ impl RunRegistry {
                 cancel: cancel.clone(),
                 approval_broker: Arc::clone(&approval_broker),
                 approval_context: None,
-                resolve_lock: Arc::new(Mutex::new(())),
+                resolve_lock: Arc::new(tokio::sync::Mutex::new(())),
             },
         );
         Ok((cancel, approval_broker))
@@ -256,6 +253,20 @@ impl RunRegistry {
     ) -> Result<WorkspaceSlotGuard<'_>, IpcError> {
         let mut guard = lock_unpoisoned(&self.active);
         reject_if_busy(&guard, session_id, "切换工作区")?;
+        guard.insert(session_id.to_owned(), SessionSlot::UpdatingWorkspace);
+        Ok(WorkspaceSlotGuard {
+            runs: self,
+            session_id: session_id.to_owned(),
+        })
+    }
+
+    /// 抢占指定会话的审批模式更新独占槽位；若该会话处于任意活跃态，立即返回 `RUN_ALREADY_ACTIVE`。
+    pub fn try_acquire_mode_update(
+        &self,
+        session_id: &str,
+    ) -> Result<WorkspaceSlotGuard<'_>, IpcError> {
+        let mut guard = lock_unpoisoned(&self.active);
+        reject_if_busy(&guard, session_id, "修改审批模式")?;
         guard.insert(session_id.to_owned(), SessionSlot::UpdatingWorkspace);
         Ok(WorkspaceSlotGuard {
             runs: self,
@@ -441,7 +452,7 @@ impl RunRegistry {
         &self,
         session_id: &str,
         run_id: &str,
-    ) -> Option<Weak<Mutex<()>>> {
+    ) -> Option<Weak<tokio::sync::Mutex<()>>> {
         let guard = lock_unpoisoned(&self.active);
         match guard.get(session_id) {
             Some(SessionSlot::Running {

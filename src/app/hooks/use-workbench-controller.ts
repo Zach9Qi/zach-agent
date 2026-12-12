@@ -1,4 +1,4 @@
-import { useCallback, useLayoutEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 
 import { parseCompactSlashCommand } from "@/features/chat/compaction/compaction-helpers";
 import { useWindowBackground } from "@/features/window-chrome/use-window-background";
@@ -18,6 +18,7 @@ import { useChatSessions } from "./use-chat-sessions";
 import { useChatStreamRunner } from "./use-chat-stream-runner";
 import { useRightPane } from "./use-right-pane";
 import { useRuntimeSettings } from "./use-runtime-settings";
+import { useSessionApprovalMode } from "./use-session-approval-mode";
 import { useSessionApprovals } from "./use-session-approvals";
 import { useSessionCompaction } from "./use-session-compaction";
 import { useSessionRewind } from "./use-session-rewind";
@@ -40,7 +41,8 @@ export function useWorkbenchController(
   const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
   const [coordinator] = useState(createWorkbenchCoordinator);
 
-  const approvals = useSessionApprovals(isDesktop);
+  const refreshSecurityPolicyRef = useRef<() => void>(() => {});
+  const approvals = useSessionApprovals(isDesktop, () => refreshSecurityPolicyRef.current());
   const chatSessions = useChatSessions({
     isDesktop,
     coord: coordinator,
@@ -68,6 +70,17 @@ export function useWorkbenchController(
   const runtime = useRuntimeSettings({
     isDesktop,
     onApiKeyReady: chatSessions.clearMissingApiKeyErrors,
+  });
+  useEffect(() => {
+    refreshSecurityPolicyRef.current = runtime.refreshSecurityPolicy;
+  }, [runtime.refreshSecurityPolicy]);
+  const approvalMode = useSessionApprovalMode({
+    isDesktop,
+    sessions: chatSessions.sessions,
+    activeSessionId: chatSessions.activeSessionId,
+    defaultMode: runtime.securityPolicy?.defaultMode ?? "auto_edit",
+    coord: coordinator,
+    onApprovalModePersisted: chatSessions.applyApprovalModePersisted,
   });
   const rewind = useSessionRewind({
     isDesktop,
@@ -116,6 +129,8 @@ export function useWorkbenchController(
     isWorkspaceSaving: workspace.isWorkspaceSaving,
     getPendingNewWorkspace: workspace.getPendingNewWorkspace,
     resetPendingWorkspace: workspace.resetPendingWorkspace,
+    getPendingNewApprovalMode: approvalMode.getPendingNewApprovalMode,
+    resetPendingApprovalMode: approvalMode.resetPendingApprovalMode,
     pinChatToBottom,
     onRunStarted: runtime.refreshRuntimeStatus,
     sessionSink: chatSessions.streamSink,
@@ -173,6 +188,7 @@ export function useWorkbenchController(
     setSettingsTab(tab);
     setView("settings");
     runtime.refreshTerminalShells();
+    runtime.refreshSecurityPolicy();
   }
 
   function handleNewSession() {
@@ -180,6 +196,7 @@ export function useWorkbenchController(
     compaction.dismissNewSessionNotice();
     chatSessions.startNewSession();
     workspace.resetPendingWorkspace();
+    approvalMode.resetPendingApprovalMode();
     setView("chat");
   }
 
@@ -187,6 +204,7 @@ export function useWorkbenchController(
     rewind.resetForSessionChange();
     compaction.dismissNewSessionNotice();
     workspace.clearWorkspaceError();
+    approvalMode.onClearError();
     setView("chat");
     chatSessions.selectSession(sessionId);
   }
@@ -198,6 +216,7 @@ export function useWorkbenchController(
     const result = await chatSessions.deleteSessionById(sessionId);
     if (result.clearedActive) {
       workspace.resetPendingWorkspace();
+      approvalMode.resetPendingApprovalMode();
     }
     return result.deleted;
   }
@@ -248,6 +267,7 @@ export function useWorkbenchController(
     runtime,
     chatSessions,
     workspace,
+    approvalMode,
     approvals,
     rewind,
     runner,

@@ -22,7 +22,7 @@ enum CreateSessionHook {
 
 struct InterceptCreateStorage {
     runs: Arc<super::super::RunRegistry>,
-    observed_lock: Arc<Mutex<Option<Weak<Mutex<()>>>>>,
+    observed_lock: Arc<Mutex<Option<Weak<tokio::sync::Mutex<()>>>>>,
     mode: CreateSessionHook,
 }
 
@@ -109,6 +109,14 @@ impl Storage for InterceptCreateStorage {
         Box::pin(async { Ok(None) })
     }
 
+    fn update_session_approval_mode<'a>(
+        &'a self,
+        _session_id: &'a str,
+        _mode: agent_core::ApprovalMode,
+    ) -> BoxFuture<'a, Result<Option<SessionRecord>, CoreError>> {
+        Box::pin(async { Ok(None) })
+    }
+
     fn delete_session<'a>(
         &'a self,
         _session_id: &'a str,
@@ -172,7 +180,7 @@ impl Storage for InterceptCreateStorage {
 }
 
 impl super::super::RunRegistry {
-    fn running_approval_slot_any(&self, session_id: &str) -> Option<Weak<Mutex<()>>> {
+    fn running_approval_slot_any(&self, session_id: &str) -> Option<Weak<tokio::sync::Mutex<()>>> {
         // 仅本测试模块用于验证未暴露 run_id 前的 SlotAcquireGuard 锁回收。
         let runs_id = self.active_run_id_for_test(session_id)?;
         self.running_resolve_lock_weak(session_id, &runs_id)
@@ -226,6 +234,7 @@ async fn slot_acquire_guard_reclaims_slot_and_resolve_lock_on_error_and_future_c
                     session_id: None,
                     content: "触发落库失败".into(),
                     workspace_root: None,
+                    approval_mode: None,
                 },
                 ch,
             )
@@ -266,6 +275,7 @@ async fn slot_acquire_guard_reclaims_slot_and_resolve_lock_on_error_and_future_c
                     session_id: None,
                     content: "触发中途取消".into(),
                     workspace_root: None,
+                    approval_mode: None,
                 },
                 ch,
             );

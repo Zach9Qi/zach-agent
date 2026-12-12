@@ -3,13 +3,12 @@
 //! 拒绝已移除参数（`terminal_id`/`background`）、不污染 `PtyManager` 用户终端列表，
 //! 以及 `terminal_list`/`terminal_read` 全局按需观测用户终端并全量脱敏的完整闭环。
 
-use std::collections::HashMap;
 use std::path::Path;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use agent_core::{
-    CancelSource, SessionAlwaysScope, Tool, ToolCallContext, ToolOutput, ToolProgress,
+    CancelSource, Tool, ToolCallContext, ToolCapability, ToolOutput, ToolProgress,
     ToolResultContent,
 };
 use serde_json::{Value, json};
@@ -20,7 +19,7 @@ use terminal_pty::{
 };
 use tool_terminal::{
     OutsidePolicy, TOOL_EXEC, TOOL_TERMINALS, TerminalConfig, TerminalTool, TerminalsTool,
-    builtin_terminal_aux_tools, builtin_terminal_tool_metadata,
+    builtin_terminal_aux_tools,
 };
 
 fn host_shell() -> ResolvedShell {
@@ -102,23 +101,11 @@ fn spawn_user_pty(pty: &PtyManager, cwd: &Path) -> String {
 
 #[test]
 fn metadata_and_aux_tools_match_adr_0026_single_engine_semantics() {
-    let meta = builtin_terminal_tool_metadata();
-    assert_eq!(meta.len(), 2);
-    let by_name: HashMap<&str, _> = meta.into_iter().collect();
-
-    assert_eq!(
-        by_name[TOOL_EXEC].session_always,
-        SessionAlwaysScope::CommandPrefix
-    );
-    assert_eq!(
-        by_name[TOOL_TERMINALS].session_always,
-        SessionAlwaysScope::ToolName
-    );
-
     let pty = Arc::new(PtyManager::new());
     let aux = builtin_terminal_aux_tools(pty);
     let names: Vec<String> = aux.iter().map(|t| t.definition().name).collect();
     assert_eq!(names, vec![TOOL_TERMINALS]);
+    assert_eq!(aux[0].capability(), ToolCapability::ReadOnly);
     for forbidden in [
         "terminal_write_input",
         "terminal_read_user",

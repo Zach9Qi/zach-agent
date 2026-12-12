@@ -495,7 +495,7 @@ describe("StepTimeline 双模式展示、过程叙事流与审批卡归属收敛
       toolName: "exec",
       arguments: { command: "rm -rf /tmp/demo" },
       reason: "高危命令需确认",
-      riskLevel: "high",
+      rememberOptions: [],
       status: "denied",
     };
     rerender(
@@ -558,9 +558,9 @@ describe("StepTimeline 双模式展示、过程叙事流与审批卡归属收敛
       toolName: "find",
       arguments: { path: "." },
       reason: "默认策略",
-      riskLevel: "medium",
+      rememberOptions: [],
       status: "approved",
-      submittedDecision: "once",
+      submittedDecision: { kind: "approve_once" },
     };
     const deniedCard: ApprovalCardItem = {
       sessionId: "s1",
@@ -570,7 +570,7 @@ describe("StepTimeline 双模式展示、过程叙事流与审批卡归属收敛
       toolName: "exec",
       arguments: { command: "rm -rf /tmp/x" },
       reason: "高危命令",
-      riskLevel: "high",
+      rememberOptions: [],
       status: "denied",
       resolvedReason: "用户拒绝了本次工具调用",
     };
@@ -582,7 +582,7 @@ describe("StepTimeline 双模式展示、过程叙事流与审批卡归属收敛
       toolName: "write",
       arguments: { path: "notes.md" },
       reason: "写入文件",
-      riskLevel: "medium",
+      rememberOptions: [],
       status: "aborted",
     };
     const approvedTrailing: ApprovalCardItem = {
@@ -593,9 +593,9 @@ describe("StepTimeline 双模式展示、过程叙事流与审批卡归属收敛
       toolName: "read",
       arguments: { path: "README.md" },
       reason: "默认策略",
-      riskLevel: "medium",
+      rememberOptions: [],
       status: "approved",
-      submittedDecision: "once",
+      submittedDecision: { kind: "approve_once" },
     };
 
     const { rerender } = render(
@@ -678,7 +678,7 @@ describe("StepTimeline 双模式展示、过程叙事流与审批卡归属收敛
       toolName: "exec",
       arguments: { command: "cargo test" },
       reason: "终端命令需审批",
-      riskLevel: "medium",
+      rememberOptions: [],
       status: "aborted",
     };
     const deniedNoReason: ApprovalCardItem = {
@@ -689,7 +689,7 @@ describe("StepTimeline 双模式展示、过程叙事流与审批卡归属收敛
       toolName: "write",
       arguments: { path: "draft.md" },
       reason: "写入需审批",
-      riskLevel: "medium",
+      rememberOptions: [],
       status: "denied",
     };
 

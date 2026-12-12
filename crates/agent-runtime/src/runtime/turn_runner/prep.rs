@@ -4,16 +4,15 @@ use std::num::NonZeroU32;
 use std::sync::Arc;
 
 use agent_core::{
-    ContentBlock, CredentialStore, FileSnapshotRecorder, Hook, LastStepUsage, Message,
-    ReasoningConfig, ReasoningEffort, Role, SessionRecord, Storage, Tool, TurnRequest, now_unix_ms,
+    ApprovalMode, ContentBlock, CredentialStore, FileSnapshotRecorder, Hook, LastStepUsage,
+    Message, ReasoningConfig, ReasoningEffort, Role, SessionRecord, ShellKind, Storage, Tool,
+    TurnRequest, now_unix_ms,
 };
 use approval_policy::ApprovalPolicyEngine;
-use terminal_pty::{ResolvedShell, ShellKind};
+use terminal_pty::ResolvedShell;
 
 use crate::approval::{
-    SessionApprovalHook, UNBOUND_WORKSPACE_APPROVAL_KEY, WorkspaceRuntimeServices,
-    build_unbound_terminal_tools_and_engine,
-    build_workspace_tools_and_engine_with_runtime_services,
+    RuntimeTrustView, WorkspaceRuntimeServices, build_tools_and_engine_with_runtime_services,
 };
 use crate::dto::{IpcError, SendMessageInput, TerminalShellPreferenceDto, to_ipc_error};
 use crate::policy_config::PersistentPolicyConfig;
@@ -42,6 +41,7 @@ const SEND_CONFLICT_MESSAGE: &str = "连接配置在发起对话期间已变更�
 pub(super) struct ValidatedRunPrep {
     pub(super) existing_session_id: Option<String>,
     pub(super) new_session_workspace: Option<String>,
+    pub(super) new_session_approval_mode: Option<ApprovalMode>,
     pub(super) terminal_shell: Option<TerminalShellPreferenceDto>,
     pub(super) credentials: Arc<dyn CredentialStore>,
     pub(super) model: TurnModelSnapshot,
@@ -54,6 +54,7 @@ pub(super) enum RunSessionTarget<'a> {
         content: &'a str,
         active_model: &'a str,
         workspace: Option<String>,
+        approval_mode: Option<ApprovalMode>,
     },
     Existing,
 }
@@ -76,6 +77,11 @@ impl ChatRuntime {
         if input.session_id.is_some() && input.workspace_root.is_some() {
             return Err(IpcError::invalid_input(
                 "已有会话不能在 send_message 中传入 workspaceRoot，请调用 set_session_workspace",
+            ));
+        }
+        if input.session_id.is_some() && input.approval_mode.is_some() {
+            return Err(IpcError::invalid_input(
+                "已有会话不能在 send_message 中传入 approvalMode，请调用 set_session_approval_mode",
             ));
         }
 
@@ -128,6 +134,7 @@ impl ChatRuntime {
         Ok(ValidatedRunPrep {
             existing_session_id,
             new_session_workspace,
+            new_session_approval_mode: input.approval_mode,
             terminal_shell,
             credentials,
             model: TurnModelSnapshot {
@@ -147,45 +154,49 @@ impl ChatRuntime {
         policy_snapshot: &PersistentPolicyConfig,
         shell_snapshot: Option<&ResolvedShell>,
         snapshot_hook: Arc<TurnFileSnapshotHook>,
-    ) -> Result<(Option<String>, WorkspaceBundle), IpcError> {
+    ) -> Result<(Option<String>, ApprovalMode, WorkspaceBundle), IpcError> {
         let services = WorkspaceRuntimeServices {
             snapshot_recorder: Some(snapshot_hook as Arc<dyn FileSnapshotRecorder>),
             pty_manager: Some(Arc::clone(self.orchestrator.pty())),
             exec_log_dir: Some(self.config.session_exec_log_dir(session_id)),
         };
-        let build_unbound = || {
-            let anchor_dir = self.config.unbound_policy_anchor_dir();
-            build_unbound_terminal_tools_and_engine(
-                &anchor_dir,
+        let build_for = |resolved_ws: Option<&str>, mode: ApprovalMode| {
+            let effective_shell_kind =
+                resolved_ws.and_then(|_| shell_snapshot.map(|shell| shell.kind));
+            let trust = Arc::new(RuntimeTrustView::new(
+                session_id.to_owned(),
+                resolved_ws.map(str::to_owned),
+                effective_shell_kind,
+                Arc::clone(self.approvals.session_trust()),
+                self.config.policy_handle(),
+            ));
+            build_tools_and_engine_with_runtime_services(
+                resolved_ws,
+                mode,
                 policy_snapshot,
-                self.approvals.extra_policy_rules(),
+                trust,
                 self.orchestrator.tools(),
-                Arc::clone(self.orchestrator.pty()),
+                shell_snapshot,
+                services,
             )
         };
+
         match target {
             RunSessionTarget::New {
                 content,
                 active_model,
                 workspace: new_session_workspace,
+                approval_mode,
             } => {
-                let bundle = match &new_session_workspace {
-                    Some(ws) => build_workspace_tools_and_engine_with_runtime_services(
-                        ws,
-                        policy_snapshot,
-                        self.approvals.extra_policy_rules(),
-                        self.orchestrator.tools(),
-                        shell_snapshot,
-                        services,
-                    )?,
-                    None => build_unbound()?,
-                };
+                let resolved_mode = approval_mode.unwrap_or(policy_snapshot.default_mode);
+                let bundle = build_for(new_session_workspace.as_deref(), resolved_mode)?;
                 let now = now_unix_ms();
                 let record = SessionRecord {
                     id: session_id.to_owned(),
                     title: derive_session_title(content),
                     model: Some(active_model.to_owned()),
                     workspace_root: new_session_workspace.clone(),
+                    approval_mode: resolved_mode,
                     created_at_ms: now,
                     updated_at_ms: now,
                 };
@@ -194,10 +205,10 @@ impl ChatRuntime {
                     .create_session(record)
                     .await
                     .map_err(|err| to_ipc_error(&err))?;
-                Ok((new_session_workspace, bundle))
+                Ok((new_session_workspace, resolved_mode, bundle))
             }
             RunSessionTarget::Existing => {
-                // 抢占 Running 槽位后二次读库确认会话存在及最终 workspace_root，消除与 delete/set_workspace 的 TOCTOU。
+                // 抢占 Running 槽位后二次读库确认会话存在及最终 workspace_root/approval_mode，消除与并发修改的 TOCTOU。
                 let Some(session) = self
                     .sessions
                     .storage()
@@ -209,50 +220,40 @@ impl ChatRuntime {
                         "会话 `{session_id}` 不存在"
                     )));
                 };
-                match session.workspace_root {
-                    Some(stored_ws) => {
-                        let canonical = validate_and_canonicalize_workspace_root(&stored_ws)?;
-                        let bundle = build_workspace_tools_and_engine_with_runtime_services(
-                            &canonical,
-                            policy_snapshot,
-                            self.approvals.extra_policy_rules(),
-                            self.orchestrator.tools(),
-                            shell_snapshot,
-                            services,
-                        )?;
-                        Ok((Some(canonical), bundle))
-                    }
-                    None => Ok((None, build_unbound()?)),
-                }
+                let resolved_ws = session
+                    .workspace_root
+                    .as_deref()
+                    .map(validate_and_canonicalize_workspace_root)
+                    .transpose()?;
+                let bundle = build_for(resolved_ws.as_deref(), session.approval_mode)?;
+                Ok((resolved_ws, session.approval_mode, bundle))
             }
         }
     }
 
+    #[allow(clippy::too_many_arguments)]
     pub(super) fn assemble_run_tools_and_hooks(
         &self,
         session_id: &str,
         run_id: &str,
         resolved_workspace: Option<&str>,
         bundle: WorkspaceBundle,
+        policy_snapshot: &PersistentPolicyConfig,
         shell_kind: Option<ShellKind>,
         snapshot_hook: Arc<TurnFileSnapshotHook>,
     ) -> AssembledRunHooks {
-        let (all_tools, base_engine) = bundle;
-        let (approval_scope_key, effective_shell_kind, active_snapshot_hook) =
+        let (all_tools, policy_engine) = bundle;
+        let (canonical_workspace_root, effective_shell_kind, active_snapshot_hook) =
             match resolved_workspace {
-                Some(canonical_ws) => (canonical_ws.to_owned(), shell_kind, Some(snapshot_hook)),
-                None => (UNBOUND_WORKSPACE_APPROVAL_KEY.to_owned(), None, None),
+                Some(canonical_ws) => (
+                    Some(canonical_ws.to_owned()),
+                    shell_kind,
+                    Some(snapshot_hook),
+                ),
+                None => (None, None, None),
             };
 
-        let mut run_hooks: Vec<Arc<dyn Hook>> = Vec::new();
-        let approval_hook = Arc::new(SessionApprovalHook::new(
-            session_id.to_owned(),
-            approval_scope_key.clone(),
-            Arc::clone(&base_engine),
-            Arc::clone(self.approvals.session_approvals()),
-            effective_shell_kind,
-        ));
-        run_hooks.push(approval_hook);
+        let mut run_hooks: Vec<Arc<dyn Hook>> = vec![policy_engine];
         if let Some(ref hook) = active_snapshot_hook {
             run_hooks.push(Arc::clone(hook) as Arc<dyn Hook>);
         }
@@ -260,9 +261,9 @@ impl ChatRuntime {
             session_id,
             run_id,
             RunApprovalContext {
-                canonical_workspace_root: approval_scope_key,
-                base_engine,
+                canonical_workspace_root,
                 shell_kind: effective_shell_kind,
+                protected_paths: policy_snapshot.protected_paths.clone(),
             },
         );
 
