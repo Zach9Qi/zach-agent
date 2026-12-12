@@ -574,13 +574,19 @@ test.describe("桌面双栏工作台端到端冒烟路径", () => {
     await expect(page.getByRole("alert")).toHaveCount(0);
 
     await page.getByRole("tab", { name: "安全与权限" }).click();
+    await expect(page.getByRole("group", { name: "默认权限模式" })).toBeVisible();
+    await expect(page.getByRole("group", { name: "敏感文件保护" })).toBeVisible();
+    await expect(page.getByRole("group", { name: "工作区持久信任" })).toBeVisible();
+    await expect(page.getByText("暂无工作区持久信任")).toBeVisible();
     await expect(page.getByRole("button", { name: "保存安全策略" })).toHaveCount(0);
+    await expect(page.getByRole("button", { name: "恢复默认" })).toBeDisabled();
     await expect(page.getByRole("button", { name: "添加", exact: true })).toBeDisabled();
     const disabledSegmentedRadio = page
       .getByRole("radiogroup", { name: "新会话默认权限模式" })
       .getByRole("radio", { name: "仅查看" });
     await expect(disabledSegmentedRadio).toBeDisabled();
     await expect(disabledSegmentedRadio).not.toHaveCSS("cursor", "pointer");
+    await expect(page.getByRole("button", { name: "恢复默认" })).not.toHaveCSS("cursor", "pointer");
     await expect(page.getByRole("button", { name: "添加", exact: true })).not.toHaveCSS(
       "cursor",
       "pointer",

@@ -1,23 +1,30 @@
 import { useEffect, useRef, useState } from "react";
 
 import { matchesQuery, tokenizeQuery } from "@/lib/search-query";
-import { Button } from "@/lib/ui/button";
-import { SegmentedControl } from "@/lib/ui/segmented-control";
 import { normalizeIpcError } from "@/services/chat";
-import { SettingsGroup, SettingsRow } from "@/shared/settings-group";
 import type { ApprovalMode, IpcError } from "@/types/ipc-common";
 import type {
   RevokeWorkspaceTrustInput,
   SaveSecurityPolicyInput,
   SecurityPolicyDto,
+  WorkspaceTrustEntryDto,
 } from "@/types/ipc-policy";
 
-import { APPROVAL_MODE_OPTIONS, DEFAULT_APPROVAL_MODE } from "./security-policy-draft";
-import { SecurityDeniedPathsGroup } from "./SecurityDeniedPathsGroup";
+import {
+  applyPolicyMutation,
+  DEFAULT_APPROVAL_MODE,
+  foldPolicyMutations,
+  formatRevokeTargetKey,
+  type SecurityPolicyMutation,
+} from "./security-policy-draft";
+import { SecurityDefaultModeGroup } from "./SecurityDefaultModeGroup";
+import { SecurityProtectedPathsGroup } from "./SecurityProtectedPathsGroup";
+import { SecurityWorkspaceTrustGroup } from "./SecurityWorkspaceTrustGroup";
 import {
   SECURITY_MODE_KEYWORDS,
   SECURITY_PROTECTED_PATHS_KEYWORDS,
   SECURITY_WORKSPACE_TRUST_KEYWORDS,
+  workspaceTrustEntryMatchesQuery,
 } from "./settings-index";
 
 export interface SecurityPolicySectionProps {
@@ -30,6 +37,28 @@ export interface SecurityPolicySectionProps {
   onRevokeWorkspaceTrust?: (input: RevokeWorkspaceTrustInput) => Promise<SecurityPolicyDto>;
 }
 
+type ErrorSource = "mode" | "protectedPaths" | "trust";
+type SectionErrors = Partial<Record<ErrorSource, IpcError>>;
+
+interface QueuedMutation {
+  mutation: SecurityPolicyMutation;
+  source: ErrorSource;
+}
+
+function toSavePolicyInput(policy: SecurityPolicyDto | null): SaveSecurityPolicyInput {
+  return {
+    defaultMode: policy?.defaultMode ?? DEFAULT_APPROVAL_MODE,
+    protectedPaths: [...(policy?.protectedPaths ?? [])],
+  };
+}
+
+function clearSourceError(prev: SectionErrors, source: ErrorSource): SectionErrors {
+  if (!prev[source]) return prev;
+  return Object.fromEntries(
+    Object.entries(prev).filter(([key]) => key !== source),
+  ) as SectionErrors;
+}
+
 export function SecurityPolicySection({
   isDesktop,
   policy,
@@ -40,19 +69,56 @@ export function SecurityPolicySection({
   onRevokeWorkspaceTrust,
 }: SecurityPolicySectionProps) {
   const [optimisticPolicy, setOptimisticPolicy] = useState<SaveSecurityPolicyInput | null>(null);
-  const [revokingKey, setRevokingKey] = useState<string | null>(null);
-  const [saveError, setSaveError] = useState<IpcError | null>(null);
+  const [committedPolicyOverride, setCommittedPolicyOverride] = useState<{
+    baseProp: SecurityPolicyDto | null;
+    value: SaveSecurityPolicyInput;
+  } | null>(null);
+  const [committedTrustOverride, setCommittedTrustOverride] = useState<{
+    baseProp: SecurityPolicyDto | null;
+    workspaceTrust: Record<string, WorkspaceTrustEntryDto>;
+  } | null>(null);
+  const [revokingTargetKey, setRevokingTargetKey] = useState<string | null>(null);
+  const [errors, setErrors] = useState<SectionErrors>({});
+
+  const activeCommittedPolicy =
+    committedPolicyOverride && committedPolicyOverride.baseProp === policy
+      ? committedPolicyOverride.value
+      : null;
+  const activeCommittedTrust =
+    committedTrustOverride && committedTrustOverride.baseProp === policy
+      ? committedTrustOverride.workspaceTrust
+      : null;
 
   const mountedRef = useRef(true);
-  const flushingRef = useRef(false);
-  const pendingNextRef = useRef<SaveSecurityPolicyInput | null>(null);
-  const latestDraftRef = useRef<SaveSecurityPolicyInput | null>(null);
-  const persistedPolicyRef = useRef<SecurityPolicyDto | null>(policy);
-  const onSavePolicyRef = useRef(onSavePolicy);
+  const queueRef = useRef<{
+    running: boolean;
+    active: QueuedMutation | null;
+    items: QueuedMutation[];
+    committedPolicy: SaveSecurityPolicyInput | null;
+    lastPolicyProp: SecurityPolicyDto | null;
+  }>({
+    running: false,
+    active: null,
+    items: [],
+    committedPolicy: policy ? toSavePolicyInput(policy) : null,
+    lastPolicyProp: policy,
+  });
+  const callbacksRef = useRef({
+    policy,
+    onSavePolicy,
+    onRevokeWorkspaceTrust,
+  });
 
   useEffect(() => {
-    onSavePolicyRef.current = onSavePolicy;
-    persistedPolicyRef.current = policy;
+    callbacksRef.current = {
+      policy,
+      onSavePolicy,
+      onRevokeWorkspaceTrust,
+    };
+    if (queueRef.current.lastPolicyProp !== policy) {
+      queueRef.current.lastPolicyProp = policy;
+      queueRef.current.committedPolicy = policy ? toSavePolicyInput(policy) : null;
+    }
   });
 
   useEffect(() => {
@@ -64,106 +130,186 @@ export function SecurityPolicySection({
 
   const policyReady = isDesktop && policy !== null;
   const defaultMode: ApprovalMode =
-    optimisticPolicy?.defaultMode ?? policy?.defaultMode ?? DEFAULT_APPROVAL_MODE;
-  const protectedPaths = optimisticPolicy?.protectedPaths ?? policy?.protectedPaths ?? [];
+    optimisticPolicy?.defaultMode ??
+    activeCommittedPolicy?.defaultMode ??
+    policy?.defaultMode ??
+    DEFAULT_APPROVAL_MODE;
+  const protectedPaths =
+    optimisticPolicy?.protectedPaths ??
+    activeCommittedPolicy?.protectedPaths ??
+    policy?.protectedPaths ??
+    [];
   const defaultProtectedPaths = policy?.defaultProtectedPaths ?? [];
-  const workspaceTrustEntries = Object.entries(policy?.workspaceTrust ?? {});
+  const workspaceTrust = activeCommittedTrust ?? policy?.workspaceTrust ?? {};
+  const workspaceTrustEntries = Object.entries(workspaceTrust);
 
-  function snapshotPolicy(): SaveSecurityPolicyInput {
-    const source = latestDraftRef.current ?? persistedPolicyRef.current;
-    return {
-      defaultMode: source?.defaultMode ?? DEFAULT_APPROVAL_MODE,
-      protectedPaths: [...(source?.protectedPaths ?? [])],
-    };
+  function getCommittedBase(): SaveSecurityPolicyInput {
+    return (
+      queueRef.current.committedPolicy ?? toSavePolicyInput(callbacksRef.current.policy)
+    );
   }
 
-  function enqueueAutoSave(nextInput: SaveSecurityPolicyInput) {
+  function syncOptimisticFromQueue() {
+    const queue = queueRef.current;
+    const pendingList: SecurityPolicyMutation[] = [];
+    if (queue.active) pendingList.push(queue.active.mutation);
+    for (const item of queue.items) pendingList.push(item.mutation);
+
+    if (pendingList.length === 0) {
+      setOptimisticPolicy(null);
+      return;
+    }
+    setOptimisticPolicy(foldPolicyMutations(getCommittedBase(), pendingList));
+  }
+
+  function findNextRevokeKey(): string | null {
+    const queue = queueRef.current;
+    if (queue.active?.mutation.kind === "revoke_trust") {
+      return formatRevokeTargetKey(queue.active.mutation.input);
+    }
+    const queuedRevoke = queue.items.find((item) => item.mutation.kind === "revoke_trust");
+    if (queuedRevoke?.mutation.kind === "revoke_trust") {
+      return formatRevokeTargetKey(queuedRevoke.mutation.input);
+    }
+    return null;
+  }
+
+  function enqueueMutation(entry: QueuedMutation) {
     if (!policyReady) return;
-    latestDraftRef.current = nextInput;
-    setOptimisticPolicy(nextInput);
-    setSaveError(null);
-    pendingNextRef.current = nextInput;
+    const queue = queueRef.current;
 
-    if (flushingRef.current) return;
+    if (!queue.running && queue.items.length === 0) {
+      setErrors({});
+    } else {
+      setErrors((prev) => clearSourceError(prev, entry.source));
+    }
 
-    flushingRef.current = true;
+    // 连续调整默认权限模式尚未出队时仅保留最后一次目标模式，避免无意义的中间落盘。
+    const tail = queue.items[queue.items.length - 1];
+    if (entry.mutation.kind === "mode" && tail?.mutation.kind === "mode") {
+      queue.items[queue.items.length - 1] = entry;
+    } else {
+      queue.items.push(entry);
+    }
+
+    if (entry.mutation.kind === "revoke_trust") {
+      const revokeKey = formatRevokeTargetKey(entry.mutation.input);
+      setRevokingTargetKey((prev) => prev ?? revokeKey);
+    }
+
+    if (queue.running) {
+      syncOptimisticFromQueue();
+      return;
+    }
+
+    queue.running = true;
     void (async () => {
       try {
-        while (pendingNextRef.current !== null) {
-          const payload = pendingNextRef.current;
-          pendingNextRef.current = null;
+        while (queue.items.length > 0) {
+          const next = queue.items.shift();
+          if (!next) break;
+          queue.active = next;
+          syncOptimisticFromQueue();
+
+          if (next.mutation.kind === "revoke_trust") {
+            const targetKey = formatRevokeTargetKey(next.mutation.input);
+            setRevokingTargetKey(targetKey);
+            const revokeFn = callbacksRef.current.onRevokeWorkspaceTrust;
+            if (!revokeFn) {
+              queue.active = null;
+              continue;
+            }
+            try {
+              const updated = await revokeFn(next.mutation.input);
+              if (!mountedRef.current) return;
+              if (updated && typeof updated === "object" && "workspaceTrust" in updated) {
+                setCommittedTrustOverride({
+                  baseProp: callbacksRef.current.policy,
+                  workspaceTrust: updated.workspaceTrust,
+                });
+              }
+              setErrors((prev) => clearSourceError(prev, "trust"));
+            } catch (error) {
+              if (!mountedRef.current) return;
+              const normalized = normalizeIpcError(error);
+              setErrors((prev) => ({ ...prev, trust: normalized }));
+            } finally {
+              queue.active = null;
+              if (mountedRef.current) {
+                setRevokingTargetKey(findNextRevokeKey());
+              }
+            }
+            continue;
+          }
+
+          const payload = applyPolicyMutation(getCommittedBase(), next.mutation);
           try {
-            await onSavePolicyRef.current(payload);
+            await callbacksRef.current.onSavePolicy(payload);
             if (!mountedRef.current) return;
-            if (persistedPolicyRef.current) {
-              persistedPolicyRef.current = { ...persistedPolicyRef.current, ...payload };
-            }
-            if (pendingNextRef.current === null) {
-              latestDraftRef.current = null;
-              setOptimisticPolicy(null);
-              setSaveError(null);
-            }
+            queue.committedPolicy = payload;
+            setCommittedPolicyOverride({
+              baseProp: callbacksRef.current.policy,
+              value: payload,
+            });
+            setErrors((prev) => clearSourceError(prev, next.source));
           } catch (error) {
             if (!mountedRef.current) return;
-            if (pendingNextRef.current === null) {
-              latestDraftRef.current = null;
-              setOptimisticPolicy(null);
-              setSaveError(normalizeIpcError(error));
+            const normalized = normalizeIpcError(error);
+            setErrors((prev) => ({ ...prev, [next.source]: normalized }));
+          } finally {
+            queue.active = null;
+            if (mountedRef.current) {
+              syncOptimisticFromQueue();
             }
           }
         }
       } finally {
-        flushingRef.current = false;
+        queue.active = null;
+        queue.running = false;
+        if (mountedRef.current) {
+          setOptimisticPolicy(null);
+          setRevokingTargetKey(null);
+        }
       }
     })();
   }
 
   function handleDefaultModeChange(nextMode: ApprovalMode) {
-    const current = snapshotPolicy();
-    enqueueAutoSave({ ...current, defaultMode: nextMode });
+    enqueueMutation({
+      mutation: { kind: "mode", defaultMode: nextMode },
+      source: "mode",
+    });
   }
 
   function handleAddProtectedPath(pattern: string) {
-    const current = snapshotPolicy();
-    if (current.protectedPaths.includes(pattern)) return;
-    enqueueAutoSave({
-      ...current,
-      protectedPaths: [...current.protectedPaths, pattern],
+    if (protectedPaths.includes(pattern)) return;
+    enqueueMutation({
+      mutation: { kind: "add_path", pattern },
+      source: "protectedPaths",
     });
   }
 
   function handleRemoveProtectedPath(pattern: string) {
-    const current = snapshotPolicy();
-    enqueueAutoSave({
-      ...current,
-      protectedPaths: current.protectedPaths.filter((item) => item !== pattern),
+    enqueueMutation({
+      mutation: { kind: "remove_path", pattern },
+      source: "protectedPaths",
     });
   }
 
   function handleResetProtectedPaths() {
     if (defaultProtectedPaths.length === 0) return;
-    const current = snapshotPolicy();
-    enqueueAutoSave({
-      ...current,
-      protectedPaths: [...defaultProtectedPaths],
+    enqueueMutation({
+      mutation: { kind: "reset_paths", defaultPaths: defaultProtectedPaths },
+      source: "protectedPaths",
     });
   }
 
-  async function handleRevokeAllWorkspace(workspaceKey: string) {
-    if (!policyReady || !onRevokeWorkspaceTrust || revokingKey !== null) return;
-    setRevokingKey(workspaceKey);
-    setSaveError(null);
-    try {
-      await onRevokeWorkspaceTrust({ workspaceKey, target: { kind: "all" } });
-    } catch (error) {
-      if (mountedRef.current) {
-        setSaveError(normalizeIpcError(error));
-      }
-    } finally {
-      if (mountedRef.current) {
-        setRevokingKey(null);
-      }
-    }
+  function handleRevokeTrust(input: RevokeWorkspaceTrustInput) {
+    if (!onRevokeWorkspaceTrust || revokingTargetKey !== null) return;
+    enqueueMutation({
+      mutation: { kind: "revoke_trust", input },
+      source: "trust",
+    });
   }
 
   const isSearching = tokenizeQuery(searchQuery).length > 0;
@@ -172,54 +318,41 @@ export function SecurityPolicySection({
     !isSearching ||
     matchesQuery(searchQuery, SECURITY_PROTECTED_PATHS_KEYWORDS) ||
     protectedPaths.some((pattern) => matchesQuery(searchQuery, pattern));
+  const workspaceTrustOverviewHit =
+    !isSearching || matchesQuery(searchQuery, SECURITY_WORKSPACE_TRUST_KEYWORDS);
+  const visibleWorkspaceTrustEntries = workspaceTrustOverviewHit
+    ? workspaceTrustEntries
+    : workspaceTrustEntries.filter(([wsKey, entry]) =>
+        workspaceTrustEntryMatchesQuery(wsKey, entry, searchQuery),
+      );
   const workspaceTrustGroupHit =
-    !isSearching ||
-    matchesQuery(searchQuery, SECURITY_WORKSPACE_TRUST_KEYWORDS) ||
-    workspaceTrustEntries.some(([wsKey, entry]) =>
-      matchesQuery(
-        searchQuery,
-        wsKey,
-        ...entry.allowedTools,
-        ...entry.extraDirs.map((dir) => dir.canonicalDir),
-        ...entry.commandPrefixes.map((rule) => `${rule.shell} ${rule.prefix.join(" ")}`),
-      ),
-    );
+    workspaceTrustOverviewHit || visibleWorkspaceTrustEntries.length > 0;
+
+  const statusNote = !isDesktop
+    ? "桌面应用中可用"
+    : policyLoading && policy === null
+      ? "正在读取权限配置"
+      : null;
 
   return (
     <div className="space-y-6">
       {modeGroupHit && (
-        <SettingsGroup title="默认权限模式">
-          {!isDesktop && (
-            <div className="px-4 py-3 text-ui text-fg-secondary" role="status">
-              桌面应用中可用
-            </div>
-          )}
-          {isDesktop && policyLoading && policy === null && (
-            <div className="px-4 py-3 text-ui text-fg-secondary" role="status">
-              正在读取权限配置
-            </div>
-          )}
-          <SettingsRow
-            kind="action"
-            label="新会话默认权限模式"
-            control={() => (
-              <SegmentedControl
-                aria-label="新会话默认权限模式"
-                value={defaultMode}
-                options={APPROVAL_MODE_OPTIONS}
-                disabled={!policyReady}
-                onValueChange={handleDefaultModeChange}
-              />
-            )}
-          />
-        </SettingsGroup>
+        <SecurityDefaultModeGroup
+          defaultMode={defaultMode}
+          disabled={!policyReady}
+          statusNote={statusNote}
+          error={errors.mode ?? null}
+          onModeChange={handleDefaultModeChange}
+        />
       )}
 
       {protectedPathsGroupHit && (
-        <SecurityDeniedPathsGroup
+        <SecurityProtectedPathsGroup
           patterns={protectedPaths}
           defaultPatterns={defaultProtectedPaths}
           disabled={!policyReady}
+          statusNote={!modeGroupHit ? statusNote : null}
+          error={errors.protectedPaths ?? null}
           onAddPattern={handleAddProtectedPath}
           onRemovePattern={handleRemoveProtectedPath}
           onResetPatterns={handleResetProtectedPaths}
@@ -227,48 +360,20 @@ export function SecurityPolicySection({
       )}
 
       {workspaceTrustGroupHit && (
-        <SettingsGroup title="工作区持久信任">
-          {workspaceTrustEntries.length === 0 ? (
-            <div className="px-4 py-3 text-ui text-fg-secondary">暂无工作区持久信任</div>
-          ) : (
-            workspaceTrustEntries.map(([workspaceKey, entry]) => (
-              <div
-                key={workspaceKey}
-                data-settings-row
-                className="flex min-h-11 items-center justify-between gap-4 px-4 py-2.5"
-              >
-                <div className="min-w-0 flex-1 space-y-0.5">
-                  <div className="truncate font-mono text-ui text-fg">{workspaceKey}</div>
-                  <div className="text-meta text-fg-secondary">
-                    命令前缀 {entry.commandPrefixes.length} · 额外目录 {entry.extraDirs.length} ·
-                    外部工具 {entry.allowedTools.length}
-                  </div>
-                </div>
-                {onRevokeWorkspaceTrust && (
-                  <Button
-                    variant="plain"
-                    size="sm"
-                    disabled={!policyReady || revokingKey !== null}
-                    onClick={() => void handleRevokeAllWorkspace(workspaceKey)}
-                  >
-                    清空
-                  </Button>
-                )}
-              </div>
-            ))
-          )}
-        </SettingsGroup>
+        <SecurityWorkspaceTrustGroup
+          entries={visibleWorkspaceTrustEntries}
+          disabled={!policyReady}
+          statusNote={!modeGroupHit && !protectedPathsGroupHit ? statusNote : null}
+          revokingTargetKey={revokingTargetKey}
+          canRevoke={Boolean(onRevokeWorkspaceTrust)}
+          error={errors.trust ?? null}
+          onRevoke={handleRevokeTrust}
+        />
       )}
 
       {isDesktop && policyError && policy === null && (
         <div role="alert" className="rounded-sm bg-danger-soft px-3 py-2 text-ui text-danger">
           无法读取安全策略：{policyError.message}
-        </div>
-      )}
-
-      {saveError && (
-        <div role="alert" className="rounded-sm bg-danger-soft px-3 py-2 text-ui text-danger">
-          {saveError.message}
         </div>
       )}
     </div>

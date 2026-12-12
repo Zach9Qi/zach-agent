@@ -1,7 +1,9 @@
 import { matchesQuery, tokenizeQuery } from "@/lib/search-query";
-import type { SecurityPolicyDto } from "@/types/ipc-policy";
+import type { SecurityPolicyDto, WorkspaceTrustEntryDto } from "@/types/ipc-policy";
 import type { ProviderProfileDto } from "@/types/ipc-provider";
 import type { SettingsTabId } from "@/types/ui-navigation";
+
+import { formatPathAccessLabel, formatShellDisplayLabel } from "./security-policy-draft";
 
 export type { SettingsTabId };
 
@@ -25,7 +27,8 @@ export const SEARCH_EXAMPLE_KEYWORDS = [
   "密钥",
   "终端",
   "权限模式",
-  "禁止访问的路径",
+  "敏感文件保护",
+  "工作区信任",
   "版本",
 ] as const;
 
@@ -200,6 +203,8 @@ export const SECURITY_MODE_KEYWORDS = [
   "read_only",
   "auto_edit",
   "full_auto",
+  "defaultMode",
+  "approvalMode",
   "security",
   "policy",
   "approval",
@@ -209,15 +214,19 @@ export const SECURITY_MODE_KEYWORDS = [
 export const SECURITY_PROTECTED_PATHS_KEYWORDS = [
   "安全与权限",
   "敏感文件保护",
-  "禁止访问的路径",
   "保护路径",
-  "禁用路径",
-  "新增禁止访问路径",
+  "敏感路径",
+  "敏感文件",
+  "新增敏感文件保护路径",
   "恢复默认",
+  "高危破坏性命令",
+  "glob",
   "security",
   "policy",
+  "protectedPaths",
+  "protected paths",
   "protected",
-  "denied",
+  "sensitive",
   "path",
   "pattern",
   ".env",
@@ -232,13 +241,26 @@ export const SECURITY_WORKSPACE_TRUST_KEYWORDS = [
   "工作区信任",
   "命令前缀",
   "额外目录",
+  "额外授权目录",
   "外部工具",
+  "只读",
+  "读写",
   "撤销",
   "清空",
+  "workspaceTrust",
+  "commandPrefixes",
+  "command prefix",
+  "extraDirs",
+  "extra dir",
+  "allowedTools",
+  "allowed tool",
+  "read",
+  "write",
   "security",
   "policy",
   "workspace",
   "trust",
+  "revoke",
 ].join(" ");
 
 export const ABOUT_SECTION_KEYWORDS = [
@@ -269,6 +291,28 @@ export function profileMatchesQuery(profile: ProviderProfileDto, query: string):
     ...profile.syncedModels,
     ...profile.customModels,
     ...Object.values(profile.resolvedModels).map((meta) => meta.displayName),
+  );
+}
+
+export function workspaceTrustEntryMatchesQuery(
+  workspaceKey: string,
+  entry: WorkspaceTrustEntryDto,
+  query: string,
+): boolean {
+  return matchesQuery(
+    query,
+    workspaceKey,
+    ...entry.allowedTools,
+    ...entry.extraDirs.flatMap((dir) => [
+      dir.canonicalDir,
+      dir.access,
+      formatPathAccessLabel(dir.access),
+    ]),
+    ...entry.commandPrefixes.flatMap((rule) => [
+      rule.shell,
+      formatShellDisplayLabel(rule.shell),
+      rule.prefix.join(" "),
+    ]),
   );
 }
 
@@ -323,13 +367,7 @@ export function evaluateSettingsSearch(
   const securityWorkspaceTrust =
     matchesQuery(query, SECURITY_WORKSPACE_TRUST_KEYWORDS) ||
     workspaceTrustEntries.some(([wsKey, entry]) =>
-      matchesQuery(
-        query,
-        wsKey,
-        ...entry.allowedTools,
-        ...entry.extraDirs.map((dir) => dir.canonicalDir),
-        ...entry.commandPrefixes.map((rule) => `${rule.shell} ${rule.prefix.join(" ")}`),
-      ),
+      workspaceTrustEntryMatchesQuery(wsKey, entry, query),
     );
   const about = matchesQuery(query, ABOUT_SECTION_KEYWORDS);
 

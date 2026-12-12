@@ -9,7 +9,7 @@ updated: 2026-12-12
 
 任务状态只写在各 spec 的 frontmatter `status` 中（`todo / doing / blocked / done`）。验收通过准备提 PR 时，在同一 PR 内把对应 spec 的 frontmatter `status` 改为 `done`；卡住时改成 `blocked` 并在 spec 的“待澄清”写明原因。按表中顺序取第一个 frontmatter 为 `todo` 且依赖已完成的任务。
 
-里程碑收尾时只将已完成条目归档至 `archive-M*.md` 子索引，不移动原 `T-xxx-*.md` 文件，以保持 ADR 与跨文档链接稳定（下一可用编号：`T-112`）。
+里程碑收尾时只将已完成条目归档至 `archive-M*.md` 子索引，不移动原 `T-xxx-*.md` 文件，以保持 ADR 与跨文档链接稳定（下一可用编号：`T-115`）。
 
 | 任务 | 规格 | 风险 | 依赖 |
 |---|---|---|---|
@@ -32,6 +32,9 @@ updated: 2026-12-12
 | T-109 | [对话输入舱权限模式切换与流内审批卡交互升级](T-109-chat-approval-mode-and-card-ui.md) | medium | T-108 |
 | T-110 | [设置页「安全与权限」三分组重构与检索收敛](T-110-settings-security-policy-redesign.md) | medium | T-108 |
 | T-111 | [拆分 tauri-mock-core、修复真后端漂移并扩展全量 66 DTO 契约扫描](T-111-mock-convergence-and-dto-contract.md) | medium | - |
+| T-112 | [拆解 `agent-runtime` 为 `runtime-dto`、`runtime-config` 与独立 `TerminalOrchestrator`](T-112-runtime-dto-and-config-crate-split.md) | high | T-108 |
+| T-113 | [修订前端分层守卫并将 `src/app/hooks/` 领域状态机下沉至 `features/<domain>/state/`](T-113-frontend-feature-state-layering.md) | high | T-108, T-109, T-110 |
+| T-114 | [基于 `crates/runtime-dto` 引入 `ts-rs` 自动生成跨端 TS 契约并退役手写正则解析器](T-114-ts-rs-ipc-contract-codegen.md) | high | T-112 |
 
 ## 已归档索引
 - [M1（含工程骨架与设计系统，T-001～T-034，共 33 项）](archive-M1.md)

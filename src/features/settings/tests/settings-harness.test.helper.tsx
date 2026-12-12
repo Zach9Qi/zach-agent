@@ -5,7 +5,11 @@ import { vi } from "vitest";
 
 import type { ThemePreference } from "@/lib/theme";
 import type { IpcError, Platform } from "@/types/ipc-common";
-import type { SaveSecurityPolicyInput, SecurityPolicyDto } from "@/types/ipc-policy";
+import type {
+  RevokeWorkspaceTrustInput,
+  SaveSecurityPolicyInput,
+  SecurityPolicyDto,
+} from "@/types/ipc-policy";
 import type {
   ProviderPresetDto,
   ProviderProfileDto,
@@ -244,7 +248,65 @@ export interface RenderSettingsOverrides {
     shell: TerminalShellPreference | null,
   ) => Promise<TerminalShellsDto | undefined>;
   onSaveSecurityPolicy?: (input: SaveSecurityPolicyInput) => Promise<void>;
+  onRevokeWorkspaceTrust?: (input: RevokeWorkspaceTrustInput) => Promise<SecurityPolicyDto>;
   aboutSlot?: ReactNode;
+}
+
+export function applyMockWorkspaceTrustRevoke(
+  policy: SecurityPolicyDto,
+  input: RevokeWorkspaceTrustInput,
+): SecurityPolicyDto {
+  const entry = policy.workspaceTrust[input.workspaceKey];
+  if (!entry) return policy;
+
+  const withoutKey = () =>
+    Object.fromEntries(
+      Object.entries(policy.workspaceTrust).filter(([key]) => key !== input.workspaceKey),
+    );
+
+  if (input.target.kind === "all") {
+    return { ...policy, workspaceTrust: withoutKey() };
+  }
+
+  const nextEntry = {
+    commandPrefixes: [...entry.commandPrefixes],
+    extraDirs: [...entry.extraDirs],
+    allowedTools: [...entry.allowedTools],
+  };
+  if (input.target.kind === "command_prefix") {
+    const target = input.target;
+    nextEntry.commandPrefixes = nextEntry.commandPrefixes.filter(
+      (rule) =>
+        !(
+          rule.shell === target.shell &&
+          rule.prefix.length === target.prefix.length &&
+          rule.prefix.every((seg, idx) => seg === target.prefix[idx])
+        ),
+    );
+  } else if (input.target.kind === "extra_dir") {
+    const target = input.target;
+    nextEntry.extraDirs = nextEntry.extraDirs.filter(
+      (dir) => dir.canonicalDir !== target.canonicalDir,
+    );
+  } else {
+    const target = input.target;
+    nextEntry.allowedTools = nextEntry.allowedTools.filter(
+      (toolName) => toolName !== target.toolName,
+    );
+  }
+
+  if (
+    nextEntry.commandPrefixes.length === 0 &&
+    nextEntry.extraDirs.length === 0 &&
+    nextEntry.allowedTools.length === 0
+  ) {
+    return { ...policy, workspaceTrust: withoutKey() };
+  }
+
+  return {
+    ...policy,
+    workspaceTrust: { ...policy.workspaceTrust, [input.workspaceKey]: nextEntry },
+  };
 }
 
 export function buildSettingsProps(overrides?: RenderSettingsOverrides): {
@@ -264,6 +326,7 @@ export function buildSettingsProps(overrides?: RenderSettingsOverrides): {
       shell: TerminalShellPreference | null,
     ) => Promise<TerminalShellsDto | undefined>;
     onSaveSecurityPolicy: (input: SaveSecurityPolicyInput) => Promise<void>;
+    onRevokeWorkspaceTrust: (input: RevokeWorkspaceTrustInput) => Promise<SecurityPolicyDto>;
     onBack: () => void;
   };
 } {
@@ -331,8 +394,15 @@ export function buildSettingsProps(overrides?: RenderSettingsOverrides): {
         selectedUnavailable: false,
       };
     });
+  const initialPolicy =
+    overrides && "securityPolicy" in overrides ? (overrides.securityPolicy ?? null) : basePolicy;
   const onSaveSecurityPolicy =
     overrides?.onSaveSecurityPolicy ?? vi.fn().mockResolvedValue(undefined);
+  const onRevokeWorkspaceTrust =
+    overrides?.onRevokeWorkspaceTrust ??
+    vi.fn(async (input: RevokeWorkspaceTrustInput): Promise<SecurityPolicyDto> => {
+      return applyMockWorkspaceTrustRevoke(initialPolicy ?? basePolicy, input);
+    });
   const onBack = overrides?.onBack ?? vi.fn();
 
   const props: SettingsViewProps = {
@@ -360,11 +430,11 @@ export function buildSettingsProps(overrides?: RenderSettingsOverrides): {
       onSetCompactionSettings,
     },
     security: {
-      policy:
-        overrides && "securityPolicy" in overrides ? (overrides.securityPolicy ?? null) : basePolicy,
+      policy: initialPolicy,
       loading: overrides?.securityPolicyLoading ?? false,
       error: overrides?.securityPolicyError ?? null,
       onSavePolicy: onSaveSecurityPolicy,
+      onRevokeWorkspaceTrust,
     },
     terminal: {
       shells: initialShells,
@@ -388,6 +458,7 @@ export function buildSettingsProps(overrides?: RenderSettingsOverrides): {
       onSetCompactionSettings,
       onSetTerminalShell,
       onSaveSecurityPolicy,
+      onRevokeWorkspaceTrust,
       onBack,
     },
   };
