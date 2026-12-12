@@ -376,6 +376,43 @@ describe("tauri-mock-core 漂移 3：validateModelOverrides 严格对齐 FlatMod
       maxOutputTokens: 32_000,
       pricing: { inputPerMillion: 0, outputPerMillion: 15, cacheReadPerMillion: 0.3 },
     });
+
+    // 无定价模型清空与原值相同的 contextWindow 覆写后，仍应保留原有非覆写 displayName/maxOutputTokens 并回退 200k。
+    const coreWithMeta = createMock({
+      runtimeStatus: {
+        ...saved,
+        profiles: saved.profiles.map((p) =>
+          p.id === "custom-gw"
+            ? {
+                ...p,
+                modelOverrides: { toString: { contextWindow: 200_000 } },
+                resolvedModels: {
+                  ...p.resolvedModels,
+                  toString: {
+                    displayName: "Native ToString",
+                    contextWindow: 200_000,
+                    maxOutputTokens: 64_000,
+                  },
+                },
+              }
+            : p,
+        ),
+      },
+    });
+    const cleared = (await coreWithMeta.invoke("save_provider_profile", {
+      input: makeCustomSaveInput({
+        id: "custom-gw",
+        syncedModels: ["claude-sonnet-4-5", "toString"],
+        modelOverrides: {},
+      }),
+    })) as RuntimeStatusDto;
+    expect(
+      cleared.profiles.find((p) => p.id === "custom-gw")?.resolvedModels["toString"],
+    ).toEqual({
+      displayName: "Native ToString",
+      contextWindow: 200_000,
+      maxOutputTokens: 64_000,
+    });
   });
 });
 

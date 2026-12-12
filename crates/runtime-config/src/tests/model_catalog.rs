@@ -178,9 +178,24 @@ fn resolves_provider_agnostic_exact_match_overrides_and_200k_default() {
         "dashscope".into(),
         BTreeMap::from([("glm-5.4".into(), dashscope_resold_spec)]),
     );
+    let openrouter_glm_resold = CatalogModelSpec {
+        display_name: "GLM-5.4 (OpenRouter)".into(),
+        context_window: 512_000,
+        max_output_tokens: Some(64_000),
+        pricing: Some(ModelPricingDto {
+            input_per_million: 2.4,
+            output_per_million: 8.4,
+            cache_read_per_million: None,
+            cache_write_per_million: None,
+            context_tiers: Vec::new(),
+        }),
+    };
     catalog.presets.insert(
         "openrouter".into(),
-        BTreeMap::from([("stepfun/step-5".into(), slash_only_spec)]),
+        BTreeMap::from([
+            ("stepfun/step-5".into(), slash_only_spec),
+            ("z-ai/glm-5.4".into(), openrouter_glm_resold),
+        ]),
     );
     catalog.canonical.insert("glm-5.4".into(), zhipu_spec);
 

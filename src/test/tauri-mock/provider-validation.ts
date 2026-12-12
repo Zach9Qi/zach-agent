@@ -371,7 +371,6 @@ export function reconcileMockResolvedModels(
               : {}),
           }
         : undefined;
-    if (!ov && preservedPrevWindow === undefined && !preservedPrevPricing) continue;
     const preservedDisplayName =
       prev?.displayName !== undefined && prev.displayName !== prevOv?.displayName
         ? prev.displayName
@@ -380,6 +379,15 @@ export function reconcileMockResolvedModels(
       prev?.maxOutputTokens !== undefined && prev.maxOutputTokens !== prevOv?.maxOutputTokens
         ? prev.maxOutputTokens
         : undefined;
+    if (
+      !ov &&
+      preservedPrevWindow === undefined &&
+      !preservedPrevPricing &&
+      preservedDisplayName === undefined &&
+      preservedMaxOutput === undefined
+    ) {
+      continue;
+    }
     const displayName = ov?.displayName ?? preservedDisplayName;
     const maxOutputTokens = ov?.maxOutputTokens ?? preservedMaxOutput;
     const contextWindow = ov?.contextWindow ?? preservedPrevWindow ?? 200_000;
