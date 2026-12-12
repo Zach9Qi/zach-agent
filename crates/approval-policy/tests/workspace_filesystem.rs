@@ -8,12 +8,11 @@ use std::path::PathBuf;
 use std::process::Command;
 
 use agent_core::{
-    PathArgAccess, PathArgSpec, RiskLevel, SessionAlwaysScope, ToolCallContext, ToolHookDecision,
-    ToolPolicyMetadata,
+    ApprovalMode, BeforeToolCall, ExtractedPathArg, PathAccessKind, ToolCapability,
+    ToolHookDecision,
 };
 use approval_policy::{
-    ApprovalPolicyEngine, PathCheckOutcome, PathViolation, PolicyConfig, PolicyEffect, PolicyRule,
-    RuleMatcher, WorkspaceBoundary, WorkspacePathValidator,
+    ApprovalPolicyEngine, PathCheckOutcome, PathViolation, PolicyConfig, WorkspacePathValidator,
 };
 use serde_json::json;
 use tempfile::TempDir;
@@ -77,45 +76,32 @@ fn create_dangling_link(link_path: &Path, scratch_parent: &Path) {
 }
 
 fn make_engine_allowing_file_tools(workspace_root: &Path) -> ApprovalPolicyEngine {
-    let config = PolicyConfig::new(workspace_root)
-        .with_tool_metadata(
-            "read_file",
-            ToolPolicyMetadata::declared(
-                vec![PathArgSpec::required("path", PathArgAccess::Read)],
-                Vec::new(),
-                SessionAlwaysScope::WorkspacePath,
-            ),
-        )
-        .with_tool_metadata(
-            "write_file",
-            ToolPolicyMetadata::declared(
-                vec![PathArgSpec::required("path", PathArgAccess::Write)],
-                Vec::new(),
-                SessionAlwaysScope::WorkspacePath,
-            ),
-        )
-        .with_rule(PolicyRule {
-            id: "allow-file-tools".into(),
-            effect: PolicyEffect::Allow,
-            matcher: RuleMatcher {
-                tool_name: Some("*_file".into()),
-                workspace_boundary: WorkspaceBoundary::Any,
-                path_pattern: None,
-                command_pattern: None,
-            },
-            reason: "测试用宽松文件工具放行规则".into(),
-        });
+    let config = PolicyConfig::new(Some(workspace_root)).with_mode(ApprovalMode::AutoEdit);
     ApprovalPolicyEngine::new(config).expect("初始化策略引擎应成功")
 }
 
-fn call_with_path(tool_name: &str, path: &str) -> ToolCallContext {
-    ToolCallContext {
-        session_id: "sess_fs".into(),
+fn evaluate_path(
+    engine: &ApprovalPolicyEngine,
+    tool_name: &str,
+    capability: ToolCapability,
+    access: PathAccessKind,
+    path: &str,
+) -> ToolHookDecision {
+    let args = json!({ "path": path });
+    let call = BeforeToolCall {
+        session_id: "sess_fs",
         step_index: 0,
-        tool_use_id: "call_fs".into(),
-        tool_name: tool_name.into(),
-        arguments: json!({ "path": path }),
-    }
+        tool_use_id: "call_fs",
+        tool_name,
+        capability,
+        paths: vec![ExtractedPathArg {
+            raw_path: path.to_owned(),
+            access,
+        }],
+        command: None,
+        arguments: &args,
+    };
+    engine.evaluate(&call)
 }
 
 #[test]
@@ -176,15 +162,33 @@ fn workspace_relative_existing_and_nonexistent_paths_are_allowed() {
 
     let engine = make_engine_allowing_file_tools(&workspace);
     assert_eq!(
-        engine.evaluate_decision(&call_with_path("read_file", "src/main.rs")),
+        evaluate_path(
+            &engine,
+            "read_file",
+            ToolCapability::ReadOnly,
+            PathAccessKind::Read,
+            "src/main.rs",
+        ),
         ToolHookDecision::Allow
     );
     assert_eq!(
-        engine.evaluate_decision(&call_with_path("write_file", "new_dir/sub/file.txt")),
+        evaluate_path(
+            &engine,
+            "write_file",
+            ToolCapability::WorkspaceWrite,
+            PathAccessKind::Write,
+            "new_dir/sub/file.txt",
+        ),
         ToolHookDecision::Allow
     );
     assert_eq!(
-        engine.evaluate_decision(&call_with_path("read_file", "src/../src/main.rs")),
+        evaluate_path(
+            &engine,
+            "read_file",
+            ToolCapability::ReadOnly,
+            PathAccessKind::Read,
+            "src/../src/main.rs",
+        ),
         ToolHookDecision::Allow
     );
 }
@@ -231,18 +235,17 @@ fn parent_dir_traversal_breaks_tool_allow_rule() {
         "../outside/new_file.txt",
         "nonexistent_dir/../../outside/secret.txt",
     ] {
-        let decision = engine.evaluate_decision(&call_with_path("read_file", escape));
+        let decision = evaluate_path(
+            &engine,
+            "read_file",
+            ToolCapability::ReadOnly,
+            PathAccessKind::Read,
+            escape,
+        );
         match decision {
-            ToolHookDecision::RequireApproval { risk_level, .. } => {
-                assert_eq!(
-                    risk_level,
-                    RiskLevel::High,
-                    "越界路径 `{escape}` 应升格为高风险审批"
-                );
-            }
-            ToolHookDecision::Deny { .. } => {}
+            ToolHookDecision::RequireApproval(_) | ToolHookDecision::Deny { .. } => {}
             ToolHookDecision::Allow => {
-                panic!("越界路径 `{escape}` 不得被工具级 Allow 放行");
+                panic!("越界路径 `{escape}` 不得被放行");
             }
         }
     }
@@ -287,11 +290,23 @@ fn symlink_or_junction_escape_and_nonexistent_child_under_escape_link_are_blocke
 
     // 指向工作区内的合法软链接及其下新文件应允许通过
     assert_eq!(
-        engine.evaluate_decision(&call_with_path("read_file", "link_in/ok.txt")),
+        evaluate_path(
+            &engine,
+            "read_file",
+            ToolCapability::ReadOnly,
+            PathAccessKind::Read,
+            "link_in/ok.txt",
+        ),
         ToolHookDecision::Allow
     );
     assert_eq!(
-        engine.evaluate_decision(&call_with_path("write_file", "link_in/new_inside.txt")),
+        evaluate_path(
+            &engine,
+            "write_file",
+            ToolCapability::WorkspaceWrite,
+            PathAccessKind::Write,
+            "link_in/new_inside.txt",
+        ),
         ToolHookDecision::Allow
     );
 
@@ -303,16 +318,15 @@ fn symlink_or_junction_escape_and_nonexistent_child_under_escape_link_are_blocke
         "link_out/nested/deep/new.txt",
         "link_out/../outside/new_via_parent.txt",
     ] {
-        let decision = engine.evaluate_decision(&call_with_path("write_file", escaped));
+        let decision = evaluate_path(
+            &engine,
+            "write_file",
+            ToolCapability::WorkspaceWrite,
+            PathAccessKind::Write,
+            escaped,
+        );
         match decision {
-            ToolHookDecision::RequireApproval { risk_level, .. } => {
-                assert_eq!(
-                    risk_level,
-                    RiskLevel::High,
-                    "软链接逃逸路径 `{escaped}` 应触发高风险审批"
-                );
-            }
-            ToolHookDecision::Deny { .. } => {}
+            ToolHookDecision::RequireApproval(_) | ToolHookDecision::Deny { .. } => {}
             ToolHookDecision::Allow => {
                 panic!("软链接逃逸路径 `{escaped}` 严禁被放行");
             }
@@ -351,16 +365,16 @@ fn dangling_symlink_and_child_under_dangling_symlink_never_allow() {
 
     let engine = make_engine_allowing_file_tools(&workspace);
     for candidate in ["dangling_link", "dangling_link/new.txt"] {
-        let decision = engine.evaluate_decision(&call_with_path("write_file", candidate));
+        let decision = evaluate_path(
+            &engine,
+            "write_file",
+            ToolCapability::WorkspaceWrite,
+            PathAccessKind::Write,
+            candidate,
+        );
         assert!(
-            matches!(
-                decision,
-                ToolHookDecision::RequireApproval {
-                    risk_level: RiskLevel::High,
-                    ..
-                } | ToolHookDecision::Deny { .. }
-            ),
-            "悬空软链接 `{candidate}` 不得放行，实际: {decision:?}"
+            matches!(decision, ToolHookDecision::Deny { .. }),
+            "悬空软链接 `{candidate}` 必须在 Step 1 硬拒绝，实际: {decision:?}"
         );
     }
 }

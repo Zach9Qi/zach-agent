@@ -4,7 +4,7 @@
 
 use std::sync::Arc;
 
-use agent_core::{PathArgAccess, PathArgSpec, SessionAlwaysScope, Tool, ToolPolicyMetadata};
+use agent_core::Tool;
 
 mod atomic_write;
 mod diff;
@@ -50,61 +50,6 @@ pub const TOOL_EDIT: &str = "edit";
 pub const TOOL_GREP: &str = "grep";
 /// `find` 工具名称。
 pub const TOOL_FIND: &str = "find";
-
-/// 返回内置文件工具的静态审批策略元数据（供运行期独立契约校验复用）。
-#[must_use]
-pub fn builtin_fs_tool_metadata() -> Vec<(&'static str, ToolPolicyMetadata)> {
-    vec![
-        (
-            TOOL_READ,
-            ToolPolicyMetadata::declared(
-                vec![PathArgSpec::required("path", PathArgAccess::Read)],
-                Vec::new(),
-                SessionAlwaysScope::WorkspacePath,
-            ),
-        ),
-        (
-            TOOL_WRITE,
-            ToolPolicyMetadata::declared(
-                vec![PathArgSpec::required("path", PathArgAccess::Write)],
-                Vec::new(),
-                SessionAlwaysScope::WorkspacePath,
-            ),
-        ),
-        (
-            TOOL_EDIT,
-            ToolPolicyMetadata::declared(
-                vec![PathArgSpec::required("path", PathArgAccess::Write)],
-                Vec::new(),
-                SessionAlwaysScope::WorkspacePath,
-            ),
-        ),
-        (
-            TOOL_GREP,
-            ToolPolicyMetadata::declared(
-                vec![PathArgSpec::optional_with_default(
-                    "path",
-                    PathArgAccess::Read,
-                    ".",
-                )],
-                Vec::new(),
-                SessionAlwaysScope::WorkspacePath,
-            ),
-        ),
-        (
-            TOOL_FIND,
-            ToolPolicyMetadata::declared(
-                vec![PathArgSpec::optional_with_default(
-                    "path",
-                    PathArgAccess::Read,
-                    ".",
-                )],
-                Vec::new(),
-                SessionAlwaysScope::WorkspacePath,
-            ),
-        ),
-    ]
-}
 
 /// 一次性构造 5 个内置文件工具实例（共享同一 `FsSandbox` 实例）。
 pub fn builtin_fs_tools(config: FsSandboxConfig) -> Result<Vec<Arc<dyn Tool>>, SandboxError> {

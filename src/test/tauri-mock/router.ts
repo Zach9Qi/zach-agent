@@ -12,10 +12,11 @@ import type {
   SessionCompactionDto,
   SessionIdInput,
   SessionSummaryDto,
+  SetSessionApprovalModeInput,
   SetSessionWorkspaceInput,
 } from "../../types/ipc-chat";
-import type { Platform } from "../../types/ipc-common";
-import type { SaveSecurityPolicyInput } from "../../types/ipc-policy";
+import type { Platform, RememberOption } from "../../types/ipc-common";
+import type { RevokeWorkspaceTrustInput, SaveSecurityPolicyInput } from "../../types/ipc-policy";
 import type {
   DeleteProviderProfileInput,
   RefreshProviderModelsInput,
@@ -44,7 +45,7 @@ import {
   makeDefaultStatus,
   makeDefaultTerminalShells,
 } from "./defaults";
-import { handleSaveSecurityPolicy } from "./policy";
+import { handleRevokeWorkspaceTrust, handleSaveSecurityPolicy } from "./policy";
 import {
   applyRefreshedModels,
   handleRefreshProviderModels,
@@ -71,6 +72,7 @@ import {
   handleRenameSession,
   handleResolveApproval,
   handleRewindSession,
+  handleSetSessionApprovalMode,
   handleSetSessionWorkspace,
 } from "./sessions";
 import { createTerminalController } from "./terminal";
@@ -133,7 +135,7 @@ export function createTauriMockCore(config: TauriMockCoreConfig): TauriMockCore 
   const compactionsBySession = new Map<string, SessionCompactionDto[]>();
   const contextStatusBySession = new Map<string, ContextStatusDto>();
   for (const s of config.initialSessions ?? []) {
-    sessions.set(s.id, { ...s });
+    sessions.set(s.id, { ...s, approvalMode: s.approvalMode ?? "auto_edit" });
     messagesBySession.set(s.id, [...(config.initialMessages?.[s.id] ?? [])]);
     compactionsBySession.set(s.id, [...(config.initialCompactions?.[s.id] ?? [])]);
     const ctxStatus = config.initialContextStatus?.[s.id];
@@ -167,6 +169,7 @@ export function createTauriMockCore(config: TauriMockCoreConfig): TauriMockCore 
     channels: new Map<string, string>(),
     runs: new Map<string, ActiveMockRun>(),
     pendingApprovalSteps: new Map<string, number>(),
+    pendingApprovalOptions: new Map<string, RememberOption[]>(),
     runCounter: 0,
     sessionCounter: 0,
     messageCounter: 0,
@@ -229,6 +232,11 @@ export function createTauriMockCore(config: TauriMockCoreConfig): TauriMockCore 
           ctx,
           args.input as (SaveSecurityPolicyInput & Record<string, unknown>) | undefined,
         );
+      case "revoke_workspace_trust":
+        return handleRevokeWorkspaceTrust(
+          ctx,
+          args.input as RevokeWorkspaceTrustInput | undefined,
+        );
       case "list_sessions":
         return handleListSessions(ctx);
       case "get_session_detail":
@@ -261,6 +269,11 @@ export function createTauriMockCore(config: TauriMockCoreConfig): TauriMockCore 
         return handleTestProviderModel(ctx, args.input as TestProviderModelInput | undefined);
       case "set_session_workspace":
         return handleSetSessionWorkspace(ctx, args.input as SetSessionWorkspaceInput | undefined);
+      case "set_session_approval_mode":
+        return handleSetSessionApprovalMode(
+          ctx,
+          args.input as SetSessionApprovalModeInput | undefined,
+        );
       case "resolve_approval":
         return handleResolveApproval(ctx, args.input as ResolveApprovalInput | undefined);
       case "send_message":

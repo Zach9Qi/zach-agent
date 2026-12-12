@@ -162,6 +162,7 @@ async fn send_message_streams_ordered_events_and_isolates_thinking_opaque_across
                 session_id: None,
                 content: "你好，第一句".into(),
                 workspace_root: None,
+                approval_mode: None,
             },
             ch1,
         )
@@ -201,6 +202,7 @@ async fn send_message_streams_ordered_events_and_isolates_thinking_opaque_across
                 session_id: Some(ack1.session_id.clone()),
                 content: "继续第二句".into(),
                 workspace_root: None,
+                approval_mode: None,
             },
             ch2,
         )
@@ -267,6 +269,7 @@ async fn send_message_allows_immediate_continuation_on_finish_and_supports_beare
                 session_id: None,
                 content: "第一句".into(),
                 workspace_root: None,
+                approval_mode: None,
             },
             ch1,
         )
@@ -297,6 +300,7 @@ async fn send_message_allows_immediate_continuation_on_finish_and_supports_beare
                 session_id: Some(ack1.session_id.clone()),
                 content: "继续第二句".into(),
                 workspace_root: None,
+                approval_mode: None,
             },
             ch2,
         )
@@ -314,6 +318,7 @@ async fn send_message_allows_immediate_continuation_on_finish_and_supports_beare
                 session_id: Some(ack1.session_id.clone()),
                 content: "立刻第三句".into(),
                 workspace_root: None,
+                approval_mode: None,
             },
             ch3,
         )
@@ -342,6 +347,7 @@ async fn send_message_allows_immediate_continuation_on_finish_and_supports_beare
                 session_id: None,
                 content: "验证 bearer".into(),
                 workspace_root: None,
+                approval_mode: None,
             },
             ch_bearer,
         )
@@ -373,6 +379,7 @@ async fn send_message_synchronously_rejects_blank_missing_key_and_credential_fau
                 session_id: None,
                 content: "   \n ".into(),
                 workspace_root: None,
+                approval_mode: None,
             },
             ch,
         )
@@ -400,6 +407,7 @@ async fn send_message_synchronously_rejects_blank_missing_key_and_credential_fau
                 session_id: None,
                 content: "你好".into(),
                 workspace_root: None,
+                approval_mode: None,
             },
             ch,
         )
@@ -444,6 +452,7 @@ async fn send_message_synchronously_rejects_blank_missing_key_and_credential_fau
                 session_id: None,
                 content: "你好".into(),
                 workspace_root: None,
+                approval_mode: None,
             },
             ch_blank,
         )
@@ -493,6 +502,7 @@ async fn send_message_synchronously_rejects_blank_missing_key_and_credential_fau
                 session_id: None,
                 content: "你好".into(),
                 workspace_root: None,
+                approval_mode: None,
             },
             ch,
         )
@@ -541,6 +551,7 @@ async fn send_message_rejects_missing_session_and_reentry_while_allowing_paralle
                 session_id: Some("nonexistent-session".into()),
                 content: "你好".into(),
                 workspace_root: None,
+                approval_mode: None,
             },
             ch_missing,
         )
@@ -556,6 +567,7 @@ async fn send_message_rejects_missing_session_and_reentry_while_allowing_paralle
                 session_id: None,
                 content: "慢请求".into(),
                 workspace_root: None,
+                approval_mode: None,
             },
             ch_active,
         )
@@ -572,6 +584,7 @@ async fn send_message_rejects_missing_session_and_reentry_while_allowing_paralle
                 session_id: Some(ack_active.session_id.clone()),
                 content: "重入消息".into(),
                 workspace_root: None,
+                approval_mode: None,
             },
             ch_reentry,
         )
@@ -587,6 +600,7 @@ async fn send_message_rejects_missing_session_and_reentry_while_allowing_paralle
                 session_id: None,
                 content: "另一个会话".into(),
                 workspace_root: None,
+                approval_mode: None,
             },
             ch_other,
         )
@@ -648,6 +662,7 @@ async fn provider_401_and_midstream_drop_emit_single_redacted_failed_terminal() 
                 session_id: None,
                 content: "触发 401".into(),
                 workspace_root: None,
+                approval_mode: None,
             },
             ch1,
         )
@@ -691,6 +706,7 @@ async fn provider_401_and_midstream_drop_emit_single_redacted_failed_terminal() 
                 session_id: None,
                 content: "触发断连".into(),
                 workspace_root: None,
+                approval_mode: None,
             },
             ch2,
         )
@@ -754,6 +770,7 @@ async fn max_steps_exceeded_unlocks_before_single_terminal_event() {
                 session_id: None,
                 content: "循环工具调用".into(),
                 workspace_root: None,
+                approval_mode: None,
             },
             ch,
         )

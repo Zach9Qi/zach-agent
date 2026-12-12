@@ -12,7 +12,7 @@ import type {
   SessionSummaryDto,
   TraceStepDto,
 } from "@/types/ipc-chat";
-import type { IpcError, Platform } from "@/types/ipc-common";
+import type { ApprovalMode, IpcError, Platform } from "@/types/ipc-common";
 import type { ApprovalCardItem, ChatMessage, CompactionNotice, TimelineStep } from "@/types/ui-chat";
 
 export const NEW_SESSION_DRAFT_KEY = "__new__";
@@ -33,6 +33,7 @@ export interface RunAcceptedPayload {
   ackSessionId: string;
   runId: string;
   workspaceRoot?: string;
+  approvalMode: ApprovalMode;
   sessionIdForRequest: string | null;
   shouldFocusNewSession: boolean;
   content: string;
@@ -181,6 +182,7 @@ export function upsertAcceptedSessionSummary(
   params: {
     ackSessionId: string;
     content: string;
+    approvalMode: ApprovalMode;
     activeModel?: string | null;
     workspaceRoot?: string;
     now: number;
@@ -193,6 +195,7 @@ export function upsertAcceptedSessionSummary(
         item.id === params.ackSessionId
           ? {
               ...item,
+              approvalMode: params.approvalMode,
               ...(params.workspaceRoot !== undefined
                 ? { workspaceRoot: params.workspaceRoot }
                 : {}),
@@ -206,6 +209,7 @@ export function upsertAcceptedSessionSummary(
   const created: SessionSummaryDto = {
     id: params.ackSessionId,
     title: deriveTitleFromContent(params.content),
+    approvalMode: params.approvalMode,
     ...(params.activeModel ? { model: params.activeModel } : {}),
     ...(params.workspaceRoot !== undefined ? { workspaceRoot: params.workspaceRoot } : {}),
     createdAtMs: params.now,

@@ -32,7 +32,7 @@ describe("useChatStreamRunner 锚点与终态时间对齐", () => {
     let capturedOptions: SendMessageStreamOptions | null = null;
     sendMessageMock.mockImplementation(async (_input: unknown, options: SendMessageStreamOptions) => {
       capturedOptions = options;
-      const ack = { sessionId: "sess-1", runId: "run-1" };
+      const ack = { sessionId: "sess-1", runId: "run-1", approvalMode: "auto_edit" as const };
       options.onAck?.(ack);
       return ack;
     });
@@ -48,6 +48,7 @@ describe("useChatStreamRunner 锚点与终态时间对齐", () => {
         sessions.push({
           id: payload.ackSessionId,
           title: payload.content,
+          approvalMode: payload.approvalMode,
           createdAtMs: 1,
           updatedAtMs: 1,
           isActive: true,

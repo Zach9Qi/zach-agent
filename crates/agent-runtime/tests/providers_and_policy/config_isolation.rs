@@ -3,8 +3,8 @@ use std::sync::Arc;
 use std::sync::atomic::Ordering;
 
 use agent_runtime::{
-    AuthModeDto, BuiltinToolDefaultsDto, BuiltinToolPolicyActionDto, ChatRuntime, IpcErrorCode,
-    ProviderPresetIdDto, SaveSecurityPolicyInput, SetMaxStepsInput, profile_credential_key,
+    ApprovalMode, AuthModeDto, ChatRuntime, IpcErrorCode, ProviderPresetIdDto,
+    SaveSecurityPolicyInput, SetMaxStepsInput, profile_credential_key,
 };
 use serde_json::{Value, json};
 
@@ -176,17 +176,9 @@ async fn with_policy_path_replaces_only_policy_file_without_touching_default_dir
     fs::write(
         paths_tmp.policy_path(),
         json!({
-            "builtinDefaults": {
-                "read": "allow",
-                "write": "deny",
-                "edit": "ask",
-                "grep": "allow",
-                "find": "allow",
-                "exec": "ask",
-                "terminals": "allow"
-            },
-            "customRules": [],
-            "deniedPathPatterns": ["**/.env"]
+            "defaultMode": "read_only",
+            "protectedPaths": ["**/.env"],
+            "workspaceTrust": {}
         })
         .to_string(),
     )
@@ -194,11 +186,8 @@ async fn with_policy_path_replaces_only_policy_file_without_touching_default_dir
 
     let (default_paths_rt, _) = make_runtime(&paths_tmp, "zach-agent-t057-paths-default");
     assert_eq!(
-        default_paths_rt
-            .get_security_policy()
-            .builtin_defaults
-            .write,
-        BuiltinToolPolicyActionDto::Deny
+        default_paths_rt.get_security_policy().default_mode,
+        ApprovalMode::ReadOnly
     );
     let default_policy_before = fs::read_to_string(paths_tmp.policy_path()).unwrap();
 
@@ -210,25 +199,13 @@ async fn with_policy_path_replaces_only_policy_file_without_touching_default_dir
         Some(25)
     );
     assert_eq!(
-        custom_policy_rt
-            .get_security_policy()
-            .builtin_defaults
-            .write,
-        BuiltinToolPolicyActionDto::Allow
+        custom_policy_rt.get_security_policy().default_mode,
+        ApprovalMode::AutoEdit
     );
     custom_policy_rt
         .save_security_policy(SaveSecurityPolicyInput {
-            builtin_defaults: BuiltinToolDefaultsDto {
-                read: BuiltinToolPolicyActionDto::Allow,
-                write: BuiltinToolPolicyActionDto::Allow,
-                edit: BuiltinToolPolicyActionDto::Deny,
-                grep: BuiltinToolPolicyActionDto::Allow,
-                find: BuiltinToolPolicyActionDto::Allow,
-                exec: BuiltinToolPolicyActionDto::Ask,
-                terminals: BuiltinToolPolicyActionDto::Allow,
-            },
-            custom_rules: Vec::new(),
-            denied_path_patterns: vec!["**/.env".into()],
+            default_mode: ApprovalMode::FullAuto,
+            protected_paths: vec!["**/.env".into()],
         })
         .await
         .unwrap();

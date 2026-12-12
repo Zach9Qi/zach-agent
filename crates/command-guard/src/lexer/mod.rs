@@ -6,12 +6,12 @@ mod statements;
 pub(crate) use pipeline::{split_pipeline_segments, tokenize_simple_command};
 pub(crate) use statements::split_statements_and_extract_subs;
 
-use crate::CommandParseIssue;
+use crate::LexParseIssue;
 
 pub(crate) struct StatementSplitResult {
     pub(crate) statements: Vec<String>,
     pub(crate) subcommands: Vec<String>,
-    pub(crate) parse_issues: Vec<CommandParseIssue>,
+    pub(crate) parse_issues: Vec<LexParseIssue>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -24,7 +24,7 @@ pub(crate) enum RedirectionTokenKind {
     NotRedirection,
 }
 
-pub(crate) fn push_unique_issue(issues: &mut Vec<CommandParseIssue>, issue: CommandParseIssue) {
+pub(crate) fn push_unique_issue(issues: &mut Vec<LexParseIssue>, issue: LexParseIssue) {
     if !issues.contains(&issue) {
         issues.push(issue);
     }

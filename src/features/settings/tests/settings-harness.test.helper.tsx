@@ -104,27 +104,9 @@ export const baseStatus: RuntimeStatusDto = {
 };
 
 export const basePolicy: SecurityPolicyDto = {
-  builtinDefaults: {
-    read: "allow",
-    write: "allow",
-    edit: "allow",
-    grep: "allow",
-    find: "allow",
-    exec: "allow",
-    terminals: "allow",
-  },
-  customRules: [
-    {
-      id: "rule-git-status",
-      effect: "allow",
-      toolName: "exec",
-      workspaceBoundary: "any",
-      commandPattern: "git status*",
-      reason: "允许只读 git status",
-    },
-  ],
-  deniedPathPatterns: ["**/.env", "**/.env.*", "**/*.pem"],
-  defaultDeniedPathPatterns: [
+  defaultMode: "auto_edit",
+  protectedPaths: ["**/.env", "**/.env.*", "**/*.pem"],
+  defaultProtectedPaths: [
     "**/.env",
     "**/.env.*",
     "**/secrets/**",
@@ -135,7 +117,7 @@ export const basePolicy: SecurityPolicyDto = {
     "**/*.pfx",
     "**/.git/credentials",
   ],
-  enableHighRiskCommandBaseline: true,
+  workspaceTrust: {},
 };
 
 export const baseTerminalShells: TerminalShellsDto = {

@@ -450,6 +450,7 @@ fn session_projection_compaction_only_cost_summary_and_unpriced_compactions() {
         title: "仅压缩计费投影".into(),
         model: Some("claude-sonnet-4-5".into()),
         workspace_root: None,
+        approval_mode: agent_core::ApprovalMode::default(),
         created_at_ms: 1_000,
         updated_at_ms: 2_000,
     };

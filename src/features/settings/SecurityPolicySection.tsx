@@ -1,42 +1,23 @@
-import { ChevronRight, Pencil, Plus, Shield, Trash2 } from "lucide-react";
-import { useEffect, useId, useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 
-import { cn } from "@/lib/cn";
 import { matchesQuery, tokenizeQuery } from "@/lib/search-query";
 import { Button } from "@/lib/ui/button";
-import { Collapse } from "@/lib/ui/collapse";
 import { SegmentedControl } from "@/lib/ui/segmented-control";
-import { BuiltinToolIcon } from "@/shared/builtin-tool-icon";
-import { formatBuiltinToolLabel } from "@/shared/builtin-tools";
-import { SettingsGroup, SettingsRow } from "@/shared/settings-group";
 import { normalizeIpcError } from "@/services/chat";
-import type { IpcError } from "@/types/ipc-common";
+import { SettingsGroup, SettingsRow } from "@/shared/settings-group";
+import type { ApprovalMode, IpcError } from "@/types/ipc-common";
 import type {
-  BuiltinToolDefaultsDto,
-  BuiltinToolPolicyAction,
-  CustomPolicyRuleDto,
+  RevokeWorkspaceTrustInput,
   SaveSecurityPolicyInput,
   SecurityPolicyDto,
 } from "@/types/ipc-policy";
 
-import {
-  BOUNDARY_LABELS,
-  BUILTIN_POLICY_OPTIONS,
-  BUILTIN_TOOL_ROWS,
-  createDraftFromRule,
-  createNewRuleDraft,
-  DEFAULT_BUILTIN_DEFAULTS,
-  EFFECT_LABELS,
-  RISK_LABELS,
-  type RuleDraft,
-} from "./security-policy-draft";
+import { APPROVAL_MODE_OPTIONS, DEFAULT_APPROVAL_MODE } from "./security-policy-draft";
 import { SecurityDeniedPathsGroup } from "./SecurityDeniedPathsGroup";
-import { SecurityRuleDialog } from "./SecurityRuleDialog";
 import {
-  SECURITY_BASELINE_KEYWORDS,
-  SECURITY_BUILTIN_KEYWORDS,
-  SECURITY_CUSTOM_RULES_KEYWORDS,
-  SECURITY_DENIED_PATHS_KEYWORDS,
+  SECURITY_MODE_KEYWORDS,
+  SECURITY_PROTECTED_PATHS_KEYWORDS,
+  SECURITY_WORKSPACE_TRUST_KEYWORDS,
 } from "./settings-index";
 
 export interface SecurityPolicySectionProps {
@@ -46,12 +27,7 @@ export interface SecurityPolicySectionProps {
   policyError: IpcError | null;
   searchQuery?: string;
   onSavePolicy: (input: SaveSecurityPolicyInput) => Promise<void>;
-}
-
-function effectToneClass(rule: CustomPolicyRuleDto): string {
-  if (rule.effect === "deny") return "text-danger";
-  if (rule.effect === "ask" && rule.riskLevel === "high") return "text-warning";
-  return "text-fg";
+  onRevokeWorkspaceTrust?: (input: RevokeWorkspaceTrustInput) => Promise<SecurityPolicyDto>;
 }
 
 export function SecurityPolicySection({
@@ -61,17 +37,14 @@ export function SecurityPolicySection({
   policyError,
   searchQuery = "",
   onSavePolicy,
+  onRevokeWorkspaceTrust,
 }: SecurityPolicySectionProps) {
   const [optimisticPolicy, setOptimisticPolicy] = useState<SaveSecurityPolicyInput | null>(null);
-  const [ruleDraftTarget, setRuleDraftTarget] = useState<RuleDraft | null>(null);
-  const [baselineOpen, setBaselineOpen] = useState(false);
-  const [saving, setSaving] = useState(false);
+  const [revokingKey, setRevokingKey] = useState<string | null>(null);
   const [saveError, setSaveError] = useState<IpcError | null>(null);
 
-  const baselineDetailId = useId();
   const mountedRef = useRef(true);
   const flushingRef = useRef(false);
-  const flushPromiseRef = useRef<Promise<void>>(Promise.resolve());
   const pendingNextRef = useRef<SaveSecurityPolicyInput | null>(null);
   const latestDraftRef = useRef<SaveSecurityPolicyInput | null>(null);
   const persistedPolicyRef = useRef<SecurityPolicyDto | null>(policy);
@@ -90,23 +63,20 @@ export function SecurityPolicySection({
   }, []);
 
   const policyReady = isDesktop && policy !== null;
-  const builtinDefaults: BuiltinToolDefaultsDto =
-    optimisticPolicy?.builtinDefaults ?? policy?.builtinDefaults ?? DEFAULT_BUILTIN_DEFAULTS;
-  const customRules = optimisticPolicy?.customRules ?? policy?.customRules ?? [];
-  const deniedPatterns = optimisticPolicy?.deniedPathPatterns ?? policy?.deniedPathPatterns ?? [];
-  const defaultDeniedPatterns = policy?.defaultDeniedPathPatterns ?? [];
+  const defaultMode: ApprovalMode =
+    optimisticPolicy?.defaultMode ?? policy?.defaultMode ?? DEFAULT_APPROVAL_MODE;
+  const protectedPaths = optimisticPolicy?.protectedPaths ?? policy?.protectedPaths ?? [];
+  const defaultProtectedPaths = policy?.defaultProtectedPaths ?? [];
+  const workspaceTrustEntries = Object.entries(policy?.workspaceTrust ?? {});
 
   function snapshotPolicy(): SaveSecurityPolicyInput {
     const source = latestDraftRef.current ?? persistedPolicyRef.current;
     return {
-      builtinDefaults: { ...(source?.builtinDefaults ?? DEFAULT_BUILTIN_DEFAULTS) },
-      customRules: [...(source?.customRules ?? [])],
-      deniedPathPatterns: [...(source?.deniedPathPatterns ?? [])],
+      defaultMode: source?.defaultMode ?? DEFAULT_APPROVAL_MODE,
+      protectedPaths: [...(source?.protectedPaths ?? [])],
     };
   }
 
-  // 自动即时保存队列：快速连续点击时仅保持单条在途请求并按最新快照串行落盘；
-  // 失败且无后续排队改动时自动回滚乐观态至服务端持久化快照。
   function enqueueAutoSave(nextInput: SaveSecurityPolicyInput) {
     if (!policyReady) return;
     latestDraftRef.current = nextInput;
@@ -117,8 +87,7 @@ export function SecurityPolicySection({
     if (flushingRef.current) return;
 
     flushingRef.current = true;
-    setSaving(true);
-    const runFlush = (async () => {
+    void (async () => {
       try {
         while (pendingNextRef.current !== null) {
           const payload = pendingNextRef.current;
@@ -139,154 +108,87 @@ export function SecurityPolicySection({
             if (pendingNextRef.current === null) {
               latestDraftRef.current = null;
               setOptimisticPolicy(null);
-              setRuleDraftTarget((prev) => (prev && prev.editingIndex !== null ? null : prev));
               setSaveError(normalizeIpcError(error));
             }
           }
         }
       } finally {
         flushingRef.current = false;
-        if (mountedRef.current) {
-          setSaving(false);
-        }
       }
     })();
-    flushPromiseRef.current = runFlush;
   }
 
-  function handleBuiltinChange(key: keyof BuiltinToolDefaultsDto, value: BuiltinToolPolicyAction) {
+  function handleDefaultModeChange(nextMode: ApprovalMode) {
     const current = snapshotPolicy();
+    enqueueAutoSave({ ...current, defaultMode: nextMode });
+  }
+
+  function handleAddProtectedPath(pattern: string) {
+    const current = snapshotPolicy();
+    if (current.protectedPaths.includes(pattern)) return;
     enqueueAutoSave({
       ...current,
-      builtinDefaults: {
-        ...current.builtinDefaults,
-        [key]: value,
-      },
+      protectedPaths: [...current.protectedPaths, pattern],
     });
   }
 
-  async function handleApplyRule(nextRule: CustomPolicyRuleDto): Promise<void> {
-    if (!policyReady) return;
-    await flushPromiseRef.current;
-    if (!mountedRef.current) return;
+  function handleRemoveProtectedPath(pattern: string) {
+    const current = snapshotPolicy();
+    enqueueAutoSave({
+      ...current,
+      protectedPaths: current.protectedPaths.filter((item) => item !== pattern),
+    });
+  }
 
-    const editingIndex = ruleDraftTarget?.editingIndex ?? null;
-    const base = snapshotPolicy();
-    const nextList = [...base.customRules];
-    if (editingIndex !== null && editingIndex < nextList.length) {
-      nextList[editingIndex] = nextRule;
-    } else {
-      nextList.push(nextRule);
-    }
-    const payload: SaveSecurityPolicyInput = {
-      ...base,
-      customRules: nextList,
-    };
+  function handleResetProtectedPaths() {
+    if (defaultProtectedPaths.length === 0) return;
+    const current = snapshotPolicy();
+    enqueueAutoSave({
+      ...current,
+      protectedPaths: [...defaultProtectedPaths],
+    });
+  }
 
-    setSaving(true);
+  async function handleRevokeAllWorkspace(workspaceKey: string) {
+    if (!policyReady || !onRevokeWorkspaceTrust || revokingKey !== null) return;
+    setRevokingKey(workspaceKey);
     setSaveError(null);
     try {
-      await onSavePolicyRef.current(payload);
-      if (!mountedRef.current) return;
-      if (persistedPolicyRef.current) {
-        persistedPolicyRef.current = { ...persistedPolicyRef.current, ...payload };
-      }
-      latestDraftRef.current = null;
-      setOptimisticPolicy(null);
-      setRuleDraftTarget(null);
+      await onRevokeWorkspaceTrust({ workspaceKey, target: { kind: "all" } });
     } catch (error) {
-      throw normalizeIpcError(error);
+      if (mountedRef.current) {
+        setSaveError(normalizeIpcError(error));
+      }
     } finally {
       if (mountedRef.current) {
-        setSaving(false);
+        setRevokingKey(null);
       }
     }
-  }
-
-  function handleDeleteRule(index: number) {
-    const current = snapshotPolicy();
-    const nextList = current.customRules.filter((_, idx) => idx !== index);
-    if (ruleDraftTarget && ruleDraftTarget.editingIndex !== null) {
-      if (ruleDraftTarget.editingIndex === index) {
-        setRuleDraftTarget(null);
-      } else if (index < ruleDraftTarget.editingIndex) {
-        setRuleDraftTarget((prev) =>
-          prev && prev.editingIndex !== null
-            ? { ...prev, editingIndex: prev.editingIndex - 1 }
-            : prev,
-        );
-      }
-    }
-    enqueueAutoSave({
-      ...current,
-      customRules: nextList,
-    });
-  }
-
-  function handleAddDeniedPattern(pattern: string) {
-    const current = snapshotPolicy();
-    if (current.deniedPathPatterns.includes(pattern)) return;
-    enqueueAutoSave({
-      ...current,
-      deniedPathPatterns: [...current.deniedPathPatterns, pattern],
-    });
-  }
-
-  function handleRemoveDeniedPattern(pattern: string) {
-    const current = snapshotPolicy();
-    enqueueAutoSave({
-      ...current,
-      deniedPathPatterns: current.deniedPathPatterns.filter((item) => item !== pattern),
-    });
-  }
-
-  function handleResetDeniedPatterns() {
-    if (defaultDeniedPatterns.length === 0) return;
-    const current = snapshotPolicy();
-    enqueueAutoSave({
-      ...current,
-      deniedPathPatterns: [...defaultDeniedPatterns],
-    });
   }
 
   const isSearching = tokenizeQuery(searchQuery).length > 0;
-  const builtinGroupHit = !isSearching || matchesQuery(searchQuery, SECURITY_BUILTIN_KEYWORDS);
-  const matchingBuiltinRows = isSearching
-    ? BUILTIN_TOOL_ROWS.filter((row) =>
-        matchesQuery(searchQuery, row.label, row.toolName),
-      )
-    : BUILTIN_TOOL_ROWS;
-  const showBaselineRow =
+  const modeGroupHit = !isSearching || matchesQuery(searchQuery, SECURITY_MODE_KEYWORDS);
+  const protectedPathsGroupHit =
     !isSearching ||
-    matchesQuery(searchQuery, SECURITY_BASELINE_KEYWORDS) ||
-    matchingBuiltinRows.length === 0;
-  const visibleBuiltinRows =
-    !isSearching || matchingBuiltinRows.length === 0 ? BUILTIN_TOOL_ROWS : matchingBuiltinRows;
-
-  const customRulesGroupHit =
+    matchesQuery(searchQuery, SECURITY_PROTECTED_PATHS_KEYWORDS) ||
+    protectedPaths.some((pattern) => matchesQuery(searchQuery, pattern));
+  const workspaceTrustGroupHit =
     !isSearching ||
-    matchesQuery(searchQuery, SECURITY_CUSTOM_RULES_KEYWORDS) ||
-    customRules.some((rule) =>
+    matchesQuery(searchQuery, SECURITY_WORKSPACE_TRUST_KEYWORDS) ||
+    workspaceTrustEntries.some(([wsKey, entry]) =>
       matchesQuery(
         searchQuery,
-        rule.id,
-        rule.effect,
-        rule.toolName,
-        rule.pathPattern,
-        rule.commandPattern,
-        rule.reason,
+        wsKey,
+        ...entry.allowedTools,
+        ...entry.extraDirs.map((dir) => dir.canonicalDir),
+        ...entry.commandPrefixes.map((rule) => `${rule.shell} ${rule.prefix.join(" ")}`),
       ),
     );
 
-  const deniedPathsGroupHit =
-    !isSearching ||
-    matchesQuery(searchQuery, SECURITY_DENIED_PATHS_KEYWORDS) ||
-    deniedPatterns.some((pattern) => matchesQuery(searchQuery, pattern));
-
   return (
     <div className="space-y-6">
-      {builtinGroupHit && (
-        <SettingsGroup title="工具权限">
+      {modeGroupHit && (
+        <SettingsGroup title="默认权限模式">
           {!isDesktop && (
             <div className="px-4 py-3 text-ui text-fg-secondary" role="status">
               桌面应用中可用
@@ -297,155 +199,65 @@ export function SecurityPolicySection({
               正在读取权限配置
             </div>
           )}
-
-          {visibleBuiltinRows.map((row) => (
-            <SettingsRow
-              key={row.key}
-              kind="action"
-              label={row.label}
-              icon={<BuiltinToolIcon toolName={row.toolName} />}
-              control={() => (
-                <SegmentedControl
-                  aria-label={row.label}
-                  value={builtinDefaults[row.key]}
-                  options={BUILTIN_POLICY_OPTIONS}
-                  disabled={!policyReady}
-                  onValueChange={(value) => handleBuiltinChange(row.key, value)}
-                />
-              )}
-            />
-          ))}
-
-          {showBaselineRow && (
-            <div>
-              <button
-                type="button"
-                aria-expanded={baselineOpen}
-                aria-controls={baselineDetailId}
-                onClick={() => setBaselineOpen((prev) => !prev)}
-                className="flex min-h-11 w-full items-center justify-between gap-3 px-4 py-2.5 text-left transition-colors duration-140 ease-apple last:rounded-b-md hover:bg-fill-hover focus-visible:ring-2 focus-visible:ring-accent focus-visible:outline-none"
-              >
-                <span className="flex min-w-0 items-center gap-2.5">
-                  <Shield
-                    size={16}
-                    strokeWidth={1.6}
-                    aria-hidden
-                    className="shrink-0 text-fg-secondary"
-                  />
-                  <span className="truncate text-ui text-fg">高危终端命令拦截</span>
-                </span>
-                <span className="inline-flex shrink-0 items-center gap-1.5 text-meta text-fg-secondary">
-                  <span>始终开启</span>
-                  <ChevronRight
-                    size={14}
-                    strokeWidth={1.6}
-                    aria-hidden
-                    className={cn(
-                      "transition-transform duration-180 ease-apple",
-                      baselineOpen && "rotate-90",
-                    )}
-                  />
-                </span>
-              </button>
-              <Collapse open={baselineOpen} id={baselineDetailId}>
-                <div className="px-4 pb-3 pl-[42px] text-meta text-fg-secondary">
-                  自动拦截根目录递归删除、磁盘格式化、远程脚本管道执行、提权与编码混淆命令。
-                </div>
-              </Collapse>
-            </div>
-          )}
+          <SettingsRow
+            kind="action"
+            label="新会话默认权限模式"
+            control={() => (
+              <SegmentedControl
+                aria-label="新会话默认权限模式"
+                value={defaultMode}
+                options={APPROVAL_MODE_OPTIONS}
+                disabled={!policyReady}
+                onValueChange={handleDefaultModeChange}
+              />
+            )}
+          />
         </SettingsGroup>
       )}
 
-      {customRulesGroupHit && (
-        <SettingsGroup
-          title="自定义规则"
-          action={
-            <Button
-              variant="plain"
-              size="sm"
-              className="px-2"
-              disabled={!policyReady || saving}
-              onClick={() => setRuleDraftTarget(createNewRuleDraft(customRules))}
-            >
-              <Plus size={13} strokeWidth={1.6} aria-hidden />
-              <span>添加规则</span>
-            </Button>
-          }
-        >
-          {customRules.length === 0 ? (
-            <div className="px-4 py-3 text-ui text-fg-secondary">暂无自定义规则</div>
-          ) : (
-            customRules.map((rule, index) => {
-              const effectBadge =
-                rule.effect === "ask" && rule.riskLevel
-                  ? `${EFFECT_LABELS[rule.effect]} · ${RISK_LABELS[rule.riskLevel]}`
-                  : EFFECT_LABELS[rule.effect];
-              const matchers = [rule.pathPattern, rule.commandPattern].filter(Boolean).join(" · ");
-
-              return (
-                <div
-                  key={`${rule.id}-${index}`}
-                  data-settings-row
-                  className="flex min-h-11 items-center justify-between gap-4 px-4 py-2.5"
-                >
-                  <div className="min-w-0 flex-1 space-y-0.5">
-                    <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5">
-                      <span className={cn("text-meta font-medium", effectToneClass(rule))}>
-                        {effectBadge}
-                      </span>
-                      <span className="text-ui font-medium break-words text-fg">{rule.id}</span>
-                      <span className="text-meta text-fg-secondary">
-                        {formatBuiltinToolLabel(rule.toolName)} ·{" "}
-                        {BOUNDARY_LABELS[rule.workspaceBoundary]}
-                      </span>
-                    </div>
-                    {(matchers || rule.reason) && (
-                      <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-meta text-fg-secondary">
-                        {matchers && <span className="font-mono break-all text-fg">{matchers}</span>}
-                        {rule.reason && <span className="break-words">{rule.reason}</span>}
-                      </div>
-                    )}
-                  </div>
-                  <div className="flex shrink-0 items-center gap-1">
-                    <Button
-                      variant="plain"
-                      size="icon-md"
-                      aria-label={`编辑规则 ${rule.id}`}
-                      title="编辑规则"
-                      disabled={!policyReady || saving}
-                      onClick={() => setRuleDraftTarget(createDraftFromRule(rule, index))}
-                    >
-                      <Pencil size={14} strokeWidth={1.6} aria-hidden />
-                    </Button>
-                    <Button
-                      variant="plain"
-                      size="icon-md"
-                      aria-label={`删除规则 ${rule.id}`}
-                      title="删除规则"
-                      className="text-fg-secondary hover:text-danger"
-                      disabled={!policyReady || saving}
-                      onClick={() => handleDeleteRule(index)}
-                    >
-                      <Trash2 size={14} strokeWidth={1.6} aria-hidden />
-                    </Button>
-                  </div>
-                </div>
-              );
-            })
-          )}
-        </SettingsGroup>
-      )}
-
-      {deniedPathsGroupHit && (
+      {protectedPathsGroupHit && (
         <SecurityDeniedPathsGroup
-          patterns={deniedPatterns}
-          defaultPatterns={defaultDeniedPatterns}
+          patterns={protectedPaths}
+          defaultPatterns={defaultProtectedPaths}
           disabled={!policyReady}
-          onAddPattern={handleAddDeniedPattern}
-          onRemovePattern={handleRemoveDeniedPattern}
-          onResetPatterns={handleResetDeniedPatterns}
+          onAddPattern={handleAddProtectedPath}
+          onRemovePattern={handleRemoveProtectedPath}
+          onResetPatterns={handleResetProtectedPaths}
         />
+      )}
+
+      {workspaceTrustGroupHit && (
+        <SettingsGroup title="工作区持久信任">
+          {workspaceTrustEntries.length === 0 ? (
+            <div className="px-4 py-3 text-ui text-fg-secondary">暂无工作区持久信任</div>
+          ) : (
+            workspaceTrustEntries.map(([workspaceKey, entry]) => (
+              <div
+                key={workspaceKey}
+                data-settings-row
+                className="flex min-h-11 items-center justify-between gap-4 px-4 py-2.5"
+              >
+                <div className="min-w-0 flex-1 space-y-0.5">
+                  <div className="truncate font-mono text-ui text-fg">{workspaceKey}</div>
+                  <div className="text-meta text-fg-secondary">
+                    命令前缀 {entry.commandPrefixes.length} · 额外目录 {entry.extraDirs.length} ·
+                    外部工具 {entry.allowedTools.length}
+                  </div>
+                </div>
+                {onRevokeWorkspaceTrust && (
+                  <Button
+                    variant="plain"
+                    size="sm"
+                    disabled={!policyReady || revokingKey !== null}
+                    onClick={() => void handleRevokeAllWorkspace(workspaceKey)}
+                  >
+                    清空
+                  </Button>
+                )}
+              </div>
+            ))
+          )}
+        </SettingsGroup>
       )}
 
       {isDesktop && policyError && policy === null && (
@@ -458,20 +270,6 @@ export function SecurityPolicySection({
         <div role="alert" className="rounded-sm bg-danger-soft px-3 py-2 text-ui text-danger">
           {saveError.message}
         </div>
-      )}
-
-      {ruleDraftTarget && (
-        <SecurityRuleDialog
-          key={
-            ruleDraftTarget.editingIndex === null
-              ? `new:${ruleDraftTarget.id}`
-              : `edit:${ruleDraftTarget.id}`
-          }
-          initialDraft={ruleDraftTarget}
-          saving={saving}
-          onClose={() => setRuleDraftTarget(null)}
-          onApply={handleApplyRule}
-        />
       )}
     </div>
   );

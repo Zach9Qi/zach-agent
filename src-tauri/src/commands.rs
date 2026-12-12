@@ -10,15 +10,16 @@ use agent_runtime::{
     AppInfo, CancelRunAck, CancelRunInput, ChatRuntime, ChatStreamEnvelope, CompactSessionInput,
     CompactSessionResultDto, DeleteProviderProfileInput, DeleteSessionAck, IpcError,
     RefreshProviderModelsInput, RenameSessionInput, ResolveApprovalAck, ResolveApprovalInput,
-    RewindPreviewDto, RewindSessionInput, RewindSessionResultDto, RuntimeStatusDto,
-    SaveProviderProfileInput, SaveSecurityPolicyInput, SecurityPolicyDto, SendMessageInput,
-    SessionDetailDto, SessionIdInput, SessionSummaryDto, SetActiveModelInput,
+    RevokeWorkspaceTrustInput, RewindPreviewDto, RewindSessionInput, RewindSessionResultDto,
+    RuntimeStatusDto, SaveProviderProfileInput, SaveSecurityPolicyInput, SecurityPolicyDto,
+    SendMessageInput, SessionDetailDto, SessionIdInput, SessionSummaryDto, SetActiveModelInput,
     SetCompactionSettingsInput, SetMaxStepsInput, SetModelFavoriteInput, SetReasoningEffortInput,
-    SetSessionWorkspaceInput, SetTerminalShellInput, StartRunAck, StreamSink,
-    SyncProviderModelsInput, SyncProviderModelsResult, TerminalAttachInput, TerminalCloseInput,
-    TerminalCreateInput, TerminalRegistryEventDto, TerminalRegistrySink, TerminalResizeInput,
-    TerminalSessionDto, TerminalShellsDto, TerminalSnapshotDto, TerminalStreamEventDto,
-    TerminalStreamSink, TerminalWriteInput, TestProviderModelInput, TestProviderModelResult,
+    SetSessionApprovalModeInput, SetSessionWorkspaceInput, SetTerminalShellInput, StartRunAck,
+    StreamSink, SyncProviderModelsInput, SyncProviderModelsResult, TerminalAttachInput,
+    TerminalCloseInput, TerminalCreateInput, TerminalRegistryEventDto, TerminalRegistrySink,
+    TerminalResizeInput, TerminalSessionDto, TerminalShellsDto, TerminalSnapshotDto,
+    TerminalStreamEventDto, TerminalStreamSink, TerminalWriteInput, TestProviderModelInput,
+    TestProviderModelResult,
 };
 use tauri::ipc::Channel;
 use tauri::{AppHandle, Manager, Runtime, State};
@@ -279,6 +280,15 @@ pub async fn delete_session(
     state.delete_session(input).await
 }
 
+/// 撤销指定工作区下全部或单条持久信任（命令前缀、工作区外授权目录或外部工具）；若被并发写锁冲突则串行等候。
+#[tauri::command]
+pub async fn revoke_workspace_trust(
+    state: State<'_, ChatRuntime>,
+    input: RevokeWorkspaceTrustInput,
+) -> Result<SecurityPolicyDto, IpcError> {
+    state.revoke_workspace_trust(input).await
+}
+
 /// 绑定、切换或清空指定会话的工作区根目录（不改动 `updatedAtMs`）；运行中返回 `RUN_ALREADY_ACTIVE`，路径无效返回 `INVALID_WORKSPACE`。
 #[tauri::command]
 pub async fn set_session_workspace(
@@ -288,13 +298,22 @@ pub async fn set_session_workspace(
     state.set_session_workspace(input).await
 }
 
-/// 提交人工审批裁决并恢复指定运行中挂起的工具调用；过期 `runId` 或已处理返回 `{ resolved: false }`，高风险越权 `always` 返回 `INVALID_INPUT`。
+/// 切换指定会话的审批模式（`read_only` / `auto_edit` / `full_auto`）；活跃运行返回 `RUN_ALREADY_ACTIVE`。
 #[tauri::command]
-pub fn resolve_approval(
+pub async fn set_session_approval_mode(
+    state: State<'_, ChatRuntime>,
+    input: SetSessionApprovalModeInput,
+) -> Result<SessionSummaryDto, IpcError> {
+    state.set_session_approval_mode(input).await
+}
+
+/// 提交人工审批裁决并恢复指定运行中挂起的工具调用；过期 `runId` 或已处理返回 `{ resolved: false }`，伪造 `optionId` 或非法记住载荷返回 `INVALID_INPUT`。
+#[tauri::command]
+pub async fn resolve_approval(
     state: State<'_, ChatRuntime>,
     input: ResolveApprovalInput,
 ) -> Result<ResolveApprovalAck, IpcError> {
-    state.resolve_approval(input)
+    state.resolve_approval(input).await
 }
 
 /// 预览回退到指定用户消息的影响清单（受影响文件、后续轮数、是否运行过终端命令及预检阻断原因）；活跃会话返回 `RUN_ALREADY_ACTIVE`。

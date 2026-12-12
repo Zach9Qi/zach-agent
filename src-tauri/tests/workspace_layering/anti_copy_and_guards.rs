@@ -45,19 +45,21 @@ let q = '\"'; pub fn has_unquoted_redirection_or_wildcard_for() {}
 /* 块注释 */ fn has_unquoted_redirection_or_wildcard_custom() {}
 #[cfg(test)]
 use approval_policy::PolicyConfig;
-pub(crate) fn classify_safe_command_prefix() {}
+pub(crate) fn extract_safe_command_prefix() {}
+fn inspect_command_high_risk_baseline_copy() {}
 ";
     assert_eq!(
         find_fn_defs_matching(bad_cmd, is_forbidden_command_lexer_fn),
         vec![
             (1, "has_unquoted_redirection_or_wildcard_for".to_owned()),
             (2, "has_unquoted_redirection_or_wildcard_custom".to_owned()),
-            (5, "classify_safe_command_prefix".to_owned()),
+            (5, "extract_safe_command_prefix".to_owned()),
+            (6, "inspect_command_high_risk_baseline_copy".to_owned()),
         ]
     );
     assert!(
         find_fn_defs_matching(
-            "let note = r#\"fn has_unquoted_redirection_or_wildcard() {}\"#;\npub use command_guard::classify_safe_command_prefix;\n#[cfg(test)]\nmod t { fn has_unquoted_redirection_or_wildcard() {} }\n",
+            "let note = r#\"fn has_unquoted_redirection_or_wildcard() {}\"#;\npub use command_guard::extract_safe_command_prefix;\n#[cfg(test)]\nmod t { fn has_unquoted_redirection_or_wildcard() {} }\n",
             is_forbidden_command_lexer_fn
         )
         .is_empty()

@@ -41,6 +41,7 @@ async fn first_run_status_returns_platform_defaults_and_unconfigured_key() {
                 session_id: None,
                 content: "未配置任何服务商时发送".into(),
                 workspace_root: None,
+                approval_mode: None,
             },
             ch,
         )

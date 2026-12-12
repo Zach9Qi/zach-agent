@@ -21,6 +21,7 @@ const BASE_SESSION: SessionSummaryDto = {
   id: "sess-1",
   title: "长会话",
   model: "claude-sonnet-4-5",
+  approvalMode: "auto_edit",
   createdAtMs: 1_700_000_000_000,
   updatedAtMs: 1_700_000_005_000,
   isActive: false,

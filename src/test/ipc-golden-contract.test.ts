@@ -17,6 +17,7 @@ import {
   renameSession,
   resolveApproval,
   rewindSession,
+  setSessionApprovalMode,
   setSessionWorkspace,
 } from "@/services/chat";
 import { isIpcError } from "@/services/ipc-error";
@@ -26,6 +27,7 @@ import {
   getSecurityPolicy,
   getTerminalShells,
   refreshProviderModels,
+  revokeWorkspaceTrust,
   saveProviderProfile,
   saveSecurityPolicy,
   setActiveModel,
@@ -64,11 +66,16 @@ import type {
   SessionDetailDto,
   SessionIdInput,
   SessionSummaryDto,
+  SetSessionApprovalModeInput,
   SetSessionWorkspaceInput,
   TraceStepDto,
   TraceToolCallDto,
 } from "@/types/ipc-chat";
-import type { SaveSecurityPolicyInput, SecurityPolicyDto } from "@/types/ipc-policy";
+import type {
+  RevokeWorkspaceTrustInput,
+  SaveSecurityPolicyInput,
+  SecurityPolicyDto,
+} from "@/types/ipc-policy";
 import type {
   SetTerminalShellInput,
   TerminalAttachInput,
@@ -171,7 +178,7 @@ describe("双端黄金 DTO 契约对齐（共享 src/test/fixtures/session-ipc-g
     const ack: DeleteSessionAck = await deleteSession(sidInput);
     expect(ack).toEqual(GOLDEN.deleteSessionAck);
 
-    const summaryWithCost: SessionSummaryDto = GOLDEN.sessionSummaryWithCost;
+    const summaryWithCost = GOLDEN.sessionSummaryWithCost as SessionSummaryDto;
     expect(summaryWithCost.costMicroUsd).toBe(1250);
     const detailWithCost = GOLDEN.sessionDetailWithCost as unknown as SessionDetailDto;
     const costSummary: SessionCostSummaryDto | undefined = detailWithCost.costSummary;
@@ -402,7 +409,15 @@ describe("双端黄金 DTO 契约对齐（共享 src/test/fixtures/session-ipc-g
       setSessionWorkspace({ sessionId: "s1", workspaceRoot: "/repo" }),
     ).rejects.toMatchObject({ code: "INTERNAL_ERROR" });
     await expect(
-      resolveApproval({ sessionId: "s1", runId: "r1", toolUseId: "tu-1", decision: "once" }),
+      setSessionApprovalMode({ sessionId: "s1", approvalMode: "read_only" }),
+    ).rejects.toMatchObject({ code: "INTERNAL_ERROR" });
+    await expect(
+      resolveApproval({
+        sessionId: "s1",
+        runId: "r1",
+        toolUseId: "tu-1",
+        decision: { kind: "approve_once" },
+      }),
     ).rejects.toMatchObject({ code: "INTERNAL_ERROR" });
 
     const invoke = vi.fn(async (cmd: string, args?: Record<string, unknown>) => {
@@ -410,8 +425,14 @@ describe("双端黄金 DTO 契约对齐（共享 src/test/fixtures/session-ipc-g
         case "set_session_workspace":
           expect(args).toEqual({ input: GOLDEN.setSessionWorkspaceInput });
           return GOLDEN.sessionSummaryWithWorkspace;
+        case "set_session_approval_mode":
+          expect(args).toEqual({ input: GOLDEN.setSessionApprovalModeInput });
+          return { ...GOLDEN.sessionSummary, approvalMode: "read_only" };
         case "resolve_approval":
-          expect(args).toEqual({ input: GOLDEN.resolveApprovalInput });
+          expect(
+            args?.input === GOLDEN.resolveApprovalInput ||
+              JSON.stringify(args?.input) === JSON.stringify(GOLDEN.resolveApprovalRememberInput),
+          ).toBe(true);
           return GOLDEN.resolveApprovalAck;
         default:
           throw new Error(`未预期命令: ${cmd}`);
@@ -431,10 +452,19 @@ describe("双端黄金 DTO 契约对齐（共享 src/test/fixtures/session-ipc-g
     const updated: SessionSummaryDto = await setSessionWorkspace(wsInput);
     expect(updated).toEqual(GOLDEN.sessionSummaryWithWorkspace);
     expect(updated.workspaceRoot).toBe("/repo/zach-agent");
+    expect(updated.approvalMode).toBe("auto_edit");
+
+    const modeUpdated = await setSessionApprovalMode(
+      GOLDEN.setSessionApprovalModeInput as SetSessionApprovalModeInput,
+    );
+    expect(modeUpdated.approvalMode).toBe("read_only");
 
     const approveInput: ResolveApprovalInput = GOLDEN.resolveApprovalInput as ResolveApprovalInput;
     const ack: ResolveApprovalAck = await resolveApproval(approveInput);
     expect(ack).toEqual(GOLDEN.resolveApprovalAck);
+    expect(
+      await resolveApproval(GOLDEN.resolveApprovalRememberInput as ResolveApprovalInput),
+    ).toEqual(GOLDEN.resolveApprovalAck);
 
     expect(isIpcError(GOLDEN.invalidWorkspaceError)).toBe(true);
     expect(GOLDEN.invalidWorkspaceError.code).toBe("INVALID_WORKSPACE");
@@ -501,6 +531,9 @@ describe("双端黄金 DTO 契约对齐（共享 src/test/fixtures/session-ipc-g
     await expect(saveSecurityPolicy(savePolicySample)).rejects.toMatchObject({
       code: "INTERNAL_ERROR",
     });
+    await expect(
+      revokeWorkspaceTrust(GOLDEN.revokeWorkspaceTrustInput as RevokeWorkspaceTrustInput),
+    ).rejects.toMatchObject({ code: "INTERNAL_ERROR" });
 
     const invoke = vi.fn(async (cmd: string, args?: Record<string, unknown>) => {
       switch (cmd) {
@@ -548,6 +581,9 @@ describe("双端黄金 DTO 契约对齐（共享 src/test/fixtures/session-ipc-g
           return GOLDEN.securityPolicy;
         case "save_security_policy":
           expect(args).toEqual({ input: GOLDEN.saveSecurityPolicyInput });
+          return GOLDEN.securityPolicy;
+        case "revoke_workspace_trust":
+          expect(args).toEqual({ input: GOLDEN.revokeWorkspaceTrustInput });
           return GOLDEN.securityPolicy;
         default:
           throw new Error(`未预期命令: ${cmd}`);
@@ -624,10 +660,13 @@ describe("双端黄金 DTO 契约对齐（共享 src/test/fixtures/session-ipc-g
 
     const policy: SecurityPolicyDto = await getSecurityPolicy();
     expect(policy).toEqual(GOLDEN.securityPolicy);
-    expect(policy.enableHighRiskCommandBaseline).toBe(true);
-    expect(policy.defaultDeniedPathPatterns).toHaveLength(9);
-    expect("enableHighRiskCommandBaseline" in GOLDEN.saveSecurityPolicyInput).toBe(false);
+    expect(policy.defaultMode).toBe("auto_edit");
+    expect(policy.defaultProtectedPaths).toHaveLength(9);
+    expect("workspaceTrust" in GOLDEN.saveSecurityPolicyInput).toBe(false);
     expect(await saveSecurityPolicy(savePolicySample)).toEqual(GOLDEN.securityPolicy);
+    expect(
+      await revokeWorkspaceTrust(GOLDEN.revokeWorkspaceTrustInput as RevokeWorkspaceTrustInput),
+    ).toEqual(GOLDEN.securityPolicy);
   });
 
   it("受控终端 shell 查询与设置 DTO 及预览守卫与 ADR-0022 黄金样本逐字段对齐", async () => {
@@ -1000,11 +1039,8 @@ interface RustEnumMapping {
 const DUAL_ENUM_MAPPINGS: readonly RustEnumMapping[] = [
   { rustEnum: "PlatformDto", tsType: "Platform" },
   { rustEnum: "IpcErrorCode", tsType: "IpcErrorCode" },
-  { rustEnum: "ApprovalRiskLevelDto", tsType: "ApprovalRiskLevel" },
-  { rustEnum: "ApprovalDecisionDto", tsType: "ApprovalDecision" },
-  { rustEnum: "BuiltinToolPolicyActionDto", tsType: "BuiltinToolPolicyAction" },
-  { rustEnum: "PolicyEffectKindDto", tsType: "PolicyEffectKind" },
-  { rustEnum: "WorkspaceBoundaryDto", tsType: "WorkspaceBoundary" },
+  { rustEnum: "ApprovalDecisionDto", tsType: "ApprovalDecision", tagField: "kind" },
+  { rustEnum: "RevokeTrustTargetDto", tsType: "RevokeTrustTarget", tagField: "kind" },
   { rustEnum: "ProtocolKindDto", tsType: "ProtocolKind" },
   { rustEnum: "ProviderPresetIdDto", tsType: "ProviderPresetId" },
   { rustEnum: "MetadataSourceDto", tsType: "MetadataSource" },
@@ -1609,11 +1645,13 @@ const DUAL_STRUCT_MAPPINGS: readonly RustStructMapping[] = [
   { rustStruct: "ModelPricingDto", tsType: "ModelPricingDto", kind: "dto" },
   { rustStruct: "ModelOverrideDto", tsType: "ModelOverrideDto", kind: "dto" },
   { rustStruct: "ResolvedModelMetaDto", tsType: "ResolvedModelMetaDto", kind: "dto" },
-  // policy.rs (4)
-  { rustStruct: "BuiltinToolDefaultsDto", tsType: "BuiltinToolDefaultsDto", kind: "dto" },
-  { rustStruct: "CustomPolicyRuleDto", tsType: "CustomPolicyRuleDto", kind: "dto" },
+  // policy.rs (6)
+  { rustStruct: "CommandPrefixRuleDto", tsType: "CommandPrefixRuleDto", kind: "dto" },
+  { rustStruct: "WorkspaceExtraDirDto", tsType: "WorkspaceExtraDirDto", kind: "dto" },
+  { rustStruct: "WorkspaceTrustEntryDto", tsType: "WorkspaceTrustEntryDto", kind: "dto" },
   { rustStruct: "SecurityPolicyDto", tsType: "SecurityPolicyDto", kind: "dto" },
   { rustStruct: "SaveSecurityPolicyInput", tsType: "SaveSecurityPolicyInput", kind: "input" },
+  { rustStruct: "RevokeWorkspaceTrustInput", tsType: "RevokeWorkspaceTrustInput", kind: "input" },
   // provider.rs (17)
   { rustStruct: "ProviderPresetDto", tsType: "ProviderPresetDto", kind: "dto" },
   { rustStruct: "CustomConnectionDto", tsType: "CustomConnectionDto", kind: "dto" },
@@ -1652,7 +1690,7 @@ const DUAL_STRUCT_MAPPINGS: readonly RustStructMapping[] = [
   { rustStruct: "ContextStatusDto", tsType: "ContextStatusDto", kind: "dto" },
   { rustStruct: "CompactSessionInput", tsType: "CompactSessionInput", kind: "input" },
   { rustStruct: "CompactSessionResultDto", tsType: "CompactSessionResultDto", kind: "dto" },
-  // session.rs (20)
+  // session.rs (21)
   { rustStruct: "SendMessageInput", tsType: "SendMessageInput", kind: "input" },
   { rustStruct: "StartRunAck", tsType: "StartRunAck", kind: "dto" },
   { rustStruct: "CancelRunInput", tsType: "CancelRunInput", kind: "input" },
@@ -1660,6 +1698,7 @@ const DUAL_STRUCT_MAPPINGS: readonly RustStructMapping[] = [
   { rustStruct: "SessionIdInput", tsType: "SessionIdInput", kind: "input" },
   { rustStruct: "RenameSessionInput", tsType: "RenameSessionInput", kind: "input" },
   { rustStruct: "SetSessionWorkspaceInput", tsType: "SetSessionWorkspaceInput", kind: "input" },
+  { rustStruct: "SetSessionApprovalModeInput", tsType: "SetSessionApprovalModeInput", kind: "input" },
   { rustStruct: "SessionSummaryDto", tsType: "SessionSummaryDto", kind: "dto" },
   { rustStruct: "SessionCostSummaryDto", tsType: "SessionCostSummaryDto", kind: "dto" },
   { rustStruct: "DeleteSessionAck", tsType: "DeleteSessionAck", kind: "dto" },

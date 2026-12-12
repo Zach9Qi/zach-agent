@@ -2,7 +2,9 @@
 
 use std::collections::HashSet;
 
-use agent_core::{CoreError, SessionRecord, StoredMessage, read_unpoisoned, write_unpoisoned};
+use agent_core::{
+    ApprovalMode, CoreError, SessionRecord, StoredMessage, read_unpoisoned, write_unpoisoned,
+};
 
 use super::{InMemoryStorage, validate_non_empty_id, validate_optional_workspace_root};
 
@@ -148,6 +150,20 @@ impl InMemoryStorage {
             return Ok(None);
         };
         record.workspace_root = workspace_root.map(str::to_owned);
+        Ok(Some(record.clone()))
+    }
+
+    pub(super) fn update_session_approval_mode_sync(
+        &self,
+        session_id: &str,
+        mode: ApprovalMode,
+    ) -> Result<Option<SessionRecord>, CoreError> {
+        validate_non_empty_id("session_id", session_id)?;
+        let mut guard = write_unpoisoned(&self.inner);
+        let Some(record) = guard.sessions.get_mut(session_id) else {
+            return Ok(None);
+        };
+        record.approval_mode = mode;
         Ok(Some(record.clone()))
     }
 

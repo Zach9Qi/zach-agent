@@ -1,6 +1,6 @@
 ---
-status: accepted
-updated: 2026-12-03
+status: superseded
+updated: 2026-12-12
 ---
 
 # ADR-0009 审批策略引擎规则模型与工作区路径边界安全契约

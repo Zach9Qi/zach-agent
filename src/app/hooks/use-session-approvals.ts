@@ -17,7 +17,10 @@ function clearApprovalError(card: ApprovalCardItem): ApprovalCardItem {
   return next;
 }
 
-export function useSessionApprovals(isDesktop: boolean) {
+export function useSessionApprovals(
+  isDesktop: boolean,
+  onWorkspaceTrustGranted?: () => void,
+) {
   const [approvalsBySession, setApprovalsBySession] = useState<
     Record<string, ApprovalCardItem[]>
   >({});
@@ -41,7 +44,7 @@ export function useSessionApprovals(isDesktop: boolean) {
         toolName: envelope.toolName,
         arguments: envelope.arguments,
         reason: envelope.reason,
-        riskLevel: envelope.riskLevel,
+        rememberOptions: envelope.rememberOptions,
         status: "pending",
       };
       const idx = existing.findIndex(
@@ -159,7 +162,13 @@ export function useSessionApprovals(isDesktop: boolean) {
         decision,
       }).then(
         (ack) => {
-          if (!mountedRef.current || ack.resolved) return;
+          if (!mountedRef.current) return;
+          if (ack.resolved) {
+            if (decision.kind === "approve_and_remember" && decision.scope === "workspace") {
+              onWorkspaceTrustGranted?.();
+            }
+            return;
+          }
           setApprovalsBySession((prev) => {
             const existing = prev[item.sessionId];
             if (!existing) return prev;
@@ -195,7 +204,7 @@ export function useSessionApprovals(isDesktop: boolean) {
         },
       );
     },
-    [isDesktop],
+    [isDesktop, onWorkspaceTrustGranted],
   );
 
   const getSessionApprovals = useCallback(

@@ -1,556 +1,442 @@
-//! 审批策略引擎 `ApprovalPolicyEngine` 与 `agent_core::Hook` 实现。
+//! 无静态规则、无风险等级的 6 步线性审批策略引擎，并实现 `agent_core::Hook::before_tool`。
+//!
+//! 严格按 ADR-0028 第 3 节线性管线求值：
+//! 1. 硬安全基线（非法路径 / 软链逃逸 / `protectedPaths` / 7 类高危命令 / 空语句）-> `Deny`；
+//! 2. 扩展 Hook 汇聚由 `agent_core::evaluate_before_tool` 负责；
+//! 3. `read_only` 模式门禁（先于路径越界检查）-> 非 `ReadOnly` 能力直接 `Deny`；
+//! 4. 工作区路径边界与 R/W 分离（含只读根与外目录信任）-> 越界未信任则返回 `RequireApproval`（附可记住外部目录选项）；
+//! 5. 信任记忆命中（保守只读命令白名单 + `TrustLookup`）；
+//! 6. 模式 × 能力最终裁决矩阵。
 
-use std::collections::HashSet;
+use std::fmt;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 use agent_core::{
-    BoxFuture, CoreError, Hook, RiskLevel, ToolCallContext, ToolHookDecision, ToolPolicyMetadata,
+    ApprovalMode, ApprovalPrompt, BeforeToolCall, BoxFuture, CoreError, Hook, PathAccessKind,
+    RememberOption, RememberPayload, ShellKind, ToolCapability, ToolHookDecision,
 };
-use command_guard::{CommandAnalysis, CommandAnalyzer};
-use serde_json::Value;
+use command_guard::{
+    ShellSyntax, extract_safe_command_prefix, inspect_command_high_risk_baseline,
+    is_builtin_read_only_command,
+};
 use workspace_sandbox::{
-    PathCheckOutcome, PathViolation, WorkspacePathValidator, apply_denied_path_patterns,
-    find_denied_path_pattern,
+    PathCheckOutcome, PathViolation, WorkspacePathValidator, canonicalize_workspace_root,
+    extract_external_directory_target, find_denied_path_pattern, is_forbidden_remember_directory,
+    is_path_within_directory, paths_equivalent, validate_path_without_workspace,
 };
 
-use crate::model::{
-    DEFAULT_COMMAND_ARG_KEYS, DEFAULT_PATH_ARG_KEYS, PathArgCheck, PolicyConfig, PolicyEffect,
-    PolicyError, PolicyEvaluation, WorkspaceBoundary,
-};
-use crate::rule_eval::{
-    are_allow_command_rules_disabled, command_pattern_matches, push_unique_id,
-    resolve_final_decision, rule_matches_non_command,
-};
+use crate::model::{PolicyConfig, PolicyError, TrustLookup};
 
-#[derive(Default)]
-struct EvalAccumulator {
-    matched_rule_ids: Vec<String>,
-    deny_reasons: Vec<String>,
-    ask_candidates: Vec<(RiskLevel, String)>,
+#[derive(Debug, Clone)]
+struct ValidatedPath {
+    resolved_path: PathBuf,
+    access: PathAccessKind,
+    inside_workspace: bool,
 }
 
-/// 基于 `allow / ask / deny` 的审批策略引擎。
-///
-/// 实现 `agent_core::Hook::before_tool` 接入 `AgentRuntime`，同时提供同步判定 API
-/// 供 `T-021`（文件沙箱工具）与 `T-022`（受控终端工具）在执行期做纵深防御复核。
-#[derive(Debug, Clone)]
+/// 6 步线性审批策略引擎（不硬编码内置工具名，所有能力与参数均通过 `BeforeToolCall` 获取）。
+#[derive(Clone)]
 pub struct ApprovalPolicyEngine {
-    config: PolicyConfig,
-    path_validator: WorkspacePathValidator,
-    command_analyzer: CommandAnalyzer,
+    path_validator: Option<WorkspacePathValidator>,
+    read_only_allowed_roots: Vec<PathBuf>,
+    protected_paths: Vec<String>,
+    mode: ApprovalMode,
+    shell_kind: Option<ShellKind>,
+    trust: Arc<dyn TrustLookup>,
+}
+
+impl fmt::Debug for ApprovalPolicyEngine {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("ApprovalPolicyEngine")
+            .field(
+                "workspace_root",
+                &self.path_validator.as_ref().map(|v| v.workspace_root()),
+            )
+            .field("mode", &self.mode)
+            .field("shell_kind", &self.shell_kind)
+            .field("protected_paths", &self.protected_paths)
+            .field("read_only_allowed_roots", &self.read_only_allowed_roots)
+            .finish()
+    }
 }
 
 impl ApprovalPolicyEngine {
-    /// 依据配置初始化策略引擎，并立即规范化工作区根目录与额外授权目录。
+    /// 构造并验证策略引擎配置（规范化绑定工作区根目录与只读授权目录）。
     pub fn new(config: PolicyConfig) -> Result<Self, PolicyError> {
-        let path_validator = WorkspacePathValidator::new(
-            &config.workspace_root,
-            config.extra_allowed_roots.clone(),
-        )?;
-        let command_analyzer = CommandAnalyzer::new(config.enable_high_risk_command_baseline);
+        let path_validator = match config.workspace_root {
+            Some(ref ws) => Some(WorkspacePathValidator::new(
+                ws,
+                std::iter::empty::<PathBuf>(),
+            )?),
+            None => None,
+        };
+        let mut read_only_allowed_roots = Vec::with_capacity(config.read_only_allowed_roots.len());
+        for root in config.read_only_allowed_roots {
+            let canonical = canonicalize_workspace_root(&root.to_string_lossy())?;
+            read_only_allowed_roots.push(PathBuf::from(canonical));
+        }
         Ok(Self {
-            config,
             path_validator,
-            command_analyzer,
+            read_only_allowed_roots,
+            protected_paths: config.protected_paths,
+            mode: config.mode,
+            shell_kind: config.shell_kind,
+            trust: config.trust,
         })
     }
 
-    /// 返回生效配置引用。
     #[must_use]
-    pub fn config(&self) -> &PolicyConfig {
-        &self.config
+    pub const fn mode(&self) -> ApprovalMode {
+        self.mode
     }
 
-    /// 返回内部工作区路径边界校验器，供工具层纵深防御复用。
     #[must_use]
-    pub fn path_validator(&self) -> &WorkspacePathValidator {
-        &self.path_validator
+    pub const fn shell_kind(&self) -> Option<ShellKind> {
+        self.shell_kind
     }
 
-    /// 返回内部命令分析器，供终端工具纵深防御复用。
     #[must_use]
-    pub fn command_analyzer(&self) -> &CommandAnalyzer {
-        &self.command_analyzer
+    pub fn workspace_root(&self) -> Option<&Path> {
+        self.path_validator
+            .as_ref()
+            .map(WorkspacePathValidator::workspace_root)
     }
 
-    /// 返回指定工具的声明式策略元数据；未注册时 fail-closed 返回 `ToolPolicyMetadata::default()`。
+    /// 按 ADR-0028 第 3 节 6 步线性求值单次工具调用。
     #[must_use]
-    pub fn tool_metadata(&self, tool_name: &str) -> ToolPolicyMetadata {
-        self.config
-            .tool_metadata
-            .get(tool_name)
-            .cloned()
-            .unwrap_or_default()
-    }
-
-    /// 同步评估单次工具调用，返回裁决结果及完整诊断信息。
-    ///
-    /// 裁决优先级严格遵循 `Deny > Ask > Allow`，多条 `Ask` 取最高 `RiskLevel`，
-    /// 无规则命中时失败安全回退 `RequireApproval { risk_level: default_fallback_risk_level, .. }`。
-    #[must_use]
-    pub fn evaluate(&self, call: &ToolCallContext) -> PolicyEvaluation {
-        let mut acc = EvalAccumulator::default();
-
-        // 1. 路径参数提取与工作区边界校验
-        let path_checks = self.inspect_path_arguments(call);
-        let observed_boundary =
-            summarize_path_checks(&path_checks, &mut acc.deny_reasons, &mut acc.ask_candidates);
-
-        // 2. 命令参数提取、两级复合命令拆解与高危基线检测
-        let command_analysis =
-            self.inspect_command_argument(call, &mut acc.deny_reasons, &mut acc.ask_candidates);
-
-        // 3. 策略规则匹配与合并
-        let all_allowed = if let Some(analysis) = &command_analysis {
-            self.evaluate_rules_for_command_call(
-                call,
-                &path_checks,
-                observed_boundary,
-                analysis,
-                &mut acc,
-            )
-        } else {
-            self.evaluate_rules_for_non_command_call(
-                call,
-                &path_checks,
-                observed_boundary,
-                &mut acc,
-            )
-        };
-
-        // 4. 严格按 deny > ask > allow 收敛最终裁决
-        let decision = resolve_final_decision(
-            &call.tool_name,
-            &acc.deny_reasons,
-            &acc.ask_candidates,
-            all_allowed,
-            self.config.default_fallback_risk_level,
-        );
-
-        PolicyEvaluation {
-            decision,
-            matched_rule_ids: acc.matched_rule_ids,
-            path_checks,
-            command_analysis,
-        }
-    }
-
-    /// 同步评估单次工具调用并仅返回 `ToolHookDecision`。
-    #[must_use]
-    pub fn evaluate_decision(&self, call: &ToolCallContext) -> ToolHookDecision {
-        self.evaluate(call).decision
-    }
-
-    fn inspect_path_arguments(&self, call: &ToolCallContext) -> Vec<PathArgCheck> {
-        let mut checks = Vec::new();
-        let mut checked_keys: HashSet<String> = HashSet::new();
-        let obj = call.arguments.as_object();
-        let meta = self.config.tool_metadata.get(&call.tool_name);
-        let is_declared = meta.is_some_and(|m| m.declared);
-
-        // 1. 声明式元数据路径参数及命令工具附带的可选 cwd 参数
-        if let Some(meta) = meta {
-            for spec in &meta.path_args {
-                if spec.required {
-                    if checked_keys.insert(spec.key.clone()) {
-                        checks.push(self.check_single_path_arg(obj, &spec.key, true));
-                    }
-                } else if has_present_non_null_arg(obj, &spec.key)
-                    && checked_keys.insert(spec.key.clone())
-                {
-                    checks.push(self.check_single_path_arg(obj, &spec.key, false));
-                } else if let Some(default_val) = &spec.default_value
-                    && checked_keys.insert(spec.key.clone())
-                {
-                    let outcome = apply_denied_path_patterns(
-                        self.path_validator.validate(default_val),
-                        &self.config.denied_path_patterns,
-                    );
-                    checks.push(PathArgCheck {
-                        arg_key: spec.key.clone(),
-                        raw_value: None,
-                        outcome,
-                    });
-                }
-            }
-            for cmd_spec in &meta.command_args {
-                if let Some(cwd_key) = &cmd_spec.optional_cwd_key {
-                    self.inspect_optional_cwd_arg(obj, cwd_key, &mut checked_keys, &mut checks);
-                }
-            }
-        }
-
-        // 2. 仅当工具未显式声明策略元数据（declared == false）时，回退默认常见路径键检查（fail-closed 兜底）。
-        if !is_declared
-            && self.config.inspect_default_path_keys
-            && let Some(map) = obj
-        {
-            for &default_key in &DEFAULT_PATH_ARG_KEYS {
-                if checked_keys.contains(default_key) {
-                    continue;
-                }
-                if let Some(val) = map.get(default_key)
-                    && !val.is_null()
-                {
-                    checked_keys.insert(default_key.to_owned());
-                    checks.push(self.check_single_path_arg(obj, default_key, false));
-                }
-            }
-        }
-
-        checks
-    }
-
-    fn inspect_optional_cwd_arg(
-        &self,
-        obj: Option<&serde_json::Map<String, Value>>,
-        cwd_key: &str,
-        checked_keys: &mut HashSet<String>,
-        checks: &mut Vec<PathArgCheck>,
-    ) {
-        if has_present_non_null_arg(obj, cwd_key) {
-            if checked_keys.insert(cwd_key.to_owned()) {
-                checks.push(self.check_single_path_arg(obj, cwd_key, false));
-            }
-            return;
-        }
-        if !self.config.denied_path_patterns.is_empty() {
-            let root_str = self
-                .path_validator
-                .workspace_root()
-                .to_string_lossy()
-                .into_owned();
-            if let Some(pattern) = find_denied_path_pattern(
-                &self.config.denied_path_patterns,
-                true,
-                Some(""),
-                &root_str,
-            ) && checked_keys.insert(cwd_key.to_owned())
-            {
-                checks.push(PathArgCheck {
-                    arg_key: cwd_key.to_owned(),
-                    raw_value: None,
-                    outcome: PathCheckOutcome::Violation(PathViolation::DeniedByPattern {
-                        pattern: pattern.to_owned(),
-                        resolved: root_str,
-                    }),
-                });
-            }
-        }
-    }
-
-    fn check_single_path_arg(
-        &self,
-        obj: Option<&serde_json::Map<String, Value>>,
-        key: &str,
-        required: bool,
-    ) -> PathArgCheck {
-        let Some(map) = obj else {
-            return PathArgCheck {
-                arg_key: key.to_owned(),
-                raw_value: None,
-                outcome: PathCheckOutcome::Violation(PathViolation::MissingOrInvalidType {
-                    detail: format!("工具入参不是 JSON 对象，缺少路径字段 `{key}`"),
-                }),
-            };
-        };
-
-        let Some(val) = map.get(key) else {
-            return PathArgCheck {
-                arg_key: key.to_owned(),
-                raw_value: None,
-                outcome: PathCheckOutcome::Violation(PathViolation::MissingOrInvalidType {
-                    detail: if required {
-                        format!("缺少必需路径字段 `{key}`")
-                    } else {
-                        format!("路径字段 `{key}` 缺失")
-                    },
-                }),
-            };
-        };
-
-        let Some(raw) = val.as_str() else {
-            return PathArgCheck {
-                arg_key: key.to_owned(),
-                raw_value: None,
-                outcome: PathCheckOutcome::Violation(PathViolation::MissingOrInvalidType {
-                    detail: format!("路径字段 `{key}` 必须为字符串"),
-                }),
-            };
-        };
-
-        let outcome = apply_denied_path_patterns(
-            self.path_validator.validate(raw),
-            &self.config.denied_path_patterns,
-        );
-
-        PathArgCheck {
-            arg_key: key.to_owned(),
-            raw_value: Some(raw.to_owned()),
-            outcome,
-        }
-    }
-
-    fn inspect_command_argument(
-        &self,
-        call: &ToolCallContext,
-        deny_reasons: &mut Vec<String>,
-        ask_candidates: &mut Vec<(RiskLevel, String)>,
-    ) -> Option<CommandAnalysis> {
-        let obj = call.arguments.as_object();
-        let meta = self.config.tool_metadata.get(&call.tool_name);
-        let is_declared = meta.is_some_and(|m| m.declared);
-        let mut checked_keys: HashSet<String> = HashSet::new();
-        let mut merged: Option<CommandAnalysis> = None;
-
-        // 1. 声明式元数据命令参数
-        if let Some(meta) = meta {
-            for spec in &meta.command_args {
-                if !checked_keys.insert(spec.key.clone()) {
-                    continue;
-                }
-                let maybe_val = obj.and_then(|m| m.get(&spec.key));
-                if !spec.required && maybe_val.is_none_or(Value::is_null) {
-                    continue;
-                }
-                if let Some(analysis) = self.analyze_single_command_arg(
-                    &spec.key,
-                    maybe_val,
-                    deny_reasons,
-                    ask_candidates,
-                ) {
-                    merge_command_analysis(&mut merged, analysis);
-                }
-            }
-        }
-
-        // 2. 仅当工具未显式声明策略元数据（declared == false）时，继续对未检查的默认命令键执行 fail-closed 兜底。
-        if !is_declared
-            && self.config.inspect_default_command_keys
-            && let Some(map) = obj
-        {
-            for &key_name in &DEFAULT_COMMAND_ARG_KEYS {
-                if checked_keys.contains(key_name) {
-                    continue;
-                }
-                let Some(val) = map.get(key_name).filter(|v| !v.is_null()) else {
-                    continue;
+    pub fn evaluate(&self, call: &BeforeToolCall<'_>) -> ToolHookDecision {
+        // --- 步骤 1：硬安全基线（路径 + protectedPaths + 7 类高危命令 + 空语句） ---
+        let validated_paths = match self.validate_paths_step1(call) {
+            Ok(paths) => paths,
+            Err(deny_reason) => {
+                return ToolHookDecision::Deny {
+                    reason: deny_reason,
                 };
-                checked_keys.insert(key_name.to_owned());
-                if let Some(analysis) = self.analyze_single_command_arg(
-                    key_name,
-                    Some(val),
-                    deny_reasons,
-                    ask_candidates,
-                ) {
-                    merge_command_analysis(&mut merged, analysis);
-                }
             }
-        }
-
-        merged
-    }
-
-    fn analyze_single_command_arg(
-        &self,
-        key_name: &str,
-        maybe_val: Option<&Value>,
-        deny_reasons: &mut Vec<String>,
-        ask_candidates: &mut Vec<(RiskLevel, String)>,
-    ) -> Option<CommandAnalysis> {
-        let Some(val) = maybe_val else {
-            deny_reasons.push(format!("缺少必需命令参数 `{key_name}`"));
-            return None;
         };
 
-        let Some(raw_cmd) = val.as_str() else {
-            deny_reasons.push(format!("命令参数 `{key_name}` 必须为字符串"));
-            return None;
-        };
-
-        if raw_cmd.trim().is_empty() {
-            deny_reasons.push(format!("命令参数 `{key_name}` 不能为空"));
-            return None;
+        if let Some(raw_cmd) = call.command.as_deref()
+            && let Err(deny_reason) = validate_command_step1(raw_cmd)
+        {
+            return ToolHookDecision::Deny {
+                reason: deny_reason,
+            };
         }
 
-        if raw_cmd.contains('\0') {
-            deny_reasons.push(format!("命令参数 `{key_name}` 包含非法空字符 (\\0)"));
-            return None;
+        // --- 步骤 3：read_only 模式硬门禁（先于路径越界检查） ---
+        if self.mode == ApprovalMode::ReadOnly && call.capability != ToolCapability::ReadOnly {
+            return ToolHookDecision::Deny {
+                reason: format!(
+                    "当前处于只读模式（read_only），拒绝执行非只读工具 `{}`",
+                    call.tool_name
+                ),
+            };
         }
 
-        let analysis = self.command_analyzer.analyze(raw_cmd);
+        // --- 步骤 4：工作区路径边界与读写分离 ---
+        let outside_paths: Vec<&ValidatedPath> = validated_paths
+            .iter()
+            .filter(|vp| !self.is_path_allowed_in_step4(vp))
+            .collect();
 
-        for hit in &analysis.high_risk_matches {
-            deny_reasons.push(format!("{}（片段：`{}`）", hit.reason, hit.snippet));
+        if !outside_paths.is_empty() {
+            return ToolHookDecision::RequireApproval(
+                self.build_external_dir_prompt(call, &outside_paths),
+            );
         }
 
-        for issue in &analysis.parse_issues {
-            ask_candidates.push((RiskLevel::High, issue.reason().to_owned()));
+        // --- 步骤 5：信任记忆命中（先保守只读命令白名单，再查 TrustLookup） ---
+        if self.hits_trust_memory_step5(call) {
+            return ToolHookDecision::Allow;
         }
 
-        if analysis.simple_commands.is_empty() && !analysis.has_high_risk() {
-            deny_reasons.push("命令解析后不包含有效可执行语句".to_owned());
-        }
-
-        Some(analysis)
+        // --- 步骤 6：模式 × 能力最终裁决矩阵 ---
+        self.evaluate_mode_matrix_step6(call)
     }
 
-    fn evaluate_rules_for_command_call(
+    fn validate_paths_step1(
         &self,
-        call: &ToolCallContext,
-        path_checks: &[PathArgCheck],
-        observed_boundary: Option<WorkspaceBoundary>,
-        analysis: &CommandAnalysis,
-        acc: &mut EvalAccumulator,
-    ) -> bool {
-        if analysis.simple_commands.is_empty() {
-            return false;
-        }
-
-        let mut all_commands_allowed = true;
-        let allow_command_rules_disabled =
-            are_allow_command_rules_disabled(self.config.command_syntax, &analysis.raw_command);
-
-        for cmd in &analysis.simple_commands {
-            let mut cmd_allowed = false;
-            let mut cmd_matched_any = false;
-
-            for rule in &self.config.rules {
-                if !rule_matches_non_command(rule, call, path_checks, observed_boundary) {
-                    continue;
-                }
-                if let Some(cmd_pat) = &rule.matcher.command_pattern
-                    && !command_pattern_matches(
-                        cmd_pat,
-                        rule.effect,
-                        cmd,
-                        allow_command_rules_disabled,
-                    )
-                {
-                    continue;
-                }
-
-                cmd_matched_any = true;
-                push_unique_id(&mut acc.matched_rule_ids, &rule.id);
-
-                match rule.effect {
-                    PolicyEffect::Deny => acc.deny_reasons.push(rule.reason.clone()),
-                    PolicyEffect::Ask { risk_level } => {
-                        acc.ask_candidates.push((risk_level, rule.reason.clone()));
+        call: &BeforeToolCall<'_>,
+    ) -> Result<Vec<ValidatedPath>, String> {
+        let mut out = Vec::with_capacity(call.paths.len());
+        for arg in &call.paths {
+            match self.path_validator.as_ref() {
+                Some(validator) => match validator.validate(&arg.raw_path) {
+                    PathCheckOutcome::InsideWorkspace {
+                        resolved_path,
+                        relative_path,
+                        ..
+                    } => {
+                        let resolved_str = resolved_path.to_string_lossy().into_owned();
+                        if let Some(pattern) = find_denied_path_pattern(
+                            &self.protected_paths,
+                            true,
+                            Some(&relative_path),
+                            &resolved_str,
+                        ) {
+                            return Err(PathViolation::DeniedByPattern {
+                                pattern: pattern.to_owned(),
+                                resolved: resolved_str,
+                            }
+                            .reason());
+                        }
+                        out.push(ValidatedPath {
+                            resolved_path,
+                            access: arg.access,
+                            inside_workspace: true,
+                        });
                     }
-                    PolicyEffect::Allow => cmd_allowed = true,
-                }
-            }
-
-            if !cmd_matched_any {
-                // 复合命令中任意一段未命中规则时，该段失败安全回退 Ask，严禁随其他 Allow 段偷渡。
-                acc.ask_candidates.push((
-                    self.config.default_fallback_risk_level,
-                    format!("子命令 `{}` 未命中任何放行策略，需人工确认", cmd.raw),
-                ));
-            }
-            if !cmd_allowed {
-                all_commands_allowed = false;
+                    PathCheckOutcome::Violation(PathViolation::OutsideWorkspace { resolved }) => {
+                        if let Some(pattern) =
+                            find_denied_path_pattern(&self.protected_paths, false, None, &resolved)
+                        {
+                            return Err(PathViolation::DeniedByPattern {
+                                pattern: pattern.to_owned(),
+                                resolved,
+                            }
+                            .reason());
+                        }
+                        out.push(ValidatedPath {
+                            resolved_path: PathBuf::from(resolved),
+                            access: arg.access,
+                            inside_workspace: false,
+                        });
+                    }
+                    PathCheckOutcome::Violation(other) => {
+                        return Err(other.reason());
+                    }
+                },
+                None => match validate_path_without_workspace(&arg.raw_path) {
+                    Ok(resolved_path) => {
+                        let resolved_str = resolved_path.to_string_lossy().into_owned();
+                        if let Some(pattern) = find_denied_path_pattern(
+                            &self.protected_paths,
+                            false,
+                            None,
+                            &resolved_str,
+                        ) {
+                            return Err(PathViolation::DeniedByPattern {
+                                pattern: pattern.to_owned(),
+                                resolved: resolved_str,
+                            }
+                            .reason());
+                        }
+                        out.push(ValidatedPath {
+                            resolved_path,
+                            access: arg.access,
+                            inside_workspace: false,
+                        });
+                    }
+                    Err(violation) => return Err(violation.reason()),
+                },
             }
         }
-
-        all_commands_allowed
+        Ok(out)
     }
 
-    fn evaluate_rules_for_non_command_call(
+    fn is_path_allowed_in_step4(&self, vp: &ValidatedPath) -> bool {
+        if vp.inside_workspace {
+            return true;
+        }
+        if vp.access == PathAccessKind::Read
+            && self
+                .read_only_allowed_roots
+                .iter()
+                .any(|root| is_path_within_directory(&vp.resolved_path, root))
+        {
+            return true;
+        }
+        self.trust.allows_external_dir(&vp.resolved_path, vp.access)
+    }
+
+    fn build_external_dir_prompt(
         &self,
-        call: &ToolCallContext,
-        path_checks: &[PathArgCheck],
-        observed_boundary: Option<WorkspaceBoundary>,
-        acc: &mut EvalAccumulator,
-    ) -> bool {
-        let mut any_allow = false;
-
-        for rule in &self.config.rules {
-            if rule.matcher.command_pattern.is_some() {
+        call: &BeforeToolCall<'_>,
+        outside_paths: &[&ValidatedPath],
+    ) -> ApprovalPrompt {
+        let mut remember_candidates: Vec<(PathBuf, PathAccessKind)> = Vec::new();
+        for vp in outside_paths {
+            let Some(canon_dir) = extract_external_directory_target(&vp.resolved_path) else {
+                continue;
+            };
+            if is_forbidden_remember_directory(&canon_dir, &self.protected_paths) {
                 continue;
             }
-            if !rule_matches_non_command(rule, call, path_checks, observed_boundary) {
-                continue;
-            }
-
-            push_unique_id(&mut acc.matched_rule_ids, &rule.id);
-            match rule.effect {
-                PolicyEffect::Deny => acc.deny_reasons.push(rule.reason.clone()),
-                PolicyEffect::Ask { risk_level } => {
-                    acc.ask_candidates.push((risk_level, rule.reason.clone()));
+            if let Some((_, existing_access)) = remember_candidates
+                .iter_mut()
+                .find(|(dir, _)| paths_equivalent(dir, &canon_dir))
+            {
+                if vp.access == PathAccessKind::Write {
+                    *existing_access = PathAccessKind::Write;
                 }
-                PolicyEffect::Allow => any_allow = true,
+            } else {
+                remember_candidates.push((canon_dir, vp.access));
             }
         }
 
-        any_allow
+        let remember_options = remember_candidates
+            .into_iter()
+            .enumerate()
+            .map(|(idx, (canon_dir, access))| {
+                let (option_prefix, action_label) = match access {
+                    PathAccessKind::Read => ("ext_dir:read", "允许读取目录"),
+                    PathAccessKind::Write => ("ext_dir:write", "允许读写目录"),
+                };
+                RememberOption {
+                    option_id: format!("{option_prefix}:{idx}"),
+                    label: format!("{action_label} `{}`", canon_dir.display()),
+                    payload: RememberPayload::ExternalDirectory {
+                        canonical_dir: canon_dir,
+                        access,
+                    },
+                }
+            })
+            .collect();
+
+        let target_list: Vec<String> = outside_paths
+            .iter()
+            .map(|vp| format!("`{}`", vp.resolved_path.display()))
+            .collect();
+
+        ApprovalPrompt {
+            tool_use_id: call.tool_use_id.to_owned(),
+            tool_name: call.tool_name.to_owned(),
+            reason: format!(
+                "工具 `{}` 访问工作区外路径 {}，需要人工审批",
+                call.tool_name,
+                target_list.join("、")
+            ),
+            remember_options,
+        }
+    }
+
+    fn effective_shell_syntax(&self) -> ShellSyntax {
+        match self.shell_kind {
+            Some(kind) => shell_kind_to_syntax(kind),
+            None => {
+                if cfg!(windows) {
+                    ShellSyntax::PowerShell
+                } else {
+                    ShellSyntax::Posix
+                }
+            }
+        }
+    }
+
+    fn hits_trust_memory_step5(&self, call: &BeforeToolCall<'_>) -> bool {
+        match call.capability {
+            ToolCapability::ShellExec => {
+                let Some(cmd_str) = call.command.as_deref() else {
+                    return false;
+                };
+                let syntax = self.effective_shell_syntax();
+                if is_builtin_read_only_command(cmd_str, syntax) {
+                    return true;
+                }
+                if let Some(shell) = self.shell_kind
+                    && let Some(prefix) = extract_safe_command_prefix(cmd_str, syntax)
+                    && self.trust.has_command_prefix(shell, &prefix)
+                {
+                    return true;
+                }
+                false
+            }
+            ToolCapability::ExternalAction => self.trust.allows_tool(call.tool_name),
+            ToolCapability::ReadOnly | ToolCapability::WorkspaceWrite => false,
+        }
+    }
+
+    fn evaluate_mode_matrix_step6(&self, call: &BeforeToolCall<'_>) -> ToolHookDecision {
+        match (self.mode, call.capability) {
+            (ApprovalMode::FullAuto, _) => ToolHookDecision::Allow,
+            (ApprovalMode::ReadOnly, ToolCapability::ReadOnly) => ToolHookDecision::Allow,
+            (ApprovalMode::ReadOnly, _) => ToolHookDecision::Deny {
+                reason: format!(
+                    "当前处于只读模式（read_only），拒绝执行非只读工具 `{}`",
+                    call.tool_name
+                ),
+            },
+            (ApprovalMode::AutoEdit, ToolCapability::ReadOnly | ToolCapability::WorkspaceWrite) => {
+                ToolHookDecision::Allow
+            }
+            (ApprovalMode::AutoEdit, ToolCapability::ShellExec) => {
+                let remember_options = match (self.shell_kind, call.command.as_deref()) {
+                    (Some(shell), Some(cmd_str)) => {
+                        let syntax = shell_kind_to_syntax(shell);
+                        match extract_safe_command_prefix(cmd_str, syntax) {
+                            Some(prefix) => vec![RememberOption {
+                                option_id: format!("cmd_prefix:{}", prefix.join("_")),
+                                label: format!("总是允许 `{}` 命令", prefix.join(" ")),
+                                payload: RememberPayload::CommandPrefix { shell, prefix },
+                            }],
+                            None => Vec::new(),
+                        }
+                    }
+                    _ => Vec::new(),
+                };
+                ToolHookDecision::RequireApproval(ApprovalPrompt {
+                    tool_use_id: call.tool_use_id.to_owned(),
+                    tool_name: call.tool_name.to_owned(),
+                    reason: format!("执行终端命令工具 `{}` 需要人工确认", call.tool_name),
+                    remember_options,
+                })
+            }
+            (ApprovalMode::AutoEdit, ToolCapability::ExternalAction) => {
+                ToolHookDecision::RequireApproval(ApprovalPrompt {
+                    tool_use_id: call.tool_use_id.to_owned(),
+                    tool_name: call.tool_name.to_owned(),
+                    reason: format!("调用外部工具 `{}` 需要人工确认", call.tool_name),
+                    remember_options: vec![RememberOption {
+                        option_id: format!("tool:{}", call.tool_name),
+                        label: format!("总是允许工具 `{}`", call.tool_name),
+                        payload: RememberPayload::Tool {
+                            tool_name: call.tool_name.to_owned(),
+                        },
+                    }],
+                })
+            }
+        }
     }
 }
 
 impl Hook for ApprovalPolicyEngine {
     fn before_tool<'a>(
         &'a self,
-        call: &'a ToolCallContext,
+        call: &'a BeforeToolCall<'_>,
     ) -> BoxFuture<'a, Result<ToolHookDecision, CoreError>> {
-        let decision = self.evaluate_decision(call);
-        Box::pin(std::future::ready(Ok(decision)))
+        Box::pin(std::future::ready(Ok(self.evaluate(call))))
     }
 }
 
-fn has_present_non_null_arg(obj: Option<&serde_json::Map<String, Value>>, key: &str) -> bool {
-    obj.and_then(|m| m.get(key)).is_some_and(|v| !v.is_null())
-}
-
-fn merge_command_analysis(slot: &mut Option<CommandAnalysis>, next: CommandAnalysis) {
-    match slot {
-        None => *slot = Some(next),
-        Some(existing) => {
-            if !existing.raw_command.is_empty() && !next.raw_command.is_empty() {
-                existing.raw_command.push('\n');
-            }
-            existing.raw_command.push_str(&next.raw_command);
-            existing.statements.extend(next.statements);
-            existing.simple_commands.extend(next.simple_commands);
-            existing.high_risk_matches.extend(next.high_risk_matches);
-            for issue in next.parse_issues {
-                if !existing.parse_issues.contains(&issue) {
-                    existing.parse_issues.push(issue);
-                }
-            }
-        }
-    }
-}
-
-fn summarize_path_checks(
-    path_checks: &[PathArgCheck],
-    deny_reasons: &mut Vec<String>,
-    ask_candidates: &mut Vec<(RiskLevel, String)>,
-) -> Option<WorkspaceBoundary> {
-    if path_checks.is_empty() {
-        return None;
-    }
-
-    let mut any_outside = false;
-    for check in path_checks {
-        if let PathCheckOutcome::Violation(violation) = &check.outcome {
-            any_outside = true;
-            if violation.is_hard_deny() {
-                deny_reasons.push(format!("参数 `{}` {}", check.arg_key, violation.reason()));
-            } else {
-                // 越界、软链接逃逸、悬空软链接等最低升格为 High 风险审批，击穿工具级 Allow
-                ask_candidates.push((
-                    RiskLevel::High,
-                    format!("参数 `{}` {}", check.arg_key, violation.reason()),
-                ));
-            }
-        }
-    }
-
-    if any_outside {
-        Some(WorkspaceBoundary::OutsideWorkspace)
+const fn shell_kind_to_syntax(kind: ShellKind) -> ShellSyntax {
+    if kind.is_powershell() {
+        ShellSyntax::PowerShell
     } else {
-        Some(WorkspaceBoundary::InsideWorkspace)
+        ShellSyntax::Posix
     }
+}
+
+fn validate_command_step1(raw_cmd: &str) -> Result<(), String> {
+    if raw_cmd.trim().is_empty() {
+        return Err("命令参数不能为空".to_owned());
+    }
+    if raw_cmd.contains('\0') {
+        return Err("命令参数包含非法空字符 (\\0)".to_owned());
+    }
+    let report = inspect_command_high_risk_baseline(raw_cmd);
+    if !report.high_risk_matches.is_empty() {
+        let details: Vec<String> = report
+            .high_risk_matches
+            .iter()
+            .map(|hit| format!("{}（片段：`{}`）", hit.reason, hit.snippet))
+            .collect();
+        return Err(format!("命令命中内置高危拦截基线：{}", details.join("；")));
+    }
+    if !report.has_executable_command {
+        return Err("命令解析后不包含有效可执行语句".to_owned());
+    }
+    Ok(())
 }
 
 #[cfg(test)]

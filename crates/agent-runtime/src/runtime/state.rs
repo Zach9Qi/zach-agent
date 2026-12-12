@@ -1,7 +1,7 @@
 //! `ChatRuntime` 的 4 个组合式内部子状态/服务（ADR-0024 第 1 节）：
 //! - [`RuntimeConfigState`]：配置路径、内存快照、写锁屏障与阻塞原子写盘；
 //! - [`SessionExecutionState`]：会话存储、运行槽位登记表与单调 ID 分配；
-//! - [`RuntimeApprovalState`]：会话内存“始终允许”授权存储与附加不可变策略规则；
+//! - [`RuntimeApprovalState`]：会话内存“记住”信任存储 `SessionTrust`。
 //! - [`RuntimeOrchestrator`]：凭据存储、上下文插件、附加工具、shell 探测与共享 HTTP 客户端。
 
 use std::path::{Path, PathBuf};
@@ -12,7 +12,6 @@ use agent_core::{
     CancelSource, CancelToken, Context, CredentialStore, Hook, ModelProvider, Storage, Tool,
     lock_unpoisoned, now_unix_ms, read_unpoisoned, write_unpoisoned,
 };
-use approval_policy::PolicyRule;
 use context_manager::ContextManagerPlugin;
 use provider_anthropic::AnthropicProvider;
 use provider_openai_chat::OpenAiChatProvider;
@@ -21,7 +20,7 @@ use terminal_pty::{
     HostShellProbe, PtyManager, ResolvedShell, ShellPreference, ShellProbe, resolve_shell,
 };
 
-use crate::approval::SessionApprovalStore;
+use crate::approval::SessionTrust;
 use crate::config_store::ConfigPaths;
 use crate::dto::{IpcError, ProtocolKindDto, TerminalShellPreferenceDto, to_ipc_error};
 use crate::policy_config::{
@@ -48,7 +47,7 @@ pub(super) struct RuntimeConfigState {
     settings: RwLock<AppSettingsConfig>,
     settings_write_lock: tokio::sync::Mutex<()>,
     policy_path: PathBuf,
-    policy: RwLock<PersistentPolicyConfig>,
+    policy: Arc<RwLock<PersistentPolicyConfig>>,
     policy_write_lock: tokio::sync::Mutex<()>,
 }
 
@@ -66,7 +65,7 @@ impl RuntimeConfigState {
             settings: RwLock::new(initial_settings),
             settings_write_lock: tokio::sync::Mutex::new(()),
             policy_path: paths.policy,
-            policy: RwLock::new(initial_policy),
+            policy: Arc::new(RwLock::new(initial_policy)),
             policy_write_lock: tokio::sync::Mutex::new(()),
         }
     }
@@ -83,14 +82,8 @@ impl RuntimeConfigState {
         &self.policy_path
     }
 
-    /// 返回用于未绑定工作区会话的策略锚点目录（优先使用已存在的配置目录，否则回退系统临时目录）。
-    pub(super) fn unbound_policy_anchor_dir(&self) -> String {
-        if let Some(parent) = self.policy_path.parent()
-            && parent.is_dir()
-        {
-            return parent.to_string_lossy().into_owned();
-        }
-        std::env::temp_dir().to_string_lossy().into_owned()
+    pub(super) fn policy_handle(&self) -> Arc<RwLock<PersistentPolicyConfig>> {
+        Arc::clone(&self.policy)
     }
 
     /// 计算受控会话级 `exec` 超限溢写日志隔离目录（位于系统临时目录且按实例配置哈希分桶）。
@@ -122,7 +115,7 @@ impl RuntimeConfigState {
     pub(super) fn replace_policy_path(&mut self, policy_path: PathBuf) {
         let loaded = load_policy_config_or_default(&policy_path);
         self.policy_path = policy_path;
-        self.policy = RwLock::new(loaded);
+        *write_unpoisoned(&self.policy) = loaded;
     }
 
     pub(super) fn set_max_steps_in_memory(&self, max_steps: u32) {
@@ -245,38 +238,28 @@ impl SessionExecutionState {
     }
 }
 
-/// 审批域：管理会话内内存“始终允许”存储与附加不可变基线规则。
+/// 审批域：管理会话内内存“记住”信任存储。
 pub(super) struct RuntimeApprovalState {
-    session_approvals: Arc<SessionApprovalStore>,
-    extra_policy_rules: Vec<PolicyRule>,
+    session_trust: Arc<SessionTrust>,
 }
 
 impl RuntimeApprovalState {
     pub(super) fn new() -> Self {
         Self {
-            session_approvals: Arc::new(SessionApprovalStore::new()),
-            extra_policy_rules: Vec::new(),
+            session_trust: Arc::new(SessionTrust::new()),
         }
     }
 
-    pub(super) fn set_extra_policy_rules(&mut self, rules: Vec<PolicyRule>) {
-        self.extra_policy_rules = rules;
-    }
-
-    pub(super) fn session_approvals(&self) -> &Arc<SessionApprovalStore> {
-        &self.session_approvals
-    }
-
-    pub(super) fn extra_policy_rules(&self) -> &[PolicyRule] {
-        &self.extra_policy_rules
+    pub(super) fn session_trust(&self) -> &Arc<SessionTrust> {
+        &self.session_trust
     }
 
     pub(super) fn clear_session(&self, session_id: &str) {
-        self.session_approvals.clear_session(session_id);
+        self.session_trust.clear_session(session_id);
     }
 
     pub(super) fn clear_all(&self) {
-        self.session_approvals.clear_all();
+        self.session_trust.clear_all();
     }
 }
 

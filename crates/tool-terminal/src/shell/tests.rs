@@ -1,7 +1,9 @@
 //! `tool-terminal` 单测 shell 夹具与 `terminal-pty::shell` 语法/解析协同校验。
 
 use command_guard::ShellSyntax;
-use terminal_pty::shell::{ResolvedShell, ShellKind, ShellPreference, resolve_shell_from_options};
+use terminal_pty::shell::{
+    ResolvedShell, ShellKind, ShellKindSyntax, ShellPreference, resolve_shell_from_options,
+};
 
 use super::test_shell;
 

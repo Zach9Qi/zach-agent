@@ -7,11 +7,11 @@ use std::fs;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+use agent_core::{ApprovalMode, RememberScope};
 use agent_runtime::{
-    ApprovalDecisionDto, ApprovalRiskLevelDto, BuiltinToolDefaultsDto, BuiltinToolPolicyActionDto,
-    CancelRunInput, ChatRuntime, ChatStreamEvent, CustomConnectionDto, IpcErrorCode,
-    ProtocolKindDto, ProviderPresetIdDto, ResolveApprovalInput, RunFinishedOutcomeDto,
-    SaveProviderProfileInput, SaveSecurityPolicyInput, SendMessageInput, SessionIdInput,
+    ApprovalDecisionDto, CancelRunInput, ChatRuntime, ChatStreamEvent, CustomConnectionDto,
+    IpcErrorCode, ProtocolKindDto, ProviderPresetIdDto, ResolveApprovalInput,
+    RunFinishedOutcomeDto, SaveProviderProfileInput, SendMessageInput, SessionIdInput,
     SetTerminalShellInput, TerminalCreateInput, TerminalShellPreferenceDto, TerminalWriteInput,
     ToolResultContentDto,
 };
@@ -146,6 +146,7 @@ async fn terminal_exec_ephemeral_pty_streams_sgr_persists_display_text_and_never
                 session_id: None,
                 content: "跑一条彩色命令".into(),
                 workspace_root: Some(ws.to_string_lossy().into_owned()),
+                approval_mode: Some(ApprovalMode::FullAuto),
             },
             ch,
         )
@@ -281,23 +282,6 @@ async fn create_human_terminal_with_marker(
     }
 }
 
-async fn save_terminals_action(
-    runtime: &agent_runtime::ChatRuntime,
-    action: BuiltinToolPolicyActionDto,
-) {
-    runtime
-        .save_security_policy(SaveSecurityPolicyInput {
-            builtin_defaults: BuiltinToolDefaultsDto {
-                terminals: action,
-                ..Default::default()
-            },
-            custom_rules: Vec::new(),
-            denied_path_patterns: runtime.get_security_policy().denied_path_patterns,
-        })
-        .await
-        .expect("保存 terminals 策略失败");
-}
-
 fn find_tool_finished_output(
     events: &[agent_runtime::ChatStreamEnvelope],
     target_tool_use_id: &str,
@@ -316,7 +300,7 @@ fn find_tool_finished_output(
 }
 
 #[tokio::test]
-async fn terminals_defaults_to_allow_works_in_unbound_sessions_and_honors_ask_and_deny_policy() {
+async fn terminals_defaults_to_allow_works_in_unbound_sessions_across_modes() {
     let secret = "ghp_0123456789abcdefghijklmnopqrstuvwxyzABCD";
     let (base_url, recorded_reqs) = spawn_sse_server(vec![
         anthropic_sse_tool_use("tu_list_1", "terminals", json!({})),
@@ -327,45 +311,36 @@ async fn terminals_defaults_to_allow_works_in_unbound_sessions_and_honors_ask_an
         ),
         anthropic_sse_text("已读取用户终端"),
         anthropic_sse_tool_use(
-            "tu_read_ask_1",
+            "tu_read_ro",
             "terminals",
             json!({ "id": "term_1", "lines": 20 }),
         ),
-        anthropic_sse_tool_use(
-            "tu_read_ask_2",
-            "terminals",
-            json!({ "id": "term_1", "lines": 20 }),
-        ),
-        anthropic_sse_text("审批后读取完成"),
-        anthropic_sse_tool_use(
-            "tu_read_deny_1",
-            "terminals",
-            json!({ "id": "term_1", "lines": 20 }),
-        ),
-        anthropic_sse_text("已被策略拒绝"),
+        anthropic_sse_text("只读模式同样允许观测终端"),
     ])
     .await;
 
     let (tmp, runtime) = make_configured_runtime("unbound-read-policy", base_url).await;
     let ws = tmp.workspace("ws");
 
-    // 1. 默认策略：全部 7 项内置工具均为 Allow（含 terminals）
-    let defaults = BuiltinToolDefaultsDto::default();
-    assert_eq!(defaults.terminals, BuiltinToolPolicyActionDto::Allow);
-    assert_eq!(defaults.exec, BuiltinToolPolicyActionDto::Allow);
+    // 1. 默认策略为 AutoEdit
+    assert_eq!(
+        runtime.get_security_policy().default_mode,
+        ApprovalMode::AutoEdit
+    );
 
     // 2. 人类启动全局用户终端并执行含凭据命令
     let tid = create_human_terminal_with_marker(&runtime, &ws, "HUMAN_DEV_LOG_READY", secret).await;
     assert_eq!(tid, "term_1");
 
-    // 3. 未绑定工作区会话默认直接放行 terminal_list 与 terminal_read，不暴露写/执行工具
+    // 3. 未绑定工作区会话在 AutoEdit 下自动放行 terminals，不暴露写/执行工具
     let (ch1, stream1) = capture_channel(None);
-    let ack1 = runtime
+    let _ack1 = runtime
         .send_message(
             SendMessageInput {
                 session_id: None,
                 content: "帮我看看我终端里跑的服务日志".into(),
                 workspace_root: None,
+                approval_mode: None,
             },
             ch1,
         )
@@ -377,7 +352,7 @@ async fn terminals_defaults_to_allow_works_in_unbound_sessions_and_honors_ask_an
         !events1
             .iter()
             .any(|e| matches!(e.event, ChatStreamEvent::ApprovalRequested { .. })),
-        "默认 Allow 下读取用户终端不应弹审批"
+        "默认 AutoEdit 下只读 terminals 不应弹审批"
     );
     let read_out_1 = find_tool_finished_output(&events1, "tu_read_1");
     assert!(!read_out_1.is_error);
@@ -402,85 +377,36 @@ async fn terminals_defaults_to_allow_works_in_unbound_sessions_and_honors_ask_an
         assert_eq!(tool_names, vec!["terminals"]);
     }
 
-    // 4. 在设置中把 terminals 改为 Ask：未绑定会话支持单次与 Always（ToolName）审批
-    save_terminals_action(&runtime, BuiltinToolPolicyActionDto::Ask).await;
+    // 4. 在 ReadOnly 模式下未绑定会话依然放行只读 terminals
     let (ch2, stream2) = capture_channel(None);
-    let ack2 = runtime
+    let _ack2 = runtime
         .send_message(
             SendMessageInput {
-                session_id: Some(ack1.session_id.clone()),
-                content: "再看两次终端日志".into(),
+                session_id: None,
+                content: "只读模式下再看终端日志".into(),
                 workspace_root: None,
+                approval_mode: Some(ApprovalMode::ReadOnly),
             },
             ch2,
         )
         .await
-        .expect("轮次 2 发起失败");
-    let approval_ev = stream2.wait_for_approval(1).await;
-    match &approval_ev.event {
-        ChatStreamEvent::ApprovalRequested {
-            tool_use_id,
-            tool_name,
-            ..
-        } => {
-            assert_eq!(tool_use_id, "tu_read_ask_1");
-            assert_eq!(tool_name, "terminals");
-        }
-        other => panic!("期望 ApprovalRequested，实际：{other:?}"),
-    }
-    let always_ack = runtime
-        .resolve_approval(ResolveApprovalInput {
-            session_id: ack2.session_id.clone(),
-            run_id: ack2.run_id.clone(),
-            tool_use_id: "tu_read_ask_1".into(),
-            decision: ApprovalDecisionDto::Always,
-            reason: None,
-        })
-        .expect("terminals 设为 Ask 后应允许在会话内升级为 Always");
-    assert!(always_ack.resolved);
+        .expect("只读会话发起失败");
     stream2.wait_finished().await;
-    let approvals_in_turn2 = stream2
-        .snapshot()
-        .into_iter()
-        .filter(|e| matches!(e.event, ChatStreamEvent::ApprovalRequested { .. }))
-        .count();
-    assert_eq!(
-        approvals_in_turn2, 1,
-        "升级 Always 后同会话第二次 terminals 必须自动放行"
-    );
-
-    // 5. 把 terminals 改为 Deny：清空会话记忆并直接拒绝，不触发审批
-    save_terminals_action(&runtime, BuiltinToolPolicyActionDto::Deny).await;
-    let (ch3, stream3) = capture_channel(None);
-    let _ack3 = runtime
-        .send_message(
-            SendMessageInput {
-                session_id: Some(ack1.session_id.clone()),
-                content: "再次读取终端".into(),
-                workspace_root: None,
-            },
-            ch3,
-        )
-        .await
-        .expect("轮次 3 发起失败");
-    stream3.wait_finished().await;
-    let events3 = stream3.snapshot();
+    let events2 = stream2.snapshot();
     assert!(
-        !events3
+        !events2
             .iter()
-            .any(|e| matches!(e.event, ChatStreamEvent::ApprovalRequested { .. })),
-        "Deny 策略不得触发审批"
+            .any(|e| matches!(e.event, ChatStreamEvent::ApprovalRequested { .. }))
     );
-    let denied_out = find_tool_finished_output(&events3, "tu_read_deny_1");
-    assert!(denied_out.is_error, "Deny 必须返回 is_error = true");
+    assert!(!find_tool_finished_output(&events2, "tu_read_ro").is_error);
 
     runtime.shutdown_terminals();
 }
 
 #[tokio::test]
-async fn terminal_exec_explicit_outside_cwd_and_removed_params_enforce_high_risk() {
+async fn terminal_exec_explicit_outside_cwd_and_removed_params_enforce_approval_gate() {
     let (base_url, _reqs) = spawn_sse_server(vec![
-        // 测试显式越界 cwd 升格 High（禁 Always，Once 放行）+ 拒绝已移除参数
+        // 显式越界 cwd 在 AutoEdit 下需经审批且不提供 CommandPrefix 记住，ApproveOnce 放行 + 拒绝已移除参数
         anthropic_sse_tool_use(
             "tu_outside",
             "exec",
@@ -506,34 +432,42 @@ async fn terminal_exec_explicit_outside_cwd_and_removed_params_enforce_high_risk
                 session_id: None,
                 content: "越界与非法参数测试".into(),
                 workspace_root: Some(ws.to_string_lossy().into_owned()),
+                approval_mode: None,
             },
             ch1,
         )
         .await
         .expect("发起测试失败");
 
-    // 显式越界 cwd -> High 风险审批，禁 Always
+    // 显式越界 cwd -> 审批提示中仅包含外目录选项（不包含 CommandPrefix），且伪造 optionId 被拒绝
     let ev = stream1.wait_for_approval(1).await;
     match &ev.event {
         ChatStreamEvent::ApprovalRequested {
             tool_use_id,
-            risk_level,
+            remember_options,
             ..
         } => {
             assert_eq!(tool_use_id, "tu_outside");
-            assert_eq!(*risk_level, ApprovalRiskLevelDto::High);
+            assert!(
+                !remember_options
+                    .iter()
+                    .any(|o| o.option_id.starts_with("cmd_prefix:"))
+            );
         }
-        other => panic!("期望 High 风险审批，实际：{other:?}"),
+        other => panic!("期望 ApprovalRequested，实际：{other:?}"),
     }
     let err = runtime
         .resolve_approval(ResolveApprovalInput {
             session_id: ack1.session_id.clone(),
             run_id: ack1.run_id.clone(),
             tool_use_id: "tu_outside".into(),
-            decision: ApprovalDecisionDto::Always,
-            reason: None,
+            decision: ApprovalDecisionDto::ApproveAndRemember {
+                option_id: "cmd_prefix:echo".into(),
+                scope: RememberScope::Session,
+            },
         })
-        .expect_err("High 风险越界 cwd 必须禁止 Always");
+        .await
+        .expect_err("越界 cwd 不允许按伪造命令前缀记住");
     assert_eq!(err.code, IpcErrorCode::InvalidInput);
 
     runtime
@@ -541,10 +475,27 @@ async fn terminal_exec_explicit_outside_cwd_and_removed_params_enforce_high_risk
             session_id: ack1.session_id.clone(),
             run_id: ack1.run_id.clone(),
             tool_use_id: "tu_outside".into(),
-            decision: ApprovalDecisionDto::Once,
-            reason: None,
+            decision: ApprovalDecisionDto::ApproveOnce,
         })
-        .expect("Once 放行失败");
+        .await
+        .expect("ApproveOnce 放行失败");
+
+    let ev2 = stream1.wait_for_approval(2).await;
+    match &ev2.event {
+        ChatStreamEvent::ApprovalRequested { tool_use_id, .. } => {
+            assert_eq!(tool_use_id, "tu_bad_param");
+        }
+        other => panic!("期望 ApprovalRequested，实际：{other:?}"),
+    }
+    runtime
+        .resolve_approval(ResolveApprovalInput {
+            session_id: ack1.session_id.clone(),
+            run_id: ack1.run_id.clone(),
+            tool_use_id: "tu_bad_param".into(),
+            decision: ApprovalDecisionDto::ApproveOnce,
+        })
+        .await
+        .expect("ApproveOnce 放行 tu_bad_param 失败");
 
     stream1.wait_finished().await;
     let events1 = stream1.snapshot();
@@ -588,6 +539,7 @@ async fn terminal_exec_timeout_enforces_zero_residue() {
                 session_id: None,
                 content: "短超时自动终止测试".into(),
                 workspace_root: Some(ws.to_string_lossy().into_owned()),
+                approval_mode: Some(ApprovalMode::FullAuto),
             },
             ch,
         )
@@ -641,6 +593,7 @@ async fn terminal_exec_cancel_run_enforces_zero_residue() {
                 session_id: None,
                 content: "运行可取消命令".into(),
                 workspace_root: Some(ws.to_string_lossy().into_owned()),
+                approval_mode: Some(ApprovalMode::FullAuto),
             },
             ch,
         )
@@ -705,6 +658,7 @@ async fn exec_spill_log_persists_per_session_and_is_deleted_on_delete_session() 
                 session_id: None,
                 content: "运行海量输出命令".into(),
                 workspace_root: Some(ws.to_string_lossy().into_owned()),
+                approval_mode: Some(ApprovalMode::FullAuto),
             },
             ch,
         )

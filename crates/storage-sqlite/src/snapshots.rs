@@ -1,16 +1,30 @@
 //! 文件变更前快照持久化、按轮查询、单事务回退截断与公共校验/编解码辅助（ADR-0023 第 2 节）。
 
-use agent_core::{CoreError, FileSnapshotPreState, FileSnapshotRecord, Role, SessionRecord};
+use agent_core::{
+    ApprovalMode, CoreError, FileSnapshotPreState, FileSnapshotRecord, Role, SessionRecord,
+};
 use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
 
 pub(crate) fn map_session_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<SessionRecord> {
+    let raw_mode: String = row.get(4)?;
+    let approval_mode = ApprovalMode::parse(&raw_mode).ok_or_else(|| {
+        rusqlite::Error::FromSqlConversionFailure(
+            4,
+            rusqlite::types::Type::Text,
+            Box::new(std::io::Error::new(
+                std::io::ErrorKind::InvalidData,
+                format!("无效的 approval_mode 值: {raw_mode}"),
+            )),
+        )
+    })?;
     Ok(SessionRecord {
         id: row.get(0)?,
         title: row.get(1)?,
         model: row.get(2)?,
         workspace_root: row.get(3)?,
-        created_at_ms: row.get(4)?,
-        updated_at_ms: row.get(5)?,
+        approval_mode,
+        created_at_ms: row.get(5)?,
+        updated_at_ms: row.get(6)?,
     })
 }
 
@@ -429,7 +443,7 @@ pub(crate) fn rewind_session_to_sync(
 
     let updated = tx
         .query_row(
-            "SELECT id, title, model, workspace_root, created_at_ms, updated_at_ms
+            "SELECT id, title, model, workspace_root, approval_mode, created_at_ms, updated_at_ms
              FROM sessions
              WHERE id = ?1",
             params![session_id],

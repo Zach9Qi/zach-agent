@@ -77,8 +77,8 @@ describe("SettingsView 导航、搜索、通用步数上限与状态提示", () 
     expect(screen.getByLabelText("新增禁止访问路径")).toBeVisible();
 
     await user.clear(searchInput);
-    await pasteInto(user, searchInput, "始终开启");
-    expect(screen.getByText("高危终端命令拦截")).toBeVisible();
+    await pasteInto(user, searchInput, "工作区信任");
+    expect(screen.getByText("工作区持久信任")).toBeVisible();
 
     // 搜索模型名“deepseek”命中 OpenAI Chat 网关配置，不暴露不匹配分类。
     await user.clear(searchInput);
@@ -136,7 +136,11 @@ describe("SettingsView 导航、搜索、通用步数上限与状态提示", () 
 
     await user.click(screen.getByRole("tab", { name: "安全与权限" }));
     expect(screen.getByText("正在读取权限配置")).toBeVisible();
-    expect(screen.getByRole("button", { name: "添加规则" })).toBeDisabled();
+    expect(
+      within(screen.getByRole("radiogroup", { name: "新会话默认权限模式" })).getByRole("radio", {
+        name: "仅查看",
+      }),
+    ).toBeDisabled();
 
     rerender(
       <SettingsView
@@ -162,7 +166,11 @@ describe("SettingsView 导航、搜索、通用步数上限与状态提示", () 
     );
 
     expect(screen.getByRole("alert")).toHaveTextContent("无法读取安全策略：policy.json 权限不足");
-    expect(screen.getByRole("button", { name: "添加规则" })).toBeDisabled();
+    expect(
+      within(screen.getByRole("radiogroup", { name: "新会话默认权限模式" })).getByRole("radio", {
+        name: "仅查看",
+      }),
+    ).toBeDisabled();
 
     await user.click(screen.getByRole("tab", { name: "模型广场" }));
     expect(screen.getByRole("alert")).toHaveTextContent(
@@ -195,7 +203,11 @@ describe("SettingsView 导航、搜索、通用步数上限与状态提示", () 
     expect(screen.queryByRole("alert")).toBeNull();
     const securityPanel = screen.getByRole("tabpanel", { name: "安全与权限" });
     expect(within(securityPanel).getByText("桌面应用中可用")).toBeVisible();
-    expect(screen.getByRole("button", { name: "添加规则" })).toBeDisabled();
+    expect(
+      within(screen.getByRole("radiogroup", { name: "新会话默认权限模式" })).getByRole("radio", {
+        name: "仅查看",
+      }),
+    ).toBeDisabled();
   });
 
   it("macOS 与 Windows 平台设置顶栏均挂载拖拽区与返回对话入口", () => {

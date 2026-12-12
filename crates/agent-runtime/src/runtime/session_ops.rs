@@ -4,7 +4,7 @@ use agent_core::ignore_cleanup_err;
 
 use crate::dto::{
     DeleteSessionAck, IpcError, RenameSessionInput, SessionDetailDto, SessionIdInput,
-    SessionSummaryDto, SetSessionWorkspaceInput, to_ipc_error,
+    SessionSummaryDto, SetSessionApprovalModeInput, SetSessionWorkspaceInput, to_ipc_error,
 };
 use crate::workspace::validate_and_canonicalize_workspace_root;
 
@@ -135,6 +135,43 @@ impl ChatRuntime {
             )));
         };
         self.approvals.clear_session(&input.session_id);
+        let cost = self
+            .sessions
+            .storage()
+            .load_session_cost_micro_usd(&updated.id)
+            .await
+            .map_err(|err| to_ipc_error(&err))?;
+        Ok(SessionSummaryDto::from_record_with_cost(
+            updated, false, cost,
+        ))
+    }
+
+    /// 修改指定会话的持久审批模式（`read_only` / `auto_edit` / `full_auto`；不改动 `updatedAtMs`）。
+    ///
+    /// 运行、删除、压缩、更新工作区或回退期间同步返回 `RUN_ALREADY_ACTIVE`。
+    pub async fn set_session_approval_mode(
+        &self,
+        input: SetSessionApprovalModeInput,
+    ) -> Result<SessionSummaryDto, IpcError> {
+        if input.session_id.trim().is_empty() {
+            return Err(IpcError::invalid_input("sessionId 不能为空"));
+        }
+        let _mode_guard = self
+            .sessions
+            .runs()
+            .try_acquire_mode_update(&input.session_id)?;
+        let Some(updated) = self
+            .sessions
+            .storage()
+            .update_session_approval_mode(&input.session_id, input.approval_mode)
+            .await
+            .map_err(|err| to_ipc_error(&err))?
+        else {
+            return Err(IpcError::invalid_input(format!(
+                "会话 `{}` 不存在",
+                input.session_id
+            )));
+        };
         let cost = self
             .sessions
             .storage()

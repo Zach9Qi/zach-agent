@@ -1,36 +1,25 @@
-//! 运行期人工审批解析流：由 `SessionSlot::Running` 托管串行锁，持锁后二次复查活跃槽位。
+//! 运行期异步人工审批解析流：由 `SessionSlot::Running` 托管串行锁，持锁后二次复查活跃槽位并核验 `optionId`（ADR-0028 第 4 节）。
 
-use agent_core::{
-    ApprovalBroker, ApprovalDecision, ApprovalRequest, RiskLevel, ToolCallContext, lock_unpoisoned,
-};
+use agent_core::{ApprovalBroker, ApprovalDecision, ApprovalRequest, RememberScope};
+use workspace_sandbox::is_forbidden_remember_directory;
 
-use crate::approval::validate_always_upgrade;
 use crate::dto::{
     ApprovalDecisionDto, IpcError, ResolveApprovalAck, ResolveApprovalInput, redact_sensitive_text,
 };
+use crate::policy_config::{WorkspaceTrustDelta, validate_persistent_policy_config};
 
 use super::ChatRuntime;
 use super::registry::RunApprovalContext;
 
-fn call_from_pending(pending: &ApprovalRequest) -> ToolCallContext {
-    ToolCallContext {
-        session_id: pending.session_id.clone(),
-        step_index: pending.step_index,
-        tool_use_id: pending.tool_use_id.clone(),
-        tool_name: pending.tool_name.clone(),
-        arguments: pending.arguments.clone(),
-    }
-}
-
 impl ChatRuntime {
-    /// 按本次运行槽位托管的互斥锁原子串行解析审批请求，严格校验 `Running` 槽位 `run_id` 与该运行专属 `ApprovalBroker`。
+    /// 按本次运行槽位托管的异步互斥锁原子串行解析审批请求，严格校验 `Running` 槽位 `run_id` 与该运行专属 `ApprovalBroker`。
     ///
-    /// - 未知 `session_id`、过期 `run_id` 或非运行态：首查即返回 `Ok({ resolved: false })`，零分配、零写入、零泄漏；
-    /// - 命中活跃槽位后克隆并锁定该槽位 `resolve_lock`，**持锁后再次复查** `running_approval_slot`，
-    ///   消除等锁期间运行结束释放槽位或 `approval_context` 刚写入的并发竞态；
-    /// - `decision == Always`：经 Rust 硬防线重评拒绝高风险/基线 `Deny`/显式 `Ask`/越界路径/命令解析异常
-    ///   （返回 `INVALID_INPUT` 且不解锁挂起任务）；通过后先写内存规则再唤醒，若唤醒返回 `false` 立即回滚。
-    pub fn resolve_approval(
+    /// - 未知 `session_id`、过期 `run_id` 或非运行态：首查即返回 `Ok({ resolved: false })`；
+    /// - 命中活跃槽位后持异步 `resolve_lock` 并**持锁后再次复查** `running_approval_slot`；
+    /// - `ApproveAndRemember`：必须命中当前挂起 `pending.prompt.remember_options` 中的 `optionId`；
+    ///   按 `RememberScope::Session`（写入内存 `SessionTrust`）或 `RememberScope::Workspace`（在 `policy_write_lock` 下增量追加并原子写盘），
+    ///   先写入信任、再唤醒 `ApprovalBroker`；若唤醒返回 `false`，仅精确回滚本次新增/升级的单一变更。
+    pub async fn resolve_approval(
         &self,
         input: ResolveApprovalInput,
     ) -> Result<ResolveApprovalAck, IpcError> {
@@ -52,9 +41,8 @@ impl ChatRuntime {
             return Ok(ResolveApprovalAck { resolved: false });
         };
 
-        let _serial = lock_unpoisoned(&initial_slot.resolve_lock);
+        let _serial = initial_slot.resolve_lock.lock().await;
 
-        // 持锁后二次复查：若等锁期间运行已释放槽位则直接返回 false，同时确保读到最新挂载的 approval_context。
         let Some(active_slot) = self
             .sessions
             .runs()
@@ -70,14 +58,12 @@ impl ChatRuntime {
         };
 
         match input.decision {
-            ApprovalDecisionDto::Deny => {
-                let reason = input
-                    .reason
+            ApprovalDecisionDto::Deny { feedback } => {
+                let reason = feedback
                     .as_deref()
                     .map(str::trim)
                     .filter(|s| !s.is_empty())
-                    .map(redact_sensitive_text)
-                    .unwrap_or_else(|| "用户拒绝执行该工具调用".to_owned());
+                    .map(redact_sensitive_text);
                 let resolved = broker.resolve_for(
                     &input.session_id,
                     &input.tool_use_id,
@@ -85,7 +71,7 @@ impl ChatRuntime {
                 );
                 Ok(ResolveApprovalAck { resolved })
             }
-            ApprovalDecisionDto::Once => {
+            ApprovalDecisionDto::ApproveOnce => {
                 let resolved = broker.resolve_for(
                     &input.session_id,
                     &input.tool_use_id,
@@ -93,44 +79,110 @@ impl ChatRuntime {
                 );
                 Ok(ResolveApprovalAck { resolved })
             }
-            ApprovalDecisionDto::Always => {
-                self.resolve_always_approval(&input, &broker, &pending, approval_context.as_ref())
+            ApprovalDecisionDto::ApproveAndRemember { option_id, scope } => {
+                self.resolve_and_remember(
+                    &input.session_id,
+                    &input.tool_use_id,
+                    &broker,
+                    &pending,
+                    approval_context.as_ref(),
+                    &option_id,
+                    scope,
+                )
+                .await
             }
         }
     }
 
-    fn resolve_always_approval(
+    #[allow(clippy::too_many_arguments)]
+    async fn resolve_and_remember(
         &self,
-        input: &ResolveApprovalInput,
+        session_id: &str,
+        tool_use_id: &str,
         broker: &ApprovalBroker,
         pending: &ApprovalRequest,
         approval_context: Option<&RunApprovalContext>,
+        option_id: &str,
+        scope: RememberScope,
     ) -> Result<ResolveApprovalAck, IpcError> {
-        if pending.risk_level == RiskLevel::High {
-            return Err(IpcError::invalid_input("高风险操作禁止设为始终允许"));
+        if option_id.trim().is_empty() {
+            return Err(IpcError::invalid_input("optionId 不能为空"));
         }
+        let Some(selected) = pending
+            .prompt
+            .remember_options
+            .iter()
+            .find(|opt| opt.option_id == option_id)
+        else {
+            return Err(IpcError::invalid_input(format!(
+                "当前审批请求不存在授权选项 `{option_id}`"
+            )));
+        };
         let Some(ctx) = approval_context else {
             return Err(IpcError::invalid_input(
-                "当前运行未绑定审批策略，禁止设为始终允许",
+                "当前运行尚未挂载审批上下文，禁止写入记住授权",
             ));
         };
-        let call = call_from_pending(pending);
-        let eval = ctx.base_engine.evaluate(&call);
-        let grant = validate_always_upgrade(&ctx.base_engine, &call, &eval, ctx.shell_kind)?;
 
-        let rollback = self.approvals.session_approvals().insert_grant(
-            &input.session_id,
-            &ctx.canonical_workspace_root,
-            grant,
-        );
-        let resolved = broker.resolve_for(
-            &input.session_id,
-            &input.tool_use_id,
-            ApprovalDecision::Approve,
-        );
-        if !resolved {
-            self.approvals.session_approvals().rollback(rollback);
+        // 核验受保护目录黑名单与命令前缀的本轮 Shell 一致性。
+        if let agent_core::RememberPayload::ExternalDirectory { canonical_dir, .. } =
+            &selected.payload
+            && is_forbidden_remember_directory(canonical_dir, &ctx.protected_paths)
+        {
+            return Err(IpcError::invalid_input(
+                "候选目录命中禁止记忆边界或敏感文件保护模式，禁止授权",
+            ));
         }
-        Ok(ResolveApprovalAck { resolved })
+        if let agent_core::RememberPayload::CommandPrefix { shell, .. } = &selected.payload
+            && ctx.shell_kind != Some(*shell)
+        {
+            return Err(IpcError::invalid_input(
+                "候选命令前缀的 Shell 与本轮生效终端 Shell 不一致，禁止授权",
+            ));
+        }
+
+        match scope {
+            RememberScope::Session => {
+                let delta = self.approvals.session_trust().apply_remember_payload(
+                    session_id,
+                    ctx.canonical_workspace_root.as_deref(),
+                    ctx.shell_kind,
+                    &ctx.protected_paths,
+                    &selected.payload,
+                )?;
+                let resolved =
+                    broker.resolve_for(session_id, tool_use_id, ApprovalDecision::Approve);
+                if !resolved {
+                    self.approvals.session_trust().rollback(delta);
+                }
+                Ok(ResolveApprovalAck { resolved })
+            }
+            RememberScope::Workspace => {
+                let Some(ws_root) = ctx.canonical_workspace_root.as_deref() else {
+                    return Err(IpcError::invalid_input(
+                        "未绑定工作区的会话不能保存到工作区信任，请改选“本会话内记住”",
+                    ));
+                };
+
+                let write_guard = self.config.lock_policy_write().await;
+                let mut next_policy = self.config.policy_snapshot();
+                let delta = next_policy.apply_remember_payload(ws_root, &selected.payload)?;
+                if !matches!(delta, WorkspaceTrustDelta::Noop) {
+                    let validated = validate_persistent_policy_config(&next_policy)?;
+                    self.config.persist_policy(&write_guard, validated).await?;
+                }
+                drop(write_guard);
+
+                let resolved =
+                    broker.resolve_for(session_id, tool_use_id, ApprovalDecision::Approve);
+                if !resolved && !matches!(delta, WorkspaceTrustDelta::Noop) {
+                    let rb_guard = self.config.lock_policy_write().await;
+                    let mut latest = self.config.policy_snapshot();
+                    latest.rollback_remember_delta(delta);
+                    self.config.persist_policy(&rb_guard, latest).await?;
+                }
+                Ok(ResolveApprovalAck { resolved })
+            }
+        }
     }
 }

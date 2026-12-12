@@ -11,10 +11,10 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use agent_core::{
-    AgentEvent, AgentRuntime, BoxFuture, CancelSource, CancelToken, CompactionDetails,
-    CompactionExecutionOutcome, CompactionHookContext, CompactionHookDecision, CompactionRecord,
-    CompactionRequest, CompactionRunEnv, CompactionTriggerKind, ContentBlock, Context,
-    ContextInput, ContextTelemetry, ContextUsageSource, CoreError, CostCalculator,
+    AgentEvent, AgentRuntime, ApprovalMode, BoxFuture, CancelSource, CancelToken,
+    CompactionDetails, CompactionExecutionOutcome, CompactionHookContext, CompactionHookDecision,
+    CompactionRecord, CompactionRequest, CompactionRunEnv, CompactionTriggerKind, ContentBlock,
+    Context, ContextInput, ContextTelemetry, ContextUsageSource, CoreError, CostCalculator,
     FileSnapshotRecord, Hook, LastStepUsage, Message, ModelProvider, ModelRequest, ModelStream,
     ModelStreamEvent, NoopStorage, PartialUsage, PreparedContext, ProtocolKind, Role, RunOutcome,
     SessionRecord, StopReason, Storage, StoredMessage, StreamBlockDelta, StreamBlockKind,
@@ -328,6 +328,13 @@ impl Storage for MemoryTestStorage {
         &'a self,
         _: &'a str,
         _: Option<&'a str>,
+    ) -> BoxFuture<'a, Result<Option<SessionRecord>, CoreError>> {
+        Box::pin(std::future::ready(Ok(None)))
+    }
+    fn update_session_approval_mode<'a>(
+        &'a self,
+        _: &'a str,
+        _: ApprovalMode,
     ) -> BoxFuture<'a, Result<Option<SessionRecord>, CoreError>> {
         Box::pin(std::future::ready(Ok(None)))
     }

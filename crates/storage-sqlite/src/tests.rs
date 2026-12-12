@@ -2,8 +2,9 @@
 #![allow(clippy::too_many_lines)]
 
 use agent_core::{
-    ContentBlock, CoreError, Message, Role, SessionRecord, Storage, StoredMessage, TokenUsage,
-    ToolOutput, ToolResultContent, TraceEntry, TraceStepStatus, TraceToolRecord, TraceToolStatus,
+    ApprovalMode, ContentBlock, CoreError, Message, Role, SessionRecord, Storage, StoredMessage,
+    TokenUsage, ToolOutput, ToolResultContent, TraceEntry, TraceStepStatus, TraceToolRecord,
+    TraceToolStatus,
 };
 use serde_json::json;
 
@@ -77,6 +78,7 @@ async fn in_memory_storage_roundtrip_and_validation_errors() {
             title: "内存会话".into(),
             model: Some("gpt-5".into()),
             workspace_root: None,
+            approval_mode: ApprovalMode::AutoEdit,
             created_at_ms: 10,
             updated_at_ms: 10,
         })
@@ -306,6 +308,7 @@ async fn corrupted_db_rows_return_storage_error_without_panicking() {
             title: "损坏行测试".into(),
             model: None,
             workspace_root: None,
+            approval_mode: ApprovalMode::AutoEdit,
             created_at_ms: 1,
             updated_at_ms: 1,
         })
@@ -360,6 +363,7 @@ async fn corrupt_row_decode_matrix_and_overflow_inputs_return_expected_errors() 
             title: "解码矩阵".into(),
             model: Some("gpt-5".into()),
             workspace_root: Some("/ws".into()),
+            approval_mode: ApprovalMode::AutoEdit,
             created_at_ms: 100,
             updated_at_ms: 100,
         })

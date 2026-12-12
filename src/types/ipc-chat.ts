@@ -1,17 +1,24 @@
 // 与 src-tauri/src/dto/{approval,session,stream}.rs（serde camelCase）对齐的会话、Trace 与流式事件 IPC DTO。
 
-import type { ApprovalDecision, ApprovalRiskLevel, IpcError } from "./ipc-common";
+import type {
+  ApprovalDecision,
+  ApprovalMode,
+  IpcError,
+  RememberOption,
+} from "./ipc-common";
 
 export interface SendMessageInput {
   sessionId?: string | null;
   content: string;
   workspaceRoot?: string | null;
+  approvalMode?: ApprovalMode | null;
 }
 
 export interface StartRunAck {
   sessionId: string;
   runId: string;
   workspaceRoot?: string;
+  approvalMode: ApprovalMode;
 }
 
 export interface CancelRunInput {
@@ -37,12 +44,16 @@ export interface SetSessionWorkspaceInput {
   workspaceRoot?: string | null;
 }
 
+export interface SetSessionApprovalModeInput {
+  sessionId: string;
+  approvalMode: ApprovalMode;
+}
+
 export interface ResolveApprovalInput {
   sessionId: string;
   runId: string;
   toolUseId: string;
   decision: ApprovalDecision;
-  reason?: string | null;
 }
 
 export interface ResolveApprovalAck {
@@ -54,6 +65,7 @@ export interface SessionSummaryDto {
   title: string;
   model?: string;
   workspaceRoot?: string;
+  approvalMode: ApprovalMode;
   createdAtMs: number;
   updatedAtMs: number;
   isActive: boolean;
@@ -310,7 +322,7 @@ export type ChatStreamEvent =
       toolName: string;
       arguments: unknown;
       reason: string;
-      riskLevel: ApprovalRiskLevel;
+      rememberOptions: RememberOption[];
     }
   | {
       type: "approval_resolved";

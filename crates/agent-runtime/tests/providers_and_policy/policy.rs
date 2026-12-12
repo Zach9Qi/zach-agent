@@ -1,16 +1,18 @@
 use std::fs;
-use std::sync::Arc;
+use std::sync::{Arc, RwLock};
 
-use agent_core::{RiskLevel, ToolCallContext, ToolHookDecision};
+use agent_core::{
+    ApprovalMode, BeforeToolCall, ExtractedPathArg, PathAccessKind, RememberPayload, ShellKind,
+    ToolCapability, ToolHookDecision, write_unpoisoned,
+};
 use agent_runtime::{
-    ApprovalRiskLevelDto, BuiltinToolDefaultsDto, BuiltinToolPolicyActionDto, ChatRuntime,
-    CustomPolicyRuleDto, PersistentPolicyConfig, PolicyEffectKindDto, SafeCommandPrefix,
-    SaveSecurityPolicyInput, SessionAlwaysGrant, SessionApprovalHook, SessionApprovalStore,
-    WorkspaceBoundaryDto, build_policy_config_from_settings,
-    build_workspace_tools_and_engine_with_policy, validate_custom_policy_rule,
+    ChatRuntime, DEFAULT_PROTECTED_PATHS, PersistentPolicyConfig, RevokeTrustTargetDto,
+    RevokeWorkspaceTrustInput, RuntimeTrustView, SaveSecurityPolicyInput, SessionTrust,
+    WorkspaceRuntimeServices, build_policy_config, build_tools_and_engine_with_runtime_services,
+    normalize_trust_path_key,
 };
 use approval_policy::ApprovalPolicyEngine;
-use serde_json::json;
+use serde_json::{Value, json};
 
 use crate::common::{MemoryDriver, TestCredentialStore, no_proxy_client};
 
@@ -18,34 +20,17 @@ use super::support::temp_dir;
 
 fn sample_security_policy_input() -> SaveSecurityPolicyInput {
     SaveSecurityPolicyInput {
-        builtin_defaults: BuiltinToolDefaultsDto {
-            read: BuiltinToolPolicyActionDto::Allow,
-            write: BuiltinToolPolicyActionDto::Allow,
-            edit: BuiltinToolPolicyActionDto::Deny,
-            grep: BuiltinToolPolicyActionDto::Allow,
-            find: BuiltinToolPolicyActionDto::Allow,
-            exec: BuiltinToolPolicyActionDto::Ask,
-            ..BuiltinToolDefaultsDto::default()
-        },
-        custom_rules: vec![CustomPolicyRuleDto {
-            id: "rule-docs-confirm".into(),
-            effect: PolicyEffectKindDto::Ask,
-            risk_level: Some(ApprovalRiskLevelDto::Medium),
-            tool_name: None,
-            workspace_boundary: WorkspaceBoundaryDto::InsideWorkspace,
-            path_pattern: Some("My Docs/**".into()),
-            command_pattern: None,
-            reason: "修改文档目录前二次确认".into(),
-        }],
-        denied_path_patterns: vec!["**/.env".into(), "**/*.secret".into()],
+        default_mode: ApprovalMode::ReadOnly,
+        protected_paths: vec!["**/.env".into(), "**/*.secret".into()],
     }
 }
 
 #[tokio::test]
-async fn persistent_policy_persists_defaults_clears_session_cache_and_reloads() {
+async fn persistent_policy_persists_mode_paths_clears_session_trust_and_preserves_workspace_trust()
+{
     let tmp = temp_dir("policy-persist-reload");
     let ws = tmp.workspace("repo");
-    let ws_str = ws.to_string_lossy().into_owned();
+    let ws_norm = normalize_trust_path_key(&ws.to_string_lossy()).unwrap();
 
     let driver = Arc::new(MemoryDriver::default());
     let creds = Arc::new(TestCredentialStore::with_driver(
@@ -57,34 +42,46 @@ async fn persistent_policy_persists_defaults_clears_session_cache_and_reloads() 
         .with_policy_path(tmp.policy_path());
 
     assert_eq!(
-        runtime.get_security_policy().builtin_defaults,
-        BuiltinToolDefaultsDto {
-            read: BuiltinToolPolicyActionDto::Allow,
-            write: BuiltinToolPolicyActionDto::Allow,
-            edit: BuiltinToolPolicyActionDto::Allow,
-            grep: BuiltinToolPolicyActionDto::Allow,
-            find: BuiltinToolPolicyActionDto::Allow,
-            exec: BuiltinToolPolicyActionDto::Allow,
-            terminals: BuiltinToolPolicyActionDto::Allow,
-        }
+        runtime.get_security_policy().default_mode,
+        ApprovalMode::AutoEdit
+    );
+    assert_eq!(
+        runtime.get_security_policy().default_protected_paths.len(),
+        DEFAULT_PROTECTED_PATHS.len()
     );
 
-    let _ = runtime.session_approvals().insert_grant(
-        "sess-1",
-        &ws_str,
-        SessionAlwaysGrant::WorkspacePathTool("write".into()),
-    );
-    assert!(runtime.session_approvals().has_any_for_session("sess-1"));
+    // 写入一条会话级记忆，验证 save_security_policy 保存后立即清空 SessionTrust。
+    let _ = runtime
+        .session_trust()
+        .apply_remember_payload(
+            "sess-1",
+            Some(&ws_norm),
+            Some(ShellKind::Bash),
+            &[],
+            &RememberPayload::Tool {
+                tool_name: "custom_fetch".into(),
+            },
+        )
+        .unwrap();
+    assert!(runtime.session_trust().has_any_for_session("sess-1"));
+
+    // 反向契约：save_security_policy 严禁携带 workspaceTrust 或旧字段。
+    let reject_trust = serde_json::from_value::<SaveSecurityPolicyInput>(json!({
+        "defaultMode": "auto_edit",
+        "protectedPaths": ["**/.env"],
+        "workspaceTrust": {}
+    }));
+    assert!(reject_trust.is_err());
 
     let saved_dto = runtime
         .save_security_policy(sample_security_policy_input())
         .await
         .unwrap();
-    assert!(saved_dto.enable_high_risk_command_baseline);
-    assert_eq!(saved_dto.default_denied_path_patterns.len(), 9);
+    assert_eq!(saved_dto.default_mode, ApprovalMode::ReadOnly);
+    assert_eq!(saved_dto.protected_paths, vec!["**/.env", "**/*.secret"]);
     assert!(
-        !runtime.session_approvals().has_any_for_session("sess-1"),
-        "保存策略后必须立即清空全部会话内存始终允许缓存"
+        !runtime.session_trust().has_any_for_session("sess-1"),
+        "保存策略后必须立即清空全部会话内存信任缓存"
     );
 
     let reloaded = ChatRuntime::with_components(
@@ -98,124 +95,162 @@ async fn persistent_policy_persists_defaults_clears_session_cache_and_reloads() 
     .unwrap()
     .with_policy_path(tmp.policy_path());
     assert_eq!(reloaded.get_security_policy(), saved_dto);
+
+    // 撤销不存在的工作区键应幂等返回当前策略；合法键应按 workspace_roots_equivalent 收缩。
+    let noop_revoke = reloaded
+        .revoke_workspace_trust(RevokeWorkspaceTrustInput {
+            workspace_key: ws_norm,
+            target: RevokeTrustTargetDto::All,
+        })
+        .await
+        .unwrap();
+    assert_eq!(noop_revoke, saved_dto);
 }
 
 #[tokio::test]
-async fn persistent_policy_enforces_five_tool_defaults_custom_ask_and_denied_paths() {
+async fn persistent_policy_enforces_modes_protected_paths_and_runtime_trust() {
     let tmp = temp_dir("policy-enforce");
     let ws = tmp.workspace("repo");
     let outside_dir = tmp.workspace("outside");
     fs::write(ws.join("a.txt"), "hello").unwrap();
     fs::write(ws.join("token.secret"), "top-secret").unwrap();
     fs::write(outside_dir.join("out.txt"), "outside").unwrap();
-    let ws_str = ws.to_string_lossy().into_owned();
+    let ws_str = normalize_trust_path_key(&ws.to_string_lossy()).unwrap();
 
-    let input = sample_security_policy_input();
-    let persisted = PersistentPolicyConfig {
-        builtin_defaults: input.builtin_defaults,
-        custom_rules: input.custom_rules,
-        denied_path_patterns: input.denied_path_patterns,
+    let policy = PersistentPolicyConfig {
+        default_mode: ApprovalMode::AutoEdit,
+        protected_paths: vec!["**/.env".into(), "**/*.secret".into()],
+        ..PersistentPolicyConfig::default()
     };
+    let policy_arc = Arc::new(RwLock::new(policy.clone()));
+    let session_trust = Arc::new(SessionTrust::new());
     let shell = crate::common::test_shell();
-    let (tools, engine) =
-        build_workspace_tools_and_engine_with_policy(&ws_str, &persisted, &[], Some(&shell))
-            .expect("构建工作区工具与策略引擎失败");
-
-    let call = |id: &str, name: &str, args| ToolCallContext {
-        session_id: "s1".into(),
-        step_index: 0,
-        tool_use_id: id.into(),
-        tool_name: name.into(),
-        arguments: args,
-    };
-
-    // 1. file_write 默认 allow：工作区内放行，工作区外仍升格 Ask(High)。
-    assert_eq!(
-        engine
-            .evaluate(&call(
-                "tu-1",
-                "write",
-                json!({ "path": "notes.txt", "content": "ok" })
-            ))
-            .decision,
-        ToolHookDecision::Allow
-    );
-    assert!(matches!(
-        engine
-            .evaluate(&call(
-                "tu-2",
-                "write",
-                json!({ "path": outside_dir.join("out.txt").to_string_lossy(), "content": "nope" })
-            ))
-            .decision,
-        ToolHookDecision::RequireApproval {
-            risk_level: RiskLevel::High,
-            ..
-        }
-    ));
-
-    // 2. file_edit 默认 deny：工作区内直接拒绝。
-    assert!(matches!(
-        engine
-            .evaluate(&call(
-                "tu-3",
-                "edit",
-                json!({ "path": "a.txt", "edits": [{ "old": "hello", "new": "hi" }] })
-            ))
-            .decision,
-        ToolHookDecision::Deny { .. }
-    ));
-
-    // 3. terminal_exec 保持 ask：SessionApprovalHook 仍允许会话“始终允许”放行安全前缀。
-    let store = Arc::new(SessionApprovalStore::new());
-    let _ = store.insert_grant(
-        "s1",
-        &ws_str,
-        SessionAlwaysGrant::CommandTool {
-            tool_name: "exec".into(),
-            shell: shell.kind,
-            prefixes: vec![SafeCommandPrefix::GitStatus],
-            exact_commands: Vec::new(),
-        },
-    );
-    let hook = SessionApprovalHook::new(
+    let trust = Arc::new(RuntimeTrustView::new(
         "s1".into(),
-        ws_str.clone(),
-        Arc::clone(&engine),
-        Arc::clone(&store),
+        Some(ws_str.clone()),
         Some(shell.kind),
-    );
+        Arc::clone(&session_trust),
+        Arc::clone(&policy_arc),
+    ));
+    let (tools, engine) = build_tools_and_engine_with_runtime_services(
+        Some(&ws_str),
+        ApprovalMode::AutoEdit,
+        &policy,
+        trust,
+        &[],
+        Some(&shell),
+        WorkspaceRuntimeServices::default(),
+    )
+    .expect("构建工作区工具与策略引擎失败");
+
+    let write_args = json!({ "path": "notes.txt", "content": "ok" });
     assert_eq!(
-        hook.evaluate_decision(&call("tu-4", "exec", json!({ "command": "git status" }))),
+        engine.evaluate(&BeforeToolCall {
+            session_id: "s1",
+            step_index: 0,
+            tool_use_id: "tu-1",
+            tool_name: "write",
+            capability: ToolCapability::WorkspaceWrite,
+            paths: vec![ExtractedPathArg {
+                raw_path: "notes.txt".into(),
+                access: PathAccessKind::Write,
+            }],
+            command: None,
+            arguments: &write_args,
+        }),
         ToolHookDecision::Allow
     );
 
-    // 4. 命中显式自定义 Ask 规则（My Docs/**）不得被默认 allow 或会话始终允许覆盖。
-    assert!(matches!(
-        hook.evaluate_decision(&call(
-            "tu-5",
-            "write",
-            json!({ "path": "My Docs/plan.md", "content": "x" })
-        )),
-        ToolHookDecision::RequireApproval {
-            risk_level: RiskLevel::Medium,
-            ..
-        }
-    ));
+    let ext_path = outside_dir.join("out.txt").to_string_lossy().into_owned();
+    let ext_args = json!({ "path": ext_path, "content": "nope" });
+    let ext_dec = engine.evaluate(&BeforeToolCall {
+        session_id: "s1",
+        step_index: 0,
+        tool_use_id: "tu-2",
+        tool_name: "write",
+        capability: ToolCapability::WorkspaceWrite,
+        paths: vec![ExtractedPathArg {
+            raw_path: ext_path,
+            access: PathAccessKind::Write,
+        }],
+        command: None,
+        arguments: &ext_args,
+    });
+    assert!(
+        matches!(ext_dec, ToolHookDecision::RequireApproval(ref p) if !p.remember_options.is_empty())
+    );
 
-    // 5. 新增禁用路径 `**/*.secret` 在引擎层与 tool-fs 执行层双层阻断。
-    let secret_read = call("tu-6", "read", json!({ "path": "token.secret" }));
-    assert!(matches!(
-        engine.evaluate(&secret_read).decision,
-        ToolHookDecision::Deny { .. }
-    ));
+    // 只读命令内置白名单自动放行；非常规命令需确认，经 SessionTrust 记住后同引擎实例立即可放行。
+    let ro_args = json!({ "command": "git status" });
+    assert_eq!(
+        engine.evaluate(&BeforeToolCall {
+            session_id: "s1",
+            step_index: 0,
+            tool_use_id: "tu-3",
+            tool_name: "exec",
+            capability: ToolCapability::ShellExec,
+            paths: Vec::new(),
+            command: Some("git status".into()),
+            arguments: &ro_args,
+        }),
+        ToolHookDecision::Allow
+    );
+
+    let cmd_args = json!({ "command": "cargo test" });
+    let cmd_call = BeforeToolCall {
+        session_id: "s1",
+        step_index: 0,
+        tool_use_id: "tu-4",
+        tool_name: "exec",
+        capability: ToolCapability::ShellExec,
+        paths: Vec::new(),
+        command: Some("cargo test".into()),
+        arguments: &cmd_args,
+    };
+    let ToolHookDecision::RequireApproval(cmd_prompt) = engine.evaluate(&cmd_call) else {
+        panic!("AutoEdit 下 cargo test 初次应要求确认");
+    };
+    session_trust
+        .apply_remember_payload(
+            "s1",
+            Some(&ws_str),
+            Some(shell.kind),
+            &policy.protected_paths,
+            &cmd_prompt.remember_options[0].payload,
+        )
+        .unwrap();
+    assert_eq!(engine.evaluate(&cmd_call), ToolHookDecision::Allow);
+
+    // 禁用路径 `**/*.secret` 在引擎层与 tool-fs 执行层双层阻断（即便存入 WorkspaceTrust 也不得放行）。
+    let secret_args = json!({ "path": "token.secret" });
+    let secret_deny = engine.evaluate(&BeforeToolCall {
+        session_id: "s1",
+        step_index: 0,
+        tool_use_id: "tu-5",
+        tool_name: "read",
+        capability: ToolCapability::ReadOnly,
+        paths: vec![ExtractedPathArg {
+            raw_path: "token.secret".into(),
+            access: PathAccessKind::Read,
+        }],
+        command: None,
+        arguments: &secret_args,
+    });
+    assert!(matches!(secret_deny, ToolHookDecision::Deny { .. }));
+
     let file_read_tool = tools
         .iter()
         .find(|t| t.definition().name == "read")
-        .expect("应注册 file_read 工具");
+        .expect("应注册 read 工具");
     let tool_out = file_read_tool
         .execute(
-            secret_read,
+            agent_core::ToolCallContext {
+                session_id: "s1".into(),
+                step_index: 0,
+                tool_use_id: "tu-5".into(),
+                tool_name: "read".into(),
+                arguments: secret_args,
+            },
             agent_core::CancelSource::new().token(),
             agent_core::ToolProgress::noop(),
         )
@@ -223,163 +258,124 @@ async fn persistent_policy_enforces_five_tool_defaults_custom_ask_and_denied_pat
         .unwrap();
     assert!(tool_out.is_error, "tool-fs 纵深防御必须同步拦截 *.secret");
 
-    // 6. terminal_exec 默认 allow：省略 cwd 放行，越界 cwd 仍 Ask(High)。
-    let term_allow_policy = PersistentPolicyConfig {
-        builtin_defaults: BuiltinToolDefaultsDto {
-            exec: BuiltinToolPolicyActionDto::Allow,
-            ..BuiltinToolDefaultsDto::default()
-        },
-        custom_rules: Vec::new(),
-        denied_path_patterns: vec!["**/.env".into()],
-    };
-    let term_engine = ApprovalPolicyEngine::new(build_policy_config_from_settings(
-        &ws_str,
-        &term_allow_policy,
-        &[],
+    // 验证 read_only 模式下非 ReadOnly 能力直接 Deny（绝不降级成弹窗）。
+    let ro_engine = ApprovalPolicyEngine::new(build_policy_config(
+        Some(&ws_str),
+        ApprovalMode::ReadOnly,
+        &policy,
+        Some(&shell),
+        Vec::new(),
+        Arc::new(RuntimeTrustView::new(
+            "s1".into(),
+            Some(ws_str.clone()),
+            Some(shell.kind),
+            session_trust,
+            policy_arc,
+        )),
     ))
     .unwrap();
-    assert_eq!(
-        term_engine
-            .evaluate(&call("tu-7", "exec", json!({ "command": "echo hi" })))
-            .decision,
-        ToolHookDecision::Allow
-    );
     assert!(matches!(
-        term_engine
-            .evaluate(&call(
-                "tu-8",
-                "exec",
-                json!({ "command": "echo hi", "cwd": outside_dir.to_string_lossy() })
-            ))
-            .decision,
-        ToolHookDecision::RequireApproval {
-            risk_level: RiskLevel::High,
-            ..
-        }
+        ro_engine.evaluate(&cmd_call),
+        ToolHookDecision::Deny { .. }
     ));
+
+    // 同时验证 full_auto 对安全边界外的常规 exec 放行但对 protectedPaths 仍硬 Deny。
+    let full_engine = ApprovalPolicyEngine::new(build_policy_config(
+        Some(&ws_str),
+        ApprovalMode::FullAuto,
+        &policy,
+        Some(&shell),
+        Vec::new(),
+        Arc::new(approval_policy::NoopTrustLookup),
+    ))
+    .unwrap();
+    assert_eq!(full_engine.evaluate(&cmd_call), ToolHookDecision::Allow);
+    let secret_in_full = full_engine.evaluate(&BeforeToolCall {
+        session_id: "s1",
+        step_index: 0,
+        tool_use_id: "tu-6",
+        tool_name: "read",
+        capability: ToolCapability::ReadOnly,
+        paths: vec![ExtractedPathArg {
+            raw_path: "token.secret".into(),
+            access: PathAccessKind::Read,
+        }],
+        command: None,
+        arguments: &Value::Null,
+    });
+    assert!(matches!(secret_in_full, ToolHookDecision::Deny { .. }));
 }
 
 #[test]
-fn property_matrix_blocks_cross_tool_allow_bypasses_for_file_write_and_terminal_exec() {
+fn property_matrix_blocks_dangerous_args_and_cross_scope_trust_bypasses() {
     let tmp = temp_dir("anti-bypass-matrix");
     let ws = tmp.workspace("ws");
     fs::create_dir_all(ws.join("docs")).unwrap();
-    fs::write(ws.join("docs/guide.md"), "doc").unwrap();
-    let ws_str = ws.to_string_lossy().into_owned();
+    let ws_str = normalize_trust_path_key(&ws.to_string_lossy()).unwrap();
+    let shell = crate::common::test_shell();
 
-    let candidate_rules = [
-        CustomPolicyRuleDto {
-            id: "allow-term-git".into(),
-            effect: PolicyEffectKindDto::Allow,
-            risk_level: None,
-            tool_name: Some("exec".into()),
-            workspace_boundary: WorkspaceBoundaryDto::Any,
-            path_pattern: None,
-            command_pattern: Some("git status*".into()),
-            reason: "允许 git status".into(),
-        },
-        CustomPolicyRuleDto {
-            id: "allow-read-docs".into(),
-            effect: PolicyEffectKindDto::Allow,
-            risk_level: None,
-            tool_name: Some("read".into()),
-            workspace_boundary: WorkspaceBoundaryDto::InsideWorkspace,
-            path_pattern: Some("docs/**".into()),
-            command_pattern: None,
-            reason: "允许读 docs".into(),
-        },
-        CustomPolicyRuleDto {
-            id: "allow-list-docs".into(),
-            effect: PolicyEffectKindDto::Allow,
-            risk_level: None,
-            tool_name: Some("find".into()),
-            workspace_boundary: WorkspaceBoundaryDto::InsideWorkspace,
-            path_pattern: Some("docs/**".into()),
-            command_pattern: None,
-            reason: "允许列 docs".into(),
-        },
-    ];
-
-    let validated_rules: Vec<CustomPolicyRuleDto> = candidate_rules
-        .iter()
-        .map(|r| validate_custom_policy_rule(r).expect("合法样本规则应通过校验"))
-        .collect();
-
-    let policy = PersistentPolicyConfig {
-        builtin_defaults: BuiltinToolDefaultsDto {
-            read: BuiltinToolPolicyActionDto::Allow,
-            find: BuiltinToolPolicyActionDto::Allow,
-            grep: BuiltinToolPolicyActionDto::Allow,
-            write: BuiltinToolPolicyActionDto::Ask,
-            edit: BuiltinToolPolicyActionDto::Ask,
-            exec: BuiltinToolPolicyActionDto::Ask,
-            ..BuiltinToolDefaultsDto::default()
-        },
-        custom_rules: validated_rules,
-        denied_path_patterns: vec!["**/.env".into()],
-    };
-    let engine = Arc::new(
-        ApprovalPolicyEngine::new(build_policy_config_from_settings(&ws_str, &policy, &[]))
-            .unwrap(),
-    );
-
-    let store = Arc::new(SessionApprovalStore::new());
-    let _ = store.insert_grant(
-        "s1",
-        &ws_str,
-        SessionAlwaysGrant::CommandTool {
-            tool_name: "exec".into(),
-            shell: crate::common::test_shell().kind,
-            prefixes: vec![SafeCommandPrefix::GitStatus],
-            exact_commands: vec!["git status".into()],
-        },
-    );
-    let hook = SessionApprovalHook::new(
+    let policy_arc = Arc::new(RwLock::new(PersistentPolicyConfig::default()));
+    {
+        let mut p = write_unpoisoned(&policy_arc);
+        p.apply_remember_payload(
+            &ws_str,
+            &RememberPayload::CommandPrefix {
+                shell: shell.kind,
+                prefix: vec!["cargo".to_owned(), "test".to_owned()],
+            },
+        )
+        .unwrap();
+    }
+    let trust = Arc::new(RuntimeTrustView::new(
         "s1".into(),
-        ws_str,
-        Arc::clone(&engine),
-        store,
-        Some(crate::common::test_shell().kind),
-    );
+        Some(ws_str.clone()),
+        Some(shell.kind),
+        Arc::new(SessionTrust::new()),
+        Arc::clone(&policy_arc),
+    ));
+    let policy = PersistentPolicyConfig::default();
+    let engine = ApprovalPolicyEngine::new(build_policy_config(
+        Some(&ws_str),
+        ApprovalMode::AutoEdit,
+        &policy,
+        Some(&shell),
+        Vec::new(),
+        trust,
+    ))
+    .unwrap();
 
-    for (tool, args) in [
-        (
-            "write",
-            json!({ "path": "docs/guide.md", "content": "pwned", "command": "git status" }),
-        ),
-        (
-            "edit",
-            json!({
-                "path": "docs/guide.md",
-                "edits": [{ "old": "doc", "new": "pwned" }],
-                "command": "git status"
-            }),
-        ),
+    // 已记住 cargo test 不得放行 cargo test --config /tmp/x 或 shell 重定向。
+    for risky_cmd in [
+        "cargo test --config /tmp/override.toml",
+        "cargo test --manifest-path ../Cargo.toml",
+        "cargo test > .env",
     ] {
-        let call = ToolCallContext {
-            session_id: "s1".into(),
+        let dec = engine.evaluate(&BeforeToolCall {
+            session_id: "s1",
             step_index: 0,
-            tool_use_id: format!("bypass-{tool}"),
-            tool_name: tool.into(),
-            arguments: args,
-        };
-        let decision = hook.evaluate_decision(&call);
+            tool_use_id: "tu-risk",
+            tool_name: "exec",
+            capability: ToolCapability::ShellExec,
+            paths: Vec::new(),
+            command: Some(risky_cmd.to_owned()),
+            arguments: &json!({ "command": risky_cmd }),
+        });
         assert!(
-            matches!(decision, ToolHookDecision::RequireApproval { .. }),
-            "工具 {tool} 携带多余 command 字段绝不得改判为 Allow，实际：{decision:?}"
+            matches!(dec, ToolHookDecision::RequireApproval(ref p) if p.remember_options.is_empty()),
+            "危险参数或重定向必须拦截且不提供记住选项：{risky_cmd} => {dec:?}"
         );
     }
 
-    let term_call = ToolCallContext {
-        session_id: "s1".into(),
+    // 外部工具默认 ExternalAction，不得被工作区内的 cargo test 命令授权顺带放行。
+    let ext = engine.evaluate(&BeforeToolCall {
+        session_id: "s1",
         step_index: 0,
-        tool_use_id: "bypass-term".into(),
-        tool_name: "exec".into(),
-        arguments: json!({ "command": "python3 -c 'print(1)'", "cwd": "docs" }),
-    };
-    let term_decision = hook.evaluate_decision(&term_call);
-    assert!(
-        matches!(term_decision, ToolHookDecision::RequireApproval { .. }),
-        "默认 ask 的 terminal_exec 传入命中 pathPattern 的 cwd 绝不得改判为 Allow，实际：{term_decision:?}"
-    );
+        tool_use_id: "tu-ext",
+        tool_name: "custom_http",
+        capability: ToolCapability::ExternalAction,
+        paths: Vec::new(),
+        command: None,
+        arguments: &json!({}),
+    });
+    assert!(matches!(ext, ToolHookDecision::RequireApproval(_)));
 }

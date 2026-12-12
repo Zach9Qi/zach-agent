@@ -72,6 +72,13 @@ impl Storage for ToggleFailStorage {
         self.inner
             .update_session_workspace(session_id, workspace_root)
     }
+    fn update_session_approval_mode<'a>(
+        &'a self,
+        session_id: &'a str,
+        mode: agent_core::ApprovalMode,
+    ) -> BoxFuture<'a, Result<Option<SessionRecord>, CoreError>> {
+        self.inner.update_session_approval_mode(session_id, mode)
+    }
     fn load_messages<'a>(
         &'a self,
         session_id: &'a str,
@@ -158,6 +165,7 @@ async fn snapshot_hook_rejects_unanchored_record_skips_on_event_db_writes_and_re
             title: "快照测试".into(),
             model: None,
             workspace_root: Some("/ws".into()),
+            approval_mode: agent_core::ApprovalMode::default(),
             created_at_ms: 1000,
             updated_at_ms: 1000,
         })
@@ -283,6 +291,7 @@ async fn seed_unbound_rewind_edge_session(
             title: "边界测试".into(),
             model: None,
             workspace_root: None,
+            approval_mode: agent_core::ApprovalMode::default(),
             created_at_ms: 1000,
             updated_at_ms: 3000,
         })
@@ -593,6 +602,7 @@ async fn spawn_background_turn_surfaces_end_of_turn_flush_failure_when_core_retu
             title: "轮末刷盘失败测试".into(),
             model: Some("claude-sonnet-4-5".into()),
             workspace_root: Some("/ws".into()),
+            approval_mode: agent_core::ApprovalMode::default(),
             created_at_ms: 1000,
             updated_at_ms: 1000,
         })

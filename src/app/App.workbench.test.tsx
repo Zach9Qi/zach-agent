@@ -30,6 +30,7 @@ describe("App 桌面工作台：右侧终端联动与弹窗快捷键收敛", () 
         {
           id: "s-term-1",
           title: "终端联动会话",
+          approvalMode: "auto_edit",
           createdAtMs: 1000,
           updatedAtMs: 2000,
           isActive: false,
@@ -37,6 +38,7 @@ describe("App 桌面工作台：右侧终端联动与弹窗快捷键收敛", () 
         {
           id: "s-term-2",
           title: "另一会话",
+          approvalMode: "auto_edit",
           createdAtMs: 500,
           updatedAtMs: 1000,
           isActive: false,
@@ -108,6 +110,7 @@ describe("App 桌面工作台：右侧终端联动与弹窗快捷键收敛", () 
           id: "s-auto-term",
           title: "自动创建终端会话",
           workspaceRoot: "C:\\Users\\demo\\auto-repo",
+          approvalMode: "auto_edit",
           createdAtMs: 1000,
           updatedAtMs: 2000,
           isActive: false,
@@ -212,6 +215,7 @@ describe("App 桌面工作台：右侧终端联动与弹窗快捷键收敛", () 
           id: "s-modal",
           title: "弹窗阻断会话",
           model: "claude-sonnet-4-5",
+          approvalMode: "auto_edit",
           createdAtMs: t1,
           updatedAtMs: t1,
           isActive: false,

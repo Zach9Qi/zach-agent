@@ -59,6 +59,7 @@ impl ChatRuntime {
                 content: &input.content,
                 active_model: &prep.model.active.active_model,
                 workspace: prep.new_session_workspace,
+                approval_mode: prep.new_session_approval_mode,
             }
         } else {
             RunSessionTarget::Existing
@@ -68,7 +69,7 @@ impl ChatRuntime {
             run_id.clone(),
             Arc::clone(self.sessions.storage()),
         ));
-        let (resolved_workspace, bound_bundle) = self
+        let (resolved_workspace, resolved_approval_mode, bound_bundle) = self
             .resolve_run_workspace_and_session(
                 &session_id,
                 session_target,
@@ -94,6 +95,7 @@ impl ChatRuntime {
             &run_id,
             resolved_workspace.as_deref(),
             bound_bundle,
+            &policy_snapshot,
             shell_snapshot.as_ref().map(|shell| shell.kind),
             snapshot_hook,
         );
@@ -152,6 +154,7 @@ impl ChatRuntime {
                 session_id,
                 run_id,
                 workspace_root: resolved_workspace,
+                approval_mode: resolved_approval_mode,
             },
             join_handle,
         ))

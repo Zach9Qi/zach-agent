@@ -198,221 +198,98 @@ describe("tauri-mock-core 漂移 1：save_provider_profile 跨源密钥边界与
   });
 });
 
-describe("tauri-mock-core 漂移 2：save_security_policy 防绕过校验", () => {
+describe("tauri-mock-core 漂移 2：save_security_policy、revoke_workspace_trust 与审批模式校验", () => {
   function basePolicyInput(
     overrides?: Partial<SaveSecurityPolicyInput>,
   ): SaveSecurityPolicyInput {
     const defaults = makeDefaultSecurityPolicy();
     return {
-      builtinDefaults: defaults.builtinDefaults,
-      customRules: [],
-      deniedPathPatterns: ["**/.env"],
+      defaultMode: defaults.defaultMode,
+      protectedPaths: ["**/.env"],
       ...overrides,
     };
   }
 
-  it("拦截保留前缀 ID、重复 ID、riskLevel 错配、无匹配条件、commandPattern 未绑 exec 与 Allow 越权", async () => {
-    const core = createMock();
+  it("拦截未知/越权字段、非法 defaultMode 与控制字符 protectedPaths，合法规则去重归一并支持撤销信任", async () => {
+    const core = createMock({
+      securityPolicy: {
+        workspaceTrust: {
+          "C:\\work\\repo": {
+            commandPrefixes: [{ shell: "gitBash", prefix: ["cargo", "test"] }],
+            extraDirs: [{ canonicalDir: "/opt/data", access: "read" }],
+            allowedTools: ["web_fetch"],
+          },
+        },
+      },
+      initialSessions: [
+        {
+          id: "sess-mode",
+          title: "审批模式会话",
+          model: "claude-sonnet-4-5",
+          approvalMode: "auto_edit",
+          createdAtMs: 1000,
+          updatedAtMs: 1000,
+          isActive: false,
+        },
+      ],
+    });
 
-    const invalidCases: Array<{ label: string; input: SaveSecurityPolicyInput }> = [
-      {
-        label: "保留前缀 default-",
-        input: basePolicyInput({
-          customRules: [
-            {
-              id: "default-bypass",
-              effect: "deny",
-              toolName: "exec",
-              workspaceBoundary: "any",
-              reason: "越权伪造默认规则",
-            },
-          ],
-        }),
-      },
-      {
-        label: "保留前缀 BASELINE-（大小写不敏感）",
-        input: basePolicyInput({
-          customRules: [
-            {
-              id: "BASELINE-override",
-              effect: "deny",
-              toolName: "exec",
-              workspaceBoundary: "any",
-              reason: "越权伪造基线规则",
-            },
-          ],
-        }),
-      },
-      {
-        label: "Ask 缺少 riskLevel",
-        input: basePolicyInput({
-          customRules: [
-            {
-              id: "ask-no-risk",
-              effect: "ask",
-              toolName: "write",
-              workspaceBoundary: "any",
-              reason: "缺少风险等级",
-            },
-          ],
-        }),
-      },
-      {
-        label: "Allow 携带 riskLevel",
-        input: basePolicyInput({
-          customRules: [
-            {
-              id: "allow-with-risk",
-              effect: "allow",
-              riskLevel: "low",
-              toolName: "read",
-              workspaceBoundary: "inside_workspace",
-              reason: "Allow 不能带 riskLevel",
-            },
-          ],
-        }),
-      },
-      {
-        label: "Deny 携带 riskLevel",
-        input: basePolicyInput({
-          customRules: [
-            {
-              id: "deny-with-risk",
-              effect: "deny",
-              riskLevel: "high",
-              toolName: "exec",
-              workspaceBoundary: "any",
-              reason: "Deny 不能带 riskLevel",
-            },
-          ],
-        }),
-      },
-      {
-        label: "commandPattern 未精确绑定 exec",
-        input: basePolicyInput({
-          customRules: [
-            {
-              id: "cmd-wrong-tool",
-              effect: "deny",
-              toolName: "read",
-              workspaceBoundary: "any",
-              commandPattern: "rm -rf*",
-              reason: "命令模式必须绑定 exec",
-            },
-          ],
-        }),
-      },
-      {
-        label: "Allow 绑定非受控工具",
-        input: basePolicyInput({
-          customRules: [
-            {
-              id: "allow-unknown-tool",
-              effect: "allow",
-              toolName: "mcp_custom_tool",
-              workspaceBoundary: "inside_workspace",
-              reason: "非受控内置工具不可 Allow",
-            },
-          ],
-        }),
-      },
-      {
-        label: "Allow 设为 outside_workspace",
-        input: basePolicyInput({
-          customRules: [
-            {
-              id: "allow-outside",
-              effect: "allow",
-              toolName: "write",
-              workspaceBoundary: "outside_workspace",
-              reason: "Allow 禁止工作区外放行",
-            },
-          ],
-        }),
-      },
-      {
-        label: "规则无任何匹配条件",
-        input: basePolicyInput({
-          customRules: [
-            {
-              id: "empty-matcher",
-              effect: "deny",
-              workspaceBoundary: "any",
-              reason: "未填匹配条件",
-            },
-          ],
-        }),
-      },
-      {
-        label: "重复规则 ID",
-        input: basePolicyInput({
-          customRules: [
-            {
-              id: "dup-id",
-              effect: "deny",
-              toolName: "exec",
-              workspaceBoundary: "any",
-              reason: "第一条",
-            },
-            {
-              id: "dup-id",
-              effect: "deny",
-              toolName: "write",
-              workspaceBoundary: "any",
-              reason: "第二条",
-            },
-          ],
-        }),
-      },
-    ];
-
-    for (const c of invalidCases) {
+    for (const forbidden of [
+      { ...basePolicyInput(), workspaceTrust: {} },
+      { ...basePolicyInput(), enableHighRiskCommandBaseline: false },
+      { ...basePolicyInput(), builtinDefaults: {} },
+      { ...basePolicyInput(), customRules: [] },
+      { defaultMode: "invalid_mode", protectedPaths: ["**/.env"] },
+      basePolicyInput({ protectedPaths: ["  "] }),
+      basePolicyInput({ protectedPaths: ["**/.env\u0000"] }),
+      basePolicyInput({ protectedPaths: ["**/.env\n"] }),
+    ]) {
       await expect(
-        core.invoke("save_security_policy", { input: c.input }),
-        c.label,
+        core.invoke("save_security_policy", { input: forbidden }),
       ).rejects.toMatchObject({ code: "INVALID_INPUT" });
     }
 
-    // 合法 Allow / Ask / Deny 与去重 deniedPathPatterns 正常保存。
     const saved = await core.invoke("save_security_policy", {
       input: basePolicyInput({
-        customRules: [
-          {
-            id: "allow-git-status",
-            effect: "allow",
-            toolName: "exec",
-            workspaceBoundary: "any",
-            commandPattern: "  git status*  ",
-            reason: "  允许只读 git status  ",
-          },
-          {
-            id: "ask-outside-write",
-            effect: "ask",
-            riskLevel: "high",
-            toolName: "write",
-            workspaceBoundary: "outside_workspace",
-            reason: "工作区外写入须审批",
-          },
-          {
-            id: "deny-secrets",
-            effect: "deny",
-            pathPattern: "**/*.secret",
-            workspaceBoundary: "any",
-            reason: "禁止访问密钥文件",
-          },
-        ],
-        deniedPathPatterns: [" **/.env ", "**/.env", "**/*.secret"],
+        defaultMode: "read_only",
+        protectedPaths: [" **/.env ", "**/.env", "**/*.secret"],
       }),
     });
     expect(saved).toMatchObject({
-      customRules: [
-        { id: "allow-git-status", commandPattern: "git status*", reason: "允许只读 git status" },
-        { id: "ask-outside-write", riskLevel: "high" },
-        { id: "deny-secrets", pathPattern: "**/*.secret" },
-      ],
-      deniedPathPatterns: ["**/.env", "**/*.secret"],
-      enableHighRiskCommandBaseline: true,
+      defaultMode: "read_only",
+      protectedPaths: ["**/.env", "**/*.secret"],
     });
+
+    await expect(
+      core.invoke("revoke_workspace_trust", { input: { workspaceKey: "  ", target: { kind: "all" } } }),
+    ).rejects.toMatchObject({ code: "INVALID_INPUT" });
+
+    const afterPrefixRevoke = (await core.invoke("revoke_workspace_trust", {
+      input: {
+        workspaceKey: "C:\\work\\repo",
+        target: { kind: "command_prefix", shell: "gitBash", prefix: ["cargo", "test"] },
+      },
+    })) as { workspaceTrust: Record<string, { commandPrefixes: unknown[]; extraDirs: unknown[]; allowedTools: string[] }> };
+    expect(afterPrefixRevoke.workspaceTrust["C:\\work\\repo"]?.commandPrefixes).toEqual([]);
+    expect(afterPrefixRevoke.workspaceTrust["C:\\work\\repo"]?.allowedTools).toEqual(["web_fetch"]);
+
+    const afterAllRevoke = (await core.invoke("revoke_workspace_trust", {
+      input: { workspaceKey: "C:\\work\\repo", target: { kind: "all" } },
+    })) as { workspaceTrust: Record<string, unknown> };
+    expect(afterAllRevoke.workspaceTrust["C:\\work\\repo"]).toBeUndefined();
+
+    const updatedMode = await core.invoke("set_session_approval_mode", {
+      input: { sessionId: "sess-mode", approvalMode: "full_auto" },
+    });
+    expect(updatedMode).toMatchObject({ id: "sess-mode", approvalMode: "full_auto" });
+
+    const callbackId = core.transformCallback(() => {});
+    await expect(
+      core.invoke("send_message", {
+        input: { sessionId: "sess-mode", content: "hi", approvalMode: "read_only" },
+        onEvent: `__CHANNEL__:${callbackId}`,
+      }),
+    ).rejects.toMatchObject({ code: "INVALID_INPUT" });
   });
 });
 

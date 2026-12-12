@@ -53,6 +53,7 @@ async fn mock_tool_run_streams_redacted_tool_events_and_projects_persisted_steps
                 session_id: None,
                 content: "读一下 README".into(),
                 workspace_root: None,
+                approval_mode: Some(agent_runtime::ApprovalMode::FullAuto),
             },
             channel,
         )
@@ -185,6 +186,7 @@ async fn tool_cancel_closes_step_without_extra_step_finished() {
                 session_id: None,
                 content: "跑个慢工具".into(),
                 workspace_root: None,
+                approval_mode: Some(agent_runtime::ApprovalMode::FullAuto),
             },
             channel,
         )
@@ -266,6 +268,7 @@ async fn tool_host_failure_closes_step_with_redacted_error() {
                 session_id: None,
                 content: "跑个会失败的工具".into(),
                 workspace_root: None,
+                approval_mode: Some(agent_runtime::ApprovalMode::FullAuto),
             },
             channel,
         )
@@ -364,6 +367,7 @@ async fn streaming_tool_emits_redacted_line_deltas_with_contiguous_seq() {
                 session_id: None,
                 content: "运行流式命令".into(),
                 workspace_root: None,
+                approval_mode: Some(agent_runtime::ApprovalMode::FullAuto),
             },
             channel,
         )
@@ -475,6 +479,7 @@ async fn streaming_tool_cancel_stops_deltas_and_drops_unterminated_tail() {
                 session_id: None,
                 content: "运行并取消".into(),
                 workspace_root: None,
+                approval_mode: Some(agent_runtime::ApprovalMode::FullAuto),
             },
             ch,
         )

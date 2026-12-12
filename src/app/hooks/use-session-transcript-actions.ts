@@ -135,6 +135,19 @@ export function useSessionTranscriptActions({
     [coord, setSessions, setTranscripts],
   );
 
+  const applyApprovalModePersisted = useCallback(
+    (updated: SessionSummaryDto) => {
+      setSessions((prev) =>
+        prev.map((item) =>
+          item.id === updated.id
+            ? { ...updated, isActive: updated.isActive || coord.isSessionRunning(updated.id) }
+            : item,
+        ),
+      );
+    },
+    [coord, setSessions],
+  );
+
   const applyWorkspacePersistError = useCallback(
     (sessionId: string, error: IpcError) => {
       setTranscripts((prev) => updateInvalidWorkspaceError(prev, sessionId, error));
@@ -168,6 +181,7 @@ export function useSessionTranscriptActions({
         upsertAcceptedSessionSummary(prev, {
           ackSessionId: payload.ackSessionId,
           content: payload.content,
+          approvalMode: payload.approvalMode,
           ...(payload.activeModel !== undefined ? { activeModel: payload.activeModel } : {}),
           ...(payload.workspaceRoot !== undefined ? { workspaceRoot: payload.workspaceRoot } : {}),
           now,
@@ -393,6 +407,7 @@ export function useSessionTranscriptActions({
     clearSessionDraftIfMatches,
     clearMissingApiKeyErrors,
     applyWorkspacePersisted,
+    applyApprovalModePersisted,
     applyWorkspacePersistError,
     clearNewSessionWorkspaceError,
     applyRewindResult,

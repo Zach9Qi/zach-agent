@@ -403,6 +403,7 @@ test.describe("桌面双栏工作台端到端冒烟路径", () => {
           id: "sess-today",
           title: "SQLite 持久化改造",
           model: "claude-sonnet-4-5",
+          approvalMode: "auto_edit",
           createdAtMs: now - 3_000,
           updatedAtMs: now,
           isActive: false,
@@ -411,6 +412,7 @@ test.describe("桌面双栏工作台端到端冒烟路径", () => {
           id: "sess-yesterday",
           title: "IPC 流事件契约评审",
           model: "claude-sonnet-4-5",
+          approvalMode: "auto_edit",
           createdAtMs: yesterday - 2_000,
           updatedAtMs: yesterday,
           isActive: false,
@@ -418,6 +420,7 @@ test.describe("桌面双栏工作台端到端冒烟路径", () => {
         {
           id: "sess-earlier",
           title: "早期视觉标尺校准",
+          approvalMode: "auto_edit",
           createdAtMs: earlier,
           updatedAtMs: earlier,
           isActive: false,
@@ -572,13 +575,16 @@ test.describe("桌面双栏工作台端到端冒烟路径", () => {
 
     await page.getByRole("tab", { name: "安全与权限" }).click();
     await expect(page.getByRole("button", { name: "保存安全策略" })).toHaveCount(0);
-    await expect(page.getByRole("button", { name: "添加规则" })).toBeDisabled();
+    await expect(page.getByRole("button", { name: "添加", exact: true })).toBeDisabled();
     const disabledSegmentedRadio = page
-      .getByRole("radiogroup", { name: "读取文件" })
-      .getByRole("radio", { name: "允许" });
+      .getByRole("radiogroup", { name: "新会话默认权限模式" })
+      .getByRole("radio", { name: "仅查看" });
     await expect(disabledSegmentedRadio).toBeDisabled();
     await expect(disabledSegmentedRadio).not.toHaveCSS("cursor", "pointer");
-    await expect(page.getByRole("button", { name: "添加规则" })).not.toHaveCSS("cursor", "pointer");
+    await expect(page.getByRole("button", { name: "添加", exact: true })).not.toHaveCSS(
+      "cursor",
+      "pointer",
+    );
     await expect(page.getByRole("alert")).toHaveCount(0);
 
     await page.getByRole("tab", { name: "关于" }).click();
@@ -800,6 +806,7 @@ test.describe("桌面双栏工作台端到端冒烟路径", () => {
           title: "宽窄布局核验",
           model: "claude-sonnet-4-5-20250929-extended-thinking",
           workspaceRoot: "C:\\workspace\\super-long-workspace-directory-name",
+          approvalMode: "auto_edit",
           createdAtMs: now - 5_000,
           updatedAtMs: now,
           isActive: false,
@@ -951,6 +958,7 @@ test.describe("桌面双栏工作台端到端冒烟路径", () => {
           title: "终端联调会话",
           model: "claude-sonnet-4-5",
           workspaceRoot: "C:\\Users\\demo\\zach-agent",
+          approvalMode: "auto_edit",
           createdAtMs: now - 2_000,
           updatedAtMs: now,
           isActive: false,
@@ -959,6 +967,7 @@ test.describe("桌面双栏工作台端到端冒烟路径", () => {
           id: "sess-term-b",
           title: "隔离对照会话",
           model: "claude-sonnet-4-5",
+          approvalMode: "auto_edit",
           createdAtMs: now - 5_000,
           updatedAtMs: now - 4_000,
           isActive: false,
@@ -1115,6 +1124,7 @@ for (const scheme of DUAL_SCHEMES) {
             title: "内置终端主题验收",
             model: "claude-sonnet-4-5",
             workspaceRoot: "C:\\Users\\demo\\zach-agent",
+            approvalMode: "auto_edit",
             createdAtMs: now - 3_000,
             updatedAtMs: now,
             isActive: false,
@@ -1260,6 +1270,7 @@ for (const scheme of DUAL_SCHEMES) {
             title: "命令内联与用户终端联调",
             model: "claude-sonnet-4-5",
             workspaceRoot: "C:\\Users\\demo\\zach-agent",
+            approvalMode: "auto_edit",
             createdAtMs: now - 5_000,
             updatedAtMs: now,
             isActive: false,
@@ -1268,6 +1279,7 @@ for (const scheme of DUAL_SCHEMES) {
             id: "sess-other",
             title: "跨会话终端保活对照",
             model: "claude-sonnet-4-5",
+            approvalMode: "auto_edit",
             createdAtMs: now - 8_000,
             updatedAtMs: now - 7_000,
             isActive: false,

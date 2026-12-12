@@ -15,9 +15,7 @@ import { BUILTIN_TOOL_ICONS, getBuiltinToolIcon } from "./builtin-tool-icons";
 import {
   asArgRecord,
   BUILTIN_TOOL_META,
-  BUILTIN_TOOLS,
   formatBuiltinApprovalTitle,
-  formatBuiltinToolLabel,
   formatFileReadRange,
   getBuiltinToolCategory,
   isBuiltinToolName,
@@ -25,8 +23,8 @@ import {
 } from "./builtin-tools";
 
 describe("builtin-tools 内置工具元数据与入参辅助", () => {
-  it("BUILTIN_TOOLS 完整声明 7 项内置工具并正确映射标签与审批标题", () => {
-    expect(BUILTIN_TOOLS.map((tool) => tool.toolName)).toEqual([
+  it("BUILTIN_TOOL_META 完整声明 7 项内置工具并正确映射分类与审批标题", () => {
+    expect(Object.keys(BUILTIN_TOOL_META)).toEqual([
       "read",
       "write",
       "edit",
@@ -35,17 +33,14 @@ describe("builtin-tools 内置工具元数据与入参辅助", () => {
       "exec",
       "terminals",
     ]);
-    expect(formatBuiltinToolLabel("find")).toBe("查找文件");
-    expect(formatBuiltinToolLabel("grep")).toBe("搜索内容");
-    expect(formatBuiltinToolLabel("terminals")).toBe("终端管理");
-    expect(formatBuiltinToolLabel(undefined)).toBe("全部工具");
-    expect(formatBuiltinToolLabel("mcp_custom")).toBe("mcp_custom");
+    expect(BUILTIN_TOOL_META.find.label).toBe("查找文件");
+    expect(BUILTIN_TOOL_META.grep.label).toBe("搜索内容");
+    expect(BUILTIN_TOOL_META.terminals.label).toBe("终端管理");
     expect(formatBuiltinApprovalTitle("find")).toBe("请求查找工作区文件");
     expect(formatBuiltinApprovalTitle("grep")).toBe("请求搜索文件内容");
     expect(formatBuiltinApprovalTitle("exec")).toBe("请求执行终端命令");
     expect(formatBuiltinApprovalTitle("terminals")).toBe("请求查看终端会话");
     expect(formatBuiltinApprovalTitle("mcp_custom")).toBe("请求执行工具 mcp_custom");
-    expect(Object.keys(BUILTIN_TOOL_META)).toEqual(BUILTIN_TOOLS.map((tool) => tool.toolName));
     expect(isBuiltinToolName("write")).toBe(true);
     expect(isBuiltinToolName("mcp_custom")).toBe(false);
     expect(getBuiltinToolCategory("read")).toBe("exploration");

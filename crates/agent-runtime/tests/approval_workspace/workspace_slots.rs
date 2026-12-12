@@ -1,22 +1,22 @@
 use std::fs;
-use std::sync::{Arc, Barrier};
+use std::sync::Arc;
 
-use agent_core::{SessionRecord, Storage};
+use agent_core::{ApprovalMode, RememberScope, SessionRecord, Storage};
 use agent_runtime::{
-    ApprovalDecisionDto, ApprovalRiskLevelDto, CancelRunInput, ChatStreamEvent, InMemoryStorage,
-    IpcErrorCode, ResolveApprovalInput, RunFinishedOutcomeDto, SendMessageInput, SessionIdInput,
+    ApprovalDecisionDto, CancelRunInput, ChatStreamEvent, InMemoryStorage, IpcErrorCode,
+    ResolveApprovalInput, RunFinishedOutcomeDto, SendMessageInput, SessionIdInput,
     SetSessionWorkspaceInput,
 };
 use serde_json::json;
-use tokio::sync::Notify;
+use tokio::sync::{Barrier, Notify};
 
 use crate::common::http_mock::{
     anthropic_sse_text, anthropic_sse_tool_use, capture_channel, spawn_sse_server,
 };
 
 use super::support::{
-    GatedWorkspaceStorage, TEST_MODEL, configure_ask_for_mutating_tools, make_configured_runtime,
-    resolve_approval, save_anthropic_profile, temp_dir,
+    GatedWorkspaceStorage, TEST_MODEL, make_configured_runtime, resolve_approval,
+    save_anthropic_profile, temp_dir,
 };
 
 #[tokio::test]
@@ -30,7 +30,7 @@ async fn unbound_session_has_no_builtin_tools_and_deleted_workspace_returns_inva
     let storage: Arc<dyn Storage> = Arc::new(InMemoryStorage::new());
     let runtime = make_configured_runtime(&tmp, base_url, Some(storage), Vec::new()).await;
 
-    // 1. 未绑定工作区会话：不向模型暴露 file_* / terminal_exec 工具，幻觉调用返回 is_error: true。
+    // 1. 未绑定工作区会话：不向模型暴露 file_* / exec 工具，幻觉调用返回 is_error: true。
     let (ch, stream) = capture_channel(None);
     let ack = runtime
         .send_message(
@@ -38,12 +38,14 @@ async fn unbound_session_has_no_builtin_tools_and_deleted_workspace_returns_inva
                 session_id: None,
                 content: "纯对话测试".into(),
                 workspace_root: None,
+                approval_mode: None,
             },
             ch,
         )
         .await
         .expect("未绑定工作区纯对话应启动成功");
     assert_eq!(ack.workspace_root, None);
+    assert_eq!(ack.approval_mode, ApprovalMode::AutoEdit);
     let events = stream.wait_finished().await;
     assert!(events.iter().any(|e| matches!(
         &e.event,
@@ -71,7 +73,7 @@ async fn unbound_session_has_no_builtin_tools_and_deleted_workspace_returns_inva
         );
     }
 
-    // 2. 已有会话在 send_message 传 workspaceRoot 必须被拒（INVALID_INPUT）。
+    // 2. 已有会话在 send_message 传 workspaceRoot 或 approvalMode 必须被拒（INVALID_INPUT）。
     let (ch_bad, _) = capture_channel(None);
     let ws = tmp.subdir("ws_ok");
     let bad_send = runtime
@@ -80,12 +82,28 @@ async fn unbound_session_has_no_builtin_tools_and_deleted_workspace_returns_inva
                 session_id: Some(ack.session_id.clone()),
                 content: "hi".into(),
                 workspace_root: Some(ws.to_string_lossy().into_owned()),
+                approval_mode: None,
             },
             ch_bad,
         )
         .await
         .expect_err("已有会话传 workspaceRoot 必须拒绝");
     assert_eq!(bad_send.code, IpcErrorCode::InvalidInput);
+
+    let (ch_bad_mode, _) = capture_channel(None);
+    let bad_mode_send = runtime
+        .send_message(
+            SendMessageInput {
+                session_id: Some(ack.session_id.clone()),
+                content: "hi".into(),
+                workspace_root: None,
+                approval_mode: Some(ApprovalMode::FullAuto),
+            },
+            ch_bad_mode,
+        )
+        .await
+        .expect_err("已有会话传 approvalMode 必须拒绝");
+    assert_eq!(bad_mode_send.code, IpcErrorCode::InvalidInput);
 
     // 3. 绑定工作区后删除目录：send_message 同步返回 INVALID_WORKSPACE 且不占锁。
     let before = runtime
@@ -115,6 +133,7 @@ async fn unbound_session_has_no_builtin_tools_and_deleted_workspace_returns_inva
                 session_id: Some(ack.session_id.clone()),
                 content: "继续对话".into(),
                 workspace_root: None,
+                approval_mode: None,
             },
             ch_deleted,
         )
@@ -139,11 +158,13 @@ async fn invalid_workspace_paths_rejected_and_clear_workspace_restores_unbound()
                 session_id: None,
                 content: "建会话".into(),
                 workspace_root: None,
+                approval_mode: Some(ApprovalMode::ReadOnly),
             },
             ch,
         )
         .await
         .expect("启动会话失败");
+    assert_eq!(ack.approval_mode, ApprovalMode::ReadOnly);
     stream.wait_finished().await;
 
     let ws = tmp.subdir("ws_ok");
@@ -187,6 +208,7 @@ async fn invalid_workspace_paths_rejected_and_clear_workspace_restores_unbound()
                     session_id: None,
                     content: "带非法工作区新建会话".into(),
                     workspace_root: Some(bad.into()),
+                    approval_mode: None,
                 },
                 ch_new_bad,
             )
@@ -236,6 +258,7 @@ async fn updating_workspace_slot_blocks_concurrent_send_delete_and_workspace_cha
             title: "工作区互斥测试".into(),
             model: Some(TEST_MODEL.into()),
             workspace_root: None,
+            approval_mode: ApprovalMode::AutoEdit,
             created_at_ms: 100,
             updated_at_ms: 100,
         })
@@ -270,6 +293,7 @@ async fn updating_workspace_slot_blocks_concurrent_send_delete_and_workspace_cha
                     session_id: Some("sess-ws-lock".into()),
                     content: "并发发送".into(),
                     workspace_root: None,
+                    approval_mode: None,
                 },
                 ch,
             )
@@ -313,12 +337,16 @@ async fn concurrent_sessions_isolate_colliding_tool_use_ids_and_cancel_while_pen
     let tmp = temp_dir("concurrency-isolate");
     let ws1 = tmp.subdir("s1_ws");
     let ws2 = tmp.subdir("s2_ws");
+    let ext1 = tmp.subdir("s1_ext");
+    let ext2 = tmp.subdir("s2_ext");
+    let ext1_file = ext1.join("from_s1.txt");
+    let ext2_file = ext2.join("from_s2.txt");
 
     let (base_url_s1, _) = spawn_sse_server(vec![
         anthropic_sse_tool_use(
             "call_1",
             "write",
-            json!({ "path": "from_s1.txt", "content": "s1" }),
+            json!({ "path": ext1_file.to_string_lossy(), "content": "s1" }),
         ),
         anthropic_sse_text("s1 done"),
     ])
@@ -327,22 +355,22 @@ async fn concurrent_sessions_isolate_colliding_tool_use_ids_and_cancel_while_pen
         anthropic_sse_tool_use(
             "call_1",
             "write",
-            json!({ "path": "from_s2.txt", "content": "s2" }),
+            json!({ "path": ext2_file.to_string_lossy(), "content": "s2" }),
         ),
         anthropic_sse_text("s2 run1 done"),
     ])
     .await;
 
     let runtime = make_configured_runtime(&tmp, base_url_s1, None, Vec::new()).await;
-    configure_ask_for_mutating_tools(&runtime).await;
 
     let (ch1, stream1) = capture_channel(None);
     let ack1 = runtime
         .send_message(
             SendMessageInput {
                 session_id: None,
-                content: "S1 写文件".into(),
+                content: "S1 写外目录".into(),
                 workspace_root: Some(ws1.to_string_lossy().into_owned()),
+                approval_mode: None,
             },
             ch1,
         )
@@ -351,11 +379,7 @@ async fn concurrent_sessions_isolate_colliding_tool_use_ids_and_cancel_while_pen
     let req1 = stream1.wait_for_approval(1).await;
     assert!(matches!(
         &req1.event,
-        ChatStreamEvent::ApprovalRequested {
-            tool_use_id,
-            risk_level: ApprovalRiskLevelDto::Medium,
-            ..
-        } if tool_use_id == "call_1"
+        ChatStreamEvent::ApprovalRequested { tool_use_id, .. } if tool_use_id == "call_1"
     ));
 
     // 运行中调用 set_session_workspace 必须返回 RUN_ALREADY_ACTIVE。
@@ -371,7 +395,6 @@ async fn concurrent_sessions_isolate_colliding_tool_use_ids_and_cancel_while_pen
         IpcErrorCode::RunAlreadyActive
     );
 
-    // 切换 base_url 给 S2（S1 已拿快照继续走 base_url_s1）。
     save_anthropic_profile(
         &runtime,
         "mock-anthropic",
@@ -385,8 +408,9 @@ async fn concurrent_sessions_isolate_colliding_tool_use_ids_and_cancel_while_pen
         .send_message(
             SendMessageInput {
                 session_id: None,
-                content: "S2 写文件".into(),
+                content: "S2 写外目录".into(),
                 workspace_root: Some(ws2.to_string_lossy().into_owned()),
+                approval_mode: None,
             },
             ch2,
         )
@@ -394,27 +418,27 @@ async fn concurrent_sessions_isolate_colliding_tool_use_ids_and_cancel_while_pen
         .expect("S2 启动失败");
     let _req2 = stream2.wait_for_approval(1).await;
 
-    // 仅放行 S2：S2 恢复完成，S1 仍保持挂起。
-    assert!(resolve_approval(
-        &runtime,
-        &ack2.session_id,
-        &ack2.run_id,
-        "call_1",
-        ApprovalDecisionDto::Once,
-        None,
-    ));
+    assert!(
+        resolve_approval(
+            &runtime,
+            &ack2.session_id,
+            &ack2.run_id,
+            "call_1",
+            ApprovalDecisionDto::ApproveOnce,
+        )
+        .await
+    );
     stream2.wait_finished().await;
     assert_eq!(
-        fs::read_to_string(ws2.join("from_s2.txt")).expect("读取 s2 输出失败"),
+        fs::read_to_string(&ext2_file).expect("读取 s2 输出失败"),
         "s2"
     );
     assert!(
         runtime.is_session_active(&ack1.session_id),
         "S2 放行不得误唤醒 S1"
     );
-    assert!(!ws1.join("from_s1.txt").exists());
+    assert!(!ext1_file.exists());
 
-    // 挂起期间 cancel_run 立即中止 S1 并释放锁。
     assert!(
         runtime
             .cancel_run(CancelRunInput {
@@ -436,27 +460,30 @@ async fn concurrent_sessions_isolate_colliding_tool_use_ids_and_cancel_while_pen
 }
 
 #[tokio::test]
-async fn stale_run_id_ignored_and_concurrent_always_deny_race_never_leaks_rules() {
+async fn stale_run_id_ignored_and_concurrent_remember_deny_race_never_leaks_rules() {
     let tmp = temp_dir("concurrency-race");
     let ws = tmp.subdir("s2_ws");
+    let ext = tmp.subdir("ext");
+    let ext_r1 = ext.join("from_s2.txt");
+    let ext_r2 = ext.join("from_s2_run2.txt");
+
     let (base_url, _) = spawn_sse_server(vec![
         anthropic_sse_tool_use(
             "call_1",
             "write",
-            json!({ "path": "from_s2.txt", "content": "s2" }),
+            json!({ "path": ext_r1.to_string_lossy(), "content": "s2" }),
         ),
         anthropic_sse_text("s2 run1 done"),
         anthropic_sse_tool_use(
             "call_1",
             "write",
-            json!({ "path": "from_s2_run2.txt", "content": "s2-2" }),
+            json!({ "path": ext_r2.to_string_lossy(), "content": "s2-2" }),
         ),
         anthropic_sse_text("s2 run2 done"),
     ])
     .await;
 
     let runtime = make_configured_runtime(&tmp, base_url, None, Vec::new()).await;
-    configure_ask_for_mutating_tools(&runtime).await;
 
     let (ch1, stream1) = capture_channel(None);
     let ack1 = runtime
@@ -465,23 +492,25 @@ async fn stale_run_id_ignored_and_concurrent_always_deny_race_never_leaks_rules(
                 session_id: None,
                 content: "第一轮".into(),
                 workspace_root: Some(ws.to_string_lossy().into_owned()),
+                approval_mode: None,
             },
             ch1,
         )
         .await
         .expect("第一轮启动失败");
     stream1.wait_for_approval(1).await;
-    assert!(resolve_approval(
-        &runtime,
-        &ack1.session_id,
-        &ack1.run_id,
-        "call_1",
-        ApprovalDecisionDto::Once,
-        None,
-    ));
+    assert!(
+        resolve_approval(
+            &runtime,
+            &ack1.session_id,
+            &ack1.run_id,
+            "call_1",
+            ApprovalDecisionDto::ApproveOnce,
+        )
+        .await
+    );
     stream1.wait_finished().await;
 
-    // 用过期 runId 携带 "always" 撞击复用 "call_1" 的新运行：返回 resolved: false 且不污染规则。
     let (ch2, stream2) = capture_channel(None);
     let ack2 = runtime
         .send_message(
@@ -489,88 +518,101 @@ async fn stale_run_id_ignored_and_concurrent_always_deny_race_never_leaks_rules(
                 session_id: Some(ack1.session_id.clone()),
                 content: "第二轮".into(),
                 workspace_root: None,
+                approval_mode: None,
             },
             ch2,
         )
         .await
         .expect("第二轮启动失败");
-    stream2.wait_for_approval(1).await;
+    let card2 = stream2.wait_for_approval(1).await;
+    let opt2 = match &card2.event {
+        ChatStreamEvent::ApprovalRequested {
+            remember_options, ..
+        } => remember_options[0].option_id.clone(),
+        _ => panic!("预期审批卡"),
+    };
+
+    // 用过期 runId 携带 ApproveAndRemember 撞击复用 "call_1" 的新运行：返回 resolved: false 且不污染信任。
     let stale_ack = runtime
         .resolve_approval(ResolveApprovalInput {
             session_id: ack1.session_id.clone(),
             run_id: ack1.run_id.clone(),
             tool_use_id: "call_1".into(),
-            decision: ApprovalDecisionDto::Always,
-            reason: None,
+            decision: ApprovalDecisionDto::ApproveAndRemember {
+                option_id: opt2.clone(),
+                scope: RememberScope::Session,
+            },
         })
+        .await
         .expect("过期 runId 应幂等返回 resolved: false");
     assert!(!stale_ack.resolved);
     assert!(
         !runtime
-            .session_approvals()
-            .has_any_for_session(&ack1.session_id),
-        "过期 runId 绝不得污染 SessionApprovalStore"
+            .session_trust()
+            .has_any_for_session(&ack1.session_id)
     );
     assert!(
         runtime.is_session_active(&ack1.session_id),
         "过期 runId 绝不得误放行新运行"
     );
 
-    // 同一槽位并发 "always" 与 "deny"：仅一方生效，若 "deny" 胜出则零规则泄漏。
+    // 同一槽位并发 ApproveAndRemember 与 Deny：仅一方生效，若 Deny 胜出则零信任泄漏。
     let barrier = Arc::new(Barrier::new(2));
     let (rt_a, rt_d) = (Arc::clone(&runtime), Arc::clone(&runtime));
     let (b_a, b_d) = (Arc::clone(&barrier), Arc::clone(&barrier));
     let (sid_a, rid_a) = (ack1.session_id.clone(), ack2.run_id.clone());
     let (sid_d, rid_d) = (ack1.session_id.clone(), ack2.run_id.clone());
 
-    let h_always = tokio::task::spawn_blocking(move || {
-        b_a.wait();
-        resolve_approval(
-            &rt_a,
-            &sid_a,
-            &rid_a,
-            "call_1",
-            ApprovalDecisionDto::Always,
-            None,
-        )
-    });
-    let h_deny = tokio::task::spawn_blocking(move || {
-        b_d.wait();
-        resolve_approval(
-            &rt_d,
-            &sid_d,
-            &rid_d,
-            "call_1",
-            ApprovalDecisionDto::Deny,
-            Some("竞态拒绝"),
-        )
-    });
-    let (won_always, won_deny) = tokio::join!(h_always, h_deny);
-    let (won_always, won_deny) = (
-        won_always.expect("always 线程不应 panic"),
-        won_deny.expect("deny 线程不应 panic"),
+    let (won_remember, won_deny) = tokio::join!(
+        async move {
+            b_a.wait().await;
+            resolve_approval(
+                &rt_a,
+                &sid_a,
+                &rid_a,
+                "call_1",
+                ApprovalDecisionDto::ApproveAndRemember {
+                    option_id: opt2,
+                    scope: RememberScope::Session,
+                },
+            )
+            .await
+        },
+        async move {
+            b_d.wait().await;
+            resolve_approval(
+                &rt_d,
+                &sid_d,
+                &rid_d,
+                "call_1",
+                ApprovalDecisionDto::Deny {
+                    feedback: Some("竞态拒绝".into()),
+                },
+            )
+            .await
+        }
     );
     assert_ne!(
-        won_always, won_deny,
-        "并发 always 与 deny 必须且仅有一方生效"
+        won_remember, won_deny,
+        "并发 ApproveAndRemember 与 Deny 必须且仅有一方生效"
     );
     stream2.wait_finished().await;
     if won_deny {
         assert!(
             !runtime
-                .session_approvals()
+                .session_trust()
                 .has_any_for_session(&ack1.session_id),
-            "deny 胜出时绝不得泄漏 always 规则"
+            "deny 胜出时绝不得泄漏 SessionTrust"
         );
-        assert!(!ws.join("from_s2_run2.txt").exists());
+        assert!(!ext_r2.exists());
     } else {
         assert!(
             runtime
-                .session_approvals()
+                .session_trust()
                 .has_any_for_session(&ack1.session_id)
         );
         assert_eq!(
-            fs::read_to_string(ws.join("from_s2_run2.txt")).expect("读取第二轮输出失败"),
+            fs::read_to_string(&ext_r2).expect("读取第二轮输出失败"),
             "s2-2"
         );
     }

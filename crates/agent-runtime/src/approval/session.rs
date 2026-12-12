@@ -1,530 +1,487 @@
-//! 运行期内存“始终允许”存储、升级校验硬防线与元数据驱动复检钩子（见 ADR-0012 第 4 节、ADR-0020 第 3 节）。
+//! 运行期会话级“记住”信任存储 `SessionTrust` 与跨作用域实时只读视图 `RuntimeTrustView`（ADR-0028 第 3、4 节）。
 //!
-//! 不变量：
-//! 1. 基线 `ApprovalPolicyEngine` 在每次运行内不可变，绝不将 `<前缀> *` 写入 `PolicyConfig.rules`；
-//! 2. `SessionApprovalStore` 仅存内存并按 `(session_id, canonical_workspace_root)` 严格隔离；
-//! 3. `SessionApprovalHook::before_tool` 与 `validate_always_upgrade` 共用同一份前置安全资格校验，
-//!    全部由 `ToolPolicyMetadata` 与 `SessionAlwaysScope` 驱动，禁止在运行期按内置工具名硬编码分支；
-//! 4. 未显式声明策略元数据（`declared == false`）的工具 fail-closed 禁止升级为会话“始终允许”；
-//! 5. 命令工具安全前缀白名单在每次调用期均复用 `command-guard` 按本轮 shell 语法重新复检，其余命令仅作精确字面匹配；
-//! 6. 命令规则键含授予时的 `ShellKind`（ADR-0022 第 5 节），本轮 shell 与授予时不同则不命中。
+//! 边界不变量：
+//! - 严禁硬编码任何内置工具名或旧规则常量（`G-11`）；
+//! - `SessionTrust` 仅存内存，按 `(session_id, canonical_workspace_root)` 严格隔离，
+//!   并于会话删除、`rewind_session`、`set_session_workspace`、`set_terminal_shell` 变更有效 Shell 或保存策略时即时失效；
+//! - `RuntimeTrustView` 实现 `approval_policy::TrustLookup`，先查内存 `SessionTrust` 再查最新工作区持久信任 `WorkspaceTrust`，
+//!   使同轮内刚确认的“记住”授权在下一步工具调用立即生效而不放松本回合已冻结的 `ApprovalMode` 与 `protectedPaths`。
 
 use std::collections::{HashMap, HashSet};
-use std::sync::{Arc, Mutex};
+use std::path::Path;
+use std::sync::{Arc, Mutex, RwLock};
 
-use agent_core::{
-    BoxFuture, CoreError, Hook, RiskLevel, SessionAlwaysScope, ToolCallContext, ToolHookDecision,
-    ToolPolicyMetadata, lock_unpoisoned,
-};
-use approval_policy::{
-    ApprovalPolicyEngine, CommandAnalysis, PathCheckOutcome, PolicyEffect, PolicyEvaluation,
-};
-use command_guard::{
-    SafeCommandPrefix, classify_safe_command_prefix_for, has_unquoted_redirection_or_wildcard_for,
-};
-use terminal_pty::ShellKind;
+use agent_core::{PathAccessKind, RememberPayload, ShellKind, lock_unpoisoned, read_unpoisoned};
+use approval_policy::TrustLookup;
+use command_guard::{ShellSyntax, extract_safe_command_prefix};
+use workspace_sandbox::{is_forbidden_remember_directory, is_path_within_directory};
 
-use crate::dto::IpcError;
+use crate::dto::{CommandPrefixRuleDto, IpcError, WorkspaceExtraDirDto};
+use crate::policy_config::{
+    PersistentPolicyConfig, normalize_trust_path_key, trust_paths_equivalent,
+};
 
-/// 核验本次评估是否命中了基线 `PolicyConfig.rules` 中的任意显式 `Ask` 或 `Deny` 规则。
-#[must_use]
-pub fn has_explicit_ask_or_deny_rule(
-    base_engine: &ApprovalPolicyEngine,
-    eval: &PolicyEvaluation,
-) -> bool {
-    eval.matched_rule_ids.iter().any(|rule_id| {
-        base_engine.config().rules.iter().any(|rule| {
-            rule.id == *rule_id
-                && matches!(rule.effect, PolicyEffect::Ask { .. } | PolicyEffect::Deny)
-        })
+const fn shell_kind_to_syntax(kind: ShellKind) -> ShellSyntax {
+    if kind.is_powershell() {
+        ShellSyntax::PowerShell
+    } else {
+        ShellSyntax::Posix
+    }
+}
+
+fn workspace_scope_matches(bucket_ws: Option<&str>, query_ws: Option<&str>) -> bool {
+    match (bucket_ws, query_ws) {
+        (None, None) => true,
+        (Some(lhs), Some(rhs)) => trust_paths_equivalent(lhs, rhs),
+        _ => false,
+    }
+}
+
+fn validate_command_prefix_payload(
+    shell: ShellKind,
+    raw_prefix: &[String],
+    expected_shell_kind: Option<ShellKind>,
+) -> Result<CommandPrefixRuleDto, IpcError> {
+    if expected_shell_kind != Some(shell) {
+        return Err(IpcError::invalid_input(
+            "命令前缀记住授权的 Shell 与本轮生效终端 Shell 不一致",
+        ));
+    }
+    if raw_prefix.is_empty() || raw_prefix.len() > 2 {
+        return Err(IpcError::invalid_input("命令前缀必须包含 1 到 2 个词元"));
+    }
+    for token in raw_prefix {
+        if token.contains('\0')
+            || token.chars().any(char::is_control)
+            || token.is_empty()
+            || token.chars().any(char::is_whitespace)
+        {
+            return Err(IpcError::invalid_input("命令前缀包含非法词元"));
+        }
+    }
+    let synthetic = raw_prefix.join(" ");
+    let Some(canonical) = extract_safe_command_prefix(&synthetic, shell_kind_to_syntax(shell))
+    else {
+        return Err(IpcError::invalid_input(format!(
+            "命令前缀 `{synthetic}` 不满足保守安全前缀规则，禁止写入会话记忆"
+        )));
+    };
+    if canonical.len() != raw_prefix.len()
+        || canonical[0] != raw_prefix[0].to_ascii_lowercase()
+        || (canonical.len() == 2 && canonical[1] != raw_prefix[1])
+    {
+        return Err(IpcError::invalid_input(format!(
+            "命令前缀 `{synthetic}` 包含非规范词元，禁止写入会话记忆"
+        )));
+    }
+    Ok(CommandPrefixRuleDto {
+        shell,
+        prefix: canonical,
     })
 }
 
-/// 判断一次工具调用是否满足参与运行期内存“始终允许”升级/命中的全部前置安全条件（完全由 `ToolPolicyMetadata` 驱动）。
-#[must_use]
-pub fn is_eligible_for_session_always(
-    base_engine: &ApprovalPolicyEngine,
-    call: &ToolCallContext,
-    eval: &PolicyEvaluation,
-) -> bool {
-    if !matches!(
-        eval.decision,
-        ToolHookDecision::RequireApproval {
-            risk_level: RiskLevel::Low | RiskLevel::Medium,
-            ..
-        }
-    ) {
-        return false;
+fn validate_tool_name_payload(raw: &str) -> Result<String, IpcError> {
+    if raw.contains('\0') || raw.chars().any(char::is_control) {
+        return Err(IpcError::invalid_input("工具名不能包含控制字符或空字节"));
     }
-    if has_explicit_ask_or_deny_rule(base_engine, eval) {
-        return false;
+    let trimmed = raw.trim();
+    if trimmed.is_empty() || trimmed.chars().any(char::is_whitespace) {
+        return Err(IpcError::invalid_input("工具名格式无效"));
     }
-    if !eval
-        .path_checks
-        .iter()
-        .all(|check| matches!(check.outcome, PathCheckOutcome::InsideWorkspace { .. }))
-    {
-        return false;
-    }
-
-    let metadata = base_engine.tool_metadata(&call.tool_name);
-    if !metadata.declared {
-        return false;
-    }
-
-    match metadata.session_always {
-        SessionAlwaysScope::Disabled => false,
-        SessionAlwaysScope::WorkspacePath => {
-            metadata.command_args.is_empty()
-                && eval.command_analysis.is_none()
-                && !eval.path_checks.is_empty()
-        }
-        SessionAlwaysScope::CommandPrefix => {
-            if metadata.command_args.is_empty() {
-                return false;
-            }
-            let Some(analysis) = &eval.command_analysis else {
-                return false;
-            };
-            !analysis.has_high_risk()
-                && !analysis.has_parse_issues()
-                && !analysis.simple_commands.is_empty()
-        }
-        SessionAlwaysScope::ToolName => {
-            metadata.command_args.is_empty() && eval.command_analysis.is_none()
-        }
-    }
+    Ok(trimmed.to_owned())
 }
 
-/// 经 `validate_always_upgrade` 校验后允许写入内存存储的授权条目。
+#[derive(Debug, Default)]
+struct SessionTrustBucket {
+    canonical_workspace_root: Option<String>,
+    command_prefixes: Vec<CommandPrefixRuleDto>,
+    extra_dirs: Vec<WorkspaceExtraDirDto>,
+    allowed_tools: HashSet<String>,
+}
+
+/// 单次会话信任写入的精确回滚凭据（仅在唤醒审批任务失败时撤销本次变更）。
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub enum SessionAlwaysGrant {
-    /// 工作区内路径受控工具按工具名授权（`SessionAlwaysScope::WorkspacePath`）。
-    WorkspacePathTool(String),
-    /// 纯工具/无路径无命令工具按工具名授权（`SessionAlwaysScope::ToolName`）。
-    ToolName(String),
-    /// 命令受控工具按 `(tool_name, shell, 安全前缀)` 或 `(tool_name, shell, 精确命令字面量)` 授权
-    /// （`SessionAlwaysScope::CommandPrefix`），`shell` 为授予时本轮快照的 `ShellKind`。
-    CommandTool {
+pub enum SessionTrustDelta {
+    Noop,
+    InsertedCommandPrefix {
+        session_id: String,
+        rule: CommandPrefixRuleDto,
+    },
+    InsertedExtraDir {
+        session_id: String,
+        canonical_dir: String,
+    },
+    UpgradedExtraDirToWrite {
+        session_id: String,
+        canonical_dir: String,
+    },
+    InsertedAllowedTool {
+        session_id: String,
         tool_name: String,
-        shell: ShellKind,
-        prefixes: Vec<SafeCommandPrefix>,
-        exact_commands: Vec<String>,
     },
 }
 
-/// Rust 硬防线：在 `resolve_approval` 处理 `decision == "always"` 时对照基线策略与工具元数据重评，
-/// 拒绝任何未声明工具、高风险、基线 `Deny`、显式 `Ask`、越界路径或命令解析异常调用；
-/// 命令工具按本轮 shell 快照 `shell` 的语法判定能否授予安全前缀，并把 `ShellKind` 记入授权条目。
-pub fn validate_always_upgrade(
-    base_engine: &ApprovalPolicyEngine,
-    call: &ToolCallContext,
-    eval: &PolicyEvaluation,
-    shell: Option<ShellKind>,
-) -> Result<SessionAlwaysGrant, IpcError> {
-    if matches!(eval.decision, ToolHookDecision::Deny { .. }) {
-        return Err(IpcError::invalid_input(
-            "基线策略禁止的操作不能设为始终允许",
-        ));
-    }
-    if matches!(
-        eval.decision,
-        ToolHookDecision::RequireApproval {
-            risk_level: RiskLevel::High,
-            ..
-        }
-    ) {
-        return Err(IpcError::invalid_input("高风险操作禁止设为始终允许"));
-    }
-    if has_explicit_ask_or_deny_rule(base_engine, eval) {
-        return Err(IpcError::invalid_input(
-            "命中显式人工确认策略规则的操作禁止设为始终允许",
-        ));
-    }
-    if !eval
-        .path_checks
-        .iter()
-        .all(|check| matches!(check.outcome, PathCheckOutcome::InsideWorkspace { .. }))
-    {
-        return Err(IpcError::invalid_input(
-            "包含越界或违规路径的操作禁止设为始终允许",
-        ));
-    }
-    if !is_eligible_for_session_always(base_engine, call, eval) {
-        return Err(IpcError::invalid_input(
-            "当前工具调用不满足运行期始终允许的安全条件",
-        ));
-    }
-
-    let metadata = base_engine.tool_metadata(&call.tool_name);
-    match metadata.session_always {
-        SessionAlwaysScope::CommandPrefix => {
-            let Some(analysis) = &eval.command_analysis else {
-                return Err(IpcError::invalid_input("命令工具缺少可授权的命令解析结果"));
-            };
-            let Some(shell) = shell else {
-                return Err(IpcError::invalid_input(
-                    "本轮没有可用的终端 shell，命令工具禁止设为始终允许",
-                ));
-            };
-            validate_command_always_grant_for(&call.tool_name, analysis, shell)
-        }
-        SessionAlwaysScope::WorkspacePath => Ok(SessionAlwaysGrant::WorkspacePathTool(
-            call.tool_name.clone(),
-        )),
-        SessionAlwaysScope::ToolName => Ok(SessionAlwaysGrant::ToolName(call.tool_name.clone())),
-        SessionAlwaysScope::Disabled => {
-            Err(IpcError::invalid_input("当前工具未启用运行期始终允许授权"))
-        }
-    }
-}
-
-fn validate_command_always_grant_for(
-    tool_name: &str,
-    analysis: &CommandAnalysis,
-    shell: ShellKind,
-) -> Result<SessionAlwaysGrant, IpcError> {
-    let syntax = shell.syntax();
-    let trimmed_raw = analysis.raw_command.trim();
-    if trimmed_raw.is_empty() || analysis.simple_commands.is_empty() {
-        return Err(IpcError::invalid_input("命令不包含可授权的有效子命令"));
-    }
-    // 只有整条原始命令本身通过本轮 shell 语法检查（无外层命令组重定向、无通配符、无引号/转义分歧）
-    // 且所有拆分出的简单命令均命中受控安全前缀白名单时，才授予安全前缀；
-    // 其余情形一律按整条原始命令精确字面授权，严禁剥离外层命令组后把内部子命令提升为前缀或独立精确规则。
-    if !has_unquoted_redirection_or_wildcard_for(&analysis.raw_command, syntax) {
-        let mut prefixes = Vec::new();
-        let mut all_safe = true;
-        for cmd in &analysis.simple_commands {
-            if let Some(prefix) = classify_safe_command_prefix_for(cmd, syntax) {
-                if !prefixes.contains(&prefix) {
-                    prefixes.push(prefix);
-                }
-            } else {
-                all_safe = false;
-                break;
-            }
-        }
-        if all_safe && !prefixes.is_empty() {
-            return Ok(SessionAlwaysGrant::CommandTool {
-                tool_name: tool_name.to_owned(),
-                shell,
-                prefixes,
-                exact_commands: Vec::new(),
-            });
-        }
-    }
-
-    Ok(SessionAlwaysGrant::CommandTool {
-        tool_name: tool_name.to_owned(),
-        shell,
-        prefixes: Vec::new(),
-        exact_commands: vec![trimmed_raw.to_owned()],
-    })
-}
-
-#[derive(Debug, Default, Clone)]
-pub(super) struct WorkspaceApprovals {
-    pub(super) allowed_workspace_path_tools: HashSet<String>,
-    pub(super) allowed_named_tools: HashSet<String>,
-    pub(super) allowed_command_prefixes: HashSet<(String, ShellKind, SafeCommandPrefix)>,
-    pub(super) exact_commands: HashSet<(String, ShellKind, String)>,
-}
-
-impl WorkspaceApprovals {
-    fn is_empty(&self) -> bool {
-        self.allowed_workspace_path_tools.is_empty()
-            && self.allowed_named_tools.is_empty()
-            && self.allowed_command_prefixes.is_empty()
-            && self.exact_commands.is_empty()
-    }
-}
-
-/// 写入 `SessionApprovalStore` 时返回的回滚句柄，仅撤回本次新增条目（不误删先前已存在的条目）。
-#[derive(Debug)]
-pub struct AlwaysGrantRollback {
-    session_id: String,
-    canonical_workspace_root: String,
-    inserted_workspace_path_tool: Option<String>,
-    inserted_named_tool: Option<String>,
-    inserted_prefixes: Vec<(String, ShellKind, SafeCommandPrefix)>,
-    inserted_exact_commands: Vec<(String, ShellKind, String)>,
-}
-
-/// 进程内按 `(session_id, canonical_workspace_root)` 隔离的“始终允许”内存存储。
+/// 进程内存中的会话级“记住”信任存储（仅作用于当前会话且按工作区隔离）。
 #[derive(Debug, Default)]
-pub struct SessionApprovalStore {
-    pub(super) entries: Mutex<HashMap<(String, String), WorkspaceApprovals>>,
+pub struct SessionTrust {
+    buckets: Mutex<HashMap<String, SessionTrustBucket>>,
 }
 
-impl SessionApprovalStore {
+impl SessionTrust {
+    /// 创建空的会话级信任存储。
     #[must_use]
     pub fn new() -> Self {
         Self::default()
     }
 
-    /// 写入一条“始终允许”授权并返回精确回滚句柄。
-    #[must_use]
-    pub fn insert_grant(
+    /// 校验并写入单条会话级记住授权载荷，返回精确回滚凭据。
+    pub fn apply_remember_payload(
         &self,
         session_id: &str,
-        canonical_workspace_root: &str,
-        grant: SessionAlwaysGrant,
-    ) -> AlwaysGrantRollback {
-        let mut guard = lock_unpoisoned(&self.entries);
-        let entry = guard
-            .entry((session_id.to_owned(), canonical_workspace_root.to_owned()))
-            .or_default();
+        canonical_workspace_root: Option<&str>,
+        expected_shell_kind: Option<ShellKind>,
+        protected_paths: &[String],
+        payload: &RememberPayload,
+    ) -> Result<SessionTrustDelta, IpcError> {
+        if session_id.trim().is_empty() {
+            return Err(IpcError::invalid_input("sessionId 不能为空"));
+        }
+        let norm_ws = canonical_workspace_root
+            .map(normalize_trust_path_key)
+            .transpose()?;
 
-        let mut inserted_workspace_path_tool = None;
-        let mut inserted_named_tool = None;
-        let mut inserted_prefixes = Vec::new();
-        let mut inserted_exact_commands = Vec::new();
+        // 在持锁前完成所有纯校验与路径判别，减小临界区长度。
+        enum PreparedGrant {
+            Command(CommandPrefixRuleDto),
+            ExternalDir(WorkspaceExtraDirDto),
+            Tool(String),
+        }
 
-        match grant {
-            SessionAlwaysGrant::WorkspacePathTool(name) => {
-                if entry.allowed_workspace_path_tools.insert(name.clone()) {
-                    inserted_workspace_path_tool = Some(name);
-                }
-            }
-            SessionAlwaysGrant::ToolName(name) => {
-                if entry.allowed_named_tools.insert(name.clone()) {
-                    inserted_named_tool = Some(name);
-                }
-            }
-            SessionAlwaysGrant::CommandTool {
-                tool_name,
-                shell,
-                prefixes,
-                exact_commands,
+        let grant = match payload {
+            RememberPayload::CommandPrefix { shell, prefix } => PreparedGrant::Command(
+                validate_command_prefix_payload(*shell, prefix, expected_shell_kind)?,
+            ),
+            RememberPayload::ExternalDirectory {
+                canonical_dir,
+                access,
             } => {
-                for prefix in prefixes {
-                    let key = (tool_name.clone(), shell, prefix);
-                    if entry.allowed_command_prefixes.insert(key.clone()) {
-                        inserted_prefixes.push(key);
-                    }
+                let raw_dir = canonical_dir.to_string_lossy();
+                let norm_dir = normalize_trust_path_key(&raw_dir)?;
+                if is_forbidden_remember_directory(canonical_dir, protected_paths)
+                    || is_forbidden_remember_directory(Path::new(&norm_dir), protected_paths)
+                {
+                    return Err(IpcError::invalid_input(format!(
+                        "禁止将根目录、系统目录、用户家目录或受保护路径 `{norm_dir}` 加入会话记忆目录"
+                    )));
                 }
-                for cmd in exact_commands {
-                    let key = (tool_name.clone(), shell, cmd);
-                    if entry.exact_commands.insert(key.clone()) {
-                        inserted_exact_commands.push(key);
-                    }
-                }
-            }
-        }
-
-        AlwaysGrantRollback {
-            session_id: session_id.to_owned(),
-            canonical_workspace_root: canonical_workspace_root.to_owned(),
-            inserted_workspace_path_tool,
-            inserted_named_tool,
-            inserted_prefixes,
-            inserted_exact_commands,
-        }
-    }
-
-    /// 回滚一次未成功唤醒挂起槽位的授权写入，防止失败/竞态路径规则泄漏。
-    pub fn rollback(&self, token: AlwaysGrantRollback) {
-        let mut guard = lock_unpoisoned(&self.entries);
-        let key = (token.session_id, token.canonical_workspace_root);
-        let should_remove = if let Some(entry) = guard.get_mut(&key) {
-            if let Some(tool) = token.inserted_workspace_path_tool {
-                entry.allowed_workspace_path_tools.remove(&tool);
-            }
-            if let Some(tool) = token.inserted_named_tool {
-                entry.allowed_named_tools.remove(&tool);
-            }
-            for prefix in token.inserted_prefixes {
-                entry.allowed_command_prefixes.remove(&prefix);
-            }
-            for cmd in token.inserted_exact_commands {
-                entry.exact_commands.remove(&cmd);
-            }
-            entry.is_empty()
-        } else {
-            false
-        };
-        if should_remove {
-            guard.remove(&key);
-        }
-    }
-
-    /// 清除指定会话在全部工作区下的内存“始终允许”规则（切换/清空工作区或删除会话时调用）。
-    pub fn clear_session(&self, session_id: &str) {
-        let mut guard = lock_unpoisoned(&self.entries);
-        guard.retain(|(sid, _), _| sid != session_id);
-    }
-
-    /// 清除全部会话的内存“始终允许”缓存（持久化安全策略保存后立即调用，防止旧豁免残留）。
-    pub fn clear_all(&self) {
-        let mut guard = lock_unpoisoned(&self.entries);
-        guard.clear();
-    }
-
-    /// 查询指定 `(session_id, canonical_workspace_root)` 下是否存在任意内存规则（供测试断言）。
-    #[must_use]
-    pub fn has_any_for_session(&self, session_id: &str) -> bool {
-        let guard = lock_unpoisoned(&self.entries);
-        guard.keys().any(|(sid, _)| sid == session_id)
-    }
-
-    /// 对通过前置安全资格校验的调用执行内存规则匹配：命令工具要求本轮 `shell` 与授予时相同
-    /// （被动切换时规则只是不命中、不被删除），并按本轮 shell 语法复检整条 `analysis.raw_command` 与全部 `simple_commands`。
-    #[must_use]
-    pub fn matches(
-        &self,
-        session_id: &str,
-        canonical_workspace_root: &str,
-        metadata: &ToolPolicyMetadata,
-        call: &ToolCallContext,
-        eval: &PolicyEvaluation,
-        shell: Option<ShellKind>,
-    ) -> bool {
-        if !metadata.declared {
-            return false;
-        }
-        let guard = lock_unpoisoned(&self.entries);
-        let Some(entry) = guard.get(&(session_id.to_owned(), canonical_workspace_root.to_owned()))
-        else {
-            return false;
-        };
-
-        let all_paths_inside = eval
-            .path_checks
-            .iter()
-            .all(|check| matches!(check.outcome, PathCheckOutcome::InsideWorkspace { .. }));
-        if !all_paths_inside {
-            return false;
-        }
-
-        match metadata.session_always {
-            SessionAlwaysScope::Disabled => false,
-            SessionAlwaysScope::CommandPrefix => {
-                if metadata.command_args.is_empty() {
-                    return false;
-                }
-                let Some(shell) = shell else {
-                    return false;
-                };
-                let syntax = shell.syntax();
-                let Some(analysis) = &eval.command_analysis else {
-                    return false;
-                };
-                if analysis.has_high_risk() || analysis.has_parse_issues() {
-                    return false;
-                }
-                let trimmed_raw = analysis.raw_command.trim();
-                if trimmed_raw.is_empty() || analysis.simple_commands.is_empty() {
-                    return false;
-                }
-                // 1. 精确字面匹配仅比对整条原始命令且绑定具体工具名，防止外层命令组重定向与跨工具泄漏。
-                if entry.exact_commands.contains(&(
-                    call.tool_name.clone(),
-                    shell,
-                    trimmed_raw.to_owned(),
-                )) {
-                    return true;
-                }
-                // 2. 安全前缀匹配必须先确保整条原始命令本身通过本轮 shell 语法复检（拦截外层命令组重定向与 PowerShell/POSIX 引号分歧），
-                //    再确认每一条 simple_command 均属于该工具在同一 shell 下已授权的安全前缀。
-                if has_unquoted_redirection_or_wildcard_for(&analysis.raw_command, syntax) {
-                    return false;
-                }
-                analysis.simple_commands.iter().all(|cmd| {
-                    classify_safe_command_prefix_for(cmd, syntax).is_some_and(|prefix| {
-                        entry.allowed_command_prefixes.contains(&(
-                            call.tool_name.clone(),
-                            shell,
-                            prefix,
-                        ))
-                    })
+                PreparedGrant::ExternalDir(WorkspaceExtraDirDto {
+                    canonical_dir: norm_dir,
+                    access: *access,
                 })
             }
-            SessionAlwaysScope::WorkspacePath => {
-                metadata.command_args.is_empty()
-                    && eval.command_analysis.is_none()
-                    && !eval.path_checks.is_empty()
-                    && entry.allowed_workspace_path_tools.contains(&call.tool_name)
+            RememberPayload::Tool { tool_name } => {
+                PreparedGrant::Tool(validate_tool_name_payload(tool_name)?)
             }
-            SessionAlwaysScope::ToolName => {
-                metadata.command_args.is_empty()
-                    && eval.command_analysis.is_none()
-                    && entry.allowed_named_tools.contains(&call.tool_name)
+        };
+
+        let mut guard = lock_unpoisoned(&self.buckets);
+        let bucket = guard.entry(session_id.to_owned()).or_default();
+        if !workspace_scope_matches(
+            bucket.canonical_workspace_root.as_deref(),
+            norm_ws.as_deref(),
+        ) {
+            *bucket = SessionTrustBucket {
+                canonical_workspace_root: norm_ws,
+                ..SessionTrustBucket::default()
+            };
+        } else {
+            bucket.canonical_workspace_root = norm_ws;
+        }
+
+        let delta = match grant {
+            PreparedGrant::Command(rule) => {
+                if bucket.command_prefixes.contains(&rule) {
+                    SessionTrustDelta::Noop
+                } else {
+                    bucket.command_prefixes.push(rule.clone());
+                    SessionTrustDelta::InsertedCommandPrefix {
+                        session_id: session_id.to_owned(),
+                        rule,
+                    }
+                }
+            }
+            PreparedGrant::ExternalDir(incoming) => {
+                if let Some(existing) = bucket.extra_dirs.iter_mut().find(|item| {
+                    trust_paths_equivalent(&item.canonical_dir, &incoming.canonical_dir)
+                }) {
+                    if existing.access == PathAccessKind::Read
+                        && incoming.access == PathAccessKind::Write
+                    {
+                        let key_dir = existing.canonical_dir.clone();
+                        existing.access = PathAccessKind::Write;
+                        SessionTrustDelta::UpgradedExtraDirToWrite {
+                            session_id: session_id.to_owned(),
+                            canonical_dir: key_dir,
+                        }
+                    } else {
+                        SessionTrustDelta::Noop
+                    }
+                } else {
+                    let key_dir = incoming.canonical_dir.clone();
+                    bucket.extra_dirs.push(incoming);
+                    SessionTrustDelta::InsertedExtraDir {
+                        session_id: session_id.to_owned(),
+                        canonical_dir: key_dir,
+                    }
+                }
+            }
+            PreparedGrant::Tool(tool_name) => {
+                if bucket.allowed_tools.insert(tool_name.clone()) {
+                    SessionTrustDelta::InsertedAllowedTool {
+                        session_id: session_id.to_owned(),
+                        tool_name,
+                    }
+                } else {
+                    SessionTrustDelta::Noop
+                }
+            }
+        };
+        Ok(delta)
+    }
+
+    /// 精确回滚单次 [`Self::apply_remember_payload`] 所做的变更。
+    pub fn rollback(&self, delta: SessionTrustDelta) {
+        let mut guard = lock_unpoisoned(&self.buckets);
+        match delta {
+            SessionTrustDelta::Noop => {}
+            SessionTrustDelta::InsertedCommandPrefix { session_id, rule } => {
+                if let Some(bucket) = guard.get_mut(&session_id) {
+                    bucket.command_prefixes.retain(|item| item != &rule);
+                }
+            }
+            SessionTrustDelta::InsertedExtraDir {
+                session_id,
+                canonical_dir,
+            } => {
+                if let Some(bucket) = guard.get_mut(&session_id) {
+                    bucket.extra_dirs.retain(|item| {
+                        !trust_paths_equivalent(&item.canonical_dir, &canonical_dir)
+                    });
+                }
+            }
+            SessionTrustDelta::UpgradedExtraDirToWrite {
+                session_id,
+                canonical_dir,
+            } => {
+                if let Some(bucket) = guard.get_mut(&session_id)
+                    && let Some(item) = bucket
+                        .extra_dirs
+                        .iter_mut()
+                        .find(|item| trust_paths_equivalent(&item.canonical_dir, &canonical_dir))
+                {
+                    item.access = PathAccessKind::Read;
+                }
+            }
+            SessionTrustDelta::InsertedAllowedTool {
+                session_id,
+                tool_name,
+            } => {
+                if let Some(bucket) = guard.get_mut(&session_id) {
+                    bucket.allowed_tools.remove(&tool_name);
+                }
             }
         }
     }
+
+    /// 清空指定会话的全部内存信任条目。
+    pub fn clear_session(&self, session_id: &str) {
+        lock_unpoisoned(&self.buckets).remove(session_id);
+    }
+
+    /// 清空全部会话的内存信任条目（切换有效 Shell 或保存策略时调用）。
+    pub fn clear_all(&self) {
+        lock_unpoisoned(&self.buckets).clear();
+    }
+
+    /// 查询指定会话当前是否存有任意内存信任规则（主要供集成测试验证清理与隔离）。
+    #[must_use]
+    pub fn has_any_for_session(&self, session_id: &str) -> bool {
+        let guard = lock_unpoisoned(&self.buckets);
+        guard.get(session_id).is_some_and(|bucket| {
+            !bucket.command_prefixes.is_empty()
+                || !bucket.extra_dirs.is_empty()
+                || !bucket.allowed_tools.is_empty()
+        })
+    }
+
+    fn has_command_prefix(
+        &self,
+        session_id: &str,
+        workspace_root: Option<&str>,
+        shell: ShellKind,
+        prefix: &[String],
+    ) -> bool {
+        let guard = lock_unpoisoned(&self.buckets);
+        let Some(bucket) = guard.get(session_id) else {
+            return false;
+        };
+        if !workspace_scope_matches(bucket.canonical_workspace_root.as_deref(), workspace_root) {
+            return false;
+        }
+        bucket
+            .command_prefixes
+            .iter()
+            .any(|rule| rule.shell == shell && rule.prefix == prefix)
+    }
+
+    fn allows_external_dir(
+        &self,
+        session_id: &str,
+        workspace_root: Option<&str>,
+        canonical_path: &Path,
+        access: PathAccessKind,
+        protected_paths: &[String],
+    ) -> bool {
+        let candidate_dirs: Vec<String> = {
+            let guard = lock_unpoisoned(&self.buckets);
+            let Some(bucket) = guard.get(session_id) else {
+                return false;
+            };
+            if !workspace_scope_matches(bucket.canonical_workspace_root.as_deref(), workspace_root)
+            {
+                return false;
+            }
+            bucket
+                .extra_dirs
+                .iter()
+                .filter(|dir| dir.access == PathAccessKind::Write || access == PathAccessKind::Read)
+                .map(|dir| dir.canonical_dir.clone())
+                .collect()
+        };
+        // 锁外执行文件系统规范路径判定，避免持锁 I/O。
+        candidate_dirs.into_iter().any(|dir| {
+            let dir_path = Path::new(&dir);
+            !is_forbidden_remember_directory(dir_path, protected_paths)
+                && is_path_within_directory(canonical_path, dir_path)
+        })
+    }
+
+    fn allows_tool(&self, session_id: &str, workspace_root: Option<&str>, tool_name: &str) -> bool {
+        let guard = lock_unpoisoned(&self.buckets);
+        let Some(bucket) = guard.get(session_id) else {
+            return false;
+        };
+        if !workspace_scope_matches(bucket.canonical_workspace_root.as_deref(), workspace_root) {
+            return false;
+        }
+        bucket.allowed_tools.contains(tool_name)
+    }
 }
 
-/// 挂接至 `AgentRuntime::with_hooks` 的会话审批钩子：不可变基线引擎 + 元数据驱动的内存“始终允许”复检，
-/// `shell` 为本轮 shell 快照的种类（无可用 shell 时为 `None`，命令规则一律不命中）。
-#[derive(Debug, Clone)]
-pub struct SessionApprovalHook {
+/// 绑定单轮运行时上下文的实时只读信任查询视图，使同轮内新增授权在后续步骤立即可见。
+#[derive(Clone, Debug)]
+pub struct RuntimeTrustView {
     session_id: String,
-    canonical_workspace_root: String,
-    base_engine: Arc<ApprovalPolicyEngine>,
-    store: Arc<SessionApprovalStore>,
-    shell: Option<ShellKind>,
+    canonical_workspace_root: Option<String>,
+    expected_shell_kind: Option<ShellKind>,
+    session_trust: Arc<SessionTrust>,
+    policy: Arc<RwLock<PersistentPolicyConfig>>,
 }
 
-impl SessionApprovalHook {
+impl RuntimeTrustView {
+    /// 构造绑定 `(session_id, canonical_workspace_root, expected_shell_kind)` 的实时只读信任视图。
     #[must_use]
     pub fn new(
         session_id: String,
-        canonical_workspace_root: String,
-        base_engine: Arc<ApprovalPolicyEngine>,
-        store: Arc<SessionApprovalStore>,
-        shell: Option<ShellKind>,
+        canonical_workspace_root: Option<String>,
+        expected_shell_kind: Option<ShellKind>,
+        session_trust: Arc<SessionTrust>,
+        policy: Arc<RwLock<PersistentPolicyConfig>>,
     ) -> Self {
         Self {
             session_id,
             canonical_workspace_root,
-            base_engine,
-            store,
-            shell,
-        }
-    }
-
-    /// 同步评估单次工具调用（与 `Hook::before_tool` 完全一致）。
-    #[must_use]
-    pub fn evaluate_decision(&self, call: &ToolCallContext) -> ToolHookDecision {
-        let eval = self.base_engine.evaluate(call);
-        match &eval.decision {
-            ToolHookDecision::Allow
-            | ToolHookDecision::Deny { .. }
-            | ToolHookDecision::RequireApproval {
-                risk_level: RiskLevel::High,
-                ..
-            } => eval.decision,
-            ToolHookDecision::RequireApproval {
-                risk_level: RiskLevel::Low | RiskLevel::Medium,
-                ..
-            } => {
-                let metadata = self.base_engine.tool_metadata(&call.tool_name);
-                if is_eligible_for_session_always(&self.base_engine, call, &eval)
-                    && self.store.matches(
-                        &self.session_id,
-                        &self.canonical_workspace_root,
-                        &metadata,
-                        call,
-                        &eval,
-                        self.shell,
-                    )
-                {
-                    ToolHookDecision::Allow
-                } else {
-                    eval.decision
-                }
-            }
+            expected_shell_kind,
+            session_trust,
+            policy,
         }
     }
 }
 
-impl Hook for SessionApprovalHook {
-    fn before_tool<'a>(
-        &'a self,
-        call: &'a ToolCallContext,
-    ) -> BoxFuture<'a, Result<ToolHookDecision, CoreError>> {
-        let decision = self.evaluate_decision(call);
-        Box::pin(std::future::ready(Ok(decision)))
+impl TrustLookup for RuntimeTrustView {
+    fn has_command_prefix(&self, shell: ShellKind, prefix: &[String]) -> bool {
+        if self.expected_shell_kind != Some(shell) {
+            return false;
+        }
+        if self.session_trust.has_command_prefix(
+            &self.session_id,
+            self.canonical_workspace_root.as_deref(),
+            shell,
+            prefix,
+        ) {
+            return true;
+        }
+        let Some(ref ws_root) = self.canonical_workspace_root else {
+            return false;
+        };
+        let policy = read_unpoisoned(&self.policy);
+        let Some(entry) = policy.find_workspace_trust(ws_root) else {
+            return false;
+        };
+        entry
+            .command_prefixes
+            .iter()
+            .any(|rule| rule.shell == shell && rule.prefix == prefix)
+    }
+
+    fn allows_external_dir(&self, canonical_path: &Path, access: PathAccessKind) -> bool {
+        let protected_paths = read_unpoisoned(&self.policy).protected_paths.clone();
+        if self.session_trust.allows_external_dir(
+            &self.session_id,
+            self.canonical_workspace_root.as_deref(),
+            canonical_path,
+            access,
+            &protected_paths,
+        ) {
+            return true;
+        }
+        let Some(ref ws_root) = self.canonical_workspace_root else {
+            return false;
+        };
+        let candidate_dirs: Vec<String> = {
+            let policy = read_unpoisoned(&self.policy);
+            let Some(entry) = policy.find_workspace_trust(ws_root) else {
+                return false;
+            };
+            entry
+                .extra_dirs
+                .iter()
+                .filter(|dir| dir.access == PathAccessKind::Write || access == PathAccessKind::Read)
+                .map(|dir| dir.canonical_dir.clone())
+                .collect()
+        };
+        candidate_dirs.into_iter().any(|dir| {
+            let dir_path = Path::new(&dir);
+            !is_forbidden_remember_directory(dir_path, &protected_paths)
+                && is_path_within_directory(canonical_path, dir_path)
+        })
+    }
+
+    fn allows_tool(&self, tool_name: &str) -> bool {
+        if self.session_trust.allows_tool(
+            &self.session_id,
+            self.canonical_workspace_root.as_deref(),
+            tool_name,
+        ) {
+            return true;
+        }
+        let Some(ref ws_root) = self.canonical_workspace_root else {
+            return false;
+        };
+        let policy = read_unpoisoned(&self.policy);
+        let Some(entry) = policy.find_workspace_trust(ws_root) else {
+            return false;
+        };
+        entry.allowed_tools.iter().any(|name| name == tool_name)
     }
 }

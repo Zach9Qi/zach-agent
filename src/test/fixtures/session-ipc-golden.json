@@ -10,6 +10,7 @@
     "id": "sess-golden-1",
     "title": "重构存储层契约",
     "model": "claude-sonnet-4-5",
+    "approvalMode": "auto_edit",
     "createdAtMs": 1733100000000,
     "updatedAtMs": 1733100050000,
     "isActive": false
@@ -17,6 +18,7 @@
   "sessionSummaryWithoutModel": {
     "id": "sess-golden-2",
     "title": "无模型字段旧会话",
+    "approvalMode": "auto_edit",
     "createdAtMs": 1733000000000,
     "updatedAtMs": 1733000010000,
     "isActive": true
@@ -25,6 +27,7 @@
     "id": "sess-golden-cost",
     "title": "计费会话样本",
     "model": "claude-sonnet-4-5",
+    "approvalMode": "auto_edit",
     "createdAtMs": 1733200000000,
     "updatedAtMs": 1733200200000,
     "isActive": false,
@@ -35,6 +38,7 @@
       "id": "sess-golden-cost",
       "title": "计费会话样本",
       "model": "claude-sonnet-4-5",
+      "approvalMode": "auto_edit",
       "createdAtMs": 1733200000000,
       "updatedAtMs": 1733200200000,
       "isActive": false,
@@ -207,6 +211,7 @@
       "id": "sess-golden-1",
       "title": "重构存储层契约",
       "model": "claude-sonnet-4-5",
+      "approvalMode": "auto_edit",
       "createdAtMs": 1733100000000,
       "updatedAtMs": 1733100050000,
       "isActive": false
@@ -234,6 +239,7 @@
       "id": "sess-golden-3",
       "title": "多工具时间轴",
       "model": "claude-sonnet-4-5",
+      "approvalMode": "auto_edit",
       "createdAtMs": 1733200000000,
       "updatedAtMs": 1733200100000,
       "isActive": false
@@ -591,15 +597,32 @@
     "title": "绑定工作区会话",
     "model": "claude-sonnet-4-5",
     "workspaceRoot": "/repo/zach-agent",
+    "approvalMode": "auto_edit",
     "createdAtMs": 1733300000000,
     "updatedAtMs": 1733300050000,
     "isActive": false
+  },
+  "setSessionApprovalModeInput": {
+    "sessionId": "sess-golden-1",
+    "approvalMode": "read_only"
   },
   "resolveApprovalInput": {
     "sessionId": "sess-golden-1",
     "runId": "run-golden-1",
     "toolUseId": "tu-approval-1",
-    "decision": "once"
+    "decision": {
+      "kind": "approve_once"
+    }
+  },
+  "resolveApprovalRememberInput": {
+    "sessionId": "sess-golden-1",
+    "runId": "run-golden-1",
+    "toolUseId": "tu-approval-1",
+    "decision": {
+      "kind": "approve_and_remember",
+      "optionId": "cmd_prefix:git_status",
+      "scope": "workspace"
+    }
   },
   "resolveApprovalAck": {
     "resolved": true
@@ -623,7 +646,34 @@
         "command": "git status"
       },
       "reason": "命令需确认 [REDACTED]",
-      "riskLevel": "medium"
+      "rememberOptions": [
+        {
+          "optionId": "cmd_prefix:git_status",
+          "label": "总是允许 `git status` 命令",
+          "payload": {
+            "kind": "command_prefix",
+            "shell": "gitBash",
+            "prefix": ["git", "status"]
+          }
+        },
+        {
+          "optionId": "ext_dir:read:0",
+          "label": "允许读取目录 `/tmp/shared`",
+          "payload": {
+            "kind": "external_directory",
+            "canonicalDir": "/tmp/shared",
+            "access": "read"
+          }
+        },
+        {
+          "optionId": "tool:mcp_docs",
+          "label": "总是允许工具 `mcp_docs`",
+          "payload": {
+            "kind": "tool",
+            "toolName": "mcp_docs"
+          }
+        }
+      ]
     },
     {
       "sessionId": "s1",
@@ -887,78 +937,57 @@
     "latencyMs": 318
   },
   "securityPolicy": {
-    "builtinDefaults": {
-      "read": "allow",
-      "write": "allow",
-      "edit": "allow",
-      "grep": "allow",
-      "find": "allow",
-      "exec": "allow",
-      "terminals": "allow"
-    },
-    "customRules": [
-      {
-        "id": "rule-git-status",
-        "effect": "allow",
-        "toolName": "exec",
-        "workspaceBoundary": "any",
-        "commandPattern": "git status*",
-        "reason": "允许只读 git status"
-      },
-      {
-        "id": "rule-docs-ask",
-        "effect": "ask",
-        "riskLevel": "medium",
-        "workspaceBoundary": "inside_workspace",
-        "pathPattern": "My Docs/**",
-        "reason": "修改文档目录前二次确认"
+    "defaultMode": "auto_edit",
+    "protectedPaths": [
+      "**/.env",
+      "**/.env.*",
+      "**/secrets/**",
+      "secrets/**",
+      "**/*.pem",
+      "**/*.key",
+      "**/*.p12",
+      "**/*.pfx",
+      "**/.git/credentials"
+    ],
+    "defaultProtectedPaths": [
+      "**/.env",
+      "**/.env.*",
+      "**/secrets/**",
+      "secrets/**",
+      "**/*.pem",
+      "**/*.key",
+      "**/*.p12",
+      "**/*.pfx",
+      "**/.git/credentials"
+    ],
+    "workspaceTrust": {
+      "/repo/zach-agent": {
+        "commandPrefixes": [
+          {
+            "shell": "gitBash",
+            "prefix": ["git", "status"]
+          }
+        ],
+        "extraDirs": [
+          {
+            "canonicalDir": "/tmp/shared-docs",
+            "access": "read"
+          }
+        ],
+        "allowedTools": ["mcp_docs"]
       }
-    ],
-    "deniedPathPatterns": [
-      "**/.env",
-      "**/.env.*",
-      "**/secrets/**",
-      "secrets/**",
-      "**/*.pem",
-      "**/*.key",
-      "**/*.p12",
-      "**/*.pfx",
-      "**/.git/credentials"
-    ],
-    "defaultDeniedPathPatterns": [
-      "**/.env",
-      "**/.env.*",
-      "**/secrets/**",
-      "secrets/**",
-      "**/*.pem",
-      "**/*.key",
-      "**/*.p12",
-      "**/*.pfx",
-      "**/.git/credentials"
-    ],
-    "enableHighRiskCommandBaseline": true
+    }
   },
   "saveSecurityPolicyInput": {
-    "builtinDefaults": {
-      "read": "allow",
-      "write": "allow",
-      "edit": "deny",
-      "grep": "allow",
-      "find": "allow",
-      "exec": "ask",
-      "terminals": "allow"
-    },
-    "customRules": [
-      {
-        "id": "rule-git-status",
-        "effect": "allow",
-        "toolName": "exec",
-        "workspaceBoundary": "any",
-        "commandPattern": "git status*",
-        "reason": "允许只读 git status"
-      }
-    ],
-    "deniedPathPatterns": ["**/.env", "**/*.secret"]
+    "defaultMode": "read_only",
+    "protectedPaths": ["**/.env", "**/*.secret"]
+  },
+  "revokeWorkspaceTrustInput": {
+    "workspaceKey": "/repo/zach-agent",
+    "target": {
+      "kind": "extra_dir",
+      "canonicalDir": "/tmp/shared-docs"
+    }
   },
   "terminalShells": {
     "selected": "gitBash",
@@ -1080,6 +1109,7 @@
         "title": "重构存储层契约",
         "model": "claude-sonnet-4-5",
         "workspaceRoot": "/repo/app",
+        "approvalMode": "auto_edit",
         "createdAtMs": 1733100000000,
         "updatedAtMs": 1733100000000,
         "isActive": false
@@ -1145,6 +1175,7 @@
         "id": "sess-golden-1",
         "title": "重构存储层契约",
         "model": "claude-sonnet-4-5",
+        "approvalMode": "auto_edit",
         "createdAtMs": 1733100000000,
         "updatedAtMs": 1733100060000,
         "isActive": false
@@ -1217,6 +1248,7 @@
         "id": "sess-golden-1",
         "title": "重构存储层契约",
         "model": "claude-sonnet-4-5",
+        "approvalMode": "auto_edit",
         "createdAtMs": 1733100000000,
         "updatedAtMs": 1733100050000,
         "isActive": false
@@ -1233,6 +1265,7 @@
         "id": "sess-golden-1",
         "title": "重构存储层契约",
         "model": "claude-sonnet-4-5",
+        "approvalMode": "auto_edit",
         "createdAtMs": 1733100000000,
         "updatedAtMs": 1733100050000,
         "isActive": false

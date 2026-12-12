@@ -18,18 +18,15 @@ mod shell;
 use std::path::Path;
 
 use agent_core::{
-    BoxFuture, CancelToken, CommandArgSpec, CoreError, PathArgAccess, PathArgSpec,
-    SessionAlwaysScope, Tool, ToolCallContext, ToolDefinition, ToolOutput, ToolPolicyMetadata,
-    ToolProgress, ToolResultContent,
+    BoxFuture, CancelToken, CoreError, ExtractedPathArg, PathAccessKind, Tool, ToolCallContext,
+    ToolCapability, ToolDefinition, ToolOutput, ToolProgress, ToolResultContent,
 };
-use command_guard::CommandAnalyzer;
+use command_guard::inspect_command_high_risk_baseline;
 use serde_json::{Value, json};
 pub use terminal_pty::MAX_EPHEMERAL_COMMAND_UTF16_UNITS as MAX_COMMAND_UTF16_UNITS;
 use workspace_sandbox::WorkspacePathValidator;
 
-pub use aux_tools::{
-    TOOL_TERMINALS, TerminalsTool, builtin_terminal_aux_metadata, builtin_terminal_aux_tools,
-};
+pub use aux_tools::{TOOL_TERMINALS, TerminalsTool, builtin_terminal_aux_tools};
 pub use config::{
     DEFAULT_MAX_TIMEOUT_MS, DEFAULT_MIN_TIMEOUT_MS, DEFAULT_TIMEOUT_MS, OutsidePolicy,
     TerminalConfig, TerminalConfigError,
@@ -44,19 +41,6 @@ pub use terminal_pty::shell::{ShellPreference, resolve_auto_shell, resolve_host_
 
 /// 暴露给模型与策略引擎的终端命令执行工具标准名称。
 pub const TOOL_EXEC: &str = "exec";
-
-/// 返回受控终端执行工具的 `(工具名, 声明式策略元数据)`（与 `Tool::policy_metadata` 单源同步）。
-#[must_use]
-pub fn terminal_tool_metadata() -> (&'static str, ToolPolicyMetadata) {
-    (TOOL_EXEC, TerminalTool::policy_metadata_spec())
-}
-
-/// 返回全部 2 项内置终端工具的 `(工具名, 声明式策略元数据)`（与各工具 `Tool::policy_metadata` 单源同步）。
-#[must_use]
-pub fn builtin_terminal_tool_metadata() -> [(&'static str, ToolPolicyMetadata); 2] {
-    let [terminals] = builtin_terminal_aux_metadata();
-    [terminal_tool_metadata(), terminals]
-}
 
 /// 校验命令 UTF-16 长度上限（与 `terminal_pty` 单源同步）。
 pub(crate) fn check_command_length(command: &str) -> Result<(), String> {
@@ -74,7 +58,6 @@ pub(crate) fn check_command_length(command: &str) -> Result<(), String> {
 pub struct TerminalTool {
     config: TerminalConfig,
     path_validator: WorkspacePathValidator,
-    command_analyzer: CommandAnalyzer,
 }
 
 #[derive(Debug)]
@@ -94,11 +77,9 @@ impl TerminalTool {
         )?;
         config.workspace_root = path_validator.workspace_root().to_path_buf();
         config.extra_allowed_roots = path_validator.extra_allowed_roots().to_vec();
-        let command_analyzer = CommandAnalyzer::new(config.enable_high_risk_baseline);
         Ok(Self {
             config,
             path_validator,
-            command_analyzer,
         })
     }
 
@@ -114,16 +95,6 @@ impl TerminalTool {
         &self.config
     }
 
-    /// 返回 `exec` 的声明式审批策略元数据。
-    #[must_use]
-    pub fn policy_metadata_spec() -> ToolPolicyMetadata {
-        ToolPolicyMetadata::declared(
-            vec![PathArgSpec::optional("cwd", PathArgAccess::Read)],
-            vec![CommandArgSpec::required("command").with_optional_cwd("cwd")],
-            SessionAlwaysScope::CommandPrefix,
-        )
-    }
-
     fn validate_command(&self, command: &str) -> Result<(), String> {
         if command.trim().is_empty() {
             return Err("命令参数 `command` 不能为空".to_owned());
@@ -133,16 +104,16 @@ impl TerminalTool {
         }
         check_command_length(command)?;
 
-        let analysis = self.command_analyzer.analyze(command);
-        if !analysis.high_risk_matches.is_empty() {
-            let details: Vec<String> = analysis
+        let report = inspect_command_high_risk_baseline(command);
+        if self.config.enable_high_risk_baseline && !report.high_risk_matches.is_empty() {
+            let details: Vec<String> = report
                 .high_risk_matches
                 .iter()
                 .map(|hit| format!("{}（片段：`{}`）", hit.reason, hit.snippet))
                 .collect();
             return Err(format!("命令命中内置高危拦截基线：{}", details.join("；")));
         }
-        if analysis.simple_commands.is_empty() {
+        if !report.has_executable_command {
             return Err("命令解析后不包含有效可执行语句".to_owned());
         }
         Ok(())
@@ -216,8 +187,28 @@ impl Tool for TerminalTool {
         }
     }
 
-    fn policy_metadata(&self) -> ToolPolicyMetadata {
-        Self::policy_metadata_spec()
+    fn capability(&self) -> ToolCapability {
+        ToolCapability::ShellExec
+    }
+
+    fn extract_paths(&self, arguments: &Value) -> Vec<ExtractedPathArg> {
+        arguments
+            .get("cwd")
+            .and_then(Value::as_str)
+            .map(|raw| {
+                vec![ExtractedPathArg {
+                    raw_path: raw.to_owned(),
+                    access: PathAccessKind::Read,
+                }]
+            })
+            .unwrap_or_default()
+    }
+
+    fn extract_command(&self, arguments: &Value) -> Option<String> {
+        arguments
+            .get("command")
+            .and_then(Value::as_str)
+            .map(str::to_owned)
     }
 
     fn execute(
@@ -297,15 +288,13 @@ mod tests {
     use std::path::PathBuf;
 
     use agent_core::{
-        CancelSource, CommandArgSpec, PathArgAccess, PathArgSpec, SessionAlwaysScope, Tool,
-        ToolCallContext,
+        CancelSource, ExtractedPathArg, PathAccessKind, Tool, ToolCallContext, ToolCapability,
     };
     use serde_json::{Value, json};
     use tempfile::TempDir;
 
     use super::{
         ResolvedShell, ShellKind, TOOL_EXEC, TerminalConfig, TerminalTool, parse_arguments,
-        terminal_tool_metadata,
     };
     use crate::shell::test_shell;
 
@@ -364,18 +353,23 @@ mod tests {
         assert!(!props.contains_key("terminal_id"));
         assert!(!props.contains_key("background"));
 
-        let meta = tool.policy_metadata();
-        assert!(meta.declared);
+        assert_eq!(tool.capability(), ToolCapability::ShellExec);
         assert_eq!(
-            meta.path_args,
-            vec![PathArgSpec::optional("cwd", PathArgAccess::Read)]
+            tool.extract_paths(&json!({ "command": "git status", "cwd": "sub" })),
+            vec![ExtractedPathArg {
+                raw_path: "sub".into(),
+                access: PathAccessKind::Read,
+            }]
+        );
+        assert!(
+            tool.extract_paths(&json!({ "command": "git status" }))
+                .is_empty()
         );
         assert_eq!(
-            meta.command_args,
-            vec![CommandArgSpec::required("command").with_optional_cwd("cwd")]
+            tool.extract_command(&json!({ "command": "git status" }))
+                .as_deref(),
+            Some("git status")
         );
-        assert_eq!(meta.session_always, SessionAlwaysScope::CommandPrefix);
-        assert_eq!(terminal_tool_metadata(), (TOOL_EXEC, meta));
     }
 
     #[test]

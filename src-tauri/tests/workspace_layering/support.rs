@@ -340,7 +340,10 @@ pub(super) fn find_ident_refs(source: &str, ident: &str) -> Vec<usize> {
 
 pub(super) fn is_forbidden_command_lexer_fn(name: &str) -> bool {
     name.starts_with("has_unquoted_redirection_or_wildcard")
-        || name.starts_with("classify_safe_command_prefix")
+        || name.starts_with("extract_safe_command_prefix")
+        || name.starts_with("matches_remembered_command_prefix")
+        || name.starts_with("is_builtin_read_only_command")
+        || name.starts_with("inspect_command_high_risk_baseline")
 }
 
 fn is_forbidden_tool_ident(ident: &str) -> bool {

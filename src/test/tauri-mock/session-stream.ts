@@ -7,7 +7,7 @@ import type {
   SessionSummaryDto,
   StartRunAck,
 } from "../../types/ipc-chat";
-import type { IpcError } from "../../types/ipc-common";
+import type { ApprovalMode, IpcError } from "../../types/ipc-common";
 import {
   invalidInput,
   parseChannelToken,
@@ -82,10 +82,15 @@ export function sendEnvelope(
     run.lastStepFinished = false;
   } else if (envelope.type === "approval_requested") {
     ctx.pendingApprovalSteps.set(`${run.runId}:${envelope.toolUseId}`, envelope.stepIndex);
+    ctx.pendingApprovalOptions.set(
+      `${run.runId}:${envelope.toolUseId}`,
+      envelope.rememberOptions.map((o) => ({ ...o })),
+    );
     run.lastStepIndex = envelope.stepIndex;
     run.lastStepFinished = false;
   } else if (envelope.type === "approval_resolved") {
     ctx.pendingApprovalSteps.delete(`${run.runId}:${envelope.toolUseId}`);
+    ctx.pendingApprovalOptions.delete(`${run.runId}:${envelope.toolUseId}`);
   } else if (envelope.type === "step_finished") {
     run.lastStepIndex = envelope.stepIndex;
     run.lastStepFinished = true;
@@ -169,6 +174,9 @@ export function handleSendMessage(
 
   let effectiveWorkspaceRoot: string | undefined;
   if (input.sessionId) {
+    if (input.approvalMode !== undefined && input.approvalMode !== null) {
+      return Promise.reject(invalidInput("已有会话发起消息时不允许携带 approvalMode"));
+    }
     const existing = ctx.sessions.get(sessionId);
     if (existing?.workspaceRoot) {
       if (ctx.streamMode === "auto") {
@@ -188,11 +196,13 @@ export function handleSendMessage(
   const now = Date.now();
   if (!ctx.sessions.has(sessionId)) {
     const firstLine = input.content.trim().split(/\r?\n/)[0]?.trim() ?? "";
+    const initialMode: ApprovalMode = input.approvalMode ?? ctx.policy.defaultMode;
     ctx.sessions.set(sessionId, {
       id: sessionId,
       title: Array.from(firstLine).slice(0, 48).join("") || "新对话",
       model: ctx.status.activeModel,
       ...(effectiveWorkspaceRoot !== undefined ? { workspaceRoot: effectiveWorkspaceRoot } : {}),
+      approvalMode: initialMode,
       createdAtMs: now,
       updatedAtMs: now,
       isActive: false,
@@ -319,9 +329,11 @@ export function handleSendMessage(
   }
 
   const ackWorkspace = ctx.sessions.get(sessionId)?.workspaceRoot ?? effectiveWorkspaceRoot;
+  const ackApprovalMode = ctx.sessions.get(sessionId)?.approvalMode ?? ctx.policy.defaultMode;
   const ack: StartRunAck = {
     sessionId,
     runId,
+    approvalMode: ackApprovalMode,
     ...(ackWorkspace !== undefined ? { workspaceRoot: ackWorkspace } : {}),
   };
   const intercepted = ctx.hooks?.interceptSendMessage?.(ack);

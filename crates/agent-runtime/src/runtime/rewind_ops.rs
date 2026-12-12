@@ -92,7 +92,7 @@ impl ChatRuntime {
         let plan = self
             .prepare_rewind_plan(&input.session_id, &input.message_id)
             .await?;
-        let denied_patterns = self.config.policy_snapshot().denied_path_patterns;
+        let denied_patterns = self.config.policy_snapshot().protected_paths;
         let groups = plan.restorable_groups;
         let preflight = run_preflight_blocking(groups, denied_patterns).await?;
         let blocked_reason = match preflight {
@@ -123,7 +123,7 @@ impl ChatRuntime {
         let plan = self
             .prepare_rewind_plan(&input.session_id, &input.message_id)
             .await?;
-        let denied_patterns = self.config.policy_snapshot().denied_path_patterns;
+        let denied_patterns = self.config.policy_snapshot().protected_paths;
 
         // Phase 1 + Phase 2：先完成全量跨工作区预检与磁盘还原（失败回滚已改文件且绝不进入 Phase 3）。
         let summary =

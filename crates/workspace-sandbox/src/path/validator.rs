@@ -1,13 +1,15 @@
 //! 工作区边界校验器：规范化根目录、逐组件符号链接展开与不存在尾部祖先回溯。
 
+use std::env;
 use std::ffi::OsString;
 use std::fs;
 use std::io::ErrorKind;
 use std::path::{Component, Path, PathBuf};
 
+use crate::denied::find_denied_path_pattern;
 use crate::error::SandboxError;
 
-use super::display::strip_display_path;
+use super::display::{paths_equivalent, strip_display_path};
 use super::normalize::{NormalizedPathKey, RawPathKind, classify_raw_path};
 use super::{PathCheckOutcome, PathViolation};
 
@@ -54,6 +56,455 @@ fn build_canonical_root(path: &Path) -> Result<CanonicalRoot, SandboxError> {
     })
 }
 
+struct ResolvedTargetPath {
+    ancestor_key: NormalizedPathKey,
+    tail: Vec<OsString>,
+    resolved_display: PathBuf,
+    exists: bool,
+}
+
+fn finalize_resolved_target(
+    canonical_ancestor: PathBuf,
+    tail: Vec<OsString>,
+    exists: bool,
+    raw_path: &str,
+) -> Result<ResolvedTargetPath, PathViolation> {
+    let ancestor_key =
+        NormalizedPathKey::from_canonical_path(&canonical_ancestor).map_err(|detail| {
+            PathViolation::Unresolvable {
+                raw: raw_path.to_owned(),
+                detail,
+            }
+        })?;
+    let mut resolved_display = strip_display_path(&canonical_ancestor);
+    for seg in &tail {
+        resolved_display.push(seg);
+    }
+    Ok(ResolvedTargetPath {
+        ancestor_key,
+        tail,
+        resolved_display,
+        exists,
+    })
+}
+
+fn resolve_absolute_target(
+    raw_path: &str,
+    target: &Path,
+) -> Result<ResolvedTargetPath, PathViolation> {
+    match fs::symlink_metadata(target) {
+        Ok(_) => match fs::canonicalize(target) {
+            Ok(canon) => finalize_resolved_target(canon, Vec::new(), true, raw_path),
+            Err(_) => Err(PathViolation::DanglingSymlink {
+                raw: raw_path.to_owned(),
+            }),
+        },
+        Err(err) if err.kind() == ErrorKind::NotFound => {
+            let has_parent_dir = target
+                .components()
+                .any(|c| matches!(c, Component::ParentDir));
+            if has_parent_dir {
+                resolve_absolute_with_parent_dirs(raw_path, target)
+            } else {
+                resolve_nonexistent_by_ancestor_walk(raw_path, target)
+            }
+        }
+        Err(err) => Err(PathViolation::Unresolvable {
+            raw: raw_path.to_owned(),
+            detail: err.to_string(),
+        }),
+    }
+}
+
+fn resolve_nonexistent_by_ancestor_walk(
+    raw_path: &str,
+    target: &Path,
+) -> Result<ResolvedTargetPath, PathViolation> {
+    let mut components: Vec<Component<'_>> = target.components().collect();
+    let mut tail_rev: Vec<OsString> = Vec::new();
+
+    while let Some(last) = components.pop() {
+        match last {
+            Component::Normal(seg) => tail_rev.push(seg.to_os_string()),
+            Component::CurDir => continue,
+            Component::ParentDir | Component::RootDir | Component::Prefix(_) => {
+                return Err(PathViolation::TraversalInNonExistentTail {
+                    raw: raw_path.to_owned(),
+                });
+            }
+        }
+
+        let ancestor: PathBuf = components.iter().collect();
+        if ancestor.as_os_str().is_empty() {
+            break;
+        }
+        match fs::symlink_metadata(&ancestor) {
+            Ok(_) => match fs::canonicalize(&ancestor) {
+                Ok(canon_ancestor) => {
+                    if !canon_ancestor.is_dir() {
+                        return Err(PathViolation::Unresolvable {
+                            raw: raw_path.to_owned(),
+                            detail: format!(
+                                "最深已存在祖先 `{}` 不是目录",
+                                strip_display_path(&canon_ancestor).display()
+                            ),
+                        });
+                    }
+                    tail_rev.reverse();
+                    return finalize_resolved_target(canon_ancestor, tail_rev, false, raw_path);
+                }
+                Err(_) => {
+                    return Err(PathViolation::DanglingSymlink {
+                        raw: raw_path.to_owned(),
+                    });
+                }
+            },
+            Err(err) if err.kind() == ErrorKind::NotFound => continue,
+            Err(err) => {
+                return Err(PathViolation::Unresolvable {
+                    raw: raw_path.to_owned(),
+                    detail: err.to_string(),
+                });
+            }
+        }
+    }
+
+    Err(PathViolation::OutsideWorkspace {
+        resolved: raw_path.to_owned(),
+    })
+}
+
+fn resolve_absolute_with_parent_dirs(
+    raw_path: &str,
+    target: &Path,
+) -> Result<ResolvedTargetPath, PathViolation> {
+    let mut root_base = PathBuf::new();
+    let mut remaining = PathBuf::new();
+    let mut in_prefix = true;
+
+    for comp in target.components() {
+        match comp {
+            Component::Prefix(_) | Component::RootDir if in_prefix => {
+                root_base.push(comp.as_os_str());
+            }
+            other => {
+                in_prefix = false;
+                remaining.push(other.as_os_str());
+            }
+        }
+    }
+
+    let canon_root = fs::canonicalize(&root_base).map_err(|err| PathViolation::Unresolvable {
+        raw: raw_path.to_owned(),
+        detail: format!("无法规范化根路径 `{}`: {err}", root_base.display()),
+    })?;
+
+    resolve_from_base(raw_path, canon_root, &remaining)
+}
+
+fn resolve_from_base(
+    raw_path: &str,
+    mut cur: PathBuf,
+    rel_path: &Path,
+) -> Result<ResolvedTargetPath, PathViolation> {
+    let mut tail: Vec<OsString> = Vec::new();
+    let mut entered_nonexistent = false;
+
+    for comp in rel_path.components() {
+        match comp {
+            Component::CurDir => {}
+            Component::Prefix(_) | Component::RootDir => {
+                return Err(PathViolation::TraversalInNonExistentTail {
+                    raw: raw_path.to_owned(),
+                });
+            }
+            Component::ParentDir => {
+                if entered_nonexistent {
+                    return Err(PathViolation::TraversalInNonExistentTail {
+                        raw: raw_path.to_owned(),
+                    });
+                }
+                if let Some(parent) = cur.parent() {
+                    cur = fs::canonicalize(parent).map_err(|err| PathViolation::Unresolvable {
+                        raw: raw_path.to_owned(),
+                        detail: err.to_string(),
+                    })?;
+                }
+            }
+            Component::Normal(seg) => {
+                if entered_nonexistent {
+                    tail.push(seg.to_os_string());
+                    continue;
+                }
+                let next = cur.join(seg);
+                match fs::symlink_metadata(&next) {
+                    Ok(_) => match fs::canonicalize(&next) {
+                        Ok(canon) => cur = canon,
+                        Err(_) => {
+                            return Err(PathViolation::DanglingSymlink {
+                                raw: raw_path.to_owned(),
+                            });
+                        }
+                    },
+                    Err(err) if err.kind() == ErrorKind::NotFound => {
+                        if !cur.is_dir() {
+                            return Err(PathViolation::Unresolvable {
+                                raw: raw_path.to_owned(),
+                                detail: format!(
+                                    "已存在祖先 `{}` 不是目录",
+                                    strip_display_path(&cur).display()
+                                ),
+                            });
+                        }
+                        entered_nonexistent = true;
+                        tail.push(seg.to_os_string());
+                    }
+                    Err(err) => {
+                        return Err(PathViolation::Unresolvable {
+                            raw: raw_path.to_owned(),
+                            detail: err.to_string(),
+                        });
+                    }
+                }
+            }
+        }
+    }
+
+    finalize_resolved_target(cur, tail, !entered_nonexistent, raw_path)
+}
+
+/// 在无工作区上下文中校验路径安全性：相对路径直接拒决，绝对路径仍执行非法语法、软链与穿越检查。
+pub fn validate_path_without_workspace(raw_path: &str) -> Result<PathBuf, PathViolation> {
+    let resolved = match classify_raw_path(raw_path) {
+        RawPathKind::Invalid(violation) => return Err(violation),
+        RawPathKind::Relative(_) => {
+            return Err(PathViolation::RelativeWithoutWorkspace {
+                raw: raw_path.to_owned(),
+            });
+        }
+        RawPathKind::WindowsAbsolute(abs) => {
+            if cfg!(windows) {
+                resolve_absolute_target(raw_path, Path::new(abs))?
+            } else {
+                return Err(PathViolation::OutsideWorkspace {
+                    resolved: abs.to_owned(),
+                });
+            }
+        }
+        RawPathKind::UnixAbsolute(abs) => {
+            if cfg!(windows) {
+                return Err(PathViolation::DriveRelativePath {
+                    raw: raw_path.to_owned(),
+                });
+            }
+            resolve_absolute_target(raw_path, Path::new(abs))?
+        }
+    };
+    Ok(resolved.resolved_display)
+}
+
+/// 判断已解析目标路径是否落在指定目录（要求目录真实存在且按规范祖先判定，兼容尚未创建尾部）。
+#[must_use]
+pub fn is_path_within_directory(target: &Path, dir: &Path) -> bool {
+    let Ok(canon_dir) = fs::canonicalize(dir) else {
+        return false;
+    };
+    if !canon_dir.is_dir() {
+        return false;
+    }
+    let Ok(dir_key) = NormalizedPathKey::from_canonical_path(&canon_dir) else {
+        return false;
+    };
+    let target_str = target.to_string_lossy();
+    let Ok(resolved_target) = validate_path_without_workspace(&target_str) else {
+        return false;
+    };
+    let Ok(resolved) = resolve_absolute_target(&target_str, &resolved_target) else {
+        return false;
+    };
+    dir_key.relative_subpath(&resolved.ancestor_key).is_some()
+}
+
+/// 从已解析的外路径抽取可记住目录：存在目录用其自身，文件或不存在路径回溯到最深已存在祖先目录。
+#[must_use]
+pub fn extract_external_directory_target(resolved_path: &Path) -> Option<PathBuf> {
+    if fs::symlink_metadata(resolved_path).is_ok() {
+        let canon = fs::canonicalize(resolved_path).ok()?;
+        if canon.is_dir() {
+            return Some(strip_display_path(&canon));
+        }
+        return canon.parent().map(strip_display_path);
+    }
+
+    for ancestor in resolved_path.ancestors().skip(1) {
+        if fs::symlink_metadata(ancestor).is_ok() {
+            let canon = fs::canonicalize(ancestor).ok()?;
+            if canon.is_dir() {
+                return Some(strip_display_path(&canon));
+            }
+        }
+    }
+    None
+}
+
+fn normalize_slash_trimmed(path: &Path) -> String {
+    let stripped = strip_display_path(path);
+    let raw = stripped.to_string_lossy().replace('\\', "/");
+    if raw == "/" {
+        return raw;
+    }
+    let trimmed = raw.trim_end_matches('/');
+    if trimmed.len() == 2 && trimmed.as_bytes()[1] == b':' {
+        format!("{trimmed}/")
+    } else if trimmed.is_empty() && raw.starts_with('/') {
+        "/".to_owned()
+    } else {
+        trimmed.to_owned()
+    }
+}
+
+fn matches_prefix_or_descendant(norm_lower: &str, prefix_lower: &str) -> bool {
+    norm_lower == prefix_lower
+        || (norm_lower.len() > prefix_lower.len()
+            && norm_lower.starts_with(prefix_lower)
+            && norm_lower.as_bytes()[prefix_lower.len()] == b'/')
+}
+
+/// 判断候选目录是否命中“禁止记住”边界：盘符根、系统根目录、用户家目录或 `protectedPaths`。
+#[must_use]
+pub fn is_forbidden_remember_directory(dir: &Path, protected_paths: &[String]) -> bool {
+    let resolved = match fs::canonicalize(dir) {
+        Ok(canon) => {
+            if !canon.is_dir() {
+                return true;
+            }
+            strip_display_path(&canon)
+        }
+        Err(_) => strip_display_path(dir),
+    };
+    if resolved.parent().is_none() {
+        return true;
+    }
+
+    let norm = normalize_slash_trimmed(&resolved);
+    let norm_lower = norm.to_ascii_lowercase();
+    if norm_lower == "/"
+        || (norm_lower.len() == 3
+            && norm_lower.as_bytes()[0].is_ascii_alphabetic()
+            && norm_lower.as_bytes()[1] == b':'
+            && norm_lower.as_bytes()[2] == b'/')
+    {
+        return true;
+    }
+
+    for home_var in ["HOME", "USERPROFILE"] {
+        if let Some(raw_home) = env::var_os(home_var)
+            && !raw_home.is_empty()
+        {
+            let home_path = PathBuf::from(&raw_home);
+            let home_resolved = fs::canonicalize(&home_path)
+                .map(|p| strip_display_path(&p))
+                .unwrap_or_else(|_| strip_display_path(&home_path));
+            if paths_equivalent(&resolved, &home_resolved)
+                || normalize_slash_trimmed(&home_resolved).eq_ignore_ascii_case(&norm)
+            {
+                return true;
+            }
+        }
+    }
+
+    const UNIX_EXACT_FORBIDDEN: &[&str] = &[
+        "/var",
+        "/private/var",
+        "/home",
+        "/users",
+        "/root",
+        "/applications",
+        "/library",
+    ];
+    if UNIX_EXACT_FORBIDDEN.contains(&norm_lower.as_str()) {
+        return true;
+    }
+
+    const UNIX_TREE_FORBIDDEN: &[&str] = &[
+        "/system",
+        "/usr",
+        "/etc",
+        "/private/etc",
+        "/bin",
+        "/sbin",
+        "/lib",
+        "/lib64",
+        "/boot",
+        "/proc",
+        "/sys",
+        "/dev",
+    ];
+    if UNIX_TREE_FORBIDDEN
+        .iter()
+        .any(|prefix| matches_prefix_or_descendant(&norm_lower, prefix))
+    {
+        return true;
+    }
+
+    let bytes = norm_lower.as_bytes();
+    if bytes.len() >= 3 && bytes[0].is_ascii_alphabetic() && bytes[1] == b':' {
+        let after_drive = &norm_lower[2..];
+        if after_drive == "/users" {
+            return true;
+        }
+        const WIN_TREE_FORBIDDEN: &[&str] = &[
+            "/windows",
+            "/program files",
+            "/program files (x86)",
+            "/programdata",
+        ];
+        if WIN_TREE_FORBIDDEN
+            .iter()
+            .any(|prefix| matches_prefix_or_descendant(after_drive, prefix))
+        {
+            return true;
+        }
+    }
+
+    for win_env in [
+        "WINDIR",
+        "SystemRoot",
+        "ProgramFiles",
+        "ProgramFiles(x86)",
+        "ProgramW6432",
+        "ProgramData",
+    ] {
+        if let Some(val) = env::var_os(win_env)
+            && !val.is_empty()
+        {
+            let env_path = PathBuf::from(&val);
+            let env_resolved = fs::canonicalize(&env_path)
+                .map(|p| strip_display_path(&p))
+                .unwrap_or_else(|_| strip_display_path(&env_path));
+            let env_norm_lower = normalize_slash_trimmed(&env_resolved).to_ascii_lowercase();
+            if matches_prefix_or_descendant(&norm_lower, &env_norm_lower) {
+                return true;
+            }
+        }
+    }
+
+    if !protected_paths.is_empty() {
+        let probe = if norm == "/" {
+            "/_".to_owned()
+        } else {
+            format!("{}/_", norm.trim_end_matches('/'))
+        };
+        if find_denied_path_pattern(protected_paths, false, None, &norm).is_some()
+            || find_denied_path_pattern(protected_paths, false, None, &probe).is_some()
+        {
+            return true;
+        }
+    }
+
+    false
+}
+
 /// 绑定规范化工作区根目录与额外授权目录的路径边界校验器。
 #[derive(Debug, Clone)]
 pub struct WorkspacePathValidator {
@@ -98,14 +549,14 @@ impl WorkspacePathValidator {
     /// 校验单个原始路径字符串是否安全落于工作区边界内。
     #[must_use]
     pub fn validate(&self, raw_path: &str) -> PathCheckOutcome {
-        match classify_raw_path(raw_path) {
-            RawPathKind::Invalid(violation) => PathCheckOutcome::Violation(violation),
+        let resolved = match classify_raw_path(raw_path) {
+            RawPathKind::Invalid(violation) => return PathCheckOutcome::Violation(violation),
             RawPathKind::WindowsAbsolute(abs) => {
                 if cfg!(windows) {
-                    self.validate_absolute_path(raw_path, Path::new(abs))
+                    resolve_absolute_target(raw_path, Path::new(abs))
                 } else {
                     // 非 Windows 宿主禁止将 Windows 盘符绝对路径当作相对路径拼入工作区
-                    PathCheckOutcome::Violation(PathViolation::OutsideWorkspace {
+                    Err(PathViolation::OutsideWorkspace {
                         resolved: abs.to_owned(),
                     })
                 }
@@ -113,264 +564,30 @@ impl WorkspacePathValidator {
             RawPathKind::UnixAbsolute(abs) => {
                 if cfg!(windows) {
                     // Windows 上单 `/` 开头表示当前盘符根相对路径，依赖进程盘符上下文
-                    PathCheckOutcome::Violation(PathViolation::DriveRelativePath {
+                    Err(PathViolation::DriveRelativePath {
                         raw: raw_path.to_owned(),
                     })
                 } else {
-                    self.validate_absolute_path(raw_path, Path::new(abs))
+                    resolve_absolute_target(raw_path, Path::new(abs))
                 }
             }
-            RawPathKind::Relative(rel) => self.validate_from_base(
+            RawPathKind::Relative(rel) => resolve_from_base(
                 raw_path,
                 self.workspace_root.canonical.clone(),
                 Path::new(rel),
             ),
-        }
-    }
-
-    /// 校验绝对路径：已存在时直接 `canonicalize`；不存在时若含 `..` 走逐组件规范推进，
-    /// 否则回溯至最深已存在祖先节点做 `canonicalize` 并验证尾部片段无穿越分量。
-    fn validate_absolute_path(&self, raw_path: &str, target: &Path) -> PathCheckOutcome {
-        match fs::symlink_metadata(target) {
-            Ok(_) => match fs::canonicalize(target) {
-                Ok(canon) => self.finish_with_ancestor(&canon, &[], true, raw_path),
-                Err(_) => PathCheckOutcome::Violation(PathViolation::DanglingSymlink {
-                    raw: raw_path.to_owned(),
-                }),
-            },
-            Err(err) if err.kind() == ErrorKind::NotFound => {
-                let has_parent_dir = target
-                    .components()
-                    .any(|c| matches!(c, Component::ParentDir));
-                if has_parent_dir {
-                    self.validate_absolute_with_parent_dirs(raw_path, target)
-                } else {
-                    self.validate_nonexistent_by_ancestor_walk(raw_path, target)
-                }
-            }
-            Err(err) => PathCheckOutcome::Violation(PathViolation::Unresolvable {
-                raw: raw_path.to_owned(),
-                detail: err.to_string(),
-            }),
-        }
-    }
-
-    /// 对不含 `..` 的不存在绝对路径回溯查找最深已存在祖先（每步使用 `symlink_metadata` 以捕获悬空链接）。
-    fn validate_nonexistent_by_ancestor_walk(
-        &self,
-        raw_path: &str,
-        target: &Path,
-    ) -> PathCheckOutcome {
-        let mut components: Vec<Component<'_>> = target.components().collect();
-        let mut tail_rev: Vec<OsString> = Vec::new();
-
-        while let Some(last) = components.pop() {
-            match last {
-                Component::Normal(seg) => tail_rev.push(seg.to_os_string()),
-                Component::CurDir => continue,
-                Component::ParentDir | Component::RootDir | Component::Prefix(_) => {
-                    return PathCheckOutcome::Violation(
-                        PathViolation::TraversalInNonExistentTail {
-                            raw: raw_path.to_owned(),
-                        },
-                    );
-                }
-            }
-
-            let ancestor: PathBuf = components.iter().collect();
-            if ancestor.as_os_str().is_empty() {
-                break;
-            }
-            match fs::symlink_metadata(&ancestor) {
-                Ok(_) => match fs::canonicalize(&ancestor) {
-                    Ok(canon_ancestor) => {
-                        if !canon_ancestor.is_dir() {
-                            return PathCheckOutcome::Violation(PathViolation::Unresolvable {
-                                raw: raw_path.to_owned(),
-                                detail: format!(
-                                    "最深已存在祖先 `{}` 不是目录",
-                                    strip_display_path(&canon_ancestor).display()
-                                ),
-                            });
-                        }
-                        tail_rev.reverse();
-                        return self.finish_with_ancestor(
-                            &canon_ancestor,
-                            &tail_rev,
-                            false,
-                            raw_path,
-                        );
-                    }
-                    Err(_) => {
-                        return PathCheckOutcome::Violation(PathViolation::DanglingSymlink {
-                            raw: raw_path.to_owned(),
-                        });
-                    }
-                },
-                Err(err) if err.kind() == ErrorKind::NotFound => continue,
-                Err(err) => {
-                    return PathCheckOutcome::Violation(PathViolation::Unresolvable {
-                        raw: raw_path.to_owned(),
-                        detail: err.to_string(),
-                    });
-                }
-            }
-        }
-
-        PathCheckOutcome::Violation(PathViolation::OutsideWorkspace {
-            resolved: raw_path.to_owned(),
-        })
-    }
-
-    /// 对含 `..` 的不存在绝对路径从根前缀开始逐组件规范推进，防止软链接与 `..` 折叠顺序歧义。
-    fn validate_absolute_with_parent_dirs(
-        &self,
-        raw_path: &str,
-        target: &Path,
-    ) -> PathCheckOutcome {
-        let mut root_base = PathBuf::new();
-        let mut remaining = PathBuf::new();
-        let mut in_prefix = true;
-
-        for comp in target.components() {
-            match comp {
-                Component::Prefix(_) | Component::RootDir if in_prefix => {
-                    root_base.push(comp.as_os_str());
-                }
-                other => {
-                    in_prefix = false;
-                    remaining.push(other.as_os_str());
-                }
-            }
-        }
-
-        let canon_root = match fs::canonicalize(&root_base) {
-            Ok(p) => p,
-            Err(err) => {
-                return PathCheckOutcome::Violation(PathViolation::Unresolvable {
-                    raw: raw_path.to_owned(),
-                    detail: format!("无法规范化根路径 `{}`: {err}", root_base.display()),
-                });
-            }
         };
-
-        self.validate_from_base(raw_path, canon_root, &remaining)
+        match resolved {
+            Ok(target) => self.classify_resolved_target(target),
+            Err(violation) => PathCheckOutcome::Violation(violation),
+        }
     }
 
-    /// 从已规范化的真实基目录出发逐组件推进：
-    /// - 已存在分量每步 `symlink_metadata` + `canonicalize`（立刻展开软链接并捕获悬空链接）；
-    /// - 进入未存在尾部后仅允许纯 `Normal` 分量，严禁 `..`、根路径或盘符前缀。
-    fn validate_from_base(
-        &self,
-        raw_path: &str,
-        mut cur: PathBuf,
-        rel_path: &Path,
-    ) -> PathCheckOutcome {
-        let mut tail: Vec<OsString> = Vec::new();
-        let mut entered_nonexistent = false;
-
-        for comp in rel_path.components() {
-            match comp {
-                Component::CurDir => {}
-                Component::Prefix(_) | Component::RootDir => {
-                    return PathCheckOutcome::Violation(
-                        PathViolation::TraversalInNonExistentTail {
-                            raw: raw_path.to_owned(),
-                        },
-                    );
-                }
-                Component::ParentDir => {
-                    if entered_nonexistent {
-                        return PathCheckOutcome::Violation(
-                            PathViolation::TraversalInNonExistentTail {
-                                raw: raw_path.to_owned(),
-                            },
-                        );
-                    }
-                    // `cur` 已是经 `fs::canonicalize` 展开软链接后的规范绝对路径；
-                    // 直接取 `cur.parent()` 避免在 Windows 逐字路径 `\\?\...` 末尾拼接 `..` 导致 API 失败。
-                    if let Some(parent) = cur.parent() {
-                        match fs::canonicalize(parent) {
-                            Ok(canon) => cur = canon,
-                            Err(err) => {
-                                return PathCheckOutcome::Violation(PathViolation::Unresolvable {
-                                    raw: raw_path.to_owned(),
-                                    detail: err.to_string(),
-                                });
-                            }
-                        }
-                    }
-                }
-                Component::Normal(seg) => {
-                    if entered_nonexistent {
-                        tail.push(seg.to_os_string());
-                        continue;
-                    }
-                    let next = cur.join(seg);
-                    match fs::symlink_metadata(&next) {
-                        Ok(_) => match fs::canonicalize(&next) {
-                            Ok(canon) => cur = canon,
-                            Err(_) => {
-                                return PathCheckOutcome::Violation(
-                                    PathViolation::DanglingSymlink {
-                                        raw: raw_path.to_owned(),
-                                    },
-                                );
-                            }
-                        },
-                        Err(err) if err.kind() == ErrorKind::NotFound => {
-                            if !cur.is_dir() {
-                                return PathCheckOutcome::Violation(PathViolation::Unresolvable {
-                                    raw: raw_path.to_owned(),
-                                    detail: format!(
-                                        "已存在祖先 `{}` 不是目录",
-                                        strip_display_path(&cur).display()
-                                    ),
-                                });
-                            }
-                            entered_nonexistent = true;
-                            tail.push(seg.to_os_string());
-                        }
-                        Err(err) => {
-                            return PathCheckOutcome::Violation(PathViolation::Unresolvable {
-                                raw: raw_path.to_owned(),
-                                detail: err.to_string(),
-                            });
-                        }
-                    }
-                }
-            }
-        }
-
-        self.finish_with_ancestor(&cur, &tail, !entered_nonexistent, raw_path)
-    }
-
-    fn finish_with_ancestor(
-        &self,
-        canonical_ancestor: &Path,
-        tail: &[OsString],
-        exists: bool,
-        raw_path: &str,
-    ) -> PathCheckOutcome {
-        let ancestor_key = match NormalizedPathKey::from_canonical_path(canonical_ancestor) {
-            Ok(key) => key,
-            Err(detail) => {
-                return PathCheckOutcome::Violation(PathViolation::Unresolvable {
-                    raw: raw_path.to_owned(),
-                    detail,
-                });
-            }
-        };
-
-        let mut resolved_display = strip_display_path(canonical_ancestor);
-        for seg in tail {
-            resolved_display.push(seg);
-        }
-
+    fn classify_resolved_target(&self, target: ResolvedTargetPath) -> PathCheckOutcome {
         let roots = std::iter::once(&self.workspace_root).chain(self.extra_allowed_roots.iter());
         for root in roots {
-            if let Some(mut rel_prefix) = root.match_key.relative_subpath(&ancestor_key) {
-                for seg in tail {
+            if let Some(mut rel_prefix) = root.match_key.relative_subpath(&target.ancestor_key) {
+                for seg in &target.tail {
                     let seg_str = seg.to_string_lossy();
                     if !rel_prefix.is_empty() {
                         rel_prefix.push('/');
@@ -378,15 +595,15 @@ impl WorkspacePathValidator {
                     rel_prefix.push_str(&seg_str);
                 }
                 return PathCheckOutcome::InsideWorkspace {
-                    resolved_path: resolved_display,
+                    resolved_path: target.resolved_display,
                     relative_path: rel_prefix,
-                    exists,
+                    exists: target.exists,
                 };
             }
         }
 
         PathCheckOutcome::Violation(PathViolation::OutsideWorkspace {
-            resolved: resolved_display.to_string_lossy().into_owned(),
+            resolved: target.resolved_display.to_string_lossy().into_owned(),
         })
     }
 }

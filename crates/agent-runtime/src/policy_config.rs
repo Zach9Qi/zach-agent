@@ -1,245 +1,562 @@
-//! 持久化安全策略配置管理与防绕过校验（`policy.json`，契约见 ADR-0013 第 3 节）。
+//! 持久化安全策略配置管理（`policy.json`，契约见 ADR-0028 第 5、6 节）。
 //!
 //! 安全不变量：
-//! - 高危命令内置拒绝基线恒强制为 `true`，不接受通过配置或 IPC 关闭；
-//! - 自定义 `Allow` 规则强制绑定 7 个受控内置工具之一且禁 `outside_workspace`，堵住跨工具审批绕过；
-//! - 含 `commandPattern` 的规则强制绑定 `exec`；
-//! - 可选匹配条件在 `Some(s)` 时禁止纯空白、`\0` 与控制字符，其中 `toolName` 禁任何空白而 `pathPattern`/`commandPattern` 允许内部普通空格 `' '`。
+//! - 顶层仅保留 `{ defaultMode, protectedPaths, workspaceTrust }`；
+//! - 全部高危命令 7 类基线与路径越界/软链/受保护路径底线由策略引擎硬编码强制执行，不可经配置关闭；
+//! - `workspaceTrust` 仅能经 `resolve_approval` 增量写入、经 `revoke_workspace_trust` 单向收缩，严禁经 `save_security_policy` 构造或改写；
+//! - 落盘与内存校验同步复检命令前缀白名单、危险参数禁区及禁止记忆目录（盘符根/系统根/家目录/`protectedPaths`）。
 
-use std::collections::HashSet;
+use std::collections::{BTreeMap, HashSet};
 use std::fs;
 use std::path::Path;
 
+use agent_core::{ApprovalMode, PathAccessKind, RememberPayload, ShellKind};
+use command_guard::{ShellSyntax, extract_safe_command_prefix};
 use serde::{Deserialize, Serialize};
-use tool_fs::{TOOL_EDIT, TOOL_FIND, TOOL_GREP, TOOL_READ, TOOL_WRITE};
-use tool_terminal::{TOOL_EXEC, TOOL_TERMINALS};
-
-use crate::approval::DEFAULT_DENIED_PATH_PATTERNS;
-use crate::config_store::{POLICY_CONFIG_FILENAME, write_json_atomic};
-use crate::dto::{
-    BuiltinToolDefaultsDto, CustomPolicyRuleDto, IpcError, PolicyEffectKindDto, SecurityPolicyDto,
-    WorkspaceBoundaryDto,
+use workspace_sandbox::{
+    is_forbidden_remember_directory, strip_display_path, workspace_roots_equivalent,
 };
 
-/// 允许出现在自定义 `Allow` 规则中的受控内置工具清单。
-pub const CONTROLLED_BUILTIN_TOOLS: [&str; 7] = [
-    TOOL_READ,
-    TOOL_WRITE,
-    TOOL_EDIT,
-    TOOL_GREP,
-    TOOL_FIND,
-    TOOL_EXEC,
-    TOOL_TERMINALS,
+use crate::config_store::{POLICY_CONFIG_FILENAME, write_json_atomic};
+use crate::dto::{
+    CommandPrefixRuleDto, IpcError, RevokeTrustTargetDto, SecurityPolicyDto, WorkspaceExtraDirDto,
+    WorkspaceTrustEntryDto,
+};
+
+/// ADR-0012 / ADR-0028 冻结的默认敏感文件保护路径基线。
+pub const DEFAULT_PROTECTED_PATHS: [&str; 9] = [
+    "**/.env",
+    "**/.env.*",
+    "**/secrets/**",
+    "secrets/**",
+    "**/*.pem",
+    "**/*.key",
+    "**/*.p12",
+    "**/*.pfx",
+    "**/.git/credentials",
 ];
 
-const MAX_RULE_ID_BYTES: usize = 64;
-const MAX_RULE_REASON_CHARS: usize = 200;
+fn default_protected_paths() -> Vec<String> {
+    DEFAULT_PROTECTED_PATHS
+        .iter()
+        .map(|p| (*p).to_owned())
+        .collect()
+}
 
 /// 落盘至 `policy.json` 的持久化安全策略配置。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct PersistentPolicyConfig {
-    pub builtin_defaults: BuiltinToolDefaultsDto,
     #[serde(default)]
-    pub custom_rules: Vec<CustomPolicyRuleDto>,
+    pub default_mode: ApprovalMode,
+    #[serde(default = "default_protected_paths")]
+    pub protected_paths: Vec<String>,
     #[serde(default)]
-    pub denied_path_patterns: Vec<String>,
+    pub workspace_trust: BTreeMap<String, WorkspaceTrustEntryDto>,
 }
 
 impl Default for PersistentPolicyConfig {
     fn default() -> Self {
         Self {
-            builtin_defaults: BuiltinToolDefaultsDto::default(),
-            custom_rules: Vec::new(),
-            denied_path_patterns: DEFAULT_DENIED_PATH_PATTERNS
-                .iter()
-                .map(|p| (*p).to_owned())
-                .collect(),
+            default_mode: ApprovalMode::AutoEdit,
+            protected_paths: default_protected_paths(),
+            workspace_trust: BTreeMap::new(),
         }
     }
 }
 
 impl PersistentPolicyConfig {
-    /// 转换为下发前端的 `SecurityPolicyDto`（附带只读默认禁用路径基线与恒为 `true` 的高危基线状态）。
+    /// 转换为下发前端的 `SecurityPolicyDto`。
     #[must_use]
     pub fn to_dto(&self) -> SecurityPolicyDto {
         SecurityPolicyDto {
-            builtin_defaults: self.builtin_defaults,
-            custom_rules: self.custom_rules.clone(),
-            denied_path_patterns: self.denied_path_patterns.clone(),
-            default_denied_path_patterns: DEFAULT_DENIED_PATH_PATTERNS
-                .iter()
-                .map(|p| (*p).to_owned())
-                .collect(),
-            enable_high_risk_command_baseline: true,
+            default_mode: self.default_mode,
+            protected_paths: self.protected_paths.clone(),
+            default_protected_paths: default_protected_paths(),
+            workspace_trust: self.workspace_trust.clone(),
         }
     }
+
+    /// 按工作区规范路径查询对应工作区持久信任清单（支持 Windows 大小写与 `\\?\` 归并匹配）。
+    #[must_use]
+    pub fn find_workspace_trust(&self, workspace_root: &str) -> Option<&WorkspaceTrustEntryDto> {
+        let Ok(query_key) = normalize_trust_path_key(workspace_root) else {
+            return None;
+        };
+        if let Some(exact) = self.workspace_trust.get(&query_key) {
+            return Some(exact);
+        }
+        self.workspace_trust
+            .iter()
+            .find(|(key, _)| trust_paths_equivalent(key, &query_key))
+            .map(|(_, entry)| entry)
+    }
+
+    /// 在 `policy_write_lock` 保护下增量追加单条“记住授权”载荷，并返回精确回滚增量凭据。
+    pub fn apply_remember_payload(
+        &mut self,
+        canonical_workspace_root: &str,
+        payload: &RememberPayload,
+    ) -> Result<WorkspaceTrustDelta, IpcError> {
+        let ws_key =
+            find_or_canonical_workspace_key(&self.workspace_trust, canonical_workspace_root)?;
+        let delta = match payload {
+            RememberPayload::CommandPrefix { shell, prefix } => {
+                let rule = validate_command_prefix_rule(*shell, prefix)?;
+                let entry = self.workspace_trust.entry(ws_key.clone()).or_default();
+                if entry.command_prefixes.contains(&rule) {
+                    WorkspaceTrustDelta::Noop
+                } else {
+                    entry.command_prefixes.push(rule.clone());
+                    WorkspaceTrustDelta::InsertedCommandPrefix {
+                        workspace_key: ws_key,
+                        rule,
+                    }
+                }
+            }
+            RememberPayload::ExternalDirectory {
+                canonical_dir,
+                access,
+            } => {
+                let raw_dir = canonical_dir.to_string_lossy();
+                let validated = validate_extra_dir_entry(&raw_dir, *access, &self.protected_paths)?;
+                let entry = self.workspace_trust.entry(ws_key.clone()).or_default();
+                if let Some(existing) = entry.extra_dirs.iter_mut().find(|item| {
+                    trust_paths_equivalent(&item.canonical_dir, &validated.canonical_dir)
+                }) {
+                    if existing.access == PathAccessKind::Read
+                        && validated.access == PathAccessKind::Write
+                    {
+                        let key_dir = existing.canonical_dir.clone();
+                        existing.access = PathAccessKind::Write;
+                        WorkspaceTrustDelta::UpgradedExtraDirToWrite {
+                            workspace_key: ws_key,
+                            canonical_dir: key_dir,
+                        }
+                    } else {
+                        WorkspaceTrustDelta::Noop
+                    }
+                } else {
+                    let dir_key = validated.canonical_dir.clone();
+                    entry.extra_dirs.push(validated);
+                    WorkspaceTrustDelta::InsertedExtraDir {
+                        workspace_key: ws_key,
+                        canonical_dir: dir_key,
+                    }
+                }
+            }
+            RememberPayload::Tool { tool_name } => {
+                let normalized_tool = validate_tool_name(tool_name)?;
+                let entry = self.workspace_trust.entry(ws_key.clone()).or_default();
+                if entry.allowed_tools.contains(&normalized_tool) {
+                    WorkspaceTrustDelta::Noop
+                } else {
+                    entry.allowed_tools.push(normalized_tool.clone());
+                    WorkspaceTrustDelta::InsertedAllowedTool {
+                        workspace_key: ws_key,
+                        tool_name: normalized_tool,
+                    }
+                }
+            }
+        };
+        Ok(delta)
+    }
+
+    /// 精确回滚单次 [`Self::apply_remember_payload`] 所做的增量修改（绝不误删此前已存在或并发新增的条目）。
+    pub fn rollback_remember_delta(&mut self, delta: WorkspaceTrustDelta) {
+        match delta {
+            WorkspaceTrustDelta::Noop => {}
+            WorkspaceTrustDelta::InsertedCommandPrefix {
+                workspace_key,
+                rule,
+            } => {
+                if let Some(key) = matching_workspace_key(&self.workspace_trust, &workspace_key)
+                    && let Some(entry) = self.workspace_trust.get_mut(&key)
+                {
+                    entry.command_prefixes.retain(|item| item != &rule);
+                    prune_if_empty(&mut self.workspace_trust, &key);
+                }
+            }
+            WorkspaceTrustDelta::InsertedExtraDir {
+                workspace_key,
+                canonical_dir,
+            } => {
+                if let Some(key) = matching_workspace_key(&self.workspace_trust, &workspace_key)
+                    && let Some(entry) = self.workspace_trust.get_mut(&key)
+                {
+                    entry.extra_dirs.retain(|item| {
+                        !trust_paths_equivalent(&item.canonical_dir, &canonical_dir)
+                    });
+                    prune_if_empty(&mut self.workspace_trust, &key);
+                }
+            }
+            WorkspaceTrustDelta::UpgradedExtraDirToWrite {
+                workspace_key,
+                canonical_dir,
+            } => {
+                if let Some(key) = matching_workspace_key(&self.workspace_trust, &workspace_key)
+                    && let Some(entry) = self.workspace_trust.get_mut(&key)
+                    && let Some(item) = entry
+                        .extra_dirs
+                        .iter_mut()
+                        .find(|item| trust_paths_equivalent(&item.canonical_dir, &canonical_dir))
+                {
+                    item.access = PathAccessKind::Read;
+                }
+            }
+            WorkspaceTrustDelta::InsertedAllowedTool {
+                workspace_key,
+                tool_name,
+            } => {
+                if let Some(key) = matching_workspace_key(&self.workspace_trust, &workspace_key)
+                    && let Some(entry) = self.workspace_trust.get_mut(&key)
+                {
+                    entry.allowed_tools.retain(|item| item != &tool_name);
+                    prune_if_empty(&mut self.workspace_trust, &key);
+                }
+            }
+        }
+    }
+
+    /// 按工作区路径键单向收缩或清空已保存的持久信任，返回是否实际发生变更。
+    pub fn revoke_workspace_trust(
+        &mut self,
+        workspace_key: &str,
+        target: &RevokeTrustTargetDto,
+    ) -> Result<bool, IpcError> {
+        let normalized_ws = normalize_trust_path_key(workspace_key)?;
+        match target {
+            RevokeTrustTargetDto::All => {}
+            RevokeTrustTargetDto::CommandPrefix { prefix, .. } => {
+                validate_raw_prefix_tokens(prefix)?;
+            }
+            RevokeTrustTargetDto::ExtraDir { canonical_dir } => {
+                let _ = normalize_trust_path_key(canonical_dir)?;
+            }
+            RevokeTrustTargetDto::Tool { tool_name } => {
+                let _ = validate_tool_name(tool_name)?;
+            }
+        }
+
+        let matched_keys: Vec<String> = self
+            .workspace_trust
+            .keys()
+            .filter(|k| trust_paths_equivalent(k, &normalized_ws))
+            .cloned()
+            .collect();
+        if matched_keys.is_empty() {
+            return Ok(false);
+        }
+
+        let mut changed = false;
+        for key in matched_keys {
+            match target {
+                RevokeTrustTargetDto::All => {
+                    if self.workspace_trust.remove(&key).is_some() {
+                        changed = true;
+                    }
+                }
+                RevokeTrustTargetDto::CommandPrefix { shell, prefix } => {
+                    if let Some(entry) = self.workspace_trust.get_mut(&key) {
+                        let before = entry.command_prefixes.len();
+                        entry
+                            .command_prefixes
+                            .retain(|rule| !(rule.shell == *shell && &rule.prefix == prefix));
+                        if entry.command_prefixes.len() != before {
+                            changed = true;
+                        }
+                        prune_if_empty(&mut self.workspace_trust, &key);
+                    }
+                }
+                RevokeTrustTargetDto::ExtraDir { canonical_dir } => {
+                    let norm_dir = normalize_trust_path_key(canonical_dir)?;
+                    if let Some(entry) = self.workspace_trust.get_mut(&key) {
+                        let before = entry.extra_dirs.len();
+                        entry
+                            .extra_dirs
+                            .retain(|dir| !trust_paths_equivalent(&dir.canonical_dir, &norm_dir));
+                        if entry.extra_dirs.len() != before {
+                            changed = true;
+                        }
+                        prune_if_empty(&mut self.workspace_trust, &key);
+                    }
+                }
+                RevokeTrustTargetDto::Tool { tool_name } => {
+                    let norm_tool = validate_tool_name(tool_name)?;
+                    if let Some(entry) = self.workspace_trust.get_mut(&key) {
+                        let before = entry.allowed_tools.len();
+                        entry.allowed_tools.retain(|name| name != &norm_tool);
+                        if entry.allowed_tools.len() != before {
+                            changed = true;
+                        }
+                        prune_if_empty(&mut self.workspace_trust, &key);
+                    }
+                }
+            }
+        }
+        Ok(changed)
+    }
 }
 
-fn validate_rule_id(raw: &str) -> Result<String, IpcError> {
-    if raw.is_empty() || raw.len() > MAX_RULE_ID_BYTES {
-        return Err(IpcError::invalid_input(format!(
-            "策略规则 ID 长度须在 1 到 {MAX_RULE_ID_BYTES} 字节之间"
-        )));
-    }
-    if !raw
-        .bytes()
-        .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b':' | b'-'))
-    {
-        return Err(IpcError::invalid_input(
-            "策略规则 ID 仅允许使用 ASCII 字母、数字、下划线、冒号与连字符",
-        ));
-    }
-    let lower = raw.to_ascii_lowercase();
-    if lower.starts_with("default-") || lower.starts_with("baseline-") {
-        return Err(IpcError::invalid_input(
-            "策略规则 ID 不能使用宿主保留前缀 `default-` 或 `baseline-`",
-        ));
-    }
-    Ok(raw.to_owned())
+/// 单次工作区信任写入的精确回滚凭据。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum WorkspaceTrustDelta {
+    Noop,
+    InsertedCommandPrefix {
+        workspace_key: String,
+        rule: CommandPrefixRuleDto,
+    },
+    InsertedExtraDir {
+        workspace_key: String,
+        canonical_dir: String,
+    },
+    UpgradedExtraDirToWrite {
+        workspace_key: String,
+        canonical_dir: String,
+    },
+    InsertedAllowedTool {
+        workspace_key: String,
+        tool_name: String,
+    },
 }
 
-fn validate_rule_reason(raw: &str) -> Result<String, IpcError> {
+const fn shell_kind_to_syntax(kind: ShellKind) -> ShellSyntax {
+    if kind.is_powershell() {
+        ShellSyntax::PowerShell
+    } else {
+        ShellSyntax::Posix
+    }
+}
+
+fn is_windows_drive_path(path: &str) -> bool {
+    let bytes = path.as_bytes();
+    bytes.len() >= 3
+        && bytes[0].is_ascii_alphabetic()
+        && bytes[1] == b':'
+        && matches!(bytes[2], b'/' | b'\\')
+}
+
+fn is_lexical_absolute_path(path: &str) -> bool {
+    if path.starts_with('/') {
+        return !path.starts_with("//");
+    }
+    is_windows_drive_path(path)
+}
+
+/// 剥离冗余前缀/尾部斜杠，规范化 `workspaceTrust` 工作区键或外部目录键。
+pub fn normalize_trust_path_key(raw: &str) -> Result<String, IpcError> {
     if raw.contains('\0') || raw.chars().any(char::is_control) {
-        return Err(IpcError::invalid_input("策略规则说明不能包含控制字符"));
+        return Err(IpcError::invalid_input("路径不能包含控制字符或空字节"));
     }
     let trimmed = raw.trim();
     if trimmed.is_empty() {
-        return Err(IpcError::invalid_input("策略规则说明不能为空"));
+        return Err(IpcError::invalid_input("路径不能为空白"));
     }
-    if trimmed.chars().count() > MAX_RULE_REASON_CHARS {
+    let unprefixed = trimmed
+        .strip_prefix(r"\\?\")
+        .filter(|rest| !rest.to_ascii_uppercase().starts_with("UNC\\"))
+        .unwrap_or(trimmed);
+    let stripped = strip_display_path(Path::new(unprefixed));
+    let mut normalized = stripped.to_string_lossy().into_owned();
+    while normalized.len() > 1 && (normalized.ends_with('/') || normalized.ends_with('\\')) {
+        if normalized.len() == 3 && normalized.as_bytes()[1] == b':' {
+            break;
+        }
+        normalized.pop();
+    }
+    if !is_lexical_absolute_path(&normalized) {
         return Err(IpcError::invalid_input(format!(
-            "策略规则说明不能超过 {MAX_RULE_REASON_CHARS} 个字符"
+            "工作区信任路径必须为绝对路径：`{raw}`"
         )));
+    }
+    Ok(normalized)
+}
+
+fn canonical_compare_key(raw: &str) -> String {
+    let stripped = raw
+        .trim()
+        .strip_prefix(r"\\?\")
+        .filter(|rest| !rest.to_ascii_uppercase().starts_with("UNC\\"))
+        .unwrap_or(raw.trim());
+    let mut slashed = stripped.replace('\\', "/");
+    while slashed.len() > 1 && slashed.ends_with('/') {
+        if slashed.len() == 3 && slashed.as_bytes()[1] == b':' {
+            break;
+        }
+        slashed.pop();
+    }
+    if is_windows_drive_path(&slashed) {
+        slashed.to_ascii_lowercase()
+    } else {
+        slashed
+    }
+}
+
+/// 按跨平台语义比较两条工作区键或外目录键是否指向同一目录（Windows 下按盘符大小写无关与斜杠归一化归并）。
+#[must_use]
+pub fn trust_paths_equivalent(lhs: &str, rhs: &str) -> bool {
+    if is_windows_drive_path(lhs.trim_start_matches(r"\\?\"))
+        || is_windows_drive_path(rhs.trim_start_matches(r"\\?\"))
+    {
+        return canonical_compare_key(lhs) == canonical_compare_key(rhs);
+    }
+    workspace_roots_equivalent(Path::new(lhs), Path::new(rhs))
+}
+
+fn matching_workspace_key(
+    map: &BTreeMap<String, WorkspaceTrustEntryDto>,
+    query: &str,
+) -> Option<String> {
+    map.keys()
+        .find(|existing| trust_paths_equivalent(existing, query))
+        .cloned()
+}
+
+fn find_or_canonical_workspace_key(
+    map: &BTreeMap<String, WorkspaceTrustEntryDto>,
+    raw: &str,
+) -> Result<String, IpcError> {
+    let normalized = normalize_trust_path_key(raw)?;
+    Ok(matching_workspace_key(map, &normalized).unwrap_or(normalized))
+}
+
+fn prune_if_empty(map: &mut BTreeMap<String, WorkspaceTrustEntryDto>, key: &str) {
+    if map.get(key).is_some_and(WorkspaceTrustEntryDto::is_empty) {
+        map.remove(key);
+    }
+}
+
+fn validate_tool_name(raw: &str) -> Result<String, IpcError> {
+    if raw.contains('\0') || raw.chars().any(char::is_control) {
+        return Err(IpcError::invalid_input("工具名不能包含控制字符或空字节"));
+    }
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Err(IpcError::invalid_input("工具名不能为空白"));
+    }
+    if trimmed.chars().any(char::is_whitespace) {
+        return Err(IpcError::invalid_input("工具名不能包含空白字符"));
     }
     Ok(trimmed.to_owned())
 }
 
-fn validate_optional_tool_name(raw: Option<&str>) -> Result<Option<String>, IpcError> {
-    let Some(value) = raw else {
-        return Ok(None);
-    };
-    if value.contains('\0') || value.chars().any(char::is_control) {
-        return Err(IpcError::invalid_input("规则 toolName 不能包含控制字符"));
-    }
-    let trimmed = value.trim();
-    if trimmed.is_empty() {
-        return Err(IpcError::invalid_input("规则 toolName 不能为空白"));
-    }
-    if trimmed.chars().any(char::is_whitespace) {
-        return Err(IpcError::invalid_input("规则 toolName 不能包含空白字符"));
-    }
-    Ok(Some(trimmed.to_owned()))
-}
-
-fn validate_optional_pattern(
-    field_name: &str,
-    raw: Option<&str>,
-) -> Result<Option<String>, IpcError> {
-    let Some(value) = raw else {
-        return Ok(None);
-    };
-    if value.contains('\0') || value.chars().any(char::is_control) {
-        return Err(IpcError::invalid_input(format!(
-            "规则 {field_name} 不能包含控制字符或空字节"
-        )));
-    }
-    let trimmed = value.trim();
-    if trimmed.is_empty() {
-        return Err(IpcError::invalid_input(format!(
-            "规则 {field_name} 不能为空白"
-        )));
-    }
-    if trimmed.chars().any(|ch| ch.is_whitespace() && ch != ' ') {
-        return Err(IpcError::invalid_input(format!(
-            "规则 {field_name} 仅允许包含普通空格字符"
-        )));
-    }
-    Ok(Some(trimmed.to_owned()))
-}
-
-/// 校验并归一化单条自定义规则（ADR-0013 第 3 节全部 5 条安全边界）。
-pub fn validate_custom_policy_rule(
-    rule: &CustomPolicyRuleDto,
-) -> Result<CustomPolicyRuleDto, IpcError> {
-    let id = validate_rule_id(&rule.id)?;
-    let reason = validate_rule_reason(&rule.reason)?;
-
-    match (rule.effect, rule.risk_level) {
-        (PolicyEffectKindDto::Ask, None) => {
-            return Err(IpcError::invalid_input(
-                "Ask 策略规则必须指定 riskLevel（low / medium / high）",
-            ));
-        }
-        (PolicyEffectKindDto::Allow | PolicyEffectKindDto::Deny, Some(_)) => {
-            return Err(IpcError::invalid_input(
-                "Allow 与 Deny 策略规则不能传入 riskLevel",
-            ));
-        }
-        _ => {}
-    }
-
-    let tool_name = validate_optional_tool_name(rule.tool_name.as_deref())?;
-    let path_pattern = validate_optional_pattern("pathPattern", rule.path_pattern.as_deref())?;
-    let command_pattern =
-        validate_optional_pattern("commandPattern", rule.command_pattern.as_deref())?;
-
-    if tool_name.is_none() && path_pattern.is_none() && command_pattern.is_none() {
+fn validate_raw_prefix_tokens(tokens: &[String]) -> Result<(), IpcError> {
+    if tokens.is_empty() || tokens.len() > 2 {
         return Err(IpcError::invalid_input(
-            "自定义规则至少须填写 toolName、pathPattern 或 commandPattern 中的一项",
+            "命令前缀必须包含 1 到 2 个非空词元",
         ));
     }
-
-    if command_pattern.is_some() && tool_name.as_deref() != Some(TOOL_EXEC) {
-        return Err(IpcError::invalid_input(
-            "包含 commandPattern 的规则必须将 toolName 精确指定为 exec",
-        ));
-    }
-
-    if rule.effect == PolicyEffectKindDto::Allow {
-        let Some(ref tool) = tool_name else {
-            return Err(IpcError::invalid_input(
-                "Allow 规则必须精确指定单个受控内置工具名，禁止省略或通配",
-            ));
-        };
-        if !CONTROLLED_BUILTIN_TOOLS.contains(&tool.as_str()) {
-            return Err(IpcError::invalid_input(format!(
-                "Allow 规则仅允许指定受控内置工具之一（{}），收到 `{tool}`",
-                CONTROLLED_BUILTIN_TOOLS.join(", ")
-            )));
+    for token in tokens {
+        if token.contains('\0') || token.chars().any(char::is_control) {
+            return Err(IpcError::invalid_input("命令前缀词元不能包含控制字符"));
         }
-        if rule.workspace_boundary == WorkspaceBoundaryDto::OutsideWorkspace {
+        if token.is_empty() || token.chars().any(char::is_whitespace) {
             return Err(IpcError::invalid_input(
-                "Allow 规则禁止将 workspaceBoundary 设为 outside_workspace",
+                "命令前缀词元不能为空或包含空白字符",
             ));
         }
     }
+    Ok(())
+}
 
-    Ok(CustomPolicyRuleDto {
-        id,
-        effect: rule.effect,
-        risk_level: rule.risk_level,
-        tool_name,
-        workspace_boundary: rule.workspace_boundary,
-        path_pattern,
-        command_pattern,
-        reason,
+fn validate_command_prefix_rule(
+    shell: ShellKind,
+    raw_prefix: &[String],
+) -> Result<CommandPrefixRuleDto, IpcError> {
+    validate_raw_prefix_tokens(raw_prefix)?;
+    let synthetic = raw_prefix.join(" ");
+    let syntax = shell_kind_to_syntax(shell);
+    let Some(canonical) = extract_safe_command_prefix(&synthetic, syntax) else {
+        return Err(IpcError::invalid_input(format!(
+            "命令前缀 `{synthetic}` 命中禁用命令、高危参数或语法安全限制，禁止写入信任列表"
+        )));
+    };
+    if canonical.len() != raw_prefix.len() {
+        return Err(IpcError::invalid_input(format!(
+            "命令前缀 `{synthetic}` 与受控前缀分段数不匹配"
+        )));
+    }
+    if canonical[0] != raw_prefix[0].to_ascii_lowercase()
+        || (canonical.len() == 2 && canonical[1] != raw_prefix[1])
+    {
+        return Err(IpcError::invalid_input(format!(
+            "命令前缀 `{synthetic}` 包含非规范词元，禁止写入信任列表"
+        )));
+    }
+    Ok(CommandPrefixRuleDto {
+        shell,
+        prefix: canonical,
     })
 }
 
-/// 校验并归一化禁用路径模式列表（禁空串/控制字符/`\0`，保序去重）。
-pub fn validate_denied_path_patterns(raw: &[String]) -> Result<Vec<String>, IpcError> {
+fn validate_extra_dir_entry(
+    raw_dir: &str,
+    access: PathAccessKind,
+    protected_paths: &[String],
+) -> Result<WorkspaceExtraDirDto, IpcError> {
+    let normalized = normalize_trust_path_key(raw_dir)?;
+    if is_forbidden_remember_directory(Path::new(&normalized), protected_paths) {
+        return Err(IpcError::invalid_input(format!(
+            "禁止将根目录、系统目录、用户家目录或受保护路径 `{normalized}` 加入工作区额外目录信任"
+        )));
+    }
+    Ok(WorkspaceExtraDirDto {
+        canonical_dir: normalized,
+        access,
+    })
+}
+
+fn merge_extra_dir(out: &mut Vec<WorkspaceExtraDirDto>, incoming: WorkspaceExtraDirDto) {
+    if let Some(existing) = out
+        .iter_mut()
+        .find(|item| trust_paths_equivalent(&item.canonical_dir, &incoming.canonical_dir))
+    {
+        // 只读授权可升级为读写，读写授权绝不降级。
+        if existing.access == PathAccessKind::Read && incoming.access == PathAccessKind::Write {
+            existing.access = PathAccessKind::Write;
+        }
+        return;
+    }
+    out.push(incoming);
+}
+
+fn validate_and_merge_workspace_entry(
+    target: &mut WorkspaceTrustEntryDto,
+    incoming: &WorkspaceTrustEntryDto,
+    protected_paths: &[String],
+) -> Result<(), IpcError> {
+    for cmd in &incoming.command_prefixes {
+        let validated = validate_command_prefix_rule(cmd.shell, &cmd.prefix)?;
+        if !target.command_prefixes.contains(&validated) {
+            target.command_prefixes.push(validated);
+        }
+    }
+    for dir in &incoming.extra_dirs {
+        let validated = validate_extra_dir_entry(&dir.canonical_dir, dir.access, protected_paths)?;
+        merge_extra_dir(&mut target.extra_dirs, validated);
+    }
+    for tool in &incoming.allowed_tools {
+        let validated = validate_tool_name(tool)?;
+        if !target.allowed_tools.contains(&validated) {
+            target.allowed_tools.push(validated);
+        }
+    }
+    Ok(())
+}
+
+/// 校验并归一化受保护路径模式列表（禁空串/控制字符/`\0`，保序去重）。
+pub fn validate_protected_paths(raw: &[String]) -> Result<Vec<String>, IpcError> {
     let mut out = Vec::with_capacity(raw.len());
     let mut seen = HashSet::with_capacity(raw.len());
     for item in raw {
         if item.contains('\0') || item.chars().any(char::is_control) {
             return Err(IpcError::invalid_input(
-                "禁用路径模式不能包含控制字符或空字节",
+                "敏感文件保护路径模式不能包含控制字符或空字节",
             ));
         }
         let trimmed = item.trim();
         if trimmed.is_empty() {
-            return Err(IpcError::invalid_input("禁用路径模式不能为空白"));
+            return Err(IpcError::invalid_input("敏感文件保护路径模式不能为空白"));
         }
         if seen.insert(trimmed.to_owned()) {
             out.push(trimmed.to_owned());
@@ -248,27 +565,24 @@ pub fn validate_denied_path_patterns(raw: &[String]) -> Result<Vec<String>, IpcE
     Ok(out)
 }
 
-/// 校验并归一化完整 `PersistentPolicyConfig`。
+/// 校验并归一化完整 `PersistentPolicyConfig`（含工作区等价键归并、外目录去重与安全前缀二次核验）。
 pub fn validate_persistent_policy_config(
     config: &PersistentPolicyConfig,
 ) -> Result<PersistentPolicyConfig, IpcError> {
-    let mut custom_rules = Vec::with_capacity(config.custom_rules.len());
-    let mut seen_ids = HashSet::with_capacity(config.custom_rules.len());
-    for raw_rule in &config.custom_rules {
-        let validated = validate_custom_policy_rule(raw_rule)?;
-        if !seen_ids.insert(validated.id.clone()) {
-            return Err(IpcError::invalid_input(format!(
-                "策略规则 ID `{}` 重复",
-                validated.id
-            )));
-        }
-        custom_rules.push(validated);
+    let protected_paths = validate_protected_paths(&config.protected_paths)?;
+    let mut merged: BTreeMap<String, WorkspaceTrustEntryDto> = BTreeMap::new();
+
+    for (raw_key, incoming_entry) in &config.workspace_trust {
+        let key = find_or_canonical_workspace_key(&merged, raw_key)?;
+        let target_entry = merged.entry(key.clone()).or_default();
+        validate_and_merge_workspace_entry(target_entry, incoming_entry, &protected_paths)?;
+        prune_if_empty(&mut merged, &key);
     }
-    let denied_path_patterns = validate_denied_path_patterns(&config.denied_path_patterns)?;
+
     Ok(PersistentPolicyConfig {
-        builtin_defaults: config.builtin_defaults,
-        custom_rules,
-        denied_path_patterns,
+        default_mode: config.default_mode,
+        protected_paths,
+        workspace_trust: merged,
     })
 }
 
@@ -298,197 +612,222 @@ pub fn save_policy_config_atomic(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::dto::{ApprovalRiskLevelDto, BuiltinToolPolicyActionDto, IpcErrorCode};
+    use crate::dto::{RevokeWorkspaceTrustInput, SaveSecurityPolicyInput};
 
-    fn sample_rule() -> CustomPolicyRuleDto {
-        CustomPolicyRuleDto {
-            id: "rule-git-status".into(),
-            effect: PolicyEffectKindDto::Allow,
-            risk_level: None,
-            tool_name: Some("exec".into()),
-            workspace_boundary: WorkspaceBoundaryDto::Any,
-            path_pattern: None,
-            command_pattern: Some("git status*".into()),
-            reason: "允许执行只读 git status".into(),
-        }
+    #[test]
+    fn default_policy_matches_adr_0028_defaults() {
+        let cfg = PersistentPolicyConfig::default();
+        assert_eq!(cfg.default_mode, ApprovalMode::AutoEdit);
+        assert_eq!(cfg.protected_paths.len(), DEFAULT_PROTECTED_PATHS.len());
+        assert!(cfg.workspace_trust.is_empty());
+        let dto = cfg.to_dto();
+        assert_eq!(dto.default_mode, ApprovalMode::AutoEdit);
+        assert_eq!(dto.protected_paths, dto.default_protected_paths);
     }
 
     #[test]
-    fn allows_internal_spaces_in_command_and_path_patterns_and_rejects_control_chars() {
-        let valid_cmd = validate_custom_policy_rule(&sample_rule()).unwrap();
-        assert_eq!(valid_cmd.command_pattern.as_deref(), Some("git status*"));
+    fn save_security_policy_input_rejects_workspace_trust_and_unknown_fields() {
+        let with_trust = serde_json::json!({
+            "defaultMode": "auto_edit",
+            "protectedPaths": ["**/.env"],
+            "workspaceTrust": {}
+        });
+        assert!(serde_json::from_value::<SaveSecurityPolicyInput>(with_trust).is_err());
 
-        let valid_path = validate_custom_policy_rule(&CustomPolicyRuleDto {
-            id: "rule-docs-read".into(),
-            effect: PolicyEffectKindDto::Ask,
-            risk_level: Some(ApprovalRiskLevelDto::Medium),
-            tool_name: None,
-            workspace_boundary: WorkspaceBoundaryDto::InsideWorkspace,
-            path_pattern: Some("My Docs/**".into()),
-            command_pattern: None,
-            reason: "访问文档目录前确认".into(),
-        })
-        .unwrap();
-        assert_eq!(valid_path.path_pattern.as_deref(), Some("My Docs/**"));
+        let with_legacy = serde_json::json!({
+            "defaultMode": "auto_edit",
+            "protectedPaths": ["**/.env"],
+            "enableHighRiskCommandBaseline": false
+        });
+        assert!(serde_json::from_value::<SaveSecurityPolicyInput>(with_legacy).is_err());
+    }
 
-        // 拒绝空白串、换行、空字节以及 toolName 含空格。
-        for mut bad in [
-            {
-                let mut r = sample_rule();
-                r.command_pattern = Some("   ".into());
-                r
+    #[test]
+    fn merges_equivalent_windows_keys_and_upgrades_read_to_write_only() {
+        let tmp = std::env::temp_dir().join(format!("zach-pol-test-{}", std::process::id()));
+        fs::create_dir_all(&tmp).unwrap();
+        let ext = tmp.join("ext");
+        fs::create_dir_all(&ext).unwrap();
+        let ext_str = strip_display_path(&ext).to_string_lossy().into_owned();
+
+        let mut raw = PersistentPolicyConfig::default();
+        raw.workspace_trust.insert(
+            r"C:\Users\Dev\Repo\".to_owned(),
+            WorkspaceTrustEntryDto {
+                command_prefixes: vec![CommandPrefixRuleDto {
+                    shell: ShellKind::Pwsh,
+                    prefix: vec!["cargo".to_owned(), "test".to_owned()],
+                }],
+                extra_dirs: vec![WorkspaceExtraDirDto {
+                    canonical_dir: ext_str.clone(),
+                    access: PathAccessKind::Write,
+                }],
+                allowed_tools: vec!["custom_fetch".to_owned()],
             },
-            {
-                let mut r = sample_rule();
-                r.command_pattern = Some("git\nstatus".into());
-                r
+        );
+        raw.workspace_trust.insert(
+            r"c:\users\dev\repo".to_owned(),
+            WorkspaceTrustEntryDto {
+                command_prefixes: vec![CommandPrefixRuleDto {
+                    shell: ShellKind::Pwsh,
+                    prefix: vec!["cargo".to_owned(), "test".to_owned()],
+                }],
+                extra_dirs: vec![WorkspaceExtraDirDto {
+                    canonical_dir: ext_str.clone(),
+                    access: PathAccessKind::Read,
+                }],
+                allowed_tools: vec![],
             },
-            {
-                let mut r = sample_rule();
-                r.tool_name = Some("terminal exec".into());
-                r
+        );
+
+        let validated = validate_persistent_policy_config(&raw).expect("应当成功合并");
+        assert_eq!(validated.workspace_trust.len(), 1);
+        let entry = validated.workspace_trust.values().next().unwrap();
+        assert_eq!(entry.command_prefixes.len(), 1);
+        assert_eq!(entry.extra_dirs.len(), 1);
+        assert_eq!(entry.extra_dirs[0].access, PathAccessKind::Write);
+        assert_eq!(entry.allowed_tools, vec!["custom_fetch"]);
+
+        let _ = fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn apply_remember_and_exact_rollback_preserves_existing_and_upgrades() {
+        let tmp = std::env::temp_dir().join(format!("zach-pol-rb-{}", std::process::id()));
+        let ws = tmp.join("ws");
+        let ext = tmp.join("ext");
+        fs::create_dir_all(&ws).unwrap();
+        fs::create_dir_all(&ext).unwrap();
+        let ws_str = strip_display_path(&ws).to_string_lossy().into_owned();
+
+        let mut cfg = PersistentPolicyConfig::default();
+        let delta_read = cfg
+            .apply_remember_payload(
+                &ws_str,
+                &RememberPayload::ExternalDirectory {
+                    canonical_dir: ext.clone(),
+                    access: PathAccessKind::Read,
+                },
+            )
+            .unwrap();
+        assert!(matches!(
+            delta_read,
+            WorkspaceTrustDelta::InsertedExtraDir { .. }
+        ));
+        let delta_dup = cfg
+            .apply_remember_payload(
+                &ws_str,
+                &RememberPayload::ExternalDirectory {
+                    canonical_dir: ext.clone(),
+                    access: PathAccessKind::Read,
+                },
+            )
+            .unwrap();
+        assert_eq!(delta_dup, WorkspaceTrustDelta::Noop);
+
+        let delta_upgrade = cfg
+            .apply_remember_payload(
+                &ws_str,
+                &RememberPayload::ExternalDirectory {
+                    canonical_dir: ext.clone(),
+                    access: PathAccessKind::Write,
+                },
+            )
+            .unwrap();
+        assert!(matches!(
+            delta_upgrade,
+            WorkspaceTrustDelta::UpgradedExtraDirToWrite { .. }
+        ));
+        assert_eq!(
+            cfg.find_workspace_trust(&ws_str).unwrap().extra_dirs[0].access,
+            PathAccessKind::Write
+        );
+
+        // 回滚升级：退回 Read 而非误删原有条目。
+        cfg.rollback_remember_delta(delta_upgrade);
+        assert_eq!(
+            cfg.find_workspace_trust(&ws_str).unwrap().extra_dirs[0].access,
+            PathAccessKind::Read
+        );
+
+        // 回滚无新增：零变更。
+        cfg.rollback_remember_delta(delta_dup);
+        assert_eq!(
+            cfg.find_workspace_trust(&ws_str).unwrap().extra_dirs.len(),
+            1
+        );
+
+        // 回滚首次插入：精确清空并剪除空工作区键。
+        cfg.rollback_remember_delta(delta_read);
+        assert!(cfg.workspace_trust.is_empty());
+
+        let _ = fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn revoke_workspace_trust_supports_all_and_targeted_items() {
+        let revoke_wire = serde_json::json!({
+            "workspaceKey": r"C:\repo",
+            "target": { "kind": "command_prefix", "shell": "pwsh", "prefix": ["cargo", "test"] }
+        });
+        let parsed: RevokeWorkspaceTrustInput = serde_json::from_value(revoke_wire).unwrap();
+        assert_eq!(parsed.workspace_key, r"C:\repo");
+
+        let mut cfg = PersistentPolicyConfig::default();
+        cfg.workspace_trust.insert(
+            r"C:\Repo".to_owned(),
+            WorkspaceTrustEntryDto {
+                command_prefixes: vec![CommandPrefixRuleDto {
+                    shell: ShellKind::Pwsh,
+                    prefix: vec!["cargo".to_owned(), "test".to_owned()],
+                }],
+                extra_dirs: vec![],
+                allowed_tools: vec!["custom_fetch".to_owned()],
             },
-            {
-                let mut r = sample_rule();
-                r.path_pattern = Some("a\0b".into());
-                r
+        );
+        let changed = cfg
+            .revoke_workspace_trust(r"c:\repo", &parsed.target)
+            .unwrap();
+        assert!(changed);
+        assert_eq!(
+            cfg.find_workspace_trust(r"C:\Repo").unwrap().allowed_tools,
+            vec!["custom_fetch"]
+        );
+
+        let cleared = cfg
+            .revoke_workspace_trust(r"C:\Repo", &RevokeTrustTargetDto::All)
+            .unwrap();
+        assert!(cleared);
+        assert!(cfg.workspace_trust.is_empty());
+    }
+
+    #[test]
+    fn rejects_forbidden_dirs_and_dangerous_command_prefixes() {
+        let mut cfg = PersistentPolicyConfig::default();
+        let err_dir = cfg.apply_remember_payload(
+            r"C:\repo",
+            &RememberPayload::ExternalDirectory {
+                canonical_dir: Path::new(r"C:\").to_path_buf(),
+                access: PathAccessKind::Read,
             },
+        );
+        assert!(err_dir.is_err());
+
+        for bad in [
+            vec!["bash".to_owned()],
+            vec!["sudo".to_owned()],
+            vec!["git".to_owned()],
+            vec!["rm".to_owned()],
+            vec!["git".to_owned(), "-c".to_owned()],
         ] {
-            if bad.command_pattern.as_deref() == Some("   ") {
-                bad.tool_name = Some("exec".into());
-            }
-            assert_eq!(
-                validate_custom_policy_rule(&bad).unwrap_err().code,
-                IpcErrorCode::InvalidInput
+            let err_cmd = cfg.apply_remember_payload(
+                r"C:\repo",
+                &RememberPayload::CommandPrefix {
+                    shell: ShellKind::Bash,
+                    prefix: bad,
+                },
             );
+            assert!(err_cmd.is_err());
         }
-    }
-
-    #[test]
-    fn blocks_cross_tool_allow_bypass_outside_allow_and_reserved_prefixes() {
-        // 1. Allow 省略 toolName 或用通配符均必须拒绝。
-        for bad_tool in [None, Some("*"), Some("file_*"), Some("unknown_tool")] {
-            let err = validate_custom_policy_rule(&CustomPolicyRuleDto {
-                id: "bad-allow".into(),
-                effect: PolicyEffectKindDto::Allow,
-                risk_level: None,
-                tool_name: bad_tool.map(str::to_owned),
-                workspace_boundary: WorkspaceBoundaryDto::InsideWorkspace,
-                path_pattern: Some("docs/**".into()),
-                command_pattern: None,
-                reason: "试图跨工具放行".into(),
-            })
-            .unwrap_err();
-            assert_eq!(err.code, IpcErrorCode::InvalidInput);
-        }
-
-        // 2. Allow + outside_workspace 必须拒绝。
-        assert_eq!(
-            validate_custom_policy_rule(&CustomPolicyRuleDto {
-                id: "bad-outside".into(),
-                effect: PolicyEffectKindDto::Allow,
-                risk_level: None,
-                tool_name: Some("read".into()),
-                workspace_boundary: WorkspaceBoundaryDto::OutsideWorkspace,
-                path_pattern: Some("/tmp/**".into()),
-                command_pattern: None,
-                reason: "越界放行".into(),
-            })
-            .unwrap_err()
-            .code,
-            IpcErrorCode::InvalidInput
-        );
-
-        // 3. commandPattern 绑定非 exec 必须拒绝。
-        for bad_tool in [None, Some("*"), Some("write")] {
-            assert_eq!(
-                validate_custom_policy_rule(&CustomPolicyRuleDto {
-                    id: "bad-cmd-tool".into(),
-                    effect: PolicyEffectKindDto::Deny,
-                    risk_level: None,
-                    tool_name: bad_tool.map(str::to_owned),
-                    workspace_boundary: WorkspaceBoundaryDto::Any,
-                    path_pattern: None,
-                    command_pattern: Some("rm *".into()),
-                    reason: "非终端工具配命令".into(),
-                })
-                .unwrap_err()
-                .code,
-                IpcErrorCode::InvalidInput
-            );
-        }
-
-        // 4. 保留前缀、全空 matcher、Ask 缺 riskLevel、Allow 带 riskLevel 必须拒绝。
-        for bad_id in ["default-foo", "baseline-bar", "DEFAULT-upper"] {
-            let mut r = sample_rule();
-            r.id = bad_id.into();
-            assert_eq!(
-                validate_custom_policy_rule(&r).unwrap_err().code,
-                IpcErrorCode::InvalidInput
-            );
-        }
-        assert_eq!(
-            validate_custom_policy_rule(&CustomPolicyRuleDto {
-                id: "empty-matcher".into(),
-                effect: PolicyEffectKindDto::Deny,
-                risk_level: None,
-                tool_name: None,
-                workspace_boundary: WorkspaceBoundaryDto::Any,
-                path_pattern: None,
-                command_pattern: None,
-                reason: "空 matcher".into(),
-            })
-            .unwrap_err()
-            .code,
-            IpcErrorCode::InvalidInput
-        );
-        assert_eq!(
-            validate_custom_policy_rule(&CustomPolicyRuleDto {
-                id: "ask-no-risk".into(),
-                effect: PolicyEffectKindDto::Ask,
-                risk_level: None,
-                tool_name: Some("write".into()),
-                workspace_boundary: WorkspaceBoundaryDto::Any,
-                path_pattern: None,
-                command_pattern: None,
-                reason: "缺少风险级别".into(),
-            })
-            .unwrap_err()
-            .code,
-            IpcErrorCode::InvalidInput
-        );
-        let mut allow_with_risk = sample_rule();
-        allow_with_risk.risk_level = Some(ApprovalRiskLevelDto::Low);
-        assert_eq!(
-            validate_custom_policy_rule(&allow_with_risk)
-                .unwrap_err()
-                .code,
-            IpcErrorCode::InvalidInput
-        );
-    }
-
-    #[test]
-    fn atomic_save_and_reload_roundtrips_policy_json() {
-        let dir =
-            std::env::temp_dir().join(format!("zach-agent-policy-unit-{}", std::process::id()));
-        let path = dir.join("policy.json");
-        let _ = fs::remove_dir_all(&dir);
-
-        let policy = PersistentPolicyConfig {
-            builtin_defaults: BuiltinToolDefaultsDto {
-                read: BuiltinToolPolicyActionDto::Allow,
-                write: BuiltinToolPolicyActionDto::Allow,
-                edit: BuiltinToolPolicyActionDto::Deny,
-                grep: BuiltinToolPolicyActionDto::Allow,
-                find: BuiltinToolPolicyActionDto::Allow,
-                exec: BuiltinToolPolicyActionDto::Ask,
-                terminals: BuiltinToolPolicyActionDto::Allow,
-            },
-            custom_rules: vec![sample_rule()],
-            denied_path_patterns: vec!["**/.env".into(), "**/*.secret".into()],
-        };
-        save_policy_config_atomic(&path, &policy).unwrap();
-        assert_eq!(load_policy_config_or_default(&path), policy);
-        let _ = fs::remove_dir_all(&dir);
     }
 }

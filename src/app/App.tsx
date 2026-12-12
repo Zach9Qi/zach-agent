@@ -77,6 +77,7 @@ function WorkbenchShell() {
     runtime,
     chatSessions,
     workspace,
+    approvalMode,
     approvals,
     rewind,
     runner,
@@ -323,6 +324,7 @@ function WorkbenchShell() {
                       onClear: workspace.handleClearWorkspace,
                       onClearError: workspace.clearWorkspaceError,
                     }}
+                    approvalMode={approvalMode}
                     approvals={{
                       items: approvals.getSessionApprovals(chatSessions.activeSessionId),
                       onResolve: approvals.handleResolveApproval,
@@ -428,6 +430,7 @@ function WorkbenchShell() {
               loading: runtime.securityPolicyLoading,
               error: runtime.securityPolicyError,
               onSavePolicy: runtime.handleSaveSecurityPolicy,
+              onRevokeWorkspaceTrust: runtime.handleRevokeWorkspaceTrust,
             }}
             terminal={{
               shells: runtime.terminalShells,

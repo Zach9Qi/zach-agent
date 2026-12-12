@@ -13,7 +13,7 @@
 use std::path::{Path, PathBuf};
 
 use super::common::rust_lexer::{
-    TokKind, code_tokens, matching_close, matching_close_pairs, prod_tokens, rust_files,
+    TokKind, code_tokens, matching_close_pairs, prod_tokens, rust_files,
 };
 
 const COMMANDS_HINT: &str = "IPC 入口只能放在 src-tauri/src/commands.rs 或 src-tauri/src/commands/ 下：\
@@ -538,10 +538,9 @@ const BUILTIN_TOOL_LITERALS: &[&str] =
 const APPROVAL_WHITELIST_ASSEMBLY_FN: &str = "append_builtin_tool_default_rules";
 
 const APPROVAL_REQUIRED_RUNTIME_SYMBOLS: &[&str] = &[
-    "SessionApprovalStore",
-    "SessionApprovalHook",
-    "validate_always_upgrade",
-    "is_eligible_for_session_always",
+    "SessionTrust",
+    "RuntimeTrustView",
+    "build_tools_and_engine_with_runtime_services",
 ];
 
 struct ApprovalHardcodingScan {
@@ -555,33 +554,20 @@ fn scan_approval_runtime_hardcoding(source: &str) -> ApprovalHardcodingScan {
     let mut whitelisted_fn_count = 0usize;
     let mut seen_runtime_symbols = Vec::new();
     let mut violations = Vec::new();
-    let mut brace_depth = 0usize;
-    let mut i = 0usize;
 
-    while i < toks.len() {
-        // 仅跳过顶层白名单装配函数 `fn append_builtin_tool_default_rules(...) { ... }`
-        if brace_depth == 0
-            && toks[i].kind == TokKind::Ident("fn".to_owned())
+    for (i, tok) in toks.iter().enumerate() {
+        // ADR-0028 彻底消除旧白名单装配函数；若回流必须同时命中计数与正文检查。
+        if tok.kind == TokKind::Ident("fn".to_owned())
             && toks.get(i + 1).is_some_and(|t| {
                 t.kind == TokKind::Ident(APPROVAL_WHITELIST_ASSEMBLY_FN.to_owned())
             })
         {
             whitelisted_fn_count += 1;
-            i += 2;
-            while i < toks.len() && toks[i].kind != TokKind::Punct('{') {
-                i += 1;
-            }
-            if i < toks.len() {
-                i = matching_close(&toks, i).saturating_add(1);
-            }
-            continue;
         }
 
-        match &toks[i].kind {
-            TokKind::Punct('{') => brace_depth += 1,
-            TokKind::Punct('}') => brace_depth = brace_depth.saturating_sub(1),
+        match &tok.kind {
             TokKind::StrLit(s) if BUILTIN_TOOL_LITERALS.contains(&s.as_str()) => {
-                violations.push((toks[i].line, format!("\"{s}\"")));
+                violations.push((tok.line, format!("\"{s}\"")));
             }
             TokKind::Ident(id) => {
                 if APPROVAL_REQUIRED_RUNTIME_SYMBOLS.contains(&id.as_str())
@@ -600,12 +586,11 @@ fn scan_approval_runtime_hardcoding(source: &str) -> ApprovalHardcodingScan {
                         | "TOOL_TERMINALS"
                         | "inspect_default_command_keys"
                 ) {
-                    violations.push((toks[i].line, id.clone()));
+                    violations.push((tok.line, id.clone()));
                 }
             }
             _ => {}
         }
-        i += 1;
     }
 
     ApprovalHardcodingScan {
@@ -616,28 +601,27 @@ fn scan_approval_runtime_hardcoding(source: &str) -> ApprovalHardcodingScan {
 }
 
 #[test]
-fn approval_runtime_hardcoding_detector_catches_violations_and_allows_isolated_assembly() {
+fn approval_runtime_hardcoding_detector_catches_violations_and_legacy_whitelist_regressions() {
     let bad = "\
 use tool_fs::TOOL_READ;
 fn append_builtin_tool_default_rules() {
     let ok = \"exec\";
     let _ = TOOL_WRITE;
 }
-pub fn is_eligible_for_session_always() -> bool {
+pub fn build_tools_and_engine_with_runtime_services() -> bool {
     let q = '\"';
     name == \"exec\" || name == TOOL_EXEC
 }
-pub fn validate_always_upgrade() {
-    let _ = r#\"write\"#;
-    config.inspect_default_command_keys = false;
+pub struct SessionTrust;
+impl SessionTrust {
+    fn allow() {
+        let _ = r#\"write\"#;
+        config.inspect_default_command_keys = false;
+    }
 }
-struct SessionApprovalStore;
-impl SessionApprovalStore {
-    fn matches() { let _ = \"read\"; }
-}
-struct SessionApprovalHook;
-impl SessionApprovalHook {
-    fn evaluate_decision() { let _ = TOOL_TERMINALS; }
+pub struct RuntimeTrustView;
+impl RuntimeTrustView {
+    fn allows_tool() { let _ = \"read\"; let _ = TOOL_TERMINALS; }
 }
 ";
     let bad_scan = scan_approval_runtime_hardcoding(bad);
@@ -646,26 +630,23 @@ impl SessionApprovalHook {
         bad_scan.violations,
         vec![
             (1, "TOOL_READ".to_owned()),
+            (3, "\"exec\"".to_owned()),
+            (4, "TOOL_WRITE".to_owned()),
             (8, "\"exec\"".to_owned()),
             (8, "TOOL_EXEC".to_owned()),
-            (11, "\"write\"".to_owned()),
-            (12, "inspect_default_command_keys".to_owned()),
-            (16, "\"read\"".to_owned()),
-            (20, "TOOL_TERMINALS".to_owned()),
+            (13, "\"write\"".to_owned()),
+            (14, "inspect_default_command_keys".to_owned()),
+            (19, "\"read\"".to_owned()),
+            (19, "TOOL_TERMINALS".to_owned()),
         ]
     );
 
     let clean = "\
 // 注释允许提及 \"exec\" 与 TOOL_READ 与 inspect_default_command_keys
 /* 块注释允许提及 \"write\" 与 TOOL_EXEC */
-fn append_builtin_tool_default_rules() {
-    use tool_fs::{TOOL_READ, TOOL_WRITE};
-    let _ = \"exec\";
-}
-pub fn is_eligible_for_session_always() -> bool { true }
-pub fn validate_always_upgrade() {}
-pub struct SessionApprovalStore;
-pub struct SessionApprovalHook;
+pub fn build_tools_and_engine_with_runtime_services() {}
+pub struct SessionTrust;
+pub struct RuntimeTrustView;
 #[cfg(test)]
 mod tests {
     const X: &str = \"exec\";
@@ -673,8 +654,9 @@ mod tests {
 }
 ";
     let clean_scan = scan_approval_runtime_hardcoding(clean);
-    assert_eq!(clean_scan.whitelisted_fn_count, 1);
+    assert_eq!(clean_scan.whitelisted_fn_count, 0);
     assert!(clean_scan.violations.is_empty());
+    assert_eq!(clean_scan.seen_runtime_symbols.len(), 3);
 }
 
 #[test]
@@ -708,17 +690,10 @@ fn approval_runtime_scope_has_no_hardcoded_builtin_tools_or_command_key_bandaid(
         seen_files.push(rel.clone());
         let text = std::fs::read_to_string(&file).expect("读取 agent-runtime/src/approval 失败");
         let scan = scan_approval_runtime_hardcoding(&text);
-        if rel == "assembly.rs" {
-            assert_eq!(
-                scan.whitelisted_fn_count, 1,
-                "assembly.rs 必须且仅允许 1 个独立装配白名单函数 `{APPROVAL_WHITELIST_ASSEMBLY_FN}`"
-            );
-        } else {
-            assert_eq!(
-                scan.whitelisted_fn_count, 0,
-                "crates/agent-runtime/src/approval/{rel} 不得声明装配白名单函数 `{APPROVAL_WHITELIST_ASSEMBLY_FN}`"
-            );
-        }
+        assert_eq!(
+            scan.whitelisted_fn_count, 0,
+            "crates/agent-runtime/src/approval/{rel} 不得存在旧白名单函数 `{APPROVAL_WHITELIST_ASSEMBLY_FN}`（ADR-0028）"
+        );
         total_whitelisted += scan.whitelisted_fn_count;
         for sym in scan.seen_runtime_symbols {
             if !seen_symbols.contains(&sym) {
@@ -737,13 +712,13 @@ fn approval_runtime_scope_has_no_hardcoded_builtin_tools_or_command_key_bandaid(
         );
     }
     assert_eq!(
-        total_whitelisted, 1,
-        "crates/agent-runtime/src/approval/ 全目录仅允许 1 个白名单函数 `{APPROVAL_WHITELIST_ASSEMBLY_FN}`"
+        total_whitelisted, 0,
+        "crates/agent-runtime/src/approval/ 不得保留旧白名单函数 `{APPROVAL_WHITELIST_ASSEMBLY_FN}`"
     );
     for required in APPROVAL_REQUIRED_RUNTIME_SYMBOLS {
         assert!(
             seen_symbols.iter().any(|s| s == required),
-            "运行期审批符号 `{required}` 必须出现在非白名单扫描区域内（防测试空转）"
+            "运行期审批符号 `{required}` 必须出现在 scan 覆盖范围内（防测试空转）"
         );
     }
     assert!(

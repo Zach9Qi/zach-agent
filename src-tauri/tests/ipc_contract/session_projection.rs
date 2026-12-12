@@ -203,6 +203,7 @@ fn session_dtos_align_with_shared_golden_fixture_and_deny_unknown_fields() {
             workspace_root: None,
             created_at_ms: 1_733_100_000_000,
             updated_at_ms: 1_733_100_050_000,
+            approval_mode: Default::default(),
         },
         false,
     );
@@ -219,6 +220,7 @@ fn session_dtos_align_with_shared_golden_fixture_and_deny_unknown_fields() {
             workspace_root: None,
             created_at_ms: 1_733_000_000_000,
             updated_at_ms: 1_733_000_010_000,
+            approval_mode: Default::default(),
         },
         true,
     );
@@ -261,6 +263,7 @@ fn session_dtos_align_with_shared_golden_fixture_and_deny_unknown_fields() {
             workspace_root: None,
             created_at_ms: 1_733_100_000_000,
             updated_at_ms: 1_733_100_050_000,
+            approval_mode: Default::default(),
         },
         &[
             msg(
@@ -320,6 +323,7 @@ fn project_session_detail_excludes_tool_results_opaque_and_all_secret_patterns()
         workspace_root: None,
         created_at_ms: 1000,
         updated_at_ms: 2000,
+        approval_mode: Default::default(),
     };
     let messages = redact_check_messages();
 
@@ -418,6 +422,7 @@ fn billing_golden_dtos_match_shared_fixture_and_omit_none() {
         workspace_root: None,
         created_at_ms: 1_733_200_000_000,
         updated_at_ms: 1_733_200_200_000,
+        approval_mode: Default::default(),
     };
     let summary = SessionSummaryDto::from_record_with_cost(session.clone(), false, Some(1250));
     let summary_val = serde_json::to_value(&summary).unwrap();

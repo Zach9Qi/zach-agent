@@ -5,16 +5,17 @@ use std::path::Path;
 use std::sync::Arc;
 
 use agent_core::{
-    CancelToken, CoreError, PathArgAccess, PathArgSpec, SessionAlwaysScope, Tool, ToolCallContext,
-    ToolDefinition, ToolOutput, ToolPolicyMetadata, ToolProgress, tokens_from_char_counts,
+    CancelToken, CoreError, ExtractedPathArg, Tool, ToolCallContext, ToolCapability,
+    ToolDefinition, ToolOutput, ToolProgress, tokens_from_char_counts,
 };
 use regex::{Regex, RegexBuilder};
-use serde_json::json;
+use serde_json::{Value, json};
 
 use crate::helpers::{
-    count_char_classes, display_rel_or_abs, err_text, ok_text, optional_bool,
-    optional_non_negative_usize, optional_positive_usize, optional_string, parse_object,
-    reject_unknown_keys, required_string, run_blocking_cancellable, truncate_single_line_chars,
+    count_char_classes, display_rel_or_abs, err_text, extract_optional_path_arg_default_dot,
+    ok_text, optional_bool, optional_non_negative_usize, optional_positive_usize, optional_string,
+    parse_object, reject_unknown_keys, required_string, run_blocking_cancellable,
+    truncate_single_line_chars,
 };
 use crate::read::{DEFAULT_READ_MAX_BYTES, DEFAULT_READ_MAX_TOKENS};
 use crate::sandbox::{FsSandbox, is_symlink_or_reparse_link};
@@ -218,16 +219,12 @@ impl Tool for GrepTool {
         }
     }
 
-    fn policy_metadata(&self) -> ToolPolicyMetadata {
-        ToolPolicyMetadata::declared(
-            vec![PathArgSpec::optional_with_default(
-                "path",
-                PathArgAccess::Read,
-                ".",
-            )],
-            Vec::new(),
-            SessionAlwaysScope::WorkspacePath,
-        )
+    fn capability(&self) -> ToolCapability {
+        ToolCapability::ReadOnly
+    }
+
+    fn extract_paths(&self, arguments: &Value) -> Vec<ExtractedPathArg> {
+        extract_optional_path_arg_default_dot(arguments)
     }
 
     fn execute(

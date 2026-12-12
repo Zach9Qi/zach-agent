@@ -4,9 +4,39 @@ use std::fs::{self, File};
 use std::io::{ErrorKind, Read};
 use std::path::Path;
 
-use agent_core::{CancelToken, CoreError, FileSnapshotPreState, ToolOutput, ToolResultContent};
+use agent_core::{
+    CancelToken, CoreError, ExtractedPathArg, FileSnapshotPreState, PathAccessKind, ToolOutput,
+    ToolResultContent,
+};
 use serde_json::{Map, Value};
 use workspace_sandbox::{is_symlink_or_reparse_link, strip_display_path};
+
+pub(crate) fn extract_path_arg(arguments: &Value, access: PathAccessKind) -> Vec<ExtractedPathArg> {
+    arguments
+        .get("path")
+        .and_then(Value::as_str)
+        .map(|raw| {
+            vec![ExtractedPathArg {
+                raw_path: raw.to_owned(),
+                access,
+            }]
+        })
+        .unwrap_or_default()
+}
+
+pub(crate) fn extract_optional_path_arg_default_dot(arguments: &Value) -> Vec<ExtractedPathArg> {
+    match arguments.get("path") {
+        None | Some(Value::Null) => vec![ExtractedPathArg {
+            raw_path: ".".to_owned(),
+            access: PathAccessKind::Read,
+        }],
+        Some(Value::String(raw)) => vec![ExtractedPathArg {
+            raw_path: raw.clone(),
+            access: PathAccessKind::Read,
+        }],
+        Some(_) => Vec::new(),
+    }
+}
 
 /// 写入覆写前的有界原状采集：超过 `max_bytes`（2 MiB）时立即返回 `Oversized` 防止 OOM。
 pub(crate) fn capture_file_pre_state(

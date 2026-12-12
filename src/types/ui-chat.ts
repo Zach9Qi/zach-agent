@@ -9,7 +9,7 @@ import type {
   TraceStepStatus,
   TraceToolCallDto,
 } from "./ipc-chat";
-import type { ApprovalDecision, ApprovalRiskLevel, IpcError, IpcErrorCode } from "./ipc-common";
+import type { ApprovalDecision, IpcError, IpcErrorCode, RememberOption } from "./ipc-common";
 
 // running 仅由前端实时归并产生，不进入后端历史投影与 IPC 契约（G-03 / ADR-0024 第 3 节）。
 export type TimelineToolCallStatus = "running" | ToolCallStatus;
@@ -75,7 +75,7 @@ export interface ApprovalCardItem {
   toolName: string;
   arguments: unknown;
   reason: string;
-  riskLevel: ApprovalRiskLevel;
+  rememberOptions: RememberOption[];
   status: ApprovalCardStatus;
   submittedDecision?: ApprovalDecision;
   resolvedReason?: string;

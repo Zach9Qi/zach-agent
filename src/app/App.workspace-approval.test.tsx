@@ -79,6 +79,7 @@ describe("App 桌面工作台：工作区绑定与流内审批联动", () => {
           title: "审批恢复会话",
           model: "claude-sonnet-4-5",
           workspaceRoot: "C:\\work\\repo",
+          approvalMode: "auto_edit",
           createdAtMs: now - 1000,
           updatedAtMs: now,
           isActive: false,
@@ -87,6 +88,7 @@ describe("App 桌面工作台：工作区绑定与流内审批联动", () => {
           id: "s-two",
           title: "对照会话",
           model: "claude-sonnet-4-5",
+          approvalMode: "auto_edit",
           createdAtMs: now - 2000,
           updatedAtMs: now - 1000,
           isActive: false,
@@ -116,14 +118,16 @@ describe("App 桌面工作台：工作区绑定与流内审批联动", () => {
       toolName: "write",
       arguments: { path: "C:\\work\\repo\\a.txt" },
       reason: "写入文件需审批",
-      riskLevel: "medium",
+      rememberOptions: [
+        { optionId: "tool:write", label: "写入文件", payload: { kind: "tool", toolName: "write" } },
+      ],
     });
 
     const card1 = (await screen.findByText("请求写入文件")).closest("[data-approval-card]") as HTMLElement;
     harness.resolveApprovalQueue.push({
       error: { code: "INVALID_INPUT", message: "高风险策略拒绝升级", retryable: false },
     });
-    await userEvent.click(within(card1).getByRole("button", { name: "本会话始终允许" }));
+    await userEvent.click(within(card1).getByRole("button", { name: /^本会话允许/ }));
 
     const cardAlert = await within(card1).findByRole("alert");
     expect(cardAlert).toHaveTextContent("高风险策略拒绝升级");
@@ -156,7 +160,7 @@ describe("App 桌面工作台：工作区绑定与流内审批联动", () => {
       toolName: "exec",
       arguments: { command: "git status" },
       reason: "终端命令需审批",
-      riskLevel: "medium",
+      rememberOptions: [],
     });
     const card2 = (await screen.findByText("请求执行终端命令")).closest("[data-approval-card]") as HTMLElement;
     harness.resolveApprovalQueue.push({ resolved: false });
@@ -265,6 +269,7 @@ describe("App 桌面工作台：工作区绑定与流内审批联动", () => {
       id: "sess-fg",
       title: "前台输入会话",
       model: "claude-sonnet-4-5",
+      approvalMode: "auto_edit",
       createdAtMs: now - 10_000,
       updatedAtMs: now - 5_000,
       isActive: false,
@@ -330,7 +335,7 @@ describe("App 桌面工作台：工作区绑定与流内审批联动", () => {
       toolName: "exec",
       arguments: { command: "cargo test" },
       reason: "需要审批终端命令",
-      riskLevel: "medium",
+      rememberOptions: [],
     });
     expect(composer).toHaveFocus();
     expect(document.querySelector('[data-approval-card="tu-cross"]')).toBeNull();
@@ -361,6 +366,7 @@ describe("App 桌面工作台：工作区绑定与流内审批联动", () => {
           id: "s-ws",
           title: "工作区会话",
           workspaceRoot: "/old/missing",
+          approvalMode: "auto_edit",
           createdAtMs: 1000,
           updatedAtMs: 1000,
           isActive: false,
