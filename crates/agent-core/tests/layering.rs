@@ -75,15 +75,64 @@ fn forbidden_in_closure(lock: &Table, root: &str) -> Vec<String> {
 
 /// 在一段 Rust 源码里找出引用禁止 crate 的行，返回 (行号, 行内容)。
 ///
-/// 只认代码里的路径写法（`tokio::`、`async_std::`、`use tokio`、`extern crate h2`
-/// 以及单行/多行顶层分组导入 `use { ... }`）。先去掉注释和字符串内容，文档或日志文案不计入。
+/// 复用共享 `test_rust_lexer::code_tokens`（保留 `#[cfg(test)]` 内容，确保内核内联单测也受约束），
+/// 识别 `tokio::`、`::tokio::`、`use tokio;`、`extern crate h2;` 以及单行/多行顶层分组导入 `use { ... }`。
 fn forbidden_uses(source: &str) -> Vec<(usize, String)> {
+    let toks = test_rust_lexer::code_tokens(source);
+    let raw_lines: Vec<&str> = source.lines().collect();
     let mut state = UseScanState::default();
-    let mut hits = Vec::new();
-    let stripped = strip_comments_and_literals(source);
-    for (index, (raw_line, code)) in source.lines().zip(stripped.lines()).enumerate() {
-        if state.scan_line(code) {
-            hits.push((index + 1, raw_line.trim().to_owned()));
+    let mut hits: Vec<(usize, String)> = Vec::new();
+
+    for idx in 0..toks.len() {
+        let (line, tok) = &toks[idx];
+        let prev = idx.checked_sub(1).map(|p| toks[p].1.as_str());
+        let prev2 = idx.checked_sub(2).map(|p| toks[p].1.as_str());
+        let next = toks.get(idx + 1).map(|t| t.1.as_str());
+
+        if tok == "use" {
+            if !matches!(prev, Some("::" | ".")) {
+                state.in_use = true;
+                state.expect_top_level_brace = true;
+            }
+            continue;
+        }
+
+        if is_ident_str(tok) {
+            if common::is_forbidden_source_root(tok)
+                && is_path_root_token(prev, prev2, next, state.in_top_level_use_group())
+                && hits.last().is_none_or(|(l, _)| *l != *line)
+            {
+                let raw = raw_lines
+                    .get(line.saturating_sub(1))
+                    .map(|s| s.trim().to_owned())
+                    .unwrap_or_default();
+                hits.push((*line, raw));
+            }
+            if state.in_use {
+                state.expect_top_level_brace = false;
+            }
+            continue;
+        }
+
+        if state.in_use {
+            match tok.as_str() {
+                "{" => {
+                    state.use_braces.push(state.expect_top_level_brace);
+                    state.expect_top_level_brace = false;
+                }
+                "}" => {
+                    state.use_braces.pop();
+                    state.expect_top_level_brace = false;
+                }
+                ";" if state.use_braces.is_empty() => {
+                    state.in_use = false;
+                    state.expect_top_level_brace = false;
+                }
+                "::" => {}
+                _ => {
+                    state.expect_top_level_brace = false;
+                }
+            }
         }
     }
     hits
@@ -91,12 +140,8 @@ fn forbidden_uses(source: &str) -> Vec<(usize, String)> {
 
 #[derive(Default)]
 struct UseScanState {
-    /// 处于 `use ...;` 语句中（可跨行）。
     in_use: bool,
-    /// 当前正等待紧接在 `use`（或 `use ::`）之后的顶层 `{`。
     expect_top_level_brace: bool,
-    /// `use` 语句内每层 `{` 的归属：`true` 表示顶层 crate 列表（如 `use { a, b }`），
-    /// `false` 表示某模块下的子项列表（如 `use foo::{ a, b }`）。
     use_braces: Vec<bool>,
 }
 
@@ -104,263 +149,77 @@ impl UseScanState {
     fn in_top_level_use_group(&self) -> bool {
         self.use_braces.last().copied().unwrap_or(false)
     }
-
-    fn scan_line(&mut self, code: &str) -> bool {
-        let chars: Vec<char> = code.chars().collect();
-        let mut i = 0;
-        let mut matched = false;
-        while i < chars.len() {
-            let c = chars[i];
-            if is_ident(c) {
-                let start = i;
-                while i < chars.len() && is_ident(chars[i]) {
-                    i += 1;
-                }
-                let ident: String = chars[start..i].iter().collect();
-                if ident == "use" {
-                    let before: String = chars[..start].iter().collect();
-                    let before_trimmed = before.trim_end();
-                    // 排除 `foo::use` 或 `x.use` 这类成员位置，仅识别语句级 `use` 关键字。
-                    if !before_trimmed.ends_with("::") && !before_trimmed.ends_with('.') {
-                        self.in_use = true;
-                        self.expect_top_level_brace = true;
-                    }
-                    continue;
-                }
-                if common::is_forbidden_source_root(&ident)
-                    && is_path_root(&chars, start, i, self.in_top_level_use_group())
-                {
-                    matched = true;
-                }
-                if self.in_use {
-                    self.expect_top_level_brace = false;
-                }
-                continue;
-            }
-            if self.in_use {
-                match c {
-                    '{' => {
-                        self.use_braces.push(self.expect_top_level_brace);
-                        self.expect_top_level_brace = false;
-                    }
-                    '}' => {
-                        self.use_braces.pop();
-                        self.expect_top_level_brace = false;
-                    }
-                    ';' if self.use_braces.is_empty() => {
-                        self.in_use = false;
-                        self.expect_top_level_brace = false;
-                    }
-                    ':' if chars.get(i + 1) == Some(&':') => {
-                        // `use ::{ ... }` 仍是顶层 crate 列表，跳过双冒号不清空标记。
-                        i += 2;
-                        continue;
-                    }
-                    ch if !ch.is_whitespace() => {
-                        self.expect_top_level_brace = false;
-                    }
-                    _ => {}
-                }
-            }
-            i += 1;
-        }
-        matched
-    }
 }
 
-fn is_ident(c: char) -> bool {
-    c.is_alphanumeric() || c == '_'
+fn is_ident_str(s: &str) -> bool {
+    !s.is_empty() && s.chars().all(|c| c.is_alphanumeric() || c == '_')
 }
 
-/// 按完整标识符词边界判定 `s` 是否以关键字 `kw` 结尾，避免把 `tool_use` 当成 `use`。
-fn ends_with_keyword(s: &str, kw: &str) -> bool {
-    let Some(rest) = s.strip_suffix(kw) else {
-        return false;
-    };
-    rest.chars().next_back().is_none_or(|c| !is_ident(c))
+fn is_path_prefix_segment(s: &str) -> bool {
+    is_ident_str(s)
+        && !matches!(
+            s,
+            "use"
+                | "pub"
+                | "return"
+                | "break"
+                | "continue"
+                | "else"
+                | "in"
+                | "as"
+                | "if"
+                | "while"
+                | "for"
+                | "loop"
+                | "match"
+                | "unsafe"
+                | "async"
+                | "await"
+                | "move"
+                | "yield"
+                | "const"
+                | "static"
+                | "let"
+                | "mut"
+                | "ref"
+                | "type"
+                | "where"
+                | "struct"
+                | "enum"
+                | "trait"
+                | "impl"
+                | "fn"
+                | "mod"
+                | "extern"
+                | "dyn"
+                | "true"
+                | "false"
+        )
 }
 
-fn char_literal_len(chars: &[char], start: usize) -> Option<usize> {
-    match (chars.get(start + 1), chars.get(start + 2)) {
-        (Some('\\'), Some(escaped)) if *escaped != '\n' => chars[start + 3..]
-            .iter()
-            .position(|&ch| ch == '\'' || ch == '\n')
-            .and_then(|p| (chars[start + 3 + p] == '\'').then_some(p + 4)),
-        (Some(ch), Some('\'')) if *ch != '\n' && *ch != '\'' => Some(3),
-        _ => None,
-    }
-}
-
-fn try_raw_string_open(chars: &[char], start: usize) -> Option<(usize, usize)> {
-    let prev_is_ident = start > 0 && is_ident(chars[start - 1]);
-    if prev_is_ident {
-        return None;
-    }
-    let after_r = if chars[start] == 'r' {
-        start + 1
-    } else if matches!(chars[start], 'b' | 'c') && chars.get(start + 1) == Some(&'r') {
-        start + 2
-    } else {
-        return None;
-    };
-    let mut j = after_r;
-    while j < chars.len() && chars[j] == '#' {
-        j += 1;
-    }
-    if chars.get(j) == Some(&'"') {
-        Some((j + 1, j - after_r))
-    } else {
-        None
-    }
-}
-
-/// 剥离行注释、块注释、普通/原始字符串及字符字面量，保持行号 1:1 对齐。
-fn strip_comments_and_literals(source: &str) -> String {
-    let chars: Vec<char> = source.chars().collect();
-    let mut out = String::with_capacity(source.len());
-    let mut block_depth = 0usize;
-    let mut in_line_comment = false;
-    let mut in_str = false;
-    let mut raw_hashes: Option<usize> = None;
-    let mut i = 0;
-
-    while i < chars.len() {
-        let c = chars[i];
-        if in_line_comment {
-            if c == '\n' {
-                in_line_comment = false;
-                out.push('\n');
-            }
-            i += 1;
-            continue;
+/// 判定当前标识符 token 是否作为 crate 路径根被引用。
+fn is_path_root_token(
+    prev: Option<&str>,
+    prev2: Option<&str>,
+    next: Option<&str>,
+    in_top_level_use_group: bool,
+) -> bool {
+    if prev == Some("::") {
+        if prev2.is_some_and(is_path_prefix_segment) || prev2 == Some(">") {
+            return false;
         }
-        if block_depth > 0 {
-            if c == '\n' {
-                out.push('\n');
-                i += 1;
-            } else if c == '/' && chars.get(i + 1) == Some(&'*') {
-                block_depth += 1;
-                i += 2;
-            } else if c == '*' && chars.get(i + 1) == Some(&'/') {
-                block_depth -= 1;
-                if block_depth == 0 {
-                    out.push(' ');
-                }
-                i += 2;
-            } else {
-                i += 1;
-            }
-            continue;
-        }
-        if let Some(hashes) = raw_hashes {
-            if c == '\n' {
-                out.push('\n');
-                i += 1;
-            } else if c == '"' && (0..hashes).all(|k| chars.get(i + 1 + k) == Some(&'#')) {
-                raw_hashes = None;
-                out.push(' ');
-                i += 1 + hashes;
-            } else {
-                out.push(' ');
-                i += 1;
-            }
-            continue;
-        }
-        if in_str {
-            if c == '\\' && i + 1 < chars.len() {
-                out.push(' ');
-                out.push(if chars[i + 1] == '\n' { '\n' } else { ' ' });
-                i += 2;
-                continue;
-            }
-            if c == '"' {
-                in_str = false;
-                out.push(' ');
-            } else {
-                out.push(if c == '\n' { '\n' } else { ' ' });
-            }
-            i += 1;
-            continue;
-        }
-        if c == '/' && chars.get(i + 1) == Some(&'/') {
-            in_line_comment = true;
-            i += 2;
-            continue;
-        }
-        if c == '/' && chars.get(i + 1) == Some(&'*') {
-            block_depth = 1;
-            i += 2;
-            continue;
-        }
-        if let Some((next_i, hashes)) = try_raw_string_open(&chars, i) {
-            raw_hashes = Some(hashes);
-            out.push(' ');
-            i = next_i;
-            continue;
-        }
-        if c == '"' {
-            in_str = true;
-            out.push(' ');
-            i += 1;
-            continue;
-        }
-        if c == 'b'
-            && !(i > 0 && is_ident(chars[i - 1]))
-            && chars.get(i + 1) == Some(&'\'')
-            && let Some(len) = char_literal_len(&chars, i + 1)
-        {
-            out.push(' ');
-            i += 1 + len;
-            continue;
-        }
-        if c == '\''
-            && let Some(len) = char_literal_len(&chars, i)
-        {
-            out.push(' ');
-            i += len;
-            continue;
-        }
-        out.push(c);
-        i += 1;
-    }
-    out
-}
-
-/// `chars[start..end]` 处的标识符是否作为 crate 路径根被引用。
-fn is_path_root(chars: &[char], start: usize, end: usize, in_top_level_use_group: bool) -> bool {
-    let before: String = chars[..start].iter().collect();
-    let before = before.trim_end();
-    // `foo::tauri::x` 里的 tauri 是 foo 的子模块，不是 crate；`::tauri::x` 才是。
-    if let Some(head) = before.strip_suffix("::")
-        && head.trim_end().chars().next_back().is_some_and(is_ident)
-    {
-        return false;
-    }
-    let after: String = chars[end..].iter().collect();
-    if after.trim_start().starts_with("::") {
         return true;
     }
-    // `use tauri;`、`use tauri as t;`、`extern crate tauri;` 以及单行/多行顶层分组 `use { std::io, tao };`。
-    let prefix = before.trim_end_matches("::").trim_end();
-    if ends_with_keyword(prefix, "use") || ends_with_keyword(prefix, "crate") {
+    if next == Some("::") {
         return true;
     }
-    in_top_level_use_group && (prefix.is_empty() || prefix.ends_with('{') || prefix.ends_with(','))
-}
-
-fn rust_files(dir: &Path) -> Vec<PathBuf> {
-    let mut files = Vec::new();
-    let entries = std::fs::read_dir(dir).unwrap_or_else(|e| panic!("读取 {dir:?} 失败：{e}"));
-    for entry in entries {
-        let path = entry.expect("读取目录项失败").path();
-        if path.is_dir() {
-            files.extend(rust_files(&path));
-        } else if path.extension().is_some_and(|ext| ext == "rs") {
-            files.push(path);
-        }
+    if prev == Some("use") && !matches!(prev2, Some("::" | ".")) {
+        return true;
     }
-    files.sort();
-    files
+    if prev == Some("crate") && prev2 == Some("extern") {
+        return true;
+    }
+    in_top_level_use_group && matches!(prev, Some("::" | "{" | ","))
 }
 
 #[test]
@@ -454,70 +313,29 @@ let s = \"Tauri\";
 
 #[test]
 fn source_check_catches_tauri_subcrates() {
-    // 审查 T-002 首轮：tauri 生态的子 crate 在代码里写作 tauri_xxx。
+    // 审查 T-002 首轮 + T-105 审查：tauri 子 crate 与关键字后 :: 根路径须全部拦截，模块同名子路径仍放行。
     let sample = "\
 #[cfg(feature = \"desktop\")] use tauri_runtime::Runtime;
 use tauri_plugin_shell::ShellExt;
 let x = ::tauri_utils::config::Config::default();
+use ::tokio::runtime::Runtime;
+pub use ::tauri::AppHandle;
+use ::tokio;
+fn f() { return ::tokio::spawn(async {}); }
 ";
     let lines: Vec<usize> = forbidden_uses(sample).into_iter().map(|(l, _)| l).collect();
-    assert_eq!(lines, [1, 2, 3]);
-}
+    assert_eq!(lines, [1, 2, 3, 4, 5, 6, 7]);
 
-#[test]
-fn source_check_ignores_trailing_comments_and_strings() {
-    let sample = "\
-pub trait Tool {} // 由 tauri::Builder 注入
-let msg = \"use tauri::AppHandle\";
-let raw = r\"use tauri::AppHandle;\";
-let raw_hash = r#\"
-use tokio::runtime::Runtime;
-\"#;
-let byte_raw = br\"use reqwest::Client;\";
-let tauri_free = 1;
-let p = foo::tauri::bar();
+    let allowed_submodules = "\
+use crate::tokio::helper;
+use super::tauri::mock;
+use my_mod::reqwest::Shim;
 ";
     assert!(
-        forbidden_uses(sample).is_empty(),
+        forbidden_uses(allowed_submodules).is_empty(),
         "{:?}",
-        forbidden_uses(sample)
+        forbidden_uses(allowed_submodules)
     );
-}
-
-#[test]
-fn source_check_handles_inline_block_comments_as_token_separators() {
-    // 块注释在 Rust 词法上等价于空白分隔符，剥离时必须保留分隔，禁止粘连关键字与路径绕过检查。
-    let bypass_sample = "\
-use/*c*/tauri::AppHandle;
-pub/*nested /*c*/ */use tokio;
-extern/*c*/crate tauri;
-";
-    let lines: Vec<usize> = forbidden_uses(bypass_sample)
-        .into_iter()
-        .map(|(l, _)| l)
-        .collect();
-    assert_eq!(lines, [1, 2, 3]);
-
-    let ignored_sample = "\
-/* use tauri::AppHandle; */
-/* 外层 /* use tokio::net; */ 注释 */
-";
-    assert!(
-        forbidden_uses(ignored_sample).is_empty(),
-        "{:?}",
-        forbidden_uses(ignored_sample)
-    );
-}
-
-#[test]
-fn source_check_handles_escaped_single_quote_char_literals() {
-    // D-002：'\'' 若误把被转义的单引号当作结束定界符，会与后续 ',' / '"' 失步并吞掉真实导入。
-    let sample = "\
-let pair = ['\\'','\"']; use tauri::AppHandle;
-let bytes = [b'\\'',b'\"']; use tokio::net;
-";
-    let lines: Vec<usize> = forbidden_uses(sample).into_iter().map(|(l, _)| l).collect();
-    assert_eq!(lines, [1, 2]);
 }
 
 #[test]
@@ -748,7 +566,7 @@ fn agent_core_dependency_closure_has_no_desktop_shell() {
 fn agent_core_sources_do_not_reference_desktop_shell() {
     let src = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
     let mut offending = Vec::new();
-    for file in rust_files(&src) {
+    for file in test_rust_lexer::rust_files(&src) {
         let text = std::fs::read_to_string(&file).expect("读取源码失败");
         for (line, code) in forbidden_uses(&text) {
             offending.push(format!("{}:{line}: {code}", file.display()));

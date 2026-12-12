@@ -150,16 +150,7 @@ pub(crate) fn configure_and_init_schema(
     ensure_supported_version(pre_version, current_version_i32)?;
 
     if is_file_db {
-        let mode: String = conn
-            .pragma_update_and_check(None, "journal_mode", "WAL", |row| row.get(0))
-            .map_err(|err| CoreError::Storage {
-                message: format!("设置 PRAGMA journal_mode = WAL 失败: {err}"),
-            })?;
-        if !mode.eq_ignore_ascii_case("wal") {
-            return Err(CoreError::Storage {
-                message: format!("文件型数据库启用 WAL 失败，当前模式为 `{mode}`"),
-            });
-        }
+        enable_wal_mode(conn)?;
         conn.pragma_update(None, "synchronous", "NORMAL")
             .map_err(|err| CoreError::Storage {
                 message: format!("设置 PRAGMA synchronous = NORMAL 失败: {err}"),
@@ -192,6 +183,44 @@ pub(crate) fn configure_and_init_schema(
     })?;
 
     Ok(())
+}
+
+fn enable_wal_mode(conn: &Connection) -> Result<(), CoreError> {
+    if let Ok(mode) = conn.pragma_query_value(None, "journal_mode", |row| row.get::<_, String>(0))
+        && mode.eq_ignore_ascii_case("wal")
+    {
+        return Ok(());
+    }
+    let deadline =
+        std::time::Instant::now() + std::time::Duration::from_millis(u64::from(BUSY_TIMEOUT_MS));
+    let mut backoff = std::time::Duration::from_millis(2);
+    loop {
+        match conn
+            .pragma_update_and_check(None, "journal_mode", "WAL", |row| row.get::<_, String>(0))
+        {
+            Ok(mode) if mode.eq_ignore_ascii_case("wal") => return Ok(()),
+            Ok(mode) => {
+                return Err(CoreError::Storage {
+                    message: format!("文件型数据库启用 WAL 失败，当前模式为 `{mode}`"),
+                });
+            }
+            // 并发冷启动切 WAL 时，SQLite 在 SHARED->EXCLUSIVE 升级阶段会跳过 busy_timeout 直接报 BUSY。
+            Err(rusqlite::Error::SqliteFailure(sqlite_err, _))
+                if matches!(
+                    sqlite_err.code,
+                    rusqlite::ErrorCode::DatabaseBusy | rusqlite::ErrorCode::DatabaseLocked
+                ) && std::time::Instant::now() < deadline =>
+            {
+                std::thread::sleep(backoff);
+                backoff = (backoff * 2).min(std::time::Duration::from_millis(50));
+            }
+            Err(err) => {
+                return Err(CoreError::Storage {
+                    message: format!("设置 PRAGMA journal_mode = WAL 失败: {err}"),
+                });
+            }
+        }
+    }
 }
 
 fn read_user_version(conn: &Connection) -> Result<i32, CoreError> {

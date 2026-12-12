@@ -21,4 +21,5 @@ serde_json = "1.0.154"
 workspace = true
 
 [dev-dependencies]
+test-rust-lexer = { path = "../test-rust-lexer" }
 toml = "1.2.3"

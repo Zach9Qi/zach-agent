@@ -43,7 +43,7 @@ const EXPECTED_COMMANDS: &[&str] = &[
     "terminal_list_sessions",
 ];
 
-const EXPECTED_WINDOW_PERMISSIONS: &[&str] = &[
+pub(crate) const EXPECTED_WINDOW_PERMISSIONS: &[&str] = &[
     "core:window:allow-start-dragging",
     "core:window:allow-minimize",
     "core:window:allow-toggle-maximize",
@@ -54,7 +54,8 @@ const EXPECTED_WINDOW_PERMISSIONS: &[&str] = &[
     "core:webview:allow-set-webview-background-color",
 ];
 
-const EXPECTED_PLUGIN_PERMISSIONS: &[&str] = &["dialog:allow-open", "opener:allow-open-url"];
+pub(crate) const EXPECTED_PLUGIN_PERMISSIONS: &[&str] =
+    &["dialog:allow-open", "opener:allow-open-url"];
 
 /// capability 中出现的插件宽权限集合：默认集把未列出的命令或无 scope 的能力一并放开。
 const FORBIDDEN_BROAD_PERMISSIONS: &[&str] = &["core:default", "dialog:default", "opener:default"];
@@ -756,32 +757,41 @@ fn all_three_provider_crates_enforce_list_models_safety_test_matrix() {
         .parent()
         .expect("src-tauri 必须位于仓库根目录下")
         .to_path_buf();
-    let crates = [
-        "provider-anthropic",
-        "provider-openai-chat",
-        "provider-openai-responses",
-    ];
-    let required_tests = [
-        "fn list_models_rejects_oversized_content_length_and_chunked_stream(",
-        "fn list_models_bounds_error_body_and_redacts_secret(",
-        "fn list_models_retries_transient_error_and_aborts_on_retry_after_exceeding_deadline(",
-        "fn list_models_cancels_mid_flight_without_hanging(",
-    ];
+    let common_path = repo_root
+        .join("crates")
+        .join("provider-common")
+        .join("tests")
+        .join("list_models.rs");
+    let common_content = std::fs::read_to_string(&common_path)
+        .unwrap_or_else(|err| panic!("无法读取 {}：{err}", common_path.display()));
+    for needle in [
+        "fn rejects_oversized_content_length_and_chunked_stream(",
+        "fn bounds_error_body_to_4kb_and_redacts_secret_on_non_json_401(",
+        "fn retries_transient_error_and_aborts_when_retry_after_exceeds_deadline(",
+        "fn honors_pre_cancel_inflight_cancel_and_page_timeout(",
+    ] {
+        assert!(
+            common_content.contains(needle),
+            "provider-common/tests/list_models.rs 缺少必需安全矩阵测试 `{needle}`"
+        );
+    }
 
-    for crate_name in crates {
-        let path = repo_root
+    for (crate_name, shared_fn) in [
+        ("provider-anthropic", "fetch_get_bounded_with_retry"),
+        ("provider-openai-chat", "fetch_openai_models"),
+        ("provider-openai-responses", "fetch_openai_models"),
+    ] {
+        let lib_path = repo_root
             .join("crates")
             .join(crate_name)
-            .join("tests")
-            .join("list_models.rs");
-        let content = std::fs::read_to_string(&path)
-            .unwrap_or_else(|err| panic!("无法读取 {}：{err}", path.display()));
-        for needle in required_tests {
-            assert!(
-                content.contains(needle),
-                "{crate_name}/tests/list_models.rs 缺少必需安全矩阵测试 `{needle}`"
-            );
-        }
+            .join("src")
+            .join("lib.rs");
+        let lib_content = std::fs::read_to_string(&lib_path)
+            .unwrap_or_else(|err| panic!("无法读取 {}：{err}", lib_path.display()));
+        assert!(
+            lib_content.contains(shared_fn),
+            "{crate_name}/src/lib.rs 必须复用 provider-common::{shared_fn}"
+        );
     }
 }
 

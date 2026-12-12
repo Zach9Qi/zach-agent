@@ -167,9 +167,17 @@ const BUILTIN_TOOL_LITERALS: &[&str] =
 
 pub(super) const DUPLICATE_LEXER_FNS: &[&str] = &[
     "code_only",
+    "tokenize",
     "tokenize_source",
     "tokenize_approval_preserving_strings",
+    "prod_tokens",
+    "code_tokens",
+    "strip_cfg_test_items",
     "strip_rust_comments_and_strings",
+    "strip_comments_and_literals",
+    "try_raw_string_open",
+    "try_parse_raw_string",
+    "skip_quoted_string",
 ];
 
 pub(super) fn workspace_root() -> PathBuf {
