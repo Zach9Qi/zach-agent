@@ -11,7 +11,7 @@ use super::{PathViolation, WindowsLexicalOutcome};
 
 /// 原始字符串路径的跨平台前置分类结果。
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(super) enum RawPathKind<'a> {
+pub(crate) enum RawPathKind<'a> {
     Invalid(PathViolation),
     WindowsAbsolute(&'a str),
     UnixAbsolute(&'a str),
@@ -96,7 +96,7 @@ pub(super) fn eq_windows_case_insensitive(a: &str, b: &str) -> bool {
 }
 
 /// 跨平台识别原始路径中的非法格式、设备命名空间、UNC 网络路径与驱动器相对路径。
-pub(super) fn classify_raw_path(raw: &str) -> RawPathKind<'_> {
+pub(crate) fn classify_raw_path(raw: &str) -> RawPathKind<'_> {
     if raw.is_empty() {
         return RawPathKind::Invalid(PathViolation::EmptyPath);
     }

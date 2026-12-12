@@ -1,6 +1,3 @@
-use std::fs::File;
-use std::io::Write;
-use std::path::Path;
 use std::sync::Arc;
 
 use agent_core::{
@@ -10,6 +7,7 @@ use agent_core::{
 };
 use serde_json::json;
 
+use crate::atomic_write::write_file_atomic;
 use crate::diff::build_display_diff_json;
 use crate::helpers::{
     capture_file_pre_state, count_lines, display_rel_or_abs, err_text, normalize_to_lf,
@@ -154,7 +152,7 @@ fn execute_write_sync(
         return Err(CoreError::Cancelled);
     }
 
-    if let Err(msg) = write_file_bytes(&write_path, content.as_bytes()) {
+    if let Err(msg) = write_file_atomic(&write_path, content.as_bytes()) {
         return Ok(err_text(msg));
     }
 
@@ -191,13 +189,4 @@ fn execute_write_sync(
         is_error: false,
         display_text,
     })
-}
-
-fn write_file_bytes(path: &Path, bytes: &[u8]) -> Result<(), String> {
-    let mut file = File::create(path).map_err(|err| format!("failed to write file: {err}"))?;
-    file.write_all(bytes)
-        .map_err(|err| format!("failed to write file bytes: {err}"))?;
-    file.flush()
-        .map_err(|err| format!("failed to flush file: {err}"))?;
-    Ok(())
 }

@@ -6,6 +6,7 @@ use std::sync::Arc;
 
 use agent_core::{PathArgAccess, PathArgSpec, SessionAlwaysScope, Tool, ToolPolicyMetadata};
 
+mod atomic_write;
 mod diff;
 mod edit;
 mod find;

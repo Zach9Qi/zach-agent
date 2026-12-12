@@ -1,5 +1,5 @@
-use std::fs::{self, File};
-use std::io::{Read, Write};
+use std::fs::File;
+use std::io::Read;
 use std::path::Path;
 use std::sync::Arc;
 
@@ -11,6 +11,7 @@ use agent_core::{
 use serde_json::{Value, json};
 use similar::TextDiff;
 
+use crate::atomic_write::write_file_atomic;
 use crate::diff::{build_display_diff_json, format_edit_model_output};
 use crate::helpers::{
     count_lines, display_rel_or_abs, err_text, normalize_to_lf, optional_bool, parse_object,
@@ -280,16 +281,6 @@ fn read_file_bytes_limited(
         out.extend_from_slice(&chunk[..n]);
     }
     Ok(Ok(out))
-}
-
-fn write_file_atomic(path: &Path, bytes: &[u8]) -> Result<(), String> {
-    let mut file =
-        fs::File::create(path).map_err(|err| format!("failed to open file for write: {err}"))?;
-    file.write_all(bytes)
-        .map_err(|err| format!("failed to write edited file: {err}"))?;
-    file.flush()
-        .map_err(|err| format!("failed to flush edited file: {err}"))?;
-    Ok(())
 }
 
 fn detect_uses_crlf(text: &str) -> bool {

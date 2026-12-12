@@ -13,9 +13,9 @@ use workspace_sandbox::{
 };
 
 pub use config::{FsSandboxConfig, OutsidePolicy};
-pub(crate) use workspace_sandbox::{paths_equivalent, snapshot_path_key, strip_display_path};
-
-pub(crate) use crate::helpers::is_symlink_or_reparse_link;
+pub(crate) use workspace_sandbox::{
+    is_symlink_or_reparse_link, paths_equivalent, snapshot_path_key, strip_display_path,
+};
 
 /// 经 `FsSandbox::resolve_path` 验证通过后的目标路径快照。
 #[derive(Debug, Clone)]
