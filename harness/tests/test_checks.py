@@ -1169,6 +1169,9 @@ class GateTest(IsolatedGitTestCase):
                 "clippy --workspace --all-targets",
                 "clippy --workspace --lib",
                 "test --workspace",
+                "test -p",
+                "clippy -p runtime-dto",
+                "run ipc:check",
             ],
         )
 
@@ -1365,9 +1368,9 @@ class GateTest(IsolatedGitTestCase):
         rs_entries = [(c, e) for c, e in recorded if Path(c[0]).stem.lower() == "cargo"]
         self.assertEqual(
             sorted(c[1:] for c in fe_cmds),
-            [["run", "lint"], ["run", "test"], ["run", "test:e2e-guards"], ["run", "typecheck"]],
+            [["run", "ipc:check"], ["run", "lint"], ["run", "test"], ["run", "test:e2e-guards"], ["run", "typecheck"]],
         )
-        self.assertEqual(len(rs_entries), 4)
+        self.assertEqual(len(rs_entries), 6)
         for _, env in rs_entries:
             self.assertEqual(env, alt_env)
 
@@ -1440,7 +1443,7 @@ class GateTest(IsolatedGitTestCase):
         self.assertIn("bun run test:e2e-guards", text)
         self.assertIn("bun run test:harness", text)
         self.assertIn("python harness/bin/hx.py check slop --all", text)
-        self.assertIn("needs: [scope, frontend, e2e, rust, harness]", text)
+        self.assertIn("needs: [scope, frontend, e2e, rust, harness, ipc-contract]", text)
         self.assertIn("os: [ubuntu-latest, windows-latest]", text)
 
     def test_package_json_vitest_scripts_cover_all_vite_config_projects(self):

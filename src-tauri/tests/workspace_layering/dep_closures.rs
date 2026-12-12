@@ -3,12 +3,14 @@ use std::collections::HashMap;
 use crate::common::rust_lexer::rust_files;
 
 use super::support::{
-    ALLOWED_RUNTIME_CONFIG_PROD_DEPS, ALLOWED_RUNTIME_DTO_PROD_DEPS, FORBIDDEN_AGENT_RUNTIME_DEPS,
-    FORBIDDEN_APPROVAL_POLICY_DEPS, FORBIDDEN_BASE_CRATE_DEPS, FORBIDDEN_CONTEXT_MANAGER_DEPS,
-    FORBIDDEN_PROVIDER_COMMON_DEPS, FORBIDDEN_RUNTIME_CONFIG_DEPS, FORBIDDEN_RUNTIME_DTO_DEPS,
-    FORBIDDEN_TERMINAL_PTY_DEPS, closure_hits, find_ident_refs, load_cargo_lock_deps,
-    load_workspace_prod_manifests, missing_provider_common_dep, parse_prod_deps,
-    prod_dep_whitelist_diff, workspace_root,
+    ALLOWED_RUNTIME_CONFIG_PROD_DEPS, ALLOWED_RUNTIME_DTO_OPTIONAL_DEPS,
+    ALLOWED_RUNTIME_DTO_PROD_DEPS, FORBIDDEN_AGENT_RUNTIME_DEPS, FORBIDDEN_APPROVAL_POLICY_DEPS,
+    FORBIDDEN_BASE_CRATE_DEPS, FORBIDDEN_CONTEXT_MANAGER_DEPS, FORBIDDEN_PROVIDER_COMMON_DEPS,
+    FORBIDDEN_RUNTIME_CONFIG_DEPS, FORBIDDEN_RUNTIME_DTO_DEPS, FORBIDDEN_TERMINAL_PTY_DEPS,
+    build_default_closure_graph, closure_hits, find_ident_refs, load_cargo_lock_deps,
+    load_workspace_manifests, load_workspace_prod_deps_split, load_workspace_prod_manifests,
+    missing_provider_common_dep, parse_manifest_deps, parse_prod_deps, prod_dep_whitelist_diff,
+    workspace_root,
 };
 
 #[test]
@@ -32,7 +34,10 @@ fn prod_dep_parser_and_closure_detectors_catch_base_and_tool_violations_and_igno
             "[package]\nname = \"security-redact\"\n[dependencies]\nstorage_sqlite = { path = \"../storage-sqlite\" }\n",
         ),
     ] {
-        manifests.insert("security-redact".to_owned(), parse_prod_deps(manifest));
+        manifests.insert(
+            "security-redact".to_owned(),
+            parse_prod_deps(manifest).default_active,
+        );
         assert!(
             !closure_hits(&manifests, "security-redact", FORBIDDEN_BASE_CRATE_DEPS).is_empty(),
             "{label} 违规依赖必须被拦截"
@@ -52,7 +57,8 @@ fn prod_dep_parser_and_closure_detectors_catch_base_and_tool_violations_and_igno
         "tool-fs".to_owned(),
         parse_prod_deps(
             "[package]\nname = \"tool-fs\"\n[dependencies]\nworkspace-sandbox = { path = \"../workspace-sandbox\" }\n[dev-dependencies]\napproval-policy = { path = \"../approval-policy\" }\n",
-        ),
+        )
+        .default_active,
     );
     assert!(closure_hits(&manifests, "tool-fs", &["approval-policy"]).is_empty());
 
@@ -61,7 +67,8 @@ fn prod_dep_parser_and_closure_detectors_catch_base_and_tool_violations_and_igno
         "provider-demo".to_owned(),
         parse_prod_deps(
             "[package]\nname = \"provider-demo\"\n[dependencies]\nagent-core = { path = \"../agent-core\" }\n[dev-dependencies]\nprovider-common = { path = \"../provider-common\" }\n",
-        ),
+        )
+        .default_active,
     );
     assert_eq!(
         missing_provider_common_dep(&manifests),
@@ -71,7 +78,8 @@ fn prod_dep_parser_and_closure_detectors_catch_base_and_tool_violations_and_igno
         "provider-demo".to_owned(),
         parse_prod_deps(
             "[package]\nname = \"provider-demo\"\n[dependencies]\ncommon = { package = \"provider_common\", path = \"../provider-common\" }\n",
-        ),
+        )
+        .default_active,
     );
     assert!(missing_provider_common_dep(&manifests).is_empty());
 
@@ -80,7 +88,8 @@ fn prod_dep_parser_and_closure_detectors_catch_base_and_tool_violations_and_igno
         "security-redact".to_owned(),
         parse_prod_deps(
             "[package]\nname = \"security-redact\"\n[dependencies]\nagent-core = { path = \"../agent-core\" }\n",
-        ),
+        )
+        .default_active,
     );
     assert_eq!(
         closure_hits(&manifests, "security-redact", FORBIDDEN_BASE_CRATE_DEPS),
@@ -90,7 +99,8 @@ fn prod_dep_parser_and_closure_detectors_catch_base_and_tool_violations_and_igno
         "security-redact".to_owned(),
         parse_prod_deps(
             "[package]\nname = \"security-redact\"\n[dependencies]\nregex = \"1\"\n[dev-dependencies]\nagent-core = { path = \"../agent-core\" }\n",
-        ),
+        )
+        .default_active,
     );
     assert!(closure_hits(&manifests, "security-redact", FORBIDDEN_BASE_CRATE_DEPS).is_empty());
 }
@@ -114,7 +124,10 @@ fn prod_dep_closure_detectors_catch_runtime_approval_and_provider_common_reverse
             "[package]\nname = \"agent-runtime\"\n[dependencies]\ndb = { package = \"storage_sqlite\", path = \"../storage-sqlite\" }\n",
         ),
     ] {
-        manifests.insert("agent-runtime".to_owned(), parse_prod_deps(manifest));
+        manifests.insert(
+            "agent-runtime".to_owned(),
+            parse_prod_deps(manifest).default_active,
+        );
         assert!(
             !closure_hits(&manifests, "agent-runtime", FORBIDDEN_AGENT_RUNTIME_DEPS).is_empty(),
             "agent-runtime 违规依赖 `{label}` 必须被拦截"
@@ -130,7 +143,8 @@ fn prod_dep_closure_detectors_catch_runtime_approval_and_provider_common_reverse
         "agent-runtime".to_owned(),
         parse_prod_deps(
             "[package]\nname = \"agent-runtime\"\n[dependencies]\nagent-core = { path = \"../agent-core\" }\n[dev-dependencies]\ntauri = \"2\"\nkeyring = \"3\"\nstorage-sqlite = { path = \"../storage-sqlite\" }\n",
-        ),
+        )
+        .default_active,
     );
     assert!(closure_hits(&manifests, "agent-runtime", FORBIDDEN_AGENT_RUNTIME_DEPS).is_empty());
 
@@ -145,7 +159,10 @@ fn prod_dep_closure_detectors_catch_runtime_approval_and_provider_common_reverse
             "[package]\nname = \"approval-policy\"\n[dependencies]\nterm = { package = \"tool_terminal\", path = \"../tool-terminal\" }\n",
         ),
     ] {
-        manifests.insert("approval-policy".to_owned(), parse_prod_deps(manifest));
+        manifests.insert(
+            "approval-policy".to_owned(),
+            parse_prod_deps(manifest).default_active,
+        );
         assert!(
             !closure_hits(
                 &manifests,
@@ -160,7 +177,8 @@ fn prod_dep_closure_detectors_catch_runtime_approval_and_provider_common_reverse
         "approval-policy".to_owned(),
         parse_prod_deps(
             "[package]\nname = \"approval-policy\"\n[dependencies]\nagent-core = { path = \"../agent-core\" }\n[dev-dependencies]\ntool-fs = { path = \"../tool-fs\" }\ntool-terminal = { path = \"../tool-terminal\" }\n",
-        ),
+        )
+        .default_active,
     );
     assert!(
         closure_hits(
@@ -177,7 +195,10 @@ fn prod_dep_closure_detectors_catch_runtime_approval_and_provider_common_reverse
         "[package]\nname = \"provider-common\"\n[target.'cfg(unix)'.dependencies]\nstorage-sqlite = { path = \"../storage-sqlite\" }\n",
         "[package]\nname = \"provider-common\"\n[dependencies]\nvault = { package = \"keyring\", version = \"3\" }\n",
     ] {
-        manifests.insert("provider-common".to_owned(), parse_prod_deps(manifest));
+        manifests.insert(
+            "provider-common".to_owned(),
+            parse_prod_deps(manifest).default_active,
+        );
         assert!(
             !closure_hits(
                 &manifests,
@@ -219,7 +240,10 @@ fn prod_dep_closure_detector_catches_terminal_pty_violations_and_ignores_dev() {
             "[package]\nname = \"terminal-pty\"\n[dependencies]\nreqwest = \"0.12\"\n",
         ),
     ] {
-        manifests.insert("terminal-pty".to_owned(), parse_prod_deps(manifest));
+        manifests.insert(
+            "terminal-pty".to_owned(),
+            parse_prod_deps(manifest).default_active,
+        );
         assert!(
             !closure_hits(&manifests, "terminal-pty", FORBIDDEN_TERMINAL_PTY_DEPS).is_empty(),
             "terminal-pty 违规依赖 `{label}` 必须被拦截"
@@ -229,7 +253,8 @@ fn prod_dep_closure_detector_catches_terminal_pty_violations_and_ignores_dev() {
         "terminal-pty".to_owned(),
         parse_prod_deps(
             "[package]\nname = \"terminal-pty\"\n[dependencies]\nagent-core = { path = \"../agent-core\" }\nsecurity-redact = { path = \"../security-redact\" }\n[dev-dependencies]\ntool-terminal = { path = \"../tool-terminal\" }\ntauri = \"2\"\n",
-        ),
+        )
+        .default_active,
     );
     assert!(closure_hits(&manifests, "terminal-pty", FORBIDDEN_TERMINAL_PTY_DEPS).is_empty());
 }
@@ -264,10 +289,17 @@ fn prod_dep_closure_detectors_catch_runtime_dto_and_runtime_config_violations_an
         ),
         (
             "ts-rs",
-            "[package]\nname = \"runtime-dto\"\n[dependencies]\nts-rs = \"11\"\n",
+            "[package]\nname = \"runtime-dto\"\n[dependencies]\nts-rs = \"12\"\n",
+        ),
+        (
+            "ts-rs activated by default feature",
+            "[package]\nname = \"runtime-dto\"\n[features]\ndefault = [\"ts-export\"]\nts-export = [\"dep:ts-rs\"]\n[dependencies]\nts-rs = { version = \"12\", optional = true }\n",
         ),
     ] {
-        manifests.insert("runtime-dto".to_owned(), parse_prod_deps(manifest));
+        manifests.insert(
+            "runtime-dto".to_owned(),
+            parse_prod_deps(manifest).default_active,
+        );
         assert!(
             !closure_hits(&manifests, "runtime-dto", &FORBIDDEN_RUNTIME_DTO_DEPS).is_empty(),
             "runtime-dto 违规依赖 `{label}` 必须被拦截"
@@ -276,8 +308,9 @@ fn prod_dep_closure_detectors_catch_runtime_dto_and_runtime_config_violations_an
     manifests.insert(
         "runtime-dto".to_owned(),
         parse_prod_deps(
-            "[package]\nname = \"runtime-dto\"\n[dependencies]\nagent-core = { path = \"../agent-core\" }\nsecurity-redact = { path = \"../security-redact\" }\nserde = \"1\"\nserde_json = \"1\"\n[dev-dependencies]\ntokio = \"1\"\nurl = \"2\"\nts-rs = \"11\"\n",
-        ),
+            "[package]\nname = \"runtime-dto\"\n[features]\nts-export = [\"dep:ts-rs\"]\n[dependencies]\nagent-core = { path = \"../agent-core\" }\nsecurity-redact = { path = \"../security-redact\" }\nserde = \"1\"\nserde_json = \"1\"\nts-rs = { version = \"12\", optional = true }\n[dev-dependencies]\ntokio = \"1\"\nurl = \"2\"\n",
+        )
+        .default_active,
     );
     assert!(closure_hits(&manifests, "runtime-dto", &FORBIDDEN_RUNTIME_DTO_DEPS).is_empty());
 
@@ -303,7 +336,10 @@ fn prod_dep_closure_detectors_catch_runtime_dto_and_runtime_config_violations_an
             "[package]\nname = \"runtime-config\"\n[dependencies]\ndb = { package = \"storage_sqlite\", path = \"../storage-sqlite\" }\n",
         ),
     ] {
-        manifests.insert("runtime-config".to_owned(), parse_prod_deps(manifest));
+        manifests.insert(
+            "runtime-config".to_owned(),
+            parse_prod_deps(manifest).default_active,
+        );
         assert!(
             !closure_hits(&manifests, "runtime-config", &FORBIDDEN_RUNTIME_CONFIG_DEPS).is_empty(),
             "runtime-config 违规依赖 `{label}` 必须被拦截"
@@ -313,33 +349,111 @@ fn prod_dep_closure_detectors_catch_runtime_dto_and_runtime_config_violations_an
         "runtime-config".to_owned(),
         parse_prod_deps(
             "[package]\nname = \"runtime-config\"\n[dependencies]\nagent-core = { path = \"../agent-core\" }\nruntime-dto = { path = \"../runtime-dto\" }\nworkspace-sandbox = { path = \"../workspace-sandbox\" }\ncommand-guard = { path = \"../command-guard\" }\nurl = \"2\"\nserde = \"1\"\nserde_json = \"1\"\n[dev-dependencies]\nprovider-anthropic = { path = \"../provider-anthropic\" }\n",
-        ),
+        )
+        .default_active,
     );
     assert!(closure_hits(&manifests, "runtime-config", &FORBIDDEN_RUNTIME_CONFIG_DEPS).is_empty());
 }
 
 #[test]
+fn parse_prod_deps_distinguishes_default_active_vs_optional_and_propagates_workspace_features() {
+    // 正向：非默认 feature 下的 optional = true 归入 optional_inactive，弱依赖 dep?/feat 亦不激活
+    let inactive = parse_prod_deps(
+        "[package]\nname = \"runtime-dto\"\n[features]\ndefault = [\"ts-rs?/serde-compat\"]\nts-export = [\"dep:ts-rs\"]\n[dependencies]\nserde = \"1\"\nts-rs = { version = \"12\", optional = true }\n",
+    );
+    assert_eq!(inactive.default_active, vec!["serde".to_owned()]);
+    assert_eq!(inactive.optional_inactive, vec!["ts-rs".to_owned()]);
+
+    // 负向：任一方式在 [features].default 中激活 optional 依赖（传递、dep:、隐式同名、非弱 dep/feat、改名）均计入 default_active
+    for (label, manifest) in [
+        (
+            "transitive default feature",
+            "[package]\nname = \"demo\"\n[features]\ndefault = [\"a\"]\na = [\"b\"]\nb = [\"dep:ts-rs\"]\n[dependencies]\nts-rs = { version = \"12\", optional = true }\n",
+        ),
+        (
+            "implicit optional feature",
+            "[package]\nname = \"demo\"\n[features]\ndefault = [\"ts-rs\"]\n[dependencies]\nts-rs = { version = \"12\", optional = true }\n",
+        ),
+        (
+            "non-weak dep/feat",
+            "[package]\nname = \"demo\"\n[features]\ndefault = [\"ts-rs/serde-compat\"]\n[dependencies]\nts-rs = { version = \"12\", optional = true }\n",
+        ),
+        (
+            "renamed optional package",
+            "[package]\nname = \"demo\"\n[features]\ndefault = [\"dep:my_ts\"]\n[dependencies]\nmy_ts = { package = \"ts-rs\", version = \"12\", optional = true }\n",
+        ),
+    ] {
+        let parsed = parse_prod_deps(manifest);
+        assert_eq!(
+            parsed.default_active,
+            vec!["ts-rs".to_owned()],
+            "{label} 必须将 ts-rs 计入 default_active"
+        );
+        assert!(parsed.optional_inactive.is_empty());
+    }
+
+    // 跨工作区 feature 传播：下游默认启用 runtime-dto/ts-export 时，zach-agent 默认闭包必须捕获 ts-rs
+    let dto_manifest = parse_manifest_deps(
+        "[package]\nname = \"runtime-dto\"\n[features]\nts-export = [\"dep:ts-rs\"]\n[dependencies]\nserde = \"1\"\nts-rs = { version = \"12\", optional = true }\n",
+    );
+    let clean_shell = parse_manifest_deps(
+        "[package]\nname = \"zach-agent\"\n[dependencies]\nruntime-dto = { path = \"../crates/runtime-dto\" }\n",
+    );
+    let leaky_shell = parse_manifest_deps(
+        "[package]\nname = \"zach-agent\"\n[dependencies]\nruntime-dto = { path = \"../crates/runtime-dto\", features = [\"ts-export\"] }\n",
+    );
+    let lock = HashMap::from([(
+        "runtime-dto".to_owned(),
+        vec!["serde".to_owned(), "ts-rs".to_owned()],
+    )]);
+
+    let clean_ws = HashMap::from([
+        ("runtime-dto".to_owned(), dto_manifest.clone()),
+        ("zach-agent".to_owned(), clean_shell),
+    ]);
+    let clean_graph = build_default_closure_graph(&clean_ws, &lock, "zach-agent");
+    assert!(closure_hits(&clean_graph, "zach-agent", &["ts-rs"]).is_empty());
+
+    let leaky_ws = HashMap::from([
+        ("runtime-dto".to_owned(), dto_manifest),
+        ("zach-agent".to_owned(), leaky_shell),
+    ]);
+    let leaky_graph = build_default_closure_graph(&leaky_ws, &lock, "zach-agent");
+    assert_eq!(
+        closure_hits(&leaky_graph, "zach-agent", &["ts-rs"]),
+        vec!["zach-agent -> runtime-dto -> ts-rs".to_owned()]
+    );
+}
+
+#[test]
 fn runtime_dto_and_config_whitelists_and_full_no_io_blacklist_catch_violations() {
-    // 1. 严格生产依赖白名单正反自检（覆盖多余未授权依赖、缺失必需依赖与 dev 放行）
+    // 1. 严格生产依赖白名单正反自检（覆盖多余未授权依赖、缺失必需依赖与 dev/optional 放行）
     let valid_dto = parse_prod_deps(
-        "[package]\nname = \"runtime-dto\"\n[dependencies]\nagent-core = { path = \"../agent-core\" }\nsecurity-redact = { path = \"../security-redact\" }\nserde = \"1\"\nserde_json = \"1\"\n[dev-dependencies]\nanyhow = \"1\"\n",
+        "[package]\nname = \"runtime-dto\"\n[features]\nts-export = [\"dep:ts-rs\"]\n[dependencies]\nagent-core = { path = \"../agent-core\" }\nsecurity-redact = { path = \"../security-redact\" }\nserde = \"1\"\nserde_json = \"1\"\nts-rs = { version = \"12\", optional = true }\n[dev-dependencies]\nanyhow = \"1\"\n",
     );
     assert_eq!(
-        prod_dep_whitelist_diff(&valid_dto, ALLOWED_RUNTIME_DTO_PROD_DEPS),
+        prod_dep_whitelist_diff(&valid_dto.default_active, ALLOWED_RUNTIME_DTO_PROD_DEPS),
+        (Vec::new(), Vec::new())
+    );
+    assert_eq!(
+        prod_dep_whitelist_diff(
+            &valid_dto.optional_inactive,
+            ALLOWED_RUNTIME_DTO_OPTIONAL_DEPS
+        ),
         (Vec::new(), Vec::new())
     );
     let extra_dto = parse_prod_deps(
         "[package]\nname = \"runtime-dto\"\n[dependencies]\nagent-core = { path = \"../agent-core\" }\nsecurity-redact = { path = \"../security-redact\" }\nserde = \"1\"\nserde_json = \"1\"\n[target.'cfg(unix)'.dependencies]\nregex = \"1\"\n",
     );
     assert_eq!(
-        prod_dep_whitelist_diff(&extra_dto, ALLOWED_RUNTIME_DTO_PROD_DEPS),
+        prod_dep_whitelist_diff(&extra_dto.default_active, ALLOWED_RUNTIME_DTO_PROD_DEPS),
         (vec!["regex".to_owned()], Vec::new())
     );
     let missing_dto = parse_prod_deps(
         "[package]\nname = \"runtime-dto\"\n[dependencies]\nagent-core = { path = \"../agent-core\" }\nserde = \"1\"\nserde_json = \"1\"\n",
     );
     assert_eq!(
-        prod_dep_whitelist_diff(&missing_dto, ALLOWED_RUNTIME_DTO_PROD_DEPS),
+        prod_dep_whitelist_diff(&missing_dto.default_active, ALLOWED_RUNTIME_DTO_PROD_DEPS),
         (Vec::new(), vec!["security-redact".to_owned()])
     );
 
@@ -347,21 +461,30 @@ fn runtime_dto_and_config_whitelists_and_full_no_io_blacklist_catch_violations()
         "[package]\nname = \"runtime-config\"\n[dependencies]\nagent-core = { path = \"../agent-core\" }\ncommand-guard = { path = \"../command-guard\" }\nruntime-dto = { path = \"../runtime-dto\" }\nserde = \"1\"\nserde_json = \"1\"\nurl = \"2\"\nworkspace-sandbox = { path = \"../workspace-sandbox\" }\n[dev-dependencies]\ntempfile = \"3\"\n",
     );
     assert_eq!(
-        prod_dep_whitelist_diff(&valid_config, ALLOWED_RUNTIME_CONFIG_PROD_DEPS),
+        prod_dep_whitelist_diff(
+            &valid_config.default_active,
+            ALLOWED_RUNTIME_CONFIG_PROD_DEPS
+        ),
         (Vec::new(), Vec::new())
     );
     let extra_config = parse_prod_deps(
         "[package]\nname = \"runtime-config\"\n[dependencies]\nagent-core = { path = \"../agent-core\" }\ncommand-guard = { path = \"../command-guard\" }\nruntime-dto = { path = \"../runtime-dto\" }\nserde = \"1\"\nserde_json = \"1\"\nurl = \"2\"\nworkspace-sandbox = { path = \"../workspace-sandbox\" }\nanyhow = \"1\"\n",
     );
     assert_eq!(
-        prod_dep_whitelist_diff(&extra_config, ALLOWED_RUNTIME_CONFIG_PROD_DEPS),
+        prod_dep_whitelist_diff(
+            &extra_config.default_active,
+            ALLOWED_RUNTIME_CONFIG_PROD_DEPS
+        ),
         (vec!["anyhow".to_owned()], Vec::new())
     );
     let missing_config = parse_prod_deps(
         "[package]\nname = \"runtime-config\"\n[dependencies]\nagent-core = { path = \"../agent-core\" }\nruntime-dto = { path = \"../runtime-dto\" }\nserde = \"1\"\nserde_json = \"1\"\nurl = \"2\"\nworkspace-sandbox = { path = \"../workspace-sandbox\" }\n",
     );
     assert_eq!(
-        prod_dep_whitelist_diff(&missing_config, ALLOWED_RUNTIME_CONFIG_PROD_DEPS),
+        prod_dep_whitelist_diff(
+            &missing_config.default_active,
+            ALLOWED_RUNTIME_CONFIG_PROD_DEPS
+        ),
         (Vec::new(), vec!["command-guard".to_owned()])
     );
 
@@ -434,15 +557,19 @@ fn assert_runtime_dto_and_config_closures_and_safety_guards(
     manifests: &HashMap<String, Vec<String>>,
 ) {
     let lock_deps = load_cargo_lock_deps(root);
-    for (pkg, allowed, forbidden) in [
+    let ws_manifests = load_workspace_manifests(root);
+    let split_deps = load_workspace_prod_deps_split(root);
+    for (pkg, allowed, allowed_optional, forbidden) in [
         (
             "runtime-dto",
             ALLOWED_RUNTIME_DTO_PROD_DEPS,
+            ALLOWED_RUNTIME_DTO_OPTIONAL_DEPS,
             FORBIDDEN_RUNTIME_DTO_DEPS.as_slice(),
         ),
         (
             "runtime-config",
             ALLOWED_RUNTIME_CONFIG_PROD_DEPS,
+            &[][..],
             FORBIDDEN_RUNTIME_CONFIG_DEPS.as_slice(),
         ),
     ] {
@@ -450,18 +577,40 @@ fn assert_runtime_dto_and_config_closures_and_safety_guards(
         let (unexpected, missing) = prod_dep_whitelist_diff(&manifests[pkg], allowed);
         assert!(
             unexpected.is_empty() && missing.is_empty(),
-            "{pkg} 生产依赖必须严格等于白名单 {allowed:?}（多出={unexpected:?}，缺失={missing:?}）"
+            "{pkg} 默认生产依赖必须严格等于白名单 {allowed:?}（多出={unexpected:?}，缺失={missing:?}）"
+        );
+        let (unexpected_opt, missing_opt) =
+            prod_dep_whitelist_diff(&split_deps[pkg].optional_inactive, allowed_optional);
+        assert!(
+            unexpected_opt.is_empty() && missing_opt.is_empty(),
+            "{pkg} 可选非默认依赖必须严格等于白名单 {allowed_optional:?}（多出={unexpected_opt:?}，缺失={missing_opt:?}）"
         );
         let manifest_hits = closure_hits(manifests, pkg, forbidden);
         assert!(
             manifest_hits.is_empty(),
-            "{pkg} 生产依赖闭包不得引入异步/网络/TLS/协议/工具/策略/存储/桌面壳：{manifest_hits:#?}"
+            "{pkg} 生产依赖闭包不得引入异步/网络/TLS/协议/工具/策略/存储/桌面壳/默认 ts-rs：{manifest_hits:#?}"
         );
         assert!(lock_deps.contains_key(pkg), "Cargo.lock 必须包含 {pkg}");
-        let lock_hits = closure_hits(&lock_deps, pkg, forbidden);
+        let default_graph = build_default_closure_graph(&ws_manifests, &lock_deps, pkg);
+        let default_lock_hits = closure_hits(&default_graph, pkg, forbidden);
         assert!(
-            lock_hits.is_empty(),
-            "{pkg} 在 Cargo.lock 中的传递依赖闭包不得引入禁用 crate：{lock_hits:#?}"
+            default_lock_hits.is_empty(),
+            "{pkg} 默认构建传递依赖闭包（含 Cargo.lock 外部依赖）不得引入禁用 crate：{default_lock_hits:#?}"
+        );
+    }
+
+    // ADR-0029 第 3 节：锁定桌面端默认构建（zach-agent）及 runtime-config 默认依赖闭包均零 ts-rs 污染
+    for pkg in [
+        "runtime-dto",
+        "runtime-config",
+        "agent-runtime",
+        "zach-agent",
+    ] {
+        let default_graph = build_default_closure_graph(&ws_manifests, &lock_deps, pkg);
+        let ts_rs_hits = closure_hits(&default_graph, pkg, &["ts-rs"]);
+        assert!(
+            ts_rs_hits.is_empty(),
+            "{pkg} 默认生产依赖闭包不得激活 ts-rs：{ts_rs_hits:#?}"
         );
     }
 

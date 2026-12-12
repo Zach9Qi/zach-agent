@@ -7,11 +7,15 @@ rust-version.workspace = true
 license.workspace = true
 publish = false
 
+[features]
+ts-export = ["dep:ts-rs"]
+
 [dependencies]
 agent-core = { path = "../agent-core" }
 security-redact = { path = "../security-redact" }
 serde = { version = "1.0.229", features = ["derive"] }
 serde_json = "1.0.154"
+ts-rs = { workspace = true, optional = true }
 
 [lints]
 workspace = true

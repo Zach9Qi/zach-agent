@@ -11,6 +11,11 @@ use super::model_catalog::{ModelOverrideDto, ResolvedModelMetaDto};
 
 /// 支持的三大模型协议 DTO（与 `agent_core::ProtocolKind` 逐项互转，ADR-0013 第 2 节）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[cfg_attr(
+    feature = "ts-export",
+    derive(ts_rs::TS),
+    ts(export, rename = "ProtocolKind", export_to = "provider/")
+)]
 pub enum ProtocolKindDto {
     #[default]
     #[serde(rename = "anthropic_messages")]
@@ -44,6 +49,11 @@ impl From<ProtocolKindDto> for ProtocolKind {
 /// 服务商预设标识 DTO（7 个官方预设 + `custom` 自定义连接形态，ADR-0021 第 2、4 节）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
+#[cfg_attr(
+    feature = "ts-export",
+    derive(ts_rs::TS),
+    ts(export, rename = "ProviderPresetId", export_to = "provider/")
+)]
 pub enum ProviderPresetIdDto {
     #[default]
     Anthropic,
@@ -59,7 +69,13 @@ pub enum ProviderPresetIdDto {
 /// 面向前端只读下发的官方服务商预设元数据 DTO（不含 `custom`，ADR-0021 第 2、5 节）。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
+#[cfg_attr(
+    feature = "ts-export",
+    derive(ts_rs::TS),
+    ts(export, export_to = "provider/")
+)]
 pub struct ProviderPresetDto {
+    #[cfg_attr(feature = "ts-export", ts(type = "BuiltInProviderPresetId"))]
     pub id: ProviderPresetIdDto,
     pub name: String,
     pub protocol: ProtocolKindDto,
@@ -71,6 +87,11 @@ pub struct ProviderPresetDto {
 /// 上游认证头模式 DTO（与协议适配器的认证头模式一一对应）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
+#[cfg_attr(
+    feature = "ts-export",
+    derive(ts_rs::TS),
+    ts(export, rename = "AuthMode", export_to = "provider/")
+)]
 pub enum AuthModeDto {
     #[default]
     ApiKey,
@@ -80,18 +101,30 @@ pub enum AuthModeDto {
 /// `preset == "custom"` 时的自定义连接配置 DTO（ADR-0021 第 4、5 节）。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
+#[cfg_attr(
+    feature = "ts-export",
+    derive(ts_rs::TS),
+    ts(export, export_to = "provider/")
+)]
 pub struct CustomConnectionDto {
     pub protocol: ProtocolKindDto,
     pub base_url: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts-export", ts(optional))]
     pub auth_mode: Option<AuthModeDto>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts-export", ts(optional))]
     pub include_usage: Option<bool>,
 }
 
 /// 推理强度七值并集 DTO（与 `agent_core::ReasoningEffort` 逐项互转，ADR-0014 决策 1）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
+#[cfg_attr(
+    feature = "ts-export",
+    derive(ts_rs::TS),
+    ts(export, rename = "ReasoningEffort", export_to = "provider/")
+)]
 pub enum ReasoningEffortDto {
     #[serde(rename = "none")]
     Off,
@@ -137,6 +170,11 @@ impl From<ReasoningEffortDto> for ReasoningEffort {
 /// `protocol`、`base_url`、`supports_model_listing`、`resolved_models` 为解析后的只读值。
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
+#[cfg_attr(
+    feature = "ts-export",
+    derive(ts_rs::TS),
+    ts(export, export_to = "provider/")
+)]
 pub struct ProviderProfileDto {
     pub id: String,
     pub name: String,
@@ -144,6 +182,7 @@ pub struct ProviderProfileDto {
     pub protocol: ProtocolKindDto,
     pub base_url: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts-export", ts(optional))]
     pub custom: Option<CustomConnectionDto>,
     #[serde(default)]
     pub max_output_tokens: Option<u32>,
@@ -152,14 +191,24 @@ pub struct ProviderProfileDto {
     pub supports_model_listing: bool,
     pub api_key_configured: bool,
     #[serde(default)]
+    #[cfg_attr(feature = "ts-export", ts(type = "Record<string, ModelOverrideDto>"))]
     pub model_overrides: BTreeMap<String, ModelOverrideDto>,
     #[serde(default)]
+    #[cfg_attr(
+        feature = "ts-export",
+        ts(type = "Record<string, ResolvedModelMetaDto>")
+    )]
     pub resolved_models: BTreeMap<String, ResolvedModelMetaDto>,
 }
 
 /// 跨服务商指向具体模型的轻量引用 DTO（收藏与最近使用模型列表，均不含密钥）。
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
+#[cfg_attr(
+    feature = "ts-export",
+    derive(ts_rs::TS),
+    ts(export, export_to = "provider/")
+)]
 pub struct ModelRefDto {
     pub profile_id: String,
     pub model: String,
@@ -168,7 +217,13 @@ pub struct ModelRefDto {
 /// 运行时非敏感状态摘要（ADR-0013 / ADR-0014 / ADR-0021），绝不含任何密钥明文。
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
+#[cfg_attr(
+    feature = "ts-export",
+    derive(ts_rs::TS),
+    ts(export, export_to = "provider/")
+)]
 pub struct RuntimeStatusDto {
+    #[cfg_attr(feature = "ts-export", ts(type = "Platform"))]
     pub platform: PlatformDto,
     pub active_profile_id: Option<String>,
     pub active_model: Option<String>,
@@ -192,27 +247,39 @@ pub struct RuntimeStatusDto {
 /// `api_key` 直接反序列化为 `SecretString` 并在析构时清零；手写 `Debug` 强制输出 `[REDACTED]`。
 #[derive(Clone, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
+#[cfg_attr(
+    feature = "ts-export",
+    derive(ts_rs::TS),
+    ts(export, export_to = "provider/")
+)]
 pub struct SaveProviderProfileInput {
     pub id: String,
     pub name: String,
     pub preset: ProviderPresetIdDto,
     #[serde(default)]
+    #[cfg_attr(feature = "ts-export", ts(optional = nullable))]
     pub custom: Option<CustomConnectionDto>,
     #[serde(default)]
+    #[cfg_attr(feature = "ts-export", ts(optional = nullable))]
     pub max_output_tokens: Option<u32>,
     #[serde(default)]
     pub synced_models: Vec<String>,
     #[serde(default)]
     pub custom_models: Vec<String>,
     #[serde(default)]
+    #[cfg_attr(feature = "ts-export", ts(optional = nullable, as = "Option<String>"))]
     pub api_key: Option<SecretString>,
     #[serde(default)]
+    #[cfg_attr(feature = "ts-export", ts(optional, as = "Option<bool>"))]
     pub clear_api_key: bool,
     #[serde(default)]
+    #[cfg_attr(feature = "ts-export", ts(optional = nullable))]
     pub activate: Option<bool>,
     #[serde(default)]
+    #[cfg_attr(feature = "ts-export", ts(optional = nullable))]
     pub preferred_model: Option<String>,
     #[serde(default)]
+    #[cfg_attr(feature = "ts-export", ts(type = "Record<string, ModelOverrideDto>"))]
     pub model_overrides: BTreeMap<String, ModelOverrideDto>,
 }
 
@@ -238,6 +305,11 @@ impl fmt::Debug for SaveProviderProfileInput {
 /// 删除指定连接配置及其对应钥匙串条目的入参。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
+#[cfg_attr(
+    feature = "ts-export",
+    derive(ts_rs::TS),
+    ts(export, export_to = "provider/")
+)]
 pub struct DeleteProviderProfileInput {
     pub profile_id: String,
 }
@@ -245,6 +317,11 @@ pub struct DeleteProviderProfileInput {
 /// 切换全局激活连接配置与模型的入参。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
+#[cfg_attr(
+    feature = "ts-export",
+    derive(ts_rs::TS),
+    ts(export, export_to = "provider/")
+)]
 pub struct SetActiveModelInput {
     pub profile_id: String,
     pub model: String,
@@ -253,6 +330,11 @@ pub struct SetActiveModelInput {
 /// 设置或关闭全局思考推理强度的入参（`effort: None` 表示关闭思考开关，非空取跨协议通用档位）。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
+#[cfg_attr(
+    feature = "ts-export",
+    derive(ts_rs::TS),
+    ts(export, export_to = "provider/")
+)]
 pub struct SetReasoningEffortInput {
     #[serde(default)]
     pub effort: Option<ReasoningEffortDto>,
@@ -261,6 +343,11 @@ pub struct SetReasoningEffortInput {
 /// 收藏或取消收藏指定连接配置下某个模型的入参。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
+#[cfg_attr(
+    feature = "ts-export",
+    derive(ts_rs::TS),
+    ts(export, export_to = "provider/")
+)]
 pub struct SetModelFavoriteInput {
     pub profile_id: String,
     pub model: String,
@@ -270,6 +357,11 @@ pub struct SetModelFavoriteInput {
 /// 设置或清除全局单轮最大执行步数的入参（ADR-0014 决策 9）。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
+#[cfg_attr(
+    feature = "ts-export",
+    derive(ts_rs::TS),
+    ts(export, export_to = "provider/")
+)]
 pub struct SetMaxStepsInput {
     #[serde(default)]
     pub max_steps: Option<u32>,
@@ -278,6 +370,11 @@ pub struct SetMaxStepsInput {
 /// 设置全局上下文自动压缩开关与触发阈值百分比的入参（阈值限定在 `50..=85`，ADR-0025 第 5 节）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
+#[cfg_attr(
+    feature = "ts-export",
+    derive(ts_rs::TS),
+    ts(export, export_to = "provider/")
+)]
 pub struct SetCompactionSettingsInput {
     pub auto_compact_enabled: bool,
     pub auto_compact_threshold_percent: u8,
@@ -288,13 +385,21 @@ pub struct SetCompactionSettingsInput {
 /// `api_key` 仅在本次调用期间存于内存临时存储，绝不写钥匙串或磁盘；手写 `Debug` 强制输出 `[REDACTED]`。
 #[derive(Clone, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
+#[cfg_attr(
+    feature = "ts-export",
+    derive(ts_rs::TS),
+    ts(export, export_to = "provider/")
+)]
 pub struct SyncProviderModelsInput {
     #[serde(default)]
+    #[cfg_attr(feature = "ts-export", ts(optional = nullable))]
     pub profile_id: Option<String>,
     pub preset: ProviderPresetIdDto,
     #[serde(default)]
+    #[cfg_attr(feature = "ts-export", ts(optional = nullable))]
     pub custom: Option<CustomConnectionDto>,
     #[serde(default)]
+    #[cfg_attr(feature = "ts-export", ts(optional = nullable, as = "Option<String>"))]
     pub api_key: Option<SecretString>,
 }
 
@@ -312,15 +417,29 @@ impl fmt::Debug for SyncProviderModelsInput {
 /// `sync_provider_models` 返回的归一化模型列表及按目录解析的元数据。
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
+#[cfg_attr(
+    feature = "ts-export",
+    derive(ts_rs::TS),
+    ts(export, export_to = "provider/")
+)]
 pub struct SyncProviderModelsResult {
     pub models: Vec<String>,
     #[serde(default)]
+    #[cfg_attr(
+        feature = "ts-export",
+        ts(type = "Record<string, ResolvedModelMetaDto>")
+    )]
     pub resolved_models: BTreeMap<String, ResolvedModelMetaDto>,
 }
 
 /// 按已落盘连接配置刷新上游模型列表并原子写回 `syncedModels` 的入参（ADR-0021 第 5、6 节）。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
+#[cfg_attr(
+    feature = "ts-export",
+    derive(ts_rs::TS),
+    ts(export, export_to = "provider/")
+)]
 pub struct RefreshProviderModelsInput {
     pub profile_id: String,
 }
@@ -330,13 +449,21 @@ pub struct RefreshProviderModelsInput {
 /// `api_key` 仅在本次调用期间存于内存临时存储，绝不写钥匙串或磁盘；手写 `Debug` 强制输出 `[REDACTED]`。
 #[derive(Clone, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
+#[cfg_attr(
+    feature = "ts-export",
+    derive(ts_rs::TS),
+    ts(export, export_to = "provider/")
+)]
 pub struct TestProviderModelInput {
     #[serde(default)]
+    #[cfg_attr(feature = "ts-export", ts(optional = nullable))]
     pub profile_id: Option<String>,
     pub preset: ProviderPresetIdDto,
     #[serde(default)]
+    #[cfg_attr(feature = "ts-export", ts(optional = nullable))]
     pub custom: Option<CustomConnectionDto>,
     #[serde(default)]
+    #[cfg_attr(feature = "ts-export", ts(optional = nullable, as = "Option<String>"))]
     pub api_key: Option<SecretString>,
     pub model: String,
 }
@@ -356,7 +483,13 @@ impl fmt::Debug for TestProviderModelInput {
 /// `test_provider_model` 探测成功返回的目标模型与实测首响延迟（毫秒）。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
+#[cfg_attr(
+    feature = "ts-export",
+    derive(ts_rs::TS),
+    ts(export, export_to = "provider/")
+)]
 pub struct TestProviderModelResult {
     pub model: String,
+    #[cfg_attr(feature = "ts-export", ts(type = "number"))]
     pub latency_ms: u64,
 }

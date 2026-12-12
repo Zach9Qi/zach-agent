@@ -85,6 +85,9 @@ pub(super) const FORBIDDEN_SYNC_NO_IO_DEPS: &[&str] = &[
 pub(super) const ALLOWED_RUNTIME_DTO_PROD_DEPS: &[&str] =
     &["agent-core", "security-redact", "serde", "serde-json"];
 
+/// `crates/runtime-dto/Cargo.toml` 严格允许的非默认 `optional = true` 依赖白名单（ADR-0029 第 3 节）。
+pub(super) const ALLOWED_RUNTIME_DTO_OPTIONAL_DEPS: &[&str] = &["ts-rs"];
+
 /// `crates/runtime-config/Cargo.toml` 严格允许的生产依赖白名单（按归一化名升序排列）。
 pub(super) const ALLOWED_RUNTIME_CONFIG_PROD_DEPS: &[&str] = &[
     "agent-core",
@@ -304,38 +307,236 @@ pub(super) fn normalize_crate_name(name: &str) -> String {
     name.replace('_', "-")
 }
 
-fn collect_dep_table(table: &Table, out: &mut Vec<String>) {
+/// 单条生产依赖条目（含别名、真实归一化 crate 名、`optional` 与默认传递的 feature 列表）。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) struct DepSpec {
+    pub alias: String,
+    pub pkg: String,
+    pub optional: bool,
+    pub default_features: bool,
+    pub features: Vec<String>,
+}
+
+/// 单个 `Cargo.toml` 解析后的生产依赖与 `[features]` 定义。
+#[derive(Debug, Clone, Default)]
+pub(super) struct WorkspaceManifest {
+    pub deps: Vec<DepSpec>,
+    pub features: HashMap<String, Vec<String>>,
+}
+
+/// 单个 `Cargo.toml` 解析后的生产依赖分区结果：严格区分默认激活依赖与 `optional = true` 非默认依赖。
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub(super) struct ParsedProdDeps {
+    pub default_active: Vec<String>,
+    pub optional_inactive: Vec<String>,
+}
+
+fn collect_dep_specs(table: &Table, out: &mut Vec<DepSpec>) {
     for (alias, spec) in table {
-        let actual = spec
-            .as_table()
+        let tbl = spec.as_table();
+        let actual = tbl
             .and_then(|t| t.get("package"))
             .and_then(Value::as_str)
             .unwrap_or(alias.as_str());
-        out.push(normalize_crate_name(actual));
+        let optional = tbl
+            .and_then(|t| t.get("optional"))
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
+        let default_features = tbl
+            .and_then(|t| {
+                t.get("default-features")
+                    .or_else(|| t.get("default_features"))
+            })
+            .and_then(Value::as_bool)
+            .unwrap_or(true);
+        let features = tbl
+            .and_then(|t| t.get("features"))
+            .and_then(Value::as_array)
+            .map(|items| {
+                items
+                    .iter()
+                    .filter_map(Value::as_str)
+                    .map(str::to_owned)
+                    .collect()
+            })
+            .unwrap_or_default();
+        out.push(DepSpec {
+            alias: alias.clone(),
+            pkg: normalize_crate_name(actual),
+            optional,
+            default_features,
+            features,
+        });
     }
 }
 
-/// 解析单个 `Cargo.toml` 的全部生产依赖（采集 `[dependencies]` 与 `[target.*.dependencies]`，
-/// 解析 `package = "..."` 改名并归一化 `-`/`_`，排除 `[dev-dependencies]` 与 `[build-dependencies]`）。
-pub(super) fn parse_prod_deps(manifest_source: &str) -> Vec<String> {
+/// 解析单个 `Cargo.toml` 的全部生产依赖表（`[dependencies]`、`[target.*.dependencies]`）与 `[features]`。
+pub(super) fn parse_manifest_deps(manifest_source: &str) -> WorkspaceManifest {
     let table: Table = toml::from_str(manifest_source).expect("解析 Cargo.toml 失败");
     let mut deps = Vec::new();
     if let Some(normal) = table.get("dependencies").and_then(Value::as_table) {
-        collect_dep_table(normal, &mut deps);
+        collect_dep_specs(normal, &mut deps);
     }
     if let Some(targets) = table.get("target").and_then(Value::as_table) {
         for target_cfg in targets.values().filter_map(Value::as_table) {
             if let Some(normal) = target_cfg.get("dependencies").and_then(Value::as_table) {
-                collect_dep_table(normal, &mut deps);
+                collect_dep_specs(normal, &mut deps);
             }
         }
     }
-    deps.sort();
-    deps.dedup();
-    deps
+    let mut features = HashMap::new();
+    if let Some(feat_table) = table.get("features").and_then(Value::as_table) {
+        for (name, val) in feat_table {
+            let items = val
+                .as_array()
+                .map(|arr| {
+                    arr.iter()
+                        .filter_map(Value::as_str)
+                        .map(str::to_owned)
+                        .collect()
+                })
+                .unwrap_or_default();
+            features.insert(name.clone(), items);
+        }
+    }
+    WorkspaceManifest { deps, features }
 }
 
-pub(super) fn load_workspace_prod_manifests(root: &Path) -> HashMap<String, Vec<String>> {
+/// 在给定已激活 feature 集合下，计算单个 manifest 的激活依赖别名与跨依赖传递的 `(dep_pkg, sub_feature)`。
+fn resolve_manifest_active_deps(
+    manifest: &WorkspaceManifest,
+    initial_features: &BTreeSet<String>,
+) -> (BTreeSet<String>, Vec<(String, String)>) {
+    let mut active_feats = initial_features.clone();
+    let mut active_aliases: BTreeSet<String> = manifest
+        .deps
+        .iter()
+        .filter(|d| !d.optional)
+        .map(|d| d.alias.clone())
+        .collect();
+    let optional_aliases: BTreeSet<&str> = manifest
+        .deps
+        .iter()
+        .filter(|d| d.optional)
+        .map(|d| d.alias.as_str())
+        .collect();
+    let mut forwarded: Vec<(String, String)> = Vec::new();
+    let mut seen_forwarded: BTreeSet<(String, String)> = BTreeSet::new();
+
+    let mut changed = true;
+    while changed {
+        changed = false;
+        let current: Vec<String> = active_feats.iter().cloned().collect();
+        for feat in current {
+            if optional_aliases.contains(feat.as_str()) && active_aliases.insert(feat.clone()) {
+                changed = true;
+            }
+            let Some(items) = manifest.features.get(&feat) else {
+                continue;
+            };
+            for item in items {
+                if let Some(dep_alias) = item.strip_prefix("dep:") {
+                    if optional_aliases.contains(dep_alias)
+                        && active_aliases.insert(dep_alias.to_owned())
+                    {
+                        changed = true;
+                    }
+                } else if let Some((lhs, sub)) = item.split_once('/') {
+                    let (dep_alias, weak) = match lhs.strip_suffix('?') {
+                        Some(name) => (name, true),
+                        None => (lhs, false),
+                    };
+                    if !weak
+                        && optional_aliases.contains(dep_alias)
+                        && active_aliases.insert(dep_alias.to_owned())
+                    {
+                        changed = true;
+                    }
+                    if active_aliases.contains(dep_alias) {
+                        for dep in manifest.deps.iter().filter(|d| d.alias == dep_alias) {
+                            let pair = (dep.pkg.clone(), sub.to_owned());
+                            if seen_forwarded.insert(pair.clone()) {
+                                forwarded.push(pair);
+                            }
+                        }
+                    }
+                } else {
+                    if active_feats.insert(item.clone()) {
+                        changed = true;
+                    }
+                    if optional_aliases.contains(item.as_str())
+                        && active_aliases.insert(item.clone())
+                    {
+                        changed = true;
+                    }
+                }
+            }
+        }
+    }
+    (active_aliases, forwarded)
+}
+
+/// 解析单个 `Cargo.toml` 的生产依赖（采集 `[dependencies]` 与 `[target.*.dependencies]`，
+/// 严格区分默认激活依赖与未被 `[features].default` 激活的 `optional = true` 依赖，
+/// 解析 `package = "..."` 改名并归一化 `-`/`_`，排除 `[dev-dependencies]` 与 `[build-dependencies]`）。
+pub(super) fn parse_prod_deps(manifest_source: &str) -> ParsedProdDeps {
+    let manifest = parse_manifest_deps(manifest_source);
+    let mut initial = BTreeSet::new();
+    initial.insert("default".to_owned());
+    let (active_aliases, _) = resolve_manifest_active_deps(&manifest, &initial);
+
+    let mut default_active = Vec::new();
+    let mut optional_inactive = Vec::new();
+    for dep in &manifest.deps {
+        if active_aliases.contains(&dep.alias) {
+            default_active.push(dep.pkg.clone());
+        } else {
+            optional_inactive.push(dep.pkg.clone());
+        }
+    }
+    default_active.sort();
+    default_active.dedup();
+    optional_inactive.sort();
+    optional_inactive.dedup();
+    optional_inactive.retain(|pkg| !default_active.contains(pkg));
+    ParsedProdDeps {
+        default_active,
+        optional_inactive,
+    }
+}
+
+pub(super) fn load_workspace_manifests(root: &Path) -> HashMap<String, WorkspaceManifest> {
+    let mut map = HashMap::new();
+    for entry in std::fs::read_dir(root.join("crates")).expect("读取 crates/ 失败") {
+        let dir = entry.expect("读取目录项失败").path();
+        let manifest = dir.join("Cargo.toml");
+        if manifest.is_file() {
+            let text = std::fs::read_to_string(&manifest).expect("读取 Cargo.toml 失败");
+            let parsed: Table = toml::from_str(&text).expect("解析 Cargo.toml 失败");
+            let name = normalize_crate_name(
+                parsed["package"]["name"]
+                    .as_str()
+                    .expect("缺少 package.name"),
+            );
+            map.insert(name, parse_manifest_deps(&text));
+        }
+    }
+    let tauri_manifest = root.join("src-tauri/Cargo.toml");
+    if tauri_manifest.is_file() {
+        let text =
+            std::fs::read_to_string(&tauri_manifest).expect("读取 src-tauri/Cargo.toml 失败");
+        let parsed: Table = toml::from_str(&text).expect("解析 Cargo.toml 失败");
+        let name = normalize_crate_name(
+            parsed["package"]["name"]
+                .as_str()
+                .expect("缺少 package.name"),
+        );
+        map.insert(name, parse_manifest_deps(&text));
+    }
+    map
+}
+
+pub(super) fn load_workspace_prod_deps_split(root: &Path) -> HashMap<String, ParsedProdDeps> {
     let mut map = HashMap::new();
     for entry in std::fs::read_dir(root.join("crates")).expect("读取 crates/ 失败") {
         let dir = entry.expect("读取目录项失败").path();
@@ -364,6 +565,88 @@ pub(super) fn load_workspace_prod_manifests(root: &Path) -> HashMap<String, Vec<
         map.insert(name, parse_prod_deps(&text));
     }
     map
+}
+
+pub(super) fn load_workspace_prod_manifests(root: &Path) -> HashMap<String, Vec<String>> {
+    load_workspace_prod_deps_split(root)
+        .into_iter()
+        .map(|(k, v)| (k, v.default_active))
+        .collect()
+}
+
+/// 结合工作区 `Cargo.toml` 默认激活特征传播与 `Cargo.lock` 外部传递依赖，构造 `root` 的默认构建依赖闭包图。
+///
+/// 对工作区成员仅保留从 `root` 默认构建实际激活的边（不混入未启用的 `optional = true` 或 `[dev-dependencies]`），
+/// 同时完整追踪下游通过 `features = [...]` 或 `dep/feature` 激活上游可选依赖的路径；
+/// 对工作区外第三方 crate 仍复用 `Cargo.lock` 全量传递边以拦截间接引入。
+pub(super) fn build_default_closure_graph(
+    ws: &HashMap<String, WorkspaceManifest>,
+    lock_deps: &HashMap<String, Vec<String>>,
+    root: &str,
+) -> HashMap<String, Vec<String>> {
+    let root_norm = normalize_crate_name(root);
+    let mut reachable: BTreeSet<String> = BTreeSet::new();
+    let mut active_features: HashMap<String, BTreeSet<String>> = HashMap::new();
+    reachable.insert(root_norm.clone());
+    active_features
+        .entry(root_norm)
+        .or_default()
+        .insert("default".to_owned());
+
+    let mut resolved_edges: HashMap<String, BTreeSet<String>> = HashMap::new();
+    let mut changed = true;
+    while changed {
+        changed = false;
+        let current_pkgs: Vec<String> = reachable.iter().cloned().collect();
+        for pkg in current_pkgs {
+            let Some(manifest) = ws.get(&pkg) else {
+                continue;
+            };
+            let feats = active_features.get(&pkg).cloned().unwrap_or_default();
+            let (active_aliases, forwarded) = resolve_manifest_active_deps(manifest, &feats);
+            let edges = resolved_edges.entry(pkg.clone()).or_default();
+            for dep in &manifest.deps {
+                if !active_aliases.contains(&dep.alias) {
+                    continue;
+                }
+                if edges.insert(dep.pkg.clone()) {
+                    changed = true;
+                }
+                if ws.contains_key(&dep.pkg) {
+                    if reachable.insert(dep.pkg.clone()) {
+                        changed = true;
+                    }
+                    let dep_feats = active_features.entry(dep.pkg.clone()).or_default();
+                    if dep.default_features && dep_feats.insert("default".to_owned()) {
+                        changed = true;
+                    }
+                    for f in &dep.features {
+                        if dep_feats.insert(f.clone()) {
+                            changed = true;
+                        }
+                    }
+                }
+            }
+            for (dep_pkg, sub_feat) in forwarded {
+                if ws.contains_key(&dep_pkg)
+                    && active_features.entry(dep_pkg).or_default().insert(sub_feat)
+                {
+                    changed = true;
+                }
+            }
+        }
+    }
+
+    let mut graph = lock_deps.clone();
+    for ws_pkg in ws.keys() {
+        let mut deps: Vec<String> = resolved_edges
+            .remove(ws_pkg)
+            .map(|s| s.into_iter().collect())
+            .unwrap_or_default();
+        deps.sort();
+        graph.insert(ws_pkg.clone(), deps);
+    }
+    graph
 }
 
 pub(super) fn load_cargo_lock_deps(root: &Path) -> HashMap<String, Vec<String>> {

@@ -9,7 +9,16 @@ pub use super::approval::{ApprovalMode, PathAccessKind, ShellKind};
 /// 持久化工作区信任中的单条已授权安全命令前缀。
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
+#[cfg_attr(
+    feature = "ts-export",
+    derive(ts_rs::TS),
+    ts(export, export_to = "policy/")
+)]
 pub struct CommandPrefixRuleDto {
+    #[cfg_attr(
+        feature = "ts-export",
+        ts(as = "crate::terminal::TerminalShellKindDto")
+    )]
     pub shell: ShellKind,
     pub prefix: Vec<String>,
 }
@@ -17,14 +26,28 @@ pub struct CommandPrefixRuleDto {
 /// 持久化工作区信任中的单条工作区外目录读写授权。
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
+#[cfg_attr(
+    feature = "ts-export",
+    derive(ts_rs::TS),
+    ts(export, export_to = "policy/")
+)]
 pub struct WorkspaceExtraDirDto {
     pub canonical_dir: String,
+    #[cfg_attr(
+        feature = "ts-export",
+        ts(as = "crate::ts_export::PathAccessKindProxy")
+    )]
     pub access: PathAccessKind,
 }
 
 /// 单个工作区名下已记住的持久信任清单（由 `resolve_approval` 增量写入，设置页仅可单向收缩撤销）。
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
+#[cfg_attr(
+    feature = "ts-export",
+    derive(ts_rs::TS),
+    ts(export, export_to = "policy/")
+)]
 pub struct WorkspaceTrustEntryDto {
     #[serde(default)]
     pub command_prefixes: Vec<CommandPrefixRuleDto>,
@@ -47,10 +70,20 @@ impl WorkspaceTrustEntryDto {
 /// 面向前端展示的持久化安全策略配置 DTO（ADR-0028 第 6 节）。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
+#[cfg_attr(
+    feature = "ts-export",
+    derive(ts_rs::TS),
+    ts(export, export_to = "policy/")
+)]
 pub struct SecurityPolicyDto {
+    #[cfg_attr(feature = "ts-export", ts(as = "crate::ts_export::ApprovalModeProxy"))]
     pub default_mode: ApprovalMode,
     pub protected_paths: Vec<String>,
     pub default_protected_paths: Vec<String>,
+    #[cfg_attr(
+        feature = "ts-export",
+        ts(type = "Record<string, WorkspaceTrustEntryDto>")
+    )]
     pub workspace_trust: BTreeMap<String, WorkspaceTrustEntryDto>,
 }
 
@@ -58,7 +91,13 @@ pub struct SecurityPolicyDto {
 /// 禁止前端经保存接口直接写入或伪造 `workspaceTrust`。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
+#[cfg_attr(
+    feature = "ts-export",
+    derive(ts_rs::TS),
+    ts(export, export_to = "policy/")
+)]
 pub struct SaveSecurityPolicyInput {
+    #[cfg_attr(feature = "ts-export", ts(as = "crate::ts_export::ApprovalModeProxy"))]
     pub default_mode: ApprovalMode,
     pub protected_paths: Vec<String>,
 }
@@ -71,9 +110,18 @@ pub struct SaveSecurityPolicyInput {
     rename_all_fields = "camelCase",
     deny_unknown_fields
 )]
+#[cfg_attr(
+    feature = "ts-export",
+    derive(ts_rs::TS),
+    ts(export, rename = "RevokeTrustTarget", export_to = "policy/")
+)]
 pub enum RevokeTrustTargetDto {
     All,
     CommandPrefix {
+        #[cfg_attr(
+            feature = "ts-export",
+            ts(as = "crate::terminal::TerminalShellKindDto")
+        )]
         shell: ShellKind,
         prefix: Vec<String>,
     },
@@ -88,6 +136,11 @@ pub enum RevokeTrustTargetDto {
 /// `revoke_workspace_trust` 入参：单向收缩删除指定工作区信任项。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
+#[cfg_attr(
+    feature = "ts-export",
+    derive(ts_rs::TS),
+    ts(export, export_to = "policy/")
+)]
 pub struct RevokeWorkspaceTrustInput {
     pub workspace_key: String,
     pub target: RevokeTrustTargetDto,

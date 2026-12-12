@@ -20,6 +20,7 @@ jobs:
       e2e: ${{ steps.scope.outputs.e2e }}
       rust: ${{ steps.scope.outputs.rust }}
       harness: ${{ steps.scope.outputs.harness }}
+      ipc-contract: ${{ steps.scope.outputs.ipc-contract }}
     env:
       # PR 上 slop / tests-integrity / 提交信息检查以目标分支为基线
       HX_BASE: ${{ github.event_name == 'pull_request' && format('origin/{0}', github.base_ref) || '' }}
@@ -265,9 +266,37 @@ jobs:
       - name: harness-pi 自测
         run: bun run test:harness
 
-  # ---------- 6. 分支保护必需聚合门禁（保持 verify (ubuntu-latest) 与 verify (windows-latest) 名称兼容） ----------
+  # ---------- 6. 跨端 IPC TS 契约（ts-rs 代理线协议等价、Clippy 与 6 份产物零漂移，轻量双工具链并行） ----------
+  ipc-contract:
+    needs: scope
+    if: needs.scope.outputs.ipc-contract == 'true'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: oven-sh/setup-bun@v2
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: ". -> target"
+          key: ipc-contract
+
+      - name: ipc-dto-test（未过滤全量 ts-export 代理等价与导出测试）
+        run: cargo test -p runtime-dto --features ts-export
+
+      - name: ipc-dto-clippy
+        run: cargo clippy -p runtime-dto --all-targets --features ts-export -- -D warnings
+
+      - name: ipc-check（校验 6 份分域生成产物零漂移）
+        run: bun run ipc:check
+
+  # ---------- 7. 分支保护必需聚合门禁（保持 verify (ubuntu-latest) 与 verify (windows-latest) 名称兼容） ----------
   verify:
-    needs: [scope, frontend, e2e, rust, harness]
+    needs: [scope, frontend, e2e, rust, harness, ipc-contract]
     if: always()
     strategy:
       fail-fast: false
@@ -283,13 +312,14 @@ jobs:
           E2E_RES: ${{ needs.e2e.result }}
           RUST_RES: ${{ needs.rust.result }}
           HARNESS_RES: ${{ needs.harness.result }}
+          IPC_CONTRACT_RES: ${{ needs.ipc-contract.result }}
         run: |
-          echo "scope=$SCOPE_RES frontend=$FRONTEND_RES e2e=$E2E_RES rust=$RUST_RES harness=$HARNESS_RES"
+          echo "scope=$SCOPE_RES frontend=$FRONTEND_RES e2e=$E2E_RES rust=$RUST_RES harness=$HARNESS_RES ipc-contract=$IPC_CONTRACT_RES"
           if [ "$SCOPE_RES" != "success" ]; then
             echo "scope job 未通过：$SCOPE_RES"
             exit 1
           fi
-          for pair in "frontend:$FRONTEND_RES" "e2e:$E2E_RES" "rust:$RUST_RES" "harness:$HARNESS_RES"; do
+          for pair in "frontend:$FRONTEND_RES" "e2e:$E2E_RES" "rust:$RUST_RES" "harness:$HARNESS_RES" "ipc-contract:$IPC_CONTRACT_RES"; do
             name="${pair%%:*}"
             res="${pair#*:}"
             if [ "$res" != "success" ] && [ "$res" != "skipped" ]; then

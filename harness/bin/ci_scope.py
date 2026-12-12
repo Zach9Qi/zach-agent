@@ -11,7 +11,8 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from lib import core  # noqa: E402
 
-FULL_SCOPE = {"frontend": True, "e2e": True, "rust": True, "harness": True}
+OUTPUT_KEYS = ("frontend", "e2e", "rust", "harness", "ipc-contract")
+FULL_SCOPE = {k: True for k in OUTPUT_KEYS}
 _ZERO_SHA = "0" * 40
 
 # 改动这些文件必须全量跑，避免 CI 逻辑或自身分类出错时漏检。
@@ -94,6 +95,19 @@ BOTH_FE_E2E_HARNESS_FILES = frozenset({
 # 根 Cargo.toml 与 clippy.toml 同时受 Rust 构建与 harness 自测约束。
 BOTH_RS_HARNESS_FILES = frozenset({"Cargo.toml", "clippy.toml"})
 
+# 跨端 IPC TS 契约（ts-rs 代理等价测试 + Clippy + bun run ipc:check）必触发路径（ADR-0029 第 3 节）。
+IPC_CONTRACT_FILES = frozenset({
+    "Cargo.toml",
+    "Cargo.lock",
+    "scripts/sync-ipc-types.ts",
+    "package.json",
+})
+IPC_CONTRACT_PREFIXES = (
+    "crates/runtime-dto/",
+    "crates/agent-core/src/",
+    "src/types/ipc-",
+)
+
 HARNESS_PREFIXES = ("harness/", ".githooks/", ".claude/", ".agents/", ".pi/", ".github/")
 HARNESS_FILES = frozenset({"AGENTS.md", "CLAUDE.md", ".gitignore"})
 
@@ -174,10 +188,12 @@ def classify_paths(paths: list[str]) -> dict[str, bool]:
     if not cleaned:
         return dict(FULL_SCOPE)
 
-    scope = {"frontend": False, "e2e": False, "rust": False, "harness": False}
+    scope = {k: False for k in OUTPUT_KEYS}
     for p in cleaned:
         if p in FORCE_FULL_FILES or p.startswith(FORCE_FULL_PREFIXES):
             return dict(FULL_SCOPE)
+        if p in IPC_CONTRACT_FILES or p.startswith(IPC_CONTRACT_PREFIXES):
+            scope["ipc-contract"] = True
         if p in BOTH_FE_RS_FILES or p.startswith(BOTH_FE_RS_PREFIXES):
             scope["frontend"] = True
             scope["e2e"] = True
@@ -267,7 +283,7 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
 
     scope = resolve_scope(event=args.event, base=args.base, paths=args.paths)
-    lines = [f"{k}={'true' if scope[k] else 'false'}" for k in ("frontend", "e2e", "rust", "harness")]
+    lines = [f"{k}={'true' if scope[k] else 'false'}" for k in OUTPUT_KEYS]
     if args.github_output:
         with Path(args.github_output).open("a", encoding="utf-8", newline="\n") as fh:
             fh.write("\n".join(lines) + "\n")

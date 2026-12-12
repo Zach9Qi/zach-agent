@@ -9,6 +9,11 @@ use super::session::{SessionDetailDto, TokenUsageDto};
 /// 会话上下文压缩触发来源 DTO，与内核 `CompactionTriggerKind` 逐项映射。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
+#[cfg_attr(
+    feature = "ts-export",
+    derive(ts_rs::TS),
+    ts(export, rename = "CompactionTriggerKind", export_to = "chat/")
+)]
 pub enum CompactionTriggerKindDto {
     Auto,
     Manual,
@@ -28,6 +33,11 @@ impl From<CompactionTriggerKind> for CompactionTriggerKindDto {
 /// 上下文用量估算来源 DTO，与内核 `ContextUsageSource` 逐项映射。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
+#[cfg_attr(
+    feature = "ts-export",
+    derive(ts_rs::TS),
+    ts(export, rename = "ContextUsageSource", export_to = "chat/")
+)]
 pub enum ContextUsageSourceDto {
     ExactPlusDelta,
     #[default]
@@ -46,6 +56,11 @@ impl From<ContextUsageSource> for ContextUsageSourceDto {
 /// 手动触发 `compact_session` 的执行终态 DTO（ADR-0025 第 5 节）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
+#[cfg_attr(
+    feature = "ts-export",
+    derive(ts_rs::TS),
+    ts(export, rename = "CompactSessionOutcome", export_to = "chat/")
+)]
 pub enum CompactSessionOutcomeDto {
     Compacted,
     Skipped,
@@ -55,28 +70,43 @@ pub enum CompactSessionOutcomeDto {
 /// 持久化于历史并向前端展示的非破坏性上下文压缩检查点 DTO（契约见 ADR-0025 第 5 节）。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
+#[cfg_attr(
+    feature = "ts-export",
+    derive(ts_rs::TS),
+    ts(export, export_to = "chat/")
+)]
 pub struct SessionCompactionDto {
     pub id: String,
     pub session_id: String,
+    #[cfg_attr(feature = "ts-export", ts(type = "number"))]
     pub anchor_turn_seq: u64,
+    #[cfg_attr(feature = "ts-export", ts(type = "number"))]
     pub source_max_seq: u64,
+    #[cfg_attr(feature = "ts-export", ts(type = "number"))]
     pub first_kept_seq: u64,
     pub summary_text: String,
     pub trigger_kind: CompactionTriggerKindDto,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts-export", ts(optional))]
     pub model: Option<String>,
+    #[cfg_attr(feature = "ts-export", ts(type = "number"))]
     pub tokens_before: u64,
+    #[cfg_attr(feature = "ts-export", ts(type = "number"))]
     pub tokens_after: u64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts-export", ts(optional))]
     pub usage: Option<TokenUsageDto>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts-export", ts(optional, type = "number"))]
     pub cost_micro_usd: Option<u64>,
     #[serde(default)]
     pub read_files: Vec<String>,
     #[serde(default)]
     pub modified_files: Vec<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts-export", ts(optional))]
     pub focus_prompt: Option<String>,
+    #[cfg_attr(feature = "ts-export", ts(type = "number"))]
     pub created_at_ms: i64,
 }
 
@@ -112,13 +142,25 @@ impl SessionCompactionDto {
 /// 当前会话上下文预算与分类 Token 占比水位 DTO（契约见 ADR-0025 第 5 节）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
+#[cfg_attr(
+    feature = "ts-export",
+    derive(ts_rs::TS),
+    ts(export, export_to = "chat/")
+)]
 pub struct ContextStatusDto {
+    #[cfg_attr(feature = "ts-export", ts(type = "number"))]
     pub used_tokens: u64,
+    #[cfg_attr(feature = "ts-export", ts(type = "number"))]
     pub system_tokens: u64,
+    #[cfg_attr(feature = "ts-export", ts(type = "number"))]
     pub tools_tokens: u64,
+    #[cfg_attr(feature = "ts-export", ts(type = "number"))]
     pub messages_tokens: u64,
+    #[cfg_attr(feature = "ts-export", ts(type = "number"))]
     pub window_tokens: u64,
+    #[cfg_attr(feature = "ts-export", ts(type = "number"))]
     pub input_budget_tokens: u64,
+    #[cfg_attr(feature = "ts-export", ts(type = "number"))]
     pub auto_compact_threshold_tokens: u64,
     pub usage_source: ContextUsageSourceDto,
     pub compaction_recommended: bool,
@@ -147,18 +189,30 @@ impl From<ContextTelemetry> for ContextStatusDto {
 /// 手动触发 `compact_session` 的入参。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
+#[cfg_attr(
+    feature = "ts-export",
+    derive(ts_rs::TS),
+    ts(export, export_to = "chat/")
+)]
 pub struct CompactSessionInput {
     pub session_id: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts-export", ts(optional = nullable))]
     pub focus: Option<String>,
 }
 
 /// `compact_session` 执行完毕后返回的终态、最新会话详情与可选新增检查点。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
+#[cfg_attr(
+    feature = "ts-export",
+    derive(ts_rs::TS),
+    ts(export, export_to = "chat/")
+)]
 pub struct CompactSessionResultDto {
     pub status: CompactSessionOutcomeDto,
     pub detail: SessionDetailDto,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts-export", ts(optional))]
     pub compaction: Option<SessionCompactionDto>,
 }

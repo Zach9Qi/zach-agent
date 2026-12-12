@@ -28,8 +28,9 @@ pub const EXACT_FORBIDDEN_CRATES: [&str; 21] = [
 ];
 
 /// 带 `-` 边界的前缀禁止族（匹配 `prefix` 本身或 `prefix-*`）。
-pub const PREFIX_FORBIDDEN_CRATES: [&str; 6] =
-    ["tauri", "tokio", "hyper", "sqlx", "diesel", "sea-orm"];
+pub const PREFIX_FORBIDDEN_CRATES: [&str; 7] = [
+    "tauri", "tokio", "hyper", "sqlx", "diesel", "sea-orm", "ts-rs",
+];
 
 /// 桌面壳 crate 在 Rust 源码中的 `[lib] name` 别名（`src-tauri/Cargo.toml`）。
 pub const EXTRA_FORBIDDEN_SOURCE_ROOTS: [&str; 1] = ["zach_agent_lib"];

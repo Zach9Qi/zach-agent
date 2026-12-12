@@ -292,13 +292,21 @@ class PiAgentsAndWiringTest(unittest.TestCase):
 
     def test_ci_scope_classifies_pi_extension_and_agents(self):
         for path in (".pi/extensions/hx/index.ts", ".pi/extensions/hx/index.test.ts", "tsconfig.node.json"):
-            self.assertEqual(ci_scope.classify_paths([path]), {"frontend": True, "e2e": False, "rust": False, "harness": True}, path)
+            self.assertEqual(
+                ci_scope.classify_paths([path]),
+                {"frontend": True, "e2e": False, "rust": False, "harness": True, "ipc-contract": False},
+                path,
+            )
         self.assertEqual(
             ci_scope.classify_paths(["vite.config.ts"]),
-            {"frontend": True, "e2e": True, "rust": False, "harness": True},
+            {"frontend": True, "e2e": True, "rust": False, "harness": True, "ipc-contract": False},
         )
         for path in (".pi/agents/reviewer.md", ".pi/settings.json"):
-            self.assertEqual(ci_scope.classify_paths([path]), {"frontend": False, "e2e": False, "rust": False, "harness": True}, path)
+            self.assertEqual(
+                ci_scope.classify_paths([path]),
+                {"frontend": False, "e2e": False, "rust": False, "harness": True, "ipc-contract": False},
+                path,
+            )
 
 
 if __name__ == "__main__":
