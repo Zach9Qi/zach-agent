@@ -25,11 +25,7 @@ pub(crate) fn truncate_utf8_prefix(text: &str, max_bytes: usize) -> &str {
     if text.len() <= max_bytes {
         return text;
     }
-    let mut end = max_bytes;
-    while end > 0 && !text.is_char_boundary(end) {
-        end -= 1;
-    }
-    &text[..end]
+    &text[..text.floor_char_boundary(max_bytes)]
 }
 
 /// 沿 UTF-8 字符边界截取同时不超过 `max_bytes` 与 `max_tokens` 的最大前缀。
@@ -78,19 +74,6 @@ pub(crate) fn take_suffix_within_budget(text: &str, max_bytes: usize, max_tokens
         }
     }
     &text[high..]
-}
-
-/// 在仅保留合法完整 ANSI SGR (`ESC [ ... m`) 序列的前提下，沿 UTF-8 字符边界截取前缀。
-pub(crate) fn truncate_utf8_preserving_sgr(text: &str, max_bytes: usize) -> &str {
-    let prefix = truncate_utf8_prefix(text, max_bytes);
-    let bytes = prefix.as_bytes();
-    if let Some(esc_pos) = bytes.iter().rposition(|&b| b == 0x1b) {
-        let tail = &bytes[esc_pos..];
-        if !tail.contains(&b'm') {
-            return &prefix[..esc_pos];
-        }
-    }
-    prefix
 }
 
 /// 判断给定状态头与完整纯文本是否需要单级溢写截断。
@@ -207,11 +190,26 @@ pub(crate) fn format_terminals_read_output(header: &str, plain: &str) -> String 
     }
 }
 
-/// 为 UI 展示生成独立 `display_text`（保留安全 SGR 色彩并在 64 KiB 内截断）。
+/// 为 UI 展示生成独立 `display_text`（复用 `terminal-pty` 单级尾部保留原语，在 64 KiB 内保留最新彩色输出）。
 #[must_use]
 pub(crate) fn format_pty_display_text(display_ansi: &str) -> Option<String> {
+    format_pty_display_text_with_limit(display_ansi, MAX_DISPLAY_BYTES)
+}
+
+#[must_use]
+pub(crate) fn format_pty_display_text_with_limit(
+    display_ansi: &str,
+    max_bytes: usize,
+) -> Option<String> {
     if display_ansi.is_empty() {
         return None;
     }
-    Some(truncate_utf8_preserving_sgr(display_ansi, MAX_DISPLAY_BYTES).to_owned())
+    Some(terminal_pty::truncate_display_tail_utf8(
+        display_ansi,
+        max_bytes,
+    ))
 }
+
+#[cfg(test)]
+#[path = "tests/output.rs"]
+mod tests;

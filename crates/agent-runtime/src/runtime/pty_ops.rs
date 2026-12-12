@@ -1,17 +1,15 @@
 //! 内置真 PTY 终端无头编排：7 项用户态命令、状态/输出通道转发与 `awaiting_input` 推送（ADR-0026 第 3～4 节）。
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashSet;
 use std::path::PathBuf;
 use std::sync::Arc;
-use std::time::Duration;
 
 use agent_core::CancelToken;
 use terminal_pty::{
-    CommandState, CreateSessionOptions, MAX_INPUT_WRITE_BYTES, PtyError, PtyManager,
-    SanitizerConfig, TerminalRegistryEvent, TerminalSessionMeta, TerminalStreamEvent,
+    CreateSessionOptions, MAX_INPUT_WRITE_BYTES, PtyError, PtyManager, SanitizerConfig,
+    TerminalRegistryEvent, TerminalSessionMeta, TerminalStreamEvent,
 };
-use tokio::sync::broadcast;
-use tokio::time::{Instant, MissedTickBehavior};
+use tokio::sync::{broadcast, mpsc};
 use workspace_sandbox::{SandboxError, canonicalize_workspace_root};
 
 use crate::dto::{
@@ -21,8 +19,6 @@ use crate::dto::{
 };
 
 use super::{ChatRuntime, TerminalRegistrySink, TerminalStreamSink};
-
-const AWAITING_INPUT_POLL_INTERVAL: Duration = Duration::from_secs(1);
 
 impl ChatRuntime {
     /// 创建全局人类交互终端：严检 `cwd` 有效性并规范化路径，默认优先落到调用方传入目录或用户主目录（ADR-0026 第 3 节）。
@@ -68,45 +64,35 @@ impl ChatRuntime {
         Ok(TerminalSessionDto::from(meta))
     }
 
-    /// 原子登记终端输出订阅并截取 `seq` 快照，随后后台严格仅转发 `event.seq > snapshot.seq` 的有序事件。
+    /// 原子登记终端输出订阅并截取 `seq` 快照，随后后台严格仅转发 `event.seq > snapshot.seq` 的有序事件，
+    /// 并监听运行时全局关闭取消令牌，确保退出时转发任务立即干净中止。
     pub async fn terminal_attach(
         &self,
         input: TerminalAttachInput,
         sink: Arc<dyn TerminalStreamSink>,
     ) -> Result<TerminalSnapshotDto, IpcError> {
         validate_terminal_id(&input.terminal_id)?;
-        let (snapshot, mut rx) = self
+        let shutdown = self.orchestrator.terminal_watch_cancel_token();
+        let (snapshot, rx) = self
             .orchestrator
             .pty()
             .attach(&input.terminal_id)
             .map_err(map_pty_error)?;
         let snapshot_seq = snapshot.seq;
 
-        tokio::task::spawn(async move {
-            while let Some(event) = rx.recv().await {
-                let seq = match &event {
-                    TerminalStreamEvent::Data { seq, .. }
-                    | TerminalStreamEvent::Exited { seq, .. } => *seq,
-                };
-                if seq <= snapshot_seq {
-                    continue;
-                }
-                if sink.send(TerminalStreamEventDto::from(event)).is_err() {
-                    break;
-                }
-            }
-        });
+        tokio::task::spawn(run_attach_forwarder(rx, snapshot_seq, sink, shutdown));
 
         Ok(TerminalSnapshotDto::from(snapshot))
     }
 
-    /// 订阅终端注册表状态推送流（先订后拍防漏事件），支持 `awaiting_input` 推送与 `Lagged` 自愈。
+    /// 订阅终端注册表状态推送流（先订后拍防漏事件），新订阅先取消上一代 watcher，
+    /// 转发 `terminal-pty` 事件驱动广播（含 `awaiting_input`）并在 `Lagged` 时自动全量对齐。
     pub async fn terminal_watch_status(
         &self,
         sink: Arc<dyn TerminalRegistrySink>,
     ) -> Result<Vec<TerminalSessionDto>, IpcError> {
         let pty = Arc::clone(self.orchestrator.pty());
-        let cancel = self.orchestrator.terminal_watch_cancel_token();
+        let (watcher_cancel, shutdown_cancel) = self.orchestrator.begin_terminal_status_watch();
         let rx = pty.subscribe_registry();
         let initial_metas = pty.list_sessions();
         let initial_dtos: Vec<TerminalSessionDto> = initial_metas
@@ -120,8 +106,8 @@ impl ChatRuntime {
             rx,
             initial_metas,
             sink,
-            cancel,
-            AWAITING_INPUT_POLL_INTERVAL,
+            watcher_cancel,
+            shutdown_cancel,
         ));
 
         Ok(initial_dtos)
@@ -245,8 +231,31 @@ fn map_pty_error(err: PtyError) -> IpcError {
     }
 }
 
-fn needs_awaiting_input_poll(running_awaiting: &HashMap<String, bool>) -> bool {
-    running_awaiting.values().any(|&awaiting| !awaiting)
+async fn run_attach_forwarder(
+    mut rx: mpsc::Receiver<TerminalStreamEvent>,
+    snapshot_seq: u64,
+    sink: Arc<dyn TerminalStreamSink>,
+    shutdown: CancelToken,
+) {
+    loop {
+        let event = tokio::select! {
+            biased;
+            () = shutdown.cancelled() => break,
+            ev = rx.recv() => match ev {
+                Some(ev) => ev,
+                None => break,
+            },
+        };
+        let seq = match &event {
+            TerminalStreamEvent::Data { seq, .. } | TerminalStreamEvent::Exited { seq, .. } => *seq,
+        };
+        if seq <= snapshot_seq {
+            continue;
+        }
+        if sink.send(TerminalStreamEventDto::from(event)).is_err() {
+            break;
+        }
+    }
 }
 
 async fn run_registry_watcher(
@@ -254,80 +263,47 @@ async fn run_registry_watcher(
     mut rx: broadcast::Receiver<TerminalRegistryEvent>,
     initial_metas: Vec<TerminalSessionMeta>,
     sink: Arc<dyn TerminalRegistrySink>,
-    cancel: CancelToken,
-    poll_interval: Duration,
+    watcher_cancel: CancelToken,
+    shutdown_cancel: CancelToken,
 ) {
-    let mut known_ids: HashSet<String> = HashSet::new();
-    let mut running_awaiting: HashMap<String, bool> = HashMap::new();
-    for meta in initial_metas {
-        known_ids.insert(meta.terminal_id.clone());
-        if matches!(meta.command_state, CommandState::Running { .. }) {
-            running_awaiting.insert(meta.terminal_id, meta.awaiting_input);
-        }
-    }
-
-    let mut poll_tick = tokio::time::interval_at(Instant::now() + poll_interval, poll_interval);
-    poll_tick.set_missed_tick_behavior(MissedTickBehavior::Delay);
+    let mut known_ids: HashSet<String> = initial_metas
+        .into_iter()
+        .map(|meta| meta.terminal_id)
+        .collect();
 
     loop {
-        // 仅当存在尚未进入 awaiting_input 的 Running 会话时开启定时检测；
-        // 已进入 awaiting_input 的会话在收到新输出时由 TerminalSession 事件驱动直接推送 Updated。
-        let poll_enabled = needs_awaiting_input_poll(&running_awaiting);
         tokio::select! {
             biased;
-            () = cancel.cancelled() => break,
+            () = watcher_cancel.cancelled() => break,
+            () = shutdown_cancel.cancelled() => break,
             recv = rx.recv() => match recv {
                 Ok(event) => {
-                    let was_polling = needs_awaiting_input_poll(&running_awaiting);
-                    apply_registry_event_state(&mut known_ids, &mut running_awaiting, &event);
-                    if !was_polling && needs_awaiting_input_poll(&running_awaiting) {
-                        poll_tick.reset();
-                    }
+                    apply_registry_event_state(&mut known_ids, &event);
                     if sink.send(TerminalRegistryEventDto::from(event)).is_err() {
                         break;
                     }
                 }
                 Err(broadcast::error::RecvError::Lagged(_)) => {
-                    let was_polling = needs_awaiting_input_poll(&running_awaiting);
-                    if !resync_watcher_state(&pty, &mut known_ids, &mut running_awaiting, sink.as_ref()) {
+                    if !resync_watcher_state(&pty, &mut known_ids, sink.as_ref()) {
                         break;
-                    }
-                    if !was_polling && needs_awaiting_input_poll(&running_awaiting) {
-                        poll_tick.reset();
                     }
                 }
                 Err(broadcast::error::RecvError::Closed) => break,
             },
-            _ = poll_tick.tick(), if poll_enabled => {
-                if !poll_awaiting_input_transitions(&pty, &mut running_awaiting, sink.as_ref()) {
-                    break;
-                }
-            }
         }
     }
 }
 
-fn apply_registry_event_state(
-    known_ids: &mut HashSet<String>,
-    running_awaiting: &mut HashMap<String, bool>,
-    event: &TerminalRegistryEvent,
-) {
+fn apply_registry_event_state(known_ids: &mut HashSet<String>, event: &TerminalRegistryEvent) {
     match event {
         TerminalRegistryEvent::Created { session } | TerminalRegistryEvent::Updated { session } => {
             known_ids.insert(session.terminal_id.clone());
-            if matches!(session.command_state, CommandState::Running { .. }) {
-                running_awaiting.insert(session.terminal_id.clone(), session.awaiting_input);
-            } else {
-                running_awaiting.remove(&session.terminal_id);
-            }
         }
         TerminalRegistryEvent::Exited { terminal_id, .. } => {
             known_ids.insert(terminal_id.clone());
-            running_awaiting.remove(terminal_id);
         }
         TerminalRegistryEvent::Closed { terminal_id } => {
             known_ids.remove(terminal_id);
-            running_awaiting.remove(terminal_id);
         }
     }
 }
@@ -362,19 +338,14 @@ fn compute_resync_events(
 fn resync_watcher_state(
     pty: &PtyManager,
     known_ids: &mut HashSet<String>,
-    running_awaiting: &mut HashMap<String, bool>,
     sink: &dyn TerminalRegistrySink,
 ) -> bool {
     let current = pty.list_sessions();
     let events = compute_resync_events(known_ids, &current);
 
     known_ids.clear();
-    running_awaiting.clear();
     for meta in current {
-        known_ids.insert(meta.terminal_id.clone());
-        if matches!(meta.command_state, CommandState::Running { .. }) {
-            running_awaiting.insert(meta.terminal_id, meta.awaiting_input);
-        }
+        known_ids.insert(meta.terminal_id);
     }
 
     for event in events {
@@ -385,51 +356,27 @@ fn resync_watcher_state(
     true
 }
 
-fn poll_awaiting_input_transitions(
-    pty: &PtyManager,
-    running_awaiting: &mut HashMap<String, bool>,
-    sink: &dyn TerminalRegistrySink,
-) -> bool {
-    let tracked: Vec<String> = running_awaiting
-        .iter()
-        .filter(|&(_, &awaiting)| !awaiting)
-        .map(|(id, _)| id.clone())
-        .collect();
-    for terminal_id in tracked {
-        match pty.get_session_meta(&terminal_id) {
-            Ok(meta) if matches!(meta.command_state, CommandState::Running { .. }) => {
-                if meta.awaiting_input {
-                    running_awaiting.insert(terminal_id, true);
-                    if sink
-                        .send(TerminalRegistryEventDto::Updated {
-                            session: TerminalSessionDto::from(meta),
-                        })
-                        .is_err()
-                    {
-                        return false;
-                    }
-                }
-            }
-            _ => {
-                running_awaiting.remove(&terminal_id);
-            }
-        }
-    }
-    true
-}
-
 #[cfg(test)]
 mod tests {
-    use std::collections::{HashMap, HashSet};
+    use std::collections::HashSet;
     use std::path::PathBuf;
+    use std::sync::{Arc, Mutex};
+    use std::time::Duration;
 
+    use agent_core::{CancelSource, lock_unpoisoned};
     use terminal_pty::{
-        CommandState, CwdTrust, ShellKind, TerminalRegistryEvent, TerminalSessionMeta,
+        CommandState, CreateSessionOptions, CwdTrust, PtyManager, SanitizerConfig, ShellKind,
+        ShellPreference, TerminalRegistryEvent, TerminalSessionMeta, TerminalStreamEvent,
+        resolve_host_shell,
     };
+    use tokio::sync::{Notify, broadcast, mpsc};
 
-    use crate::dto::TerminalRegistryEventDto;
+    use crate::dto::{TerminalRegistryEventDto, TerminalStreamEventDto};
 
-    use super::{apply_registry_event_state, compute_resync_events, needs_awaiting_input_poll};
+    use super::{
+        TerminalRegistrySink, TerminalStreamSink, apply_registry_event_state,
+        compute_resync_events, run_attach_forwarder, run_registry_watcher,
+    };
 
     fn sample_meta(id: &str, state: CommandState, awaiting_input: bool) -> TerminalSessionMeta {
         TerminalSessionMeta {
@@ -446,33 +393,20 @@ mod tests {
     }
 
     #[test]
-    fn watcher_state_tracks_running_awaiting_and_resync_emits_closed_created_updated() {
+    fn watcher_state_tracks_known_ids_and_resync_emits_closed_created_updated() {
         let mut known = HashSet::new();
-        let mut running = HashMap::new();
-
-        let running_state = || CommandState::Running {
-            command_id: "cmd_1".into(),
-            started_at_ms: 100,
-        };
         let created = TerminalRegistryEvent::Created {
-            session: sample_meta("term_1", running_state(), false),
+            session: sample_meta(
+                "term_1",
+                CommandState::Running {
+                    command_id: "cmd_1".into(),
+                    started_at_ms: 100,
+                },
+                false,
+            ),
         };
-        apply_registry_event_state(&mut known, &mut running, &created);
-        assert!(known.contains("term_1") && running.get("term_1") == Some(&false));
-        assert!(needs_awaiting_input_poll(&running));
-
-        let awaiting_ev = TerminalRegistryEvent::Updated {
-            session: sample_meta("term_1", running_state(), true),
-        };
-        apply_registry_event_state(&mut known, &mut running, &awaiting_ev);
-        assert!(!needs_awaiting_input_poll(&running));
-
-        let updated_idle = TerminalRegistryEvent::Updated {
-            session: sample_meta("term_1", CommandState::Idle, false),
-        };
-        apply_registry_event_state(&mut known, &mut running, &updated_idle);
+        apply_registry_event_state(&mut known, &created);
         assert!(known.contains("term_1"));
-        assert!(!running.contains_key("term_1"));
 
         // 模拟 Lagged：term_1 仍存活，term_gone 已关闭，term_2 新建。
         known.insert("term_gone".to_owned());
@@ -482,43 +416,76 @@ mod tests {
         ];
         let resync = compute_resync_events(&known, &current);
         assert_eq!(resync.len(), 3);
-        assert!(matches!(
-            &resync[0],
-            TerminalRegistryEventDto::Closed { terminal_id } if terminal_id == "term_gone"
+        assert!(
+            matches!(&resync[0], TerminalRegistryEventDto::Closed { terminal_id } if terminal_id == "term_gone")
+        );
+        assert!(
+            matches!(&resync[1], TerminalRegistryEventDto::Updated { session } if session.terminal_id == "term_1")
+        );
+        assert!(
+            matches!(&resync[2], TerminalRegistryEventDto::Created { session } if session.terminal_id == "term_2")
+        );
+    }
+
+    #[tokio::test]
+    async fn run_attach_forwarder_stops_immediately_on_shutdown_cancel() {
+        #[derive(Default)]
+        struct CaptureSink(Mutex<Vec<TerminalStreamEventDto>>);
+        impl TerminalStreamSink for CaptureSink {
+            fn send(&self, event: TerminalStreamEventDto) -> Result<(), String> {
+                lock_unpoisoned(&self.0).push(event);
+                Ok(())
+            }
+        }
+        let (tx, rx) = mpsc::channel::<TerminalStreamEvent>(8);
+        let sink = Arc::new(CaptureSink::default());
+        let shutdown = CancelSource::new();
+        let handle = tokio::task::spawn(run_attach_forwarder(
+            rx,
+            5,
+            Arc::clone(&sink) as Arc<dyn TerminalStreamSink>,
+            shutdown.token(),
         ));
-        assert!(matches!(
-            &resync[1],
-            TerminalRegistryEventDto::Updated { session } if session.terminal_id == "term_1"
-        ));
-        assert!(matches!(
-            &resync[2],
-            TerminalRegistryEventDto::Created { session } if session.terminal_id == "term_2"
-        ));
+        let _ = tx
+            .send(TerminalStreamEvent::Data {
+                seq: 5,
+                data: "stale".into(),
+            })
+            .await;
+        let _ = tx
+            .send(TerminalStreamEvent::Data {
+                seq: 6,
+                data: "fresh".into(),
+            })
+            .await;
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(2);
+        while lock_unpoisoned(&sink.0).is_empty() {
+            assert!(tokio::time::Instant::now() < deadline, "等待首条增量超时");
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+        assert_eq!(lock_unpoisoned(&sink.0).len(), 1);
+        shutdown.cancel();
+        tokio::time::timeout(Duration::from_secs(2), handle)
+            .await
+            .expect("shutdown 后 attach 转发任务必须立即退出")
+            .expect("attach 转发任务不得 panic");
+        assert_eq!(Arc::strong_count(&sink), 1);
+        drop(tx);
     }
 
     #[tokio::test]
     async fn run_registry_watcher_recovers_from_broadcast_lagged_and_stops_on_cancel() {
-        use std::sync::{Arc, Mutex};
-        use std::time::Duration;
-
-        use agent_core::{CancelSource, lock_unpoisoned};
-        use terminal_pty::{
-            CreateSessionOptions, PtyManager, SanitizerConfig, ShellPreference, resolve_host_shell,
-        };
-        use tokio::sync::{Notify, broadcast};
-
-        use super::{TerminalRegistrySink, run_registry_watcher};
-
         #[derive(Default)]
         struct RecordingSink {
             events: Mutex<Vec<TerminalRegistryEventDto>>,
             notify: Notify,
         }
         impl RecordingSink {
-            async fn wait_for<F>(&self, timeout: Duration, pred: F)
-            where
-                F: Fn(&[TerminalRegistryEventDto]) -> bool,
-            {
+            async fn wait_for<F: Fn(&[TerminalRegistryEventDto]) -> bool>(
+                &self,
+                timeout: Duration,
+                pred: F,
+            ) {
                 let deadline = tokio::time::Instant::now() + timeout;
                 loop {
                     let notified = self.notify.notified();
@@ -571,17 +538,11 @@ mod tests {
             base_env: None,
         };
         let (keep_meta, new_meta) = std::thread::scope(|scope| {
-            let opts1 = make_opts();
-            let opts2 = make_opts();
-            let h1 = scope.spawn(|| pty.create_session(opts1).expect("创建保留终端失败"));
-            let h2 = scope.spawn(|| pty.create_session(opts2).expect("创建新增终端失败"));
-            (
-                h1.join().expect("创建线程 1"),
-                h2.join().expect("创建线程 2"),
-            )
+            let h1 = scope.spawn(|| pty.create_session(make_opts()).expect("创建保留终端失败"));
+            let h2 = scope.spawn(|| pty.create_session(make_opts()).expect("创建新增终端失败"));
+            (h1.join().expect("线程 1"), h2.join().expect("线程 2"))
         });
 
-        // 容量 2 的广播通道预先写入 4 条事件，确保 watcher 首次 recv 必然命中 RecvError::Lagged。
         let (lag_tx, lag_rx) = broadcast::channel::<TerminalRegistryEvent>(2);
         for idx in 0..4 {
             let _ = lag_tx.send(TerminalRegistryEvent::Closed {
@@ -591,44 +552,32 @@ mod tests {
 
         let sink = Arc::new(RecordingSink::default());
         let cancel = CancelSource::new();
-        let initial_metas = vec![
-            keep_meta.clone(),
-            sample_meta("term_gone", CommandState::Idle, false),
-        ];
-
+        let shutdown_cancel = CancelSource::new();
         let handle = tokio::task::spawn(run_registry_watcher(
             Arc::clone(&pty),
             lag_rx,
-            initial_metas,
+            vec![
+                keep_meta.clone(),
+                sample_meta("term_gone", CommandState::Idle, false),
+            ],
             Arc::clone(&sink) as Arc<dyn TerminalRegistrySink>,
             cancel.token(),
-            Duration::from_secs(60),
+            shutdown_cancel.token(),
         ));
 
-        let keep_id = keep_meta.terminal_id.clone();
-        let new_id = new_meta.terminal_id.clone();
+        let (keep_id, new_id) = (keep_meta.terminal_id.clone(), new_meta.terminal_id.clone());
         sink.wait_for(Duration::from_secs(5), |events| {
-            let saw_closed = events.iter().any(|ev| {
-                matches!(ev, TerminalRegistryEventDto::Closed { terminal_id } if terminal_id == "term_gone")
-            });
-            let saw_updated = events.iter().any(|ev| {
-                matches!(ev, TerminalRegistryEventDto::Updated { session } if session.terminal_id == keep_id)
-            });
-            let saw_created = events.iter().any(|ev| {
-                matches!(ev, TerminalRegistryEventDto::Created { session } if session.terminal_id == new_id)
-            });
-            saw_closed && saw_updated && saw_created
+            events.iter().any(|ev| matches!(ev, TerminalRegistryEventDto::Closed { terminal_id } if terminal_id == "term_gone"))
+                && events.iter().any(|ev| matches!(ev, TerminalRegistryEventDto::Updated { session } if session.terminal_id == keep_id))
+                && events.iter().any(|ev| matches!(ev, TerminalRegistryEventDto::Created { session } if session.terminal_id == new_id))
         })
         .await;
 
-        // Lagged 自愈后 watcher 应保持存活并继续转发后续实时事件。
         let _ = lag_tx.send(TerminalRegistryEvent::Closed {
             terminal_id: "term_live_after_lag".into(),
         });
         sink.wait_for(Duration::from_secs(5), |events| {
-            events.iter().any(|ev| {
-                matches!(ev, TerminalRegistryEventDto::Closed { terminal_id } if terminal_id == "term_live_after_lag")
-            })
+            events.iter().any(|ev| matches!(ev, TerminalRegistryEventDto::Closed { terminal_id } if terminal_id == "term_live_after_lag"))
         })
         .await;
 
@@ -637,11 +586,7 @@ mod tests {
             .await
             .expect("取消后 watcher 必须及时退出")
             .expect("watcher 任务不得 panic");
-        assert_eq!(
-            Arc::strong_count(&sink),
-            1,
-            "watcher 退出后必须释放 TerminalRegistrySink 引用"
-        );
+        assert_eq!(Arc::strong_count(&sink), 1);
 
         pty.shutdown_all();
         let _ = std::fs::remove_dir_all(&tmp_dir);

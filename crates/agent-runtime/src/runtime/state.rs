@@ -280,6 +280,20 @@ impl RuntimeApprovalState {
     }
 }
 
+struct TerminalWatchCancellation {
+    global: CancelSource,
+    active_watcher: Option<CancelSource>,
+}
+
+impl TerminalWatchCancellation {
+    fn new() -> Self {
+        Self {
+            global: CancelSource::new(),
+            active_watcher: None,
+        }
+    }
+}
+
 /// 运行编排与外部客户端域：托管凭据存储、上下文预算插件、附加工具、shell 探测、真 PTY 管理器与共享 HTTP 客户端。
 pub(super) struct RuntimeOrchestrator {
     credentials: Arc<dyn CredentialStore>,
@@ -288,7 +302,7 @@ pub(super) struct RuntimeOrchestrator {
     hooks: Vec<Arc<dyn Hook>>,
     shell_probe: Arc<dyn ShellProbe>,
     pty: Arc<PtyManager>,
-    terminal_watch_cancel: Mutex<CancelSource>,
+    terminal_watch_cancel: Mutex<TerminalWatchCancellation>,
     http_client: reqwest::Client,
 }
 
@@ -301,7 +315,7 @@ impl RuntimeOrchestrator {
             hooks: Vec::new(),
             shell_probe: Arc::new(HostShellProbe),
             pty: Arc::new(PtyManager::new()),
-            terminal_watch_cancel: Mutex::new(CancelSource::new()),
+            terminal_watch_cancel: Mutex::new(TerminalWatchCancellation::new()),
             http_client,
         }
     }
@@ -351,17 +365,39 @@ impl RuntimeOrchestrator {
     }
 
     pub(super) fn terminal_watch_cancel_token(&self) -> CancelToken {
-        lock_unpoisoned(&self.terminal_watch_cancel).token()
+        lock_unpoisoned(&self.terminal_watch_cancel).global.token()
     }
 
-    /// 显式关闭全部活跃 PTY 会话并取消全部状态监听任务（供 `RunEvent::Exit` 与 Drop 复用）。
+    /// 为新一次 `terminal_watch_status` 订阅签发“单代替换取消令牌 + 全局关闭取消令牌”，
+    /// 并在锁外先取消上一代活跃 watcher，防止前端重挂载或重复订阅时旧任务在后台堆积。
+    pub(super) fn begin_terminal_status_watch(&self) -> (CancelToken, CancelToken) {
+        let next = CancelSource::new();
+        let watcher_token = next.token();
+        let (prev_watcher, shutdown_token) = {
+            let mut state = lock_unpoisoned(&self.terminal_watch_cancel);
+            let prev = state.active_watcher.replace(next);
+            let shutdown = state.global.token();
+            (prev, shutdown)
+        };
+        if let Some(prev) = prev_watcher {
+            prev.cancel();
+        }
+        (watcher_token, shutdown_token)
+    }
+
+    /// 显式关闭全部活跃 PTY 会话并取消全部状态监听与流转发任务（供 `RunEvent::Exit` 与 Drop 复用）。
     pub(super) fn shutdown_terminals(&self) {
         self.pty.shutdown_all();
-        let prev = std::mem::replace(
-            &mut *lock_unpoisoned(&self.terminal_watch_cancel),
-            CancelSource::new(),
-        );
-        prev.cancel();
+        let (prev_global, prev_watcher) = {
+            let mut state = lock_unpoisoned(&self.terminal_watch_cancel);
+            let prev_global = std::mem::replace(&mut state.global, CancelSource::new());
+            let prev_watcher = state.active_watcher.take();
+            (prev_global, prev_watcher)
+        };
+        if let Some(watcher) = prev_watcher {
+            watcher.cancel();
+        }
+        prev_global.cancel();
     }
 
     /// 基于统一解析结果 [`ResolvedConnection`] 构造对应协议适配器（ADR-0021 第 3、4 节）。

@@ -42,6 +42,7 @@ pub(super) struct SessionState {
     pub(super) sanitizer_config: SanitizerConfig,
     pub(super) subscribers: Vec<mpsc::Sender<TerminalStreamEvent>>,
     pub(super) last_output_at: Instant,
+    pub(super) awaiting_input_notified: bool,
     pub(super) closed: bool,
 }
 
@@ -53,6 +54,7 @@ pub(crate) struct TerminalSession {
     pub(super) master: Arc<Mutex<Option<Box<dyn MasterPty + Send>>>>,
     process: Mutex<Option<PtyProcessHandle>>,
     pub(super) closing: Arc<AtomicBool>,
+    pub(super) awaiting_input_threshold: Duration,
     pub(super) registry_tx: broadcast::Sender<TerminalRegistryEvent>,
     pub(super) threads: Mutex<Vec<JoinHandle<()>>>,
     _temp_dir: Mutex<Option<TempInitDir>>,
@@ -142,6 +144,7 @@ impl TerminalSession {
             sanitizer_config: opts.sanitizer,
             subscribers: Vec::new(),
             last_output_at: Instant::now(),
+            awaiting_input_notified: false,
             closed: false,
         }));
 
@@ -153,6 +156,7 @@ impl TerminalSession {
             master: Arc::new(Mutex::new(Some(pair.master))),
             process: Mutex::new(Some(proc_handle)),
             closing: Arc::new(AtomicBool::new(false)),
+            awaiting_input_threshold: AWAITING_INPUT_IDLE_THRESHOLD,
             registry_tx,
             threads: Mutex::new(Vec::new()),
             _temp_dir: Mutex::new(plan.temp_dir),
@@ -165,7 +169,8 @@ impl TerminalSession {
     pub(super) fn meta_locked(&self, st: &SessionState) -> TerminalSessionMeta {
         let state = st.tracker.command_state().clone();
         let awaiting_input = matches!(state, CommandState::Running { .. })
-            && st.last_output_at.elapsed() >= AWAITING_INPUT_IDLE_THRESHOLD;
+            && (st.awaiting_input_notified
+                || st.last_output_at.elapsed() >= self.awaiting_input_threshold);
         TerminalSessionMeta {
             terminal_id: self.terminal_id.clone(),
             shell_kind: self.shell.kind,
@@ -217,6 +222,23 @@ impl TerminalSession {
         cwd: std::path::PathBuf,
         registry_tx: broadcast::Sender<TerminalRegistryEvent>,
     ) -> Arc<Self> {
+        Self::new_in_memory_with_threshold_for_test(
+            terminal_id,
+            shell,
+            cwd,
+            registry_tx,
+            AWAITING_INPUT_IDLE_THRESHOLD,
+        )
+    }
+
+    #[cfg(test)]
+    pub(crate) fn new_in_memory_with_threshold_for_test(
+        terminal_id: String,
+        shell: ResolvedShell,
+        cwd: std::path::PathBuf,
+        registry_tx: broadcast::Sender<TerminalRegistryEvent>,
+        awaiting_input_threshold: Duration,
+    ) -> Arc<Self> {
         let state = Arc::new(Mutex::new(SessionState {
             seq: 0,
             cols: DEFAULT_PTY_COLS,
@@ -226,6 +248,7 @@ impl TerminalSession {
             sanitizer_config: SanitizerConfig::default(),
             subscribers: Vec::new(),
             last_output_at: Instant::now(),
+            awaiting_input_notified: false,
             closed: false,
         }));
         Arc::new(Self {
@@ -236,6 +259,7 @@ impl TerminalSession {
             master: Arc::new(Mutex::new(None)),
             process: Mutex::new(None),
             closing: Arc::new(AtomicBool::new(false)),
+            awaiting_input_threshold,
             registry_tx,
             threads: Mutex::new(Vec::new()),
             _temp_dir: Mutex::new(None),
@@ -248,8 +272,9 @@ impl TerminalSession {
         let mut st = lock_unpoisoned(&self.state);
         let _transition = st.tracker.apply_event(&Osc633Event::CommandStart);
         st.last_output_at = Instant::now()
-            .checked_sub(AWAITING_INPUT_IDLE_THRESHOLD + Duration::from_secs(1))
+            .checked_sub(self.awaiting_input_threshold + Duration::from_secs(1))
             .unwrap_or_else(Instant::now);
+        st.awaiting_input_notified = true;
     }
 
     #[cfg(test)]
@@ -296,7 +321,11 @@ impl TerminalSession {
             st.cols = c;
             st.rows = r;
             st.screen.resize(c, r);
-            self.meta_locked(&st)
+            let meta = self.meta_locked(&st);
+            if meta.awaiting_input {
+                st.awaiting_input_notified = true;
+            }
+            meta
         };
         ignore_cleanup_err(
             self.registry_tx

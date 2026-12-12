@@ -226,8 +226,8 @@ impl VirtualScreen {
         }
     }
 
-    /// 一次性提取同源双轨脱敏内容，保留全量脱敏纯文本（不执行 64 KiB 尾部截断），
-    /// 供 `tool-terminal` 执行统一单级 32 KiB / 10k tokens 截断与完整日志溢写。
+    /// 一次性提取同源双轨脱敏内容，保留全量脱敏纯文本与安全 SGR 展示文本（均不执行预截断），
+    /// 供 `tool-terminal` 执行统一单级截断（纯文本 32 KiB / 10k tokens + 完整日志溢写，`display_ansi` 64 KiB 尾部保留）。
     pub fn read_sanitized_dual_full_plain(
         &mut self,
         max_lines: Option<usize>,
@@ -235,7 +235,7 @@ impl VirtualScreen {
         let (plain_joined, sgr_joined) = self.collect_joined_dual(max_lines);
 
         let plain = security_redact::redact_text(&plain_joined);
-        let display_ansi = redact_display_and_truncate_utf8(&sgr_joined, MAX_MODEL_OUTPUT_BYTES);
+        let display_ansi = security_redact::redact_display_text(&sgr_joined);
         CapturedScreenOutput {
             plain,
             display_ansi,
@@ -359,6 +359,53 @@ fn render_visible_row(screen: &vt100::Screen, row: u16, cols: u16) -> (String, S
     (plain_trimmed, sgr)
 }
 
+/// 沿 UTF-8 字符边界截取不超过 `max_bytes` 的最大前缀，并保证末尾不残留半截 ANSI SGR（`ESC [ ... m`）序列。
+#[must_use]
+pub fn truncate_utf8_prefix_preserving_sgr(text: &str, max_bytes: usize) -> &str {
+    if text.len() <= max_bytes {
+        return text;
+    }
+    let end = text.floor_char_boundary(max_bytes);
+    let prefix = &text[..end];
+    let bytes = prefix.as_bytes();
+    if let Some(esc_pos) = bytes.iter().rposition(|&b| b == 0x1b)
+        && !is_complete_leading_sgr(&bytes[esc_pos..])
+    {
+        return &prefix[..esc_pos];
+    }
+    prefix
+}
+
+/// 沿 UTF-8 字符边界截取不超过 `max_bytes` 的最新尾部切片，并保证不切裂 ANSI SGR（`ESC [ ... m`）序列。
+/// 若截断后存在后续非空行，优先对齐到下一完整行首，保证每行样式自闭合且无半截转义序列残留。
+#[must_use]
+pub fn truncate_utf8_suffix_preserving_sgr(text: &str, max_bytes: usize) -> &str {
+    if text.len() <= max_bytes {
+        return text;
+    }
+    if max_bytes == 0 {
+        return "";
+    }
+    let mut start = text.ceil_char_boundary(text.len() - max_bytes);
+    // 若截断后仍包含后续非空行，优先对齐到下一完整行首，确保 SGR 样式从行首干净开启；
+    // 仅当 `\n` 之后仍有非换行内容时才对齐，避免超长末行以 `\n` 结尾时被误裁为空串。
+    if let Some(nl) = text[start..].find('\n')
+        && text[start + nl + 1..].bytes().any(|b| b != b'\n')
+    {
+        start += nl + 1;
+    } else {
+        start = advance_past_split_sgr(text.as_bytes(), start);
+    }
+    &text[start..]
+}
+
+/// 将含安全 SGR 的展示文本按 `max_bytes` 保留尾部最新内容（单级截断真相源）：
+/// 未超限时原样返回；超限时在保留尾部最新完整行且不切裂 UTF-8/SGR 的前提下附加 `[已截断较早输出]\n`。
+#[must_use]
+pub fn truncate_display_tail_utf8(text: &str, max_bytes: usize) -> String {
+    truncate_tail_utf8(text, max_bytes, true)
+}
+
 /// 将自由文本先经 `security_redact::redact_text` 全量脱敏，再按 `max_bytes` 保留尾部最新内容并做 UTF-8 字符边界安全截断。
 #[must_use]
 pub fn redact_and_truncate_utf8(raw: &str, max_bytes: usize) -> String {
@@ -371,12 +418,20 @@ pub fn redact_and_truncate_utf8(raw: &str, max_bytes: usize) -> String {
 #[must_use]
 pub fn redact_display_and_truncate_utf8(raw: &str, max_bytes: usize) -> String {
     let redacted = security_redact::redact_display_text(raw);
-    truncate_tail_utf8(&redacted, max_bytes, true)
+    truncate_display_tail_utf8(&redacted, max_bytes)
 }
 
-fn truncate_tail_utf8(redacted: &str, max_bytes: usize, align_sgr_line: bool) -> String {
-    if redacted.len() <= max_bytes {
-        return redacted.to_owned();
+fn slice_tail_utf8(text: &str, max_bytes: usize, preserve_sgr: bool) -> &str {
+    if preserve_sgr {
+        truncate_utf8_suffix_preserving_sgr(text, max_bytes)
+    } else {
+        &text[text.ceil_char_boundary(text.len().saturating_sub(max_bytes))..]
+    }
+}
+
+fn truncate_tail_utf8(text: &str, max_bytes: usize, preserve_sgr: bool) -> String {
+    if text.len() <= max_bytes {
+        return text.to_owned();
     }
     if max_bytes == 0 {
         return String::new();
@@ -384,46 +439,68 @@ fn truncate_tail_utf8(redacted: &str, max_bytes: usize, align_sgr_line: bool) ->
 
     let prefix_len = TRUNCATED_PREFIX.len();
     if max_bytes <= prefix_len {
-        let mut start = redacted.len() - max_bytes;
-        while start < redacted.len() && !redacted.is_char_boundary(start) {
-            start += 1;
-        }
-        return redacted[start..].to_owned();
+        return slice_tail_utf8(text, max_bytes, preserve_sgr).to_owned();
     }
 
-    let tail_budget = max_bytes - prefix_len;
-    let mut start = redacted.len() - tail_budget;
-    while start < redacted.len() && !redacted.is_char_boundary(start) {
-        start += 1;
-    }
-    if align_sgr_line {
-        // 优先对齐到下一完整行起点，保证截断后的 SGR 状态干净、不出现半截转义序列。
-        if let Some(nl) = redacted[start..].find('\n') {
-            start += nl + 1;
-        } else if let Some(after_sgr) = skip_leading_broken_sgr(&redacted[start..]) {
-            start += after_sgr;
-        }
-    }
-    let mut out = String::with_capacity(prefix_len + (redacted.len() - start));
+    let tail = slice_tail_utf8(text, max_bytes - prefix_len, preserve_sgr);
+    let mut out = String::with_capacity(prefix_len + tail.len());
     out.push_str(TRUNCATED_PREFIX);
-    out.push_str(&redacted[start..]);
+    out.push_str(tail);
     out
 }
 
-fn skip_leading_broken_sgr(tail: &str) -> Option<usize> {
-    let bytes = tail.as_bytes();
-    let limit = bytes.len().min(32);
-    let mut i = 0;
-    while i < limit {
-        let b = bytes[i];
-        if b == b'm' && i > 0 {
-            return Some(i + 1);
-        }
-        if b == b'[' || b.is_ascii_digit() || b == b';' || b == b':' {
-            i += 1;
-            continue;
-        }
-        break;
+const fn is_sgr_param_byte(b: u8) -> bool {
+    b.is_ascii_digit() || b == b';' || b == b':'
+}
+
+fn is_complete_leading_sgr(bytes: &[u8]) -> bool {
+    if bytes.len() < 3 || bytes[0] != 0x1b || bytes[1] != b'[' {
+        return false;
     }
-    None
+    for &b in &bytes[2..] {
+        if b == b'm' {
+            return true;
+        }
+        if !is_sgr_param_byte(b) {
+            return false;
+        }
+    }
+    false
+}
+
+/// 若 `offset` 落在 `bytes` 中某条 ANSI SGR（`ESC [ <0-9;:>* m`）序列内部，
+/// 返回紧随该序列终结符 `m` 之后的新偏移；否则原样返回 `offset`，绝不误伤普通正文。
+fn advance_past_split_sgr(bytes: &[u8], offset: usize) -> usize {
+    if offset >= bytes.len() {
+        return bytes.len();
+    }
+    let Some(esc_pos) = bytes[..offset].iter().rposition(|&b| b == 0x1b) else {
+        return offset;
+    };
+    let mut i = if esc_pos + 1 == offset {
+        if bytes.get(offset) != Some(&b'[') {
+            return offset;
+        }
+        offset + 1
+    } else if bytes[esc_pos + 1] == b'['
+        && bytes[esc_pos + 2..offset]
+            .iter()
+            .copied()
+            .all(is_sgr_param_byte)
+    {
+        offset
+    } else {
+        return offset;
+    };
+    while i < bytes.len() {
+        let b = bytes[i];
+        if b == b'm' {
+            return i + 1;
+        }
+        if !is_sgr_param_byte(b) {
+            break;
+        }
+        i += 1;
+    }
+    offset
 }

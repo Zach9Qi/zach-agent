@@ -14,7 +14,7 @@ use agent_core::{
 };
 use terminal_pty::{
     EphemeralCommandOptions, EphemeralCommandOutcome, PtyError, SanitizerConfig,
-    run_ephemeral_command,
+    run_ephemeral_command, truncate_utf8_prefix_preserving_sgr,
 };
 use tokio::sync::mpsc;
 use workspace_sandbox::{WorkspacePathValidator, ensure_safe_directory, strip_display_path};
@@ -22,7 +22,7 @@ use workspace_sandbox::{WorkspacePathValidator, ensure_safe_directory, strip_dis
 use crate::config::{TerminalConfig, resolve_and_validate_cwd};
 use crate::output::{
     MAX_STREAM_CAPTURE_BYTES, format_pty_completed_output_with_spill, format_pty_display_text,
-    format_pty_timeout_output_with_spill, output_exceeds_budget, truncate_utf8_preserving_sgr,
+    format_pty_timeout_output_with_spill, output_exceeds_budget,
 };
 use crate::{ParsedTerminalArgs, TOOL_EXEC, error_output};
 
@@ -46,7 +46,7 @@ pub(crate) fn spawn_delta_forwarder(
             if budget == 0 {
                 break;
             }
-            let text = truncate_utf8_preserving_sgr(&chunk, budget);
+            let text = truncate_utf8_prefix_preserving_sgr(&chunk, budget);
             if text.is_empty() {
                 break;
             }

@@ -34,6 +34,8 @@ pub use osc633::{
 pub use screen::{
     CapturedScreenOutput, DEFAULT_READ_LINES, DEFAULT_SCROLLBACK_ROWS, MAX_MODEL_OUTPUT_BYTES,
     MAX_READ_LINES, VirtualScreen, redact_and_truncate_utf8, redact_display_and_truncate_utf8,
+    truncate_display_tail_utf8, truncate_utf8_prefix_preserving_sgr,
+    truncate_utf8_suffix_preserving_sgr,
 };
 pub use shell::{
     HostShellProbe, RegistryHive, ResolvedShell, ShellKind, ShellOption, ShellPreference,

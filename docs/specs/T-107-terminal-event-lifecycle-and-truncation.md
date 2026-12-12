@@ -1,5 +1,5 @@
 ---
-status: doing
+status: done
 updated: 2026-12-12
 task: T-107
 ---
@@ -36,7 +36,7 @@ task: T-107
 |---|---|---|
 | A1 | `terminal-pty` 泵线程 `awaiting_input` 静默推送、复位、关闭防护与 SGR 前/后缀截断原语单测全绿 | `cargo test -p terminal-pty` |
 | A2 | `tool-terminal` 单级 `display_ansi` 尾部保留与流式前缀 SGR 截断测试全绿 | `cargo test -p tool-terminal` |
-| A3 | `agent-runtime` watcher 替换防堆积、attach 取消退出与 `Lagged` 自愈测试全绿 | `cargo test -p agent-runtime --lib runtime::pty_ops` 与 `cargo test -p agent-runtime --test terminal_orchestration` |
+| A3 | `agent-runtime` watcher 替换防堆积、attach 取消退出与 `Lagged` 自愈测试全绿 | `cargo test -p agent-runtime --lib runtime::pty_ops` 与 `cargo test -p agent-runtime --test integration terminal_orchestration::` |
 | A4 | 全量本地门禁全绿 | `python harness/bin/hx.py gate` |
 
 ## 设计要点
