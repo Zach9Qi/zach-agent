@@ -139,6 +139,17 @@ impl CatalogIndex {
             .or_else(|| self.preset_bare_lower.get(bare))
     }
 
+    /// 判断指定模型（结合用户覆写）是否具备明确对齐的上下文窗口上限（非 200k 兜底默认值）。
+    #[must_use]
+    pub fn has_known_context_window(
+        &self,
+        model_id: &str,
+        override_cfg: Option<&ModelOverrideConfig>,
+    ) -> bool {
+        override_cfg.and_then(|ov| ov.context_window).is_some()
+            || self.lookup_exact_spec(model_id).is_some()
+    }
+
     /// 按“用户覆写 > 精确模型名目录 > 默认 200k”字段级合并解析单模型元数据。
     #[must_use]
     pub fn resolve_model_meta(
@@ -198,6 +209,15 @@ pub fn resolve_model_meta(
     override_cfg: Option<&ModelOverrideConfig>,
 ) -> ResolvedModelMetaDto {
     embedded_catalog().resolve_model_meta(model_id, override_cfg)
+}
+
+/// 判断指定模型（结合用户覆写）在全局内嵌目录中是否具备明确对齐的上下文窗口上限。
+#[must_use]
+pub fn has_known_context_window(
+    model_id: &str,
+    override_cfg: Option<&ModelOverrideConfig>,
+) -> bool {
+    embedded_catalog().has_known_context_window(model_id, override_cfg)
 }
 
 /// 批量按模型名精确解析多个模型的生效元数据，返回按模型 ID 排序的映射。

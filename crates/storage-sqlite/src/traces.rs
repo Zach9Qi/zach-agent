@@ -10,6 +10,7 @@ struct PreparedTraceRow {
     id: String,
     session_id: String,
     step_index: i64,
+    request_model: Option<String>,
     model: Option<String>,
     duration_ms: i64,
     stop_reason_json: Option<String>,
@@ -30,6 +31,7 @@ struct PreparedTraceRow {
     context_through_seq: Option<i64>,
     context_hard_truncated: i64,
     context_compaction_id: Option<String>,
+    context_fingerprint: Option<String>,
     cost_micro_usd: Option<i64>,
 }
 
@@ -37,6 +39,7 @@ struct RawTraceRow {
     id: String,
     session_id: String,
     step_index: i64,
+    request_model: Option<String>,
     model: Option<String>,
     duration_ms: i64,
     stop_reason_json: Option<String>,
@@ -57,6 +60,7 @@ struct RawTraceRow {
     context_through_seq: Option<i64>,
     context_hard_truncated: i64,
     context_compaction_id: Option<String>,
+    context_fingerprint: Option<String>,
     cost_micro_usd: Option<i64>,
 }
 
@@ -122,6 +126,7 @@ fn prepare_traces_batch(entries: &[TraceEntry]) -> Result<Vec<PreparedTraceRow>,
             id: entry.id.clone(),
             session_id: entry.session_id.clone(),
             step_index: i64::from(entry.step_index),
+            request_model: entry.request_model.clone(),
             model: entry.model.clone(),
             duration_ms: u64_to_i64("trace.duration_ms", entry.duration_ms)?,
             stop_reason_json,
@@ -155,6 +160,7 @@ fn prepare_traces_batch(entries: &[TraceEntry]) -> Result<Vec<PreparedTraceRow>,
             )?,
             context_hard_truncated: i64::from(entry.context_hard_truncated),
             context_compaction_id: entry.context_compaction_id.clone(),
+            context_fingerprint: entry.context_fingerprint.clone(),
             cost_micro_usd: opt_u64_to_i64("trace.cost_micro_usd", entry.cost_micro_usd)?,
         });
     }
@@ -185,15 +191,15 @@ pub(crate) fn append_traces_sync(
         let mut insert_stmt = tx
             .prepare(
                 "INSERT INTO traces (
-                    id, session_id, step_index, model, duration_ms, stop_reason_json,
+                    id, session_id, step_index, request_model, model, duration_ms, stop_reason_json,
                     input_tokens, output_tokens, cache_read_tokens, cache_creation_tokens,
                     reasoning_tokens, total_tokens, tool_calls_json, created_at_ms,
                     turn_seq, run_id, status, error, first_token_ms, model_duration_ms,
                     context_through_seq, context_hard_truncated, context_compaction_id,
-                    cost_micro_usd
+                    context_fingerprint, cost_micro_usd
                  ) VALUES (
                     ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14,
-                    ?15, ?16, ?17, ?18, ?19, ?20, ?21, ?22, ?23, ?24
+                    ?15, ?16, ?17, ?18, ?19, ?20, ?21, ?22, ?23, ?24, ?25, ?26
                  )",
             )
             .map_err(|err| CoreError::Storage {
@@ -206,6 +212,7 @@ pub(crate) fn append_traces_sync(
                     item.id,
                     item.session_id,
                     item.step_index,
+                    item.request_model,
                     item.model,
                     item.duration_ms,
                     item.stop_reason_json,
@@ -226,6 +233,7 @@ pub(crate) fn append_traces_sync(
                     item.context_through_seq,
                     item.context_hard_truncated,
                     item.context_compaction_id,
+                    item.context_fingerprint,
                     item.cost_micro_usd,
                 ])
                 .map_err(|err| CoreError::Storage {
@@ -265,11 +273,12 @@ pub(crate) fn load_traces_sync(
     let mut stmt = conn
         .prepare(
             "SELECT
-                id, session_id, step_index, model, duration_ms, stop_reason_json,
+                id, session_id, step_index, request_model, model, duration_ms, stop_reason_json,
                 input_tokens, output_tokens, cache_read_tokens, cache_creation_tokens,
                 reasoning_tokens, total_tokens, tool_calls_json, created_at_ms,
                 turn_seq, run_id, status, error, first_token_ms, model_duration_ms,
-                context_through_seq, context_hard_truncated, context_compaction_id, cost_micro_usd
+                context_through_seq, context_hard_truncated, context_compaction_id,
+                context_fingerprint, cost_micro_usd
              FROM traces
              WHERE session_id = ?1
              ORDER BY turn_seq ASC, step_index ASC, created_at_ms ASC, id ASC",
@@ -283,27 +292,29 @@ pub(crate) fn load_traces_sync(
                 id: row.get(0)?,
                 session_id: row.get(1)?,
                 step_index: row.get(2)?,
-                model: row.get(3)?,
-                duration_ms: row.get(4)?,
-                stop_reason_json: row.get(5)?,
-                input_tokens: row.get(6)?,
-                output_tokens: row.get(7)?,
-                cache_read_tokens: row.get(8)?,
-                cache_creation_tokens: row.get(9)?,
-                reasoning_tokens: row.get(10)?,
-                total_tokens: row.get(11)?,
-                tool_calls_json: row.get(12)?,
-                created_at_ms: row.get(13)?,
-                turn_seq: row.get(14)?,
-                run_id: row.get(15)?,
-                status: row.get(16)?,
-                error: row.get(17)?,
-                first_token_ms: row.get(18)?,
-                model_duration_ms: row.get(19)?,
-                context_through_seq: row.get(20)?,
-                context_hard_truncated: row.get(21)?,
-                context_compaction_id: row.get(22)?,
-                cost_micro_usd: row.get(23)?,
+                request_model: row.get(3)?,
+                model: row.get(4)?,
+                duration_ms: row.get(5)?,
+                stop_reason_json: row.get(6)?,
+                input_tokens: row.get(7)?,
+                output_tokens: row.get(8)?,
+                cache_read_tokens: row.get(9)?,
+                cache_creation_tokens: row.get(10)?,
+                reasoning_tokens: row.get(11)?,
+                total_tokens: row.get(12)?,
+                tool_calls_json: row.get(13)?,
+                created_at_ms: row.get(14)?,
+                turn_seq: row.get(15)?,
+                run_id: row.get(16)?,
+                status: row.get(17)?,
+                error: row.get(18)?,
+                first_token_ms: row.get(19)?,
+                model_duration_ms: row.get(20)?,
+                context_through_seq: row.get(21)?,
+                context_hard_truncated: row.get(22)?,
+                context_compaction_id: row.get(23)?,
+                context_fingerprint: row.get(24)?,
+                cost_micro_usd: row.get(25)?,
             })
         })
         .map_err(|err| CoreError::Storage {
@@ -398,6 +409,7 @@ fn decode_trace_row(raw: RawTraceRow) -> Result<TraceEntry, CoreError> {
         step_index,
         status,
         error: raw.error,
+        request_model: raw.request_model,
         model: raw.model,
         duration_ms,
         first_token_ms,
@@ -408,6 +420,7 @@ fn decode_trace_row(raw: RawTraceRow) -> Result<TraceEntry, CoreError> {
         context_through_seq,
         context_hard_truncated,
         context_compaction_id: raw.context_compaction_id,
+        context_fingerprint: raw.context_fingerprint,
         cost_micro_usd,
         created_at_ms: raw.created_at_ms,
     })

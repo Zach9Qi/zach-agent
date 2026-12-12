@@ -75,6 +75,7 @@ impl TurnState {
                 through_seq: seq,
                 input_tokens: usage.input_tokens,
                 output_tokens: usage.output_tokens,
+                reasoning_tokens: usage.reasoning_tokens.unwrap_or(0),
             })
         } else {
             None

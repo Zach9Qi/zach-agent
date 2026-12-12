@@ -149,6 +149,7 @@ export function formatCompactionTriggerLabel(triggerKind: CompactionTriggerKind)
 
 export function formatContextUsageSourceLabel(source: ContextUsageSource): string {
   switch (source) {
+    case "exact":
     case "exact_plus_delta":
       return "精确";
     case "estimated":

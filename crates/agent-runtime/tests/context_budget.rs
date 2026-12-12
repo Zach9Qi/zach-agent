@@ -633,6 +633,7 @@ fn prepare_pruned_parallel_tool_context() -> (Vec<ToolDefinition>, PreparedConte
             latest_compaction: None,
             last_usage: None,
             max_context_tokens: Some(800),
+            window_tokens_known: Some(true),
             max_output_tokens: None,
             auto_compact_enabled: None,
             auto_compact_threshold_percent: None,

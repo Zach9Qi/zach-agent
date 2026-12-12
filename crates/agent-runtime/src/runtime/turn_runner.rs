@@ -82,10 +82,21 @@ impl ChatRuntime {
         let initial_last_usage = if is_new_session {
             None
         } else {
+            let tool_definitions: Vec<agent_core::ToolDefinition> = bound_bundle
+                .0
+                .iter()
+                .map(|tool| tool.definition())
+                .collect();
+            let expected_fingerprint = agent_core::compute_context_fingerprint(
+                prep.model.active.active_connection.protocol.into(),
+                None,
+                &tool_definitions,
+            );
             load_initial_last_usage(
                 self.sessions.storage().as_ref(),
                 &session_id,
                 &prep.model.active.active_model,
+                &expected_fingerprint,
             )
             .await?
         };

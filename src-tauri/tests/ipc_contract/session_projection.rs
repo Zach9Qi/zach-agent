@@ -412,6 +412,65 @@ fn project_session_detail_excludes_tool_results_opaque_and_all_secret_patterns()
     }
 }
 
+fn billing_golden_traces() -> Vec<TraceEntry> {
+    vec![
+        TraceEntry {
+            id: "run-cost:step:0".into(),
+            session_id: "sess-golden-cost".into(),
+            run_id: "run-cost".into(),
+            turn_seq: 0,
+            step_index: 0,
+            status: TraceStepStatus::Completed,
+            error: None,
+            request_model: Some("claude-sonnet-4-5".into()),
+            model: Some("claude-sonnet-4-5".into()),
+            duration_ms: 500,
+            first_token_ms: Some(100),
+            model_duration_ms: Some(450),
+            stop_reason: Some(StopReason::ToolUse),
+            usage: TokenUsage {
+                input_tokens: 200,
+                output_tokens: 40,
+                ..TokenUsage::default()
+            },
+            tool_calls: Vec::new(),
+            context_through_seq: None,
+            context_hard_truncated: false,
+            context_compaction_id: None,
+            context_fingerprint: None,
+            cost_micro_usd: Some(700),
+            created_at_ms: 1_733_200_050_000,
+        },
+        TraceEntry {
+            id: "run-cost:step:1".into(),
+            session_id: "sess-golden-cost".into(),
+            run_id: "run-cost".into(),
+            turn_seq: 0,
+            step_index: 1,
+            status: TraceStepStatus::Completed,
+            error: None,
+            request_model: Some("unknown-unpriced-model".into()),
+            model: Some("unknown-unpriced-model".into()),
+            duration_ms: 300,
+            first_token_ms: None,
+            model_duration_ms: None,
+            stop_reason: Some(StopReason::EndTurn),
+            usage: TokenUsage {
+                input_tokens: 100,
+                output_tokens: 30,
+                ..TokenUsage::default()
+            },
+            tool_calls: Vec::new(),
+            context_through_seq: None,
+            context_hard_truncated: false,
+            context_compaction_id: None,
+            context_fingerprint: None,
+            cost_micro_usd: None,
+            created_at_ms: 1_733_200_100_000,
+        },
+    ]
+}
+
 #[test]
 fn billing_golden_dtos_match_shared_fixture_and_omit_none() {
     let golden = golden_fixture();
@@ -467,58 +526,7 @@ fn billing_golden_dtos_match_shared_fixture_and_omit_none() {
             created_at_ms: 1_733_200_100_000,
         },
     ];
-    let traces = vec![
-        TraceEntry {
-            id: "run-cost:step:0".into(),
-            session_id: "sess-golden-cost".into(),
-            run_id: "run-cost".into(),
-            turn_seq: 0,
-            step_index: 0,
-            status: TraceStepStatus::Completed,
-            error: None,
-            model: Some("claude-sonnet-4-5".into()),
-            duration_ms: 500,
-            first_token_ms: Some(100),
-            model_duration_ms: Some(450),
-            stop_reason: Some(StopReason::ToolUse),
-            usage: TokenUsage {
-                input_tokens: 200,
-                output_tokens: 40,
-                ..TokenUsage::default()
-            },
-            tool_calls: Vec::new(),
-            context_through_seq: None,
-            context_hard_truncated: false,
-            context_compaction_id: None,
-            cost_micro_usd: Some(700),
-            created_at_ms: 1_733_200_050_000,
-        },
-        TraceEntry {
-            id: "run-cost:step:1".into(),
-            session_id: "sess-golden-cost".into(),
-            run_id: "run-cost".into(),
-            turn_seq: 0,
-            step_index: 1,
-            status: TraceStepStatus::Completed,
-            error: None,
-            model: Some("unknown-unpriced-model".into()),
-            duration_ms: 300,
-            first_token_ms: None,
-            model_duration_ms: None,
-            stop_reason: Some(StopReason::EndTurn),
-            usage: TokenUsage {
-                input_tokens: 100,
-                output_tokens: 30,
-                ..TokenUsage::default()
-            },
-            tool_calls: Vec::new(),
-            context_through_seq: None,
-            context_hard_truncated: false,
-            context_compaction_id: None,
-            cost_micro_usd: None,
-            created_at_ms: 1_733_200_100_000,
-        },
-    ];
+    let traces = billing_golden_traces();
     let compactions = vec![CompactionRecord {
         id: "cmp-cost-1".into(),
         session_id: "sess-golden-cost".into(),

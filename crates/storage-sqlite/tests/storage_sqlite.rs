@@ -64,6 +64,7 @@ fn plain_trace(id: &str, session_id: &str, step_index: u32, created_at_ms: i64) 
         id: id.into(),
         session_id: session_id.into(),
         step_index,
+        request_model: None,
         model: None,
         duration_ms: 50,
         first_token_ms: None,
@@ -74,6 +75,7 @@ fn plain_trace(id: &str, session_id: &str, step_index: u32, created_at_ms: i64) 
         context_through_seq: None,
         context_hard_truncated: false,
         context_compaction_id: None,
+        context_fingerprint: None,
         cost_micro_usd: None,
         created_at_ms,
     }
@@ -182,6 +184,7 @@ fn sample_reopen_traces() -> (TraceEntry, TraceEntry, TraceEntry, TraceEntry) {
         id: "tr-step1".into(),
         session_id: "sess-old".into(),
         step_index: 1,
+        request_model: None,
         model: None,
         duration_ms: 420,
         first_token_ms: Some(110),
@@ -199,6 +202,7 @@ fn sample_reopen_traces() -> (TraceEntry, TraceEntry, TraceEntry, TraceEntry) {
         context_through_seq: None,
         context_hard_truncated: false,
         context_compaction_id: None,
+        context_fingerprint: None,
         cost_micro_usd: None,
         created_at_ms: 5000,
     };
@@ -210,7 +214,8 @@ fn sample_reopen_traces() -> (TraceEntry, TraceEntry, TraceEntry, TraceEntry) {
         id: "tr-step0-b".into(),
         session_id: "sess-old".into(),
         step_index: 0,
-        model: Some("claude-3-7-sonnet".into()),
+        request_model: Some("claude-3-7-sonnet".into()),
+        model: Some("claude-3-7-sonnet-20250219".into()),
         duration_ms: 950,
         first_token_ms: Some(200),
         model_duration_ms: Some(900),
@@ -238,6 +243,7 @@ fn sample_reopen_traces() -> (TraceEntry, TraceEntry, TraceEntry, TraceEntry) {
         context_through_seq: None,
         context_hard_truncated: false,
         context_compaction_id: None,
+        context_fingerprint: Some("0123456789abcdef0123456789abcdef".into()),
         cost_micro_usd: None,
         created_at_ms: 4000,
     };
@@ -249,6 +255,7 @@ fn sample_reopen_traces() -> (TraceEntry, TraceEntry, TraceEntry, TraceEntry) {
         id: "tr-step0-z".into(),
         session_id: "sess-old".into(),
         step_index: 0,
+        request_model: Some("claude-3-7-sonnet".into()),
         model: Some("claude-3-7-sonnet".into()),
         duration_ms: 80,
         first_token_ms: None,
@@ -263,6 +270,7 @@ fn sample_reopen_traces() -> (TraceEntry, TraceEntry, TraceEntry, TraceEntry) {
         context_through_seq: None,
         context_hard_truncated: false,
         context_compaction_id: None,
+        context_fingerprint: None,
         cost_micro_usd: None,
         created_at_ms: 3500,
     };
@@ -274,6 +282,7 @@ fn sample_reopen_traces() -> (TraceEntry, TraceEntry, TraceEntry, TraceEntry) {
         id: "tr-step0-a".into(),
         session_id: "sess-old".into(),
         step_index: 0,
+        request_model: Some("claude-3-7-sonnet".into()),
         model: Some("claude-3-7-sonnet".into()),
         duration_ms: 100,
         first_token_ms: Some(30),
@@ -291,6 +300,7 @@ fn sample_reopen_traces() -> (TraceEntry, TraceEntry, TraceEntry, TraceEntry) {
         context_through_seq: None,
         context_hard_truncated: false,
         context_compaction_id: None,
+        context_fingerprint: None,
         cost_micro_usd: None,
         created_at_ms: 4000,
     };
@@ -862,6 +872,7 @@ async fn concurrent_wal_reads_and_writes_across_tasks_and_instances() {
                             id: format!("{sid}-t-{seq}"),
                             session_id: sid.clone(),
                             step_index: u32::try_from(seq).expect("seq 不超 u32"),
+                            request_model: Some("gpt-5".into()),
                             model: Some("gpt-5".into()),
                             duration_ms: 10 + seq,
                             first_token_ms: None,
@@ -876,6 +887,7 @@ async fn concurrent_wal_reads_and_writes_across_tasks_and_instances() {
                             context_through_seq: None,
                             context_hard_truncated: false,
                             context_compaction_id: None,
+                            context_fingerprint: None,
                             cost_micro_usd: None,
                             created_at_ms: ts,
                         }],
@@ -1030,6 +1042,7 @@ fn sample_redaction_trace(base64_img: &str) -> TraceEntry {
         id: "sec-tr0".into(),
         session_id: "sec-s1".into(),
         step_index: 0,
+        request_model: Some("claude-3-7".into()),
         model: Some("claude-3-7".into()),
         duration_ms: 330,
         first_token_ms: None,
@@ -1097,6 +1110,7 @@ fn sample_redaction_trace(base64_img: &str) -> TraceEntry {
         context_through_seq: None,
         context_hard_truncated: false,
         context_compaction_id: None,
+        context_fingerprint: None,
         cost_micro_usd: None,
         created_at_ms: 250,
     }
@@ -1740,6 +1754,7 @@ async fn rename_session_preserves_updated_at_order_and_delete_cascades_all_child
                 id: "t-old-0".into(),
                 session_id: "s-old".into(),
                 step_index: 0,
+                request_model: Some("claude-sonnet-4-5".into()),
                 model: Some("claude-sonnet-4-5".into()),
                 duration_ms: 25,
                 first_token_ms: None,
@@ -1750,6 +1765,7 @@ async fn rename_session_preserves_updated_at_order_and_delete_cascades_all_child
                 context_through_seq: None,
                 context_hard_truncated: false,
                 context_compaction_id: None,
+                context_fingerprint: None,
                 cost_micro_usd: None,
                 created_at_ms: 1200,
             }],
@@ -1873,6 +1889,7 @@ fn v2_trace(id: &str, run_id: &str, turn_seq: u64, step_index: u32, created: i64
         step_index,
         status: TraceStepStatus::Completed,
         error: None,
+        request_model: Some("m".into()),
         model: Some("m".into()),
         duration_ms: 5,
         first_token_ms: None,
@@ -1883,6 +1900,7 @@ fn v2_trace(id: &str, run_id: &str, turn_seq: u64, step_index: u32, created: i64
         context_through_seq: None,
         context_hard_truncated: false,
         context_compaction_id: None,
+        context_fingerprint: None,
         cost_micro_usd: None,
         created_at_ms: created,
     }
@@ -2018,8 +2036,8 @@ async fn file_db_orders_traces_by_turn_across_reopen_and_rejects_unknown_status(
     let version: i32 = raw
         .pragma_query_value(None, "user_version", |row| row.get(0))
         .expect("读 user_version 失败");
-    assert_eq!(version, 9);
-    assert_eq!(CURRENT_SCHEMA_VERSION, 9);
+    assert_eq!(version, 10);
+    assert_eq!(CURRENT_SCHEMA_VERSION, 10);
     let index_names: Vec<String> = raw
         .prepare("SELECT name FROM sqlite_master WHERE type = 'index' AND tbl_name = 'traces' AND name LIKE 'idx_%'")
         .expect("查询索引失败")
@@ -2898,6 +2916,7 @@ async fn seed_v6_four_tables(storage: &SqliteStorage) {
                     step_index: 0,
                     status: TraceStepStatus::Completed,
                     error: None,
+                    request_model: Some("claude-sonnet-4-5".into()),
                     model: Some("claude-sonnet-4-5".into()),
                     duration_ms: 50,
                     first_token_ms: Some(10),
@@ -2908,6 +2927,7 @@ async fn seed_v6_four_tables(storage: &SqliteStorage) {
                     context_through_seq: None,
                     context_hard_truncated: false,
                     context_compaction_id: None,
+                    context_fingerprint: None,
                     cost_micro_usd: None,
                     created_at_ms: 1_300,
                 },
@@ -2919,6 +2939,7 @@ async fn seed_v6_four_tables(storage: &SqliteStorage) {
                     step_index: 0,
                     status: TraceStepStatus::Completed,
                     error: None,
+                    request_model: Some("claude-sonnet-4-5".into()),
                     model: Some("claude-sonnet-4-5".into()),
                     duration_ms: 50,
                     first_token_ms: Some(10),
@@ -2929,6 +2950,7 @@ async fn seed_v6_four_tables(storage: &SqliteStorage) {
                     context_through_seq: None,
                     context_hard_truncated: false,
                     context_compaction_id: None,
+                    context_fingerprint: None,
                     cost_micro_usd: None,
                     created_at_ms: 3_200,
                 },
@@ -3005,8 +3027,8 @@ async fn schema_v6_rejects_v5_and_validates_turn_outcome_inputs() {
     // 2. 入参校验与不存在会话拒绝
     let dir = TempDir::new().expect("创建临时目录失败");
     let path = dir.path().join("v6.sqlite");
-    let storage = SqliteStorage::open(&path).expect("创建 v9 库失败");
-    assert_eq!(CURRENT_SCHEMA_VERSION, 9);
+    let storage = SqliteStorage::open(&path).expect("创建 v10 库失败");
+    assert_eq!(CURRENT_SCHEMA_VERSION, 10);
 
     for bad in [
         TurnOutcomeRecord {
@@ -3375,8 +3397,8 @@ async fn schema_v7_rejects_v6_and_roundtrips_trace_context_columns() {
 
     // 2. traces 新列（context_through_seq / context_hard_truncated / context_compaction_id）完整往返与损坏行拦截
     let (_dir, path) = temp_db_path();
-    let storage = SqliteStorage::open(&path).expect("打开 v9 库失败");
-    assert_eq!(CURRENT_SCHEMA_VERSION, 9);
+    let storage = SqliteStorage::open(&path).expect("打开 v10 库失败");
+    assert_eq!(CURRENT_SCHEMA_VERSION, 10);
     storage
         .create_session(make_session("sess-v7", "v7 会话", None, 1_000, 1_000))
         .await
@@ -3667,8 +3689,8 @@ async fn schema_v8_rejects_v7_file_db_without_modifying_it() {
 async fn schema_v8_roundtrips_cost_and_aggregates_session_costs() {
     // 1. traces.cost_micro_usd 与 CompactionDetails.cost_micro_usd 精确往返（含 NULL 与 0 免费）
     let (_dir, path) = temp_db_path();
-    let storage = SqliteStorage::open(&path).expect("打开 v9 库失败");
-    assert_eq!(CURRENT_SCHEMA_VERSION, 9);
+    let storage = SqliteStorage::open(&path).expect("打开 v10 库失败");
+    assert_eq!(CURRENT_SCHEMA_VERSION, 10);
 
     for (sid, title) in [
         ("sess-unpriced", "纯未定价"),
@@ -4039,8 +4061,8 @@ async fn busy_timeout_expires_and_returns_storage_error_under_long_exclusive_loc
 #[tokio::test]
 async fn schema_v9_persists_approval_mode_without_mutating_updated_at() {
     let (_dir, path) = temp_db_path();
-    let storage = SqliteStorage::open(&path).expect("打开 v9 库失败");
-    assert_eq!(CURRENT_SCHEMA_VERSION, 9);
+    let storage = SqliteStorage::open(&path).expect("打开 v10 库失败");
+    assert_eq!(CURRENT_SCHEMA_VERSION, 10);
 
     storage
         .create_session(SessionRecord {
@@ -4095,4 +4117,56 @@ async fn schema_v9_persists_approval_mode_without_mutating_updated_at() {
         )
         .is_err()
     );
+}
+
+#[tokio::test]
+async fn schema_v10_rejects_v9_and_roundtrips_request_model_and_context_fingerprint() {
+    // 1. 拒绝 v9 旧库，且不改写 user_version 与 journal_mode。
+    let (_dir_v9, v9_path) = temp_db_path();
+    {
+        let raw = Connection::open(&v9_path).expect("构造 v9 库失败");
+        raw.execute_batch("CREATE TABLE sessions (id TEXT PRIMARY KEY); PRAGMA user_version = 9;")
+            .expect("写入 v9 user_version 失败");
+    }
+    let err = SqliteStorage::open(&v9_path).expect_err("v9 旧库必须被 v10 拒绝");
+    assert!(matches!(err, CoreError::Storage { .. }));
+    {
+        let raw = Connection::open(&v9_path).expect("复查 v9 库失败");
+        let version: i32 = raw
+            .pragma_query_value(None, "user_version", |row| row.get(0))
+            .expect("读 user_version 失败");
+        assert_eq!(version, 9);
+        let journal_mode: String = raw
+            .pragma_query_value(None, "journal_mode", |row| row.get(0))
+            .expect("读 journal_mode 失败");
+        assert_ne!(journal_mode.to_ascii_lowercase(), "wal");
+    }
+
+    // 2. traces.request_model 与 traces.context_fingerprint 完整跨重开往返。
+    let (_dir, path) = temp_db_path();
+    let storage = SqliteStorage::open(&path).expect("打开 v10 库失败");
+    assert_eq!(CURRENT_SCHEMA_VERSION, 10);
+    storage
+        .create_session(make_session("sess-v10", "v10 会话", None, 1_000, 1_000))
+        .await
+        .expect("建会话失败");
+
+    let mut t0 = plain_trace("run-0:step:0", "sess-v10", 0, 1_200);
+    t0.request_model = Some("gpt-4o".into());
+    t0.model = Some("gpt-4o-2024-08-06".into());
+    t0.context_fingerprint = Some("0123456789abcdef0123456789abcdef".into());
+    let t1 = plain_trace("run-0:step:1", "sess-v10", 1, 1_300);
+
+    storage
+        .append_traces("sess-v10", &[t0.clone(), t1.clone()])
+        .await
+        .expect("写入 v10 Trace 失败");
+    drop(storage);
+
+    let reopened = SqliteStorage::open(&path).expect("重开 v10 库失败");
+    let loaded = reopened
+        .load_traces("sess-v10")
+        .await
+        .expect("加载 v10 Trace 失败");
+    assert_eq!(loaded, vec![t0, t1]);
 }

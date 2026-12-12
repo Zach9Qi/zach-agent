@@ -62,6 +62,9 @@ pub struct ContextInput {
     pub last_usage: Option<LastStepUsage>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub max_context_tokens: Option<u64>,
+    /// `max_context_tokens` 是否来自模型目录或用户覆写的明确对齐窗口（`None` 时按 `max_context_tokens.is_some()` 推导）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub window_tokens_known: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub max_output_tokens: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]

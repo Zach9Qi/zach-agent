@@ -307,11 +307,14 @@ struct TraceSpec<'a> {
     sid: &'a str,
     turn_seq: u64,
     step_index: u32,
+    request_model: Option<&'a str>,
     model: Option<&'a str>,
     input_tokens: u64,
+    reasoning_tokens: Option<u64>,
     context_through_seq: Option<u64>,
     context_hard_truncated: bool,
     context_compaction_id: Option<&'a str>,
+    context_fingerprint: Option<&'a str>,
     status: TraceStepStatus,
 }
 
@@ -324,6 +327,7 @@ fn make_completed_trace(spec: TraceSpec<'_>) -> TraceEntry {
         step_index: spec.step_index,
         status: spec.status,
         error: None,
+        request_model: spec.request_model.map(str::to_owned),
         model: spec.model.map(str::to_owned),
         duration_ms: 100,
         first_token_ms: Some(20),
@@ -332,12 +336,14 @@ fn make_completed_trace(spec: TraceSpec<'_>) -> TraceEntry {
         usage: TokenUsage {
             input_tokens: spec.input_tokens,
             output_tokens: 40,
+            reasoning_tokens: spec.reasoning_tokens,
             ..TokenUsage::default()
         },
         tool_calls: Vec::new(),
         context_through_seq: spec.context_through_seq,
         context_hard_truncated: spec.context_hard_truncated,
         context_compaction_id: spec.context_compaction_id.map(str::to_owned),
+        context_fingerprint: spec.context_fingerprint.map(str::to_owned),
         cost_micro_usd: None,
         created_at_ms: 1_500 + (spec.turn_seq as i64) * 100 + i64::from(spec.step_index),
     }
@@ -602,14 +608,16 @@ async fn model_context_windows_override_and_compaction_settings_flow_into_turn_a
 #[tokio::test]
 async fn cross_turn_last_usage_filter_enforces_all_invariants_in_turn_runner_and_detail() {
     let tmp = temp_dir("last-usage-filter");
-    // 为 6 个 send_message 轮次准备 6 组 SSE 响应。
+    // 为 8 个 send_message 轮次准备 8 组 SSE 响应。
     let (base_url, _reqs) = spawn_sse_server(vec![
         openai_chat_sse("model-a", "ok-1"),
+        openai_chat_sse("model-a", "ok-1b"),
         openai_chat_sse("model-a", "ok-2"),
         openai_chat_sse("model-a", "ok-3"),
         openai_chat_sse("model-a", "ok-4"),
         openai_chat_sse("model-a", "ok-5"),
         openai_chat_sse("model-a", "ok-6"),
+        openai_chat_sse("model-a", "ok-7"),
     ])
     .await;
 
@@ -637,8 +645,19 @@ async fn cross_turn_last_usage_filter_enforces_all_invariants_in_turn_runner_and
     )
     .await;
 
-    // 用独立 session 隔离 6 种边界条件，验证 get_session_detail 与 turn_runner 行为完全同源。
-    // Case 1：完全合法（含尾随 Failed 不干扰最近已完成 trace），应复用 ExactPlusDelta 与 last_usage。
+    let aux_tool_defs: Vec<agent_core::ToolDefinition> =
+        tool_terminal::builtin_terminal_aux_tools(Arc::new(terminal_pty::PtyManager::new()))
+            .into_iter()
+            .map(|tool| tool.definition())
+            .collect();
+    let expected_fp = agent_core::compute_context_fingerprint(
+        agent_core::ProtocolKind::OpenAiChatCompletions,
+        None,
+        &aux_tool_defs,
+    );
+
+    // 用独立 session 隔离 7 种边界条件，验证 get_session_detail 与 turn_runner 行为完全同源。
+    // Case 1：完全合法（含带日期上游 model、reasoning_tokens 与尾随 Failed），静止态应返回 Exact 且跨轮复用 last_usage。
     let (src_ok, usage_ok) = run_usage_filter_case(
         &runtime,
         &calls,
@@ -649,11 +668,14 @@ async fn cross_turn_last_usage_filter_enforces_all_invariants_in_turn_runner_and
                 sid: "s-case-ok",
                 turn_seq: 2,
                 step_index: 0,
-                model: Some("model-a"),
+                request_model: Some("model-a"),
+                model: Some("model-a-2026-01-01"),
                 input_tokens: 900,
+                reasoning_tokens: Some(15),
                 context_through_seq: Some(3),
                 context_hard_truncated: false,
                 context_compaction_id: Some("cmp-s-case-ok"),
+                context_fingerprint: Some(&expected_fp),
                 status: TraceStepStatus::Completed,
             }),
             make_completed_trace(TraceSpec {
@@ -661,26 +683,32 @@ async fn cross_turn_last_usage_filter_enforces_all_invariants_in_turn_runner_and
                 sid: "s-case-ok",
                 turn_seq: 3,
                 step_index: 0,
+                request_model: Some("model-a"),
                 model: Some("model-a"),
                 input_tokens: 0,
+                reasoning_tokens: None,
                 context_through_seq: None,
                 context_hard_truncated: false,
                 context_compaction_id: Some("cmp-s-case-ok"),
+                context_fingerprint: Some(&expected_fp),
                 status: TraceStepStatus::Failed,
             }),
         ],
         true,
     )
     .await;
-    assert_eq!(src_ok, ContextUsageSourceDto::ExactPlusDelta);
+    assert_eq!(src_ok, ContextUsageSourceDto::Exact);
     assert_eq!(
         usage_ok,
         Some(LastStepUsage {
             through_seq: 3,
             input_tokens: 900,
             output_tokens: 40,
+            reasoning_tokens: 15,
         })
     );
+
+    assert_request_model_fallback_usage_case(&runtime, &calls, &expected_fp).await;
 
     // Case 2：切过模型（最新 Completed 是 model-b，即使更早有 model-a 也绝不跨步退回）-> None。
     let (src_model, usage_model) = run_usage_filter_case(
@@ -693,11 +721,14 @@ async fn cross_turn_last_usage_filter_enforces_all_invariants_in_turn_runner_and
                 sid: "s-case-model",
                 turn_seq: 0,
                 step_index: 0,
+                request_model: Some("model-a"),
                 model: Some("model-a"),
                 input_tokens: 700,
+                reasoning_tokens: None,
                 context_through_seq: Some(1),
                 context_hard_truncated: false,
                 context_compaction_id: None,
+                context_fingerprint: Some(&expected_fp),
                 status: TraceStepStatus::Completed,
             }),
             make_completed_trace(TraceSpec {
@@ -705,11 +736,14 @@ async fn cross_turn_last_usage_filter_enforces_all_invariants_in_turn_runner_and
                 sid: "s-case-model",
                 turn_seq: 2,
                 step_index: 0,
+                request_model: Some("model-b"),
                 model: Some("model-b"),
                 input_tokens: 1_200,
+                reasoning_tokens: None,
                 context_through_seq: Some(3),
                 context_hard_truncated: false,
                 context_compaction_id: None,
+                context_fingerprint: Some(&expected_fp),
                 status: TraceStepStatus::Completed,
             }),
         ],
@@ -719,28 +753,101 @@ async fn cross_turn_last_usage_filter_enforces_all_invariants_in_turn_runner_and
     assert_eq!(src_model, ContextUsageSourceDto::Estimated);
     assert_eq!(usage_model, None);
 
-    // Case 3~6：硬裁剪、input_tokens=0、through_seq=None、检查点不匹配 -> 一律回退 Estimated / None。
+    assert_last_usage_rejection_matrix(&runtime, &calls, &expected_fp).await;
+}
+
+async fn assert_request_model_fallback_usage_case(
+    runtime: &ChatRuntime,
+    calls: &Arc<Mutex<Vec<CapturedContextCall>>>,
+    expected_fp: &str,
+) {
+    // Case 1b：request_model 缺省（None）时回退使用 model 字段比对，仍应命中 Exact 与跨轮复用。
+    let (src_fallback, usage_fallback) = run_usage_filter_case(
+        runtime,
+        calls,
+        "s-case-req-model-none",
+        vec![make_completed_trace(TraceSpec {
+            id: "ok-fallback",
+            sid: "s-case-req-model-none",
+            turn_seq: 2,
+            step_index: 0,
+            request_model: None,
+            model: Some("model-a"),
+            input_tokens: 850,
+            reasoning_tokens: None,
+            context_through_seq: Some(3),
+            context_hard_truncated: false,
+            context_compaction_id: None,
+            context_fingerprint: Some(expected_fp),
+            status: TraceStepStatus::Completed,
+        })],
+        false,
+    )
+    .await;
+    assert_eq!(src_fallback, ContextUsageSourceDto::Exact);
+    assert_eq!(
+        usage_fallback,
+        Some(LastStepUsage {
+            through_seq: 3,
+            input_tokens: 850,
+            output_tokens: 40,
+            reasoning_tokens: 0,
+        })
+    );
+}
+
+async fn assert_last_usage_rejection_matrix(
+    runtime: &ChatRuntime,
+    calls: &Arc<Mutex<Vec<CapturedContextCall>>>,
+    expected_fp: &str,
+) {
+    // Case 3~7：硬裁剪、input_tokens=0、through_seq=None、检查点不匹配、上下文指纹变化 -> 一律回退 Estimated / None。
     let rejections = [
-        ("s-case-trunc", 900, Some(3), true, false),
-        ("s-case-zero", 0, Some(3), false, false),
-        ("s-case-none-seq", 900, None, false, false),
-        ("s-case-cmp-mismatch", 900, Some(3), false, true),
+        ("s-case-trunc", 900, Some(3), true, false, Some(expected_fp)),
+        ("s-case-zero", 0, Some(3), false, false, Some(expected_fp)),
+        (
+            "s-case-none-seq",
+            900,
+            None,
+            false,
+            false,
+            Some(expected_fp),
+        ),
+        (
+            "s-case-cmp-mismatch",
+            900,
+            Some(3),
+            false,
+            true,
+            Some(expected_fp),
+        ),
+        (
+            "s-case-fp-mismatch",
+            900,
+            Some(3),
+            false,
+            false,
+            Some("deadbeefdeadbeefdeadbeefdeadbeef"),
+        ),
     ];
-    for (sid, input_tokens, through_seq, hard_truncated, with_cmp) in rejections {
+    for (sid, input_tokens, through_seq, hard_truncated, with_cmp, fp) in rejections {
         let (src, usage) = run_usage_filter_case(
-            &runtime,
-            &calls,
+            runtime,
+            calls,
             sid,
             vec![make_completed_trace(TraceSpec {
                 id: sid,
                 sid,
                 turn_seq: 2,
                 step_index: 0,
+                request_model: Some("model-a"),
                 model: Some("model-a"),
                 input_tokens,
+                reasoning_tokens: None,
                 context_through_seq: through_seq,
                 context_hard_truncated: hard_truncated,
                 context_compaction_id: None,
+                context_fingerprint: fp,
                 status: TraceStepStatus::Completed,
             })],
             with_cmp,
@@ -1431,10 +1538,7 @@ async fn rewind_session_and_overflow_recovery_maintain_compaction_and_step_align
         Some("溢流恢复成功回答")
     );
     let ctx_status = detail.context_status.expect("恢复后应有 contextStatus");
-    assert_eq!(
-        ctx_status.usage_source,
-        ContextUsageSourceDto::ExactPlusDelta
-    );
+    assert_eq!(ctx_status.usage_source, ContextUsageSourceDto::Exact);
 
     // 验证回退至第 2 轮 user（seq 2）或第 1 轮 user（seq 0）后，detail.compactions 与库同步裁剪并重算 contextStatus。
     let rw = runtime
@@ -1449,6 +1553,226 @@ async fn rewind_session_and_overflow_recovery_maintain_compaction_and_step_align
     assert!(rw.detail.context_status.is_some());
 
     assert_compaction_failed_stream_event_redacts_secrets();
+}
+
+fn openai_chat_sse_with_reasoning(
+    model: &str,
+    text: &str,
+    input: u64,
+    output: u64,
+    reasoning: u64,
+) -> String {
+    format!(
+        concat!(
+            "data: {{\"id\":\"chatcmpl-1\",\"model\":\"{model}\",\"choices\":[{{\"index\":0,\"delta\":{{\"role\":\"assistant\",\"content\":\"{text}\"}},\"finish_reason\":null}}]}}\n\n",
+            "data: {{\"id\":\"chatcmpl-1\",\"model\":\"{model}\",\"choices\":[{{\"index\":0,\"delta\":{{}},\"finish_reason\":\"stop\"}}],\"usage\":{{\"prompt_tokens\":{input},\"completion_tokens\":{output},\"total_tokens\":{total},\"completion_tokens_details\":{{\"reasoning_tokens\":{reasoning}}}}}}}\n\n",
+            "data: [DONE]\n\n"
+        ),
+        model = model,
+        text = text,
+        input = input,
+        output = output,
+        total = input + output,
+        reasoning = reasoning
+    )
+}
+
+async fn send_and_wait_detail(
+    runtime: &ChatRuntime,
+    session_id: Option<String>,
+    content: &str,
+) -> (String, agent_runtime::ContextStatusDto) {
+    let (sink, cap) = capture_channel(None);
+    let ack = runtime
+        .send_message(
+            SendMessageInput {
+                session_id,
+                content: content.into(),
+                workspace_root: None,
+                approval_mode: None,
+            },
+            sink,
+        )
+        .await
+        .expect("发起对话轮次失败");
+    let _ = cap.wait_finished().await;
+    let detail = runtime
+        .get_session_detail(SessionIdInput {
+            session_id: ack.session_id.clone(),
+        })
+        .await
+        .expect("读取会话详情失败");
+    let ctx = detail.context_status.expect("应返回 contextStatus");
+    (ack.session_id, ctx)
+}
+
+#[tokio::test]
+async fn dated_upstream_model_reasoning_deduction_workspace_invalidation_and_known_window() {
+    let tmp = temp_dir("exact-telemetry-e2e");
+    let ws_dir = tmp.path.join("bound-workspace");
+    std::fs::create_dir_all(&ws_dir).expect("创建临时工作区失败");
+    let ws_str = ws_dir.to_string_lossy().to_string();
+
+    let (base_url, _reqs) = spawn_sse_server(vec![
+        openai_chat_sse_with_reasoning("gpt-4o-2024-08-06", "第一轮完成", 1_200, 300, 200),
+        openai_chat_sse_with_reasoning("gpt-4o-2024-08-06", "第二轮完成", 1_500, 250, 100),
+        openai_chat_sse_with_reasoning("custom-local-v1", "本地模型回复", 800, 120, 20),
+    ])
+    .await;
+
+    let driver = Arc::new(MemoryDriver::default());
+    let creds = Arc::new(TestCredentialStore::with_driver("zach-t119-exact", driver));
+    let (ctx, calls) = InspectContext::new(false);
+    let runtime = ChatRuntime::with_components(tmp.config_dir(), creds, no_proxy_client())
+        .expect("构造 ChatRuntime 失败")
+        .with_context(Arc::new(ctx));
+
+    save_custom_profile(
+        &runtime,
+        "openai-exact",
+        ProtocolKindDto::OpenAiChatCompletions,
+        base_url.clone(),
+        &["gpt-4o", "custom-local-model"],
+        "gpt-4o",
+        BTreeMap::new(),
+    )
+    .await;
+
+    // 1. 配置别名 gpt-4o，上游返回带日期名 gpt-4o-2024-08-06 且含 reasoning_tokens。
+    let (sid, ctx1) = send_and_wait_detail(&runtime, None, "你好").await;
+    let traces1 = runtime
+        .storage()
+        .load_traces(&sid)
+        .await
+        .expect("读取 Trace 失败");
+    assert_eq!(traces1.len(), 1);
+    assert_eq!(traces1[0].request_model.as_deref(), Some("gpt-4o"));
+    assert_eq!(traces1[0].model.as_deref(), Some("gpt-4o-2024-08-06"));
+    assert!(traces1[0].context_fingerprint.is_some());
+    assert_eq!(ctx1.usage_source, ContextUsageSourceDto::Exact);
+    assert_eq!(ctx1.used_tokens, 1_300, "1200 + (300 - 200) = 1300");
+    assert!(ctx1.window_tokens_known, "目录模型 gpt-4o 窗口应标记为已知");
+
+    // 2. 第 2 轮复用第 1 轮带日期模型名的锚点，并在完成后刷新为第 2 轮 Exact。
+    let calls_before = calls.lock().expect("calls 锁中毒").len();
+    let (_, ctx2) = send_and_wait_detail(&runtime, Some(sid.clone()), "继续").await;
+    assert_eq!(
+        calls.lock().expect("calls 锁中毒")[calls_before].last_usage,
+        Some(LastStepUsage {
+            through_seq: 1,
+            input_tokens: 1_200,
+            output_tokens: 300,
+            reasoning_tokens: 200,
+        })
+    );
+    assert_eq!(ctx2.usage_source, ContextUsageSourceDto::Exact);
+    assert_eq!(ctx2.used_tokens, 1_650, "1500 + (250 - 100) = 1650");
+
+    // 3. 绑定工作区后工具定义发生变化，context_fingerprint 不再匹配，立即退化为 Estimated。
+    runtime
+        .set_session_workspace(agent_runtime::SetSessionWorkspaceInput {
+            session_id: sid.clone(),
+            workspace_root: Some(ws_str),
+        })
+        .await
+        .expect("绑定工作区失败");
+    let detail_after_ws = runtime
+        .get_session_detail(SessionIdInput { session_id: sid })
+        .await
+        .expect("读取绑定工作区后详情失败");
+    assert_eq!(
+        detail_after_ws
+            .context_status
+            .expect("应返回 contextStatus")
+            .usage_source,
+        ContextUsageSourceDto::Estimated
+    );
+
+    // 4. 切至未收录于内置目录且无窗口覆写的自定义模型，完成一轮后应为 Exact 且 window_tokens_known = false。
+    save_custom_profile(
+        &runtime,
+        "openai-exact",
+        ProtocolKindDto::OpenAiChatCompletions,
+        base_url,
+        &["gpt-4o", "custom-local-model"],
+        "custom-local-model",
+        BTreeMap::new(),
+    )
+    .await;
+    let (_, ctx3) = send_and_wait_detail(&runtime, None, "测试未知模型窗口").await;
+    assert_eq!(ctx3.usage_source, ContextUsageSourceDto::Exact);
+    assert_eq!(ctx3.used_tokens, 900, "800 + (120 - 20) = 900");
+    assert!(
+        !ctx3.window_tokens_known,
+        "未命中目录且无覆写的兜底 200k 模型必须标记 window_tokens_known = false"
+    );
+}
+
+#[tokio::test]
+async fn switching_protocol_with_same_model_invalidates_last_usage_in_detail_and_turn_runner() {
+    let tmp = temp_dir("protocol-switch-invalidates-fp");
+    let (base_url, _reqs) = spawn_sse_server(vec![
+        openai_chat_sse_with_reasoning("gpt-4o-2024-08-06", "Chat 首轮完成", 1_100, 120, 20),
+        super::common::http_mock::openai_responses_sse_text("gpt-4o", "Responses 次轮完成"),
+    ])
+    .await;
+
+    let driver = Arc::new(MemoryDriver::default());
+    let creds = Arc::new(TestCredentialStore::with_driver("zach-t119-proto", driver));
+    let (ctx, calls) = InspectContext::new(false);
+    let runtime = ChatRuntime::with_components(tmp.config_dir(), creds, no_proxy_client())
+        .expect("构造 ChatRuntime 失败")
+        .with_context(Arc::new(ctx));
+
+    save_custom_profile(
+        &runtime,
+        "proto-switch",
+        ProtocolKindDto::OpenAiChatCompletions,
+        base_url.clone(),
+        &["gpt-4o"],
+        "gpt-4o",
+        BTreeMap::new(),
+    )
+    .await;
+
+    let (sid, ctx_before) = send_and_wait_detail(&runtime, None, "同模型首轮").await;
+    assert_eq!(ctx_before.usage_source, ContextUsageSourceDto::Exact);
+    assert_eq!(ctx_before.used_tokens, 1_200, "1100 + (120 - 20) = 1200");
+
+    // 保持完全相同的模型名 gpt-4o，仅将连接协议从 OpenAiChatCompletions 切换至 OpenAiResponses。
+    save_custom_profile(
+        &runtime,
+        "proto-switch",
+        ProtocolKindDto::OpenAiResponses,
+        base_url,
+        &["gpt-4o"],
+        "gpt-4o",
+        BTreeMap::new(),
+    )
+    .await;
+
+    let detail_after_switch = runtime
+        .get_session_detail(SessionIdInput {
+            session_id: sid.clone(),
+        })
+        .await
+        .expect("读取切协议后详情失败");
+    assert_eq!(
+        detail_after_switch
+            .context_status
+            .expect("应返回 contextStatus")
+            .usage_source,
+        ContextUsageSourceDto::Estimated,
+        "切协议后 context_fingerprint 不一致，get_session_detail 必须退化为 Estimated"
+    );
+
+    let calls_before = calls.lock().expect("calls 锁中毒").len();
+    let _ = send_and_wait_detail(&runtime, Some(sid), "切协议后继续").await;
+    assert_eq!(
+        calls.lock().expect("calls 锁中毒")[calls_before].last_usage,
+        None,
+        "切协议后 turn_runner 传入 Context::prepare 的 last_usage 必须为 None"
+    );
 }
 
 fn assert_compaction_failed_stream_event_redacts_secrets() {

@@ -93,6 +93,7 @@ pub(super) fn compute_auto_compact_threshold(
 #[derive(Clone, Copy)]
 struct BudgetEnvelope {
     window: u64,
+    window_tokens_known: bool,
     input_budget: u64,
     threshold: u64,
 }
@@ -111,6 +112,7 @@ fn build_telemetry(
         tools_tokens: breakdown.tools,
         messages_tokens: breakdown.messages,
         window_tokens: envelope.window,
+        window_tokens_known: envelope.window_tokens_known,
         input_budget_tokens: envelope.input_budget,
         auto_compact_threshold_tokens: envelope.threshold,
         usage_source,
@@ -128,6 +130,9 @@ pub(crate) fn prepare_context(
     let window = input
         .max_context_tokens
         .unwrap_or(config.budget.default_context_window);
+    let window_tokens_known = input
+        .window_tokens_known
+        .unwrap_or(input.max_context_tokens.is_some());
     let effective_budget = effective_budget_config(&config.budget, input.max_output_tokens);
     let input_budget = compute_input_budget(window, &effective_budget)?;
     let auto_compact_enabled = input.auto_compact_enabled.unwrap_or(false);
@@ -135,6 +140,7 @@ pub(crate) fn prepare_context(
         compute_auto_compact_threshold(input_budget, config, input.auto_compact_threshold_percent);
     let envelope = BudgetEnvelope {
         window,
+        window_tokens_known,
         input_budget,
         threshold,
     };
@@ -177,20 +183,35 @@ pub(crate) fn prepare_context(
     let offline = compute_estimated_breakdown(system.as_deref(), &tools, &plain_messages);
     let min_kept_seq = latest_compaction.as_ref().map_or(0, |cp| cp.first_kept_seq);
 
-    let exact_usage = last_usage.filter(|u| u.input_tokens > 0 && u.through_seq >= min_kept_seq);
+    let exact_usage = last_usage.filter(|u| {
+        u.input_tokens > 0
+            && u.through_seq >= min_kept_seq
+            && cleaned.iter().any(|item| item.seq == Some(u.through_seq))
+    });
+    let micro_prune_cap_tightened = applied_micro_prune
+        && (config.micro_prune_soft_cap_tokens.min(input_budget / 3)
+            < config.micro_prune_soft_cap_tokens);
     let (pre_source, pre_breakdown) = if let Some(anchor) = exact_usage {
-        let delta_tokens = cleaned
-            .iter()
-            .filter(|item| item.seq.is_some_and(|seq| seq > anchor.through_seq))
-            .fold(0u64, |acc, item| {
-                acc.saturating_add(estimate_message_tokens(&item.message))
-            });
+        let mut has_delta_messages = false;
+        let mut delta_tokens = 0u64;
+        for item in &cleaned {
+            if item.seq.is_some_and(|seq| seq > anchor.through_seq) {
+                has_delta_messages = true;
+                delta_tokens = delta_tokens.saturating_add(estimate_message_tokens(&item.message));
+            }
+        }
+        let carried_output_tokens = anchor.output_tokens.saturating_sub(anchor.reasoning_tokens);
         let total = anchor
             .input_tokens
-            .saturating_add(anchor.output_tokens)
+            .saturating_add(carried_output_tokens)
             .saturating_add(delta_tokens);
+        let source = if !has_delta_messages && !micro_prune_cap_tightened {
+            ContextUsageSource::Exact
+        } else {
+            ContextUsageSource::ExactPlusDelta
+        };
         (
-            ContextUsageSource::ExactPlusDelta,
+            source,
             compute_exact_breakdown(system.as_deref(), &tools, total),
         )
     } else {

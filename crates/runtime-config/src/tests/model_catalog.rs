@@ -468,3 +468,34 @@ fn calculates_step_cost_micro_usd_with_cache_deduction_and_context_tiers() {
         None
     );
 }
+
+#[test]
+fn has_known_context_window_distinguishes_catalog_and_override_from_fallback() {
+    let mut catalog = ModelCatalog::default();
+    catalog.canonical.insert(
+        "gpt-4o".into(),
+        CatalogModelSpec {
+            display_name: "GPT-4o".into(),
+            context_window: 128_000,
+            max_output_tokens: Some(16_384),
+            pricing: None,
+        },
+    );
+    let index = CatalogIndex::from_catalog(catalog);
+
+    assert!(index.has_known_context_window("gpt-4o", None));
+    assert!(index.has_known_context_window("openai/GPT-4o", None));
+    assert!(!index.has_known_context_window("custom-unknown-model", None));
+
+    let pricing_only = ModelOverrideConfig {
+        display_name: Some("自定义别名".into()),
+        ..ModelOverrideConfig::default()
+    };
+    assert!(!index.has_known_context_window("custom-unknown-model", Some(&pricing_only)));
+
+    let with_window = ModelOverrideConfig {
+        context_window: Some(64_000),
+        ..ModelOverrideConfig::default()
+    };
+    assert!(index.has_known_context_window("custom-unknown-model", Some(&with_window)));
+}

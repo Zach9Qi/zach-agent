@@ -61,6 +61,7 @@ export type ContextStatusDto = {
   toolsTokens: number;
   messagesTokens: number;
   windowTokens: number;
+  windowTokensKnown: boolean;
   inputBudgetTokens: number;
   autoCompactThresholdTokens: number;
   usageSource: ContextUsageSource;
@@ -69,7 +70,7 @@ export type ContextStatusDto = {
   appliedHardTruncate: boolean;
 };
 
-export type ContextUsageSource = "exact_plus_delta" | "estimated";
+export type ContextUsageSource = "exact" | "exact_plus_delta" | "estimated";
 
 export type DeleteSessionAck = { deleted: boolean };
 

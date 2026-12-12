@@ -869,6 +869,8 @@ describe("双端黄金 DTO 契约对齐（共享 src/test/fixtures/session-ipc-g
     expect(ctxStatus?.systemTokens).toBe(1800);
     expect(ctxStatus?.toolsTokens).toBe(3200);
     expect(ctxStatus?.messagesTokens).toBe(59000);
+    expect(ctxStatus?.windowTokensKnown).toBe(true);
+    expect(ctxStatus?.usageSource).toBe("exact");
 
     const cmpDto: SessionCompactionDto | undefined = compacted.compaction;
     expect(cmpDto).toEqual(GOLDEN.sessionCompaction);

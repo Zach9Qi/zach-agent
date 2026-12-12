@@ -1,6 +1,6 @@
 ---
 status: accepted
-updated: 2026-12-12
+updated: 2026-12-13
 ---
 
 # ADR-0030: 多张图片精确指代、分层保留生命周期与 Quiet Precision 多模态交互
@@ -21,16 +21,16 @@ updated: 2026-12-12
 
 ### 1. 会话级单调编号、轻量化 IR 与三协议交错锚点
 
-- **单调编号与原子用户轮落盘**：每个会话维护从 `1` 开始连续递增的附件序号 `seq_no`（`#1`、`#2`、`#3`…），跨轮递增且不每轮重置；`rewind_session_to` 裁剪后新发图片按剩余附件 `COALESCE(MAX(seq_no), 0) + 1` 续编，不重编号已有历史气泡。为消除 `StartRunAck` 与后台 `append_messages` 之间的取消/崩溃领养竞态，带图片或显式回注的用户轮在返回 `StartRunAck` 之前由 `Storage` 单事务（或单锁屏障）原子落盘：按与 `step.rs` 同源的规则计算 `next_seq`（空会话为 `0`，否则 `MAX(seq) + 1`），在同一事务写入 `attachment_blobs`、`session_attachments(message_seq = next_seq)` 与包含 `ImageRef` 的用户 `messages(seq = next_seq)`，再经 `TurnRequest.pre_persisted_user_seq = Some(next_seq)` 告知 `AgentRuntime` 复用已落盘用户轮而非重复追加。
+- **单调编号与原子用户轮落盘**：每个会话维护从 `1` 开始连续递增的附件序号 `seq_no`（`#1`、`#2`、`#3`…），跨轮递增且不每轮重置；`rewind_session_to` 裁剪后新发图片按剩余附件 `COALESCE(MAX(seq_no), 0) + 1` 续编，不重编号已有历史气泡。为消除 `StartRunAck` 与后台 `append_messages` 之间的取消/崩溃领养竞态，带图片或显式回注的用户轮在返回 `StartRunAck` 之前由 `Storage` 单事务（或单锁屏障）原子落盘：按与 `step.rs` 同源的规则计算 `next_seq`（空会话为 `0`，否则 `MAX(seq) + 1`），在同一事务写入 `attachment_blobs`、`session_attachments(message_seq = next_seq)` 与包含 `ImageRef` 的用户 `messages(seq = next_seq)`，再经 `TurnRequest.pre_persisted_user_seq = Some(next_seq)` 告知 `AgentRuntime` 复用已落盘用户轮并照常发射 `AgentEvent::UserMessagePersisted`。
 - **轻量化消息 IR**：`ContentBlock` 新增 `ImageRef { attachment_id: String, seq_no: u32, filename: String, media_type: String, #[serde(default, skip_serializing_if = "is_false")] reattached: bool }`，`messages.message_json` 仅存 `ImageRef`，严禁写入 Base64 字节。`agent-core` 保持仅依赖 `futures-core` / `serde` / `serde_json`。
 - **交错锚点与文件名清洗**：`agent-core` 提供 `sanitize_attachment_filename`（仅保留基名、剔除控制字符与 `[` `]` `|`、UTF-8 安全截断至 `<= 128` 字符、空时回退 `image.<ext>`），防止文件名注入破坏锚点格式。运行期送模前，每张有效 `ImageRef` 就地展开为紧邻的文本锚点与图片块：`reattached == false` 展开为 `[Text("[Image #N | filename: <name>]"), Image(Base64)]`，`reattached == true` 展开为 `[Text("[Re-attached Image #N | filename: <name>]"), Image(Base64)]`，用户原始正文 `Text`（非空时）保留在其后。三家 provider `encode` 对未水化的 `ContentBlock::ImageRef` 一律 fail-closed 返回 `CoreError::Internal`。
 - **纯图片消息**：当 `attachments` 非空时允许 `content` 为空字符串（`content.trim().is_empty() && attachments.is_empty()` 仍返回 `InvalidInput`）；新会话首条纯图消息的会话标题回退为首张清洗后文件名（空时回退 `图片 #1`）。
 
-### 2. 入库规范化、纯 Rust 校验与 Schema v10 内容寻址存储
+### 2. 入库规范化、纯 Rust 校验与 Schema v11 内容寻址存储
 
 - **前端预处理**：WebView 发送前使用 Canvas 将最长边 `> 2048px` 的静态大图等比缩放到 `<= 2048px`（含 Alpha 透明的 PNG 保持 `image/png`，无透明静态大图压缩导出；GIF 保持原字节以保留动图帧），再经 IPC 传入后端。
 - **后端纯 Rust 校验与单一常量源**：`agent-core` 定义唯一真相源常量 `MAX_IMAGE_FILE_BYTES = 5 * 1024 * 1024`（`crates/tool-fs/src/read.rs` 直接复用）、`MAX_IMAGES_PER_MESSAGE = 10`、`MAX_RAW_IMAGE_INTAKE_BYTES = 20 * 1024 * 1024`；内置纯字节魔数与文件头尺寸解析，仅放行 `image/png`、`image/jpeg`、`image/webp`、`image/gif` 且 `(width > 0 && height > 0)`，存储期强制单图 `<= 5 MiB`、单消息 `<= 10` 张。
-- **Schema v10 与磁盘内容寻址**：发布前不做迁移，[ADR-0008](0008-sqlite-storage-schema-and-trace-redaction.md) 的 `CURRENT_SCHEMA_VERSION` 直接由 `9` 升至 `10`，旧版本库清库重建：
+- **Schema v11 与磁盘内容寻址**：发布前不做迁移，在 `T-119`（`CURRENT_SCHEMA_VERSION = 10`）基础上直接将 [ADR-0008](0008-sqlite-storage-schema-and-trace-redaction.md) 的 `CURRENT_SCHEMA_VERSION` 升至 `11`，旧版本库清库重建：
   - `attachment_blobs(sha256 PRIMARY KEY, media_type, byte_size, width, height, created_at_ms)`：磁盘原件按 SHA-256 存 `<db_dir>/attachments/<sha256>.<ext>`（先写 `.tmp` 再原子重命名；`open_in_memory()` 用内存字节表实现等价语义）。
   - `session_attachments(id PRIMARY KEY, session_id NOT NULL REFERENCES sessions(id) ON DELETE CASCADE, seq_no, message_seq, sha256 NOT NULL, filename, media_type, byte_size, width, height, created_at_ms, expired_at_ms)`，附 `UNIQUE(session_id, seq_no)` 与 `(session_id, message_seq)`、`(sha256)` 索引。
   - **墓碑设计**：`session_attachments.sha256` 刻意不设 `ON DELETE CASCADE` 外键。原件过期或 LRU 淘汰时，删除无活跃引用的 `attachment_blobs` 与磁盘文件，仅在对应 `session_attachments` 写入 `expired_at_ms`，保留历史气泡与文本引用的元数据墓碑。
@@ -41,7 +41,7 @@ updated: 2026-12-12
 - **持久化跨压缩回注（保预算与 Prompt Cache）**：
   - 跨压缩回注与非视觉拦截**仅依据结构化 `referencedAttachmentIds`**（由前端 `@`/`#` 选择器或点击缩略图显式产生），禁止解析自由正文 `#N`（避免“修复 PR #1”误触发回注或拦截）。
   - 在 `send_message` 原子落盘用户轮前，读取当前有效未压缩窗口内已出现的 `attachment_id` 集合；对 `referencedAttachmentIds` 中属于本会话且已随 `/compact` 退出窗口的附件（去重保序，单轮上限 `10` 张），直接写入带 `reattached: true` 的 `ContentBlock::ImageRef` 到本轮持久化用户消息中（不新增 `session_attachments` 行，不重分配 `#N`）。
-  - 由此，`context-manager` 在预算统计与 85% 自动压缩前即准确计入每张回注图的 `IMAGE_TOKEN_ESTIMATE`；后续第 N+1 轮复用同一持久化消息，`ImageHydrationHook` 始终产出逐字节一致的前缀，严守 [ADR-0025](0025-context-management-and-compaction.md) 第 1 层零前缀扰动，并兼容轮内 `OverflowRecovery`。
+  - 由此，`context-manager` 在预算统计与 85% 自动压缩前即准确计入每张回注图的 `IMAGE_TOKEN_ESTIMATE`；后续第 N+1 轮复用同一持久化消息，`ImageHydrationHook` 始终产出逐字节一致的前缀，严守 [ADR-0025](0025-context-management-and-compaction.md) 第 1 层零前缀扰动，并兼容轮内 `OverflowRecovery` 与 `T-119` 上下文指纹契约。
 - **压缩摘要**：`context-manager` 的 `estimate_block_tokens` 对 `ImageRef` 按 `IMAGE_TOKEN_ESTIMATE` 计费；`is_non_empty_user_content` 视 `ImageRef` 为有效内容；`format_message_for_transcript` 将 `ImageRef` 转为 `[Image #N | filename]`；`SUMMARY_SYSTEM_PROMPT` 要求保留关键 `#N` 编号与视觉结论。
 - **水化与视觉能力守卫**：
   - 按 [ADR-0027](0027-model-catalog-and-provider-overrides.md) 扩展 `CatalogModelSpec`、`ModelOverrideConfig`、`ModelOverrideDto`、`ResolvedModelMetaDto` 新增 `supports_vision: Option<bool>`（全部带 `#[serde(default, skip_serializing_if = "Option::is_none")]` 与 `#[ts(optional)]`，严禁序列化 JSON `null`；缺模态元数据保持 `None` 而非 `false`），同步更新 `ModelOverrideDto::is_empty` 与 `ModelOverrideConfig::is_empty`。
@@ -75,11 +75,11 @@ updated: 2026-12-12
 ## 后果（好的和坏的）
 
 - **好的**：多图跨轮与跨压缩精确指代零前缀扰动；原子用户轮落盘消除取消/崩溃孤儿领养；宿主受控读图封死任意路径与 UNC 风险；4 重清理将长期磁盘占用封顶在 `500 MiB`。
-- **坏的**：`Storage` SPI 与 Schema v10 需重建本地 v9 开发库；`TurnRequest` 增加 `pre_persisted_user_seq` 分支（需复用已落盘消息并照常发射 `UserMessagePersisted`）及 Tauri 窗口拖放 `Channel` 订阅状态。
+- **坏的**：`Storage` SPI 与 Schema v11 需重建本地 v10 开发库；`TurnRequest` 增加 `pre_persisted_user_seq` 分支（需复用已落盘消息并照常发射 `UserMessagePersisted`）及 Tauri 窗口拖放 `Channel` 订阅状态。
 
 ## 如何机械地守住这个决策
 
 - `crates/agent-core/tests/{layering,manifest}.rs` 持续禁止 `agent-core` 新增外部 IO/图像依赖；`src-tauri/tests/workspace_layering/anti_copy_and_guards.rs` 将 `MAX_IMAGE_FILE_BYTES` 纳入唯一常量守卫。
 - `src-tauri/tests/workspace_layering/` 守卫 `runtime-dto`/`runtime-config` 白名单与 `agent-runtime` 零 SQLite 边界；`src-tauri/tests/layering.rs` 静态检查桌面命令层不得绕过 `agent-runtime` 安全读图入口直调 `std::fs`；前端分层/ESLint 禁止在 `src/` 导入 `@tauri-apps/api/event` 或调用 `onDragDropEvent`。
 - `src-tauri/tests/config_contract.rs` 锁定 40 项命令、禁 `core:event:*` ACL 与带参命令统一 `input: *Input`（流式命令另加 `Channel`）约束；`ipc_contract` 与 `bun run ipc:check` / `bun run catalog:check` 锁定零 JSON `null` 与契约同步。
-- `storage-sqlite`、`agent-runtime`（含 `memory_storage_parity`）与三家 `provider-*` 单测覆盖 v10 原子落盘、墓碑/回退/TTL/500MiB LRU、前缀稳定、fail-closed 与 `is_empty()`；`design-guard` 与亮/暗双模式核验守卫界面基线。
+- `storage-sqlite`、`agent-runtime`（含 `memory_storage_parity`）与三家 `provider-*` 单测覆盖 v11 原子落盘、墓碑/回退/TTL/500MiB LRU、前缀稳定、fail-closed 与 `is_empty()`；`design-guard` 与亮/暗双模式核验守卫界面基线。
