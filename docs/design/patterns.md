@@ -89,7 +89,7 @@ Agent 执行推理、中间正文输出、文件读写与命令执行时，按�
 - 会话级指标信息带（[T-073](../specs/T-073-session-metrics-bar-ui.md)、[T-085](../specs/T-085-chat-compaction-ui.md)）：输入舱正下方无框居中带（`mt-2 text-meta text-fg-secondary tabular-nums`，发丝竖线分隔），按需呈耗时、速率、缓存命中与上下文占用（达阈值切 `text-warning`，硬裁剪/≥95% 切 `text-danger`）；点击上下文弹 `shadow-popover` 浮层呈三项分项条、阈值刻度与手动压缩入口；无数据隐藏。输入舱支持 `/compact [重点]`，压缩中主按钮切停止并响应 `Escape`。
 - 容器：`bg-surface-raised rounded-lg shadow-composer px-3 @lg:px-4 pt-3 pb-2.5`，聚焦实色 `focus-within:ring-1 focus-within:ring-accent`（≥ 3:1，禁透明度修饰）。
 - 输入区：自适应多行文本框（`text-body`，带 `aria-label`），`min-h-11` 经 `useAutoResizeTextarea` 扩至 `min(140px, 22vh)` 后滚动。
-- 底部工具行：`border-t border-hairline` 分隔；左 `min-w-0 flex-1` 承载模型胶囊（`border-hairline bg-surface-subtle`，思考强度 `bg-accent-soft text-accent`，右上 `Blocks` 跳模型广场，窄栏左栏收至 `140px`）、工作区胶囊（已绑 `text-accent`）与权限模式胶囊（`仅查看` / `标准协作` / `完全自主`，`shadow-popover` 浮层），窄栏自适应截断；右单一 `32×32px` 实心主按钮（`shrink-0 rounded-full`，空输入禁用，生成/压缩切停止，审批阻塞暂退 `outline`）。上方回底按钮见第 3 节。
+- 底部工具行：`border-t border-hairline` 分隔；左 `min-w-0 flex-1` 承载模型胶囊（`border-hairline bg-surface-subtle`，思考强度 `bg-accent-tint text-accent`，右上 `Blocks` 跳模型广场，窄栏左栏收至 `140px`）、工作区胶囊（已绑 `text-accent`）与权限模式胶囊（`仅查看` / `标准协作` / `完全自主`，`shadow-popover` 浮层），窄栏自适应截断；右单一 `32×32px` 实心主按钮（`shrink-0 rounded-full`，空输入禁用，生成/压缩切停止，审批阻塞暂退 `outline`）。上方回底按钮见第 3 节。
 
 ## 7. 独立设置页、现代控件与文案减负原则
 

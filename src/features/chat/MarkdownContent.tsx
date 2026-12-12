@@ -1,6 +1,7 @@
 import { Check, Copy, Square, SquareCheck } from "lucide-react";
 import {
   createContext,
+  memo,
   useContext,
   useState,
   type CSSProperties,
@@ -224,7 +225,8 @@ export interface MarkdownContentProps {
 }
 
 // 助手正文的 Markdown 纸面排版（patterns.md 第 3 节）。用户消息不走这里（spec T-031 Q1）。
-export function MarkdownContent({ content }: MarkdownContentProps) {
+// 使用 React.memo 隔离父级流式增量与实时时钟跳动引发的无谓 Markdown 重解析与语法高亮。
+export const MarkdownContent = memo(function MarkdownContent({ content }: MarkdownContentProps) {
   const [linkError, setLinkError] = useState<string | null>(null);
 
   return (
@@ -241,4 +243,4 @@ export function MarkdownContent({ content }: MarkdownContentProps) {
       </div>
     </LinkFailureContext.Provider>
   );
-}
+});

@@ -738,4 +738,119 @@ describe("ChatWorkspace 步骤时间轴联动、审批卡归步与错误收口",
     expect(screen.getByRole("alert")).toHaveTextContent("模型服务请求失败（可重试）：上游返回 503");
   });
 
+  it("多张待审批卡动态追加、裁决/提交与流式刷新期间：始终仅最新 pending 卡拿焦点，回落准确且不抢夺用户手动焦点", async () => {
+    const user = userEvent.setup();
+    const card1: ApprovalCardItem = {
+      sessionId: "sess-1",
+      runId: "run-multi-focus",
+      stepIndex: 0,
+      toolUseId: "tu-focus-1",
+      toolName: "exec",
+      arguments: { command: "git status" },
+      reason: "第一项命令需确认",
+      rememberOptions: [],
+      status: "pending",
+    };
+    const card2: ApprovalCardItem = {
+      sessionId: "sess-1",
+      runId: "run-multi-focus",
+      stepIndex: 0,
+      toolUseId: "tu-focus-2",
+      toolName: "write",
+      arguments: { path: "notes.txt", content: "hello" },
+      reason: "第二项写入需确认",
+      rememberOptions: [],
+      status: "pending",
+    };
+
+    const makeMessages = (streamText: string): ChatMessage[] => [
+      { id: "u-mf", role: "user", content: "连续执行两步操作" },
+      {
+        id: "a-mf",
+        role: "assistant",
+        content: streamText,
+        status: "streaming",
+        runId: "run-multi-focus",
+        steps: [
+          {
+            id: "run-multi-focus:step:0",
+            stepIndex: 0,
+            text: streamText,
+            toolCalls: [
+              {
+                toolUseId: "tu-focus-1",
+                toolName: "exec",
+                arguments: { command: "git status" },
+                status: "running",
+              },
+              {
+                toolUseId: "tu-focus-2",
+                toolName: "write",
+                arguments: { path: "notes.txt", content: "hello" },
+                status: "running",
+              },
+            ],
+            status: "running",
+          },
+        ],
+      },
+    ];
+
+    const onOpenSettings = vi.fn();
+    const onDraftChange = vi.fn();
+    const onSend = vi.fn();
+    const onStop = vi.fn();
+    const onResolve = vi.fn();
+
+    const buildWorkspace = (approvals: readonly ApprovalCardItem[], streamText = "") => (
+      <ChatWorkspace
+        isDesktop
+        onOpenSettings={onOpenSettings}
+        runtime={{ status: readyStatus, loading: false, error: null }}
+        conversation={{
+          messages: makeMessages(streamText),
+          draft: "",
+          isStreaming: true,
+          error: null,
+          onDraftChange,
+          onSend,
+          onStop,
+        }}
+        approvals={{ items: approvals, onResolve }}
+      />
+    );
+
+    // 1. 仅存在 card1 时，card1 的“拒绝”获得默认焦点。
+    const { rerender } = renderWorkspace({
+      isStreaming: true,
+      messages: makeMessages(""),
+      approvals: [card1],
+      onResolveApproval: onResolve,
+    });
+    const card1El = document.querySelector('[data-approval-card="tu-focus-1"]') as HTMLElement;
+    expect(within(card1El).getByRole("button", { name: "拒绝" })).toHaveFocus();
+
+    // 2. 动态追加第 2 张待审卡 card2：焦点迁移至 card2 的“拒绝”，card1 失焦。
+    rerender(buildWorkspace([card1, card2]));
+    const card2El = document.querySelector('[data-approval-card="tu-focus-2"]') as HTMLElement;
+    expect(within(card1El).getByRole("button", { name: "拒绝" })).not.toHaveFocus();
+    expect(within(card2El).getByRole("button", { name: "拒绝" })).toHaveFocus();
+
+    // 3. 用户将焦点手动移入输入框后，流式文本增量重渲染不得抢回焦点。
+    const composer = screen.getByLabelText("输入消息");
+    await user.click(composer);
+    expect(composer).toHaveFocus();
+    rerender(buildWorkspace([card1, card2], "流式状态补充"));
+    expect(composer).toHaveFocus();
+
+    // 4. 最新卡 card2 转为 submitting 后，剩余最新 pending 卡变为 card1，焦点回落至 card1 的“拒绝”。
+    rerender(buildWorkspace([card1, { ...card2, status: "submitting" }], "流式状态补充"));
+    expect(within(card1El).getByRole("button", { name: "拒绝" })).toHaveFocus();
+
+    // 5. card2 获批退场仅剩 card1 时，焦点稳留在 card1。
+    rerender(buildWorkspace([card1], "流式状态补充"));
+    expect(document.querySelector('[data-approval-card="tu-focus-2"]')).toBeNull();
+    expect(within(card1El).getByRole("button", { name: "拒绝" })).toHaveFocus();
+  });
+
 });

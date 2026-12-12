@@ -51,7 +51,7 @@ const BAR_PRIMARY_CLASS: Record<ContextPressureLevel, string> = {
 /**
  * 输入舱下方会话指标带中的「上下文」交互微项与向上弹出的状态/手动压缩浮层（T-085 / ADR-0025）。
  */
-export function ContextStatusPopover({
+function ContextStatusPopoverContent({
   status,
   isDesktop,
   active = true,
@@ -61,9 +61,6 @@ export function ContextStatusPopover({
   onCancelCompact,
 }: ContextStatusPopoverProps) {
   const [open, setOpen] = useState(false);
-  if (!active && open) {
-    setOpen(false);
-  }
   const effectiveOpen = open && active;
   const [focusInput, setFocusInput] = useState("");
   const [focusError, setFocusError] = useState<string | null>(null);
@@ -148,7 +145,10 @@ export function ContextStatusPopover({
         aria-controls={effectiveOpen ? dialogId : undefined}
         aria-haspopup="dialog"
         title={summaryTitle}
-        onClick={() => setOpen((prev) => !prev)}
+        onClick={() => {
+          if (!active) return;
+          setOpen((prev) => !prev);
+        }}
         className="inline-flex items-center gap-1 rounded-xs px-1 -mx-1 py-0.5 text-meta text-fg-secondary transition-colors duration-140 ease-apple hover:bg-fill-hover hover:text-fg focus-visible:ring-2 focus-visible:ring-accent focus-visible:outline-none"
       >
         <Layers size={12} strokeWidth={1.6} aria-hidden className="shrink-0 text-fg-secondary" />
@@ -323,5 +323,17 @@ export function ContextStatusPopover({
         </div>
       )}
     </div>
+  );
+}
+
+// 通过 active 键边界在切离对话页时干净重置内部浮层状态，避免 render 期同步 setState 及返回后意外弹回（T-104/T-116）。
+export function ContextStatusPopover(props: ContextStatusPopoverProps) {
+  const active = props.active ?? true;
+  return (
+    <ContextStatusPopoverContent
+      key={active ? "active" : "inactive"}
+      {...props}
+      active={active}
+    />
   );
 }

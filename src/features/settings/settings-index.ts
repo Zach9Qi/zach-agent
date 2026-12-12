@@ -384,3 +384,47 @@ export function evaluateSettingsSearch(
     about,
   };
 }
+
+export function collectMatchedSettingsTabs(match: SettingsSearchMatch): SettingsTabId[] {
+  const tabs: SettingsTabId[] = [];
+  if (match.general) tabs.push("general");
+  if (match.providers) tabs.push("providers");
+  if (match.securityMode || match.securityProtectedPaths || match.securityWorkspaceTrust) {
+    tabs.push("security");
+  }
+  if (match.about) tabs.push("about");
+  return tabs;
+}
+
+export interface VisitedTabsStore {
+  subscribe: (listener: () => void) => () => void;
+  getSnapshot: () => ReadonlySet<SettingsTabId>;
+  markVisited: (tabs: readonly SettingsTabId[]) => void;
+}
+
+export function createVisitedTabsStore(initialTab: SettingsTabId): VisitedTabsStore {
+  let snapshot: ReadonlySet<SettingsTabId> = new Set([initialTab]);
+  const listeners = new Set<() => void>();
+  return {
+    subscribe(listener) {
+      listeners.add(listener);
+      return () => {
+        listeners.delete(listener);
+      };
+    },
+    getSnapshot() {
+      return snapshot;
+    },
+    markVisited(tabs) {
+      if (tabs.every((tab) => snapshot.has(tab))) return;
+      const next = new Set(snapshot);
+      for (const tab of tabs) {
+        next.add(tab);
+      }
+      snapshot = next;
+      for (const listener of listeners) {
+        listener();
+      }
+    },
+  };
+}

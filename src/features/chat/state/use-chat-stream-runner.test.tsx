@@ -292,4 +292,161 @@ describe("useChatStreamRunner 锚点与终态时间对齐", () => {
       content: "只读检查仓库",
     });
   });
+
+  it("同一运行内重复或倒退乱序 seq 的文本、思考与工具输出增量均被精确去重，严格递增事件正常归并", async () => {
+    let capturedOptions: SendMessageStreamOptions | null = null;
+    sendMessageMock.mockImplementation(async (_input: unknown, options: SendMessageStreamOptions) => {
+      capturedOptions = options;
+      const ack = { sessionId: "sess-seq", runId: "run-seq", approvalMode: "auto_edit" as const };
+      options.onAck?.(ack);
+      return ack;
+    });
+
+    const coord = createChatCoordinator();
+    let transcripts: Record<string, SessionTranscriptState> = {};
+
+    const sessionSink: StreamSessionSink = {
+      clearLoadingState: vi.fn(),
+      clearPendingSessionError: vi.fn(),
+      applyRunAccepted: vi.fn((payload) => {
+        transcripts = {
+          ...transcripts,
+          [payload.ackSessionId]: {
+            error: null,
+            messages: [
+              { id: payload.userMessageId, role: "user", content: payload.content },
+              {
+                id: payload.assistantMessageId,
+                role: "assistant",
+                content: "",
+                status: "streaming",
+                runId: payload.runId,
+              },
+            ],
+          },
+        };
+      }),
+      commitUserMessage: vi.fn(),
+      updateAssistantMessage: vi.fn((sessionId, assistantMessageId, updater, overrideError) => {
+        const current = transcripts[sessionId];
+        if (!current) return;
+        transcripts = {
+          ...transcripts,
+          [sessionId]: {
+            ...current,
+            ...(overrideError !== undefined ? { error: overrideError } : {}),
+            messages: current.messages.map((item) =>
+              item.id === assistantMessageId ? updater(item) : item,
+            ),
+          },
+        };
+      }),
+      markSessionIdle: vi.fn(),
+      updateContextStatus: vi.fn(),
+      setStreamCompacting: vi.fn(),
+      recordStreamCompacted: vi.fn(),
+      recordStreamCompactionFailed: vi.fn(),
+      refreshSessionContextStatus: vi.fn(),
+      reportSessionError: vi.fn(),
+      reportNewSessionStartError: vi.fn(),
+      refreshSessionsList: vi.fn(),
+    };
+
+    const { result } = renderHook(() =>
+      useChatStreamRunner({
+        isDesktop: true,
+        view: "chat",
+        coord,
+        activeSessionId: null,
+        newSessionViewId: 0,
+        readDraft: () => "验证乱序与重复 seq",
+        countUserMessages: () => 0,
+        activeModel: "claude-sonnet-4-5",
+        isWorkspaceSaving: () => false,
+        getPendingNewWorkspace: () => null,
+        resetPendingWorkspace: vi.fn(),
+        pinChatToBottom: vi.fn(),
+        sessionSink,
+        approvalsActions: {
+          recordApprovalRequested: vi.fn(),
+          recordApprovalResolved: vi.fn(),
+          abortRunApprovals: vi.fn(),
+        },
+      }),
+    );
+
+    await act(async () => {
+      result.current.handleSend();
+      await Promise.resolve();
+    });
+
+    const emit = (envelope: ChatStreamEnvelope) => {
+      act(() => {
+        capturedOptions?.onEvent(envelope);
+      });
+    };
+
+    const base = { sessionId: "sess-seq", runId: "run-seq" };
+    emit({ ...base, seq: 0, type: "step_started", stepIndex: 0, model: "claude-sonnet-4-5" });
+    emit({ ...base, seq: 1, type: "thinking_delta", stepIndex: 0, blockIndex: 0, delta: "思路1" });
+    // 重复 seq=1 必须丢弃。
+    emit({ ...base, seq: 1, type: "thinking_delta", stepIndex: 0, blockIndex: 0, delta: "重复思路" });
+    emit({
+      ...base,
+      seq: 2,
+      type: "tool_call_started",
+      stepIndex: 0,
+      toolUseId: "tu-1",
+      toolName: "exec",
+      arguments: { command: "echo hi" },
+    });
+    emit({
+      ...base,
+      seq: 4,
+      type: "tool_output_delta",
+      stepIndex: 0,
+      toolUseId: "tu-1",
+      channel: "stdout",
+      text: "line-2\n",
+    });
+    // 倒退 seq=3 与重复 seq=4 的 tool_output_delta 均不得进入批处理器。
+    emit({
+      ...base,
+      seq: 3,
+      type: "tool_output_delta",
+      stepIndex: 0,
+      toolUseId: "tu-1",
+      channel: "stdout",
+      text: "stale-line\n",
+    });
+    emit({
+      ...base,
+      seq: 4,
+      type: "tool_output_delta",
+      stepIndex: 0,
+      toolUseId: "tu-1",
+      channel: "stdout",
+      text: "dup-line\n",
+    });
+    // 正常递增 seq=5 会先 flush 已排队的合法 tool_output_delta，再写入正文。
+    emit({ ...base, seq: 5, type: "text_delta", stepIndex: 0, blockIndex: 0, delta: "第一段" });
+    // 倒退 seq=2 与重复 seq=5 正文均不得重复拼接。
+    emit({ ...base, seq: 2, type: "text_delta", stepIndex: 0, blockIndex: 0, delta: "乱序正文" });
+    emit({ ...base, seq: 5, type: "text_delta", stepIndex: 0, blockIndex: 0, delta: "重复正文" });
+    emit({ ...base, seq: 6, type: "text_delta", stepIndex: 0, blockIndex: 0, delta: "第二段" });
+    emit({
+      ...base,
+      seq: 7,
+      type: "run_finished",
+      outcome: "completed",
+      usage: { inputTokens: 10, outputTokens: 20 },
+      finishedAtMs: 1_733_100_099_000,
+    });
+
+    const assistant = transcripts["sess-seq"]?.messages[1];
+    expect(assistant?.status).toBe("completed");
+    expect(assistant?.content).toBe("第一段第二段");
+    expect(assistant?.steps?.[0]?.thinkingText).toBe("思路1");
+    expect(assistant?.steps?.[0]?.toolCalls[0]?.liveOutput?.text).toBe("line-2\n");
+  });
 });

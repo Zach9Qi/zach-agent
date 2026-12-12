@@ -232,7 +232,7 @@ for (const scheme of DUAL_SCHEMES) {
       await emitMockEvent(page, "run-app", {
         sessionId: "sess-app",
         runId: "run-app",
-        seq: 191,
+        seq: 30,
         type: "tool_call_finished",
         stepIndex: 0,
         toolUseId: "tu-list",
@@ -243,7 +243,7 @@ for (const scheme of DUAL_SCHEMES) {
       await emitMockEvent(page, "run-app", {
         sessionId: "sess-app",
         runId: "run-app",
-        seq: 192,
+        seq: 31,
         type: "tool_call_started",
         stepIndex: 0,
         toolUseId: "tu-read-cargo",
@@ -253,7 +253,7 @@ for (const scheme of DUAL_SCHEMES) {
       await emitMockEvent(page, "run-app", {
         sessionId: "sess-app",
         runId: "run-app",
-        seq: 193,
+        seq: 32,
         type: "tool_call_finished",
         stepIndex: 0,
         toolUseId: "tu-read-cargo",
@@ -269,7 +269,7 @@ for (const scheme of DUAL_SCHEMES) {
       await emitMockEvent(page, "run-app", {
         sessionId: "sess-app",
         runId: "run-app",
-        seq: 20,
+        seq: 40,
         type: "approval_requested",
         stepIndex: 0,
         toolUseId: "tu-normal",
@@ -322,7 +322,7 @@ for (const scheme of DUAL_SCHEMES) {
       await emitMockEvent(page, "run-app", {
         sessionId: "sess-app",
         runId: "run-app",
-        seq: 21,
+        seq: 50,
         type: "approval_requested",
         stepIndex: 0,
         toolUseId: "tu-high",
@@ -360,7 +360,7 @@ for (const scheme of DUAL_SCHEMES) {
       await emitMockEvent(page, "run-app", {
         sessionId: "sess-app",
         runId: "run-app",
-        seq: 212,
+        seq: 60,
         type: "tool_call_started",
         stepIndex: 0,
         toolUseId: "tu-denied-row",
@@ -370,7 +370,7 @@ for (const scheme of DUAL_SCHEMES) {
       await emitMockEvent(page, "run-app", {
         sessionId: "sess-app",
         runId: "run-app",
-        seq: 213,
+        seq: 61,
         type: "approval_requested",
         stepIndex: 0,
         toolUseId: "tu-denied-row",
@@ -387,7 +387,7 @@ for (const scheme of DUAL_SCHEMES) {
       await emitMockEvent(page, "run-app", {
         sessionId: "sess-app",
         runId: "run-app",
-        seq: 214,
+        seq: 70,
         type: "tool_call_finished",
         stepIndex: 0,
         toolUseId: "tu-denied-row",
@@ -403,7 +403,7 @@ for (const scheme of DUAL_SCHEMES) {
       await emitMockEvent(page, "run-app", {
         sessionId: "sess-app",
         runId: "run-app",
-        seq: 215,
+        seq: 80,
         type: "approval_requested",
         stepIndex: 0,
         toolUseId: "tu-edit",
@@ -429,7 +429,7 @@ for (const scheme of DUAL_SCHEMES) {
       await emitMockEvent(page, "run-app", {
         sessionId: "sess-app",
         runId: "run-app",
-        seq: 22,
+        seq: 90,
         type: "approval_requested",
         stepIndex: 0,
         toolUseId: "tu-abort",

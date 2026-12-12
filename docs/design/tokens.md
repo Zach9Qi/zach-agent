@@ -98,8 +98,8 @@ updated: 2026-12-11
 | CSS 变量 | Tailwind 语义类 | 亮色值 | 暗色值 | 用途 |
 |---|---|---|---|---|
 | `--accent` | `text-accent` / `ring-accent` / `bg-accent` | `#0F766E` | `#2DD4BF` | 青瓷松石：焦点环、开关激活、运行态呼吸点、激活上下文锚点与链接 |
-| `--accent-soft` | `bg-accent-soft` | `rgb(15 118 110 / 0.10)` | `rgb(45 212 191 / 0.14)` | 画布/抬升卡上的思考强度标签、「使用中」徽章与文本选区（不直接铺在 sidebar / terminal-bg 浅底上） |
-| `--accent-tint` | `bg-accent-tint` | `#EDF7F5` | `#142729` | 不透明微染面：用户消息、顶栏工作区徽标、Agent 终端微标、常规审批卡顶栏与新会话空态徽标底 |
+| `--accent-soft` | `bg-accent-soft` | `rgb(15 118 110 / 0.10)` | `rgb(45 212 191 / 0.14)` | 画布/抬升卡上的「使用中」徽章与文本选区（不直接铺在 sidebar / terminal-bg / surface-subtle 上配 `text-accent`） |
+| `--accent-tint` | `bg-accent-tint` | `#EDF7F5` | `#142729` | 不透明微染面：用户消息、模型胶囊思考强度徽章、顶栏工作区徽标、Agent 终端微标、常规审批卡顶栏与新会话空态徽标底 |
 | `--accent-border` | `border-accent-border` | `rgb(15 118 110 / 0.18)` | `rgb(45 212 191 / 0.24)` | 仅配 `--accent-tint` 使用的极细轮廓 |
 | `--success` | `text-success` | `#136F32` | `#4ADE80` | 翡翠信号绿：仅限 `file_edit` 增行统计/Diff 增行与模型连通通过态 |
 | `--success-soft` | `bg-success-soft` | `rgb(19 111 50 / 0.09)` | `rgb(74 222 128 / 0.12)` | 仅限 Diff 增行浅底 |

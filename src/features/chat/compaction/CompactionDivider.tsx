@@ -1,5 +1,5 @@
 import { ChevronRight, Minimize2 } from "lucide-react";
-import { useId, useState } from "react";
+import { memo, useId, useState } from "react";
 
 import { Collapse } from "@/lib/ui/collapse";
 import { formatExactMicroUsdCost, formatMicroUsdCost } from "@/shared/model-metadata";
@@ -20,7 +20,9 @@ export interface CompactionDividerProps {
  * 默认收折为左右发丝线与居中单行按钮，点击原位平滑展开查看摘要正文、触发信息与涉及文件，
  * 不套卡片、不遮挡或改写上下历史消息。
  */
-export function CompactionDivider({ compaction }: CompactionDividerProps) {
+export const CompactionDivider = memo(function CompactionDivider({
+  compaction,
+}: CompactionDividerProps) {
   const [expanded, setExpanded] = useState(false);
   const panelId = useId();
 
@@ -124,4 +126,4 @@ export function CompactionDivider({ compaction }: CompactionDividerProps) {
       </Collapse>
     </div>
   );
-}
+});

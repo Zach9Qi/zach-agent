@@ -628,4 +628,71 @@ describe("SettingsView 导航、搜索、通用步数上限与状态提示", () 
     expect(screen.getByRole("switch", { name: "自动压缩上下文" })).toBeDisabled();
     expect(screen.getByLabelText("自动压缩触发阈值")).toBeDisabled();
   });
+
+  it("4 个分类 Tab 按需懒挂：冷启动仅挂载当前 Tab，切 Tab 或搜索命中后再挂载，离页保活草稿不丢失", async () => {
+    const user = userEvent.setup();
+    let aboutMountCount = 0;
+    function AboutProbe() {
+      aboutMountCount += 1;
+      return <div data-about-probe>关于探针内容</div>;
+    }
+
+    const { container, rerender } = renderSettings({
+      initialTab: "general",
+      aboutSlot: <AboutProbe />,
+    });
+
+    // 1. 冷启动默认“通用”Tab：其余 3 个面板子树零提前挂载（即使含 hidden DOM 查询也不存在）。
+    expect(screen.getByRole("radiogroup", { name: "主题外观" })).toBeVisible();
+    expect(container.querySelector('[aria-label="模型测试"]')).toBeNull();
+    expect(screen.queryByRole("button", { name: "添加服务商", hidden: true })).toBeNull();
+    expect(screen.queryByRole("radiogroup", { name: "新会话默认权限模式", hidden: true })).toBeNull();
+    expect(container.querySelector("[data-about-probe]")).toBeNull();
+    expect(aboutMountCount).toBe(0);
+
+    // 2. 搜索命中“安全与权限”时才挂载安全面板，未命中的模型广场与关于仍未挂载。
+    const searchInput = screen.getByRole("searchbox", { name: "搜索设置" });
+    await pasteInto(user, searchInput, "敏感文件保护");
+    const protectedInput = screen.getByLabelText("新增敏感文件保护路径");
+    expect(protectedInput).toBeVisible();
+    await pasteInto(user, protectedInput, "**/*.draft-secret");
+    expect(screen.queryByRole("button", { name: "添加服务商", hidden: true })).toBeNull();
+    expect(aboutMountCount).toBe(0);
+
+    // 清空搜索回到“通用”后，已挂载的安全面板继续以 hidden 保活且未保存输入草稿完整保留。
+    await user.clear(searchInput);
+    expect(screen.getByRole("heading", { level: 1, name: "通用" })).toBeVisible();
+    await user.click(screen.getByRole("tab", { name: "安全与权限" }));
+    expect(screen.getByLabelText("新增敏感文件保护路径")).toHaveValue("**/*.draft-secret");
+
+    // 3. 点击切至“模型广场”后才挂载服务商面板，“关于”仍未挂载。
+    await user.click(screen.getByRole("tab", { name: "模型广场" }));
+    expect(screen.getByRole("region", { name: "模型测试" })).toBeVisible();
+    expect(aboutMountCount).toBe(0);
+
+    // 4. 受控 activeTab 切到“关于”后首次挂载，再切回“通用”仍保活不卸载。
+    rerender(
+      <SettingsView
+        {...buildSettingsProps({
+          activeTab: "about",
+          aboutSlot: <AboutProbe />,
+        }).props}
+      />,
+    );
+    expect(screen.getByText("关于探针内容")).toBeVisible();
+    expect(aboutMountCount).toBeGreaterThanOrEqual(1);
+
+    rerender(
+      <SettingsView
+        {...buildSettingsProps({
+          activeTab: "general",
+          aboutSlot: <AboutProbe />,
+        }).props}
+      />,
+    );
+    expect(container.querySelector("[data-about-probe]")).not.toBeNull();
+    expect(container.querySelector("[data-about-probe]")?.closest('[role="tabpanel"]')).toHaveAttribute(
+      "hidden",
+    );
+  });
 });

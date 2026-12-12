@@ -78,6 +78,8 @@ export type ToolOutputDeltaEnvelope = Extract<ChatStreamEnvelope, { type: "tool_
 
 export interface SessionRunState {
   runId: string | null;
+  /** 最近已消费的流式事件单调序号水位线，用于拦截重复或倒退乱序事件（T-116）。 */
+  lastEventSeq: number | null;
   assistantMessageId: string;
   userMessage: ChatMessage;
   expectedUserCount: number;

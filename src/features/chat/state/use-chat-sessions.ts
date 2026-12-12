@@ -9,6 +9,7 @@ import {
 } from "@/services/chat";
 import type { SessionSummaryDto } from "@/types/ipc-chat";
 import type { IpcError } from "@/types/ipc-common";
+import type { ChatMessage } from "@/types/ui-chat";
 
 import type { SessionStoreCoordPort } from "./chat-coordinator";
 import {
@@ -25,6 +26,8 @@ import {
   useSessionTranscriptActions,
   type ActiveSessionTarget,
 } from "./use-session-transcript-actions";
+
+const EMPTY_MESSAGES: ChatMessage[] = [];
 
 export interface UseChatSessionsOptions {
   isDesktop: boolean;
@@ -283,7 +286,7 @@ export function useChatSessions({
   }, []);
 
   const currentTranscript = activeSessionId ? transcripts[activeSessionId] : undefined;
-  const currentMessages = currentTranscript?.messages ?? [];
+  const currentMessages = currentTranscript?.messages ?? EMPTY_MESSAGES;
   const currentCompactions = currentTranscript?.compactions ?? EMPTY_COMPACTIONS;
   const currentContextStatus = currentTranscript?.contextStatus ?? null;
   const currentStreamCompactingTrigger = currentTranscript?.streamCompactingTrigger ?? null;

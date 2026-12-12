@@ -265,4 +265,55 @@ describe("ChatWorkspace 上下文占用 Popover、压缩分界线与压缩运行
 
     expect(screen.getByRole("status")).toHaveTextContent("上下文超窗，正在应急压缩…");
   });
+
+  it("ContextStatusPopover 切离对话页（active=false）自动关闭，返回（active=true）不自动弹开", async () => {
+    const user = userEvent.setup();
+    const baseProps = {
+      isDesktop: true,
+      onOpenSettings: vi.fn(),
+      runtime: { status: readyStatus, loading: false, error: null },
+      conversation: {
+        messages: [
+          { id: "u1", role: "user" as const, content: "检查代码", createdAtMs: 1_700_000_000_000 },
+          {
+            id: "a1",
+            role: "assistant" as const,
+            content: "已完成检查",
+            createdAtMs: 1_700_000_001_000,
+            status: "completed" as const,
+          },
+        ],
+        draft: "",
+        isStreaming: false,
+        error: null,
+        onDraftChange: vi.fn(),
+        onSend: vi.fn(),
+        onStop: vi.fn(),
+      },
+      compaction: {
+        contextStatus: makeStatus(),
+        onCompact: vi.fn(),
+      },
+    };
+
+    const { rerender } = render(<ChatWorkspace {...baseProps} active />);
+
+    const trigger = screen.getByRole("button", { name: /上下文\s*64%/ });
+    await user.click(trigger);
+    expect(screen.getByRole("dialog", { name: "上下文占用" })).toBeVisible();
+
+    // 切离对话页（例如进入设置页）：浮层立即关闭且 aria-expanded 归位。
+    rerender(<ChatWorkspace {...baseProps} active={false} />);
+    expect(screen.queryByRole("dialog", { name: "上下文占用" })).toBeNull();
+    expect(screen.getByRole("button", { name: /上下文\s*64%/ })).toHaveAttribute(
+      "aria-expanded",
+      "false",
+    );
+
+    // 返回对话页：浮层保持关闭不自动弹开，手动再次点击可正常打开。
+    rerender(<ChatWorkspace {...baseProps} active />);
+    expect(screen.queryByRole("dialog", { name: "上下文占用" })).toBeNull();
+    await user.click(screen.getByRole("button", { name: /上下文\s*64%/ }));
+    expect(screen.getByRole("dialog", { name: "上下文占用" })).toBeVisible();
+  });
 });

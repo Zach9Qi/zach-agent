@@ -20,6 +20,7 @@ function makeSession(overrides: Partial<SessionSummaryDto> & { id: string }): Se
 function makeRunState(overrides?: Partial<SessionRunState>): SessionRunState {
   return {
     runId: null,
+    lastEventSeq: null,
     assistantMessageId: "msg-2",
     userMessage: { id: "msg-1", role: "user", content: "测试" },
     expectedUserCount: 1,

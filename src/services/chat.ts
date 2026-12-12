@@ -47,6 +47,7 @@ export async function sendMessage(
   const channel = new Channel<ChatStreamEnvelope>();
   let activeChannel: Channel<ChatStreamEnvelope> | null = channel;
   let boundRunId: string | null = null;
+  let lastDeliveredSeq: number | null = null;
   let closed = false;
   const earlyBuffer: ChatStreamEnvelope[] = [];
 
@@ -73,6 +74,9 @@ export async function sendMessage(
       return;
     }
     if (envelope.runId !== boundRunId) return;
+    // 单调 seq 水位线去重与乱序防护（ADR-0010）：丢弃重复或倒退的过期事件，防止增量文本/工具输出重复拼接。
+    if (lastDeliveredSeq !== null && envelope.seq <= lastDeliveredSeq) return;
+    lastDeliveredSeq = envelope.seq;
     options.onEvent(envelope);
     if (envelope.type === "run_finished") {
       cleanup();

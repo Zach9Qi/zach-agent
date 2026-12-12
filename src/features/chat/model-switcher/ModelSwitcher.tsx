@@ -118,7 +118,7 @@ export function ModelSwitcher({
         )}
         <span className="min-w-0 max-w-[200px] truncate">{triggerText}</span>
         {isDesktop && activeModel && displayedEffort && (
-          <span className="shrink-0 rounded-xs bg-accent-soft px-1 text-meta font-medium text-accent">
+          <span className="shrink-0 rounded-xs bg-accent-tint px-1 text-meta font-medium text-accent">
             {REASONING_EFFORT_LABELS[displayedEffort]}
           </span>
         )}

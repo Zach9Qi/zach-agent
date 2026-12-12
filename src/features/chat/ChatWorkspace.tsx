@@ -1,5 +1,5 @@
 import { ArrowDown, ArrowUp, ChevronsDown, Eye, Square, X } from "lucide-react";
-import { useEffect, useRef, useState, type FormEvent, type KeyboardEvent } from "react";
+import { useEffect, useMemo, useRef, useState, type FormEvent, type KeyboardEvent } from "react";
 
 import { Button } from "@/lib/ui/button";
 import { useAutoResizeTextarea } from "@/lib/ui/use-auto-resize-textarea";
@@ -146,6 +146,9 @@ const COMPACTION_NOTICE_CLASS: Record<CompactionNotice["tone"], string> = {
 const NOOP_ASYNC_FALSE = async () => false;
 const NOOP_ASYNC_VOID = async () => undefined;
 const NOOP = () => undefined;
+const EMPTY_STRINGS: readonly string[] = [];
+const EMPTY_APPROVALS: readonly ApprovalCardItem[] = [];
+const EMPTY_COMPACTIONS: readonly SessionCompactionDto[] = [];
 
 // 主画布对话流与悬浮输入舱（patterns.md 第 3、5、6、8 节）。
 export function ChatWorkspace({
@@ -167,7 +170,7 @@ export function ChatWorkspace({
   const focusComposerSignal = conversation.focusComposerSignal ?? 0;
 
   const workspaceRoot = workspace?.root ?? null;
-  const recentWorkspaces = workspace?.recent ?? [];
+  const recentWorkspaces = workspace?.recent ?? EMPTY_STRINGS;
   const workspaceSaving = workspace?.saving ?? false;
   const workspaceError = workspace?.error ?? null;
   const onPickWorkspace = workspace?.onPick ?? NOOP_ASYNC_FALSE;
@@ -175,7 +178,7 @@ export function ChatWorkspace({
   const onClearWorkspace = workspace?.onClear ?? NOOP_ASYNC_FALSE;
   const onClearWorkspaceError = workspace?.onClearError ?? NOOP;
 
-  const approvalItems = approvals?.items ?? [];
+  const approvalItems = approvals?.items ?? EMPTY_APPROVALS;
   const onResolveApproval = approvals?.onResolve ?? NOOP;
   const approvalModeSaving = approvalMode?.saving ?? false;
   const approvalModeError = approvalMode?.error ?? null;
@@ -184,7 +187,7 @@ export function ChatWorkspace({
   const rewindBusy = rewind?.busy ?? false;
   const onRequestRewind = rewind?.onRequest ?? NOOP;
 
-  const compactionItems = compaction?.items ?? [];
+  const compactionItems = compaction?.items ?? EMPTY_COMPACTIONS;
   const contextStatus = compaction?.contextStatus ?? null;
   const isManualCompacting = compaction?.isManualCompacting ?? false;
   const streamCompactingTrigger = compaction?.streamCompactingTrigger ?? null;
@@ -289,14 +292,28 @@ export function ChatWorkspace({
     }
   }
 
-  const timelineCarriesChatError = hasTimelineCarryingChatError(messages, chatError, approvalItems);
+  const timelineCarriesChatError = useMemo(
+    () => hasTimelineCarryingChatError(messages, chatError, approvalItems),
+    [messages, chatError, approvalItems],
+  );
   const showComposerError = chatError !== null && !timelineCarriesChatError;
   const hasConversation =
     messages.length > 0 ||
     approvalItems.some(isVisibleFallbackApproval) ||
     compactionItems.length > 0 ||
     isManualCompacting;
-  const sessionMetrics = computeSessionMetrics(messages, compactionItems);
+  const sessionMetrics = useMemo(
+    () => computeSessionMetrics(messages, compactionItems),
+    [messages, compactionItems],
+  );
+  const compactionListSlice = useMemo(
+    () => ({
+      items: compactionItems,
+      isManualCompacting,
+      streamCompactingTrigger,
+    }),
+    [compactionItems, isManualCompacting, streamCompactingTrigger],
+  );
   const showContextInBar = hasConversation && contextStatus !== null;
   const showMetricsBar = sessionMetrics !== null || showContextInBar;
   const scrollToBottomLabel = isStreaming ? "回到底部（正在生成）" : "回到底部";
@@ -533,11 +550,7 @@ export function ChatWorkspace({
           timelineCarriesChatError={timelineCarriesChatError}
           latestPendingKey={latestPendingKey}
           rewindBusy={rewindBusy}
-          compaction={{
-            items: compactionItems,
-            isManualCompacting,
-            streamCompactingTrigger,
-          }}
+          compaction={compactionListSlice}
           onResolveApproval={onResolveApproval}
           onRequestRewind={onRequestRewind}
         />

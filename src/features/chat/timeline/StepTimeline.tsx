@@ -2,7 +2,7 @@
 // 点开后全步展开；异常终态保持展开）；外层展开时提供克制的“按步 / 过程”视图切换（patterns.md 第 4 节、T-052）。
 
 import { AlignLeft, ChevronRight, Clock, ListChecks, ListTree } from "lucide-react";
-import { useId, useState } from "react";
+import { memo, useId, useMemo, useState } from "react";
 
 import { cn } from "@/lib/cn";
 import { Collapse } from "@/lib/ui/collapse";
@@ -44,6 +44,7 @@ import { useLiveClock } from "../metrics/use-live-clock";
 export type TimelineViewMode = "process" | "steps";
 
 const NOOP_APPROVAL = () => undefined;
+const EMPTY_APPROVALS: readonly ApprovalCardItem[] = [];
 
 function inferTimelineStatus(steps: readonly TimelineStep[], running: boolean): ChatMessageStatus {
   if (running) return "streaming";
@@ -68,7 +69,7 @@ export interface StepTimelineProps {
   onResolveApproval?: (item: ApprovalCardItem, decision: ApprovalDecision) => void;
 }
 
-export function StepTimeline({
+export const StepTimeline = memo(function StepTimeline({
   steps,
   summary,
   summaryUsage,
@@ -136,14 +137,14 @@ export function StepTimeline({
     setManualView(nextMode === autoViewMode ? null : { forRunning: isRunning, mode: nextMode });
   }
 
-  const summaryDurationMs = isRunning
-    ? computeTurnLiveElapsedMs(steps, nowMs)
-    : (() => {
-        const timed = steps.filter((step) => step.durationMs !== undefined);
-        return timed.length > 0
-          ? timed.reduce((sum, step) => sum + (step.durationMs ?? 0), 0)
-          : undefined;
-      })();
+  const terminalDurationMs = useMemo(() => {
+    if (isRunning) return undefined;
+    const timed = steps.filter((step) => step.durationMs !== undefined);
+    return timed.length > 0
+      ? timed.reduce((sum, step) => sum + (step.durationMs ?? 0), 0)
+      : undefined;
+  }, [isRunning, steps]);
+  const summaryDurationMs = isRunning ? computeTurnLiveElapsedMs(steps, nowMs) : terminalDurationMs;
   const summaryDurationText =
     summaryDurationMs !== undefined
       ? isRunning
@@ -151,14 +152,26 @@ export function StepTimeline({
         : formatDuration(summaryDurationMs)
       : null;
   // 本轮平均速率与缓存命中率仅在终态展示，避免运行中波动并保持过程叙事流汇总条精简（T-056）。
-  const summaryRate = isRunning ? null : computeTurnOutputRate(steps);
+  const summaryRate = useMemo(
+    () => (isRunning ? null : computeTurnOutputRate(steps)),
+    [isRunning, steps],
+  );
   const hasSummaryTiming = summaryDurationText !== null || summaryRate !== null;
-  const summaryTokens = aggregateTurnTokens(steps, summaryUsage, effectiveStatus);
+  const summaryTokens = useMemo(
+    () => aggregateTurnTokens(steps, summaryUsage, effectiveStatus),
+    [steps, summaryUsage, effectiveStatus],
+  );
   const hasSummaryTokens =
     summaryTokens !== undefined &&
     (summaryTokens.inputTokens !== undefined || summaryTokens.outputTokens !== undefined);
-  const summaryCache = isRunning ? undefined : turnCacheStats(steps);
-  const summaryCost = isRunning ? undefined : aggregateStepsCost(steps);
+  const summaryCache = useMemo(
+    () => (isRunning ? undefined : turnCacheStats(steps)),
+    [isRunning, steps],
+  );
+  const summaryCost = useMemo(
+    () => (isRunning ? undefined : aggregateStepsCost(steps)),
+    [isRunning, steps],
+  );
 
   return (
     <div data-step-timeline data-timeline-view={effectiveViewMode}>
@@ -285,27 +298,31 @@ export function StepTimeline({
           />
         ) : (
           <ol aria-label="执行步骤" className="mt-1 ml-1.5 space-y-1 border-l border-hairline py-0.5 pl-2">
-            {steps.map((step, index) => (
-              <StepGroup
-                key={step.id}
-                step={step}
-                displayIndex={index + 1}
-                isLastStep={index === steps.length - 1}
-                turnStatus={effectiveStatus}
-                nowMs={nowMs}
-                outerOpen={effectiveOuterOpen}
-                hideText={closingStepId === step.id}
-                workspaceRoot={workspaceRoot}
-                platform={platform}
-                approvals={approvalsByStepId?.get(step.id) ?? []}
-                latestPendingApprovalKey={latestPendingApprovalKey}
-                alertError={alertError}
-                onResolveApproval={onResolveApproval}
-              />
-            ))}
+            {steps.map((step, index) => {
+              const stepHasActiveClock =
+                step.status === "running" || step.toolCalls.some((call) => call.status === "running");
+              return (
+                <StepGroup
+                  key={step.id}
+                  step={step}
+                  displayIndex={index + 1}
+                  isLastStep={index === steps.length - 1}
+                  turnStatus={effectiveStatus}
+                  nowMs={stepHasActiveClock ? nowMs : 0}
+                  outerOpen={effectiveOuterOpen}
+                  hideText={closingStepId === step.id}
+                  workspaceRoot={workspaceRoot}
+                  platform={platform}
+                  approvals={approvalsByStepId?.get(step.id) ?? EMPTY_APPROVALS}
+                  latestPendingApprovalKey={latestPendingApprovalKey}
+                  alertError={alertError}
+                  onResolveApproval={onResolveApproval}
+                />
+              );
+            })}
           </ol>
         )}
       </Collapse>
     </div>
   );
-}
+});

@@ -1,5 +1,5 @@
 import { ArrowLeft, ChevronRight, Search } from "lucide-react";
-import { useId, useMemo, useState, type ReactNode } from "react";
+import { useEffect, useId, useMemo, useState, useSyncExternalStore, type ReactNode } from "react";
 
 import { cn } from "@/lib/cn";
 import { tokenizeQuery } from "@/lib/search-query";
@@ -29,6 +29,8 @@ import type { RefreshProviderModelsOutcome } from "./provider-profile-draft";
 import { ProviderProfilesSection } from "./ProviderProfilesSection";
 import { SecurityPolicySection } from "./SecurityPolicySection";
 import {
+  collectMatchedSettingsTabs,
+  createVisitedTabsStore,
   evaluateSettingsSearch,
   SEARCH_EXAMPLE_KEYWORDS,
   SETTINGS_TABS,
@@ -126,8 +128,8 @@ function SearchCategoryHeader({ tabId, label, onJump }: SearchCategoryHeaderProp
 }
 
 // 独立全页设置视图（patterns.md 第 7 节、T-062）：
-// 右栏顶栏不再重复分类标题，正文保留单一清晰的大标题与 680px 单列分组内容；
-// 4 个分类区块常驻挂载以保留切 Tab 与搜索过程中的未保存草稿。
+// 右栏顶栏不再重复分类标题，正文保留单一清晰的大标题与单列分组内容；
+// 4 个分类区块按需懒挂（首次访问或搜索命中时才挂载），挂载后以 hidden 保活以保留切 Tab 与搜索期间的未保存草稿。
 export function SettingsView({
   isDesktop,
   platform = null,
@@ -144,6 +146,11 @@ export function SettingsView({
 }: SettingsViewProps) {
   const [internalTab, setInternalTab] = useState<SettingsTabId>(initialTab);
   const [searchQuery, setSearchQuery] = useState("");
+  const [visitedTabsStore] = useState(() => createVisitedTabsStore(controlledTab ?? initialTab));
+  const visitedTabs = useSyncExternalStore(
+    visitedTabsStore.subscribe,
+    visitedTabsStore.getSnapshot,
+  );
   const baseId = useId();
 
   const runtimeStatus = runtime.status;
@@ -187,15 +194,43 @@ export function SettingsView({
     : currentTab === "security";
   const showAbout = isSearching ? searchMatch.about : currentTab === "about";
 
+  const mountGeneral = visitedTabs.has("general") || showGeneral;
+  const mountProviders = visitedTabs.has("providers") || showProviders;
+  const mountSecurity = visitedTabs.has("security") || showSecurity;
+  const mountAbout = visitedTabs.has("about") || showAbout;
+
+  useEffect(() => {
+    const visibleTabs: SettingsTabId[] = [];
+    if (showGeneral) visibleTabs.push("general");
+    if (showProviders) visibleTabs.push("providers");
+    if (showSecurity) visibleTabs.push("security");
+    if (showAbout) visibleTabs.push("about");
+    if (visibleTabs.length > 0) {
+      visitedTabsStore.markVisited(visibleTabs);
+    }
+  }, [visitedTabsStore, showGeneral, showProviders, showSecurity, showAbout]);
+
   const matchedCategoryCount =
     Number(showGeneral) + Number(showProviders) + Number(showSecurity) + Number(showAbout);
   const currentTabMeta =
     SETTINGS_TABS.find((tab) => tab.id === currentTab) ?? SETTINGS_TABS[0];
 
+  function handleSearchQueryChange(nextQuery: string) {
+    setSearchQuery(nextQuery);
+    if (tokenizeQuery(nextQuery).length === 0) return;
+    const matchedTabs = collectMatchedSettingsTabs(
+      evaluateSettingsSearch(nextQuery, profiles, securityPolicy),
+    );
+    if (matchedTabs.length > 0) {
+      visitedTabsStore.markVisited(matchedTabs);
+    }
+  }
+
   function selectTab(nextTab: SettingsTabId) {
     if (searchQuery !== "") {
       setSearchQuery("");
     }
+    visitedTabsStore.markVisited([nextTab]);
     if (controlledTab === undefined) {
       setInternalTab(nextTab);
     }
@@ -248,7 +283,7 @@ export function SettingsView({
           currentTab={currentTab}
           isSearching={isSearching}
           searchQuery={searchQuery}
-          onSearchQueryChange={setSearchQuery}
+          onSearchQueryChange={handleSearchQueryChange}
           onSelectTab={selectTab}
         />
 
@@ -307,40 +342,44 @@ export function SettingsView({
                 hidden={!showGeneral}
                 className="space-y-6"
               >
-                {isSearching && (
-                  <SearchCategoryHeader tabId="general" label="通用" onJump={selectTab} />
+                {mountGeneral && (
+                  <>
+                    {isSearching && (
+                      <SearchCategoryHeader tabId="general" label="通用" onJump={selectTab} />
+                    )}
+                    {/* 通用页首次挂载后各分组以 hidden 切换显隐，确保搜索过滤与切 Tab 期间不丢失未保存状态。 */}
+                    <div hidden={!showGeneralAppearance}>
+                      <SettingsGroup title="外观">
+                        <ThemePicker value={appearance.theme} onChange={appearance.onThemeChange} />
+                      </SettingsGroup>
+                    </div>
+                    <div hidden={!showGeneralExecution}>
+                      <ExecutionStepsGroup
+                        isDesktop={isDesktop}
+                        runtimeStatus={runtimeStatus}
+                        runtimeLoading={runtimeLoading}
+                        onSetMaxSteps={runtime.onSetMaxSteps ?? NOOP_ASYNC_VOID}
+                      />
+                    </div>
+                    <div hidden={!showGeneralCompaction}>
+                      <CompactionSettingsGroup
+                        isDesktop={isDesktop}
+                        runtimeStatus={runtimeStatus}
+                        runtimeLoading={runtimeLoading}
+                        onSetCompactionSettings={runtime.onSetCompactionSettings ?? NOOP_ASYNC_VOID}
+                      />
+                    </div>
+                    <div hidden={!showGeneralTerminal}>
+                      <TerminalShellGroup
+                        isDesktop={isDesktop}
+                        terminalShells={terminalShells}
+                        terminalShellsLoading={terminalShellsLoading}
+                        terminalShellsError={terminalShellsError}
+                        onSetTerminalShell={terminal?.onSetShell ?? NOOP_ASYNC_VOID}
+                      />
+                    </div>
+                  </>
                 )}
-                {/* 通用页各分组常驻挂载并用 hidden 切换显隐，确保搜索过滤与切 Tab 期间不丢失未保存状态。 */}
-                <div hidden={!showGeneralAppearance}>
-                  <SettingsGroup title="外观">
-                    <ThemePicker value={appearance.theme} onChange={appearance.onThemeChange} />
-                  </SettingsGroup>
-                </div>
-                <div hidden={!showGeneralExecution}>
-                  <ExecutionStepsGroup
-                    isDesktop={isDesktop}
-                    runtimeStatus={runtimeStatus}
-                    runtimeLoading={runtimeLoading}
-                    onSetMaxSteps={runtime.onSetMaxSteps ?? NOOP_ASYNC_VOID}
-                  />
-                </div>
-                <div hidden={!showGeneralCompaction}>
-                  <CompactionSettingsGroup
-                    isDesktop={isDesktop}
-                    runtimeStatus={runtimeStatus}
-                    runtimeLoading={runtimeLoading}
-                    onSetCompactionSettings={runtime.onSetCompactionSettings ?? NOOP_ASYNC_VOID}
-                  />
-                </div>
-                <div hidden={!showGeneralTerminal}>
-                  <TerminalShellGroup
-                    isDesktop={isDesktop}
-                    terminalShells={terminalShells}
-                    terminalShellsLoading={terminalShellsLoading}
-                    terminalShellsError={terminalShellsError}
-                    onSetTerminalShell={terminal?.onSetShell ?? NOOP_ASYNC_VOID}
-                  />
-                </div>
               </div>
 
               <div
@@ -349,21 +388,25 @@ export function SettingsView({
                 aria-labelledby={`${baseId}-tab-providers`}
                 hidden={!showProviders}
               >
-                {isSearching && (
-                  <SearchCategoryHeader tabId="providers" label="模型广场" onJump={selectTab} />
+                {mountProviders && (
+                  <>
+                    {isSearching && (
+                      <SearchCategoryHeader tabId="providers" label="模型广场" onJump={selectTab} />
+                    )}
+                    <ProviderProfilesSection
+                      isDesktop={isDesktop}
+                      runtimeStatus={runtimeStatus}
+                      runtimeLoading={runtimeLoading}
+                      runtimeError={runtimeError}
+                      searchQuery={isSearching ? searchQuery : ""}
+                      onSaveProfile={runtime.onSaveProfile}
+                      onDeleteProfile={runtime.onDeleteProfile}
+                      onSyncModels={runtime.onSyncModels}
+                      onRefreshModels={runtime.onRefreshModels ?? NOOP_REFRESH_MODELS}
+                      {...(runtime.onTestModel ? { onTestModel: runtime.onTestModel } : {})}
+                    />
+                  </>
                 )}
-                <ProviderProfilesSection
-                  isDesktop={isDesktop}
-                  runtimeStatus={runtimeStatus}
-                  runtimeLoading={runtimeLoading}
-                  runtimeError={runtimeError}
-                  searchQuery={isSearching ? searchQuery : ""}
-                  onSaveProfile={runtime.onSaveProfile}
-                  onDeleteProfile={runtime.onDeleteProfile}
-                  onSyncModels={runtime.onSyncModels}
-                  onRefreshModels={runtime.onRefreshModels ?? NOOP_REFRESH_MODELS}
-                  {...(runtime.onTestModel ? { onTestModel: runtime.onTestModel } : {})}
-                />
               </div>
 
               <div
@@ -372,20 +415,28 @@ export function SettingsView({
                 aria-labelledby={`${baseId}-tab-security`}
                 hidden={!showSecurity}
               >
-                {isSearching && (
-                  <SearchCategoryHeader tabId="security" label="安全与权限" onJump={selectTab} />
+                {mountSecurity && (
+                  <>
+                    {isSearching && (
+                      <SearchCategoryHeader
+                        tabId="security"
+                        label="安全与权限"
+                        onJump={selectTab}
+                      />
+                    )}
+                    <SecurityPolicySection
+                      isDesktop={isDesktop}
+                      policy={securityPolicy}
+                      policyLoading={securityPolicyLoading}
+                      policyError={securityPolicyError}
+                      searchQuery={isSearching ? searchQuery : ""}
+                      onSavePolicy={security.onSavePolicy}
+                      {...(security.onRevokeWorkspaceTrust
+                        ? { onRevokeWorkspaceTrust: security.onRevokeWorkspaceTrust }
+                        : {})}
+                    />
+                  </>
                 )}
-                <SecurityPolicySection
-                  isDesktop={isDesktop}
-                  policy={securityPolicy}
-                  policyLoading={securityPolicyLoading}
-                  policyError={securityPolicyError}
-                  searchQuery={isSearching ? searchQuery : ""}
-                  onSavePolicy={security.onSavePolicy}
-                  {...(security.onRevokeWorkspaceTrust
-                    ? { onRevokeWorkspaceTrust: security.onRevokeWorkspaceTrust }
-                    : {})}
-                />
               </div>
 
               <div
@@ -394,10 +445,14 @@ export function SettingsView({
                 aria-labelledby={`${baseId}-tab-about`}
                 hidden={!showAbout}
               >
-                {isSearching && (
-                  <SearchCategoryHeader tabId="about" label="关于" onJump={selectTab} />
+                {mountAbout && (
+                  <>
+                    {isSearching && (
+                      <SearchCategoryHeader tabId="about" label="关于" onJump={selectTab} />
+                    )}
+                    {aboutSlot}
+                  </>
                 )}
-                {aboutSlot}
               </div>
             </section>
           </main>

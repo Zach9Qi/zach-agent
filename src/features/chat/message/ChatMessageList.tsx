@@ -1,8 +1,8 @@
-import { Fragment, type ReactNode } from "react";
+import { Fragment, memo, useMemo, type ReactNode } from "react";
 
 import type { CompactionTriggerKind, SessionCompactionDto } from "@/types/ipc-chat";
 import type { ApprovalDecision, IpcError, Platform } from "@/types/ipc-common";
-import type { ApprovalCardItem, ChatMessage } from "@/types/ui-chat";
+import type { ApprovalCardItem, ChatMessage, TimelineStep } from "@/types/ui-chat";
 
 import { ApprovalCard } from "../approval/ApprovalCard";
 import {
@@ -30,6 +30,15 @@ import { StepTimeline } from "../timeline/StepTimeline";
 
 import { UserMessageFooter } from "./UserMessageFooter";
 
+const EMPTY_COMPACTIONS: readonly SessionCompactionDto[] = [];
+const EMPTY_APPROVALS: readonly ApprovalCardItem[] = [];
+const EMPTY_STEPS: readonly TimelineStep[] = [];
+const EMPTY_STEP_APPROVALS: ReadonlyMap<string, readonly ApprovalCardItem[]> = new Map();
+const EMPTY_STEP_APPROVAL_ASSIGNMENT = {
+  byStepId: EMPTY_STEP_APPROVALS,
+  fallbackApprovals: EMPTY_APPROVALS,
+};
+
 // 用户消息不解析 Markdown（spec T-031 Q1）：按双换行分段、单换行折行安全渲染，严禁拼接原始 HTML。
 // 用户常粘贴日志、路径和带 `*`、`#`、`_` 的片段，原样显示才与输入框里看到的一致。
 function renderParagraphs(text: string): ReactNode {
@@ -55,7 +64,7 @@ function summaryLabelForTurn(
   hasPendingApproval: boolean,
   streamCompactingTrigger: CompactionTriggerKind | null,
 ): string {
-  const steps = message.steps ?? [];
+  const steps = message.steps ?? EMPTY_STEPS;
   if (message.status === "streaming") {
     if (streamCompactingTrigger !== null && !hasPendingApproval) {
       return formatStreamCompactingPhase(streamCompactingTrigger);
@@ -64,6 +73,147 @@ function summaryLabelForTurn(
   }
   return formatStepStatusLabel(steps, message.status);
 }
+
+interface UserMessageRowProps {
+  message: ChatMessage;
+  rewindDisabledReason: string | null;
+  rewindBusy: boolean;
+  onRequestRewind: (message: ChatMessage) => void;
+}
+
+const UserMessageRow = memo(function UserMessageRow({
+  message,
+  rewindDisabledReason,
+  rewindBusy,
+  onRequestRewind,
+}: UserMessageRowProps) {
+  return (
+    <div data-message-role="user" className="group flex flex-col items-end">
+      <div className="max-w-[88%] min-w-0 space-y-3 rounded-lg border border-accent-border bg-accent-tint px-4 py-2.5 text-body text-fg @lg:max-w-[78%]">
+        {renderParagraphs(message.content)}
+      </div>
+      <UserMessageFooter
+        message={message}
+        rewindDisabledReason={rewindDisabledReason}
+        rewindBusy={rewindBusy}
+        onRewind={onRequestRewind}
+      />
+    </div>
+  );
+});
+
+interface AssistantMessageRowProps {
+  message: ChatMessage;
+  turnApprovals: readonly ApprovalCardItem[];
+  workspaceRoot: string | null;
+  platform: Platform | null | undefined;
+  turnLatestPendingKey: string | null;
+  streamCompactingTrigger: CompactionTriggerKind | null;
+  alertError: string | undefined;
+  onResolveApproval: (item: ApprovalCardItem, decision: ApprovalDecision) => void;
+}
+
+const AssistantMessageRow = memo(function AssistantMessageRow({
+  message,
+  turnApprovals,
+  workspaceRoot,
+  platform,
+  turnLatestPendingKey,
+  streamCompactingTrigger,
+  alertError,
+  onResolveApproval,
+}: AssistantMessageRowProps) {
+  const steps = message.steps ?? EMPTY_STEPS;
+  const { byStepId: stepApprovals, fallbackApprovals: turnFallbackApprovals } = useMemo(() => {
+    if (turnApprovals.length === 0) {
+      return EMPTY_STEP_APPROVAL_ASSIGNMENT;
+    }
+    const { byStepId, unmatched } = assignApprovalsToSteps(steps, turnApprovals);
+    const fallbackApprovals = unmatched.filter(isVisibleFallbackApproval);
+    return {
+      byStepId,
+      fallbackApprovals: fallbackApprovals.length > 0 ? fallbackApprovals : EMPTY_APPROVALS,
+    };
+  }, [steps, turnApprovals]);
+
+  const hasTurnPendingApproval = turnApprovals.some(isPendingApproval);
+  const { closingStepId, closingText } = resolveTurnPresentation(message);
+  const assistantFormattedTime = isTerminalAssistantStatus(message.status)
+    ? formatMessageTimestamp(message.createdAtMs)
+    : null;
+  const assistantIsoDateTime =
+    assistantFormattedTime !== null ? formatMessageIsoDateTime(message.createdAtMs) : undefined;
+  const streamingPhaseLabel =
+    streamCompactingTrigger !== null && !hasTurnPendingApproval
+      ? formatStreamCompactingPhase(streamCompactingTrigger)
+      : resolveStreamingPhase(message, hasTurnPendingApproval);
+
+  return (
+    <article data-message-role="assistant" className="min-w-0 space-y-3 text-body text-fg">
+      {steps.length > 0 && (
+        <StepTimeline
+          steps={steps}
+          summary={summaryLabelForTurn(message, hasTurnPendingApproval, streamCompactingTrigger)}
+          {...(message.usage !== undefined ? { summaryUsage: message.usage } : {})}
+          hasPendingApproval={hasTurnPendingApproval}
+          running={message.status === "streaming"}
+          {...(message.status !== undefined ? { status: message.status } : {})}
+          closingStepId={closingStepId}
+          workspaceRoot={workspaceRoot}
+          platform={platform}
+          approvalsByStepId={stepApprovals}
+          latestPendingApprovalKey={turnLatestPendingKey}
+          alertError={alertError}
+          onResolveApproval={onResolveApproval}
+        />
+      )}
+      {turnFallbackApprovals.map((card) => {
+        const key = approvalCardKey(card);
+        return (
+          <ApprovalCard
+            key={key}
+            item={card}
+            workspaceRoot={workspaceRoot}
+            autoFocus={key === turnLatestPendingKey}
+            onResolve={onResolveApproval}
+          />
+        );
+      })}
+      {closingText !== null && <MarkdownContent content={closingText} />}
+      {message.status === "streaming" &&
+        steps.length === 0 &&
+        turnFallbackApprovals.length === 0 && (
+          <p role="status" className="flex items-center gap-2 text-ui text-fg-secondary">
+            <span
+              className="size-1.5 rounded-full bg-accent dot-accent-halo animate-breathe"
+              aria-hidden
+            />
+            <span>{streamingPhaseLabel}</span>
+          </p>
+        )}
+      {message.status === "cancelled" && <p className="text-meta text-fg-secondary">已停止生成</p>}
+      {message.status === "max_steps_exceeded" && (
+        <p className="text-meta text-fg-secondary">已达到单轮最大步数上限</p>
+      )}
+      {message.status === "failed" &&
+        steps.length === 0 &&
+        closingText === null &&
+        message.content.length === 0 && (
+          <p className="text-meta text-fg-secondary">本次回复未完成</p>
+        )}
+      {assistantFormattedTime !== null && (
+        <div className="flex items-center justify-start">
+          <time
+            dateTime={assistantIsoDateTime}
+            className="select-none text-meta text-fg-secondary tabular-nums"
+          >
+            {assistantFormattedTime}
+          </time>
+        </div>
+      )}
+    </article>
+  );
+});
 
 export interface ChatCompactionListSlice {
   items: readonly SessionCompactionDto[];
@@ -88,7 +238,7 @@ export interface ChatMessageListProps {
   onRequestRewind: (message: ChatMessage) => void;
 }
 
-export function ChatMessageList({
+export const ChatMessageList = memo(function ChatMessageList({
   isDesktop,
   isStreaming,
   sessionLoading,
@@ -104,163 +254,102 @@ export function ChatMessageList({
   onResolveApproval,
   onRequestRewind,
 }: ChatMessageListProps) {
-  const compactionItems = compaction?.items ?? [];
+  const compactionItems = compaction?.items ?? EMPTY_COMPACTIONS;
   const isManualCompacting = compaction?.isManualCompacting ?? false;
   const streamCompactingTrigger = compaction?.streamCompactingTrigger ?? null;
 
-  const matchedApprovalKeys = new Set<string>();
-  const approvalsByRunId = new Map<string, ApprovalCardItem[]>();
-  for (const item of approvals) {
-    const list = approvalsByRunId.get(item.runId);
-    if (list) {
-      list.push(item);
-    } else {
-      approvalsByRunId.set(item.runId, [item]);
+  const approvalsByRunId = useMemo(() => {
+    const map = new Map<string, ApprovalCardItem[]>();
+    for (const item of approvals) {
+      const list = map.get(item.runId);
+      if (list) {
+        list.push(item);
+      } else {
+        map.set(item.runId, [item]);
+      }
     }
-  }
+    return map;
+  }, [approvals]);
 
-  const timelineItems = interleaveMessagesAndCompactions(messages, compactionItems);
-
-  const renderedItems = timelineItems.map((entry) => {
-    if (entry.kind === "compaction") {
-      return (
-        <CompactionDivider key={`cmp:${entry.compaction.id}`} compaction={entry.compaction} />
-      );
-    }
-
-    const { message, messageIndex } = entry;
-    if (message.role === "user") {
-      const rewindDisabledReason = getRewindDisabledReason(message, {
-        isDesktop,
-        isStreaming,
-        isCompacting: isManualCompacting,
-        sessionLoading,
-      });
-      return (
-        <div key={message.id} data-message-role="user" className="group flex flex-col items-end">
-          <div className="max-w-[88%] min-w-0 space-y-3 rounded-lg border border-accent-border bg-accent-tint px-4 py-2.5 text-body text-fg @lg:max-w-[78%]">
-            {renderParagraphs(message.content)}
-          </div>
-          <UserMessageFooter
-            message={message}
-            rewindDisabledReason={rewindDisabledReason}
-            rewindBusy={rewindBusy}
-            onRewind={onRequestRewind}
-          />
-        </div>
-      );
-    }
-
-    const turnApprovals = message.runId ? (approvalsByRunId.get(message.runId) ?? []) : [];
-    for (const card of turnApprovals) {
-      matchedApprovalKeys.add(approvalCardKey(card));
-    }
-    const steps = message.steps ?? [];
-    const { byStepId: stepApprovals, unmatched: rawTurnFallbackApprovals } = assignApprovalsToSteps(
-      steps,
-      turnApprovals,
-    );
-    const turnFallbackApprovals = rawTurnFallbackApprovals.filter(isVisibleFallbackApproval);
-    const hasTurnPendingApproval = turnApprovals.some(isPendingApproval);
-    const { closingStepId, closingText } = resolveTurnPresentation(message);
-
-    const isLatestTurn = messageIndex === messages.length - 1;
-    const activeStreamCompacting = isLatestTurn ? streamCompactingTrigger : null;
-    const timelineAlertError =
-      isLatestTurn && timelineCarriesChatError && chatError ? chatError.message : undefined;
-    const assistantFormattedTime = isTerminalAssistantStatus(message.status)
-      ? formatMessageTimestamp(message.createdAtMs)
-      : null;
-    const assistantIsoDateTime =
-      assistantFormattedTime !== null ? formatMessageIsoDateTime(message.createdAtMs) : undefined;
-    const streamingPhaseLabel =
-      activeStreamCompacting !== null && !hasTurnPendingApproval
-        ? formatStreamCompactingPhase(activeStreamCompacting)
-        : resolveStreamingPhase(message, hasTurnPendingApproval);
-
-    return (
-      <article
-        key={message.id}
-        data-message-role="assistant"
-        className="min-w-0 space-y-3 text-body text-fg"
-      >
-        {steps.length > 0 && (
-          <StepTimeline
-            steps={steps}
-            summary={summaryLabelForTurn(message, hasTurnPendingApproval, activeStreamCompacting)}
-            {...(message.usage !== undefined ? { summaryUsage: message.usage } : {})}
-            hasPendingApproval={hasTurnPendingApproval}
-            running={message.status === "streaming"}
-            {...(message.status !== undefined ? { status: message.status } : {})}
-            closingStepId={closingStepId}
-            workspaceRoot={workspaceRoot}
-            platform={platform}
-            approvalsByStepId={stepApprovals}
-            latestPendingApprovalKey={latestPendingKey}
-            alertError={timelineAlertError}
-            onResolveApproval={onResolveApproval}
-          />
-        )}
-        {turnFallbackApprovals.map((card) => {
-          const key = approvalCardKey(card);
-          return (
-            <ApprovalCard
-              key={key}
-              item={card}
-              workspaceRoot={workspaceRoot}
-              autoFocus={key === latestPendingKey}
-              onResolve={onResolveApproval}
-            />
-          );
-        })}
-        {closingText !== null && <MarkdownContent content={closingText} />}
-        {message.status === "streaming" &&
-          steps.length === 0 &&
-          turnFallbackApprovals.length === 0 && (
-            <p role="status" className="flex items-center gap-2 text-ui text-fg-secondary">
-              <span
-                className="size-1.5 rounded-full bg-accent dot-accent-halo animate-breathe"
-                aria-hidden
-              />
-              <span>{streamingPhaseLabel}</span>
-            </p>
-          )}
-        {message.status === "cancelled" && (
-          <p className="text-meta text-fg-secondary">已停止生成</p>
-        )}
-        {message.status === "max_steps_exceeded" && (
-          <p className="text-meta text-fg-secondary">已达到单轮最大步数上限</p>
-        )}
-        {message.status === "failed" &&
-          steps.length === 0 &&
-          closingText === null &&
-          message.content.length === 0 && (
-            <p className="text-meta text-fg-secondary">本次回复未完成</p>
-          )}
-        {assistantFormattedTime !== null && (
-          <div className="flex items-center justify-start">
-            <time
-              dateTime={assistantIsoDateTime}
-              className="select-none text-meta text-fg-secondary tabular-nums"
-            >
-              {assistantFormattedTime}
-            </time>
-          </div>
-        )}
-      </article>
-    );
-  });
-
-  const orphanApprovals = approvals.filter(
-    (item) => !matchedApprovalKeys.has(approvalCardKey(item)) && isVisibleFallbackApproval(item),
+  const timelineItems = useMemo(
+    () => interleaveMessagesAndCompactions(messages, compactionItems),
+    [messages, compactionItems],
   );
+
+  const orphanApprovals = useMemo(() => {
+    if (approvals.length === 0) return EMPTY_APPROVALS;
+    const assistantRunIds = new Set<string>();
+    for (const message of messages) {
+      if (message.role === "assistant" && message.runId) {
+        assistantRunIds.add(message.runId);
+      }
+    }
+    const unmatched = approvals.filter(
+      (item) => !assistantRunIds.has(item.runId) && isVisibleFallbackApproval(item),
+    );
+    return unmatched.length > 0 ? unmatched : EMPTY_APPROVALS;
+  }, [approvals, messages]);
+
+  const latestMessageIndex = messages.length - 1;
 
   return (
     <div
       aria-label="对话记录"
       className="mx-auto flex w-full max-w-[1000px] min-w-0 flex-1 flex-col gap-7 px-4 pt-6 pb-8 @lg:px-6"
     >
-      {renderedItems}
+      {timelineItems.map((entry) => {
+        if (entry.kind === "compaction") {
+          return (
+            <CompactionDivider key={`cmp:${entry.compaction.id}`} compaction={entry.compaction} />
+          );
+        }
+
+        const { message, messageIndex } = entry;
+        if (message.role === "user") {
+          const rewindDisabledReason = getRewindDisabledReason(message, {
+            isDesktop,
+            isStreaming,
+            isCompacting: isManualCompacting,
+            sessionLoading,
+          });
+          return (
+            <UserMessageRow
+              key={message.id}
+              message={message}
+              rewindDisabledReason={rewindDisabledReason}
+              rewindBusy={rewindBusy}
+              onRequestRewind={onRequestRewind}
+            />
+          );
+        }
+
+        const turnApprovals = message.runId
+          ? (approvalsByRunId.get(message.runId) ?? EMPTY_APPROVALS)
+          : EMPTY_APPROVALS;
+        const turnLatestPendingKey =
+          latestPendingKey !== null &&
+          turnApprovals.some((card) => approvalCardKey(card) === latestPendingKey)
+            ? latestPendingKey
+            : null;
+        const isLatestTurn = messageIndex === latestMessageIndex;
+        const activeStreamCompacting = isLatestTurn ? streamCompactingTrigger : null;
+        const timelineAlertError =
+          isLatestTurn && timelineCarriesChatError && chatError ? chatError.message : undefined;
+
+        return (
+          <AssistantMessageRow
+            key={message.id}
+            message={message}
+            turnApprovals={turnApprovals}
+            workspaceRoot={workspaceRoot}
+            platform={platform}
+            turnLatestPendingKey={turnLatestPendingKey}
+            streamCompactingTrigger={activeStreamCompacting}
+            alertError={timelineAlertError}
+            onResolveApproval={onResolveApproval}
+          />
+        );
+      })}
       {isManualCompacting && (
         <p
           data-manual-compacting
@@ -288,4 +377,4 @@ export function ChatMessageList({
       })}
     </div>
   );
-}
+});

@@ -15,9 +15,12 @@ import {
 
 vi.mock("@/features/chat/timeline/StepTimeline", async (importOriginal) => {
   const actual = await importOriginal<typeof StepTimelineModule>();
+  const ActualStepTimeline = actual.StepTimeline;
   return {
     ...actual,
-    StepTimeline: vi.fn(actual.StepTimeline),
+    StepTimeline: vi.fn((props: StepTimelineModule.StepTimelineProps) => (
+      <ActualStepTimeline {...props} />
+    )),
   };
 });
 
