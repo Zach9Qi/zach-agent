@@ -213,118 +213,9 @@ fn build_headers(
 
 #[cfg(test)]
 mod tests {
-    use std::time::Duration;
-
     use agent_core::{CoreError, SecretString};
-    use provider_common::{
-        backoff_delay, is_retryable_status, map_http_error, parse_retry_after, redact_message,
-    };
-    use reqwest::header::{HeaderMap, HeaderValue, RETRY_AFTER};
 
     use super::{OpenAiResponsesConfig, build_headers};
-
-    #[test]
-    fn redacts_api_keys_and_bearer_tokens_in_error_messages() {
-        let msg = concat!(
-            "Incorrect API key provided: sk-proj-secret-99999 ",
-            "sk-proj.secret123 ",
-            "Bearer tok_abc123 ",
-            "Bearer \"quoted_gw_tok\" ",
-            "api_key=raw_key_42 ",
-            "{\"detail\":\"bad auth\",\"authorization\":\"Bearer json_gw_tok_77\"} ",
-            "Bearer cn_tok_88失败原因"
-        );
-        let redacted = redact_message(msg, None);
-        for leak in [
-            "sk-proj-secret-99999",
-            "sk-proj.secret123",
-            "tok_abc123",
-            "quoted_gw_tok",
-            "raw_key_42",
-            "json_gw_tok_77",
-            "cn_tok_88",
-        ] {
-            assert!(!redacted.contains(leak), "残留密钥 {leak}: {redacted}");
-        }
-        assert!(redacted.contains("[REDACTED]"));
-        assert!(
-            redacted.contains("失败原因"),
-            "脱敏不应吞掉紧邻的中文提示：{redacted}"
-        );
-
-        let custom_secret = SecretString::new("gw-plain-999");
-        let custom_err = map_http_error(
-            401,
-            br#"{"error":{"message":"invalid token: gw-plain-999","type":"invalid_request_error","code":"invalid_api_key"}}"#,
-            Some(&custom_secret),
-        );
-        match &custom_err {
-            CoreError::Provider {
-                code,
-                retryable,
-                status_code,
-                ..
-            } => {
-                assert_eq!(code.as_deref(), Some("invalid_api_key"));
-                assert!(!retryable);
-                assert_eq!(*status_code, Some(401));
-            }
-            other => panic!("预期 CoreError::Provider，实际：{other:?}"),
-        }
-        let text = format!("{custom_err}");
-        assert!(
-            !text.contains("gw-plain-999"),
-            "未脱敏自定义网关令牌：{text}"
-        );
-        assert!(text.contains("[REDACTED]"));
-    }
-
-    #[test]
-    fn parses_retry_after_and_classifies_http_statuses() {
-        let mut h_zero = HeaderMap::new();
-        h_zero.insert(RETRY_AFTER, HeaderValue::from_static("0"));
-        assert_eq!(parse_retry_after(&h_zero), Some(Duration::ZERO));
-
-        let mut h_secs = HeaderMap::new();
-        h_secs.insert(RETRY_AFTER, HeaderValue::from_static("30"));
-        assert_eq!(parse_retry_after(&h_secs), Some(Duration::from_secs(30)));
-
-        let mut h_float = HeaderMap::new();
-        h_float.insert(RETRY_AFTER, HeaderValue::from_static("1.5"));
-        assert_eq!(
-            parse_retry_after(&h_float),
-            Some(Duration::from_millis(1500))
-        );
-
-        let mut h_huge = HeaderMap::new();
-        h_huge.insert(RETRY_AFTER, HeaderValue::from_static("999999"));
-        assert_eq!(parse_retry_after(&h_huge), Some(Duration::from_secs(300)));
-
-        for retryable in [429, 500, 502, 503, 504, 529] {
-            assert!(is_retryable_status(retryable));
-            let err = map_http_error(retryable, b"upstream busy", None);
-            assert!(matches!(
-                err,
-                CoreError::Provider {
-                    retryable: true,
-                    status_code: Some(s),
-                    ..
-                } if s == retryable
-            ));
-        }
-        for fatal in [400, 401, 403, 404, 422, 501, 505] {
-            assert!(!is_retryable_status(fatal));
-            let err = map_http_error(fatal, b"client rejected", None);
-            assert!(matches!(
-                err,
-                CoreError::Provider {
-                    retryable: false,
-                    status_code: Some(s),
-                    ..
-                } if s == fatal
-            ));
-        }
-    }
 
     #[test]
     fn builds_sensitive_bearer_header_and_rejects_empty_or_invalid_secret() {
@@ -368,20 +259,6 @@ mod tests {
             .expect_err("非法字符必须报错");
         assert!(matches!(err, CoreError::InvalidInput { .. }));
         assert!(!format!("{err}").contains("sk-bad"));
-    }
-
-    #[test]
-    fn computes_exponential_backoff_with_cap() {
-        let cfg = OpenAiResponsesConfig {
-            initial_backoff: Duration::from_millis(100),
-            max_backoff: Duration::from_millis(350),
-            ..OpenAiResponsesConfig::default()
-        };
-        let retry = cfg.retry_config();
-        assert_eq!(backoff_delay(&retry, 0), Duration::from_millis(100));
-        assert_eq!(backoff_delay(&retry, 1), Duration::from_millis(200));
-        assert_eq!(backoff_delay(&retry, 2), Duration::from_millis(350));
-        assert_eq!(backoff_delay(&retry, 10), Duration::from_millis(350));
     }
 
     #[test]

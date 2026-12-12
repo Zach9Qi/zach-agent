@@ -149,9 +149,4 @@ impl Drop for TempDir {
     }
 }
 
-pub fn no_proxy_client() -> reqwest::Client {
-    reqwest::Client::builder()
-        .no_proxy()
-        .build()
-        .expect("构造测试 reqwest::Client 失败")
-}
+pub use provider_common::test_support::no_proxy_client;

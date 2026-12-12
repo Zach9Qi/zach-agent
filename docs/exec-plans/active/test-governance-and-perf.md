@@ -22,7 +22,7 @@ updated: 2026-12-12
 |---|---|---|---|---|
 | Session 1 | [T-100](../../specs/T-100-security-boundary-hardening.md)：后端 P0 安全补洞与补测（`command-guard` / `workspace-sandbox` / `security-redact`） | - | high | done |
 | Session 2 | [T-101](../../specs/T-101-pty-perf-and-slow-tests.md)：`terminal-pty` Windows 性能修复与 Rust 终端慢测压降 | - | high | done |
-| Session 3 | 后端过度测试收敛（三协议下沉 `provider-common`、`stream_redact`/策略去重、词法器/`http_mock` 合并）+ `acl`/`keychain`/`storage-sqlite` 补盲（待取号） | T-100 | medium | todo |
+| Session 3 | [T-105](../../specs/T-105-backend-test-convergence-and-gaps.md)：后端过度测试收敛（三协议下沉 `provider-common`、`stream_redact`/策略去重、词法器/`http_mock` 合并）+ `acl`/`keychain`/`storage-sqlite` 补盲 | T-100 | medium | done |
 | Session 4 | 前端真实性能修复（流式 memo、`SettingsView` 懒挂、`useMemo`、render 期 `setState`）+ `ErrorBoundary`/流式 `seq`/`XtermViewport`/`opener`/焦点审批补测（待取号） | - | medium | todo |
 | Session 5 | 前端与 E2E 过度测试精简（去重全仓 ESLint 守卫、Settings/Timeline/E2E 跨层瘦身、多幕剧拆解、脆断言改写与 Vitest 提速）（待取号） | Session 4 | medium | todo |
 | Session 6 | Harness 门禁漏洞修补（`guard.py`/`policy.json`/`test_integrity.py`/`ci_scope.py`）+ Python 自测提速 + 归档 `T-093`～`T-099` | - | harness | todo |
@@ -36,3 +36,4 @@ updated: 2026-12-12
 
 - 2026-12-12：完成全仓 4 套测试耗时测量与审计，建立本执行计划及 `T-100`、`T-101` 规格；完成 Session 1（`T-100`，PR #200）。
 - 2026-12-12：完成 Session 2（`T-101`）：消除 Windows Job Object 正常退出/Drop 冗余同步 `taskkill`、补齐 MSIX/WindowsApps 脱离兜底、PTY 流通道有界化与 `pty_ops` 事件驱动去轮询，将全工作区热构建 `cargo test --workspace` 从 `39.49s` 压降至 `14.78s`（828 用例全过）。
+- 2026-12-12：完成 Session 3（`T-105`）：收敛三协议公共 HTTP/`list_models` 测试至 `provider-common`、合并 `http_mock` 夹具、抽离共享 `test-rust-lexer` 并清理 `stream_redact` 与审批策略重复矩阵，同时补齐 `acl`（`H-058`）、`keychain` 与 `storage-sqlite`（并修复并发冷启动切 WAL 触发 `SQLITE_BUSY` 竞态）高风险盲区；全工作区 `cargo test --workspace` 805 用例全过。

@@ -26,6 +26,7 @@ dependencies = [
  "futures-core",
  "serde",
  "serde_json",
+ "test-rust-lexer",
  "toml",
 ]
 
@@ -3311,6 +3312,7 @@ dependencies = [
  "agent-core",
  "bytes",
  "futures-core",
+ "provider-common",
  "reqwest",
  "security-redact",
  "serde",
@@ -4711,6 +4713,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "test-rust-lexer"
+version = "0.1.0"
+
+[[package]]
 name = "thiserror"
 version = "1.0.69"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -5991,6 +5997,7 @@ dependencies = [
  "context-manager",
  "keyring",
  "provider-anthropic",
+ "provider-common",
  "provider-openai-chat",
  "provider-openai-responses",
  "reqwest",
@@ -6002,6 +6009,7 @@ dependencies = [
  "tauri-plugin-dialog",
  "tauri-plugin-opener",
  "terminal-pty",
+ "test-rust-lexer",
  "tokio",
  "toml",
  "tool-fs",

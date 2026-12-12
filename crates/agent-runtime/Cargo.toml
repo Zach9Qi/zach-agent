@@ -33,6 +33,7 @@ url = "2.5.9"
 workspace-sandbox = { path = "../workspace-sandbox" }
 
 [dev-dependencies]
+provider-common = { path = "../provider-common", features = ["test-support"] }
 tokio = { version = "1.54.1", features = ["net", "io-util", "rt-multi-thread"] }
 
 [lints]

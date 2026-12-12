@@ -3826,3 +3826,205 @@ async fn schema_v8_roundtrips_cost_and_aggregates_session_costs() {
         Err(CoreError::Storage { message }) if message.contains("cost_micro_usd")
     ));
 }
+
+#[tokio::test]
+async fn cold_start_concurrent_open_succeeds_and_initializes_schema() {
+    let (_dir, db_path) = temp_db_path();
+    let workers = 6usize;
+    let barrier = Arc::new(std::sync::Barrier::new(workers));
+    let handles: Vec<_> = (0..workers)
+        .map(|i| {
+            let path = db_path.clone();
+            let bar = Arc::clone(&barrier);
+            std::thread::spawn(move || {
+                bar.wait();
+                SqliteStorage::open(&path)
+                    .unwrap_or_else(|e| panic!("并发冷启动第 {i} 线程 open 失败：{e}"))
+            })
+        })
+        .collect();
+
+    let stores: Vec<SqliteStorage> = handles
+        .into_iter()
+        .map(|h| h.join().expect("并发 open 线程 panic"))
+        .collect();
+    stores[0]
+        .create_session(make_session("s-cold", "并发冷启动", None, 10, 10))
+        .await
+        .expect("并发打开后建表写入应成功");
+    let listed = stores[workers - 1]
+        .list_sessions()
+        .await
+        .expect("任一并发实例应能读出新会话");
+    assert_eq!(listed.len(), 1);
+    assert_eq!(listed[0].id, "s-cold");
+}
+
+#[tokio::test]
+async fn rejects_corrupt_database_missing_v8_table_and_fs_open_errors() {
+    // 1. 截断/非 SQLite 头损坏文件必须拒绝。
+    let (_d1, trunc_path) = temp_db_path();
+    std::fs::write(&trunc_path, b"SQLite format 3\0corrupt-truncated").unwrap();
+    assert!(matches!(
+        SqliteStorage::open(&trunc_path),
+        Err(CoreError::Storage { .. })
+    ));
+
+    // 2. 传入已存在目录或父路径为普通文件时的文件系统打开失败映射。
+    let (fs_dir, _) = temp_db_path();
+    assert!(matches!(
+        SqliteStorage::open(fs_dir.path()),
+        Err(CoreError::Storage { .. })
+    ));
+    let file_parent = fs_dir.path().join("not_a_dir");
+    std::fs::write(&file_parent, b"regular-file").unwrap();
+    assert!(matches!(
+        SqliteStorage::open(file_parent.join("zach-agent.sqlite")),
+        Err(CoreError::Storage { .. })
+    ));
+
+    // 3. 损坏 WAL 伴生文件（有效 DB + 损坏 WAL 帧或截断主库页）。
+    let (_d_wal, wal_db) = temp_db_path();
+    {
+        let storage = SqliteStorage::open(&wal_db).expect("初始化 DB 失败");
+        storage
+            .create_session(make_session("s-wal", "WAL测试", None, 1, 1))
+            .await
+            .unwrap();
+    }
+    // 截断主 DB 至 100 字节头部（不足完整页面），重开时 WAL/页面校验必失败为 CoreError::Storage。
+    let mut header_only = std::fs::read(&wal_db).unwrap();
+    header_only.truncate(64);
+    std::fs::write(&wal_db, &header_only).unwrap();
+    assert!(matches!(
+        SqliteStorage::open(&wal_db),
+        Err(CoreError::Storage { .. })
+    ));
+
+    // 4. user_version = 当前版本但缺失核心表（v8 schema 被人工破坏）：建连后访问缺表操作显式报错。
+    let (_d_missing, missing_path) = temp_db_path();
+    {
+        let raw = Connection::open(&missing_path).unwrap();
+        raw.execute_batch(&format!(
+            "CREATE TABLE sessions (
+                id TEXT PRIMARY KEY NOT NULL,
+                title TEXT NOT NULL,
+                model TEXT,
+                workspace_root TEXT,
+                created_at_ms INTEGER NOT NULL,
+                updated_at_ms INTEGER NOT NULL
+            );
+            PRAGMA user_version = {CURRENT_SCHEMA_VERSION};"
+        ))
+        .unwrap();
+    }
+    let broken = SqliteStorage::open(&missing_path).expect("v8 同版本号建连");
+    assert!(matches!(
+        broken.load_traces("any").await,
+        Err(CoreError::Storage { .. })
+    ));
+}
+
+#[tokio::test]
+async fn busy_timeout_waits_short_lock_and_same_session_concurrent_writes_stay_consistent() {
+    let (_dir, db_path) = temp_db_path();
+    let storage = Arc::new(SqliteStorage::open(&db_path).expect("打开数据库失败"));
+
+    // 1. 短暂持锁 (~200ms)：busy_timeout 等待锁释放后写入应顺利成功，不直接返回 SQLITE_BUSY。
+    let (locked_tx, locked_rx) = std::sync::mpsc::channel();
+    let locker_path = db_path.clone();
+    let locker = std::thread::spawn(move || {
+        let mut raw = Connection::open(&locker_path).expect("原生连接失败");
+        let tx = raw
+            .transaction_with_behavior(rusqlite::TransactionBehavior::Exclusive)
+            .expect("开启排他锁失败");
+        tx.execute("INSERT INTO sessions (id, title, created_at_ms, updated_at_ms) VALUES ('s-lock', 'lock', 1, 1)", [])
+            .unwrap();
+        locked_tx.send(()).unwrap();
+        std::thread::sleep(std::time::Duration::from_millis(200));
+        tx.commit().unwrap();
+    });
+    locked_rx.recv().unwrap();
+    storage
+        .create_session(make_session("s-after-wait", "等待后写入", None, 2, 2))
+        .await
+        .expect("短锁释放后应在 busy_timeout 内重试成功");
+    locker.join().expect("短锁线程 panic");
+
+    // 2. 同 session_id 高并发交错 append_messages / append_traces 保持全量一致。
+    storage
+        .create_session(make_session("s-race", "并发写", None, 10, 10))
+        .await
+        .unwrap();
+    let mut tasks = Vec::new();
+    for i in 0u64..8 {
+        let st = Arc::clone(&storage);
+        tasks.push(tokio::spawn(async move {
+            st.append_messages(
+                "s-race",
+                &[StoredMessage {
+                    id: format!("m-{i}"),
+                    session_id: "s-race".into(),
+                    seq: i,
+                    message: text_message(Role::User, &format!("msg-{i}")),
+                    created_at_ms: i64::try_from(100 + i).unwrap(),
+                }],
+            )
+            .await
+            .unwrap();
+            st.append_traces(
+                "s-race",
+                &[plain_trace(
+                    &format!("t-{i}"),
+                    "s-race",
+                    u32::try_from(i).unwrap(),
+                    i64::try_from(200 + i).unwrap(),
+                )],
+            )
+            .await
+            .unwrap();
+        }));
+    }
+    for t in tasks {
+        t.await.expect("并发写入任务 panic");
+    }
+    assert_eq!(storage.load_messages("s-race").await.unwrap().len(), 8);
+    assert_eq!(storage.load_traces("s-race").await.unwrap().len(), 8);
+}
+
+#[tokio::test]
+async fn busy_timeout_expires_and_returns_storage_error_under_long_exclusive_lock() {
+    let (_dir, db_path) = temp_db_path();
+    let storage = SqliteStorage::open(&db_path).expect("打开数据库失败");
+
+    let (locked_tx, locked_rx) = std::sync::mpsc::channel();
+    let (release_tx, release_rx) = std::sync::mpsc::channel();
+    let locker_path = db_path.clone();
+    let locker = std::thread::spawn(move || {
+        let raw = Connection::open(&locker_path).expect("原生连接失败");
+        raw.execute_batch("BEGIN EXCLUSIVE;")
+            .expect("开启长排他锁失败");
+        locked_tx.send(()).unwrap();
+        let _ = release_rx.recv();
+        let _ = raw.execute_batch("ROLLBACK;");
+    });
+    locked_rx.recv().unwrap();
+
+    let t0 = std::time::Instant::now();
+    let err = storage
+        .create_session(make_session("s-timeout", "超时会话", None, 1, 1))
+        .await
+        .expect_err("超过 BUSY_TIMEOUT_MS 的独占锁应返回 CoreError::Storage");
+    let elapsed = t0.elapsed();
+    let _ = release_tx.send(());
+    locker.join().expect("长锁线程 panic");
+
+    assert!(
+        matches!(err, CoreError::Storage { .. }),
+        "超时应返回 CoreError::Storage，实际：{err:?}"
+    );
+    assert!(
+        elapsed >= std::time::Duration::from_millis(4_500),
+        "应等待接近 5000ms busy_timeout 后再失败，实际耗时：{elapsed:?}"
+    );
+}

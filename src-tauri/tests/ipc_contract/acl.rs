@@ -1,3 +1,4 @@
+use std::collections::BTreeSet;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
@@ -57,6 +58,11 @@ fn invoke_local_business_err_code(
         .to_owned()
 }
 
+fn is_acl_error_text(text: &str) -> bool {
+    let lower = text.to_ascii_lowercase();
+    lower.contains("not allowed") || text.contains("ACL") || lower.contains("permission")
+}
+
 fn assert_acl_denied(
     window: &WebviewWindow<tauri::test::MockRuntime>,
     origin: tauri::Url,
@@ -68,7 +74,7 @@ fn assert_acl_denied(
         .expect_err(&format!("{context} 调用 {cmd} 必须被 ACL 拒绝"));
     let text = err.to_string();
     assert!(
-        text.contains("not allowed") || text.contains("ACL") || text.contains("permission"),
+        is_acl_error_text(&text),
         "{context} 调用 {cmd} 拒绝信息应来自 ACL，实际：{text}"
     );
 }
@@ -100,17 +106,80 @@ fn save_acl_mock_profile(
     )
 }
 
-fn window_and_webview_bg_acl_fixtures(label: &str) -> Vec<(&'static str, Value)> {
-    vec![
-        (
+fn permission_to_acl_fixture(
+    permission: &str,
+    label: &str,
+    positive_safe_arg: bool,
+) -> (&'static str, Value) {
+    match permission {
+        "core:window:allow-start-dragging" => {
+            ("plugin:window|start_dragging", json!({ "label": label }))
+        }
+        "core:window:allow-minimize" => ("plugin:window|minimize", json!({ "label": label })),
+        "core:window:allow-toggle-maximize" => {
+            ("plugin:window|toggle_maximize", json!({ "label": label }))
+        }
+        "core:window:allow-internal-toggle-maximize" => (
+            "plugin:window|internal_toggle_maximize",
+            json!({ "label": label }),
+        ),
+        "core:window:allow-is-maximized" => {
+            ("plugin:window|is_maximized", json!({ "label": label }))
+        }
+        "core:window:allow-close" => ("plugin:window|close", json!({ "label": label })),
+        "core:window:allow-set-background-color" => (
             "plugin:window|set_background_color",
             json!({ "label": label, "value": "#161920" }),
         ),
-        (
+        "core:webview:allow-set-webview-background-color" => (
             "plugin:webview|set_webview_background_color",
             json!({ "label": label, "value": "#161920" }),
         ),
-    ]
+        // 正向仅校验 ACL 放行与入参解析边界（传非对象/非法类型阻断触发宿主机系统文件框或外部浏览器）。
+        "dialog:allow-open" => (
+            "plugin:dialog|open",
+            if positive_safe_arg {
+                json!({ "options": 123 })
+            } else {
+                json!({ "options": {} })
+            },
+        ),
+        "opener:allow-open-url" => (
+            "plugin:opener|open_url",
+            if positive_safe_arg {
+                json!({ "url": 123 })
+            } else {
+                json!({ "url": "https://example.com" })
+            },
+        ),
+        other => panic!("未映射 ACL 夹具的 capability 权限：{other}"),
+    }
+}
+
+fn all_window_and_plugin_acl_fixtures(
+    label: &str,
+    positive_safe_arg: bool,
+) -> Vec<(&'static str, Value)> {
+    let mut fixtures: Vec<(&'static str, Value)> =
+        crate::config_contract::EXPECTED_WINDOW_PERMISSIONS
+            .iter()
+            .chain(crate::config_contract::EXPECTED_PLUGIN_PERMISSIONS.iter())
+            .map(|perm| permission_to_acl_fixture(perm, label, positive_safe_arg))
+            .collect();
+    // close 会关闭 main 测试窗口，正向顺序执行时必须放到最后。
+    fixtures.sort_by_key(|(cmd, _)| u8::from(*cmd == "plugin:window|close"));
+    fixtures
+}
+
+fn assert_acl_not_denied(window: &WebviewWindow<tauri::test::MockRuntime>, cmd: &str, body: Value) {
+    if let Err(err) = tauri::test::get_ipc_response(window, make_invoke(cmd, local_origin(), body))
+    {
+        let text = err.to_string();
+        assert!(
+            !is_acl_error_text(&text),
+            "main 本地源调用 {cmd} 应通过 ACL，却收到权限拒绝：{text}"
+        );
+    }
 }
 
 fn all_acl_command_fixtures() -> Vec<(&'static str, Value)> {
@@ -527,19 +596,26 @@ fn acl_allows_chat_session_approval_rewind_and_window_commands_from_main_local_o
             "INVALID_INPUT"
         );
 
-        // main 本地源调用已授权的窗口与 WebView 插件指令应通过 ACL（状态同步与画布底色对齐）。
+        // 10 项窗口/WebView/插件权限必须与 config_contract 一一对齐；main 本地源均应通过 ACL。
+        let window_and_plugin_fixtures = all_window_and_plugin_acl_fixtures("main", true);
+        let covered_cmds: BTreeSet<&str> =
+            window_and_plugin_fixtures.iter().map(|(c, _)| *c).collect();
+        assert_eq!(
+            covered_cmds.len(),
+            crate::config_contract::EXPECTED_WINDOW_PERMISSIONS.len()
+                + crate::config_contract::EXPECTED_PLUGIN_PERMISSIONS.len()
+        );
         let is_max: bool = invoke_local_ok(
             &main_window,
             "plugin:window|is_maximized",
             json!({ "label": "main" }),
         );
         assert!(!is_max);
-        for (cmd, body) in window_and_webview_bg_acl_fixtures("main") {
-            let _: Value = invoke_local_ok(&main_window, cmd, body);
+        for (cmd, body) in window_and_plugin_fixtures {
+            assert_acl_not_denied(&main_window, cmd, body);
         }
 
         verified_cb.store(true, Ordering::SeqCst);
-        main_window.close().expect("关闭测试 main 窗口失败");
     });
     assert!(
         verified.load(Ordering::SeqCst),
@@ -600,32 +676,24 @@ fn acl_rejects_non_main_window_remote_origin_and_undeclared_event_listen() {
             json!({}),
             "main 本地源未声明 dialog|save",
         );
-        assert_acl_denied(
-            &secondary_window,
-            local_origin(),
-            "plugin:dialog|open",
-            json!({}),
-            "非 main 窗口",
-        );
-        assert_acl_denied(
-            &secondary_window,
-            local_origin(),
-            "plugin:window|is_maximized",
-            json!({ "label": "secondary" }),
-            "非 main 窗口",
-        );
-        assert_acl_denied(
-            &main_window,
-            remote_origin(),
-            "plugin:window|is_maximized",
-            json!({ "label": "main" }),
-            "远端 Origin",
-        );
-        for (cmd, body) in window_and_webview_bg_acl_fixtures("secondary") {
+        for (cmd, body) in all_window_and_plugin_acl_fixtures("secondary", false) {
             assert_acl_denied(&secondary_window, local_origin(), cmd, body, "非 main 窗口");
         }
-        for (cmd, body) in window_and_webview_bg_acl_fixtures("main") {
+        for (cmd, body) in all_window_and_plugin_acl_fixtures("main", false) {
             assert_acl_denied(&main_window, remote_origin(), cmd, body, "远端 Origin");
+        }
+        for bad_url in [
+            "file:///etc/passwd",
+            "javascript:alert(1)",
+            "mailto:ops@example.com",
+        ] {
+            assert_acl_denied(
+                &main_window,
+                local_origin(),
+                "plugin:opener|open_url",
+                json!({ "url": bad_url }),
+                &format!("opener scope 拦截 {bad_url}"),
+            );
         }
         assert_acl_denied(
             &main_window,
