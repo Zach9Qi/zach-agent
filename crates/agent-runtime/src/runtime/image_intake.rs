@@ -1,5 +1,6 @@
 //! 宿主受控本地图片安全读取入口：供原生选图框与窗口拖放共用的路径安全、魔数与限额校验。
 
+use std::ffi::OsString;
 use std::fs::{self, File};
 use std::io::Read as _;
 use std::path::{Component, Path, PathBuf};
@@ -11,8 +12,8 @@ use agent_core::{
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
 use workspace_sandbox::{
-    find_denied_path_pattern, is_symlink_or_reparse_link, strip_display_path,
-    strip_windows_verbatim_drive_prefix, validate_path_without_workspace,
+    find_denied_path_pattern, is_symlink_or_reparse_link, paths_equivalent, strip_display_path,
+    validate_path_without_workspace,
 };
 
 use crate::dto::{PickedImageFileDto, PickedImageFilesDto};
@@ -82,75 +83,208 @@ pub fn intake_image_pathbufs(
     res
 }
 
-fn has_parent_dir_segment(raw: &str) -> bool {
-    raw.split(['/', '\\']).any(|seg| seg == "..")
-        || Path::new(raw)
-            .components()
-            .any(|c| matches!(c, Component::ParentDir))
+fn strip_verbatim_drive_prefix(raw: &str) -> &str {
+    raw.strip_prefix(r"\\?\")
+        .or_else(|| raw.strip_prefix("//?/"))
+        .unwrap_or(raw)
 }
 
-fn check_ancestors_no_symlink_or_reparse(path: &Path) -> Result<(), String> {
-    let meta = fs::symlink_metadata(path).map_err(|_| "无法读取图片文件元数据".to_owned())?;
-    if is_symlink_or_reparse_link(path, &meta) || meta.file_type().is_symlink() {
-        return Err("拒绝读取符号链接或重解析点指向的图片".to_owned());
+fn has_dot_or_traversal_segment(raw: &str) -> bool {
+    raw.split(['/', '\\']).any(|seg| seg == "." || seg == "..")
+        || Path::new(raw)
+            .components()
+            .any(|c| matches!(c, Component::CurDir | Component::ParentDir))
+}
+
+fn parse_absolute_image_components(
+    path: &Path,
+) -> Result<(PathBuf, Vec<OsString>, OsString), String> {
+    let mut root_base = PathBuf::new();
+    let mut segments = Vec::new();
+    let mut seen_normal = false;
+    for comp in path.components() {
+        match comp {
+            Component::Prefix(p) if !seen_normal => root_base.push(p.as_os_str()),
+            Component::RootDir if !seen_normal => root_base.push(comp.as_os_str()),
+            Component::Normal(seg) => {
+                seen_normal = true;
+                segments.push(seg.to_os_string());
+            }
+            _ => return Err("图片路径包含非法相对或前缀分量".to_owned()),
+        }
     }
-    if !meta.file_type().is_file() {
-        return Err("目标路径不是普通文件".to_owned());
+    if root_base.as_os_str().is_empty() {
+        return Err("图片路径缺少有效根目录前缀".to_owned());
+    }
+    let Some((file_seg, parent_segs)) = segments.split_last() else {
+        return Err("图片路径缺少文件名".to_owned());
+    };
+    Ok((root_base, parent_segs.to_vec(), file_seg.clone()))
+}
+
+fn is_allowed_macos_root_alias_pair(candidate: &Path, canon: &Path) -> bool {
+    cfg!(target_os = "macos")
+        && matches!(
+            (candidate.to_str(), canon.to_str()),
+            (Some("/var"), Some("/private/var"))
+                | (Some("/tmp"), Some("/private/tmp"))
+                | (Some("/etc"), Some("/private/etc"))
+        )
+}
+
+fn is_allowed_platform_root_symlink(candidate: &Path) -> bool {
+    if !cfg!(target_os = "macos") || !matches!(candidate.to_str(), Some("/var" | "/tmp" | "/etc")) {
+        return false;
+    }
+    fs::canonicalize(candidate)
+        .is_ok_and(|canon| is_allowed_macos_root_alias_pair(candidate, &canon))
+}
+
+fn verify_child_dir_no_drift(
+    parent_canon: &Path,
+    candidate: &Path,
+    allow_root_alias: bool,
+) -> Result<PathBuf, String> {
+    let meta =
+        fs::symlink_metadata(candidate).map_err(|_| "无法校验图片父目录元数据".to_owned())?;
+    if is_symlink_or_reparse_link(candidate, &meta) || meta.file_type().is_symlink() {
+        if allow_root_alias && is_allowed_platform_root_symlink(candidate) {
+            return fs::canonicalize(candidate).map_err(|_| "无法规范化系统根目录路径".to_owned());
+        }
+        return Err("拒绝穿越符号链接或目录联接读取图片".to_owned());
+    }
+    if !meta.file_type().is_dir() {
+        return Err("图片路径祖先不是真实目录".to_owned());
+    }
+    let step_canon = fs::canonicalize(candidate).map_err(|_| "无法规范化图片父目录".to_owned())?;
+    if paths_equivalent(&step_canon, candidate) {
+        return Ok(step_canon);
     }
 
-    let mut cursor = path.parent();
-    while let Some(dir) = cursor {
-        let depth = dir.components().count();
-        // 跳过盘符根/`/` 以及 Unix 发行版常见根级别名（`/tmp`、`/var`、`/etc`）本身，拦截一切用户目录与测试目录内软链/联接。
-        if depth > 2 {
-            let dir_meta =
-                fs::symlink_metadata(dir).map_err(|_| "无法校验图片父目录元数据".to_owned())?;
-            if is_symlink_or_reparse_link(dir, &dir_meta) || dir_meta.file_type().is_symlink() {
-                return Err("拒绝穿越符号链接或目录联接读取图片".to_owned());
+    #[cfg(any(windows, target_os = "macos"))]
+    {
+        let same_parent = step_canon
+            .parent()
+            .is_some_and(|parent| paths_equivalent(parent, parent_canon));
+        if same_parent {
+            let recheck = fs::symlink_metadata(candidate)
+                .map_err(|_| "复核图片父目录元数据失败".to_owned())?;
+            if !is_symlink_or_reparse_link(candidate, &recheck)
+                && !recheck.file_type().is_symlink()
+                && recheck.file_type().is_dir()
+            {
+                return Ok(step_canon);
             }
         }
-        cursor = dir.parent();
     }
-    Ok(())
+
+    let _ = parent_canon;
+    Err("图片父目录发生链接偏移或路径漂移，已拒绝".to_owned())
+}
+
+fn resolve_verified_image_target(raw: &str) -> Result<(PathBuf, PathBuf, PathBuf), String> {
+    if raw != raw.trim() {
+        return Err("图片路径包含禁止的前导或尾随空白字符".to_owned());
+    }
+    let resolved =
+        validate_path_without_workspace(raw).map_err(|_| "图片路径未通过安全校验".to_owned())?;
+
+    let raw_stripped = strip_verbatim_drive_prefix(raw);
+    if has_dot_or_traversal_segment(raw_stripped) {
+        return Err("图片路径包含禁止的目录相对片段（`.` 或 `..`）".to_owned());
+    }
+    let (root_base, parent_segs, file_seg) =
+        parse_absolute_image_components(Path::new(raw_stripped))?;
+
+    let mut cur = fs::canonicalize(&root_base).map_err(|_| "无法规范化图片根目录".to_owned())?;
+    if !cur.is_dir() {
+        return Err("图片根目录不是有效目录".to_owned());
+    }
+    for (idx, seg) in parent_segs.iter().enumerate() {
+        let candidate = cur.join(seg);
+        cur = verify_child_dir_no_drift(&cur, &candidate, idx == 0)?;
+    }
+
+    let file_candidate = cur.join(file_seg);
+    let file_meta =
+        fs::symlink_metadata(&file_candidate).map_err(|_| "无法读取图片文件元数据".to_owned())?;
+    if is_symlink_or_reparse_link(&file_candidate, &file_meta) || file_meta.file_type().is_symlink()
+    {
+        return Err("拒绝读取符号链接或重解析点指向的图片".to_owned());
+    }
+    if !file_meta.file_type().is_file() {
+        return Err("目标路径不是普通文件".to_owned());
+    }
+    let file_canon =
+        fs::canonicalize(&file_candidate).map_err(|_| "无法规范化图片文件路径".to_owned())?;
+    if !paths_equivalent(&file_canon, &file_candidate) {
+        #[cfg(any(windows, target_os = "macos"))]
+        let allowed_8_3_or_case = file_canon
+            .parent()
+            .is_some_and(|parent| paths_equivalent(parent, &cur))
+            && !is_symlink_or_reparse_link(&file_candidate, &file_meta);
+        #[cfg(not(any(windows, target_os = "macos")))]
+        let allowed_8_3_or_case = false;
+        if !allowed_8_3_or_case {
+            return Err("图片文件发生链接偏移，已拒绝".to_owned());
+        }
+    }
+    if !paths_equivalent(&file_canon, &resolved) {
+        return Err("图片路径在校验期间发生漂移，已拒绝".to_owned());
+    }
+    Ok((resolved, file_candidate, file_canon))
 }
 
 fn read_single_safe_image(
     raw: &str,
     protected_paths: &[String],
 ) -> Result<PickedImageFileDto, String> {
-    if has_parent_dir_segment(raw) {
-        return Err("图片路径包含禁止的父目录穿越片段 `..`".to_owned());
-    }
-    let resolved =
-        validate_path_without_workspace(raw).map_err(|_| "图片路径未通过安全校验".to_owned())?;
+    let (resolved, file_candidate, file_canon) = resolve_verified_image_target(raw)?;
 
-    let raw_stripped = strip_windows_verbatim_drive_prefix(raw.trim());
-    let raw_path = Path::new(raw_stripped);
-    check_ancestors_no_symlink_or_reparse(raw_path)?;
-
-    let raw_slash = raw_stripped.replace('\\', "/");
+    let raw_slash = strip_verbatim_drive_prefix(raw).replace('\\', "/");
     let resolved_slash = strip_display_path(&resolved)
         .to_string_lossy()
         .replace('\\', "/");
+    let canon_slash = strip_display_path(&file_canon)
+        .to_string_lossy()
+        .replace('\\', "/");
     if find_denied_path_pattern(protected_paths, false, None, &resolved_slash).is_some()
+        || find_denied_path_pattern(protected_paths, false, None, &canon_slash).is_some()
         || find_denied_path_pattern(protected_paths, false, None, &raw_slash).is_some()
     {
         return Err("图片路径命中受保护路径规则".to_owned());
     }
 
-    let ext = raw_path
+    let ext = file_candidate
         .extension()
         .and_then(|s| s.to_str())
         .and_then(ImageFormat::from_extension)
         .ok_or_else(|| "不支持的图片文件扩展名（仅支持 PNG/JPEG/WebP/GIF）".to_owned())?;
 
-    let meta = fs::symlink_metadata(raw_path).map_err(|_| "读取图片文件元数据失败".to_owned())?;
+    let meta =
+        fs::symlink_metadata(&file_candidate).map_err(|_| "读取图片文件元数据失败".to_owned())?;
     if meta.len() > MAX_RAW_IMAGE_INTAKE_BYTES as u64 {
         return Err("图片大小超过 20 MiB 限制".to_owned());
     }
 
-    let file = File::open(raw_path).map_err(|_| "打开本地图片文件失败".to_owned())?;
-    let mut bytes = Vec::with_capacity(usize::try_from(meta.len()).unwrap_or(0).min(1024 * 1024));
+    let file = File::open(&file_candidate).map_err(|_| "打开本地图片文件失败".to_owned())?;
+    let opened_meta = file
+        .metadata()
+        .map_err(|_| "校验已打开图片句柄元数据失败".to_owned())?;
+    if !opened_meta.file_type().is_file() || opened_meta.len() > MAX_RAW_IMAGE_INTAKE_BYTES as u64 {
+        return Err("图片大小超过 20 MiB 限制或目标不再是普通文件".to_owned());
+    }
+    let post_canon =
+        fs::canonicalize(&file_candidate).map_err(|_| "复核图片规范路径失败".to_owned())?;
+    if !paths_equivalent(&post_canon, &file_canon) {
+        return Err("图片路径在打开期间发生偏移，已拒绝".to_owned());
+    }
+
+    let mut bytes = Vec::with_capacity(
+        usize::try_from(opened_meta.len())
+            .unwrap_or(0)
+            .min(1024 * 1024),
+    );
     file.take(MAX_RAW_IMAGE_INTAKE_BYTES as u64 + 1)
         .read_to_end(&mut bytes)
         .map_err(|_| "读取本地图片内容失败".to_owned())?;
@@ -167,7 +301,7 @@ fn read_single_safe_image(
         return Err("图片像素尺寸必须大于零".to_owned());
     }
 
-    let raw_name = raw_path
+    let raw_name = file_candidate
         .file_name()
         .and_then(|s| s.to_str())
         .unwrap_or("image");
@@ -181,4 +315,42 @@ fn read_single_safe_image(
         byte_size,
         base64_data: STANDARD.encode(&bytes),
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use std::path::Path;
+
+    use super::{
+        has_dot_or_traversal_segment, is_allowed_macos_root_alias_pair, strip_verbatim_drive_prefix,
+    };
+
+    #[test]
+    fn root_alias_and_dot_traversal_guards_reject_untrusted_entries() {
+        assert!(!is_allowed_macos_root_alias_pair(
+            Path::new("/evil_link"),
+            Path::new("/private/tmp")
+        ));
+        assert!(!is_allowed_macos_root_alias_pair(
+            Path::new("/tmp"),
+            Path::new("/Users/attacker")
+        ));
+        assert_eq!(
+            cfg!(target_os = "macos"),
+            is_allowed_macos_root_alias_pair(Path::new("/tmp"), Path::new("/private/tmp"))
+        );
+
+        assert!(has_dot_or_traversal_segment("/tmp/link/./pic.png"));
+        assert!(has_dot_or_traversal_segment(r"C:\tmp\link\.\pic.png"));
+        assert!(has_dot_or_traversal_segment("/tmp/link/../pic.png"));
+        assert!(!has_dot_or_traversal_segment("/tmp/link/pic.png"));
+        assert_eq!(
+            strip_verbatim_drive_prefix("//?/C:/tmp/pic.png"),
+            "C:/tmp/pic.png"
+        );
+        assert_eq!(
+            strip_verbatim_drive_prefix(r"\\?\C:\tmp\pic.png"),
+            r"C:\tmp\pic.png"
+        );
+    }
 }

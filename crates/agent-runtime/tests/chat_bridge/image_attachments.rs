@@ -1,19 +1,22 @@
 use std::sync::Arc;
+use std::time::Duration;
 
 use agent_core::{SecretString, Storage};
 use agent_runtime::{
-    AttachmentDataStatusDto, AuthModeDto, ChatRuntime, ChatStreamEvent, CompactSessionInput,
-    GetAttachmentDataInput, ImageAttachmentInput, InMemoryStorage, IpcErrorCode, ModelOverrideDto,
-    RewindSessionInput, RunFinishedOutcomeDto, SaveProviderProfileInput, SendMessageInput,
-    SessionIdInput, SetAttachmentRetentionDaysInput,
+    AttachmentDataStatusDto, AuthModeDto, CancelRunInput, ChatMessageRoleDto, ChatRuntime,
+    ChatStreamEvent, CompactSessionInput, GetAttachmentDataInput, ImageAttachmentInput,
+    InMemoryStorage, IpcErrorCode, ModelOverrideDto, RewindSessionInput, RunFinishedOutcomeDto,
+    SaveProviderProfileInput, SendMessageInput, SessionIdInput, SetAttachmentRetentionDaysInput,
 };
 use serde_json::Value;
+use tokio::sync::Notify;
 
 use crate::common::http_mock::{MockReply, anthropic_sse_text, capture_channel, spawn_http_server};
 use crate::common::{MemoryDriver, TestCredentialStore, no_proxy_client};
 
 use super::support::{
-    TEST_CUSTOM_PROFILE_ID, TEST_MODEL, TEST_PROFILE_NAME, anthropic_profile_input, temp_dir,
+    TEST_CUSTOM_PROFILE_ID, TEST_MODEL, TEST_PROFILE_NAME, anthropic_profile_input, gated_text_sse,
+    temp_dir,
 };
 
 const VALID_1X1_PNG_B64: &str = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==";
@@ -571,5 +574,126 @@ async fn overflow_recovery_rehydrates_image_refs_deterministically_and_bad_attac
     assert!(
         reqs[3].body.contains("[Image #1 | first.png]")
             || reqs[2].body.contains("[Image #1 | first.png]")
+    );
+}
+
+#[tokio::test]
+async fn image_turn_immediate_cancel_leaves_no_orphan_and_allows_rewind() {
+    let tmp = temp_dir("img-cancel");
+    let storage = Arc::new(InMemoryStorage::new());
+    let driver = Arc::new(MemoryDriver::default());
+    let creds = Arc::new(TestCredentialStore::with_driver("img-cancel", driver));
+    let entered = Arc::new(Notify::new());
+    let release = Arc::new(Notify::new());
+    let (base_url, _) = spawn_http_server(vec![gated_text_sse(
+        "m_img_cancel",
+        "被取消的带图回复",
+        Arc::clone(&entered),
+        Arc::clone(&release),
+    )])
+    .await;
+
+    let runtime = Arc::new(
+        ChatRuntime::with_components(tmp.config_dir(), creds, no_proxy_client())
+            .unwrap()
+            .with_storage(Arc::clone(&storage) as Arc<dyn Storage>),
+    );
+    runtime
+        .save_provider_profile(anthropic_profile_input(
+            TEST_MODEL,
+            base_url,
+            AuthModeDto::ApiKey,
+            Some(SecretString::new("sk-ant-img-cancel")),
+            false,
+        ))
+        .await
+        .unwrap();
+
+    let (ch, cap) = capture_channel(Some(Arc::clone(&runtime)));
+    let ack = runtime
+        .send_message(
+            SendMessageInput {
+                session_id: None,
+                content: "取消测试图".into(),
+                attachments: vec![sample_png_input("cancel.png")],
+                ..Default::default()
+            },
+            ch,
+        )
+        .await
+        .unwrap();
+    assert_eq!(ack.attachments.len(), 1);
+    tokio::time::timeout(Duration::from_secs(3), entered.notified())
+        .await
+        .expect("挂起 SSE 流应已进入请求");
+
+    let cancelled = runtime
+        .cancel_run(CancelRunInput {
+            session_id: ack.session_id.clone(),
+            run_id: Some(ack.run_id.clone()),
+        })
+        .unwrap();
+    assert!(cancelled.accepted);
+
+    let envs = cap.wait_finished().await;
+    assert!(
+        !cap.lock_active_at_finish
+            .load(std::sync::atomic::Ordering::SeqCst)
+    );
+    assert!(matches!(
+        envs.last().unwrap().event,
+        ChatStreamEvent::RunFinished {
+            outcome: RunFinishedOutcomeDto::Cancelled,
+            ..
+        }
+    ));
+    assert!(
+        envs.iter().any(|e| matches!(
+            e.event,
+            ChatStreamEvent::UserMessageCommitted { turn_seq: 0, .. }
+        )),
+        "pre_persisted_user_seq=Some(0) 取消前仍须发出 UserMessageCommitted"
+    );
+    release.notify_one();
+
+    let detail = runtime
+        .get_session_detail(SessionIdInput {
+            session_id: ack.session_id.clone(),
+        })
+        .await
+        .unwrap();
+    assert_eq!(detail.messages.len(), 2);
+    assert_eq!(detail.messages[0].role, ChatMessageRoleDto::User);
+    assert_eq!(detail.messages[0].attachments.len(), 1);
+    assert_eq!(detail.messages[0].attachments[0].id, ack.attachments[0].id);
+    assert_eq!(detail.messages[1].role, ChatMessageRoleDto::Assistant);
+    assert_eq!(
+        detail.messages[1].status,
+        Some(RunFinishedOutcomeDto::Cancelled)
+    );
+    assert!(detail.messages[1].attachments.is_empty());
+    assert_eq!(
+        storage
+            .list_session_attachments(&ack.session_id)
+            .await
+            .unwrap()
+            .len(),
+        1
+    );
+
+    let rewind = runtime
+        .rewind_session(RewindSessionInput {
+            session_id: ack.session_id.clone(),
+            message_id: detail.messages[0].id.clone(),
+        })
+        .await
+        .unwrap();
+    assert!(rewind.detail.messages.is_empty());
+    assert!(
+        storage
+            .list_session_attachments(&ack.session_id)
+            .await
+            .unwrap()
+            .is_empty()
     );
 }

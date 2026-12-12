@@ -83,14 +83,22 @@ fn image_intake_rejects_traversal_unc_device_symlinks_protected_and_oversized_fi
     // 2. max_count 截断计入 rejected_count
     let second_path = dir.path().join("b.png");
     fs::write(&second_path, valid_1x1_png_bytes()).expect("写入第 2 张 PNG");
-    let capped = intake_image_pathbufs(&[valid_path, second_path], &protected, 1);
+    let capped = intake_image_pathbufs(&[valid_path.clone(), second_path], &protected, 1);
     assert_eq!(capped.files.len(), 1);
     assert_eq!(capped.rejected_count, 1);
 
-    // 3. 相对路径、..、控制字符、UNC、设备命名空间、符号链接/重解析点、protected_paths、魔数、超 20 MiB 一律拒绝
+    // 3. 相对路径、..、CurDir (.)、前导尾随空白、控制字符、UNC、设备命名空间、符号链接/重解析点、protected_paths、魔数、超 20 MiB 一律拒绝
+    let valid_dot = format!("{}/./{}", dir.path().display(), "screen [1] v2.png");
+    let symlink_dot_slash = format!("{}/./linked.png", linked_sub.display());
+    let symlink_dot_backslash = format!("{}\\.\\linked.png", linked_sub.display());
+    let padded_valid = format!(" {} ", valid_path.display());
     let bad_inputs = [
         "relative/pic.png".to_owned(),
         format!("{}/../link_sub/linked.png", real_sub.display()),
+        valid_dot,
+        symlink_dot_slash,
+        symlink_dot_backslash,
+        padded_valid,
         "/tmp/bad\0null.png".to_owned(),
         "/tmp/bad\nline.png".to_owned(),
         r"\\server\share\pic.png".to_owned(),
@@ -110,6 +118,29 @@ fn image_intake_rejects_traversal_unc_device_symlinks_protected_and_oversized_fi
     // 错误文本绝不泄露 base64Data 或全盘父目录
     for err in &bad.errors {
         assert!(!err.contains("iVBOR"), "{err}");
+    }
+
+    // 4. `//?/` 逐字长路径前缀下仍受符号链接、`.` 分量与受保护路径同等约束（Windows）
+    #[cfg(windows)]
+    {
+        let verbatim_forward_ok =
+            format!("//?/{}", valid_path.to_string_lossy().replace('\\', "/"));
+        let res_ok = intake_image_paths(&[verbatim_forward_ok], &protected, 10);
+        assert_eq!(
+            res_ok.files.len(),
+            1,
+            "//?/ 合法盘符路径应一致放行：{res_ok:?}"
+        );
+
+        let verbatim_forward_link = format!(
+            "//?/{}",
+            via_symlink_dir.to_string_lossy().replace('\\', "/")
+        );
+        let res_bad = intake_image_paths(&[verbatim_forward_link], &protected, 10);
+        assert!(
+            res_bad.files.is_empty(),
+            "//?/ 经目录联接必须拒绝：{res_bad:?}"
+        );
     }
 }
 
