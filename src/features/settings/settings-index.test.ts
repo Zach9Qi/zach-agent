@@ -1,6 +1,8 @@
 // @vitest-environment node
 import { describe, expect, it } from "vitest";
 
+import type { SecurityPolicyDto } from "@/types/ipc-policy";
+
 import {
   evaluateSettingsSearch,
   PROVIDERS_UI_KEYWORDS,
@@ -125,11 +127,22 @@ describe("settings-index 搜索语料与静态设置项一致性守卫", () => {
       { query: "仅查看", check: (m) => m.securityMode },
       { query: "标准协作", check: (m) => m.securityMode },
       { query: "完全自主", check: (m) => m.securityMode },
-      { query: "禁止访问的路径", check: (m) => m.securityProtectedPaths },
+      { query: "read_only", check: (m) => m.securityMode },
+      { query: "auto_edit", check: (m) => m.securityMode },
+      { query: "full_auto", check: (m) => m.securityMode },
+      { query: "敏感文件保护", check: (m) => m.securityProtectedPaths },
       { query: "保护路径", check: (m) => m.securityProtectedPaths },
-      { query: "新增禁止访问路径", check: (m) => m.securityProtectedPaths },
+      { query: "新增敏感文件保护路径", check: (m) => m.securityProtectedPaths },
+      { query: "恢复默认", check: (m) => m.securityProtectedPaths },
+      { query: "protectedPaths", check: (m) => m.securityProtectedPaths },
       { query: "工作区持久信任", check: (m) => m.securityWorkspaceTrust },
+      { query: "工作区信任", check: (m) => m.securityWorkspaceTrust },
       { query: "命令前缀", check: (m) => m.securityWorkspaceTrust },
+      { query: "额外目录", check: (m) => m.securityWorkspaceTrust },
+      { query: "外部工具", check: (m) => m.securityWorkspaceTrust },
+      { query: "command prefix", check: (m) => m.securityWorkspaceTrust },
+      { query: "extraDirs", check: (m) => m.securityWorkspaceTrust },
+      { query: "allowedTools", check: (m) => m.securityWorkspaceTrust },
       { query: "关于", check: (m) => m.about },
       { query: "运行环境", check: (m) => m.about },
       { query: "版本信息", check: (m) => m.about },
@@ -153,6 +166,59 @@ describe("settings-index 搜索语料与静态设置项一致性守卫", () => {
     for (const removed of removedKeywords) {
       const result = evaluateSettingsSearch(removed, [], null);
       expect(result.providers, `已删除词“${removed}”不应命中 providers`).toBe(false);
+    }
+  });
+
+  it("已废止的旧安全规则与风险等级词不再命中安全分组，且动态信任项与保护路径支持检索", () => {
+    const obsoleteSecurityKeywords = [
+      "自定义规则",
+      "高风险",
+      "低风险",
+      "中风险",
+      "内置工具默认权限",
+      "高危终端命令拦截",
+      "禁止访问的路径",
+      "新增禁止访问路径",
+      "默认放行",
+    ];
+    for (const removed of obsoleteSecurityKeywords) {
+      const result = evaluateSettingsSearch(removed, [], null);
+      expect(result.securityMode, `旧词“${removed}”不应命中 securityMode`).toBe(false);
+      expect(result.securityProtectedPaths, `旧词“${removed}”不应命中 securityProtectedPaths`).toBe(
+        false,
+      );
+      expect(result.securityWorkspaceTrust, `旧词“${removed}”不应命中 securityWorkspaceTrust`).toBe(
+        false,
+      );
+    }
+
+    const policy: SecurityPolicyDto = {
+      defaultMode: "auto_edit",
+      protectedPaths: ["**/.custom-vault"],
+      defaultProtectedPaths: ["**/.env"],
+      workspaceTrust: {
+        "/repo/client-alpha": {
+          commandPrefixes: [{ shell: "gitBash", prefix: ["cargo", "check"] }],
+          extraDirs: [{ canonicalDir: "/opt/shared-assets", access: "read" }],
+          allowedTools: ["mcp_slack_post"],
+        },
+      },
+    };
+
+    const byProtectedPattern = evaluateSettingsSearch("custom-vault", [], policy);
+    expect(byProtectedPattern.securityProtectedPaths).toBe(true);
+    expect(byProtectedPattern.securityMode).toBe(false);
+
+    for (const trustQuery of [
+      "/repo/client-alpha",
+      "Git Bash",
+      "cargo check",
+      "/opt/shared-assets",
+      "mcp_slack_post",
+    ]) {
+      const m = evaluateSettingsSearch(trustQuery, [], policy);
+      expect(m.securityWorkspaceTrust, `动态工作区信任查询“${trustQuery}”应命中`).toBe(true);
+      expect(m.securityMode).toBe(false);
     }
   });
 

@@ -1,5 +1,7 @@
 import type { SegmentedOption } from "@/lib/ui/segmented-control";
-import type { ApprovalMode } from "@/types/ipc-common";
+import type { ApprovalMode, PathAccessKind } from "@/types/ipc-common";
+import type { RevokeWorkspaceTrustInput } from "@/types/ipc-policy";
+import type { TerminalShellKind } from "@/types/ipc-terminal";
 
 export const DEFAULT_APPROVAL_MODE: ApprovalMode = "auto_edit";
 
@@ -8,3 +10,38 @@ export const APPROVAL_MODE_OPTIONS: readonly SegmentedOption<ApprovalMode>[] = [
   { value: "auto_edit", label: "标准协作" },
   { value: "full_auto", label: "完全自主" },
 ];
+
+const SHELL_DISPLAY_LABELS: Readonly<Record<TerminalShellKind, string>> = {
+  pwsh: "PowerShell 7",
+  windowsPowerShell: "Windows PowerShell 5.1",
+  gitBash: "Git Bash",
+  bash: "bash",
+  zsh: "zsh",
+  sh: "/bin/sh",
+};
+
+export function formatShellDisplayLabel(shell: TerminalShellKind): string {
+  return SHELL_DISPLAY_LABELS[shell];
+}
+
+const PATH_ACCESS_LABELS: Readonly<Record<PathAccessKind, string>> = {
+  read: "只读",
+  write: "读写",
+};
+
+export function formatPathAccessLabel(access: PathAccessKind): string {
+  return PATH_ACCESS_LABELS[access];
+}
+
+export function formatRevokeTargetKey(input: RevokeWorkspaceTrustInput): string {
+  switch (input.target.kind) {
+    case "all":
+      return `${input.workspaceKey}:all`;
+    case "command_prefix":
+      return `${input.workspaceKey}:cmd:${input.target.shell}:${input.target.prefix.join(" ")}`;
+    case "extra_dir":
+      return `${input.workspaceKey}:dir:${input.target.canonicalDir}`;
+    case "tool":
+      return `${input.workspaceKey}:tool:${input.target.toolName}`;
+  }
+}
