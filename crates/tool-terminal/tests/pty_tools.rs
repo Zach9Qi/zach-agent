@@ -24,17 +24,25 @@ use tool_terminal::{
 };
 
 fn host_shell() -> ResolvedShell {
-    #[cfg(unix)]
-    for pref in [ShellPreference::Bash, ShellPreference::Zsh] {
-        if let Some(shell) = resolve_host_shell(pref).resolved
-            && shell.kind.supports_osc633_integration()
-        {
-            return shell;
-        }
+    #[cfg(windows)]
+    {
+        resolve_host_shell(ShellPreference::WindowsPowerShell)
+            .resolved
+            .expect("Windows 宿主机应存在 Windows PowerShell 5.1")
     }
-    resolve_host_shell(ShellPreference::Auto)
-        .resolved
-        .expect("宿主机应至少探测到一个可用 shell")
+    #[cfg(not(windows))]
+    {
+        for pref in [ShellPreference::Bash, ShellPreference::Zsh] {
+            if let Some(shell) = resolve_host_shell(pref).resolved
+                && shell.kind.supports_osc633_integration()
+            {
+                return shell;
+            }
+        }
+        resolve_host_shell(ShellPreference::Auto)
+            .resolved
+            .expect("宿主机应至少探测到一个可用 shell")
+    }
 }
 
 fn echo_ansi_and_secret_cmd(shell: &ResolvedShell, secret: &str) -> String {
@@ -229,9 +237,17 @@ async fn terminals_tool_lists_and_reads_all_global_user_terminals_across_session
     assert!(!empty_list.is_error);
     assert_eq!(output_text(&empty_list), "[no open terminals]");
 
-    // 人类打开 2 个全局终端
-    let user_tid_1 = spawn_user_pty(&pty, temp.path());
-    let user_tid_2 = spawn_user_pty(&pty, temp.path());
+    // 人类并发打开 2 个全局终端
+    let pty1 = Arc::clone(&pty);
+    let pty2 = Arc::clone(&pty);
+    let path1 = temp.path().to_path_buf();
+    let path2 = temp.path().to_path_buf();
+    let (res1, res2) = tokio::join!(
+        tokio::task::spawn_blocking(move || spawn_user_pty(&pty1, &path1)),
+        tokio::task::spawn_blocking(move || spawn_user_pty(&pty2, &path2)),
+    );
+    let user_tid_1 = res1.expect("并发创建终端 1 失败");
+    let user_tid_2 = res2.expect("并发创建终端 2 失败");
 
     // 在终端 1 中输入含凭据的回显命令
     let secret = "ghp_0123456789abcdefghijklmnopqrstuvwxyzABCD";
@@ -251,7 +267,7 @@ async fn terminals_tool_lists_and_reads_all_global_user_terminals_across_session
             break;
         }
         assert!(Instant::now() < deadline, "等待用户终端输出超时: {snap:?}");
-        tokio::time::sleep(Duration::from_millis(50)).await;
+        tokio::time::sleep(Duration::from_millis(25)).await;
     }
 
     // 任意不同对话会话（sess_alpha / sess_beta）均可全局列出并按需读取所有用户终端

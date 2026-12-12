@@ -26,7 +26,7 @@ const POST_KILL_DRAIN_GRACE: Duration = Duration::from_millis(250);
 pub async fn run_ephemeral_command(
     opts: EphemeralCommandOptions,
     cancel: CancelToken,
-    delta_tx: Option<mpsc::UnboundedSender<String>>,
+    delta_tx: Option<mpsc::Sender<String>>,
 ) -> Result<EphemeralCommandOutcome, PtyError> {
     validate_ephemeral_options(&opts)?;
     if cancel.is_cancelled() {

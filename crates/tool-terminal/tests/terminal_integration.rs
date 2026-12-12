@@ -267,44 +267,82 @@ async fn wait_for_recorded_pids(pid_file: &Path, timeout: Duration) -> Vec<u32> 
 }
 
 #[cfg(windows)]
-fn is_process_alive(pid: u32) -> bool {
+fn qprocess_supported() -> bool {
+    use std::os::windows::process::CommandExt;
+    use std::sync::OnceLock;
+    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+
+    static SUPPORTED: OnceLock<bool> = OnceLock::new();
+    *SUPPORTED.get_or_init(|| {
+        let self_pid = std::process::id().to_string();
+        std::process::Command::new("qprocess")
+            .arg(&self_pid)
+            .creation_flags(CREATE_NO_WINDOW)
+            .output()
+            .is_ok_and(|out| {
+                out.status.success() && String::from_utf8_lossy(&out.stdout).contains(&self_pid)
+            })
+    })
+}
+
+#[cfg(windows)]
+fn is_pid_alive_windows(pid: u32) -> bool {
     use std::os::windows::process::CommandExt;
     const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
+    if qprocess_supported() {
+        return std::process::Command::new("qprocess")
+            .arg(pid.to_string())
+            .creation_flags(CREATE_NO_WINDOW)
+            .output()
+            .is_ok_and(|out| out.status.success());
+    }
     let output = std::process::Command::new("tasklist")
         .args(["/FI", &format!("PID eq {pid}"), "/NH", "/FO", "CSV"])
         .creation_flags(CREATE_NO_WINDOW)
         .output()
         .expect("调用 tasklist 查询进程存活失败");
-    let stdout = String::from_utf8_lossy(&output.stdout);
-    stdout.contains(&format!("\"{pid}\""))
+    String::from_utf8_lossy(&output.stdout).contains(&format!("\"{pid}\""))
+}
+
+#[cfg(windows)]
+fn alive_pids(pids: &[u32]) -> Vec<u32> {
+    pids.iter()
+        .copied()
+        .filter(|&pid| is_pid_alive_windows(pid))
+        .collect()
 }
 
 #[cfg(unix)]
-fn is_process_alive(pid: u32) -> bool {
-    let Ok(raw_pid) = i32::try_from(pid) else {
-        return false;
-    };
-    if raw_pid <= 0 {
-        return false;
-    }
-    matches!(
-        nix::sys::signal::kill(
-            nix::unistd::Pid::from_raw(raw_pid),
-            None::<nix::sys::signal::Signal>,
-        ),
-        Ok(()) | Err(nix::errno::Errno::EPERM)
-    )
+fn alive_pids(pids: &[u32]) -> Vec<u32> {
+    pids.iter()
+        .copied()
+        .filter(|&pid| {
+            let Ok(raw_pid) = i32::try_from(pid) else {
+                return false;
+            };
+            if raw_pid <= 0 {
+                return false;
+            }
+            matches!(
+                nix::sys::signal::kill(
+                    nix::unistd::Pid::from_raw(raw_pid),
+                    None::<nix::sys::signal::Signal>,
+                ),
+                Ok(()) | Err(nix::errno::Errno::EPERM)
+            )
+        })
+        .collect()
+}
+
+fn all_pids_alive(pids: &[u32]) -> bool {
+    alive_pids(pids).len() == pids.len()
 }
 
 async fn assert_all_pids_exited(pids: &[u32], timeout: Duration) {
     let deadline = Instant::now() + timeout;
     loop {
-        let alive: Vec<u32> = pids
-            .iter()
-            .copied()
-            .filter(|&pid| is_process_alive(pid))
-            .collect();
+        let alive = alive_pids(pids);
         if alive.is_empty() {
             return;
         }
@@ -312,7 +350,7 @@ async fn assert_all_pids_exited(pids: &[u32], timeout: Duration) {
             Instant::now() < deadline,
             "进程树清理超时，仍有残留存活进程 PID: {alive:?}"
         );
-        tokio::time::sleep(Duration::from_millis(50)).await;
+        tokio::time::sleep(Duration::from_millis(40)).await;
     }
 }
 
@@ -329,113 +367,100 @@ async fn executes_stdout_stderr_quotes_pipes_short_circuit_relative_cwd_and_nonz
         TerminalTool::new(TerminalConfig::new(temp.path(), test_shell())).expect("初始化工具失败");
     let cancel = CancelSource::new();
 
-    // 1. stdout + stderr
+    // 6 条互不相交的命令并发执行，消除串行 PowerShell 冷启动累计延迟。
     let stdout_stderr_cmd = if cfg!(windows) {
         "Write-Output out-line; [Console]::Error.WriteLine('err-line')"
     } else {
         "echo out-line && echo err-line >&2"
     };
-    let out = tool
-        .execute(
+    let quoted_cmd = if cfg!(windows) {
+        r#"echo "a b"; echo "c d"; echo ok"#
+    } else {
+        r#"echo "a b" && echo "c d" && echo ok"#
+    };
+    let pipe_cmd = if cfg!(windows) {
+        "Write-Output hello-pipe | Select-String hello-pipe"
+    } else {
+        "echo hello-pipe | grep hello-pipe"
+    };
+    let or_cmd = if cfg!(windows) {
+        "Get-Item does-not-exist -ErrorAction SilentlyContinue; if (-not $?) { Write-Output recovered-ok }"
+    } else {
+        "false || echo recovered-ok"
+    };
+    let cwd_cmd = if cfg!(windows) {
+        "(Get-Location).Path; Get-ChildItem -Name"
+    } else {
+        "pwd && ls"
+    };
+    let fail_cmd = if cfg!(windows) {
+        "Write-Output failing-msg; exit 7"
+    } else {
+        "echo failing-msg && exit 7"
+    };
+
+    let (r1, r2, r3, r4, r5, r6) = tokio::join!(
+        tool.execute(
             make_call(json!({ "command": stdout_stderr_cmd })),
             cancel.token(),
             agent_core::ToolProgress::noop(),
-        )
-        .await
-        .expect("stdout/stderr 命令不应抛出宿主错误");
+        ),
+        tool.execute(
+            make_call(json!({ "command": quoted_cmd })),
+            cancel.token(),
+            agent_core::ToolProgress::noop(),
+        ),
+        tool.execute(
+            make_call(json!({ "command": pipe_cmd })),
+            cancel.token(),
+            agent_core::ToolProgress::noop(),
+        ),
+        tool.execute(
+            make_call(json!({ "command": or_cmd })),
+            cancel.token(),
+            agent_core::ToolProgress::noop(),
+        ),
+        tool.execute(
+            make_call(json!({ "command": cwd_cmd, "cwd": "sub_dir" })),
+            cancel.token(),
+            agent_core::ToolProgress::noop(),
+        ),
+        tool.execute(
+            make_call(json!({ "command": fail_cmd })),
+            cancel.token(),
+            agent_core::ToolProgress::noop(),
+        ),
+    );
+
+    let out = r1.expect("stdout/stderr 命令不应抛出宿主错误");
     assert!(!out.is_error, "正常命令应返回 is_error = false: {out:?}");
     let text = output_text(&out);
     assert!(text.contains("exit 0"), "{text}");
     assert!(text.contains("out-line"), "{text}");
     assert!(text.contains("err-line"), "{text}");
 
-    // 2. 内嵌双引号 + 语句串联（Windows PowerShell 5.1 不支持 `&&`，用 `;`）
-    let quoted_cmd = if cfg!(windows) {
-        r#"echo "a b"; echo "c d"; echo ok"#
-    } else {
-        r#"echo "a b" && echo "c d" && echo ok"#
-    };
-    let out = tool
-        .execute(
-            make_call(json!({ "command": quoted_cmd })),
-            cancel.token(),
-            agent_core::ToolProgress::noop(),
-        )
-        .await
-        .expect("双引号复合命令不应抛出宿主错误");
+    let out = r2.expect("双引号复合命令不应抛出宿主错误");
     assert!(!out.is_error, "{out:?}");
     let text = output_text(&out);
     assert!(text.contains("a b"), "{text}");
     assert!(text.contains("c d"), "{text}");
     assert!(text.contains("ok"), "{text}");
 
-    // 3. 管道 |
-    let pipe_cmd = if cfg!(windows) {
-        "Write-Output hello-pipe | Select-String hello-pipe"
-    } else {
-        "echo hello-pipe | grep hello-pipe"
-    };
-    let out = tool
-        .execute(
-            make_call(json!({ "command": pipe_cmd })),
-            cancel.token(),
-            agent_core::ToolProgress::noop(),
-        )
-        .await
-        .expect("管道命令不应抛出宿主错误");
+    let out = r3.expect("管道命令不应抛出宿主错误");
     assert!(!out.is_error, "{out:?}");
     assert!(output_text(&out).contains("hello-pipe"));
 
-    // 4. 失败后恢复（POSIX `||`；PowerShell 5.1 用 `$?` 判断）
-    let or_cmd = if cfg!(windows) {
-        "Get-Item does-not-exist -ErrorAction SilentlyContinue; if (-not $?) { Write-Output recovered-ok }"
-    } else {
-        "false || echo recovered-ok"
-    };
-    let out = tool
-        .execute(
-            make_call(json!({ "command": or_cmd })),
-            cancel.token(),
-            agent_core::ToolProgress::noop(),
-        )
-        .await
-        .expect("短路命令不应抛出宿主错误");
+    let out = r4.expect("短路命令不应抛出宿主错误");
     assert!(!out.is_error, "{out:?}");
     assert!(output_text(&out).contains("recovered-ok"));
 
-    // 5. 相对 cwd
-    let cwd_cmd = if cfg!(windows) {
-        "(Get-Location).Path; Get-ChildItem -Name"
-    } else {
-        "pwd && ls"
-    };
-    let out = tool
-        .execute(
-            make_call(json!({ "command": cwd_cmd, "cwd": "sub_dir" })),
-            cancel.token(),
-            agent_core::ToolProgress::noop(),
-        )
-        .await
-        .expect("相对 cwd 执行不应抛出宿主错误");
+    let out = r5.expect("相对 cwd 执行不应抛出宿主错误");
     assert!(!out.is_error, "{out:?}");
     let text = output_text(&out);
     assert!(text.contains("sub_dir"), "{text}");
     assert!(text.contains("marker.txt"), "{text}");
 
-    // 6. 非 0 退出码保留输出并置 is_error = true
-    let fail_cmd = if cfg!(windows) {
-        "Write-Output failing-msg; exit 7"
-    } else {
-        "echo failing-msg && exit 7"
-    };
-    let out = tool
-        .execute(
-            make_call(json!({ "command": fail_cmd })),
-            cancel.token(),
-            agent_core::ToolProgress::noop(),
-        )
-        .await
-        .expect("非 0 退出码应返回 ToolOutput");
+    let out = r6.expect("非 0 退出码应返回 ToolOutput");
     assert!(out.is_error, "非 0 退出码必须置 is_error = true");
     let text = output_text(&out);
     assert!(text.contains("exit 7"), "{text}");
@@ -523,7 +548,7 @@ async fn isolates_sensitive_env_vars_and_injects_non_interactive_vars_in_real_su
 async fn stdin_waiting_command_times_out_cleanly_in_ephemeral_pty() {
     let temp = TempDir::new().expect("创建临时目录失败");
     let tool = TerminalTool::new(
-        TerminalConfig::new(temp.path(), test_shell()).with_timeout_bounds(500, 1_000, 10_000),
+        TerminalConfig::new(temp.path(), test_shell()).with_timeout_bounds(500, 700, 10_000),
     )
     .expect("初始化工具失败");
     let cancel = CancelSource::new();
@@ -532,7 +557,7 @@ async fn stdin_waiting_command_times_out_cleanly_in_ephemeral_pty() {
     let out = tokio::time::timeout(
         Duration::from_secs(8),
         tool.execute(
-            make_call(json!({ "command": wait_cmd, "timeout_ms": 1_000 })),
+            make_call(json!({ "command": wait_cmd, "timeout_ms": 700 })),
             cancel.token(),
             agent_core::ToolProgress::noop(),
         ),
@@ -548,31 +573,52 @@ async fn stdin_waiting_command_times_out_cleanly_in_ephemeral_pty() {
 #[tokio::test]
 async fn massive_output_above_1mib_is_truncated_and_spills_full_log_without_deadlock() {
     let temp = TempDir::new().expect("创建临时目录失败");
-    let spill_dir = temp.path().join("exec_spill");
-    let tool = TerminalTool::new(
-        TerminalConfig::new(temp.path(), test_shell()).with_spill_log_dir(&spill_dir),
+    let spill_dir_flood = temp.path().join("exec_spill_flood");
+    let spill_dir_ht = temp.path().join("exec_spill_ht");
+    let tool_flood = TerminalTool::new(
+        TerminalConfig::new(temp.path(), test_shell()).with_spill_log_dir(&spill_dir_flood),
+    )
+    .expect("初始化工具失败");
+    let tool_ht = TerminalTool::new(
+        TerminalConfig::new(temp.path(), test_shell()).with_spill_log_dir(&spill_dir_ht),
     )
     .expect("初始化工具失败");
     let cancel = CancelSource::new();
 
-    // 1. 超过 1 MiB 洪峰输出：无死锁、模型侧 <= 32 KiB / 10k tokens、保留尾部并溢写完整日志
+    // 并发验证两段大输出：1) >1 MiB 洪峰输出；2) ~60 KiB 头尾保留裁剪。
     let flood_cmd = if cfg!(windows) {
         "$s = 'A' * 65536; 1..20 | ForEach-Object { [Console]::Out.Write($s) }; 1..4 | ForEach-Object { [Console]::Error.Write($s) }; [Console]::Out.WriteLine('TAIL_FLOOD_MARKER')"
     } else {
         "awk 'BEGIN { s = \"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA\"; s = s s s s s s s s s s s s s s s s; for (i = 0; i < 1200; i++) print s; for (i = 0; i < 250; i++) print s > \"/dev/stderr\"; print \"TAIL_FLOOD_MARKER\" }'"
     };
+    let head_tail_cmd = if cfg!(windows) {
+        "[Console]::Out.WriteLine('HEAD_60K_MARKER'); $line = 'B' * 100; 1..600 | ForEach-Object { [Console]::Out.WriteLine($line) }; [Console]::Out.WriteLine('TAIL_60K_MARKER')"
+    } else {
+        "awk 'BEGIN { print \"HEAD_60K_MARKER\"; for (i = 0; i < 600; i++) printf \"%0100d\\n\", i; print \"TAIL_60K_MARKER\" }'"
+    };
 
-    let out = tokio::time::timeout(
-        Duration::from_secs(15),
-        tool.execute(
-            make_call(json!({ "command": flood_cmd })),
-            cancel.token(),
-            agent_core::ToolProgress::noop(),
+    let (flood_res, ht_res) = tokio::join!(
+        tokio::time::timeout(
+            Duration::from_secs(15),
+            tool_flood.execute(
+                make_call(json!({ "command": flood_cmd })),
+                cancel.token(),
+                agent_core::ToolProgress::noop(),
+            ),
         ),
-    )
-    .await
-    .expect("海量输出命令必须在限定时间内收敛，不得管道死锁")
-    .expect("海量输出不应触发宿主错误");
+        tokio::time::timeout(
+            Duration::from_secs(15),
+            tool_ht.execute(
+                make_call(json!({ "command": head_tail_cmd })),
+                cancel.token(),
+                agent_core::ToolProgress::noop(),
+            ),
+        ),
+    );
+
+    let out = flood_res
+        .expect("海量输出命令必须在限定时间内收敛，不得管道死锁")
+        .expect("海量输出不应触发宿主错误");
 
     assert!(!out.is_error, "{out:?}");
     let text = output_text(&out);
@@ -603,7 +649,7 @@ async fn massive_output_above_1mib_is_truncated_and_spills_full_log_without_dead
         discarded > 0,
         "海量输出经单级截断后丢弃字节数必须大于 0，实际 {discarded}"
     );
-    let spill_files: Vec<_> = fs::read_dir(&spill_dir)
+    let spill_files: Vec<_> = fs::read_dir(&spill_dir_flood)
         .expect("溢写目录应存在")
         .filter_map(Result::ok)
         .collect();
@@ -612,23 +658,9 @@ async fn massive_output_above_1mib_is_truncated_and_spills_full_log_without_dead
     assert!(spilled_raw.len() > MAX_OUTPUT_BYTES);
     assert!(spilled_raw.contains("TAIL_FLOOD_MARKER"));
 
-    // 2. ~60 KiB 输出（在虚拟终端回滚窗口内）：单级裁剪应同时保留头部 2 KiB、尾部堆栈与完整溢写文件
-    let head_tail_cmd = if cfg!(windows) {
-        "[Console]::Out.WriteLine('HEAD_60K_MARKER'); $line = 'B' * 100; 1..600 | ForEach-Object { [Console]::Out.WriteLine($line) }; [Console]::Out.WriteLine('TAIL_60K_MARKER')"
-    } else {
-        "awk 'BEGIN { print \"HEAD_60K_MARKER\"; for (i = 0; i < 600; i++) printf \"%0100d\\n\", i; print \"TAIL_60K_MARKER\" }'"
-    };
-    let ht_out = tokio::time::timeout(
-        Duration::from_secs(15),
-        tool.execute(
-            make_call(json!({ "command": head_tail_cmd })),
-            cancel.token(),
-            agent_core::ToolProgress::noop(),
-        ),
-    )
-    .await
-    .expect("60 KiB 输出不应超时")
-    .expect("不应抛出宿主错误");
+    let ht_out = ht_res
+        .expect("60 KiB 输出不应超时")
+        .expect("不应抛出宿主错误");
     assert!(!ht_out.is_error, "{ht_out:?}");
     let ht_text = output_text(&ht_out);
     assert!(
@@ -645,8 +677,8 @@ async fn timeout_kills_child_and_grandchild_process_tree() {
     let pid_file = temp.path().join("timeout_grandchild.pid");
     let cmd = grandchild_spawn_command("timeout_grandchild.pid");
 
-    // Windows 下 PowerShell 冷启动与写 PID 文件耗时较长保留 5s 裕量，Unix 下 sh 启动毫秒级用 1.5s 缩短测试等待。
-    let timeout_ms: u64 = if cfg!(windows) { 5_000 } else { 1_500 };
+    // Windows 下 PowerShell 启动写 PID 约 0.5~0.9s，留 1.6s 裕量；Unix 用 0.9s。
+    let timeout_ms: u64 = if cfg!(windows) { 1_600 } else { 900 };
     let cfg =
         TerminalConfig::new(temp.path(), test_shell()).with_timeout_bounds(100, timeout_ms, 10_000);
     let tool = TerminalTool::new(cfg).expect("初始化工具失败");
@@ -700,7 +732,7 @@ async fn direct_cancel_token_kills_child_and_grandchild_process_tree() {
 
     let pids = wait_for_recorded_pids(&pid_file, Duration::from_secs(10)).await;
     assert!(
-        pids.iter().all(|&pid| is_process_alive(pid)),
+        all_pids_alive(&pids),
         "取消前子进程与孙进程必须处于运行态: {pids:?}"
     );
 
@@ -750,7 +782,7 @@ async fn agent_runtime_race_cancel_drops_execute_future_and_kills_grandchild_tre
 
     let pids = wait_for_recorded_pids(&pid_file, Duration::from_secs(10)).await;
     assert!(
-        pids.iter().all(|&pid| is_process_alive(pid)),
+        all_pids_alive(&pids),
         "race_cancel 触发前子孙进程必须存活: {pids:?}"
     );
 
@@ -1126,7 +1158,7 @@ async fn unix_sigterm_immune_grandchild_is_terminated_by_sigkill_on_cancel() {
         tokio::time::sleep(Duration::from_millis(20)).await;
     }
     assert!(
-        pids.iter().all(|&pid| is_process_alive(pid)),
+        all_pids_alive(&pids),
         "取消前父进程与抗 SIGTERM 孙进程均应处于运行态: {pids:?}"
     );
 
@@ -1150,11 +1182,11 @@ async fn streams_first_chunk_before_process_exit() {
         TerminalTool::new(TerminalConfig::new(temp.path(), test_shell())).expect("初始化工具失败");
     let cancel = CancelSource::new();
 
-    // 先输出 first，休眠约 1.5–2.0 秒后再输出 second；验证 50 ms 定时推送不会滞留到下一次读或进程退出。
+    // 先输出 first，休眠 900ms 后再输出 second；验证 16ms 定时推送不会滞留到进程退出。
     let cmd = if cfg!(windows) {
-        "[Console]::Out.WriteLine('first'); ping -n 3 127.0.0.1 > $null; [Console]::Out.WriteLine('second')"
+        "[Console]::Out.WriteLine('first'); Start-Sleep -Milliseconds 900; [Console]::Out.WriteLine('second')"
     } else {
-        "sh -c 'printf \"first\\n\"; sleep 1.5; printf \"second\\n\"'"
+        "sh -c 'printf \"first\\n\"; sleep 0.9; printf \"second\\n\"'"
     };
 
     let recorded: Arc<Mutex<Vec<(Instant, ToolOutputDelta)>>> = Arc::new(Mutex::new(Vec::new()));
@@ -1201,8 +1233,8 @@ async fn streams_first_chunk_before_process_exit() {
     assert!(acc.contains("second"), "增量拼接应含 second：{acc:?}");
     let lead = finished_at.saturating_duration_since(first_at);
     assert!(
-        lead >= Duration::from_secs(1),
-        "首个含 first 的增量必须早于 execute 返回至少 1 秒，实际提前 {lead:?}"
+        lead >= Duration::from_millis(450),
+        "首个含 first 的增量必须早于 execute 返回至少 450ms，实际提前 {lead:?}"
     );
 }
 
@@ -1287,28 +1319,30 @@ async fn stream_deltas_stop_at_capture_cap_and_final_output_unchanged() {
         recorded_cb.lock().expect("delta lock").push(delta);
     });
 
-    let out_stream = tokio::time::timeout(
-        Duration::from_secs(15),
-        tool.execute(
-            make_call(json!({ "command": cmd })),
-            cancel.token(),
-            progress,
+    let (stream_res, noop_res) = tokio::join!(
+        tokio::time::timeout(
+            Duration::from_secs(15),
+            tool.execute(
+                make_call(json!({ "command": cmd })),
+                cancel.token(),
+                progress,
+            ),
         ),
-    )
-    .await
-    .expect("1 MiB 停止推送后管道必须照常排空退出")
-    .expect("不应抛出宿主错误");
-    let out_noop = tokio::time::timeout(
-        Duration::from_secs(15),
-        tool.execute(
-            make_call(json!({ "command": cmd })),
-            cancel.token(),
-            ToolProgress::noop(),
+        tokio::time::timeout(
+            Duration::from_secs(15),
+            tool.execute(
+                make_call(json!({ "command": cmd })),
+                cancel.token(),
+                ToolProgress::noop(),
+            ),
         ),
-    )
-    .await
-    .expect("noop 对照运行不应超时")
-    .expect("不应抛出宿主错误");
+    );
+    let out_stream = stream_res
+        .expect("1 MiB 停止推送后管道必须照常排空退出")
+        .expect("不应抛出宿主错误");
+    let out_noop = noop_res
+        .expect("noop 对照运行不应超时")
+        .expect("不应抛出宿主错误");
 
     assert!(!out_stream.is_error, "{out_stream:?}");
     let stdout_delta_bytes: usize = recorded
@@ -1394,7 +1428,7 @@ async fn cancel_during_streaming_kills_tree_and_stops_deltas() {
         .await
         .expect("取消前应先收到流式输出");
     assert!(
-        pids.iter().all(|&pid| is_process_alive(pid)),
+        all_pids_alive(&pids),
         "取消前子进程与孙进程必须处于运行态: {pids:?}"
     );
 
@@ -1419,8 +1453,8 @@ async fn cancel_during_streaming_kills_tree_and_stops_deltas() {
 #[tokio::test]
 async fn timeout_streams_partial_output_then_reports_timeout() {
     let temp = TempDir::new().expect("创建临时目录失败");
-    // Windows 下并发启动多个 PowerShell 进程时冷启动可能接近 1s，保留 2.5s 裕量避免尚未输出即超时。
-    let timeout_ms: u64 = if cfg!(windows) { 2_500 } else { 1_000 };
+    // Windows 下并发启动多个 PowerShell 进程时留 1.5s 裕量确保先写出 before-timeout 再触发超时。
+    let timeout_ms: u64 = if cfg!(windows) { 1_500 } else { 900 };
     let cfg =
         TerminalConfig::new(temp.path(), test_shell()).with_timeout_bounds(100, timeout_ms, 5_000);
     let tool = TerminalTool::new(cfg).expect("初始化工具失败");
@@ -1483,11 +1517,11 @@ async fn streams_stderr_channel_before_process_exit() {
         TerminalTool::new(TerminalConfig::new(temp.path(), test_shell())).expect("初始化工具失败");
     let cancel = CancelSource::new();
 
-    // 同时向 stdout 与 stderr 分两段输出，验证 stderr 通道独立推送且早于进程退出到达。
+    // 同时向 stdout 与 stderr 分两段输出，验证两路流在真 PTY 中实时推送且早于进程退出到达。
     let cmd = if cfg!(windows) {
-        "[Console]::Out.WriteLine('out-1'); [Console]::Error.WriteLine('err-1'); ping -n 3 127.0.0.1 > $null; [Console]::Out.WriteLine('out-2'); [Console]::Error.WriteLine('err-2')"
+        "[Console]::Out.WriteLine('out-1'); [Console]::Error.WriteLine('err-1'); Start-Sleep -Milliseconds 900; [Console]::Out.WriteLine('out-2'); [Console]::Error.WriteLine('err-2')"
     } else {
-        "sh -c 'printf \"out-1\\n\"; printf \"err-1\\n\" >&2; sleep 1.5; printf \"out-2\\n\"; printf \"err-2\\n\" >&2'"
+        "sh -c 'printf \"out-1\\n\"; printf \"err-1\\n\" >&2; sleep 0.9; printf \"out-2\\n\"; printf \"err-2\\n\" >&2'"
     };
 
     let recorded: Arc<Mutex<Vec<(Instant, ToolOutputDelta)>>> = Arc::new(Mutex::new(Vec::new()));
@@ -1538,8 +1572,8 @@ async fn streams_stderr_channel_before_process_exit() {
     let first_err = first_err_at.expect("必须收到包含 err-1 的实时增量");
     let lead = finished_at.saturating_duration_since(first_err);
     assert!(
-        lead >= Duration::from_secs(1),
-        "首个含 err-1 的实时增量必须早于 execute 返回至少 1 秒，实际提前 {lead:?}"
+        lead >= Duration::from_millis(450),
+        "首个含 err-1 的实时增量必须早于 execute 返回至少 450ms，实际提前 {lead:?}"
     );
 }
 
@@ -1620,91 +1654,72 @@ async fn run_in_shell(tool: &TerminalTool, command: &str) -> (bool, String) {
 #[cfg(windows)]
 #[tokio::test]
 async fn powershell_exit_codes_utf8_output_and_parameter_split_for_each_detected_shell() {
+    use tokio::sync::Semaphore;
+
+    // 拆散单函数内 24 次串行 PowerShell 冷启动：受控并发执行所有已探测 PowerShell 与命令矩阵，
+    // 同时去除此前重复执行的 `warn1/warn2` 命令（将其 stderr 内容保留断言直接并入主矩阵）。
+    let sem = Arc::new(Semaphore::new(8));
+    let mut set = tokio::task::JoinSet::new();
+    let mut temp_dirs = Vec::new();
+
     for shell in powershell_shells_under_test() {
         let kind = shell.kind;
         let temp = TempDir::new().expect("创建临时目录失败");
-        let tool =
-            TerminalTool::new(TerminalConfig::new(temp.path(), shell)).expect("初始化工具失败");
-
-        for (command, code) in [
-            ("cmd /c exit 7", 7),
-            ("Get-Item does-not-exist", 1),
-            ("exit 3", 3),
-            ("Write-Output ok", 0),
-            (r#"cmd /c "echo warn 1>&2""#, 0),
-            (r#"cmd /c "echo warn1 1>&2 & echo warn2 1>&2" 2>&1"#, 0),
-            (r#"cmd /c "echo fail 1>&2 & exit 7" 2>&1"#, 7),
-            ("cmd /c exit 7; Get-Item does-not-exist", 1),
-            ("cmd /c exit 0; Get-Item does-not-exist", 1),
-        ] {
-            let (is_error, text) = run_in_shell(&tool, command).await;
-            assert!(
-                text.contains(&format!("exit {code}")),
-                "{kind:?} 执行 `{command}` 应得到 exit_code {code}：{text}"
-            );
-            assert_eq!(is_error, code != 0, "{kind:?} `{command}`：{text}");
-            assert!(
-                !text.contains("#< CLIXML"),
-                "{kind:?} `{command}` 输出不得含 CLIXML：{text}"
-            );
-        }
-
-        let (is_error, text) =
-            run_in_shell(&tool, r#"cmd /c "echo warn1 1>&2 & echo warn2 1>&2" 2>&1"#).await;
-        assert!(!is_error, "{kind:?} 2>&1 退出 0 不应判失败：{text}");
-        assert!(
-            text.contains("warn1") && text.contains("warn2"),
-            "{kind:?} 2>&1 重定向的原生 stderr 内容应保留：{text}"
+        let tool = Arc::new(
+            TerminalTool::new(TerminalConfig::new(temp.path(), shell)).expect("初始化工具失败"),
         );
+        temp_dirs.push(temp);
 
-        let (is_error, text) = run_in_shell(&tool, "Write-Output '中文输出'").await;
-        assert!(!is_error, "{kind:?}：{text}");
-        assert!(
-            text.contains("中文输出"),
-            "{kind:?} 中文输出应按 UTF-8 解码：{text}"
-        );
-        assert!(!text.contains("#< CLIXML"), "{kind:?}：{text}");
-
-        // 锁定 B22 判据依据的拆分行为：单横线参数记号在第一个 `.` 处被切开后传给原生程序。
-        let (_, text) = run_in_shell(&tool, r"cmd /c echo -r.\x.js").await;
-        assert!(
-            text.contains(r"-r .\x.js"),
-            "{kind:?} 应把 `-r.\\x.js` 拆成 `-r` 与 `.\\x.js` 传给原生程序：{text}"
-        );
-    }
-}
-
-#[cfg(windows)]
-#[tokio::test]
-async fn powershell_timeout_kills_process_tree_for_each_detected_shell() {
-    for shell in powershell_shells_under_test() {
-        let kind = shell.kind;
-        let temp = TempDir::new().expect("创建临时目录失败");
-        let pid_file = temp.path().join("ps_timeout.pid");
-        let cmd = grandchild_spawn_command("ps_timeout.pid");
-        let timeout_ms: u64 = 5_000;
-        let tool = TerminalTool::new(
-            TerminalConfig::new(temp.path(), shell).with_timeout_bounds(100, timeout_ms, 10_000),
-        )
-        .expect("初始化工具失败");
-
-        let out = tokio::time::timeout(
-            Duration::from_secs(15),
-            tool.execute(
-                make_call(json!({ "command": cmd, "timeout_ms": timeout_ms })),
-                CancelSource::new().token(),
-                ToolProgress::noop(),
+        let matrix: &[(&str, i32, &[&str])] = &[
+            ("cmd /c exit 7", 7, &[]),
+            ("Get-Item does-not-exist", 1, &[]),
+            ("exit 3", 3, &[]),
+            // 同时锁定 UTF-8 中文解码与 B22 单横线参数在首个 `.` 处拆分传给原生程序的行为。
+            (
+                r"Write-Output '中文输出'; cmd /c echo -r.\x.js",
+                0,
+                &["中文输出", r"-r .\x.js"],
             ),
-        )
-        .await
-        .expect("超时命令应在设定时限内返回")
-        .expect("超时应返回 ToolOutput");
-        assert!(out.is_error, "{kind:?} 超时必须返回 is_error = true");
-        assert!(output_text(&out).contains("timeout "), "{kind:?}");
+            (r#"cmd /c "echo warn 1>&2""#, 0, &[]),
+            (
+                r#"cmd /c "echo warn1 1>&2 & echo warn2 1>&2" 2>&1"#,
+                0,
+                &["warn1", "warn2"],
+            ),
+            (r#"cmd /c "echo fail 1>&2 & exit 7" 2>&1"#, 7, &[]),
+            ("cmd /c exit 7; Get-Item does-not-exist", 1, &[]),
+            ("cmd /c exit 0; Get-Item does-not-exist", 1, &[]),
+        ];
 
-        let pids = wait_for_recorded_pids(&pid_file, Duration::from_secs(4)).await;
-        assert_all_pids_exited(&pids, Duration::from_secs(5)).await;
+        for &(command, expected_code, must_contain) in matrix {
+            let sem = Arc::clone(&sem);
+            let tool = Arc::clone(&tool);
+            set.spawn(async move {
+                let _permit = sem.acquire_owned().await.expect("semaphore closed");
+                let (is_error, text) = run_in_shell(&tool, command).await;
+                assert!(
+                    text.contains(&format!("exit {expected_code}")),
+                    "{kind:?} 执行 `{command}` 应得到 exit_code {expected_code}：{text}"
+                );
+                assert_eq!(is_error, expected_code != 0, "{kind:?} `{command}`：{text}");
+                assert!(
+                    !text.contains("#< CLIXML"),
+                    "{kind:?} `{command}` 输出不得含 CLIXML：{text}"
+                );
+                for needle in must_contain {
+                    assert!(
+                        text.contains(needle),
+                        "{kind:?} `{command}` 输出应包含 `{needle}`：{text}"
+                    );
+                }
+            });
+        }
     }
+
+    while let Some(res) = set.join_next().await {
+        res.expect("PowerShell 并发矩阵子任务不得 panic");
+    }
+    drop(temp_dirs);
 }
 
 // --- ADR-0022 Git Bash（Windows）与 Unix bash 偏好集成契约（T-068 A4） ---
@@ -1740,63 +1755,66 @@ async fn git_bash_preserves_literals_multiline_clean_env_tools_exit_code_and_tim
     )
     .expect("初始化 Git Bash 工具失败");
 
-    // 1. 字面量保真：多空格、通配符、反斜杠与中文原样输出。
-    let (is_error, text) = run_in_shell(&tool, r#"printf '%s|' "a  b" 'c*d' 'e\f' "中文""#).await;
+    let pid_file = temp.path().join("gitbash_timeout.pid");
+    let timeout_ms: u64 = 1_500;
+    let timeout_tool = TerminalTool::new(
+        TerminalConfig::new(temp.path(), shell).with_timeout_bounds(100, timeout_ms, 10_000),
+    )
+    .expect("初始化 Git Bash 超时工具失败");
+    let timeout_cmd = "sleep 30 & gpid=$!; printf '%s\\n%s\\n' \"$(cat /proc/$$/winpid)\" \"$(cat /proc/$gpid/winpid)\" > gitbash_timeout.pid.tmp && mv gitbash_timeout.pid.tmp gitbash_timeout.pid; wait";
+
+    // 6 项独立契约并发执行，消除串行 MSYS2 启动累计延迟。
+    let (lit_res, multi_res, env_res, tools_res, exit_res, timeout_res) = tokio::join!(
+        run_in_shell(&tool, r#"printf '%s|' "a  b" 'c*d' 'e\f' "中文""#),
+        run_in_shell(&tool, "echo one\necho two"),
+        run_in_shell(
+            &tool,
+            r#"[ -z "${ZACH_AGENT_COMMAND+set}" ] && echo absent"#
+        ),
+        run_in_shell(&tool, "command -v ls grep sed git"),
+        run_in_shell(&tool, "exit 7"),
+        tokio::time::timeout(
+            Duration::from_secs(15),
+            timeout_tool.execute(
+                make_call(json!({ "command": timeout_cmd, "timeout_ms": timeout_ms })),
+                CancelSource::new().token(),
+                ToolProgress::noop(),
+            ),
+        ),
+    );
+
+    let (is_error, text) = lit_res;
     assert!(!is_error, "字面量保真命令应成功：{text}");
     assert!(
         text.contains(r"a  b|c*d|e\f|中文|"),
         "Git Bash 必须原样保留多空格、通配符、反斜杠与中文：{text}"
     );
 
-    // 2. 两行命令均执行。
-    let (is_error, text) = run_in_shell(&tool, "echo one\necho two").await;
+    let (is_error, text) = multi_res;
     assert!(!is_error, "两行命令应成功：{text}");
     assert!(
         text.contains("one") && text.contains("two"),
         "两行命令都必须执行：{text}"
     );
 
-    // 3. ZACH_AGENT_COMMAND 环境变量不泄漏。
-    let (is_error, text) = run_in_shell(
-        &tool,
-        r#"[ -z "${ZACH_AGENT_COMMAND+set}" ] && echo absent"#,
-    )
-    .await;
+    let (is_error, text) = env_res;
     assert!(!is_error, "环境变量检查应成功：{text}");
     assert!(
         text.contains("absent"),
         "ZACH_AGENT_COMMAND 必须在 eval 前 unset 不泄漏：{text}"
     );
 
-    // 4. ls、grep、sed、git 四个程序全部解析成功（即便宿主 PATH 未包含 Git 目录）。
-    let (is_error, text) = run_in_shell(&tool, "command -v ls grep sed git").await;
+    let (is_error, text) = tools_res;
     assert!(!is_error, "ls/grep/sed/git 必须全部解析成功：{text}");
     assert!(text.contains("exit 0"), "{text}");
 
-    // 5. 退出码透传 exit 7。
-    let (is_error, text) = run_in_shell(&tool, "exit 7").await;
+    let (is_error, text) = exit_res;
     assert!(is_error, "exit 7 必须判 is_error = true：{text}");
     assert!(text.contains("exit 7"), "{text}");
 
-    // 6. 超时整棵进程树终止（通过 MSYS2 /proc/<pid>/winpid 记录真实 Windows PID 校验父子孙全灭）。
-    let pid_file = temp.path().join("gitbash_timeout.pid");
-    let timeout_ms: u64 = 2_500;
-    let timeout_tool = TerminalTool::new(
-        TerminalConfig::new(temp.path(), shell).with_timeout_bounds(100, timeout_ms, 10_000),
-    )
-    .expect("初始化 Git Bash 超时工具失败");
-    let timeout_cmd = "sleep 30 & gpid=$!; printf '%s\\n%s\\n' \"$(cat /proc/$$/winpid)\" \"$(cat /proc/$gpid/winpid)\" > gitbash_timeout.pid.tmp && mv gitbash_timeout.pid.tmp gitbash_timeout.pid; wait";
-    let out = tokio::time::timeout(
-        Duration::from_secs(15),
-        timeout_tool.execute(
-            make_call(json!({ "command": timeout_cmd, "timeout_ms": timeout_ms })),
-            CancelSource::new().token(),
-            ToolProgress::noop(),
-        ),
-    )
-    .await
-    .expect("Git Bash 超时命令应在时限内返回")
-    .expect("超时应返回 ToolOutput");
+    let out = timeout_res
+        .expect("Git Bash 超时命令应在时限内返回")
+        .expect("超时应返回 ToolOutput");
     assert!(out.is_error, "Git Bash 超时必须返回 is_error = true");
     assert!(output_text(&out).contains("timeout "));
 

@@ -8,7 +8,7 @@ use std::time::Instant;
 
 use agent_core::{ignore_cleanup_err, lock_unpoisoned};
 
-use super::{SessionState, TerminalSession};
+use super::{AWAITING_INPUT_IDLE_THRESHOLD, SessionState, TerminalSession};
 use crate::filter::{
     MAX_DSR_REPLIES_PER_CHUNK, OutputSanitizer, SanitizedAction, SanitizerConfig,
     format_dsr_cursor_reply,
@@ -101,7 +101,7 @@ impl TerminalSession {
         threads.push(pump_handle);
     }
 
-    fn process_raw_batch(&self, sanitizer: &mut OutputSanitizer, raw: &[u8]) {
+    pub(super) fn process_raw_batch(&self, sanitizer: &mut OutputSanitizer, raw: &[u8]) {
         let actions = sanitizer.feed(raw);
         if actions.is_empty() {
             return;
@@ -113,11 +113,14 @@ impl TerminalSession {
         {
             let mut st = lock_unpoisoned(&self.state);
             let mut emit_display = Vec::new();
+            let mut cleared_awaiting_input = false;
 
             for action in actions {
                 match action {
                     SanitizedAction::Display(bytes) => {
-                        Self::apply_display_bytes(&mut st, &bytes, &mut emit_display);
+                        if Self::apply_display_bytes(&mut st, &bytes, &mut emit_display) {
+                            cleared_awaiting_input = true;
+                        }
                     }
                     SanitizedAction::DsrCursorQuery => {
                         if dsr_replies.len() < MAX_DSR_REPLIES_PER_CHUNK {
@@ -126,8 +129,15 @@ impl TerminalSession {
                         }
                     }
                     SanitizedAction::Osc633(ev) => {
+                        let transition = st.tracker.apply_event(&ev);
+                        if matches!(transition, Osc633Transition::StateChanged)
+                            && matches!(st.tracker.command_state(), CommandState::Running { .. })
+                        {
+                            // 命令刚进入运行态时刷新最近输出时间戳，避免沿用空闲期旧时间瞬间误判 awaiting_input。
+                            st.last_output_at = Instant::now();
+                        }
                         if matches!(
-                            st.tracker.apply_event(&ev),
+                            transition,
                             Osc633Transition::CwdChanged { .. } | Osc633Transition::StateChanged
                         ) {
                             registry_update = Some(self.meta_locked(&st));
@@ -136,12 +146,18 @@ impl TerminalSession {
                 }
             }
 
+            if cleared_awaiting_input {
+                // 新输出到来后立刻事件驱动将 awaiting_input 翻回 false，避免上层依赖 1s 周期轮询感知恢复。
+                registry_update = Some(self.meta_locked(&st));
+            }
+
             if !emit_display.is_empty() {
                 st.seq = st.seq.saturating_add(1);
                 let seq = st.seq;
                 let data = String::from_utf8_lossy(&emit_display).into_owned();
+                // 使用有界 try_send：已断开或严重积压满缓冲的僵死订阅者会被及时剔除，防止无界堆积内存。
                 st.subscribers.retain(|tx| {
-                    tx.send(TerminalStreamEvent::Data {
+                    tx.try_send(TerminalStreamEvent::Data {
                         seq,
                         data: data.clone(),
                     })
@@ -159,12 +175,19 @@ impl TerminalSession {
         }
     }
 
-    fn apply_display_bytes(st: &mut SessionState, bytes: &[u8], emit_display: &mut Vec<u8>) {
+    fn apply_display_bytes(
+        st: &mut SessionState,
+        bytes: &[u8],
+        emit_display: &mut Vec<u8>,
+    ) -> bool {
+        let was_awaiting_input = matches!(st.tracker.command_state(), CommandState::Running { .. })
+            && st.last_output_at.elapsed() >= AWAITING_INPUT_IDLE_THRESHOLD;
         st.screen.process(bytes);
         let alt = st.screen.alternate_screen();
         st.tracker.set_alternate_screen(alt);
         emit_display.extend_from_slice(bytes);
         st.last_output_at = Instant::now();
+        was_awaiting_input
     }
 
     fn write_dsr_replies(&self, replies: &[Vec<u8>]) {
@@ -191,7 +214,7 @@ impl TerminalSession {
                 let seq = st.seq;
                 // 终态 Exited 送达后排空订阅者，使上层转发任务及时退出零泄漏。
                 for tx in st.subscribers.drain(..) {
-                    ignore_cleanup_err(tx.send(TerminalStreamEvent::Exited { seq, exit_code }));
+                    ignore_cleanup_err(tx.try_send(TerminalStreamEvent::Exited { seq, exit_code }));
                 }
                 !st.closed
             }

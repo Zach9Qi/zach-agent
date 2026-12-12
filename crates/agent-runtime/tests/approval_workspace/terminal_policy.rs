@@ -5,6 +5,8 @@ use agent_runtime::{
     ApprovalDecisionDto, ApprovalRiskLevelDto, ChatStreamEvent, IpcErrorCode, ResolveApprovalInput,
     SendMessageInput,
 };
+#[cfg(windows)]
+use agent_runtime::{SetTerminalShellInput, TerminalShellPreferenceDto};
 use approval_policy::{PolicyEffect, PolicyRule, RuleMatcher, WorkspaceBoundary};
 use serde_json::json;
 
@@ -70,6 +72,13 @@ async fn terminal_safe_prefix_recheck_blocks_high_risk_redirection_glob_and_forb
     .await;
 
     let runtime = make_configured_runtime(&tmp, base_url, None, Vec::new()).await;
+    #[cfg(windows)]
+    runtime
+        .set_terminal_shell(SetTerminalShellInput {
+            shell: Some(TerminalShellPreferenceDto::WindowsPowerShell),
+        })
+        .await
+        .expect("配置 Windows 测试 shell 失败");
     configure_ask_for_mutating_tools(&runtime).await;
     let (ch, stream) = capture_channel(None);
     let ack = runtime
@@ -183,6 +192,13 @@ async fn terminal_cat_always_matches_exact_command_and_blocks_sensitive_or_redir
     .await;
 
     let runtime = make_configured_runtime(&tmp, base_url, None, Vec::new()).await;
+    #[cfg(windows)]
+    runtime
+        .set_terminal_shell(SetTerminalShellInput {
+            shell: Some(TerminalShellPreferenceDto::WindowsPowerShell),
+        })
+        .await
+        .expect("配置 Windows 测试 shell 失败");
     configure_ask_for_mutating_tools(&runtime).await;
     let (ch, stream) = capture_channel(None);
     let ack = runtime

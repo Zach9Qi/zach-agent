@@ -19,14 +19,16 @@ async fn delta_forwarder_preserves_safe_sgr_and_latches_capture_cap() {
         sink.lock().expect("delta lock").push(delta);
     });
 
-    let (tx, rx) = mpsc::unbounded_channel();
+    let (tx, rx) = mpsc::channel(16);
     let handle = spawn_delta_forwarder(rx, progress);
 
-    tx.send("\x1b[32mok\x1b[0m\n".to_owned()).unwrap();
-    tx.send("x".repeat(MAX_STREAM_CAPTURE_BYTES - 12)).unwrap();
-    // 剩余 1 字节时发入带 SGR 与中文的块，必须完整锁死上限，后续块不再发出。
-    tx.send("\x1b[31m中\x1b[0m".to_owned()).unwrap();
-    tx.send("after-cap".to_owned()).unwrap();
+    tx.send("\x1b[32mok\x1b[0m\n".to_owned()).await.unwrap();
+    tx.send("x".repeat(MAX_STREAM_CAPTURE_BYTES - 12))
+        .await
+        .unwrap();
+    // 剩余 1 字节时发入带 SGR 与中文的块，必须完整锁死上限并立即关闭接收端，后续块不再发出。
+    let _ = tx.send("\x1b[31m中\x1b[0m".to_owned()).await;
+    let _ = tx.send("after-cap".to_owned()).await;
     drop(tx);
     handle.await.expect("转发任务应正常退出");
 

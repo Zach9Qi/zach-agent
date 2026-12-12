@@ -29,7 +29,9 @@ const MIN_PTY_COLS: u16 = 20;
 const MAX_PTY_COLS: u16 = 500;
 const MIN_PTY_ROWS: u16 = 5;
 const MAX_PTY_ROWS: u16 = 200;
-const AWAITING_INPUT_IDLE_THRESHOLD: Duration = Duration::from_secs(3);
+pub(super) const AWAITING_INPUT_IDLE_THRESHOLD: Duration = Duration::from_secs(3);
+/// 单个交互终端订阅者输出流有界缓冲容量（512 × 8 KiB ≈ 4 MiB），防止僵死消费者无界占内存。
+pub(crate) const STREAM_SUBSCRIBER_CHANNEL_CAPACITY: usize = 512;
 
 pub(super) struct SessionState {
     pub(super) seq: u64,
@@ -38,7 +40,7 @@ pub(super) struct SessionState {
     pub(super) screen: VirtualScreen,
     pub(super) tracker: Osc633Tracker,
     pub(super) sanitizer_config: SanitizerConfig,
-    pub(super) subscribers: Vec<mpsc::UnboundedSender<TerminalStreamEvent>>,
+    pub(super) subscribers: Vec<mpsc::Sender<TerminalStreamEvent>>,
     pub(super) last_output_at: Instant,
     pub(super) closed: bool,
 }
@@ -114,7 +116,7 @@ impl TerminalSession {
             .map_err(|err| PtyError::Io(format!("启动 PTY 子进程失败: {err}")))?;
         drop(pair.slave);
 
-        let proc_handle = PtyProcessHandle::from_child(child.as_ref());
+        let proc_handle = PtyProcessHandle::from_child(child.as_ref(), &opts.shell.path);
         let reader = match pair.master.try_clone_reader() {
             Ok(reader) => reader,
             Err(err) => {
@@ -185,13 +187,8 @@ impl TerminalSession {
 
     /// 同锁内登记订阅者并截取 `seq` 原子快照，确保所有后续增量事件均严格满足 `event.seq > snapshot.seq`。
     /// 若会话已退出或关闭，不再滞留空闲订阅通道，仅返回终态快照。
-    pub(crate) fn attach(
-        &self,
-    ) -> (
-        TerminalSnapshot,
-        mpsc::UnboundedReceiver<TerminalStreamEvent>,
-    ) {
-        let (tx, rx) = mpsc::unbounded_channel();
+    pub(crate) fn attach(&self) -> (TerminalSnapshot, mpsc::Receiver<TerminalStreamEvent>) {
+        let (tx, rx) = mpsc::channel(STREAM_SUBSCRIBER_CHANNEL_CAPACITY);
         let snapshot = {
             let mut st = lock_unpoisoned(&self.state);
             if !st.closed && !matches!(st.tracker.command_state(), CommandState::Exited { .. }) {
@@ -211,6 +208,54 @@ impl TerminalSession {
     #[cfg(test)]
     pub(crate) fn subscriber_count(&self) -> usize {
         lock_unpoisoned(&self.state).subscribers.len()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn new_in_memory_for_test(
+        terminal_id: String,
+        shell: ResolvedShell,
+        cwd: std::path::PathBuf,
+        registry_tx: broadcast::Sender<TerminalRegistryEvent>,
+    ) -> Arc<Self> {
+        let state = Arc::new(Mutex::new(SessionState {
+            seq: 0,
+            cols: DEFAULT_PTY_COLS,
+            rows: DEFAULT_PTY_ROWS,
+            screen: VirtualScreen::new(DEFAULT_PTY_COLS, DEFAULT_PTY_ROWS),
+            tracker: Osc633Tracker::new(cwd, true),
+            sanitizer_config: SanitizerConfig::default(),
+            subscribers: Vec::new(),
+            last_output_at: Instant::now(),
+            closed: false,
+        }));
+        Arc::new(Self {
+            terminal_id,
+            shell,
+            state,
+            writer: Arc::new(Mutex::new(None)),
+            master: Arc::new(Mutex::new(None)),
+            process: Mutex::new(None),
+            closing: Arc::new(AtomicBool::new(false)),
+            registry_tx,
+            threads: Mutex::new(Vec::new()),
+            _temp_dir: Mutex::new(None),
+        })
+    }
+
+    #[cfg(test)]
+    pub(crate) fn simulate_running_awaiting_input_for_test(&self) {
+        use crate::osc633::Osc633Event;
+        let mut st = lock_unpoisoned(&self.state);
+        let _transition = st.tracker.apply_event(&Osc633Event::CommandStart);
+        st.last_output_at = Instant::now()
+            .checked_sub(AWAITING_INPUT_IDLE_THRESHOLD + Duration::from_secs(1))
+            .unwrap_or_else(Instant::now);
+    }
+
+    #[cfg(test)]
+    pub(crate) fn feed_raw_for_test(&self, raw: &[u8]) {
+        let mut sanitizer = crate::filter::OutputSanitizer::new(SanitizerConfig::default());
+        self.process_raw_batch(&mut sanitizer, raw);
     }
 
     /// 原始字节写入 PTY master（人类交互输入，绝不落盘、不写日志，单次上限 16 KiB）。

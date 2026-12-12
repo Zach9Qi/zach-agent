@@ -27,34 +27,39 @@ use crate::output::{
 use crate::{ParsedTerminalArgs, TOOL_EXEC, error_output};
 
 const DELTA_FORWARD_DRAIN_GRACE: Duration = Duration::from_millis(100);
+/// 一次性 PTY 实时流式增量有界通道容量（64 × 8 KiB = 512 KiB，远超 128 KiB 展示上限且防慢消费 OOM）。
+const EPHEMERAL_DELTA_CHANNEL_CAPACITY: usize = 64;
 static SPILL_LOG_SEQ: AtomicU64 = AtomicU64::new(0);
 
 /// 转发一次性 PTY 流式增量（保留安全 SGR 色彩），严格遵守 128 KiB 字节上限且不破坏 UTF-8 或 SGR 序列。
 pub(crate) fn spawn_delta_forwarder(
-    mut rx: mpsc::UnboundedReceiver<String>,
+    mut rx: mpsc::Receiver<String>,
     progress: ToolProgress,
 ) -> tokio::task::JoinHandle<()> {
     tokio::spawn(async move {
         let mut emitted = 0usize;
         while let Some(chunk) = rx.recv().await {
-            if emitted >= MAX_STREAM_CAPTURE_BYTES || chunk.is_empty() {
+            if chunk.is_empty() {
                 continue;
             }
-            let budget = MAX_STREAM_CAPTURE_BYTES - emitted;
+            let budget = MAX_STREAM_CAPTURE_BYTES.saturating_sub(emitted);
+            if budget == 0 {
+                break;
+            }
             let text = truncate_utf8_preserving_sgr(&chunk, budget);
             if text.is_empty() {
-                emitted = MAX_STREAM_CAPTURE_BYTES;
-                continue;
+                break;
             }
             emitted = emitted.saturating_add(text.len());
-            if text.len() < chunk.len() {
-                // 锁死流式上限，避免后续较短块插队破坏输出顺序。
-                emitted = MAX_STREAM_CAPTURE_BYTES;
-            }
+            let capped = text.len() < chunk.len() || emitted >= MAX_STREAM_CAPTURE_BYTES;
             progress.emit(ToolOutputDelta {
                 channel: ToolOutputChannel::Stdout,
                 text: text.to_owned(),
             });
+            if capped {
+                // 锁死 128 KiB 流式上限后立即退出并关闭通道，通知 PTY 泵线程停止后续流式脱敏与缓冲分配。
+                break;
+            }
         }
     })
 }
@@ -100,7 +105,7 @@ pub(crate) async fn execute_via_ephemeral_pty(
         return Err(CoreError::Cancelled);
     }
 
-    let (delta_tx, delta_rx) = mpsc::unbounded_channel();
+    let (delta_tx, delta_rx) = mpsc::channel(EPHEMERAL_DELTA_CHANNEL_CAPACITY);
     let forwarder = AbortOnDrop::new(spawn_delta_forwarder(delta_rx, progress));
 
     let opts = EphemeralCommandOptions {

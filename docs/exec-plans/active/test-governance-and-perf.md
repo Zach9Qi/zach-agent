@@ -21,7 +21,7 @@ updated: 2026-12-12
 | 批次 | 任务与范围 | 依赖 | 风险 | 状态 |
 |---|---|---|---|---|
 | Session 1 | [T-100](../../specs/T-100-security-boundary-hardening.md)：后端 P0 安全补洞与补测（`command-guard` / `workspace-sandbox` / `security-redact`） | - | high | done |
-| Session 2 | [T-101](../../specs/T-101-pty-perf-and-slow-tests.md)：`terminal-pty` Windows 性能修复与 Rust 终端慢测压降 | - | high | todo |
+| Session 2 | [T-101](../../specs/T-101-pty-perf-and-slow-tests.md)：`terminal-pty` Windows 性能修复与 Rust 终端慢测压降 | - | high | done |
 | Session 3 | 后端过度测试收敛（三协议下沉 `provider-common`、`stream_redact`/策略去重、词法器/`http_mock` 合并）+ `acl`/`keychain`/`storage-sqlite` 补盲（待取号） | T-100 | medium | todo |
 | Session 4 | 前端真实性能修复（流式 memo、`SettingsView` 懒挂、`useMemo`、render 期 `setState`）+ `ErrorBoundary`/流式 `seq`/`XtermViewport`/`opener`/焦点审批补测（待取号） | - | medium | todo |
 | Session 5 | 前端与 E2E 过度测试精简（去重全仓 ESLint 守卫、Settings/Timeline/E2E 跨层瘦身、多幕剧拆解、脆断言改写与 Vitest 提速）（待取号） | Session 4 | medium | todo |
@@ -34,4 +34,5 @@ updated: 2026-12-12
 
 ## 进展
 
-- 2026-12-12：完成全仓 4 套测试耗时测量与审计，建立本执行计划及 `T-100`、`T-101` 规格；启动 Session 1（`T-100`）。
+- 2026-12-12：完成全仓 4 套测试耗时测量与审计，建立本执行计划及 `T-100`、`T-101` 规格；完成 Session 1（`T-100`，PR #200）。
+- 2026-12-12：完成 Session 2（`T-101`）：消除 Windows Job Object 正常退出/Drop 冗余同步 `taskkill`、补齐 MSIX/WindowsApps 脱离兜底、PTY 流通道有界化与 `pty_ops` 事件驱动去轮询，将全工作区热构建 `cargo test --workspace` 从 `39.49s` 压降至 `14.72s`。
