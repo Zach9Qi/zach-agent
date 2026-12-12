@@ -129,6 +129,7 @@ export function useWorkbenchController(
     isWorkspaceSaving: workspace.isWorkspaceSaving,
     getPendingNewWorkspace: workspace.getPendingNewWorkspace,
     resetPendingWorkspace: workspace.resetPendingWorkspace,
+    isApprovalModeSaving: approvalMode.isApprovalModeSaving,
     getPendingNewApprovalMode: approvalMode.getPendingNewApprovalMode,
     resetPendingApprovalMode: approvalMode.resetPendingApprovalMode,
     pinChatToBottom,

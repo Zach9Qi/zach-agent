@@ -48,14 +48,15 @@ export function useSessionApprovalMode({
     setError(null);
   }, []);
 
+  const isApprovalModeSaving = useCallback(() => savingRef.current, []);
   const getPendingNewApprovalMode = useCallback(() => pendingNewModeRef.current, []);
 
   const selectApprovalMode = useCallback(
     async (nextMode: ApprovalMode): Promise<boolean> => {
       if (!isDesktop || savingRef.current) return false;
+      if (coord.isCurrentViewRunning()) return false;
       coord.markUserActed();
       const targetSessionId = coord.getActiveSessionId();
-      if (coord.isCurrentViewRunning()) return false;
 
       if (targetSessionId === null) {
         pendingNewModeRef.current = nextMode;
@@ -103,6 +104,7 @@ export function useSessionApprovalMode({
     error,
     onSelect: selectApprovalMode,
     onClearError: clearApprovalModeError,
+    isApprovalModeSaving,
     getPendingNewApprovalMode,
     resetPendingApprovalMode,
   };

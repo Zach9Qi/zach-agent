@@ -196,4 +196,100 @@ describe("useChatStreamRunner 锚点与终态时间对齐", () => {
       },
     });
   });
+
+  it("空白新会话首条发送携带待发 approvalMode 并在 ack 后重置，已有会话或保存中不越权覆盖", async () => {
+    sendMessageMock.mockImplementation(async (input: { sessionId?: string | null; approvalMode?: string }, options: SendMessageStreamOptions) => {
+      const ack = {
+        sessionId: input.sessionId ?? "sess-new-mode",
+        runId: "run-mode-1",
+        approvalMode: (input.approvalMode as "read_only" | "auto_edit" | "full_auto" | undefined) ?? "auto_edit",
+      };
+      options.onAck?.(ack);
+      return ack;
+    });
+
+    const coord = createWorkbenchCoordinator();
+    const resetPendingApprovalMode = vi.fn();
+    let modeSaving = false;
+    const sessionSink: StreamSessionSink = {
+      clearLoadingState: vi.fn(),
+      clearPendingSessionError: vi.fn(),
+      applyRunAccepted: vi.fn(),
+      commitUserMessage: vi.fn(),
+      updateAssistantMessage: vi.fn(),
+      markSessionIdle: vi.fn(),
+      updateContextStatus: vi.fn(),
+      setStreamCompacting: vi.fn(),
+      recordStreamCompacted: vi.fn(),
+      recordStreamCompactionFailed: vi.fn(),
+      refreshSessionContextStatus: vi.fn(),
+      reportSessionError: vi.fn(),
+      reportNewSessionStartError: vi.fn(),
+      refreshSessionsList: vi.fn(),
+    };
+
+    const { result, rerender } = renderHook(
+      ({ activeSessionId }: { activeSessionId: string | null }) =>
+        useChatStreamRunner({
+          isDesktop: true,
+          view: "chat",
+          coord,
+          activeSessionId,
+          newSessionViewId: 0,
+          readDraft: () => "只读检查仓库",
+          countUserMessages: () => 0,
+          activeModel: "claude-sonnet-4-5",
+          isWorkspaceSaving: () => false,
+          getPendingNewWorkspace: () => null,
+          resetPendingWorkspace: vi.fn(),
+          isApprovalModeSaving: () => modeSaving,
+          getPendingNewApprovalMode: () => "read_only",
+          resetPendingApprovalMode,
+          pinChatToBottom: vi.fn(),
+          sessionSink,
+          approvalsActions: {
+            recordApprovalRequested: vi.fn(),
+            recordApprovalResolved: vi.fn(),
+            abortRunApprovals: vi.fn(),
+          },
+        }),
+      { initialProps: { activeSessionId: null as string | null } },
+    );
+
+    // 权限模式尚在保存时阻止发送，避免与 set_session_approval_mode 竞态。
+    modeSaving = true;
+    act(() => {
+      result.current.handleSend();
+    });
+    expect(sendMessageMock).not.toHaveBeenCalled();
+
+    modeSaving = false;
+    await act(async () => {
+      result.current.handleSend();
+      await Promise.resolve();
+    });
+    expect(sendMessageMock).toHaveBeenCalledTimes(1);
+    expect(sendMessageMock.mock.calls[0]?.[0]).toEqual({
+      sessionId: null,
+      content: "只读检查仓库",
+      approvalMode: "read_only",
+    });
+    expect(resetPendingApprovalMode).toHaveBeenCalledOnce();
+
+    // 已有会话再次发送绝不携带 approvalMode。
+    const activeRun = coord.getActiveRun("sess-new-mode");
+    expect(activeRun).toBeDefined();
+    if (!activeRun) throw new Error("expected active run");
+    coord.completeRun("sess-new-mode", activeRun, null);
+    rerender({ activeSessionId: "sess-new-mode" });
+    await act(async () => {
+      result.current.handleSend();
+      await Promise.resolve();
+    });
+    expect(sendMessageMock).toHaveBeenCalledTimes(2);
+    expect(sendMessageMock.mock.calls[1]?.[0]).toEqual({
+      sessionId: "sess-new-mode",
+      content: "只读检查仓库",
+    });
+  });
 });

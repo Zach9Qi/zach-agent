@@ -1,24 +1,40 @@
-import { CircleX, Terminal } from "lucide-react";
+import { CircleX, MessageSquarePlus, Terminal, X } from "lucide-react";
 import { useEffect, useId, useRef, useState } from "react";
 
 import { cn } from "@/lib/cn";
 import { Button } from "@/lib/ui/button";
+import { TextField } from "@/lib/ui/text-field";
 
-type Decision = "always" | "deny" | "once";
+type Decision = "session" | "workspace" | "deny" | "once";
 
 export interface ApprovalCardProps {
   title: string;
   // 完整命令或路径，纵向滚动而不截断，避免把危险参数藏在省略号后面。
   detail: string;
+  // 具象记住规则标签；缺省模拟后端未下发 rememberOptions，不渲染记住操作。
+  rememberLabel?: string;
+  // 是否已绑定工作区，未绑定时禁用「本工作区持久允许」。
+  hasWorkspace?: boolean;
   // 多张卡并存时只让最新出现的一张拿默认焦点，其余传 false，否则后挂载的卡会把焦点抢走。
   autoFocus?: boolean;
 }
 
-// 流内审批卡（patterns.md 第 5 节、ADR-0028）：统一抬升中性确认样式；默认焦点落在“拒绝”，允许后直接退场，拒绝收敛为单行轻量状态。
-export function ApprovalCard({ title, detail, autoFocus = true }: ApprovalCardProps) {
+// 流内审批卡样板（patterns.md 第 5 节、ADR-0028）：统一抬升中性确认样式；默认焦点落在“拒绝”，
+// 有记住选项时展示双作用域允许，支持按需拒绝反馈，允许后直接退场，拒绝收敛为单行轻量状态。
+export function ApprovalCard({
+  title,
+  detail,
+  rememberLabel,
+  hasWorkspace = true,
+  autoFocus = true,
+}: ApprovalCardProps) {
   const [decision, setDecision] = useState<Decision | null>(null);
+  const [feedbackOpen, setFeedbackOpen] = useState(false);
+  const [feedback, setFeedback] = useState("");
   const denyRef = useRef<HTMLButtonElement>(null);
+  const feedbackInputRef = useRef<HTMLInputElement>(null);
   const titleId = useId();
+  const rememberDescId = useId();
   const compact = !detail.includes("\n");
   const HeaderIcon = Terminal;
 
@@ -26,18 +42,25 @@ export function ApprovalCard({ title, detail, autoFocus = true }: ApprovalCardPr
     if (autoFocus && decision === null) denyRef.current?.focus({ preventScroll: true });
   }, [autoFocus, decision]);
 
-  if (decision === "once" || decision === "always") {
+  useEffect(() => {
+    if (feedbackOpen) {
+      feedbackInputRef.current?.focus({ preventScroll: true });
+    }
+  }, [feedbackOpen]);
+
+  if (decision === "once" || decision === "session" || decision === "workspace") {
     return null;
   }
 
   if (decision === "deny") {
+    const trimmed = feedback.trim();
     return (
       <div role="status" className="my-2 flex min-h-7 items-start gap-2 py-1 text-ui text-fg-secondary">
         <CircleX size={14} strokeWidth={1.6} aria-hidden className="mt-0.5 shrink-0 text-danger" />
         <span className="min-w-0 flex-1 break-words">
           <span className="text-fg">{title}</span>
           {" · "}
-          <span className="text-danger">已拒绝</span>
+          <span className="text-danger">{trimmed ? `已拒绝：${trimmed}` : "已拒绝"}</span>
         </span>
       </div>
     );
@@ -69,14 +92,82 @@ export function ApprovalCard({ title, detail, autoFocus = true }: ApprovalCardPr
         >
           <code>{detail}</code>
         </pre>
+
+        {rememberLabel && (
+          <div id={rememberDescId} className="mt-2.5 text-meta text-fg-secondary">
+            记住授权：{rememberLabel}
+          </div>
+        )}
+
+        {!feedbackOpen ? (
+          <div className="mt-2 flex items-center">
+            <Button size="xs" variant="plain" className="-ml-2" onClick={() => setFeedbackOpen(true)}>
+              <MessageSquarePlus size={12} strokeWidth={1.6} aria-hidden />
+              <span>附带纠正反馈</span>
+            </Button>
+          </div>
+        ) : (
+          <div className="mt-2.5 flex items-center gap-1.5">
+            <TextField
+              ref={feedbackInputRef}
+              width="fill"
+              aria-label="拒绝原因或纠正建议"
+              placeholder="输入拒绝原因或给模型的纠正建议（可选）"
+              value={feedback}
+              onChange={(event) => setFeedback(event.target.value)}
+              onKeyDown={(event) => {
+                if (event.key === "Escape" && !event.nativeEvent.isComposing) {
+                  event.preventDefault();
+                  event.stopPropagation();
+                  setFeedback("");
+                  setFeedbackOpen(false);
+                  denyRef.current?.focus();
+                  return;
+                }
+                if (event.key === "Enter" && !event.nativeEvent.isComposing) {
+                  event.preventDefault();
+                  event.stopPropagation();
+                  setDecision("deny");
+                }
+              }}
+            />
+            <Button
+              variant="plain"
+              size="icon-md"
+              aria-label="收起纠正反馈"
+              onClick={() => {
+                setFeedback("");
+                setFeedbackOpen(false);
+                denyRef.current?.focus();
+              }}
+            >
+              <X size={14} strokeWidth={1.6} aria-hidden />
+            </Button>
+          </div>
+        )}
+
         <div className="mt-3 flex flex-wrap items-center justify-between gap-2">
-          <Button
-            className="-ml-2.5 h-7 px-2.5"
-            title="仅在当前会话与工作区内生效，关闭或切换会话后失效"
-            onClick={() => setDecision("always")}
-          >
-            本会话始终允许
-          </Button>
+          {rememberLabel && (
+            <div className="flex flex-wrap items-center gap-1">
+              <Button
+                variant="plain"
+                className="-ml-2 h-7 px-2"
+                aria-describedby={rememberDescId}
+                onClick={() => setDecision("session")}
+              >
+                本会话允许
+              </Button>
+              <Button
+                variant="plain"
+                className="h-7 px-2"
+                aria-describedby={rememberDescId}
+                disabled={!hasWorkspace}
+                onClick={() => setDecision("workspace")}
+              >
+                本工作区持久允许
+              </Button>
+            </div>
+          )}
           <div className="ml-auto flex items-center gap-2">
             <Button ref={denyRef} variant="outline" className="h-7 px-3" onClick={() => setDecision("deny")}>
               拒绝

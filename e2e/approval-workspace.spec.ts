@@ -4,11 +4,13 @@ import {
   expectNoRuntimeErrors,
   getComposer,
   getTranscript,
+  openSettingsTab,
   resolveCssTokenColor,
   sendChatMessage,
   settleTransitions,
   trackPageErrors,
 } from "./helpers";
+import { assertChatLayoutInvariants, assertNoWorkbenchHorizontalOverflow } from "./layout-invariants";
 import { DUAL_SCHEMES, saveAcceptanceScreenshot, shouldRunFunctionalScheme } from "./screenshot";
 import { emitMockEvent, installTauriMock, readInvokedCalls } from "./tauri-mock";
 
@@ -135,7 +137,7 @@ for (const scheme of DUAL_SCHEMES) {
       });
     }
 
-    test("流内审批卡：普通/高风险形态、默认焦点落拒绝、审批收敛与停止中止", async ({ page }, testInfo) => {
+    test("流内审批卡：具象记住双作用域、无记住选项、拒绝反馈、默认焦点与停止中止", async ({ page }, testInfo) => {
       const errors = trackPageErrors(page);
       const now = Date.now();
 
@@ -174,12 +176,13 @@ for (const scheme of DUAL_SCHEMES) {
 
       const transcript = getTranscript(page);
       await expect(transcript.getByRole("status")).toContainText("正在思考");
-      // 运行中工作区触发器必须禁用。
+      // 运行中工作区与权限模式触发器必须禁用。
       await expect(
         page.getByRole("button", { name: "当前工作区：C:\\work\\zach-agent" }),
       ).toBeDisabled();
+      await expect(page.getByRole("button", { name: "权限模式：标准协作" })).toBeDisabled();
 
-      // 0) 常规 find（path: "." + 后端默认回退黑话）：还原工作区目录路径、过滤黑话、整卡中性静谧。
+      // 0) 带 rememberOptions 且已绑定工作区的 find：展示具象规则、双作用域按钮均可用、默认焦点落拒绝。
       await emitMockEvent(page, "run-app", {
         sessionId: "sess-app",
         runId: "run-app",
@@ -212,7 +215,9 @@ for (const scheme of DUAL_SCHEMES) {
       await expect(listCard.locator("p")).toHaveCount(0);
       await expect(listCard).toContainText("C:\\work\\zach-agent");
       await expect(listCard.locator("svg").first()).not.toHaveCSS("color", warningColor);
-      await expect(listCard.getByRole("button", { name: "本会话允许：列出工作区文件" })).toBeVisible();
+      await expect(listCard).toContainText("记住授权：列出工作区文件");
+      await expect(listCard.getByRole("button", { name: "本会话允许" })).toBeEnabled();
+      await expect(listCard.getByRole("button", { name: "本工作区持久允许" })).toBeEnabled();
       await expect(listCard.getByRole("button", { name: "拒绝" })).toBeFocused();
       await expect(composer).toHaveAttribute("placeholder", "请先处理上方审批请求");
       await expect(page.getByRole("button", { name: "停止生成" })).not.toHaveCSS(
@@ -223,7 +228,6 @@ for (const scheme of DUAL_SCHEMES) {
       await saveAcceptanceScreenshot(page, testInfo, `t051-approval-file-list-${scheme}.png`);
 
       await listCard.getByRole("button", { name: "仅本次允许" }).click();
-      // T-053：批准通过后审批卡直接退场，工具行正常完成并与后续只读工具合并进探索簇，零大卡片残留。
       await expect(listCard).toHaveCount(0);
       await emitMockEvent(page, "run-app", {
         sessionId: "sess-app",
@@ -259,7 +263,7 @@ for (const scheme of DUAL_SCHEMES) {
       });
       await expect(transcript.getByRole("button", { name: /已查阅 1 个文件、1 个目录/ })).toBeVisible();
 
-      // 1) 普通风险终端命令审批卡：三按钮、1px 细边框、有柔和浮层阴影、默认焦点落“拒绝”、完整命令不截断。
+      // 1) 终端命令审批卡：具象规则 + 本工作区持久允许（1px 细边框、无左竖条、默认焦点落拒绝、完整命令不截断）。
       const longCommand =
         "cargo test --workspace --all-targets -- --nocapture --test-threads=4";
       await emitMockEvent(page, "run-app", {
@@ -275,7 +279,7 @@ for (const scheme of DUAL_SCHEMES) {
         rememberOptions: [
           {
             optionId: "cmd_prefix:cargo_test",
-            label: "执行 cargo test 命令",
+            label: "总是允许 `cargo test` 命令",
             payload: { kind: "command_prefix", shell: "gitBash", prefix: ["cargo", "test"] },
           },
         ],
@@ -285,9 +289,12 @@ for (const scheme of DUAL_SCHEMES) {
       await expect(normalCard).toBeVisible();
       await expect(normalCard).toContainText("请求执行终端命令");
       await expect(normalCard).not.toContainText("普通风险");
+      await expect(normalCard).not.toContainText("高风险");
       await expect(normalCard.locator("svg").first()).not.toHaveCSS("color", warningColor);
       await expect(normalCard).toContainText(longCommand);
-      await expect(normalCard.getByRole("button", { name: "本会话允许：执行 cargo test 命令" })).toBeVisible();
+      await expect(normalCard).toContainText("记住授权：总是允许 cargo test 命令");
+      await expect(normalCard.getByRole("button", { name: "本会话允许" })).toBeEnabled();
+      await expect(normalCard.getByRole("button", { name: "本工作区持久允许" })).toBeEnabled();
       await expect(normalCard.getByRole("button", { name: "拒绝" })).toBeFocused();
       await expect(normalCard.getByRole("button", { name: "仅本次允许" })).toBeVisible();
 
@@ -305,11 +312,11 @@ for (const scheme of DUAL_SCHEMES) {
       await settleTransitions(page);
       await saveAcceptanceScreenshot(page, testInfo, `t023-approval-normal-${scheme}.png`);
 
-      await normalCard.getByRole("button", { name: "仅本次允许" }).click();
+      await normalCard.getByRole("button", { name: "本工作区持久允许" }).click();
       await expect(normalCard).toHaveCount(0);
 
-      // 2) 高风险审批卡（无工具行兜底）：隐藏“始终允许”、琥珀警示图标与浅琥珀详情底色、完整外部路径不截断、默认焦点落“拒绝”；
-      //    点击拒绝后收敛为无边框、无详情块的单行轻量状态行。
+      // 2) 无 rememberOptions（复杂命令或不可记住越界路径）：隐藏记住按钮、无高风险标签/警告色、完整路径不截断、
+      //    支持点击“附带拒绝反馈”输入纠正建议并提交 Deny { feedback }，收敛为轻量单行状态。
       const outsidePath =
         "C:\\Users\\alice\\outside-workspace\\very-long-directory\\production-secrets\\settings.toml";
       await emitMockEvent(page, "run-app", {
@@ -325,25 +332,31 @@ for (const scheme of DUAL_SCHEMES) {
         rememberOptions: [],
       });
 
-      const highCard = transcript.locator('[data-approval-card="tu-high"]');
-      await expect(highCard).toBeVisible();
-      await expect(highCard).not.toContainText("高风险");
-      await expect(highCard.locator("svg").first()).not.toHaveCSS("color", warningColor);
-      await expect(highCard).toContainText(outsidePath);
-      await expect(highCard.getByRole("button", { name: /^本会话允许/ })).toHaveCount(0);
-      await expect(highCard.getByRole("button", { name: "拒绝" })).toBeFocused();
+      const noRememberCard = transcript.locator('[data-approval-card="tu-high"]');
+      await expect(noRememberCard).toBeVisible();
+      await expect(noRememberCard).not.toContainText("高风险");
+      await expect(noRememberCard.locator("svg").first()).not.toHaveCSS("color", warningColor);
+      await expect(noRememberCard).toContainText(outsidePath);
+      await expect(noRememberCard.getByRole("button", { name: "本会话允许" })).toHaveCount(0);
+      await expect(noRememberCard.getByRole("button", { name: "本工作区持久允许" })).toHaveCount(0);
+      await expect(noRememberCard.getByRole("button", { name: "拒绝" })).toBeFocused();
+
+      await noRememberCard.getByRole("button", { name: "附带纠正反馈" }).click();
+      const feedbackInput = noRememberCard.getByLabel("拒绝原因或纠正建议");
+      await expect(feedbackInput).toBeFocused();
+      await feedbackInput.fill("禁止读取工作区外配置");
       await settleTransitions(page);
       await saveAcceptanceScreenshot(page, testInfo, `t023-approval-high-${scheme}.png`);
 
-      await highCard.getByRole("button", { name: "拒绝" }).click();
-      await expect(highCard).toHaveAttribute("data-approval-status", "denied");
-      await expect(highCard).toHaveAttribute("role", "status");
-      await expect(highCard).toContainText("请求读取文件");
-      await expect(highCard).toContainText("已拒绝：用户拒绝了本次工具调用");
-      await expect(highCard.locator("pre")).toHaveCount(0);
-      await expect(highCard.getByRole("button")).toHaveCount(0);
+      await noRememberCard.getByRole("button", { name: "拒绝" }).click();
+      await expect(noRememberCard).toHaveAttribute("data-approval-status", "denied");
+      await expect(noRememberCard).toHaveAttribute("role", "status");
+      await expect(noRememberCard).toContainText("请求读取文件");
+      await expect(noRememberCard).toContainText("已拒绝：禁止读取工作区外配置");
+      await expect(noRememberCard.locator("pre")).toHaveCount(0);
+      await expect(noRememberCard.getByRole("button")).toHaveCount(0);
 
-      // 2.2) 归属工具行的拒绝审批：点击拒绝后大卡片直接退场，由对应工具行承接拒绝原因。
+      // 2.2) 归属工具行的复杂命令（rememberOptions: []）拒绝审批：无记住按钮，直接拒绝后由对应工具行承接拒绝原因。
       await emitMockEvent(page, "run-app", {
         sessionId: "sess-app",
         runId: "run-app",
@@ -352,7 +365,7 @@ for (const scheme of DUAL_SCHEMES) {
         stepIndex: 0,
         toolUseId: "tu-denied-row",
         toolName: "exec",
-        arguments: { command: "rm -rf /tmp/demo" },
+        arguments: { command: "rm -rf /tmp/demo && echo done" },
       });
       await emitMockEvent(page, "run-app", {
         sessionId: "sess-app",
@@ -362,12 +375,13 @@ for (const scheme of DUAL_SCHEMES) {
         stepIndex: 0,
         toolUseId: "tu-denied-row",
         toolName: "exec",
-        arguments: { command: "rm -rf /tmp/demo" },
-        reason: "删除命令需人工确认",
+        arguments: { command: "rm -rf /tmp/demo && echo done" },
+        reason: "复合或高危命令不支持记住授权",
         rememberOptions: [],
       });
       const deniedRowCard = transcript.locator('[data-approval-card="tu-denied-row"]');
       await expect(deniedRowCard).toBeVisible();
+      await expect(deniedRowCard.getByRole("button", { name: "本会话允许" })).toHaveCount(0);
       await deniedRowCard.getByRole("button", { name: "拒绝" }).click();
       await expect(deniedRowCard).toHaveCount(0);
       await emitMockEvent(page, "run-app", {
@@ -382,7 +396,7 @@ for (const scheme of DUAL_SCHEMES) {
         durationMs: 2,
       });
       await expect(
-        transcript.locator('[data-timeline-row="tool"]', { hasText: "rm -rf /tmp/demo" }).locator("> p"),
+        transcript.locator('[data-timeline-row="tool"]', { hasText: "rm -rf /tmp/demo && echo done" }).locator("> p"),
       ).toHaveText("用户拒绝了本次工具调用");
 
       // 2.5) edit 审批卡：路径下方呈现 diff 变更预览，获批后直接退场不留大 diff 框。
@@ -441,6 +455,12 @@ for (const scheme of DUAL_SCHEMES) {
       await settleTransitions(page);
       await saveAcceptanceScreenshot(page, testInfo, `t023-approval-converged-${scheme}.png`);
 
+      // 工作区持久授权后刷新策略：进设置页「安全与权限」应能看到刚刚记住的工作区信任条目。
+      await openSettingsTab(page, "安全与权限");
+      await expect(
+        page.locator("[data-settings-row]", { hasText: "C:\\work\\zach-agent" }),
+      ).toBeVisible();
+
       const calls = await readInvokedCalls(page);
       expect(
         calls.filter((call) => call.cmd === "resolve_approval").map((call) => call.args),
@@ -458,7 +478,11 @@ for (const scheme of DUAL_SCHEMES) {
             sessionId: "sess-app",
             runId: "run-app",
             toolUseId: "tu-normal",
-            decision: { kind: "approve_once" },
+            decision: {
+              kind: "approve_and_remember",
+              optionId: "cmd_prefix:cargo_test",
+              scope: "workspace",
+            },
           },
         },
         {
@@ -466,7 +490,7 @@ for (const scheme of DUAL_SCHEMES) {
             sessionId: "sess-app",
             runId: "run-app",
             toolUseId: "tu-high",
-            decision: { kind: "deny" },
+            decision: { kind: "deny", feedback: "禁止读取工作区外配置" },
           },
         },
         {
@@ -487,6 +511,169 @@ for (const scheme of DUAL_SCHEMES) {
         },
       ]);
       expect(calls.some((call) => call.cmd === "cancel_run")).toBe(true);
+      expectNoRuntimeErrors(errors);
+    });
+
+    test("输入舱权限模式胶囊切换、Shift+Tab 快捷键、read_only 单行提示与未绑工作区记住禁用", async ({
+      page,
+    }, testInfo) => {
+      const errors = trackPageErrors(page);
+      const now = Date.now();
+
+      await installTauriMock(page, {
+        platform: "windows",
+        apiKeyConfigured: true,
+        initialSessions: [
+          {
+            id: "sess-mode",
+            title: "既有协作会话",
+            model: "claude-sonnet-4-5",
+            approvalMode: "auto_edit",
+            createdAtMs: now - 5_000,
+            updatedAtMs: now,
+            isActive: false,
+          },
+        ],
+        sendPlans: [
+          {
+            kind: "stream",
+            sessionId: "sess-unbound",
+            runId: "run-unbound",
+            chunks: [{ delayMs: 10, thinking: "检查外部工具" }],
+            holdOpen: true,
+          },
+          {
+            kind: "stream",
+            sessionId: "sess-mode",
+            runId: "run-mode-2",
+            chunks: [{ delayMs: 10, delta: "已按最新模式响应" }],
+          },
+        ],
+      });
+      await page.goto("/");
+
+      const composer = getComposer(page);
+
+      // 1. 在已有会话中点击胶囊切换与 Shift+Tab 快捷键联动。
+      const modeTrigger = page.getByRole("button", { name: "权限模式：标准协作" });
+      await expect(modeTrigger).toBeVisible();
+      await modeTrigger.click();
+
+      const modeDialog = page.getByRole("dialog", { name: "会话权限模式" });
+      await expect(modeDialog).toBeVisible();
+      await expect(modeDialog.getByRole("radio", { name: /仅查看/ })).toBeVisible();
+      await expect(modeDialog.getByRole("radio", { name: /标准协作/ })).toBeVisible();
+      await expect(modeDialog.getByRole("radio", { name: /完全自主/ })).toBeVisible();
+      await settleTransitions(page);
+      await saveAcceptanceScreenshot(page, testInfo, `t109-approval-mode-popover-${scheme}.png`);
+
+      // 打开浮层时在输入框按 Shift+Tab 不误切换模式；先 Esc 收起。
+      await page.keyboard.press("Escape");
+      await expect(modeDialog).toBeHidden();
+      await expect(modeTrigger).toBeFocused();
+
+      // 焦点在非文本框按钮上按 Shift+Tab 走反向焦点遍历，不切换模式。
+      await page.keyboard.press("Shift+Tab");
+      await expect(page.getByRole("button", { name: "权限模式：标准协作" })).toBeVisible();
+
+      // 聚焦 <textarea> 按 Shift+Tab 循环切至「完全自主」，再按切至「仅查看」展示克制单行提示。
+      await composer.focus();
+      await composer.press("Shift+Tab");
+      await expect(page.getByRole("button", { name: "权限模式：完全自主" })).toBeVisible();
+      await expect(composer).toBeFocused();
+
+      await composer.press("Shift+Tab");
+      await expect(page.getByRole("button", { name: "权限模式：仅查看" })).toBeVisible();
+      const readOnlyHint = page.locator("[data-read-only-hint]");
+      await expect(readOnlyHint).toBeVisible();
+      await expect(readOnlyHint).toHaveText("仅查看模式：禁止修改文件与执行命令");
+      await assertChatLayoutInvariants(page);
+      await assertNoWorkbenchHorizontalOverflow(page);
+      await settleTransitions(page);
+      await saveAcceptanceScreenshot(page, testInfo, `t109-read-only-composer-${scheme}.png`);
+
+      // 2. 新建空白会话：未落库切换为「仅查看」并在未绑定工作区下验证首条发送携带 approvalMode，
+      //    且未绑定工作区触发审批时「本工作区持久允许」禁用、「本会话允许」可用。
+      await page.getByRole("button", { name: "新建会话" }).click();
+      await expect(page.getByRole("button", { name: "权限模式：标准协作" })).toBeVisible();
+      await page.getByRole("button", { name: "权限模式：标准协作" }).click();
+      await page.getByRole("dialog", { name: "会话权限模式" }).getByRole("radio", { name: /仅查看/ }).click();
+      await expect(page.getByRole("button", { name: "权限模式：仅查看" })).toBeVisible();
+      await expect(page.locator("[data-read-only-hint]")).toBeVisible();
+
+      await sendChatMessage(page, "请执行外部工具");
+      const transcript = getTranscript(page);
+      await expect(transcript.getByRole("status")).toContainText("正在思考");
+
+      await emitMockEvent(page, "run-unbound", {
+        sessionId: "sess-unbound",
+        runId: "run-unbound",
+        seq: 10,
+        type: "approval_requested",
+        stepIndex: 0,
+        toolUseId: "tu-ext",
+        toolName: "custom_plugin_tool",
+        arguments: { target: "demo" },
+        reason: "调用外部工具 `custom_plugin_tool` 需要确认",
+        rememberOptions: [
+          {
+            optionId: "tool:custom_plugin_tool",
+            label: "总是允许工具 `custom_plugin_tool`",
+            payload: { kind: "tool", toolName: "custom_plugin_tool" },
+          },
+        ],
+      });
+      const extCard = transcript.locator('[data-approval-card="tu-ext"]');
+      await expect(extCard).toBeVisible();
+      await expect(extCard.getByRole("button", { name: "本会话允许" })).toBeEnabled();
+      await expect(extCard.getByRole("button", { name: "本工作区持久允许" })).toBeDisabled();
+      await extCard.getByRole("button", { name: "本会话允许" }).click();
+      await expect(extCard).toHaveCount(0);
+      await page.keyboard.press("Escape");
+
+      // 3. 切回已有会话「既有协作会话」，确认其持久化后的模式仍为「仅查看」，再切回「标准协作」并发送。
+      await page.getByRole("button", { name: "既有协作会话", exact: true }).click();
+      await expect(page.getByRole("button", { name: "权限模式：仅查看" })).toBeVisible();
+      await composer.focus();
+      await composer.press("Shift+Tab");
+      await expect(page.getByRole("button", { name: "权限模式：标准协作" })).toBeVisible();
+      await expect(page.locator("[data-read-only-hint]")).toHaveCount(0);
+
+      await sendChatMessage(page, "继续分析");
+      await expect(transcript).toContainText("已按最新模式响应");
+
+      const calls = await readInvokedCalls(page);
+      expect(
+        calls.filter((call) => call.cmd === "set_session_approval_mode").map((call) => call.args),
+      ).toEqual([
+        { input: { sessionId: "sess-mode", approvalMode: "full_auto" } },
+        { input: { sessionId: "sess-mode", approvalMode: "read_only" } },
+        { input: { sessionId: "sess-mode", approvalMode: "auto_edit" } },
+      ]);
+      expect(calls.filter((call) => call.cmd === "send_message").map((call) => call.args)).toEqual([
+        expect.objectContaining({
+          input: { sessionId: null, content: "请执行外部工具", approvalMode: "read_only" },
+        }),
+        expect.objectContaining({
+          input: { sessionId: "sess-mode", content: "继续分析" },
+        }),
+      ]);
+      expect(
+        calls.filter((call) => call.cmd === "resolve_approval").map((call) => call.args),
+      ).toEqual([
+        {
+          input: {
+            sessionId: "sess-unbound",
+            runId: "run-unbound",
+            toolUseId: "tu-ext",
+            decision: {
+              kind: "approve_and_remember",
+              optionId: "tool:custom_plugin_tool",
+              scope: "session",
+            },
+          },
+        },
+      ]);
       expectNoRuntimeErrors(errors);
     });
   });
