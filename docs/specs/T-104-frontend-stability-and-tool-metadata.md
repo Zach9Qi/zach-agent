@@ -1,5 +1,5 @@
 ---
-status: doing
+status: done
 updated: 2026-12-12
 task: T-104
 ---
