@@ -2,7 +2,7 @@
 // 严禁卡片套框、彩色左竖条、彩色胶囊、渐变与阴影（ADR-0017/0019、patterns.md 第 4 节）。
 
 import { ChevronRight, Clock } from "lucide-react";
-import { useId, useState } from "react";
+import { memo, useId, useState } from "react";
 
 import { cn } from "@/lib/cn";
 import { Collapse } from "@/lib/ui/collapse";
@@ -49,6 +49,7 @@ const STEP_BUTTON_BASE =
   "focus-visible:ring-2 focus-visible:ring-accent focus-visible:outline-none";
 
 const STEP_BUTTON = `${STEP_BUTTON_BASE} hover:bg-fill-hover`;
+const EMPTY_APPROVALS: readonly ApprovalCardItem[] = [];
 
 function computeStepAutoOpen(
   turnStatus: ChatMessageStatus,
@@ -77,7 +78,7 @@ export interface StepGroupProps {
   onResolveApproval: (item: ApprovalCardItem, decision: ApprovalDecision) => void;
 }
 
-export function StepGroup({
+export const StepGroup = memo(function StepGroup({
   step,
   displayIndex,
   isLastStep,
@@ -291,7 +292,7 @@ export function StepGroup({
                   stepVisible={stepVisible}
                   workspaceRoot={workspaceRoot}
                   platform={platform}
-                  approvals={approvalsByToolUseId.get(row.call.toolUseId) ?? []}
+                  approvals={approvalsByToolUseId.get(row.call.toolUseId) ?? EMPTY_APPROVALS}
                   latestPendingApprovalKey={latestPendingApprovalKey}
                   alertError={alertError}
                   onResolveApproval={onResolveApproval}
@@ -326,4 +327,4 @@ export function StepGroup({
       </Collapse>
     </li>
   );
-}
+});
