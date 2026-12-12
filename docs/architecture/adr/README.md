@@ -1,6 +1,6 @@
 ---
 status: active
-updated: 2026-12-11
+updated: 2026-12-12
 ---
 
 # 架构决策记录（ADR）
@@ -36,3 +36,4 @@ updated: 2026-12-11
 | [0025](0025-context-management-and-compaction.md) | 独立上下文管理、四层管线与检查点滚动压缩契约（演进 0007、0008、0011、0021、0023、0024） | accepted |
 | [0026](0026-three-column-workbench-and-pty-terminal.md) | 左中右三栏工作台、可扩展右侧面板与真 PTY 内置终端契约（演进 0006、0010、0012、0015、0022、0024） | accepted |
 | [0027](0027-model-catalog-and-provider-overrides.md) | 自动生成内嵌模型目录、单模型稀疏覆写与微美元计费契约（演进 0021、0025） | accepted |
+| [0028](0028-approval-mode-guardrails-and-trust-redesign.md) | 审批机制全面重构：会话权限模式、硬边界守卫、分级信任与 Hook 管线（演进 0007、0008、0010、0012、0013、0021、0022、0024，落地时取代 0009） | proposed |

@@ -1,6 +1,6 @@
 ---
 status: active
-updated: 2026-12-11
+updated: 2026-12-12
 ---
 
 # 执行计划
@@ -14,6 +14,7 @@ updated: 2026-12-11
 当前进行中的计划：
 - [M1 日常主力使用的极简多模型桌面助手](active/M1-desktop-assistant.md)
 - [全仓测试体系治理、性能缺陷修复与高风险补盲](active/test-governance-and-perf.md)
+- [审批机制全面重构（Mode × Guardrails × Trust × Hook）](active/approval-redesign.md)
 
 已完成的计划：
 - [M1.5 全仓架构边界重组与去债重构](completed/M1.5-architecture-refactor.md)
