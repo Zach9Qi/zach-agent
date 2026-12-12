@@ -130,7 +130,7 @@ fn build_openai_override_save_input(
 async fn save_provider_profile_round_trips_and_validates_model_overrides() {
     use std::collections::BTreeMap;
 
-    use crate::dto::{FlatModelPricingDto, MetadataSourceDto, ModelOverrideDto};
+    use crate::dto::{FlatModelPricingDto, ModelOverrideDto};
     use crate::model_overrides::ModelOverrideConfig;
 
     let dir = TempTestDir::new("roundtrip-model-overrides");
@@ -179,13 +179,13 @@ async fn save_provider_profile_round_trips_and_validates_model_overrides() {
         160_000
     );
     assert_eq!(
-        profile_dto.resolved_models["custom-llm"].context_window_source,
-        MetadataSourceDto::Override
+        profile_dto.resolved_models["custom-llm"]
+            .display_name
+            .as_deref(),
+        Some("自建大模型")
     );
-    assert_eq!(
-        profile_dto.resolved_models["gpt-5"].context_window_source,
-        MetadataSourceDto::Catalog
-    );
+    assert_eq!(profile_dto.resolved_models["gpt-5"].context_window, 400_000);
+    assert!(profile_dto.resolved_models["gpt-5"].pricing.is_some());
     assert_eq!(
         crate::load_provider_store_or_default(&providers_path)
             .find_profile("prof-existing")
@@ -253,10 +253,7 @@ async fn save_provider_profile_round_trips_and_validates_model_overrides() {
         updated_profile.resolved_models["gpt-5"].context_window,
         256_000
     );
-    assert_eq!(
-        updated_profile.resolved_models["gpt-5"].pricing_source,
-        Some(MetadataSourceDto::Catalog)
-    );
+    assert!(updated_profile.resolved_models["gpt-5"].pricing.is_some());
 
     runtime
         .save_provider_profile(build_openai_override_save_input(
@@ -289,7 +286,7 @@ async fn save_provider_profile_round_trips_and_validates_model_overrides() {
 fn runtime_cost_calculator_precedence_free_cache_tiers_and_unpriced() {
     use std::collections::BTreeMap;
 
-    use agent_core::{CostCalculator, ProtocolKind, TokenUsage};
+    use agent_core::{CostCalculator, TokenUsage};
 
     use super::super::cost_support::RuntimeCostCalculator;
     use crate::model_catalog::{calculate_step_cost_micro_usd, embedded_catalog};
@@ -358,11 +355,7 @@ fn runtime_cost_calculator_precedence_free_cache_tiers_and_unpriced() {
         },
     );
 
-    let calc = RuntimeCostCalculator::new(
-        ProviderPresetIdDto::Anthropic,
-        ProtocolKind::AnthropicMessages,
-        overrides,
-    );
+    let calc = RuntimeCostCalculator::new(overrides);
 
     // 1. L1 request_model 覆写（custom-alias）即使上游返回目录中存在的真实模型，仍优先取 L1 定价；
     //    且 input_tokens 已含 cache_read + cache_creation：
@@ -415,11 +408,7 @@ fn runtime_cost_calculator_precedence_free_cache_tiers_and_unpriced() {
     // 5. 纯目录回退（无 L1 定价覆写）：
     // (a) request_model 命中目录且 effective_model 为未入目录内部部署名时，回退 request_model 目录单价
     // (b) request_model 为未配置覆写的新别名且 effective_model 命中目录时，命中 effective_model 目录单价
-    let calc_no_override = RuntimeCostCalculator::new(
-        ProviderPresetIdDto::Anthropic,
-        ProtocolKind::AnthropicMessages,
-        BTreeMap::new(),
-    );
+    let calc_no_override = RuntimeCostCalculator::new(BTreeMap::new());
     assert_eq!(
         calc_no_override.calculate_cost_micro_usd(
             catalog_model,

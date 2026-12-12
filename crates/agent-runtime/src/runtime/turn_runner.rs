@@ -108,7 +108,6 @@ impl ChatRuntime {
         )?;
         let cost_calculator = Arc::new(RuntimeCostCalculator::from_profile(
             &prep.model.active.active_profile,
-            prep.model.active.active_connection.protocol.into(),
         ));
         let agent_runtime = AgentRuntime::new(provider)
             .with_storage(Arc::clone(self.sessions.storage()))

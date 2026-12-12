@@ -488,7 +488,7 @@ describe("sync-model-catalog 目录生成与校验", () => {
     );
   });
 
-  it("PRESET_TO_MODELS_DEV 与 CANONICAL_PROVIDER_PRIORITY 和 Rust 内置预设注册表及 preset_catalog_key 严格一致", () => {
+  it("PRESET_TO_MODELS_DEV 与 CANONICAL_PROVIDER_PRIORITY 和 Rust 内置预设注册表严格一致", () => {
     const stripLineComments = (src: string) => src.replace(/\/\/[^\n]*/g, "");
     const presetsRs = stripLineComments(
       readFileSync(
@@ -506,27 +506,8 @@ describe("sync-model-catalog 目录生成与校验", () => {
     expect(rustPresetIds.length).toBeGreaterThanOrEqual(7);
     expect(new Set(rustPresetIds).size).toBe(rustPresetIds.length);
 
-    const catalogRs = stripLineComments(
-      readFileSync(
-        resolve(REPO_ROOT, "crates", "runtime-config", "src", "model_catalog.rs"),
-        "utf-8",
-      ),
-    );
-    const keyFnMatch = /pub const fn preset_catalog_key\([\s\S]*?\n\}/.exec(catalogRs);
-    expect(keyFnMatch?.[0], "无法解析 model_catalog.rs::preset_catalog_key").toBeDefined();
-    const keyFnBody = keyFnMatch?.[0] ?? "";
-    expect(keyFnBody).toMatch(/ProviderPresetIdDto::Custom\s*=>\s*None/);
-    const catalogKeyPairs = [
-      ...keyFnBody.matchAll(/ProviderPresetIdDto::([A-Za-z0-9_]+)\s*=>\s*Some\("([^"]+)"\)/g),
-    ].map((m) => ({ variant: (m[1] ?? "").toLowerCase(), key: m[2] ?? "" }));
-    expect(catalogKeyPairs.length).toBe(rustPresetIds.length);
-    for (const pair of catalogKeyPairs) {
-      expect(pair.key).toBe(pair.variant);
-    }
-
     const schemaPresetKeys = Object.keys(PRESET_TO_MODELS_DEV).sort();
     expect(schemaPresetKeys).toEqual([...rustPresetIds].sort());
-    expect(catalogKeyPairs.map((pair) => pair.key).sort()).toEqual([...rustPresetIds].sort());
 
     // canonical 优先级列表无重复、不含转售聚合网关 openrouter，且覆盖除 openrouter 外的全部内置原生预设厂商。
     expect(CANONICAL_PROVIDER_PRIORITY.length).toBeGreaterThan(0);

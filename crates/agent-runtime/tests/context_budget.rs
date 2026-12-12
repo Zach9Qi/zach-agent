@@ -124,16 +124,16 @@ async fn chat_runtime_resolves_and_injects_model_window_across_three_protocols()
             ProtocolKindDto::AnthropicMessages,
             Some(AuthModeDto::ApiKey),
             None,
-            "claude-sonnet-4-5",
-            200_000u64,
+            "claude-fable-5",
+            1_000_000u64,
         ),
         (
             "p-chat",
             ProtocolKindDto::OpenAiChatCompletions,
             None,
             Some(true),
-            "gpt-4",
-            8_192u64,
+            "deepseek-chat",
+            163_840u64,
         ),
         (
             "p-resp",
@@ -149,7 +149,7 @@ async fn chat_runtime_resolves_and_injects_model_window_across_three_protocols()
             None,
             Some(true),
             "custom-local-llm",
-            32_768u64,
+            200_000u64,
         ),
     ];
 
@@ -207,7 +207,7 @@ async fn chat_runtime_resolves_and_injects_model_window_across_three_protocols()
     let recorded_windows = seen_windows.lock().expect("seen_windows 锁中毒").clone();
     assert_eq!(
         recorded_windows,
-        vec![Some(200_000), Some(8_192), Some(400_000), Some(32_768)]
+        vec![Some(1_000_000), Some(163_840), Some(400_000), Some(200_000)]
     );
     let recorded_outputs = seen_max_outputs
         .lock()

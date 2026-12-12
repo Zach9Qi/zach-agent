@@ -1,18 +1,4 @@
-import type { MetadataSource, ModelPricingDto, ResolvedModelMetaDto } from "@/types/ipc-provider";
-
-const SOURCE_SHORT_LABELS: Readonly<Record<MetadataSource, string>> = {
-  override: "覆写",
-  catalog: "目录",
-  catalog_inferred: "推断",
-  default: "默认",
-};
-
-const SOURCE_DESCRIPTION_LABELS: Readonly<Record<MetadataSource, string>> = {
-  override: "自定义覆写",
-  catalog: "目录参考",
-  catalog_inferred: "目录推断",
-  default: "默认兜底",
-};
+import type { ResolvedModelMetaDto } from "@/types/ipc-provider";
 
 /** 格式化精确 Token 计数为千分位整数串（用于 tooltip 与精确标注）。 */
 export function formatExactTokenCount(tokens: number): string {
@@ -56,25 +42,6 @@ export function formatUsdPerMillion(usd: number): string {
   return `$${rounded.toFixed(decimals).replace(/\.?0+$/, "")}`;
 }
 
-/** 紧凑展示百万 Token 输入/输出美元单价；全免费返回 `"$0"`，无定价返回 `null`。 */
-export function formatModelPricingCompact(
-  pricing: Pick<ModelPricingDto, "inputPerMillion" | "outputPerMillion"> | null | undefined,
-): string | null {
-  if (!pricing) return null;
-  if (
-    !Number.isFinite(pricing.inputPerMillion) ||
-    !Number.isFinite(pricing.outputPerMillion) ||
-    pricing.inputPerMillion < 0 ||
-    pricing.outputPerMillion < 0
-  ) {
-    return null;
-  }
-  if (pricing.inputPerMillion === 0 && pricing.outputPerMillion === 0) {
-    return "$0";
-  }
-  return `${formatUsdPerMillion(pricing.inputPerMillion)} / ${formatUsdPerMillion(pricing.outputPerMillion)}`;
-}
-
 function validateMicroUsdInput(microUsd: number | null | undefined): number | null {
   if (microUsd === undefined || microUsd === null || !Number.isFinite(microUsd) || microUsd < 0) {
     return null;
@@ -102,16 +69,6 @@ export function formatExactMicroUsdCost(microUsd: number | null | undefined): st
   return `$${usd.toFixed(6).replace(/\.?0+$/, "")}`;
 }
 
-/** 返回元数据来源的短标签（`覆写` / `目录` / `推断` / `默认`）。 */
-export function formatMetadataSourceLabel(source: MetadataSource): string {
-  return SOURCE_SHORT_LABELS[source];
-}
-
-/** 返回元数据来源的语义说明（供悬浮提示与无障碍文本使用）。 */
-export function formatMetadataSourceDescription(source: MetadataSource): string {
-  return SOURCE_DESCRIPTION_LABELS[source];
-}
-
 /** 仅在展示名非空且与模型 ID 不同时返回规范化展示名，否则返回 `null`。 */
 export function getDistinctModelDisplayName(
   modelId: string,
@@ -135,10 +92,7 @@ export function formatModelMetaTooltip(
     parts.push(`${distinctName} (${modelId})`);
   }
   if (meta.contextWindow !== undefined) {
-    const src = meta.contextWindowSource
-      ? `（${formatMetadataSourceDescription(meta.contextWindowSource)}）`
-      : "";
-    parts.push(`上下文：${formatExactTokenCount(meta.contextWindow)} tokens${src}`);
+    parts.push(`上下文：${formatExactTokenCount(meta.contextWindow)} tokens`);
   }
   if (meta.maxOutputTokens !== undefined) {
     parts.push(`最大输出：${formatExactTokenCount(meta.maxOutputTokens)} tokens`);
@@ -155,14 +109,8 @@ export function formatModelMetaTooltip(
     if (p.cacheWritePerMillion !== undefined) {
       priceParts.push(`缓存写 ${formatUsdPerMillion(p.cacheWritePerMillion)}`);
     }
-    const priceSuffixes: string[] = [];
-    if (meta.pricingSource) {
-      priceSuffixes.push(formatMetadataSourceDescription(meta.pricingSource));
-    }
-    if (p.contextTiers && p.contextTiers.length > 0) {
-      priceSuffixes.push("含长上下文阶梯");
-    }
-    const suffixText = priceSuffixes.length > 0 ? `（${priceSuffixes.join("，")}）` : "";
+    const suffixText =
+      p.contextTiers && p.contextTiers.length > 0 ? "（含长上下文阶梯）" : "";
     parts.push(`定价（/1M）：${priceParts.join(" / ")}${suffixText}`);
   }
   return parts.join(" · ");

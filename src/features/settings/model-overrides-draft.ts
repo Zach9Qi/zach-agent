@@ -1,7 +1,6 @@
 import { parseBoundedIntInput } from "@/lib/format";
 import type {
   FlatModelPricingDto,
-  MetadataSource,
   ModelOverrideDto,
   ModelPricingDto,
   ResolvedModelMetaDto,
@@ -37,10 +36,8 @@ export const EMPTY_MODEL_OVERRIDE_INPUT: ModelOverrideDraftInput = {
 export interface EffectiveModelMetaPreview {
   displayName?: string;
   contextWindow?: number;
-  contextWindowSource?: MetadataSource;
   maxOutputTokens?: number;
   pricing?: ModelPricingDto;
-  pricingSource?: MetadataSource;
   hasOverride: boolean;
   errorMessage: string | null;
 }
@@ -368,19 +365,13 @@ export function resolveEffectiveModelMeta(
     baseOverride?.contextWindow !== undefined &&
     windowParsed.ok &&
     windowParsed.value === null &&
-    baseResolved?.contextWindowSource === "override";
+    baseResolved?.contextWindow === baseOverride.contextWindow;
   const contextWindow =
     windowParsed.ok && windowParsed.value !== null
       ? windowParsed.value
       : clearedWindow
         ? undefined
         : baseResolved?.contextWindow;
-  const contextWindowSource: MetadataSource | undefined =
-    windowParsed.ok && windowParsed.value !== null
-      ? "override"
-      : clearedWindow
-        ? undefined
-        : baseResolved?.contextWindowSource;
 
   const clearedMaxOut =
     baseOverride?.maxOutputTokens !== undefined &&
@@ -398,27 +389,24 @@ export function resolveEffectiveModelMeta(
     baseOverride?.pricing !== undefined &&
     pricingParsed.ok &&
     pricingParsed.value === null &&
-    baseResolved?.pricingSource === "override";
+    baseResolved?.pricing !== undefined &&
+    !baseResolved.pricing.contextTiers?.length &&
+    baseResolved.pricing.inputPerMillion === baseOverride.pricing.inputPerMillion &&
+    baseResolved.pricing.outputPerMillion === baseOverride.pricing.outputPerMillion &&
+    baseResolved.pricing.cacheReadPerMillion === baseOverride.pricing.cacheReadPerMillion &&
+    baseResolved.pricing.cacheWritePerMillion === baseOverride.pricing.cacheWritePerMillion;
   const pricing: ModelPricingDto | undefined =
     pricingParsed.ok && pricingParsed.value !== null
       ? pricingParsed.value
       : clearedPricing
         ? undefined
         : baseResolved?.pricing;
-  const pricingSource: MetadataSource | undefined =
-    pricingParsed.ok && pricingParsed.value !== null
-      ? "override"
-      : clearedPricing
-        ? undefined
-        : baseResolved?.pricingSource;
 
   return {
     ...(displayName !== undefined ? { displayName } : {}),
     ...(contextWindow !== undefined ? { contextWindow } : {}),
-    ...(contextWindowSource !== undefined ? { contextWindowSource } : {}),
     ...(maxOutputTokens !== undefined ? { maxOutputTokens } : {}),
     ...(pricing !== undefined ? { pricing } : {}),
-    ...(pricingSource !== undefined ? { pricingSource } : {}),
     hasOverride: !isModelOverrideDraftEmpty(draftInput),
     errorMessage,
   };

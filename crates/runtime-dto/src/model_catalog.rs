@@ -2,21 +2,6 @@
 
 use serde::{Deserialize, Serialize};
 
-/// 模型元数据的解析来源标记（区分手工覆写、官方预设精确目录、跨厂商/族表推断与保底默认）。
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-#[cfg_attr(
-    feature = "ts-export",
-    derive(ts_rs::TS),
-    ts(export, rename = "MetadataSource", export_to = "provider/")
-)]
-pub enum MetadataSourceDto {
-    Override,
-    Catalog,
-    CatalogInferred,
-    Default,
-}
-
 /// 面向用户手工覆写的平面计费单价 DTO（统一口径：USD / 1M tokens）。
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -128,7 +113,7 @@ impl ModelOverrideDto {
     }
 }
 
-/// 后端按四级优先级合并解析后下发给前端的单模型只读元数据 DTO。
+/// 后端按“用户覆写 > 精确模型名目录 > 默认 200k”解析后下发给前端的单模型只读元数据 DTO。
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 #[cfg_attr(
@@ -142,14 +127,10 @@ pub struct ResolvedModelMetaDto {
     pub display_name: Option<String>,
     #[cfg_attr(feature = "ts-export", ts(type = "number"))]
     pub context_window: u64,
-    pub context_window_source: MetadataSourceDto,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "ts-export", ts(optional, type = "number"))]
     pub max_output_tokens: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "ts-export", ts(optional))]
     pub pricing: Option<ModelPricingDto>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[cfg_attr(feature = "ts-export", ts(optional))]
-    pub pricing_source: Option<MetadataSourceDto>,
 }

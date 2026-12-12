@@ -66,7 +66,7 @@ pub(super) fn resolve_active_profile_and_model_from_store(
     })
 }
 
-/// 解析模型上下文窗口上限（经四级目录合并解析，优先取 `providers.json` 的 `model_overrides`），
+/// 解析模型上下文窗口上限（优先取 `providers.json` 的 `model_overrides`，否则按模型名精确查表，未命中默认 200k），
 /// 并返回对应 Anthropic `max_tokens`（非 Anthropic 返回 `None`）。
 #[must_use]
 pub(super) fn resolve_window_and_anthropic_output(
@@ -76,12 +76,7 @@ pub(super) fn resolve_window_and_anthropic_output(
     reasoning_effort: Option<ReasoningEffort>,
 ) -> (u64, Option<u64>) {
     let model_override = profile.model_overrides.get(model);
-    let resolved = resolve_model_meta(
-        profile.preset,
-        connection.protocol.into(),
-        model,
-        model_override,
-    );
+    let resolved = resolve_model_meta(model, model_override);
     let max_context_tokens = resolved.context_window;
     let max_output_tokens = if connection.protocol == ProtocolKindDto::AnthropicMessages {
         let desired = model_override

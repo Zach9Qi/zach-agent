@@ -8,7 +8,7 @@ use crate::dto::{
     IpcError, ProviderPresetIdDto, RefreshProviderModelsInput, RuntimeStatusDto,
     SyncProviderModelsInput, SyncProviderModelsResult,
 };
-use crate::model_catalog::resolve_models_for_preset;
+use crate::model_catalog::resolve_models;
 use crate::provider_config::{
     CustomConnectionConfig, validate_model_list, validate_profile_id,
     validate_provider_store_config,
@@ -117,12 +117,7 @@ impl ChatRuntime {
                     .map(|p| p.model_overrides.clone())
             })
             .unwrap_or_default();
-        let resolved_models = resolve_models_for_preset(
-            resolved.preset,
-            resolved.protocol.into(),
-            models.iter().map(String::as_str),
-            &saved_overrides,
-        );
+        let resolved_models = resolve_models(models.iter().map(String::as_str), &saved_overrides);
         Ok(SyncProviderModelsResult {
             models,
             resolved_models,

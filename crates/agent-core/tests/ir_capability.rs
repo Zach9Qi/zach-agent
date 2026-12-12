@@ -2271,40 +2271,12 @@ fn spi_credential_store_and_core_error_display_contracts_hold() {
 fn context_window_override_budget_formula_and_overflow_error_check() {
     use agent_core::{
         ContextBudgetConfig, DEFAULT_CONTEXT_WINDOW_TOKENS, compute_input_budget,
-        effective_output_tokens, resolve_effective_context_window, resolve_model_context_window,
+        effective_output_tokens,
     };
 
-    // 显式覆写 > 静态模型族表 > 默认值 32_768
-    assert_eq!(
-        resolve_effective_context_window(
-            ProtocolKind::AnthropicMessages,
-            "claude-sonnet-4-5",
-            Some(131_072)
-        ),
-        131_072
-    );
-    assert_eq!(
-        resolve_effective_context_window(
-            ProtocolKind::AnthropicMessages,
-            "claude-sonnet-4-5",
-            None
-        ),
-        200_000
-    );
-    assert_eq!(
-        resolve_effective_context_window(
-            ProtocolKind::OpenAiResponses,
-            "my-private-model-v1",
-            None
-        ),
-        DEFAULT_CONTEXT_WINDOW_TOKENS
-    );
-    assert_eq!(
-        resolve_model_context_window(ProtocolKind::OpenAiChatCompletions, "gpt-4.1-mini"),
-        1_000_000
-    );
-
+    assert_eq!(DEFAULT_CONTEXT_WINDOW_TOKENS, 200_000);
     let cfg = ContextBudgetConfig::default();
+    assert_eq!(cfg.default_context_window, DEFAULT_CONTEXT_WINDOW_TOKENS);
     assert_eq!(compute_input_budget(200_000, &cfg).unwrap(), 194_880);
     assert!(matches!(
         compute_input_budget(0, &cfg),

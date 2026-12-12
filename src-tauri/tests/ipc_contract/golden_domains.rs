@@ -7,19 +7,18 @@ use agent_core::{
 use agent_runtime::{
     ApprovalDecisionDto, AuthModeDto, ChatStreamEnvelope, ChatStreamEvent, CommandPrefixRuleDto,
     CustomConnectionDto, DEFAULT_PROTECTED_PATHS, DeleteProviderProfileInput, FlatModelPricingDto,
-    IpcError, MetadataSourceDto, ModelOverrideDto, ModelPricingDto, ModelRefDto, PlatformDto,
-    ProtocolKindDto, ProviderPresetIdDto, ProviderProfileDto, ReasoningEffortDto,
-    RefreshProviderModelsInput, ResolveApprovalAck, ResolveApprovalInput, ResolvedModelMetaDto,
-    RevokeTrustTargetDto, RevokeWorkspaceTrustInput, RewindAffectedFileDto, RewindFileActionDto,
-    RewindPreviewDto, RewindSessionInput, RewindSessionResultDto, RunFinishedOutcomeDto,
-    RuntimeStatusDto, SaveProviderProfileInput, SaveSecurityPolicyInput, SecurityPolicyDto,
-    SessionDetailDto, SessionSummaryDto, SetActiveModelInput, SetMaxStepsInput,
-    SetModelFavoriteInput, SetReasoningEffortInput, SetSessionApprovalModeInput,
-    SetSessionWorkspaceInput, SetTerminalShellInput, SyncProviderModelsInput,
-    SyncProviderModelsResult, TerminalShellKindDto, TerminalShellOptionDto,
-    TerminalShellPreferenceDto, TerminalShellSyntaxDto, TerminalShellsDto, TestProviderModelInput,
-    TestProviderModelResult, TokenUsageDto, WorkspaceExtraDirDto, WorkspaceTrustEntryDto,
-    list_provider_preset_dtos, project_agent_event, project_session_detail,
+    IpcError, ModelOverrideDto, ModelPricingDto, ModelRefDto, PlatformDto, ProtocolKindDto,
+    ProviderPresetIdDto, ProviderProfileDto, ReasoningEffortDto, RefreshProviderModelsInput,
+    ResolveApprovalAck, ResolveApprovalInput, ResolvedModelMetaDto, RevokeTrustTargetDto,
+    RevokeWorkspaceTrustInput, RewindAffectedFileDto, RewindFileActionDto, RewindPreviewDto,
+    RewindSessionInput, RewindSessionResultDto, RunFinishedOutcomeDto, RuntimeStatusDto,
+    SaveProviderProfileInput, SaveSecurityPolicyInput, SecurityPolicyDto, SessionDetailDto,
+    SessionSummaryDto, SetActiveModelInput, SetMaxStepsInput, SetModelFavoriteInput,
+    SetReasoningEffortInput, SetSessionApprovalModeInput, SetSessionWorkspaceInput,
+    SetTerminalShellInput, SyncProviderModelsInput, SyncProviderModelsResult, TerminalShellKindDto,
+    TerminalShellOptionDto, TerminalShellPreferenceDto, TerminalShellSyntaxDto, TerminalShellsDto,
+    TestProviderModelInput, TestProviderModelResult, TokenUsageDto, WorkspaceExtraDirDto,
+    WorkspaceTrustEntryDto, list_provider_preset_dtos, project_agent_event, project_session_detail,
 };
 use serde_json::{Value, json};
 
@@ -76,10 +75,8 @@ fn golden_runtime_status_dto() -> RuntimeStatusDto {
                         ResolvedModelMetaDto {
                             display_name: None,
                             context_window: 200_000,
-                            context_window_source: MetadataSourceDto::CatalogInferred,
                             max_output_tokens: None,
                             pricing: None,
-                            pricing_source: None,
                         },
                     ),
                     (
@@ -87,10 +84,8 @@ fn golden_runtime_status_dto() -> RuntimeStatusDto {
                         ResolvedModelMetaDto {
                             display_name: None,
                             context_window: 200_000,
-                            context_window_source: MetadataSourceDto::CatalogInferred,
                             max_output_tokens: None,
                             pricing: None,
-                            pricing_source: None,
                         },
                     ),
                 ]),
@@ -118,10 +113,8 @@ fn golden_runtime_status_dto() -> RuntimeStatusDto {
                     ResolvedModelMetaDto {
                         display_name: None,
                         context_window: 128_000,
-                        context_window_source: MetadataSourceDto::CatalogInferred,
                         max_output_tokens: None,
                         pricing: None,
-                        pricing_source: None,
                     },
                 )]),
             },
@@ -144,7 +137,6 @@ fn golden_runtime_status_dto() -> RuntimeStatusDto {
                         ResolvedModelMetaDto {
                             display_name: Some("GPT-5".into()),
                             context_window: 400_000,
-                            context_window_source: MetadataSourceDto::Catalog,
                             max_output_tokens: Some(128_000),
                             pricing: Some(ModelPricingDto {
                                 input_per_million: 1.25,
@@ -153,7 +145,6 @@ fn golden_runtime_status_dto() -> RuntimeStatusDto {
                                 cache_write_per_million: None,
                                 context_tiers: Vec::new(),
                             }),
-                            pricing_source: Some(MetadataSourceDto::Catalog),
                         },
                     ),
                     (
@@ -161,10 +152,8 @@ fn golden_runtime_status_dto() -> RuntimeStatusDto {
                         ResolvedModelMetaDto {
                             display_name: None,
                             context_window: 200_000,
-                            context_window_source: MetadataSourceDto::CatalogInferred,
                             max_output_tokens: None,
                             pricing: None,
-                            pricing_source: None,
                         },
                     ),
                 ]),
@@ -499,10 +488,8 @@ fn provider_sync_refresh_and_probe_dtos_align_with_golden_fixture() {
                 ResolvedModelMetaDto {
                     display_name: None,
                     context_window: 200_000,
-                    context_window_source: MetadataSourceDto::CatalogInferred,
                     max_output_tokens: None,
                     pricing: None,
-                    pricing_source: None,
                 },
             ),
             (
@@ -510,10 +497,8 @@ fn provider_sync_refresh_and_probe_dtos_align_with_golden_fixture() {
                 ResolvedModelMetaDto {
                     display_name: None,
                     context_window: 200_000,
-                    context_window_source: MetadataSourceDto::CatalogInferred,
                     max_output_tokens: None,
                     pricing: None,
-                    pricing_source: None,
                 },
             ),
         ]),
