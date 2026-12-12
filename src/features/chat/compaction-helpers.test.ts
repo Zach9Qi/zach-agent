@@ -11,7 +11,6 @@ import {
   interleaveMessagesAndCompactions,
   isDisplayableExactContextStatus,
   MAX_COMPACT_FOCUS_CHARS,
-  parseCompactSlashCommand,
   resolveContextPressureLevel,
   upsertCompactionRecord,
   validateCompactFocus,
@@ -53,24 +52,7 @@ function makeCompaction(override?: Partial<SessionCompactionDto>): SessionCompac
   };
 }
 
-describe("parseCompactSlashCommand 与 validateCompactFocus", () => {
-  it("严格识别 /compact 与可选保留重点，不误拦其他斜杠文本或普通消息", () => {
-    expect(parseCompactSlashCommand("/compact")).toEqual({ isCompact: true });
-    expect(parseCompactSlashCommand("  /compact   ")).toEqual({ isCompact: true });
-    expect(parseCompactSlashCommand("/compact 保留 schema 变更")).toEqual({
-      isCompact: true,
-      focus: "保留 schema 变更",
-    });
-    expect(parseCompactSlashCommand("/compact 第一行\n第二行\t补充")).toEqual({
-      isCompact: true,
-      focus: "第一行 第二行 补充",
-    });
-
-    expect(parseCompactSlashCommand("/compacts")).toEqual({ isCompact: false });
-    expect(parseCompactSlashCommand("/help")).toEqual({ isCompact: false });
-    expect(parseCompactSlashCommand("请帮我执行 /compact")).toEqual({ isCompact: false });
-  });
-
+describe("validateCompactFocus", () => {
   it("按后端边界校验保留重点的控制字符与字符数上限", () => {
     expect(validateCompactFocus(undefined)).toEqual({ ok: true });
     expect(validateCompactFocus("   ")).toEqual({ ok: true });

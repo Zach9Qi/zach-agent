@@ -5,6 +5,7 @@ import { describe, expect, it, vi } from "vitest";
 import type { ApprovalMode, IpcError } from "@/types/ipc-common";
 
 import { ChatWorkspace } from "./ChatWorkspace";
+import { EMPTY_COMPOSER_DRAFT } from "./composer/slash-commands";
 import { readyStatus } from "./tests/chat-workspace-fixtures.test.helper";
 
 function renderWithApprovalMode(overrides?: {
@@ -35,7 +36,7 @@ function renderWithApprovalMode(overrides?: {
       conversation={{
         loading: overrides?.sessionLoading ?? false,
         messages: [],
-        draft: "",
+        draft: EMPTY_COMPOSER_DRAFT,
         isStreaming: overrides?.isStreaming ?? false,
         error: null,
         onDraftChange: vi.fn(),
@@ -129,7 +130,7 @@ describe("ChatWorkspace 权限模式胶囊、Shift+Tab 快捷键与 read_only �
         conversation={{
           loading: false,
           messages: [],
-          draft: "",
+          draft: EMPTY_COMPOSER_DRAFT,
           isStreaming: false,
           error: null,
           onDraftChange: vi.fn(),
@@ -163,7 +164,7 @@ describe("ChatWorkspace 权限模式胶囊、Shift+Tab 快捷键与 read_only �
         conversation={{
           loading: false,
           messages: [],
-          draft: "",
+          draft: EMPTY_COMPOSER_DRAFT,
           isStreaming: false,
           error: null,
           onDraftChange: vi.fn(),
@@ -208,7 +209,7 @@ describe("ChatWorkspace 权限模式胶囊、Shift+Tab 快捷键与 read_only �
         conversation={{
           loading: false,
           messages: [],
-          draft: "",
+          draft: EMPTY_COMPOSER_DRAFT,
           isStreaming: extra?.isStreaming ?? false,
           error: null,
           onDraftChange: vi.fn(),
@@ -290,7 +291,7 @@ describe("ChatWorkspace 权限模式胶囊、Shift+Tab 快捷键与 read_only �
         conversation={{
           loading: false,
           messages: [],
-          draft: "",
+          draft: EMPTY_COMPOSER_DRAFT,
           isStreaming: false,
           error: null,
           onDraftChange: vi.fn(),
@@ -329,7 +330,7 @@ describe("ChatWorkspace 权限模式胶囊、Shift+Tab 快捷键与 read_only �
         conversation={{
           loading: false,
           messages: [],
-          draft: "",
+          draft: EMPTY_COMPOSER_DRAFT,
           isStreaming: false,
           error: null,
           onDraftChange: vi.fn(),
@@ -386,7 +387,7 @@ describe("ChatWorkspace 权限模式胶囊、Shift+Tab 快捷键与 read_only �
         conversation={{
           loading: false,
           messages: [],
-          draft: "",
+          draft: EMPTY_COMPOSER_DRAFT,
           isStreaming: false,
           error: null,
           onDraftChange: vi.fn(),

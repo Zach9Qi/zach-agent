@@ -5,6 +5,7 @@ import { describe, expect, it, vi } from "vitest";
 import type { ChatMessage } from "@/types/ui-chat";
 
 import { ChatWorkspace } from "./ChatWorkspace";
+import { EMPTY_COMPOSER_DRAFT } from "./composer/slash-commands";
 import { readyStatus, renderWorkspace, UNIVERSAL_EFFORTS } from "./tests/chat-workspace-fixtures.test.helper";
 
 describe("ChatWorkspace 键盘交互、流式状态、空态与回底控件", () => {
@@ -48,7 +49,7 @@ describe("ChatWorkspace 键盘交互、流式状态、空态与回底控件", ()
           }}
           conversation={{
             messages: [],
-            draft: "",
+            draft: EMPTY_COMPOSER_DRAFT,
             isStreaming: true,
             error: null,
             onDraftChange: vi.fn(),
@@ -111,7 +112,7 @@ describe("ChatWorkspace 键盘交互、流式状态、空态与回底控件", ()
                       status: "failed",
                     },
                   ],
-          draft: "",
+          draft: EMPTY_COMPOSER_DRAFT,
           isStreaming: true,
           error: null,
           onDraftChange: vi.fn(),
@@ -270,7 +271,7 @@ describe("ChatWorkspace 键盘交互、流式状态、空态与回底控件", ()
         }}
         conversation={{
           messages: [],
-          draft: "",
+          draft: EMPTY_COMPOSER_DRAFT,
           isStreaming: false,
           error: { code: "INTERNAL_ERROR", message: "工作区日志写入失败", retryable: false },
           onDraftChange: vi.fn(),
@@ -336,7 +337,7 @@ describe("ChatWorkspace 键盘交互、流式状态、空态与回底控件", ()
       runtime: { status: isDesktop ? readyStatus : null, loading: false, error: null },
       conversation: {
         messages: [],
-        draft: "",
+        draft: EMPTY_COMPOSER_DRAFT,
         isStreaming,
         error: null,
         onDraftChange: vi.fn(),
@@ -393,7 +394,7 @@ describe("ChatWorkspace 键盘交互、流式状态、空态与回底控件", ()
     });
     const conv = {
       messages: [],
-      draft: "",
+      draft: EMPTY_COMPOSER_DRAFT,
       isStreaming: false,
       error: null,
       onDraftChange: vi.fn(),
@@ -473,7 +474,7 @@ describe("ChatWorkspace 键盘交互、流式状态、空态与回底控件", ()
         }}
         conversation={{
           messages: [],
-          draft: "",
+          draft: EMPTY_COMPOSER_DRAFT,
           isStreaming: false,
           error: null,
           onDraftChange: vi.fn(),
@@ -580,7 +581,7 @@ describe("ChatWorkspace 键盘交互、流式状态、空态与回底控件", ()
                     { id: "u-1", role: "user", content: "继续生成" },
                     { id: "a-1", role: "assistant", content: "输出完成", status: "completed" },
                   ],
-          draft: "",
+          draft: EMPTY_COMPOSER_DRAFT,
           isStreaming: false,
           error: null,
           onDraftChange: vi.fn(),

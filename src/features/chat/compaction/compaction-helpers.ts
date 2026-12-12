@@ -11,31 +11,6 @@ import type { ChatMessage } from "@/types/ui-chat";
 /** 与后端 `compact_ops::MAX_COMPACT_FOCUS_CHARS` 对齐的最大保留重点字符数。 */
 export const MAX_COMPACT_FOCUS_CHARS = 1_000;
 
-export type CompactSlashParseResult =
-  | { readonly isCompact: true; readonly focus?: string }
-  | { readonly isCompact: false };
-
-const COMPACT_SLASH_RE = /^\/compact(?:\s+([\s\S]*))?$/;
-
-/**
- * 识别输入舱中的 `/compact [保留重点]` 快捷命令：
- * 仅严格匹配 `/compact` 或 `/compact <空白><正文>`，不误拦 `/compacts` 等其他前缀；
- * 多行保留重点的换行会被折叠为空格，避免触碰后端控制字符校验。
- */
-export function parseCompactSlashCommand(rawDraft: string): CompactSlashParseResult {
-  const trimmed = rawDraft.trim();
-  const match = COMPACT_SLASH_RE.exec(trimmed);
-  if (!match) {
-    return { isCompact: false };
-  }
-  const rawFocus = match[1];
-  if (rawFocus === undefined) {
-    return { isCompact: true };
-  }
-  const normalized = normalizeCompactFocusWhitespace(rawFocus);
-  return normalized.length > 0 ? { isCompact: true, focus: normalized } : { isCompact: true };
-}
-
 function normalizeCompactFocusWhitespace(raw: string): string {
   return raw.replace(/[\r\n\t]+/g, " ").trim();
 }
