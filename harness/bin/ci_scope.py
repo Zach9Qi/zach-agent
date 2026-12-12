@@ -99,6 +99,7 @@ BOTH_RS_HARNESS_FILES = frozenset({"Cargo.toml", "clippy.toml"})
 IPC_CONTRACT_FILES = frozenset({
     "Cargo.toml",
     "Cargo.lock",
+    ".cargo/config.toml",
     "scripts/sync-ipc-types.ts",
     "package.json",
 })

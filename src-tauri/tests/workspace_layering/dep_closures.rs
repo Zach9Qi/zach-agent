@@ -9,7 +9,8 @@ use super::support::{
     FORBIDDEN_RUNTIME_CONFIG_DEPS, FORBIDDEN_RUNTIME_DTO_DEPS, FORBIDDEN_TERMINAL_PTY_DEPS,
     build_default_closure_graph, closure_hits, find_ident_refs, load_cargo_lock_deps,
     load_workspace_manifests, load_workspace_prod_deps_split, load_workspace_prod_manifests,
-    missing_provider_common_dep, parse_manifest_deps, parse_prod_deps, prod_dep_whitelist_diff,
+    missing_provider_common_dep, parse_manifest_deps, parse_manifest_deps_with_workspace,
+    parse_prod_deps, parse_prod_deps_with_workspace, parse_workspace_deps, prod_dep_whitelist_diff,
     workspace_root,
 };
 
@@ -423,6 +424,172 @@ fn parse_prod_deps_distinguishes_default_active_vs_optional_and_propagates_works
         closure_hits(&leaky_graph, "zach-agent", &["ts-rs"]),
         vec!["zach-agent -> runtime-dto -> ts-rs".to_owned()]
     );
+}
+
+#[test]
+fn workspace_dependency_inheritance_propagates_package_and_features() {
+    let lock = HashMap::from([(
+        "runtime-dto".to_owned(),
+        vec!["serde".to_owned(), "ts-rs".to_owned()],
+    )]);
+
+    // 1. 正向：正常可选 ts-rs = { workspace = true, optional = true } 未激活时不误报
+    let clean_ws_deps = parse_workspace_deps(
+        "[workspace.dependencies]\nts-rs = { version = \"12.0.1\", features = [\"no-serde-warnings\"] }\nruntime-dto = { path = \"crates/runtime-dto\" }\n",
+    );
+    let dto_toml = "[package]\nname = \"runtime-dto\"\n[features]\nts-export = [\"dep:ts-rs\"]\n[dependencies]\nserde = \"1\"\nts-rs = { workspace = true, optional = true }\n";
+    let dto_split = parse_prod_deps_with_workspace(dto_toml, Some(&clean_ws_deps));
+    assert_eq!(dto_split.default_active, vec!["serde".to_owned()]);
+    assert_eq!(dto_split.optional_inactive, vec!["ts-rs".to_owned()]);
+
+    let clean_ws = HashMap::from([
+        (
+            "runtime-dto".to_owned(),
+            parse_manifest_deps_with_workspace(dto_toml, Some(&clean_ws_deps)),
+        ),
+        (
+            "zach-agent".to_owned(),
+            parse_manifest_deps_with_workspace(
+                "[package]\nname = \"zach-agent\"\n[dependencies]\nruntime-dto = { workspace = true }\n",
+                Some(&clean_ws_deps),
+            ),
+        ),
+    ]);
+    for root in ["runtime-dto", "zach-agent"] {
+        assert!(
+            closure_hits(
+                &build_default_closure_graph(&clean_ws, &lock, root),
+                root,
+                &["ts-rs"]
+            )
+            .is_empty()
+        );
+    }
+
+    // 2. 负向：根 [workspace.dependencies] 为 runtime-dto 预设 features = ["ts-export"]，成员以 workspace = true 继承必被捕获
+    let leaky_feat_ws_deps = parse_workspace_deps(
+        "[workspace.dependencies]\nts-rs = { version = \"12.0.1\" }\nruntime-dto = { path = \"crates/runtime-dto\", features = [\"ts-export\"] }\n",
+    );
+    let leaky_feat_ws = HashMap::from([
+        (
+            "runtime-dto".to_owned(),
+            parse_manifest_deps_with_workspace(dto_toml, Some(&leaky_feat_ws_deps)),
+        ),
+        (
+            "zach-agent".to_owned(),
+            parse_manifest_deps_with_workspace(
+                "[package]\nname = \"zach-agent\"\n[dependencies]\nruntime-dto = { workspace = true, features = [\"extra\"] }\n",
+                Some(&leaky_feat_ws_deps),
+            ),
+        ),
+    ]);
+    assert_eq!(
+        closure_hits(
+            &build_default_closure_graph(&leaky_feat_ws, &lock, "zach-agent"),
+            "zach-agent",
+            &["ts-rs"]
+        ),
+        vec!["zach-agent -> runtime-dto -> ts-rs".to_owned()]
+    );
+
+    // 3. 负向：根 [workspace.dependencies] 通过 package = "ts-rs" 改名，成员以 workspace = true 继承必被捕获
+    let renamed_ws_deps = parse_workspace_deps(
+        "[workspace.dependencies]\nmy_ts = { package = \"ts_rs\", version = \"12.0.1\" }\nruntime-dto = { path = \"crates/runtime-dto\" }\n",
+    );
+    let renamed_dto_toml = "[package]\nname = \"runtime-dto\"\n[dependencies]\nserde = \"1\"\nmy_ts = { workspace = true }\n";
+    let renamed_split = parse_prod_deps_with_workspace(renamed_dto_toml, Some(&renamed_ws_deps));
+    assert_eq!(
+        renamed_split.default_active,
+        vec!["serde".to_owned(), "ts-rs".to_owned()]
+    );
+    let renamed_ws = HashMap::from([
+        (
+            "runtime-dto".to_owned(),
+            parse_manifest_deps_with_workspace(renamed_dto_toml, Some(&renamed_ws_deps)),
+        ),
+        (
+            "zach-agent".to_owned(),
+            parse_manifest_deps_with_workspace(
+                "[package]\nname = \"zach-agent\"\n[dependencies]\nruntime-dto = { workspace = true }\n",
+                Some(&renamed_ws_deps),
+            ),
+        ),
+    ]);
+    assert_eq!(
+        closure_hits(
+            &build_default_closure_graph(&renamed_ws, &lock, "runtime-dto"),
+            "runtime-dto",
+            &["ts-rs"]
+        ),
+        vec!["runtime-dto -> ts-rs".to_owned()]
+    );
+    assert_eq!(
+        closure_hits(
+            &build_default_closure_graph(&renamed_ws, &lock, "zach-agent"),
+            "zach-agent",
+            &["ts-rs"]
+        ),
+        vec!["zach-agent -> runtime-dto -> ts-rs".to_owned()]
+    );
+}
+
+#[test]
+fn workspace_dependency_inheritance_respects_cargo_default_features_semantics() {
+    let lock = HashMap::from([(
+        "runtime-dto".to_owned(),
+        vec!["serde".to_owned(), "ts-rs".to_owned()],
+    )]);
+    let ws_deps = parse_workspace_deps(
+        "[workspace.dependencies]\nts-rs = { version = \"12.0.1\" }\ndto_no_def = { package = \"runtime-dto\", path = \"crates/runtime-dto\", default-features = false }\ndto_with_def = { package = \"runtime-dto\", path = \"crates/runtime-dto\" }\n",
+    );
+    let dto_default_on = parse_manifest_deps_with_workspace(
+        "[package]\nname = \"runtime-dto\"\n[features]\ndefault = [\"ts-export\"]\nts-export = [\"dep:ts-rs\"]\n[dependencies]\nts-rs = { workspace = true, optional = true }\n",
+        Some(&ws_deps),
+    );
+
+    // 1. workspace=false 且成员未设 -> 保持 false；非 workspace 依赖成员设 false -> 正常关闭
+    for shell_toml in [
+        "[package]\nname = \"zach-agent\"\n[dependencies]\ndto_no_def = { workspace = true }\n",
+        "[package]\nname = \"zach-agent\"\n[dependencies]\nruntime-dto = { path = \"../crates/runtime-dto\", default-features = false }\n",
+    ] {
+        let ws = HashMap::from([
+            ("runtime-dto".to_owned(), dto_default_on.clone()),
+            (
+                "zach-agent".to_owned(),
+                parse_manifest_deps_with_workspace(shell_toml, Some(&ws_deps)),
+            ),
+        ]);
+        assert!(
+            closure_hits(
+                &build_default_closure_graph(&ws, &lock, "zach-agent"),
+                "zach-agent",
+                &["ts-rs"]
+            )
+            .is_empty()
+        );
+    }
+
+    // 2. workspace=false 且成员显式 true -> 启用 default；workspace=true 时成员设 false 按 Cargo 语义无效（仍启用 default），不放行绕过
+    for shell_toml in [
+        "[package]\nname = \"zach-agent\"\n[dependencies]\ndto_no_def = { workspace = true, default-features = true }\n",
+        "[package]\nname = \"zach-agent\"\n[dependencies]\ndto_with_def = { workspace = true, default-features = false }\n",
+    ] {
+        let ws = HashMap::from([
+            ("runtime-dto".to_owned(), dto_default_on.clone()),
+            (
+                "zach-agent".to_owned(),
+                parse_manifest_deps_with_workspace(shell_toml, Some(&ws_deps)),
+            ),
+        ]);
+        assert_eq!(
+            closure_hits(
+                &build_default_closure_graph(&ws, &lock, "zach-agent"),
+                "zach-agent",
+                &["ts-rs"]
+            ),
+            vec!["zach-agent -> runtime-dto -> ts-rs".to_owned()]
+        );
+    }
 }
 
 #[test]

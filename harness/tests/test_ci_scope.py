@@ -134,7 +134,7 @@ class ClassifyPathsTest(unittest.TestCase):
             "src-tauri/Cargo.toml",
             "rustfmt.toml",
             "rust-toolchain.toml",
-            ".cargo/config.toml",
+            ".cargo/other.toml",
         ):
             self.assertEqual(
                 ci_scope.classify_paths([path]),
@@ -169,6 +169,7 @@ class ClassifyPathsTest(unittest.TestCase):
         expected = {
             "Cargo.toml": scope_dict(rust=True, harness=True, ipc_contract=True),
             "Cargo.lock": scope_dict(rust=True, ipc_contract=True),
+            ".cargo/config.toml": scope_dict(rust=True, ipc_contract=True),
             "crates/runtime-dto/Cargo.toml": scope_dict(rust=True, ipc_contract=True),
             "crates/runtime-dto/src/ts_export.rs": scope_dict(frontend=True, rust=True, ipc_contract=True),
             "crates/runtime-dto/tests/dto_contract.rs": scope_dict(rust=True, ipc_contract=True),
@@ -606,6 +607,15 @@ class WorkflowContractAlignmentTest(unittest.TestCase):
                 "cargo clippy -p runtime-dto --all-targets --features ts-export -- -D warnings",
                 "bun run ipc:check",
             ],
+        )
+
+        # .cargo/config.toml 承载 TS_RS_EXPORT_DIR 默认路径，变更时必须触发 rust 与 ipc-contract
+        cargo_cfg = (ROOT / ".cargo" / "config.toml").read_text(encoding="utf-8")
+        self.assertIn("TS_RS_EXPORT_DIR", cargo_cfg)
+        self.assertIn(".cargo/config.toml", ci_scope.IPC_CONTRACT_FILES)
+        self.assertEqual(
+            ci_scope.classify_paths([".cargo/config.toml"]),
+            scope_dict(rust=True, ipc_contract=True),
         )
 
 

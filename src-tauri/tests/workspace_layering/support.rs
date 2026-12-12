@@ -307,6 +307,14 @@ pub(super) fn normalize_crate_name(name: &str) -> String {
     name.replace('_', "-")
 }
 
+/// 根 `Cargo.toml` `[workspace.dependencies]` 中的可继承依赖模板。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) struct WorkspaceDepSpec {
+    pub pkg: String,
+    pub default_features: bool,
+    pub features: Vec<String>,
+}
+
 /// 单条生产依赖条目（含别名、真实归一化 crate 名、`optional` 与默认传递的 feature 列表）。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) struct DepSpec {
@@ -331,75 +339,161 @@ pub(super) struct ParsedProdDeps {
     pub optional_inactive: Vec<String>,
 }
 
-fn collect_dep_specs(table: &Table, out: &mut Vec<DepSpec>) {
-    for (alias, spec) in table {
+fn extract_str_array(val: Option<&Value>) -> Vec<String> {
+    val.and_then(Value::as_array)
+        .map(|items| {
+            items
+                .iter()
+                .filter_map(Value::as_str)
+                .map(str::to_owned)
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+fn read_default_features_flag(tbl: Option<&Table>) -> Option<bool> {
+    tbl.and_then(|t| {
+        t.get("default-features")
+            .or_else(|| t.get("default_features"))
+    })
+    .and_then(Value::as_bool)
+}
+
+/// 解析根 `Cargo.toml` 的 `[workspace.dependencies]`，供成员 `workspace = true` 依赖继承。
+pub(super) fn parse_workspace_deps(
+    root_manifest_source: &str,
+) -> HashMap<String, WorkspaceDepSpec> {
+    let table: Table = toml::from_str(root_manifest_source).expect("解析根 Cargo.toml 失败");
+    let mut out = HashMap::new();
+    let Some(ws_deps) = table
+        .get("workspace")
+        .and_then(Value::as_table)
+        .and_then(|ws| ws.get("dependencies"))
+        .and_then(Value::as_table)
+    else {
+        return out;
+    };
+    for (key, spec) in ws_deps {
         let tbl = spec.as_table();
         let actual = tbl
             .and_then(|t| t.get("package"))
             .and_then(Value::as_str)
-            .unwrap_or(alias.as_str());
-        let optional = tbl
-            .and_then(|t| t.get("optional"))
-            .and_then(Value::as_bool)
-            .unwrap_or(false);
-        let default_features = tbl
-            .and_then(|t| {
-                t.get("default-features")
-                    .or_else(|| t.get("default_features"))
-            })
-            .and_then(Value::as_bool)
-            .unwrap_or(true);
-        let features = tbl
-            .and_then(|t| t.get("features"))
-            .and_then(Value::as_array)
-            .map(|items| {
-                items
-                    .iter()
-                    .filter_map(Value::as_str)
-                    .map(str::to_owned)
-                    .collect()
-            })
-            .unwrap_or_default();
-        out.push(DepSpec {
-            alias: alias.clone(),
-            pkg: normalize_crate_name(actual),
-            optional,
-            default_features,
-            features,
-        });
+            .unwrap_or(key.as_str());
+        let default_features = read_default_features_flag(tbl).unwrap_or(true);
+        let features = extract_str_array(tbl.and_then(|t| t.get("features")));
+        out.insert(
+            key.clone(),
+            WorkspaceDepSpec {
+                pkg: normalize_crate_name(actual),
+                default_features,
+                features,
+            },
+        );
+    }
+    out
+}
+
+fn resolve_dep_spec(
+    alias: &str,
+    spec: &Value,
+    ws_deps: Option<&HashMap<String, WorkspaceDepSpec>>,
+) -> DepSpec {
+    let tbl = spec.as_table();
+    let inherit_ws = tbl
+        .and_then(|t| t.get("workspace"))
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+    let optional = tbl
+        .and_then(|t| t.get("optional"))
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+    let member_default = read_default_features_flag(tbl);
+    let member_features = extract_str_array(tbl.and_then(|t| t.get("features")));
+
+    let (pkg, default_features, features) = if inherit_ws {
+        let ws_dep = ws_deps
+            .and_then(|map| map.get(alias))
+            .unwrap_or_else(|| {
+                panic!(
+                    "依赖 `{alias}` 声明 workspace = true，但根 Cargo.toml [workspace.dependencies] 缺少该条目"
+                )
+            });
+        // Cargo 继承语义：workspace 未设 default-features = false 时成员无法关闭默认特性；
+        // 若 workspace 设为 false，则仅当成员显式设 default-features = true 时才启用。
+        let merged_default = ws_dep.default_features || member_default.unwrap_or(false);
+        let mut merged_features = ws_dep.features.clone();
+        for feat in member_features {
+            if !merged_features.contains(&feat) {
+                merged_features.push(feat);
+            }
+        }
+        let pkg = tbl
+            .and_then(|t| t.get("package"))
+            .and_then(Value::as_str)
+            .map(normalize_crate_name)
+            .unwrap_or_else(|| ws_dep.pkg.clone());
+        (pkg, merged_default, merged_features)
+    } else {
+        let actual = tbl
+            .and_then(|t| t.get("package"))
+            .and_then(Value::as_str)
+            .unwrap_or(alias);
+        (
+            normalize_crate_name(actual),
+            member_default.unwrap_or(true),
+            member_features,
+        )
+    };
+
+    DepSpec {
+        alias: alias.to_owned(),
+        pkg,
+        optional,
+        default_features,
+        features,
     }
 }
 
-/// 解析单个 `Cargo.toml` 的全部生产依赖表（`[dependencies]`、`[target.*.dependencies]`）与 `[features]`。
-pub(super) fn parse_manifest_deps(manifest_source: &str) -> WorkspaceManifest {
+fn collect_dep_specs(
+    table: &Table,
+    ws_deps: Option<&HashMap<String, WorkspaceDepSpec>>,
+    out: &mut Vec<DepSpec>,
+) {
+    for (alias, spec) in table {
+        out.push(resolve_dep_spec(alias, spec, ws_deps));
+    }
+}
+
+/// 解析单个 `Cargo.toml` 的全部生产依赖表（`[dependencies]`、`[target.*.dependencies]`）与 `[features]`，
+/// 当提供 `ws_deps` 时按 Cargo 规则合并 `[workspace.dependencies]` 继承项。
+pub(super) fn parse_manifest_deps_with_workspace(
+    manifest_source: &str,
+    ws_deps: Option<&HashMap<String, WorkspaceDepSpec>>,
+) -> WorkspaceManifest {
     let table: Table = toml::from_str(manifest_source).expect("解析 Cargo.toml 失败");
     let mut deps = Vec::new();
     if let Some(normal) = table.get("dependencies").and_then(Value::as_table) {
-        collect_dep_specs(normal, &mut deps);
+        collect_dep_specs(normal, ws_deps, &mut deps);
     }
     if let Some(targets) = table.get("target").and_then(Value::as_table) {
         for target_cfg in targets.values().filter_map(Value::as_table) {
             if let Some(normal) = target_cfg.get("dependencies").and_then(Value::as_table) {
-                collect_dep_specs(normal, &mut deps);
+                collect_dep_specs(normal, ws_deps, &mut deps);
             }
         }
     }
     let mut features = HashMap::new();
     if let Some(feat_table) = table.get("features").and_then(Value::as_table) {
         for (name, val) in feat_table {
-            let items = val
-                .as_array()
-                .map(|arr| {
-                    arr.iter()
-                        .filter_map(Value::as_str)
-                        .map(str::to_owned)
-                        .collect()
-                })
-                .unwrap_or_default();
-            features.insert(name.clone(), items);
+            features.insert(name.clone(), extract_str_array(Some(val)));
         }
     }
     WorkspaceManifest { deps, features }
+}
+
+/// 解析单个独立 `Cargo.toml`（不依赖根 `[workspace.dependencies]`）。
+pub(super) fn parse_manifest_deps(manifest_source: &str) -> WorkspaceManifest {
+    parse_manifest_deps_with_workspace(manifest_source, None)
 }
 
 /// 在给定已激活 feature 集合下，计算单个 manifest 的激活依赖别名与跨依赖传递的 `(dep_pkg, sub_feature)`。
@@ -476,14 +570,10 @@ fn resolve_manifest_active_deps(
     (active_aliases, forwarded)
 }
 
-/// 解析单个 `Cargo.toml` 的生产依赖（采集 `[dependencies]` 与 `[target.*.dependencies]`，
-/// 严格区分默认激活依赖与未被 `[features].default` 激活的 `optional = true` 依赖，
-/// 解析 `package = "..."` 改名并归一化 `-`/`_`，排除 `[dev-dependencies]` 与 `[build-dependencies]`）。
-pub(super) fn parse_prod_deps(manifest_source: &str) -> ParsedProdDeps {
-    let manifest = parse_manifest_deps(manifest_source);
+fn split_prod_deps(manifest: &WorkspaceManifest) -> ParsedProdDeps {
     let mut initial = BTreeSet::new();
     initial.insert("default".to_owned());
-    let (active_aliases, _) = resolve_manifest_active_deps(&manifest, &initial);
+    let (active_aliases, _) = resolve_manifest_active_deps(manifest, &initial);
 
     let mut default_active = Vec::new();
     let mut optional_inactive = Vec::new();
@@ -505,7 +595,26 @@ pub(super) fn parse_prod_deps(manifest_source: &str) -> ParsedProdDeps {
     }
 }
 
+/// 解析单个 `Cargo.toml` 的生产依赖（采集 `[dependencies]` 与 `[target.*.dependencies]`，
+/// 严格区分默认激活依赖与未被 `[features].default` 激活的 `optional = true` 依赖，
+/// 支持 `[workspace.dependencies]` 继承与 `package = "..."` 改名归一化，排除 `[dev-dependencies]` 与 `[build-dependencies]`）。
+pub(super) fn parse_prod_deps_with_workspace(
+    manifest_source: &str,
+    ws_deps: Option<&HashMap<String, WorkspaceDepSpec>>,
+) -> ParsedProdDeps {
+    let manifest = parse_manifest_deps_with_workspace(manifest_source, ws_deps);
+    split_prod_deps(&manifest)
+}
+
+/// 解析单个独立 `Cargo.toml` 的生产依赖（不依赖根 `[workspace.dependencies]`）。
+pub(super) fn parse_prod_deps(manifest_source: &str) -> ParsedProdDeps {
+    parse_prod_deps_with_workspace(manifest_source, None)
+}
+
 pub(super) fn load_workspace_manifests(root: &Path) -> HashMap<String, WorkspaceManifest> {
+    let root_manifest_text =
+        std::fs::read_to_string(root.join("Cargo.toml")).expect("读取根 Cargo.toml 失败");
+    let ws_deps = parse_workspace_deps(&root_manifest_text);
     let mut map = HashMap::new();
     for entry in std::fs::read_dir(root.join("crates")).expect("读取 crates/ 失败") {
         let dir = entry.expect("读取目录项失败").path();
@@ -518,7 +627,10 @@ pub(super) fn load_workspace_manifests(root: &Path) -> HashMap<String, Workspace
                     .as_str()
                     .expect("缺少 package.name"),
             );
-            map.insert(name, parse_manifest_deps(&text));
+            map.insert(
+                name,
+                parse_manifest_deps_with_workspace(&text, Some(&ws_deps)),
+            );
         }
     }
     let tauri_manifest = root.join("src-tauri/Cargo.toml");
@@ -531,40 +643,19 @@ pub(super) fn load_workspace_manifests(root: &Path) -> HashMap<String, Workspace
                 .as_str()
                 .expect("缺少 package.name"),
         );
-        map.insert(name, parse_manifest_deps(&text));
+        map.insert(
+            name,
+            parse_manifest_deps_with_workspace(&text, Some(&ws_deps)),
+        );
     }
     map
 }
 
 pub(super) fn load_workspace_prod_deps_split(root: &Path) -> HashMap<String, ParsedProdDeps> {
-    let mut map = HashMap::new();
-    for entry in std::fs::read_dir(root.join("crates")).expect("读取 crates/ 失败") {
-        let dir = entry.expect("读取目录项失败").path();
-        let manifest = dir.join("Cargo.toml");
-        if manifest.is_file() {
-            let text = std::fs::read_to_string(&manifest).expect("读取 Cargo.toml 失败");
-            let parsed: Table = toml::from_str(&text).expect("解析 Cargo.toml 失败");
-            let name = normalize_crate_name(
-                parsed["package"]["name"]
-                    .as_str()
-                    .expect("缺少 package.name"),
-            );
-            map.insert(name, parse_prod_deps(&text));
-        }
-    }
-    let tauri_manifest = root.join("src-tauri/Cargo.toml");
-    if tauri_manifest.is_file() {
-        let text =
-            std::fs::read_to_string(&tauri_manifest).expect("读取 src-tauri/Cargo.toml 失败");
-        let parsed: Table = toml::from_str(&text).expect("解析 Cargo.toml 失败");
-        let name = normalize_crate_name(
-            parsed["package"]["name"]
-                .as_str()
-                .expect("缺少 package.name"),
-        );
-        map.insert(name, parse_prod_deps(&text));
-    }
-    map
+    load_workspace_manifests(root)
+        .into_iter()
+        .map(|(name, manifest)| (name, split_prod_deps(&manifest)))
+        .collect()
 }
 
 pub(super) fn load_workspace_prod_manifests(root: &Path) -> HashMap<String, Vec<String>> {

@@ -28,12 +28,12 @@ export const MAX_GENERATED_LINES = 500;
 
 const GENERATED_HEADER = "// 由 `bun run ipc:sync` 从 crates/runtime-dto 自动生成，不要手改。";
 
-const HANDWRITTEN_ALIAS_SOURCES: Readonly<Record<string, string>> = {
-  Platform: "./ipc-common",
-  BuiltInProviderPresetId: "./ipc-provider",
-  ToolCallStatus: "./ipc-chat",
-  TraceStepStatus: "./ipc-chat",
-};
+const HANDWRITTEN_ALIAS_SOURCES: ReadonlyMap<string, string> = new Map([
+  ["Platform", "./ipc-common"],
+  ["BuiltInProviderPresetId", "./ipc-provider"],
+  ["ToolCallStatus", "./ipc-chat"],
+  ["TraceStepStatus", "./ipc-chat"],
+]);
 
 const SCRIPT_DIR = dirname(fileURLToPath(import.meta.url));
 const REPO_ROOT = resolve(SCRIPT_DIR, "..");
@@ -380,8 +380,8 @@ export function renderDomainFilesFromBindings(bindingsDir: string): Record<IpcDo
         let importSource: string | undefined;
         if (ownerDomain && ownerDomain !== domain) {
           importSource = `./ipc-${ownerDomain}.generated`;
-        } else if (id in HANDWRITTEN_ALIAS_SOURCES) {
-          importSource = HANDWRITTEN_ALIAS_SOURCES[id];
+        } else {
+          importSource = HANDWRITTEN_ALIAS_SOURCES.get(id);
         }
         if (importSource) {
           let bucket = importsBySource.get(importSource);

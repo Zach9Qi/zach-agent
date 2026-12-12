@@ -92,6 +92,20 @@ describe("scripts/sync-ipc-types.ts 跨端契约生成与漂移拦截自测", ()
     }
   });
 
+  it("原型安全回归：DTO 含 toString/constructor/valueOf 字段名时不误判为手写别名导入", () => {
+    const bindingsDir = createTempDir("ipc-bindings-proto-");
+    writeMinimalFixtureBindings(bindingsDir);
+    writeFileSync(
+      join(bindingsDir, "chat", "ProtoFieldDto.ts"),
+      "export type ProtoFieldDto = { toString: string, constructor: string, valueOf: number, };\n",
+      "utf-8",
+    );
+
+    const rendered = renderDomainFilesFromBindings(bindingsDir);
+    expect(rendered.chat).toContain("export type ProtoFieldDto = { toString: string; constructor: string; valueOf: number };");
+    expect(rendered.chat).not.toMatch(/import type/);
+  });
+
   it("负向漂移拦截：篡改或删除任一生成文件时 --check 返回非零并精准报出文件名与行号", () => {
     const bindingsDir = createTempDir("ipc-bindings-drift-");
     const outDir = createTempDir("ipc-out-drift-");
