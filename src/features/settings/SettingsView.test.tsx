@@ -70,11 +70,11 @@ describe("SettingsView 导航、搜索、通用步数上限与状态提示", () 
     await user.click(within(searchedThemeGroup).getByRole("radio", { name: "浅色" }));
     expect(onThemeChange).toHaveBeenCalledWith("light");
 
-    // 搜索空态提示词“禁用路径”与“高危终端命令拦截”均须精准命中对应真实分组，不得误空。
+    // 搜索“敏感文件保护”与“工作区信任”精准命中对应真实分组。
     await user.clear(searchInput);
-    await pasteInto(user, searchInput, "禁用路径");
-    expect(screen.getByText("禁止访问的路径")).toBeVisible();
-    expect(screen.getByLabelText("新增禁止访问路径")).toBeVisible();
+    await pasteInto(user, searchInput, "敏感文件保护");
+    expect(screen.getByText("敏感文件保护")).toBeVisible();
+    expect(screen.getByLabelText("新增敏感文件保护路径")).toBeVisible();
 
     await user.clear(searchInput);
     await pasteInto(user, searchInput, "工作区信任");

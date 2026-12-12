@@ -519,7 +519,7 @@ for (const scheme of DUAL_SCHEMES) {
       await deleteDialog.getByRole("button", { name: "确认删除" }).click();
       await expect(deleteDialog).toHaveCount(0);
 
-      // 3. 安全与权限 Tab：默认权限模式 SegmentedControl、禁止访问路径与无旧契约字段持久化。
+      // 3. 安全与权限 Tab：默认权限模式 SegmentedControl、敏感文件保护路径与无旧契约字段持久化。
       await page.getByRole("tab", { name: "安全与权限" }).click();
       const readOnlyRadio = page
         .getByRole("radiogroup", { name: "新会话默认权限模式" })
@@ -527,7 +527,7 @@ for (const scheme of DUAL_SCHEMES) {
       await expect(readOnlyRadio).toHaveCSS("cursor", "pointer");
       await readOnlyRadio.click();
 
-      await page.getByLabel("新增禁止访问路径").fill("**/*.secret");
+      await page.getByLabel("新增敏感文件保护路径").fill("**/*.secret");
       await page.getByRole("button", { name: "添加", exact: true }).click();
       await expect
         .poll(async () => (await readInvokedCalls(page)).filter((c) => c.cmd === "save_security_policy").length)
@@ -777,6 +777,149 @@ for (const scheme of DUAL_SCHEMES) {
 
       const commands = await readInvokedCommands(page);
       expect(commands.filter((cmd) => cmd === "refresh_provider_models")).toHaveLength(2);
+      expectNoRuntimeErrors(errors);
+    });
+
+    test("T-110 安全与权限三分组、敏感路径恢复默认与工作区持久信任撤销（亮暗视觉与交互）", async ({
+      page,
+    }, testInfo) => {
+      const errors = trackPageErrors(page);
+      await installTauriMock(page, {
+        platform: "windows",
+        apiKeyConfigured: true,
+        securityPolicy: {
+          defaultMode: "auto_edit",
+          protectedPaths: ["**/.env", "**/.env.*", "**/*.pem"],
+          workspaceTrust: {
+            "C:\\Users\\demo\\workspace-alpha": {
+              commandPrefixes: [
+                { shell: "gitBash", prefix: ["git", "status"] },
+                { shell: "pwsh", prefix: ["cargo", "test"] },
+              ],
+              extraDirs: [
+                { canonicalDir: "C:\\shared\\readonly-docs", access: "read" },
+                { canonicalDir: "C:\\shared\\build-out", access: "write" },
+              ],
+              allowedTools: ["mcp_slack_post"],
+            },
+            "C:\\Users\\demo\\workspace-beta": {
+              commandPrefixes: [],
+              extraDirs: [],
+              allowedTools: ["plugin_search"],
+            },
+          },
+        },
+      });
+
+      await page.goto("/");
+      await openSettingsTab(page, "安全与权限");
+      await expect(page.getByRole("heading", { level: 1, name: "安全与权限" })).toBeVisible();
+
+      const modeGroup = page.getByRole("group", { name: "默认权限模式" });
+      const protectedGroup = page.getByRole("group", { name: "敏感文件保护" });
+      const trustGroup = page.getByRole("group", { name: "工作区持久信任" });
+      await expect(modeGroup).toBeVisible();
+      await expect(protectedGroup).toBeVisible();
+      await expect(trustGroup).toBeVisible();
+      await expect(
+        protectedGroup.getByText("任何权限模式下均禁止读写命中以下模式的文件，高危破坏性命令始终拦截。"),
+      ).toBeVisible();
+
+      const alphaRegion = trustGroup.getByRole("region", {
+        name: "C:\\Users\\demo\\workspace-alpha",
+      });
+      await expect(alphaRegion.getByText("Git Bash")).toBeVisible();
+      await expect(alphaRegion.getByText("git status")).toBeVisible();
+      await expect(alphaRegion.getByText("PowerShell 7")).toBeVisible();
+      await expect(alphaRegion.getByText("cargo test")).toBeVisible();
+      await expect(alphaRegion.getByText("C:\\shared\\readonly-docs")).toBeVisible();
+      await expect(alphaRegion.getByText("只读")).toBeVisible();
+      await expect(alphaRegion.getByText("C:\\shared\\build-out")).toBeVisible();
+      await expect(alphaRegion.getByText("读写")).toBeVisible();
+      await expect(alphaRegion.getByText("mcp_slack_post")).toBeVisible();
+
+      // 核对亮/暗画布表面、正文对比色与零卡片套卡片（分组外框仅有一层 shadow-card）。
+      const expectedRaisedBg = scheme === "dark" ? "rgb(35, 40, 52)" : "rgb(255, 255, 255)";
+      const expectedFg = scheme === "dark" ? "rgb(241, 243, 247)" : "rgb(24, 26, 31)";
+      const visualAudit = await trustGroup.evaluate((groupEl) => {
+        const card = groupEl.querySelector(".shadow-card");
+        const nestedShadows = card ? card.querySelectorAll(".shadow-card").length : -1;
+        const pathLabel = groupEl.querySelector("section span");
+        return {
+          cardBg: card ? window.getComputedStyle(card).backgroundColor : null,
+          nestedShadows,
+          textColor: pathLabel ? window.getComputedStyle(pathLabel).color : null,
+        };
+      });
+      expect(visualAudit).toEqual({
+        cardBg: expectedRaisedBg,
+        nestedShadows: 0,
+        textColor: expectedFg,
+      });
+
+      const securityMetrics = await assertSettingsControlWidths(page.getByRole("main"), {
+        minFields: 0,
+      });
+      expect(securityMetrics.segmentedHeights.length).toBeGreaterThanOrEqual(1);
+      await settleTransitions(page);
+      await saveAcceptanceScreenshot(page, testInfo, `t110-settings-security-trust-${scheme}.png`);
+
+      // 恢复默认 9 项敏感文件保护路径基线。
+      const protectedList = protectedGroup.getByRole("list", { name: "敏感文件保护路径列表" });
+      await expect(protectedList.getByRole("listitem")).toHaveCount(3);
+      await protectedGroup.getByRole("button", { name: "恢复默认" }).click();
+      await expect(protectedList.getByRole("listitem")).toHaveCount(9);
+
+      // 单条撤销三类工作区信任项，再按工作区一键清空，验证全部走 revoke_workspace_trust。
+      await alphaRegion.getByRole("button", { name: "撤销命令前缀 Git Bash git status" }).click();
+      await expect(alphaRegion.getByText("git status")).toHaveCount(0);
+      await alphaRegion
+        .getByRole("button", { name: "撤销额外目录 C:\\shared\\readonly-docs" })
+        .click();
+      await expect(alphaRegion.getByText("C:\\shared\\readonly-docs")).toHaveCount(0);
+      await alphaRegion.getByRole("button", { name: "撤销外部工具 mcp_slack_post" }).click();
+      await expect(alphaRegion.getByText("mcp_slack_post")).toHaveCount(0);
+
+      await alphaRegion.getByRole("button", { name: "清空" }).click();
+      await expect(alphaRegion).toHaveCount(0);
+      await trustGroup
+        .getByRole("region", { name: "C:\\Users\\demo\\workspace-beta" })
+        .getByRole("button", { name: "清空" })
+        .click();
+      await expect(trustGroup.getByText("暂无工作区持久信任")).toBeVisible();
+
+      const calls = await readInvokedCalls(page);
+      const savePolicyCalls = calls.filter((c) => c.cmd === "save_security_policy");
+      expect(savePolicyCalls).toHaveLength(1);
+      for (const call of savePolicyCalls) {
+        const payload = (call.args as { input?: Record<string, unknown> })?.input;
+        expect("workspaceTrust" in (payload ?? {})).toBe(false);
+      }
+      const revokeCalls = calls
+        .filter((c) => c.cmd === "revoke_workspace_trust")
+        .map((c) => (c.args as { input?: unknown })?.input);
+      expect(revokeCalls).toEqual([
+        {
+          workspaceKey: "C:\\Users\\demo\\workspace-alpha",
+          target: { kind: "command_prefix", shell: "gitBash", prefix: ["git", "status"] },
+        },
+        {
+          workspaceKey: "C:\\Users\\demo\\workspace-alpha",
+          target: { kind: "extra_dir", canonicalDir: "C:\\shared\\readonly-docs" },
+        },
+        {
+          workspaceKey: "C:\\Users\\demo\\workspace-alpha",
+          target: { kind: "tool", toolName: "mcp_slack_post" },
+        },
+        {
+          workspaceKey: "C:\\Users\\demo\\workspace-alpha",
+          target: { kind: "all" },
+        },
+        {
+          workspaceKey: "C:\\Users\\demo\\workspace-beta",
+          target: { kind: "all" },
+        },
+      ]);
       expectNoRuntimeErrors(errors);
     });
   });
