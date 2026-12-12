@@ -1,6 +1,7 @@
 // @vitest-environment node
-// G-06（React 组件复杂度棘轮）与 G-10（渲染期 setState 与基础 UI 全局 DOM 越界查询）结构守卫：
-// 用真实 eslint.config.js 对内存片段 lintText 验证正反样例，并对全仓 src/ 断言零违规。
+// G-06（React 组件复杂度棘轮）、G-10（渲染期 setState 与基础 UI 全局 DOM 越界查询）与 H-056（Enter IME 守卫）结构测试：
+// 用真实 eslint.config.js 校验规则启用与路径装配，并对内存片段 lintText 验证正反样例；
+// 全仓 src/ 真实文件检查由 `bun run lint` 强制执行，这里仅做 arch-baseline.json 零僵尸基线反向核验。
 import { ESLint, type Linter } from "eslint";
 import { beforeAll, describe, expect, it } from "vitest";
 
@@ -307,7 +308,7 @@ describe("arch-guard：H-056 Enter 提交 IME 合成态守卫", () => {
   });
 });
 
-describe("arch-guard：真实 eslint.config.js 配置与全仓生产源码断言", () => {
+describe("arch-guard：真实 eslint.config.js 配置装配与零僵尸基线核验", () => {
   it("真实配置在 src/ 开启 G-06 / H-056、在 src/lib/ui/ 开启 G-10 且排除测试文件", async () => {
     const featCfg = (await realEslint.calculateConfigForFile(FEATURE_FILE)) as {
       rules?: Record<string, unknown>;
@@ -320,6 +321,7 @@ describe("arch-guard：真实 eslint.config.js 配置与全仓生产源码断言
     };
     expect(featCfg.rules?.[COMPLEXITY_RULE]).toEqual([2]);
     expect(featCfg.rules?.[IME_ENTER_RULE]).toEqual([2]);
+    expect(featCfg.rules?.[SET_STATE_IN_RENDER_RULE]).toBeDefined();
     expect(featCfg.rules?.[GLOBAL_DOM_RULE]).toBeUndefined();
     expect(uiCfg.rules?.[COMPLEXITY_RULE]).toEqual([2]);
     expect(uiCfg.rules?.[IME_ENTER_RULE]).toEqual([2]);
@@ -329,17 +331,13 @@ describe("arch-guard：真实 eslint.config.js 配置与全仓生产源码断言
     expect(testCfg.rules?.[GLOBAL_DOM_RULE]).toBeUndefined();
   });
 
-  it("全仓 src/ 生产源码零 G-06 / G-10 / H-056 违规，且 arch-baseline.json 仅登记真实超标存量", async () => {
-    const results = await fastEslint.lintFiles(["src/**/*.{ts,tsx}"]);
-    expect(results.length).toBeGreaterThan(20);
-    const errors = results.flatMap((r) =>
-      r.messages
-        .filter((m) => m.ruleId === COMPLEXITY_RULE || m.ruleId === GLOBAL_DOM_RULE || m.ruleId === IME_ENTER_RULE)
-        .map((m) => `${r.filePath}:${m.line}: [${m.ruleId}] ${m.message}`),
-    );
-    expect(errors).toEqual([]);
-
+  it("arch-baseline.json#component_complexity 零僵尸基线（全仓扫描由 bun run lint 承担）", async () => {
     // 反向核验：去掉 baseline 后，arch-baseline.json#component_complexity 里每条存量确实超默认上限，防止僵尸基线滞留。
+    const baselineEntries = Object.keys(BASELINE.component_complexity ?? {});
+    if (baselineEntries.length === 0) {
+      expect(baselineEntries).toEqual([]);
+      return;
+    }
     const strictEslint = new ESLint({
       overrideConfigFile: true,
       overrideConfig: [
@@ -351,13 +349,13 @@ describe("arch-guard：真实 eslint.config.js 配置与全仓生产源码断言
         },
       ],
     });
-    const baselineEntries = Object.keys(BASELINE.component_complexity ?? {});
     for (const entry of baselineEntries) {
       const [relFile, symbol] = entry.split("#");
+      expect(Boolean(relFile && symbol), `无效的 arch-baseline 条目：${entry}`).toBe(true);
       if (!relFile || !symbol) continue;
       const [res] = await strictEslint.lintFiles([relFile]);
       const hits = res?.messages.filter((m) => m.ruleId === COMPLEXITY_RULE && m.message.includes(symbol)) ?? [];
       expect(hits.length, `${entry} 已达标 G-06，请从 harness/arch-baseline.json 移除`).toBeGreaterThan(0);
     }
-  }, 30_000);
+  });
 });

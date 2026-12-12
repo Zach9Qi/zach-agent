@@ -9,6 +9,12 @@ import { describe, expect, it } from "vitest";
 import BASELINE from "../../harness/arch-baseline.json";
 import STYLES_SOURCE from "../styles.css?raw";
 import { findDisallowedConditionalTests } from "./conditional-test-guard";
+import {
+  isProductionSrcFile,
+  readProductionSrcFiles,
+  readSrcUnitTestFiles,
+  SRC_MODULE_EXTS,
+} from "./src-fs";
 
 const STYLE_PARTIAL_SOURCES = import.meta.glob<string>("/src/styles/*.css", {
   query: "?raw",
@@ -22,32 +28,7 @@ const ALL_STYLES_SOURCE = [
     .map(([, content]) => content),
 ].join("\n");
 
-const MODULE_EXTS = [".ts", ".tsx", ".mts", ".cts", ".js", ".jsx", ".mjs", ".cjs"];
-
-const PRODUCTION_SRC_SOURCES = import.meta.glob<string>(
-  [
-    "/src/**/*.{ts,tsx,mts,cts,js,jsx,mjs,cjs}",
-    "!/src/test/**",
-    "!/src/**/tests/**",
-    "!/src/**/*.test.*",
-    "!/src/**/*.spec.*",
-  ],
-  { query: "?raw", import: "default", eager: true },
-);
-
-const SRC_UNIT_TEST_SOURCES = import.meta.glob<string>(["/src/**/*.test.{ts,tsx}"], {
-  query: "?raw",
-  import: "default",
-  eager: true,
-});
-
-function readProductionSrcFiles(): Map<string, string> {
-  const files = new Map<string, string>();
-  for (const [key, content] of Object.entries(PRODUCTION_SRC_SOURCES)) {
-    files.set(key.replace(/^\//, ""), content);
-  }
-  return files;
-}
+const MODULE_EXTS = SRC_MODULE_EXTS;
 
 function normalizePosixPath(raw: string): string {
   const stack: string[] = [];
@@ -87,13 +68,7 @@ function resolveLocalModule(
   return null;
 }
 
-function isProductionSrcPath(path: string): boolean {
-  const norm = path.replaceAll("\\", "/").replace(/^\//, "");
-  if (!norm.startsWith("src/")) return false;
-  if (norm.startsWith("src/test/") || norm.includes("/tests/")) return false;
-  const base = norm.slice(norm.lastIndexOf("/") + 1);
-  return !base.includes(".test.") && !base.includes(".spec.");
-}
+const isProductionSrcPath = isProductionSrcFile;
 
 // ---- H-045（一）：前端死导出与退化 barrel 死重导出扫描 ----
 
@@ -804,11 +779,11 @@ describe("前端单测 AST 守卫：禁止条件注册跳过用例", () => {
   });
 
   it("真仓断言：src/ 全部单测文件均无条件注册跳过用例", () => {
-    const entries = Object.entries(SRC_UNIT_TEST_SOURCES);
-    expect(entries.length).toBeGreaterThan(20);
+    const unitTests = readSrcUnitTestFiles();
+    expect(unitTests.size).toBeGreaterThan(20);
     const violations: string[] = [];
-    for (const [rawPath, content] of entries.sort(([a], [b]) => a.localeCompare(b))) {
-      violations.push(...findDisallowedConditionalTests(rawPath.replace(/^\//, ""), content));
+    for (const [relPath, content] of unitTests.entries()) {
+      violations.push(...findDisallowedConditionalTests(relPath, content));
     }
     expect(violations).toEqual([]);
   });

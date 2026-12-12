@@ -1,6 +1,6 @@
-// design-guard JSX 结构扩展（H-036 / H-043 / H-060）：
+// design-guard JSX 结构扩展（H-036 / H-043 / H-060 / H-064）：
 // 1) H-036：禁止在 bg-surface-sidebar 表面子树内直接使用 bg-danger-soft（除非经不透明表面隔断）；
-// 2) H-060：禁止在 bg-surface-sidebar 或 bg-terminal-bg 表面子树内同时使用 bg-accent-soft 与 text-accent（除非经 bg-surface-canvas / bg-surface-raised 隔断）；
+// 2) H-060 / H-064：禁止在 bg-surface-sidebar / bg-terminal-bg / bg-surface-subtle 表面子树内同时使用 bg-accent-soft 与 text-accent（除非经 bg-surface-canvas / bg-surface-raised 隔断）；
 // 3) H-043：挂 data-tauri-drag-region 的非交互容器内，非交互后代元素须同样挂 data-tauri-drag-region 或位于 pointer-events-none 子树内。
 
 /** @typedef {{ type: string, [key: string]: any }} AnyNode */
@@ -14,7 +14,11 @@ const OPAQUE_NON_SIDEBAR_SURFACES = new Set([
   "bg-surface-subtle",
 ]);
 
-const DARK_ACCENT_SOFT_SURFACES = new Set(["bg-surface-sidebar", "bg-terminal-bg"]);
+const DARK_ACCENT_SOFT_SURFACES = new Set([
+  "bg-surface-sidebar",
+  "bg-terminal-bg",
+  "bg-surface-subtle",
+]);
 
 const OPAQUE_ACCENT_SOFT_SAFE_SURFACES = new Set([
   "bg-surface-canvas",
@@ -395,7 +399,7 @@ export function createJsxStructureChecks({ parseClass, report }) {
         }
       }
 
-      // ---- H-060：bg-surface-sidebar / bg-terminal-bg 子树内禁止同时使用 bg-accent-soft 与 text-accent ----
+      // ---- H-060 / H-064：bg-surface-sidebar / bg-terminal-bg / bg-surface-subtle 子树内禁止同时使用 bg-accent-soft 与 text-accent ----
       const softToken = selfTokens.find((tok) => parseClass(tok).base === "bg-accent-soft");
       const accentTextToken = selfTokens.find((tok) => parseClass(tok).base === "text-accent");
       if (softToken && accentTextToken) {
