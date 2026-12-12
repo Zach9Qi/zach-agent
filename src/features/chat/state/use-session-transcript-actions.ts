@@ -19,6 +19,12 @@ import type {
 import type { IpcError } from "@/types/ipc-common";
 import type { ChatMessage, CompactionNotice } from "@/types/ui-chat";
 
+import {
+  areComposerDraftsEqual,
+  EMPTY_COMPOSER_DRAFT,
+  plainDraft,
+  type ComposerDraft,
+} from "../composer/slash-commands";
 import type { SessionStoreCoordPort } from "./chat-coordinator";
 import {
   appendAcceptedRunMessages,
@@ -55,7 +61,7 @@ interface UseSessionTranscriptActionsOptions {
   setActiveTarget: Dispatch<SetStateAction<ActiveSessionTarget>>;
   setLoadingSessionId: Dispatch<SetStateAction<string | null>>;
   setTranscripts: Dispatch<SetStateAction<Record<string, SessionTranscriptState>>>;
-  setDrafts: Dispatch<SetStateAction<Record<string, string>>>;
+  setDrafts: Dispatch<SetStateAction<Record<string, ComposerDraft>>>;
   setNewSessionError: Dispatch<SetStateAction<IpcError | null>>;
   setSidebarError: Dispatch<SetStateAction<IpcError | null>>;
 }
@@ -107,10 +113,12 @@ export function useSessionTranscriptActions({
   );
 
   const clearSessionDraftIfMatches = useCallback(
-    (sessionId: string, expectedDraft: string) => {
+    (sessionId: string, expectedDraft: ComposerDraft) => {
       setDrafts((prev) => {
-        if ((prev[sessionId] ?? "") !== expectedDraft) return prev;
-        return { ...prev, [sessionId]: "" };
+        if (!areComposerDraftsEqual(prev[sessionId] ?? EMPTY_COMPOSER_DRAFT, expectedDraft)) {
+          return prev;
+        }
+        return { ...prev, [sessionId]: EMPTY_COMPOSER_DRAFT };
       });
     },
     [setDrafts],
@@ -188,11 +196,11 @@ export function useSessionTranscriptActions({
       if (payload.sessionIdForRequest === null) {
         if (payload.shouldFocusNewSession) {
           setActiveTarget((prev) => ({ ...prev, activeSessionId: payload.ackSessionId }));
-          setDrafts((prev) => ({ ...prev, [NEW_SESSION_DRAFT_KEY]: "" }));
+          setDrafts((prev) => ({ ...prev, [NEW_SESSION_DRAFT_KEY]: EMPTY_COMPOSER_DRAFT }));
         }
       } else {
         const existingSessionId = payload.sessionIdForRequest;
-        setDrafts((prev) => ({ ...prev, [existingSessionId]: "" }));
+        setDrafts((prev) => ({ ...prev, [existingSessionId]: EMPTY_COMPOSER_DRAFT }));
       }
     },
     [setActiveTarget, setDrafts, setSessions, setTranscripts],
@@ -380,10 +388,11 @@ export function useSessionTranscriptActions({
       clearSessionApprovals(sessionId);
 
       // 回退第 1 条用户消息时保留当前 sessions 条目与 workspaceRoot 绑定。
+      // 回填为普通文本草稿（commandId: null），避免历史消息以 `/` 开头时误进命令态。
       commitSessionDetailSnapshot(result.detail, true);
       setDrafts((prev) => ({
         ...prev,
-        [sessionId]: result.restoredPrompt,
+        [sessionId]: plainDraft(result.restoredPrompt),
       }));
     },
     [clearSessionApprovals, commitSessionDetailSnapshot, coord, setDrafts],

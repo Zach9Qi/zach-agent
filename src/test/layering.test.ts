@@ -506,12 +506,12 @@ describe("前端分层：合法依赖不被误伤", () => {
       await layerErrors(
         "src/features/chat/state/sample.ts",
         [
-          'import { parseCompactSlashCommand } from "@/features/chat/compaction/compaction-helpers";',
+          'import { validateCompactFocus } from "@/features/chat/compaction/compaction-helpers";',
           'import { firstNonEmptyLine } from "@/lib/format";',
           'import { listSessions } from "@/services/chat";',
           'import { detectFallbackPlatform } from "@/shared/platform";',
           'import type { SessionSummaryDto } from "@/types/ipc-chat";',
-          "export const parts = [parseCompactSlashCommand, firstNonEmptyLine, listSessions, detectFallbackPlatform];",
+          "export const parts = [validateCompactFocus, firstNonEmptyLine, listSessions, detectFallbackPlatform];",
           "export type S = SessionSummaryDto;",
           "",
         ].join("\n"),

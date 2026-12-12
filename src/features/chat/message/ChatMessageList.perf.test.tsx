@@ -98,6 +98,7 @@ vi.mock("../compaction/compaction-helpers", async (importOriginal) => {
 });
 
 import { ChatWorkspace } from "../ChatWorkspace";
+import { EMPTY_COMPOSER_DRAFT, plainDraft } from "../composer/slash-commands";
 import * as MarkdownModule from "../MarkdownContent";
 import { readyStatus } from "../tests/chat-workspace-fixtures.test.helper";
 import * as TimelineModule from "../timeline/StepTimeline";
@@ -342,7 +343,7 @@ describe("ChatMessageList 流式渲染隔离与 memo 回归", () => {
         runtime={{ status: readyStatus, loading: false, error: null }}
         conversation={{
           messages,
-          draft: "",
+          draft: EMPTY_COMPOSER_DRAFT,
           isStreaming: false,
           error: null,
           onDraftChange,
@@ -363,7 +364,7 @@ describe("ChatMessageList 流式渲染隔离与 memo 回归", () => {
         runtime={{ status: readyStatus, loading: false, error: null }}
         conversation={{
           messages,
-          draft: "正在输入下一条提问…",
+          draft: plainDraft("正在输入下一条提问…"),
           isStreaming: false,
           error: null,
           onDraftChange,

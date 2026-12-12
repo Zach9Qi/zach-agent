@@ -14,7 +14,7 @@ import type {
   ChatScrollSlice,
   ChatWorkspaceBindingSlice,
 } from "../ChatWorkspace";
-import { parseCompactSlashCommand } from "../compaction/compaction-helpers";
+import { resolveComposerSubmission } from "../composer/slash-commands";
 import { createChatCoordinator } from "./chat-coordinator";
 import { useChatSessions } from "./use-chat-sessions";
 import { useChatStreamRunner } from "./use-chat-stream-runner";
@@ -108,7 +108,7 @@ export function useChatDomain({
     coord: coordinator,
     activeSessionId: chatSessions.activeSessionId,
     newSessionViewId: chatSessions.newSessionViewId,
-    readDraft: chatSessions.readDraft,
+    readDraft: (sessionId) => chatSessions.readDraft(sessionId).text,
     countUserMessages: chatSessions.countUserMessages,
     activeModel,
     isWorkspaceSaving: workspace.isWorkspaceSaving,
@@ -186,11 +186,19 @@ export function useChatDomain({
   }
 
   function handleComposerSubmit() {
-    const rawDraft = chatSessions.readDraft(chatSessions.activeSessionId);
-    const parsed = parseCompactSlashCommand(rawDraft);
-    if (parsed.isCompact) {
-      void compaction.compactActiveSession(parsed.focus, { submittedDraft: rawDraft });
+    const currentDraft = chatSessions.readDraft(chatSessions.activeSessionId);
+    const submission = resolveComposerSubmission(currentDraft);
+    if (submission.kind === "blocked") {
       return;
+    }
+    if (submission.kind === "command") {
+      switch (submission.commandId) {
+        case "compact": {
+          const focus = submission.argsText === "" ? undefined : submission.argsText;
+          void compaction.compactActiveSession(focus, { submittedDraft: currentDraft });
+          return;
+        }
+      }
     }
     runner.handleSend();
   }
@@ -257,7 +265,6 @@ export function useChatDomain({
     isManualCompacting: compaction.currentIsCompacting,
     streamCompactingTrigger: chatSessions.currentStreamCompactingTrigger,
     notice: currentCompactionNotice,
-    onCompact: (focus?: string) => void compaction.compactActiveSession(focus),
     onCancel: compaction.handleCancelCompaction,
     onDismissNotice: handleDismissCompactionNotice,
   };

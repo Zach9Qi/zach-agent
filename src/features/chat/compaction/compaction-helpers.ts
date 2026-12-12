@@ -1,41 +1,15 @@
-// 对话侧上下文状态计算、`/compact` 命令解析与压缩分界线时间轴交错纯函数（T-085 / ADR-0025）。
+// 对话侧上下文状态计算、`/compact` 命令解析与压缩分界线时间轴交错纯函数（T-085 / T-120 / ADR-0025）。
 // 零 React / DOM 依赖，归属底层纯单测层（testing-strategy.md）。
 
 import type {
   CompactionTriggerKind,
   ContextStatusDto,
-  ContextUsageSource,
   SessionCompactionDto,
 } from "@/types/ipc-chat";
 import type { ChatMessage } from "@/types/ui-chat";
 
 /** 与后端 `compact_ops::MAX_COMPACT_FOCUS_CHARS` 对齐的最大保留重点字符数。 */
 export const MAX_COMPACT_FOCUS_CHARS = 1_000;
-
-export type CompactSlashParseResult =
-  | { readonly isCompact: true; readonly focus?: string }
-  | { readonly isCompact: false };
-
-const COMPACT_SLASH_RE = /^\/compact(?:\s+([\s\S]*))?$/;
-
-/**
- * 识别输入舱中的 `/compact [保留重点]` 快捷命令：
- * 仅严格匹配 `/compact` 或 `/compact <空白><正文>`，不误拦 `/compacts` 等其他前缀；
- * 多行保留重点的换行会被折叠为空格，避免触碰后端控制字符校验。
- */
-export function parseCompactSlashCommand(rawDraft: string): CompactSlashParseResult {
-  const trimmed = rawDraft.trim();
-  const match = COMPACT_SLASH_RE.exec(trimmed);
-  if (!match) {
-    return { isCompact: false };
-  }
-  const rawFocus = match[1];
-  if (rawFocus === undefined) {
-    return { isCompact: true };
-  }
-  const normalized = normalizeCompactFocusWhitespace(rawFocus);
-  return normalized.length > 0 ? { isCompact: true, focus: normalized } : { isCompact: true };
-}
 
 function normalizeCompactFocusWhitespace(raw: string): string {
   return raw.replace(/[\r\n\t]+/g, " ").trim();
@@ -75,6 +49,13 @@ export function validateCompactFocus(rawFocus: string | undefined): FocusValidat
 
 export type ContextPressureLevel = "normal" | "warning" | "critical";
 
+/** 仅当上下文遥测来自模型真实回报的纯准确态且存在有效占用时才允许在指标带展示。 */
+export function isDisplayableExactContextStatus(
+  status: ContextStatusDto | null | undefined,
+): status is ContextStatusDto {
+  return status != null && status.usageSource === "exact" && status.usedTokens > 0;
+}
+
 /** 计算上下文窗口占用百分比（四舍五入整数，真实反映超窗超过 100% 的情形）。 */
 export function computeContextUsagePercent(status: ContextStatusDto): number {
   if (status.windowTokens <= 0 || status.usedTokens <= 0) return 0;
@@ -89,10 +70,16 @@ export function formatContextUsagePercent(status: ContextStatusDto): string {
   return `${rounded}%`;
 }
 
-/** 推导上下文水位信号级别：硬裁剪或 >= 95% 为 critical；达自动压缩阈值或建议压缩为 warning；其余 normal。 */
+/** 推导上下文水位信号级别：硬裁剪或已对齐窗口 >= 95% 为 critical；已对齐窗口达自动压缩阈值或建议压缩为 warning；其余 normal。 */
 export function resolveContextPressureLevel(status: ContextStatusDto): ContextPressureLevel {
-  const ratio = status.windowTokens > 0 ? status.usedTokens / status.windowTokens : 0;
-  if (status.appliedHardTruncate || ratio >= 0.95) {
+  if (status.appliedHardTruncate) {
+    return "critical";
+  }
+  if (!status.windowTokensKnown || status.windowTokens <= 0) {
+    return "normal";
+  }
+  const ratio = status.usedTokens / status.windowTokens;
+  if (ratio >= 0.95) {
     return "critical";
   }
   if (
@@ -104,34 +91,25 @@ export function resolveContextPressureLevel(status: ContextStatusDto): ContextPr
   return "normal";
 }
 
-export interface ContextBreakdownBar {
-  readonly systemPercent: number;
-  readonly toolsPercent: number;
-  readonly messagesPercent: number;
+export interface ContextUsageBar {
+  readonly usedPercent: number;
   readonly thresholdPercent: number | null;
 }
 
-/** 计算三段分项进度条与自动压缩阈值刻度位置（均钳位在 `0..=100` 以内且三段之和不超过 100）。 */
-export function computeContextBreakdownBar(status: ContextStatusDto): ContextBreakdownBar {
-  if (status.windowTokens <= 0) {
-    return { systemPercent: 0, toolsPercent: 0, messagesPercent: 0, thresholdPercent: null };
+/** 计算单段总占用进度条宽度与自动压缩阈值刻度位置（均钳位在 `0..=100` 以内；窗口未对齐时归零）。 */
+export function computeContextUsageBar(status: ContextStatusDto): ContextUsageBar {
+  if (!status.windowTokensKnown || status.windowTokens <= 0) {
+    return { usedPercent: 0, thresholdPercent: null };
   }
   const toPct = (tokens: number) => Math.max(0, (Math.max(0, tokens) / status.windowTokens) * 100);
-  const rawSystem = toPct(status.systemTokens);
-  const rawTools = toPct(status.toolsTokens);
-  const rawMessages = toPct(status.messagesTokens);
-  const total = rawSystem + rawTools + rawMessages;
-  const scale = total > 100 ? 100 / total : 1;
-
+  const usedPercent = Math.min(100, Number(toPct(status.usedTokens).toFixed(2)));
   const thresholdPercent =
     status.autoCompactThresholdTokens > 0
       ? Math.min(100, Math.max(0, Math.round(toPct(status.autoCompactThresholdTokens))))
       : null;
 
   return {
-    systemPercent: Number((rawSystem * scale).toFixed(2)),
-    toolsPercent: Number((rawTools * scale).toFixed(2)),
-    messagesPercent: Number((rawMessages * scale).toFixed(2)),
+    usedPercent,
     thresholdPercent,
   };
 }
@@ -144,16 +122,6 @@ export function formatCompactionTriggerLabel(triggerKind: CompactionTriggerKind)
       return "手动";
     case "overflow_recovery":
       return "超窗应急";
-  }
-}
-
-export function formatContextUsageSourceLabel(source: ContextUsageSource): string {
-  switch (source) {
-    case "exact":
-    case "exact_plus_delta":
-      return "精确";
-    case "estimated":
-      return "估算";
   }
 }
 

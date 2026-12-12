@@ -6,6 +6,7 @@ import type { CompactionNotice } from "@/types/ui-chat";
 import type { WorkbenchView } from "@/types/ui-navigation";
 
 import { validateCompactFocus } from "../compaction/compaction-helpers";
+import type { ComposerDraft } from "../composer/slash-commands";
 import type { CompactionCoordPort } from "./chat-coordinator";
 
 export interface UseSessionCompactionOptions {
@@ -18,17 +19,17 @@ export interface UseSessionCompactionOptions {
   rewindBusy: boolean;
   pinChatToBottom: () => void;
   setSessionCompactionNotice: (sessionId: string, notice: CompactionNotice | null) => void;
-  clearSessionDraftIfMatches: (sessionId: string, expectedDraft: string) => void;
+  clearSessionDraftIfMatches: (sessionId: string, expectedDraft: ComposerDraft) => void;
   applyCompactionDetail: (detail: SessionDetailDto, notice: CompactionNotice | null) => void;
   refreshSessionsList: () => void;
 }
 
 export interface CompactActiveSessionOptions {
-  submittedDraft?: string;
+  submittedDraft?: ComposerDraft;
 }
 
 /**
- * 编排手动会话上下文压缩（`/compact [focus]` 与上下文 Popover 入口）、独占槽位协调与取消交互（T-085 / ADR-0025）。
+ * 编排手动会话上下文压缩（`/compact [focus]`）、独占槽位协调与取消交互（T-085 / T-120 / ADR-0025）。
  */
 export function useSessionCompaction({
   isDesktop,

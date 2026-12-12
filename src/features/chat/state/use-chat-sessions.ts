@@ -11,6 +11,7 @@ import type { SessionSummaryDto } from "@/types/ipc-chat";
 import type { IpcError } from "@/types/ipc-common";
 import type { ChatMessage } from "@/types/ui-chat";
 
+import { EMPTY_COMPOSER_DRAFT, type ComposerDraft } from "../composer/slash-commands";
 import type { SessionStoreCoordPort } from "./chat-coordinator";
 import {
   deriveSessionTitle,
@@ -53,7 +54,7 @@ export function useChatSessions({
   });
   const [loadingSessionId, setLoadingSessionId] = useState<string | null>(null);
   const [transcripts, setTranscripts] = useState<Record<string, SessionTranscriptState>>({});
-  const [drafts, setDrafts] = useState<Record<string, string>>({});
+  const [drafts, setDrafts] = useState<Record<string, ComposerDraft>>({});
   const [newSessionError, setNewSessionError] = useState<IpcError | null>(null);
 
   const mountedRef = useRef(true);
@@ -143,7 +144,7 @@ export function useChatSessions({
     setLoadingSessionId(null);
     setNewSessionError(null);
     setSidebarError(null);
-    setDrafts((prev) => ({ ...prev, [NEW_SESSION_DRAFT_KEY]: "" }));
+    setDrafts((prev) => ({ ...prev, [NEW_SESSION_DRAFT_KEY]: EMPTY_COMPOSER_DRAFT }));
   }
 
   function selectSession(sessionId: string) {
@@ -263,13 +264,13 @@ export function useChatSessions({
 
   const { activeSessionId, newSessionViewId } = activeTarget;
 
-  function handleDraftChange(value: string) {
+  function handleDraftChange(value: ComposerDraft) {
     const key = activeSessionId ?? NEW_SESSION_DRAFT_KEY;
     setDrafts((prev) => ({ ...prev, [key]: value }));
   }
 
-  function readDraft(sessionId: string | null): string {
-    return drafts[sessionId ?? NEW_SESSION_DRAFT_KEY] ?? "";
+  function readDraft(sessionId: string | null): ComposerDraft {
+    return drafts[sessionId ?? NEW_SESSION_DRAFT_KEY] ?? EMPTY_COMPOSER_DRAFT;
   }
 
   function countUserMessages(sessionId: string): number {
@@ -292,7 +293,7 @@ export function useChatSessions({
   const currentStreamCompactingTrigger = currentTranscript?.streamCompactingTrigger ?? null;
   const currentCompactionNotice = currentTranscript?.compactionNotice ?? null;
   const currentChatError = activeSessionId ? (currentTranscript?.error ?? null) : newSessionError;
-  const currentDraft = drafts[activeSessionId ?? NEW_SESSION_DRAFT_KEY] ?? "";
+  const currentDraft = drafts[activeSessionId ?? NEW_SESSION_DRAFT_KEY] ?? EMPTY_COMPOSER_DRAFT;
   const currentSessionSummary = activeSessionId
     ? sessions.find((item) => item.id === activeSessionId)
     : undefined;

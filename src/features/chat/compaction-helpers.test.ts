@@ -5,12 +5,12 @@ import type { ContextStatusDto, SessionCompactionDto } from "@/types/ipc-chat";
 import type { ChatMessage } from "@/types/ui-chat";
 
 import {
-  computeContextBreakdownBar,
+  computeContextUsageBar,
   computeContextUsagePercent,
   formatContextUsagePercent,
   interleaveMessagesAndCompactions,
+  isDisplayableExactContextStatus,
   MAX_COMPACT_FOCUS_CHARS,
-  parseCompactSlashCommand,
   resolveContextPressureLevel,
   upsertCompactionRecord,
   validateCompactFocus,
@@ -26,7 +26,7 @@ function makeContextStatus(override?: Partial<ContextStatusDto>): ContextStatusD
     windowTokensKnown: true,
     inputBudgetTokens: 90_000,
     autoCompactThresholdTokens: 76_500,
-    usageSource: "exact_plus_delta",
+    usageSource: "exact",
     compactionRecommended: false,
     appliedMicroPrune: false,
     appliedHardTruncate: false,
@@ -52,24 +52,7 @@ function makeCompaction(override?: Partial<SessionCompactionDto>): SessionCompac
   };
 }
 
-describe("parseCompactSlashCommand 与 validateCompactFocus", () => {
-  it("严格识别 /compact 与可选保留重点，不误拦其他斜杠文本或普通消息", () => {
-    expect(parseCompactSlashCommand("/compact")).toEqual({ isCompact: true });
-    expect(parseCompactSlashCommand("  /compact   ")).toEqual({ isCompact: true });
-    expect(parseCompactSlashCommand("/compact 保留 schema 变更")).toEqual({
-      isCompact: true,
-      focus: "保留 schema 变更",
-    });
-    expect(parseCompactSlashCommand("/compact 第一行\n第二行\t补充")).toEqual({
-      isCompact: true,
-      focus: "第一行 第二行 补充",
-    });
-
-    expect(parseCompactSlashCommand("/compacts")).toEqual({ isCompact: false });
-    expect(parseCompactSlashCommand("/help")).toEqual({ isCompact: false });
-    expect(parseCompactSlashCommand("请帮我执行 /compact")).toEqual({ isCompact: false });
-  });
-
+describe("validateCompactFocus", () => {
   it("按后端边界校验保留重点的控制字符与字符数上限", () => {
     expect(validateCompactFocus(undefined)).toEqual({ ok: true });
     expect(validateCompactFocus("   ")).toEqual({ ok: true });
@@ -86,7 +69,27 @@ describe("parseCompactSlashCommand 与 validateCompactFocus", () => {
   });
 });
 
-describe("上下文水位、压力分级与分项进度条计算", () => {
+describe("上下文显隐判定、水位压力分级与单段进度条计算", () => {
+  it("仅在 usageSource 为 exact 且 usedTokens > 0 时允许展示上下文微项", () => {
+    expect(isDisplayableExactContextStatus(null)).toBe(false);
+    expect(isDisplayableExactContextStatus(undefined)).toBe(false);
+    expect(
+      isDisplayableExactContextStatus(makeContextStatus({ usageSource: "estimated" })),
+    ).toBe(false);
+    expect(
+      isDisplayableExactContextStatus(makeContextStatus({ usageSource: "exact_plus_delta" })),
+    ).toBe(false);
+    expect(
+      isDisplayableExactContextStatus(makeContextStatus({ usageSource: "exact", usedTokens: 0 })),
+    ).toBe(false);
+    expect(isDisplayableExactContextStatus(makeContextStatus())).toBe(true);
+    expect(
+      isDisplayableExactContextStatus(
+        makeContextStatus({ usageSource: "exact", windowTokensKnown: false }),
+      ),
+    ).toBe(true);
+  });
+
   it("准确格式化 0%、<1%、常规百分比与超窗百分比", () => {
     expect(formatContextUsagePercent(makeContextStatus({ usedTokens: 0 }))).toBe("0%");
     expect(formatContextUsagePercent(makeContextStatus({ usedTokens: 200, windowTokens: 100_000 }))).toBe("<1%");
@@ -94,7 +97,7 @@ describe("上下文水位、压力分级与分项进度条计算", () => {
     expect(computeContextUsagePercent(makeContextStatus({ usedTokens: 105_000 }))).toBe(105);
   });
 
-  it("按阈值、建议标记、95% 与硬裁剪正确推导压力级别", () => {
+  it("按阈值、建议标记、95%、硬裁剪与未知窗口正确推导压力级别", () => {
     expect(resolveContextPressureLevel(makeContextStatus())).toBe("normal");
     expect(
       resolveContextPressureLevel(makeContextStatus({ compactionRecommended: true })),
@@ -108,30 +111,49 @@ describe("上下文水位、压力分级与分项进度条计算", () => {
     expect(
       resolveContextPressureLevel(makeContextStatus({ usedTokens: 50_000, appliedHardTruncate: true })),
     ).toBe("critical");
+    expect(
+      resolveContextPressureLevel(
+        makeContextStatus({
+          usedTokens: 195_000,
+          windowTokens: 200_000,
+          windowTokensKnown: false,
+          compactionRecommended: true,
+        }),
+      ),
+    ).toBe("normal");
   });
 
-  it("在超窗时将三段分项条等比缩放至 100% 以内，并保留阈值刻度", () => {
-    const normal = computeContextBreakdownBar(makeContextStatus());
-    expect(normal).toEqual({
-      systemPercent: 2,
-      toolsPercent: 8,
-      messagesPercent: 32,
+  it("计算单段总占用进度条并在超窗时钳位至 100%，窗口未对齐时归零", () => {
+    expect(computeContextUsageBar(makeContextStatus())).toEqual({
+      usedPercent: 42,
       thresholdPercent: 77,
     });
 
-    const overflow = computeContextBreakdownBar(
-      makeContextStatus({
-        usedTokens: 120_000,
-        systemTokens: 10_000,
-        toolsTokens: 20_000,
-        messagesTokens: 90_000,
-        windowTokens: 100_000,
-      }),
-    );
-    expect(overflow.systemPercent + overflow.toolsPercent + overflow.messagesPercent).toBeCloseTo(
-      100,
-      1,
-    );
+    expect(
+      computeContextUsageBar(
+        makeContextStatus({
+          usedTokens: 120_000,
+          windowTokens: 100_000,
+        }),
+      ),
+    ).toEqual({
+      usedPercent: 100,
+      thresholdPercent: 77,
+    });
+
+    expect(
+      computeContextUsageBar(makeContextStatus({ autoCompactThresholdTokens: 0 })),
+    ).toEqual({
+      usedPercent: 42,
+      thresholdPercent: null,
+    });
+
+    expect(
+      computeContextUsageBar(makeContextStatus({ windowTokensKnown: false })),
+    ).toEqual({
+      usedPercent: 0,
+      thresholdPercent: null,
+    });
   });
 });
 

@@ -36,7 +36,7 @@ const BASE_CONTEXT: ContextStatusDto = {
   windowTokensKnown: true,
   inputBudgetTokens: 90_000,
   autoCompactThresholdTokens: 76_500,
-  usageSource: "exact_plus_delta",
+  usageSource: "exact",
   compactionRecommended: false,
   appliedMicroPrune: false,
   appliedHardTruncate: false,
@@ -75,7 +75,13 @@ describe("App 上下文压缩端到端接线（/compact、取消、流事件）"
     });
 
     const created = makeCompaction();
-    const afterStatus: ContextStatusDto = { ...BASE_CONTEXT, usedTokens: 12_000, messagesTokens: 8_000 };
+    // 刚完成压缩后尚未重新送模，后端遥测退化为 estimated，指标带上下文微项应立即隐藏。
+    const afterStatus: ContextStatusDto = {
+      ...BASE_CONTEXT,
+      usedTokens: 12_000,
+      messagesTokens: 8_000,
+      usageSource: "estimated",
+    };
     harness.nextCompactResult = {
       status: "compacted",
       compaction: created,
@@ -105,7 +111,8 @@ describe("App 上下文压缩端到端接线（/compact、取消、流事件）"
     expect(
       await screen.findByRole("button", { name: /已压缩上下文.*52\.0k.*12\.0k.*手动/ }),
     ).toBeInTheDocument();
-    expect(screen.getByRole("button", { name: /上下文\s*12%/ })).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: /^上下文\s/ })).toBeNull();
+    expect(document.querySelector("[data-session-context]")).toBeNull();
 
     // skipped：清空输入并展示中性提示
     await submitText(composer, "/compact");
@@ -114,7 +121,7 @@ describe("App 上下文压缩端到端接线（/compact、取消、流事件）"
     });
     expect(composer).toHaveValue("");
 
-    // 报错：保留输入草稿并展示红条
+    // 报错：保留命令态胶囊与参数草稿并展示红条
     harness.failNextCompactSession = {
       code: "PROVIDER_ERROR",
       message: "上游模型暂时不可用",
@@ -124,7 +131,8 @@ describe("App 上下文压缩端到端接线（/compact、取消、流事件）"
     await waitFor(() => {
       expect(screen.getByRole("alert")).toHaveTextContent("上游模型暂时不可用");
     });
-    expect(composer).toHaveValue("/compact 保留重点");
+    expect(screen.getByRole("button", { name: "退出命令" })).toBeInTheDocument();
+    expect(composer).toHaveValue("保留重点");
   });
 
   it("空会话输入 /compact 给出中性提示而不发起 IPC；压缩进行中支持点击停止取消", async () => {
@@ -216,13 +224,37 @@ describe("App 上下文压缩端到端接线（/compact、取消、流事件）"
       turnSeq: 2,
       createdAtMs: 1_700_000_008_000,
     });
+    // 含估算增量的中间态 context_status_updated 不向用户展示伪准确百分比
     harness.emit(runId, {
       sessionId: "sess-1",
       runId,
       seq: 1,
       type: "context_status_updated",
       stepIndex: 0,
-      status: { ...BASE_CONTEXT, usedTokens: 82_000, compactionRecommended: true },
+      status: {
+        ...BASE_CONTEXT,
+        usedTokens: 78_000,
+        usageSource: "exact_plus_delta",
+        compactionRecommended: true,
+      },
+    });
+    await waitFor(() => {
+      expect(screen.queryByRole("button", { name: /^上下文\s/ })).toBeNull();
+      expect(document.querySelector("[data-session-context]")).toBeNull();
+    });
+
+    harness.emit(runId, {
+      sessionId: "sess-1",
+      runId,
+      seq: 2,
+      type: "context_status_updated",
+      stepIndex: 0,
+      status: {
+        ...BASE_CONTEXT,
+        usedTokens: 82_000,
+        usageSource: "exact",
+        compactionRecommended: true,
+      },
     });
 
     expect(await screen.findByRole("button", { name: /上下文\s*82%/ })).toBeInTheDocument();
@@ -230,7 +262,7 @@ describe("App 上下文压缩端到端接线（/compact、取消、流事件）"
     harness.emit(runId, {
       sessionId: "sess-1",
       runId,
-      seq: 2,
+      seq: 3,
       type: "context_compaction_started",
       triggerKind: "auto",
     });
@@ -246,7 +278,7 @@ describe("App 上下文压缩端到端接线（/compact、取消、流事件）"
     harness.emit(runId, {
       sessionId: "sess-1",
       runId,
-      seq: 3,
+      seq: 4,
       type: "context_compacted",
       compaction: autoCmp,
     });
@@ -257,7 +289,7 @@ describe("App 上下文压缩端到端接线（/compact、取消、流事件）"
     harness.emit(runId, {
       sessionId: "sess-1",
       runId,
-      seq: 4,
+      seq: 5,
       type: "context_compaction_failed",
       triggerKind: "overflow_recovery",
       error: "摘要请求超时",
@@ -267,7 +299,7 @@ describe("App 上下文压缩端到端接线（/compact、取消、流事件）"
     harness.emit(runId, {
       sessionId: "sess-1",
       runId,
-      seq: 5,
+      seq: 6,
       type: "run_finished",
       outcome: "completed",
       usage: { inputTokens: 18_000, outputTokens: 200 },
@@ -353,5 +385,66 @@ describe("App 上下文压缩端到端接线（/compact、取消、流事件）"
       expect(screen.queryByRole("button", { name: "停止压缩" })).toBeNull();
     });
     expect(composer).toHaveValue("下一条待发送的新消息");
+  });
+
+  it("通过 / 菜单选中 /compact 进入胶囊态后带参执行压缩，未知 /compcat 阻断发送，多段路径 /usr/local/bin 正常发送", async () => {
+    const user = userEvent.setup({ delay: null });
+    const harness = setupDesktopMock({
+      initialSessions: [BASE_SESSION],
+      initialMessages: {
+        "sess-1": [
+          { id: "u1", role: "user", content: "第一轮", createdAtMs: 1_700_000_001_000 },
+          { id: "a1", role: "assistant", content: "第一答", createdAtMs: 1_700_000_002_000 },
+        ],
+      },
+      initialContextStatus: { "sess-1": BASE_CONTEXT },
+    });
+
+    const created = makeCompaction({ focusPrompt: "保留协议细节" });
+    harness.nextCompactResult = {
+      status: "compacted",
+      compaction: created,
+      detail: {
+        session: { ...BASE_SESSION, updatedAtMs: created.createdAtMs },
+        messages: harness.messagesBySession.get("sess-1") ?? [],
+        isActive: false,
+        compactions: [created],
+        contextStatus: { ...BASE_CONTEXT, usedTokens: 12_000, messagesTokens: 8_000 },
+      },
+    };
+
+    render(<App />);
+    await screen.findByText("第一答");
+
+    const composer = screen.getByRole("textbox", { name: "输入消息" });
+    await user.click(composer);
+    await user.type(composer, "/");
+    await user.click(screen.getByRole("option", { name: /\/compact/ }));
+
+    expect(screen.getByRole("button", { name: "退出命令" })).toBeInTheDocument();
+    expect(harness.compactSessionInputs).toHaveLength(0);
+
+    await user.paste("保留协议细节");
+    await user.keyboard("{Enter}");
+    await waitFor(() => {
+      expect(harness.compactSessionInputs).toEqual([
+        { sessionId: "sess-1", focus: "保留协议细节" },
+      ]);
+    });
+    expect(screen.queryByRole("button", { name: "退出命令" })).toBeNull();
+    expect(composer).toHaveValue("");
+
+    // 单段未知命令阻断提交，既不压缩也不发送消息。
+    await user.paste("/compcat");
+    await user.keyboard("{Enter}");
+    expect(harness.compactSessionInputs).toHaveLength(1);
+    expect(harness.sendInputs).toHaveLength(0);
+
+    // 多段路径退出命令菜单并按普通消息正常发送。
+    await user.clear(composer);
+    await submitText(composer, "/usr/local/bin");
+    await waitFor(() => {
+      expect(harness.sendInputs).toEqual([{ sessionId: "sess-1", content: "/usr/local/bin" }]);
+    });
   });
 });
