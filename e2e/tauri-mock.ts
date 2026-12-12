@@ -44,10 +44,9 @@ export type {
 };
 
 const GOLDEN_PROVIDER_PRESETS = GOLDEN.runtimeStatus.providerPresets as ProviderPresetDto[];
-const CORE_SOURCE_PATH = path.resolve(
-  path.dirname(fileURLToPath(import.meta.url)),
-  "../src/test/tauri-mock-core.ts",
-);
+const MOCK_TEST_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../src/test");
+const CORE_SOURCE_PATH = path.join(MOCK_TEST_ROOT, "tauri-mock-core.ts");
+const MOCK_SUBDIR_PREFIX = `${path.join(MOCK_TEST_ROOT, "tauri-mock")}${path.sep}`;
 
 export interface TauriMockHandlers {
   app_info?: CommandOutcome<AppInfo>;
@@ -97,21 +96,124 @@ interface TauriMockWindow extends Window {
 
 let cachedCoreBundle: string | null = null;
 
-function getBrowserCoreBundle(): string {
-  if (cachedCoreBundle !== null) return cachedCoreBundle;
-  const source = fs.readFileSync(CORE_SOURCE_PATH, "utf-8");
+function resolveLocalMockModule(
+  fromAbsPath: string,
+  specifier: string,
+): { absPath: string; id: string } {
+  if (!specifier.startsWith("./") && !specifier.startsWith("../")) {
+    throw new Error(
+      `src/test/tauri-mock* 不允许包含运行时外部导入（仅允许 import type 与本地 ./tauri-mock/*）：${specifier}`,
+    );
+  }
+  const rawTarget = path.resolve(path.dirname(fromAbsPath), specifier);
+  const absPath = rawTarget.endsWith(".ts") ? rawTarget : `${rawTarget}.ts`;
+  const isAllowed = absPath === CORE_SOURCE_PATH || absPath.startsWith(MOCK_SUBDIR_PREFIX);
+  if (!isAllowed || !fs.existsSync(absPath)) {
+    throw new Error(
+      `src/test/tauri-mock* 仅允许引用 src/test/tauri-mock/* 本地子模块，拒绝解析：${specifier} -> ${absPath}`,
+    );
+  }
+  const id = path
+    .relative(MOCK_TEST_ROOT, absPath)
+    .replace(/\\/g, "/")
+    .replace(/\.ts$/, "");
+  return { absPath, id };
+}
+
+function transpileAndRewriteMockModule(
+  absPath: string,
+  moduleId: string,
+  enqueue: (dep: { absPath: string; id: string }) => void,
+): string {
+  const source = fs.readFileSync(absPath, "utf-8");
   const { outputText } = ts.transpileModule(source, {
-    fileName: "tauri-mock-core.ts",
+    fileName: `${moduleId}.ts`,
     compilerOptions: {
       target: ts.ScriptTarget.ES2023,
       module: ts.ModuleKind.CommonJS,
       strict: true,
     },
   });
-  if (/\brequire\s*\(/.test(outputText)) {
-    throw new Error("src/test/tauri-mock-core.ts 不允许包含运行时外部导入（仅允许 import type）");
+  const sf = ts.createSourceFile(
+    `${moduleId}.js`,
+    outputText,
+    ts.ScriptTarget.ES2023,
+    true,
+    ts.ScriptKind.JS,
+  );
+  const replacements: Array<{ start: number; end: number; text: string }> = [];
+  const visit = (node: ts.Node): void => {
+    if (
+      ts.isCallExpression(node) &&
+      ts.isIdentifier(node.expression) &&
+      node.expression.text === "require"
+    ) {
+      const arg = node.arguments[0];
+      if (node.arguments.length !== 1 || !arg || !ts.isStringLiteral(arg)) {
+        throw new Error(`${moduleId}.ts 包含非法动态 require(...) 调用`);
+      }
+      const dep = resolveLocalMockModule(absPath, arg.text);
+      enqueue(dep);
+      replacements.push({
+        start: arg.getStart(sf),
+        end: arg.getEnd(),
+        text: JSON.stringify(dep.id),
+      });
+    }
+    ts.forEachChild(node, visit);
+  };
+  visit(sf);
+
+  if (replacements.length === 0) return outputText;
+  let rewritten = outputText;
+  for (const rep of replacements.sort((a, b) => b.start - a.start)) {
+    rewritten = `${rewritten.slice(0, rep.start)}${rep.text}${rewritten.slice(rep.end)}`;
   }
-  cachedCoreBundle = `(() => {\nconst exports = {};\n${outputText}\nwindow.__ZACH_TAURI_MOCK_CORE__ = exports;\n})();`;
+  return rewritten;
+}
+
+function getBrowserCoreBundle(): string {
+  if (cachedCoreBundle !== null) return cachedCoreBundle;
+  const entryId = "tauri-mock-core";
+  const modules = new Map<string, string>();
+  const queue: Array<{ absPath: string; id: string }> = [
+    { absPath: CORE_SOURCE_PATH, id: entryId },
+  ];
+  const queued = new Set<string>([entryId]);
+
+  while (queue.length > 0) {
+    const next = queue.shift();
+    if (!next) break;
+    const body = transpileAndRewriteMockModule(next.absPath, next.id, (dep) => {
+      if (!queued.has(dep.id)) {
+        queued.add(dep.id);
+        queue.push(dep);
+      }
+    });
+    modules.set(next.id, body);
+  }
+
+  const registryEntries = [...modules.entries()]
+    .sort(([a], [b]) => a.localeCompare(b))
+    .map(([id, body]) => `${JSON.stringify(id)}: (exports, require) => {\n${body}\n}`)
+    .join(",\n");
+
+  cachedCoreBundle = [
+    "(() => {",
+    `const __modules = {\n${registryEntries}\n};`,
+    "const __cache = Object.create(null);",
+    "function __require(id) {",
+    "  if (__cache[id]) return __cache[id];",
+    "  const factory = __modules[id];",
+    '  if (!factory) throw new Error("未知的模拟内核模块：" + id);',
+    "  const exports = {};",
+    "  __cache[id] = exports;",
+    "  factory(exports, __require);",
+    "  return exports;",
+    "}",
+    `window.__ZACH_TAURI_MOCK_CORE__ = __require(${JSON.stringify(entryId)});`,
+    "})();",
+  ].join("\n");
   return cachedCoreBundle;
 }
 
