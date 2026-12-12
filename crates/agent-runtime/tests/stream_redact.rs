@@ -1,6 +1,6 @@
 //! `agent-runtime` 工具输出行级脱敏薄接线测试与敏感键表单一来源结构守卫。
 //!
-//! 通用 `LineRedactor` 分片切行、PEM/PGP 抑制上限、引号预算与跨行防窃取已在 `security-redact` 底层单测覆盖；
+//! 通用 `LineRedactor` 分片切行、PEM 抑制与上限、`EscapedDouble` 引号与行尾重扫已在 `crates/security-redact/src/stream.rs` 底层单测全量覆盖；
 //! 真实流式工具事件脱敏接线已在 `chat_bridge/tools.rs`、`terminal_orchestration.rs` 与 `agent_terminal_loop.rs` 覆盖。
 
 use std::path::Path;

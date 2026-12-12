@@ -329,6 +329,13 @@ fn workspace_tests_share_single_rust_lexer_crate() {
         duplicates.is_empty(),
         "全仓测试须复用 test-rust-lexer crate，禁止重复定义词法器：{duplicates:#?}"
     );
+
+    let fake_dup = "fn tokenize() {}\nfn strip_cfg_test_items() {}\nfn ok_helper() {}\n";
+    let caught: Vec<String> = find_fn_defs_matching(fake_dup, |n| DUPLICATE_LEXER_FNS.contains(&n))
+        .into_iter()
+        .map(|(_, name)| name)
+        .collect();
+    assert_eq!(caught, ["tokenize", "strip_cfg_test_items"]);
 }
 
 #[test]

@@ -155,6 +155,48 @@ fn is_ident_str(s: &str) -> bool {
     !s.is_empty() && s.chars().all(|c| c.is_alphanumeric() || c == '_')
 }
 
+fn is_path_prefix_segment(s: &str) -> bool {
+    is_ident_str(s)
+        && !matches!(
+            s,
+            "use"
+                | "pub"
+                | "return"
+                | "break"
+                | "continue"
+                | "else"
+                | "in"
+                | "as"
+                | "if"
+                | "while"
+                | "for"
+                | "loop"
+                | "match"
+                | "unsafe"
+                | "async"
+                | "await"
+                | "move"
+                | "yield"
+                | "const"
+                | "static"
+                | "let"
+                | "mut"
+                | "ref"
+                | "type"
+                | "where"
+                | "struct"
+                | "enum"
+                | "trait"
+                | "impl"
+                | "fn"
+                | "mod"
+                | "extern"
+                | "dyn"
+                | "true"
+                | "false"
+        )
+}
+
 /// 判定当前标识符 token 是否作为 crate 路径根被引用。
 fn is_path_root_token(
     prev: Option<&str>,
@@ -162,8 +204,11 @@ fn is_path_root_token(
     next: Option<&str>,
     in_top_level_use_group: bool,
 ) -> bool {
-    if prev == Some("::") && prev2.is_some_and(is_ident_str) {
-        return false;
+    if prev == Some("::") {
+        if prev2.is_some_and(is_path_prefix_segment) || prev2 == Some(">") {
+            return false;
+        }
+        return true;
     }
     if next == Some("::") {
         return true;
@@ -268,14 +313,29 @@ let s = \"Tauri\";
 
 #[test]
 fn source_check_catches_tauri_subcrates() {
-    // 审查 T-002 首轮：tauri 生态的子 crate 在代码里写作 tauri_xxx。
+    // 审查 T-002 首轮 + T-105 审查：tauri 子 crate 与关键字后 :: 根路径须全部拦截，模块同名子路径仍放行。
     let sample = "\
 #[cfg(feature = \"desktop\")] use tauri_runtime::Runtime;
 use tauri_plugin_shell::ShellExt;
 let x = ::tauri_utils::config::Config::default();
+use ::tokio::runtime::Runtime;
+pub use ::tauri::AppHandle;
+use ::tokio;
+fn f() { return ::tokio::spawn(async {}); }
 ";
     let lines: Vec<usize> = forbidden_uses(sample).into_iter().map(|(l, _)| l).collect();
-    assert_eq!(lines, [1, 2, 3]);
+    assert_eq!(lines, [1, 2, 3, 4, 5, 6, 7]);
+
+    let allowed_submodules = "\
+use crate::tokio::helper;
+use super::tauri::mock;
+use my_mod::reqwest::Shim;
+";
+    assert!(
+        forbidden_uses(allowed_submodules).is_empty(),
+        "{:?}",
+        forbidden_uses(allowed_submodules)
+    );
 }
 
 #[test]

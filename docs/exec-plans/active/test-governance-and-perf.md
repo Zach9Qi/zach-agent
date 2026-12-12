@@ -36,4 +36,4 @@ updated: 2026-12-12
 
 - 2026-12-12：完成全仓 4 套测试耗时测量与审计，建立本执行计划及 `T-100`、`T-101` 规格；完成 Session 1（`T-100`，PR #200）。
 - 2026-12-12：完成 Session 2（`T-101`）：消除 Windows Job Object 正常退出/Drop 冗余同步 `taskkill`、补齐 MSIX/WindowsApps 脱离兜底、PTY 流通道有界化与 `pty_ops` 事件驱动去轮询，将全工作区热构建 `cargo test --workspace` 从 `39.49s` 压降至 `14.78s`（828 用例全过）。
-- 2026-12-12：完成 Session 3（`T-105`）：收敛三协议公共 HTTP/`list_models` 测试至 `provider-common`、合并 `http_mock` 夹具、抽离共享 `test-rust-lexer` 并清理 `stream_redact` 与审批策略重复矩阵，同时补齐 `acl`（`H-058`）、`keychain` 与 `storage-sqlite`（并修复并发冷启动切 WAL 触发 `SQLITE_BUSY` 竞态）高风险盲区；全工作区 `cargo test --workspace` 798 用例全过。
+- 2026-12-12：完成 Session 3（`T-105`）：收敛三协议公共 HTTP/`list_models` 测试至 `provider-common`、合并 `http_mock` 夹具、抽离共享 `test-rust-lexer` 并清理 `stream_redact` 与审批策略重复矩阵，同时补齐 `acl`（`H-058`）、`keychain` 与 `storage-sqlite`（并修复并发冷启动切 WAL 触发 `SQLITE_BUSY` 竞态）高风险盲区；全工作区 `cargo test --workspace` 805 用例全过。
