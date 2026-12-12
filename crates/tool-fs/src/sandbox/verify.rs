@@ -4,7 +4,7 @@ use std::fs;
 use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 
-use workspace_sandbox::{PathCheckOutcome, PathViolation};
+use workspace_sandbox::{PathCheckOutcome, PathViolation, ensure_safe_dir_chain_with_anchor};
 
 use super::{
     FsSandbox, OutsidePolicy, ResolvedTarget, is_symlink_or_reparse_link, paths_equivalent,
@@ -152,89 +152,10 @@ impl FsSandbox {
             return Ok(Vec::new());
         }
 
-        let mut missing_rev: Vec<std::ffi::OsString> = Vec::new();
-        let mut probe = parent.to_path_buf();
-        loop {
-            match fs::symlink_metadata(&probe) {
-                Ok(meta) => {
-                    if is_symlink_or_reparse_link(&probe, &meta) {
-                        return Err(format!(
-                            "已存在祖先在创建父目录前变更为符号链接或目录联接: {}",
-                            probe.display()
-                        ));
-                    }
-                    if !meta.is_dir() {
-                        return Err(format!("已存在祖先不是目录: {}", probe.display()));
-                    }
-                    let canon = fs::canonicalize(&probe).map_err(|err| {
-                        format!("无法规范化祖先目录 `{}`: {err}", probe.display())
-                    })?;
-                    if !paths_equivalent(&canon, &probe) {
-                        return Err(format!(
-                            "祖先目录在创建父目录前发生路径漂移: {}",
-                            probe.display()
-                        ));
-                    }
-                    self.reverify_resolved_path(
-                        &strip_display_path(&canon),
-                        target.inside_workspace,
-                    )?;
-                    probe = canon;
-                    break;
-                }
-                Err(err) if err.kind() == ErrorKind::NotFound => {
-                    let Some(name) = probe.file_name().map(std::ffi::OsStr::to_os_string) else {
-                        return Err(format!(
-                            "父目录 `{}` 缺少可验证的已存在祖先",
-                            parent.display()
-                        ));
-                    };
-                    missing_rev.push(name);
-                    let Some(next) = probe.parent() else {
-                        return Err(format!(
-                            "父目录 `{}` 缺少可验证的已存在祖先",
-                            parent.display()
-                        ));
-                    };
-                    probe = next.to_path_buf();
-                }
-                Err(err) => {
-                    return Err(format!(
-                        "检查祖先目录 `{}` 元数据失败: {err}",
-                        probe.display()
-                    ));
-                }
-            }
-        }
-
-        let mut created_parents = Vec::with_capacity(missing_rev.len());
-        for seg in missing_rev.into_iter().rev() {
-            probe.push(&seg);
-            match fs::create_dir(&probe) {
-                Ok(()) => {
-                    created_parents.push(strip_display_path(&probe).to_string_lossy().into_owned());
-                }
-                Err(err) if err.kind() == ErrorKind::AlreadyExists => {
-                    let meta = fs::symlink_metadata(&probe).map_err(|e| {
-                        format!("核验并发创建的目录 `{}` 失败: {e}", probe.display())
-                    })?;
-                    if is_symlink_or_reparse_link(&probe, &meta) || !meta.is_dir() {
-                        return Err(format!(
-                            "目标祖先 `{}` 不是真实目录，已拒绝继续创建",
-                            probe.display()
-                        ));
-                    }
-                }
-                Err(err) => {
-                    return Err(format!(
-                        "创建父目录 `{}` 失败: {err}",
-                        strip_display_path(&probe).display()
-                    ));
-                }
-            }
-        }
-
-        Ok(created_parents)
+        let outcome = ensure_safe_dir_chain_with_anchor(parent, |anchor| {
+            self.reverify_resolved_path(anchor, target.inside_workspace)
+        })?;
+        Ok(outcome.created_dirs)
     }
 
     fn reverify_canonical_against_target(

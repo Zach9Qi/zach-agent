@@ -102,7 +102,7 @@ impl ChatRuntime {
             &prep.model.active.active_profile.id,
             prep.model.active.active_profile.credential_key(),
             &prep.model.active.active_connection,
-            Arc::clone(self.orchestrator.credentials()),
+            prep.credentials,
         )?;
         let cost_calculator = Arc::new(RuntimeCostCalculator::from_profile(
             &prep.model.active.active_profile,

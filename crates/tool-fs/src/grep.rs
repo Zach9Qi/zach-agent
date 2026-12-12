@@ -12,13 +12,12 @@ use regex::{Regex, RegexBuilder};
 use serde_json::json;
 
 use crate::helpers::{
-    count_char_classes, display_rel_or_abs, err_text, is_symlink_or_reparse_link, ok_text,
-    optional_bool, optional_non_negative_usize, optional_positive_usize, optional_string,
-    parse_object, reject_unknown_keys, required_string, run_blocking_cancellable,
-    truncate_single_line_chars,
+    count_char_classes, display_rel_or_abs, err_text, ok_text, optional_bool,
+    optional_non_negative_usize, optional_positive_usize, optional_string, parse_object,
+    reject_unknown_keys, required_string, run_blocking_cancellable, truncate_single_line_chars,
 };
 use crate::read::{DEFAULT_READ_MAX_BYTES, DEFAULT_READ_MAX_TOKENS};
-use crate::sandbox::FsSandbox;
+use crate::sandbox::{FsSandbox, is_symlink_or_reparse_link};
 use crate::walk::{GlobFilter, build_safe_walker, output_path_for_entry};
 use crate::{FsSandboxConfig, SandboxError, TOOL_GREP};
 

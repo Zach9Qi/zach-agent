@@ -8,7 +8,7 @@ use super::{REDACTED, is_escape_boundary, scan_unquoted_value_end};
 
 /// 内联 `key[:=]value` 匹配用的敏感键名列表（按长度降序，避免短名称抢先截断长键名；
 /// 同步覆盖 `_`、`-` 与无分隔符形态）。
-const INLINE_KV_KEYS_LOWER: &[&str] = &[
+pub(super) const INLINE_KV_KEYS_LOWER: &[&str] = &[
     "x-amz-security-token",
     "x_amz_security_token",
     "x-amz-credential",

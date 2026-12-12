@@ -1,12 +1,13 @@
 //! 无头运行时上下文预算、激活模型凭据校验、跨轮用量恢复与会话详情聚合共享辅助。
 
 use std::cmp::Ordering;
+use std::fmt;
 use std::sync::Arc;
 
 use agent_core::{
-    CompactionRecord, ContextBudgetConfig, ContextInput, LastStepUsage, ReasoningEffort,
-    SessionRecord, StoredMessage, ToolDefinition, TraceEntry, TraceStepStatus,
-    effective_output_tokens,
+    BoxFuture, CompactionRecord, ContextBudgetConfig, ContextInput, CoreError, CredentialStore,
+    LastStepUsage, ReasoningEffort, SecretString, SessionRecord, StoredMessage, ToolDefinition,
+    TraceEntry, TraceStepStatus, effective_output_tokens,
 };
 
 use crate::approval::{
@@ -136,31 +137,110 @@ pub(crate) fn resolve_initial_last_usage(
     })
 }
 
-impl ChatRuntime {
-    /// 校验当前激活配置在凭据存储中的非空密钥，缺失或故障时返回结构化 `IpcError`。
-    pub(super) async fn ensure_active_credentials_configured(
-        &self,
-        active_profile: &ProviderProfileConfig,
-    ) -> Result<(), IpcError> {
-        let cred_key = active_profile.credential_key();
-        match self.orchestrator.credentials().get_secret(&cred_key).await {
-            Ok(Some(secret)) => {
-                let is_blank = secret.expose().trim().is_empty();
-                drop(secret);
-                if is_blank {
-                    return Err(IpcError::missing_api_key(format!(
-                        "尚未配置 `{}` 的 API 密钥，请先在设置中填写",
-                        active_profile.name
-                    )));
-                }
-                Ok(())
-            }
-            Ok(None) => Err(IpcError::missing_api_key(format!(
-                "尚未配置 `{}` 的 API 密钥，请先在设置中填写",
-                active_profile.name
-            ))),
-            Err(err) => Err(to_ipc_error(&err)),
+/// 仅在单次请求、模型同步、连通探测、对话回合或压缩周期存活的内存只读凭据存储，绝不写入钥匙串或磁盘。
+pub(super) struct SingleSecretCredentialStore {
+    expected_key: String,
+    secret: SecretString,
+}
+
+impl SingleSecretCredentialStore {
+    pub(super) fn new(expected_key: String, secret: SecretString) -> Self {
+        Self {
+            expected_key,
+            secret,
         }
+    }
+}
+
+impl fmt::Debug for SingleSecretCredentialStore {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("SingleSecretCredentialStore")
+            .field("expected_key", &self.expected_key)
+            .field("secret", &"[REDACTED]")
+            .finish()
+    }
+}
+
+impl CredentialStore for SingleSecretCredentialStore {
+    fn get_secret<'a>(
+        &'a self,
+        key: &'a str,
+    ) -> BoxFuture<'a, Result<Option<SecretString>, CoreError>> {
+        let matched = key == self.expected_key;
+        let cloned = matched.then(|| self.secret.clone());
+        Box::pin(async move { Ok(cloned) })
+    }
+
+    fn set_secret<'a>(
+        &'a self,
+        _key: &'a str,
+        _secret: SecretString,
+    ) -> BoxFuture<'a, Result<(), CoreError>> {
+        Box::pin(async {
+            Err(CoreError::Credential {
+                message: "临时凭据存储不支持写入".into(),
+            })
+        })
+    }
+
+    fn delete_secret<'a>(&'a self, _key: &'a str) -> BoxFuture<'a, Result<(), CoreError>> {
+        Box::pin(async {
+            Err(CoreError::Credential {
+                message: "临时凭据存储不支持删除".into(),
+            })
+        })
+    }
+}
+
+impl ChatRuntime {
+    /// 读取指定配置的钥匙串密钥并经 `providers_write_lock` 屏障复检完整连接参数未变更，
+    /// 随后立即释放写锁并将密钥冻结为仅本次调用存活的内存只读 [`SingleSecretCredentialStore`]。
+    ///
+    /// - 阻断并发 `save_provider_profile`（先写新密钥后落盘刷新快照）或 `delete_provider_profile`
+    ///   引发的跨源 TOCTOU 竞态（把新主机密钥发往旧地址）；
+    /// - 在返回 `MISSING_API_KEY` 前捕获并发删除或 `authMode` 等连接参数变更；
+    /// - 锁在复检后立即释放，绝不在后续网络请求与重试期间持有 `providers_write_lock`。
+    pub(super) async fn load_verified_profile_credentials(
+        &self,
+        profile_id: &str,
+        profile_name: &str,
+        credential_key: &str,
+        expected_connection: &ResolvedConnection,
+        conflict_message: &str,
+    ) -> Result<Arc<dyn CredentialStore>, IpcError> {
+        let secret_result = self
+            .orchestrator
+            .credentials()
+            .get_secret(credential_key)
+            .await;
+
+        {
+            let _sync_barrier = self.config.lock_providers_write().await;
+            let unchanged = self
+                .config
+                .providers_snapshot()
+                .find_profile(profile_id)
+                .and_then(|current| current.resolve().ok())
+                .is_some_and(|current| current == *expected_connection);
+            if !unchanged {
+                return Err(IpcError::invalid_input(conflict_message));
+            }
+        }
+
+        let secret = match secret_result {
+            Ok(Some(secret)) if !secret.expose().trim().is_empty() => secret,
+            Ok(Some(_) | None) => {
+                return Err(IpcError::missing_api_key(format!(
+                    "连接配置 `{profile_name}` 尚未配置 API 密钥"
+                )));
+            }
+            Err(err) => return Err(to_ipc_error(&err)),
+        };
+
+        Ok(Arc::new(SingleSecretCredentialStore::new(
+            credential_key.to_owned(),
+            secret,
+        )))
     }
 
     /// 组装会话在当前工作区与策略配置下可见的 `ToolDefinition` 清单；

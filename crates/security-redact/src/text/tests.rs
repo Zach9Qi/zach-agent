@@ -639,3 +639,101 @@ fn unclosed_quoted_scan_is_bounded_and_linear_on_adversarial_logs() {
         clean_exhausted.lines().last()
     );
 }
+
+#[test]
+fn redacts_cloud_signature_json_keys_and_keeps_sensitive_key_sets_in_sync() {
+    use std::collections::BTreeSet;
+
+    let mut val = json!({
+        "x_amz_security_token": "aws_tok_1",
+        "X-Amz-Security-Token": "aws_tok_2",
+        "x_amz_credential": "aws_cred_1",
+        "x-amz-credential": "aws_cred_2",
+        "x_amz_signature": "aws_sig_1",
+        "X-Amz-Signature": "aws_sig_2",
+        "x_goog_credential": "gcp_cred_1",
+        "X-Goog-Credential": "gcp_cred_2",
+        "x_goog_signature": "gcp_sig_1",
+        "x-goog-signature": "gcp_sig_2",
+        "nested": {
+            "headers": [
+                {"X-Amz-Security-Token": "nested_tok"},
+                {"x_goog_signature": "nested_sig"}
+            ]
+        },
+        "safe_key": "keep_me"
+    });
+
+    assert!(redact_json_value(&mut val, 0));
+    for key in [
+        "x_amz_security_token",
+        "X-Amz-Security-Token",
+        "x_amz_credential",
+        "x-amz-credential",
+        "x_amz_signature",
+        "X-Amz-Signature",
+        "x_goog_credential",
+        "X-Goog-Credential",
+        "x_goog_signature",
+        "x-goog-signature",
+    ] {
+        assert_eq!(
+            val[key],
+            Value::String(REDACTED.into()),
+            "云签名 JSON 键 `{key}` 必须脱敏"
+        );
+    }
+    assert_eq!(
+        val["nested"]["headers"][0]["X-Amz-Security-Token"],
+        REDACTED
+    );
+    assert_eq!(val["nested"]["headers"][1]["x_goog_signature"], REDACTED);
+    assert_eq!(val["safe_key"], "keep_me");
+
+    let embedded = redact_text(
+        r#"payload={"X-Amz-Security-Token":"emb_tok","x_goog_credential":"emb_cred","ok":1}"#,
+        0,
+    );
+    assert!(!embedded.contains("emb_tok") && !embedded.contains("emb_cred"));
+    assert!(embedded.contains(REDACTED));
+
+    // 键集同步断言：防 JSON / URL / 内联 KV 三处敏感键表再次漂移。
+    for &key in super::json::SENSITIVE_JSON_KEYS {
+        assert_eq!(
+            super::normalize_key(key),
+            key,
+            "SENSITIVE_JSON_KEYS 项 `{key}` 须为已归一化小写无分隔符形态"
+        );
+    }
+    for &key in super::url::SENSITIVE_URL_PARAM_KEYS {
+        assert_eq!(
+            super::normalize_key(key),
+            key,
+            "SENSITIVE_URL_PARAM_KEYS 项 `{key}` 须为已归一化小写无分隔符形态"
+        );
+    }
+
+    let json_keys: BTreeSet<String> = super::json::SENSITIVE_JSON_KEYS
+        .iter()
+        .map(|k| super::normalize_key(k))
+        .collect();
+    let url_keys: BTreeSet<String> = super::url::SENSITIVE_URL_PARAM_KEYS
+        .iter()
+        .map(|k| super::normalize_key(k))
+        .collect();
+    let kv_keys: BTreeSet<String> = super::inline_kv::INLINE_KV_KEYS_LOWER
+        .iter()
+        .map(|k| super::normalize_key(k))
+        .collect();
+
+    assert_eq!(
+        url_keys, kv_keys,
+        "URL 敏感键集与内联 KV 敏感键集必须保持一致"
+    );
+    let mut expected_url_from_json = json_keys.clone();
+    expected_url_from_json.insert("token".to_owned());
+    assert_eq!(
+        expected_url_from_json, url_keys,
+        "JSON 敏感键集（除泛化 `token` 外）必须与 URL/KV 敏感键集保持同步"
+    );
+}

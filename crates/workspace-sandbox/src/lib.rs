@@ -5,6 +5,7 @@
 //! 供策略引擎、文件沙箱工具、终端工具与桌面壳工作区绑定共同复用。
 
 pub mod denied;
+pub mod dir;
 pub mod error;
 pub mod matcher;
 pub mod path;
@@ -12,6 +13,10 @@ pub mod path;
 pub use denied::{
     apply_denied_path_patterns, find_denied_path_pattern, matches_inside_path_pattern,
     matches_outside_path_pattern,
+};
+pub use dir::{
+    SafeDirChainOutcome, ensure_safe_dir_chain_with_anchor, ensure_safe_directory,
+    is_symlink_or_reparse_link,
 };
 pub use error::SandboxError;
 pub use matcher::{
