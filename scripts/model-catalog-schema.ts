@@ -52,6 +52,7 @@ export interface CatalogModelSpec {
   contextWindow: number;
   maxOutputTokens?: number;
   pricing?: CatalogPricing;
+  supportsVision?: boolean;
 }
 
 export interface GeneratedCatalog {
@@ -91,7 +92,7 @@ export interface ModelsDevCost {
 export interface ModelsDevModel {
   id?: unknown;
   name?: unknown;
-  modalities?: { output?: unknown };
+  modalities?: { input?: unknown; output?: unknown };
   limit?: { context?: unknown; output?: unknown };
   cost?: ModelsDevCost;
 }
@@ -112,7 +113,7 @@ export interface OpenRouterModel {
   id?: unknown;
   name?: unknown;
   context_length?: unknown;
-  architecture?: { output_modalities?: unknown };
+  architecture?: { input_modalities?: unknown; output_modalities?: unknown };
   top_provider?: { max_completion_tokens?: unknown };
   pricing?: {
     prompt?: unknown;
@@ -171,6 +172,17 @@ export function normalizeDisplayName(raw: unknown, fallbackId: string): string {
 export function hasTextOutputModality(raw: unknown): boolean {
   if (!Array.isArray(raw) || raw.length === 0) return true;
   return raw.some((item) => item === "text");
+}
+
+/** 从输入模态数组推断视觉支持三态：含 "image"（大小写不敏感）-> true；非空但不含 -> false；缺失/空 -> undefined（省略）。 */
+export function inferSupportsVision(raw: unknown): boolean | undefined {
+  if (!Array.isArray(raw)) return undefined;
+  const modalities = raw
+    .filter((item): item is string => typeof item === "string")
+    .map((item) => item.trim().toLowerCase())
+    .filter(Boolean);
+  if (modalities.length === 0) return undefined;
+  return modalities.includes("image");
 }
 
 export function dedupeAndSortTiers(tiers: ContextPricingTier[]): ContextPricingTier[] | undefined {

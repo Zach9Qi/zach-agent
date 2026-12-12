@@ -110,6 +110,14 @@ function parseOverrideBound(
   return parsed;
 }
 
+function parseOverrideSupportsVision(label: string, raw: unknown): boolean | undefined {
+  if (raw === undefined) return undefined;
+  if (typeof raw !== "boolean") {
+    throw new Error(`覆写项 ${label}.supportsVision 必须为布尔值`);
+  }
+  return raw;
+}
+
 export function applyOverrides(
   target: Record<string, CatalogModelSpec>,
   patches: Record<string, Partial<CatalogModelSpec>> | undefined,
@@ -143,6 +151,7 @@ export function applyOverrides(
     );
     const pricing =
       patch.pricing !== undefined ? validateOverridePricing(label, patch.pricing) : undefined;
+    const supportsVision = parseOverrideSupportsVision(label, patch.supportsVision);
 
     const existing = target[modelId];
     if (existing) {
@@ -159,6 +168,11 @@ export function applyOverrides(
           : existing.pricing !== undefined
             ? { pricing: existing.pricing }
             : {}),
+        ...(supportsVision !== undefined
+          ? { supportsVision }
+          : existing.supportsVision !== undefined
+            ? { supportsVision: existing.supportsVision }
+            : {}),
       };
     } else if (contextWindow !== undefined) {
       target[modelId] = {
@@ -166,6 +180,7 @@ export function applyOverrides(
         contextWindow,
         ...(maxOutputTokens !== undefined ? { maxOutputTokens } : {}),
         ...(pricing !== undefined ? { pricing } : {}),
+        ...(supportsVision !== undefined ? { supportsVision } : {}),
       };
     } else {
       throw new Error(`覆写项 ${label} 指向目录外新模型，必须提供 contextWindow`);

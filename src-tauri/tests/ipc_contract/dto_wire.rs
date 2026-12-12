@@ -1,15 +1,15 @@
 use agent_core::{CoreError, SecretString};
 use agent_runtime::{
     AuthModeDto, CancelRunAck, CancelRunInput, ChatStreamEnvelope, ChatStreamEvent,
-    CustomConnectionDto, IpcError, IpcErrorCode, PlatformDto, ProtocolKindDto, ProviderPresetDto,
-    ProviderPresetIdDto, ProviderProfileDto, ReasoningEffortDto, RunFinishedOutcomeDto,
-    RuntimeStatusDto, SaveProviderProfileInput, SaveSecurityPolicyInput, SendMessageInput,
-    StartRunAck, StopReasonDto, SyncProviderModelsInput, TokenUsageDto, list_provider_preset_dtos,
-    to_ipc_error,
+    CustomConnectionDto, IpcError, IpcErrorCode, ModelOverrideDto, PlatformDto, ProtocolKindDto,
+    ProviderPresetDto, ProviderPresetIdDto, ProviderProfileDto, ReasoningEffortDto,
+    ResolvedModelMetaDto, RunFinishedOutcomeDto, RuntimeStatusDto, SaveProviderProfileInput,
+    SaveSecurityPolicyInput, SendMessageInput, StartRunAck, StopReasonDto, SyncProviderModelsInput,
+    TokenUsageDto, list_provider_preset_dtos, to_ipc_error,
 };
 use serde_json::{Value, json};
 
-use super::support::sorted_keys;
+use super::support::{assert_no_json_null, sorted_keys};
 
 fn stream_env(seq: u64, event: ChatStreamEvent) -> ChatStreamEnvelope {
     ChatStreamEnvelope {
@@ -764,5 +764,83 @@ fn to_ipc_error_maps_core_errors_and_redacts_all_secret_patterns() {
             message: "内核内部错误: task-123456 内部故障 [REDACTED]".into(),
             retryable: false,
         }
+    );
+}
+
+#[test]
+fn model_override_and_resolved_meta_omit_none_supports_vision_with_zero_json_null() {
+    let profile = ProviderProfileDto {
+        id: "vision-wire".into(),
+        name: "Vision Wire".into(),
+        preset: ProviderPresetIdDto::Openai,
+        protocol: ProtocolKindDto::OpenAiResponses,
+        base_url: "https://api.openai.com".into(),
+        custom: None,
+        max_output_tokens: None,
+        synced_models: vec!["gpt-5".into(), "text-only".into(), "unknown".into()],
+        custom_models: Vec::new(),
+        supports_model_listing: true,
+        api_key_configured: true,
+        model_overrides: std::collections::BTreeMap::from([
+            (
+                "text-only".into(),
+                ModelOverrideDto {
+                    supports_vision: Some(false),
+                    ..ModelOverrideDto::default()
+                },
+            ),
+            ("unknown".into(), ModelOverrideDto::default()),
+        ]),
+        resolved_models: std::collections::BTreeMap::from([
+            (
+                "gpt-5".into(),
+                ResolvedModelMetaDto {
+                    display_name: Some("GPT-5".into()),
+                    context_window: 400_000,
+                    max_output_tokens: None,
+                    pricing: None,
+                    supports_vision: Some(true),
+                },
+            ),
+            (
+                "text-only".into(),
+                ResolvedModelMetaDto {
+                    display_name: None,
+                    context_window: 128_000,
+                    max_output_tokens: None,
+                    pricing: None,
+                    supports_vision: Some(false),
+                },
+            ),
+            (
+                "unknown".into(),
+                ResolvedModelMetaDto {
+                    display_name: None,
+                    context_window: 200_000,
+                    max_output_tokens: None,
+                    pricing: None,
+                    supports_vision: None,
+                },
+            ),
+        ]),
+    };
+
+    let val = serde_json::to_value(&profile).unwrap();
+    assert_no_json_null(&val["modelOverrides"], "profile.modelOverrides");
+    assert_no_json_null(&val["resolvedModels"], "profile.resolvedModels");
+    assert_eq!(
+        val["modelOverrides"]["text-only"],
+        json!({ "supportsVision": false })
+    );
+    assert_eq!(val["modelOverrides"]["unknown"], json!({}));
+    assert_eq!(val["resolvedModels"]["gpt-5"]["supportsVision"], true);
+    assert_eq!(val["resolvedModels"]["text-only"]["supportsVision"], false);
+    assert!(
+        val["resolvedModels"]["unknown"]
+            .as_object()
+            .unwrap()
+            .get("supportsVision")
+            .is_none(),
+        "supports_vision=None 必须省略 supportsVision 键而非输出 null"
     );
 }

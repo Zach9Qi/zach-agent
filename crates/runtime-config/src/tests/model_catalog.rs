@@ -124,6 +124,27 @@ fn embedded_catalog_parses_strictly_and_covers_all_presets_and_default_models() 
         embedded_catalog().catalog().presets.len(),
         catalog.presets.len()
     );
+
+    // 内嵌目录必须包含支持与不支持视觉的真实模型，且严禁出现 JSON null。
+    let raw_catalog_json = include_str!("../../data/model-catalog.generated.json");
+    assert!(
+        !raw_catalog_json.contains("\"supportsVision\":null")
+            && !raw_catalog_json.contains("\"supportsVision\": null"),
+        "model-catalog.generated.json 不得序列化 supportsVision: null"
+    );
+    let all_specs = catalog
+        .presets
+        .values()
+        .flat_map(|bucket| bucket.values())
+        .chain(catalog.canonical.values());
+    assert!(
+        all_specs.clone().any(|s| s.supports_vision == Some(true)),
+        "内嵌目录应包含至少 1 个支持视觉的模型"
+    );
+    assert!(
+        all_specs.clone().any(|s| s.supports_vision == Some(false)),
+        "内嵌目录应包含至少 1 个纯文本（supportsVision=false）的模型"
+    );
 }
 
 #[test]
@@ -145,6 +166,7 @@ fn resolves_provider_agnostic_exact_match_overrides_and_200k_default() {
             cache_write_per_million: None,
             context_tiers: Vec::new(),
         }),
+        supports_vision: None,
     };
     let dashscope_resold_spec = CatalogModelSpec {
         display_name: "GLM-5.4 (DashScope)".into(),
@@ -157,6 +179,7 @@ fn resolves_provider_agnostic_exact_match_overrides_and_200k_default() {
             cache_write_per_million: None,
             context_tiers: Vec::new(),
         }),
+        supports_vision: None,
     };
     let slash_only_spec = CatalogModelSpec {
         display_name: "Step 5".into(),
@@ -169,6 +192,7 @@ fn resolves_provider_agnostic_exact_match_overrides_and_200k_default() {
             cache_write_per_million: None,
             context_tiers: Vec::new(),
         }),
+        supports_vision: None,
     };
     catalog.presets.insert(
         "zhipu".into(),
@@ -189,6 +213,7 @@ fn resolves_provider_agnostic_exact_match_overrides_and_200k_default() {
             cache_write_per_million: None,
             context_tiers: Vec::new(),
         }),
+        supports_vision: None,
     };
     catalog.presets.insert(
         "openrouter".into(),
@@ -286,12 +311,14 @@ fn resolves_distinct_vendor_scoped_entries_and_batch_helper() {
         context_window: 1_048_576,
         max_output_tokens: Some(65_536),
         pricing: None,
+        supports_vision: None,
     };
     let inc_spec = CatalogModelSpec {
         display_name: "Ling 3.2 Air (Inclusion)".into(),
         context_window: 262_144,
         max_output_tokens: Some(65_536),
         pricing: None,
+        supports_vision: None,
     };
     catalog.presets.insert(
         "dashscope".into(),
@@ -479,6 +506,7 @@ fn has_known_context_window_distinguishes_catalog_and_override_from_fallback() {
             context_window: 128_000,
             max_output_tokens: Some(16_384),
             pricing: None,
+            supports_vision: None,
         },
     );
     let index = CatalogIndex::from_catalog(catalog);
@@ -498,4 +526,107 @@ fn has_known_context_window_distinguishes_catalog_and_override_from_fallback() {
         ..ModelOverrideConfig::default()
     };
     assert!(index.has_known_context_window("custom-unknown-model", Some(&with_window)));
+}
+
+#[test]
+fn resolves_supports_vision_with_override_catalog_and_unknown_precedence() {
+    let mut catalog = ModelCatalog::default();
+    catalog.canonical.insert(
+        "vision-model".into(),
+        CatalogModelSpec {
+            display_name: "Vision Model".into(),
+            context_window: 128_000,
+            max_output_tokens: None,
+            pricing: None,
+            supports_vision: Some(true),
+        },
+    );
+    catalog.canonical.insert(
+        "text-only-model".into(),
+        CatalogModelSpec {
+            display_name: "Text Only".into(),
+            context_window: 128_000,
+            max_output_tokens: None,
+            pricing: None,
+            supports_vision: Some(false),
+        },
+    );
+    catalog.canonical.insert(
+        "unknown-modality-model".into(),
+        CatalogModelSpec {
+            display_name: "Unknown Modality".into(),
+            context_window: 128_000,
+            max_output_tokens: None,
+            pricing: None,
+            supports_vision: None,
+        },
+    );
+    let index = CatalogIndex::from_catalog(catalog);
+
+    // L2 目录继承与 L3 未知回落 None
+    assert_eq!(
+        index
+            .resolve_model_meta("vision-model", None)
+            .supports_vision,
+        Some(true)
+    );
+    assert_eq!(
+        index
+            .resolve_model_meta("text-only-model", None)
+            .supports_vision,
+        Some(false)
+    );
+    assert_eq!(
+        index
+            .resolve_model_meta("unknown-modality-model", None)
+            .supports_vision,
+        None
+    );
+    assert_eq!(
+        index
+            .resolve_model_meta("not-in-catalog", None)
+            .supports_vision,
+        None
+    );
+
+    // L1 用户覆写优先于 L2 目录（含 Some(false) 覆盖 Some(true) 与 Some(true) 覆盖 Some(false)/None）
+    let disable_vision = ModelOverrideConfig {
+        supports_vision: Some(false),
+        ..ModelOverrideConfig::default()
+    };
+    assert_eq!(
+        index
+            .resolve_model_meta("vision-model", Some(&disable_vision))
+            .supports_vision,
+        Some(false)
+    );
+
+    let enable_vision = ModelOverrideConfig {
+        supports_vision: Some(true),
+        ..ModelOverrideConfig::default()
+    };
+    assert_eq!(
+        index
+            .resolve_model_meta("text-only-model", Some(&enable_vision))
+            .supports_vision,
+        Some(true)
+    );
+    assert_eq!(
+        index
+            .resolve_model_meta("not-in-catalog", Some(&enable_vision))
+            .supports_vision,
+        Some(true)
+    );
+
+    // 仅覆写 contextWindow 时仍继承目录 supports_vision
+    let window_only = ModelOverrideConfig {
+        context_window: Some(64_000),
+        ..ModelOverrideConfig::default()
+    };
+    assert_eq!(
+        index
+            .resolve_model_meta("vision-model", Some(&window_only))
+            .supports_vision,
+        Some(true)
+    );
 }

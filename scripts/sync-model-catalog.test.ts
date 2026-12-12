@@ -521,4 +521,110 @@ describe("sync-model-catalog 目录生成与校验", () => {
       ).toContain(mdProviderId);
     }
   });
+
+  it("从 models.dev 与 OpenRouter 提取 supportsVision 三态，支持覆写且缺模态时省略不写 false/null", () => {
+    const catalog = buildCatalog(
+      {
+        anthropic: {
+          models: {
+            "claude-vision": {
+              name: "Claude Vision",
+              modalities: { input: ["text", "Image"], output: ["text"] },
+              limit: { context: 200_000 },
+            },
+            "claude-text": {
+              name: "Claude Text",
+              modalities: { input: ["text"], output: ["text"] },
+              limit: { context: 200_000 },
+            },
+            "claude-missing-mod": {
+              name: "Claude Missing Mod",
+              limit: { context: 200_000 },
+            },
+            "claude-empty-mod": {
+              name: "Claude Empty Mod",
+              modalities: { input: [], output: ["text"] },
+              limit: { context: 200_000 },
+            },
+          },
+        },
+      },
+      [
+        {
+          id: "vendor/or-vision",
+          name: "OR Vision",
+          context_length: 128_000,
+          architecture: { input_modalities: ["TEXT", "image"], output_modalities: ["text"] },
+        },
+        {
+          id: "vendor/or-text",
+          name: "OR Text",
+          context_length: 128_000,
+          architecture: { input_modalities: ["text", "audio"], output_modalities: ["text"] },
+        },
+        {
+          id: "vendor/or-missing-mod",
+          name: "OR Missing Mod",
+          context_length: 128_000,
+          architecture: { output_modalities: ["text"] },
+        },
+      ],
+      {
+        presets: {
+          anthropic: {
+            "claude-vision": { supportsVision: false },
+            "claude-missing-mod": { supportsVision: true },
+          },
+        },
+        canonical: {
+          "claude-text": { supportsVision: true },
+        },
+      },
+    );
+
+    // 1. models.dev 三态（未覆写前/覆写后）
+    expect(catalog.canonical["claude-vision"]?.supportsVision).toBe(true);
+    expect(catalog.canonical["claude-text"]?.supportsVision).toBe(true); // 被 canonical 覆写为 true
+    expect(catalog.presets.anthropic?.["claude-vision"]?.supportsVision).toBe(false); // 被 preset 覆写为 false
+    expect(catalog.presets.anthropic?.["claude-text"]?.supportsVision).toBe(false);
+    expect(catalog.presets.anthropic?.["claude-missing-mod"]?.supportsVision).toBe(true);
+
+    const missingMod = catalog.canonical["claude-missing-mod"];
+    expect(missingMod).toBeDefined();
+    expect("supportsVision" in (missingMod ?? {})).toBe(false);
+
+    const emptyMod = catalog.presets.anthropic?.["claude-empty-mod"];
+    expect(emptyMod).toBeDefined();
+    expect("supportsVision" in (emptyMod ?? {})).toBe(false);
+
+    // 2. OpenRouter 三态
+    expect(catalog.presets.openrouter?.["vendor/or-vision"]?.supportsVision).toBe(true);
+    expect(catalog.presets.openrouter?.["vendor/or-text"]?.supportsVision).toBe(false);
+    const orMissing = catalog.presets.openrouter?.["vendor/or-missing-mod"];
+    expect(orMissing).toBeDefined();
+    expect("supportsVision" in (orMissing ?? {})).toBe(false);
+
+    // 3. 序列化后绝对不含 null
+    expect(JSON.stringify(catalog)).not.toContain('"supportsVision":null');
+
+    // 4. applyOverrides 保留未改动字段并拒绝非布尔 supportsVision
+    const bucket: Record<string, CatalogModelSpec> = {
+      "m-vision": {
+        displayName: "M Vision",
+        contextWindow: 128_000,
+        supportsVision: true,
+      },
+    };
+    applyOverrides(bucket, { "m-vision": { displayName: "M Vision Renamed" } });
+    expect(bucket["m-vision"]?.supportsVision).toBe(true);
+
+    for (const badVal of [null, "true", 1]) {
+      expect(() =>
+        applyOverrides(
+          { ...bucket },
+          { "m-vision": { supportsVision: badVal as unknown as boolean } },
+        ),
+      ).toThrow(/supportsVision/);
+    }
+  });
 });

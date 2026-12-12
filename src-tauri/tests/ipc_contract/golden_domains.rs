@@ -77,6 +77,7 @@ fn golden_runtime_status_dto() -> RuntimeStatusDto {
                             context_window: 200_000,
                             max_output_tokens: None,
                             pricing: None,
+                            supports_vision: None,
                         },
                     ),
                     (
@@ -86,6 +87,7 @@ fn golden_runtime_status_dto() -> RuntimeStatusDto {
                             context_window: 200_000,
                             max_output_tokens: None,
                             pricing: None,
+                            supports_vision: None,
                         },
                     ),
                 ]),
@@ -115,6 +117,7 @@ fn golden_runtime_status_dto() -> RuntimeStatusDto {
                         context_window: 128_000,
                         max_output_tokens: None,
                         pricing: None,
+                        supports_vision: None,
                     },
                 )]),
             },
@@ -145,6 +148,7 @@ fn golden_runtime_status_dto() -> RuntimeStatusDto {
                                 cache_write_per_million: None,
                                 context_tiers: Vec::new(),
                             }),
+                            supports_vision: None,
                         },
                     ),
                     (
@@ -154,6 +158,7 @@ fn golden_runtime_status_dto() -> RuntimeStatusDto {
                             context_window: 200_000,
                             max_output_tokens: None,
                             pricing: None,
+                            supports_vision: None,
                         },
                     ),
                 ]),
@@ -403,6 +408,7 @@ fn multi_profile_runtime_status_and_model_actions_align_with_golden_fixture() {
                     cache_read_per_million: Some(0.25),
                     cache_write_per_million: None,
                 }),
+                supports_vision: None,
             }
         )])
     );
@@ -490,6 +496,7 @@ fn provider_sync_refresh_and_probe_dtos_align_with_golden_fixture() {
                     context_window: 200_000,
                     max_output_tokens: None,
                     pricing: None,
+                    supports_vision: None,
                 },
             ),
             (
@@ -499,6 +506,7 @@ fn provider_sync_refresh_and_probe_dtos_align_with_golden_fixture() {
                     context_window: 200_000,
                     max_output_tokens: None,
                     pricing: None,
+                    supports_vision: None,
                 },
             ),
         ]),

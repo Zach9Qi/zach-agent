@@ -147,6 +147,7 @@ async fn save_provider_profile_round_trips_and_validates_model_overrides() {
             cache_read_per_million: Some(0.15),
             cache_write_per_million: None,
         }),
+        supports_vision: None,
     };
     let mut raw_override = expected_override.clone();
     raw_override.display_name = Some(" 自建大模型 ".into());
@@ -315,6 +316,7 @@ fn runtime_cost_calculator_precedence_free_cache_tiers_and_unpriced() {
                 cache_read_per_million: Some(1.0),
                 cache_write_per_million: Some(5.0),
             }),
+            supports_vision: None,
         },
     );
     overrides.insert(
@@ -329,6 +331,7 @@ fn runtime_cost_calculator_precedence_free_cache_tiers_and_unpriced() {
                 cache_read_per_million: None,
                 cache_write_per_million: None,
             }),
+            supports_vision: None,
         },
     );
     overrides.insert(
@@ -343,6 +346,7 @@ fn runtime_cost_calculator_precedence_free_cache_tiers_and_unpriced() {
                 cache_read_per_million: None,
                 cache_write_per_million: None,
             }),
+            supports_vision: None,
         },
     );
     overrides.insert(
@@ -352,6 +356,7 @@ fn runtime_cost_calculator_precedence_free_cache_tiers_and_unpriced() {
             context_window: Some(128_000),
             max_output_tokens: None,
             pricing: None,
+            supports_vision: None,
         },
     );
 
