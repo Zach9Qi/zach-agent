@@ -1,5 +1,5 @@
 /** 内嵌模型目录生成脚本与 CLI 入口（聚合数据源、应用覆写并校验/写出确定性 JSON）。 */
-import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -156,7 +156,24 @@ export async function runCli(argv: readonly string[]): Promise<number> {
     : `${JSON.stringify(catalog)}\n`;
 
   if (opts.checkOnly) {
-    const existing = readFileSync(opts.outputPath, "utf-8");
+    if (!existsSync(opts.outputPath)) {
+      process.stderr.write(
+        `模型目录快照文件不存在（${opts.outputPath}），请先运行 bun run catalog:sync 生成。\n`,
+      );
+      return 1;
+    }
+    let existing: string;
+    try {
+      existing = readFileSync(opts.outputPath, "utf-8");
+    } catch (err: unknown) {
+      if (err instanceof Error && "code" in err && err.code === "ENOENT") {
+        process.stderr.write(
+          `模型目录快照文件不存在（${opts.outputPath}），请先运行 bun run catalog:sync 生成。\n`,
+        );
+        return 1;
+      }
+      throw err;
+    }
     if (existing !== serialized) {
       process.stderr.write(
         `模型目录已过时，请运行 bun run catalog:sync 更新 ${opts.outputPath}\n`,

@@ -28,6 +28,7 @@ import {
 
 export const MODELS_DEV_URL = "https://models.dev/api.json";
 export const OPENROUTER_MODELS_URL = "https://openrouter.ai/api/v1/models";
+export const REMOTE_FETCH_TIMEOUT_MS = 30_000;
 
 function convertModelsDevCost(cost: ModelsDevCost | undefined): CatalogPricing | undefined {
   if (!cost || typeof cost !== "object") return undefined;
@@ -156,15 +157,46 @@ export function convertOpenRouterModel(
   ];
 }
 
-export async function loadJsonSource(url: string, localPath: string | undefined): Promise<unknown> {
+function isTimeoutError(err: unknown): boolean {
+  if (typeof err !== "object" || err === null || !("name" in err)) return false;
+  return err.name === "TimeoutError" || err.name === "AbortError";
+}
+
+function errorMessage(err: unknown): string {
+  if (err instanceof Error) return err.message;
+  if (typeof err === "object" && err !== null && "message" in err && typeof err.message === "string") {
+    return err.message;
+  }
+  return String(err);
+}
+
+export async function loadJsonSource(
+  url: string,
+  localPath: string | undefined,
+  timeoutMs: number = REMOTE_FETCH_TIMEOUT_MS,
+): Promise<unknown> {
   if (localPath) {
     return JSON.parse(readFileSync(resolve(localPath), "utf-8")) as unknown;
   }
-  const resp = await fetch(url, {
-    headers: { "User-Agent": "zach-agent-catalog-sync/1.0" },
-  });
-  if (!resp.ok) {
-    throw new Error(`拉取 ${url} 失败：HTTP ${resp.status}`);
+  let resp: Response;
+  try {
+    resp = await fetch(url, {
+      headers: { "User-Agent": "zach-agent-catalog-sync/1.0" },
+      signal: AbortSignal.timeout(timeoutMs),
+    });
+  } catch (err: unknown) {
+    if (isTimeoutError(err)) {
+      throw new Error(`拉取 ${url} 超时（超过 ${timeoutMs}ms）`, { cause: err });
+    }
+    throw new Error(`拉取 ${url} 网络失败：${errorMessage(err)}`, { cause: err });
   }
-  return (await resp.json()) as unknown;
+  if (!resp.ok) {
+    const statusDetail = resp.statusText ? `${resp.status} ${resp.statusText}` : String(resp.status);
+    throw new Error(`拉取 ${url} 失败：HTTP ${statusDetail}`);
+  }
+  try {
+    return (await resp.json()) as unknown;
+  } catch (err: unknown) {
+    throw new Error(`解析 ${url} 响应 JSON 失败：${errorMessage(err)}`, { cause: err });
+  }
 }

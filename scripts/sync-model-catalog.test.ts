@@ -1,8 +1,11 @@
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
-import { afterEach, describe, expect, it } from "vitest";
+import { dirname, join, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
+import { afterEach, describe, expect, it, vi } from "vitest";
 
+import { CANONICAL_PROVIDER_PRIORITY, PRESET_TO_MODELS_DEV } from "./model-catalog-schema";
+import { loadJsonSource, REMOTE_FETCH_TIMEOUT_MS } from "./model-catalog-sources";
 import {
   applyOverrides,
   buildCatalog,
@@ -10,6 +13,8 @@ import {
   loadOverrides,
   runCli,
 } from "./sync-model-catalog";
+
+const REPO_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 
 const tempDirs: string[] = [];
 
@@ -20,6 +25,7 @@ function makeTempDir(): string {
 }
 
 afterEach(() => {
+  vi.unstubAllGlobals();
   while (tempDirs.length > 0) {
     const dir = tempDirs.pop();
     if (dir) rmSync(dir, { recursive: true, force: true });
@@ -379,5 +385,144 @@ describe("sync-model-catalog 目录生成与校验", () => {
     writeFileSync(outputPath, '{"schemaVersion":1,"sources":[],"presets":{},"canonical":{}}\n');
     expect(await runCli([...baseArgs, "--check"])).toBe(1);
     expect(readFileSync(outputPath, "utf-8")).toContain('"sources":[]');
+  });
+
+  it("--check 目标快照文件缺失时输出中文生成指引并返回 1（不裸抛 ENOENT）", async () => {
+    const dir = makeTempDir();
+    const modelsDevPath = join(dir, "models-dev.json");
+    const overridesPath = join(dir, "overrides.json");
+    const missingOutputPath = join(dir, "does-not-exist.generated.json");
+
+    writeFileSync(modelsDevPath, JSON.stringify({}), "utf-8");
+    writeFileSync(overridesPath, JSON.stringify({}), "utf-8");
+
+    const chunks: string[] = [];
+    const stderrSpy = vi.spyOn(process.stderr, "write").mockImplementation((chunk) => {
+      chunks.push(typeof chunk === "string" ? chunk : Buffer.from(chunk).toString("utf-8"));
+      return true;
+    });
+
+    const code = await runCli([
+      "--input-models-dev",
+      modelsDevPath,
+      "--no-openrouter",
+      "--overrides",
+      overridesPath,
+      "--output",
+      missingOutputPath,
+      "--check",
+    ]);
+
+    expect(code).toBe(1);
+    expect(stderrSpy).toHaveBeenCalled();
+    const stderrText = chunks.join("");
+    expect(stderrText).toContain(missingOutputPath);
+    expect(stderrText).toContain("bun run catalog:sync");
+    expect(stderrText).not.toContain("ENOENT");
+  });
+
+  it("loadJsonSource 为远端请求注入超时 AbortSignal 并给出超时/网络/HTTP/JSON 错误上下文", async () => {
+    expect(REMOTE_FETCH_TIMEOUT_MS).toBeGreaterThanOrEqual(5_000);
+    const url = "https://example.invalid/catalog.json";
+
+    let capturedSignal: AbortSignal | null | undefined;
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (_input: string | URL | Request, init?: RequestInit) => {
+        capturedSignal = init?.signal;
+        return new Response(JSON.stringify({ ok: true }), { status: 200 });
+      }),
+    );
+    expect(await loadJsonSource(url, undefined, 5_000)).toEqual({ ok: true });
+    expect(capturedSignal).toBeInstanceOf(AbortSignal);
+
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async () => {
+        throw new DOMException("The operation was aborted due to timeout", "TimeoutError");
+      }),
+    );
+    await expect(loadJsonSource(url, undefined, 1_234)).rejects.toThrow(
+      `拉取 ${url} 超时（超过 1234ms）`,
+    );
+
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async () => {
+        throw new TypeError("socket hang up");
+      }),
+    );
+    await expect(loadJsonSource(url, undefined, 5_000)).rejects.toThrow(
+      `拉取 ${url} 网络失败：socket hang up`,
+    );
+
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async () => new Response("upstream down", { status: 503, statusText: "Service Unavailable" })),
+    );
+    await expect(loadJsonSource(url, undefined, 5_000)).rejects.toThrow(
+      `拉取 ${url} 失败：HTTP 503 Service Unavailable`,
+    );
+
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async () => new Response("not-json", { status: 200 })),
+    );
+    await expect(loadJsonSource(url, undefined, 5_000)).rejects.toThrow(
+      `解析 ${url} 响应 JSON 失败`,
+    );
+  });
+
+  it("PRESET_TO_MODELS_DEV 与 CANONICAL_PROVIDER_PRIORITY 和 Rust 内置预设注册表及 preset_catalog_key 严格一致", () => {
+    const stripLineComments = (src: string) => src.replace(/\/\/[^\n]*/g, "");
+    const presetsRs = stripLineComments(
+      readFileSync(
+        resolve(REPO_ROOT, "crates", "agent-runtime", "src", "provider_presets.rs"),
+        "utf-8",
+      ),
+    );
+    const presetsBlockMatch = /pub const PROVIDER_PRESETS:\s*&\[ProviderPresetSpec\]\s*=\s*&\[([\s\S]*?)\n\];/.exec(
+      presetsRs,
+    );
+    expect(presetsBlockMatch?.[1], "无法解析 provider_presets.rs::PROVIDER_PRESETS").toBeDefined();
+    const rustPresetIds = [
+      ...(presetsBlockMatch?.[1] ?? "").matchAll(/id:\s*ProviderPresetIdDto::([A-Za-z0-9_]+)/g),
+    ].map((m) => (m[1] ?? "").toLowerCase());
+    expect(rustPresetIds.length).toBeGreaterThanOrEqual(7);
+    expect(new Set(rustPresetIds).size).toBe(rustPresetIds.length);
+
+    const catalogRs = stripLineComments(
+      readFileSync(
+        resolve(REPO_ROOT, "crates", "agent-runtime", "src", "model_catalog.rs"),
+        "utf-8",
+      ),
+    );
+    const keyFnMatch = /pub const fn preset_catalog_key\([\s\S]*?\n\}/.exec(catalogRs);
+    expect(keyFnMatch?.[0], "无法解析 model_catalog.rs::preset_catalog_key").toBeDefined();
+    const keyFnBody = keyFnMatch?.[0] ?? "";
+    expect(keyFnBody).toMatch(/ProviderPresetIdDto::Custom\s*=>\s*None/);
+    const catalogKeyPairs = [
+      ...keyFnBody.matchAll(/ProviderPresetIdDto::([A-Za-z0-9_]+)\s*=>\s*Some\("([^"]+)"\)/g),
+    ].map((m) => ({ variant: (m[1] ?? "").toLowerCase(), key: m[2] ?? "" }));
+    expect(catalogKeyPairs.length).toBe(rustPresetIds.length);
+    for (const pair of catalogKeyPairs) {
+      expect(pair.key).toBe(pair.variant);
+    }
+
+    const schemaPresetKeys = Object.keys(PRESET_TO_MODELS_DEV).sort();
+    expect(schemaPresetKeys).toEqual([...rustPresetIds].sort());
+    expect(catalogKeyPairs.map((pair) => pair.key).sort()).toEqual([...rustPresetIds].sort());
+
+    // canonical 优先级列表无重复、不含转售聚合网关 openrouter，且覆盖除 openrouter 外的全部内置原生预设厂商。
+    expect(CANONICAL_PROVIDER_PRIORITY.length).toBeGreaterThan(0);
+    expect(new Set(CANONICAL_PROVIDER_PRIORITY).size).toBe(CANONICAL_PROVIDER_PRIORITY.length);
+    expect(CANONICAL_PROVIDER_PRIORITY).not.toContain("openrouter");
+    for (const [presetId, mdProviderId] of Object.entries(PRESET_TO_MODELS_DEV)) {
+      if (presetId === "openrouter") continue;
+      expect(
+        CANONICAL_PROVIDER_PRIORITY,
+        `CANONICAL_PROVIDER_PRIORITY 缺少内置预设 ${presetId} 对应的 models.dev 厂商 ${mdProviderId}`,
+      ).toContain(mdProviderId);
+    }
   });
 });
