@@ -4,6 +4,7 @@
 //! 将同步 `rusqlite` I/O 卸载至阻塞线程池，使用 `BEGIN IMMEDIATE` 事务保证批量写入与
 //! `sessions.updated_at_ms` 同步更新的原子性，并在 `append_traces` 与 `record_turn_outcome` 落盘前强制脱敏敏感信息。
 
+mod attachments;
 mod compactions;
 mod costs;
 mod messages;
@@ -23,12 +24,19 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use agent_core::{
-    ApprovalMode, BoxFuture, CompactionRecord, CoreError, FileSnapshotRecord, SessionRecord,
-    Storage, StoredMessage, ToolOutput, TraceEntry, TurnOutcomeRecord,
+    ApprovalMode, AttachmentCleanupReport, AttachmentContent, AttachmentMessageBuilder, BoxFuture,
+    CompactionRecord, CoreError, FileSnapshotRecord, NewAttachment, SessionAttachmentRecord,
+    SessionRecord, Storage, StoredMessage, ToolOutput, TraceEntry, TurnOutcomeRecord,
+    validate_new_attachments,
 };
 use rusqlite::Connection;
 use serde_json::Value;
 use tokio::sync::Mutex;
+
+use crate::attachments::{
+    BlobStorage, cleanup_attachments_sync, list_session_attachments_sync, load_attachment_sync,
+    persist_user_message_with_attachments_sync,
+};
 
 use crate::compactions::{append_compaction_sync, load_compactions_sync, prepare_compaction};
 use crate::costs::{load_all_session_costs_micro_usd_sync, load_session_cost_micro_usd_sync};
@@ -68,6 +76,7 @@ pub fn redact_tool_output(output: &ToolOutput) -> ToolOutput {
 pub struct SqliteStorage {
     conn: Arc<Mutex<Connection>>,
     path: Option<PathBuf>,
+    blobs: BlobStorage,
 }
 
 impl fmt::Debug for SqliteStorage {
@@ -115,9 +124,11 @@ impl SqliteStorage {
             },
             other => other,
         })?;
+        let blobs = BlobStorage::for_db_path(path_ref);
         Ok(Self {
             conn: Arc::new(Mutex::new(conn)),
             path: Some(path_ref.to_path_buf()),
+            blobs,
         })
     }
 
@@ -130,6 +141,7 @@ impl SqliteStorage {
         Ok(Self {
             conn: Arc::new(Mutex::new(conn)),
             path: None,
+            blobs: BlobStorage::in_memory(),
         })
     }
 
@@ -307,8 +319,9 @@ impl Storage for SqliteStorage {
         Box::pin(async move {
             validate_non_empty("session_id", session_id)?;
             let sid = session_id.to_owned();
+            let blobs = self.blobs.clone();
             self.run_blocking("delete_session", move |conn| {
-                delete_session_sync(conn, &sid)
+                delete_session_sync(conn, &blobs, &sid)
             })
             .await
         })
@@ -414,8 +427,9 @@ impl Storage for SqliteStorage {
             let seq_i64 = u64_to_i64("from_seq", from_seq)?;
             let turn_seq_i64 = u64_to_i64("from_turn_seq", from_turn_seq)?;
             let sid = session_id.to_owned();
+            let blobs = self.blobs.clone();
             self.run_blocking("rewind_session_to", move |conn| {
-                rewind_session_to_sync(conn, &sid, seq_i64, turn_seq_i64)
+                rewind_session_to_sync(conn, &blobs, &sid, seq_i64, turn_seq_i64)
             })
             .await
         })
@@ -441,6 +455,89 @@ impl Storage for SqliteStorage {
         Box::pin(async move {
             self.run_blocking("load_all_session_costs_micro_usd", |conn| {
                 load_all_session_costs_micro_usd_sync(conn)
+            })
+            .await
+        })
+    }
+
+    fn persist_user_message_with_attachments<'a>(
+        &'a self,
+        session_id: &'a str,
+        attachments: Vec<NewAttachment>,
+        created_at_ms: i64,
+        build_message: AttachmentMessageBuilder,
+    ) -> BoxFuture<'a, Result<(StoredMessage, Vec<SessionAttachmentRecord>), CoreError>> {
+        Box::pin(async move {
+            validate_non_empty("session_id", session_id)?;
+            let validated = validate_new_attachments(&attachments)?;
+            let sid = session_id.to_owned();
+            let blobs = self.blobs.clone();
+            self.run_blocking("persist_user_message_with_attachments", move |conn| {
+                persist_user_message_with_attachments_sync(
+                    conn,
+                    &blobs,
+                    &sid,
+                    attachments,
+                    validated,
+                    created_at_ms,
+                    build_message,
+                )
+            })
+            .await
+        })
+    }
+
+    fn list_session_attachments<'a>(
+        &'a self,
+        session_id: &'a str,
+    ) -> BoxFuture<'a, Result<Vec<SessionAttachmentRecord>, CoreError>> {
+        Box::pin(async move {
+            validate_non_empty("session_id", session_id)?;
+            let sid = session_id.to_owned();
+            self.run_blocking("list_session_attachments", move |conn| {
+                list_session_attachments_sync(conn, &sid)
+            })
+            .await
+        })
+    }
+
+    fn load_attachment<'a>(
+        &'a self,
+        session_id: &'a str,
+        attachment_id: &'a str,
+    ) -> BoxFuture<'a, Result<Option<AttachmentContent>, CoreError>> {
+        Box::pin(async move {
+            validate_non_empty("session_id", session_id)?;
+            validate_non_empty("attachment_id", attachment_id)?;
+            let sid = session_id.to_owned();
+            let aid = attachment_id.to_owned();
+            let blobs = self.blobs.clone();
+            self.run_blocking("load_attachment", move |conn| {
+                load_attachment_sync(conn, &blobs, &sid, &aid)
+            })
+            .await
+        })
+    }
+
+    fn cleanup_attachments<'a>(
+        &'a self,
+        retention_days: u32,
+        max_total_bytes: u64,
+        running_session_ids: &'a [String],
+        now_ms: i64,
+    ) -> BoxFuture<'a, Result<AttachmentCleanupReport, CoreError>> {
+        Box::pin(async move {
+            let running = running_session_ids.to_vec();
+            let blobs = self.blobs.clone();
+            self.run_blocking("cleanup_attachments", move |conn| {
+                cleanup_attachments_sync(
+                    conn,
+                    &blobs,
+                    retention_days,
+                    max_total_bytes,
+                    &running,
+                    now_ms,
+                )
             })
             .await
         })

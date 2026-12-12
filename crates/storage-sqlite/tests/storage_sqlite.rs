@@ -2036,8 +2036,8 @@ async fn file_db_orders_traces_by_turn_across_reopen_and_rejects_unknown_status(
     let version: i32 = raw
         .pragma_query_value(None, "user_version", |row| row.get(0))
         .expect("读 user_version 失败");
-    assert_eq!(version, 10);
-    assert_eq!(CURRENT_SCHEMA_VERSION, 10);
+    assert_eq!(version, 11);
+    assert_eq!(CURRENT_SCHEMA_VERSION, 11);
     let index_names: Vec<String> = raw
         .prepare("SELECT name FROM sqlite_master WHERE type = 'index' AND tbl_name = 'traces' AND name LIKE 'idx_%'")
         .expect("查询索引失败")
@@ -3027,8 +3027,8 @@ async fn schema_v6_rejects_v5_and_validates_turn_outcome_inputs() {
     // 2. 入参校验与不存在会话拒绝
     let dir = TempDir::new().expect("创建临时目录失败");
     let path = dir.path().join("v6.sqlite");
-    let storage = SqliteStorage::open(&path).expect("创建 v10 库失败");
-    assert_eq!(CURRENT_SCHEMA_VERSION, 10);
+    let storage = SqliteStorage::open(&path).expect("创建 v11 库失败");
+    assert_eq!(CURRENT_SCHEMA_VERSION, 11);
 
     for bad in [
         TurnOutcomeRecord {
@@ -3397,8 +3397,8 @@ async fn schema_v7_rejects_v6_and_roundtrips_trace_context_columns() {
 
     // 2. traces 新列（context_through_seq / context_hard_truncated / context_compaction_id）完整往返与损坏行拦截
     let (_dir, path) = temp_db_path();
-    let storage = SqliteStorage::open(&path).expect("打开 v10 库失败");
-    assert_eq!(CURRENT_SCHEMA_VERSION, 10);
+    let storage = SqliteStorage::open(&path).expect("打开 v11 库失败");
+    assert_eq!(CURRENT_SCHEMA_VERSION, 11);
     storage
         .create_session(make_session("sess-v7", "v7 会话", None, 1_000, 1_000))
         .await
@@ -3689,8 +3689,8 @@ async fn schema_v8_rejects_v7_file_db_without_modifying_it() {
 async fn schema_v8_roundtrips_cost_and_aggregates_session_costs() {
     // 1. traces.cost_micro_usd 与 CompactionDetails.cost_micro_usd 精确往返（含 NULL 与 0 免费）
     let (_dir, path) = temp_db_path();
-    let storage = SqliteStorage::open(&path).expect("打开 v10 库失败");
-    assert_eq!(CURRENT_SCHEMA_VERSION, 10);
+    let storage = SqliteStorage::open(&path).expect("打开 v11 库失败");
+    assert_eq!(CURRENT_SCHEMA_VERSION, 11);
 
     for (sid, title) in [
         ("sess-unpriced", "纯未定价"),
@@ -4061,8 +4061,8 @@ async fn busy_timeout_expires_and_returns_storage_error_under_long_exclusive_loc
 #[tokio::test]
 async fn schema_v9_persists_approval_mode_without_mutating_updated_at() {
     let (_dir, path) = temp_db_path();
-    let storage = SqliteStorage::open(&path).expect("打开 v10 库失败");
-    assert_eq!(CURRENT_SCHEMA_VERSION, 10);
+    let storage = SqliteStorage::open(&path).expect("打开 v11 库失败");
+    assert_eq!(CURRENT_SCHEMA_VERSION, 11);
 
     storage
         .create_session(SessionRecord {
@@ -4144,8 +4144,8 @@ async fn schema_v10_rejects_v9_and_roundtrips_request_model_and_context_fingerpr
 
     // 2. traces.request_model 与 traces.context_fingerprint 完整跨重开往返。
     let (_dir, path) = temp_db_path();
-    let storage = SqliteStorage::open(&path).expect("打开 v10 库失败");
-    assert_eq!(CURRENT_SCHEMA_VERSION, 10);
+    let storage = SqliteStorage::open(&path).expect("打开 v11 库失败");
+    assert_eq!(CURRENT_SCHEMA_VERSION, 11);
     storage
         .create_session(make_session("sess-v10", "v10 会话", None, 1_000, 1_000))
         .await
@@ -4169,4 +4169,464 @@ async fn schema_v10_rejects_v9_and_roundtrips_request_model_and_context_fingerpr
         .await
         .expect("加载 v10 Trace 失败");
     assert_eq!(loaded, vec![t0, t1]);
+}
+
+fn test_png_bytes(width: u32, height: u32, salt: u8) -> Vec<u8> {
+    let mut out = Vec::with_capacity(34);
+    out.extend_from_slice(&[0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A]);
+    out.extend_from_slice(&13u32.to_be_bytes());
+    out.extend_from_slice(b"IHDR");
+    out.extend_from_slice(&width.to_be_bytes());
+    out.extend_from_slice(&height.to_be_bytes());
+    out.extend_from_slice(&[8, 2, 0, 0, 0, 0, 0, 0, 0, salt]);
+    out
+}
+
+fn test_webp_vp8x_bytes(width: u32, height: u32, salt: u8) -> Vec<u8> {
+    let w = width - 1;
+    let h = height - 1;
+    let payload = [
+        0x10,
+        0,
+        0,
+        salt,
+        (w & 0xFF) as u8,
+        ((w >> 8) & 0xFF) as u8,
+        ((w >> 16) & 0xFF) as u8,
+        (h & 0xFF) as u8,
+        ((h >> 8) & 0xFF) as u8,
+        ((h >> 16) & 0xFF) as u8,
+    ];
+    let mut out = Vec::new();
+    out.extend_from_slice(b"RIFF");
+    out.extend_from_slice(&22u32.to_le_bytes());
+    out.extend_from_slice(b"WEBP");
+    out.extend_from_slice(b"VP8X");
+    out.extend_from_slice(&10u32.to_le_bytes());
+    out.extend_from_slice(&payload);
+    out
+}
+
+#[tokio::test]
+async fn schema_v11_rejects_v10_and_persists_dedup_attachments_atomically() {
+    use agent_core::NewAttachment;
+
+    // 1. 拒绝 v10 旧库，且不改写 user_version 与 journal_mode
+    let (_dir_v10, v10_path) = temp_db_path();
+    {
+        let raw = Connection::open(&v10_path).expect("构造 v10 库失败");
+        raw.execute_batch("CREATE TABLE sessions (id TEXT PRIMARY KEY); PRAGMA user_version = 10;")
+            .expect("写入 v10 user_version 失败");
+    }
+    assert!(matches!(
+        SqliteStorage::open(&v10_path),
+        Err(CoreError::Storage { .. })
+    ));
+    let raw = Connection::open(&v10_path).expect("复查 v10 库失败");
+    let version: i32 = raw
+        .pragma_query_value(None, "user_version", |row| row.get(0))
+        .unwrap();
+    assert_eq!(version, 10);
+
+    // 2. 空会话 seq=0 原子写入、SHA-256 磁盘去重、用户正文不脱敏、文件名清洗与回滚无残留
+    let (dir, db_path) = temp_db_path();
+    let storage = SqliteStorage::open(&db_path).expect("打开 v11 库失败");
+    assert_eq!(CURRENT_SCHEMA_VERSION, 11);
+    for sid in ["s1", "s2"] {
+        storage
+            .create_session(make_session(sid, sid, None, 1_000, 1_000))
+            .await
+            .unwrap();
+    }
+
+    let png_bytes = test_png_bytes(120, 80, 1);
+    let webp_bytes = test_webp_vp8x_bytes(64, 32, 2);
+    let raw_user_text = "token sk-ant-api03-RAWUSERSECRET1234567890 保留原文";
+
+    let missing_err = storage
+        .persist_user_message_with_attachments(
+            "no-such-session",
+            vec![NewAttachment {
+                filename: "a.png".into(),
+                media_type: "image/png".into(),
+                bytes: png_bytes.clone(),
+            }],
+            2_000,
+            Box::new(|_| text_message(Role::User, "hi")),
+        )
+        .await
+        .expect_err("不存在会话必须失败");
+    assert!(matches!(missing_err, CoreError::Storage { .. }));
+
+    let role_err = storage
+        .persist_user_message_with_attachments(
+            "s1",
+            vec![NewAttachment {
+                filename: "a.png".into(),
+                media_type: "image/png".into(),
+                bytes: png_bytes.clone(),
+            }],
+            2_000,
+            Box::new(|_| text_message(Role::Assistant, "wrong role")),
+        )
+        .await
+        .expect_err("非 User 角色消息必须拒绝");
+    assert!(matches!(role_err, CoreError::InvalidInput { .. }));
+    assert!(
+        storage
+            .list_session_attachments("s1")
+            .await
+            .unwrap()
+            .is_empty()
+    );
+    assert!(storage.load_messages("s1").await.unwrap().is_empty());
+
+    let (m0, atts0) = storage
+        .persist_user_message_with_attachments(
+            "s1",
+            vec![
+                NewAttachment {
+                    filename: r"C:\tmp\[shot]|1.png".into(),
+                    media_type: "image/png".into(),
+                    bytes: png_bytes.clone(),
+                },
+                NewAttachment {
+                    filename: "clip.webp".into(),
+                    media_type: "image/webp".into(),
+                    bytes: webp_bytes.clone(),
+                },
+            ],
+            2_000,
+            Box::new(move |recs| {
+                assert_eq!(recs.len(), 2);
+                assert_eq!((recs[0].seq_no, recs[1].seq_no), (1, 2));
+                assert_eq!(recs[0].message_seq, 0);
+                assert_eq!(recs[0].filename, "shot1.png");
+                text_message(Role::User, raw_user_text)
+            }),
+        )
+        .await
+        .expect("首轮原子落盘应成功");
+    assert_eq!(m0.seq, 0);
+    assert_eq!(
+        m0.message.content,
+        vec![ContentBlock::Text {
+            text: raw_user_text.into()
+        }]
+    );
+    assert_eq!((atts0[0].width, atts0[0].height), (120, 80));
+    assert_eq!((atts0[1].width, atts0[1].height), (64, 32));
+
+    let (m_s2, atts_s2) = storage
+        .persist_user_message_with_attachments(
+            "s2",
+            vec![NewAttachment {
+                filename: "dup.png".into(),
+                media_type: "image/png".into(),
+                bytes: png_bytes,
+            }],
+            2_500,
+            Box::new(|_| text_message(Role::User, "dup")),
+        )
+        .await
+        .expect("跨会话复用相同原件应成功");
+    assert_eq!(m_s2.seq, 0);
+    assert_eq!(atts_s2[0].sha256, atts0[0].sha256);
+
+    let att_dir = dir.path().join("attachments");
+    let mut disk_files: Vec<String> = std::fs::read_dir(&att_dir)
+        .unwrap()
+        .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+        .collect();
+    disk_files.sort();
+    let mut expected = vec![
+        format!("{}.webp", atts0[1].sha256),
+        format!("{}.png", atts0[0].sha256),
+    ];
+    expected.sort();
+    assert_eq!(disk_files, expected);
+}
+
+#[tokio::test]
+async fn schema_v11_load_attachment_states_and_in_memory_blob_roundtrip() {
+    use agent_core::{AttachmentContent, NewAttachment};
+
+    let (dir, db_path) = temp_db_path();
+    let storage = SqliteStorage::open(&db_path).expect("打开 v11 库失败");
+    for sid in ["s1", "s2"] {
+        storage
+            .create_session(make_session(sid, sid, None, 1_000, 1_000))
+            .await
+            .unwrap();
+    }
+    let png_bytes = test_png_bytes(16, 12, 1);
+    let webp_bytes = test_webp_vp8x_bytes(64, 32, 2);
+    let (_, atts) = storage
+        .persist_user_message_with_attachments(
+            "s1",
+            vec![
+                NewAttachment {
+                    filename: "a.png".into(),
+                    media_type: "image/png".into(),
+                    bytes: png_bytes.clone(),
+                },
+                NewAttachment {
+                    filename: "b.webp".into(),
+                    media_type: "image/webp".into(),
+                    bytes: webp_bytes,
+                },
+            ],
+            2_000,
+            Box::new(|_| text_message(Role::User, "hi")),
+        )
+        .await
+        .unwrap();
+
+    match storage.load_attachment("s1", &atts[0].id).await.unwrap() {
+        Some(AttachmentContent::Active { record, bytes }) => {
+            assert_eq!(record, atts[0]);
+            assert_eq!(bytes, png_bytes);
+        }
+        other => panic!("预期 Active，实际：{other:?}"),
+    }
+    assert_eq!(
+        storage.load_attachment("s2", &atts[0].id).await.unwrap(),
+        None
+    );
+
+    std::fs::remove_file(
+        dir.path()
+            .join("attachments")
+            .join(format!("{}.webp", atts[1].sha256)),
+    )
+    .unwrap();
+    assert!(matches!(
+        storage.load_attachment("s1", &atts[1].id).await.unwrap(),
+        Some(AttachmentContent::Missing { .. })
+    ));
+
+    // open_in_memory() 内存字节映射与 SHA-256 一致性校验
+    let mem = SqliteStorage::open_in_memory().expect("打开内存库失败");
+    mem.create_session(make_session("ms", "mem", None, 10, 10))
+        .await
+        .unwrap();
+    let (_, mem_atts) = mem
+        .persist_user_message_with_attachments(
+            "ms",
+            vec![NewAttachment {
+                filename: "m.png".into(),
+                media_type: "image/png".into(),
+                bytes: png_bytes.clone(),
+            }],
+            20,
+            Box::new(|_| text_message(Role::User, "mem")),
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        mem_atts[0].sha256,
+        "b4f508e7a145f966a4fa1772bb3ecfff7b3596e710ecf47c3e04b8e44ffbcc69"
+    );
+    assert!(matches!(
+        mem.load_attachment("ms", &mem_atts[0].id).await.unwrap(),
+        Some(AttachmentContent::Active { bytes, .. }) if bytes == png_bytes
+    ));
+}
+
+#[tokio::test]
+async fn schema_v11_delete_and_rewind_reclaim_unreferenced_blobs() {
+    use agent_core::NewAttachment;
+
+    let (dir, db_path) = temp_db_path();
+    let storage = SqliteStorage::open(&db_path).expect("打开 v11 库失败");
+    let att_dir = dir.path().join("attachments");
+
+    let b_shared = test_png_bytes(10, 10, 1);
+    let b_s1_turn1 = test_png_bytes(10, 10, 2);
+    let b_s2_only = test_png_bytes(10, 10, 3);
+    for sid in ["s1", "s2"] {
+        storage
+            .create_session(make_session(sid, sid, None, 1_000, 1_000))
+            .await
+            .unwrap();
+    }
+
+    let (_, a_s1_t0) = storage
+        .persist_user_message_with_attachments(
+            "s1",
+            vec![NewAttachment {
+                filename: "shared.png".into(),
+                media_type: "image/png".into(),
+                bytes: b_shared.clone(),
+            }],
+            1_000,
+            Box::new(|_| text_message(Role::User, "t0")),
+        )
+        .await
+        .unwrap();
+    let (_, a_s1_t1) = storage
+        .persist_user_message_with_attachments(
+            "s1",
+            vec![NewAttachment {
+                filename: "t1.png".into(),
+                media_type: "image/png".into(),
+                bytes: b_s1_turn1.clone(),
+            }],
+            1_100,
+            Box::new(|_| text_message(Role::User, "t1")),
+        )
+        .await
+        .unwrap();
+    assert_eq!(a_s1_t1[0].seq_no, 2);
+
+    let (_, a_s2) = storage
+        .persist_user_message_with_attachments(
+            "s2",
+            vec![
+                NewAttachment {
+                    filename: "shared.png".into(),
+                    media_type: "image/png".into(),
+                    bytes: b_shared,
+                },
+                NewAttachment {
+                    filename: "s2.png".into(),
+                    media_type: "image/png".into(),
+                    bytes: b_s2_only,
+                },
+            ],
+            1_200,
+            Box::new(|_| text_message(Role::User, "s2")),
+        )
+        .await
+        .unwrap();
+
+    // 闭环 ②：rewind_session_to 删除 s1 Turn 1，回收独享原件，后续按剩余 #1 + 1 = #2 续编
+    storage.rewind_session_to("s1", 1, 1).await.unwrap();
+    assert!(!att_dir.join(format!("{}.png", a_s1_t1[0].sha256)).exists());
+    assert_eq!(
+        storage.list_session_attachments("s1").await.unwrap().len(),
+        1
+    );
+    let (_, a_s1_t1_new) = storage
+        .persist_user_message_with_attachments(
+            "s1",
+            vec![NewAttachment {
+                filename: "after_rewind.png".into(),
+                media_type: "image/png".into(),
+                bytes: b_s1_turn1,
+            }],
+            1_300,
+            Box::new(|_| text_message(Role::User, "t1-new")),
+        )
+        .await
+        .unwrap();
+    assert_eq!(a_s1_t1_new[0].seq_no, 2);
+
+    // 闭环 ①：delete_session("s2") 回收独享 b_s2_only，保留 s1 仍活跃引用的 b_shared
+    assert!(storage.delete_session("s2").await.unwrap());
+    assert!(!att_dir.join(format!("{}.png", a_s2[1].sha256)).exists());
+    assert!(att_dir.join(format!("{}.png", a_s1_t0[0].sha256)).exists());
+}
+
+#[tokio::test]
+async fn schema_v11_ttl_lru_orphan_cleanup_and_tombstone_semantics() {
+    use agent_core::{AttachmentContent, NewAttachment};
+
+    let (dir, db_path) = temp_db_path();
+    let storage = SqliteStorage::open(&db_path).expect("打开 v11 库失败");
+    let att_dir = dir.path().join("attachments");
+
+    for (sid, ts) in [
+        ("s3-ttl", 100_000),
+        ("s4-lru", 900_000),
+        ("s1-new", 1_000_000),
+        ("s5-run", 50_000),
+    ] {
+        storage
+            .create_session(make_session(sid, sid, None, ts, ts))
+            .await
+            .unwrap();
+    }
+
+    let seed = |sid: &'static str, salt: u8, ts: i64| {
+        let storage = &storage;
+        async move {
+            storage
+                .persist_user_message_with_attachments(
+                    sid,
+                    vec![NewAttachment {
+                        filename: format!("{sid}.png"),
+                        media_type: "image/png".into(),
+                        bytes: test_png_bytes(10, 10, salt),
+                    }],
+                    ts,
+                    Box::new(|_| text_message(Role::User, "img")),
+                )
+                .await
+                .unwrap()
+                .1
+        }
+    };
+    let a_s3 = seed("s3-ttl", 4, 100_000).await;
+    let a_s4 = seed("s4-lru", 5, 900_000).await;
+    let _a_s1 = seed("s1-new", 1, 1_000_000).await;
+    let a_s5 = seed("s5-run", 6, 50_000).await;
+
+    std::fs::write(att_dir.join("deadbeef.png"), b"orphan").unwrap();
+    std::fs::write(att_dir.join("partial.png.tmp"), b"tmp").unwrap();
+
+    let day_ms: i64 = 86_400_000;
+    let running = vec!["s5-run".to_owned()];
+
+    let r0 = storage
+        .cleanup_attachments(0, 10_000_000, &running, 100_000 + 2 * day_ms)
+        .await
+        .unwrap();
+    assert_eq!((r0.expired_attachments, r0.deleted_orphan_files), (0, 2));
+    assert!(!att_dir.join("deadbeef.png").exists());
+    assert!(!att_dir.join("partial.png.tmp").exists());
+
+    let exact_boundary = storage
+        .cleanup_attachments(1, 10_000_000, &running, 100_000 + day_ms)
+        .await
+        .unwrap();
+    assert_eq!(exact_boundary.expired_attachments, 0);
+
+    let ttl_now = 100_000 + day_ms + 1;
+    let r_ttl = storage
+        .cleanup_attachments(1, 10_000_000, &running, ttl_now)
+        .await
+        .unwrap();
+    assert_eq!((r_ttl.expired_attachments, r_ttl.deleted_blobs), (1, 1));
+    assert!(!att_dir.join(format!("{}.png", a_s3[0].sha256)).exists());
+    assert!(matches!(
+        storage
+            .load_attachment("s3-ttl", &a_s3[0].id)
+            .await
+            .unwrap(),
+        Some(AttachmentContent::Expired { .. })
+    ));
+    assert_eq!(
+        storage
+            .get_session("s3-ttl")
+            .await
+            .unwrap()
+            .unwrap()
+            .updated_at_ms,
+        100_000
+    );
+
+    // 闭环 ④：配额收紧至仅容纳 2 张图（s1-new + 运行中 s5-run = 68B），按 updated_at_ms ASC 淘汰 s4-lru
+    let r_lru = storage
+        .cleanup_attachments(0, 68, &running, ttl_now + 500)
+        .await
+        .unwrap();
+    assert_eq!((r_lru.expired_attachments, r_lru.deleted_blobs), (1, 1));
+    assert!(!att_dir.join(format!("{}.png", a_s4[0].sha256)).exists());
+    assert!(att_dir.join(format!("{}.png", a_s5[0].sha256)).exists());
+    assert_eq!(
+        storage.list_session_attachments("s3-ttl").await.unwrap()[0].expired_at_ms,
+        Some(ttl_now),
+        "已写墓碑时间不得被二次清理覆写"
+    );
 }

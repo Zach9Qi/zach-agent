@@ -894,3 +894,351 @@ async fn in_memory_storage_traces_enforce_ids_session_match_and_uniqueness_atomi
         300
     );
 }
+
+fn mk_parity_png(salt: u8) -> Vec<u8> {
+    let mut out = Vec::with_capacity(34);
+    out.extend_from_slice(&[0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A]);
+    out.extend_from_slice(&13u32.to_be_bytes());
+    out.extend_from_slice(b"IHDR");
+    out.extend_from_slice(&16u32.to_be_bytes());
+    out.extend_from_slice(&12u32.to_be_bytes());
+    out.extend_from_slice(&[8, 2, 0, 0, 0, 0, 0, 0, 0, salt]);
+    out
+}
+
+fn mk_parity_session(id: &str, ts: i64) -> SessionRecord {
+    SessionRecord {
+        id: id.into(),
+        title: id.into(),
+        model: None,
+        workspace_root: None,
+        approval_mode: agent_core::ApprovalMode::default(),
+        created_at_ms: ts,
+        updated_at_ms: ts,
+    }
+}
+
+#[tokio::test]
+async fn in_memory_storage_attachments_validation_and_dedup_parity() {
+    use agent_core::{AttachmentContent, ContentBlock, Message, NewAttachment, Role};
+
+    use crate::InMemoryStorage;
+
+    let storage = InMemoryStorage::new();
+    for sid in ["s1", "s2"] {
+        storage
+            .create_session(mk_parity_session(sid, 1_000_000))
+            .await
+            .unwrap();
+    }
+    let b_shared = mk_parity_png(1);
+
+    // 校验错误语义对拍：不存在会话 -> Storage；伪造扩展名 -> InvalidInput；非 User 角色 -> InvalidInput
+    assert!(matches!(
+        storage
+            .persist_user_message_with_attachments(
+                "missing",
+                vec![NewAttachment {
+                    filename: "a.png".into(),
+                    media_type: "image/png".into(),
+                    bytes: b_shared.clone(),
+                }],
+                1_000,
+                Box::new(|_| Message {
+                    role: Role::User,
+                    content: Vec::new()
+                }),
+            )
+            .await,
+        Err(CoreError::Storage { .. })
+    ));
+    assert!(matches!(
+        storage
+            .persist_user_message_with_attachments(
+                "s1",
+                vec![NewAttachment {
+                    filename: "forged.jpg".into(),
+                    media_type: "image/png".into(),
+                    bytes: b_shared.clone(),
+                }],
+                1_000,
+                Box::new(|_| Message {
+                    role: Role::User,
+                    content: Vec::new()
+                }),
+            )
+            .await,
+        Err(CoreError::InvalidInput { .. })
+    ));
+    assert!(matches!(
+        storage
+            .persist_user_message_with_attachments(
+                "s1",
+                vec![NewAttachment {
+                    filename: "a.png".into(),
+                    media_type: "image/png".into(),
+                    bytes: b_shared.clone(),
+                }],
+                1_000,
+                Box::new(|_| Message {
+                    role: Role::Assistant,
+                    content: vec![ContentBlock::Text { text: "bad".into() }],
+                }),
+            )
+            .await,
+        Err(CoreError::InvalidInput { .. })
+    ));
+    assert!(
+        storage
+            .list_session_attachments("s1")
+            .await
+            .unwrap()
+            .is_empty()
+    );
+
+    // 空会话 seq = 0、seq_no = 1、用户正文不脱敏、文件名清洗、SHA-256 与 SqliteStorage 精确一致
+    let raw_secret_text = "keep sk-ant-api03-USERSECRET1234567890 intact";
+    let (m0, a0) = storage
+        .persist_user_message_with_attachments(
+            "s1",
+            vec![NewAttachment {
+                filename: "/evil/path/[img]|1.png".into(),
+                media_type: "image/png".into(),
+                bytes: b_shared.clone(),
+            }],
+            1_000_000,
+            Box::new(move |recs| {
+                assert_eq!((recs[0].seq_no, recs[0].message_seq), (1, 0));
+                assert_eq!(recs[0].filename, "img1.png");
+                Message {
+                    role: Role::User,
+                    content: vec![ContentBlock::Text {
+                        text: raw_secret_text.into(),
+                    }],
+                }
+            }),
+        )
+        .await
+        .unwrap();
+    assert_eq!((m0.id.as_str(), m0.seq), ("s1:msg:0", 0));
+    assert_eq!(
+        a0[0].sha256,
+        "b4f508e7a145f966a4fa1772bb3ecfff7b3596e710ecf47c3e04b8e44ffbcc69"
+    );
+    assert_eq!(
+        storage.load_attachment("s2", &a0[0].id).await.unwrap(),
+        None
+    );
+    assert!(matches!(
+        storage.load_attachment("s1", &a0[0].id).await.unwrap(),
+        Some(AttachmentContent::Active { bytes, .. }) if bytes == b_shared
+    ));
+}
+
+#[tokio::test]
+async fn in_memory_storage_attachments_rewind_and_delete_parity() {
+    use agent_core::{AttachmentContent, ContentBlock, Message, NewAttachment, Role};
+
+    use crate::InMemoryStorage;
+
+    let storage = InMemoryStorage::new();
+    for sid in ["s1", "s2"] {
+        storage
+            .create_session(mk_parity_session(sid, 1_000_000))
+            .await
+            .unwrap();
+    }
+    let b_shared = mk_parity_png(1);
+    let b_t1 = mk_parity_png(2);
+    let b_s2 = mk_parity_png(3);
+
+    let (_, a0) = storage
+        .persist_user_message_with_attachments(
+            "s1",
+            vec![NewAttachment {
+                filename: "shared.png".into(),
+                media_type: "image/png".into(),
+                bytes: b_shared.clone(),
+            }],
+            1_000_000,
+            Box::new(|_| Message {
+                role: Role::User,
+                content: Vec::new(),
+            }),
+        )
+        .await
+        .unwrap();
+    let (m1, a1) = storage
+        .persist_user_message_with_attachments(
+            "s1",
+            vec![NewAttachment {
+                filename: "t1.png".into(),
+                media_type: "image/png".into(),
+                bytes: b_t1.clone(),
+            }],
+            1_000_100,
+            Box::new(|_| Message {
+                role: Role::User,
+                content: vec![ContentBlock::Text { text: "t1".into() }],
+            }),
+        )
+        .await
+        .unwrap();
+    assert_eq!((m1.seq, a1[0].seq_no), (1, 2));
+
+    let (_, a_s2) = storage
+        .persist_user_message_with_attachments(
+            "s2",
+            vec![
+                NewAttachment {
+                    filename: "shared.png".into(),
+                    media_type: "image/png".into(),
+                    bytes: b_shared,
+                },
+                NewAttachment {
+                    filename: "s2.png".into(),
+                    media_type: "image/png".into(),
+                    bytes: b_s2,
+                },
+            ],
+            1_000_200,
+            Box::new(|_| Message {
+                role: Role::User,
+                content: Vec::new(),
+            }),
+        )
+        .await
+        .unwrap();
+    assert_eq!(a_s2[0].sha256, a0[0].sha256);
+
+    // rewind 截断 + 续编 seq_no；delete_session 回收独享 blob 并保留共享 blob
+    storage.rewind_session_to("s1", 1, 1).await.unwrap();
+    let (_, a1_new) = storage
+        .persist_user_message_with_attachments(
+            "s1",
+            vec![NewAttachment {
+                filename: "t1-new.png".into(),
+                media_type: "image/png".into(),
+                bytes: b_t1,
+            }],
+            1_000_300,
+            Box::new(|_| Message {
+                role: Role::User,
+                content: Vec::new(),
+            }),
+        )
+        .await
+        .unwrap();
+    assert_eq!(a1_new[0].seq_no, 2);
+
+    assert!(storage.delete_session("s2").await.unwrap());
+    assert!(matches!(
+        storage.load_attachment("s1", &a0[0].id).await.unwrap(),
+        Some(AttachmentContent::Active { .. })
+    ));
+}
+
+#[tokio::test]
+async fn in_memory_storage_attachments_ttl_and_lru_cleanup_parity() {
+    use agent_core::{AttachmentCleanupReport, AttachmentContent, Message, NewAttachment, Role};
+
+    use crate::InMemoryStorage;
+
+    let storage = InMemoryStorage::new();
+    for (sid, ts) in [
+        ("s3-ttl", 100_000),
+        ("s4-lru", 900_000),
+        ("s1-new", 1_000_000),
+        ("s5-run", 50_000),
+    ] {
+        storage
+            .create_session(mk_parity_session(sid, ts))
+            .await
+            .unwrap();
+    }
+
+    let seed = |sid: &'static str, salt: u8, ts: i64| {
+        let storage = &storage;
+        async move {
+            storage
+                .persist_user_message_with_attachments(
+                    sid,
+                    vec![NewAttachment {
+                        filename: format!("{sid}.png"),
+                        media_type: "image/png".into(),
+                        bytes: mk_parity_png(salt),
+                    }],
+                    ts,
+                    Box::new(|_| Message {
+                        role: Role::User,
+                        content: Vec::new(),
+                    }),
+                )
+                .await
+                .unwrap()
+                .1
+        }
+    };
+    let a_s3 = seed("s3-ttl", 4, 100_000).await;
+    let a_s4 = seed("s4-lru", 5, 900_000).await;
+    let _a_s1 = seed("s1-new", 1, 1_000_000).await;
+    let a_s5 = seed("s5-run", 6, 50_000).await;
+
+    let day_ms: i64 = 86_400_000;
+    let running = vec!["s5-run".to_owned()];
+    assert_eq!(
+        storage
+            .cleanup_attachments(1, 10_000_000, &running, 100_000 + day_ms)
+            .await
+            .unwrap(),
+        AttachmentCleanupReport::default()
+    );
+    let ttl_now = 100_000 + day_ms + 1;
+    assert_eq!(
+        storage
+            .cleanup_attachments(1, 10_000_000, &running, ttl_now)
+            .await
+            .unwrap(),
+        AttachmentCleanupReport {
+            expired_attachments: 1,
+            deleted_blobs: 1,
+            reclaimed_bytes: 34,
+            deleted_orphan_files: 0,
+        }
+    );
+    assert!(matches!(
+        storage
+            .load_attachment("s3-ttl", &a_s3[0].id)
+            .await
+            .unwrap(),
+        Some(AttachmentContent::Expired { .. })
+    ));
+
+    // 配额 68B（2 * 34B）按 updated_at_ms ASC 淘汰 s4-lru，保留 s1-new 与运行中 s5-run
+    assert_eq!(
+        storage
+            .cleanup_attachments(0, 68, &running, ttl_now + 500)
+            .await
+            .unwrap(),
+        AttachmentCleanupReport {
+            expired_attachments: 1,
+            deleted_blobs: 1,
+            reclaimed_bytes: 34,
+            deleted_orphan_files: 0,
+        }
+    );
+    assert!(matches!(
+        storage
+            .load_attachment("s4-lru", &a_s4[0].id)
+            .await
+            .unwrap(),
+        Some(AttachmentContent::Expired { .. })
+    ));
+    assert!(matches!(
+        storage
+            .load_attachment("s5-run", &a_s5[0].id)
+            .await
+            .unwrap(),
+        Some(AttachmentContent::Active { .. })
+    ));
+}

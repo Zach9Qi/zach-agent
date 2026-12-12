@@ -6,6 +6,7 @@ use agent_core::{
     ApprovalMode, CoreError, SessionRecord, StoredMessage, read_unpoisoned, write_unpoisoned,
 };
 
+use super::attachments::reclaim_unreferenced_memory_blobs;
 use super::{InMemoryStorage, validate_non_empty_id, validate_optional_workspace_root};
 
 impl InMemoryStorage {
@@ -24,7 +25,8 @@ impl InMemoryStorage {
         guard.traces.entry(id.clone()).or_default();
         guard.file_snapshots.entry(id.clone()).or_default();
         guard.turn_outcomes.entry(id.clone()).or_default();
-        guard.compactions.entry(id).or_default();
+        guard.compactions.entry(id.clone()).or_default();
+        guard.session_attachments.entry(id).or_default();
         Ok(())
     }
 
@@ -176,6 +178,8 @@ impl InMemoryStorage {
         guard.file_snapshots.remove(session_id);
         guard.turn_outcomes.remove(session_id);
         guard.compactions.remove(session_id);
+        guard.session_attachments.remove(session_id);
+        reclaim_unreferenced_memory_blobs(&mut guard);
         Ok(removed)
     }
 }

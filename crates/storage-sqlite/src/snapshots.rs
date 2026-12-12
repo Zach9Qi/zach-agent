@@ -5,6 +5,8 @@ use agent_core::{
 };
 use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
 
+use crate::attachments::{BlobStorage, reclaim_unreferenced_blobs_in_tx};
+
 pub(crate) fn map_session_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<SessionRecord> {
     let raw_mode: String = row.get(4)?;
     let approval_mode = ApprovalMode::parse(&raw_mode).ok_or_else(|| {
@@ -356,6 +358,7 @@ fn decode_snapshot_row(raw: RawSnapshotRow) -> Result<FileSnapshotRecord, CoreEr
 
 pub(crate) fn rewind_session_to_sync(
     conn: &mut Connection,
+    blobs: &BlobStorage,
     session_id: &str,
     from_seq: i64,
     from_turn_seq: i64,
@@ -389,6 +392,16 @@ pub(crate) fn rewind_session_to_sync(
     .map_err(|err| CoreError::Storage {
         message: format!("回退删除会话 `{session_id}` 消息失败: {err}"),
     })?;
+
+    tx.execute(
+        "DELETE FROM session_attachments WHERE session_id = ?1 AND message_seq >= ?2",
+        params![session_id, from_seq],
+    )
+    .map_err(|err| CoreError::Storage {
+        message: format!("回退删除会话 `{session_id}` 图片附件失败: {err}"),
+    })?;
+
+    let reclaimed = reclaim_unreferenced_blobs_in_tx(&tx)?;
 
     tx.execute(
         "DELETE FROM traces WHERE session_id = ?1 AND turn_seq >= ?2",
@@ -456,6 +469,7 @@ pub(crate) fn rewind_session_to_sync(
     tx.commit().map_err(|err| CoreError::Storage {
         message: format!("提交会话回退截断事务失败: {err}"),
     })?;
+    blobs.remove_blobs(&reclaimed);
 
     Ok(updated)
 }

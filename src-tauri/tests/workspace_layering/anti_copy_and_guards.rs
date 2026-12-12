@@ -166,16 +166,30 @@ fn is_retryable_error_code() {}
         ),
         vec![1]
     );
+    assert_eq!(
+        find_const_def(
+            "pub const MAX_IMAGE_FILE_BYTES: usize = 5 * 1024 * 1024;\npub const MAX_IMAGES_PER_MESSAGE: usize = 10;\npub const MAX_RAW_IMAGE_INTAKE_BYTES: usize = 20 * 1024 * 1024;\n",
+            "MAX_IMAGE_FILE_BYTES"
+        ),
+        vec![1]
+    );
     assert!(
         find_const_def(
-            "pub use agent_core::{DEFAULT_API_PATH_PREFIX, MAX_MODEL_ID_CHARS};\n",
+            "pub use agent_core::{DEFAULT_API_PATH_PREFIX, MAX_IMAGE_FILE_BYTES, MAX_MODEL_ID_CHARS};\n",
             "MAX_MODEL_ID_CHARS"
         )
         .is_empty()
     );
     assert!(
         find_const_def(
-            "pub use agent_core::{DEFAULT_API_PATH_PREFIX, MAX_MODEL_ID_CHARS};\n",
+            "pub use agent_core::{DEFAULT_API_PATH_PREFIX, MAX_IMAGE_FILE_BYTES, MAX_MODEL_ID_CHARS};\n",
+            "MAX_IMAGE_FILE_BYTES"
+        )
+        .is_empty()
+    );
+    assert!(
+        find_const_def(
+            "pub use agent_core::{DEFAULT_API_PATH_PREFIX, MAX_IMAGE_FILE_BYTES, MAX_MODEL_ID_CHARS};\n",
             "DEFAULT_API_PATH_PREFIX"
         )
         .is_empty()
@@ -259,12 +273,18 @@ fn workspace_anti_copy_and_provider_common_single_source_guards_hold() {
         "provider-* 生产源码不得重定义已下沉至 provider-common 的公共传输/重试/脱敏函数（G-08）：{dup_fns:#?}"
     );
 
-    // ADR-0029 / T-112: MAX_MODEL_ID_CHARS、DEFAULT_API_PATH_PREFIX 与 normalize_model_id 唯一真相源为 crates/agent-core
+    // ADR-0029 / ADR-0030 / T-112 / T-122: 模型原语与图片限制常量唯一真相源为 crates/agent-core
     let mut dup_core_primitives = Vec::new();
     for dir in workspace_src_dirs_except(&root, "agent-core") {
         for file in rust_files(&dir) {
             let source = std::fs::read_to_string(&file).expect("读取源码失败");
-            for const_name in ["MAX_MODEL_ID_CHARS", "DEFAULT_API_PATH_PREFIX"] {
+            for const_name in [
+                "MAX_MODEL_ID_CHARS",
+                "DEFAULT_API_PATH_PREFIX",
+                "MAX_IMAGE_FILE_BYTES",
+                "MAX_IMAGES_PER_MESSAGE",
+                "MAX_RAW_IMAGE_INTAKE_BYTES",
+            ] {
                 for line in find_const_def(&source, const_name) {
                     dup_core_primitives
                         .push(format!("{}:{line}: const {const_name}", file.display()));
@@ -277,7 +297,13 @@ fn workspace_anti_copy_and_provider_common_single_source_guards_hold() {
     }
     assert!(
         dup_core_primitives.is_empty(),
-        "MAX_MODEL_ID_CHARS / DEFAULT_API_PATH_PREFIX / normalize_model_id 唯一真相源为 crates/agent-core，发现重复定义：{dup_core_primitives:#?}"
+        "MAX_MODEL_ID_CHARS / DEFAULT_API_PATH_PREFIX / MAX_IMAGE_FILE_BYTES / MAX_IMAGES_PER_MESSAGE / MAX_RAW_IMAGE_INTAKE_BYTES / normalize_model_id 唯一真相源为 crates/agent-core，发现重复定义：{dup_core_primitives:#?}"
+    );
+    let tool_fs_read_src = std::fs::read_to_string(root.join("crates/tool-fs/src/read.rs"))
+        .expect("读取 tool-fs/src/read.rs 失败");
+    assert!(
+        !find_ident_refs(&tool_fs_read_src, "MAX_IMAGE_FILE_BYTES").is_empty(),
+        "crates/tool-fs/src/read.rs 必须复用 agent_core::MAX_IMAGE_FILE_BYTES"
     );
 }
 

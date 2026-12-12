@@ -17,8 +17,9 @@ use crate::error::CoreError;
 pub use crate::ir::ToolOutput;
 use crate::ir::{
     AgentEvent, ApprovalDecision, ApprovalMode, ApprovalPrompt, ApprovalRequest,
-    CapturedFileChange, CompactionRecord, ContextTelemetry, FileSnapshotRecord, LastStepUsage,
-    Message, ModelRequest, ModelStreamEvent, PathAccessKind, ProtocolKind, SessionRecord,
+    AttachmentCleanupReport, AttachmentContent, CapturedFileChange, CompactionRecord,
+    ContextTelemetry, FileSnapshotRecord, LastStepUsage, Message, ModelRequest, ModelStreamEvent,
+    NewAttachment, PathAccessKind, ProtocolKind, SessionAttachmentRecord, SessionRecord,
     StoredMessage, TokenUsage, ToolDefinition, TraceEntry, TurnOutcomeRecord,
 };
 pub use crate::progress::ToolProgress;
@@ -31,6 +32,9 @@ pub type BoxFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
 
 /// 动态分发使用的堆装箱 `Stream`。
 pub type BoxStream<'a, T> = Pin<Box<dyn Stream<Item = T> + Send + 'a>>;
+
+/// 原子持久化图片附件后构造用户消息 IR 的 `'static` 回调。
+pub type AttachmentMessageBuilder = Box<dyn FnOnce(&[SessionAttachmentRecord]) -> Message + Send>;
 
 /// 模型适配器返回的统一流式事件流。
 pub type ModelStream = BoxStream<'static, Result<ModelStreamEvent, CoreError>>;
@@ -320,6 +324,53 @@ pub trait Storage: Send + Sync {
             }
             Ok(costs)
         })
+    }
+
+    /// 单事务原子分配消息序号与连续附件 `#N`、落盘新增图片原件并写入调用方构造的用户消息。
+    fn persist_user_message_with_attachments<'a>(
+        &'a self,
+        _session_id: &'a str,
+        _attachments: Vec<NewAttachment>,
+        _created_at_ms: i64,
+        _build_message: AttachmentMessageBuilder,
+    ) -> BoxFuture<'a, Result<(StoredMessage, Vec<SessionAttachmentRecord>), CoreError>> {
+        Box::pin(std::future::ready(Err(CoreError::Storage {
+            message: "当前存储后端不支持图片附件原子落盘".into(),
+        })))
+    }
+
+    /// 列举指定会话的全部附件元数据（含已过期墓碑，按 `seq_no ASC` 排序）。
+    fn list_session_attachments<'a>(
+        &'a self,
+        _session_id: &'a str,
+    ) -> BoxFuture<'a, Result<Vec<SessionAttachmentRecord>, CoreError>> {
+        Box::pin(std::future::ready(Err(CoreError::Storage {
+            message: "当前存储后端不支持读取会话图片附件".into(),
+        })))
+    }
+
+    /// 按 `(session_id, attachment_id)` 加载单个附件状态与原始字节。
+    fn load_attachment<'a>(
+        &'a self,
+        _session_id: &'a str,
+        _attachment_id: &'a str,
+    ) -> BoxFuture<'a, Result<Option<AttachmentContent>, CoreError>> {
+        Box::pin(std::future::ready(Err(CoreError::Storage {
+            message: "当前存储后端不支持加载图片附件原件".into(),
+        })))
+    }
+
+    /// 执行 TTL 过期、总配额 LRU 淘汰与孤儿/`.tmp` 清理。
+    fn cleanup_attachments<'a>(
+        &'a self,
+        _retention_days: u32,
+        _max_total_bytes: u64,
+        _running_session_ids: &'a [String],
+        _now_ms: i64,
+    ) -> BoxFuture<'a, Result<AttachmentCleanupReport, CoreError>> {
+        Box::pin(std::future::ready(Err(CoreError::Storage {
+            message: "当前存储后端不支持图片附件清理".into(),
+        })))
     }
 }
 

@@ -3,6 +3,7 @@
 use agent_core::{ApprovalMode, CoreError, SessionRecord};
 use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
 
+use crate::attachments::{BlobStorage, reclaim_unreferenced_blobs_in_tx};
 use crate::snapshots::map_session_row;
 
 const SESSION_SELECT_COLUMNS: &str =
@@ -208,6 +209,7 @@ pub(crate) fn update_session_approval_mode_sync(
 
 pub(crate) fn delete_session_sync(
     conn: &mut Connection,
+    blobs: &BlobStorage,
     session_id: &str,
 ) -> Result<bool, CoreError> {
     let tx = conn
@@ -220,8 +222,14 @@ pub(crate) fn delete_session_sync(
         .map_err(|err| CoreError::Storage {
             message: format!("删除会话 `{session_id}` 失败: {err}"),
         })?;
+    let reclaimed = if affected > 0 {
+        reclaim_unreferenced_blobs_in_tx(&tx)?
+    } else {
+        Vec::new()
+    };
     tx.commit().map_err(|err| CoreError::Storage {
         message: format!("提交删除会话事务失败: {err}"),
     })?;
+    blobs.remove_blobs(&reclaimed);
     Ok(affected > 0)
 }

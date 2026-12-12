@@ -194,3 +194,54 @@ pub struct TurnOutcomeRecord {
     pub outcome: RunOutcome,
     pub finished_at_ms: i64,
 }
+
+/// 待随用户消息原子落盘的新增图片附件入参（ADR-0030）。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct NewAttachment {
+    pub filename: String,
+    pub media_type: String,
+    pub bytes: Vec<u8>,
+}
+
+/// 持久化于存储层的会话图片附件元数据记录（ADR-0030）。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SessionAttachmentRecord {
+    pub id: String,
+    pub session_id: String,
+    pub seq_no: u32,
+    pub message_seq: u64,
+    pub sha256: String,
+    pub filename: String,
+    pub media_type: String,
+    pub byte_size: u64,
+    pub width: u32,
+    pub height: u32,
+    pub created_at_ms: i64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub expired_at_ms: Option<i64>,
+}
+
+/// 按 `(session_id, attachment_id)` 加载单个附件的当前状态与原始字节（ADR-0030）。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "status", rename_all = "snake_case")]
+pub enum AttachmentContent {
+    Active {
+        record: SessionAttachmentRecord,
+        bytes: Vec<u8>,
+    },
+    Expired {
+        record: SessionAttachmentRecord,
+    },
+    Missing {
+        record: SessionAttachmentRecord,
+    },
+}
+
+/// 附件生命周期清理结果统计（TTL、配额 LRU 与孤儿/`.tmp` 清扫）。
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AttachmentCleanupReport {
+    pub expired_attachments: u64,
+    pub deleted_blobs: u64,
+    pub reclaimed_bytes: u64,
+    pub deleted_orphan_files: u64,
+}
