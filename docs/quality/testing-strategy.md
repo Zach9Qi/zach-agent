@@ -17,6 +17,7 @@ updated: 2026-12-12
 | 宿主集成与契约测（`src-tauri/tests/*`、`ipc-golden-contract`） | 跨 crate 编排、IPC DTO 双向契约、能力最小授权、持久化/凭据写锁竞态、核心主链路接线 | 复测底层 crate 已覆盖的公共 HTTP 重试、SSE 切行、正则脱敏细粒度矩阵 |
 | 前端组件与交互原语单测（Vitest jsdom） | 有复杂状态机的组件/Hook（滚动贴底、焦点与键盘导航、浮层关闭、Markdown XSS 防护），断言可观测行为与无障碍状态 | 断言具体 Tailwind 类名、图标 class、静态文案、原生 props 透传、不进生产包的开发样板页 |
 | Playwright E2E（`e2e/*.spec.ts`） | jsdom 无法替代的真实浏览器几何/滚动物理/溢出/剪贴板、关键页面亮/暗视觉回归，及 1~2 条精简核心主链路冒烟 | 常规业务 CRUD、表单校验、Mock 内部竞态，或把组件单测已覆盖的分支再写一遍纯 Mock E2E |
+| 真实 Tauri 窗口 Smoke（`e2e-tauri/*.tauri.test.ts`） | 仅测 Mock/jsdom 无法替代的 3~5 条生产打包链路：嵌入 `dist/` 与 CSP 冷启动、真实 WebView IPC/Channel 与 SQLite 重启恢复、真 PTY → xterm.js 回显、无边框窗体控制与导航拦截（经 `e2e-harness` 编译期隔离，本地按需 `bun run test:e2e:tauri`、CI 仅每日 `schedule`/手动触发） | 把常规 UI 交互、视觉像素回归或表单校验塞进真窗套件，或在日常 PR 必跑门禁中全量编译真窗 |
 | 静态门禁与结构守卫（ESLint `design-guard`/`boundaries`、Clippy、`hx check`） | 样式 Token 合规、模块依赖方向、文件与函数体量棘轮、禁止跳过测试 | 把静态规范重复写成业务单测；跨 crate 复制词法器扫源码或锁内部私有函数名 |
 
 ## 二、按风险等级分配测试投入

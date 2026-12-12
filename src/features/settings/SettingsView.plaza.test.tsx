@@ -1,4 +1,4 @@
-import { act, screen, within } from "@testing-library/react";
+import { act, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { describe, expect, it, vi } from "vitest";
 
@@ -56,7 +56,9 @@ describe("SettingsView 模型广场、按需同步与独立模型测试区", () 
       modelOverrides: {},
     });
     resolveFirstRefresh({ status: "updated", runtimeStatus: refreshedStatus });
-    expect(await screen.findByRole("status")).toHaveTextContent("配置已保存，已同步 2 个模型");
+    await waitFor(() => {
+      expect(screen.getByRole("status")).toHaveTextContent("配置已保存，已同步 2 个模型");
+    });
 
     // 2. 新建 DeepSeek 预设不填密钥 -> 不调用刷新，仅显示“配置已保存”。
     await user.click(screen.getByRole("button", { name: "添加服务商" }));

@@ -327,3 +327,51 @@ jobs:
               exit 1
             fi
           done
+
+  # ---------- 8. 真实 Tauri 窗口 Smoke（D-001 / T-118：仅每日定时巡检与手动触发，不拖慢日常 PR） ----------
+  tauri-smoke:
+    if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: oven-sh/setup-bun@v2
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: 缓存 Bun 依赖包
+        uses: actions/cache@v4
+        with:
+          path: ~/.bun/install/cache
+          key: bun-cache-${{ runner.os }}-${{ hashFiles('bun.lock') }}
+
+      - name: 安装前端依赖
+        run: bun install --frozen-lockfile
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: ". -> target"
+          key: tauri-smoke
+
+      - name: e2e-harness 特性 Clippy 检查
+        run: cargo clippy -p zach-agent --all-targets --features e2e-harness -- -D warnings
+
+      - name: e2e-harness 特性全量单元与集成测试
+        run: cargo test -p zach-agent --features e2e-harness
+
+      - name: 真实 Tauri 窗口端到端 Smoke（Windows）
+        run: bun run test:e2e:tauri
+
+      - name: 上传失败截图
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: tauri-smoke-screenshots
+          path: test-results/tauri-smoke
+          if-no-files-found: ignore

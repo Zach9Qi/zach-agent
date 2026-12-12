@@ -781,6 +781,28 @@ fn assert_runtime_dto_and_config_closures_and_safety_guards(
         );
     }
 
+    // T-118 A1：锁定桌面端默认构建（zach-agent）零 e2e-harness / tauri-plugin-wdio-webdriver 激活
+    let shell_default_graph = build_default_closure_graph(&ws_manifests, &lock_deps, "zach-agent");
+    let wdio_hits = closure_hits(
+        &shell_default_graph,
+        "zach-agent",
+        &["tauri-plugin-wdio-webdriver"],
+    );
+    assert!(
+        wdio_hits.is_empty(),
+        "zach-agent 默认生产依赖闭包不得激活 tauri-plugin-wdio-webdriver：{wdio_hits:#?}"
+    );
+    for opt_dep in ["tauri-plugin-wdio-webdriver", "reqwest", "serde-json"] {
+        assert!(
+            split_deps["zach-agent"]
+                .optional_inactive
+                .iter()
+                .any(|d| d == opt_dep),
+            "src-tauri/Cargo.toml 中的 {opt_dep} 必须保持默认未激活的 optional 依赖（仅由 e2e-harness feature 启用），实际 optional_inactive={:?}",
+            split_deps["zach-agent"].optional_inactive
+        );
+    }
+
     assert!(
         manifests["agent-runtime"]
             .iter()

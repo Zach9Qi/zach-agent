@@ -1,6 +1,8 @@
 //! zach-agent 桌面壳：组装 Tauri 应用、系统钥匙串与 SQLite 存储，把 `agent-runtime` 暴露为最小授权前端 IPC。
 
 mod commands;
+#[cfg(feature = "e2e-harness")]
+mod e2e_harness;
 mod keychain;
 mod navigation;
 
@@ -176,6 +178,7 @@ pub fn plan_initial_window_geometry(
 /// 外链只能经前端 opener 服务在系统浏览器中打开。
 fn build_main_window<R: tauri::Runtime>(
     app: &tauri::AppHandle<R>,
+    webview_data_dir: Option<std::path::PathBuf>,
 ) -> tauri::Result<Option<tauri::WebviewWindow<R>>> {
     let Some(window_config) = app.config().app.windows.first() else {
         return Ok(None);
@@ -185,6 +188,9 @@ fn build_main_window<R: tauri::Runtime>(
         .background_color(LIGHT_SHELL_BACKGROUND)
         .on_navigation(is_app_navigation)
         .on_new_window(|_url, _features| tauri::webview::NewWindowResponse::Deny);
+    if let Some(data_dir) = webview_data_dir {
+        window_builder = window_builder.data_directory(data_dir);
+    }
     if initially_visible {
         // 先隐藏构建窗口，待按系统主题收敛底色并按显示器工作区钳位尺寸后再显窗，避免深色冷启动闪亮或顶出任务栏。
         window_builder = window_builder.visible(false);
@@ -257,20 +263,51 @@ pub fn configure_builder<R: tauri::Runtime>(
     if let Some(injected) = runtime {
         builder = builder.manage(injected);
     }
-    builder
+    let builder = builder
         .plugin(tauri_plugin_dialog::init())
-        .plugin(tauri_plugin_opener::init())
+        .plugin(tauri_plugin_opener::init());
+    #[cfg(feature = "e2e-harness")]
+    let builder = builder.plugin(tauri_plugin_wdio_webdriver::init());
+    builder
         .setup(move |app| {
-            if !has_injected {
-                let config_dir = app.path().app_config_dir()?;
-                let db_path = app.path().app_data_dir()?.join(DATABASE_FILENAME);
-                let storage = Arc::new(SqliteStorage::open(&db_path)?);
-                let credentials: Arc<dyn CredentialStore> =
-                    Arc::new(KeychainCredentialStore::new());
-                app.manage(ChatRuntime::new(config_dir, credentials)?.with_storage(storage));
-            }
+            let webview_data_dir = if !has_injected {
+                #[cfg(feature = "e2e-harness")]
+                {
+                    let e2e_paths = e2e_harness::E2ePaths::from_env()
+                        .map_err(|msg| -> Box<dyn std::error::Error> { msg.into() })?;
+                    e2e_paths
+                        .ensure_dirs()
+                        .map_err(|msg| -> Box<dyn std::error::Error> { msg.into() })?;
+                    let storage = Arc::new(SqliteStorage::open(&e2e_paths.db_path)?);
+                    let credentials: Arc<dyn CredentialStore> =
+                        e2e_harness::build_credential_store(&e2e_paths);
+                    let http_client = e2e_harness::build_no_proxy_http_client()
+                        .map_err(|msg| -> Box<dyn std::error::Error> { msg.into() })?;
+                    app.manage(
+                        ChatRuntime::with_components(
+                            e2e_paths.config_dir.clone(),
+                            credentials,
+                            http_client,
+                        )?
+                        .with_storage(storage),
+                    );
+                    Some(e2e_paths.webview_data_dir)
+                }
+                #[cfg(not(feature = "e2e-harness"))]
+                {
+                    let config_dir = app.path().app_config_dir()?;
+                    let db_path = app.path().app_data_dir()?.join(DATABASE_FILENAME);
+                    let storage = Arc::new(SqliteStorage::open(&db_path)?);
+                    let credentials: Arc<dyn CredentialStore> =
+                        Arc::new(KeychainCredentialStore::new());
+                    app.manage(ChatRuntime::new(config_dir, credentials)?.with_storage(storage));
+                    None
+                }
+            } else {
+                None
+            };
             if app.get_webview_window("main").is_none() {
-                build_main_window(app.handle())?;
+                build_main_window(app.handle(), webview_data_dir)?;
             }
             Ok(())
         })

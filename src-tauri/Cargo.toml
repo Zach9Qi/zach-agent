@@ -18,15 +18,26 @@ path = "tests/integration.rs"
 name = "zach_agent_lib"
 crate-type = ["staticlib", "cdylib", "rlib"]
 
+[features]
+# 仅用于真窗 E2E Smoke 隔离构建（默认关闭，不进生产包）：启用内置 WebDriver 与临时目录/测试凭据隔离。
+e2e-harness = [
+  "dep:reqwest",
+  "dep:serde_json",
+  "dep:tauri-plugin-wdio-webdriver",
+]
+
 [dependencies]
 agent-core = { path = "../crates/agent-core" }
 agent-runtime = { path = "../crates/agent-runtime" }
 # 各平台原生后端在下方按 target 追加特性；不开任何后端特性时 keyring 只剩 mock 存储。
 keyring = "3.6.3"
+reqwest = { version = "0.13.5", default-features = false, features = ["json", "stream", "native-tls", "http2", "charset", "system-proxy"], optional = true }
+serde_json = { version = "1.0.154", optional = true }
 storage-sqlite = { path = "../crates/storage-sqlite" }
 tauri = { version = "2.13", features = [] }
 tauri-plugin-dialog = "2"
 tauri-plugin-opener = "2"
+tauri-plugin-wdio-webdriver = { version = "2.0.0-next.1", optional = true }
 
 # Linux 选 zbus 纯 Rust Secret Service + crypto-rust，避免依赖 libdbus 开发包，无头 CI 也能编译。
 [target.'cfg(target_os = "linux")'.dependencies]
