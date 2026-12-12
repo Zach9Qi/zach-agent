@@ -19,18 +19,20 @@ updated: 2026-12-12
 
 ### 1. `crates/agent-runtime` 无环拆解：新增 `runtime-dto`、`runtime-config` 与 `TerminalOrchestrator`（`T-112`）
 
-基于实测模块依赖拓扑，在 `T-108`（[ADR-0028](0028-approval-mode-guardrails-and-trust-redesign.md)）落地后，按严格 DAG 拆为两个新内部 crate 与一个运行时独立服务（所有新 crate 强制配置 `[lints] workspace = true` 与 `#![forbid(unsafe_code)]`）：
+基于实测模块依赖拓扑，在 `T-108`（[ADR-0028](0028-approval-mode-guardrails-and-trust-redesign.md)）落地后，按严格 DAG 拆为两个纯同步无网络内部 crate 与一个运行时独立服务（所有新 crate 强制配置 `[lints] workspace = true` 与 `#![forbid(unsafe_code)]`）：
 
+- **纯协议标识常量下沉至 `crates/agent-core/`**：
+  - 将无网络、无异步的模型标识归一化原语（`MAX_MODEL_ID_CHARS`、`normalize_model_id`）从 `provider-common` 下沉至 `agent-core` 并由 `provider-common` 重导出，使 `runtime-config` 彻底无需依赖含 `tokio`/`reqwest` 的 `provider-common` 或任何 `provider-*` crate。
 - **新增 `crates/runtime-dto/`（纯跨端传输契约与 `IpcError` 底座）**：
-  - 承接 `crates/agent-runtime/src/dto/*`（`common`、`approval`、`compaction`、`model_catalog`、`policy`、`provider`、`session`、`stream`、`terminal`）。
-  - **严格轻量依赖闭包**：生产依赖仅允许 `agent-core`、`security-redact`、`serde`、`serde_json`；**严禁**依赖 `approval-policy`、`command-guard`、`terminal-pty`、`provider-*`、`tool-*`、`tokio`、`reqwest`、`storage-sqlite`、`tauri*`。
-  - **解耦跨 crate 转换（规避 Rust orphan rule）**：原本定义在 `dto/` 内且耦合外部 crate 的转换（`dto/provider.rs` 对 `provider-anthropic::AuthMode`、`dto/terminal.rs` 对 `command-guard::ShellSyntax` 与 `terminal-pty::*`）统一下沉至 `crates/agent-runtime/src/dto_convert/` 自由函数/适配模块（`ADR-0028` 落地后 `CustomPolicyRuleDto` 已删且 `ShellKind` 已归入 `agent-core`）。`crates/agent-runtime` 顶层继续 `pub use runtime_dto::*;` 保持 `src-tauri` 最小变更面。
+  - 承接 `crates/agent-runtime/src/dto/*` 全部传输结构体与枚举（`common`、`approval`、`compaction`、`model_catalog`、`policy`、`provider`、`session`、`stream`、`terminal`）。
+  - **严格轻量依赖闭包**：生产依赖仅允许 `agent-core`、`security-redact`、`serde`、`serde_json`；**严禁**依赖 `approval-policy`、`command-guard`、`terminal-pty`、`provider-common`、`provider-*`、`tool-*`、`tokio`、`reqwest`、`storage-sqlite`、`tauri*`。
+  - **解耦跨 crate 转换与运行期辅助（规避 orphan rule）**：原 `dto/` 内耦合外部 crate 的转换（`AuthModeDto <-> provider-anthropic::AuthMode`、`OpenAiChatSystemRoleDto <-> provider-openai-chat::SystemRole`、`command-guard::ShellSyntax` 与 `terminal-pty::*` 转换，以及若 `T-108` 未将 `ShellKind::display_name` 迁入 `agent-core` 时的 `TerminalShellPreferenceDto::display_name`）统一迁入 `crates/agent-runtime/src/dto_convert/` 自由函数；原 `pub(crate)` 流式投影辅助（`non_blank_model`、`project_message_start_usage`、`project_partial_usage`）迁至 `crates/agent-runtime/src/runtime/progress.rs`。`crates/agent-runtime/src/lib.rs` 同时保留 `pub use runtime_dto as dto;` 与原有顶层符号 `pub use runtime_dto::{...};`，保持 `src-tauri` 与集成测试兼容。
 - **新增 `crates/runtime-config/`（静态配置持久化、预设注册表、内嵌模型目录与计费）**：
-  - 承接 `config_store.rs`、`model_refs.rs`、`model_overrides.rs`、`model_catalog.rs`（含微美元计费 `calculate_step_cost_micro_usd` 与编译期 `include_str!` 目录快照）、`provider_config.rs`、`provider_presets.rs`、`policy_config.rs`（`ADR-0028` 极简 `{ defaultMode, protectedPaths, workspaceTrust }` 结构，内置 `DEFAULT_PROTECTED_PATHS` 常量彻底断开原 `policy_config <-> approval/assembly` 循环依赖且零 `tool-fs`/`tool-terminal` 依赖）、`settings_config.rs`。
-  - **内部凝聚与外部边界**：`provider_config`/`provider_presets`/`model_refs`/`model_catalog`/`model_overrides` 存在内部强互引，统一留在同一 `runtime-config` crate 不再硬切；生产依赖闭包允许 `runtime-dto`、`agent-core`、`workspace-sandbox`、`provider-common`、`provider-{anthropic,openai-chat,openai-responses}`、`url`、`serde`/`serde_json`，**严禁**依赖 `tokio`、`reqwest`、`terminal-pty`、`approval-policy`、`tool-*`、`storage-sqlite`、`tauri*`（纯同步无网络 IO）。
+  - 承接 `config_store.rs`、`model_refs.rs`、`model_overrides.rs`、`model_catalog.rs`（含计费 `calculate_step_cost_micro_usd` 与迁入 `crates/runtime-config/data/model-catalog.generated.json` 的内嵌目录快照）、`provider_config.rs`、`provider_presets.rs`（仅保留预设注册表、URL/前缀规范化与 `ResolvedConnection` 纯数据解析，内部全部使用 `runtime-dto` 枚举）、`policy_config.rs`（`ADR-0028` 极简 `{ defaultMode, protectedPaths, workspaceTrust }` 结构，内置 `DEFAULT_PROTECTED_PATHS` 断开原 `policy_config <-> approval/assembly` 环且零 `tool-*` 依赖）、`settings_config.rs`。
+  - **严格零网络零异步边界**：生产依赖闭包仅允许 `runtime-dto`、`agent-core`、`workspace-sandbox`、`url`、`serde`、`serde_json`；**严禁**依赖 `provider-common`、`provider-*`、`tokio`、`reqwest`、`terminal-pty`、`approval-policy`、`tool-*`、`storage-sqlite`、`tauri*`。
+  - **适配器构造器归属 `agent-runtime`**：将 `ResolvedConnection::to_{anthropic,openai_chat,openai_responses}_config` 3 个依赖 HTTP 协议适配器的构造器收口至 `crates/agent-runtime/src/runtime/provider_builders.rs`（使用 `dto_convert` 转换枚举，彻底消除 orphan rule 与跨 crate 依赖），并同步更新 `src-tauri/tests/layering.rs:757-905` 指向该模块与 `crates/agent-runtime/src/runtime/`。
 - **独立 `TerminalOrchestrator` 服务收口（留在 `crates/agent-runtime` 内部）**：
-  - 将 `runtime/pty_ops.rs` 与 `runtime/state.rs` 中终端专属状态（`shell_probe`、`pty: Arc<PtyManager>`、`TerminalWatchCancellation`）收口为独立 `pub struct TerminalOrchestrator`，持有自身全部 PTY 生命周期与状态通道方法；`ChatRuntime` 仅组合持有并通过薄转发暴露命令，`set_terminal_shell` 在组合层同步失效 `SessionTrust`（`ADR-0028` 第 4 节）。
-- **更新既有结构测试路径**：同步更新 `src-tauri/tests/layering.rs:757-905`（`provider_adapter_config_builders_are_single_source_and_used`）、`src-tauri/tests/workspace_layering/{dep_closures,support}.rs`、`harness/bin/ci_scope.py` 与 `src/test/ipc-golden-contract.test.ts` 的 DTO/配置扫描根路径至 `crates/runtime-dto/src/` 与 `crates/runtime-config/src/`。
+  - 将 `runtime/pty_ops.rs` 与 `runtime/state.rs` 中终端专属状态（`shell_probe`、`pty: Arc<PtyManager>`、`TerminalWatchCancellation`）收口为可独立构造的 `pub struct TerminalOrchestrator`；`ChatRuntime` 组合持有并薄转发，`set_terminal_shell` 在组合层协调 `settings` 写锁与 `SessionTrust` 失效（`ADR-0028` 第 4 节）。
 
 ### 2. 前端领域状态机下沉与 `app` 薄装配壳守卫（演进 ADR-0003，`T-113`）
 
@@ -38,42 +40,44 @@ updated: 2026-12-12
 
 - **领域状态机迁回各自 `features/<domain>/state/`**：
   - `src/shared/platform.ts`：迁出 `detectFallbackPlatform` 解除 `settings` 对 `chat` helper 的跨引。
-  - `src/features/chat/state/`：迁入 `session-helpers.ts`、`chat-coordinator.ts`（原 `workbench-coordinator.ts`）、`use-session-transcript-actions.ts`、`use-chat-sessions.ts`、`use-chat-stream-runner.ts`、`use-session-approvals.ts`、`use-session-approval-mode.ts`（`T-109` 新增）、`use-session-workspace.ts`、`use-session-rewind.ts`、`use-session-compaction.ts` 及对应 4+ 份 hook 单测，提供组合入口 `use-chat-domain.ts`。
+  - `src/features/chat/state/`：迁入 `session-helpers.ts`、`chat-coordinator.ts`（原 `workbench-coordinator.ts`）、`use-session-transcript-actions.ts`、`use-chat-sessions.ts`、`use-chat-stream-runner.ts`、`use-session-approvals.ts`、`use-session-approval-mode.ts`（`T-109` 新增）、`use-session-workspace.ts`、`use-session-rewind.ts`、`use-session-compaction.ts` 及同级 hook 单测，提供组合入口 `use-chat-domain.ts`（同时收口 `parseCompactSlashCommand` 提交分发，消除 `use-workbench-controller.ts` 对 `features/chat/compaction/` 深层 helper 的直引）。
   - `src/features/settings/state/`：迁入 `use-runtime-settings.ts`（含 `T-108` 新增 `refreshSecurityPolicy`、`revokeWorkspaceTrust`）。
   - `src/features/terminal/state/`：迁入 `use-terminal-sessions.ts`。
-  - `src/features/right-pane/state/`：迁入 `use-right-pane.ts`。
+  - `src/features/right-pane/state/`：迁入 `use-right-pane.ts`（同步迁移 `src/app/App.window-resize.test.tsx:6` 的导入路径，并在 `harness/bin/ci_scope.py` 删除已由 `E2E_SMOKE_PREFIXES` 覆盖的旧单文件条目 `src/app/hooks/use-right-pane.ts`）。
   - `src/app/` 回归极薄装配壳：仅保留 `src/app/App.tsx` 与 `src/app/hooks/use-workbench-controller.ts`（仅编排 4 个领域状态入口间的极少量跨面板联动：`onApiKeyReady`、提交 `Workspace` 信任后 `refreshSecurityPolicy`、切模型后 `refreshSessionContextStatus`、窄屏侧栏/右栏互斥及窗口壳层状态）。
 - **新增反回流机械守卫（`eslint.config.js`）**：
-  - 在 `boundaries/files` 中将 `src/services/window.ts` 细分为 `services-shell` 类别（仅暴露桌面环境检测 `isTauriDesktop` 与原生窗口壳控制），其余 `src/services/{chat,settings,terminal,app-info,opener,ipc-error}.ts` 归为业务 `services`；
-  - **禁止 `app` 直接导入业务 `services`**（报错信息明确指引：将业务 IPC 调用与状态机归属至对应 `src/features/<domain>/state/`）；`app` 仅允许导入 `types`、`lib`、`shared`、`services-shell`、`features`、`app`（以及 `App.tsx` 条件懒加载 `dev-only`）；
-  - **维持核心红线不变**：不同 `features/<A>` 与 `features/<B>` 仍严禁互相 import；`services` 仍是唯一允许 `@tauri-apps/*` 的层。
+  - 在 `boundaries/files` 中将 `src/services/window.ts` 细分为 `services-shell` 类别；在 `boundaries/dependencies` 的 `app` 规则中先禁止 `app` 导入 `services`（报错信息明确指引迁入 `src/features/<domain>/state/`），再在其后显式放行 `services-shell`（利用 `boundaries` 后匹配生效语义，见 `eslint.config.js:143`）；
+  - **维持核心红线不变**：不同 `features/<A>` 与 `features/<B>` 仍严禁互相 import；`services` 仍是唯一允许 `@tauri-apps/*` 的层；`src/dev/` 仍仅允许 `App.tsx` 条件懒加载。
 
 ### 3. 基于 `crates/runtime-dto` 的 `ts-rs` 跨端类型自动生成（`T-114`，依赖 `T-112`）
 
-- **零污染 `agent-core` 与生产构建**：
-  - `crates/agent-core` **严禁引入 `ts-rs`**（不增加微内核依赖也不污染 `Cargo.lock` 生产依赖闭包）。
-  - 仅在 `crates/runtime-dto` 中通过可选 feature `ts-export`（默认关闭，仅在导出脚本与契约测试启用）引入 `ts-rs`；对嵌入 DTO 的少量 `agent-core` 枚举/结构体（如 `ADR-0028` 引入的 `ShellKind`、`ApprovalMode`、`RememberScope`、`RememberPayload`、`RememberOption`、`PathAccessKind` 及 `Option<SecretString>`），在 `runtime-dto` 的 `#[cfg(feature = "ts-export")]` 模块中以代理类型（`#[ts(as = "...")]` / `#[ts(type = "...")]`）声明导出，并由 Rust 编译期穷举 `From` 转换锁死代理与 `agent-core` 原型永不漂移。
-- **线协议精确映射契约**：
-  1. 全部 `i64`/`u64`/`usize` 显式映射为 TS `number`（零 `bigint`）；
-  2. `serde_json::Value` → `unknown`，`Option<SecretString>` → `string | null`，`PathBuf` → `string`，`BTreeMap<String, V>` → `Record<string, V>`；
-  3. 带 `skip_serializing_if = "Option::is_none"` / `"Vec::is_empty"` 字段标 `#[ts(optional)]` 产出 `field?: T`；无 `skip_serializing_if` 的 `Option<T>` 产出必填可空 `field: T | null`；`ChatStreamEnvelope` 的 `#[serde(flatten)]` 与全部 tagged 枚举产出严格可判别联合类型；
-  4. **文件组织与门禁**：生成脚本 `bun run ipc:sync`（内部调用 `cargo test -p runtime-dto --features ts-export export_bindings` + 聚合排序 + 格式化）输出分域文件 `src/types/ipc-*.generated.ts`（符合 `eslint.config.js` `types-ipc` 类别），由极薄的手写 `src/types/ipc-*.ts` 重导出并仅保留少量纯前端窄化别名（如 `BuiltInProviderPresetId`、`ToolCallStatus`、`TraceStepStatus`、`Platform`）；
-  5. **替换手写正则对账**：新增 `bun run ipc:check` 纳入 `hx gate` 与 CI（校验生成产物与提交文件字节一致且零 `bigint`），删除 `src/test/ipc-golden-contract.test.ts` 中手写的 Rust 词法/结构体正则解析器，仅保留真实 `serde_json` 黄金夹具线协议验证与命令/错误码集合校验。
+- **零污染 `agent-core` 与默认生产构建**：
+  - `crates/agent-core` **严禁引入 `ts-rs`**（不增加微内核依赖也不污染 `Cargo.lock` 闭包）。
+  - 仅在 `crates/runtime-dto/Cargo.toml` 通过默认关闭的可选 feature `ts-export` 引入 `ts-rs`（同步扩展 `src-tauri/tests/workspace_layering/support.rs` 的 `parse_prod_deps` 区分默认激活依赖与 `optional = true` 依赖，确保默认闭包零 `ts-rs` 且不误报）。
+  - 对嵌入 DTO 的 `agent-core` 类型（`ADR-0028` 引入的 `ShellKind`、`ApprovalMode`、`RememberScope`、`RememberPayload`、`RememberOption`、`PathAccessKind` 等），在 `crates/runtime-dto/src/ts_export.rs`（仅 `#[cfg(feature = "ts-export")]`）声明导出代理类型，除编译期穷举 `From` 转换外，**强制要求全变体 `serde_json::to_value(&core_val) == serde_json::to_value(&Proxy::from(core_val))` 线协议等价单测**，封死代理层与 `agent-core` serde 属性静默失步。
+- **线协议与前端调用精确映射契约**：
+  1. 标量/集合映射：全部 `i64`/`u64`/`usize` 显式映射为 TS `number`（零 `bigint`）；`serde_json::Value` → `unknown`；`PathBuf` → `string`；`BTreeMap<String, V>` → `Record<string, V>`；
+  2. **严格区分输出 DTO 与输入 `*Input` 的可选/可空语义**：
+     - **输出 DTO**：带 `skip_serializing_if = "Option::is_none"` / `"Vec::is_empty"` 标 `#[ts(optional)]` 产出 `field?: T`（不可为 `null`）；无 `skip_serializing_if` 的 `Option<T>` 产出必填可空 `field: T | null`；
+     - **输入 `*Input`**：非 `strictRequiredInputs` 的 `#[serde(default)]` `Option<T>`（含 `Option<SecretString>` 如 `api_key`、`session_id`、`workspace_root`、`cwd` 等前端既可省略又可显式传 `null` 的入参）必须标 `#[ts(optional = nullable)]` 产出 `field?: T | null`；非 `Option` 的 `#[serde(default)]` 字段（如 `clear_api_key: bool`）标 `#[ts(optional)]` 产出 `field?: boolean`；`strictRequiredInputs` 维持必填；
+  3. **嵌套窄化与命名对齐**：对 Rust 宽枚举字段在生成侧显式窄化覆写（`ProviderPresetDto.id` → `BuiltInProviderPresetId`、`TraceToolCallDto.status` → `ToolCallStatus`、`TraceStepDto.status` → `TraceStepStatus`），对命名差异（如 `PartialUsageDto` → `#[ts(rename = "PartialTokenUsageDto")]`）统一在生成侧对齐，保持全仓 TS 消费方零破坏；
+  4. **分域生成文件与 `frontend-hygiene` 协同**：`bun run ipc:sync` 产出 6 份分域文件 `src/types/ipc-{common,app-info,chat,policy,provider,terminal}.generated.ts`（每份均 ≤ 500 行，无需放宽 `policy.json` 任何体量上限），由极薄的手写 `src/types/ipc-*.ts` 重导出并仅保留少量纯前端窄化别名；同步扩展 `src/test/frontend-hygiene.test.ts` 将 `src/types/ipc-*.ts` 对同域 `*.generated.ts` 的契约重导出识别为合法类型契约门面（零放宽非 `types/` 目录的死导出/死重导出拦截）；
+  5. **双工具链 CI 闭环与退役手写正则解析器**：在 `.github/workflows/ci.yml` 设立独立轻量 `ipc-contract` job（配齐 `setup-bun` + `rust-toolchain@stable` + `rust-cache`，仅编 `runtime-dto --features ts-export` 跑 `bun run ipc:check`），并在 `harness/bin/ci_scope.py` 中对 `crates/runtime-dto/`（含 `Cargo.toml`）、`crates/agent-core/src/`、`src/types/ipc-*`、`scripts/sync-ipc-types.ts`、`package.json` 全量联动触发，防篡改生成文件绕过；同步删除 `src/test/ipc-golden-contract.test.ts` 中手写 Rust 词法与结构体正则解析器，保留真实 `serde_json` 黄金夹具校验与命令/错误码对齐校验。
 
 ## 备选方案与放弃原因
 
-- **同时再拆 `crates/runtime-terminal` 单文件 crate**：`pty_ops.rs` 仅单文件且 `terminal_ops.rs` 需协同 `settings` 写锁与 `SessionTrust` 清理；拆成 `TerminalOrchestrator` 结构体即可达成职责隔离与独立构造复用，避免过度碎片化。
-- **在 `crates/agent-core` 直接启用可选 `ts-rs` feature**：`crates/agent-core/tests/layering.rs:26-74` 遍历全量 `Cargo.lock` 闭包且不区分 feature/dev 依赖，违背微内核极简依赖边界；改在 `runtime-dto` 的 `ts-export` 代理层隔离更洁净。
-- **使用 `schemars` + `json-schema-to-typescript` 替代 `ts-rs`**：引入 JSON Schema 中间层与额外 Node 转译器，对 Rust adjacently tagged 枚举（`StopReasonDto`）与 `#[serde(flatten)]`（`ChatStreamEnvelope`）容易生成冗余索引签名或丢失精确字面量联合；`ts-rs` 直接从 Rust AST/serde 属性产出干净 TS 类型。
-- **通过放开 `features` 互相 import 来消除 `app/hooks` 膨胀**：会直接破坏前端特性隔离（ADR-0003 核心底线），引发跨模块网状耦合；改由“状态机下沉各 feature `state/` + `app` 仅作极薄回调桥接 + 禁止 `app` 直调业务 `services`”既解放 `app` 又守住特性隔离。
+- **让 `runtime-config` 直接依赖 `provider-*` 并放宽 `tokio`/`reqwest` 限制**：会令静态配置层携带完整 HTTP/TLS/异步运行时闭包，违背拆 crate 降编译与清晰隔离 IO 的初衷；改将 `MAX_MODEL_ID_CHARS`/`normalize_model_id` 下沉 `agent-core`、适配器构造器收口至 `agent-runtime/src/runtime/provider_builders.rs`，即可实现 `runtime-config` 彻底零网络零异步。
+- **同时再拆 `crates/runtime-terminal` 单文件 crate**：`pty_ops.rs` 仅单文件且 `terminal_ops.rs` 需协同 `settings` 写锁与 `SessionTrust` 清理；拆成 `TerminalOrchestrator` 结构体即可达成职责隔离与独立构造复用。
+- **在 `crates/agent-core` 直接启用可选 `ts-rs` feature**：`crates/agent-core/tests/layering.rs:26-74` 遍历全量 `Cargo.lock` 闭包且不区分 feature/dev 依赖，违背微内核极简依赖边界；改在 `runtime-dto` 的 `ts-export` 代理层隔离并用线协议等价单测锁死更安全。
+- **放开 `features` 互相 import 来消除 `app/hooks` 膨胀**：会直接破坏前端特性隔离（ADR-0003 核心底线）；改由“状态机下沉各 feature `state/` + 禁止 `app` 直调业务 `services`”既解放 `app` 又守住特性隔离。
 
 ## 后果（好的和坏的）
 
-- **好的**：`runtime-dto` 成为极薄纯契约底座，修改 DTO 或生成 TS 类型无需重编重型异步/HTTP 栈；`runtime-config` 彻底同步无网络依赖；`src/app/` 体积缩减约 80% 回归薄装配壳且被 ESLint 机械锁住防回流；跨端契约从人工镜像升级为编译期单一真相源，彻底删除数百行手写 Rust 正则解析器。
-- **坏的**：Workspace 新增 2 个 crate（`runtime-dto`、`runtime-config`）与 1 个仅 `ts-export` feature 下启用的编译期宏依赖 `ts-rs`；跨 crate DTO 转换因 orphan rule 需由 `From` 调整为 `agent-runtime/src/dto_convert/` 自由函数；前端需执行一次大规模文件路径迁移（10+ 份 hooks 与 4 份 hook 单测）。
+- **好的**：`runtime-dto` 与 `runtime-config` 均做到纯同步零异步零网络 IO；`src/app/` 体积缩减约 80% 回归薄装配壳且被 ESLint 机械锁住防回流；跨端契约升级为编译期单一真相源，彻底删除数百行手写 Rust 正则解析器。
+- **坏的**：Workspace 新增 2 个 crate（`runtime-dto`、`runtime-config`）与 1 个仅 `ts-export` 可选 feature 下启用的编译期宏依赖 `ts-rs`；CI 新增独立轻量 `ipc-contract` job；前端需执行一次批量 hook 与测试文件迁移。
 
 ## 如何机械地守住这个决策
 
-- **Rust crate 依赖闭包（`src-tauri/tests/workspace_layering/dep_closures.rs` 与 `support.rs`）**：新增 `FORBIDDEN_RUNTIME_DTO_DEPS`（仅允许 `agent-core`/`security-redact`/`serde`/`serde_json`）与 `FORBIDDEN_RUNTIME_CONFIG_DEPS`（严禁 `tokio`/`reqwest`/`terminal-pty`/`approval-policy`/`tool-*`/`storage-sqlite`/`tauri*`）；`crates/agent-core/tests/manifest.rs` 与 `layering.rs` 持续断言 `agent-core` 零 `ts-rs` 依赖。
-- **前端 `app` 薄壳守卫（`eslint.config.js` + `src/test/layering.test.ts`）**：`boundaries/dependencies` 禁止 `app` 导入业务 `services`（仅允许 `services-shell`），保持 `features` 间互引禁用与同 feature 内部（含 `state/`）放行；`layering.test.ts` 补齐正反违规用例。
-- **契约代码生成漂移守卫（`package.json` + `hx gate` + `.github/workflows/ci.yml` + `src/test/ipc-golden-contract.test.ts`）**：`bun run ipc:check`（纳入 `hx gate` 与 CI）确保 `src/types/ipc-*.generated.ts` 与 `crates/runtime-dto` 逐字节同步且零 `bigint`；`runtime-dto` 内编译期穷举 `From` 测试锁死 `agent-core` 代理映射无遗漏；黄金 JSON 夹具持续锁住运行期真实线协议。
+- **Rust crate 依赖闭包（`src-tauri/tests/workspace_layering/{dep_closures,support,anti_copy_and_guards}.rs`）**：扩展 `parse_prod_deps` 区分默认依赖与 `optional = true` 依赖并附正反自检；新增 `FORBIDDEN_RUNTIME_DTO_DEPS` 与 `FORBIDDEN_RUNTIME_CONFIG_DEPS`（双双严禁 `tokio`/`reqwest`/`provider-*`/`terminal-pty`/`approval-policy`/`tool-*`/`storage-sqlite`/`tauri*`）；`crates/agent-core/tests/{manifest,layering}.rs` 断言 `agent-core` 零 `ts-rs` 依赖；`src-tauri/tests/layering.rs` 锁定 `provider_builders.rs` 为适配器配置唯一构造源。
+- **前端 `app` 薄壳守卫（`eslint.config.js` + `src/test/layering.test.ts`）**：`boundaries/dependencies` 禁止 `app` 导入非 `services-shell` 的业务 `services`，保持 `features` 间互引禁用与同 feature 内部（含 `state/`）放行；`layering.test.ts` 补齐正反用例。
+- **跨端契约与双工具链守卫（`package.json` + `hx gate` + `ci_scope.py` + `.github/workflows/ci.yml`）**：独立 `ipc-contract` CI job 与 `hx gate` 运行 `bun run ipc:check`（校验 6 份 `ipc-*.generated.ts` 逐字节一致、零 `bigint`），`test_ci_scope.py` 锁定 `crates/runtime-dto/Cargo.toml`、`src/types/ipc-*.generated.ts`、`scripts/sync-ipc-types.ts` 均必触发该检查；`runtime-dto` 契约单测断言全部 `agent-core` 代理类型 `serde_json::to_value` 线协议等价。
