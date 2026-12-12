@@ -30,9 +30,17 @@ function createControlledSecurityHarness(initialPolicy: SecurityPolicyDto) {
     | { kind: "resolve" }
     | { kind: "reject"; message: string }
     | { kind: "defer" } = { kind: "resolve" };
-  let rejectNextRevoke: string | null = null;
+  let nextRevokeMode:
+    | { kind: "resolve" }
+    | { kind: "reject"; message: string }
+    | { kind: "defer" } = { kind: "resolve" };
   const deferredSaves: Array<{
     input: SaveSecurityPolicyInput;
+    resolve: () => void;
+    reject: (err: unknown) => void;
+  }> = [];
+  const deferredRevokes: Array<{
+    input: RevokeWorkspaceTrustInput;
     resolve: () => void;
     reject: (err: unknown) => void;
   }> = [];
@@ -53,7 +61,9 @@ function createControlledSecurityHarness(initialPolicy: SecurityPolicyDto) {
             rerenderHolder.current(currentPolicy);
             resolve();
           },
-          reject,
+          reject: (err) => {
+            reject(err);
+          },
         });
       });
     }
@@ -63,10 +73,23 @@ function createControlledSecurityHarness(initialPolicy: SecurityPolicyDto) {
 
   const onRevokeWorkspaceTrust = vi.fn(async (input: RevokeWorkspaceTrustInput) => {
     revokedInputs.push(input);
-    if (rejectNextRevoke !== null) {
-      const msg = rejectNextRevoke;
-      rejectNextRevoke = null;
-      throw { code: "STORAGE_ERROR", message: msg, retryable: true };
+    const mode = nextRevokeMode;
+    if (mode.kind === "reject") {
+      nextRevokeMode = { kind: "resolve" };
+      throw { code: "STORAGE_ERROR", message: mode.message, retryable: true };
+    }
+    if (mode.kind === "defer") {
+      return new Promise<SecurityPolicyDto>((resolve, reject) => {
+        deferredRevokes.push({
+          input,
+          resolve: () => {
+            currentPolicy = applyMockWorkspaceTrustRevoke(currentPolicy, input);
+            rerenderHolder.current(currentPolicy);
+            resolve(currentPolicy);
+          },
+          reject,
+        });
+      });
     }
     currentPolicy = applyMockWorkspaceTrustRevoke(currentPolicy, input);
     rerenderHolder.current(currentPolicy);
@@ -99,6 +122,10 @@ function createControlledSecurityHarness(initialPolicy: SecurityPolicyDto) {
     savedPolicies,
     revokedInputs,
     deferredSaves,
+    deferredRevokes,
+    getPolicy() {
+      return currentPolicy;
+    },
     setNextSaveReject(message: string) {
       nextSaveMode = { kind: "reject", message };
     },
@@ -109,7 +136,13 @@ function createControlledSecurityHarness(initialPolicy: SecurityPolicyDto) {
       nextSaveMode = { kind: "resolve" };
     },
     setNextRevokeReject(message: string) {
-      rejectNextRevoke = message;
+      nextRevokeMode = { kind: "reject", message };
+    },
+    setNextRevokeDefer() {
+      nextRevokeMode = { kind: "defer" };
+    },
+    setNextRevokeResolve() {
+      nextRevokeMode = { kind: "resolve" };
     },
   };
 }
@@ -308,5 +341,100 @@ describe("SettingsView 安全与权限：三分组、串行回滚与工作区持
       { workspaceKey: "/repo/demo", target: { kind: "all" } },
       { workspaceKey: "/repo/other", target: { kind: "all" } },
     ]);
+  });
+
+  it("保存策略与撤销工作区信任跨操作串行化，且前序路径校验失败不污染后续模式切换", async () => {
+    const user = userEvent.setup();
+    const harness = createControlledSecurityHarness({
+      ...basePolicy,
+      workspaceTrust: {
+        "/repo/demo": {
+          commandPrefixes: [{ shell: "gitBash", prefix: ["git", "status"] }],
+          extraDirs: [],
+          allowedTools: [],
+        },
+      },
+    });
+
+    const modeGroup = screen.getByRole("radiogroup", { name: "新会话默认权限模式" });
+    const modeSection = modeGroup.closest('[data-security-group="mode"]');
+    const protectedSection = screen
+      .getByRole("group", { name: "敏感文件保护" })
+      .closest('[data-security-group="protected-paths"]');
+    expect(modeSection).not.toBeNull();
+    expect(protectedSection).not.toBeNull();
+    if (!(modeSection instanceof HTMLElement) || !(protectedSection instanceof HTMLElement)) {
+      throw new Error("缺少安全分组容器");
+    }
+
+    // 场景 1：先切换默认模式并挂起保存，期间点击清空工作区；必须等模式保存完成后再发出 revoke_workspace_trust。
+    harness.setNextSaveDefer();
+    await user.click(within(modeGroup).getByRole("radio", { name: "仅查看" }));
+    expect(harness.savedPolicies).toHaveLength(1);
+    expect(harness.revokedInputs).toHaveLength(0);
+
+    harness.setNextRevokeDefer();
+    await user.click(within(screen.getByRole("region", { name: "/repo/demo" })).getByRole("button", { name: "清空" }));
+    expect(harness.revokedInputs).toHaveLength(0);
+
+    await act(async () => {
+      harness.deferredSaves[0]?.resolve();
+    });
+    await vi.waitFor(() => {
+      expect(harness.revokedInputs).toHaveLength(1);
+    });
+
+    // 反向交错：挂起 revoke_workspace_trust 期间再切回“完全自主”，必须等撤销完成后再发 save_security_policy。
+    harness.setNextSaveResolve();
+    await user.click(within(modeGroup).getByRole("radio", { name: "完全自主" }));
+    expect(harness.savedPolicies).toHaveLength(1);
+
+    await act(async () => {
+      harness.deferredRevokes[0]?.resolve();
+    });
+    await vi.waitFor(() => {
+      expect(harness.savedPolicies).toHaveLength(2);
+    });
+    expect(harness.getPolicy().defaultMode).toBe("full_auto");
+    expect(harness.getPolicy().workspaceTrust).toEqual({});
+
+    // 场景 2：前序敏感文件保护新增失败时，不污染队列中后续合法的模式切换，且错误仅保留在敏感文件保护分组下。
+    harness.setNextSaveDefer();
+    await pasteInto(user, screen.getByLabelText("新增敏感文件保护路径"), "**/*.bad-ctrl");
+    await user.click(screen.getByRole("button", { name: "添加" }));
+    expect(harness.savedPolicies).toHaveLength(3);
+
+    harness.setNextSaveResolve();
+    await user.click(within(modeGroup).getByRole("radio", { name: "标准协作" }));
+    expect(harness.savedPolicies).toHaveLength(3);
+
+    await act(async () => {
+      harness.deferredSaves[1]?.reject({
+        code: "INVALID_INPUT",
+        message: "受保护路径模式不能包含控制字符",
+        retryable: false,
+      });
+    });
+
+    await vi.waitFor(() => {
+      expect(harness.savedPolicies).toHaveLength(4);
+    });
+    expect(harness.savedPolicies[3]).toEqual({
+      defaultMode: "auto_edit",
+      protectedPaths: basePolicy.protectedPaths,
+    });
+    expect(within(protectedSection).getByRole("alert")).toHaveTextContent(
+      "受保护路径模式不能包含控制字符",
+    );
+    expect(within(modeSection).queryByRole("alert")).toBeNull();
+    expect(within(modeGroup).getByRole("radio", { name: "标准协作" })).toHaveAttribute(
+      "aria-checked",
+      "true",
+    );
+    expect(
+      within(screen.getByRole("list", { name: "敏感文件保护路径列表" })).queryByText(
+        "**/*.bad-ctrl",
+      ),
+    ).toBeNull();
   });
 });

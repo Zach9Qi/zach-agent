@@ -246,7 +246,7 @@ export function SecurityWorkspaceTrustGroup({
   onRevoke,
 }: SecurityWorkspaceTrustGroupProps) {
   return (
-    <div className="space-y-2">
+    <div data-security-group="workspace-trust" className="space-y-2">
       <SettingsGroup title="工作区持久信任">
         {statusNote && (
           <div className="px-4 py-3 text-ui text-fg-secondary" role="status">

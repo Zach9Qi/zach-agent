@@ -20,7 +20,7 @@ export function SecurityDefaultModeGroup({
   onModeChange,
 }: SecurityDefaultModeGroupProps) {
   return (
-    <div className="space-y-2">
+    <div data-security-group="mode" className="space-y-2">
       <SettingsGroup title="默认权限模式">
         {statusNote && (
           <div className="px-4 py-3 text-ui text-fg-secondary" role="status">

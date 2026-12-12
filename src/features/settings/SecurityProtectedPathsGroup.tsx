@@ -38,7 +38,7 @@ export function SecurityProtectedPathsGroup({
   }
 
   return (
-    <div className="space-y-2">
+    <div data-security-group="protected-paths" className="space-y-2">
       <SettingsGroup
         title="敏感文件保护"
         action={

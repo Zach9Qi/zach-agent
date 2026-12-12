@@ -3,7 +3,9 @@ import { describe, expect, it } from "vitest";
 
 import {
   APPROVAL_MODE_OPTIONS,
+  applyPolicyMutation,
   DEFAULT_APPROVAL_MODE,
+  foldPolicyMutations,
   formatPathAccessLabel,
   formatRevokeTargetKey,
   formatShellDisplayLabel,
@@ -53,5 +55,30 @@ describe("security-policy-draft 纯函数", () => {
         target: { kind: "tool", toolName: "mcp_fetch" },
       }),
     ).toBe("/repo/a:tool:mcp_fetch");
+  });
+
+  it("applyPolicyMutation 与 foldPolicyMutations 精确折叠三类变更且不重复插入已有路径", () => {
+    const base = { defaultMode: "auto_edit" as const, protectedPaths: ["**/.env"] };
+    const afterAddDup = applyPolicyMutation(base, { kind: "add_path", pattern: "**/.env" });
+    expect(afterAddDup).toEqual(base);
+
+    const folded = foldPolicyMutations(base, [
+      { kind: "mode", defaultMode: "read_only" },
+      { kind: "add_path", pattern: "**/*.secret" },
+      { kind: "remove_path", pattern: "**/.env" },
+    ]);
+    expect(folded).toEqual({
+      defaultMode: "read_only",
+      protectedPaths: ["**/*.secret"],
+    });
+
+    const reset = applyPolicyMutation(folded, {
+      kind: "reset_paths",
+      defaultPaths: ["**/.env", "**/*.pem"],
+    });
+    expect(reset).toEqual({
+      defaultMode: "read_only",
+      protectedPaths: ["**/.env", "**/*.pem"],
+    });
   });
 });
