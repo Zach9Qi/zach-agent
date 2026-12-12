@@ -24,14 +24,14 @@ task: T-114
   3. **退役手写正则解析器、升级 `support.rs` 与双工具链 CI 闭环**：
      - 精简 `src/test/ipc-golden-contract.test.ts`：删除手写 Rust 注释剥离、枚举解析、结构体正则提取器与手工结构体登记表，保留真实 `serde_json` 黄金夹具线协议校验、命令名/错误码集合校验、零 `bigint` 断言与 `strictRequiredInputs` 回归校验；
      - 升级 `src-tauri/tests/workspace_layering/{support,dep_closures}.rs`：`parse_prod_deps` 区分默认激活依赖与 `optional = true` 依赖（附正反自检单测），锁定 `runtime-dto` 与 `zach-agent` 默认依赖闭包均不含 `ts-rs`；
-     - 在 `.github/workflows/ci.yml` 设立独立轻量 `ipc-contract` job（配齐 `setup-bun` + `rust-toolchain@stable` + `rust-cache` 跑 `bun run ipc:check`），并在 `harness/bin/hx.py`、`harness/bin/ci_scope.py` 与 `harness/tests/test_ci_scope.py` 锁定 `crates/runtime-dto/`（含 `Cargo.toml`）、`crates/agent-core/src/`、`src/types/ipc-*`、`scripts/sync-ipc-types.ts`、`package.json` 任一变更均必触发 `ipc-contract` / `ipc:check`。
+     - 在 `.github/workflows/ci.yml` 设立独立轻量 `ipc-contract` job（配齐 `setup-bun` + `rust-toolchain@stable` + `rust-cache`，纳入 `verify` job `needs` 与结果汇总循环），与 `harness/bin/hx.py` 同步执行未过滤全量 `cargo test -p runtime-dto --features ts-export`（确保 `ts_export.rs` 代理线协议等价单测不被跳过）、`cargo clippy -p runtime-dto --all-targets --features ts-export -- -D warnings` 与 `bun run ipc:check`；同步更新 `harness/bin/ci_scope.py`（含 `FULL_SCOPE` 与输出字段）及 `harness/tests/test_ci_scope.py`：锁定根 `Cargo.toml`/`Cargo.lock`、`crates/runtime-dto/`、`crates/agent-core/src/`、`src/types/ipc-*`、`scripts/sync-ipc-types.ts`、`package.json` 任一变更均必触发 `ipc-contract`，并增加工作流契约自检断言 `ci_scope.py` 输出键与 `ci.yml` `verify.needs` 对齐且 `ipc-contract` 包含未过滤的 `cargo test -p runtime-dto --features ts-export`。
 - 不做：
   - 不改变既有 IPC 线协议 JSON 字段名、tag 值或可选/可空语义。
   - 不向 `crates/agent-core` 引入任何依赖，不放宽 `harness/policy.json`。
 
 ## 行为规格
 1. **确定性生成、漂移拦截与双工具链防绕过**：
-   - 给定修改 `crates/runtime-dto` 任意字段、篡改 `src/types/ipc-*.generated.ts` 或修改 `scripts/sync-ipc-types.ts` 但未同步，当执行 `bun run ipc:check` 或触发 `ci_scope.py` 时，那么 `ci_scope` 必须激活 `ipc-contract` 域且 `ipc:check` 以非零退出码精准报错。
+   - 给定修改根 `Cargo.toml`/`Cargo.lock`、`crates/runtime-dto` 任意字段或代理 `serde` 属性、篡改 `src/types/ipc-*.generated.ts` 或修改 `scripts/sync-ipc-types.ts` 但未同步，当执行 `hx gate` / `ipc-contract` CI job 或触发 `ci_scope.py` 时，那么 `ci_scope` 必须激活 `ipc-contract`（且受 `verify` 汇总强制门控），同时全量 `cargo test -p runtime-dto --features ts-export` 与 `bun run ipc:check` 以非零退出码精准报错。
 2. **线协议零偏差、前端既有调用零回归与零 `bigint`**：
    - 给定全部生成的 `src/types/ipc-*.generated.ts`，当运行 `tsc --noEmit`、`bun run lint` 与 `bun run test` 时，那么产物零 `bigint`、零 `any`，`sendMessage({ content })` / `sessionId: null` / `cwd: null` / `apiKey?: string | null` 等既有调用全部兼容通过，`ProviderPresetDto.id` / `Trace*Dto.status` 保持窄化语义，且 `frontend-hygiene.test.ts` 全绿。
 3. **微内核、默认生产构建零污染与代理线协议等价**：
@@ -41,7 +41,7 @@ task: T-114
 | id | 描述 | 检查命令 |
 |---|---|---|
 | A1 | `ipc:check` 通过、产物零 `bigint`、全仓 `typecheck` / `lint` / `frontend-hygiene` 全绿 | `bun run ipc:check`、`bun run typecheck`、`bun run lint` |
-| A2 | `runtime-dto` 导出与代理线协议等价测试、`optional` 依赖闭包守卫及全量 Rust 测试全绿 | `cargo test -p runtime-dto --features ts-export` 与 `cargo test --workspace` |
+| A2 | `runtime-dto` 未过滤全量导出/代理等价测试与 Clippy、`optional` 依赖闭包守卫及全量 Rust 测试全绿 | `cargo test -p runtime-dto --features ts-export`、`cargo clippy -p runtime-dto --all-targets --features ts-export -- -D warnings` 与 `cargo test --workspace` |
 | A3 | 精简后的 `ipc-golden-contract.test.ts`、全量前端单测与 `test_ci_scope.py` 全绿 | `bun run test` 与 `python -m unittest harness/tests/test_ci_scope.py` |
 | A4 | 完整本地门禁全绿（含 `hx gate` 集成的 `ipc:check`） | `python harness/bin/hx.py gate` |
 
