@@ -100,6 +100,9 @@ pub struct ModelOverrideDto {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "ts-export", ts(optional))]
     pub pricing: Option<FlatModelPricingDto>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts-export", ts(optional))]
+    pub supports_vision: Option<bool>,
 }
 
 impl ModelOverrideDto {
@@ -110,6 +113,7 @@ impl ModelOverrideDto {
             && self.context_window.is_none()
             && self.max_output_tokens.is_none()
             && self.pricing.is_none()
+            && self.supports_vision.is_none()
     }
 }
 
@@ -133,4 +137,7 @@ pub struct ResolvedModelMetaDto {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "ts-export", ts(optional))]
     pub pricing: Option<ModelPricingDto>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts-export", ts(optional))]
+    pub supports_vision: Option<bool>,
 }

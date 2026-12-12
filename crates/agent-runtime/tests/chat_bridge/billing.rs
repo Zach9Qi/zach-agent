@@ -74,6 +74,7 @@ fn override_with_price(in_pm: f64, out_pm: f64) -> ModelOverrideDto {
             cache_read_per_million: None,
             cache_write_per_million: None,
         }),
+        supports_vision: None,
     }
 }
 

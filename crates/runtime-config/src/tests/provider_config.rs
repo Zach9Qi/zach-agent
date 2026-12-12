@@ -625,6 +625,7 @@ fn validates_and_roundtrips_model_overrides() {
                     cache_read_per_million: Some(0.25),
                     cache_write_per_million: Some(3.125),
                 }),
+                supports_vision: None,
             },
         ),
         (
@@ -660,6 +661,7 @@ fn validates_and_roundtrips_model_overrides() {
                         cache_read_per_million: Some(0.25),
                         cache_write_per_million: Some(3.125),
                     }),
+                    supports_vision: None,
                 }
             ),
             (
@@ -828,4 +830,43 @@ fn validates_and_roundtrips_model_overrides() {
     }
 
     let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn supports_vision_override_is_non_empty_and_roundtrips_without_null() {
+    use crate::model_overrides::{ModelOverrideConfig, validate_model_overrides};
+
+    let only_false = ModelOverrideConfig {
+        supports_vision: Some(false),
+        ..ModelOverrideConfig::default()
+    };
+    let only_true = ModelOverrideConfig {
+        supports_vision: Some(true),
+        ..ModelOverrideConfig::default()
+    };
+    assert!(
+        !only_false.is_empty(),
+        "仅设 supports_vision=false 不得判空"
+    );
+    assert!(!only_true.is_empty(), "仅设 supports_vision=true 不得判空");
+    assert!(ModelOverrideConfig::default().is_empty());
+
+    let raw = BTreeMap::from([
+        ("vision-off".into(), only_false.clone()),
+        ("vision-on".into(), only_true.clone()),
+        ("empty-entry".into(), ModelOverrideConfig::default()),
+    ]);
+    let normalized = validate_model_overrides(&raw).unwrap();
+    assert_eq!(normalized.len(), 2);
+    assert_eq!(normalized["vision-off"], only_false);
+    assert_eq!(normalized["vision-on"], only_true);
+
+    let json_off = serde_json::to_value(&only_false).unwrap();
+    assert_eq!(json_off, serde_json::json!({ "supportsVision": false }));
+    let json_default = serde_json::to_value(ModelOverrideConfig {
+        context_window: Some(64_000),
+        ..ModelOverrideConfig::default()
+    })
+    .unwrap();
+    assert_eq!(json_default, serde_json::json!({ "contextWindow": 64_000 }));
 }

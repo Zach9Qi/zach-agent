@@ -31,6 +31,8 @@ pub struct CatalogModelSpec {
     pub max_output_tokens: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pricing: Option<ModelPricingDto>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub supports_vision: Option<bool>,
 }
 
 /// 自动生成的顶层模型目录结构。
@@ -177,11 +179,16 @@ impl CatalogIndex {
             .map(|flat| ModelPricingDto::from(FlatModelPricingDto::from(&flat)))
             .or_else(|| catalog_spec.and_then(|spec| spec.pricing.clone()));
 
+        let supports_vision = override_cfg
+            .and_then(|ov| ov.supports_vision)
+            .or_else(|| catalog_spec.and_then(|spec| spec.supports_vision));
+
         ResolvedModelMetaDto {
             display_name,
             context_window,
             max_output_tokens,
             pricing,
+            supports_vision,
         }
     }
 }
