@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import argparse
 from concurrent.futures import ThreadPoolExecutor
+from functools import lru_cache
 import os
 import shutil
 import subprocess
@@ -171,12 +172,18 @@ def _cargo_env(*, is_windows: bool | None = None) -> tuple[dict[str, str], Path 
 _PRINT_LOCK = threading.Lock()
 
 
+@lru_cache(maxsize=32)
+def _resolve_exe(name: str, path_env: str) -> str:
+    return shutil.which(name, path=path_env) or name
+
+
 def _run_gate_cmd(name: str, cmd: list[str], *, env: dict[str, str] | None = None) -> bool:
-    exe = shutil.which(cmd[0]) or cmd[0]
+    run_env = _tool_env() if env is None else env
+    exe = _resolve_exe(cmd[0], run_env.get("PATH", os.environ.get("PATH", "")))
     res = subprocess.run(
         [exe, *cmd[1:]],
         cwd=core.ROOT, capture_output=True, text=True, encoding="utf-8", errors="replace",
-        env=_tool_env() if env is None else env,
+        env=run_env,
     )
     if res.returncode == 0:
         with _PRINT_LOCK:

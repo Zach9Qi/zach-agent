@@ -1,6 +1,7 @@
 """标准 pi CLI（@mariozechner/pi-coding-agent）宿主钩子、子代理同步与扩展接线自测。"""
 from __future__ import annotations
 
+from concurrent.futures import ThreadPoolExecutor
 import io
 import json
 import os
@@ -180,10 +181,11 @@ class PiLifecycleTest(RepoTestCase):
         self.assertIn("[hx-handoff]", blocked["reason"])
         self.assertIn(".handoffs/main.md", blocked["reason"])
 
-        # 正常结束的 stopReason（stop / length）仍会拦截
-        for reason in ("stop", "length", ""):
-            with self.subTest(stop_reason=reason):
-                self.assertEqual(hook.on_stop("pi", {"stopReason": reason}, POLICY)["decision"], "block")
+        # 正常结束的 stopReason（stop / length）仍会拦截（上方已验证真仓脏树拦截，这里只测 stopReason 分派）
+        with mock.patch.object(handoff, "stop_check", return_value=(False, "[hx-handoff] dirty")):
+            for reason in ("stop", "length", ""):
+                with self.subTest(stop_reason=reason):
+                    self.assertEqual(hook.on_stop("pi", {"stopReason": reason}, POLICY)["decision"], "block")
 
         # 续跑防死循环、异常/中断终止与子代理一律放行
         for payload in (
@@ -209,7 +211,6 @@ class PiLifecycleTest(RepoTestCase):
     def test_session_root_binds_worktree_cwd_only_for_same_repo(self):
         wt = self.repo.parent / f"{self.repo.name}-pi-wt"
         git_run(self.repo, "worktree", "add", "-b", "task/T-099-pi", str(wt), "main")
-        self.addCleanup(git_run, self.repo, "worktree", "remove", "--force", str(wt))
 
         hook.bind_session_root("pi", {"cwd": str(wt)})
         self.assertEqual(Path(core.ROOT).resolve(), wt.resolve())
@@ -227,18 +228,19 @@ class PiLifecycleTest(RepoTestCase):
 
 class PiHookSubprocessTest(unittest.TestCase):
     def test_subprocess_cli_io_and_crash_fallback(self):
-        r_deny = run_hook("pi", "pre_tool", _pi_tool("bash", {"command": "cat .env"}))
+        jobs = (
+            ("pi", "pre_tool", _pi_tool("bash", {"command": "cat .env"})),
+            ("pi", "pre_tool", _pi_tool("bash", {"command": "git status"})),
+            ("pi", "session_start", {}),
+            ("pi", "stop", {"continuationActive": True}),
+        )
+        with ThreadPoolExecutor(max_workers=4) as pool:
+            r_deny, r_allow, r_start, r_stop = list(pool.map(lambda j: run_hook(*j), jobs))
         self.assertEqual(r_deny.returncode, 0, r_deny.stderr)
         self.assertIs(json.loads(r_deny.stdout)["block"], True)
-
-        r_allow = run_hook("pi", "pre_tool", _pi_tool("bash", {"command": "git status"}))
         self.assertEqual((r_allow.returncode, json.loads(r_allow.stdout)), (0, {}))
-
-        r_start = run_hook("pi", "session_start", {})
         self.assertEqual(r_start.returncode, 0, r_start.stderr)
         self.assertIn("[会话启动简报]", json.loads(r_start.stdout)["brief"])
-
-        r_stop = run_hook("pi", "stop", {"continuationActive": True})
         self.assertEqual((r_stop.returncode, json.loads(r_stop.stdout)), (0, {}))
 
         # 异常降级：pi 侧 fail-open 返回空对象且退出码 0

@@ -1,6 +1,7 @@
 """PreToolUse 守卫与钩子 I/O 自测：只拦截读取密钥与高危命令，写文件不拦截，不写任何状态文件。"""
 from __future__ import annotations
 
+from concurrent.futures import ThreadPoolExecutor
 import json
 import os
 import subprocess
@@ -102,6 +103,87 @@ class GuardTest(unittest.TestCase):
                   "git reset --soft HEAD~1", "python harness/bin/hx.py check slop"]:
             self.check("allow", command=c)
 
+    def test_subshell_quoted_and_flag_bypasses_denied_without_false_positives(self):
+        for c in [
+            'bash -c "git commit -n"',
+            "sh -c 'git config core.hooksPath /tmp'",
+            'bash -lc "git commit -m \'ok\' -n"',
+            'zsh -euc \'git commit -m "ok" -an\'',
+            'pwsh -c "git commit -n"',
+            'powershell -Command "git commit -n"',
+            "powershell.exe -NoProfile -ExecutionPolicy Bypass -Command 'git config core.hooksPath /tmp'",
+            'cmd /c "git commit -n"',
+            'cmd.exe /d /s /c "git config core.hooksPath /tmp"',
+            'eval "git commit -n"',
+            'iex "git commit -n"',
+            'Invoke-Expression "git config --unset core.hooksPath"',
+            'env FOO=1 bash -c "git commit -n"',
+            '& pwsh -c "git commit -n"',
+            'bash -c \'sh -c "git commit -n"\'',
+            'bash -c "echo ok\ngit commit -n"',
+            'git commit \\\n  -n -m x',
+            'git commit `\r\n  -n -m x',
+            'git config "core.hooksPath" /tmp',
+            'git config \'core.hooksPath\' ""',
+            'git config --unset "core.hooksPath"',
+            'git config set "core.hooksPath" /tmp',
+            'git config unset "core.hooksPath"',
+            'git config --comment "note" "core.hooksPath" /tmp',
+            'git -c "core.hooksPath=/dev/null" commit -m x',
+            'git commit "-n" -m "x"',
+            "git commit '-an' -m \"x\"",
+            'git commit "--no-verify" -m "x"',
+            'Set-Location "C:\\wt\\task__T-001\\"; git commit -n -m "x"',
+            'echo "a\\" ; git commit -n ; echo "b\\"',
+            'bash -O extglob -c "git commit -n"',
+            'bash --rcfile /dev/null -c "git commit -n"',
+            'sudo -u root bash -c "git commit -n"',
+            '! bash -c "git commit -n"',
+            'cmd /c"git commit -n"',
+            'cmd.exe /d/s/c"git config core.hooksPath /tmp"',
+            'iex("git commit -n")',
+            'Invoke-Expression("git commit -n")',
+            'bash -c "rm -rf /"',
+            "sh -c 'rm -rf .'",
+            'pwsh -c "Remove-Item -Recurse -Force ."',
+            'rm -rf /; echo ok',
+            'git -C repo push --force origin feat',
+            'git -C "C:/my repo" push origin main',
+            'GIT.EXE -C . reset --hard',
+        ]:
+            with self.subTest(deny=c):
+                self.check("deny", command=c)
+
+        for c in [
+            'git commit -m \'fix: block bash -c "git commit -n"\'',
+            'git commit -m "fix(guard): block bash -c \\"git commit -n\\""',
+            'echo \'bash -c "git commit -n"\'',
+            'bash -c "git commit -m \'fix commit -n\'"',
+            'bash -c \'git commit -m "fix commit -n"\'',
+            'bash -c "git commit -m \\"fix commit -n\\""',
+            'bash -c "echo \'git commit -n\'"',
+            'pwsh -c "git commit -m \'fix commit -n\'"',
+            'pwsh -c \'git commit -m "fix commit -n"\'',
+            'pwsh -c "git commit -m `"fix commit -n`""',
+            "pwsh -c 'git commit -m ''fix commit -n'''",
+            'cmd /c "git commit -m \\"fix commit -n\\""',
+            'cmd /c"git commit -m \\"fix commit -n\\""',
+            'iex("git commit -m \'fix commit -n\'")',
+            'git commit -m "-n"',
+            'git commit --message "-n"',
+            'git commit -m x -- "-n"',
+            'git config "core.hooksPath"',
+            'git config --get "core.hooksPath"',
+            'git config get "core.hooksPath"',
+        ]:
+            with self.subTest(allow=c):
+                self.check("allow", command=c)
+
+        # 直接校验 no_verify_violation 与拒绝原因，确保钩子外直调入口同样封堵子 shell 绕过
+        self.assertTrue(guard.no_verify_violation('bash -c "git commit -n"'))
+        self.assertFalse(guard.no_verify_violation('git commit -m \'fix: block bash -c "git commit -n"\''))
+        self.assertEqual(guard.evaluate(command='pwsh -Command "git commit -n"', policy=POLICY), ("deny", guard.NO_VERIFY_MESSAGE))
+
     def test_unguarded_semicolon_chain_is_left_to_pre_commit(self):
         # unsafe-ps-chain 已删除：`;` 前的检查失败时，git commit 仍会触发 pre-commit 门禁并拦下提交
         full_sha = "eba11f38cd4a594b6c1c3ddf880ba3707420427d"
@@ -142,8 +224,23 @@ class GuardTest(unittest.TestCase):
 
 
 class HookIOTest(unittest.TestCase):
+    _io_smoke: dict[str, subprocess.CompletedProcess] = {}
+
+    @classmethod
+    def setUpClass(cls) -> None:
+        super().setUpClass()
+        # 4 条完全只读的 CLI 端到端 I/O 协议冒烟并发执行，避免串行拉起 4 次 Python 进程
+        jobs = (
+            ("claude_deny", "claude", {"tool_name": "Bash", "tool_input": {"command": "git push --force"}}),
+            ("claude_allow", "claude", {"tool_name": "Bash", "tool_input": {"command": "git status"}}),
+            ("agy_deny", "agy", {"toolCall": {"name": "run_command", "args": {"CommandLine": "git reset --hard"}}}),
+            ("agy_allow", "agy", {"toolCall": {"name": "run_command", "args": {"CommandLine": "bun run test"}}}),
+        )
+        with ThreadPoolExecutor(max_workers=4) as pool:
+            cls._io_smoke = {k: r for (k, _, _), r in zip(jobs, pool.map(lambda j: run_hook(j[1], j[2]), jobs))}
+
     def test_claude_deny_shape(self):
-        r = run_hook("claude", {"tool_name": "Bash", "tool_input": {"command": "git push --force"}})
+        r = self._io_smoke["claude_deny"]
         self.assertEqual(r.returncode, 0, r.stderr)
         out = json.loads(r.stdout)
         self.assertEqual(out["hookSpecificOutput"]["hookEventName"], "PreToolUse")
@@ -151,7 +248,7 @@ class HookIOTest(unittest.TestCase):
         self.assertIn("force-push", out["hookSpecificOutput"]["permissionDecisionReason"])
 
     def test_claude_allow_is_silent(self):
-        r = run_hook("claude", {"tool_name": "Bash", "tool_input": {"command": "git status"}})
+        r = self._io_smoke["claude_allow"]
         self.assertEqual((r.returncode, r.stdout, r.stderr), (0, "", ""))
 
     def test_claude_read_secret_denied(self):
@@ -164,13 +261,9 @@ class HookIOTest(unittest.TestCase):
             self.assertIsNone(out, tool)
 
     def test_agy_shapes(self):
-        # 子进程仅做 deny / allow 两条端到端 I/O 协议冒烟，其余路径在进程内验证避免重复拉起 Python。
-        for call, expected in (
-            ({"name": "run_command", "args": {"CommandLine": "git reset --hard"}}, "deny"),
-            ({"name": "run_command", "args": {"CommandLine": "bun run test"}}, "allow"),
-        ):
-            r = run_hook("agy", {"toolCall": call})
-            self.assertEqual((r.returncode, json.loads(r.stdout)["decision"]), (0, expected), call)
+        for key, expected in (("agy_deny", "deny"), ("agy_allow", "allow")):
+            r = self._io_smoke[key]
+            self.assertEqual((r.returncode, json.loads(r.stdout)["decision"]), (0, expected), key)
 
         cases = [
             ({"name": "run_command", "args": {"CommandLine": "git reset --hard"}}, "deny"),
@@ -240,23 +333,28 @@ class NoStateTest(unittest.TestCase):
 
     def test_hook_and_hx_runs_leave_harness_untouched(self):
         before = harness_files()
-        run_hook("claude", {"tool_name": "Bash", "tool_input": {"command": "git push --force"}})
-        run_hook("agy", {"toolCall": {"name": "run_command", "args": {"CommandLine": "ls"}}})
-        run_hook("pi", {"toolName": "bash", "input": {"command": "git status"}})
         env = {**os.environ, "PYTHONDONTWRITEBYTECODE": "1", "HX_NO_GH": "1"}
+        jobs: list[tuple[list[str], str | None]] = [
+            ([sys.executable, str(HOOK), "--cli", "claude"], json.dumps({"tool_name": "Bash", "tool_input": {"command": "git push --force"}})),
+            ([sys.executable, str(HOOK), "--cli", "agy"], json.dumps({"toolCall": {"name": "run_command", "args": {"CommandLine": "ls"}}})),
+            ([sys.executable, str(HOOK), "--cli", "pi"], json.dumps({"toolName": "bash", "input": {"command": "git status"}})),
+        ]
         for cli in ("claude", "agy", "pi"):
             for ev in ("session_start", "stop"):
                 p = {"stop_hook_active": True} if (cli == "claude" and ev == "stop") else {"continuationActive": True}
-                r_ev = subprocess.run([sys.executable, str(HOOK), "--cli", cli, "--event", ev],
-                                      input=json.dumps(p), capture_output=True, text=True, encoding="utf-8",
-                                      env=env, cwd=ROOT, timeout=60)
-                self.assertEqual(r_ev.returncode, 0, r_ev.stderr)
-        r_ho = subprocess.run([sys.executable, str(ROOT / "harness" / "bin" / "hx.py"), "check", "pr-size"],
-                              capture_output=True, text=True, encoding="utf-8", env=env, cwd=ROOT, timeout=60)
-        self.assertEqual(r_ho.returncode, 0, r_ho.stdout + r_ho.stderr)
-        r = subprocess.run([sys.executable, str(ROOT / "harness" / "bin" / "hx.py"), "sync-agents", "--check"],
-                           capture_output=True, text=True, encoding="utf-8", env=env, cwd=ROOT, timeout=60)
-        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+                jobs.append(([sys.executable, str(HOOK), "--cli", cli, "--event", ev], json.dumps(p)))
+        jobs.append(([sys.executable, str(ROOT / "harness" / "bin" / "hx.py"), "check", "pr-size"], None))
+        jobs.append(([sys.executable, str(ROOT / "harness" / "bin" / "hx.py"), "sync-agents", "--check"], None))
+
+        def run_job(item: tuple[list[str], str | None]) -> subprocess.CompletedProcess:
+            cmd, stdin = item
+            return subprocess.run(
+                cmd, input=stdin, capture_output=True, text=True, encoding="utf-8", env=env, cwd=ROOT, timeout=60
+            )
+
+        with ThreadPoolExecutor(max_workers=len(jobs)) as pool:
+            for job, res in zip(jobs, pool.map(run_job, jobs)):
+                self.assertEqual(res.returncode, 0, f"{job[0]} -> {res.stdout}{res.stderr}")
         self.assertEqual(harness_files(), before)
 
 

@@ -1,6 +1,7 @@
 """机械检查与本地门禁自测：提交信息、slop、测试完整性、文档预算、hx gate 分派。"""
 from __future__ import annotations
 
+from concurrent.futures import ThreadPoolExecutor
 import contextlib
 import io
 import json
@@ -19,11 +20,19 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 sys.path.insert(0, str(ROOT / "harness" / "bin"))
 
 import hx  # noqa: E402
-from git_env import IsolatedGitTestCase, isolated_git_env  # noqa: E402
-from lib import checks, core  # noqa: E402
+from git_env import IsolatedGitTestCase, clone_empty_git_repo, clone_initial_git_repo, isolated_git_env  # noqa: E402
+from lib import checks, core, test_integrity  # noqa: E402
 
 POLICY = core.load_policy()
 SKIP = "sk" + "ip("  # 拼接，避免本文件自己触发“新增跳过测试”检查
+
+
+def _walk_repo_files(repo: Path) -> list[str]:
+    return sorted(
+        p.relative_to(repo).as_posix()
+        for p in repo.rglob("*")
+        if p.is_file() and ".git" not in p.parts
+    )
 
 
 def read(rel: str) -> str:
@@ -89,6 +98,91 @@ class TestIntegrityTest(IsolatedGitTestCase):
         stronger = {"status": "M", "added": ["expect(a).toBe(1)", "expect(b).toBe(2)"], "removed": ["expect(a).toBe(1)"]}
         self.assertEqual(checks.test_issues("src/a.test.ts", stronger, POLICY), ([], []))
 
+    def test_multiline_skip_detection_catches_splits_and_ignores_comments_strings_and_rust_iter(self):
+        # 1. JS/TS 跨行、注释拆词、Playwright test.describe、参数化链与模板表达式均须拦截
+        bad_js = [
+            ["it.", "  skip('x', () => {})"],
+            ["test", "  .only('x', () => {})"],
+            ["describe", "  .skip('suite', () => {})"],
+            ["test", "  .describe", "  .fixme('suite', () => {})"],
+            ["it/*bypass*/.skip('x', () => {})"],
+            ["it", "  // bypass", "  .todo('x')"],
+            ["it.skip", "  .each([1, 2])('case %s', () => {})"],
+            ["xit", "  ('x', () => {})"],
+            ["const x = `${it.skip('sneaky', () => {})}`;"],
+        ]
+        for added in bad_js:
+            with self.subTest(bad_js=added):
+                errs, _ = checks.test_issues("src/a.test.ts", {"status": "M", "added": added, "removed": []}, POLICY)
+                self.assertTrue(errs, f"应拦截跨行跳过：{added}")
+
+        # 2. Rust 与 Python 跨行/带原因/条件跳过属性与装饰器均须拦截
+        for path, added in (
+            ("crates/demo/src/lib.rs", ['#[ignore = "slow"]']),
+            ("crates/demo/src/lib.rs", ["#[", "  ignore", "]"]),
+            ("crates/demo/src/lib.rs", ["#[cfg_attr(windows, ignore)]"]),
+            ("harness/tests/demo.py", ["@unittest", "  .skipIf(True, 'x')"]),
+            ("harness/tests/demo.py", ["@pytest", "  .mark", "  .skip(reason='x')"]),
+        ):
+            with self.subTest(path=path, added=added):
+                errs, _ = checks.test_issues(path, {"status": "M", "added": added, "removed": []}, POLICY)
+                self.assertTrue(errs, f"应拦截：{path} -> {added}")
+
+        # 3. 注释、字符串、模板纯文本、对象方法与 Rust Iterator::skip 不得误报
+        for path, added in (
+            ("src/a.test.ts", ["// it.skip('commented', () => {})", "/* test\n.only('block') */"]),
+            ("src/a.test.ts", ['const msg = "describe.skip(\'str\')";', "const t = `it.\n  skip('tpl')`;"]),
+            ("src/a.test.ts", ["const n = iter.skip(2);", "const m = obj.test.skip(1);"]),
+            ("crates/demo/src/lib.rs", ["let v: Vec<_> = it.skip(1).collect();", '// #[ignore]', 'let s = "#[ignore]";']),
+            ("harness/tests/demo.py", ["# @unittest.skip('comment')", 's = "pytest.mark.skip"', '"""@unittest.skip"""']),
+        ):
+            with self.subTest(ok_path=path, ok_added=added):
+                errs, _ = checks.test_issues(path, {"status": "M", "added": added, "removed": []}, POLICY)
+                self.assertEqual(errs, [], f"不应误报：{path} -> {added} -> {errs}")
+
+        # 4. 磁盘文件上下文：块注释内新增行不误报；上下文 it + 新增 .skip 行必须拦截
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = Path(tmp)
+            (repo / "src").mkdir()
+            in_comment = repo / "src" / "commented.test.ts"
+            in_comment.write_text("/*\n * 既有注释\n * 示例 it.skip('doc', () => {})\n */\n", encoding="utf-8")
+            sneaky = repo / "src" / "sneaky.test.ts"
+            sneaky.write_text("it\n  .skip\n  ('x', () => {});\n", encoding="utf-8")
+            with mock.patch.object(core, "ROOT", repo):
+                errs_c, _ = checks.test_issues(
+                    "src/commented.test.ts",
+                    {"status": "M", "added": [" * 示例 it.skip('doc', () => {})"], "removed": []},
+                    POLICY,
+                )
+                self.assertEqual(errs_c, [], errs_c)
+                errs_s, _ = checks.test_issues(
+                    "src/sneaky.test.ts",
+                    {"status": "M", "added": ["  .skip"], "removed": []},
+                    POLICY,
+                )
+                self.assertTrue(errs_s, "上下文拼接跨行 .skip 必须拦截")
+
+            # 5. 正则字面量含奇数反引号或 /* 不得吞噬后续代码，其后新增的跳过测试必须拦截
+            for fname, prefix_line in (
+                ("re_backtick.test.ts", 'const cleaned = text.replace(/`/g, "");'),
+                ("re_inline_code.test.ts", "const inlineRe = /`([^`]+)`/g;"),
+                ("re_block_comment.test.ts", r"const commentRe = /\/\*\s/;"),
+                ("re_char_class.test.ts", "const clsRe = /[`/*]/;"),
+            ):
+                skip_line = "it." + SKIP + "'after-regex', () => {});"
+                f = repo / "src" / fname
+                f.write_text(f"{prefix_line}\n{skip_line}\n", encoding="utf-8")
+                with mock.patch.object(core, "ROOT", repo):
+                    errs_re, _ = checks.test_issues(
+                        f"src/{fname}",
+                        {"status": "M", "added": [skip_line], "removed": []},
+                        POLICY,
+                    )
+                self.assertTrue(errs_re, f"{prefix_line} 后的跳过测试必须拦截")
+
+            # 6. 锁定 policy.json 与 test_integrity._DEFAULT_BANNED_PATTERN 严格同步，防配置漂移误报 Rust
+            self.assertEqual(POLICY["tests"]["banned_pattern"], test_integrity._DEFAULT_BANNED_PATTERN)
+
     def test_waivers_only_exempt_deletion_never_skip_and_reject_existing_files(self):
         self.assertEqual(POLICY["tests"]["waivers"], "harness/test-waivers.json")
         waivers = core.read_json(ROOT / POLICY["tests"]["waivers"])
@@ -143,8 +237,13 @@ class TestIntegrityTest(IsolatedGitTestCase):
     def test_h050_crate_test_globs_guard_deletion_and_assertion_drops(self):
         for path in (
             "crates/agent-runtime/tests/providers_and_policy/model_refresh.rs",
+            "crates/agent-runtime/tests/providers_and_policy/sub/deep.rs",
+            "crates/agent-runtime/src/runtime/tests/approval_and_locks.rs",
+            "crates/demo/src/a/b/tests/sub/c.rs",
             "crates/provider-anthropic/src/tests/encode.rs",
             "crates/storage-sqlite/src/tests.rs",
+            "src-tauri/src/tests/foo.rs",
+            "src-tauri/src/commands/tests/bar.rs",
         ):
             errs_del, _ = checks.test_issues(path, {"status": "D", "added": [], "removed": []}, POLICY)
             self.assertTrue(errs_del, f"{path} 删除测试文件必须被拦截")
@@ -189,9 +288,7 @@ class TestIntegrityTest(IsolatedGitTestCase):
 
         # 真实 git 仓库删除测试文件：豁免漏列函数名报错，列齐后通过
         with tempfile.TemporaryDirectory() as tmp:
-            repo = Path(tmp)
-            for args in (("init", "-b", "main"), ("config", "user.name", "T"), ("config", "user.email", "t@e.com")):
-                subprocess.run(["git", *args], cwd=repo, check=True, capture_output=True)
+            repo = clone_empty_git_repo(Path(tmp))
             (repo / "crates" / "demo" / "tests").mkdir(parents=True)
             (repo / "harness").mkdir()
             rs_test = repo / "crates" / "demo" / "tests" / "legacy.rs"
@@ -305,6 +402,59 @@ class TestIntegrityTest(IsolatedGitTestCase):
             self.assertIn("crates/storage-sqlite/src/tests（2 个测试文件聚合）", warns_src_leaky[0])
             self.assertIn("净减少 2 条", warns_src_leaky[0])
 
+            # 4. 多级嵌套 src/**/tests.rs -> src/**/tests/*.rs、src-tauri/src/**/tests/*.rs 与多级 tests/**/*.rs 聚合
+            nested_src_clean = {
+                "crates/agent-runtime/src/runtime/tests.rs": {
+                    "status": "M", "added": [], "removed": ["assert_eq!(1, 1);"] * 4,
+                },
+                "crates/agent-runtime/src/runtime/tests/approval_and_locks.rs": {
+                    "status": "A", "added": ["assert_eq!(1, 1);"] * 2, "removed": [],
+                },
+                "crates/agent-runtime/src/runtime/tests/sub/deep.rs": {
+                    "status": "A", "added": ["assert_eq!(1, 1);"] * 2, "removed": [],
+                },
+            }
+            with mock.patch.object(core, "changes", return_value=nested_src_clean):
+                _, warns_nested_ok = checks.check_tests(POLICY)
+            self.assertEqual(warns_nested_ok, [], warns_nested_ok)
+
+            nested_src_leaky = {
+                **nested_src_clean,
+                "crates/agent-runtime/src/runtime/tests/sub/deep.rs": {
+                    "status": "A", "added": ["assert_eq!(1, 1);"], "removed": [],
+                },
+            }
+            with mock.patch.object(core, "changes", return_value=nested_src_leaky):
+                _, warns_nested_leaky = checks.check_tests(POLICY)
+            self.assertEqual(len(warns_nested_leaky), 1, warns_nested_leaky)
+            self.assertIn("crates/agent-runtime/src/runtime/tests（3 个测试文件聚合）", warns_nested_leaky[0])
+            self.assertIn("净减少 1 条", warns_nested_leaky[0])
+
+            # 不同子模块的 tests.rs 不得错误串组
+            separate_submods = {
+                "crates/agent-runtime/src/runtime/tests.rs": {
+                    "status": "M", "added": [], "removed": ["assert_eq!(1, 1);"],
+                },
+                "crates/agent-runtime/src/runtime/pty_ops/tests.rs": {
+                    "status": "M", "added": ["assert_eq!(1, 1);"], "removed": [],
+                },
+            }
+            with mock.patch.object(core, "changes", return_value=separate_submods):
+                _, warns_sep = checks.check_tests(POLICY)
+            self.assertEqual(len(warns_sep), 1, warns_sep)
+            self.assertIn("crates/agent-runtime/src/runtime/tests.rs", warns_sep[0])
+
+            # src-tauri/src/**/tests/*.rs 与根 tests/<mod>/**/*.rs 聚合
+            tauri_and_root = {
+                "src-tauri/src/commands/tests.rs": {"status": "M", "added": [], "removed": ["assert_eq!(1, 1);"] * 2},
+                "src-tauri/src/commands/tests/acl.rs": {"status": "A", "added": ["assert_eq!(1, 1);"] * 2, "removed": []},
+                "tests/root_mod.rs": {"status": "M", "added": [], "removed": ["assert_eq!(1, 1);"] * 2},
+                "tests/root_mod/nested/sub.rs": {"status": "A", "added": ["assert_eq!(1, 1);"] * 2, "removed": []},
+            }
+            with mock.patch.object(core, "changes", return_value=tauri_and_root):
+                _, warns_tr = checks.check_tests(POLICY)
+            self.assertEqual(warns_tr, [], warns_tr)
+
 
 class DocsTest(IsolatedGitTestCase):
     def test_doc_budgets_enforce_max_chars(self):
@@ -323,14 +473,13 @@ class DocsTest(IsolatedGitTestCase):
         self.assertIn(".claude/launch.json", gitignore)
         self.assertIn(".claude/worktrees/", gitignore)
         with tempfile.TemporaryDirectory() as tmp:
-            repo = Path(tmp)
+            repo = clone_empty_git_repo(Path(tmp))
             (repo / "docs" / "exec-plans").mkdir(parents=True)
             (repo / "docs" / "README.md").write_text(
                 "---\nstatus: active\nupdated: 2026-11-30\n---\n\n- [backlog](exec-plans/harness-backlog.md)\n",
                 encoding="utf-8")
             (repo / "docs" / "exec-plans" / "harness-backlog.md").write_text(
                 "---\nstatus: active\nupdated: 2026-11-30\n---\n\n" + "长文本" * 800 + "\n", encoding="utf-8")
-            subprocess.run(["git", "init"], cwd=repo, check=True, capture_output=True)
             policy = {**POLICY, "doc_budgets": [{"glob": "docs/exec-plans/**/*.md", "max_lines": 200, "max_chars": 1000}]}
             with mock.patch.object(core, "ROOT", repo):
                 errors, _ = checks.check_docs(policy)
@@ -369,9 +518,7 @@ class DocsTest(IsolatedGitTestCase):
 
     def test_spec_hygiene_checks_task_refs_branch_status_and_high_risk_spi_warn(self):
         with tempfile.TemporaryDirectory() as tmp:
-            repo = Path(tmp)
-            for args in (("init", "-b", "main"), ("config", "user.name", "T"), ("config", "user.email", "t@e.com")):
-                subprocess.run(["git", *args], cwd=repo, check=True, capture_output=True)
+            repo = clone_empty_git_repo(Path(tmp))
             (repo / "docs" / "specs").mkdir(parents=True)
             (repo / "docs" / "README.md").write_text(
                 "---\nstatus: active\nupdated: 2026-12-10\n---\n\n- [specs](specs/README.md)\n",
@@ -438,8 +585,7 @@ class DocsTest(IsolatedGitTestCase):
 
     def test_h053_frontmatter_status_enum_and_completed_dir_done_check(self):
         with tempfile.TemporaryDirectory() as tmp:
-            repo = Path(tmp)
-            subprocess.run(["git", "init"], cwd=repo, check=True, capture_output=True)
+            repo = clone_empty_git_repo(Path(tmp))
             (repo / "docs" / "exec-plans" / "completed").mkdir(parents=True)
             (repo / "docs" / "specs").mkdir(parents=True)
             (repo / "docs" / "README.md").write_text(
@@ -471,8 +617,7 @@ class DocsTest(IsolatedGitTestCase):
 
         # 模板契约校验：adr.md（proposed）、spec.md（todo）、exec-plan.md（active）在对应目标路径下均须通过 check_docs
         with tempfile.TemporaryDirectory() as tmp:
-            repo = Path(tmp)
-            subprocess.run(["git", "init"], cwd=repo, check=True, capture_output=True)
+            repo = clone_empty_git_repo(Path(tmp))
             (repo / "docs" / "architecture" / "adr").mkdir(parents=True)
             (repo / "docs" / "exec-plans" / "active").mkdir(parents=True)
             (repo / "docs" / "specs").mkdir(parents=True)
@@ -500,6 +645,19 @@ class DocsTest(IsolatedGitTestCase):
             with mock.patch.object(core, "ROOT", repo):
                 errs_tpl, _ = checks.check_docs(POLICY)
             self.assertEqual(errs_tpl, [], errs_tpl)
+
+            # 工作区删除已跟踪文档（未 git rm）时 check_docs 不得抛 FileNotFoundError
+            (repo / "docs" / "architecture" / "adr" / "0026-demo.md").unlink()
+            with mock.patch.object(core, "ROOT", repo), \
+                    mock.patch.object(core, "all_files", return_value=[
+                        "docs/README.md",
+                        "docs/specs/README.md",
+                        "docs/specs/T-087-demo.md",
+                        "docs/exec-plans/active/demo-plan.md",
+                        "docs/architecture/adr/0026-demo.md",
+                    ]):
+                errs_del, _ = checks.check_docs(POLICY)
+            self.assertTrue(any("链接失效" in e and "0026-demo.md" in e for e in errs_del), errs_del)
 
 
 class ArchTest(IsolatedGitTestCase):
@@ -579,9 +737,7 @@ class ArchTest(IsolatedGitTestCase):
 
     def test_check_arch_enforces_limit_and_baseline_ratchet(self):
         with tempfile.TemporaryDirectory() as tmp:
-            repo = Path(tmp)
-            for args in (("init", "-b", "main"), ("config", "user.name", "T"), ("config", "user.email", "t@e.com")):
-                subprocess.run(["git", *args], cwd=repo, check=True, capture_output=True)
+            repo = clone_empty_git_repo(Path(tmp))
             (repo / "crates" / "demo" / "src" / "prune").mkdir(parents=True)
             (repo / "crates" / "demo" / "tests").mkdir(parents=True)
             (repo / "src" / "test").mkdir(parents=True)
@@ -606,103 +762,104 @@ class ArchTest(IsolatedGitTestCase):
             )
 
             with mock.patch.object(core, "ROOT", repo):
-                self.assertEqual(checks.check_arch(POLICY), ([], []))
+                with mock.patch.object(core, "all_files", side_effect=lambda: _walk_repo_files(repo)):
+                    self.assertEqual(checks.check_arch(POLICY), ([], []))
 
-                # 新文件超 650 行（含前置 #[cfg(test)] mod tests;、CSS 与 src/test/ 支撑代码）必须报错
-                big_rs = repo / "crates" / "demo" / "src" / "big.rs"
-                big_rs.write_text("#[cfg(test)]\nmod tests;\n" + "fn x() {}\n" * 651, encoding="utf-8")
-                big_ts = repo / "src" / "big.tsx"
-                big_ts.write_text("export const n = 1;\n" * 651, encoding="utf-8")
-                big_css = repo / "src" / "styles.css"
-                big_css.write_text(".a { color: inherit; }\n" * 651, encoding="utf-8")
-                (repo / "src" / "styles").mkdir(parents=True, exist_ok=True)
-                big_sub_css = repo / "src" / "styles" / "extra.css"
-                big_sub_css.write_text(".b { color: inherit; }\n" * 651, encoding="utf-8")
-                big_test_helper = repo / "src" / "test" / "bloated-helper.ts"
-                big_test_helper.write_text("export const h = 1;\n" * 651, encoding="utf-8")
-                errs, _ = checks.check_arch(POLICY)
-                self.assertTrue(any("crates/demo/src/big.rs" in e for e in errs), errs)
-                self.assertTrue(any("src/big.tsx" in e for e in errs), errs)
-                self.assertTrue(any("src/styles.css" in e for e in errs), errs)
-                self.assertTrue(any("src/styles/extra.css" in e for e in errs), errs)
-                self.assertTrue(any("src/test/bloated-helper.ts" in e for e in errs), errs)
-                self.assertFalse(any("guard.test.ts" in e for e in errs), errs)
-                big_rs.unlink()
-                big_ts.unlink()
-                big_css.unlink()
-                big_sub_css.unlink()
-                big_test_helper.unlink()
+                    # 新文件超 650 行（含前置 #[cfg(test)] mod tests;、CSS 与 src/test/ 支撑代码）必须报错
+                    big_rs = repo / "crates" / "demo" / "src" / "big.rs"
+                    big_rs.write_text("#[cfg(test)]\nmod tests;\n" + "fn x() {}\n" * 651, encoding="utf-8")
+                    big_ts = repo / "src" / "big.tsx"
+                    big_ts.write_text("export const n = 1;\n" * 651, encoding="utf-8")
+                    big_css = repo / "src" / "styles.css"
+                    big_css.write_text(".a { color: inherit; }\n" * 651, encoding="utf-8")
+                    (repo / "src" / "styles").mkdir(parents=True, exist_ok=True)
+                    big_sub_css = repo / "src" / "styles" / "extra.css"
+                    big_sub_css.write_text(".b { color: inherit; }\n" * 651, encoding="utf-8")
+                    big_test_helper = repo / "src" / "test" / "bloated-helper.ts"
+                    big_test_helper.write_text("export const h = 1;\n" * 651, encoding="utf-8")
+                    errs, _ = checks.check_arch(POLICY)
+                    self.assertTrue(any("crates/demo/src/big.rs" in e for e in errs), errs)
+                    self.assertTrue(any("src/big.tsx" in e for e in errs), errs)
+                    self.assertTrue(any("src/styles.css" in e for e in errs), errs)
+                    self.assertTrue(any("src/styles/extra.css" in e for e in errs), errs)
+                    self.assertTrue(any("src/test/bloated-helper.ts" in e for e in errs), errs)
+                    self.assertFalse(any("guard.test.ts" in e for e in errs), errs)
+                    big_rs.unlink()
+                    big_ts.unlink()
+                    big_css.unlink()
+                    big_sub_css.unlink()
+                    big_test_helper.unlink()
 
-                # 棘轮反弹（701 > 700）必须报错
-                legacy.write_text("fn l() {}\n" * 701, encoding="utf-8")
-                errs_rebound, _ = checks.check_arch(POLICY)
-                self.assertTrue(any("legacy.rs" in e and "701" in e for e in errs_rebound), errs_rebound)
+                    # 棘轮反弹（701 > 700）必须报错
+                    legacy.write_text("fn l() {}\n" * 701, encoding="utf-8")
+                    errs_rebound, _ = checks.check_arch(POLICY)
+                    self.assertTrue(any("legacy.rs" in e and "701" in e for e in errs_rebound), errs_rebound)
 
-                # 棘轮下降到 680（> 650 但 < 700）通过并提示收紧基线
-                legacy.write_text("fn l() {}\n" * 680, encoding="utf-8")
-                errs_shrink, warns_shrink = checks.check_arch(POLICY)
-                self.assertEqual(errs_shrink, [])
-                self.assertTrue(any("legacy.rs" in w and "收紧" in w for w in warns_shrink), warns_shrink)
+                    # 棘轮下降到 680（> 650 但 < 700）通过并提示收紧基线
+                    legacy.write_text("fn l() {}\n" * 680, encoding="utf-8")
+                    errs_shrink, warns_shrink = checks.check_arch(POLICY)
+                    self.assertEqual(errs_shrink, [])
+                    self.assertTrue(any("legacy.rs" in w and "收紧" in w for w in warns_shrink), warns_shrink)
 
-                # 降到 <= 650 时通过并提示移除基线条目
-                legacy.write_text("fn l() {}\n" * 600, encoding="utf-8")
-                errs_done, warns_done = checks.check_arch(POLICY)
-                self.assertEqual(errs_done, [])
-                self.assertTrue(any("legacy.rs" in w and "移除" in w for w in warns_done), warns_done)
+                    # 降到 <= 650 时通过并提示移除基线条目
+                    legacy.write_text("fn l() {}\n" * 600, encoding="utf-8")
+                    errs_done, warns_done = checks.check_arch(POLICY)
+                    self.assertEqual(errs_done, [])
+                    self.assertTrue(any("legacy.rs" in w and "移除" in w for w in warns_done), warns_done)
 
-                # 失效基线（指向不存在文件）与冗余基线（上限 <= 650）均报错
-                baseline_file.write_text(
-                    json.dumps({
-                        "max_prod_lines": {
-                            "crates/demo/src/missing.rs": 700,
-                            "crates/demo/src/ok.rs": 650,
-                        }
-                    }),
-                    encoding="utf-8",
-                )
-                errs_bad, _ = checks.check_arch(POLICY)
-                self.assertTrue(any("missing.rs" in e for e in errs_bad), errs_bad)
-                self.assertTrue(any("ok.rs" in e for e in errs_bad), errs_bad)
+                    # 失效基线（指向不存在文件）与冗余基线（上限 <= 650）均报错
+                    baseline_file.write_text(
+                        json.dumps({
+                            "max_prod_lines": {
+                                "crates/demo/src/missing.rs": 700,
+                                "crates/demo/src/ok.rs": 650,
+                            }
+                        }),
+                        encoding="utf-8",
+                    )
+                    errs_bad, _ = checks.check_arch(POLICY)
+                    self.assertTrue(any("missing.rs" in e for e in errs_bad), errs_bad)
+                    self.assertTrue(any("ok.rs" in e for e in errs_bad), errs_bad)
 
-                # allow_too_many_lines 棘轮：禁止未登记文件新增 allow、禁止文件级 #![allow]、允许注释与 #[cfg(test)] 内出现
-                baseline_file.write_text(
-                    json.dumps({
-                        "max_prod_lines": {},
-                        "allow_too_many_lines": {"crates/demo/src/legacy.rs": 1},
-                    }),
-                    encoding="utf-8",
-                )
-                legacy.write_text(
-                    "#[allow(clippy::too_many_lines)]\nfn old() {}\n"
-                    "// #[allow(clippy::too_many_lines)]\n"
-                    "#[cfg(test)]\nmod tests { #[allow(clippy::too_many_lines)] fn t() {} }\n",
-                    encoding="utf-8",
-                )
-                self.assertEqual(checks.check_arch(POLICY), ([], []))
+                    # allow_too_many_lines 棘轮：禁止未登记文件新增 allow、禁止文件级 #![allow]、允许注释与 #[cfg(test)] 内出现
+                    baseline_file.write_text(
+                        json.dumps({
+                            "max_prod_lines": {},
+                            "allow_too_many_lines": {"crates/demo/src/legacy.rs": 1},
+                        }),
+                        encoding="utf-8",
+                    )
+                    legacy.write_text(
+                        "#[allow(clippy::too_many_lines)]\nfn old() {}\n"
+                        "// #[allow(clippy::too_many_lines)]\n"
+                        "#[cfg(test)]\nmod tests { #[allow(clippy::too_many_lines)] fn t() {} }\n",
+                        encoding="utf-8",
+                    )
+                    self.assertEqual(checks.check_arch(POLICY), ([], []))
 
-                # 未登记文件新增 #[allow(clippy::too_many_lines)] 或 #[cfg_attr(..., allow(clippy::pedantic))] 必须报错
-                ok_rs = repo / "crates" / "demo" / "src" / "ok.rs"
-                ok_rs.write_text("#[allow(clippy::too_many_lines)]\nfn sneak() {}\n", encoding="utf-8")
-                errs_allow, _ = checks.check_arch(POLICY)
-                self.assertTrue(any("ok.rs" in e and "too_many_lines" in e for e in errs_allow), errs_allow)
+                    # 未登记文件新增 #[allow(clippy::too_many_lines)] 或 #[cfg_attr(..., allow(clippy::pedantic))] 必须报错
+                    ok_rs = repo / "crates" / "demo" / "src" / "ok.rs"
+                    ok_rs.write_text("#[allow(clippy::too_many_lines)]\nfn sneak() {}\n", encoding="utf-8")
+                    errs_allow, _ = checks.check_arch(POLICY)
+                    self.assertTrue(any("ok.rs" in e and "too_many_lines" in e for e in errs_allow), errs_allow)
 
-                ok_rs.write_text("#[cfg_attr(not(test), allow(clippy::pedantic))]\nfn sneak() {}\n", encoding="utf-8")
-                errs_ped, _ = checks.check_arch(POLICY)
-                self.assertTrue(any("ok.rs" in e and "too_many_lines" in e for e in errs_ped), errs_ped)
+                    ok_rs.write_text("#[cfg_attr(not(test), allow(clippy::pedantic))]\nfn sneak() {}\n", encoding="utf-8")
+                    errs_ped, _ = checks.check_arch(POLICY)
+                    self.assertTrue(any("ok.rs" in e and "too_many_lines" in e for e in errs_ped), errs_ped)
 
-                # 文件级 #![allow(clippy::too_many_lines)] 即使在基线中也一律禁止
-                ok_rs.write_text("fn ok() {}\n", encoding="utf-8")
-                legacy.write_text("#![allow(clippy::too_many_lines)]\nfn old() {}\n", encoding="utf-8")
-                errs_inner, _ = checks.check_arch(POLICY)
-                self.assertTrue(any("legacy.rs" in e and "#![allow" in e for e in errs_inner), errs_inner)
+                    # 文件级 #![allow(clippy::too_many_lines)] 即使在基线中也一律禁止
+                    ok_rs.write_text("fn ok() {}\n", encoding="utf-8")
+                    legacy.write_text("#![allow(clippy::too_many_lines)]\nfn old() {}\n", encoding="utf-8")
+                    errs_inner, _ = checks.check_arch(POLICY)
+                    self.assertTrue(any("legacy.rs" in e and "#![allow" in e for e in errs_inner), errs_inner)
 
-                # 存量清零后通过并提醒移除基线
-                legacy.write_text("fn refactored() {}\n", encoding="utf-8")
-                errs_clear, warns_clear = checks.check_arch(POLICY)
-                self.assertEqual(errs_clear, [])
-                self.assertTrue(any("legacy.rs" in w and "移除" in w for w in warns_clear), warns_clear)
+                    # 存量清零后通过并提醒移除基线
+                    legacy.write_text("fn refactored() {}\n", encoding="utf-8")
+                    errs_clear, warns_clear = checks.check_arch(POLICY)
+                    self.assertEqual(errs_clear, [])
+                    self.assertTrue(any("legacy.rs" in w and "移除" in w for w in warns_clear), warns_clear)
 
-                # G-04 软告警（> 500 且 <= 650，仅对本次改动文件提醒避免存量刷屏）与 harness / .pi 生产脚本纳入体量监控
+                # G-04 软告警（> 500 且 <= 650，仅对本次改动文件提醒避免存量刷屏）与 harness / .pi 生产脚本纳入体量监控（真实 git ls-files + diff）
                 baseline_file.write_text(json.dumps({"max_prod_lines": {}}), encoding="utf-8")
                 (repo / "harness" / "bin").mkdir(parents=True)
                 (repo / "harness" / "tests").mkdir(parents=True)
@@ -761,9 +918,7 @@ class ArchTest(IsolatedGitTestCase):
 
         # 端到端验证 check_css_gradients 扫描 src/styles/*.css 子目录
         with tempfile.TemporaryDirectory() as tmp:
-            repo = Path(tmp)
-            for args in (("init", "-b", "main"), ("config", "user.name", "T"), ("config", "user.email", "t@e.com")):
-                subprocess.run(["git", *args], cwd=repo, check=True, capture_output=True)
+            repo = clone_empty_git_repo(Path(tmp))
             (repo / "src" / "styles").mkdir(parents=True)
             (repo / "src" / "styles" / "bad.css").write_text(".x { background: radial-gradient(red, blue); }\n", encoding="utf-8")
             with mock.patch.object(core, "ROOT", repo):
@@ -773,8 +928,6 @@ class ArchTest(IsolatedGitTestCase):
     def test_inline_test_lines_ratchet_and_extra_baseline_validation(self):
         with tempfile.TemporaryDirectory() as tmp:
             repo = Path(tmp)
-            for args in (("init", "-b", "main"), ("config", "user.name", "T"), ("config", "user.email", "t@e.com")):
-                subprocess.run(["git", *args], cwd=repo, check=True, capture_output=True)
             (repo / "crates" / "demo" / "src").mkdir(parents=True)
             (repo / "src").mkdir(parents=True)
             (repo / "harness").mkdir(parents=True)
@@ -786,7 +939,8 @@ class ArchTest(IsolatedGitTestCase):
             bfile = repo / "harness" / "arch-baseline.json"
             bfile.write_text(json.dumps({"max_prod_lines": {}}), encoding="utf-8")
 
-            with mock.patch.object(core, "ROOT", repo):
+            with mock.patch.object(core, "ROOT", repo), \
+                    mock.patch.object(core, "all_files", side_effect=lambda: _walk_repo_files(repo)):
                 errs, _ = checks.check_arch(POLICY)
                 self.assertTrue(any("H-049" in e and "crates/demo/src/lib.rs" in e for e in errs), errs)
 
@@ -857,10 +1011,7 @@ class ArchTest(IsolatedGitTestCase):
             "cargo clippy --workspace --lib --bins -- -D warnings -D clippy::let_underscore_must_use",
             ci_text,
         )
-        errors, _warns = checks.check_arch(POLICY)
-        # 存量文件行数下降时 check_arch 仅输出软提醒（退出 0），不阻断非 harness PR；
-        # 真仓自测只断言零硬错误，避免某业务 PR 瘦身代码却让后续不相关的 harness PR 失败。
-        self.assertEqual(errors, [], errors)
+        # hx check arch 内部调用 checks.check_arch(POLICY) 并仅在零硬错误时返回 0（单次全仓扫描避免重复 I/O）
         buf = io.StringIO()
         with contextlib.redirect_stdout(buf):
             rc = hx.main(["check", "arch"])
@@ -995,25 +1146,51 @@ class GitEnvTest(unittest.TestCase):
     def test_isolated_git_env_shields_outer_git_dir_from_temp_repo_fixtures(self):
         with tempfile.TemporaryDirectory() as tmp:
             base = Path(tmp).resolve()
-            outer, inner = base / "outer", base / "inner"
-            for repo in (outer, inner):
-                repo.mkdir()
-            for args in (("init", "-b", "main"), ("config", "user.name", "OuterUser")):
-                subprocess.run(["git", *args], cwd=outer, check=True, capture_output=True)
-            outer_cfg_before = (outer / ".git" / "config").read_text(encoding="utf-8")
+            outer = clone_empty_git_repo(base / "outer")
+            inner = base / "inner"
+            inner.mkdir()
+            outer_cfg_path = outer / ".git" / "config"
+            outer_cfg_path.write_text(
+                outer_cfg_path.read_text(encoding="utf-8").replace("name = Test", "name = OuterUser"),
+                encoding="utf-8",
+            )
+            outer_cfg_before = outer_cfg_path.read_text(encoding="utf-8")
             leaked = {"GIT_DIR": str(outer / ".git"), "GIT_WORK_TREE": str(outer),
                       "GIT_INDEX_FILE": str(outer / ".git" / "index"), "GIT_COMMON_DIR": str(outer / ".git")}
             with mock.patch.dict(os.environ, leaked):
                 with isolated_git_env():
-                    subprocess.run(["git", "init", "-b", "main"], cwd=inner, check=True, capture_output=True)
+                    subprocess.run(["git", "init", "--template=", "-b", "main"], cwd=inner, check=True, capture_output=True)
                     subprocess.run(["git", "config", "user.name", "Test"], cwd=inner, check=True, capture_output=True)
                     with mock.patch.object(core, "ROOT", inner):
                         top = core.git("rev-parse", "--show-toplevel").stdout.strip()
                     self.assertEqual(Path(top).resolve(), inner)
-            self.assertEqual((outer / ".git" / "config").read_text(encoding="utf-8"), outer_cfg_before)
-            local_name = subprocess.run(["git", "config", "--local", "user.name"], cwd=outer, capture_output=True,
-                                        text=True, encoding="utf-8").stdout.strip()
-            self.assertEqual(local_name, "OuterUser")
+            self.assertEqual(outer_cfg_path.read_text(encoding="utf-8"), outer_cfg_before)
+            self.assertIn("name = OuterUser", outer_cfg_path.read_text(encoding="utf-8"))
+
+    def test_fast_git_head_and_branch_match_git_across_unborn_detached_and_worktree(self):
+        with isolated_git_env(), tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp).resolve()
+            unborn = clone_empty_git_repo(base / "unborn")
+            with mock.patch.object(core, "ROOT", unborn):
+                self.assertEqual(core.current_branch(), "main")
+                self.assertIsNone(core.head())
+                self.assertEqual(core.base_ref(), core.EMPTY_TREE)
+
+            repo, sha = clone_initial_git_repo(base / "repo")
+            wt = base / "wt"
+            subprocess.run(["git", "worktree", "add", "-b", "task/T-115-wt", str(wt), "main"], cwd=repo, check=True, capture_output=True)
+            with mock.patch.object(core, "ROOT", repo):
+                self.assertEqual(core.current_branch(), "main")
+                self.assertEqual(core.head(), sha)
+                self.assertEqual(core.base_ref(), sha)
+            with mock.patch.object(core, "ROOT", wt):
+                self.assertEqual(core.current_branch(), "task/T-115-wt")
+                self.assertEqual(core.head(), sha)
+                self.assertEqual(core.base_ref(), sha)
+            subprocess.run(["git", "checkout", "--detach", "HEAD"], cwd=wt, check=True, capture_output=True)
+            with mock.patch.object(core, "ROOT", wt):
+                self.assertEqual(core.current_branch(), "")
+                self.assertEqual(core.head(), sha)
 
 
 class GateTest(IsolatedGitTestCase):
@@ -1228,47 +1405,60 @@ class GateTest(IsolatedGitTestCase):
 
     def test_git_hooks_enforce_main_guard_and_delegate_to_hx_gate(self):
         sh = self._find_sh()
+        stub_src = (
+            "import json, os, pathlib, sys\n"
+            "pathlib.Path('called.json').write_text(json.dumps(sys.argv[1:]), encoding='utf-8')\n"
+            "sys.exit(int(os.environ.get('FAKE_HX_RC', '0')))\n"
+        )
+        base_env = {**os.environ, "PATH": str(Path(sys.executable).parent) + os.pathsep + os.environ.get("PATH", "")}
+        base_env.pop("HX_HUMAN", None)
+        base_env.pop("FAKE_HX_RC", None)
+
         with tempfile.TemporaryDirectory() as tmp:
-            work = Path(tmp)
-            stub = work / "harness" / "bin" / "hx.py"
-            stub.parent.mkdir(parents=True)
-            stub.write_text(
-                "import json, os, pathlib, sys\n"
-                "pathlib.Path('called.json').write_text(json.dumps(sys.argv[1:]), encoding='utf-8')\n"
-                "sys.exit(int(os.environ.get('FAKE_HX_RC', '0')))\n",
-                encoding="utf-8",
-            )
-            called = work / "called.json"
-            base_env = {**os.environ, "PATH": str(Path(sys.executable).parent) + os.pathsep + os.environ.get("PATH", "")}
-            base_env.pop("HX_HUMAN", None)
-            base_env.pop("FAKE_HX_RC", None)
+            root_tmp = Path(tmp)
+            cases = [
+                ("pc_ok", "pre-commit", {}, None),
+                ("pc_fail", "pre-commit", {"FAKE_HX_RC": "1"}, None),
+                ("pp_main", "pre-push", {}, "0000000 1111111 refs/heads/main 0000000\n"),
+                ("pp_master", "pre-push", {}, "0000000 1111111 refs/heads/master 0000000\n"),
+                ("pp_human", "pre-push", {"HX_HUMAN": "1"}, "0000000 1111111 refs/heads/main 0000000\n"),
+                ("pp_feat", "pre-push", {}, "0000000 1111111 refs/heads/task/T-001 0000000\n"),
+            ]
+
+            def run_case(item: tuple[str, str, dict[str, str], str | None]):
+                tag, hook_name, env_extra, stdin = item
+                work = root_tmp / tag
+                stub = work / "harness" / "bin" / "hx.py"
+                stub.parent.mkdir(parents=True)
+                stub.write_text(stub_src, encoding="utf-8")
+                res = subprocess.run(
+                    [sh, str(ROOT / ".githooks" / hook_name)],
+                    cwd=work, env={**base_env, **env_extra}, input=stdin,
+                    capture_output=True, text=True, encoding="utf-8",
+                )
+                return tag, res, work / "called.json"
+
+            with ThreadPoolExecutor(max_workers=6) as pool:
+                results = {tag: (res, called) for tag, res, called in pool.map(run_case, cases)}
 
             # 1) pre-commit 必须委托到 hx gate --staged --fast 并透传非 0 退出码
-            r_pc = subprocess.run([sh, str(ROOT / ".githooks" / "pre-commit")], cwd=work, env=base_env,
-                                  capture_output=True, text=True, encoding="utf-8")
+            r_pc, called_pc = results["pc_ok"]
             self.assertEqual(r_pc.returncode, 0, r_pc.stdout + r_pc.stderr)
-            self.assertEqual(json.loads(called.read_text(encoding="utf-8")), ["gate", "--staged", "--fast"])
-            called.unlink()
-            r_pc_fail = subprocess.run([sh, str(ROOT / ".githooks" / "pre-commit")], cwd=work,
-                                       env={**base_env, "FAKE_HX_RC": "1"}, capture_output=True, text=True, encoding="utf-8")
+            self.assertEqual(json.loads(called_pc.read_text(encoding="utf-8")), ["gate", "--staged", "--fast"])
+            r_pc_fail, _ = results["pc_fail"]
             self.assertEqual(r_pc_fail.returncode, 1)
-            called.unlink()
 
             # 2) pre-push 禁止直推 main/master（未设 HX_HUMAN=1 时直接拒，不调用 hx gate）
-            for protected in ("refs/heads/main", "refs/heads/master"):
-                line = f"0000000 1111111 {protected} 0000000\n"
-                r_blk = subprocess.run([sh, str(ROOT / ".githooks" / "pre-push")], cwd=work, env=base_env,
-                                       input=line, capture_output=True, text=True, encoding="utf-8")
-                self.assertNotEqual(r_blk.returncode, 0, protected)
-                self.assertFalse(called.exists(), protected)
+            for tag in ("pp_main", "pp_master"):
+                r_blk, called_blk = results[tag]
+                self.assertNotEqual(r_blk.returncode, 0, tag)
+                self.assertFalse(called_blk.exists(), tag)
 
             # 3) pre-push 仅做禁推 main 守卫：HX_HUMAN=1 推 main 或普通分支推送直接放行，不再重复跑完整 hx gate
-            for env_extra, ref in (({"HX_HUMAN": "1"}, "refs/heads/main"), ({}, "refs/heads/task/T-001")):
-                line = f"0000000 1111111 {ref} 0000000\n"
-                r_ok = subprocess.run([sh, str(ROOT / ".githooks" / "pre-push")], cwd=work,
-                                      env={**base_env, **env_extra}, input=line, capture_output=True, text=True, encoding="utf-8")
+            for tag in ("pp_human", "pp_feat"):
+                r_ok, called_ok = results[tag]
                 self.assertEqual(r_ok.returncode, 0, r_ok.stdout + r_ok.stderr)
-                self.assertFalse(called.exists(), f"{ref} 不应再在 pre-push 重复调用 hx gate")
+                self.assertFalse(called_ok.exists(), f"{tag} 不应再在 pre-push 重复调用 hx gate")
 
     def test_child_tools_do_not_inherit_git_hook_location_env(self):
         hook_env = {"GIT_DIR": "/outer/.git", "GIT_INDEX_FILE": "/outer/.git/index", "GIT_WORK_TREE": "/outer"}
@@ -1288,12 +1478,7 @@ class GateTest(IsolatedGitTestCase):
 
     def test_staged_paths_reads_index_of_real_repo(self):
         with tempfile.TemporaryDirectory() as tmp:
-            repo = Path(tmp)
-            for args in (("init", "-b", "main"), ("config", "user.name", "T"), ("config", "user.email", "t@e.com")):
-                subprocess.run(["git", *args], cwd=repo, check=True, capture_output=True)
-            (repo / "README.md").write_text("x\n", encoding="utf-8")
-            subprocess.run(["git", "add", "."], cwd=repo, check=True, capture_output=True)
-            subprocess.run(["git", "commit", "-m", "chore: 初始化"], cwd=repo, check=True, capture_output=True)
+            repo, _ = clone_initial_git_repo(Path(tmp))
             (repo / "crates").mkdir()
             (repo / "crates" / "a.rs").write_text("fn a() {}\n", encoding="utf-8")
             (repo / "src.ts").write_text("x\n", encoding="utf-8")  # 未暂存，不应计入

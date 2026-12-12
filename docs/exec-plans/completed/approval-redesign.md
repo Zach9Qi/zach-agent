@@ -1,5 +1,5 @@
 ---
-status: active
+status: done
 updated: 2026-12-12
 ---
 
@@ -34,4 +34,6 @@ updated: 2026-12-12
 
 ## 进展
 
-- 2026-12-12：完成 [ADR-0028](../../architecture/adr/0028-approval-mode-guardrails-and-trust-redesign.md)、本执行计划、[tech-debt.md](../tech-debt.md) `D-006` 更新及 `T-108`/`T-109`/`T-110` 规格创建。
+- 2026-12-12：完成 [ADR-0028](../../architecture/adr/0028-approval-mode-guardrails-and-trust-redesign.md)、本执行计划、[tech-debt.md](../tech-debt.md) `D-006` 更新及 `T-108`/`T-109`/`T-110` 规格创建（PR #208）。
+- 2026-12-12：Wave 1 [T-108](../../specs/T-108-approval-core-and-ipc-redesign.md) 合入 `main`（PR #211），完成后端 6 步管线、SQLite v9、36 项 IPC 命令与前端最小绿灯收敛。
+- 2026-12-12：Wave 2 并行交付 [T-110](../../specs/T-110-settings-security-policy-redesign.md)（PR #212，设置页「安全与权限」三分组重构）与 [T-109](../../specs/T-109-chat-approval-mode-and-card-ui.md)（PR #213，输入舱权限模式切换与流内审批卡升级），本计划全部完成并归档。

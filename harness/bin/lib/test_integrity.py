@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import re
 
-from . import arch as arch_mod, core
+from . import arch as arch_mod, code_strip, core
 
 _MIN_WAIVER_REASON_LEN = 10
 _RS_TEST_FN_RE = re.compile(
@@ -16,9 +16,69 @@ _JS_TEST_CALL_RE = re.compile(r"""(?:^|[^\w.$])(?:it|test)\s*\(\s*(['"`])((?:\\.
 _JS_EACH_HEAD_RE = re.compile(r"(?:^|[^\w.$])(?:it|test)\.each\b")
 _JS_TITLE_AFTER_EACH_RE = re.compile(r"""\s*\(\s*(['"`])((?:\\.|(?!\1)[^\\\r\n])*)\1""")
 _IDENT_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
-_RS_SRC_TESTS_RE = re.compile(r"^(.+/src/tests)(?:\.rs|/.*\.rs)$")
-_RS_TEST_MOD_RE = re.compile(r"^(.+/tests/([^/]+))(?:\.rs|/.*\.rs)$")
+_RS_SRC_TESTS_RE = re.compile(r"^(.+/src(?:/.*?)?/tests)(?:\.rs|/.*\.rs)$")
+_RS_TEST_MOD_RE = re.compile(r"^((?:.+/)?tests/([^/]+))(?:\.rs|/.*\.rs)$")
 _JS_TEST_FILE_RE = re.compile(r"^(.+)/([^/]+)\.(test|spec)\.([jt]sx?)$")
+
+_JS_BANNED_RE = re.compile(
+    r"(?<![\w.$])(?:(?:test\s*\.\s*)?describe|it|test)(?:\s*\.\s*(?:concurrent|sequential))*"
+    r"\s*\.\s*(?:skip|only|todo|fixme)(?:\s*\.\s*(?:each|for|concurrent|sequential))*\s*\("
+    r"|(?<![\w.$])x(?:it|describe|test)\s*\("
+)
+_RS_BANNED_RE = re.compile(
+    r"#\[\s*(?:ignore(?:\s*=[^\]]*)?|cfg_attr\s*\([^\]]*,\s*ignore(?:\s*=[^)\]]*)?\s*\))\s*\]"
+)
+_PY_BANNED_RE = re.compile(r"@\s*unittest\s*\.\s*skip|pytest\s*\.\s*mark\s*\.\s*skip")
+_DEFAULT_BANNED_PATTERN = (
+    r"(?<![\w.$])(?:(?:test\s*\.\s*)?describe|it|test)(?:\s*\.\s*(?:concurrent|sequential))*"
+    r"\s*\.\s*(?:skip|only|todo|fixme)(?:\s*\.\s*(?:each|for|concurrent|sequential))*\s*\("
+    r"|(?<![\w.$])x(?:it|describe|test)\s*\("
+    r"|#\[\s*(?:ignore(?:\s*=[^\]]*)?|cfg_attr\s*\([^\]]*,\s*ignore(?:\s*=[^)\]]*)?\s*\))\s*\]"
+    r"|@\s*unittest\s*\.\s*skip|pytest\s*\.\s*mark\s*\.\s*skip"
+)
+
+
+def _find_banned_skip(path: str, ch: dict, cfg: dict) -> str | None:
+    """在新增内容（必要时结合磁盘文件上下文）中跨行检测跳过/独占测试，剥离注释与字符串防误报。"""
+    added = ch.get("added") or []
+    non_empty = [line for line in added if line.strip()]
+    if not non_empty:
+        return None
+
+    source = "\n".join(added)
+    if ch.get("status") != "D":
+        disk_path = core.ROOT / path
+        if disk_path.is_file():
+            try:
+                disk_text = disk_path.read_text(encoding="utf-8")
+            except (OSError, UnicodeDecodeError):
+                disk_text = None
+            if disk_text is not None:
+                disk_lines = set(disk_text.splitlines())
+                if all(line in disk_lines for line in non_empty):
+                    source = disk_text
+
+    norm_src = source.replace("\r\n", "\n").replace("\r", "\n")
+    stripped = code_strip.strip_code_for_path(path, norm_src)
+
+    patterns: list[re.Pattern[str]] = []
+    if path.endswith((".ts", ".tsx", ".js", ".jsx")):
+        patterns.append(_JS_BANNED_RE)
+    elif path.endswith(".rs"):
+        patterns.append(_RS_BANNED_RE)
+    elif path.endswith(".py"):
+        patterns.append(_PY_BANNED_RE)
+    raw_pat = cfg.get("banned_pattern") or ""
+    if not patterns or raw_pat != _DEFAULT_BANNED_PATTERN:
+        if raw_pat:
+            patterns.append(re.compile(raw_pat))
+
+    for rx in patterns:
+        m = rx.search(stripped)
+        if m:
+            snippet = " ".join(norm_src[m.start():m.end()].split())
+            return snippet[:80]
+    return None
 
 
 def _load_waivers(policy: dict) -> tuple[dict[str, str], list[str]]:
@@ -158,12 +218,10 @@ def test_issues(path: str, ch: dict, policy: dict, *, waivers: dict[str, str] | 
         waivers, _ = _load_waivers(policy)
     errors: list[str] = []
     warns: list[str] = []
-    banned = re.compile(cfg["banned_pattern"])
     if core.match_any(path, cfg["banned_globs"]):
-        for line in ch["added"]:
-            if banned.search(line):
-                errors.append(f"{path}: 新增了跳过/独占测试 “{line.strip()[:80]}”。不允许关掉测试，修实现。")
-                break
+        hit = _find_banned_skip(path, ch, cfg)
+        if hit:
+            errors.append(f"{path}: 新增了跳过/独占测试 “{hit}”。不允许关掉测试，修实现。")
     if core.match_any(path, cfg["globs"]):
         if ch["status"] == "D":
             if path not in waivers:

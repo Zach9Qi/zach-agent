@@ -5,7 +5,7 @@ updated: 2026-12-12
 
 # ADR-0029 无头运行时子 crate 拆分、前端领域状态机下沉与 `ts-rs` 契约代码生成
 
-演进 [ADR-0003](0003-layering-enforcement.md)、[ADR-0010](0010-tauri-ipc-streaming-and-window-shell.md)、[ADR-0024](0024-headless-agent-runtime-and-turn-outcomes.md)、[ADR-0026](0026-three-column-workbench-and-pty-terminal.md)、[ADR-0027](0027-model-catalog-and-provider-overrides.md) 与 [ADR-0028](0028-approval-mode-guardrails-and-trust-redesign.md)。本决策在 [approval-redesign.md](../../exec-plans/active/approval-redesign.md)（`T-108`～`T-110`）合并落地后分两波实施，不改变任何既有运行期功能与安全不变量。
+演进 [ADR-0003](0003-layering-enforcement.md)、[ADR-0010](0010-tauri-ipc-streaming-and-window-shell.md)、[ADR-0024](0024-headless-agent-runtime-and-turn-outcomes.md)、[ADR-0026](0026-three-column-workbench-and-pty-terminal.md)、[ADR-0027](0027-model-catalog-and-provider-overrides.md) 与 [ADR-0028](0028-approval-mode-guardrails-and-trust-redesign.md)。本决策在 [approval-redesign.md](../../exec-plans/completed/approval-redesign.md)（`T-108`～`T-110`）合并落地后分两波实施，不改变任何既有运行期功能与安全不变量。
 
 ## 背景
 
