@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import atexit
+from concurrent.futures import ThreadPoolExecutor
 import json
 import os
 import shutil
@@ -9,6 +10,7 @@ import subprocess
 import sys
 import tempfile
 import time
+import unittest
 from pathlib import Path
 from unittest import mock
 
@@ -18,7 +20,7 @@ sys.path.insert(0, str(ROOT / "harness" / "bin"))
 sys.path.insert(0, str(ROOT / "harness" / "hooks"))
 
 import hook  # noqa: E402
-from git_env import IsolatedGitTestCase, isolated_git_env  # noqa: E402
+from git_env import IsolatedGitTestCase, clone_empty_git_repo, isolated_git_env  # noqa: E402
 from lib import core, handoff  # noqa: E402
 
 HOOK = ROOT / "harness" / "hooks" / "hook.py"
@@ -31,9 +33,7 @@ def git_run(repo: Path, *args: str) -> subprocess.CompletedProcess:
 
 
 def init_temp_repo(tmp: str) -> Path:
-    repo = Path(tmp)
-    for args in (("init", "-b", "main"), ("config", "user.name", "Test"), ("config", "user.email", "t@example.com")):
-        git_run(repo, *args)
+    repo = clone_empty_git_repo(Path(tmp))
     (repo / ".gitignore").write_text(".handoffs/\n", encoding="utf-8")
     specs = repo / "docs" / "specs"
     specs.mkdir(parents=True)
@@ -101,7 +101,7 @@ class RepoTestCase(IsolatedGitTestCase):
         return hf
 
 
-class BriefTest(RepoTestCase):
+class BranchSlugTest(unittest.TestCase):
     def test_branch_slug_mapping_and_safety(self):
         self.assertEqual(handoff.branch_slug("task/T-004-runtime"), "task__T-004-runtime")
         self.assertEqual(handoff.branch_slug("feat/a/b c:d"), "feat__a__b-c-d")
@@ -109,6 +109,8 @@ class BriefTest(RepoTestCase):
         self.assertFalse(handoff.branch_slug("..evil/path").startswith("."))
         self.assertEqual(handoff.branch_slug(""), "HEAD")
 
+
+class BriefTest(RepoTestCase):
     def test_main_brief_lists_recent_commits_and_first_three_pending_tasks_in_table_order(self):
         brief = handoff.build_brief(POLICY)
         self.assertIn("分支：main", brief)
@@ -164,8 +166,7 @@ class BriefTest(RepoTestCase):
             with mock.patch.object(core, "git", return_value=fake):
                 self.assertIsNone(handoff._head_commit_ts())
         with tempfile.TemporaryDirectory() as empty_tmp:
-            empty_repo = Path(empty_tmp)
-            git_run(empty_repo, "init", "-b", "main")
+            empty_repo = clone_empty_git_repo(Path(empty_tmp))
             empty_hf = empty_repo / ".handoffs" / "main.md"
             empty_hf.parent.mkdir()
             empty_hf.write_text("# 交接\n- 空仓库草稿\n", encoding="utf-8")
@@ -195,12 +196,15 @@ class BriefTest(RepoTestCase):
                 raise OSError("denied")
             return real_read(p, *a, **kw)
 
-        with mock.patch.object(Path, "stat", fail_second_stat):
-            self.assertNotIn("## 交接", handoff.build_brief(POLICY))
-        self.assertGreaterEqual(stat_calls, 2)
-        with mock.patch.object(Path, "read_text", fail_hf_read):
-            self.assertNotIn("## 交接", handoff.build_brief(POLICY))
-        self.assertTrue(read_called)
+        with mock.patch.object(handoff, "dirty_files", return_value=[]), \
+                mock.patch.object(handoff, "_head_commit_ts", return_value=head_ts), \
+                mock.patch.object(core, "git", return_value=subprocess.CompletedProcess(["git"], 0, "", "")):
+            with mock.patch.object(Path, "stat", fail_second_stat):
+                self.assertNotIn("## 交接", handoff.build_brief(POLICY))
+            self.assertGreaterEqual(stat_calls, 2)
+            with mock.patch.object(Path, "read_text", fail_hf_read):
+                self.assertNotIn("## 交接", handoff.build_brief(POLICY))
+            self.assertTrue(read_called)
 
 
 class StopCheckTest(RepoTestCase):
@@ -248,23 +252,45 @@ class StopCheckTest(RepoTestCase):
 
 class HookTest(RepoTestCase):
     def test_session_start_and_stop_io_shapes_for_both_clis(self):
-        # 子进程只验证与仓库状态无关的 I/O 协议；拦截判定在进程内对临时仓库验证
-        c = json.loads(run_hook("claude", "session_start", {}).stdout)
+        # 子进程只验证与仓库状态无关的 I/O 协议，并行拉起减少 Windows 进程启动开销；拦截判定在进程内验证
+        io_jobs = (
+            ("claude", "session_start", {}),
+            ("agy", "session_start", {}),
+            ("claude", "stop", {"stop_hook_active": True}),
+            ("agy", "stop", {"continuationActive": True}),
+        )
+        with ThreadPoolExecutor(max_workers=4) as pool:
+            r_cs, r_as, r, r_astop = list(pool.map(lambda j: run_hook(*j), io_jobs))
+        c = json.loads(r_cs.stdout)
         self.assertIn("[会话启动简报]", c["hookSpecificOutput"]["additionalContext"])
-        a = json.loads(run_hook("agy", "session_start", {}).stdout)
+        a = json.loads(r_as.stdout)
         self.assertIn("[会话启动简报]", a["injectSteps"][0]["systemMessage"]["systemMessage"])
-        r = run_hook("claude", "stop", {"stop_hook_active": True})
         self.assertEqual((r.returncode, r.stdout, r.stderr), (0, "", ""))
-        self.assertEqual(json.loads(run_hook("agy", "stop", {"continuationActive": True}).stdout), {"decision": "allow"})
+        self.assertEqual(json.loads(r_astop.stdout), {"decision": "allow"})
         self.assertIsNone(hook.on_stop("claude", {}, POLICY))
         (self.repo / "README.md").write_text("改\n", encoding="utf-8")
         self.assertEqual(hook.on_stop("claude", {}, POLICY)["decision"], "block")
         self.assertEqual(hook.on_stop("agy", {}, POLICY)["decision"], "continue")
         self.assertIsNone(hook.on_stop("claude", {"stop_hook_active": True}, POLICY))
 
+    def test_session_root_binds_worktree_of_same_repo_only(self):
+        wt = self.repo.parent / f"{self.repo.name}-wt"
+        git_run(self.repo, "worktree", "add", "-b", "task/T-004", str(wt), "main")
+        for cli, p in (("claude", {"cwd": str(wt)}), ("agy", {"workspacePaths": [str(wt)]})):
+            with mock.patch.object(core, "ROOT", self.repo):
+                hook.bind_session_root(cli, p)
+                self.assertEqual(Path(core.ROOT).resolve(), wt.resolve())
+        with tempfile.TemporaryDirectory() as other, mock.patch.object(core, "ROOT", self.repo):
+            for cli, p in (("claude", {"cwd": other}), ("agy", {"workspacePaths": [str(wt), str(self.repo)]})):
+                hook.bind_session_root(cli, p)
+                self.assertEqual(Path(core.ROOT).resolve(), self.repo.resolve())
+
+
+class HookDispatchTest(unittest.TestCase):
     def test_subagents_get_no_brief_and_are_never_blocked(self):
-        (self.repo / "README.md").write_text("改\n", encoding="utf-8")
-        with tempfile.TemporaryDirectory() as tmp:
+        with tempfile.TemporaryDirectory() as tmp, \
+                mock.patch.object(handoff, "build_brief", return_value="[会话启动简报] 分支：main"), \
+                mock.patch.object(handoff, "stop_check", return_value=(False, "[hx-handoff] 有未提交改动")):
             sub = Path(tmp) / "sub.jsonl"
             sub.write_text(json.dumps({"type": "SYSTEM_MESSAGE", "content": "[Message] sender=parent"}) + "\n{bad\n",
                            encoding="utf-8")
@@ -282,42 +308,29 @@ class HookTest(RepoTestCase):
                 self.assertEqual(hook.on_stop("agy", p, POLICY)["decision"], "continue", p)
 
     def test_stop_loop_breakers_and_abnormal_termination_allow(self):
-        (self.repo / "README.md").write_text("改\n", encoding="utf-8")
-        for p in ({"continuationActive": True}, {"fullyIdle": False}, {"terminationReason": "ERROR"}):
-            self.assertEqual(hook.on_stop("agy", p, POLICY), {"decision": "allow"}, p)
-        with tempfile.TemporaryDirectory() as tmp:
-            t = Path(tmp) / "t.jsonl"
-            steps = [{"type": "USER_INPUT"}, {"type": "SYSTEM_MESSAGE", "content": "[hx-handoff] 有未提交改动"}]
-            t.write_text("\n".join(json.dumps(s) for s in steps), encoding="utf-8")
-            self.assertEqual(hook.on_stop("agy", {"transcriptPath": str(t)}, POLICY), {"decision": "allow"})
-            t.write_text("\n".join(json.dumps(s) for s in [*steps, {"type": "USER_INPUT"}]), encoding="utf-8")
-            self.assertEqual(hook.on_stop("agy", {"transcriptPath": str(t)}, POLICY)["decision"], "continue")
-            # 子代理回执里引用拦截原因不算“本轮已拦”
-            quoted = [{"type": "USER_INPUT"}, {"type": "SYSTEM_MESSAGE", "content": "[Message] sender=reviewer [hx-handoff] x"}]
-            t.write_text("\n".join(json.dumps(s) for s in quoted), encoding="utf-8")
-            self.assertEqual(hook.on_stop("agy", {"transcriptPath": str(t)}, POLICY)["decision"], "continue")
-            # Antigravity 实际写入日志的拦截消息格式，以及包装形式，都算本轮已拦
-            for content in ("前言\n<SYSTEM_MESSAGE>\n[hx-handoff] 有未提交改动",
-                            "Stop hook blocked termination: [hx-handoff] 有未提交改动"):
-                t.write_text("\n".join(json.dumps(s) for s in [quoted[0], {"type": "SYSTEM_MESSAGE", "content": content}]),
-                             encoding="utf-8")
-                self.assertEqual(hook.on_stop("agy", {"transcriptPath": str(t)}, POLICY), {"decision": "allow"}, content)
-            relayed = {"type": "SYSTEM_MESSAGE", "content": "[Message] sender=reviewer Stop hook blocked termination: x"}
-            t.write_text("\n".join(json.dumps(s) for s in [quoted[0], relayed]), encoding="utf-8")
-            self.assertEqual(hook.on_stop("agy", {"transcriptPath": str(t)}, POLICY)["decision"], "continue")
-
-    def test_session_root_binds_worktree_of_same_repo_only(self):
-        wt = self.repo.parent / f"{self.repo.name}-wt"
-        git_run(self.repo, "worktree", "add", "-b", "task/T-004", str(wt), "main")
-        self.addCleanup(git_run, self.repo, "worktree", "remove", "--force", str(wt))
-        for cli, p in (("claude", {"cwd": str(wt)}), ("agy", {"workspacePaths": [str(wt)]})):
-            with mock.patch.object(core, "ROOT", self.repo):
-                hook.bind_session_root(cli, p)
-                self.assertEqual(Path(core.ROOT).resolve(), wt.resolve())
-        with tempfile.TemporaryDirectory() as other, mock.patch.object(core, "ROOT", self.repo):
-            for cli, p in (("claude", {"cwd": other}), ("agy", {"workspacePaths": [str(wt), str(self.repo)]})):
-                hook.bind_session_root(cli, p)
-                self.assertEqual(Path(core.ROOT).resolve(), self.repo.resolve())
+        with mock.patch.object(handoff, "stop_check", return_value=(False, "[hx-handoff] 有未提交改动")):
+            for p in ({"continuationActive": True}, {"fullyIdle": False}, {"terminationReason": "ERROR"}):
+                self.assertEqual(hook.on_stop("agy", p, POLICY), {"decision": "allow"}, p)
+            with tempfile.TemporaryDirectory() as tmp:
+                t = Path(tmp) / "t.jsonl"
+                steps = [{"type": "USER_INPUT"}, {"type": "SYSTEM_MESSAGE", "content": "[hx-handoff] 有未提交改动"}]
+                t.write_text("\n".join(json.dumps(s) for s in steps), encoding="utf-8")
+                self.assertEqual(hook.on_stop("agy", {"transcriptPath": str(t)}, POLICY), {"decision": "allow"})
+                t.write_text("\n".join(json.dumps(s) for s in [*steps, {"type": "USER_INPUT"}]), encoding="utf-8")
+                self.assertEqual(hook.on_stop("agy", {"transcriptPath": str(t)}, POLICY)["decision"], "continue")
+                # 子代理回执里引用拦截原因不算“本轮已拦”
+                quoted = [{"type": "USER_INPUT"}, {"type": "SYSTEM_MESSAGE", "content": "[Message] sender=reviewer [hx-handoff] x"}]
+                t.write_text("\n".join(json.dumps(s) for s in quoted), encoding="utf-8")
+                self.assertEqual(hook.on_stop("agy", {"transcriptPath": str(t)}, POLICY)["decision"], "continue")
+                # Antigravity 实际写入日志的拦截消息格式，以及包装形式，都算本轮已拦
+                for content in ("前言\n<SYSTEM_MESSAGE>\n[hx-handoff] 有未提交改动",
+                                "Stop hook blocked termination: [hx-handoff] 有未提交改动"):
+                    t.write_text("\n".join(json.dumps(s) for s in [quoted[0], {"type": "SYSTEM_MESSAGE", "content": content}]),
+                                 encoding="utf-8")
+                    self.assertEqual(hook.on_stop("agy", {"transcriptPath": str(t)}, POLICY), {"decision": "allow"}, content)
+                relayed = {"type": "SYSTEM_MESSAGE", "content": "[Message] sender=reviewer Stop hook blocked termination: x"}
+                t.write_text("\n".join(json.dumps(s) for s in [quoted[0], relayed]), encoding="utf-8")
+                self.assertEqual(hook.on_stop("agy", {"transcriptPath": str(t)}, POLICY)["decision"], "continue")
 
 
 if __name__ == "__main__":

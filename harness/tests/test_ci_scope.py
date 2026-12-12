@@ -15,7 +15,7 @@ sys.path.insert(0, str(ROOT / "harness" / "bin"))
 
 import ci_scope  # noqa: E402
 import hx  # noqa: E402
-from git_env import IsolatedGitTestCase  # noqa: E402
+from git_env import IsolatedGitTestCase, clone_empty_git_repo, clone_initial_git_repo  # noqa: E402
 
 
 FULL = {"frontend": True, "e2e": True, "rust": True, "harness": True, "ipc-contract": True}
@@ -55,7 +55,6 @@ class ClassifyPathsTest(unittest.TestCase):
     def test_frontend_paths_enable_frontend_and_e2e_only_when_runtime_affected(self):
         for path in (
             "src/app/App.tsx",
-            "src/styles.css",
             "src/styles/scrollbar.css",
             "src/styles/terminal.css",
             "src/styles/syntax.css",
@@ -74,12 +73,15 @@ class ClassifyPathsTest(unittest.TestCase):
                 scope_dict(frontend=True, e2e=True),
                 path,
             )
-        # 前端单测与 vitest 配置不影响 Playwright E2E
+        # 前端单测、vitest 配置与 design-tokens.test.ts 直读的设计文档不影响 Playwright E2E
         for path in (
             "src/app/App.test.tsx",
             "src/features/chat/trace-steps.test.ts",
             "src/test/setup.ts",
             "vitest.config.ts",
+            "docs/design/tokens.md",
+            "docs/design/anti-patterns.md",
+            "docs/design/README.md",
         ):
             self.assertEqual(
                 ci_scope.classify_paths([path]),
@@ -193,7 +195,8 @@ class ClassifyPathsTest(unittest.TestCase):
         )
 
     def test_tauri_conf_and_shared_fixtures_enable_frontend_e2e_and_rust(self):
-        for path in ("src-tauri/tauri.conf.json", "src/test/fixtures/session-ipc-golden.json"):
+        # src/styles.css 承载亮/暗 --surface-sidebar，被 src-tauri/tests/config_contract.rs 直接读取校验
+        for path in ("src-tauri/tauri.conf.json", "src/styles.css", "src/test/fixtures/session-ipc-golden.json"):
             self.assertEqual(
                 ci_scope.classify_paths([path]),
                 scope_dict(frontend=True, e2e=True, rust=True),
@@ -238,6 +241,7 @@ class ClassifyPathsTest(unittest.TestCase):
     def test_harness_eslint_and_pi_extensions_enable_both_frontend_and_harness(self):
         for path in (
             "harness/eslint/design-guard.js",
+            "harness/arch-baseline.json",
             ".pi/extensions/hx/index.ts",
             ".pi/extensions/hx/index.test.ts",
             "tsconfig.node.json",
@@ -342,6 +346,28 @@ class ClassifyPathsTest(unittest.TestCase):
                 f"Rust 编译期读取的 {path} 未触发 rust=True，请将其加入 ci_scope.py",
             )
 
+    def test_all_cross_dir_files_imported_by_frontend_tests_trigger_frontend_scope(self):
+        """结构守卫：凡被 src/test/*.test.ts 静态 import 的跨目录 docs/harness 文件，变更时必须触发 frontend=True。"""
+        import re
+
+        import_re = re.compile(r"""import\s+.+?\s+from\s+['"](\.\./\.\./(?:docs|harness)/[^'"?]+)(?:\?[^'"]*)?['"]""")
+        imported: set[str] = set()
+        for ts_file in (ROOT / "src" / "test").glob("*.test.ts"):
+            text = ts_file.read_text(encoding="utf-8", errors="replace")
+            for m in import_re.finditer(text):
+                target = (ts_file.parent / m.group(1)).resolve()
+                try:
+                    imported.add(target.relative_to(ROOT).as_posix())
+                except ValueError:
+                    continue
+        for expected in ("harness/arch-baseline.json", "docs/design/tokens.md"):
+            self.assertIn(expected, imported)
+        for path in sorted(imported):
+            self.assertTrue(
+                ci_scope.classify_paths([path])["frontend"],
+                f"src/test 直接导入的 {path} 未触发 frontend=True，请将其加入 ci_scope.py",
+            )
+
 
 class RecommendedE2ESpecsTest(unittest.TestCase):
     def test_e2e_hint_mappings_point_to_existing_repo_paths(self):
@@ -368,7 +394,6 @@ class RecommendedE2ESpecsTest(unittest.TestCase):
         # 顶层画布滚动容器（App.tsx）与全局/子样式（styles.css、src/styles/*.css）同时涉及 smoke 与 chat-scroll
         for path in (
             "src/app/App.tsx",
-            "src/styles.css",
             "src/styles/scrollbar.css",
             "src/styles/terminal.css",
             "src/styles/syntax.css",
@@ -458,13 +483,7 @@ class CliTest(IsolatedGitTestCase):
         from lib import core
 
         with tempfile.TemporaryDirectory() as tmp:
-            repo = Path(tmp)
-            for args in (("init", "-b", "main"), ("config", "user.name", "Test"), ("config", "user.email", "t@e.com")):
-                subprocess.run(["git", *args], cwd=repo, check=True, capture_output=True)
-            (repo / "README.md").write_text("init\n", encoding="utf-8")
-            subprocess.run(["git", "add", "."], cwd=repo, check=True, capture_output=True)
-            subprocess.run(["git", "commit", "-m", "chore: 初始化"], cwd=repo, check=True, capture_output=True)
-            before = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=repo, text=True).strip()
+            repo, before = clone_initial_git_repo(Path(tmp))
 
             (repo / "docs").mkdir()
             (repo / "docs" / "note.md").write_text("hi\n", encoding="utf-8")
@@ -503,9 +522,7 @@ class CliTest(IsolatedGitTestCase):
         from lib import core
 
         with tempfile.TemporaryDirectory() as tmp:
-            repo = Path(tmp)
-            for args in (("init", "-b", "main"), ("config", "user.name", "Test"), ("config", "user.email", "t@e.com")):
-                subprocess.run(["git", *args], cwd=repo, check=True, capture_output=True)
+            repo = clone_empty_git_repo(Path(tmp))
             (repo / "crates" / "demo" / "src").mkdir(parents=True)
             (repo / "crates" / "demo" / "src" / "lib.rs").write_text("pub fn a() {}\n", encoding="utf-8")
             subprocess.run(["git", "add", "."], cwd=repo, check=True, capture_output=True)

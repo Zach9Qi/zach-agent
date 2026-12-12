@@ -14,8 +14,6 @@ updated: 2026-12-12
 当前进行中的计划：
 - [M1 日常主力使用的极简多模型桌面助手](active/M1-desktop-assistant.md)
 - [全仓测试体系治理、性能缺陷修复与高风险补盲](active/test-governance-and-perf.md)
-- [审批机制全面重构（Mode × Guardrails × Trust × Hook）](active/approval-redesign.md)
-- [运行时子 crate 拆分、前端领域状态机下沉与 `ts-rs` 契约代码生成](active/architecture-layering-and-codegen.md)
 
 已完成的计划：
 - [M1.5 全仓架构边界重组与去债重构](completed/M1.5-architecture-refactor.md)
@@ -24,3 +22,5 @@ updated: 2026-12-12
 - [全仓代码结构与 Harness 体系完整治理](completed/arch-and-harness-remediation.md)
 - [独立上下文管理与检查点压缩（M2 前置）](completed/context-management.md)
 - [左中右三栏工作台、可扩展右侧面板与真 PTY 内置终端](completed/three-column-workbench-and-pty-terminal.md)
+- [审批机制全面重构（Mode × Guardrails × Trust × Hook）](completed/approval-redesign.md)
+- [运行时子 crate 拆分、前端领域状态机下沉与 `ts-rs` 契约代码生成](completed/architecture-layering-and-codegen.md)

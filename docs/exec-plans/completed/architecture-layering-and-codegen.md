@@ -1,5 +1,5 @@
 ---
-status: active
+status: done
 updated: 2026-12-12
 ---
 
@@ -27,4 +27,6 @@ updated: 2026-12-12
 - 2026-12-12（两轮文档审查修正）：将 `MAX_MODEL_ID_CHARS`/`normalize_model_id`/`DEFAULT_API_PATH_PREFIX` 下沉 `agent-core`、保留 `non_blank_model`/`project_*_usage` 于 `runtime-dto` 并公开、将 `OpenAiChatSystemRole` 留在 `runtime-config` 内部、`to_*_config` 适配器构造器收口至 `agent-runtime/src/runtime/provider_builders.rs`，使 `runtime-config` 彻底零 `provider-*`/`tokio`/`reqwest` 依赖且零污染 G-09；补齐 `T-114` 的输入 `#[ts(optional = nullable)]`、宽枚举窄化、代理全变体 `serde_json::to_value` 等价断言、`support.rs` 对 `optional = true` 解析及纳入 `verify.needs` 且执行未过滤 `cargo test -p runtime-dto --features ts-export` 的独立 `ipc-contract` CI job。
 
 ## 进展
-- 2026-12-12：完成 Rust crate 依赖拓扑、前端 `src/app/hooks/` 耦合图与 `ts-rs` 边界调研，落盘并经独立审查修正 [ADR-0029](../../architecture/adr/0029-runtime-crate-split-frontend-state-and-ts-codegen.md)、[T-112](../../specs/T-112-runtime-dto-and-config-crate-split.md)～[T-114](../../specs/T-114-ts-rs-ipc-contract-codegen.md) 规格草案与本执行计划，待 `T-108`～`T-110` 合并后启动 Wave 1。
+- 2026-12-12：完成 Rust crate 依赖拓扑、前端 `src/app/hooks/` 耦合图与 `ts-rs` 边界调研，落盘并经独立审查修正 [ADR-0029](../../architecture/adr/0029-runtime-crate-split-frontend-state-and-ts-codegen.md)、[T-112](../../specs/T-112-runtime-dto-and-config-crate-split.md)～[T-114](../../specs/T-114-ts-rs-ipc-contract-codegen.md) 规格草案与本执行计划（PR #210）。
+- 2026-12-12：Wave 1 并行合入 [T-113](../../specs/T-113-frontend-feature-state-layering.md)（PR #214，前端领域状态机下沉至 `features/<domain>/state/` 并升级分层守卫）与 [T-112](../../specs/T-112-runtime-dto-and-config-crate-split.md)（PR #215，拆解 `runtime-dto`、`runtime-config` 与 `TerminalOrchestrator`）。
+- 2026-12-12：Wave 2 [T-114](../../specs/T-114-ts-rs-ipc-contract-codegen.md) 合入 `main`（PR #216），完成 `ts-rs` 跨端 TS 契约自动生成、独立 `ipc-contract` 门禁与手写正则解析器退役，本计划全部完成并归档。

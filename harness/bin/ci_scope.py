@@ -28,8 +28,14 @@ DOCS_ONLY_FILES = frozenset({
 DOCS_ONLY_GLOBS = ("LICENSE*",)
 
 FRONTEND_PREFIXES = ("src/", "public/")
-# 仅影响前端单测/构建，不驱动 Playwright 浏览器运行态（含 scripts/ 下 Node/Bun TS/JS 工具与 JSON 覆写清单）。
-FRONTEND_UNIT_ONLY_FILES = frozenset({"vitest.config.ts", "src/test/setup.ts"})
+# 仅影响前端单测/构建，不驱动 Playwright 浏览器运行态（含 scripts/ 下 Node/Bun TS/JS 工具、JSON 覆写清单及 design-tokens.test.ts 直读的设计规范文档）。
+FRONTEND_UNIT_ONLY_FILES = frozenset({
+    "vitest.config.ts",
+    "src/test/setup.ts",
+    "docs/design/tokens.md",
+    "docs/design/anti-patterns.md",
+    "docs/design/README.md",
+})
 FRONTEND_UNIT_ONLY_GLOBS = (
     "vitest.config.*",
     "scripts/*.ts",
@@ -69,8 +75,8 @@ RUST_FILES = frozenset({
     "rust-toolchain.toml",
 })
 
-# 同时影响壳层构建、前端与 E2E 的配置及跨端共享黄金契约夹具。
-BOTH_FE_RS_FILES = frozenset({"src-tauri/tauri.conf.json"})
+# 同时影响壳层构建、前端与 E2E 的配置、设计基线样式（src-tauri/tests/config_contract.rs 读取 --surface-sidebar）及跨端共享黄金契约夹具。
+BOTH_FE_RS_FILES = frozenset({"src-tauri/tauri.conf.json", "src/styles.css"})
 BOTH_FE_RS_PREFIXES = ("src/test/fixtures/",)
 # 后端 IPC DTO、共享内核序列化类型与服务商预设/目录定义变更须同时触发前端单测
 # （覆盖 ipc-golden-contract 与 scripts/sync-model-catalog 跨端契约校验），无需重跑 Playwright E2E。
@@ -82,9 +88,9 @@ BOTH_RS_FE_UNIT_FILES = frozenset({
     "crates/runtime-config/src/provider_presets.rs",
     "crates/runtime-config/src/model_catalog.rs",
 })
-# 本地 ESLint 插件、.pi/extensions/ TS 扩展与 node tsconfig 同时受前端单测与 harness 约束（不触发 E2E）。
+# 本地 ESLint 插件、.pi/extensions/ TS 扩展、架构棘轮基线与 node tsconfig 同时受前端单测与 harness 约束（不触发 E2E）。
 BOTH_FE_HARNESS_PREFIXES = ("harness/eslint/", ".pi/extensions/")
-BOTH_FE_HARNESS_FILES = frozenset({"tsconfig.node.json"})
+BOTH_FE_HARNESS_FILES = frozenset({"tsconfig.node.json", "harness/arch-baseline.json"})
 # vite.config.ts、package.json、bun.lock 与三域共享条件测试 AST 守卫同时影响前端、E2E 与 harness 测试。
 BOTH_FE_E2E_HARNESS_FILES = frozenset({
     "vite.config.ts",
@@ -248,6 +254,9 @@ def classify_paths(paths: list[str]) -> dict[str, bool]:
 def _is_valid_commit(ref: str | None) -> bool:
     if not ref or ref == _ZERO_SHA or ref == core.EMPTY_TREE:
         return False
+    known, sha = core._resolve_ref_fast(ref)
+    if known:
+        return sha is not None
     return core.git("cat-file", "-e", f"{ref}^{{commit}}").returncode == 0
 
 
@@ -268,7 +277,7 @@ def resolve_scope(event: str, base: str | None = None, paths: list[str] | None =
     if event == "push":
         if paths is not None:
             return classify_paths(paths)
-        if not _is_valid_commit(base):
+        if not base:
             return dict(FULL_SCOPE)
         return classify_paths(changed_paths(base))
     return dict(FULL_SCOPE)

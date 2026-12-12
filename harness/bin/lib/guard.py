@@ -8,7 +8,7 @@ from __future__ import annotations
 import re
 from fnmatch import fnmatchcase
 
-from . import core
+from . import core, shell_lex
 
 _BRACE_INNER = re.compile(r"\{([^{}]+)\}")
 _MAX_BRACE_EXPAND = 128
@@ -21,13 +21,12 @@ _OPT = rf"-{{1,2}}[A-Za-z][\w-]*(?:=[^\s;&|]*|{_SEP}[^\s;&|-][^\s;&|]*)?"
 _MERGE = re.compile(rf"\bgh(?:\.exe)?{_SEP}(?:{_OPT}{_SEP})*?pr{_SEP}(?:{_OPT}{_SEP})*?merge\b", re.I)
 _STMT_REST = re.compile(r"(?:[\\`]\r?\n|[^\n;&|])*")
 _PIN = re.compile(rf"--match-head-commit(?:=|{_SEP})['\"]?[0-9a-fA-F]{{40}}\b")
+_PIN_PREFIX = re.compile(rf"--match-head-commit(?:=|{_SEP})$")
 MERGE_LOCK_MESSAGE = ("[merge-lock] 代理自行合并须锁定已通过 CI 与审查的提交：gh pr merge <号> --squash --delete-branch "
                       "--match-head-commit <40 位完整字面 SHA>（取 reviewer approve 时的 HEAD，不用 $(...) 现取），"
                       "写在一行里；禁止 --admin 绕过分支保护。")
 
-# 成对引号中性化为 ""（支持 bash \"、PowerShell `" / "" 与单引号 ''，分支首字符互不相交防回溯），
-# 用于 git 语句级绕过钩子判定，避免提交信息或脚本文案里的 "commit -n" / "core.hooksPath foo" 误拦。
-_QUOTED = re.compile(r'"(?:\\[^\n]|`[^\n]|""|[^"\\`\n])*"|\'(?:\'\'|[^\'\n])*\'')
+_LINE_CONT = re.compile(r"[\\`]\r?\n")
 _GIT_NO_VERIFY = re.compile(
     r"\b(?i:git(?:\.exe)?)\b[^\n;&|]*(?:"
     r"--unset(?:-all)?\s+(?i:core\.hooksPath)\b"
@@ -37,18 +36,114 @@ _GIT_NO_VERIFY = re.compile(
 )
 NO_VERIFY_MESSAGE = "[no-verify] 禁止绕过 git 钩子。门禁失败就修复问题本身。"
 
+_GIT_CONFIG_GET_FLAGS = frozenset({"--get", "--get-all", "--get-regexp", "--get-urlmatch"})
+_GIT_CONFIG_VAL_FLAGS = frozenset({"-f", "--file", "--blob", "--type"})
+_GIT_GLOBAL_VAL_FLAGS = frozenset({"-C", "-c", "--git-dir", "--work-tree", "--namespace", "--config-env"})
+
+
+def _git_quoted_hooks_path_violation(stmts: list[list[shell_lex.Token]]) -> bool:
+    """拦截引号包裹键名的 `git -c "core.hooksPath=..."` 与 `git config "core.hooksPath" <val>` / `--unset`。"""
+    for stmt in stmts:
+        idx = shell_lex.skip_command_prefixes(stmt)
+        if idx >= len(stmt) or shell_lex.cmd_basename(shell_lex.unquote_token(stmt[idx], "posix")) != "git":
+            continue
+        j = idx + 1
+        subcmd: str | None = None
+        while j < len(stmt):
+            arg = shell_lex.unquote_token(stmt[j], "posix")
+            if arg == "-c" and j + 1 < len(stmt):
+                val = shell_lex.unquote_token(stmt[j + 1], "posix").lower()
+                if val.startswith("core.hookspath="):
+                    return True
+                j += 2
+                continue
+            if arg.lower().startswith("-ccore.hookspath="):
+                return True
+            if arg in _GIT_GLOBAL_VAL_FLAGS:
+                j += 2
+                continue
+            if arg.startswith("-"):
+                j += 1
+                continue
+            subcmd = arg.lower()
+            j += 1
+            break
+        if subcmd != "config":
+            continue
+        unset = False
+        read_only = False
+        positionals: list[str] = []
+        while j < len(stmt):
+            arg = shell_lex.unquote_token(stmt[j], "posix")
+            low = arg.lower()
+            if low in ("--unset", "--unset-all"):
+                unset = True
+                j += 1
+            elif low in _GIT_CONFIG_GET_FLAGS:
+                read_only = True
+                j += 1
+            elif low in _GIT_CONFIG_VAL_FLAGS:
+                j += 2
+            elif arg == "--":
+                positionals.extend(shell_lex.unquote_token(t, "posix") for t in stmt[j + 1:])
+                break
+            elif arg.startswith("-"):
+                j += 1
+            else:
+                positionals.append(arg)
+                j += 1
+        if not positionals or positionals[0].lower() != "core.hookspath":
+            continue
+        if unset or (not read_only and len(positionals) >= 2):
+            return True
+    return False
+
+
+def _no_verify_single(command: str) -> bool:
+    for bs_escape in (True, False):
+        stmts, quote_spans, has_unclosed = shell_lex.lex_statements(command, bs_escape_in_dq=bs_escape)
+        neutralized = _LINE_CONT.sub(" ", shell_lex.replace_spans(command, quote_spans))
+        if _GIT_NO_VERIFY.search(neutralized) or _git_quoted_hooks_path_violation(stmts):
+            return True
+        if not has_unclosed:
+            break
+    return False
+
 
 def no_verify_violation(command: str) -> bool:
-    neutralized = _QUOTED.sub('""', command)
-    return bool(_GIT_NO_VERIFY.search(neutralized))
+    return any(_no_verify_single(cmd) for cmd, _ in shell_lex.expand_commands_with_spans(command))
+
+
+def _has_unquoted_pin(rest: str) -> bool:
+    """要求 `--match-head-commit` 位于引号外（允许其后的 40 位 SHA 单独加引号），防止 `--body` 引号伪造。"""
+    _, qspans, _ = shell_lex.lex_statements(rest, bs_escape_in_dq=True)
+    to_mask = [(s, e) for s, e in qspans if not _PIN_PREFIX.search(rest[:s])]
+    return bool(_PIN.search(shell_lex.replace_spans(rest, to_mask)))
+
+
+def _merge_lock_single(command: str, subshell_spans: list[tuple[int, int]]) -> bool:
+    masked = shell_lex.replace_spans(command, subshell_spans)
+    _, qspans, _ = shell_lex.lex_statements(masked, bs_escape_in_dq=True)
+    cleaned = shell_lex.strip_unquoted_comments(masked, qspans)
+    _, clean_qspans, _ = shell_lex.lex_statements(cleaned, bs_escape_in_dq=True)
+
+    for m in _MERGE.finditer(cleaned):
+        enclosing = next(((s, e) for s, e in clean_qspans if s <= m.start() < e), None)
+        if enclosing is not None:
+            # 非子 shell 引号内出现 gh pr merge（如 python -c "..."）：截断到该引号闭合处，防外层伪造 pin
+            inner_tail = cleaned[m.end():enclosing[1] - 1]
+            rest = _STMT_REST.match(inner_tail).group()
+            if "--admin" in rest or not _PIN.search(rest):
+                return True
+        else:
+            rest = _STMT_REST.match(cleaned, m.end()).group()
+            if "--admin" in rest or not _has_unquoted_pin(rest):
+                return True
+    return False
 
 
 def merge_lock_violation(command: str) -> bool:
-    for m in _MERGE.finditer(command):
-        rest = _STMT_REST.match(command, m.end()).group()
-        if "--admin" in rest or not _PIN.search(rest):
-            return True
-    return False
+    return any(_merge_lock_single(cmd, spans) for cmd, spans in shell_lex.expand_commands_with_spans(command))
 
 
 def _expand_braces(pattern: str) -> list[str] | None:
@@ -125,11 +220,15 @@ def evaluate(*, command: str | None = None, read_path: str | None = None,
         return "deny", f"{read_glob} 搜索模式可匹配密钥类文件，禁止读取。"
 
     if command:
-        for rule in policy["command_rules"]:
-            if re.search(rule["pattern"], command):
-                return "deny", f"[{rule['id']}] {rule['message']}"
-        if no_verify_violation(command):
-            return "deny", NO_VERIFY_MESSAGE
-        if merge_lock_violation(command):
-            return "deny", MERGE_LOCK_MESSAGE
+        expanded = shell_lex.expand_commands_with_spans(command)
+        for cmd, _ in expanded:
+            for rule in policy["command_rules"]:
+                if re.search(rule["pattern"], cmd):
+                    return "deny", f"[{rule['id']}] {rule['message']}"
+        for cmd, _ in expanded:
+            if _no_verify_single(cmd):
+                return "deny", NO_VERIFY_MESSAGE
+        for cmd, spans in expanded:
+            if _merge_lock_single(cmd, spans):
+                return "deny", MERGE_LOCK_MESSAGE
     return "allow", ""

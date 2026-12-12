@@ -6,7 +6,7 @@ task: T-108
 
 # T-108 审批重构后端核心、IPC 黄金契约与前端最小绿灯收敛
 
-> 架构契约见 [ADR-0028](../architecture/adr/0028-approval-mode-guardrails-and-trust-redesign.md) 与 [执行计划](../exec-plans/active/approval-redesign.md)。
+> 架构契约见 [ADR-0028](../architecture/adr/0028-approval-mode-guardrails-and-trust-redesign.md) 与 [执行计划](../exec-plans/completed/approval-redesign.md)。
 
 ## 目标
 落地 `ToolCapability` SPI、三档会话 `ApprovalMode`（SQLite v9）、6 步线性 `approval-policy` 管线与实时 `TrustLookup`、`command-guard` 瘦身（保留完整 7 类高危基线与危险参数复检）、极简 `policy.json`（含读写分权 `workspaceTrust`）、未绑定工作区解耦、单源 `ApprovalPrompt` / `RememberOption` / 异步 `resolve_approval`、新增第 35/36 项 IPC 命令（`set_session_approval_mode` 与 `revoke_workspace_trust`）及前端共享契约与旧消费点最小绿灯收敛。

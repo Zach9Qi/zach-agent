@@ -47,8 +47,7 @@ def _active_branch_name() -> str:
     head_ref = (os.environ.get("GITHUB_HEAD_REF") or "").strip()
     if head_ref:
         return head_ref
-    r = core.git("branch", "--show-current")
-    return r.stdout.strip() if r.returncode == 0 else ""
+    return core.current_branch()
 
 
 def _spec_registry(root: Path) -> tuple[set[str], dict[str, tuple[str, str]]]:
@@ -162,7 +161,7 @@ def check_docs(policy: dict) -> tuple[list[str], list[str]]:
 
     cutoff = datetime.now() - timedelta(days=policy["stale_days"])
     for p in md_files:
-        if not p.startswith("docs/"):
+        if not p.startswith("docs/") or not (root / p).is_file():
             continue
         name = p.rsplit("/", 1)[-1]
         if name != "README.md" and p not in linked:

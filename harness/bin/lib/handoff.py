@@ -34,8 +34,7 @@ def branch_slug(branch: str) -> str:
 
 
 def current_branch() -> str:
-    r = core.git("branch", "--show-current")
-    return (r.stdout.strip() if r.returncode == 0 else "") or "HEAD"
+    return core.current_branch() or "HEAD"
 
 
 def handoff_path(policy: dict | None = None, branch: str | None = None) -> Path:
@@ -112,12 +111,31 @@ def build_brief(policy: dict | None = None) -> str:
     dirty = dirty_files()
     out = [f"[会话启动简报] 分支：{branch}{f'（PR {pr}）' if pr else ''} | 未提交的已跟踪改动：{len(dirty)} 个"]
 
-    base, head = core.base_ref(), core.head()
-    on_branch = branch not in _MAIN and head is not None and base not in (head, core.EMPTY_TREE)
-    log = core.git("log", "-3", "--format=- %h %cs %s", *([f"{base}..HEAD"] if on_branch else []))
-    if log.returncode == 0 and log.stdout.strip():
+    head = core.head()
+    on_branch = False
+    base = core.EMPTY_TREE
+    if branch not in _MAIN and head is not None:
+        base = core.base_ref()
+        on_branch = base not in (head, core.EMPTY_TREE)
+
+    log_lines: list[str] = []
+    log_head_ts: float | None = None
+    if head is not None:
+        log = core.git("log", "-3", "--format=%ct\x1f- %h %cs %s", *([f"{base}..HEAD"] if on_branch else []))
+        if log.returncode == 0 and log.stdout.strip():
+            for raw_line in log.stdout.splitlines():
+                ts_str, sep, entry = raw_line.partition("\x1f")
+                if not sep:
+                    continue
+                if log_head_ts is None:
+                    try:
+                        log_head_ts = float(ts_str.strip())
+                    except ValueError:
+                        pass
+                log_lines.append(entry)
+    if log_lines:
         out.append("\n## 本分支相对 main 的最近提交" if on_branch else "\n## 最近提交")
-        out.append(log.stdout.strip())
+        out.append("\n".join(log_lines))
 
     tasks = spec_tasks()
     m = _TASK_ID.search(branch)
@@ -130,7 +148,12 @@ def build_brief(policy: dict | None = None) -> str:
         out += [f"- {t['id']} [{t['status']}] {t['title']}（{t['spec']}）" for t in pending]
 
     if hf.is_file():
-        head_ts = None if dirty else _head_commit_ts()
+        if dirty or head is None:
+            head_ts = None
+        elif log_head_ts is not None:
+            head_ts = log_head_ts
+        else:
+            head_ts = _head_commit_ts()
         try:
             stale = not dirty and head_ts is not None and hf.stat().st_mtime < head_ts
             text = None if stale else hf.read_text(encoding="utf-8", errors="replace").strip()
@@ -154,11 +177,12 @@ def stop_check(policy: dict | None = None) -> tuple[bool, str]:
     dirty = dirty_files()
     if not dirty:
         return True, ""
-    hf = handoff_path(policy)
+    branch = current_branch()
+    hf = handoff_path(policy, branch)
     if hf.is_file() and all(_change_mtime(p) <= hf.stat().st_mtime for p in dirty):
         return True, ""
     cfg = _cfg(policy)
-    commit_hint = "先拉任务分支再提交" if current_branch() in _MAIN else "提交到当前分支（WIP 提交可以）"
+    commit_hint = "先拉任务分支再提交" if branch in _MAIN else "提交到当前分支（WIP 提交可以）"
     return False, (
         f"[hx-handoff] 工作区有 {len(dirty)} 个未提交的已跟踪文件改动。结束前二选一：{commit_hint}；"
         f"或写交接 {cfg['dir']}/{hf.name}（≤ {cfg['max_lines']} 行，只写未提交改动的意图、卡点和下一步）。"

@@ -104,13 +104,13 @@ def scan_css_gradients(rel_path: str, css_src: str) -> list[str]:
     return errors
 
 
-def check_css_gradients(policy: dict) -> list[str]:
+def check_css_gradients(policy: dict, *, all_files: list[str] | None = None) -> list[str]:
     """扫描政策指定的全部前端 CSS 文件（默认 src/**/*.css）执行 G-09 / H-040 渐变门禁。"""
     cfg = policy.get("arch") or {}
     css_globs = cfg.get("css_globs") or ["src/*.css", "src/styles/*.css"]
     exclude = cfg.get("exclude") or []
     errors: list[str] = []
-    for p in core.all_files():
+    for p in (core.all_files() if all_files is None else all_files):
         if not core.match_any(p, css_globs) or core.match_any(p, exclude):
             continue
         f = core.ROOT / p

@@ -104,6 +104,34 @@ class MergeGuardTest(unittest.TestCase):
             with self.subTest(allow=c):
                 self.check("allow", c)
 
+    def test_merge_guard_blocks_subshell_comment_and_quoted_pin_spoofing(self):
+        s = self.SHA
+        for c in [
+            'bash -c "gh pr merge 12 --squash"',
+            "sh -c 'gh pr merge 12 --squash'",
+            'pwsh -c "gh pr merge 12 --squash"',
+            'powershell -NoProfile -Command "gh pr merge 12 --squash"',
+            'cmd /c "gh pr merge 12 --squash"',
+            f'bash -c "gh pr merge 12 --squash" -- --match-head-commit {s}',
+            f'pwsh -Command "gh pr merge 12 --squash --admin --match-head-commit {s}"',
+            'bash -c \'sh -c "gh pr merge 12 --squash"\'',
+            f"gh pr merge 12 --squash # --match-head-commit {s}",
+            f'gh pr merge 12 --squash --body "--match-head-commit {s}"',
+            f'sh -c \'gh pr merge 12 --squash --body "--match-head-commit {s}"\'',
+            f'python -c "os.system(\'gh pr merge 12 --squash\')" -- --match-head-commit {s}',
+        ]:
+            with self.subTest(deny=c):
+                self.check("deny", c)
+        for c in [
+            f'bash -c "gh pr merge 12 --squash --match-head-commit {s}"',
+            f"sh -c 'gh pr merge 12 --squash --delete-branch --match-head-commit {s}'",
+            f'pwsh -Command "gh pr merge 12 --squash --match-head-commit \'{s}\'"',
+            f'gh pr merge 12 --squash --body "Fixes #12" --match-head-commit {s}',
+            f'gh pr merge 12 --squash --match-head-commit "{s}"',
+        ]:
+            with self.subTest(allow=c):
+                self.check("allow", c)
+
     def test_merge_rule_reason_tells_the_right_command(self):
         _, reason = guard.evaluate(command="gh pr merge 12 --squash", policy=POLICY)
         self.assertIn("--match-head-commit", reason)

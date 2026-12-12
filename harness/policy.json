@@ -5,10 +5,10 @@
 
   "command_rules": [
     {"id": "no-verify", "pattern": "--no-verify|\\bHUSKY=0\\b", "message": "禁止绕过 git 钩子。门禁失败就修复问题本身。"},
-    {"id": "force-push", "pattern": "git\\s+push\\b[^\\n;&|]*(\\s--force(-with-lease)?\\b|\\s-f\\b|\\s\\+\\S)", "message": "禁止强推。"},
-    {"id": "push-main", "pattern": "git\\s+push\\b[^\\n;&|]*[\\s:/](main|master)\\b", "message": "禁止直接推送 main，所有改动走 PR。"},
-    {"id": "reset-hard", "pattern": "git\\s+reset\\s+--hard\\b", "message": "禁止 git reset --hard。逐个文件处理，或用 git stash 暂存。"},
-    {"id": "rm-root", "pattern": "\\brm\\s+-[a-zA-Z]*r[a-zA-Z]*\\s+(/|~|\\$HOME|\\.{1,2}/?|\\*)(\\s|$)|Remove-Item\\b[^\\n]*-Recurse[^\\n]*\\s(\\\\|/|~|\\.{1,2}|\\*)(\\s|$)", "message": "禁止递归删除根目录、家目录或整个当前目录。"},
+    {"id": "force-push", "pattern": "(?i:git(?:\\.exe)?)\\s+(?:-[Cc]\\s+(?:\"[^\"]*\"|'[^']*'|\\S+)\\s+)*push\\b[^\\n;&|]*(\\s--force(-with-lease)?\\b|\\s-f\\b|\\s\\+\\S)", "message": "禁止强推。"},
+    {"id": "push-main", "pattern": "(?i:git(?:\\.exe)?)\\s+(?:-[Cc]\\s+(?:\"[^\"]*\"|'[^']*'|\\S+)\\s+)*push\\b[^\\n;&|]*[\\s:/](main|master)\\b", "message": "禁止直接推送 main，所有改动走 PR。"},
+    {"id": "reset-hard", "pattern": "(?i:git(?:\\.exe)?)\\s+(?:-[Cc]\\s+(?:\"[^\"]*\"|'[^']*'|\\S+)\\s+)*reset\\s+--hard\\b", "message": "禁止 git reset --hard。逐个文件处理，或用 git stash 暂存。"},
+    {"id": "rm-root", "pattern": "\\brm\\s+-[a-zA-Z]*r[a-zA-Z]*\\s+(/|~|\\$HOME|\\.{1,2}/?|\\*)([\\s;&|]|$)|Remove-Item\\b[^\\n]*-Recurse[^\\n]*\\s(\\\\|/|~|\\.{1,2}|\\*)([\\s;&|]|$)", "message": "禁止递归删除根目录、家目录或整个当前目录。"},
     {"id": "secrets-shell", "pattern": "(cat|type|Get-Content|gc|less|more|head|tail|bat)\\s+[^\\n|;]*(\\.env(?!\\.example)(\\.\\w+)?(['\"\\s]|$)|(^|[\\s'\"/\\\\])secrets[/\\\\])", "message": "禁止读取密钥文件。"}
   ],
 
@@ -49,9 +49,9 @@
   },
 
   "tests": {
-    "globs": ["*.test.ts", "*.test.tsx", "*.spec.ts", "*.spec.tsx", "tests/*", "e2e/*", "src-tauri/tests/*", "crates/*/tests/*", "crates/*/src/tests/*", "*/tests.rs", "harness/tests/*"],
+    "globs": ["*.test.ts", "*.test.tsx", "*.spec.ts", "*.spec.tsx", "tests/*", "e2e/*", "src-tauri/tests/*", "src-tauri/src/tests/*", "src-tauri/src/*/tests/*", "crates/*/tests/*", "crates/*/src/tests/*", "crates/*/src/*/tests/*", "*/tests.rs", "harness/tests/*"],
     "banned_globs": ["*.ts", "*.tsx", "*.js", "*.jsx", "*.rs", "*.py"],
-    "banned_pattern": "\\b(it|test|describe)\\.(skip|only|todo|fixme)\\(|\\bx(it|describe|test)\\(|#\\[ignore\\]|@unittest\\.skip|pytest\\.mark\\.skip",
+    "banned_pattern": "(?<![\\w.$])(?:(?:test\\s*\\.\\s*)?describe|it|test)(?:\\s*\\.\\s*(?:concurrent|sequential))*\\s*\\.\\s*(?:skip|only|todo|fixme)(?:\\s*\\.\\s*(?:each|for|concurrent|sequential))*\\s*\\(|(?<![\\w.$])x(?:it|describe|test)\\s*\\(|#\\[\\s*(?:ignore(?:\\s*=[^\\]]*)?|cfg_attr\\s*\\([^\\]]*,\\s*ignore(?:\\s*=[^)\\]]*)?\\s*\\))\\s*\\]|@\\s*unittest\\s*\\.\\s*skip|pytest\\s*\\.\\s*mark\\s*\\.\\s*skip",
     "assert_pattern": "\\bexpect\\(|\\bassert|\\.should\\b|assert_eq!|assert_ne!|assert!|\\.toBe|\\.toEqual|\\.toThrow",
     "waivers": "harness/test-waivers.json"
   },

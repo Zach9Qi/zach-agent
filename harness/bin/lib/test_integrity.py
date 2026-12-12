@@ -16,9 +16,230 @@ _JS_TEST_CALL_RE = re.compile(r"""(?:^|[^\w.$])(?:it|test)\s*\(\s*(['"`])((?:\\.
 _JS_EACH_HEAD_RE = re.compile(r"(?:^|[^\w.$])(?:it|test)\.each\b")
 _JS_TITLE_AFTER_EACH_RE = re.compile(r"""\s*\(\s*(['"`])((?:\\.|(?!\1)[^\\\r\n])*)\1""")
 _IDENT_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
-_RS_SRC_TESTS_RE = re.compile(r"^(.+/src/tests)(?:\.rs|/.*\.rs)$")
-_RS_TEST_MOD_RE = re.compile(r"^(.+/tests/([^/]+))(?:\.rs|/.*\.rs)$")
+_RS_SRC_TESTS_RE = re.compile(r"^(.+/src(?:/.*?)?/tests)(?:\.rs|/.*\.rs)$")
+_RS_TEST_MOD_RE = re.compile(r"^((?:.+/)?tests/([^/]+))(?:\.rs|/.*\.rs)$")
 _JS_TEST_FILE_RE = re.compile(r"^(.+)/([^/]+)\.(test|spec)\.([jt]sx?)$")
+
+_JS_BANNED_RE = re.compile(
+    r"(?<![\w.$])(?:(?:test\s*\.\s*)?describe|it|test)(?:\s*\.\s*(?:concurrent|sequential))*"
+    r"\s*\.\s*(?:skip|only|todo|fixme)(?:\s*\.\s*(?:each|for|concurrent|sequential))*\s*\("
+    r"|(?<![\w.$])x(?:it|describe|test)\s*\("
+)
+_RS_BANNED_RE = re.compile(
+    r"#\[\s*(?:ignore(?:\s*=[^\]]*)?|cfg_attr\s*\([^\]]*,\s*ignore(?:\s*=[^)\]]*)?\s*\))\s*\]"
+)
+_PY_BANNED_RE = re.compile(r"@\s*unittest\s*\.\s*skip|pytest\s*\.\s*mark\s*\.\s*skip")
+_DEFAULT_BANNED_PATTERN = (
+    r"(?<![\w.$])(?:(?:test\s*\.\s*)?describe|it|test)(?:\s*\.\s*(?:concurrent|sequential))*"
+    r"\s*\.\s*(?:skip|only|todo|fixme)(?:\s*\.\s*(?:each|for|concurrent|sequential))*\s*\("
+    r"|(?<![\w.$])x(?:it|describe|test)\s*\("
+    r"|#\[\s*(?:ignore(?:\s*=[^\]]*)?|cfg_attr\s*\([^\]]*,\s*ignore(?:\s*=[^)\]]*)?\s*\))\s*\]"
+    r"|@\s*unittest\s*\.\s*skip|pytest\s*\.\s*mark\s*\.\s*skip"
+)
+
+
+def _strip_js_code(src: str) -> str:
+    """剥离 JS/TS 注释与字符串字面量（保留换行、引号边界及模板 `${...}` 表达式代码），容忍不完整 diff 片段。"""
+    n = len(src)
+    out: list[str] = []
+    i = 0
+    # template_brace_stack 记录进入每个模板字面量 `${...}` 时的嵌套 `{` 深度
+    tpl_braces: list[int] = []
+
+    def scan_template(pos: int) -> int:
+        out.append("`")
+        pos += 1
+        while pos < n:
+            c = src[pos]
+            if c == "\\" and pos + 1 < n:
+                out.append(" ")
+                out.append("\n" if src[pos + 1] == "\n" else " ")
+                pos += 2
+            elif c == "`":
+                out.append("`")
+                return pos + 1
+            elif c == "$" and pos + 1 < n and src[pos + 1] == "{":
+                out.append("${")
+                tpl_braces.append(0)
+                return pos + 2
+            else:
+                out.append("\n" if c == "\n" else " ")
+                pos += 1
+        return pos
+
+    while i < n:
+        ch = src[i]
+        if i + 1 < n and ch == "/" and src[i + 1] == "/":
+            while i < n and src[i] != "\n":
+                out.append(" ")
+                i += 1
+            continue
+        if i + 1 < n and ch == "/" and src[i + 1] == "*":
+            out.append("  ")
+            i += 2
+            while i < n:
+                if i + 1 < n and src[i] == "*" and src[i + 1] == "/":
+                    out.append("  ")
+                    i += 2
+                    break
+                out.append("\n" if src[i] == "\n" else " ")
+                i += 1
+            continue
+        if ch in ("'", '"'):
+            quote = ch
+            out.append(quote)
+            i += 1
+            while i < n:
+                c = src[i]
+                if c == "\\" and i + 1 < n:
+                    out.append(" ")
+                    out.append("\n" if src[i + 1] == "\n" else " ")
+                    i += 2
+                elif c == quote:
+                    out.append(quote)
+                    i += 1
+                    break
+                elif c == "\n":
+                    # 单行引号遇未转义换行即止，防止正则字面量中的裸引号吞掉后续行
+                    out.append("\n")
+                    i += 1
+                    break
+                else:
+                    out.append(" ")
+                    i += 1
+            continue
+        if ch == "`":
+            i = scan_template(i)
+            continue
+        if tpl_braces:
+            if ch == "{":
+                tpl_braces[-1] += 1
+                out.append(ch)
+                i += 1
+                continue
+            if ch == "}":
+                if tpl_braces[-1] == 0:
+                    tpl_braces.pop()
+                    out.append("}")
+                    i = scan_template(i)
+                    continue
+                tpl_braces[-1] -= 1
+                out.append(ch)
+                i += 1
+                continue
+        out.append(ch)
+        i += 1
+    return "".join(out)
+
+
+def _strip_py_code(src: str) -> str:
+    """剥离 Python 注释与字符串字面量（保留换行与外层引号，容忍不完整 diff 片段）。"""
+    n = len(src)
+    out: list[str] = []
+    i = 0
+    while i < n:
+        ch = src[i]
+        if ch == "#":
+            while i < n and src[i] != "\n":
+                out.append(" ")
+                i += 1
+            continue
+        if ch in ("'", '"'):
+            if i + 2 < n and src[i + 1] == ch and src[i + 2] == ch:
+                delim = ch * 3
+                out.append(delim)
+                i += 3
+                while i < n:
+                    if src[i] == "\\" and i + 1 < n:
+                        out.append(" ")
+                        out.append("\n" if src[i + 1] == "\n" else " ")
+                        i += 2
+                    elif src.startswith(delim, i):
+                        out.append(delim)
+                        i += 3
+                        break
+                    else:
+                        out.append("\n" if src[i] == "\n" else " ")
+                        i += 1
+                continue
+            quote = ch
+            out.append(quote)
+            i += 1
+            while i < n:
+                c = src[i]
+                if c == "\\" and i + 1 < n:
+                    out.append(" ")
+                    out.append("\n" if src[i + 1] == "\n" else " ")
+                    i += 2
+                elif c == quote:
+                    out.append(quote)
+                    i += 1
+                    break
+                elif c == "\n":
+                    out.append("\n")
+                    i += 1
+                    break
+                else:
+                    out.append(" ")
+                    i += 1
+            continue
+        out.append(ch)
+        i += 1
+    return "".join(out)
+
+
+def _strip_code_for_path(path: str, text: str) -> str:
+    norm = text.replace("\r\n", "\n").replace("\r", "\n")
+    if path.endswith(".rs"):
+        return arch_mod._strip_rust_code(norm)
+    if path.endswith((".ts", ".tsx", ".js", ".jsx")):
+        return _strip_js_code(norm)
+    if path.endswith(".py"):
+        return _strip_py_code(norm)
+    return norm
+
+
+def _find_banned_skip(path: str, ch: dict, cfg: dict) -> str | None:
+    """在新增内容（必要时结合磁盘文件上下文）中跨行检测跳过/独占测试，剥离注释与字符串防误报。"""
+    added = ch.get("added") or []
+    non_empty = [line for line in added if line.strip()]
+    if not non_empty:
+        return None
+
+    source = "\n".join(added)
+    if ch.get("status") != "D":
+        disk_path = core.ROOT / path
+        if disk_path.is_file():
+            try:
+                disk_text = disk_path.read_text(encoding="utf-8")
+            except (OSError, UnicodeDecodeError):
+                disk_text = None
+            if disk_text is not None:
+                disk_lines = set(disk_text.splitlines())
+                if all(line in disk_lines for line in non_empty):
+                    source = disk_text
+
+    norm_src = source.replace("\r\n", "\n").replace("\r", "\n")
+    stripped = _strip_code_for_path(path, norm_src)
+
+    patterns: list[re.Pattern[str]] = []
+    if path.endswith((".ts", ".tsx", ".js", ".jsx")):
+        patterns.append(_JS_BANNED_RE)
+    elif path.endswith(".rs"):
+        patterns.append(_RS_BANNED_RE)
+    elif path.endswith(".py"):
+        patterns.append(_PY_BANNED_RE)
+    raw_pat = cfg.get("banned_pattern") or ""
+    if not patterns or raw_pat != _DEFAULT_BANNED_PATTERN:
+        if raw_pat:
+            patterns.append(re.compile(raw_pat))
+
+    for rx in patterns:
+        m = rx.search(stripped)
+        if m:
+            snippet = " ".join(norm_src[m.start():m.end()].split())
+            return snippet[:80]
+    return None
 
 
 def _load_waivers(policy: dict) -> tuple[dict[str, str], list[str]]:
@@ -158,12 +379,10 @@ def test_issues(path: str, ch: dict, policy: dict, *, waivers: dict[str, str] | 
         waivers, _ = _load_waivers(policy)
     errors: list[str] = []
     warns: list[str] = []
-    banned = re.compile(cfg["banned_pattern"])
     if core.match_any(path, cfg["banned_globs"]):
-        for line in ch["added"]:
-            if banned.search(line):
-                errors.append(f"{path}: 新增了跳过/独占测试 “{line.strip()[:80]}”。不允许关掉测试，修实现。")
-                break
+        hit = _find_banned_skip(path, ch, cfg)
+        if hit:
+            errors.append(f"{path}: 新增了跳过/独占测试 “{hit}”。不允许关掉测试，修实现。")
     if core.match_any(path, cfg["globs"]):
         if ch["status"] == "D":
             if path not in waivers:

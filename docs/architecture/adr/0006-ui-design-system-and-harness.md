@@ -1,6 +1,6 @@
 ---
 status: accepted
-updated: 2026-12-09
+updated: 2026-12-12
 ---
 
 # ADR-0006 苹果风设计系统与防 AI 味 UI Harness
@@ -18,7 +18,7 @@ M0 工程基建已收尾，M1 即将进入前端双栏窗口壳、对话流、�
    - 90%+ 温润冷石板三阶中性基底（外壳底座亮 `#EEF1F5` / 暗 `#101216` → 贴边画布亮 `#FAFBFD` / 暗 `#161920` → 抬升工作面亮 `#FFFFFF` / 暗 `#232834`）；主强调色与唯一主动作按钮统一升级为克制**青瓷松石**（亮 `#0F766E` / 暗 `#2DD4BF`，主动作实底暗 `#22B8A6` 配深前景），覆盖唯一主动作、运行态呼吸点、用户消息微染面、激活上下文锚点、焦点环、开关与链接；精准信号色仅用于 Diff/连通成功（翡翠绿）、高风险审批（琥珀）与危险/报错（宝石红）。
    - 默认窗口 `1280 × 800`（最小 `880 × 560`），对话工作列放宽至 `840px`、设置列放宽至 `760px`（模型广场双列卡片），就绪新会话空态采用居中聚焦启动台；右侧画布上、右、下始终贴齐窗口边缘，仅以 `shadow-sheet` 在左缘与侧栏分隔，顶栏固定于滚动区之外；macOS 启用原生 `titleBarStyle: "Overlay"` 红黄绿交通灯，Windows 在右栏右上自绘极简控件，微磨砂（`.surface-glass`，`blur(12px)`）仅限应用内“内容滚过”浮层。
    - 主题切换：`:root` 为亮色；`@media (prefers-color-scheme: dark)` 内的 `:root:not([data-theme="light"])` 与 `:root[data-theme="dark"]` 为暗色。
-   - 图标：常规交互图标统一用 `lucide-react` 线性图标。品牌彩色只用于厂商与终端 shell 标识：内置 AI 服务商与受控终端 shell 使用官方 logo，由 `unplugin-icons` 在构建期从本地 Iconify JSON 集（`@proj-airi/lobe-icons`、`@iconify-json/{devicon,vscode-icons,logos}`）内联（运行时不联网），只能在 `src/lib/ui/provider-icon.tsx` 与 `src/lib/ui/terminal-shell-icon.tsx` 引入，单色标识以 `currentColor` 自动适配亮/暗主题（[T-066](../../specs/T-066-iconify-provider-icons.md)，规范见 [patterns.md](../../design/patterns.md) 第 8 节）。
+   - 图标：常规交互图标统一用 `lucide-react` 线性图标。品牌彩色只用于厂商与终端 shell 标识：内置 AI 服务商与受控终端 shell 使用官方 logo，由 `unplugin-icons` 在构建期从本地 Iconify JSON 集（`@proj-airi/lobe-icons`、`@iconify-json/{devicon,vscode-icons,logos}`）内联（运行时不联网），只能在 `src/shared/provider-icon.tsx` 与 `src/shared/terminal-shell-icon.tsx` 引入，单色标识以 `currentColor` 自动适配亮/暗主题（[T-066](../../specs/T-066-iconify-provider-icons.md)，规范见 [patterns.md](../../design/patterns.md) 第 8 节）。
    - 对比度按 [tokens.md](../../design/tokens.md) 2.1 节的配对矩阵逐项满足 WCAG AA；低于 AA 的 `fg-tertiary`、`border-strong`、`hairline` 在 2.2 节登记为有意取舍并附使用约束。
 2. **三层防 AI 味 UI Harness**（遵循 [ADR-0004](0004-harness-slimming.md) 原生低误报门禁原则）：
    - **第一层（编译期清空）**：在 `src/styles.css` 的 Tailwind v4 `@theme` 中把 `--color-*`、`--shadow-*`、`--inset-shadow-*`、`--drop-shadow-*`、`--text-shadow-*`、`--radius-*`、`--text-*`、`--blur-*`、`--ease-*`、`--animate-*` 声明为 `initial`，只填入语义值。默认调色盘、阴影、圆角、字号、模糊与动画类因此不生成 CSS。
@@ -49,4 +49,4 @@ M0 工程基建已收尾，M1 即将进入前端双栏窗口壳、对话流、�
 - [T-004](../../specs/T-004-ui-design-system.md)：`src/styles.css` 清空上述命名空间并落地全部语义 Token；`src/test/design-tokens.test.ts` 校验亮/暗键集合一致、两份暗色值一致，以及 tokens.md 2.1 节配对矩阵全部达标。
 - [T-005](../../specs/T-005-ui-design-guard.md)：`design-guard` 规则拦截 anti-patterns.md 第 1 节全部模式，由 `src/test/design-guard.test.ts` 用真实 `eslint.config.js` 的 `lintText` 正反样例锁定（含别名、深路径、`design-waiver` 有/无原因用例）；子代理与 spec 模板接入设计规范，`hx sync-agents --check` 守住双端同步。T-005 验收后本 ADR 改为 `accepted`。
 - [T-006](../../specs/T-006-design-specimen.md)：样板页作为门禁零误报的回归基准，生产构建产物中不得出现样板页标记。
-- [T-066](../../specs/T-066-iconify-provider-icons.md)：`design-guard` 拦截 `~icons/*` 中的俗套图标，并禁止在 `src/lib/ui/provider-icon.tsx` 与 `src/lib/ui/terminal-shell-icon.tsx` 之外引入 `~icons/*`，正反样例在 `src/test/design-guard.test.ts`。
+- [T-066](../../specs/T-066-iconify-provider-icons.md)：`design-guard` 拦截 `~icons/*` 中的俗套图标，并禁止在 `src/shared/provider-icon.tsx` 与 `src/shared/terminal-shell-icon.tsx` 之外引入 `~icons/*`，正反样例在 `src/test/design-guard.test.ts`。
