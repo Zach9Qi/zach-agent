@@ -18,6 +18,8 @@ use agent_runtime::{
     TerminalCreateInput, TerminalRegistryEventDto, TerminalRegistrySink, TerminalResizeInput,
     TerminalStreamEventDto, TerminalStreamSink, TerminalWriteInput,
 };
+#[cfg(windows)]
+use agent_runtime::{SetTerminalShellInput, TerminalShellPreferenceDto};
 use serde_json::json;
 use terminal_pty::MAX_INPUT_WRITE_BYTES;
 use tokio::sync::Notify;
@@ -27,7 +29,7 @@ use crate::common::http_mock::{
 };
 use crate::common::{MemoryDriver, TempDir, TestCredentialStore, no_proxy_client};
 
-fn build_runtime(tag: &str) -> (TempDir, ChatRuntime) {
+async fn build_runtime(tag: &str) -> (TempDir, ChatRuntime) {
     let tmp = TempDir::created("term-orch", tag, Some("config"));
     let creds = Arc::new(TestCredentialStore::with_driver(
         "zach-agent-term-orch-test",
@@ -35,6 +37,15 @@ fn build_runtime(tag: &str) -> (TempDir, ChatRuntime) {
     ));
     let runtime = ChatRuntime::with_components(tmp.config_dir(), creds, no_proxy_client())
         .expect("构造测试 ChatRuntime 失败");
+    #[cfg(windows)]
+    {
+        runtime
+            .set_terminal_shell(SetTerminalShellInput {
+                shell: Some(TerminalShellPreferenceDto::WindowsPowerShell),
+            })
+            .await
+            .expect("配置 Windows 测试 shell 失败");
+    }
     (tmp, runtime)
 }
 
@@ -117,7 +128,7 @@ impl TerminalRegistrySink for RecordingRegistrySink {
 
 #[tokio::test]
 async fn terminal_create_validates_cwd_and_dimensions_and_creates_global_user_terminals() {
-    let (tmp, runtime) = build_runtime("create-validate");
+    let (tmp, runtime) = build_runtime("create-validate").await;
     let ws = tmp.workspace("ws-a");
     let file_path = ws.join("not-a-dir.txt");
     fs::write(&file_path, "hello").expect("写文件失败");
@@ -198,7 +209,7 @@ async fn terminal_create_validates_cwd_and_dimensions_and_creates_global_user_te
 
 #[tokio::test]
 async fn terminal_attach_enforces_strict_seq_order_and_write_resize_close_boundaries() {
-    let (tmp, runtime) = build_runtime("attach-io");
+    let (tmp, runtime) = build_runtime("attach-io").await;
     let ws = tmp.workspace("ws-io");
 
     let reg_sink = Arc::new(RecordingRegistrySink::default());
@@ -332,7 +343,7 @@ async fn terminal_attach_enforces_strict_seq_order_and_write_resize_close_bounda
 
 #[tokio::test]
 async fn global_user_terminals_survive_session_delete_workspace_change_and_rewind() {
-    let (tmp, runtime) = build_runtime("global-survive");
+    let (tmp, runtime) = build_runtime("global-survive").await;
     let ws_a = tmp.workspace("ws-a");
     let ws_b = tmp.workspace("ws-b");
     seed_session(&runtime, "sess-1", Some(&ws_a)).await;

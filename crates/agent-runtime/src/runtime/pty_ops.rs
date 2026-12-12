@@ -245,6 +245,10 @@ fn map_pty_error(err: PtyError) -> IpcError {
     }
 }
 
+fn needs_awaiting_input_poll(running_awaiting: &HashMap<String, bool>) -> bool {
+    running_awaiting.values().any(|&awaiting| !awaiting)
+}
+
 async fn run_registry_watcher(
     pty: Arc<PtyManager>,
     mut rx: broadcast::Receiver<TerminalRegistryEvent>,
@@ -266,15 +270,17 @@ async fn run_registry_watcher(
     poll_tick.set_missed_tick_behavior(MissedTickBehavior::Delay);
 
     loop {
-        let poll_enabled = !running_awaiting.is_empty();
+        // 仅当存在尚未进入 awaiting_input 的 Running 会话时开启定时检测；
+        // 已进入 awaiting_input 的会话在收到新输出时由 TerminalSession 事件驱动直接推送 Updated。
+        let poll_enabled = needs_awaiting_input_poll(&running_awaiting);
         tokio::select! {
             biased;
             () = cancel.cancelled() => break,
             recv = rx.recv() => match recv {
                 Ok(event) => {
-                    let was_empty = running_awaiting.is_empty();
+                    let was_polling = needs_awaiting_input_poll(&running_awaiting);
                     apply_registry_event_state(&mut known_ids, &mut running_awaiting, &event);
-                    if was_empty && !running_awaiting.is_empty() {
+                    if !was_polling && needs_awaiting_input_poll(&running_awaiting) {
                         poll_tick.reset();
                     }
                     if sink.send(TerminalRegistryEventDto::from(event)).is_err() {
@@ -282,8 +288,12 @@ async fn run_registry_watcher(
                     }
                 }
                 Err(broadcast::error::RecvError::Lagged(_)) => {
+                    let was_polling = needs_awaiting_input_poll(&running_awaiting);
                     if !resync_watcher_state(&pty, &mut known_ids, &mut running_awaiting, sink.as_ref()) {
                         break;
+                    }
+                    if !was_polling && needs_awaiting_input_poll(&running_awaiting) {
+                        poll_tick.reset();
                     }
                 }
                 Err(broadcast::error::RecvError::Closed) => break,
@@ -380,15 +390,16 @@ fn poll_awaiting_input_transitions(
     running_awaiting: &mut HashMap<String, bool>,
     sink: &dyn TerminalRegistrySink,
 ) -> bool {
-    let tracked: Vec<(String, bool)> = running_awaiting
+    let tracked: Vec<String> = running_awaiting
         .iter()
-        .map(|(id, awaiting)| (id.clone(), *awaiting))
+        .filter(|&(_, &awaiting)| !awaiting)
+        .map(|(id, _)| id.clone())
         .collect();
-    for (terminal_id, prev_awaiting) in tracked {
+    for terminal_id in tracked {
         match pty.get_session_meta(&terminal_id) {
             Ok(meta) if matches!(meta.command_state, CommandState::Running { .. }) => {
-                if meta.awaiting_input != prev_awaiting {
-                    running_awaiting.insert(terminal_id, meta.awaiting_input);
+                if meta.awaiting_input {
+                    running_awaiting.insert(terminal_id, true);
                     if sink
                         .send(TerminalRegistryEventDto::Updated {
                             session: TerminalSessionDto::from(meta),
@@ -418,7 +429,7 @@ mod tests {
 
     use crate::dto::TerminalRegistryEventDto;
 
-    use super::{apply_registry_event_state, compute_resync_events};
+    use super::{apply_registry_event_state, compute_resync_events, needs_awaiting_input_poll};
 
     fn sample_meta(id: &str, state: CommandState, awaiting_input: bool) -> TerminalSessionMeta {
         TerminalSessionMeta {
@@ -439,19 +450,22 @@ mod tests {
         let mut known = HashSet::new();
         let mut running = HashMap::new();
 
+        let running_state = || CommandState::Running {
+            command_id: "cmd_1".into(),
+            started_at_ms: 100,
+        };
         let created = TerminalRegistryEvent::Created {
-            session: sample_meta(
-                "term_1",
-                CommandState::Running {
-                    command_id: "cmd_1".into(),
-                    started_at_ms: 100,
-                },
-                false,
-            ),
+            session: sample_meta("term_1", running_state(), false),
         };
         apply_registry_event_state(&mut known, &mut running, &created);
-        assert!(known.contains("term_1"));
-        assert_eq!(running.get("term_1"), Some(&false));
+        assert!(known.contains("term_1") && running.get("term_1") == Some(&false));
+        assert!(needs_awaiting_input_poll(&running));
+
+        let awaiting_ev = TerminalRegistryEvent::Updated {
+            session: sample_meta("term_1", running_state(), true),
+        };
+        apply_registry_event_state(&mut known, &mut running, &awaiting_ev);
+        assert!(!needs_awaiting_input_poll(&running));
 
         let updated_idle = TerminalRegistryEvent::Updated {
             session: sample_meta("term_1", CommandState::Idle, false),
@@ -495,17 +509,12 @@ mod tests {
 
         use super::{TerminalRegistrySink, run_registry_watcher};
 
+        #[derive(Default)]
         struct RecordingSink {
             events: Mutex<Vec<TerminalRegistryEventDto>>,
             notify: Notify,
         }
         impl RecordingSink {
-            fn new() -> Self {
-                Self {
-                    events: Mutex::new(Vec::new()),
-                    notify: Notify::new(),
-                }
-            }
             async fn wait_for<F>(&self, timeout: Duration, pred: F)
             where
                 F: Fn(&[TerminalRegistryEventDto]) -> bool,
@@ -545,9 +554,13 @@ mod tests {
         ));
         std::fs::create_dir_all(&tmp_dir).expect("创建临时测试目录失败");
 
-        let shell = resolve_host_shell(ShellPreference::Auto)
-            .resolved
-            .expect("宿主必须有可用 shell");
+        let shell = resolve_host_shell(if cfg!(windows) {
+            ShellPreference::WindowsPowerShell
+        } else {
+            ShellPreference::Auto
+        })
+        .resolved
+        .expect("宿主必须有可用 shell");
         let pty = Arc::new(PtyManager::new());
         let make_opts = || CreateSessionOptions {
             shell: shell.clone(),
@@ -557,8 +570,16 @@ mod tests {
             sanitizer: SanitizerConfig::default(),
             base_env: None,
         };
-        let keep_meta = pty.create_session(make_opts()).expect("创建保留终端失败");
-        let new_meta = pty.create_session(make_opts()).expect("创建新增终端失败");
+        let (keep_meta, new_meta) = std::thread::scope(|scope| {
+            let opts1 = make_opts();
+            let opts2 = make_opts();
+            let h1 = scope.spawn(|| pty.create_session(opts1).expect("创建保留终端失败"));
+            let h2 = scope.spawn(|| pty.create_session(opts2).expect("创建新增终端失败"));
+            (
+                h1.join().expect("创建线程 1"),
+                h2.join().expect("创建线程 2"),
+            )
+        });
 
         // 容量 2 的广播通道预先写入 4 条事件，确保 watcher 首次 recv 必然命中 RecvError::Lagged。
         let (lag_tx, lag_rx) = broadcast::channel::<TerminalRegistryEvent>(2);
@@ -568,7 +589,7 @@ mod tests {
             });
         }
 
-        let sink = Arc::new(RecordingSink::new());
+        let sink = Arc::new(RecordingSink::default());
         let cancel = CancelSource::new();
         let initial_metas = vec![
             keep_meta.clone(),
