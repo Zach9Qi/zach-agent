@@ -36,6 +36,7 @@ pub(super) struct StepTrace {
     context_through_seq: Option<u64>,
     pub(super) context_hard_truncated: bool,
     context_compaction_id: Option<String>,
+    context_fingerprint: Option<String>,
     pub(super) overflow_attempted: bool,
 }
 
@@ -57,6 +58,7 @@ impl StepTrace {
             context_through_seq: None,
             context_hard_truncated: false,
             context_compaction_id: None,
+            context_fingerprint: None,
             overflow_attempted: false,
         }
     }
@@ -68,6 +70,10 @@ impl StepTrace {
 
     pub(super) fn set_context_through_seq(&mut self, seq: Option<u64>) {
         self.context_through_seq = seq;
+    }
+
+    pub(super) fn observe_context_fingerprint(&mut self, fingerprint: String) {
+        self.context_fingerprint = Some(fingerprint);
     }
 
     pub(super) fn reset_for_retry(&mut self, default_model: &str) {
@@ -82,6 +88,7 @@ impl StepTrace {
         self.context_through_seq = None;
         self.context_hard_truncated = false;
         self.context_compaction_id = None;
+        self.context_fingerprint = None;
     }
 
     pub(super) fn observe_request_model(&mut self, model: &str) {
@@ -207,6 +214,8 @@ impl StepTrace {
             step_index: self.step_index,
             status,
             error,
+            request_model: (!self.request_model.trim().is_empty())
+                .then(|| self.request_model.clone()),
             model: self.model.clone(),
             duration_ms,
             first_token_ms: self.first_token_ms,
@@ -217,6 +226,7 @@ impl StepTrace {
             context_through_seq: self.context_through_seq,
             context_hard_truncated: self.context_hard_truncated,
             context_compaction_id: self.context_compaction_id.clone(),
+            context_fingerprint: self.context_fingerprint.clone(),
             cost_micro_usd: self.cost_micro_usd,
             created_at_ms: now_unix_ms(),
         }

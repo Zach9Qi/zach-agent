@@ -48,9 +48,10 @@ fn make_golden_telemetry() -> ContextTelemetry {
         tools_tokens: 3_200,
         messages_tokens: 59_000,
         window_tokens: 200_000,
+        window_tokens_known: true,
         input_budget_tokens: 168_000,
         auto_compact_threshold_tokens: 142_800,
-        usage_source: ContextUsageSource::ExactPlusDelta,
+        usage_source: ContextUsageSource::Exact,
         compaction_recommended: false,
         applied_micro_prune: true,
         applied_hard_truncate: false,
@@ -72,6 +73,10 @@ fn compaction_enums_and_inputs_align_with_golden_fixture() {
     assert_eq!(
         serde_json::to_value(CompactionTriggerKindDto::OverflowRecovery).unwrap(),
         "overflow_recovery"
+    );
+    assert_eq!(
+        serde_json::to_value(ContextUsageSourceDto::Exact).unwrap(),
+        "exact"
     );
     assert_eq!(
         serde_json::to_value(ContextUsageSourceDto::ExactPlusDelta).unwrap(),

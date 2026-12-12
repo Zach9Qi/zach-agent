@@ -285,6 +285,7 @@ pub(super) async fn load_initial_last_usage(
     storage: &dyn Storage,
     session_id: &str,
     active_model: &str,
+    expected_context_fingerprint: &str,
 ) -> Result<Option<LastStepUsage>, IpcError> {
     let traces = storage
         .load_traces(session_id)
@@ -297,6 +298,7 @@ pub(super) async fn load_initial_last_usage(
     Ok(resolve_initial_last_usage(
         &traces,
         active_model,
+        expected_context_fingerprint,
         compactions.last(),
     ))
 }
@@ -308,7 +310,7 @@ pub(super) fn build_turn_request(
     initial_last_usage: Option<LastStepUsage>,
     content: String,
 ) -> TurnRequest {
-    let (max_context_tokens, anthropic_max_output) = resolve_window_and_anthropic_output(
+    let resolved_window = resolve_window_and_anthropic_output(
         &snapshot.active.active_profile,
         &snapshot.active.active_connection,
         &snapshot.active.active_model,
@@ -322,13 +324,15 @@ pub(super) fn build_turn_request(
             content: vec![ContentBlock::Text { text: content }],
         }],
     );
-    turn_request.max_context_tokens = Some(max_context_tokens);
+    turn_request.max_context_tokens = Some(resolved_window.max_context_tokens);
+    turn_request.window_tokens_known = Some(resolved_window.window_tokens_known);
     turn_request.reasoning = snapshot
         .reasoning_effort
         .map(|effort| ReasoningConfig { effort });
     turn_request.max_steps = snapshot.max_steps;
-    turn_request.max_tokens =
-        anthropic_max_output.map(|value| u32::try_from(value).unwrap_or(u32::MAX));
+    turn_request.max_tokens = resolved_window
+        .anthropic_max_output
+        .map(|value| u32::try_from(value).unwrap_or(u32::MAX));
     turn_request.auto_compact_enabled = Some(snapshot.auto_compact_enabled);
     turn_request.auto_compact_threshold_percent = Some(snapshot.auto_compact_threshold_percent);
     turn_request.initial_last_usage = initial_last_usage;

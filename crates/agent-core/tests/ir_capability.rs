@@ -787,7 +787,8 @@ fn ir_roundtrip_covers_trace_entries_strict_schema_and_approval_decisions() {
         step_index: 0,
         status: TraceStepStatus::Failed,
         error: Some("工具宿主错误".into()),
-        model: Some("claude-sonnet-4-5".into()),
+        request_model: Some("claude-sonnet-4-5".into()),
+        model: Some("claude-sonnet-4-5-20250929".into()),
         duration_ms: 350,
         first_token_ms: Some(120),
         model_duration_ms: Some(280),
@@ -804,6 +805,7 @@ fn ir_roundtrip_covers_trace_entries_strict_schema_and_approval_decisions() {
         context_through_seq: Some(5),
         context_hard_truncated: false,
         context_compaction_id: Some("cmp_1".into()),
+        context_fingerprint: Some("0123456789abcdef0123456789abcdef".into()),
         cost_micro_usd: Some(420),
         created_at_ms: 1_700_000_000_500,
     };
@@ -1683,6 +1685,7 @@ fn spi_provider_context_hook_tool_and_approval_traits_are_dyn_compatible() {
         latest_compaction: None,
         last_usage: None,
         max_context_tokens: Some(8192),
+        window_tokens_known: Some(true),
         max_output_tokens: Some(4096),
         auto_compact_enabled: None,
         auto_compact_threshold_percent: None,
@@ -1850,6 +1853,7 @@ fn spi_storage_dyn_contract_covers_crud_rename_and_workspace_updates() {
         step_index: 0,
         status: TraceStepStatus::Completed,
         error: None,
+        request_model: None,
         model: None,
         duration_ms: 10,
         first_token_ms: None,
@@ -1860,6 +1864,7 @@ fn spi_storage_dyn_contract_covers_crud_rename_and_workspace_updates() {
         context_through_seq: None,
         context_hard_truncated: false,
         context_compaction_id: None,
+        context_fingerprint: None,
         cost_micro_usd: None,
         created_at_ms: 4,
     };
@@ -1972,6 +1977,7 @@ fn spi_storage_dyn_contract_covers_turn_outcomes_cascade_delete_and_noop() {
         step_index: 0,
         status: TraceStepStatus::Completed,
         error: None,
+        request_model: None,
         model: None,
         duration_ms: 10,
         first_token_ms: None,
@@ -1982,6 +1988,7 @@ fn spi_storage_dyn_contract_covers_turn_outcomes_cascade_delete_and_noop() {
         context_through_seq: None,
         context_hard_truncated: false,
         context_compaction_id: None,
+        context_fingerprint: None,
         cost_micro_usd: None,
         created_at_ms: 4,
     };
@@ -2061,6 +2068,7 @@ fn spi_storage_default_cost_aggregation_covers_none_zero_and_compactions() {
         step_index: 0,
         status: TraceStepStatus::Completed,
         error: None,
+        request_model: None,
         model: None,
         duration_ms: 1,
         first_token_ms: None,
@@ -2071,6 +2079,7 @@ fn spi_storage_default_cost_aggregation_covers_none_zero_and_compactions() {
         context_through_seq: None,
         context_hard_truncated: false,
         context_compaction_id: None,
+        context_fingerprint: None,
         cost_micro_usd: cost,
         created_at_ms: 2,
     };
@@ -2388,14 +2397,18 @@ fn compaction_ir_roundtrip_and_validation() {
         tools_tokens: 6_000,
         messages_tokens: 110_000,
         window_tokens: 200_000,
+        window_tokens_known: true,
         input_budget_tokens: 194_880,
         auto_compact_threshold_tokens: 165_648,
-        usage_source: ContextUsageSource::ExactPlusDelta,
+        usage_source: ContextUsageSource::Exact,
         compaction_recommended: false,
         applied_micro_prune: true,
         applied_hard_truncate: false,
     };
     assert_json_roundtrip(&telemetry);
+    assert_json_roundtrip(&ContextUsageSource::Exact);
+    assert_json_roundtrip(&ContextUsageSource::ExactPlusDelta);
+    assert_json_roundtrip(&ContextUsageSource::Estimated);
     let legacy_telemetry: ContextTelemetry = serde_json::from_str(
         r#"{
             "used_tokens": 120000,
@@ -2412,11 +2425,60 @@ fn compaction_ir_roundtrip_and_validation() {
     assert_eq!(legacy_telemetry.system_tokens, 0);
     assert_eq!(legacy_telemetry.tools_tokens, 0);
     assert_eq!(legacy_telemetry.messages_tokens, 0);
+    assert!(!legacy_telemetry.window_tokens_known);
     assert_json_roundtrip(&LastStepUsage {
         through_seq: 5,
         input_tokens: 100_000,
         output_tokens: 1_500,
+        reasoning_tokens: 900,
     });
+    // 验证上下文指纹确定性以及协议/系统指令/工具定义变更敏感性。
+    let tool_a = ToolDefinition {
+        name: "read_file".into(),
+        description: "read a file".into(),
+        input_schema: json!({"type": "object", "properties": {"path": {"type": "string"}}}),
+        strict: None,
+    };
+    let tool_b = ToolDefinition {
+        strict: Some(true),
+        ..tool_a.clone()
+    };
+    let fp1 = agent_core::compute_context_fingerprint(
+        ProtocolKind::AnthropicMessages,
+        None,
+        std::slice::from_ref(&tool_a),
+    );
+    let fp2 = agent_core::compute_context_fingerprint(
+        ProtocolKind::AnthropicMessages,
+        None,
+        std::slice::from_ref(&tool_a),
+    );
+    assert_eq!(fp1, fp2);
+    assert_eq!(fp1.len(), 32);
+    assert_ne!(
+        fp1,
+        agent_core::compute_context_fingerprint(
+            ProtocolKind::OpenAiResponses,
+            None,
+            std::slice::from_ref(&tool_a)
+        )
+    );
+    assert_ne!(
+        fp1,
+        agent_core::compute_context_fingerprint(
+            ProtocolKind::AnthropicMessages,
+            Some("sys"),
+            std::slice::from_ref(&tool_a)
+        )
+    );
+    assert_ne!(
+        fp1,
+        agent_core::compute_context_fingerprint(ProtocolKind::AnthropicMessages, None, &[tool_b])
+    );
+    assert_ne!(
+        fp1,
+        agent_core::compute_context_fingerprint(ProtocolKind::AnthropicMessages, None, &[])
+    );
     for ev in [
         AgentEvent::ContextStatusUpdated {
             session_id: "s1".into(),

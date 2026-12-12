@@ -6,8 +6,9 @@ use std::sync::Arc;
 
 use agent_core::{
     BoxFuture, CompactionRecord, ContextBudgetConfig, ContextInput, CoreError, CredentialStore,
-    LastStepUsage, ReasoningEffort, SecretString, SessionRecord, StoredMessage, ToolDefinition,
-    TraceEntry, TraceStepStatus, effective_output_tokens,
+    LastStepUsage, ProtocolKind, ReasoningEffort, SecretString, SessionRecord, StoredMessage,
+    ToolDefinition, TraceEntry, TraceStepStatus, compute_context_fingerprint,
+    effective_output_tokens,
 };
 
 use agent_core::ApprovalMode;
@@ -18,7 +19,7 @@ use crate::dto::{
     ContextStatusDto, IpcError, ProtocolKindDto, SessionDetailDto, TerminalShellPreferenceDto,
     to_ipc_error,
 };
-use crate::model_catalog::resolve_model_meta;
+use crate::model_catalog::{has_known_context_window, resolve_model_meta};
 use crate::policy_config::PersistentPolicyConfig;
 use crate::provider_config::{ProviderProfileConfig, ProviderStoreConfig};
 use crate::provider_presets::ResolvedConnection;
@@ -66,17 +67,26 @@ pub(super) fn resolve_active_profile_and_model_from_store(
     })
 }
 
+/// 解析后的模型上下文窗口、窗口是否明确对齐以及 Anthropic 输出上限。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) struct ResolvedContextWindow {
+    pub max_context_tokens: u64,
+    pub window_tokens_known: bool,
+    pub anthropic_max_output: Option<u64>,
+}
+
 /// 解析模型上下文窗口上限（优先取 `providers.json` 的 `model_overrides`，否则按模型名精确查表，未命中默认 200k），
-/// 并返回对应 Anthropic `max_tokens`（非 Anthropic 返回 `None`）。
+/// 标记窗口是否来自明确对齐值，并返回对应 Anthropic `max_tokens`（非 Anthropic 返回 `None`）。
 #[must_use]
 pub(super) fn resolve_window_and_anthropic_output(
     profile: &ProviderProfileConfig,
     connection: &ResolvedConnection,
     model: &str,
     reasoning_effort: Option<ReasoningEffort>,
-) -> (u64, Option<u64>) {
+) -> ResolvedContextWindow {
     let model_override = profile.model_overrides.get(model);
     let resolved = resolve_model_meta(model, model_override);
+    let window_tokens_known = has_known_context_window(model, model_override);
     let max_context_tokens = resolved.context_window;
     let max_output_tokens = if connection.protocol == ProtocolKindDto::AnthropicMessages {
         let desired = model_override
@@ -93,7 +103,11 @@ pub(super) fn resolve_window_and_anthropic_output(
     } else {
         None
     };
-    (max_context_tokens, max_output_tokens)
+    ResolvedContextWindow {
+        max_context_tokens,
+        window_tokens_known,
+        anthropic_max_output: max_output_tokens,
+    }
 }
 
 fn compare_trace_chronology(a: &TraceEntry, b: &TraceEntry) -> Ordering {
@@ -104,13 +118,15 @@ fn compare_trace_chronology(a: &TraceEntry, b: &TraceEntry) -> Ordering {
         .then_with(|| a.id.cmp(&b.id))
 }
 
-/// 按 ADR-0025 第 2 节严格筛选跨轮有效 `LastStepUsage`：
-/// 取最新一条 `Completed` Trace，且须同时满足：同模型、`!context_hard_truncated`、`input_tokens > 0`、
+/// 按 ADR-0025 第 2 节与 T-119 严格筛选跨轮有效 `LastStepUsage`：
+/// 取最新一条 `Completed` Trace，且须同时满足：同请求模型（优先 `request_model`，缺省回退 `model`）、
+/// 同上下文配置指纹（协议/系统指令/工具定义未变）、`!context_hard_truncated`、`input_tokens > 0`、
 /// `context_through_seq.is_some()` 且 `context_compaction_id == latest_compaction.map(|c| c.id)`。
 /// 任一条件不满足立即返回 `None`（绝不越过最新已完成步向更早历史退回）。
 pub(crate) fn resolve_initial_last_usage(
     traces: &[TraceEntry],
     effective_model: &str,
+    expected_context_fingerprint: &str,
     latest_compaction: Option<&CompactionRecord>,
 ) -> Option<LastStepUsage> {
     let latest_completed = traces
@@ -118,7 +134,12 @@ pub(crate) fn resolve_initial_last_usage(
         .filter(|trace| trace.status == TraceStepStatus::Completed)
         .max_by(|a, b| compare_trace_chronology(a, b))?;
     let expected_compaction_id = latest_compaction.map(|record| record.id.as_str());
-    let matches = latest_completed.model.as_deref() == Some(effective_model)
+    let recorded_model = latest_completed
+        .request_model
+        .as_deref()
+        .or(latest_completed.model.as_deref());
+    let matches = recorded_model == Some(effective_model)
+        && latest_completed.context_fingerprint.as_deref() == Some(expected_context_fingerprint)
         && !latest_completed.context_hard_truncated
         && latest_completed.usage.input_tokens > 0
         && latest_completed.context_compaction_id.as_deref() == expected_compaction_id;
@@ -130,6 +151,7 @@ pub(crate) fn resolve_initial_last_usage(
         through_seq,
         input_tokens: latest_completed.usage.input_tokens,
         output_tokens: latest_completed.usage.output_tokens,
+        reasoning_tokens: latest_completed.usage.reasoning_tokens.unwrap_or(0),
     })
 }
 
@@ -300,7 +322,7 @@ impl ChatRuntime {
         let settings = self.config.settings_snapshot();
         let policy = self.config.policy_snapshot();
         let reasoning_effort = settings.reasoning_effort.map(ReasoningEffort::from);
-        let (max_context_tokens, max_output_tokens) = resolve_window_and_anthropic_output(
+        let resolved_window = resolve_window_and_anthropic_output(
             &active.active_profile,
             &active.active_connection,
             &active.active_model,
@@ -313,23 +335,30 @@ impl ChatRuntime {
                 settings.terminal_shell,
             )
             .await;
+        let protocol: ProtocolKind = active.active_connection.protocol.into();
+        let expected_fingerprint = compute_context_fingerprint(protocol, None, &tools);
         let latest_compaction = compactions.last().cloned();
-        let last_usage =
-            resolve_initial_last_usage(traces, &active.active_model, latest_compaction.as_ref());
+        let last_usage = resolve_initial_last_usage(
+            traces,
+            &active.active_model,
+            &expected_fingerprint,
+            latest_compaction.as_ref(),
+        );
         let prepared = self
             .orchestrator
             .context()
             .prepare(ContextInput {
                 session_id: session.id.clone(),
-                protocol: active.active_connection.protocol.into(),
+                protocol,
                 model: active.active_model,
                 system: None,
                 history: messages.to_vec(),
                 tools,
                 latest_compaction,
                 last_usage,
-                max_context_tokens: Some(max_context_tokens),
-                max_output_tokens,
+                max_context_tokens: Some(resolved_window.max_context_tokens),
+                window_tokens_known: Some(resolved_window.window_tokens_known),
+                max_output_tokens: resolved_window.anthropic_max_output,
                 auto_compact_enabled: Some(settings.auto_compact_enabled),
                 auto_compact_threshold_percent: Some(settings.auto_compact_threshold_percent),
             })

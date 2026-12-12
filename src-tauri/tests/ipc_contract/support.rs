@@ -93,6 +93,7 @@ pub(super) fn trace_from(spec: &TraceSpec<'_>) -> TraceEntry {
         step_index: spec.step,
         status: spec.status,
         error: (spec.status == TraceStepStatus::Failed).then(|| "boom".to_owned()),
+        request_model: None,
         model: None,
         duration_ms: 1,
         first_token_ms: None,
@@ -118,6 +119,7 @@ pub(super) fn trace_from(spec: &TraceSpec<'_>) -> TraceEntry {
         context_through_seq: None,
         context_hard_truncated: false,
         context_compaction_id: None,
+        context_fingerprint: None,
         cost_micro_usd: None,
         created_at_ms: spec.created,
     }

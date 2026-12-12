@@ -60,6 +60,9 @@ pub struct TurnRequest {
     pub reasoning: Option<ReasoningConfig>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub max_context_tokens: Option<u64>,
+    /// `max_context_tokens` 是否来自模型目录或用户覆写的明确对齐窗口（非 200k 兜底值）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub window_tokens_known: Option<bool>,
     /// 单轮最大执行步数上限；`None` 表示不设上限（以 `u32::MAX` 为步序号物理边界，ADR-0014 决策 7）。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub max_steps: Option<NonZeroU32>,
@@ -95,6 +98,7 @@ impl TurnRequest {
             stop_sequences: Vec::new(),
             reasoning: None,
             max_context_tokens: None,
+            window_tokens_known: None,
             max_steps: None,
             run_id: None,
             auto_compact_enabled: None,

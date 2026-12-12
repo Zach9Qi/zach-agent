@@ -23,6 +23,7 @@ function makeContextStatus(override?: Partial<ContextStatusDto>): ContextStatusD
     toolsTokens: 8_000,
     messagesTokens: 32_000,
     windowTokens: 100_000,
+    windowTokensKnown: true,
     inputBudgetTokens: 90_000,
     autoCompactThresholdTokens: 76_500,
     usageSource: "exact_plus_delta",

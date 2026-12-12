@@ -102,7 +102,7 @@ impl ChatRuntime {
             )
             .await;
         let reasoning_effort = settings.reasoning_effort.map(ReasoningEffort::from);
-        let (max_context_tokens, max_output_tokens) = resolve_window_and_anthropic_output(
+        let resolved_window = resolve_window_and_anthropic_output(
             &active.active_profile,
             &active.active_connection,
             &active.active_model,
@@ -124,8 +124,8 @@ impl ChatRuntime {
             history: messages,
             tools,
             latest_compaction: compactions.last().cloned(),
-            max_context_tokens: Some(max_context_tokens),
-            max_output_tokens,
+            max_context_tokens: Some(resolved_window.max_context_tokens),
+            max_output_tokens: resolved_window.anthropic_max_output,
             trigger_kind: CompactionTriggerKind::Manual,
             focus_prompt,
             extra_instructions: None,

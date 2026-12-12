@@ -7499,6 +7499,7 @@ fn runtime_forwards_stored_message_seqs_and_compaction_request_fields_to_context
         through_seq: 0,
         input_tokens: 1_234,
         output_tokens: 56,
+        reasoning_tokens: 0,
     });
 
     let res = block_on_with_timeout(
@@ -7520,6 +7521,7 @@ fn runtime_forwards_stored_message_seqs_and_compaction_request_fields_to_context
             through_seq: 0,
             input_tokens: 1_234,
             output_tokens: 56,
+            reasoning_tokens: 0,
         })
     );
     assert_eq!(inputs[0].history.len(), 1);
