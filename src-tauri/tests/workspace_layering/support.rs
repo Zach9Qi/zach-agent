@@ -1,5 +1,6 @@
 use std::collections::{BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
+use std::sync::LazyLock;
 
 use toml::{Table, Value};
 
@@ -7,6 +8,8 @@ use crate::common::rust_lexer::{TokKind, matching_close, prod_tokens};
 
 pub(super) const FORBIDDEN_BASE_CRATE_DEPS: &[&str] = &[
     "agent-core",
+    "runtime-dto",
+    "runtime-config",
     "agent-runtime",
     "approval-policy",
     "storage-sqlite",
@@ -25,6 +28,8 @@ pub(super) const FORBIDDEN_BASE_CRATE_DEPS: &[&str] = &[
 ];
 
 pub(super) const FORBIDDEN_PROVIDER_COMMON_DEPS: &[&str] = &[
+    "runtime-dto",
+    "runtime-config",
     "agent-runtime",
     "provider-anthropic",
     "provider-openai-chat",
@@ -45,6 +50,112 @@ pub(super) const FORBIDDEN_PROVIDER_COMMON_DEPS: &[&str] = &[
     "keyring",
 ];
 
+/// 与 `crates/agent-core/tests/common/mod.rs` 对齐的全量桌面壳/异步运行时/HTTP/TLS/数据库/钥匙串禁用集合。
+pub(super) const FORBIDDEN_SYNC_NO_IO_DEPS: &[&str] = &[
+    "zach-agent",
+    "tauri",
+    "wry",
+    "tao",
+    "tokio",
+    "async-std",
+    "smol",
+    "async-io",
+    "mio",
+    "reqwest",
+    "hyper",
+    "ureq",
+    "surf",
+    "isahc",
+    "awc",
+    "h2",
+    "rustls",
+    "native-tls",
+    "storage-sqlite",
+    "rusqlite",
+    "libsqlite3-sys",
+    "sqlx",
+    "diesel",
+    "sea-orm",
+    "sled",
+    "rocksdb",
+    "keyring",
+];
+
+/// `crates/runtime-dto/Cargo.toml` 严格允许的默认生产依赖白名单（按归一化名升序排列）。
+pub(super) const ALLOWED_RUNTIME_DTO_PROD_DEPS: &[&str] =
+    &["agent-core", "security-redact", "serde", "serde-json"];
+
+/// `crates/runtime-config/Cargo.toml` 严格允许的生产依赖白名单（按归一化名升序排列）。
+pub(super) const ALLOWED_RUNTIME_CONFIG_PROD_DEPS: &[&str] = &[
+    "agent-core",
+    "command-guard",
+    "runtime-dto",
+    "serde",
+    "serde-json",
+    "url",
+    "workspace-sandbox",
+];
+
+const FORBIDDEN_RUNTIME_DTO_EXTRA_DEPS: &[&str] = &[
+    "runtime-config",
+    "agent-runtime",
+    "approval-policy",
+    "command-guard",
+    "workspace-sandbox",
+    "terminal-pty",
+    "provider-common",
+    "provider-anthropic",
+    "provider-openai-chat",
+    "provider-openai-responses",
+    "tool-fs",
+    "tool-terminal",
+    "context-manager",
+    "url",
+    "ts-rs",
+];
+
+const FORBIDDEN_RUNTIME_CONFIG_EXTRA_DEPS: &[&str] = &[
+    "agent-runtime",
+    "approval-policy",
+    "terminal-pty",
+    "provider-common",
+    "provider-anthropic",
+    "provider-openai-chat",
+    "provider-openai-responses",
+    "tool-fs",
+    "tool-terminal",
+    "context-manager",
+];
+
+pub(super) static FORBIDDEN_RUNTIME_DTO_DEPS: LazyLock<Vec<&'static str>> = LazyLock::new(|| {
+    FORBIDDEN_SYNC_NO_IO_DEPS
+        .iter()
+        .chain(FORBIDDEN_RUNTIME_DTO_EXTRA_DEPS.iter())
+        .copied()
+        .collect()
+});
+
+pub(super) static FORBIDDEN_RUNTIME_CONFIG_DEPS: LazyLock<Vec<&'static str>> =
+    LazyLock::new(|| {
+        FORBIDDEN_SYNC_NO_IO_DEPS
+            .iter()
+            .chain(FORBIDDEN_RUNTIME_CONFIG_EXTRA_DEPS.iter())
+            .copied()
+            .collect()
+    });
+
+/// 严格校验实际生产依赖集合与白名单完全一致，返回 `(多出的未授权依赖, 缺失的白名单依赖)`。
+pub(super) fn prod_dep_whitelist_diff(
+    actual: &[String],
+    allowed: &[&str],
+) -> (Vec<String>, Vec<String>) {
+    let allowed_set: BTreeSet<String> = allowed.iter().map(|s| normalize_crate_name(s)).collect();
+    let actual_set: BTreeSet<String> = actual.iter().map(|s| normalize_crate_name(s)).collect();
+    let unexpected = actual_set.difference(&allowed_set).cloned().collect();
+    let missing = allowed_set.difference(&actual_set).cloned().collect();
+    (unexpected, missing)
+}
+
 pub(super) const FORBIDDEN_AGENT_RUNTIME_DEPS: &[&str] = &[
     "zach-agent",
     "tauri",
@@ -59,6 +170,8 @@ pub(super) const FORBIDDEN_AGENT_RUNTIME_DEPS: &[&str] = &[
 pub(super) const FORBIDDEN_APPROVAL_POLICY_DEPS: &[&str] = &[
     "tool-fs",
     "tool-terminal",
+    "runtime-dto",
+    "runtime-config",
     "agent-runtime",
     "zach-agent",
     "tauri",
@@ -71,6 +184,8 @@ pub(super) const FORBIDDEN_APPROVAL_POLICY_DEPS: &[&str] = &[
 ];
 
 pub(super) const FORBIDDEN_CONTEXT_MANAGER_DEPS: &[&str] = &[
+    "runtime-dto",
+    "runtime-config",
     "agent-runtime",
     "approval-policy",
     "storage-sqlite",
@@ -106,6 +221,8 @@ pub(super) const FORBIDDEN_TERMINAL_PTY_DEPS: &[&str] = &[
     "rusqlite",
     "libsqlite3-sys",
     "keyring",
+    "runtime-dto",
+    "runtime-config",
     "agent-runtime",
     "reqwest",
     "hyper",
@@ -137,7 +254,6 @@ pub(super) const FORBIDDEN_SHARED_PROVIDER_FNS: &[&str] = &[
     "read_error_body_with_deadline",
     "cancellable_sleep",
     "cancellable_sleep_until",
-    "normalize_model_id",
     "map_http_error",
     "map_transport_error",
     "redact_message",
@@ -246,6 +362,39 @@ pub(super) fn load_workspace_prod_manifests(root: &Path) -> HashMap<String, Vec<
                 .expect("缺少 package.name"),
         );
         map.insert(name, parse_prod_deps(&text));
+    }
+    map
+}
+
+pub(super) fn load_cargo_lock_deps(root: &Path) -> HashMap<String, Vec<String>> {
+    let text = std::fs::read_to_string(root.join("Cargo.lock")).expect("读取 Cargo.lock 失败");
+    let table: Table = toml::from_str(&text).expect("解析 Cargo.lock 失败");
+    let packages = table
+        .get("package")
+        .and_then(Value::as_array)
+        .expect("Cargo.lock 缺少 [[package]]");
+    let mut map: HashMap<String, Vec<String>> = HashMap::new();
+    for pkg in packages {
+        let Some(name) = pkg.get("name").and_then(Value::as_str) else {
+            continue;
+        };
+        let norm_name = normalize_crate_name(name);
+        let deps = pkg
+            .get("dependencies")
+            .and_then(Value::as_array)
+            .map(|items| {
+                items
+                    .iter()
+                    .filter_map(Value::as_str)
+                    .map(|entry| normalize_crate_name(entry.split(' ').next().unwrap_or(entry)))
+                    .collect::<Vec<_>>()
+            })
+            .unwrap_or_default();
+        map.entry(norm_name).or_default().extend(deps);
+    }
+    for deps in map.values_mut() {
+        deps.sort();
+        deps.dedup();
     }
     map
 }

@@ -4,14 +4,22 @@
 //! - 全部官方预设端点、路径前缀、兼容开关与默认模型均只在本模块维护，经 `RuntimeStatusDto.providerPresets` 下发给前端；
 //! - 适配器构建、`send_message` 运行前快照与 `sync_provider_models` 一律只读本模块产出的 [`ResolvedConnection`]。
 
-use provider_anthropic::{AnthropicConfig, AuthMode};
-use provider_openai_chat::{DEFAULT_API_PATH_PREFIX, OpenAiChatConfig, SystemRole};
-use provider_openai_responses::OpenAiResponsesConfig;
+use agent_core::DEFAULT_API_PATH_PREFIX;
+use runtime_dto::{AuthModeDto, IpcError, ProtocolKindDto, ProviderPresetDto, ProviderPresetIdDto};
 
-use crate::dto::{AuthModeDto, IpcError, ProtocolKindDto, ProviderPresetDto, ProviderPresetIdDto};
 use crate::provider_config::{
     CustomConnectionConfig, infer_openai_chat_system_role, validate_custom_connection,
 };
+
+/// OpenAI Chat Completions 顶层 `system` 提示词在 `messages[0]` 中使用的角色名（后端内部非 IPC 枚举）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum OpenAiChatSystemRole {
+    /// OpenAI 现行默认角色：`"developer"`。
+    #[default]
+    Developer,
+    /// 旧版与多数 OpenAI 兼容网关使用的角色：`"system"`。
+    System,
+}
 
 /// 静态服务商预设条目（不含 `custom`）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -23,9 +31,9 @@ pub struct ProviderPresetSpec {
     pub api_path_prefix: &'static str,
     pub supports_model_listing: bool,
     pub default_models: &'static [&'static str],
-    pub system_role: Option<SystemRole>,
+    pub system_role: Option<OpenAiChatSystemRole>,
     pub include_usage: Option<bool>,
-    pub auth_mode: Option<AuthMode>,
+    pub auth_mode: Option<AuthModeDto>,
 }
 
 impl ProviderPresetSpec {
@@ -54,8 +62,8 @@ impl ProviderPresetSpec {
             protocol: self.protocol,
             base_url: self.base_url.to_owned(),
             api_path_prefix: self.api_path_prefix.to_owned(),
-            auth_mode: self.auth_mode.unwrap_or(AuthMode::ApiKey),
-            system_role: self.system_role.unwrap_or(SystemRole::System),
+            auth_mode: self.auth_mode.unwrap_or(AuthModeDto::ApiKey),
+            system_role: self.system_role.unwrap_or(OpenAiChatSystemRole::System),
             include_usage: self.include_usage.unwrap_or(true),
             supports_model_listing: self.supports_model_listing,
         }
@@ -74,7 +82,7 @@ pub const PROVIDER_PRESETS: &[ProviderPresetSpec] = &[
         default_models: &[],
         system_role: None,
         include_usage: None,
-        auth_mode: Some(AuthMode::ApiKey),
+        auth_mode: Some(AuthModeDto::ApiKey),
     },
     ProviderPresetSpec {
         id: ProviderPresetIdDto::Openai,
@@ -96,7 +104,7 @@ pub const PROVIDER_PRESETS: &[ProviderPresetSpec] = &[
         api_path_prefix: "",
         supports_model_listing: true,
         default_models: &[],
-        system_role: Some(SystemRole::System),
+        system_role: Some(OpenAiChatSystemRole::System),
         include_usage: Some(true),
         auth_mode: None,
     },
@@ -108,7 +116,7 @@ pub const PROVIDER_PRESETS: &[ProviderPresetSpec] = &[
         api_path_prefix: DEFAULT_API_PATH_PREFIX,
         supports_model_listing: true,
         default_models: &[],
-        system_role: Some(SystemRole::System),
+        system_role: Some(OpenAiChatSystemRole::System),
         include_usage: Some(false),
         auth_mode: None,
     },
@@ -120,7 +128,7 @@ pub const PROVIDER_PRESETS: &[ProviderPresetSpec] = &[
         api_path_prefix: DEFAULT_API_PATH_PREFIX,
         supports_model_listing: true,
         default_models: &[],
-        system_role: Some(SystemRole::System),
+        system_role: Some(OpenAiChatSystemRole::System),
         include_usage: Some(true),
         auth_mode: None,
     },
@@ -132,7 +140,7 @@ pub const PROVIDER_PRESETS: &[ProviderPresetSpec] = &[
         api_path_prefix: "/v4",
         supports_model_listing: false,
         default_models: &["glm-5.4"],
-        system_role: Some(SystemRole::System),
+        system_role: Some(OpenAiChatSystemRole::System),
         include_usage: Some(false),
         auth_mode: None,
     },
@@ -144,7 +152,7 @@ pub const PROVIDER_PRESETS: &[ProviderPresetSpec] = &[
         api_path_prefix: DEFAULT_API_PATH_PREFIX,
         supports_model_listing: false,
         default_models: &["qwen4-max", "qwen3.7-plus", "qwen3.8-flash"],
-        system_role: Some(SystemRole::System),
+        system_role: Some(OpenAiChatSystemRole::System),
         include_usage: Some(true),
         auth_mode: None,
     },
@@ -157,8 +165,8 @@ pub struct ResolvedConnection {
     pub protocol: ProtocolKindDto,
     pub base_url: String,
     pub api_path_prefix: String,
-    pub auth_mode: AuthMode,
-    pub system_role: SystemRole,
+    pub auth_mode: AuthModeDto,
+    pub system_role: OpenAiChatSystemRole,
     pub include_usage: bool,
     pub supports_model_listing: bool,
 }
@@ -173,75 +181,6 @@ impl ResolvedConnection {
             self.base_url.as_str(),
             self.api_path_prefix.as_str(),
         )
-    }
-
-    /// 构造 Anthropic Messages 适配器配置（全仓唯一构造口）。
-    #[must_use]
-    pub fn to_anthropic_config(
-        &self,
-        provider_id: Option<&str>,
-        credential_key: String,
-    ) -> Option<AnthropicConfig> {
-        if self.protocol != ProtocolKindDto::AnthropicMessages {
-            return None;
-        }
-        let mut config = AnthropicConfig {
-            base_url: self.base_url.clone(),
-            credential_key,
-            auth_mode: self.auth_mode,
-            ..AnthropicConfig::default()
-        };
-        if let Some(id) = provider_id {
-            config.provider_id = id.to_owned();
-        }
-        Some(config)
-    }
-
-    /// 构造 OpenAI Chat Completions 适配器配置（全仓唯一构造口；宿主不再设置 `max_tokens_param`）。
-    #[must_use]
-    pub fn to_openai_chat_config(
-        &self,
-        provider_id: Option<&str>,
-        credential_key: String,
-    ) -> Option<OpenAiChatConfig> {
-        if self.protocol != ProtocolKindDto::OpenAiChatCompletions {
-            return None;
-        }
-        let mut config = OpenAiChatConfig {
-            base_url: self.base_url.clone(),
-            api_path_prefix: self.api_path_prefix.clone(),
-            credential_key,
-            system_role: self.system_role,
-            include_usage: self.include_usage,
-            ..OpenAiChatConfig::default()
-        };
-        if let Some(id) = provider_id {
-            config.provider_id = id.to_owned();
-        }
-        Some(config)
-    }
-
-    /// 构造 OpenAI Responses 适配器配置（全仓唯一构造口；固定无状态 `store: None`）。
-    #[must_use]
-    pub fn to_openai_responses_config(
-        &self,
-        provider_id: Option<&str>,
-        credential_key: String,
-    ) -> Option<OpenAiResponsesConfig> {
-        if self.protocol != ProtocolKindDto::OpenAiResponses {
-            return None;
-        }
-        let mut config = OpenAiResponsesConfig {
-            base_url: self.base_url.clone(),
-            credential_key,
-            store: None,
-            previous_response_id: None,
-            ..OpenAiResponsesConfig::default()
-        };
-        if let Some(id) = provider_id {
-            config.provider_id = id.to_owned();
-        }
-        Some(config)
     }
 }
 
@@ -276,14 +215,14 @@ pub fn resolve_connection_spec(
             let system_role = if normalized.protocol == ProtocolKindDto::OpenAiChatCompletions {
                 infer_openai_chat_system_role(&normalized.base_url)
             } else {
-                SystemRole::System
+                OpenAiChatSystemRole::System
             };
             let resolved = ResolvedConnection {
                 preset: ProviderPresetIdDto::Custom,
                 protocol: normalized.protocol,
                 base_url: normalized.base_url.clone(),
                 api_path_prefix: DEFAULT_API_PATH_PREFIX.to_owned(),
-                auth_mode: normalized.auth_mode.unwrap_or(AuthModeDto::ApiKey).into(),
+                auth_mode: normalized.auth_mode.unwrap_or(AuthModeDto::ApiKey),
                 system_role,
                 include_usage: normalized.include_usage.unwrap_or(true),
                 supports_model_listing: true,
@@ -449,7 +388,7 @@ mod tests {
         assert_eq!(anthropic.protocol, ProtocolKindDto::AnthropicMessages);
         assert_eq!(anthropic.base_url, "https://api.anthropic.com");
         assert_eq!(anthropic.api_path_prefix, "/v1");
-        assert_eq!(anthropic.auth_mode, AuthMode::ApiKey);
+        assert_eq!(anthropic.auth_mode, AuthModeDto::ApiKey);
         assert!(anthropic.supports_model_listing);
 
         let (openai, _) = resolve_connection_spec(ProviderPresetIdDto::Openai, None).unwrap();
@@ -462,7 +401,7 @@ mod tests {
         assert_eq!(deepseek.protocol, ProtocolKindDto::OpenAiChatCompletions);
         assert_eq!(deepseek.base_url, "https://api.deepseek.com");
         assert_eq!(deepseek.api_path_prefix, "");
-        assert_eq!(deepseek.system_role, SystemRole::System);
+        assert_eq!(deepseek.system_role, OpenAiChatSystemRole::System);
         assert!(deepseek.include_usage);
         assert!(deepseek.supports_model_listing);
 
@@ -470,21 +409,21 @@ mod tests {
             resolve_connection_spec(ProviderPresetIdDto::Openrouter, None).unwrap();
         assert_eq!(openrouter.base_url, "https://openrouter.ai/api");
         assert_eq!(openrouter.api_path_prefix, "/v1");
-        assert_eq!(openrouter.system_role, SystemRole::System);
+        assert_eq!(openrouter.system_role, OpenAiChatSystemRole::System);
         assert!(!openrouter.include_usage);
         assert!(openrouter.supports_model_listing);
 
         let (moonshot, _) = resolve_connection_spec(ProviderPresetIdDto::Moonshot, None).unwrap();
         assert_eq!(moonshot.base_url, "https://api.moonshot.cn");
         assert_eq!(moonshot.api_path_prefix, "/v1");
-        assert_eq!(moonshot.system_role, SystemRole::System);
+        assert_eq!(moonshot.system_role, OpenAiChatSystemRole::System);
         assert!(moonshot.include_usage);
         assert!(moonshot.supports_model_listing);
 
         let (zhipu, _) = resolve_connection_spec(ProviderPresetIdDto::Zhipu, None).unwrap();
         assert_eq!(zhipu.base_url, "https://open.bigmodel.cn/api/paas");
         assert_eq!(zhipu.api_path_prefix, "/v4");
-        assert_eq!(zhipu.system_role, SystemRole::System);
+        assert_eq!(zhipu.system_role, OpenAiChatSystemRole::System);
         assert!(!zhipu.include_usage);
         assert!(!zhipu.supports_model_listing);
 
@@ -494,7 +433,7 @@ mod tests {
             "https://dashscope.aliyuncs.com/compatible-mode"
         );
         assert_eq!(dashscope.api_path_prefix, "/v1");
-        assert_eq!(dashscope.system_role, SystemRole::System);
+        assert_eq!(dashscope.system_role, OpenAiChatSystemRole::System);
         assert!(dashscope.include_usage);
         assert!(!dashscope.supports_model_listing);
 

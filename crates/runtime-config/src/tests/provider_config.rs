@@ -1,11 +1,9 @@
 #![cfg(test)]
 #![allow(clippy::too_many_lines)]
 
-use provider_anthropic::AuthMode;
-use provider_openai_chat::MaxTokensParam;
+use runtime_dto::IpcErrorCode;
 
 use super::*;
-use crate::dto::IpcErrorCode;
 
 #[test]
 fn base_url_validation_accepts_http_https_and_strips_trailing_slash() {
@@ -53,11 +51,11 @@ fn base_url_validation_rejects_disallowed_schemes_empty_host_and_userinfo() {
 fn infers_openai_chat_system_role_by_exact_lowercase_hostname() {
     assert_eq!(
         infer_openai_chat_system_role("https://api.openai.com"),
-        SystemRole::Developer
+        OpenAiChatSystemRole::Developer
     );
     assert_eq!(
         infer_openai_chat_system_role("HTTPS://API.OPENAI.COM:443/proxy"),
-        SystemRole::Developer
+        OpenAiChatSystemRole::Developer
     );
     for other in [
         "https://api.openai.com.evil.example",
@@ -69,7 +67,7 @@ fn infers_openai_chat_system_role_by_exact_lowercase_hostname() {
     ] {
         assert_eq!(
             infer_openai_chat_system_role(other),
-            SystemRole::System,
+            OpenAiChatSystemRole::System,
             "主机 `{other}` 应推断为 system"
         );
     }
@@ -221,154 +219,6 @@ fn validates_profile_id_name_models_preset_custom_exclusivity_and_max_output_tok
             .unwrap_err()
             .code,
         IpcErrorCode::InvalidInput
-    );
-}
-
-#[test]
-fn builds_provider_configs_from_resolved_preset_and_custom_connections() {
-    let deepseek = ProviderProfileConfig {
-        id: "ds-1".into(),
-        name: "DeepSeek".into(),
-        preset: ProviderPresetIdDto::Deepseek,
-        custom: None,
-        max_output_tokens: None,
-        synced_models: vec!["deepseek-chat".into()],
-        custom_models: vec![],
-        model_overrides: BTreeMap::new(),
-    };
-    let ds_resolved = deepseek.resolve().expect("应解析 DeepSeek 连接");
-    let ds_cfg = ds_resolved
-        .to_openai_chat_config(Some(&deepseek.id), deepseek.credential_key())
-        .expect("应构造 OpenAI Chat 配置");
-    assert_eq!(ds_cfg.provider_id, "ds-1");
-    assert_eq!(ds_cfg.credential_key, deepseek.credential_key());
-    assert_eq!(ds_cfg.base_url, "https://api.deepseek.com");
-    assert_eq!(ds_cfg.api_path_prefix, "");
-    assert_eq!(ds_cfg.system_role, SystemRole::System);
-    assert!(ds_cfg.include_usage);
-    assert_eq!(ds_cfg.max_tokens_param, MaxTokensParam::default());
-    assert!(
-        ds_resolved
-            .to_anthropic_config(Some(&deepseek.id), deepseek.credential_key())
-            .is_none()
-    );
-    assert!(
-        ds_resolved
-            .to_openai_responses_config(Some(&deepseek.id), deepseek.credential_key())
-            .is_none()
-    );
-
-    let zhipu = ProviderProfileConfig {
-        id: "zp-1".into(),
-        name: "智谱".into(),
-        preset: ProviderPresetIdDto::Zhipu,
-        custom: None,
-        max_output_tokens: None,
-        synced_models: vec![],
-        custom_models: vec!["glm-5.4".into()],
-        model_overrides: BTreeMap::new(),
-    };
-    let zp_cfg = zhipu
-        .resolve()
-        .unwrap()
-        .to_openai_chat_config(Some(&zhipu.id), zhipu.credential_key())
-        .expect("应构造智谱配置");
-    assert_eq!(zp_cfg.base_url, "https://open.bigmodel.cn/api/paas");
-    assert_eq!(zp_cfg.api_path_prefix, "/v4");
-    assert_eq!(zp_cfg.system_role, SystemRole::System);
-    assert!(!zp_cfg.include_usage);
-
-    let openai_preset = ProviderProfileConfig {
-        id: "oa-1".into(),
-        name: "OpenAI".into(),
-        preset: ProviderPresetIdDto::Openai,
-        custom: None,
-        max_output_tokens: None,
-        synced_models: vec!["gpt-5".into()],
-        custom_models: vec![],
-        model_overrides: BTreeMap::new(),
-    };
-    let oa_cfg = openai_preset
-        .resolve()
-        .unwrap()
-        .to_openai_responses_config(Some(&openai_preset.id), openai_preset.credential_key())
-        .expect("应构造 Responses 配置");
-    assert_eq!(oa_cfg.provider_id, "oa-1");
-    assert_eq!(oa_cfg.base_url, "https://api.openai.com");
-    assert_eq!(oa_cfg.store, None);
-
-    let custom_openai = ProviderProfileConfig {
-        id: "custom-oa".into(),
-        name: "OpenAI Chat 官方".into(),
-        preset: ProviderPresetIdDto::Custom,
-        custom: Some(CustomConnectionConfig {
-            protocol: ProtocolKindDto::OpenAiChatCompletions,
-            base_url: "https://api.openai.com".into(),
-            auth_mode: None,
-            include_usage: Some(false),
-        }),
-        max_output_tokens: None,
-        synced_models: vec!["gpt-4o".into()],
-        custom_models: vec![],
-        model_overrides: BTreeMap::new(),
-    };
-    let custom_oa_cfg = custom_openai
-        .resolve()
-        .unwrap()
-        .to_openai_chat_config(Some(&custom_openai.id), custom_openai.credential_key())
-        .unwrap();
-    assert_eq!(custom_oa_cfg.api_path_prefix, "/v1");
-    assert_eq!(custom_oa_cfg.system_role, SystemRole::Developer);
-    assert!(!custom_oa_cfg.include_usage);
-
-    let custom_ant_default = ProviderProfileConfig {
-        id: "custom-ant-1".into(),
-        name: "自定义 Anthropic 默认".into(),
-        preset: ProviderPresetIdDto::Custom,
-        custom: Some(CustomConnectionConfig {
-            protocol: ProtocolKindDto::AnthropicMessages,
-            base_url: "https://relay.example.com".into(),
-            auth_mode: None,
-            include_usage: None,
-        }),
-        max_output_tokens: None,
-        synced_models: vec![],
-        custom_models: vec![],
-        model_overrides: BTreeMap::new(),
-    };
-    assert_eq!(
-        custom_ant_default
-            .resolve()
-            .unwrap()
-            .to_anthropic_config(
-                Some(&custom_ant_default.id),
-                custom_ant_default.credential_key(),
-            )
-            .unwrap()
-            .auth_mode,
-        AuthMode::ApiKey
-    );
-
-    let custom_ant_bearer = ProviderProfileConfig {
-        custom: Some(CustomConnectionConfig {
-            protocol: ProtocolKindDto::AnthropicMessages,
-            base_url: "https://relay.example.com".into(),
-            auth_mode: Some(AuthModeDto::Bearer),
-            include_usage: None,
-        }),
-        ..custom_ant_default
-    };
-    assert_eq!(
-        custom_ant_bearer
-            .resolve()
-            .unwrap()
-            .to_anthropic_config(
-                Some(&custom_ant_bearer.id),
-                custom_ant_bearer.credential_key(),
-            )
-            .unwrap()
-            .auth_mode,
-        AuthMode::Bearer
     );
 }
 

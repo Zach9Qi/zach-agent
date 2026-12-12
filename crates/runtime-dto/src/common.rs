@@ -119,7 +119,9 @@ impl IpcError {
     }
 }
 
-pub(crate) fn non_blank_model(model: Option<&str>) -> Option<String> {
+/// 过滤空白字符串模型名，非空白时返回所有权副本。
+#[must_use]
+pub fn non_blank_model(model: Option<&str>) -> Option<String> {
     model
         .filter(|value| !value.trim().is_empty())
         .map(str::to_owned)

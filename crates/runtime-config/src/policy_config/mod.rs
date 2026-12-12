@@ -17,7 +17,7 @@ use agent_core::{ApprovalMode, PathAccessKind, RememberPayload};
 use serde::{Deserialize, Serialize};
 use workspace_sandbox::is_forbidden_remember_directory;
 
-use crate::dto::{
+use runtime_dto::{
     CommandPrefixRuleDto, IpcError, RevokeTrustTargetDto, SecurityPolicyDto, WorkspaceTrustEntryDto,
 };
 

@@ -1,28 +1,25 @@
-//! `ChatRuntime` 的 4 个组合式内部子状态/服务（ADR-0024 第 1 节）：
+//! `ChatRuntime` 的内部子状态/服务（ADR-0024 第 1 节、ADR-0029 第 1 节）：
 //! - [`RuntimeConfigState`]：配置路径、内存快照、写锁屏障与阻塞原子写盘；
 //! - [`SessionExecutionState`]：会话存储、运行槽位登记表与单调 ID 分配；
-//! - [`RuntimeApprovalState`]：会话内存“记住”信任存储 `SessionTrust`。
-//! - [`RuntimeOrchestrator`]：凭据存储、上下文插件、附加工具、shell 探测与共享 HTTP 客户端。
+//! - [`RuntimeApprovalState`]：会话内存“记住”信任存储 `SessionTrust`；
+//! - [`RuntimeOrchestrator`]：凭据存储、上下文插件、附加工具与共享 HTTP 客户端（终端专属状态已独立收口为 [`super::TerminalOrchestrator`]）。
 
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, Mutex, RwLock};
+use std::sync::{Arc, RwLock};
 
 use agent_core::{
-    CancelSource, CancelToken, Context, CredentialStore, Hook, ModelProvider, Storage, Tool,
-    lock_unpoisoned, now_unix_ms, read_unpoisoned, write_unpoisoned,
+    CancelSource, Context, CredentialStore, Hook, ModelProvider, Storage, Tool, now_unix_ms,
+    read_unpoisoned, write_unpoisoned,
 };
 use context_manager::ContextManagerPlugin;
 use provider_anthropic::AnthropicProvider;
 use provider_openai_chat::OpenAiChatProvider;
 use provider_openai_responses::OpenAiResponsesProvider;
-use terminal_pty::{
-    HostShellProbe, PtyManager, ResolvedShell, ShellPreference, ShellProbe, resolve_shell,
-};
 
 use crate::approval::SessionTrust;
 use crate::config_store::ConfigPaths;
-use crate::dto::{IpcError, ProtocolKindDto, TerminalShellPreferenceDto, to_ipc_error};
+use crate::dto::{IpcError, ProtocolKindDto, to_ipc_error};
 use crate::policy_config::{
     PersistentPolicyConfig, load_policy_config_or_default, save_policy_config_atomic,
 };
@@ -36,6 +33,7 @@ use crate::settings_config::{
 };
 
 use super::memory_storage::InMemoryStorage;
+use super::provider_builders;
 use super::registry::RunRegistry;
 
 /// 配置与写锁域：管理三份 JSON 配置文件的路径、内存快照及串行写锁屏障。
@@ -263,29 +261,12 @@ impl RuntimeApprovalState {
     }
 }
 
-struct TerminalWatchCancellation {
-    global: CancelSource,
-    active_watcher: Option<CancelSource>,
-}
-
-impl TerminalWatchCancellation {
-    fn new() -> Self {
-        Self {
-            global: CancelSource::new(),
-            active_watcher: None,
-        }
-    }
-}
-
-/// 运行编排与外部客户端域：托管凭据存储、上下文预算插件、附加工具、shell 探测、真 PTY 管理器与共享 HTTP 客户端。
+/// 运行编排与外部客户端域：托管凭据存储、上下文预算插件、附加工具、钩子与共享 HTTP 客户端。
 pub(super) struct RuntimeOrchestrator {
     credentials: Arc<dyn CredentialStore>,
     context: Arc<dyn Context>,
     tools: Vec<Arc<dyn Tool>>,
     hooks: Vec<Arc<dyn Hook>>,
-    shell_probe: Arc<dyn ShellProbe>,
-    pty: Arc<PtyManager>,
-    terminal_watch_cancel: Mutex<TerminalWatchCancellation>,
     http_client: reqwest::Client,
 }
 
@@ -296,9 +277,6 @@ impl RuntimeOrchestrator {
             context: Arc::new(ContextManagerPlugin::default()),
             tools: Vec::new(),
             hooks: Vec::new(),
-            shell_probe: Arc::new(HostShellProbe),
-            pty: Arc::new(PtyManager::new()),
-            terminal_watch_cancel: Mutex::new(TerminalWatchCancellation::new()),
             http_client,
         }
     }
@@ -313,14 +291,6 @@ impl RuntimeOrchestrator {
 
     pub(super) fn set_hooks(&mut self, hooks: Vec<Arc<dyn Hook>>) {
         self.hooks = hooks;
-    }
-
-    pub(super) fn set_shell_probe(&mut self, probe: Arc<dyn ShellProbe>) {
-        self.shell_probe = probe;
-    }
-
-    pub(super) fn set_pty_manager(&mut self, pty: Arc<PtyManager>) {
-        self.pty = pty;
     }
 
     pub(super) fn credentials(&self) -> &Arc<dyn CredentialStore> {
@@ -339,50 +309,6 @@ impl RuntimeOrchestrator {
         &self.hooks
     }
 
-    pub(super) fn shell_probe(&self) -> &Arc<dyn ShellProbe> {
-        &self.shell_probe
-    }
-
-    pub(super) fn pty(&self) -> &Arc<PtyManager> {
-        &self.pty
-    }
-
-    pub(super) fn terminal_watch_cancel_token(&self) -> CancelToken {
-        lock_unpoisoned(&self.terminal_watch_cancel).global.token()
-    }
-
-    /// 为新一次 `terminal_watch_status` 订阅签发“单代替换取消令牌 + 全局关闭取消令牌”，
-    /// 并在锁外先取消上一代活跃 watcher，防止前端重挂载或重复订阅时旧任务在后台堆积。
-    pub(super) fn begin_terminal_status_watch(&self) -> (CancelToken, CancelToken) {
-        let next = CancelSource::new();
-        let watcher_token = next.token();
-        let (prev_watcher, shutdown_token) = {
-            let mut state = lock_unpoisoned(&self.terminal_watch_cancel);
-            let prev = state.active_watcher.replace(next);
-            let shutdown = state.global.token();
-            (prev, shutdown)
-        };
-        if let Some(prev) = prev_watcher {
-            prev.cancel();
-        }
-        (watcher_token, shutdown_token)
-    }
-
-    /// 显式关闭全部活跃 PTY 会话并取消全部状态监听与流转发任务（供 `RunEvent::Exit` 与 Drop 复用）。
-    pub(super) fn shutdown_terminals(&self) {
-        self.pty.shutdown_all();
-        let (prev_global, prev_watcher) = {
-            let mut state = lock_unpoisoned(&self.terminal_watch_cancel);
-            let prev_global = std::mem::replace(&mut state.global, CancelSource::new());
-            let prev_watcher = state.active_watcher.take();
-            (prev_global, prev_watcher)
-        };
-        if let Some(watcher) = prev_watcher {
-            watcher.cancel();
-        }
-        prev_global.cancel();
-    }
-
     /// 基于统一解析结果 [`ResolvedConnection`] 构造对应协议适配器（ADR-0021 第 3、4 节）。
     pub(super) fn build_provider_for_connection(
         &self,
@@ -393,9 +319,12 @@ impl RuntimeOrchestrator {
     ) -> Result<Arc<dyn ModelProvider>, IpcError> {
         match resolved.protocol {
             ProtocolKindDto::AnthropicMessages => {
-                let config = resolved
-                    .to_anthropic_config(Some(profile_id), credential_key)
-                    .ok_or_else(|| IpcError::internal_error("解析协议与 Anthropic 适配器不匹配"))?;
+                let config = provider_builders::to_anthropic_config(
+                    resolved,
+                    Some(profile_id),
+                    credential_key,
+                )
+                .ok_or_else(|| IpcError::internal_error("解析协议与 Anthropic 适配器不匹配"))?;
                 Ok(Arc::new(AnthropicProvider::with_client(
                     config,
                     credentials,
@@ -403,11 +332,12 @@ impl RuntimeOrchestrator {
                 )))
             }
             ProtocolKindDto::OpenAiChatCompletions => {
-                let config = resolved
-                    .to_openai_chat_config(Some(profile_id), credential_key)
-                    .ok_or_else(|| {
-                        IpcError::internal_error("解析协议与 OpenAI Chat 适配器不匹配")
-                    })?;
+                let config = provider_builders::to_openai_chat_config(
+                    resolved,
+                    Some(profile_id),
+                    credential_key,
+                )
+                .ok_or_else(|| IpcError::internal_error("解析协议与 OpenAI Chat 适配器不匹配"))?;
                 Ok(Arc::new(OpenAiChatProvider::with_client(
                     config,
                     credentials,
@@ -415,11 +345,14 @@ impl RuntimeOrchestrator {
                 )))
             }
             ProtocolKindDto::OpenAiResponses => {
-                let config = resolved
-                    .to_openai_responses_config(Some(profile_id), credential_key)
-                    .ok_or_else(|| {
-                        IpcError::internal_error("解析协议与 OpenAI Responses 适配器不匹配")
-                    })?;
+                let config = provider_builders::to_openai_responses_config(
+                    resolved,
+                    Some(profile_id),
+                    credential_key,
+                )
+                .ok_or_else(|| {
+                    IpcError::internal_error("解析协议与 OpenAI Responses 适配器不匹配")
+                })?;
                 Ok(Arc::new(OpenAiResponsesProvider::with_client(
                     config,
                     credentials,
@@ -439,8 +372,7 @@ impl RuntimeOrchestrator {
         let cancel = CancelSource::new();
         match resolved.protocol {
             ProtocolKindDto::AnthropicMessages => {
-                let config = resolved
-                    .to_anthropic_config(None, credential_key)
+                let config = provider_builders::to_anthropic_config(resolved, None, credential_key)
                     .ok_or_else(|| IpcError::internal_error("解析协议与 Anthropic 适配器不匹配"))?;
                 let provider =
                     AnthropicProvider::with_client(config, credentials, self.http_client.clone());
@@ -450,11 +382,11 @@ impl RuntimeOrchestrator {
                     .map_err(|err| to_ipc_error(&err))
             }
             ProtocolKindDto::OpenAiChatCompletions => {
-                let config = resolved
-                    .to_openai_chat_config(None, credential_key)
-                    .ok_or_else(|| {
-                        IpcError::internal_error("解析协议与 OpenAI Chat 适配器不匹配")
-                    })?;
+                let config =
+                    provider_builders::to_openai_chat_config(resolved, None, credential_key)
+                        .ok_or_else(|| {
+                            IpcError::internal_error("解析协议与 OpenAI Chat 适配器不匹配")
+                        })?;
                 let provider =
                     OpenAiChatProvider::with_client(config, credentials, self.http_client.clone());
                 provider
@@ -463,9 +395,9 @@ impl RuntimeOrchestrator {
                     .map_err(|err| to_ipc_error(&err))
             }
             ProtocolKindDto::OpenAiResponses => {
-                let config = resolved
-                    .to_openai_responses_config(None, credential_key)
-                    .ok_or_else(|| {
+                let config =
+                    provider_builders::to_openai_responses_config(resolved, None, credential_key)
+                        .ok_or_else(|| {
                         IpcError::internal_error("解析协议与 OpenAI Responses 适配器不匹配")
                     })?;
                 let provider = OpenAiResponsesProvider::with_client(
@@ -479,23 +411,5 @@ impl RuntimeOrchestrator {
                     .map_err(|err| to_ipc_error(&err))
             }
         }
-    }
-
-    /// 供每轮开始时按本轮偏好快照解析一次 shell（不可用时按自动回退，不改写 `settings.json`，放入阻塞线程池执行）。
-    pub(super) async fn resolve_turn_shell_snapshot(
-        &self,
-        preference: Option<TerminalShellPreferenceDto>,
-    ) -> Result<Option<ResolvedShell>, IpcError> {
-        let pref = preference.map_or(ShellPreference::Auto, ShellPreference::from);
-        let probe = Arc::clone(&self.shell_probe);
-        tokio::task::spawn_blocking(move || resolve_shell(pref, probe.as_ref()).resolved)
-            .await
-            .map_err(|_| IpcError::internal_error("探测受控终端 shell 后台任务异常终止"))
-    }
-}
-
-impl Drop for RuntimeOrchestrator {
-    fn drop(&mut self) {
-        self.shutdown_terminals();
     }
 }

@@ -4,8 +4,8 @@ use std::collections::HashSet;
 
 use serde::{Deserialize, Serialize};
 
-use crate::dto::ModelRefDto;
 use crate::provider_config::ProviderProfileConfig;
+use runtime_dto::ModelRefDto;
 
 /// 最近使用模型保留上限（按实际对话最近使用倒序去重，超出按 LRU 淘汰最久未使用条目）。
 pub const MAX_RECENT_MODELS: usize = 10;

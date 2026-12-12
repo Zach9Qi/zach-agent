@@ -1,0 +1,17 @@
+[package]
+name = "runtime-dto"
+version = "0.1.0"
+description = "zach-agent 跨端 IPC DTO、事件脱敏投影与结构化错误底座（纯同步零网络/异步/工具/策略依赖）"
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish = false
+
+[dependencies]
+agent-core = { path = "../agent-core" }
+security-redact = { path = "../security-redact" }
+serde = { version = "1.0.229", features = ["derive"] }
+serde_json = "1.0.154"
+
+[lints]
+workspace = true

@@ -74,12 +74,12 @@ BOTH_FE_RS_PREFIXES = ("src/test/fixtures/",)
 # 后端 IPC DTO、共享内核序列化类型与服务商预设/目录定义变更须同时触发前端单测
 # （覆盖 ipc-golden-contract 与 scripts/sync-model-catalog 跨端契约校验），无需重跑 Playwright E2E。
 BOTH_RS_FE_UNIT_PREFIXES = (
-    "crates/agent-runtime/src/dto/",
+    "crates/runtime-dto/src/",
     "crates/agent-core/src/",
 )
 BOTH_RS_FE_UNIT_FILES = frozenset({
-    "crates/agent-runtime/src/provider_presets.rs",
-    "crates/agent-runtime/src/model_catalog.rs",
+    "crates/runtime-config/src/provider_presets.rs",
+    "crates/runtime-config/src/model_catalog.rs",
 })
 # 本地 ESLint 插件、.pi/extensions/ TS 扩展与 node tsconfig 同时受前端单测与 harness 约束（不触发 E2E）。
 BOTH_FE_HARNESS_PREFIXES = ("harness/eslint/", ".pi/extensions/")

@@ -3,10 +3,12 @@ use std::collections::HashMap;
 use crate::common::rust_lexer::rust_files;
 
 use super::support::{
-    FORBIDDEN_AGENT_RUNTIME_DEPS, FORBIDDEN_APPROVAL_POLICY_DEPS, FORBIDDEN_BASE_CRATE_DEPS,
-    FORBIDDEN_CONTEXT_MANAGER_DEPS, FORBIDDEN_PROVIDER_COMMON_DEPS, FORBIDDEN_TERMINAL_PTY_DEPS,
-    closure_hits, find_ident_refs, load_workspace_prod_manifests, missing_provider_common_dep,
-    parse_prod_deps, workspace_root,
+    ALLOWED_RUNTIME_CONFIG_PROD_DEPS, ALLOWED_RUNTIME_DTO_PROD_DEPS, FORBIDDEN_AGENT_RUNTIME_DEPS,
+    FORBIDDEN_APPROVAL_POLICY_DEPS, FORBIDDEN_BASE_CRATE_DEPS, FORBIDDEN_CONTEXT_MANAGER_DEPS,
+    FORBIDDEN_PROVIDER_COMMON_DEPS, FORBIDDEN_RUNTIME_CONFIG_DEPS, FORBIDDEN_RUNTIME_DTO_DEPS,
+    FORBIDDEN_TERMINAL_PTY_DEPS, closure_hits, find_ident_refs, load_cargo_lock_deps,
+    load_workspace_prod_manifests, missing_provider_common_dep, parse_prod_deps,
+    prod_dep_whitelist_diff, workspace_root,
 };
 
 #[test]
@@ -232,6 +234,248 @@ fn prod_dep_closure_detector_catches_terminal_pty_violations_and_ignores_dev() {
     assert!(closure_hits(&manifests, "terminal-pty", FORBIDDEN_TERMINAL_PTY_DEPS).is_empty());
 }
 
+#[test]
+fn prod_dep_closure_detectors_catch_runtime_dto_and_runtime_config_violations_and_ignore_dev() {
+    let mut manifests = HashMap::new();
+    for (label, manifest) in [
+        (
+            "command-guard",
+            "[package]\nname = \"runtime-dto\"\n[dependencies]\ncommand-guard = { path = \"../command-guard\" }\n",
+        ),
+        (
+            "terminal-pty",
+            "[package]\nname = \"runtime-dto\"\n[dependencies]\nterminal-pty = { path = \"../terminal-pty\" }\n",
+        ),
+        (
+            "provider-anthropic",
+            "[package]\nname = \"runtime-dto\"\n[dependencies]\nprovider-anthropic = { path = \"../provider-anthropic\" }\n",
+        ),
+        (
+            "tokio target",
+            "[package]\nname = \"runtime-dto\"\n[target.'cfg(windows)'.dependencies]\ntokio = \"1\"\n",
+        ),
+        (
+            "runtime-config reverse",
+            "[package]\nname = \"runtime-dto\"\n[dependencies]\nruntime-config = { path = \"../runtime-config\" }\n",
+        ),
+        (
+            "url",
+            "[package]\nname = \"runtime-dto\"\n[dependencies]\nurl = \"2\"\n",
+        ),
+        (
+            "ts-rs",
+            "[package]\nname = \"runtime-dto\"\n[dependencies]\nts-rs = \"11\"\n",
+        ),
+    ] {
+        manifests.insert("runtime-dto".to_owned(), parse_prod_deps(manifest));
+        assert!(
+            !closure_hits(&manifests, "runtime-dto", &FORBIDDEN_RUNTIME_DTO_DEPS).is_empty(),
+            "runtime-dto 违规依赖 `{label}` 必须被拦截"
+        );
+    }
+    manifests.insert(
+        "runtime-dto".to_owned(),
+        parse_prod_deps(
+            "[package]\nname = \"runtime-dto\"\n[dependencies]\nagent-core = { path = \"../agent-core\" }\nsecurity-redact = { path = \"../security-redact\" }\nserde = \"1\"\nserde_json = \"1\"\n[dev-dependencies]\ntokio = \"1\"\nurl = \"2\"\nts-rs = \"11\"\n",
+        ),
+    );
+    assert!(closure_hits(&manifests, "runtime-dto", &FORBIDDEN_RUNTIME_DTO_DEPS).is_empty());
+
+    for (label, manifest) in [
+        (
+            "provider-common",
+            "[package]\nname = \"runtime-config\"\n[dependencies]\nprovider-common = { path = \"../provider-common\" }\n",
+        ),
+        (
+            "provider-openai-chat",
+            "[package]\nname = \"runtime-config\"\n[dependencies]\nprovider-openai-chat = { path = \"../provider-openai-chat\" }\n",
+        ),
+        (
+            "reqwest",
+            "[package]\nname = \"runtime-config\"\n[dependencies]\nreqwest = \"0.13\"\n",
+        ),
+        (
+            "approval-policy",
+            "[package]\nname = \"runtime-config\"\n[dependencies]\napproval-policy = { path = \"../approval-policy\" }\n",
+        ),
+        (
+            "storage-sqlite renamed",
+            "[package]\nname = \"runtime-config\"\n[dependencies]\ndb = { package = \"storage_sqlite\", path = \"../storage-sqlite\" }\n",
+        ),
+    ] {
+        manifests.insert("runtime-config".to_owned(), parse_prod_deps(manifest));
+        assert!(
+            !closure_hits(&manifests, "runtime-config", &FORBIDDEN_RUNTIME_CONFIG_DEPS).is_empty(),
+            "runtime-config 违规依赖 `{label}` 必须被拦截"
+        );
+    }
+    manifests.insert(
+        "runtime-config".to_owned(),
+        parse_prod_deps(
+            "[package]\nname = \"runtime-config\"\n[dependencies]\nagent-core = { path = \"../agent-core\" }\nruntime-dto = { path = \"../runtime-dto\" }\nworkspace-sandbox = { path = \"../workspace-sandbox\" }\ncommand-guard = { path = \"../command-guard\" }\nurl = \"2\"\nserde = \"1\"\nserde_json = \"1\"\n[dev-dependencies]\nprovider-anthropic = { path = \"../provider-anthropic\" }\n",
+        ),
+    );
+    assert!(closure_hits(&manifests, "runtime-config", &FORBIDDEN_RUNTIME_CONFIG_DEPS).is_empty());
+}
+
+#[test]
+fn runtime_dto_and_config_whitelists_and_full_no_io_blacklist_catch_violations() {
+    // 1. 严格生产依赖白名单正反自检（覆盖多余未授权依赖、缺失必需依赖与 dev 放行）
+    let valid_dto = parse_prod_deps(
+        "[package]\nname = \"runtime-dto\"\n[dependencies]\nagent-core = { path = \"../agent-core\" }\nsecurity-redact = { path = \"../security-redact\" }\nserde = \"1\"\nserde_json = \"1\"\n[dev-dependencies]\nanyhow = \"1\"\n",
+    );
+    assert_eq!(
+        prod_dep_whitelist_diff(&valid_dto, ALLOWED_RUNTIME_DTO_PROD_DEPS),
+        (Vec::new(), Vec::new())
+    );
+    let extra_dto = parse_prod_deps(
+        "[package]\nname = \"runtime-dto\"\n[dependencies]\nagent-core = { path = \"../agent-core\" }\nsecurity-redact = { path = \"../security-redact\" }\nserde = \"1\"\nserde_json = \"1\"\n[target.'cfg(unix)'.dependencies]\nregex = \"1\"\n",
+    );
+    assert_eq!(
+        prod_dep_whitelist_diff(&extra_dto, ALLOWED_RUNTIME_DTO_PROD_DEPS),
+        (vec!["regex".to_owned()], Vec::new())
+    );
+    let missing_dto = parse_prod_deps(
+        "[package]\nname = \"runtime-dto\"\n[dependencies]\nagent-core = { path = \"../agent-core\" }\nserde = \"1\"\nserde_json = \"1\"\n",
+    );
+    assert_eq!(
+        prod_dep_whitelist_diff(&missing_dto, ALLOWED_RUNTIME_DTO_PROD_DEPS),
+        (Vec::new(), vec!["security-redact".to_owned()])
+    );
+
+    let valid_config = parse_prod_deps(
+        "[package]\nname = \"runtime-config\"\n[dependencies]\nagent-core = { path = \"../agent-core\" }\ncommand-guard = { path = \"../command-guard\" }\nruntime-dto = { path = \"../runtime-dto\" }\nserde = \"1\"\nserde_json = \"1\"\nurl = \"2\"\nworkspace-sandbox = { path = \"../workspace-sandbox\" }\n[dev-dependencies]\ntempfile = \"3\"\n",
+    );
+    assert_eq!(
+        prod_dep_whitelist_diff(&valid_config, ALLOWED_RUNTIME_CONFIG_PROD_DEPS),
+        (Vec::new(), Vec::new())
+    );
+    let extra_config = parse_prod_deps(
+        "[package]\nname = \"runtime-config\"\n[dependencies]\nagent-core = { path = \"../agent-core\" }\ncommand-guard = { path = \"../command-guard\" }\nruntime-dto = { path = \"../runtime-dto\" }\nserde = \"1\"\nserde_json = \"1\"\nurl = \"2\"\nworkspace-sandbox = { path = \"../workspace-sandbox\" }\nanyhow = \"1\"\n",
+    );
+    assert_eq!(
+        prod_dep_whitelist_diff(&extra_config, ALLOWED_RUNTIME_CONFIG_PROD_DEPS),
+        (vec!["anyhow".to_owned()], Vec::new())
+    );
+    let missing_config = parse_prod_deps(
+        "[package]\nname = \"runtime-config\"\n[dependencies]\nagent-core = { path = \"../agent-core\" }\nruntime-dto = { path = \"../runtime-dto\" }\nserde = \"1\"\nserde_json = \"1\"\nurl = \"2\"\nworkspace-sandbox = { path = \"../workspace-sandbox\" }\n",
+    );
+    assert_eq!(
+        prod_dep_whitelist_diff(&missing_config, ALLOWED_RUNTIME_CONFIG_PROD_DEPS),
+        (Vec::new(), vec!["command-guard".to_owned()])
+    );
+
+    // 2. 全量网络/TLS/异步/DB 禁用集合在传递依赖闭包中全部拦截
+    let no_io_crates = [
+        "sqlx",
+        "sqlx-sqlite",
+        "diesel",
+        "diesel-async",
+        "sea-orm",
+        "sled",
+        "rocksdb",
+        "ureq",
+        "surf",
+        "isahc",
+        "awc",
+        "h2",
+        "rustls",
+        "native-tls",
+        "async-io",
+        "mio",
+    ];
+    for dep in no_io_crates {
+        let mut graph = HashMap::new();
+        graph.insert("runtime-dto".to_owned(), vec!["mid-transitive".to_owned()]);
+        graph.insert(
+            "runtime-config".to_owned(),
+            vec!["mid-transitive".to_owned()],
+        );
+        graph.insert("mid-transitive".to_owned(), vec![dep.to_owned()]);
+        assert_eq!(
+            closure_hits(&graph, "runtime-dto", &FORBIDDEN_RUNTIME_DTO_DEPS),
+            vec![format!("runtime-dto -> mid-transitive -> {dep}")],
+            "runtime-dto 传递闭包必须拦截 {dep}"
+        );
+        assert_eq!(
+            closure_hits(&graph, "runtime-config", &FORBIDDEN_RUNTIME_CONFIG_DEPS),
+            vec![format!("runtime-config -> mid-transitive -> {dep}")],
+            "runtime-config 传递闭包必须拦截 {dep}"
+        );
+    }
+}
+
+fn assert_crate_workspace_lints_and_forbid_unsafe(root: &std::path::Path, crate_dir: &str) {
+    let manifest_rel = format!("crates/{crate_dir}/Cargo.toml");
+    let manifest_text = std::fs::read_to_string(root.join(&manifest_rel))
+        .unwrap_or_else(|e| panic!("读取 {manifest_rel} 失败：{e}"));
+    let parsed: toml::Value =
+        toml::from_str(&manifest_text).unwrap_or_else(|e| panic!("解析 {manifest_rel} 失败：{e}"));
+    assert_eq!(
+        parsed
+            .get("lints")
+            .and_then(|v| v.get("workspace"))
+            .and_then(toml::Value::as_bool),
+        Some(true),
+        "{manifest_rel} 必须显式配置 [lints] workspace = true"
+    );
+    let lib_rel = format!("crates/{crate_dir}/src/lib.rs");
+    let lib_text = std::fs::read_to_string(root.join(&lib_rel))
+        .unwrap_or_else(|e| panic!("读取 {lib_rel} 失败：{e}"));
+    assert_eq!(
+        lib_text.lines().next().unwrap_or_default().trim(),
+        "#![forbid(unsafe_code)]",
+        "{lib_rel} 顶行必须声明 #![forbid(unsafe_code)]"
+    );
+}
+
+fn assert_runtime_dto_and_config_closures_and_safety_guards(
+    root: &std::path::Path,
+    manifests: &HashMap<String, Vec<String>>,
+) {
+    let lock_deps = load_cargo_lock_deps(root);
+    for (pkg, allowed, forbidden) in [
+        (
+            "runtime-dto",
+            ALLOWED_RUNTIME_DTO_PROD_DEPS,
+            FORBIDDEN_RUNTIME_DTO_DEPS.as_slice(),
+        ),
+        (
+            "runtime-config",
+            ALLOWED_RUNTIME_CONFIG_PROD_DEPS,
+            FORBIDDEN_RUNTIME_CONFIG_DEPS.as_slice(),
+        ),
+    ] {
+        assert_crate_workspace_lints_and_forbid_unsafe(root, pkg);
+        let (unexpected, missing) = prod_dep_whitelist_diff(&manifests[pkg], allowed);
+        assert!(
+            unexpected.is_empty() && missing.is_empty(),
+            "{pkg} 生产依赖必须严格等于白名单 {allowed:?}（多出={unexpected:?}，缺失={missing:?}）"
+        );
+        let manifest_hits = closure_hits(manifests, pkg, forbidden);
+        assert!(
+            manifest_hits.is_empty(),
+            "{pkg} 生产依赖闭包不得引入异步/网络/TLS/协议/工具/策略/存储/桌面壳：{manifest_hits:#?}"
+        );
+        assert!(lock_deps.contains_key(pkg), "Cargo.lock 必须包含 {pkg}");
+        let lock_hits = closure_hits(&lock_deps, pkg, forbidden);
+        assert!(
+            lock_hits.is_empty(),
+            "{pkg} 在 Cargo.lock 中的传递依赖闭包不得引入禁用 crate：{lock_hits:#?}"
+        );
+    }
+
+    assert!(
+        manifests["agent-runtime"]
+            .iter()
+            .any(|d| d == "runtime-dto")
+            && manifests["agent-runtime"]
+                .iter()
+                .any(|d| d == "runtime-config"),
+        "crates/agent-runtime/Cargo.toml 生产依赖必须包含 runtime-dto 与 runtime-config"
+    );
+}
+
 fn assert_terminal_pty_closure_and_safety_guards(
     root: &std::path::Path,
     manifests: &HashMap<String, Vec<String>>,
@@ -241,26 +485,7 @@ fn assert_terminal_pty_closure_and_safety_guards(
         terminal_pty_hits.is_empty(),
         "terminal-pty 生产依赖闭包不得包含审批、工具、桌面壳、运行时、网络或 DB：{terminal_pty_hits:#?}"
     );
-    let terminal_pty_manifest =
-        std::fs::read_to_string(root.join("crates/terminal-pty/Cargo.toml"))
-            .expect("读取 crates/terminal-pty/Cargo.toml 失败");
-    let terminal_pty_parsed: toml::Value =
-        toml::from_str(&terminal_pty_manifest).expect("解析 crates/terminal-pty/Cargo.toml 失败");
-    assert_eq!(
-        terminal_pty_parsed
-            .get("lints")
-            .and_then(|v| v.get("workspace"))
-            .and_then(toml::Value::as_bool),
-        Some(true),
-        "crates/terminal-pty/Cargo.toml 必须显式配置 [lints] workspace = true"
-    );
-    let terminal_pty_lib = std::fs::read_to_string(root.join("crates/terminal-pty/src/lib.rs"))
-        .expect("读取 crates/terminal-pty/src/lib.rs 失败");
-    assert_eq!(
-        terminal_pty_lib.lines().next().unwrap_or_default().trim(),
-        "#![forbid(unsafe_code)]",
-        "crates/terminal-pty/src/lib.rs 顶行必须声明 #![forbid(unsafe_code)]"
-    );
+    assert_crate_workspace_lints_and_forbid_unsafe(root, "terminal-pty");
 }
 
 #[test]
@@ -273,6 +498,8 @@ fn workspace_base_and_tool_crate_prod_closures_are_clean() {
         "command-guard",
         "context-manager",
         "provider-common",
+        "runtime-config",
+        "runtime-dto",
         "security-redact",
         "terminal-pty",
         "tool-fs",
@@ -325,12 +552,9 @@ fn workspace_base_and_tool_crate_prod_closures_are_clean() {
         provider_common_hits.is_empty(),
         "provider-common 生产依赖不得引入上层协议/存储/审批/桌面壳：{provider_common_hits:#?}"
     );
-    assert!(
-        manifests["agent-runtime"]
-            .iter()
-            .any(|d| d == "provider-common"),
-        "crates/agent-runtime/Cargo.toml 生产依赖必须包含 provider-common（用于复用 MAX_MODEL_ID_CHARS 与 normalize_model_id）"
-    );
+
+    // ADR-0029 / T-112 A1: runtime-dto 与 runtime-config 严格纯同步无网络闭包与安全头守卫
+    assert_runtime_dto_and_config_closures_and_safety_guards(&root, &manifests);
 
     let context_manager_hits = closure_hits(
         &manifests,

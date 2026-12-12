@@ -6,10 +6,8 @@ use terminal_pty::{
     ShellKind, ShellPreference, ShellProbe, list_shell_options, resolve_shell_from_options,
 };
 
-use crate::dto::{
-    IpcError, SetTerminalShellInput, TerminalShellOptionDto, TerminalShellPreferenceDto,
-    TerminalShellsDto,
-};
+use crate::dto::{IpcError, SetTerminalShellInput, TerminalShellPreferenceDto, TerminalShellsDto};
+use crate::dto_convert::{resolved_shell_to_dto, shell_option_to_dto, shell_preference_from_dto};
 use crate::settings_config::validate_app_settings_config;
 
 use super::ChatRuntime;
@@ -19,20 +17,14 @@ fn build_shells_dto_and_effective_kind(
     probe: &(impl ShellProbe + ?Sized),
 ) -> (TerminalShellsDto, Option<ShellKind>) {
     let options = list_shell_options(probe);
-    let pref = selected.map_or(ShellPreference::Auto, ShellPreference::from);
+    let pref = selected.map_or(ShellPreference::Auto, shell_preference_from_dto);
     let resolution = resolve_shell_from_options(pref, probe.is_windows(), &options);
     let effective_kind = resolution.resolved.as_ref().map(|r| r.kind);
     let dto = TerminalShellsDto {
         selected,
-        effective: resolution
-            .resolved
-            .as_ref()
-            .map(TerminalShellOptionDto::from_resolved),
+        effective: resolution.resolved.as_ref().map(resolved_shell_to_dto),
         selected_unavailable: resolution.selected_unavailable,
-        options: options
-            .iter()
-            .map(TerminalShellOptionDto::from_shell_option)
-            .collect(),
+        options: options.iter().map(shell_option_to_dto).collect(),
     };
     (dto, effective_kind)
 }
@@ -41,7 +33,7 @@ impl ChatRuntime {
     /// 重新探测当前平台候选 shell 并结合 `settings.json` 偏好返回当前生效结果（不缓存、不写盘，放入阻塞线程池执行避免阻塞主线程）。
     pub async fn get_terminal_shells(&self) -> Result<TerminalShellsDto, IpcError> {
         let selected = self.config.settings_snapshot().terminal_shell;
-        let probe = Arc::clone(self.orchestrator.shell_probe());
+        let probe = Arc::clone(self.terminals.shell_probe());
         tokio::task::spawn_blocking(move || {
             build_shells_dto_and_effective_kind(selected, probe.as_ref()).0
         })
@@ -62,8 +54,8 @@ impl ChatRuntime {
         let mut next_settings = self.config.settings_snapshot();
         let prev_pref = next_settings
             .terminal_shell
-            .map_or(ShellPreference::Auto, ShellPreference::from);
-        let probe_before = Arc::clone(self.orchestrator.shell_probe());
+            .map_or(ShellPreference::Auto, shell_preference_from_dto);
+        let probe_before = Arc::clone(self.terminals.shell_probe());
         let (windows, options_before, prev_effective_kind) =
             tokio::task::spawn_blocking(move || {
                 let windows = probe_before.is_windows();
@@ -77,7 +69,7 @@ impl ChatRuntime {
             .map_err(|_| IpcError::internal_error("探测受控终端 shell 后台任务异常终止"))?;
 
         if let Some(selected_dto) = input.shell {
-            let target_pref = ShellPreference::from(selected_dto);
+            let target_pref = shell_preference_from_dto(selected_dto);
             if !target_pref.is_for_platform(windows) {
                 return Err(IpcError::invalid_input(format!(
                     "所选终端 shell「{}」不适用于当前操作系统",
@@ -103,7 +95,7 @@ impl ChatRuntime {
             .persist_settings(&write_guard, validated)
             .await?;
 
-        let probe_after = Arc::clone(self.orchestrator.shell_probe());
+        let probe_after = Arc::clone(self.terminals.shell_probe());
         let selected_after = input.shell;
         let (dto, next_effective_kind) = tokio::task::spawn_blocking(move || {
             build_shells_dto_and_effective_kind(selected_after, probe_after.as_ref())

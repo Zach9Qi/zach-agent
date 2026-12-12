@@ -10,8 +10,9 @@ use workspace_sandbox::{
     is_forbidden_remember_directory, strip_display_path, workspace_roots_equivalent,
 };
 
+use runtime_dto::{CommandPrefixRuleDto, IpcError, WorkspaceExtraDirDto, WorkspaceTrustEntryDto};
+
 use crate::config_store::{POLICY_CONFIG_FILENAME, write_json_atomic};
-use crate::dto::{CommandPrefixRuleDto, IpcError, WorkspaceExtraDirDto, WorkspaceTrustEntryDto};
 
 use super::PersistentPolicyConfig;
 

@@ -227,7 +227,7 @@ class TestIntegrityTest(IsolatedGitTestCase):
             self.assertEqual(errs_ok, [], errs_ok)
 
     def test_h052_aggregates_assertion_deltas_across_split_test_modules(self):
-        # 隔离真实仓库的 harness/test-waivers.json，避免含豁免项的分支干扰纯断言聚合单测。
+        # 隔离仓库根，避免读取真实仓库的 harness/test-waivers.json 污染模拟 diff 断言
         with tempfile.TemporaryDirectory() as tmp, mock.patch.object(core, "ROOT", Path(tmp)):
             # 1. Rust 巨型测试拆为薄入口 + 子模块：1:1 等价搬迁零提醒；漏搬 2 条则发聚焦模块级提醒
             clean_rs_split = {

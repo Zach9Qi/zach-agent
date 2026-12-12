@@ -2,7 +2,7 @@
 //!
 //! 约束：
 //! - 静态快照由 `bun run catalog:sync` 从 `models.dev` 与 OpenRouter 自动生成至
-//!   `crates/agent-runtime/data/model-catalog.generated.json`，运行期零联网、零外部依赖；
+//!   `crates/runtime-config/data/model-catalog.generated.json`，运行期零联网、零外部依赖；
 //! - 四级优先级（字段级合并）：L1 用户 `modelOverrides` > L2 预设精确/同预设归一化目录
 //!   > L3 跨厂商 `canonical` 归一化目录 / `agent-core` 老模型族表 > L4 保底 `32_768` 与无定价；
 //! - 计费严格遵循 `agent-core::TokenUsage` 口径（`input_tokens` 含缓存读写，`output_tokens` 含推理），
@@ -17,11 +17,11 @@ use agent_core::{
 };
 use serde::{Deserialize, Serialize};
 
-use crate::dto::{
+use crate::model_overrides::{MAX_MODEL_PRICE_PER_MILLION, ModelOverrideConfig};
+use runtime_dto::{
     FlatModelPricingDto, MetadataSourceDto, ModelPricingDto, ProviderPresetIdDto,
     ResolvedModelMetaDto,
 };
-use crate::model_overrides::{MAX_MODEL_PRICE_PER_MILLION, ModelOverrideConfig};
 
 /// 由 `scripts/sync-model-catalog.ts` 自动生成的内嵌模型目录 JSON。
 const EMBEDDED_CATALOG_JSON: &str = include_str!("../data/model-catalog.generated.json");

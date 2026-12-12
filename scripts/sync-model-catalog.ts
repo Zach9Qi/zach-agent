@@ -35,7 +35,7 @@ const REPO_ROOT = resolve(SCRIPT_DIR, "..");
 const OUTPUT_PATH = resolve(
   REPO_ROOT,
   "crates",
-  "agent-runtime",
+  "runtime-config",
   "data",
   "model-catalog.generated.json",
 );

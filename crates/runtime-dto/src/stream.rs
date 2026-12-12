@@ -46,7 +46,7 @@ impl PartialUsageDto {
 /// 从 `MessageStart.usage` 提取真实输入侧字段（`input_tokens`/`cache_read_tokens`/`cache_creation_tokens`），
 /// 显式忽略上游流首占位 `output_tokens`；若过滤后全为空则折叠为 `None`。
 #[must_use]
-pub(crate) fn project_message_start_usage(usage: &PartialUsage) -> Option<PartialUsageDto> {
+pub fn project_message_start_usage(usage: &PartialUsage) -> Option<PartialUsageDto> {
     let dto = PartialUsageDto {
         input_tokens: usage.input_tokens,
         output_tokens: None,
@@ -60,7 +60,7 @@ pub(crate) fn project_message_start_usage(usage: &PartialUsage) -> Option<Partia
 
 /// 从 `MessageDelta.usage` 提取非空真实部分用量；6 项均为空时折叠为 `None`。
 #[must_use]
-pub(crate) fn project_partial_usage(usage: &PartialUsage) -> Option<PartialUsageDto> {
+pub fn project_partial_usage(usage: &PartialUsage) -> Option<PartialUsageDto> {
     let dto = PartialUsageDto {
         input_tokens: usage.input_tokens,
         output_tokens: usage.output_tokens,
@@ -232,7 +232,7 @@ pub enum ChatStreamEvent {
     },
 }
 
-/// 通过 [`crate::StreamSink`] 下发的对话流事件信封。
+/// 通过 `StreamSink` 下发的对话流事件信封。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ChatStreamEnvelope {

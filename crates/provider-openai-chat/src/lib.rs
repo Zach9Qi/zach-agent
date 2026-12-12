@@ -21,13 +21,11 @@ use reqwest::header::HeaderMap;
 use crate::encode::encode_request;
 use crate::sse::SseDecoder;
 
+pub use agent_core::DEFAULT_API_PATH_PREFIX;
 pub use provider_common::{MAX_MODEL_ID_CHARS, normalize_model_id};
 
 /// OpenAI 官方 API 默认根地址。
 pub const DEFAULT_BASE_URL: &str = "https://api.openai.com";
-
-/// OpenAI Chat Completions 默认接口路径前缀（ADR-0021 第 3 节）。
-pub const DEFAULT_API_PATH_PREFIX: &str = "/v1";
 
 /// 顶层 `system` 提示词在 `messages[0]` 中使用的角色名。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
