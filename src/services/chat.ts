@@ -2,12 +2,17 @@ import { Channel, invoke } from "@tauri-apps/api/core";
 import { open } from "@tauri-apps/plugin-dialog";
 
 import type {
+  AttachmentDataDto,
   CancelRunAck,
   CancelRunInput,
   ChatStreamEnvelope,
   CompactSessionInput,
   CompactSessionResultDto,
   DeleteSessionAck,
+  GetAttachmentDataInput,
+  ImageDropEventDto,
+  PickedImageFilesDto,
+  PickImageFilesInput,
   RenameSessionInput,
   ResolveApprovalAck,
   ResolveApprovalInput,
@@ -210,6 +215,53 @@ export async function compactSession(input: CompactSessionInput): Promise<Compac
   try {
     return await invoke<CompactSessionResultDto>("compact_session", { input });
   } catch (error) {
+    throw normalizeIpcError(error);
+  }
+}
+
+export async function getAttachmentData(input: GetAttachmentDataInput): Promise<AttachmentDataDto> {
+  if (!isTauriDesktop()) return { status: "missing" };
+  try {
+    return await invoke<AttachmentDataDto>("get_attachment_data", { input });
+  } catch (error) {
+    throw normalizeIpcError(error);
+  }
+}
+
+export async function pickImageFiles(input: PickImageFilesInput = {}): Promise<PickedImageFilesDto> {
+  if (!isTauriDesktop()) return { files: [], rejectedCount: 0 };
+  try {
+    return await invoke<PickedImageFilesDto>("pick_image_files", { input });
+  } catch (error) {
+    throw normalizeIpcError(error);
+  }
+}
+
+export async function watchImageDrops(options: {
+  onEvent: (event: ImageDropEventDto) => void;
+  signal?: AbortSignal;
+}): Promise<void> {
+  if (!isTauriDesktop() || options.signal?.aborted) return;
+  const channel = new Channel<ImageDropEventDto>();
+  let activeChannel: Channel<ImageDropEventDto> | null = channel;
+  let closed = false;
+  const cleanup = () => {
+    if (closed) return;
+    closed = true;
+    options.signal?.removeEventListener("abort", cleanup);
+    if (activeChannel) {
+      activeChannel.onmessage = () => {};
+      activeChannel = null;
+    }
+  };
+  options.signal?.addEventListener("abort", cleanup, { once: true });
+  channel.onmessage = (event) => {
+    if (!closed) options.onEvent(event);
+  };
+  try {
+    await invoke("watch_image_drops", { onEvent: channel });
+  } catch (error) {
+    cleanup();
     throw normalizeIpcError(error);
   }
 }

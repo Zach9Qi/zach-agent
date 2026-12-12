@@ -3,14 +3,7 @@
   "allow_too_many_lines": {},
   "max_inline_test_lines": {},
   "component_complexity": {},
-  "dead_exports": [
-    "src/types/ipc-chat.generated.ts#AttachmentDataDto",
-    "src/types/ipc-chat.generated.ts#GetAttachmentDataInput",
-    "src/types/ipc-chat.generated.ts#ImageDropEventDto",
-    "src/types/ipc-chat.generated.ts#PickImageFilesInput",
-    "src/types/ipc-chat.generated.ts#PickedImageFilesDto",
-    "src/types/ipc-provider.generated.ts#SetAttachmentRetentionDaysInput"
-  ],
+  "dead_exports": [],
   "dead_reexports": {},
   "unused_css_tokens": []
 }

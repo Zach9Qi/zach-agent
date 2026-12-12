@@ -2,10 +2,13 @@
 
 import type { AppInfo } from "../../types/ipc-app-info";
 import type {
+  AttachmentDataDto,
   CancelRunInput,
   ChatMessageDto,
   CompactSessionInput,
   ContextStatusDto,
+  GetAttachmentDataInput,
+  PickImageFilesInput,
   RenameSessionInput,
   ResolveApprovalInput,
   RewindSessionInput,
@@ -23,6 +26,7 @@ import type {
   RuntimeStatusDto,
   SaveProviderProfileInput,
   SetActiveModelInput,
+  SetAttachmentRetentionDaysInput,
   SetCompactionSettingsInput,
   SetMaxStepsInput,
   SetModelFavoriteInput,
@@ -41,9 +45,11 @@ import type {
 import {
   clonePolicy,
   cloneStatus,
+  invalidInput,
   makeDefaultSecurityPolicy,
   makeDefaultStatus,
   makeDefaultTerminalShells,
+  parseChannelToken,
 } from "./defaults";
 import { handleRevokeWorkspaceTrust, handleSaveSecurityPolicy } from "./policy";
 import {
@@ -134,9 +140,17 @@ export function createTauriMockCore(config: TauriMockCoreConfig): TauriMockCore 
   const messagesBySession = new Map<string, ChatMessageDto[]>();
   const compactionsBySession = new Map<string, SessionCompactionDto[]>();
   const contextStatusBySession = new Map<string, ContextStatusDto>();
+  const attachmentDataById = new Map<string, { sessionId: string; data: AttachmentDataDto }>();
   for (const s of config.initialSessions ?? []) {
     sessions.set(s.id, { ...s, approvalMode: s.approvalMode ?? "auto_edit" });
-    messagesBySession.set(s.id, [...(config.initialMessages?.[s.id] ?? [])]);
+    const sessionMsgs = [...(config.initialMessages?.[s.id] ?? [])];
+    messagesBySession.set(s.id, sessionMsgs);
+    for (const msg of sessionMsgs) {
+      for (const att of msg.attachments ?? []) {
+        const preset = config.initialAttachmentData?.[att.id];
+        if (preset) attachmentDataById.set(att.id, { sessionId: s.id, data: preset });
+      }
+    }
     compactionsBySession.set(s.id, [...(config.initialCompactions?.[s.id] ?? [])]);
     const ctxStatus = config.initialContextStatus?.[s.id];
     if (ctxStatus) {
@@ -161,6 +175,10 @@ export function createTauriMockCore(config: TauriMockCoreConfig): TauriMockCore 
     messagesBySession,
     compactionsBySession,
     contextStatusBySession,
+    attachmentDataById,
+    pickedImagesQueue: [...(config.pickedImagesQueue ?? [])],
+    imageDropChannelId: null,
+    attachmentCounter: 0,
     sendPlans: [...(config.sendPlans ?? [])],
     refreshModelsQueue: [...(config.refreshModelsResponses ?? [])],
     testModelQueue: [...(config.testModelResponses ?? [])],
@@ -259,6 +277,37 @@ export function createTauriMockCore(config: TauriMockCoreConfig): TauriMockCore 
         return handleSetMaxSteps(ctx, args.input as SetMaxStepsInput | undefined);
       case "set_compaction_settings":
         return handleSetCompactionSettings(ctx, args.input as SetCompactionSettingsInput | undefined);
+      case "set_attachment_retention_days": {
+        const input = args.input as SetAttachmentRetentionDaysInput | undefined;
+        if (!input || !Number.isInteger(input.retentionDays) || input.retentionDays < 0 || input.retentionDays > 365) {
+          return Promise.reject(invalidInput("图片保留天数须在 0 到 365 之间"));
+        }
+        ctx.status = { ...ctx.status, attachmentRetentionDays: input.retentionDays };
+        return Promise.resolve(cloneStatus(ctx.status));
+      }
+      case "get_attachment_data": {
+        const input = args.input as GetAttachmentDataInput | undefined;
+        if (!input?.sessionId.trim() || !input.attachmentId.trim()) {
+          return Promise.reject(invalidInput("sessionId 与 attachmentId 不能为空"));
+        }
+        const entry = ctx.attachmentDataById.get(input.attachmentId);
+        if (!entry) return Promise.resolve({ status: "missing" });
+        if (entry.sessionId !== input.sessionId) {
+          return Promise.reject(invalidInput("附件不属于指定会话"));
+        }
+        return Promise.resolve(entry.data);
+      }
+      case "pick_image_files": {
+        const input = args.input as PickImageFilesInput | undefined;
+        if (input?.maxCount === 0) return Promise.reject(invalidInput("maxCount 必须至少为 1"));
+        const next = ctx.pickedImagesQueue.shift();
+        return Promise.resolve(next ?? { files: [], rejectedCount: 0 });
+      }
+      case "watch_image_drops": {
+        const { id } = parseChannelToken(args.onEvent);
+        ctx.imageDropChannelId = id;
+        return Promise.resolve(undefined);
+      }
       case "compact_session":
         return handleCompactSession(ctx, args.input as CompactSessionInput | undefined);
       case "sync_provider_models":
@@ -352,6 +401,11 @@ export function createTauriMockCore(config: TauriMockCoreConfig): TauriMockCore 
     emitTerminalData: terminal.emitData,
     emitTerminalExited: terminal.emitExited,
     emitTerminalRegistryEvent: terminal.emitRegistryEvent,
+    emitImageDrop(event) {
+      if (ctx.imageDropChannelId !== null) {
+        pushPacket(ctx.imageDropChannelId, { message: event });
+      }
+    },
     getStatus: () => cloneStatus(ctx.status),
     setStatus(next) {
       ctx.status = next;

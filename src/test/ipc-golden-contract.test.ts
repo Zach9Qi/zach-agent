@@ -1042,11 +1042,13 @@ const EXPECTED_TAURI_COMMANDS = [
   "compact_session",
   "delete_provider_profile",
   "delete_session",
+  "get_attachment_data",
   "get_runtime_status",
   "get_security_policy",
   "get_session_detail",
   "get_terminal_shells",
   "list_sessions",
+  "pick_image_files",
   "preview_rewind",
   "refresh_provider_models",
   "rename_session",
@@ -1057,6 +1059,7 @@ const EXPECTED_TAURI_COMMANDS = [
   "save_security_policy",
   "send_message",
   "set_active_model",
+  "set_attachment_retention_days",
   "set_compaction_settings",
   "set_max_steps",
   "set_model_favorite",
@@ -1073,6 +1076,7 @@ const EXPECTED_TAURI_COMMANDS = [
   "terminal_watch_status",
   "terminal_write_input",
   "test_provider_model",
+  "watch_image_drops",
 ] as const;
 
 interface TsFieldShape {
@@ -1349,7 +1353,7 @@ describe("G-09 ts-rs 生成契约守卫：命令名、错误码集合、零 bigi
     // 1. 全部生成产物零 bigint、零 any
     expect(findForbiddenGeneratedTypes(GENERATED_IPC_SOURCES)).toEqual([]);
 
-    // 2. 前端 services 层 invoke 命令名集合与 36 项 IPC 命令精确对齐
+    // 2. 前端 services 层 invoke 命令名集合与 40 项 IPC 命令精确对齐
     expect(extractInvokedCommands(SERVICE_SOURCES)).toEqual([...EXPECTED_TAURI_COMMANDS]);
 
     // 3. 运行时 IPC_ERROR_CODES 与 ts-rs 生成的 IpcErrorCode 逐项一致

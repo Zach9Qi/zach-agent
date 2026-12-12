@@ -1,10 +1,11 @@
-import { fireEvent, screen, within } from "@testing-library/react";
+import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { describe, expect, it, vi } from "vitest";
 
 import type { RuntimeStatusDto } from "@/types/ipc-provider";
 import type { TerminalShellsDto } from "@/types/ipc-terminal";
 
+import { AttachmentRetentionGroup } from "./AttachmentRetentionGroup";
 import { SettingsView } from "./SettingsView";
 import {
   basePolicy,
@@ -696,5 +697,32 @@ describe("SettingsView 导航、搜索、通用步数上限与状态提示", () 
     expect(container.querySelector("[data-about-probe]")?.closest('[role="tabpanel"]')).toHaveAttribute(
       "hidden",
     );
+  });
+
+  it("通用分组图片保留期限 Select 支持 7 天 / 30 天 / 90 天 / 永久保留并即时保存", async () => {
+    const user = userEvent.setup({ delay: null });
+    const onSet = vi.fn(async (days: number) => ({ ...baseStatus, attachmentRetentionDays: days }));
+    const { container, unmount } = renderSettings();
+    expect(container.querySelector("select")).toBeNull();
+    expect(within(screen.getByRole("tabpanel", { name: "通用" })).getByRole("combobox", { name: "图片保留期限" })).toHaveTextContent("30 天");
+    unmount();
+
+    render(
+      <AttachmentRetentionGroup
+        isDesktop
+        runtimeStatus={baseStatus}
+        runtimeLoading={false}
+        onSetAttachmentRetentionDays={onSet}
+      />,
+    );
+    const combobox = screen.getByRole("combobox", { name: "图片保留期限" });
+    await user.click(combobox);
+    const listbox = screen.getByRole("listbox", { name: "图片保留期限" });
+    expect(within(listbox).getByRole("option", { name: "7 天" })).toBeInTheDocument();
+    expect(within(listbox).getByRole("option", { name: "90 天" })).toBeInTheDocument();
+    await user.click(within(listbox).getByRole("option", { name: "永久保留" }));
+
+    expect(onSet).toHaveBeenCalledWith(0);
+    await waitFor(() => expect(combobox).toHaveTextContent("永久保留"));
   });
 });

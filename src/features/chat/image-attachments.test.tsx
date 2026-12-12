@@ -1,0 +1,496 @@
+import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
+import { useState } from "react";
+import { afterEach, describe, expect, it, vi } from "vitest";
+
+import type {
+  AttachmentDataDto,
+  ImageDropEventDto,
+  PickedImageFilesDto,
+  SessionAttachmentDto,
+} from "@/types/ipc-chat";
+import type { RuntimeStatusDto } from "@/types/ipc-provider";
+import type { ChatMessage, PendingImageAttachment } from "@/types/ui-chat";
+
+import {
+  buildAttachmentCandidates,
+  computeScaledDimensions,
+  detectAlphaChannel,
+  extractAttachmentMention,
+  isActiveModelVisionBlocked,
+  MAX_IMAGE_FILE_BYTES,
+  MAX_IMAGES_PER_MESSAGE,
+  mergePendingAttachments,
+  nextAttachmentSeqNo,
+  normalizePickedImage,
+  pruneRemovedReferencedIds,
+  splitImageRefTokens,
+  type RasterLoader,
+} from "./attachments/image-attachments";
+import { ChatWorkspace } from "./ChatWorkspace";
+import {
+  applyComposerTextChange,
+  plainDraft,
+  resolveComposerSubmission,
+  type ComposerDraft,
+} from "./composer/slash-commands";
+import {
+  appendAcceptedRunMessages,
+  upsertAcceptedSessionSummary,
+} from "./state/session-helpers";
+import { readyStatus } from "./tests/chat-workspace-fixtures.test.helper";
+
+const SAMPLE_PNG_B64 =
+  "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+X2dIAAAAASUVORK5CYII=";
+const SAMPLE_DATA_URL = `data:image/png;base64,${SAMPLE_PNG_B64}`;
+
+function makeAttachment(overrides?: Partial<SessionAttachmentDto>): SessionAttachmentDto {
+  return {
+    id: "att-1",
+    seqNo: 1,
+    messageSeq: 0,
+    filename: "screen.png",
+    mediaType: "image/png",
+    byteSize: 2048,
+    width: 1200,
+    height: 800,
+    createdAtMs: 1_700_000_000_000,
+    ...overrides,
+  };
+}
+
+function makePending(idx: number): PendingImageAttachment {
+  return {
+    id: `p-${idx}`,
+    filename: `shot-${idx}.png`,
+    mediaType: "image/png",
+    base64Data: SAMPLE_PNG_B64,
+    width: 400,
+    height: 300,
+    byteSize: 1024,
+    previewUrl: SAMPLE_DATA_URL,
+  };
+}
+
+interface ChannelPacket {
+  index: number;
+  message?: unknown;
+  end?: true;
+}
+
+interface TauriTestWindow extends Window {
+  isTauri?: boolean;
+  __TAURI_INTERNALS__?: {
+    invoke: (cmd: string, args?: Record<string, unknown>) => Promise<unknown>;
+    transformCallback: (cb?: (payload: ChannelPacket) => void) => number;
+    unregisterCallback: (id: number) => void;
+    metadata: {
+      currentWindow: { label: string };
+      currentWebview: { label: string; windowLabel: string };
+    };
+  };
+}
+
+function installMockTauri(options?: {
+  attachmentData?: Record<string, AttachmentDataDto>;
+  pickedImages?: PickedImageFilesDto[];
+}) {
+  const calls: string[] = [];
+  const callbacks = new Map<number, (packet: ChannelPacket) => void>();
+  const pickedQueue = [...(options?.pickedImages ?? [])];
+  let nextCbId = 1;
+  let dropChannelId: number | null = null;
+  let packetIndex = 0;
+
+  const win = window as TauriTestWindow;
+  win.isTauri = true;
+  win.__TAURI_INTERNALS__ = {
+    async invoke(cmd, args = {}) {
+      calls.push(cmd);
+      if (cmd === "get_attachment_data") {
+        const input = args.input as { attachmentId?: string } | undefined;
+        return (input?.attachmentId && options?.attachmentData?.[input.attachmentId]) || { status: "missing" };
+      }
+      if (cmd === "pick_image_files") {
+        return pickedQueue.shift() ?? { files: [], rejectedCount: 0 };
+      }
+      if (cmd === "watch_image_drops") {
+        const raw = args.onEvent as { toJSON?: () => string } | string | undefined;
+        const token = typeof raw === "string" ? raw : (raw?.toJSON?.() ?? "");
+        const match = /^__CHANNEL__:(\d+)$/.exec(token);
+        if (match?.[1]) dropChannelId = Number(match[1]);
+        return undefined;
+      }
+      return undefined;
+    },
+    transformCallback(cb) {
+      const id = nextCbId++;
+      if (cb) callbacks.set(id, cb);
+      return id;
+    },
+    unregisterCallback(id) {
+      callbacks.delete(id);
+    },
+    metadata: {
+      currentWindow: { label: "main" },
+      currentWebview: { label: "main", windowLabel: "main" },
+    },
+  };
+
+  return {
+    calls,
+    emitImageDrop(event: ImageDropEventDto) {
+      if (dropChannelId !== null) {
+        callbacks.get(dropChannelId)?.({ index: packetIndex++, message: event });
+      }
+    },
+  };
+}
+
+afterEach(() => {
+  const win = window as TauriTestWindow;
+  delete win.isTauri;
+  delete win.__TAURI_INTERNALS__;
+});
+
+describe("图片预处理纯函数：Canvas 缩放、Alpha/GIF 保留与 10 张/5 MiB 上限", () => {
+  it("最长边 > 2048px 等比缩放，含 Alpha 的 PNG 保留 image/png，无透明 PNG 压缩为 JPEG，GIF 原字节直通", async () => {
+    expect(computeScaledDimensions(4096, 2048)).toEqual({ width: 2048, height: 1024, scaled: true });
+    expect(computeScaledDimensions(1600, 1200)).toEqual({ width: 1600, height: 1200, scaled: false });
+    expect(detectAlphaChannel(new Uint8ClampedArray([255, 0, 0, 255, 0, 255, 0, 128]))).toBe(true);
+    expect(detectAlphaChannel(new Uint8ClampedArray([255, 0, 0, 255, 0, 255, 0, 255]))).toBe(false);
+
+    const alphaLoader: RasterLoader = async (_url, targetW, targetH) => ({
+      width: targetW,
+      height: targetH,
+      hasAlpha: () => true,
+      exportBase64: (mediaType) => ({ mediaType, base64Data: SAMPLE_PNG_B64 }),
+    });
+    const alphaRes = await normalizePickedImage(
+      { filename: "logo.png", mediaType: "image/png", width: 3000, height: 1500, byteSize: 4000, base64Data: SAMPLE_PNG_B64 },
+      alphaLoader,
+    );
+    expect(alphaRes.ok).toBe(true);
+    if (alphaRes.ok) {
+      expect(alphaRes.attachment.mediaType).toBe("image/png");
+      expect(alphaRes.attachment.width).toBe(2048);
+      expect(alphaRes.attachment.height).toBe(1024);
+    }
+
+    const exportTypes: string[] = [];
+    const opaqueLoader: RasterLoader = async (_url, targetW, targetH) => ({
+      width: targetW,
+      height: targetH,
+      hasAlpha: () => false,
+      exportBase64: (mediaType) => {
+        exportTypes.push(mediaType);
+        return { mediaType, base64Data: SAMPLE_PNG_B64 };
+      },
+    });
+    const opaqueRes = await normalizePickedImage(
+      { filename: "photo.png", mediaType: "image/png", width: 4000, height: 3000, byteSize: 4000, base64Data: SAMPLE_PNG_B64 },
+      opaqueLoader,
+    );
+    expect(opaqueRes.ok).toBe(true);
+    if (opaqueRes.ok) {
+      expect(opaqueRes.attachment.mediaType).toBe("image/jpeg");
+      expect(exportTypes).toEqual(["image/jpeg"]);
+    }
+
+    const gifLoader = vi.fn();
+    const gifRes = await normalizePickedImage(
+      { filename: "anim.gif", mediaType: "image/gif", width: 3000, height: 3000, byteSize: 2048, base64Data: "R0lGODlhAQABAIAAAAUEBAAAACwAAAAAAQABAAACAkQBADs=" },
+      gifLoader,
+    );
+    expect(gifRes.ok).toBe(true);
+    expect(gifLoader).not.toHaveBeenCalled();
+
+    const hugeGif = await normalizePickedImage({
+      filename: "huge.gif",
+      mediaType: "image/gif",
+      width: 500,
+      height: 500,
+      byteSize: MAX_IMAGE_FILE_BYTES + 1,
+      base64Data: "AAAA",
+    });
+    expect(hugeGif.ok).toBe(false);
+
+    const existing = Array.from({ length: 8 }, (_, i) => makePending(i + 1));
+    const incoming = Array.from({ length: 5 }, (_, i) => makePending(i + 9));
+    const merged = mergePendingAttachments(existing, incoming);
+    expect(merged.next).toHaveLength(MAX_IMAGES_PER_MESSAGE);
+    expect(merged.error).toContain("10");
+  });
+});
+
+describe("#N 预测、纯图提交、乐观合并、分词边界与非视觉守卫", () => {
+  it("支持纯图提交、#N 续编、乐观气泡附件与标题回退，且按定界精确切分 #N", () => {
+    const att1 = makeAttachment({ id: "a1", seqNo: 1, filename: "diagram.png" });
+    const att3 = makeAttachment({ id: "a3", seqNo: 3, filename: "error.png", expiredAtMs: 1_700_000_001_000 });
+    expect(nextAttachmentSeqNo([att1, att3])).toBe(4);
+
+    const imageOnlyDraft: ComposerDraft = { commandId: null, text: "   ", attachments: [makePending(1)] };
+    expect(resolveComposerSubmission(imageOnlyDraft)).toEqual({ kind: "message", content: "" });
+    expect(applyComposerTextChange(imageOnlyDraft, "对比 #1").attachments).toHaveLength(1);
+
+    const summaries = upsertAcceptedSessionSummary([], {
+      ackSessionId: "sess-img",
+      content: "",
+      approvalMode: "auto_edit",
+      attachments: [att1],
+      now: 1000,
+    });
+    expect(summaries[0]?.title).toBe("diagram.png");
+
+    const transcripts = appendAcceptedRunMessages(
+      {},
+      {
+        ackSessionId: "sess-img",
+        runId: "run-1",
+        content: "",
+        userMessageId: "u-1",
+        assistantMessageId: "a-1",
+        attachments: [att1],
+      },
+    );
+    expect(transcripts["sess-img"]?.messages[0]?.attachments).toEqual([att1]);
+
+    const known = new Set([1, 2]);
+    expect(splitImageRefTokens("对比#1和#2，忽略 foo#1、##1、#1a、#99", known)).toEqual([
+      { kind: "text", value: "对比" },
+      { kind: "ref", seqNo: 1, raw: "#1" },
+      { kind: "text", value: "和" },
+      { kind: "ref", seqNo: 2, raw: "#2" },
+      { kind: "text", value: "，忽略 foo#1、##1、#1a、#99" },
+    ]);
+
+    expect(extractAttachmentMention(plainDraft("看 @dia"), 6)).toEqual({ start: 2, end: 6, query: "dia" });
+    expect(extractAttachmentMention(plainDraft("user@example.com"), 16)).toBeNull();
+    const candidates = buildAttachmentCandidates([att1, att3], [makePending(1)], "");
+    expect(candidates.map((c) => [c.kind, c.seqNo, c.expired])).toEqual([
+      ["history", 1, false],
+      ["history", 3, true],
+      ["pending", 4, false],
+    ]);
+    expect(pruneRemovedReferencedIds("只保留 #1", ["a1", "a3"], [att1, att3])).toEqual(["a1"]);
+  });
+
+  it("非视觉模型（supportsVision === false）拦截新图与未过期旧图引用，放行纯文本追问与未知模型", () => {
+    const attActive = makeAttachment({ id: "a1", seqNo: 1 });
+    const attExpired = makeAttachment({ id: "a2", seqNo: 2, expiredAtMs: 1234 });
+    const noVisionStatus: RuntimeStatusDto = {
+      ...readyStatus,
+      profiles: readyStatus.profiles.map((p) =>
+        p.id === "ant-main"
+          ? { ...p, resolvedModels: { "claude-sonnet-4-5": { contextWindow: 200_000, supportsVision: false } } }
+          : p,
+      ),
+    };
+    expect(isActiveModelVisionBlocked(noVisionStatus, 1, [], [attActive])).toBe(true);
+    expect(isActiveModelVisionBlocked(noVisionStatus, 0, ["a1"], [attActive])).toBe(true);
+    expect(isActiveModelVisionBlocked(noVisionStatus, 0, ["a2"], [attActive, attExpired])).toBe(false);
+    expect(isActiveModelVisionBlocked(noVisionStatus, 0, [], [attActive])).toBe(false);
+    expect(isActiveModelVisionBlocked(readyStatus, 1, ["a1"], [attActive])).toBe(false);
+  });
+});
+
+describe("ChatWorkspace 多模态交互：@/# 浮层、跳过 code/pre/a、双向高亮、灯箱与保留期设置", () => {
+  function StatefulWorkspace({
+    initialMessages,
+    initialDraft = plainDraft(""),
+    runtimeStatus = readyStatus,
+    onSend = vi.fn(),
+    onDraftRecord,
+  }: {
+    initialMessages: ChatMessage[];
+    initialDraft?: ComposerDraft;
+    runtimeStatus?: RuntimeStatusDto;
+    onSend?: () => void;
+    onDraftRecord?: (draft: ComposerDraft) => void;
+  }) {
+    const [draft, setDraft] = useState<ComposerDraft>(initialDraft);
+    return (
+      <ChatWorkspace
+        sessionKey="sess-1"
+        isDesktop
+        runtime={{ status: runtimeStatus, loading: false, error: null }}
+        conversation={{
+          sessionId: "sess-1",
+          messages: initialMessages,
+          draft,
+          isStreaming: false,
+          error: null,
+          onDraftChange: (next) => {
+            setDraft(next);
+            onDraftRecord?.(next);
+          },
+          onSend,
+          onStop: vi.fn(),
+        }}
+        onOpenSettings={vi.fn()}
+      />
+    );
+  }
+
+  it("渲染纯图气泡（无空 <p>）、过期占位、助手跳过 code/pre/a 的 #N 芯片、双向高亮与 Dialog 灯箱", async () => {
+    const user = userEvent.setup({ delay: null });
+    const att1 = makeAttachment({ id: "att-1", seqNo: 1, filename: "ui.png" });
+    const att2 = makeAttachment({ id: "att-2", seqNo: 2, filename: "old.png", expiredAtMs: 1_700_000_005_000 });
+    const mock = installMockTauri({
+      attachmentData: {
+        "att-1": { status: "active", dataUrl: SAMPLE_DATA_URL },
+      },
+    });
+
+    const messages: ChatMessage[] = [
+      { id: "u1", role: "user", content: "", createdAtMs: 1, attachments: [att1, att2] },
+      { id: "u2", role: "user", content: "结合 #1 和 #2 分析", createdAtMs: 2 },
+      {
+        id: "a1",
+        role: "assistant",
+        content: [
+          "请看 #1 与已清理的 #2，忽略不存在的 #9。",
+          "",
+          "行内代码 `#1` 与链接 [查看 #1](https://example.com) 不应转芯片。",
+          "",
+          "```txt",
+          "#1 inside fence",
+          "```",
+        ].join("\n"),
+        status: "completed",
+        createdAtMs: 3,
+      },
+    ];
+
+    const recordedDrafts: ComposerDraft[] = [];
+    render(<StatefulWorkspace initialMessages={messages} onDraftRecord={(d) => recordedDrafts.push(d)} />);
+
+    // 1. 纯图用户气泡不含正文 <p> 且展示过期占位
+    const userRows = document.querySelectorAll('[data-message-role="user"]');
+    expect(userRows[0]?.querySelector("p")).toBeNull();
+    expect(screen.getByText("#2 old.png · 已清理")).toBeInTheDocument();
+
+    // 2. 助手 Markdown 仅将正文已知 #1/#2 转为芯片，跳过 inline code、pre 与 a，且忽略未知 #9
+    const assistantChips = document.querySelectorAll('[data-image-ref-container="assistant"]');
+    expect(assistantChips).toHaveLength(2);
+    expect(assistantChips[0]?.textContent).toBe("#1");
+    expect(assistantChips[1]?.textContent).toBe("#2");
+    expect(document.querySelector("code")?.querySelector("button")).toBeNull();
+    expect(document.querySelector("pre")?.querySelector("button")).toBeNull();
+    expect(document.querySelector("a")?.querySelector("button")).toBeNull();
+
+    // 3. 双向悬停高亮：悬停助手 #1 芯片同步高亮用户气泡缩略图与用户正文 #1 芯片
+    await user.hover(assistantChips[0] as HTMLElement);
+    expect(document.querySelector('[data-attachment-seq="1"]')).toHaveAttribute("data-attachment-highlighted", "true");
+    expect(document.querySelector('[data-image-ref-container="user"][data-image-ref-chip="1"]')).toHaveAttribute(
+      "data-image-ref-active",
+      "true",
+    );
+
+    // 4. 点击活跃 #1 芯片打开 Dialog 灯箱，且缓存 dataUrl 不重复 IPC；点击“引用 #1”收集至 referencedAttachmentIds
+    await user.click(assistantChips[0] as HTMLElement);
+    const dialog = await screen.findByRole("dialog");
+    expect(within(dialog).getByText("#1 ui.png")).toBeInTheDocument();
+    expect(within(dialog).getByText("1200 × 800 · 2 KB")).toBeInTheDocument();
+    await waitFor(() => {
+      expect(within(dialog).getByRole("img", { name: "ui.png" })).toHaveAttribute("src", SAMPLE_DATA_URL);
+    });
+    expect(mock.calls.filter((cmd) => cmd === "get_attachment_data")).toHaveLength(1);
+
+    await user.click(within(dialog).getByRole("button", { name: "引用 #1" }));
+    expect(recordedDrafts.at(-1)?.referencedAttachmentIds).toEqual(["att-1"]);
+
+    // 5. 点击已清理 #2 芯片不会打开灯箱
+    await user.click(assistantChips[1] as HTMLElement);
+    expect(screen.queryByRole("dialog")).toBeNull();
+  });
+
+  it("支持 @/# 候选浮层选中历史图写入 referencedAttachmentIds、手打 #1 不误收集，且非视觉模型阻断提交", async () => {
+    const user = userEvent.setup({ delay: null });
+    const att1 = makeAttachment({ id: "att-1", seqNo: 1, filename: "chart.png" });
+    installMockTauri();
+
+    const noVisionStatus: RuntimeStatusDto = {
+      ...readyStatus,
+      profiles: readyStatus.profiles.map((p) =>
+        p.id === "ant-main"
+          ? { ...p, resolvedModels: { "claude-sonnet-4-5": { contextWindow: 200_000, supportsVision: false } } }
+          : p,
+      ),
+    };
+
+    const onSend = vi.fn();
+    const drafts: ComposerDraft[] = [];
+    render(
+      <StatefulWorkspace
+        initialMessages={[{ id: "u1", role: "user", content: "看图", createdAtMs: 1, attachments: [att1] }]}
+        runtimeStatus={noVisionStatus}
+        onSend={onSend}
+        onDraftRecord={(d) => drafts.push(d)}
+      />,
+    );
+
+    const textarea = screen.getByRole("textbox", { name: "输入消息" });
+    // 手打自由正文 "修复 PR #1" 不收集 referencedAttachmentIds 且不触发非视觉拦截
+    await user.type(textarea, "修复 PR #1");
+    fireEvent.keyDown(textarea, { key: "Escape" });
+    expect(drafts.at(-1)?.referencedAttachmentIds).toBeUndefined();
+    expect(screen.queryByText(/当前模型不支持图片输入/)).toBeNull();
+    expect(screen.getByRole("button", { name: "发送" })).toBeEnabled();
+
+    // 清空后键入 @ 触发候选浮层并选中历史图 #1 -> 显式收集 referencedAttachmentIds 并被非视觉模型拦截
+    await user.clear(textarea);
+    await user.type(textarea, "@ch");
+    const listbox = await screen.findByRole("listbox", { name: "引用图片" });
+    await user.click(within(listbox).getByRole("option"));
+    expect(drafts.at(-1)?.referencedAttachmentIds).toEqual(["att-1"]);
+    expect(screen.getByText(/当前模型不支持图片输入/)).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "发送" })).toBeDisabled();
+  });
+
+  it("支持按钮 pickImageFiles 与桌面 watchImageDrops 通道入队、#N 快捷插入与删除重排", async () => {
+    const user = userEvent.setup({ delay: null });
+    const mock = installMockTauri({
+      pickedImages: [
+        {
+          files: [
+            { filename: "a.png", mediaType: "image/png", width: 200, height: 100, byteSize: 512, base64Data: SAMPLE_PNG_B64 },
+          ],
+          rejectedCount: 0,
+        },
+      ],
+    });
+    const drafts: ComposerDraft[] = [];
+    const onSend = vi.fn();
+    render(
+      <StatefulWorkspace
+        initialMessages={[{ id: "u1", role: "user", content: "先发一张", createdAtMs: 1, attachments: [makeAttachment({ seqNo: 1 })] }]}
+        onSend={onSend}
+        onDraftRecord={(d) => drafts.push(d)}
+      />,
+    );
+
+    // 1. 点击“添加图片”按钮触发 pick_image_files 并按 max(seqNo)+1 预测为 #2
+    await user.click(screen.getByRole("button", { name: "添加图片" }));
+    expect(await screen.findByRole("button", { name: "插入图片 #2 a.png" })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "发送" })).toBeEnabled();
+
+    // 2. 通过 watch_image_drops Channel 推送拖放图片，续编为 #3
+    await waitFor(() => expect(mock.calls).toContain("watch_image_drops"));
+    mock.emitImageDrop({ kind: "enter" });
+    mock.emitImageDrop({
+      kind: "drop",
+      files: [
+        { filename: "b.png", mediaType: "image/png", width: 300, height: 200, byteSize: 600, base64Data: SAMPLE_PNG_B64 },
+      ],
+      rejectedCount: 0,
+    });
+    expect(await screen.findByRole("button", { name: "插入图片 #3 b.png" })).toBeInTheDocument();
+
+    // 3. 点击缩略图快捷插入 #2，删除 #2 后原 #3 自动重排为 #2
+    await user.click(screen.getByRole("button", { name: "插入图片 #2 a.png" }));
+    expect(drafts.at(-1)?.text).toContain("#2 ");
+    await user.click(screen.getByRole("button", { name: "移除图片 #2" }));
+    expect(await screen.findByRole("button", { name: "插入图片 #2 b.png" })).toBeInTheDocument();
+  });
+});

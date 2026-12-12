@@ -1,0 +1,546 @@
+import { Image as ImageIcon, ImageOff, X } from "lucide-react";
+import {
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+  type ReactNode,
+  type RefObject,
+} from "react";
+
+import { cn } from "@/lib/cn";
+import { Button } from "@/lib/ui/button";
+import { Dialog } from "@/lib/ui/dialog";
+import { useDismissibleLayer, type DismissReason } from "@/lib/ui/use-dismissible-layer";
+import { getAttachmentData } from "@/services/chat";
+import type { SessionAttachmentDto } from "@/types/ipc-chat";
+import type { ChatMessage, PendingImageAttachment } from "@/types/ui-chat";
+
+import {
+  computeAvailablePopoverHeightAbove,
+  computePopoverHorizontalBounds,
+  observePopoverBounds,
+} from "../composer/popover-bounds";
+import {
+  collectSessionAttachments,
+  formatAttachmentBytes,
+  type AttachmentMentionCandidate,
+} from "./image-attachments";
+import {
+  AttachmentUiContext,
+  useAttachmentUi,
+  type AttachmentUiContextValue,
+} from "./use-composer-attachments";
+
+const MAX_DATA_URL_CACHE = 64;
+
+interface CachedEntry {
+  status: "active" | "expired" | "missing";
+  dataUrl: string | null;
+}
+
+const EMPTY_CACHE: Readonly<Record<string, CachedEntry>> = {};
+
+function useEnsureAttachmentData(
+  attachment: SessionAttachmentDto | null | undefined,
+  ensure: (att: SessionAttachmentDto) => void,
+) {
+  useEffect(() => {
+    if (attachment && attachment.expiredAtMs === undefined) ensure(attachment);
+  }, [attachment, ensure]);
+}
+
+export function AttachmentProvider({
+  sessionId,
+  messages,
+  onReferenceHistoryAttachment,
+  children,
+}: {
+  sessionId: string | null;
+  messages: readonly ChatMessage[];
+  onReferenceHistoryAttachment?: (attachment: SessionAttachmentDto) => void;
+  children: ReactNode;
+}) {
+  const [hoveredState, setHoveredState] = useState<{ sessionId: string | null; seqNo: number | null }>({
+    sessionId,
+    seqNo: null,
+  });
+  const [lightboxState, setLightboxState] = useState<{
+    sessionId: string | null;
+    att: SessionAttachmentDto | null;
+  }>({ sessionId, att: null });
+  const [cacheState, setCacheState] = useState<{
+    sessionId: string | null;
+    entries: Record<string, CachedEntry>;
+  }>({ sessionId, entries: {} });
+
+  const requestedRef = useRef<Set<string>>(new Set());
+  const sessionIdRef = useRef<string | null>(sessionId);
+
+  const cacheEntries = cacheState.sessionId === sessionId ? cacheState.entries : EMPTY_CACHE;
+  const hoveredSeqNo = hoveredState.sessionId === sessionId ? hoveredState.seqNo : null;
+  const lightboxAttachment = lightboxState.sessionId === sessionId ? lightboxState.att : null;
+
+  useEffect(() => {
+    sessionIdRef.current = sessionId;
+    const prefix = sessionId ? `${sessionId}:` : null;
+    for (const key of requestedRef.current) {
+      if (!prefix || !key.startsWith(prefix)) requestedRef.current.delete(key);
+    }
+  }, [sessionId]);
+
+  const sessionAttachments = useMemo(() => collectSessionAttachments(messages), [messages]);
+  const attachmentsBySeqNo = useMemo(
+    () => new Map(sessionAttachments.map((att) => [att.seqNo, att])),
+    [sessionAttachments],
+  );
+  const knownSeqNos = useMemo(
+    () => new Set(sessionAttachments.map((att) => att.seqNo)),
+    [sessionAttachments],
+  );
+
+  const ensureAttachmentData = useCallback(
+    (att: SessionAttachmentDto) => {
+      if (att.expiredAtMs !== undefined || !sessionId) return;
+      const reqKey = `${sessionId}:${att.id}`;
+      if (requestedRef.current.has(reqKey)) return;
+      requestedRef.current.add(reqKey);
+      void getAttachmentData({ sessionId, attachmentId: att.id })
+        .then((res) => {
+          const entry: CachedEntry = {
+            status: res.status,
+            dataUrl: res.status === "active" ? (res.dataUrl ?? null) : null,
+          };
+          setCacheState((prev) => {
+            if (sessionIdRef.current !== sessionId) return prev;
+            const base = prev.sessionId === sessionId ? prev.entries : {};
+            const keys = Object.keys(base).filter((k) => k !== att.id);
+            const trimmed: Record<string, CachedEntry> = {};
+            const start = keys.length >= MAX_DATA_URL_CACHE ? keys.length - MAX_DATA_URL_CACHE + 1 : 0;
+            for (let i = 0; i < start; i += 1) {
+              const evicted = keys[i];
+              if (evicted !== undefined) requestedRef.current.delete(`${sessionId}:${evicted}`);
+            }
+            for (let i = start; i < keys.length; i += 1) {
+              const key = keys[i];
+              if (key !== undefined && base[key]) trimmed[key] = base[key];
+            }
+            trimmed[att.id] = entry;
+            return { sessionId, entries: trimmed };
+          });
+        })
+        .catch(() => {
+          requestedRef.current.delete(reqKey);
+        });
+    },
+    [sessionId],
+  );
+
+  const getCachedDataUrl = useCallback(
+    (att: SessionAttachmentDto) => {
+      if (att.expiredAtMs !== undefined) return { status: "expired" as const, dataUrl: null };
+      return cacheEntries[att.id] ?? { status: "loading" as const, dataUrl: null };
+    },
+    [cacheEntries],
+  );
+
+  const setHoveredSeqNo = useCallback((seqNo: number | null) => {
+    setHoveredState({ sessionId: sessionIdRef.current, seqNo });
+  }, []);
+
+  const openLightbox = useCallback((att: SessionAttachmentDto) => {
+    if (att.expiredAtMs === undefined) {
+      setLightboxState({ sessionId: sessionIdRef.current, att });
+    }
+  }, []);
+
+  const closeLightbox = useCallback(() => {
+    setLightboxState({ sessionId: sessionIdRef.current, att: null });
+  }, []);
+
+  const contextValue = useMemo<AttachmentUiContextValue>(
+    () => ({
+      attachmentsBySeqNo,
+      knownSeqNos,
+      hoveredSeqNo,
+      setHoveredSeqNo,
+      openLightbox,
+      ensureAttachmentData,
+      getCachedDataUrl,
+    }),
+    [
+      attachmentsBySeqNo,
+      ensureAttachmentData,
+      getCachedDataUrl,
+      hoveredSeqNo,
+      knownSeqNos,
+      openLightbox,
+      setHoveredSeqNo,
+    ],
+  );
+
+  const activeLightbox =
+    lightboxAttachment && attachmentsBySeqNo.get(lightboxAttachment.seqNo)?.id === lightboxAttachment.id
+      ? lightboxAttachment
+      : null;
+  useEnsureAttachmentData(activeLightbox, ensureAttachmentData);
+  const lightboxData = activeLightbox ? getCachedDataUrl(activeLightbox) : null;
+
+  return (
+    <AttachmentUiContext.Provider value={contextValue}>
+      {children}
+      <Dialog
+        open={activeLightbox !== null}
+        title={activeLightbox ? `#${activeLightbox.seqNo} ${activeLightbox.filename}` : ""}
+        {...(activeLightbox
+          ? { description: `${activeLightbox.width} × ${activeLightbox.height} · ${formatAttachmentBytes(activeLightbox.byteSize)}` }
+          : {})}
+        size="lg"
+        onClose={closeLightbox}
+        footer={
+          activeLightbox ? (
+            <div className="flex items-center justify-end gap-2">
+              {onReferenceHistoryAttachment && activeLightbox.expiredAtMs === undefined && (
+                <Button
+                  variant="outline"
+                  size="sm"
+                  onClick={() => {
+                    onReferenceHistoryAttachment(activeLightbox);
+                    closeLightbox();
+                  }}
+                >
+                  引用 #{activeLightbox.seqNo}
+                </Button>
+              )}
+              <Button variant="plain" size="sm" onClick={closeLightbox}>
+                关闭
+              </Button>
+            </div>
+          ) : undefined
+        }
+      >
+        {activeLightbox && (
+          <div className="flex min-h-[180px] items-center justify-center rounded-sm bg-surface-subtle p-3">
+            {lightboxData?.dataUrl ? (
+              <img
+                src={lightboxData.dataUrl}
+                alt={activeLightbox.filename}
+                className="max-h-[60vh] max-w-full rounded-xs object-contain"
+              />
+            ) : (
+              <p className="text-ui text-fg-secondary">
+                {lightboxData?.status === "loading" ? "正在加载图片…" : "本地图片已清理或不可用"}
+              </p>
+            )}
+          </div>
+        )}
+      </Dialog>
+    </AttachmentUiContext.Provider>
+  );
+}
+
+export function ImageRefChip({ seqNo, container }: { seqNo: number; container: "user" | "assistant" }) {
+  const { attachmentsBySeqNo, hoveredSeqNo, setHoveredSeqNo, openLightbox } = useAttachmentUi();
+  const att = attachmentsBySeqNo.get(seqNo);
+  if (!att) return <>#{seqNo}</>;
+  const expired = att.expiredAtMs !== undefined;
+  const highlighted = hoveredSeqNo === seqNo;
+  const sharedProps = {
+    type: "button" as const,
+    "data-image-ref-chip": seqNo,
+    "data-image-ref-container": container,
+    "data-image-ref-active": highlighted ? "true" : undefined,
+    "aria-label": expired
+      ? `图片 #${seqNo} ${att.filename}（已清理）`
+      : `查看图片 #${seqNo} ${att.filename}`,
+    "aria-disabled": expired || undefined,
+    title: expired ? `#${seqNo} ${att.filename} · 已清理` : `#${seqNo} ${att.filename}`,
+    onMouseEnter: () => setHoveredSeqNo(seqNo),
+    onMouseLeave: () => setHoveredSeqNo(null),
+    onClick: () => {
+      if (!expired) openLightbox(att);
+    },
+  };
+  const baseClass =
+    "mx-0.5 inline-flex items-baseline rounded-xs border px-1 font-mono text-meta transition-colors duration-140 ease-apple focus-visible:ring-2 focus-visible:ring-accent focus-visible:outline-none";
+
+  if (container === "assistant" && highlighted) {
+    return (
+      <button
+        {...sharedProps}
+        className={cn(baseClass, expired && "cursor-default", "border-accent-border bg-accent-soft text-accent")}
+      >
+        #{seqNo}
+      </button>
+    );
+  }
+
+  return (
+    <button
+      {...sharedProps}
+      className={cn(
+        baseClass,
+        expired && "cursor-default",
+        container === "user"
+          ? highlighted
+            ? "border-accent bg-surface-raised text-accent"
+            : "border-hairline bg-surface-raised text-fg hover:border-accent hover:text-accent"
+          : "border-hairline bg-surface-subtle text-fg",
+      )}
+    >
+      #{seqNo}
+    </button>
+  );
+}
+
+function MessageAttachmentTile({ attachment }: { attachment: SessionAttachmentDto }) {
+  const { hoveredSeqNo, setHoveredSeqNo, openLightbox, ensureAttachmentData, getCachedDataUrl } = useAttachmentUi();
+  useEnsureAttachmentData(attachment, ensureAttachmentData);
+  const highlighted = hoveredSeqNo === attachment.seqNo;
+
+  if (attachment.expiredAtMs !== undefined) {
+    return (
+      <span
+        data-attachment-seq={attachment.seqNo}
+        data-attachment-expired="true"
+        data-attachment-highlighted={highlighted ? "true" : undefined}
+        onMouseEnter={() => setHoveredSeqNo(attachment.seqNo)}
+        onMouseLeave={() => setHoveredSeqNo(null)}
+        className={cn(
+          "inline-flex items-center gap-1.5 rounded-sm border bg-surface-subtle px-2.5 py-1.5 text-meta transition-colors duration-140 ease-apple",
+          highlighted ? "border-accent text-accent" : "border-hairline text-fg-secondary",
+        )}
+      >
+        <ImageOff size={14} strokeWidth={1.6} aria-hidden className="shrink-0" />
+        <span className="max-w-[220px] truncate font-mono">
+          #{attachment.seqNo} {attachment.filename} · 已清理
+        </span>
+      </span>
+    );
+  }
+
+  const { dataUrl } = getCachedDataUrl(attachment);
+  return (
+    <button
+      type="button"
+      data-attachment-seq={attachment.seqNo}
+      data-attachment-highlighted={highlighted ? "true" : undefined}
+      aria-label={`查看图片 #${attachment.seqNo} ${attachment.filename}`}
+      onMouseEnter={() => setHoveredSeqNo(attachment.seqNo)}
+      onMouseLeave={() => setHoveredSeqNo(null)}
+      onClick={() => openLightbox(attachment)}
+      className={cn(
+        "inline-flex items-center gap-2 rounded-sm border bg-surface-raised p-1 pr-2.5 text-left transition-colors duration-140 ease-apple focus-visible:ring-2 focus-visible:ring-accent focus-visible:outline-none",
+        highlighted ? "border-accent text-accent" : "border-hairline text-fg hover:border-border-strong",
+      )}
+    >
+      <span className="flex size-12 shrink-0 items-center justify-center overflow-hidden rounded-xs bg-surface-subtle">
+        {dataUrl ? (
+          <img src={dataUrl} alt={attachment.filename} className="size-full object-cover" />
+        ) : (
+          <ImageIcon size={16} strokeWidth={1.6} aria-hidden className="text-fg-tertiary" />
+        )}
+      </span>
+      <span className="flex min-w-0 flex-col">
+        <span className={cn("font-mono text-meta font-medium", highlighted ? "text-accent" : "text-fg")}>
+          #{attachment.seqNo}
+        </span>
+        <span className="max-w-[120px] truncate text-meta text-fg-secondary">{attachment.filename}</span>
+      </span>
+    </button>
+  );
+}
+
+export function MessageAttachments({ attachments }: { attachments: readonly SessionAttachmentDto[] }) {
+  return (
+    <div data-message-attachments className="flex flex-wrap items-center gap-2">
+      {attachments.map((att) => (
+        <MessageAttachmentTile key={att.id} attachment={att} />
+      ))}
+    </div>
+  );
+}
+
+export function ComposerAttachmentStrip({
+  items,
+  startSeqNo,
+  error,
+  onInsertRef,
+  onRemove,
+  onClearError,
+}: {
+  items: readonly PendingImageAttachment[];
+  startSeqNo: number;
+  error: string | null;
+  onInsertRef: (seqNo: number) => void;
+  onRemove: (id: string) => void;
+  onClearError: () => void;
+}) {
+  if (items.length === 0 && !error) return null;
+  return (
+    <>
+      {items.length > 0 && (
+        <div data-composer-attachments className="mb-2 flex flex-wrap items-center gap-2 border-b border-hairline pb-2">
+          {items.map((item, idx) => {
+            const seqNo = startSeqNo + idx;
+            return (
+              <div
+                key={item.id}
+                data-pending-attachment={seqNo}
+                className="inline-flex items-center gap-1.5 rounded-sm border border-hairline bg-surface-subtle p-1 pr-1.5"
+              >
+                <button
+                  type="button"
+                  title={`插入引用 #${seqNo}`}
+                  aria-label={`插入图片 #${seqNo} ${item.filename}`}
+                  onClick={() => onInsertRef(seqNo)}
+                  className="inline-flex items-center gap-1.5 rounded-xs text-left focus-visible:ring-2 focus-visible:ring-accent focus-visible:outline-none"
+                >
+                  <img src={item.previewUrl} alt={item.filename} className="size-9 shrink-0 rounded-xs object-cover" />
+                  <span className="flex min-w-0 flex-col">
+                    <span className="font-mono text-meta font-medium text-fg">#{seqNo}</span>
+                    <span className="max-w-[96px] truncate text-meta text-fg-secondary">{item.filename}</span>
+                  </span>
+                </button>
+                <button
+                  type="button"
+                  aria-label={`移除图片 #${seqNo}`}
+                  title="移除图片"
+                  onClick={() => onRemove(item.id)}
+                  className="inline-flex size-5 shrink-0 items-center justify-center rounded-xs text-fg-secondary transition-colors duration-140 ease-apple hover:bg-fill-hover hover:text-fg focus-visible:ring-2 focus-visible:ring-accent focus-visible:outline-none"
+                >
+                  <X size={12} strokeWidth={1.8} aria-hidden />
+                </button>
+              </div>
+            );
+          })}
+        </div>
+      )}
+      {error && (
+        <div
+          data-attachment-error
+          role="alert"
+          className="mb-2 flex items-center justify-between gap-2 rounded-sm bg-danger-soft px-2.5 py-1.5 text-meta text-danger"
+        >
+          <span className="min-w-0 flex-1 break-words">{error}</span>
+          <Button variant="plain" size="icon-sm" aria-label="关闭图片提示" className="shrink-0" onClick={onClearError}>
+            <X size={12} strokeWidth={1.6} aria-hidden />
+          </Button>
+        </div>
+      )}
+    </>
+  );
+}
+
+function CandidateThumb({ item }: { item: AttachmentMentionCandidate }) {
+  const { ensureAttachmentData, getCachedDataUrl } = useAttachmentUi();
+  useEnsureAttachmentData(item.attachment, ensureAttachmentData);
+  if (item.expired) {
+    return (
+      <span className="flex size-7 shrink-0 items-center justify-center rounded-xs bg-surface-subtle">
+        <ImageOff size={13} strokeWidth={1.6} aria-hidden className="text-fg-tertiary" />
+      </span>
+    );
+  }
+  const src = item.previewUrl ?? (item.attachment ? getCachedDataUrl(item.attachment).dataUrl : null);
+  return (
+    <span className="flex size-7 shrink-0 items-center justify-center overflow-hidden rounded-xs bg-surface-subtle">
+      {src ? (
+        <img src={src} alt={item.filename} className="size-full object-cover" />
+      ) : (
+        <ImageIcon size={13} strokeWidth={1.6} aria-hidden className="text-fg-tertiary" />
+      )}
+    </span>
+  );
+}
+
+export function ImageReferencePopover({
+  open,
+  menuId,
+  anchorRef,
+  dismissAnchorRef,
+  candidates,
+  highlightedIndex,
+  onHighlight,
+  onSelect,
+  onDismiss,
+}: {
+  open: boolean;
+  menuId: string;
+  anchorRef: RefObject<HTMLDivElement | null>;
+  dismissAnchorRef: RefObject<HTMLElement | null>;
+  candidates: readonly AttachmentMentionCandidate[];
+  highlightedIndex: number;
+  onHighlight: (index: number) => void;
+  onSelect: (candidate: AttachmentMentionCandidate) => void;
+  onDismiss: (reason: DismissReason) => void;
+}) {
+  const menuRef = useRef<HTMLDivElement>(null);
+  useDismissibleLayer({ open, refs: [dismissAnchorRef, menuRef], onDismiss });
+
+  useLayoutEffect(() => {
+    const menu = menuRef.current;
+    const anchor = anchorRef.current;
+    if (!open || !menu) return;
+    const update = () => {
+      const maxHeight = computeAvailablePopoverHeightAbove(anchor, 96, 260);
+      menu.style.maxHeight = maxHeight !== null ? `${maxHeight}px` : "";
+      const anchorW = anchor?.getBoundingClientRect().width ?? 0;
+      const prefW = anchorW > 0 ? Math.min(380, Math.floor(anchorW)) : 380;
+      const horiz = computePopoverHorizontalBounds(anchor, prefW, { minWidth: Math.min(220, prefW) });
+      menu.style.width = horiz !== null ? `${horiz.width}px` : "";
+      menu.style.left = horiz !== null ? `${horiz.left}px` : "";
+    };
+    const cleanup = observePopoverBounds(anchor, update);
+    return () => {
+      cleanup();
+      menu.style.maxHeight = "";
+      menu.style.width = "";
+      menu.style.left = "";
+    };
+  }, [anchorRef, open]);
+
+  if (!open) return null;
+
+  return (
+    <div
+      ref={menuRef}
+      id={menuId}
+      data-image-ref-popover
+      className="absolute bottom-full left-0 z-20 mb-2 w-[380px] max-w-[calc(100vw-3rem)] overflow-y-auto rounded-md border border-hairline bg-surface-raised p-1.5 shadow-popover"
+    >
+      {candidates.length === 0 ? (
+        <p role="status" className="px-2.5 py-2 text-meta text-fg-secondary">
+          未找到匹配的图片
+        </p>
+      ) : (
+        <div role="listbox" aria-label="引用图片" className="space-y-0.5">
+          {candidates.map((item, idx) => (
+            <button
+              key={item.key}
+              type="button"
+              role="option"
+              aria-selected={idx === highlightedIndex}
+              onMouseDown={(event) => event.preventDefault()}
+              onMouseEnter={() => onHighlight(idx)}
+              onClick={() => onSelect(item)}
+              className={cn(
+                "flex w-full items-center gap-2 rounded-sm px-2 py-1.5 text-left transition-colors duration-140 ease-apple focus-visible:ring-2 focus-visible:ring-accent focus-visible:outline-none",
+                idx === highlightedIndex ? "bg-fill-selected text-fg" : "text-fg hover:bg-fill-hover",
+              )}
+            >
+              <CandidateThumb item={item} />
+              <span className="font-mono text-ui font-medium text-fg">#{item.seqNo}</span>
+              <span className="min-w-0 flex-1 truncate text-ui text-fg-secondary">{item.filename}</span>
+              <span className="shrink-0 text-meta text-fg-secondary">
+                {item.expired ? "已清理" : item.kind === "pending" ? "待发送" : "历史"}
+              </span>
+            </button>
+          ))}
+        </div>
+      )}
+    </div>
+  );
+}

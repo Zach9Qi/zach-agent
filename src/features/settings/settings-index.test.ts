@@ -56,6 +56,7 @@ describe("settings-index 搜索语料与静态设置项一致性守卫", () => {
         emptyMatch.generalAppearance &&
         emptyMatch.generalExecution &&
         emptyMatch.generalCompaction &&
+        emptyMatch.generalAttachment &&
         emptyMatch.generalTerminal &&
         emptyMatch.providers &&
         emptyMatch.securityMode &&
@@ -87,6 +88,12 @@ describe("settings-index 搜索语料与静态设置项一致性守卫", () => {
       { query: "自动压缩上下文", check: (m) => m.general && m.generalCompaction },
       { query: "自动压缩触发阈值", check: (m) => m.general && m.generalCompaction },
       { query: "compact", check: (m) => m.general && m.generalCompaction },
+      {
+        query: "图片保留期限",
+        check: (m) => m.general && m.generalAttachment && !m.generalAppearance && !m.generalTerminal,
+      },
+      { query: "永久保留", check: (m) => m.general && m.generalAttachment },
+      { query: "attachmentRetentionDays", check: (m) => m.general && m.generalAttachment },
       {
         query: "Git Bash",
         check: (m) => m.general && m.generalTerminal && !m.generalAppearance && !m.generalExecution,

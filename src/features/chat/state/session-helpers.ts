@@ -4,6 +4,7 @@ import type {
   CompactionTriggerKind,
   ContextStatusDto,
   RunFinishedOutcome,
+  SessionAttachmentDto,
   SessionCompactionDto,
   SessionSummaryDto,
   TraceStepDto,
@@ -41,6 +42,7 @@ export interface RunAcceptedPayload {
   userMessageId: string;
   assistantMessageId: string;
   activeModel?: string | null;
+  attachments?: SessionAttachmentDto[];
 }
 
 /** 面向 useChatStreamRunner 的领域写入端口，避免向外泄露内部 React setState。 */
@@ -114,7 +116,9 @@ export function deriveTitleFromContent(content: string): string {
 export function deriveSessionTitle(messages: readonly ChatMessage[]): string {
   const firstUser = messages.find((item) => item.role === "user");
   if (!firstUser) return "新对话";
-  return deriveTitleFromContent(firstUser.content);
+  const fromText = deriveTitleFromContent(firstUser.content);
+  if (fromText !== "新对话" || !firstUser.attachments?.length) return fromText;
+  return deriveTitleFromContent(firstUser.attachments[0]?.filename ?? "") || "图片 #1";
 }
 
 export function sortSessionsByRecency(list: readonly SessionSummaryDto[]): SessionSummaryDto[] {
@@ -210,6 +214,7 @@ export function upsertAcceptedSessionSummary(
     approvalMode: ApprovalMode;
     activeModel?: string | null;
     workspaceRoot?: string;
+    attachments?: SessionAttachmentDto[];
     now: number;
   },
 ): SessionSummaryDto[] {
@@ -231,9 +236,12 @@ export function upsertAcceptedSessionSummary(
       ),
     );
   }
+  const fallbackImageTitle = params.attachments?.length
+    ? (firstNonEmptyLine(params.attachments[0]?.filename ?? "") || "图片 #1")
+    : "新对话";
   const created: SessionSummaryDto = {
     id: params.ackSessionId,
-    title: deriveTitleFromContent(params.content),
+    title: params.content.trim() ? deriveTitleFromContent(params.content) : fallbackImageTitle,
     approvalMode: params.approvalMode,
     ...(params.activeModel ? { model: params.activeModel } : {}),
     ...(params.workspaceRoot !== undefined ? { workspaceRoot: params.workspaceRoot } : {}),
@@ -252,6 +260,7 @@ export function appendAcceptedRunMessages(
     content: string;
     userMessageId: string;
     assistantMessageId: string;
+    attachments?: SessionAttachmentDto[];
   },
 ): Record<string, SessionTranscriptState> {
   const existing = prev[params.ackSessionId] ?? { messages: [], error: null };
@@ -264,7 +273,12 @@ export function appendAcceptedRunMessages(
       compactionNotice: null,
       messages: [
         ...existing.messages,
-        { id: params.userMessageId, role: "user", content: params.content },
+        {
+          id: params.userMessageId,
+          role: "user",
+          content: params.content,
+          ...(params.attachments?.length ? { attachments: params.attachments } : {}),
+        },
         {
           id: params.assistantMessageId,
           role: "assistant",

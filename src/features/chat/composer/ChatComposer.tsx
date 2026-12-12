@@ -1,11 +1,23 @@
-import { ArrowUp, Eye, Square, X } from "lucide-react";
+import { AlertCircle, ArrowUp, Eye, ImagePlus, Square, X } from "lucide-react";
 import { useEffect, useId, useMemo, useRef, useState, type FormEvent, type KeyboardEvent } from "react";
 
+import { cn } from "@/lib/cn";
 import { Button } from "@/lib/ui/button";
 import { findEdgeEnabledIndex } from "@/lib/ui/option-navigation";
 import { useAutoResizeTextarea } from "@/lib/ui/use-auto-resize-textarea";
 import type { SettingsTabId } from "@/types/ui-navigation";
 
+import {
+  ComposerAttachmentStrip,
+  ImageReferencePopover,
+} from "../attachments/AttachmentViews";
+import {
+  collectSessionAttachments,
+  isActiveModelVisionBlocked,
+  MAX_IMAGES_PER_MESSAGE,
+  pruneRemovedReferencedIds,
+} from "../attachments/image-attachments";
+import { useComposerAttachments } from "../attachments/use-composer-attachments";
 import type {
   ChatApprovalModeSlice,
   ChatConversationSlice,
@@ -94,8 +106,10 @@ export function ChatComposer({
 
   const anchorRef = useRef<HTMLDivElement>(null);
   const textareaRef = useRef<HTMLTextAreaElement>(null);
+  const fileInputRef = useRef<HTMLInputElement>(null);
   const handledFocusSignalRef = useRef(focusComposerSignal);
   const menuId = useId();
+  const mentionMenuId = useId();
 
   const [dismissedMenuKey, setDismissedMenuKey] = useState<string | null>(null);
   const [highlightedId, setHighlightedId] = useState<SlashCommandId | null>(null);
@@ -187,11 +201,34 @@ export function ChatComposer({
 
   const baseComposerReady = isDesktop && !isComposerBusy;
 
+  const sessionAttachments = useMemo(() => collectSessionAttachments(messages), [messages]);
+  const img = useComposerAttachments({
+    sessionKey,
+    isDesktop,
+    active,
+    disabled: isComposerBusy,
+    slashMenuOpen: menuOpen,
+    draft,
+    sessionAttachments,
+    textareaRef,
+    onDraftChange: conversation.onDraftChange,
+  });
+  const visionBlocked = useMemo(
+    () =>
+      isActiveModelVisionBlocked(
+        runtime.status,
+        img.pendingAttachments.length,
+        draft.referencedAttachmentIds ?? [],
+        sessionAttachments,
+      ),
+    [draft.referencedAttachmentIds, img.pendingAttachments.length, runtime.status, sessionAttachments],
+  );
+
   const submission = resolveComposerSubmission(draft);
   const canSend =
     activeCommandAvailability !== null
       ? baseComposerReady && activeCommandAvailability.enabled
-      : baseComposerReady && submission.kind !== "blocked";
+      : baseComposerReady && !visionBlocked && submission.kind !== "blocked";
 
   function activateSlashCommand(commandId: SlashCommandId) {
     setDismissedMenuKey(null);
@@ -209,7 +246,21 @@ export function ChatComposer({
 
   function handleTextChange(nextText: string) {
     setDismissedMenuKey(null);
-    conversation.onDraftChange(applyComposerTextChange(draft, nextText));
+    const prunedRefs = pruneRemovedReferencedIds(
+      nextText,
+      draft.referencedAttachmentIds,
+      sessionAttachments,
+    );
+    const baseDraft =
+      prunedRefs === draft.referencedAttachmentIds
+        ? draft
+        : {
+            commandId: draft.commandId,
+            text: draft.text,
+            ...(draft.attachments?.length ? { attachments: draft.attachments } : {}),
+            ...(prunedRefs ? { referencedAttachmentIds: prunedRefs } : {}),
+          };
+    conversation.onDraftChange(applyComposerTextChange(baseDraft, nextText));
   }
 
   function handleSubmit(event: FormEvent<HTMLFormElement>) {
@@ -220,6 +271,7 @@ export function ChatComposer({
   }
 
   function handleKeyDown(event: KeyboardEvent<HTMLTextAreaElement>) {
+    if (img.handleMentionKeyDown(event)) return;
     if (isApprovalModeCycleShortcut(event)) {
       if (menuOpen) {
         event.preventDefault();
@@ -364,10 +416,36 @@ export function ChatComposer({
         }}
       />
 
+      <ImageReferencePopover
+        open={img.mentionOpen}
+        menuId={mentionMenuId}
+        anchorRef={anchorRef}
+        dismissAnchorRef={textareaRef}
+        candidates={img.mentionCandidates}
+        highlightedIndex={img.mentionHighlightIdx}
+        onHighlight={img.setMentionHighlightIdx}
+        onSelect={img.selectMentionCandidate}
+        onDismiss={img.dismissMention}
+      />
+
       <form
         onSubmit={handleSubmit}
-        className="rounded-lg bg-surface-raised px-3 pt-3 pb-2.5 shadow-composer focus-within:ring-1 focus-within:ring-accent @lg:px-4"
+        onDragOver={img.handleDragOver}
+        onDragLeave={img.handleDragLeave}
+        onDrop={img.handleDrop}
+        className={cn(
+          "rounded-lg bg-surface-raised px-3 pt-3 pb-2.5 shadow-composer focus-within:ring-1 focus-within:ring-accent @lg:px-4",
+          img.isDraggingOver && "ring-1 ring-accent",
+        )}
       >
+        <ComposerAttachmentStrip
+          items={img.pendingAttachments}
+          startSeqNo={img.nextSeqNo}
+          error={img.attachmentError}
+          onInsertRef={img.handleInsertPendingRef}
+          onRemove={img.handleRemovePending}
+          onClearError={img.clearAttachmentError}
+        />
         {activeCommand !== null && (
           <div
             data-composer-command-bar
@@ -401,15 +479,32 @@ export function ChatComposer({
         <textarea
           ref={textareaRef}
           aria-label="输入消息"
-          aria-controls={menuOpen ? menuId : undefined}
+          aria-controls={menuOpen ? menuId : img.mentionOpen ? mentionMenuId : undefined}
           aria-activedescendant={activeDescendantId}
           rows={1}
           value={draft.text}
-          onChange={(event) => handleTextChange(event.target.value)}
+          onChange={(event) => {
+            handleTextChange(event.target.value);
+            img.applyCursorUpdate(event.currentTarget);
+          }}
+          onClick={(event) => img.applyCursorUpdate(event.currentTarget)}
+          onKeyUp={(event) => img.applyCursorUpdate(event.currentTarget)}
+          onPaste={img.handlePaste}
           onKeyDown={handleKeyDown}
           placeholder={placeholder}
           className="block max-h-[min(140px,22vh)] min-h-11 w-full resize-none overflow-y-auto bg-transparent text-body text-fg outline-none placeholder:text-fg-tertiary"
         />
+
+        {visionBlocked && (
+          <p
+            data-vision-blocked-hint
+            role="status"
+            className="mt-1.5 flex items-center gap-1.5 rounded-sm bg-warning-soft px-2.5 py-1 text-meta text-warning"
+          >
+            <AlertCircle size={13} strokeWidth={1.6} aria-hidden className="shrink-0" />
+            <span>当前模型不支持图片输入，请切换支持视觉的模型后发送。</span>
+          </p>
+        )}
 
         {approvalMode?.mode === "read_only" && (
           <p
@@ -424,6 +519,36 @@ export function ChatComposer({
 
         <div className="mt-2 flex min-w-0 items-center gap-1.5 border-t border-hairline pt-2">
           <div className="flex min-w-0 flex-1 items-center gap-1.5">
+            {!isDesktop && (
+              <input
+                ref={fileInputRef}
+                type="file"
+                accept="image/png,image/jpeg,image/webp,image/gif"
+                multiple
+                className="hidden"
+                onChange={(event) => {
+                  const files = Array.from(event.target.files ?? []);
+                  event.target.value = "";
+                  void img.ingestBrowserFiles(files);
+                }}
+              />
+            )}
+            <Button
+              variant="plain"
+              size="icon-sm"
+              aria-label="添加图片"
+              title="添加图片"
+              disabled={isComposerBusy || img.pendingAttachments.length >= MAX_IMAGES_PER_MESSAGE}
+              onClick={() => {
+                if (isDesktop) {
+                  void img.handlePickDesktopImages();
+                } else {
+                  fileInputRef.current?.click();
+                }
+              }}
+            >
+              <ImagePlus size={15} strokeWidth={1.6} aria-hidden />
+            </Button>
             <ModelSwitcher
               isDesktop={isDesktop}
               active={active}

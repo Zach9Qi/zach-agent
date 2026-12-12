@@ -133,6 +133,47 @@ export default tseslint.config(
       // 该规则不支持自定义信息；修复方法：按职责移到 types/lib/shared/services/features/app/dev 之一，
       // 确需新增顶层目录时先更新 docs/architecture/overview.md 与本配置。
       "boundaries/no-unknown-files": "error",
+      "no-restricted-imports": [
+        "error",
+        {
+          paths: [
+            {
+              name: "@tauri-apps/api/event",
+              message:
+                "禁止导入 @tauri-apps/api/event（ACL 已禁用 core:event:*），桌面事件推送请改用 tauri::ipc::Channel",
+            },
+          ],
+        },
+      ],
+      "no-restricted-syntax": [
+        "error",
+        {
+          selector: 'ImportExpression[source.value="@tauri-apps/api/event"]',
+          message:
+            "禁止动态导入 @tauri-apps/api/event（ACL 已禁用 core:event:*），桌面事件推送请改用 tauri::ipc::Channel",
+        },
+        {
+          selector:
+            'CallExpression[callee.name="require"][arguments.0.value="@tauri-apps/api/event"]',
+          message:
+            "禁止引入 @tauri-apps/api/event（ACL 已禁用 core:event:*），桌面事件推送请改用 tauri::ipc::Channel",
+        },
+        {
+          selector: 'CallExpression[callee.name="onDragDropEvent"]',
+          message:
+            "禁止调用 onDragDropEvent（依赖被 ACL 禁用的 core:event:*），桌面拖放请改用 watchImageDrops",
+        },
+        {
+          selector: 'CallExpression[callee.property.name="onDragDropEvent"]',
+          message:
+            "禁止调用 onDragDropEvent（依赖被 ACL 禁用的 core:event:*），桌面拖放请改用 watchImageDrops",
+        },
+        {
+          selector: 'ImportSpecifier[imported.name="onDragDropEvent"]',
+          message:
+            "禁止导入 onDragDropEvent（依赖被 ACL 禁用的 core:event:*），桌面拖放请改用 watchImageDrops",
+        },
+      ],
       "boundaries/dependencies": [
         "error",
         {

@@ -3,6 +3,7 @@
 import type {
   PartialTokenUsageDto,
   RunFinishedOutcome,
+  SessionAttachmentDto,
   TokenUsageDto,
   ToolCallStatus,
   TraceStepDto,
@@ -46,6 +47,17 @@ export type TimelineStep = Omit<TraceStepDto, "toolCalls" | "status"> & {
 
 export type ChatMessageStatus = "streaming" | RunFinishedOutcome;
 
+export interface PendingImageAttachment {
+  id: string;
+  filename: string;
+  mediaType: string;
+  base64Data: string;
+  width: number;
+  height: number;
+  byteSize: number;
+  previewUrl: string;
+}
+
 export interface ChatMessage {
   id: string;
   role: "user" | "assistant";
@@ -57,6 +69,7 @@ export interface ChatMessage {
   usage?: TokenUsageDto;
   error?: IpcError;
   steps?: TimelineStep[];
+  attachments?: SessionAttachmentDto[];
 }
 
 export interface CompactionNotice {

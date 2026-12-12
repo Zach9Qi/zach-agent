@@ -108,7 +108,7 @@ export function useChatDomain({
     coord: coordinator,
     activeSessionId: chatSessions.activeSessionId,
     newSessionViewId: chatSessions.newSessionViewId,
-    readDraft: (sessionId) => chatSessions.readDraft(sessionId).text,
+    readDraft: chatSessions.readDraft,
     countUserMessages: chatSessions.countUserMessages,
     activeModel,
     isWorkspaceSaving: workspace.isWorkspaceSaving,
@@ -219,6 +219,7 @@ export function useChatDomain({
   }, [coordinator, refreshSessionContextStatus]);
 
   const conversationSlice: ChatConversationSlice = {
+    sessionId: chatSessions.activeSessionId,
     loading: chatSessions.isCurrentSessionLoading,
     messages: chatSessions.currentMessages,
     draft: chatSessions.currentDraft,

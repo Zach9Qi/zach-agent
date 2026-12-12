@@ -188,6 +188,7 @@ export function useSessionTranscriptActions({
           approvalMode: payload.approvalMode,
           ...(payload.activeModel !== undefined ? { activeModel: payload.activeModel } : {}),
           ...(payload.workspaceRoot !== undefined ? { workspaceRoot: payload.workspaceRoot } : {}),
+          ...(payload.attachments?.length ? { attachments: payload.attachments } : {}),
           now,
         }),
       );
