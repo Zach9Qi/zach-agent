@@ -18,7 +18,7 @@ use serde_json::{Value, json};
 use tool_fs::{TOOL_EDIT, TOOL_FIND, TOOL_GREP, TOOL_READ, TOOL_WRITE};
 use tool_terminal::TOOL_EXEC;
 
-use crate::dto::{BuiltinToolDefaultsDto, BuiltinToolPolicyActionDto};
+use crate::dto::{BuiltinToolDefaultsDto, BuiltinToolPolicyActionDto, IpcErrorCode};
 use crate::policy_config::PersistentPolicyConfig;
 
 use tool_terminal::ShellKind;
@@ -26,8 +26,9 @@ use tool_terminal::ShellKind;
 use super::assembly::build_policy_config_for_tools;
 use super::{
     SafeCommandPrefix, SessionAlwaysGrant, SessionApprovalHook, SessionApprovalStore,
-    build_default_policy_config, build_policy_config_from_settings,
-    build_workspace_tools_and_engine_with_policy_and_tools, classify_safe_command_prefix_for,
+    WorkspaceRuntimeServices, build_default_policy_config, build_policy_config_from_settings,
+    build_workspace_tools_and_engine_with_policy_and_tools,
+    build_workspace_tools_and_engine_with_runtime_services, classify_safe_command_prefix_for,
     has_unquoted_redirection_or_wildcard_for, is_eligible_for_session_always,
     validate_always_upgrade,
 };
@@ -1014,4 +1015,61 @@ async fn exec_log_dir_allows_read_without_approval_and_blocks_write_or_edit() {
 
     let _ = fs::remove_dir_all(&log_dir);
     let _ = fs::remove_dir_all(&ws);
+}
+
+#[test]
+fn exec_log_dir_rejects_intermediate_symlink_or_junction_ancestor() {
+    let base = temp_workspace("exec_log_ancestor_link");
+    let ws = base.join("ws");
+    let outside = base.join("outside");
+    let link_parent = base.join("link_parent");
+    fs::create_dir_all(&ws).expect("创建工作区");
+    fs::create_dir_all(&outside).expect("创建外部目录");
+
+    #[cfg(unix)]
+    std::os::unix::fs::symlink(&outside, &link_parent).expect("创建符号链接目录");
+    #[cfg(windows)]
+    {
+        let status = std::process::Command::new("cmd")
+            .args([
+                "/C",
+                "mklink",
+                "/J",
+                &link_parent.to_string_lossy(),
+                &outside.to_string_lossy(),
+            ])
+            .status()
+            .expect("执行 mklink /J");
+        assert!(status.success(), "mklink /J 失败");
+    }
+
+    let nested_log_dir = link_parent.join("session-1").join("logs");
+    let canon_ws = workspace_sandbox::strip_display_path(&fs::canonicalize(&ws).expect("规范化"))
+        .to_string_lossy()
+        .into_owned();
+
+    let Err(err) = build_workspace_tools_and_engine_with_runtime_services(
+        &canon_ws,
+        &PersistentPolicyConfig::default(),
+        &[],
+        &[],
+        None,
+        WorkspaceRuntimeServices {
+            exec_log_dir: Some(nested_log_dir),
+            ..WorkspaceRuntimeServices::default()
+        },
+    ) else {
+        panic!("中间祖先为符号链接/目录联接时必须拒绝创建日志目录");
+    };
+    assert_eq!(err.code, IpcErrorCode::InternalError);
+    assert!(
+        !outside.join("session-1").exists(),
+        "绝不能穿透链接在外部目录内新建子目录"
+    );
+
+    #[cfg(windows)]
+    let _ = fs::remove_dir(&link_parent);
+    #[cfg(unix)]
+    let _ = fs::remove_file(&link_parent);
+    let _ = fs::remove_dir_all(&base);
 }
