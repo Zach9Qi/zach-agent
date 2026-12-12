@@ -2,7 +2,6 @@ import { Layers, X } from "lucide-react";
 import { useId, useLayoutEffect, useRef, useState } from "react";
 
 import { Button } from "@/lib/ui/button";
-import { TextField } from "@/lib/ui/text-field";
 import { useDismissibleLayer } from "@/lib/ui/use-dismissible-layer";
 import type { ContextStatusDto } from "@/types/ipc-chat";
 
@@ -14,26 +13,19 @@ import {
 import { formatTokenCount } from "../timeline/step-format";
 
 import {
-  computeContextBreakdownBar,
+  computeContextUsageBar,
   formatContextUsagePercent,
-  formatContextUsageSourceLabel,
   resolveContextPressureLevel,
-  validateCompactFocus,
   type ContextPressureLevel,
 } from "./compaction-helpers";
 
 const MAX_POPOVER_HEIGHT = 360;
-const MIN_POPOVER_HEIGHT = 200;
-const CONTEXT_POPOVER_PREFERRED_WIDTH = 300;
+const MIN_POPOVER_HEIGHT = 180;
+const CONTEXT_POPOVER_PREFERRED_WIDTH = 288;
 
 export interface ContextStatusPopoverProps {
   status: ContextStatusDto;
-  isDesktop: boolean;
   active?: boolean;
-  canCompact: boolean;
-  isCompacting: boolean;
-  onCompact: (focus?: string) => void;
-  onCancelCompact: () => void;
 }
 
 const VALUE_TONE_CLASS: Record<ContextPressureLevel, string> = {
@@ -49,21 +41,11 @@ const BAR_PRIMARY_CLASS: Record<ContextPressureLevel, string> = {
 };
 
 /**
- * 输入舱下方会话指标带中的「上下文」交互微项与向上弹出的状态/手动压缩浮层（T-085 / ADR-0025）。
+ * 输入舱下方会话指标带中的「上下文」交互微项与向上弹出的精简只读上下文占用浮层（T-085 / T-120 / ADR-0025）。
  */
-function ContextStatusPopoverContent({
-  status,
-  isDesktop,
-  active = true,
-  canCompact,
-  isCompacting,
-  onCompact,
-  onCancelCompact,
-}: ContextStatusPopoverProps) {
+function ContextStatusPopoverContent({ status, active = true }: ContextStatusPopoverProps) {
   const [open, setOpen] = useState(false);
   const effectiveOpen = open && active;
-  const [focusInput, setFocusInput] = useState("");
-  const [focusError, setFocusError] = useState<string | null>(null);
   const containerRef = useRef<HTMLDivElement>(null);
   const triggerRef = useRef<HTMLButtonElement>(null);
   const dialogRef = useRef<HTMLDivElement>(null);
@@ -116,24 +98,17 @@ function ContextStatusPopoverContent({
     },
   });
 
-  const percentLabel = formatContextUsagePercent(status);
-  const pressure = resolveContextPressureLevel(status);
-  const breakdown = computeContextBreakdownBar(status);
-  const sourceLabel = formatContextUsageSourceLabel(status.usageSource);
-  const summaryTitle = `上下文占用 ${formatTokenCount(status.usedTokens)} / ${formatTokenCount(status.windowTokens)} tokens（${sourceLabel}）`;
-
-  function handleCompactSubmit() {
-    if (!canCompact) return;
-    const parsed = validateCompactFocus(focusInput);
-    if (!parsed.ok) {
-      setFocusError(parsed.message);
-      return;
-    }
-    setFocusError(null);
-    setFocusInput("");
-    setOpen(false);
-    onCompact(parsed.value);
-  }
+  const windowKnown = status.windowTokensKnown && status.windowTokens > 0;
+  const usedLabel = formatTokenCount(status.usedTokens);
+  const windowLabel = windowKnown ? formatTokenCount(status.windowTokens) : "";
+  const percentLabel = windowKnown ? formatContextUsagePercent(status) : "";
+  const pressure: ContextPressureLevel = windowKnown
+    ? resolveContextPressureLevel(status)
+    : "normal";
+  const usageBar = windowKnown ? computeContextUsageBar(status) : null;
+  const summaryTitle = windowKnown
+    ? `上下文占用 ${usedLabel} / ${windowLabel} tokens`
+    : `上下文已用 ${usedLabel} tokens（当前模型未对齐上下文窗口上限）`;
 
   return (
     <div ref={containerRef} className="relative inline-flex items-center">
@@ -153,7 +128,10 @@ function ContextStatusPopoverContent({
       >
         <Layers size={12} strokeWidth={1.6} aria-hidden className="shrink-0 text-fg-secondary" />
         <span>
-          上下文 <span className={VALUE_TONE_CLASS[pressure]}>{percentLabel}</span>
+          上下文{" "}
+          <span className={VALUE_TONE_CLASS[pressure]}>
+            {windowKnown ? percentLabel : usedLabel}
+          </span>
         </span>
       </button>
 
@@ -163,17 +141,12 @@ function ContextStatusPopoverContent({
           id={dialogId}
           role="dialog"
           aria-labelledby={titleId}
-          className="absolute bottom-full left-1/2 z-20 mb-2 flex w-[300px] max-w-[calc(100vw-3rem)] -translate-x-1/2 flex-col overflow-y-auto rounded-md bg-surface-raised p-3 text-left text-ui text-fg shadow-popover select-text"
+          className="absolute bottom-full left-1/2 z-20 mb-2 flex w-[288px] max-w-[calc(100vw-3rem)] -translate-x-1/2 flex-col overflow-y-auto rounded-md bg-surface-raised p-3 text-left text-ui text-fg shadow-popover select-text"
         >
           <div className="flex items-center justify-between gap-2">
-            <div className="flex items-center gap-1.5">
-              <h2 id={titleId} className="text-ui font-medium text-fg">
-                上下文占用
-              </h2>
-              <span className="rounded-xs bg-surface-subtle px-1.5 py-0.5 text-meta text-fg-secondary">
-                {sourceLabel}
-              </span>
-            </div>
+            <h2 id={titleId} className="text-ui font-medium text-fg">
+              上下文占用
+            </h2>
             <Button
               aria-label="关闭上下文面板"
               title="关闭"
@@ -187,76 +160,55 @@ function ContextStatusPopoverContent({
             </Button>
           </div>
 
-          <div className="mt-2.5 flex items-baseline justify-between gap-2 text-meta tabular-nums">
-            <span className={VALUE_TONE_CLASS[pressure]}>
-              {formatTokenCount(status.usedTokens)} / {formatTokenCount(status.windowTokens)}
-            </span>
-            <span className="text-fg-secondary">{percentLabel}</span>
-          </div>
-
-          <div className="relative mt-1.5 py-0.5">
-            <div className="flex h-2 w-full overflow-hidden rounded-full bg-control-track">
-              {breakdown.systemPercent > 0 && (
-                <span
-                  aria-hidden
-                  className="h-full bg-fg-tertiary"
-                  style={{ width: `${breakdown.systemPercent}%` }}
-                />
-              )}
-              {breakdown.toolsPercent > 0 && (
-                <span
-                  aria-hidden
-                  className="h-full bg-fg-secondary"
-                  style={{ width: `${breakdown.toolsPercent}%` }}
-                />
-              )}
-              {breakdown.messagesPercent > 0 && (
-                <span
-                  aria-hidden
-                  className={`h-full ${BAR_PRIMARY_CLASS[pressure]}`}
-                  style={{ width: `${breakdown.messagesPercent}%` }}
-                />
-              )}
-            </div>
-            {breakdown.thresholdPercent !== null && (
-              <span
-                aria-hidden
-                title={`自动压缩阈值：${formatTokenCount(status.autoCompactThresholdTokens)} tokens（${breakdown.thresholdPercent}%）`}
-                className="pointer-events-none absolute top-0 bottom-0 w-0.5 -translate-x-1/2 bg-fg"
-                style={{ left: `${breakdown.thresholdPercent}%` }}
-              />
-            )}
-          </div>
-
-          <dl className="mt-2.5 space-y-1 text-meta tabular-nums">
-            <div className="flex items-center justify-between gap-2">
-              <dt className="flex items-center gap-1.5 text-fg-secondary">
-                <span aria-hidden className="size-2 rounded-full bg-fg-tertiary" />
-                <span>系统指令</span>
-              </dt>
-              <dd className="text-fg">{formatTokenCount(status.systemTokens)}</dd>
-            </div>
-            <div className="flex items-center justify-between gap-2">
-              <dt className="flex items-center gap-1.5 text-fg-secondary">
-                <span aria-hidden className="size-2 rounded-full bg-fg-secondary" />
-                <span>工具定义</span>
-              </dt>
-              <dd className="text-fg">{formatTokenCount(status.toolsTokens)}</dd>
-            </div>
-            <div className="flex items-center justify-between gap-2">
-              <dt className="flex items-center gap-1.5 text-fg-secondary">
-                <span aria-hidden className={`size-2 rounded-full ${BAR_PRIMARY_CLASS[pressure]}`} />
-                <span>对话历史</span>
-              </dt>
-              <dd className="text-fg">{formatTokenCount(status.messagesTokens)}</dd>
-            </div>
-            {status.autoCompactThresholdTokens > 0 && (
-              <div className="flex items-center justify-between gap-2 pt-1 text-fg-secondary">
-                <dt>自动压缩阈值</dt>
-                <dd>{formatTokenCount(status.autoCompactThresholdTokens)}</dd>
+          {windowKnown && usageBar ? (
+            <>
+              <div className="mt-2.5 flex items-baseline justify-between gap-2 text-meta tabular-nums">
+                <span className={VALUE_TONE_CLASS[pressure]}>
+                  {usedLabel} / {windowLabel}
+                </span>
+                <span className="text-fg-secondary">{percentLabel}</span>
               </div>
-            )}
-          </dl>
+
+              <div className="relative mt-1.5 py-0.5">
+                <div className="flex h-2 w-full overflow-hidden rounded-full bg-control-track">
+                  {usageBar.usedPercent > 0 && (
+                    <span
+                      aria-hidden
+                      className={`h-full ${BAR_PRIMARY_CLASS[pressure]}`}
+                      style={{ width: `${usageBar.usedPercent}%` }}
+                    />
+                  )}
+                </div>
+                {usageBar.thresholdPercent !== null && (
+                  <span
+                    aria-hidden
+                    title={`自动压缩阈值：${formatTokenCount(status.autoCompactThresholdTokens)} tokens（${usageBar.thresholdPercent}%）`}
+                    className="pointer-events-none absolute top-0 bottom-0 w-0.5 -translate-x-1/2 bg-fg"
+                    style={{ left: `${usageBar.thresholdPercent}%` }}
+                  />
+                )}
+              </div>
+
+              {status.autoCompactThresholdTokens > 0 && (
+                <dl className="mt-2 text-meta tabular-nums">
+                  <div className="flex items-center justify-between gap-2 text-fg-secondary">
+                    <dt>自动压缩阈值</dt>
+                    <dd>{formatTokenCount(status.autoCompactThresholdTokens)}</dd>
+                  </div>
+                </dl>
+              )}
+            </>
+          ) : (
+            <>
+              <div className="mt-2.5 flex items-baseline justify-between gap-2 text-meta tabular-nums">
+                <span className="text-fg-secondary">已用上下文</span>
+                <span className="font-medium text-fg">{usedLabel} tokens</span>
+              </div>
+              <p className="mt-1.5 text-meta text-fg-secondary">
+                当前模型未对齐上下文窗口上限，可在设置中为模型覆写上下文窗口。
+              </p>
+            </>
+          )}
 
           {(status.appliedMicroPrune || status.appliedHardTruncate) && (
             <div className="mt-2 space-y-0.5 text-meta">
@@ -269,57 +221,9 @@ function ContextStatusPopoverContent({
             </div>
           )}
 
-          <div className="mt-2.5 space-y-2 border-t border-hairline pt-2.5">
-            {isCompacting ? (
-              <Button
-                variant="outline"
-                size="sm"
-                className="w-full"
-                onClick={() => {
-                  onCancelCompact();
-                  setOpen(false);
-                }}
-              >
-                停止压缩
-              </Button>
-            ) : (
-              <>
-                <div className="flex">
-                  <TextField
-                    width="fill"
-                    aria-label="压缩保留重点"
-                    value={focusInput}
-                    disabled={!canCompact}
-                    onChange={(event) => {
-                      setFocusInput(event.target.value);
-                      if (focusError) setFocusError(null);
-                    }}
-                    onKeyDown={(event) => {
-                      if (event.key === "Enter" && !event.nativeEvent.isComposing) {
-                        event.preventDefault();
-                        handleCompactSubmit();
-                      }
-                    }}
-                    placeholder="保留重点（可选）"
-                  />
-                </div>
-                {focusError && (
-                  <p role="alert" className="text-meta text-danger">
-                    {focusError}
-                  </p>
-                )}
-                <Button
-                  variant="ink"
-                  size="sm"
-                  className="w-full"
-                  disabled={!canCompact}
-                  onClick={handleCompactSubmit}
-                >
-                  {isDesktop ? "立即压缩上下文" : "桌面应用中可压缩"}
-                </Button>
-              </>
-            )}
-          </div>
+          <p className="mt-2.5 border-t border-hairline pt-2 text-meta text-fg-secondary">
+            输入 <code className="font-mono text-fg">/compact</code> 可手动压缩上下文
+          </p>
         </div>
       )}
     </div>

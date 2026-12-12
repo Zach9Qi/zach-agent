@@ -1,4 +1,4 @@
-import { cleanup, fireEvent, render, screen, within } from "@testing-library/react";
+import { cleanup, render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
@@ -19,7 +19,7 @@ function makeStatus(override?: Partial<ContextStatusDto>): ContextStatusDto {
     windowTokensKnown: true,
     inputBudgetTokens: 90_000,
     autoCompactThresholdTokens: 76_500,
-    usageSource: "exact_plus_delta",
+    usageSource: "exact",
     compactionRecommended: false,
     appliedMicroPrune: false,
     appliedHardTruncate: false,
@@ -47,10 +47,9 @@ function makeCompaction(override?: Partial<SessionCompactionDto>): SessionCompac
   };
 }
 
-describe("ChatWorkspace 上下文占用 Popover、压缩分界线与压缩运行态", () => {
-  it("指标带展示上下文微项，点击弹出分项浮层并支持携带可选保留重点触发压缩", async () => {
+describe("ChatWorkspace 上下文占用只读 Popover、压缩分界线与压缩运行态", () => {
+  it("已知窗口准确态展示上下文百分比与只读单段浮层（无来源徽章、无估算分类、无弹窗压缩按钮）", async () => {
     const user = userEvent.setup({ delay: null });
-    const onCompact = vi.fn();
 
     render(
       <ChatWorkspace
@@ -77,42 +76,138 @@ describe("ChatWorkspace 上下文占用 Popover、压缩分界线与压缩运行
         }}
         compaction={{
           contextStatus: makeStatus({ appliedMicroPrune: true }),
-          onCompact,
         }}
       />,
     );
 
     const trigger = screen.getByRole("button", { name: /上下文\s*64%/ });
+    expect(trigger).toHaveAttribute("title", "上下文占用 64,000 / 100,000 tokens");
     await user.click(trigger);
 
     const dialog = screen.getByRole("dialog", { name: "上下文占用" });
     expect(within(dialog).getByText("64,000 / 100,000")).toBeInTheDocument();
     expect(within(dialog).getByText("64%")).toBeInTheDocument();
     expect(within(dialog).queryByText(/64\.0k/)).toBeNull();
-    expect(within(dialog).getByText("精确")).toBeInTheDocument();
-    expect(within(dialog).getByText("4,000")).toBeInTheDocument();
-    expect(within(dialog).getByText("10,000")).toBeInTheDocument();
-    expect(within(dialog).getByText("50,000")).toBeInTheDocument();
+    expect(within(dialog).getByText("自动压缩阈值")).toBeInTheDocument();
+    expect(within(dialog).getByText("76,500")).toBeInTheDocument();
     expect(within(dialog).getByText("已对超长工具输出启用头尾软保护")).toBeInTheDocument();
+    expect(within(dialog).getByText(/\/compact/)).toBeInTheDocument();
 
-    const focusField = within(dialog).getByLabelText("压缩保留重点");
-    await user.type(focusField, "保留测试方案");
-    // 中文输入法合成期按 Enter 不得误提交
-    fireEvent.keyDown(focusField, { key: "Enter", isComposing: true });
-    expect(onCompact).not.toHaveBeenCalled();
+    // 不再显示来源标签、三项估算分类及弹窗手动压缩表单
+    expect(within(dialog).queryByText("精确")).toBeNull();
+    expect(within(dialog).queryByText("估算")).toBeNull();
+    expect(within(dialog).queryByText("系统指令")).toBeNull();
+    expect(within(dialog).queryByText("工具定义")).toBeNull();
+    expect(within(dialog).queryByText("对话历史")).toBeNull();
+    expect(within(dialog).queryByLabelText("压缩保留重点")).toBeNull();
+    expect(within(dialog).queryByRole("button", { name: "立即压缩上下文" })).toBeNull();
 
     // 按 Escape 关闭浮层后焦点归还触发按钮
     await user.keyboard("{Escape}");
     expect(screen.queryByRole("dialog", { name: "上下文占用" })).toBeNull();
     expect(trigger).toHaveFocus();
 
-    // 重新打开并通过按钮触发压缩
+    // 重新打开后点击关闭按钮同样收起并归还焦点
     await user.click(trigger);
     const reopened = screen.getByRole("dialog", { name: "上下文占用" });
-    await user.click(within(reopened).getByRole("button", { name: "立即压缩上下文" }));
-
-    expect(onCompact).toHaveBeenCalledWith("保留测试方案");
+    await user.click(within(reopened).getByRole("button", { name: "关闭上下文面板" }));
     expect(screen.queryByRole("dialog", { name: "上下文占用" })).toBeNull();
+    expect(trigger).toHaveFocus();
+  });
+
+  it("非精确态上下文状态（estimated / exact_plus_delta / usedTokens=0）彻底隐藏指标带上下文微项", () => {
+    const cases: Array<ContextStatusDto | null> = [
+      null,
+      makeStatus({ usageSource: "estimated" }),
+      makeStatus({ usageSource: "exact_plus_delta" }),
+      makeStatus({ usageSource: "exact", usedTokens: 0 }),
+    ];
+
+    for (const status of cases) {
+      render(
+        <ChatWorkspace
+          isDesktop
+          onOpenSettings={vi.fn()}
+          runtime={{ status: readyStatus, loading: false, error: null }}
+          conversation={{
+            messages: [
+              { id: "u1", role: "user", content: "检查代码", createdAtMs: 1_700_000_000_000 },
+              {
+                id: "a1",
+                role: "assistant",
+                content: "已完成检查",
+                createdAtMs: 1_700_000_001_000,
+                status: "completed",
+              },
+            ],
+            draft: "",
+            isStreaming: false,
+            error: null,
+            onDraftChange: vi.fn(),
+            onSend: vi.fn(),
+            onStop: vi.fn(),
+          }}
+          compaction={{ contextStatus: status }}
+        />,
+      );
+
+      expect(screen.queryByRole("button", { name: /^上下文\s/ })).toBeNull();
+      expect(screen.queryByRole("region", { name: "会话统计" })).toBeNull();
+      cleanup();
+    }
+  });
+
+  it("未知模型窗口（windowTokensKnown=false）仅展示精确已用 token 数，不显示伪百分比、/200k 或进度条", async () => {
+    const user = userEvent.setup({ delay: null });
+
+    render(
+      <ChatWorkspace
+        isDesktop
+        onOpenSettings={vi.fn()}
+        runtime={{ status: readyStatus, loading: false, error: null }}
+        conversation={{
+          messages: [
+            { id: "u1", role: "user", content: "分析日志", createdAtMs: 1_700_000_000_000 },
+            {
+              id: "a1",
+              role: "assistant",
+              content: "分析完毕",
+              createdAtMs: 1_700_000_001_000,
+              status: "completed",
+            },
+          ],
+          draft: "",
+          isStreaming: false,
+          error: null,
+          onDraftChange: vi.fn(),
+          onSend: vi.fn(),
+          onStop: vi.fn(),
+        }}
+        compaction={{
+          contextStatus: makeStatus({
+            usedTokens: 42_500,
+            windowTokens: 200_000,
+            windowTokensKnown: false,
+            autoCompactThresholdTokens: 153_000,
+          }),
+        }}
+      />,
+    );
+
+    const trigger = screen.getByRole("button", { name: /上下文\s*42,500/ });
+    expect(trigger).not.toHaveTextContent("%");
+    expect(trigger.getAttribute("title")).toContain("42,500");
+    expect(trigger.getAttribute("title")).not.toContain("200,000");
+
+    await user.click(trigger);
+    const dialog = screen.getByRole("dialog", { name: "上下文占用" });
+    expect(within(dialog).getByText("42,500 tokens")).toBeInTheDocument();
+    expect(within(dialog).queryByText(/200,000/)).toBeNull();
+    expect(within(dialog).queryByText(/%/)).toBeNull();
+    expect(within(dialog).queryByText("自动压缩阈值")).toBeNull();
+    expect(within(dialog).getByText(/未对齐上下文窗口上限/)).toBeInTheDocument();
+    expect(within(dialog).getByText(/\/compact/)).toBeInTheDocument();
+    expect(within(dialog).queryByRole("button", { name: "立即压缩上下文" })).toBeNull();
   });
 
   it("非破坏性压缩分界线默认收折，点击原位展开显示摘要正文、保留重点与涉及文件", async () => {
@@ -293,7 +388,6 @@ describe("ChatWorkspace 上下文占用 Popover、压缩分界线与压缩运行
       },
       compaction: {
         contextStatus: makeStatus(),
-        onCompact: vi.fn(),
       },
     };
 

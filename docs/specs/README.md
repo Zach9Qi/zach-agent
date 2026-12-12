@@ -9,7 +9,7 @@ updated: 2026-12-13
 
 任务状态只写在各 spec 的 frontmatter `status` 中（`todo / doing / blocked / done`）。验收通过准备提 PR 时，在同一 PR 内把对应 spec 的 frontmatter `status` 改为 `done`；卡住时改成 `blocked` 并在 spec 的“待澄清”写明原因。按表中顺序取第一个 frontmatter 为 `todo` 且依赖已完成的任务。
 
-里程碑收尾时只将已完成条目归档至 `archive-M*.md` 子索引，不移动原 `T-xxx-*.md` 文件，以保持 ADR 与跨文档链接稳定（`T-120`、`T-121` 由并行会话占用，下一可用编号：`T-126`）。
+里程碑收尾时只将已完成条目归档至 `archive-M*.md` 子索引，不移动原 `T-xxx-*.md` 文件，以保持 ADR 与跨文档链接稳定（`T-121` 由并行 PR #230 占用，下一可用编号：`T-126`）。
 
 | 任务 | 规格 | 风险 | 依赖 |
 |---|---|---|---|
@@ -18,6 +18,7 @@ updated: 2026-12-13
 | T-117 | [前端与 E2E 冗余测试瘦身、Vitest 提速、关闭 H-064 守卫与测试治理计划收口](T-117-frontend-e2e-test-slimming.md) | medium | T-116 |
 | T-118 | [真实 Tauri 窗口端到端冒烟基建与 Windows 先行闭环（D-001）](T-118-real-tauri-window-smoke.md) | medium | - |
 | T-119 | [后端精确上下文遥测口径、跨轮模型名与上下文指纹契约](T-119-exact-context-telemetry.md) | high | - |
+| T-120 | [上下文 UI 仅展示准确态、移除来源标签与估算分类、移除弹窗手动压缩](T-120-context-ui-exact-only.md) | medium | T-119 |
 | T-122 | [图片存储生命周期、纯 Rust 魔数校验与 Schema v11 内容寻址契约](T-122-image-storage-and-lifecycle.md) | high | - |
 | T-123 | [视觉模型能力目录（supportsVision）与附件保留期设置契约](T-123-vision-catalog-and-retention-config.md) | high | - |
 | T-124 | [多图交错锚点水化、持久化跨压缩回注、视觉守卫与受控 IPC 契约](T-124-image-anchoring-rehydration-and-ipc.md) | high | T-122, T-123 |

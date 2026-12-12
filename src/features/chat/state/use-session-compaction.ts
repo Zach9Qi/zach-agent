@@ -28,7 +28,7 @@ export interface CompactActiveSessionOptions {
 }
 
 /**
- * 编排手动会话上下文压缩（`/compact [focus]` 与上下文 Popover 入口）、独占槽位协调与取消交互（T-085 / ADR-0025）。
+ * 编排手动会话上下文压缩（`/compact [focus]`）、独占槽位协调与取消交互（T-085 / T-120 / ADR-0025）。
  */
 export function useSessionCompaction({
   isDesktop,

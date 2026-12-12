@@ -86,7 +86,7 @@ Agent 执行推理、中间正文输出、文件读写与命令执行时，按�
 ## 6. 底部悬浮输入舱（Floating Composer）
 
 - 停靠层与遮挡（T-044）：`sticky bottom-0 z-10 w-full` 整宽贴底，内铺 `.composer-fade`（`absolute inset-x-0 -top-8 bottom-0 pointer-events-none`，位于 `relative` 工作列之前防盖输入舱）遮住底缝与两侧滚出正文；工作列 `max-w-[1000px] px-4 @lg:px-6 pt-2`（无统计 `pb-4`，有统计 `pb-2`）。
-- 会话级指标信息带（[T-073](../specs/T-073-session-metrics-bar-ui.md)、[T-085](../specs/T-085-chat-compaction-ui.md)）：输入舱正下方无框居中带（`mt-2 text-meta text-fg-secondary tabular-nums`，发丝竖线分隔），按需呈耗时、速率、缓存命中与上下文占用（达阈值切 `text-warning`，硬裁剪/≥95% 切 `text-danger`）；点击上下文弹 `shadow-popover` 浮层呈三项分项条、阈值刻度与手动压缩入口；无数据隐藏。输入舱支持 `/compact [重点]`，压缩中主按钮切停止并响应 `Escape`。
+- 指标带（T-073/T-085/T-099/[T-120](../specs/T-120-context-ui-exact-only.md)）：无框居中（`mt-2 text-meta text-fg-secondary tabular-nums`，发丝分隔），按需呈耗时、速率、缓存、费用与 `exact` 非零上下文（已知窗呈百分比与 `text-warning`/`text-danger`，未知窗中性色呈 token 数）；点开只读 `shadow-popover`（无来源徽章、分类与压缩按钮，呈单段条/阈值或未对齐说明与 `/compact` 提示）；无数据隐藏。`/compact [重点]` 压缩中切停止并响应 `Escape`。
 - 容器：`bg-surface-raised rounded-lg shadow-composer px-3 @lg:px-4 pt-3 pb-2.5`，聚焦实色 `focus-within:ring-1 focus-within:ring-accent`（≥ 3:1，禁透明度修饰）。
 - 输入区：自适应多行文本框（`text-body`，带 `aria-label`），`min-h-11` 经 `useAutoResizeTextarea` 扩至 `min(140px, 22vh)` 后滚动。
 - 底部工具行：`border-t border-hairline` 分隔；左 `min-w-0 flex-1` 承载模型胶囊（`border-hairline bg-surface-subtle`，思考强度 `bg-accent-tint text-accent`，右上 `Blocks` 跳模型广场，窄栏左栏收至 `140px`）、工作区胶囊（已绑 `text-accent`）与权限模式胶囊（`仅查看` / `标准协作` / `完全自主`，`shadow-popover` 浮层），窄栏自适应截断；右单一 `32×32px` 实心主按钮（`shrink-0 rounded-full`，空输入禁用，生成/压缩切停止，审批阻塞暂退 `outline`）。上方回底按钮见第 3 节。
