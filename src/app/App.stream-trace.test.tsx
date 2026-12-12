@@ -159,6 +159,7 @@ describe("App 桌面工作台：流式步骤归并、兜底去重与进度指标
       id: "sess-other",
       title: "其他会话",
       model: "claude-sonnet-4-5",
+      approvalMode: "auto_edit",
       createdAtMs: now - 10_000,
       updatedAtMs: now - 5_000,
       isActive: false,
@@ -443,6 +444,7 @@ describe("App 桌面工作台：流式步骤归并、兜底去重与进度指标
       id: "sess-bg-other",
       title: "切换目标会话",
       model: "claude-sonnet-4-5",
+      approvalMode: "auto_edit",
       createdAtMs: now - 10_000,
       updatedAtMs: now - 5_000,
       isActive: false,
@@ -643,7 +645,7 @@ describe("App 桌面工作台：流式步骤归并、兜底去重与进度指标
         toolName: "exec",
         arguments: { command: "cargo test" },
         reason: "执行测试需审批",
-        riskLevel: "medium",
+        rememberOptions: [],
       });
       expect(await screen.findByText("请求执行终端命令")).toBeVisible();
       expect(screen.getByRole("status")).toHaveTextContent("等待审批");

@@ -1,7 +1,7 @@
 // Tauri 模拟内核的默认构造器、深拷贝与通用边界校验原语。
 
 import type { IpcError, Platform } from "../../types/ipc-common";
-import type { SecurityPolicyDto } from "../../types/ipc-policy";
+import type { SecurityPolicyDto, WorkspaceTrustEntryDto } from "../../types/ipc-policy";
 import type {
   ModelOverrideDto,
   ModelRefDto,
@@ -174,27 +174,31 @@ export function makeDefaultTerminalShells(
   };
 }
 
+export function cloneWorkspaceTrust(
+  trust: Record<string, WorkspaceTrustEntryDto>,
+): Record<string, WorkspaceTrustEntryDto> {
+  const out: Record<string, WorkspaceTrustEntryDto> = {};
+  for (const [key, entry] of Object.entries(trust)) {
+    out[key] = {
+      commandPrefixes: entry.commandPrefixes.map((rule) => ({
+        shell: rule.shell,
+        prefix: [...rule.prefix],
+      })),
+      extraDirs: entry.extraDirs.map((dir) => ({ ...dir })),
+      allowedTools: [...entry.allowedTools],
+    };
+  }
+  return out;
+}
+
 export function makeDefaultSecurityPolicy(
   override?: Partial<SecurityPolicyDto>,
 ): SecurityPolicyDto {
   return {
-    builtinDefaults: override?.builtinDefaults
-      ? { ...override.builtinDefaults }
-      : {
-          read: "allow",
-          write: "allow",
-          edit: "allow",
-          grep: "allow",
-          find: "allow",
-          exec: "allow",
-          terminals: "allow",
-        },
-    customRules: (override?.customRules ?? []).map((r) => ({ ...r })),
-    deniedPathPatterns: [...(override?.deniedPathPatterns ?? DEFAULT_DENIED_PATTERNS)],
-    defaultDeniedPathPatterns: [
-      ...(override?.defaultDeniedPathPatterns ?? DEFAULT_DENIED_PATTERNS),
-    ],
-    enableHighRiskCommandBaseline: true,
+    defaultMode: override?.defaultMode ?? "auto_edit",
+    protectedPaths: [...(override?.protectedPaths ?? DEFAULT_DENIED_PATTERNS)],
+    defaultProtectedPaths: [...(override?.defaultProtectedPaths ?? DEFAULT_DENIED_PATTERNS)],
+    workspaceTrust: cloneWorkspaceTrust(override?.workspaceTrust ?? {}),
   };
 }
 
@@ -310,11 +314,10 @@ export function cloneStatus(status: RuntimeStatusDto): RuntimeStatusDto {
 
 export function clonePolicy(policy: SecurityPolicyDto): SecurityPolicyDto {
   return {
-    builtinDefaults: { ...policy.builtinDefaults },
-    customRules: policy.customRules.map((r) => ({ ...r })),
-    deniedPathPatterns: [...policy.deniedPathPatterns],
-    defaultDeniedPathPatterns: [...policy.defaultDeniedPathPatterns],
-    enableHighRiskCommandBaseline: true,
+    defaultMode: policy.defaultMode,
+    protectedPaths: [...policy.protectedPaths],
+    defaultProtectedPaths: [...policy.defaultProtectedPaths],
+    workspaceTrust: cloneWorkspaceTrust(policy.workspaceTrust),
   };
 }
 

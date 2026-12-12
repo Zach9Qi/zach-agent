@@ -4,17 +4,17 @@ use std::path::Path;
 use std::sync::Arc;
 
 use agent_core::{
-    CancelToken, CoreError, ImageSource, PathArgAccess, PathArgSpec, SessionAlwaysScope, Tool,
-    ToolCallContext, ToolDefinition, ToolOutput, ToolPolicyMetadata, ToolProgress,
-    ToolResultContent, tokens_from_char_counts,
+    CancelToken, CoreError, ExtractedPathArg, ImageSource, PathAccessKind, Tool, ToolCallContext,
+    ToolCapability, ToolDefinition, ToolOutput, ToolProgress, ToolResultContent,
+    tokens_from_char_counts,
 };
 use base64::Engine as _;
-use serde_json::json;
+use serde_json::{Value, json};
 
 use crate::helpers::{
-    count_char_classes, display_rel_or_abs, err_text, ok_text, optional_positive_usize,
-    parse_object, reject_unknown_keys, required_string, run_blocking_cancellable,
-    truncate_single_line_chars,
+    count_char_classes, display_rel_or_abs, err_text, extract_path_arg, ok_text,
+    optional_positive_usize, parse_object, reject_unknown_keys, required_string,
+    run_blocking_cancellable, truncate_single_line_chars,
 };
 use crate::sandbox::FsSandbox;
 use crate::{FsSandboxConfig, SandboxError, TOOL_READ};
@@ -85,12 +85,12 @@ impl Tool for ReadTool {
         }
     }
 
-    fn policy_metadata(&self) -> ToolPolicyMetadata {
-        ToolPolicyMetadata::declared(
-            vec![PathArgSpec::required("path", PathArgAccess::Read)],
-            Vec::new(),
-            SessionAlwaysScope::WorkspacePath,
-        )
+    fn capability(&self) -> ToolCapability {
+        ToolCapability::ReadOnly
+    }
+
+    fn extract_paths(&self, arguments: &Value) -> Vec<ExtractedPathArg> {
+        extract_path_arg(arguments, PathAccessKind::Read)
     }
 
     fn execute(

@@ -3,7 +3,7 @@
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use crate::ir::{Message, RunOutcome, StopReason, TokenUsage, ToolOutput};
+use crate::ir::{ApprovalMode, Message, RunOutcome, StopReason, TokenUsage, ToolOutput};
 
 /// 持久化会话元数据记录。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -14,6 +14,8 @@ pub struct SessionRecord {
     pub model: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub workspace_root: Option<String>,
+    #[serde(default)]
+    pub approval_mode: ApprovalMode,
     pub created_at_ms: i64,
     pub updated_at_ms: i64,
 }

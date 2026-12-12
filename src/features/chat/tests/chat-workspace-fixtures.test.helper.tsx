@@ -1,7 +1,7 @@
 import { render } from "@testing-library/react";
 import { vi } from "vitest";
 
-import type { IpcError } from "@/types/ipc-common";
+import type { ApprovalDecision, IpcError } from "@/types/ipc-common";
 import type { ReasoningEffort, RuntimeStatusDto } from "@/types/ipc-provider";
 import type { ApprovalCardItem, ChatMessage } from "@/types/ui-chat";
 
@@ -79,7 +79,7 @@ export function renderWorkspace(overrides?: {
   onPickWorkspace?: () => Promise<boolean>;
   onSelectWorkspace?: (path: string) => Promise<boolean>;
   onClearWorkspace?: () => Promise<boolean>;
-  onResolveApproval?: (item: ApprovalCardItem, decision: "once" | "always" | "deny") => void;
+  onResolveApproval?: (item: ApprovalCardItem, decision: ApprovalDecision) => void;
   rewindBusy?: boolean;
   onRequestRewind?: (message: ChatMessage) => void;
   focusComposerSignal?: number;

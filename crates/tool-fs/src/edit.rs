@@ -4,9 +4,8 @@ use std::path::Path;
 use std::sync::Arc;
 
 use agent_core::{
-    CancelToken, CoreError, FileSnapshotPreState, PathArgAccess, PathArgSpec, SessionAlwaysScope,
-    Tool, ToolCallContext, ToolDefinition, ToolOutput, ToolPolicyMetadata, ToolProgress,
-    ToolResultContent,
+    CancelToken, CoreError, ExtractedPathArg, FileSnapshotPreState, PathAccessKind, Tool,
+    ToolCallContext, ToolCapability, ToolDefinition, ToolOutput, ToolProgress, ToolResultContent,
 };
 use serde_json::{Value, json};
 use similar::TextDiff;
@@ -14,8 +13,9 @@ use similar::TextDiff;
 use crate::atomic_write::write_file_atomic;
 use crate::diff::{build_display_diff_json, format_edit_model_output};
 use crate::helpers::{
-    count_lines, display_rel_or_abs, err_text, normalize_to_lf, optional_bool, parse_object,
-    reject_unknown_keys, required_string, run_blocking_cancellable, truncate_single_line_chars,
+    count_lines, display_rel_or_abs, err_text, extract_path_arg, normalize_to_lf, optional_bool,
+    parse_object, reject_unknown_keys, required_string, run_blocking_cancellable,
+    truncate_single_line_chars,
 };
 use crate::sandbox::FsSandbox;
 use crate::{FsSandboxConfig, SandboxError, TOOL_EDIT};
@@ -100,12 +100,12 @@ impl Tool for EditTool {
         }
     }
 
-    fn policy_metadata(&self) -> ToolPolicyMetadata {
-        ToolPolicyMetadata::declared(
-            vec![PathArgSpec::required("path", PathArgAccess::Write)],
-            Vec::new(),
-            SessionAlwaysScope::WorkspacePath,
-        )
+    fn capability(&self) -> ToolCapability {
+        ToolCapability::WorkspaceWrite
+    }
+
+    fn extract_paths(&self, arguments: &Value) -> Vec<ExtractedPathArg> {
+        extract_path_arg(arguments, PathAccessKind::Write)
     }
 
     fn execute(

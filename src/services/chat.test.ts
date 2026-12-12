@@ -162,17 +162,8 @@ describe("chat IPC 服务", () => {
       profileId: "ant-main",
     };
     const savePolicyInput: SaveSecurityPolicyInput = {
-      builtinDefaults: {
-        read: "allow",
-        write: "allow",
-        edit: "ask",
-        grep: "allow",
-        find: "allow",
-        exec: "ask",
-        terminals: "allow",
-      },
-      customRules: [],
-      deniedPathPatterns: ["**/.env"],
+      defaultMode: "read_only",
+      protectedPaths: ["**/.env"],
     };
 
     // 无桌面运行时预览守卫：8 项配置、推理强度、步数与策略 IPC 直接抛结构化错误。
@@ -276,11 +267,10 @@ describe("chat IPC 服务", () => {
       profiles: status.profiles.map((p) => ({ ...p, apiKeyConfigured: true })),
     };
     const policy: SecurityPolicyDto = {
-      builtinDefaults: savePolicyInput.builtinDefaults,
-      customRules: [],
-      deniedPathPatterns: ["**/.env"],
-      defaultDeniedPathPatterns: ["**/.env"],
-      enableHighRiskCommandBaseline: true,
+      defaultMode: savePolicyInput.defaultMode,
+      protectedPaths: ["**/.env"],
+      defaultProtectedPaths: ["**/.env"],
+      workspaceTrust: {},
     };
 
     mock.invoke
@@ -442,7 +432,7 @@ describe("chat IPC 服务", () => {
     mock.invoke.mockImplementation((cmd: string, args: Record<string, unknown>) => {
       if (cmd !== "send_message") return Promise.reject(new Error(`unexpected ${cmd}`));
       capturedChannel = args.onEvent as { toJSON: () => string; onmessage: (msg: ChatStreamEnvelope) => void };
-      const ack: StartRunAck = { sessionId: "s-1", runId: "r-current" };
+      const ack: StartRunAck = { sessionId: "s-1", runId: "r-current", approvalMode: "auto_edit" };
       return Promise.resolve(ack);
     });
 
@@ -457,8 +447,8 @@ describe("chat IPC 服务", () => {
       },
     );
 
-    expect(ack).toEqual({ sessionId: "s-1", runId: "r-current" });
-    expect(acks).toEqual([{ sessionId: "s-1", runId: "r-current" }]);
+    expect(ack).toEqual({ sessionId: "s-1", runId: "r-current", approvalMode: "auto_edit" });
+    expect(acks).toEqual([{ sessionId: "s-1", runId: "r-current", approvalMode: "auto_edit" }]);
     expect(mock.invoke).toHaveBeenCalledWith(
       "send_message",
       expect.objectContaining({
@@ -552,7 +542,11 @@ describe("chat IPC 服务", () => {
         blockIndex: 0,
         delta: "应过滤",
       });
-      return Promise.resolve<StartRunAck>({ sessionId: "s-early", runId: "r-early" });
+      return Promise.resolve<StartRunAck>({
+        sessionId: "s-early",
+        runId: "r-early",
+        approvalMode: "auto_edit",
+      });
     });
 
     await sendMessage(
@@ -596,7 +590,11 @@ describe("chat IPC 服务", () => {
     let abortedChannel: { toJSON: () => string; onmessage: () => void } | null = null;
     mock.invoke.mockImplementationOnce((_cmd: string, args: Record<string, unknown>) => {
       abortedChannel = args.onEvent as { toJSON: () => string; onmessage: () => void };
-      return Promise.resolve<StartRunAck>({ sessionId: "s-2", runId: "r-2" });
+      return Promise.resolve<StartRunAck>({
+        sessionId: "s-2",
+        runId: "r-2",
+        approvalMode: "auto_edit",
+      });
     });
 
     await sendMessage(
@@ -654,8 +652,12 @@ describe("chat IPC 服务", () => {
     controller.abort();
     expect(ch.onmessage.toString()).toMatch(/^\(\)\s*=>\s*\{\s*\}$/);
 
-    resolveInvoke({ sessionId: "s-pending", runId: "r-pending" });
-    await expect(promise).resolves.toEqual({ sessionId: "s-pending", runId: "r-pending" });
+    resolveInvoke({ sessionId: "s-pending", runId: "r-pending", approvalMode: "auto_edit" });
+    await expect(promise).resolves.toEqual({
+      sessionId: "s-pending",
+      runId: "r-pending",
+      approvalMode: "auto_edit",
+    });
     expect(onAck).not.toHaveBeenCalled();
     expect(onEvent).not.toHaveBeenCalled();
   });
@@ -684,6 +686,7 @@ describe("chat IPC 服务", () => {
       id: "sess-1",
       title: "初始标题",
       model: "claude-sonnet-4-5",
+      approvalMode: "auto_edit",
       createdAtMs: 1000,
       updatedAtMs: 2000,
       isActive: false,
@@ -766,7 +769,7 @@ describe("chat IPC 服务", () => {
         sessionId: "sess-1",
         runId: "run-1",
         toolUseId: "tu-1",
-        decision: "once",
+        decision: { kind: "approve_once" },
       }),
     ).rejects.toMatchObject({ code: "INTERNAL_ERROR" });
 
@@ -776,6 +779,7 @@ describe("chat IPC 服务", () => {
       id: "sess-1",
       title: "会话",
       workspaceRoot: "C:\\work\\repo",
+      approvalMode: "auto_edit",
       createdAtMs: 1000,
       updatedAtMs: 2000,
       isActive: false,
@@ -813,7 +817,7 @@ describe("chat IPC 服务", () => {
         sessionId: "sess-1",
         runId: "run-1",
         toolUseId: "tu-1",
-        decision: "always",
+        decision: { kind: "approve_and_remember", optionId: "tool:mcp_docs", scope: "session" },
       }),
     ).resolves.toEqual({ resolved: true });
     expect(mock.invoke).toHaveBeenNthCalledWith(
@@ -824,7 +828,7 @@ describe("chat IPC 服务", () => {
           sessionId: "sess-1",
           runId: "run-1",
           toolUseId: "tu-1",
-          decision: "always",
+          decision: { kind: "approve_and_remember", optionId: "tool:mcp_docs", scope: "session" },
         },
       },
       undefined,
@@ -1004,6 +1008,7 @@ describe("chat IPC 服务", () => {
         session: {
           id: "sess-1",
           title: "压缩会话",
+          approvalMode: "auto_edit",
           createdAtMs: 1000,
           updatedAtMs: 2000,
           isActive: false,

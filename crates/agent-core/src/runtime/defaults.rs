@@ -6,8 +6,8 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use crate::error::CoreError;
 use crate::ir::{
-    CompactionRecord, ContextTelemetry, FileSnapshotRecord, Message, Role, SessionRecord,
-    StoredMessage, TokenUsage, TraceEntry, TurnOutcomeRecord,
+    ApprovalMode, CompactionRecord, ContextTelemetry, FileSnapshotRecord, Message, Role,
+    SessionRecord, StoredMessage, TokenUsage, TraceEntry, TurnOutcomeRecord,
 };
 use crate::spi::{BoxFuture, Context, ContextInput, PreparedContext, Storage};
 
@@ -89,6 +89,14 @@ impl Storage for NoopStorage {
         &'a self,
         _session_id: &'a str,
         _workspace_root: Option<&'a str>,
+    ) -> BoxFuture<'a, Result<Option<SessionRecord>, CoreError>> {
+        Box::pin(std::future::ready(Ok(None)))
+    }
+
+    fn update_session_approval_mode<'a>(
+        &'a self,
+        _session_id: &'a str,
+        _mode: ApprovalMode,
     ) -> BoxFuture<'a, Result<Option<SessionRecord>, CoreError>> {
         Box::pin(std::future::ready(Ok(None)))
     }

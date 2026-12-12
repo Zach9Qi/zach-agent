@@ -1,7 +1,7 @@
 //! 会话管理、消息与步骤 Trace 历史投影、工具输出脱敏与 Token 用量 DTO。
 
 use agent_core::{
-    ImageSource, SessionRecord, StopReason, TokenUsage, ToolOutput, ToolResultContent,
+    ApprovalMode, ImageSource, SessionRecord, StopReason, TokenUsage, ToolOutput, ToolResultContent,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -18,6 +18,9 @@ pub struct SendMessageInput {
     /// 仅新建会话（`sessionId == null`）时允许携带初始工作区目录路径。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub workspace_root: Option<String>,
+    /// 仅新建会话（`sessionId == null`）时允许携带初始审批模式；省略时取 `policy.defaultMode`。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub approval_mode: Option<ApprovalMode>,
 }
 
 /// `send_message` 立即返回的启动确认。
@@ -28,6 +31,7 @@ pub struct StartRunAck {
     pub run_id: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub workspace_root: Option<String>,
+    pub approval_mode: ApprovalMode,
 }
 
 /// 取消指定会话当前运行的入参。
@@ -70,7 +74,15 @@ pub struct SetSessionWorkspaceInput {
     pub workspace_root: Option<String>,
 }
 
-/// 左栏与详情复用的会话摘要 DTO（契约见 ADR-0011 第 4 节、ADR-0012 第 5 节）。
+/// 修改指定会话持久审批模式的入参（契约见 ADR-0028 第 6 节）。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct SetSessionApprovalModeInput {
+    pub session_id: String,
+    pub approval_mode: ApprovalMode,
+}
+
+/// 左栏与详情复用的会话摘要 DTO（契约见 ADR-0011 第 4 节、ADR-0012 第 5 节、ADR-0028 第 6 节）。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SessionSummaryDto {
@@ -80,6 +92,7 @@ pub struct SessionSummaryDto {
     pub model: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub workspace_root: Option<String>,
+    pub approval_mode: ApprovalMode,
     pub created_at_ms: i64,
     pub updated_at_ms: i64,
     pub is_active: bool,
@@ -107,6 +120,7 @@ impl SessionSummaryDto {
             title: record.title,
             model: record.model,
             workspace_root: record.workspace_root,
+            approval_mode: record.approval_mode,
             created_at_ms: record.created_at_ms,
             updated_at_ms: record.updated_at_ms,
             is_active,

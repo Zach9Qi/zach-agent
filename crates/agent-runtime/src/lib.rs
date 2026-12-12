@@ -1,5 +1,5 @@
 #![forbid(unsafe_code)]
-//! `agent-runtime`：无头对话运行时、多协议配置、运行期审批记忆、工作区工具装配与 IPC DTO（见 ADR-0024 第 1 节）。
+//! `agent-runtime`：无头对话运行时、多协议配置、运行期审批信任、工作区工具装配与 IPC DTO（见 ADR-0024 第 1 节、ADR-0028）。
 //!
 //! 零桌面壳（`tauri`/`wry`/`tao`）、零系统钥匙串（`keyring`）与零 SQLite 生产依赖；
 //! `Storage`、`CredentialStore` 与 `StreamSink` 均由调用方（Tauri 桌面壳、未来无头 CLI/Server 或测试）注入。
@@ -21,44 +21,39 @@ mod test_support;
 pub mod workspace;
 
 pub use approval::{
-    AlwaysGrantRollback, DEFAULT_DENIED_PATH_PATTERNS, SafeCommandPrefix, SessionAlwaysGrant,
-    SessionApprovalHook, SessionApprovalStore, UNBOUND_WORKSPACE_APPROVAL_KEY,
-    WorkspaceRuntimeServices, WorkspaceToolsAndEngine, build_default_policy_config,
-    build_policy_config_for_tools, build_policy_config_from_settings,
-    build_unbound_terminal_tools_and_engine, build_workspace_tools_and_engine,
-    build_workspace_tools_and_engine_with_policy,
-    build_workspace_tools_and_engine_with_runtime_services, classify_safe_command_prefix_for,
-    has_explicit_ask_or_deny_rule, has_unquoted_redirection_or_wildcard_for,
-    is_eligible_for_session_always, validate_always_upgrade,
+    RuntimeTrustView, SessionTrust, SessionTrustDelta, WorkspaceRuntimeServices,
+    WorkspaceToolsAndEngine, build_policy_config, build_tools_and_engine_with_runtime_services,
+    build_workspace_tools_and_engine,
 };
 pub use config_store::{
     ConfigPaths, POLICY_CONFIG_FILENAME, PROVIDERS_CONFIG_FILENAME, SETTINGS_CONFIG_FILENAME,
 };
 pub use dto::{
-    AppInfo, ApprovalDecisionDto, ApprovalRiskLevelDto, AuthModeDto, BuiltinToolDefaultsDto,
-    BuiltinToolPolicyActionDto, CancelRunAck, CancelRunInput, ChatMessageDto, ChatMessageRoleDto,
-    ChatStreamEnvelope, ChatStreamEvent, CompactSessionInput, CompactSessionOutcomeDto,
-    CompactSessionResultDto, CompactionTriggerKindDto, ContextPricingTierDto, ContextStatusDto,
-    ContextUsageSourceDto, CustomConnectionDto, CustomPolicyRuleDto, DeleteProviderProfileInput,
-    DeleteSessionAck, FlatModelPricingDto, ImageSourceDto, IpcError, IpcErrorCode,
-    MetadataSourceDto, ModelOverrideDto, ModelPricingDto, ModelRefDto, PartialUsageDto,
-    PlatformDto, PolicyEffectKindDto, ProtocolKindDto, ProviderPresetDto, ProviderPresetIdDto,
-    ProviderProfileDto, ReasoningEffortDto, RefreshProviderModelsInput, RenameSessionInput,
-    ResolveApprovalAck, ResolveApprovalInput, ResolvedModelMetaDto, RewindAffectedFileDto,
-    RewindFileActionDto, RewindPreviewDto, RewindSessionInput, RewindSessionResultDto,
-    RunFinishedOutcomeDto, RuntimeStatusDto, SaveProviderProfileInput, SaveSecurityPolicyInput,
-    SecurityPolicyDto, SendMessageInput, SessionCompactionDto, SessionCostSummaryDto,
-    SessionDetailDto, SessionIdInput, SessionSummaryDto, SetActiveModelInput,
-    SetCompactionSettingsInput, SetMaxStepsInput, SetModelFavoriteInput, SetReasoningEffortInput,
-    SetSessionWorkspaceInput, SetTerminalShellInput, StartRunAck, StopReasonDto,
-    SyncProviderModelsInput, SyncProviderModelsResult, TerminalAttachInput, TerminalCloseInput,
-    TerminalCommandStateDto, TerminalCreateInput, TerminalCwdTrustDto, TerminalRegistryEventDto,
-    TerminalResizeInput, TerminalSessionDto, TerminalShellKindDto, TerminalShellOptionDto,
-    TerminalShellPreferenceDto, TerminalShellSyntaxDto, TerminalShellsDto, TerminalSnapshotDto,
-    TerminalStreamEventDto, TerminalWriteInput, TestProviderModelInput, TestProviderModelResult,
-    TokenUsageDto, ToolCallStatusDto, ToolOutputChannelDto, ToolOutputDto, ToolResultContentDto,
-    TraceStepDto, TraceStepStatusDto, TraceToolCallDto, WorkspaceBoundaryDto, project_agent_event,
-    redact_sensitive_text, to_ipc_error,
+    AppInfo, ApprovalDecisionDto, ApprovalMode, ApprovalPrompt, AuthModeDto, CancelRunAck,
+    CancelRunInput, ChatMessageDto, ChatMessageRoleDto, ChatStreamEnvelope, ChatStreamEvent,
+    CommandPrefixRuleDto, CompactSessionInput, CompactSessionOutcomeDto, CompactSessionResultDto,
+    CompactionTriggerKindDto, ContextPricingTierDto, ContextStatusDto, ContextUsageSourceDto,
+    CustomConnectionDto, DeleteProviderProfileInput, DeleteSessionAck, FlatModelPricingDto,
+    ImageSourceDto, IpcError, IpcErrorCode, MetadataSourceDto, ModelOverrideDto, ModelPricingDto,
+    ModelRefDto, PartialUsageDto, PathAccessKind, PlatformDto, ProtocolKindDto, ProviderPresetDto,
+    ProviderPresetIdDto, ProviderProfileDto, ReasoningEffortDto, RefreshProviderModelsInput,
+    RememberOption, RememberPayload, RememberScope, RenameSessionInput, ResolveApprovalAck,
+    ResolveApprovalInput, ResolvedModelMetaDto, RevokeTrustTargetDto, RevokeWorkspaceTrustInput,
+    RewindAffectedFileDto, RewindFileActionDto, RewindPreviewDto, RewindSessionInput,
+    RewindSessionResultDto, RunFinishedOutcomeDto, RuntimeStatusDto, SaveProviderProfileInput,
+    SaveSecurityPolicyInput, SecurityPolicyDto, SendMessageInput, SessionCompactionDto,
+    SessionCostSummaryDto, SessionDetailDto, SessionIdInput, SessionSummaryDto,
+    SetActiveModelInput, SetCompactionSettingsInput, SetMaxStepsInput, SetModelFavoriteInput,
+    SetReasoningEffortInput, SetSessionApprovalModeInput, SetSessionWorkspaceInput,
+    SetTerminalShellInput, ShellKind, StartRunAck, StopReasonDto, SyncProviderModelsInput,
+    SyncProviderModelsResult, TerminalAttachInput, TerminalCloseInput, TerminalCommandStateDto,
+    TerminalCreateInput, TerminalCwdTrustDto, TerminalRegistryEventDto, TerminalResizeInput,
+    TerminalSessionDto, TerminalShellKindDto, TerminalShellOptionDto, TerminalShellPreferenceDto,
+    TerminalShellSyntaxDto, TerminalShellsDto, TerminalSnapshotDto, TerminalStreamEventDto,
+    TerminalWriteInput, TestProviderModelInput, TestProviderModelResult, TokenUsageDto,
+    ToolCallStatusDto, ToolOutputChannelDto, ToolOutputDto, ToolResultContentDto, TraceStepDto,
+    TraceStepStatusDto, TraceToolCallDto, WorkspaceExtraDirDto, WorkspaceTrustEntryDto,
+    project_agent_event, redact_sensitive_text, to_ipc_error,
 };
 pub use model_catalog::{
     CatalogIndex, CatalogModelSpec, ModelCatalog, calculate_step_cost_micro_usd, embedded_catalog,
@@ -71,9 +66,9 @@ pub use model_overrides::{
     validate_model_override_dtos, validate_model_overrides, validate_single_model_override,
 };
 pub use policy_config::{
-    CONTROLLED_BUILTIN_TOOLS, PersistentPolicyConfig, load_policy_config_or_default,
-    save_policy_config_atomic, validate_custom_policy_rule, validate_denied_path_patterns,
-    validate_persistent_policy_config,
+    DEFAULT_PROTECTED_PATHS, PersistentPolicyConfig, WorkspaceTrustDelta,
+    load_policy_config_or_default, normalize_trust_path_key, save_policy_config_atomic,
+    trust_paths_equivalent, validate_persistent_policy_config, validate_protected_paths,
 };
 pub use provider_config::{
     CustomConnectionConfig, MAX_MAX_OUTPUT_TOKENS, MAX_MODEL_CONTEXT_WINDOW, MAX_MODEL_ID_CHARS,

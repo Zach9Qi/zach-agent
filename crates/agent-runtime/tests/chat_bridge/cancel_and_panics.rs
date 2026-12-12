@@ -72,6 +72,7 @@ async fn cancel_run_validates_inputs_and_cancels_matching_run_id_idempotently() 
                 session_id: None,
                 content: "写一篇长文".into(),
                 workspace_root: None,
+                approval_mode: None,
             },
             ch,
         )
@@ -165,6 +166,7 @@ async fn cancel_run_with_omitted_run_id_cancels_active_run() {
                 session_id: None,
                 content: "省略 runId 取消测试".into(),
                 workspace_root: None,
+                approval_mode: None,
             },
             ch,
         )
@@ -266,6 +268,13 @@ impl Storage for PanickingLoadStorage {
         self.inner
             .update_session_workspace(session_id, workspace_root)
     }
+    fn update_session_approval_mode<'a>(
+        &'a self,
+        session_id: &'a str,
+        mode: agent_core::ApprovalMode,
+    ) -> BoxFuture<'a, Result<Option<SessionRecord>, CoreError>> {
+        self.inner.update_session_approval_mode(session_id, mode)
+    }
     fn delete_session<'a>(&'a self, session_id: &'a str) -> BoxFuture<'a, Result<bool, CoreError>> {
         self.inner.delete_session(session_id)
     }
@@ -353,6 +362,7 @@ async fn background_panic_unlocks_before_single_fallback_failed_terminal() {
                 session_id: None,
                 content: "触发 panic".into(),
                 workspace_root: None,
+                approval_mode: None,
             },
             ch,
         )
@@ -388,6 +398,7 @@ async fn background_panic_unlocks_before_single_fallback_failed_terminal() {
                 session_id: Some(ack.session_id),
                 content: "panic 后恢复".into(),
                 workspace_root: None,
+                approval_mode: None,
             },
             ch_recover,
         )
@@ -430,6 +441,7 @@ async fn background_abort_unlocks_before_single_fallback_failed_terminal() {
                 session_id: None,
                 content: "将被 abort".into(),
                 workspace_root: None,
+                approval_mode: None,
             },
             ch,
         )
@@ -467,6 +479,7 @@ async fn background_abort_unlocks_before_single_fallback_failed_terminal() {
                 session_id: Some(ack.session_id),
                 content: "abort 后续聊".into(),
                 workspace_root: None,
+                approval_mode: None,
             },
             ch_after,
         )

@@ -1,150 +1,94 @@
-//! 持久化安全策略与自定义规则 DTO（ADR-0013 第 3 节）。
+//! 持久化安全策略与工作区持久信任撤销 DTO（ADR-0028 第 5、6 节）。
 
-use agent_core::RiskLevel;
-use approval_policy::{PolicyEffect, PolicyRule, RuleMatcher, WorkspaceBoundary};
+use std::collections::BTreeMap;
+
 use serde::{Deserialize, Serialize};
 
-use super::approval::ApprovalRiskLevelDto;
+pub use super::approval::{ApprovalMode, PathAccessKind, ShellKind};
 
-/// 内置 7 项受控工具的默认策略动作 DTO。
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum BuiltinToolPolicyActionDto {
-    Allow,
-    Ask,
-    Deny,
-}
-
-/// 内置 7 项受控工具默认动作配置（文件工具 5 项、终端工具 2 项均默认 `allow`；用户可在设置中调整为 `ask` 或 `deny`）。
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+/// 持久化工作区信任中的单条已授权安全命令前缀。
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub struct BuiltinToolDefaultsDto {
-    pub read: BuiltinToolPolicyActionDto,
-    pub write: BuiltinToolPolicyActionDto,
-    pub edit: BuiltinToolPolicyActionDto,
-    pub grep: BuiltinToolPolicyActionDto,
-    pub find: BuiltinToolPolicyActionDto,
-    pub exec: BuiltinToolPolicyActionDto,
-    pub terminals: BuiltinToolPolicyActionDto,
+pub struct CommandPrefixRuleDto {
+    pub shell: ShellKind,
+    pub prefix: Vec<String>,
 }
 
-impl Default for BuiltinToolDefaultsDto {
-    fn default() -> Self {
-        Self {
-            read: BuiltinToolPolicyActionDto::Allow,
-            write: BuiltinToolPolicyActionDto::Allow,
-            edit: BuiltinToolPolicyActionDto::Allow,
-            grep: BuiltinToolPolicyActionDto::Allow,
-            find: BuiltinToolPolicyActionDto::Allow,
-            exec: BuiltinToolPolicyActionDto::Allow,
-            terminals: BuiltinToolPolicyActionDto::Allow,
-        }
-    }
-}
-
-/// 自定义安全策略规则的效果类别 DTO。
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum PolicyEffectKindDto {
-    Allow,
-    Ask,
-    Deny,
-}
-
-/// 自定义安全策略规则的工作区边界匹配条件 DTO（与 `approval_policy::WorkspaceBoundary` 互转）。
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum WorkspaceBoundaryDto {
-    InsideWorkspace,
-    OutsideWorkspace,
-    #[default]
-    Any,
-}
-
-impl From<WorkspaceBoundaryDto> for WorkspaceBoundary {
-    fn from(value: WorkspaceBoundaryDto) -> Self {
-        match value {
-            WorkspaceBoundaryDto::InsideWorkspace => Self::InsideWorkspace,
-            WorkspaceBoundaryDto::OutsideWorkspace => Self::OutsideWorkspace,
-            WorkspaceBoundaryDto::Any => Self::Any,
-        }
-    }
-}
-
-impl From<WorkspaceBoundary> for WorkspaceBoundaryDto {
-    fn from(value: WorkspaceBoundary) -> Self {
-        match value {
-            WorkspaceBoundary::InsideWorkspace => Self::InsideWorkspace,
-            WorkspaceBoundary::OutsideWorkspace => Self::OutsideWorkspace,
-            WorkspaceBoundary::Any => Self::Any,
-        }
-    }
-}
-
-/// 持久化自定义安全策略规则 DTO。
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+/// 持久化工作区信任中的单条工作区外目录读写授权。
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub struct CustomPolicyRuleDto {
-    pub id: String,
-    pub effect: PolicyEffectKindDto,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub risk_level: Option<ApprovalRiskLevelDto>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub tool_name: Option<String>,
+pub struct WorkspaceExtraDirDto {
+    pub canonical_dir: String,
+    pub access: PathAccessKind,
+}
+
+/// 单个工作区名下已记住的持久信任清单（由 `resolve_approval` 增量写入，设置页仅可单向收缩撤销）。
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct WorkspaceTrustEntryDto {
     #[serde(default)]
-    pub workspace_boundary: WorkspaceBoundaryDto,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub path_pattern: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub command_pattern: Option<String>,
-    pub reason: String,
+    pub command_prefixes: Vec<CommandPrefixRuleDto>,
+    #[serde(default)]
+    pub extra_dirs: Vec<WorkspaceExtraDirDto>,
+    #[serde(default)]
+    pub allowed_tools: Vec<String>,
 }
 
-impl CustomPolicyRuleDto {
-    /// 将已通过宿主校验的自定义规则转换为 `approval_policy::PolicyRule`。
+impl WorkspaceTrustEntryDto {
+    /// 当该工作区名下所有信任条目均为空时返回 `true`。
     #[must_use]
-    pub fn to_policy_rule(&self) -> PolicyRule {
-        let effect = match self.effect {
-            PolicyEffectKindDto::Allow => PolicyEffect::Allow,
-            PolicyEffectKindDto::Ask => PolicyEffect::Ask {
-                risk_level: self
-                    .risk_level
-                    .map(RiskLevel::from)
-                    .unwrap_or(RiskLevel::Medium),
-            },
-            PolicyEffectKindDto::Deny => PolicyEffect::Deny,
-        };
-        PolicyRule {
-            id: self.id.clone(),
-            effect,
-            matcher: RuleMatcher {
-                tool_name: self.tool_name.clone(),
-                workspace_boundary: self.workspace_boundary.into(),
-                path_pattern: self.path_pattern.clone(),
-                command_pattern: self.command_pattern.clone(),
-            },
-            reason: self.reason.clone(),
-        }
+    pub fn is_empty(&self) -> bool {
+        self.command_prefixes.is_empty()
+            && self.extra_dirs.is_empty()
+            && self.allowed_tools.is_empty()
     }
 }
 
-/// 面向前端展示的持久化安全策略配置 DTO（`enableHighRiskCommandBaseline` 恒为 `true`）。
+/// 面向前端展示的持久化安全策略配置 DTO（ADR-0028 第 6 节）。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SecurityPolicyDto {
-    pub builtin_defaults: BuiltinToolDefaultsDto,
-    pub custom_rules: Vec<CustomPolicyRuleDto>,
-    pub denied_path_patterns: Vec<String>,
-    pub default_denied_path_patterns: Vec<String>,
-    pub enable_high_risk_command_baseline: bool,
+    pub default_mode: ApprovalMode,
+    pub protected_paths: Vec<String>,
+    pub default_protected_paths: Vec<String>,
+    pub workspace_trust: BTreeMap<String, WorkspaceTrustEntryDto>,
 }
 
-/// 保存安全策略配置的入参；刻意不含 `enableHighRiskCommandBaseline` 并启用 `deny_unknown_fields`，
-/// 在反序列化期直接拒绝任何试图关闭高危命令内置拒绝基线的请求。
+/// 保存安全策略配置的入参；刻意只含 `{ defaultMode, protectedPaths }` 并启用 `deny_unknown_fields`，
+/// 禁止前端经保存接口直接写入或伪造 `workspaceTrust`。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct SaveSecurityPolicyInput {
-    pub builtin_defaults: BuiltinToolDefaultsDto,
-    pub custom_rules: Vec<CustomPolicyRuleDto>,
-    pub denied_path_patterns: Vec<String>,
+    pub default_mode: ApprovalMode,
+    pub protected_paths: Vec<String>,
+}
+
+/// 撤销单条工作区信任或清空整组工作区信任的目标描述。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(
+    tag = "kind",
+    rename_all = "snake_case",
+    rename_all_fields = "camelCase",
+    deny_unknown_fields
+)]
+pub enum RevokeTrustTargetDto {
+    All,
+    CommandPrefix {
+        shell: ShellKind,
+        prefix: Vec<String>,
+    },
+    ExtraDir {
+        canonical_dir: String,
+    },
+    Tool {
+        tool_name: String,
+    },
+}
+
+/// `revoke_workspace_trust` 入参：单向收缩删除指定工作区信任项。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct RevokeWorkspaceTrustInput {
+    pub workspace_key: String,
+    pub target: RevokeTrustTargetDto,
 }

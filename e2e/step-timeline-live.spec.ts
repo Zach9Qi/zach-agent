@@ -282,7 +282,7 @@ for (const scheme of DUAL_SCHEMES) {
           toolName: "exec",
           arguments: { command: "cargo test -p agent-core" },
           reason: "执行终端测试命令需要确认",
-          riskLevel: "medium",
+          rememberOptions: [],
         });
 
         const approvalCard = transcript.locator('[data-step-timeline] [data-approval-card="tu-exec-test"]');
@@ -452,6 +452,7 @@ for (const scheme of DUAL_SCHEMES) {
               id: "sess-t038",
               title: "模型指标与上下行 Token 核验",
               model: "claude-sonnet-4-5",
+              approvalMode: "auto_edit",
               createdAtMs: now - 5_000,
               updatedAtMs: now,
               isActive: false,
@@ -577,7 +578,7 @@ for (const scheme of DUAL_SCHEMES) {
           toolName: "exec",
           arguments: { command: "cargo test -p agent-core" },
           reason: "执行测试命令需要审批确认",
-          riskLevel: "medium",
+          rememberOptions: [],
         });
 
         await expect(liveStep.locator("[data-step-model]")).toHaveText("claude-sonnet-4-5-20250929");
@@ -750,7 +751,7 @@ for (const scheme of DUAL_SCHEMES) {
           toolName: "exec",
           arguments: { command: "cargo test -p agent-core" },
           reason: "执行测试命令需确认",
-          riskLevel: "medium",
+          rememberOptions: [],
         });
 
         // 挂起期间：仅顶部汇总条显示唯一中性“等待审批”；步 1 右侧与待审工具行显示静态冻结耗时，

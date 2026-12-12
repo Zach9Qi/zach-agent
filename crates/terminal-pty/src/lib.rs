@@ -38,11 +38,11 @@ pub use screen::{
     truncate_utf8_suffix_preserving_sgr,
 };
 pub use shell::{
-    HostShellProbe, RegistryHive, ResolvedShell, ShellKind, ShellOption, ShellPreference,
-    ShellProbe, ShellResolution, git_bash_root_from_exe, list_host_shell_options,
+    HostShellProbe, RegistryHive, ResolvedShell, ShellKind, ShellKindSyntax, ShellOption,
+    ShellPreference, ShellProbe, ShellResolution, git_bash_root_from_exe, list_host_shell_options,
     list_shell_options, probe_git_bash, probe_pwsh, probe_unix_shell, probe_windows_powershell,
     resolve_auto_shell, resolve_auto_shell_with, resolve_host_shell, resolve_shell,
-    resolve_shell_from_options, windows_join,
+    resolve_shell_from_options, shell_syntax, windows_join,
 };
 pub use types::{
     BATCH_FLUSH_BYTES, BATCH_FLUSH_INTERVAL, CreateSessionOptions, DEFAULT_PTY_COLS,

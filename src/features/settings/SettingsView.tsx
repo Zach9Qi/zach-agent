@@ -7,7 +7,11 @@ import type { ThemePreference } from "@/lib/theme";
 import { Button } from "@/lib/ui/button";
 import { SettingsGroup } from "@/shared/settings-group";
 import type { IpcError, Platform } from "@/types/ipc-common";
-import type { SaveSecurityPolicyInput, SecurityPolicyDto } from "@/types/ipc-policy";
+import type {
+  RevokeWorkspaceTrustInput,
+  SaveSecurityPolicyInput,
+  SecurityPolicyDto,
+} from "@/types/ipc-policy";
 import type {
   RuntimeStatusDto,
   SaveProviderProfileInput,
@@ -61,6 +65,7 @@ export interface SettingsSecuritySlice {
   loading?: boolean;
   error?: IpcError | null;
   onSavePolicy: (input: SaveSecurityPolicyInput) => Promise<void>;
+  onRevokeWorkspaceTrust?: (input: RevokeWorkspaceTrustInput) => Promise<SecurityPolicyDto>;
 }
 
 export interface SettingsTerminalSlice {
@@ -176,9 +181,9 @@ export function SettingsView({
     : currentTab === "general";
   const showProviders = isSearching ? searchMatch.providers : currentTab === "providers";
   const showSecurity = isSearching
-    ? searchMatch.securityBuiltin ||
-      searchMatch.securityCustomRules ||
-      searchMatch.securityDeniedPaths
+    ? searchMatch.securityMode ||
+      searchMatch.securityProtectedPaths ||
+      searchMatch.securityWorkspaceTrust
     : currentTab === "security";
   const showAbout = isSearching ? searchMatch.about : currentTab === "about";
 
@@ -377,6 +382,9 @@ export function SettingsView({
                   policyError={securityPolicyError}
                   searchQuery={isSearching ? searchQuery : ""}
                   onSavePolicy={security.onSavePolicy}
+                  {...(security.onRevokeWorkspaceTrust
+                    ? { onRevokeWorkspaceTrust: security.onRevokeWorkspaceTrust }
+                    : {})}
                 />
               </div>
 

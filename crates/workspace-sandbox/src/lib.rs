@@ -25,6 +25,8 @@ pub use matcher::{
 };
 pub use path::{
     PathCheckOutcome, PathViolation, WindowsLexicalOutcome, WorkspacePathValidator,
-    canonicalize_workspace_root, paths_equivalent, snapshot_path_key, strip_display_path,
-    strip_windows_verbatim_drive_prefix, validate_windows_path_lexical, workspace_roots_equivalent,
+    canonicalize_workspace_root, extract_external_directory_target,
+    is_forbidden_remember_directory, is_path_within_directory, paths_equivalent, snapshot_path_key,
+    strip_display_path, strip_windows_verbatim_drive_prefix, validate_path_without_workspace,
+    validate_windows_path_lexical, workspace_roots_equivalent,
 };

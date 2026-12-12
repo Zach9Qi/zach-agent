@@ -1,7 +1,7 @@
 {
   "$schema": "../gen/schemas/desktop-schema.json",
   "identifier": "default",
-  "description": "主窗口最小权限：自绘标题栏所需的窗口控制（含拖拽区双击最大化、最大化状态查询与随主题同步窗口/WebView 画布底色）、原生目录选择对话框打开权限、仅限 http/https 的系统浏览器外链打开权限，以及对话与内置终端运行时的 34 项应用命令。",
+  "description": "主窗口最小权限：自绘标题栏所需的窗口控制（含拖拽区双击最大化、最大化状态查询与随主题同步窗口/WebView 画布底色）、原生目录选择对话框打开权限、仅限 http/https 的系统浏览器外链打开权限，以及对话与内置终端运行时的 36 项应用命令。",
   "windows": ["main"],
   "permissions": [
     "core:window:allow-start-dragging",
@@ -32,6 +32,7 @@
     "allow-test-provider-model",
     "allow-get-security-policy",
     "allow-save-security-policy",
+    "allow-revoke-workspace-trust",
     "allow-send-message",
     "allow-cancel-run",
     "allow-list-sessions",
@@ -39,6 +40,7 @@
     "allow-rename-session",
     "allow-delete-session",
     "allow-set-session-workspace",
+    "allow-set-session-approval-mode",
     "allow-resolve-approval",
     "allow-preview-rewind",
     "allow-rewind-session",

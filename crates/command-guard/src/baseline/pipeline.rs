@@ -1,7 +1,7 @@
 //! 管道级高危基线：远程下载直连解释器、编码解码直连解释器与进程替换/子表达式下载执行。
 
 use crate::unwrap::normalize_posix_dash_flag;
-use crate::{HighRiskCategory, HighRiskMatch, SimpleCommand};
+use crate::{HighRiskCategory, HighRiskMatch, ParsedSimpleCommand};
 
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct PipelineStageRoles {
@@ -10,7 +10,7 @@ pub(crate) struct PipelineStageRoles {
     pub(crate) is_decoder: bool,
 }
 
-pub(crate) fn is_remote_downloader(cmd: &SimpleCommand) -> bool {
+pub(crate) fn is_remote_downloader(cmd: &ParsedSimpleCommand) -> bool {
     let lower_raw = cmd.raw.to_ascii_lowercase();
     if lower_raw.contains("downloadstring")
         || lower_raw.contains("downloadfile")
@@ -33,7 +33,7 @@ pub(crate) fn is_remote_downloader(cmd: &SimpleCommand) -> bool {
     }
 }
 
-pub(crate) fn is_script_interpreter(cmd: &SimpleCommand) -> bool {
+pub(crate) fn is_script_interpreter(cmd: &ParsedSimpleCommand) -> bool {
     let Some(prog) = cmd.normalized_program.as_deref() else {
         return false;
     };
@@ -63,7 +63,7 @@ pub(crate) fn is_script_interpreter(cmd: &SimpleCommand) -> bool {
     )
 }
 
-pub(crate) fn is_stream_decoder(cmd: &SimpleCommand) -> bool {
+pub(crate) fn is_stream_decoder(cmd: &ParsedSimpleCommand) -> bool {
     let Some(prog) = cmd.normalized_program.as_deref() else {
         return false;
     };
@@ -91,7 +91,7 @@ pub(crate) fn is_stream_decoder(cmd: &SimpleCommand) -> bool {
 pub(crate) fn check_pipeline_baseline(
     stmt_raw: &str,
     stage_roles: &[PipelineStageRoles],
-    cmds: &[SimpleCommand],
+    cmds: &[ParsedSimpleCommand],
     matches: &mut Vec<HighRiskMatch>,
 ) {
     // 1. 跨管道远程脚本执行：下载器（含命令组） | ... | 解释器（含命令组）

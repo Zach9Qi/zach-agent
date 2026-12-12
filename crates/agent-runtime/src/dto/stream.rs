@@ -7,7 +7,7 @@ use agent_core::{
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use super::approval::ApprovalRiskLevelDto;
+use super::approval::RememberOption;
 use super::common::{IpcError, non_blank_model};
 use super::compaction::{CompactionTriggerKindDto, ContextStatusDto, SessionCompactionDto};
 use super::session::{RunFinishedOutcomeDto, StopReasonDto, TokenUsageDto, ToolOutputDto};
@@ -156,14 +156,15 @@ pub enum ChatStreamEvent {
         tool_name: String,
         arguments: Value,
     },
-    /// 工具调用触发人工审批挂起；入参和原因均已按 Trace 规则与二次密钥擦除脱敏。
+    /// 工具调用触发人工审批挂起；入参、原因与可记住选项均已脱敏。
     ApprovalRequested {
         step_index: u32,
         tool_use_id: String,
         tool_name: String,
         arguments: Value,
         reason: String,
-        risk_level: ApprovalRiskLevelDto,
+        #[serde(default)]
+        remember_options: Vec<RememberOption>,
     },
     /// 人工审批裁决已落地（通过或拒绝），前端据此收敛流内审批卡。
     ApprovalResolved {
@@ -395,11 +396,20 @@ pub fn project_agent_event(event: &AgentEvent) -> Option<ChatStreamEvent> {
         }),
         AgentEvent::ApprovalRequested { request } => Some(ChatStreamEvent::ApprovalRequested {
             step_index: request.step_index,
-            tool_use_id: request.tool_use_id.clone(),
-            tool_name: request.tool_name.clone(),
+            tool_use_id: request.prompt.tool_use_id.clone(),
+            tool_name: request.prompt.tool_name.clone(),
             arguments: security_redact::redact_json_value(&request.arguments),
-            reason: security_redact::redact_text(&request.reason),
-            risk_level: ApprovalRiskLevelDto::from(request.risk_level),
+            reason: security_redact::redact_text(&request.prompt.reason),
+            remember_options: request
+                .prompt
+                .remember_options
+                .iter()
+                .map(|opt| RememberOption {
+                    option_id: opt.option_id.clone(),
+                    label: security_redact::redact_text(&opt.label),
+                    payload: opt.payload.clone(),
+                })
+                .collect(),
         }),
         AgentEvent::ApprovalResolved {
             step_index,

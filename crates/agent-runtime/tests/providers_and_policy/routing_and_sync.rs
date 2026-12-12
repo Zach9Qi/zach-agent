@@ -42,6 +42,7 @@ async fn switch_and_send(
                 session_id,
                 content: content.into(),
                 workspace_root: None,
+                approval_mode: None,
             },
             ch,
         )
@@ -159,6 +160,7 @@ async fn multi_profile_three_protocol_routing_and_mid_run_snapshot_isolation() {
                 session_id: None,
                 content: "第一轮走 ant-1".into(),
                 workspace_root: None,
+                approval_mode: None,
             },
             ch1,
         )
@@ -326,6 +328,7 @@ async fn provider_profile_model_removal_and_delete_converge_active_state() {
                     session_id: None,
                     content: "无模型不应建会话".into(),
                     workspace_root: None,
+                    approval_mode: None,
                 },
                 ch_fail,
             )
@@ -381,6 +384,7 @@ async fn provider_profile_model_removal_and_delete_converge_active_state() {
                     session_id: None,
                     content: "无配置不应建会话".into(),
                     workspace_root: None,
+                    approval_mode: None,
                 },
                 ch_empty,
             )

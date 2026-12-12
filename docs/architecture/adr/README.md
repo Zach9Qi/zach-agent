@@ -17,7 +17,7 @@ updated: 2026-12-12
 | [0006](0006-ui-design-system-and-harness.md) | 苹果风设计系统与防 AI 味 UI Harness | accepted |
 | [0007](0007-protocol-agnostic-ir-and-plugin-spi.md) | 协议无关 IR、插件 SPI 与微内核依赖边界 | accepted |
 | [0008](0008-sqlite-storage-schema-and-trace-redaction.md) | 单文件 SQLite 存储 Schema、迁移与 Trace 脱敏契约 | accepted |
-| [0009](0009-approval-policy-and-workspace-boundary.md) | 审批策略引擎规则模型与工作区路径边界安全契约 | accepted |
+| [0009](0009-approval-policy-and-workspace-boundary.md) | 审批策略引擎规则模型与工作区路径边界安全契约 | superseded（被 0028 替代） |
 | [0010](0010-tauri-ipc-streaming-and-window-shell.md) | Tauri IPC 事件流、运行生命周期、密钥边界与跨平台窗口契约 | accepted |
 | [0011](0011-sqlite-persistence-and-trace-timeline-contract.md) | 会话持久化、Trace 全链路与步骤时间轴契约 | accepted |
 | [0012](0012-builtin-tools-session-workspace-and-in-stream-approval.md) | 内置工具沙箱、按会话工作区与流内审批闭环契约 | accepted（第 2 节宿主 Shell 与第 4 节按平台词法复检部分被 0022 取代） |
@@ -36,5 +36,5 @@ updated: 2026-12-12
 | [0025](0025-context-management-and-compaction.md) | 独立上下文管理、四层管线与检查点滚动压缩契约（演进 0007、0008、0011、0021、0023、0024） | accepted |
 | [0026](0026-three-column-workbench-and-pty-terminal.md) | 左中右三栏工作台、可扩展右侧面板与真 PTY 内置终端契约（演进 0006、0010、0012、0015、0022、0024） | accepted |
 | [0027](0027-model-catalog-and-provider-overrides.md) | 自动生成内嵌模型目录、单模型稀疏覆写与微美元计费契约（演进 0021、0025） | accepted |
-| [0028](0028-approval-mode-guardrails-and-trust-redesign.md) | 审批机制全面重构：会话权限模式、硬边界守卫、分级信任与 Hook 管线（演进 0007、0008、0010、0012、0013、0021、0022、0024，落地时取代 0009） | proposed |
+| [0028](0028-approval-mode-guardrails-and-trust-redesign.md) | 审批机制全面重构：会话权限模式、硬边界守卫、分级信任与 Hook 管线（演进 0007、0008、0010、0012、0013、0021、0022、0024，落地时取代 0009） | accepted |
 | [0029](0029-runtime-crate-split-frontend-state-and-ts-codegen.md) | 无头运行时子 crate 拆分、前端领域状态机下沉与 `ts-rs` 契约代码生成（演进 0003、0010、0024、0026、0027、0028） | proposed |

@@ -13,15 +13,15 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use agent_core::{
-    AgentEvent, AgentRuntime, ApprovalBroker, ApprovalDecision, ApprovalHandler, ApprovalRequest,
-    BoxFuture, CancelSource, CancelToken, ContentBlock, Context as ContextPlugin, ContextInput,
-    CoreError, Hook, Message, ModelProvider, ModelRequest, ModelResponse, ModelStream,
-    ModelStreamEvent, PartialUsage, PreparedContext, ProtocolKind, ReasoningOpaque,
-    ResponseAccumulator, RiskLevel, Role, RunOutcome, SessionRecord, StopReason, Storage,
-    StoredMessage, StreamBlockDelta, StreamBlockKind, TokenUsage, Tool, ToolCallContext,
-    ToolDefinition, ToolHookDecision, ToolOutput, ToolOutputChannel, ToolOutputDelta, ToolProgress,
-    ToolResultContent, TraceEntry, TraceStepStatus, TraceToolStatus, TurnOutcomeRecord,
-    TurnRequest,
+    AgentEvent, AgentRuntime, ApprovalBroker, ApprovalDecision, ApprovalHandler, ApprovalMode,
+    ApprovalPrompt, ApprovalRequest, BeforeToolCall, BoxFuture, CancelSource, CancelToken,
+    ContentBlock, Context as ContextPlugin, ContextInput, CoreError, Hook, Message, ModelProvider,
+    ModelRequest, ModelResponse, ModelStream, ModelStreamEvent, PartialUsage, PreparedContext,
+    ProtocolKind, ReasoningOpaque, RememberOption, RememberPayload, ResponseAccumulator, Role,
+    RunOutcome, SessionRecord, StopReason, Storage, StoredMessage, StreamBlockDelta,
+    StreamBlockKind, TokenUsage, Tool, ToolCallContext, ToolDefinition, ToolHookDecision,
+    ToolOutput, ToolOutputChannel, ToolOutputDelta, ToolProgress, ToolResultContent, TraceEntry,
+    TraceStepStatus, TraceToolStatus, TurnOutcomeRecord, TurnRequest,
 };
 use futures_core::Stream;
 use serde_json::json;
@@ -664,6 +664,21 @@ impl Storage for RecordingStorage {
         })
     }
 
+    fn update_session_approval_mode<'a>(
+        &'a self,
+        session_id: &'a str,
+        mode: ApprovalMode,
+    ) -> BoxFuture<'a, Result<Option<SessionRecord>, CoreError>> {
+        Box::pin(async move {
+            let mut guard = self.sessions.lock().expect("storage sessions lock");
+            let Some(record) = guard.get_mut(session_id) else {
+                return Ok(None);
+            };
+            record.approval_mode = mode;
+            Ok(Some(record.clone()))
+        })
+    }
+
     fn delete_session<'a>(&'a self, session_id: &'a str) -> BoxFuture<'a, Result<bool, CoreError>> {
         Box::pin(async move {
             if session_id.trim().is_empty() {
@@ -893,10 +908,19 @@ impl PolicyHook {
     }
 }
 
+fn approval_decision(reason: &str, remember_options: Vec<RememberOption>) -> ToolHookDecision {
+    ToolHookDecision::RequireApproval(ApprovalPrompt {
+        tool_use_id: String::new(),
+        tool_name: String::new(),
+        reason: reason.to_owned(),
+        remember_options,
+    })
+}
+
 impl Hook for PolicyHook {
     fn before_tool<'a>(
         &'a self,
-        call: &'a ToolCallContext,
+        call: &'a BeforeToolCall<'_>,
     ) -> BoxFuture<'a, Result<ToolHookDecision, CoreError>> {
         let matched = self
             .target_tool
@@ -961,7 +985,7 @@ fn event_kind_label(event: &AgentEvent) -> String {
         AgentEvent::ApprovalRequested { request } => {
             format!(
                 "ApprovalRequested({},{})",
-                request.step_index, request.tool_use_id
+                request.step_index, request.prompt.tool_use_id
             )
         }
         AgentEvent::ApprovalResolved {
@@ -1869,13 +1893,7 @@ fn cancels_during_approval_wait_and_pairs_all_tool_uses_in_storage() {
     let danger_tool = MockTool::succeeding("danger_tool", "should_not_run", None);
     let storage = RecordingStorage::new();
     let broker = ApprovalBroker::new();
-    let policy = PolicyHook::for_tool(
-        "danger_tool",
-        ToolHookDecision::RequireApproval {
-            reason: "需要审批".into(),
-            risk_level: RiskLevel::High,
-        },
-    );
+    let policy = PolicyHook::for_tool("danger_tool", approval_decision("需要审批", Vec::new()));
 
     let runtime = AgentRuntime::new(provider)
         .with_tools(vec![
@@ -1957,10 +1975,7 @@ fn cancels_during_approval_wait_and_pairs_all_tool_uses_in_storage() {
         PartialUsage::default(),
     )]);
     let mt_broker = ApprovalBroker::new();
-    let mt_policy = PolicyHook::for_all(ToolHookDecision::RequireApproval {
-        reason: "跨线程取消测试".into(),
-        risk_level: RiskLevel::Medium,
-    });
+    let mt_policy = PolicyHook::for_all(approval_decision("跨线程取消测试", Vec::new()));
     let mt_signal = Arc::new((Mutex::new(false), Condvar::new()));
     struct NotifyOnApprovalHook(Arc<(Mutex<bool>, Condvar)>);
     impl Hook for NotifyOnApprovalHook {
@@ -2036,10 +2051,7 @@ fn approval_broker_suspends_on_approve_and_preserves_strict_event_order() {
     let tool = MockTool::succeeding("run_cmd", "clean working tree", None);
     let broker = ApprovalBroker::new();
     let collector = EventCollectorHook::new();
-    let policy = PolicyHook::for_all(ToolHookDecision::RequireApproval {
-        reason: "执行终端命令需确认".into(),
-        risk_level: RiskLevel::Medium,
-    });
+    let policy = PolicyHook::for_all(approval_decision("执行终端命令需确认", Vec::new()));
 
     let runtime = AgentRuntime::new(provider)
         .with_tools(vec![Arc::clone(&tool) as Arc<dyn Tool>])
@@ -2084,8 +2096,7 @@ fn approval_broker_suspends_on_approve_and_preserves_strict_event_order() {
     assert_eq!(tool.calls(), 0, "审批确认前不得提前执行工具");
     let pending = broker.pending_requests();
     assert_eq!(pending.len(), 1);
-    assert_eq!(pending[0].tool_use_id, "tu_approve");
-    assert_eq!(pending[0].risk_level, RiskLevel::Medium);
+    assert_eq!(pending[0].prompt.tool_use_id, "tu_approve");
     assert_eq!(
         event_kind_label(collector.events().last().unwrap()),
         "ApprovalRequested(0,tu_approve)"
@@ -2156,10 +2167,7 @@ fn approval_broker_suspends_on_deny_skips_tool_and_feeds_reason_to_model() {
     let deny_tool = MockTool::succeeding("run_cmd", "must_not_run", None);
     let deny_broker = ApprovalBroker::new();
     let deny_collector = EventCollectorHook::new();
-    let deny_policy = PolicyHook::for_all(ToolHookDecision::RequireApproval {
-        reason: "删除文件需确认".into(),
-        risk_level: RiskLevel::High,
-    });
+    let deny_policy = PolicyHook::for_all(approval_decision("删除文件需确认", Vec::new()));
     let deny_runtime = AgentRuntime::new(Arc::clone(&deny_provider) as Arc<dyn ModelProvider>)
         .with_tools(vec![Arc::clone(&deny_tool) as Arc<dyn Tool>])
         .with_hooks(vec![
@@ -2183,7 +2191,7 @@ fn approval_broker_suspends_on_deny_skips_tool_and_feeds_reason_to_model() {
     assert!(deny_broker.resolve(
         "tu_deny",
         ApprovalDecision::Deny {
-            reason: "用户拒绝删除".into(),
+            reason: Some("用户拒绝删除".into()),
         }
     ));
     let deny_res = match deny_fut.as_mut().poll(&mut deny_cx) {
@@ -2230,10 +2238,7 @@ fn fails_closed_when_approval_required_without_approval_handler() {
     let step1 = text_only_stream("无法写入", PartialUsage::default(), StopReason::EndTurn);
     let provider = ScriptedProvider::from_event_batches(vec![step0, step1]);
     let tool = MockTool::succeeding("write_file", "written", None);
-    let policy = PolicyHook::for_all(ToolHookDecision::RequireApproval {
-        reason: "写盘需人工批准".into(),
-        risk_level: RiskLevel::High,
-    });
+    let policy = PolicyHook::for_all(approval_decision("写盘需人工批准", Vec::new()));
     let collector = EventCollectorHook::new();
 
     // 刻意不调用 with_approval_handler
@@ -2288,10 +2293,7 @@ fn enforces_hook_priority_after_tool_mutation_and_before_model_abort() {
         .with_tools(vec![Arc::clone(&tool) as Arc<dyn Tool>])
         .with_hooks(vec![
             PolicyHook::for_all(ToolHookDecision::Allow) as Arc<dyn Hook>,
-            PolicyHook::for_all(ToolHookDecision::RequireApproval {
-                reason: "需审批".into(),
-                risk_level: RiskLevel::Low,
-            }) as Arc<dyn Hook>,
+            PolicyHook::for_all(approval_decision("需审批", Vec::new())) as Arc<dyn Hook>,
             PolicyHook::for_all(ToolHookDecision::Deny {
                 reason: "命中高危黑名单".into(),
             }) as Arc<dyn Hook>,
@@ -2342,7 +2344,7 @@ fn enforces_hook_priority_after_tool_mutation_and_before_model_abort() {
     assert_eq!(empty_deny_res.outcome, RunOutcome::Completed);
     assert_eq!(empty_deny_tool.calls(), 0, "空原因 Deny 不得放行工具执行");
 
-    // 2. 多个 RequireApproval 取最大 RiskLevel 并拼接原因，同时验证 after_tool 修改输出与 before_model 修改请求
+    // 2. 多个 RequireApproval 合并原因并清空 remember_options，同时验证 after_tool 修改输出与 before_model 修改请求
     let step0_req = tool_use_stream(&[("tu_ra", "shell", "{}")], PartialUsage::default());
     let step1_req = text_only_stream("ok", PartialUsage::default(), StopReason::EndTurn);
     let provider2 = ScriptedProvider::from_event_batches(vec![step0_req, step1_req]);
@@ -2357,18 +2359,19 @@ fn enforces_hook_priority_after_tool_mutation_and_before_model_abort() {
             display_text: None,
         }),
     });
+    let opt = RememberOption {
+        option_id: "tool:shell".into(),
+        label: "总是允许 shell".into(),
+        payload: RememberPayload::Tool {
+            tool_name: "shell".into(),
+        },
+    };
     let runtime2 = AgentRuntime::new(Arc::clone(&provider2) as Arc<dyn ModelProvider>)
         .with_tools(vec![tool2 as Arc<dyn Tool>])
         .with_hooks(vec![
             PolicyHook::for_all(ToolHookDecision::Allow) as Arc<dyn Hook>,
-            PolicyHook::for_all(ToolHookDecision::RequireApproval {
-                reason: "低风险提示".into(),
-                risk_level: RiskLevel::Low,
-            }) as Arc<dyn Hook>,
-            PolicyHook::for_all(ToolHookDecision::RequireApproval {
-                reason: "高风险越界".into(),
-                risk_level: RiskLevel::High,
-            }) as Arc<dyn Hook>,
+            PolicyHook::for_all(approval_decision("主策略提示", vec![opt])) as Arc<dyn Hook>,
+            PolicyHook::for_all(approval_decision("扩展收紧", Vec::new())) as Arc<dyn Hook>,
             mutator as Arc<dyn Hook>,
         ])
         .with_approval_handler(Arc::new(broker2.clone()) as Arc<dyn ApprovalHandler>);
@@ -2384,9 +2387,9 @@ fn enforces_hook_priority_after_tool_mutation_and_before_model_abort() {
     assert!(matches!(fut.as_mut().poll(&mut cx), Poll::Pending));
     let pending = broker2.pending_requests();
     assert_eq!(pending.len(), 1);
-    assert_eq!(pending[0].risk_level, RiskLevel::High);
-    assert!(pending[0].reason.contains("低风险提示"));
-    assert!(pending[0].reason.contains("高风险越界"));
+    assert!(pending[0].prompt.reason.contains("主策略提示"));
+    assert!(pending[0].prompt.reason.contains("扩展收紧"));
+    assert!(pending[0].prompt.remember_options.is_empty());
     assert!(broker2.resolve("tu_ra", ApprovalDecision::Approve));
 
     let res2 = match fut.as_mut().poll(&mut cx) {
@@ -2749,10 +2752,7 @@ fn approval_broker_accepts_sync_and_cross_thread_resolve_immediately_on_event() 
     ]);
     let tool = MockTool::succeeding("run_cmd", "sync_ok", None);
     let broker = ApprovalBroker::new();
-    let policy = PolicyHook::for_all(ToolHookDecision::RequireApproval {
-        reason: "同步回调批准测试".into(),
-        risk_level: RiskLevel::Low,
-    });
+    let policy = PolicyHook::for_all(approval_decision("同步回调批准测试", Vec::new()));
     let runtime = AgentRuntime::new(provider)
         .with_tools(vec![Arc::clone(&tool) as Arc<dyn Tool>])
         .with_hooks(vec![policy as Arc<dyn Hook>])
@@ -2768,8 +2768,8 @@ fn approval_broker_accepts_sync_and_cross_thread_resolve_immediately_on_event() 
             CancelSource::new().token(),
             move |ev| {
                 if let AgentEvent::ApprovalRequested { request } = ev {
-                    let ok =
-                        broker_in_sink.resolve(&request.tool_use_id, ApprovalDecision::Approve);
+                    let ok = broker_in_sink
+                        .resolve(&request.prompt.tool_use_id, ApprovalDecision::Approve);
                     resolved_flag.store(ok, Ordering::SeqCst);
                 }
             },
@@ -2796,10 +2796,7 @@ fn approval_broker_accepts_sync_and_cross_thread_resolve_immediately_on_event() 
         ]);
         let mt_tool = MockTool::succeeding("run_cmd", "mt_ok", None);
         let mt_broker = ApprovalBroker::new();
-        let mt_policy = PolicyHook::for_all(ToolHookDecision::RequireApproval {
-            reason: "跨线程立即批准测试".into(),
-            risk_level: RiskLevel::Medium,
-        });
+        let mt_policy = PolicyHook::for_all(approval_decision("跨线程立即批准测试", Vec::new()));
         let signal = Arc::new((Mutex::new(Option::<String>::None), Condvar::new()));
 
         struct SignalOnApprovalHook(Arc<(Mutex<Option<String>>, Condvar)>);
@@ -2807,7 +2804,7 @@ fn approval_broker_accepts_sync_and_cross_thread_resolve_immediately_on_event() 
             fn on_event<'a>(&'a self, event: &'a AgentEvent) -> BoxFuture<'a, ()> {
                 if let AgentEvent::ApprovalRequested { request } = event {
                     let (lock, cv) = &*self.0;
-                    *lock.lock().expect("signal lock") = Some(request.tool_use_id.clone());
+                    *lock.lock().expect("signal lock") = Some(request.prompt.tool_use_id.clone());
                     cv.notify_all();
                 }
                 Box::pin(std::future::ready(()))
@@ -2954,7 +2951,7 @@ fn propagates_before_tool_and_approval_handler_errors() {
     impl Hook for FailingBeforeToolHook {
         fn before_tool<'a>(
             &'a self,
-            call: &'a ToolCallContext,
+            call: &'a BeforeToolCall<'_>,
         ) -> BoxFuture<'a, Result<ToolHookDecision, CoreError>> {
             if call.tool_name == self.fail_tool {
                 Box::pin(std::future::ready(Err(CoreError::Internal {
@@ -3024,10 +3021,7 @@ fn propagates_before_tool_and_approval_handler_errors() {
         ])
         .with_hooks(vec![
             Arc::clone(&ap_collector) as Arc<dyn Hook>,
-            PolicyHook::for_all(ToolHookDecision::RequireApproval {
-                reason: "需要审批".into(),
-                risk_level: RiskLevel::Medium,
-            }) as Arc<dyn Hook>,
+            PolicyHook::for_all(approval_decision("需要审批", Vec::new())) as Arc<dyn Hook>,
         ])
         .with_approval_handler(Arc::new(FailingApprovalHandler) as Arc<dyn ApprovalHandler>);
     let ap_err = block_on_with_timeout(
@@ -3812,10 +3806,7 @@ fn step_duration_excludes_human_approval_wait_while_tool_duration_covers_execute
     ]);
     let storage = RecordingStorage::new();
     let broker = ApprovalBroker::new();
-    let policy = PolicyHook::for_all(ToolHookDecision::RequireApproval {
-        reason: "需确认".into(),
-        risk_level: RiskLevel::Low,
-    });
+    let policy = PolicyHook::for_all(approval_decision("需确认", Vec::new()));
     let signal = Arc::new((Mutex::new(false), Condvar::new()));
     let runtime = AgentRuntime::new(provider)
         .with_tools(vec![
@@ -3880,7 +3871,7 @@ struct CancelAtToolHook {
 impl Hook for CancelAtToolHook {
     fn before_tool<'a>(
         &'a self,
-        call: &'a ToolCallContext,
+        call: &'a BeforeToolCall<'_>,
     ) -> BoxFuture<'a, Result<ToolHookDecision, CoreError>> {
         if !self.in_after_tool && call.tool_name == self.tool_name {
             return Box::pin(std::future::ready(Err(self.err.clone())));
@@ -4084,13 +4075,10 @@ fn after_tool_cancel_with_real_error_output_records_cancelled_and_keeps_original
 fn cancel_between_tools_after_real_error_keeps_error_status_and_skips_unstarted_tool() {
     // 前一工具以多种方式真实报错后，在工具间检查点取消：该工具仍记 Error，下一个工具不入 Trace。
     let require_approval = || {
-        vec![PolicyHook::for_tool(
-            "first_tool",
-            ToolHookDecision::RequireApproval {
-                reason: "需要审批".into(),
-                risk_level: RiskLevel::High,
-            },
-        ) as Arc<dyn Hook>]
+        vec![
+            PolicyHook::for_tool("first_tool", approval_decision("需要审批", Vec::new()))
+                as Arc<dyn Hook>,
+        ]
     };
     let cases: Vec<BetweenToolsCase> = vec![
         (
@@ -4122,7 +4110,7 @@ fn cancel_between_tools_after_real_error_keeps_error_status_and_skips_unstarted_
             vec![MockTool::succeeding("first_tool", "never", None) as Arc<dyn Tool>],
             require_approval(),
             Some(Arc::new(FixedApprovalHandler(Ok(ApprovalDecision::Deny {
-                reason: "审批人拒绝".into(),
+                reason: Some("审批人拒绝".into()),
             }))) as Arc<dyn ApprovalHandler>),
         ),
     ];
@@ -4217,10 +4205,7 @@ fn failed_steps_from_hook_or_approval_errors_record_tool_status_by_is_error_neve
         (
             "审批处理器报错",
             MockTool::succeeding("t", "never", None) as Arc<dyn Tool>,
-            vec![PolicyHook::for_all(ToolHookDecision::RequireApproval {
-                reason: "需要审批".into(),
-                risk_level: RiskLevel::Medium,
-            }) as Arc<dyn Hook>],
+            vec![PolicyHook::for_all(approval_decision("需要审批", Vec::new())) as Arc<dyn Hook>],
             Some(Arc::new(FixedApprovalHandler(Err(internal(
                 "approval channel broken",
             )))) as Arc<dyn ApprovalHandler>),
@@ -4305,20 +4290,24 @@ fn approval_broker_composite_key_isolates_concurrent_sessions_sharing_tool_use_i
     let req_s1 = ApprovalRequest {
         session_id: "S1".into(),
         step_index: 0,
-        tool_use_id: "call_1".into(),
-        tool_name: "write".into(),
+        prompt: ApprovalPrompt {
+            tool_use_id: "call_1".into(),
+            tool_name: "write".into(),
+            reason: "S1 写入审批".into(),
+            remember_options: Vec::new(),
+        },
         arguments: json!({ "path": "a.txt", "content": "one" }),
-        reason: "S1 写入审批".into(),
-        risk_level: RiskLevel::Medium,
     };
     let req_s2 = ApprovalRequest {
         session_id: "S2".into(),
         step_index: 0,
-        tool_use_id: "call_1".into(),
-        tool_name: "exec".into(),
+        prompt: ApprovalPrompt {
+            tool_use_id: "call_1".into(),
+            tool_name: "exec".into(),
+            reason: "S2 命令审批".into(),
+            remember_options: Vec::new(),
+        },
         arguments: json!({ "command": "git status" }),
-        reason: "S2 命令审批".into(),
-        risk_level: RiskLevel::Medium,
     };
 
     let fut_s1 = broker.request_approval(req_s1.clone(), cancel_s1.token());
@@ -4350,14 +4339,14 @@ fn approval_broker_composite_key_isolates_concurrent_sessions_sharing_tool_use_i
         "S1",
         "call_1",
         ApprovalDecision::Deny {
-            reason: "S1 已拒绝".into()
+            reason: Some("S1 已拒绝".into())
         }
     ));
     let s1_decision = block_on_with_timeout(fut_s1, Duration::from_secs(1)).expect("S1 应恢复");
     assert_eq!(
         s1_decision,
         ApprovalDecision::Deny {
-            reason: "S1 已拒绝".into()
+            reason: Some("S1 已拒绝".into())
         }
     );
     assert!(!broker.is_pending_for("S1", "call_1"));
@@ -4848,10 +4837,7 @@ fn tool_output_deltas_wait_for_approval() {
     let storage = RecordingStorage::new();
     let runtime = stream_runtime(&tool, &storage)
         .with_hooks(vec![
-            PolicyHook::for_all(ToolHookDecision::RequireApproval {
-                reason: "需确认".into(),
-                risk_level: RiskLevel::Low,
-            }) as Arc<dyn Hook>,
+            PolicyHook::for_all(approval_decision("需确认", Vec::new())) as Arc<dyn Hook>,
         ])
         .with_approval_handler(
             Arc::new(FixedApprovalHandler(Ok(ApprovalDecision::Approve)))
@@ -5400,13 +5386,10 @@ impl Hook for RewriteModelHook {
 
     fn before_tool<'a>(
         &'a self,
-        _call: &'a ToolCallContext,
+        _call: &'a BeforeToolCall<'_>,
     ) -> BoxFuture<'a, Result<ToolHookDecision, CoreError>> {
         let decision = if self.require_approval {
-            ToolHookDecision::RequireApproval {
-                reason: "需要人工确认".into(),
-                risk_level: RiskLevel::Medium,
-            }
+            approval_decision("需要人工确认", Vec::new())
         } else {
             ToolHookDecision::Allow
         };

@@ -13,88 +13,30 @@ use std::path::{Path, PathBuf};
 
 use command_guard::ShellSyntax;
 
+pub use agent_core::ShellKind;
 pub use probe::{
     git_bash_root_from_exe, probe_git_bash, probe_pwsh, probe_unix_shell, probe_windows_powershell,
     windows_join,
 };
 
-/// 实际执行命令的 shell 种类。
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub enum ShellKind {
-    /// PowerShell 7（`pwsh.exe`）。
-    Pwsh,
-    /// Windows PowerShell 5.1（`powershell.exe`）。
-    WindowsPowerShell,
-    /// Windows Git Bash（Git for Windows `bin\bash.exe`）。
-    GitBash,
-    /// Unix `/bin/sh`。
-    Sh,
-    /// Unix `bash`。
-    Bash,
-    /// Unix `zsh`。
-    Zsh,
+/// 根据具体 [`ShellKind`] 返回对应的语法族（[`ShellSyntax`]）。
+#[must_use]
+pub const fn shell_syntax(kind: ShellKind) -> ShellSyntax {
+    if kind.is_powershell() {
+        ShellSyntax::PowerShell
+    } else {
+        ShellSyntax::Posix
+    }
 }
 
-impl ShellKind {
-    /// 该 shell 的语法族（决定审批侧引号/转义复检规则）。
-    #[must_use]
-    pub const fn syntax(self) -> ShellSyntax {
-        match self {
-            Self::Pwsh | Self::WindowsPowerShell => ShellSyntax::PowerShell,
-            Self::GitBash | Self::Sh | Self::Bash | Self::Zsh => ShellSyntax::Posix,
-        }
-    }
+/// 为跨 crate 迁移至 `agent_core` 的 [`ShellKind`] 补充 `command_guard::ShellSyntax` 扩展方法。
+pub trait ShellKindSyntax {
+    fn syntax(self) -> ShellSyntax;
+}
 
-    /// 面向模型与用户的显示名。
-    #[must_use]
-    pub const fn display_name(self) -> &'static str {
-        match self {
-            Self::Pwsh => "PowerShell 7",
-            Self::WindowsPowerShell => "Windows PowerShell 5.1",
-            Self::GitBash => "Git Bash",
-            Self::Sh => "/bin/sh",
-            Self::Bash => "bash",
-            Self::Zsh => "zsh",
-        }
-    }
-
-    /// 写进英文工具描述的紧凑语法提示。
-    #[must_use]
-    pub const fn english_syntax_hint(self) -> &'static str {
-        match self {
-            Self::Pwsh => "PowerShell 7 syntax: ; or &&/||, env $env:NAME",
-            Self::WindowsPowerShell => "PowerShell 5.1 syntax: ; (no &&/||), env $env:NAME",
-            Self::GitBash => "Git Bash POSIX syntax: use forward slashes /",
-            Self::Sh => "POSIX sh syntax",
-            Self::Bash => "bash syntax",
-            Self::Zsh => "zsh syntax",
-        }
-    }
-
-    /// 写进工具描述的语法提示。
-    #[must_use]
-    pub const fn syntax_hint(self) -> &'static str {
-        match self {
-            Self::Pwsh => {
-                "命令按 PowerShell 语法执行：语句用 `;` 分隔，支持 `&&`/`||`，环境变量写作 `$env:NAME`。"
-            }
-            Self::WindowsPowerShell => {
-                "命令按 PowerShell 语法执行：语句用 `;` 分隔，不支持 `&&`/`||`（用 `if ($?) { ... }` 判断上一条是否成功），环境变量写作 `$env:NAME`。"
-            }
-            Self::GitBash => {
-                "命令按 Git Bash（POSIX bash）语法执行：路径请使用正斜杠 `/`，不要用反斜杠转义 Windows 路径。"
-            }
-            Self::Sh => "命令按 POSIX sh 语法执行。",
-            Self::Bash => "命令按 bash（POSIX 兼容）语法执行。",
-            Self::Zsh => "命令按 zsh（POSIX 兼容）语法执行。",
-        }
-    }
-
-    /// 是否支持内置 OSC 633 Shell Integration 提示符钩子。
-    #[must_use]
-    pub const fn supports_osc633_integration(self) -> bool {
-        !matches!(self, Self::Sh)
+impl ShellKindSyntax for ShellKind {
+    fn syntax(self) -> ShellSyntax {
+        shell_syntax(self)
     }
 }
 

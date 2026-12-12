@@ -8,7 +8,7 @@ import type {
   ContextStatusDto,
   SessionCompactionDto,
 } from "@/types/ipc-chat";
-import type { ApprovalDecision, IpcError } from "@/types/ipc-common";
+import type { ApprovalDecision, ApprovalMode, IpcError } from "@/types/ipc-common";
 import type { ReasoningEffort, RuntimeStatusDto } from "@/types/ipc-provider";
 import type {
   ApprovalCardItem,
@@ -67,6 +67,14 @@ export interface ChatApprovalSlice {
   onResolve?: (item: ApprovalCardItem, decision: ApprovalDecision) => void;
 }
 
+export interface ChatApprovalModeSlice {
+  mode: ApprovalMode;
+  saving?: boolean;
+  error?: IpcError | null;
+  onSelect?: (mode: ApprovalMode) => Promise<boolean>;
+  onClearError?: () => void;
+}
+
 export interface ChatRewindSlice {
   busy?: boolean;
   onRequest?: (message: ChatMessage) => void;
@@ -96,6 +104,7 @@ export interface ChatWorkspaceProps {
   runtime: ChatRuntimeSlice;
   conversation: ChatConversationSlice;
   workspace?: ChatWorkspaceBindingSlice;
+  approvalMode?: ChatApprovalModeSlice;
   approvals?: ChatApprovalSlice;
   rewind?: ChatRewindSlice;
   compaction?: ChatCompactionSlice;
@@ -140,6 +149,7 @@ export function ChatWorkspace({
   runtime,
   conversation,
   workspace,
+  approvalMode,
   approvals,
   rewind,
   compaction,
@@ -423,7 +433,10 @@ export function ChatWorkspace({
   );
 
   return (
-    <div className="@container flex min-w-0 flex-1 flex-col">
+    <div
+      data-approval-mode={approvalMode?.mode}
+      className="@container flex min-w-0 flex-1 flex-col"
+    >
       {!hasConversation ? (
         <ChatEmptyState
           isDesktop={isDesktop}

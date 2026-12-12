@@ -9,10 +9,10 @@ use std::sync::{Arc, Mutex};
 use std::task::{Context, Poll};
 
 use agent_core::{
-    AgentEvent, AgentRuntime, BoxFuture, CancelSource, CancelToken, ContentBlock, CoreError,
-    ImageSource, Message, ModelProvider, ModelRequest, ModelStream, ModelStreamEvent, PartialUsage,
-    ProtocolKind, ReasoningOpaque, Role, RunOutcome, SessionRecord, StopReason, Storage,
-    StoredMessage, StreamBlockDelta, StreamBlockKind, TokenUsage, Tool, ToolCallContext,
+    AgentEvent, AgentRuntime, ApprovalMode, BoxFuture, CancelSource, CancelToken, ContentBlock,
+    CoreError, ImageSource, Message, ModelProvider, ModelRequest, ModelStream, ModelStreamEvent,
+    PartialUsage, ProtocolKind, ReasoningOpaque, Role, RunOutcome, SessionRecord, StopReason,
+    Storage, StoredMessage, StreamBlockDelta, StreamBlockKind, TokenUsage, Tool, ToolCallContext,
     ToolDefinition, ToolOutput, ToolResultContent, TraceEntry, TraceStepStatus, TraceToolRecord,
     TraceToolStatus, TurnRequest,
 };
@@ -40,6 +40,7 @@ fn make_session(
         title: title.to_owned(),
         model: model.map(str::to_owned),
         workspace_root: None,
+        approval_mode: ApprovalMode::AutoEdit,
         created_at_ms: created,
         updated_at_ms: updated,
     }
@@ -2017,8 +2018,8 @@ async fn file_db_orders_traces_by_turn_across_reopen_and_rejects_unknown_status(
     let version: i32 = raw
         .pragma_query_value(None, "user_version", |row| row.get(0))
         .expect("读 user_version 失败");
-    assert_eq!(version, 8);
-    assert_eq!(CURRENT_SCHEMA_VERSION, 8);
+    assert_eq!(version, 9);
+    assert_eq!(CURRENT_SCHEMA_VERSION, 9);
     let index_names: Vec<String> = raw
         .prepare("SELECT name FROM sqlite_master WHERE type = 'index' AND tbl_name = 'traces' AND name LIKE 'idx_%'")
         .expect("查询索引失败")
@@ -2055,6 +2056,7 @@ async fn persists_status_and_redacts_trace_error_and_exposes_shared_redaction_he
             title: "t".into(),
             model: None,
             workspace_root: None,
+            approval_mode: ApprovalMode::AutoEdit,
             created_at_ms: 1,
             updated_at_ms: 1,
         })
@@ -2297,6 +2299,7 @@ async fn session_workspace_root_persists_across_reopen_and_preserves_updated_at(
             title: "已绑定会话".into(),
             model: Some("claude-sonnet-4-5".into()),
             workspace_root: Some("/repo/alpha".into()),
+            approval_mode: ApprovalMode::AutoEdit,
             created_at_ms: 1000,
             updated_at_ms: 2000,
         })
@@ -2315,6 +2318,7 @@ async fn session_workspace_root_persists_across_reopen_and_preserves_updated_at(
                 title: "非法".into(),
                 model: None,
                 workspace_root: Some("   ".into()),
+                approval_mode: ApprovalMode::AutoEdit,
                 created_at_ms: 1,
                 updated_at_ms: 1,
             })
@@ -2328,6 +2332,7 @@ async fn session_workspace_root_persists_across_reopen_and_preserves_updated_at(
                 title: "非法".into(),
                 model: None,
                 workspace_root: Some("/repo\0bad".into()),
+                approval_mode: ApprovalMode::AutoEdit,
                 created_at_ms: 1,
                 updated_at_ms: 1,
             })
@@ -2569,6 +2574,7 @@ async fn seed_v5_session_and_snapshots(
             title: "回退测试".into(),
             model: Some("claude-sonnet-4-5".into()),
             workspace_root: Some("/repo".into()),
+            approval_mode: ApprovalMode::AutoEdit,
             created_at_ms: 1_000,
             updated_at_ms: 1_000,
         })
@@ -2999,8 +3005,8 @@ async fn schema_v6_rejects_v5_and_validates_turn_outcome_inputs() {
     // 2. 入参校验与不存在会话拒绝
     let dir = TempDir::new().expect("创建临时目录失败");
     let path = dir.path().join("v6.sqlite");
-    let storage = SqliteStorage::open(&path).expect("创建 v8 库失败");
-    assert_eq!(CURRENT_SCHEMA_VERSION, 8);
+    let storage = SqliteStorage::open(&path).expect("创建 v9 库失败");
+    assert_eq!(CURRENT_SCHEMA_VERSION, 9);
 
     for bad in [
         TurnOutcomeRecord {
@@ -3369,8 +3375,8 @@ async fn schema_v7_rejects_v6_and_roundtrips_trace_context_columns() {
 
     // 2. traces 新列（context_through_seq / context_hard_truncated / context_compaction_id）完整往返与损坏行拦截
     let (_dir, path) = temp_db_path();
-    let storage = SqliteStorage::open(&path).expect("打开 v8 库失败");
-    assert_eq!(CURRENT_SCHEMA_VERSION, 8);
+    let storage = SqliteStorage::open(&path).expect("打开 v9 库失败");
+    assert_eq!(CURRENT_SCHEMA_VERSION, 9);
     storage
         .create_session(make_session("sess-v7", "v7 会话", None, 1_000, 1_000))
         .await
@@ -3661,8 +3667,8 @@ async fn schema_v8_rejects_v7_file_db_without_modifying_it() {
 async fn schema_v8_roundtrips_cost_and_aggregates_session_costs() {
     // 1. traces.cost_micro_usd 与 CompactionDetails.cost_micro_usd 精确往返（含 NULL 与 0 免费）
     let (_dir, path) = temp_db_path();
-    let storage = SqliteStorage::open(&path).expect("打开 v8 库失败");
-    assert_eq!(CURRENT_SCHEMA_VERSION, 8);
+    let storage = SqliteStorage::open(&path).expect("打开 v9 库失败");
+    assert_eq!(CURRENT_SCHEMA_VERSION, 9);
 
     for (sid, title) in [
         ("sess-unpriced", "纯未定价"),
@@ -3911,6 +3917,7 @@ async fn rejects_corrupt_database_missing_v8_table_and_fs_open_errors() {
                 title TEXT NOT NULL,
                 model TEXT,
                 workspace_root TEXT,
+                approval_mode TEXT NOT NULL DEFAULT 'auto_edit',
                 created_at_ms INTEGER NOT NULL,
                 updated_at_ms INTEGER NOT NULL
             );
@@ -4026,5 +4033,66 @@ async fn busy_timeout_expires_and_returns_storage_error_under_long_exclusive_loc
     assert!(
         elapsed >= std::time::Duration::from_millis(4_500),
         "应等待接近 5000ms busy_timeout 后再失败，实际耗时：{elapsed:?}"
+    );
+}
+
+#[tokio::test]
+async fn schema_v9_persists_approval_mode_without_mutating_updated_at() {
+    let (_dir, path) = temp_db_path();
+    let storage = SqliteStorage::open(&path).expect("打开 v9 库失败");
+    assert_eq!(CURRENT_SCHEMA_VERSION, 9);
+
+    storage
+        .create_session(SessionRecord {
+            id: "sess-mode".into(),
+            title: "审批模式".into(),
+            model: None,
+            workspace_root: Some("/repo".into()),
+            approval_mode: ApprovalMode::ReadOnly,
+            created_at_ms: 1000,
+            updated_at_ms: 2000,
+        })
+        .await
+        .expect("创建会话失败");
+
+    assert_eq!(
+        storage
+            .update_session_approval_mode("missing-id", ApprovalMode::FullAuto)
+            .await
+            .expect("更新不存在会话不应报存储错"),
+        None
+    );
+
+    let updated = storage
+        .update_session_approval_mode("sess-mode", ApprovalMode::FullAuto)
+        .await
+        .expect("切换审批模式失败")
+        .expect("会话应存在");
+    assert_eq!(updated.approval_mode, ApprovalMode::FullAuto);
+    assert_eq!(
+        updated.updated_at_ms, 2000,
+        "切换审批模式不得修改 updated_at_ms"
+    );
+    drop(storage);
+
+    let reopened = SqliteStorage::open(&path).expect("重开 v9 库失败");
+    let got = reopened
+        .get_session("sess-mode")
+        .await
+        .expect("读取会话失败")
+        .expect("会话应存在");
+    assert_eq!(got.approval_mode, ApprovalMode::FullAuto);
+    assert_eq!(got.updated_at_ms, 2000);
+    drop(reopened);
+
+    // 验证 CHECK 约束拒绝非法 approval_mode 值。
+    let raw = Connection::open(&path).expect("打开原生连接失败");
+    assert!(
+        raw.execute(
+            "INSERT INTO sessions (id, title, model, workspace_root, approval_mode, created_at_ms, updated_at_ms)
+             VALUES ('bad-mode', 'bad', NULL, NULL, 'yolo', 1, 1)",
+            [],
+        )
+        .is_err()
     );
 }

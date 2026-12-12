@@ -519,47 +519,27 @@ for (const scheme of DUAL_SCHEMES) {
       await deleteDialog.getByRole("button", { name: "确认删除" }).click();
       await expect(deleteDialog).toHaveCount(0);
 
-      // 3. 安全与权限 Tab：控件宽度与 32px SegmentedControl、规则弹窗 Escape 分层与契约持久化。
+      // 3. 安全与权限 Tab：默认权限模式 SegmentedControl、禁止访问路径与无旧契约字段持久化。
       await page.getByRole("tab", { name: "安全与权限" }).click();
-      const baselineToggle = page.getByRole("button", { name: /高危终端命令拦截/ });
-      await expect(baselineToggle).toHaveCSS("cursor", "pointer");
-      const writeAskRadio = page
-        .getByRole("radiogroup", { name: "写入文件" })
-        .getByRole("radio", { name: "询问" });
-      await expect(writeAskRadio).toHaveCSS("cursor", "pointer");
-      await writeAskRadio.click();
-      await page.getByRole("radiogroup", { name: "编辑文件" }).getByRole("radio", { name: "拒绝" }).click();
-
-      await page.getByRole("button", { name: "添加规则" }).click();
-      const ruleDialog = page.getByRole("dialog", { name: "添加自定义规则" });
-      await ruleDialog.getByRole("radiogroup", { name: "策略动作" }).getByRole("radio", { name: "允许" }).click();
-      await ruleDialog.getByRole("combobox", { name: "目标工具" }).click();
-      await expect(page.getByRole("listbox")).toBeVisible();
-      await page.keyboard.press("Escape");
-      await expect(page.getByRole("listbox")).toHaveCount(0);
-      await expect(ruleDialog).toBeVisible();
-      await selectCustomOption(page, "目标工具", "终端命令");
-      await ruleDialog.getByLabel("命令模式").fill("git status*");
-      await ruleDialog.getByLabel("原因说明").fill("允许只读 git status");
-      await settleTransitions(page);
-      await assertSettingsControlWidths(ruleDialog, { minFields: 5 });
-      await saveAcceptanceScreenshot(page, testInfo, `t062-settings-rule-dialog-${scheme}.png`);
-      await ruleDialog.getByRole("button", { name: "保存规则" }).click();
-      await expect(ruleDialog).toHaveCount(0);
+      const readOnlyRadio = page
+        .getByRole("radiogroup", { name: "新会话默认权限模式" })
+        .getByRole("radio", { name: "仅查看" });
+      await expect(readOnlyRadio).toHaveCSS("cursor", "pointer");
+      await readOnlyRadio.click();
 
       await page.getByLabel("新增禁止访问路径").fill("**/*.secret");
       await page.getByRole("button", { name: "添加", exact: true }).click();
       await expect
         .poll(async () => (await readInvokedCalls(page)).filter((c) => c.cmd === "save_security_policy").length)
-        .toBeGreaterThanOrEqual(4);
+        .toBeGreaterThanOrEqual(2);
       await settleTransitions(page);
       const securityMetrics = await assertSettingsControlWidths(page.getByRole("main"), { minFields: 0 });
-      expect(securityMetrics.segmentedHeights.length).toBeGreaterThanOrEqual(5);
+      expect(securityMetrics.segmentedHeights.length).toBeGreaterThanOrEqual(1);
       await saveAcceptanceScreenshot(page, testInfo, `t062-settings-security-${scheme}.png`);
 
       // 4. 跨分类搜索与关于 Tab 视觉核验。
       const searchBox = page.getByRole("searchbox", { name: "搜索设置" });
-      await searchBox.fill("exec");
+      await searchBox.fill("默认权限");
       await expect(page.getByRole("heading", { level: 1, name: "搜索结果" })).toBeVisible();
       await settleTransitions(page);
       await saveAcceptanceScreenshot(page, testInfo, `t062-settings-search-${scheme}.png`);
@@ -574,25 +554,24 @@ for (const scheme of DUAL_SCHEMES) {
       await settleTransitions(page);
       await saveAcceptanceScreenshot(page, testInfo, `t062-settings-about-${scheme}.png`);
 
-      // 校验核心 IPC 契约：save_security_policy 绝不携带 enableHighRiskCommandBaseline。
+      // 校验核心 IPC 契约：save_security_policy 仅传 defaultMode + protectedPaths，绝不回传 workspaceTrust 或旧字段。
       const calls = await readInvokedCalls(page);
       const savePolicyCalls = calls.filter((c) => c.cmd === "save_security_policy");
       for (const call of savePolicyCalls) {
         const payload = (call.args as { input?: Record<string, unknown> })?.input;
         expect("enableHighRiskCommandBaseline" in (payload ?? {})).toBe(false);
+        expect("workspaceTrust" in (payload ?? {})).toBe(false);
       }
       const lastPolicyPayload = (
         savePolicyCalls.at(-1)?.args as {
           input?: {
-            builtinDefaults?: { write?: string; edit?: string };
-            customRules?: Array<{ commandPattern?: string }>;
-            deniedPathPatterns?: string[];
+            defaultMode?: string;
+            protectedPaths?: string[];
           };
         }
       )?.input;
-      expect(lastPolicyPayload?.builtinDefaults).toMatchObject({ write: "ask", edit: "deny" });
-      expect(lastPolicyPayload?.customRules?.some((r) => r.commandPattern === "git status*")).toBe(true);
-      expect(lastPolicyPayload?.deniedPathPatterns).toContain("**/*.secret");
+      expect(lastPolicyPayload?.defaultMode).toBe("read_only");
+      expect(lastPolicyPayload?.protectedPaths).toContain("**/*.secret");
       expectNoRuntimeErrors(errors);
       });
     }

@@ -7,7 +7,7 @@ use agent_core::CoreError;
 use rusqlite::{Connection, TransactionBehavior};
 
 /// 当前单文件 SQLite Schema 版本（写入 `PRAGMA user_version`）；改 Schema 时直接改 DDL 并递增。
-pub const CURRENT_SCHEMA_VERSION: u32 = 8;
+pub const CURRENT_SCHEMA_VERSION: u32 = 9;
 
 /// 连接锁等待超时（毫秒），防止 WAL 并发写时瞬时触发 `SQLITE_BUSY`。
 pub(crate) const BUSY_TIMEOUT_MS: u32 = 5000;
@@ -18,6 +18,7 @@ CREATE TABLE sessions (
     title TEXT NOT NULL,
     model TEXT NULL,
     workspace_root TEXT NULL,
+    approval_mode TEXT NOT NULL DEFAULT 'auto_edit' CHECK (approval_mode IN ('read_only', 'auto_edit', 'full_auto')),
     created_at_ms INTEGER NOT NULL,
     updated_at_ms INTEGER NOT NULL
 );

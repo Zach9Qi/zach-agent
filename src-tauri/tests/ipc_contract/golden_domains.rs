@@ -1,22 +1,24 @@
 use agent_core::{
-    AgentEvent, ApprovalRequest, ContentBlock, Message, RiskLevel, Role, RunOutcome, SessionRecord,
-    StopReason, StoredMessage, TokenUsage, TraceEntry, TraceStepStatus, TurnOutcomeRecord,
+    AgentEvent, ApprovalMode, ApprovalPrompt, ApprovalRequest, ContentBlock, Message,
+    PathAccessKind, RememberOption, RememberPayload, RememberScope, Role, RunOutcome,
+    SessionRecord, ShellKind, StopReason, StoredMessage, TokenUsage, TraceEntry, TraceStepStatus,
+    TurnOutcomeRecord,
 };
 use agent_runtime::{
-    ApprovalDecisionDto, ApprovalRiskLevelDto, AuthModeDto, BuiltinToolDefaultsDto,
-    BuiltinToolPolicyActionDto, ChatStreamEnvelope, ChatStreamEvent, CustomConnectionDto,
-    CustomPolicyRuleDto, DEFAULT_DENIED_PATH_PATTERNS, DeleteProviderProfileInput,
-    FlatModelPricingDto, IpcError, MetadataSourceDto, ModelOverrideDto, ModelPricingDto,
-    ModelRefDto, PlatformDto, PolicyEffectKindDto, ProtocolKindDto, ProviderPresetIdDto,
-    ProviderProfileDto, ReasoningEffortDto, RefreshProviderModelsInput, ResolveApprovalAck,
-    ResolveApprovalInput, ResolvedModelMetaDto, RewindAffectedFileDto, RewindFileActionDto,
+    ApprovalDecisionDto, AuthModeDto, ChatStreamEnvelope, ChatStreamEvent, CommandPrefixRuleDto,
+    CustomConnectionDto, DEFAULT_PROTECTED_PATHS, DeleteProviderProfileInput, FlatModelPricingDto,
+    IpcError, MetadataSourceDto, ModelOverrideDto, ModelPricingDto, ModelRefDto, PlatformDto,
+    ProtocolKindDto, ProviderPresetIdDto, ProviderProfileDto, ReasoningEffortDto,
+    RefreshProviderModelsInput, ResolveApprovalAck, ResolveApprovalInput, ResolvedModelMetaDto,
+    RevokeTrustTargetDto, RevokeWorkspaceTrustInput, RewindAffectedFileDto, RewindFileActionDto,
     RewindPreviewDto, RewindSessionInput, RewindSessionResultDto, RunFinishedOutcomeDto,
     RuntimeStatusDto, SaveProviderProfileInput, SaveSecurityPolicyInput, SecurityPolicyDto,
     SessionDetailDto, SessionSummaryDto, SetActiveModelInput, SetMaxStepsInput,
-    SetModelFavoriteInput, SetReasoningEffortInput, SetSessionWorkspaceInput,
-    SetTerminalShellInput, SyncProviderModelsInput, SyncProviderModelsResult, TerminalShellKindDto,
-    TerminalShellOptionDto, TerminalShellPreferenceDto, TerminalShellSyntaxDto, TerminalShellsDto,
-    TestProviderModelInput, TestProviderModelResult, TokenUsageDto, WorkspaceBoundaryDto,
+    SetModelFavoriteInput, SetReasoningEffortInput, SetSessionApprovalModeInput,
+    SetSessionWorkspaceInput, SetTerminalShellInput, SyncProviderModelsInput,
+    SyncProviderModelsResult, TerminalShellKindDto, TerminalShellOptionDto,
+    TerminalShellPreferenceDto, TerminalShellSyntaxDto, TerminalShellsDto, TestProviderModelInput,
+    TestProviderModelResult, TokenUsageDto, WorkspaceExtraDirDto, WorkspaceTrustEntryDto,
     list_provider_preset_dtos, project_agent_event, project_session_detail,
 };
 use serde_json::{Value, json};
@@ -172,7 +174,7 @@ fn golden_runtime_status_dto() -> RuntimeStatusDto {
 }
 
 #[test]
-fn workspace_and_approval_dtos_and_stream_events_align_with_golden_fixture_and_redact_secrets() {
+fn workspace_and_approval_dtos_align_with_golden_fixture() {
     let golden = golden_fixture();
 
     let ws_input: SetSessionWorkspaceInput =
@@ -197,6 +199,7 @@ fn workspace_and_approval_dtos_and_stream_events_align_with_golden_fixture_and_r
             workspace_root: Some("/repo/zach-agent".into()),
             created_at_ms: 1_733_300_000_000,
             updated_at_ms: 1_733_300_050_000,
+            approval_mode: ApprovalMode::AutoEdit,
         },
         false,
     );
@@ -205,35 +208,82 @@ fn workspace_and_approval_dtos_and_stream_events_align_with_golden_fixture_and_r
         golden["sessionSummaryWithWorkspace"]
     );
 
+    let mode_input: SetSessionApprovalModeInput =
+        serde_json::from_value(golden["setSessionApprovalModeInput"].clone())
+            .expect("黄金 SetSessionApprovalModeInput 应反序列化成功");
+    assert_eq!(mode_input.session_id, "sess-golden-1");
+    assert_eq!(mode_input.approval_mode, ApprovalMode::ReadOnly);
+    assert!(
+        serde_json::from_value::<SetSessionApprovalModeInput>(json!({
+            "sessionId": "s1",
+            "approvalMode": "auto_edit",
+            "extra": 1
+        }))
+        .is_err(),
+        "SetSessionApprovalModeInput 必须拒绝未知字段"
+    );
+
     let resolve_input: ResolveApprovalInput =
         serde_json::from_value(golden["resolveApprovalInput"].clone())
             .expect("黄金 ResolveApprovalInput 应反序列化成功");
     assert_eq!(resolve_input.session_id, "sess-golden-1");
     assert_eq!(resolve_input.run_id, "run-golden-1");
     assert_eq!(resolve_input.tool_use_id, "tu-approval-1");
-    assert_eq!(resolve_input.decision, ApprovalDecisionDto::Once);
+    assert_eq!(resolve_input.decision, ApprovalDecisionDto::ApproveOnce);
+    assert_eq!(
+        serde_json::from_value::<ResolveApprovalInput>(
+            golden["resolveApprovalRememberInput"].clone()
+        )
+        .expect("ApproveAndRemember 黄金输入应反序列化成功")
+        .decision,
+        ApprovalDecisionDto::ApproveAndRemember {
+            option_id: "cmd_prefix:git_status".into(),
+            scope: RememberScope::Workspace,
+        }
+    );
     assert!(
         serde_json::from_value::<ResolveApprovalInput>(json!({
             "sessionId": "s1",
             "runId": "r1",
             "toolUseId": "tu-1",
-            "decision": "always",
+            "decision": "once"
+        }))
+        .is_err(),
+        "ResolveApprovalInput 必须拒绝旧字符串 ApprovalDecision"
+    );
+    assert!(
+        serde_json::from_value::<ResolveApprovalInput>(json!({
+            "sessionId": "s1",
+            "runId": "r1",
+            "toolUseId": "tu-1",
+            "decision": { "kind": "approve_once" },
             "unexpected": 1
         }))
         .is_err(),
         "ResolveApprovalInput 必须拒绝未知字段"
     );
     assert_eq!(
-        serde_json::to_value(ApprovalDecisionDto::Always).unwrap(),
-        "always"
+        serde_json::to_value(ApprovalDecisionDto::ApproveOnce).unwrap(),
+        json!({ "kind": "approve_once" })
     );
     assert_eq!(
-        serde_json::to_value(ApprovalDecisionDto::Deny).unwrap(),
-        "deny"
+        serde_json::to_value(ApprovalDecisionDto::ApproveAndRemember {
+            option_id: "tool:mcp_search".into(),
+            scope: RememberScope::Session,
+        })
+        .unwrap(),
+        json!({
+            "kind": "approve_and_remember",
+            "optionId": "tool:mcp_search",
+            "scope": "session"
+        })
     );
     assert_eq!(
-        serde_json::to_value(ApprovalRiskLevelDto::High).unwrap(),
-        "high"
+        serde_json::to_value(ApprovalDecisionDto::Deny {
+            feedback: Some("请换用只读命令".into()),
+        })
+        .unwrap(),
+        json!({ "kind": "deny", "feedback": "请换用只读命令" })
     );
     assert_eq!(
         serde_json::to_value(ResolveApprovalAck { resolved: true }).unwrap(),
@@ -243,20 +293,51 @@ fn workspace_and_approval_dtos_and_stream_events_align_with_golden_fixture_and_r
         serde_json::to_value(IpcError::invalid_workspace("工作区目录不存在或无法访问")).unwrap(),
         golden["invalidWorkspaceError"]
     );
+}
+
+#[test]
+fn approval_stream_events_align_with_golden_fixture_and_redact_secrets() {
+    let golden = golden_fixture();
 
     let raw_events = [
         AgentEvent::ApprovalRequested {
             request: ApprovalRequest {
                 session_id: "s1".into(),
                 step_index: 0,
-                tool_use_id: "tu-approval-1".into(),
-                tool_name: "exec".into(),
+                prompt: ApprovalPrompt {
+                    tool_use_id: "tu-approval-1".into(),
+                    tool_name: "exec".into(),
+                    reason: "命令需确认 sk-ant-api03-APPROVALREASON12".into(),
+                    remember_options: vec![
+                        RememberOption {
+                            option_id: "cmd_prefix:git_status".into(),
+                            label: "总是允许 `git status` 命令".into(),
+                            payload: RememberPayload::CommandPrefix {
+                                shell: ShellKind::GitBash,
+                                prefix: vec!["git".into(), "status".into()],
+                            },
+                        },
+                        RememberOption {
+                            option_id: "ext_dir:read:0".into(),
+                            label: "允许读取目录 `/tmp/shared`".into(),
+                            payload: RememberPayload::ExternalDirectory {
+                                canonical_dir: "/tmp/shared".into(),
+                                access: PathAccessKind::Read,
+                            },
+                        },
+                        RememberOption {
+                            option_id: "tool:mcp_docs".into(),
+                            label: "总是允许工具 `mcp_docs`".into(),
+                            payload: RememberPayload::Tool {
+                                tool_name: "mcp_docs".into(),
+                            },
+                        },
+                    ],
+                },
                 arguments: json!({
                     "command": "git status",
                     "api_key": "sk-ant-api03-APPROVALARGSECRET"
                 }),
-                reason: "命令需确认 sk-ant-api03-APPROVALREASON12".into(),
-                risk_level: RiskLevel::Medium,
             },
         },
         AgentEvent::ApprovalResolved {
@@ -505,42 +586,33 @@ fn provider_sync_refresh_and_probe_dtos_align_with_golden_fixture() {
 }
 
 #[test]
-fn security_policy_and_terminal_shell_dtos_align_with_golden_fixture() {
+fn security_policy_dtos_align_with_golden_fixture() {
     let golden = golden_fixture();
 
     let security_policy = SecurityPolicyDto {
-        builtin_defaults: BuiltinToolDefaultsDto::default(),
-        custom_rules: vec![
-            CustomPolicyRuleDto {
-                id: "rule-git-status".into(),
-                effect: PolicyEffectKindDto::Allow,
-                risk_level: None,
-                tool_name: Some("exec".into()),
-                workspace_boundary: WorkspaceBoundaryDto::Any,
-                path_pattern: None,
-                command_pattern: Some("git status*".into()),
-                reason: "允许只读 git status".into(),
-            },
-            CustomPolicyRuleDto {
-                id: "rule-docs-ask".into(),
-                effect: PolicyEffectKindDto::Ask,
-                risk_level: Some(ApprovalRiskLevelDto::Medium),
-                tool_name: None,
-                workspace_boundary: WorkspaceBoundaryDto::InsideWorkspace,
-                path_pattern: Some("My Docs/**".into()),
-                command_pattern: None,
-                reason: "修改文档目录前二次确认".into(),
-            },
-        ],
-        denied_path_patterns: DEFAULT_DENIED_PATH_PATTERNS
+        default_mode: ApprovalMode::AutoEdit,
+        protected_paths: DEFAULT_PROTECTED_PATHS
             .iter()
             .map(|p| (*p).to_owned())
             .collect(),
-        default_denied_path_patterns: DEFAULT_DENIED_PATH_PATTERNS
+        default_protected_paths: DEFAULT_PROTECTED_PATHS
             .iter()
             .map(|p| (*p).to_owned())
             .collect(),
-        enable_high_risk_command_baseline: true,
+        workspace_trust: std::collections::BTreeMap::from([(
+            "/repo/zach-agent".into(),
+            WorkspaceTrustEntryDto {
+                command_prefixes: vec![CommandPrefixRuleDto {
+                    shell: ShellKind::GitBash,
+                    prefix: vec!["git".into(), "status".into()],
+                }],
+                extra_dirs: vec![WorkspaceExtraDirDto {
+                    canonical_dir: "/tmp/shared-docs".into(),
+                    access: PathAccessKind::Read,
+                }],
+                allowed_tools: vec!["mcp_docs".into()],
+            },
+        )]),
     };
     assert_eq!(
         serde_json::to_value(&security_policy).unwrap(),
@@ -549,18 +621,62 @@ fn security_policy_and_terminal_shell_dtos_align_with_golden_fixture() {
 
     let save_policy: SaveSecurityPolicyInput =
         serde_json::from_value(golden["saveSecurityPolicyInput"].clone()).unwrap();
-    assert_eq!(
-        save_policy.builtin_defaults.write,
-        BuiltinToolPolicyActionDto::Allow
+    assert_eq!(save_policy.default_mode, ApprovalMode::ReadOnly);
+    assert_eq!(save_policy.protected_paths, vec!["**/.env", "**/*.secret"]);
+    assert!(
+        serde_json::from_value::<SaveSecurityPolicyInput>(json!({
+            "defaultMode": "auto_edit",
+            "protectedPaths": ["**/.env"],
+            "workspaceTrust": {}
+        }))
+        .is_err(),
+        "SaveSecurityPolicyInput 必须拒绝通过保存接口写入 workspaceTrust"
     );
+
+    let revoke_input: RevokeWorkspaceTrustInput =
+        serde_json::from_value(golden["revokeWorkspaceTrustInput"].clone()).unwrap();
+    assert_eq!(revoke_input.workspace_key, "/repo/zach-agent");
     assert_eq!(
-        save_policy.builtin_defaults.edit,
-        BuiltinToolPolicyActionDto::Deny
+        revoke_input.target,
+        RevokeTrustTargetDto::ExtraDir {
+            canonical_dir: "/tmp/shared-docs".into(),
+        }
     );
-    assert_eq!(
-        save_policy.denied_path_patterns,
-        vec!["**/.env", "**/*.secret"]
+    for (sample, expected) in [
+        (RevokeTrustTargetDto::All, json!({ "kind": "all" })),
+        (
+            RevokeTrustTargetDto::CommandPrefix {
+                shell: ShellKind::GitBash,
+                prefix: vec!["cargo".into(), "test".into()],
+            },
+            json!({
+                "kind": "command_prefix",
+                "shell": "gitBash",
+                "prefix": ["cargo", "test"]
+            }),
+        ),
+        (
+            RevokeTrustTargetDto::Tool {
+                tool_name: "mcp_docs".into(),
+            },
+            json!({ "kind": "tool", "toolName": "mcp_docs" }),
+        ),
+    ] {
+        assert_eq!(serde_json::to_value(sample).unwrap(), expected);
+    }
+    assert!(
+        serde_json::from_value::<RevokeWorkspaceTrustInput>(json!({
+            "workspaceKey": "/repo/zach-agent",
+            "target": { "kind": "tool", "tool_name": "mcp_docs" }
+        }))
+        .is_err(),
+        "RevokeTrustTargetDto 字段必须严格使用 camelCase（拒绝 tool_name）"
     );
+}
+
+#[test]
+fn terminal_shell_dtos_align_with_golden_fixture() {
+    let golden = golden_fixture();
 
     // T-068 A7：TerminalShellsDto / SetTerminalShellInput 黄金契约、camelCase 与 deny_unknown_fields。
     let win_shells = TerminalShellsDto {
@@ -739,6 +855,7 @@ fn rewind_dtos_align_with_shared_golden_fixture() {
                 title: "重构存储层契约".into(),
                 model: Some("claude-sonnet-4-5".into()),
                 workspace_root: Some("/repo/app".into()),
+                approval_mode: ApprovalMode::AutoEdit,
                 created_at_ms: 1_733_100_000_000,
                 updated_at_ms: 1_733_100_000_000,
                 is_active: false,

@@ -31,11 +31,10 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use agent_core::{Context, CoreError, CredentialStore, Hook, Storage, Tool, ToolOutputChannel};
-use approval_policy::PolicyRule;
 use security_redact::LineRedactor;
 use terminal_pty::{PtyManager, ShellProbe};
 
-use crate::approval::SessionApprovalStore;
+use crate::approval::SessionTrust;
 use crate::dto::{ChatStreamEnvelope, TerminalRegistryEventDto, TerminalStreamEventDto};
 
 pub use compact_ops::MAX_COMPACT_FOCUS_CHARS;
@@ -178,13 +177,6 @@ impl ChatRuntime {
         self
     }
 
-    /// 注入附加不可变策略基线规则（如显式 `PolicyEffect::Ask` 或 `Deny` 规则，供测试与后续策略配置复用）。
-    #[must_use]
-    pub fn with_policy_rules(mut self, rules: Vec<PolicyRule>) -> Self {
-        self.approvals.set_extra_policy_rules(rules);
-        self
-    }
-
     /// 为测试预置单轮最大 ReAct 步数上限（改写内存 `AppSettingsConfig`，钳位至 `1..=1000`；默认 `None` 表示不设上限）。
     #[must_use]
     pub fn with_max_steps(self, max_steps: u32) -> Self {
@@ -223,10 +215,10 @@ impl ChatRuntime {
         self.sessions.storage()
     }
 
-    /// 返回运行期内存审批规则存储引用（供集成测试核验清理与零泄漏）。
+    /// 返回运行期内存会话信任存储引用（供集成测试核验清理与零泄漏）。
     #[must_use]
-    pub fn session_approvals(&self) -> &Arc<SessionApprovalStore> {
-        self.approvals.session_approvals()
+    pub fn session_trust(&self) -> &Arc<SessionTrust> {
+        self.approvals.session_trust()
     }
 
     /// 查询指定会话当前是否被活跃运行占用。

@@ -238,6 +238,7 @@ async fn seed_two_turn_session(runtime: &ChatRuntime, sid: &str, model: &str) {
             title: "多轮测试会话".into(),
             model: Some(model.into()),
             workspace_root: None,
+            approval_mode: agent_core::ApprovalMode::default(),
             created_at_ms: 1_000,
             updated_at_ms: 2_000,
         })
@@ -402,6 +403,7 @@ async fn run_usage_filter_case(
                 session_id: Some(sid.to_owned()),
                 content: "后续消息".into(),
                 workspace_root: None,
+                approval_mode: None,
             },
             sink,
         )
@@ -527,6 +529,7 @@ async fn model_context_windows_override_and_compaction_settings_flow_into_turn_a
                 session_id: None,
                 content: "第 1 轮验证窗口覆写与 settings 注入".into(),
                 workspace_root: None,
+                approval_mode: None,
             },
             sink1,
         )
@@ -583,6 +586,7 @@ async fn model_context_windows_override_and_compaction_settings_flow_into_turn_a
                 session_id: Some(ack1.session_id),
                 content: "第 2 轮".into(),
                 workspace_root: None,
+                approval_mode: None,
             },
             sink2,
         )
@@ -821,6 +825,7 @@ async fn compact_session_validates_inputs_handles_compacted_skipped_and_hooks() 
             title: "单轮会话".into(),
             model: Some("claude-sonnet-4-5".into()),
             workspace_root: None,
+            approval_mode: agent_core::ApprovalMode::default(),
             created_at_ms: 1_000,
             updated_at_ms: 1_100,
         })
@@ -946,6 +951,7 @@ async fn compact_session_rejects_missing_and_blank_api_keys_without_occupying_sl
             title: "无密钥单轮会话".into(),
             model: Some("claude-sonnet-4-5".into()),
             workspace_root: None,
+            approval_mode: agent_core::ApprovalMode::default(),
             created_at_ms: 1_000,
             updated_at_ms: 1_100,
         })
@@ -1080,6 +1086,7 @@ async fn compact_session_holds_slot_guard_through_detail_projection() {
                 session_id: Some("s-proj-guard".into()),
                 content: "投影竞态消息".into(),
                 workspace_root: None,
+                approval_mode: None,
             },
             sink,
         )
@@ -1192,6 +1199,7 @@ async fn compact_session_enforces_slot_exclusion_and_returns_cancelled_without_p
                 session_id: Some(sid.clone()),
                 content: "互斥".into(),
                 workspace_root: None,
+                approval_mode: None,
             },
             sink_busy,
         )
@@ -1329,6 +1337,7 @@ async fn rewind_session_and_overflow_recovery_maintain_compaction_and_step_align
                 session_id: Some(sid.into()),
                 content: "第 3 轮触发 Path-2 溢流恢复".into(),
                 workspace_root: None,
+                approval_mode: None,
             },
             sink,
         )

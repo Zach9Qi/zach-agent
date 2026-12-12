@@ -9,6 +9,7 @@ import {
 } from "@/features/chat/timeline/step-reducer";
 import { cancelRun, normalizeIpcError, sendMessage } from "@/services/chat";
 import type { ChatStreamEnvelope, StartRunAck } from "@/types/ipc-chat";
+import type { ApprovalMode } from "@/types/ipc-common";
 import type { ChatMessage } from "@/types/ui-chat";
 import type { WorkbenchView } from "@/types/ui-navigation";
 
@@ -40,6 +41,8 @@ export interface UseChatStreamRunnerOptions {
   isWorkspaceSaving: () => boolean;
   getPendingNewWorkspace: () => string | null;
   resetPendingWorkspace: () => void;
+  getPendingNewApprovalMode?: () => ApprovalMode | null;
+  resetPendingApprovalMode?: () => void;
   pinChatToBottom: () => void;
   onRunStarted?: () => void;
   sessionSink: StreamSessionSink;
@@ -226,6 +229,7 @@ interface RunAckContext {
   assistantMessageId: string;
   activeModel: string | null | undefined;
   resetPendingWorkspace: () => void;
+  resetPendingApprovalMode?: () => void;
   onRunStarted?: () => void;
   sessionSink: StreamSessionSink;
 }
@@ -243,11 +247,13 @@ function applyRunAck(ack: StartRunAck, ctx: RunAckContext) {
 
   if (shouldFocusNewSession) {
     ctx.resetPendingWorkspace();
+    ctx.resetPendingApprovalMode?.();
   }
 
   ctx.sessionSink.applyRunAccepted({
     ackSessionId: ack.sessionId,
     runId: ack.runId,
+    approvalMode: ack.approvalMode,
     ...(ack.workspaceRoot !== undefined ? { workspaceRoot: ack.workspaceRoot } : {}),
     sessionIdForRequest: ctx.sessionIdForRequest,
     shouldFocusNewSession,
@@ -278,6 +284,8 @@ export function useChatStreamRunner({
   isWorkspaceSaving,
   getPendingNewWorkspace,
   resetPendingWorkspace,
+  getPendingNewApprovalMode,
+  resetPendingApprovalMode,
   pinChatToBottom,
   onRunStarted,
   sessionSink,
@@ -354,6 +362,8 @@ export function useChatStreamRunner({
     const { sessionIdForRequest, capturedNewViewId, startViewSeq, userMessageId, assistantMessageId } =
       plan;
     const workspaceForNewSession = sessionIdForRequest === null ? getPendingNewWorkspace() : null;
+    const approvalModeForNewSession =
+      sessionIdForRequest === null ? (getPendingNewApprovalMode?.() ?? null) : null;
 
     // 用户此前即便在翻看历史，发送后也回到底部并恢复跟随，看到自己的消息与本轮回复。
     pinChatToBottom();
@@ -422,6 +432,7 @@ export function useChatStreamRunner({
       assistantMessageId,
       activeModel,
       resetPendingWorkspace,
+      ...(resetPendingApprovalMode ? { resetPendingApprovalMode } : {}),
       ...(onRunStarted ? { onRunStarted } : {}),
       sessionSink,
     };
@@ -432,6 +443,9 @@ export function useChatStreamRunner({
         content,
         ...(sessionIdForRequest === null && workspaceForNewSession !== null
           ? { workspaceRoot: workspaceForNewSession }
+          : {}),
+        ...(sessionIdForRequest === null && approvalModeForNewSession !== null
+          ? { approvalMode: approvalModeForNewSession }
           : {}),
       },
       {

@@ -262,6 +262,7 @@ fn golden_steps_inputs() -> (SessionRecord, Vec<StoredMessage>, Vec<TraceEntry>)
         workspace_root: None,
         created_at_ms: 1_733_200_000_000,
         updated_at_ms: 1_733_200_100_000,
+        approval_mode: Default::default(),
     };
     let secret_args = json!({ "cmd": "env", "api_key": "sk-ant-api03-GOLDENSECRET01" });
     let messages = golden_steps_messages(&secret_args);

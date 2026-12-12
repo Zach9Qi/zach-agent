@@ -18,6 +18,7 @@ import type {
   SessionDetailDto,
   SessionIdInput,
   SessionSummaryDto,
+  SetSessionApprovalModeInput,
   SetSessionWorkspaceInput,
   StartRunAck,
 } from "@/types/ipc-chat";
@@ -147,6 +148,19 @@ export async function setSessionWorkspace(
   }
   try {
     return await invoke<SessionSummaryDto>("set_session_workspace", { input });
+  } catch (error) {
+    throw normalizeIpcError(error);
+  }
+}
+
+export async function setSessionApprovalMode(
+  input: SetSessionApprovalModeInput,
+): Promise<SessionSummaryDto> {
+  if (!isTauriDesktop()) {
+    throw previewRuntimeUnavailableError("切换会话审批模式");
+  }
+  try {
+    return await invoke<SessionSummaryDto>("set_session_approval_mode", { input });
   } catch (error) {
     throw normalizeIpcError(error);
   }

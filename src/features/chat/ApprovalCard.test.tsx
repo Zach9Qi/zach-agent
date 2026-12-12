@@ -15,20 +15,27 @@ function makeItem(overrides?: Partial<ApprovalCardItem>): ApprovalCardItem {
     toolName: "exec",
     arguments: { command: "git status --short" },
     reason: "终端命令需人工确认",
-    riskLevel: "medium",
+    rememberOptions: [],
     status: "pending",
     ...overrides,
   };
 }
 
-describe("ApprovalCard 流内审批卡行为、焦点与高低风险约束", () => {
-  it("常规风险卡默认焦点落在拒绝按钮，展示中性图标、无普通风险标签与本会话始终允许按钮", async () => {
+describe("ApprovalCard 流内审批卡行为、焦点与记忆选项约束", () => {
+  it("常规待审卡默认焦点落在拒绝按钮，展示中性图标、本会话允许按钮并回传结构化决策", async () => {
     const onResolve = vi.fn();
     const item = makeItem({
       arguments: {
         command: "cargo test --workspace --all-targets -- --nocapture",
         cwd: "/repo/zach-agent",
       },
+      rememberOptions: [
+        {
+          optionId: "cmd_prefix:cargo_test",
+          label: "总是允许 cargo test 命令",
+          payload: { kind: "command_prefix", shell: "gitBash", prefix: ["cargo", "test"] },
+        },
+      ],
     });
     render(<ApprovalCard item={item} autoFocus onResolve={onResolve} />);
 
@@ -44,31 +51,38 @@ describe("ApprovalCard 流内审批卡行为、焦点与高低风险约束", () 
     expect(detail).toHaveTextContent("cargo test --workspace --all-targets -- --nocapture");
 
     const buttons = within(card).getAllByRole("button");
-    expect(buttons.map((button) => button.textContent)).toEqual(["本会话始终允许", "拒绝", "仅本次允许"]);
-    const alwaysBtn = within(card).getByRole("button", { name: "本会话始终允许" });
+    expect(buttons.map((button) => button.textContent)).toEqual([
+      "本会话允许：总是允许 cargo test 命令",
+      "拒绝",
+      "仅本次允许",
+    ]);
+    const alwaysBtn = within(card).getByRole("button", { name: "本会话允许：总是允许 cargo test 命令" });
     const denyBtn = within(card).getByRole("button", { name: "拒绝" });
     const onceBtn = within(card).getByRole("button", { name: "仅本次允许" });
     expect(denyBtn).toHaveFocus();
 
     await userEvent.click(alwaysBtn);
-    expect(onResolve).toHaveBeenLastCalledWith(item, "always");
+    expect(onResolve).toHaveBeenLastCalledWith(item, {
+      kind: "approve_and_remember",
+      optionId: "cmd_prefix:cargo_test",
+      scope: "session",
+    });
 
     await userEvent.click(denyBtn);
-    expect(onResolve).toHaveBeenLastCalledWith(item, "deny");
+    expect(onResolve).toHaveBeenLastCalledWith(item, { kind: "deny" });
 
     await userEvent.click(onceBtn);
-    expect(onResolve).toHaveBeenLastCalledWith(item, "once");
+    expect(onResolve).toHaveBeenLastCalledWith(item, { kind: "approve_once" });
   });
 
-  it("常规 find 过滤后端默认回退黑话、并还原工作区真实目录", () => {
-    const defaultReason = "工具 `find` 未命中任何放行规则，按默认策略需人工审批";
+  it("常规 find 在空原因时不渲染说明行，并还原工作区真实目录", () => {
     const { rerender } = render(
       <ApprovalCard
         item={makeItem({
           toolName: "find",
           arguments: { path: "." },
-          reason: defaultReason,
-          riskLevel: "medium",
+          reason: "",
+          rememberOptions: [],
         })}
         workspaceRoot={"C:\\work\\zach-agent"}
         autoFocus={false}
@@ -77,7 +91,7 @@ describe("ApprovalCard 流内审批卡行为、焦点与高低风险约束", () 
     );
 
     const card = screen.getByRole("group", { name: "请求查找工作区文件" });
-    expect(within(card).queryByText(/未命中任何放行规则/)).toBeNull();
+    expect(card.querySelector("p")).toBeNull();
     expect(within(card).queryByText("高风险")).toBeNull();
     expect(card.querySelector("pre")).toHaveTextContent("C:\\work\\zach-agent");
 
@@ -88,7 +102,7 @@ describe("ApprovalCard 流内审批卡行为、焦点与高低风险约束", () 
           toolName: "find",
           arguments: {},
           reason: "子命令 `find` 命中自定义规则，需人工确认",
-          riskLevel: "medium",
+          rememberOptions: [],
         })}
         autoFocus={false}
         onResolve={vi.fn()}
@@ -168,7 +182,7 @@ describe("ApprovalCard 流内审批卡行为、焦点与高低风险约束", () 
     expect(genericCard.querySelector("pre")).toHaveTextContent('"target": "demo"');
   });
 
-  it("edit 超过 400 行无法 diff 时完整回退原文/新文，残缺入参回退路径，高风险写/改标注高风险并保留回退原因", () => {
+  it("edit 超过 400 行无法 diff 时完整回退原文/新文，残缺入参回退路径，并直接展示非空原因与 inline code", () => {
     const oldBig = Array.from({ length: 405 }, (_, i) => `old-line-${i + 1}`).join("\n");
     const newBig = Array.from({ length: 405 }, (_, i) => `new-line-${i + 1}`).join("\n");
     const { rerender } = render(
@@ -177,7 +191,7 @@ describe("ApprovalCard 流内审批卡行为、焦点与高低风险约束", () 
           toolName: "edit",
           arguments: { path: "src/huge.ts", edits: [{ old: oldBig, new: newBig }] },
           reason: "",
-          riskLevel: "high",
+          rememberOptions: [],
         })}
         autoFocus={false}
         onResolve={vi.fn()}
@@ -185,7 +199,7 @@ describe("ApprovalCard 流内审批卡行为、焦点与高低风险约束", () 
     );
     const bigCard = screen.getByRole("group", { name: "请求编辑文件" });
     expect(bigCard.querySelector("[data-approval-detail]")).not.toBeNull();
-    expect(within(bigCard).getByText("高风险")).toBeInTheDocument();
+    expect(within(bigCard).queryByText("高风险")).toBeNull();
     expect(within(bigCard).getByText("原文")).toBeInTheDocument();
     expect(within(bigCard).getByText("新文")).toBeInTheDocument();
     expect(bigCard).toHaveTextContent("old-line-405");
@@ -197,7 +211,7 @@ describe("ApprovalCard 流内审批卡行为、焦点与高低风险约束", () 
           toolName: "edit",
           arguments: { path: "src/simple.ts" },
           reason: "",
-          riskLevel: "medium",
+          rememberOptions: [],
         })}
         autoFocus={false}
         onResolve={vi.fn()}
@@ -210,37 +224,36 @@ describe("ApprovalCard 流内审批卡行为、焦点与高低风险约束", () 
         item={makeItem({
           toolName: "write",
           arguments: { path: "/etc/outside.conf", content: "key=value" },
-          reason: "工具 `write` 未命中任何放行规则，按默认策略需人工审批",
-          riskLevel: "high",
+          reason: "工具 `write` 目标位于受保护路径或工作区外，需人工审批",
+          rememberOptions: [],
         })}
         autoFocus={false}
         onResolve={vi.fn()}
       />,
     );
-    const highWriteCard = screen.getByRole("group", { name: "请求写入文件" });
-    const highWriteDetail = highWriteCard.querySelector("[data-approval-detail]");
-    expect(highWriteDetail).not.toBeNull();
-    // 高危标识留在顶栏，代码与 Diff 视口底色独立回落 bg-surface-subtle 保证暗色对比度 ≥ 4.5:1。
-    expect(highWriteDetail).toHaveClass("bg-surface-subtle");
-    expect(within(highWriteCard).getByText("高风险")).toBeInTheDocument();
-    // 高风险即便遇到默认回退话术也必须保留原因行，并将工具名渲染为行内 code。
-    expect(highWriteCard.querySelector("p")).toHaveTextContent("未命中任何放行规则");
-    expect(highWriteCard.querySelector("p code")).toHaveTextContent("write");
+    const writeCard = screen.getByRole("group", { name: "请求写入文件" });
+    const writeDetail = writeCard.querySelector("[data-approval-detail]");
+    expect(writeDetail).not.toBeNull();
+    // 代码与 Diff 视口底色保持 bg-surface-subtle 保证暗色对比度 ≥ 4.5:1。
+    expect(writeDetail).toHaveClass("bg-surface-subtle");
+    expect(within(writeCard).queryByText("高风险")).toBeNull();
+    expect(writeCard.querySelector("p")).toHaveTextContent("需人工审批");
+    expect(writeCard.querySelector("p code")).toHaveTextContent("write");
   });
 
-  it("高风险卡显示高风险标识并隐藏本会话始终允许，完整展示越界路径与原因且默认聚焦拒绝", () => {
+  it("无 rememberOptions 时隐藏本会话允许按钮，完整展示越界路径与原因且默认聚焦拒绝", () => {
     const item = makeItem({
-      toolUseId: "tu-high",
+      toolUseId: "tu-outside",
       toolName: "read",
       arguments: { path: "/etc/hosts/very/long/outside/workspace/path/secret.conf" },
       reason: "参数 `path` 位于工作区之外",
-      riskLevel: "high",
+      rememberOptions: [],
     });
     render(<ApprovalCard item={item} autoFocus onResolve={vi.fn()} />);
 
     const card = screen.getByRole("group", { name: "请求读取文件" });
-    expect(within(card).getByText("高风险")).toBeInTheDocument();
-    expect(within(card).queryByRole("button", { name: "本会话始终允许" })).toBeNull();
+    expect(within(card).queryByText("高风险")).toBeNull();
+    expect(within(card).queryByRole("button", { name: /^本会话允许/ })).toBeNull();
     expect(card.querySelector("p code")).toHaveTextContent("path");
 
     const denyBtn = within(card).getByRole("button", { name: "拒绝" });
@@ -269,7 +282,11 @@ describe("ApprovalCard 流内审批卡行为、焦点与高低风险约束", () 
     rerender(
       <div>
         <ApprovalCard
-          item={{ ...first, status: "approved", submittedDecision: "always" }}
+          item={{
+            ...first,
+            status: "approved",
+            submittedDecision: { kind: "approve_and_remember", optionId: "cmd_prefix:git_status", scope: "session" },
+          }}
           autoFocus={false}
           onResolve={vi.fn()}
         />
@@ -338,7 +355,7 @@ describe("ApprovalCard 流内审批卡行为、焦点与高低风险约束", () 
 
     rerender(
       <ApprovalCard
-        item={makeItem({ status: "approved", submittedDecision: "once" })}
+        item={makeItem({ status: "approved", submittedDecision: { kind: "approve_once" } })}
         autoFocus={false}
         onResolve={vi.fn()}
       />,

@@ -340,7 +340,34 @@ pub(super) fn find_ident_refs(source: &str, ident: &str) -> Vec<usize> {
 
 pub(super) fn is_forbidden_command_lexer_fn(name: &str) -> bool {
     name.starts_with("has_unquoted_redirection_or_wildcard")
-        || name.starts_with("classify_safe_command_prefix")
+        || name.starts_with("extract_safe_command_prefix")
+        || name.starts_with("matches_remembered_command_prefix")
+        || name.starts_with("is_builtin_read_only_command")
+        || name.starts_with("inspect_command_high_risk_baseline")
+        || matches!(name, "normalize_program_name" | "normalize_program_base")
+}
+
+pub(super) fn find_duplicate_program_normalizer_refs(source: &str) -> Vec<(usize, String)> {
+    let toks = prod_tokens(source);
+    let mut hits = Vec::new();
+    for i in 0..toks.len() {
+        if let TokKind::Ident(kw) = &toks[i].kind
+            && kw == "fn"
+            && let Some(TokKind::Ident(name)) = toks.get(i + 1).map(|t| &t.kind)
+            && matches!(
+                name.as_str(),
+                "normalize_program_base" | "normalize_program_name"
+            )
+        {
+            hits.push((toks[i].line, format!("fn {name}")));
+        }
+        if let TokKind::StrLit(lit) = &toks[i].kind
+            && matches!(lit.as_str(), ".exe" | ".cmd" | ".bat" | ".com")
+        {
+            hits.push((toks[i].line, format!("\"{lit}\"")));
+        }
+    }
+    hits
 }
 
 fn is_forbidden_tool_ident(ident: &str) -> bool {

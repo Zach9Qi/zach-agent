@@ -37,12 +37,13 @@ pub use context_budget::{
 };
 pub use error::CoreError;
 pub use ir::{
-    AgentEvent, ApprovalDecision, ApprovalRequest, CapturedFileChange, ContentBlock,
-    FileSnapshotPreState, FileSnapshotRecord, ImageSource, Message, ModelRequest, ModelResponse,
-    ModelStreamEvent, PartialUsage, ProtocolKind, ReasoningConfig, ReasoningEffort,
-    ReasoningOpaque, RiskLevel, Role, RunOutcome, RunResult, SessionRecord, StopReason,
-    StoredMessage, StreamBlockDelta, StreamBlockKind, TokenUsage, ToolDefinition, ToolOutput,
-    ToolOutputChannel, ToolOutputDelta, ToolResultContent, TraceEntry, TraceStepStatus,
+    AgentEvent, ApprovalDecision, ApprovalMode, ApprovalPrompt, ApprovalRequest,
+    CapturedFileChange, ContentBlock, FileSnapshotPreState, FileSnapshotRecord, ImageSource,
+    Message, ModelRequest, ModelResponse, ModelStreamEvent, PartialUsage, PathAccessKind,
+    ProtocolKind, ReasoningConfig, ReasoningEffort, ReasoningOpaque, RememberOption,
+    RememberPayload, RememberScope, Role, RunOutcome, RunResult, SessionRecord, ShellKind,
+    StopReason, StoredMessage, StreamBlockDelta, StreamBlockKind, TokenUsage, ToolDefinition,
+    ToolOutput, ToolOutputChannel, ToolOutputDelta, ToolResultContent, TraceEntry, TraceStepStatus,
     TraceToolRecord, TraceToolStatus, TurnOutcomeRecord, UNIVERSAL_REASONING_EFFORTS,
 };
 pub use records::sum_recorded_cost_micro_usd;
@@ -52,10 +53,10 @@ pub use runtime::{
 };
 pub use secret::SecretString;
 pub use spi::{
-    ApprovalHandler, BoxFuture, BoxStream, CommandArgSpec, Context, ContextInput, CostCalculator,
-    CredentialStore, FileSnapshotRecorder, Hook, ModelProvider, ModelStream, PathArgAccess,
-    PathArgSpec, PreparedContext, SessionAlwaysScope, Storage, Tool, ToolCallContext,
-    ToolHookDecision, ToolPolicyMetadata, ToolProgress,
+    ApprovalHandler, BeforeToolCall, BoxFuture, BoxStream, Context, ContextInput, CostCalculator,
+    CredentialStore, ExtractedPathArg, FileSnapshotRecorder, Hook, ModelProvider, ModelStream,
+    PreparedContext, Storage, Tool, ToolCallContext, ToolCapability, ToolHookDecision,
+    ToolProgress,
 };
 pub use sync::{ignore_cleanup_err, lock_unpoisoned, read_unpoisoned, write_unpoisoned};
 

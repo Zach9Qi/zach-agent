@@ -74,9 +74,7 @@ export function Conversation() {
             <RotateCcw size={14} strokeWidth={1.6} aria-hidden />
           </IconAction>
         </div>
-        {/* 页面上还有一张更新的高危卡，默认焦点归它；本卡的焦点规则由 ApprovalCard.test.tsx 单独覆盖。 */}
         <ApprovalCard
-          risk="normal"
           title="请求执行终端命令"
           detail="cargo test -p agent-core --test plugin_loading"
           autoFocus={false}
@@ -87,7 +85,7 @@ export function Conversation() {
 
       <article className="text-body text-fg">
         <StepTimeline summary="正在读取 crates/agent-core/src/lib.rs" steps={RUNNING_STEPS} running />
-        <ApprovalCard risk="high" title="请求删除工作区外的目录" detail="rm -r ../shared/agent-cache" />
+        <ApprovalCard title="请求删除工作区外的目录" detail="rm -r ../shared/agent-cache" />
       </article>
     </div>
   );

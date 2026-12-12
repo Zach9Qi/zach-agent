@@ -24,7 +24,7 @@ describe("ChatWorkspace 步骤时间轴联动、审批卡归步与错误收口",
           toolName: "exec",
           arguments: { command: "git status" },
           reason: "需确认",
-          riskLevel: "medium",
+          rememberOptions: [],
           status: "pending",
         },
         {
@@ -35,7 +35,7 @@ describe("ChatWorkspace 步骤时间轴联动、审批卡归步与错误收口",
           toolName: "read",
           arguments: { path: "/etc/hosts" },
           reason: "越界读取",
-          riskLevel: "high",
+          rememberOptions: [],
           status: "pending",
         },
       ],
@@ -133,7 +133,7 @@ describe("ChatWorkspace 步骤时间轴联动、审批卡归步与错误收口",
           toolName: "exec",
           arguments: { command: "cargo test" },
           reason: "执行测试命令需确认",
-          riskLevel: "medium",
+          rememberOptions: [],
           status: "pending",
         },
       ],
@@ -251,7 +251,7 @@ describe("ChatWorkspace 步骤时间轴联动、审批卡归步与错误收口",
           toolName: "exec",
           arguments: { command: "cargo test" },
           reason: "步骤内审批",
-          riskLevel: "medium",
+          rememberOptions: [],
           status: "pending",
         },
         {
@@ -262,7 +262,7 @@ describe("ChatWorkspace 步骤时间轴联动、审批卡归步与错误收口",
           toolName: "read",
           arguments: { path: "/etc/hosts" },
           reason: "同轮尚未建步兜底",
-          riskLevel: "high",
+          rememberOptions: [],
           status: "pending",
         },
         {
@@ -273,7 +273,7 @@ describe("ChatWorkspace 步骤时间轴联动、审批卡归步与错误收口",
           toolName: "write",
           arguments: { path: "/tmp/a.txt" },
           reason: "跨轮孤立审批",
-          riskLevel: "high",
+          rememberOptions: [],
           status: "pending",
         },
       ],
@@ -284,7 +284,7 @@ describe("ChatWorkspace 步骤时间轴联动、审批卡归步与错误收口",
     const turnFallbackCard = article.querySelector('[data-approval-card="tu-turn-fallback"]') as HTMLElement;
     expect(turnFallbackCard).not.toBeNull();
     expect(turnFallbackCard.closest("[data-step-timeline]")).toBeNull();
-    expect(within(turnFallbackCard).queryByRole("button", { name: "本会话始终允许" })).toBeNull();
+    expect(within(turnFallbackCard).queryByRole("button", { name: /^本会话允许/ })).toBeNull();
 
     const orphanCard = document.querySelector('[data-approval-card="tu-orphan"]') as HTMLElement;
     expect(orphanCard).not.toBeNull();
@@ -392,8 +392,8 @@ describe("ChatWorkspace 步骤时间轴联动、审批卡归步与错误收口",
       toolUseId: "tu-list",
       toolName: "find",
       arguments: { path: "." },
-      reason: "工具 `find` 未命中任何放行规则，按默认策略需人工审批",
-      riskLevel: "medium",
+      reason: "",
+      rememberOptions: [],
       status: "pending",
     };
 
@@ -406,7 +406,7 @@ describe("ChatWorkspace 步骤时间轴联动、审批卡归步与错误收口",
 
     const card = screen.getByRole("group", { name: "请求查找工作区文件" });
     expect(card.querySelector("pre")).toHaveTextContent("C:\\work\\zach-agent");
-    expect(within(card).queryByText(/未命中任何放行规则/)).toBeNull();
+    expect(card.querySelector("p")).toBeNull();
     expect(screen.getByLabelText("输入消息")).toHaveAttribute("placeholder", "请先处理上方审批请求");
     expect(screen.getByRole("button", { name: "停止生成" })).toBeEnabled();
 
@@ -432,7 +432,7 @@ describe("ChatWorkspace 步骤时间轴联动、审批卡归步与错误收口",
           root: "C:\\work\\zach-agent",
         }}
         approvals={{
-          items: [{ ...pendingCard, status: "approved", submittedDecision: "once" }],
+          items: [{ ...pendingCard, status: "approved", submittedDecision: { kind: "approve_once" } }],
         }}
       />,
     );
@@ -480,7 +480,7 @@ describe("ChatWorkspace 步骤时间轴联动、审批卡归步与错误收口",
                       runId: "run-fallback",
                       toolUseId: "tu-fb-approved",
                       status: "approved",
-                      submittedDecision: "once",
+                      submittedDecision: { kind: "approve_once" },
                     },
                   ],
         }}
@@ -518,7 +518,7 @@ describe("ChatWorkspace 步骤时间轴联动、审批卡归步与错误收口",
                       runId: "run-orphan",
                       toolUseId: "tu-orphan-approved",
                       status: "approved",
-                      submittedDecision: "once",
+                      submittedDecision: { kind: "approve_once" },
                     },
                   ],
         }}
@@ -726,7 +726,7 @@ describe("ChatWorkspace 步骤时间轴联动、审批卡归步与错误收口",
                       toolName: "write",
                       arguments: { path: "a.txt" },
                       reason: "写入工作区外",
-                      riskLevel: "medium",
+                      rememberOptions: [],
                       status: "denied",
                       resolvedReason: "用户拒绝",
                     },

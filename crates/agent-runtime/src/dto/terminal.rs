@@ -5,8 +5,9 @@ use std::fmt;
 use command_guard::ShellSyntax;
 use serde::{Deserialize, Serialize};
 use terminal_pty::{
-    CommandState, CwdTrust, ResolvedShell, ShellKind, ShellOption, ShellPreference,
-    TerminalRegistryEvent, TerminalSessionMeta, TerminalSnapshot, TerminalStreamEvent,
+    CommandState, CwdTrust, ResolvedShell, ShellKind, ShellKindSyntax as _, ShellOption,
+    ShellPreference, TerminalRegistryEvent, TerminalSessionMeta, TerminalSnapshot,
+    TerminalStreamEvent,
 };
 
 /// 持久化至 `settings.json` 与 `set_terminal_shell` 入参使用的 shell 偏好（不含 `sh`）。

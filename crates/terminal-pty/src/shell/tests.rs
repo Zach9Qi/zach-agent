@@ -5,10 +5,10 @@ use std::path::{Path, PathBuf};
 use command_guard::ShellSyntax;
 
 use super::{
-    HostShellProbe, RegistryHive, ResolvedShell, ShellKind, ShellOption, ShellPreference,
-    ShellProbe, ShellResolution, list_shell_options, probe_git_bash, probe_unix_shell,
-    probe_windows_powershell, resolve_auto_shell, resolve_auto_shell_with, resolve_shell,
-    resolve_shell_from_options,
+    HostShellProbe, RegistryHive, ResolvedShell, ShellKind, ShellKindSyntax, ShellOption,
+    ShellPreference, ShellProbe, ShellResolution, list_shell_options, probe_git_bash,
+    probe_unix_shell, probe_windows_powershell, resolve_auto_shell, resolve_auto_shell_with,
+    resolve_shell, resolve_shell_from_options,
 };
 
 struct FakeProbe {

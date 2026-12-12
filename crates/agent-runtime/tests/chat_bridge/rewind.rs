@@ -1,12 +1,14 @@
 use std::path::PathBuf;
 use std::sync::Arc;
 
-use agent_core::{BoxFuture, CoreError, SessionRecord, Storage, StoredMessage, TraceEntry};
+use agent_core::{
+    ApprovalMode, BoxFuture, CoreError, PathAccessKind, RememberPayload, SessionRecord, Storage,
+    StoredMessage, TraceEntry,
+};
 use agent_runtime::{
-    BuiltinToolPolicyActionDto, ChatMessageRoleDto, ChatRuntime, ChatStreamEvent, InMemoryStorage,
-    IpcErrorCode, RewindFileActionDto, RewindSessionInput, RunFinishedOutcomeDto,
-    SaveSecurityPolicyInput, SendMessageInput, SessionAlwaysGrant, SessionIdInput,
-    SetSessionWorkspaceInput,
+    ChatMessageRoleDto, ChatRuntime, ChatStreamEvent, InMemoryStorage, IpcErrorCode,
+    RewindFileActionDto, RewindSessionInput, RunFinishedOutcomeDto, SaveSecurityPolicyInput,
+    SendMessageInput, SessionIdInput, SetSessionWorkspaceInput,
 };
 use serde_json::json;
 
@@ -96,14 +98,10 @@ async fn setup_three_turn_cross_workspace_session(tmp: &TempDir) -> ThreeTurnRew
             .expect("构造测试 ChatRuntime 失败")
             .with_storage(storage),
     );
-    let mut policy_in = SaveSecurityPolicyInput {
-        builtin_defaults: runtime.get_security_policy().builtin_defaults,
-        custom_rules: Vec::new(),
-        denied_path_patterns: runtime.get_security_policy().denied_path_patterns,
+    let policy_in = SaveSecurityPolicyInput {
+        default_mode: ApprovalMode::FullAuto,
+        protected_paths: runtime.get_security_policy().protected_paths,
     };
-    policy_in.builtin_defaults.write = BuiltinToolPolicyActionDto::Allow;
-    policy_in.builtin_defaults.edit = BuiltinToolPolicyActionDto::Allow;
-    policy_in.builtin_defaults.exec = BuiltinToolPolicyActionDto::Allow;
     runtime
         .save_security_policy(policy_in.clone())
         .await
@@ -118,6 +116,7 @@ async fn setup_three_turn_cross_workspace_session(tmp: &TempDir) -> ThreeTurnRew
                 session_id: None,
                 content: "第 1 轮提问".into(),
                 workspace_root: Some(ws1.to_string_lossy().into_owned()),
+                approval_mode: None,
             },
             ch1,
         )
@@ -133,6 +132,7 @@ async fn setup_three_turn_cross_workspace_session(tmp: &TempDir) -> ThreeTurnRew
                 session_id: Some(sid.clone()),
                 content: "第 2 轮提问".into(),
                 workspace_root: None,
+                approval_mode: None,
             },
             ch2,
         )
@@ -156,6 +156,7 @@ async fn setup_three_turn_cross_workspace_session(tmp: &TempDir) -> ThreeTurnRew
                 session_id: Some(sid.clone()),
                 content: "第 3 轮提问".into(),
                 workspace_root: None,
+                approval_mode: None,
             },
             ch3,
         )
@@ -322,9 +323,7 @@ async fn rewind_blocks_on_denied_pattern_without_truncation_and_restores_first_t
 
     // Phase 1 阻断：将 w2_file.txt 加入禁用规则后预览返回 blockedReason，执行拒绝且零改盘零删库。
     let mut blocked_policy = fx.policy_in.clone();
-    blocked_policy
-        .denied_path_patterns
-        .push("**/w2_file.txt".into());
+    blocked_policy.protected_paths.push("**/w2_file.txt".into());
     fx.runtime
         .save_security_policy(blocked_policy)
         .await
@@ -364,17 +363,26 @@ async fn rewind_blocks_on_denied_pattern_without_truncation_and_restores_first_t
         "Phase 1 阻断时数据库必须零截断"
     );
 
-    // 恢复策略并写入会话审批授权，执行回退至第 1 条用户消息。
+    // 恢复策略并写入会话记忆授权，执行回退至第 1 条用户消息。
     fx.runtime
         .save_security_policy(fx.policy_in)
         .await
         .expect("恢复测试策略失败");
-    let _ = fx.runtime.session_approvals().insert_grant(
-        &fx.sid,
-        &fx.canonical_ws2,
-        SessionAlwaysGrant::WorkspacePathTool("write".into()),
-    );
-    assert!(fx.runtime.session_approvals().has_any_for_session(&fx.sid));
+    let _ = fx
+        .runtime
+        .session_trust()
+        .apply_remember_payload(
+            &fx.sid,
+            Some(&fx.canonical_ws2),
+            None,
+            &[],
+            &RememberPayload::ExternalDirectory {
+                canonical_dir: fx.ws1.clone(),
+                access: PathAccessKind::Read,
+            },
+        )
+        .expect("写入会话信任失败");
+    assert!(fx.runtime.session_trust().has_any_for_session(&fx.sid));
 
     let rewound = fx
         .runtime
@@ -394,7 +402,7 @@ async fn rewind_blocks_on_denied_pattern_without_truncation_and_restores_first_t
         rewound.detail.session.workspace_root.as_deref(),
         Some(fx.canonical_ws2.as_str())
     );
-    assert!(!fx.runtime.session_approvals().has_any_for_session(&fx.sid));
+    assert!(!fx.runtime.session_trust().has_any_for_session(&fx.sid));
 
     assert_eq!(std::fs::read_to_string(&fx.ws1_notes).unwrap(), "orig-v1");
     assert!(!fx.ws1.join("nested").exists(), "新建空父目录链应被清理");
@@ -456,6 +464,13 @@ impl Storage for FailSnapshotStorage {
     ) -> BoxFuture<'a, Result<Option<SessionRecord>, CoreError>> {
         self.inner
             .update_session_workspace(session_id, workspace_root)
+    }
+    fn update_session_approval_mode<'a>(
+        &'a self,
+        session_id: &'a str,
+        mode: ApprovalMode,
+    ) -> BoxFuture<'a, Result<Option<SessionRecord>, CoreError>> {
+        self.inner.update_session_approval_mode(session_id, mode)
     }
     fn load_messages<'a>(
         &'a self,
@@ -543,12 +558,10 @@ async fn snapshot_flush_failure_surfaces_as_run_failed_instead_of_silent_complet
                 inner: InMemoryStorage::new(),
             })),
     );
-    let mut policy_in = SaveSecurityPolicyInput {
-        builtin_defaults: runtime.get_security_policy().builtin_defaults,
-        custom_rules: Vec::new(),
-        denied_path_patterns: runtime.get_security_policy().denied_path_patterns,
+    let policy_in = SaveSecurityPolicyInput {
+        default_mode: ApprovalMode::AutoEdit,
+        protected_paths: runtime.get_security_policy().protected_paths,
     };
-    policy_in.builtin_defaults.write = BuiltinToolPolicyActionDto::Allow;
     runtime.save_security_policy(policy_in).await.unwrap();
 
     configure_mock(
@@ -571,6 +584,7 @@ async fn snapshot_flush_failure_surfaces_as_run_failed_instead_of_silent_complet
                 session_id: None,
                 content: "写入文件".into(),
                 workspace_root: Some(ws.to_string_lossy().into_owned()),
+                approval_mode: None,
             },
             ch,
         )
@@ -616,12 +630,10 @@ async fn rewind_nested_parent_to_child_workspace_preserves_original_relative_den
             .with_storage(storage),
     );
     let mut policy_in = SaveSecurityPolicyInput {
-        builtin_defaults: runtime.get_security_policy().builtin_defaults,
-        custom_rules: Vec::new(),
-        denied_path_patterns: runtime.get_security_policy().denied_path_patterns,
+        default_mode: ApprovalMode::AutoEdit,
+        protected_paths: runtime.get_security_policy().protected_paths,
     };
-    policy_in.builtin_defaults.edit = BuiltinToolPolicyActionDto::Allow;
-    policy_in.denied_path_patterns.push("private/**".into());
+    policy_in.protected_paths.push("private/**".into());
     runtime
         .save_security_policy(policy_in)
         .await
@@ -659,6 +671,7 @@ async fn rewind_nested_parent_to_child_workspace_preserves_original_relative_den
                 session_id: None,
                 content: "修改父工作区深层文件".into(),
                 workspace_root: Some(parent_ws.to_string_lossy().into_owned()),
+                approval_mode: None,
             },
             ch1,
         )
@@ -681,6 +694,7 @@ async fn rewind_nested_parent_to_child_workspace_preserves_original_relative_den
                 session_id: Some(sid.clone()),
                 content: "修改子工作区文件".into(),
                 workspace_root: None,
+                approval_mode: None,
             },
             ch2,
         )

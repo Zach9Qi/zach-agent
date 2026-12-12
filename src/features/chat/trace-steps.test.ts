@@ -553,7 +553,7 @@ describe("T-039/T-052 实时进度、审批等待计时与思考瞬态生命周�
         toolName: "exec",
         arguments: { command: "cargo test" },
         reason: "需要确认",
-        riskLevel: "medium",
+        rememberOptions: [],
       },
       1500,
     );
@@ -567,7 +567,7 @@ describe("T-039/T-052 实时进度、审批等待计时与思考瞬态生命周�
         toolName: "exec",
         arguments: { command: "cargo test" },
         reason: "重复通知",
-        riskLevel: "medium",
+        rememberOptions: [],
       },
       2000,
     );

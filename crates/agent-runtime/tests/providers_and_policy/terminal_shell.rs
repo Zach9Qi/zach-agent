@@ -1,11 +1,11 @@
 use std::fs;
 use std::sync::Arc;
 
+use agent_core::RememberPayload;
 use agent_runtime::{
-    AuthModeDto, ChatRuntime, IpcErrorCode, ReasoningEffortDto, SafeCommandPrefix,
-    SendMessageInput, SessionAlwaysGrant, SetMaxStepsInput, SetReasoningEffortInput,
-    SetTerminalShellInput, TerminalShellKindDto, TerminalShellPreferenceDto,
-    TerminalShellSyntaxDto,
+    AuthModeDto, ChatRuntime, IpcErrorCode, ReasoningEffortDto, SendMessageInput, SetMaxStepsInput,
+    SetReasoningEffortInput, SetTerminalShellInput, TerminalShellKindDto,
+    TerminalShellPreferenceDto, TerminalShellSyntaxDto,
 };
 use serde_json::Value;
 use terminal_pty::{ShellKind, ShellProbe};
@@ -19,14 +19,14 @@ use crate::common::{
 use super::support::{custom_anthropic_profile_input, temp_dir};
 
 fn grant_pwsh_git_status(runtime: &ChatRuntime, session_id: &str, canonical_ws: &str) {
-    let _ = runtime.session_approvals().insert_grant(
+    let _ = runtime.session_trust().apply_remember_payload(
         session_id,
-        canonical_ws,
-        SessionAlwaysGrant::CommandTool {
-            tool_name: "exec".into(),
+        Some(canonical_ws),
+        Some(ShellKind::Pwsh),
+        &[],
+        &RememberPayload::CommandPrefix {
             shell: ShellKind::Pwsh,
-            prefixes: vec![SafeCommandPrefix::GitStatus],
-            exact_commands: Vec::new(),
+            prefix: vec!["cargo".to_owned(), "test".to_owned()],
         },
     );
 }
@@ -88,8 +88,8 @@ async fn terminal_shell_windows_validation_approval_clearing_and_settings_preser
         );
     }
     assert!(!tmp.settings_path().exists());
-    assert!(runtime.session_approvals().has_any_for_session("sess-a"));
-    assert!(runtime.session_approvals().has_any_for_session("sess-b"));
+    assert!(runtime.session_trust().has_any_for_session("sess-a"));
+    assert!(runtime.session_trust().has_any_for_session("sess-b"));
 
     // 3. 生效 kind 不变（Auto->Pwsh 显式设为 Pwsh）：写盘但不清空会话规则。
     let explicit_pwsh = runtime
@@ -103,8 +103,8 @@ async fn terminal_shell_windows_validation_approval_clearing_and_settings_preser
         explicit_pwsh.selected,
         Some(TerminalShellPreferenceDto::Pwsh)
     );
-    assert!(runtime.session_approvals().has_any_for_session("sess-a"));
-    assert!(runtime.session_approvals().has_any_for_session("sess-b"));
+    assert!(runtime.session_trust().has_any_for_session("sess-a"));
+    assert!(runtime.session_trust().has_any_for_session("sess-b"));
 
     // 4. 不可用 id 返回 INVALID_INPUT 且不写盘、不清规则。
     probe.set_files(&[MOCK_WIN_PWSH, MOCK_WIN_PS51]);
@@ -123,7 +123,7 @@ async fn terminal_shell_windows_validation_approval_clearing_and_settings_preser
         fs::read_to_string(tmp.settings_path()).unwrap(),
         disk_before_unavail
     );
-    assert!(runtime.session_approvals().has_any_for_session("sess-a"));
+    assert!(runtime.session_trust().has_any_for_session("sess-a"));
 
     // 5. 恢复 Git Bash 可用并切换：生效 kind 变化清空全部会话规则，切回 pwsh 不复活。
     probe.set_files(&[
@@ -152,8 +152,8 @@ async fn terminal_shell_windows_validation_approval_clearing_and_settings_preser
             Some(MOCK_WIN_GIT_BIN_BASH),
         ))
     );
-    assert!(!runtime.session_approvals().has_any_for_session("sess-a"));
-    assert!(!runtime.session_approvals().has_any_for_session("sess-b"));
+    assert!(!runtime.session_trust().has_any_for_session("sess-a"));
+    assert!(!runtime.session_trust().has_any_for_session("sess-b"));
 
     runtime
         .set_terminal_shell(SetTerminalShellInput {
@@ -161,7 +161,7 @@ async fn terminal_shell_windows_validation_approval_clearing_and_settings_preser
         })
         .await
         .unwrap();
-    assert!(!runtime.session_approvals().has_any_for_session("sess-a"));
+    assert!(!runtime.session_trust().has_any_for_session("sess-a"));
 
     // 6. 切回 gitBash，再调用 set_max_steps / set_reasoning_effort，settings.json 保留 terminalShell。
     runtime
@@ -252,6 +252,7 @@ async fn terminal_shell_uninstall_fallback_and_auto_reset_preserve_session_rules
                 session_id: None,
                 content: "卸载回退自动测试".into(),
                 workspace_root: Some(ws.to_string_lossy().into_owned()),
+                approval_mode: None,
             },
             ch_fb,
         )
@@ -281,7 +282,7 @@ async fn terminal_shell_uninstall_fallback_and_auto_reset_preserve_session_rules
         reset_auto.effective.as_ref().map(|e| e.id),
         Some(TerminalShellKindDto::Pwsh)
     );
-    assert!(runtime.session_approvals().has_any_for_session("sess-keep"));
+    assert!(runtime.session_trust().has_any_for_session("sess-keep"));
     let disk_auto: Value =
         serde_json::from_str(&fs::read_to_string(tmp.settings_path()).unwrap()).unwrap();
     assert_eq!(disk_auto["terminalShell"], Value::Null);
@@ -293,6 +294,7 @@ async fn terminal_shell_uninstall_fallback_and_auto_reset_preserve_session_rules
                 session_id: None,
                 content: "自动偏好测试".into(),
                 workspace_root: Some(ws.to_string_lossy().into_owned()),
+                approval_mode: None,
             },
             ch_auto,
         )

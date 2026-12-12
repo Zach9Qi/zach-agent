@@ -428,21 +428,21 @@ describe("SettingsView 服务商连接配置弹窗与高级参数", () => {
       message: "policy.json 写入失败",
       retryable: false,
     });
-    const writeGroup = screen.getByRole("radiogroup", { name: "写入文件" });
-    await user.click(within(writeGroup).getByRole("radio", { name: "询问" }));
+    const modeGroup = screen.getByRole("radiogroup", { name: "新会话默认权限模式" });
+    await user.click(within(modeGroup).getByRole("radio", { name: "仅查看" }));
     expect(await screen.findByRole("alert")).toHaveTextContent("policy.json 写入失败");
-    expect(within(writeGroup).getByRole("radio", { name: "允许" })).toHaveAttribute(
+    expect(within(modeGroup).getByRole("radio", { name: "标准协作" })).toHaveAttribute(
       "aria-checked",
       "true",
     );
 
-    await user.click(within(writeGroup).getByRole("radio", { name: "询问" }));
+    await user.click(within(modeGroup).getByRole("radio", { name: "仅查看" }));
     await vi.waitFor(() => {
       expect(onSaveSecurityPolicy).toHaveBeenCalledTimes(2);
     });
     expect(onSaveSecurityPolicy).toHaveBeenLastCalledWith(
       expect.objectContaining({
-        builtinDefaults: expect.objectContaining({ write: "ask" }),
+        defaultMode: "read_only",
       }),
     );
     expect(screen.queryByRole("alert")).toBeNull();

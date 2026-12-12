@@ -3,9 +3,10 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use agent_runtime::{
-    AuthModeDto, ChatRuntime, ChatStreamEvent, CustomConnectionDto, IpcErrorCode, ProtocolKindDto,
-    ProviderPresetIdDto, ReasoningEffortDto, RunFinishedOutcomeDto, SendMessageInput,
-    SetActiveModelInput, SetMaxStepsInput, SetReasoningEffortInput, SyncProviderModelsInput,
+    ApprovalMode, AuthModeDto, ChatRuntime, ChatStreamEvent, CustomConnectionDto, IpcErrorCode,
+    ProtocolKindDto, ProviderPresetIdDto, ReasoningEffortDto, RunFinishedOutcomeDto,
+    SendMessageInput, SetActiveModelInput, SetMaxStepsInput, SetReasoningEffortInput,
+    SyncProviderModelsInput,
 };
 use serde_json::{Value, json};
 use tokio::sync::Notify;
@@ -311,6 +312,7 @@ async fn send_message_snapshots_effort_and_max_steps_across_mid_run_mutations() 
                 session_id: None,
                 content: "运行中修改配置".into(),
                 workspace_root: None,
+                approval_mode: Some(ApprovalMode::FullAuto),
             },
             ch1,
         )
@@ -351,6 +353,7 @@ async fn send_message_snapshots_effort_and_max_steps_across_mid_run_mutations() 
                 session_id: None,
                 content: "新快照应命中步数上限 1".into(),
                 workspace_root: None,
+                approval_mode: Some(ApprovalMode::FullAuto),
             },
             ch2,
         )
@@ -424,6 +427,7 @@ async fn send_message_applies_model_effort_and_runs_past_16_steps_when_unbounded
                 session_id: None,
                 content: "验证 m2 档位".into(),
                 workspace_root: None,
+                approval_mode: None,
             },
             ch3,
         )
@@ -449,6 +453,7 @@ async fn send_message_applies_model_effort_and_runs_past_16_steps_when_unbounded
                 session_id: None,
                 content: "跑满 19 步".into(),
                 workspace_root: None,
+                approval_mode: Some(ApprovalMode::FullAuto),
             },
             ch4,
         )
@@ -520,6 +525,7 @@ async fn send_message_surfaces_redacted_provider_400_without_retry() {
                 session_id: None,
                 content: "触发上游 400".into(),
                 workspace_root: None,
+                approval_mode: None,
             },
             ch,
         )

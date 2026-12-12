@@ -1,22 +1,26 @@
 //! 会话表的同步 CRUD 事务操作。
 
-use agent_core::{CoreError, SessionRecord};
+use agent_core::{ApprovalMode, CoreError, SessionRecord};
 use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
 
 use crate::snapshots::map_session_row;
+
+const SESSION_SELECT_COLUMNS: &str =
+    "id, title, model, workspace_root, approval_mode, created_at_ms, updated_at_ms";
 
 pub(crate) fn create_session_sync(
     conn: &Connection,
     session: &SessionRecord,
 ) -> Result<(), CoreError> {
     conn.execute(
-        "INSERT INTO sessions (id, title, model, workspace_root, created_at_ms, updated_at_ms)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+        "INSERT INTO sessions (id, title, model, workspace_root, approval_mode, created_at_ms, updated_at_ms)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
         params![
             session.id,
             session.title,
             session.model,
             session.workspace_root,
+            session.approval_mode.as_str(),
             session.created_at_ms,
             session.updated_at_ms,
         ],
@@ -32,9 +36,11 @@ pub(crate) fn get_session_sync(
     session_id: &str,
 ) -> Result<Option<SessionRecord>, CoreError> {
     conn.query_row(
-        "SELECT id, title, model, workspace_root, created_at_ms, updated_at_ms
-         FROM sessions
-         WHERE id = ?1",
+        &format!(
+            "SELECT {SESSION_SELECT_COLUMNS}
+             FROM sessions
+             WHERE id = ?1"
+        ),
         params![session_id],
         map_session_row,
     )
@@ -46,11 +52,11 @@ pub(crate) fn get_session_sync(
 
 pub(crate) fn list_sessions_sync(conn: &Connection) -> Result<Vec<SessionRecord>, CoreError> {
     let mut stmt = conn
-        .prepare(
-            "SELECT id, title, model, workspace_root, created_at_ms, updated_at_ms
+        .prepare(&format!(
+            "SELECT {SESSION_SELECT_COLUMNS}
              FROM sessions
-             ORDER BY updated_at_ms DESC, created_at_ms DESC, id ASC",
-        )
+             ORDER BY updated_at_ms DESC, created_at_ms DESC, id ASC"
+        ))
         .map_err(|err| CoreError::Storage {
             message: format!("准备列出会话查询失败: {err}"),
         })?;
@@ -94,9 +100,11 @@ pub(crate) fn rename_session_sync(
     }
     let updated = tx
         .query_row(
-            "SELECT id, title, model, workspace_root, created_at_ms, updated_at_ms
-             FROM sessions
-             WHERE id = ?1",
+            &format!(
+                "SELECT {SESSION_SELECT_COLUMNS}
+                 FROM sessions
+                 WHERE id = ?1"
+            ),
             params![session_id],
             map_session_row,
         )
@@ -136,9 +144,11 @@ pub(crate) fn update_session_workspace_sync(
     }
     let updated = tx
         .query_row(
-            "SELECT id, title, model, workspace_root, created_at_ms, updated_at_ms
-             FROM sessions
-             WHERE id = ?1",
+            &format!(
+                "SELECT {SESSION_SELECT_COLUMNS}
+                 FROM sessions
+                 WHERE id = ?1"
+            ),
             params![session_id],
             map_session_row,
         )
@@ -148,6 +158,50 @@ pub(crate) fn update_session_workspace_sync(
         })?;
     tx.commit().map_err(|err| CoreError::Storage {
         message: format!("提交更新会话工作区事务失败: {err}"),
+    })?;
+    Ok(updated)
+}
+
+pub(crate) fn update_session_approval_mode_sync(
+    conn: &mut Connection,
+    session_id: &str,
+    mode: ApprovalMode,
+) -> Result<Option<SessionRecord>, CoreError> {
+    let tx = conn
+        .transaction_with_behavior(TransactionBehavior::Immediate)
+        .map_err(|err| CoreError::Storage {
+            message: format!("开启更新会话审批模式事务失败: {err}"),
+        })?;
+    let affected = tx
+        .execute(
+            "UPDATE sessions SET approval_mode = ?1 WHERE id = ?2",
+            params![mode.as_str(), session_id],
+        )
+        .map_err(|err| CoreError::Storage {
+            message: format!("更新会话 `{session_id}` 审批模式失败: {err}"),
+        })?;
+    if affected == 0 {
+        tx.commit().map_err(|err| CoreError::Storage {
+            message: format!("提交更新会话审批模式事务失败: {err}"),
+        })?;
+        return Ok(None);
+    }
+    let updated = tx
+        .query_row(
+            &format!(
+                "SELECT {SESSION_SELECT_COLUMNS}
+                 FROM sessions
+                 WHERE id = ?1"
+            ),
+            params![session_id],
+            map_session_row,
+        )
+        .optional()
+        .map_err(|err| CoreError::Storage {
+            message: format!("查询更新审批模式后的会话 `{session_id}` 失败: {err}"),
+        })?;
+    tx.commit().map_err(|err| CoreError::Storage {
+        message: format!("提交更新会话审批模式事务失败: {err}"),
     })?;
     Ok(updated)
 }

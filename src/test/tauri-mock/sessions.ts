@@ -15,9 +15,15 @@ import type {
   SessionDetailDto,
   SessionIdInput,
   SessionSummaryDto,
+  SetSessionApprovalModeInput,
   SetSessionWorkspaceInput,
 } from "../../types/ipc-chat";
-import { hasControlChar, invalidInput, validateWorkspacePath } from "./defaults";
+import {
+  cloneWorkspaceTrust,
+  hasControlChar,
+  invalidInput,
+  validateWorkspacePath,
+} from "./defaults";
 import { concludeRun, isSessionRunning, listSortedSessions, sendEnvelope } from "./session-stream";
 import type { MockRuntimeContext } from "./types";
 
@@ -177,10 +183,38 @@ export function handleSetSessionWorkspace(
   const updated: SessionSummaryDto = {
     id: found.id,
     title: found.title,
+    approvalMode: found.approvalMode,
     ...(found.model !== undefined ? { model: found.model } : {}),
     ...(nextWorkspace !== undefined ? { workspaceRoot: nextWorkspace } : {}),
     createdAtMs: found.createdAtMs,
     updatedAtMs: found.updatedAtMs,
+    isActive: isSessionRunning(ctx, found.id),
+  };
+  ctx.sessions.set(found.id, updated);
+  return Promise.resolve(updated);
+}
+
+export function handleSetSessionApprovalMode(
+  ctx: MockRuntimeContext,
+  input: SetSessionApprovalModeInput | undefined,
+): Promise<SessionSummaryDto> {
+  if (!input || !input.sessionId.trim()) {
+    return Promise.reject(invalidInput("sessionId 不能为空"));
+  }
+  if (isSessionRunning(ctx, input.sessionId)) {
+    return Promise.reject({
+      code: "RUN_ALREADY_ACTIVE",
+      message: "会话正在生成中，无法修改审批模式",
+      retryable: false,
+    });
+  }
+  const found = ctx.sessions.get(input.sessionId);
+  if (!found) {
+    return Promise.reject(invalidInput(`会话 \`${input.sessionId}\` 不存在`));
+  }
+  const updated: SessionSummaryDto = {
+    ...found,
+    approvalMode: input.approvalMode,
     isActive: isSessionRunning(ctx, found.id),
   };
   ctx.sessions.set(found.id, updated);
@@ -202,23 +236,72 @@ export function handleResolveApproval(
   const run = ctx.runs.get(input.runId);
   const activeMatch = run !== undefined && run.sessionId === input.sessionId && !run.finished;
   const resolved = planned?.resolved ?? activeMatch;
-  if (resolved && activeMatch && planned?.autoEmit !== false) {
-    const approved = input.decision !== "deny";
-    const resolvedReason =
-      planned?.reason ?? (approved ? undefined : "用户拒绝了本次工具调用");
-    const approvalKey = `${run.runId}:${input.toolUseId}`;
-    const matchedStepIndex = ctx.pendingApprovalSteps.get(approvalKey) ?? 0;
-    ctx.pendingApprovalSteps.delete(approvalKey);
-    sendEnvelope(ctx, run, {
-      sessionId: run.sessionId,
-      runId: run.runId,
-      seq: run.seq++,
-      type: "approval_resolved",
-      stepIndex: matchedStepIndex,
-      toolUseId: input.toolUseId,
-      approved,
-      ...(resolvedReason !== undefined ? { reason: resolvedReason } : {}),
-    });
+  const approvalKey = `${input.runId}:${input.toolUseId}`;
+  if (resolved && activeMatch) {
+    if (input.decision.kind === "approve_and_remember" && input.decision.scope === "workspace") {
+      const targetOptionId = input.decision.optionId;
+      const matchedOption = (ctx.pendingApprovalOptions.get(approvalKey) ?? []).find(
+        (opt) => opt.optionId === targetOptionId,
+      );
+      const wsKey = ctx.sessions.get(input.sessionId)?.workspaceRoot;
+      if (matchedOption && wsKey) {
+        const nextTrust = cloneWorkspaceTrust(ctx.policy.workspaceTrust);
+        const existing = nextTrust[wsKey] ?? {
+          commandPrefixes: [],
+          extraDirs: [],
+          allowedTools: [],
+        };
+        const p = matchedOption.payload;
+        if (p.kind === "command_prefix") {
+          if (
+            !existing.commandPrefixes.some(
+              (rule) =>
+                rule.shell === p.shell &&
+                rule.prefix.length === p.prefix.length &&
+                rule.prefix.every((seg, i) => seg === p.prefix[i]),
+            )
+          ) {
+            existing.commandPrefixes.push({ shell: p.shell, prefix: [...p.prefix] });
+          }
+        } else if (p.kind === "external_directory") {
+          const dirIdx = existing.extraDirs.findIndex((d) => d.canonicalDir === p.canonicalDir);
+          if (dirIdx >= 0) {
+            const prevDir = existing.extraDirs[dirIdx];
+            if (prevDir && p.access === "write") {
+              prevDir.access = "write";
+            }
+          } else {
+            existing.extraDirs.push({ canonicalDir: p.canonicalDir, access: p.access });
+          }
+        } else if (p.kind === "tool") {
+          if (!existing.allowedTools.includes(p.toolName)) {
+            existing.allowedTools.push(p.toolName);
+          }
+        }
+        nextTrust[wsKey] = existing;
+        ctx.policy = { ...ctx.policy, workspaceTrust: nextTrust };
+      }
+    }
+    if (planned?.autoEmit !== false && run) {
+      const approved = input.decision.kind !== "deny";
+      const denyFeedback =
+        input.decision.kind === "deny" ? input.decision.feedback?.trim() : undefined;
+      const resolvedReason =
+        planned?.reason ?? (approved ? undefined : denyFeedback || "用户拒绝了本次工具调用");
+      const matchedStepIndex = ctx.pendingApprovalSteps.get(approvalKey) ?? 0;
+      ctx.pendingApprovalSteps.delete(approvalKey);
+      ctx.pendingApprovalOptions.delete(approvalKey);
+      sendEnvelope(ctx, run, {
+        sessionId: run.sessionId,
+        runId: run.runId,
+        seq: run.seq++,
+        type: "approval_resolved",
+        stepIndex: matchedStepIndex,
+        toolUseId: input.toolUseId,
+        approved,
+        ...(resolvedReason !== undefined ? { reason: resolvedReason } : {}),
+      });
+    }
   }
   return Promise.resolve({ resolved });
 }

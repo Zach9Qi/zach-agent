@@ -228,17 +228,17 @@ fn all_acl_command_fixtures() -> Vec<(&'static str, Value)> {
             "save_security_policy",
             json!({
                 "input": {
-                    "builtinDefaults": {
-                        "read": "allow",
-                        "write": "ask",
-                        "edit": "ask",
-                        "grep": "allow",
-                        "find": "allow",
-                        "exec": "ask",
-                        "terminals": "allow"
-                    },
-                    "customRules": [],
-                    "deniedPathPatterns": []
+                    "defaultMode": "auto_edit",
+                    "protectedPaths": []
+                }
+            }),
+        ),
+        (
+            "revoke_workspace_trust",
+            json!({
+                "input": {
+                    "workspaceKey": "/repo/app",
+                    "target": { "kind": "all" }
                 }
             }),
         ),
@@ -265,13 +265,17 @@ fn all_acl_command_fixtures() -> Vec<(&'static str, Value)> {
             json!({ "input": { "sessionId": "s1", "workspaceRoot": null } }),
         ),
         (
+            "set_session_approval_mode",
+            json!({ "input": { "sessionId": "s1", "approvalMode": "auto_edit" } }),
+        ),
+        (
             "resolve_approval",
             json!({
                 "input": {
                     "sessionId": "s1",
                     "runId": "r1",
                     "toolUseId": "tu-1",
-                    "decision": "once"
+                    "decision": { "kind": "approve_once" }
                 }
             }),
         ),
@@ -439,39 +443,7 @@ fn acl_allows_config_provider_shell_and_policy_commands_from_main_local_origin()
             "INVALID_INPUT"
         );
 
-        let _shells_dto: TerminalShellsDto =
-            invoke_local_ok(&main_window, "get_terminal_shells", json!({}));
-        let set_shell_dto: TerminalShellsDto = invoke_local_ok(
-            &main_window,
-            "set_terminal_shell",
-            json!({ "input": { "shell": null } }),
-        );
-        assert_eq!(set_shell_dto.selected, None);
-
-        let policy_dto: SecurityPolicyDto =
-            invoke_local_ok(&main_window, "get_security_policy", json!({}));
-        assert!(policy_dto.enable_high_risk_command_baseline);
-
-        let saved_policy: SecurityPolicyDto = invoke_local_ok(
-            &main_window,
-            "save_security_policy",
-            json!({
-                "input": {
-                    "builtinDefaults": {
-                        "read": "allow",
-                        "write": "ask",
-                        "edit": "ask",
-                        "grep": "allow",
-                        "find": "allow",
-                        "exec": "ask",
-                        "terminals": "allow"
-                    },
-                    "customRules": [],
-                    "deniedPathPatterns": ["**/.env"]
-                }
-            }),
-        );
-        assert_eq!(saved_policy.denied_path_patterns, vec!["**/.env"]);
+        assert_acl_allows_terminal_and_policy_commands(&main_window);
 
         verified_cb.store(true, Ordering::SeqCst);
         main_window.close().expect("关闭测试 main 窗口失败");
@@ -479,6 +451,76 @@ fn acl_allows_config_provider_shell_and_policy_commands_from_main_local_origin()
     assert!(
         verified.load(Ordering::SeqCst),
         "MockRuntime 应触发 RunEvent::Ready 并完成配置/策略类 ACL 正向断言"
+    );
+}
+
+fn assert_acl_allows_terminal_and_policy_commands(
+    main_window: &tauri::WebviewWindow<tauri::test::MockRuntime>,
+) {
+    let _shells_dto: TerminalShellsDto =
+        invoke_local_ok(main_window, "get_terminal_shells", json!({}));
+    let set_shell_dto: TerminalShellsDto = invoke_local_ok(
+        main_window,
+        "set_terminal_shell",
+        json!({ "input": { "shell": null } }),
+    );
+    assert_eq!(set_shell_dto.selected, None);
+
+    let policy_dto: SecurityPolicyDto =
+        invoke_local_ok(main_window, "get_security_policy", json!({}));
+    assert_eq!(
+        policy_dto.default_mode,
+        agent_runtime::ApprovalMode::AutoEdit
+    );
+
+    let saved_policy: SecurityPolicyDto = invoke_local_ok(
+        main_window,
+        "save_security_policy",
+        json!({
+            "input": {
+                "defaultMode": "read_only",
+                "protectedPaths": ["**/.env"]
+            }
+        }),
+    );
+    assert_eq!(
+        saved_policy.default_mode,
+        agent_runtime::ApprovalMode::ReadOnly
+    );
+    assert_eq!(saved_policy.protected_paths, vec!["**/.env"]);
+
+    let revoked_policy: SecurityPolicyDto = invoke_local_ok(
+        main_window,
+        "revoke_workspace_trust",
+        json!({
+            "input": {
+                "workspaceKey": "/nonexistent/acl-workspace",
+                "target": { "kind": "all" }
+            }
+        }),
+    );
+    assert_eq!(revoked_policy.protected_paths, vec!["**/.env"]);
+
+    // 反向契约：save_security_policy 严禁通过未知字段直接写入 workspaceTrust
+    let hijack_err = tauri::test::get_ipc_response(
+        main_window,
+        make_invoke(
+            "save_security_policy",
+            local_origin(),
+            json!({
+                "input": {
+                    "defaultMode": "auto_edit",
+                    "protectedPaths": ["**/.env"],
+                    "workspaceTrust": {}
+                }
+            }),
+        ),
+    )
+    .expect_err("save_security_policy 不得允许携带 workspaceTrust");
+    let hijack_text = hijack_err.to_string();
+    assert!(
+        !is_acl_error_text(&hijack_text),
+        "save_security_policy 拒绝 workspaceTrust 应来自参数反序列化而非 ACL：{hijack_text}"
     );
 }
 
@@ -558,6 +600,15 @@ fn acl_allows_chat_session_approval_rewind_and_window_commands_from_main_local_o
             "INVALID_INPUT"
         );
 
+        assert_eq!(
+            invoke_local_business_err_code(
+                &main_window,
+                "set_session_approval_mode",
+                json!({ "input": { "sessionId": "non-existent-acl-session", "approvalMode": "full_auto" } }),
+            ),
+            "INVALID_INPUT"
+        );
+
         let resolve_ack: ResolveApprovalAck = invoke_local_ok(
             &main_window,
             "resolve_approval",
@@ -566,7 +617,7 @@ fn acl_allows_chat_session_approval_rewind_and_window_commands_from_main_local_o
                     "sessionId": ack.session_id,
                     "runId": "run-not-matching",
                     "toolUseId": "tu-1",
-                    "decision": "once"
+                    "decision": { "kind": "approve_once" }
                 }
             }),
         );
