@@ -1043,4 +1043,88 @@ fn layer0_small_window_micro_prune_downgrades_exact_to_exact_plus_delta() {
         pruned_small_window.telemetry.usage_source,
         ContextUsageSource::ExactPlusDelta
     );
+
+    // 常规大窗（200k，input_budget / 3 > 12k 软上限）下超 32 KiB / 12k tokens 的 ToolResult 触发第 1 层微裁剪，
+    // 但由于软上限与锚定步一致且无新增消息，仍应保持纯权威 Exact。
+    let giant_tool_output = "大".repeat(14_000);
+    let large_micro_history = vec![
+        stored(0, user_text("run large")),
+        stored(
+            1,
+            Message {
+                role: Role::Assistant,
+                content: vec![ContentBlock::ToolUse {
+                    id: "call-big".into(),
+                    name: "read".into(),
+                    input: serde_json::json!({"path": "big.log"}),
+                }],
+            },
+        ),
+        stored(
+            2,
+            Message {
+                role: Role::Tool,
+                content: vec![ContentBlock::ToolResult {
+                    tool_use_id: "call-big".into(),
+                    content: vec![ToolResultContent::Text(giant_tool_output)],
+                    is_error: false,
+                }],
+            },
+        ),
+        stored(3, asst_text("done")),
+    ];
+    let pruned_large_window = plugin
+        .prepare_sync(ContextInput {
+            session_id: "s-large-prune".into(),
+            protocol: ProtocolKind::AnthropicMessages,
+            model: "claude-sonnet-4-5".into(),
+            system: None,
+            history: large_micro_history,
+            tools: Vec::new(),
+            latest_compaction: None,
+            last_usage: Some(LastStepUsage {
+                through_seq: 3,
+                input_tokens: 18_000,
+                output_tokens: 200,
+                reasoning_tokens: 0,
+            }),
+            max_context_tokens: Some(200_000),
+            window_tokens_known: None,
+            max_output_tokens: None,
+            auto_compact_enabled: None,
+            auto_compact_threshold_percent: None,
+        })
+        .expect("大窗微裁剪准备成功");
+    assert!(pruned_large_window.telemetry.applied_micro_prune);
+    assert_eq!(
+        pruned_large_window.telemetry.usage_source,
+        ContextUsageSource::Exact
+    );
+    assert!(
+        pruned_large_window.telemetry.window_tokens_known,
+        "window_tokens_known 为 None 且显式给出 max_context_tokens 时应推导为 true"
+    );
+
+    // window_tokens_known 为 None 且未提供 max_context_tokens（回退配置默认窗口）时，应推导为 false。
+    let inferred_unknown_window = plugin
+        .prepare_sync(ContextInput {
+            session_id: "s-default-window".into(),
+            protocol: ProtocolKind::AnthropicMessages,
+            model: "custom".into(),
+            system: None,
+            history: vec![stored(0, user_text("hi")), stored(1, asst_text("ok"))],
+            tools: Vec::new(),
+            latest_compaction: None,
+            last_usage: None,
+            max_context_tokens: None,
+            window_tokens_known: None,
+            max_output_tokens: None,
+            auto_compact_enabled: None,
+            auto_compact_threshold_percent: None,
+        })
+        .expect("默认窗口准备成功");
+    assert!(
+        !inferred_unknown_window.telemetry.window_tokens_known,
+        "window_tokens_known 与 max_context_tokens 均为 None 时应推导为 false"
+    );
 }

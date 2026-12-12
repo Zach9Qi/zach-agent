@@ -608,9 +608,10 @@ async fn model_context_windows_override_and_compaction_settings_flow_into_turn_a
 #[tokio::test]
 async fn cross_turn_last_usage_filter_enforces_all_invariants_in_turn_runner_and_detail() {
     let tmp = temp_dir("last-usage-filter");
-    // 为 7 个 send_message 轮次准备 7 组 SSE 响应。
+    // 为 8 个 send_message 轮次准备 8 组 SSE 响应。
     let (base_url, _reqs) = spawn_sse_server(vec![
         openai_chat_sse("model-a", "ok-1"),
+        openai_chat_sse("model-a", "ok-1b"),
         openai_chat_sse("model-a", "ok-2"),
         openai_chat_sse("model-a", "ok-3"),
         openai_chat_sse("model-a", "ok-4"),
@@ -707,6 +708,8 @@ async fn cross_turn_last_usage_filter_enforces_all_invariants_in_turn_runner_and
         })
     );
 
+    assert_request_model_fallback_usage_case(&runtime, &calls, &expected_fp).await;
+
     // Case 2：切过模型（最新 Completed 是 model-b，即使更早有 model-a 也绝不跨步退回）-> None。
     let (src_model, usage_model) = run_usage_filter_case(
         &runtime,
@@ -751,6 +754,46 @@ async fn cross_turn_last_usage_filter_enforces_all_invariants_in_turn_runner_and
     assert_eq!(usage_model, None);
 
     assert_last_usage_rejection_matrix(&runtime, &calls, &expected_fp).await;
+}
+
+async fn assert_request_model_fallback_usage_case(
+    runtime: &ChatRuntime,
+    calls: &Arc<Mutex<Vec<CapturedContextCall>>>,
+    expected_fp: &str,
+) {
+    // Case 1b：request_model 缺省（None）时回退使用 model 字段比对，仍应命中 Exact 与跨轮复用。
+    let (src_fallback, usage_fallback) = run_usage_filter_case(
+        runtime,
+        calls,
+        "s-case-req-model-none",
+        vec![make_completed_trace(TraceSpec {
+            id: "ok-fallback",
+            sid: "s-case-req-model-none",
+            turn_seq: 2,
+            step_index: 0,
+            request_model: None,
+            model: Some("model-a"),
+            input_tokens: 850,
+            reasoning_tokens: None,
+            context_through_seq: Some(3),
+            context_hard_truncated: false,
+            context_compaction_id: None,
+            context_fingerprint: Some(expected_fp),
+            status: TraceStepStatus::Completed,
+        })],
+        false,
+    )
+    .await;
+    assert_eq!(src_fallback, ContextUsageSourceDto::Exact);
+    assert_eq!(
+        usage_fallback,
+        Some(LastStepUsage {
+            through_seq: 3,
+            input_tokens: 850,
+            output_tokens: 40,
+            reasoning_tokens: 0,
+        })
+    );
 }
 
 async fn assert_last_usage_rejection_matrix(
@@ -1662,6 +1705,73 @@ async fn dated_upstream_model_reasoning_deduction_workspace_invalidation_and_kno
     assert!(
         !ctx3.window_tokens_known,
         "未命中目录且无覆写的兜底 200k 模型必须标记 window_tokens_known = false"
+    );
+}
+
+#[tokio::test]
+async fn switching_protocol_with_same_model_invalidates_last_usage_in_detail_and_turn_runner() {
+    let tmp = temp_dir("protocol-switch-invalidates-fp");
+    let (base_url, _reqs) = spawn_sse_server(vec![
+        openai_chat_sse_with_reasoning("gpt-4o-2024-08-06", "Chat 首轮完成", 1_100, 120, 20),
+        super::common::http_mock::openai_responses_sse_text("gpt-4o", "Responses 次轮完成"),
+    ])
+    .await;
+
+    let driver = Arc::new(MemoryDriver::default());
+    let creds = Arc::new(TestCredentialStore::with_driver("zach-t119-proto", driver));
+    let (ctx, calls) = InspectContext::new(false);
+    let runtime = ChatRuntime::with_components(tmp.config_dir(), creds, no_proxy_client())
+        .expect("构造 ChatRuntime 失败")
+        .with_context(Arc::new(ctx));
+
+    save_custom_profile(
+        &runtime,
+        "proto-switch",
+        ProtocolKindDto::OpenAiChatCompletions,
+        base_url.clone(),
+        &["gpt-4o"],
+        "gpt-4o",
+        BTreeMap::new(),
+    )
+    .await;
+
+    let (sid, ctx_before) = send_and_wait_detail(&runtime, None, "同模型首轮").await;
+    assert_eq!(ctx_before.usage_source, ContextUsageSourceDto::Exact);
+    assert_eq!(ctx_before.used_tokens, 1_200, "1100 + (120 - 20) = 1200");
+
+    // 保持完全相同的模型名 gpt-4o，仅将连接协议从 OpenAiChatCompletions 切换至 OpenAiResponses。
+    save_custom_profile(
+        &runtime,
+        "proto-switch",
+        ProtocolKindDto::OpenAiResponses,
+        base_url,
+        &["gpt-4o"],
+        "gpt-4o",
+        BTreeMap::new(),
+    )
+    .await;
+
+    let detail_after_switch = runtime
+        .get_session_detail(SessionIdInput {
+            session_id: sid.clone(),
+        })
+        .await
+        .expect("读取切协议后详情失败");
+    assert_eq!(
+        detail_after_switch
+            .context_status
+            .expect("应返回 contextStatus")
+            .usage_source,
+        ContextUsageSourceDto::Estimated,
+        "切协议后 context_fingerprint 不一致，get_session_detail 必须退化为 Estimated"
+    );
+
+    let calls_before = calls.lock().expect("calls 锁中毒").len();
+    let _ = send_and_wait_detail(&runtime, Some(sid), "切协议后继续").await;
+    assert_eq!(
+        calls.lock().expect("calls 锁中毒")[calls_before].last_usage,
+        None,
+        "切协议后 turn_runner 传入 Context::prepare 的 last_usage 必须为 None"
     );
 }
 

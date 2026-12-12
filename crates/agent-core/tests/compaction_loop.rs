@@ -1535,3 +1535,111 @@ fn cost_calculator_handles_pre_stream_error_free_model_and_retry() {
         }
     )));
 }
+
+#[test]
+fn step_trace_records_rewritten_request_model_and_context_fingerprint_after_before_model_hook() {
+    struct RewriteModelAndContextHook {
+        extra_tool: ToolDefinition,
+    }
+    impl Hook for RewriteModelAndContextHook {
+        fn before_model<'a>(
+            &'a self,
+            _step_index: u32,
+            request: &'a mut ModelRequest,
+        ) -> BoxFuture<'a, Result<(), CoreError>> {
+            request.model = "rewritten-alias".into();
+            request.system = Some("hook-injected-system".into());
+            request.tools.push(self.extra_tool.clone());
+            Box::pin(std::future::ready(Ok(())))
+        }
+    }
+
+    struct DatedModelProvider;
+    impl ModelProvider for DatedModelProvider {
+        fn id(&self) -> &str {
+            "dated-model"
+        }
+        fn protocol(&self) -> ProtocolKind {
+            ProtocolKind::AnthropicMessages
+        }
+        fn stream(
+            &self,
+            _request: ModelRequest,
+            _cancel: CancelToken,
+        ) -> BoxFuture<'_, Result<ModelStream, CoreError>> {
+            let events = vec![
+                Ok(ModelStreamEvent::MessageStart {
+                    response_id: Some("resp-dated".into()),
+                    model: Some("rewritten-alias-2026-05-01".into()),
+                    usage: None,
+                }),
+                Ok(ModelStreamEvent::BlockStart {
+                    index: 0,
+                    kind: StreamBlockKind::Text,
+                }),
+                Ok(ModelStreamEvent::BlockDelta {
+                    index: 0,
+                    delta: StreamBlockDelta::Text("ok".into()),
+                }),
+                Ok(ModelStreamEvent::BlockStop { index: 0 }),
+                Ok(ModelStreamEvent::MessageDelta {
+                    stop_reason: Some(StopReason::EndTurn),
+                    usage: Some(PartialUsage {
+                        input_tokens: Some(420),
+                        output_tokens: Some(30),
+                        ..Default::default()
+                    }),
+                }),
+                Ok(ModelStreamEvent::MessageStop),
+            ];
+            Box::pin(std::future::ready(Ok(
+                Box::pin(VecEventStream(events.into())) as ModelStream,
+            )))
+        }
+    }
+
+    let base_tool = StubTool { name: "base_tool" };
+    let extra_tool = ToolDefinition {
+        name: "hook_tool".into(),
+        description: "injected by before_model".into(),
+        input_schema: serde_json::json!({"type": "object"}),
+        strict: Some(true),
+    };
+    let expected_tools = vec![base_tool.definition(), extra_tool.clone()];
+    let expected_fp = agent_core::compute_context_fingerprint(
+        ProtocolKind::AnthropicMessages,
+        Some("hook-injected-system"),
+        &expected_tools,
+    );
+
+    let storage = MemoryTestStorage::new(Vec::new());
+    let runtime = AgentRuntime::new(Arc::new(DatedModelProvider))
+        .with_storage(storage.clone())
+        .with_tools(vec![Arc::new(base_tool)])
+        .with_hooks(vec![Arc::new(RewriteModelAndContextHook { extra_tool })]);
+
+    let res = block_on_timeout(runtime.run_turn(
+        TurnRequest::new("s-hook-fp", "initial-model", vec![user_msg("hi")]),
+        CancelSource::new().token(),
+    ))
+    .expect("钩子改写模型与上下文后应正常完成");
+    assert_eq!(res.outcome, RunOutcome::Completed);
+
+    let traces = storage.traces();
+    assert_eq!(traces.len(), 1);
+    assert_eq!(
+        traces[0].request_model.as_deref(),
+        Some("rewritten-alias"),
+        "request_model 须锁定 before_model 改写后的请求名，不得被上游带日期模型名覆盖"
+    );
+    assert_eq!(
+        traces[0].model.as_deref(),
+        Some("rewritten-alias-2026-05-01"),
+        "model 应保留上游返回的实际模型名"
+    );
+    assert_eq!(
+        traces[0].context_fingerprint.as_deref(),
+        Some(expected_fp.as_str()),
+        "context_fingerprint 必须基于 before_model 钩子改写后的 protocol/system/tools 计算"
+    );
+}
