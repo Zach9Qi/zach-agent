@@ -7,6 +7,8 @@ use crate::common::rust_lexer::{TokKind, matching_close, prod_tokens};
 
 pub(super) const FORBIDDEN_BASE_CRATE_DEPS: &[&str] = &[
     "agent-core",
+    "runtime-dto",
+    "runtime-config",
     "agent-runtime",
     "approval-policy",
     "storage-sqlite",
@@ -25,6 +27,8 @@ pub(super) const FORBIDDEN_BASE_CRATE_DEPS: &[&str] = &[
 ];
 
 pub(super) const FORBIDDEN_PROVIDER_COMMON_DEPS: &[&str] = &[
+    "runtime-dto",
+    "runtime-config",
     "agent-runtime",
     "provider-anthropic",
     "provider-openai-chat",
@@ -45,6 +49,61 @@ pub(super) const FORBIDDEN_PROVIDER_COMMON_DEPS: &[&str] = &[
     "keyring",
 ];
 
+pub(super) const FORBIDDEN_RUNTIME_DTO_DEPS: &[&str] = &[
+    "runtime-config",
+    "agent-runtime",
+    "approval-policy",
+    "command-guard",
+    "workspace-sandbox",
+    "terminal-pty",
+    "provider-common",
+    "provider-anthropic",
+    "provider-openai-chat",
+    "provider-openai-responses",
+    "tool-fs",
+    "tool-terminal",
+    "context-manager",
+    "storage-sqlite",
+    "rusqlite",
+    "libsqlite3-sys",
+    "keyring",
+    "tokio",
+    "async-std",
+    "smol",
+    "reqwest",
+    "hyper",
+    "zach-agent",
+    "tauri",
+    "wry",
+    "tao",
+];
+
+pub(super) const FORBIDDEN_RUNTIME_CONFIG_DEPS: &[&str] = &[
+    "agent-runtime",
+    "approval-policy",
+    "terminal-pty",
+    "provider-common",
+    "provider-anthropic",
+    "provider-openai-chat",
+    "provider-openai-responses",
+    "tool-fs",
+    "tool-terminal",
+    "context-manager",
+    "storage-sqlite",
+    "rusqlite",
+    "libsqlite3-sys",
+    "keyring",
+    "tokio",
+    "async-std",
+    "smol",
+    "reqwest",
+    "hyper",
+    "zach-agent",
+    "tauri",
+    "wry",
+    "tao",
+];
+
 pub(super) const FORBIDDEN_AGENT_RUNTIME_DEPS: &[&str] = &[
     "zach-agent",
     "tauri",
@@ -59,6 +118,8 @@ pub(super) const FORBIDDEN_AGENT_RUNTIME_DEPS: &[&str] = &[
 pub(super) const FORBIDDEN_APPROVAL_POLICY_DEPS: &[&str] = &[
     "tool-fs",
     "tool-terminal",
+    "runtime-dto",
+    "runtime-config",
     "agent-runtime",
     "zach-agent",
     "tauri",
@@ -71,6 +132,8 @@ pub(super) const FORBIDDEN_APPROVAL_POLICY_DEPS: &[&str] = &[
 ];
 
 pub(super) const FORBIDDEN_CONTEXT_MANAGER_DEPS: &[&str] = &[
+    "runtime-dto",
+    "runtime-config",
     "agent-runtime",
     "approval-policy",
     "storage-sqlite",
@@ -106,6 +169,8 @@ pub(super) const FORBIDDEN_TERMINAL_PTY_DEPS: &[&str] = &[
     "rusqlite",
     "libsqlite3-sys",
     "keyring",
+    "runtime-dto",
+    "runtime-config",
     "agent-runtime",
     "reqwest",
     "hyper",
@@ -137,7 +202,6 @@ pub(super) const FORBIDDEN_SHARED_PROVIDER_FNS: &[&str] = &[
     "read_error_body_with_deadline",
     "cancellable_sleep",
     "cancellable_sleep_until",
-    "normalize_model_id",
     "map_http_error",
     "map_transport_error",
     "redact_message",
@@ -246,6 +310,39 @@ pub(super) fn load_workspace_prod_manifests(root: &Path) -> HashMap<String, Vec<
                 .expect("缺少 package.name"),
         );
         map.insert(name, parse_prod_deps(&text));
+    }
+    map
+}
+
+pub(super) fn load_cargo_lock_deps(root: &Path) -> HashMap<String, Vec<String>> {
+    let text = std::fs::read_to_string(root.join("Cargo.lock")).expect("读取 Cargo.lock 失败");
+    let table: Table = toml::from_str(&text).expect("解析 Cargo.lock 失败");
+    let packages = table
+        .get("package")
+        .and_then(Value::as_array)
+        .expect("Cargo.lock 缺少 [[package]]");
+    let mut map: HashMap<String, Vec<String>> = HashMap::new();
+    for pkg in packages {
+        let Some(name) = pkg.get("name").and_then(Value::as_str) else {
+            continue;
+        };
+        let norm_name = normalize_crate_name(name);
+        let deps = pkg
+            .get("dependencies")
+            .and_then(Value::as_array)
+            .map(|items| {
+                items
+                    .iter()
+                    .filter_map(Value::as_str)
+                    .map(|entry| normalize_crate_name(entry.split(' ').next().unwrap_or(entry)))
+                    .collect::<Vec<_>>()
+            })
+            .unwrap_or_default();
+        map.entry(norm_name).or_default().extend(deps);
+    }
+    for deps in map.values_mut() {
+        deps.sort();
+        deps.dedup();
     }
     map
 }

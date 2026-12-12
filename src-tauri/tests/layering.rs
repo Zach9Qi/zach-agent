@@ -739,7 +739,7 @@ fn check_adapter_config_builder_guard(sources: &[(&str, &str)]) -> (Vec<String>,
     let mut violations = Vec::new();
 
     for (label, toks) in &tokenized {
-        if label == "provider_presets.rs" || label == "provider_config.rs" {
+        if label == "runtime/provider_builders.rs" {
             for i in 0..toks.len().saturating_sub(1) {
                 if toks[i].kind == TokKind::Ident("fn".to_owned())
                     && let TokKind::Ident(name) = &toks[i + 1].kind
@@ -751,7 +751,7 @@ fn check_adapter_config_builder_guard(sources: &[(&str, &str)]) -> (Vec<String>,
             }
         }
 
-        if label.starts_with("runtime/") {
+        if label.starts_with("runtime/") && label != "runtime/provider_builders.rs" {
             for i in 0..toks.len().saturating_sub(1) {
                 if let TokKind::Ident(name) = &toks[i].kind
                     && matches!(
@@ -761,7 +761,7 @@ fn check_adapter_config_builder_guard(sources: &[(&str, &str)]) -> (Vec<String>,
                     && toks[i + 1].kind == TokKind::Punct('{')
                 {
                     violations.push(format!(
-                        "{label}: 禁止在 runtime/ 中直接构造 `{name} {{ ... }}` 字面量，请统一调用 ResolvedConnection::to_*_config"
+                        "{label}: 禁止在 runtime/（runtime/provider_builders.rs 除外）中直接构造 `{name} {{ ... }}` 字面量，请统一调用 runtime/provider_builders.rs 中的 to_*_config"
                     ));
                 }
             }
@@ -789,7 +789,7 @@ fn check_adapter_config_builder_guard(sources: &[(&str, &str)]) -> (Vec<String>,
         });
         if !called_in_prod {
             violations.push(format!(
-                "{decl_file}: 适配器配置构造器 `{builder_name}` 在 src-tauri/src 生产代码中无任何调用方（死代码）"
+                "{decl_file}: 适配器配置构造器 `{builder_name}` 在 crates/agent-runtime/src 生产代码中无任何调用方（死代码）"
             ));
         }
     }
@@ -800,11 +800,11 @@ fn check_adapter_config_builder_guard(sources: &[(&str, &str)]) -> (Vec<String>,
 
 #[test]
 fn provider_adapter_config_builders_are_single_source_and_used() {
-    // 负向样例 1：provider_config.rs 声明了仅测试调用的死构造器必须被拦住。
+    // 负向样例 1：runtime/provider_builders.rs 声明了仅测试调用的死构造器必须被拦住。
     let (_, dead_builder_violations) = check_adapter_config_builder_guard(&[
         (
-            "provider_config.rs",
-            "pub fn to_unused_config(&self) {}\n#[cfg(test)]\nmod tests { fn t() { x.to_unused_config(); } }\n",
+            "runtime/provider_builders.rs",
+            "pub fn to_unused_config() {}\n#[cfg(test)]\nmod tests { fn t() { provider_builders::to_unused_config(); } }\n",
         ),
         ("runtime/profile_ops.rs", "pub fn noop() {}\n"),
     ]);
@@ -827,12 +827,15 @@ fn provider_adapter_config_builders_are_single_source_and_used() {
         "负向样例：runtime/ 直接构造 OpenAiChatConfig 字面量必须被拦住，实际={direct_literal_violations:?}"
     );
 
-    // 正向样例：注释与 #[cfg(test)] 内的字面量以及生产有调用方的 builder 不误报。
+    // 正向样例：runtime/provider_builders.rs 内构造字面量、注释与 #[cfg(test)] 内的字面量以及生产有调用方的 builder 不误报。
     let (_, clean_violations) = check_adapter_config_builder_guard(&[
-        ("provider_presets.rs", "pub fn to_demo_config(&self) {}\n"),
+        (
+            "runtime/provider_builders.rs",
+            "pub fn to_demo_config() { let _ = OpenAiChatConfig { base_url: String::new() }; }\n",
+        ),
         (
             "runtime/profile_ops.rs",
-            "// AnthropicConfig { comment }\npub fn ok() { resolved.to_demo_config(); }\n#[cfg(test)]\nmod tests { fn t() { let _ = AnthropicConfig { x: 1 }; } }\n",
+            "// AnthropicConfig { comment }\npub fn ok() { provider_builders::to_demo_config(); }\n#[cfg(test)]\nmod tests { fn t() { let _ = AnthropicConfig { x: 1 }; } }\n",
         ),
     ]);
     assert!(

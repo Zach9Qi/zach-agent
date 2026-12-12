@@ -2,13 +2,8 @@
 
 use std::fmt;
 
-use command_guard::ShellSyntax;
+use agent_core::ShellKind;
 use serde::{Deserialize, Serialize};
-use terminal_pty::{
-    CommandState, CwdTrust, ResolvedShell, ShellKind, ShellKindSyntax as _, ShellOption,
-    ShellPreference, TerminalRegistryEvent, TerminalSessionMeta, TerminalSnapshot,
-    TerminalStreamEvent,
-};
 
 /// 持久化至 `settings.json` 与 `set_terminal_shell` 入参使用的 shell 偏好（不含 `sh`）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -35,7 +30,7 @@ impl TerminalShellPreferenceDto {
         }
     }
 
-    /// 面向错误提示的显示名。
+    /// 面向错误提示的显示名（复用 `agent-core::ShellKind::display_name` 单一真相源）。
     #[must_use]
     pub const fn display_name(self) -> &'static str {
         match self {
@@ -44,18 +39,6 @@ impl TerminalShellPreferenceDto {
             Self::GitBash => ShellKind::GitBash.display_name(),
             Self::Bash => ShellKind::Bash.display_name(),
             Self::Zsh => ShellKind::Zsh.display_name(),
-        }
-    }
-}
-
-impl From<TerminalShellPreferenceDto> for ShellPreference {
-    fn from(value: TerminalShellPreferenceDto) -> Self {
-        match value {
-            TerminalShellPreferenceDto::Pwsh => Self::Pwsh,
-            TerminalShellPreferenceDto::WindowsPowerShell => Self::WindowsPowerShell,
-            TerminalShellPreferenceDto::GitBash => Self::GitBash,
-            TerminalShellPreferenceDto::Bash => Self::Bash,
-            TerminalShellPreferenceDto::Zsh => Self::Zsh,
         }
     }
 }
@@ -93,15 +76,6 @@ pub enum TerminalShellSyntaxDto {
     Posix,
 }
 
-impl From<ShellSyntax> for TerminalShellSyntaxDto {
-    fn from(value: ShellSyntax) -> Self {
-        match value {
-            ShellSyntax::PowerShell => Self::PowerShell,
-            ShellSyntax::Posix => Self::Posix,
-        }
-    }
-}
-
 /// 单个候选或当前生效的 shell 信息。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -111,33 +85,6 @@ pub struct TerminalShellOptionDto {
     pub syntax: TerminalShellSyntaxDto,
     pub available: bool,
     pub path: Option<String>,
-}
-
-impl TerminalShellOptionDto {
-    #[must_use]
-    pub fn from_shell_option(option: &ShellOption) -> Self {
-        Self {
-            id: TerminalShellKindDto::from(option.kind),
-            label: option.kind.display_name().to_owned(),
-            syntax: TerminalShellSyntaxDto::from(option.kind.syntax()),
-            available: option.available,
-            path: option
-                .path
-                .as_ref()
-                .map(|path| path.to_string_lossy().into_owned()),
-        }
-    }
-
-    #[must_use]
-    pub fn from_resolved(resolved: &ResolvedShell) -> Self {
-        Self {
-            id: TerminalShellKindDto::from(resolved.kind),
-            label: resolved.kind.display_name().to_owned(),
-            syntax: TerminalShellSyntaxDto::from(resolved.kind.syntax()),
-            available: true,
-            path: Some(resolved.path.to_string_lossy().into_owned()),
-        }
-    }
 }
 
 /// `get_terminal_shells` 与 `set_terminal_shell` 返回的受控终端 shell 完整状态。
@@ -166,15 +113,6 @@ pub enum TerminalCwdTrustDto {
     Untrusted,
 }
 
-impl From<CwdTrust> for TerminalCwdTrustDto {
-    fn from(value: CwdTrust) -> Self {
-        match value {
-            CwdTrust::Verified => Self::Verified,
-            CwdTrust::Untrusted => Self::Untrusted,
-        }
-    }
-}
-
 /// 终端命令运行态 DTO（严禁暴露内部单次 `nonce`，ADR-0026 第 2 节）。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(
@@ -193,22 +131,6 @@ pub enum TerminalCommandStateDto {
     },
 }
 
-impl From<CommandState> for TerminalCommandStateDto {
-    fn from(value: CommandState) -> Self {
-        match value {
-            CommandState::Idle => Self::Idle,
-            CommandState::Running {
-                command_id,
-                started_at_ms,
-            } => Self::Running {
-                command_id,
-                started_at_ms,
-            },
-            CommandState::Exited { exit_code } => Self::Exited { exit_code },
-        }
-    }
-}
-
 /// 全局用户终端会话元数据 DTO（供 `terminal_create`、`terminal_list_sessions` 与 `terminal_watch_status` 返回）。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -224,22 +146,6 @@ pub struct TerminalSessionDto {
     pub awaiting_input: bool,
 }
 
-impl From<TerminalSessionMeta> for TerminalSessionDto {
-    fn from(meta: TerminalSessionMeta) -> Self {
-        Self {
-            terminal_id: meta.terminal_id,
-            shell_kind: TerminalShellKindDto::from(meta.shell_kind),
-            cwd: meta.cwd.to_string_lossy().into_owned(),
-            cwd_trust: TerminalCwdTrustDto::from(meta.cwd_trust),
-            cols: meta.cols,
-            rows: meta.rows,
-            command_state: TerminalCommandStateDto::from(meta.command_state),
-            alternate_screen: meta.alternate_screen,
-            awaiting_input: meta.awaiting_input,
-        }
-    }
-}
-
 /// `terminal_attach` 原子返回的初始快照与单调序列号 DTO（ADR-0026 第 3 节）。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -249,18 +155,6 @@ pub struct TerminalSnapshotDto {
     pub cols: u16,
     pub rows: u16,
     pub replay_ansi: String,
-}
-
-impl From<TerminalSnapshot> for TerminalSnapshotDto {
-    fn from(snapshot: TerminalSnapshot) -> Self {
-        Self {
-            terminal_id: snapshot.terminal_id,
-            seq: snapshot.seq,
-            cols: snapshot.cols,
-            rows: snapshot.rows,
-            replay_ansi: snapshot.replay_ansi,
-        }
-    }
 }
 
 /// 终端展示轨有序增量事件 DTO（经 `terminal_attach` 的 `onData` Channel 下发，ADR-0026 第 3 节）。
@@ -275,15 +169,6 @@ pub enum TerminalStreamEventDto {
     Exited { seq: u64, exit_code: i32 },
 }
 
-impl From<TerminalStreamEvent> for TerminalStreamEventDto {
-    fn from(event: TerminalStreamEvent) -> Self {
-        match event {
-            TerminalStreamEvent::Data { seq, data } => Self::Data { seq, data },
-            TerminalStreamEvent::Exited { seq, exit_code } => Self::Exited { seq, exit_code },
-        }
-    }
-}
-
 /// 终端注册表状态推送事件 DTO（经 `terminal_watch_status` 的 `onStatus` Channel 下发，ADR-0026 第 4 节）。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(
@@ -296,27 +181,6 @@ pub enum TerminalRegistryEventDto {
     Updated { session: TerminalSessionDto },
     Exited { terminal_id: String, exit_code: i32 },
     Closed { terminal_id: String },
-}
-
-impl From<TerminalRegistryEvent> for TerminalRegistryEventDto {
-    fn from(event: TerminalRegistryEvent) -> Self {
-        match event {
-            TerminalRegistryEvent::Created { session } => Self::Created {
-                session: TerminalSessionDto::from(session),
-            },
-            TerminalRegistryEvent::Updated { session } => Self::Updated {
-                session: TerminalSessionDto::from(session),
-            },
-            TerminalRegistryEvent::Exited {
-                terminal_id,
-                exit_code,
-            } => Self::Exited {
-                terminal_id,
-                exit_code,
-            },
-            TerminalRegistryEvent::Closed { terminal_id } => Self::Closed { terminal_id },
-        }
-    }
 }
 
 /// `terminal_create` 入参：创建全局用户交互终端，禁止传入未知字段。

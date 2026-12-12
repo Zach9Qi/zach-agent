@@ -1008,7 +1008,7 @@ describe("双端黄金 DTO 契约对齐（共享 src/test/fixtures/session-ipc-g
 
 // ---- G-09：Rust DTO 枚举与前端 TS 类型 / 运行时错误码集合双向对齐扫描 ----
 
-const RUST_DTO_SOURCES = import.meta.glob<string>("../../crates/agent-runtime/src/dto/**/*.rs", {
+const RUST_DTO_SOURCES = import.meta.glob<string>("../../crates/runtime-dto/src/**/*.rs", {
   query: "?raw",
   import: "default",
   eager: true,
@@ -1563,7 +1563,7 @@ describe("G-09 双端 DTO 枚举与运行时错误码集合双向扫描", () => 
     expect(issues.some((i) => i.includes("IPC_ERROR_CODES"))).toBe(true);
   });
 
-  it("真仓断言：crates/agent-runtime/src/dto 全部 33 个 pub enum、AppInfo 与 src/types 与 src/services/ipc-error.ts 100% 一致", () => {
+  it("真仓断言：crates/runtime-dto/src 全部 33 个 pub enum、AppInfo 与 src/types 与 src/services/ipc-error.ts 100% 一致", () => {
     expect(Object.keys(RUST_DTO_SOURCES).length).toBeGreaterThanOrEqual(7);
     expect(Object.keys(TS_TYPE_SOURCES).length).toBeGreaterThanOrEqual(6);
     // G-03：src/types/ 下所有文件均须遵循 ipc-*.ts 或 ui-*.ts 命名，防止绕过类型分层。
@@ -1594,7 +1594,7 @@ describe("G-09 双端 DTO 枚举与运行时错误码集合双向扫描", () => 
   });
 });
 
-// ---- G-09（扩展）：crates/agent-runtime/src/dto 全部 pub struct 字段名与必填/可选/可空双向扫描（T-111） ----
+// ---- G-09（扩展）：crates/runtime-dto/src 全部 pub struct 字段名与必填/可选/可空双向扫描（T-111） ----
 
 interface RustStructMapping {
   rustStruct: string;
@@ -2099,7 +2099,7 @@ describe("G-09 双端 DTO 结构体字段与可选/可空语义全量双向扫�
     expect(issues.some((i) => i.includes("SampleEnvelope") && i.includes("flatten"))).toBe(true);
   });
 
-  it("真仓断言：crates/agent-runtime/src/dto 全部 66 个 pub struct 与 src/types/ipc-*.ts 字段名及可选/可空语义 100% 一致", () => {
+  it("真仓断言：crates/runtime-dto/src 全部 66 个 pub struct 与 src/types/ipc-*.ts 字段名及可选/可空语义 100% 一致", () => {
     expect(DUAL_STRUCT_MAPPINGS.length).toBeGreaterThanOrEqual(66);
     expect(diffDualStructs(RUST_DTO_SOURCES, TS_TYPE_SOURCES, DUAL_STRUCT_MAPPINGS)).toEqual([]);
   });

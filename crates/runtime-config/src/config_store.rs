@@ -11,7 +11,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 use agent_core::ignore_cleanup_err;
 
-use crate::dto::IpcError;
+use runtime_dto::IpcError;
 
 /// 非敏感服务商连接配置文件名（存放于 `app_config_dir` 下）。
 pub const PROVIDERS_CONFIG_FILENAME: &str = "providers.json";

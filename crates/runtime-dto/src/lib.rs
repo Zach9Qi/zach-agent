@@ -1,4 +1,8 @@
-//! IPC 传输 DTO、事件脱敏投影与结构化错误映射（契约见 ADR-0010 第 2 节、ADR-0028 第 4～6 节）。
+#![forbid(unsafe_code)]
+//! `runtime-dto`：跨端 IPC 传输 DTO、事件脱敏投影与结构化错误底座（契约见 ADR-0010 第 2 节、ADR-0028 第 4～6 节、ADR-0029 第 1 节）。
+//!
+//! 生产依赖严格限定为 `agent-core`、`security-redact`、`serde`、`serde_json`，
+//! 零网络、零异步运行时、零协议适配器、零命令/终端/审批/工具/存储/桌面壳依赖。
 
 mod approval;
 mod common;
@@ -14,9 +18,9 @@ pub use approval::{
     ApprovalDecisionDto, ApprovalMode, ApprovalPrompt, PathAccessKind, RememberOption,
     RememberPayload, RememberScope, ResolveApprovalAck, ResolveApprovalInput, ShellKind,
 };
-pub(crate) use common::non_blank_model;
 pub use common::{
-    AppInfo, IpcError, IpcErrorCode, PlatformDto, redact_sensitive_text, to_ipc_error,
+    AppInfo, IpcError, IpcErrorCode, PlatformDto, non_blank_model, redact_sensitive_text,
+    to_ipc_error,
 };
 pub use compaction::{
     CompactSessionInput, CompactSessionOutcomeDto, CompactSessionResultDto,
@@ -48,9 +52,9 @@ pub use session::{
     TraceStepStatusDto, TraceToolCallDto,
 };
 pub use stream::{
-    ChatStreamEnvelope, ChatStreamEvent, PartialUsageDto, ToolOutputChannelDto, project_agent_event,
+    ChatStreamEnvelope, ChatStreamEvent, PartialUsageDto, ToolOutputChannelDto,
+    project_agent_event, project_message_start_usage, project_partial_usage,
 };
-pub(crate) use stream::{project_message_start_usage, project_partial_usage};
 pub use terminal::{
     SetTerminalShellInput, TerminalAttachInput, TerminalCloseInput, TerminalCommandStateDto,
     TerminalCreateInput, TerminalCwdTrustDto, TerminalRegistryEventDto, TerminalResizeInput,

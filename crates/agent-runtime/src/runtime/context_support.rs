@@ -257,7 +257,7 @@ impl ChatRuntime {
             && let Ok(canonical_ws) = validate_and_canonicalize_workspace_root(ws)
         {
             let shell = self
-                .orchestrator
+                .terminals
                 .resolve_turn_shell_snapshot(terminal_shell)
                 .await
                 .ok()
@@ -270,7 +270,7 @@ impl ChatRuntime {
                 extra_tools,
                 shell.as_ref(),
                 WorkspaceRuntimeServices {
-                    pty_manager: Some(Arc::clone(self.orchestrator.pty())),
+                    pty_manager: Some(Arc::clone(self.terminals.pty())),
                     ..WorkspaceRuntimeServices::default()
                 },
             ) {
@@ -278,7 +278,7 @@ impl ChatRuntime {
             }
         }
         let mut defs: Vec<ToolDefinition> =
-            tool_terminal::builtin_terminal_aux_tools(Arc::clone(self.orchestrator.pty()))
+            tool_terminal::builtin_terminal_aux_tools(Arc::clone(self.terminals.pty()))
                 .into_iter()
                 .map(|tool| tool.definition())
                 .collect();

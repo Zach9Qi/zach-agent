@@ -2,7 +2,7 @@
 //! `provider-common`：多协议模型适配器共享的传输、重试、错误脱敏与 SSE 切行基础设施（见 ADR-0020 第 2 节）。
 //!
 //! 职责边界：
-//! - 统一模型标识归一化（`MAX_MODEL_ID_CHARS` / `normalize_model_id`）；
+//! - 重导出 `agent-core` 的模型标识归一化（`MAX_MODEL_ID_CHARS` / `normalize_model_id` / `DEFAULT_API_PATH_PREFIX`）；
 //! - 统一 HTTP 客户端构造、指数退避、`Retry-After`、有界响应体读取与重试循环；
 //! - 统一多态错误信封映射（兼容 Anthropic 与 OpenAI 字符串/数值 `code`）、瞬态状态码白名单与基于 `security-redact` 的错误脱敏；
 //! - 统一 `SseLineFramer` 切行/EOF 断流语义与 `spawn_sse_stream` / `ChannelEventStream`（带 `Drop` 任务中止与 `active_secret` 透传擦除）。
@@ -17,6 +17,8 @@ pub mod test_support;
 mod wire;
 
 use std::time::Duration;
+
+pub use agent_core::{DEFAULT_API_PATH_PREFIX, MAX_MODEL_ID_CHARS, normalize_model_id};
 
 pub use crate::client::{
     ProviderRequestContext, build_bearer_headers, fetch_openai_models, open_json_sse_stream,
@@ -50,9 +52,6 @@ pub use crate::wire::{
     parse_sse_error, parse_sse_json_frame,
 };
 
-/// 模型标识统一最大字符数（与宿主 `validate_model` 及三协议 `list_models` 口径完全一致，ADR-0013 第 1 节）。
-pub const MAX_MODEL_ID_CHARS: usize = 128;
-
 /// 拉取模型列表单次响应体字节上限（2 MiB）。
 pub const DEFAULT_MAX_MODELS_BODY_BYTES: usize = 2 * 1024 * 1024;
 
@@ -65,36 +64,17 @@ pub const DEFAULT_LIST_MODELS_TOTAL_TIMEOUT: Duration = Duration::from_secs(30);
 /// SSE 事件通道默认容量。
 pub const DEFAULT_STREAM_CHANNEL_CAPACITY: usize = 32;
 
-/// 按 ADR-0013 统一口径归一化模型标识：先 `trim()`，过滤空串、控制字符与超长条目。
-#[must_use]
-pub fn normalize_model_id(raw: &str) -> Option<String> {
-    let trimmed = raw.trim();
-    if trimmed.is_empty()
-        || trimmed.chars().any(char::is_control)
-        || trimmed.chars().count() > MAX_MODEL_ID_CHARS
-    {
-        return None;
-    }
-    Some(trimmed.to_owned())
-}
-
 #[cfg(test)]
 mod tests {
-    use super::{MAX_MODEL_ID_CHARS, normalize_model_id};
+    use super::{DEFAULT_API_PATH_PREFIX, MAX_MODEL_ID_CHARS, normalize_model_id};
 
     #[test]
-    fn normalizes_model_ids_consistently() {
+    fn reexports_agent_core_model_id_primitives() {
+        assert_eq!(MAX_MODEL_ID_CHARS, agent_core::MAX_MODEL_ID_CHARS);
+        assert_eq!(DEFAULT_API_PATH_PREFIX, agent_core::DEFAULT_API_PATH_PREFIX);
         assert_eq!(
             normalize_model_id("  claude-sonnet-4-5  ").as_deref(),
             Some("claude-sonnet-4-5")
-        );
-        assert_eq!(normalize_model_id(""), None);
-        assert_eq!(normalize_model_id("   "), None);
-        assert_eq!(normalize_model_id("bad\nid"), None);
-        assert_eq!(normalize_model_id("bad\tid"), None);
-        assert_eq!(
-            normalize_model_id(&"m".repeat(MAX_MODEL_ID_CHARS)).as_deref(),
-            Some("m".repeat(MAX_MODEL_ID_CHARS).as_str())
         );
         assert_eq!(
             normalize_model_id(&"m".repeat(MAX_MODEL_ID_CHARS + 1)),

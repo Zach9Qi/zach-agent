@@ -2,13 +2,13 @@ use std::collections::BTreeMap;
 
 use agent_core::{DEFAULT_CONTEXT_WINDOW_TOKENS, ProtocolKind, TokenUsage};
 
-use crate::dto::{ContextPricingTierDto, MetadataSourceDto, ModelPricingDto, ProviderPresetIdDto};
 use crate::model_catalog::{
     CatalogIndex, CatalogModelSpec, ModelCatalog, calculate_step_cost_micro_usd, embedded_catalog,
     parse_embedded_catalog_strict, preset_catalog_key, resolve_model_meta,
 };
 use crate::model_overrides::{FlatModelPricingConfig, ModelOverrideConfig};
 use crate::provider_presets::PROVIDER_PRESETS;
+use runtime_dto::{ContextPricingTierDto, MetadataSourceDto, ModelPricingDto, ProviderPresetIdDto};
 
 fn assert_valid_price(label: &str, field: &str, price: f64) {
     assert!(

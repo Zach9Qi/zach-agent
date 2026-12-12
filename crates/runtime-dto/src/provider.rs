@@ -4,7 +4,6 @@ use std::collections::BTreeMap;
 use std::fmt;
 
 use agent_core::{ProtocolKind, ReasoningEffort, SecretString};
-use provider_anthropic::AuthMode;
 use serde::{Deserialize, Serialize};
 
 use super::common::PlatformDto;
@@ -69,31 +68,13 @@ pub struct ProviderPresetDto {
     pub default_models: Vec<String>,
 }
 
-/// 上游认证头模式 DTO（与 `provider_anthropic::AuthMode` 一一对应）。
+/// 上游认证头模式 DTO（与协议适配器的认证头模式一一对应）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum AuthModeDto {
     #[default]
     ApiKey,
     Bearer,
-}
-
-impl From<AuthModeDto> for AuthMode {
-    fn from(value: AuthModeDto) -> Self {
-        match value {
-            AuthModeDto::ApiKey => Self::ApiKey,
-            AuthModeDto::Bearer => Self::Bearer,
-        }
-    }
-}
-
-impl From<AuthMode> for AuthModeDto {
-    fn from(value: AuthMode) -> Self {
-        match value {
-            AuthMode::ApiKey => Self::ApiKey,
-            AuthMode::Bearer => Self::Bearer,
-        }
-    }
 }
 
 /// `preset == "custom"` 时的自定义连接配置 DTO（ADR-0021 第 4、5 节）。

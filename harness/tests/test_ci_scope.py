@@ -84,13 +84,13 @@ class ClassifyPathsTest(unittest.TestCase):
             )
         # 负向：实际生成进 Rust crate 的内嵌目录 JSON 变更必须触发 rust=True
         self.assertEqual(
-            ci_scope.classify_paths(["crates/agent-runtime/data/model-catalog.generated.json"]),
+            ci_scope.classify_paths(["crates/runtime-config/data/model-catalog.generated.json"]),
             {"frontend": False, "e2e": False, "rust": True, "harness": False},
         )
         self.assertEqual(
             ci_scope.classify_paths([
                 "scripts/sync-model-catalog.ts",
-                "crates/agent-runtime/data/model-catalog.generated.json",
+                "crates/runtime-config/data/model-catalog.generated.json",
             ]),
             {"frontend": True, "e2e": False, "rust": True, "harness": False},
         )
@@ -125,12 +125,12 @@ class ClassifyPathsTest(unittest.TestCase):
 
     def test_rust_dto_paths_trigger_both_rust_and_frontend_unit_without_e2e(self):
         for path in (
-            "crates/agent-runtime/src/dto/common.rs",
-            "crates/agent-runtime/src/dto/session.rs",
+            "crates/runtime-dto/src/common.rs",
+            "crates/runtime-dto/src/session.rs",
             "crates/agent-core/src/lib.rs",
             "crates/agent-core/src/types.rs",
-            "crates/agent-runtime/src/provider_presets.rs",
-            "crates/agent-runtime/src/model_catalog.rs",
+            "crates/runtime-config/src/provider_presets.rs",
+            "crates/runtime-config/src/model_catalog.rs",
         ):
             self.assertEqual(
                 ci_scope.classify_paths([path]),

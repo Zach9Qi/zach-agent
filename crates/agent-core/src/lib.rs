@@ -13,6 +13,7 @@ pub mod compaction;
 pub mod context_budget;
 pub mod error;
 pub mod ir;
+pub mod model_id;
 mod progress;
 pub mod records;
 pub mod runtime;
@@ -46,6 +47,7 @@ pub use ir::{
     ToolOutput, ToolOutputChannel, ToolOutputDelta, ToolResultContent, TraceEntry, TraceStepStatus,
     TraceToolRecord, TraceToolStatus, TurnOutcomeRecord, UNIVERSAL_REASONING_EFFORTS,
 };
+pub use model_id::{DEFAULT_API_PATH_PREFIX, MAX_MODEL_ID_CHARS, normalize_model_id};
 pub use records::sum_recorded_cost_micro_usd;
 pub use runtime::{
     AgentRuntime, CompactionExecutionOutcome, CompactionRunEnv, NoopStorage, PassThroughContext,

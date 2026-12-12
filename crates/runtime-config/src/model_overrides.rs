@@ -7,8 +7,8 @@ use std::collections::BTreeMap;
 
 use serde::{Deserialize, Serialize};
 
-use crate::dto::{FlatModelPricingDto, IpcError, ModelOverrideDto};
 use crate::provider_config::{MAX_MODEL_CONTEXT_WINDOW, MIN_MODEL_CONTEXT_WINDOW, validate_model};
+use runtime_dto::{FlatModelPricingDto, IpcError, ModelOverrideDto};
 
 /// 单模型展示名最大字符数。
 pub const MAX_MODEL_DISPLAY_NAME_CHARS: usize = 160;
