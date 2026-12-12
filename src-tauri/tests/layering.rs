@@ -12,7 +12,9 @@
 
 use std::path::{Path, PathBuf};
 
-use super::common::rust_lexer::{TokKind, code_tokens, matching_close, prod_tokens, rust_files};
+use super::common::rust_lexer::{
+    TokKind, code_tokens, matching_close, matching_close_pairs, prod_tokens, rust_files,
+};
 
 const COMMANDS_HINT: &str = "IPC 入口只能放在 src-tauri/src/commands.rs 或 src-tauri/src/commands/ 下：\
      把这个 #[tauri::command] 函数移进 commands 模块，组装层只负责注册 handler";
@@ -39,27 +41,6 @@ fn is_commands_module(relative: &Path) -> bool {
     }
 }
 
-/// 从 `open`（一个开括号）找到与之配对的闭括号下标；没有配对时返回 `toks.len()`。
-fn matching_close_str(toks: &[(usize, String)], open: usize) -> usize {
-    let (left, right) = match toks[open].1.as_str() {
-        "[" => ("[", "]"),
-        "(" => ("(", ")"),
-        _ => ("{", "}"),
-    };
-    let mut depth = 0usize;
-    for (i, (_, t)) in toks.iter().enumerate().skip(open) {
-        if t == left {
-            depth += 1;
-        } else if t == right {
-            depth -= 1;
-            if depth == 0 {
-                return i;
-            }
-        }
-    }
-    toks.len()
-}
-
 /// 属性体（不含 `#[` 和 `]`）是否声明 tauri command，`cfg_attr(条件, ...)` 里的属性也算。
 fn is_command_attr(body: &[(usize, String)]) -> bool {
     let words: Vec<&str> = body.iter().map(|(_, t)| t.as_str()).collect();
@@ -76,7 +57,7 @@ fn is_command_attr(body: &[(usize, String)]) -> bool {
         return rest.is_empty() || rest[0] == "(";
     }
     if words.first() == Some(&"cfg_attr") && words.get(1) == Some(&"(") {
-        let close = matching_close_str(body, 1).min(body.len());
+        let close = matching_close_pairs(body, 1).min(body.len());
         let mut depth = 0usize;
         let mut item_start = None;
         for i in 2..close {
@@ -107,7 +88,7 @@ fn command_attribute_lines(source: &str) -> Vec<usize> {
     let mut i = 0;
     while i + 1 < toks.len() {
         if toks[i].1 == "#" && toks[i + 1].1 == "[" {
-            let close = matching_close_str(&toks, i + 1);
+            let close = matching_close_pairs(&toks, i + 1);
             if is_command_attr(&toks[i + 2..close.min(toks.len())]) {
                 lines.push(toks[i].0);
             }
@@ -193,7 +174,7 @@ fn commands_reexported_wholesale(lib_source: &str) -> bool {
                 Some("::") => match tree.get(k + 2).map(|(_, t)| t.as_str()) {
                     Some("*") => return true,
                     Some("{") => {
-                        let close = matching_close_str(tree, k + 2).min(tree.len());
+                        let close = matching_close_pairs(tree, k + 2).min(tree.len());
                         if tree[k + 3..close]
                             .iter()
                             .any(|(_, t)| t == "*" || t == "self")
@@ -333,17 +314,6 @@ struct C;
         "{:?}",
         command_attribute_lines(sample)
     );
-}
-
-#[test]
-fn rust_lexer_handles_escaped_single_quote_and_raw_strings() {
-    // D-002：'\'' / b'\'' 后紧邻 ',' 与 '"' 时不得失步吞掉后续违规引用；r"..." 内文本不得误报。
-    let sample = "\
-let pair = ['\\'','\"']; let _ = storage_sqlite::open();
-let bytes = [b'\\'',b'\"']; let _ = storage_sqlite::open();
-let raw = r\"storage_sqlite::open()\";
-";
-    assert_eq!(storage_sqlite_ident_lines(sample), [1, 2]);
 }
 
 #[test]

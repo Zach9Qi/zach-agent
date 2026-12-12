@@ -3,7 +3,7 @@
 //! 业务路径全部通过注入的内存/故障驱动覆盖，不依赖 D-Bus 守护进程，也不写宿主机钥匙串；
 //! 真实 `OsKeychainDriver` 借 keyring 自带的 mock 凭据后端验证接线与错误映射。
 
-use std::sync::atomic::Ordering;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, Once, mpsc};
 use std::time::Duration;
 
@@ -399,4 +399,187 @@ fn default_store_uses_app_identifier_and_os_driver() {
     let debug = format!("{store:?}");
     assert!(debug.contains(DEFAULT_SERVICE_NAME), "{debug}");
     assert_eq!(format!("{:?}", OsKeychainDriver), "OsKeychainDriver");
+}
+
+#[derive(Default)]
+struct PanicOnceDriver {
+    panicked: AtomicBool,
+}
+
+impl KeychainDriver for PanicOnceDriver {
+    fn get_password(&self, _: &str, _: &str) -> keyring::Result<String> {
+        if !self.panicked.swap(true, Ordering::SeqCst) {
+            panic!("driver leaked secret panic {LEAKY_SECRET}");
+        }
+        Ok("sk-recovered".to_owned())
+    }
+
+    fn set_password(&self, _: &str, _: &str, _: &str) -> keyring::Result<()> {
+        Ok(())
+    }
+
+    fn delete_credential(&self, _: &str, _: &str) -> keyring::Result<()> {
+        Ok(())
+    }
+}
+
+#[test]
+fn driver_panic_maps_to_credential_error_without_blocking_subsequent_calls() {
+    let store = KeychainCredentialStore::with_driver(
+        "zach-agent-test",
+        Arc::new(PanicOnceDriver::default()),
+    );
+    block_on(async move {
+        let err = store
+            .get_secret("anthropic")
+            .await
+            .expect_err("后台驱动 panic 应映射为 CoreError::Credential");
+        match &err {
+            CoreError::Credential { message } => {
+                assert!(
+                    message.contains("钥匙串后台任务异常终止"),
+                    "缺少任务异常终止提示：{message}"
+                );
+                assert!(
+                    !message.contains(LEAKY_SECRET),
+                    "panic 不得回显明文：{message}"
+                );
+            }
+            other => panic!("预期 CoreError::Credential，实际：{other:?}"),
+        }
+        // tokio::sync::OwnedMutexGuard 在 panic 栈展开时正常释放，后续读写不会死锁或中毒。
+        store
+            .set_secret("anthropic", "sk-next".into())
+            .await
+            .expect("panic 后的写入应正常完成");
+        let recovered = store
+            .get_secret("anthropic")
+            .await
+            .expect("panic 后的读取应正常完成")
+            .expect("应返回恢复后的密钥");
+        assert_eq!(recovered.expose(), "sk-recovered");
+    });
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum GateOp {
+    Set,
+    Delete,
+}
+
+struct GatedOpDriver {
+    gate_on: GateOp,
+    entered: Mutex<Option<tokio::sync::oneshot::Sender<()>>>,
+    release: Mutex<mpsc::Receiver<()>>,
+    log: Mutex<Vec<&'static str>>,
+}
+
+impl KeychainDriver for GatedOpDriver {
+    fn get_password(&self, _: &str, _: &str) -> keyring::Result<String> {
+        self.log.lock().expect("测试驱动锁中毒").push("get");
+        Ok("sk-after".to_owned())
+    }
+
+    fn set_password(&self, _: &str, _: &str, _: &str) -> keyring::Result<()> {
+        if self.gate_on == GateOp::Set {
+            if let Some(tx) = self.entered.lock().expect("测试驱动锁中毒").take() {
+                let _ = tx.send(());
+            }
+            let _ = self
+                .release
+                .lock()
+                .expect("测试驱动锁中毒")
+                .recv_timeout(Duration::from_secs(2));
+        }
+        self.log.lock().expect("测试驱动锁中毒").push("set");
+        Ok(())
+    }
+
+    fn delete_credential(&self, _: &str, _: &str) -> keyring::Result<()> {
+        if self.gate_on == GateOp::Delete {
+            if let Some(tx) = self.entered.lock().expect("测试驱动锁中毒").take() {
+                let _ = tx.send(());
+            }
+            let _ = self
+                .release
+                .lock()
+                .expect("测试驱动锁中毒")
+                .recv_timeout(Duration::from_secs(2));
+        }
+        self.log.lock().expect("测试驱动锁中毒").push("delete");
+        Ok(())
+    }
+}
+
+#[test]
+fn set_maps_no_entry_and_cloned_stores_offload_and_serialize_all_ops() {
+    let fault = Arc::new(FaultDriver::new(|| keyring::Error::NoEntry));
+    let no_entry_store = KeychainCredentialStore::with_driver("zach-agent-test", fault);
+    block_on(async {
+        let err = no_entry_store
+            .set_secret("anthropic", "sk-v".into())
+            .await
+            .expect_err("set_password 返回 NoEntry 不得吞错");
+        assert!(
+            matches!(
+                &err,
+                CoreError::Credential { message }
+                    if message.contains("写入凭据") && message.contains("钥匙串中没有该条目")
+            ),
+            "实际错误：{err:?}"
+        );
+    });
+
+    // 验证 set_secret 与 delete_secret 同样卸载到 spawn_blocking，且多份 Clone 间严格按序串行。
+    for gate_on in [GateOp::Set, GateOp::Delete] {
+        let (entered_tx, entered_rx) = tokio::sync::oneshot::channel();
+        let (release_tx, release_rx) = mpsc::channel();
+        let driver = Arc::new(GatedOpDriver {
+            gate_on,
+            entered: Mutex::new(Some(entered_tx)),
+            release: Mutex::new(release_rx),
+            log: Mutex::new(Vec::new()),
+        });
+        let base = KeychainCredentialStore::with_driver("zach-agent-test", driver.clone());
+        let clone_a = base.clone();
+        let clone_b = base.clone();
+        let clone_c = base.clone();
+
+        block_on(async move {
+            let first = tokio::spawn(async move {
+                match gate_on {
+                    GateOp::Set => clone_a.set_secret("k", "sk-one".into()).await,
+                    GateOp::Delete => clone_a.delete_secret("k").await,
+                }
+            });
+            entered_rx.await.expect("首个操作应进入阻塞后端");
+            assert_eq!(tokio::spawn(async { 7 }).await.unwrap(), 7);
+            assert!(!first.is_finished(), "写/删阻塞调用不应占住异步执行器");
+
+            let second = tokio::spawn(async move {
+                match gate_on {
+                    GateOp::Set => clone_b.delete_secret("k").await,
+                    GateOp::Delete => clone_b.set_secret("k", "sk-two".into()).await,
+                }
+            });
+            let third = tokio::spawn(async move { clone_c.get_secret("k").await });
+
+            tokio::time::sleep(Duration::from_millis(60)).await;
+            assert!(
+                driver.log.lock().unwrap().is_empty(),
+                "后续 Clone 调用不应越过仍在执行的门控调用"
+            );
+
+            release_tx.send(()).unwrap();
+            assert_eq!(first.await.unwrap(), Ok(()));
+            assert_eq!(second.await.unwrap(), Ok(()));
+            assert_eq!(third.await.unwrap().unwrap().unwrap().expose(), "sk-after");
+
+            let expected = match gate_on {
+                GateOp::Set => vec!["set", "delete", "get"],
+                GateOp::Delete => vec!["delete", "set", "get"],
+            };
+            assert_eq!(*driver.log.lock().unwrap(), expected);
+        });
+    }
 }

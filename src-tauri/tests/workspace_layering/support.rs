@@ -170,6 +170,8 @@ pub(super) const DUPLICATE_LEXER_FNS: &[&str] = &[
     "tokenize_source",
     "tokenize_approval_preserving_strings",
     "strip_rust_comments_and_strings",
+    "strip_comments_and_literals",
+    "try_raw_string_open",
 ];
 
 pub(super) fn workspace_root() -> PathBuf {

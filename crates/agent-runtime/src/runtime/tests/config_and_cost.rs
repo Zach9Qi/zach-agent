@@ -561,3 +561,287 @@ fn session_projection_compaction_only_cost_summary_and_unpriced_compactions() {
     assert_eq!(detail_unpriced_only.session.cost_micro_usd, None);
     assert_eq!(detail_unpriced_only.cost_summary, None);
 }
+
+#[derive(Default)]
+struct FaultyCredentials {
+    entries: std::sync::Mutex<std::collections::HashMap<String, SecretString>>,
+    fail_get: std::sync::Mutex<bool>,
+    fail_set: std::sync::Mutex<bool>,
+    fail_delete: std::sync::Mutex<bool>,
+}
+
+impl CredentialStore for FaultyCredentials {
+    fn get_secret<'a>(
+        &'a self,
+        key: &'a str,
+    ) -> agent_core::BoxFuture<'a, Result<Option<SecretString>, agent_core::CoreError>> {
+        if *self.fail_get.lock().expect("锁中毒") {
+            return Box::pin(async {
+                Err(agent_core::CoreError::Credential {
+                    message: "模拟钥匙串读取失败".into(),
+                })
+            });
+        }
+        let val = self.entries.lock().expect("锁中毒").get(key).cloned();
+        Box::pin(async move { Ok(val) })
+    }
+
+    fn set_secret<'a>(
+        &'a self,
+        key: &'a str,
+        secret: SecretString,
+    ) -> agent_core::BoxFuture<'a, Result<(), agent_core::CoreError>> {
+        if *self.fail_set.lock().expect("锁中毒") {
+            return Box::pin(async {
+                Err(agent_core::CoreError::Credential {
+                    message: "模拟钥匙串写入失败".into(),
+                })
+            });
+        }
+        self.entries
+            .lock()
+            .expect("锁中毒")
+            .insert(key.to_owned(), secret);
+        Box::pin(async { Ok(()) })
+    }
+
+    fn delete_secret<'a>(
+        &'a self,
+        key: &'a str,
+    ) -> agent_core::BoxFuture<'a, Result<(), agent_core::CoreError>> {
+        if *self.fail_delete.lock().expect("锁中毒") {
+            return Box::pin(async {
+                Err(agent_core::CoreError::Credential {
+                    message: "模拟钥匙串删除失败".into(),
+                })
+            });
+        }
+        self.entries.lock().expect("锁中毒").remove(key);
+        Box::pin(async { Ok(()) })
+    }
+}
+
+#[tokio::test]
+async fn save_provider_profile_credential_failures_rollback_and_status_degrades_gracefully() {
+    let dir = TempTestDir::new("cred-rollback-degrade");
+    let providers_path = dir.path().join(crate::PROVIDERS_CONFIG_FILENAME);
+    let cred_key = crate::provider_config::profile_credential_key("p1");
+    let creds = Arc::new(FaultyCredentials::default());
+    let runtime = build_test_runtime(&dir, Arc::clone(&creds) as Arc<dyn CredentialStore>);
+
+    runtime
+        .save_provider_profile(build_openai_override_save_input(
+            "p1",
+            "初始配置",
+            Some("sk-first"),
+            Some("gpt-5"),
+            Default::default(),
+        ))
+        .await
+        .expect("初次保存配置应成功");
+
+    // 1. set_secret 失败：返回 CREDENTIAL_ERROR，且磁盘/内存状态与原密钥保持不变。
+    *creds.fail_set.lock().unwrap() = true;
+    let err = runtime
+        .save_provider_profile(build_openai_override_save_input(
+            "p1",
+            "不应落盘的新名字",
+            Some("sk-second"),
+            Some("gpt-5"),
+            Default::default(),
+        ))
+        .await
+        .expect_err("set_secret 失败必须阻断写盘");
+    assert_eq!(err.code, IpcErrorCode::CredentialError);
+    assert_eq!(
+        crate::load_provider_store_or_default(&providers_path)
+            .find_profile("p1")
+            .unwrap()
+            .name,
+        "初始配置"
+    );
+    assert_eq!(
+        creds
+            .entries
+            .lock()
+            .unwrap()
+            .get(&cred_key)
+            .map(|s| s.expose()),
+        Some("sk-first")
+    );
+    *creds.fail_set.lock().unwrap() = false;
+
+    // 2. clear_api_key=true 但 delete_secret 失败：绝不清除原凭据或改盘；恢复后可成功清除。
+    *creds.fail_delete.lock().unwrap() = true;
+    let mut clear_input = build_openai_override_save_input(
+        "p1",
+        "等待清空密钥",
+        None,
+        Some("gpt-5"),
+        Default::default(),
+    );
+    clear_input.clear_api_key = true;
+    let err = runtime
+        .save_provider_profile(clear_input.clone())
+        .await
+        .expect_err("delete_secret 失败时绝不得改写配置");
+    assert_eq!(err.code, IpcErrorCode::CredentialError);
+    assert_eq!(
+        crate::load_provider_store_or_default(&providers_path)
+            .find_profile("p1")
+            .unwrap()
+            .name,
+        "初始配置"
+    );
+
+    *creds.fail_delete.lock().unwrap() = false;
+    let cleared = runtime
+        .save_provider_profile(clear_input)
+        .await
+        .expect("恢复 delete_secret 后 clearApiKey 应成功");
+    assert!(
+        !cleared
+            .profiles
+            .iter()
+            .find(|p| p.id == "p1")
+            .unwrap()
+            .api_key_configured
+    );
+
+    // 3. 重新写入有效密钥后，读取报错或读到纯空白密钥时 status 静默降级为 apiKeyConfigured=false。
+    runtime
+        .save_provider_profile(build_openai_override_save_input(
+            "p1",
+            "恢复密钥",
+            Some("sk-live"),
+            Some("gpt-5"),
+            Default::default(),
+        ))
+        .await
+        .expect("恢复有效密钥失败");
+    *creds.fail_get.lock().unwrap() = true;
+    let degraded = runtime.get_runtime_status().await;
+    assert!(
+        !degraded
+            .profiles
+            .iter()
+            .find(|p| p.id == "p1")
+            .unwrap()
+            .api_key_configured,
+        "钥匙串读取失败时 status 应静默降级为未配置而非 panic"
+    );
+    *creds.fail_get.lock().unwrap() = false;
+    creds
+        .entries
+        .lock()
+        .unwrap()
+        .insert(cred_key, SecretString::new("  \t\n "));
+    let blank_status = runtime.get_runtime_status().await;
+    assert!(
+        !blank_status
+            .profiles
+            .iter()
+            .find(|p| p.id == "p1")
+            .unwrap()
+            .api_key_configured,
+        "纯空白密钥在状态DTO中不得误报为已配置"
+    );
+}
+
+#[tokio::test]
+async fn single_secret_credential_store_and_verified_load_paths() {
+    use super::super::context_support::SingleSecretCredentialStore;
+
+    let isolated =
+        SingleSecretCredentialStore::new("profile:p1".into(), SecretString::new("sk-iso-999"));
+    let dbg = format!("{isolated:?}");
+    assert!(dbg.contains("profile:p1"), "{dbg}");
+    assert!(dbg.contains("[REDACTED]"), "{dbg}");
+    assert!(!dbg.contains("sk-iso-999"), "{dbg}");
+    assert_eq!(
+        isolated
+            .get_secret("profile:p1")
+            .await
+            .unwrap()
+            .unwrap()
+            .expose(),
+        "sk-iso-999"
+    );
+    assert_eq!(isolated.get_secret("profile:other").await.unwrap(), None);
+    assert!(matches!(
+        isolated.set_secret("profile:p1", "sk-x".into()).await,
+        Err(agent_core::CoreError::Credential { .. })
+    ));
+    assert!(matches!(
+        isolated.delete_secret("profile:p1").await,
+        Err(agent_core::CoreError::Credential { .. })
+    ));
+
+    let dir = TempTestDir::new("verified-load-creds");
+    let cred_key = crate::provider_config::profile_credential_key("p1");
+    let creds = Arc::new(FaultyCredentials::default());
+    let runtime = build_test_runtime(&dir, Arc::clone(&creds) as Arc<dyn CredentialStore>);
+    runtime
+        .save_provider_profile(build_openai_override_save_input(
+            "p1",
+            "校验配置",
+            Some("sk-verified-1"),
+            Some("gpt-5"),
+            Default::default(),
+        ))
+        .await
+        .expect("保存配置失败");
+    let conn =
+        crate::load_provider_store_or_default(&dir.path().join(crate::PROVIDERS_CONFIG_FILENAME))
+            .find_profile("p1")
+            .unwrap()
+            .resolve()
+            .unwrap();
+
+    // 1. 正常密钥返回隔离 SingleSecretCredentialStore
+    let loaded = runtime
+        .load_verified_profile_credentials("p1", "校验配置", &cred_key, &conn, "conflict")
+        .await
+        .expect("有效密钥应返回隔离凭据存储");
+    assert_eq!(
+        loaded
+            .get_secret(&cred_key)
+            .await
+            .unwrap()
+            .unwrap()
+            .expose(),
+        "sk-verified-1"
+    );
+    assert_eq!(loaded.get_secret("other").await.unwrap(), None);
+
+    // 2. 钥匙串错误透传为 CREDENTIAL_ERROR
+    *creds.fail_get.lock().unwrap() = true;
+    let cred_err = runtime
+        .load_verified_profile_credentials("p1", "校验配置", &cred_key, &conn, "conflict")
+        .await
+        .err()
+        .expect("读取故障应返回 CREDENTIAL_ERROR");
+    assert_eq!(cred_err.code, IpcErrorCode::CredentialError);
+    *creds.fail_get.lock().unwrap() = false;
+
+    // 3. 空白密钥与缺失条目均返回 MISSING_API_KEY
+    creds
+        .entries
+        .lock()
+        .unwrap()
+        .insert(cred_key.clone(), SecretString::new("   "));
+    let blank_err = runtime
+        .load_verified_profile_credentials("p1", "校验配置", &cred_key, &conn, "conflict")
+        .await
+        .err()
+        .expect("纯空白密钥应视为缺失");
+    assert_eq!(blank_err.code, IpcErrorCode::MissingApiKey);
+
+    creds.entries.lock().unwrap().remove(&cred_key);
+    let missing_err = runtime
+        .load_verified_profile_credentials("p1", "校验配置", &cred_key, &conn, "conflict")
+        .await
+        .err()
+        .expect("空条目应返回 MISSING_API_KEY");
+    assert_eq!(missing_err.code, IpcErrorCode::MissingApiKey);
+}

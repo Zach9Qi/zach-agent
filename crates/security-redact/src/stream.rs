@@ -429,10 +429,22 @@ mod tests {
             vec!["[REDACTED]\n"]
         );
 
-        // 过长未结束行输出占位符并丢弃直至换行，后续行恢复正常。
-        let overlong = "a".repeat(MAX_STREAM_LINE_BYTES + 16);
+        // 跨分片 CRLF 仅产出单行（`\r` 立即吐出，后续 `\n` 跳过）；孤立 `\r` 亦视为行结束。
+        assert_eq!(redactor.push(4, "a\r"), vec!["a\n"]);
+        assert_eq!(redactor.push(4, "\nb\r\n"), vec!["b\n"]);
         assert_eq!(
-            redactor.push(3, &overlong),
+            redactor.push(4, "progress 10%\rprogress 20%\r"),
+            vec!["progress 10%\n", "progress 20%\n"]
+        );
+        assert_eq!(redactor.push(4, "step1\r"), vec!["step1\n"]);
+        assert_eq!(redactor.push(4, "step2\n"), vec!["step2\n"]);
+
+        // 恰好达到 MAX_STREAM_LINE_BYTES 正文上限正常输出，超 1 字节触发占位符并丢弃直至换行。
+        let exact_line = format!("{}\n", "a".repeat(MAX_STREAM_LINE_BYTES));
+        assert_eq!(redactor.push(3, &exact_line), vec![exact_line]);
+        let over_one = "b".repeat(MAX_STREAM_LINE_BYTES + 1);
+        assert_eq!(
+            redactor.push(3, &over_one),
             vec![OVERLONG_LINE_PLACEHOLDER.to_owned()]
         );
         assert!(redactor.push(3, "tail_still_dropped").is_empty());

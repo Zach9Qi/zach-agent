@@ -1,6 +1,4 @@
-use std::path::Path;
-
-use crate::common::rust_lexer::{TokKind, prod_tokens, rust_files, tokenize};
+use crate::common::rust_lexer::rust_files;
 
 use super::support::{
     DUPLICATE_LEXER_FNS, FORBIDDEN_PATH_HELPER_FNS, FORBIDDEN_SCANNER_FNS,
@@ -279,59 +277,8 @@ fn approval_policy_prod_sources_have_no_hardcoded_builtin_tool_names() {
 }
 
 #[test]
-fn shared_rust_lexer_handles_nested_comments_raw_strings_chars_and_cfg_test() {
-    let src = "\
-/* 外层 /* 内层 */ 仍在注释里 fn fake() {} */
-let a = r#\"inner \"quote\" fn fake2() {}\"#;
-let b = br##\"bytes \"# \"##;
-let c = b'\"';
-let kw = r#match;
-fn keep<'a>(x: &'a str) -> &'a str { x }
-#[cfg(test)]
-#[allow(dead_code)]
-mod unit { fn only_test() {} }
-fn after_test() {}
-";
-    let all = tokenize(src);
-    assert!(
-        all.iter()
-            .any(|t| t.kind == TokKind::Ident("keep".to_owned()))
-    );
-    assert!(
-        all.iter()
-            .any(|t| t.kind == TokKind::Ident("only_test".to_owned()))
-    );
-    assert!(
-        all.iter()
-            .any(|t| t.kind == TokKind::Ident("match".to_owned()))
-    );
-    assert!(
-        !all.iter()
-            .any(|t| t.kind == TokKind::Ident("fake".to_owned()))
-    );
-    assert!(
-        !all.iter()
-            .any(|t| t.kind == TokKind::Ident("fake2".to_owned()))
-    );
-
-    let prod = prod_tokens(src);
-    assert!(
-        prod.iter()
-            .any(|t| t.kind == TokKind::Ident("keep".to_owned()))
-    );
-    assert!(
-        prod.iter()
-            .any(|t| t.kind == TokKind::Ident("after_test".to_owned()))
-    );
-    assert!(
-        !prod
-            .iter()
-            .any(|t| t.kind == TokKind::Ident("only_test".to_owned()))
-    );
-
-    assert!(prod_tokens("#![cfg(test)]\nfn test_only_file() {}\n").is_empty());
-
-    // 结构体字段、枚举变体与函数参数上的 #[cfg(test)] 必须在逗号/闭括号准确停住，不得吞掉后续生产违规代码。
+fn g12_poison_guard_survives_field_and_param_cfg_test_boundaries() {
+    // 结构体字段、枚举变体与函数参数上的 #[cfg(test)] 剥离后，后续生产违规仍必须被守卫检出。
     let field_and_param_cfg = "\
 pub struct State {
     #[cfg(test)]
@@ -349,50 +296,38 @@ pub fn run(a: i32, #[cfg(test)] hook: Option<fn() -> i32>) {
     let _g = m.lock().unwrap_or_else(|p| p.into_inner());
 }
 ";
-    let prod_after_cfg = prod_tokens(field_and_param_cfg);
-    assert!(
-        !prod_after_cfg
-            .iter()
-            .any(|t| matches!(&t.kind, TokKind::Ident(id) if id == "test_map" || id == "last_flag" || id == "Mock" || id == "hook")),
-        "字段/变体/参数级 #[cfg(test)] 应被剥离"
-    );
-    assert!(
-        prod_after_cfg
-            .iter()
-            .any(|t| t.kind == TokKind::Ident("lock".to_owned()))
-            && prod_after_cfg
-                .iter()
-                .any(|t| t.kind == TokKind::Ident("Real".to_owned())),
-        "同结构体/枚举内的生产字段与变体不得被吞掉"
-    );
     assert_eq!(
         find_scattered_poison_recoveries(field_and_param_cfg),
-        vec![(14, "unwrap_or_else(...into_inner)".to_owned())],
-        "字段/参数级 #[cfg(test)] 后的生产违规必须仍被检出"
+        vec![(14, "unwrap_or_else(...into_inner)".to_owned())]
     );
 }
 
 #[test]
-fn tauri_tests_share_single_rust_lexer_module() {
-    let tests_dir = workspace_root().join("src-tauri/tests");
-    let shared_rel = Path::new("common").join("rust_lexer.rs");
-    let mut duplicates = Vec::new();
-    let mut scanned = 0usize;
-    for file in rust_files(&tests_dir) {
-        let rel = file.strip_prefix(&tests_dir).unwrap_or(&file);
-        if rel == shared_rel {
-            continue;
-        }
-        scanned += 1;
-        let src = std::fs::read_to_string(&file).expect("读取测试源码失败");
-        for (line, func) in find_fn_defs_matching(&src, |n| DUPLICATE_LEXER_FNS.contains(&n)) {
-            duplicates.push(format!("{}:{line}: fn {func}", file.display()));
+fn workspace_tests_share_single_rust_lexer_crate() {
+    let root = workspace_root();
+    let mut scan_dirs = vec![root.join("src-tauri/tests")];
+    for entry in std::fs::read_dir(root.join("crates")).expect("读取 crates/ 失败") {
+        let dir = entry.expect("读取目录项失败").path();
+        let name = dir.file_name().and_then(|n| n.to_str()).unwrap_or_default();
+        if dir.is_dir() && name != "test-rust-lexer" {
+            scan_dirs.push(dir.join("tests"));
         }
     }
-    assert!(scanned >= 5, "应扫描到 src-tauri/tests 下的测试文件");
+    let mut duplicates = Vec::new();
+    let mut scanned = 0usize;
+    for tests_dir in scan_dirs {
+        for file in rust_files(&tests_dir) {
+            scanned += 1;
+            let src = std::fs::read_to_string(&file).expect("读取测试源码失败");
+            for (line, func) in find_fn_defs_matching(&src, |n| DUPLICATE_LEXER_FNS.contains(&n)) {
+                duplicates.push(format!("{}:{line}: fn {func}", file.display()));
+            }
+        }
+    }
+    assert!(scanned >= 10, "应扫描到全仓集成测试文件");
     assert!(
         duplicates.is_empty(),
-        "src-tauri/tests/ 须复用 common/rust_lexer.rs，禁止重复定义词法器：{duplicates:#?}"
+        "全仓测试须复用 test-rust-lexer crate，禁止重复定义词法器：{duplicates:#?}"
     );
 }
 
