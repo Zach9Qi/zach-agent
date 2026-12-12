@@ -47,7 +47,7 @@ pub use crate::sse::{
 pub use crate::wire::{
     OpenAiModelItem, OpenAiModelsResponse, deserialize_null_default,
     is_openai_error_context_overflow, is_retryable_error_code, parse_openai_models_response,
-    parse_openai_sse_error, parse_sse_json_frame,
+    parse_sse_error, parse_sse_json_frame,
 };
 
 /// 模型标识统一最大字符数（与宿主 `validate_model` 及三协议 `list_models` 口径完全一致，ADR-0013 第 1 节）。

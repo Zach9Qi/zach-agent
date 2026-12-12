@@ -1,6 +1,6 @@
 //! `InMemoryStorage` 步骤 Trace、轮次终态、上下文压缩记录与费用聚合查询实现。
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use agent_core::{
     CompactionRecord, CoreError, RunOutcome, TraceEntry, TraceToolRecord, TurnOutcomeRecord,
@@ -18,9 +18,11 @@ fn redact_trace_entry(entry: &TraceEntry) -> TraceEntry {
                 tool_use_id: record.tool_use_id.clone(),
                 tool_name: record.tool_name.clone(),
                 arguments: security_redact::redact_json_value(&record.arguments),
-                output: record
-                    .output
-                    .map_text_and_url(security_redact::redact_text, security_redact::redact_url),
+                output: record.output.map_text_and_url_with_display(
+                    security_redact::redact_text,
+                    security_redact::redact_url,
+                    security_redact::redact_display_text,
+                ),
                 duration_ms: record.duration_ms,
                 status: record.status,
             })
@@ -73,24 +75,62 @@ impl InMemoryStorage {
         if entries.is_empty() {
             return Ok(());
         }
+        let mut batch_max_ts = i64::MIN;
+        for entry in entries {
+            validate_non_empty_id("trace.id", &entry.id)?;
+            if entry.session_id != session_id {
+                return Err(CoreError::InvalidInput {
+                    message: format!(
+                        "Trace `{}` 的 session_id (`{}`) 与目标会话 `{session_id}` 不一致",
+                        entry.id, entry.session_id
+                    ),
+                });
+            }
+            batch_max_ts = batch_max_ts.max(entry.created_at_ms);
+        }
         let mut guard = write_unpoisoned(&self.inner);
         if !guard.sessions.contains_key(session_id) {
             return Err(CoreError::Storage {
                 message: format!("会话 `{session_id}` 不存在"),
             });
         }
+        let mut seen_ids: HashSet<&str> = HashSet::with_capacity(entries.len());
+        for entry in entries {
+            if !seen_ids.insert(entry.id.as_str())
+                || guard
+                    .traces
+                    .values()
+                    .flatten()
+                    .any(|existing| existing.id == entry.id)
+            {
+                return Err(CoreError::Storage {
+                    message: format!("Trace 主键 `{}` 已存在", entry.id),
+                });
+            }
+        }
         guard
             .traces
             .entry(session_id.to_owned())
             .or_default()
             .extend(entries.iter().map(redact_trace_entry));
+        if let Some(session) = guard.sessions.get_mut(session_id) {
+            session.updated_at_ms = session.updated_at_ms.max(batch_max_ts);
+        }
         Ok(())
     }
 
     pub(super) fn load_traces_sync(&self, session_id: &str) -> Result<Vec<TraceEntry>, CoreError> {
         validate_non_empty_id("session_id", session_id)?;
         let guard = read_unpoisoned(&self.inner);
-        Ok(guard.traces.get(session_id).cloned().unwrap_or_default())
+        let mut list = guard.traces.get(session_id).cloned().unwrap_or_default();
+        list.sort_by(|a, b| {
+            a.turn_seq
+                .cmp(&b.turn_seq)
+                .then_with(|| a.step_index.cmp(&b.step_index))
+                .then_with(|| a.created_at_ms.cmp(&b.created_at_ms))
+                .then_with(|| a.id.cmp(&b.id))
+        });
+        Ok(list)
     }
 
     pub(super) fn record_turn_outcome_sync(

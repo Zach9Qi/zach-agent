@@ -15,19 +15,17 @@ use approval_policy::{
     ShellSyntax, WorkspaceBoundary,
 };
 use serde_json::{Value, json};
+use terminal_pty::ShellKind;
 use tool_fs::{TOOL_EDIT, TOOL_FIND, TOOL_GREP, TOOL_READ, TOOL_WRITE};
 use tool_terminal::TOOL_EXEC;
 
 use crate::dto::{BuiltinToolDefaultsDto, BuiltinToolPolicyActionDto, IpcErrorCode};
 use crate::policy_config::PersistentPolicyConfig;
 
-use tool_terminal::ShellKind;
-
 use super::assembly::build_policy_config_for_tools;
 use super::{
     SafeCommandPrefix, SessionAlwaysGrant, SessionApprovalHook, SessionApprovalStore,
     WorkspaceRuntimeServices, build_default_policy_config, build_policy_config_from_settings,
-    build_workspace_tools_and_engine_with_policy_and_tools,
     build_workspace_tools_and_engine_with_runtime_services, classify_safe_command_prefix_for,
     has_unquoted_redirection_or_wildcard_for, is_eligible_for_session_always,
     validate_always_upgrade,
@@ -821,12 +819,13 @@ fn workspace_assembly_registers_extra_tool_metadata_and_preserves_builtin_preced
     );
 
     // 2. 完整装配入口：6 个内置工具 + 3 个不冲突外部工具，同名冲突的 shadow_builtin 必须被丢弃
-    let (tools, engine) = build_workspace_tools_and_engine_with_policy_and_tools(
+    let (tools, engine) = build_workspace_tools_and_engine_with_runtime_services(
         ws_str,
         &PersistentPolicyConfig::default(),
         &[],
         &extra_tools,
         Some(&test_shell()),
+        WorkspaceRuntimeServices::default(),
     )
     .expect("装配工作区工具与外部工具失败");
     assert_eq!(tools.len(), 9);

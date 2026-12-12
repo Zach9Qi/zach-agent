@@ -22,7 +22,7 @@ use approval_policy::{
 use command_guard::{
     SafeCommandPrefix, classify_safe_command_prefix_for, has_unquoted_redirection_or_wildcard_for,
 };
-use tool_terminal::ShellKind;
+use terminal_pty::ShellKind;
 
 use crate::dto::IpcError;
 

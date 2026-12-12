@@ -528,3 +528,365 @@ async fn in_memory_storage_cost_queries_distinguish_none_zero_and_rewind_parity(
         None
     );
 }
+
+#[tokio::test]
+async fn in_memory_storage_trace_display_redaction_updated_at_and_ordering_match_sqlite() {
+    use agent_core::{
+        ImageSource, StopReason, TokenUsage, ToolOutput, ToolResultContent, TraceStepStatus,
+        TraceToolRecord, TraceToolStatus,
+    };
+
+    use crate::InMemoryStorage;
+
+    let storage = InMemoryStorage::new();
+    storage
+        .create_session(SessionRecord {
+            id: "s-ord".into(),
+            title: "排序与脱敏".into(),
+            model: None,
+            workspace_root: None,
+            created_at_ms: 1_000,
+            updated_at_ms: 1_000,
+        })
+        .await
+        .unwrap();
+
+    let mk_trace =
+        |id: &str, turn_seq: u64, step_index: u32, ts: i64, tools: Vec<TraceToolRecord>| {
+            TraceEntry {
+                id: id.into(),
+                session_id: "s-ord".into(),
+                run_id: format!("run-{turn_seq}"),
+                turn_seq,
+                step_index,
+                status: TraceStepStatus::Completed,
+                error: None,
+                model: Some("claude-sonnet-4-5".into()),
+                duration_ms: 10,
+                first_token_ms: None,
+                model_duration_ms: None,
+                stop_reason: Some(StopReason::EndTurn),
+                usage: TokenUsage::default(),
+                tool_calls: tools,
+                context_through_seq: None,
+                context_hard_truncated: false,
+                context_compaction_id: None,
+                cost_micro_usd: None,
+                created_at_ms: ts,
+            }
+        };
+
+    let b64 = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABsk-ant-fakebase64";
+    let tool_rec = TraceToolRecord {
+        tool_use_id: "tu-sgr".into(),
+        tool_name: "exec".into(),
+        arguments: json!({ "api_key": "secret-arg" }),
+        output: ToolOutput {
+            content: vec![
+                ToolResultContent::Text(r#"{"api_key":"k1","ok":true}"#.into()),
+                ToolResultContent::Image(ImageSource::Url {
+                    url: "https://u:p@cdn.host/a.png?api_key=k2&w=100".into(),
+                }),
+                ToolResultContent::Image(ImageSource::Base64 {
+                    media_type: "image/png".into(),
+                    data: b64.into(),
+                }),
+            ],
+            is_error: false,
+            display_text: Some(
+                "\x1b[32mok\x1b[0m\nBearer \x1b[31msk-ant-\x1b[0mapi03-SPLITSECRET123456".into(),
+            ),
+        },
+        duration_ms: 5,
+        status: TraceToolStatus::Completed,
+    };
+
+    // 乱序写入覆盖全部 4 级排序键：(turn_seq, step_index, created_at_ms, id)
+    storage
+        .append_traces(
+            "s-ord",
+            &[
+                mk_trace("tr-t2-s0", 2, 0, 4_500, Vec::new()),
+                mk_trace("tr-t0-s1", 0, 1, 3_000, Vec::new()),
+                mk_trace("tr-t0-s0-late", 0, 0, 2_500, Vec::new()),
+                mk_trace("tr-t0-s0-b", 0, 0, 2_000, Vec::new()),
+                mk_trace("tr-t0-s0-a", 0, 0, 2_000, vec![tool_rec]),
+            ],
+        )
+        .await
+        .unwrap();
+
+    // (b) append_traces 推进 updated_at_ms 至批次最大时间戳 4500，后续更早时间戳不回退
+    assert_eq!(
+        storage
+            .get_session("s-ord")
+            .await
+            .unwrap()
+            .unwrap()
+            .updated_at_ms,
+        4_500
+    );
+    storage
+        .append_traces("s-ord", &[mk_trace("tr-t1-old", 1, 0, 1_500, Vec::new())])
+        .await
+        .unwrap();
+    assert_eq!(
+        storage
+            .get_session("s-ord")
+            .await
+            .unwrap()
+            .unwrap()
+            .updated_at_ms,
+        4_500
+    );
+
+    // (d) load_traces 严格按 (turn_seq, step_index, created_at_ms, id) 升序返回
+    let loaded = storage.load_traces("s-ord").await.unwrap();
+    let ids: Vec<&str> = loaded.iter().map(|t| t.id.as_str()).collect();
+    assert_eq!(
+        ids,
+        vec![
+            "tr-t0-s0-a",
+            "tr-t0-s0-b",
+            "tr-t0-s0-late",
+            "tr-t0-s1",
+            "tr-t1-old",
+            "tr-t2-s0",
+        ]
+    );
+
+    // (a) display_text 走 redact_display_text：安全行保留 SGR，跨 SGR 拆分凭据被完整脱敏，Base64 不破坏
+    let out = &loaded[0].tool_calls[0].output;
+    let display = out.display_text.as_deref().expect("display_text 应保留");
+    assert!(
+        display.starts_with("\x1b[32mok\x1b[0m\n"),
+        "安全行应保留 SGR 色彩：{display:?}"
+    );
+    assert!(
+        !display.contains("SPLITSECRET") && display.contains("[REDACTED]"),
+        "被 SGR 拆分的敏感凭据必须脱敏：{display:?}"
+    );
+    assert!(matches!(
+        &out.content[2],
+        ToolResultContent::Image(ImageSource::Base64 { data, .. }) if data == b64
+    ));
+}
+
+#[tokio::test]
+async fn in_memory_storage_messages_and_traces_enforce_ids_session_match_and_uniqueness_atomically()
+{
+    use agent_core::{ContentBlock, Message, Role, StopReason, TokenUsage, TraceStepStatus};
+
+    use crate::InMemoryStorage;
+
+    let storage = InMemoryStorage::new();
+    for sid in ["s-a", "s-b"] {
+        storage
+            .create_session(SessionRecord {
+                id: sid.into(),
+                title: sid.into(),
+                model: None,
+                workspace_root: None,
+                created_at_ms: 100,
+                updated_at_ms: 100,
+            })
+            .await
+            .unwrap();
+    }
+
+    let mk_msg = |id: &str, sid: &str, seq: u64, ts: i64| StoredMessage {
+        id: id.into(),
+        session_id: sid.into(),
+        seq,
+        message: Message {
+            role: Role::User,
+            content: vec![ContentBlock::Text { text: "hi".into() }],
+        },
+        created_at_ms: ts,
+    };
+    let mk_trace = |id: &str, sid: &str, step_index: u32, ts: i64| TraceEntry {
+        id: id.into(),
+        session_id: sid.into(),
+        run_id: "r1".into(),
+        turn_seq: 0,
+        step_index,
+        status: TraceStepStatus::Completed,
+        error: None,
+        model: None,
+        duration_ms: 5,
+        first_token_ms: None,
+        model_duration_ms: None,
+        stop_reason: Some(StopReason::EndTurn),
+        usage: TokenUsage::default(),
+        tool_calls: Vec::new(),
+        context_through_seq: None,
+        context_hard_truncated: false,
+        context_compaction_id: None,
+        cost_micro_usd: None,
+        created_at_ms: ts,
+    };
+
+    // 1. messages：空 ID、session_id 不一致、批内重复 ID、批内重复 seq 均整批拒绝不产生脏数据
+    assert!(matches!(
+        storage
+            .append_messages(
+                "s-a",
+                &[mk_msg("m-ok", "s-a", 0, 200), mk_msg("  ", "s-a", 1, 201)]
+            )
+            .await,
+        Err(CoreError::InvalidInput { .. })
+    ));
+    assert!(matches!(
+        storage
+            .append_messages(
+                "s-a",
+                &[
+                    mk_msg("m-ok", "s-a", 0, 200),
+                    mk_msg("m-bad-sid", "s-b", 1, 201)
+                ]
+            )
+            .await,
+        Err(CoreError::InvalidInput { .. })
+    ));
+    assert!(matches!(
+        storage
+            .append_messages(
+                "s-a",
+                &[
+                    mk_msg("m-dup", "s-a", 0, 200),
+                    mk_msg("m-dup", "s-a", 1, 201)
+                ]
+            )
+            .await,
+        Err(CoreError::Storage { .. })
+    ));
+    assert!(matches!(
+        storage
+            .append_messages(
+                "s-a",
+                &[mk_msg("m-s0", "s-a", 0, 200), mk_msg("m-s1", "s-a", 0, 201)]
+            )
+            .await,
+        Err(CoreError::Storage { .. })
+    ));
+    assert!(storage.load_messages("s-a").await.unwrap().is_empty());
+
+    // 合法写入后：同会话重复 ID、同会话重复 seq、跨会话重复全局主键 ID 均拒绝；跨会话同 seq 不同 ID 放行
+    storage
+        .append_messages("s-a", &[mk_msg("m-1", "s-a", 0, 200)])
+        .await
+        .unwrap();
+    assert!(matches!(
+        storage
+            .append_messages(
+                "s-a",
+                &[mk_msg("m-ok2", "s-a", 1, 210), mk_msg("m-1", "s-a", 2, 220)]
+            )
+            .await,
+        Err(CoreError::Storage { .. })
+    ));
+    assert!(matches!(
+        storage
+            .append_messages(
+                "s-a",
+                &[
+                    mk_msg("m-ok3", "s-a", 1, 210),
+                    mk_msg("m-seq-dup", "s-a", 0, 220)
+                ]
+            )
+            .await,
+        Err(CoreError::Storage { .. })
+    ));
+    assert!(matches!(
+        storage
+            .append_messages("s-b", &[mk_msg("m-1", "s-b", 0, 220)])
+            .await,
+        Err(CoreError::Storage { .. })
+    ));
+    assert_eq!(storage.load_messages("s-a").await.unwrap().len(), 1);
+    storage
+        .append_messages("s-b", &[mk_msg("m-b-1", "s-b", 0, 220)])
+        .await
+        .unwrap();
+
+    // 2. traces：空 ID、session_id 不一致、批内/同会话/跨会话重复主键 ID 均整批拒绝不推进 updated_at_ms
+    assert!(matches!(
+        storage
+            .append_traces(
+                "s-a",
+                &[
+                    mk_trace("t-ok", "s-a", 0, 900),
+                    mk_trace("   ", "s-a", 1, 901)
+                ]
+            )
+            .await,
+        Err(CoreError::InvalidInput { .. })
+    ));
+    assert!(matches!(
+        storage
+            .append_traces(
+                "s-a",
+                &[
+                    mk_trace("t-ok", "s-a", 0, 900),
+                    mk_trace("t-bad-sid", "s-b", 1, 901)
+                ]
+            )
+            .await,
+        Err(CoreError::InvalidInput { .. })
+    ));
+    assert!(matches!(
+        storage
+            .append_traces(
+                "s-a",
+                &[
+                    mk_trace("t-dup", "s-a", 0, 900),
+                    mk_trace("t-dup", "s-a", 1, 901)
+                ]
+            )
+            .await,
+        Err(CoreError::Storage { .. })
+    ));
+    assert!(storage.load_traces("s-a").await.unwrap().is_empty());
+    assert_eq!(
+        storage
+            .get_session("s-a")
+            .await
+            .unwrap()
+            .unwrap()
+            .updated_at_ms,
+        200
+    );
+
+    storage
+        .append_traces("s-a", &[mk_trace("t-1", "s-a", 0, 300)])
+        .await
+        .unwrap();
+    assert!(matches!(
+        storage
+            .append_traces(
+                "s-a",
+                &[
+                    mk_trace("t-2", "s-a", 1, 400),
+                    mk_trace("t-1", "s-a", 2, 500)
+                ]
+            )
+            .await,
+        Err(CoreError::Storage { .. })
+    ));
+    assert!(matches!(
+        storage
+            .append_traces("s-b", &[mk_trace("t-1", "s-b", 0, 500)])
+            .await,
+        Err(CoreError::Storage { .. })
+    ));
+    assert_eq!(storage.load_traces("s-a").await.unwrap().len(), 1);
+    assert_eq!(
+        storage
+            .get_session("s-a")
+            .await
+            .unwrap()
+            .unwrap()
+            .updated_at_ms,
+        300
+    );
+}

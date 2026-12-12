@@ -202,6 +202,14 @@ where
     Ok(CompactionExecutionOutcome::Compacted(Box::new(record)))
 }
 
+/// 单轮循环内执行压缩后的统一分类，供步前自动压缩与双路径超窗恢复复用。
+pub(super) enum TurnCompactionOutcome {
+    Compacted,
+    NoChange,
+    Cancelled,
+    Failed(CoreError),
+}
+
 impl AgentRuntime {
     /// 使用当前运行时的插件与模型适配器执行单次压缩（供内部循环与外部手动 `/compact` 共用）。
     pub async fn compact<F>(
@@ -226,6 +234,32 @@ impl AgentRuntime {
             event_sink,
         )
         .await
+    }
+
+    /// 构造本轮压缩请求、执行压缩、应用新检查点并统一收敛取消与错误结果。
+    pub(super) async fn run_turn_compaction<F>(
+        &self,
+        request: &TurnRequest,
+        state: &mut TurnState,
+        trigger: CompactionTriggerKind,
+        cancel: &CancelToken,
+        event_sink: &mut F,
+    ) -> TurnCompactionOutcome
+    where
+        F: FnMut(&AgentEvent) + Send,
+    {
+        let compact_req =
+            build_compaction_request(request, state, self.provider.protocol(), trigger);
+        match self.compact(compact_req, cancel, event_sink).await {
+            Ok(CompactionExecutionOutcome::Compacted(record)) => {
+                state.apply_compacted_record(*record);
+                TurnCompactionOutcome::Compacted
+            }
+            Ok(CompactionExecutionOutcome::NoChange) => TurnCompactionOutcome::NoChange,
+            Err(CoreError::Cancelled) => TurnCompactionOutcome::Cancelled,
+            Err(_) if cancel.is_cancelled() => TurnCompactionOutcome::Cancelled,
+            Err(err) => TurnCompactionOutcome::Failed(err),
+        }
     }
 }
 
@@ -272,7 +306,7 @@ where
     Err(err)
 }
 
-pub(super) fn build_compaction_request(
+fn build_compaction_request(
     request: &TurnRequest,
     state: &TurnState,
     protocol: ProtocolKind,

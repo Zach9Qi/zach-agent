@@ -32,7 +32,7 @@ pub use compaction::{CompactionExecutionOutcome, CompactionRunEnv, run_compactio
 pub use defaults::{NoopStorage, PassThroughContext, now_unix_ms};
 pub use trace::{duration_to_ms, is_first_token_event};
 
-use compaction::build_compaction_request;
+use compaction::TurnCompactionOutcome;
 use step::{StepFlow, StreamOutcome, TurnState, emit_event};
 use tool_dispatch::extract_tool_uses;
 use trace::StepTrace;
@@ -346,38 +346,32 @@ impl AgentRuntime {
     where
         F: FnMut(&AgentEvent) + Send,
     {
-        let compact_req = build_compaction_request(
-            request,
-            state,
-            self.provider.protocol(),
-            CompactionTriggerKind::OverflowRecovery,
-        );
-        match self.compact(compact_req, cancel, event_sink).await {
-            Ok(CompactionExecutionOutcome::Compacted(record)) => {
-                state.apply_compacted_record(*record);
+        match self
+            .run_turn_compaction(
+                request,
+                state,
+                CompactionTriggerKind::OverflowRecovery,
+                cancel,
+                event_sink,
+            )
+            .await
+        {
+            TurnCompactionOutcome::Compacted => {
                 state.awaiting_overflow_retry = true;
                 StepFlow::Continue(())
             }
-            Ok(CompactionExecutionOutcome::NoChange) => StepFlow::finish(
+            TurnCompactionOutcome::NoChange => StepFlow::finish(
                 self.abort_step_and_finish(state, step, overflow_err, event_sink)
                     .await,
             ),
-            Err(CoreError::Cancelled) => StepFlow::finish(
+            TurnCompactionOutcome::Cancelled => StepFlow::finish(
                 self.abort_step_and_finish(state, step, CoreError::Cancelled, event_sink)
                     .await,
             ),
-            Err(_) if cancel.is_cancelled() => StepFlow::finish(
-                self.abort_step_and_finish(state, step, CoreError::Cancelled, event_sink)
+            TurnCompactionOutcome::Failed(compact_err) => StepFlow::finish(
+                self.abort_step_and_finish(state, step, compact_err, event_sink)
                     .await,
             ),
-            Err(compact_err) => {
-                state.consecutive_compaction_failures =
-                    state.consecutive_compaction_failures.saturating_add(1);
-                StepFlow::finish(
-                    self.abort_step_and_finish(state, step, compact_err, event_sink)
-                        .await,
-                )
-            }
         }
     }
 
@@ -407,32 +401,9 @@ impl AgentRuntime {
         let tool_uses = extract_tool_uses(&response.content);
 
         if response.stop_reason != StopReason::ToolUse || tool_uses.is_empty() {
-            let owned_state = std::mem::replace(
-                state,
-                TurnState {
-                    session_id: String::new(),
-                    total_usage: response.usage,
-                    turn_messages: Vec::new(),
-                    steps_completed: 0,
-                    history: Vec::new(),
-                    next_seq: 0,
-                    tool_definitions: Vec::new(),
-                    scope: trace::TraceScope {
-                        session_id: String::new(),
-                        run_id: String::new(),
-                        turn_seq: 0,
-                    },
-                    last_trace_persisted_at_ms: None,
-                    last_assistant_msg_persisted_at_ms: None,
-                    latest_compaction: None,
-                    last_usage: None,
-                    consecutive_compaction_failures: 0,
-                    awaiting_overflow_retry: false,
-                },
-            );
             return SingleStepFlow::Finish(Box::new(
                 self.finalize_terminal_step(
-                    owned_state,
+                    state,
                     step,
                     &response,
                     assistant_message,
@@ -524,19 +495,21 @@ impl AgentRuntime {
             ));
         }
 
-        let compact_req = build_compaction_request(
-            request,
-            state,
-            self.provider.protocol(),
-            CompactionTriggerKind::OverflowRecovery,
-        );
-        match self.compact(compact_req, cancel, event_sink).await {
-            Ok(CompactionExecutionOutcome::Compacted(record)) => {
-                state.apply_compacted_record(*record);
+        match self
+            .run_turn_compaction(
+                request,
+                state,
+                CompactionTriggerKind::OverflowRecovery,
+                cancel,
+                event_sink,
+            )
+            .await
+        {
+            TurnCompactionOutcome::Compacted => {
                 state.awaiting_overflow_retry = true;
                 SingleStepFlow::AdvanceStep
             }
-            Ok(CompactionExecutionOutcome::NoChange) => SingleStepFlow::Finish(Box::new(
+            TurnCompactionOutcome::NoChange => SingleStepFlow::Finish(Box::new(
                 state
                     .finish_failed(
                         &*self.storage,
@@ -548,25 +521,16 @@ impl AgentRuntime {
                     )
                     .await,
             )),
-            Err(CoreError::Cancelled) => SingleStepFlow::Finish(Box::new(
+            TurnCompactionOutcome::Cancelled => SingleStepFlow::Finish(Box::new(
                 state
                     .finish_cancelled(&*self.storage, &self.hooks, event_sink)
                     .await,
             )),
-            Err(_) if cancel.is_cancelled() => SingleStepFlow::Finish(Box::new(
+            TurnCompactionOutcome::Failed(compact_err) => SingleStepFlow::Finish(Box::new(
                 state
-                    .finish_cancelled(&*self.storage, &self.hooks, event_sink)
+                    .finish_failed(&*self.storage, &self.hooks, event_sink, compact_err)
                     .await,
             )),
-            Err(compact_err) => {
-                state.consecutive_compaction_failures =
-                    state.consecutive_compaction_failures.saturating_add(1);
-                SingleStepFlow::Finish(Box::new(
-                    state
-                        .finish_failed(&*self.storage, &self.hooks, event_sink, compact_err)
-                        .await,
-                ))
-            }
         }
     }
 }

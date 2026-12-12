@@ -1,5 +1,5 @@
 ---
-status: doing
+status: done
 updated: 2026-12-12
 task: T-103
 ---
@@ -62,7 +62,7 @@ task: T-103
 | A1 | `approval-policy` 与 `tool-fs` 移除旧式双轨并迁移测试后全绿 | `cargo test -p approval-policy -p tool-fs` |
 | A2 | `agent-core` Trace 严格反序列化、状态收口与压缩分发单测/集成测试全绿 | `cargo test -p agent-core` |
 | A3 | `provider-common`、`provider-anthropic`、`provider-openai-chat`、`provider-openai-responses` SSE 错误解析与重试判定单测全绿 | `cargo test -p provider-common -p provider-anthropic -p provider-openai-chat -p provider-openai-responses` |
-| A4 | `agent-runtime`（含 `memory_storage_parity` 4 项分叉回归测试）与 `tool-terminal`、`workspace_layering` 测试全绿 | `cargo test -p agent-runtime -p tool-terminal` 与 `cargo test -p zach-agent --test workspace_layering` |
+| A4 | `agent-runtime`（含 `memory_storage_parity` 4 项分叉回归测试）与 `tool-terminal`、`workspace_layering` 测试全绿 | `cargo test -p agent-runtime -p tool-terminal` 与 `cargo test -p zach-agent --test integration workspace_layering` |
 | A5 | 完整本地门禁全绿（含 Clippy、层级边界、体量棘轮与文档检查） | `python harness/bin/hx.py gate` |
 
 ## 设计要点

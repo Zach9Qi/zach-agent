@@ -16,9 +16,7 @@ pub use assembly::{
     WorkspaceToolsAndEngine, build_default_policy_config, build_policy_config_for_tools,
     build_policy_config_from_settings, build_unbound_terminal_tools_and_engine,
     build_workspace_tools_and_engine, build_workspace_tools_and_engine_with_policy,
-    build_workspace_tools_and_engine_with_policy_and_tools,
     build_workspace_tools_and_engine_with_runtime_services,
-    build_workspace_tools_and_engine_with_snapshot_recorder,
 };
 pub use command_guard::{
     SafeCommandPrefix, classify_safe_command_prefix_for, has_unquoted_redirection_or_wildcard_for,

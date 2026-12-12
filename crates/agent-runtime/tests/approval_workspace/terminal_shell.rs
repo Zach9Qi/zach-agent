@@ -11,7 +11,7 @@ use agent_runtime::{
 };
 use approval_policy::ShellSyntax;
 use serde_json::json;
-use tool_terminal::{ResolvedShell, ShellKind};
+use terminal_pty::{ResolvedShell, ShellKind};
 
 use crate::common::http_mock::{
     anthropic_sse_text, anthropic_sse_tool_use, capture_channel, spawn_sse_server,
@@ -378,7 +378,7 @@ async fn terminal_shell_preference_windows_powershell_falls_back_b1_allow_rule_t
 #[cfg(windows)]
 #[tokio::test]
 async fn terminal_shell_preference_git_bash_executes_command_end_to_end_on_windows() {
-    if tool_terminal::probe_git_bash(&tool_terminal::HostShellProbe).is_none() {
+    if terminal_pty::probe_git_bash(&terminal_pty::HostShellProbe).is_none() {
         assert!(
             std::env::var_os("CI").is_none(),
             "Windows CI 上必须探测到 Git Bash"

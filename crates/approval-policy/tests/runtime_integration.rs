@@ -26,8 +26,7 @@ use agent_core::{
     ToolResultContent, TurnRequest,
 };
 use approval_policy::{
-    ApprovalPolicyEngine, CommandToolSpec, PathToolSpec, PolicyConfig, PolicyEffect, PolicyRule,
-    RuleMatcher, WorkspaceBoundary,
+    ApprovalPolicyEngine, PolicyConfig, PolicyEffect, PolicyRule, RuleMatcher, WorkspaceBoundary,
 };
 use futures_core::Stream;
 use serde_json::{Value, json};
@@ -251,10 +250,35 @@ fn user_message(text: &str) -> Message {
 }
 
 fn build_policy_engine(workspace: &std::path::Path) -> Arc<ApprovalPolicyEngine> {
+    use agent_core::{
+        CommandArgSpec, PathArgAccess, PathArgSpec, SessionAlwaysScope, ToolPolicyMetadata,
+    };
+
     let config = PolicyConfig::new(workspace)
-        .with_path_tool(PathToolSpec::required("read_file", ["path"]))
-        .with_path_tool(PathToolSpec::required("write_file", ["path"]))
-        .with_command_tool(CommandToolSpec::new("exec_command", "command").with_optional_cwd("cwd"))
+        .with_tool_metadata(
+            "read_file",
+            ToolPolicyMetadata::declared(
+                vec![PathArgSpec::required("path", PathArgAccess::Read)],
+                Vec::new(),
+                SessionAlwaysScope::WorkspacePath,
+            ),
+        )
+        .with_tool_metadata(
+            "write_file",
+            ToolPolicyMetadata::declared(
+                vec![PathArgSpec::required("path", PathArgAccess::Write)],
+                Vec::new(),
+                SessionAlwaysScope::WorkspacePath,
+            ),
+        )
+        .with_tool_metadata(
+            "exec_command",
+            ToolPolicyMetadata::declared(
+                vec![PathArgSpec::optional("cwd", PathArgAccess::Read)],
+                vec![CommandArgSpec::required("command").with_optional_cwd("cwd")],
+                SessionAlwaysScope::CommandPrefix,
+            ),
+        )
         .with_rule(PolicyRule {
             id: "allow-workspace-read".into(),
             effect: PolicyEffect::Allow,

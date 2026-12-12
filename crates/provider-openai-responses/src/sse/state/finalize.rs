@@ -6,7 +6,7 @@ use agent_core::{
     CoreError, ModelStreamEvent, ProtocolKind, ReasoningOpaque, SecretString, StopReason,
     StreamBlockDelta, StreamBlockKind,
 };
-use provider_common::{is_openai_error_context_overflow, parse_openai_sse_error};
+use provider_common::{is_openai_error_context_overflow, parse_sse_error};
 use serde_json::Value;
 
 use crate::sse::wire::{
@@ -323,7 +323,7 @@ impl OutputItemStateMachine {
         out: &mut VecDeque<Result<ModelStreamEvent, CoreError>>,
     ) {
         self.errored = true;
-        out.push_back(Err(parse_openai_sse_error(
+        out.push_back(Err(parse_sse_error(
             err_val,
             Some(default_code),
             "上游 OpenAI Responses SSE 返回错误事件",

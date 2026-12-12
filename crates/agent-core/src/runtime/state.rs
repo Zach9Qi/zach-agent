@@ -114,6 +114,39 @@ impl TurnState {
         ignore_cleanup_err(storage.record_turn_outcome(&record).await);
     }
 
+    async fn finish_ok<F>(
+        &mut self,
+        storage: &dyn Storage,
+        hooks: &[Arc<dyn Hook>],
+        event_sink: &mut F,
+        outcome: RunOutcome,
+    ) -> Result<RunResult, CoreError>
+    where
+        F: FnMut(&AgentEvent),
+    {
+        let finished_at_ms = self.resolved_finished_at_ms();
+        self.persist_turn_outcome(storage, outcome.clone(), finished_at_ms)
+            .await;
+        emit_event(
+            hooks,
+            event_sink,
+            AgentEvent::RunFinished {
+                session_id: self.session_id.clone(),
+                outcome: outcome.clone(),
+                usage: self.total_usage,
+                finished_at_ms,
+            },
+        )
+        .await;
+        Ok(RunResult {
+            session_id: self.session_id.clone(),
+            outcome,
+            messages: std::mem::take(&mut self.turn_messages),
+            steps_completed: self.steps_completed,
+            usage: self.total_usage,
+        })
+    }
+
     pub(super) async fn finish_cancelled<F>(
         &mut self,
         storage: &dyn Storage,
@@ -123,19 +156,8 @@ impl TurnState {
     where
         F: FnMut(&AgentEvent),
     {
-        let finished_at_ms = self.resolved_finished_at_ms();
-        self.persist_turn_outcome(storage, RunOutcome::Cancelled, finished_at_ms)
-            .await;
-        finish_cancelled(
-            hooks,
-            event_sink,
-            self.session_id.clone(),
-            std::mem::take(&mut self.turn_messages),
-            self.steps_completed,
-            self.total_usage,
-            finished_at_ms,
-        )
-        .await
+        self.finish_ok(storage, hooks, event_sink, RunOutcome::Cancelled)
+            .await
     }
 
     pub(super) async fn finish_failed<F>(
@@ -169,7 +191,7 @@ impl TurnState {
     }
 
     pub(super) async fn finish_completed<F>(
-        self,
+        &mut self,
         storage: &dyn Storage,
         hooks: &[Arc<dyn Hook>],
         event_sink: &mut F,
@@ -177,31 +199,12 @@ impl TurnState {
     where
         F: FnMut(&AgentEvent),
     {
-        let finished_at_ms = self.resolved_finished_at_ms();
-        self.persist_turn_outcome(storage, RunOutcome::Completed, finished_at_ms)
-            .await;
-        emit_event(
-            hooks,
-            event_sink,
-            AgentEvent::RunFinished {
-                session_id: self.session_id.clone(),
-                outcome: RunOutcome::Completed,
-                usage: self.total_usage,
-                finished_at_ms,
-            },
-        )
-        .await;
-        Ok(RunResult {
-            session_id: self.session_id,
-            outcome: RunOutcome::Completed,
-            messages: self.turn_messages,
-            steps_completed: self.steps_completed,
-            usage: self.total_usage,
-        })
+        self.finish_ok(storage, hooks, event_sink, RunOutcome::Completed)
+            .await
     }
 
     pub(super) async fn finish_max_steps<F>(
-        self,
+        &mut self,
         storage: &dyn Storage,
         hooks: &[Arc<dyn Hook>],
         event_sink: &mut F,
@@ -209,27 +212,8 @@ impl TurnState {
     where
         F: FnMut(&AgentEvent),
     {
-        let finished_at_ms = self.resolved_finished_at_ms();
-        self.persist_turn_outcome(storage, RunOutcome::MaxStepsExceeded, finished_at_ms)
-            .await;
-        emit_event(
-            hooks,
-            event_sink,
-            AgentEvent::RunFinished {
-                session_id: self.session_id.clone(),
-                outcome: RunOutcome::MaxStepsExceeded,
-                usage: self.total_usage,
-                finished_at_ms,
-            },
-        )
-        .await;
-        Ok(RunResult {
-            session_id: self.session_id,
-            outcome: RunOutcome::MaxStepsExceeded,
-            messages: self.turn_messages,
-            steps_completed: self.steps_completed,
-            usage: self.total_usage,
-        })
+        self.finish_ok(storage, hooks, event_sink, RunOutcome::MaxStepsExceeded)
+            .await
     }
 }
 

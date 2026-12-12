@@ -10,8 +10,8 @@ use agent_runtime::{
     ResolveApprovalInput, SaveProviderProfileInput, SaveSecurityPolicyInput,
 };
 use approval_policy::PolicyRule;
+use terminal_pty::ShellProbe;
 use tokio::sync::Notify;
-use tool_terminal::ShellProbe;
 
 use crate::common::http_mock::CapturedStream;
 use crate::common::{MemoryDriver, TempDir, TestCredentialStore, no_proxy_client};

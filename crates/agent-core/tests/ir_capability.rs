@@ -760,7 +760,7 @@ fn ir_roundtrip_covers_file_snapshots_outcomes_and_storage_records() {
 }
 
 #[test]
-fn ir_roundtrip_covers_trace_entries_legacy_compat_and_approval_decisions() {
+fn ir_roundtrip_covers_trace_entries_strict_schema_and_approval_decisions() {
     let full_usage = sample_full_usage();
     let tool_output = ToolOutput {
         content: vec![ToolResultContent::Text("On branch main".into())],
@@ -823,25 +823,41 @@ fn ir_roundtrip_covers_trace_entries_legacy_compat_and_approval_decisions() {
         .remove("status");
     assert!(serde_json::from_value::<TraceToolRecord>(missing_status).is_err());
 
-    // 旧版（ADR-0008）Trace JSON 缺少 run_id/turn_seq/status/error 时按默认值兼容反序列化
-    let legacy: TraceEntry = serde_json::from_value(json!({
-        "id": "tr_legacy",
+    // 必填字段 run_id / turn_seq / status 缺失时直接拒绝反序列化（发布前不做旧版缺省兜底）。
+    for missing_field in ["run_id", "turn_seq", "status"] {
+        let mut incomplete = trace_json.clone();
+        incomplete
+            .as_object_mut()
+            .expect("Trace JSON 应为对象")
+            .remove(missing_field);
+        assert!(
+            serde_json::from_value::<TraceEntry>(incomplete).is_err(),
+            "缺少必填字段 `{missing_field}` 的 TraceEntry JSON 必须被拒绝"
+        );
+    }
+
+    // 显式提供必填字段、省略全部可选字段时正常反序列化且序列化跳过 None 可选字段。
+    let minimal: TraceEntry = serde_json::from_value(json!({
+        "id": "run_min:step:2",
         "session_id": "sess_1",
+        "run_id": "run_min",
+        "turn_seq": 0,
         "step_index": 2,
+        "status": "completed",
         "duration_ms": 10,
         "usage": { "input_tokens": 1, "output_tokens": 2 },
         "created_at_ms": 5
     }))
     .unwrap();
-    assert_eq!(legacy.status, TraceStepStatus::Completed);
-    assert_eq!(legacy.turn_seq, 0);
-    assert!(legacy.run_id.is_empty());
-    assert_eq!(legacy.error, None);
-    assert_eq!(legacy.first_token_ms, None);
-    assert_eq!(legacy.model_duration_ms, None);
-    let legacy_json = serde_json::to_value(&legacy).unwrap();
-    assert!(legacy_json.get("first_token_ms").is_none());
-    assert!(legacy_json.get("model_duration_ms").is_none());
+    assert_eq!(minimal.status, TraceStepStatus::Completed);
+    assert_eq!(minimal.turn_seq, 0);
+    assert_eq!(minimal.run_id, "run_min");
+    assert_eq!(minimal.error, None);
+    assert_eq!(minimal.first_token_ms, None);
+    assert_eq!(minimal.model_duration_ms, None);
+    let minimal_json = serde_json::to_value(&minimal).unwrap();
+    assert!(minimal_json.get("first_token_ms").is_none());
+    assert!(minimal_json.get("model_duration_ms").is_none());
     assert_eq!(
         serde_json::to_value(TraceStepStatus::Cancelled).unwrap(),
         json!("cancelled")

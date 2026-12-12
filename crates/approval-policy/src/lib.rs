@@ -19,9 +19,8 @@ pub use command_guard::{
 };
 pub use engine::ApprovalPolicyEngine;
 pub use model::{
-    CommandToolSpec, DEFAULT_COMMAND_ARG_KEYS, DEFAULT_PATH_ARG_KEYS, PathArgCheck, PathToolSpec,
-    PolicyConfig, PolicyEffect, PolicyError, PolicyEvaluation, PolicyRule, RuleMatcher,
-    WorkspaceBoundary,
+    DEFAULT_COMMAND_ARG_KEYS, DEFAULT_PATH_ARG_KEYS, PathArgCheck, PolicyConfig, PolicyEffect,
+    PolicyError, PolicyEvaluation, PolicyRule, RuleMatcher, WorkspaceBoundary,
 };
 pub use workspace_sandbox::{
     PathCheckOutcome, PathViolation, SandboxError, WindowsLexicalOutcome, WorkspacePathValidator,

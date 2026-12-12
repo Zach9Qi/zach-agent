@@ -1,4 +1,4 @@
-//! OpenAI 协议族共享 Wire 反序列化、模型列表解析、SSE JSON 帧解码与重试错误码判定。
+//! 共享 Wire 反序列化、OpenAI 模型列表解析、SSE JSON 帧解码、多协议错误解析与重试错误码判定。
 
 use std::collections::HashSet;
 
@@ -58,7 +58,7 @@ pub fn parse_openai_models_response(
     Ok(models)
 }
 
-/// 判断流式 SSE 错误码/类型是否属于可安全重试的瞬态故障（覆盖 OpenAI 协议族常见瞬态码）。
+/// 判断流式 SSE 错误码/类型是否属于可安全重试的瞬态故障（覆盖 Anthropic 与 OpenAI 协议族及兼容网关常见瞬态码）。
 #[must_use]
 pub fn is_retryable_error_code(code: Option<&str>) -> bool {
     matches!(
@@ -114,18 +114,28 @@ pub fn parse_sse_json_frame(
     }
 }
 
-fn extract_openai_error_fields(
+fn extract_sse_error_fields(
     err_val: &Value,
     default_message: &str,
     ignore_error_type: bool,
 ) -> (Option<String>, Option<String>, String, Option<u16>) {
-    match err_val {
+    let outer_status = err_val
+        .as_object()
+        .and_then(|map| map.get("status"))
+        .and_then(Value::as_u64)
+        .and_then(|s| u16::try_from(s).ok());
+    let (target, effective_ignore_error_type) = match err_val.get("error").filter(|v| !v.is_null())
+    {
+        Some(inner) => (inner, false),
+        None => (err_val, ignore_error_type),
+    };
+    match target {
         Value::Object(map) => {
             let code = map.get("code").and_then(value_to_code_string);
             let kind = map
                 .get("type")
                 .and_then(Value::as_str)
-                .filter(|s| !s.is_empty() && (!ignore_error_type || *s != "error"))
+                .filter(|s| !s.is_empty() && (!effective_ignore_error_type || *s != "error"))
                 .map(str::to_owned);
             let msg = map
                 .get("message")
@@ -136,24 +146,25 @@ fn extract_openai_error_fields(
             let status = map
                 .get("status")
                 .and_then(Value::as_u64)
-                .and_then(|s| u16::try_from(s).ok());
+                .and_then(|s| u16::try_from(s).ok())
+                .or(outer_status);
             (code, kind, msg, status)
         }
-        Value::String(s) if !s.trim().is_empty() => (None, None, s.clone(), None),
-        _ => (None, None, default_message.to_owned(), None),
+        Value::String(s) if !s.trim().is_empty() => (None, None, s.clone(), outer_status),
+        _ => (None, None, default_message.to_owned(), outer_status),
     }
 }
 
 /// 判断 OpenAI 协议族 JSON 错误负载（`error` 对象或纯文本）是否属于上下文超窗错误。
 #[must_use]
 pub fn is_openai_error_context_overflow(err_val: &Value) -> bool {
-    let (code, kind, msg, status_code) = extract_openai_error_fields(err_val, "", true);
+    let (code, kind, msg, status_code) = extract_sse_error_fields(err_val, "", true);
     is_context_window_exceeded_error(status_code, code.as_deref(), kind.as_deref(), &msg)
 }
 
-/// 解析 OpenAI 协议族 SSE 内嵌错误 JSON 对象/字符串为已脱敏 `CoreError::Provider`。
+/// 解析多协议 SSE 内嵌错误 JSON 负载（支持 `{error: {...}}` 嵌套信封与平铺对象/字符串）为已脱敏 `CoreError::Provider`。
 #[must_use]
-pub fn parse_openai_sse_error(
+pub fn parse_sse_error(
     err_val: &Value,
     default_code: Option<&str>,
     default_message: &str,
@@ -161,7 +172,7 @@ pub fn parse_openai_sse_error(
     active_secret: Option<&SecretString>,
 ) -> CoreError {
     let (code, kind, raw_msg, status_code) =
-        extract_openai_error_fields(err_val, default_message, ignore_error_type);
+        extract_sse_error_fields(err_val, default_message, ignore_error_type);
 
     let retryable = status_code.is_some_and(is_retryable_status)
         || is_retryable_error_code(code.as_deref())
@@ -186,7 +197,7 @@ mod tests {
 
     use super::{
         deserialize_null_default, is_openai_error_context_overflow, is_retryable_error_code,
-        parse_openai_models_response, parse_openai_sse_error, parse_sse_json_frame,
+        parse_openai_models_response, parse_sse_error, parse_sse_json_frame,
     };
     use crate::error::CONTEXT_LENGTH_EXCEEDED_CODE;
 
@@ -245,7 +256,7 @@ mod tests {
             }) if c == "invalid_sse_json"
         ));
 
-        let err = parse_openai_sse_error(
+        let err = parse_sse_error(
             &json!({"type": "error", "code": "rate_limit_exceeded", "message": "slow down"}),
             Some("stream_error"),
             "fallback",
@@ -272,7 +283,7 @@ mod tests {
         ];
         for payload in &overflow_payloads {
             assert!(is_openai_error_context_overflow(payload));
-            let err = parse_openai_sse_error(payload, Some("stream_error"), "fallback", true, None);
+            let err = parse_sse_error(payload, Some("stream_error"), "fallback", true, None);
             assert!(matches!(
                 err,
                 CoreError::Provider {
@@ -307,7 +318,7 @@ mod tests {
             json!({"type": "server_error", "message": "upstream overloaded"}),
         ] {
             assert!(!is_openai_error_context_overflow(&neg));
-            let err = parse_openai_sse_error(&neg, Some("stream_error"), "fallback", true, None);
+            let err = parse_sse_error(&neg, Some("stream_error"), "fallback", true, None);
             assert!(
                 !matches!(&err, CoreError::Provider { code: Some(c), .. } if c == CONTEXT_LENGTH_EXCEEDED_CODE),
                 "负样本不得归一化为超窗：{err:?}"

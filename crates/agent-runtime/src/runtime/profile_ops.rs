@@ -403,16 +403,14 @@ impl ChatRuntime {
             .await
     }
 
-    /// 设置或关闭全局思考推理强度（只写 `settings.json`，`None` 关闭思考开关，非空取跨协议通用档位）。
-    pub async fn set_reasoning_effort(
+    async fn update_settings_and_status(
         &self,
-        input: SetReasoningEffortInput,
+        mutate: impl FnOnce(&mut AppSettingsConfig),
     ) -> Result<RuntimeStatusDto, IpcError> {
-        let effort = validate_universal_reasoning_effort(input.effort)?;
         let write_guard = self.config.lock_settings_write().await;
 
         let mut next_settings = self.config.settings_snapshot();
-        next_settings.reasoning_effort = effort;
+        mutate(&mut next_settings);
         let validated = validate_app_settings_config(&next_settings)?;
 
         self.config
@@ -424,25 +422,24 @@ impl ChatRuntime {
         Ok(self.build_runtime_status_dto(&providers, &validated).await)
     }
 
+    /// 设置或关闭全局思考推理强度（只写 `settings.json`，`None` 关闭思考开关，非空取跨协议通用档位）。
+    pub async fn set_reasoning_effort(
+        &self,
+        input: SetReasoningEffortInput,
+    ) -> Result<RuntimeStatusDto, IpcError> {
+        let effort = validate_universal_reasoning_effort(input.effort)?;
+        self.update_settings_and_status(|settings| settings.reasoning_effort = effort)
+            .await
+    }
+
     /// 设置或清除全局单轮最大执行步数（只写 `settings.json`，`None` 不设上限，非空须在 `1..=1000`，ADR-0021 第 1 节）。
     pub async fn set_max_steps(
         &self,
         input: SetMaxStepsInput,
     ) -> Result<RuntimeStatusDto, IpcError> {
         let max_steps = validate_max_steps(input.max_steps)?;
-        let write_guard = self.config.lock_settings_write().await;
-
-        let mut next_settings = self.config.settings_snapshot();
-        next_settings.max_steps = max_steps;
-        let validated = validate_app_settings_config(&next_settings)?;
-
-        self.config
-            .persist_settings(&write_guard, validated.clone())
-            .await?;
-        drop(write_guard);
-
-        let providers = self.config.providers_snapshot();
-        Ok(self.build_runtime_status_dto(&providers, &validated).await)
+        self.update_settings_and_status(|settings| settings.max_steps = max_steps)
+            .await
     }
 
     /// 设置全局上下文自动压缩开关与触发阈值百分比（只写 `settings.json`，阈值须在 `50..=85`，ADR-0025 第 5 节）。
@@ -452,20 +449,11 @@ impl ChatRuntime {
     ) -> Result<RuntimeStatusDto, IpcError> {
         let threshold =
             validate_auto_compact_threshold_percent(input.auto_compact_threshold_percent)?;
-        let write_guard = self.config.lock_settings_write().await;
-
-        let mut next_settings = self.config.settings_snapshot();
-        next_settings.auto_compact_enabled = input.auto_compact_enabled;
-        next_settings.auto_compact_threshold_percent = threshold;
-        let validated = validate_app_settings_config(&next_settings)?;
-
-        self.config
-            .persist_settings(&write_guard, validated.clone())
-            .await?;
-        drop(write_guard);
-
-        let providers = self.config.providers_snapshot();
-        Ok(self.build_runtime_status_dto(&providers, &validated).await)
+        self.update_settings_and_status(|settings| {
+            settings.auto_compact_enabled = input.auto_compact_enabled;
+            settings.auto_compact_threshold_percent = threshold;
+        })
+        .await
     }
 
     /// 读取当前持久化安全策略配置快照（含只读默认禁用路径基线与强制开启的高危基线状态）。

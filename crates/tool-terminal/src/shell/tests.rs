@@ -1,11 +1,14 @@
-//! `tool-terminal::shell` 薄重导出契约验证（完整探测与回退矩阵已下沉至 `crates/terminal-pty/src/shell/tests.rs`）。
+//! `tool-terminal` 单测 shell 夹具与 `terminal-pty::shell` 语法/解析协同校验。
 
 use command_guard::ShellSyntax;
+use terminal_pty::shell::{ResolvedShell, ShellKind, ShellPreference, resolve_shell_from_options};
 
-use super::{ResolvedShell, ShellKind, ShellPreference, resolve_shell_from_options};
+use super::test_shell;
 
 #[test]
-fn tool_terminal_reexports_terminal_pty_shell_types_and_resolvers() {
+fn tool_terminal_test_shell_fixture_aligns_with_terminal_pty_resolvers() {
+    let fixture = test_shell();
+    assert!(!fixture.path.as_os_str().is_empty());
     assert_eq!(ShellKind::Pwsh.syntax(), ShellSyntax::PowerShell);
     assert_eq!(ShellKind::GitBash.syntax(), ShellSyntax::Posix);
 

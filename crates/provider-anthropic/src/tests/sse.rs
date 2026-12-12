@@ -656,3 +656,77 @@ fn normalizes_sse_context_overflow_errors_and_preserves_stop_reason_distinction(
         assert_eq!(resp.stop_reason, expected_stop, "wire={wire_reason}");
     }
 }
+
+#[test]
+fn classifies_compatible_gateway_sse_transient_errors_and_http_statuses() {
+    let retryable_cases = [
+        (
+            "event: error\ndata: {\"type\":\"error\",\"error\":{\"type\":\"rate_limit_exceeded\",\"message\":\"rpm limit\"}}\n\n",
+            "rate_limit_exceeded",
+            None,
+        ),
+        (
+            "event: error\ndata: {\"type\":\"error\",\"error\":{\"type\":\"server_error\",\"message\":\"upstream 500\"}}\n\n",
+            "server_error",
+            None,
+        ),
+        (
+            "event: error\ndata: {\"type\":\"error\",\"error\":{\"type\":\"overloaded\",\"message\":\"gateway busy\"}}\n\n",
+            "overloaded",
+            None,
+        ),
+        (
+            "event: error\ndata: {\"type\":\"error\",\"error\":{\"type\":\"gateway_throttle\",\"status\":429,\"message\":\"too many requests\"}}\n\n",
+            "gateway_throttle",
+            Some(429),
+        ),
+        (
+            "event: error\ndata: {\"type\":\"error\",\"status\":529,\"error\":{\"type\":\"upstream_busy\",\"message\":\"overloaded\"}}\n\n",
+            "upstream_busy",
+            Some(529),
+        ),
+        (
+            "event: error\ndata: {\"type\":\"error\",\"code\":\"custom_busy\",\"status\":529,\"message\":\"flat overload\"}\n\n",
+            "custom_busy",
+            Some(529),
+        ),
+    ];
+
+    for (raw, expected_code, expected_status) in retryable_cases {
+        let err = decode_in_chunks(raw.as_bytes(), 11)
+            .into_iter()
+            .find_map(Result::err)
+            .expect("瞬态错误事件必须返回 Err");
+        match err {
+            CoreError::Provider {
+                code,
+                retryable,
+                status_code,
+                ..
+            } => {
+                assert_eq!(code.as_deref(), Some(expected_code), "raw={raw}");
+                assert!(retryable, "应判定为可重试瞬态错误：raw={raw}");
+                assert_eq!(status_code, expected_status, "raw={raw}");
+            }
+            other => panic!("预期 CoreError::Provider，实际：{other:?}"),
+        }
+    }
+
+    // 非瞬态状态码（如 400）与不可重试业务码仍保持 retryable = false，且透传 status_code
+    let non_retryable = decode_in_chunks(
+        b"event: error\ndata: {\"type\":\"error\",\"error\":{\"type\":\"invalid_api_key\",\"status\":401,\"message\":\"bad key\"}}\n\n",
+        13,
+    )
+    .into_iter()
+    .find_map(Result::err)
+    .expect("鉴权错误事件必须返回 Err");
+    assert!(matches!(
+        non_retryable,
+        CoreError::Provider {
+            code: Some(ref c),
+            retryable: false,
+            status_code: Some(401),
+            ..
+        } if c == "invalid_api_key"
+    ));
+}

@@ -179,34 +179,7 @@ impl ApprovalPolicyEngine {
             }
         }
 
-        // 2. 显式注册的路径受控工具（旧式规格接口）
-        for spec in &self.config.path_tools {
-            if spec.tool_name != call.tool_name {
-                continue;
-            }
-            for req_key in &spec.required_path_keys {
-                if checked_keys.insert(req_key.clone()) {
-                    checks.push(self.check_single_path_arg(obj, req_key, true));
-                }
-            }
-            for opt_key in &spec.optional_path_keys {
-                if has_present_non_null_arg(obj, opt_key) && checked_keys.insert(opt_key.clone()) {
-                    checks.push(self.check_single_path_arg(obj, opt_key, false));
-                }
-            }
-        }
-
-        // 3. 显式注册命令工具附带的可选 cwd 路径参数
-        for spec in &self.config.command_tools {
-            if spec.tool_name != call.tool_name {
-                continue;
-            }
-            if let Some(cwd_key) = &spec.optional_cwd_key {
-                self.inspect_optional_cwd_arg(obj, cwd_key, &mut checked_keys, &mut checks);
-            }
-        }
-
-        // 4. 仅当工具未显式声明策略元数据（declared == false）时，回退默认常见路径键检查（fail-closed 兜底）。
+        // 2. 仅当工具未显式声明策略元数据（declared == false）时，回退默认常见路径键检查（fail-closed 兜底）。
         if !is_declared
             && self.config.inspect_default_path_keys
             && let Some(map) = obj
@@ -350,23 +323,7 @@ impl ApprovalPolicyEngine {
             }
         }
 
-        // 2. 兼容显式注册的旧式 CommandToolSpec
-        for spec in &self.config.command_tools {
-            if spec.tool_name != call.tool_name || !checked_keys.insert(spec.command_key.clone()) {
-                continue;
-            }
-            let maybe_val = obj.and_then(|m| m.get(&spec.command_key));
-            if let Some(analysis) = self.analyze_single_command_arg(
-                &spec.command_key,
-                maybe_val,
-                deny_reasons,
-                ask_candidates,
-            ) {
-                merge_command_analysis(&mut merged, analysis);
-            }
-        }
-
-        // 3. 仅当工具未显式声明策略元数据（declared == false）时，继续对未检查的默认命令键执行 fail-closed 兜底。
+        // 2. 仅当工具未显式声明策略元数据（declared == false）时，继续对未检查的默认命令键执行 fail-closed 兜底。
         if !is_declared
             && self.config.inspect_default_command_keys
             && let Some(map) = obj
