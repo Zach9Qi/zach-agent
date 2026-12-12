@@ -672,14 +672,8 @@ async fn in_memory_storage_trace_display_redaction_updated_at_and_ordering_match
     ));
 }
 
-#[tokio::test]
-async fn in_memory_storage_messages_and_traces_enforce_ids_session_match_and_uniqueness_atomically()
-{
-    use agent_core::{ContentBlock, Message, Role, StopReason, TokenUsage, TraceStepStatus};
-
-    use crate::InMemoryStorage;
-
-    let storage = InMemoryStorage::new();
+async fn seed_two_parity_sessions() -> crate::InMemoryStorage {
+    let storage = crate::InMemoryStorage::new();
     for sid in ["s-a", "s-b"] {
         storage
             .create_session(SessionRecord {
@@ -693,8 +687,13 @@ async fn in_memory_storage_messages_and_traces_enforce_ids_session_match_and_uni
             .await
             .unwrap();
     }
+    storage
+}
 
-    let mk_msg = |id: &str, sid: &str, seq: u64, ts: i64| StoredMessage {
+fn parity_msg(id: &str, sid: &str, seq: u64, ts: i64) -> StoredMessage {
+    use agent_core::{ContentBlock, Message, Role};
+
+    StoredMessage {
         id: id.into(),
         session_id: sid.into(),
         seq,
@@ -703,8 +702,13 @@ async fn in_memory_storage_messages_and_traces_enforce_ids_session_match_and_uni
             content: vec![ContentBlock::Text { text: "hi".into() }],
         },
         created_at_ms: ts,
-    };
-    let mk_trace = |id: &str, sid: &str, step_index: u32, ts: i64| TraceEntry {
+    }
+}
+
+fn parity_trace(id: &str, sid: &str, step_index: u32, ts: i64) -> TraceEntry {
+    use agent_core::{StopReason, TokenUsage, TraceStepStatus};
+
+    TraceEntry {
         id: id.into(),
         session_id: sid.into(),
         run_id: "r1".into(),
@@ -724,123 +728,107 @@ async fn in_memory_storage_messages_and_traces_enforce_ids_session_match_and_uni
         context_compaction_id: None,
         cost_micro_usd: None,
         created_at_ms: ts,
-    };
+    }
+}
 
-    // 1. messages：空 ID、session_id 不一致、批内重复 ID、批内重复 seq 均整批拒绝不产生脏数据
-    assert!(matches!(
-        storage
-            .append_messages(
-                "s-a",
-                &[mk_msg("m-ok", "s-a", 0, 200), mk_msg("  ", "s-a", 1, 201)]
-            )
-            .await,
-        Err(CoreError::InvalidInput { .. })
-    ));
-    assert!(matches!(
-        storage
-            .append_messages(
-                "s-a",
-                &[
-                    mk_msg("m-ok", "s-a", 0, 200),
-                    mk_msg("m-bad-sid", "s-b", 1, 201)
-                ]
-            )
-            .await,
-        Err(CoreError::InvalidInput { .. })
-    ));
-    assert!(matches!(
-        storage
-            .append_messages(
-                "s-a",
-                &[
-                    mk_msg("m-dup", "s-a", 0, 200),
-                    mk_msg("m-dup", "s-a", 1, 201)
-                ]
-            )
-            .await,
-        Err(CoreError::Storage { .. })
-    ));
-    assert!(matches!(
-        storage
-            .append_messages(
-                "s-a",
-                &[mk_msg("m-s0", "s-a", 0, 200), mk_msg("m-s1", "s-a", 0, 201)]
-            )
-            .await,
-        Err(CoreError::Storage { .. })
-    ));
+#[tokio::test]
+async fn in_memory_storage_messages_enforce_ids_session_match_and_uniqueness_atomically() {
+    let storage = seed_two_parity_sessions().await;
+
+    // 空 ID、session_id 不一致、批内重复 ID、批内重复 seq 均整批拒绝不产生脏数据
+    for bad_batch in [
+        vec![
+            parity_msg("m-ok", "s-a", 0, 200),
+            parity_msg("  ", "s-a", 1, 201),
+        ],
+        vec![
+            parity_msg("m-ok", "s-a", 0, 200),
+            parity_msg("m-bad-sid", "s-b", 1, 201),
+        ],
+    ] {
+        assert!(matches!(
+            storage.append_messages("s-a", &bad_batch).await,
+            Err(CoreError::InvalidInput { .. })
+        ));
+    }
+    for dup_batch in [
+        vec![
+            parity_msg("m-dup", "s-a", 0, 200),
+            parity_msg("m-dup", "s-a", 1, 201),
+        ],
+        vec![
+            parity_msg("m-s0", "s-a", 0, 200),
+            parity_msg("m-s1", "s-a", 0, 201),
+        ],
+    ] {
+        assert!(matches!(
+            storage.append_messages("s-a", &dup_batch).await,
+            Err(CoreError::Storage { .. })
+        ));
+    }
     assert!(storage.load_messages("s-a").await.unwrap().is_empty());
 
     // 合法写入后：同会话重复 ID、同会话重复 seq、跨会话重复全局主键 ID 均拒绝；跨会话同 seq 不同 ID 放行
     storage
-        .append_messages("s-a", &[mk_msg("m-1", "s-a", 0, 200)])
+        .append_messages("s-a", &[parity_msg("m-1", "s-a", 0, 200)])
         .await
         .unwrap();
-    assert!(matches!(
-        storage
-            .append_messages(
-                "s-a",
-                &[mk_msg("m-ok2", "s-a", 1, 210), mk_msg("m-1", "s-a", 2, 220)]
-            )
-            .await,
-        Err(CoreError::Storage { .. })
-    ));
-    assert!(matches!(
-        storage
-            .append_messages(
-                "s-a",
-                &[
-                    mk_msg("m-ok3", "s-a", 1, 210),
-                    mk_msg("m-seq-dup", "s-a", 0, 220)
-                ]
-            )
-            .await,
-        Err(CoreError::Storage { .. })
-    ));
-    assert!(matches!(
-        storage
-            .append_messages("s-b", &[mk_msg("m-1", "s-b", 0, 220)])
-            .await,
-        Err(CoreError::Storage { .. })
-    ));
+    for conflict in [
+        (
+            "s-a",
+            vec![
+                parity_msg("m-ok2", "s-a", 1, 210),
+                parity_msg("m-1", "s-a", 2, 220),
+            ],
+        ),
+        (
+            "s-a",
+            vec![
+                parity_msg("m-ok3", "s-a", 1, 210),
+                parity_msg("m-seq-dup", "s-a", 0, 220),
+            ],
+        ),
+        ("s-b", vec![parity_msg("m-1", "s-b", 0, 220)]),
+    ] {
+        assert!(matches!(
+            storage.append_messages(conflict.0, &conflict.1).await,
+            Err(CoreError::Storage { .. })
+        ));
+    }
     assert_eq!(storage.load_messages("s-a").await.unwrap().len(), 1);
     storage
-        .append_messages("s-b", &[mk_msg("m-b-1", "s-b", 0, 220)])
+        .append_messages("s-b", &[parity_msg("m-b-1", "s-b", 0, 220)])
         .await
         .unwrap();
+}
 
-    // 2. traces：空 ID、session_id 不一致、批内/同会话/跨会话重复主键 ID 均整批拒绝不推进 updated_at_ms
+#[tokio::test]
+async fn in_memory_storage_traces_enforce_ids_session_match_and_uniqueness_atomically() {
+    let storage = seed_two_parity_sessions().await;
+
+    // 空 ID、session_id 不一致、批内重复主键 ID 均整批拒绝且不推进 updated_at_ms
+    for bad_batch in [
+        vec![
+            parity_trace("t-ok", "s-a", 0, 900),
+            parity_trace("   ", "s-a", 1, 901),
+        ],
+        vec![
+            parity_trace("t-ok", "s-a", 0, 900),
+            parity_trace("t-bad-sid", "s-b", 1, 901),
+        ],
+    ] {
+        assert!(matches!(
+            storage.append_traces("s-a", &bad_batch).await,
+            Err(CoreError::InvalidInput { .. })
+        ));
+    }
     assert!(matches!(
         storage
             .append_traces(
                 "s-a",
                 &[
-                    mk_trace("t-ok", "s-a", 0, 900),
-                    mk_trace("   ", "s-a", 1, 901)
-                ]
-            )
-            .await,
-        Err(CoreError::InvalidInput { .. })
-    ));
-    assert!(matches!(
-        storage
-            .append_traces(
-                "s-a",
-                &[
-                    mk_trace("t-ok", "s-a", 0, 900),
-                    mk_trace("t-bad-sid", "s-b", 1, 901)
-                ]
-            )
-            .await,
-        Err(CoreError::InvalidInput { .. })
-    ));
-    assert!(matches!(
-        storage
-            .append_traces(
-                "s-a",
-                &[
-                    mk_trace("t-dup", "s-a", 0, 900),
-                    mk_trace("t-dup", "s-a", 1, 901)
+                    parity_trace("t-dup", "s-a", 0, 900),
+                    parity_trace("t-dup", "s-a", 1, 901),
                 ]
             )
             .await,
@@ -854,11 +842,12 @@ async fn in_memory_storage_messages_and_traces_enforce_ids_session_match_and_uni
             .unwrap()
             .unwrap()
             .updated_at_ms,
-        200
+        100
     );
 
+    // 合法写入后：同会话与跨会话重复主键 ID 均整批拒绝且不推进 updated_at_ms
     storage
-        .append_traces("s-a", &[mk_trace("t-1", "s-a", 0, 300)])
+        .append_traces("s-a", &[parity_trace("t-1", "s-a", 0, 300)])
         .await
         .unwrap();
     assert!(matches!(
@@ -866,8 +855,8 @@ async fn in_memory_storage_messages_and_traces_enforce_ids_session_match_and_uni
             .append_traces(
                 "s-a",
                 &[
-                    mk_trace("t-2", "s-a", 1, 400),
-                    mk_trace("t-1", "s-a", 2, 500)
+                    parity_trace("t-2", "s-a", 1, 400),
+                    parity_trace("t-1", "s-a", 2, 500),
                 ]
             )
             .await,
@@ -875,7 +864,7 @@ async fn in_memory_storage_messages_and_traces_enforce_ids_session_match_and_uni
     ));
     assert!(matches!(
         storage
-            .append_traces("s-b", &[mk_trace("t-1", "s-b", 0, 500)])
+            .append_traces("s-b", &[parity_trace("t-1", "s-b", 0, 500)])
             .await,
         Err(CoreError::Storage { .. })
     ));
