@@ -1,12 +1,12 @@
 ---
 status: todo
 updated: 2026-12-13
-task: T-123
+task: T-125
 ---
 
-# T-123：多模态输入舱、双向 `#N` 引用灯箱与保留期设置界面
+# T-125：多模态输入舱、双向 `#N` 引用灯箱与保留期设置界面
 
-依据 [ADR-0030](../architecture/adr/0030-multimodal-image-attachments-and-retention.md)、[设计规范总览](../design/README.md)、[tokens.md](../design/tokens.md) 与 [anti-patterns.md](../design/anti-patterns.md)；前置依赖 [T-122](T-122-image-anchoring-rehydration-and-ipc.md)。
+依据 [ADR-0030](../architecture/adr/0030-multimodal-image-attachments-and-retention.md)、[设计规范总览](../design/README.md)、[tokens.md](../design/tokens.md) 与 [anti-patterns.md](../design/anti-patterns.md)；前置依赖 [T-124](T-124-image-anchoring-rehydration-and-ipc.md)。
 
 ## 目标
 

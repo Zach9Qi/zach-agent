@@ -1,12 +1,12 @@
 ---
 status: todo
 updated: 2026-12-13
-task: T-120
+task: T-122
 ---
 
-# T-120：图片存储生命周期、纯 Rust 魔数校验与 Schema v11 内容寻址契约
+# T-122：图片存储生命周期、纯 Rust 魔数校验与 Schema v11 内容寻址契约
 
-依据 [ADR-0030](../architecture/adr/0030-multimodal-image-attachments-and-retention.md) 与 [ADR-0008](../architecture/adr/0008-sqlite-storage-schema-and-trace-redaction.md)；与 [T-121](T-121-vision-catalog-and-retention-config.md) 完全互不相交，可并行实施。
+依据 [ADR-0030](../architecture/adr/0030-multimodal-image-attachments-and-retention.md) 与 [ADR-0008](../architecture/adr/0008-sqlite-storage-schema-and-trace-redaction.md)；与 [T-123](T-123-vision-catalog-and-retention-config.md) 完全互不相交，可并行实施。
 
 ## 目标
 
@@ -19,9 +19,9 @@ task: T-120
   - `storage-sqlite`：Schema 在 `T-119`（`v10`）基础上直接升至 `CURRENT_SCHEMA_VERSION = 11`（`attachment_blobs`、`session_attachments`）；SHA-256 内容寻址落盘 `<db_dir>/attachments/<sha256>.<ext>`（先 `.tmp` 后原子重命名，`open_in_memory` 走内存映射）；实现原子用户消息+附件写入、`delete_session` 级联回收、`rewind_session_to` 同事务裁剪回收，以及 TTL + `500 MiB` LRU + 孤儿/`.tmp` 清理。
   - `agent-runtime`：`InMemoryStorage` 完整实现新 `Storage` 附件与清理方法，在 `memory_storage_parity` 补齐对拍测试。
 - 不做：
-  - 不修改 `crates/runtime-dto/`、`crates/runtime-config/`、`scripts/` 与 `src/types/`（归并行任务 [T-121](T-121-vision-catalog-and-retention-config.md)）。
-  - 不修改 `ContentBlock` 枚举新增 `ImageRef` 变体，不新增 IPC 命令或运行期水化 Hook（归 [T-122](T-122-image-anchoring-rehydration-and-ipc.md)）。
-  - 不修改任何前端界面组件（归 [T-123](T-123-chat-image-composer-and-reference-ui.md)）。
+  - 不修改 `crates/runtime-dto/`、`crates/runtime-config/`、`scripts/` 与 `src/types/`（归并行任务 [T-123](T-123-vision-catalog-and-retention-config.md)）。
+  - 不修改 `ContentBlock` 枚举新增 `ImageRef` 变体，不新增 IPC 命令或运行期水化 Hook（归 [T-124](T-124-image-anchoring-rehydration-and-ipc.md)）。
+  - 不修改任何前端界面组件（归 [T-125](T-125-chat-image-composer-and-reference-ui.md)）。
 
 ## 行为规格
 

@@ -1,12 +1,12 @@
 ---
 status: todo
 updated: 2026-12-13
-task: T-121
+task: T-123
 ---
 
-# T-121：视觉模型能力目录（supportsVision）与附件保留期设置契约
+# T-123：视觉模型能力目录（supportsVision）与附件保留期设置契约
 
-依据 [ADR-0030](../architecture/adr/0030-multimodal-image-attachments-and-retention.md)、[ADR-0027](../architecture/adr/0027-model-catalog-and-provider-overrides.md) 与 [ADR-0029](../architecture/adr/0029-runtime-crate-split-frontend-state-and-ts-codegen.md)；与 [T-120](T-120-image-storage-and-lifecycle.md) 完全互不相交，可并行实施。
+依据 [ADR-0030](../architecture/adr/0030-multimodal-image-attachments-and-retention.md)、[ADR-0027](../architecture/adr/0027-model-catalog-and-provider-overrides.md) 与 [ADR-0029](../architecture/adr/0029-runtime-crate-split-frontend-state-and-ts-codegen.md)；与 [T-122](T-122-image-storage-and-lifecycle.md) 完全互不相交，可并行实施。
 
 ## 目标
 
@@ -19,9 +19,9 @@ task: T-121
   - `runtime-dto`：`ModelOverrideDto` 与 `ResolvedModelMetaDto` 新增 `supports_vision: Option<bool>`（`#[serde(default, skip_serializing_if = "Option::is_none")]` + `#[cfg_attr(feature = "ts-export", ts(optional))]`，严禁序列化 `null`），同步更新 `ModelOverrideDto::is_empty()`。
   - `scripts` 与生成产物：扩展 `scripts/model-catalog-schema.ts`、`scripts/model-catalog-sources.ts`、`scripts/model-catalog-overrides.json`、`scripts/sync-model-catalog.ts`（含对应单测 `scripts/sync-model-catalog.test.ts`），同步重生成 `crates/runtime-config/data/model-catalog.generated.json` 并运行 `bun run ipc:sync` 更新 `src/types/ipc-provider.generated.ts`。
 - 不做：
-  - 不修改 `crates/agent-core/`、`crates/storage-sqlite/`、`crates/tool-fs/` 或 `crates/agent-runtime/`（归并行任务 [T-120](T-120-image-storage-and-lifecycle.md) 或下游 [T-122](T-122-image-anchoring-rehydration-and-ipc.md)）。
-  - 不在 `RuntimeStatusDto` 暴露 `attachmentRetentionDays` 或新增 Tauri IPC 命令（归 [T-122](T-122-image-anchoring-rehydration-and-ipc.md)）。
-  - 不修改前端业务页面组件（归 [T-123](T-123-chat-image-composer-and-reference-ui.md)）。
+  - 不修改 `crates/agent-core/`、`crates/storage-sqlite/`、`crates/tool-fs/` 或 `crates/agent-runtime/`（归并行任务 [T-122](T-122-image-storage-and-lifecycle.md) 或下游 [T-124](T-124-image-anchoring-rehydration-and-ipc.md)）。
+  - 不在 `RuntimeStatusDto` 暴露 `attachmentRetentionDays` 或新增 Tauri IPC 命令（归 [T-124](T-124-image-anchoring-rehydration-and-ipc.md)）。
+  - 不修改前端业务页面组件（归 [T-125](T-125-chat-image-composer-and-reference-ui.md)）。
 
 ## 行为规格
 
