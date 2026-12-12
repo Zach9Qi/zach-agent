@@ -72,14 +72,14 @@ describe("slash-commands 草稿辅助与命令注册表", () => {
 
   it.each<[string, Partial<SlashCommandContext>, boolean, string | undefined]>([
     ["就绪态", {}, true, undefined],
-    ["非桌面预览", { isDesktop: false }, false, "仅桌面应用可用"],
-    ["空对话", { hasMessages: false }, false, "当前对话暂无历史消息"],
-    ["流式生成中", { isStreaming: true }, false, "请先等待或停止生成"],
-    ["手动压缩中", { isManualCompacting: true }, false, "正在压缩上下文"],
-    ["会话加载中", { sessionLoading: true }, false, "正在加载对话"],
+    ["非桌面预览", { isDesktop: false }, false, "仅桌面可用"],
+    ["空对话", { hasMessages: false }, false, "暂无历史消息"],
+    ["流式生成中", { isStreaming: true }, false, "正在生成"],
+    ["手动压缩中", { isManualCompacting: true }, false, "正在压缩"],
+    ["会话加载中", { sessionLoading: true }, false, "正在加载"],
     ["工作区保存中", { workspaceSaving: true }, false, "正在保存工作区"],
-    ["权限模式切换中", { approvalModeSaving: true }, false, "正在切换权限模式"],
-    ["回退执行中", { rewindBusy: true }, false, "正在执行回退"],
+    ["权限模式切换中", { approvalModeSaving: true }, false, "正在切换权限"],
+    ["回退执行中", { rewindBusy: true }, false, "正在回退"],
   ])("可用性评估（%s）返回准确 enabled 与原因", (_label, patch, enabled, reason) => {
     const [item] = filterSlashCommands("compact", { ...READY_CTX, ...patch });
     expect(item?.availability.enabled).toBe(enabled);

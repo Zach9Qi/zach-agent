@@ -462,7 +462,7 @@ export function ChatComposer({
         {activeCommand !== null && (
           <div
             data-composer-command-bar
-            className="mb-2 flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1 border-b border-hairline pb-2"
+            className="mb-2 flex min-w-0 items-center gap-2 border-b border-hairline pb-2"
           >
             <span
               data-composer-command-chip={activeCommand.id}
@@ -480,12 +480,15 @@ export function ChatComposer({
               </button>
             </span>
             <span className="min-w-0 flex-1 truncate text-meta text-fg-secondary">
-              {activeCommandAvailability &&
-              !activeCommandAvailability.enabled &&
-              activeCommandAvailability.disabledReason
-                ? `${activeCommand.shortDescription} · ${activeCommandAvailability.disabledReason}`
-                : activeCommand.shortDescription}
+              {activeCommand.description}
             </span>
+            {activeCommandAvailability &&
+              !activeCommandAvailability.enabled &&
+              activeCommandAvailability.disabledReason && (
+                <span className="shrink-0 text-meta text-fg-secondary">
+                  {activeCommandAvailability.disabledReason}
+                </span>
+              )}
           </div>
         )}
 
