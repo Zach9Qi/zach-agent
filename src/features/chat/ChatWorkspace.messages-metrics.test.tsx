@@ -5,6 +5,7 @@ import { describe, expect, it, vi } from "vitest";
 import type { ChatMessage } from "@/types/ui-chat";
 
 import { ChatWorkspace } from "./ChatWorkspace";
+import { EMPTY_COMPOSER_DRAFT } from "./composer/slash-commands";
 import { readyStatus, renderWorkspace } from "./tests/chat-workspace-fixtures.test.helper";
 
 describe("ChatWorkspace 消息时间戳、复制、回退与会话统计信息带", () => {
@@ -172,7 +173,7 @@ describe("ChatWorkspace 消息时间戳、复制、回退与会话统计信息�
         }}
         conversation={{
           messages: [committedMsg, optimisticMsg],
-          draft: "",
+          draft: EMPTY_COMPOSER_DRAFT,
           isStreaming: false,
           error: null,
           onDraftChange: vi.fn(),
@@ -207,7 +208,7 @@ describe("ChatWorkspace 消息时间戳、复制、回退与会话统计信息�
         }}
         conversation={{
           messages: [committedMsg],
-          draft: "",
+          draft: EMPTY_COMPOSER_DRAFT,
           isStreaming: true,
           error: null,
           onDraftChange: vi.fn(),
@@ -233,7 +234,7 @@ describe("ChatWorkspace 消息时间戳、复制、回退与会话统计信息�
         }}
         conversation={{
           messages: [committedMsg],
-          draft: "",
+          draft: EMPTY_COMPOSER_DRAFT,
           isStreaming: false,
           error: null,
           onDraftChange: vi.fn(),
@@ -260,7 +261,7 @@ describe("ChatWorkspace 消息时间戳、复制、回退与会话统计信息�
         }}
         conversation={{
           messages: [committedMsg],
-          draft: "",
+          draft: EMPTY_COMPOSER_DRAFT,
           isStreaming: false,
           error: null,
           onDraftChange: vi.fn(),
@@ -324,7 +325,7 @@ describe("ChatWorkspace 消息时间戳、复制、回退与会话统计信息�
                       ],
                     },
                   ],
-          draft: "",
+          draft: EMPTY_COMPOSER_DRAFT,
           isStreaming: false,
           error: null,
           onDraftChange: vi.fn(),
@@ -375,7 +376,7 @@ describe("ChatWorkspace 消息时间戳、复制、回退与会话统计信息�
                       ],
                     },
                   ],
-          draft: "",
+          draft: EMPTY_COMPOSER_DRAFT,
           isStreaming: false,
           error: null,
           onDraftChange: vi.fn(),
@@ -470,7 +471,7 @@ describe("ChatWorkspace 消息时间戳、复制、回退与会话统计信息�
               ],
             },
           ],
-          draft: "",
+          draft: EMPTY_COMPOSER_DRAFT,
           isStreaming: false,
           error: null,
           onDraftChange: vi.fn(),

@@ -9,7 +9,7 @@ updated: 2026-12-12
 
 任务状态只写在各 spec 的 frontmatter `status` 中（`todo / doing / blocked / done`）。验收通过准备提 PR 时，在同一 PR 内把对应 spec 的 frontmatter `status` 改为 `done`；卡住时改成 `blocked` 并在 spec 的“待澄清”写明原因。按表中顺序取第一个 frontmatter 为 `todo` 且依赖已完成的任务。
 
-里程碑收尾时只将已完成条目归档至 `archive-M*.md` 子索引，不移动原 `T-xxx-*.md` 文件，以保持 ADR 与跨文档链接稳定（下一可用编号：`T-121`）。
+里程碑收尾时只将已完成条目归档至 `archive-M*.md` 子索引，不移动原 `T-xxx-*.md` 文件，以保持 ADR 与跨文档链接稳定（下一可用编号：`T-122`）。
 
 | 任务 | 规格 | 风险 | 依赖 |
 |---|---|---|---|
@@ -19,6 +19,7 @@ updated: 2026-12-12
 | T-118 | [真实 Tauri 窗口端到端冒烟基建与 Windows 先行闭环（D-001）](T-118-real-tauri-window-smoke.md) | medium | - |
 | T-119 | [后端精确上下文遥测口径、跨轮模型名与上下文指纹契约](T-119-exact-context-telemetry.md) | high | - |
 | T-120 | [上下文 UI 仅展示准确态、移除来源标签与估算分类、移除弹窗手动压缩](T-120-context-ui-exact-only.md) | medium | T-119 |
+| T-121 | [输入舱拆分、`/` 斜杠命令说明菜单与结构化命令输入态](T-121-composer-slash-command-menu.md) | medium | - |
 
 ## 已归档索引
 - [M1（含工程骨架与设计系统，T-001～T-034，共 33 项）](archive-M1.md)

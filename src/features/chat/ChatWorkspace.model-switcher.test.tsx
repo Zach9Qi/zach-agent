@@ -5,6 +5,7 @@ import { describe, expect, it, vi } from "vitest";
 import type { ReasoningEffort, RuntimeStatusDto } from "@/types/ipc-provider";
 
 import { ChatWorkspace } from "./ChatWorkspace";
+import { EMPTY_COMPOSER_DRAFT } from "./composer/slash-commands";
 import { readyStatus, renderWorkspace } from "./tests/chat-workspace-fixtures.test.helper";
 
 async function pasteText(
@@ -88,7 +89,7 @@ describe("ChatWorkspace ModelSwitcher 分栏切换、搜索与思考档位", () 
         }}
         conversation={{
           messages: [],
-          draft: "",
+          draft: EMPTY_COMPOSER_DRAFT,
           isStreaming: false,
           error: null,
           onDraftChange: vi.fn(),
@@ -140,7 +141,7 @@ describe("ChatWorkspace ModelSwitcher 分栏切换、搜索与思考档位", () 
           }}
           conversation={{
             messages: [],
-            draft: "",
+            draft: EMPTY_COMPOSER_DRAFT,
             isStreaming: true,
             error: null,
             onDraftChange: vi.fn(),
@@ -164,7 +165,7 @@ describe("ChatWorkspace ModelSwitcher 分栏切换、搜索与思考档位", () 
         }}
         conversation={{
           messages: [],
-          draft: "",
+          draft: EMPTY_COMPOSER_DRAFT,
           isStreaming: true,
           error: null,
           onDraftChange: vi.fn(),
@@ -268,7 +269,7 @@ describe("ChatWorkspace ModelSwitcher 分栏切换、搜索与思考档位", () 
           }}
           conversation={{
             messages: [],
-            draft: "",
+            draft: EMPTY_COMPOSER_DRAFT,
             isStreaming: false,
             error: null,
             onDraftChange: vi.fn(),
@@ -292,7 +293,7 @@ describe("ChatWorkspace ModelSwitcher 分栏切换、搜索与思考档位", () 
         }}
         conversation={{
           messages: [],
-          draft: "",
+          draft: EMPTY_COMPOSER_DRAFT,
           isStreaming: false,
           error: null,
           onDraftChange: vi.fn(),
@@ -351,7 +352,7 @@ describe("ChatWorkspace ModelSwitcher 分栏切换、搜索与思考档位", () 
             }}
             conversation={{
               messages: [],
-              draft: "",
+              draft: EMPTY_COMPOSER_DRAFT,
               isStreaming: true,
               error: null,
               onDraftChange: vi.fn(),
@@ -376,7 +377,7 @@ describe("ChatWorkspace ModelSwitcher 分栏切换、搜索与思考档位", () 
         }}
         conversation={{
           messages: [],
-          draft: "",
+          draft: EMPTY_COMPOSER_DRAFT,
           isStreaming: true,
           error: null,
           onDraftChange: vi.fn(),
