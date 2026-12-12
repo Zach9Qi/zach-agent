@@ -246,8 +246,8 @@ fn step_alignment_handles_retries_unpaired_failures_and_cross_turn_isolation() {
             10,
         ),
     ];
-    let detail = project_session_detail(plain_session(), &messages, &traces, &[], true);
-    assert!(detail.is_active);
+    let detail = project_session_detail(plain_session(), &messages, &traces, &[], false);
+    assert!(!detail.is_active);
     assert_eq!(detail.messages.len(), 4);
     let turn1: Vec<&str> = detail.messages[1]
         .steps
@@ -528,10 +528,9 @@ fn history_status_infers_max_steps_when_unrecorded_and_defers_while_running() {
         std::slice::from_ref(&stale_outcome),
         true,
     );
-    assert_eq!(
-        running.messages[1].status,
-        Some(RunFinishedOutcomeDto::Completed)
-    );
+    assert!(running.is_active);
+    assert_eq!(running.messages[1].status, None);
+    assert_eq!(running.messages[1].created_at_ms, 10);
 
     // 模型返回 stop_reason=tool_use 却不带工具块时，内核按正常完成收尾，历史不得误报步数上限。
     let mut empty_tool_use = completed_tool_step;
@@ -786,4 +785,182 @@ fn path2_overflow_trace_without_persisted_assistant_never_steals_recovery_reply(
     assert_eq!(steps[0].text.as_deref(), None);
     assert_eq!(steps[1].step_index, 1);
     assert_eq!(steps[1].text.as_deref(), Some("压缩后的恢复答复"));
+}
+
+fn active_turn_fixture() -> (
+    Vec<StoredMessage>,
+    TraceEntry,
+    TurnOutcomeRecord,
+    TraceEntry,
+) {
+    let messages = vec![
+        user_q("u0", 0),
+        stored(
+            "a1",
+            1,
+            Role::Assistant,
+            vec![ContentBlock::Text {
+                text: "首轮已结束答复".into(),
+            }],
+        ),
+        user_q("u2", 2),
+        stored(
+            "a3",
+            3,
+            Role::Assistant,
+            vec![
+                ContentBlock::Text {
+                    text: "正在调用工具".into(),
+                },
+                ContentBlock::ToolUse {
+                    id: "tu_active".into(),
+                    name: "read".into(),
+                    input: serde_json::json!({ "path": "a.rs" }),
+                },
+            ],
+        ),
+        stored(
+            "t4",
+            4,
+            Role::Tool,
+            vec![ContentBlock::ToolResult {
+                tool_use_id: "tu_active".into(),
+                content: vec![agent_core::ToolResultContent::Text("ok".into())],
+                is_error: false,
+            }],
+        ),
+    ];
+    let turn0_trace = trace_from(&TraceSpec {
+        run: "r0",
+        turn: 0,
+        step: 0,
+        status: TraceStepStatus::Completed,
+        stop: Some(StopReason::EndTurn),
+        tool_use_ids: &[],
+        created: 10,
+    });
+    let turn0_outcome = TurnOutcomeRecord {
+        session_id: "s-plain".into(),
+        turn_seq: 0,
+        run_id: "r0".into(),
+        outcome: RunOutcome::Completed,
+        finished_at_ms: 15,
+    };
+    let active_tool_step = trace_from(&TraceSpec {
+        run: "r1",
+        turn: 2,
+        step: 0,
+        status: TraceStepStatus::Completed,
+        stop: Some(StopReason::ToolUse),
+        tool_use_ids: &["tu_active"],
+        created: 30,
+    });
+    (messages, turn0_trace, turn0_outcome, active_tool_step)
+}
+
+#[test]
+fn active_in_progress_turn_omits_terminal_status_while_preserving_prior_turns() {
+    let (messages, turn0_trace, turn0_outcome, active_tool_step) = active_turn_fixture();
+
+    // 1. 末回合已有第 1 步 Completed 工具步且存在残留旧 TurnOutcomeRecord：
+    //    is_active == true 时早先回合保留 Completed，末回合 status 必须为 None，时间不取旧终态。
+    let stale_turn1_outcome = TurnOutcomeRecord {
+        session_id: "s-plain".into(),
+        turn_seq: 2,
+        run_id: "r1-stale".into(),
+        outcome: RunOutcome::MaxStepsExceeded,
+        finished_at_ms: 25,
+    };
+    let active_detail = project_session_detail(
+        plain_session(),
+        &messages,
+        &[turn0_trace.clone(), active_tool_step.clone()],
+        &[turn0_outcome.clone(), stale_turn1_outcome],
+        true,
+    );
+    assert!(active_detail.is_active);
+    assert_eq!(active_detail.messages.len(), 4);
+    assert_eq!(
+        active_detail.messages[1].status,
+        Some(RunFinishedOutcomeDto::Completed),
+        "早先已完成回合必须保留 Completed 终态"
+    );
+    assert_eq!(active_detail.messages[1].created_at_ms, 15);
+    assert_eq!(
+        active_detail.messages[3].status, None,
+        "运行中末回合已有 Completed 步骤和旧终态记录时 status 必须为 None"
+    );
+    assert_eq!(active_detail.messages[3].created_at_ms, 30);
+
+    // 2. 末回合存在失败步或取消步重试中，is_active == true 时末回合 status 仍必须为 None。
+    for (label, prior_status) in [
+        ("失败步重试中", TraceStepStatus::Failed),
+        ("取消步重试中", TraceStepStatus::Cancelled),
+    ] {
+        let retry_in_progress = trace_from(&TraceSpec {
+            run: "r1-fail",
+            turn: 2,
+            step: 0,
+            status: prior_status,
+            stop: None,
+            tool_use_ids: &[],
+            created: 35,
+        });
+        let detail = project_session_detail(
+            plain_session(),
+            &messages,
+            &[turn0_trace.clone(), retry_in_progress],
+            std::slice::from_ref(&turn0_outcome),
+            true,
+        );
+        assert!(detail.is_active, "{label}");
+        assert_eq!(
+            detail.messages[1].status,
+            Some(RunFinishedOutcomeDto::Completed),
+            "{label}: 早先回合保留终态"
+        );
+        assert_eq!(
+            detail.messages[3].status, None,
+            "{label}: 运行中末回合绝不能被错标为 Failed/Cancelled/Completed"
+        );
+    }
+
+    // 3. 会话结束后（is_active == false），末回合按 TurnOutcomeRecord 或末步 Trace 正确呈现终态。
+    let ended_from_trace = project_session_detail(
+        plain_session(),
+        &messages,
+        &[turn0_trace.clone(), active_tool_step.clone()],
+        std::slice::from_ref(&turn0_outcome),
+        false,
+    );
+    assert!(!ended_from_trace.is_active);
+    assert_eq!(
+        ended_from_trace.messages[1].status,
+        Some(RunFinishedOutcomeDto::Completed)
+    );
+    assert_eq!(
+        ended_from_trace.messages[3].status,
+        Some(RunFinishedOutcomeDto::MaxStepsExceeded)
+    );
+
+    let final_turn1_outcome = TurnOutcomeRecord {
+        session_id: "s-plain".into(),
+        turn_seq: 2,
+        run_id: "r1".into(),
+        outcome: RunOutcome::Cancelled,
+        finished_at_ms: 42,
+    };
+    let ended_from_record = project_session_detail(
+        plain_session(),
+        &messages,
+        &[turn0_trace, active_tool_step],
+        &[turn0_outcome, final_turn1_outcome],
+        false,
+    );
+    assert!(!ended_from_record.is_active);
+    assert_eq!(
+        ended_from_record.messages[3].status,
+        Some(RunFinishedOutcomeDto::Cancelled)
+    );
+    assert_eq!(ended_from_record.messages[3].created_at_ms, 42);
 }

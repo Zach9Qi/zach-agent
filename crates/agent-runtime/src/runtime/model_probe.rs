@@ -22,7 +22,7 @@ use crate::provider_config::{CustomConnectionConfig, validate_model, validate_pr
 use crate::provider_presets::{ResolvedConnection, resolve_connection_spec};
 
 use super::ChatRuntime;
-use super::model_sync::SingleSecretCredentialStore;
+use super::context_support::SingleSecretCredentialStore;
 
 /// 单次模型连通探测默认总超时（建连 + 等待首响）。
 pub const DEFAULT_MODEL_PROBE_TIMEOUT: Duration = Duration::from_secs(15);
@@ -186,40 +186,15 @@ impl ChatRuntime {
             resolved.auth_mode = saved_resolved.auth_mode;
         }
 
-        let secret_result = self
-            .orchestrator
-            .credentials()
-            .get_secret(&credential_key)
-            .await;
-
-        // 钥匙串读回后发请求前经写锁屏障复检完整连接参数，阻断并发改源写密钥的 TOCTOU 竞态；锁随即释放不阻塞写操作。
-        {
-            let _sync_barrier = self.config.lock_providers_write().await;
-            let unchanged = self
-                .config
-                .providers_snapshot()
-                .find_profile(&profile_id)
-                .and_then(|current| current.resolve().ok())
-                .is_some_and(|current| current == saved_resolved);
-            if !unchanged {
-                return Err(IpcError::invalid_input(PROBE_CONFLICT_MESSAGE));
-            }
-        }
-
-        let secret = match secret_result {
-            Ok(Some(secret)) if !secret.expose().trim().is_empty() => secret,
-            Ok(Some(_) | None) => {
-                return Err(IpcError::missing_api_key(format!(
-                    "连接配置 `{profile_name}` 尚未配置 API 密钥"
-                )));
-            }
-            Err(err) => return Err(to_ipc_error(&err)),
-        };
-
-        let store: Arc<dyn CredentialStore> = Arc::new(SingleSecretCredentialStore::new(
-            credential_key.clone(),
-            secret,
-        ));
+        let store = self
+            .load_verified_profile_credentials(
+                &profile_id,
+                &profile_name,
+                &credential_key,
+                &saved_resolved,
+                PROBE_CONFLICT_MESSAGE,
+            )
+            .await?;
         Ok((profile_id, store, credential_key))
     }
 }

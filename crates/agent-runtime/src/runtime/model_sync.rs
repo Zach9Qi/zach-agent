@@ -1,13 +1,12 @@
 //! 上游可用模型列表同步与临时凭据边界（ADR-0013 第 1、2 节与 ADR-0021 第 5、6 节）。
 
-use std::fmt;
 use std::sync::Arc;
 
-use agent_core::{BoxFuture, CoreError, CredentialStore, SecretString};
+use agent_core::{CredentialStore, SecretString};
 
 use crate::dto::{
     IpcError, ProviderPresetIdDto, RefreshProviderModelsInput, RuntimeStatusDto,
-    SyncProviderModelsInput, SyncProviderModelsResult, to_ipc_error,
+    SyncProviderModelsInput, SyncProviderModelsResult,
 };
 use crate::model_catalog::resolve_models_for_preset;
 use crate::provider_config::{
@@ -17,61 +16,9 @@ use crate::provider_config::{
 use crate::provider_presets::resolve_connection_spec;
 
 use super::ChatRuntime;
+use super::context_support::SingleSecretCredentialStore;
 
-/// 仅在单次模型同步或连通探测调用期存活的内存只读凭据存储，绝不写入钥匙串或磁盘。
-pub(super) struct SingleSecretCredentialStore {
-    expected_key: String,
-    secret: SecretString,
-}
-
-impl SingleSecretCredentialStore {
-    pub(super) fn new(expected_key: String, secret: SecretString) -> Self {
-        Self {
-            expected_key,
-            secret,
-        }
-    }
-}
-
-impl fmt::Debug for SingleSecretCredentialStore {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("SingleSecretCredentialStore")
-            .field("expected_key", &self.expected_key)
-            .field("secret", &"[REDACTED]")
-            .finish()
-    }
-}
-
-impl CredentialStore for SingleSecretCredentialStore {
-    fn get_secret<'a>(
-        &'a self,
-        key: &'a str,
-    ) -> BoxFuture<'a, Result<Option<SecretString>, CoreError>> {
-        let matched = key == self.expected_key;
-        let cloned = matched.then(|| self.secret.clone());
-        Box::pin(async move { Ok(cloned) })
-    }
-
-    fn set_secret<'a>(
-        &'a self,
-        _key: &'a str,
-        _secret: SecretString,
-    ) -> BoxFuture<'a, Result<(), CoreError>> {
-        Box::pin(async {
-            Err(CoreError::Credential {
-                message: "临时凭据存储不支持写入".into(),
-            })
-        })
-    }
-
-    fn delete_secret<'a>(&'a self, _key: &'a str) -> BoxFuture<'a, Result<(), CoreError>> {
-        Box::pin(async {
-            Err(CoreError::Credential {
-                message: "临时凭据存储不支持删除".into(),
-            })
-        })
-    }
-}
+const SYNC_CONFLICT_MESSAGE: &str = "连接配置在同步期间已变更，请重试";
 
 impl ChatRuntime {
     /// 从上游列模型端点同步可用模型列表（ADR-0021 第 5、6 节密钥安全边界）。
@@ -118,38 +65,21 @@ impl ChatRuntime {
                     ));
                 };
                 let profile_id = validate_profile_id(raw_profile_id)?;
-                let snapshot = self.config.providers_snapshot();
-                let Some(saved) = snapshot.find_profile(&profile_id) else {
-                    return Err(IpcError::invalid_input(format!(
-                        "连接配置 `{profile_id}` 不存在"
-                    )));
-                };
-                let saved_resolved = saved.resolve()?;
-                if saved_resolved.identity_tuple() != resolved.identity_tuple() {
-                    return Err(IpcError::invalid_input(
-                        "修改服务商预设、协议或 Base URL 后须重新输入 API Key 或先保存配置，不允许跨地址复用已存密钥",
-                    ));
-                }
-                let key = saved.credential_key();
-                match self.orchestrator.credentials().get_secret(&key).await {
-                    Ok(Some(secret)) => {
-                        let is_blank = secret.expose().trim().is_empty();
-                        drop(secret);
-                        if is_blank {
-                            return Err(IpcError::missing_api_key(format!(
-                                "连接配置 `{}` 尚未配置 API 密钥",
-                                saved.name
-                            )));
-                        }
-                    }
-                    Ok(None) => {
-                        return Err(IpcError::missing_api_key(format!(
-                            "连接配置 `{}` 尚未配置 API 密钥",
-                            saved.name
+                let (saved_resolved, key, saved_name) = {
+                    let snapshot = self.config.providers_snapshot();
+                    let Some(saved) = snapshot.find_profile(&profile_id) else {
+                        return Err(IpcError::invalid_input(format!(
+                            "连接配置 `{profile_id}` 不存在"
                         )));
+                    };
+                    let saved_resolved = saved.resolve()?;
+                    if saved_resolved.identity_tuple() != resolved.identity_tuple() {
+                        return Err(IpcError::invalid_input(
+                            "修改服务商预设、协议或 Base URL 后须重新输入 API Key 或先保存配置，不允许跨地址复用已存密钥",
+                        ));
                     }
-                    Err(err) => return Err(to_ipc_error(&err)),
-                }
+                    (saved_resolved, saved.credential_key(), saved.name.clone())
+                };
                 // 自定义配置未在本次同步请求中显式指定 authMode 时，沿用已保存配置的认证模式。
                 if input.preset == ProviderPresetIdDto::Custom
                     && normalized_custom
@@ -159,7 +89,16 @@ impl ChatRuntime {
                 {
                     resolved.auth_mode = saved_resolved.auth_mode;
                 }
-                (Arc::clone(self.orchestrator.credentials()), key)
+                let store = self
+                    .load_verified_profile_credentials(
+                        &profile_id,
+                        &saved_name,
+                        &key,
+                        &saved_resolved,
+                        SYNC_CONFLICT_MESSAGE,
+                    )
+                    .await?;
+                (store, key)
             }
         };
 
@@ -200,8 +139,6 @@ impl ChatRuntime {
         &self,
         input: RefreshProviderModelsInput,
     ) -> Result<RuntimeStatusDto, IpcError> {
-        const CONFLICT_MESSAGE: &str = "连接配置在同步期间已变更，请重试";
-
         let profile_id = validate_profile_id(&input.profile_id)?;
         let (resolved, credential_key, profile_name) = {
             let snapshot = self.config.providers_snapshot();
@@ -219,44 +156,15 @@ impl ChatRuntime {
             (resolved, saved.credential_key(), saved.name.clone())
         };
 
-        let secret_result = self
-            .orchestrator
-            .credentials()
-            .get_secret(&credential_key)
-            .await;
-
-        // 钥匙串读回后发请求前经 providers_write_lock 屏障复检完整连接参数：
-        // 若并发 save_provider_profile 已先写入新密钥（set_secret）但尚未落盘并刷新内存快照，
-        // 此处等待写锁释放后即可看到新配置，拦截把新主机密钥发往旧地址的跨源 TOCTOU 竞态；
-        // 同时在返回 MISSING_API_KEY 前捕获并发删除或 authMode 等连接参数变更，锁随即释放，不阻塞网络请求。
-        {
-            let _sync_barrier = self.config.lock_providers_write().await;
-            let unchanged = self
-                .config
-                .providers_snapshot()
-                .find_profile(&profile_id)
-                .and_then(|current| current.resolve().ok())
-                .is_some_and(|current| current == resolved);
-            if !unchanged {
-                return Err(IpcError::invalid_input(CONFLICT_MESSAGE));
-            }
-        }
-
-        let secret = match secret_result {
-            Ok(Some(secret)) if !secret.expose().trim().is_empty() => secret,
-            Ok(Some(_) | None) => {
-                return Err(IpcError::missing_api_key(format!(
-                    "连接配置 `{profile_name}` 尚未配置 API 密钥"
-                )));
-            }
-            Err(err) => return Err(to_ipc_error(&err)),
-        };
-
-        // 用单次已读密钥快照隔离后续网络请求与重试，不持有 providers_write_lock。
-        let credentials: Arc<dyn CredentialStore> = Arc::new(SingleSecretCredentialStore::new(
-            credential_key.clone(),
-            secret,
-        ));
+        let credentials = self
+            .load_verified_profile_credentials(
+                &profile_id,
+                &profile_name,
+                &credential_key,
+                &resolved,
+                SYNC_CONFLICT_MESSAGE,
+            )
+            .await?;
         let raw_models = self
             .orchestrator
             .fetch_models_for_connection(&resolved, credentials, credential_key)
@@ -266,11 +174,11 @@ impl ChatRuntime {
         let write_guard = self.config.lock_providers_write().await;
         let mut next_store = self.config.providers_snapshot();
         let Some(profile) = next_store.profiles.iter_mut().find(|p| p.id == profile_id) else {
-            return Err(IpcError::invalid_input(CONFLICT_MESSAGE));
+            return Err(IpcError::invalid_input(SYNC_CONFLICT_MESSAGE));
         };
         let current_resolved = profile.resolve()?;
         if current_resolved.identity_tuple() != resolved.identity_tuple() {
-            return Err(IpcError::invalid_input(CONFLICT_MESSAGE));
+            return Err(IpcError::invalid_input(SYNC_CONFLICT_MESSAGE));
         }
 
         profile.synced_models = synced_models;

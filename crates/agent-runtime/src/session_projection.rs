@@ -31,7 +31,8 @@ struct Turn<'a> {
 /// - 按 `seq ASC` 排列的 `Role::User` 划分回合 `[user_seq_i, user_seq_{i+1})`；
 /// - `assistant` 正文仅拼接回合内 `Role::Assistant` 的非空 `Text` 块（`"\n\n"` 连接，与实时 `text_delta` 一致）；
 /// - Trace 与 `TurnOutcomeRecord` 均按 `turn_seq` 归入锚定 User 所在回合（找不到精确锚点时归入其前最近的回合）；
-///   回合终态与 `created_at_ms` 优先取显式 `TurnOutcomeRecord`（缺失或当前回合运行中时回退末条 `TraceEntry`）。
+///   已结束回合终态与 `created_at_ms` 优先取显式 `TurnOutcomeRecord`（缺失时回退末条 `TraceEntry`）；
+///   运行中末回合的 `status` 恒为 `None`，`created_at_ms` 取末条 `TraceEntry` 或助手消息时间。
 #[must_use]
 pub fn project_session_detail(
     session: SessionRecord,
@@ -229,18 +230,16 @@ const fn outcome_to_dto(outcome: &RunOutcome) -> RunFinishedOutcomeDto {
     }
 }
 
-/// 缺失显式 `TurnOutcomeRecord` 时的兜底终态判定：取末条 Trace 的状态；
-/// 若末步 Completed、停在 `ToolUse` 且确实执行过工具，且会话当前非运行中，则推断为步数上限。
-fn turn_outcome_from_traces(traces: &[&TraceEntry], in_progress: bool) -> RunFinishedOutcomeDto {
+/// 缺失显式 `TurnOutcomeRecord` 时的已结束回合兜底终态判定：取末条 Trace 的状态；
+/// 若末步 Completed、停在 `ToolUse` 且确实执行过工具，则推断为步数上限。
+fn turn_outcome_from_traces(traces: &[&TraceEntry]) -> RunFinishedOutcomeDto {
     match traces.last() {
         Some(trace) if trace.status == TraceStepStatus::Failed => RunFinishedOutcomeDto::Failed,
         Some(trace) if trace.status == TraceStepStatus::Cancelled => {
             RunFinishedOutcomeDto::Cancelled
         }
         Some(trace)
-            if !in_progress
-                && trace.stop_reason == Some(StopReason::ToolUse)
-                && !trace.tool_calls.is_empty() =>
+            if trace.stop_reason == Some(StopReason::ToolUse) && !trace.tool_calls.is_empty() =>
         {
             RunFinishedOutcomeDto::MaxStepsExceeded
         }
@@ -248,18 +247,13 @@ fn turn_outcome_from_traces(traces: &[&TraceEntry], in_progress: bool) -> RunFin
     }
 }
 
-/// 判定显式 `TurnOutcomeRecord` 是否对当前回合有效：
-/// - 末回合运行中（`in_progress`）不使用可能属于上一轮重试前的旧终态；
-/// - 若已存在更晚一次运行（不同 `run_id`）写入的轨迹且该记录的 `run_id` 属于更早运行
-///   （续跑末次尽力写 `turn_outcomes` 失败导致旧记录残留），则回退至末条 Trace。
+/// 判定显式 `TurnOutcomeRecord` 是否对当前已结束回合有效：
+/// 若已存在更晚一次运行（不同 `run_id`）写入的轨迹且该记录的 `run_id` 属于更早运行
+/// （续跑末次尽力写 `turn_outcomes` 失败导致旧记录残留），则回退至末条 Trace。
 fn effective_turn_outcome<'a>(
     traces: &[&TraceEntry],
     outcome: Option<&'a TurnOutcomeRecord>,
-    in_progress: bool,
 ) -> Option<&'a TurnOutcomeRecord> {
-    if in_progress {
-        return None;
-    }
     let record = outcome?;
     let superseded_by_newer_run = traces.last().is_some_and(|last| {
         !last.run_id.is_empty()
@@ -297,15 +291,19 @@ fn project_assistant_turn(
         .map(|stored| stored.id.clone())
         .or_else(|| traces.first().map(|trace| trace.id.clone()))
         .or_else(|| steps.first().map(|step| step.id.clone()))?;
-    let effective = effective_turn_outcome(traces, outcome, in_progress);
+    let effective = (!in_progress)
+        .then(|| effective_turn_outcome(traces, outcome))
+        .flatten();
     let created_at_ms = effective
         .map(|record| record.finished_at_ms)
         .or_else(|| traces.last().map(|trace| trace.created_at_ms))
         .or_else(|| assistants.last().map(|stored| stored.created_at_ms))?;
-    let status = effective.map_or_else(
-        || turn_outcome_from_traces(traces, in_progress),
-        |record| outcome_to_dto(&record.outcome),
-    );
+    let status = (!in_progress).then(|| {
+        effective.map_or_else(
+            || turn_outcome_from_traces(traces),
+            |record| outcome_to_dto(&record.outcome),
+        )
+    });
     let usage = (!traces.is_empty()).then(|| {
         traces.iter().fold(TokenUsageDto::default(), |acc, trace| {
             add_usage(acc, TokenUsageDto::from(trace.usage))
@@ -317,7 +315,7 @@ fn project_assistant_turn(
         role: ChatMessageRoleDto::Assistant,
         content: parts.join("\n\n"),
         created_at_ms,
-        status: Some(status),
+        status,
         usage,
         steps,
     })
