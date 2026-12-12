@@ -372,11 +372,49 @@ async fn standalone_terminal_orchestrator_manages_lifecycle_awaiting_input_and_s
         .expect("独立 resize 应成功");
     assert_eq!(orchestrator.list_sessions().unwrap().len(), 1);
 
-    // 3. 触发真 PTY 输出 OSC 633;C 进入 Running 并静默超过 3s 阈值，验证 awaiting_input=true 事件推送。
-    let idle_cmd = if cfg!(windows) {
-        "[Console]::Write(([char]27) + ']633;C' + ([char]7)); Start-Sleep -Seconds 5\r"
+    // 3. 等待交互 shell 完成启动并可执行命令（避免 Windows ConPTY / PSReadLine 冷启动吞掉早期输入），
+    //    再触发真 PTY 输出 OSC 633;C 进入 Running 并静默超过 3s 阈值，验证 awaiting_input=true 事件推送。
+    let ready_cmd = if cfg!(windows) {
+        "Write-Output ('READY_' + 'OK')\r"
     } else {
-        "printf '\\033]633;C\\007'; sleep 5\r"
+        "printf 'READY_%s\\n' OK\r"
+    };
+    if snapshot.replay_ansi.is_empty() {
+        stream_sink
+            .wait_for(Duration::from_secs(10), |events| !events.is_empty())
+            .await;
+    }
+    let ready_deadline = tokio::time::Instant::now() + Duration::from_secs(12);
+    let mut next_probe_at = tokio::time::Instant::now();
+    loop {
+        let screen = pty
+            .read_plain_text(&term_id, Some(40))
+            .expect("读取终端纯文本屏应成功");
+        if screen.contains("READY_OK") {
+            break;
+        }
+        let now = tokio::time::Instant::now();
+        assert!(
+            now < ready_deadline,
+            "等待交互 shell 提示符就绪超时，当前屏：{screen:?}"
+        );
+        if now >= next_probe_at {
+            orchestrator
+                .write_input(TerminalWriteInput {
+                    terminal_id: term_id.clone(),
+                    data: ready_cmd.to_owned(),
+                })
+                .await
+                .expect("写入就绪探针命令应成功");
+            next_probe_at = now + Duration::from_secs(2);
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+
+    let idle_cmd = if cfg!(windows) {
+        "[Console]::Write(([char]27) + ']633;C' + ([char]7)); Start-Sleep -Seconds 15\r"
+    } else {
+        "printf '\\033]633;C\\007'; sleep 15\r"
     };
     orchestrator
         .write_input(TerminalWriteInput {
@@ -386,7 +424,7 @@ async fn standalone_terminal_orchestrator_manages_lifecycle_awaiting_input_and_s
         .await
         .expect("写入等待命令应成功");
 
-    sink.wait_for(Duration::from_secs(12), |events| {
+    sink.wait_for(Duration::from_secs(15), |events| {
         events.iter().any(|ev| {
             matches!(
                 ev,
