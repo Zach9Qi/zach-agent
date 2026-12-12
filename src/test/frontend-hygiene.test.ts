@@ -10,6 +10,18 @@ import BASELINE from "../../harness/arch-baseline.json";
 import STYLES_SOURCE from "../styles.css?raw";
 import { findDisallowedConditionalTests } from "./conditional-test-guard";
 
+const STYLE_PARTIAL_SOURCES = import.meta.glob<string>("/src/styles/*.css", {
+  query: "?raw",
+  import: "default",
+  eager: true,
+});
+const ALL_STYLES_SOURCE = [
+  STYLES_SOURCE,
+  ...Object.entries(STYLE_PARTIAL_SOURCES)
+    .sort(([a], [b]) => a.localeCompare(b))
+    .map(([, content]) => content),
+].join("\n");
+
 const MODULE_EXTS = [".ts", ".tsx", ".mts", ".cts", ".js", ".jsx", ".mjs", ".cjs"];
 
 const PRODUCTION_SRC_SOURCES = import.meta.glob<string>(
@@ -646,12 +658,20 @@ describe("src/styles.css 死 @utility 与死 CSS Token 守卫（H-045）", () =>
     expect(findUnusedThemeTokens(css, files)).toEqual(["--color-dead-token"]);
   });
 
-  it("真仓断言：src/styles.css 零死 @utility、零孤儿 :root 变量且未消费 @theme Token 仅限 arch-baseline.json 存量", () => {
-    const prodFiles = readProductionSrcFiles();
-    expect(findUnusedCssUtilities(STYLES_SOURCE, prodFiles)).toEqual([]);
-    expect(findOrphanRootVariables(STYLES_SOURCE, prodFiles)).toEqual([]);
+  it("真仓断言：src/styles.css 及子样式零死 @utility、零孤儿 :root 变量、无孤儿子模块且未消费 @theme Token 仅限 arch-baseline.json 存量", () => {
+    const partialEntries = Object.entries(STYLE_PARTIAL_SOURCES).sort(([a], [b]) => a.localeCompare(b));
+    expect(partialEntries.length).toBeGreaterThanOrEqual(3);
+    for (const [rawPath, content] of partialEntries) {
+      expect(content.trim().length, `${rawPath} 源码不应为空`).toBeGreaterThan(0);
+      const relImport = `./styles/${rawPath.slice("/src/styles/".length)}`;
+      expect(STYLES_SOURCE, `src/styles.css 未导入子样式 ${relImport}`).toContain(`@import "${relImport}";`);
+    }
 
-    const unusedTheme = findUnusedThemeTokens(STYLES_SOURCE, prodFiles);
+    const prodFiles = readProductionSrcFiles();
+    expect(findUnusedCssUtilities(ALL_STYLES_SOURCE, prodFiles)).toEqual([]);
+    expect(findOrphanRootVariables(ALL_STYLES_SOURCE, prodFiles)).toEqual([]);
+
+    const unusedTheme = findUnusedThemeTokens(ALL_STYLES_SOURCE, prodFiles);
     const allowedTokens = new Set<string>(BASELINE.unused_css_tokens ?? []);
     expect(
       unusedTheme.filter((t) => !allowedTokens.has(t)),

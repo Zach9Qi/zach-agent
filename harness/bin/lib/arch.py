@@ -385,6 +385,8 @@ def check_arch(policy: dict) -> tuple[list[str], list[str]]:
     max_inline_tests_raw = cfg.get("max_inline_test_lines")
     max_inline_tests = int(max_inline_tests_raw) if max_inline_tests_raw is not None else None
     globs = cfg.get("globs") or []
+    css_globs = cfg.get("css_globs") or []
+    line_globs = [*globs, *css_globs]
     exclude = cfg.get("exclude") or []
     baseline_rel = cfg.get("baseline")
 
@@ -437,7 +439,7 @@ def check_arch(policy: dict) -> tuple[list[str], list[str]]:
     seen: set[str] = set()
     seen_rs: set[str] = set()
     for p in all_repo_files:
-        if not core.match_any(p, globs) or core.match_any(p, exclude):
+        if not core.match_any(p, line_globs) or core.match_any(p, exclude):
             continue
         f = core.ROOT / p
         if not f.is_file():

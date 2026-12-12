@@ -12,6 +12,18 @@ import STYLES_SOURCE from "../styles.css?raw";
 import { describe, expect, it } from "vitest";
 
 const CSS: string = STYLES_SOURCE;
+const STYLE_PARTIALS = import.meta.glob<string>("/src/styles/*.css", {
+  query: "?raw",
+  import: "default",
+  eager: true,
+});
+const SCROLLBAR_CSS: string = STYLE_PARTIALS["/src/styles/scrollbar.css"] ?? "";
+const ALL_STYLES_CSS: string = [
+  CSS,
+  ...Object.entries(STYLE_PARTIALS)
+    .sort(([a], [b]) => a.localeCompare(b))
+    .map(([, content]) => content),
+].join("\n");
 
 const CLEARED_NAMESPACES = [
   "color",
@@ -311,6 +323,26 @@ describe("styles.css 语义 Token 结构", () => {
     );
     expect(pairingIssues(mutated).some((issue) => issue.startsWith("--fg 两份暗色值不同"))).toBe(true);
   });
+  it("src/styles/ 子样式模块均非空且在 styles.css 顶层紧随 tailwindcss 之后显式 @import", () => {
+    const partialPaths = Object.keys(STYLE_PARTIALS).sort();
+    expect(partialPaths).toEqual([
+      "/src/styles/scrollbar.css",
+      "/src/styles/syntax.css",
+      "/src/styles/terminal.css",
+    ]);
+    for (const [path, content] of Object.entries(STYLE_PARTIALS)) {
+      expect(content.trim().length, `${path} 源码不应为空`).toBeGreaterThan(20);
+    }
+    const header = stripComments(CSS).split("@theme")[0] ?? "";
+    const twIdx = header.indexOf('@import "tailwindcss";');
+    expect(twIdx).toBeGreaterThanOrEqual(0);
+    for (const path of partialPaths) {
+      const name = path.slice("/src/styles/".length);
+      const stmt = `@import "./styles/${name}";`;
+      const idx = header.indexOf(stmt);
+      expect(idx, `styles.css 顶层缺少 ${stmt}`).toBeGreaterThan(twIdx);
+    }
+  });
 });
 
 describe("tokens.md 2.1 对比度配对矩阵", () => {
@@ -413,33 +445,34 @@ describe("T-044 输入舱遮挡渐变", () => {
 });
 
 describe("T-042 macOS 风格滚动条", () => {
-  const css = stripComments(CSS);
+  const scrollbarCss = stripComments(SCROLLBAR_CSS);
+  const allCss = stripComments(ALL_STYLES_CSS);
 
   it("滑块经自定义属性响应内容区悬停与滚动活跃态，悬停滑块加深，轨道透明且隐藏箭头", () => {
-    expect(blockBody(css, "*")).toMatch(/--scrollbar-thumb-color:\s*transparent;/);
-    expect(css).toMatch(
+    expect(blockBody(scrollbarCss, "*")).toMatch(/--scrollbar-thumb-color:\s*transparent;/);
+    expect(scrollbarCss).toMatch(
       /:is\([^)]+\):hover,\s*\[data-scrolling="true"\]\s*\{[^}]*--scrollbar-thumb-color:\s*var\(--scrollbar-thumb\);/,
     );
-    expect(blockBody(css, "::-webkit-scrollbar-thumb")).toMatch(
+    expect(blockBody(scrollbarCss, "::-webkit-scrollbar-thumb")).toMatch(
       /background-color:\s*var\(--scrollbar-thumb-color\);/,
     );
-    expect(css).not.toContain(":hover::-webkit-scrollbar-thumb");
-    expect(css).toMatch(
+    expect(allCss).not.toContain(":hover::-webkit-scrollbar-thumb");
+    expect(scrollbarCss).toMatch(
       /::-webkit-scrollbar-thumb:hover,\s*::-webkit-scrollbar-thumb:active\s*\{[^}]*background-color:\s*var\(--scrollbar-thumb-hover\);/,
     );
-    expect(blockBody(css, "::-webkit-scrollbar-button")).toMatch(/display:\s*none;/);
-    expect(css).toMatch(/::-webkit-scrollbar-corner\s*\{[^}]*background-color:\s*transparent;/);
+    expect(blockBody(scrollbarCss, "::-webkit-scrollbar-button")).toMatch(/display:\s*none;/);
+    expect(scrollbarCss).toMatch(/::-webkit-scrollbar-corner\s*\{[^}]*background-color:\s*transparent;/);
   });
 
   it("滚动条保持细轨道，滑块用透明边框留白而非整条轨道着色", () => {
-    const bar = blockBody(css, "::-webkit-scrollbar");
+    const bar = blockBody(scrollbarCss, "::-webkit-scrollbar");
     const width = /width:\s*(\d+)px;/.exec(bar ?? "")?.[1];
     expect(Number(width)).toBeLessThanOrEqual(12);
-    expect(blockBody(css, "::-webkit-scrollbar-thumb")).toMatch(/background-clip:\s*padding-box;/);
+    expect(blockBody(scrollbarCss, "::-webkit-scrollbar-thumb")).toMatch(/background-clip:\s*padding-box;/);
   });
 
   it("不出现标准 scrollbar-width/scrollbar-color，否则 Chromium 121+ 会忽略伪元素样式", () => {
-    expect(css).not.toMatch(/scrollbar-(?:width|color)\s*:/);
+    expect(allCss).not.toMatch(/scrollbar-(?:width|color)\s*:/);
   });
 });
 

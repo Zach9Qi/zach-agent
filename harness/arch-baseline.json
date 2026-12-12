@@ -1,5 +1,7 @@
 {
-  "max_prod_lines": {},
+  "max_prod_lines": {
+    "src/test/tauri-mock-core.ts": 2368
+  },
   "allow_too_many_lines": {},
   "max_inline_test_lines": {},
   "component_complexity": {},

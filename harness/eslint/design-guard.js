@@ -2,7 +2,7 @@
 // 扫描全部字符串与模板字面量里的类名 token、JSX 的 fill/stroke/style 属性、lucide-react 与 ~icons 导入和界面文案。
 // 匹配都锚定在 Tailwind 的真实取值上（色族、尺寸档、语义色名），普通文案里的 "to-do"、DOM 事件名 "blur"
 // 不会误报。发现误报时收窄这里的匹配并在 src/test/design-guard.test.ts 补反例，不靠 design-waiver 绕过。
-import { readFileSync } from "node:fs";
+import { readdirSync, readFileSync } from "node:fs";
 import { createRequire } from "node:module";
 
 import { createJsxStructureChecks } from "./design-guard-jsx.js";
@@ -20,8 +20,21 @@ const THEME_CSS = readFileSync(createRequire(import.meta.url).resolve("tailwindc
 const FAMILIES = [...new Set([...THEME_CSS.matchAll(/--color-([a-z]+)-50\s*:/g)].map((m) => m[1] ?? ""))];
 if (FAMILIES.length === 0) throw new Error("design-guard：没能从 tailwindcss/theme.css 读到默认色族，检查 Tailwind 版本");
 
-// 语义色名来自 Token 真相源，用于识别 via-accent、shadow-accent 这类“语义色 + 禁用用法”。
-const STYLES_CSS = readFileSync(new URL("../../src/styles.css", import.meta.url), "utf8");
+// 语义色名与已声明变量来自全站样式真相源（src/styles.css 及 src/styles/*.css 子模块），
+// 用于识别 via-accent、shadow-accent 等“语义色 + 禁用用法”，并防止局部覆盖已声明变量。
+function readAllStylesCss() {
+  const parts = [readFileSync(new URL("../../src/styles.css", import.meta.url), "utf8")];
+  const stylesDir = new URL("../../src/styles/", import.meta.url);
+  const entries = readdirSync(stylesDir, { withFileTypes: true })
+    .filter((entry) => entry.isFile() && entry.name.endsWith(".css"))
+    .map((entry) => entry.name)
+    .sort();
+  for (const name of entries) {
+    parts.push(readFileSync(new URL(name, stylesDir), "utf8"));
+  }
+  return parts.join("\n");
+}
+const STYLES_CSS = readAllStylesCss();
 const SEMANTIC_COLORS = [...STYLES_CSS.matchAll(/--color-([a-z][a-z-]*)\s*:/g)].map((m) => m[1] ?? "");
 // Token 真相源声明的全部变量名：放行 --* 是为了布局用的新变量，局部改写这些 Token 等于绕开整套语义类。
 // Tailwind 的 --tw-* 内部变量（阴影、焦点环颜色等）同理。

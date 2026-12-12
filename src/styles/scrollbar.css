@@ -1,0 +1,45 @@
+/*
+ * macOS 风格细滚动条（WebView2、WKWebView、WebKitGTK 均支持 ::-webkit-scrollbar）：
+ * 无轨道与箭头，圆角细滑块在指针悬停滚动区域或滚轮/键盘滚动期间显出，悬停/拖动滑块时加深并加粗。
+ * 不写标准 scrollbar-width/scrollbar-color：Chromium 121+ 一旦设置这两项就忽略下方伪元素样式。
+ * Chromium/Blink 对 bare `:hover::-webkit-scrollbar-thumb` 与 `*:hover` 不会在内容区悬停时重绘滚动条，
+ * 必须通过具体标签 `:is(...):hover` 与 `[data-scrolling="true"]` 驱动自定义属性 `--scrollbar-thumb-color`
+ * 并在 `*` 上重置为 transparent，避免父级悬停泄漏到未悬停的嵌套/兄弟滚动容器。
+ * 滑块宽度靠透明边框 + background-clip 留白实现：轨道 11px，静止可见 5px，悬停 7px。
+ */
+* {
+  --scrollbar-thumb-color: transparent;
+}
+
+:is(html, body, div, main, nav, aside, section, article, ul, ol, pre, textarea, form, dialog, table, tbody, code):hover,
+[data-scrolling="true"] {
+  --scrollbar-thumb-color: var(--scrollbar-thumb);
+}
+
+::-webkit-scrollbar {
+  width: 11px;
+  height: 11px;
+  background-color: transparent;
+}
+
+::-webkit-scrollbar-track,
+::-webkit-scrollbar-corner {
+  background-color: transparent;
+}
+
+::-webkit-scrollbar-button {
+  display: none;
+}
+
+::-webkit-scrollbar-thumb {
+  border: 3px solid transparent;
+  border-radius: 9999px;
+  background-color: var(--scrollbar-thumb-color);
+  background-clip: padding-box;
+}
+
+::-webkit-scrollbar-thumb:hover,
+::-webkit-scrollbar-thumb:active {
+  border-width: 2px;
+  background-color: var(--scrollbar-thumb-hover);
+}
