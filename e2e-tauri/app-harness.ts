@@ -47,9 +47,57 @@ export function createIsolatedDataDir(prefix = "zach-agent-tauri-smoke-"): strin
   return fs.mkdtempSync(path.join(os.tmpdir(), prefix));
 }
 
-export function removeIsolatedDataDir(dir: string): void {
+const TRANSIENT_FS_LOCK_CODES = new Set(["EBUSY", "EPERM", "ENOTEMPTY", "EACCES"]);
+
+function isTransientFsLockError(error: unknown): boolean {
+  if (typeof error !== "object" || error === null || !("code" in error)) {
+    return false;
+  }
+  const code = (error as { code?: unknown }).code;
+  return typeof code === "string" && TRANSIENT_FS_LOCK_CODES.has(code);
+}
+
+async function rmWithRetry(target: string, timeoutMs: number): Promise<void> {
+  const deadline = Date.now() + timeoutMs;
+  let lastError: unknown;
+  while (true) {
+    if (!fs.existsSync(target)) {
+      return;
+    }
+    try {
+      await fs.promises.rm(target, { recursive: true, force: true });
+      return;
+    } catch (error) {
+      lastError = error;
+      if (!isTransientFsLockError(error) || Date.now() >= deadline) {
+        throw lastError;
+      }
+      await sleep(300);
+    }
+  }
+}
+
+export async function removeIsolatedDataDir(dir: string): Promise<void> {
   if (!fs.existsSync(dir)) return;
-  fs.rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 250 });
+
+  // 先严格清理应用自有持久化目录与测试凭据，确认 SQLite / 配置句柄已随应用退程释放。
+  for (const sub of ["config", "data", "credentials.json"]) {
+    await rmWithRetry(path.join(dir, sub), 8_000);
+  }
+
+  // Windows CI 下 msedgewebview2.exe 后台子进程可能在主进程退出后延迟数秒释放 EBWebView 锁。
+  try {
+    await rmWithRetry(dir, 10_000);
+  } catch (error) {
+    if (process.platform === "win32" && isTransientFsLockError(error)) {
+      const code = (error as { code?: string }).code ?? "LOCKED";
+      process.stderr.write(
+        `[tauri-smoke] 跳过临时目录 WebView2 残留锁清理（${code}）：${dir}\n`,
+      );
+      return;
+    }
+    throw error;
+  }
 }
 
 function allocateLoopbackPort(): Promise<number> {

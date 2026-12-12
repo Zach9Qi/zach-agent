@@ -161,7 +161,7 @@ describe("真实 Tauri 桌面窗口端到端 Smoke（D-001）", () => {
     while (tempDirs.length > 0) {
       const dir = tempDirs.pop();
       if (dir) {
-        removeIsolatedDataDir(dir);
+        await removeIsolatedDataDir(dir);
       }
     }
   });
