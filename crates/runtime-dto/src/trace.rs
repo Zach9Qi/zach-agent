@@ -1,0 +1,232 @@
+//! 步骤 Trace 历史投影、停止原因与经脱敏的工具输出 DTO。
+
+use agent_core::{ImageSource, StopReason, ToolOutput, ToolResultContent};
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+
+use super::session::TokenUsageDto;
+
+/// 模型停止原因 DTO，与内核 `StopReason` 的 `{ kind, value? }` 序列化结构一致。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", content = "value", rename_all = "snake_case")]
+#[cfg_attr(
+    feature = "ts-export",
+    derive(ts_rs::TS),
+    ts(export, export_to = "chat/")
+)]
+pub enum StopReasonDto {
+    EndTurn,
+    ToolUse,
+    MaxTokens,
+    StopSequence,
+    ContentFilter,
+    PauseTurn,
+    ContextWindowExceeded,
+    Other(String),
+}
+
+impl From<&StopReason> for StopReasonDto {
+    fn from(value: &StopReason) -> Self {
+        match value {
+            StopReason::EndTurn => Self::EndTurn,
+            StopReason::ToolUse => Self::ToolUse,
+            StopReason::MaxTokens => Self::MaxTokens,
+            StopReason::StopSequence => Self::StopSequence,
+            StopReason::ContentFilter => Self::ContentFilter,
+            StopReason::PauseTurn => Self::PauseTurn,
+            StopReason::ContextWindowExceeded => Self::ContextWindowExceeded,
+            StopReason::Other(raw) => Self::Other(security_redact::redact_text(raw)),
+        }
+    }
+}
+
+/// 工具输出中的图片来源 DTO；URL 已清洗 userinfo 与敏感查询参数。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(
+    tag = "type",
+    rename_all = "snake_case",
+    rename_all_fields = "camelCase"
+)]
+#[cfg_attr(
+    feature = "ts-export",
+    derive(ts_rs::TS),
+    ts(export, export_to = "chat/")
+)]
+pub enum ImageSourceDto {
+    Base64 { media_type: String, data: String },
+    Url { url: String },
+}
+
+/// 工具输出的单个内容项 DTO。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(
+    tag = "type",
+    rename_all = "snake_case",
+    rename_all_fields = "camelCase"
+)]
+#[cfg_attr(
+    feature = "ts-export",
+    derive(ts_rs::TS),
+    ts(export, export_to = "chat/")
+)]
+pub enum ToolResultContentDto {
+    Text { text: String },
+    Image { source: ImageSourceDto },
+}
+
+/// 经脱敏的工具输出 DTO（`isError` 映射内核 `is_error`，`displayText` 承载保留安全 SGR 色彩的 UI 展示文本）。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+#[cfg_attr(
+    feature = "ts-export",
+    derive(ts_rs::TS),
+    ts(export, export_to = "chat/")
+)]
+pub struct ToolOutputDto {
+    pub content: Vec<ToolResultContentDto>,
+    pub is_error: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts-export", ts(optional))]
+    pub display_text: Option<String>,
+}
+
+impl From<ToolOutput> for ToolOutputDto {
+    fn from(output: ToolOutput) -> Self {
+        Self {
+            content: output
+                .content
+                .into_iter()
+                .map(|item| match item {
+                    ToolResultContent::Text(text) => ToolResultContentDto::Text { text },
+                    ToolResultContent::Image(ImageSource::Base64 { media_type, data }) => {
+                        ToolResultContentDto::Image {
+                            source: ImageSourceDto::Base64 { media_type, data },
+                        }
+                    }
+                    ToolResultContent::Image(ImageSource::Url { url }) => {
+                        ToolResultContentDto::Image {
+                            source: ImageSourceDto::Url { url },
+                        }
+                    }
+                })
+                .collect(),
+            is_error: output.is_error,
+            display_text: output.display_text,
+        }
+    }
+}
+
+impl ToolOutputDto {
+    /// 先经 `ToolOutput::map_text_and_url_with_display` 与 `security-redact` 统一脱敏，再转换为传输 DTO；任何工具输出出 Rust 前都必须经过这里。
+    #[must_use]
+    pub fn redacted(output: &ToolOutput) -> Self {
+        Self::from(output.map_text_and_url_with_display(
+            security_redact::redact_text,
+            security_redact::redact_url,
+            security_redact::redact_display_text,
+        ))
+    }
+}
+
+/// 单次工具调用在时间轴上的状态；`running` 仅由前端实时归并产生，
+/// `cancelled` 只来自 Trace 显式记录（ADR-0011 第 4、6 节），兜底步骤不会输出。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+#[cfg_attr(
+    feature = "ts-export",
+    derive(ts_rs::TS),
+    ts(export, export_to = "chat/")
+)]
+pub enum ToolCallStatusDto {
+    Running,
+    Completed,
+    Error,
+    Cancelled,
+}
+
+/// 单步在时间轴上的状态；`running` 仅由前端实时归并产生，历史投影不会输出。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+#[cfg_attr(
+    feature = "ts-export",
+    derive(ts_rs::TS),
+    ts(export, export_to = "chat/")
+)]
+pub enum TraceStepStatusDto {
+    Running,
+    Completed,
+    Cancelled,
+    Failed,
+}
+
+/// 时间轴中单次工具调用的入参、出参与耗时（均已脱敏）。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+#[cfg_attr(
+    feature = "ts-export",
+    derive(ts_rs::TS),
+    ts(export, export_to = "chat/")
+)]
+pub struct TraceToolCallDto {
+    pub tool_use_id: String,
+    pub tool_name: String,
+    #[cfg_attr(feature = "ts-export", ts(type = "unknown"))]
+    pub arguments: Value,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts-export", ts(optional))]
+    pub output: Option<ToolOutputDto>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts-export", ts(optional, type = "number"))]
+    pub duration_ms: Option<u64>,
+    #[cfg_attr(feature = "ts-export", ts(type = "ToolCallStatus"))]
+    pub status: ToolCallStatusDto,
+}
+
+/// 时间轴中单个 ReAct 步骤的投影（契约见 ADR-0011 第 4 节、ADR-0017 第 1 节）。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+#[cfg_attr(
+    feature = "ts-export",
+    derive(ts_rs::TS),
+    ts(export, export_to = "chat/")
+)]
+pub struct TraceStepDto {
+    pub id: String,
+    pub step_index: u32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts-export", ts(optional))]
+    pub model: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts-export", ts(optional, type = "number"))]
+    pub duration_ms: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts-export", ts(optional, type = "number"))]
+    pub first_token_ms: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts-export", ts(optional, type = "number"))]
+    pub model_duration_ms: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts-export", ts(optional))]
+    pub stop_reason: Option<StopReasonDto>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts-export", ts(optional))]
+    pub usage: Option<TokenUsageDto>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts-export", ts(optional, type = "number"))]
+    pub cost_micro_usd: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts-export", ts(optional))]
+    pub thinking_text: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts-export", ts(optional))]
+    pub has_redacted_thinking: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts-export", ts(optional))]
+    pub text: Option<String>,
+    pub tool_calls: Vec<TraceToolCallDto>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts-export", ts(optional))]
+    pub error: Option<String>,
+    #[cfg_attr(feature = "ts-export", ts(type = "TraceStepStatus"))]
+    pub status: TraceStepStatusDto,
+}

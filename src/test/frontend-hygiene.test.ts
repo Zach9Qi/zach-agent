@@ -110,6 +110,26 @@ interface ExportRecord {
   node: ts.Node;
   sourceTarget?: string;
   sourceName?: string;
+  isTypeOnly?: boolean;
+}
+
+interface StarReexportRecord {
+  target: string;
+  isTypeOnly: boolean;
+}
+
+const IPC_FACADE_FILE_RE = /^src\/types\/(ipc-[a-z0-9-]+)\.ts$/;
+
+/** 仅允许 `src/types/ipc-<domain>.ts` 以纯类型重导出作为同域 `ipc-<domain>.generated.ts` 的契约门面，绝不放宽其他目录或跨域重导出。 */
+function isSameDomainIpcGeneratedFacadeReexport(
+  fromFile: string,
+  targetFile: string | undefined,
+  isTypeOnly: boolean,
+): boolean {
+  if (!isTypeOnly || !targetFile) return false;
+  const match = IPC_FACADE_FILE_RE.exec(fromFile);
+  if (!match?.[1]) return false;
+  return targetFile === `src/types/${match[1]}.generated.ts`;
 }
 
 function isIdentifierReference(id: ts.Identifier): boolean {
@@ -143,7 +163,7 @@ function scanDeadExports(files: ReadonlyMap<string, string>): ExportScanResult {
   };
 
   const parsed = new Map<string, { sf: ts.SourceFile; exports: ExportRecord[] }>();
-  const starReexports = new Map<string, string[]>();
+  const starReexports = new Map<string, StarReexportRecord[]>();
 
   for (const [file, content] of prodFiles) {
     const kind =
@@ -195,6 +215,7 @@ function scanDeadExports(files: ReadonlyMap<string, string>): ExportScanResult {
                 node: el,
                 sourceTarget: target,
                 sourceName,
+                isTypeOnly: Boolean(node.isTypeOnly || el.isTypeOnly),
               });
             } else {
               exports.push({ name: exportedName, kind: "decl", node: el });
@@ -202,7 +223,7 @@ function scanDeadExports(files: ReadonlyMap<string, string>): ExportScanResult {
           }
         } else if (!node.exportClause && target) {
           const targets = starReexports.get(file) ?? [];
-          targets.push(target);
+          targets.push({ target, isTypeOnly: Boolean(node.isTypeOnly) });
           starReexports.set(file, targets);
         }
       }
@@ -263,7 +284,7 @@ function scanDeadExports(files: ReadonlyMap<string, string>): ExportScanResult {
       }
       const stars = starReexports.get(file);
       if (stars) {
-        for (const target of stars) {
+        for (const { target } of stars) {
           if (used.has("*")) {
             if (recordImport(file, target, "*")) changed = true;
           } else {
@@ -290,11 +311,14 @@ function scanDeadExports(files: ReadonlyMap<string, string>): ExportScanResult {
     const stars = starReexports.get(file) ?? [];
     if (stars.length > 0 && !used.has("*")) {
       const forwardedSyms = [...used].filter((sym) => !explicitNames.has(sym) && sym !== "default");
-      for (const target of stars) {
+      for (const star of stars) {
+        if (isSameDomainIpcGeneratedFacadeReexport(file, star.target, star.isTypeOnly)) {
+          continue;
+        }
         const targetExportNames = new Set(
-          (parsed.get(target)?.exports ?? []).map((e) => e.name),
+          (parsed.get(star.target)?.exports ?? []).map((e) => e.name),
         );
-        const targetStars = starReexports.get(target) ?? [];
+        const targetStars = starReexports.get(star.target) ?? [];
         const consumedViaStar =
           forwardedSyms.length > 0 &&
           (targetStars.length > 0 || forwardedSyms.some((sym) => targetExportNames.has(sym)));
@@ -308,7 +332,9 @@ function scanDeadExports(files: ReadonlyMap<string, string>): ExportScanResult {
       for (const exp of exports) {
         if (used.has(exp.name)) continue;
         if (exp.kind === "reexport") {
-          deadReexports += 1;
+          if (!isSameDomainIpcGeneratedFacadeReexport(file, exp.sourceTarget, Boolean(exp.isTypeOnly))) {
+            deadReexports += 1;
+          }
           continue;
         }
         if (exp.name === "default") {
@@ -399,6 +425,74 @@ describe("前端死导出与退化 barrel 棘轮守卫（H-045）", () => {
     expect(res.deadReexportCounts).toEqual({
       "src/features/demo/barrel.ts": 2,
       "src/features/demo/dead-star-barrel.ts": 1,
+    });
+  });
+
+  it("正反样例：仅放行 src/types/ipc-*.ts 对同域 *.generated.ts 的纯类型门面重导出，绝不放宽跨域/非类型/非 types 目录拦截", () => {
+    const fake = new Map<string, string>([
+      [
+        "src/types/ipc-policy.generated.ts",
+        [
+          "export type InnerRule = { name: string };",
+          "export type PolicyDto = { rules: InnerRule[] };",
+        ].join("\n"),
+      ],
+      [
+        "src/types/ipc-policy.ts",
+        'export type { InnerRule, PolicyDto } from "./ipc-policy.generated";\n',
+      ],
+      [
+        "src/types/ipc-demo.generated.ts",
+        "export type DemoDto = { id: string };\n",
+      ],
+      [
+        "src/types/ipc-demo.ts",
+        'export type * from "./ipc-demo.generated";\n',
+      ],
+      // 负向 1：跨域重导出、非 generated 重导出、运行时值重导出、同文件死声明均必须被拦截
+      [
+        "src/types/ipc-chat.generated.ts",
+        "export const RUNTIME_VAL = 1;\nexport type ChatDto = { ok: boolean };\n",
+      ],
+      [
+        "src/types/ipc-chat.ts",
+        [
+          'export type { PolicyDto } from "./ipc-policy.generated";',
+          'export type { InnerRule } from "./ipc-policy";',
+          'export { RUNTIME_VAL } from "./ipc-chat.generated";',
+          "export type DeadLocalAlias = string;",
+          'export type * from "./ipc-chat.generated";',
+        ].join("\n"),
+      ],
+      // 负向 2：src/types/ 之外目录即便命名相同也绝不放行
+      [
+        "src/features/demo/ipc-demo.generated.ts",
+        "export type FeatureGen = { x: number };\n",
+      ],
+      [
+        "src/features/demo/ipc-demo.ts",
+        'export type * from "./ipc-demo.generated";\n',
+      ],
+      [
+        "src/main.tsx",
+        [
+          'import type { ChatDto } from "./types/ipc-chat";',
+          'import type { DemoDto } from "./types/ipc-demo";',
+          'import type { PolicyDto } from "./types/ipc-policy";',
+          "export const used: [PolicyDto, DemoDto, ChatDto] | null = null;",
+        ].join("\n"),
+      ],
+    ]);
+
+    const res = scanDeadExports(fake);
+    expect(res.deadExports).toEqual([
+      "src/features/demo/ipc-demo.generated.ts#FeatureGen",
+      "src/types/ipc-chat.generated.ts#RUNTIME_VAL",
+      "src/types/ipc-chat.ts#DeadLocalAlias",
+    ]);
+    expect(res.deadReexportCounts).toEqual({
+      "src/features/demo/ipc-demo.ts": 1,
+      "src/types/ipc-chat.ts": 3,
     });
   });
 

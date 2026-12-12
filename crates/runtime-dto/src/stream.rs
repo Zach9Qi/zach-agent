@@ -10,23 +10,35 @@ use serde_json::Value;
 use super::approval::RememberOption;
 use super::common::{IpcError, non_blank_model};
 use super::compaction::{CompactionTriggerKindDto, ContextStatusDto, SessionCompactionDto};
-use super::session::{RunFinishedOutcomeDto, StopReasonDto, TokenUsageDto, ToolOutputDto};
+use super::session::{RunFinishedOutcomeDto, TokenUsageDto};
+use super::trace::{StopReasonDto, ToolOutputDto};
 
 /// 流式进行中的部分真实 Token 用量 DTO；未上报字段保持 `None` 并在序列化时省略（ADR-0019 第 1 节）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
+#[cfg_attr(
+    feature = "ts-export",
+    derive(ts_rs::TS),
+    ts(export, rename = "PartialTokenUsageDto", export_to = "chat/")
+)]
 pub struct PartialUsageDto {
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts-export", ts(optional, type = "number"))]
     pub input_tokens: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts-export", ts(optional, type = "number"))]
     pub output_tokens: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts-export", ts(optional, type = "number"))]
     pub cache_read_tokens: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts-export", ts(optional, type = "number"))]
     pub cache_creation_tokens: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts-export", ts(optional, type = "number"))]
     pub reasoning_tokens: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts-export", ts(optional, type = "number"))]
     pub total_tokens: Option<u64>,
 }
 
@@ -75,6 +87,11 @@ pub fn project_partial_usage(usage: &PartialUsage) -> Option<PartialUsageDto> {
 /// 工具实时增量输出所属通道 DTO，序列化为 `"stdout"` / `"stderr"`（ADR-0015 第 5 节）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
+#[cfg_attr(
+    feature = "ts-export",
+    derive(ts_rs::TS),
+    ts(export, rename = "ToolOutputChannel", export_to = "chat/")
+)]
 pub enum ToolOutputChannelDto {
     Stdout,
     Stderr,
@@ -96,17 +113,25 @@ impl From<ToolOutputChannel> for ToolOutputChannelDto {
     rename_all = "snake_case",
     rename_all_fields = "camelCase"
 )]
+#[cfg_attr(
+    feature = "ts-export",
+    derive(ts_rs::TS),
+    ts(export, export_to = "chat/")
+)]
 pub enum ChatStreamEvent {
     RunStarted,
     /// 本轮用户消息已成功持久化，下发权威 `messageId`、轮次锚点 `turnSeq` 与落盘毫秒时间戳（ADR-0023 第 1 节）。
     UserMessageCommitted {
         message_id: String,
+        #[cfg_attr(feature = "ts-export", ts(type = "number"))]
         turn_seq: u64,
+        #[cfg_attr(feature = "ts-export", ts(type = "number"))]
         created_at_ms: i64,
     },
     StepStarted {
         step_index: u32,
         #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[cfg_attr(feature = "ts-export", ts(optional))]
         model: Option<String>,
     },
     TextDelta {
@@ -129,24 +154,32 @@ pub enum ChatStreamEvent {
     ModelProgress {
         step_index: u32,
         #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[cfg_attr(feature = "ts-export", ts(optional))]
         model: Option<String>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[cfg_attr(feature = "ts-export", ts(optional, type = "number"))]
         first_token_ms: Option<u64>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[cfg_attr(feature = "ts-export", ts(optional))]
         usage: Option<PartialUsageDto>,
     },
     /// 单步模型流收敛后的脱敏标量观测快照（严禁含 `response.content` 与任何 `ReasoningOpaque`；ADR-0018 第 3 节）。
     ModelFinished {
         step_index: u32,
         #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[cfg_attr(feature = "ts-export", ts(optional))]
         model: Option<String>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[cfg_attr(feature = "ts-export", ts(optional, type = "number"))]
         first_token_ms: Option<u64>,
+        #[cfg_attr(feature = "ts-export", ts(type = "number"))]
         model_duration_ms: u64,
         usage: TokenUsageDto,
         #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[cfg_attr(feature = "ts-export", ts(optional))]
         stop_reason: Option<StopReasonDto>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[cfg_attr(feature = "ts-export", ts(optional, type = "number"))]
         cost_micro_usd: Option<u64>,
     },
     /// 入参已经 `security_redact::redact_json_value` 脱敏。
@@ -154,6 +187,7 @@ pub enum ChatStreamEvent {
         step_index: u32,
         tool_use_id: String,
         tool_name: String,
+        #[cfg_attr(feature = "ts-export", ts(type = "unknown"))]
         arguments: Value,
     },
     /// 工具调用触发人工审批挂起；入参、原因与可记住选项均已脱敏。
@@ -161,9 +195,14 @@ pub enum ChatStreamEvent {
         step_index: u32,
         tool_use_id: String,
         tool_name: String,
+        #[cfg_attr(feature = "ts-export", ts(type = "unknown"))]
         arguments: Value,
         reason: String,
         #[serde(default)]
+        #[cfg_attr(
+            feature = "ts-export",
+            ts(as = "Vec<crate::ts_export::RememberOptionProxy>")
+        )]
         remember_options: Vec<RememberOption>,
     },
     /// 人工审批裁决已落地（通过或拒绝），前端据此收敛流内审批卡。
@@ -172,6 +211,7 @@ pub enum ChatStreamEvent {
         tool_use_id: String,
         approved: bool,
         #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[cfg_attr(feature = "ts-export", ts(optional))]
         reason: Option<String>,
     },
     /// 工具执行期逐行脱敏后的实时增量输出（安全行保留 SGR 色彩）；仅供时间轴实时显示，不落盘（ADR-0015 第 5 节）。
@@ -187,22 +227,29 @@ pub enum ChatStreamEvent {
         tool_use_id: String,
         tool_name: String,
         output: ToolOutputDto,
+        #[cfg_attr(feature = "ts-export", ts(type = "number"))]
         duration_ms: u64,
     },
     /// 仅在步正常完成时下发；取消或报错的活跃步由前端收到 `run_finished` 后统一收口。
     StepFinished {
         step_index: u32,
+        #[cfg_attr(feature = "ts-export", ts(type = "number"))]
         duration_ms: u64,
         #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[cfg_attr(feature = "ts-export", ts(optional, type = "number"))]
         first_token_ms: Option<u64>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[cfg_attr(feature = "ts-export", ts(optional, type = "number"))]
         model_duration_ms: Option<u64>,
         usage: TokenUsageDto,
         #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[cfg_attr(feature = "ts-export", ts(optional))]
         stop_reason: Option<StopReasonDto>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[cfg_attr(feature = "ts-export", ts(optional))]
         model: Option<String>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[cfg_attr(feature = "ts-export", ts(optional, type = "number"))]
         cost_micro_usd: Option<u64>,
     },
     /// 实时上下文用量水位更新（每步模型调用前完成裁剪或组装后下发，ADR-0025 第 5 节）。
@@ -226,8 +273,10 @@ pub enum ChatStreamEvent {
     RunFinished {
         outcome: RunFinishedOutcomeDto,
         usage: TokenUsageDto,
+        #[cfg_attr(feature = "ts-export", ts(type = "number"))]
         finished_at_ms: i64,
         #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[cfg_attr(feature = "ts-export", ts(optional))]
         error: Option<IpcError>,
     },
 }
@@ -235,9 +284,15 @@ pub enum ChatStreamEvent {
 /// 通过 `StreamSink` 下发的对话流事件信封。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
+#[cfg_attr(
+    feature = "ts-export",
+    derive(ts_rs::TS),
+    ts(export, export_to = "chat/")
+)]
 pub struct ChatStreamEnvelope {
     pub session_id: String,
     pub run_id: String,
+    #[cfg_attr(feature = "ts-export", ts(type = "number"))]
     pub seq: u64,
     #[serde(flatten)]
     pub event: ChatStreamEvent,

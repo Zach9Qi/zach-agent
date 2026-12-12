@@ -1,0 +1,5 @@
+# `ts-rs` 默认将 export_bindings 输出至 crate 目录下的 `bindings/`；
+# 统一收口到根 `target/ts-rs-bindings`，避免直接运行 `cargo test -p runtime-dto --features ts-export` 时污染工作区。
+# 未设置 `force = true`，因此 `scripts/sync-ipc-types.ts` 显式传入的 `TS_RS_EXPORT_DIR` 仍优先覆盖。
+[env]
+TS_RS_EXPORT_DIR = { value = "target/ts-rs-bindings", relative = true }

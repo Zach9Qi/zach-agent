@@ -214,18 +214,27 @@ _RUST_STEPS = (
     ),
     ("rs-test", ["cargo", "test", "--workspace"], False),
 )
+_IPC_CONTRACT_STEPS = (
+    ("ipc-dto-test", ["cargo", "test", "-p", "runtime-dto", "--features", "ts-export"], False),
+    (
+        "ipc-dto-clippy",
+        ["cargo", "clippy", "-p", "runtime-dto", "--all-targets", "--features", "ts-export", "--", "-D", "warnings"],
+        False,
+    ),
+    ("ipc-check", ["bun", "run", "ipc:check"], False),
+)
 
 
 def cmd_gate(args) -> int:
     # 暂存模式只看暂存区路径；默认看相对基线的全部改动（含工作区与未跟踪文件）。空列表按全量处理
     paths = _staged_paths() if args.staged else sorted(core.changes(args.base).keys())
     scope = ci_scope.classify_paths(paths)
-    active = [k for k in ("frontend", "e2e", "rust", "harness") if scope[k]]
+    active = [k for k in ci_scope.OUTPUT_KEYS if scope[k]]
     mode = "暂存区" if args.staged else "分支"
     print(f"[gate] {mode}变更域：" + (", ".join(active) if active else "docs-only"), flush=True)
 
     # 阶段 1：秒级静态检查（fe-lint / fe-typecheck / rs-fmt）互不争抢多核，按项并行执行以加速 pre-commit 与门禁
-    # 阶段 2：重型套件（fe-test / rs-clippy / rs-test / harness-test）各自吃满多核，串行执行避免 Windows 下 Vitest 5s 超时抖动
+    # 阶段 2：重型套件（fe-test / rs-clippy / rs-test / ipc-contract / harness-test）各自吃满多核，串行执行避免 Windows 下 Vitest 5s 超时抖动
     fast_jobs: list[tuple[str, list[str], dict[str, str] | None]] = []
     heavy_jobs: list[tuple[str, list[str], dict[str, str] | None]] = []
 
@@ -239,15 +248,20 @@ def cmd_gate(args) -> int:
                 heavy_jobs.append((name, cmd, None))
         if scope["e2e"] and not args.fast:
             heavy_jobs.append(("e2e-guards", ["bun", "run", "test:e2e-guards"], None))
-    if scope["rust"]:
+    cargo_env: dict[str, str] | None = None
+    if scope["rust"] or (scope["ipc-contract"] and not args.fast):
         cargo_env, alt_target = _cargo_env()
         if alt_target is not None:
             print(f"[gate] 检测到 target/debug/zach-agent.exe 被占用，自动复用共享构建目录：{alt_target}", flush=True)
+    if scope["rust"]:
         for name, cmd, fast in _RUST_STEPS:
             if fast:
                 fast_jobs.append((name, cmd, cargo_env))
             elif not args.fast:
                 heavy_jobs.append((name, cmd, cargo_env))
+    if scope["ipc-contract"] and not args.fast:
+        for name, cmd, _fast in _IPC_CONTRACT_STEPS:
+            heavy_jobs.append((name, cmd, cargo_env))
     if scope["harness"] and not args.fast:
         heavy_jobs.append(("harness-test", [sys.executable, "-m", "unittest", "discover", "-s", "harness/tests", "-q"], None))
         heavy_jobs.append(("harness-pi-test", ["bun", "run", "test:harness"], None))

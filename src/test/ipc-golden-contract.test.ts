@@ -1006,9 +1006,9 @@ describe("双端黄金 DTO 契约对齐（共享 src/test/fixtures/session-ipc-g
   });
 });
 
-// ---- G-09：Rust DTO 枚举与前端 TS 类型 / 运行时错误码集合双向对齐扫描 ----
+// ---- G-09：基于 ts-rs 生成产物的命令名、错误码集合、窄化别名、零 bigint/any 与 strictRequiredInputs 回归守卫 ----
 
-const RUST_DTO_SOURCES = import.meta.glob<string>("../../crates/runtime-dto/src/**/*.rs", {
+const GENERATED_IPC_SOURCES = import.meta.glob<string>("../types/ipc-*.generated.ts", {
   query: "?raw",
   import: "default",
   eager: true,
@@ -1020,322 +1020,172 @@ const TS_TYPE_SOURCES = import.meta.glob<string>("../types/**/*.ts", {
   eager: true,
 });
 
-type SerdeRenameRule = "lowercase" | "snake_case" | "SCREAMING_SNAKE_CASE" | "camelCase" | null;
+const SERVICE_SOURCES = import.meta.glob<string>(
+  ["../services/*.ts", "!../services/*.test.ts"],
+  { query: "?raw", import: "default", eager: true },
+);
 
-interface RustEnumMapping {
-  rustEnum: string;
-  tsType: string;
-  /** 若为 tagged union（如 StopReasonDto / ChatStreamEvent），填判别字段名；标量枚举省略。 */
-  tagField?: string;
-  /** 若前端内联在接口字段上（如 ChatMessageDto.role），填接口字段名。 */
-  interfaceField?: string;
-  /** Rust 侧保留但仅由前端视图态产生的变体（ipc-*.ts 严格排除，ui-*.ts 对应联合类型精确承接）。 */
-  frontendOnlyVariants?: {
-    variants: readonly string[];
-    uiTsType: string;
+const EXPECTED_GENERATED_IPC_FILES = [
+  "../types/ipc-app-info.generated.ts",
+  "../types/ipc-chat.generated.ts",
+  "../types/ipc-common.generated.ts",
+  "../types/ipc-policy.generated.ts",
+  "../types/ipc-provider.generated.ts",
+  "../types/ipc-terminal.generated.ts",
+] as const;
+
+const EXPECTED_TAURI_COMMANDS = [
+  "app_info",
+  "cancel_run",
+  "compact_session",
+  "delete_provider_profile",
+  "delete_session",
+  "get_runtime_status",
+  "get_security_policy",
+  "get_session_detail",
+  "get_terminal_shells",
+  "list_sessions",
+  "preview_rewind",
+  "refresh_provider_models",
+  "rename_session",
+  "resolve_approval",
+  "revoke_workspace_trust",
+  "rewind_session",
+  "save_provider_profile",
+  "save_security_policy",
+  "send_message",
+  "set_active_model",
+  "set_compaction_settings",
+  "set_max_steps",
+  "set_model_favorite",
+  "set_reasoning_effort",
+  "set_session_approval_mode",
+  "set_session_workspace",
+  "set_terminal_shell",
+  "sync_provider_models",
+  "terminal_attach",
+  "terminal_close",
+  "terminal_create",
+  "terminal_list_sessions",
+  "terminal_resize",
+  "terminal_watch_status",
+  "terminal_write_input",
+  "test_provider_model",
+] as const;
+
+interface TsFieldShape {
+  optional: boolean;
+  nullable: boolean;
+  typeText: string;
+}
+
+interface TsObjectTypeInfo {
+  fields: Map<string, TsFieldShape>;
+  intersectedTypes: string[];
+}
+
+function isTsNullType(node: ts.TypeNode | undefined): boolean {
+  if (!node) return false;
+  if (node.kind === ts.SyntaxKind.NullKeyword) return true;
+  if (ts.isLiteralTypeNode(node) && node.literal.kind === ts.SyntaxKind.NullKeyword) return true;
+  if (ts.isParenthesizedTypeNode(node)) return isTsNullType(node.type);
+  if (ts.isUnionTypeNode(node)) return node.types.some((t) => isTsNullType(t));
+  return false;
+}
+
+function parseTsTypeIndex(tsSources: Record<string, string>) {
+  const typeAliases = new Map<string, { node: ts.TypeNode; sf: ts.SourceFile; file: string }>();
+  const objectTypes = new Map<string, TsObjectTypeInfo>();
+
+  const collectMembers = (
+    members: ts.NodeArray<ts.TypeElement>,
+    sf: ts.SourceFile,
+    out: Map<string, TsFieldShape>,
+  ): void => {
+    for (const member of members) {
+      if (!ts.isPropertySignature(member)) continue;
+      const name = ts.isIdentifier(member.name)
+        ? member.name.text
+        : ts.isStringLiteral(member.name)
+          ? member.name.text
+          : null;
+      if (!name) continue;
+      out.set(name, {
+        optional: Boolean(member.questionToken),
+        nullable: isTsNullType(member.type),
+        typeText: member.type ? member.type.getText(sf).trim() : "",
+      });
+    }
   };
-}
 
-const DUAL_ENUM_MAPPINGS: readonly RustEnumMapping[] = [
-  { rustEnum: "PlatformDto", tsType: "Platform" },
-  { rustEnum: "IpcErrorCode", tsType: "IpcErrorCode" },
-  { rustEnum: "ApprovalDecisionDto", tsType: "ApprovalDecision", tagField: "kind" },
-  { rustEnum: "RevokeTrustTargetDto", tsType: "RevokeTrustTarget", tagField: "kind" },
-  { rustEnum: "ProtocolKindDto", tsType: "ProtocolKind" },
-  { rustEnum: "ProviderPresetIdDto", tsType: "ProviderPresetId" },
-  { rustEnum: "MetadataSourceDto", tsType: "MetadataSource" },
-  { rustEnum: "AuthModeDto", tsType: "AuthMode" },
-  { rustEnum: "ReasoningEffortDto", tsType: "ReasoningEffort" },
-  { rustEnum: "TerminalShellPreferenceDto", tsType: "TerminalShellPreference" },
-  { rustEnum: "TerminalShellKindDto", tsType: "TerminalShellKind" },
-  { rustEnum: "TerminalShellSyntaxDto", tsType: "TerminalShellSyntax" },
-  { rustEnum: "TerminalCwdTrustDto", tsType: "TerminalCwdTrust" },
-  { rustEnum: "TerminalCommandStateDto", tsType: "TerminalCommandState", tagField: "kind" },
-  { rustEnum: "TerminalStreamEventDto", tsType: "TerminalStreamEvent", tagField: "kind" },
-  { rustEnum: "TerminalRegistryEventDto", tsType: "TerminalRegistryEvent", tagField: "kind" },
-  { rustEnum: "ChatMessageRoleDto", tsType: "ChatMessageDto", interfaceField: "role" },
-  { rustEnum: "RunFinishedOutcomeDto", tsType: "RunFinishedOutcome" },
-  { rustEnum: "RewindFileActionDto", tsType: "RewindFileAction" },
-  { rustEnum: "StopReasonDto", tsType: "StopReasonDto", tagField: "kind" },
-  { rustEnum: "ImageSourceDto", tsType: "ImageSourceDto", tagField: "type" },
-  { rustEnum: "ToolResultContentDto", tsType: "ToolResultContentDto", tagField: "type" },
-  {
-    rustEnum: "ToolCallStatusDto",
-    tsType: "ToolCallStatus",
-    frontendOnlyVariants: { variants: ["running"], uiTsType: "TimelineToolCallStatus" },
-  },
-  {
-    rustEnum: "TraceStepStatusDto",
-    tsType: "TraceStepStatus",
-    frontendOnlyVariants: { variants: ["running"], uiTsType: "TimelineStepStatus" },
-  },
-  { rustEnum: "ToolOutputChannelDto", tsType: "ToolOutputChannel" },
-  { rustEnum: "CompactionTriggerKindDto", tsType: "CompactionTriggerKind" },
-  { rustEnum: "ContextUsageSourceDto", tsType: "ContextUsageSource" },
-  { rustEnum: "CompactSessionOutcomeDto", tsType: "CompactSessionOutcome" },
-  { rustEnum: "ChatStreamEvent", tsType: "ChatStreamEvent", tagField: "type" },
-];
-
-function stripRustComments(src: string): string {
-  let out = "";
-  let i = 0;
-  let blockDepth = 0;
-  while (i < src.length) {
-    const ch = src[i] ?? "";
-    const next = src[i + 1] ?? "";
-    if (blockDepth > 0) {
-      if (ch === "/" && next === "*") {
-        blockDepth += 1;
-        i += 2;
-      } else if (ch === "*" && next === "/") {
-        blockDepth -= 1;
-        i += 2;
-      } else {
-        if (ch === "\n") out += "\n";
-        i += 1;
-      }
-      continue;
-    }
-    if (ch === "/" && next === "/") {
-      while (i < src.length && src[i] !== "\n") i += 1;
-      continue;
-    }
-    if (ch === "/" && next === "*") {
-      blockDepth = 1;
-      i += 2;
-      continue;
-    }
-    if (ch === '"') {
-      out += ch;
-      i += 1;
-      while (i < src.length) {
-        const c = src[i] ?? "";
-        out += c;
-        i += 1;
-        if (c === "\\" && i < src.length) {
-          out += src[i] ?? "";
-          i += 1;
-        } else if (c === '"') {
-          break;
-        }
-      }
-      continue;
-    }
-    out += ch;
-    i += 1;
-  }
-  return out;
-}
-
-function applySerdeRename(variant: string, rule: SerdeRenameRule): string {
-  if (!rule) return variant;
-  if (rule === "lowercase") return variant.toLowerCase();
-  if (rule === "camelCase") {
-    return variant.length === 0 ? variant : (variant[0] ?? "").toLowerCase() + variant.slice(1);
-  }
-  // 与 serde_derive rename_all = "snake_case" / "SCREAMING_SNAKE_CASE" 同口径：在大写字母边界插入下划线。
-  let snake = "";
-  for (let i = 0; i < variant.length; i += 1) {
-    const ch = variant[i] ?? "";
-    if (i > 0 && ch >= "A" && ch <= "Z") snake += "_";
-    snake += ch.toLowerCase();
-  }
-  return rule === "SCREAMING_SNAKE_CASE" ? snake.toUpperCase() : snake;
-}
-
-function splitTopLevelCommas(body: string): string[] {
-  const parts: string[] = [];
-  let depth = 0;
-  let start = 0;
-  for (let i = 0; i < body.length; i += 1) {
-    const ch = body[i];
-    if (ch === "{" || ch === "(" || ch === "[") depth += 1;
-    else if (ch === "}" || ch === ")" || ch === "]") depth = Math.max(0, depth - 1);
-    else if (ch === "," && depth === 0) {
-      parts.push(body.slice(start, i));
-      start = i + 1;
-    }
-  }
-  parts.push(body.slice(start));
-  return parts;
-}
-
-/** 从 `pub enum` 起始偏移向回收集紧邻它的全部外层 `#[...]` 属性文本（遇到其他语法符号即停，不串扰前置 struct）。 */
-function collectPrecedingAttrs(src: string, enumStart: number): string {
-  const attrs: string[] = [];
-  let pos = enumStart;
-  while (pos > 0) {
-    while (pos > 0 && /\s/.test(src[pos - 1] ?? "")) pos -= 1;
-    if (pos === 0 || src[pos - 1] !== "]") break;
-    let depth = 0;
-    let i = pos - 1;
-    while (i >= 0) {
-      if (src[i] === "]") depth += 1;
-      else if (src[i] === "[") {
-        depth -= 1;
-        if (depth === 0) break;
-      }
-      i -= 1;
-    }
-    if (i <= 0 || src[i - 1] !== "#") break;
-    attrs.push(src.slice(i - 1, pos));
-    pos = i - 1;
-  }
-  return attrs.reverse().join("\n");
-}
-
-function extractRustDtoEnums(rustSources: Record<string, string>): Map<string, string[]> {
-  const result = new Map<string, string[]>();
-  for (const raw of Object.values(rustSources)) {
-    const src = stripRustComments(raw);
-    const enumRe = /\bpub\s+enum\s+([A-Za-z_][A-Za-z0-9_]*)\s*\{/g;
-    for (const match of src.matchAll(enumRe)) {
-      const name = match[1];
-      if (!name || match.index === undefined) continue;
-      const attrs = collectPrecedingAttrs(src, match.index);
-      const bodyStart = match.index + match[0].length;
-      let depth = 1;
-      let i = bodyStart;
-      while (i < src.length && depth > 0) {
-        if (src[i] === "{") depth += 1;
-        else if (src[i] === "}") depth -= 1;
-        i += 1;
-      }
-      const body = src.slice(bodyStart, i - 1);
-      const renameAllMatch = /\brename_all\s*=\s*"([^"]+)"/.exec(attrs);
-      const rule = (renameAllMatch?.[1] ?? null) as SerdeRenameRule;
-
-      const variants: string[] = [];
-      for (const chunk of splitTopLevelCommas(body)) {
-        const trimmed = chunk.trim();
-        if (!trimmed) continue;
-        // 剥离变体前所有 #[...] 属性后再读取变体名
-        let cursor = 0;
-        let vAttrs = "";
-        while (cursor < trimmed.length) {
-          while (cursor < trimmed.length && /\s/.test(trimmed[cursor] ?? "")) cursor += 1;
-          if (trimmed[cursor] === "#" && trimmed[cursor + 1] === "[") {
-            let d = 0;
-            const start = cursor;
-            cursor += 1;
-            while (cursor < trimmed.length) {
-              if (trimmed[cursor] === "[") d += 1;
-              else if (trimmed[cursor] === "]") {
-                d -= 1;
-                cursor += 1;
-                if (d === 0) break;
-                continue;
-              }
-              cursor += 1;
-            }
-            vAttrs += trimmed.slice(start, cursor) + "\n";
-            continue;
-          }
-          break;
-        }
-        const vNameMatch = /^([A-Za-z_][A-Za-z0-9_]*)/.exec(trimmed.slice(cursor));
-        if (!vNameMatch?.[1]) continue;
-        const vName = vNameMatch[1];
-        const explicitRename = /#\[serde\([^)]*\brename\s*=\s*"([^"]+)"/.exec(vAttrs);
-        variants.push(explicitRename?.[1] ?? applySerdeRename(vName, rule));
-      }
-      result.set(name, [...new Set(variants)].sort());
-    }
-  }
-  return result;
-}
-
-function buildTsTypeIndex(tsSources: Record<string, string>) {
-  const typeAliases = new Map<string, ts.TypeNode>();
-  const typeAliasFiles = new Map<string, string>();
-  const interfaces = new Map<string, ts.InterfaceDeclaration>();
-  const interfaceFiles = new Map<string, string>();
   for (const [file, content] of Object.entries(tsSources)) {
     const sf = ts.createSourceFile(file, content, ts.ScriptTarget.Latest, true, ts.ScriptKind.TS);
     sf.forEachChild((node) => {
       if (ts.isTypeAliasDeclaration(node)) {
-        typeAliases.set(node.name.text, node.type);
-        typeAliasFiles.set(node.name.text, file);
+        typeAliases.set(node.name.text, { node: node.type, sf, file });
+        if (ts.isTypeLiteralNode(node.type)) {
+          const fields = new Map<string, TsFieldShape>();
+          collectMembers(node.type.members, sf, fields);
+          objectTypes.set(node.name.text, { fields, intersectedTypes: [] });
+        } else if (ts.isIntersectionTypeNode(node.type)) {
+          const fields = new Map<string, TsFieldShape>();
+          const intersectedTypes: string[] = [];
+          for (const branch of node.type.types) {
+            if (ts.isTypeLiteralNode(branch)) {
+              collectMembers(branch.members, sf, fields);
+            } else if (ts.isTypeReferenceNode(branch) && ts.isIdentifier(branch.typeName)) {
+              intersectedTypes.push(branch.typeName.text);
+            }
+          }
+          objectTypes.set(node.name.text, { fields, intersectedTypes });
+        }
       } else if (ts.isInterfaceDeclaration(node)) {
-        interfaces.set(node.name.text, node);
-        interfaceFiles.set(node.name.text, file);
+        const fields = new Map<string, TsFieldShape>();
+        collectMembers(node.members, sf, fields);
+        objectTypes.set(node.name.text, { fields, intersectedTypes: [] });
       }
     });
   }
 
-  function collectStringLiterals(node: ts.TypeNode, visited = new Set<string>()): string[] {
+  function resolveStringLiterals(node: ts.TypeNode, visited = new Set<string>()): string[] {
     if (ts.isLiteralTypeNode(node) && ts.isStringLiteral(node.literal)) {
       return [node.literal.text];
     }
     if (ts.isUnionTypeNode(node)) {
-      return node.types.flatMap((t) => collectStringLiterals(t, visited));
+      return node.types.flatMap((t) => resolveStringLiterals(t, visited));
     }
     if (ts.isParenthesizedTypeNode(node)) {
-      return collectStringLiterals(node.type, visited);
+      return resolveStringLiterals(node.type, visited);
     }
     if (ts.isTypeReferenceNode(node) && ts.isIdentifier(node.typeName)) {
       const ref = node.typeName.text;
+      if (ref === "Exclude" && node.typeArguments && node.typeArguments.length === 2) {
+        const [baseNode, excludedNode] = node.typeArguments;
+        if (!baseNode || !excludedNode) return [];
+        const excluded = new Set(resolveStringLiterals(excludedNode, visited));
+        return resolveStringLiterals(baseNode, visited).filter((v) => !excluded.has(v));
+      }
       if (visited.has(ref)) return [];
       const target = typeAliases.get(ref);
       if (!target) return [];
       const next = new Set(visited);
       next.add(ref);
-      return collectStringLiterals(target, next);
+      return resolveStringLiterals(target.node, next);
     }
     return [];
   }
 
-  function collectTaggedValues(node: ts.TypeNode, tagField: string): string[] {
-    if (ts.isUnionTypeNode(node)) {
-      return node.types.flatMap((t) => collectTaggedValues(t, tagField));
-    }
-    if (ts.isParenthesizedTypeNode(node)) {
-      return collectTaggedValues(node.type, tagField);
-    }
-    if (ts.isTypeLiteralNode(node)) {
-      for (const member of node.members) {
-        if (
-          ts.isPropertySignature(member) &&
-          member.type &&
-          ((ts.isIdentifier(member.name) && member.name.text === tagField) ||
-            (ts.isStringLiteral(member.name) && member.name.text === tagField))
-        ) {
-          return collectStringLiterals(member.type);
-        }
-      }
-    }
-    return [];
+  function getLiterals(name: string): string[] {
+    const entry = typeAliases.get(name);
+    if (!entry) return [];
+    return [...new Set(resolveStringLiterals(entry.node))].sort();
   }
 
-  function resolveVariants(mapping: RustEnumMapping): string[] {
-    if (mapping.interfaceField) {
-      const iface = interfaces.get(mapping.tsType);
-      if (!iface) return [];
-      for (const member of iface.members) {
-        if (
-          ts.isPropertySignature(member) &&
-          member.type &&
-          ts.isIdentifier(member.name) &&
-          member.name.text === mapping.interfaceField
-        ) {
-          return [...new Set(collectStringLiterals(member.type))].sort();
-        }
-      }
-      return [];
-    }
-    const alias = typeAliases.get(mapping.tsType);
-    if (!alias) return [];
-    const raw = mapping.tagField
-      ? collectTaggedValues(alias, mapping.tagField)
-      : collectStringLiterals(alias);
-    return [...new Set(raw)].sort();
+  function getFile(name: string): string | undefined {
+    return typeAliases.get(name)?.file;
   }
 
-  function getTypeFile(name: string): string | undefined {
-    return typeAliasFiles.get(name) ?? interfaceFiles.get(name);
-  }
-
-  return { resolveVariants, getTypeFile };
+  return { getLiterals, getFile, objectTypes };
 }
 
 function extractIpcErrorCodes(ipcErrorServiceSource: string): string[] {
@@ -1368,739 +1218,176 @@ function extractIpcErrorCodes(ipcErrorServiceSource: string): string[] {
   return [...new Set(codes)].sort();
 }
 
-function extractRustStructCamelFields(
-  rustSources: Record<string, string>,
-  structName: string,
-): string[] {
-  for (const raw of Object.values(rustSources)) {
-    const src = stripRustComments(raw);
-    const re = new RegExp(`\\bpub\\s+struct\\s+${structName}\\s*\\{`);
-    const match = re.exec(src);
-    if (!match || match.index === undefined) continue;
-    const bodyStart = match.index + match[0].length;
-    let depth = 1;
-    let i = bodyStart;
-    while (i < src.length && depth > 0) {
-      if (src[i] === "{") depth += 1;
-      else if (src[i] === "}") depth -= 1;
-      i += 1;
-    }
-    const body = src.slice(bodyStart, i - 1);
-    const fields: string[] = [];
-    for (const m of body.matchAll(/\bpub\s+([a-z_][a-z0-9_]*)\s*:/g)) {
-      const snake = m[1];
-      if (!snake) continue;
-      fields.push(snake.replace(/_([a-z0-9])/g, (_, ch: string) => ch.toUpperCase()));
-    }
-    return [...new Set(fields)].sort();
-  }
-  return [];
-}
-
-function extractTsInterfaceFields(
-  tsSources: Record<string, string>,
-  interfaceName: string,
-): string[] {
-  for (const [file, content] of Object.entries(tsSources)) {
+function extractInvokedCommands(serviceSources: Record<string, string>): string[] {
+  const commands: string[] = [];
+  for (const [file, content] of Object.entries(serviceSources)) {
     const sf = ts.createSourceFile(file, content, ts.ScriptTarget.Latest, true, ts.ScriptKind.TS);
-    const fields: string[] = [];
-    sf.forEachChild((node) => {
-      if (ts.isInterfaceDeclaration(node) && node.name.text === interfaceName) {
-        for (const member of node.members) {
-          if (ts.isPropertySignature(member) && ts.isIdentifier(member.name)) {
-            fields.push(member.name.text);
-          }
-        }
+    const visit = (node: ts.Node): void => {
+      if (
+        ts.isCallExpression(node) &&
+        ts.isIdentifier(node.expression) &&
+        node.expression.text === "invoke" &&
+        node.arguments[0] &&
+        ts.isStringLiteral(node.arguments[0])
+      ) {
+        commands.push(node.arguments[0].text);
       }
-    });
-    if (fields.length > 0) return [...new Set(fields)].sort();
-  }
-  return [];
-}
-
-function diffDualEnums(
-  rustSources: Record<string, string>,
-  tsSources: Record<string, string>,
-  chatServiceSource: string,
-  mappings: readonly RustEnumMapping[],
-): string[] {
-  const rustEnums = extractRustDtoEnums(rustSources);
-  const ipcTsSources = Object.fromEntries(
-    Object.entries(tsSources).filter(([file]) => /(?:^|\/)ipc-[^/]+\.ts$/.test(file)),
-  );
-  const ipcTsIndex = buildTsTypeIndex(ipcTsSources);
-  const allTsIndex = buildTsTypeIndex(tsSources);
-  const issues: string[] = [];
-
-  const mappedRust = new Set(mappings.map((m) => m.rustEnum));
-  for (const name of [...rustEnums.keys()].sort()) {
-    if (!mappedRust.has(name)) {
-      issues.push(`Rust DTO 新增枚举 ${name} 未登记到 G-09 双端对齐映射表`);
-    }
-  }
-
-  for (const mapping of mappings) {
-    const rustVariants = rustEnums.get(mapping.rustEnum);
-    if (!rustVariants || rustVariants.length === 0) {
-      issues.push(`Rust DTO 缺少枚举 ${mapping.rustEnum}`);
-      continue;
-    }
-    const ipcVariants = ipcTsIndex.resolveVariants(mapping);
-    if (mapping.frontendOnlyVariants) {
-      const feOnly = new Set(mapping.frontendOnlyVariants.variants);
-      const missingInRust = [...feOnly].filter((v) => !rustVariants.includes(v));
-      if (missingInRust.length > 0) {
-        issues.push(
-          `${mapping.rustEnum} 已移除前端态变体 ${JSON.stringify(missingInRust)}，请清理 frontendOnlyVariants 配置`,
-        );
-      }
-      const expectedIpcVariants = rustVariants.filter((v) => !feOnly.has(v));
-      if (JSON.stringify(expectedIpcVariants) !== JSON.stringify(ipcVariants)) {
-        issues.push(
-          `${mapping.rustEnum} <-> ipc ${mapping.tsType} 失步：期望=${JSON.stringify(expectedIpcVariants)} vs TS=${JSON.stringify(ipcVariants)}`,
-        );
-      }
-      const uiDeclFile = allTsIndex.getTypeFile(mapping.frontendOnlyVariants.uiTsType);
-      if (!uiDeclFile || !/(?:^|\/)ui-[^/]+\.ts$/.test(uiDeclFile)) {
-        issues.push(
-          `${mapping.rustEnum} 的前端态类型 ${mapping.frontendOnlyVariants.uiTsType} 必须声明在 src/types/ui-*.ts 中（实际：${uiDeclFile ?? "缺失"}）`,
-        );
-      }
-      const uiVariants = allTsIndex.resolveVariants({
-        rustEnum: mapping.rustEnum,
-        tsType: mapping.frontendOnlyVariants.uiTsType,
-      });
-      if (JSON.stringify(rustVariants) !== JSON.stringify(uiVariants)) {
-        issues.push(
-          `${mapping.rustEnum} <-> ui ${mapping.frontendOnlyVariants.uiTsType} 失步：Rust=${JSON.stringify(rustVariants)} vs TS=${JSON.stringify(uiVariants)}`,
-        );
-      }
-      continue;
-    }
-    if (JSON.stringify(rustVariants) !== JSON.stringify(ipcVariants)) {
-      issues.push(
-        `${mapping.rustEnum} <-> ${mapping.tsType} 失步：Rust=${JSON.stringify(rustVariants)} vs TS=${JSON.stringify(ipcVariants)}`,
-      );
-    }
-  }
-
-  const rustErrorCodes = rustEnums.get("IpcErrorCode") ?? [];
-  const runtimeErrorCodes = extractIpcErrorCodes(chatServiceSource);
-  if (JSON.stringify(rustErrorCodes) !== JSON.stringify(runtimeErrorCodes)) {
-    issues.push(
-      `IpcErrorCode 与 src/services/ipc-error.ts#IPC_ERROR_CODES 失步：Rust=${JSON.stringify(rustErrorCodes)} vs ipc-error.ts=${JSON.stringify(runtimeErrorCodes)}`,
-    );
-  }
-
-  return issues;
-}
-
-describe("G-09 双端 DTO 枚举与运行时错误码集合双向扫描", () => {
-  it("负向自检：Rust 增删变体、TS 失步、ipc 混入前端态、chat.ts 漏同步或新增未登记枚举均被拦截", () => {
-    const sampleRust = {
-      "common.rs": [
-        '#[serde(rename_all = "SCREAMING_SNAKE_CASE")]',
-        "pub enum IpcErrorCode { InvalidInput, ExtraBackendCode }",
-        "pub enum UnmappedDto { Foo }",
-      ].join("\n"),
-      "provider.rs": [
-        '#[serde(rename_all = "camelCase")]',
-        "pub struct PrecedingStruct { pub ok: bool }",
-        '#[serde(rename_all = "snake_case")]',
-        "pub enum AuthModeDto { ApiKey, Bearer }",
-        "pub enum ProtocolKindDto {",
-        '  #[serde(rename = "anthropic_messages")] AnthropicMessages,',
-        '  #[serde(rename = "openai_responses")] OpenAiResponses,',
-        "}",
-      ].join("\n"),
-      "session.rs": [
-        '#[serde(rename_all = "snake_case")]',
-        "pub enum ToolCallStatusDto { Running, Completed, Error }",
-        '#[serde(rename_all = "snake_case")]',
-        "pub enum TraceStepStatusDto { Running, Completed, Failed }",
-      ].join("\n"),
+      ts.forEachChild(node, visit);
     };
-    const sampleTs = {
-      "ipc-common.ts": 'export type IpcErrorCode = "INVALID_INPUT";\n',
-      "ipc-provider.ts":
-        'export type AuthMode = "api_key" | "bearer";\nexport type ProtocolKind = "anthropic_messages";\n',
-      "ipc-chat.ts": [
-        'export type ToolCallStatus = "running" | "completed" | "error";',
-        'export type TraceStepStatus = "completed" | "failed";',
-        // 故意将应归属 ui-*.ts 的前端态类型误放进 ipc-chat.ts，验证文件归属检查拦截。
-        'export type TimelineStepStatus = "running" | TraceStepStatus;',
-      ].join("\n"),
-      "ui-chat.ts": 'export type TimelineToolCallStatus = "completed" | "error";\n',
+    visit(sf);
+  }
+  return [...new Set(commands)].sort();
+}
+
+function findForbiddenGeneratedTypes(sources: Record<string, string>): string[] {
+  const violations: string[] = [];
+  for (const [file, content] of Object.entries(sources).sort(([a], [b]) => a.localeCompare(b))) {
+    const sf = ts.createSourceFile(file, content, ts.ScriptTarget.Latest, true, ts.ScriptKind.TS);
+    const visit = (node: ts.Node): void => {
+      if (node.kind === ts.SyntaxKind.BigIntKeyword) {
+        violations.push(`${file}: 禁止生成 bigint`);
+      } else if (node.kind === ts.SyntaxKind.AnyKeyword) {
+        violations.push(`${file}: 禁止生成 any`);
+      }
+      ts.forEachChild(node, visit);
     };
-    const sampleService = 'const IPC_ERROR_CODES = new Set(["INVALID_INPUT"]);\n';
-    const subset: RustEnumMapping[] = [
-      { rustEnum: "IpcErrorCode", tsType: "IpcErrorCode" },
-      { rustEnum: "AuthModeDto", tsType: "AuthMode" },
-      { rustEnum: "ProtocolKindDto", tsType: "ProtocolKind" },
-      {
-        rustEnum: "ToolCallStatusDto",
-        tsType: "ToolCallStatus",
-        frontendOnlyVariants: { variants: ["running"], uiTsType: "TimelineToolCallStatus" },
-      },
-      {
-        rustEnum: "TraceStepStatusDto",
-        tsType: "TraceStepStatus",
-        frontendOnlyVariants: { variants: ["running"], uiTsType: "TimelineStepStatus" },
-      },
-    ];
-    const issues = diffDualEnums(sampleRust, sampleTs, sampleService, subset);
-    expect(issues.some((i) => i.includes("UnmappedDto"))).toBe(true);
-    expect(issues.some((i) => i.includes("IpcErrorCode <-> IpcErrorCode"))).toBe(true);
-    expect(issues.some((i) => i.includes("AuthModeDto"))).toBe(false);
-    expect(issues.some((i) => i.includes("ProtocolKindDto <-> ProtocolKind"))).toBe(true);
-    expect(issues.some((i) => i.includes("ToolCallStatusDto <-> ipc ToolCallStatus"))).toBe(true);
-    expect(issues.some((i) => i.includes("ToolCallStatusDto <-> ui TimelineToolCallStatus"))).toBe(
-      true,
-    );
-    expect(
-      issues.some((i) => i.includes("TimelineStepStatus 必须声明在 src/types/ui-*.ts 中")),
-    ).toBe(true);
-    expect(issues.some((i) => i.includes("IPC_ERROR_CODES"))).toBe(true);
-  });
-
-  it("真仓断言：crates/runtime-dto/src 全部 33 个 pub enum、AppInfo 与 src/types 与 src/services/ipc-error.ts 100% 一致", () => {
-    expect(Object.keys(RUST_DTO_SOURCES).length).toBeGreaterThanOrEqual(7);
-    expect(Object.keys(TS_TYPE_SOURCES).length).toBeGreaterThanOrEqual(6);
-    // G-03：src/types/ 下所有文件均须遵循 ipc-*.ts 或 ui-*.ts 命名，防止绕过类型分层。
-    const unnamedTypes = Object.keys(TS_TYPE_SOURCES).filter(
-      (file) => !/(?:^|\/)(?:ipc|ui)-[^/]+\.ts$/.test(file),
-    );
-    expect(unnamedTypes, "src/types/ 仅允许 ipc-*.ts 与 ui-*.ts 命名").toEqual([]);
-    expect(
-      diffDualEnums(RUST_DTO_SOURCES, TS_TYPE_SOURCES, IPC_ERROR_SERVICE_SOURCE, DUAL_ENUM_MAPPINGS),
-    ).toEqual([]);
-    const ipcTsSources = Object.fromEntries(
-      Object.entries(TS_TYPE_SOURCES).filter(([file]) => /(?:^|\/)ipc-[^/]+\.ts$/.test(file)),
-    );
-    expect(extractTsInterfaceFields(ipcTsSources, "AppInfo")).toEqual(
-      extractRustStructCamelFields(RUST_DTO_SOURCES, "AppInfo"),
-    );
-    for (const structName of [
-      "SessionSummaryDto",
-      "SessionCostSummaryDto",
-      "SessionDetailDto",
-      "TraceStepDto",
-      "SessionCompactionDto",
-    ]) {
-      expect(extractTsInterfaceFields(ipcTsSources, structName), `${structName} 字段集合漂移`).toEqual(
-        extractRustStructCamelFields(RUST_DTO_SOURCES, structName),
-      );
-    }
-  });
-});
-
-// ---- G-09（扩展）：crates/runtime-dto/src 全部 pub struct 字段名与必填/可选/可空双向扫描（T-111） ----
-
-interface RustStructMapping {
-  rustStruct: string;
-  tsType: string;
-  /** "dto" 为 Rust 序列化下发（或双向传输）结构体；"input" 为仅由前端构造传入 Rust 反序列化的入参结构体。 */
-  kind: "dto" | "input";
-  /**
-   * 仅用于 kind="input"：Rust 带有 #[serde(default)] 兜底，但 TS 侧刻意声明为必填以强制调用方显式传值
-   * （如 SetMaxStepsInput.maxSteps: number | null、SaveProviderProfileInput.syncedModels: string[]）。
-   */
-  strictRequiredInputs?: readonly string[];
-  /** 若 Rust 侧含 #[serde(flatten)] 字段，填 TS 交叉类型中应组合的类型名（如 ChatStreamEnvelope & ChatStreamEvent）。 */
-  flattenedType?: string;
+    visit(sf);
+  }
+  return violations;
 }
 
-interface RustStructFieldInfo {
-  wireName: string;
-  isOption: boolean;
-  hasDefault: boolean;
-  skipSerializingIf: boolean;
-}
-
-interface RustStructDef {
-  fields: Map<string, RustStructFieldInfo>;
-  flattenedCount: number;
-}
-
-interface TsStructFieldInfo {
+interface FieldExpectation {
+  typeName: string;
+  field: string;
   optional: boolean;
   nullable: boolean;
 }
 
-interface TsStructDef {
-  fields: Map<string, TsStructFieldInfo>;
-  intersectedTypes: string[];
-}
-
-const DUAL_STRUCT_MAPPINGS: readonly RustStructMapping[] = [
-  // common.rs (2)
-  { rustStruct: "AppInfo", tsType: "AppInfo", kind: "dto" },
-  { rustStruct: "IpcError", tsType: "IpcError", kind: "dto" },
-  // approval.rs (2)
-  { rustStruct: "ResolveApprovalInput", tsType: "ResolveApprovalInput", kind: "input" },
-  { rustStruct: "ResolveApprovalAck", tsType: "ResolveApprovalAck", kind: "dto" },
-  // model_catalog.rs (5)
-  { rustStruct: "FlatModelPricingDto", tsType: "FlatModelPricingDto", kind: "dto" },
-  { rustStruct: "ContextPricingTierDto", tsType: "ContextPricingTierDto", kind: "dto" },
-  { rustStruct: "ModelPricingDto", tsType: "ModelPricingDto", kind: "dto" },
-  { rustStruct: "ModelOverrideDto", tsType: "ModelOverrideDto", kind: "dto" },
-  { rustStruct: "ResolvedModelMetaDto", tsType: "ResolvedModelMetaDto", kind: "dto" },
-  // policy.rs (6)
-  { rustStruct: "CommandPrefixRuleDto", tsType: "CommandPrefixRuleDto", kind: "dto" },
-  { rustStruct: "WorkspaceExtraDirDto", tsType: "WorkspaceExtraDirDto", kind: "dto" },
-  { rustStruct: "WorkspaceTrustEntryDto", tsType: "WorkspaceTrustEntryDto", kind: "dto" },
-  { rustStruct: "SecurityPolicyDto", tsType: "SecurityPolicyDto", kind: "dto" },
-  { rustStruct: "SaveSecurityPolicyInput", tsType: "SaveSecurityPolicyInput", kind: "input" },
-  { rustStruct: "RevokeWorkspaceTrustInput", tsType: "RevokeWorkspaceTrustInput", kind: "input" },
-  // provider.rs (17)
-  { rustStruct: "ProviderPresetDto", tsType: "ProviderPresetDto", kind: "dto" },
-  { rustStruct: "CustomConnectionDto", tsType: "CustomConnectionDto", kind: "dto" },
-  { rustStruct: "ProviderProfileDto", tsType: "ProviderProfileDto", kind: "dto" },
-  { rustStruct: "ModelRefDto", tsType: "ModelRefDto", kind: "dto" },
-  { rustStruct: "RuntimeStatusDto", tsType: "RuntimeStatusDto", kind: "dto" },
-  {
-    rustStruct: "SaveProviderProfileInput",
-    tsType: "SaveProviderProfileInput",
-    kind: "input",
-    strictRequiredInputs: ["syncedModels", "customModels", "modelOverrides"],
-  },
-  { rustStruct: "DeleteProviderProfileInput", tsType: "DeleteProviderProfileInput", kind: "input" },
-  { rustStruct: "SetActiveModelInput", tsType: "SetActiveModelInput", kind: "input" },
-  {
-    rustStruct: "SetReasoningEffortInput",
-    tsType: "SetReasoningEffortInput",
-    kind: "input",
-    strictRequiredInputs: ["effort"],
-  },
-  { rustStruct: "SetModelFavoriteInput", tsType: "SetModelFavoriteInput", kind: "input" },
-  {
-    rustStruct: "SetMaxStepsInput",
-    tsType: "SetMaxStepsInput",
-    kind: "input",
-    strictRequiredInputs: ["maxSteps"],
-  },
-  { rustStruct: "SetCompactionSettingsInput", tsType: "SetCompactionSettingsInput", kind: "input" },
-  { rustStruct: "SyncProviderModelsInput", tsType: "SyncProviderModelsInput", kind: "input" },
-  { rustStruct: "SyncProviderModelsResult", tsType: "SyncProviderModelsResult", kind: "dto" },
-  { rustStruct: "RefreshProviderModelsInput", tsType: "RefreshProviderModelsInput", kind: "input" },
-  { rustStruct: "TestProviderModelInput", tsType: "TestProviderModelInput", kind: "input" },
-  { rustStruct: "TestProviderModelResult", tsType: "TestProviderModelResult", kind: "dto" },
-  // compaction.rs (4)
-  { rustStruct: "SessionCompactionDto", tsType: "SessionCompactionDto", kind: "dto" },
-  { rustStruct: "ContextStatusDto", tsType: "ContextStatusDto", kind: "dto" },
-  { rustStruct: "CompactSessionInput", tsType: "CompactSessionInput", kind: "input" },
-  { rustStruct: "CompactSessionResultDto", tsType: "CompactSessionResultDto", kind: "dto" },
-  // session.rs (21)
-  { rustStruct: "SendMessageInput", tsType: "SendMessageInput", kind: "input" },
-  { rustStruct: "StartRunAck", tsType: "StartRunAck", kind: "dto" },
-  { rustStruct: "CancelRunInput", tsType: "CancelRunInput", kind: "input" },
-  { rustStruct: "CancelRunAck", tsType: "CancelRunAck", kind: "dto" },
-  { rustStruct: "SessionIdInput", tsType: "SessionIdInput", kind: "input" },
-  { rustStruct: "RenameSessionInput", tsType: "RenameSessionInput", kind: "input" },
-  { rustStruct: "SetSessionWorkspaceInput", tsType: "SetSessionWorkspaceInput", kind: "input" },
-  { rustStruct: "SetSessionApprovalModeInput", tsType: "SetSessionApprovalModeInput", kind: "input" },
-  { rustStruct: "SessionSummaryDto", tsType: "SessionSummaryDto", kind: "dto" },
-  { rustStruct: "SessionCostSummaryDto", tsType: "SessionCostSummaryDto", kind: "dto" },
-  { rustStruct: "DeleteSessionAck", tsType: "DeleteSessionAck", kind: "dto" },
-  { rustStruct: "TokenUsageDto", tsType: "TokenUsageDto", kind: "dto" },
-  { rustStruct: "ChatMessageDto", tsType: "ChatMessageDto", kind: "dto" },
-  { rustStruct: "RewindSessionInput", tsType: "RewindSessionInput", kind: "input" },
-  { rustStruct: "RewindAffectedFileDto", tsType: "RewindAffectedFileDto", kind: "dto" },
-  { rustStruct: "RewindPreviewDto", tsType: "RewindPreviewDto", kind: "dto" },
-  { rustStruct: "RewindSessionResultDto", tsType: "RewindSessionResultDto", kind: "dto" },
-  { rustStruct: "SessionDetailDto", tsType: "SessionDetailDto", kind: "dto" },
-  { rustStruct: "ToolOutputDto", tsType: "ToolOutputDto", kind: "dto" },
-  { rustStruct: "TraceToolCallDto", tsType: "TraceToolCallDto", kind: "dto" },
-  { rustStruct: "TraceStepDto", tsType: "TraceStepDto", kind: "dto" },
-  // stream.rs (2)
-  { rustStruct: "PartialUsageDto", tsType: "PartialTokenUsageDto", kind: "dto" },
-  {
-    rustStruct: "ChatStreamEnvelope",
-    tsType: "ChatStreamEnvelope",
-    kind: "dto",
-    flattenedType: "ChatStreamEvent",
-  },
-  // terminal.rs (10)
-  { rustStruct: "TerminalShellOptionDto", tsType: "TerminalShellOptionDto", kind: "dto" },
-  { rustStruct: "TerminalShellsDto", tsType: "TerminalShellsDto", kind: "dto" },
-  {
-    rustStruct: "SetTerminalShellInput",
-    tsType: "SetTerminalShellInput",
-    kind: "input",
-    strictRequiredInputs: ["shell"],
-  },
-  { rustStruct: "TerminalSessionDto", tsType: "TerminalSessionDto", kind: "dto" },
-  { rustStruct: "TerminalSnapshotDto", tsType: "TerminalSnapshotDto", kind: "dto" },
-  { rustStruct: "TerminalCreateInput", tsType: "TerminalCreateInput", kind: "input" },
-  { rustStruct: "TerminalAttachInput", tsType: "TerminalAttachInput", kind: "input" },
-  { rustStruct: "TerminalWriteInput", tsType: "TerminalWriteInput", kind: "input" },
-  { rustStruct: "TerminalResizeInput", tsType: "TerminalResizeInput", kind: "input" },
-  { rustStruct: "TerminalCloseInput", tsType: "TerminalCloseInput", kind: "input" },
-];
-
-function splitTopLevelStructFields(body: string): string[] {
-  const parts: string[] = [];
-  let depth = 0;
-  let angle = 0;
-  let inString = false;
-  let start = 0;
-  for (let i = 0; i < body.length; i += 1) {
-    const ch = body[i];
-    if (inString) {
-      if (ch === "\\") {
-        i += 1;
-      } else if (ch === '"') {
-        inString = false;
-      }
-      continue;
-    }
-    if (ch === '"') {
-      inString = true;
-      continue;
-    }
-    if (ch === "{" || ch === "(" || ch === "[") depth += 1;
-    else if (ch === "}" || ch === ")" || ch === "]") depth = Math.max(0, depth - 1);
-    else if (ch === "<" && depth === 0) angle += 1;
-    else if (ch === ">" && depth === 0) angle = Math.max(0, angle - 1);
-    else if (ch === "," && depth === 0 && angle === 0) {
-      parts.push(body.slice(start, i));
-      start = i + 1;
-    }
-  }
-  parts.push(body.slice(start));
-  return parts;
-}
-
-function snakeToCamel(name: string): string {
-  return name.replace(/_([a-z0-9])/g, (_, ch: string) => ch.toUpperCase());
-}
-
-function extractRustDtoStructs(rustSources: Record<string, string>): Map<string, RustStructDef> {
-  const result = new Map<string, RustStructDef>();
-  for (const raw of Object.values(rustSources)) {
-    const src = stripRustComments(raw);
-    const structRe = /\bpub\s+struct\s+([A-Za-z_][A-Za-z0-9_]*)\s*\{/g;
-    for (const match of src.matchAll(structRe)) {
-      const name = match[1];
-      if (!name || match.index === undefined) continue;
-      const structAttrs = collectPrecedingAttrs(src, match.index);
-      const renameAllMatch = /\brename_all\s*=\s*"([^"]+)"/.exec(structAttrs);
-      const renameAll = renameAllMatch?.[1] ?? null;
-      const bodyStart = match.index + match[0].length;
-      let depth = 1;
-      let i = bodyStart;
-      while (i < src.length && depth > 0) {
-        if (src[i] === "{") depth += 1;
-        else if (src[i] === "}") depth -= 1;
-        i += 1;
-      }
-      const body = src.slice(bodyStart, i - 1);
-      const fields = new Map<string, RustStructFieldInfo>();
-      let flattenedCount = 0;
-
-      for (const chunk of splitTopLevelStructFields(body)) {
-        const trimmed = chunk.trim();
-        if (!trimmed) continue;
-        let cursor = 0;
-        let fieldAttrs = "";
-        while (cursor < trimmed.length) {
-          while (cursor < trimmed.length && /\s/.test(trimmed[cursor] ?? "")) cursor += 1;
-          if (trimmed[cursor] === "#" && trimmed[cursor + 1] === "[") {
-            let d = 0;
-            let inStr = false;
-            const attrStart = cursor;
-            cursor += 1;
-            while (cursor < trimmed.length) {
-              const c = trimmed[cursor];
-              if (inStr) {
-                if (c === "\\") cursor += 2;
-                else {
-                  if (c === '"') inStr = false;
-                  cursor += 1;
-                }
-                continue;
-              }
-              if (c === '"') {
-                inStr = true;
-                cursor += 1;
-                continue;
-              }
-              if (c === "[") d += 1;
-              else if (c === "]") {
-                d -= 1;
-                cursor += 1;
-                if (d === 0) break;
-                continue;
-              }
-              cursor += 1;
-            }
-            fieldAttrs += trimmed.slice(attrStart, cursor) + "\n";
-            continue;
-          }
-          break;
-        }
-        const decl = trimmed.slice(cursor);
-        const fieldMatch = /^pub\s+([a-z_][a-z0-9_]*)\s*:\s*([\s\S]+)$/.exec(decl);
-        if (!fieldMatch?.[1] || !fieldMatch[2]) continue;
-        const rustName = fieldMatch[1];
-        const rustType = fieldMatch[2].trim();
-        if (/#\[serde\([^)]*\bflatten\b/.test(fieldAttrs)) {
-          flattenedCount += 1;
-          continue;
-        }
-        const explicitRename = /#\[serde\([^)]*\brename\s*=\s*"([^"]+)"/.exec(fieldAttrs)?.[1];
-        const wireName =
-          explicitRename ?? (renameAll === "camelCase" ? snakeToCamel(rustName) : rustName);
-        fields.set(wireName, {
-          wireName,
-          isOption: /^Option\s*</.test(rustType),
-          hasDefault: /#\[serde\([^)]*\bdefault\b/.test(fieldAttrs),
-          skipSerializingIf: /#\[serde\([^)]*\bskip_serializing_if\s*=/.test(fieldAttrs),
-        });
-      }
-      result.set(name, { fields, flattenedCount });
-    }
-  }
-  return result;
-}
-
-function isTsNullType(node: ts.TypeNode | undefined): boolean {
-  if (!node) return false;
-  if (node.kind === ts.SyntaxKind.NullKeyword) return true;
-  if (ts.isLiteralTypeNode(node) && node.literal.kind === ts.SyntaxKind.NullKeyword) return true;
-  if (ts.isParenthesizedTypeNode(node)) return isTsNullType(node.type);
-  if (ts.isUnionTypeNode(node)) return node.types.some((t) => isTsNullType(t));
-  return false;
-}
-
-function collectTsObjectProperties(
-  members: ts.NodeArray<ts.TypeElement>,
-  out: Map<string, TsStructFieldInfo>,
-): void {
-  for (const member of members) {
-    if (!ts.isPropertySignature(member)) continue;
-    const name = ts.isIdentifier(member.name)
-      ? member.name.text
-      : ts.isStringLiteral(member.name)
-        ? member.name.text
-        : null;
-    if (!name) continue;
-    out.set(name, {
-      optional: Boolean(member.questionToken),
-      nullable: isTsNullType(member.type),
-    });
-  }
-}
-
-function extractTsStructDefs(tsSources: Record<string, string>): Map<string, TsStructDef> {
-  const result = new Map<string, TsStructDef>();
-  for (const [file, content] of Object.entries(tsSources)) {
-    const sf = ts.createSourceFile(file, content, ts.ScriptTarget.Latest, true, ts.ScriptKind.TS);
-    sf.forEachChild((node) => {
-      if (ts.isInterfaceDeclaration(node)) {
-        const fields = new Map<string, TsStructFieldInfo>();
-        collectTsObjectProperties(node.members, fields);
-        result.set(node.name.text, { fields, intersectedTypes: [] });
-      } else if (ts.isTypeAliasDeclaration(node) && ts.isIntersectionTypeNode(node.type)) {
-        const fields = new Map<string, TsStructFieldInfo>();
-        const intersectedTypes: string[] = [];
-        for (const branch of node.type.types) {
-          if (ts.isTypeLiteralNode(branch)) {
-            collectTsObjectProperties(branch.members, fields);
-          } else if (ts.isTypeReferenceNode(branch) && ts.isIdentifier(branch.typeName)) {
-            intersectedTypes.push(branch.typeName.text);
-          }
-        }
-        result.set(node.name.text, { fields, intersectedTypes });
-      }
-    });
-  }
-  return result;
-}
-
-function diffDualStructs(
-  rustSources: Record<string, string>,
-  tsSources: Record<string, string>,
-  mappings: readonly RustStructMapping[],
+function checkInputFieldExpectations(
+  sources: Record<string, string>,
+  expectations: readonly FieldExpectation[],
 ): string[] {
-  const rustStructs = extractRustDtoStructs(rustSources);
-  const ipcTsSources = Object.fromEntries(
-    Object.entries(tsSources).filter(([file]) => /(?:^|\/)ipc-[^/]+\.ts$/.test(file)),
-  );
-  const tsStructs = extractTsStructDefs(ipcTsSources);
+  const { objectTypes } = parseTsTypeIndex(sources);
   const issues: string[] = [];
-
-  const mappedRust = new Set(mappings.map((m) => m.rustStruct));
-  for (const name of [...rustStructs.keys()].sort()) {
-    if (!mappedRust.has(name)) {
-      issues.push(`Rust DTO 新增结构体 ${name} 未登记到 G-09 结构体对齐映射表`);
-    }
-  }
-
-  for (const mapping of mappings) {
-    const rDef = rustStructs.get(mapping.rustStruct);
-    if (!rDef) {
-      issues.push(`Rust DTO 缺少结构体 ${mapping.rustStruct}`);
+  for (const exp of expectations) {
+    const obj = objectTypes.get(exp.typeName);
+    if (!obj) {
+      issues.push(`缺少生成类型 ${exp.typeName}`);
       continue;
     }
-    const tDef = tsStructs.get(mapping.tsType);
-    if (!tDef) {
-      issues.push(`src/types/ipc-*.ts 缺少类型 ${mapping.tsType}（对应 Rust ${mapping.rustStruct}）`);
+    const actual = obj.fields.get(exp.field);
+    if (!actual) {
+      issues.push(`${exp.typeName} 缺少字段 ${exp.field}`);
       continue;
     }
-
-    if (rDef.flattenedCount > 0) {
-      if (!mapping.flattenedType || !tDef.intersectedTypes.includes(mapping.flattenedType)) {
-        issues.push(
-          `${mapping.rustStruct} <-> ${mapping.tsType} 缺少 #[serde(flatten)] 对应的交叉类型 ${mapping.flattenedType ?? "<未登记>"}`,
-        );
-      }
-    } else if (mapping.flattenedType) {
+    if (actual.optional !== exp.optional || actual.nullable !== exp.nullable) {
       issues.push(
-        `${mapping.rustStruct} 无 #[serde(flatten)] 字段，请移除冗余 flattenedType=${mapping.flattenedType}`,
+        `${exp.typeName}.${exp.field} 可选/可空漂移：期望 optional=${String(exp.optional)}, nullable=${String(exp.nullable)}，实际 optional=${String(actual.optional)}, nullable=${String(actual.nullable)}`,
       );
     }
-
-    const rKeys = [...rDef.fields.keys()].sort();
-    const tKeys = [...tDef.fields.keys()].sort();
-    if (JSON.stringify(rKeys) !== JSON.stringify(tKeys)) {
-      issues.push(
-        `${mapping.rustStruct} <-> ${mapping.tsType} 字段集合失步：Rust=${JSON.stringify(rKeys)} vs TS=${JSON.stringify(tKeys)}`,
-      );
-      continue;
-    }
-
-    const strictSet = new Set(mapping.strictRequiredInputs ?? []);
-    for (const strictField of strictSet) {
-      const rf = rDef.fields.get(strictField);
-      const tf = tDef.fields.get(strictField);
-      if (!rf || !tf || !rf.hasDefault || tf.optional) {
-        issues.push(
-          `${mapping.rustStruct}.${strictField} 的 strictRequiredInputs 豁免已失效（须满足 Rust #[serde(default)] 且 TS 必填）`,
-        );
-      }
-    }
-
-    for (const key of rKeys) {
-      const rf = rDef.fields.get(key);
-      const tf = tDef.fields.get(key);
-      if (!rf || !tf) continue;
-
-      if (mapping.kind === "dto") {
-        if (rf.skipSerializingIf) {
-          if (!tf.optional || tf.nullable) {
-            issues.push(
-              `${mapping.rustStruct}.${key} 在 Rust 含 skip_serializing_if，TS ${mapping.tsType}.${key} 必须标记为可选 (?) 且非 null`,
-            );
-          }
-        } else if (rf.isOption) {
-          if (tf.optional || !tf.nullable) {
-            issues.push(
-              `${mapping.rustStruct}.${key} 为无 skip_serializing_if 的 Option<T>，TS ${mapping.tsType}.${key} 须为必填且可空 (| null)`,
-            );
-          }
-        } else if (tf.optional || tf.nullable) {
-          issues.push(
-            `${mapping.rustStruct}.${key} 为 Rust 必填非空字段，TS ${mapping.tsType}.${key} 不应标为可选 (?) 或可空 (| null)`,
-          );
-        }
-      } else {
-        if (tf.optional && !rf.hasDefault) {
-          issues.push(
-            `TS ${mapping.tsType}.${key} 标为可选 (?)，但 Rust ${mapping.rustStruct}.${key} 缺少 #[serde(default)]`,
-          );
-        }
-        if (tf.nullable && !rf.isOption) {
-          issues.push(
-            `TS ${mapping.tsType}.${key} 允许 null，但 Rust ${mapping.rustStruct}.${key} 非 Option<T>`,
-          );
-        }
-        if (rf.hasDefault && !tf.optional && !strictSet.has(key)) {
-          issues.push(
-            `Rust ${mapping.rustStruct}.${key} 含 #[serde(default)]，但 TS ${mapping.tsType}.${key} 标为必填且未在 strictRequiredInputs 登记`,
-          );
-        }
-        if (rf.isOption && !rf.hasDefault && (tf.optional || !tf.nullable)) {
-          issues.push(
-            `Rust ${mapping.rustStruct}.${key} 为无 default 的 Option<T>，TS ${mapping.tsType}.${key} 须为必填可空 (| null)`,
-          );
-        }
-      }
-    }
   }
-
   return issues;
 }
 
-describe("G-09 双端 DTO 结构体字段与可选/可空语义全量双向扫描", () => {
-  it("负向自检：Rust 新增未登记结构体、字段名漂移、skip_serializing_if/Option/default 可选性与可空性失步、flatten 缺失均被拦截", () => {
-    const sampleRust = {
-      "demo.rs": [
-        '#[serde(rename_all = "camelCase")]',
-        "pub struct UnregisteredDto { pub ok: bool }",
-        '#[serde(rename_all = "camelCase")]',
-        "pub struct SampleOutputDto {",
-        "  pub required_id: String,",
-        '  #[serde(default, skip_serializing_if = "Option::is_none")]',
-        "  pub omitted_note: Option<String>,",
-        "  pub nullable_code: Option<String>,",
-        "  pub items: BTreeMap<String, u64>,",
-        "}",
-        '#[serde(rename_all = "camelCase")]',
-        "pub struct SampleInput {",
-        "  pub target_id: String,",
-        "  #[serde(default)]",
-        "  pub extra_flag: Option<bool>,",
-        "}",
-        '#[serde(rename_all = "camelCase")]',
-        "pub struct SampleEnvelope {",
-        "  pub seq: u64,",
-        "  #[serde(flatten)]",
-        "  pub event: SampleEvent,",
-        "}",
+const INPUT_CONTRACT_EXPECTATIONS: readonly FieldExpectation[] = [
+  // strictRequiredInputs：虽在 Rust 带 #[serde(default)]，但契约要求前端显式传值
+  { typeName: "SaveProviderProfileInput", field: "syncedModels", optional: false, nullable: false },
+  { typeName: "SaveProviderProfileInput", field: "customModels", optional: false, nullable: false },
+  { typeName: "SaveProviderProfileInput", field: "modelOverrides", optional: false, nullable: false },
+  { typeName: "SetReasoningEffortInput", field: "effort", optional: false, nullable: true },
+  { typeName: "SetMaxStepsInput", field: "maxSteps", optional: false, nullable: true },
+  { typeName: "SetTerminalShellInput", field: "shell", optional: false, nullable: true },
+  // 既可省略又可显式传 null 的入参字段与非 Option default 字段
+  { typeName: "SendMessageInput", field: "sessionId", optional: true, nullable: true },
+  { typeName: "SendMessageInput", field: "workspaceRoot", optional: true, nullable: true },
+  { typeName: "SendMessageInput", field: "approvalMode", optional: true, nullable: true },
+  { typeName: "CancelRunInput", field: "runId", optional: true, nullable: true },
+  { typeName: "SetSessionWorkspaceInput", field: "workspaceRoot", optional: true, nullable: true },
+  { typeName: "CompactSessionInput", field: "focus", optional: true, nullable: true },
+  { typeName: "TerminalCreateInput", field: "cwd", optional: true, nullable: true },
+  { typeName: "TerminalCreateInput", field: "cols", optional: true, nullable: true },
+  { typeName: "TerminalCreateInput", field: "rows", optional: true, nullable: true },
+  { typeName: "SaveProviderProfileInput", field: "apiKey", optional: true, nullable: true },
+  { typeName: "SaveProviderProfileInput", field: "clearApiKey", optional: true, nullable: false },
+];
+
+describe("G-09 ts-rs 生成契约守卫：命令名、错误码集合、零 bigint/any、窄化语义与 strictRequiredInputs", () => {
+  it("负向自检：拦截 bigint/any 泄漏、IPC_ERROR_CODES 漂移以及 strictRequiredInputs 退化为可选", () => {
+    const anyKeyword = ["an", "y"].join("");
+    const badGenerated = {
+      "ipc-bad.generated.ts": [
+        `export type BadDto = { seq: bigint; payload: ${anyKeyword} };`,
+        "export type SetMaxStepsInput = { maxSteps?: number | null };",
+        'export type IpcErrorCode = "INVALID_INPUT" | "EXTRA_CODE";',
       ].join("\n"),
     };
-    const sampleTs = {
-      "ipc-demo.ts": [
-        "export interface SampleOutputDto {",
-        "  requiredId: string | null;",
-        "  omittedNote: string;",
-        "  nullableCode?: string;",
-        "  items: Record<string, number>;",
-        "}",
-        "export interface SampleInput {",
-        "  targetId?: string | null;",
-        "  extraFlag: boolean | null;",
-        "}",
-        "export interface SampleEnvelope {",
-        "  seq: number;",
-        "}",
-      ].join("\n"),
-    };
-    const subset: RustStructMapping[] = [
-      { rustStruct: "SampleOutputDto", tsType: "SampleOutputDto", kind: "dto" },
-      { rustStruct: "SampleInput", tsType: "SampleInput", kind: "input" },
-      {
-        rustStruct: "SampleEnvelope",
-        tsType: "SampleEnvelope",
-        kind: "dto",
-        flattenedType: "SampleEvent",
-      },
-    ];
-    const issues = diffDualStructs(sampleRust, sampleTs, subset);
-    expect(issues.some((i) => i.includes("UnregisteredDto"))).toBe(true);
-    expect(issues.some((i) => i.includes("SampleOutputDto.requiredId"))).toBe(true);
-    expect(issues.some((i) => i.includes("SampleOutputDto.omittedNote"))).toBe(true);
-    expect(issues.some((i) => i.includes("SampleOutputDto.nullableCode"))).toBe(true);
-    expect(issues.some((i) => i.includes("SampleOutputDto.items"))).toBe(false);
-    expect(issues.some((i) => i.includes("SampleInput.targetId 标为可选"))).toBe(true);
-    expect(issues.some((i) => i.includes("SampleInput.targetId 允许 null"))).toBe(true);
-    expect(issues.some((i) => i.includes("SampleInput.extraFlag"))).toBe(true);
-    expect(issues.some((i) => i.includes("SampleEnvelope") && i.includes("flatten"))).toBe(true);
+    const forbidden = findForbiddenGeneratedTypes(badGenerated);
+    expect(forbidden.some((m) => m.includes("bigint"))).toBe(true);
+    expect(forbidden.some((m) => m.includes("any"))).toBe(true);
+
+    const strictIssues = checkInputFieldExpectations(badGenerated, [
+      { typeName: "SetMaxStepsInput", field: "maxSteps", optional: false, nullable: true },
+    ]);
+    expect(strictIssues.some((m) => m.includes("SetMaxStepsInput.maxSteps"))).toBe(true);
+
+    const generatedCodes = parseTsTypeIndex(badGenerated).getLiterals("IpcErrorCode");
+    const serviceCodes = extractIpcErrorCodes('const IPC_ERROR_CODES = new Set(["INVALID_INPUT"]);');
+    expect(generatedCodes).not.toEqual(serviceCodes);
   });
 
-  it("真仓断言：crates/runtime-dto/src 全部 66 个 pub struct 与 src/types/ipc-*.ts 字段名及可选/可空语义 100% 一致", () => {
-    expect(DUAL_STRUCT_MAPPINGS.length).toBeGreaterThanOrEqual(66);
-    expect(diffDualStructs(RUST_DTO_SOURCES, TS_TYPE_SOURCES, DUAL_STRUCT_MAPPINGS)).toEqual([]);
+  it("真仓断言：6 份分域生成产物零 bigint/any、命令名与错误码集合完全对齐、窄化与 strictRequiredInputs 无漂移", () => {
+    expect(Object.keys(GENERATED_IPC_SOURCES).sort()).toEqual([...EXPECTED_GENERATED_IPC_FILES]);
+
+    // G-03：src/types/ 下仅允许 ipc-*.ts（含 *.generated.ts）与 ui-*.ts
+    const unnamedTypes = Object.keys(TS_TYPE_SOURCES).filter(
+      (file) => !/(?:^|\/)(?:ipc|ui)-[^/]+\.ts$/.test(file),
+    );
+    expect(unnamedTypes, "src/types/ 仅允许 ipc-*.ts 与 ui-*.ts 命名").toEqual([]);
+
+    // 1. 全部生成产物零 bigint、零 any
+    expect(findForbiddenGeneratedTypes(GENERATED_IPC_SOURCES)).toEqual([]);
+
+    // 2. 前端 services 层 invoke 命令名集合与 36 项 IPC 命令精确对齐
+    expect(extractInvokedCommands(SERVICE_SOURCES)).toEqual([...EXPECTED_TAURI_COMMANDS]);
+
+    // 3. 运行时 IPC_ERROR_CODES 与 ts-rs 生成的 IpcErrorCode 逐项一致
+    const allTs = parseTsTypeIndex(TS_TYPE_SOURCES);
+    expect(extractIpcErrorCodes(IPC_ERROR_SERVICE_SOURCE)).toEqual(allTs.getLiterals("IpcErrorCode"));
+
+    // 4. 窄化别名与 ui-chat.ts 前端态联合精确对齐
+    expect(allTs.getLiterals("BuiltInProviderPresetId")).toEqual(
+      allTs.getLiterals("ProviderPresetId").filter((v) => v !== "custom"),
+    );
+    expect(allTs.objectTypes.get("ProviderPresetDto")?.fields.get("id")?.typeText).toBe(
+      "BuiltInProviderPresetId",
+    );
+    expect(allTs.getLiterals("ToolCallStatus")).toEqual(
+      allTs.getLiterals("ToolCallStatusDto").filter((v) => v !== "running"),
+    );
+    expect(allTs.getLiterals("TimelineToolCallStatus")).toEqual(
+      allTs.getLiterals("ToolCallStatusDto"),
+    );
+    expect(allTs.getFile("TimelineToolCallStatus")).toMatch(/(?:^|\/)ui-[^/]+\.ts$/);
+    expect(allTs.objectTypes.get("TraceToolCallDto")?.fields.get("status")?.typeText).toBe(
+      "ToolCallStatus",
+    );
+    expect(allTs.getLiterals("TraceStepStatus")).toEqual(
+      allTs.getLiterals("TraceStepStatusDto").filter((v) => v !== "running"),
+    );
+    expect(allTs.getLiterals("TimelineStepStatus")).toEqual(
+      allTs.getLiterals("TraceStepStatusDto"),
+    );
+    expect(allTs.getFile("TimelineStepStatus")).toMatch(/(?:^|\/)ui-[^/]+\.ts$/);
+    expect(allTs.objectTypes.get("TraceStepDto")?.fields.get("status")?.typeText).toBe(
+      "TraceStepStatus",
+    );
+    expect(allTs.objectTypes.get("ChatStreamEnvelope")?.intersectedTypes).toEqual([
+      "ChatStreamEvent",
+    ]);
+
+    // 5. strictRequiredInputs 与入参可选/可空契约回归守卫
+    expect(checkInputFieldExpectations(GENERATED_IPC_SOURCES, INPUT_CONTRACT_EXPECTATIONS)).toEqual(
+      [],
+    );
   });
 });

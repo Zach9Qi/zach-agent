@@ -13,6 +13,9 @@ mod provider;
 mod session;
 mod stream;
 mod terminal;
+mod trace;
+#[cfg(feature = "ts-export")]
+mod ts_export;
 
 pub use approval::{
     ApprovalDecisionDto, ApprovalMode, ApprovalPrompt, PathAccessKind, RememberOption,
@@ -44,12 +47,10 @@ pub use provider::{
 };
 pub use session::{
     CancelRunAck, CancelRunInput, ChatMessageDto, ChatMessageRoleDto, DeleteSessionAck,
-    ImageSourceDto, RenameSessionInput, RewindAffectedFileDto, RewindFileActionDto,
-    RewindPreviewDto, RewindSessionInput, RewindSessionResultDto, RunFinishedOutcomeDto,
-    SendMessageInput, SessionCostSummaryDto, SessionDetailDto, SessionIdInput, SessionSummaryDto,
-    SetSessionApprovalModeInput, SetSessionWorkspaceInput, StartRunAck, StopReasonDto,
-    TokenUsageDto, ToolCallStatusDto, ToolOutputDto, ToolResultContentDto, TraceStepDto,
-    TraceStepStatusDto, TraceToolCallDto,
+    RenameSessionInput, RewindAffectedFileDto, RewindFileActionDto, RewindPreviewDto,
+    RewindSessionInput, RewindSessionResultDto, RunFinishedOutcomeDto, SendMessageInput,
+    SessionCostSummaryDto, SessionDetailDto, SessionIdInput, SessionSummaryDto,
+    SetSessionApprovalModeInput, SetSessionWorkspaceInput, StartRunAck, TokenUsageDto,
 };
 pub use stream::{
     ChatStreamEnvelope, ChatStreamEvent, PartialUsageDto, ToolOutputChannelDto,
@@ -61,4 +62,8 @@ pub use terminal::{
     TerminalSessionDto, TerminalShellKindDto, TerminalShellOptionDto, TerminalShellPreferenceDto,
     TerminalShellSyntaxDto, TerminalShellsDto, TerminalSnapshotDto, TerminalStreamEventDto,
     TerminalWriteInput,
+};
+pub use trace::{
+    ImageSourceDto, StopReasonDto, ToolCallStatusDto, ToolOutputDto, ToolResultContentDto,
+    TraceStepDto, TraceStepStatusDto, TraceToolCallDto,
 };

@@ -16,6 +16,8 @@
     "test:e2e": "playwright test",
     "catalog:sync": "bun run scripts/sync-model-catalog.ts",
     "catalog:check": "bun run scripts/sync-model-catalog.ts --check",
+    "ipc:sync": "bun run scripts/sync-ipc-types.ts",
+    "ipc:check": "bun run scripts/sync-ipc-types.ts --check",
     "tauri": "tauri"
   },
   "dependencies": {

@@ -14,10 +14,28 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 sys.path.insert(0, str(ROOT / "harness" / "bin"))
 
 import ci_scope  # noqa: E402
+import hx  # noqa: E402
 from git_env import IsolatedGitTestCase  # noqa: E402
 
 
-FULL = {"frontend": True, "e2e": True, "rust": True, "harness": True}
+FULL = {"frontend": True, "e2e": True, "rust": True, "harness": True, "ipc-contract": True}
+
+
+def scope_dict(
+    *,
+    frontend: bool = False,
+    e2e: bool = False,
+    rust: bool = False,
+    harness: bool = False,
+    ipc_contract: bool = False,
+) -> dict[str, bool]:
+    return {
+        "frontend": frontend,
+        "e2e": e2e,
+        "rust": rust,
+        "harness": harness,
+        "ipc-contract": ipc_contract,
+    }
 
 
 class ClassifyPathsTest(unittest.TestCase):
@@ -30,7 +48,7 @@ class ClassifyPathsTest(unittest.TestCase):
         ):
             self.assertEqual(
                 ci_scope.classify_paths(paths),
-                {"frontend": False, "e2e": False, "rust": False, "harness": False},
+                scope_dict(),
                 paths,
             )
 
@@ -41,6 +59,7 @@ class ClassifyPathsTest(unittest.TestCase):
             "src/styles/scrollbar.css",
             "src/styles/terminal.css",
             "src/styles/syntax.css",
+            "src/types/ui-chat.ts",
             "e2e/tauri-mock.ts",
             "e2e/screenshot.ts",
             "e2e/screenshot.test.ts",
@@ -52,7 +71,7 @@ class ClassifyPathsTest(unittest.TestCase):
         ):
             self.assertEqual(
                 ci_scope.classify_paths([path]),
-                {"frontend": True, "e2e": True, "rust": False, "harness": False},
+                scope_dict(frontend=True, e2e=True),
                 path,
             )
         # 前端单测与 vitest 配置不影响 Playwright E2E
@@ -64,7 +83,7 @@ class ClassifyPathsTest(unittest.TestCase):
         ):
             self.assertEqual(
                 ci_scope.classify_paths([path]),
-                {"frontend": True, "e2e": False, "rust": False, "harness": False},
+                scope_dict(frontend=True),
                 path,
             )
 
@@ -73,26 +92,27 @@ class ClassifyPathsTest(unittest.TestCase):
             "scripts/sync-model-catalog.ts",
             "scripts/model-catalog-schema.ts",
             "scripts/sync-model-catalog.test.ts",
+            "scripts/sync-ipc-types.test.ts",
             "scripts/model-catalog-overrides.json",
             "scripts/nested/helper.mts",
             "scripts/check.mjs",
         ):
             self.assertEqual(
                 ci_scope.classify_paths([path]),
-                {"frontend": True, "e2e": False, "rust": False, "harness": False},
+                scope_dict(frontend=True),
                 path,
             )
         # 负向：实际生成进 Rust crate 的内嵌目录 JSON 变更必须触发 rust=True
         self.assertEqual(
             ci_scope.classify_paths(["crates/runtime-config/data/model-catalog.generated.json"]),
-            {"frontend": False, "e2e": False, "rust": True, "harness": False},
+            scope_dict(rust=True),
         )
         self.assertEqual(
             ci_scope.classify_paths([
                 "scripts/sync-model-catalog.ts",
                 "crates/runtime-config/data/model-catalog.generated.json",
             ]),
-            {"frontend": True, "e2e": False, "rust": True, "harness": False},
+            scope_dict(frontend=True, rust=True),
         )
         # 负向：未纳管后缀（如 scripts/release.py）仍保守回退全量
         self.assertEqual(ci_scope.classify_paths(["scripts/release.py"]), FULL)
@@ -101,7 +121,7 @@ class ClassifyPathsTest(unittest.TestCase):
         for path in ("e2e/smoke.spec.ts", "e2e/layout-invariants.ts", "playwright.config.ts", "tsconfig.e2e.json"):
             self.assertEqual(
                 ci_scope.classify_paths([path]),
-                {"frontend": False, "e2e": True, "rust": False, "harness": False},
+                scope_dict(e2e=True),
                 path,
             )
 
@@ -112,14 +132,13 @@ class ClassifyPathsTest(unittest.TestCase):
             "crates/agent-core/tests/integration.rs",
             "src-tauri/src/commands.rs",
             "src-tauri/Cargo.toml",
-            "Cargo.lock",
             "rustfmt.toml",
             "rust-toolchain.toml",
-            ".cargo/config.toml",
+            ".cargo/other.toml",
         ):
             self.assertEqual(
                 ci_scope.classify_paths([path]),
-                {"frontend": False, "e2e": False, "rust": True, "harness": False},
+                scope_dict(rust=True),
                 path,
             )
 
@@ -129,28 +148,55 @@ class ClassifyPathsTest(unittest.TestCase):
             "crates/runtime-dto/src/session.rs",
             "crates/agent-core/src/lib.rs",
             "crates/agent-core/src/types.rs",
+        ):
+            self.assertEqual(
+                ci_scope.classify_paths([path]),
+                scope_dict(frontend=True, rust=True, ipc_contract=True),
+                path,
+            )
+        for path in (
             "crates/runtime-config/src/provider_presets.rs",
             "crates/runtime-config/src/model_catalog.rs",
         ):
             self.assertEqual(
                 ci_scope.classify_paths([path]),
-                {"frontend": True, "e2e": False, "rust": True, "harness": False},
+                scope_dict(frontend=True, rust=True),
                 path,
             )
 
+    def test_ipc_contract_paths_trigger_ipc_contract_gate(self):
+        """ADR-0029 第 3 节：锁定全部契约相关路径均必触发 ipc-contract。"""
+        expected = {
+            "Cargo.toml": scope_dict(rust=True, harness=True, ipc_contract=True),
+            "Cargo.lock": scope_dict(rust=True, ipc_contract=True),
+            ".cargo/config.toml": scope_dict(rust=True, ipc_contract=True),
+            "crates/runtime-dto/Cargo.toml": scope_dict(rust=True, ipc_contract=True),
+            "crates/runtime-dto/src/ts_export.rs": scope_dict(frontend=True, rust=True, ipc_contract=True),
+            "crates/runtime-dto/tests/dto_contract.rs": scope_dict(rust=True, ipc_contract=True),
+            "crates/agent-core/src/ir/approval.rs": scope_dict(frontend=True, rust=True, ipc_contract=True),
+            "src/types/ipc-chat.ts": scope_dict(frontend=True, e2e=True, ipc_contract=True),
+            "src/types/ipc-chat.generated.ts": scope_dict(frontend=True, e2e=True, ipc_contract=True),
+            "scripts/sync-ipc-types.ts": scope_dict(frontend=True, ipc_contract=True),
+            "package.json": scope_dict(frontend=True, e2e=True, harness=True, ipc_contract=True),
+        }
+        for path, want in expected.items():
+            self.assertEqual(ci_scope.classify_paths([path]), want, path)
+
     def test_root_cargo_toml_and_clippy_toml_enable_both_rust_and_harness(self):
-        for path in ("Cargo.toml", "clippy.toml"):
-            self.assertEqual(
-                ci_scope.classify_paths([path]),
-                {"frontend": False, "e2e": False, "rust": True, "harness": True},
-                path,
-            )
+        self.assertEqual(
+            ci_scope.classify_paths(["Cargo.toml"]),
+            scope_dict(rust=True, harness=True, ipc_contract=True),
+        )
+        self.assertEqual(
+            ci_scope.classify_paths(["clippy.toml"]),
+            scope_dict(rust=True, harness=True),
+        )
 
     def test_tauri_conf_and_shared_fixtures_enable_frontend_e2e_and_rust(self):
         for path in ("src-tauri/tauri.conf.json", "src/test/fixtures/session-ipc-golden.json"):
             self.assertEqual(
                 ci_scope.classify_paths([path]),
-                {"frontend": True, "e2e": True, "rust": True, "harness": False},
+                scope_dict(frontend=True, e2e=True, rust=True),
                 path,
             )
 
@@ -171,7 +217,7 @@ class ClassifyPathsTest(unittest.TestCase):
         ):
             self.assertEqual(
                 ci_scope.classify_paths([path]),
-                {"frontend": False, "e2e": False, "rust": False, "harness": True},
+                scope_dict(harness=True),
                 path,
             )
 
@@ -186,7 +232,7 @@ class ClassifyPathsTest(unittest.TestCase):
     def test_mixed_domains_combine_flags(self):
         self.assertEqual(
             ci_scope.classify_paths(["src/app/App.tsx", "crates/agent-core/src/lib.rs", "docs/a.md"]),
-            {"frontend": True, "e2e": True, "rust": True, "harness": False},
+            scope_dict(frontend=True, e2e=True, rust=True, ipc_contract=True),
         )
 
     def test_harness_eslint_and_pi_extensions_enable_both_frontend_and_harness(self):
@@ -198,16 +244,20 @@ class ClassifyPathsTest(unittest.TestCase):
         ):
             self.assertEqual(
                 ci_scope.classify_paths([path]),
-                {"frontend": True, "e2e": False, "rust": False, "harness": True},
+                scope_dict(frontend=True, harness=True),
                 path,
             )
-        # vite.config.ts、package.json、bun.lock 与三域共享条件测试 AST 守卫同时触发 frontend、e2e 与 harness
-        for path in ("vite.config.ts", "package.json", "bun.lock", "src/test/conditional-test-guard.ts"):
+        # vite.config.ts、bun.lock 与三域共享条件测试 AST 守卫同时触发 frontend、e2e 与 harness（package.json 另触发 ipc-contract）
+        for path in ("vite.config.ts", "bun.lock", "src/test/conditional-test-guard.ts"):
             self.assertEqual(
                 ci_scope.classify_paths([path]),
-                {"frontend": True, "e2e": True, "rust": False, "harness": True},
+                scope_dict(frontend=True, e2e=True, harness=True),
                 path,
             )
+        self.assertEqual(
+            ci_scope.classify_paths(["package.json"]),
+            scope_dict(frontend=True, e2e=True, harness=True, ipc_contract=True),
+        )
 
     def test_vitest_guard_scanned_test_dirs_trigger_their_owning_domain(self):
         """结构守卫：各 Vitest 守卫项目扫描的仓库测试目录变更时，必须触发其所属域执行 AST 条件注册守卫。"""
@@ -424,7 +474,7 @@ class CliTest(IsolatedGitTestCase):
             with mock.patch.object(core, "ROOT", repo):
                 self.assertEqual(
                     ci_scope.resolve_scope(event="push", base=before),
-                    {"frontend": False, "e2e": False, "rust": False, "harness": False},
+                    scope_dict(),
                 )
                 # 缺失、全零或无效 before SHA 一律保守回退全量
                 for bad in (None, "", "0" * 40, "deadbeef" * 5):
@@ -442,7 +492,10 @@ class CliTest(IsolatedGitTestCase):
                 ])
             self.assertEqual(code, 0)
             lines = out_file.read_text(encoding="utf-8").splitlines()
-            self.assertEqual(lines, ["frontend=false", "e2e=false", "rust=false", "harness=false"])
+            self.assertEqual(
+                lines,
+                ["frontend=false", "e2e=false", "rust=false", "harness=false", "ipc-contract=false"],
+            )
 
     def test_pull_request_scope_reads_git_diff_and_keeps_both_paths_on_rename(self):
         import subprocess
@@ -471,8 +524,99 @@ class CliTest(IsolatedGitTestCase):
                 self.assertEqual(sorted(ci_scope.changed_paths("main")), ["crates/demo/src/lib.rs", "docs/a.md"])
                 self.assertEqual(
                     ci_scope.resolve_scope(event="pull_request", base="main"),
-                    {"frontend": False, "e2e": False, "rust": True, "harness": False},
+                    scope_dict(rust=True),
                 )
+
+
+class WorkflowContractAlignmentTest(unittest.TestCase):
+    """工作流契约自检：锁定 ci_scope.py、.github/workflows/ci.yml 与 hx.py 三方对齐。"""
+
+    @staticmethod
+    def _extract_job_block(workflow_text: str, job_name: str) -> str:
+        lines = workflow_text.splitlines()
+        start = None
+        for idx, line in enumerate(lines):
+            if line == f"  {job_name}:":
+                start = idx + 1
+                break
+        if start is None:
+            return ""
+        out: list[str] = []
+        for line in lines[start:]:
+            if line.startswith("  ") and not line.startswith("    ") and line.strip() and not line.lstrip().startswith("#"):
+                break
+            out.append(line)
+        return "\n".join(out)
+
+    def test_ci_scope_outputs_align_with_workflow_scope_and_verify_needs(self):
+        import re
+
+        self.assertEqual(tuple(ci_scope.FULL_SCOPE.keys()), ci_scope.OUTPUT_KEYS)
+        workflow = (ROOT / ".github" / "workflows" / "ci.yml").read_text(encoding="utf-8")
+
+        scope_block = self._extract_job_block(workflow, "scope")
+        self.assertTrue(scope_block, "ci.yml 缺少 scope job")
+        outputs_match = re.search(r"    outputs:\n((?:      [^\n]+\n)+)", scope_block)
+        self.assertIsNotNone(outputs_match, "ci.yml scope job 缺少 outputs 段")
+        scope_outputs = [
+            line.strip().split(":", 1)[0].strip()
+            for line in outputs_match.group(1).splitlines()
+            if line.strip() and not line.strip().startswith("#")
+        ]
+        self.assertEqual(set(scope_outputs), set(ci_scope.OUTPUT_KEYS))
+
+        verify_block = self._extract_job_block(workflow, "verify")
+        self.assertTrue(verify_block, "ci.yml 缺少 verify job")
+        needs_match = re.search(r"    needs:\s*\[([^\]]+)\]", verify_block)
+        self.assertIsNotNone(needs_match, "ci.yml verify job 缺少 needs 数组")
+        verify_needs = [item.strip() for item in needs_match.group(1).split(",") if item.strip()]
+        self.assertEqual(set(verify_needs), {"scope"} | set(ci_scope.OUTPUT_KEYS))
+
+        for key in ci_scope.OUTPUT_KEYS:
+            self.assertIn(f'"{key}:$', verify_block, f"verify 结果汇总循环缺少 {key}")
+
+    def test_ipc_contract_job_and_hx_gate_run_unfiltered_dto_tests_clippy_and_ipc_check(self):
+        import re
+
+        workflow = (ROOT / ".github" / "workflows" / "ci.yml").read_text(encoding="utf-8")
+        ipc_block = self._extract_job_block(workflow, "ipc-contract")
+        self.assertTrue(ipc_block, "ci.yml 缺少 ipc-contract job")
+        self.assertIn("needs: scope", ipc_block)
+        self.assertIn("needs.scope.outputs.ipc-contract == 'true'", ipc_block)
+        self.assertIn("oven-sh/setup-bun", ipc_block)
+        self.assertIn("dtolnay/rust-toolchain@stable", ipc_block)
+        self.assertIn("Swatinem/rust-cache", ipc_block)
+
+        run_cmds = [m.group(1).strip() for m in re.finditer(r"^\s*run:\s*(.+)$", ipc_block, re.MULTILINE)]
+        self.assertIn(
+            "cargo test -p runtime-dto --features ts-export",
+            run_cmds,
+            f"ipc-contract 必须运行未过滤全量 cargo test -p runtime-dto --features ts-export，实际：{run_cmds}",
+        )
+        self.assertIn(
+            "cargo clippy -p runtime-dto --all-targets --features ts-export -- -D warnings",
+            run_cmds,
+        )
+        self.assertIn("bun run ipc:check", run_cmds)
+
+        hx_cmds = [" ".join(cmd) for _, cmd, _ in hx._IPC_CONTRACT_STEPS]
+        self.assertEqual(
+            hx_cmds,
+            [
+                "cargo test -p runtime-dto --features ts-export",
+                "cargo clippy -p runtime-dto --all-targets --features ts-export -- -D warnings",
+                "bun run ipc:check",
+            ],
+        )
+
+        # .cargo/config.toml 承载 TS_RS_EXPORT_DIR 默认路径，变更时必须触发 rust 与 ipc-contract
+        cargo_cfg = (ROOT / ".cargo" / "config.toml").read_text(encoding="utf-8")
+        self.assertIn("TS_RS_EXPORT_DIR", cargo_cfg)
+        self.assertIn(".cargo/config.toml", ci_scope.IPC_CONTRACT_FILES)
+        self.assertEqual(
+            ci_scope.classify_paths([".cargo/config.toml"]),
+            scope_dict(rust=True, ipc_contract=True),
+        )
 
 
 if __name__ == "__main__":

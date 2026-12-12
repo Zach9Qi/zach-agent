@@ -6,6 +6,11 @@ use serde::{Deserialize, Serialize};
 /// 前端展示的版本数据。字段名是 IPC 契约，改动需同步前端 `app-info` 类型定义。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
+#[cfg_attr(
+    feature = "ts-export",
+    derive(ts_rs::TS),
+    ts(export, export_to = "app-info/")
+)]
 pub struct AppInfo {
     pub core_name: String,
     pub core_version: String,
@@ -15,6 +20,11 @@ pub struct AppInfo {
 /// 宿主机平台标识，前端据此切换 macOS 原生交通灯留白与 Windows/Linux 自绘三键。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
+#[cfg_attr(
+    feature = "ts-export",
+    derive(ts_rs::TS),
+    ts(export, export_to = "common/")
+)]
 pub enum PlatformDto {
     Macos,
     Windows,
@@ -43,6 +53,11 @@ impl PlatformDto {
 /// 面向前端的稳定错误码枚举。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "SCREAMING_SNAKE_CASE")]
+#[cfg_attr(
+    feature = "ts-export",
+    derive(ts_rs::TS),
+    ts(export, export_to = "common/")
+)]
 pub enum IpcErrorCode {
     InvalidInput,
     InvalidWorkspace,
@@ -57,6 +72,11 @@ pub enum IpcErrorCode {
 /// 经脱敏的结构化 IPC 错误。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
+#[cfg_attr(
+    feature = "ts-export",
+    derive(ts_rs::TS),
+    ts(export, export_to = "common/")
+)]
 pub struct IpcError {
     pub code: IpcErrorCode,
     pub message: String,
