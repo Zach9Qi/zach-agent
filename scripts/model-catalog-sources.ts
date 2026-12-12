@@ -10,6 +10,7 @@ import {
   type ContextPricingTier,
   dedupeAndSortTiers,
   hasTextOutputModality,
+  inferSupportsVision,
   isBatchModelId,
   MAX_CONTEXT_WINDOW,
   MAX_MAX_OUTPUT,
@@ -86,11 +87,13 @@ export function convertModelsDevModel(
 
   const maxOutputTokens = parseBoundedInt(model.limit?.output, MIN_MAX_OUTPUT, MAX_MAX_OUTPUT);
   const pricing = convertModelsDevCost(model.cost);
+  const supportsVision = inferSupportsVision(model.modalities?.input);
   return {
     displayName: normalizeDisplayName(model.name, id),
     contextWindow,
     ...(maxOutputTokens !== undefined ? { maxOutputTokens } : {}),
     ...(pricing !== undefined ? { pricing } : {}),
+    ...(supportsVision !== undefined ? { supportsVision } : {}),
   };
 }
 
@@ -145,6 +148,7 @@ export function convertOpenRouterModel(
     MAX_MAX_OUTPUT,
   );
   const pricing = convertOpenRouterPricing(model.pricing);
+  const supportsVision = inferSupportsVision(model.architecture?.input_modalities);
 
   return [
     id,
@@ -153,6 +157,7 @@ export function convertOpenRouterModel(
       contextWindow,
       ...(maxOutputTokens !== undefined ? { maxOutputTokens } : {}),
       ...(pricing !== undefined ? { pricing } : {}),
+      ...(supportsVision !== undefined ? { supportsVision } : {}),
     },
   ];
 }

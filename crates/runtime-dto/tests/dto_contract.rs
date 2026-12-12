@@ -5,10 +5,12 @@ use agent_core::{
     ShellKind, StreamBlockDelta, StreamBlockKind,
 };
 use runtime_dto::{
-    ChatStreamEvent, IpcError, IpcErrorCode, PartialUsageDto, TerminalShellKindDto,
-    TerminalShellPreferenceDto, TerminalWriteInput, non_blank_model, project_agent_event,
-    project_message_start_usage, project_partial_usage, to_ipc_error,
+    ChatStreamEvent, IpcError, IpcErrorCode, ModelOverrideDto, PartialUsageDto,
+    ResolvedModelMetaDto, TerminalShellKindDto, TerminalShellPreferenceDto, TerminalWriteInput,
+    non_blank_model, project_agent_event, project_message_start_usage, project_partial_usage,
+    to_ipc_error,
 };
+use serde_json::json;
 
 #[test]
 fn ipc_error_redacts_secrets_and_maps_core_errors() {
@@ -127,4 +129,74 @@ fn terminal_shell_preference_parses_wire_strings_and_reuses_core_display_names()
         TerminalShellKindDto::from(ShellKind::GitBash),
         TerminalShellKindDto::GitBash
     );
+}
+
+#[test]
+fn model_override_and_resolved_meta_supports_vision_contracts() {
+    assert!(ModelOverrideDto::default().is_empty());
+
+    let only_false = ModelOverrideDto {
+        supports_vision: Some(false),
+        ..ModelOverrideDto::default()
+    };
+    let only_true = ModelOverrideDto {
+        supports_vision: Some(true),
+        ..ModelOverrideDto::default()
+    };
+    assert!(!only_false.is_empty());
+    assert!(!only_true.is_empty());
+
+    let omitted_ov = serde_json::to_value(ModelOverrideDto::default()).unwrap();
+    assert_eq!(omitted_ov, json!({}));
+    assert_eq!(
+        serde_json::to_value(&only_false).unwrap(),
+        json!({ "supportsVision": false })
+    );
+
+    let meta_none = ResolvedModelMetaDto {
+        display_name: None,
+        context_window: 200_000,
+        max_output_tokens: None,
+        pricing: None,
+        supports_vision: None,
+    };
+    assert_eq!(
+        serde_json::to_value(&meta_none).unwrap(),
+        json!({ "contextWindow": 200_000 })
+    );
+
+    let meta_vision = ResolvedModelMetaDto {
+        display_name: Some("Vision".into()),
+        context_window: 128_000,
+        max_output_tokens: None,
+        pricing: None,
+        supports_vision: Some(true),
+    };
+    assert_eq!(
+        serde_json::to_value(&meta_vision).unwrap(),
+        json!({
+            "displayName": "Vision",
+            "contextWindow": 128_000,
+            "supportsVision": true
+        })
+    );
+}
+
+#[cfg(feature = "ts-export")]
+#[test]
+fn model_override_and_resolved_meta_export_optional_supports_vision_without_null() {
+    use ts_rs::TS;
+
+    let cfg = ts_rs::Config::default();
+    let ov_ts = ModelOverrideDto::inline(&cfg);
+    let meta_ts = ResolvedModelMetaDto::inline(&cfg);
+    assert!(
+        ov_ts.contains("supportsVision?: boolean"),
+        "ModelOverrideDto TS 声明缺少 optional supportsVision：{ov_ts}"
+    );
+    assert!(
+        meta_ts.contains("supportsVision?: boolean"),
+        "ResolvedModelMetaDto TS 声明缺少 optional supportsVision：{meta_ts}"
+    );
+    assert!(!ov_ts.contains("null") && !meta_ts.contains("null"));
 }

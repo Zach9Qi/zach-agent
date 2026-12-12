@@ -232,7 +232,8 @@ async fn set_max_steps_enforces_bounds_and_isolates_settings_from_providers() {
                 "reasoningEffort": null,
                 "terminalShell": null,
                 "autoCompactEnabled": true,
-                "autoCompactThresholdPercent": 85
+                "autoCompactThresholdPercent": 85,
+                "attachmentRetentionDays": 30
             })
         );
     }

@@ -65,6 +65,8 @@ pub struct ModelOverrideConfig {
     pub max_output_tokens: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pricing: Option<FlatModelPricingConfig>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub supports_vision: Option<bool>,
 }
 
 impl ModelOverrideConfig {
@@ -75,6 +77,7 @@ impl ModelOverrideConfig {
             && self.context_window.is_none()
             && self.max_output_tokens.is_none()
             && self.pricing.is_none()
+            && self.supports_vision.is_none()
     }
 }
 
@@ -85,6 +88,7 @@ impl From<ModelOverrideDto> for ModelOverrideConfig {
             context_window: value.context_window,
             max_output_tokens: value.max_output_tokens,
             pricing: value.pricing.map(FlatModelPricingConfig::from),
+            supports_vision: value.supports_vision,
         }
     }
 }
@@ -96,6 +100,7 @@ impl From<&ModelOverrideDto> for ModelOverrideConfig {
             context_window: value.context_window,
             max_output_tokens: value.max_output_tokens,
             pricing: value.pricing.map(FlatModelPricingConfig::from),
+            supports_vision: value.supports_vision,
         }
     }
 }
@@ -107,6 +112,7 @@ impl From<&ModelOverrideConfig> for ModelOverrideDto {
             context_window: value.context_window,
             max_output_tokens: value.max_output_tokens,
             pricing: value.pricing.as_ref().map(FlatModelPricingDto::from),
+            supports_vision: value.supports_vision,
         }
     }
 }
@@ -208,6 +214,7 @@ pub fn validate_single_model_override(
         context_window,
         max_output_tokens,
         pricing,
+        supports_vision: raw.supports_vision,
     })
 }
 

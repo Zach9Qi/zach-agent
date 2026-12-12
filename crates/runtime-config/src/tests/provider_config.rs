@@ -625,6 +625,7 @@ fn validates_and_roundtrips_model_overrides() {
                     cache_read_per_million: Some(0.25),
                     cache_write_per_million: Some(3.125),
                 }),
+                supports_vision: None,
             },
         ),
         (
@@ -660,6 +661,7 @@ fn validates_and_roundtrips_model_overrides() {
                         cache_read_per_million: Some(0.25),
                         cache_write_per_million: Some(3.125),
                     }),
+                    supports_vision: None,
                 }
             ),
             (
@@ -827,5 +829,118 @@ fn validates_and_roundtrips_model_overrides() {
         );
     }
 
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn supports_vision_override_is_non_empty_and_roundtrips_without_null() {
+    use crate::model_overrides::{
+        ModelOverrideConfig, validate_model_override_dtos, validate_model_overrides,
+    };
+    use runtime_dto::ModelOverrideDto;
+
+    let only_false = ModelOverrideConfig {
+        supports_vision: Some(false),
+        ..ModelOverrideConfig::default()
+    };
+    let only_true = ModelOverrideConfig {
+        supports_vision: Some(true),
+        ..ModelOverrideConfig::default()
+    };
+    assert!(
+        !only_false.is_empty(),
+        "仅设 supports_vision=false 不得判空"
+    );
+    assert!(!only_true.is_empty(), "仅设 supports_vision=true 不得判空");
+    assert!(ModelOverrideConfig::default().is_empty());
+
+    let raw = BTreeMap::from([
+        ("vision-off".into(), only_false.clone()),
+        ("vision-on".into(), only_true.clone()),
+        ("empty-entry".into(), ModelOverrideConfig::default()),
+    ]);
+    let normalized = validate_model_overrides(&raw).unwrap();
+    assert_eq!(normalized.len(), 2);
+    assert_eq!(normalized["vision-off"], only_false);
+    assert_eq!(normalized["vision-on"], only_true);
+
+    // 覆盖 ModelOverrideDto <-> ModelOverrideConfig 双向转换与 validate_model_override_dtos 入口。
+    let dto_off = ModelOverrideDto {
+        supports_vision: Some(false),
+        ..ModelOverrideDto::default()
+    };
+    let dto_on = ModelOverrideDto {
+        supports_vision: Some(true),
+        ..ModelOverrideDto::default()
+    };
+    assert_eq!(ModelOverrideConfig::from(&dto_off), only_false);
+    assert_eq!(ModelOverrideConfig::from(dto_off.clone()), only_false);
+    assert_eq!(ModelOverrideConfig::from(&dto_on), only_true);
+    assert_eq!(ModelOverrideConfig::from(dto_on.clone()), only_true);
+    assert_eq!(ModelOverrideDto::from(&only_false), dto_off);
+    assert_eq!(ModelOverrideDto::from(&only_true), dto_on);
+
+    let raw_dtos = BTreeMap::from([
+        ("  gpt-4o  ".into(), dto_off.clone()),
+        ("custom-vision".into(), dto_on.clone()),
+        ("empty-entry".into(), ModelOverrideDto::default()),
+    ]);
+    let validated_from_dtos = validate_model_override_dtos(&raw_dtos).unwrap();
+    assert_eq!(
+        validated_from_dtos,
+        BTreeMap::from([
+            ("gpt-4o".into(), only_false.clone()),
+            ("custom-vision".into(), only_true.clone()),
+        ])
+    );
+
+    // 磁盘原子往返后经 ProviderProfileConfig::to_dto 验证 model_overrides 与 resolved_models 均透传生效。
+    let dir = std::env::temp_dir().join(format!(
+        "zach-agent-config-vision-override-{}",
+        std::process::id()
+    ));
+    let path = dir.join("providers.json");
+    let _ = fs::remove_dir_all(&dir);
+    fs::create_dir_all(&dir).unwrap();
+
+    let store = ProviderStoreConfig {
+        active_profile_id: Some("p-vision".into()),
+        active_model: Some("gpt-4o".into()),
+        profiles: vec![ProviderProfileConfig {
+            id: "p-vision".into(),
+            name: "视觉覆写测试".into(),
+            preset: ProviderPresetIdDto::Openai,
+            custom: None,
+            max_output_tokens: None,
+            synced_models: vec!["gpt-4o".into()],
+            custom_models: vec!["custom-vision".into()],
+            model_overrides: validated_from_dtos,
+        }],
+        ..Default::default()
+    };
+    save_provider_store_atomic(&path, &store).unwrap();
+    let loaded = load_provider_store_or_default(&path);
+    let profile_dto = loaded.profiles[0].to_dto(true);
+    assert_eq!(
+        profile_dto.model_overrides,
+        BTreeMap::from([("gpt-4o".into(), dto_off), ("custom-vision".into(), dto_on),])
+    );
+    assert_eq!(
+        profile_dto.resolved_models["gpt-4o"].supports_vision,
+        Some(false)
+    );
+    assert_eq!(
+        profile_dto.resolved_models["custom-vision"].supports_vision,
+        Some(true)
+    );
+
+    let json_off = serde_json::to_value(&only_false).unwrap();
+    assert_eq!(json_off, serde_json::json!({ "supportsVision": false }));
+    let json_default = serde_json::to_value(ModelOverrideConfig {
+        context_window: Some(64_000),
+        ..ModelOverrideConfig::default()
+    })
+    .unwrap();
+    assert_eq!(json_default, serde_json::json!({ "contextWindow": 64_000 }));
     let _ = fs::remove_dir_all(&dir);
 }

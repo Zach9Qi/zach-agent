@@ -34,6 +34,7 @@ export type ModelOverrideDto = {
   contextWindow?: number;
   maxOutputTokens?: number;
   pricing?: FlatModelPricingDto;
+  supportsVision?: boolean;
 };
 
 export type ModelPricingDto = {
@@ -92,6 +93,7 @@ export type ResolvedModelMetaDto = {
   contextWindow: number;
   maxOutputTokens?: number;
   pricing?: ModelPricingDto;
+  supportsVision?: boolean;
 };
 
 export type RuntimeStatusDto = {
