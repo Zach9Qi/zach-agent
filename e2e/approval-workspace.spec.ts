@@ -457,9 +457,9 @@ for (const scheme of DUAL_SCHEMES) {
 
       // 工作区持久授权后刷新策略：进设置页「安全与权限」应能看到刚刚记住的工作区信任条目。
       await openSettingsTab(page, "安全与权限");
-      await expect(
-        page.locator("[data-settings-row]", { hasText: "C:\\work\\zach-agent" }),
-      ).toBeVisible();
+      const trustGroup = page.locator('[data-security-group="workspace-trust"]');
+      await expect(trustGroup.getByRole("region", { name: "C:\\work\\zach-agent" })).toBeVisible();
+      await expect(trustGroup.getByText("cargo test")).toBeVisible();
 
       const calls = await readInvokedCalls(page);
       expect(
