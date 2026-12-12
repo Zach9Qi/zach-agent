@@ -30,11 +30,13 @@ const MAX_WORKSPACE_POPOVER_HEIGHT = 360;
 const MIN_WORKSPACE_POPOVER_HEIGHT = 180;
 const WORKSPACE_POPOVER_PREFERRED_WIDTH = 320;
 
-// 输入舱底部工作区纯选择器与 shadow-popover 弹层（ADR-0012 第 3、5 节）：
-// 仅支持选择“不使用工作区”、历史已选工作区或通过系统原生对话框打开文件夹，不提供手动输入路径。
-export function WorkspacePicker({
+interface WorkspacePickerContentProps extends WorkspacePickerProps {
+  suppressed: boolean;
+}
+
+function WorkspacePickerContent({
   isDesktop,
-  active = true,
+  suppressed,
   workspaceRoot,
   recentWorkspaces = [],
   disabled,
@@ -44,7 +46,7 @@ export function WorkspacePicker({
   onSelectWorkspace,
   onClearWorkspace,
   onClearError,
-}: WorkspacePickerProps) {
+}: WorkspacePickerContentProps) {
   const [open, setOpen] = useState(false);
   const containerRef = useRef<HTMLDivElement>(null);
   const triggerRef = useRef<HTMLButtonElement>(null);
@@ -52,11 +54,6 @@ export function WorkspacePicker({
   const dialogId = useId();
   const titleId = useId();
 
-  // 仅当展开态切入运行/禁用态或视图切离对话页时同步复位 open，避免后台浮层残留或流式结束后自动弹出。
-  const suppressed = disabled || !active;
-  if (suppressed && open) {
-    setOpen(false);
-  }
   const effectiveOpen = open && !suppressed;
 
   useLayoutEffect(() => {
@@ -108,7 +105,7 @@ export function WorkspacePicker({
   });
 
   function handleToggle() {
-    if (disabled) return;
+    if (suppressed) return;
     setOpen((prev) => {
       const next = !prev;
       if (next) {
@@ -314,5 +311,19 @@ export function WorkspacePicker({
         </div>
       )}
     </div>
+  );
+}
+
+// 输入舱底部工作区纯选择器与 shadow-popover 弹层（ADR-0012 第 3、5 节）：
+// 仅支持选择“不使用工作区”、历史已选工作区或通过系统原生对话框打开文件夹，不提供手动输入路径。
+// 通过 suppressed 键边界在禁用或切离对话页时重置内部浮层状态，避免 render 期同步 setState 及流式结束后意外弹回。
+export function WorkspacePicker(props: WorkspacePickerProps) {
+  const suppressed = props.disabled || !(props.active ?? true);
+  return (
+    <WorkspacePickerContent
+      key={suppressed ? "suppressed" : "active"}
+      {...props}
+      suppressed={suppressed}
+    />
   );
 }

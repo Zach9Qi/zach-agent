@@ -1,21 +1,11 @@
-import {
-  CircleSlash,
-  CircleX,
-  FilePen,
-  FileText,
-  FolderOpen,
-  List,
-  Search,
-  Terminal,
-  TriangleAlert,
-  Wrench,
-} from "lucide-react";
+import { CircleSlash, CircleX, TriangleAlert } from "lucide-react";
 import { Fragment, useEffect, useId, useRef, type ReactNode } from "react";
 
 import { cn } from "@/lib/cn";
 import { HighlightedCodeLines } from "@/lib/code-highlight/HighlightedCode";
 import { diffLines } from "@/lib/line-diff";
 import { Button } from "@/lib/ui/button";
+import { BuiltinToolIcon } from "@/shared/builtin-tool-icon";
 import {
   asArgRecord,
   formatBuiltinApprovalTitle,
@@ -44,23 +34,7 @@ const INLINE_CODE_RE = /`([^`]+)`/g;
 function ApprovalHeaderIcon({ toolName, high }: { toolName: string; high: boolean }) {
   const className = cn("shrink-0", high ? "text-warning" : "text-accent");
   if (high) return <TriangleAlert size={16} strokeWidth={1.6} aria-hidden className={className} />;
-  switch (toolName) {
-    case "exec":
-      return <Terminal size={16} strokeWidth={1.6} aria-hidden className={className} />;
-    case "terminals":
-      return <List size={16} strokeWidth={1.6} aria-hidden className={className} />;
-    case "write":
-    case "edit":
-      return <FilePen size={16} strokeWidth={1.6} aria-hidden className={className} />;
-    case "read":
-      return <FileText size={16} strokeWidth={1.6} aria-hidden className={className} />;
-    case "grep":
-      return <Search size={16} strokeWidth={1.6} aria-hidden className={className} />;
-    case "find":
-      return <FolderOpen size={16} strokeWidth={1.6} aria-hidden className={className} />;
-    default:
-      return <Wrench size={16} strokeWidth={1.6} aria-hidden className={className} />;
-  }
+  return <BuiltinToolIcon toolName={toolName} size={16} className={className} />;
 }
 
 function renderReasonInlineCode(reason: string): ReactNode {

@@ -2,21 +2,19 @@
 // 其余名字（含 M2 插件工具）一律走通用兜底，不按名字猜测，避免名字带 read 的插件被当成文件工具。
 // 入参与出参都是宿主脱敏后的数据，字段缺失或类型不对时只丢弃派生部分，不抛异常。
 
-import {
-  FilePen,
-  FileText,
-  FolderOpen,
-  List,
-  Search,
-  Terminal,
-  Wrench,
-  type LucideIcon,
-} from "lucide-react";
+import type { LucideIcon } from "lucide-react";
 import type { ReactNode } from "react";
 
-import { parseStructuredDiffPayload } from "@/lib/line-diff";
 import { workspaceBasename } from "@/lib/workspace-path";
-import { asArgRecord, formatFileReadRange, parseEditOps } from "@/shared/builtin-tools";
+import { BUILTIN_TOOL_ICONS, getBuiltinToolIcon } from "@/shared/builtin-tool-icons";
+import {
+  asArgRecord,
+  formatFileReadRange,
+  isBuiltinToolName,
+  parseEditOps,
+  type BuiltinToolName,
+} from "@/shared/builtin-tools";
+import { parseStructuredDiffPayload } from "@/shared/structured-diff";
 import type { Platform } from "@/types/ipc-common";
 import type { TimelineToolCall } from "@/types/ui-chat";
 
@@ -153,7 +151,7 @@ function presentRead(call: TimelineToolCall): ToolPresentation {
   const path = stringField(args, "path");
   const range = path ? formatFileReadRange(args) : undefined;
   return {
-    icon: FileText,
+    icon: BUILTIN_TOOL_ICONS.read,
     action: "读取",
     target: path ? joinTarget([path, range]) : "",
     runningLabel: withSubject("正在读取", path),
@@ -175,7 +173,7 @@ function presentWrite(call: TimelineToolCall): ToolPresentation {
   const displayText = call.output?.displayText;
   const hunks = displayText ? parseStructuredDiffPayload(displayText) : null;
   return {
-    icon: FilePen,
+    icon: BUILTIN_TOOL_ICONS.write,
     action: "写入",
     target: path ?? "",
     runningLabel: withSubject("正在写入", path),
@@ -227,7 +225,7 @@ function presentEdit(call: TimelineToolCall): ToolPresentation {
   }
 
   return {
-    icon: FilePen,
+    icon: BUILTIN_TOOL_ICONS.edit,
     action: "编辑",
     target: path ? joinTarget([path, hasAllReplace ? "全部替换" : undefined]) : "",
     runningLabel: withSubject("正在编辑", path),
@@ -265,7 +263,7 @@ function presentGrep(call: TimelineToolCall): ToolPresentation {
     );
 
   return {
-    icon: Search,
+    icon: BUILTIN_TOOL_ICONS.grep,
     action: "搜索",
     target,
     runningLabel: withSubject("正在搜索", pattern ?? path),
@@ -279,7 +277,7 @@ function presentFind(call: TimelineToolCall): ToolPresentation {
   const raw = outputText(call);
   if (!rawRecord) {
     return {
-      icon: FolderOpen,
+      icon: BUILTIN_TOOL_ICONS.find,
       action: "列出",
       target: "",
       runningLabel: "正在列出",
@@ -303,7 +301,7 @@ function presentFind(call: TimelineToolCall): ToolPresentation {
   const detailText = raw === undefined ? outputPlaceholder(call) : raw === "" ? "无输出" : raw;
 
   return {
-    icon: FolderOpen,
+    icon: BUILTIN_TOOL_ICONS.find,
     action: pattern ? "查找" : "列出",
     target,
     runningLabel: withSubject(pattern ? "正在查找" : "正在列出", pattern ?? scope),
@@ -358,7 +356,7 @@ function presentExec(call: TimelineToolCall, options?: PresentToolOptions): Tool
       : undefined;
 
   return {
-    icon: Terminal,
+    icon: BUILTIN_TOOL_ICONS.exec,
     action: "运行",
     target,
     runningLabel: withSubject("正在运行", head),
@@ -373,7 +371,6 @@ function presentExec(call: TimelineToolCall, options?: PresentToolOptions): Tool
         liveOutput={liveOutput}
         displayAnsi={displayAnsi}
         stdout={parsed?.stdout}
-        stderr={parsed?.stderr}
         fallbackText={fallbackText}
         truncatedNotice={parsed?.truncatedNotice}
       />
@@ -398,7 +395,7 @@ function presentTerminals(call: TimelineToolCall): ToolPresentation {
 
   if (tid) {
     return {
-      icon: Terminal,
+      icon: BUILTIN_TOOL_ICONS.exec,
       action: "读取终端",
       target: tid,
       runningLabel: withSubject("正在读取终端", tid),
@@ -407,7 +404,7 @@ function presentTerminals(call: TimelineToolCall): ToolPresentation {
     };
   }
   return {
-    icon: List,
+    icon: BUILTIN_TOOL_ICONS.terminals,
     action: "查看终端",
     target: "",
     runningLabel: "正在查看终端",
@@ -424,7 +421,7 @@ function presentGeneric(call: TimelineToolCall): ToolPresentation {
       ? call.liveOutput
       : undefined;
   return {
-    icon: Wrench,
+    icon: getBuiltinToolIcon(call.toolName),
     action: call.toolName,
     target,
     runningLabel: target ? `正在执行 ${call.toolName} ${target}` : `正在执行 ${call.toolName}`,
@@ -444,7 +441,7 @@ type BuiltinPresenter = (
   options?: PresentToolOptions,
 ) => ToolPresentation;
 
-const BUILTIN_PRESENTERS: Readonly<Record<string, BuiltinPresenter>> = {
+const BUILTIN_PRESENTERS: Readonly<Record<BuiltinToolName, BuiltinPresenter>> = {
   read: presentRead,
   write: presentWrite,
   edit: presentEdit,
@@ -456,12 +453,10 @@ const BUILTIN_PRESENTERS: Readonly<Record<string, BuiltinPresenter>> = {
 
 export function presentTool(
   call: TimelineToolCall,
-  options?: PresentToolOptions | string | null,
+  options?: PresentToolOptions,
 ): ToolPresentation {
-  const normalized: PresentToolOptions | undefined =
-    typeof options === "string" || options === null ? { workspaceRoot: options } : options;
-  const presenter = Object.hasOwn(BUILTIN_PRESENTERS, call.toolName)
+  const presenter = isBuiltinToolName(call.toolName)
     ? BUILTIN_PRESENTERS[call.toolName]
     : undefined;
-  return (presenter ?? presentGeneric)(call, normalized);
+  return (presenter ?? presentGeneric)(call, options);
 }

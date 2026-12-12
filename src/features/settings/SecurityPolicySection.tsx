@@ -1,17 +1,4 @@
-import {
-  ChevronRight,
-  FilePen,
-  FilePlus2,
-  FileText,
-  FolderOpen,
-  List,
-  Pencil,
-  Plus,
-  Search,
-  Shield,
-  Terminal,
-  Trash2,
-} from "lucide-react";
+import { ChevronRight, Pencil, Plus, Shield, Trash2 } from "lucide-react";
 import { useEffect, useId, useRef, useState } from "react";
 
 import { cn } from "@/lib/cn";
@@ -19,6 +6,7 @@ import { matchesQuery, tokenizeQuery } from "@/lib/search-query";
 import { Button } from "@/lib/ui/button";
 import { Collapse } from "@/lib/ui/collapse";
 import { SegmentedControl } from "@/lib/ui/segmented-control";
+import { BuiltinToolIcon } from "@/shared/builtin-tool-icon";
 import { formatBuiltinToolLabel } from "@/shared/builtin-tools";
 import { SettingsGroup, SettingsRow } from "@/shared/settings-group";
 import { normalizeIpcError } from "@/services/chat";
@@ -58,27 +46,6 @@ export interface SecurityPolicySectionProps {
   policyError: IpcError | null;
   searchQuery?: string;
   onSavePolicy: (input: SaveSecurityPolicyInput) => Promise<void>;
-}
-
-const TOOL_ICON_PROPS = { size: 16, strokeWidth: 1.6, "aria-hidden": true } as const;
-
-function BuiltinToolIcon({ toolKey }: { toolKey: keyof BuiltinToolDefaultsDto }) {
-  switch (toolKey) {
-    case "read":
-      return <FileText {...TOOL_ICON_PROPS} />;
-    case "write":
-      return <FilePlus2 {...TOOL_ICON_PROPS} />;
-    case "edit":
-      return <FilePen {...TOOL_ICON_PROPS} />;
-    case "grep":
-      return <Search {...TOOL_ICON_PROPS} />;
-    case "find":
-      return <FolderOpen {...TOOL_ICON_PROPS} />;
-    case "exec":
-      return <Terminal {...TOOL_ICON_PROPS} />;
-    case "terminals":
-      return <List {...TOOL_ICON_PROPS} />;
-  }
 }
 
 function effectToneClass(rule: CustomPolicyRuleDto): string {
@@ -336,7 +303,7 @@ export function SecurityPolicySection({
               key={row.key}
               kind="action"
               label={row.label}
-              icon={<BuiltinToolIcon toolKey={row.key} />}
+              icon={<BuiltinToolIcon toolName={row.toolName} />}
               control={() => (
                 <SegmentedControl
                   aria-label={row.label}

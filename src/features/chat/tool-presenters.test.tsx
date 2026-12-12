@@ -1,5 +1,14 @@
 import { fireEvent, render, screen } from "@testing-library/react";
-import { FilePen, FileText, FolderOpen, List, Search, Terminal, Wrench } from "lucide-react";
+import {
+  FilePen,
+  FilePlus2,
+  FileText,
+  FolderOpen,
+  List,
+  Search,
+  Terminal,
+  Wrench,
+} from "lucide-react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import type { Platform } from "@/types/ipc-common";
@@ -82,7 +91,7 @@ describe("presentTool 行内（折叠态）", () => {
 
   it("write：写入 + path", () => {
     expect(inline(call("write", { path: "out/a.txt", content: "x" }))).toEqual({
-      icon: FilePen,
+      icon: FilePlus2,
       action: "写入",
       target: "out/a.txt",
       runningLabel: "正在写入 out/a.txt",

@@ -329,7 +329,6 @@ export interface InlineTerminalDetailProps {
   liveOutput?: LiveOutput | undefined;
   displayAnsi?: string | undefined;
   stdout?: string | undefined;
-  stderr?: string | undefined;
   fallbackText?: string | undefined;
   truncatedNotice?: string | undefined;
 }
@@ -350,7 +349,6 @@ export function InlineTerminalDetail({
   liveOutput,
   displayAnsi,
   stdout,
-  stderr,
   fallbackText,
   truncatedNotice,
 }: InlineTerminalDetailProps) {
@@ -374,7 +372,7 @@ export function InlineTerminalDetail({
   }
 
   const hasDisplayAnsi = displayAnsi !== undefined && displayAnsi.length > 0;
-  const hasParsedBody = stdout !== undefined || stderr !== undefined;
+  const hasParsedBody = stdout !== undefined;
   const hasOutputBody =
     liveOutput !== undefined ||
     hasDisplayAnsi ||
@@ -471,15 +469,7 @@ export function InlineTerminalDetail({
               data-terminal-output
               className="m-0 font-mono break-words whitespace-pre-wrap text-terminal-fg"
             >
-              {stdout !== undefined && (
-                <AnsiText text={normalizeTerminalLeadingBlankLines(stdout)} />
-              )}
-              {stdout !== undefined && stderr !== undefined && "\n"}
-              {stderr !== undefined && (
-                <span className="text-danger">
-                  <AnsiText text={normalizeTerminalLeadingBlankLines(stderr)} />
-                </span>
-              )}
+              <AnsiText text={normalizeTerminalLeadingBlankLines(stdout)} />
             </pre>
           ) : fallbackText !== undefined ? (
             <pre

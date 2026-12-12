@@ -43,27 +43,20 @@ const DETAIL_BLOCK_FRAMED =
 const DETAIL_BLOCK_TERMINAL =
   "mt-1 mb-2 ml-2 overflow-hidden rounded-sm border border-hairline bg-terminal-bg text-terminal-fg @lg:ml-7.5";
 
-// 4 态有限状态机：区分自动展开（"auto"）与用户手动展开/收起（"open"/"closed"），
-// 使两阶段事件序（tool_call_started -> approval_requested）可暂收未手动操作的自动展开并在获批后恢复，
-// 同时始终尊重用户手动切换与正常完成后的已展开状态。
-type ExpandMode = "idle" | "auto" | "open" | "closed";
-
 interface ExpandableRowProps {
   label: string;
   icon: LucideIcon;
   action: string;
   target: string;
   danger?: boolean;
-  // 时间轴与所属步骤均已展开且该行为运行中终端时自动展开一次；用户手动收起后不再抢夺，结束后不自动收起（T-034 Q1）。
+  // 时间轴与所属步骤均已展开且该行为运行中终端时自动展开；用户手动切换后由 manualMode 优先接管（T-034 Q1 / T-052）。
   autoExpand?: boolean;
-  // 过程叙事流中允许自动展开项在离场后恢复收起（仅回收 "auto" 态，绝不覆写用户手动 "open"/"closed"；T-052）。
-  autoCollapseWhenInactive?: boolean;
-  // 审批挂起期间抑制自动展开，若尚未被用户手动操作则从 "auto" 退回 "idle"（T-051）。
+  // 审批挂起期间抑制自动展开，若尚未被用户手动操作则暂收并在获批后恢复（T-051）。
   suppressAutoExpand?: boolean;
   // 可选次级统计（如 edit 的中性灰 `+12 -4`），排在耗时之前。
   statsText?: string | null | undefined;
   metric: ReactNode;
-  // 行说明：常规错误/拒绝落在触发行下方；终端短状态（退出码/超时/信号/已中止且非 alert）收敛至触发行右侧耗时前单处呈现。
+  // 行说明：常规错误/拒绝落在触发行下方；终端短状态（退出码/超时/已中止且非 alert）收敛至触发行右侧耗时前单处呈现。
   note?:
     | { text: string; tone: "danger" | "neutral"; isAlert?: boolean; inline?: boolean }
     | undefined;
@@ -98,7 +91,6 @@ function ExpandableRow({
   target,
   danger = false,
   autoExpand = false,
-  autoCollapseWhenInactive = false,
   suppressAutoExpand = false,
   statsText,
   metric,
@@ -108,19 +100,8 @@ function ExpandableRow({
   afterDetail,
   children,
 }: ExpandableRowProps) {
-  const [mode, setMode] = useState<ExpandMode>(() =>
-    autoExpand && !suppressAutoExpand ? "auto" : "idle",
-  );
-  const shouldReleaseAuto = suppressAutoExpand || (autoCollapseWhenInactive && !autoExpand);
-  if (shouldReleaseAuto && mode === "auto") {
-    setMode("idle");
-  } else if (autoExpand && !suppressAutoExpand && mode === "idle") {
-    setMode("auto");
-  }
-  const open =
-    mode === "open" ||
-    (mode === "auto" && !shouldReleaseAuto) ||
-    (mode === "idle" && autoExpand && !suppressAutoExpand);
+  const [manualMode, setManualMode] = useState<"open" | "closed" | null>(null);
+  const open = manualMode !== null ? manualMode === "open" : autoExpand && !suppressAutoExpand;
   const detailId = useId();
   // 终端展开后由下方内嵌终端流完整呈现命令，触发行视觉收口为「运行 + 状态/耗时」避免上下重复两遍同一命令，
   // 同时以 sr-only 保留完整可访问名称供键盘与辅助技术识别。
@@ -133,7 +114,7 @@ function ExpandableRow({
         type="button"
         aria-expanded={open}
         aria-controls={detailId}
-        onClick={() => setMode(open ? "closed" : "open")}
+        onClick={() => setManualMode(open ? "closed" : "open")}
         className={cn(ROW_BUTTON_CLASS, "h-7 text-ui")}
       >
         <Icon
@@ -308,7 +289,6 @@ export function ToolRow({
   alertError,
   onResolveApproval,
   autoExpandOverride,
-  autoCollapseWhenInactive = false,
   statsText,
 }: {
   step: TimelineStep;
@@ -322,9 +302,13 @@ export function ToolRow({
   alertError?: string | undefined;
   onResolveApproval: (item: ApprovalCardItem, decision: ApprovalDecision) => void;
   autoExpandOverride?: boolean | undefined;
-  autoCollapseWhenInactive?: boolean | undefined;
   statsText?: string | null | undefined;
 }) {
+  // 按步视图中挂载时处于运行态的 exec，在未遭审批拒绝或中止的前提下，正常/报错结束后保持展开（T-034 Q1），
+  // 历史加载或终态切入按步视图首次挂载的已完成 exec 保持默认折叠，纯派生且零 render 期 setState。
+  const [mountedWhileRunning] = useState(
+    () => call.toolName === "exec" && call.status === "running",
+  );
   const isError = call.status === "error";
   const cancelled = call.status === "cancelled";
   const pendingApprovals = approvals.filter(isPendingApproval);
@@ -346,7 +330,7 @@ export function ToolRow({
   const deniedNote = formatDeniedApprovalNote(deniedCard);
   // 用户主动停止不是故障：cancelled 工具中性显示，说明固定为中止文案；出参（可能带 isError 的真实输出）只在展开区审计。
   // 归属工具行的拒绝/中止卡不保留大卡片（T-053）：错误文案经 resolveToolErrorDisplay 与 hasTimelineCarryingChatError 共享同一判定。
-  // terminal_exec 的短状态摘要（退出码/超时/信号/已中止）直接收敛到触发行右侧耗时前单处呈现，避免与展开终端面重复。
+  // exec 的短状态摘要（退出码/超时/已中止）直接收敛到触发行右侧耗时前单处呈现，避免与展开终端面重复。
   const note = cancelled
     ? { text: ABORTED_TOOL_TEXT, tone: "neutral" as const, inline: isTerminal }
     : isError
@@ -392,13 +376,15 @@ export function ToolRow({
     call.output === undefined &&
     call.liveOutput !== undefined &&
     call.liveOutput.text.length > 0;
+  const keepOpenAfterRun =
+    mountedWhileRunning &&
+    !approvalHalted &&
+    (call.status === "completed" || call.status === "error");
   const defaultAutoExpand =
     stepVisible &&
     call.toolName === "exec" &&
     !toolAwaitingApproval &&
-    (toolRunning || hasLiveOutputToPreserve);
-  // 已中止终端仅在当屏保留实时输出时自动展开；切离重载剥离 liveOutput 后自动恢复收起，避免空“已中止”详情块卡在展开态。
-  const releaseAutoWhenInactive = autoCollapseWhenInactive || call.status === "cancelled";
+    (toolRunning || hasLiveOutputToPreserve || keepOpenAfterRun);
   return (
     <ExpandableRow
       label="tool"
@@ -406,9 +392,12 @@ export function ToolRow({
       action={action}
       target={target}
       danger={isError || (deniedCard !== undefined && !cancelled)}
-      // 审批挂起时工具尚未获批执行，抑制并暂收未手动操作的自动展开；获批恢复运行后再自动展开一次（T-051）。
-      autoExpand={autoExpandOverride !== undefined ? stepVisible && !toolAwaitingApproval && autoExpandOverride : defaultAutoExpand}
-      autoCollapseWhenInactive={releaseAutoWhenInactive}
+      // 审批挂起时工具尚未获批执行，抑制并暂收未手动操作的自动展开；获批恢复运行后再自动展开（T-051）。
+      autoExpand={
+        autoExpandOverride !== undefined
+          ? stepVisible && !toolAwaitingApproval && autoExpandOverride
+          : defaultAutoExpand
+      }
       suppressAutoExpand={toolAwaitingApproval}
       statsText={statsText}
       metric={
