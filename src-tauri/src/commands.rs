@@ -7,22 +7,25 @@ use std::fmt;
 use std::sync::Arc;
 
 use agent_runtime::{
-    AppInfo, CancelRunAck, CancelRunInput, ChatRuntime, ChatStreamEnvelope, CompactSessionInput,
-    CompactSessionResultDto, DeleteProviderProfileInput, DeleteSessionAck, IpcError,
+    AppInfo, AttachmentDataDto, CancelRunAck, CancelRunInput, ChatRuntime, ChatStreamEnvelope,
+    CompactSessionInput, CompactSessionResultDto, DeleteProviderProfileInput, DeleteSessionAck,
+    GetAttachmentDataInput, ImageDropEventDto, IpcError, PickImageFilesInput, PickedImageFilesDto,
     RefreshProviderModelsInput, RenameSessionInput, ResolveApprovalAck, ResolveApprovalInput,
     RevokeWorkspaceTrustInput, RewindPreviewDto, RewindSessionInput, RewindSessionResultDto,
     RuntimeStatusDto, SaveProviderProfileInput, SaveSecurityPolicyInput, SecurityPolicyDto,
     SendMessageInput, SessionDetailDto, SessionIdInput, SessionSummaryDto, SetActiveModelInput,
-    SetCompactionSettingsInput, SetMaxStepsInput, SetModelFavoriteInput, SetReasoningEffortInput,
-    SetSessionApprovalModeInput, SetSessionWorkspaceInput, SetTerminalShellInput, StartRunAck,
-    StreamSink, SyncProviderModelsInput, SyncProviderModelsResult, TerminalAttachInput,
-    TerminalCloseInput, TerminalCreateInput, TerminalRegistryEventDto, TerminalRegistrySink,
-    TerminalResizeInput, TerminalSessionDto, TerminalShellsDto, TerminalSnapshotDto,
-    TerminalStreamEventDto, TerminalStreamSink, TerminalWriteInput, TestProviderModelInput,
-    TestProviderModelResult,
+    SetAttachmentRetentionDaysInput, SetCompactionSettingsInput, SetMaxStepsInput,
+    SetModelFavoriteInput, SetReasoningEffortInput, SetSessionApprovalModeInput,
+    SetSessionWorkspaceInput, SetTerminalShellInput, StartRunAck, StreamSink,
+    SyncProviderModelsInput, SyncProviderModelsResult, TerminalAttachInput, TerminalCloseInput,
+    TerminalCreateInput, TerminalRegistryEventDto, TerminalRegistrySink, TerminalResizeInput,
+    TerminalSessionDto, TerminalShellsDto, TerminalSnapshotDto, TerminalStreamEventDto,
+    TerminalStreamSink, TerminalWriteInput, TestProviderModelInput, TestProviderModelResult,
 };
 use tauri::ipc::Channel;
 use tauri::{AppHandle, Manager, Runtime, State};
+
+use crate::image_intake::{ImageDropSubscription, pick_image_files_via_dialog};
 
 /// 将 Tauri `Channel<ChatStreamEnvelope>` 适配为无头 [`StreamSink`] 的桌面薄桥接。
 pub struct TauriChannelSink(Channel<ChatStreamEnvelope>);
@@ -350,6 +353,43 @@ pub async fn set_compaction_settings(
     input: SetCompactionSettingsInput,
 ) -> Result<RuntimeStatusDto, IpcError> {
     state.set_compaction_settings(input).await
+}
+
+/// 按 `(sessionId, attachmentId)` 读取未过期的单张历史图片原件（Data URL）。
+#[tauri::command]
+pub async fn get_attachment_data(
+    state: State<'_, ChatRuntime>,
+    input: GetAttachmentDataInput,
+) -> Result<AttachmentDataDto, IpcError> {
+    state.get_attachment_data(input).await
+}
+
+/// 拉起原生多选图片文件框，并在运行期完成路径越界/符号链接检查与图片编解码校验。
+#[tauri::command]
+pub async fn pick_image_files<R: Runtime>(
+    app: AppHandle<R>,
+    input: PickImageFilesInput,
+) -> Result<PickedImageFilesDto, IpcError> {
+    pick_image_files_via_dialog(&app, input).await
+}
+
+/// 订阅当前主窗口原生文件拖放图片推送流（经 `Channel` 发送，重订阅覆盖旧通道）。
+#[tauri::command]
+pub fn watch_image_drops(
+    state: State<'_, ImageDropSubscription>,
+    on_event: Channel<ImageDropEventDto>,
+) -> Result<(), IpcError> {
+    state.subscribe(on_event);
+    Ok(())
+}
+
+/// 更新全局图片附件保留天数（`0..=365`，`0` 表示永久保留）并返回最新运行态。
+#[tauri::command]
+pub async fn set_attachment_retention_days(
+    state: State<'_, ChatRuntime>,
+    input: SetAttachmentRetentionDaysInput,
+) -> Result<RuntimeStatusDto, IpcError> {
+    state.set_attachment_retention_days(input).await
 }
 
 /// 创建全局人类交互真 PTY 终端（严检 `cwd` 有效性并规范化路径）。

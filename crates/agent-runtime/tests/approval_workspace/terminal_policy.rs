@@ -74,6 +74,7 @@ async fn terminal_safe_prefix_and_redirection_checks_end_to_end() {
                 content: "终端策略安全前缀与禁止记住特征 E2E 验证".into(),
                 workspace_root: Some(ws.to_string_lossy().into_owned()),
                 approval_mode: None,
+                ..Default::default()
             },
             ch,
         )
@@ -187,6 +188,7 @@ async fn external_tightening_hook_strips_remember_options_end_to_end() {
                 content: "测试外部 Hook 收紧".into(),
                 workspace_root: Some(ws.to_string_lossy().into_owned()),
                 approval_mode: None,
+                ..Default::default()
             },
             ch,
         )

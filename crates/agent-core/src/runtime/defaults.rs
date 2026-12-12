@@ -284,6 +284,11 @@ pub(super) fn validate_turn_request(request: &TurnRequest) -> Result<(), CoreErr
             message: "model 不能为空".into(),
         });
     }
+    if request.pre_persisted_user_seq.is_some() && !request.messages.is_empty() {
+        return Err(CoreError::InvalidInput {
+            message: "指定 pre_persisted_user_seq 时 messages 必须为空".into(),
+        });
+    }
     Ok(())
 }
 

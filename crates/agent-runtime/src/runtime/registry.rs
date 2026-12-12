@@ -414,6 +414,11 @@ impl RunRegistry {
         matches!(guard.get(session_id), Some(SessionSlot::Running { .. }))
     }
 
+    /// 返回当前处于任意独占活动槽位中的会话 ID 列表，供附件后台清理避让。
+    pub(super) fn active_session_ids(&self) -> Vec<String> {
+        lock_unpoisoned(&self.active).keys().cloned().collect()
+    }
+
     /// 查询指定会话当前是否被压缩独占槽位（`Compacting`）占用。
     #[must_use]
     pub fn is_compacting(&self, session_id: &str) -> bool {

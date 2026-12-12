@@ -39,6 +39,7 @@ async fn unbound_session_has_no_builtin_tools_and_deleted_workspace_returns_inva
                 content: "纯对话测试".into(),
                 workspace_root: None,
                 approval_mode: None,
+                ..Default::default()
             },
             ch,
         )
@@ -83,6 +84,7 @@ async fn unbound_session_has_no_builtin_tools_and_deleted_workspace_returns_inva
                 content: "hi".into(),
                 workspace_root: Some(ws.to_string_lossy().into_owned()),
                 approval_mode: None,
+                ..Default::default()
             },
             ch_bad,
         )
@@ -98,6 +100,7 @@ async fn unbound_session_has_no_builtin_tools_and_deleted_workspace_returns_inva
                 content: "hi".into(),
                 workspace_root: None,
                 approval_mode: Some(ApprovalMode::FullAuto),
+                ..Default::default()
             },
             ch_bad_mode,
         )
@@ -134,6 +137,7 @@ async fn unbound_session_has_no_builtin_tools_and_deleted_workspace_returns_inva
                 content: "继续对话".into(),
                 workspace_root: None,
                 approval_mode: None,
+                ..Default::default()
             },
             ch_deleted,
         )
@@ -159,6 +163,7 @@ async fn invalid_workspace_paths_rejected_and_clear_workspace_restores_unbound()
                 content: "建会话".into(),
                 workspace_root: None,
                 approval_mode: Some(ApprovalMode::ReadOnly),
+                ..Default::default()
             },
             ch,
         )
@@ -209,6 +214,7 @@ async fn invalid_workspace_paths_rejected_and_clear_workspace_restores_unbound()
                     content: "带非法工作区新建会话".into(),
                     workspace_root: Some(bad.into()),
                     approval_mode: None,
+                    ..Default::default()
                 },
                 ch_new_bad,
             )
@@ -294,6 +300,7 @@ async fn updating_workspace_slot_blocks_concurrent_send_delete_and_workspace_cha
                     content: "并发发送".into(),
                     workspace_root: None,
                     approval_mode: None,
+                    ..Default::default()
                 },
                 ch,
             )
@@ -371,6 +378,7 @@ async fn concurrent_sessions_isolate_colliding_tool_use_ids_and_cancel_while_pen
                 content: "S1 写外目录".into(),
                 workspace_root: Some(ws1.to_string_lossy().into_owned()),
                 approval_mode: None,
+                ..Default::default()
             },
             ch1,
         )
@@ -411,6 +419,7 @@ async fn concurrent_sessions_isolate_colliding_tool_use_ids_and_cancel_while_pen
                 content: "S2 写外目录".into(),
                 workspace_root: Some(ws2.to_string_lossy().into_owned()),
                 approval_mode: None,
+                ..Default::default()
             },
             ch2,
         )
@@ -493,6 +502,7 @@ async fn stale_run_id_ignored_and_concurrent_remember_deny_race_never_leaks_rule
                 content: "第一轮".into(),
                 workspace_root: Some(ws.to_string_lossy().into_owned()),
                 approval_mode: None,
+                ..Default::default()
             },
             ch1,
         )
@@ -519,6 +529,7 @@ async fn stale_run_id_ignored_and_concurrent_remember_deny_race_never_leaks_rule
                 content: "第二轮".into(),
                 workspace_root: None,
                 approval_mode: None,
+                ..Default::default()
             },
             ch2,
         )

@@ -109,6 +109,7 @@ export type RuntimeStatusDto = {
   maxSteps: number | null;
   autoCompactEnabled: boolean;
   autoCompactThresholdPercent: number;
+  attachmentRetentionDays: number;
 };
 
 export type SaveProviderProfileInput = {
@@ -127,6 +128,8 @@ export type SaveProviderProfileInput = {
 };
 
 export type SetActiveModelInput = { profileId: string; model: string };
+
+export type SetAttachmentRetentionDaysInput = { retentionDays: number };
 
 export type SetCompactionSettingsInput = { autoCompactEnabled: boolean; autoCompactThresholdPercent: number };
 

@@ -145,6 +145,15 @@ fn encode_block(role: Role, block: &ContentBlock) -> Result<Option<WireContentBl
         ContentBlock::Image { source } => Ok(Some(WireContentBlock::Image {
             source: encode_image_source(source),
         })),
+        ContentBlock::ImageRef {
+            attachment_id,
+            seq_no,
+            ..
+        } => Err(CoreError::Internal {
+            message: format!(
+                "未水化的 ImageRef 不允许直接发送至模型: attachment_id={attachment_id}, seq_no={seq_no}"
+            ),
+        }),
         ContentBlock::ToolUse { id, name, input } => {
             if role != Role::Assistant {
                 return Ok(None);

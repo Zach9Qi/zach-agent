@@ -73,6 +73,7 @@ async fn cancel_run_validates_inputs_and_cancels_matching_run_id_idempotently() 
                 content: "写一篇长文".into(),
                 workspace_root: None,
                 approval_mode: None,
+                ..Default::default()
             },
             ch,
         )
@@ -167,6 +168,7 @@ async fn cancel_run_with_omitted_run_id_cancels_active_run() {
                 content: "省略 runId 取消测试".into(),
                 workspace_root: None,
                 approval_mode: None,
+                ..Default::default()
             },
             ch,
         )
@@ -363,6 +365,7 @@ async fn background_panic_unlocks_before_single_fallback_failed_terminal() {
                 content: "触发 panic".into(),
                 workspace_root: None,
                 approval_mode: None,
+                ..Default::default()
             },
             ch,
         )
@@ -399,6 +402,7 @@ async fn background_panic_unlocks_before_single_fallback_failed_terminal() {
                 content: "panic 后恢复".into(),
                 workspace_root: None,
                 approval_mode: None,
+                ..Default::default()
             },
             ch_recover,
         )
@@ -442,6 +446,7 @@ async fn background_abort_unlocks_before_single_fallback_failed_terminal() {
                 content: "将被 abort".into(),
                 workspace_root: None,
                 approval_mode: None,
+                ..Default::default()
             },
             ch,
         )
@@ -480,6 +485,7 @@ async fn background_abort_unlocks_before_single_fallback_failed_terminal() {
                 content: "abort 后续聊".into(),
                 workspace_root: None,
                 approval_mode: None,
+                ..Default::default()
             },
             ch_after,
         )

@@ -3,11 +3,12 @@
 use agent_core::{ApprovalMode, SessionRecord, TokenUsage};
 use serde::{Deserialize, Serialize};
 
+use super::attachments::{ImageAttachmentInput, SessionAttachmentDto};
 use super::compaction::{ContextStatusDto, SessionCompactionDto};
 use super::trace::TraceStepDto;
 
 /// 发起单轮对话的入参。
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 #[cfg_attr(
     feature = "ts-export",
@@ -27,6 +28,17 @@ pub struct SendMessageInput {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "ts-export", ts(optional = nullable, as = "Option<crate::ts_export::ApprovalModeProxy>"))]
     pub approval_mode: Option<ApprovalMode>,
+    /// 随本轮消息新上传的图片附件列表；省略或空时按纯文本处理。
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[cfg_attr(
+        feature = "ts-export",
+        ts(optional, as = "Option<Vec<ImageAttachmentInput>>")
+    )]
+    pub attachments: Vec<ImageAttachmentInput>,
+    /// 结构化显式引用的历史附件 ID（用于跨压缩回注，绝不解析正文 `#N`）。
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[cfg_attr(feature = "ts-export", ts(optional, as = "Option<Vec<String>>"))]
+    pub referenced_attachment_ids: Vec<String>,
 }
 
 /// `send_message` 立即返回的启动确认。
@@ -45,6 +57,13 @@ pub struct StartRunAck {
     pub workspace_root: Option<String>,
     #[cfg_attr(feature = "ts-export", ts(as = "crate::ts_export::ApprovalModeProxy"))]
     pub approval_mode: ApprovalMode,
+    /// 本轮原子落盘的新图片附件权威编号与元数据；无新图时省略序列化。
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[cfg_attr(
+        feature = "ts-export",
+        ts(optional, as = "Option<Vec<SessionAttachmentDto>>")
+    )]
+    pub attachments: Vec<SessionAttachmentDto>,
 }
 
 /// 取消指定会话当前运行的入参。
@@ -307,6 +326,13 @@ pub struct ChatMessageDto {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     #[cfg_attr(feature = "ts-export", ts(optional, as = "Option<Vec<TraceStepDto>>"))]
     pub steps: Vec<TraceStepDto>,
+    /// 本条用户消息实际新上传的附件列表（不含跨压缩回注块）；无附件时省略序列化。
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[cfg_attr(
+        feature = "ts-export",
+        ts(optional, as = "Option<Vec<SessionAttachmentDto>>")
+    )]
+    pub attachments: Vec<SessionAttachmentDto>,
 }
 
 /// 预览或执行会话回退的入参（`preview_rewind` 与 `rewind_session` 共用，契约见 ADR-0023 第 4 节）。

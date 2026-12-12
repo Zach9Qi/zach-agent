@@ -36,6 +36,10 @@ const EXPECTED_COMMANDS: &[&str] = &[
     "rewind_session",
     "compact_session",
     "set_compaction_settings",
+    "get_attachment_data",
+    "pick_image_files",
+    "watch_image_drops",
+    "set_attachment_retention_days",
     "terminal_create",
     "terminal_attach",
     "terminal_watch_status",
@@ -886,5 +890,141 @@ fn osc8_hyperlink_whitelist_is_disabled_by_default_and_subset_of_opener_capabili
     assert!(
         mixed_text.contains("https://example.com"),
         "应放行 https:// OSC 8：{mixed_text:?}"
+    );
+}
+
+fn scan_tauri_command_boundary_violations(source: &str) -> Vec<String> {
+    use super::common::rust_lexer::{code_tokens, matching_close_pairs};
+
+    let toks = code_tokens(source);
+    let mut violations = Vec::new();
+    let mut i = 0;
+    while i + 1 < toks.len() {
+        if toks[i].1 == "#" && toks[i + 1].1 == "[" {
+            let attr_close = matching_close_pairs(&toks, i + 1);
+            let body: Vec<&str> = toks[(i + 2)..attr_close.min(toks.len())]
+                .iter()
+                .map(|(_, t)| t.as_str())
+                .collect();
+            let path = body.strip_prefix(&["::"]).unwrap_or(&body);
+            let is_cmd = path == ["command"]
+                || path == ["tauri", "::", "command"]
+                || path.starts_with(&["command", "("])
+                || path.starts_with(&["tauri", "::", "command", "("]);
+            if is_cmd {
+                let mut fn_idx = attr_close + 1;
+                while fn_idx + 2 < toks.len() && toks[fn_idx].1 != "fn" {
+                    fn_idx += 1;
+                }
+                if fn_idx + 2 < toks.len() && toks[fn_idx].1 == "fn" {
+                    let fn_name = &toks[fn_idx + 1].1;
+                    let mut paren = fn_idx + 2;
+                    while paren < toks.len() && toks[paren].1 != "(" {
+                        paren += 1;
+                    }
+                    if paren < toks.len() {
+                        let close_paren = matching_close_pairs(&toks, paren);
+                        let mut depth = 0usize;
+                        let mut param_start = paren + 1;
+                        let mut ranges = Vec::new();
+                        for (offset, tok) in toks[(paren + 1)..close_paren].iter().enumerate() {
+                            let idx = paren + 1 + offset;
+                            match tok.1.as_str() {
+                                "<" | "(" | "[" | "{" => depth += 1,
+                                ">" | ")" | "]" | "}" => depth = depth.saturating_sub(1),
+                                "," if depth == 0 => {
+                                    if param_start < idx {
+                                        ranges.push(param_start..idx);
+                                    }
+                                    param_start = idx + 1;
+                                }
+                                _ => {}
+                            }
+                        }
+                        if param_start < close_paren {
+                            ranges.push(param_start..close_paren);
+                        }
+                        for range in ranges {
+                            let param = &toks[range];
+                            let Some(colon) = param.iter().position(|(_, t)| t == ":") else {
+                                continue;
+                            };
+                            let pname = param[0].1.as_str();
+                            let ty: Vec<&str> = param[(colon + 1)..]
+                                .iter()
+                                .map(|(_, t)| t.as_str())
+                                .collect();
+                            let ty_head = ty
+                                .iter()
+                                .take_while(|t| **t != "<")
+                                .copied()
+                                .collect::<Vec<_>>();
+                            let last_head = ty_head.last().copied().unwrap_or("");
+                            if matches!(
+                                last_head,
+                                "State" | "AppHandle" | "Window" | "WebviewWindow"
+                            ) {
+                                continue;
+                            }
+                            if last_head == "Channel" {
+                                if !pname.starts_with("on_") {
+                                    violations.push(format!(
+                                        "{fn_name}: Channel 参数 `{pname}` 必须以 `on_` 命名"
+                                    ));
+                                }
+                                continue;
+                            }
+                            if pname != "input" || !last_head.ends_with("Input") {
+                                violations.push(format!(
+                                    "{fn_name}: 带参命令禁止零散入参 `{pname}: {}`，必须收敛为 `input: *Input`",
+                                    ty.join("")
+                                ));
+                            }
+                        }
+                    }
+                }
+            }
+            i = attr_close + 1;
+        } else {
+            i += 1;
+        }
+    }
+    violations
+}
+
+#[test]
+fn tauri_commands_enforce_input_struct_and_src_tauri_avoids_workspace_sandbox() {
+    let bad = "\
+#[tauri::command]
+pub fn bad_loose_path(state: State<'_, ChatRuntime>, path: String, days: u32) {}
+#[tauri::command]
+pub fn bad_channel(state: State<'_, ChatRuntime>, sink: Channel<Foo>) {}
+";
+    let bad_hits = scan_tauri_command_boundary_violations(bad);
+    assert_eq!(
+        bad_hits.len(),
+        3,
+        "负向样例应拦住全部 3 处非 *Input/非 on_* Channel 参数，实际={bad_hits:?}"
+    );
+
+    let ok = "\
+#[tauri::command]
+pub async fn pick_image_files<R: Runtime>(app: AppHandle<R>, input: PickImageFilesInput) {}
+#[tauri::command]
+pub async fn watch_image_drops(state: State<'_, ImageDropSubscription>, on_drop: Channel<ImageDropEventDto>) {}
+";
+    let ok_hits = scan_tauri_command_boundary_violations(ok);
+    assert!(ok_hits.is_empty(), "正向样例不应误报：{ok_hits:?}");
+
+    let cmd_hits = scan_tauri_command_boundary_violations(&read_text("src/commands.rs"));
+    assert!(
+        cmd_hits.is_empty(),
+        "src/commands.rs 带参命令必须统一收口为 `input: *Input`（流式通道为 `on_*: Channel<...>`）：{cmd_hits:#?}"
+    );
+
+    let cargo_toml = read_text("Cargo.toml");
+    assert!(
+        !cargo_toml.contains("workspace-sandbox") && !cargo_toml.contains("workspace_sandbox"),
+        "src-tauri/Cargo.toml 严禁直接引入 workspace-sandbox，路径边界必须留在 agent-runtime"
     );
 }

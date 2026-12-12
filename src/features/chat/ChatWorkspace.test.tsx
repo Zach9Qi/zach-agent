@@ -369,6 +369,7 @@ describe("ChatWorkspace 键盘交互、流式状态、空态与回底控件", ()
       maxSteps: null,
       autoCompactEnabled: true,
       autoCompactThresholdPercent: 85,
+      attachmentRetentionDays: 30,
       providerPresets: [],
       favoriteModels: [],
       recentModels: [],

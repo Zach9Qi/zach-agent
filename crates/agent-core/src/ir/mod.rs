@@ -187,6 +187,11 @@ pub struct ReasoningOpaque {
     pub item_id: Option<String>,
 }
 
+#[allow(clippy::trivially_copy_pass_by_ref)]
+fn is_false(flag: &bool) -> bool {
+    !*flag
+}
+
 /// 消息内的多模态与推理内容块。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
@@ -196,6 +201,15 @@ pub enum ContentBlock {
     },
     Image {
         source: ImageSource,
+    },
+    /// 持久化图片附件引用锚点；送模前必须由运行期 Hook 水化。
+    ImageRef {
+        attachment_id: String,
+        seq_no: u32,
+        filename: String,
+        media_type: String,
+        #[serde(default, skip_serializing_if = "is_false")]
+        reattached: bool,
     },
     ToolUse {
         id: String,

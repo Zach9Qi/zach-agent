@@ -63,6 +63,7 @@ async fn start_and_remember_ext_dir(
                 content: prompt.into(),
                 workspace_root: Some(workspace.to_string_lossy().into_owned()),
                 approval_mode: None,
+                ..Default::default()
             },
             ch,
         )
@@ -143,6 +144,7 @@ async fn file_policy_enforces_auto_edit_env_deny_outside_dir_remember_and_rw_spl
                 content: "执行文件操作".into(),
                 workspace_root: Some(ws1.to_string_lossy().into_owned()),
                 approval_mode: None,
+                ..Default::default()
             },
             ch1,
         )
@@ -319,6 +321,7 @@ async fn session_trust_isolates_sessions_and_clears_on_delete_or_workspace_switc
                 content: "新工作区读外目录".into(),
                 workspace_root: None,
                 approval_mode: None,
+                ..Default::default()
             },
             ch2,
         )
@@ -454,6 +457,7 @@ async fn workspace_bound_runtime_applies_extra_tool_capability_and_remember_end_
                 content: "第一轮调用外部工具".into(),
                 workspace_root: Some(ws.to_string_lossy().into_owned()),
                 approval_mode: None,
+                ..Default::default()
             },
             ch1,
         )
@@ -499,6 +503,7 @@ async fn workspace_bound_runtime_applies_extra_tool_capability_and_remember_end_
                 content: "第二轮复用记住".into(),
                 workspace_root: None,
                 approval_mode: None,
+                ..Default::default()
             },
             ch2,
         )

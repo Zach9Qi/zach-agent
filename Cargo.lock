@@ -36,6 +36,7 @@ version = "0.1.0"
 dependencies = [
  "agent-core",
  "approval-policy",
+ "base64 0.23.1",
  "command-guard",
  "context-manager",
  "provider-anthropic",

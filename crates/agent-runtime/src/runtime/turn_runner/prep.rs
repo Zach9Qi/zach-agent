@@ -1,20 +1,26 @@
 //! 单轮对话发起前的输入校验、配置解析、工作区工具装配与 `TurnRequest` 构造。
 
+use std::collections::{HashMap, HashSet};
 use std::num::NonZeroU32;
 use std::sync::Arc;
 
 use agent_core::{
     ApprovalMode, ContentBlock, CredentialStore, FileSnapshotRecorder, Hook, LastStepUsage,
-    Message, ReasoningConfig, ReasoningEffort, Role, SessionRecord, ShellKind, Storage, Tool,
-    TurnRequest, now_unix_ms,
+    MAX_IMAGE_FILE_BYTES, MAX_IMAGES_PER_MESSAGE, Message, NewAttachment, ReasoningConfig,
+    ReasoningEffort, Role, SessionAttachmentRecord, SessionRecord, ShellKind, Storage, Tool,
+    TurnRequest, now_unix_ms, validate_new_attachments,
 };
 use approval_policy::ApprovalPolicyEngine;
+use base64::Engine as _;
+use base64::engine::general_purpose::STANDARD;
 use terminal_pty::ResolvedShell;
 
 use crate::approval::{
     RuntimeTrustView, WorkspaceRuntimeServices, build_tools_and_engine_with_runtime_services,
 };
-use crate::dto::{IpcError, SendMessageInput, TerminalShellPreferenceDto, to_ipc_error};
+use crate::dto::{
+    ImageAttachmentInput, IpcError, SendMessageInput, TerminalShellPreferenceDto, to_ipc_error,
+};
 use crate::policy_config::PersistentPolicyConfig;
 use crate::workspace::validate_and_canonicalize_workspace_root;
 
@@ -23,6 +29,7 @@ use super::super::context_support::{
     ActiveModelSnapshot, resolve_active_profile_and_model_from_store, resolve_initial_last_usage,
     resolve_window_and_anthropic_output,
 };
+use super::super::image_hydration::ImageHydrationHook;
 use super::super::progress::LiveModelProgressTracker;
 use super::super::registry::RunApprovalContext;
 use super::super::session_ops::derive_session_title;
@@ -45,6 +52,8 @@ pub(super) struct ValidatedRunPrep {
     pub(super) terminal_shell: Option<TerminalShellPreferenceDto>,
     pub(super) credentials: Arc<dyn CredentialStore>,
     pub(super) model: TurnModelSnapshot,
+    pub(super) new_attachments: Vec<NewAttachment>,
+    pub(super) first_attachment_name: Option<String>,
 }
 
 pub(super) type WorkspaceBundle = (Vec<Arc<dyn Tool>>, Arc<ApprovalPolicyEngine>);
@@ -52,6 +61,8 @@ pub(super) type WorkspaceBundle = (Vec<Arc<dyn Tool>>, Arc<ApprovalPolicyEngine>
 pub(super) enum RunSessionTarget<'a> {
     New {
         content: &'a str,
+        first_attachment_name: Option<&'a str>,
+        has_attachments: bool,
         active_model: &'a str,
         workspace: Option<String>,
         approval_mode: Option<ApprovalMode>,
@@ -71,9 +82,11 @@ impl ChatRuntime {
         &self,
         input: &SendMessageInput,
     ) -> Result<ValidatedRunPrep, IpcError> {
-        if input.content.trim().is_empty() {
-            return Err(IpcError::invalid_input("消息内容不能为空"));
+        if input.content.trim().is_empty() && input.attachments.is_empty() {
+            return Err(IpcError::invalid_input("消息内容和图片附件不能同时为空"));
         }
+        let (new_attachments, first_attachment_name) =
+            parse_and_validate_new_attachments(&input.attachments)?;
         if input.session_id.is_some() && input.workspace_root.is_some() {
             return Err(IpcError::invalid_input(
                 "已有会话不能在 send_message 中传入 workspaceRoot，请调用 set_session_workspace",
@@ -114,6 +127,12 @@ impl ChatRuntime {
         let providers_snapshot = self.config.providers_snapshot();
         let settings_snapshot = self.config.settings_snapshot();
         let active = resolve_active_profile_and_model_from_store(&providers_snapshot)?;
+        if active.supports_vision == Some(false) && !new_attachments.is_empty() {
+            return Err(IpcError::invalid_input(format!(
+                "当前模型 `{}` 不支持视觉输入，请切换至支持视觉的模型后再发送图片",
+                active.active_model
+            )));
+        }
 
         // 同步读取凭据、经写锁屏障复检连接一致并冻结本轮快照；缺失、冲突或故障时绝不建空会话、不占锁、不发流事件。
         let credentials = self
@@ -144,6 +163,8 @@ impl ChatRuntime {
                 auto_compact_enabled: settings_snapshot.auto_compact_enabled,
                 auto_compact_threshold_percent: settings_snapshot.auto_compact_threshold_percent,
             },
+            new_attachments,
+            first_attachment_name,
         })
     }
 
@@ -184,6 +205,8 @@ impl ChatRuntime {
         match target {
             RunSessionTarget::New {
                 content,
+                first_attachment_name,
+                has_attachments,
                 active_model,
                 workspace: new_session_workspace,
                 approval_mode,
@@ -193,7 +216,7 @@ impl ChatRuntime {
                 let now = now_unix_ms();
                 let record = SessionRecord {
                     id: session_id.to_owned(),
-                    title: derive_session_title(content),
+                    title: derive_session_title(content, first_attachment_name, has_attachments),
                     model: Some(active_model.to_owned()),
                     workspace_root: new_session_workspace.clone(),
                     approval_mode: resolved_mode,
@@ -241,6 +264,7 @@ impl ChatRuntime {
         policy_snapshot: &PersistentPolicyConfig,
         shell_kind: Option<ShellKind>,
         snapshot_hook: Arc<TurnFileSnapshotHook>,
+        supports_vision: Option<bool>,
     ) -> AssembledRunHooks {
         let (all_tools, policy_engine) = bundle;
         let (canonical_workspace_root, effective_shell_kind, active_snapshot_hook) =
@@ -268,6 +292,11 @@ impl ChatRuntime {
         );
 
         run_hooks.extend(self.orchestrator.hooks().iter().cloned());
+        run_hooks.push(Arc::new(ImageHydrationHook::new(
+            session_id.to_owned(),
+            Arc::clone(self.sessions.storage()),
+            supports_vision,
+        )));
 
         let progress_tracker = LiveModelProgressTracker::new();
         // 固定追加在 run_hooks 末位，确保仅在 context.prepare 与前序 before_model 完成后才启表并捕获改模结果。
@@ -309,6 +338,7 @@ pub(super) fn build_turn_request(
     snapshot: TurnModelSnapshot,
     initial_last_usage: Option<LastStepUsage>,
     content: String,
+    pre_persisted_user_seq: Option<u64>,
 ) -> TurnRequest {
     let resolved_window = resolve_window_and_anthropic_output(
         &snapshot.active.active_profile,
@@ -316,13 +346,18 @@ pub(super) fn build_turn_request(
         &snapshot.active.active_model,
         snapshot.reasoning_effort,
     );
-    let mut turn_request = TurnRequest::new(
-        session_id.to_owned(),
-        snapshot.active.active_model,
+    let initial_messages = if pre_persisted_user_seq.is_some() {
+        Vec::new()
+    } else {
         vec![Message {
             role: Role::User,
             content: vec![ContentBlock::Text { text: content }],
-        }],
+        }]
+    };
+    let mut turn_request = TurnRequest::new(
+        session_id.to_owned(),
+        snapshot.active.active_model,
+        initial_messages,
     );
     turn_request.max_context_tokens = Some(resolved_window.max_context_tokens);
     turn_request.window_tokens_known = Some(resolved_window.window_tokens_known);
@@ -336,7 +371,138 @@ pub(super) fn build_turn_request(
     turn_request.auto_compact_enabled = Some(snapshot.auto_compact_enabled);
     turn_request.auto_compact_threshold_percent = Some(snapshot.auto_compact_threshold_percent);
     turn_request.initial_last_usage = initial_last_usage;
+    turn_request.pre_persisted_user_seq = pre_persisted_user_seq;
     // Trace 以宿主 run_id 为前缀，流事件信封与落盘 Trace 共用同一运行标识。
     turn_request.run_id = Some(run_id.to_owned());
     turn_request
+}
+
+pub(super) fn parse_and_validate_new_attachments(
+    inputs: &[ImageAttachmentInput],
+) -> Result<(Vec<NewAttachment>, Option<String>), IpcError> {
+    if inputs.is_empty() {
+        return Ok((Vec::new(), None));
+    }
+    if inputs.len() > MAX_IMAGES_PER_MESSAGE {
+        return Err(IpcError::invalid_input(format!(
+            "单条消息最多附带 {MAX_IMAGES_PER_MESSAGE} 张图片"
+        )));
+    }
+    let mut decoded = Vec::with_capacity(inputs.len());
+    for item in inputs {
+        let trimmed = item.base64_data.trim();
+        if trimmed.is_empty() || trimmed.len() > MAX_IMAGE_FILE_BYTES.saturating_mul(2) {
+            return Err(IpcError::invalid_input(
+                "图片 Base64 数据为空或超出大小限制",
+            ));
+        }
+        let bytes = STANDARD
+            .decode(trimmed)
+            .map_err(|_| IpcError::invalid_input("图片 Base64 编码格式无效"))?;
+        decoded.push(NewAttachment {
+            filename: item.filename.clone(),
+            media_type: item.media_type.clone(),
+            bytes,
+        });
+    }
+    let validated = validate_new_attachments(&decoded).map_err(|err| to_ipc_error(&err))?;
+    for (att, meta) in decoded.iter_mut().zip(&validated) {
+        att.filename.clone_from(&meta.filename);
+        att.media_type.clone_from(&meta.media_type);
+    }
+    let first_name = validated.first().map(|v| v.filename.clone());
+    Ok((decoded, first_name))
+}
+
+pub(super) async fn resolve_reattached_attachments(
+    storage: &dyn Storage,
+    session_id: &str,
+    referenced_ids: &[String],
+    new_attachment_count: usize,
+    supports_vision: Option<bool>,
+    active_model: &str,
+) -> Result<Vec<SessionAttachmentRecord>, IpcError> {
+    if referenced_ids.is_empty() {
+        return Ok(Vec::new());
+    }
+    let budget = MAX_IMAGES_PER_MESSAGE.saturating_sub(new_attachment_count);
+    if budget == 0 {
+        return Ok(Vec::new());
+    }
+    let history = storage
+        .load_messages(session_id)
+        .await
+        .map_err(|err| to_ipc_error(&err))?;
+    let compactions = storage
+        .load_compactions(session_id)
+        .await
+        .map_err(|err| to_ipc_error(&err))?;
+    let session_attachments = storage
+        .list_session_attachments(session_id)
+        .await
+        .map_err(|err| to_ipc_error(&err))?;
+
+    let first_kept_seq = compactions.last().map_or(0, |c| c.first_kept_seq);
+    let active_window_ids: HashSet<&str> = history
+        .iter()
+        .filter(|item| item.seq >= first_kept_seq && item.message.role == Role::User)
+        .flat_map(|item| item.message.content.iter())
+        .filter_map(|block| match block {
+            ContentBlock::ImageRef { attachment_id, .. } => Some(attachment_id.as_str()),
+            _ => None,
+        })
+        .collect();
+    let att_by_id: HashMap<&str, &SessionAttachmentRecord> = session_attachments
+        .iter()
+        .map(|att| (att.id.as_str(), att))
+        .collect();
+
+    let mut seen: HashSet<&str> = HashSet::new();
+    let mut reattached = Vec::new();
+    for raw_id in referenced_ids {
+        let id = raw_id.as_str();
+        if !seen.insert(id) || active_window_ids.contains(id) {
+            continue;
+        }
+        if let Some(rec) = att_by_id.get(id) {
+            reattached.push((*rec).clone());
+            if reattached.len() >= budget {
+                break;
+            }
+        }
+    }
+    if supports_vision == Some(false) && reattached.iter().any(|rec| rec.expired_at_ms.is_none()) {
+        return Err(IpcError::invalid_input(format!(
+            "当前模型 `{active_model}` 不支持视觉输入，无法回注历史图片，请切换至支持视觉的模型"
+        )));
+    }
+    Ok(reattached)
+}
+
+pub(super) fn build_user_attachment_message(
+    content: String,
+    reattached: &[SessionAttachmentRecord],
+    new_records: &[SessionAttachmentRecord],
+) -> Message {
+    let mut blocks = Vec::with_capacity(reattached.len() + new_records.len() + 1);
+    for (rec, is_reattached) in reattached
+        .iter()
+        .map(|r| (r, true))
+        .chain(new_records.iter().map(|r| (r, false)))
+    {
+        blocks.push(ContentBlock::ImageRef {
+            attachment_id: rec.id.clone(),
+            seq_no: rec.seq_no,
+            filename: rec.filename.clone(),
+            media_type: rec.media_type.clone(),
+            reattached: is_reattached,
+        });
+    }
+    if !content.trim().is_empty() {
+        blocks.push(ContentBlock::Text { text: content });
+    }
+    Message {
+        role: Role::User,
+        content: blocks,
+    }
 }

@@ -235,6 +235,7 @@ async fn slot_acquire_guard_reclaims_slot_and_resolve_lock_on_error_and_future_c
                     content: "触发落库失败".into(),
                     workspace_root: None,
                     approval_mode: None,
+                    ..Default::default()
                 },
                 ch,
             )
@@ -276,6 +277,7 @@ async fn slot_acquire_guard_reclaims_slot_and_resolve_lock_on_error_and_future_c
                     content: "触发中途取消".into(),
                     workspace_root: None,
                     approval_mode: None,
+                    ..Default::default()
                 },
                 ch,
             );

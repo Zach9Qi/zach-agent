@@ -23,7 +23,7 @@ use crate::model_catalog::{has_known_context_window, resolve_model_meta};
 use crate::policy_config::PersistentPolicyConfig;
 use crate::provider_config::{ProviderProfileConfig, ProviderStoreConfig};
 use crate::provider_presets::ResolvedConnection;
-use crate::session_projection::project_session_detail_with_context;
+use crate::session_projection::project_session_detail_with_attachments;
 use crate::workspace::validate_and_canonicalize_workspace_root;
 
 use super::ChatRuntime;
@@ -33,6 +33,7 @@ pub(super) struct ActiveModelSnapshot {
     pub active_profile: ProviderProfileConfig,
     pub active_connection: ResolvedConnection,
     pub active_model: String,
+    pub supports_vision: Option<bool>,
 }
 
 /// 从 `providers.json` 快照解析唯一激活配置、解析连接与非空白模型名。
@@ -60,10 +61,16 @@ pub(super) fn resolve_active_profile_and_model_from_store(
         )));
     };
     let active_connection = active_profile.resolve()?;
+    let supports_vision = resolve_model_meta(
+        &active_model,
+        active_profile.model_overrides.get(&active_model),
+    )
+    .supports_vision;
     Ok(ActiveModelSnapshot {
         active_profile,
         active_connection,
         active_model,
+        supports_vision,
     })
 }
 
@@ -390,16 +397,21 @@ impl ChatRuntime {
             .load_compactions(&session.id)
             .await
             .map_err(|err| to_ipc_error(&err))?;
+        let attachments = storage
+            .list_session_attachments(&session.id)
+            .await
+            .map_err(|err| to_ipc_error(&err))?;
         let context_status = self
             .compute_context_status_for_session(&session, &messages, &traces, &compactions)
             .await?;
-        Ok(project_session_detail_with_context(
+        Ok(project_session_detail_with_attachments(
             session,
             &messages,
             &traces,
             &turn_outcomes,
             &compactions,
             context_status,
+            &attachments,
             is_active,
         ))
     }

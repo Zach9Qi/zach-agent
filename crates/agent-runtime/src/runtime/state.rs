@@ -229,6 +229,10 @@ impl SessionExecutionState {
         self.runs.is_active(session_id)
     }
 
+    pub(super) fn active_session_ids(&self) -> Vec<String> {
+        self.runs.active_session_ids()
+    }
+
     pub(super) fn next_id(&self, prefix: &str) -> String {
         let seq = self.id_counter.fetch_add(1, Ordering::Relaxed);
         let ts = now_unix_ms();

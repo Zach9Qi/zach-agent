@@ -1128,3 +1128,69 @@ fn layer0_small_window_micro_prune_downgrades_exact_to_exact_plus_delta() {
         "window_tokens_known 与 max_context_tokens 均为 None 时应推导为 false"
     );
 }
+
+#[test]
+fn layer2_compact_formats_image_ref_markers_and_prompts_retention() {
+    let plugin = ContextManagerPlugin::default();
+    let provider = CaptureProvider::ok(
+        "## 当前目标与约束\n分析 [Image #1 | error.png]\n## 已完成进展与关键决策\n无\n## 涉及文件与变更\n无\n## 未解决问题与下一步\n无\n## 用户指定保留重点\n无",
+    );
+    let history = vec![
+        stored(
+            0,
+            Message {
+                role: Role::User,
+                content: vec![
+                    ContentBlock::ImageRef {
+                        attachment_id: "att-1".into(),
+                        seq_no: 1,
+                        filename: "error.png".into(),
+                        media_type: "image/png".into(),
+                        reattached: false,
+                    },
+                    ContentBlock::Text {
+                        text: "帮我排查这个报错".into(),
+                    },
+                ],
+            },
+        ),
+        stored(1, asst_text("这是权限报错")),
+        stored(2, user_text("最新问题")),
+        stored(3, asst_text("最新回答")),
+    ];
+
+    let record = block_on(plugin.compact(
+        CompactionRequest {
+            session_id: "s-img".into(),
+            protocol: ProtocolKind::AnthropicMessages,
+            model: "claude-sonnet-4-5".into(),
+            system: None,
+            history,
+            tools: Vec::new(),
+            latest_compaction: None,
+            max_context_tokens: Some(200_000),
+            max_output_tokens: None,
+            trigger_kind: CompactionTriggerKind::Manual,
+            focus_prompt: None,
+            extra_instructions: None,
+        },
+        provider.as_ref(),
+        CancelSource::new().token(),
+    ))
+    .expect("compact ok")
+    .expect("应生成摘要记录");
+
+    assert_eq!(record.anchor_turn_seq, 0);
+    let reqs = provider.requests();
+    assert_eq!(reqs.len(), 1);
+    let system_prompt = reqs[0].system.as_deref().unwrap_or_default();
+    assert!(
+        system_prompt.contains("[Image #N | filename]") && system_prompt.contains("#1"),
+        "摘要系统提示词应指导保留图片编号与视觉结论: {system_prompt}"
+    );
+    let req_json = serde_json::to_string(&reqs[0]).expect("serialize");
+    assert!(
+        req_json.contains("[Image #1 | error.png]"),
+        "transcript 必须包含确定性图片锚点标记: {req_json}"
+    );
+}

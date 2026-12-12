@@ -163,6 +163,7 @@ async fn send_message_streams_ordered_events_and_isolates_thinking_opaque_across
                 content: "你好，第一句".into(),
                 workspace_root: None,
                 approval_mode: None,
+                ..Default::default()
             },
             ch1,
         )
@@ -203,6 +204,7 @@ async fn send_message_streams_ordered_events_and_isolates_thinking_opaque_across
                 content: "继续第二句".into(),
                 workspace_root: None,
                 approval_mode: None,
+                ..Default::default()
             },
             ch2,
         )
@@ -270,6 +272,7 @@ async fn send_message_allows_immediate_continuation_on_finish_and_supports_beare
                 content: "第一句".into(),
                 workspace_root: None,
                 approval_mode: None,
+                ..Default::default()
             },
             ch1,
         )
@@ -301,6 +304,7 @@ async fn send_message_allows_immediate_continuation_on_finish_and_supports_beare
                 content: "继续第二句".into(),
                 workspace_root: None,
                 approval_mode: None,
+                ..Default::default()
             },
             ch2,
         )
@@ -319,6 +323,7 @@ async fn send_message_allows_immediate_continuation_on_finish_and_supports_beare
                 content: "立刻第三句".into(),
                 workspace_root: None,
                 approval_mode: None,
+                ..Default::default()
             },
             ch3,
         )
@@ -348,6 +353,7 @@ async fn send_message_allows_immediate_continuation_on_finish_and_supports_beare
                 content: "验证 bearer".into(),
                 workspace_root: None,
                 approval_mode: None,
+                ..Default::default()
             },
             ch_bearer,
         )
@@ -380,6 +386,7 @@ async fn send_message_synchronously_rejects_blank_missing_key_and_credential_fau
                 content: "   \n ".into(),
                 workspace_root: None,
                 approval_mode: None,
+                ..Default::default()
             },
             ch,
         )
@@ -408,6 +415,7 @@ async fn send_message_synchronously_rejects_blank_missing_key_and_credential_fau
                 content: "你好".into(),
                 workspace_root: None,
                 approval_mode: None,
+                ..Default::default()
             },
             ch,
         )
@@ -453,6 +461,7 @@ async fn send_message_synchronously_rejects_blank_missing_key_and_credential_fau
                 content: "你好".into(),
                 workspace_root: None,
                 approval_mode: None,
+                ..Default::default()
             },
             ch_blank,
         )
@@ -503,6 +512,7 @@ async fn send_message_synchronously_rejects_blank_missing_key_and_credential_fau
                 content: "你好".into(),
                 workspace_root: None,
                 approval_mode: None,
+                ..Default::default()
             },
             ch,
         )
@@ -552,6 +562,7 @@ async fn send_message_rejects_missing_session_and_reentry_while_allowing_paralle
                 content: "你好".into(),
                 workspace_root: None,
                 approval_mode: None,
+                ..Default::default()
             },
             ch_missing,
         )
@@ -568,6 +579,7 @@ async fn send_message_rejects_missing_session_and_reentry_while_allowing_paralle
                 content: "慢请求".into(),
                 workspace_root: None,
                 approval_mode: None,
+                ..Default::default()
             },
             ch_active,
         )
@@ -585,6 +597,7 @@ async fn send_message_rejects_missing_session_and_reentry_while_allowing_paralle
                 content: "重入消息".into(),
                 workspace_root: None,
                 approval_mode: None,
+                ..Default::default()
             },
             ch_reentry,
         )
@@ -601,6 +614,7 @@ async fn send_message_rejects_missing_session_and_reentry_while_allowing_paralle
                 content: "另一个会话".into(),
                 workspace_root: None,
                 approval_mode: None,
+                ..Default::default()
             },
             ch_other,
         )
@@ -663,6 +677,7 @@ async fn provider_401_and_midstream_drop_emit_single_redacted_failed_terminal() 
                 content: "触发 401".into(),
                 workspace_root: None,
                 approval_mode: None,
+                ..Default::default()
             },
             ch1,
         )
@@ -707,6 +722,7 @@ async fn provider_401_and_midstream_drop_emit_single_redacted_failed_terminal() 
                 content: "触发断连".into(),
                 workspace_root: None,
                 approval_mode: None,
+                ..Default::default()
             },
             ch2,
         )
@@ -771,6 +787,7 @@ async fn max_steps_exceeded_unlocks_before_single_terminal_event() {
                 content: "循环工具调用".into(),
                 workspace_root: None,
                 approval_mode: None,
+                ..Default::default()
             },
             ch,
         )

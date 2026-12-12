@@ -147,6 +147,7 @@ async fn terminal_exec_ephemeral_pty_streams_sgr_persists_display_text_and_never
                 content: "跑一条彩色命令".into(),
                 workspace_root: Some(ws.to_string_lossy().into_owned()),
                 approval_mode: Some(ApprovalMode::FullAuto),
+                ..Default::default()
             },
             ch,
         )
@@ -341,6 +342,7 @@ async fn terminals_defaults_to_allow_works_in_unbound_sessions_across_modes() {
                 content: "帮我看看我终端里跑的服务日志".into(),
                 workspace_root: None,
                 approval_mode: None,
+                ..Default::default()
             },
             ch1,
         )
@@ -386,6 +388,7 @@ async fn terminals_defaults_to_allow_works_in_unbound_sessions_across_modes() {
                 content: "只读模式下再看终端日志".into(),
                 workspace_root: None,
                 approval_mode: Some(ApprovalMode::ReadOnly),
+                ..Default::default()
             },
             ch2,
         )
@@ -433,6 +436,7 @@ async fn terminal_exec_explicit_outside_cwd_and_removed_params_enforce_approval_
                 content: "越界与非法参数测试".into(),
                 workspace_root: Some(ws.to_string_lossy().into_owned()),
                 approval_mode: None,
+                ..Default::default()
             },
             ch1,
         )
@@ -540,6 +544,7 @@ async fn terminal_exec_timeout_enforces_zero_residue() {
                 content: "短超时自动终止测试".into(),
                 workspace_root: Some(ws.to_string_lossy().into_owned()),
                 approval_mode: Some(ApprovalMode::FullAuto),
+                ..Default::default()
             },
             ch,
         )
@@ -594,6 +599,7 @@ async fn terminal_exec_cancel_run_enforces_zero_residue() {
                 content: "运行可取消命令".into(),
                 workspace_root: Some(ws.to_string_lossy().into_owned()),
                 approval_mode: Some(ApprovalMode::FullAuto),
+                ..Default::default()
             },
             ch,
         )
@@ -659,6 +665,7 @@ async fn exec_spill_log_persists_per_session_and_is_deleted_on_delete_session() 
                 content: "运行海量输出命令".into(),
                 workspace_root: Some(ws.to_string_lossy().into_owned()),
                 approval_mode: Some(ApprovalMode::FullAuto),
+                ..Default::default()
             },
             ch,
         )
@@ -727,6 +734,7 @@ async fn read_only_mode_denies_exec_with_outside_cwd_without_emitting_approval_r
                 content: "尝试在只读模式执行命令".into(),
                 workspace_root: Some(ws.to_string_lossy().into_owned()),
                 approval_mode: Some(ApprovalMode::ReadOnly),
+                ..Default::default()
             },
             ch,
         )

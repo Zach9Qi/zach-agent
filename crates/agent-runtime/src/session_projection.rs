@@ -7,15 +7,16 @@
 use std::collections::HashMap;
 
 use agent_core::{
-    CompactionRecord, ContentBlock, Role, RunOutcome, SessionRecord, StopReason, StoredMessage,
-    ToolOutput, TraceEntry, TraceStepStatus, TraceToolStatus, TurnOutcomeRecord,
+    CompactionRecord, ContentBlock, Role, RunOutcome, SessionAttachmentRecord, SessionRecord,
+    StopReason, StoredMessage, ToolOutput, TraceEntry, TraceStepStatus, TraceToolStatus,
+    TurnOutcomeRecord,
 };
 
 use crate::dto::{
     ChatMessageDto, ChatMessageRoleDto, ContextStatusDto, RunFinishedOutcomeDto,
-    SessionCompactionDto, SessionCostSummaryDto, SessionDetailDto, SessionSummaryDto,
-    StopReasonDto, TokenUsageDto, ToolCallStatusDto, ToolOutputDto, TraceStepDto,
-    TraceStepStatusDto, TraceToolCallDto,
+    SessionAttachmentDto, SessionCompactionDto, SessionCostSummaryDto, SessionDetailDto,
+    SessionSummaryDto, StopReasonDto, TokenUsageDto, ToolCallStatusDto, ToolOutputDto,
+    TraceStepDto, TraceStepStatusDto, TraceToolCallDto,
 };
 
 /// 以 `Role::User` 划分的一个逻辑回合；`user == None` 为首条 User 之前的虚拟前置区间。
@@ -63,6 +64,35 @@ pub fn project_session_detail_with_context(
     context_status: Option<ContextStatusDto>,
     is_active: bool,
 ) -> SessionDetailDto {
+    project_session_detail_with_attachments(
+        session,
+        stored_messages,
+        traces,
+        turn_outcomes,
+        compactions,
+        context_status,
+        &[],
+        is_active,
+    )
+}
+
+/// 同 [`project_session_detail_with_context`]，同时注入会话附件元数据并仅向消息投影非回注附件（ADR-0030）。
+#[must_use]
+#[allow(clippy::too_many_arguments)]
+pub fn project_session_detail_with_attachments(
+    session: SessionRecord,
+    stored_messages: &[StoredMessage],
+    traces: &[TraceEntry],
+    turn_outcomes: &[TurnOutcomeRecord],
+    compactions: &[CompactionRecord],
+    context_status: Option<ContextStatusDto>,
+    attachments: &[SessionAttachmentRecord],
+    is_active: bool,
+) -> SessionDetailDto {
+    let attachments_by_id: HashMap<&str, &SessionAttachmentRecord> = attachments
+        .iter()
+        .map(|att| (att.id.as_str(), att))
+        .collect();
     let mut sorted: Vec<&StoredMessage> = stored_messages.iter().collect();
     sorted.sort_by(|a, b| {
         a.seq
@@ -119,6 +149,21 @@ pub fn project_session_detail_with_context(
         if let Some(user) = turn.user {
             let mut parts = Vec::new();
             extract_non_empty_text_blocks(&user.message.content, &mut parts);
+            let msg_attachments: Vec<SessionAttachmentDto> = user
+                .message
+                .content
+                .iter()
+                .filter_map(|block| match block {
+                    ContentBlock::ImageRef {
+                        attachment_id,
+                        reattached: false,
+                        ..
+                    } => attachments_by_id
+                        .get(attachment_id.as_str())
+                        .map(|rec| SessionAttachmentDto::from(*rec)),
+                    _ => None,
+                })
+                .collect();
             projected.push(ChatMessageDto {
                 id: user.id.clone(),
                 role: ChatMessageRoleDto::User,
@@ -127,6 +172,7 @@ pub fn project_session_detail_with_context(
                 status: None,
                 usage: None,
                 steps: Vec::new(),
+                attachments: msg_attachments,
             });
         }
         order_turn_traces(&mut turn.traces);
@@ -318,6 +364,7 @@ fn project_assistant_turn(
         status,
         usage,
         steps,
+        attachments: Vec::new(),
     })
 }
 

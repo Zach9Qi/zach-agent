@@ -185,6 +185,7 @@ async fn chat_runtime_resolves_and_injects_model_window_across_three_protocols()
                     content: format!("测试模型 {model}"),
                     workspace_root: None,
                     approval_mode: None,
+                    ..Default::default()
                 },
                 channel,
             )
@@ -275,6 +276,7 @@ async fn anthropic_max_tokens_aligns_context_input_and_wire_body_across_effort_a
                 content: "第一轮 high".into(),
                 workspace_root: None,
                 approval_mode: None,
+                ..Default::default()
             },
             ch1,
         )
@@ -298,6 +300,7 @@ async fn anthropic_max_tokens_aligns_context_input_and_wire_body_across_effort_a
                 content: "第二轮 xhigh".into(),
                 workspace_root: None,
                 approval_mode: None,
+                ..Default::default()
             },
             ch2,
         )
@@ -337,6 +340,7 @@ async fn anthropic_max_tokens_aligns_context_input_and_wire_body_across_effort_a
                 content: "第三轮 8192".into(),
                 workspace_root: None,
                 approval_mode: None,
+                ..Default::default()
             },
             ch3,
         )
@@ -436,6 +440,7 @@ async fn anthropic_model_override_max_output_precedence_and_window_clamp() {
                 content: "验证单模型最大输出优先级".into(),
                 workspace_root: None,
                 approval_mode: None,
+                ..Default::default()
             },
             ch1,
         )
@@ -460,6 +465,7 @@ async fn anthropic_model_override_max_output_precedence_and_window_clamp() {
                 content: "验证小窗口输出封顶钳位".into(),
                 workspace_root: None,
                 approval_mode: None,
+                ..Default::default()
             },
             ch2,
         )

@@ -2,7 +2,7 @@
 #![allow(clippy::too_many_lines)]
 
 use agent_core::{
-    ContentBlock, ImageSource, Message, ModelRequest, ProtocolKind, ReasoningConfig,
+    ContentBlock, CoreError, ImageSource, Message, ModelRequest, ProtocolKind, ReasoningConfig,
     ReasoningEffort, ReasoningOpaque, Role, ToolDefinition, ToolResultContent,
 };
 use serde_json::{Value, json};
@@ -714,4 +714,38 @@ fn encodes_all_five_efforts_default_max_tokens_and_rejects_unsupported_or_temp_c
         encode_request(&temp_conflict),
         Err(agent_core::CoreError::InvalidInput { .. })
     ));
+}
+
+#[test]
+fn fails_closed_on_unhydrated_image_ref() {
+    let image_ref = ContentBlock::ImageRef {
+        attachment_id: "att-1".into(),
+        seq_no: 1,
+        filename: "pic.png".into(),
+        media_type: "image/png".into(),
+        reattached: false,
+    };
+    for (role, block) in [
+        (Role::User, image_ref.clone()),
+        (Role::Assistant, image_ref.clone()),
+        (Role::Tool, image_ref),
+    ] {
+        let req = ModelRequest {
+            model: "claude-sonnet-4-5".into(),
+            system: None,
+            messages: vec![Message {
+                role,
+                content: vec![block],
+            }],
+            tools: vec![],
+            max_tokens: None,
+            temperature: None,
+            stop_sequences: vec![],
+            reasoning: None,
+        };
+        assert!(
+            matches!(encode_request(&req), Err(CoreError::Internal { .. })),
+            "未水化 ImageRef ({role:?}) 必须 fail-closed 返回 CoreError::Internal"
+        );
+    }
 }

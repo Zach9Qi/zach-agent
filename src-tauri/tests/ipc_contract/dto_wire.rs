@@ -1,10 +1,13 @@
 use agent_core::{CoreError, SecretString};
 use agent_runtime::{
-    AuthModeDto, CancelRunAck, CancelRunInput, ChatStreamEnvelope, ChatStreamEvent,
-    CustomConnectionDto, IpcError, IpcErrorCode, ModelOverrideDto, PlatformDto, ProtocolKindDto,
+    AttachmentDataDto, AttachmentDataStatusDto, AuthModeDto, CancelRunAck, CancelRunInput,
+    ChatStreamEnvelope, ChatStreamEvent, CustomConnectionDto, GetAttachmentDataInput,
+    ImageAttachmentInput, ImageDropEventDto, IpcError, IpcErrorCode, ModelOverrideDto,
+    PickImageFilesInput, PickedImageFileDto, PickedImageFilesDto, PlatformDto, ProtocolKindDto,
     ProviderPresetDto, ProviderPresetIdDto, ProviderProfileDto, ReasoningEffortDto,
     ResolvedModelMetaDto, RunFinishedOutcomeDto, RuntimeStatusDto, SaveProviderProfileInput,
-    SaveSecurityPolicyInput, SendMessageInput, StartRunAck, StopReasonDto, SyncProviderModelsInput,
+    SaveSecurityPolicyInput, SendMessageInput, SessionAttachmentDto,
+    SetAttachmentRetentionDaysInput, StartRunAck, StopReasonDto, SyncProviderModelsInput,
     TokenUsageDto, list_provider_preset_dtos, to_ipc_error,
 };
 use serde_json::{Value, json};
@@ -55,6 +58,7 @@ fn runtime_status_dto_serializes_with_exact_camel_case_keys_and_no_secret_fields
         max_steps: None,
         auto_compact_enabled: true,
         auto_compact_threshold_percent: 85,
+        attachment_retention_days: 30,
     };
     let val = serde_json::to_value(&dto).unwrap();
     assert_eq!(
@@ -62,6 +66,7 @@ fn runtime_status_dto_serializes_with_exact_camel_case_keys_and_no_secret_fields
         [
             "activeModel",
             "activeProfileId",
+            "attachmentRetentionDays",
             "autoCompactEnabled",
             "autoCompactThresholdPercent",
             "favoriteModels",
@@ -380,6 +385,7 @@ fn send_message_and_cancel_run_inputs_enforce_camel_case_and_deny_unknown_fields
         run_id: "run-1".into(),
         workspace_root: None,
         approval_mode: Default::default(),
+        attachments: Vec::new(),
     })
     .unwrap();
     assert_eq!(
@@ -392,11 +398,30 @@ fn send_message_and_cancel_run_inputs_enforce_camel_case_and_deny_unknown_fields
         run_id: "run-1".into(),
         workspace_root: Some("/repo/app".into()),
         approval_mode: Default::default(),
+        attachments: vec![SessionAttachmentDto {
+            id: "att-1".into(),
+            seq_no: 1,
+            message_seq: 0,
+            filename: "diagram.png".into(),
+            media_type: "image/png".into(),
+            byte_size: 512,
+            width: 320,
+            height: 200,
+            created_at_ms: 1_733_100_010_000,
+            expired_at_ms: None,
+        }],
     })
     .unwrap();
+    assert_no_json_null(&start_ack_ws, "StartRunAckWithAttachments");
     assert_eq!(
         sorted_keys(&start_ack_ws),
-        ["approvalMode", "runId", "sessionId", "workspaceRoot"]
+        [
+            "approvalMode",
+            "attachments",
+            "runId",
+            "sessionId",
+            "workspaceRoot"
+        ]
     );
 
     let send_with_ws: SendMessageInput = serde_json::from_value(json!({
@@ -843,4 +868,86 @@ fn model_override_and_resolved_meta_omit_none_supports_vision_with_zero_json_nul
             .is_none(),
         "supports_vision=None 必须省略 supportsVision 键而非输出 null"
     );
+}
+
+#[test]
+fn multimodal_image_attachment_dtos_match_wire_contract_with_zero_json_null() {
+    let send_pure_image: SendMessageInput = serde_json::from_value(json!({
+        "sessionId": "s1",
+        "content": "",
+        "attachments": [{
+            "filename": "shot.png",
+            "mediaType": "image/png",
+            "base64Data": "AAAA"
+        }],
+        "referencedAttachmentIds": ["att-prev-1"]
+    }))
+    .unwrap();
+    assert_eq!(send_pure_image.content, "");
+    assert_eq!(send_pure_image.attachments.len(), 1);
+    assert_eq!(
+        send_pure_image.referenced_attachment_ids,
+        vec!["att-prev-1"]
+    );
+
+    let _bad_att_unknown = serde_json::from_value::<ImageAttachmentInput>(json!({
+        "filename": "shot.png",
+        "mediaType": "image/png",
+        "base64Data": "AAAA",
+        "extra": 1
+    }))
+    .expect_err("ImageAttachmentInput 必须拒绝未知字段");
+
+    let _: GetAttachmentDataInput = serde_json::from_value(json!({
+        "sessionId": "s1",
+        "attachmentId": "att-1"
+    }))
+    .unwrap();
+    let _: PickImageFilesInput = serde_json::from_value(json!({})).unwrap();
+    let _: SetAttachmentRetentionDaysInput =
+        serde_json::from_value(json!({ "retentionDays": 30 })).unwrap();
+
+    let active = serde_json::to_value(AttachmentDataDto {
+        status: AttachmentDataStatusDto::Active,
+        data_url: Some("data:image/png;base64,AAAA".into()),
+    })
+    .unwrap();
+    assert_no_json_null(&active, "AttachmentDataDto::Active");
+    assert_eq!(sorted_keys(&active), ["dataUrl", "status"]);
+
+    let expired = serde_json::to_value(AttachmentDataDto {
+        status: AttachmentDataStatusDto::Expired,
+        data_url: None,
+    })
+    .unwrap();
+    assert_no_json_null(&expired, "AttachmentDataDto::Expired");
+    assert_eq!(sorted_keys(&expired), ["status"]);
+
+    let picked = serde_json::to_value(PickedImageFilesDto {
+        files: vec![PickedImageFileDto {
+            filename: "photo.jpg".into(),
+            media_type: "image/jpeg".into(),
+            width: 100,
+            height: 80,
+            byte_size: 3,
+            base64_data: "AAAA".into(),
+        }],
+        rejected_count: 1,
+        errors: vec!["bad.bmp: 不支持的格式".into()],
+    })
+    .unwrap();
+    assert_no_json_null(&picked, "PickedImageFilesDto");
+
+    for ev in [
+        ImageDropEventDto::Enter,
+        ImageDropEventDto::Leave,
+        ImageDropEventDto::Drop {
+            files: Vec::new(),
+            rejected_count: 1,
+            errors: vec!["foo.svg: 不支持的格式".into()],
+        },
+    ] {
+        let val = serde_json::to_value(&ev).unwrap();
+        assert_no_json_null(&val, "ImageDropEventDto");
+    }
 }

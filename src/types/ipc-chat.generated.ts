@@ -8,6 +8,10 @@ import type {
   RememberOption,
 } from "./ipc-common.generated";
 
+export type AttachmentDataDto = { status: AttachmentDataStatus; dataUrl?: string };
+
+export type AttachmentDataStatus = "active" | "expired" | "missing";
+
 export type CancelRunAck = { accepted: boolean };
 
 export type CancelRunInput = { sessionId: string; runId?: string | null };
@@ -20,6 +24,7 @@ export type ChatMessageDto = {
   status?: RunFinishedOutcome;
   usage?: TokenUsageDto;
   steps?: Array<TraceStepDto>;
+  attachments?: Array<SessionAttachmentDto>;
 };
 
 export type ChatMessageRole = "user" | "assistant";
@@ -74,6 +79,15 @@ export type ContextUsageSource = "exact" | "exact_plus_delta" | "estimated";
 
 export type DeleteSessionAck = { deleted: boolean };
 
+export type GetAttachmentDataInput = { sessionId: string; attachmentId: string };
+
+export type ImageAttachmentInput = { filename: string; mediaType: string; base64Data: string };
+
+export type ImageDropEventDto =
+  | { "kind": "enter" }
+  | { "kind": "leave" }
+  | { "kind": "drop"; files: Array<PickedImageFileDto>; rejectedCount: number; errors?: Array<string> };
+
 export type ImageSourceDto =
   | { "type": "base64"; mediaType: string; data: string }
   | { "type": "url"; url: string };
@@ -86,6 +100,19 @@ export type PartialTokenUsageDto = {
   reasoningTokens?: number;
   totalTokens?: number;
 };
+
+export type PickedImageFileDto = {
+  filename: string;
+  mediaType: string;
+  width: number;
+  height: number;
+  byteSize: number;
+  base64Data: string;
+};
+
+export type PickedImageFilesDto = { files: Array<PickedImageFileDto>; rejectedCount: number; errors?: Array<string> };
+
+export type PickImageFilesInput = { maxCount?: number | null };
 
 export type RenameSessionInput = { sessionId: string; title: string };
 
@@ -137,6 +164,21 @@ export type SendMessageInput = {
   content: string;
   workspaceRoot?: string | null;
   approvalMode?: ApprovalMode | null;
+  attachments?: Array<ImageAttachmentInput>;
+  referencedAttachmentIds?: Array<string>;
+};
+
+export type SessionAttachmentDto = {
+  id: string;
+  seqNo: number;
+  messageSeq: number;
+  filename: string;
+  mediaType: string;
+  byteSize: number;
+  width: number;
+  height: number;
+  createdAtMs: number;
+  expiredAtMs?: number;
 };
 
 export type SessionCompactionDto = {
@@ -198,6 +240,7 @@ export type StartRunAck = {
   runId: string;
   workspaceRoot?: string;
   approvalMode: ApprovalMode;
+  attachments?: Array<SessionAttachmentDto>;
 };
 
 export type StopReasonDto =

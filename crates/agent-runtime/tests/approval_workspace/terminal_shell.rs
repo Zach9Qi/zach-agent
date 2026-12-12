@@ -141,6 +141,7 @@ async fn terminal_shell_preference_git_bash_aligns_description_and_approval_key_
                 content: "在 Git Bash 下执行 cargo version".into(),
                 workspace_root: Some(ws.to_string_lossy().into_owned()),
                 approval_mode: None,
+                ..Default::default()
             },
             ch1,
         )
@@ -298,6 +299,7 @@ async fn terminal_shell_preference_windows_powershell_falls_back_b1_bypass_to_as
                 content: "验证 Windows PowerShell 下 B1 回落 Ask".into(),
                 workspace_root: Some(ws.to_string_lossy().into_owned()),
                 approval_mode: None,
+                ..Default::default()
             },
             ch,
         )
@@ -373,6 +375,7 @@ async fn terminal_shell_preference_git_bash_executes_command_end_to_end_on_windo
                 content: "用 Git Bash 输出标记".into(),
                 workspace_root: Some(live_ws.to_string_lossy().into_owned()),
                 approval_mode: Some(ApprovalMode::FullAuto),
+                ..Default::default()
             },
             ch_live,
         )

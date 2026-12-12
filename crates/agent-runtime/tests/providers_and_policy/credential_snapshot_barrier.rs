@@ -225,6 +225,7 @@ async fn send_message_write_lock_barrier_blocks_cross_origin_toctou() {
                     content: "不应把新密钥发往旧地址".into(),
                     workspace_root: None,
                     approval_mode: None,
+                    ..Default::default()
                 },
                 sink,
             )
@@ -290,6 +291,7 @@ async fn send_message_write_lock_barrier_blocks_cross_origin_toctou() {
                     content: "并发删除不应漏发".into(),
                     workspace_root: None,
                     approval_mode: None,
+                    ..Default::default()
                 },
                 sink_del,
             )
@@ -464,6 +466,7 @@ async fn send_message_and_compact_freeze_credential_snapshot_across_key_overwrit
                 content: "触发两步工具调用验证密钥快照冻结".into(),
                 workspace_root: None,
                 approval_mode: Some(agent_runtime::ApprovalMode::FullAuto),
+                ..Default::default()
             },
             sink,
         )

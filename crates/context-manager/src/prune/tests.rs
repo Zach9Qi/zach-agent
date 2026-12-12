@@ -677,3 +677,51 @@ fn max_output_tokens_overrides_default_reserve_and_none_uses_config_reserve() {
     let final_tokens = estimate_request_tokens(None, &[], &trimmed.messages);
     assert!(final_tokens <= 200_000 - 48_976 - 1_024);
 }
+
+#[test]
+fn recognizes_image_ref_user_anchor_and_strips_non_user_image_ref() {
+    let plugin = layer3_only_plugin();
+    let img_ref = ContentBlock::ImageRef {
+        attachment_id: "att-1".into(),
+        seq_no: 1,
+        filename: "diagram.png".into(),
+        media_type: "image/png".into(),
+        reattached: false,
+    };
+    let image_ref_user = Message {
+        role: Role::User,
+        content: vec![img_ref.clone()],
+    };
+    let assistant_with_image_ref = Message {
+        role: Role::Assistant,
+        content: vec![
+            img_ref.clone(),
+            ContentBlock::Text {
+                text: "已看到截图".into(),
+            },
+        ],
+    };
+    let prepared = plugin
+        .prepare_sync(make_input(
+            vec![
+                asst_msg("前导孤立助手消息"),
+                image_ref_user.clone(),
+                assistant_with_image_ref,
+                asst_tool_use(&["call_ref"]),
+                tool_result("call_ref", "ok"),
+                Message {
+                    role: Role::Tool,
+                    content: vec![img_ref],
+                },
+            ],
+            Some(20_000),
+        ))
+        .expect("含 ImageRef 的历史清理应成功");
+
+    assert_eq!(
+        prepared.messages[0], image_ref_user,
+        "纯 ImageRef 用户消息必须识别为非空锚点保留"
+    );
+    assert_eq!(prepared.messages[1], asst_msg("已看到截图"));
+    assert_eq!(prepared.messages.len(), 4);
+}
