@@ -36,7 +36,7 @@ const BASE_CONTEXT: ContextStatusDto = {
   windowTokensKnown: true,
   inputBudgetTokens: 90_000,
   autoCompactThresholdTokens: 76_500,
-  usageSource: "exact_plus_delta",
+  usageSource: "exact",
   compactionRecommended: false,
   appliedMicroPrune: false,
   appliedHardTruncate: false,
@@ -75,7 +75,13 @@ describe("App 上下文压缩端到端接线（/compact、取消、流事件）"
     });
 
     const created = makeCompaction();
-    const afterStatus: ContextStatusDto = { ...BASE_CONTEXT, usedTokens: 12_000, messagesTokens: 8_000 };
+    // 刚完成压缩后尚未重新送模，后端遥测退化为 estimated，指标带上下文微项应立即隐藏。
+    const afterStatus: ContextStatusDto = {
+      ...BASE_CONTEXT,
+      usedTokens: 12_000,
+      messagesTokens: 8_000,
+      usageSource: "estimated",
+    };
     harness.nextCompactResult = {
       status: "compacted",
       compaction: created,
@@ -105,7 +111,8 @@ describe("App 上下文压缩端到端接线（/compact、取消、流事件）"
     expect(
       await screen.findByRole("button", { name: /已压缩上下文.*52\.0k.*12\.0k.*手动/ }),
     ).toBeInTheDocument();
-    expect(screen.getByRole("button", { name: /上下文\s*12%/ })).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: /^上下文\s/ })).toBeNull();
+    expect(document.querySelector("[data-session-context]")).toBeNull();
 
     // skipped：清空输入并展示中性提示
     await submitText(composer, "/compact");
@@ -216,13 +223,37 @@ describe("App 上下文压缩端到端接线（/compact、取消、流事件）"
       turnSeq: 2,
       createdAtMs: 1_700_000_008_000,
     });
+    // 含估算增量的中间态 context_status_updated 不向用户展示伪准确百分比
     harness.emit(runId, {
       sessionId: "sess-1",
       runId,
       seq: 1,
       type: "context_status_updated",
       stepIndex: 0,
-      status: { ...BASE_CONTEXT, usedTokens: 82_000, compactionRecommended: true },
+      status: {
+        ...BASE_CONTEXT,
+        usedTokens: 78_000,
+        usageSource: "exact_plus_delta",
+        compactionRecommended: true,
+      },
+    });
+    await waitFor(() => {
+      expect(screen.queryByRole("button", { name: /^上下文\s/ })).toBeNull();
+      expect(document.querySelector("[data-session-context]")).toBeNull();
+    });
+
+    harness.emit(runId, {
+      sessionId: "sess-1",
+      runId,
+      seq: 2,
+      type: "context_status_updated",
+      stepIndex: 0,
+      status: {
+        ...BASE_CONTEXT,
+        usedTokens: 82_000,
+        usageSource: "exact",
+        compactionRecommended: true,
+      },
     });
 
     expect(await screen.findByRole("button", { name: /上下文\s*82%/ })).toBeInTheDocument();
@@ -230,7 +261,7 @@ describe("App 上下文压缩端到端接线（/compact、取消、流事件）"
     harness.emit(runId, {
       sessionId: "sess-1",
       runId,
-      seq: 2,
+      seq: 3,
       type: "context_compaction_started",
       triggerKind: "auto",
     });
@@ -246,7 +277,7 @@ describe("App 上下文压缩端到端接线（/compact、取消、流事件）"
     harness.emit(runId, {
       sessionId: "sess-1",
       runId,
-      seq: 3,
+      seq: 4,
       type: "context_compacted",
       compaction: autoCmp,
     });
@@ -257,7 +288,7 @@ describe("App 上下文压缩端到端接线（/compact、取消、流事件）"
     harness.emit(runId, {
       sessionId: "sess-1",
       runId,
-      seq: 4,
+      seq: 5,
       type: "context_compaction_failed",
       triggerKind: "overflow_recovery",
       error: "摘要请求超时",
@@ -267,7 +298,7 @@ describe("App 上下文压缩端到端接线（/compact、取消、流事件）"
     harness.emit(runId, {
       sessionId: "sess-1",
       runId,
-      seq: 5,
+      seq: 6,
       type: "run_finished",
       outcome: "completed",
       usage: { inputTokens: 18_000, outputTokens: 200 },
