@@ -4,7 +4,7 @@ import { normalizeIpcError, setSessionApprovalMode } from "@/services/chat";
 import type { SessionSummaryDto } from "@/types/ipc-chat";
 import type { ApprovalMode, IpcError } from "@/types/ipc-common";
 
-import type { WorkspaceCoordPort } from "./workbench-coordinator";
+import type { WorkspaceCoordPort } from "./chat-coordinator";
 
 export interface UseSessionApprovalModeOptions {
   isDesktop: boolean;

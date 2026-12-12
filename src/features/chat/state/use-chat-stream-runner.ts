@@ -1,24 +1,24 @@
 import { useCallback, useEffect, useRef, useState, type RefObject } from "react";
 
-import { createFrameBatcher } from "@/features/chat/timeline/frame-batcher";
-import {
-  applyStepEvent,
-  closeRunningSteps,
-  joinStepTexts,
-  stripLiveOutput,
-} from "@/features/chat/timeline/step-reducer";
 import { cancelRun, normalizeIpcError, sendMessage } from "@/services/chat";
 import type { ChatStreamEnvelope, StartRunAck } from "@/types/ipc-chat";
 import type { ApprovalMode } from "@/types/ipc-common";
 import type { ChatMessage } from "@/types/ui-chat";
 import type { WorkbenchView } from "@/types/ui-navigation";
 
+import { createFrameBatcher } from "../timeline/frame-batcher";
+import {
+  applyStepEvent,
+  closeRunningSteps,
+  joinStepTexts,
+  stripLiveOutput,
+} from "../timeline/step-reducer";
+import type { StreamRunnerCoordPort } from "./chat-coordinator";
 import type {
   SessionRunState,
   StreamSessionSink,
   ToolOutputDeltaEnvelope,
 } from "./session-helpers";
-import type { StreamRunnerCoordPort } from "./workbench-coordinator";
 
 type ApprovalRequestedEnvelope = Extract<ChatStreamEnvelope, { type: "approval_requested" }>;
 type ApprovalResolvedEnvelope = Extract<ChatStreamEnvelope, { type: "approval_resolved" }>;

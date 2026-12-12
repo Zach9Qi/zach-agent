@@ -3,8 +3,8 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 
 import type { SessionDetailDto, SessionSummaryDto } from "@/types/ipc-chat";
 
+import { createChatCoordinator } from "./chat-coordinator";
 import { useChatSessions } from "./use-chat-sessions";
-import { createWorkbenchCoordinator } from "./workbench-coordinator";
 
 const listSessionsMock = vi.fn<() => Promise<SessionSummaryDto[]>>();
 const getSessionDetailMock = vi.fn<(input: { sessionId: string }) => Promise<SessionDetailDto>>();
@@ -63,7 +63,7 @@ afterEach(() => {
 
 describe("useChatSessions 元数据持久化与在途查询并发同步", () => {
   it("切回已缓存会话途中修改权限模式后，早先发出的 listSessions 与 getSessionDetail 慢回不得回滚且不卡死 loading", async () => {
-    const coord = createWorkbenchCoordinator();
+    const coord = createChatCoordinator();
     const s1Initial = makeSummary({ id: "s1", workspaceRoot: "/repo/a", approvalMode: "auto_edit" });
     const s2Initial = makeSummary({ id: "s2", approvalMode: "auto_edit" });
 

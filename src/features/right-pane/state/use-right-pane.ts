@@ -1,5 +1,9 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 
+import { matchesRightPaneShortcut } from "@/shared/workbench-shortcuts";
+import type { Platform } from "@/types/ipc-common";
+import type { RightPaneModuleId, WorkbenchPaneDock, WorkbenchView } from "@/types/ui-navigation";
+
 import {
   clampBottomPaneHeight,
   clampRightPaneWidth,
@@ -19,11 +23,8 @@ import {
   saveRightPanePreferredHeight,
   saveRightPanePreferredWidth,
   type RightPaneBounds,
-} from "@/features/right-pane/right-pane-layout";
-import type { RightPaneViewportRect } from "@/features/right-pane/RightPane";
-import { matchesRightPaneShortcut } from "@/shared/workbench-shortcuts";
-import type { Platform } from "@/types/ipc-common";
-import type { RightPaneModuleId, WorkbenchPaneDock, WorkbenchView } from "@/types/ui-navigation";
+} from "../right-pane-layout";
+import type { RightPaneViewportRect } from "../RightPane";
 
 export interface UseRightPaneOptions {
   view: WorkbenchView;

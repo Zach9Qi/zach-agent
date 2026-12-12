@@ -5,13 +5,13 @@ import type * as ChatServiceModule from "@/services/chat";
 import type { SendMessageStreamOptions } from "@/services/chat";
 import type { ChatStreamEnvelope, SessionSummaryDto } from "@/types/ipc-chat";
 
+import { createChatCoordinator } from "./chat-coordinator";
 import {
   commitUserMessageInTranscript,
   type SessionTranscriptState,
   type StreamSessionSink,
 } from "./session-helpers";
 import { useChatStreamRunner } from "./use-chat-stream-runner";
-import { createWorkbenchCoordinator } from "./workbench-coordinator";
 
 const sendMessageMock = vi.fn();
 
@@ -37,7 +37,7 @@ describe("useChatStreamRunner 锚点与终态时间对齐", () => {
       return ack;
     });
 
-    const coord = createWorkbenchCoordinator();
+    const coord = createChatCoordinator();
     let transcripts: Record<string, SessionTranscriptState> = {};
     const sessions: SessionSummaryDto[] = [];
 
@@ -208,7 +208,7 @@ describe("useChatStreamRunner 锚点与终态时间对齐", () => {
       return ack;
     });
 
-    const coord = createWorkbenchCoordinator();
+    const coord = createChatCoordinator();
     const resetPendingApprovalMode = vi.fn();
     let modeSaving = false;
     const sessionSink: StreamSessionSink = {

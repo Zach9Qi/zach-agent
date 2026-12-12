@@ -2,8 +2,12 @@ import { act, fireEvent, render, screen, waitFor } from "@testing-library/react"
 import userEvent from "@testing-library/user-event";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
+import {
+  useRightPane,
+  type RightPaneController,
+} from "@/features/right-pane/state/use-right-pane";
+
 import { App } from "./App";
-import { useRightPane, type RightPaneController } from "./hooks/use-right-pane";
 import { resetDesktopTestEnv, setupDesktopMock } from "./tests/desktop-harness.test.helper";
 
 afterEach(() => {

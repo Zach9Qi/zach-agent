@@ -10,6 +10,7 @@ import {
 import type { SessionSummaryDto } from "@/types/ipc-chat";
 import type { IpcError } from "@/types/ipc-common";
 
+import type { SessionStoreCoordPort } from "./chat-coordinator";
 import {
   deriveSessionTitle,
   EMPTY_COMPACTIONS,
@@ -24,7 +25,6 @@ import {
   useSessionTranscriptActions,
   type ActiveSessionTarget,
 } from "./use-session-transcript-actions";
-import type { SessionStoreCoordPort } from "./workbench-coordinator";
 
 export interface UseChatSessionsOptions {
   isDesktop: boolean;

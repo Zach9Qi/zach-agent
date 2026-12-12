@@ -310,7 +310,7 @@ class RecommendedE2ESpecsTest(unittest.TestCase):
             "src/features/window-chrome/TitleBar.tsx",
             "src/features/window-chrome/Sidebar.tsx",
             "src/features/settings/SettingsView.tsx",
-            "src/app/hooks/use-right-pane.ts",
+            "src/features/right-pane/state/use-right-pane.ts",
             "src/features/right-pane/RightPane.tsx",
         ):
             self.assertEqual(ci_scope.recommended_e2e_specs([path]), ["e2e/smoke.spec.ts"], path)

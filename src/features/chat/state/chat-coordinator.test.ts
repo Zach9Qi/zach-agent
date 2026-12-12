@@ -1,10 +1,10 @@
 import { describe, expect, it, vi } from "vitest";
 
-import { createFrameBatcher } from "@/features/chat/timeline/frame-batcher";
 import type { SessionSummaryDto } from "@/types/ipc-chat";
 
+import { createFrameBatcher } from "../timeline/frame-batcher";
+import { createChatCoordinator, type RunSetsSnapshot } from "./chat-coordinator";
 import type { SessionRunState, SessionTerminalSnapshot } from "./session-helpers";
-import { createWorkbenchCoordinator, type RunSetsSnapshot } from "./workbench-coordinator";
 
 function makeSession(overrides: Partial<SessionSummaryDto> & { id: string }): SessionSummaryDto {
   return {
@@ -32,9 +32,9 @@ function makeRunState(overrides?: Partial<SessionRunState>): SessionRunState {
   };
 }
 
-describe("WorkbenchCoordinator 并发协调边界", () => {
+describe("ChatCoordinator 并发协调边界", () => {
   it("冷启动在用户操作前自动选中首条会话；用户先切会话则丢弃迟到的冷启动详情", () => {
-    const coord = createWorkbenchCoordinator();
+    const coord = createChatCoordinator();
     const disk = [makeSession({ id: "s1" }), makeSession({ id: "s2" })];
 
     const cold = coord.pickColdStartTarget(disk);
@@ -52,7 +52,7 @@ describe("WorkbenchCoordinator 并发协调边界", () => {
   });
 
   it("新会话 ack 到达前若已切走则不抢焦点，且支持 ack 前延迟取消与订阅集合同步", () => {
-    const coord = createWorkbenchCoordinator();
+    const coord = createChatCoordinator();
     const snapshots: RunSetsSnapshot[] = [];
     const unsubscribe = coord.subscribeRunSets((snap) => snapshots.push(snap));
 
@@ -102,7 +102,7 @@ describe("WorkbenchCoordinator 并发协调边界", () => {
   });
 
   it("回退守卫令牌在切会话、删除会话或开始新流后立即失效，应用回退后清除旧终态快照", () => {
-    const coord = createWorkbenchCoordinator();
+    const coord = createChatCoordinator();
     const sel = coord.beginSelectSession("s1");
     const terminal: SessionTerminalSnapshot = {
       outcome: "failed",
@@ -138,7 +138,7 @@ describe("WorkbenchCoordinator 并发协调边界", () => {
   });
 
   it("删除会话过滤迟到列表防复活，删除当前会话递增空白视图序号，卸载时中止全部在途流", () => {
-    const coord = createWorkbenchCoordinator();
+    const coord = createChatCoordinator();
     const listSeq = coord.beginListRefresh();
     coord.beginSelectSession("s1");
 
@@ -162,7 +162,7 @@ describe("WorkbenchCoordinator 并发协调边界", () => {
   });
 
   it("手动压缩与发送/回退/工作区互斥，且后台会话压缩完成不作废当前正在加载的另一会话与列表刷新", () => {
-    const coord = createWorkbenchCoordinator();
+    const coord = createChatCoordinator();
     const selA = coord.beginSelectSession("sA");
     expect(coord.commitSessionDetail("sA", selA.seq).applied).toBe(true);
 
@@ -197,7 +197,7 @@ describe("WorkbenchCoordinator 并发协调边界", () => {
   });
 
   it("持久化工作区与权限模式均作废在途 listSeq，并在命中当前会话时作废在途 loadSeq 而不误伤其他会话", () => {
-    const coord = createWorkbenchCoordinator();
+    const coord = createChatCoordinator();
 
     // 1. 当前活跃会话 s1 切入重拉详情且后台有列表刷新，先保存权限模式或工作区均须作废二者。
     const list1 = coord.beginListRefresh();

@@ -1,6 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 
-import type { RefreshProviderModelsOutcome } from "@/features/settings/provider-profile-draft";
 import { normalizeIpcError } from "@/services/ipc-error";
 import {
   deleteProviderProfile,
@@ -20,7 +19,8 @@ import {
   syncProviderModels,
   testProviderModel,
 } from "@/services/settings";
-import type { IpcError, Platform } from "@/types/ipc-common";
+import { detectFallbackPlatform } from "@/shared/platform";
+import type { ApprovalMode, IpcError, Platform } from "@/types/ipc-common";
 import type {
   RevokeWorkspaceTrustInput,
   SaveSecurityPolicyInput,
@@ -38,7 +38,12 @@ import type {
 } from "@/types/ipc-provider";
 import type { TerminalShellPreference, TerminalShellsDto } from "@/types/ipc-terminal";
 
-import { detectFallbackPlatform } from "./session-helpers";
+import type { RefreshProviderModelsOutcome } from "../provider-profile-draft";
+import type {
+  SettingsRuntimeSlice,
+  SettingsSecuritySlice,
+  SettingsTerminalSlice,
+} from "../SettingsView";
 
 export interface UseRuntimeSettingsOptions {
   isDesktop: boolean;
@@ -309,32 +314,53 @@ export function useRuntimeSettings({ isDesktop, onApiKeyReady }: UseRuntimeSetti
       ? detectFallbackPlatform()
       : null;
 
+  const defaultApprovalMode: ApprovalMode = securityPolicy?.defaultMode ?? "auto_edit";
+
+  const settingsRuntime: SettingsRuntimeSlice = {
+    status: runtimeStatus,
+    loading: runtimeLoading,
+    error: runtimeError,
+    onSaveProfile: handleSaveProfile,
+    onDeleteProfile: handleDeleteProfile,
+    onSyncModels: handleSyncModels,
+    onRefreshModels: handleRefreshModels,
+    onTestModel: handleTestModel,
+    onSetMaxSteps: handleSetMaxSteps,
+    onSetCompactionSettings: handleSetCompactionSettings,
+  };
+
+  const settingsSecurity: SettingsSecuritySlice = {
+    policy: securityPolicy,
+    loading: securityPolicyLoading,
+    error: securityPolicyError,
+    onSavePolicy: handleSaveSecurityPolicy,
+    onRevokeWorkspaceTrust: handleRevokeWorkspaceTrust,
+  };
+
+  const settingsTerminal: SettingsTerminalSlice = {
+    shells: terminalShells,
+    loading: terminalShellsLoading,
+    error: terminalShellsError,
+    onSetShell: handleSetTerminalShell,
+  };
+
   return {
-    runtimeStatus,
-    runtimeLoading,
-    runtimeError,
-    securityPolicy,
-    securityPolicyLoading,
-    securityPolicyError,
-    terminalShells,
-    terminalShellsLoading,
-    terminalShellsError,
     effectivePlatform,
+    activeModel: runtimeStatus?.activeModel,
+    defaultApprovalMode,
     refreshRuntimeStatus,
     refreshSecurityPolicy,
     refreshTerminalShells,
-    handleSaveProfile,
-    handleDeleteProfile,
     handleSelectActiveModel,
-    handleSetReasoningEffort,
-    handleSetModelFavorite,
-    handleSetMaxSteps,
-    handleSetCompactionSettings,
-    handleSetTerminalShell,
-    handleSyncModels,
-    handleRefreshModels,
-    handleTestModel,
-    handleSaveSecurityPolicy,
-    handleRevokeWorkspaceTrust,
+    chatRuntime: {
+      status: runtimeStatus,
+      loading: runtimeLoading,
+      error: runtimeError,
+      onSetReasoningEffort: handleSetReasoningEffort,
+      onSetModelFavorite: handleSetModelFavorite,
+    },
+    settingsRuntime,
+    settingsSecurity,
+    settingsTerminal,
   };
 }

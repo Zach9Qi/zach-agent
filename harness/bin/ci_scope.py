@@ -111,7 +111,6 @@ E2E_SMOKE_FILES = frozenset({
     "src/features/window-chrome/use-window-maximized.ts",
     "src/features/settings/SettingsView.tsx",
     "src/styles.css",
-    "src/app/hooks/use-right-pane.ts",
 })
 E2E_SMOKE_PREFIXES = ("src/features/right-pane/", "src/styles/")
 E2E_TIMELINE_PREFIXES = ("src/features/chat/timeline/",)

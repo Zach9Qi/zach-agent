@@ -66,92 +66,21 @@ function WorkbenchShell() {
     view,
     settingsTab,
     sidebarCollapsed,
-    sessionKey,
     chatScrollRef,
     chatContentRef,
-    isChatAtBottom,
-    pinChatToBottom,
     windowMaximized,
     rightPane,
     terminals,
     runtime,
-    chatSessions,
-    workspace,
-    approvalMode,
-    approvals,
-    rewind,
-    runner,
-    compaction,
-    activeBusySessionIds,
-    currentCompactionNotice,
-    setView,
+    chat,
     setSettingsTab,
     handleThemeChange,
     openSettings,
+    handleBackToChat,
     handleNewSession,
     handleSelectSession,
-    handleDeleteSession,
-    handleComposerSubmit,
-    handleDismissCompactionNotice,
     handleSelectModelWithContextRefresh,
   } = useWorkbenchController(rightPaneModuleIds, isDevRightPanePreview);
-
-  const {
-    terminals: terminalSessions,
-    activeTerminalId,
-    clearSignals,
-    creating: terminalCreating,
-    error: terminalError,
-    hasActivity: terminalHasActivity,
-    selectTerminal,
-    createTerminalSession,
-    closeTerminalSession,
-    clearActiveTerminal,
-    refreshTerminals,
-    dismissError: dismissTerminalError,
-    reportViewportError,
-    handleAttach,
-    handleWriteInput,
-    handleResize,
-  } = terminals;
-
-  const terminalPaneState = useMemo(
-    () => ({
-      terminals: terminalSessions,
-      activeTerminalId,
-      clearSignals,
-      creating: terminalCreating,
-      error: terminalError,
-    }),
-    [
-      activeTerminalId,
-      clearSignals,
-      terminalCreating,
-      terminalError,
-      terminalSessions,
-    ],
-  );
-
-  const terminalPaneActions = useMemo(
-    () => ({
-      onCreate: () => void createTerminalSession(),
-      onDismissError: dismissTerminalError,
-      onRefresh: () => void refreshTerminals(),
-      onAttach: handleAttach,
-      onWriteInput: handleWriteInput,
-      onResize: handleResize,
-      onViewportError: reportViewportError,
-    }),
-    [
-      createTerminalSession,
-      dismissTerminalError,
-      handleAttach,
-      handleResize,
-      handleWriteInput,
-      refreshTerminals,
-      reportViewportError,
-    ],
-  );
 
   const rightPaneModules = useMemo<RightPaneModuleDescriptor[]>(() => {
     const Preview = RightPanePreviewContent;
@@ -174,14 +103,8 @@ function WorkbenchShell() {
         headerContent: (
           <TerminalHeader
             isDesktop={isDesktop}
-            terminals={terminalSessions}
-            activeTerminalId={activeTerminalId}
-            workspaceRoot={workspace.currentWorkspaceRoot}
-            creating={terminalCreating}
-            onSelect={selectTerminal}
-            onCreate={() => void createTerminalSession()}
-            onClear={clearActiveTerminal}
-            onClose={(id) => void closeTerminalSession(id)}
+            workspaceRoot={chat.workspace.root}
+            {...terminals.header}
           />
         ),
         renderContent: ({ active, viewportRect }) => (
@@ -190,27 +113,21 @@ function WorkbenchShell() {
             platform={runtime.effectivePlatform}
             active={active}
             viewportRect={viewportRect}
-            state={terminalPaneState}
-            actions={terminalPaneActions}
+            state={terminals.paneState}
+            actions={terminals.paneActions}
           />
         ),
       },
     ];
   }, [
-    activeTerminalId,
-    clearActiveTerminal,
-    closeTerminalSession,
-    createTerminalSession,
+    chat.workspace.root,
     devPreviewIds,
     isDesktop,
     isDevRightPanePreview,
     runtime.effectivePlatform,
-    selectTerminal,
-    terminalCreating,
-    terminalPaneActions,
-    terminalPaneState,
-    terminalSessions,
-    workspace.currentWorkspaceRoot,
+    terminals.header,
+    terminals.paneActions,
+    terminals.paneState,
   ]);
 
   const isSettings = view === "settings";
@@ -221,7 +138,7 @@ function WorkbenchShell() {
         open: rightPane.open,
         dock: rightPane.dock,
         onToggle: rightPane.toggle,
-        hasActivity: !isDevRightPanePreview && terminalHasActivity,
+        hasActivity: !isDevRightPanePreview && terminals.hasActivity,
       }
     : undefined;
 
@@ -238,7 +155,7 @@ function WorkbenchShell() {
         )}
       >
         <TitleBar
-          title={chatSessions.sessionTitle}
+          title={chat.sessionTitle}
           platform={runtime.effectivePlatform}
           isDesktop={isDesktop}
           isMaximized={windowMaximized.isMaximized}
@@ -255,16 +172,9 @@ function WorkbenchShell() {
           {!sidebarCollapsed && (
             <Sidebar
               view={view}
-              sessions={chatSessions.sessions}
-              selectedSessionId={chatSessions.activeSessionId}
-              activeSessionIds={activeBusySessionIds}
-              sessionsLoading={chatSessions.sessionsLoading}
-              sidebarError={chatSessions.sidebarError}
+              {...chat.sidebar}
               onNewSession={handleNewSession}
               onSelectSession={handleSelectSession}
-              onRenameSession={chatSessions.renameSessionById}
-              onDeleteSession={handleDeleteSession}
-              onClearSidebarError={chatSessions.clearSidebarError}
               onOpenSettings={() => openSettings("general")}
             />
           )}
@@ -291,62 +201,21 @@ function WorkbenchShell() {
               >
                 <main ref={chatContentRef} className="flex min-w-0 flex-1 flex-col">
                   <ChatWorkspace
-                    sessionKey={sessionKey}
+                    sessionKey={chat.sessionKey}
                     isDesktop={isDesktop}
                     active={!isSettings}
                     onOpenSettings={openSettings}
                     runtime={{
-                      status: runtime.runtimeStatus,
-                      loading: runtime.runtimeLoading,
-                      error: runtime.runtimeError,
+                      ...runtime.chatRuntime,
                       onSelectModel: handleSelectModelWithContextRefresh,
-                      onSetReasoningEffort: runtime.handleSetReasoningEffort,
-                      onSetModelFavorite: runtime.handleSetModelFavorite,
                     }}
-                    conversation={{
-                      loading: chatSessions.isCurrentSessionLoading,
-                      messages: chatSessions.currentMessages,
-                      draft: chatSessions.currentDraft,
-                      isStreaming: runner.currentIsStreaming,
-                      error: chatSessions.currentChatError,
-                      onDraftChange: chatSessions.handleDraftChange,
-                      onSend: handleComposerSubmit,
-                      onStop: runner.handleStop,
-                      focusComposerSignal: rewind.focusComposerSignal,
-                    }}
-                    workspace={{
-                      root: workspace.currentWorkspaceRoot,
-                      recent: workspace.recentWorkspaces,
-                      saving: workspace.workspaceSaving,
-                      error: workspace.workspaceError,
-                      onPick: workspace.handlePickWorkspace,
-                      onSelect: workspace.handleSelectWorkspace,
-                      onClear: workspace.handleClearWorkspace,
-                      onClearError: workspace.clearWorkspaceError,
-                    }}
-                    approvalMode={approvalMode}
-                    approvals={{
-                      items: approvals.getSessionApprovals(chatSessions.activeSessionId),
-                      onResolve: approvals.handleResolveApproval,
-                    }}
-                    rewind={{
-                      busy: rewind.rewindBusy,
-                      onRequest: rewind.requestRewind,
-                    }}
-                    compaction={{
-                      items: chatSessions.currentCompactions,
-                      contextStatus: chatSessions.currentContextStatus,
-                      isManualCompacting: compaction.currentIsCompacting,
-                      streamCompactingTrigger: chatSessions.currentStreamCompactingTrigger,
-                      notice: currentCompactionNotice,
-                      onCompact: (focus) => void compaction.compactActiveSession(focus),
-                      onCancel: compaction.handleCancelCompaction,
-                      onDismissNotice: handleDismissCompactionNotice,
-                    }}
-                    scroll={{
-                      showToBottom: !isChatAtBottom,
-                      onScrollToBottom: pinChatToBottom,
-                    }}
+                    conversation={chat.conversation}
+                    workspace={chat.workspace}
+                    approvalMode={chat.approvalMode}
+                    approvals={chat.approvals}
+                    rewind={chat.rewind}
+                    compaction={chat.compaction}
+                    scroll={chat.scroll}
                   />
                 </main>
               </div>
@@ -374,14 +243,10 @@ function WorkbenchShell() {
           </div>
         </div>
 
-        {rewind.preview && (
+        {chat.rewindDialog && (
           <RewindConfirmDialog
-            preview={rewind.preview}
-            currentWorkspaceRoot={workspace.currentWorkspaceRoot}
-            submitting={rewind.submitting}
-            submitError={rewind.submitError}
-            onConfirm={rewind.confirmRewind}
-            onClose={rewind.closeDialog}
+            currentWorkspaceRoot={chat.workspace.root}
+            {...chat.rewindDialog}
           />
         )}
       </div>
@@ -393,12 +258,7 @@ function WorkbenchShell() {
             platform={runtime.effectivePlatform}
             activeTab={settingsTab}
             onTabChange={setSettingsTab}
-            onBack={() => {
-              setView("chat");
-              if (chatSessions.activeSessionId !== null) {
-                chatSessions.refreshSessionContextStatus(chatSessions.activeSessionId);
-              }
-            }}
+            onBack={handleBackToChat}
             renderTopBar={(leadingAction) => (
               <TitleBar
                 title=""
@@ -413,31 +273,9 @@ function WorkbenchShell() {
               theme,
               onThemeChange: handleThemeChange,
             }}
-            runtime={{
-              status: runtime.runtimeStatus,
-              loading: runtime.runtimeLoading,
-              error: runtime.runtimeError,
-              onSaveProfile: runtime.handleSaveProfile,
-              onDeleteProfile: runtime.handleDeleteProfile,
-              onSyncModels: runtime.handleSyncModels,
-              onRefreshModels: runtime.handleRefreshModels,
-              onTestModel: runtime.handleTestModel,
-              onSetMaxSteps: runtime.handleSetMaxSteps,
-              onSetCompactionSettings: runtime.handleSetCompactionSettings,
-            }}
-            security={{
-              policy: runtime.securityPolicy,
-              loading: runtime.securityPolicyLoading,
-              error: runtime.securityPolicyError,
-              onSavePolicy: runtime.handleSaveSecurityPolicy,
-              onRevokeWorkspaceTrust: runtime.handleRevokeWorkspaceTrust,
-            }}
-            terminal={{
-              shells: runtime.terminalShells,
-              loading: runtime.terminalShellsLoading,
-              error: runtime.terminalShellsError,
-              onSetShell: runtime.handleSetTerminalShell,
-            }}
+            runtime={runtime.settingsRuntime}
+            security={runtime.settingsSecurity}
+            terminal={runtime.settingsTerminal}
             aboutSlot={
               <AppInfoPanel runtimeAvailable={isDesktop} platform={runtime.effectivePlatform} />
             }
