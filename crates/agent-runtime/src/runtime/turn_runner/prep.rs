@@ -4,8 +4,8 @@ use std::num::NonZeroU32;
 use std::sync::Arc;
 
 use agent_core::{
-    ContentBlock, FileSnapshotRecorder, Hook, LastStepUsage, Message, ReasoningConfig,
-    ReasoningEffort, Role, SessionRecord, Storage, Tool, TurnRequest, now_unix_ms,
+    ContentBlock, CredentialStore, FileSnapshotRecorder, Hook, LastStepUsage, Message,
+    ReasoningConfig, ReasoningEffort, Role, SessionRecord, Storage, Tool, TurnRequest, now_unix_ms,
 };
 use approval_policy::ApprovalPolicyEngine;
 use tool_terminal::{ResolvedShell, ShellKind};
@@ -37,10 +37,13 @@ pub(super) struct TurnModelSnapshot {
     pub(super) auto_compact_threshold_percent: u8,
 }
 
+const SEND_CONFLICT_MESSAGE: &str = "连接配置在发起对话期间已变更，请重试";
+
 pub(super) struct ValidatedRunPrep {
     pub(super) existing_session_id: Option<String>,
     pub(super) new_session_workspace: Option<String>,
     pub(super) terminal_shell: Option<TerminalShellPreferenceDto>,
+    pub(super) credentials: Arc<dyn CredentialStore>,
     pub(super) model: TurnModelSnapshot,
 }
 
@@ -106,8 +109,15 @@ impl ChatRuntime {
         let settings_snapshot = self.config.settings_snapshot();
         let active = resolve_active_profile_and_model_from_store(&providers_snapshot)?;
 
-        // 同步查验凭据存在性与凭据存储可用性，缺失或故障时绝不建空会话、不占锁、不发流事件。
-        self.ensure_active_credentials_configured(&active.active_profile)
+        // 同步读取凭据、经写锁屏障复检连接一致并冻结本轮快照；缺失、冲突或故障时绝不建空会话、不占锁、不发流事件。
+        let credentials = self
+            .load_verified_profile_credentials(
+                &active.active_profile.id,
+                &active.active_profile.name,
+                &active.active_profile.credential_key(),
+                &active.active_connection,
+                SEND_CONFLICT_MESSAGE,
+            )
             .await?;
 
         let reasoning_effort = settings_snapshot
@@ -119,6 +129,7 @@ impl ChatRuntime {
             existing_session_id,
             new_session_workspace,
             terminal_shell,
+            credentials,
             model: TurnModelSnapshot {
                 active,
                 reasoning_effort,

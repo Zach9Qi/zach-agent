@@ -1,7 +1,5 @@
 //! 手动触发会话上下文压缩（`compact_session`）的无头运行时编排（ADR-0025 第 2、4、5 节）。
 
-use std::sync::Arc;
-
 use agent_core::{
     CompactionExecutionOutcome, CompactionRequest, CompactionRunEnv, CompactionTriggerKind,
     CoreError, ReasoningEffort, run_compaction,
@@ -20,6 +18,8 @@ use super::cost_support::RuntimeCostCalculator;
 
 /// `compact_session` 可选 `focus` 指引允许的最大字符数。
 pub const MAX_COMPACT_FOCUS_CHARS: usize = 1_000;
+
+const COMPACT_CONFLICT_MESSAGE: &str = "连接配置在发起压缩期间已变更，请重试";
 
 fn validate_compact_focus(focus: Option<String>) -> Result<Option<String>, IpcError> {
     let Some(raw) = focus else {
@@ -56,7 +56,14 @@ impl ChatRuntime {
         let settings = self.config.settings_snapshot();
         let policy = self.config.policy_snapshot();
         let active = resolve_active_profile_and_model_from_store(&providers)?;
-        self.ensure_active_credentials_configured(&active.active_profile)
+        let credentials = self
+            .load_verified_profile_credentials(
+                &active.active_profile.id,
+                &active.active_profile.name,
+                &active.active_profile.credential_key(),
+                &active.active_connection,
+                COMPACT_CONFLICT_MESSAGE,
+            )
             .await?;
 
         let compaction_id = self.sessions.next_id("cmp");
@@ -105,7 +112,7 @@ impl ChatRuntime {
             &active.active_profile.id,
             active.active_profile.credential_key(),
             &active.active_connection,
-            Arc::clone(self.orchestrator.credentials()),
+            credentials,
         )?;
         let cost_calculator = RuntimeCostCalculator::from_profile(
             &active.active_profile,

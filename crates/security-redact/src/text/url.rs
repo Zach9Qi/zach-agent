@@ -3,7 +3,7 @@
 use super::{REDACTED, is_escape_boundary, normalize_key};
 
 /// URL 查询参数与片段参数的敏感键集合（归一化后匹配，不含泛化的 `key` 以免误伤对象路径）。
-const SENSITIVE_URL_PARAM_KEYS: &[&str] = &[
+pub(super) const SENSITIVE_URL_PARAM_KEYS: &[&str] = &[
     "token",
     "apikey",
     "xapikey",

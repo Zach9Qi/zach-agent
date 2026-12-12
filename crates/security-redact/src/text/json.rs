@@ -5,7 +5,7 @@ use serde_json::Value;
 use super::{REDACTED, normalize_key, redact_text_with_depth};
 
 /// ADR-0008 第 5.1 节冻结的 JSON 敏感键集合（已去除 `-`/`_` 并转小写）。
-const SENSITIVE_JSON_KEYS: &[&str] = &[
+pub(super) const SENSITIVE_JSON_KEYS: &[&str] = &[
     "apikey",
     "xapikey",
     "authorization",
@@ -21,6 +21,11 @@ const SENSITIVE_JSON_KEYS: &[&str] = &[
     "credential",
     "sessiontoken",
     "bearertoken",
+    "xamzsecuritytoken",
+    "xamzcredential",
+    "xamzsignature",
+    "xgoogcredential",
+    "xgoogsignature",
 ];
 
 fn is_sensitive_json_key(key: &str) -> bool {

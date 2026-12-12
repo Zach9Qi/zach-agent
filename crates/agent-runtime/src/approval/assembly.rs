@@ -246,27 +246,12 @@ pub fn build_policy_config_for_tools_with_extra_roots(
 }
 
 fn ensure_safe_exec_log_dir(dir: &Path) -> Result<PathBuf, IpcError> {
-    if let Ok(meta) = std::fs::symlink_metadata(dir)
-        && meta.file_type().is_symlink()
-    {
-        return Err(IpcError::internal_error(format!(
-            "会话执行日志目录禁止为符号链接: {}",
-            dir.display()
-        )));
-    }
-    std::fs::create_dir_all(dir).map_err(|err| {
+    workspace_sandbox::ensure_safe_directory(dir).map_err(|reason| {
         IpcError::internal_error(format!(
-            "无法创建会话执行日志目录 `{}`: {err}",
+            "无法安全准备会话执行日志目录 `{}`: {reason}",
             dir.display()
         ))
-    })?;
-    let canon = std::fs::canonicalize(dir).map_err(|err| {
-        IpcError::internal_error(format!(
-            "无法规范化会话执行日志目录 `{}`: {err}",
-            dir.display()
-        ))
-    })?;
-    Ok(workspace_sandbox::strip_display_path(&canon))
+    })
 }
 
 /// 按规范化工作区根目录、默认安全策略与本轮 shell 快照装配内置工具与策略引擎。
