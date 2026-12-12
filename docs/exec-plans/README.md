@@ -13,6 +13,7 @@ updated: 2026-12-12
 
 当前进行中的计划：
 - [M1 日常主力使用的极简多模型桌面助手](active/M1-desktop-assistant.md)
+- [多张图片精确指代、分层保留生命周期与 Quiet Precision 多模态交互](active/multimodal-image-attachments.md)
 
 已完成的计划：
 - [M1.5 全仓架构边界重组与去债重构](completed/M1.5-architecture-refactor.md)
