@@ -1066,4 +1066,112 @@ describe("chat IPC 服务", () => {
       retryable: false,
     });
   });
+
+  it("sendMessage 按单调 seq 水位线丢弃重复与倒退乱序事件（含早到缓冲期），过期 runId 大 seq 不污染水位线", async () => {
+    const mock = installTauriChannelMock();
+    let capturedToken = "";
+
+    mock.invoke.mockImplementationOnce((_cmd: string, args: Record<string, unknown>) => {
+      const channel = args.onEvent as { toJSON: () => string };
+      capturedToken = channel.toJSON();
+      // 早到缓冲期：过期 runId 带更大 seq、目标 runId 的正常与重复 seq。
+      mock.emitChannel(capturedToken, {
+        sessionId: "s-seq",
+        runId: "r-stale-high",
+        seq: 99,
+        type: "text_delta",
+        stepIndex: 0,
+        blockIndex: 0,
+        delta: "过期运行高序号",
+      });
+      mock.emitChannel(capturedToken, {
+        sessionId: "s-seq",
+        runId: "r-seq",
+        seq: 0,
+        type: "text_delta",
+        stepIndex: 0,
+        blockIndex: 0,
+        delta: "A",
+      });
+      mock.emitChannel(capturedToken, {
+        sessionId: "s-seq",
+        runId: "r-seq",
+        seq: 0,
+        type: "text_delta",
+        stepIndex: 0,
+        blockIndex: 0,
+        delta: "A-dup",
+      });
+      return Promise.resolve<StartRunAck>({
+        sessionId: "s-seq",
+        runId: "r-seq",
+        approvalMode: "auto_edit",
+      });
+    });
+
+    const received: ChatStreamEnvelope[] = [];
+    await sendMessage(
+      { sessionId: "s-seq", content: "seq 去重测试" },
+      { onEvent: (env) => received.push(env) },
+    );
+
+    // 实时投递：先来 seq=2，再乱序来 seq=1 与重复 seq=2，最后递增 seq=3 与终态 seq=4。
+    mock.emitChannel(capturedToken, {
+      sessionId: "s-seq",
+      runId: "r-seq",
+      seq: 2,
+      type: "text_delta",
+      stepIndex: 0,
+      blockIndex: 0,
+      delta: "B",
+    });
+    mock.emitChannel(capturedToken, {
+      sessionId: "s-seq",
+      runId: "r-seq",
+      seq: 1,
+      type: "text_delta",
+      stepIndex: 0,
+      blockIndex: 0,
+      delta: "stale-out-of-order",
+    });
+    mock.emitChannel(capturedToken, {
+      sessionId: "s-seq",
+      runId: "r-seq",
+      seq: 2,
+      type: "text_delta",
+      stepIndex: 0,
+      blockIndex: 0,
+      delta: "B-dup",
+    });
+    mock.emitChannel(capturedToken, {
+      sessionId: "s-seq",
+      runId: "r-seq",
+      seq: 3,
+      type: "text_delta",
+      stepIndex: 0,
+      blockIndex: 0,
+      delta: "C",
+    });
+    mock.emitChannel(capturedToken, {
+      sessionId: "s-seq",
+      runId: "r-seq",
+      seq: 4,
+      type: "run_finished",
+      outcome: "completed",
+      usage: { inputTokens: 1, outputTokens: 3 },
+      finishedAtMs: 1_733_100_050_000,
+    });
+
+    expect(received.map((item) => [item.seq, item.type])).toEqual([
+      [0, "text_delta"],
+      [2, "text_delta"],
+      [3, "text_delta"],
+      [4, "run_finished"],
+    ]);
+    const joinedText = received
+      .filter((item): item is Extract<ChatStreamEnvelope, { type: "text_delta" }> => item.type === "text_delta")
+      .map((item) => item.delta)
+      .join("");
+    expect(joinedText).toBe("ABC");
+  });
 });

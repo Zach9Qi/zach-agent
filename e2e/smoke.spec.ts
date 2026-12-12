@@ -1438,7 +1438,7 @@ for (const scheme of DUAL_SCHEMES) {
       await emitMockEvent(page, "run-live-exec", {
         sessionId: "sess-link",
         runId: "run-live-exec",
-        seq: 2,
+        seq: 10,
         type: "step_started",
         stepIndex: 0,
         model: "claude-sonnet-4-5",
@@ -1446,7 +1446,7 @@ for (const scheme of DUAL_SCHEMES) {
       await emitMockEvent(page, "run-live-exec", {
         sessionId: "sess-link",
         runId: "run-live-exec",
-        seq: 3,
+        seq: 11,
         type: "tool_call_started",
         stepIndex: 0,
         toolUseId: "tu-live",
@@ -1456,7 +1456,7 @@ for (const scheme of DUAL_SCHEMES) {
       await emitMockEvent(page, "run-live-exec", {
         sessionId: "sess-link",
         runId: "run-live-exec",
-        seq: 4,
+        seq: 12,
         type: "tool_output_delta",
         stepIndex: 0,
         toolUseId: "tu-live",
@@ -1474,7 +1474,7 @@ for (const scheme of DUAL_SCHEMES) {
       await emitMockEvent(page, "run-live-exec", {
         sessionId: "sess-link",
         runId: "run-live-exec",
-        seq: 5,
+        seq: 13,
         type: "tool_call_finished",
         stepIndex: 0,
         toolUseId: "tu-live",

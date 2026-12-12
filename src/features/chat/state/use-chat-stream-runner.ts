@@ -62,6 +62,11 @@ interface StreamEventContext {
 function processStreamEnvelope(envelope: ChatStreamEnvelope, ctx: StreamEventContext) {
   if (!ctx.mountedRef.current) return;
   if (!ctx.coord.matchActiveRun(envelope.sessionId, envelope.runId)) return;
+  // 按 per-run 单调 seq 丢弃重复或倒退的乱序流事件，避免正文/思考/工具增量重复拼接（ADR-0010 / T-116）。
+  if (ctx.runState.lastEventSeq !== null && envelope.seq <= ctx.runState.lastEventSeq) {
+    return;
+  }
+  ctx.runState.lastEventSeq = envelope.seq;
 
   // 高频 tool_output_delta 按帧合并提交；其他事件先同步刷新已排队增量，保证严格事件序（ADR-0015 第 6 节）。
   if (envelope.type === "tool_output_delta") {
@@ -396,6 +401,7 @@ export function useChatStreamRunner({
 
     const runState: SessionRunState = {
       runId: null,
+      lastEventSeq: null,
       assistantMessageId,
       userMessage,
       expectedUserCount: existingUserCount + 1,

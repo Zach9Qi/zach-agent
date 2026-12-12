@@ -64,6 +64,9 @@ export function sendEnvelope(
   run: ActiveMockRun,
   envelope: ChatStreamEnvelope,
 ): void {
+  if (envelope.runId === run.runId) {
+    run.seq = Math.max(run.seq, envelope.seq + 1);
+  }
   if (envelope.type === "text_delta") {
     run.assistantText += envelope.delta;
     run.lastStepIndex = envelope.stepIndex;
