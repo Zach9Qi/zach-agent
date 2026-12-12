@@ -51,11 +51,10 @@ pub struct TraceToolRecord {
     pub status: TraceToolStatus,
 }
 
-/// 单步 Trace 的终态；旧版数据缺省视为 `Completed`。
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
+/// 单步 Trace 的终态。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum TraceStepStatus {
-    #[default]
     Completed,
     Cancelled,
     Failed,
@@ -92,12 +91,9 @@ impl TraceStepStatus {
 pub struct TraceEntry {
     pub id: String,
     pub session_id: String,
-    #[serde(default)]
     pub run_id: String,
-    #[serde(default)]
     pub turn_seq: u64,
     pub step_index: u32,
-    #[serde(default)]
     pub status: TraceStepStatus,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub error: Option<String>,

@@ -12,7 +12,7 @@ use crate::spi::{ContextInput, PreparedContext};
 
 use super::AgentRuntime;
 use super::TurnRequest;
-use super::compaction::{CompactionExecutionOutcome, build_compaction_request};
+use super::compaction::TurnCompactionOutcome;
 use super::defaults::{
     add_token_usage, last_user_seq, last_user_stored, make_stored_batch, now_unix_ms,
     resolve_run_id, validate_turn_request,
@@ -250,15 +250,17 @@ impl AgentRuntime {
             && prepared.telemetry.compaction_recommended
             && state.consecutive_compaction_failures < 2
         {
-            let compact_req = build_compaction_request(
-                request,
-                state,
-                self.provider.protocol(),
-                CompactionTriggerKind::Auto,
-            );
-            match self.compact(compact_req, cancel, event_sink).await {
-                Ok(CompactionExecutionOutcome::Compacted(record)) => {
-                    state.apply_compacted_record(*record);
+            match self
+                .run_turn_compaction(
+                    request,
+                    state,
+                    CompactionTriggerKind::Auto,
+                    cancel,
+                    event_sink,
+                )
+                .await
+            {
+                TurnCompactionOutcome::Compacted => {
                     prepared = match self
                         .prepare_context_with_status(request, state, step, cancel, event_sink)
                         .await
@@ -267,20 +269,14 @@ impl AgentRuntime {
                         StepFlow::Finish(terminal) => return StepFlow::Finish(terminal),
                     };
                 }
-                Ok(CompactionExecutionOutcome::NoChange) => {}
-                Err(CoreError::Cancelled) => {
+                TurnCompactionOutcome::NoChange => {}
+                TurnCompactionOutcome::Cancelled => {
                     return StepFlow::finish(
                         self.abort_step_and_finish(state, step, CoreError::Cancelled, event_sink)
                             .await,
                     );
                 }
-                Err(_) if cancel.is_cancelled() => {
-                    return StepFlow::finish(
-                        self.abort_step_and_finish(state, step, CoreError::Cancelled, event_sink)
-                            .await,
-                    );
-                }
-                Err(_) => {
+                TurnCompactionOutcome::Failed(_) => {
                     state.consecutive_compaction_failures =
                         state.consecutive_compaction_failures.saturating_add(1);
                 }
@@ -476,7 +472,7 @@ impl AgentRuntime {
     /// 非 `ToolUse` 或无工具调用的终步收口：补齐未执行工具配对、落盘消息与 Trace 后发出 `RunFinished(Completed)`。
     pub(super) async fn finalize_terminal_step<F>(
         &self,
-        mut state: TurnState,
+        state: &mut TurnState,
         step: &mut StepTrace,
         response: &ModelResponse,
         assistant_message: Message,

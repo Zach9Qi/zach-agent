@@ -234,8 +234,8 @@ impl CatalogIndex {
 pub fn embedded_catalog() -> &'static CatalogIndex {
     static INDEX: OnceLock<CatalogIndex> = OnceLock::new();
     INDEX.get_or_init(|| {
-        let parsed =
-            serde_json::from_str::<ModelCatalog>(EMBEDDED_CATALOG_JSON).unwrap_or_default();
+        let parsed = serde_json::from_str::<ModelCatalog>(EMBEDDED_CATALOG_JSON)
+            .expect("内嵌模型目录 JSON 解析失败");
         CatalogIndex::from_catalog(parsed)
     })
 }

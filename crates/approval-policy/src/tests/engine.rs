@@ -9,10 +9,27 @@ use tempfile::TempDir;
 use workspace_sandbox::{PathCheckOutcome, PathViolation};
 
 use super::ApprovalPolicyEngine;
-use crate::model::{
-    CommandToolSpec, PathToolSpec, PolicyConfig, PolicyEffect, PolicyRule, RuleMatcher,
-    WorkspaceBoundary,
-};
+use crate::model::{PolicyConfig, PolicyEffect, PolicyRule, RuleMatcher, WorkspaceBoundary};
+
+fn path_tool_metadata(keys: &[&str], access: PathArgAccess) -> ToolPolicyMetadata {
+    ToolPolicyMetadata::declared(
+        keys.iter()
+            .map(|&k| PathArgSpec::required(k, access))
+            .collect(),
+        Vec::new(),
+        SessionAlwaysScope::WorkspacePath,
+    )
+}
+
+fn command_tool_metadata(cmd_key: &str, optional_cwd: Option<&str>) -> ToolPolicyMetadata {
+    let mut cmd_spec = CommandArgSpec::required(cmd_key);
+    let mut path_args = Vec::new();
+    if let Some(cwd_key) = optional_cwd {
+        cmd_spec = cmd_spec.with_optional_cwd(cwd_key);
+        path_args.push(PathArgSpec::optional(cwd_key, PathArgAccess::Read));
+    }
+    ToolPolicyMetadata::declared(path_args, vec![cmd_spec], SessionAlwaysScope::CommandPrefix)
+}
 
 fn make_call(tool_name: &str, arguments: Value) -> ToolCallContext {
     ToolCallContext {
@@ -118,7 +135,7 @@ fn priority_resolution_enforces_deny_gt_ask_gt_allow_and_max_risk_order_independ
 fn compound_command_injection_and_single_ampersand_bypass_are_blocked() {
     let temp = TempDir::new().expect("创建临时目录失败");
     let config = PolicyConfig::new(temp.path())
-        .with_command_tool(CommandToolSpec::new("shell", "command"))
+        .with_tool_metadata("shell", command_tool_metadata("command", None))
         .with_rule(PolicyRule {
             id: "allow-echo".into(),
             effect: PolicyEffect::Allow,
@@ -191,7 +208,10 @@ fn compound_command_injection_and_single_ampersand_bypass_are_blocked() {
 fn missing_or_malformed_path_and_denied_path_patterns_are_denied() {
     let temp = TempDir::new().expect("创建临时目录失败");
     let config = PolicyConfig::new(temp.path())
-        .with_path_tool(PathToolSpec::required("move_file", ["from", "to"]))
+        .with_tool_metadata(
+            "move_file",
+            path_tool_metadata(&["from", "to"], PathArgAccess::Write),
+        )
         .with_denied_path_pattern("**/.env*")
         .with_rule(PolicyRule {
             id: "allow-docs-move".into(),
@@ -269,7 +289,7 @@ fn missing_or_malformed_path_and_denied_path_patterns_are_denied() {
 fn whitelisted_command_with_outside_workspace_cwd_breaks_allow() {
     let temp = TempDir::new().expect("创建临时目录失败");
     let config = PolicyConfig::new(temp.path())
-        .with_command_tool(CommandToolSpec::new("shell", "command").with_optional_cwd("cwd"))
+        .with_tool_metadata("shell", command_tool_metadata("command", Some("cwd")))
         .with_rule(PolicyRule {
             id: "allow-echo".into(),
             effect: PolicyEffect::Allow,
@@ -321,7 +341,10 @@ fn relative_path_pattern_never_matches_workspace_ancestor_prefix() {
         .expect("规范路径应包含至少一个普通段");
 
     let allow_cfg = PolicyConfig::new(&workspace)
-        .with_path_tool(PathToolSpec::required("write_file", ["path"]))
+        .with_tool_metadata(
+            "write_file",
+            path_tool_metadata(&["path"], PathArgAccess::Write),
+        )
         .with_rule(PolicyRule {
             id: "allow-first-seg-subdir".into(),
             effect: PolicyEffect::Allow,
@@ -362,7 +385,10 @@ fn relative_path_pattern_never_matches_workspace_ancestor_prefix() {
 
     // 同理，相对禁用模式 `first_seg/**` 与 `tmp/**` 不得误封工作区根目录文件
     let deny_cfg = PolicyConfig::new(&workspace)
-        .with_path_tool(PathToolSpec::required("write_file", ["path"]))
+        .with_tool_metadata(
+            "write_file",
+            path_tool_metadata(&["path"], PathArgAccess::Write),
+        )
         .with_denied_path_pattern(format!("{first_seg}/**"))
         .with_denied_path_pattern("tmp/**")
         .with_rule(PolicyRule {
@@ -394,7 +420,7 @@ fn relative_path_pattern_never_matches_workspace_ancestor_prefix() {
 fn deny_command_pattern_blocks_path_prefix_quotes_env_and_wrapper_evasions() {
     let temp = TempDir::new().expect("创建临时目录失败");
     let config = PolicyConfig::new(temp.path())
-        .with_command_tool(CommandToolSpec::new("exec", "command"))
+        .with_tool_metadata("exec", command_tool_metadata("command", None))
         .with_rule(PolicyRule {
             id: "allow-exec".into(),
             effect: PolicyEffect::Allow,
@@ -455,8 +481,11 @@ fn deny_command_pattern_blocks_path_prefix_quotes_env_and_wrapper_evasions() {
 fn policy_config_round_trips_via_serde_json() {
     let temp = TempDir::new().expect("创建临时目录失败");
     let cfg = PolicyConfig::new(temp.path())
-        .with_path_tool(PathToolSpec::required("read_file", ["path"]))
-        .with_command_tool(CommandToolSpec::new("exec", "command").with_optional_cwd("cwd"))
+        .with_tool_metadata(
+            "read_file",
+            path_tool_metadata(&["path"], PathArgAccess::Read),
+        )
+        .with_tool_metadata("exec", command_tool_metadata("command", Some("cwd")))
         .with_denied_path_pattern("**/*.pem")
         .with_rule(rule(
             "r1",
@@ -482,7 +511,7 @@ fn command_tool_with_omitted_cwd_denies_when_workspace_root_matches_denied_patte
     .into_owned();
 
     let config = PolicyConfig::new(&denied_root)
-        .with_command_tool(CommandToolSpec::new("exec", "command").with_optional_cwd("cwd"))
+        .with_tool_metadata("exec", command_tool_metadata("command", Some("cwd")))
         .with_denied_path_pattern(&canonical_root)
         .with_rule(rule("allow-exec", "exec", PolicyEffect::Allow, "放行测试"));
     let engine = ApprovalPolicyEngine::new(config).expect("初始化失败");
@@ -499,7 +528,10 @@ fn command_tool_with_omitted_cwd_denies_when_workspace_root_matches_denied_patte
 fn blank_and_control_char_path_arguments_are_hard_denied() {
     let temp = TempDir::new().expect("创建临时目录失败");
     let config = PolicyConfig::new(temp.path())
-        .with_path_tool(PathToolSpec::required("read_file", ["path"]))
+        .with_tool_metadata(
+            "read_file",
+            path_tool_metadata(&["path"], PathArgAccess::Read),
+        )
         .with_rule(rule(
             "allow-read",
             "read_file",
@@ -825,7 +857,7 @@ fn engine_with_allow_command_rules(
     syntax: command_guard::ShellSyntax,
 ) -> ApprovalPolicyEngine {
     let config = PolicyConfig::new(temp.path())
-        .with_command_tool(CommandToolSpec::new("run_shell", "command"))
+        .with_tool_metadata("run_shell", command_tool_metadata("command", None))
         .with_rules([
             allow_command_rule("allow-git-status", "git status*"),
             allow_command_rule("allow-git-diff", "git diff*"),

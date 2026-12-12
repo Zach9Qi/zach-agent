@@ -8,7 +8,7 @@ use agent_core::{
     ReasoningConfig, ReasoningEffort, Role, SessionRecord, Storage, Tool, TurnRequest, now_unix_ms,
 };
 use approval_policy::ApprovalPolicyEngine;
-use tool_terminal::{ResolvedShell, ShellKind};
+use terminal_pty::{ResolvedShell, ShellKind};
 
 use crate::approval::{
     SessionApprovalHook, UNBOUND_WORKSPACE_APPROVAL_KEY, WorkspaceRuntimeServices,

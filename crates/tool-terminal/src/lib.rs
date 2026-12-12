@@ -3,16 +3,17 @@
 //!
 //! 严格实现 [ADR-0026](../../docs/architecture/adr/0026-three-column-workbench-and-pty-terminal.md)
 //! 与 [ADR-0012](../../docs/architecture/adr/0012-builtin-tools-session-workspace-and-in-stream-approval.md)：
-//! - `terminal_exec`：按需拉起一次性真 PTY 执行单条受控命令，结束后（正常退出/超时/取消/Future 丢弃）原子回收整棵进程树与 ConPTY 句柄；
+//! - `exec`：按需拉起一次性真 PTY 执行单条受控命令，结束后（正常退出/超时/取消/Future 丢弃）原子回收整棵进程树与 ConPTY 句柄；
 //! - 输出双轨：发给模型的 `content` 为剥离 ANSI 且全量脱敏的纯文本，供前端内嵌终端与 Trace 落盘的 `display_text` 保留安全 SGR 色彩；
-//! - `terminal_list` / `terminal_read`：按需只读观测用户在终端面板中打开的全部全局终端；
+//! - `terminals`：按需只读观测用户在终端面板中打开的全部全局终端；
 //! - 执行期复用 `command-guard` 的 `CommandAnalyzer` 与 `workspace-sandbox` 的 `WorkspacePathValidator` 纵深防御。
 
 mod aux_tools;
 pub mod config;
 mod output;
 mod pty_exec;
-pub mod shell;
+#[cfg(test)]
+mod shell;
 
 use std::path::Path;
 
@@ -36,12 +37,10 @@ pub use config::{
 pub use output::{
     MAX_DISPLAY_BYTES, MAX_OUTPUT_BYTES, MAX_OUTPUT_TOKENS, MAX_STREAM_CAPTURE_BYTES,
 };
-pub use shell::{
-    HostShellProbe, RegistryHive, ResolvedShell, ShellKind, ShellOption, ShellPreference,
-    ShellProbe, ShellResolution, list_host_shell_options, list_shell_options, probe_git_bash,
-    probe_pwsh, probe_unix_shell, probe_windows_powershell, resolve_auto_shell,
-    resolve_auto_shell_with, resolve_host_shell, resolve_shell, resolve_shell_from_options,
-};
+pub use terminal_pty::shell::{ResolvedShell, ShellKind};
+// 供既有集成测试 `tests/terminal_integration.rs` 解析宿主机 shell；生产调用方一律直接从 `terminal_pty` 导入。
+#[doc(hidden)]
+pub use terminal_pty::shell::{ShellPreference, resolve_auto_shell, resolve_host_shell};
 
 /// 暴露给模型与策略引擎的终端命令执行工具标准名称。
 pub const TOOL_EXEC: &str = "exec";
@@ -115,7 +114,7 @@ impl TerminalTool {
         &self.config
     }
 
-    /// 返回 `terminal_exec` 的声明式审批策略元数据。
+    /// 返回 `exec` 的声明式审批策略元数据。
     #[must_use]
     pub fn policy_metadata_spec() -> ToolPolicyMetadata {
         ToolPolicyMetadata::declared(

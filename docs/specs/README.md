@@ -23,6 +23,7 @@ updated: 2026-12-12
 | T-100 | [后端 P0 安全边界加固与脱敏防护补盲](T-100-security-boundary-hardening.md) | high | - |
 | T-101 | [终端 PTY Windows 退出性能修复与 Rust 慢测压降](T-101-pty-perf-and-slow-tests.md) | high | - |
 | T-102 | [P0 安全基线补盲、跨源凭据快照、原子写与活跃投影修复](T-102-p0-security-and-runtime-hardening.md) | high | - |
+| T-103 | [Rust 兼容双轨清理、InMemoryStorage 契约对齐与核心代码收口](T-103-rust-compat-cleanup-and-convergence.md) | high | - |
 | T-104 | [前端稳定性修复、过期残留清理与工具元数据收敛](T-104-frontend-stability-and-tool-metadata.md) | medium | - |
 
 ## 已归档索引

@@ -25,26 +25,15 @@ use agent_core::{
     StreamBlockDelta, StreamBlockKind, TurnRequest,
 };
 use approval_policy::{
-    ApprovalPolicyEngine, PathToolSpec, PolicyConfig, PolicyEffect, PolicyRule, RuleMatcher,
-    WorkspaceBoundary,
+    ApprovalPolicyEngine, PolicyConfig, PolicyEffect, PolicyRule, RuleMatcher, WorkspaceBoundary,
 };
 use futures_core::Stream;
 use serde_json::{Value, json};
 use tempfile::TempDir;
 use tool_fs::{
     FsSandboxConfig, OutsidePolicy, TOOL_EDIT, TOOL_FIND, TOOL_GREP, TOOL_READ, TOOL_WRITE,
-    builtin_fs_tools,
+    builtin_fs_tool_metadata, builtin_fs_tools,
 };
-
-fn fs_path_tool_specs() -> Vec<PathToolSpec> {
-    vec![
-        PathToolSpec::required(TOOL_READ, ["path"]),
-        PathToolSpec::required(TOOL_WRITE, ["path"]),
-        PathToolSpec::required(TOOL_EDIT, ["path"]),
-        PathToolSpec::required(TOOL_GREP, ["path"]),
-        PathToolSpec::required(TOOL_FIND, ["path"]),
-    ]
-}
 
 struct VecModelStream {
     events: VecDeque<Result<ModelStreamEvent, CoreError>>,
@@ -188,8 +177,8 @@ fn build_runtime(
 ) -> AgentRuntime {
     let denied = default_denied_patterns();
     let mut policy_config = PolicyConfig::new(workspace);
-    for spec in fs_path_tool_specs() {
-        policy_config = policy_config.with_path_tool(spec);
+    for (name, meta) in builtin_fs_tool_metadata() {
+        policy_config = policy_config.with_tool_metadata(name, meta);
     }
     for pat in &denied {
         policy_config = policy_config.with_denied_path_pattern(pat.clone());

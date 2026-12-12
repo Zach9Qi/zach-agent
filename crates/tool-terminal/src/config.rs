@@ -11,7 +11,7 @@ use workspace_sandbox::{
     apply_denied_path_patterns, find_denied_path_pattern, strip_display_path,
 };
 
-use crate::shell::ResolvedShell;
+use terminal_pty::ResolvedShell;
 
 /// 终端工具初始化或配置错误。
 #[derive(Debug, Clone, PartialEq, Eq)]

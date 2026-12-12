@@ -8,7 +8,7 @@ use agent_runtime::{
     TerminalShellSyntaxDto,
 };
 use serde_json::Value;
-use tool_terminal::{ShellKind, ShellProbe};
+use terminal_pty::{ShellKind, ShellProbe};
 
 use crate::common::http_mock::{MockReply, anthropic_sse_text, capture_channel, spawn_http_server};
 use crate::common::{

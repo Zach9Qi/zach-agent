@@ -8,7 +8,7 @@ use agent_core::{
 };
 use provider_common::{
     SseEventDecoder, SseFrame, SseLineFramer, deserialize_null_default, invalid_utf8_error,
-    is_context_window_exceeded_error, is_openai_error_context_overflow, parse_openai_sse_error,
+    is_context_window_exceeded_error, is_openai_error_context_overflow, parse_sse_error,
     parse_sse_json_frame, stream_disconnected_error,
 };
 use serde::Deserialize;
@@ -425,7 +425,7 @@ impl SseDecoder {
         out: &mut VecDeque<Result<ModelStreamEvent, CoreError>>,
     ) {
         self.errored = true;
-        out.push_back(Err(parse_openai_sse_error(
+        out.push_back(Err(parse_sse_error(
             err_val,
             None,
             "上游 SSE 返回错误事件",

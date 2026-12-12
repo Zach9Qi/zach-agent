@@ -7,10 +7,13 @@ use std::path::PathBuf;
 #[cfg(windows)]
 use std::process::Command;
 
-use agent_core::{RiskLevel, ToolCallContext, ToolHookDecision};
+use agent_core::{
+    PathArgAccess, PathArgSpec, RiskLevel, SessionAlwaysScope, ToolCallContext, ToolHookDecision,
+    ToolPolicyMetadata,
+};
 use approval_policy::{
-    ApprovalPolicyEngine, PathCheckOutcome, PathToolSpec, PathViolation, PolicyConfig,
-    PolicyEffect, PolicyRule, RuleMatcher, WorkspaceBoundary, WorkspacePathValidator,
+    ApprovalPolicyEngine, PathCheckOutcome, PathViolation, PolicyConfig, PolicyEffect, PolicyRule,
+    RuleMatcher, WorkspaceBoundary, WorkspacePathValidator,
 };
 use serde_json::json;
 use tempfile::TempDir;
@@ -75,8 +78,22 @@ fn create_dangling_link(link_path: &Path, scratch_parent: &Path) {
 
 fn make_engine_allowing_file_tools(workspace_root: &Path) -> ApprovalPolicyEngine {
     let config = PolicyConfig::new(workspace_root)
-        .with_path_tool(PathToolSpec::required("read_file", ["path"]))
-        .with_path_tool(PathToolSpec::required("write_file", ["path"]))
+        .with_tool_metadata(
+            "read_file",
+            ToolPolicyMetadata::declared(
+                vec![PathArgSpec::required("path", PathArgAccess::Read)],
+                Vec::new(),
+                SessionAlwaysScope::WorkspacePath,
+            ),
+        )
+        .with_tool_metadata(
+            "write_file",
+            ToolPolicyMetadata::declared(
+                vec![PathArgSpec::required("path", PathArgAccess::Write)],
+                Vec::new(),
+                SessionAlwaysScope::WorkspacePath,
+            ),
+        )
         .with_rule(PolicyRule {
             id: "allow-file-tools".into(),
             effect: PolicyEffect::Allow,

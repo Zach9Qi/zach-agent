@@ -1,5 +1,7 @@
 //! `InMemoryStorage` 会话元数据与对话消息读写实现。
 
+use std::collections::HashSet;
+
 use agent_core::{CoreError, SessionRecord, StoredMessage, read_unpoisoned, write_unpoisoned};
 
 use super::{InMemoryStorage, validate_non_empty_id, validate_optional_workspace_root};
@@ -54,23 +56,48 @@ impl InMemoryStorage {
         if messages.is_empty() {
             return Ok(());
         }
+        let mut max_ts = i64::MIN;
+        for msg in messages {
+            validate_non_empty_id("message.id", &msg.id)?;
+            if msg.session_id != session_id {
+                return Err(CoreError::InvalidInput {
+                    message: format!(
+                        "消息 `{}` 的 session_id (`{}`) 与目标会话 `{session_id}` 不一致",
+                        msg.id, msg.session_id
+                    ),
+                });
+            }
+            max_ts = max_ts.max(msg.created_at_ms);
+        }
         let mut guard = write_unpoisoned(&self.inner);
         if !guard.sessions.contains_key(session_id) {
             return Err(CoreError::Storage {
                 message: format!("会话 `{session_id}` 不存在"),
             });
         }
-        let mut max_ts = i64::MIN;
+        let mut seen_ids: HashSet<&str> = HashSet::with_capacity(messages.len());
+        let mut seen_seqs: HashSet<u64> = HashSet::with_capacity(messages.len());
+        let existing_session_msgs = guard.messages.get(session_id);
         for msg in messages {
-            if msg.session_id != session_id {
-                return Err(CoreError::InvalidInput {
-                    message: format!(
-                        "消息所属会话 `{}` 与目标会话 `{session_id}` 不一致",
-                        msg.session_id
-                    ),
+            if !seen_ids.insert(msg.id.as_str())
+                || guard
+                    .messages
+                    .values()
+                    .flatten()
+                    .any(|existing| existing.id == msg.id)
+            {
+                return Err(CoreError::Storage {
+                    message: format!("消息主键 `{}` 已存在", msg.id),
                 });
             }
-            max_ts = max_ts.max(msg.created_at_ms);
+            if !seen_seqs.insert(msg.seq)
+                || existing_session_msgs
+                    .is_some_and(|items| items.iter().any(|existing| existing.seq == msg.seq))
+            {
+                return Err(CoreError::Storage {
+                    message: format!("会话 `{session_id}` 的消息序号 `{}` 已存在", msg.seq),
+                });
+            }
         }
         guard
             .messages

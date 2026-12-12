@@ -2,7 +2,7 @@
 //!
 //! 安全不变量：
 //! - 高危命令内置拒绝基线恒强制为 `true`，不接受通过配置或 IPC 关闭；
-//! - 自定义 `Allow` 规则强制绑定 5 个受控内置工具之一且禁 `outside_workspace`，堵住跨工具审批绕过；
+//! - 自定义 `Allow` 规则强制绑定 7 个受控内置工具之一且禁 `outside_workspace`，堵住跨工具审批绕过；
 //! - 含 `commandPattern` 的规则强制绑定 `exec`；
 //! - 可选匹配条件在 `Some(s)` 时禁止纯空白、`\0` 与控制字符，其中 `toolName` 禁任何空白而 `pathPattern`/`commandPattern` 允许内部普通空格 `' '`。
 

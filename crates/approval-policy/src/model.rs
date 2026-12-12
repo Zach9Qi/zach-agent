@@ -119,71 +119,6 @@ pub struct PolicyRule {
     pub reason: String,
 }
 
-/// 显式声明的路径受控工具规格。
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct PathToolSpec {
-    pub tool_name: String,
-    /// 必须提供的路径参数键；缺失、非字符串、空串或含 `\0` 时一律拒绝。
-    #[serde(default)]
-    pub required_path_keys: Vec<String>,
-    /// 可选路径参数键；存在且非 `null` 时校验，非法格式一律拒绝。
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub optional_path_keys: Vec<String>,
-}
-
-impl PathToolSpec {
-    /// 构造仅包含必需路径参数键的路径受控工具规格。
-    #[must_use]
-    pub fn required(
-        tool_name: impl Into<String>,
-        keys: impl IntoIterator<Item = impl Into<String>>,
-    ) -> Self {
-        Self {
-            tool_name: tool_name.into(),
-            required_path_keys: keys.into_iter().map(Into::into).collect(),
-            optional_path_keys: Vec::new(),
-        }
-    }
-
-    /// 补充可选路径参数键。
-    #[must_use]
-    pub fn with_optional_keys(mut self, keys: impl IntoIterator<Item = impl Into<String>>) -> Self {
-        self.optional_path_keys
-            .extend(keys.into_iter().map(Into::into));
-        self
-    }
-}
-
-/// 显式声明的终端命令受控工具规格。
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct CommandToolSpec {
-    pub tool_name: String,
-    /// 承载命令字符串的必需参数键（例如 `"command"`）。
-    pub command_key: String,
-    /// 可选工作目录参数键（例如 `"cwd"`），存在时按路径边界校验。
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub optional_cwd_key: Option<String>,
-}
-
-impl CommandToolSpec {
-    /// 构造命令受控工具规格。
-    #[must_use]
-    pub fn new(tool_name: impl Into<String>, command_key: impl Into<String>) -> Self {
-        Self {
-            tool_name: tool_name.into(),
-            command_key: command_key.into(),
-            optional_cwd_key: None,
-        }
-    }
-
-    /// 声明该命令工具可选的 `cwd` 路径参数键。
-    #[must_use]
-    pub fn with_optional_cwd(mut self, cwd_key: impl Into<String>) -> Self {
-        self.optional_cwd_key = Some(cwd_key.into());
-        self
-    }
-}
-
 const fn default_true() -> bool {
     true
 }
@@ -230,10 +165,6 @@ pub struct PolicyConfig {
     pub extra_allowed_roots: Vec<PathBuf>,
     #[serde(default)]
     pub rules: Vec<PolicyRule>,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub path_tools: Vec<PathToolSpec>,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub command_tools: Vec<CommandToolSpec>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub tool_metadata: BTreeMap<String, ToolPolicyMetadata>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -260,8 +191,6 @@ impl PolicyConfig {
             workspace_root: workspace_root.into(),
             extra_allowed_roots: Vec::new(),
             rules: Vec::new(),
-            path_tools: Vec::new(),
-            command_tools: Vec::new(),
             tool_metadata: BTreeMap::new(),
             denied_path_patterns: Vec::new(),
             inspect_default_path_keys: true,
@@ -300,18 +229,6 @@ impl PolicyConfig {
     #[must_use]
     pub fn with_rules(mut self, rules: impl IntoIterator<Item = PolicyRule>) -> Self {
         self.rules.extend(rules);
-        self
-    }
-
-    #[must_use]
-    pub fn with_path_tool(mut self, spec: PathToolSpec) -> Self {
-        self.path_tools.push(spec);
-        self
-    }
-
-    #[must_use]
-    pub fn with_command_tool(mut self, spec: CommandToolSpec) -> Self {
-        self.command_tools.push(spec);
         self
     }
 

@@ -10,13 +10,13 @@ use approval_policy::{
     WorkspaceBoundary,
 };
 use command_guard::ShellSyntax;
-use terminal_pty::PtyManager;
+use terminal_pty::{PtyManager, ResolvedShell};
 use tool_fs::{
     FsSandboxConfig, OutsidePolicy as FsOutsidePolicy, builtin_fs_tool_metadata, builtin_fs_tools,
 };
 use tool_terminal::{
-    OutsidePolicy as TerminalOutsidePolicy, ResolvedShell, TerminalConfig, TerminalConfigError,
-    TerminalTool, builtin_terminal_aux_tools, builtin_terminal_tool_metadata,
+    OutsidePolicy as TerminalOutsidePolicy, TerminalConfig, TerminalConfigError, TerminalTool,
+    builtin_terminal_aux_tools, builtin_terminal_tool_metadata,
 };
 
 use crate::dto::{BuiltinToolDefaultsDto, BuiltinToolPolicyActionDto, IpcError};
@@ -278,53 +278,13 @@ pub fn build_workspace_tools_and_engine_with_policy(
     extra_rules: &[PolicyRule],
     shell: Option<&ResolvedShell>,
 ) -> Result<WorkspaceToolsAndEngine, IpcError> {
-    build_workspace_tools_and_engine_with_policy_and_tools(
+    build_workspace_tools_and_engine_with_runtime_services(
         canonical_workspace_root,
         policy,
         extra_rules,
         &[],
         shell,
-    )
-}
-
-/// 按规范化工作区根目录、持久化安全策略快照、附加工具与本轮 shell 快照装配完整工具列表与策略引擎
-/// （所有工具均经 `Tool::policy_metadata()` 注册）。`shell` 为 `None`（本轮无可用 shell）时不装配 `exec`。
-pub fn build_workspace_tools_and_engine_with_policy_and_tools(
-    canonical_workspace_root: &str,
-    policy: &PersistentPolicyConfig,
-    extra_rules: &[PolicyRule],
-    extra_tools: &[Arc<dyn Tool>],
-    shell: Option<&ResolvedShell>,
-) -> Result<WorkspaceToolsAndEngine, IpcError> {
-    build_workspace_tools_and_engine_with_snapshot_recorder(
-        canonical_workspace_root,
-        policy,
-        extra_rules,
-        extra_tools,
-        shell,
-        None,
-    )
-}
-
-/// 同 [`build_workspace_tools_and_engine_with_policy_and_tools`]，并向内置文件工具注入可选的写前快照采集器。
-pub fn build_workspace_tools_and_engine_with_snapshot_recorder(
-    canonical_workspace_root: &str,
-    policy: &PersistentPolicyConfig,
-    extra_rules: &[PolicyRule],
-    extra_tools: &[Arc<dyn Tool>],
-    shell: Option<&ResolvedShell>,
-    snapshot_recorder: Option<Arc<dyn FileSnapshotRecorder>>,
-) -> Result<WorkspaceToolsAndEngine, IpcError> {
-    build_workspace_tools_and_engine_with_runtime_services(
-        canonical_workspace_root,
-        policy,
-        extra_rules,
-        extra_tools,
-        shell,
-        WorkspaceRuntimeServices {
-            snapshot_recorder,
-            ..WorkspaceRuntimeServices::default()
-        },
+        WorkspaceRuntimeServices::default(),
     )
 }
 

@@ -13,7 +13,7 @@ use std::sync::{Arc, Mutex, RwLock};
 
 use agent_core::{BoxFuture, CoreError, CredentialStore, SecretString};
 use agent_runtime::{ChatStreamEnvelope, DATABASE_FILENAME, StreamSink};
-use tool_terminal::{RegistryHive, ResolvedShell, ShellKind, ShellProbe};
+use terminal_pty::{RegistryHive, ResolvedShell, ShellKind, ShellProbe};
 
 pub const MOCK_WIN_PWSH: &str = r"C:\Program Files\PowerShell\7\pwsh.exe";
 pub const MOCK_WIN_PS51: &str = r"C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe";

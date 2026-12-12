@@ -2,7 +2,7 @@
 
 use std::sync::Arc;
 
-use tool_terminal::{
+use terminal_pty::{
     ShellKind, ShellPreference, ShellProbe, list_shell_options, resolve_shell_from_options,
 };
 

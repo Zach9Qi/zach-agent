@@ -9,7 +9,7 @@ use std::sync::{Arc, Mutex};
 
 use agent_core::{ApprovalBroker, CancelSource, CancelToken, lock_unpoisoned};
 use approval_policy::ApprovalPolicyEngine;
-use tool_terminal::ShellKind;
+use terminal_pty::ShellKind;
 
 use crate::dto::IpcError;
 

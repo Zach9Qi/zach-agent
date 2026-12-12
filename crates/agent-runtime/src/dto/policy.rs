@@ -15,7 +15,7 @@ pub enum BuiltinToolPolicyActionDto {
     Deny,
 }
 
-/// 内置 7 项受控工具默认动作配置（文件工具 4 项、终端工具 3 项均默认 `allow`；用户可在设置中调整为 `ask` 或 `deny`）。
+/// 内置 7 项受控工具默认动作配置（文件工具 5 项、终端工具 2 项均默认 `allow`；用户可在设置中调整为 `ask` 或 `deny`）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct BuiltinToolDefaultsDto {

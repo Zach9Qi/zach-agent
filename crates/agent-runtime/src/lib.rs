@@ -27,9 +27,7 @@ pub use approval::{
     build_policy_config_for_tools, build_policy_config_from_settings,
     build_unbound_terminal_tools_and_engine, build_workspace_tools_and_engine,
     build_workspace_tools_and_engine_with_policy,
-    build_workspace_tools_and_engine_with_policy_and_tools,
-    build_workspace_tools_and_engine_with_runtime_services,
-    build_workspace_tools_and_engine_with_snapshot_recorder, classify_safe_command_prefix_for,
+    build_workspace_tools_and_engine_with_runtime_services, classify_safe_command_prefix_for,
     has_explicit_ask_or_deny_rule, has_unquoted_redirection_or_wildcard_for,
     is_eligible_for_session_always, validate_always_upgrade,
 };
