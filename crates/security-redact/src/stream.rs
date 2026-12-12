@@ -9,7 +9,8 @@ use std::hash::Hash;
 use crate::sgr::{sanitize_sgr_only, strip_ansi_sequences};
 use crate::text::{
     PEM_MAX_SUPPRESS_BYTES, PEM_MAX_SUPPRESS_LINES, REDACTED_PLACEHOLDER, SecretQuote,
-    pem_end_marker_end_offset, redact_text_with_depth, scan_pem_line_inline, unclosed_secret_quote,
+    is_next_line_opening_escaped_dquote, is_next_line_opening_quote, pem_end_marker_end_offset,
+    redact_text_with_depth, scan_pem_line_inline, unclosed_secret_quote,
 };
 
 /// 单行未结束时的最大缓冲字节数（8 KiB）；超过即丢弃并输出占位行。
@@ -25,7 +26,11 @@ enum SuppressState {
         lines_after_begin: usize,
         bytes_after_begin: usize,
     },
-    Quoted(SecretQuote),
+    Quoted {
+        quote: SecretQuote,
+        lines_after_open: usize,
+        bytes_after_open: usize,
+    },
 }
 
 #[derive(Debug)]
@@ -83,18 +88,24 @@ impl<K: Eq + Hash> LineRedactor<K> {
             state.skip_leading_lf = false;
             if bytes.first() == Some(&b'\n') {
                 pos = 1;
-                // 若该跨分片 `\r\n` 属于 PEM BEGIN 之后的正文行（lines_after_begin > 0），补记这 1 字节以与 redact_text 边界完全一致。
-                if let SuppressState::Pem {
-                    lines_after_begin,
-                    bytes_after_begin,
-                } = &mut state.suppress
-                    && *lines_after_begin > 0
-                {
-                    *bytes_after_begin = bytes_after_begin.saturating_add(1);
-                    if *bytes_after_begin >= PEM_MAX_SUPPRESS_BYTES {
-                        state.suppress = SuppressState::None;
-                        out.push(format!("{REDACTED_PLACEHOLDER}\n"));
+                // 若该跨分片 `\r\n` 属于 PEM BEGIN 或未闭合敏感引号之后的正文行，补记这 1 字节以与 redact_text 边界一致。
+                match &mut state.suppress {
+                    SuppressState::Pem {
+                        lines_after_begin: lines,
+                        bytes_after_begin: suppressed_bytes,
                     }
+                    | SuppressState::Quoted {
+                        lines_after_open: lines,
+                        bytes_after_open: suppressed_bytes,
+                        ..
+                    } if *lines > 0 => {
+                        *suppressed_bytes = suppressed_bytes.saturating_add(1);
+                        if *suppressed_bytes >= PEM_MAX_SUPPRESS_BYTES {
+                            state.suppress = SuppressState::None;
+                            out.push(format!("{REDACTED_PLACEHOLDER}\n"));
+                        }
+                    }
+                    _ => {}
                 }
             }
         }
@@ -202,19 +213,24 @@ fn account_suppressed_overlong(
     total_line_bytes: usize,
     out: &mut Vec<String>,
 ) {
-    if let SuppressState::Pem {
-        lines_after_begin,
-        bytes_after_begin,
-    } = &mut state.suppress
-    {
-        *lines_after_begin += 1;
-        *bytes_after_begin = bytes_after_begin.saturating_add(total_line_bytes);
-        if *lines_after_begin >= PEM_MAX_SUPPRESS_LINES
-            || *bytes_after_begin >= PEM_MAX_SUPPRESS_BYTES
-        {
-            state.suppress = SuppressState::None;
-            out.push(format!("{REDACTED_PLACEHOLDER}\n"));
+    match &mut state.suppress {
+        SuppressState::Pem {
+            lines_after_begin: lines,
+            bytes_after_begin: suppressed_bytes,
         }
+        | SuppressState::Quoted {
+            lines_after_open: lines,
+            bytes_after_open: suppressed_bytes,
+            ..
+        } => {
+            *lines += 1;
+            *suppressed_bytes = suppressed_bytes.saturating_add(total_line_bytes);
+            if *lines >= PEM_MAX_SUPPRESS_LINES || *suppressed_bytes >= PEM_MAX_SUPPRESS_BYTES {
+                state.suppress = SuppressState::None;
+                out.push(format!("{REDACTED_PLACEHOLDER}\n"));
+            }
+        }
+        SuppressState::None => {}
     }
 }
 
@@ -227,7 +243,11 @@ fn transition_from_tail(tail: &str) -> SuppressState {
         };
     }
     if let Some(next_quote) = unclosed_secret_quote(&tail_redacted) {
-        return SuppressState::Quoted(next_quote);
+        return SuppressState::Quoted {
+            quote: next_quote,
+            lines_after_open: 0,
+            bytes_after_open: 0,
+        };
     }
     SuppressState::None
 }
@@ -267,14 +287,36 @@ fn process_complete_line(
             }
             return;
         }
-        SuppressState::Quoted(quote) => {
+        SuppressState::Quoted {
+            quote,
+            lines_after_open,
+            bytes_after_open,
+        } => {
             let expected = *quote;
-            let Some(after_close) = find_closing_secret_quote_end(content, expected) else {
-                return;
-            };
-            out.push(format!("{REDACTED_PLACEHOLDER}\n"));
-            state.suppress = transition_from_tail(&content[after_close..]);
-            return;
+            match find_closing_secret_quote_end(content, expected) {
+                QuoteLineMatch::Closing(after_close) => {
+                    out.push(format!("{REDACTED_PLACEHOLDER}\n"));
+                    state.suppress = transition_from_tail(&content[after_close..]);
+                    return;
+                }
+                QuoteLineMatch::NewOpeningOnLine => {
+                    // 命中下一行新字段/认证方案起引号（如连续两条 Bearer " 或 api_key="）：
+                    // 不窃取新起引号，先收口旧值并交回常规路径完整处理当前行，保持与 redact_text 同强度。
+                    out.push(format!("{REDACTED_PLACEHOLDER}\n"));
+                    state.suppress = SuppressState::None;
+                }
+                QuoteLineMatch::None => {
+                    *lines_after_open += 1;
+                    *bytes_after_open = bytes_after_open.saturating_add(content.len() + ending_len);
+                    if *lines_after_open >= PEM_MAX_SUPPRESS_LINES
+                        || *bytes_after_open >= PEM_MAX_SUPPRESS_BYTES
+                    {
+                        state.suppress = SuppressState::None;
+                        out.push(format!("{REDACTED_PLACEHOLDER}\n"));
+                    }
+                    return;
+                }
+            }
         }
         SuppressState::None => {}
     }
@@ -296,7 +338,11 @@ fn process_complete_line(
 
     // 2. 敏感键后未闭合的多行引号值：由统一 `unclosed_secret_quote` 判定（区分普通引号与日志转义 `\"`）。
     if let Some(quote) = unclosed_secret_quote(&prefix_redacted) {
-        state.suppress = SuppressState::Quoted(quote);
+        state.suppress = SuppressState::Quoted {
+            quote,
+            lines_after_open: 0,
+            bytes_after_open: 0,
+        };
         return;
     }
 
@@ -311,7 +357,14 @@ fn process_complete_line(
     out.push(format!("{clean}\n"));
 }
 
-fn find_closing_secret_quote_end(line: &str, quote: SecretQuote) -> Option<usize> {
+enum QuoteLineMatch {
+    None,
+    Closing(usize),
+    NewOpeningOnLine,
+}
+
+fn find_closing_secret_quote_end(line: &str, quote: SecretQuote) -> QuoteLineMatch {
+    let bytes = line.as_bytes();
     match quote {
         SecretQuote::Plain(expected) => {
             let mut escaped = false;
@@ -325,25 +378,30 @@ fn find_closing_secret_quote_end(line: &str, quote: SecretQuote) -> Option<usize
                     continue;
                 }
                 if ch == expected {
-                    return Some(idx + ch.len_utf8());
+                    if is_next_line_opening_quote(bytes, idx, expected as u8) {
+                        return QuoteLineMatch::NewOpeningOnLine;
+                    }
+                    return QuoteLineMatch::Closing(idx + ch.len_utf8());
                 }
             }
-            None
+            QuoteLineMatch::None
         }
         SecretQuote::EscapedDouble => {
-            let bytes = line.as_bytes();
             let mut i = 0;
             while i < bytes.len() {
                 if bytes[i] == b'\\' && i + 1 < bytes.len() {
                     if bytes[i + 1] == b'"' {
-                        return Some(i + 2);
+                        if is_next_line_opening_escaped_dquote(bytes, i) {
+                            return QuoteLineMatch::NewOpeningOnLine;
+                        }
+                        return QuoteLineMatch::Closing(i + 2);
                     }
                     i += 2;
                     continue;
                 }
                 i += 1;
             }
-            None
+            QuoteLineMatch::None
         }
     }
 }
@@ -419,5 +477,74 @@ mod tests {
             redactor.push(1, "\x1b[33m-----END RSA PRIVATE KEY-----\x1b[0m\n"),
             vec!["[REDACTED]\n"]
         );
+    }
+
+    #[test]
+    fn quoted_suppression_recovers_after_line_or_byte_cap() {
+        use crate::text::{PEM_MAX_SUPPRESS_BYTES, PEM_MAX_SUPPRESS_LINES};
+
+        // 1. 按行数上限收敛：单条未闭合敏感引号后连续输出普通日志，达上限后吐出 [REDACTED] 并恢复透传。
+        let mut by_lines: LineRedactor<u8> = LineRedactor::new();
+        assert!(
+            by_lines
+                .push(1, "token=\"unclosed_multiline_secret\n")
+                .is_empty()
+        );
+        let mut emitted = Vec::new();
+        for i in 0..PEM_MAX_SUPPRESS_LINES {
+            emitted.extend(by_lines.push(1, &format!("body_{i}\n")));
+        }
+        assert_eq!(emitted, vec!["[REDACTED]\n"]);
+        assert_eq!(
+            by_lines.push(1, "recovered_after_line_cap\n"),
+            vec!["recovered_after_line_cap\n"]
+        );
+
+        // 2. 按字节上限收敛：单行较长但总行数远低于上限时同样在达字节上限后退出抑制。
+        let mut by_bytes: LineRedactor<u8> = LineRedactor::new();
+        assert!(
+            by_bytes
+                .push(2, "password='unclosed_byte_secret\n")
+                .is_empty()
+        );
+        let chunk_line = format!("{}\n", "x".repeat(4096));
+        let iterations = (PEM_MAX_SUPPRESS_BYTES / chunk_line.len()) + 1;
+        let mut byte_emitted = Vec::new();
+        for _ in 0..iterations {
+            byte_emitted.extend(by_bytes.push(2, &chunk_line));
+        }
+        assert!(
+            byte_emitted.contains(&"[REDACTED]\n".to_owned()),
+            "超过字节上限后必须收敛输出 [REDACTED]，实际: {byte_emitted:?}"
+        );
+        assert_eq!(
+            by_bytes.push(2, "recovered_after_byte_cap\n"),
+            vec!["recovered_after_byte_cap\n"]
+        );
+
+        // 3. 连续多行 Bearer / KV 未闭合引号不得窃取第二行起引号导致后续跨行正文明文泄露。
+        let mut chained: LineRedactor<u8> = LineRedactor::new();
+        assert!(
+            chained
+                .push(3, "Authorization: Bearer \"s1_open\n")
+                .is_empty()
+        );
+        assert_eq!(
+            chained.push(3, "Authorization: Bearer \"s2_part1\n"),
+            vec!["[REDACTED]\n"]
+        );
+        assert_eq!(chained.push(3, "s2_part2\"\n"), vec!["[REDACTED]\n"]);
+        assert_eq!(
+            chained.push(3, "after_bearer=ok\n"),
+            vec!["after_bearer=ok\n"]
+        );
+
+        assert!(chained.push(4, "token=\"kv1_open\n").is_empty());
+        assert_eq!(
+            chained.push(4, "api_key=\"kv2_part1\n"),
+            vec!["[REDACTED]\n"]
+        );
+        assert_eq!(chained.push(4, "kv2_part2\"\n"), vec!["[REDACTED]\n"]);
+        assert_eq!(chained.push(4, "after_kv=ok\n"), vec!["after_kv=ok\n"]);
     }
 }

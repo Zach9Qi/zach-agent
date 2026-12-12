@@ -348,3 +348,49 @@ fn powershell_safe_inputs_survive_parameter_split_legacy_quoting_and_msvcrt_spli
         "性质测试的安全样本过少（{safe_count}），枚举未覆盖足够输入"
     );
 }
+
+#[test]
+fn posix_whitelist_rejects_variable_tilde_and_comment_bypass_while_keeping_safe_forms() {
+    let posix = ShellSyntax::Posix;
+
+    for unsafe_cmd in [
+        "git diff $HOME/.ssh/id_rsa",
+        "git log --grep=\"$SECRET\"",
+        "git diff \"$HOME/.env\"",
+        "git diff ~/.ssh/id_rsa",
+        "git status ~",
+        "git diff ~root/.ssh",
+        "git diff --src-prefix=~/x",
+        "git diff a:~/b",
+        "cargo fmt # --check",
+        "git status # trailing comment",
+    ] {
+        assert!(
+            has_unquoted_redirection_or_wildcard_for(unsafe_cmd, posix),
+            "POSIX 命令 `{unsafe_cmd}` 存在变量/波浪线展开或注释分歧，必须判不安全"
+        );
+        assert!(
+            !grants_prefix(unsafe_cmd, posix),
+            "POSIX 命令 `{unsafe_cmd}` 不得授予安全前缀"
+        );
+    }
+
+    for safe_cmd in [
+        "git diff HEAD~1",
+        "git log HEAD~5..HEAD --oneline",
+        "git log --grep='$100'",
+        "git log --grep='fix #123'",
+        "git log --grep=foo#123",
+        "git diff '~/.ssh'",
+        "git log --grep=\"fix \\$100\"",
+    ] {
+        assert!(
+            !has_unquoted_redirection_or_wildcard_for(safe_cmd, posix),
+            "合法 POSIX 命令 `{safe_cmd}` 不应被误拒"
+        );
+        assert!(
+            grants_prefix(safe_cmd, posix),
+            "合法 POSIX 命令 `{safe_cmd}` 应继续授予安全前缀"
+        );
+    }
+}

@@ -4,6 +4,90 @@ use crate::baseline::{contains_downloader_word, is_dangerous_delete_target};
 use crate::unwrap::normalize_posix_dash_flag;
 use crate::{HighRiskCategory, HighRiskMatch};
 
+/// 剥离单引号外的 PowerShell 反引号字符拆分混淆（如 ``c`u`r`l``、``i`e`x``、``-R`ecurse``），
+/// 按 PowerShell 真实引号/转义规则处理双引号内 `\\` 字面量、`` `` `` 成对反引号、`` `" `` 转义引号
+/// 及引号外 `` `' `` / `` `" `` 转义字面量，仅用于高危基线旁路扫描而不影响主词法分析结构。
+pub(crate) fn strip_powershell_backticks(raw: &str) -> String {
+    let chars: Vec<char> = raw.chars().collect();
+    let mut out = String::with_capacity(raw.len());
+    let mut in_single = false;
+    let mut in_double = false;
+    let mut i = 0usize;
+    while i < chars.len() {
+        let ch = chars[i];
+        if in_single {
+            out.push(ch);
+            if ch == '\'' {
+                in_single = false;
+            }
+            i += 1;
+            continue;
+        }
+        if in_double {
+            // PowerShell 双引号内 `\` 是普通字符而非转义符；转写成 `\\` 防止主 POSIX 词法器把 `\"` 误判为转义引号。
+            if ch == '\\' {
+                out.push('\\');
+                out.push('\\');
+                i += 1;
+                continue;
+            }
+            if ch == '`' {
+                match chars.get(i + 1) {
+                    Some(&'`') => {
+                        // 成对 `` `` `` 是字面反引号，消费整对避免与后续 `"` 错误组合。
+                        i += 2;
+                    }
+                    Some(&'"') => {
+                        // PowerShell 双引号内 `` `" `` 为转义引号，保持为 `\"` 避免主 POSIX 词法器提前闭合双引号。
+                        out.push('\\');
+                        out.push('"');
+                        i += 2;
+                    }
+                    _ => {
+                        i += 1;
+                    }
+                }
+                continue;
+            }
+            out.push(ch);
+            if ch == '"' {
+                in_double = false;
+            }
+            i += 1;
+            continue;
+        }
+
+        if ch == '`' {
+            match chars.get(i + 1) {
+                Some(&'`') => {
+                    i += 2;
+                }
+                Some(&q @ ('\'' | '"')) => {
+                    // 引号外 `` `' `` / `` `" `` 为字面引号字符，不开引号块；转写成 `\'` / `\"` 让主 POSIX 词法器同样不开引号。
+                    out.push('\\');
+                    out.push(q);
+                    i += 2;
+                }
+                _ => {
+                    i += 1;
+                }
+            }
+            continue;
+        }
+        if ch == '\'' {
+            in_single = true;
+            out.push(ch);
+        } else if ch == '"' {
+            in_double = true;
+            out.push(ch);
+        } else {
+            out.push(ch);
+        }
+        i += 1;
+    }
+    out
+}
+
 /// POSIX 词法器把 `C:\ -Recurse` 中的 `\ ` 当作转义空格并合成一个词元，PowerShell 却把 `C:\` 当作独立参数；
 /// 删除类基线检测前对含空白的词元同时保留原词元（如 `'C:\Program Files'`）与按空白拆开的片段，只会让检测更严格。
 pub(crate) fn split_escaped_whitespace(args: &[String]) -> Vec<String> {
@@ -17,11 +101,13 @@ pub(crate) fn split_escaped_whitespace(args: &[String]) -> Vec<String> {
     out
 }
 
-/// 把 PowerShell 视同 `-` 的 en dash、em dash 与 horizontal bar 前缀归一为 `-` 后再做 POSIX 选项归一化。
+/// 把 PowerShell 视同 `-` 的 en dash、em dash 与 horizontal bar 前缀归一为 `-`，
+/// 并剥离参数中的反引号混淆后再做 POSIX 选项归一化。
 pub(crate) fn normalize_dash_flag(arg: &str) -> Option<String> {
-    match arg.strip_prefix(['\u{2013}', '\u{2014}', '\u{2015}']) {
+    let clean = arg.replace('`', "");
+    match clean.strip_prefix(['\u{2013}', '\u{2014}', '\u{2015}']) {
         Some(rest) => normalize_posix_dash_flag(&format!("-{rest}")),
-        None => normalize_posix_dash_flag(arg),
+        None => normalize_posix_dash_flag(&clean),
     }
 }
 
@@ -147,7 +233,11 @@ fn has_run_as_verb(args: &[String]) -> bool {
             if value == "runas" {
                 return true;
             }
-        } else if lower == "-verb" && iter.peek().is_some_and(|v| v.eq_ignore_ascii_case("runas")) {
+        } else if lower == "-verb"
+            && iter
+                .peek()
+                .is_some_and(|v| v.replace('`', "").eq_ignore_ascii_case("runas"))
+        {
             return true;
         }
     }
@@ -158,8 +248,9 @@ fn has_run_as_verb(args: &[String]) -> bool {
 /// `-e`/`-ec`/`-en`/`-enc`），精确排除 `-ExecutionPolicy` 等合法参数。
 fn has_powershell_encoded_command_flag(args: &[String]) -> bool {
     for arg in args {
-        let normalized = normalize_posix_dash_flag(arg);
-        let effective = normalized.as_deref().unwrap_or(arg.as_str());
+        let clean = arg.replace('`', "");
+        let normalized = normalize_dash_flag(&clean);
+        let effective = normalized.as_deref().unwrap_or(clean.as_str());
         let Some(rest) = effective
             .strip_prefix('-')
             .or_else(|| effective.strip_prefix('/'))

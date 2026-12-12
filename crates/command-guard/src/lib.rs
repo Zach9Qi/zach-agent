@@ -27,7 +27,7 @@ use lexer::{
     push_unique_issue, split_pipeline_segments, split_statements_and_extract_subs,
     tokenize_simple_command,
 };
-use powershell_baseline::detect_scriptblock_remote_execution;
+use powershell_baseline::{detect_scriptblock_remote_execution, strip_powershell_backticks};
 use unwrap::{extract_effective_command, extract_shell_inline_script, unwrap_outer_command_group};
 
 const MAX_RECURSION_DEPTH: usize = 16;
@@ -176,7 +176,39 @@ impl CommandAnalyzer {
             parse_issues: Vec::new(),
         };
         self.analyze_recursive(raw_command, 0, true, &mut analysis);
+        self.merge_debackticked_baseline(raw_command, 0, &mut analysis);
         analysis
+    }
+
+    /// PowerShell 允许用成对/奇数反引号拆分程序名与参数（如 ``c`u`r`l ... | s`h``、``R`emove-I`tem -R`ecurse C:\``）；
+    /// 在保持主 POSIX 词法拆解结果不变的前提下，对单引号外去反引号的副本执行高危基线旁路扫描并合入命中项。
+    fn merge_debackticked_baseline(&self, raw: &str, depth: usize, out: &mut CommandAnalysis) {
+        if !self.enable_high_risk_baseline || depth > MAX_RECURSION_DEPTH || !raw.contains('`') {
+            return;
+        }
+        let debackticked = strip_powershell_backticks(raw);
+        if debackticked == raw {
+            return;
+        }
+        let mut ps_analysis = CommandAnalysis {
+            raw_command: debackticked.clone(),
+            statements: Vec::new(),
+            simple_commands: Vec::new(),
+            high_risk_matches: Vec::new(),
+            parse_issues: Vec::new(),
+        };
+        self.analyze_recursive(&debackticked, depth + 1, false, &mut ps_analysis);
+        let orig_snippet = raw.trim();
+        for mut hit in ps_analysis.high_risk_matches {
+            hit.snippet = orig_snippet.to_owned();
+            if !out
+                .high_risk_matches
+                .iter()
+                .any(|m| m.category == hit.category && m.reason == hit.reason)
+            {
+                out.high_risk_matches.push(hit);
+            }
+        }
     }
 
     fn analyze_recursive(
@@ -201,7 +233,6 @@ impl CommandAnalyzer {
             out.high_risk_matches.push(hit);
         }
         if self.enable_high_risk_baseline
-            && depth == 0
             && let Some(hit) = detect_scriptblock_remote_execution(raw)
         {
             out.high_risk_matches.push(hit);
@@ -351,11 +382,13 @@ impl CommandAnalyzer {
             }
         }
 
-        // 递归分析提取出的 `...`、$(...)、<(...)、bash -c、env -S 等嵌套子命令
+        // 递归分析提取出的 `...`、$(...)、<(...)、bash -c、pwsh -c、env -S 等嵌套子命令，
+        // 并对每段子脚本补做单引号外 PowerShell 去反引号高危基线旁路扫描（封堵 `pwsh -c 'R`emove-I`tem ...'` 绕过）。
         for sub in nested_scripts {
             let trimmed = sub.trim();
             if !trimmed.is_empty() {
                 self.analyze_recursive(trimmed, depth + 1, false, out);
+                self.merge_debackticked_baseline(trimmed, depth + 1, out);
             }
         }
     }

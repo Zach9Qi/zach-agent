@@ -3,6 +3,8 @@
 use std::path::{Path, PathBuf};
 
 use super::normalize::is_windows_drive_absolute;
+#[cfg(windows)]
+use super::normalize::{eq_windows_case_insensitive, fold_windows_case_char};
 
 /// 剥离 Windows 盘符逐字长路径前缀 `\\?\`（保留 `\\?\UNC\` 与设备前缀不剥离以便后续拦截）。
 #[must_use]
@@ -32,7 +34,9 @@ pub fn snapshot_path_key(path: &Path) -> String {
     {
         strip_windows_verbatim_drive_prefix(&raw)
             .replace('/', "\\")
-            .to_ascii_lowercase()
+            .chars()
+            .map(fold_windows_case_char)
+            .collect()
     }
     #[cfg(not(windows))]
     {
@@ -40,7 +44,7 @@ pub fn snapshot_path_key(path: &Path) -> String {
     }
 }
 
-/// 比较两个路径在当前平台上是否指向同一逻辑位置（剥离 Windows `\\?\` 并按盘符/分量 ASCII 大小写不敏感比较）。
+/// 比较两个路径在当前平台上是否指向同一逻辑位置（剥离 Windows `\\?\` 并按盘符/分量 Unicode 大小写不敏感比较）。
 #[must_use]
 pub fn paths_equivalent(a: &Path, b: &Path) -> bool {
     #[cfg(windows)]
@@ -49,7 +53,7 @@ pub fn paths_equivalent(a: &Path, b: &Path) -> bool {
         let b_raw = b.to_string_lossy();
         let a_clean = strip_windows_verbatim_drive_prefix(&a_raw).replace('/', "\\");
         let b_clean = strip_windows_verbatim_drive_prefix(&b_raw).replace('/', "\\");
-        a_clean.eq_ignore_ascii_case(&b_clean)
+        eq_windows_case_insensitive(&a_clean, &b_clean)
     }
     #[cfg(not(windows))]
     {

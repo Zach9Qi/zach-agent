@@ -1,6 +1,8 @@
 //! 固定前缀密钥（`sk-`/`sk-ant-`/`ghp_`/`AIza`/`AKIA` 等）与 `Bearer` 令牌脱敏扫描。
 
-use super::quotes::{find_closing_escaped_dquote, find_closing_quote, scan_unclosed_quoted_end};
+use super::quotes::{
+    find_closing_escaped_dquote, find_closing_quote, quote_scan_budget, scan_unclosed_quoted_end,
+};
 use super::{REDACTED, is_word_boundary_before, scan_unquoted_value_end};
 
 fn is_secret_token_char(b: u8) -> bool {
@@ -106,6 +108,7 @@ pub(super) fn redact_bearer_tokens(input: &str) -> String {
     let lower = input.to_ascii_lowercase();
     let lower_bytes = lower.as_bytes();
     let mut out = String::with_capacity(input.len());
+    let mut scan_budget = quote_scan_budget(bytes.len());
     let mut i = 0;
 
     while i < bytes.len() {
@@ -119,7 +122,9 @@ pub(super) fn redact_bearer_tokens(input: &str) -> String {
 
                 // 1. 转义双引号 `Bearer \"<token>\"`（含截断未闭合）。
                 if pos + 1 < bytes.len() && bytes[pos] == b'\\' && bytes[pos + 1] == b'"' {
-                    if let Some(close_pos) = find_closing_escaped_dquote(bytes, pos + 2) {
+                    if let Some(close_pos) =
+                        find_closing_escaped_dquote(bytes, pos + 2, &mut scan_budget)
+                    {
                         out.push_str(&input[i..pos + 2]);
                         if close_pos > pos + 2 {
                             out.push_str(REDACTED);
@@ -140,7 +145,9 @@ pub(super) fn redact_bearer_tokens(input: &str) -> String {
                 // 2. 普通引号 `Bearer "<token>"` / `Bearer '<token>'`（含多行与截断未闭合）。
                 if pos < bytes.len() && matches!(bytes[pos], b'"' | b'\'') {
                     let quote = bytes[pos];
-                    if let Some(close_quote) = find_closing_quote(bytes, pos + 1, quote) {
+                    if let Some(close_quote) =
+                        find_closing_quote(bytes, pos + 1, quote, &mut scan_budget)
+                    {
                         out.push_str(&input[i..=pos]);
                         if close_quote > pos + 1 {
                             out.push_str(REDACTED);

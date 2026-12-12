@@ -1,0 +1,37 @@
+---
+status: active
+updated: 2026-12-12
+---
+
+# 执行计划：全仓测试体系治理、性能缺陷修复与高风险补盲
+
+## 目标与完成标准
+
+针对 2026-12-12 全仓 4 套测试（Rust 800 用例 / Vitest 1,437 用例 / Playwright E2E 43 用例 / Harness Python 122 用例）深度审计结果，分 6 个独立会话 / PR 依次消除 P0 安全边界缺陷、修复慢测暴露的真实生产性能问题、按 [testing-strategy.md](../../quality/testing-strategy.md) 收敛跨层重复测试并封堵 Harness 门禁盲区。
+
+完成标准：
+- **安全与门禁补盲**：封堵 `command-guard`（PowerShell 反引号混淆 + POSIX `$VAR`/`~`/`#` 白名单绕过）、`workspace-sandbox`（Windows NTFS ADS 与尾随 `.`/空格绕过）、`security-redact`（未闭合引号 `O(k * n)` 与 `Bearer` 跨行窃取、流式未闭合引号无限抑制）及 `harness`（子 shell 引号绕过、多级 Rust 测试路径漏检、跨行跳过检测）。
+- **生产性能修复与测试加速**：消除 Windows `terminal-pty` 每次命令正常退出与异步 `Drop` 的无意义同步 `taskkill`；修复前端 `ChatMessageList`/`MarkdownContent`/`StepTimeline` 流式全历史重渲染与 `SettingsView` 初始四 Tab 全挂；`cargo test --workspace` 从 `40.64s` 压至 `<= 15s`，Vitest 从 `17.12s` 压至 `<= 10s`，Harness Python 从 `27.96s` 压至 `<= 10s`。
+- **过度测试瘦身与覆盖补齐**：将三协议 Provider 公共 HTTP/`list_models` 测试下沉至 `provider-common/tests/`（净减约 3,500 行），去重 `arch-guard`/`design-guard` 与 `bun run lint` 重复全仓扫描，拆解超百行前端多幕剧与类名脆断言，补齐 `XtermViewport`/`terminal-input-filter`/`ErrorBoundary`/`acl.rs` (`H-058`)/`storage-sqlite` 损坏与锁冲突覆盖。
+
+## 任务拆分
+
+按流程，高风险规划单批冻结 `T-100`、`T-101` 两份高风险规格；后续中风险与 Harness 批次按“spec 与实现同 PR”原则在进入对应会话时取号立项（下一可用编号 `T-102`）。
+
+| 批次 | 任务与范围 | 依赖 | 风险 | 状态 |
+|---|---|---|---|---|
+| Session 1 | [T-100](../../specs/T-100-security-boundary-hardening.md)：后端 P0 安全补洞与补测（`command-guard` / `workspace-sandbox` / `security-redact`） | - | high | done |
+| Session 2 | [T-101](../../specs/T-101-pty-perf-and-slow-tests.md)：`terminal-pty` Windows 性能修复与 Rust 终端慢测压降 | - | high | todo |
+| Session 3 | 后端过度测试收敛（三协议下沉 `provider-common`、`stream_redact`/策略去重、词法器/`http_mock` 合并）+ `acl`/`keychain`/`storage-sqlite` 补盲（待取号） | T-100 | medium | todo |
+| Session 4 | 前端真实性能修复（流式 memo、`SettingsView` 懒挂、`useMemo`、render 期 `setState`）+ `ErrorBoundary`/流式 `seq`/`XtermViewport`/`opener`/焦点审批补测（待取号） | - | medium | todo |
+| Session 5 | 前端与 E2E 过度测试精简（去重全仓 ESLint 守卫、Settings/Timeline/E2E 跨层瘦身、多幕剧拆解、脆断言改写与 Vitest 提速）（待取号） | Session 4 | medium | todo |
+| Session 6 | Harness 门禁漏洞修补（`guard.py`/`policy.json`/`test_integrity.py`/`ci_scope.py`）+ Python 自测提速 + 归档 `T-093`～`T-099` | - | harness | todo |
+
+## 决策日志
+
+- 2026-12-12（人类确认）：按 6 会话顺序执行，首会话启动 `T-100`；`stream_redact.rs` 与 `src/lib/ui/{button,collapse,text-field}.test.tsx` 采用保留薄接线或合并用例策略，不整文件删除、不新增 `test-waivers.json`；`T-093`～`T-099` 归档与 Harness 治理在 Session 6 统一收口。
+- 2026-12-12：巨型但已很快的 Rust 测试文件拆分（`react_loop.rs` 0.66s、`storage_sqlite.rs` 0.24s）暂不挤占核心 6 会话，视需要单开可选维护 PR。
+
+## 进展
+
+- 2026-12-12：完成全仓 4 套测试耗时测量与审计，建立本执行计划及 `T-100`、`T-101` 规格；启动 Session 1（`T-100`）。

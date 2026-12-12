@@ -165,8 +165,8 @@ pub(crate) fn contains_downloader_word(lower_text: &str) -> bool {
     for ch in lower_text.chars() {
         if ch.is_ascii_alphanumeric() || ch == '-' || ch == '_' {
             token.push(ch);
-        } else if ch == '\\' {
-            // 忽略单字符反斜杠混淆（如 `c\url`）
+        } else if ch == '\\' || ch == '`' {
+            // 忽略单字符反斜杠与 PowerShell 反引号混淆（如 `c\url`、`i`r`m`）
             continue;
         } else {
             if DOWNLOADERS.contains(&token.as_str()) {

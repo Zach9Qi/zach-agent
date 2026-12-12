@@ -160,18 +160,18 @@ fn is_windows_backslash_command_path(token: &str) -> bool {
 }
 
 /// 归一化可执行程序名：
-/// - 含 Unix `/` 的路径先按 `/` 取末段，再无条件剥离壳层单字符反斜杠转义（阻止 `/bin/r\m`、`/usr/bin/s\udo` 绕过）；
-/// - 明确 Windows 反斜杠路径形态按 `\` 取末段；
-/// - 其余命令词元无条件剥离反斜杠转义（阻止 `r\m`、`p\ython3`、`e\nv`、`xarg\s` 绕过）；
+/// - 含 Unix `/` 的路径先按 `/` 取末段，再无条件剥离壳层反斜杠与 PowerShell 反引号转义（阻止 `/bin/r\m`、`c`u`rl` 绕过）；
+/// - 明确 Windows 反斜杠路径形态按 `\` 取末段并剥离 PowerShell 反引号转义；
+/// - 其余命令词元无条件剥离反斜杠与反引号转义（阻止 `r\m`、`p\ython3`、`i`e`x` 绕过）；
 /// - 统一剥离 `.exe`/`.cmd`/`.bat`/`.com` 后缀并转 ASCII 小写。
 pub(crate) fn normalize_program_name(token: &str) -> String {
     let raw_name = if token.contains('/') {
         let tail = token.rsplit('/').next().unwrap_or(token);
-        tail.replace('\\', "")
+        tail.replace(['\\', '`'], "")
     } else if is_windows_backslash_command_path(token) {
-        token.rsplit('\\').next().unwrap_or(token).to_owned()
+        token.rsplit('\\').next().unwrap_or(token).replace('`', "")
     } else {
-        token.replace('\\', "")
+        token.replace(['\\', '`'], "")
     };
 
     let lower = raw_name.to_ascii_lowercase();
