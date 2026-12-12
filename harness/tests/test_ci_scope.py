@@ -394,6 +394,7 @@ class RecommendedE2ESpecsTest(unittest.TestCase):
         # 顶层画布滚动容器（App.tsx）与全局/子样式（styles.css、src/styles/*.css）同时涉及 smoke 与 chat-scroll
         for path in (
             "src/app/App.tsx",
+            "src/styles.css",
             "src/styles/scrollbar.css",
             "src/styles/terminal.css",
             "src/styles/syntax.css",

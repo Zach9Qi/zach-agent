@@ -21,7 +21,7 @@ sys.path.insert(0, str(ROOT / "harness" / "bin"))
 
 import hx  # noqa: E402
 from git_env import IsolatedGitTestCase, clone_empty_git_repo, clone_initial_git_repo, isolated_git_env  # noqa: E402
-from lib import checks, core  # noqa: E402
+from lib import checks, core, test_integrity  # noqa: E402
 
 POLICY = core.load_policy()
 SKIP = "sk" + "ip("  # 拼接，避免本文件自己触发“新增跳过测试”检查
@@ -161,6 +161,27 @@ class TestIntegrityTest(IsolatedGitTestCase):
                     POLICY,
                 )
                 self.assertTrue(errs_s, "上下文拼接跨行 .skip 必须拦截")
+
+            # 5. 正则字面量含奇数反引号或 /* 不得吞噬后续代码，其后新增的跳过测试必须拦截
+            for fname, prefix_line in (
+                ("re_backtick.test.ts", 'const cleaned = text.replace(/`/g, "");'),
+                ("re_inline_code.test.ts", "const inlineRe = /`([^`]+)`/g;"),
+                ("re_block_comment.test.ts", r"const commentRe = /\/\*\s/;"),
+                ("re_char_class.test.ts", "const clsRe = /[`/*]/;"),
+            ):
+                skip_line = "it." + SKIP + "'after-regex', () => {});"
+                f = repo / "src" / fname
+                f.write_text(f"{prefix_line}\n{skip_line}\n", encoding="utf-8")
+                with mock.patch.object(core, "ROOT", repo):
+                    errs_re, _ = checks.test_issues(
+                        f"src/{fname}",
+                        {"status": "M", "added": [skip_line], "removed": []},
+                        POLICY,
+                    )
+                self.assertTrue(errs_re, f"{prefix_line} 后的跳过测试必须拦截")
+
+            # 6. 锁定 policy.json 与 test_integrity._DEFAULT_BANNED_PATTERN 严格同步，防配置漂移误报 Rust
+            self.assertEqual(POLICY["tests"]["banned_pattern"], test_integrity._DEFAULT_BANNED_PATTERN)
 
     def test_waivers_only_exempt_deletion_never_skip_and_reject_existing_files(self):
         self.assertEqual(POLICY["tests"]["waivers"], "harness/test-waivers.json")

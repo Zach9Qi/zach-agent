@@ -9,6 +9,7 @@ MAX_SUBSHELL_DEPTH = 4
 _ENV_ASSIGN = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*=")
 _POSIX_SHELLS = frozenset({"sh", "bash", "zsh", "dash", "ash", "ksh", "fish"})
 _POSIX_C_FLAG = re.compile(r"^-[A-Za-z]*c[A-Za-z]*$")
+_POSIX_VAL_FLAGS = frozenset({"-o", "+o", "-O", "+O", "--rcfile", "--init-file"})
 _PS_SHELLS = frozenset({"pwsh", "powershell"})
 _PS_CMD_FLAG = re.compile(r"^-(?:c|co|com|comm|comma|comman|command)$", re.I)
 _PS_VAL_FLAGS = frozenset({
@@ -16,7 +17,16 @@ _PS_VAL_FLAGS = frozenset({
     "-windowstyle", "-workingdirectory", "-configurationname", "-settingsfile",
 })
 _PS_EVALS = frozenset({"iex", "invoke-expression"})
-_CMD_WRAP_SKIP = frozenset({"command", "exec", "nohup", "time", "sudo"})
+_CMD_CK_PREFIX = re.compile(r"^(?:/[A-Za-z](?::[^\s/\"']*)?)*?/[ck]", re.I)
+_CMD_WRAP_VAL_FLAGS: dict[str, frozenset[str]] = {
+    "command": frozenset(),
+    "exec": frozenset({"-a"}),
+    "nohup": frozenset(),
+    "time": frozenset({"-f", "-o", "--format", "--output"}),
+    "sudo": frozenset({"-u", "-g", "-h", "-p", "-C", "-T", "-U", "-r", "-t", "--user", "--group", "--host", "--prompt"}),
+    "nice": frozenset({"-n", "--adjustment"}),
+    "timeout": frozenset({"-k", "-s", "--kill-after", "--signal"}),
+}
 _ENV_VAL_FLAGS = frozenset({"-u", "--unset", "-C", "--chdir", "-S", "--split-string"})
 
 
@@ -168,11 +178,11 @@ def cmd_basename(raw_token: str) -> str:
 
 
 def skip_command_prefixes(stmt: list[Token]) -> int:
-    """跳过前导环境变量赋值与 env/command/exec/nohup/time/sudo 包装，返回实际命令 Token 下标。"""
+    """跳过前导 `!`、环境变量赋值与 env/command/exec/nohup/time/sudo/nice/timeout 包装，返回实际命令 Token 下标。"""
     idx = 0
     while idx < len(stmt):
         text = unquote_token(stmt[idx], "posix")
-        if _ENV_ASSIGN.match(text):
+        if text == "!" or _ENV_ASSIGN.match(text):
             idx += 1
             continue
         name = cmd_basename(text)
@@ -187,21 +197,66 @@ def skip_command_prefixes(stmt: list[Token]) -> int:
                 else:
                     break
             continue
-        if name in _CMD_WRAP_SKIP:
+        val_flags = _CMD_WRAP_VAL_FLAGS.get(name)
+        if val_flags is not None:
             idx += 1
-            while idx < len(stmt) and unquote_token(stmt[idx], "posix").startswith("-"):
-                idx += 1
+            while idx < len(stmt):
+                arg = unquote_token(stmt[idx], "posix")
+                if arg == "--":
+                    idx += 1
+                    break
+                if arg in val_flags:
+                    idx += 2
+                elif arg.startswith("-"):
+                    idx += 1
+                else:
+                    break
+            if name == "timeout" and idx < len(stmt):
+                idx += 1  # 跳过 timeout <duration> 位置参数
             continue
         break
     return idx
 
 
+def _extract_cmd_ck_payload(rest: list[Token]) -> tuple[str, list[Token]] | None:
+    """解析 cmd /c /k（含 `/c"..."` 与 `/d/s/c"..."` 粘连写法），返回 (负载文本, 对应 Token 切片)。"""
+    j = 0
+    while j < len(rest):
+        tok = rest[j]
+        first = tok.pieces[0]
+        if first.quote == "":
+            m = _CMD_CK_PREFIX.match(first.raw)
+            if m:
+                rem = first.raw[m.end():]
+                if not rem and len(tok.pieces) == 1:
+                    tail = rest[j + 1:]
+                    if not tail:
+                        return None
+                    return " ".join(unquote_token(t, "cmd") for t in tail), tail
+                new_pieces = (
+                    (Piece("", rem, first.start + m.end(), first.end), *tok.pieces[1:])
+                    if rem
+                    else tok.pieces[1:]
+                )
+                trimmed = Token(new_pieces, new_pieces[0].start, tok.end)
+                tail = [trimmed, *rest[j + 1:]]
+                return " ".join(unquote_token(t, "cmd") for t in tail), tail
+        flag = unquote_token(tok, "cmd")
+        if flag.startswith("/"):
+            j += 1
+            continue
+        break
+    return None
+
+
 def extract_subshell_payloads(command: str) -> tuple[list[str], list[tuple[int, int]]]:
     """提取语句命令位的子 shell / eval 负载字符串及其在原串中的字符区间。"""
+    stmt_groups: list[list[list[Token]]] = []
     stmts, _, has_unclosed = lex_statements(command, bs_escape_in_dq=True)
-    if has_unclosed:
+    stmt_groups.append(stmts)
+    if has_unclosed or ('"' in command and "\\" in command):
         ps_stmts, _, _ = lex_statements(command, bs_escape_in_dq=False)
-        stmts = [*stmts, *ps_stmts]
+        stmt_groups.append(ps_stmts)
     payloads: list[str] = []
     spans: list[tuple[int, int]] = []
     seen_spans: set[tuple[int, int]] = set()
@@ -216,68 +271,68 @@ def extract_subshell_payloads(command: str) -> tuple[list[str], list[tuple[int, 
         payloads.append(text)
         spans.append(span)
 
-    for stmt in stmts:
-        idx = skip_command_prefixes(stmt)
-        if idx >= len(stmt):
-            continue
-        cmd_name = cmd_basename(unquote_token(stmt[idx], "posix"))
-        rest = stmt[idx + 1:]
-        if not rest:
-            continue
+    for group in stmt_groups:
+        for si, stmt in enumerate(group):
+            idx = skip_command_prefixes(stmt)
+            if idx >= len(stmt):
+                continue
+            cmd_name = cmd_basename(unquote_token(stmt[idx], "posix"))
+            rest = stmt[idx + 1:]
 
-        if cmd_name in _POSIX_SHELLS:
-            j = 0
-            while j < len(rest):
-                flag = unquote_token(rest[j], "posix")
-                if flag == "--":
+            if cmd_name in _PS_EVALS and not rest:
+                if si + 1 < len(group):
+                    nxt = group[si + 1]
+                    gap = command[stmt[idx].end:nxt[0].start].strip()
+                    if gap == "(":
+                        add_payload(" ".join(unquote_token(t, "pwsh") for t in nxt), nxt)
+                continue
+            if not rest:
+                continue
+
+            if cmd_name in _POSIX_SHELLS:
+                j = 0
+                while j < len(rest):
+                    flag = unquote_token(rest[j], "posix")
+                    if flag == "--":
+                        break
+                    if flag in _POSIX_VAL_FLAGS:
+                        j += 2
+                        continue
+                    if _POSIX_C_FLAG.match(flag):
+                        k = j + 1
+                        if k < len(rest) and unquote_token(rest[k], "posix") == "--":
+                            k += 1
+                        if k < len(rest):
+                            add_payload(unquote_token(rest[k], "posix"), [rest[k]])
+                        break
+                    if flag.startswith(("-", "+")):
+                        j += 1
+                        continue
                     break
-                if flag in ("-o", "+o"):
-                    j += 2
-                    continue
-                if _POSIX_C_FLAG.match(flag):
-                    k = j + 1
-                    if k < len(rest) and unquote_token(rest[k], "posix") == "--":
-                        k += 1
-                    if k < len(rest):
-                        add_payload(unquote_token(rest[k], "posix"), [rest[k]])
+            elif cmd_name in _PS_SHELLS:
+                j = 0
+                while j < len(rest):
+                    flag = unquote_token(rest[j], "pwsh")
+                    if _PS_CMD_FLAG.match(flag):
+                        tail = rest[j + 1:]
+                        if tail:
+                            add_payload(" ".join(unquote_token(t, "pwsh") for t in tail), tail)
+                        break
+                    if flag.lower() in _PS_VAL_FLAGS:
+                        j += 2
+                        continue
+                    if flag.startswith("-"):
+                        j += 1
+                        continue
                     break
-                if flag.startswith(("-", "+")):
-                    j += 1
-                    continue
-                break
-        elif cmd_name in _PS_SHELLS:
-            j = 0
-            while j < len(rest):
-                flag = unquote_token(rest[j], "pwsh")
-                if _PS_CMD_FLAG.match(flag):
-                    tail = rest[j + 1:]
-                    if tail:
-                        add_payload(" ".join(unquote_token(t, "pwsh") for t in tail), tail)
-                    break
-                if flag.lower() in _PS_VAL_FLAGS:
-                    j += 2
-                    continue
-                if flag.startswith("-"):
-                    j += 1
-                    continue
-                break
-        elif cmd_name == "cmd":
-            j = 0
-            while j < len(rest):
-                flag = unquote_token(rest[j], "cmd").lower()
-                if flag in ("/c", "/k"):
-                    tail = rest[j + 1:]
-                    if tail:
-                        add_payload(" ".join(unquote_token(t, "cmd") for t in tail), tail)
-                    break
-                if flag.startswith("/"):
-                    j += 1
-                    continue
-                break
-        elif cmd_name == "eval":
-            add_payload(" ".join(unquote_token(t, "posix") for t in rest), rest)
-        elif cmd_name in _PS_EVALS:
-            add_payload(" ".join(unquote_token(t, "pwsh") for t in rest), rest)
+            elif cmd_name == "cmd":
+                hit = _extract_cmd_ck_payload(rest)
+                if hit is not None:
+                    add_payload(hit[0], hit[1])
+            elif cmd_name == "eval":
+                add_payload(" ".join(unquote_token(t, "posix") for t in rest), rest)
+            elif cmd_name in _PS_EVALS:
+                add_payload(" ".join(unquote_token(t, "pwsh") for t in rest), rest)
     return payloads, spans
 
 

@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import re
 
-from . import arch as arch_mod, core
+from . import arch as arch_mod, code_strip, core
 
 _MIN_WAIVER_REASON_LEN = 10
 _RS_TEST_FN_RE = re.compile(
@@ -38,167 +38,6 @@ _DEFAULT_BANNED_PATTERN = (
 )
 
 
-def _strip_js_code(src: str) -> str:
-    """剥离 JS/TS 注释与字符串字面量（保留换行、引号边界及模板 `${...}` 表达式代码），容忍不完整 diff 片段。"""
-    n = len(src)
-    out: list[str] = []
-    i = 0
-    # template_brace_stack 记录进入每个模板字面量 `${...}` 时的嵌套 `{` 深度
-    tpl_braces: list[int] = []
-
-    def scan_template(pos: int) -> int:
-        out.append("`")
-        pos += 1
-        while pos < n:
-            c = src[pos]
-            if c == "\\" and pos + 1 < n:
-                out.append(" ")
-                out.append("\n" if src[pos + 1] == "\n" else " ")
-                pos += 2
-            elif c == "`":
-                out.append("`")
-                return pos + 1
-            elif c == "$" and pos + 1 < n and src[pos + 1] == "{":
-                out.append("${")
-                tpl_braces.append(0)
-                return pos + 2
-            else:
-                out.append("\n" if c == "\n" else " ")
-                pos += 1
-        return pos
-
-    while i < n:
-        ch = src[i]
-        if i + 1 < n and ch == "/" and src[i + 1] == "/":
-            while i < n and src[i] != "\n":
-                out.append(" ")
-                i += 1
-            continue
-        if i + 1 < n and ch == "/" and src[i + 1] == "*":
-            out.append("  ")
-            i += 2
-            while i < n:
-                if i + 1 < n and src[i] == "*" and src[i + 1] == "/":
-                    out.append("  ")
-                    i += 2
-                    break
-                out.append("\n" if src[i] == "\n" else " ")
-                i += 1
-            continue
-        if ch in ("'", '"'):
-            quote = ch
-            out.append(quote)
-            i += 1
-            while i < n:
-                c = src[i]
-                if c == "\\" and i + 1 < n:
-                    out.append(" ")
-                    out.append("\n" if src[i + 1] == "\n" else " ")
-                    i += 2
-                elif c == quote:
-                    out.append(quote)
-                    i += 1
-                    break
-                elif c == "\n":
-                    # 单行引号遇未转义换行即止，防止正则字面量中的裸引号吞掉后续行
-                    out.append("\n")
-                    i += 1
-                    break
-                else:
-                    out.append(" ")
-                    i += 1
-            continue
-        if ch == "`":
-            i = scan_template(i)
-            continue
-        if tpl_braces:
-            if ch == "{":
-                tpl_braces[-1] += 1
-                out.append(ch)
-                i += 1
-                continue
-            if ch == "}":
-                if tpl_braces[-1] == 0:
-                    tpl_braces.pop()
-                    out.append("}")
-                    i = scan_template(i)
-                    continue
-                tpl_braces[-1] -= 1
-                out.append(ch)
-                i += 1
-                continue
-        out.append(ch)
-        i += 1
-    return "".join(out)
-
-
-def _strip_py_code(src: str) -> str:
-    """剥离 Python 注释与字符串字面量（保留换行与外层引号，容忍不完整 diff 片段）。"""
-    n = len(src)
-    out: list[str] = []
-    i = 0
-    while i < n:
-        ch = src[i]
-        if ch == "#":
-            while i < n and src[i] != "\n":
-                out.append(" ")
-                i += 1
-            continue
-        if ch in ("'", '"'):
-            if i + 2 < n and src[i + 1] == ch and src[i + 2] == ch:
-                delim = ch * 3
-                out.append(delim)
-                i += 3
-                while i < n:
-                    if src[i] == "\\" and i + 1 < n:
-                        out.append(" ")
-                        out.append("\n" if src[i + 1] == "\n" else " ")
-                        i += 2
-                    elif src.startswith(delim, i):
-                        out.append(delim)
-                        i += 3
-                        break
-                    else:
-                        out.append("\n" if src[i] == "\n" else " ")
-                        i += 1
-                continue
-            quote = ch
-            out.append(quote)
-            i += 1
-            while i < n:
-                c = src[i]
-                if c == "\\" and i + 1 < n:
-                    out.append(" ")
-                    out.append("\n" if src[i + 1] == "\n" else " ")
-                    i += 2
-                elif c == quote:
-                    out.append(quote)
-                    i += 1
-                    break
-                elif c == "\n":
-                    out.append("\n")
-                    i += 1
-                    break
-                else:
-                    out.append(" ")
-                    i += 1
-            continue
-        out.append(ch)
-        i += 1
-    return "".join(out)
-
-
-def _strip_code_for_path(path: str, text: str) -> str:
-    norm = text.replace("\r\n", "\n").replace("\r", "\n")
-    if path.endswith(".rs"):
-        return arch_mod._strip_rust_code(norm)
-    if path.endswith((".ts", ".tsx", ".js", ".jsx")):
-        return _strip_js_code(norm)
-    if path.endswith(".py"):
-        return _strip_py_code(norm)
-    return norm
-
-
 def _find_banned_skip(path: str, ch: dict, cfg: dict) -> str | None:
     """在新增内容（必要时结合磁盘文件上下文）中跨行检测跳过/独占测试，剥离注释与字符串防误报。"""
     added = ch.get("added") or []
@@ -220,7 +59,7 @@ def _find_banned_skip(path: str, ch: dict, cfg: dict) -> str | None:
                     source = disk_text
 
     norm_src = source.replace("\r\n", "\n").replace("\r", "\n")
-    stripped = _strip_code_for_path(path, norm_src)
+    stripped = code_strip.strip_code_for_path(path, norm_src)
 
     patterns: list[re.Pattern[str]] = []
     if path.endswith((".ts", ".tsx", ".js", ".jsx")):

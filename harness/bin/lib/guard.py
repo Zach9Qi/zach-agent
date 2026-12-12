@@ -37,12 +37,40 @@ _GIT_NO_VERIFY = re.compile(
 NO_VERIFY_MESSAGE = "[no-verify] 禁止绕过 git 钩子。门禁失败就修复问题本身。"
 
 _GIT_CONFIG_GET_FLAGS = frozenset({"--get", "--get-all", "--get-regexp", "--get-urlmatch"})
-_GIT_CONFIG_VAL_FLAGS = frozenset({"-f", "--file", "--blob", "--type"})
-_GIT_GLOBAL_VAL_FLAGS = frozenset({"-C", "-c", "--git-dir", "--work-tree", "--namespace", "--config-env"})
+_GIT_CONFIG_VAL_FLAGS = frozenset({"-f", "--file", "--blob", "--type", "--comment", "--default", "--value"})
+_GIT_GLOBAL_VAL_FLAGS = frozenset({"-C", "-c", "--git-dir", "--work-tree", "--namespace", "--config-env", "--super-prefix"})
+_GIT_COMMIT_SHORT_VAL_FLAGS = frozenset({"-m", "-F", "-C", "-c", "-t", "-S"})
+_GIT_COMMIT_LONG_VAL_FLAGS = frozenset({
+    "--message", "--file", "--reuse-message", "--reedit-message", "--fixup", "--squash",
+    "--template", "--author", "--date", "--cleanup", "--pathspec-from-file", "--trailer",
+})
+_SHORT_FLAGS_RE = re.compile(r"^-[A-Za-z]+$")
 
 
-def _git_quoted_hooks_path_violation(stmts: list[list[shell_lex.Token]]) -> bool:
-    """拦截引号包裹键名的 `git -c "core.hooksPath=..."` 与 `git config "core.hooksPath" <val>` / `--unset`。"""
+def _git_commit_has_no_verify_flag(args: list[shell_lex.Token]) -> bool:
+    """检查 git commit 解包后参数是否含 `-n`/`-an`/`--no-verify`（跳过 `-m`/`-F` 等带值参数）。"""
+    j = 0
+    while j < len(args):
+        arg = shell_lex.unquote_token(args[j], "posix")
+        if arg == "--":
+            break
+        if arg == "--no-verify":
+            return True
+        if arg in _GIT_COMMIT_SHORT_VAL_FLAGS or arg in _GIT_COMMIT_LONG_VAL_FLAGS:
+            j += 2
+            continue
+        if _SHORT_FLAGS_RE.match(arg):
+            for ch in arg[1:]:
+                if ch == "n":
+                    return True
+                if ch in "umcCFtS":
+                    break
+        j += 1
+    return False
+
+
+def _git_stmt_no_verify_violation(stmts: list[list[shell_lex.Token]]) -> bool:
+    """拦截引号包裹的 `git commit "-n"`/`'-an'`、`git -c "core.hooksPath=..."` 与 `git config [set|unset] "core.hooksPath"`。"""
     for stmt in stmts:
         idx = shell_lex.skip_command_prefixes(stmt)
         if idx >= len(stmt) or shell_lex.cmd_basename(shell_lex.unquote_token(stmt[idx], "posix")) != "git":
@@ -59,6 +87,8 @@ def _git_quoted_hooks_path_violation(stmts: list[list[shell_lex.Token]]) -> bool
                 continue
             if arg.lower().startswith("-ccore.hookspath="):
                 return True
+            if arg.lower().startswith("--config-env=core.hookspath="):
+                return True
             if arg in _GIT_GLOBAL_VAL_FLAGS:
                 j += 2
                 continue
@@ -68,15 +98,27 @@ def _git_quoted_hooks_path_violation(stmts: list[list[shell_lex.Token]]) -> bool
             subcmd = arg.lower()
             j += 1
             break
+        if subcmd == "commit":
+            if _git_commit_has_no_verify_flag(stmt[j:]):
+                return True
+            continue
         if subcmd != "config":
             continue
         unset = False
         read_only = False
+        config_subcmd: str | None = None
         positionals: list[str] = []
         while j < len(stmt):
             arg = shell_lex.unquote_token(stmt[j], "posix")
             low = arg.lower()
-            if low in ("--unset", "--unset-all"):
+            if config_subcmd is None and not positionals and low in ("set", "unset", "get"):
+                config_subcmd = low
+                if low == "unset":
+                    unset = True
+                elif low == "get":
+                    read_only = True
+                j += 1
+            elif low in ("--unset", "--unset-all"):
                 unset = True
                 j += 1
             elif low in _GIT_CONFIG_GET_FLAGS:
@@ -100,13 +142,17 @@ def _git_quoted_hooks_path_violation(stmts: list[list[shell_lex.Token]]) -> bool
 
 
 def _no_verify_single(command: str) -> bool:
-    for bs_escape in (True, False):
-        stmts, quote_spans, has_unclosed = shell_lex.lex_statements(command, bs_escape_in_dq=bs_escape)
-        neutralized = _LINE_CONT.sub(" ", shell_lex.replace_spans(command, quote_spans))
-        if _GIT_NO_VERIFY.search(neutralized) or _git_quoted_hooks_path_violation(stmts):
-            return True
-        if not has_unclosed:
-            break
+    stmts, quote_spans, has_unclosed = shell_lex.lex_statements(command, bs_escape_in_dq=True)
+    neutralized = _LINE_CONT.sub(" ", shell_lex.replace_spans(command, quote_spans))
+    if _GIT_NO_VERIFY.search(neutralized) or _git_stmt_no_verify_violation(stmts):
+        return True
+    # Windows PowerShell / cmd 中双引号内 `\"` 不转义引号：未闭合或切出新语句时按该语义复检
+    if has_unclosed or ('"' in command and "\\" in command):
+        ps_stmts, ps_qspans, _ = shell_lex.lex_statements(command, bs_escape_in_dq=False)
+        if has_unclosed or len(ps_stmts) > len(stmts):
+            ps_neutralized = _LINE_CONT.sub(" ", shell_lex.replace_spans(command, ps_qspans))
+            if _GIT_NO_VERIFY.search(ps_neutralized) or _git_stmt_no_verify_violation(ps_stmts):
+                return True
     return False
 
 
@@ -115,17 +161,19 @@ def no_verify_violation(command: str) -> bool:
 
 
 def _has_unquoted_pin(rest: str) -> bool:
-    """要求 `--match-head-commit` 位于引号外（允许其后的 40 位 SHA 单独加引号），防止 `--body` 引号伪造。"""
-    _, qspans, _ = shell_lex.lex_statements(rest, bs_escape_in_dq=True)
-    to_mask = [(s, e) for s, e in qspans if not _PIN_PREFIX.search(rest[:s])]
-    return bool(_PIN.search(shell_lex.replace_spans(rest, to_mask)))
+    """要求 `--match-head-commit` 在 POSIX 与 PowerShell/cmd 双语义下均位于引号外（允许 40 位 SHA 单独加引号）。"""
+    for bs_escape in (True, False):
+        _, qspans, _ = shell_lex.lex_statements(rest, bs_escape_in_dq=bs_escape)
+        to_mask = [(s, e) for s, e in qspans if not _PIN_PREFIX.search(rest[:s])]
+        if not _PIN.search(shell_lex.replace_spans(rest, to_mask)):
+            return False
+    return True
 
 
-def _merge_lock_single(command: str, subshell_spans: list[tuple[int, int]]) -> bool:
-    masked = shell_lex.replace_spans(command, subshell_spans)
-    _, qspans, _ = shell_lex.lex_statements(masked, bs_escape_in_dq=True)
+def _merge_lock_single_pass(masked: str, *, bs_escape_in_dq: bool) -> bool:
+    _, qspans, _ = shell_lex.lex_statements(masked, bs_escape_in_dq=bs_escape_in_dq)
     cleaned = shell_lex.strip_unquoted_comments(masked, qspans)
-    _, clean_qspans, _ = shell_lex.lex_statements(cleaned, bs_escape_in_dq=True)
+    _, clean_qspans, _ = shell_lex.lex_statements(cleaned, bs_escape_in_dq=bs_escape_in_dq)
 
     for m in _MERGE.finditer(cleaned):
         enclosing = next(((s, e) for s, e in clean_qspans if s <= m.start() < e), None)
@@ -139,6 +187,16 @@ def _merge_lock_single(command: str, subshell_spans: list[tuple[int, int]]) -> b
             rest = _STMT_REST.match(cleaned, m.end()).group()
             if "--admin" in rest or not _has_unquoted_pin(rest):
                 return True
+    return False
+
+
+def _merge_lock_single(command: str, subshell_spans: list[tuple[int, int]]) -> bool:
+    masked = shell_lex.replace_spans(command, subshell_spans)
+    if _merge_lock_single_pass(masked, bs_escape_in_dq=True):
+        return True
+    if '"' in masked and "\\" in masked:
+        if _merge_lock_single_pass(masked, bs_escape_in_dq=False):
+            return True
     return False
 
 
