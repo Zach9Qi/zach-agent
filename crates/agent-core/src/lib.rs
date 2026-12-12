@@ -39,13 +39,18 @@ pub use context_budget::{
 pub use error::CoreError;
 pub use ir::{
     AgentEvent, ApprovalDecision, ApprovalMode, ApprovalPrompt, ApprovalRequest,
-    CapturedFileChange, ContentBlock, FileSnapshotPreState, FileSnapshotRecord, ImageSource,
-    Message, ModelRequest, ModelResponse, ModelStreamEvent, PartialUsage, PathAccessKind,
-    ProtocolKind, ReasoningConfig, ReasoningEffort, ReasoningOpaque, RememberOption,
-    RememberPayload, RememberScope, Role, RunOutcome, RunResult, SessionRecord, ShellKind,
-    StopReason, StoredMessage, StreamBlockDelta, StreamBlockKind, TokenUsage, ToolDefinition,
-    ToolOutput, ToolOutputChannel, ToolOutputDelta, ToolResultContent, TraceEntry, TraceStepStatus,
+    AttachmentCleanupReport, AttachmentContent, CapturedFileChange, ContentBlock,
+    FileSnapshotPreState, FileSnapshotRecord, ImageFormat, ImageSource, InspectedImage,
+    MAX_ATTACHMENT_FILENAME_CHARS, MAX_IMAGE_FILE_BYTES, MAX_IMAGES_PER_MESSAGE,
+    MAX_RAW_IMAGE_INTAKE_BYTES, MAX_TOTAL_ATTACHMENT_BYTES, Message, ModelRequest, ModelResponse,
+    ModelStreamEvent, NewAttachment, PartialUsage, PathAccessKind, ProtocolKind, ReasoningConfig,
+    ReasoningEffort, ReasoningOpaque, RememberOption, RememberPayload, RememberScope, Role,
+    RunOutcome, RunResult, SessionAttachmentRecord, SessionRecord, ShellKind, StopReason,
+    StoredMessage, StreamBlockDelta, StreamBlockKind, TokenUsage, ToolDefinition, ToolOutput,
+    ToolOutputChannel, ToolOutputDelta, ToolResultContent, TraceEntry, TraceStepStatus,
     TraceToolRecord, TraceToolStatus, TurnOutcomeRecord, UNIVERSAL_REASONING_EFFORTS,
+    ValidatedAttachment, build_user_message_with_attachment_records, inspect_image_bytes,
+    sanitize_attachment_filename, validate_new_attachment, validate_new_attachments,
 };
 pub use model_id::{DEFAULT_API_PATH_PREFIX, MAX_MODEL_ID_CHARS, normalize_model_id};
 pub use records::sum_recorded_cost_micro_usd;
@@ -55,10 +60,10 @@ pub use runtime::{
 };
 pub use secret::SecretString;
 pub use spi::{
-    ApprovalHandler, BeforeToolCall, BoxFuture, BoxStream, Context, ContextInput, CostCalculator,
-    CredentialStore, ExtractedPathArg, FileSnapshotRecorder, Hook, ModelProvider, ModelStream,
-    PreparedContext, Storage, Tool, ToolCallContext, ToolCapability, ToolHookDecision,
-    ToolProgress,
+    ApprovalHandler, AttachmentMessageBuilder, BeforeToolCall, BoxFuture, BoxStream, Context,
+    ContextInput, CostCalculator, CredentialStore, ExtractedPathArg, FileSnapshotRecorder, Hook,
+    ModelProvider, ModelStream, PreparedContext, Storage, Tool, ToolCallContext, ToolCapability,
+    ToolHookDecision, ToolProgress,
 };
 pub use sync::{ignore_cleanup_err, lock_unpoisoned, read_unpoisoned, write_unpoisoned};
 

@@ -2618,3 +2618,333 @@ fn context_compact_borrow_across_await_and_hook_defaults() {
         Duration::from_secs(1),
     );
 }
+
+fn test_png(width: u32, height: u32) -> Vec<u8> {
+    let mut out = Vec::with_capacity(33);
+    out.extend_from_slice(&[0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A]);
+    out.extend_from_slice(&13u32.to_be_bytes());
+    out.extend_from_slice(b"IHDR");
+    out.extend_from_slice(&width.to_be_bytes());
+    out.extend_from_slice(&height.to_be_bytes());
+    out.extend_from_slice(&[8, 2, 0, 0, 0, 0, 0, 0, 0]);
+    out
+}
+
+fn test_gif(magic: &[u8; 6], width: u16, height: u16) -> Vec<u8> {
+    let mut out = Vec::with_capacity(14);
+    out.extend_from_slice(magic);
+    out.extend_from_slice(&width.to_le_bytes());
+    out.extend_from_slice(&height.to_le_bytes());
+    out.extend_from_slice(&[0x80, 0, 0, b';']);
+    out
+}
+
+fn test_jpeg(sof_marker: u8, width: u16, height: u16, with_fake_app1_thumb: bool) -> Vec<u8> {
+    let mut out = vec![0xFF, 0xD8];
+    if with_fake_app1_thumb {
+        let thumb = [
+            0xFF, 0xD8, 0xFF, 0xC0, 0x00, 0x0B, 8, 0, 16, 0, 16, 3, 1, 0x11, 0,
+        ];
+        let app1_len = u16::try_from(2 + thumb.len()).expect("APP1 长度不超 u16");
+        out.extend_from_slice(&[0xFF, 0xE1]);
+        out.extend_from_slice(&app1_len.to_be_bytes());
+        out.extend_from_slice(&thumb);
+    }
+    out.extend_from_slice(&[0xFF, sof_marker, 0x00, 0x08, 8]);
+    out.extend_from_slice(&height.to_be_bytes());
+    out.extend_from_slice(&width.to_be_bytes());
+    out.push(1);
+    out.extend_from_slice(&[0xFF, 0xD9]);
+    out
+}
+
+fn test_riff_webp(fourcc: &[u8; 4], payload: &[u8]) -> Vec<u8> {
+    let chunk_len = u32::try_from(payload.len()).expect("WebP chunk 长度不超 u32");
+    let pad = payload.len() % 2;
+    let riff_len = u32::try_from(4 + 8 + payload.len() + pad).expect("RIFF 长度不超 u32");
+    let mut out = Vec::new();
+    out.extend_from_slice(b"RIFF");
+    out.extend_from_slice(&riff_len.to_le_bytes());
+    out.extend_from_slice(b"WEBP");
+    out.extend_from_slice(fourcc);
+    out.extend_from_slice(&chunk_len.to_le_bytes());
+    out.extend_from_slice(payload);
+    if pad == 1 {
+        out.push(0);
+    }
+    out
+}
+
+#[test]
+fn image_constants_and_magic_header_dimensions_hold() {
+    use agent_core::{
+        ImageFormat, MAX_IMAGE_FILE_BYTES, MAX_IMAGES_PER_MESSAGE, MAX_RAW_IMAGE_INTAKE_BYTES,
+        inspect_image_bytes,
+    };
+
+    assert_eq!(MAX_IMAGE_FILE_BYTES, 5 * 1024 * 1024);
+    assert_eq!(MAX_IMAGES_PER_MESSAGE, 10);
+    assert_eq!(MAX_RAW_IMAGE_INTAKE_BYTES, 20 * 1024 * 1024);
+
+    // PNG / JPEG(跳过APP1缩略图) / WebP(VP8/VP8L/VP8X) / GIF(87a/89a) 魔数与精确尺寸解析
+    let png = inspect_image_bytes(&test_png(321, 245)).expect("PNG 应通过");
+    assert_eq!(png.format, ImageFormat::Png);
+    assert_eq!((png.width, png.height), (321, 245));
+    assert_eq!(png.format.media_type(), "image/png");
+    assert_eq!(png.format.extension(), "png");
+
+    let jpeg = inspect_image_bytes(&test_jpeg(0xC2, 640, 480, true)).expect("JPEG 应通过");
+    assert_eq!(jpeg.format, ImageFormat::Jpeg);
+    assert_eq!((jpeg.width, jpeg.height), (640, 480));
+    assert_eq!(jpeg.format.media_type(), "image/jpeg");
+
+    let mut vp8_payload = vec![0, 0, 0, 0x9D, 0x01, 0x2A];
+    vp8_payload.extend_from_slice(&800u16.to_le_bytes());
+    vp8_payload.extend_from_slice(&600u16.to_le_bytes());
+    let vp8 = inspect_image_bytes(&test_riff_webp(b"VP8 ", &vp8_payload)).expect("VP8 应通过");
+    assert_eq!(vp8.format, ImageFormat::Webp);
+    assert_eq!((vp8.width, vp8.height), (800, 600));
+
+    let vp8l_bits = ((123u32 - 1) & 0x3FFF) | (((456u32 - 1) & 0x3FFF) << 14);
+    let mut vp8l_payload = vec![0x2F];
+    vp8l_payload.extend_from_slice(&vp8l_bits.to_le_bytes());
+    let vp8l = inspect_image_bytes(&test_riff_webp(b"VP8L", &vp8l_payload)).expect("VP8L 应通过");
+    assert_eq!((vp8l.width, vp8l.height), (123, 456));
+
+    let vp8x_payload = vec![0x10, 0, 0, 0, 0x7F, 0x07, 0x00, 0x37, 0x04, 0x00];
+    let vp8x = inspect_image_bytes(&test_riff_webp(b"VP8X", &vp8x_payload)).expect("VP8X 应通过");
+    assert_eq!((vp8x.width, vp8x.height), (1920, 1080));
+
+    let gif87 = inspect_image_bytes(&test_gif(b"GIF87a", 32, 64)).expect("GIF87a 应通过");
+    assert_eq!(gif87.format, ImageFormat::Gif);
+    assert_eq!((gif87.width, gif87.height), (32, 64));
+    let gif89 = inspect_image_bytes(&test_gif(b"GIF89a", 100, 200)).expect("GIF89a 应通过");
+    assert_eq!((gif89.width, gif89.height), (100, 200));
+
+    // 坏头、空字节、未知格式、0 宽高均返回 InvalidInput
+    for bad in [
+        Vec::new(),
+        b"<svg></svg>".to_vec(),
+        b"\x89PNG\r\n\x1a\nshort".to_vec(),
+        test_png(0, 10),
+        test_png(10, 0),
+        test_jpeg(0xC0, 0, 10, false),
+        test_gif(b"GIF89a", 10, 0),
+        test_riff_webp(b"VP8 ", &[0, 0, 0, 0, 0, 0, 1, 0, 1, 0]),
+        test_riff_webp(b"VP8L", &[0x00, 0, 0, 0, 0]),
+    ] {
+        assert!(
+            matches!(
+                inspect_image_bytes(&bad),
+                Err(CoreError::InvalidInput { .. })
+            ),
+            "非法图片头必须拒绝：{bad:?}"
+        );
+    }
+}
+
+#[test]
+fn image_filename_sanitization_and_batch_validation_hold() {
+    use agent_core::{
+        MAX_IMAGE_FILE_BYTES, MAX_IMAGES_PER_MESSAGE, NewAttachment, sanitize_attachment_filename,
+        validate_new_attachments,
+    };
+
+    assert_eq!(
+        sanitize_attachment_filename("/tmp/dir/cat.png", "png"),
+        "cat.png"
+    );
+    assert_eq!(
+        sanitize_attachment_filename("C:\\Users\\alice\\photo[1]|evil\n.jpg", "jpg"),
+        "photo1evil.jpg"
+    );
+    assert_eq!(
+        sanitize_attachment_filename("bad\n[Image #2]|inject\t.png", "png"),
+        "badImage #2inject.png"
+    );
+    assert_eq!(sanitize_attachment_filename("dir/", "webp"), "image.webp");
+    assert_eq!(
+        sanitize_attachment_filename("  [|]\r\n  ", "gif"),
+        "image.gif"
+    );
+    assert_eq!(sanitize_attachment_filename("..", "png"), "image.png");
+    let long_cjk = format!("{}.png", "图".repeat(200));
+    let truncated = sanitize_attachment_filename(&long_cjk, "png");
+    assert_eq!(truncated.chars().count(), 128);
+    assert!(std::str::from_utf8(truncated.as_bytes()).is_ok());
+
+    let ok_bytes = test_png(10, 10);
+    let too_many: Vec<NewAttachment> = (0..=MAX_IMAGES_PER_MESSAGE)
+        .map(|i| NewAttachment {
+            filename: format!("img-{i}.png"),
+            media_type: "image/png".into(),
+            bytes: ok_bytes.clone(),
+        })
+        .collect();
+    assert!(matches!(
+        validate_new_attachments(&too_many),
+        Err(CoreError::InvalidInput { .. })
+    ));
+
+    let mut oversized = test_png(10, 10);
+    oversized.resize(MAX_IMAGE_FILE_BYTES + 1, 0);
+    assert!(matches!(
+        validate_new_attachments(&[NewAttachment {
+            filename: "huge.png".into(),
+            media_type: "image/png".into(),
+            bytes: oversized,
+        }]),
+        Err(CoreError::InvalidInput { .. })
+    ));
+
+    for (bad_name, bad_mime) in [
+        ("fake.jpg", "image/png"),
+        ("evil.exe", "image/png"),
+        ("bad.svg", "image/png"),
+        (&format!("{}.jpg", "a".repeat(130)), "image/png"),
+        ("ok.png", "image/jpeg"),
+        ("ok.png", "image/svg+xml"),
+    ] {
+        assert!(
+            matches!(
+                validate_new_attachments(&[NewAttachment {
+                    filename: bad_name.into(),
+                    media_type: bad_mime.into(),
+                    bytes: ok_bytes.clone(),
+                }]),
+                Err(CoreError::InvalidInput { .. })
+            ),
+            "伪造扩展名或 MIME 必须拒绝：{bad_name} / {bad_mime}"
+        );
+    }
+
+    let valid_long = validate_new_attachments(&[
+        NewAttachment {
+            filename: format!("{}.png", "x".repeat(130)),
+            media_type: "image/png".into(),
+            bytes: ok_bytes.clone(),
+        },
+        NewAttachment {
+            filename: "clipboard".into(),
+            media_type: "image/png".into(),
+            bytes: ok_bytes,
+        },
+    ])
+    .expect("超长合法扩展名与无扩展名应放行");
+    assert_eq!(valid_long[0].filename.chars().count(), 128);
+    assert_eq!(valid_long[1].filename, "clipboard");
+}
+
+#[test]
+fn storage_spi_attachment_defaults_fail_explicitly_and_noop_storage_overrides() {
+    use agent_core::{AttachmentCleanupReport, NewAttachment, NoopStorage};
+
+    // 未覆写新方法的 MemoryStorage 测试桩直接复用默认不支持报错
+    let stub: Arc<dyn Storage> = Arc::new(MemoryStorage::default());
+    assert!(matches!(
+        block_on_with_timeout(
+            stub.persist_user_message_with_attachments(
+                "s1",
+                Vec::new(),
+                100,
+                Box::new(|_| Message {
+                    role: Role::User,
+                    content: vec![ContentBlock::Text { text: "hi".into() }],
+                }),
+            ),
+            Duration::from_secs(1),
+        ),
+        Err(CoreError::Storage { .. })
+    ));
+    assert!(matches!(
+        block_on_with_timeout(stub.list_session_attachments("s1"), Duration::from_secs(1)),
+        Err(CoreError::Storage { .. })
+    ));
+    assert!(matches!(
+        block_on_with_timeout(stub.load_attachment("s1", "a1"), Duration::from_secs(1)),
+        Err(CoreError::Storage { .. })
+    ));
+    assert!(matches!(
+        block_on_with_timeout(
+            stub.cleanup_attachments(30, 500 * 1024 * 1024, &[], 100),
+            Duration::from_secs(1),
+        ),
+        Err(CoreError::Storage { .. })
+    ));
+
+    // NoopStorage 覆写：读取/清理返回空与零统计；空附件持久化成功；非空附件先校验再明确拒绝持久化
+    let noop: Arc<dyn Storage> = Arc::new(NoopStorage);
+    assert!(
+        block_on_with_timeout(noop.list_session_attachments("s1"), Duration::from_secs(1))
+            .unwrap()
+            .is_empty()
+    );
+    assert_eq!(
+        block_on_with_timeout(noop.load_attachment("s1", "a1"), Duration::from_secs(1)).unwrap(),
+        None
+    );
+    assert_eq!(
+        block_on_with_timeout(
+            noop.cleanup_attachments(30, 500 * 1024 * 1024, &[], 100),
+            Duration::from_secs(1),
+        )
+        .unwrap(),
+        AttachmentCleanupReport::default()
+    );
+    let (msg, atts) = block_on_with_timeout(
+        noop.persist_user_message_with_attachments(
+            "s1",
+            Vec::new(),
+            100,
+            Box::new(|_| Message {
+                role: Role::User,
+                content: vec![ContentBlock::Text {
+                    text: "reattach".into(),
+                }],
+            }),
+        ),
+        Duration::from_secs(1),
+    )
+    .expect("NoopStorage 空附件回注路径应成功");
+    assert_eq!(msg.seq, 0);
+    assert!(atts.is_empty());
+
+    assert!(matches!(
+        block_on_with_timeout(
+            noop.persist_user_message_with_attachments(
+                "s1",
+                vec![NewAttachment {
+                    filename: "bad.jpg".into(),
+                    media_type: "image/png".into(),
+                    bytes: test_png(10, 10),
+                }],
+                100,
+                Box::new(|_| Message {
+                    role: Role::User,
+                    content: Vec::new(),
+                }),
+            ),
+            Duration::from_secs(1),
+        ),
+        Err(CoreError::InvalidInput { .. })
+    ));
+    assert!(matches!(
+        block_on_with_timeout(
+            noop.persist_user_message_with_attachments(
+                "s1",
+                vec![NewAttachment {
+                    filename: "ok.png".into(),
+                    media_type: "image/png".into(),
+                    bytes: test_png(10, 10),
+                }],
+                100,
+                Box::new(|_| Message {
+                    role: Role::User,
+                    content: Vec::new(),
+                }),
+            ),
+            Duration::from_secs(1),
+        ),
+        Err(CoreError::Storage { .. })
+    ));
+}

@@ -6,10 +6,13 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use crate::error::CoreError;
 use crate::ir::{
-    ApprovalMode, CompactionRecord, ContextTelemetry, FileSnapshotRecord, Message, Role,
-    SessionRecord, StoredMessage, TokenUsage, TraceEntry, TurnOutcomeRecord,
+    ApprovalMode, AttachmentCleanupReport, AttachmentContent, CompactionRecord, ContextTelemetry,
+    FileSnapshotRecord, Message, NewAttachment, Role, SessionAttachmentRecord, SessionRecord,
+    StoredMessage, TokenUsage, TraceEntry, TurnOutcomeRecord, validate_new_attachments,
 };
-use crate::spi::{BoxFuture, Context, ContextInput, PreparedContext, Storage};
+use crate::spi::{
+    AttachmentMessageBuilder, BoxFuture, Context, ContextInput, PreparedContext, Storage,
+};
 
 use super::TurnRequest;
 
@@ -160,6 +163,83 @@ impl Storage for NoopStorage {
     ) -> BoxFuture<'a, Result<SessionRecord, CoreError>> {
         let message = format!("会话 `{session_id}` 不存在");
         Box::pin(std::future::ready(Err(CoreError::InvalidInput { message })))
+    }
+
+    fn persist_user_message_with_attachments<'a>(
+        &'a self,
+        session_id: &'a str,
+        attachments: Vec<NewAttachment>,
+        created_at_ms: i64,
+        build_message: AttachmentMessageBuilder,
+    ) -> BoxFuture<'a, Result<(StoredMessage, Vec<SessionAttachmentRecord>), CoreError>> {
+        Box::pin(async move {
+            if session_id.trim().is_empty() {
+                return Err(CoreError::InvalidInput {
+                    message: "session_id 不能为空".into(),
+                });
+            }
+            let _validated = validate_new_attachments(&attachments)?;
+            if !attachments.is_empty() {
+                return Err(CoreError::Storage {
+                    message: "NoopStorage 不支持持久化图片附件".into(),
+                });
+            }
+            let message = build_message(&[]);
+            if message.role != Role::User {
+                return Err(CoreError::InvalidInput {
+                    message: "persist_user_message_with_attachments 仅允许写入用户角色消息".into(),
+                });
+            }
+            Ok((
+                StoredMessage {
+                    id: format!("{session_id}:msg:0"),
+                    session_id: session_id.to_owned(),
+                    seq: 0,
+                    message,
+                    created_at_ms,
+                },
+                Vec::new(),
+            ))
+        })
+    }
+
+    fn list_session_attachments<'a>(
+        &'a self,
+        session_id: &'a str,
+    ) -> BoxFuture<'a, Result<Vec<SessionAttachmentRecord>, CoreError>> {
+        Box::pin(async move {
+            if session_id.trim().is_empty() {
+                return Err(CoreError::InvalidInput {
+                    message: "session_id 不能为空".into(),
+                });
+            }
+            Ok(Vec::new())
+        })
+    }
+
+    fn load_attachment<'a>(
+        &'a self,
+        session_id: &'a str,
+        attachment_id: &'a str,
+    ) -> BoxFuture<'a, Result<Option<AttachmentContent>, CoreError>> {
+        Box::pin(async move {
+            if session_id.trim().is_empty() || attachment_id.trim().is_empty() {
+                return Err(CoreError::InvalidInput {
+                    message: "session_id 与 attachment_id 不能为空".into(),
+                });
+            }
+            Ok(None)
+        })
+    }
+
+    fn cleanup_attachments<'a>(
+        &'a self,
+        _retention_days: u32,
+        _max_total_bytes: u64,
+        _running_session_ids: &'a [String],
+        _now_ms: i64,
+    ) -> BoxFuture<'a, Result<AttachmentCleanupReport, CoreError>> {
+        Box::pin(std::future::ready(Ok(AttachmentCleanupReport::default())))
     }
 }
 

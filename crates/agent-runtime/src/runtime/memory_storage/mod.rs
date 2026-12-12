@@ -1,5 +1,6 @@
 //! 进程内内存会话存储实现 `InMemoryStorage`（用于无磁盘测试隔离与默认占位）。
 
+mod attachments;
 mod records;
 mod sessions;
 mod snapshots_and_rewind;
@@ -8,9 +9,12 @@ use std::collections::HashMap;
 use std::sync::{Arc, RwLock};
 
 use agent_core::{
-    ApprovalMode, BoxFuture, CompactionRecord, CoreError, FileSnapshotRecord, SessionRecord,
-    Storage, StoredMessage, TraceEntry, TurnOutcomeRecord,
+    ApprovalMode, AttachmentCleanupReport, AttachmentContent, AttachmentMessageBuilder, BoxFuture,
+    CompactionRecord, CoreError, FileSnapshotRecord, NewAttachment, SessionAttachmentRecord,
+    SessionRecord, Storage, StoredMessage, TraceEntry, TurnOutcomeRecord,
 };
+
+use self::attachments::InMemoryAttachmentBlob;
 
 #[derive(Debug, Default)]
 pub(super) struct InMemoryStoreInner {
@@ -20,6 +24,8 @@ pub(super) struct InMemoryStoreInner {
     pub(super) file_snapshots: HashMap<String, Vec<FileSnapshotRecord>>,
     pub(super) turn_outcomes: HashMap<String, Vec<TurnOutcomeRecord>>,
     pub(super) compactions: HashMap<String, Vec<CompactionRecord>>,
+    attachment_blobs: HashMap<String, InMemoryAttachmentBlob>,
+    session_attachments: HashMap<String, Vec<SessionAttachmentRecord>>,
 }
 
 /// 进程内权威会话存储：实现 `agent_core::Storage`，完整保存 IR 历史与 `ReasoningOpaque`。
@@ -197,5 +203,54 @@ impl Storage for InMemoryStorage {
         &self,
     ) -> BoxFuture<'_, Result<HashMap<String, u64>, CoreError>> {
         Box::pin(async move { self.load_all_session_costs_micro_usd_sync() })
+    }
+
+    fn persist_user_message_with_attachments<'a>(
+        &'a self,
+        session_id: &'a str,
+        attachments: Vec<NewAttachment>,
+        created_at_ms: i64,
+        build_message: AttachmentMessageBuilder,
+    ) -> BoxFuture<'a, Result<(StoredMessage, Vec<SessionAttachmentRecord>), CoreError>> {
+        Box::pin(async move {
+            self.persist_user_message_with_attachments_sync(
+                session_id,
+                attachments,
+                created_at_ms,
+                build_message,
+            )
+        })
+    }
+
+    fn list_session_attachments<'a>(
+        &'a self,
+        session_id: &'a str,
+    ) -> BoxFuture<'a, Result<Vec<SessionAttachmentRecord>, CoreError>> {
+        Box::pin(async move { self.list_session_attachments_sync(session_id) })
+    }
+
+    fn load_attachment<'a>(
+        &'a self,
+        session_id: &'a str,
+        attachment_id: &'a str,
+    ) -> BoxFuture<'a, Result<Option<AttachmentContent>, CoreError>> {
+        Box::pin(async move { self.load_attachment_sync(session_id, attachment_id) })
+    }
+
+    fn cleanup_attachments<'a>(
+        &'a self,
+        retention_days: u32,
+        max_total_bytes: u64,
+        running_session_ids: &'a [String],
+        now_ms: i64,
+    ) -> BoxFuture<'a, Result<AttachmentCleanupReport, CoreError>> {
+        Box::pin(async move {
+            self.cleanup_attachments_sync(
+                retention_days,
+                max_total_bytes,
+                running_session_ids,
+                now_ms,
+            )
+        })
     }
 }

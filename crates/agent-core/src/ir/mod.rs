@@ -8,7 +8,8 @@ pub use crate::compaction::{
     ContextUsageSource, LastStepUsage,
 };
 pub use crate::records::{
-    CapturedFileChange, FileSnapshotPreState, FileSnapshotRecord, SessionRecord, StoredMessage,
+    AttachmentCleanupReport, AttachmentContent, CapturedFileChange, FileSnapshotPreState,
+    FileSnapshotRecord, NewAttachment, SessionAttachmentRecord, SessionRecord, StoredMessage,
     TraceEntry, TraceStepStatus, TraceToolRecord, TraceToolStatus, TurnOutcomeRecord,
 };
 
@@ -366,6 +367,8 @@ pub struct ModelResponse {
 
 mod approval;
 mod events;
+mod image;
 
 pub use approval::*;
 pub use events::*;
+pub use image::*;

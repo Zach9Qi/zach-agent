@@ -27,8 +27,8 @@ pub const DEFAULT_READ_MAX_BYTES: usize = 32 * 1024;
 pub const DEFAULT_READ_MAX_TOKENS: u64 = 10_000;
 /// 单行最大保留字符数，超出截断并提示省略字符数。
 pub const READ_MAX_LINE_CHARS: usize = 2000;
-/// 支持读取的图片最大字节数（5 MiB）。
-pub const MAX_IMAGE_FILE_BYTES: usize = 5 * 1024 * 1024;
+/// 支持读取的图片最大字节数（5 MiB，唯一真相源见 `agent_core::MAX_IMAGE_FILE_BYTES`）。
+pub use agent_core::MAX_IMAGE_FILE_BYTES;
 
 const READ_CHUNK_BYTES: usize = 16 * 1024;
 

@@ -7,7 +7,7 @@ use agent_core::CoreError;
 use rusqlite::{Connection, TransactionBehavior};
 
 /// 当前单文件 SQLite Schema 版本（写入 `PRAGMA user_version`）；改 Schema 时直接改 DDL 并递增。
-pub const CURRENT_SCHEMA_VERSION: u32 = 10;
+pub const CURRENT_SCHEMA_VERSION: u32 = 11;
 
 /// 连接锁等待超时（毫秒），防止 WAL 并发写时瞬时触发 `SQLITE_BUSY`。
 pub(crate) const BUSY_TIMEOUT_MS: u32 = 5000;
@@ -112,6 +112,35 @@ CREATE TABLE session_compactions (
 );
 CREATE INDEX idx_session_compactions_session_order
     ON session_compactions (session_id, first_kept_seq ASC, created_at_ms ASC, id ASC);
+
+CREATE TABLE attachment_blobs (
+    sha256 TEXT PRIMARY KEY NOT NULL,
+    media_type TEXT NOT NULL,
+    byte_size INTEGER NOT NULL,
+    width INTEGER NOT NULL,
+    height INTEGER NOT NULL,
+    created_at_ms INTEGER NOT NULL
+);
+
+CREATE TABLE session_attachments (
+    id TEXT PRIMARY KEY NOT NULL,
+    session_id TEXT NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,
+    seq_no INTEGER NOT NULL,
+    message_seq INTEGER NOT NULL,
+    sha256 TEXT NOT NULL,
+    filename TEXT NOT NULL,
+    media_type TEXT NOT NULL,
+    byte_size INTEGER NOT NULL,
+    width INTEGER NOT NULL,
+    height INTEGER NOT NULL,
+    created_at_ms INTEGER NOT NULL,
+    expired_at_ms INTEGER NULL,
+    UNIQUE (session_id, seq_no)
+);
+CREATE INDEX idx_session_attachments_session_msg
+    ON session_attachments (session_id, message_seq ASC, seq_no ASC);
+CREATE INDEX idx_session_attachments_sha256
+    ON session_attachments (sha256);
 "#;
 
 /// 配置连接 PRAGMA，并在 `BEGIN IMMEDIATE` 事务内为空库建表。

@@ -41,8 +41,10 @@ fn memory_init_sets_pragmas_tables_indexes_and_is_idempotent() {
     assert_eq!(
         tables,
         vec![
+            "attachment_blobs",
             "file_snapshots",
             "messages",
+            "session_attachments",
             "session_compactions",
             "sessions",
             "traces",
@@ -65,6 +67,8 @@ fn memory_init_sets_pragmas_tables_indexes_and_is_idempotent() {
         vec![
             "idx_file_snapshots_session_turn",
             "idx_messages_session_seq",
+            "idx_session_attachments_session_msg",
+            "idx_session_attachments_sha256",
             "idx_session_compactions_session_order",
             "idx_sessions_updated",
             "idx_traces_session_turn_step",
@@ -112,7 +116,7 @@ fn file_init_enables_wal_normal_sync_foreign_keys_and_busy_timeout() {
 
 #[test]
 fn rejects_non_current_user_version() {
-    for bad_version in [1, 2, 3, 4, 5, 6, 7, 8, 9, 99, -1] {
+    for bad_version in [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 99, -1] {
         let mut conn = Connection::open_in_memory().expect("打开内存库失败");
         conn.pragma_update(None, "user_version", bad_version)
             .expect("写入测试 user_version 失败");
@@ -173,6 +177,18 @@ fn session_compaction_columns(conn: &Connection) -> Vec<String> {
     let mut stmt = conn
         .prepare("SELECT name FROM pragma_table_info('session_compactions') ORDER BY cid ASC")
         .expect("查询 session_compactions 列失败");
+    stmt.query_map([], |r| r.get(0))
+        .expect("映射列名失败")
+        .collect::<Result<Vec<_>, _>>()
+        .expect("收集列名失败")
+}
+
+fn table_columns(conn: &Connection, table: &str) -> Vec<String> {
+    let mut stmt = conn
+        .prepare(&format!(
+            "SELECT name FROM pragma_table_info('{table}') ORDER BY cid ASC"
+        ))
+        .expect("查询列失败");
     stmt.query_map([], |r| r.get(0))
         .expect("映射列名失败")
         .collect::<Result<Vec<_>, _>>()
@@ -314,6 +330,34 @@ fn fresh_schema_creates_current_session_and_trace_columns_directly() {
             "summary_text",
             "details_json",
             "created_at_ms",
+        ]
+    );
+    assert_eq!(
+        table_columns(&fresh, "attachment_blobs"),
+        [
+            "sha256",
+            "media_type",
+            "byte_size",
+            "width",
+            "height",
+            "created_at_ms",
+        ]
+    );
+    assert_eq!(
+        table_columns(&fresh, "session_attachments"),
+        [
+            "id",
+            "session_id",
+            "seq_no",
+            "message_seq",
+            "sha256",
+            "filename",
+            "media_type",
+            "byte_size",
+            "width",
+            "height",
+            "created_at_ms",
+            "expired_at_ms",
         ]
     );
     // 新增列由写入方显式给出；漏绑时应触发 NOT NULL 报错，而不是静默写入回填值。
