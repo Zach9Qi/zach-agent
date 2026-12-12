@@ -17,7 +17,7 @@ use runtime_dto::{
 use serde::{Deserialize, Serialize};
 
 use crate::config_store::{PROVIDERS_CONFIG_FILENAME, write_json_atomic};
-use crate::model_catalog::resolve_models_for_preset;
+use crate::model_catalog::resolve_models;
 use crate::model_overrides::{ModelOverrideConfig, validate_model_overrides};
 pub use crate::model_refs::{
     MAX_RECENT_MODELS, ModelRefConfig, converge_model_refs, record_recent_model,
@@ -171,9 +171,7 @@ impl ProviderProfileConfig {
             .iter()
             .map(|(k, v)| (k.clone(), ModelOverrideDto::from(v)))
             .collect();
-        let resolved_models = resolve_models_for_preset(
-            self.preset,
-            resolved.protocol.into(),
+        let resolved_models = resolve_models(
             self.synced_models
                 .iter()
                 .chain(self.custom_models.iter())

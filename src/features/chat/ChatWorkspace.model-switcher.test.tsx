@@ -546,13 +546,10 @@ describe("ChatWorkspace ModelSwitcher 分栏切换、搜索与思考档位", () 
                 "claude-sonnet-4-5": {
                   displayName: "Claude Sonnet 4.5",
                   contextWindow: 1_000_000,
-                  contextWindowSource: "override",
                   pricing: { inputPerMillion: 3, outputPerMillion: 15 },
-                  pricingSource: "catalog",
                 },
                 "claude-opus-4-1": {
                   contextWindow: 200_000,
-                  contextWindowSource: "default",
                 },
               },
             }
@@ -562,9 +559,7 @@ describe("ChatWorkspace ModelSwitcher 分栏切换、搜索与思考档位", () 
                 "deepseek-chat": {
                   displayName: "DeepSeek Free",
                   contextWindow: 128_000,
-                  contextWindowSource: "catalog",
                   pricing: { inputPerMillion: 0, outputPerMillion: 0 },
-                  pricingSource: "catalog",
                 },
               },
             },

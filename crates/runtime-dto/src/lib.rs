@@ -30,8 +30,8 @@ pub use compaction::{
     CompactionTriggerKindDto, ContextStatusDto, ContextUsageSourceDto, SessionCompactionDto,
 };
 pub use model_catalog::{
-    ContextPricingTierDto, FlatModelPricingDto, MetadataSourceDto, ModelOverrideDto,
-    ModelPricingDto, ResolvedModelMetaDto,
+    ContextPricingTierDto, FlatModelPricingDto, ModelOverrideDto, ModelPricingDto,
+    ResolvedModelMetaDto,
 };
 pub use policy::{
     CommandPrefixRuleDto, RevokeTrustTargetDto, RevokeWorkspaceTrustInput, SaveSecurityPolicyInput,

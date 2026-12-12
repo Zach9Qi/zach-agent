@@ -784,12 +784,10 @@
         "modelOverrides": {},
         "resolvedModels": {
           "claude-opus-4-1": {
-            "contextWindow": 200000,
-            "contextWindowSource": "catalog_inferred"
+            "contextWindow": 200000
           },
           "claude-sonnet-4-5": {
-            "contextWindow": 200000,
-            "contextWindowSource": "catalog_inferred"
+            "contextWindow": 200000
           }
         }
       },
@@ -812,8 +810,7 @@
         "modelOverrides": {},
         "resolvedModels": {
           "deepseek-chat": {
-            "contextWindow": 128000,
-            "contextWindowSource": "catalog_inferred"
+            "contextWindow": 128000
           }
         }
       },
@@ -833,18 +830,15 @@
           "gpt-5": {
             "displayName": "GPT-5",
             "contextWindow": 400000,
-            "contextWindowSource": "catalog",
             "maxOutputTokens": 128000,
             "pricing": {
               "inputPerMillion": 1.25,
               "outputPerMillion": 10.0,
               "cacheReadPerMillion": 0.125
-            },
-            "pricingSource": "catalog"
+            }
           },
           "o4-mini": {
-            "contextWindow": 200000,
-            "contextWindowSource": "catalog_inferred"
+            "contextWindow": 200000
           }
         }
       }
@@ -915,12 +909,10 @@
     "models": ["claude-sonnet-4-5", "claude-opus-4-1"],
     "resolvedModels": {
       "claude-opus-4-1": {
-        "contextWindow": 200000,
-        "contextWindowSource": "catalog_inferred"
+        "contextWindow": 200000
       },
       "claude-sonnet-4-5": {
-        "contextWindow": 200000,
-        "contextWindowSource": "catalog_inferred"
+        "contextWindow": 200000
       }
     }
   },
