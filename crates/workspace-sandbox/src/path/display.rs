@@ -2,9 +2,9 @@
 
 use std::path::{Path, PathBuf};
 
-#[cfg(windows)]
-use super::normalize::eq_windows_case_insensitive;
 use super::normalize::is_windows_drive_absolute;
+#[cfg(windows)]
+use super::normalize::{eq_windows_case_insensitive, fold_windows_case_char};
 
 /// 剥离 Windows 盘符逐字长路径前缀 `\\?\`（保留 `\\?\UNC\` 与设备前缀不剥离以便后续拦截）。
 #[must_use]
@@ -34,7 +34,9 @@ pub fn snapshot_path_key(path: &Path) -> String {
     {
         strip_windows_verbatim_drive_prefix(&raw)
             .replace('/', "\\")
-            .to_lowercase()
+            .chars()
+            .map(fold_windows_case_char)
+            .collect()
     }
     #[cfg(not(windows))]
     {

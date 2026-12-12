@@ -20,6 +20,7 @@ pub use display::{
     paths_equivalent, snapshot_path_key, strip_display_path, strip_windows_verbatim_drive_prefix,
     workspace_roots_equivalent,
 };
+pub(crate) use normalize::fold_windows_case_char;
 pub use normalize::{canonicalize_workspace_root, validate_windows_path_lexical};
 pub use validator::WorkspacePathValidator;
 

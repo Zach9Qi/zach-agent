@@ -558,6 +558,22 @@ fn unclosed_bearer_quoted_header_does_not_steal_next_line_opening_quote() {
         !clean_escaped.contains("esc_one_333") && !clean_escaped.contains("esc_two_444"),
         "跨行未闭合转义引号 Bearer 不得泄露第二凭据: {clean_escaped:?}"
     );
+
+    // 行尾反斜杠紧接换行不得屏蔽 crossed_newline，防窃取第二行起引号泄露明文。
+    let trailing_bs_bearer =
+        "Authorization: Bearer \"bs_secret_1\\\nAuthorization: Bearer \"bs_secret_2\n";
+    let clean_bs_bearer = redact_text(trailing_bs_bearer, 0);
+    assert!(
+        !clean_bs_bearer.contains("bs_secret_1") && !clean_bs_bearer.contains("bs_secret_2"),
+        "行尾反斜杠接换行的 Bearer 未闭合引号不得泄露第二凭据: {clean_bs_bearer:?}"
+    );
+
+    let trailing_bs_kv = "token=\"kv_secret_1\\\napi_key=\"kv_secret_2\n";
+    let clean_bs_kv = redact_text(trailing_bs_kv, 0);
+    assert!(
+        !clean_bs_kv.contains("kv_secret_1") && !clean_bs_kv.contains("kv_secret_2"),
+        "行尾反斜杠接换行的 KV 未闭合引号不得泄露第二凭据: {clean_bs_kv:?}"
+    );
 }
 
 #[test]
@@ -604,5 +620,22 @@ fn unclosed_quoted_scan_is_bounded_and_linear_on_adversarial_logs() {
         clean_distant.contains("normal_log_line_0")
             && clean_distant.contains("normal_log_line_449"),
         "未闭合引号前向扫描必须受有界上限约束，不得吞噬后续 450 行普通日志"
+    );
+
+    // 跨行预算耗尽后，尾部正常单行闭合键值仍须精确脱敏且不得误抹同行后续正常字段。
+    let mut exhausted = String::new();
+    for i in 0..8 {
+        let _ = writeln!(exhausted, "token='unclosed_burn_{i}");
+        for _ in 0..60 {
+            exhausted.push_str("filler_without_single_quote_0123456789abcdef0123456789abcdef\n");
+        }
+    }
+    exhausted.push_str("token=\"tail_secret_val\" request_id=req_42 path=/health\n");
+    let clean_exhausted = redact_text(&exhausted, 0);
+    assert!(!clean_exhausted.contains("tail_secret_val"));
+    assert!(
+        clean_exhausted.contains("token=\"[REDACTED]\" request_id=req_42 path=/health"),
+        "跨行扫描预算耗尽不得破坏单行闭合键值的精确边界: {:?}",
+        clean_exhausted.lines().last()
     );
 }

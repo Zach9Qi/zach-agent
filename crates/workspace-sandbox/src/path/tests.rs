@@ -254,6 +254,26 @@ fn windows_lexical_and_runtime_reject_ntfs_ads_trailing_dot_space_and_fold_unico
         validate_windows_path_lexical(r"C:\Übung\proj", r"c:\übung\proj\src\lib.rs"),
         WindowsLexicalOutcome::InsideWorkspace { ref relative_path, .. } if relative_path == "src/lib.rs"
     ));
+    // NTFS 1-to-1 `$UpCase` 边界：禁止 1-to-2 展开把 `C:\İ` 与 `C:\i\u{0307}` 或 `ß` 与 `SS` 误判等价，
+    // 同时归并希腊字母 `σ`/`ς` 并确保禁用路径 glob 与目录比较一致支持 Unicode 大小写折叠。
+    assert!(matches!(
+        validate_windows_path_lexical("C:\\\u{0130}", "C:\\i\u{0307}\\secret"),
+        WindowsLexicalOutcome::Violation(PathViolation::OutsideWorkspace { .. })
+    ));
+    assert!(matches!(
+        validate_windows_path_lexical(r"C:\straße", r"C:\STRASSE\a"),
+        WindowsLexicalOutcome::Violation(PathViolation::OutsideWorkspace { .. })
+    ));
+    assert!(matches!(
+        validate_windows_path_lexical("C:\\\u{03c3}rc", "C:\\\u{03c2}rc\\a.rs"),
+        WindowsLexicalOutcome::InsideWorkspace { ref relative_path, .. } if relative_path == "a.rs"
+    ));
+    assert!(crate::path_glob_match("Übung/**", "übung/.env", true));
+    assert!(!crate::path_glob_match(
+        "\u{0130}/**",
+        "i\u{0307}/.env",
+        true
+    ));
 
     #[cfg(windows)]
     {

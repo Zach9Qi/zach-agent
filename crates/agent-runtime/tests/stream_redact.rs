@@ -715,6 +715,41 @@ fn handles_chained_pem_escaped_multiline_quote_and_split_crlf_byte_cap() {
         );
     }
 
+    // 2b. 连续两条未闭合/跨行引号凭据（含 Authorization: Bearer 与 KV）：任意切分均不得窃取第二行起引号泄露第三行正文。
+    for (label, sample, secrets, tail) in [
+        (
+            "chained_bearer",
+            "Authorization: Bearer \"b1_secret\nAuthorization: Bearer \"b2_part1\nb2_part2\"\nafter_b=ok\n",
+            &["b1_secret", "b2_part1", "b2_part2"][..],
+            "after_b=ok\n",
+        ),
+        (
+            "chained_kv",
+            "token=\"k1_secret\napi_key=\"k2_part1\nk2_part2\"\nafter_k=ok\n",
+            &["k1_secret", "k2_part1", "k2_part2"][..],
+            "after_k=ok\n",
+        ),
+    ] {
+        let whole = redact_text(sample);
+        for s in secrets {
+            assert!(!whole.contains(s), "{label} redact_text 泄露 {s}: {whole}");
+        }
+        assert!(whole.ends_with(tail));
+        for (idx, _) in sample.char_indices() {
+            let streamed = concat_stream(sample, idx);
+            for s in secrets {
+                assert!(
+                    !streamed.contains(s),
+                    "{label} split={idx} 流式脱敏泄露 {s}：{streamed}"
+                );
+            }
+            assert!(
+                streamed.ends_with(tail),
+                "{label} split={idx} 流式脱敏丢失尾行：{streamed}"
+            );
+        }
+    }
+
     // 3. `\r\n` 换行且恰达 32 KiB 上限（8 * 4096 = 32768），在 BEGIN、中间行及第 8 行 `\r` 与 `\n` 之间切分均与 redact_text 一致。
     let mut crlf_cap = String::from("-----BEGIN PRIVATE KEY-----\r\n");
     let begin_cr_split = crlf_cap.len() - 1;

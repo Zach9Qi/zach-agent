@@ -57,24 +57,29 @@ pub(super) fn find_closing_quote(
     let mut lines_scanned = 0usize;
     let mut bytes_scanned = 0usize;
     while i < bytes.len() {
-        if *scan_budget == 0
-            || bytes_scanned >= PEM_MAX_SUPPRESS_BYTES
-            || lines_scanned >= PEM_MAX_SUPPRESS_LINES
+        if crossed_newline
+            && (*scan_budget == 0
+                || bytes_scanned >= PEM_MAX_SUPPRESS_BYTES
+                || lines_scanned >= PEM_MAX_SUPPRESS_LINES)
         {
             return None;
         }
-        *scan_budget -= 1;
-        bytes_scanned += 1;
         let b = bytes[i];
-        if escaped {
+        if crossed_newline {
+            *scan_budget -= 1;
+            bytes_scanned += 1;
+        }
+        if b == b'\n' || b == b'\r' {
+            // 行尾反斜杠不得吞掉换行符导致 crossed_newline 失效，避免绕过下一行起引号防窃取检查。
             escaped = false;
-        } else if b == b'\\' {
-            escaped = true;
-        } else if b == b'\n' || b == b'\r' {
             crossed_newline = true;
             if b == b'\n' || bytes.get(i + 1) != Some(&b'\n') {
                 lines_scanned += 1;
             }
+        } else if escaped {
+            escaped = false;
+        } else if b == b'\\' {
+            escaped = true;
         } else if b == quote {
             if crossed_newline && is_next_line_opening_quote(bytes, i, quote) {
                 return None;
@@ -122,16 +127,19 @@ pub(super) fn find_closing_escaped_dquote(
     let mut lines_scanned = 0usize;
     let mut bytes_scanned = 0usize;
     while i < bytes.len() {
-        if *scan_budget == 0
-            || bytes_scanned >= PEM_MAX_SUPPRESS_BYTES
-            || lines_scanned >= PEM_MAX_SUPPRESS_LINES
+        if crossed_newline
+            && (*scan_budget == 0
+                || bytes_scanned >= PEM_MAX_SUPPRESS_BYTES
+                || lines_scanned >= PEM_MAX_SUPPRESS_LINES)
         {
             return None;
         }
         let b = bytes[i];
         if b == b'\n' || b == b'\r' {
-            *scan_budget -= 1;
-            bytes_scanned += 1;
+            if crossed_newline {
+                *scan_budget -= 1;
+                bytes_scanned += 1;
+            }
             crossed_newline = true;
             if b == b'\n' || bytes.get(i + 1) != Some(&b'\n') {
                 lines_scanned += 1;
@@ -146,27 +154,31 @@ pub(super) fn find_closing_escaped_dquote(
                 }
                 return Some(i);
             }
-            *scan_budget = scan_budget.saturating_sub(2);
-            bytes_scanned += 2;
+            if crossed_newline {
+                *scan_budget = scan_budget.saturating_sub(2);
+                bytes_scanned += 2;
+            }
             i += 2;
             continue;
         }
-        *scan_budget -= 1;
-        bytes_scanned += 1;
+        if crossed_newline {
+            *scan_budget -= 1;
+            bytes_scanned += 1;
+        }
         i += 1;
     }
     None
 }
 
 /// 判断跨行后遇到的普通引号是否属于下一行的新起引号（值起引号、键起引号或成对字面量起引号）。
-fn is_next_line_opening_quote(bytes: &[u8], quote_pos: usize, quote: u8) -> bool {
+pub(crate) fn is_next_line_opening_quote(bytes: &[u8], quote_pos: usize, quote: u8) -> bool {
     looks_like_new_kv_opening_quote(bytes, quote_pos)
         || looks_like_quoted_kv_key(bytes, quote_pos, quote)
         || count_remaining_unescaped_quotes_in_line(bytes, quote_pos + 1, quote) % 2 == 1
 }
 
 /// 判断跨行后遇到的转义引号 `\"` 是否属于下一行的新起引号。
-fn is_next_line_opening_escaped_dquote(bytes: &[u8], backslash_pos: usize) -> bool {
+pub(crate) fn is_next_line_opening_escaped_dquote(bytes: &[u8], backslash_pos: usize) -> bool {
     looks_like_new_kv_opening_quote(bytes, backslash_pos)
         || looks_like_escaped_quoted_kv_key(bytes, backslash_pos)
         || count_remaining_escaped_dquotes_in_line(bytes, backslash_pos + 2) % 2 == 1

@@ -22,6 +22,7 @@ pub use pem::{
     PEM_MAX_SUPPRESS_BYTES, PEM_MAX_SUPPRESS_LINES, pem_end_marker_end_offset, scan_pem_line_inline,
 };
 pub use quotes::{SecretQuote, unclosed_secret_quote};
+pub(crate) use quotes::{is_next_line_opening_escaped_dquote, is_next_line_opening_quote};
 pub use url::redact_url;
 
 /// 脱敏后统一替换占位符。

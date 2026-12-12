@@ -1,10 +1,12 @@
 //! 无正则依赖的线性时间通配符匹配模块（用于工具名、路径模式与命令模式）。
 
-/// 比较两个字符是否相等，支持可选 ASCII 大小写不敏感折叠。
+use crate::path::fold_windows_case_char;
+
+/// 比较两个字符是否相等，支持按 Windows NTFS 1-to-1 `$UpCase` 语义的 Unicode 大小写不敏感折叠。
 #[inline]
-fn chars_eq(a: char, b: char, case_insensitive_ascii: bool) -> bool {
-    if case_insensitive_ascii {
-        a.eq_ignore_ascii_case(&b)
+fn chars_eq(a: char, b: char, case_insensitive: bool) -> bool {
+    if case_insensitive {
+        fold_windows_case_char(a) == fold_windows_case_char(b)
     } else {
         a == b
     }

@@ -70,12 +70,28 @@ fn validate_windows_body_segments(raw: &str, body: &str) -> Result<(), PathViola
     Ok(())
 }
 
-/// Windows 路径分量/全文的 Unicode 大小写不敏感比较（ASCII 走零分配快路径）。
+/// 按 Windows NTFS 1-to-1 `$UpCase` 语义折叠单个字符：
+/// 仅当 Unicode 大写映射仍为单字符时折叠（避免 `İ` 1-to-2 展开误把不同目录判为等价，同时归并 `σ`/`ς` -> `Σ`）。
+#[inline]
+pub(crate) fn fold_windows_case_char(ch: char) -> char {
+    if ch.is_ascii() {
+        return ch.to_ascii_uppercase();
+    }
+    let mut upper = ch.to_uppercase();
+    match (upper.next(), upper.next()) {
+        (Some(folded), None) => folded,
+        _ => ch,
+    }
+}
+
+/// Windows 路径分量/全文的 1-to-1 Unicode 大小写不敏感比较（ASCII 走零分配快路径）。
 pub(super) fn eq_windows_case_insensitive(a: &str, b: &str) -> bool {
     if a.is_ascii() && b.is_ascii() {
         a.eq_ignore_ascii_case(b)
     } else {
-        a.to_lowercase() == b.to_lowercase()
+        a.chars()
+            .map(fold_windows_case_char)
+            .eq(b.chars().map(fold_windows_case_char))
     }
 }
 
