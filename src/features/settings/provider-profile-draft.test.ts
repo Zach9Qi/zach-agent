@@ -23,7 +23,6 @@ import {
   applySyncedModelsToDraft,
   buildSaveProfilePayload,
   buildSyncModelsPayload,
-  buildTestModelPayloadFromDraft,
   buildTestModelPayloadFromProfile,
   createDraftFromProfile,
   createNewDraft,
@@ -545,32 +544,6 @@ describe("provider-profile-draft 纯函数", () => {
     expect(customDraft.preset).toBe("custom");
     expect(customDraft.name).toBe("");
     expect(customDraft.baseUrl).toBe("");
-
-    // 新建草稿探测不带 profileId，携带输入密钥与 trim 后 model。
-    expect(
-      buildTestModelPayloadFromDraft({ ...zhipu, apiKeyInput: "sk-zhipu-test" }, " glm-5.4 "),
-    ).toEqual({
-      preset: "zhipu",
-      apiKey: "sk-zhipu-test",
-      model: "glm-5.4",
-    });
-
-    // 编辑自定义草稿探测携带 profileId、custom 与输入密钥。
-    const editCustomDraft = {
-      ...createDraftFromProfile(sampleCustomChatProfile, "chat-gw", "deepseek-chat"),
-      apiKeyInput: "sk-custom-temp",
-    };
-    expect(buildTestModelPayloadFromDraft(editCustomDraft, "deepseek-chat")).toEqual({
-      profileId: "chat-gw",
-      preset: "custom",
-      custom: {
-        protocol: "openai_chat_completions",
-        baseUrl: "https://gateway.internal.example",
-        includeUsage: false,
-      },
-      apiKey: "sk-custom-temp",
-      model: "deepseek-chat",
-    });
 
     // 卡片已存配置探测携带 profileId（不带 apiKey），预设不带 custom，自定义带 custom。
     expect(buildTestModelPayloadFromProfile(samplePresetProfile, "claude-sonnet-4-5")).toEqual({

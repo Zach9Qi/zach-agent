@@ -354,7 +354,6 @@ export function ProviderProfilesSection({
           onSaveProfile={onSaveProfile}
           onSyncModels={onSyncModels}
           onKeyCleared={invalidateProfileProbes}
-          {...(onTestModel ? { onTestModel } : {})}
         />
       )}
 

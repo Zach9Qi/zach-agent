@@ -11,8 +11,6 @@ import type {
   SaveProviderProfileInput,
   SyncProviderModelsInput,
   SyncProviderModelsResult,
-  TestProviderModelInput,
-  TestProviderModelResult,
 } from "@/types/ipc-provider";
 
 import {
@@ -35,7 +33,6 @@ import {
 } from "./provider-profile-draft";
 import { ProviderModelsGroup, type ModelOverrideEditorState } from "./ProviderModelsGroup";
 import { ProviderAdvancedGroup, ProviderConnectionGroup } from "./ProviderProfileFormSections";
-import { useProfileDraftProbes } from "./use-profile-draft-probes";
 
 export interface ProviderProfileSavedEvent {
   profileId: string;
@@ -56,7 +53,6 @@ export interface ProviderProfileDialogProps {
   onSaveProfile: (input: SaveProviderProfileInput) => Promise<RuntimeStatusDto>;
   onSyncModels: (input: SyncProviderModelsInput) => Promise<SyncProviderModelsResult>;
   onKeyCleared?: (profileId: string) => void;
-  onTestModel?: (input: TestProviderModelInput) => Promise<TestProviderModelResult>;
 }
 
 export function ProviderProfileDialog({
@@ -73,7 +69,6 @@ export function ProviderProfileDialog({
   onSaveProfile,
   onSyncModels,
   onKeyCleared,
-  onTestModel,
 }: ProviderProfileDialogProps) {
   const [draft, setDraft] = useState<ProfileDraft>(initialDraft);
   const [advancedOpen, setAdvancedOpen] = useState(false);
@@ -101,15 +96,6 @@ export function ProviderProfileDialog({
   const editorBusy = saving || clearingKey || syncing;
   const fieldsDisabled = !configReady || editorBusy;
   const isCustom = draft.preset === "custom";
-
-  const { activeProbeMap, canTestDraftModel, invalidateDialogProbes, handleTestDraftModel } =
-    useProfileDraftProbes({
-      draft,
-      configReady,
-      editorBusy,
-      effectiveKeyConfigured,
-      ...(onTestModel ? { onTestModel } : {}),
-    });
 
   const needsKeyUpdateForOriginChange =
     !draft.isNew &&
@@ -235,7 +221,6 @@ export function ProviderProfileDialog({
     try {
       await onSaveProfile(buildSaveProfilePayload(snapshot, { clearApiKey: true }));
       if (!mountedRef.current) return;
-      invalidateDialogProbes(false);
       onKeyCleared?.(draft.id);
       setDraft((prev) => ({ ...prev, apiKeyInput: "", savedKeyConfigured: false }));
       setDialogError(null);
@@ -299,7 +284,6 @@ export function ProviderProfileDialog({
           disabled={fieldsDisabled}
           clearingKey={clearingKey}
           onPresetChange={(nextPreset) => {
-            invalidateDialogProbes();
             setOverrideEditor((prev) => ({ modelId: null, revealNonce: prev.revealNonce }));
             setDraft((prev) =>
               applyPresetChangeToDraft(
@@ -318,19 +302,16 @@ export function ProviderProfileDialog({
             setDialogFeedback(null);
           }}
           onProtocolChange={(nextProtocol) => {
-            invalidateDialogProbes();
             setDraft((prev) => applyProtocolChangeToDraft(prev, nextProtocol));
             setDialogError(null);
             setDialogFeedback(null);
           }}
           onBaseUrlChange={(baseUrl) => {
-            invalidateDialogProbes();
             setDraft((prev) => ({ ...prev, baseUrl }));
             setDialogError(null);
             setDialogFeedback(null);
           }}
           onApiKeyChange={(apiKeyInput) => {
-            invalidateDialogProbes();
             setDraft((prev) => ({ ...prev, apiKeyInput }));
             setDialogError(null);
             setDialogFeedback(null);
@@ -343,8 +324,6 @@ export function ProviderProfileDialog({
           configReady={configReady}
           editorBusy={editorBusy}
           syncing={syncing}
-          probeStates={activeProbeMap}
-          canTestModel={canTestDraftModel}
           overrideEditor={overrideEditor}
           onSyncModels={() => void handleSyncModels()}
           onAddManualModel={(modelId) => {
@@ -368,11 +347,6 @@ export function ProviderProfileDialog({
             setDialogError(null);
             setDialogFeedback(null);
           }}
-          {...(onTestModel
-            ? {
-                onTestModel: (modelId: string) => void handleTestDraftModel(modelId),
-              }
-            : {})}
         />
 
         <ProviderAdvancedGroup
@@ -382,7 +356,6 @@ export function ProviderProfileDialog({
           disabled={fieldsDisabled}
           onToggleOpen={() => setAdvancedOpen((prev) => !prev)}
           onAuthModeChange={(authMode) => {
-            invalidateDialogProbes();
             setDraft((prev) => ({ ...prev, authMode }));
             setDialogFeedback(null);
           }}
