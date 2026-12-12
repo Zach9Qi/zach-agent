@@ -1,0 +1,83 @@
+/* 语义语法高亮（lowlight HAST .hljs-* 映射到亮/暗 --syntax-*，零内联 style，T-096）。 */
+.code-syntax .hljs-keyword,
+.code-syntax .hljs-selector-tag,
+.code-syntax .hljs-built_in,
+.code-syntax .hljs-template-tag {
+  color: var(--syntax-keyword);
+}
+
+.code-syntax .hljs-string,
+.code-syntax .hljs-regexp,
+.code-syntax .hljs-template-variable,
+.code-syntax .hljs-subst {
+  color: var(--syntax-string);
+}
+
+.code-syntax .hljs-number,
+.code-syntax .hljs-literal,
+.code-syntax .hljs-symbol,
+.code-syntax .hljs-bullet {
+  color: var(--syntax-number);
+}
+
+.code-syntax .hljs-comment,
+.code-syntax .hljs-quote,
+.code-syntax .hljs-doctag {
+  color: var(--syntax-comment);
+  font-style: italic;
+}
+
+.code-syntax .hljs-title.function_,
+.code-syntax .hljs-section,
+.code-syntax .hljs-name {
+  color: var(--syntax-fn);
+}
+
+.code-syntax .hljs-type,
+.code-syntax .hljs-title,
+.code-syntax .hljs-title.class_,
+.code-syntax .hljs-class .hljs-title,
+.code-syntax .hljs-variable.language_ {
+  color: var(--syntax-type);
+}
+
+.code-syntax .hljs-attr,
+.code-syntax .hljs-attribute,
+.code-syntax .hljs-property,
+.code-syntax .hljs-meta,
+.code-syntax .hljs-meta .hljs-keyword,
+.code-syntax .hljs-selector-class,
+.code-syntax .hljs-selector-id,
+.code-syntax .hljs-variable,
+.code-syntax .hljs-params {
+  color: var(--syntax-attr);
+}
+
+.code-syntax .hljs-addition {
+  color: var(--success);
+  background-color: var(--success-soft);
+}
+
+.code-syntax .hljs-deletion {
+  color: var(--danger);
+  background-color: var(--danger-soft);
+}
+
+.code-syntax .hljs-emphasis {
+  font-style: italic;
+}
+
+.code-syntax .hljs-strong {
+  font-weight: 600;
+}
+
+/* Diff 行内字符级变更强调：叠加同行基础浅底实现二级视觉突出，仍保留行外层 computeStyle 纯底色。 */
+.diff-inline-del {
+  background-color: var(--danger-soft);
+  border-radius: var(--radius-xs);
+}
+
+.diff-inline-add {
+  background-color: var(--success-soft);
+  border-radius: var(--radius-xs);
+}
