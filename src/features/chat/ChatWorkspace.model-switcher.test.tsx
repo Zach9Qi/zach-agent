@@ -532,7 +532,7 @@ describe("ChatWorkspace ModelSwitcher 分栏切换、搜索与思考档位", () 
     expect(screen.queryByRole("dialog", { name: "切换模型" })).toBeNull();
   });
 
-  it("ModelSwitcher 行内紧凑展示上下文上限与百万 Token 美元单价，且不改变按钮可访问名称与单行点击选择", async () => {
+  it("ModelSwitcher 行内统一仅展示上下文上限（价格收进悬浮提示），且不改变按钮可访问名称与单行点击选择", async () => {
     const user = userEvent.setup({ delay: null });
     const onSelectActiveModel = vi.fn().mockResolvedValue(undefined);
     const statusWithMeta: RuntimeStatusDto = {
@@ -574,16 +574,18 @@ describe("ChatWorkspace ModelSwitcher 分栏切换、搜索与思考档位", () 
     await user.click(screen.getByRole("button", { name: "模型配置：claude-sonnet-4-5" }));
     const dialog = screen.getByRole("dialog", { name: "切换模型" });
 
-    // 保留精确按钮名称的同时展示紧凑上下文与美元单价（无定价模型仅展示上下文）。
+    // 行内统一仅展示紧凑上下文上限，不拼接美元单价；单价保留于悬停提示中。
     const sonnetBtn = within(dialog).getByRole("button", { name: "claude-sonnet-4-5" });
-    expect(sonnetBtn).toHaveTextContent("1M · $3 / $15");
-    expect(sonnetBtn).toHaveAccessibleDescription("1M · $3 / $15");
+    expect(sonnetBtn).toHaveTextContent("1M");
+    expect(sonnetBtn).not.toHaveTextContent("$");
+    expect(sonnetBtn).toHaveAccessibleDescription("1M");
+    expect(sonnetBtn).toHaveAttribute("title", expect.stringContaining("输入 $3 / 输出 $15"));
 
     const opusBtn = within(dialog).getByRole("button", { name: "claude-opus-4-1" });
     expect(opusBtn).toHaveTextContent("200k");
     expect(opusBtn).not.toHaveTextContent("$");
 
-    // 收藏页签同样紧凑展示且可按 displayName 检索。
+    // 收藏页签同样仅展示上下文上限且可按 displayName 检索。
     await user.click(
       within(within(dialog).getByRole("navigation", { name: "模型分类与服务商" })).getByRole(
         "button",
@@ -591,7 +593,8 @@ describe("ChatWorkspace ModelSwitcher 分栏切换、搜索与思考档位", () 
       ),
     );
     const favBtn = within(dialog).getByRole("button", { name: /deepseek-chat.*OpenAI Chat 网关/ });
-    expect(favBtn).toHaveTextContent("128k · $0");
+    expect(favBtn).toHaveTextContent("128k");
+    expect(favBtn).not.toHaveTextContent("$");
     await pasteText(
       user,
       within(dialog).getByRole("searchbox", { name: "搜索当前列表模型" }),

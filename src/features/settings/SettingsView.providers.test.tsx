@@ -696,8 +696,10 @@ describe("SettingsView 服务商连接配置弹窗与高级参数", () => {
     expect(within(modelList).getByText("Claude Sonnet 4.5")).toBeVisible();
     expect(within(modelList).getAllByText("claude-3-7-sonnet")).toHaveLength(1);
     const sonnetBtn = within(dialog).getByRole("button", {
-      name: "设置模型 claude-sonnet-4-5 覆写（200k · $3 / $15）",
+      name: "设置模型 claude-sonnet-4-5 覆写（200k）",
     });
+    expect(sonnetBtn).not.toHaveTextContent("$");
+    expect(sonnetBtn).toHaveAttribute("title", expect.stringContaining("输入 $3 / 输出 $15"));
     const sonnet37Btn = within(dialog).getByRole("button", {
       name: "设置模型 claude-3-7-sonnet 覆写（200k）",
     });
@@ -712,11 +714,15 @@ describe("SettingsView 服务商连接配置弹窗与高级参数", () => {
     expect(onSaveProfile).not.toHaveBeenCalled();
     expect(within(dialog).queryByLabelText("上下文窗口")).toBeNull();
     expect(within(modelList).getByText("Sonnet 3.7 主力")).toBeVisible();
-    expect(
-      within(dialog).getByRole("button", {
-        name: "设置模型 claude-3-7-sonnet 覆写（128k · $2.5 / $12.5）",
-      }),
-    ).toBeVisible();
+    const updatedSonnet37Btn = within(dialog).getByRole("button", {
+      name: "设置模型 claude-3-7-sonnet 覆写（128k）",
+    });
+    expect(updatedSonnet37Btn).toBeVisible();
+    expect(updatedSonnet37Btn).not.toHaveTextContent("$");
+    expect(updatedSonnet37Btn).toHaveAttribute(
+      "title",
+      expect.stringContaining("输入 $2.5 / 输出 $12.5"),
+    );
 
     // 点击「恢复默认」清空覆写，Escape 仅收起子行并回焦触发按钮。
     await user.click(sonnetBtn);
@@ -725,7 +731,7 @@ describe("SettingsView 服务商连接配置弹窗与高级参数", () => {
     expect(screen.getByRole("dialog", { name: "编辑服务商：Anthropic 官方" })).toBeInTheDocument();
     expect(
       within(dialog).getByRole("button", {
-        name: "设置模型 claude-sonnet-4-5 覆写（$3 / $15）",
+        name: "设置模型 claude-sonnet-4-5 覆写",
       }),
     ).toHaveFocus();
 
@@ -734,7 +740,7 @@ describe("SettingsView 服务商连接配置弹窗与高级参数", () => {
     expect(within(modelList).getByText("Claude Opus 4.1")).toBeVisible();
     expect(
       within(dialog).getByRole("button", {
-        name: "设置模型 claude-sonnet-4-5 覆写（1M · $3 / $15）",
+        name: "设置模型 claude-sonnet-4-5 覆写（1M）",
       }),
     ).toBeVisible();
     expect(within(modelList).queryByText("claude-3-7-sonnet")).toBeNull();
