@@ -84,10 +84,10 @@ export default defineConfig({
     // vmThreads 按 worker 复用 jsdom 后内存/启动开销大幅下降；本地多核机最高用 6 worker，CI 少核机自动贴合核心数防争抢。
     maxWorkers: Math.min(6, Math.max(2, os.availableParallelism())),
     testTimeout: 15_000,
-    // vitest 默认把 CSS 导入替换成空串，连 ?raw 也拿不到原文；只放行 Token 真相源（供
-    // src/test/design-tokens.test.ts 解析）和 Tailwind 默认主题（供 src/test/design-guard.test.ts 读取色族名）。
-    // 组件测试不导入它们，不受影响。
-    css: { include: [/src[\\/]styles\.css/, /tailwindcss[\\/]theme\.css/] },
+    // vitest 默认把 CSS 导入替换成空串，连 ?raw 也拿不到原文；只放行 Token 真相源与子样式模块（供
+    // src/test/design-tokens.test.ts、design-guard.test.ts、frontend-hygiene.test.ts 解析）和
+    // Tailwind 默认主题（供 src/test/design-guard.test.ts 读取色族名）。组件测试不导入它们，不受影响。
+    css: { include: [/src[\\/]styles\.css/, /src[\\/]styles[\\/].*\.css/, /tailwindcss[\\/]theme\.css/] },
     // 常规 UI / 单测用 vmThreads（保持文件级 VM 隔离的同时按 worker 复用 jsdom，消除 50+ 次 jsdom 冷启动）；
     // 需要真实 Node 上下文的守卫测试按域拆分为 node-guards / e2e-guards / harness-guards，
     // 避免日常前端单测拉起 Playwright --list 或 Python hook.py 子进程。

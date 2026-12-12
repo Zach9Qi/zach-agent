@@ -17,8 +17,20 @@ const SAMPLE_FILE = "src/features/sample/Sample.tsx";
 // 独立于规则实现，从 Tailwind 自带主题读取默认色族：升级 Tailwind 新增色族时，
 // 规则若没跟上，下面逐个色族的用例会直接失败。
 const FAMILIES = [...new Set([...String(THEME_SOURCE).matchAll(/--color-([a-z]+)-50\s*:/g)].map((m) => m[1] ?? ""))];
-// 同样独立于规则实现，从 Token 真相源读取全部已声明的变量名；新增 Token 自动进入“不得局部覆盖”的用例。
-const TOKEN_VARS = [...new Set([...String(STYLES_SOURCE).matchAll(/(--[a-z][\w-]*)\s*:/g)].map((m) => m[1] ?? ""))];
+// 同样独立于规则实现，从全站样式真相源（src/styles.css 及 src/styles/*.css）读取全部已声明的变量名；
+// 新增 Token 自动进入“不得局部覆盖”的用例。
+const STYLE_PARTIALS = import.meta.glob<string>("/src/styles/*.css", {
+  query: "?raw",
+  import: "default",
+  eager: true,
+});
+const ALL_STYLES_SOURCE = [
+  String(STYLES_SOURCE),
+  ...Object.entries(STYLE_PARTIALS)
+    .sort(([a], [b]) => a.localeCompare(b))
+    .map(([, content]) => content),
+].join("\n");
+const TOKEN_VARS = [...new Set([...ALL_STYLES_SOURCE.matchAll(/(--[a-z][\w-]*)\s*:/g)].map((m) => m[1] ?? ""))];
 
 let realEslint: ESLint;
 let eslint: ESLint;
@@ -291,9 +303,12 @@ describe("design-guard：硬编码色值与内联样式", () => {
 
 // 审查 T-005 复审第 7 条：--* 放行时可以在局部改写语义 Token，绕开整套白名单。
 describe("design-guard：不得局部覆盖语义 Token 变量", () => {
-  it("从 src/styles.css 读到全部 Token 变量", () => {
+  it("从 src/styles.css 与 src/styles/*.css 读到全部 Token 变量", () => {
+    expect(Object.keys(STYLE_PARTIALS).length).toBeGreaterThanOrEqual(3);
     expect(TOKEN_VARS.length).toBeGreaterThanOrEqual(40);
-    expect(TOKEN_VARS).toEqual(expect.arrayContaining(["--accent", "--elevation-composer", "--color-accent", "--surface-canvas"]));
+    expect(TOKEN_VARS).toEqual(
+      expect.arrayContaining(["--accent", "--elevation-composer", "--color-accent", "--surface-canvas", "--scrollbar-thumb-color"]),
+    );
   });
 
   it.each(TOKEN_VARS)("任意属性类 [%s:x] 被拦截", async (name) => {
