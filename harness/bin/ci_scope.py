@@ -71,8 +71,16 @@ RUST_FILES = frozenset({
 # 同时影响壳层构建、前端与 E2E 的配置及跨端共享黄金契约夹具。
 BOTH_FE_RS_FILES = frozenset({"src-tauri/tauri.conf.json"})
 BOTH_FE_RS_PREFIXES = ("src/test/fixtures/",)
-# 后端 IPC DTO 定义变更须同时触发前端单测（覆盖 ipc-golden-contract 跨端契约校验），无需重跑 Playwright E2E。
-BOTH_RS_FE_UNIT_PREFIXES = ("crates/agent-runtime/src/dto/",)
+# 后端 IPC DTO、共享内核序列化类型与服务商预设/目录定义变更须同时触发前端单测
+# （覆盖 ipc-golden-contract 与 scripts/sync-model-catalog 跨端契约校验），无需重跑 Playwright E2E。
+BOTH_RS_FE_UNIT_PREFIXES = (
+    "crates/agent-runtime/src/dto/",
+    "crates/agent-core/src/",
+)
+BOTH_RS_FE_UNIT_FILES = frozenset({
+    "crates/agent-runtime/src/provider_presets.rs",
+    "crates/agent-runtime/src/model_catalog.rs",
+})
 # 本地 ESLint 插件、.pi/extensions/ TS 扩展与 node tsconfig 同时受前端单测与 harness 约束（不触发 E2E）。
 BOTH_FE_HARNESS_PREFIXES = ("harness/eslint/", ".pi/extensions/")
 BOTH_FE_HARNESS_FILES = frozenset({"tsconfig.node.json"})
@@ -105,7 +113,7 @@ E2E_SMOKE_FILES = frozenset({
     "src/styles.css",
     "src/app/hooks/use-right-pane.ts",
 })
-E2E_SMOKE_PREFIXES = ("src/features/right-pane/",)
+E2E_SMOKE_PREFIXES = ("src/features/right-pane/", "src/styles/")
 E2E_TIMELINE_PREFIXES = ("src/features/chat/timeline/",)
 E2E_CHAT_SCROLL_FILES = frozenset({
     "src/app/App.tsx",
@@ -118,6 +126,7 @@ E2E_CHAT_SCROLL_FILES = frozenset({
     "src/lib/ui/use-stick-to-bottom.ts",
     "src/lib/ui/scrollbar-activity.ts",
 })
+E2E_CHAT_SCROLL_PREFIXES = ("src/styles/",)
 
 
 def _normalize(path: str) -> str:
@@ -155,7 +164,7 @@ def recommended_e2e_specs(paths: list[str]) -> list[str]:
         if p.startswith(E2E_TIMELINE_PREFIXES):
             needed.add("e2e/step-timeline.spec.ts")
             needed.add("e2e/step-timeline-live.spec.ts")
-        if p in E2E_CHAT_SCROLL_FILES:
+        if p in E2E_CHAT_SCROLL_FILES or p.startswith(E2E_CHAT_SCROLL_PREFIXES):
             needed.add("e2e/chat-scroll.spec.ts")
     return [spec for spec in E2E_HINT_ORDER if spec in needed]
 
@@ -175,7 +184,7 @@ def classify_paths(paths: list[str]) -> dict[str, bool]:
             scope["e2e"] = True
             scope["rust"] = True
             continue
-        if p.startswith(BOTH_RS_FE_UNIT_PREFIXES):
+        if p in BOTH_RS_FE_UNIT_FILES or p.startswith(BOTH_RS_FE_UNIT_PREFIXES):
             scope["frontend"] = True
             scope["rust"] = True
             continue

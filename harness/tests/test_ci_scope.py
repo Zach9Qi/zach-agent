@@ -38,6 +38,9 @@ class ClassifyPathsTest(unittest.TestCase):
         for path in (
             "src/app/App.tsx",
             "src/styles.css",
+            "src/styles/scrollbar.css",
+            "src/styles/terminal.css",
+            "src/styles/syntax.css",
             "e2e/tauri-mock.ts",
             "e2e/screenshot.ts",
             "e2e/screenshot.test.ts",
@@ -104,8 +107,9 @@ class ClassifyPathsTest(unittest.TestCase):
 
     def test_rust_paths_enable_only_rust(self):
         for path in (
-            "crates/agent-core/src/lib.rs",
+            "crates/storage-sqlite/src/lib.rs",
             "crates/agent-core/Cargo.toml",
+            "crates/agent-core/tests/integration.rs",
             "src-tauri/src/commands.rs",
             "src-tauri/Cargo.toml",
             "Cargo.lock",
@@ -123,6 +127,10 @@ class ClassifyPathsTest(unittest.TestCase):
         for path in (
             "crates/agent-runtime/src/dto/common.rs",
             "crates/agent-runtime/src/dto/session.rs",
+            "crates/agent-core/src/lib.rs",
+            "crates/agent-core/src/types.rs",
+            "crates/agent-runtime/src/provider_presets.rs",
+            "crates/agent-runtime/src/model_catalog.rs",
         ):
             self.assertEqual(
                 ci_scope.classify_paths([path]),
@@ -290,9 +298,11 @@ class RecommendedE2ESpecsTest(unittest.TestCase):
         """结构守卫：recommended_e2e_specs 引用的 E2E 规格与源码路径/目录均须在仓库真实存在。"""
         for spec in ci_scope.E2E_HINT_ORDER:
             self.assertTrue((ROOT / spec).is_file(), f"缺少 E2E 规格文件：{spec}")
-        for rel in ci_scope.E2E_SMOKE_FILES | ci_scope.E2E_CHAT_SCROLL_FILES:
-            self.assertTrue((ROOT / rel).is_file(), f"E2E 映射引用了不存在的源文件：{rel}")
-        for prefix in ci_scope.E2E_SMOKE_PREFIXES + ci_scope.E2E_TIMELINE_PREFIXES:
+        for rel in ci_scope.E2E_SMOKE_FILES | ci_scope.E2E_CHAT_SCROLL_FILES | ci_scope.BOTH_RS_FE_UNIT_FILES:
+            self.assertTrue((ROOT / rel).is_file(), f"路径映射引用了不存在的源文件：{rel}")
+        for prefix in (
+            ci_scope.E2E_SMOKE_PREFIXES + ci_scope.E2E_TIMELINE_PREFIXES + ci_scope.E2E_CHAT_SCROLL_PREFIXES
+        ):
             self.assertTrue((ROOT / prefix.rstrip("/")).is_dir(), f"E2E 映射引用了不存在的目录前缀：{prefix}")
 
     def test_single_domain_hits(self):
@@ -305,8 +315,14 @@ class RecommendedE2ESpecsTest(unittest.TestCase):
         ):
             self.assertEqual(ci_scope.recommended_e2e_specs([path]), ["e2e/smoke.spec.ts"], path)
 
-        # 顶层画布滚动容器（App.tsx）与滚动条/composer-fade 样式（styles.css）同时涉及 smoke 与 chat-scroll
-        for path in ("src/app/App.tsx", "src/styles.css"):
+        # 顶层画布滚动容器（App.tsx）与全局/子样式（styles.css、src/styles/*.css）同时涉及 smoke 与 chat-scroll
+        for path in (
+            "src/app/App.tsx",
+            "src/styles.css",
+            "src/styles/scrollbar.css",
+            "src/styles/terminal.css",
+            "src/styles/syntax.css",
+        ):
             self.assertEqual(
                 ci_scope.recommended_e2e_specs([path]),
                 ["e2e/smoke.spec.ts", "e2e/chat-scroll.spec.ts"],

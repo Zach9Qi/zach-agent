@@ -591,7 +591,8 @@ class ArchTest(IsolatedGitTestCase):
             (repo / "crates" / "demo" / "tests" / "layering.rs").write_text("fn t() {}\n" * 800, encoding="utf-8")
             (repo / "src" / "ok.tsx").write_text("export const x = 1;\n" * 10, encoding="utf-8")
             (repo / "src" / "ok.test.tsx").write_text("const t = 1;\n" * 800, encoding="utf-8")
-            (repo / "src" / "test" / "helper.ts").write_text("export const h = 1;\n" * 800, encoding="utf-8")
+            (repo / "src" / "test" / "guard.test.ts").write_text("export const t = 1;\n" * 800, encoding="utf-8")
+            (repo / "src" / "test" / "small-helper.ts").write_text("export const h = 1;\n" * 20, encoding="utf-8")
 
             # 存量棘轮文件（恰好等于基线 700 行）
             legacy = repo / "crates" / "demo" / "src" / "legacy.rs"
@@ -605,16 +606,30 @@ class ArchTest(IsolatedGitTestCase):
             with mock.patch.object(core, "ROOT", repo):
                 self.assertEqual(checks.check_arch(POLICY), ([], []))
 
-                # 新文件超 650 行（含前置 #[cfg(test)] mod tests;）必须报错
+                # 新文件超 650 行（含前置 #[cfg(test)] mod tests;、CSS 与 src/test/ 支撑代码）必须报错
                 big_rs = repo / "crates" / "demo" / "src" / "big.rs"
                 big_rs.write_text("#[cfg(test)]\nmod tests;\n" + "fn x() {}\n" * 651, encoding="utf-8")
                 big_ts = repo / "src" / "big.tsx"
                 big_ts.write_text("export const n = 1;\n" * 651, encoding="utf-8")
+                big_css = repo / "src" / "styles.css"
+                big_css.write_text(".a { color: inherit; }\n" * 651, encoding="utf-8")
+                (repo / "src" / "styles").mkdir(parents=True, exist_ok=True)
+                big_sub_css = repo / "src" / "styles" / "extra.css"
+                big_sub_css.write_text(".b { color: inherit; }\n" * 651, encoding="utf-8")
+                big_test_helper = repo / "src" / "test" / "bloated-helper.ts"
+                big_test_helper.write_text("export const h = 1;\n" * 651, encoding="utf-8")
                 errs, _ = checks.check_arch(POLICY)
                 self.assertTrue(any("crates/demo/src/big.rs" in e for e in errs), errs)
                 self.assertTrue(any("src/big.tsx" in e for e in errs), errs)
+                self.assertTrue(any("src/styles.css" in e for e in errs), errs)
+                self.assertTrue(any("src/styles/extra.css" in e for e in errs), errs)
+                self.assertTrue(any("src/test/bloated-helper.ts" in e for e in errs), errs)
+                self.assertFalse(any("guard.test.ts" in e for e in errs), errs)
                 big_rs.unlink()
                 big_ts.unlink()
+                big_css.unlink()
+                big_sub_css.unlink()
+                big_test_helper.unlink()
 
                 # 棘轮反弹（701 > 700）必须报错
                 legacy.write_text("fn l() {}\n" * 701, encoding="utf-8")
@@ -734,11 +749,24 @@ class ArchTest(IsolatedGitTestCase):
                 "@utility composer-fade { background: linear-gradient(green, yellow); }\n",
             ),
             ("src/styles.css", "@utility other-fade { background: linear-gradient(red, blue); }\n"),
+            ("src/styles/terminal.css", ".term { background: linear-gradient(red, blue); }\n"),
+            ("src/styles/syntax.css", "@utility composer-fade { background: linear-gradient(red, blue); }\n"),
             ("src/features/extra.css", "@utility composer-fade { background: linear-gradient(red, blue); }\n"),
         ]
         for rel, css in bad_cases:
             errs = checks.scan_css_gradients(rel, css)
             self.assertTrue(errs, f"应拦截：{rel} -> {css!r}")
+
+        # 端到端验证 check_css_gradients 扫描 src/styles/*.css 子目录
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = Path(tmp)
+            for args in (("init", "-b", "main"), ("config", "user.name", "T"), ("config", "user.email", "t@e.com")):
+                subprocess.run(["git", *args], cwd=repo, check=True, capture_output=True)
+            (repo / "src" / "styles").mkdir(parents=True)
+            (repo / "src" / "styles" / "bad.css").write_text(".x { background: radial-gradient(red, blue); }\n", encoding="utf-8")
+            with mock.patch.object(core, "ROOT", repo):
+                errs_dir = checks.check_css_gradients(POLICY)
+            self.assertTrue(any("src/styles/bad.css" in e for e in errs_dir), errs_dir)
 
     def test_inline_test_lines_ratchet_and_extra_baseline_validation(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -1008,15 +1036,23 @@ class GateTest(IsolatedGitTestCase):
         return rc, calls, [c.args[0].what for c in m_chk.call_args_list], buf.getvalue()
 
     def test_staged_fast_runs_only_static_checks_of_staged_domains(self):
-        # 分支上有 Rust 改动，但暂存区只有前端文件：--staged 只看暂存区
-        branch = {"crates/agent-core/src/lib.rs": {"status": "M", "added": [], "removed": []}}
+        # 分支上有纯 Rust 改动，但暂存区只有前端文件：--staged 只看暂存区
+        branch = {"crates/storage-sqlite/src/lib.rs": {"status": "M", "added": [], "removed": []}}
         rc, calls, checked, out = self._run_gate(["gate", "--staged", "--fast"], branch, ["src/App.tsx"])
         self.assertEqual(rc, 0, out)
         self.assertEqual(sorted(c[0][1:] for c in calls), [["run", "lint"], ["run", "typecheck"]])
         self.assertEqual(checked, ["slop", "tests", "docs", "arch"])
 
-        rc, calls, _, out = self._run_gate(["gate", "--staged", "--fast"], branch, ["crates/agent-core/src/lib.rs"])
+        rc, calls, _, out = self._run_gate(["gate", "--staged", "--fast"], branch, ["crates/storage-sqlite/src/lib.rs"])
         self.assertEqual([c[0][1:] for c in calls], [["fmt", "--all", "--", "--check"]])
+
+        # 暂存 agent-core 源码时须同时触发前端与 Rust 静态检查
+        rc, calls, _, out = self._run_gate(["gate", "--staged", "--fast"], branch, ["crates/agent-core/src/lib.rs"])
+        self.assertEqual(rc, 0, out)
+        self.assertEqual(
+            sorted(c[0][1:] for c in calls),
+            [["fmt", "--all", "--", "--check"], ["run", "lint"], ["run", "typecheck"]],
+        )
 
         rc, calls, checked, out = self._run_gate(["gate", "--staged", "--fast"], {}, ["docs/a.md", "harness/policy.json"])
         self.assertEqual(calls, [], "只改文档与 harness 时 pre-commit 不跑前端、Rust 与 harness 自测")
