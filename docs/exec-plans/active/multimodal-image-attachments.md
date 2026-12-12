@@ -25,8 +25,9 @@ updated: 2026-12-12
 ## 决策日志
 
 - **2026-12-12（立项）**：确认会话级单调 `#N` 编号；三协议采用交错锚点与低水位零前缀扰动；前端 Canvas `<= 2048px` 缩放 + `agent-core` 纯 Rust 魔数/头解析（存储上限 `5 MiB` / 单轮 `10` 张）；Schema 直接由 `v9` 升至 `v10` 不做兼容迁移；不修改 [patterns.md](../../design/patterns.md)（已近 18,000 字符上限）。
-- **2026-12-12（R1 审查收敛）**：取消任意路径 `read_image_file(path)`，改用宿主受控 `pick_image_files` 与 `DragDropEvent::Drop` 短期授权表 `read_dropped_images`（40 命令，防跨工作区读图与 Windows UNC/SMB 泄漏）；用户消息与附件改单事务原子落盘（空会话 `seq = 0`，`TurnRequest.pre_persisted_user_seq`）消除取消/崩溃孤儿领养；跨压缩回注仅凭结构化 `referencedAttachmentIds` 并持久化为 `ImageRef(reattached: true)` 保预算与缓存前缀；补齐纯图发送、输出零 JSON `null`、`ModelOverride::is_empty`、文件名清洗与用户气泡芯片对比度。
+- **2026-12-12（R1 审查收敛）**：取消任意路径 `read_image_file(path)`，改用宿主受控读图（40 命令，防跨工作区读图与 Windows UNC/SMB 泄漏）；用户消息与附件改单事务原子落盘（空会话 `seq = 0`，`TurnRequest.pre_persisted_user_seq`）消除取消/崩溃孤儿领养；跨压缩回注仅凭结构化 `referencedAttachmentIds` 并持久化为 `ImageRef(reattached: true)` 保预算与缓存前缀；补齐纯图发送、输出零 JSON `null`、`ModelOverride::is_empty`、文件名清洗与用户气泡芯片对比度。
+- **2026-12-12（R2 审查收敛）**：原生拖放改用 `watch_image_drops`（`tauri::ipc::Channel<ImageDropEventDto>`，对齐 `terminal_watch_status`，避开被 ACL 禁用的 `core:event:*`/`onDragDropEvent` 且零路径跨 IPC）；`persist_user_message_with_attachments` 回调改 `'static`、明示返回 `(StoredMessage, Vec<SessionAttachmentRecord>)` 且与 `messages.rs` 对称不做额外脱敏；`init_turn_state` 处理 `pre_persisted_user_seq` 时照常发射 `AgentEvent::UserMessagePersisted`；受控读图沙箱校验下沉 `agent-runtime/src/runtime/image_intake.rs`，`src-tauri` 保持薄桥接。
 
 ## 进展
 
-- **2026-12-12**：完成 [ADR-0030](../../architecture/adr/0030-multimodal-image-attachments-and-retention.md) 与 `T-119`～`T-121` 首轮高风险审查缺陷收敛，进入复审。
+- **2026-12-12**：完成 [ADR-0030](../../architecture/adr/0030-multimodal-image-attachments-and-retention.md) 与 `T-119`～`T-121` 两轮高风险审查及全部缺陷收敛，提请人类审阅合并。

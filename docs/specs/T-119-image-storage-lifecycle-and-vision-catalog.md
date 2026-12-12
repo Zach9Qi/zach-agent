@@ -21,7 +21,7 @@ task: T-119
   - `runtime-config` / `runtime-dto` / `scripts`：`AppSettingsConfig` 与 `LoadedAppSettingsConfig` 新增 `attachmentRetentionDays`（默认 `30`，校验 `0..=365`，磁盘加载越界仅单字段回落 `30`）；`CatalogModelSpec`、`ModelOverrideConfig`、`ModelOverrideDto`、`ResolvedModelMetaDto` 新增 `supports_vision: Option<bool>`（全部 `#[serde(default, skip_serializing_if = "Option::is_none")]` + `#[ts(optional)]`，严禁序列化 `null`）；同步更新 `ModelOverrideDto::is_empty` 与 `ModelOverrideConfig::is_empty`；扩展 `scripts/sync-model-catalog.ts`、`scripts/model-catalog-overrides.json` 并同步生成目录与 `src/types/ipc-provider.generated.ts`。
 - 不做：
   - 不修改 `ContentBlock` 枚举新增 `ImageRef` 变体（延后至 [T-120](T-120-image-anchoring-rehydration-and-ipc.md) 与 `context-manager`、三协议适配器及运行期水化同批落地）。
-  - 不新增 `get_attachment_data` / `pick_image_files` / `read_dropped_images` / `set_attachment_retention_days` Tauri 命令及 `SendMessageInput` 附件载荷（归 [T-120](T-120-image-anchoring-rehydration-and-ipc.md)）。
+  - 不新增 `get_attachment_data` / `pick_image_files` / `watch_image_drops` / `set_attachment_retention_days` Tauri 命令及 `SendMessageInput` 附件载荷（归 [T-120](T-120-image-anchoring-rehydration-and-ipc.md)）。
   - 不修改任何前端界面组件（归 [T-121](T-121-chat-image-composer-and-reference-ui.md)）。
 
 ## 行为规格
@@ -29,7 +29,7 @@ task: T-119
 1. **纯 Rust 图像校验、文件名清洗与 `Storage` SPI（`agent-core`）**：
    - 不新增外部依赖（维持 `futures-core`/`serde`/`serde_json`）：验证魔数仅放行 `image/png`、`image/jpeg`、`image/webp`、`image/gif`，解析精确非零 `(width, height)`；强制入库单图 `<= MAX_IMAGE_FILE_BYTES`（`5 MiB`）、单消息 `<= 10` 张；伪造扩展名、坏头或尺寸为 0 立即返回 `CoreError::InvalidInput`。
    - `sanitize_attachment_filename` 剥离路径前缀（`/` 与 `\`）、移除控制字符与 `[` `]` `|`、按 UTF-8 边界截断至 `<= 128` 字符、空白时回退 `image.<ext>`。
-   - `Storage` 新增带默认报错实现的方法：原子写入用户消息与附件 `persist_user_message_with_attachments(session_id, attachments, created_at_ms, build_message: Box<dyn FnOnce(&[SessionAttachmentRecord]) -> Message + Send + '_>)`（保持 `Storage` 对象安全，单事务内按空历史 `next_seq = 0` / 否则 `MAX(seq) + 1` 计算消息序号并分配连续 `seq_no = COALESCE(MAX(seq_no), 0) + 1`，回调构造 `Message` 后复用既有 `security-redact` 脱敏落库，令 T-119 与 T-120 解耦）、列举会话附件、加载单个附件状态/字节、执行统一清理 `cleanup_attachments(retention_days, max_total_bytes, running_session_ids, now_ms)`。
+   - `Storage` 新增带默认报错实现的方法：原子写入用户消息与附件 `persist_user_message_with_attachments(session_id, attachments, created_at_ms, build_message: Box<dyn FnOnce(&[SessionAttachmentRecord]) -> Message + Send>) -> BoxFuture<'_, Result<(StoredMessage, Vec<SessionAttachmentRecord>), CoreError>>`（`'static` 回调以兼容 `SqliteStorage::run_blocking` 的 `spawn_blocking` 约束，保持 `Storage` 对象安全；单事务内按空历史 `next_seq = 0` / 否则 `MAX(seq) + 1` 计算消息序号并分配连续 `seq_no = COALESCE(MAX(seq_no), 0) + 1`，与既有 [messages.rs](../../crates/storage-sqlite/src/messages.rs) 保持一致直接序列化写入 `messages.message_json`、不对用户正文做不对称 `security-redact`，仅对附件文件名执行 `sanitize_attachment_filename` 清洗）、列举会话附件、加载单个附件状态/字节、执行统一清理 `cleanup_attachments(retention_days, max_total_bytes, running_session_ids, now_ms)`。
 2. **Schema v10 与内容寻址存储（`storage-sqlite`）**：
    - 发布前不做迁移，`CURRENT_SCHEMA_VERSION = 10`，非 `0/10` 数据库直接报错拒绝打开。
    - `attachment_blobs(sha256 PRIMARY KEY, media_type, byte_size, width, height, created_at_ms)` 与 `session_attachments(id PRIMARY KEY, session_id NOT NULL REFERENCES sessions(id) ON DELETE CASCADE, seq_no, message_seq, sha256 NOT NULL, filename, media_type, byte_size, width, height, created_at_ms, expired_at_ms)`，附 `UNIQUE(session_id, seq_no)` 与索引；`sha256` 不设 `ON DELETE CASCADE` 外键以保留墓碑。

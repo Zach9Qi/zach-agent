@@ -56,11 +56,11 @@ updated: 2026-12-12
 
 ### 5. 受控 IPC 契约（40 命令）与 Quiet Precision 界面基线
 
-- **严禁任意路径读图命令**：不提供接受任意本地路径的 `read_image_file(path)`，避免跨工作区越权读图与 Windows UNC/SMB NTLMv2 凭据泄漏。所有本地文件接入由桌面宿主直接受控完成，并在打开任何文件前复用 `workspace-sandbox` 拒绝相对路径、`..`、控制字符、UNC 与设备命名空间，且经 `symlink_metadata` 拒绝符号链接/重解析点、校验 `policy.protected_paths` 与后缀/魔数、限额读入 `<= 20 MiB`（供前端 Canvas 缩放后再按 `<= 5 MiB` 入库）。
-- **冻结 4 项新增 IPC 命令（白名单自 36 扩至 40，统一 `input: *Input` 且输出零 `null`）**：
+- **严禁任意路径读图命令与 `core:event:*`**：不提供接受任意本地路径的读图命令，不启用 `tauri-plugin-fs`，也不放开被既有 ACL 禁用的 `core:event:*` / `onDragDropEvent`（`plugin:event|listen`）。所有本地文件校验与受限读入统一下沉至 `crates/agent-runtime`（直接复用已有的 `workspace-sandbox` 与 `policy.protected_paths`）：打开任何文件前先拒绝相对路径、`..`、控制字符、Windows UNC 与设备命名空间，再经 `symlink_metadata` 拒绝符号链接/重解析点、校验受保护路径、光栅图后缀与魔数并限额读取 `<= 20 MiB`（供前端 Canvas 缩放后再按 `<= 5 MiB` 入库）；`src-tauri` 仅保留原生对话选图与 `WindowEvent::DragDrop` 转发。
+- **冻结 4 项新增 IPC 命令（白名单自 36 扩至 40，带参命令统一 `input: *Input`、推送流走 `Channel`、输出零 `null`）**：
   1. `get_attachment_data(input: GetAttachmentDataInput { sessionId, attachmentId }) -> AttachmentDataDto { status: "active" | "expired" | "missing", dataUrl? }`（校验会话归属；`dataUrl` 满足现有 `img-src 'self' asset: data:`，不放宽 CSP）；
-  2. `pick_image_files(input: PickImageFilesInput { maxCount? }) -> PickedImageFilesDto { files, rejectedCount, errors? }`（Rust 侧直接调用系统原生多选框并校验读入，渲染层不触碰任意路径）；
-  3. `read_dropped_images(input: ReadDroppedImagesInput { paths }) -> PickedImageFilesDto`（仅放行由桌面宿主 `WindowEvent::DragDrop(DragDropEvent::Drop)` 登记进短期受控授权表 `DroppedImageRegistry` 的路径，消费后失效或 60s 过期）；
+  2. `pick_image_files(input: PickImageFilesInput { maxCount? }) -> PickedImageFilesDto { files, rejectedCount, errors? }`（Rust 侧直接调用系统原生多选框并交由 `agent-runtime` 校验读入，渲染层不触碰路径）；
+  3. `watch_image_drops(on_event: Channel<ImageDropEventDto>) -> ()`（对齐 `terminal_watch_status` 推送模式；`src-tauri` 在 `WindowEvent::DragDrop` 回调中转发 `enter`/`leave`，并在 `Drop` 时直接调用 `agent-runtime` 安全读图后推送 `{ kind: "drop", files, rejectedCount, errors? }`，零路径字符串跨越 IPC，亦无需 `core:event:*`）；
   4. `set_attachment_retention_days(input: SetAttachmentRetentionDaysInput { retentionDays }) -> RuntimeStatusDto`（更新 `settings.json` 并返回含 `attachmentRetentionDays: u32` 的最新状态）。
 - **扩展已有 DTO**：`SendMessageInput` 增可选 `attachments?: ImageAttachmentInput[]` 与 `referencedAttachmentIds?: string[]`；`StartRunAck` 与 `ChatMessageDto` 增可选 `attachments?: SessionAttachmentDto[]`（`skip_serializing_if = "Vec::is_empty"`，`ChatMessageDto.attachments` 仅投影本条消息新上传附件，不含 `reattached` 内部回注块）。
 - **界面规范（不改动 [patterns.md](../../design/patterns.md)）**：遵循 [设计规范总览](../../design/README.md)、[tokens.md](../../design/tokens.md) 与 [anti-patterns.md](../../design/anti-patterns.md)。用户气泡内 `#N` 芯片使用 `bg-surface-raised border-hairline text-fg`（悬停/联动激活 `bg-surface-raised border-accent text-accent`），避免与气泡底色 `bg-accent-tint` 撞色；助手画布 `#N` 芯片使用 `bg-surface-subtle border-hairline text-fg`（激活 `bg-accent-soft border-accent-border text-accent`），且 `MarkdownContent` 必须跳过 `code`/`pre`/`a` 节点并仅高亮会话已存在 `#N`。
@@ -69,17 +69,17 @@ updated: 2026-12-12
 
 - **备选 A：把 Base64 留在 `messages.message_json` 中**。放弃：SQLite 与投影体积膨胀，无法去重与墓碑回收。
 - **备选 B：引入 `image` Rust crate 做后端缩放**。放弃：增加重型传递依赖与构建/安全面；WebView Canvas 原生可缩放静态图，后端仅需零依赖魔数与头解析。
-- **备选 C：暴露 `read_image_file(path)` 或 `tauri-plugin-fs` 泛读**。放弃：存在任意本地读图与 Windows UNC/SMB 外泄风险；改用宿主受控 `pick_image_files` 与 `DragDropEvent::Drop` 授权表 `read_dropped_images`。
+- **备选 C：暴露 `read_image_file(path)`、`tauri-plugin-fs` 或 `onDragDropEvent`（`core:event:*`）**。放弃：前两者存在任意本地读图与 Windows UNC/SMB 外泄风险，后者违反既有禁用 `core:event:*` ACL；改用宿主受控 `pick_image_files` 与 `watch_image_drops`（`tauri::ipc::Channel`），零路径跨越 IPC。
 - **备选 D：在 `ImageHydrationHook` 中按“最新用户轮”临时注入回注图**。放弃：次轮失去回注图导致 Prompt Cache 前缀突变，且绕过 `context.prepare` 水位估算；改将显式回注持久化为 `ImageRef(reattached: true)`。
 
 ## 后果（好的和坏的）
 
 - **好的**：多图跨轮与跨压缩精确指代零前缀扰动；原子用户轮落盘消除取消/崩溃孤儿领养；宿主受控读图封死任意路径与 UNC 风险；4 重清理将长期磁盘占用封顶在 `500 MiB`。
-- **坏的**：`Storage` SPI 与 Schema v10 需重建本地 v9 开发库；`TurnRequest` 增加 `pre_persisted_user_seq` 分支与 Tauri 拖放事件授权登记表。
+- **坏的**：`Storage` SPI 与 Schema v10 需重建本地 v9 开发库；`TurnRequest` 增加 `pre_persisted_user_seq` 分支（需复用已落盘消息并照常发射 `UserMessagePersisted`）及 Tauri 窗口拖放 `Channel` 订阅状态。
 
 ## 如何机械地守住这个决策
 
 - `crates/agent-core/tests/{layering,manifest}.rs` 持续禁止 `agent-core` 新增外部 IO/图像依赖；`src-tauri/tests/workspace_layering/anti_copy_and_guards.rs` 将 `MAX_IMAGE_FILE_BYTES` 纳入唯一常量守卫。
-- `src-tauri/tests/workspace_layering/` 守卫 `runtime-dto`/`runtime-config` 白名单与 `agent-runtime` 零 SQLite 边界；`src-tauri/tests/layering.rs` 静态检查带路径参数的命令不得绕过 `workspace_sandbox` 与受控授权表直调 `std::fs`。
-- `src-tauri/tests/config_contract.rs` 锁定 40 项命令、ACL 与带参命令统一 `input: *Input` 约束；`ipc_contract` 与 `bun run ipc:check` / `bun run catalog:check` 锁定零 JSON `null` 与契约同步。
+- `src-tauri/tests/workspace_layering/` 守卫 `runtime-dto`/`runtime-config` 白名单与 `agent-runtime` 零 SQLite 边界；`src-tauri/tests/layering.rs` 静态检查桌面命令层不得绕过 `agent-runtime` 安全读图入口直调 `std::fs`；前端分层/ESLint 禁止在 `src/` 导入 `@tauri-apps/api/event` 或调用 `onDragDropEvent`。
+- `src-tauri/tests/config_contract.rs` 锁定 40 项命令、禁 `core:event:*` ACL 与带参命令统一 `input: *Input`（流式命令另加 `Channel`）约束；`ipc_contract` 与 `bun run ipc:check` / `bun run catalog:check` 锁定零 JSON `null` 与契约同步。
 - `storage-sqlite`、`agent-runtime`（含 `memory_storage_parity`）与三家 `provider-*` 单测覆盖 v10 原子落盘、墓碑/回退/TTL/500MiB LRU、前缀稳定、fail-closed 与 `is_empty()`；`design-guard` 与亮/暗双模式核验守卫界面基线。
