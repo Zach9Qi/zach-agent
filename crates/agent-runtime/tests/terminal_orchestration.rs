@@ -527,3 +527,91 @@ async fn streaming_tool_sgr_deltas_preserve_clean_color_and_redact_split_secrets
         "跨 SGR 拆分的敏感凭据行必须脱敏：{delta_text:?}"
     );
 }
+
+async fn wait_arc_exclusive<T>(arc: &Arc<T>, timeout: Duration, label: &str) {
+    let deadline = tokio::time::Instant::now() + timeout;
+    while Arc::strong_count(arc) > 1 {
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "{label} 未在限定时间内退出释放引用，当前 strong_count={}",
+            Arc::strong_count(arc)
+        );
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+}
+
+#[tokio::test]
+async fn terminal_watch_status_replaces_previous_watcher_and_shutdown_stops_attach_forwarder() {
+    let (tmp, runtime) = build_runtime("watch-replace-shutdown").await;
+    let ws = tmp.workspace("ws-watch");
+
+    // 1. 连续两次调用 terminal_watch_status：第一代 watcher 必须立即退出释放 sink1，不再转发后续事件。
+    let sink1 = Arc::new(RecordingRegistrySink::default());
+    let _ = runtime
+        .terminal_watch_status(Arc::clone(&sink1) as Arc<dyn TerminalRegistrySink>)
+        .await
+        .expect("第一次订阅状态应成功");
+    assert_eq!(Arc::strong_count(&sink1), 2);
+
+    let sink2 = Arc::new(RecordingRegistrySink::default());
+    let _ = runtime
+        .terminal_watch_status(Arc::clone(&sink2) as Arc<dyn TerminalRegistrySink>)
+        .await
+        .expect("第二次订阅状态应成功");
+    wait_arc_exclusive(
+        &sink1,
+        Duration::from_secs(5),
+        "第一代 terminal_watch_status watcher",
+    )
+    .await;
+
+    let created = runtime
+        .terminal_create(TerminalCreateInput {
+            cwd: Some(ws.to_string_lossy().into_owned()),
+            cols: Some(80),
+            rows: Some(24),
+        })
+        .await
+        .expect("创建终端失败");
+    sink2
+        .wait_for(Duration::from_secs(5), |ev| {
+            matches!(
+                ev,
+                TerminalRegistryEventDto::Created { session }
+                    if session.terminal_id == created.terminal_id
+            )
+        })
+        .await;
+    assert!(
+        sink1.snapshot().is_empty(),
+        "被替换的第一代 watcher 不得再收到后续注册表事件：{:?}",
+        sink1.snapshot()
+    );
+
+    // 2. terminal_attach 建立转发任务后，shutdown_terminals 必须同时终止 attach 转发任务与当前 watcher。
+    let stream_sink = Arc::new(RecordingStreamSink::default());
+    let _snap = runtime
+        .terminal_attach(
+            TerminalAttachInput {
+                terminal_id: created.terminal_id.clone(),
+            },
+            Arc::clone(&stream_sink) as Arc<dyn TerminalStreamSink>,
+        )
+        .await
+        .expect("attach 应成功");
+    assert_eq!(Arc::strong_count(&stream_sink), 2);
+
+    runtime.shutdown_terminals();
+    wait_arc_exclusive(
+        &stream_sink,
+        Duration::from_secs(5),
+        "terminal_attach 转发任务",
+    )
+    .await;
+    wait_arc_exclusive(
+        &sink2,
+        Duration::from_secs(5),
+        "第二代 terminal_watch_status watcher",
+    )
+    .await;
+}

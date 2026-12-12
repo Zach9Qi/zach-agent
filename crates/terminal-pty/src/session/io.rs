@@ -4,11 +4,11 @@ use std::io::{Read, Write};
 use std::sync::atomic::Ordering;
 use std::sync::{Arc, mpsc as std_mpsc};
 use std::thread;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use agent_core::{ignore_cleanup_err, lock_unpoisoned};
 
-use super::{AWAITING_INPUT_IDLE_THRESHOLD, SessionState, TerminalSession};
+use super::{SessionState, TerminalSession};
 use crate::filter::{
     MAX_DSR_REPLIES_PER_CHUNK, OutputSanitizer, SanitizedAction, SanitizerConfig,
     format_dsr_cursor_reply,
@@ -64,41 +64,113 @@ impl TerminalSession {
 
         let sess = Arc::clone(self);
         let pump_handle = thread::spawn(move || {
-            let mut sanitizer = OutputSanitizer::new(sanitizer_config);
-            let mut batch = Vec::with_capacity(BATCH_FLUSH_BYTES);
-
-            while let Ok(first) = raw_rx.recv() {
-                if sess.closing.load(Ordering::Relaxed) {
-                    continue;
-                }
-                batch.extend_from_slice(&first);
-                let deadline = Instant::now() + BATCH_FLUSH_INTERVAL;
-                while batch.len() < BATCH_FLUSH_BYTES && !sess.closing.load(Ordering::Relaxed) {
-                    let Some(rem) = deadline.checked_duration_since(Instant::now()) else {
-                        break;
-                    };
-                    match raw_rx.recv_timeout(rem) {
-                        Ok(chunk) => batch.extend_from_slice(&chunk),
-                        Err(
-                            std_mpsc::RecvTimeoutError::Timeout
-                            | std_mpsc::RecvTimeoutError::Disconnected,
-                        ) => break,
-                    }
-                }
-                if !batch.is_empty() && !sess.closing.load(Ordering::Relaxed) {
-                    sess.process_raw_batch(&mut sanitizer, &batch);
-                }
-                batch.clear();
-            }
-
-            let exit_code = exit_rx.recv().unwrap_or(-1);
-            sess.handle_process_exit(exit_code);
+            sess.run_pump_loop(raw_rx, exit_rx, sanitizer_config);
         });
 
         let mut threads = lock_unpoisoned(&self.threads);
         threads.push(waiter_handle);
         threads.push(reader_handle);
         threads.push(pump_handle);
+    }
+
+    pub(crate) fn run_pump_loop(
+        &self,
+        raw_rx: std_mpsc::Receiver<Vec<u8>>,
+        exit_rx: std_mpsc::Receiver<i32>,
+        sanitizer_config: SanitizerConfig,
+    ) {
+        let mut sanitizer = OutputSanitizer::new(sanitizer_config);
+        let mut batch = Vec::with_capacity(BATCH_FLUSH_BYTES);
+
+        while let Some(first) = self.recv_next_chunk_or_notify_awaiting(&raw_rx) {
+            if self.closing.load(Ordering::Relaxed) {
+                continue;
+            }
+            batch.extend_from_slice(&first);
+            let deadline = Instant::now() + BATCH_FLUSH_INTERVAL;
+            while batch.len() < BATCH_FLUSH_BYTES && !self.closing.load(Ordering::Relaxed) {
+                let Some(rem) = deadline.checked_duration_since(Instant::now()) else {
+                    break;
+                };
+                match raw_rx.recv_timeout(rem) {
+                    Ok(chunk) => batch.extend_from_slice(&chunk),
+                    Err(
+                        std_mpsc::RecvTimeoutError::Timeout
+                        | std_mpsc::RecvTimeoutError::Disconnected,
+                    ) => break,
+                }
+            }
+            if !batch.is_empty() && !self.closing.load(Ordering::Relaxed) {
+                self.process_raw_batch(&mut sanitizer, &batch);
+            }
+            batch.clear();
+        }
+
+        let exit_code = exit_rx.recv().unwrap_or(-1);
+        self.handle_process_exit(exit_code);
+    }
+
+    fn recv_next_chunk_or_notify_awaiting(
+        &self,
+        raw_rx: &std_mpsc::Receiver<Vec<u8>>,
+    ) -> Option<Vec<u8>> {
+        loop {
+            if self.closing.load(Ordering::Acquire) {
+                return raw_rx.recv().ok();
+            }
+            let Some(wait) = self.awaiting_input_wait_duration() else {
+                return raw_rx.recv().ok();
+            };
+            if wait.is_zero() {
+                self.emit_awaiting_input_if_due();
+                continue;
+            }
+            match raw_rx.recv_timeout(wait) {
+                Ok(chunk) => return Some(chunk),
+                Err(std_mpsc::RecvTimeoutError::Timeout) => {
+                    self.emit_awaiting_input_if_due();
+                }
+                Err(std_mpsc::RecvTimeoutError::Disconnected) => return None,
+            }
+        }
+    }
+
+    fn awaiting_input_wait_duration(&self) -> Option<Duration> {
+        let st = lock_unpoisoned(&self.state);
+        if st.closed
+            || st.awaiting_input_notified
+            || !matches!(st.tracker.command_state(), CommandState::Running { .. })
+        {
+            return None;
+        }
+        Some(
+            self.awaiting_input_threshold
+                .saturating_sub(st.last_output_at.elapsed()),
+        )
+    }
+
+    fn emit_awaiting_input_if_due(&self) {
+        let meta = {
+            if self.closing.load(Ordering::Acquire) {
+                return;
+            }
+            let mut st = lock_unpoisoned(&self.state);
+            if st.closed
+                || st.awaiting_input_notified
+                || !matches!(st.tracker.command_state(), CommandState::Running { .. })
+            {
+                return;
+            }
+            if st.last_output_at.elapsed() < self.awaiting_input_threshold {
+                return;
+            }
+            st.awaiting_input_notified = true;
+            self.meta_locked(&st)
+        };
+        ignore_cleanup_err(
+            self.registry_tx
+                .send(TerminalRegistryEvent::Updated { session: meta }),
+        );
     }
 
     pub(super) fn process_raw_batch(&self, sanitizer: &mut OutputSanitizer, raw: &[u8]) {
@@ -118,7 +190,12 @@ impl TerminalSession {
             for action in actions {
                 match action {
                     SanitizedAction::Display(bytes) => {
-                        if Self::apply_display_bytes(&mut st, &bytes, &mut emit_display) {
+                        if Self::apply_display_bytes(
+                            &mut st,
+                            &bytes,
+                            &mut emit_display,
+                            self.awaiting_input_threshold,
+                        ) {
                             cleared_awaiting_input = true;
                         }
                     }
@@ -130,17 +207,22 @@ impl TerminalSession {
                     }
                     SanitizedAction::Osc633(ev) => {
                         let transition = st.tracker.apply_event(&ev);
-                        if matches!(transition, Osc633Transition::StateChanged)
-                            && matches!(st.tracker.command_state(), CommandState::Running { .. })
-                        {
-                            // 命令刚进入运行态时刷新最近输出时间戳，避免沿用空闲期旧时间瞬间误判 awaiting_input。
-                            st.last_output_at = Instant::now();
+                        if matches!(transition, Osc633Transition::StateChanged) {
+                            if matches!(st.tracker.command_state(), CommandState::Running { .. }) {
+                                // 命令刚进入运行态时刷新最近输出时间戳，避免沿用空闲期旧时间瞬间误判 awaiting_input。
+                                st.last_output_at = Instant::now();
+                            }
+                            st.awaiting_input_notified = false;
                         }
                         if matches!(
                             transition,
                             Osc633Transition::CwdChanged { .. } | Osc633Transition::StateChanged
                         ) {
-                            registry_update = Some(self.meta_locked(&st));
+                            let meta = self.meta_locked(&st);
+                            if meta.awaiting_input {
+                                st.awaiting_input_notified = true;
+                            }
+                            registry_update = Some(meta);
                         }
                     }
                 }
@@ -179,14 +261,17 @@ impl TerminalSession {
         st: &mut SessionState,
         bytes: &[u8],
         emit_display: &mut Vec<u8>,
+        threshold: Duration,
     ) -> bool {
-        let was_awaiting_input = matches!(st.tracker.command_state(), CommandState::Running { .. })
-            && st.last_output_at.elapsed() >= AWAITING_INPUT_IDLE_THRESHOLD;
+        let was_awaiting_input = st.awaiting_input_notified
+            || (matches!(st.tracker.command_state(), CommandState::Running { .. })
+                && st.last_output_at.elapsed() >= threshold);
         st.screen.process(bytes);
         let alt = st.screen.alternate_screen();
         st.tracker.set_alternate_screen(alt);
         emit_display.extend_from_slice(bytes);
         st.last_output_at = Instant::now();
+        st.awaiting_input_notified = false;
         was_awaiting_input
     }
 
@@ -210,6 +295,7 @@ impl TerminalSession {
                 false
             } else {
                 st.tracker.mark_exited(exit_code);
+                st.awaiting_input_notified = false;
                 st.seq = st.seq.saturating_add(1);
                 let seq = st.seq;
                 // 终态 Exited 送达后排空订阅者，使上层转发任务及时退出零泄漏。

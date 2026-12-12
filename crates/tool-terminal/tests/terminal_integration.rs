@@ -672,14 +672,10 @@ async fn massive_output_above_1mib_is_truncated_and_spills_full_log_without_dead
 }
 
 /// Windows 并发测试下为 shell 冷启动预留的超时裕量：
-/// 本地多核环境取 2.0s（与并行矩阵耗时持平且规避抖动），CI 受限环境取 2.5s。
+/// 多核并发同时冷启动数十个 ConPTY + PowerShell 进程时需 3.0s 裕量规避冷启动抖动（远小于 7s/29s 子进程时长）。
 #[cfg(windows)]
 fn windows_timeout_margin_ms() -> u64 {
-    if std::env::var_os("CI").is_some() {
-        2_500
-    } else {
-        2_000
-    }
+    3_000
 }
 
 #[tokio::test]

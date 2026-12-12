@@ -1,7 +1,8 @@
 use crate::filter::SanitizerConfig;
 use crate::screen::{
     DEFAULT_SCROLLBACK_ROWS, MAX_MODEL_OUTPUT_BYTES, VirtualScreen, redact_and_truncate_utf8,
-    redact_display_and_truncate_utf8,
+    redact_display_and_truncate_utf8, truncate_utf8_prefix_preserving_sgr,
+    truncate_utf8_suffix_preserving_sgr,
 };
 
 #[test]
@@ -122,7 +123,7 @@ fn redact_and_truncate_utf8_respects_64kib_cap_and_clean_sgr_line_boundaries() {
 }
 
 #[test]
-fn read_sanitized_dual_full_plain_keeps_over_64kib_redacted_plain_while_capping_display_ansi() {
+fn read_sanitized_dual_full_plain_keeps_over_64kib_redacted_plain_and_display_ansi() {
     let mut screen = VirtualScreen::new(120, 40);
     for i in 0..1_000 {
         screen.process(
@@ -143,5 +144,83 @@ fn read_sanitized_dual_full_plain_keeps_over_64kib_redacted_plain_while_capping_
     assert!(full.plain.contains("row-0000-payload"));
     assert!(full.plain.contains("secret=[REDACTED]"));
     assert!(!full.plain.contains("FULLPLAINSECRET12345678"));
-    assert!(full.display_ansi.len() <= MAX_MODEL_OUTPUT_BYTES);
+    assert!(
+        full.display_ansi.len() > MAX_MODEL_OUTPUT_BYTES,
+        "read_sanitized_dual_full_plain 应对 display_ansi 仅做同源脱敏而不预截断，实际 {}B",
+        full.display_ansi.len()
+    );
+    assert!(full.display_ansi.contains("secret=[REDACTED]"));
+    assert!(!full.display_ansi.contains("FULLPLAINSECRET12345678"));
+}
+
+#[test]
+fn redact_display_tail_truncation_keeps_trailing_newline_last_line_and_plain_numbers() {
+    // 1. 单行超长文本末尾含 `\n` 时，不得把整条最新末行误对齐裁空。
+    let single_with_nl = format!("{}TAIL_KEEP_OK\n", "x".repeat(200));
+    let out_nl = redact_display_and_truncate_utf8(&single_with_nl, 64);
+    assert!(out_nl.len() <= 64);
+    assert!(
+        out_nl.contains("TAIL_KEEP_OK"),
+        "带尾换行的超长末行不得被裁空：{out_nl:?}"
+    );
+
+    // 2. 截断点恰好落在普通数字 "123ms" 的 '1' 处（前方无未闭合 ESC [）时，不得误吞 "123m"。
+    let plain_digits = format!("{}\x1b[0;32mok\x1b[0m 123ms elapsed_end", "z".repeat(40));
+    let target_tail = "123ms elapsed_end";
+    assert_eq!(
+        truncate_utf8_suffix_preserving_sgr(&plain_digits, target_tail.len()),
+        target_tail,
+        "普通数字加 m 不得被误判为残破 SGR 吞掉"
+    );
+    let exact_budget = "[已截断较早输出]\n".len() + target_tail.len();
+    let out_digits = redact_display_and_truncate_utf8(&plain_digits, exact_budget);
+    assert_eq!(
+        out_digits,
+        format!("[已截断较早输出]\n{target_tail}"),
+        "截断点精准落于 '1' 时必须原样保留 123ms elapsed_end：{out_digits:?}"
+    );
+}
+
+#[test]
+fn sgr_prefix_and_suffix_truncation_primitives_preserve_utf8_and_complete_sgr() {
+    let s = "前\x1b[38;5;42m中\x1b[0m尾";
+    // 前缀截断：切在 SGR 内部（ESC / [ / 参数）均回退到 ESC 之前，切在 m 后则保留完整 SGR。
+    assert_eq!(truncate_utf8_prefix_preserving_sgr(s, 3), "前");
+    assert_eq!(truncate_utf8_prefix_preserving_sgr(s, 4), "前");
+    assert_eq!(truncate_utf8_prefix_preserving_sgr(s, 10), "前");
+    assert_eq!(
+        truncate_utf8_prefix_preserving_sgr(s, 13),
+        "前\x1b[38;5;42m"
+    );
+    assert_eq!(
+        truncate_utf8_prefix_preserving_sgr(s, 16),
+        "前\x1b[38;5;42m中"
+    );
+    assert_eq!(
+        truncate_utf8_prefix_preserving_sgr(s, 19),
+        "前\x1b[38;5;42m中"
+    );
+
+    // 后缀截断：遍历所有字节预算，结果必须严格 <= max_bytes 且首尾不含半截 SGR 参数碎片。
+    for max_bytes in 0..=s.len() {
+        let suf = truncate_utf8_suffix_preserving_sgr(s, max_bytes);
+        assert!(suf.len() <= max_bytes);
+        assert!(
+            !suf.starts_with('[')
+                && !suf.starts_with(';')
+                && !suf.starts_with('m')
+                && !suf.as_bytes().first().is_some_and(u8::is_ascii_digit),
+            "max_bytes={max_bytes} 不得残留半截 SGR：{suf:?}"
+        );
+    }
+    // 恰好落在 `\x1b[38;5;42m` 的 `\x1b` 起点时应完整保留该 SGR。
+    assert_eq!(
+        truncate_utf8_suffix_preserving_sgr(s, s.len() - 3),
+        "\x1b[38;5;42m中\x1b[0m尾"
+    );
+    // 落在 `m` 字节上时必须跳过整个已切裂 SGR，而非留下孤立 `m`。
+    assert_eq!(
+        truncate_utf8_suffix_preserving_sgr(s, s.len() - 12),
+        "中\x1b[0m尾"
+    );
 }
