@@ -261,7 +261,8 @@ describe("Playwright E2E 注册清单不变量（日常单模式 vs 全量双模
       );
 
       const requiredVisualDarkAnchors: ReadonlyArray<{ file: string; titlePart: string }> = [
-        { file: "approval-workspace.spec.ts", titlePart: "流内审批卡：普通/高风险形态" },
+        { file: "approval-workspace.spec.ts", titlePart: "流内审批卡：具象记住双作用域" },
+        { file: "approval-workspace.spec.ts", titlePart: "输入舱权限模式胶囊切换" },
         { file: "chat-scroll.spec.ts", titlePart: "T-044 滚动中的正文不从输入舱下方底缝露出半截字" },
         { file: "markdown-message.spec.ts", titlePart: "标题、表格、任务列表、代码块与链接" },
         { file: "settings-providers-policy.spec.ts", titlePart: "同协议多配置管理" },

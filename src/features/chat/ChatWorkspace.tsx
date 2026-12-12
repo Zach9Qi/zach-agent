@@ -1,5 +1,5 @@
-import { ArrowDown, ArrowUp, ChevronsDown, Square, X } from "lucide-react";
-import { useEffect, useRef, type FormEvent, type KeyboardEvent } from "react";
+import { ArrowDown, ArrowUp, ChevronsDown, Eye, Square, X } from "lucide-react";
+import { useEffect, useRef, useState, type FormEvent, type KeyboardEvent } from "react";
 
 import { Button } from "@/lib/ui/button";
 import { useAutoResizeTextarea } from "@/lib/ui/use-auto-resize-textarea";
@@ -17,6 +17,12 @@ import type {
 } from "@/types/ui-chat";
 import type { SettingsTabId } from "@/types/ui-navigation";
 
+import {
+  hasVisibleOpenDialog,
+  isApprovalModeCycleShortcut,
+  nextApprovalMode,
+} from "./composer/approval-mode-options";
+import { ApprovalModeSwitcher } from "./composer/ApprovalModeSwitcher";
 import { ChatEmptyState } from "./composer/ChatEmptyState";
 import { WorkspacePicker } from "./composer/WorkspacePicker";
 import { ChatMessageList } from "./message/ChatMessageList";
@@ -171,6 +177,9 @@ export function ChatWorkspace({
 
   const approvalItems = approvals?.items ?? [];
   const onResolveApproval = approvals?.onResolve ?? NOOP;
+  const approvalModeSaving = approvalMode?.saving ?? false;
+  const approvalModeError = approvalMode?.error ?? null;
+  const onClearApprovalModeError = approvalMode?.onClearError ?? NOOP;
 
   const rewindBusy = rewind?.busy ?? false;
   const onRequestRewind = rewind?.onRequest ?? NOOP;
@@ -187,6 +196,7 @@ export function ChatWorkspace({
   const showScrollToBottom = scroll?.showToBottom ?? false;
   const onScrollToBottom = scroll?.onScrollToBottom ?? NOOP;
 
+  const [approvalModePopoverOpen, setApprovalModePopoverOpen] = useState(false);
   const textareaRef = useRef<HTMLTextAreaElement>(null);
   const handledFocusSignalRef = useRef(focusComposerSignal);
   useAutoResizeTextarea(textareaRef, draft);
@@ -210,6 +220,7 @@ export function ChatWorkspace({
     !isManualCompacting &&
     !sessionLoading &&
     !workspaceSaving &&
+    !approvalModeSaving &&
     !rewindBusy &&
     draft.trim() !== "";
 
@@ -242,6 +253,24 @@ export function ChatWorkspace({
   }
 
   function handleKeyDown(event: KeyboardEvent<HTMLTextAreaElement>) {
+    if (isApprovalModeCycleShortcut(event)) {
+      if (
+        active &&
+        isDesktop &&
+        approvalMode?.onSelect &&
+        !isStreaming &&
+        !isManualCompacting &&
+        !sessionLoading &&
+        !workspaceSaving &&
+        !rewindBusy &&
+        !approvalModeSaving &&
+        !hasVisibleOpenDialog()
+      ) {
+        event.preventDefault();
+        void approvalMode.onSelect(nextApprovalMode(approvalMode.mode));
+      }
+      return;
+    }
     if (event.key === "Escape" && (isStreaming || isManualCompacting)) {
       event.preventDefault();
       event.stopPropagation();
@@ -349,6 +378,25 @@ export function ChatWorkspace({
     </div>
   );
 
+  const approvalModeErrorBar = approvalModeError && !approvalModePopoverOpen && (
+    <div
+      data-approval-mode-error
+      role="alert"
+      className="mb-2 flex items-center justify-between gap-2 rounded-sm bg-danger-soft px-3 py-2 text-ui text-danger"
+    >
+      <span className="min-w-0 flex-1 break-words">{approvalModeError.message}</span>
+      <Button
+        variant="plain"
+        size="icon-sm"
+        aria-label="关闭权限模式错误提示"
+        className="shrink-0"
+        onClick={onClearApprovalModeError}
+      >
+        <X size={13} strokeWidth={1.6} aria-hidden />
+      </Button>
+    </div>
+  );
+
   const composerForm = (
     <form
       onSubmit={handleSubmit}
@@ -372,6 +420,16 @@ export function ChatWorkspace({
         }
         className="block max-h-[min(140px,22vh)] min-h-11 w-full resize-none overflow-y-auto bg-transparent text-body text-fg outline-none placeholder:text-fg-tertiary"
       />
+      {approvalMode?.mode === "read_only" && (
+        <p
+          data-read-only-hint
+          title="仅查看模式：允许只读检查，禁止修改文件与执行命令"
+          className="mt-1.5 flex items-center gap-1.5 truncate text-meta text-fg-secondary"
+        >
+          <Eye size={12} strokeWidth={1.6} aria-hidden className="shrink-0" />
+          <span className="truncate">仅查看模式：禁止修改文件与执行命令</span>
+        </p>
+      )}
       <div className="mt-2 flex min-w-0 items-center gap-1.5 border-t border-hairline pt-2">
         <div className="flex min-w-0 flex-1 items-center gap-1.5">
           <ModelSwitcher
@@ -390,7 +448,7 @@ export function ChatWorkspace({
             active={active}
             workspaceRoot={workspaceRoot}
             recentWorkspaces={recentWorkspaces}
-            disabled={isStreaming || isManualCompacting || sessionLoading}
+            disabled={isStreaming || isManualCompacting || sessionLoading || approvalModeSaving}
             saving={workspaceSaving}
             error={workspaceError}
             onPickDirectory={onPickWorkspace}
@@ -398,6 +456,22 @@ export function ChatWorkspace({
             onClearWorkspace={onClearWorkspace}
             onClearError={onClearWorkspaceError}
           />
+          {approvalMode && (
+            <ApprovalModeSwitcher
+              key={`approval-mode:${sessionKey}`}
+              isDesktop={isDesktop}
+              active={active}
+              mode={approvalMode.mode}
+              disabled={
+                isStreaming || isManualCompacting || sessionLoading || rewindBusy || workspaceSaving
+              }
+              saving={approvalModeSaving}
+              error={approvalModeError}
+              onSelectMode={approvalMode.onSelect ?? NOOP_ASYNC_FALSE}
+              onClearError={onClearApprovalModeError}
+              onOpenChange={setApprovalModePopoverOpen}
+            />
+          )}
         </div>
         {isStreaming ? (
           <Button
@@ -512,6 +586,7 @@ export function ChatWorkspace({
           )}
           {composerErrorAlert}
           {compactionNoticeBar}
+          {approvalModeErrorBar}
           {composerForm}
           {showMetricsBar && (
             <SessionMetricsBar

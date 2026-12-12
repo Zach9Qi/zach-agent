@@ -22,7 +22,7 @@ function makeItem(overrides?: Partial<ApprovalCardItem>): ApprovalCardItem {
 }
 
 describe("ApprovalCard 流内审批卡行为、焦点与记忆选项约束", () => {
-  it("常规待审卡默认焦点落在拒绝按钮，展示中性图标、本会话允许按钮并回传结构化决策", async () => {
+  it("常规待审卡默认焦点落在拒绝按钮，展示中性图标、具象记住规则与双作用域允许按钮并回传结构化决策", async () => {
     const onResolve = vi.fn();
     const item = makeItem({
       arguments: {
@@ -32,12 +32,19 @@ describe("ApprovalCard 流内审批卡行为、焦点与记忆选项约束", () 
       rememberOptions: [
         {
           optionId: "cmd_prefix:cargo_test",
-          label: "总是允许 cargo test 命令",
+          label: "总是允许 `cargo test` 命令",
           payload: { kind: "command_prefix", shell: "gitBash", prefix: ["cargo", "test"] },
         },
       ],
     });
-    render(<ApprovalCard item={item} autoFocus onResolve={onResolve} />);
+    render(
+      <ApprovalCard
+        item={item}
+        workspaceRoot={"C:\\work\\zach-agent"}
+        autoFocus
+        onResolve={onResolve}
+      />,
+    );
 
     const card = screen.getByRole("group", { name: "请求执行终端命令" });
     expect(card).toHaveAttribute("data-approval-status", "pending");
@@ -50,22 +57,38 @@ describe("ApprovalCard 流内审批卡行为、焦点与记忆选项约束", () 
     expect(detail).toHaveTextContent("cwd: /repo/zach-agent");
     expect(detail).toHaveTextContent("cargo test --workspace --all-targets -- --nocapture");
 
+    const rememberDesc = card.querySelector("[data-approval-remember-label]");
+    expect(rememberDesc).not.toBeNull();
+    expect(rememberDesc).toHaveTextContent("记住授权：总是允许 cargo test 命令");
+    expect(rememberDesc?.querySelector("code")).toHaveTextContent("cargo test");
+
     const buttons = within(card).getAllByRole("button");
     expect(buttons.map((button) => button.textContent)).toEqual([
-      "本会话允许：总是允许 cargo test 命令",
+      "附带纠正反馈",
+      "本会话允许",
+      "本工作区持久允许",
       "拒绝",
       "仅本次允许",
     ]);
-    const alwaysBtn = within(card).getByRole("button", { name: "本会话允许：总是允许 cargo test 命令" });
+    const sessionBtn = within(card).getByRole("button", { name: "本会话允许" });
+    const workspaceBtn = within(card).getByRole("button", { name: "本工作区持久允许" });
     const denyBtn = within(card).getByRole("button", { name: "拒绝" });
     const onceBtn = within(card).getByRole("button", { name: "仅本次允许" });
     expect(denyBtn).toHaveFocus();
+    expect(workspaceBtn).toBeEnabled();
 
-    await userEvent.click(alwaysBtn);
+    await userEvent.click(sessionBtn);
     expect(onResolve).toHaveBeenLastCalledWith(item, {
       kind: "approve_and_remember",
       optionId: "cmd_prefix:cargo_test",
       scope: "session",
+    });
+
+    await userEvent.click(workspaceBtn);
+    expect(onResolve).toHaveBeenLastCalledWith(item, {
+      kind: "approve_and_remember",
+      optionId: "cmd_prefix:cargo_test",
+      scope: "workspace",
     });
 
     await userEvent.click(denyBtn);
@@ -73,6 +96,123 @@ describe("ApprovalCard 流内审批卡行为、焦点与记忆选项约束", () 
 
     await userEvent.click(onceBtn);
     expect(onResolve).toHaveBeenLastCalledWith(item, { kind: "approve_once" });
+  });
+
+  it("未绑定工作区（workspaceRoot === null）时禁用本工作区持久允许，多条记住规则支持切换选择", async () => {
+    const onResolve = vi.fn();
+    const item = makeItem({
+      toolName: "read",
+      arguments: { path: "/etc/custom/a.conf" },
+      rememberOptions: [
+        {
+          optionId: "ext_dir:read:0",
+          label: "允许读取目录 `/etc/custom`",
+          payload: { kind: "external_directory", canonicalDir: "/etc/custom", access: "read" },
+        },
+        {
+          optionId: "ext_dir:read:1",
+          label: "允许读取目录 `/opt/shared`",
+          payload: { kind: "external_directory", canonicalDir: "/opt/shared", access: "read" },
+        },
+      ],
+    });
+    const { rerender } = render(
+      <ApprovalCard item={item} workspaceRoot={null} autoFocus={false} onResolve={onResolve} />,
+    );
+
+    const sessionBtn = screen.getByRole("button", { name: "本会话允许" });
+    const workspaceBtn = screen.getByRole("button", { name: "本工作区持久允许" });
+    expect(sessionBtn).toBeEnabled();
+    expect(workspaceBtn).toBeDisabled();
+
+    // 多条规则提供 roving tabIndex 与方向键/Home/End 导航，且 aria-describedby 仅描述当前已选规则。
+    const firstRadio = screen.getByRole("radio", { name: /\/etc\/custom/ });
+    const secondRadio = screen.getByRole("radio", { name: /\/opt\/shared/ });
+    expect(firstRadio).toHaveAttribute("tabindex", "0");
+    expect(secondRadio).toHaveAttribute("tabindex", "-1");
+    expect(sessionBtn).toHaveAccessibleDescription("当前记住授权规则：允许读取目录 /etc/custom");
+
+    firstRadio.focus();
+    await userEvent.keyboard("{ArrowRight}");
+    expect(secondRadio).toHaveFocus();
+    expect(secondRadio).toHaveAttribute("aria-checked", "true");
+    expect(secondRadio).toHaveAttribute("tabindex", "0");
+    expect(firstRadio).toHaveAttribute("tabindex", "-1");
+    expect(sessionBtn).toHaveAccessibleDescription("当前记住授权规则：允许读取目录 /opt/shared");
+
+    await userEvent.keyboard("{Home}");
+    expect(firstRadio).toHaveFocus();
+    expect(firstRadio).toHaveAttribute("aria-checked", "true");
+    await userEvent.keyboard("{End}");
+    expect(secondRadio).toHaveFocus();
+    expect(secondRadio).toHaveAttribute("aria-checked", "true");
+
+    // 绑定工作区后恢复可用，并支持切换选择第 2 条规则。
+    rerender(
+      <ApprovalCard
+        item={item}
+        workspaceRoot="/repo/zach-agent"
+        autoFocus={false}
+        onResolve={onResolve}
+      />,
+    );
+    expect(screen.getByRole("button", { name: "本工作区持久允许" })).toBeEnabled();
+    await userEvent.click(screen.getByRole("button", { name: "本工作区持久允许" }));
+    expect(onResolve).toHaveBeenLastCalledWith(item, {
+      kind: "approve_and_remember",
+      optionId: "ext_dir:read:1",
+      scope: "workspace",
+    });
+  });
+
+  it("支持按需附带拒绝纠正反馈：默认焦点仍在拒绝，支持直接拒绝、Enter 提交 Deny { feedback }、IME 守卫与 Esc 收起回焦", async () => {
+    const onResolve = vi.fn();
+    const parentEsc = vi.fn();
+    const item = makeItem({ rememberOptions: [] });
+
+    render(
+      <div onKeyDown={parentEsc}>
+        <ApprovalCard item={item} autoFocus onResolve={onResolve} />
+      </div>,
+    );
+
+    const denyBtn = screen.getByRole("button", { name: "拒绝" });
+    expect(denyBtn).toHaveFocus();
+
+    // 点击「附带纠正反馈」展开单行输入并聚焦，按 Escape 清空收起并回焦「拒绝」且不冒泡全局 Escape。
+    await userEvent.click(screen.getByRole("button", { name: "附带纠正反馈" }));
+    const input = screen.getByLabelText("拒绝原因或纠正建议");
+    expect(input).toHaveFocus();
+    await userEvent.type(input, "临时草稿");
+    parentEsc.mockClear();
+    await userEvent.keyboard("{Escape}");
+    expect(parentEsc).not.toHaveBeenCalled();
+    expect(screen.queryByLabelText("拒绝原因或纠正建议")).toBeNull();
+    expect(denyBtn).toHaveFocus();
+
+    // 再次展开并输入纠正建议，IME 合成态 Enter 不提交，非合成态 Enter 与点击「拒绝」均提交 { kind: "deny", feedback }。
+    await userEvent.click(screen.getByRole("button", { name: "附带纠正反馈" }));
+    const inputAgain = screen.getByLabelText("拒绝原因或纠正建议");
+    await userEvent.type(inputAgain, "  请改用 bun test  ");
+
+    const composingEnter = new KeyboardEvent("keydown", {
+      key: "Enter",
+      bubbles: true,
+      cancelable: true,
+    });
+    Object.defineProperty(composingEnter, "isComposing", { value: true });
+    inputAgain.dispatchEvent(composingEnter);
+    expect(onResolve).not.toHaveBeenCalled();
+
+    await userEvent.keyboard("{Enter}");
+    expect(onResolve).toHaveBeenLastCalledWith(item, {
+      kind: "deny",
+      feedback: "请改用 bun test",
+    });
+
+    await userEvent.clear(inputAgain);
+    await userEvent.click(denyBtn);
+    expect(onResolve).toHaveBeenLastCalledWith(item, { kind: "deny" });
   });
 
   it("常规 find 在空原因时不渲染说明行，并还原工作区真实目录", () => {
@@ -253,7 +393,8 @@ describe("ApprovalCard 流内审批卡行为、焦点与记忆选项约束", () 
 
     const card = screen.getByRole("group", { name: "请求读取文件" });
     expect(within(card).queryByText("高风险")).toBeNull();
-    expect(within(card).queryByRole("button", { name: /^本会话允许/ })).toBeNull();
+    expect(within(card).queryByRole("button", { name: "本会话允许" })).toBeNull();
+    expect(within(card).queryByRole("button", { name: "本工作区持久允许" })).toBeNull();
     expect(card.querySelector("p code")).toHaveTextContent("path");
 
     const denyBtn = within(card).getByRole("button", { name: "拒绝" });

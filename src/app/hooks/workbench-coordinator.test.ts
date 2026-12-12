@@ -195,4 +195,35 @@ describe("WorkbenchCoordinator 并发协调边界", () => {
     coord.finishCompaction("sB", true);
     expect(coord.commitSessionDetail("sB", staleB.seq)).toEqual({ applied: false });
   });
+
+  it("持久化工作区与权限模式均作废在途 listSeq，并在命中当前会话时作废在途 loadSeq 而不误伤其他会话", () => {
+    const coord = createWorkbenchCoordinator();
+
+    // 1. 当前活跃会话 s1 切入重拉详情且后台有列表刷新，先保存权限模式或工作区均须作废二者。
+    const list1 = coord.beginListRefresh();
+    const sel1 = coord.beginSelectSession("s1");
+    coord.recordApprovalModePersisted("s1");
+    expect(coord.isListRefreshCurrent(list1)).toBe(false);
+    expect(coord.isLoadCurrent(sel1.seq)).toBe(false);
+    expect(coord.commitSessionDetail("s1", sel1.seq)).toEqual({ applied: false });
+
+    const list2 = coord.beginListRefresh();
+    const sel1Retry = coord.beginSelectSession("s1");
+    coord.recordWorkspacePersisted("s1");
+    expect(coord.isListRefreshCurrent(list2)).toBe(false);
+    expect(coord.isLoadCurrent(sel1Retry.seq)).toBe(false);
+    expect(coord.commitSessionDetail("s1", sel1Retry.seq)).toEqual({ applied: false });
+
+    // 2. 用户已切到 s2，后台 s1 持久化完成时仅作废 listSeq，不得击落 s2 在途 loadSeq。
+    const list3 = coord.beginListRefresh();
+    const sel2 = coord.beginSelectSession("s2");
+    coord.recordApprovalModePersisted("s1");
+    expect(coord.isListRefreshCurrent(list3)).toBe(false);
+    expect(coord.isLoadCurrent(sel2.seq)).toBe(true);
+    expect(coord.commitSessionDetail("s2", sel2.seq)).toEqual({
+      applied: true,
+      isRunning: false,
+      terminal: undefined,
+    });
+  });
 });

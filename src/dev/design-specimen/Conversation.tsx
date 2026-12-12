@@ -77,6 +77,8 @@ export function Conversation() {
         <ApprovalCard
           title="请求执行终端命令"
           detail="cargo test -p agent-core --test plugin_loading"
+          rememberLabel="总是允许 cargo test 命令"
+          hasWorkspace
           autoFocus={false}
         />
       </article>

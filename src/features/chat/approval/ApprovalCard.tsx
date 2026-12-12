@@ -1,10 +1,11 @@
-import { CircleSlash, CircleX } from "lucide-react";
-import { Fragment, useEffect, useId, useRef, type ReactNode } from "react";
+import { CircleSlash, CircleX, MessageSquarePlus, X } from "lucide-react";
+import { useEffect, useId, useRef, useState, type ReactNode } from "react";
 
 import { cn } from "@/lib/cn";
 import { HighlightedCodeLines } from "@/lib/code-highlight/HighlightedCode";
 import { diffLines } from "@/lib/line-diff";
 import { Button } from "@/lib/ui/button";
+import { TextField } from "@/lib/ui/text-field";
 import { BuiltinToolIcon } from "@/shared/builtin-tool-icon";
 import {
   asArgRecord,
@@ -17,6 +18,9 @@ import type { ApprovalDecision } from "@/types/ipc-common";
 import type { ApprovalCardItem } from "@/types/ui-chat";
 
 import { EditOpsDiff } from "../timeline/tool-details";
+import { stripInlineBackticks } from "./approval-format";
+import { InlineCodeText } from "./InlineCodeText";
+import { RememberOptionsSelector } from "./RememberOptionsSelector";
 
 export interface ApprovalCardProps {
   item: ApprovalCardItem;
@@ -29,30 +33,6 @@ export interface ApprovalCardProps {
 
 function ApprovalHeaderIcon({ toolName }: { toolName: string }) {
   return <BuiltinToolIcon toolName={toolName} size={16} className="shrink-0 text-accent" />;
-}
-
-const INLINE_CODE_RE = /`([^`]+)`/g;
-
-function renderReasonInlineCode(reason: string): ReactNode {
-  const parts: ReactNode[] = [];
-  let lastIndex = 0;
-  for (const match of reason.matchAll(INLINE_CODE_RE)) {
-    const start = match.index ?? 0;
-    if (start > lastIndex) {
-      parts.push(<Fragment key={`t-${lastIndex}`}>{reason.slice(lastIndex, start)}</Fragment>);
-    }
-    parts.push(
-      <code key={`c-${start}`} className="rounded-xs bg-surface-subtle px-1 font-mono text-fg">
-        {match[1]}
-      </code>,
-    );
-    lastIndex = start + match[0].length;
-  }
-  if (lastIndex === 0) return reason;
-  if (lastIndex < reason.length) {
-    parts.push(<Fragment key={`t-${lastIndex}`}>{reason.slice(lastIndex)}</Fragment>);
-  }
-  return parts;
 }
 
 type ApprovalDetailModel =
@@ -215,23 +195,33 @@ function resolvedStatusText(item: ApprovalCardItem): string {
 }
 
 // 正式流内审批卡（patterns.md 第 5 节、ADR-0028）：
-// - 仅 pending / submitting 渲染完整确认卡：无左侧彩色竖条、无扩散阴影，默认焦点落“拒绝”；
-// - 统一使用中性工具图标与静谧灰阶表面，仅在 `rememberOptions` 非空时展示“本会话允许：…”按钮；
-// - 批准（approved）直接退场（null）；无工具行承接的拒绝/中止收敛为无框单行轻量状态行。
+// - 仅 pending / submitting 渲染完整确认卡：无左侧彩色竖条、无风险等级标签、默认焦点落“拒绝”；
+// - `rememberOptions` 非空时展示具象记住规则及「本会话允许」「本工作区持久允许（仅绑定工作区可用）」；
+// - 支持按需展开拒绝反馈输入并随 `Deny { feedback }` 透传；批准直接退场，无工具行承接的拒绝/中止收敛为单行状态行。
 export function ApprovalCard({
   item,
   workspaceRoot,
   autoFocus = false,
   onResolve,
 }: ApprovalCardProps) {
+  const [selectedOptionId, setSelectedOptionId] = useState<string>(
+    () => item.rememberOptions[0]?.optionId ?? "",
+  );
+  const [feedbackOpen, setFeedbackOpen] = useState(false);
+  const [feedback, setFeedback] = useState("");
   const denyRef = useRef<HTMLButtonElement>(null);
+  const feedbackInputRef = useRef<HTMLInputElement>(null);
   const focusedOnceRef = useRef(false);
   const titleId = useId();
+  const rememberDescId = useId();
   const interactive = item.status === "pending" || item.status === "submitting";
   const submitting = item.status === "submitting";
   const trimmedReason = item.reason.trim();
   const showReason = trimmedReason.length > 0;
-  const primaryRemember = item.rememberOptions[0];
+  const hasWorkspace = typeof workspaceRoot === "string" && workspaceRoot.trim().length > 0;
+  const activeRememberOption =
+    item.rememberOptions.find((opt) => opt.optionId === selectedOptionId) ??
+    item.rememberOptions[0];
 
   useEffect(() => {
     if (autoFocus && item.status === "pending") {
@@ -243,6 +233,17 @@ export function ApprovalCard({
       focusedOnceRef.current = false;
     }
   }, [autoFocus, item.status]);
+
+  useEffect(() => {
+    if (feedbackOpen) {
+      feedbackInputRef.current?.focus({ preventScroll: true });
+    }
+  }, [feedbackOpen]);
+
+  function submitDeny() {
+    const trimmed = feedback.trim();
+    onResolve(item, trimmed.length > 0 ? { kind: "deny", feedback: trimmed } : { kind: "deny" });
+  }
 
   if (item.status === "approved") {
     return null;
@@ -295,11 +296,77 @@ export function ApprovalCard({
       <div className="px-3.5 py-3">
         {showReason && (
           <p className="mb-2 break-words text-meta text-fg-secondary">
-            {renderReasonInlineCode(trimmedReason)}
+            <InlineCodeText text={trimmedReason} />
           </p>
         )}
 
         {renderApprovalDetail(detail)}
+
+        {activeRememberOption && (
+          <RememberOptionsSelector
+            options={item.rememberOptions}
+            selectedOptionId={selectedOptionId}
+            rememberDescId={rememberDescId}
+            submitting={submitting}
+            onSelect={setSelectedOptionId}
+          />
+        )}
+
+        {!feedbackOpen ? (
+          <div className="mt-2 flex items-center">
+            <Button
+              size="xs"
+              variant="plain"
+              className="-ml-2"
+              disabled={submitting}
+              onClick={() => setFeedbackOpen(true)}
+            >
+              <MessageSquarePlus size={12} strokeWidth={1.6} aria-hidden />
+              <span>附带纠正反馈</span>
+            </Button>
+          </div>
+        ) : (
+          <div className="mt-2.5 flex items-center gap-1.5">
+            <TextField
+              ref={feedbackInputRef}
+              width="fill"
+              aria-label="拒绝原因或纠正建议"
+              placeholder="输入拒绝原因或给模型的纠正建议（可选）"
+              value={feedback}
+              disabled={submitting}
+              onChange={(event) => setFeedback(event.target.value)}
+              onKeyDown={(event) => {
+                if (event.key === "Escape" && !event.nativeEvent.isComposing) {
+                  event.preventDefault();
+                  event.stopPropagation();
+                  setFeedback("");
+                  setFeedbackOpen(false);
+                  denyRef.current?.focus();
+                  return;
+                }
+                if (event.key === "Enter" && !event.nativeEvent.isComposing) {
+                  event.preventDefault();
+                  event.stopPropagation();
+                  submitDeny();
+                }
+              }}
+            />
+            <Button
+              variant="plain"
+              size="icon-md"
+              aria-label="收起纠正反馈"
+              title="收起纠正反馈"
+              disabled={submitting}
+              onClick={() => {
+                setFeedback("");
+                setFeedbackOpen(false);
+                denyRef.current?.focus();
+              }}
+            >
+              <X size={14} strokeWidth={1.6} aria-hidden />
+            </Button>
+          </div>
+        )}
 
         {item.error && (
           <div
@@ -311,21 +378,45 @@ export function ApprovalCard({
         )}
 
         <div className="mt-3 flex flex-wrap items-center justify-between gap-2">
-          {primaryRemember && (
-            <Button
-              className="-ml-2.5 h-7 px-2.5"
-              title="仅在当前会话内记住此授权，关闭或切换会话后失效"
-              disabled={submitting}
-              onClick={() =>
-                onResolve(item, {
-                  kind: "approve_and_remember",
-                  optionId: primaryRemember.optionId,
-                  scope: "session",
-                })
-              }
-            >
-              本会话允许：{primaryRemember.label}
-            </Button>
+          {activeRememberOption && (
+            <div className="flex flex-wrap items-center gap-1">
+              <Button
+                variant="plain"
+                className="-ml-2 h-7 px-2"
+                aria-describedby={rememberDescId}
+                title={`仅在当前会话内记住：${stripInlineBackticks(activeRememberOption.label)}`}
+                disabled={submitting}
+                onClick={() =>
+                  onResolve(item, {
+                    kind: "approve_and_remember",
+                    optionId: activeRememberOption.optionId,
+                    scope: "session",
+                  })
+                }
+              >
+                本会话允许
+              </Button>
+              <Button
+                variant="plain"
+                className="h-7 px-2"
+                aria-describedby={rememberDescId}
+                title={
+                  hasWorkspace
+                    ? `持久保存到工作区信任清单：${stripInlineBackticks(activeRememberOption.label)}`
+                    : "未绑定工作区，无法持久允许"
+                }
+                disabled={submitting || !hasWorkspace}
+                onClick={() =>
+                  onResolve(item, {
+                    kind: "approve_and_remember",
+                    optionId: activeRememberOption.optionId,
+                    scope: "workspace",
+                  })
+                }
+              >
+                本工作区持久允许
+              </Button>
+            </div>
           )}
           <div className="ml-auto flex items-center gap-2">
             <Button
@@ -333,7 +424,7 @@ export function ApprovalCard({
               variant="outline"
               className="h-7 px-3"
               disabled={submitting}
-              onClick={() => onResolve(item, { kind: "deny" })}
+              onClick={submitDeny}
             >
               拒绝
             </Button>

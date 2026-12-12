@@ -12,6 +12,7 @@ import {
   detectFallbackPlatform,
   mergeDetailWithTerminal,
   mergeInitialSessionsList,
+  mergePersistedSessionField,
   omitRecordKey,
   SESSION_TITLE_MAX_CHARS,
   sortSessionsByRecency,
@@ -269,5 +270,54 @@ describe("session-helpers 纯函数", () => {
     } finally {
       uaSpy.mockRestore();
     }
+  });
+
+  it("mergePersistedSessionField 局部合并单字段更新且不抹除同会话并发改动与清除后置空工作区", () => {
+    const prev: SessionSummaryDto[] = [
+      makeSession({
+        id: "s1",
+        title: "本地新标题",
+        workspaceRoot: "/repo/a",
+        approvalMode: "auto_edit",
+        updatedAtMs: 500,
+      }),
+    ];
+
+    const afterMode = mergePersistedSessionField(
+      prev,
+      makeSession({
+        id: "s1",
+        title: "旧后端标题",
+        approvalMode: "read_only",
+        updatedAtMs: 400,
+      }),
+      () => false,
+      "approvalMode",
+    );
+    expect(afterMode[0]).toMatchObject({
+      id: "s1",
+      title: "本地新标题",
+      workspaceRoot: "/repo/a",
+      approvalMode: "read_only",
+      updatedAtMs: 500,
+    });
+
+    const afterClearWorkspace = mergePersistedSessionField(
+      afterMode,
+      makeSession({
+        id: "s1",
+        approvalMode: "auto_edit",
+        updatedAtMs: 600,
+      }),
+      () => true,
+      "workspaceRoot",
+    );
+    expect(afterClearWorkspace[0]?.workspaceRoot).toBeUndefined();
+    expect(afterClearWorkspace[0]).toMatchObject({
+      title: "本地新标题",
+      approvalMode: "read_only",
+      updatedAtMs: 600,
+      isActive: true,
+    });
   });
 });

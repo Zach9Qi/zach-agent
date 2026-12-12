@@ -177,6 +177,35 @@ export function upsertSessionSummary(
   return !exists || resortWhenUpdating ? sortSessionsByRecency(next) : next;
 }
 
+/**
+ * 局部合并单字段持久化回写（workspaceRoot 或 approvalMode），避免覆盖同会话本地重命名标题或并发更新的另一字段。
+ */
+export function mergePersistedSessionField(
+  prev: readonly SessionSummaryDto[],
+  updated: SessionSummaryDto,
+  isSessionRunning: (sessionId: string) => boolean,
+  field: "workspaceRoot" | "approvalMode",
+): SessionSummaryDto[] {
+  return prev.map((item) => {
+    if (item.id !== updated.id) return item;
+    const next: SessionSummaryDto = {
+      ...item,
+      updatedAtMs: Math.max(item.updatedAtMs, updated.updatedAtMs),
+      isActive: item.isActive || updated.isActive || isSessionRunning(updated.id),
+    };
+    if (field === "workspaceRoot") {
+      if (updated.workspaceRoot !== undefined) {
+        next.workspaceRoot = updated.workspaceRoot;
+      } else {
+        delete next.workspaceRoot;
+      }
+    } else {
+      next.approvalMode = updated.approvalMode;
+    }
+    return next;
+  });
+}
+
 export function upsertAcceptedSessionSummary(
   prev: readonly SessionSummaryDto[],
   params: {

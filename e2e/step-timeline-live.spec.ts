@@ -751,7 +751,13 @@ for (const scheme of DUAL_SCHEMES) {
           toolName: "exec",
           arguments: { command: "cargo test -p agent-core" },
           reason: "执行测试命令需确认",
-          rememberOptions: [],
+          rememberOptions: [
+            {
+              optionId: "cmd_prefix:cargo_test",
+              label: "总是允许 `cargo test` 命令",
+              payload: { kind: "command_prefix", shell: "gitBash", prefix: ["cargo", "test"] },
+            },
+          ],
         });
 
         // 挂起期间：仅顶部汇总条显示唯一中性“等待审批”；步 1 右侧与待审工具行显示静态冻结耗时，
@@ -780,9 +786,12 @@ for (const scheme of DUAL_SCHEMES) {
         await settleTransitions(page);
         await saveAcceptanceScreenshot(page, testInfo, `t040-approval-paused-${scheme}.png`, { fullPage: true });
 
-        // 批准第 2 步审批：审批卡退场，步 1 秒表从暂停值连续续跑，且终端行自动展开。
+        // 批准第 2 步审批（未绑工作区时本工作区持久允许禁用，点击本会话允许）：审批卡退场，步 1 秒表从暂停值连续续跑，且终端行自动展开。
         const step1Card = step1.locator('[data-approval-card="tu-step1-exec"]');
-        await step1Card.getByRole("button", { name: "仅本次允许" }).click();
+        await expect(step1Card.getByRole("button", { name: "拒绝" })).toBeFocused();
+        await expect(step1Card.getByRole("button", { name: "本会话允许" })).toBeEnabled();
+        await expect(step1Card.getByRole("button", { name: "本工作区持久允许" })).toBeDisabled();
+        await step1Card.getByRole("button", { name: "本会话允许" }).click();
         await expect(step1Card).toHaveCount(0);
         await expect(status).toContainText("正在运行 cargo test -p agent-core");
         await expect(step1ExecRow).toHaveAttribute("aria-expanded", "true");

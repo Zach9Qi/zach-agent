@@ -23,6 +23,7 @@ import {
   appendAcceptedRunMessages,
   clearMissingApiKeyError,
   commitUserMessageInTranscript,
+  mergePersistedSessionField,
   NEW_SESSION_DRAFT_KEY,
   recordStreamCompactedInTranscript,
   recordStreamCompactionFailedInTranscript,
@@ -122,30 +123,25 @@ export function useSessionTranscriptActions({
 
   const applyWorkspacePersisted = useCallback(
     (updated: SessionSummaryDto) => {
-      coord.recordWorkspacePersisted();
+      coord.recordWorkspacePersisted(updated.id);
       setSessions((prev) =>
-        prev.map((item) =>
-          item.id === updated.id
-            ? { ...updated, isActive: updated.isActive || coord.isSessionRunning(updated.id) }
-            : item,
-        ),
+        mergePersistedSessionField(prev, updated, coord.isSessionRunning, "workspaceRoot"),
       );
+      setLoadingSessionId((prev) => (prev === updated.id ? null : prev));
       setTranscripts((prev) => updateInvalidWorkspaceError(prev, updated.id, null));
     },
-    [coord, setSessions, setTranscripts],
+    [coord, setLoadingSessionId, setSessions, setTranscripts],
   );
 
   const applyApprovalModePersisted = useCallback(
     (updated: SessionSummaryDto) => {
+      coord.recordApprovalModePersisted(updated.id);
       setSessions((prev) =>
-        prev.map((item) =>
-          item.id === updated.id
-            ? { ...updated, isActive: updated.isActive || coord.isSessionRunning(updated.id) }
-            : item,
-        ),
+        mergePersistedSessionField(prev, updated, coord.isSessionRunning, "approvalMode"),
       );
+      setLoadingSessionId((prev) => (prev === updated.id ? null : prev));
     },
-    [coord, setSessions],
+    [coord, setLoadingSessionId, setSessions],
   );
 
   const applyWorkspacePersistError = useCallback(

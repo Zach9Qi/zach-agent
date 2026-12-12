@@ -41,6 +41,7 @@ export interface UseChatStreamRunnerOptions {
   isWorkspaceSaving: () => boolean;
   getPendingNewWorkspace: () => string | null;
   resetPendingWorkspace: () => void;
+  isApprovalModeSaving?: () => boolean;
   getPendingNewApprovalMode?: () => ApprovalMode | null;
   resetPendingApprovalMode?: () => void;
   pinChatToBottom: () => void;
@@ -284,6 +285,7 @@ export function useChatStreamRunner({
   isWorkspaceSaving,
   getPendingNewWorkspace,
   resetPendingWorkspace,
+  isApprovalModeSaving,
   getPendingNewApprovalMode,
   resetPendingApprovalMode,
   pinChatToBottom,
@@ -351,7 +353,7 @@ export function useChatStreamRunner({
   }, [currentIsStreaming, view, handleStop]);
 
   function handleSend() {
-    if (!isDesktop || isWorkspaceSaving()) return;
+    if (!isDesktop || isWorkspaceSaving() || isApprovalModeSaving?.()) return;
     const target = coord.getSendTarget();
     const content = readDraft(target.sessionIdForRequest).trim();
     if (content === "") return;
