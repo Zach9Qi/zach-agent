@@ -1,6 +1,7 @@
 import { CircleDollarSign, Clock, Database, Gauge } from "lucide-react";
 import { Fragment, type ReactNode } from "react";
 
+import { formatDuration } from "@/lib/format";
 import { formatMicroUsdCost } from "@/shared/model-metadata";
 
 import {
@@ -12,7 +13,6 @@ import { formatCompactRate } from "../timeline/step-format";
 import { formatCacheHitRate, formatCacheHitTitle } from "./cache-stats";
 import {
   formatSessionCostTitle,
-  formatSessionDuration,
   formatSessionDurationTitle,
   formatSessionRateTitle,
   type SessionMetrics,
@@ -46,7 +46,7 @@ export function SessionMetricsBar({ metrics, context }: SessionMetricsBarProps) 
           <span>
             耗时{" "}
             <span className="font-medium text-fg">
-              {formatSessionDuration(metrics.duration.totalMs)}
+              {formatDuration(metrics.duration.totalMs)}
             </span>
           </span>
         </span>

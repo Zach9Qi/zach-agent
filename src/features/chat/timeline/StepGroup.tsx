@@ -5,6 +5,7 @@ import { ChevronRight, Clock } from "lucide-react";
 import { memo, useId, useState } from "react";
 
 import { cn } from "@/lib/cn";
+import { formatDuration, formatExactDuration, formatLiveDuration } from "@/lib/format";
 import { Collapse } from "@/lib/ui/collapse";
 import { formatMicroUsdCost } from "@/shared/model-metadata";
 import type { ApprovalDecision, Platform } from "@/types/ipc-common";
@@ -22,8 +23,6 @@ import {
   aggregateStepTokens,
   computeLiveElapsedMs,
   computeTokensPerSecond,
-  formatDuration,
-  formatLiveSeconds,
   formatStepCostTitle,
 } from "./step-format";
 import {
@@ -116,11 +115,18 @@ export const StepGroup = memo(function StepGroup({
   // 审批挂起时仅顶部汇总条展示“等待审批”，步头右侧保持静态冻结耗时（无耗时则留空、无额外呼吸点，T-051）。
   const stepRightStatus = isStepRunning
     ? liveStepMs !== undefined
-      ? formatLiveSeconds(liveStepMs)
+      ? formatLiveDuration(liveStepMs)
       : null
     : step.durationMs !== undefined
       ? formatDuration(step.durationMs)
       : null;
+  const stepDurationTitle =
+    !isStepRunning && step.durationMs !== undefined && stepRightStatus !== null
+      ? (() => {
+          const exact = formatExactDuration(step.durationMs);
+          return exact !== stepRightStatus ? exact : undefined;
+        })()
+      : undefined;
 
   const waitingForFirstToken = isStepWaitingForFirstToken(step);
   const showWaitingTtft = waitingForFirstToken && liveStepMs !== undefined;
@@ -192,6 +198,7 @@ export const StepGroup = memo(function StepGroup({
           {stepRightStatus && (
             <span
               data-step-duration
+              title={stepDurationTitle}
               className="shrink-0 text-meta text-fg-secondary tabular-nums"
             >
               {stepRightStatus}
@@ -214,7 +221,7 @@ export const StepGroup = memo(function StepGroup({
                       <Clock size={12} strokeWidth={1.6} aria-hidden className="shrink-0 text-fg-secondary" />
                       <span className="text-fg-secondary">等待首字</span>
                       {" "}
-                      <span className="font-medium text-fg">{formatLiveSeconds(liveStepMs)}</span>
+                      <span className="font-medium text-fg">{formatLiveDuration(liveStepMs)}</span>
                     </span>
                   )}
                   {hasLockedTtft && (

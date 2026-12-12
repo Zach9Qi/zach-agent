@@ -1,4 +1,4 @@
-import { formatDuration } from "./step-format";
+import { formatExactDuration } from "@/lib/format";
 
 // ---- exec 出参解析（格式见 crates/tool-terminal/src/{output.rs,pty_exec.rs}）----
 
@@ -69,6 +69,6 @@ export function terminalStatusLabel(status: TerminalStatus): string {
     case "exit":
       return `退出码 ${status.code}`;
     case "timeout":
-      return `超时（${formatDuration(status.ms)}）已终止`;
+      return `超时（${formatExactDuration(status.ms)}）已终止`;
   }
 }

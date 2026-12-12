@@ -656,4 +656,67 @@ describe("StepTimeline 实时秒表、Anthropic 流首无 ↓0 与审批挂起�
     expect(reasoningMetric).toHaveTextContent("等待审批");
     expect(reasoningMetric?.querySelector(".animate-breathe")).toBeNull();
   });
+
+  it("跨分钟与跨小时的运行中实时秒表与终态汇总/步骤/详情自适应展示分时且保留精确悬停提示", () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(200_000);
+
+    const runningStep: TimelineStep = {
+      id: "r-long:step:0",
+      stepIndex: 0,
+      model: "claude-sonnet-4-5",
+      startedAtMs: 75_000, // 运行 125s -> 2m 05s
+      toolCalls: [],
+      status: "running",
+    };
+
+    const { rerender } = render(
+      <StepTimeline running status="streaming" steps={[runningStep]} summary="等待模型响应" />,
+    );
+    fireEvent.click(screen.getByRole("button", { name: "切换为按步查看" }));
+    expect(document.querySelector("[data-summary-duration]")).toHaveTextContent("2m 05s");
+    expect(document.querySelector("[data-step-duration]")).toHaveTextContent("2m 05s");
+    expect(document.querySelector('[data-metric-group="timing"]')).toHaveTextContent("等待首字 2m 05s");
+
+    // 切入超 1 小时终态：汇总条与步头紧凑显示时分，悬停提示与展开详情保留秒级精度。
+    const completedStep: TimelineStep = {
+      id: "r-long:step:0",
+      stepIndex: 0,
+      model: "claude-sonnet-4-5",
+      thinkingText: "分析构建日志",
+      firstTokenMs: 65_000,
+      modelDurationMs: 135_000,
+      durationMs: 3_912_000,
+      toolCalls: [
+        {
+          toolUseId: "tu-long",
+          toolName: "exec",
+          arguments: { command: "cargo test" },
+          durationMs: 120_000,
+          status: "completed",
+        },
+      ],
+      status: "completed",
+    };
+
+    rerender(<StepTimeline status="completed" steps={[completedStep]} summary="已完成 1 步" />);
+    const summaryDuration = document.querySelector("[data-summary-duration]") as HTMLElement;
+    expect(summaryDuration).toHaveTextContent("1h 05m");
+    expect(summaryDuration).toHaveAttribute("title", "本轮累计耗时 1h 05m 12s");
+
+    // 点开外层时间轴与推理详情行核验步头、首字、工具与展开详情。
+    fireEvent.click(screen.getByRole("button", { name: /已完成 1 步/ }));
+    const stepDuration = document.querySelector("[data-step-duration]") as HTMLElement;
+    expect(stepDuration).toHaveTextContent("1h 05m");
+    expect(stepDuration).toHaveAttribute("title", "1h 05m 12s");
+    expect(document.querySelector('[data-metric-group="timing"]')).toHaveTextContent("首字 1m 05s");
+    expect(document.querySelector('[data-timeline-row="tool"] [data-row-metric]')).toHaveTextContent(
+      "2m 00s",
+    );
+    fireEvent.click(screen.getByRole("button", { name: /推理/ }));
+    const timingDetail = document.querySelector('[data-usage-section="timing"]') as HTMLElement;
+    expect(timingDetail).toHaveTextContent("首字1m 05s");
+    expect(timingDetail).toHaveTextContent("模型2m 15s");
+    expect(timingDetail).toHaveTextContent("整步1h 05m 12s");
+  });
 });
