@@ -10,6 +10,7 @@ import type {
 } from "@/types/ipc-chat";
 import type { ApprovalDecision, ApprovalMode, IpcError } from "@/types/ipc-common";
 import type { ReasoningEffort, RuntimeStatusDto } from "@/types/ipc-provider";
+import type { TerminalShellSyntax } from "@/types/ipc-terminal";
 import type {
   ApprovalCardItem,
   ChatMessage,
@@ -40,6 +41,7 @@ export interface ChatRuntimeSlice {
   status: RuntimeStatusDto | null;
   loading: boolean;
   error: IpcError | null;
+  terminalShellSyntax?: TerminalShellSyntax | null | undefined;
   onSelectModel?: (profileId: string, model: string) => Promise<void>;
   onSetReasoningEffort?: (effort: ReasoningEffort | null) => Promise<void>;
   onSetModelFavorite?: (profileId: string, model: string, favorite: boolean) => Promise<void>;
@@ -546,6 +548,7 @@ export function ChatWorkspace({
           approvals={approvalItems}
           workspaceRoot={workspaceRoot}
           platform={runtime.status?.platform ?? null}
+          terminalShellSyntax={runtime.terminalShellSyntax ?? null}
           chatError={chatError}
           timelineCarriesChatError={timelineCarriesChatError}
           latestPendingKey={latestPendingKey}

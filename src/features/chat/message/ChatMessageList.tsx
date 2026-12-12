@@ -2,6 +2,7 @@ import { Fragment, memo, useMemo, type ReactNode } from "react";
 
 import type { CompactionTriggerKind, SessionCompactionDto } from "@/types/ipc-chat";
 import type { ApprovalDecision, IpcError, Platform } from "@/types/ipc-common";
+import type { TerminalShellSyntax } from "@/types/ipc-terminal";
 import type { ApprovalCardItem, ChatMessage, TimelineStep } from "@/types/ui-chat";
 
 import { ApprovalCard } from "../approval/ApprovalCard";
@@ -107,6 +108,7 @@ interface AssistantMessageRowProps {
   turnApprovals: readonly ApprovalCardItem[];
   workspaceRoot: string | null;
   platform: Platform | null | undefined;
+  terminalShellSyntax?: TerminalShellSyntax | null | undefined;
   turnLatestPendingKey: string | null;
   streamCompactingTrigger: CompactionTriggerKind | null;
   alertError: string | undefined;
@@ -118,6 +120,7 @@ const AssistantMessageRow = memo(function AssistantMessageRow({
   turnApprovals,
   workspaceRoot,
   platform,
+  terminalShellSyntax,
   turnLatestPendingKey,
   streamCompactingTrigger,
   alertError,
@@ -161,6 +164,7 @@ const AssistantMessageRow = memo(function AssistantMessageRow({
           closingStepId={closingStepId}
           workspaceRoot={workspaceRoot}
           platform={platform}
+          terminalShellSyntax={terminalShellSyntax}
           approvalsByStepId={stepApprovals}
           latestPendingApprovalKey={turnLatestPendingKey}
           alertError={alertError}
@@ -229,6 +233,7 @@ export interface ChatMessageListProps {
   approvals: readonly ApprovalCardItem[];
   workspaceRoot: string | null;
   platform?: Platform | null | undefined;
+  terminalShellSyntax?: TerminalShellSyntax | null | undefined;
   chatError: IpcError | null;
   timelineCarriesChatError: boolean;
   latestPendingKey: string | null;
@@ -246,6 +251,7 @@ export const ChatMessageList = memo(function ChatMessageList({
   approvals,
   workspaceRoot,
   platform,
+  terminalShellSyntax,
   chatError,
   timelineCarriesChatError,
   latestPendingKey,
@@ -343,6 +349,7 @@ export const ChatMessageList = memo(function ChatMessageList({
             turnApprovals={turnApprovals}
             workspaceRoot={workspaceRoot}
             platform={platform}
+            terminalShellSyntax={terminalShellSyntax}
             turnLatestPendingKey={turnLatestPendingKey}
             streamCompactingTrigger={activeStreamCompacting}
             alertError={timelineAlertError}

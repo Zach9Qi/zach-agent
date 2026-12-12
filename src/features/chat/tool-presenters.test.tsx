@@ -13,6 +13,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 
 import type { Platform } from "@/types/ipc-common";
 import type { ToolOutputDto } from "@/types/ipc-chat";
+import type { TerminalShellSyntax } from "@/types/ipc-terminal";
 import type { TimelineToolCall, TimelineToolCallStatus } from "@/types/ui-chat";
 
 import { parseTerminalOutput } from "./timeline/terminal-output";
@@ -58,10 +59,11 @@ function renderDetail(
   toolCall: TimelineToolCall,
   workspaceRoot?: string | null,
   platform?: Platform | null,
+  terminalShellSyntax?: TerminalShellSyntax | null,
 ) {
   return render(
     <section aria-label="详情">
-      {presentTool(toolCall, { workspaceRoot, platform }).detail}
+      {presentTool(toolCall, { workspaceRoot, platform, terminalShellSyntax }).detail}
     </section>,
   );
 }
@@ -493,7 +495,7 @@ describe("presentTool 展开区（详情）", () => {
     expect(detail).not.toHaveTextContent('"path"');
   });
 
-  it("exec：按平台呈现原生提示符（Windows PS 完整路径 / POSIX 目录 $）、命令高亮、复制按钮与异常状态收口", async () => {
+  it("exec：全平台统一呈现 zsh 风格短目录提示符、按生效 shell 语法区分高亮与转义、复制按钮与异常状态收口", async () => {
     const execCall = call(
       "exec",
       { command: "cargo test\n--all", cwd: "crates" },
@@ -510,7 +512,11 @@ describe("presentTool 展开区（详情）", () => {
 
     const command = screen.getByText((_, node) => node?.tagName === "CODE" && node.textContent === "cargo test\n--all");
     expect(command).toBeInTheDocument();
-    expect(container.querySelector("[data-inline-terminal-prompt]")?.textContent).toBe("crates $");
+    const macPrompt = container.querySelector("[data-inline-terminal-prompt]");
+    expect(macPrompt?.textContent).toBe("➜ crates");
+    expect(macPrompt?.getAttribute("title")).toBe("/Users/demo/zach-agent/crates");
+    expect(macPrompt?.getAttribute("data-prompt-syntax")).toBe("posix");
+    expect(container.querySelector("[data-inline-terminal-cmd]")?.getAttribute("data-cmd-syntax")).toBe("posix");
     expect(container.querySelector('[data-cmd-token="cmdlet"]')?.textContent).toBe("cargo");
     // 退出码由 ToolRow 触发行单处呈现，内嵌终端视口内不再重复印状态行。
     expect(screen.queryByText("退出码 1")).not.toBeInTheDocument();
@@ -536,18 +542,64 @@ describe("presentTool 展开区（详情）", () => {
     });
     unmount();
 
-    // Windows 路径自动呈 PowerShell 原生提示符 `PS <完整路径>>`
+    // Windows PowerShell：统一短目录提示符 `➜ <目录名>`（悬停展示完整 Windows 路径）+ powerShell 语法高亮
     const winRendered = renderDetail(
-      call("exec", { command: "Get-ChildItem -File", cwd: "crates/core" }, { output: "exit 0" }),
+      call(
+        "exec",
+        { command: 'Get-ChildItem "C:\\Users\\demo\\" -File', cwd: "crates/core" },
+        { output: "exit 0" },
+      ),
       "C:\\Users\\demo\\zach-agent",
       "windows",
+      "powerShell",
     );
-    expect(winRendered.container.querySelector("[data-inline-terminal-prompt]")?.textContent).toBe(
-      "PS C:\\Users\\demo\\zach-agent\\crates\\core>",
-    );
+    const winPrompt = winRendered.container.querySelector("[data-inline-terminal-prompt]");
+    expect(winPrompt?.textContent).toBe("➜ core");
+    expect(winPrompt?.getAttribute("title")).toBe("C:\\Users\\demo\\zach-agent\\crates\\core");
+    expect(winPrompt?.getAttribute("data-prompt-syntax")).toBe("powerShell");
+    expect(
+      winRendered.container.querySelector("[data-inline-terminal-cmd]")?.getAttribute("data-cmd-syntax"),
+    ).toBe("powerShell");
     expect(winRendered.container.querySelector('[data-cmd-token="cmdlet"]')?.textContent).toBe("Get-ChildItem");
+    expect(winRendered.container.querySelector('[data-cmd-token="string"]')?.textContent).toBe('"C:\\Users\\demo\\"');
     expect(winRendered.container.querySelector('[data-cmd-token="flag"]')?.textContent).toBe("-File");
     winRendered.unmount();
+
+    // Windows Git Bash（platform === "windows" 且 terminalShellSyntax === "posix"）：
+    // 不回落 PowerShell 语法，使用 POSIX 提示符色与反斜杠双引号转义规则
+    const gitBashRendered = renderDetail(
+      call("exec", { command: 'echo "a\\"b" | wc -c' }, { output: "exit 0\n4" }),
+      "C:\\Users\\demo\\zach-agent",
+      "windows",
+      "posix",
+    );
+    const gitBashPrompt = gitBashRendered.container.querySelector("[data-inline-terminal-prompt]");
+    expect(gitBashPrompt?.textContent).toBe("➜ zach-agent");
+    expect(gitBashPrompt?.getAttribute("title")).toBe("C:\\Users\\demo\\zach-agent");
+    expect(gitBashPrompt?.getAttribute("data-prompt-syntax")).toBe("posix");
+    expect(
+      gitBashRendered.container.querySelector("[data-inline-terminal-cmd]")?.getAttribute("data-cmd-syntax"),
+    ).toBe("posix");
+    expect(
+      Array.from(gitBashRendered.container.querySelectorAll('[data-cmd-token="cmdlet"]')).map(
+        (node) => node.textContent,
+      ),
+    ).toEqual(["echo", "wc"]);
+    expect(gitBashRendered.container.querySelector('[data-cmd-token="string"]')?.textContent).toBe('"a\\"b"');
+    gitBashRendered.unmount();
+
+    // 无工作区且无 cwd 时精确回退为纯 `➜`，不带 title 与目录节点
+    const bareRendered = renderDetail(
+      call("exec", { command: "pwd" }, { output: "exit 0\n/\n" }),
+      null,
+      "linux",
+      "posix",
+    );
+    const barePrompt = bareRendered.container.querySelector("[data-inline-terminal-prompt]");
+    expect(barePrompt?.textContent).toBe("➜");
+    expect(barePrompt?.hasAttribute("title")).toBe(false);
+    expect(bareRendered.container.querySelector("[data-inline-terminal-prompt-dir]")).toBeNull();
+    bareRendered.unmount();
   });
 
   it("exec 成功终态静默收尾，超时仅经 errorNote 交由触发行单处呈现而不在终端视口重复", () => {
@@ -588,7 +640,7 @@ describe("presentTool 展开区（详情）", () => {
       "macos",
     );
     const detail = screen.getByRole("region", { name: "详情" });
-    expect(container.querySelector("[data-inline-terminal-prompt]")?.textContent).toBe("zach-agent $");
+    expect(container.querySelector("[data-inline-terminal-prompt]")?.textContent).toBe("➜ zach-agent");
     expect(detail).toHaveTextContent("cargo build");
     expect(container.querySelector("[data-inline-terminal-cursor]")).toBeInTheDocument();
     expect(detail).not.toHaveTextContent("退出码");
@@ -663,7 +715,8 @@ describe("presentTool 展开区（详情）", () => {
     const { rerender, container } = render(
       <InlineTerminalDetail
         command="cargo test"
-        promptText="PS C:\demo>"
+        promptDir="demo"
+        commandSyntax="powerShell"
         running
         liveOutput={{ text: "line 1\n", truncated: false }}
       />,
@@ -682,7 +735,8 @@ describe("presentTool 展开区（详情）", () => {
     rerender(
       <InlineTerminalDetail
         command="cargo test"
-        promptText="PS C:\demo>"
+        promptDir="demo"
+        commandSyntax="powerShell"
         running
         liveOutput={{ text: "line 1\nline 2\n", truncated: false }}
       />,
@@ -695,7 +749,8 @@ describe("presentTool 展开区（详情）", () => {
     rerender(
       <InlineTerminalDetail
         command="cargo test"
-        promptText="PS C:\demo>"
+        promptDir="demo"
+        commandSyntax="powerShell"
         running
         liveOutput={{ text: "line 1\nline 2\nline 3\n", truncated: false }}
       />,
@@ -708,7 +763,8 @@ describe("presentTool 展开区（详情）", () => {
     rerender(
       <InlineTerminalDetail
         command="cargo test"
-        promptText="PS C:\demo>"
+        promptDir="demo"
+        commandSyntax="powerShell"
         running
         liveOutput={{ text: "line 1\nline 2\nline 3\nline 4\n", truncated: false }}
       />,
@@ -716,7 +772,7 @@ describe("presentTool 展开区（详情）", () => {
     expect(viewport.scrollTop).toBe(400);
 
     // 静默成功退出且无输出时仅保留固定命令栏，不渲染空输出滚动视口
-    rerender(<InlineTerminalDetail command="touch a.txt" promptText="$" />);
+    rerender(<InlineTerminalDetail command="touch a.txt" />);
     expect(container.querySelector("[data-inline-terminal-command]")).not.toBeNull();
     expect(container.querySelector("[data-inline-terminal-viewport]")).toBeNull();
   });

@@ -1171,8 +1171,10 @@ for (const scheme of DUAL_SCHEMES) {
       await histExecRow.click();
       const histInline = page.locator("[data-inline-terminal]").first();
       await expect(histInline).toBeVisible();
-      await expect(histInline.locator("[data-inline-terminal-prompt]")).toHaveText(
-        "PS C:\\Users\\demo\\zach-agent>",
+      await expect(histInline.locator("[data-inline-terminal-prompt]")).toHaveText("➜ zach-agent");
+      await expect(histInline.locator("[data-inline-terminal-prompt]")).toHaveAttribute(
+        "title",
+        "C:\\Users\\demo\\zach-agent",
       );
       await expect(histInline).toContainText("cargo test -p terminal-pty");
       await expect(histInline.locator('[data-cmd-token="cmdlet"]')).toHaveText("cargo");

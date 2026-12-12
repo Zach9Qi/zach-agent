@@ -103,8 +103,10 @@ for (const scheme of DUAL_SCHEMES) {
           return { border: style.borderTopWidth, shadow: style.boxShadow };
         });
         expect(detailFrame).toEqual({ border: "1px", shadow: "none" });
-        await expect(execDetail.locator("[data-inline-terminal-prompt]")).toHaveText(
-          /PS .*crates\\agent-core>/,
+        await expect(execDetail.locator("[data-inline-terminal-prompt]")).toHaveText("➜ crates/agent-core");
+        await expect(execDetail.locator("[data-inline-terminal-prompt]")).toHaveAttribute(
+          "title",
+          /crates\\agent-core$/,
         );
         await expect(execDetail.locator("code", { hasText: "cargo test --workspace" })).toBeVisible();
         await expect(execDetail.getByRole("button", { name: "复制命令" })).toBeVisible();

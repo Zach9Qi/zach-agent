@@ -8,6 +8,7 @@ import { cn } from "@/lib/cn";
 import { Collapse } from "@/lib/ui/collapse";
 import { formatMicroUsdCost } from "@/shared/model-metadata";
 import type { ApprovalDecision, Platform } from "@/types/ipc-common";
+import type { TerminalShellSyntax } from "@/types/ipc-terminal";
 import type {
   ApprovalCardItem,
   ChatMessageStatus,
@@ -72,6 +73,7 @@ export interface StepGroupProps {
   hideText: boolean;
   workspaceRoot?: string | null | undefined;
   platform?: Platform | null | undefined;
+  terminalShellSyntax?: TerminalShellSyntax | null | undefined;
   approvals: readonly ApprovalCardItem[];
   latestPendingApprovalKey: string | null;
   alertError?: string | undefined;
@@ -88,6 +90,7 @@ export const StepGroup = memo(function StepGroup({
   hideText,
   workspaceRoot,
   platform,
+  terminalShellSyntax,
   approvals,
   latestPendingApprovalKey,
   alertError,
@@ -292,6 +295,7 @@ export const StepGroup = memo(function StepGroup({
                   stepVisible={stepVisible}
                   workspaceRoot={workspaceRoot}
                   platform={platform}
+                  terminalShellSyntax={terminalShellSyntax}
                   approvals={approvalsByToolUseId.get(row.call.toolUseId) ?? EMPTY_APPROVALS}
                   latestPendingApprovalKey={latestPendingApprovalKey}
                   alertError={alertError}

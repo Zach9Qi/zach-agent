@@ -7,6 +7,7 @@ import { THEME_STORAGE_KEY } from "@/lib/theme";
 import { App } from "./App";
 import {
   makeDefaultStatus,
+  makeDefaultTerminalShells,
   pasteInto,
   resetDesktopTestEnv,
   setupDesktopMock,
@@ -222,7 +223,7 @@ describe("App 桌面工作台：独立设置页、服务商同步与模型连通
     await user.keyboard("{Escape}");
 
     // 进入设置页“通用”关闭“不限”开关并保存 40 步，验证调用 set_max_steps；
-    // 同时验证打开设置页拉取一次 get_terminal_shells，切换 shell 后直接以返回值更新状态不再额外请求。
+    // 同时验证冷启动与打开设置页各拉取一次 get_terminal_shells，切换 shell 后直接以返回值更新状态不再额外请求。
     await user.click(screen.getByRole("button", { name: "设置" }));
     const unlimitedSwitch = await screen.findByRole("switch", { name: "不限" });
     await user.click(unlimitedSwitch);
@@ -238,7 +239,7 @@ describe("App 桌面工作台：独立设置页、服务商同步与模型连通
     });
     expect(
       harness.invoke.mock.calls.filter(([cmd]) => cmd === "get_terminal_shells"),
-    ).toHaveLength(1);
+    ).toHaveLength(2);
     await user.click(shellTrigger);
     await user.click(
       within(screen.getByRole("listbox")).getByRole("option", { name: "Windows PowerShell 5.1" }),
@@ -249,7 +250,7 @@ describe("App 桌面工作台：独立设置页、服务商同步与模型连通
     expect(shellTrigger).toHaveTextContent("Windows PowerShell 5.1");
     expect(
       harness.invoke.mock.calls.filter(([cmd]) => cmd === "get_terminal_shells"),
-    ).toHaveLength(1);
+    ).toHaveLength(2);
   });
 
   it("设置页保存有效 API 密钥后经 onApiKeyReady 自动清除空白新会话与已有会话的 MISSING_API_KEY 报错且不误清其他错误", async () => {
@@ -604,5 +605,103 @@ describe("App 桌面工作台：独立设置页、服务商同步与模型连通
       expect(detailCallsAfter).toBe(detailCallsBefore + 1);
     });
     expect(await screen.findByRole("button", { name: /上下文\s*40%/ })).toBeInTheDocument();
+  });
+
+  it("Windows 配置 Git Bash 时冷启动即让对话内联终端以 POSIX 语法渲染统一短目录提示符，且设置页切换 shell 后实时同步", async () => {
+    const user = userEvent.setup({ delay: null });
+    const baseShells = makeDefaultTerminalShells("windows");
+    const gitBashOption = baseShells.options.find((option) => option.id === "gitBash") ?? null;
+    setupDesktopMock({
+      platform: "windows",
+      apiKeyConfigured: true,
+      initialTerminalShells: {
+        ...baseShells,
+        selected: "gitBash",
+        effective: gitBashOption,
+      },
+      initialSessions: [
+        {
+          id: "s-shell",
+          title: "Git Bash 验证",
+          workspaceRoot: "C:\\Users\\demo\\zach-agent",
+          approvalMode: "auto_edit",
+          createdAtMs: 1_000,
+          updatedAtMs: 2_000,
+          isActive: false,
+        },
+      ],
+      initialMessages: {
+        "s-shell": [
+          { id: "u-1", role: "user", content: "统计源码行数", createdAtMs: 1_000 },
+          {
+            id: "a-1",
+            role: "assistant",
+            content: "统计完成",
+            status: "completed",
+            createdAtMs: 2_000,
+            steps: [
+              {
+                id: "run-1:step:0",
+                stepIndex: 0,
+                status: "completed",
+                durationMs: 600,
+                toolCalls: [
+                  {
+                    toolUseId: "tu-exec-1",
+                    toolName: "exec",
+                    arguments: { command: "find src -name '*.ts' | wc -l" },
+                    output: { content: [{ type: "text", text: "exit 0\n42\n" }], isError: false },
+                    durationMs: 600,
+                    status: "completed",
+                  },
+                ],
+              },
+              {
+                id: "run-1:step:1",
+                stepIndex: 1,
+                status: "completed",
+                text: "统计完成",
+                toolCalls: [],
+              },
+            ],
+          },
+        ],
+      },
+    });
+    render(<App />);
+
+    await screen.findByText("统计完成");
+    await user.click(screen.getByRole("button", { name: /已完成 2 步/ }));
+    await user.click(screen.getByRole("button", { name: /^运行 find src -name '\*\.ts' \| wc -l/ }));
+
+    const detail = screen.getByRole("region", { name: /运行 find src .* 的详情/ });
+    await waitFor(() => {
+      expect(detail.querySelector("[data-inline-terminal-prompt]")?.textContent).toBe("➜ zach-agent");
+      expect(detail.querySelector("[data-inline-terminal-prompt]")?.getAttribute("data-prompt-syntax")).toBe("posix");
+      expect(detail.querySelector("[data-inline-terminal-cmd]")?.getAttribute("data-cmd-syntax")).toBe("posix");
+    });
+
+    // 进入设置页切换为 Windows PowerShell 5.1 并返回对话，内嵌终端语法同步切回 powerShell，目录提示符保持统一形态。
+    await user.click(screen.getByRole("button", { name: "设置" }));
+    const shellTrigger = await screen.findByRole("combobox", { name: "终端 shell" });
+    await waitFor(() => {
+      expect(shellTrigger).toHaveTextContent("Git Bash");
+    });
+    await user.click(shellTrigger);
+    await user.click(
+      within(screen.getByRole("listbox")).getByRole("option", { name: "Windows PowerShell 5.1" }),
+    );
+    await waitFor(() => {
+      expect(shellTrigger).toHaveTextContent("Windows PowerShell 5.1");
+    });
+
+    await user.click(screen.getByRole("button", { name: "返回对话" }));
+    await waitFor(() => {
+      expect(detail.querySelector("[data-inline-terminal-prompt]")?.textContent).toBe("➜ zach-agent");
+      expect(detail.querySelector("[data-inline-terminal-prompt]")?.getAttribute("data-prompt-syntax")).toBe(
+        "powerShell",
+      );
+      expect(detail.querySelector("[data-inline-terminal-cmd]")?.getAttribute("data-cmd-syntax")).toBe("powerShell");
+    });
   });
 });

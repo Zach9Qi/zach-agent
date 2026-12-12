@@ -8,6 +8,7 @@ import { cn } from "@/lib/cn";
 import { firstNonEmptyLine } from "@/lib/format";
 import { Collapse } from "@/lib/ui/collapse";
 import type { ApprovalDecision, Platform } from "@/types/ipc-common";
+import type { TerminalShellSyntax } from "@/types/ipc-terminal";
 import type { ApprovalCardItem, TimelineStep } from "@/types/ui-chat";
 
 import { ApprovalCard } from "../approval/ApprovalCard";
@@ -132,6 +133,7 @@ function ExplorationClusterRow({
   containerVisible,
   workspaceRoot,
   platform,
+  terminalShellSyntax,
   latestPendingApprovalKey,
   onResolveApproval,
 }: {
@@ -140,6 +142,7 @@ function ExplorationClusterRow({
   containerVisible: boolean;
   workspaceRoot?: string | null | undefined;
   platform?: Platform | null | undefined;
+  terminalShellSyntax?: TerminalShellSyntax | null | undefined;
   latestPendingApprovalKey: string | null;
   onResolveApproval: (item: ApprovalCardItem, decision: ApprovalDecision) => void;
 }) {
@@ -194,6 +197,7 @@ function ExplorationClusterRow({
               stepVisible={containerVisible && open}
               workspaceRoot={workspaceRoot}
               platform={platform}
+              terminalShellSyntax={terminalShellSyntax}
               approvals={[]}
               latestPendingApprovalKey={latestPendingApprovalKey}
               onResolveApproval={onResolveApproval}
@@ -240,6 +244,7 @@ function ProcessSegmentList({
   containerVisible,
   workspaceRoot,
   platform,
+  terminalShellSyntax,
   approvalsByStepId,
   latestPendingApprovalKey,
   alertError,
@@ -250,6 +255,7 @@ function ProcessSegmentList({
   containerVisible: boolean;
   workspaceRoot?: string | null | undefined;
   platform?: Platform | null | undefined;
+  terminalShellSyntax?: TerminalShellSyntax | null | undefined;
   approvalsByStepId?: ReadonlyMap<string, readonly ApprovalCardItem[]> | undefined;
   latestPendingApprovalKey: string | null;
   alertError?: string | undefined;
@@ -300,6 +306,7 @@ function ProcessSegmentList({
                       containerVisible={containerVisible}
                       workspaceRoot={workspaceRoot}
                       platform={platform}
+                      terminalShellSyntax={terminalShellSyntax}
                       latestPendingApprovalKey={latestPendingApprovalKey}
                       onResolveApproval={onResolveApproval}
                     />
@@ -328,6 +335,7 @@ function ProcessSegmentList({
                       stepVisible={containerVisible}
                       workspaceRoot={workspaceRoot}
                       platform={platform}
+                      terminalShellSyntax={terminalShellSyntax}
                       approvals={block.approvals}
                       latestPendingApprovalKey={latestPendingApprovalKey}
                       alertError={alertError}
@@ -373,6 +381,7 @@ export interface ProcessStreamProps {
   closingStepId?: string | null | undefined;
   workspaceRoot?: string | null | undefined;
   platform?: Platform | null | undefined;
+  terminalShellSyntax?: TerminalShellSyntax | null | undefined;
   approvalsByStepId?: ReadonlyMap<string, readonly ApprovalCardItem[]> | undefined;
   latestPendingApprovalKey: string | null;
   alertError?: string | undefined;
@@ -387,6 +396,7 @@ export function ProcessStream({
   closingStepId = null,
   workspaceRoot,
   platform,
+  terminalShellSyntax,
   approvalsByStepId,
   latestPendingApprovalKey,
   alertError,
@@ -452,6 +462,7 @@ export function ProcessStream({
                 containerVisible={outerOpen && olderOpen}
                 workspaceRoot={workspaceRoot}
                 platform={platform}
+                terminalShellSyntax={terminalShellSyntax}
                 approvalsByStepId={approvalsByStepId}
                 latestPendingApprovalKey={latestPendingApprovalKey}
                 alertError={alertError}
@@ -467,6 +478,7 @@ export function ProcessStream({
         containerVisible={outerOpen}
         workspaceRoot={workspaceRoot}
         platform={platform}
+        terminalShellSyntax={terminalShellSyntax}
         approvalsByStepId={approvalsByStepId}
         latestPendingApprovalKey={latestPendingApprovalKey}
         alertError={alertError}
