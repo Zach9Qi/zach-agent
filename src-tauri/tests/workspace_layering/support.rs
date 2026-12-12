@@ -1,5 +1,6 @@
 use std::collections::{BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
+use std::sync::LazyLock;
 
 use toml::{Table, Value};
 
@@ -49,7 +50,53 @@ pub(super) const FORBIDDEN_PROVIDER_COMMON_DEPS: &[&str] = &[
     "keyring",
 ];
 
-pub(super) const FORBIDDEN_RUNTIME_DTO_DEPS: &[&str] = &[
+/// 与 `crates/agent-core/tests/common/mod.rs` 对齐的全量桌面壳/异步运行时/HTTP/TLS/数据库/钥匙串禁用集合。
+pub(super) const FORBIDDEN_SYNC_NO_IO_DEPS: &[&str] = &[
+    "zach-agent",
+    "tauri",
+    "wry",
+    "tao",
+    "tokio",
+    "async-std",
+    "smol",
+    "async-io",
+    "mio",
+    "reqwest",
+    "hyper",
+    "ureq",
+    "surf",
+    "isahc",
+    "awc",
+    "h2",
+    "rustls",
+    "native-tls",
+    "storage-sqlite",
+    "rusqlite",
+    "libsqlite3-sys",
+    "sqlx",
+    "diesel",
+    "sea-orm",
+    "sled",
+    "rocksdb",
+    "keyring",
+];
+
+/// `crates/runtime-dto/Cargo.toml` 严格允许的默认生产依赖白名单（按归一化名升序排列）。
+pub(super) const ALLOWED_RUNTIME_DTO_PROD_DEPS: &[&str] =
+    &["agent-core", "security-redact", "serde", "serde-json"];
+
+/// `crates/runtime-config/Cargo.toml` 严格允许的生产依赖白名单（按归一化名升序排列）。
+pub(super) const ALLOWED_RUNTIME_CONFIG_PROD_DEPS: &[&str] = &[
+    "agent-core",
+    "command-guard",
+    "runtime-dto",
+    "serde",
+    "serde-json",
+    "url",
+    "workspace-sandbox",
+];
+
+const FORBIDDEN_RUNTIME_DTO_EXTRA_DEPS: &[&str] = &[
     "runtime-config",
     "agent-runtime",
     "approval-policy",
@@ -63,22 +110,11 @@ pub(super) const FORBIDDEN_RUNTIME_DTO_DEPS: &[&str] = &[
     "tool-fs",
     "tool-terminal",
     "context-manager",
-    "storage-sqlite",
-    "rusqlite",
-    "libsqlite3-sys",
-    "keyring",
-    "tokio",
-    "async-std",
-    "smol",
-    "reqwest",
-    "hyper",
-    "zach-agent",
-    "tauri",
-    "wry",
-    "tao",
+    "url",
+    "ts-rs",
 ];
 
-pub(super) const FORBIDDEN_RUNTIME_CONFIG_DEPS: &[&str] = &[
+const FORBIDDEN_RUNTIME_CONFIG_EXTRA_DEPS: &[&str] = &[
     "agent-runtime",
     "approval-policy",
     "terminal-pty",
@@ -89,20 +125,36 @@ pub(super) const FORBIDDEN_RUNTIME_CONFIG_DEPS: &[&str] = &[
     "tool-fs",
     "tool-terminal",
     "context-manager",
-    "storage-sqlite",
-    "rusqlite",
-    "libsqlite3-sys",
-    "keyring",
-    "tokio",
-    "async-std",
-    "smol",
-    "reqwest",
-    "hyper",
-    "zach-agent",
-    "tauri",
-    "wry",
-    "tao",
 ];
+
+pub(super) static FORBIDDEN_RUNTIME_DTO_DEPS: LazyLock<Vec<&'static str>> = LazyLock::new(|| {
+    FORBIDDEN_SYNC_NO_IO_DEPS
+        .iter()
+        .chain(FORBIDDEN_RUNTIME_DTO_EXTRA_DEPS.iter())
+        .copied()
+        .collect()
+});
+
+pub(super) static FORBIDDEN_RUNTIME_CONFIG_DEPS: LazyLock<Vec<&'static str>> =
+    LazyLock::new(|| {
+        FORBIDDEN_SYNC_NO_IO_DEPS
+            .iter()
+            .chain(FORBIDDEN_RUNTIME_CONFIG_EXTRA_DEPS.iter())
+            .copied()
+            .collect()
+    });
+
+/// 严格校验实际生产依赖集合与白名单完全一致，返回 `(多出的未授权依赖, 缺失的白名单依赖)`。
+pub(super) fn prod_dep_whitelist_diff(
+    actual: &[String],
+    allowed: &[&str],
+) -> (Vec<String>, Vec<String>) {
+    let allowed_set: BTreeSet<String> = allowed.iter().map(|s| normalize_crate_name(s)).collect();
+    let actual_set: BTreeSet<String> = actual.iter().map(|s| normalize_crate_name(s)).collect();
+    let unexpected = actual_set.difference(&allowed_set).cloned().collect();
+    let missing = allowed_set.difference(&actual_set).cloned().collect();
+    (unexpected, missing)
+}
 
 pub(super) const FORBIDDEN_AGENT_RUNTIME_DEPS: &[&str] = &[
     "zach-agent",
