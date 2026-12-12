@@ -96,7 +96,7 @@ describe("App 桌面工作台：窗口壳层与冷启动降级", () => {
     expect(screen.queryByRole("button", { name: "最小化" })).not.toBeInTheDocument();
     expect(screen.getByRole("banner")).toHaveAttribute("data-tauri-drag-region");
 
-    await userEvent.click(screen.getByRole("button", { name: "收起侧栏" }));
+    await userEvent.setup({ delay: null }).click(screen.getByRole("button", { name: "收起侧栏" }));
     expect(screen.queryByRole("navigation", { name: "侧栏" })).not.toBeInTheDocument();
     expect(screen.getByRole("banner")).toHaveAttribute("data-tauri-drag-region");
     expect(screen.getByRole("button", { name: "展开侧栏" })).toBeInTheDocument();
@@ -137,13 +137,13 @@ describe("App 桌面工作台：窗口壳层与冷启动降级", () => {
     }
 
     expectChromeOutsideScroll();
-    await userEvent.click(screen.getByRole("button", { name: "设置" }));
+    await userEvent.setup({ delay: null }).click(screen.getByRole("button", { name: "设置" }));
     await screen.findByRole("heading", { level: 1, name: "通用" });
     expectChromeOutsideScroll();
   });
 
   it("桌面冷启动 get_runtime_status 与 get_security_policy 拒绝时，macOS 回退隐藏三键且设置页退出 loading 展示读取失败 alert", async () => {
-    const user = userEvent.setup();
+    const user = userEvent.setup({ delay: null });
     const uaSpy = vi.spyOn(window.navigator, "userAgent", "get");
     uaSpy.mockReturnValue("Mozilla/5.0 (Macintosh; Intel Mac OS X 14_5)");
     try {

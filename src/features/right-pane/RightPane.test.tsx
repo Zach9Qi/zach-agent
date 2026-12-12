@@ -81,7 +81,7 @@ describe("RightPane 双停靠可扩展面板壳与分隔手柄", () => {
   });
 
   it("单模块隐藏模块切换段、不重复渲染收起钮，并提供停靠方位切换", async () => {
-    const user = userEvent.setup();
+    const user = userEvent.setup({ delay: null });
     const onToggleDock = vi.fn();
     const { rerender } = render(
       <RightPane
@@ -120,7 +120,7 @@ describe("RightPane 双停靠可扩展面板壳与分隔手柄", () => {
   });
 
   it("多模块渲染 tablist 支持键盘切换，并以 hidden + inert 保持后台模块挂载状态", async () => {
-    const user = userEvent.setup();
+    const user = userEvent.setup({ delay: null });
     const modules = [makeModule("terminal", "终端"), makeModule("preview", "预览")];
 
     function Harness() {
@@ -168,7 +168,7 @@ describe("RightPane 双停靠可扩展面板壳与分隔手柄", () => {
   });
 
   it("右侧与底部停靠分隔手柄均支持指针拖拽、取消回退、键盘微调与双击复位", async () => {
-    const user = userEvent.setup();
+    const user = userEvent.setup({ delay: null });
     const onPreviewSize = vi.fn();
     const onCommitSize = vi.fn();
     const onResetSize = vi.fn();

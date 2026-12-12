@@ -574,7 +574,7 @@ describe("StepTimeline 实时秒表、Anthropic 流首无 ↓0 与审批挂起�
         latestPendingApprovalKey={null}
       />,
     );
-    await userEvent.click(screen.getByRole("button", { name: /已完成 1 步/ }));
+    await userEvent.setup({ delay: null }).click(screen.getByRole("button", { name: /已完成 1 步/ }));
     expect(screen.getByRole("button", { name: /^运行 cargo test/ })).toHaveAttribute("aria-expanded", "false");
 
     // 阶段 4：挂起期间用户主动点开详情，始终尊重手动选择不强行收回。
@@ -595,7 +595,7 @@ describe("StepTimeline 实时秒表、Anthropic 流首无 ↓0 与审批挂起�
         latestPendingApprovalKey="r-exec:tu-exec-wait"
       />,
     );
-    await userEvent.click(screen.getByRole("button", { name: /^运行 cargo test/ }));
+    await userEvent.setup({ delay: null }).click(screen.getByRole("button", { name: /^运行 cargo test/ }));
     expect(screen.getByRole("button", { name: /^运行 cargo test/ })).toHaveAttribute("aria-expanded", "true");
   });
 

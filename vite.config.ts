@@ -51,7 +51,8 @@ export default defineConfig({
   // 运行时不联网；常规交互图标仍走 lucide-react。
   plugins: [
     react(),
-    tailwindcss(),
+    // Vitest 仅通过 ?raw 读取 Token 样式源码，跳过 @tailwindcss/vite 避免测试启动时触发全仓 CSS 扫描编译。
+    ...(process.env.VITEST ? [] : [tailwindcss()]),
     Icons({
       compiler: { compiler: compileReactIcon, extension: "jsx" },
       scale: 1,
@@ -79,10 +80,9 @@ export default defineConfig({
   test: {
     // 不注入全局 describe/expect，测试文件显式 import，避免源码误用全局变量也能通过类型检查。
     globals: false,
-    setupFiles: ["./src/test/setup.ts"],
     restoreMocks: true,
-    // vmThreads 按 worker 复用 jsdom 后内存/启动开销大幅下降；本地多核机最高用 6 worker，CI 少核机自动贴合核心数防争抢。
-    maxWorkers: Math.min(6, Math.max(2, os.availableParallelism())),
+    // vmThreads 按 worker 复用 jsdom 后内存/启动开销大幅下降；本地多核机最高用 14 worker，CI 少核机自动贴合核心数防争抢。
+    maxWorkers: Math.min(14, Math.max(2, os.availableParallelism())),
     testTimeout: 15_000,
     // vitest 默认把 CSS 导入替换成空串，连 ?raw 也拿不到原文；只放行 Token 真相源与子样式模块（供
     // src/test/design-tokens.test.ts、design-guard.test.ts、frontend-hygiene.test.ts 解析）和
@@ -98,6 +98,7 @@ export default defineConfig({
           name: "ui",
           pool: "vmThreads",
           environment: "jsdom",
+          setupFiles: ["./src/test/setup.ts"],
           include: ["src/**/*.test.{ts,tsx}"],
           exclude: [
             "src/test/arch-guard.test.ts",
@@ -111,7 +112,7 @@ export default defineConfig({
         extends: true,
         test: {
           name: "node-guards",
-          pool: "forks",
+          pool: "threads",
           environment: "node",
           include: [
             "src/test/arch-guard.test.ts",

@@ -149,7 +149,7 @@ function createControlledSecurityHarness(initialPolicy: SecurityPolicyDto) {
 
 describe("SettingsView 安全与权限：三分组、串行回滚与工作区持久信任", () => {
   it("默认权限模式支持即时保存、并发变更串行化与失败回滚内联报错", async () => {
-    const user = userEvent.setup();
+    const user = userEvent.setup({ delay: null });
     const harness = createControlledSecurityHarness(basePolicy);
 
     expect(screen.queryByRole("button", { name: "保存安全策略" })).toBeNull();
@@ -204,7 +204,7 @@ describe("SettingsView 安全与权限：三分组、串行回滚与工作区持
   });
 
   it("敏感文件保护支持事实边界提示、增删、IME 回车防护、去重、失败回滚与恢复默认 9 项基线", async () => {
-    const user = userEvent.setup();
+    const user = userEvent.setup({ delay: null });
     const harness = createControlledSecurityHarness(basePolicy);
 
     expect(
@@ -252,7 +252,7 @@ describe("SettingsView 安全与权限：三分组、串行回滚与工作区持
   });
 
   it("工作区持久信任按路径分组展示三类信任项，支持单条撤销、整组清空、搜索过滤与报错保护", async () => {
-    const user = userEvent.setup();
+    const user = userEvent.setup({ delay: null });
     const policyWithTrust: SecurityPolicyDto = {
       ...basePolicy,
       workspaceTrust: {
@@ -344,7 +344,7 @@ describe("SettingsView 安全与权限：三分组、串行回滚与工作区持
   });
 
   it("保存策略与撤销工作区信任跨操作串行化，且前序路径校验失败不污染后续模式切换", async () => {
-    const user = userEvent.setup();
+    const user = userEvent.setup({ delay: null });
     const harness = createControlledSecurityHarness({
       ...basePolicy,
       workspaceTrust: {

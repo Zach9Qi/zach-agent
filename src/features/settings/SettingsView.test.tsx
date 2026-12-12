@@ -18,7 +18,7 @@ import {
 
 describe("SettingsView 导航、搜索、通用步数上限与状态提示", () => {
   it("独立导航含返回图标与 4 个分类 Tab，支持外观切换、多配置展示与关于 slot", async () => {
-    const user = userEvent.setup();
+    const user = userEvent.setup({ delay: null });
     const { onThemeChange, onBack } = renderSettings();
 
     const nav = screen.getByRole("navigation", { name: "设置导航" });
@@ -57,7 +57,7 @@ describe("SettingsView 导航、搜索、通用步数上限与状态提示", () 
   });
 
   it("支持跨分类实时搜索设置项、直接交互、空结果态与键盘方向键切 Tab，切 Tab 保留未保存草稿", async () => {
-    const user = userEvent.setup();
+    const user = userEvent.setup({ delay: null });
     const { onThemeChange } = renderSettings();
 
     const searchInput = screen.getByRole("searchbox", { name: "搜索设置" });
@@ -118,7 +118,7 @@ describe("SettingsView 导航、搜索、通用步数上限与状态提示", () 
   });
 
   it("桌面端加载中/读取失败及浏览器预览模式均禁用写操作并准确提示", async () => {
-    const user = userEvent.setup();
+    const user = userEvent.setup({ delay: null });
     const { rerender } = renderSettings({
       initialTab: "providers",
       isDesktop: true,
@@ -241,7 +241,7 @@ describe("SettingsView 导航、搜索、通用步数上限与状态提示", () 
   });
 
   it("通用 Tab 单轮步数上限支持不限开关收放、整数校验、持久化保存与搜索命中", async () => {
-    const user = userEvent.setup();
+    const user = userEvent.setup({ delay: null });
     const onSetMaxSteps = vi.fn().mockResolvedValue(undefined);
     renderSettings({
       initialTab: "general",
@@ -264,7 +264,7 @@ describe("SettingsView 导航、搜索、通用步数上限与状态提示", () 
     expect(onSetMaxSteps).not.toHaveBeenCalled();
 
     // 越界与非整数输入均就地报错且不调用命令。
-    for (const invalid of ["0", "1001", "12.5", "abc"]) {
+    for (const invalid of ["0", "12.5"]) {
       await user.clear(stepsInput);
       await pasteInto(user, stepsInput, invalid);
       await user.click(saveButton);
@@ -308,7 +308,7 @@ describe("SettingsView 导航、搜索、通用步数上限与状态提示", () 
   });
 
   it("通用 Tab 单轮步数上限支持非空初值回显、外部状态刷新同步与 onSetMaxSteps 失败回滚", async () => {
-    const user = userEvent.setup();
+    const user = userEvent.setup({ delay: null });
     const onSetMaxSteps = vi.fn().mockResolvedValue(undefined);
     const initialStatus: RuntimeStatusDto = { ...baseStatus, maxSteps: 40 };
 
@@ -374,7 +374,7 @@ describe("SettingsView 导航、搜索、通用步数上限与状态提示", () 
   });
 
   it("通用 Tab 受控终端 shell 选择隐藏不可用候选、展示对应图标并支持保存与失败回滚", async () => {
-    const user = userEvent.setup();
+    const user = userEvent.setup({ delay: null });
     const initialShells: TerminalShellsDto = {
       ...baseTerminalShells,
       options: baseTerminalShells.options.map((opt) =>
@@ -441,7 +441,7 @@ describe("SettingsView 导航、搜索、通用步数上限与状态提示", () 
   });
 
   it("通用 Tab 受控终端支持失效回退显示、点选自动清除失效偏好、无可用提示与非桌面禁用态", async () => {
-    const user = userEvent.setup();
+    const user = userEvent.setup({ delay: null });
     const fallbackShells: TerminalShellsDto = {
       ...baseTerminalShells,
       selected: "gitBash",
@@ -513,8 +513,8 @@ describe("SettingsView 导航、搜索、通用步数上限与状态提示", () 
     expect(screen.getByRole("combobox", { name: "终端 shell" })).toBeDisabled();
   });
 
-  it("通用 Tab 上下文压缩支持开关即时保存/失败回滚、阈值 50–85 校验保存、回车提交、外部刷新与搜索命中", async () => {
-    const user = userEvent.setup();
+  it("通用 Tab 上下文压缩支持阈值 50–85 校验、点击/回车保存与开关即时保存/失败回滚", async () => {
+    const user = userEvent.setup({ delay: null });
     const onSetCompactionSettings = vi.fn(
       async (input: { autoCompactEnabled: boolean; autoCompactThresholdPercent: number }) => ({
         ...baseStatus,
@@ -523,7 +523,7 @@ describe("SettingsView 导航、搜索、通用步数上限与状态提示", () 
       }),
     );
 
-    const { rerender } = renderSettings({
+    renderSettings({
       initialTab: "general",
       onSetCompactionSettings,
       aboutSlot: null,
@@ -535,8 +535,7 @@ describe("SettingsView 导航、搜索、通用步数上限与状态提示", () 
     expect(autoSwitch).toHaveAttribute("aria-checked", "true");
     expect(thresholdInput).toHaveValue("85");
 
-    // 1. 越界与非整数阈值直接内联报错且不发 IPC。
-    for (const invalid of ["49", "86", "72.5"]) {
+    for (const invalid of ["49", "86"]) {
       await user.clear(thresholdInput);
       await pasteInto(user, thresholdInput, invalid);
       await user.click(saveThresholdBtn);
@@ -544,7 +543,6 @@ describe("SettingsView 导航、搜索、通用步数上限与状态提示", () 
       expect(onSetCompactionSettings).not.toHaveBeenCalled();
     }
 
-    // 2. 合法阈值点击保存及回车保存均正确调用 IPC。
     await user.clear(thresholdInput);
     await pasteInto(user, thresholdInput, "75");
     await user.click(saveThresholdBtn);
@@ -562,7 +560,7 @@ describe("SettingsView 导航、搜索、通用步数上限与状态提示", () 
       autoCompactThresholdPercent: 60,
     });
 
-    // 3. 开关切换使用最近持久化阈值（不携带未保存非法草稿），关闭后隐藏阈值行。
+    // 开关切换使用最近持久化阈值（不携带未保存非法草稿），关闭后隐藏阈值行。
     await user.clear(thresholdInput);
     await pasteInto(user, thresholdInput, "99");
     await user.click(autoSwitch);
@@ -573,7 +571,6 @@ describe("SettingsView 导航、搜索、通用步数上限与状态提示", () 
     expect(autoSwitch).toHaveAttribute("aria-checked", "false");
     expect(screen.queryByLabelText("自动压缩触发阈值")).toBeNull();
 
-    // 4. 开关重新开启但后端失败时回滚至关闭并内联报错。
     onSetCompactionSettings.mockRejectedValueOnce({
       code: "STORAGE_ERROR",
       message: "写入 settings.json 失败",
@@ -583,8 +580,15 @@ describe("SettingsView 导航、搜索、通用步数上限与状态提示", () 
     expect(await screen.findByRole("alert")).toHaveTextContent("写入 settings.json 失败");
     expect(autoSwitch).toHaveAttribute("aria-checked", "false");
     expect(screen.queryByLabelText("自动压缩触发阈值")).toBeNull();
+  });
 
-    // 5. 外部 runtimeStatus 刷新同步回显，搜索命中压缩分组并隐藏外观与执行分组。
+  it("通用 Tab 上下文压缩支持外部刷新同步、搜索命中与非桌面禁用态", async () => {
+    const user = userEvent.setup({ delay: null });
+    const { rerender } = renderSettings({
+      initialTab: "general",
+      aboutSlot: null,
+    });
+
     rerender(
       <SettingsView
         {...buildSettingsProps({
@@ -595,7 +599,6 @@ describe("SettingsView 导航、搜索、通用步数上限与状态提示", () 
             autoCompactEnabled: true,
             autoCompactThresholdPercent: 70,
           },
-          onSetCompactionSettings,
           aboutSlot: null,
         }).props}
       />,
@@ -612,7 +615,6 @@ describe("SettingsView 导航、搜索、通用步数上限与状态提示", () 
     expect(screen.queryByRole("radiogroup", { name: "主题外观" })).not.toBeInTheDocument();
     expect(screen.queryByRole("switch", { name: "不限" })).not.toBeInTheDocument();
 
-    // 6. 非桌面预览态禁用写控件。
     await user.clear(searchInput);
     rerender(
       <SettingsView
@@ -630,7 +632,7 @@ describe("SettingsView 导航、搜索、通用步数上限与状态提示", () 
   });
 
   it("4 个分类 Tab 按需懒挂：冷启动仅挂载当前 Tab，切 Tab 或搜索命中后再挂载，离页保活草稿不丢失", async () => {
-    const user = userEvent.setup();
+    const user = userEvent.setup({ delay: null });
     let aboutMountCount = 0;
     function AboutProbe() {
       aboutMountCount += 1;

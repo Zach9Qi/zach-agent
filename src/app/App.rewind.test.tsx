@@ -15,7 +15,7 @@ afterEach(() => {
 
 describe("App 桌面工作台：对话回退全链路与竞态防护", () => {
   it("回退全链路：预览失败保留转录、取消回焦、确认回填并聚焦输入框且清理 lastTerminal 缓存、首条回退保留会话与工作区", async () => {
-    const user = userEvent.setup();
+    const user = userEvent.setup({ delay: null });
     const t1 = new Date(2026, 11, 9, 10, 0, 0).getTime();
     const t2 = new Date(2026, 11, 9, 10, 1, 0).getTime();
 
@@ -201,7 +201,7 @@ describe("App 桌面工作台：对话回退全链路与竞态防护", () => {
   });
 
   it("回退预览竞态防护：在途禁发、切设置作废迟到返回/报错、取消预览不抹除既有缺密钥报错", async () => {
-    const user = userEvent.setup();
+    const user = userEvent.setup({ delay: null });
     const t1 = new Date(2026, 11, 9, 11, 0, 0).getTime();
     const t2 = new Date(2026, 11, 9, 11, 0, 10).getTime();
 

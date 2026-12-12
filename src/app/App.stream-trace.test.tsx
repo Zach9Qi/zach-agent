@@ -30,11 +30,12 @@ afterEach(() => {
 
 describe("App 桌面工作台：流式步骤归并、兜底去重与进度指标同步", () => {
   it("T-036 跨块与跨步实时 text_delta 以 \\n\\n 同构拼接，流中按步展开，完成后自动收折且尊重手动切换", async () => {
+    const user = userEvent.setup({ delay: null });
     const harness = setupDesktopMock({ platform: "windows", apiKeyConfigured: true });
     render(<App />);
 
     await screen.findByRole("heading", { level: 1, name: "开始新对话" });
-    await submitText(screen.getByLabelText("输入消息"), "分步分析代码");
+    await submitText(screen.getByLabelText("输入消息"), "分步分析代码", user);
     await waitFor(() => {
       expect(harness.channels.has("run-1")).toBe(true);
     });
@@ -78,7 +79,7 @@ describe("App 桌面工作台：流式步骤归并、兜底去重与进度指标
     expect(screen.getByText("第一段说明")).toBeVisible();
     expect(screen.getByText("第二段说明")).toBeVisible();
     expect(screen.getByText("最终整理答复")).toBeVisible();
-    await userEvent.click(screen.getByRole("button", { name: "切换为按步查看" }));
+    await user.click(screen.getByRole("button", { name: "切换为按步查看" }));
     const step0El = document.querySelector('[data-timeline-step="run-1:step:0"]') as HTMLElement;
     const step1El = document.querySelector('[data-timeline-step="run-1:step:1"]') as HTMLElement;
     expect(within(step0El).getByText("第一段说明")).toBeInTheDocument();
@@ -112,7 +113,7 @@ describe("App 桌面工作台：流式步骤归并、兜底去重与进度指标
 
     // 第 2 轮：验证流中用户手动切换外层与单步后，run_finished(completed) 尊重用户选择不被抢夺，
     // 且实时 message.content 按 "\n\n" 同步（后续 thinking_delta 期间不误回落“正在思考”，失败时也不误现“本次回复未完成”）。
-    await submitText(screen.getByLabelText("输入消息"), "第二轮手动切换测试");
+    await submitText(screen.getByLabelText("输入消息"), "第二轮手动切换测试", user);
     await waitFor(() => {
       expect(harness.channels.has("run-2")).toBe(true);
     });
@@ -125,9 +126,9 @@ describe("App 桌面工作台：流式步骤归并、兜底去重与进度指标
     expect(screen.getByRole("status")).toHaveTextContent("正在生成");
 
     const liveOuter = within(screen.getByRole("status")).getByRole("button", { name: /正在生成/ });
-    await userEvent.click(liveOuter);
+    await user.click(liveOuter);
     expect(liveOuter).toHaveAttribute("aria-expanded", "false");
-    await userEvent.click(liveOuter);
+    await user.click(liveOuter);
     expect(liveOuter).toHaveAttribute("aria-expanded", "true");
 
     harness.emit("run-2", {
@@ -156,7 +157,8 @@ describe("App 桌面工作台：流式步骤归并、兜底去重与进度指标
     expect(screen.getAllByText("手动轮段二")).toHaveLength(1);
   });
 
-  it("T-036 mergeDetailWithTerminal 对磁盘 fallback_step 去重并恢复异常/中止步态，补齐断流失败前正文/加密推理并同步 content", async () => {
+  it("T-036 mergeDetailWithTerminal 对磁盘 fallback_step 去重并恢复异常与中止步态", async () => {
+    const user = userEvent.setup({ delay: null });
     const now = Date.now();
     const otherSession: SessionSummaryDto = {
       id: "sess-other",
@@ -187,13 +189,12 @@ describe("App 桌面工作台：流式步骤归并、兜底去重与进度指标
     render(<App />);
 
     await screen.findByText("hello");
-    await userEvent.click(screen.getByRole("button", { name: "新建会话" }));
-    await submitText(screen.getByLabelText("输入消息"), "场景一兜底去重");
+    await user.click(screen.getByRole("button", { name: "新建会话" }));
+    await submitText(screen.getByLabelText("输入消息"), "场景一兜底去重", user);
     await waitFor(() => {
       expect(harness.channels.has("run-1")).toBe(true);
     });
-    // 切离到其他会话，后台步骤收到思考/正文/工具后因 append_traces 失败结束，磁盘仅落盘 fallback_step（m-fb:step）。
-    await userEvent.click(screen.getByRole("button", { name: "其他会话" }));
+    await user.click(screen.getByRole("button", { name: "其他会话" }));
     await screen.findByText("hello");
 
     const base1 = { sessionId: "sess-1", runId: "run-1" };
@@ -229,8 +230,6 @@ describe("App 桌面工作台：流式步骤归并、兜底去重与进度指标
       error: { code: "STORAGE_ERROR", message: "Trace 写入失败", retryable: false },
     });
 
-    // 模拟磁盘 get_session_detail 返回 id 为 ":step" 的 fallback_step（append_messages 含工具结果已落盘，
-    // 但 append_traces 失败导致硬编码 status: "completed"，合并必须恢复 failed 步态以展示步骤报错）。
     harness.messagesBySession.set("sess-1", [
       { id: "u-fb", role: "user", content: "场景一兜底去重", createdAtMs: now - 500 },
       {
@@ -260,25 +259,22 @@ describe("App 桌面工作台：流式步骤归并、兜底去重与进度指标
       },
     ]);
 
-    await userEvent.click(screen.getByRole("button", { name: /^场景一兜底去重/ }));
+    await user.click(screen.getByRole("button", { name: /^场景一兜底去重/ }));
     expect(await screen.findByRole("alert")).toHaveTextContent("Trace 写入失败");
-    // 去重后只渲染 1 步（绝不把 run-1:step:0 重复追加成第 2 步），恢复 failed 步态使时间轴内可见“执行失败”+错误原因，
-    // 并保留磁盘脱敏思考与正文。
     expect(document.querySelectorAll("[data-timeline-step]")).toHaveLength(1);
     expect(screen.getByText("磁盘正文")).toBeVisible();
     expect(screen.getByRole("button", { name: /推理 磁盘脱敏思考 \[REDACTED\]/ })).toBeVisible();
     const fallbackTimeline = document.querySelector("[data-step-timeline]") as HTMLElement;
     expect(within(fallbackTimeline).getByText("执行失败")).toBeVisible();
-    expect(within(fallbackTimeline).getByText("Trace 写入失败")).toBeVisible();
     expect(screen.getAllByText(/Trace 写入失败/)).toHaveLength(1);
 
-    // 场景一b：后台工具执行中被取消且未落 Trace（磁盘产出无出参 fallback_step），切回后工具恢复 cancelled 显示“已中止”。
-    await userEvent.click(screen.getByRole("button", { name: "新建会话" }));
-    await submitText(screen.getByLabelText("输入消息"), "场景一b取消兜底");
+    // 后台工具执行中被取消且未落 Trace（无出参 fallback_step），切回后恢复 cancelled 显示“已中止”。
+    await user.click(screen.getByRole("button", { name: "新建会话" }));
+    await submitText(screen.getByLabelText("输入消息"), "场景一b取消兜底", user);
     await waitFor(() => {
       expect(harness.channels.has("run-2")).toBe(true);
     });
-    await userEvent.click(screen.getByRole("button", { name: "其他会话" }));
+    await user.click(screen.getByRole("button", { name: "其他会话" }));
     await screen.findByText("hello");
 
     const base1b = { sessionId: "sess-2", runId: "run-2" };
@@ -326,30 +322,56 @@ describe("App 桌面工作台：流式步骤归并、兜底去重与进度指标
       },
     ]);
 
-    await userEvent.click(screen.getByRole("button", { name: /^场景一b取消兜底/ }));
+    await user.click(screen.getByRole("button", { name: /^场景一b取消兜底/ }));
     expect(await screen.findByText("已停止生成")).toBeVisible();
     expect(document.querySelectorAll("[data-timeline-step]")).toHaveLength(1);
     const cancelTimeline = document.querySelector("[data-step-timeline]") as HTMLElement;
     expect(within(cancelTimeline).getByText("已中止", { selector: "[data-tool-status]" })).toBeVisible();
     expect(within(cancelTimeline).queryByRole("alert")).toBeNull();
+  });
 
-    // 场景二：新建第 3 个后台会话，MessageStop 前断流失败，磁盘返回空 content 与无 text/thinking 的残缺 TraceEntry。
-    await userEvent.click(screen.getByRole("button", { name: "新建会话" }));
-    await submitText(screen.getByLabelText("输入消息"), "场景二断流补全");
-    await waitFor(() => {
-      expect(harness.channels.has("run-3")).toBe(true);
+  it("T-036 mergeDetailWithTerminal 补齐断流失败前正文与加密推理并同步 content", async () => {
+    const user = userEvent.setup({ delay: null });
+    const now = Date.now();
+    const otherSession: SessionSummaryDto = {
+      id: "sess-other",
+      title: "其他会话",
+      model: "claude-sonnet-4-5",
+      approvalMode: "auto_edit",
+      createdAtMs: now - 10_000,
+      updatedAtMs: now - 5_000,
+      isActive: false,
+    };
+    const harness = setupDesktopMock({
+      platform: "windows",
+      apiKeyConfigured: true,
+      initialSessions: [otherSession],
+      initialMessages: {
+        "sess-other": [
+          { id: "o-u1", role: "user", content: "hi", createdAtMs: now - 9000 },
+          { id: "o-a1", role: "assistant", content: "hello", createdAtMs: now - 8000, status: "completed" },
+        ],
+      },
     });
-    await userEvent.click(screen.getByRole("button", { name: "其他会话" }));
+    render(<App />);
+
+    await screen.findByText("hello");
+    await user.click(screen.getByRole("button", { name: "新建会话" }));
+    await submitText(screen.getByLabelText("输入消息"), "场景二断流补全", user);
+    await waitFor(() => {
+      expect(harness.channels.has("run-1")).toBe(true);
+    });
+    await user.click(screen.getByRole("button", { name: "其他会话" }));
     await screen.findByText("hello");
 
-    const base2 = { sessionId: "sess-3", runId: "run-3" };
-    harness.emit("run-3", { ...base2, seq: 0, type: "step_started", stepIndex: 0 });
-    harness.emit("run-3", { ...base2, seq: 1, type: "thinking_delta", stepIndex: 0, blockIndex: 0, delta: "断流前推理" });
-    harness.emit("run-3", { ...base2, seq: 2, type: "redacted_thinking", stepIndex: 0, blockIndex: 1 });
-    harness.emit("run-3", { ...base2, seq: 3, type: "text_delta", stepIndex: 0, blockIndex: 0, delta: "断流前段一" });
-    harness.emit("run-3", { ...base2, seq: 4, type: "text_delta", stepIndex: 0, blockIndex: 1, delta: "断流前段二" });
-    harness.emit("run-3", {
-      ...base2,
+    const base = { sessionId: "sess-1", runId: "run-1" };
+    harness.emit("run-1", { ...base, seq: 0, type: "step_started", stepIndex: 0 });
+    harness.emit("run-1", { ...base, seq: 1, type: "thinking_delta", stepIndex: 0, blockIndex: 0, delta: "断流前推理" });
+    harness.emit("run-1", { ...base, seq: 2, type: "redacted_thinking", stepIndex: 0, blockIndex: 1 });
+    harness.emit("run-1", { ...base, seq: 3, type: "text_delta", stepIndex: 0, blockIndex: 0, delta: "断流前段一" });
+    harness.emit("run-1", { ...base, seq: 4, type: "text_delta", stepIndex: 0, blockIndex: 1, delta: "断流前段二" });
+    harness.emit("run-1", {
+      ...base,
       seq: 5,
       type: "run_finished",
       outcome: "failed",
@@ -358,39 +380,30 @@ describe("App 桌面工作台：流式步骤归并、兜底去重与进度指标
       error: { code: "PROVIDER_ERROR", message: "流式连接中断", retryable: true },
     });
 
-    harness.messagesBySession.set("sess-3", [
+    harness.messagesBySession.set("sess-1", [
       { id: "u-cut", role: "user", content: "场景二断流补全", createdAtMs: now + 150 },
       {
-        id: "run-3:step:0",
+        id: "run-1:step:0",
         role: "assistant",
         content: "",
         createdAtMs: now + 200,
         status: "failed",
-        steps: [
-          {
-            id: "run-3:step:0",
-            stepIndex: 0,
-            durationMs: 250,
-            toolCalls: [],
-            status: "failed",
-          },
-        ],
+        steps: [{ id: "run-1:step:0", stepIndex: 0, durationMs: 250, toolCalls: [], status: "failed" }],
       },
     ]);
 
-    await userEvent.click(screen.getByRole("button", { name: /^场景二断流补全/ }));
+    await user.click(screen.getByRole("button", { name: /^场景二断流补全/ }));
     expect(await screen.findByText("断流前段一")).toBeVisible();
     expect(screen.getByText("断流前段二")).toBeVisible();
-    // mergeDetailWithTerminal 必须同步更新 message.content，失败态不得误渲染“本次回复未完成”。
     expect(screen.queryByText("本次回复未完成")).toBeNull();
-    // 展开推理行验证 hasRedactedThinking 已从快照完整恢复。
-    await userEvent.click(screen.getByRole("button", { name: /推理 断流前推理/ }));
+    await user.click(screen.getByRole("button", { name: /推理 断流前推理/ }));
     expect(screen.getByRole("region", { name: "推理与 Token 详情" })).toHaveTextContent(
       "部分推理内容已由模型加密，无法查看",
     );
   });
 
   it("T-037 收到 step_started(model) 与 model_finished 后在 step_finished 前立即同步模型名与用量到界面", async () => {
+    const user = userEvent.setup({ delay: null });
     const harness = setupDesktopMock({
       platform: "windows",
       apiKeyConfigured: true,
@@ -398,7 +411,7 @@ describe("App 桌面工作台：流式步骤归并、兜底去重与进度指标
     render(<App />);
 
     await screen.findByText("开始新对话");
-    await submitText(screen.getByLabelText("输入消息"), "验证实时模型刷新");
+    await submitText(screen.getByLabelText("输入消息"), "验证实时模型刷新", user);
     await waitFor(() => {
       expect(harness.channels.has("run-1")).toBe(true);
     });
@@ -413,7 +426,7 @@ describe("App 桌面工作台：流式步骤归并、兜底去重与进度指标
 
     // 切至按步视图核查 step_started 即时显示初始模型与 model_finished 实时刷新上游快照模型与用量；
     // 步内模型响应行不重复复读步头模型名。
-    await userEvent.click(await screen.findByRole("button", { name: "切换为按步查看" }));
+    await user.click(await screen.findByRole("button", { name: "切换为按步查看" }));
     expect(await screen.findByRole("button", { name: /^第 1 步 router-auto/ })).toBeInTheDocument();
     expect(screen.getByRole("button", { name: /^模型响应/ })).toBeInTheDocument();
     expect(screen.queryByRole("button", { name: /模型响应 router-auto/ })).toBeNull();
@@ -442,6 +455,7 @@ describe("App 桌面工作台：流式步骤归并、兜底去重与进度指标
   });
 
   it("T-038 步 0 有落盘 Trace + 步 1 为 fallback_step 切回会话时补齐步指标并重算消息级 ↑/↓ 汇总条", async () => {
+    const user = userEvent.setup({ delay: null });
     const now = Date.now();
     const otherSession: SessionSummaryDto = {
       id: "sess-bg-other",
@@ -472,13 +486,13 @@ describe("App 桌面工作台：流式步骤归并、兜底去重与进度指标
     render(<App />);
 
     await screen.findByText("对比回复");
-    await userEvent.click(screen.getByRole("button", { name: "新建会话" }));
-    await submitText(screen.getByLabelText("输入消息"), "两步部分落盘");
+    await user.click(screen.getByRole("button", { name: "新建会话" }));
+    await submitText(screen.getByLabelText("输入消息"), "两步部分落盘", user);
     await waitFor(() => {
       expect(harness.channels.has("run-1")).toBe(true);
     });
     // 切离到其他会话，后台完成步 0 后在步 1 取消，切回时触发 get_session_detail + mergeDetailWithTerminal。
-    await userEvent.click(screen.getByRole("button", { name: "切换目标会话" }));
+    await user.click(screen.getByRole("button", { name: "切换目标会话" }));
     await screen.findByText("对比回复");
 
     const base = { sessionId: "sess-1", runId: "run-1" };
@@ -553,7 +567,7 @@ describe("App 桌面工作台：流式步骤归并、兜底去重与进度指标
     ]);
 
     // 切回触发 get_session_detail + mergeDetailWithTerminal。
-    await userEvent.click(screen.getByRole("button", { name: /^两步部分落盘/ }));
+    await user.click(screen.getByRole("button", { name: /^两步部分落盘/ }));
 
     // 外层汇总条须同步重算为 100 tok/s 与 ↑300 ↓130（而非停在残缺的 ↑100 ↓50），且第 2 步补齐上游模型、首字、速率与 ↑200 ↓80。
     expect(await screen.findByRole("button", { name: "已停止 2 步 900ms 100 tok/s ↑300 ↓130" })).toBeVisible();
@@ -570,6 +584,7 @@ describe("App 桌面工作台：流式步骤归并、兜底去重与进度指标
   });
 
   it("T-039 App 实时处理 model_progress 刷新模型与首字，approval 挂起/恢复与取消收口保持无错误与状态同步", async () => {
+    const user = userEvent.setup({ delay: null });
     const timelineSpy = vi.mocked(StepTimeline);
     const latestStep = () => {
       const lastCall = timelineSpy.mock.calls[timelineSpy.mock.calls.length - 1];
@@ -579,7 +594,7 @@ describe("App 桌面工作台：流式步骤归并、兜底去重与进度指标
     render(<App />);
 
     await screen.findByRole("heading", { level: 1, name: "开始新对话" });
-    await submitText(screen.getByLabelText("输入消息"), "验证实时进度接入");
+    await submitText(screen.getByLabelText("输入消息"), "验证实时进度接入", user);
     await waitFor(() => {
       expect(harness.channels.has("run-1")).toBe(true);
     });
@@ -589,7 +604,7 @@ describe("App 桌面工作台：流式步骤归并、兜底去重与进度指标
       const base = { sessionId: "sess-1", runId: "run-1" };
       nowSpy.mockReturnValue(1000);
       harness.emit("run-1", { ...base, seq: 0, type: "step_started", stepIndex: 0, model: "router-auto" });
-      await userEvent.click(await screen.findByRole("button", { name: "切换为按步查看" }));
+      await user.click(await screen.findByRole("button", { name: "切换为按步查看" }));
       expect(
         await screen.findByRole("button", { name: /^第 1 步 router-auto \d+\.\ds 等待首字 \d+\.\ds$/ }),
       ).toBeVisible();

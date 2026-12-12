@@ -98,8 +98,8 @@ describe("TitleBar 跨平台顶栏", () => {
     expect(maxBtn.querySelectorAll("svg rect")).toHaveLength(1);
     expect(maxBtn.querySelectorAll("svg path")).toHaveLength(0);
 
-    await userEvent.click(minBtn);
-    await userEvent.click(maxBtn);
+    await userEvent.setup({ delay: null }).click(minBtn);
+    await userEvent.setup({ delay: null }).click(maxBtn);
 
     // 点击最大化后切换为“还原”与重叠双框图标（前置 rect + 右上探出 path）。
     const restoreBtn = await screen.findByRole("button", { name: "还原" });
@@ -113,7 +113,7 @@ describe("TitleBar 跨平台顶栏", () => {
     });
     expect(await screen.findByRole("button", { name: "最大化" })).toBeInTheDocument();
 
-    await userEvent.click(closeBtn);
+    await userEvent.setup({ delay: null }).click(closeBtn);
 
     const actionCommands = invoke.mock.calls
       .map(([cmd]) => cmd)
@@ -252,7 +252,7 @@ describe("TitleBar 跨平台顶栏", () => {
     act(() => {
       window.dispatchEvent(new Event("resize"));
     });
-    await userEvent.click(restoreBtn);
+    await userEvent.setup({ delay: null }).click(restoreBtn);
 
     expect(onToggleMaximize).toHaveBeenCalledOnce();
     expect(invoke).not.toHaveBeenCalled();
@@ -291,7 +291,7 @@ describe("TitleBar 跨平台顶栏", () => {
     expect(invoke).not.toHaveBeenCalled();
 
     const expandButton = screen.getByRole("button", { name: "展开侧栏" });
-    await userEvent.click(expandButton);
+    await userEvent.setup({ delay: null }).click(expandButton);
     expect(onToggleSidebar).toHaveBeenCalledOnce();
   });
 
@@ -323,7 +323,7 @@ describe("TitleBar 跨平台顶栏", () => {
     expect(toggleBtn.compareDocumentPosition(minBtn) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
     expect(within(toggleBtn).getByLabelText("右侧面板有活跃任务")).toBeInTheDocument();
 
-    await userEvent.click(toggleBtn);
+    await userEvent.setup({ delay: null }).click(toggleBtn);
     expect(onToggle).toHaveBeenCalledOnce();
 
     rerender(
@@ -404,12 +404,12 @@ describe("Sidebar 与 SessionList 左栏交互与对比度防退化", () => {
     }
     expect(screen.queryByText("后续版本")).not.toBeInTheDocument();
 
-    await userEvent.click(screen.getByRole("button", { name: "新建会话" }));
+    await userEvent.setup({ delay: null }).click(screen.getByRole("button", { name: "新建会话" }));
     expect(onNewSession).toHaveBeenCalledOnce();
 
     const settingsBtn = screen.getByRole("button", { name: "设置" });
     expect(settingsBtn).toBeEnabled();
-    await userEvent.click(settingsBtn);
+    await userEvent.setup({ delay: null }).click(settingsBtn);
     expect(onOpenSettings).toHaveBeenCalledOnce();
   });
 
@@ -464,38 +464,38 @@ describe("Sidebar 与 SessionList 左栏交互与对比度防退化", () => {
     expect(activeDeleteBtn).toHaveAttribute("title", "生成中不可删除");
 
     // 点击会话触发切换回调。
-    await userEvent.click(screen.getByRole("button", { name: "更早的调研" }));
+    await userEvent.setup({ delay: null }).click(screen.getByRole("button", { name: "更早的调研" }));
     expect(onSelect).toHaveBeenCalledWith("s-earlier");
 
     // 行内重命名：先测 Escape 取消，再测非法标题保留输入框，最后提交合法标题。
-    await userEvent.click(screen.getByRole("button", { name: "重命名会话：昨天的架构讨论" }));
+    await userEvent.setup({ delay: null }).click(screen.getByRole("button", { name: "重命名会话：昨天的架构讨论" }));
     const renameInput = screen.getByLabelText("编辑会话标题");
     expect(renameInput).toHaveValue("昨天的架构讨论");
-    await userEvent.keyboard("{Escape}");
+    await userEvent.setup({ delay: null }).keyboard("{Escape}");
     expect(screen.queryByLabelText("编辑会话标题")).not.toBeInTheDocument();
 
-    await userEvent.click(screen.getByRole("button", { name: "重命名会话：昨天的架构讨论" }));
+    await userEvent.setup({ delay: null }).click(screen.getByRole("button", { name: "重命名会话：昨天的架构讨论" }));
     const input2 = screen.getByLabelText("编辑会话标题");
-    await userEvent.clear(input2);
-    await userEvent.type(input2, "   {enter}");
+    await userEvent.setup({ delay: null }).clear(input2);
+    await userEvent.setup({ delay: null }).type(input2, "   {enter}");
     expect(onRename).toHaveBeenCalledWith("s-yesterday", "   ");
     // 失败时保留编辑框便于修正。
     expect(screen.getByLabelText("编辑会话标题")).toBeInTheDocument();
 
-    await userEvent.clear(input2);
-    await userEvent.type(input2, "新架构讨论{enter}");
+    await userEvent.setup({ delay: null }).clear(input2);
+    await userEvent.setup({ delay: null }).type(input2, "新架构讨论{enter}");
     expect(onRename).toHaveBeenCalledWith("s-yesterday", "新架构讨论");
     expect(screen.queryByLabelText("编辑会话标题")).not.toBeInTheDocument();
 
     // 行内删除轻确认：先取消，再确认删除。
-    await userEvent.click(screen.getByRole("button", { name: "删除会话：更早的调研" }));
+    await userEvent.setup({ delay: null }).click(screen.getByRole("button", { name: "删除会话：更早的调研" }));
     expect(screen.getByText("删除此会话？")).toBeInTheDocument();
-    await userEvent.click(screen.getByRole("button", { name: "取消删除" }));
+    await userEvent.setup({ delay: null }).click(screen.getByRole("button", { name: "取消删除" }));
     expect(screen.queryByText("删除此会话？")).not.toBeInTheDocument();
     expect(onDelete).not.toHaveBeenCalled();
 
-    await userEvent.click(screen.getByRole("button", { name: "删除会话：更早的调研" }));
-    await userEvent.click(screen.getByRole("button", { name: "确认删除" }));
+    await userEvent.setup({ delay: null }).click(screen.getByRole("button", { name: "删除会话：更早的调研" }));
+    await userEvent.setup({ delay: null }).click(screen.getByRole("button", { name: "确认删除" }));
     expect(onDelete).toHaveBeenCalledWith("s-earlier");
   });
 
@@ -541,31 +541,37 @@ describe("Sidebar 与 SessionList 左栏交互与对比度防退化", () => {
       />,
     );
 
-    // 1. 重命名失败后 submitting 恢复 false 且输入框保持可交互聚焦状态。
-    await userEvent.click(screen.getByRole("button", { name: "重命名会话：焦点管理测试会话" }));
+    const user = userEvent.setup({ delay: null });
+
+    // 1. 重命名失败后 submitting 恢复 false 且输入框保持可交互聚焦状态（commitRename 为异步提交）。
+    await user.click(screen.getByRole("button", { name: "重命名会话：焦点管理测试会话" }));
     const input = screen.getByLabelText("编辑会话标题");
     expect(input).toHaveFocus();
-    await userEvent.clear(input);
-    await userEvent.type(input, "   {enter}");
-    expect(onRename).toHaveBeenCalledOnce();
-    expect(input).not.toBeDisabled();
-    expect(input).toHaveFocus();
+    await user.clear(input);
+    await user.type(input, "   {enter}");
+    await waitFor(() => {
+      expect(onRename).toHaveBeenCalledOnce();
+      expect(input).not.toBeDisabled();
+      expect(input).toHaveFocus();
+    });
 
     // 2. Escape 取消重命名后焦点归还到该会话行主按钮而非落回 body。
-    await userEvent.keyboard("{Escape}");
+    await user.keyboard("{Escape}");
     expect(screen.getByRole("button", { name: "焦点管理测试会话" })).toHaveFocus();
 
     // 3. 取消删除轻确认后焦点归还到该会话行主按钮。
-    await userEvent.click(screen.getByRole("button", { name: "删除会话：焦点管理测试会话" }));
+    await user.click(screen.getByRole("button", { name: "删除会话：焦点管理测试会话" }));
     expect(screen.getByRole("button", { name: "取消删除" })).toHaveFocus();
-    await userEvent.click(screen.getByRole("button", { name: "取消删除" }));
+    await user.click(screen.getByRole("button", { name: "取消删除" }));
     expect(screen.getByRole("button", { name: "焦点管理测试会话" })).toHaveFocus();
 
-    // 4. 重命名成功后焦点同样归还到对应会话行。
+    // 4. 重命名成功后焦点同样归还到对应会话行（commitRename 为异步提交，需等待 Promise 与 effect 落定）。
     allowRename = true;
-    await userEvent.click(screen.getByRole("button", { name: "重命名会话：焦点管理测试会话" }));
-    await userEvent.keyboard("{Enter}");
-    expect(screen.getByRole("button", { name: "焦点管理测试会话" })).toHaveFocus();
+    await user.click(screen.getByRole("button", { name: "重命名会话：焦点管理测试会话" }));
+    await user.keyboard("{Enter}");
+    await waitFor(() => {
+      expect(screen.getByRole("button", { name: "焦点管理测试会话" })).toHaveFocus();
+    });
   });
 });
 

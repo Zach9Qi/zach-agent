@@ -39,7 +39,7 @@ function ControlledSegmented({
 
 describe("SegmentedControl", () => {
   it("支持点击切换与箭头/Home/End 键盘导航及首尾循环回绕", async () => {
-    const user = userEvent.setup();
+    const user = userEvent.setup({ delay: null });
     const onSpy = vi.fn();
 
     render(<ControlledSegmented initial="allow" onSpy={onSpy} />);
@@ -94,7 +94,7 @@ describe("SegmentedControl", () => {
   });
 
   it("整组禁用或单项禁用时跳过交互、双方向回绕跳过禁用项并禁止键盘落焦", async () => {
-    const user = userEvent.setup();
+    const user = userEvent.setup({ delay: null });
     const onSpy = vi.fn();
 
     const { rerender } = render(

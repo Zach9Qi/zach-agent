@@ -93,8 +93,8 @@ describe("App 桌面工作台：会话冷启动、切换竞态与生命周期", 
 
     // 模拟快速连续点击：s-yesterday 延迟返回，随后立刻点击 s-earlier 并先返回，验证旧回包不覆盖新选中会话。
     harness.deferDetailFor = new Set(["s-yesterday"]);
-    await userEvent.click(screen.getByRole("button", { name: "昨天的重构方案" }));
-    await userEvent.click(screen.getByRole("button", { name: "更早的设计评审" }));
+    await userEvent.setup({ delay: null }).click(screen.getByRole("button", { name: "昨天的重构方案" }));
+    await userEvent.setup({ delay: null }).click(screen.getByRole("button", { name: "更早的设计评审" }));
 
     expect(await screen.findByText("这是更早的最终结论")).toBeInTheDocument();
     expect(screen.getByRole("banner")).toHaveTextContent("更早的设计评审");
@@ -110,25 +110,25 @@ describe("App 桌面工作台：会话冷启动、切换竞态与生命周期", 
     expect(screen.queryByText("这是昨天的完整回复")).not.toBeInTheDocument();
 
     // 左栏行内重命名：先提交空白触发 INVALID_INPUT 并以 text-danger 展示，再提交合法标题并同步顶栏。
-    await userEvent.click(screen.getByRole("button", { name: "重命名会话：更早的设计评审" }));
+    await userEvent.setup({ delay: null }).click(screen.getByRole("button", { name: "重命名会话：更早的设计评审" }));
     const renameInput = screen.getByLabelText("编辑会话标题");
-    await userEvent.clear(renameInput);
-    await userEvent.type(renameInput, "   {enter}");
+    await userEvent.setup({ delay: null }).clear(renameInput);
+    await userEvent.setup({ delay: null }).type(renameInput, "   {enter}");
 
     const sidebar = screen.getByRole("navigation", { name: "侧栏" });
     const sidebarAlert = await within(sidebar).findByRole("alert");
     expect(sidebarAlert).toHaveTextContent("会话标题不能为空");
 
-    await userEvent.clear(renameInput);
-    await userEvent.type(renameInput, "最终架构定稿{enter}");
+    await userEvent.setup({ delay: null }).clear(renameInput);
+    await userEvent.setup({ delay: null }).type(renameInput, "最终架构定稿{enter}");
     await waitFor(() => {
       expect(screen.getByRole("banner")).toHaveTextContent("最终架构定稿");
     });
     expect(within(sidebar).queryByRole("alert")).not.toBeInTheDocument();
 
     // 删除当前选中会话：行内确认后从列表移除并回到空白新会话态。
-    await userEvent.click(screen.getByRole("button", { name: "删除会话：最终架构定稿" }));
-    await userEvent.click(screen.getByRole("button", { name: "确认删除" }));
+    await userEvent.setup({ delay: null }).click(screen.getByRole("button", { name: "删除会话：最终架构定稿" }));
+    await userEvent.setup({ delay: null }).click(screen.getByRole("button", { name: "确认删除" }));
     await waitFor(() => {
       expect(screen.getByRole("heading", { level: 1, name: "开始新对话" })).toBeInTheDocument();
     });
@@ -268,7 +268,7 @@ describe("App 桌面工作台：会话冷启动、切换竞态与生命周期", 
     );
 
     // 切到仅含耗时的无缓存会话：隐藏缓存命中与速率，保留累计耗时。
-    await userEvent.click(screen.getByRole("button", { name: "无缓存会话" }));
+    await userEvent.setup({ delay: null }).click(screen.getByRole("button", { name: "无缓存会话" }));
     await waitFor(() => {
       expect(screen.getByRole("banner")).toHaveTextContent("无缓存会话");
       expect(document.querySelector('[data-timeline-step="run-p1:step:0"]')).not.toBeNull();
@@ -280,7 +280,7 @@ describe("App 桌面工作台：会话冷启动、切换竞态与生命周期", 
     expect(document.querySelector('[data-cache-scope="turn"]')).toBeNull();
 
     // 切到无步骤纯文本会话：整条会话统计信息带完全隐藏。
-    await userEvent.click(screen.getByRole("button", { name: "纯文本会话" }));
+    await userEvent.setup({ delay: null }).click(screen.getByRole("button", { name: "纯文本会话" }));
     await waitFor(() => {
       expect(screen.getByRole("banner")).toHaveTextContent("纯文本会话");
       expect(screen.getByText("无步骤回复")).toBeVisible();
@@ -322,7 +322,7 @@ describe("App 桌面工作台：会话冷启动、切换竞态与生命周期", 
     await screen.findByRole("heading", { level: 1, name: "开始新对话" });
 
     // 用户在 list_sessions 尚未返回时已点击“新建会话”。
-    await userEvent.click(screen.getByRole("button", { name: "新建会话" }));
+    await userEvent.setup({ delay: null }).click(screen.getByRole("button", { name: "新建会话" }));
 
     act(() => {
       harness.resolveDeferredList?.();
@@ -394,10 +394,10 @@ describe("App 桌面工作台：会话冷启动、切换竞态与生命周期", 
     await waitFor(() => {
       expect(screen.getByRole("button", { name: "删除会话：冷启动抢先提问" })).not.toBeDisabled();
     });
-    await userEvent.click(screen.getByRole("button", { name: "删除会话：冷启动抢先提问" }));
-    await userEvent.click(screen.getByRole("button", { name: "确认删除" }));
-    await userEvent.click(screen.getByRole("button", { name: "删除会话：历史会话一" }));
-    await userEvent.click(screen.getByRole("button", { name: "确认删除" }));
+    await userEvent.setup({ delay: null }).click(screen.getByRole("button", { name: "删除会话：冷启动抢先提问" }));
+    await userEvent.setup({ delay: null }).click(screen.getByRole("button", { name: "确认删除" }));
+    await userEvent.setup({ delay: null }).click(screen.getByRole("button", { name: "删除会话：历史会话一" }));
+    await userEvent.setup({ delay: null }).click(screen.getByRole("button", { name: "确认删除" }));
 
     expect(await screen.findByText("暂无历史会话")).toBeInTheDocument();
     expect(screen.queryByText("正在加载会话")).not.toBeInTheDocument();
@@ -454,11 +454,11 @@ describe("App 桌面工作台：会话冷启动、切换竞态与生命周期", 
     expect(await screen.findByText("第一轮旧答")).toBeInTheDocument();
 
     // 切到会话二，再切回会话一时让 get_session_detail 挂起（捕获旧快照）。
-    await userEvent.click(screen.getByRole("button", { name: "会话二" }));
+    await userEvent.setup({ delay: null }).click(screen.getByRole("button", { name: "会话二" }));
     expect(await screen.findByText("会话二回复")).toBeInTheDocument();
 
     harness.deferDetailFor = new Set(["s-1"]);
-    await userEvent.click(screen.getByRole("button", { name: "会话一" }));
+    await userEvent.setup({ delay: null }).click(screen.getByRole("button", { name: "会话一" }));
     expect(harness.deferredDetails).toHaveLength(1);
 
     // 趁旧详情未返回，在会话一发出第二轮并快速完成。
@@ -497,7 +497,7 @@ describe("App 桌面工作台：会话冷启动、切换竞态与生命周期", 
   });
 
   it("list_sessions、get_session_detail（冷启动与切换）与 delete_session 拒绝时退出 loading 并在侧栏展示报错", async () => {
-    const user = userEvent.setup();
+    const user = userEvent.setup({ delay: null });
 
     // 1. 冷启动 list_sessions 拒绝：侧栏退出加载态并展示 alert。
     setupDesktopMock({

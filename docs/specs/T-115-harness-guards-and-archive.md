@@ -6,7 +6,7 @@ task: T-115
 
 # T-115 Harness 门禁补洞、Python 自测提速与里程碑归档
 
-> 归属执行计划：[test-governance-and-perf.md](../exec-plans/active/test-governance-and-perf.md)（Session 6）。
+> 归属执行计划：[test-governance-and-perf.md](../exec-plans/completed/test-governance-and-perf.md)（Session 6）。
 
 ## 目标
 封堵 `guard.py` 子 shell 引号绕过与 `merge-lock`/`command_rules` 盲区、修复 `test_integrity.py` 跨行跳过测试漏检与多级嵌套 Rust 测试路径识别/聚合盲区、收紧 `ci_scope.py` 跨域路径映射，将 `harness/tests` Python 自测在 Windows 下压降至 `<= 10s`，并清理历史测试豁免与归档 M2 核心阶段规格与执行计划。

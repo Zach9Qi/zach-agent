@@ -69,7 +69,7 @@ describe("StepTimeline 折叠策略、审批穿透锁定与终端自动展开", 
     // 收折态不渲染视图切换按钮。
     expect(screen.queryByRole("button", { name: /切换为/ })).toBeNull();
 
-    await userEvent.click(completedOuter);
+    await userEvent.setup({ delay: null }).click(completedOuter);
     expect(completedOuter).toHaveAttribute("aria-expanded", "true");
     const step1Header = screen.getByRole("button", { name: "第 1 步 1.2s ↑600 ↓240" });
     const step2Header = screen.getByRole("button", { name: "第 2 步 claude-sonnet-4-5 800ms ↑100 ↓20" });
@@ -94,17 +94,17 @@ describe("StepTimeline 折叠策略、审批穿透锁定与终端自动展开", 
 
     const outer = screen.getByRole("button", { name: /正在生成/ });
     // 先收起再重新展开外层（manualOpen=true），再切入按步视图手动展开第 1 步、手动收起第 2 步。
-    await userEvent.click(outer);
+    await userEvent.setup({ delay: null }).click(outer);
     expect(outer).toHaveAttribute("aria-expanded", "false");
-    await userEvent.click(outer);
+    await userEvent.setup({ delay: null }).click(outer);
     expect(outer).toHaveAttribute("aria-expanded", "true");
-    await userEvent.click(screen.getByRole("button", { name: "切换为按步查看" }));
+    await userEvent.setup({ delay: null }).click(screen.getByRole("button", { name: "切换为按步查看" }));
     const step1Header = screen.getByRole("button", { name: "第 1 步" });
     expect(step1Header).toHaveAttribute("aria-expanded", "false");
-    await userEvent.click(step1Header);
+    await userEvent.setup({ delay: null }).click(step1Header);
     expect(step1Header).toHaveAttribute("aria-expanded", "true");
     const step2Header = screen.getByRole("button", { name: "第 2 步" });
-    await userEvent.click(step2Header);
+    await userEvent.setup({ delay: null }).click(step2Header);
     expect(step2Header).toHaveAttribute("aria-expanded", "false");
 
     const doneSteps: TimelineStep[] = [
@@ -129,7 +129,7 @@ describe("StepTimeline 折叠策略、审批穿透锁定与终端自动展开", 
     const { rerender } = render(
       <StepTimeline running status="streaming" steps={[step0Running]} summary="正在生成" />,
     );
-    await userEvent.click(screen.getByRole("button", { name: "切换为按步查看" }));
+    await userEvent.setup({ delay: null }).click(screen.getByRole("button", { name: "切换为按步查看" }));
     expect(screen.getByRole("button", { name: "第 1 步" })).toHaveAttribute("aria-expanded", "true");
     expect(screen.getByText("第一步中间正文")).toBeVisible();
 
@@ -151,7 +151,7 @@ describe("StepTimeline 折叠策略、审批穿透锁定与终端自动展开", 
     expect(screen.getByRole("button", { name: "第 2 步" })).toHaveAttribute("aria-expanded", "true");
 
     // 用户手动展开已完成的第 1 步后，后续步骤推进不再把它收起。
-    await userEvent.click(step1Header);
+    await userEvent.setup({ delay: null }).click(step1Header);
     expect(step1Header).toHaveAttribute("aria-expanded", "true");
 
     // 第 2 步失败（流仍未收口）：失败步保持展开，暴露错误原因。
@@ -231,9 +231,9 @@ describe("StepTimeline 折叠策略、审批穿透锁定与终端自动展开", 
       <StepTimeline running status="streaming" steps={[step0]} summary="正在运行 cargo test" />,
     );
     // 切入按步视图并由用户手动收折第 1 步与外层时间轴。
-    await userEvent.click(screen.getByRole("button", { name: "切换为按步查看" }));
-    await userEvent.click(screen.getByRole("button", { name: "第 1 步" }));
-    await userEvent.click(screen.getByRole("button", { name: /正在运行 cargo test/ }));
+    await userEvent.setup({ delay: null }).click(screen.getByRole("button", { name: "切换为按步查看" }));
+    await userEvent.setup({ delay: null }).click(screen.getByRole("button", { name: "第 1 步" }));
+    await userEvent.setup({ delay: null }).click(screen.getByRole("button", { name: /正在运行 cargo test/ }));
     expect(screen.getByRole("button", { name: /正在运行 cargo test/ })).toHaveAttribute("aria-expanded", "false");
 
     // 触发 pending 审批卡：外层与第 1 步强制穿透展开（无 inert），“拒绝”自动聚焦。
@@ -260,8 +260,8 @@ describe("StepTimeline 折叠策略、审批穿透锁定与终端自动展开", 
     expect(denyBtn).toHaveFocus();
 
     // 锁定期点击外层与步头折叠按钮：一律忽略，不关闭也不篡改先前的 manualOpen=false 记忆。
-    await userEvent.click(outerLocked);
-    await userEvent.click(stepLocked);
+    await userEvent.setup({ delay: null }).click(outerLocked);
+    await userEvent.setup({ delay: null }).click(stepLocked);
     expect(outerLocked).toHaveAttribute("aria-expanded", "true");
     expect(stepLocked).toHaveAttribute("aria-expanded", "true");
     expect(screen.getByRole("button", { name: "拒绝" })).toBeVisible();
@@ -286,8 +286,8 @@ describe("StepTimeline 折叠策略、审批穿透锁定与终端自动展开", 
     expect(screen.getByRole("button", { name: /正在运行 cargo test/ })).toHaveAttribute("aria-expanded", "true");
     expect(screen.getByRole("button", { name: "第 1 步" })).toHaveAttribute("aria-expanded", "true");
     expect(screen.getByRole("button", { name: "仅本次允许" })).toBeDisabled();
-    await userEvent.click(screen.getByRole("button", { name: /正在运行 cargo test/ }));
-    await userEvent.click(screen.getByRole("button", { name: "第 1 步" }));
+    await userEvent.setup({ delay: null }).click(screen.getByRole("button", { name: /正在运行 cargo test/ }));
+    await userEvent.setup({ delay: null }).click(screen.getByRole("button", { name: "第 1 步" }));
     expect(screen.getByRole("button", { name: /正在运行 cargo test/ })).toHaveAttribute("aria-expanded", "true");
     expect(screen.getByRole("button", { name: "第 1 步" })).toHaveAttribute("aria-expanded", "true");
 
@@ -307,7 +307,7 @@ describe("StepTimeline 折叠策略、审批穿透锁定与终端自动展开", 
     const unlockedOuter = screen.getByRole("button", { name: /正在运行 cargo test/ });
     expect(unlockedOuter).toHaveAttribute("aria-expanded", "false");
     expect(unlockedOuter).not.toHaveAttribute("aria-disabled");
-    await userEvent.click(unlockedOuter);
+    await userEvent.setup({ delay: null }).click(unlockedOuter);
     const unlockedStep = screen.getByRole("button", { name: "第 1 步" });
     expect(unlockedStep).toHaveAttribute("aria-expanded", "false");
     expect(unlockedStep).not.toHaveAttribute("aria-disabled");
@@ -428,11 +428,11 @@ describe("StepTimeline 折叠策略、审批穿透锁定与终端自动展开", 
       <StepTimeline running status="streaming" steps={[initialStep]} summary="正在生成" />,
     );
     // 切入按步视图验证外层先收折再展开后终端自动展开一次且结束后保持原组件展开态。
-    await userEvent.click(screen.getByRole("button", { name: "切换为按步查看" }));
+    await userEvent.setup({ delay: null }).click(screen.getByRole("button", { name: "切换为按步查看" }));
 
     // 用户在终端开始前先收起外层时间轴。
     const outer = screen.getByRole("button", { name: /正在生成/ });
-    await userEvent.click(outer);
+    await userEvent.setup({ delay: null }).click(outer);
     expect(outer).toHaveAttribute("aria-expanded", "false");
 
     // 外层收起状态下 exec 挂载，此时 stepVisible=false，不应提前自动展开。
@@ -448,7 +448,7 @@ describe("StepTimeline 折叠策略、审批穿透锁定与终端自动展开", 
     expect(execRowHidden).toHaveAttribute("aria-expanded", "false");
 
     // 用户重新展开外层时间轴：stepVisible 首次转真，终端行自动展开一次。
-    await userEvent.click(screen.getByRole("button", { name: /正在运行 cargo test/ }));
+    await userEvent.setup({ delay: null }).click(screen.getByRole("button", { name: /正在运行 cargo test/ }));
     const execRow = screen.getByRole("button", { name: /^运行 cargo test/ });
     expect(execRow).toHaveAttribute("aria-expanded", "true");
 
@@ -474,7 +474,7 @@ describe("StepTimeline 折叠策略、审批穿透锁定与终端自动展开", 
     );
 
     // 手动收起后保持收起。
-    await userEvent.click(screen.getByRole("button", { name: /^运行 cargo test/ }));
+    await userEvent.setup({ delay: null }).click(screen.getByRole("button", { name: /^运行 cargo test/ }));
     expect(screen.getByRole("button", { name: /^运行 cargo test/ })).toHaveAttribute(
       "aria-expanded",
       "false",
@@ -516,9 +516,9 @@ describe("StepTimeline 折叠策略、审批穿透锁定与终端自动展开", 
     expect(rowButton).toHaveAttribute("aria-expanded", "false");
 
     // 用户在 autoExpand 激活前手动展开再手动收起，状态机脱离 "idle" 进入 "closed"。
-    await userEvent.click(rowButton);
+    await userEvent.setup({ delay: null }).click(rowButton);
     expect(rowButton).toHaveAttribute("aria-expanded", "true");
-    await userEvent.click(rowButton);
+    await userEvent.setup({ delay: null }).click(rowButton);
     expect(rowButton).toHaveAttribute("aria-expanded", "false");
 
     // 后续 stepVisible 切换为 true（autoExpand 从 false 变为 true）：不得覆盖用户已显式收起的选择。

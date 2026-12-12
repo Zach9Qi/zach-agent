@@ -32,7 +32,7 @@ describe("App 桌面工作台：双停靠布局、1320px 互斥与窗口缩放",
   });
 
   it("支持 Ctrl/Cmd+J 开关、1320px 双向互斥、底停靠与左栏并存及设置页往返保活", async () => {
-    const user = userEvent.setup();
+    const user = userEvent.setup({ delay: null });
     setWindowWidth(1400);
     setWindowHeight(860);
     window.history.replaceState(null, "", "/?rightPanePreview=1");
@@ -130,7 +130,7 @@ describe("App 桌面工作台：双停靠布局、1320px 互斥与窗口缩放",
   });
 
   it("底部停靠方位与高度拖拽/双击复位持久化并在重挂后完整恢复", async () => {
-    const user = userEvent.setup();
+    const user = userEvent.setup({ delay: null });
     setWindowWidth(1400);
     setWindowHeight(860);
     window.history.replaceState(null, "", "/?rightPanePreview=1");
@@ -208,7 +208,7 @@ describe("App 桌面工作台：双停靠布局、1320px 互斥与窗口缩放",
   });
 
   it("在设置页切换深浅外观时同步更新原生窗口与 WebView 画布底色，右栏收起期间缩放再展开仍准确按当前窗宽互斥", async () => {
-    const user = userEvent.setup();
+    const user = userEvent.setup({ delay: null });
     setWindowWidth(1280);
     window.history.replaceState(null, "", "/?rightPanePreview=1");
     const harness = setupDesktopMock({ platform: "windows", apiKeyConfigured: true });

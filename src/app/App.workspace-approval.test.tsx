@@ -26,10 +26,10 @@ describe("App 桌面工作台：工作区绑定与流内审批联动", () => {
     await screen.findByRole("heading", { level: 1, name: "开始新对话" });
 
     // 在空白新会话打开工作区浮层并选定预绑目录（不提供手填输入框）。
-    await userEvent.click(screen.getByRole("button", { name: "绑定会话工作区" }));
+    await userEvent.setup({ delay: null }).click(screen.getByRole("button", { name: "绑定会话工作区" }));
     const workspaceDialog = screen.getByRole("dialog", { name: "会话工作区" });
     expect(within(workspaceDialog).queryByRole("textbox")).toBeNull();
-    await userEvent.click(within(workspaceDialog).getByRole("button", { name: "打开文件夹..." }));
+    await userEvent.setup({ delay: null }).click(within(workspaceDialog).getByRole("button", { name: "打开文件夹..." }));
     expect(screen.getByRole("button", { name: "当前工作区：C:\\work\\stale-dir" })).toBeInTheDocument();
     // 尚未建会话，不调用 set_session_workspace。
     expect(harness.workspaceInputs).toHaveLength(0);
@@ -50,13 +50,13 @@ describe("App 桌面工作台：工作区绑定与流内审批联动", () => {
     });
 
     // 点击“重选工作区”更新预绑路径并清除报错条，再次发送携带新 workspaceRoot。
-    await userEvent.click(within(alert).getByRole("button", { name: "重选工作区" }));
+    await userEvent.setup({ delay: null }).click(within(alert).getByRole("button", { name: "重选工作区" }));
     await waitFor(() => {
       expect(screen.queryByRole("alert")).not.toBeInTheDocument();
     });
     expect(screen.getByRole("button", { name: "当前工作区：C:\\work\\valid-dir" })).toBeInTheDocument();
 
-    await userEvent.type(screen.getByLabelText("输入消息"), "{enter}");
+    await userEvent.setup({ delay: null }).type(screen.getByLabelText("输入消息"), "{enter}");
     await waitFor(() => {
       expect(harness.sendInputs).toHaveLength(2);
     });
@@ -127,14 +127,14 @@ describe("App 桌面工作台：工作区绑定与流内审批联动", () => {
     harness.resolveApprovalQueue.push({
       error: { code: "INVALID_INPUT", message: "高风险策略拒绝升级", retryable: false },
     });
-    await userEvent.click(within(card1).getByRole("button", { name: /^本会话允许/ }));
+    await userEvent.setup({ delay: null }).click(within(card1).getByRole("button", { name: /^本会话允许/ }));
 
     const cardAlert = await within(card1).findByRole("alert");
     expect(cardAlert).toHaveTextContent("高风险策略拒绝升级");
     expect(card1).toHaveAttribute("data-approval-status", "pending");
 
     harness.resolveApprovalQueue.push({ resolved: true });
-    await userEvent.click(within(card1).getByRole("button", { name: "仅本次允许" }));
+    await userEvent.setup({ delay: null }).click(within(card1).getByRole("button", { name: "仅本次允许" }));
     await waitFor(() => {
       expect(harness.resolveApprovalInputs).toHaveLength(2);
     });
@@ -164,7 +164,7 @@ describe("App 桌面工作台：工作区绑定与流内审批联动", () => {
     });
     const card2 = (await screen.findByText("请求执行终端命令")).closest("[data-approval-card]") as HTMLElement;
     harness.resolveApprovalQueue.push({ resolved: false });
-    await userEvent.click(within(card2).getByRole("button", { name: "仅本次允许" }));
+    await userEvent.setup({ delay: null }).click(within(card2).getByRole("button", { name: "仅本次允许" }));
     await waitFor(() => {
       const converged = document.querySelector('[data-approval-card="tu-stale"]') as HTMLElement;
       expect(converged).not.toBeNull();
@@ -212,14 +212,14 @@ describe("App 桌面工作台：工作区绑定与流内审批联动", () => {
     });
     await screen.findByText("第二轮回复");
 
-    await userEvent.click(
+    await userEvent.setup({ delay: null }).click(
       within(document.querySelector("[data-session-id='s-two']") as HTMLElement).getByRole("button", {
         name: "对照会话",
       }),
     );
     await screen.findByText("对照历史消息");
 
-    await userEvent.click(
+    await userEvent.setup({ delay: null }).click(
       within(document.querySelector("[data-session-id='s-one']") as HTMLElement).getByRole("button", {
         name: "审批恢复会话",
       }),
@@ -236,22 +236,22 @@ describe("App 桌面工作台：工作区绑定与流内审批联动", () => {
     await screen.findByRole("heading", { level: 1, name: "开始新对话" });
 
     // 空白新会话下通过“打开文件夹...”选择目录（尚未建会话，不写 SQLite）。
-    await userEvent.click(screen.getByRole("button", { name: "绑定会话工作区" }));
-    await userEvent.click(screen.getByRole("button", { name: "打开文件夹..." }));
+    await userEvent.setup({ delay: null }).click(screen.getByRole("button", { name: "绑定会话工作区" }));
+    await userEvent.setup({ delay: null }).click(screen.getByRole("button", { name: "打开文件夹..." }));
     expect(screen.getByRole("button", { name: "当前工作区：C:\\work\\ephemeral-dir" })).toBeInTheDocument();
 
     // 选回“不使用工作区”退回纯对话，再点击“新建会话”。
-    await userEvent.click(screen.getByRole("button", { name: "当前工作区：C:\\work\\ephemeral-dir" }));
-    await userEvent.click(screen.getByRole("button", { name: /不使用工作区/ }));
+    await userEvent.setup({ delay: null }).click(screen.getByRole("button", { name: "当前工作区：C:\\work\\ephemeral-dir" }));
+    await userEvent.setup({ delay: null }).click(screen.getByRole("button", { name: /不使用工作区/ }));
     expect(screen.getByRole("button", { name: "绑定会话工作区" })).toBeInTheDocument();
 
-    await userEvent.click(screen.getByRole("button", { name: "新建会话" }));
+    await userEvent.setup({ delay: null }).click(screen.getByRole("button", { name: "新建会话" }));
 
     // 再次打开工作区选择器，本进程记忆的 ephemeral-dir 仍在可选列表中且可一键复用绑定。
-    await userEvent.click(screen.getByRole("button", { name: "绑定会话工作区" }));
+    await userEvent.setup({ delay: null }).click(screen.getByRole("button", { name: "绑定会话工作区" }));
     const dialog = screen.getByRole("dialog", { name: "会话工作区" });
     expect(dialog).toHaveTextContent("C:\\work\\ephemeral-dir");
-    await userEvent.click(within(dialog).getByRole("button", { name: /ephemeral-dir/ }));
+    await userEvent.setup({ delay: null }).click(within(dialog).getByRole("button", { name: /ephemeral-dir/ }));
     expect(screen.getByRole("button", { name: "当前工作区：C:\\work\\ephemeral-dir" })).toBeInTheDocument();
 
     // 严禁把工作区路径写入 localStorage。
@@ -294,7 +294,7 @@ describe("App 桌面工作台：工作区绑定与流内审批联动", () => {
     render(<App />);
 
     await screen.findByText("前台回复");
-    await userEvent.click(screen.getByRole("button", { name: "新建会话" }));
+    await userEvent.setup({ delay: null }).click(screen.getByRole("button", { name: "新建会话" }));
     await submitText(screen.getByLabelText("输入消息"), "后台待审批任务");
     await waitFor(() => {
       expect(harness.channels.has("run-1")).toBe(true);
@@ -304,16 +304,16 @@ describe("App 桌面工作台：工作区绑定与流内审批联动", () => {
     harness.emit("run-1", { ...base, seq: 1, type: "thinking_delta", stepIndex: 0, blockIndex: 0, delta: "检查文件" });
 
     // 先在后台会话切到按步视图并手动收折第 1 步与外层时间轴，再切去前台会话并聚焦输入框。
-    await userEvent.click(screen.getByRole("button", { name: "切换为按步查看" }));
-    await userEvent.click(screen.getByRole("button", { name: /^第 1 步/ }));
+    await userEvent.setup({ delay: null }).click(screen.getByRole("button", { name: "切换为按步查看" }));
+    await userEvent.setup({ delay: null }).click(screen.getByRole("button", { name: /^第 1 步/ }));
     const outerBeforeSwitch = within(screen.getByRole("status")).getByRole("button", { name: /正在思考/ });
-    await userEvent.click(outerBeforeSwitch);
+    await userEvent.setup({ delay: null }).click(outerBeforeSwitch);
     expect(outerBeforeSwitch).toHaveAttribute("aria-expanded", "false");
 
-    await userEvent.click(screen.getByRole("button", { name: "前台输入会话" }));
+    await userEvent.setup({ delay: null }).click(screen.getByRole("button", { name: "前台输入会话" }));
     await screen.findByText("前台回复");
     const composer = screen.getByLabelText("输入消息");
-    await userEvent.click(composer);
+    await userEvent.setup({ delay: null }).click(composer);
     expect(composer).toHaveFocus();
 
     // 后台会话触发审批请求：不得抢走前台输入框焦点，也不得在前台渲染审批卡。
@@ -341,14 +341,14 @@ describe("App 桌面工作台：工作区绑定与流内审批联动", () => {
     expect(document.querySelector('[data-approval-card="tu-cross"]')).toBeNull();
 
     // 切回后台会话：待审批卡穿透折叠并自动聚焦“拒绝”，仅汇总条显示唯一中性“等待审批”；切至按步视图可验步骤锁定态。
-    await userEvent.click(screen.getByRole("button", { name: /^后台待审批任务/ }));
+    await userEvent.setup({ delay: null }).click(screen.getByRole("button", { name: /^后台待审批任务/ }));
     const card = document.querySelector('[data-approval-card="tu-cross"]') as HTMLElement;
     expect(card).not.toBeNull();
     expect(within(card).getByRole("button", { name: "拒绝" })).toHaveFocus();
     const outerBtn = within(screen.getByRole("status")).getByRole("button", { name: /^等待审批/ });
     expect(outerBtn).toHaveAttribute("aria-expanded", "true");
     expect(outerBtn).toHaveAttribute("aria-disabled", "true");
-    await userEvent.click(screen.getByRole("button", { name: "切换为按步查看" }));
+    await userEvent.setup({ delay: null }).click(screen.getByRole("button", { name: "切换为按步查看" }));
     const step0 = document.querySelector('[data-timeline-step="run-1:step:0"]') as HTMLElement;
     expect(step0.querySelector('[data-approval-card="tu-cross"]')).not.toBeNull();
     const stepBtn = screen.getByRole("button", { name: /^第 1 步(?: \d+\.\ds)?$/ });
@@ -359,7 +359,7 @@ describe("App 桌面工作台：工作区绑定与流内审批联动", () => {
   });
 
   it("已有会话存在 INVALID_WORKSPACE 时重选工作区写盘失败，同步更新 workspaceError 与对话区错误并收口目录选择异常", async () => {
-    const user = userEvent.setup();
+    const user = userEvent.setup({ delay: null });
     const harness = setupDesktopMock({
       initialSessions: [
         {

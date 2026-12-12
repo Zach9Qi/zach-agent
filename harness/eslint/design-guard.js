@@ -271,7 +271,7 @@ const rule = {
       nativeSelect: `原生 <select>：统一用 src/lib/ui/select.tsx 的 Select（宽度固定为 field 档），见 ${DOC}“原生表单控件”`,
       nativeField: `SettingsRow 控件槽里的原生 <{{tag}}>：改用 src/lib/ui/text-field.tsx 的 TextField（输入框 + 按钮用 FieldCluster），宽度只取 field / compact / fill 档，见 ${DOC}“原生表单控件”与 docs/design/patterns.md 第 7 节“行内控件宽度”`,
       sidebarDangerSoft: `bg-surface-sidebar 子树内禁止直接使用 "{{token}}"（H-036，侧栏表面未验证 danger-soft 对比度与层级）：请移出侧栏、改用文字色 text-danger 或置于不透明表面（bg-surface-raised / bg-surface-canvas）内，见 ${DOC}`,
-      darkSurfaceAccentSoft: `{{surface}} 子树内禁止同时使用 "{{softToken}}" 与 "{{accentToken}}"（H-060，半透明微染底在深底表面上亮色对比度低于 WCAG AA 4.5:1）：请改用不透明 bg-accent-tint（配 border-accent-border）、置于不透明表面（bg-surface-raised / bg-surface-canvas）内，或改用满足对比度的语义组合，见 ${DOC}`,
+      darkSurfaceAccentSoft: `{{surface}} 子树内禁止同时使用 "{{softToken}}" 与 "{{accentToken}}"（H-060 / H-064，半透明微染底在深底/次级浅底表面上亮色对比度低于 WCAG AA 4.5:1）：请改用不透明 bg-accent-tint（配 border-accent-border）、置于不透明表面（bg-surface-raised / bg-surface-canvas）内，或改用满足对比度的语义组合，见 ${DOC}`,
       missingDragRegion: `挂有 data-tauri-drag-region 的非交互容器内，非交互后代 <{{tag}}> 漏挂 data-tauri-drag-region（H-043，按住该元素会无法拖动窗口）：请同步挂 data-tauri-drag-region，或在包裹层使用 pointer-events-none，见 ${DOC}`,
       waiverReason: `design-waiver 必须写明原因，如 // design-waiver: 展示原始色卡；无原因不豁免，见 ${DOC}“豁免规则”`,
     },

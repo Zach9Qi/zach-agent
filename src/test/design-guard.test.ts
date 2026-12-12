@@ -9,6 +9,8 @@ import STYLES_SOURCE from "../styles.css?raw";
 import { ESLint, type Linter } from "eslint";
 import { beforeAll, describe, expect, it } from "vitest";
 
+import { readAllSrcTsFiles } from "./src-fs";
+
 const RULE = "design/design-guard";
 const DOC = "docs/design/anti-patterns.md";
 // 被 lint 的片段需要落在某个分层里，否则 boundaries 会额外报 no-unknown-files；这里只看 design-guard。
@@ -613,7 +615,7 @@ describe("design-guard：侧栏表面禁用 bg-danger-soft（H-036）", () => {
   });
 });
 
-describe("design-guard：深底子树禁用半透明 bg-accent-soft + text-accent（H-060）", () => {
+describe("design-guard：深底与次级浅底子树禁用半透明 bg-accent-soft + text-accent（H-060 / H-064）", () => {
   it.each([
     [
       'export const C = () => <nav className="bg-surface-sidebar bg-accent-soft text-accent">工作区</nav>;',
@@ -624,6 +626,10 @@ describe("design-guard：深底子树禁用半透明 bg-accent-soft + text-accen
       "bg-terminal-bg",
     ],
     [
+      'export const C = () => <button className="bg-surface-subtle bg-accent-soft text-accent">推理</button>;',
+      "bg-surface-subtle",
+    ],
+    [
       'export const C = () => <nav className="bg-surface-sidebar"><div><span className="bg-accent-soft text-accent">徽标</span></div></nav>;',
       "bg-surface-sidebar",
     ],
@@ -632,8 +638,16 @@ describe("design-guard：深底子树禁用半透明 bg-accent-soft + text-accen
       "bg-terminal-bg",
     ],
     [
+      'export const C = () => <button className="bg-surface-subtle"><span className="bg-accent-soft text-accent">高</span></button>;',
+      "bg-surface-subtle",
+    ],
+    [
       'const TERM = "flex bg-terminal-bg"; export const C = () => <div className={TERM}><span className="hover:bg-accent-soft text-accent">Agent</span></div>;',
       "bg-terminal-bg",
+    ],
+    [
+      'const SUBTLE = "rounded-sm bg-surface-subtle"; export const C = () => <div className={SUBTLE}><span className="bg-accent-soft text-accent">思考</span></div>;',
+      "bg-surface-subtle",
     ],
     [
       'declare function cn(...v: unknown[]): string; declare const active: boolean; export const C = () => <aside className={cn("w-60", "bg-surface-sidebar")}><span className={cn("bg-accent-soft", active && "text-accent")}>徽标</span></aside>;',
@@ -644,27 +658,37 @@ describe("design-guard：深底子树禁用半透明 bg-accent-soft + text-accen
       "bg-terminal-bg",
     ],
     [
+      'export const C = () => <div className="bg-surface-subtle"><div className="bg-accent-soft"><span className="text-accent">推理</span></div></div>;',
+      "bg-surface-subtle",
+    ],
+    [
       'declare const raised: boolean; export const C = () => <nav className="bg-surface-sidebar"><div className={raised ? "bg-surface-raised" : ""}><span className="bg-accent-soft text-accent">徽标</span></div></nav>;',
       "bg-surface-sidebar",
     ],
     [
       'export const C = () => <nav className="bg-surface-sidebar"><div className="bg-surface-subtle"><span className="bg-accent-soft text-accent">徽标</span></div></nav>;',
-      "bg-surface-sidebar",
+      "bg-surface-subtle",
     ],
-  ])("深底子树内同时使用 bg-accent-soft 与 text-accent 被拦截：%s", async (code, surface) => {
-    await expectBlocked(`${code}\n`, surface);
-    await expectBlocked(`${code}\n`, "bg-accent-tint");
+  ])("受限底色子树内同时使用 bg-accent-soft 与 text-accent 被拦截：%s", async (code, surface) => {
+    const errors = await guard(`${code}\n`);
+    expect(errors, code).toHaveLength(1);
+    expect(errors[0]?.message).toContain(surface);
+    expect(errors[0]?.message).toContain("bg-accent-tint");
+    expect(errors[0]?.message).toContain(DOC);
   });
 
-  it("合法替代 bg-accent-tint、非深底表面（surface-raised / surface-canvas）与带原因 design-waiver 放行", async () => {
+  it("合法替代 bg-accent-tint、非受限表面（surface-raised / surface-canvas）与带原因 design-waiver 放行", async () => {
     const code = [
       'export const A = () => <nav className="bg-surface-sidebar"><span className="border border-accent-border bg-accent-tint text-accent">工作区</span></nav>;',
       'export const B = () => <div className="bg-terminal-bg"><span className="border border-accent-border bg-accent-tint text-accent">Agent</span></div>;',
+      'export const B2 = () => <button className="bg-surface-subtle"><span className="bg-accent-tint text-accent">高</span></button>;',
       'export const C = () => <main className="bg-surface-canvas"><span className="bg-accent-soft text-accent">使用中</span></main>;',
       'export const D = () => <nav className="bg-surface-sidebar"><div className="bg-surface-raised"><span className="bg-accent-soft text-accent">使用中</span></div></nav>;',
       'export const E = () => <nav className="bg-surface-sidebar"><div className="bg-surface-canvas"><span className="bg-accent-soft text-accent">使用中</span></div></nav>;',
       'export const F = () => <div className="bg-terminal-bg"><div className="bg-surface-raised"><span className="bg-accent-soft text-accent">Agent</span></div></div>;',
+      'export const F2 = () => <div className="bg-surface-subtle"><div className="bg-surface-raised"><span className="bg-accent-soft text-accent">使用中</span></div></div>;',
       'export const G = () => <nav className="bg-surface-sidebar"><div className="bg-accent-soft text-fg">普通文本</div><span className="text-accent">纯文字</span></nav>;',
+      'export const G2 = () => <div className="bg-surface-subtle"><div className="bg-accent-soft text-fg">普通文本</div><span className="text-accent">纯文字</span></div>;',
       "export const H = () => (",
       '  <div className="bg-terminal-bg">',
       "    {/* design-waiver: 仅作演示色卡 */}",
@@ -787,24 +811,15 @@ describe("design-guard：合法写法不被误伤", () => {
     expect(realResult?.messages.filter((m) => m.ruleId === RULE)).toHaveLength(1);
   });
 
-  // 全量扫描 src/，确保真仓零 design-guard 报错与零豁免。
-  it(
-    "当前 src 全部源码零 design-guard 报错、零豁免",
-    async () => {
-      const results = await eslint.lintFiles(["src/**/*.{ts,tsx}"]);
-      expect(results.length).toBeGreaterThan(5);
-      const errors = results.flatMap((r) => r.messages.filter((m) => m.ruleId === RULE).map((m) => `${r.filePath}: ${m.message}`));
-      expect(errors).toEqual([]);
-      // LintResult.source 只在有报错时才带原文，豁免要直接扫源码；本文件的豁免样例不算。
-      const sources = import.meta.glob<string>("/src/**/*.{ts,tsx}", { query: "?raw", import: "default", eager: true });
-      const waived = Object.entries(sources)
-        .filter(([path, text]) => !path.endsWith("/design-guard.test.ts") && text.includes("design-waiver"))
-        .map(([path]) => path);
-      expect(Object.keys(sources).length).toBeGreaterThan(5);
-      expect(waived).toEqual([]);
-    },
-    30_000,
-  );
+  // 全仓 ESLint 校验已由 `bun run lint` 强制执行；此处直接通过 ts.sys 轻量读取 src/ 原文确保零 design-waiver 豁免。
+  it("当前 src 全部源码零 design-waiver 豁免（全仓 ESLint 由 bun run lint 承担）", () => {
+    const sources = readAllSrcTsFiles();
+    expect(sources.size).toBeGreaterThan(20);
+    const waived = [...sources.entries()]
+      .filter(([filePath, content]) => filePath !== "src/test/design-guard.test.ts" && content.includes("design-waiver"))
+      .map(([filePath]) => filePath);
+    expect(waived).toEqual([]);
+  });
 });
 
 describe("design-guard：design-waiver 豁免", () => {

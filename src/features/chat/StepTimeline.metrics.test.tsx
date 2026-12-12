@@ -37,7 +37,7 @@ describe("StepTimeline 指标微分组、Token 平滑、速率缓存与模型详
     expect(summaryOutput).toHaveAttribute("title", "下行 98,765");
 
     // 完成态外层默认收折，点开后单步直接展开。
-    await userEvent.click(screen.getByRole("button", { name: /^已完成 1 步/ }));
+    await userEvent.setup({ delay: null }).click(screen.getByRole("button", { name: /^已完成 1 步/ }));
     const stepTokens = document.querySelector('[data-token-scope="step"]') as HTMLElement;
     expect(stepTokens.querySelector('[data-token-direction="input"]')).toHaveTextContent("123k");
     // 千级起同样缩写，title 仍给精确值。
@@ -49,7 +49,7 @@ describe("StepTimeline 指标微分组、Token 平滑、速率缓存与模型详
     expect(timing).toHaveTextContent("1.2k tok/s");
     expect(timing.querySelector("[data-metric-rate]")).toHaveAttribute("title", "1234.0 tok/s");
 
-    await userEvent.click(screen.getByRole("button", { name: /推理 长上下文推理/ }));
+    await userEvent.setup({ delay: null }).click(screen.getByRole("button", { name: /推理 长上下文推理/ }));
     const detail = screen.getByRole("region", { name: "推理与 Token 详情" });
     expect(detail).toHaveTextContent("上行123,456");
     expect(detail).toHaveTextContent("缓存读1,234,567");
@@ -208,7 +208,7 @@ describe("StepTimeline 指标微分组、Token 平滑、速率缓存与模型详
     };
 
     render(<StepTimeline status="completed" steps={[step]} summary="已完成 1 步" />);
-    await userEvent.click(
+    await userEvent.setup({ delay: null }).click(
       screen.getByRole("button", { name: "已完成 1 步 1.9s 100 tok/s ↑1.2k ↓100 缓存 65%" }),
     );
 
@@ -233,7 +233,7 @@ describe("StepTimeline 指标微分组、Token 平滑、速率缓存与模型详
     expect(tokenGroup).toHaveTextContent("↑1.2k ↓100");
 
     // 展开推理详情区：以 <dl> 键值网格分三段呈现模型名、计时与 Token 细分。
-    await userEvent.click(screen.getByRole("button", { name: /推理 先分析指标/ }));
+    await userEvent.setup({ delay: null }).click(screen.getByRole("button", { name: /推理 先分析指标/ }));
     const detail = screen.getByRole("region", { name: "推理与 Token 详情" });
     const identityDl = detail.querySelector('dl[data-usage-section="identity"]') as HTMLElement;
     const timingDl = detail.querySelector('dl[data-usage-section="timing"]') as HTMLElement;
@@ -272,7 +272,7 @@ describe("StepTimeline 指标微分组、Token 平滑、速率缓存与模型详
       },
     ];
     render(<StepTimeline status="completed" steps={steps} summary="已完成 2 步" />);
-    await userEvent.click(screen.getByRole("button", { name: /^已完成 2 步/ }));
+    await userEvent.setup({ delay: null }).click(screen.getByRole("button", { name: /^已完成 2 步/ }));
 
     const step0 = document.querySelector('[data-timeline-step="r-cache:step:0"]') as HTMLElement;
     const step1 = document.querySelector('[data-timeline-step="r-cache:step:1"]') as HTMLElement;
@@ -450,7 +450,7 @@ describe("StepTimeline 指标微分组、Token 平滑、速率缓存与模型详
     };
 
     render(<StepTimeline status="completed" steps={[modelStep, blankModelStep]} summary="已完成 2 步" />);
-    await userEvent.click(
+    await userEvent.setup({ delay: null }).click(
       screen.getByRole("button", { name: "已完成 2 步 1.9s 100 tok/s ↑1.2k ↓100 缓存 48%" }),
     );
 
@@ -461,7 +461,7 @@ describe("StepTimeline 指标微分组、Token 平滑、速率缓存与模型详
     expect(step1Header).toHaveAttribute("aria-expanded", "true");
     const step1Item = step1Header.closest("[data-timeline-step]") as HTMLElement;
     const modelRowBtn1 = within(step1Item).getByRole("button", { name: "模型响应" });
-    await userEvent.click(modelRowBtn1);
+    await userEvent.setup({ delay: null }).click(modelRowBtn1);
     const modelDetail1 = within(step1Item).getByRole("region", { name: "模型步详情" });
     const identity1 = modelDetail1.querySelector('dl[data-usage-section="identity"]') as HTMLElement;
     const timing1 = modelDetail1.querySelector('dl[data-usage-section="timing"]') as HTMLElement;
@@ -486,7 +486,7 @@ describe("StepTimeline 指标微分组、Token 平滑、速率缓存与模型详
     expect(step2Header.querySelector("[data-step-model]")).toBeNull();
     expect(step2Header.querySelector("[data-step-metrics]")).toBeNull();
     const step2Item = step2Header.closest("[data-timeline-step]") as HTMLElement;
-    await userEvent.click(within(step2Item).getByRole("button", { name: /^模型响应/ }));
+    await userEvent.setup({ delay: null }).click(within(step2Item).getByRole("button", { name: /^模型响应/ }));
     const modelDetail2 = within(step2Item).getByRole("region", { name: "模型步详情" });
     const identity2 = modelDetail2.querySelector('dl[data-usage-section="identity"]') as HTMLElement;
     const timing2 = modelDetail2.querySelector('dl[data-usage-section="timing"]') as HTMLElement;
@@ -510,8 +510,8 @@ describe("StepTimeline 指标微分组、Token 平滑、速率缓存与模型详
     };
     render(<StepTimeline running status="streaming" steps={[partialStep]} summary="正在思考" />);
 
-    await userEvent.click(screen.getByRole("button", { name: "切换为按步查看" }));
-    await userEvent.click(screen.getByRole("button", { name: /推理 先分析上下文/ }));
+    await userEvent.setup({ delay: null }).click(screen.getByRole("button", { name: "切换为按步查看" }));
+    await userEvent.setup({ delay: null }).click(screen.getByRole("button", { name: /推理 先分析上下文/ }));
     const detail = screen.getByRole("region", { name: "推理与 Token 详情" });
     const tokensDl = detail.querySelector('dl[data-usage-section="tokens"]') as HTMLElement;
     expect(tokensDl).not.toBeNull();
@@ -562,7 +562,7 @@ describe("StepTimeline 指标微分组、Token 平滑、速率缓存与模型详
       "本回合累计费用 $0.0007（仅统计已定价步骤：已统计 1 步，另有 1 步未定价）",
     );
 
-    await userEvent.click(screen.getByRole("button", { name: /^已完成 2 步/ }));
+    await userEvent.setup({ delay: null }).click(screen.getByRole("button", { name: /^已完成 2 步/ }));
     const step0El = document.querySelector('[data-timeline-step="bill:step:0"]') as HTMLElement;
     const step1El = document.querySelector('[data-timeline-step="bill:step:1"]') as HTMLElement;
 
@@ -571,10 +571,10 @@ describe("StepTimeline 指标微分组、Token 平滑、速率缓存与模型详
     expect(step0Cost).toHaveAttribute("title", "本步费用 $0.0007");
     expect(step1El.querySelector('[data-metric-group="cost"]')).toBeNull();
 
-    await userEvent.click(within(step0El).getByRole("button", { name: "模型响应" }));
+    await userEvent.setup({ delay: null }).click(within(step0El).getByRole("button", { name: "模型响应" }));
     expect(within(step0El).getByRole("region", { name: "模型步详情" })).toHaveTextContent("费用$0.0007");
 
-    await userEvent.click(within(step1El).getByRole("button", { name: "模型响应" }));
+    await userEvent.setup({ delay: null }).click(within(step1El).getByRole("button", { name: "模型响应" }));
     expect(within(step1El).getByRole("region", { name: "模型步详情" })).not.toHaveTextContent("费用");
   });
 });

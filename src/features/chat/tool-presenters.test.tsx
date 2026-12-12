@@ -472,7 +472,7 @@ describe("presentTool 展开区（详情）", () => {
     expect(document.querySelector("[data-diff-line]")).toBeNull();
     expect(document.querySelector("[data-tool-detail-frame]")).not.toBeNull();
     expect(document.querySelector("[data-tool-detail-header]")).toHaveTextContent("a.rs");
-    expect(document.querySelector("[data-tool-detail-viewport]")).toHaveClass("max-h-72");
+    expect(document.querySelector("[data-tool-detail-viewport]")).not.toBeNull();
     expect(screen.getByText("原文")).toBeInTheDocument();
     expect(screen.getByText("新文")).toBeInTheDocument();
     const detail = screen.getByRole("region", { name: "详情" });

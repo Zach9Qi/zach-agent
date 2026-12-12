@@ -75,7 +75,7 @@ function DialogHarness({
 
 describe("Dialog 模态对话框原语", () => {
   it("打开时经 Portal 挂载于 document.body、支持 initialFocusRef，关闭后归还焦点至触发按钮", async () => {
-    const user = userEvent.setup();
+    const user = userEvent.setup({ delay: null });
     const { container } = render(<DialogHarness useInitialFocusOnCancel />);
 
     expect(screen.queryByRole("dialog")).toBeNull();
@@ -101,7 +101,7 @@ describe("Dialog 模态对话框原语", () => {
   });
 
   it("在面板内输入框按下并拖拽至遮罩松手触发 click 时不误关弹窗", async () => {
-    const user = userEvent.setup();
+    const user = userEvent.setup({ delay: null });
     render(<DialogHarness />);
 
     await user.click(screen.getByRole("button", { name: "打开弹窗" }));
@@ -122,7 +122,7 @@ describe("Dialog 模态对话框原语", () => {
   });
 
   it("支持 Tab / Shift+Tab 焦点陷阱、点击遮罩关闭与表单回车提交", async () => {
-    const user = userEvent.setup();
+    const user = userEvent.setup({ delay: null });
     const onSubmit = vi.fn();
     render(<DialogHarness onSubmit={onSubmit} />);
 
@@ -153,7 +153,7 @@ describe("Dialog 模态对话框原语", () => {
   });
 
   it("弹窗内展开 Select 时按 Escape 仅关闭 Select，再按一次 Escape 才关闭 Dialog", async () => {
-    const user = userEvent.setup();
+    const user = userEvent.setup({ delay: null });
     render(<DialogHarness withSelect />);
 
     await user.click(screen.getByRole("button", { name: "打开弹窗" }));
@@ -175,7 +175,7 @@ describe("Dialog 模态对话框原语", () => {
   });
 
   it("closeDisabled 为 true 时禁止通过关闭按钮、遮罩与 Escape 关闭", async () => {
-    const user = userEvent.setup();
+    const user = userEvent.setup({ delay: null });
     render(<DialogHarness closeDisabled />);
 
     await user.click(screen.getByRole("button", { name: "打开弹窗" }));

@@ -23,7 +23,7 @@ describe("ListRow", () => {
     const onClick = vi.fn();
     render(<ListRow label="一个非常长的会话标题用来验证截断" onClick={onClick} />);
 
-    await userEvent.click(screen.getByRole("button", { name: "一个非常长的会话标题用来验证截断" }));
+    await userEvent.setup({ delay: null }).click(screen.getByRole("button", { name: "一个非常长的会话标题用来验证截断" }));
 
     expect(onClick).toHaveBeenCalledOnce();
   });
@@ -36,7 +36,7 @@ describe("ListRow", () => {
     expect(row).toBeDisabled();
     expect(screen.getByText("后续版本")).toBeInTheDocument();
 
-    await userEvent.click(row);
+    await userEvent.setup({ delay: null }).click(row);
     expect(onClick).not.toHaveBeenCalled();
   });
 });

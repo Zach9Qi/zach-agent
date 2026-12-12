@@ -160,7 +160,7 @@ describe("ChatWorkspace 键盘交互、流式状态、空态与回底控件", ()
 
     const alert = screen.getByRole("alert");
     expect(alert).toHaveTextContent("系统钥匙串访问失败：钥匙串访问被拒绝");
-    await userEvent.click(screen.getByRole("button", { name: "前往设置" }));
+    await userEvent.click(screen.getByRole("button", { name: "前往设置" }), { delay: null });
     expect(onOpenSettings).toHaveBeenCalledOnce();
   });
 
@@ -253,9 +253,9 @@ describe("ChatWorkspace 键盘交互、流式状态、空态与回底控件", ()
 
     const alert = screen.getByRole("alert");
     expect(alert).toHaveTextContent("工作区路径不可用：目录已删除");
-    await userEvent.click(within(alert).getByRole("button", { name: "重选工作区" }));
+    await userEvent.click(within(alert).getByRole("button", { name: "重选工作区" }), { delay: null });
     expect(onPickWorkspace).toHaveBeenCalledOnce();
-    await userEvent.click(within(alert).getByRole("button", { name: "解除绑定" }));
+    await userEvent.click(within(alert).getByRole("button", { name: "解除绑定" }), { delay: null });
     expect(onClearWorkspace).toHaveBeenCalledOnce();
 
     // 即使普通 INTERNAL_ERROR 文案含“工作区”，也绝不误渲染重选/解除绑定按钮。
@@ -287,12 +287,13 @@ describe("ChatWorkspace 键盘交互、流式状态、空态与回底控件", ()
     expect(screen.queryByRole("button", { name: "解除绑定" })).toBeNull();
   });
 
-  it("工作区触发器与浮层仅支持选择（不使用工作区、历史工作区与打开文件夹），不提供手填输入框，运行态禁用且预览模式提示不可用", async () => {
+  it("工作区触发器与浮层仅支持选择（不使用工作区、历史工作区与打开文件夹），不提供手填输入框", async () => {
+    const user = userEvent.setup({ delay: null });
     const onPickWorkspace = vi.fn(async () => true);
     const onSelectWorkspace = vi.fn(async () => true);
     const onClearWorkspace = vi.fn(async () => true);
 
-    const { rerender } = renderWorkspace({
+    renderWorkspace({
       workspaceRoot: "/repo/zach-agent",
       recentWorkspaces: ["/repo/zach-agent", "/repo/other-project"],
       onPickWorkspace,
@@ -302,127 +303,106 @@ describe("ChatWorkspace 键盘交互、流式状态、空态与回底控件", ()
 
     const trigger = screen.getByRole("button", { name: "当前工作区：/repo/zach-agent" });
     expect(trigger).toHaveTextContent("zach-agent");
-    await userEvent.click(trigger);
+    await user.click(trigger);
 
     const dialog = screen.getByRole("dialog", { name: "会话工作区" });
     expect(dialog).toHaveTextContent("/repo/zach-agent");
     expect(dialog).toHaveTextContent("/repo/other-project");
-    // 严格不提供手动路径输入框，防止随意输入无效路径。
     expect(within(dialog).queryByRole("textbox")).toBeNull();
     expect(within(dialog).queryByLabelText("工作区目录路径")).toBeNull();
 
-    // 点选历史工作区切换。
-    await userEvent.click(within(dialog).getByRole("button", { name: /other-project/ }));
+    await user.click(within(dialog).getByRole("button", { name: /other-project/ }));
     expect(onSelectWorkspace).toHaveBeenCalledWith("/repo/other-project");
 
-    // 点击“打开文件夹...”调起系统原生目录选择器。
-    await userEvent.click(trigger);
-    await userEvent.click(screen.getByRole("button", { name: "打开文件夹..." }));
+    await user.click(trigger);
+    await user.click(screen.getByRole("button", { name: "打开文件夹..." }));
     expect(onPickWorkspace).toHaveBeenCalledOnce();
 
-    // 选择“不使用工作区”解除绑定退回纯对话。
-    await userEvent.click(trigger);
-    await userEvent.click(screen.getByRole("button", { name: /不使用工作区/ }));
+    await user.click(trigger);
+    await user.click(screen.getByRole("button", { name: /不使用工作区/ }));
     expect(onClearWorkspace).toHaveBeenCalledOnce();
+  });
 
-    // 浮层打开状态下切入流式运行态并随后恢复空闲，浮层必须保持关闭而不意外自动弹出。
-    await userEvent.click(screen.getByRole("button", { name: "当前工作区：/repo/zach-agent" }));
+  it("工作区浮层在进入流式运行态时关闭且恢复空闲不重弹，浏览器预览模式提示不可用", async () => {
+    const user = userEvent.setup({ delay: null });
+    const { rerender } = renderWorkspace({ workspaceRoot: "/repo/zach-agent" });
+
+    await user.click(screen.getByRole("button", { name: "当前工作区：/repo/zach-agent" }));
     expect(screen.getByRole("dialog", { name: "会话工作区" })).toBeInTheDocument();
-    rerender(
-      <ChatWorkspace
-        isDesktop
-        onOpenSettings={vi.fn()}
-        runtime={{
-          status: readyStatus,
-          loading: false,
-          error: null,
-        }}
-        conversation={{
-          messages: [],
-          draft: "",
-          isStreaming: true,
-          error: null,
-          onDraftChange: vi.fn(),
-          onSend: vi.fn(),
-          onStop: vi.fn(),
-        }}
-        workspace={{
-          root: "/repo/zach-agent",
-        }}
-      />,
-    );
+
+    const makeProps = (isDesktop: boolean, isStreaming: boolean) => ({
+      isDesktop,
+      onOpenSettings: vi.fn(),
+      runtime: { status: isDesktop ? readyStatus : null, loading: false, error: null },
+      conversation: {
+        messages: [],
+        draft: "",
+        isStreaming,
+        error: null,
+        onDraftChange: vi.fn(),
+        onSend: vi.fn(),
+        onStop: vi.fn(),
+      },
+      ...(isDesktop ? { workspace: { root: "/repo/zach-agent" } } : {}),
+    });
+
+    rerender(<ChatWorkspace {...makeProps(true, true)} />);
     expect(screen.getByRole("button", { name: "当前工作区：/repo/zach-agent" })).toBeDisabled();
     expect(screen.queryByRole("dialog", { name: "会话工作区" })).toBeNull();
 
-    rerender(
-      <ChatWorkspace
-        isDesktop
-        onOpenSettings={vi.fn()}
-        runtime={{
-          status: readyStatus,
-          loading: false,
-          error: null,
-        }}
-        conversation={{
-          messages: [],
-          draft: "",
-          isStreaming: false,
-          error: null,
-          onDraftChange: vi.fn(),
-          onSend: vi.fn(),
-          onStop: vi.fn(),
-        }}
-        workspace={{
-          root: "/repo/zach-agent",
-        }}
-      />,
-    );
+    rerender(<ChatWorkspace {...makeProps(true, false)} />);
     expect(screen.queryByRole("dialog", { name: "会话工作区" })).toBeNull();
 
-    // 浏览器预览模式打开弹层显示不可用提示且不提供桌面绑定按钮。
-    rerender(
-      <ChatWorkspace
-        isDesktop={false}
-        onOpenSettings={vi.fn()}
-        runtime={{
-          status: null,
-          loading: false,
-          error: null,
-        }}
-        conversation={{
-          messages: [],
-          draft: "",
-          isStreaming: false,
-          error: null,
-          onDraftChange: vi.fn(),
-          onSend: vi.fn(),
-          onStop: vi.fn(),
-        }}
-      />,
-    );
-    await userEvent.click(screen.getByRole("button", { name: "绑定会话工作区" }));
+    rerender(<ChatWorkspace {...makeProps(false, false)} />);
+    await user.click(screen.getByRole("button", { name: "绑定会话工作区" }));
     const previewDialog = screen.getByRole("dialog", { name: "会话工作区" });
     expect(previewDialog).toHaveTextContent("当前为浏览器预览模式");
     expect(within(previewDialog).queryByRole("button", { name: "打开文件夹..." })).toBeNull();
   });
 
-
-  it("ChatEmptyState 正确区分无连接配置、无可用模型与未配密钥三态且不硬编码 Anthropic", () => {
-    const { rerender } = renderWorkspace({
-      runtimeStatus: {
-        platform: "windows",
-        activeProfileId: null,
-        activeModel: null,
-        reasoningEffort: null,
-        supportedReasoningEfforts: UNIVERSAL_EFFORTS,
-        maxSteps: null,
-        autoCompactEnabled: true,
-        autoCompactThresholdPercent: 85,
-        providerPresets: [],
-        favoriteModels: [],
-        recentModels: [],
-        profiles: [],
+  it("ChatEmptyState 正确区分无连接配置、无可用模型、未配密钥与就绪四态且不硬编码 Anthropic", () => {
+    const emptyBase = {
+      platform: "windows" as const,
+      reasoningEffort: null,
+      supportedReasoningEfforts: UNIVERSAL_EFFORTS,
+      maxSteps: null,
+      autoCompactEnabled: true,
+      autoCompactThresholdPercent: 85,
+      providerPresets: [],
+      favoriteModels: [],
+      recentModels: [],
+    };
+    const gwProfile = (syncedModels: string[], apiKeyConfigured: boolean) => ({
+      id: "chat-relay",
+      name: "企业内部网关",
+      preset: "custom" as const,
+      protocol: "openai_chat_completions" as const,
+      baseUrl: "https://gw.internal",
+      custom: {
+        protocol: "openai_chat_completions" as const,
+        baseUrl: "https://gw.internal",
+        includeUsage: true,
       },
+      maxOutputTokens: null,
+      syncedModels,
+      customModels: [],
+      supportsModelListing: true,
+      apiKeyConfigured,
+      modelOverrides: {},
+      resolvedModels: {},
+    });
+    const conv = {
+      messages: [],
+      draft: "",
+      isStreaming: false,
+      error: null,
+      onDraftChange: vi.fn(),
+      onSend: vi.fn(),
+      onStop: vi.fn(),
+    };
+
+    const { rerender } = renderWorkspace({
+      runtimeStatus: { ...emptyBase, activeProfileId: null, activeModel: null, profiles: [] },
     });
     expect(screen.getByRole("heading", { level: 1, name: "尚未配置模型连接" })).toBeInTheDocument();
 
@@ -431,52 +411,11 @@ describe("ChatWorkspace 键盘交互、流式状态、空态与回底控件", ()
         isDesktop
         onOpenSettings={vi.fn()}
         runtime={{
-          status: {
-                    platform: "windows",
-                    activeProfileId: "chat-relay",
-                    activeModel: null,
-                    reasoningEffort: null,
-                    supportedReasoningEfforts: UNIVERSAL_EFFORTS,
-                    maxSteps: null,
-                    autoCompactEnabled: true,
-                    autoCompactThresholdPercent: 85,
-                    providerPresets: [],
-                    favoriteModels: [],
-                    recentModels: [],
-                    profiles: [
-                      {
-                        id: "chat-relay",
-                        name: "企业内部网关",
-                        preset: "custom",
-                        protocol: "openai_chat_completions",
-                        baseUrl: "https://gw.internal",
-                        custom: {
-                          protocol: "openai_chat_completions",
-                          baseUrl: "https://gw.internal",
-                          includeUsage: true,
-                        },
-                        maxOutputTokens: null,
-                        syncedModels: [],
-                        customModels: [],
-                        supportsModelListing: true,
-                        apiKeyConfigured: true,
-                        modelOverrides: {},
-              resolvedModels: {},
-                      },
-                    ],
-                  },
+          status: { ...emptyBase, activeProfileId: "chat-relay", activeModel: null, profiles: [gwProfile([], true)] },
           loading: false,
           error: null,
         }}
-        conversation={{
-          messages: [],
-          draft: "",
-          isStreaming: false,
-          error: null,
-          onDraftChange: vi.fn(),
-          onSend: vi.fn(),
-          onStop: vi.fn(),
-        }}
+        conversation={conv}
       />,
     );
     expect(screen.getByRole("heading", { level: 1, name: "尚未选择可用模型" })).toBeInTheDocument();
@@ -488,76 +427,27 @@ describe("ChatWorkspace 键盘交互、流式状态、空态与回底控件", ()
         onOpenSettings={vi.fn()}
         runtime={{
           status: {
-                    platform: "windows",
-                    activeProfileId: "chat-relay",
-                    activeModel: "deepseek-chat",
-                    reasoningEffort: null,
-                    supportedReasoningEfforts: UNIVERSAL_EFFORTS,
-                    maxSteps: null,
-                    autoCompactEnabled: true,
-                    autoCompactThresholdPercent: 85,
-                    providerPresets: [],
-                    favoriteModels: [],
-                    recentModels: [],
-                    profiles: [
-                      {
-                        id: "chat-relay",
-                        name: "企业内部网关",
-                        preset: "custom",
-                        protocol: "openai_chat_completions",
-                        baseUrl: "https://gw.internal",
-                        custom: {
-                          protocol: "openai_chat_completions",
-                          baseUrl: "https://gw.internal",
-                          includeUsage: true,
-                        },
-                        maxOutputTokens: null,
-                        syncedModels: ["deepseek-chat"],
-                        customModels: [],
-                        supportsModelListing: true,
-                        apiKeyConfigured: false,
-                        modelOverrides: {},
-              resolvedModels: {},
-                      },
-                    ],
-                  },
+            ...emptyBase,
+            activeProfileId: "chat-relay",
+            activeModel: "deepseek-chat",
+            profiles: [gwProfile(["deepseek-chat"], false)],
+          },
           loading: false,
           error: null,
         }}
-        conversation={{
-          messages: [],
-          draft: "",
-          isStreaming: false,
-          error: null,
-          onDraftChange: vi.fn(),
-          onSend: vi.fn(),
-          onStop: vi.fn(),
-        }}
+        conversation={conv}
       />,
     );
     expect(screen.getByRole("heading", { level: 1, name: "尚未配置 API 密钥" })).toBeInTheDocument();
     expect(screen.getByText(/企业内部网关/)).toBeInTheDocument();
     expect(screen.queryByText(/Anthropic/)).toBeNull();
 
-    // 就绪空态仅保留标题，不渲染多余副标题，且输入框占位简洁。
     rerender(
       <ChatWorkspace
         isDesktop
         onOpenSettings={vi.fn()}
-        runtime={{
-          status: readyStatus,
-          loading: false,
-          error: null,
-        }}
-        conversation={{
-          messages: [],
-          draft: "",
-          isStreaming: false,
-          error: null,
-          onDraftChange: vi.fn(),
-          onSend: vi.fn(),
-          onStop: vi.fn(),
-        }}
+        runtime={{ status: readyStatus, loading: false, error: null }}
+        conversation={conv}
       />,
     );
     expect(screen.getByRole("heading", { level: 1, name: "开始新对话" })).toBeInTheDocument();
@@ -656,7 +546,7 @@ describe("ChatWorkspace 键盘交互、流式状态、空态与回底控件", ()
     expect(button.querySelector("svg")).not.toBeNull();
     expect(button.querySelector(".animate-breathe")).toBeNull();
 
-    await userEvent.click(button);
+    await userEvent.click(button, { delay: null });
     expect(onScrollToBottom).toHaveBeenCalledOnce();
   });
 

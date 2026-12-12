@@ -27,7 +27,7 @@ describe("AppInfoPanel", () => {
   });
 
   it("加载中显示状态，成功后展示品牌头、运行环境键值与复制诊断信息按钮", async () => {
-    const user = userEvent.setup();
+    const user = userEvent.setup({ delay: null });
     const writeText = vi.fn(async () => undefined);
     Object.defineProperty(navigator, "clipboard", {
       configurable: true,
@@ -74,7 +74,7 @@ describe("AppInfoPanel", () => {
   });
 
   it("navigator.clipboard 不可用或 writeText 拒绝时保持“复制信息”不伪报“已复制”", async () => {
-    const user = userEvent.setup();
+    const user = userEvent.setup({ delay: null });
     const originalClipboard = navigator.clipboard;
 
     try {

@@ -517,9 +517,12 @@ export function resetDesktopTestEnv(): void {
   window.history.replaceState(null, "", "/");
 }
 
-/** 单次 click + paste 填入文本，保留真实焦点与可用态检查，避免逐字符重渲染整棵 App 树。 */
-export async function pasteInto(element: Element, value: string): Promise<void> {
-  const user = userEvent.setup();
+/** 单次 click + paste 填入文本，保留真实焦点与可用态检查，避免逐字符重渲染整棵 App 树与默认 setTimeout 空等。 */
+export async function pasteInto(
+  element: Element,
+  value: string,
+  user: ReturnType<typeof userEvent.setup> = userEvent.setup({ delay: null }),
+): Promise<void> {
   await user.click(element);
   if (value) {
     await user.paste(value);
@@ -527,8 +530,11 @@ export async function pasteInto(element: Element, value: string): Promise<void> 
 }
 
 /** 填入文本并触发真实 Enter 键提交（用于对话输入舱发送测试）。 */
-export async function submitText(element: Element, value: string): Promise<void> {
-  const user = userEvent.setup();
+export async function submitText(
+  element: Element,
+  value: string,
+  user: ReturnType<typeof userEvent.setup> = userEvent.setup({ delay: null }),
+): Promise<void> {
   await user.click(element);
   if (value) {
     await user.paste(value);

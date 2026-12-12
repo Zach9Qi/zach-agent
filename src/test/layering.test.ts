@@ -6,6 +6,8 @@ import { ESLint } from "eslint";
 import ts from "typescript";
 import { beforeAll, describe, expect, it } from "vitest";
 
+import { readProductionSrcFiles, SRC_MODULE_EXTS } from "./src-fs";
+
 const LAYER_RULE = "boundaries/dependencies";
 const UNKNOWN_FILE_RULE = "boundaries/no-unknown-files";
 
@@ -531,19 +533,7 @@ describe("前端分层：合法依赖不被误伤", () => {
 
 // ---- G-02：前端静态运行时模块零循环依赖（ADR-0020 / mechanical-guards.md）----
 
-const MODULE_EXTS = [".ts", ".tsx", ".mts", ".cts", ".js", ".jsx", ".mjs", ".cjs"];
-
-// 与 design-tokens.test.ts / select.test.tsx 一致，用 Vite ?raw glob 读取真实源码，避免在前端 tsconfig 引入 node 类型。
-const PRODUCTION_SRC_SOURCES = import.meta.glob<string>(
-  [
-    "/src/**/*.{ts,tsx,mts,cts,js,jsx,mjs,cjs}",
-    "!/src/test/**",
-    "!/src/**/tests/**",
-    "!/src/**/*.test.*",
-    "!/src/**/*.spec.*",
-  ],
-  { query: "?raw", import: "default", eager: true },
-);
+const MODULE_EXTS = SRC_MODULE_EXTS;
 
 function normalizePosixPath(raw: string): string {
   const stack: string[] = [];
@@ -739,14 +729,6 @@ function findIllegalDevImports(files: ReadonlyMap<string, string>): string[] {
     }
   }
   return violations;
-}
-
-function readProductionSrcFiles(): Map<string, string> {
-  const files = new Map<string, string>();
-  for (const [key, content] of Object.entries(PRODUCTION_SRC_SOURCES)) {
-    files.set(key.replace(/^\//, ""), content);
-  }
-  return files;
 }
 
 describe("前端静态运行时循环依赖守卫（G-02）", () => {

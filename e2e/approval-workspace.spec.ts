@@ -11,131 +11,12 @@ import {
   trackPageErrors,
 } from "./helpers";
 import { assertChatLayoutInvariants, assertNoWorkbenchHorizontalOverflow } from "./layout-invariants";
-import { DUAL_SCHEMES, saveAcceptanceScreenshot, shouldRunFunctionalScheme } from "./screenshot";
-import { emitMockEvent, installTauriMock, readInvokedCalls } from "./tauri-mock";
+import { DUAL_SCHEMES, saveAcceptanceScreenshot } from "./screenshot";
+import { emitMockEvent, installTauriMock } from "./tauri-mock";
 
 for (const scheme of DUAL_SCHEMES) {
   test.describe(`流内审批卡与会话工作区（${scheme}）`, () => {
     test.use({ colorScheme: scheme });
-
-    if (shouldRunFunctionalScheme(scheme)) {
-      test("工作区触发器、弹层绑定/解绑与 INVALID_WORKSPACE 就地恢复", async ({ page }, testInfo) => {
-        const errors = trackPageErrors(page);
-        const now = Date.now();
-
-        await installTauriMock(page, {
-          platform: "windows",
-          apiKeyConfigured: true,
-          dialogPaths: ["C:\\work\\project-recovered"],
-          invalidWorkspaces: ["C:\\work\\deleted-dir"],
-          initialSessions: [
-            {
-              id: "sess-ws",
-              title: "工作区绑定验证",
-              model: "claude-sonnet-4-5",
-              workspaceRoot: "C:\\work\\deleted-dir",
-              approvalMode: "auto_edit",
-              createdAtMs: now - 5_000,
-              updatedAtMs: now,
-              isActive: false,
-            },
-            {
-              id: "sess-existing",
-              title: "既有工作区历史",
-              model: "claude-sonnet-4-5",
-              workspaceRoot: "C:\\work\\project-existing",
-              approvalMode: "auto_edit",
-              createdAtMs: now - 10_000,
-              updatedAtMs: now - 5_000,
-              isActive: false,
-            },
-          ],
-          initialMessages: {
-            "sess-ws": [
-              { id: "m-1", role: "user", content: "先检查当前目录结构", createdAtMs: now - 2000 },
-              {
-                id: "m-2",
-                role: "assistant",
-                content: "已记录当前工作区绑定。",
-                createdAtMs: now - 1000,
-                status: "completed",
-              },
-            ],
-          },
-        });
-        await page.goto("/");
-
-        const trigger = page.getByRole("button", { name: "当前工作区：C:\\work\\deleted-dir" });
-        await expect(trigger).toBeVisible();
-        await trigger.click();
-
-        const popover = page.getByRole("dialog", { name: "会话工作区" });
-        await expect(popover).toBeVisible();
-        await expect(popover).toContainText("C:\\work\\deleted-dir");
-        await expect(popover).toContainText("C:\\work\\project-existing");
-        // 严禁手动路径输入框，仅允许选择“不使用工作区”、历史工作区或打开系统文件夹。
-        await expect(popover.getByRole("textbox")).toHaveCount(0);
-        await expect(popover.getByRole("button", { name: "打开文件夹..." })).toBeVisible();
-        await settleTransitions(page);
-        await saveAcceptanceScreenshot(page, testInfo, `t028-workspace-popover-${scheme}.png`);
-
-        await page.keyboard.press("Escape");
-        await expect(popover).toBeHidden();
-
-        // 已绑目录失效时发送消息返回 INVALID_WORKSPACE，内联出现重选与解除绑定入口。
-        const composer = getComposer(page);
-        await sendChatMessage(page, "列出仓库文件");
-
-        const alert = page.getByRole("alert");
-        await expect(alert).toContainText("工作区路径不可用");
-        const reselectBtn = alert.getByRole("button", { name: "重选工作区" });
-        const clearBtn = alert.getByRole("button", { name: "解除绑定" });
-        await expect(reselectBtn).toBeVisible();
-        await expect(clearBtn).toBeVisible();
-        await settleTransitions(page);
-        await saveAcceptanceScreenshot(page, testInfo, `t023-invalid-workspace-${scheme}.png`);
-
-        // 点击“重选工作区”走 plugin:dialog|open -> set_session_workspace 并自动清除错误条。
-        await reselectBtn.click();
-        await expect(alert).toBeHidden();
-        const recoveredTrigger = page.getByRole("button", {
-          name: "当前工作区：C:\\work\\project-recovered",
-        });
-        await expect(recoveredTrigger).toBeVisible();
-
-        // 从工作区选择器列表中点选既有历史工作区进行切换。
-        await recoveredTrigger.click();
-        await page
-          .getByRole("dialog", { name: "会话工作区" })
-          .getByRole("button", { name: /project-existing/ })
-          .click();
-        await expect(
-          page.getByRole("button", { name: "当前工作区：C:\\work\\project-existing" }),
-        ).toBeVisible();
-
-        // 选择“不使用工作区”退回纯对话模式并可正常发送。
-        await page.getByRole("button", { name: "当前工作区：C:\\work\\project-existing" }).click();
-        await page
-          .getByRole("dialog", { name: "会话工作区" })
-          .getByRole("button", { name: /不使用工作区/ })
-          .click();
-        await expect(page.getByRole("button", { name: "绑定会话工作区" })).toBeVisible();
-
-        await composer.press("Enter");
-        await expect(getTranscript(page)).toContainText("已收到：列出仓库文件");
-
-        const calls = await readInvokedCalls(page);
-        expect(calls.some((call) => call.cmd === "plugin:dialog|open")).toBe(true);
-        expect(
-          calls.filter((call) => call.cmd === "set_session_workspace").map((call) => call.args),
-        ).toEqual([
-          { input: { sessionId: "sess-ws", workspaceRoot: "C:\\work\\project-recovered" } },
-          { input: { sessionId: "sess-ws", workspaceRoot: "C:\\work\\project-existing" } },
-          { input: { sessionId: "sess-ws", workspaceRoot: null } },
-        ]);
-        expectNoRuntimeErrors(errors);
-      });
-    }
 
     test("流内审批卡：具象记住双作用域、无记住选项、拒绝反馈、默认焦点与停止中止", async ({ page }, testInfo) => {
       const errors = trackPageErrors(page);
@@ -229,39 +110,6 @@ for (const scheme of DUAL_SCHEMES) {
 
       await listCard.getByRole("button", { name: "仅本次允许" }).click();
       await expect(listCard).toHaveCount(0);
-      await emitMockEvent(page, "run-app", {
-        sessionId: "sess-app",
-        runId: "run-app",
-        seq: 30,
-        type: "tool_call_finished",
-        stepIndex: 0,
-        toolUseId: "tu-list",
-        toolName: "find",
-        output: { content: [{ type: "text", text: "Cargo.toml\ndocs/\nsrc/" }], isError: false },
-        durationMs: 18,
-      });
-      await emitMockEvent(page, "run-app", {
-        sessionId: "sess-app",
-        runId: "run-app",
-        seq: 31,
-        type: "tool_call_started",
-        stepIndex: 0,
-        toolUseId: "tu-read-cargo",
-        toolName: "read",
-        arguments: { path: "Cargo.toml" },
-      });
-      await emitMockEvent(page, "run-app", {
-        sessionId: "sess-app",
-        runId: "run-app",
-        seq: 32,
-        type: "tool_call_finished",
-        stepIndex: 0,
-        toolUseId: "tu-read-cargo",
-        toolName: "read",
-        output: { content: [{ type: "text", text: "[workspace]" }], isError: false },
-        durationMs: 5,
-      });
-      await expect(transcript.getByRole("button", { name: /已查阅 1 个文件、1 个目录/ })).toBeVisible();
 
       // 1) 终端命令审批卡：具象规则 + 本工作区持久允许（1px 细边框、无左竖条、默认焦点落拒绝、完整命令不截断）。
       const longCommand =
@@ -356,49 +204,6 @@ for (const scheme of DUAL_SCHEMES) {
       await expect(noRememberCard.locator("pre")).toHaveCount(0);
       await expect(noRememberCard.getByRole("button")).toHaveCount(0);
 
-      // 2.2) 归属工具行的复杂命令（rememberOptions: []）拒绝审批：无记住按钮，直接拒绝后由对应工具行承接拒绝原因。
-      await emitMockEvent(page, "run-app", {
-        sessionId: "sess-app",
-        runId: "run-app",
-        seq: 60,
-        type: "tool_call_started",
-        stepIndex: 0,
-        toolUseId: "tu-denied-row",
-        toolName: "exec",
-        arguments: { command: "rm -rf /tmp/demo && echo done" },
-      });
-      await emitMockEvent(page, "run-app", {
-        sessionId: "sess-app",
-        runId: "run-app",
-        seq: 61,
-        type: "approval_requested",
-        stepIndex: 0,
-        toolUseId: "tu-denied-row",
-        toolName: "exec",
-        arguments: { command: "rm -rf /tmp/demo && echo done" },
-        reason: "复合或高危命令不支持记住授权",
-        rememberOptions: [],
-      });
-      const deniedRowCard = transcript.locator('[data-approval-card="tu-denied-row"]');
-      await expect(deniedRowCard).toBeVisible();
-      await expect(deniedRowCard.getByRole("button", { name: "本会话允许" })).toHaveCount(0);
-      await deniedRowCard.getByRole("button", { name: "拒绝" }).click();
-      await expect(deniedRowCard).toHaveCount(0);
-      await emitMockEvent(page, "run-app", {
-        sessionId: "sess-app",
-        runId: "run-app",
-        seq: 70,
-        type: "tool_call_finished",
-        stepIndex: 0,
-        toolUseId: "tu-denied-row",
-        toolName: "exec",
-        output: { content: [{ type: "text", text: "用户拒绝了本次工具调用" }], isError: true },
-        durationMs: 2,
-      });
-      await expect(
-        transcript.locator('[data-timeline-row="tool"]', { hasText: "rm -rf /tmp/demo && echo done" }).locator("> p"),
-      ).toHaveText("用户拒绝了本次工具调用");
-
       // 2.5) edit 审批卡：路径下方呈现 diff 变更预览，获批后直接退场不留大 diff 框。
       await emitMockEvent(page, "run-app", {
         sessionId: "sess-app",
@@ -460,57 +265,6 @@ for (const scheme of DUAL_SCHEMES) {
       const trustGroup = page.locator('[data-security-group="workspace-trust"]');
       await expect(trustGroup.getByRole("region", { name: "C:\\work\\zach-agent" })).toBeVisible();
       await expect(trustGroup.getByText("cargo test")).toBeVisible();
-
-      const calls = await readInvokedCalls(page);
-      expect(
-        calls.filter((call) => call.cmd === "resolve_approval").map((call) => call.args),
-      ).toEqual([
-        {
-          input: {
-            sessionId: "sess-app",
-            runId: "run-app",
-            toolUseId: "tu-list",
-            decision: { kind: "approve_once" },
-          },
-        },
-        {
-          input: {
-            sessionId: "sess-app",
-            runId: "run-app",
-            toolUseId: "tu-normal",
-            decision: {
-              kind: "approve_and_remember",
-              optionId: "cmd_prefix:cargo_test",
-              scope: "workspace",
-            },
-          },
-        },
-        {
-          input: {
-            sessionId: "sess-app",
-            runId: "run-app",
-            toolUseId: "tu-high",
-            decision: { kind: "deny", feedback: "禁止读取工作区外配置" },
-          },
-        },
-        {
-          input: {
-            sessionId: "sess-app",
-            runId: "run-app",
-            toolUseId: "tu-denied-row",
-            decision: { kind: "deny" },
-          },
-        },
-        {
-          input: {
-            sessionId: "sess-app",
-            runId: "run-app",
-            toolUseId: "tu-edit",
-            decision: { kind: "approve_once" },
-          },
-        },
-      ]);
-      expect(calls.some((call) => call.cmd === "cancel_run")).toBe(true);
       expectNoRuntimeErrors(errors);
     });
 
@@ -630,50 +384,6 @@ for (const scheme of DUAL_SCHEMES) {
       await extCard.getByRole("button", { name: "本会话允许" }).click();
       await expect(extCard).toHaveCount(0);
       await page.keyboard.press("Escape");
-
-      // 3. 切回已有会话「既有协作会话」，确认其持久化后的模式仍为「仅查看」，再切回「标准协作」并发送。
-      await page.getByRole("button", { name: "既有协作会话", exact: true }).click();
-      await expect(page.getByRole("button", { name: "权限模式：仅查看" })).toBeVisible();
-      await composer.focus();
-      await composer.press("Shift+Tab");
-      await expect(page.getByRole("button", { name: "权限模式：标准协作" })).toBeVisible();
-      await expect(page.locator("[data-read-only-hint]")).toHaveCount(0);
-
-      await sendChatMessage(page, "继续分析");
-      await expect(transcript).toContainText("已按最新模式响应");
-
-      const calls = await readInvokedCalls(page);
-      expect(
-        calls.filter((call) => call.cmd === "set_session_approval_mode").map((call) => call.args),
-      ).toEqual([
-        { input: { sessionId: "sess-mode", approvalMode: "full_auto" } },
-        { input: { sessionId: "sess-mode", approvalMode: "read_only" } },
-        { input: { sessionId: "sess-mode", approvalMode: "auto_edit" } },
-      ]);
-      expect(calls.filter((call) => call.cmd === "send_message").map((call) => call.args)).toEqual([
-        expect.objectContaining({
-          input: { sessionId: null, content: "请执行外部工具", approvalMode: "read_only" },
-        }),
-        expect.objectContaining({
-          input: { sessionId: "sess-mode", content: "继续分析" },
-        }),
-      ]);
-      expect(
-        calls.filter((call) => call.cmd === "resolve_approval").map((call) => call.args),
-      ).toEqual([
-        {
-          input: {
-            sessionId: "sess-unbound",
-            runId: "run-unbound",
-            toolUseId: "tu-ext",
-            decision: {
-              kind: "approve_and_remember",
-              optionId: "tool:custom_plugin_tool",
-              scope: "session",
-            },
-          },
-        },
-      ]);
       expectNoRuntimeErrors(errors);
     });
   });

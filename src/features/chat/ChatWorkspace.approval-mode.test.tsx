@@ -58,7 +58,7 @@ function renderWithApprovalMode(overrides?: {
 
 describe("ChatWorkspace 权限模式胶囊、Shift+Tab 快捷键与 read_only 克制提示", () => {
   it("胶囊浮层展示三档语义选项、支持点击切换/同项直关/键盘导航及错误留存", async () => {
-    const user = userEvent.setup();
+    const user = userEvent.setup({ delay: null });
     const onSelectMode = vi.fn(async () => true);
     const onClearError = vi.fn();
 
@@ -185,7 +185,7 @@ describe("ChatWorkspace 权限模式胶囊、Shift+Tab 快捷键与 read_only �
   });
 
   it("Shift+Tab 仅在 <textarea> 非 IME/非忙碌/无弹窗时循环切换模式，其他场景绝不拦截", async () => {
-    const user = userEvent.setup();
+    const user = userEvent.setup({ delay: null });
     let currentMode: ApprovalMode = "read_only";
     const onSelectMode = vi.fn(async (next: ApprovalMode) => {
       currentMode = next;
@@ -367,7 +367,7 @@ describe("ChatWorkspace 权限模式胶囊、Shift+Tab 快捷键与 read_only �
   });
 
   it("浏览器预览模式打开权限模式浮层展示仅桌面可用提示，切离对话或禁用时自动收起", async () => {
-    const user = userEvent.setup();
+    const user = userEvent.setup({ delay: null });
     const { rerender } = renderWithApprovalMode({ isDesktop: false, mode: "auto_edit" });
 
     await user.click(screen.getByRole("button", { name: "权限模式：标准协作" }));

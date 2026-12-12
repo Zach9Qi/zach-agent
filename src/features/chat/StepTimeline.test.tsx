@@ -23,7 +23,7 @@ describe("StepTimeline", () => {
     expect(capsule.querySelector(".animate-breathe")).toBeNull();
     expect(screen.queryByRole("status")).not.toBeInTheDocument();
 
-    await userEvent.click(capsule);
+    await userEvent.setup({ delay: null }).click(capsule);
     expect(capsule).toHaveAttribute("aria-expanded", "true");
   });
 
@@ -43,7 +43,7 @@ describe("StepTimeline", () => {
     // T-052：运行态默认过程叙事流，不显示“第 1 步”步头；点击右上轻量“按步”按钮可切入按步视图。
     expect(document.querySelector("[data-step-timeline]")).toHaveAttribute("data-timeline-view", "process");
     expect(screen.queryByRole("button", { name: /^第 1 步/ })).toBeNull();
-    await userEvent.click(screen.getByRole("button", { name: "切换为按步查看" }));
+    await userEvent.setup({ delay: null }).click(screen.getByRole("button", { name: "切换为按步查看" }));
     expect(document.querySelector("[data-step-timeline]")).toHaveAttribute("data-timeline-view", "steps");
     const stepHeader = screen.getByRole("button", { name: /^第 1 步/ });
     expect(stepHeader).toHaveAttribute("aria-expanded", "true");
@@ -51,7 +51,7 @@ describe("StepTimeline", () => {
 
   it("单步多工具：轻量步头下推理行与每个工具各占一行，仅错误行展示脱敏错误说明", async () => {
     render(<StepTimeline steps={[MULTI_TOOL_STEP]} summary="已完成 1 步" />);
-    await userEvent.click(screen.getByRole("button", { name: /已完成 1 步/ }));
+    await userEvent.setup({ delay: null }).click(screen.getByRole("button", { name: /已完成 1 步/ }));
 
     const list = timelineList();
 
@@ -83,11 +83,11 @@ describe("StepTimeline", () => {
 
   it("每个工具行独立展开入参/出参详情块，脱敏位置显示 [REDACTED]", async () => {
     render(<StepTimeline steps={[MULTI_TOOL_STEP]} summary="已完成 1 步" />);
-    await userEvent.click(screen.getByRole("button", { name: /已完成 1 步/ }));
+    await userEvent.setup({ delay: null }).click(screen.getByRole("button", { name: /已完成 1 步/ }));
 
     const cmdButton = screen.getByRole("button", { name: /run_cmd env/ });
     const readButton = screen.getByRole("button", { name: /read_file README\.md/ });
-    await userEvent.click(cmdButton);
+    await userEvent.setup({ delay: null }).click(cmdButton);
     expect(cmdButton).toHaveAttribute("aria-expanded", "true");
     expect(readButton).toHaveAttribute("aria-expanded", "false");
 
@@ -114,7 +114,7 @@ describe("StepTimeline", () => {
         summary="已完成 1 步"
       />,
     );
-    await userEvent.click(screen.getByRole("button", { name: /已完成 1 步/ }));
+    await userEvent.setup({ delay: null }).click(screen.getByRole("button", { name: /已完成 1 步/ }));
 
     const rows = timelineRows();
     expect(rows).toHaveLength(1);
@@ -122,7 +122,7 @@ describe("StepTimeline", () => {
     expect(row).toHaveTextContent("推理 内容已加密");
     expect(row).toHaveTextContent("900ms");
 
-    await userEvent.click(row);
+    await userEvent.setup({ delay: null }).click(row);
     const detail = screen.getByRole("region", { name: "推理与 Token 详情" });
     expect(detail).toHaveTextContent("部分推理内容已由模型加密，无法查看");
     const tokenSection = detail.querySelector('dl[data-usage-section="tokens"]') as HTMLElement;
@@ -160,9 +160,9 @@ describe("StepTimeline", () => {
     expect(step0Header).toHaveAttribute("aria-expanded", "true");
     expect(screen.getByRole("button", { name: /^第 2 步/ })).toHaveAttribute("aria-expanded", "true");
     expect(screen.getByRole("button", { name: /^第 3 步/ })).toHaveAttribute("aria-expanded", "true");
-    await userEvent.click(step0Header);
+    await userEvent.setup({ delay: null }).click(step0Header);
     expect(step0Header).toHaveAttribute("aria-expanded", "false");
-    await userEvent.click(step0Header);
+    await userEvent.setup({ delay: null }).click(step0Header);
     expect(step0Header).toHaveAttribute("aria-expanded", "true");
 
     const rows = timelineRows();
@@ -254,7 +254,7 @@ describe("StepTimeline", () => {
     expect(within(toolRow).queryByText("退出码 2", { selector: "p" })).not.toBeInTheDocument();
     expect(within(toolRow).queryByRole("alert")).toBeNull();
     const button = within(toolRow).getByRole("button");
-    await userEvent.click(button);
+    await userEvent.setup({ delay: null }).click(button);
     const detail = screen.getByRole("region", { name: "run_cmd build 的详情" });
     expect(detail).toHaveTextContent("退出码 2");
     expect(detail).toHaveTextContent("详细日志");
@@ -277,7 +277,7 @@ describe("StepTimeline", () => {
     );
     expect(screen.getByRole("button", { name: /已停止 1 步/ })).toHaveAttribute("aria-expanded", "true");
     const toolRow = screen.getByRole("button", { name: /^code_scan unwrap/ });
-    await userEvent.click(toolRow);
+    await userEvent.setup({ delay: null }).click(toolRow);
     const detail = screen.getByRole("region", { name: "code_scan unwrap 的详情" });
     expect(detail).toHaveTextContent("已中止");
     expect(detail).not.toHaveTextContent("无输出");
@@ -301,7 +301,7 @@ describe("StepTimeline", () => {
     expect(screen.getByRole("button", { name: /正在执行 code_scan unwrap/ })).toHaveAttribute("aria-expanded", "true");
     const toolRow = screen.getByRole("button", { name: /^code_scan unwrap/ });
     expect(toolRow.querySelector(".animate-breathe")).not.toBeNull();
-    await userEvent.click(toolRow);
+    await userEvent.setup({ delay: null }).click(toolRow);
     expect(screen.getByRole("region", { name: "code_scan unwrap 的详情" })).toHaveTextContent("执行中");
   });
 
@@ -344,14 +344,14 @@ describe("StepTimeline", () => {
         summary="已完成 1 步"
       />,
     );
-    await userEvent.click(screen.getByRole("button", { name: /已完成 1 步/ }));
+    await userEvent.setup({ delay: null }).click(screen.getByRole("button", { name: /已完成 1 步/ }));
 
     const readRow = screen.getByRole("button", { name: /^读取 src\/main\.tsx · 第 1–200 行/ });
     expect(readRow).not.toHaveTextContent("read");
     expect(screen.getByRole("button", { name: /^列出 工作区根目录/ })).toBeVisible();
     const execRow = screen.getByRole("button", { name: /^运行 cargo test/ });
 
-    await userEvent.click(execRow);
+    await userEvent.setup({ delay: null }).click(execRow);
     const detail = screen.getByRole("region", { name: "运行 cargo test 的详情" });
     expect(detail).toHaveAttribute("data-inline-terminal");
     expect(detail).not.toHaveTextContent("exec");
@@ -393,7 +393,7 @@ describe("StepTimeline", () => {
         summary="已完成 1 步"
       />,
     );
-    await userEvent.click(screen.getByRole("button", { name: /已完成 1 步/ }));
+    await userEvent.setup({ delay: null }).click(screen.getByRole("button", { name: /已完成 1 步/ }));
 
     const rows = timelineRows();
     const failed = rows[0] as HTMLElement;
@@ -401,7 +401,7 @@ describe("StepTimeline", () => {
     expect(within(failed).getByText("退出码 1", { selector: "[data-tool-status]" })).toBeVisible();
     expect(within(failed).getAllByText("退出码 1")).toHaveLength(1);
     expect(failed.querySelector(":scope > p")).toBeNull();
-    await userEvent.click(within(failed).getByRole("button", { name: /^运行 cargo test/ }));
+    await userEvent.setup({ delay: null }).click(within(failed).getByRole("button", { name: /^运行 cargo test/ }));
     expect(within(failed).getAllByText("退出码 1")).toHaveLength(1);
     const blocked = rows[1] as HTMLElement;
     expect(within(blocked).getByText("命令命中内置高危拦截基线", { selector: "li > p" })).toBeVisible();
@@ -457,9 +457,9 @@ describe("StepTimeline", () => {
 
     async function renderedText(steps: TimelineStep[]) {
       const { unmount } = render(<StepTimeline steps={steps} summary="已完成 1 步" />);
-      await userEvent.click(screen.getByRole("button", { name: /已完成 1 步/ }));
+      await userEvent.setup({ delay: null }).click(screen.getByRole("button", { name: /已完成 1 步/ }));
       const row = screen.getByRole("button", { name: /^编辑 src\/lib\.rs/ });
-      await userEvent.click(row);
+      await userEvent.setup({ delay: null }).click(row);
       const detail = screen.getByRole("region", { name: "编辑 src/lib.rs 的详情" });
       const texts = { row: row.textContent, detail: detail.textContent };
       unmount();
@@ -524,11 +524,11 @@ describe("StepTimeline", () => {
     rerender(<StepTimeline status="completed" steps={finishedSteps} summary="已完成 1 步" />);
 
     expect(screen.getByRole("button", { name: /已完成 1 步/ })).toHaveAttribute("aria-expanded", "false");
-    await userEvent.click(screen.getByRole("button", { name: /已完成 1 步/ }));
+    await userEvent.setup({ delay: null }).click(screen.getByRole("button", { name: /已完成 1 步/ }));
     expect(screen.getByRole("button", { name: /^第 1 步/ })).toHaveAttribute("aria-expanded", "true");
     const finalExecRow = screen.getByRole("button", { name: /^运行 cargo test/ });
     expect(finalExecRow).toHaveAttribute("aria-expanded", "false");
-    await userEvent.click(finalExecRow);
+    await userEvent.setup({ delay: null }).click(finalExecRow);
     const finalDetail = screen.getByRole("region", { name: "运行 cargo test 的详情" });
     expect(finalDetail.querySelector("[data-live-output]")).toBeNull();
     expect(within(finalDetail).queryByText("仅显示最近 64 KiB 输出")).not.toBeInTheDocument();
@@ -558,7 +558,7 @@ describe("StepTimeline", () => {
     const execRow = screen.getByRole("button", { name: /^运行 npm test/ });
     expect(execRow).toHaveAttribute("aria-expanded", "true");
 
-    await userEvent.click(execRow);
+    await userEvent.setup({ delay: null }).click(execRow);
     expect(execRow).toHaveAttribute("aria-expanded", "false");
 
     rerender(<StepTimeline running steps={stepWith("first\nsecond\n")} summary="正在运行 npm test" />);
@@ -597,7 +597,7 @@ describe("StepTimeline", () => {
     expect(toolBtn).toHaveAttribute("aria-expanded", "true");
     const detail = screen.getByRole("region", { name: "运行 cargo check 的详情" });
     expect(detail.querySelector("[data-live-output]")).toHaveTextContent("Checking agent-core");
-    await userEvent.click(toolBtn);
+    await userEvent.setup({ delay: null }).click(toolBtn);
     expect(toolBtn).toHaveAttribute("aria-expanded", "false");
   });
 });
