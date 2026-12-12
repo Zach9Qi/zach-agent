@@ -88,13 +88,7 @@ impl PtyManager {
     pub fn attach(
         &self,
         terminal_id: &str,
-    ) -> Result<
-        (
-            TerminalSnapshot,
-            mpsc::UnboundedReceiver<TerminalStreamEvent>,
-        ),
-        PtyError,
-    > {
+    ) -> Result<(TerminalSnapshot, mpsc::Receiver<TerminalStreamEvent>), PtyError> {
         let session = self.lookup(terminal_id)?;
         Ok(session.attach())
     }
@@ -141,9 +135,17 @@ impl PtyManager {
             let mut guard = lock_unpoisoned(&self.sessions);
             guard.drain().map(|(_, s)| s).collect()
         };
-        for session in all {
-            session.close();
+        if all.len() <= 1 {
+            for session in all {
+                session.close();
+            }
+            return;
         }
+        std::thread::scope(|scope| {
+            for session in all {
+                scope.spawn(move || session.close());
+            }
+        });
     }
 
     fn lookup(&self, terminal_id: &str) -> Result<Arc<TerminalSession>, PtyError> {

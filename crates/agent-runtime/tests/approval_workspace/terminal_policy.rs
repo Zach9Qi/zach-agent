@@ -5,6 +5,8 @@ use agent_runtime::{
     ApprovalDecisionDto, ApprovalRiskLevelDto, ChatStreamEvent, IpcErrorCode, ResolveApprovalInput,
     SendMessageInput,
 };
+#[cfg(windows)]
+use agent_runtime::{SetTerminalShellInput, TerminalShellPreferenceDto};
 use approval_policy::{PolicyEffect, PolicyRule, RuleMatcher, WorkspaceBoundary};
 use serde_json::json;
 
@@ -18,8 +20,8 @@ use super::support::{
 };
 
 #[tokio::test]
-async fn terminal_safe_prefix_recheck_blocks_high_risk_redirection_glob_and_forbidden_flags() {
-    let tmp = temp_dir("terminal-prefix");
+async fn terminal_safe_prefix_recheck_blocks_high_risk_and_redirection_variants() {
+    let tmp = temp_dir("terminal-prefix-gs");
     let ws = tmp.subdir("ws");
     let outside = tmp.subdir("outside");
     fs::write(ws.join("README.md"), "hello").expect("写入 README 失败");
@@ -48,35 +50,25 @@ async fn terminal_safe_prefix_recheck_blocks_high_risk_redirection_glob_and_forb
             "exec",
             json!({ "command": "{ git status; } > .env" }),
         ),
-        anthropic_sse_tool_use("c_gd1", "exec", json!({ "command": "git diff" })),
-        anthropic_sse_tool_use("c_gd_glob", "exec", json!({ "command": "git diff /*" })),
-        anthropic_sse_tool_use(
-            "c_gd_noindex",
-            "exec",
-            json!({ "command": "git diff --no-index a b" }),
-        ),
-        anthropic_sse_tool_use(
-            "c_ct1",
-            "exec",
-            json!({ "command": "cargo test --version" }),
-        ),
-        anthropic_sse_tool_use(
-            "c_ct_mp",
-            "exec",
-            json!({ "command": "cargo test --manifest-path=../Cargo.toml" }),
-        ),
-        anthropic_sse_text("prefix checks done"),
+        anthropic_sse_text("git status prefix checks done"),
     ])
     .await;
 
     let runtime = make_configured_runtime(&tmp, base_url, None, Vec::new()).await;
+    #[cfg(windows)]
+    runtime
+        .set_terminal_shell(SetTerminalShellInput {
+            shell: Some(TerminalShellPreferenceDto::WindowsPowerShell),
+        })
+        .await
+        .expect("配置 Windows 测试 shell 失败");
     configure_ask_for_mutating_tools(&runtime).await;
     let (ch, stream) = capture_channel(None);
     let ack = runtime
         .send_message(
             SendMessageInput {
                 session_id: None,
-                content: "终端策略检查第一轮".into(),
+                content: "终端策略检查 git status 族".into(),
                 workspace_root: Some(ws.to_string_lossy().into_owned()),
             },
             ch,
@@ -110,6 +102,80 @@ async fn terminal_safe_prefix_recheck_blocks_high_risk_redirection_glob_and_forb
             ApprovalRiskLevelDto::Medium,
             ApprovalDecisionDto::Deny,
         ),
+    ];
+    assert_and_resolve_approvals(&runtime, &stream, &ack.session_id, &ack.run_id, expected).await;
+
+    let events = stream.wait_finished().await;
+    assert!(events.iter().any(|e| matches!(
+        &e.event,
+        ChatStreamEvent::ToolCallFinished { tool_use_id, output, .. }
+            if tool_use_id == "c_hr" && output.is_error
+    )));
+    assert!(events.iter().any(|e| matches!(
+        &e.event,
+        ChatStreamEvent::ToolCallFinished { tool_use_id, .. } if tool_use_id == "c_gs2"
+    )));
+    assert_eq!(
+        events
+            .iter()
+            .filter(|e| matches!(e.event, ChatStreamEvent::ApprovalRequested { .. }))
+            .count(),
+        expected.len(),
+        "高危 c_hr 与已始终允许的 c_gs2 不得弹审批卡"
+    );
+}
+
+#[tokio::test]
+async fn terminal_safe_prefix_recheck_blocks_glob_and_forbidden_flags() {
+    let tmp = temp_dir("terminal-prefix-flags");
+    let ws = tmp.subdir("ws");
+    fs::write(ws.join("README.md"), "hello").expect("写入 README 失败");
+
+    let (base_url, _) = spawn_sse_server(vec![
+        anthropic_sse_tool_use("c_gd1", "exec", json!({ "command": "git diff" })),
+        anthropic_sse_tool_use("c_gd_glob", "exec", json!({ "command": "git diff /*" })),
+        anthropic_sse_tool_use(
+            "c_gd_noindex",
+            "exec",
+            json!({ "command": "git diff --no-index a b" }),
+        ),
+        anthropic_sse_tool_use(
+            "c_ct1",
+            "exec",
+            json!({ "command": "cargo test --version" }),
+        ),
+        anthropic_sse_tool_use(
+            "c_ct_mp",
+            "exec",
+            json!({ "command": "cargo test --manifest-path=../Cargo.toml" }),
+        ),
+        anthropic_sse_text("flag prefix checks done"),
+    ])
+    .await;
+
+    let runtime = make_configured_runtime(&tmp, base_url, None, Vec::new()).await;
+    #[cfg(windows)]
+    runtime
+        .set_terminal_shell(SetTerminalShellInput {
+            shell: Some(TerminalShellPreferenceDto::WindowsPowerShell),
+        })
+        .await
+        .expect("配置 Windows 测试 shell 失败");
+    configure_ask_for_mutating_tools(&runtime).await;
+    let (ch, stream) = capture_channel(None);
+    let ack = runtime
+        .send_message(
+            SendMessageInput {
+                session_id: None,
+                content: "终端策略检查禁用参数族".into(),
+                workspace_root: Some(ws.to_string_lossy().into_owned()),
+            },
+            ch,
+        )
+        .await
+        .expect("创建测试会话失败");
+
+    let expected: &[(&str, ApprovalRiskLevelDto, ApprovalDecisionDto)] = &[
         (
             "c_gd1",
             ApprovalRiskLevelDto::Medium,
@@ -139,22 +205,13 @@ async fn terminal_safe_prefix_recheck_blocks_high_risk_redirection_glob_and_forb
     assert_and_resolve_approvals(&runtime, &stream, &ack.session_id, &ack.run_id, expected).await;
 
     let events = stream.wait_finished().await;
-    assert!(events.iter().any(|e| matches!(
-        &e.event,
-        ChatStreamEvent::ToolCallFinished { tool_use_id, output, .. }
-            if tool_use_id == "c_hr" && output.is_error
-    )));
-    assert!(events.iter().any(|e| matches!(
-        &e.event,
-        ChatStreamEvent::ToolCallFinished { tool_use_id, .. } if tool_use_id == "c_gs2"
-    )));
     assert_eq!(
         events
             .iter()
             .filter(|e| matches!(e.event, ChatStreamEvent::ApprovalRequested { .. }))
             .count(),
         expected.len(),
-        "高危 c_hr 与已始终允许的 c_gs2 不得弹审批卡"
+        "git diff 通配/禁用参数与 cargo test 禁用参数变体必须全部弹审批卡"
     );
 }
 
@@ -183,6 +240,13 @@ async fn terminal_cat_always_matches_exact_command_and_blocks_sensitive_or_redir
     .await;
 
     let runtime = make_configured_runtime(&tmp, base_url, None, Vec::new()).await;
+    #[cfg(windows)]
+    runtime
+        .set_terminal_shell(SetTerminalShellInput {
+            shell: Some(TerminalShellPreferenceDto::WindowsPowerShell),
+        })
+        .await
+        .expect("配置 Windows 测试 shell 失败");
     configure_ask_for_mutating_tools(&runtime).await;
     let (ch, stream) = capture_channel(None);
     let ack = runtime

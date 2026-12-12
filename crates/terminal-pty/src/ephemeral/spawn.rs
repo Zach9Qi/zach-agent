@@ -58,7 +58,7 @@ pub(super) fn validate_ephemeral_options(opts: &EphemeralCommandOptions) -> Resu
 
 pub(super) fn spawn_ephemeral_runtime(
     opts: EphemeralCommandOptions,
-    delta_tx: Option<mpsc::UnboundedSender<String>>,
+    delta_tx: Option<mpsc::Sender<String>>,
     slot: Arc<SpawnSlot>,
 ) -> Result<Option<SpawnedEphemeral>, PtyError> {
     if slot.is_aborted() {
@@ -114,7 +114,7 @@ pub(super) fn spawn_ephemeral_runtime(
         .map_err(|err| PtyError::Io(format!("启动终端子进程失败: {err}")))?;
     drop(pair.slave);
 
-    let proc_handle = PtyProcessHandle::from_child(child.as_ref());
+    let proc_handle = PtyProcessHandle::from_child(child.as_ref(), &opts.shell.path);
     if slot.is_aborted() {
         cleanup_failed_spawn(proc_handle, child, pair.master);
         return Ok(None);

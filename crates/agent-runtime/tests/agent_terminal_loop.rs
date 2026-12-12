@@ -12,10 +12,9 @@ use agent_runtime::{
     CancelRunInput, ChatRuntime, ChatStreamEvent, CustomConnectionDto, IpcErrorCode,
     ProtocolKindDto, ProviderPresetIdDto, ResolveApprovalInput, RunFinishedOutcomeDto,
     SaveProviderProfileInput, SaveSecurityPolicyInput, SendMessageInput, SessionIdInput,
-    TerminalCreateInput, TerminalWriteInput, ToolResultContentDto,
+    SetTerminalShellInput, TerminalCreateInput, TerminalShellPreferenceDto, TerminalWriteInput,
+    ToolResultContentDto,
 };
-#[cfg(unix)]
-use agent_runtime::{SetTerminalShellInput, TerminalShellPreferenceDto};
 use serde_json::json;
 use terminal_pty::{ResolvedShell, ShellKind, ShellPreference, resolve_host_shell};
 
@@ -25,17 +24,25 @@ use crate::common::http_mock::{
 use crate::common::{MemoryDriver, TempDir, TestCredentialStore, no_proxy_client};
 
 fn host_shell() -> ResolvedShell {
-    #[cfg(unix)]
-    for pref in [ShellPreference::Bash, ShellPreference::Zsh] {
-        if let Some(shell) = resolve_host_shell(pref).resolved
-            && shell.kind.supports_osc633_integration()
-        {
-            return shell;
-        }
+    #[cfg(windows)]
+    {
+        resolve_host_shell(ShellPreference::WindowsPowerShell)
+            .resolved
+            .expect("Windows 宿主机应存在 Windows PowerShell 5.1")
     }
-    resolve_host_shell(ShellPreference::Auto)
-        .resolved
-        .expect("宿主机应至少探测到一个可用 shell")
+    #[cfg(not(windows))]
+    {
+        for pref in [ShellPreference::Bash, ShellPreference::Zsh] {
+            if let Some(shell) = resolve_host_shell(pref).resolved
+                && shell.kind.supports_osc633_integration()
+            {
+                return shell;
+            }
+        }
+        resolve_host_shell(ShellPreference::Auto)
+            .resolved
+            .expect("宿主机应至少探测到一个可用 shell")
+    }
 }
 
 fn sleep_cmd(shell: &ResolvedShell, secs: u32) -> String {
@@ -86,6 +93,15 @@ async fn make_configured_runtime(tag: &str, base_url: String) -> (TempDir, ChatR
         })
         .await
         .expect("保存测试 provider 失败");
+    #[cfg(windows)]
+    {
+        runtime
+            .set_terminal_shell(SetTerminalShellInput {
+                shell: Some(TerminalShellPreferenceDto::WindowsPowerShell),
+            })
+            .await
+            .expect("配置 Windows 测试 shell 失败");
+    }
     #[cfg(unix)]
     {
         let pref = match host_shell().kind {
@@ -261,7 +277,7 @@ async fn create_human_terminal_with_marker(
             return user_term.terminal_id;
         }
         assert!(Instant::now() < deadline, "等待用户终端输出超时: {plain:?}");
-        tokio::time::sleep(Duration::from_millis(50)).await;
+        tokio::time::sleep(Duration::from_millis(25)).await;
     }
 }
 
@@ -462,11 +478,9 @@ async fn terminals_defaults_to_allow_works_in_unbound_sessions_and_honors_ask_an
 }
 
 #[tokio::test]
-async fn terminal_exec_timeout_cancel_and_explicit_outside_cwd_enforce_zero_residue_and_high_risk()
-{
-    let shell = host_shell();
+async fn terminal_exec_explicit_outside_cwd_and_removed_params_enforce_high_risk() {
     let (base_url, _reqs) = spawn_sse_server(vec![
-        // 轮次 1：测试显式越界 cwd 升格 High（禁 Always，Once 放行）+ 拒绝已移除参数 + 短超时自动终止
+        // 测试显式越界 cwd 升格 High（禁 Always，Once 放行）+ 拒绝已移除参数
         anthropic_sse_tool_use(
             "tu_outside",
             "exec",
@@ -477,18 +491,7 @@ async fn terminal_exec_timeout_cancel_and_explicit_outside_cwd_enforce_zero_resi
             "exec",
             json!({ "command": "echo nope", "background": true }),
         ),
-        anthropic_sse_tool_use(
-            "tu_timeout",
-            "exec",
-            json!({ "command": sleep_cmd(&shell, 20), "timeout_ms": 1_000 }),
-        ),
-        anthropic_sse_text("轮次 1 收尾"),
-        // 轮次 2：长耗时命令执行中途 cancel_run
-        anthropic_sse_tool_use(
-            "tu_cancel",
-            "exec",
-            json!({ "command": sleep_cmd(&shell, 20), "timeout_ms": 20_000 }),
-        ),
+        anthropic_sse_text("越界与非法参数收尾"),
     ])
     .await;
 
@@ -501,13 +504,13 @@ async fn terminal_exec_timeout_cancel_and_explicit_outside_cwd_enforce_zero_resi
         .send_message(
             SendMessageInput {
                 session_id: None,
-                content: "越界、非法参数与超时测试".into(),
+                content: "越界与非法参数测试".into(),
                 workspace_root: Some(ws.to_string_lossy().into_owned()),
             },
             ch1,
         )
         .await
-        .expect("轮次 1 发起失败");
+        .expect("发起测试失败");
 
     // 显式越界 cwd -> High 风险审批，禁 Always
     let ev = stream1.wait_for_approval(1).await;
@@ -557,8 +560,43 @@ async fn terminal_exec_timeout_cancel_and_explicit_outside_cwd_enforce_zero_resi
         })
         .expect("应收到 tu_bad_param 报错");
     assert!(bad_param_out.is_error);
+    assert!(runtime.terminal_list_sessions().unwrap().is_empty());
 
-    let timeout_out = events1
+    runtime.shutdown_terminals();
+}
+
+#[tokio::test]
+async fn terminal_exec_timeout_enforces_zero_residue() {
+    let shell = host_shell();
+    let (base_url, _reqs) = spawn_sse_server(vec![
+        anthropic_sse_tool_use(
+            "tu_timeout",
+            "exec",
+            json!({ "command": sleep_cmd(&shell, 20), "timeout_ms": 1_000 }),
+        ),
+        anthropic_sse_text("超时收尾"),
+    ])
+    .await;
+
+    let (tmp, runtime) = make_configured_runtime("zero-residue-timeout", base_url).await;
+    let ws = tmp.workspace("ws");
+
+    let (ch, stream) = capture_channel(None);
+    let _ack = runtime
+        .send_message(
+            SendMessageInput {
+                session_id: None,
+                content: "短超时自动终止测试".into(),
+                workspace_root: Some(ws.to_string_lossy().into_owned()),
+            },
+            ch,
+        )
+        .await
+        .expect("发起超时测试失败");
+
+    stream.wait_finished().await;
+    let events = stream.snapshot();
+    let timeout_out = events
         .iter()
         .find_map(|e| match &e.event {
             ChatStreamEvent::ToolCallFinished {
@@ -580,21 +618,36 @@ async fn terminal_exec_timeout_cancel_and_explicit_outside_cwd_enforce_zero_resi
     assert!(timeout_text.contains("timeout "), "{timeout_text}");
     assert!(runtime.terminal_list_sessions().unwrap().is_empty());
 
-    // 轮次 2：工具运行中途取消
-    let (ch2, stream2) = capture_channel(None);
-    let ack2 = runtime
+    runtime.shutdown_terminals();
+}
+
+#[tokio::test]
+async fn terminal_exec_cancel_run_enforces_zero_residue() {
+    let shell = host_shell();
+    let (base_url, _reqs) = spawn_sse_server(vec![anthropic_sse_tool_use(
+        "tu_cancel",
+        "exec",
+        json!({ "command": sleep_cmd(&shell, 20), "timeout_ms": 20_000 }),
+    )])
+    .await;
+
+    let (tmp, runtime) = make_configured_runtime("zero-residue-cancel", base_url).await;
+    let ws = tmp.workspace("ws");
+
+    let (ch, stream) = capture_channel(None);
+    let ack = runtime
         .send_message(
             SendMessageInput {
-                session_id: Some(ack1.session_id.clone()),
+                session_id: None,
                 content: "运行可取消命令".into(),
-                workspace_root: None,
+                workspace_root: Some(ws.to_string_lossy().into_owned()),
             },
-            ch2,
+            ch,
         )
         .await
-        .expect("轮次 2 发起失败");
+        .expect("发起取消测试失败");
     let wait_start = Instant::now();
-    while !stream2.snapshot().iter().any(|e| {
+    while !stream.snapshot().iter().any(|e| {
         matches!(
             &e.event,
             ChatStreamEvent::ToolCallStarted { tool_use_id, .. } if tool_use_id == "tu_cancel"
@@ -606,17 +659,17 @@ async fn terminal_exec_timeout_cancel_and_explicit_outside_cwd_enforce_zero_resi
         );
         tokio::time::sleep(Duration::from_millis(25)).await;
     }
-    tokio::time::sleep(Duration::from_millis(250)).await;
+    tokio::time::sleep(Duration::from_millis(150)).await;
     let cancel_ack = runtime
         .cancel_run(CancelRunInput {
-            session_id: ack2.session_id.clone(),
-            run_id: Some(ack2.run_id.clone()),
+            session_id: ack.session_id.clone(),
+            run_id: Some(ack.run_id.clone()),
         })
         .expect("取消运行失败");
     assert!(cancel_ack.accepted);
 
-    stream2.wait_finished().await;
-    assert!(stream2.snapshot().iter().any(|e| matches!(
+    stream.wait_finished().await;
+    assert!(stream.snapshot().iter().any(|e| matches!(
         &e.event,
         ChatStreamEvent::RunFinished {
             outcome: RunFinishedOutcomeDto::Cancelled,

@@ -22,7 +22,7 @@ pub(super) fn start_ephemeral_io_threads(
     mut reader: Box<dyn Read + Send>,
     mut child: Box<dyn portable_pty::Child + Send + Sync>,
     sanitizer_config: SanitizerConfig,
-    delta_tx: Option<mpsc::UnboundedSender<String>>,
+    delta_tx: Option<mpsc::Sender<String>>,
     done_tx: oneshot::Sender<i32>,
 ) {
     let (raw_tx, raw_rx) = std_mpsc::sync_channel::<Vec<u8>>(64);
@@ -56,7 +56,7 @@ pub(super) fn start_ephemeral_io_threads(
         // 子进程主进程退出后先清扫可能逃逸的后台孙进程，再关闭 writer/master 触发 ConPTY 排空与 reader EOF，
         // 防止 `sleep 30 &` 等后台子进程继续持有 ConPTY 管道导致命令卡住不返回。
         if let Some(mut proc_handle) = lock_unpoisoned(&rt_waiter.process).take() {
-            proc_handle.terminate_tree();
+            proc_handle.terminate_after_child_exit();
         }
         rt_waiter.close_handles();
     });
@@ -66,6 +66,7 @@ pub(super) fn start_ephemeral_io_threads(
         let mut sanitizer = OutputSanitizer::new(sanitizer_config);
         let mut batch = Vec::with_capacity(BATCH_FLUSH_BYTES);
         let mut utf8_tail: Vec<u8> = Vec::with_capacity(4);
+        let mut delta_tx = delta_tx;
 
         while let Ok(first) = raw_rx.recv() {
             if rt_pump.closing.load(Ordering::Relaxed) {
@@ -91,7 +92,7 @@ pub(super) fn start_ephemeral_io_threads(
                     &mut sanitizer,
                     &batch,
                     &mut utf8_tail,
-                    delta_tx.as_ref(),
+                    &mut delta_tx,
                 );
             }
             batch.clear();
@@ -103,7 +104,7 @@ pub(super) fn start_ephemeral_io_threads(
             let tail_text = String::from_utf8_lossy(&utf8_tail);
             let safe = security_redact::sanitize_sgr_only(&tail_text);
             if !safe.is_empty() {
-                ignore_cleanup_err(tx.send(safe));
+                ignore_cleanup_err(tx.try_send(safe));
             }
         }
 
@@ -154,13 +155,14 @@ fn process_ephemeral_batch(
     sanitizer: &mut OutputSanitizer,
     raw: &[u8],
     utf8_tail: &mut Vec<u8>,
-    delta_tx: Option<&mpsc::UnboundedSender<String>>,
+    delta_tx: &mut Option<mpsc::Sender<String>>,
 ) {
     let actions = sanitizer.feed(raw);
     if actions.is_empty() {
         return;
     }
     let mut dsr_replies: Vec<Vec<u8>> = Vec::new();
+    let collect_delta = delta_tx.is_some();
     let mut display_bytes = Vec::new();
 
     {
@@ -169,7 +171,9 @@ fn process_ephemeral_batch(
             match action {
                 SanitizedAction::Display(bytes) => {
                     screen.process(&bytes);
-                    display_bytes.extend_from_slice(&bytes);
+                    if collect_delta {
+                        display_bytes.extend_from_slice(&bytes);
+                    }
                 }
                 SanitizedAction::DsrCursorQuery => {
                     if dsr_replies.len() < MAX_DSR_REPLIES_PER_CHUNK {
@@ -184,7 +188,7 @@ fn process_ephemeral_batch(
 
     rt.write_dsr_replies(&dsr_replies);
     if !display_bytes.is_empty()
-        && let Some(tx) = delta_tx
+        && let Some(tx) = delta_tx.as_ref()
     {
         let combined;
         let slice = if utf8_tail.is_empty() {
@@ -202,8 +206,15 @@ fn process_ephemeral_batch(
         if !head.is_empty() {
             let raw_text = String::from_utf8_lossy(head);
             let safe_sgr = security_redact::sanitize_sgr_only(&raw_text);
-            if !safe_sgr.is_empty() {
-                ignore_cleanup_err(tx.send(safe_sgr));
+            if !safe_sgr.is_empty()
+                && matches!(
+                    tx.try_send(safe_sgr),
+                    Err(mpsc::error::TrySendError::Closed(_))
+                )
+            {
+                // 消费端已达流式上限或提前关闭，停止后续流式脱敏与缓冲分配。
+                *delta_tx = None;
+                utf8_tail.clear();
             }
         }
     }

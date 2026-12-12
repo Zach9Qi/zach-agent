@@ -31,11 +31,7 @@ impl EphemeralRuntime {
     pub(super) fn terminate_and_close_blocking(&self, immediate: bool) {
         self.closing.store(true, Ordering::SeqCst);
         if let Some(mut proc_handle) = lock_unpoisoned(&self.process).take() {
-            if immediate {
-                proc_handle.terminate_tree_immediate();
-            } else {
-                proc_handle.terminate_tree();
-            }
+            proc_handle.terminate_tree_in_blocking_context(immediate);
         }
         self.close_handles();
     }
@@ -145,19 +141,45 @@ impl Drop for EphemeralPtyGuard {
         let Some(rt) = self.slot.abort_and_take() else {
             return;
         };
-        rt.terminate_and_close_blocking(true);
+        rt.closing.store(true, Ordering::SeqCst);
+        let defer_proc = {
+            let mut guard = lock_unpoisoned(&rt.process);
+            match guard.as_ref() {
+                Some(handle) if handle.needs_blocking_fallback() => true,
+                Some(_) => {
+                    if let Some(mut handle) = guard.take() {
+                        handle.terminate_tree_immediate();
+                    }
+                    false
+                }
+                None => false,
+            }
+        };
         let threads = rt.take_threads();
-        if !threads.is_empty() {
-            // 将线程 join 交给独立回收线程，防止 Drop 在异步工作线程上阻塞，同时保证线程资源被完整回收。
-            ignore_cleanup_err(
-                thread::Builder::new()
-                    .name("pty-reaper".into())
-                    .spawn(move || {
-                        for handle in threads {
-                            ignore_cleanup_err(handle.join());
-                        }
-                    }),
-            );
+        if threads.is_empty() && !defer_proc {
+            rt.close_handles();
+            return;
+        }
+        // 将兜底 taskkill、ConPTY 关柄与线程 join 串行移交独立回收线程：
+        // 既避免 Drop 阻塞异步工作线程，又保证兜底 taskkill 先于 ClosePseudoConsole 执行不发生竞态。
+        let rt_reaper = Arc::clone(&rt);
+        if thread::Builder::new()
+            .name("pty-reaper".into())
+            .spawn(move || {
+                if defer_proc && let Some(mut handle) = lock_unpoisoned(&rt_reaper.process).take() {
+                    handle.terminate_tree();
+                }
+                rt_reaper.close_handles();
+                for handle in threads {
+                    ignore_cleanup_err(handle.join());
+                }
+            })
+            .is_err()
+        {
+            if defer_proc && let Some(mut handle) = lock_unpoisoned(&rt.process).take() {
+                handle.terminate_tree_immediate();
+            }
+            rt.close_handles();
         }
     }
 }
