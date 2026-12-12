@@ -233,14 +233,27 @@ export function ChatComposer({
   function activateSlashCommand(commandId: SlashCommandId) {
     setDismissedMenuKey(null);
     setHighlightedId(null);
-    conversation.onDraftChange({ commandId, text: "" });
+    conversation.onDraftChange({
+      commandId,
+      text: "",
+      ...(draft.attachments?.length ? { attachments: draft.attachments } : {}),
+      ...(draft.referencedAttachmentIds?.length
+        ? { referencedAttachmentIds: draft.referencedAttachmentIds }
+        : {}),
+    });
     textareaRef.current?.focus();
   }
 
   function exitCommandMode() {
     setDismissedMenuKey(draft.text !== "" ? `${sessionKey}:${draft.text}` : null);
     setHighlightedId(null);
-    conversation.onDraftChange(plainDraft(draft.text));
+    conversation.onDraftChange({
+      ...plainDraft(draft.text),
+      ...(draft.attachments?.length ? { attachments: draft.attachments } : {}),
+      ...(draft.referencedAttachmentIds?.length
+        ? { referencedAttachmentIds: draft.referencedAttachmentIds }
+        : {}),
+    });
     textareaRef.current?.focus();
   }
 
@@ -263,11 +276,15 @@ export function ChatComposer({
     conversation.onDraftChange(applyComposerTextChange(baseDraft, nextText));
   }
 
+  function submitDraft() {
+    if (!canSend) return;
+    img.clearAttachmentError();
+    conversation.onSend();
+  }
+
   function handleSubmit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    if (canSend) {
-      conversation.onSend();
-    }
+    submitDraft();
   }
 
   function handleKeyDown(event: KeyboardEvent<HTMLTextAreaElement>) {
@@ -365,9 +382,7 @@ export function ChatComposer({
           exactCommand !== null &&
           (highlightedItem === null || highlightedItem.definition.id === exactCommand.id);
         if (isExactCommandHighlighted) {
-          if (canSend) {
-            conversation.onSend();
-          }
+          submitDraft();
           return;
         }
         if (highlightedItem && !highlightedItem.disabled) {
@@ -375,9 +390,7 @@ export function ChatComposer({
         }
         return;
       }
-      if (canSend) {
-        conversation.onSend();
-      }
+      submitDraft();
     }
   }
 
@@ -485,10 +498,10 @@ export function ChatComposer({
           value={draft.text}
           onChange={(event) => {
             handleTextChange(event.target.value);
-            img.applyCursorUpdate(event.currentTarget);
+            img.applyTextCursorUpdate(event.currentTarget);
           }}
-          onClick={(event) => img.applyCursorUpdate(event.currentTarget)}
-          onKeyUp={(event) => img.applyCursorUpdate(event.currentTarget)}
+          onClick={(event) => img.syncCursorPosition(event.currentTarget)}
+          onKeyUp={img.handleCursorKeyUp}
           onPaste={img.handlePaste}
           onKeyDown={handleKeyDown}
           placeholder={placeholder}

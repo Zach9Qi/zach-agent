@@ -3,7 +3,12 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 
 import type * as ChatServiceModule from "@/services/chat";
 import type { SendMessageStreamOptions } from "@/services/chat";
-import type { ChatStreamEnvelope, SessionSummaryDto } from "@/types/ipc-chat";
+import type {
+  ChatStreamEnvelope,
+  SendMessageInput,
+  SessionSummaryDto,
+  StartRunAck,
+} from "@/types/ipc-chat";
 
 import { createChatCoordinator } from "./chat-coordinator";
 import {
@@ -448,5 +453,132 @@ describe("useChatStreamRunner 锚点与终态时间对齐", () => {
     expect(assistant?.content).toBe("第一段第二段");
     expect(assistant?.steps?.[0]?.thinkingText).toBe("思路1");
     expect(assistant?.steps?.[0]?.toolCalls[0]?.liveOutput?.text).toBe("line-2\n");
+  });
+
+  it("纯图与历史引用发送透传 attachments/referencedAttachmentIds，并在 onAck 回填权威附件到乐观消息与终态快照", async () => {
+    const ackAttachment = {
+      id: "att-new-1",
+      seqNo: 2,
+      messageSeq: 1,
+      filename: "clip.png",
+      mediaType: "image/png",
+      byteSize: 1024,
+      width: 100,
+      height: 80,
+      createdAtMs: 1_733_100_100_000,
+    };
+    let capturedInput: SendMessageInput | null = null;
+    let capturedOptions: SendMessageStreamOptions | null = null;
+    sendMessageMock.mockImplementation(
+      async (input: SendMessageInput, options: SendMessageStreamOptions) => {
+        capturedInput = input;
+        capturedOptions = options;
+        const ack: StartRunAck = {
+          sessionId: "sess-img",
+          runId: "run-img",
+          approvalMode: "auto_edit",
+          attachments: [ackAttachment],
+        };
+        options.onAck?.(ack);
+        return ack;
+      },
+    );
+
+    const coord = createChatCoordinator();
+    coord.beginSelectSession("sess-img");
+    const applyRunAccepted = vi.fn();
+    const sessionSink: StreamSessionSink = {
+      clearLoadingState: vi.fn(),
+      clearPendingSessionError: vi.fn(),
+      applyRunAccepted,
+      commitUserMessage: vi.fn(),
+      updateAssistantMessage: vi.fn(),
+      markSessionIdle: vi.fn(),
+      updateContextStatus: vi.fn(),
+      setStreamCompacting: vi.fn(),
+      recordStreamCompacted: vi.fn(),
+      recordStreamCompactionFailed: vi.fn(),
+      refreshSessionContextStatus: vi.fn(),
+      reportSessionError: vi.fn(),
+      reportNewSessionStartError: vi.fn(),
+      refreshSessionsList: vi.fn(),
+    };
+
+    const { result } = renderHook(() =>
+      useChatStreamRunner({
+        isDesktop: true,
+        view: "chat",
+        coord,
+        activeSessionId: "sess-img",
+        newSessionViewId: 0,
+        readDraft: () => ({
+          commandId: null,
+          text: "   ",
+          attachments: [
+            {
+              id: "pending-1",
+              filename: "clip.png",
+              mediaType: "image/png",
+              base64Data: "AAAA",
+              width: 100,
+              height: 80,
+              byteSize: 1024,
+              previewUrl: "data:image/png;base64,AAAA",
+            },
+          ],
+          referencedAttachmentIds: ["att-old-1"],
+        }),
+        countUserMessages: () => 1,
+        activeModel: "claude-sonnet-4-5",
+        isWorkspaceSaving: () => false,
+        getPendingNewWorkspace: () => null,
+        resetPendingWorkspace: vi.fn(),
+        pinChatToBottom: vi.fn(),
+        sessionSink,
+        approvalsActions: {
+          recordApprovalRequested: vi.fn(),
+          recordApprovalResolved: vi.fn(),
+          abortRunApprovals: vi.fn(),
+        },
+      }),
+    );
+
+    await act(async () => {
+      result.current.handleSend();
+      await Promise.resolve();
+    });
+
+    expect(capturedInput).toMatchObject({
+      sessionId: "sess-img",
+      content: "",
+      attachments: [{ filename: "clip.png", mediaType: "image/png", base64Data: "AAAA" }],
+      referencedAttachmentIds: ["att-old-1"],
+    });
+    expect(applyRunAccepted).toHaveBeenCalledWith(
+      expect.objectContaining({
+        ackSessionId: "sess-img",
+        content: "",
+        attachments: [ackAttachment],
+      }),
+    );
+
+    act(() => {
+      capturedOptions?.onEvent({
+        sessionId: "sess-img",
+        runId: "run-img",
+        seq: 0,
+        type: "run_finished",
+        outcome: "cancelled",
+        usage: { inputTokens: 0, outputTokens: 0 },
+        finishedAtMs: 1_733_100_105_000,
+      });
+    });
+
+    const { seq } = coord.beginSelectSession("sess-img");
+    const committed = coord.commitSessionDetail("sess-img", seq);
+    expect(committed.applied).toBe(true);
+    if (committed.applied) {
+      expect(committed.terminal?.userMessage.attachments).toEqual([ackAttachment]);
+    }
   });
 });

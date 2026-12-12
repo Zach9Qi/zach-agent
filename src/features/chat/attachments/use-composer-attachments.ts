@@ -70,6 +70,18 @@ export interface UseComposerAttachmentsOptions {
   onDraftChange: (next: ComposerDraft) => void;
 }
 
+const IGNORED_CURSOR_KEYUP_KEYS = new Set([
+  "ArrowDown",
+  "ArrowUp",
+  "Escape",
+  "Enter",
+  "Tab",
+  "Shift",
+  "Control",
+  "Meta",
+  "Alt",
+]);
+
 export function useComposerAttachments({
   sessionKey,
   isDesktop,
@@ -82,10 +94,19 @@ export function useComposerAttachments({
   onDraftChange,
 }: UseComposerAttachmentsOptions) {
   const [isDraggingOver, setIsDraggingOver] = useState(false);
-  const [attachmentError, setAttachmentError] = useState<string | null>(null);
+  const [attachmentErrorState, setAttachmentErrorState] = useState<{
+    sessionKey: string;
+    message: string;
+  } | null>(null);
   const [mentionCursor, setMentionCursor] = useState(0);
   const [dismissedMentionKey, setDismissedMentionKey] = useState<string | null>(null);
   const [mentionHighlightIdx, setMentionHighlightIdx] = useState(0);
+
+  const attachmentError =
+    attachmentErrorState?.sessionKey === sessionKey ? attachmentErrorState.message : null;
+  const setSessionAttachmentError = useCallback((targetSessionKey: string, message: string | null) => {
+    setAttachmentErrorState(message ? { sessionKey: targetSessionKey, message } : null);
+  }, []);
 
   const stateRef = useRef({ draft, sessionKey, onDraftChange, disabled });
   useEffect(() => {
@@ -112,12 +133,12 @@ export function useComposerAttachments({
       }
       const latest = stateRef.current.draft;
       const merged = mergePendingAttachments(latest.attachments ?? [], normalized, rejectedCount, errors);
-      setAttachmentError(merged.error);
+      setSessionAttachmentError(originSession, merged.error);
       if (normalized.length > 0) {
         stateRef.current.onDraftChange({ ...latest, attachments: merged.next });
       }
     },
-    [],
+    [setSessionAttachmentError],
   );
 
   const ingestPickedFiles = useCallback(
@@ -174,11 +195,24 @@ export function useComposerAttachments({
   const effectiveHighlightIdx =
     mentionCandidates.length === 0 ? -1 : Math.min(mentionHighlightIdx, mentionCandidates.length - 1);
 
-  const applyCursorUpdate = useCallback((el: HTMLTextAreaElement) => {
+  const applyTextCursorUpdate = useCallback((el: HTMLTextAreaElement) => {
     setMentionCursor(el.selectionStart ?? el.value.length);
     setDismissedMentionKey(null);
     setMentionHighlightIdx(0);
   }, []);
+
+  const syncCursorPosition = useCallback((el: HTMLTextAreaElement) => {
+    const nextPos = el.selectionStart ?? el.value.length;
+    setMentionCursor((prev) => (prev === nextPos ? prev : nextPos));
+  }, []);
+
+  const handleCursorKeyUp = useCallback(
+    (event: KeyboardEvent<HTMLTextAreaElement>) => {
+      if (IGNORED_CURSOR_KEYUP_KEYS.has(event.key)) return;
+      syncCursorPosition(event.currentTarget);
+    },
+    [syncCursorPosition],
+  );
 
   const focusWithCursor = useCallback(
     (cursor: number) => {
@@ -203,6 +237,7 @@ export function useComposerAttachments({
           ? [...prevRefs, candidate.attachment.id]
           : prevRefs;
       setDismissedMentionKey(null);
+      setMentionCursor(cursor);
       onDraftChange({ ...draft, text, ...(nextRefs.length > 0 ? { referencedAttachmentIds: nextRefs } : {}) });
       focusWithCursor(cursor);
     },
@@ -215,6 +250,7 @@ export function useComposerAttachments({
       const start = el?.selectionStart ?? draft.text.length;
       const end = el?.selectionEnd ?? start;
       const { text, cursor } = insertAttachmentRef(draft.text, start, end, seqNo);
+      setMentionCursor(cursor);
       onDraftChange({ ...draft, text });
       focusWithCursor(cursor);
     },
@@ -224,7 +260,7 @@ export function useComposerAttachments({
   const handleRemovePending = useCallback(
     (id: string) => {
       const next = pendingAttachments.filter((item) => item.id !== id);
-      setAttachmentError(null);
+      setSessionAttachmentError(stateRef.current.sessionKey, null);
       onDraftChange({
         commandId: draft.commandId,
         text: draft.text,
@@ -232,14 +268,14 @@ export function useComposerAttachments({
         ...(draft.referencedAttachmentIds?.length ? { referencedAttachmentIds: draft.referencedAttachmentIds } : {}),
       });
     },
-    [draft.commandId, draft.referencedAttachmentIds, draft.text, onDraftChange, pendingAttachments],
+    [draft.commandId, draft.referencedAttachmentIds, draft.text, onDraftChange, pendingAttachments, setSessionAttachmentError],
   );
 
   const handlePickDesktopImages = useCallback(async () => {
     if (disabled) return;
     const remaining = MAX_IMAGES_PER_MESSAGE - pendingAttachments.length;
     if (remaining <= 0) {
-      setAttachmentError(`单条消息最多附加 ${MAX_IMAGES_PER_MESSAGE} 张图片`);
+      setSessionAttachmentError(stateRef.current.sessionKey, `单条消息最多附加 ${MAX_IMAGES_PER_MESSAGE} 张图片`);
       return;
     }
     try {
@@ -248,9 +284,9 @@ export function useComposerAttachments({
         await ingestPickedFiles(picked.files, picked.rejectedCount, picked.errors ?? []);
       }
     } catch (error) {
-      setAttachmentError(normalizeIpcError(error).message);
+      setSessionAttachmentError(stateRef.current.sessionKey, normalizeIpcError(error).message);
     }
-  }, [disabled, ingestPickedFiles, pendingAttachments.length]);
+  }, [disabled, ingestPickedFiles, pendingAttachments.length, setSessionAttachmentError]);
 
   const handlePaste = useCallback(
     (event: ClipboardEvent<HTMLTextAreaElement>) => {
@@ -331,7 +367,7 @@ export function useComposerAttachments({
     nextSeqNo,
     isDraggingOver,
     attachmentError,
-    clearAttachmentError: () => setAttachmentError(null),
+    clearAttachmentError: () => setAttachmentErrorState(null),
     mentionOpen,
     mentionCandidates,
     mentionHighlightIdx: effectiveHighlightIdx,
@@ -339,7 +375,9 @@ export function useComposerAttachments({
     dismissMention: () => {
       if (currentMentionKey) setDismissedMentionKey(currentMentionKey);
     },
-    applyCursorUpdate,
+    applyTextCursorUpdate,
+    syncCursorPosition,
+    handleCursorKeyUp,
     selectMentionCandidate,
     handleInsertPendingRef,
     handleRemovePending,

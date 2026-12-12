@@ -1,4 +1,4 @@
-import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { useState } from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -220,6 +220,39 @@ describe("图片预处理纯函数：Canvas 缩放、Alpha/GIF 保留与 10 张/
     const merged = mergePendingAttachments(existing, incoming);
     expect(merged.next).toHaveLength(MAX_IMAGES_PER_MESSAGE);
     expect(merged.error).toContain("10");
+
+    // WKWebView（macOS）下 canvas.toDataURL("image/webp") 回退成未压缩 image/png：
+    // 非透明 WebP 必须降级尝试 image/jpeg，透明 WebP 必须保留 image/png 不丢 Alpha。
+    const hugeBase64 = "A".repeat(Math.ceil(((MAX_IMAGE_FILE_BYTES + 1024) * 4) / 3));
+    const webkitOpaqueLoader: RasterLoader = async (_url, targetW, targetH) => ({
+      width: targetW,
+      height: targetH,
+      hasAlpha: () => false,
+      exportBase64: (mediaType) =>
+        mediaType === "image/webp"
+          ? { mediaType: "image/png", base64Data: hugeBase64 }
+          : { mediaType: "image/jpeg", base64Data: SAMPLE_PNG_B64 },
+    });
+    const webkitOpaque = await normalizePickedImage(
+      { filename: "big.webp", mediaType: "image/webp", width: 3200, height: 1800, byteSize: 4000, base64Data: SAMPLE_PNG_B64 },
+      webkitOpaqueLoader,
+    );
+    expect(webkitOpaque.ok).toBe(true);
+    if (webkitOpaque.ok) expect(webkitOpaque.attachment.mediaType).toBe("image/jpeg");
+
+    const webkitAlphaLoader: RasterLoader = async (_url, targetW, targetH) => ({
+      width: targetW,
+      height: targetH,
+      hasAlpha: () => true,
+      exportBase64: (mediaType) =>
+        mediaType === "image/webp" ? null : { mediaType: "image/png", base64Data: SAMPLE_PNG_B64 },
+    });
+    const webkitAlpha = await normalizePickedImage(
+      { filename: "alpha.webp", mediaType: "image/webp", width: 3200, height: 1800, byteSize: 4000, base64Data: SAMPLE_PNG_B64 },
+      webkitAlphaLoader,
+    );
+    expect(webkitAlpha.ok).toBe(true);
+    if (webkitAlpha.ok) expect(webkitAlpha.attachment.mediaType).toBe("image/png");
   });
 });
 
@@ -296,12 +329,14 @@ describe("#N 预测、纯图提交、乐观合并、分词边界与非视觉守�
 
 describe("ChatWorkspace 多模态交互：@/# 浮层、跳过 code/pre/a、双向高亮、灯箱与保留期设置", () => {
   function StatefulWorkspace({
+    sessionKey = "sess-1",
     initialMessages,
     initialDraft = plainDraft(""),
     runtimeStatus = readyStatus,
     onSend = vi.fn(),
     onDraftRecord,
   }: {
+    sessionKey?: string;
     initialMessages: ChatMessage[];
     initialDraft?: ComposerDraft;
     runtimeStatus?: RuntimeStatusDto;
@@ -311,11 +346,11 @@ describe("ChatWorkspace 多模态交互：@/# 浮层、跳过 code/pre/a、双�
     const [draft, setDraft] = useState<ComposerDraft>(initialDraft);
     return (
       <ChatWorkspace
-        sessionKey="sess-1"
+        sessionKey={sessionKey}
         isDesktop
         runtime={{ status: runtimeStatus, loading: false, error: null }}
         conversation={{
-          sessionId: "sess-1",
+          sessionId: sessionKey,
           messages: initialMessages,
           draft,
           isStreaming: false,
@@ -405,9 +440,10 @@ describe("ChatWorkspace 多模态交互：@/# 浮层、跳过 code/pre/a、双�
     expect(screen.queryByRole("dialog")).toBeNull();
   });
 
-  it("支持 @/# 候选浮层选中历史图写入 referencedAttachmentIds、手打 #1 不误收集，且非视觉模型阻断提交", async () => {
+  it("支持 @/# 浮层键盘 ArrowDown/Enter 选中第 2 项、Escape 关闭后不因 keyup 重弹，并隔离非视觉模型拦截", async () => {
     const user = userEvent.setup({ delay: null });
     const att1 = makeAttachment({ id: "att-1", seqNo: 1, filename: "chart.png" });
+    const att2 = makeAttachment({ id: "att-2", seqNo: 2, filename: "second.png" });
     installMockTauri();
 
     const noVisionStatus: RuntimeStatusDto = {
@@ -423,7 +459,7 @@ describe("ChatWorkspace 多模态交互：@/# 浮层、跳过 code/pre/a、双�
     const drafts: ComposerDraft[] = [];
     render(
       <StatefulWorkspace
-        initialMessages={[{ id: "u1", role: "user", content: "看图", createdAtMs: 1, attachments: [att1] }]}
+        initialMessages={[{ id: "u1", role: "user", content: "看图", createdAtMs: 1, attachments: [att1, att2] }]}
         runtimeStatus={noVisionStatus}
         onSend={onSend}
         onDraftRecord={(d) => drafts.push(d)}
@@ -431,21 +467,82 @@ describe("ChatWorkspace 多模态交互：@/# 浮层、跳过 code/pre/a、双�
     );
 
     const textarea = screen.getByRole("textbox", { name: "输入消息" });
-    // 手打自由正文 "修复 PR #1" 不收集 referencedAttachmentIds 且不触发非视觉拦截
+    // 手打自由正文 "修复 PR #1" 后按真实键盘 Escape 关闭浮层，keyup 后必须保持关闭且不误收集 referencedAttachmentIds
     await user.type(textarea, "修复 PR #1");
-    fireEvent.keyDown(textarea, { key: "Escape" });
+    expect(screen.getByRole("listbox", { name: "引用图片" })).toBeInTheDocument();
+    await user.keyboard("{Escape}");
+    expect(screen.queryByRole("listbox", { name: "引用图片" })).toBeNull();
     expect(drafts.at(-1)?.referencedAttachmentIds).toBeUndefined();
     expect(screen.queryByText(/当前模型不支持图片输入/)).toBeNull();
     expect(screen.getByRole("button", { name: "发送" })).toBeEnabled();
 
-    // 清空后键入 @ 触发候选浮层并选中历史图 #1 -> 显式收集 referencedAttachmentIds 并被非视觉模型拦截
+    // 清空后键入 @ 打开浮层，按真实键盘 {ArrowDown}{Enter} 必须选中第 2 项（#2）并收集 att-2 且触发非视觉拦截
     await user.clear(textarea);
-    await user.type(textarea, "@ch");
+    await user.type(textarea, "@");
     const listbox = await screen.findByRole("listbox", { name: "引用图片" });
-    await user.click(within(listbox).getByRole("option"));
-    expect(drafts.at(-1)?.referencedAttachmentIds).toEqual(["att-1"]);
+    expect(within(listbox).getAllByRole("option")).toHaveLength(2);
+    await user.keyboard("{ArrowDown}{Enter}");
+    expect(screen.queryByRole("listbox", { name: "引用图片" })).toBeNull();
+    expect(drafts.at(-1)?.text).toBe("#2 ");
+    expect(drafts.at(-1)?.referencedAttachmentIds).toEqual(["att-2"]);
     expect(screen.getByText(/当前模型不支持图片输入/)).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "发送" })).toBeDisabled();
+  });
+
+  it("图片报错按会话隔离且发送后清理，且进出斜杠命令态不丢弃已挂载待发图片", async () => {
+    const user = userEvent.setup({ delay: null });
+    installMockTauri({
+      pickedImages: [
+        {
+          files: [],
+          rejectedCount: 1,
+          errors: ["文件超过 5 MiB 上限"],
+        },
+      ],
+    });
+    const onSend = vi.fn();
+    const { rerender } = render(
+      <StatefulWorkspace
+        sessionKey="sess-a"
+        initialMessages={[{ id: "u1", role: "user", content: "历史消息", createdAtMs: 1 }]}
+        initialDraft={{ commandId: null, text: "", attachments: [makePending(1)] }}
+        onSend={onSend}
+      />,
+    );
+
+    // 1. 进入 /compact 命令态再退出，原待发图片仍完整保留
+    const textarea = screen.getByRole("textbox", { name: "输入消息" });
+    await user.type(textarea, "/compact ");
+    expect(screen.getByRole("button", { name: "退出命令" })).toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: "退出命令" }));
+    expect(screen.getByRole("button", { name: "插入图片 #1 shot-1.png" })).toBeInTheDocument();
+
+    // 2. 触发选图错误后，切换到 sess-b 不应残留 sess-a 的错误条
+    await user.click(screen.getByRole("button", { name: "添加图片" }));
+    expect(await screen.findByText("文件超过 5 MiB 上限")).toBeInTheDocument();
+    rerender(
+      <StatefulWorkspace
+        sessionKey="sess-b"
+        initialMessages={[{ id: "u1", role: "user", content: "历史消息", createdAtMs: 1 }]}
+        initialDraft={{ commandId: null, text: "", attachments: [makePending(1)] }}
+        onSend={onSend}
+      />,
+    );
+    expect(screen.queryByText("文件超过 5 MiB 上限")).toBeNull();
+
+    // 3. 切回 sess-a 后发送消息，错误条随提交立即清空
+    rerender(
+      <StatefulWorkspace
+        sessionKey="sess-a"
+        initialMessages={[{ id: "u1", role: "user", content: "历史消息", createdAtMs: 1 }]}
+        initialDraft={{ commandId: null, text: "", attachments: [makePending(1)] }}
+        onSend={onSend}
+      />,
+    );
+    expect(screen.getByText("文件超过 5 MiB 上限")).toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: "发送" }));
+    expect(onSend).toHaveBeenCalledOnce();
+    expect(screen.queryByText("文件超过 5 MiB 上限")).toBeNull();
   });
 
   it("支持按钮 pickImageFiles 与桌面 watchImageDrops 通道入队、#N 快捷插入与删除重排", async () => {

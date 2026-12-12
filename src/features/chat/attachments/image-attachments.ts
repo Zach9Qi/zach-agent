@@ -134,12 +134,33 @@ export async function normalizePickedImage(
   try {
     const surface = await loader(`data:${mediaType};base64,${picked.base64Data}`, target.width, target.height);
     const hasAlpha = (mediaType === "image/png" || mediaType === "image/webp") && surface.hasAlpha();
-    if (mediaType === "image/png" && hasAlpha) {
+    if (hasAlpha) {
+      if (mediaType === "image/webp") {
+        for (const quality of EXPORT_QUALITIES) {
+          const webpOut = surface.exportBase64("image/webp", quality);
+          if (webpOut?.mediaType === "image/webp") {
+            const webpBytes = estimateBase64Bytes(webpOut.base64Data);
+            if (webpBytes <= MAX_IMAGE_FILE_BYTES) {
+              return {
+                ok: true,
+                attachment: makePending(
+                  picked.filename,
+                  "image/webp",
+                  webpOut.base64Data,
+                  surface.width,
+                  surface.height,
+                  webpBytes,
+                ),
+              };
+            }
+          }
+        }
+      }
       const exported = surface.exportBase64("image/png");
       if (!exported) return { ok: false, error: `图片「${picked.filename}」导出失败` };
       const byteSize = estimateBase64Bytes(exported.base64Data);
       if (byteSize > MAX_IMAGE_FILE_BYTES) {
-        return { ok: false, error: `透明 PNG「${picked.filename}」缩放后仍超过 5 MiB 上限` };
+        return { ok: false, error: `含透明通道图片「${picked.filename}」缩放后仍超过 5 MiB 上限` };
       }
       return {
         ok: true,
@@ -148,7 +169,11 @@ export async function normalizePickedImage(
     }
     const preferredType = mediaType === "image/webp" ? "image/webp" : "image/jpeg";
     for (const quality of EXPORT_QUALITIES) {
-      const candidate = surface.exportBase64(preferredType, quality) ?? surface.exportBase64("image/jpeg", quality);
+      const preferred = surface.exportBase64(preferredType, quality);
+      const candidate =
+        preferred && preferred.mediaType === preferredType
+          ? preferred
+          : surface.exportBase64("image/jpeg", quality);
       if (!candidate || !ALLOWED_IMAGE_TYPES.has(candidate.mediaType)) continue;
       const byteSize = estimateBase64Bytes(candidate.base64Data);
       if (byteSize <= MAX_IMAGE_FILE_BYTES) {
