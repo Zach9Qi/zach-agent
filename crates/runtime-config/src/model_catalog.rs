@@ -1,27 +1,22 @@
-//! 自动生成的内嵌模型元数据目录、四级字段合并解析与单步微美元计费原语（ADR-0027）。
+//! 自动生成的内嵌模型元数据目录、服务商无关精确匹配解析与单步微美元计费原语（ADR-0027）。
 //!
 //! 约束：
 //! - 静态快照由 `bun run catalog:sync` 从 `models.dev` 与 OpenRouter 自动生成至
 //!   `crates/runtime-config/data/model-catalog.generated.json`，运行期零联网、零外部依赖；
-//! - 四级优先级（字段级合并）：L1 用户 `modelOverrides` > L2 预设精确/同预设归一化目录
-//!   > L3 跨厂商 `canonical` 归一化目录 / `agent-core` 老模型族表 > L4 保底 `32_768` 与无定价；
+//! - 解析完全忽略服务商预设与协议，按字段级优先级合并：
+//!   L1 用户 `modelOverrides` > L2 模型名精确匹配（大小写不敏感，带 `厂商/` 前缀时兼容取斜杠后模型名精确匹配；
+//!   无日期剥离、无老模型族前缀猜测）> L3 默认窗口 `200_000` 与无定价；
 //! - 计费严格遵循 `agent-core::TokenUsage` 口径（`input_tokens` 含缓存读写，`output_tokens` 含推理），
 //!   以整数微美元（`1 USD = 1_000_000`）结算避免浮点累加漂移。
 
 use std::collections::{BTreeMap, HashMap};
 use std::sync::OnceLock;
 
-use agent_core::{
-    DEFAULT_CONTEXT_WINDOW_TOKENS, ProtocolKind, TokenUsage, lookup_model_context_window,
-    normalize_catalog_model_key,
-};
+use agent_core::{DEFAULT_CONTEXT_WINDOW_TOKENS, TokenUsage};
 use serde::{Deserialize, Serialize};
 
 use crate::model_overrides::{MAX_MODEL_PRICE_PER_MILLION, ModelOverrideConfig};
-use runtime_dto::{
-    FlatModelPricingDto, MetadataSourceDto, ModelPricingDto, ProviderPresetIdDto,
-    ResolvedModelMetaDto,
-};
+use runtime_dto::{FlatModelPricingDto, ModelPricingDto, ResolvedModelMetaDto};
 
 /// 由 `scripts/sync-model-catalog.ts` 自动生成的内嵌模型目录 JSON。
 const EMBEDDED_CATALOG_JSON: &str = include_str!("../data/model-catalog.generated.json");
@@ -51,86 +46,73 @@ pub struct ModelCatalog {
     pub canonical: BTreeMap<String, CatalogModelSpec>,
 }
 
-#[derive(Debug)]
-struct PresetBucketIndex {
-    exact: HashMap<String, CatalogModelSpec>,
-    lowercase: HashMap<String, CatalogModelSpec>,
-    normalized: HashMap<String, CatalogModelSpec>,
+/// 取小写去空白后的裸模型名：若含 `厂商/` 前缀（如 `anthropic/claude-fable-5`），返回最后一个 `/` 后的非空段。
+fn bare_model_name(lower: &str) -> &str {
+    lower
+        .rsplit('/')
+        .find(|part| !part.is_empty())
+        .unwrap_or(lower)
 }
 
-/// 预设桶内归一化键：保留带 `/` 模型 ID 的厂商命名空间，避免聚合预设（如 OpenRouter、DashScope）
-/// 中不同厂商同名模型互相碰撞或把未知厂商前缀误标为 `Catalog`。
-fn preset_scoped_normalized_key(model_id: &str) -> String {
-    let trimmed = model_id.trim();
-    if let Some((vendor, rest)) = trimmed.rsplit_once('/') {
-        let norm_vendor = vendor.trim().to_ascii_lowercase();
-        let norm_rest = normalize_catalog_model_key(rest);
-        if norm_vendor.is_empty() || norm_rest.is_empty() {
-            return String::new();
-        }
-        format!("{norm_vendor}/{norm_rest}")
-    } else {
-        normalize_catalog_model_key(trimmed)
+/// 返回预设桶合并优先级：原生预设（字典序）优先于聚合转售桶（`openrouter` 优先于 `dashscope`）。
+fn preset_bucket_priority(preset_key: &str) -> (u8, &str) {
+    match preset_key {
+        "openrouter" => (1, preset_key),
+        "dashscope" => (2, preset_key),
+        _ => (0, preset_key),
     }
 }
 
-/// 运行期加速查询索引（只读，由 `OnceLock` 惰性初始化一次）。
+/// 运行期服务商无关的精确查询索引（只读，由 `OnceLock` 惰性初始化一次）。
 #[derive(Debug)]
 pub struct CatalogIndex {
     raw: ModelCatalog,
-    presets: HashMap<String, PresetBucketIndex>,
     canonical_lower: HashMap<String, CatalogModelSpec>,
-    canonical_normalized: HashMap<String, CatalogModelSpec>,
+    preset_exact_lower: HashMap<String, CatalogModelSpec>,
+    preset_bare_lower: HashMap<String, CatalogModelSpec>,
 }
 
 impl CatalogIndex {
-    /// 从原始 [`ModelCatalog`] 构建查询索引（便于单测构造隔离目录）。
+    /// 从原始 [`ModelCatalog`] 构建服务商无关的精确查询索引（便于单测构造隔离目录）。
     #[must_use]
     pub fn from_catalog(raw: ModelCatalog) -> Self {
-        let mut presets = HashMap::with_capacity(raw.presets.len());
-        for (preset_key, models) in &raw.presets {
-            let mut exact = HashMap::with_capacity(models.len());
-            let mut lowercase = HashMap::with_capacity(models.len());
-            let mut normalized = HashMap::with_capacity(models.len());
-            for (model_id, spec) in models {
-                exact.insert(model_id.clone(), spec.clone());
-                lowercase
-                    .entry(model_id.to_ascii_lowercase())
-                    .or_insert_with(|| spec.clone());
-                let norm = preset_scoped_normalized_key(model_id);
-                if !norm.is_empty() {
-                    normalized.entry(norm).or_insert_with(|| spec.clone());
-                }
+        let mut canonical_lower = HashMap::with_capacity(raw.canonical.len());
+        for (model_id, spec) in &raw.canonical {
+            let lower = model_id.trim().to_ascii_lowercase();
+            if !lower.is_empty() {
+                canonical_lower.entry(lower).or_insert_with(|| spec.clone());
             }
-            presets.insert(
-                preset_key.clone(),
-                PresetBucketIndex {
-                    exact,
-                    lowercase,
-                    normalized,
-                },
-            );
         }
 
-        let mut canonical_lower = HashMap::with_capacity(raw.canonical.len());
-        let mut canonical_normalized = HashMap::with_capacity(raw.canonical.len());
-        for (model_id, spec) in &raw.canonical {
-            canonical_lower
-                .entry(model_id.to_ascii_lowercase())
-                .or_insert_with(|| spec.clone());
-            let norm = normalize_catalog_model_key(model_id);
-            if !norm.is_empty() {
-                canonical_normalized
-                    .entry(norm)
+        let mut ordered_presets: Vec<(&String, &BTreeMap<String, CatalogModelSpec>)> =
+            raw.presets.iter().collect();
+        ordered_presets.sort_by_key(|(key, _)| preset_bucket_priority(key.as_str()));
+
+        let mut preset_exact_lower = HashMap::new();
+        let mut preset_bare_lower = HashMap::new();
+        for (_, models) in ordered_presets {
+            for (model_id, spec) in models {
+                let lower = model_id.trim().to_ascii_lowercase();
+                if lower.is_empty() {
+                    continue;
+                }
+                preset_exact_lower
+                    .entry(lower.clone())
                     .or_insert_with(|| spec.clone());
+                let bare = bare_model_name(&lower);
+                if !bare.is_empty() && !canonical_lower.contains_key(bare) {
+                    preset_bare_lower
+                        .entry(bare.to_owned())
+                        .or_insert_with(|| spec.clone());
+                }
             }
         }
 
         Self {
             raw,
-            presets,
             canonical_lower,
-            canonical_normalized,
+            preset_exact_lower,
+            preset_bare_lower,
         }
     }
 
@@ -140,91 +122,55 @@ impl CatalogIndex {
         &self.raw
     }
 
-    fn lookup_preset_spec(&self, preset_key: &str, model_id: &str) -> Option<&CatalogModelSpec> {
-        let bucket = self.presets.get(preset_key)?;
-        if let Some(spec) = bucket.exact.get(model_id) {
-            return Some(spec);
-        }
-        let lower = model_id.to_ascii_lowercase();
-        if let Some(spec) = bucket.lowercase.get(&lower) {
-            return Some(spec);
-        }
-        let norm = preset_scoped_normalized_key(model_id);
-        if norm.is_empty() {
+    /// 按模型本身名字做服务商无关精确匹配（大小写不敏感；含 `厂商/` 前缀时兼容取斜杠后模型名精确匹配）。
+    ///
+    /// 优先级：原生 `canonical` 精确/裸名 > 合并预设完整键 > 合并预设剥离 `厂商/` 后的精确裸名。
+    #[must_use]
+    pub fn lookup_exact_spec(&self, model_id: &str) -> Option<&CatalogModelSpec> {
+        let lower = model_id.trim().to_ascii_lowercase();
+        if lower.is_empty() {
             return None;
         }
-        bucket.normalized.get(&norm)
+        let bare = bare_model_name(&lower);
+        self.canonical_lower
+            .get(&lower)
+            .or_else(|| self.canonical_lower.get(bare))
+            .or_else(|| self.preset_exact_lower.get(&lower))
+            .or_else(|| self.preset_bare_lower.get(bare))
     }
 
-    fn lookup_canonical_spec(&self, model_id: &str) -> Option<&CatalogModelSpec> {
-        let lower = model_id.to_ascii_lowercase();
-        if let Some(spec) = self.canonical_lower.get(&lower) {
-            return Some(spec);
-        }
-        let norm = normalize_catalog_model_key(model_id);
-        if norm.is_empty() {
-            return None;
-        }
-        self.canonical_normalized.get(&norm)
-    }
-
-    /// 按四级字段级合并规则解析单模型元数据。
+    /// 按“用户覆写 > 精确模型名目录 > 默认 200k”字段级合并解析单模型元数据。
     #[must_use]
     pub fn resolve_model_meta(
         &self,
-        preset: ProviderPresetIdDto,
-        protocol: ProtocolKind,
         model_id: &str,
         override_cfg: Option<&ModelOverrideConfig>,
     ) -> ResolvedModelMetaDto {
-        let trimmed = model_id.trim();
-        let (catalog_spec, catalog_source) = match preset_catalog_key(preset)
-            .and_then(|key| self.lookup_preset_spec(key, trimmed))
-        {
-            Some(spec) => (Some(spec), MetadataSourceDto::Catalog),
-            None => match self.lookup_canonical_spec(trimmed) {
-                Some(spec) => (Some(spec), MetadataSourceDto::CatalogInferred),
-                None => (None, MetadataSourceDto::Default),
-            },
-        };
+        let catalog_spec = self.lookup_exact_spec(model_id);
 
         let display_name = override_cfg
             .and_then(|ov| ov.display_name.clone())
             .or_else(|| catalog_spec.map(|spec| spec.display_name.clone()));
 
-        let (context_window, context_window_source) =
-            if let Some(window) = override_cfg.and_then(|ov| ov.context_window) {
-                (window, MetadataSourceDto::Override)
-            } else if let Some(spec) = catalog_spec {
-                (spec.context_window, catalog_source)
-            } else if let Some(family_window) = lookup_model_context_window(protocol, trimmed) {
-                (family_window, MetadataSourceDto::CatalogInferred)
-            } else {
-                (DEFAULT_CONTEXT_WINDOW_TOKENS, MetadataSourceDto::Default)
-            };
+        let context_window = override_cfg
+            .and_then(|ov| ov.context_window)
+            .or_else(|| catalog_spec.map(|spec| spec.context_window))
+            .unwrap_or(DEFAULT_CONTEXT_WINDOW_TOKENS);
 
         let max_output_tokens = override_cfg
             .and_then(|ov| ov.max_output_tokens)
             .or_else(|| catalog_spec.and_then(|spec| spec.max_output_tokens));
 
-        let (pricing, pricing_source) = if let Some(flat) = override_cfg.and_then(|ov| ov.pricing) {
-            (
-                Some(ModelPricingDto::from(FlatModelPricingDto::from(&flat))),
-                Some(MetadataSourceDto::Override),
-            )
-        } else if let Some(spec_pricing) = catalog_spec.and_then(|spec| spec.pricing.clone()) {
-            (Some(spec_pricing), Some(catalog_source))
-        } else {
-            (None, None)
-        };
+        let pricing = override_cfg
+            .and_then(|ov| ov.pricing)
+            .map(|flat| ModelPricingDto::from(FlatModelPricingDto::from(&flat)))
+            .or_else(|| catalog_spec.and_then(|spec| spec.pricing.clone()));
 
         ResolvedModelMetaDto {
             display_name,
             context_window,
-            context_window_source,
             max_output_tokens,
             pricing,
-            pricing_source,
         }
     }
 }
@@ -245,37 +191,18 @@ pub fn parse_embedded_catalog_strict() -> Result<ModelCatalog, serde_json::Error
     serde_json::from_str(EMBEDDED_CATALOG_JSON)
 }
 
-/// 将内置预设枚举映射为目录 `presets` 键名；`Custom` 返回 `None`。
-#[must_use]
-pub const fn preset_catalog_key(preset: ProviderPresetIdDto) -> Option<&'static str> {
-    match preset {
-        ProviderPresetIdDto::Anthropic => Some("anthropic"),
-        ProviderPresetIdDto::Openai => Some("openai"),
-        ProviderPresetIdDto::Deepseek => Some("deepseek"),
-        ProviderPresetIdDto::Openrouter => Some("openrouter"),
-        ProviderPresetIdDto::Moonshot => Some("moonshot"),
-        ProviderPresetIdDto::Zhipu => Some("zhipu"),
-        ProviderPresetIdDto::Dashscope => Some("dashscope"),
-        ProviderPresetIdDto::Custom => None,
-    }
-}
-
-/// 使用全局内嵌目录解析单个模型的生效元数据。
+/// 使用全局内嵌目录按模型名精确解析单个模型的生效元数据。
 #[must_use]
 pub fn resolve_model_meta(
-    preset: ProviderPresetIdDto,
-    protocol: ProtocolKind,
     model_id: &str,
     override_cfg: Option<&ModelOverrideConfig>,
 ) -> ResolvedModelMetaDto {
-    embedded_catalog().resolve_model_meta(preset, protocol, model_id, override_cfg)
+    embedded_catalog().resolve_model_meta(model_id, override_cfg)
 }
 
-/// 批量解析指定连接配置下多个模型的生效元数据，返回按模型 ID 排序的映射。
+/// 批量按模型名精确解析多个模型的生效元数据，返回按模型 ID 排序的映射。
 #[must_use]
-pub fn resolve_models_for_preset<'a>(
-    preset: ProviderPresetIdDto,
-    protocol: ProtocolKind,
+pub fn resolve_models<'a>(
     models: impl IntoIterator<Item = &'a str>,
     overrides: &BTreeMap<String, ModelOverrideConfig>,
 ) -> BTreeMap<String, ResolvedModelMetaDto> {
@@ -285,7 +212,7 @@ pub fn resolve_models_for_preset<'a>(
         if resolved.contains_key(model_id) {
             continue;
         }
-        let meta = catalog.resolve_model_meta(preset, protocol, model_id, overrides.get(model_id));
+        let meta = catalog.resolve_model_meta(model_id, overrides.get(model_id));
         resolved.insert(model_id.to_owned(), meta);
     }
     resolved

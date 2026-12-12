@@ -606,7 +606,7 @@ describe("双端黄金 DTO 契约对齐（共享 src/test/fixtures/session-ipc-g
     expect(status.autoCompactThresholdPercent).toBe(85);
     expect(status.profiles[0]?.modelOverrides).toEqual({});
     expect(status.profiles[2]?.resolvedModels["gpt-5"]?.contextWindow).toBe(400_000);
-    expect(status.profiles[2]?.resolvedModels["gpt-5"]?.pricingSource).toBe("catalog");
+    expect(status.profiles[2]?.resolvedModels["gpt-5"]?.pricing?.inputPerMillion).toBe(1.25);
     expect(status.favoriteModels).toEqual([{ profileId: "ant-main", model: "claude-sonnet-4-5" }]);
     expect(status.recentModels).toEqual([
       { profileId: "ant-main", model: "claude-sonnet-4-5" },

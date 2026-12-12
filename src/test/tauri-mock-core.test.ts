@@ -373,9 +373,8 @@ describe("tauri-mock-core 漂移 3：validateModelOverrides 严格对齐 FlatMod
     expect(profile?.resolvedModels["claude-sonnet-4-5"]).toMatchObject({
       displayName: "自定义 Sonnet",
       contextWindow: 500_000,
-      contextWindowSource: "override",
       maxOutputTokens: 32_000,
-      pricingSource: "override",
+      pricing: { inputPerMillion: 0, outputPerMillion: 15, cacheReadPerMillion: 0.3 },
     });
   });
 });

@@ -114,10 +114,7 @@ impl ChatRuntime {
             &active.active_connection,
             credentials,
         )?;
-        let cost_calculator = RuntimeCostCalculator::from_profile(
-            &active.active_profile,
-            active.active_connection.protocol.into(),
-        );
+        let cost_calculator = RuntimeCostCalculator::from_profile(&active.active_profile);
 
         let request = CompactionRequest {
             session_id: input.session_id.clone(),

@@ -3,7 +3,6 @@ import { Pencil, RefreshCw, Trash2 } from "lucide-react";
 import { Button } from "@/lib/ui/button";
 import {
   formatContextWindowCompact,
-  formatMetadataSourceLabel,
   formatModelMetaTooltip,
   formatModelPricingCompact,
   getDistinctModelDisplayName,
@@ -94,28 +93,11 @@ export function ProviderPlazaCard({
           <div className="mt-0.5 flex flex-wrap items-center gap-x-2 gap-y-0.5 text-meta text-fg-secondary tabular-nums">
             {featuredMeta && (
               <span title={featuredTooltip} className="inline-flex shrink-0 items-center gap-1.5">
-                <span
-                  className={
-                    featuredMeta.contextWindowSource === "override"
-                      ? "font-medium text-fg"
-                      : undefined
-                  }
-                >
-                  {formatContextWindowCompact(featuredMeta.contextWindow)}{" "}
-                  {formatMetadataSourceLabel(featuredMeta.contextWindowSource)}
-                </span>
+                <span>{formatContextWindowCompact(featuredMeta.contextWindow)}</span>
                 {compactPricing && (
                   <>
                     <span aria-hidden>·</span>
-                    <span
-                      className={
-                        featuredMeta.pricingSource === "override"
-                          ? "font-medium text-fg"
-                          : undefined
-                      }
-                    >
-                      {compactPricing}
-                    </span>
+                    <span>{compactPricing}</span>
                   </>
                 )}
               </span>

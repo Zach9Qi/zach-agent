@@ -649,19 +649,15 @@ describe("SettingsView 服务商连接配置弹窗与高级参数", () => {
                 "claude-sonnet-4-5": {
                   displayName: "Claude Sonnet 4.5",
                   contextWindow: 200_000,
-                  contextWindowSource: "override",
                   maxOutputTokens: 64_000,
                   pricing: { inputPerMillion: 3, outputPerMillion: 15, cacheReadPerMillion: 0.3 },
-                  pricingSource: "catalog",
                 },
                 "claude-3-7-sonnet": {
                   displayName: "claude-3-7-sonnet",
                   contextWindow: 200_000,
-                  contextWindowSource: "catalog_inferred",
                 },
                 "claude-custom-preview": {
-                  contextWindow: 32_768,
-                  contextWindowSource: "default",
+                  contextWindow: 200_000,
                 },
               },
             }
@@ -675,16 +671,12 @@ describe("SettingsView 服务商连接配置弹窗与高级参数", () => {
         "claude-sonnet-4-5": {
           displayName: "Claude Sonnet 4.5",
           contextWindow: 1_000_000,
-          contextWindowSource: "catalog",
           pricing: { inputPerMillion: 3, outputPerMillion: 15 },
-          pricingSource: "catalog",
         },
         "claude-opus-4-1": {
           displayName: "Claude Opus 4.1",
           contextWindow: 200_000,
-          contextWindowSource: "catalog",
           pricing: { inputPerMillion: 15, outputPerMillion: 75 },
-          pricingSource: "catalog",
         },
       },
     });
@@ -704,10 +696,10 @@ describe("SettingsView 服务商连接配置弹窗与高级参数", () => {
     expect(within(modelList).getByText("Claude Sonnet 4.5")).toBeVisible();
     expect(within(modelList).getAllByText("claude-3-7-sonnet")).toHaveLength(1);
     const sonnetBtn = within(dialog).getByRole("button", {
-      name: "设置模型 claude-sonnet-4-5 覆写（200k 覆写 · $3 / $15）",
+      name: "设置模型 claude-sonnet-4-5 覆写（200k · $3 / $15）",
     });
     const sonnet37Btn = within(dialog).getByRole("button", {
-      name: "设置模型 claude-3-7-sonnet 覆写（200k 推断）",
+      name: "设置模型 claude-3-7-sonnet 覆写（200k）",
     });
 
     // 展开编辑覆写字段，回车收起且不提交外层表单。
@@ -722,7 +714,7 @@ describe("SettingsView 服务商连接配置弹窗与高级参数", () => {
     expect(within(modelList).getByText("Sonnet 3.7 主力")).toBeVisible();
     expect(
       within(dialog).getByRole("button", {
-        name: "设置模型 claude-3-7-sonnet 覆写（128k 覆写 · $2.5 / $12.5）",
+        name: "设置模型 claude-3-7-sonnet 覆写（128k · $2.5 / $12.5）",
       }),
     ).toBeVisible();
 
@@ -742,7 +734,7 @@ describe("SettingsView 服务商连接配置弹窗与高级参数", () => {
     expect(within(modelList).getByText("Claude Opus 4.1")).toBeVisible();
     expect(
       within(dialog).getByRole("button", {
-        name: "设置模型 claude-sonnet-4-5 覆写（1M 目录 · $3 / $15）",
+        name: "设置模型 claude-sonnet-4-5 覆写（1M · $3 / $15）",
       }),
     ).toBeVisible();
     expect(within(modelList).queryByText("claude-3-7-sonnet")).toBeNull();
@@ -759,8 +751,7 @@ describe("SettingsView 服务商连接配置弹窗与高级参数", () => {
               ...p,
               resolvedModels: {
                 "claude-custom-preview": {
-                  contextWindow: 32_768,
-                  contextWindowSource: "default",
+                  contextWindow: 200_000,
                 },
               },
             }
@@ -785,7 +776,7 @@ describe("SettingsView 服务商连接配置弹窗与高级参数", () => {
 
     await user.click(
       within(dialog).getByRole("button", {
-        name: "设置模型 claude-custom-preview 覆写（32.8k 默认）",
+        name: "设置模型 claude-custom-preview 覆写（200k）",
       }),
     );
     await pasteInto(user, within(dialog).getByLabelText("输入单价 ($/1M)"), "1.5");

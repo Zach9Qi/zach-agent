@@ -607,21 +607,16 @@ describe("provider-profile-draft 纯函数", () => {
         "claude-sonnet-4-5": {
           displayName: "Sonnet 自定义",
           contextWindow: 200_000,
-          contextWindowSource: "override",
           maxOutputTokens: 64_000,
           pricing: { inputPerMillion: 2.0, outputPerMillion: 10.0, cacheReadPerMillion: 0.2 },
-          pricingSource: "override",
         },
         "claude-haiku-3-5": {
           displayName: "Claude Haiku 3.5",
           contextWindow: 200_000,
-          contextWindowSource: "catalog",
           pricing: { inputPerMillion: 0.8, outputPerMillion: 4.0 },
-          pricingSource: "catalog",
         },
         "claude-custom": {
           contextWindow: 128_000,
-          contextWindowSource: "override",
           maxOutputTokens: 16_384,
         },
       },
@@ -713,9 +708,7 @@ describe("provider-profile-draft 纯函数", () => {
         "claude-opus-4-1": {
           displayName: "Claude Opus 4.1",
           contextWindow: 200_000,
-          contextWindowSource: "catalog",
           pricing: { inputPerMillion: 15, outputPerMillion: 75 },
-          pricingSource: "catalog",
         },
       },
     );

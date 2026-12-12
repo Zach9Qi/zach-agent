@@ -1,6 +1,6 @@
 ---
 status: accepted
-updated: 2026-12-11
+updated: 2026-12-12
 ---
 
 # ADR-0027 自动生成内嵌模型目录、单模型稀疏覆写与微美元计费契约
@@ -20,7 +20,7 @@ updated: 2026-12-11
 
 - **数据源与脚本**：新增 `scripts/sync-model-catalog.ts`（`package.json` 登记 `catalog:sync` / `catalog:check`），以 `models.dev/api.json` 为主源、`openrouter.ai/api/v1/models` 为 OpenRouter 预设补充源（过滤 `:batch` 非实时模型与负价占位），辅以可选本地纠偏文件 `scripts/model-catalog-overrides.json`。
 - **裁剪与归一口径**：仅抽取本项目 7 个内置预设（`anthropic`/`openai`/`deepseek`/`openrouter`/`moonshot`→`moonshotai-cn`/`zhipu`→`zhipuai`/`dashscope`→`alibaba-cn`）与 1 份跨厂商 `canonical` 兜底索引（按原生厂商优先级建表，避免转售网关覆盖原生定价）。所有价格归一化为 USD / 1M tokens；将 `cost.tiers`、`cost.context_over_200k` 与 OpenRouter `pricing.overrides` 统一规约为升序 `contextTiers`。
-- **内嵌产物与落点**：脚本输出确定性单行 JSON 至 `crates/agent-runtime/data/model-catalog.generated.json`（实测 541 预设模型 + 198 canonical 模型，163,345 字节）。由 `crates/agent-runtime/src/model_catalog.rs` 经 `include_str!` 编译内嵌并以 `OnceLock<CatalogIndex>` 惰性初始化。目录留在无头组合根 `agent-runtime`，不进入微内核 `agent-core`（`agent-core` 仅公开 `normalize_catalog_model_key` 与 `lookup_model_context_window` 供兜底复用）。
+- **内嵌产物与落点**：脚本输出确定性单行 JSON 至 `crates/runtime-config/data/model-catalog.generated.json`。由 `crates/runtime-config/src/model_catalog.rs` 经 `include_str!` 编译内嵌并以 `OnceLock<CatalogIndex>` 惰性初始化。目录留在 `runtime-config`，不进入微内核 `agent-core`（`agent-core` 仅保留默认窗口常量 `DEFAULT_CONTEXT_WINDOW_TOKENS = 200_000` 与纯预算公式，不再维护手写模糊前缀族表）。
 
 ### 2. Provider 稀疏覆写结构（目录与用户配置分离）
 
@@ -32,20 +32,19 @@ updated: 2026-12-11
   - `pricing: Option<FlatModelPricingConfig>`（仅 4 项平面单价 `inputPerMillion`、`outputPerMillion`、`cacheReadPerMillion?`、`cacheWritePerMillion?`，要求有限且 `0.0..=100_000.0`，不暴露复杂阶梯）
 - 非法键值、归一化重复模型键或磁盘遗留旧 `modelContextWindows` 字段时，写盘返回 `INVALID_INPUT`，加载整文件回退空默认配置。
 
-### 3. 四级字段级合并解析与前端只读下发
+### 3. 服务商无关精确匹配与前端只读下发（2026-12-12 简化修订）
 
-`CatalogIndex::resolve_model_meta(preset, protocol, model_id, override_cfg)` 按字段独立合并（如仅覆写窗口时仍自动继承目录展示名、最大输出与价格）：
+`CatalogIndex::resolve_model_meta(model_id, override_cfg)` 完全忽略服务商预设与协议，按字段独立合并（如仅覆写窗口时仍自动继承目录展示名、最大输出与价格），且彻底移除 `MetadataSource` 来源区分标签与字段：
 
-1. **L1（用户覆写）**：`profile.model_overrides.get(model_id)` → `source = override`。
-2. **L2（预设目录）**：非 `custom` 预设按精确键 → 忽略大小写 → 同预设归一化键查 `catalog.presets[preset]` → `source = catalog`。
-3. **L3（跨厂商 / 老模型族表兜底）**：L2 未命中或 `preset == custom` 时，查 `catalog.canonical`（精确小写 → `normalize_catalog_model_key`）→ `source = catalog_inferred`；若仍无窗口，再查 `agent_core::lookup_model_context_window`（命中旧型号族表仍标 `catalog_inferred`，不猜价）。
-4. **L4（保底）**：`context_window = 32_768`（`source = default`），`pricing = None`。
+1. **L1（用户覆写）**：`profile.model_overrides.get(model_id)`。
+2. **L2（精确模型名目录）**：按模型名本身做大小写不敏感精确匹配，兼容带 `厂商/` 前缀的模型 ID（如 `anthropic/claude-fable-5` 取斜杠后裸名精确查表）。查表顺序为：原生 `canonical` 精确/裸名 > 合并预设完整键 > 合并预设剥离 `厂商/` 后的精确裸名（原生预设优先于聚合转售桶 `openrouter` / `dashscope`）。**不做日期/标签剥离，也不做老模型族模糊前缀猜测**。
+3. **L3（保底默认）**：未命中时 `context_window = 200_000`（`DEFAULT_CONTEXT_WINDOW_TOKENS`），`display_name = None`，`max_output_tokens = None`，`pricing = None`。
 
 - **IPC 契约（零新增命令）**：
-  - `ProviderProfileDto` 将 `modelContextWindows` 替换为 `modelOverrides`，新增只读 `resolvedModels: Record<string, ResolvedModelMetaDto>`（覆盖 `syncedModels ∪ customModels`）。
-  - `SaveProviderProfileInput` 将 `modelContextWindows` 替换为 `modelOverrides`。
-  - `SyncProviderModelsResult` 新增只读 `resolvedModels: Record<string, ResolvedModelMetaDto>`。
-  - `context_support::resolve_window_and_anthropic_output` 改用 `resolve_model_meta`；Anthropic 输出上限按单模型覆写 > Profile 级 `max_output_tokens` > 默认档位解析并受窗口预算封顶。
+  - `ResolvedModelMetaDto` 仅携带 `displayName?`、`contextWindow`、`maxOutputTokens?`、`pricing?`，不再导出 `MetadataSource`、`contextWindowSource` 与 `pricingSource`。
+  - `ProviderProfileDto` 保留 `modelOverrides` 与只读 `resolvedModels: Record<string, ResolvedModelMetaDto>`（覆盖 `syncedModels ∪ customModels`）。
+  - `SaveProviderProfileInput` 保留 `modelOverrides`；`SyncProviderModelsResult` 保留只读 `resolvedModels: Record<string, ResolvedModelMetaDto>`。
+  - `context_support::resolve_window_and_anthropic_output` 改用服务商无关的 `resolve_model_meta`；Anthropic 输出上限按单模型覆写 > Profile 级 `max_output_tokens` > 默认档位解析并受窗口预算封顶。
 
 ### 4. 单步微美元计费原语（供后续计费批次复用）
 
@@ -68,7 +67,7 @@ updated: 2026-12-11
 
 ## 如何机械地守住这个决策
 
-- `crates/agent-runtime/src/tests/model_catalog.rs`：锁死内嵌 `model-catalog.generated.json` 严格反序列化、7 个预设非空与全部 `default_models` 精确命中、所有价格非负有限与窗口合法、四级字段合并优先级、老模型族表回退，以及缓存扣除与长上下文阶梯的整数微美元计费结果。
+- `crates/runtime-config/src/tests/model_catalog.rs`：锁死内嵌 `model-catalog.generated.json` 严格反序列化、7 个预设非空与全部 `default_models` 精确命中、所有价格非负有限与窗口合法、服务商无关精确匹配与 `厂商/` 前缀兼容、拒绝模糊猜测并回退 200k 默认值、字段级覆写合并，以及缓存扣除与长上下文阶梯的整数微美元计费结果。
 - `crates/agent-runtime/src/tests/provider_config.rs` 与 `crates/agent-runtime/src/runtime/tests.rs`：锁死 `modelOverrides` 读写往返、空条目剔除、非法值/旧字段拒绝回退默认与 `resolvedModels` 透传。
 - `src-tauri/tests/ipc_contract/{dto_wire,golden_domains}.rs` 与 `src/test/ipc-golden-contract.test.ts`：双向锁死 `ProviderProfileDto`、`SaveProviderProfileInput`、`SyncProviderModelsResult` 的精确 `camelCase` 键集合与黄金 JSON 一致性。
 - `tsconfig.node.json`、`eslint.config.js` 与 `bun run catalog:check`：确保 `scripts/sync-model-catalog.ts` 受严格 TypeScript / ESLint 检查且生成逻辑幂等。

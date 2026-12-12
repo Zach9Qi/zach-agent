@@ -350,22 +350,28 @@ export function reconcileMockResolvedModels(
         : undefined;
     const ov = Object.hasOwn(overrides, modelId) ? overrides[modelId] : undefined;
     const preservedPrevWindow =
-      prev && prev.contextWindowSource !== "override"
-        ? { window: prev.contextWindow, source: prev.contextWindowSource }
+      prev !== undefined &&
+      (prevOv?.contextWindow === undefined || prev.contextWindow !== prevOv.contextWindow)
+        ? prev.contextWindow
         : undefined;
+    const prevPricingWasOverride =
+      prev?.pricing !== undefined &&
+      prevOv?.pricing !== undefined &&
+      !prev.pricing.contextTiers?.length &&
+      prev.pricing.inputPerMillion === prevOv.pricing.inputPerMillion &&
+      prev.pricing.outputPerMillion === prevOv.pricing.outputPerMillion &&
+      prev.pricing.cacheReadPerMillion === prevOv.pricing.cacheReadPerMillion &&
+      prev.pricing.cacheWritePerMillion === prevOv.pricing.cacheWritePerMillion;
     const preservedPrevPricing =
-      prev?.pricing && prev.pricingSource !== "override"
+      prev?.pricing && !prevPricingWasOverride
         ? {
-            pricing: {
-              ...prev.pricing,
-              ...(prev.pricing.contextTiers
-                ? { contextTiers: prev.pricing.contextTiers.map((t) => ({ ...t })) }
-                : {}),
-            },
-            source: prev.pricingSource,
+            ...prev.pricing,
+            ...(prev.pricing.contextTiers
+              ? { contextTiers: prev.pricing.contextTiers.map((t) => ({ ...t })) }
+              : {}),
           }
         : undefined;
-    if (!ov && !preservedPrevWindow && !preservedPrevPricing) continue;
+    if (!ov && preservedPrevWindow === undefined && !preservedPrevPricing) continue;
     const preservedDisplayName =
       prev?.displayName !== undefined && prev.displayName !== prevOv?.displayName
         ? prev.displayName
@@ -376,19 +382,13 @@ export function reconcileMockResolvedModels(
         : undefined;
     const displayName = ov?.displayName ?? preservedDisplayName;
     const maxOutputTokens = ov?.maxOutputTokens ?? preservedMaxOutput;
-    const contextWindow = ov?.contextWindow ?? preservedPrevWindow?.window ?? 32_768;
-    const contextWindowSource =
-      ov?.contextWindow !== undefined ? "override" : (preservedPrevWindow?.source ?? "default");
-    const pricing = ov?.pricing ? { ...ov.pricing } : preservedPrevPricing?.pricing;
-    const pricingSource =
-      ov?.pricing !== undefined ? "override" : preservedPrevPricing?.source;
+    const contextWindow = ov?.contextWindow ?? preservedPrevWindow ?? 200_000;
+    const pricing = ov?.pricing ? { ...ov.pricing } : preservedPrevPricing;
     out[modelId] = {
       ...(displayName !== undefined ? { displayName } : {}),
       contextWindow,
-      contextWindowSource,
       ...(maxOutputTokens !== undefined ? { maxOutputTokens } : {}),
       ...(pricing !== undefined ? { pricing } : {}),
-      ...(pricingSource !== undefined ? { pricingSource } : {}),
     };
   }
   return out;

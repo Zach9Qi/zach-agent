@@ -731,7 +731,7 @@ describe("SettingsView 模型广场、按需同步与独立模型测试区", () 
     ).toBeNull();
   });
 
-  it("服务商卡片展示激活模型或单模型已解析展示名（仅不同时）、上下文上限来源与百万 Token 美元单价", () => {
+  it("服务商卡片展示激活模型或单模型已解析展示名（仅不同时）、上下文上限与百万 Token 美元单价", () => {
     const richStatus: RuntimeStatusDto = {
       ...baseStatus,
       activeProfileId: "ant-main",
@@ -744,9 +744,7 @@ describe("SettingsView 模型广场、按需同步与独立模型测试区", () 
               "claude-sonnet-4-5": {
                 displayName: "Claude Sonnet 4.5",
                 contextWindow: 1_000_000,
-                contextWindowSource: "override",
                 pricing: { inputPerMillion: 3, outputPerMillion: 15 },
-                pricingSource: "catalog",
               },
             },
           };
@@ -758,9 +756,7 @@ describe("SettingsView 模型广场、按需同步与独立模型测试区", () 
               "deepseek-chat": {
                 displayName: "deepseek-chat",
                 contextWindow: 128_000,
-                contextWindowSource: "catalog_inferred",
                 pricing: { inputPerMillion: 0, outputPerMillion: 0 },
-                pricingSource: "catalog_inferred",
               },
             },
           };
@@ -778,12 +774,12 @@ describe("SettingsView 模型广场、按需同步与独立模型测试区", () 
     const antCard = screen.getByRole("article", { name: "Anthropic 官方" });
     expect(antCard).toHaveTextContent("Claude Sonnet 4.5");
     expect(antCard).toHaveTextContent("claude-sonnet-4-5");
-    expect(antCard).toHaveTextContent("1M 覆写");
+    expect(antCard).toHaveTextContent("1M");
     expect(antCard).toHaveTextContent("$3 / $15");
 
     const gwCard = screen.getByRole("article", { name: "OpenAI Chat 网关" });
     expect(within(gwCard).getAllByText("deepseek-chat")).toHaveLength(1);
-    expect(gwCard).toHaveTextContent("128k 推断");
+    expect(gwCard).toHaveTextContent("128k");
     expect(gwCard).toHaveTextContent("$0");
   });
 });

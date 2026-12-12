@@ -171,12 +171,10 @@ describe("model-switcher-filter 纯函数筛选、去重、引用解析与模型
           "claude-sonnet-4-5": {
             displayName: "主力编码模型",
             contextWindow: 1_000_000,
-            contextWindowSource: "override",
           },
           "claude-haiku-3-5": {
             displayName: "Claude Haiku 3.5",
             contextWindow: 200_000,
-            contextWindowSource: "catalog",
           },
         },
       }),

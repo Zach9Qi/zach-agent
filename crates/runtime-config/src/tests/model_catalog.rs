@@ -1,14 +1,14 @@
 use std::collections::BTreeMap;
 
-use agent_core::{DEFAULT_CONTEXT_WINDOW_TOKENS, ProtocolKind, TokenUsage};
+use agent_core::{DEFAULT_CONTEXT_WINDOW_TOKENS, TokenUsage};
 
 use crate::model_catalog::{
     CatalogIndex, CatalogModelSpec, ModelCatalog, calculate_step_cost_micro_usd, embedded_catalog,
-    parse_embedded_catalog_strict, preset_catalog_key, resolve_model_meta,
+    parse_embedded_catalog_strict, resolve_model_meta, resolve_models,
 };
 use crate::model_overrides::{FlatModelPricingConfig, ModelOverrideConfig};
 use crate::provider_presets::PROVIDER_PRESETS;
-use runtime_dto::{ContextPricingTierDto, MetadataSourceDto, ModelPricingDto, ProviderPresetIdDto};
+use runtime_dto::{ContextPricingTierDto, ModelPricingDto, ProviderPresetIdDto};
 
 fn assert_valid_price(label: &str, field: &str, price: f64) {
     assert!(
@@ -76,7 +76,16 @@ fn embedded_catalog_parses_strictly_and_covers_all_presets_and_default_models() 
     );
 
     for preset in PROVIDER_PRESETS {
-        let key = preset_catalog_key(preset.id).expect("内置预设必须映射目录键");
+        let key = match preset.id {
+            ProviderPresetIdDto::Anthropic => "anthropic",
+            ProviderPresetIdDto::Openai => "openai",
+            ProviderPresetIdDto::Deepseek => "deepseek",
+            ProviderPresetIdDto::Openrouter => "openrouter",
+            ProviderPresetIdDto::Moonshot => "moonshot",
+            ProviderPresetIdDto::Zhipu => "zhipu",
+            ProviderPresetIdDto::Dashscope => "dashscope",
+            ProviderPresetIdDto::Custom => unreachable!("PROVIDER_PRESETS 不含 Custom"),
+        };
         let models = catalog
             .presets
             .get(key)
@@ -84,12 +93,13 @@ fn embedded_catalog_parses_strictly_and_covers_all_presets_and_default_models() 
         assert!(!models.is_empty(), "预设桶 `{key}` 不应为空");
 
         for &default_model in preset.default_models {
-            let meta = resolve_model_meta(preset.id, preset.protocol.into(), default_model, None);
-            assert_eq!(
-                meta.context_window_source,
-                MetadataSourceDto::Catalog,
+            assert!(
+                embedded_catalog()
+                    .lookup_exact_spec(default_model)
+                    .is_some(),
                 "预设 `{key}` 默认模型 `{default_model}` 必须精确命中内嵌目录"
             );
+            let meta = resolve_model_meta(default_model, None);
             assert!(meta.context_window >= 32_768);
             assert!(meta.display_name.is_some());
             assert!(
@@ -117,7 +127,7 @@ fn embedded_catalog_parses_strictly_and_covers_all_presets_and_default_models() 
 }
 
 #[test]
-fn resolves_four_tier_precedence_with_field_level_merging() {
+fn resolves_provider_agnostic_exact_match_overrides_and_200k_default() {
     let mut catalog = ModelCatalog {
         schema_version: 1,
         sources: vec!["test".into()],
@@ -148,6 +158,18 @@ fn resolves_four_tier_precedence_with_field_level_merging() {
             context_tiers: Vec::new(),
         }),
     };
+    let slash_only_spec = CatalogModelSpec {
+        display_name: "Step 5".into(),
+        context_window: 1_048_576,
+        max_output_tokens: Some(64_000),
+        pricing: Some(ModelPricingDto {
+            input_per_million: 0.8,
+            output_per_million: 2.4,
+            cache_read_per_million: None,
+            cache_write_per_million: None,
+            context_tiers: Vec::new(),
+        }),
+    };
     catalog.presets.insert(
         "zhipu".into(),
         BTreeMap::from([("glm-5.4".into(), zhipu_spec.clone())]),
@@ -156,50 +178,45 @@ fn resolves_four_tier_precedence_with_field_level_merging() {
         "dashscope".into(),
         BTreeMap::from([("glm-5.4".into(), dashscope_resold_spec)]),
     );
+    catalog.presets.insert(
+        "openrouter".into(),
+        BTreeMap::from([("stepfun/step-5".into(), slash_only_spec)]),
+    );
     catalog.canonical.insert("glm-5.4".into(), zhipu_spec);
 
     let index = CatalogIndex::from_catalog(catalog);
 
-    // L2：同模型 ID 在不同预设各自命中专属目录价格与窗口。
-    let zhipu_meta = index.resolve_model_meta(
-        ProviderPresetIdDto::Zhipu,
-        ProtocolKind::OpenAiChatCompletions,
-        "glm-5.4",
-        None,
-    );
-    assert_eq!(zhipu_meta.context_window, 1_000_000);
-    assert_eq!(zhipu_meta.context_window_source, MetadataSourceDto::Catalog);
-    assert_eq!(zhipu_meta.pricing_source, Some(MetadataSourceDto::Catalog));
-    assert_eq!(zhipu_meta.pricing.as_ref().unwrap().input_per_million, 1.2);
+    // 1. 服务商无关精确匹配（大小写不敏感，原生 canonical 优先于转售重复项）。
+    let meta_lower = index.resolve_model_meta("glm-5.4", None);
+    let meta_upper = index.resolve_model_meta("  GLM-5.4  ", None);
+    let meta_prefixed = index.resolve_model_meta("z-ai/glm-5.4", None);
+    assert_eq!(meta_lower, meta_upper);
+    assert_eq!(meta_lower, meta_prefixed);
+    assert_eq!(meta_lower.context_window, 1_000_000);
+    assert_eq!(meta_lower.display_name.as_deref(), Some("GLM-5.4"));
+    assert_eq!(meta_lower.pricing.as_ref().unwrap().input_per_million, 1.2);
 
-    let dash_meta = index.resolve_model_meta(
-        ProviderPresetIdDto::Dashscope,
-        ProtocolKind::OpenAiChatCompletions,
-        "GLM-5.4",
-        None,
-    );
-    assert_eq!(dash_meta.context_window, 1_048_576);
-    assert_eq!(dash_meta.pricing.as_ref().unwrap().input_per_million, 1.5);
+    // 2. 仅存于聚合预设 `厂商/模型` 键的条目，带或不带厂商前缀均可精确命中。
+    let step_full = index.resolve_model_meta("stepfun/step-5", None);
+    let step_bare = index.resolve_model_meta("step-5", None);
+    let step_relay = index.resolve_model_meta("my-relay/STEP-5", None);
+    assert_eq!(step_full, step_bare);
+    assert_eq!(step_full, step_relay);
+    assert_eq!(step_full.context_window, 1_048_576);
+    assert_eq!(step_full.pricing.as_ref().unwrap().input_per_million, 0.8);
 
-    // L1 字段级合并：仅覆写 context_window 时仍继承目录展示名、最大输出与价格。
+    // 3. 字段级用户覆写优先：仅覆写 context_window 时仍继承目录展示名、最大输出与价格。
     let partial_override = ModelOverrideConfig {
         context_window: Some(256_000),
         ..ModelOverrideConfig::default()
     };
-    let merged = index.resolve_model_meta(
-        ProviderPresetIdDto::Zhipu,
-        ProtocolKind::OpenAiChatCompletions,
-        "glm-5.4",
-        Some(&partial_override),
-    );
+    let merged = index.resolve_model_meta("glm-5.4", Some(&partial_override));
     assert_eq!(merged.display_name.as_deref(), Some("GLM-5.4"));
     assert_eq!(merged.context_window, 256_000);
-    assert_eq!(merged.context_window_source, MetadataSourceDto::Override);
     assert_eq!(merged.max_output_tokens, Some(131_072));
-    assert_eq!(merged.pricing_source, Some(MetadataSourceDto::Catalog));
     assert_eq!(merged.pricing.as_ref().unwrap().input_per_million, 1.2);
 
-    // L1 覆写平面价格时切换 pricing_source 为 Override。
+    // 4. 覆写展示名与平面单价时仍保留目录上下文窗口。
     let pricing_override = ModelOverrideConfig {
         display_name: Some("内部 GLM".into()),
         pricing: Some(FlatModelPricingConfig {
@@ -210,137 +227,103 @@ fn resolves_four_tier_precedence_with_field_level_merging() {
         }),
         ..ModelOverrideConfig::default()
     };
-    let custom_priced = index.resolve_model_meta(
-        ProviderPresetIdDto::Zhipu,
-        ProtocolKind::OpenAiChatCompletions,
-        "glm-5.4",
-        Some(&pricing_override),
-    );
+    let custom_priced = index.resolve_model_meta("glm-5.4", Some(&pricing_override));
     assert_eq!(custom_priced.display_name.as_deref(), Some("内部 GLM"));
     assert_eq!(custom_priced.context_window, 1_000_000);
-    assert_eq!(
-        custom_priced.context_window_source,
-        MetadataSourceDto::Catalog
-    );
-    assert_eq!(
-        custom_priced.pricing_source,
-        Some(MetadataSourceDto::Override)
-    );
     assert_eq!(
         custom_priced.pricing.as_ref().unwrap().input_per_million,
         0.5
     );
 
-    // L3：自定义中转站携带 vendor/ 与日期后缀，命中 canonical 兜底并标记 CatalogInferred。
-    let relay = index.resolve_model_meta(
-        ProviderPresetIdDto::Custom,
-        ProtocolKind::OpenAiChatCompletions,
+    // 5. 严格精确匹配边界：不做日期/标签剥离，也不做老模型族前缀猜测（如 claude-*/gpt-4*），未命中一律 200k 且无定价。
+    for unmatched in [
         "z-ai/glm-5.4-20261123:nitro",
-        None,
-    );
-    assert_eq!(relay.display_name.as_deref(), Some("GLM-5.4"));
-    assert_eq!(relay.context_window, 1_000_000);
-    assert_eq!(
-        relay.context_window_source,
-        MetadataSourceDto::CatalogInferred
-    );
-    assert_eq!(
-        relay.pricing_source,
-        Some(MetadataSourceDto::CatalogInferred)
-    );
-
-    // L3 老模型族表兜底：目录未收录但 agent-core 族表认识的旧模型不退化为 32k，且绝不猜价。
-    let legacy = index.resolve_model_meta(
-        ProviderPresetIdDto::Anthropic,
-        ProtocolKind::AnthropicMessages,
+        "glm-5.4-latest",
         "claude-sonnet-4-5",
-        None,
-    );
-    assert_eq!(legacy.context_window, 200_000);
-    assert_eq!(
-        legacy.context_window_source,
-        MetadataSourceDto::CatalogInferred
-    );
-    assert!(legacy.pricing.is_none());
-    assert!(legacy.pricing_source.is_none());
-
-    // L4 未知私有模型回退 32_768 且标记 Default，无定价。
-    let unknown = index.resolve_model_meta(
-        ProviderPresetIdDto::Custom,
-        ProtocolKind::OpenAiChatCompletions,
+        "gpt-4",
+        "gpt-4.1-mini",
+        "doubao-seed-2-0-pro",
         "my-private-model-v1",
-        None,
-    );
-    assert_eq!(unknown.context_window, DEFAULT_CONTEXT_WINDOW_TOKENS);
-    assert_eq!(unknown.context_window_source, MetadataSourceDto::Default);
-    assert!(unknown.display_name.is_none());
-    assert!(unknown.pricing.is_none());
+        "   ",
+    ] {
+        assert!(
+            index.lookup_exact_spec(unmatched).is_none(),
+            "未收录模型 `{unmatched}` 不应发生模糊猜测"
+        );
+        let fallback = index.resolve_model_meta(unmatched, None);
+        assert_eq!(fallback.context_window, DEFAULT_CONTEXT_WINDOW_TOKENS);
+        assert_eq!(fallback.context_window, 200_000);
+        assert!(fallback.display_name.is_none());
+        assert!(fallback.pricing.is_none());
+    }
 }
 
 #[test]
-fn resolves_openrouter_vendor_scoped_namespace_without_cross_vendor_collision() {
-    let mut or_catalog = ModelCatalog {
+fn resolves_distinct_vendor_scoped_entries_and_batch_helper() {
+    let mut catalog = ModelCatalog {
         schema_version: 1,
         sources: vec!["test".into()],
         presets: BTreeMap::new(),
         canonical: BTreeMap::new(),
     };
-    let or_spec = CatalogModelSpec {
-        display_name: "Anthropic: Claude Sonnet".into(),
-        context_window: 1_000_000,
-        max_output_tokens: Some(128_000),
-        pricing: Some(ModelPricingDto {
-            input_per_million: 3.0,
-            output_per_million: 15.0,
-            cache_read_per_million: Some(0.3),
-            cache_write_per_million: None,
-            context_tiers: Vec::new(),
-        }),
+    let ant_spec = CatalogModelSpec {
+        display_name: "Ling 3.2 Air (Ant)".into(),
+        context_window: 1_048_576,
+        max_output_tokens: Some(65_536),
+        pricing: None,
     };
-    let native_spec = CatalogModelSpec {
-        display_name: "Claude Sonnet".into(),
-        context_window: 1_000_000,
-        max_output_tokens: Some(128_000),
-        pricing: Some(ModelPricingDto {
-            input_per_million: 2.0,
-            output_per_million: 10.0,
-            cache_read_per_million: Some(0.2),
-            cache_write_per_million: None,
-            context_tiers: Vec::new(),
-        }),
+    let inc_spec = CatalogModelSpec {
+        display_name: "Ling 3.2 Air (Inclusion)".into(),
+        context_window: 262_144,
+        max_output_tokens: Some(65_536),
+        pricing: None,
     };
-    or_catalog.presets.insert(
+    catalog.presets.insert(
+        "dashscope".into(),
+        BTreeMap::from([("antdigital/ling-3.2-air".into(), ant_spec)]),
+    );
+    catalog.presets.insert(
         "openrouter".into(),
-        BTreeMap::from([("anthropic/claude-sonnet-5".into(), or_spec)]),
+        BTreeMap::from([("inclusionai/ling-3.2-air".into(), inc_spec)]),
     );
-    or_catalog
-        .canonical
-        .insert("claude-sonnet-5".into(), native_spec);
-    let or_index = CatalogIndex::from_catalog(or_catalog);
+    let index = CatalogIndex::from_catalog(catalog);
 
-    let or_routed = or_index.resolve_model_meta(
-        ProviderPresetIdDto::Openrouter,
-        ProtocolKind::OpenAiChatCompletions,
-        "anthropic/claude-sonnet-5:nitro",
-        None,
-    );
-    assert_eq!(or_routed.pricing_source, Some(MetadataSourceDto::Catalog));
-    assert_eq!(or_routed.pricing.as_ref().unwrap().input_per_million, 3.0);
-
-    let or_other_vendor = or_index.resolve_model_meta(
-        ProviderPresetIdDto::Openrouter,
-        ProtocolKind::OpenAiChatCompletions,
-        "mirror-vendor/claude-sonnet-5",
-        None,
+    // 非 canonical 模型按完整 `厂商/模型` 键可精确区分，裸名按确定性优先级（openrouter > dashscope）落库。
+    assert_eq!(
+        index
+            .resolve_model_meta("antdigital/ling-3.2-air", None)
+            .context_window,
+        1_048_576
     );
     assert_eq!(
-        or_other_vendor.pricing_source,
-        Some(MetadataSourceDto::CatalogInferred)
+        index
+            .resolve_model_meta("inclusionai/ling-3.2-air", None)
+            .context_window,
+        262_144
     );
     assert_eq!(
-        or_other_vendor.pricing.as_ref().unwrap().input_per_million,
-        2.0
+        index
+            .resolve_model_meta("ling-3.2-air", None)
+            .context_window,
+        262_144
     );
+
+    // 批量解析全局入口去重且套用覆写。
+    let overrides = BTreeMap::from([(
+        "unknown-custom".to_owned(),
+        ModelOverrideConfig {
+            context_window: Some(512_000),
+            ..ModelOverrideConfig::default()
+        },
+    )]);
+    let batch = resolve_models(
+        ["gpt-5", "gpt-5", "unknown-custom", "doubao-unknown"],
+        &overrides,
+    );
+    assert_eq!(batch.len(), 3);
+    assert_eq!(batch["gpt-5"].context_window, 400_000);
+    assert_eq!(batch["unknown-custom"].context_window, 512_000);
+    assert_eq!(batch["doubao-unknown"].context_window, 200_000);
 }
 
 #[test]

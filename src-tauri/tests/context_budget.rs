@@ -2,6 +2,7 @@
 //! `TauriChannelSink` 时，裁剪只影响发往模型的请求体，而 SQLite 持久化层与 `get_session_detail` 完整保留全量历史与 `ReasoningOpaque`。
 //! （无头协议编码与窗口注入测试归属 `crates/agent-runtime/tests/context_budget.rs`。）
 
+use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
 
 use agent_core::{
@@ -9,9 +10,9 @@ use agent_core::{
     StoredMessage,
 };
 use agent_runtime::{
-    ChatRuntime, ChatStreamEnvelope, ChatStreamEvent, CustomConnectionDto, ProtocolKindDto,
-    ProviderPresetIdDto, RunFinishedOutcomeDto, SaveProviderProfileInput, SendMessageInput,
-    SessionIdInput, SetCompactionSettingsInput, StreamSink,
+    ChatRuntime, ChatStreamEnvelope, ChatStreamEvent, CustomConnectionDto, ModelOverrideDto,
+    ProtocolKindDto, ProviderPresetIdDto, RunFinishedOutcomeDto, SaveProviderProfileInput,
+    SendMessageInput, SessionIdInput, SetCompactionSettingsInput, StreamSink,
 };
 use storage_sqlite::SqliteStorage;
 use tauri::ipc::{Channel, InvokeResponseBody};
@@ -140,7 +141,7 @@ async fn chat_runtime_with_sqlite_trims_outbound_request_but_retains_full_histor
         .expect("构造 ChatRuntime 失败")
         .with_storage(Arc::clone(&storage) as Arc<dyn Storage>);
 
-    // 使用默认 ContextManagerPlugin 与 gpt-4（窗口 8_192 -> 25% 封顶预留 2_048 -> 输入预算 6_144）。
+    // 使用默认 ContextManagerPlugin 并通过 modelOverrides 显式设定 8_192 窗口（25% 封顶预留 2_048 -> 输入预算 6_144）。
     runtime
         .save_provider_profile(SaveProviderProfileInput {
             id: "openai-gpt4".into(),
@@ -159,7 +160,13 @@ async fn chat_runtime_with_sqlite_trims_outbound_request_but_retains_full_histor
             clear_api_key: false,
             activate: Some(true),
             preferred_model: Some("gpt-4".into()),
-            model_overrides: Default::default(),
+            model_overrides: BTreeMap::from([(
+                "gpt-4".into(),
+                ModelOverrideDto {
+                    context_window: Some(8_192),
+                    ..ModelOverrideDto::default()
+                },
+            )]),
         })
         .await
         .expect("保存 GPT-4 配置失败");

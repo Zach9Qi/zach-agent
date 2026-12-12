@@ -29,8 +29,6 @@ export type FlatModelPricingDto = {
   cacheWritePerMillion?: number;
 };
 
-export type MetadataSource = "override" | "catalog" | "catalog_inferred" | "default";
-
 export type ModelOverrideDto = {
   displayName?: string;
   contextWindow?: number;
@@ -92,10 +90,8 @@ export type RefreshProviderModelsInput = { profileId: string };
 export type ResolvedModelMetaDto = {
   displayName?: string;
   contextWindow: number;
-  contextWindowSource: MetadataSource;
   maxOutputTokens?: number;
   pricing?: ModelPricingDto;
-  pricingSource?: MetadataSource;
 };
 
 export type RuntimeStatusDto = {
