@@ -22,34 +22,36 @@ import type {
 import {
   cancelRun,
   compactSession,
-  deleteProviderProfile,
   deleteSession,
-  getRuntimeStatus,
-  getSecurityPolicy,
   getSessionDetail,
-  getTerminalShells,
-  isIpcError,
   listSessions,
   normalizeIpcError,
   pickWorkspaceDirectory,
   previewRewind,
-  refreshProviderModels,
   renameSession,
   resolveApproval,
   rewindSession,
+  sendMessage,
+  setSessionWorkspace,
+} from "./chat";
+import { isIpcError } from "./ipc-error";
+import {
+  deleteProviderProfile,
+  getRuntimeStatus,
+  getSecurityPolicy,
+  getTerminalShells,
+  refreshProviderModels,
   saveProviderProfile,
   saveSecurityPolicy,
-  sendMessage,
   setActiveModel,
   setCompactionSettings,
   setMaxSteps,
   setModelFavorite,
   setReasoningEffort,
-  setSessionWorkspace,
   setTerminalShell,
   syncProviderModels,
   testProviderModel,
-} from "./chat";
+} from "./settings";
 
 interface ChannelMessagePacket {
   index: number;

@@ -1,6 +1,5 @@
 import { Channel, invoke } from "@tauri-apps/api/core";
 
-import type { IpcError } from "@/types/ipc-common";
 import type {
   TerminalAttachInput,
   TerminalCloseInput,
@@ -13,16 +12,8 @@ import type {
   TerminalWriteInput,
 } from "@/types/ipc-terminal";
 
-import { normalizeIpcError } from "./chat";
+import { normalizeIpcError, previewRuntimeUnavailableError } from "./ipc-error";
 import { isTauriDesktop } from "./window";
-
-function previewTerminalUnavailableError(feature: string): IpcError {
-  return {
-    code: "INTERNAL_ERROR",
-    message: `当前为浏览器预览模式，${feature}仅在桌面应用中可用`,
-    retryable: false,
-  };
-}
 
 export interface TerminalAttachOptions {
   /** 在首个增量事件派发前同步交付原子快照，供 xterm.js 先重放 replayAnsi 再接续增量。 */
@@ -40,7 +31,7 @@ export interface TerminalWatchStatusOptions {
 
 export async function createTerminal(input: TerminalCreateInput = {}): Promise<TerminalSessionDto> {
   if (!isTauriDesktop()) {
-    throw previewTerminalUnavailableError("创建内置终端");
+    throw previewRuntimeUnavailableError("创建内置终端");
   }
   try {
     return await invoke<TerminalSessionDto>("terminal_create", { input });
@@ -54,7 +45,7 @@ export async function attachTerminal(
   options: TerminalAttachOptions,
 ): Promise<TerminalSnapshotDto> {
   if (!isTauriDesktop()) {
-    throw previewTerminalUnavailableError("订阅内置终端输出");
+    throw previewRuntimeUnavailableError("订阅内置终端输出");
   }
   if (options.signal?.aborted) {
     throw normalizeIpcError("终端订阅在发起前已取消");
@@ -123,7 +114,7 @@ export async function watchTerminalStatus(
   options: TerminalWatchStatusOptions,
 ): Promise<TerminalSessionDto[]> {
   if (!isTauriDesktop()) {
-    throw previewTerminalUnavailableError("监听终端状态");
+    throw previewRuntimeUnavailableError("监听终端状态");
   }
   if (options.signal?.aborted) {
     throw normalizeIpcError("终端状态监听在发起前已取消");
@@ -184,7 +175,7 @@ export async function watchTerminalStatus(
 
 export async function writeTerminalInput(input: TerminalWriteInput): Promise<void> {
   if (!isTauriDesktop()) {
-    throw previewTerminalUnavailableError("向内置终端写入输入");
+    throw previewRuntimeUnavailableError("向内置终端写入输入");
   }
   try {
     await invoke("terminal_write_input", { input });
@@ -195,7 +186,7 @@ export async function writeTerminalInput(input: TerminalWriteInput): Promise<voi
 
 export async function resizeTerminal(input: TerminalResizeInput): Promise<void> {
   if (!isTauriDesktop()) {
-    throw previewTerminalUnavailableError("调整内置终端尺寸");
+    throw previewRuntimeUnavailableError("调整内置终端尺寸");
   }
   try {
     await invoke("terminal_resize", { input });
@@ -206,7 +197,7 @@ export async function resizeTerminal(input: TerminalResizeInput): Promise<void> 
 
 export async function closeTerminal(input: TerminalCloseInput): Promise<void> {
   if (!isTauriDesktop()) {
-    throw previewTerminalUnavailableError("关闭内置终端");
+    throw previewRuntimeUnavailableError("关闭内置终端");
   }
   try {
     await invoke("terminal_close", { input });
@@ -217,7 +208,7 @@ export async function closeTerminal(input: TerminalCloseInput): Promise<void> {
 
 export async function listTerminalSessions(): Promise<TerminalSessionDto[]> {
   if (!isTauriDesktop()) {
-    throw previewTerminalUnavailableError("列举内置终端会话");
+    throw previewRuntimeUnavailableError("列举内置终端会话");
   }
   try {
     return await invoke<TerminalSessionDto[]>("terminal_list_sessions");

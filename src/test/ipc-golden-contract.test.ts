@@ -1,7 +1,7 @@
 import ts from "typescript";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
-import CHAT_SERVICE_SOURCE from "@/services/chat.ts?raw";
+import IPC_ERROR_SERVICE_SOURCE from "@/services/ipc-error.ts?raw";
 
 import { buildStepRows } from "@/features/chat/timeline/step-projection";
 import { applyStepEvent, stripLiveOutput } from "@/features/chat/timeline/step-reducer";
@@ -9,20 +9,23 @@ import { fetchAppInfo } from "@/services/app-info";
 import {
   cancelRun,
   compactSession,
-  deleteProviderProfile,
   deleteSession,
-  getRuntimeStatus,
-  getSecurityPolicy,
   getSessionDetail,
-  getTerminalShells,
-  isIpcError,
   listSessions,
   pickWorkspaceDirectory,
   previewRewind,
-  refreshProviderModels,
   renameSession,
   resolveApproval,
   rewindSession,
+  setSessionWorkspace,
+} from "@/services/chat";
+import { isIpcError } from "@/services/ipc-error";
+import {
+  deleteProviderProfile,
+  getRuntimeStatus,
+  getSecurityPolicy,
+  getTerminalShells,
+  refreshProviderModels,
   saveProviderProfile,
   saveSecurityPolicy,
   setActiveModel,
@@ -30,11 +33,10 @@ import {
   setMaxSteps,
   setModelFavorite,
   setReasoningEffort,
-  setSessionWorkspace,
   setTerminalShell,
   syncProviderModels,
   testProviderModel,
-} from "@/services/chat";
+} from "@/services/settings";
 import {
   attachTerminal,
   closeTerminal,
@@ -1300,10 +1302,10 @@ function buildTsTypeIndex(tsSources: Record<string, string>) {
   return { resolveVariants, getTypeFile };
 }
 
-function extractChatServiceIpcErrorCodes(chatServiceSource: string): string[] {
+function extractIpcErrorCodes(ipcErrorServiceSource: string): string[] {
   const sf = ts.createSourceFile(
-    "src/services/chat.ts",
-    chatServiceSource,
+    "src/services/ipc-error.ts",
+    ipcErrorServiceSource,
     ts.ScriptTarget.Latest,
     true,
     ts.ScriptKind.TS,
@@ -1447,10 +1449,10 @@ function diffDualEnums(
   }
 
   const rustErrorCodes = rustEnums.get("IpcErrorCode") ?? [];
-  const runtimeErrorCodes = extractChatServiceIpcErrorCodes(chatServiceSource);
+  const runtimeErrorCodes = extractIpcErrorCodes(chatServiceSource);
   if (JSON.stringify(rustErrorCodes) !== JSON.stringify(runtimeErrorCodes)) {
     issues.push(
-      `IpcErrorCode 与 src/services/chat.ts#IPC_ERROR_CODES 失步：Rust=${JSON.stringify(rustErrorCodes)} vs chat.ts=${JSON.stringify(runtimeErrorCodes)}`,
+      `IpcErrorCode 与 src/services/ipc-error.ts#IPC_ERROR_CODES 失步：Rust=${JSON.stringify(rustErrorCodes)} vs ipc-error.ts=${JSON.stringify(runtimeErrorCodes)}`,
     );
   }
 
@@ -1525,7 +1527,7 @@ describe("G-09 双端 DTO 枚举与运行时错误码集合双向扫描", () => 
     expect(issues.some((i) => i.includes("IPC_ERROR_CODES"))).toBe(true);
   });
 
-  it("真仓断言：crates/agent-runtime/src/dto 全部 33 个 pub enum、AppInfo 与 src/types 与 src/services/chat.ts 100% 一致", () => {
+  it("真仓断言：crates/agent-runtime/src/dto 全部 33 个 pub enum、AppInfo 与 src/types 与 src/services/ipc-error.ts 100% 一致", () => {
     expect(Object.keys(RUST_DTO_SOURCES).length).toBeGreaterThanOrEqual(7);
     expect(Object.keys(TS_TYPE_SOURCES).length).toBeGreaterThanOrEqual(6);
     // G-03：src/types/ 下所有文件均须遵循 ipc-*.ts 或 ui-*.ts 命名，防止绕过类型分层。
@@ -1534,7 +1536,7 @@ describe("G-09 双端 DTO 枚举与运行时错误码集合双向扫描", () => 
     );
     expect(unnamedTypes, "src/types/ 仅允许 ipc-*.ts 与 ui-*.ts 命名").toEqual([]);
     expect(
-      diffDualEnums(RUST_DTO_SOURCES, TS_TYPE_SOURCES, CHAT_SERVICE_SOURCE, DUAL_ENUM_MAPPINGS),
+      diffDualEnums(RUST_DTO_SOURCES, TS_TYPE_SOURCES, IPC_ERROR_SERVICE_SOURCE, DUAL_ENUM_MAPPINGS),
     ).toEqual([]);
     const ipcTsSources = Object.fromEntries(
       Object.entries(TS_TYPE_SOURCES).filter(([file]) => /(?:^|\/)ipc-[^/]+\.ts$/.test(file)),
