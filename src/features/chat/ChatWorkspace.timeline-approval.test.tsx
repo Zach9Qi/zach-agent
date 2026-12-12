@@ -5,6 +5,7 @@ import { describe, expect, it, vi } from "vitest";
 import type { ApprovalCardItem, ChatMessage } from "@/types/ui-chat";
 
 import { ChatWorkspace } from "./ChatWorkspace";
+import { EMPTY_COMPOSER_DRAFT } from "./composer/slash-commands";
 import { readyStatus, renderWorkspace } from "./tests/chat-workspace-fixtures.test.helper";
 
 describe("ChatWorkspace 步骤时间轴联动、审批卡归步与错误收口", () => {
@@ -197,7 +198,7 @@ describe("ChatWorkspace 步骤时间轴联动、审批卡归步与错误收口",
                       ],
                     },
                   ],
-          draft: "",
+          draft: EMPTY_COMPOSER_DRAFT,
           isStreaming: true,
           error: null,
           onDraftChange: vi.fn(),
@@ -417,7 +418,7 @@ describe("ChatWorkspace 步骤时间轴联动、审批卡归步与错误收口",
         runtime={{ status: readyStatus, loading: false, error: null }}
         conversation={{
           messages: [{ id: "u-ws", role: "user", content: "看看根目录" }, step],
-          draft: "",
+          draft: EMPTY_COMPOSER_DRAFT,
           isStreaming: true,
           error: null,
           onDraftChange: vi.fn(),
@@ -474,7 +475,7 @@ describe("ChatWorkspace 步骤时间轴联动、审批卡归步与错误收口",
         runtime={{ status: readyStatus, loading: false, error: null }}
         conversation={{
           messages: [],
-          draft: "",
+          draft: EMPTY_COMPOSER_DRAFT,
           isStreaming: false,
           error: null,
           onDraftChange: vi.fn(),
@@ -497,7 +498,7 @@ describe("ChatWorkspace 步骤时间轴联动、审批卡归步与错误收口",
         runtime={{ status: readyStatus, loading: false, error: null }}
         conversation={{
           messages: [],
-          draft: "",
+          draft: EMPTY_COMPOSER_DRAFT,
           isStreaming: false,
           error: null,
           onDraftChange: vi.fn(),
@@ -633,7 +634,7 @@ describe("ChatWorkspace 步骤时间轴联动、审批卡归步与错误收口",
               ],
             },
           ],
-          draft: "",
+          draft: EMPTY_COMPOSER_DRAFT,
           isStreaming: false,
           error: { code: "PROVIDER_ERROR", message: "上游返回 503", retryable: true },
           onDraftChange: vi.fn(),
@@ -733,7 +734,7 @@ describe("ChatWorkspace 步骤时间轴联动、审批卡归步与错误收口",
         runtime={{ status: readyStatus, loading: false, error: null }}
         conversation={{
           messages: makeMessages(streamText),
-          draft: "",
+          draft: EMPTY_COMPOSER_DRAFT,
           isStreaming: true,
           error: null,
           onDraftChange,

@@ -5,6 +5,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import type { ContextStatusDto, SessionCompactionDto } from "@/types/ipc-chat";
 
 import { ChatWorkspace } from "./ChatWorkspace";
+import { EMPTY_COMPOSER_DRAFT } from "./composer/slash-commands";
 import { readyStatus } from "./tests/chat-workspace-fixtures.test.helper";
 
 afterEach(cleanup);
@@ -67,7 +68,7 @@ describe("ChatWorkspace 上下文占用只读 Popover、压缩分界线与压缩
               status: "completed",
             },
           ],
-          draft: "",
+          draft: EMPTY_COMPOSER_DRAFT,
           isStreaming: false,
           error: null,
           onDraftChange: vi.fn(),
@@ -140,7 +141,7 @@ describe("ChatWorkspace 上下文占用只读 Popover、压缩分界线与压缩
                 status: "completed",
               },
             ],
-            draft: "",
+            draft: EMPTY_COMPOSER_DRAFT,
             isStreaming: false,
             error: null,
             onDraftChange: vi.fn(),
@@ -176,7 +177,7 @@ describe("ChatWorkspace 上下文占用只读 Popover、压缩分界线与压缩
               status: "completed",
             },
           ],
-          draft: "",
+          draft: EMPTY_COMPOSER_DRAFT,
           isStreaming: false,
           error: null,
           onDraftChange: vi.fn(),
@@ -229,7 +230,7 @@ describe("ChatWorkspace 上下文占用只读 Popover、压缩分界线与压缩
               status: "completed",
             },
           ],
-          draft: "",
+          draft: EMPTY_COMPOSER_DRAFT,
           isStreaming: false,
           error: null,
           onDraftChange: vi.fn(),
@@ -276,7 +277,7 @@ describe("ChatWorkspace 上下文占用只读 Popover、压缩分界线与压缩
               status: "completed",
             },
           ],
-          draft: "",
+          draft: EMPTY_COMPOSER_DRAFT,
           isStreaming: false,
           error: null,
           onDraftChange: vi.fn(),
@@ -312,7 +313,7 @@ describe("ChatWorkspace 上下文占用只读 Popover、压缩分界线与压缩
           messages: [
             { id: "u1", role: "user", content: "长对话", createdAtMs: 1_700_000_000_000 },
           ],
-          draft: "",
+          draft: EMPTY_COMPOSER_DRAFT,
           isStreaming: false,
           error: null,
           onDraftChange: vi.fn(),
@@ -346,7 +347,7 @@ describe("ChatWorkspace 上下文占用只读 Popover、压缩分界线与压缩
             { id: "u1", role: "user", content: "触发超窗", createdAtMs: 1_700_000_000_000 },
             { id: "a1", role: "assistant", content: "", status: "streaming" },
           ],
-          draft: "",
+          draft: EMPTY_COMPOSER_DRAFT,
           isStreaming: true,
           error: null,
           onDraftChange: vi.fn(),
@@ -379,7 +380,7 @@ describe("ChatWorkspace 上下文占用只读 Popover、压缩分界线与压缩
             status: "completed" as const,
           },
         ],
-        draft: "",
+        draft: EMPTY_COMPOSER_DRAFT,
         isStreaming: false,
         error: null,
         onDraftChange: vi.fn(),

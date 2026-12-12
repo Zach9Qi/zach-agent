@@ -6,6 +6,7 @@ import type { ReasoningEffort, RuntimeStatusDto } from "@/types/ipc-provider";
 import type { ApprovalCardItem, ChatMessage } from "@/types/ui-chat";
 
 import { ChatWorkspace } from "../ChatWorkspace";
+import { plainDraft, type ComposerDraft } from "../composer/slash-commands";
 
 export const UNIVERSAL_EFFORTS: ReasoningEffort[] = ["low", "medium", "high", "xhigh", "max"];
 
@@ -62,14 +63,14 @@ export function renderWorkspace(overrides?: {
   isDesktop?: boolean;
   runtimeStatus?: RuntimeStatusDto | null;
   messages?: ChatMessage[];
-  draft?: string;
+  draft?: string | ComposerDraft;
   isStreaming?: boolean;
   chatError?: IpcError | null;
   workspaceRoot?: string | null;
   recentWorkspaces?: readonly string[];
   workspaceError?: IpcError | null;
   approvals?: readonly ApprovalCardItem[];
-  onDraftChange?: (value: string) => void;
+  onDraftChange?: (value: ComposerDraft) => void;
   onSend?: () => void;
   onStop?: () => void;
   onOpenSettings?: (tab?: "general" | "providers" | "security" | "about") => void;
@@ -105,7 +106,12 @@ export function renderWorkspace(overrides?: {
       }}
       conversation={{
         messages: overrides?.messages ?? [],
-        draft: overrides?.draft ?? "测试输入",
+        draft:
+          overrides?.draft === undefined
+            ? plainDraft("测试输入")
+            : typeof overrides.draft === "string"
+              ? plainDraft(overrides.draft)
+              : overrides.draft,
         isStreaming: overrides?.isStreaming ?? false,
         error: overrides?.chatError ?? null,
         onDraftChange: overrides?.onDraftChange ?? vi.fn(),
