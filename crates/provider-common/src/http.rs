@@ -497,6 +497,9 @@ mod tests {
         h.insert(RETRY_AFTER, HeaderValue::from_static("0"));
         assert_eq!(parse_retry_after(&h), Some(Duration::ZERO));
 
+        h.insert(RETRY_AFTER, HeaderValue::from_static("30"));
+        assert_eq!(parse_retry_after(&h), Some(Duration::from_secs(30)));
+
         h.insert(RETRY_AFTER, HeaderValue::from_static("1.5"));
         assert_eq!(parse_retry_after(&h), Some(Duration::from_millis(1500)));
 

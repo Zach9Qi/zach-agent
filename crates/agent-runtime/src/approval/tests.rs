@@ -68,117 +68,14 @@ fn classify_single(cmd_str: &str) -> Option<SafeCommandPrefix> {
 }
 
 #[test]
-fn safe_prefix_classifier_blocks_redirections_wildcards_forbidden_flags_and_non_whitelist() {
-    // 允许的安全前缀
+fn reexports_command_guard_safe_prefix_and_redirection_checks() {
     assert_eq!(
         classify_single("git status"),
         Some(SafeCommandPrefix::GitStatus)
     );
-    assert_eq!(
-        classify_single("git status --short"),
-        Some(SafeCommandPrefix::GitStatus)
-    );
-    assert_eq!(
-        classify_single("git diff src/lib.rs"),
-        Some(SafeCommandPrefix::GitDiff)
-    );
-    assert_eq!(
-        classify_single("git log -n 5 --oneline"),
-        Some(SafeCommandPrefix::GitLog)
-    );
-    assert_eq!(
-        classify_single("cargo check --workspace"),
-        Some(SafeCommandPrefix::CargoCheck)
-    );
-    assert_eq!(
-        classify_single("cargo test -p agent-core"),
-        Some(SafeCommandPrefix::CargoTest)
-    );
-    assert_eq!(
-        classify_single("cargo clippy --workspace --all-targets -- -D warnings"),
-        Some(SafeCommandPrefix::CargoClippy)
-    );
-    assert_eq!(
-        classify_single("cargo fmt --check"),
-        Some(SafeCommandPrefix::CargoFmtCheck)
-    );
-    assert_eq!(
-        classify_single("cargo fmt --all -- --check"),
-        Some(SafeCommandPrefix::CargoFmtCheck)
-    );
-    assert_eq!(
-        classify_single("bun test src/test/design-tokens.test.ts"),
-        Some(SafeCommandPrefix::BunTest)
-    );
-    assert_eq!(
-        classify_single("bun run lint"),
-        Some(SafeCommandPrefix::BunRunLint)
-    );
-    assert_eq!(
-        classify_single("bun run typecheck"),
-        Some(SafeCommandPrefix::BunRunTypecheck)
-    );
-
-    // 必须拦截的重定向、通配符、危险参数、包装器与白名单外命令
-    for rejected in [
-        "git status > .env",
-        "git status >> .env",
-        "git status 2>.env",
-        "git status 1>.env",
-        "git status <.env",
-        "git status &>.env",
-        "git status >&2",
-        r"git status \> .env",
-        "git diff /*",
-        "git diff src/*.rs",
-        "git diff src/lib.?s",
-        "git diff --no-index /etc/passwd /dev/null",
-        "git diff --ext-diff",
-        "git diff --output=.env",
-        "git diff --output .env",
-        "git log --output=.env",
-        "git log --output .env",
-        "git -c core.pager=evil status",
-        "git -C /etc status",
-        "GIT_EXTERNAL_DIFF=evil git diff",
-        "env git status",
-        "cargo test --manifest-path=../evil/Cargo.toml",
-        "cargo test --manifest-path ../evil/Cargo.toml",
-        "cargo check --config build.rustc-wrapper=evil",
-        "cargo clippy --config=net.offline=false",
-        "cargo fmt",
-        "cargo fmt --all",
-        "cargo fmt --check --manifest-path=../other/Cargo.toml",
-        "cargo fmt --check --emit=files",
-        "bun run build",
-        "bun run dev",
-        "bun test --preload evil.js",
-        "bun test --cwd /etc",
-        "cat README.md",
-        "ls -la",
-        "rg secret",
-        "git branch",
-        "rm foo.txt",
-    ] {
-        assert_eq!(
-            classify_single(rejected),
-            None,
-            "命令 `{rejected}` 绝不得展开为安全前缀白名单"
-        );
-    }
-
-    let posix = ShellSyntax::Posix;
     assert!(has_unquoted_redirection_or_wildcard_for(
         "git status > .env",
-        posix
-    ));
-    assert!(has_unquoted_redirection_or_wildcard_for(
-        "git diff /*",
-        posix
-    ));
-    assert!(!has_unquoted_redirection_or_wildcard_for(
-        "git log --grep=\"hello world\"",
-        posix
+        ShellSyntax::Posix
     ));
 }
 
@@ -301,28 +198,14 @@ fn ask_terminal_engine(ws_str: &str, syntax: ShellSyntax) -> Arc<ApprovalPolicyE
     )
 }
 
-/// ADR-0022 第 4 节 / T-067 A1 绕过串 B1～B24 中针对已授权前缀的写法。
-const POWERSHELL_PREFIX_BYPASSES: [&str; 20] = [
+/// 代表性 PowerShell 绕过样本（全量矩阵归属 `command-guard::whitelist::tests`）。
+const POWERSHELL_PREFIX_BYPASSES: [&str; 6] = [
     r"git status \; Remove-Item -Recurse src",
-    r#"git status "x\" ; Remove-Item -Recurse src ; #""#,
-    "git status \"x\u{201c} ; Remove-Item -Recurse src ; \u{201d}\"",
-    "git status 'x\u{2018} ; Remove-Item -Recurse src ; \u{2019}'",
-    "git status @(Remove-Item -Recurse src)",
     "git status $(Remove-Item -Recurse src)",
-    "git status \"$(Remove-Item -Recurse src)\"",
-    "git log --format=`\"%H`\"",
-    "git status && Remove-Item -Recurse src",
     "git status --% ; Remove-Item -Recurse src",
-    "git status # ; Remove-Item -Recurse src",
     "git log --grep=$env:USERNAME",
     "git status @args",
-    "git status\nRemove-Item -Recurse src",
-    r#"git diff '--src-prefix=a "b --output=.env'"#,
-    r"git diff 'a b\' ' --output=.env'",
-    r#"git log '--grep=a "b --output=.env'"#,
     r"bun test -r.\evil.js",
-    "cargo test --manifest-path../evil/Cargo.toml",
-    "git diff --output.env",
 ];
 
 #[test]
@@ -599,23 +482,10 @@ fn default_policy_config_registers_builtin_metadata_and_keeps_default_command_in
 }
 
 #[test]
-fn metadata_driven_session_always_supports_custom_declared_and_pure_tools_and_blocks_undeclared() {
-    let ws = temp_workspace("metadata-driven");
+fn command_prefix_always_isolates_distinct_custom_tools() {
+    let ws = temp_workspace("command-prefix-isolation");
     let ws_str = ws.to_str().expect("UTF-8 路径");
-
     let cfg = PolicyConfig::new(ws_str)
-        .with_tool_metadata(
-            "custom_file_tool",
-            ToolPolicyMetadata::declared(
-                vec![PathArgSpec::required("file", PathArgAccess::Write)],
-                Vec::new(),
-                SessionAlwaysScope::WorkspacePath,
-            ),
-        )
-        .with_tool_metadata(
-            "pure_calc",
-            ToolPolicyMetadata::pure(SessionAlwaysScope::ToolName),
-        )
         .with_tool_metadata(
             "custom_shell_a",
             ToolPolicyMetadata::declared(
@@ -631,8 +501,7 @@ fn metadata_driven_session_always_supports_custom_declared_and_pure_tools_and_bl
                 vec![CommandArgSpec::required("cmd_line")],
                 SessionAlwaysScope::CommandPrefix,
             ),
-        )
-        .with_tool_metadata("undeclared_plugin", ToolPolicyMetadata::default());
+        );
 
     let engine = Arc::new(ApprovalPolicyEngine::new(cfg).expect("初始化策略引擎失败"));
     let store = Arc::new(SessionApprovalStore::new());
@@ -644,67 +513,17 @@ fn metadata_driven_session_always_supports_custom_declared_and_pure_tools_and_bl
         SH,
     );
 
-    // 1. 未声明外部工具 fail-closed：回退默认路径/命令检查，且即使工作区内安全调用也不可升级为 always
-    let undeclared_cmd = make_call("s1", "undeclared_plugin", json!({ "command": "rm -rf /" }));
-    assert!(matches!(
-        engine.evaluate(&undeclared_cmd).decision,
-        ToolHookDecision::Deny { .. }
-    ));
-    let undeclared_safe = make_call("s1", "undeclared_plugin", json!({ "path": "README.md" }));
-    let undeclared_eval = engine.evaluate(&undeclared_safe);
-    assert!(!is_eligible_for_session_always(
-        &engine,
-        &undeclared_safe,
-        &undeclared_eval
-    ));
-    assert!(validate_always_upgrade(&engine, &undeclared_safe, &undeclared_eval, SH).is_err());
-
-    // 2. 自定义 declared 路径工具（键名 `file`）携带无关 `"command"` 字段不误触命令规则，且支持 WorkspacePath 始终允许
-    let custom_file_call = make_call(
-        "s1",
-        "custom_file_tool",
-        json!({ "file": "notes.md", "command": "rm -rf /" }),
-    );
-    let custom_file_eval = engine.evaluate(&custom_file_call);
-    assert!(custom_file_eval.command_analysis.is_none());
-    let file_grant = validate_always_upgrade(&engine, &custom_file_call, &custom_file_eval, SH)
-        .expect("工作区内自定义路径工具应允许升级 always");
-    assert_eq!(
-        file_grant,
-        SessionAlwaysGrant::WorkspacePathTool("custom_file_tool".to_owned())
-    );
-    let _rb1 = store.insert_grant("s1", ws_str, file_grant);
-    assert_eq!(
-        hook.evaluate_decision(&custom_file_call),
-        ToolHookDecision::Allow
-    );
-
-    // 3. 自定义纯工具（ToolName 作用域）在非高危审批后支持按工具名记入会话始终允许
-    let calc_call = make_call("s1", "pure_calc", json!({ "expr": "2 + 2" }));
-    let calc_eval = engine.evaluate(&calc_call);
-    assert!(matches!(
-        calc_eval.decision,
-        ToolHookDecision::RequireApproval {
-            risk_level: RiskLevel::Medium,
-            ..
-        }
-    ));
-    let calc_grant = validate_always_upgrade(&engine, &calc_call, &calc_eval, SH)
-        .expect("纯工具应支持按 ToolName 升级始终允许");
-    assert_eq!(
-        calc_grant,
-        SessionAlwaysGrant::ToolName("pure_calc".to_owned())
-    );
-    let _rb2 = store.insert_grant("s1", ws_str, calc_grant);
-    assert_eq!(hook.evaluate_decision(&calc_call), ToolHookDecision::Allow);
-
-    // 4. 两个 CommandPrefix 自定义工具授权彼此严格隔离，不发生跨工具泄漏
     let shell_a_call = make_call("s1", "custom_shell_a", json!({ "cmd_line": "git status" }));
     let shell_a_eval = engine.evaluate(&shell_a_call);
-    let shell_a_grant = validate_always_upgrade(&engine, &shell_a_call, &shell_a_eval, SH)
+    assert!(is_eligible_for_session_always(
+        &engine,
+        &shell_a_call,
+        &shell_a_eval
+    ));
+    let grant = validate_always_upgrade(&engine, &shell_a_call, &shell_a_eval, SH)
         .expect("自定义命令工具应支持 CommandPrefix 升级");
     assert_eq!(
-        shell_a_grant,
+        grant,
         SessionAlwaysGrant::CommandTool {
             tool_name: "custom_shell_a".to_owned(),
             shell: ShellKind::Sh,
@@ -712,7 +531,7 @@ fn metadata_driven_session_always_supports_custom_declared_and_pure_tools_and_bl
             exact_commands: Vec::new(),
         }
     );
-    let _rb3 = store.insert_grant("s1", ws_str, shell_a_grant);
+    let _rb = store.insert_grant("s1", ws_str, grant);
     assert_eq!(
         hook.evaluate_decision(&shell_a_call),
         ToolHookDecision::Allow

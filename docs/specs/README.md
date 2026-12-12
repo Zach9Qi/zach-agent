@@ -25,6 +25,7 @@ updated: 2026-12-12
 | T-102 | [P0 安全基线补盲、跨源凭据快照、原子写与活跃投影修复](T-102-p0-security-and-runtime-hardening.md) | high | - |
 | T-103 | [Rust 兼容双轨清理、InMemoryStorage 契约对齐与核心代码收口](T-103-rust-compat-cleanup-and-convergence.md) | high | - |
 | T-104 | [前端稳定性修复、过期残留清理与工具元数据收敛](T-104-frontend-stability-and-tool-metadata.md) | medium | - |
+| T-105 | [后端过度测试收敛、公共测试基建合并与安全存储补盲](T-105-backend-test-convergence-and-gaps.md) | medium | T-100 |
 | T-106 | [Harness 体量门禁收紧、`src/styles.css` 模块拆分与 `ci_scope`/`scripts` 补盲](T-106-harness-arch-css-and-scope-guards.md) | harness | - |
 | T-108 | [审批重构后端核心、IPC 黄金契约与前端最小绿灯收敛](T-108-approval-core-and-ipc-redesign.md) | high | - |
 | T-109 | [对话输入舱权限模式切换与流内审批卡交互升级](T-109-chat-approval-mode-and-card-ui.md) | medium | T-108 |

@@ -345,3 +345,352 @@ async fn corrupted_db_rows_return_storage_error_without_panicking() {
         Err(CoreError::Storage { .. })
     ));
 }
+
+#[tokio::test]
+async fn corrupt_row_decode_matrix_and_overflow_inputs_return_expected_errors() {
+    use agent_core::{
+        CompactionDetails, CompactionRecord, CompactionTriggerKind, FileSnapshotPreState,
+        FileSnapshotRecord,
+    };
+
+    let storage = SqliteStorage::open_in_memory().expect("打开内存库失败");
+    storage
+        .create_session(SessionRecord {
+            id: "s-matrix".into(),
+            title: "解码矩阵".into(),
+            model: Some("gpt-5".into()),
+            workspace_root: Some("/ws".into()),
+            created_at_ms: 100,
+            updated_at_ms: 100,
+        })
+        .await
+        .unwrap();
+    storage
+        .append_messages(
+            "s-matrix",
+            &[StoredMessage {
+                id: "m-ok".into(),
+                session_id: "s-matrix".into(),
+                seq: 0,
+                message: Message {
+                    role: Role::User,
+                    content: vec![ContentBlock::Text { text: "hi".into() }],
+                },
+                created_at_ms: 101,
+            }],
+        )
+        .await
+        .unwrap();
+    storage
+        .append_file_snapshots(
+            "s-matrix",
+            &[FileSnapshotRecord {
+                id: "snap-ok".into(),
+                session_id: "s-matrix".into(),
+                turn_seq: 0,
+                run_id: "r1".into(),
+                workspace_root: "/ws".into(),
+                canonical_path: "/ws/a.txt".into(),
+                relative_path: Some("a.txt".into()),
+                inside_workspace: true,
+                path_key: "/ws/a.txt".into(),
+                pre_state: FileSnapshotPreState::Absent,
+                created_parents: Vec::new(),
+                created_at_ms: 102,
+            }],
+        )
+        .await
+        .unwrap();
+    storage
+        .append_traces(
+            "s-matrix",
+            &[TraceEntry {
+                id: "tr-ok".into(),
+                session_id: "s-matrix".into(),
+                run_id: "r1".into(),
+                turn_seq: 0,
+                step_index: 0,
+                status: TraceStepStatus::Completed,
+                error: None,
+                model: Some("gpt-5".into()),
+                duration_ms: 10,
+                first_token_ms: Some(2),
+                model_duration_ms: Some(8),
+                stop_reason: Some(agent_core::StopReason::EndTurn),
+                usage: TokenUsage {
+                    input_tokens: 10,
+                    output_tokens: 5,
+                    cache_read_tokens: Some(1),
+                    cache_creation_tokens: Some(1),
+                    reasoning_tokens: Some(1),
+                    total_tokens: Some(15),
+                },
+                tool_calls: vec![TraceToolRecord {
+                    tool_use_id: "tu1".into(),
+                    tool_name: "read".into(),
+                    arguments: json!({}),
+                    output: ToolOutput {
+                        content: vec![ToolResultContent::Text("x".into())],
+                        is_error: false,
+                        display_text: None,
+                    },
+                    status: TraceToolStatus::Completed,
+                    duration_ms: 1,
+                }],
+                context_through_seq: Some(0),
+                context_hard_truncated: false,
+                context_compaction_id: None,
+                cost_micro_usd: Some(50),
+                created_at_ms: 103,
+            }],
+        )
+        .await
+        .unwrap();
+    storage
+        .append_compaction(&CompactionRecord {
+            id: "cmp-ok".into(),
+            session_id: "s-matrix".into(),
+            anchor_turn_seq: 0,
+            source_max_seq: 0,
+            first_kept_seq: 1,
+            summary_text: "摘要".into(),
+            details: CompactionDetails {
+                trigger_kind: CompactionTriggerKind::Manual,
+                model: Some("gpt-5".into()),
+                tokens_before: 100,
+                tokens_after: 20,
+                usage: None,
+                cost_micro_usd: Some(25),
+                read_files: Vec::new(),
+                modified_files: Vec::new(),
+                focus_prompt: None,
+            },
+            created_at_ms: 104,
+        })
+        .await
+        .unwrap();
+
+    // 1. messages.seq 负数
+    {
+        let conn = storage.conn.lock().await;
+        conn.execute("UPDATE messages SET seq = -1 WHERE id = 'm-ok'", [])
+            .unwrap();
+    }
+    assert!(matches!(
+        storage.load_messages("s-matrix").await,
+        Err(CoreError::Storage { .. })
+    ));
+
+    // 2. file_snapshots 解码损坏矩阵（可达 6 种非法状态均须报错）
+    for (mutate, restore) in [
+        (
+            "UPDATE file_snapshots SET inside_workspace = 2 WHERE id = 'snap-ok'",
+            "UPDATE file_snapshots SET inside_workspace = 1 WHERE id = 'snap-ok'",
+        ),
+        (
+            "UPDATE file_snapshots SET pre_state_kind = 'bytes', pre_content_blob = NULL WHERE id = 'snap-ok'",
+            "UPDATE file_snapshots SET pre_state_kind = 'absent', pre_content_blob = NULL WHERE id = 'snap-ok'",
+        ),
+        (
+            "UPDATE file_snapshots SET pre_state_kind = 'oversized', oversized_byte_len = NULL WHERE id = 'snap-ok'",
+            "UPDATE file_snapshots SET pre_state_kind = 'absent', oversized_byte_len = NULL WHERE id = 'snap-ok'",
+        ),
+        (
+            "UPDATE file_snapshots SET pre_state_kind = 'oversized', oversized_byte_len = -5 WHERE id = 'snap-ok'",
+            "UPDATE file_snapshots SET pre_state_kind = 'absent', oversized_byte_len = NULL WHERE id = 'snap-ok'",
+        ),
+        (
+            "UPDATE file_snapshots SET pre_state_kind = 'bogus' WHERE id = 'snap-ok'",
+            "UPDATE file_snapshots SET pre_state_kind = 'absent' WHERE id = 'snap-ok'",
+        ),
+        (
+            "UPDATE file_snapshots SET created_parents_json = '{bad' WHERE id = 'snap-ok'",
+            "UPDATE file_snapshots SET created_parents_json = '[]' WHERE id = 'snap-ok'",
+        ),
+    ] {
+        {
+            let conn = storage.conn.lock().await;
+            conn.execute(mutate, []).unwrap();
+        }
+        assert!(
+            matches!(
+                storage.load_file_snapshots_from("s-matrix", 0).await,
+                Err(CoreError::Storage { .. })
+            ),
+            "快照篡改 `{mutate}` 必须返回 CoreError::Storage"
+        );
+        {
+            let conn = storage.conn.lock().await;
+            conn.execute(restore, []).unwrap();
+        }
+    }
+
+    // 3. traces 整型负值、非法枚举、损坏 JSON 矩阵
+    for (mutate, restore) in [
+        (
+            "UPDATE traces SET duration_ms = -1 WHERE id = 'tr-ok'",
+            "UPDATE traces SET duration_ms = 10 WHERE id = 'tr-ok'",
+        ),
+        (
+            "UPDATE traces SET input_tokens = -1 WHERE id = 'tr-ok'",
+            "UPDATE traces SET input_tokens = 10 WHERE id = 'tr-ok'",
+        ),
+        (
+            "UPDATE traces SET output_tokens = -1 WHERE id = 'tr-ok'",
+            "UPDATE traces SET output_tokens = 5 WHERE id = 'tr-ok'",
+        ),
+        (
+            "UPDATE traces SET cache_read_tokens = -1 WHERE id = 'tr-ok'",
+            "UPDATE traces SET cache_read_tokens = 1 WHERE id = 'tr-ok'",
+        ),
+        (
+            "UPDATE traces SET cache_creation_tokens = -1 WHERE id = 'tr-ok'",
+            "UPDATE traces SET cache_creation_tokens = 1 WHERE id = 'tr-ok'",
+        ),
+        (
+            "UPDATE traces SET reasoning_tokens = -1 WHERE id = 'tr-ok'",
+            "UPDATE traces SET reasoning_tokens = 1 WHERE id = 'tr-ok'",
+        ),
+        (
+            "UPDATE traces SET total_tokens = -1 WHERE id = 'tr-ok'",
+            "UPDATE traces SET total_tokens = 15 WHERE id = 'tr-ok'",
+        ),
+        (
+            "UPDATE traces SET turn_seq = -1 WHERE id = 'tr-ok'",
+            "UPDATE traces SET turn_seq = 0 WHERE id = 'tr-ok'",
+        ),
+        (
+            "UPDATE traces SET first_token_ms = -1 WHERE id = 'tr-ok'",
+            "UPDATE traces SET first_token_ms = 2 WHERE id = 'tr-ok'",
+        ),
+        (
+            "UPDATE traces SET model_duration_ms = -1 WHERE id = 'tr-ok'",
+            "UPDATE traces SET model_duration_ms = 8 WHERE id = 'tr-ok'",
+        ),
+        (
+            "UPDATE traces SET context_through_seq = -1 WHERE id = 'tr-ok'",
+            "UPDATE traces SET context_through_seq = 0 WHERE id = 'tr-ok'",
+        ),
+        (
+            "UPDATE traces SET stop_reason_json = '{bad' WHERE id = 'tr-ok'",
+            "UPDATE traces SET stop_reason_json = NULL WHERE id = 'tr-ok'",
+        ),
+        (
+            "UPDATE traces SET tool_calls_json = '{bad' WHERE id = 'tr-ok'",
+            "UPDATE traces SET tool_calls_json = '[]' WHERE id = 'tr-ok'",
+        ),
+        (
+            "UPDATE traces SET status = 'unknown' WHERE id = 'tr-ok'",
+            "UPDATE traces SET status = 'completed' WHERE id = 'tr-ok'",
+        ),
+        (
+            "UPDATE traces SET context_hard_truncated = 9 WHERE id = 'tr-ok'",
+            "UPDATE traces SET context_hard_truncated = 0 WHERE id = 'tr-ok'",
+        ),
+    ] {
+        {
+            let conn = storage.conn.lock().await;
+            conn.execute(mutate, []).unwrap();
+        }
+        assert!(
+            matches!(
+                storage.load_traces("s-matrix").await,
+                Err(CoreError::Storage { .. })
+            ),
+            "Trace 篡改 `{mutate}` 必须返回 CoreError::Storage"
+        );
+        {
+            let conn = storage.conn.lock().await;
+            conn.execute(restore, []).unwrap();
+        }
+    }
+
+    // 4. session_compactions 负值、域校验破坏、损坏 details_json（含 costs 双查询）
+    for (mutate, restore, expect_cost_err) in [
+        (
+            "UPDATE session_compactions SET anchor_turn_seq = -1 WHERE id = 'cmp-ok'",
+            "UPDATE session_compactions SET anchor_turn_seq = 0 WHERE id = 'cmp-ok'",
+            false,
+        ),
+        (
+            "UPDATE session_compactions SET source_max_seq = -1 WHERE id = 'cmp-ok'",
+            "UPDATE session_compactions SET source_max_seq = 0 WHERE id = 'cmp-ok'",
+            false,
+        ),
+        (
+            "UPDATE session_compactions SET first_kept_seq = -1 WHERE id = 'cmp-ok'",
+            "UPDATE session_compactions SET first_kept_seq = 1 WHERE id = 'cmp-ok'",
+            false,
+        ),
+        (
+            "UPDATE session_compactions SET first_kept_seq = 0, source_max_seq = 0 WHERE id = 'cmp-ok'",
+            "UPDATE session_compactions SET first_kept_seq = 1, source_max_seq = 0 WHERE id = 'cmp-ok'",
+            false,
+        ),
+        (
+            "UPDATE session_compactions SET details_json = '{bad' WHERE id = 'cmp-ok'",
+            "UPDATE session_compactions SET details_json = '{\"triggerKind\":\"manual\",\"tokensBefore\":100,\"tokensAfter\":20,\"costMicroUsd\":25}' WHERE id = 'cmp-ok'",
+            true,
+        ),
+    ] {
+        {
+            let conn = storage.conn.lock().await;
+            conn.execute(mutate, []).unwrap();
+        }
+        assert!(
+            matches!(
+                storage.load_compactions("s-matrix").await,
+                Err(CoreError::Storage { .. })
+            ),
+            "压缩篡改 `{mutate}` 必须拦截为 CoreError::Storage"
+        );
+        if expect_cost_err {
+            assert!(matches!(
+                storage.load_session_cost_micro_usd("s-matrix").await,
+                Err(CoreError::Storage { .. })
+            ));
+            assert!(matches!(
+                storage.load_all_session_costs_micro_usd().await,
+                Err(CoreError::Storage { .. })
+            ));
+        }
+        {
+            let conn = storage.conn.lock().await;
+            conn.execute(restore, []).unwrap();
+        }
+    }
+
+    // 5. u64 > i64::MAX 入参溢出校验
+    assert!(matches!(
+        storage
+            .append_file_snapshots(
+                "s-matrix",
+                &[FileSnapshotRecord {
+                    id: "snap-ovf".into(),
+                    session_id: "s-matrix".into(),
+                    turn_seq: (i64::MAX as u64) + 1,
+                    run_id: "r1".into(),
+                    workspace_root: "/ws".into(),
+                    canonical_path: "/ws/b.txt".into(),
+                    relative_path: None,
+                    inside_workspace: false,
+                    path_key: "/ws/b.txt".into(),
+                    pre_state: FileSnapshotPreState::Oversized {
+                        byte_len: (i64::MAX as u64) + 1,
+                    },
+                    created_parents: Vec::new(),
+                    created_at_ms: 200,
+                }],
+            )
+            .await,
+        Err(CoreError::InvalidInput { .. })
+    ));
+    assert!(matches!(
+        storage.rewind_session_to("s-matrix", u64::MAX, 0).await,
+        Err(CoreError::InvalidInput { .. })
+    ));
+    assert!(matches!(
+        storage.rewind_session_to("s-matrix", 0, u64::MAX).await,
+        Err(CoreError::InvalidInput { .. })
+    ));
+}
