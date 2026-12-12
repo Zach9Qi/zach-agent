@@ -474,11 +474,12 @@ impl ChatRuntime {
         let protected_paths = validate_protected_paths(&input.protected_paths)?;
         let write_guard = self.config.lock_policy_write().await;
         let latest = self.config.policy_snapshot();
-        let candidate = PersistentPolicyConfig {
+        let mut candidate = PersistentPolicyConfig {
             default_mode: input.default_mode,
             protected_paths,
             workspace_trust: latest.workspace_trust,
         };
+        candidate.prune_forbidden_extra_dirs();
         let validated = validate_persistent_policy_config(&candidate)?;
         self.config
             .persist_policy(&write_guard, validated.clone())

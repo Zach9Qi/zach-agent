@@ -214,10 +214,9 @@ function resolvedStatusText(item: ApprovalCardItem): string {
   return "已中止";
 }
 
-// 正式流内审批卡（patterns.md 第 5 节、T-051、T-053）：
+// 正式流内审批卡（patterns.md 第 5 节、ADR-0028）：
 // - 仅 pending / submitting 渲染完整确认卡：无左侧彩色竖条、无扩散阴影，默认焦点落“拒绝”；
-// - 常规审批采用中性工具图标与静谧灰阶，不贴“普通风险”标签，过滤引擎默认回退话术；
-// - riskLevel === "high" 启用琥珀警告图标与“高风险”标签、隐藏“本会话始终允许”并切 bg-warning-soft 完整展示；
+// - 统一使用中性工具图标与静谧灰阶表面，仅在 `rememberOptions` 非空时展示“本会话允许：…”按钮；
 // - 批准（approved）直接退场（null）；无工具行承接的拒绝/中止收敛为无框单行轻量状态行。
 export function ApprovalCard({
   item,

@@ -6,7 +6,7 @@
 //! - `exec`：按需拉起一次性真 PTY 执行单条受控命令，结束后（正常退出/超时/取消/Future 丢弃）原子回收整棵进程树与 ConPTY 句柄；
 //! - 输出双轨：发给模型的 `content` 为剥离 ANSI 且全量脱敏的纯文本，供前端内嵌终端与 Trace 落盘的 `display_text` 保留安全 SGR 色彩；
 //! - `terminals`：按需只读观测用户在终端面板中打开的全部全局终端；
-//! - 执行期复用 `command-guard` 的 `CommandAnalyzer` 与 `workspace-sandbox` 的 `WorkspacePathValidator` 纵深防御。
+//! - 执行期复用 `command-guard::inspect_command_high_risk_baseline` 与 `workspace-sandbox::WorkspacePathValidator` 纵深防御。
 
 mod aux_tools;
 pub mod config;

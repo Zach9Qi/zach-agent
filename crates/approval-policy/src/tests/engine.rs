@@ -194,11 +194,14 @@ fn step3_read_only_gate_denies_non_read_before_step4_outside_path_check() {
         other => panic!("read_only 读区外路径应进 Step 4 审批，实际: {other:?}"),
     }
 
-    // read_only 下连保守只读命令也因 ShellExec 非 ReadOnly 能力而在 Step 3 直接 Deny。
+    // read_only 下连保守只读命令或带区外 Read cwd 的 ShellExec 也必须在 Step 3 直接 Deny（先于 Step 4）。
     let cmd_in_ro = engine.evaluate(&call_ctx(
         "runner",
         ToolCapability::ShellExec,
-        Vec::new(),
+        vec![ExtractedPathArg {
+            raw_path: ext.to_string_lossy().into_owned(),
+            access: PathAccessKind::Read,
+        }],
         Some("git status".to_owned()),
         &empty_args,
     ));

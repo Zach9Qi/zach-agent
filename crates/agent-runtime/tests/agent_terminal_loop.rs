@@ -698,3 +698,51 @@ async fn exec_spill_log_persists_per_session_and_is_deleted_on_delete_session() 
     );
     runtime.shutdown_terminals();
 }
+
+#[tokio::test]
+async fn read_only_mode_denies_exec_with_outside_cwd_without_emitting_approval_requested() {
+    let outside_dir = TempDir::created("agent-term", "ro-outside-cwd", Some("ext"));
+    let outside_cwd = outside_dir.workspace("ext_target");
+    let (base_url, _reqs) = spawn_sse_server(vec![
+        anthropic_sse_tool_use(
+            "tu_ro_exec",
+            "exec",
+            json!({
+                "command": "git status",
+                "cwd": outside_cwd.to_string_lossy(),
+            }),
+        ),
+        anthropic_sse_text("只读模式已拒绝执行命令"),
+    ])
+    .await;
+
+    let (tmp, runtime) = make_configured_runtime("ro-exec-outside-cwd", base_url).await;
+    let ws = tmp.workspace("ws");
+
+    let (ch, stream) = capture_channel(None);
+    let _ack = runtime
+        .send_message(
+            SendMessageInput {
+                session_id: None,
+                content: "尝试在只读模式执行命令".into(),
+                workspace_root: Some(ws.to_string_lossy().into_owned()),
+                approval_mode: Some(ApprovalMode::ReadOnly),
+            },
+            ch,
+        )
+        .await
+        .expect("发起 ReadOnly 会话失败");
+    stream.wait_finished().await;
+
+    let events = stream.snapshot();
+    assert!(
+        !events
+            .iter()
+            .any(|e| matches!(e.event, ChatStreamEvent::ApprovalRequested { .. })),
+        "read_only 下带区外 cwd 的 exec 必须在 Step 3 直接 Deny，绝不弹 ApprovalRequested：{events:?}"
+    );
+    let out = find_tool_finished_output(&events, "tu_ro_exec");
+    assert!(out.is_error, "read_only 下 exec 必须被拒绝：{out:?}");
+
+    runtime.shutdown_terminals();
+}

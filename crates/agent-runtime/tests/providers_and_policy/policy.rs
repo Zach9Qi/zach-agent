@@ -379,3 +379,105 @@ fn property_matrix_blocks_dangerous_args_and_cross_scope_trust_bypasses() {
     });
     assert!(matches!(ext, ToolHookDecision::RequireApproval(_)));
 }
+
+#[tokio::test]
+async fn save_security_policy_prunes_newly_forbidden_extra_dirs_and_load_isolates_corrupt_entries()
+{
+    let tmp = temp_dir("policy-prune-and-isolate");
+    let ws = tmp.workspace("repo");
+    let secret_ext = tmp.workspace("secrets_cache");
+    let safe_ext = tmp.workspace("shared_docs");
+    let ws_norm = normalize_trust_path_key(&ws.to_string_lossy()).unwrap();
+    let secret_norm = normalize_trust_path_key(&secret_ext.to_string_lossy()).unwrap();
+    let safe_norm = normalize_trust_path_key(&safe_ext.to_string_lossy()).unwrap();
+    let shell = crate::common::test_shell();
+
+    // 1. 预置已有 extraDirs（safe_ext + secret_ext）与 commandPrefixes；
+    //    用户收紧 protectedPaths 新增 **/secrets_cache/** 时不得被既有 extraDirs 阻断保存，而是自动裁剪重叠项。
+    let initial = PersistentPolicyConfig {
+        default_mode: ApprovalMode::AutoEdit,
+        protected_paths: vec!["**/.env".into()],
+        workspace_trust: std::collections::BTreeMap::from([(
+            ws_norm.clone(),
+            agent_runtime::WorkspaceTrustEntryDto {
+                command_prefixes: vec![agent_runtime::CommandPrefixRuleDto {
+                    shell: shell.kind,
+                    prefix: vec!["cargo".into(), "test".into()],
+                }],
+                extra_dirs: vec![
+                    agent_runtime::WorkspaceExtraDirDto {
+                        canonical_dir: secret_norm.clone(),
+                        access: PathAccessKind::Read,
+                    },
+                    agent_runtime::WorkspaceExtraDirDto {
+                        canonical_dir: safe_norm.clone(),
+                        access: PathAccessKind::Read,
+                    },
+                ],
+                allowed_tools: Vec::new(),
+            },
+        )]),
+    };
+    agent_runtime::save_policy_config_atomic(&tmp.policy_path(), &initial).expect("预置策略失败");
+
+    let creds = Arc::new(TestCredentialStore::with_driver(
+        "zach-agent-prune-test",
+        Arc::new(MemoryDriver::default()),
+    ));
+    let runtime = ChatRuntime::with_components(tmp.config_dir(), creds, no_proxy_client())
+        .unwrap()
+        .with_policy_path(tmp.policy_path());
+
+    let updated = runtime
+        .save_security_policy(SaveSecurityPolicyInput {
+            default_mode: ApprovalMode::ReadOnly,
+            protected_paths: vec!["**/.env".into(), "**/secrets_cache/**".into()],
+        })
+        .await
+        .expect("收紧 protectedPaths 时应自动裁剪冲突 extraDirs 而非阻断保存");
+    assert_eq!(updated.default_mode, ApprovalMode::ReadOnly);
+    let entry = updated
+        .workspace_trust
+        .get(&ws_norm)
+        .expect("无关的 commandPrefixes 与 safe_ext 应保留");
+    assert_eq!(entry.command_prefixes.len(), 1);
+    assert_eq!(entry.extra_dirs.len(), 1);
+    assert_eq!(entry.extra_dirs[0].canonical_dir, safe_norm);
+
+    // 2. 磁盘 policy.json 若存在单条非法命令前缀或重叠 extraDir，load_policy_config_or_default
+    //    仅隔离剔除坏条目，保留 defaultMode、自定义 protectedPaths 与其余有效工作区信任。
+    let dirty_json = serde_json::json!({
+        "defaultMode": "full_auto",
+        "protectedPaths": ["**/.env", "**/custom.secret"],
+        "workspaceTrust": {
+            (ws_norm.clone()): {
+                "commandPrefixes": [
+                    { "shell": shell.kind, "prefix": ["sudo"] },
+                    { "shell": shell.kind, "prefix": ["cargo", "check"] }
+                ],
+                "extraDirs": [
+                    { "canonicalDir": "/", "access": "read" },
+                    { "canonicalDir": safe_norm.clone(), "access": "write" }
+                ],
+                "allowedTools": []
+            }
+        }
+    });
+    fs::write(
+        tmp.policy_path(),
+        serde_json::to_vec_pretty(&dirty_json).unwrap(),
+    )
+    .unwrap();
+
+    let loaded = agent_runtime::load_policy_config_or_default(&tmp.policy_path());
+    assert_eq!(loaded.default_mode, ApprovalMode::FullAuto);
+    assert_eq!(loaded.protected_paths, vec!["**/.env", "**/custom.secret"]);
+    let sanitized = loaded
+        .workspace_trust
+        .get(&ws_norm)
+        .expect("局部隔离损坏条目后应保留该工作区其余合法授权");
+    assert_eq!(sanitized.command_prefixes.len(), 1);
+    assert_eq!(sanitized.command_prefixes[0].prefix, vec!["cargo", "check"]);
+    assert_eq!(sanitized.extra_dirs.len(), 1);
+    assert_eq!(sanitized.extra_dirs[0].canonical_dir, safe_norm);
+}

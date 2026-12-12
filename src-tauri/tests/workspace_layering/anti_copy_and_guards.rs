@@ -3,10 +3,10 @@ use crate::common::rust_lexer::rust_files;
 use super::support::{
     DUPLICATE_LEXER_FNS, FORBIDDEN_PATH_HELPER_FNS, FORBIDDEN_SCANNER_FNS,
     FORBIDDEN_SHARED_PROVIDER_FNS, find_boundary_sentinel_refs, find_const_def,
-    find_fn_defs_matching, find_hardcoded_builtin_tool_refs, find_ident_refs,
-    find_let_underscore_must_use_allows, find_scattered_poison_recoveries,
-    is_forbidden_command_lexer_fn, load_workspace_prod_manifests, missing_provider_common_dep,
-    workspace_root, workspace_src_dirs_except,
+    find_duplicate_program_normalizer_refs, find_fn_defs_matching,
+    find_hardcoded_builtin_tool_refs, find_ident_refs, find_let_underscore_must_use_allows,
+    find_scattered_poison_recoveries, is_forbidden_command_lexer_fn, load_workspace_prod_manifests,
+    missing_provider_common_dep, workspace_root, workspace_src_dirs_except,
 };
 
 #[test]
@@ -491,5 +491,58 @@ fn is_step_boundary_marker() -> bool { false }
     assert!(
         offending.is_empty(),
         "ADR-0024 第 2 节：全仓生产代码禁止残留或回潮 StepTrace::boundary / is_step_boundary_marker：{offending:#?}"
+    );
+}
+
+#[test]
+fn command_guard_shares_single_program_name_normalizer() {
+    let bad = "\
+fn normalize_program_base(raw: &str) -> String { raw.strip_suffix(\".exe\").unwrap_or(raw).to_owned() }
+let s = raw.strip_suffix(\".cmd\");
+#[cfg(test)]
+mod tests { fn helper() { let _ = \".exe\"; } }
+";
+    assert_eq!(
+        find_duplicate_program_normalizer_refs(bad),
+        vec![
+            (1, "fn normalize_program_base".to_owned()),
+            (1, "\".exe\"".to_owned()),
+            (2, "\".cmd\"".to_owned()),
+        ]
+    );
+    assert!(
+        find_duplicate_program_normalizer_refs(
+            "// \".exe\" fn normalize_program_base\nlet x = normalize_program_name(first);\n"
+        )
+        .is_empty()
+    );
+
+    let root = workspace_root();
+    let cg_src = root.join("crates/command-guard/src");
+    let mut dup = Vec::new();
+    for file in rust_files(&cg_src) {
+        let rel = file
+            .strip_prefix(&cg_src)
+            .unwrap_or(&file)
+            .to_string_lossy()
+            .replace('\\', "/");
+        if rel == "unwrap.rs" || rel == "tests.rs" || rel.ends_with("/tests.rs") {
+            continue;
+        }
+        let src = std::fs::read_to_string(&file).expect("读取 command-guard 源码失败");
+        for (line, what) in find_duplicate_program_normalizer_refs(&src) {
+            dup.push(format!("{rel}:{line}: {what}"));
+        }
+    }
+    assert!(
+        dup.is_empty(),
+        "G-07：command-guard 内程序名后缀剥离唯一真相源为 unwrap::normalize_program_name，发现重复实现：{dup:#?}"
+    );
+
+    let whitelist_src =
+        std::fs::read_to_string(cg_src.join("whitelist.rs")).expect("读取 whitelist.rs 失败");
+    assert!(
+        !find_ident_refs(&whitelist_src, "normalize_program_name").is_empty(),
+        "whitelist.rs 必须复用 unwrap::normalize_program_name"
     );
 }

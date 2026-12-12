@@ -99,6 +99,13 @@ fn safe_prefix_extraction_and_remeasure_enforces_subcommand_and_blacklists() {
         "python3 -c 'print(1)'",
         "node -e 'process.exit(0)'",
         "deno eval 'Deno.exit(0)'",
+        "npx.cmd cowsay",
+        "npm.cmd -e 'process.exit(0)'",
+        "pnpm.cmd --config /tmp/x",
+        "npm.bat --eval '1'",
+        "bun.com -e '1'",
+        "saps powershell",
+        "start powershell",
         "ruby -e 'puts 1'",
         "perl -e 'print 1'",
         "php -r 'echo 1;'",
@@ -294,6 +301,11 @@ fn powershell_conservative_check_grants_positives_and_rejects_bypasses() {
     for cmd in [
         "git diff --output=.env",
         "cargo test --manifest-path=../x/Cargo.toml",
+        "npx.cmd cowsay",
+        "npm.cmd -e 'process.exit(0)'",
+        "pnpm.cmd --config /tmp/x",
+        "saps powershell",
+        "start powershell",
     ] {
         assert_eq!(
             extract_safe_command_prefix(cmd, ps),

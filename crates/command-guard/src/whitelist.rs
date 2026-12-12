@@ -2,6 +2,7 @@
 
 use crate::analyze_internal;
 use crate::lexer::{split_pipeline_segments, split_statements_and_extract_subs};
+use crate::unwrap::normalize_program_name;
 
 /// 真正执行命令的 Shell 语法族，决定引号、重定向、分号与转义复检规则。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -76,6 +77,8 @@ const FORBIDDEN_PREFIX_TOOLS: &[&str] = &[
     "pkexec",
     "gsudo",
     "start-process",
+    "saps",
+    "start",
     "invoke-command",
     "icm",
     // Permission / deletion / move / disk / download tools
@@ -299,11 +302,6 @@ fn is_valid_bare_command_word(word: &str) -> bool {
             .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.'))
 }
 
-fn normalize_program_base(raw_prog: &str) -> String {
-    let lower = raw_prog.to_ascii_lowercase();
-    lower.strip_suffix(".exe").unwrap_or(&lower).to_owned()
-}
-
 fn is_forbidden_prefix_program(prog_base: &str) -> bool {
     FORBIDDEN_PREFIX_TOOLS.contains(&prog_base) || prog_base.starts_with("mkfs.")
 }
@@ -392,7 +390,7 @@ fn parse_safe_single_command(raw: &str, syntax: ShellSyntax) -> Option<SafeSingl
     if !starts_with_bare_token(raw, first) || !is_valid_bare_command_word(first) {
         return None;
     }
-    let prog_base = normalize_program_base(first);
+    let prog_base = normalize_program_name(first);
     if has_dangerous_tool_args(&prog_base, &simple.tokens[1..]) {
         return None;
     }

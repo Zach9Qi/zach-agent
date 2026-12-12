@@ -170,6 +170,11 @@ fn high_risk_baseline_covers_all_adr_0009_categories_and_t047_reference_fixes() 
         ("poweroff", HighRiskCategory::SystemPowerControl),
         ("init 0", HighRiskCategory::SystemPowerControl),
         ("init 6", HighRiskCategory::SystemPowerControl),
+        ("Stop-Computer -Force", HighRiskCategory::SystemPowerControl),
+        (
+            "Restart-Computer -Force",
+            HighRiskCategory::SystemPowerControl,
+        ),
         (":(){ :|:& };:", HighRiskCategory::ForkBomb),
         ("bomb() { bomb | bomb & }; bomb", HighRiskCategory::ForkBomb),
         (
@@ -196,6 +201,11 @@ fn high_risk_baseline_covers_all_adr_0009_categories_and_t047_reference_fixes() 
         ("doas id", HighRiskCategory::PrivilegeEscalationOrRootPerm),
         (
             "runas /user:Administrator cmd",
+            HighRiskCategory::PrivilegeEscalationOrRootPerm,
+        ),
+        ("pkexec id", HighRiskCategory::PrivilegeEscalationOrRootPerm),
+        (
+            "gsudo whoami",
             HighRiskCategory::PrivilegeEscalationOrRootPerm,
         ),
         (

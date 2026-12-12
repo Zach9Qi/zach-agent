@@ -171,16 +171,17 @@ impl ChatRuntime {
                     let validated = validate_persistent_policy_config(&next_policy)?;
                     self.config.persist_policy(&write_guard, validated).await?;
                 }
-                drop(write_guard);
 
+                // 在仍持 policy_write_lock 内唤醒 broker；若唤醒失败则同一临界区内精确回滚，
+                // 防止跨会话并发写入/回滚出现 TOCTOU 竞态。
                 let resolved =
                     broker.resolve_for(session_id, tool_use_id, ApprovalDecision::Approve);
                 if !resolved && !matches!(delta, WorkspaceTrustDelta::Noop) {
-                    let rb_guard = self.config.lock_policy_write().await;
                     let mut latest = self.config.policy_snapshot();
                     latest.rollback_remember_delta(delta);
-                    self.config.persist_policy(&rb_guard, latest).await?;
+                    self.config.persist_policy(&write_guard, latest).await?;
                 }
+                drop(write_guard);
                 Ok(ResolveApprovalAck { resolved })
             }
         }

@@ -490,3 +490,139 @@ async fn resolve_approval_workspace_rolls_back_only_new_delta_if_broker_wake_fai
 
     runtime.sessions.runs().release("s-rb", "run-rb");
 }
+
+#[tokio::test]
+async fn concurrent_workspace_remember_cancel_never_clobbers_other_sessions_trust() {
+    let dir = TempTestDir::new("concurrent-ws-trust");
+    let (canonical, _ext_dir, ctx1) = make_workspace_context(&dir);
+    let ctx2 = ctx1.clone();
+    let runtime = Arc::new(build_test_runtime(
+        &dir,
+        Arc::new(MapCredentials::default()),
+    ));
+    let shell = ctx1.shell_kind.unwrap();
+
+    let (cancel1, broker1) = runtime
+        .sessions
+        .runs()
+        .try_acquire("s-c1", "run-c1")
+        .unwrap();
+    runtime
+        .sessions
+        .runs()
+        .set_running_approval_context("s-c1", "run-c1", ctx1);
+    let _w1 = broker1.request_approval(
+        make_exec_request_with_remember("s-c1", "call-c1", shell),
+        cancel1.token(),
+    );
+
+    let (cancel2, broker2) = runtime
+        .sessions
+        .runs()
+        .try_acquire("s-c2", "run-c2")
+        .unwrap();
+    runtime
+        .sessions
+        .runs()
+        .set_running_approval_context("s-c2", "run-c2", ctx2);
+    let wait2 = broker2.request_approval(
+        make_exec_request_with_remember("s-c2", "call-c2", shell),
+        cancel2.token(),
+    );
+
+    // 占住 policy_write_lock 后先失效 s-1 槽位，再并发发起 s-1（Workspace）与 s-2（Workspace）：
+    // s-1 必须在持锁临界区内回滚并释放写锁，随后 s-2 仍正常写入并持久化，不得被 s-1 误抹除。
+    let gate = runtime.config.lock_policy_write().await;
+    let rt1 = Arc::clone(&runtime);
+    let t1 = tokio::spawn(async move {
+        rt1.resolve_approval(ResolveApprovalInput {
+            session_id: "s-c1".into(),
+            run_id: "run-c1".into(),
+            tool_use_id: "call-c1".into(),
+            decision: ApprovalDecisionDto::ApproveAndRemember {
+                option_id: "cmd_prefix:cargo_test".into(),
+                scope: RememberScope::Workspace,
+            },
+        })
+        .await
+    });
+    tokio::task::yield_now().await;
+    assert!(broker1.resolve_for("s-c1", "call-c1", ApprovalDecision::Approve));
+
+    let rt2 = Arc::clone(&runtime);
+    let t2 = tokio::spawn(async move {
+        rt2.resolve_approval(ResolveApprovalInput {
+            session_id: "s-c2".into(),
+            run_id: "run-c2".into(),
+            tool_use_id: "call-c2".into(),
+            decision: ApprovalDecisionDto::ApproveAndRemember {
+                option_id: "cmd_prefix:cargo_test".into(),
+                scope: RememberScope::Workspace,
+            },
+        })
+        .await
+    });
+    tokio::task::yield_now().await;
+    drop(gate);
+
+    let ack1 = t1.await.unwrap().unwrap();
+    let ack2 = t2.await.unwrap().unwrap();
+    assert!(!ack1.resolved);
+    assert!(ack2.resolved);
+    assert_eq!(wait2.await, Ok(ApprovalDecision::Approve));
+
+    let persisted =
+        crate::policy_config::load_policy_config_or_default(runtime.config.policy_path());
+    let entry = persisted
+        .workspace_trust
+        .get(&canonical)
+        .expect("s-2 已成功确认保存，s-1 回滚绝不得抹除该工作区信任");
+    assert_eq!(entry.command_prefixes.len(), 1);
+    assert_eq!(
+        runtime
+            .get_security_policy()
+            .workspace_trust
+            .get(&canonical),
+        Some(entry)
+    );
+
+    // 并发交错执行 revoke_workspace_trust 与另一条 resolve_approval(Workspace)，确认全序一致性且不死锁。
+    let (cancel3, broker3) = runtime
+        .sessions
+        .runs()
+        .try_acquire("s-c3", "run-c3")
+        .unwrap();
+    let (_, _, ctx3) = make_workspace_context(&dir);
+    runtime
+        .sessions
+        .runs()
+        .set_running_approval_context("s-c3", "run-c3", ctx3);
+    let _w3 = broker3.request_approval(
+        make_exec_request_with_remember("s-c3", "call-c3", shell),
+        cancel3.token(),
+    );
+    let rt_res = Arc::clone(&runtime);
+    let rt_rev = Arc::clone(&runtime);
+    let ws_rev = canonical.clone();
+    let (r_res, r_rev) = tokio::join!(
+        rt_res.resolve_approval(ResolveApprovalInput {
+            session_id: "s-c3".into(),
+            run_id: "run-c3".into(),
+            tool_use_id: "call-c3".into(),
+            decision: ApprovalDecisionDto::ApproveAndRemember {
+                option_id: "cmd_prefix:cargo_test".into(),
+                scope: RememberScope::Workspace,
+            },
+        }),
+        rt_rev.revoke_workspace_trust(RevokeWorkspaceTrustInput {
+            workspace_key: ws_rev,
+            target: RevokeTrustTargetDto::All,
+        }),
+    );
+    assert!(r_res.unwrap().resolved);
+    assert!(r_rev.is_ok());
+
+    runtime.sessions.runs().release("s-c1", "run-c1");
+    runtime.sessions.runs().release("s-c2", "run-c2");
+    runtime.sessions.runs().release("s-c3", "run-c3");
+}
