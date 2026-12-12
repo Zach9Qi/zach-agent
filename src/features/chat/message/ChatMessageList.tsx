@@ -6,6 +6,9 @@ import type { TerminalShellSyntax } from "@/types/ipc-terminal";
 import type { ApprovalCardItem, ChatMessage, TimelineStep } from "@/types/ui-chat";
 
 import { ApprovalCard } from "../approval/ApprovalCard";
+import { ImageRefChip, MessageAttachments } from "../attachments/AttachmentViews";
+import { splitImageRefTokens } from "../attachments/image-attachments";
+import { useAttachmentUi } from "../attachments/use-composer-attachments";
 import {
   formatStreamCompactingPhase,
   interleaveMessagesAndCompactions,
@@ -41,8 +44,8 @@ const EMPTY_STEP_APPROVAL_ASSIGNMENT = {
 };
 
 // 用户消息不解析 Markdown（spec T-031 Q1）：按双换行分段、单换行折行安全渲染，严禁拼接原始 HTML。
-// 用户常粘贴日志、路径和带 `*`、`#`、`_` 的片段，原样显示才与输入框里看到的一致。
-function renderParagraphs(text: string): ReactNode {
+// 命中会话已知 `#N` 图片序号时渲染可交互引用芯片（T-125），其余文本原样显示。
+function renderParagraphs(text: string, knownSeqNos: ReadonlySet<number>): ReactNode {
   const paragraphs = text.split(/\n{2,}/);
   return paragraphs.map((paragraph, paragraphIndex) => {
     const lines = paragraph.split("\n");
@@ -51,7 +54,13 @@ function renderParagraphs(text: string): ReactNode {
         {lines.map((line, lineIndex) => (
           <Fragment key={lineIndex}>
             {lineIndex > 0 && <br />}
-            {line}
+            {splitImageRefTokens(line, knownSeqNos).map((seg, segIdx) =>
+              seg.kind === "ref" ? (
+                <ImageRefChip key={`${lineIndex}-${segIdx}`} seqNo={seg.seqNo} container="user" />
+              ) : (
+                <Fragment key={`${lineIndex}-${segIdx}`}>{seg.value}</Fragment>
+              ),
+            )}
           </Fragment>
         ))}
       </p>
@@ -88,10 +97,16 @@ const UserMessageRow = memo(function UserMessageRow({
   rewindBusy,
   onRequestRewind,
 }: UserMessageRowProps) {
+  const { knownSeqNos } = useAttachmentUi();
+  const hasAttachments = (message.attachments?.length ?? 0) > 0;
+  const hasText = message.content.trim() !== "";
   return (
     <div data-message-role="user" className="group flex flex-col items-end">
-      <div className="max-w-[88%] min-w-0 space-y-3 rounded-lg border border-accent-border bg-accent-tint px-4 py-2.5 text-body text-fg @lg:max-w-[78%]">
-        {renderParagraphs(message.content)}
+      <div className="max-w-[88%] min-w-0 space-y-2.5 rounded-lg border border-accent-border bg-accent-tint px-4 py-2.5 text-body text-fg @lg:max-w-[78%]">
+        {hasAttachments && message.attachments && (
+          <MessageAttachments attachments={message.attachments} />
+        )}
+        {hasText && renderParagraphs(message.content, knownSeqNos)}
       </div>
       <UserMessageFooter
         message={message}

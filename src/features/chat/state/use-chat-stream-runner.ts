@@ -6,6 +6,7 @@ import type { ApprovalMode } from "@/types/ipc-common";
 import type { ChatMessage } from "@/types/ui-chat";
 import type { WorkbenchView } from "@/types/ui-navigation";
 
+import type { ComposerDraft } from "../composer/slash-commands";
 import { createFrameBatcher } from "../timeline/frame-batcher";
 import {
   applyStepEvent,
@@ -35,7 +36,7 @@ export interface UseChatStreamRunnerOptions {
   coord: StreamRunnerCoordPort;
   activeSessionId: string | null;
   newSessionViewId: number;
-  readDraft: (sessionId: string | null) => string;
+  readDraft: (sessionId: string | null) => ComposerDraft | string;
   countUserMessages: (sessionId: string) => number;
   activeModel: string | null | undefined;
   isWorkspaceSaving: () => boolean;
@@ -256,11 +257,16 @@ function applyRunAck(ack: StartRunAck, ctx: RunAckContext) {
     ctx.resetPendingApprovalMode?.();
   }
 
+  if (ack.attachments?.length) {
+    ctx.runState.userMessage = { ...ctx.runState.userMessage, attachments: ack.attachments };
+  }
+
   ctx.sessionSink.applyRunAccepted({
     ackSessionId: ack.sessionId,
     runId: ack.runId,
     approvalMode: ack.approvalMode,
     ...(ack.workspaceRoot !== undefined ? { workspaceRoot: ack.workspaceRoot } : {}),
+    ...(ack.attachments?.length ? { attachments: ack.attachments } : {}),
     sessionIdForRequest: ctx.sessionIdForRequest,
     shouldFocusNewSession,
     content: ctx.content,
@@ -360,8 +366,13 @@ export function useChatStreamRunner({
   function handleSend() {
     if (!isDesktop || isWorkspaceSaving() || isApprovalModeSaving?.()) return;
     const target = coord.getSendTarget();
-    const content = readDraft(target.sessionIdForRequest).trim();
-    if (content === "") return;
+    const rawDraft = readDraft(target.sessionIdForRequest);
+    const draft: ComposerDraft =
+      typeof rawDraft === "string" ? { commandId: null, text: rawDraft } : rawDraft;
+    const content = draft.text.trim();
+    const pendingAttachments = draft.attachments ?? [];
+    const referencedAttachmentIds = draft.referencedAttachmentIds ?? [];
+    if (content === "" && pendingAttachments.length === 0) return;
 
     const plan = coord.beginRunAttempt(target);
     if (!plan) return;
@@ -454,6 +465,18 @@ export function useChatStreamRunner({
           : {}),
         ...(sessionIdForRequest === null && approvalModeForNewSession !== null
           ? { approvalMode: approvalModeForNewSession }
+          : {}),
+        ...(pendingAttachments.length > 0
+          ? {
+              attachments: pendingAttachments.map(({ filename, mediaType, base64Data }) => ({
+                filename,
+                mediaType,
+                base64Data,
+              })),
+            }
+          : {}),
+        ...(referencedAttachmentIds.length > 0
+          ? { referencedAttachmentIds: [...referencedAttachmentIds] }
           : {}),
       },
       {

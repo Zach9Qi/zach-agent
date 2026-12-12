@@ -5,6 +5,7 @@ import { Button } from "@/lib/ui/button";
 import type {
   CompactionTriggerKind,
   ContextStatusDto,
+  SessionAttachmentDto,
   SessionCompactionDto,
 } from "@/types/ipc-chat";
 import type { ApprovalDecision, ApprovalMode, IpcError } from "@/types/ipc-common";
@@ -17,6 +18,7 @@ import type {
 } from "@/types/ui-chat";
 import type { SettingsTabId } from "@/types/ui-navigation";
 
+import { AttachmentProvider } from "./attachments/AttachmentViews";
 import { isDisplayableExactContextStatus } from "./compaction/compaction-helpers";
 import { ChatComposer } from "./composer/ChatComposer";
 import { ChatEmptyState } from "./composer/ChatEmptyState";
@@ -42,6 +44,7 @@ export interface ChatRuntimeSlice {
 }
 
 export interface ChatConversationSlice {
+  sessionId?: string | null;
   loading?: boolean;
   messages: ChatMessage[];
   draft: ComposerDraft;
@@ -340,11 +343,28 @@ export function ChatWorkspace({
     />
   );
 
+  function handleReferenceHistoryAttachment(att: SessionAttachmentDto) {
+    const prevRefs = conversation.draft.referencedAttachmentIds ?? [];
+    const nextRefs = prevRefs.includes(att.id) ? prevRefs : [...prevRefs, att.id];
+    const sep =
+      conversation.draft.text.length > 0 && !/\s$/.test(conversation.draft.text) ? " " : "";
+    conversation.onDraftChange({
+      ...conversation.draft,
+      text: `${conversation.draft.text}${sep}#${att.seqNo} `,
+      referencedAttachmentIds: nextRefs,
+    });
+  }
+
   return (
-    <div
-      data-approval-mode={approvalMode?.mode}
-      className="@container flex min-w-0 flex-1 flex-col"
+    <AttachmentProvider
+      sessionId={conversation.sessionId ?? null}
+      messages={messages}
+      onReferenceHistoryAttachment={handleReferenceHistoryAttachment}
     >
+      <div
+        data-approval-mode={approvalMode?.mode}
+        className="@container flex min-w-0 flex-1 flex-col"
+      >
       {!hasConversation ? (
         <ChatEmptyState
           isDesktop={isDesktop}
@@ -435,6 +455,7 @@ export function ChatWorkspace({
           )}
         </div>
       </div>
-    </div>
+      </div>
+    </AttachmentProvider>
   );
 }

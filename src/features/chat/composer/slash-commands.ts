@@ -3,12 +3,15 @@
 
 import { matchesQuery } from "@/lib/search-query";
 import { findEdgeEnabledIndex, findNextEnabledIndex } from "@/lib/ui/option-navigation";
+import type { PendingImageAttachment } from "@/types/ui-chat";
 
 export type SlashCommandId = "compact";
 
 export interface ComposerDraft {
   readonly commandId: SlashCommandId | null;
   readonly text: string;
+  readonly attachments?: readonly PendingImageAttachment[];
+  readonly referencedAttachmentIds?: readonly string[];
 }
 
 export const EMPTY_COMPOSER_DRAFT: ComposerDraft = {
@@ -21,7 +24,13 @@ export function plainDraft(text: string): ComposerDraft {
 }
 
 export function areComposerDraftsEqual(a: ComposerDraft, b: ComposerDraft): boolean {
-  return a.commandId === b.commandId && a.text === b.text;
+  if (a.commandId !== b.commandId || a.text !== b.text) return false;
+  const aAtt = a.attachments ?? [];
+  const bAtt = b.attachments ?? [];
+  if (aAtt.length !== bAtt.length || aAtt.some((item, i) => item.id !== bAtt[i]?.id)) return false;
+  const aRef = a.referencedAttachmentIds ?? [];
+  const bRef = b.referencedAttachmentIds ?? [];
+  return aRef.length === bRef.length && aRef.every((id, i) => id === bRef[i]);
 }
 
 export interface SlashCommandContext {
@@ -170,17 +179,23 @@ export function applyComposerTextChange(
   currentDraft: ComposerDraft,
   nextText: string,
 ): ComposerDraft {
+  const carry = {
+    ...(currentDraft.attachments?.length ? { attachments: currentDraft.attachments } : {}),
+    ...(currentDraft.referencedAttachmentIds?.length
+      ? { referencedAttachmentIds: currentDraft.referencedAttachmentIds }
+      : {}),
+  };
   if (currentDraft.commandId !== null) {
-    return { commandId: currentDraft.commandId, text: nextText };
+    return { commandId: currentDraft.commandId, text: nextText, ...carry };
   }
   const match = SLASH_COMMAND_WITH_WHITESPACE_RE.exec(nextText);
   if (match) {
     const matched = findCommandByToken(match[1] ?? "");
     if (matched) {
-      return { commandId: matched.id, text: match[2] ?? "" };
+      return { commandId: matched.id, text: match[2] ?? "", ...carry };
     }
   }
-  return plainDraft(nextText);
+  return Object.keys(carry).length > 0 ? { commandId: null, text: nextText, ...carry } : plainDraft(nextText);
 }
 
 /** 识别不含参数的精确单段已知命令（大小写不敏感，如 `/compact`、`/COMPACT`）。 */
@@ -264,6 +279,9 @@ export function resolveComposerSubmission(draft: ComposerDraft): ComposerSubmiss
   }
   const trimmed = draft.text.trim();
   if (trimmed === "") {
+    if ((draft.attachments?.length ?? 0) > 0) {
+      return { kind: "message", content: "" };
+    }
     return { kind: "blocked", reason: "empty" };
   }
   const plainCommand = parsePlainSlashCommand(trimmed);

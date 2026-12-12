@@ -213,6 +213,32 @@ describe("前端分层：违规必须被拦截并给出修复方法", () => {
     expect(await layerErrors("src/lib/sample.ts", code)).toHaveLength(1);
   });
 
+  it("全仓 src/（含 services）严禁导入 @tauri-apps/api/event 或调用 onDragDropEvent（ADR-0030 / T-125）", async () => {
+    const staticEvent = await lint(
+      "src/services/sample.ts",
+      'import { listen } from "@tauri-apps/api/event";\nexport const f = listen;\n',
+    );
+    expect(staticEvent.some((m) => m.ruleId === "no-restricted-imports")).toBe(true);
+
+    const dynamicEvent = await lint(
+      "src/services/sample.ts",
+      'export const load = () => import("@tauri-apps/api/event");\n',
+    );
+    expect(dynamicEvent.some((m) => m.ruleId === "no-restricted-syntax")).toBe(true);
+
+    const memberDrop = await lint(
+      "src/services/sample.ts",
+      "export function bind(win: { onDragDropEvent: () => void }) { return win.onDragDropEvent(); }\n",
+    );
+    expect(memberDrop.some((m) => m.ruleId === "no-restricted-syntax")).toBe(true);
+
+    const directDrop = await lint(
+      "src/features/chat/Sample.ts",
+      "declare function onDragDropEvent(): void;\nexport function bind() { return onDragDropEvent(); }\n",
+    );
+    expect(directDrop.some((m) => m.ruleId === "no-restricted-syntax")).toBe(true);
+  });
+
   // 审查 T-002 首轮：规则只匹配 .ts/.tsx 时，其他脚本扩展名可以整个绕过分层检查。
   it.each(["mts", "cts", "js", "jsx", "mjs", "cjs"])(
     "%s 文件同样受分层与 Tauri IPC 约束",

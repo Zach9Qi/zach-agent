@@ -2,10 +2,13 @@
 
 import type { AppInfo } from "../../types/ipc-app-info";
 import type {
+  AttachmentDataDto,
   ChatMessageDto,
   ChatStreamEnvelope,
   ChatStreamEvent,
   ContextStatusDto,
+  ImageDropEventDto,
+  PickedImageFilesDto,
   RewindPreviewDto,
   RunFinishedOutcome,
   SessionCompactionDto,
@@ -126,6 +129,8 @@ export interface TauriMockCoreConfig {
   terminalCreateError?: IpcError;
   sendPlans?: MockSendPlan[];
   dialogPaths?: Array<string | null>;
+  initialAttachmentData?: Record<string, AttachmentDataDto>;
+  pickedImagesQueue?: PickedImageFilesDto[];
   invalidWorkspaces?: string[];
   resolveApprovalOutcomes?: MockResolveApprovalOutcome[];
   rewindPreviews?: Record<string, Partial<RewindPreviewDto>>;
@@ -154,6 +159,7 @@ export interface TauriMockCore {
   emitTerminalData: (terminalId: string, data: string) => void;
   emitTerminalExited: (terminalId: string, exitCode: number) => void;
   emitTerminalRegistryEvent: (event: TerminalRegistryEvent) => void;
+  emitImageDrop: (event: ImageDropEventDto) => void;
   getStatus: () => RuntimeStatusDto;
   setStatus: (next: RuntimeStatusDto) => void;
   applyRefreshedModels: (
@@ -199,6 +205,10 @@ export interface MockRuntimeContext {
   readonly messagesBySession: Map<string, ChatMessageDto[]>;
   readonly compactionsBySession: Map<string, SessionCompactionDto[]>;
   readonly contextStatusBySession: Map<string, ContextStatusDto>;
+  readonly attachmentDataById: Map<string, { sessionId: string; data: AttachmentDataDto }>;
+  readonly pickedImagesQueue: PickedImageFilesDto[];
+  imageDropChannelId: number | null;
+  attachmentCounter: number;
   readonly sendPlans: MockSendPlan[];
   readonly refreshModelsQueue: MockRefreshModelsOutcome[];
   readonly testModelQueue: MockTestModelOutcome[];

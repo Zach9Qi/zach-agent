@@ -4,6 +4,7 @@ import type {
   ChatStreamEnvelope,
   RunFinishedOutcome,
   SendMessageInput,
+  SessionAttachmentDto,
   SessionSummaryDto,
   StartRunAck,
 } from "../../types/ipc-chat";
@@ -136,7 +137,8 @@ export function handleSendMessage(
   args: Record<string, unknown>,
 ): Promise<StartRunAck> {
   const input = args.input as SendMessageInput | undefined;
-  if (!input || !input.content.trim()) {
+  const incomingAttachments = input?.attachments ?? [];
+  if (!input || (!input.content.trim() && incomingAttachments.length === 0)) {
     return Promise.reject(invalidInput("消息内容不能为空"));
   }
   const activeProfile = ctx.status.profiles.find((p) => p.id === ctx.status.activeProfileId) ?? null;
@@ -199,10 +201,11 @@ export function handleSendMessage(
   const now = Date.now();
   if (!ctx.sessions.has(sessionId)) {
     const firstLine = input.content.trim().split(/\r?\n/)[0]?.trim() ?? "";
+    const fallbackImageTitle = incomingAttachments[0]?.filename.trim() || "图片 #1";
     const initialMode: ApprovalMode = input.approvalMode ?? ctx.policy.defaultMode;
     ctx.sessions.set(sessionId, {
       id: sessionId,
-      title: Array.from(firstLine).slice(0, 48).join("") || "新对话",
+      title: Array.from(firstLine).slice(0, 48).join("") || fallbackImageTitle,
       model: ctx.status.activeModel,
       ...(effectiveWorkspaceRoot !== undefined ? { workspaceRoot: effectiveWorkspaceRoot } : {}),
       approvalMode: initialMode,
@@ -224,11 +227,37 @@ export function handleSendMessage(
   const history = ctx.messagesBySession.get(sessionId) ?? [];
   const committedUserId = `mock-user-${++ctx.messageCounter}`;
   const turnSeq = history.length;
+  let maxSeqNo = 0;
+  for (const msg of history) {
+    for (const att of msg.attachments ?? []) {
+      if (att.seqNo > maxSeqNo) maxSeqNo = att.seqNo;
+    }
+  }
+  const createdAttachments: SessionAttachmentDto[] = incomingAttachments.map((att, idx) => {
+    const id = `mock-att-${++ctx.attachmentCounter}`;
+    const seqNo = maxSeqNo + idx + 1;
+    ctx.attachmentDataById.set(id, {
+      sessionId,
+      data: { status: "active", dataUrl: `data:${att.mediaType};base64,${att.base64Data}` },
+    });
+    return {
+      id,
+      seqNo,
+      messageSeq: turnSeq,
+      filename: att.filename,
+      mediaType: att.mediaType,
+      byteSize: Math.floor((att.base64Data.length * 3) / 4),
+      width: 64,
+      height: 64,
+      createdAtMs: now,
+    };
+  });
   history.push({
     id: committedUserId,
     role: "user",
     content: input.content,
     createdAtMs: now,
+    ...(createdAttachments.length > 0 ? { attachments: createdAttachments } : {}),
   });
   ctx.messagesBySession.set(sessionId, history);
 
@@ -338,6 +367,7 @@ export function handleSendMessage(
     runId,
     approvalMode: ackApprovalMode,
     ...(ackWorkspace !== undefined ? { workspaceRoot: ackWorkspace } : {}),
+    ...(createdAttachments.length > 0 ? { attachments: createdAttachments } : {}),
   };
   const intercepted = ctx.hooks?.interceptSendMessage?.(ack);
   return intercepted ?? Promise.resolve(ack);

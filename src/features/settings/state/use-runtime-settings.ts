@@ -11,6 +11,7 @@ import {
   saveProviderProfile,
   saveSecurityPolicy,
   setActiveModel,
+  setAttachmentRetentionDays,
   setCompactionSettings,
   setMaxSteps,
   setModelFavorite,
@@ -229,6 +230,14 @@ export function useRuntimeSettings({ isDesktop, onApiKeyReady }: UseRuntimeSetti
     return updated;
   }
 
+  async function handleSetAttachmentRetentionDays(
+    retentionDays: number,
+  ): Promise<RuntimeStatusDto> {
+    const updated = await setAttachmentRetentionDays({ retentionDays });
+    applyUpdatedRuntimeStatus(updated);
+    return updated;
+  }
+
   async function handleSyncModels(
     input: SyncProviderModelsInput,
   ): Promise<SyncProviderModelsResult> {
@@ -341,6 +350,7 @@ export function useRuntimeSettings({ isDesktop, onApiKeyReady }: UseRuntimeSetti
     onTestModel: handleTestModel,
     onSetMaxSteps: handleSetMaxSteps,
     onSetCompactionSettings: handleSetCompactionSettings,
+    onSetAttachmentRetentionDays: handleSetAttachmentRetentionDays,
   };
 
   const settingsSecurity: SettingsSecuritySlice = {
