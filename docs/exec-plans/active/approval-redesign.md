@@ -18,7 +18,7 @@ updated: 2026-12-12
 | 阶段 | 任务 | 风险 | 依赖 | 文件所有权摘要 |
 |---|---|---|---|---|
 | Wave 1（阻塞前置） | [T-108](../../specs/T-108-approval-core-and-ipc-redesign.md)：后端全量重构、36 命令/IPC 黄金契约与前端最小绿灯收敛 | high | - | `crates/**`、`src-tauri/**`、`src/types/**`、`src/shared/builtin-tools.ts`、`src/services/**`、`src/test/**`、`e2e/tauri-mock.ts`、`src/app/App.tsx`、删 `SecurityRuleDialog.tsx` 及消费端最小适配 |
-| Wave 2（并行左支） | [T-109](../../specs/T-109-chat-approval-mode-and-card-ui.md)：对话输入舱模式胶囊与升级审批卡 UI | medium | T-108 | 仅限 `src/features/chat/**`、`src/app/hooks/**`、`src/dev/design-specimen/{ApprovalCard,Composer}.tsx`、`e2e/approval-workspace.spec.ts`、`e2e/step-timeline-live.spec.ts`（禁碰 `src/features/settings/` 与 `src/app/App.tsx`） |
+| Wave 2（并行左支） | [T-109](../../specs/T-109-chat-approval-mode-and-card-ui.md)：对话输入舱模式胶囊与升级审批卡 UI | medium | T-108 | 仅限 `src/features/chat/**`、`src/app/hooks/**`、`src/dev/design-specimen/{ApprovalCard,Composer,Conversation}.tsx`、`e2e/approval-workspace.spec.ts`、`e2e/step-timeline-live.spec.ts`、`e2e/screenshot.test.ts`（禁碰 `src/features/settings/` 与 `src/app/App.tsx`） |
 | Wave 2（并行右支） | [T-110](../../specs/T-110-settings-security-policy-redesign.md)：`安全与权限` 设置页三分组重构与检索收敛 | medium | T-108 | 仅限 `src/features/settings/**`、`e2e/settings-providers-policy.spec.ts`、`e2e/smoke.spec.ts` 安全 Tab（禁碰 `src/features/chat/` 与 `src/app/`） |
 
 ## 关键约束与交接约定

@@ -15,8 +15,8 @@ task: T-109
 - **允许修改（严格排他）**：
   - `src/features/chat/**`（如新建 `composer/ApprovalModeSwitcher.tsx`、`ChatWorkspace.tsx`、`approval/ApprovalCard.tsx` 及对应 Vitest 单测）
   - `src/app/hooks/**`（如 `use-session-approval-mode.ts`、`use-workbench-controller.ts`、`use-chat-stream-runner.ts`、`use-session-approvals.ts`、`session-helpers.ts` 及 hook 单测）
-  - `src/dev/design-specimen/ApprovalCard.tsx`、`src/dev/design-specimen/Composer.tsx`（同步移除旧高风险琥珀态样本，补充新版审批卡与输入舱模式胶囊展示）
-  - `e2e/approval-workspace.spec.ts`、`e2e/step-timeline-live.spec.ts`
+  - `src/dev/design-specimen/ApprovalCard.tsx`、`src/dev/design-specimen/Composer.tsx`、`src/dev/design-specimen/Conversation.tsx`（同步移除旧 `risk` 属性与高风险琥珀态样本，补充新版审批卡与输入舱模式胶囊展示）
+  - `e2e/approval-workspace.spec.ts`、`e2e/step-timeline-live.spec.ts`、`e2e/screenshot.test.ts`（若调整审批卡视觉锚点用例标题，同步对齐该断言）
 - **严禁触碰（防与 `T-110` 及基础契约层冲突）**：
   - 严禁修改 `src/features/settings/**`
   - 严禁修改 `src/app/App.tsx`、`src/types/**`、`src/services/**`、`e2e/tauri-mock.ts`、`e2e/settings-providers-policy.spec.ts`、`e2e/smoke.spec.ts`、`crates/**`、`src-tauri/**`
