@@ -577,7 +577,7 @@ describe("App 桌面工作台：独立设置页、服务商同步与模型连通
           windowTokensKnown: true,
           inputBudgetTokens: 90_000,
           autoCompactThresholdTokens: 76_500,
-          usageSource: "exact_plus_delta",
+          usageSource: "exact",
           compactionRecommended: false,
           appliedMicroPrune: false,
           appliedHardTruncate: false,
