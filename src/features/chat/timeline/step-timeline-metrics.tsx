@@ -3,6 +3,7 @@
 import { ArrowDown, ArrowUp, Gauge } from "lucide-react";
 
 import { cn } from "@/lib/cn";
+import { formatDuration, formatExactDuration, formatLiveDuration } from "@/lib/format";
 import { formatExactMicroUsdCost, formatMicroUsdCost } from "@/shared/model-metadata";
 import type { TimelineStep } from "@/types/ui-chat";
 
@@ -11,8 +12,6 @@ import {
   computeTokensPerSecond,
   formatCompactRate,
   formatCompactTokenCount,
-  formatDuration,
-  formatLiveSeconds,
   formatTokenCount,
   formatTokensPerSecond,
   type DirectionalTokens,
@@ -187,7 +186,7 @@ export function Metric({
         if (liveMs !== undefined && liveMs >= 100) {
           return (
             <span data-row-metric className="shrink-0 text-meta text-fg-secondary tabular-nums">
-              {formatLiveSeconds(liveMs)}
+              {formatLiveDuration(liveMs)}
             </span>
           );
         }
@@ -205,7 +204,7 @@ export function Metric({
           data-row-metric
           className="inline-flex shrink-0 items-center gap-1.5 text-meta text-fg-secondary tabular-nums"
         >
-          <span>{formatLiveSeconds(liveMs)}</span>
+          <span>{formatLiveDuration(liveMs)}</span>
           <BreathingDot />
         </span>
       );
@@ -213,9 +212,15 @@ export function Metric({
     return <BreathingDot />;
   }
   if (durationMs === undefined) return null;
+  const compactDuration = formatDuration(durationMs);
+  const exactDuration = formatExactDuration(durationMs);
   return (
-    <span data-row-metric className="shrink-0 text-meta text-fg-secondary tabular-nums">
-      {formatDuration(durationMs)}
+    <span
+      data-row-metric
+      title={exactDuration !== compactDuration ? exactDuration : undefined}
+      className="shrink-0 text-meta text-fg-secondary tabular-nums"
+    >
+      {compactDuration}
     </span>
   );
 }
@@ -298,13 +303,13 @@ export function UsageDetail({
   const rate = computeTokensPerSecond(step);
   const timingFields: DetailField[] = [];
   if (step.firstTokenMs !== undefined) {
-    timingFields.push({ key: "firstToken", label: "首字", value: formatDuration(step.firstTokenMs) });
+    timingFields.push({ key: "firstToken", label: "首字", value: formatExactDuration(step.firstTokenMs) });
   }
   if (step.modelDurationMs !== undefined) {
-    timingFields.push({ key: "modelDuration", label: "模型", value: formatDuration(step.modelDurationMs) });
+    timingFields.push({ key: "modelDuration", label: "模型", value: formatExactDuration(step.modelDurationMs) });
   }
   if (step.durationMs !== undefined) {
-    timingFields.push({ key: "stepDuration", label: "整步", value: formatDuration(step.durationMs) });
+    timingFields.push({ key: "stepDuration", label: "整步", value: formatExactDuration(step.durationMs) });
   }
   if (rate !== null) {
     timingFields.push({ key: "rate", label: "速率", value: formatTokensPerSecond(rate) });

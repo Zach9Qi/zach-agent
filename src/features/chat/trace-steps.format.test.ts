@@ -15,8 +15,6 @@ import {
   describeToolTarget,
   formatCompactRate,
   formatCompactTokenCount,
-  formatDuration,
-  formatLiveSeconds,
   formatStepCostTitle,
   formatStepStatusLabel,
   formatTokenCount,
@@ -122,9 +120,7 @@ describe("胶囊文案与格式化", () => {
     expect(formatCompactRate(1234)).toBe("1.2k");
   });
 
-  it("耗时、千分位上下行 Token、输出速率与工具目标/出参格式化", () => {
-    expect(formatDuration(42)).toBe("42ms");
-    expect(formatDuration(1234)).toBe("1.2s");
+  it("千分位上下行 Token、输出速率与工具目标/出参格式化", () => {
     expect(formatTokenCount(0)).toBe("0");
     expect(formatTokenCount(999)).toBe("999");
     expect(formatTokenCount(1240)).toBe("1,240");
@@ -221,6 +217,12 @@ describe("胶囊文案与格式化", () => {
     expect(fast && formatTurnRateTitle(fast)).toBe(
       "本轮平均速率 100.0 tok/s：下行 50 / 纯生成 500ms（统计 1 步）",
     );
+    const longDecode = computeTurnOutputRate([
+      { modelDurationMs: 125_000, usage: { inputTokens: 1000, outputTokens: 6_250 } },
+    ]);
+    expect(longDecode && formatTurnRateTitle(longDecode)).toBe(
+      "本轮平均速率 50.0 tok/s：下行 6,250 / 纯生成 2m 05s（统计 1 步）",
+    );
 
     // 空列表或全部不可计算返回 null，绝不虚构 0 tok/s。
     expect(computeTurnOutputRate([])).toBeNull();
@@ -264,12 +266,7 @@ describe("胶囊文案与格式化", () => {
 });
 
 describe("T-040 实时计时纯函数、真实 Token 聚合与 5 阶段流式文案", () => {
-  it("formatLiveSeconds、computeLiveElapsedMs 与 computeTurnLiveElapsedMs 扣除审批等待且缺 startedAtMs 不虚构 0.0s", () => {
-    expect(formatLiveSeconds(0)).toBe("0.0s");
-    expect(formatLiveSeconds(-120)).toBe("0.0s");
-    expect(formatLiveSeconds(420)).toBe("0.4s");
-    expect(formatLiveSeconds(12_340)).toBe("12.3s");
-
+  it("computeLiveElapsedMs 与 computeTurnLiveElapsedMs 扣除审批等待且缺 startedAtMs 不虚构 0.0s", () => {
     // 缺失 startedAtMs 返回 undefined，绝不虚构 0.0s。
     expect(computeLiveElapsedMs({}, 5000)).toBeUndefined();
     // 正常运行、审批暂停与审批恢复后扣除 excludedWaitMs。

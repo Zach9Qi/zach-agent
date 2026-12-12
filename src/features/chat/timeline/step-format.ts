@@ -1,6 +1,7 @@
 // 步骤与工具调用的纯格式化与指标统计函数（耗时、秒表、Token 缩写与聚合、速率、摘要、工具目标与出入参）。
 // 零同层依赖，供 tool-presenters、step-projection、StepTimeline 与 ChatWorkspace 共同复用，彻底打断循环依赖。
 
+import { formatExactDuration } from "@/lib/format";
 import { asArgRecord } from "@/shared/builtin-tools";
 import { formatExactMicroUsdCost } from "@/shared/model-metadata";
 import type { RunFinishedOutcome, TokenUsageDto, ToolOutputDto } from "@/types/ipc-chat";
@@ -18,16 +19,6 @@ export interface LiveTimingTarget {
 export interface DirectionalTokens {
   inputTokens?: number | undefined;
   outputTokens?: number | undefined;
-}
-
-export function formatDuration(ms: number): string {
-  if (ms < 1000) return `${Math.max(0, Math.round(ms))}ms`;
-  return `${(ms / 1000).toFixed(1)}s`;
-}
-
-/** 运行中实时秒表格式：统一保留 1 位小数（如 `0.4s`、`12.3s`），配合 `tabular-nums` 防抖动（ADR-0019 第 2 节）。 */
-export function formatLiveSeconds(ms: number): string {
-  return `${(Math.max(0, ms) / 1000).toFixed(1)}s`;
 }
 
 /**
@@ -270,7 +261,7 @@ export function formatTokensPerSecond(rate: number): string {
 
 /** 回合平均速率悬浮说明：精确速率、总下行与纯生成耗时及统计步数（T-056）。 */
 export function formatTurnRateTitle(stats: TurnOutputRateStats): string {
-  return `本轮平均速率 ${formatTokensPerSecond(stats.rate)}：下行 ${formatTokenCount(stats.outputTokens)} / 纯生成 ${formatDuration(stats.decodeMs)}（统计 ${stats.steps} 步）`;
+  return `本轮平均速率 ${formatTokensPerSecond(stats.rate)}：下行 ${formatTokenCount(stats.outputTokens)} / 纯生成 ${formatExactDuration(stats.decodeMs)}（统计 ${stats.steps} 步）`;
 }
 
 export interface StepCostSummary {

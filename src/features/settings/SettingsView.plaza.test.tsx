@@ -406,10 +406,15 @@ describe("SettingsView 模型广场、按需同步与独立模型测试区", () 
     expect(pendingProbes).toHaveLength(7);
     expect(pendingProbes[6]?.model).toBe("claude-batch-2");
     await act(async () => {
-      pendingProbes[6]?.resolve({ model: "claude-batch-2", latencyMs: 145 });
+      pendingProbes[6]?.resolve({ model: "claude-batch-2", latencyMs: 1_450 });
       await Promise.resolve();
     });
-    expect(await within(testRegion).findByText("已连通 · 145ms")).toBeVisible();
+    expect(await within(testRegion).findByText("已连通 · 1.5s")).toBeVisible();
+    expect(
+      within(testRegion).getByRole("button", {
+        name: "重新测试 批量测试节点 模型 claude-batch-2 连通性（上次耗时 1.5s）",
+      }),
+    ).toBeInTheDocument();
     expect(within(testRegion).queryByRole("alert")).toBeNull();
 
     await user.click(within(testRegion).getByRole("button", { name: "清空结果" }));

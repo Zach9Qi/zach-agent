@@ -5,6 +5,7 @@ import { AlignLeft, ChevronRight, Clock, ListChecks, ListTree } from "lucide-rea
 import { memo, useId, useMemo, useState } from "react";
 
 import { cn } from "@/lib/cn";
+import { formatDuration, formatExactDuration, formatLiveDuration } from "@/lib/format";
 import { Collapse } from "@/lib/ui/collapse";
 import type { TokenUsageDto } from "@/types/ipc-chat";
 import type { ApprovalDecision, Platform } from "@/types/ipc-common";
@@ -22,8 +23,6 @@ import {
   aggregateTurnTokens,
   computeTurnLiveElapsedMs,
   computeTurnOutputRate,
-  formatDuration,
-  formatLiveSeconds,
   formatTurnCostTitle,
   formatTurnRateTitle,
 } from "./step-format";
@@ -151,9 +150,13 @@ export const StepTimeline = memo(function StepTimeline({
   const summaryDurationText =
     summaryDurationMs !== undefined
       ? isRunning
-        ? formatLiveSeconds(summaryDurationMs)
+        ? formatLiveDuration(summaryDurationMs)
         : formatDuration(summaryDurationMs)
       : null;
+  const summaryDurationTitle =
+    !isRunning && summaryDurationMs !== undefined
+      ? `本轮累计耗时 ${formatExactDuration(summaryDurationMs)}`
+      : undefined;
   // 本轮平均速率与缓存命中率仅在终态展示，避免运行中波动并保持过程叙事流汇总条精简（T-056）。
   const summaryRate = useMemo(
     () => (isRunning ? null : computeTurnOutputRate(steps)),
@@ -217,7 +220,11 @@ export const StepTimeline = memo(function StepTimeline({
               {hasSummaryTiming && (
                 <span data-metric-group="duration" className={MICRO_GROUP_CLASS}>
                   {summaryDurationText && (
-                    <span data-summary-duration className="inline-flex items-center gap-1">
+                    <span
+                      data-summary-duration
+                      title={summaryDurationTitle}
+                      className="inline-flex items-center gap-1"
+                    >
                       <Clock size={12} strokeWidth={1.6} aria-hidden className="shrink-0 text-fg-secondary" />
                       <span className="font-medium text-fg">{summaryDurationText}</span>
                     </span>

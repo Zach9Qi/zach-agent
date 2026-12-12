@@ -6,7 +6,6 @@ import type { TimelineStep } from "@/types/ui-chat";
 import {
   computeSessionMetrics,
   formatSessionCostTitle,
-  formatSessionDuration,
   formatSessionDurationTitle,
   formatSessionRateTitle,
 } from "./metrics/session-metrics";
@@ -22,28 +21,19 @@ function makeStep(overrides: Partial<TimelineStep> = {}): TimelineStep {
 }
 
 describe("session-metrics 会话级指标聚合与格式化", () => {
-  it("formatSessionDuration 覆盖 ms / s / m / h 自适应格式与四舍五入进位边界", () => {
-    expect(formatSessionDuration(0)).toBe("0ms");
-    expect(formatSessionDuration(420)).toBe("420ms");
-    expect(formatSessionDuration(999.6)).toBe("1.0s");
-    expect(formatSessionDuration(18_400)).toBe("18.4s");
-    expect(formatSessionDuration(59_940)).toBe("59.9s");
-    expect(formatSessionDuration(59_960)).toBe("1m 00s");
-    expect(formatSessionDuration(84_000)).toBe("1m 24s");
-    expect(formatSessionDuration(135_000)).toBe("2m 15s");
-    expect(formatSessionDuration(3_599_400)).toBe("59m 59s");
-    expect(formatSessionDuration(3_599_600)).toBe("1h 00m");
-    expect(formatSessionDuration(3_912_000)).toBe("1h 05m");
-    expect(formatSessionDuration(-50)).toBe("0ms");
-  });
-
-  it("formatSessionDurationTitle 在 1 小时及以上保留秒级精度并附统计步数", () => {
+  it("formatSessionDurationTitle 与 formatSessionRateTitle 跨分时区间保持精确自适应时长", () => {
     expect(formatSessionDurationTitle({ totalMs: 84_000, steps: 4 })).toBe(
       "本会话累计执行耗时 1m 24s（统计 4 步）",
     );
     expect(formatSessionDurationTitle({ totalMs: 3_912_000, steps: 12 })).toBe(
       "本会话累计执行耗时 1h 05m 12s（统计 12 步）",
     );
+    expect(
+      formatSessionRateTitle({ rate: 50, outputTokens: 6_750, decodeMs: 135_000, steps: 5 }),
+    ).toBe("本会话平均速率 50.0 tok/s：下行 6,750 / 纯生成 2m 15s（统计 5 步）");
+    expect(
+      formatSessionRateTitle({ rate: 40, outputTokens: 156_480, decodeMs: 3_912_000, steps: 30 }),
+    ).toBe("本会话平均速率 40.0 tok/s：下行 156,480 / 纯生成 1h 05m 12s（统计 30 步）");
   });
 
   it("跨多轮汇总累计耗时、加权纯生成速率与缓存命中率，跳过 running 步骤与流中 liveUsage", () => {

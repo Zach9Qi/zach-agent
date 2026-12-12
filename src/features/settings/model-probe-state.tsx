@@ -1,6 +1,7 @@
 import { Activity, AlertCircle, Check, RotateCw } from "lucide-react";
 
 import { cn } from "@/lib/cn";
+import { formatDuration } from "@/lib/format";
 import { Button } from "@/lib/ui/button";
 
 export type ModelProbeState =
@@ -30,7 +31,7 @@ function buildProbeLabel(
 }
 
 // 逐模型实际连通测试按钮（模型测试区与编辑弹窗共用）：
-// 静止态展示“测试”，排队态展示“排队中”，进行中展示中性呼吸点，成功展示“已连通 · Nms”（可复测），
+// 静止态展示“测试”，排队态展示“排队中”，进行中展示中性呼吸点，成功展示“已连通 · 耗时”（可复测），
 // 失败时右侧仅保留中性“重试”按钮，错误原因仅在行下 ModelProbeErrorRow 单处展示，避免一错两显。
 export function ModelProbeButton({
   modelId,
@@ -65,17 +66,18 @@ export function ModelProbeButton({
   }
 
   if (probe?.status === "ok") {
+    const latencyLabel = formatDuration(probe.latencyMs);
     return (
       <Button
         variant="plain"
-        aria-label={`${buildProbeLabel("重新测试", modelId, contextLabel)}（上次耗时 ${probe.latencyMs}ms）`}
+        aria-label={`${buildProbeLabel("重新测试", modelId, contextLabel)}（上次耗时 ${latencyLabel}）`}
         title="点击重新测试连通性"
         className="h-7 shrink-0 gap-1 px-2 text-meta text-success hover:text-success"
         disabled={disabled}
         onClick={onTest}
       >
         <Check size={13} strokeWidth={1.8} aria-hidden />
-        <span className="tabular-nums">已连通 · {probe.latencyMs}ms</span>
+        <span className="tabular-nums">已连通 · {latencyLabel}</span>
       </Button>
     );
   }

@@ -652,6 +652,7 @@ describe("presentTool 展开区（详情）", () => {
       presentTool(call("exec", { command: "x" }, { output, isError: true })).errorNote;
     expect(failed("exit 1\nboom")).toBe("退出码 1");
     expect(failed("timeout 30000ms")).toBe("超时（30.0s）已终止");
+    expect(failed("timeout 120000ms")).toBe("超时（2m 00s）已终止");
     expect(failed("工作目录不存在")).toBeUndefined();
     expect(presentTool(call("run_cmd", { cmd: "x" }, { output: "exit 1", isError: true })).errorNote).toBeUndefined();
   });
