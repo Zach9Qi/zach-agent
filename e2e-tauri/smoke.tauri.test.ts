@@ -276,21 +276,27 @@ describe("真实 Tauri 桌面窗口端到端 Smoke（D-001）", () => {
         await fillLabeledInput(browser, "API 密钥", TEST_API_KEY);
         await clickButtonByText(browser, "保存配置");
 
-        // 等待对话框关闭且自动模型同步请求落到本地 Mock 服务器。
+        // 等待对话框卸载、Mock 服务收到 /v1/models 且前端收到 refresh_provider_models 落盘后的同步完成反馈。
         await browser.waitUntil(
           async () => {
             const dialogs = await browser.$$(dialogXpath);
             const synced = mockServer.requests.some(
               (r) => r.method === "GET" && r.url.startsWith("/v1/models"),
             );
-            return dialogs.length === 0 && synced;
+            const statusReady = await browser.execute(() =>
+              Array.from(document.querySelectorAll('[role="status"]')).some((el) =>
+                (el.textContent ?? "").includes("已同步 1 个模型"),
+              ),
+            );
+            return dialogs.length === 0 && synced && statusReady;
           },
-          { timeout: 15_000, timeoutMsg: "保存配置后未完成自动模型同步" },
+          { timeout: 15_000, timeoutMsg: "保存配置后未完成自动模型同步与状态落盘" },
         );
 
         const backBtn = await waitForVisible(browser, 'button[aria-label="返回对话"]');
         await backBtn.click();
         await waitForVisible(browser, 'nav[aria-label="侧栏"]');
+        await waitForVisible(browser, `button[aria-label*="模型配置：${TEST_MODEL_ID}"]`);
         await waitForVisible(browser, "textarea");
 
         const userPrompt = "请验证真实窗口端到端闭环";
@@ -311,10 +317,18 @@ describe("真实 Tauri 桌面窗口端到端 Smoke（D-001）", () => {
 
         await browser.waitUntil(
           async () => {
-            const text = await browser.execute(() => document.body.innerText);
-            return text.includes(MOCK_REPLY_TEXT);
+            const state = await browser.execute((expectedReply: string) => {
+              const hasReply = document.body.innerText.includes(expectedReply);
+              const stopping = document.querySelector('button[aria-label="停止生成"]') !== null;
+              const sendReady = document.querySelector('button[aria-label="发送"]') !== null;
+              return hasReply && !stopping && sendReady;
+            }, MOCK_REPLY_TEXT);
+            return state;
           },
-          { timeout: 20_000, timeoutMsg: "未在真实对话流中收到本地 Mock SSE 回复" },
+          {
+            timeout: 20_000,
+            timeoutMsg: "未在真实对话流中收到本地 Mock SSE 回复并等到 run_finished 落盘完成",
+          },
         );
 
         const messageReq = mockServer.requests.find(
@@ -332,9 +346,10 @@ describe("真实 Tauri 桌面窗口端到端 Smoke（D-001）", () => {
         expect(await firstApp.readRuntimeErrors()).toEqual([]);
 
         // 关闭第 1 次应用进程，复用同一隔离目录重启验证真实持久化恢复。
-        await firstApp.stop();
+        const firstStop = await firstApp.stop();
         activeApps.pop();
         currentApp = null;
+        expect(firstStop.exitedGracefully, "第 1 轮应用关闭时应正常退出而非超时强杀").toBe(true);
 
         const restartedApp = await launchTauriApp({ dataDir: sharedDataDir });
         currentApp = restartedApp;
@@ -453,6 +468,15 @@ describe("真实 Tauri 桌面窗口端到端 Smoke（D-001）", () => {
           },
         );
         expect(await app.readRuntimeErrors()).toEqual([]);
+
+        // 显式关闭真窗，验证 RunEvent::Exit -> shutdown_terminals() 回收活跃 PTY 进程树且不超时强杀。
+        const stopResult = await app.stop();
+        activeApps.pop();
+        currentApp = null;
+        expect(
+          stopResult.exitedGracefully,
+          "关闭含活跃真 PTY 的主窗口后进程须在宽限期内优雅退出，不得触发强杀兜底",
+        ).toBe(true);
       },
     );
   });

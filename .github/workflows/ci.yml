@@ -351,14 +351,19 @@ jobs:
         run: bun install --frozen-lockfile
 
       - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
 
       - uses: Swatinem/rust-cache@v2
         with:
           workspaces: ". -> target"
           key: tauri-smoke
 
-      - name: e2e-harness 隔离模块单测
-        run: cargo test -p zach-agent --lib --features e2e-harness e2e_harness
+      - name: e2e-harness 特性 Clippy 检查
+        run: cargo clippy -p zach-agent --all-targets --features e2e-harness -- -D warnings
+
+      - name: e2e-harness 特性全量单元与集成测试
+        run: cargo test -p zach-agent --features e2e-harness
 
       - name: 真实 Tauri 窗口端到端 Smoke（Windows）
         run: bun run test:e2e:tauri

@@ -646,8 +646,10 @@ class WorkflowContractAlignmentTest(unittest.TestCase):
         self.assertTrue(smoke_block, "ci.yml 缺少 tauri-smoke job")
         self.assertIn("github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'", smoke_block)
         self.assertIn("runs-on: windows-latest", smoke_block)
+        self.assertIn("components: clippy", smoke_block)
+        self.assertIn("cargo clippy -p zach-agent --all-targets --features e2e-harness -- -D warnings", smoke_block)
+        self.assertIn("cargo test -p zach-agent --features e2e-harness", smoke_block)
         self.assertIn("bun run test:e2e:tauri", smoke_block)
-        self.assertIn("cargo test -p zach-agent --lib --features e2e-harness e2e_harness", smoke_block)
         self.assertIn("test-results/tauri-smoke", smoke_block)
 
 

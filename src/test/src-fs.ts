@@ -14,8 +14,12 @@ function toRepoRelPosix(filePath: string): string {
   return norm.replace(/^\.\//, "").replace(/^\//, "");
 }
 
-function readFilesByExts(exts: readonly string[], filter?: (relPath: string) => boolean): Map<string, string> {
-  const paths = ts.sys.readDirectory("src", exts).map(toRepoRelPosix).sort();
+function readFilesInDirByExts(
+  dir: string,
+  exts: readonly string[],
+  filter?: (relPath: string) => boolean,
+): Map<string, string> {
+  const paths = ts.sys.readDirectory(dir, exts).map(toRepoRelPosix).sort();
   const files = new Map<string, string>();
   for (const rel of paths) {
     if (filter && !filter(rel)) continue;
@@ -26,6 +30,10 @@ function readFilesByExts(exts: readonly string[], filter?: (relPath: string) => 
     files.set(rel, content);
   }
   return files;
+}
+
+function readFilesByExts(exts: readonly string[], filter?: (relPath: string) => boolean): Map<string, string> {
+  return readFilesInDirByExts("src", exts, filter);
 }
 
 export function isProductionSrcFile(relPath: string): boolean {
@@ -42,6 +50,10 @@ export function readProductionSrcFiles(): Map<string, string> {
 
 export function readSrcUnitTestFiles(): Map<string, string> {
   return readFilesByExts([".ts", ".tsx"], (rel) => rel.endsWith(".test.ts") || rel.endsWith(".test.tsx"));
+}
+
+export function readTauriSmokeTestFiles(): Map<string, string> {
+  return readFilesInDirByExts("e2e-tauri", [".ts"], (rel) => rel.endsWith(".test.ts"));
 }
 
 export function readAllSrcTsFiles(): Map<string, string> {

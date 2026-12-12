@@ -16,13 +16,17 @@ export interface RuntimeErrorRecord {
   message: string;
 }
 
+export interface StopAppResult {
+  exitedGracefully: boolean;
+}
+
 export interface RunningTauriApp {
   browser: Browser;
   dataDir: string;
   port: number;
   readRuntimeErrors: () => Promise<RuntimeErrorRecord[]>;
   saveScreenshot: (label: string) => Promise<string>;
-  stop: () => Promise<void>;
+  stop: () => Promise<StopAppResult>;
 }
 
 export interface LaunchTauriAppOptions {
@@ -35,8 +39,8 @@ export function resolveTauriSmokeBinary(): string {
   if (override) {
     return path.resolve(override);
   }
-  const exe = process.platform === "win32" ? "zach-agent.exe" : "zach-agent";
-  return path.join(REPO_ROOT, "target", "debug", exe);
+  const exe = process.platform === "win32" ? "zach-agent-e2e.exe" : "zach-agent-e2e";
+  return path.join(REPO_ROOT, "target", "tauri-smoke", exe);
 }
 
 export function createIsolatedDataDir(prefix = "zach-agent-tauri-smoke-"): string {
@@ -135,19 +139,19 @@ async function waitForWebDriverReady(
   );
 }
 
-async function terminateProcessTree(child: ChildProcess, graceMs = 6_000): Promise<void> {
-  if (child.exitCode !== null || child.killed) {
-    return;
+async function terminateProcessTree(child: ChildProcess, graceMs = 6_000): Promise<boolean> {
+  if (child.exitCode !== null || child.signalCode !== null || child.killed) {
+    return true;
   }
   const exited = new Promise<void>((resolve) => {
     child.once("exit", () => resolve());
   });
-  const deadline = Promise.race([
+  const exitedInTime = await Promise.race([
     exited.then(() => true),
     sleep(graceMs).then(() => false),
   ]);
-  if (await deadline) {
-    return;
+  if (exitedInTime) {
+    return true;
   }
 
   if (process.platform === "win32" && child.pid !== undefined) {
@@ -158,10 +162,17 @@ async function terminateProcessTree(child: ChildProcess, graceMs = 6_000): Promi
     } catch {
       child.kill();
     }
+  } else if (child.pid !== undefined) {
+    try {
+      process.kill(-child.pid, "SIGKILL");
+    } catch {
+      child.kill("SIGKILL");
+    }
   } else {
     child.kill("SIGKILL");
   }
   await Promise.race([exited, sleep(3_000)]);
+  return false;
 }
 
 /**
@@ -183,6 +194,7 @@ export async function launchTauriApp(
 
   const child = spawn(binary, [], {
     cwd: REPO_ROOT,
+    detached: process.platform !== "win32",
     env: {
       ...process.env,
       ZACH_AGENT_E2E_DATA_DIR: dataDir,
@@ -284,7 +296,9 @@ export async function launchTauriApp(
       return filePath;
     },
     stop: async () => {
-      if (stopped) return;
+      if (stopped) {
+        return { exitedGracefully: true };
+      }
       stopped = true;
       try {
         // 先经 W3C closeWindow 触发真实 Tauri 窗口关闭与 RunEvent::Exit（回收 PTY 进程树）。
@@ -297,7 +311,8 @@ export async function launchTauriApp(
       } catch {
         // 进程随窗口关闭退出时 deleteSession 返回连接断开属于正常收尾。
       }
-      await terminateProcessTree(child, 6_000);
+      const exitedGracefully = await terminateProcessTree(child, 6_000);
+      return { exitedGracefully };
     },
   };
 }

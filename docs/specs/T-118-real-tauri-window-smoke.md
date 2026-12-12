@@ -20,7 +20,7 @@ task: T-118
      - 通过真实 UI 配置自定义 Anthropic 服务商指向本地 Mock SSE Server、保存测试 API Key、发消息收到真实流式回复，关闭并重启真实应用进程（复用同一隔离目录）后从真实 SQLite 完整恢复会话与正文；
      - 打开右侧真 PTY 内置终端并输入带唯一标记的回显命令，验证 xterm.js 实际渲染回显，且退出进程时正常回收；
      - 验证真实 Windows 无边框窗体最大化/还原按钮与窗体尺寸变化，以及 `window.open` 不弹出新窗口、应用来源保持在 `tauri.localhost`。
-  4. **CI 与文档收口**：在 `.github/workflows/ci.yml` 增加仅于每日 `schedule` 与手动 `workflow_dispatch` 触发的 `tauri-smoke`（`windows-latest`）job（失败上传截图 artifact，日常 PR 自动跳过并入 `verify` 汇总）；在 `harness/bin/ci_scope.py` 与对应 Python 单测中显式分类 `e2e-tauri/` 与新配置文件避免误触全量；更新 `docs/quality/testing-strategy.md`、`docs/quality/scorecard.md` 并在 `docs/exec-plans/tech-debt.md` 销号 `D-001`。
+  4. **CI 与文档收口**：在 `.github/workflows/ci.yml` 增加仅于每日 `schedule` 与手动 `workflow_dispatch` 触发的独立 `tauri-smoke`（`windows-latest`）job（含 `--features e2e-harness` 全目标 Clippy、测试与真窗 Smoke，失败上传截图 artifact，日常 PR 自动跳过且不修改 `verify` 聚合检查契约）；在 `harness/bin/ci_scope.py` 与对应 Python 单测中显式分类 `e2e-tauri/` 与新配置文件避免误触全量；将 `e2e-tauri/**/*.test.ts` 纳入条件测试注册 AST 守卫；更新 `docs/quality/testing-strategy.md`、`docs/quality/scorecard.md` 并在 `docs/exec-plans/tech-debt.md` 销号 `D-001`。
 - 不做：
   - 不替代现有 Playwright 42 条几何、滚动物理与亮/暗双模式视觉回归套件（`e2e/*.spec.ts` 保持原职责不变）。
   - 不在常规 PR CI 中默认执行真窗编译与启动，避免拖慢日常迭代。

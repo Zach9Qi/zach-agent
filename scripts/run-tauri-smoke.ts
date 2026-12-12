@@ -1,4 +1,5 @@
 import { spawnSync } from "node:child_process";
+import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -39,6 +40,16 @@ if (!skipBuild) {
     "--features",
     "tauri/custom-protocol,e2e-harness",
   ]);
+
+  // 复制到独立目录与文件名，避免后续 `cargo test --workspace` / `tauri dev` 覆盖 `target/debug/zach-agent`，
+  // 确保跳过构建重跑时绝不会误启动不含 `e2e-harness` 隔离保护的普通二进制。
+  const ext = process.platform === "win32" ? ".exe" : "";
+  const builtBinary = path.join(REPO_ROOT, "target", "debug", `zach-agent${ext}`);
+  const isolatedDir = path.join(REPO_ROOT, "target", "tauri-smoke");
+  const isolatedBinary = path.join(isolatedDir, `zach-agent-e2e${ext}`);
+  fs.mkdirSync(isolatedDir, { recursive: true });
+  fs.copyFileSync(builtBinary, isolatedBinary);
+  process.stdout.write(`[tauri-smoke] 已输出隔离二进制：${isolatedBinary}\n`);
 }
 
 if (buildOnly) {
