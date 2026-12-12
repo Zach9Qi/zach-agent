@@ -15,11 +15,6 @@ import {
   resolveEffectiveModelMeta,
   type ModelOverrideDraftInput,
 } from "./model-overrides-draft";
-import {
-  ModelProbeButton,
-  ModelProbeErrorRow,
-  type ModelProbeState,
-} from "./model-probe-state";
 import { ModelOverrideButton, ModelOverrideSubRow } from "./ModelOverrideControl";
 import type { ProfileDraft } from "./provider-profile-draft";
 
@@ -33,8 +28,6 @@ export interface ProviderModelsGroupProps {
   configReady: boolean;
   editorBusy: boolean;
   syncing: boolean;
-  probeStates?: Readonly<Record<string, ModelProbeState>>;
-  canTestModel?: boolean;
   overrideEditor?: ModelOverrideEditorState;
   onSyncModels: () => void;
   onAddManualModel: (modelId: string) => void;
@@ -42,7 +35,6 @@ export interface ProviderModelsGroupProps {
   onSelectPreferredModel: (modelId: string) => void;
   onToggleOverrideEditor: (modelId: string | null) => void;
   onChangeModelOverride: (modelId: string, nextInput: ModelOverrideDraftInput) => void;
-  onTestModel?: (modelId: string) => void;
 }
 
 export function ProviderModelsGroup({
@@ -50,8 +42,6 @@ export function ProviderModelsGroup({
   configReady,
   editorBusy,
   syncing,
-  probeStates = {},
-  canTestModel = false,
   overrideEditor = { modelId: null, revealNonce: 0 },
   onSyncModels,
   onAddManualModel,
@@ -59,7 +49,6 @@ export function ProviderModelsGroup({
   onSelectPreferredModel,
   onToggleOverrideEditor,
   onChangeModelOverride,
-  onTestModel,
 }: ProviderModelsGroupProps) {
   const [manualModelInput, setManualModelInput] = useState("");
   const [filterState, setFilterState] = useState<{ nonce: number; query: string }>({
@@ -194,7 +183,6 @@ export function ProviderModelsGroup({
           >
             {filteredDraftModels.map((entry) => {
               const isPreferred = draft.preferredModel === entry.id;
-              const probe = probeStates[entry.id];
               const overrideInput =
                 draft.modelOverrideInputs[entry.id] ?? EMPTY_MODEL_OVERRIDE_INPUT;
               const resolvedMeta = draft.resolvedModels[entry.id];
@@ -260,14 +248,6 @@ export function ProviderModelsGroup({
                         disabled={!configReady || editorBusy}
                         onToggle={() => onToggleOverrideEditor(isOverrideOpen ? null : entry.id)}
                       />
-                      {onTestModel && (
-                        <ModelProbeButton
-                          modelId={entry.id}
-                          probe={probe}
-                          disabled={!configReady || editorBusy || !canTestModel}
-                          onTest={() => onTestModel(entry.id)}
-                        />
-                      )}
                       <Button
                         variant="plain"
                         size="icon-sm"
@@ -295,9 +275,6 @@ export function ProviderModelsGroup({
                         overrideTriggerRefs.current.get(entry.id)?.focus();
                       }}
                     />
-                  )}
-                  {probe?.status === "error" && (
-                    <ModelProbeErrorRow message={probe.message} indentClass="pl-8" />
                   )}
                 </li>
               );

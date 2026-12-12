@@ -401,19 +401,6 @@ export function buildSyncModelsPayload(current: ProfileDraft): SyncProviderModel
   };
 }
 
-export function buildTestModelPayloadFromDraft(
-  current: ProfileDraft,
-  model: string,
-): TestProviderModelInput {
-  return {
-    ...(!current.isNew ? { profileId: current.id } : {}),
-    preset: current.preset,
-    ...(current.preset === "custom" ? { custom: buildCustomConnectionPayload(current) } : {}),
-    ...(current.apiKeyInput !== "" ? { apiKey: current.apiKeyInput } : {}),
-    model: model.trim(),
-  };
-}
-
 export function buildTestModelPayloadFromProfile(
   profile: ProviderProfileDto,
   model: string,
