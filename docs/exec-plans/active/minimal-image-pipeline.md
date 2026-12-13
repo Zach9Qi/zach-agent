@@ -31,7 +31,7 @@ updated: 2026-12-13
 
 - 2026-12-13：因 `origin/main` 合入 `#253`、`#254`（占 T-133）、`#255`（占 T-134），重排为 8 个正交纵切波次 `T-135`～`T-142`：先以 `T-135`、`T-136` 逆序净拆 `#255`、`#254`，再依次推进极简重构；其中 `T-136` 删除红区文件 `crates/agent-core/tests/image_fallback_loop.rs` 按 `harness/test-waivers.json` 登记 4 个测试函数并交由人类合并。
 - 2026-12-13：保留 `#253` 中前端 Canvas `naturalWidth`/`naturalHeight` EXIF 方向缩放；重编码后缀同步与缓存淘汰重拉分别随 64 项缓存池淘汰（`T-141`）与全链路去 `filename`（`T-142`）收口清理。
-- 2026-12-13：`attachmentUrl` 移至首个消费波 `T-139` 导出，`image_intake.rs` 随 `LocalFile` 退场于 `T-139` 同步瘦身，`formatAttachmentBytes` 在 `T-137` 与 `T-139`/`T-141` 双向收口；`ContentBlock::ImageRef` 于 `T-141` 先补 `sha256` 再于 `T-142` 随 Schema v13 删旧字段；图片空文本首轮新会话标题统一兜底 `"图片消息"`。
+- 2026-12-13：`attachmentUrl`（带非桌面与 `convertFileSrc` 存在性守卫）移至首个消费波 `T-139` 导出，`DetailOpenProvider` 与 `image_intake.rs` 分别随 `ToolAttachmentPreview` 和 `LocalFile` 退场于 `T-139` 同步删除，`formatAttachmentBytes` 在 `T-137` 与 `T-139`/`T-141` 双向收口；`ContentBlock::ImageRef` 于 `T-141` 先补 `#[serde(default)] sha256` 再于 `T-142` 随 Schema v13 删旧字段；图片空文本首轮新会话标题统一兜底 `"图片消息"`。
 
 ## 进展
 
