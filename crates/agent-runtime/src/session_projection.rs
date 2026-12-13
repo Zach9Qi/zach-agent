@@ -76,7 +76,7 @@ pub fn project_session_detail_with_context(
     )
 }
 
-/// 同 [`project_session_detail_with_context`]，同时注入会话附件元数据并仅向消息投影非回注附件（ADR-0030）。
+/// 同 [`project_session_detail_with_context`]，同时注入会话附件元数据并映射至用户消息（ADR-0031）。
 #[must_use]
 #[allow(clippy::too_many_arguments)]
 pub fn project_session_detail_with_attachments(
@@ -163,7 +163,6 @@ pub fn project_session_detail_with_attachments(
                         byte_size,
                         width,
                         height,
-                        reattached: false,
                     } => Some(
                         attachments_by_id
                             .get(attachment_id.as_str())

@@ -314,7 +314,6 @@ async fn seed_mem_user_png(
                         byte_size: rec.byte_size,
                         width: rec.width,
                         height: rec.height,
-                        reattached: false,
                     }],
                 }
             }),

@@ -2693,7 +2693,7 @@ fn storage_spi_attachment_defaults_fail_explicitly_and_noop_storage_overrides() 
 }
 
 #[test]
-fn image_ref_block_serde_roundtrip_and_default_reattached() {
+fn image_ref_block_serde_roundtrip() {
     let normal = ContentBlock::ImageRef {
         attachment_id: "att-1".into(),
         seq_no: 1,
@@ -2702,7 +2702,6 @@ fn image_ref_block_serde_roundtrip_and_default_reattached() {
         byte_size: 0,
         width: 0,
         height: 0,
-        reattached: false,
     };
     let legacy_json = json!({
         "type": "image_ref",
@@ -2723,7 +2722,6 @@ fn image_ref_block_serde_roundtrip_and_default_reattached() {
         byte_size: 4096,
         width: 1280,
         height: 720,
-        reattached: false,
     };
     let encoded_normal = serde_json::to_value(&with_dims).expect("serialize ImageRef");
     assert_eq!(
@@ -2740,20 +2738,24 @@ fn image_ref_block_serde_roundtrip_and_default_reattached() {
         })
     );
     assert!(encoded_normal.get("reattached").is_none());
+    assert_json_roundtrip(&with_dims);
 
-    let reattached = ContentBlock::ImageRef {
-        attachment_id: "att-2".into(),
-        seq_no: 2,
-        filename: "chart.webp".into(),
-        media_type: "image/webp".into(),
-        byte_size: 1024,
-        width: 64,
-        height: 64,
-        reattached: true,
-    };
-    let encoded_reattached = serde_json::to_value(&reattached).expect("serialize reattached");
-    assert_eq!(encoded_reattached["reattached"], json!(true));
-    assert_json_roundtrip(&reattached);
+    let legacy_reattached_json = json!({
+        "type": "image_ref",
+        "attachment_id": "att-2",
+        "seq_no": 2,
+        "filename": "chart.webp",
+        "media_type": "image/webp",
+        "byte_size": 1024,
+        "width": 64,
+        "height": 64,
+        "reattached": true
+    });
+    let decoded_legacy_reattached: ContentBlock =
+        serde_json::from_value(legacy_reattached_json).expect("ignore legacy reattached");
+    let reencoded =
+        serde_json::to_value(&decoded_legacy_reattached).expect("reencode without reattached");
+    assert!(reencoded.get("reattached").is_none());
 }
 
 #[test]
@@ -2910,10 +2912,7 @@ fn user_attachment_message_builder_rejects_inline_base64_and_non_user_roles() {
         Box::new(|records| Message {
             role: Role::User,
             content: vec![ContentBlock::Text {
-                text: format!(
-                    "[Image #{} | filename: cat.png]",
-                    records[0].seq_no.unwrap_or(0)
-                ),
+                text: format!("[Image {}]", records[0].seq_no.unwrap_or(0)),
             }],
         }),
     )

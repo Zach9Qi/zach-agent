@@ -1140,7 +1140,7 @@ fn layer0_small_window_micro_prune_downgrades_exact_to_exact_plus_delta() {
 fn layer2_compact_formats_image_ref_markers_and_prompts_retention() {
     let plugin = ContextManagerPlugin::default();
     let provider = CaptureProvider::ok(
-        "## 当前目标与约束\n分析 [Image #1 | error.png]\n## 已完成进展与关键决策\n无\n## 涉及文件与变更\n无\n## 未解决问题与下一步\n无\n## 用户指定保留重点\n无",
+        "## 当前目标与约束\n分析 [Image 1]\n## 已完成进展与关键决策\n无\n## 涉及文件与变更\n无\n## 未解决问题与下一步\n无\n## 用户指定保留重点\n无",
     );
     let history = vec![
         stored(
@@ -1149,14 +1149,22 @@ fn layer2_compact_formats_image_ref_markers_and_prompts_retention() {
                 role: Role::User,
                 content: vec![
                     ContentBlock::ImageRef {
-                        attachment_id: "att-1".into(),
-                        seq_no: 1,
+                        attachment_id: "att-5".into(),
+                        seq_no: 5,
                         filename: "error.png".into(),
                         media_type: "image/png".into(),
                         byte_size: 0,
                         width: 0,
                         height: 0,
-                        reattached: false,
+                    },
+                    ContentBlock::ImageRef {
+                        attachment_id: "att-6".into(),
+                        seq_no: 6,
+                        filename: "trace.png".into(),
+                        media_type: "image/png".into(),
+                        byte_size: 0,
+                        width: 0,
+                        height: 0,
                     },
                     ContentBlock::Text {
                         text: "帮我排查这个报错".into(),
@@ -1165,8 +1173,29 @@ fn layer2_compact_formats_image_ref_markers_and_prompts_retention() {
             },
         ),
         stored(1, asst_text("这是权限报错")),
-        stored(2, user_text("最新问题")),
-        stored(3, asst_text("最新回答")),
+        stored(
+            2,
+            Message {
+                role: Role::User,
+                content: vec![
+                    ContentBlock::ImageRef {
+                        attachment_id: "att-7".into(),
+                        seq_no: 7,
+                        filename: "followup.png".into(),
+                        media_type: "image/png".into(),
+                        byte_size: 0,
+                        width: 0,
+                        height: 0,
+                    },
+                    ContentBlock::Text {
+                        text: "再看这一张".into(),
+                    },
+                ],
+            },
+        ),
+        stored(3, asst_text("第二轮分析")),
+        stored(4, user_text("最新问题")),
+        stored(5, asst_text("最新回答")),
     ];
 
     let record = block_on(plugin.compact(
@@ -1190,18 +1219,26 @@ fn layer2_compact_formats_image_ref_markers_and_prompts_retention() {
     .expect("compact ok")
     .expect("应生成摘要记录");
 
-    assert_eq!(record.anchor_turn_seq, 0);
+    assert_eq!(record.anchor_turn_seq, 2);
     let reqs = provider.requests();
     assert_eq!(reqs.len(), 1);
     let system_prompt = reqs[0].system.as_deref().unwrap_or_default();
     assert!(
-        system_prompt.contains("[Image #N | filename]") && system_prompt.contains("#1"),
-        "摘要系统提示词应指导保留图片编号与视觉结论: {system_prompt}"
+        !system_prompt.contains("[Image #N | filename]") && !system_prompt.contains("回注"),
+        "摘要系统提示词不应包含跨轮 #N 回注与文件名指令: {system_prompt}"
     );
     let req_json = serde_json::to_string(&reqs[0]).expect("serialize");
     assert!(
-        req_json.contains("[Image #1 | error.png]"),
-        "transcript 必须包含确定性图片锚点标记: {req_json}"
+        req_json.contains("[Image 1]") && req_json.contains("[Image 2]"),
+        "transcript 必须包含单条消息 1-based 图片锚点标记: {req_json}"
+    );
+    assert!(
+        !req_json.contains("[Image #") && !req_json.contains("error.png"),
+        "transcript 不得再包含旧的 #seq_no 或 filename 格式: {req_json}"
+    );
+    assert!(
+        req_json.contains("[seq:2 User] [Image 1]"),
+        "第 2 条用户消息必须重新从 [Image 1] 开始编号: {req_json}"
     );
 }
 
@@ -1250,7 +1287,6 @@ fn layer0_exact_tracks_six_module_breakdown_and_ignores_plain_summary_tag() {
                         byte_size: 0,
                         width: 0,
                         height: 0,
-                        reattached: false,
                     },
                 ],
             },
@@ -1505,7 +1541,6 @@ fn observe_step_usage_sets_compaction_recommended_and_strips_empty_assistant_blo
                 byte_size: 0,
                 width: 0,
                 height: 0,
-                reattached: false,
             }],
         },
     );
@@ -1699,12 +1734,11 @@ fn layer1_micro_prune_collapses_older_tool_images_keeps_latest_step_and_user_ima
                     ContentBlock::ImageRef {
                         attachment_id: "att-u1".into(),
                         seq_no: 1,
-                        filename: "reattached.png".into(),
+                        filename: "user_ref.png".into(),
                         media_type: "image/png".into(),
                         byte_size: 0,
                         width: 0,
                         height: 0,
-                        reattached: true,
                     },
                 ],
             },
@@ -1776,10 +1810,7 @@ fn layer1_micro_prune_collapses_older_tool_images_keeps_latest_step_and_user_ima
     ));
     assert!(matches!(
         &prepared.messages[0].content[2],
-        ContentBlock::ImageRef {
-            reattached: true,
-            ..
-        }
+        ContentBlock::ImageRef { .. }
     ));
 
     // 更早步工具图（含 Base64 与超长 Url）被折叠为轻量来源占位，Token 从 IMAGE_TOKEN_ESTIMATE(1600) 降至纯文本级别
@@ -2206,7 +2237,6 @@ fn layer1_micro_prune_folds_old_tool_image_ref_and_keeps_latest_step_ref() {
                 byte_size: 4096,
                 width: 2400,
                 height: 1200,
-                reattached: false,
             }],
         },
     )];

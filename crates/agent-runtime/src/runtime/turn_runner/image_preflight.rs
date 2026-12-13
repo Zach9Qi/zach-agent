@@ -6,8 +6,7 @@ use std::sync::Arc;
 
 use agent_core::{
     AttachmentContent, ContentBlock, ImageSource, MAX_IMAGE_FILE_BYTES, NewAttachment, Role,
-    SessionAttachmentRecord, Storage, StoredMessage, ToolImageRef, ToolResultContent,
-    inspect_image_bytes,
+    Storage, StoredMessage, ToolImageRef, ToolResultContent, inspect_image_bytes,
 };
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
@@ -34,7 +33,6 @@ pub(in crate::runtime) struct PreflightTurnInput<'a> {
     pub(in crate::runtime) workspace_root: Option<&'a Path>,
     pub(in crate::runtime) protected_paths: &'a [String],
     pub(in crate::runtime) budget: ProviderImageBudget,
-    pub(in crate::runtime) reattached: &'a [SessionAttachmentRecord],
     pub(in crate::runtime) new_attachments: &'a [NewAttachment],
 }
 
@@ -94,24 +92,16 @@ impl<'a> PreflightAccumulator<'a> {
             .saturating_add(prepared.base64_data.len());
     }
 
-    async fn account_attachment_id(
-        &mut self,
-        attachment_id: &str,
-        reject_invalid: bool,
-    ) -> Result<(), IpcError> {
+    async fn account_attachment_id(&mut self, attachment_id: &str) -> Result<(), IpcError> {
         if !self.resolved_by_id.contains_key(attachment_id) {
-            let prepared = match prepare_stored_attachment_for_preflight(
+            let prepared = prepare_stored_attachment_for_preflight(
                 self.storage,
                 self.session_id,
                 attachment_id,
                 self.budget,
             )
             .await?
-            {
-                Ok(prepared) => Some(prepared),
-                Err(Some(reason)) if reject_invalid => return Err(IpcError::invalid_input(reason)),
-                Err(_) => None,
-            };
+            .ok();
             self.resolved_by_id
                 .insert(attachment_id.to_owned(), prepared);
         }
@@ -173,7 +163,7 @@ impl<'a> PreflightAccumulator<'a> {
                 for block in &item.message.content {
                     match block {
                         ContentBlock::ImageRef { attachment_id, .. } => {
-                            self.account_attachment_id(attachment_id, false).await?;
+                            self.account_attachment_id(attachment_id).await?;
                         }
                         ContentBlock::Image { source } => {
                             self.account_inline_source(source).await;
@@ -193,7 +183,7 @@ impl<'a> PreflightAccumulator<'a> {
                                 attachment_id,
                                 ..
                             }) => {
-                                self.account_attachment_id(attachment_id, false).await?;
+                                self.account_attachment_id(attachment_id).await?;
                             }
                             ToolResultContent::ImageRef(ToolImageRef::LocalFile {
                                 path,
@@ -272,10 +262,6 @@ pub(in crate::runtime) async fn preflight_turn_image_budget(
         for item in select_step0_active_history(&history, first_kept_seq) {
             acc.account_history_message(item).await?;
         }
-    }
-
-    for rec in input.reattached {
-        acc.account_attachment_id(&rec.id, true).await?;
     }
 
     let mut prepared_new = Vec::with_capacity(input.new_attachments.len());
