@@ -1,7 +1,7 @@
 #![cfg(test)]
 
 use agent_core::{
-    ContentBlock, ImageSource, ProtocolKind, ReasoningOpaque, Role, ToolResultContent,
+    ContentBlock, ImageSource, ProtocolKind, ReasoningOpaque, Role, ToolImageRef, ToolResultContent,
 };
 use serde_json::json;
 
@@ -570,4 +570,66 @@ fn normalize_breakdown_largest_remainder_invariants() {
     let fallback = normalize_breakdown_to_total(ContextTokenBreakdown::default(), 42);
     assert_eq!(fallback.conversation_tokens, 42);
     assert_eq!(fallback.total(), 42);
+}
+
+#[test]
+fn tool_image_ref_estimation_matches_hydrated_image_tokens() {
+    let hydrated = Message {
+        role: Role::Tool,
+        content: vec![ContentBlock::ToolResult {
+            tool_use_id: "tu_1".into(),
+            content: vec![
+                ToolResultContent::Text("[image a.png 2x3 64B]".into()),
+                ToolResultContent::Image(ImageSource::Base64 {
+                    media_type: "image/png".into(),
+                    data: "AAAA".into(),
+                }),
+            ],
+            is_error: false,
+        }],
+    };
+    let local_ref = Message {
+        role: Role::Tool,
+        content: vec![ContentBlock::ToolResult {
+            tool_use_id: "tu_1".into(),
+            content: vec![
+                ToolResultContent::Text("[image a.png 2x3 64B]".into()),
+                ToolResultContent::ImageRef(ToolImageRef::LocalFile {
+                    path: "/ws/a.png".into(),
+                    display_path: "a.png".into(),
+                    media_type: "image/png".into(),
+                    width: 2,
+                    height: 3,
+                    byte_size: 64,
+                }),
+            ],
+            is_error: false,
+        }],
+    };
+    let attachment_ref = Message {
+        role: Role::Tool,
+        content: vec![ContentBlock::ToolResult {
+            tool_use_id: "tu_1".into(),
+            content: vec![
+                ToolResultContent::Text("[image a.png 2x3 64B]".into()),
+                ToolResultContent::ImageRef(ToolImageRef::Attachment {
+                    attachment_id: "att-1".into(),
+                    media_type: "image/png".into(),
+                    width: 2,
+                    height: 3,
+                    byte_size: 64,
+                    source_label: None,
+                }),
+            ],
+            is_error: false,
+        }],
+    };
+    assert_eq!(
+        estimate_message_tokens(&local_ref),
+        estimate_message_tokens(&hydrated)
+    );
+    assert_eq!(
+        estimate_message_tokens(&attachment_ref),
+        estimate_message_tokens(&hydrated)
+    );
 }

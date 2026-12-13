@@ -137,7 +137,7 @@ fn estimate_block_module_tokens(block: &ContentBlock) -> (u64, u64, u64) {
                     ToolResultContent::Text(text) => {
                         tool_io = tool_io.saturating_add(estimate_text_tokens(text));
                     }
-                    ToolResultContent::Image(_) => {
+                    ToolResultContent::Image(_) | ToolResultContent::ImageRef(_) => {
                         media = media.saturating_add(IMAGE_TOKEN_ESTIMATE);
                     }
                 }

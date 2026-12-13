@@ -15,13 +15,14 @@ use std::time::{Duration, Instant};
 use agent_core::{
     AgentEvent, AgentRuntime, ApprovalBroker, ApprovalDecision, ApprovalHandler, ApprovalPrompt,
     ApprovalRequest, BeforeToolCall, BoxFuture, CancelSource, CancelToken, ContentBlock,
-    Context as ContextPlugin, ContextInput, CoreError, Hook, Message, ModelProvider, ModelRequest,
-    ModelResponse, ModelStream, ModelStreamEvent, PartialUsage, PreparedContext, ProtocolKind,
-    ReasoningOpaque, RememberOption, RememberPayload, ResponseAccumulator, Role, RunOutcome,
-    StopReason, Storage, StoredMessage, StreamBlockDelta, StreamBlockKind, TokenUsage, Tool,
-    ToolCallContext, ToolDefinition, ToolHookDecision, ToolOutput, ToolOutputChannel,
-    ToolOutputDelta, ToolProgress, ToolResultContent, TraceStepStatus, TraceToolStatus,
-    TurnOutcomeRecord, TurnRequest,
+    Context as ContextPlugin, ContextInput, CoreError, Hook, ImageSource, Message, ModelProvider,
+    ModelRequest, ModelResponse, ModelStream, ModelStreamEvent, PartialUsage, PreparedContext,
+    ProtocolKind, ReasoningOpaque, RememberOption, RememberPayload, ResponseAccumulator, Role,
+    RunOutcome, StopReason, Storage, StoredMessage, StreamBlockDelta, StreamBlockKind, TokenUsage,
+    Tool, ToolCallContext, ToolDefinition, ToolHookDecision, ToolImageRef, ToolOutput,
+    ToolOutputChannel, ToolOutputDelta, ToolProgress, ToolResultContent, TraceStepStatus,
+    TraceToolStatus, TurnOutcomeRecord, TurnRequest, message_contains_inline_base64,
+    tool_output_contains_inline_base64,
 };
 use futures_core::Stream;
 use serde_json::json;
@@ -6774,4 +6775,484 @@ fn pre_persisted_user_seq_reuses_persisted_message_and_fails_on_invalid_anchor()
     conflict_req.pre_persisted_user_seq = Some(2);
     let err = run_sync(&runtime, conflict_req).expect_err("冲突请求应返回 InvalidInput");
     assert!(matches!(err, CoreError::InvalidInput { .. }), "{err:?}");
+}
+
+const VALID_1X1_PNG_BASE64: &str = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==";
+
+#[test]
+fn tool_dispatch_externalizes_base64_on_normal_and_after_tool_paths_and_degrades_invalid() {
+    struct AfterToolImgHook;
+    impl Hook for AfterToolImgHook {
+        fn after_tool<'a>(
+            &'a self,
+            call: &'a ToolCallContext,
+            output: &'a mut ToolOutput,
+        ) -> BoxFuture<'a, Result<(), CoreError>> {
+            if call.tool_name == "hook_inject" {
+                output
+                    .content
+                    .push(ToolResultContent::Image(ImageSource::Base64 {
+                        media_type: "image/png".into(),
+                        data: VALID_1X1_PNG_BASE64.into(),
+                    }));
+                output.is_error = true;
+            }
+            Box::pin(std::future::ready(Ok(())))
+        }
+    }
+
+    let ok_tool = Arc::new(MockTool {
+        name: "img_ok".into(),
+        behavior: ToolBehavior::Ok(ToolOutput {
+            content: vec![
+                ToolResultContent::Text("captured".into()),
+                ToolResultContent::Image(ImageSource::Base64 {
+                    media_type: "image/png".into(),
+                    data: VALID_1X1_PNG_BASE64.into(),
+                }),
+                ToolResultContent::Image(ImageSource::Base64 {
+                    media_type: "image/png".into(),
+                    data: "not-valid-base64!!!".into(),
+                }),
+            ],
+            is_error: false,
+            display_text: None,
+        }),
+        call_count: AtomicUsize::new(0),
+        order_log: None,
+    });
+    let hook_tool = MockTool::succeeding("hook_inject", "partial", None);
+    let step0 = tool_use_stream(
+        &[("tu_ok", "img_ok", "{}"), ("tu_hook", "hook_inject", "{}")],
+        PartialUsage::default(),
+    );
+    let step1 = text_only_stream("all done", PartialUsage::default(), StopReason::EndTurn);
+    let provider = ScriptedProvider::from_event_batches(vec![step0, step1]);
+    let storage = RecordingStorage::new();
+    let collector = EventCollectorHook::new();
+    let runtime = AgentRuntime::new(Arc::clone(&provider) as Arc<dyn ModelProvider>)
+        .with_storage(Arc::clone(&storage) as Arc<dyn Storage>)
+        .with_tools(vec![ok_tool as Arc<dyn Tool>, hook_tool as Arc<dyn Tool>])
+        .with_hooks(vec![
+            Arc::new(AfterToolImgHook) as Arc<dyn Hook>,
+            Arc::clone(&collector) as Arc<dyn Hook>,
+        ]);
+
+    let result = run_sync(
+        &runtime,
+        TurnRequest::new("sess_tool_ext", "mock-model", vec![user_text("截屏")]),
+    )
+    .expect("工具图片外置轮次应完成");
+    assert_eq!(result.outcome, RunOutcome::Completed);
+
+    // 0. 实时 ToolCallFinished 事件同样不得携带裸 Base64，必须已转为 ImageRef::Attachment
+    let finished_outputs: Vec<ToolOutput> = collector
+        .events()
+        .into_iter()
+        .filter_map(|ev| match ev {
+            AgentEvent::ToolCallFinished { output, .. } => Some(output),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(finished_outputs.len(), 2);
+    assert!(
+        finished_outputs
+            .iter()
+            .all(|out| !tool_output_contains_inline_base64(out))
+    );
+    assert!(matches!(
+        &finished_outputs[0].content[1],
+        ToolResultContent::ImageRef(ToolImageRef::Attachment { attachment_id, .. })
+            if attachment_id == "tool-att-1"
+    ));
+
+    // 1. 仅有效 Base64 进入 persist_tool_attachment，且 message_seq 严格等于 tool 消息 seq=2
+    let recorded = storage.recorded_tool_attachments();
+    assert_eq!(recorded.len(), 2);
+    assert_eq!(recorded[0].0, 2);
+    assert_eq!(recorded[0].1.id, "tool-att-1");
+    assert_eq!(recorded[0].1.origin, agent_core::AttachmentOrigin::Tool);
+    assert_eq!(recorded[0].1.seq_no, None);
+    assert_eq!(recorded[1].0, 2);
+    assert_eq!(recorded[1].1.id, "tool-att-2");
+
+    // 2. 存储消息与 Trace 均零原始 Base64；坏 Base64 已确定性降级为文本
+    let msgs = storage.all_messages("sess_tool_ext");
+    assert!(
+        msgs.iter()
+            .all(|m| !message_contains_inline_base64(&m.message))
+    );
+    assert_eq!(msgs[2].seq, 2);
+    let (c_ok, _) = tool_result_of(&msgs[2].message, "tu_ok");
+    assert!(matches!(
+        &c_ok[1],
+        ToolResultContent::ImageRef(ToolImageRef::Attachment { attachment_id, .. })
+            if attachment_id == "tool-att-1"
+    ));
+    assert!(matches!(
+        &c_ok[2],
+        ToolResultContent::Text(notice) if notice.contains("omitted")
+    ));
+    let (c_hook, hook_is_error) = tool_result_of(&msgs[2].message, "tu_hook");
+    assert!(hook_is_error);
+    assert!(matches!(
+        &c_hook[1],
+        ToolResultContent::ImageRef(ToolImageRef::Attachment { attachment_id, .. })
+            if attachment_id == "tool-att-2"
+    ));
+
+    let traces = storage.traces();
+    assert!(
+        traces[0]
+            .tool_calls
+            .iter()
+            .all(|tc| !tool_output_contains_inline_base64(&tc.output))
+    );
+}
+
+#[test]
+fn tool_dispatch_degrades_when_persist_tool_attachment_fails() {
+    // persist_tool_attachment 失败时同样降级为文本而非失败退出或落盘 Base64
+    let fail_storage = RecordingStorage::new();
+    fail_storage
+        .fail_persist_tool_attachment
+        .store(true, Ordering::SeqCst);
+    let fail_tool = Arc::new(MockTool {
+        name: "img_only".into(),
+        behavior: ToolBehavior::Ok(ToolOutput {
+            content: vec![ToolResultContent::Image(ImageSource::Base64 {
+                media_type: "image/png".into(),
+                data: VALID_1X1_PNG_BASE64.into(),
+            })],
+            is_error: false,
+            display_text: None,
+        }),
+        call_count: AtomicUsize::new(0),
+        order_log: None,
+    });
+    let fail_provider = ScriptedProvider::from_event_batches(vec![
+        tool_use_stream(&[("tu_fail", "img_only", "{}")], PartialUsage::default()),
+        text_only_stream("degraded", PartialUsage::default(), StopReason::EndTurn),
+    ]);
+    let fail_rt = AgentRuntime::new(fail_provider)
+        .with_storage(Arc::clone(&fail_storage) as Arc<dyn Storage>)
+        .with_tools(vec![fail_tool as Arc<dyn Tool>]);
+    let fail_res = run_sync(
+        &fail_rt,
+        TurnRequest::new("sess_tool_ext_fail", "mock-model", vec![user_text("截屏")]),
+    )
+    .expect("附件落盘失败时应降级继续");
+    assert_eq!(fail_res.outcome, RunOutcome::Completed);
+    let fail_msgs = fail_storage.all_messages("sess_tool_ext_fail");
+    assert!(
+        fail_msgs
+            .iter()
+            .all(|m| !message_contains_inline_base64(&m.message))
+    );
+    let (fail_content, _) = tool_result_of(&fail_msgs[2].message, "tu_fail");
+    assert!(matches!(
+        fail_content,
+        [ToolResultContent::Text(notice)] if notice.contains("failed to externalize tool image")
+    ));
+}
+
+#[test]
+fn tool_dispatch_externalizes_base64_during_post_return_drain_cancel() {
+    let source = CancelSource::new();
+    let hook_gate = Gate::new();
+    let tool = StreamingTool::new(
+        vec![stdout("frame")],
+        Ok(ToolOutput {
+            content: vec![ToolResultContent::Image(ImageSource::Base64 {
+                media_type: "image/png".into(),
+                data: VALID_1X1_PNG_BASE64.into(),
+            })],
+            is_error: false,
+            display_text: None,
+        }),
+    );
+    let storage = RecordingStorage::new();
+    let runtime = stream_runtime(&tool, &storage).with_hooks(vec![Arc::new(HangOnFirstDelta {
+        gate: Arc::clone(&hook_gate),
+        fired: AtomicBool::new(false),
+    }) as Arc<dyn Hook>]);
+
+    let (result, _events) = thread::scope(|scope| {
+        scope.spawn(|| {
+            hook_gate.wait_entered();
+            source.cancel();
+            hook_gate.open();
+        });
+        run_stream(&runtime, "sess_tool_drain_ext", source.token())
+    });
+    assert_eq!(result.expect("取消返回 Ok").outcome, RunOutcome::Cancelled);
+
+    let record = &storage.traces()[0].tool_calls[0];
+    assert_eq!(record.status, TraceToolStatus::Cancelled);
+    assert!(!tool_output_contains_inline_base64(&record.output));
+    assert!(matches!(
+        record.output.content.as_slice(),
+        [ToolResultContent::ImageRef(ToolImageRef::Attachment { attachment_id, .. })]
+            if attachment_id == "tool-att-1"
+    ));
+
+    let stored = storage.all_messages("sess_tool_drain_ext");
+    assert!(
+        stored
+            .iter()
+            .all(|m| !message_contains_inline_base64(&m.message))
+    );
+    assert_eq!(storage.recorded_tool_attachments()[0].0, stored[2].seq);
+}
+
+#[test]
+fn tool_dispatch_externalizes_base64_on_after_tool_cancel_and_error_paths() {
+    struct AfterToolAbortHook(CoreError);
+    impl Hook for AfterToolAbortHook {
+        fn after_tool<'a>(
+            &'a self,
+            _call: &'a ToolCallContext,
+            _output: &'a mut ToolOutput,
+        ) -> BoxFuture<'a, Result<(), CoreError>> {
+            Box::pin(std::future::ready(Err(self.0.clone())))
+        }
+    }
+
+    let make_img_tool = || {
+        Arc::new(MockTool {
+            name: "shot".into(),
+            behavior: ToolBehavior::Ok(ToolOutput {
+                content: vec![ToolResultContent::Image(ImageSource::Base64 {
+                    media_type: "image/png".into(),
+                    data: VALID_1X1_PNG_BASE64.into(),
+                })],
+                is_error: false,
+                display_text: None,
+            }),
+            call_count: AtomicUsize::new(0),
+            order_log: None,
+        }) as Arc<dyn Tool>
+    };
+
+    // 1. after_tool 返回 CoreError::Cancelled：取消落盘消息与 Cancelled Trace 均必须外置而非留裸 Base64
+    let cancel_storage = RecordingStorage::new();
+    let cancel_provider = ScriptedProvider::from_event_batches(vec![tool_use_stream(
+        &[("tu_c", "shot", "{}")],
+        PartialUsage::default(),
+    )]);
+    let cancel_rt = AgentRuntime::new(cancel_provider)
+        .with_storage(Arc::clone(&cancel_storage) as Arc<dyn Storage>)
+        .with_tools(vec![make_img_tool()])
+        .with_hooks(vec![Arc::new(AfterToolAbortHook(CoreError::Cancelled))]);
+    let cancel_res = run_sync(
+        &cancel_rt,
+        TurnRequest::new("sess_after_cancel", "mock-model", vec![user_text("截屏")]),
+    )
+    .expect("after_tool 取消应收敛为 RunOutcome::Cancelled");
+    assert_eq!(cancel_res.outcome, RunOutcome::Cancelled);
+    let cancel_msgs = cancel_storage.all_messages("sess_after_cancel");
+    assert!(
+        cancel_msgs
+            .iter()
+            .all(|m| !message_contains_inline_base64(&m.message))
+    );
+    let (cancel_tool_content, _) = tool_result_of(&cancel_msgs[2].message, "tu_c");
+    assert!(matches!(
+        cancel_tool_content,
+        [ToolResultContent::ImageRef(ToolImageRef::Attachment { attachment_id, .. })]
+            if attachment_id == "tool-att-1"
+    ));
+    let cancel_traces = cancel_storage.traces();
+    assert_eq!(
+        cancel_traces[0].tool_calls[0].status,
+        TraceToolStatus::Cancelled
+    );
+    assert!(!tool_output_contains_inline_base64(
+        &cancel_traces[0].tool_calls[0].output
+    ));
+    assert!(matches!(
+        cancel_traces[0].tool_calls[0].output.content.as_slice(),
+        [ToolResultContent::ImageRef(ToolImageRef::Attachment { attachment_id, .. })]
+            if attachment_id == "tool-att-1"
+    ));
+
+    // 2. after_tool 返回非取消 CoreError：persist_partial_on_error 与 Failed Trace 同样不得存裸 Base64
+    let err_storage = RecordingStorage::new();
+    let err_provider = ScriptedProvider::from_event_batches(vec![tool_use_stream(
+        &[("tu_e", "shot", "{}")],
+        PartialUsage::default(),
+    )]);
+    let err_rt = AgentRuntime::new(err_provider)
+        .with_storage(Arc::clone(&err_storage) as Arc<dyn Storage>)
+        .with_tools(vec![make_img_tool()])
+        .with_hooks(vec![Arc::new(AfterToolAbortHook(
+            CoreError::PolicyDenied {
+                reason: "after hook failed".into(),
+            },
+        ))]);
+    let err = run_sync(
+        &err_rt,
+        TurnRequest::new("sess_after_err", "mock-model", vec![user_text("截屏")]),
+    )
+    .expect_err("after_tool 报错应向外传播 CoreError::PolicyDenied");
+    assert!(matches!(err, CoreError::PolicyDenied { .. }));
+    let err_msgs = err_storage.all_messages("sess_after_err");
+    assert_eq!(err_msgs.len(), 3);
+    assert!(
+        err_msgs
+            .iter()
+            .all(|m| !message_contains_inline_base64(&m.message))
+    );
+    let (err_tool_content, _) = tool_result_of(&err_msgs[2].message, "tu_e");
+    assert!(matches!(
+        err_tool_content,
+        [ToolResultContent::ImageRef(ToolImageRef::Attachment { attachment_id, .. })]
+            if attachment_id == "tool-att-1"
+    ));
+    let err_traces = err_storage.traces();
+    assert!(!tool_output_contains_inline_base64(
+        &err_traces[0].tool_calls[0].output
+    ));
+    assert!(matches!(
+        err_traces[0].tool_calls[0].output.content.as_slice(),
+        [ToolResultContent::ImageRef(ToolImageRef::Attachment { attachment_id, .. })]
+            if attachment_id == "tool-att-1"
+    ));
+}
+
+fn encode_test_base64(bytes: &[u8]) -> String {
+    const TABLE: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut out = String::with_capacity(bytes.len().div_ceil(3) * 4);
+    for chunk in bytes.chunks(3) {
+        let b0 = u32::from(chunk[0]);
+        let b1 = u32::from(chunk.get(1).copied().unwrap_or(0));
+        let b2 = u32::from(chunk.get(2).copied().unwrap_or(0));
+        let triple = (b0 << 16) | (b1 << 8) | b2;
+        out.push(TABLE[((triple >> 18) & 0x3F) as usize] as char);
+        out.push(TABLE[((triple >> 12) & 0x3F) as usize] as char);
+        out.push(if chunk.len() > 1 {
+            TABLE[((triple >> 6) & 0x3F) as usize] as char
+        } else {
+            '='
+        });
+        out.push(if chunk.len() > 2 {
+            TABLE[(triple & 0x3F) as usize] as char
+        } else {
+            '='
+        });
+    }
+    out
+}
+
+#[test]
+fn tool_dispatch_rejects_svg_spoofed_zero_dim_and_oversized_base64_images() {
+    let jpeg_header = [
+        0xFFu8, 0xD8, 0xFF, 0xC0, 0x00, 0x0B, 0x08, 0x00, 0x02, 0x00, 0x03, 0x01, 0x11, 0x00, 0xFF,
+        0xD9,
+    ];
+    let zero_w_png = [
+        0x89u8, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A, 0, 0, 0, 0x0D, b'I', b'H', b'D', b'R', 0,
+        0, 0, 0, 0, 0, 0, 2, 8, 2, 0, 0, 0, 0, 0, 0, 0,
+    ];
+    let zero_h_png = [
+        0x89u8, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A, 0, 0, 0, 0x0D, b'I', b'H', b'D', b'R', 0,
+        0, 0, 2, 0, 0, 0, 0, 8, 2, 0, 0, 0, 0, 0, 0, 0,
+    ];
+    let mut decoded_oversized = vec![0x89u8, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A];
+    decoded_oversized.resize(agent_core::MAX_IMAGE_FILE_BYTES + 1, 0);
+    let max_b64_chars = agent_core::MAX_IMAGE_FILE_BYTES.div_ceil(3) * 4 + 4;
+
+    let cases = [
+        (
+            "svg_mime",
+            "image/svg+xml",
+            VALID_1X1_PNG_BASE64.to_owned(),
+            "unsupported media type",
+        ),
+        (
+            "non_image_bytes",
+            "image/png",
+            "SGVsbG8=".to_owned(),
+            "invalid image bytes",
+        ),
+        (
+            "header_mismatch",
+            "image/png",
+            encode_test_base64(&jpeg_header),
+            "image header mismatch",
+        ),
+        (
+            "zero_width_png",
+            "image/png",
+            encode_test_base64(&zero_w_png),
+            "invalid image bytes",
+        ),
+        (
+            "zero_height_png",
+            "image/png",
+            encode_test_base64(&zero_h_png),
+            "invalid image bytes",
+        ),
+        (
+            "oversized_decoded",
+            "image/png",
+            encode_test_base64(&decoded_oversized),
+            "limit",
+        ),
+        (
+            "oversized_b64_chars",
+            "image/png",
+            "A".repeat(max_b64_chars + 4),
+            "limit",
+        ),
+    ];
+
+    let tool = Arc::new(MockTool {
+        name: "bad_shot".into(),
+        behavior: ToolBehavior::Ok(ToolOutput {
+            content: cases
+                .iter()
+                .map(|(_, media_type, data, _)| {
+                    ToolResultContent::Image(ImageSource::Base64 {
+                        media_type: (*media_type).to_owned(),
+                        data: data.clone(),
+                    })
+                })
+                .collect(),
+            is_error: false,
+            display_text: None,
+        }),
+        call_count: AtomicUsize::new(0),
+        order_log: None,
+    });
+    let storage = RecordingStorage::new();
+    let provider = ScriptedProvider::from_event_batches(vec![
+        tool_use_stream(&[("tu_bad", "bad_shot", "{}")], PartialUsage::default()),
+        text_only_stream("done", PartialUsage::default(), StopReason::EndTurn),
+    ]);
+    let runtime = AgentRuntime::new(provider)
+        .with_storage(Arc::clone(&storage) as Arc<dyn Storage>)
+        .with_tools(vec![tool as Arc<dyn Tool>]);
+
+    let res = run_sync(
+        &runtime,
+        TurnRequest::new("sess_bad_guards", "mock-model", vec![user_text("检查")]),
+    )
+    .expect("非法图片应安全降级并完成轮次");
+    assert_eq!(res.outcome, RunOutcome::Completed);
+    assert!(
+        storage.recorded_tool_attachments().is_empty(),
+        "全部非法图片不得触发 persist_tool_attachment"
+    );
+
+    let msgs = storage.all_messages("sess_bad_guards");
+    let (content, _) = tool_result_of(&msgs[2].message, "tu_bad");
+    assert_eq!(content.len(), cases.len());
+    for (idx, (label, _, _, expected_fragment)) in cases.iter().enumerate() {
+        assert!(
+            matches!(&content[idx], ToolResultContent::Text(txt) if txt.contains(expected_fragment)),
+            "用例 {label} 应降级为包含 {expected_fragment:?} 的文本，实际: {:?}",
+            content[idx]
+        );
+    }
 }

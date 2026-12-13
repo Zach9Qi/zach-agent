@@ -72,6 +72,6 @@ pub use terminal::{
     TerminalWriteInput,
 };
 pub use trace::{
-    ImageSourceDto, StopReasonDto, ToolCallStatusDto, ToolOutputDto, ToolResultContentDto,
-    TraceStepDto, TraceStepStatusDto, TraceToolCallDto,
+    ImageSourceDto, StopReasonDto, ToolCallStatusDto, ToolImageRefDto, ToolOutputDto,
+    ToolResultContentDto, TraceStepDto, TraceStepStatusDto, TraceToolCallDto,
 };

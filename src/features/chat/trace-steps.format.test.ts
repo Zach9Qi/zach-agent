@@ -257,11 +257,35 @@ describe("胶囊文案与格式化", () => {
         content: [
           { type: "text", text: "TOKEN=[REDACTED]" },
           { type: "image", source: { type: "url", url: "https://[REDACTED]@img.example.com/a.png" } },
-          { type: "image", source: { type: "base64", mediaType: "image/png", data: "AAAA" } },
+          {
+            type: "image_ref",
+            imageRef: {
+              kind: "local_file",
+              displayPath: "shot.png",
+              mediaType: "image/png",
+              width: 800,
+              height: 600,
+              byteSize: 2048,
+            },
+          },
+          {
+            type: "image_ref",
+            imageRef: {
+              kind: "attachment",
+              attachmentId: "tool-att-1",
+              mediaType: "image/webp",
+              width: 640,
+              height: 480,
+              byteSize: 1024,
+              sourceLabel: "browser:shot",
+            },
+          },
         ],
         isError: true,
       }),
-    ).toBe("TOKEN=[REDACTED]\n[图片] https://[REDACTED]@img.example.com/a.png\n[图片 image/png]");
+    ).toBe(
+      "TOKEN=[REDACTED]\n[图片] https://[REDACTED]@img.example.com/a.png\n[图片] shot.png (image/png, 800×600)\n[图片] browser:shot (image/webp, 640×480)",
+    );
   });
 });
 

@@ -10,13 +10,13 @@ use std::thread;
 use std::time::Duration;
 
 use agent_core::{
-    AgentEvent, ApprovalMode, ApprovalPrompt, BeforeToolCall, BoxFuture, CancelToken,
-    CompactionRecord, ContentBlock, Context as ContextPlugin, ContextInput, CoreError,
+    AgentEvent, ApprovalMode, ApprovalPrompt, AttachmentOrigin, BeforeToolCall, BoxFuture,
+    CancelToken, CompactionRecord, ContentBlock, Context as ContextPlugin, ContextInput, CoreError,
     FileSnapshotRecord, Hook, Message, ModelProvider, ModelRequest, ModelStream, ModelStreamEvent,
-    PartialUsage, PreparedContext, ProtocolKind, RememberOption, Role, SessionRecord, StopReason,
-    Storage, StoredMessage, StreamBlockDelta, StreamBlockKind, Tool, ToolCallContext,
-    ToolDefinition, ToolHookDecision, ToolOutput, ToolProgress, ToolResultContent, TraceEntry,
-    TurnOutcomeRecord,
+    NewAttachment, PartialUsage, PreparedContext, ProtocolKind, RememberOption, Role,
+    SessionAttachmentRecord, SessionRecord, StopReason, Storage, StoredMessage, StreamBlockDelta,
+    StreamBlockKind, Tool, ToolCallContext, ToolDefinition, ToolHookDecision, ToolOutput,
+    ToolProgress, ToolResultContent, TraceEntry, TurnOutcomeRecord, inspect_image_bytes,
 };
 use futures_core::Stream;
 use serde_json::json;
@@ -402,11 +402,20 @@ pub struct RecordingStorage {
     pub turn_outcome_call_count: AtomicUsize,
     pub fail_record_turn_outcome: AtomicBool,
     pub compactions: Mutex<Vec<CompactionRecord>>,
+    pub tool_attachments: Mutex<Vec<(u64, SessionAttachmentRecord)>>,
+    pub fail_persist_tool_attachment: AtomicBool,
 }
 
 impl RecordingStorage {
     pub fn new() -> Arc<Self> {
         Arc::new(Self::default())
+    }
+
+    pub fn recorded_tool_attachments(&self) -> Vec<(u64, SessionAttachmentRecord)> {
+        self.tool_attachments
+            .lock()
+            .expect("storage tool_attachments lock")
+            .clone()
     }
 
     pub fn with_messages(initial: Vec<StoredMessage>) -> Arc<Self> {
@@ -863,6 +872,44 @@ impl Storage for RecordingStorage {
                 .expect("storage turn_outcomes lock")
                 .retain(|item| item.session_id != session_id || item.turn_seq < from_turn_seq);
             Ok(record.clone())
+        })
+    }
+
+    fn persist_tool_attachment<'a>(
+        &'a self,
+        session_id: &'a str,
+        message_seq: u64,
+        attachment: NewAttachment,
+        created_at_ms: i64,
+    ) -> BoxFuture<'a, Result<SessionAttachmentRecord, CoreError>> {
+        Box::pin(async move {
+            if self.fail_persist_tool_attachment.load(Ordering::SeqCst) {
+                return Err(CoreError::Storage {
+                    message: "simulated attachment persist failure".into(),
+                });
+            }
+            let meta = inspect_image_bytes(&attachment.bytes)?;
+            let mut list = self
+                .tool_attachments
+                .lock()
+                .expect("storage tool_attachments lock");
+            let id = format!("tool-att-{}", list.len() + 1);
+            let record = SessionAttachmentRecord {
+                id,
+                session_id: session_id.to_owned(),
+                origin: AttachmentOrigin::Tool,
+                seq_no: None,
+                message_seq,
+                sha256: "0".repeat(64),
+                filename: attachment.filename,
+                media_type: meta.format.media_type().to_owned(),
+                byte_size: u64::try_from(attachment.bytes.len()).unwrap_or(u64::MAX),
+                width: meta.width,
+                height: meta.height,
+                created_at_ms,
+            };
+            list.push((message_seq, record.clone()));
+            Ok(record)
         })
     }
 }

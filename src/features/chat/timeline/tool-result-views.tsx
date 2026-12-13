@@ -1,9 +1,13 @@
 // 只读详情与结构化输出子视图（read / write / grep / terminals）：从 tool-presenters.tsx 拆分出保持单文件内聚（T-096）。
-import { Fragment, type ReactNode } from "react";
+import { Image as ImageIcon, ImageOff } from "lucide-react";
+import { Fragment, useEffect, type ReactNode } from "react";
 
 import { cn } from "@/lib/cn";
+import { Button } from "@/lib/ui/button";
 import type { StructuredDiffHunk } from "@/shared/structured-diff";
 
+import { formatAttachmentBytes } from "../attachments/image-attachments";
+import { useAttachmentUi } from "../attachments/use-composer-attachments";
 import { CodeSurface, ToolDetailFrame } from "./code-surface";
 import { ResponsiveDiffView } from "./responsive-diff-view";
 import type {
@@ -14,17 +18,70 @@ import type {
 import { parseReadTextOutput } from "./tool-output-parsers";
 
 const WRITE_PREVIEW_LINES = 40;
+const SAFE_RASTER_DATA_URL_RE = /^data:image\/(?:png|jpeg|webp|gif);base64,/i;
 
-function formatReadSizeMeta(summaryText: string | undefined, mediaType: string): string {
-  const bytesMatch = /(\d+)B\]$/.exec(summaryText ?? "");
-  if (bytesMatch?.[1]) {
-    const bytes = Number.parseInt(bytesMatch[1], 10);
-    if (Number.isFinite(bytes)) {
-      const sizeText = bytes >= 1024 ? `${(bytes / 1024).toFixed(1)} KB` : `${bytes} B`;
-      return `${mediaType} · ${sizeText}`;
-    }
-  }
-  return mediaType;
+function formatReadImageMeta(image: ParsedReadImage): string {
+  return `${image.mediaType} · ${image.width} × ${image.height} · ${formatAttachmentBytes(image.byteSize)}`;
+}
+
+function ToolAttachmentPreview({
+  image,
+  path,
+}: {
+  image: Extract<ParsedReadImage, { kind: "attachment" }>;
+  path: string | undefined;
+}) {
+  const { ensureAttachmentData, getCachedDataUrl } = useAttachmentUi();
+  useEffect(() => {
+    ensureAttachmentData({ id: image.attachmentId });
+  }, [ensureAttachmentData, image.attachmentId]);
+
+  const cached = getCachedDataUrl({ id: image.attachmentId });
+  const safeDataUrl =
+    cached.status === "active" && cached.dataUrl && SAFE_RASTER_DATA_URL_RE.test(cached.dataUrl)
+      ? cached.dataUrl
+      : null;
+  const label = path ?? image.sourceLabel ?? "读取的图片";
+
+  return (
+    <ToolDetailFrame headerLabel={label} headerMeta={formatReadImageMeta(image)}>
+      <div className="px-3 py-2">
+        {safeDataUrl ? (
+          <img
+            src={safeDataUrl}
+            alt={label}
+            className="max-h-60 w-auto max-w-full rounded-xs object-contain"
+          />
+        ) : (
+          <div className="flex items-center gap-2 text-ui text-fg-secondary">
+            {cached.status === "loading" ? (
+              <>
+                <ImageIcon size={15} strokeWidth={1.6} aria-hidden className="shrink-0 text-fg-tertiary" />
+                <span>正在加载图片…</span>
+              </>
+            ) : cached.status === "error" ? (
+              <>
+                <ImageOff size={15} strokeWidth={1.6} aria-hidden className="shrink-0 text-fg-tertiary" />
+                <span>本地图片加载失败</span>
+                <Button
+                  variant="outline"
+                  size="sm"
+                  onClick={() => ensureAttachmentData({ id: image.attachmentId })}
+                >
+                  重试
+                </Button>
+              </>
+            ) : (
+              <>
+                <ImageOff size={15} strokeWidth={1.6} aria-hidden className="shrink-0 text-fg-tertiary" />
+                <span>本地图片已清理或缺失</span>
+              </>
+            )}
+          </div>
+        )}
+      </div>
+    </ToolDetailFrame>
+  );
 }
 
 export function FramedTextDetail({
@@ -56,18 +113,21 @@ export function ReadDetailView({
   placeholder: string;
   image: ParsedReadImage | null;
 }) {
-  if (image) {
+  if (image?.kind === "attachment") {
+    return <ToolAttachmentPreview image={image} path={path} />;
+  }
+  if (image?.kind === "local_file") {
     return (
       <ToolDetailFrame
-        headerLabel={path ?? "图片预览"}
-        headerMeta={formatReadSizeMeta(image.summaryText, image.mediaType)}
+        headerLabel={path ?? image.displayPath}
+        headerMeta={formatReadImageMeta(image)}
       >
-        <div className="p-3">
-          <img
-            src={`data:${image.mediaType};base64,${image.data}`}
-            alt={path ?? "读取的图片"}
-            className="max-h-60 w-auto max-w-full rounded-xs object-contain"
-          />
+        <div className="flex items-center gap-2.5 px-3 py-2">
+          <ImageIcon size={16} strokeWidth={1.6} aria-hidden className="shrink-0 text-fg-tertiary" />
+          <div className="min-w-0">
+            <p className="truncate font-mono text-ui text-fg">{image.displayPath}</p>
+            <p className="text-meta text-fg-secondary">工作区本地原图（运行期直读送模，不复制入库）</p>
+          </div>
         </div>
       </ToolDetailFrame>
     );

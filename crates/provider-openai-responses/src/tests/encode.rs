@@ -3,7 +3,7 @@
 
 use agent_core::{
     ContentBlock, CoreError, ImageSource, Message, ModelRequest, ProtocolKind, ReasoningConfig,
-    ReasoningEffort, ReasoningOpaque, Role, ToolDefinition, ToolResultContent,
+    ReasoningEffort, ReasoningOpaque, Role, ToolDefinition, ToolImageRef, ToolResultContent,
 };
 use serde_json::{Value, json};
 
@@ -761,4 +761,49 @@ fn pure_text_tool_output_stays_string_while_image_only_error_keeps_marker() {
             ]
         })
     );
+}
+
+#[test]
+fn fails_closed_on_unhydrated_tool_image_ref() {
+    let cfg = OpenAiResponsesConfig::default();
+    for img_ref in [
+        ToolImageRef::LocalFile {
+            path: "/ws/a.png".into(),
+            display_path: "a.png".into(),
+            media_type: "image/png".into(),
+            width: 1,
+            height: 1,
+            byte_size: 16,
+        },
+        ToolImageRef::Attachment {
+            attachment_id: "att-1".into(),
+            media_type: "image/png".into(),
+            width: 1,
+            height: 1,
+            byte_size: 16,
+            source_label: None,
+        },
+    ] {
+        let req = ModelRequest {
+            model: "gpt-5".into(),
+            system: None,
+            messages: vec![Message {
+                role: Role::Tool,
+                content: vec![ContentBlock::ToolResult {
+                    tool_use_id: "tu_1".into(),
+                    content: vec![ToolResultContent::ImageRef(img_ref)],
+                    is_error: false,
+                }],
+            }],
+            tools: vec![],
+            max_tokens: None,
+            temperature: None,
+            stop_sequences: vec![],
+            reasoning: None,
+        };
+        assert!(
+            matches!(encode_request(&req, &cfg), Err(CoreError::Internal { .. })),
+            "未水化 ToolResultContent::ImageRef 必须 fail-closed 返回 CoreError::Internal"
+        );
+    }
 }

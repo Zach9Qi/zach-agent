@@ -11,7 +11,7 @@ use agent_core::{
     CompactionTriggerKind, ContentBlock, Context, ContextInput, ContextUsageSource, CoreError,
     ImageSource, LastStepUsage, Message, ModelProvider, ModelRequest, ModelStream,
     ModelStreamEvent, PartialUsage, PostModelContextInput, ProtocolKind, Role, StopReason,
-    StoredMessage, StreamBlockDelta, StreamBlockKind, TokenUsage, ToolDefinition,
+    StoredMessage, StreamBlockDelta, StreamBlockKind, TokenUsage, ToolDefinition, ToolImageRef,
     ToolResultContent,
 };
 use futures_core::Stream;
@@ -2098,4 +2098,88 @@ fn layer1_tool_image_pruning_and_media_estimate_stay_consistent_across_all_three
     }
     assert_eq!(baselines[0], baselines[1]);
     assert_eq!(baselines[1], baselines[2]);
+}
+
+#[test]
+fn layer1_micro_prune_folds_old_tool_image_ref_and_keeps_latest_step_ref() {
+    let plugin = ContextManagerPlugin::default();
+    let history = vec![
+        stored(0, user_text("compare")),
+        stored(1, asst_tool("c-1", "read", "old.png")),
+        stored(
+            2,
+            Message {
+                role: Role::Tool,
+                content: vec![ContentBlock::ToolResult {
+                    tool_use_id: "c-1".into(),
+                    content: vec![ToolResultContent::ImageRef(ToolImageRef::LocalFile {
+                        path: "/ws/old.png".into(),
+                        display_path: "old.png".into(),
+                        media_type: "image/png".into(),
+                        width: 800,
+                        height: 600,
+                        byte_size: 4096,
+                    })],
+                    is_error: false,
+                }],
+            },
+        ),
+        stored(3, asst_tool("c-2", "browser_shot", "new.png")),
+        stored(
+            4,
+            Message {
+                role: Role::Tool,
+                content: vec![ContentBlock::ToolResult {
+                    tool_use_id: "c-2".into(),
+                    content: vec![ToolResultContent::ImageRef(ToolImageRef::Attachment {
+                        attachment_id: "att-new".into(),
+                        media_type: "image/png".into(),
+                        width: 640,
+                        height: 480,
+                        byte_size: 2048,
+                        source_label: Some("new.png".into()),
+                    })],
+                    is_error: false,
+                }],
+            },
+        ),
+    ];
+
+    let out = plugin
+        .prepare_sync(ContextInput {
+            session_id: "s-ref-prune".into(),
+            protocol: ProtocolKind::AnthropicMessages,
+            model: "claude-sonnet-4-5".into(),
+            system: None,
+            history,
+            tools: Vec::new(),
+            latest_compaction: None,
+            last_usage: None,
+            max_context_tokens: Some(200_000),
+            window_tokens_known: Some(true),
+            max_output_tokens: None,
+            auto_compact_enabled: None,
+            auto_compact_threshold_percent: None,
+        })
+        .expect("微裁剪 ToolImageRef 应成功");
+    assert!(out.telemetry.applied_micro_prune);
+    assert_eq!(out.telemetry.breakdown.media_tokens, 1600);
+    assert!(matches!(
+        &out.messages[2].content[0],
+        ContentBlock::ToolResult { content, .. }
+            if matches!(
+                content.as_slice(),
+                [ToolResultContent::Text(notice)]
+                    if notice.contains("old.png") && notice.contains("800x600")
+            )
+    ));
+    assert!(matches!(
+        &out.messages[4].content[0],
+        ContentBlock::ToolResult { content, .. }
+            if matches!(
+                content.as_slice(),
+                [ToolResultContent::ImageRef(ToolImageRef::Attachment { attachment_id, .. })]
+                    if attachment_id == "att-new"
+            )
+    ));
 }

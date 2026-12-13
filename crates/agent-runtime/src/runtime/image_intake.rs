@@ -235,25 +235,72 @@ fn resolve_verified_image_target(raw: &str) -> Result<(PathBuf, PathBuf, PathBuf
     Ok((resolved, file_candidate, file_canon))
 }
 
-fn read_single_safe_image(
-    raw: &str,
-    protected_paths: &[String],
-) -> Result<PickedImageFileDto, String> {
-    let (resolved, file_candidate, file_canon) = resolve_verified_image_target(raw)?;
+/// 经路径安全、受保护规则、大小限制与二进制魔数校验后的只读本地图片载荷。
+pub(crate) struct SafeReadImageBytes {
+    pub(crate) format: ImageFormat,
+    pub(crate) filename: String,
+    pub(crate) bytes: Vec<u8>,
+    pub(crate) width: u32,
+    pub(crate) height: u32,
+    pub(crate) byte_size: u64,
+}
 
+fn format_byte_limit_label(max_bytes: usize) -> String {
+    if max_bytes >= 1024 * 1024 && max_bytes.is_multiple_of(1024 * 1024) {
+        format!("{} MiB", max_bytes / (1024 * 1024))
+    } else {
+        format!("{max_bytes} B")
+    }
+}
+
+fn check_protected_image_path(
+    raw: &str,
+    resolved: &Path,
+    file_canon: &Path,
+    protected_paths: &[String],
+    workspace_root: Option<&Path>,
+) -> Result<(), String> {
     let raw_slash = strip_verbatim_drive_prefix(raw).replace('\\', "/");
-    let resolved_slash = strip_display_path(&resolved)
+    let resolved_slash = strip_display_path(resolved)
         .to_string_lossy()
         .replace('\\', "/");
-    let canon_slash = strip_display_path(&file_canon)
+    let canon_slash = strip_display_path(file_canon)
         .to_string_lossy()
         .replace('\\', "/");
-    if find_denied_path_pattern(protected_paths, false, None, &resolved_slash).is_some()
+
+    let rel_slash = workspace_root.and_then(|ws_root| {
+        let ws_canon = fs::canonicalize(ws_root).unwrap_or_else(|_| ws_root.to_path_buf());
+        let ws_stripped = strip_display_path(&ws_canon);
+        let file_stripped = strip_display_path(file_canon);
+        file_stripped
+            .strip_prefix(&ws_stripped)
+            .or_else(|_| file_stripped.strip_prefix(strip_display_path(ws_root)))
+            .ok()
+            .map(|rel| rel.to_string_lossy().replace('\\', "/"))
+    });
+
+    let blocked_outside = find_denied_path_pattern(protected_paths, false, None, &resolved_slash)
+        .is_some()
         || find_denied_path_pattern(protected_paths, false, None, &canon_slash).is_some()
-        || find_denied_path_pattern(protected_paths, false, None, &raw_slash).is_some()
-    {
+        || find_denied_path_pattern(protected_paths, false, None, &raw_slash).is_some();
+    let blocked_inside = rel_slash.as_deref().is_some_and(|rel| {
+        find_denied_path_pattern(protected_paths, true, Some(rel), &canon_slash).is_some()
+    });
+    if blocked_outside || blocked_inside {
         return Err("图片路径命中受保护路径规则".to_owned());
     }
+    Ok(())
+}
+
+/// 统一执行本地图片的路径防穿越/防重解析、受保护路径（含工作区相对规则）与魔数尺寸校验。
+pub(crate) fn read_verified_image_bytes(
+    raw: &str,
+    protected_paths: &[String],
+    workspace_root: Option<&Path>,
+    max_bytes: usize,
+) -> Result<SafeReadImageBytes, String> {
+    let (resolved, file_candidate, file_canon) = resolve_verified_image_target(raw)?;
+    check_protected_image_path(raw, &resolved, &file_canon, protected_paths, workspace_root)?;
 
     let ext = file_candidate
         .extension()
@@ -261,18 +308,22 @@ fn read_single_safe_image(
         .and_then(ImageFormat::from_extension)
         .ok_or_else(|| "不支持的图片文件扩展名（仅支持 PNG/JPEG/WebP/GIF）".to_owned())?;
 
+    let max_bytes_u64 = u64::try_from(max_bytes).unwrap_or(u64::MAX);
+    let limit_label = format_byte_limit_label(max_bytes);
     let meta =
         fs::symlink_metadata(&file_candidate).map_err(|_| "读取图片文件元数据失败".to_owned())?;
-    if meta.len() > MAX_RAW_IMAGE_INTAKE_BYTES as u64 {
-        return Err("图片大小超过 20 MiB 限制".to_owned());
+    if meta.len() > max_bytes_u64 {
+        return Err(format!("图片大小超过 {limit_label} 限制"));
     }
 
     let file = File::open(&file_candidate).map_err(|_| "打开本地图片文件失败".to_owned())?;
     let opened_meta = file
         .metadata()
         .map_err(|_| "校验已打开图片句柄元数据失败".to_owned())?;
-    if !opened_meta.file_type().is_file() || opened_meta.len() > MAX_RAW_IMAGE_INTAKE_BYTES as u64 {
-        return Err("图片大小超过 20 MiB 限制或目标不再是普通文件".to_owned());
+    if !opened_meta.file_type().is_file() || opened_meta.len() > max_bytes_u64 {
+        return Err(format!(
+            "图片大小超过 {limit_label} 限制或目标不再是普通文件"
+        ));
     }
     let post_canon =
         fs::canonicalize(&file_candidate).map_err(|_| "复核图片规范路径失败".to_owned())?;
@@ -285,11 +336,11 @@ fn read_single_safe_image(
             .unwrap_or(0)
             .min(1024 * 1024),
     );
-    file.take(MAX_RAW_IMAGE_INTAKE_BYTES as u64 + 1)
+    file.take(max_bytes_u64.saturating_add(1))
         .read_to_end(&mut bytes)
         .map_err(|_| "读取本地图片内容失败".to_owned())?;
-    if bytes.len() > MAX_RAW_IMAGE_INTAKE_BYTES {
-        return Err("图片大小超过 20 MiB 限制".to_owned());
+    if bytes.len() > max_bytes {
+        return Err(format!("图片大小超过 {limit_label} 限制"));
     }
 
     let inspected =
@@ -307,13 +358,28 @@ fn read_single_safe_image(
         .unwrap_or("image");
     let filename = sanitize_attachment_filename(raw_name, inspected.format.extension());
     let byte_size = u64::try_from(bytes.len()).unwrap_or(u64::MAX);
-    Ok(PickedImageFileDto {
+    Ok(SafeReadImageBytes {
+        format: inspected.format,
         filename,
-        media_type: inspected.format.media_type().to_owned(),
+        bytes,
         width: inspected.width,
         height: inspected.height,
         byte_size,
-        base64_data: STANDARD.encode(&bytes),
+    })
+}
+
+fn read_single_safe_image(
+    raw: &str,
+    protected_paths: &[String],
+) -> Result<PickedImageFileDto, String> {
+    let safe = read_verified_image_bytes(raw, protected_paths, None, MAX_RAW_IMAGE_INTAKE_BYTES)?;
+    Ok(PickedImageFileDto {
+        filename: safe.filename,
+        media_type: safe.format.media_type().to_owned(),
+        width: safe.width,
+        height: safe.height,
+        byte_size: safe.byte_size,
+        base64_data: STANDARD.encode(&safe.bytes),
     })
 }
 

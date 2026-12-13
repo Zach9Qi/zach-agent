@@ -2,7 +2,7 @@
 
 use std::collections::HashMap;
 
-use agent_core::{ContentBlock, ImageSource, Role, ToolResultContent};
+use agent_core::{ContentBlock, ImageSource, Role, ToolImageRef, ToolResultContent};
 
 use crate::config::ContextManagerConfig;
 use crate::estimate::{
@@ -141,6 +141,12 @@ pub(super) fn compute_latest_step_start_idx(messages: &[SequencedMessage]) -> us
         .map_or(usize::MAX, |idx| idx + 1)
 }
 
+fn format_folded_tool_image_notice(source_hint: &str, detail: &str) -> String {
+    format!(
+        "[{MICRO_PRUNE_NOTICE_MARKER}：旧步工具图片已折叠（{detail}; 来源: {source_hint}）；如需查看细节请重新调用工具读取]"
+    )
+}
+
 fn build_pruned_tool_image_notice(source_hint: &str, source: &ImageSource) -> String {
     let detail = match source {
         ImageSource::Base64 { media_type, .. } => media_type.clone(),
@@ -153,9 +159,30 @@ fn build_pruned_tool_image_notice(source_hint: &str, source: &ImageSource) -> St
             }
         }
     };
-    format!(
-        "[{MICRO_PRUNE_NOTICE_MARKER}：旧步工具图片已折叠（{detail}; 来源: {source_hint}）；如需查看细节请重新调用工具读取]"
-    )
+    format_folded_tool_image_notice(source_hint, &detail)
+}
+
+fn build_pruned_image_ref_notice(source_hint: &str, img_ref: &ToolImageRef) -> String {
+    let detail = match img_ref {
+        ToolImageRef::LocalFile {
+            display_path,
+            media_type,
+            width,
+            height,
+            ..
+        } => format!("{display_path} {width}x{height} {media_type}"),
+        ToolImageRef::Attachment {
+            source_label,
+            media_type,
+            width,
+            height,
+            ..
+        } => format!(
+            "{} {width}x{height} {media_type}",
+            source_label.as_deref().unwrap_or("attachment")
+        ),
+    };
+    format_folded_tool_image_notice(source_hint, &detail)
 }
 
 /// 扫描全部 `ToolResult`：对超第 1 层软上限的文本执行头尾截断，并对更早步工具图片执行轻量文本占位折叠。
@@ -212,7 +239,12 @@ pub(super) fn apply_micro_prune(
                             *entry = ToolResultContent::Text(notice);
                             pruned_image_in_msg = true;
                         }
-                        ToolResultContent::Image(_) => {}
+                        ToolResultContent::ImageRef(img_ref) if allow_image_prune => {
+                            let notice = build_pruned_image_ref_notice(source_hint, img_ref);
+                            *entry = ToolResultContent::Text(notice);
+                            pruned_image_in_msg = true;
+                        }
+                        ToolResultContent::Image(_) | ToolResultContent::ImageRef(_) => {}
                     }
                 }
             }
