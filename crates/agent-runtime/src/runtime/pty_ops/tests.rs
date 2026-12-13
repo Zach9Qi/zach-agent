@@ -296,9 +296,12 @@ async fn standalone_terminal_orchestrator_manages_lifecycle_awaiting_input_and_s
     ));
     std::fs::create_dir_all(&tmp_dir).expect("创建临时测试目录失败");
 
-    // 脱离完整 ChatRuntime，直接注入 ShellProbe 与 PtyManager 构造独立 TerminalOrchestrator。
+    // 脱离完整 ChatRuntime，直接注入 ShellProbe 与 PtyManager 构造独立 TerminalOrchestrator；
+    // 生产默认 3s 静默阈值已由 terminal-pty 单测覆盖，此处注入 250ms 避免每次真实时钟硬等 3s。
     let probe: Arc<dyn ShellProbe> = Arc::new(HostShellProbe);
-    let pty = Arc::new(PtyManager::new());
+    let pty = Arc::new(PtyManager::with_awaiting_input_threshold(
+        Duration::from_millis(250),
+    ));
     let orchestrator = TerminalOrchestrator::new(probe, Arc::clone(&pty));
 
     // 1. 连续两次订阅状态：第一代 watcher 被替换取消并释放 Arc。
@@ -373,7 +376,7 @@ async fn standalone_terminal_orchestrator_manages_lifecycle_awaiting_input_and_s
     assert_eq!(orchestrator.list_sessions().unwrap().len(), 1);
 
     // 3. 等待交互 shell 完成启动并可执行命令（避免 Windows ConPTY / PSReadLine 冷启动吞掉早期输入），
-    //    再触发真 PTY 输出 OSC 633;C 进入 Running 并静默超过 3s 阈值，验证 awaiting_input=true 事件推送。
+    //    再触发真 PTY 输出 OSC 633;C 进入 Running 并静默超过注入阈值，验证 awaiting_input=true 事件推送。
     let ready_cmd = if cfg!(windows) {
         "Write-Output ('READY_' + 'OK')\r"
     } else {
@@ -412,9 +415,9 @@ async fn standalone_terminal_orchestrator_manages_lifecycle_awaiting_input_and_s
     }
 
     let idle_cmd = if cfg!(windows) {
-        "[Console]::Write(([char]27) + ']633;C' + ([char]7)); Start-Sleep -Seconds 15\r"
+        "[Console]::Write(([char]27) + ']633;C' + ([char]7)); Start-Sleep -Seconds 5\r"
     } else {
-        "printf '\\033]633;C\\007'; sleep 15\r"
+        "printf '\\033]633;C\\007'; sleep 5\r"
     };
     orchestrator
         .write_input(TerminalWriteInput {

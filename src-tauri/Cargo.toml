@@ -14,9 +14,9 @@ name = "integration"
 path = "tests/integration.rs"
 
 [lib]
-# 带 _lib 后缀，避免 Windows 上 lib 与 bin 同名导致产物冲突。
+# 带 _lib 后缀，避免 Windows 上 lib 与 bin 同名导致产物冲突；纯桌面端仅需 rlib（不构建移动端 staticlib/cdylib）。
 name = "zach_agent_lib"
-crate-type = ["staticlib", "cdylib", "rlib"]
+crate-type = ["rlib"]
 
 [features]
 # 仅用于真窗 E2E Smoke 隔离构建（默认关闭，不进生产包）：启用内置 WebDriver 与临时目录/测试凭据隔离。

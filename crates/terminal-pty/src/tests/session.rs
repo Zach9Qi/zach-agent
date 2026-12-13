@@ -5,7 +5,7 @@ use tokio::sync::broadcast;
 use tokio::sync::mpsc::error::TryRecvError;
 
 use crate::filter::SanitizerConfig;
-use crate::session::TerminalSession;
+use crate::session::{AWAITING_INPUT_IDLE_THRESHOLD, TerminalSession};
 use crate::shell::{ResolvedShell, ShellPreference, resolve_host_shell};
 use crate::types::{CreateSessionOptions, TerminalRegistryEvent, TerminalStreamEvent};
 
@@ -38,6 +38,7 @@ async fn attach_drains_subscribers_on_natural_exit_and_rejects_late_attach() {
         "term_sub_exit".into(),
         make_user_opts(resolve_test_shell(), temp.path()),
         registry_tx,
+        AWAITING_INPUT_IDLE_THRESHOLD,
     )
     .expect("创建测试 PTY 会话失败");
 
@@ -104,6 +105,7 @@ async fn attach_clears_subscribers_on_explicit_close_and_rejects_attach_after_cl
         "term_sub_close".into(),
         make_user_opts(resolve_test_shell(), temp.path()),
         registry_tx,
+        AWAITING_INPUT_IDLE_THRESHOLD,
     )
     .expect("创建测试 PTY 会话失败");
 

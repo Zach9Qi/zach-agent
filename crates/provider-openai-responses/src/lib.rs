@@ -1,3 +1,4 @@
+#![cfg_attr(not(test), deny(clippy::let_underscore_must_use))]
 //! OpenAI Responses (`/v1/responses`) 流式协议适配器。
 
 mod encode;

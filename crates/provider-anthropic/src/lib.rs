@@ -1,3 +1,4 @@
+#![cfg_attr(not(test), deny(clippy::let_underscore_must_use))]
 //! Anthropic Messages (`/v1/messages`) 流式协议适配器。
 
 mod encode;

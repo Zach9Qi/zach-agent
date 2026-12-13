@@ -1,4 +1,5 @@
 #![forbid(unsafe_code)]
+#![cfg_attr(not(test), deny(clippy::let_underscore_must_use))]
 //! 内置工作区文件系统工具（`read` / `write` / `edit` / `grep` / `find`）。
 //! 提供基于 `workspace-sandbox` 的路径边界校验、符号链接阻断与禁用路径硬拦截。
 

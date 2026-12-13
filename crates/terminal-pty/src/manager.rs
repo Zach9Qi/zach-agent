@@ -3,11 +3,12 @@
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
 use agent_core::{ignore_cleanup_err, lock_unpoisoned};
 use tokio::sync::{broadcast, mpsc};
 
-use crate::session::TerminalSession;
+use crate::session::{AWAITING_INPUT_IDLE_THRESHOLD, TerminalSession};
 use crate::types::{
     CreateSessionOptions, PtyError, TerminalRegistryEvent, TerminalSessionMeta, TerminalSnapshot,
     TerminalStreamEvent,
@@ -21,6 +22,7 @@ pub struct PtyManager {
     sessions: Mutex<HashMap<String, Arc<TerminalSession>>>,
     next_id: AtomicU64,
     registry_tx: broadcast::Sender<TerminalRegistryEvent>,
+    awaiting_input_threshold: Duration,
 }
 
 impl Default for PtyManager {
@@ -32,11 +34,18 @@ impl Default for PtyManager {
 impl PtyManager {
     #[must_use]
     pub fn new() -> Self {
+        Self::with_awaiting_input_threshold(AWAITING_INPUT_IDLE_THRESHOLD)
+    }
+
+    /// 构造并指定 `awaiting_input` 静默判定阈值（生产默认经 [`Self::new`] 固定为 3 秒）。
+    #[must_use]
+    pub fn with_awaiting_input_threshold(threshold: Duration) -> Self {
         let (registry_tx, _) = broadcast::channel(REGISTRY_CHANNEL_CAPACITY);
         Self {
             sessions: Mutex::new(HashMap::new()),
             next_id: AtomicU64::new(1),
             registry_tx,
+            awaiting_input_threshold: threshold.max(Duration::from_millis(1)),
         }
     }
 
@@ -55,7 +64,12 @@ impl PtyManager {
 
         let seq = self.next_id.fetch_add(1, Ordering::Relaxed);
         let terminal_id = format!("term_{seq}");
-        let session = TerminalSession::spawn(terminal_id.clone(), opts, self.registry_tx.clone())?;
+        let session = TerminalSession::spawn(
+            terminal_id.clone(),
+            opts,
+            self.registry_tx.clone(),
+            self.awaiting_input_threshold,
+        )?;
         let meta = session.meta();
 
         lock_unpoisoned(&self.sessions).insert(terminal_id, session);

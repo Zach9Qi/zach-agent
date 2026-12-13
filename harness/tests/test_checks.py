@@ -997,20 +997,17 @@ class ArchTest(IsolatedGitTestCase):
             ("warn", "deny"),
             f"Cargo.toml [workspace.lints.rust] 必须启用 unnameable_types（H-055），实际：{unnameable!r}",
         )
-        # 全目标 rs-clippy 必须传 -D warnings；G-12 生产目标 rs-clippy-prod 必须传 -D clippy::let_underscore_must_use
+        # 单遍全目标 rs-clippy 必须传 -D warnings（G-12 通过各 crate 根入口 #![cfg_attr(not(test), deny(clippy::let_underscore_must_use))] 随单遍 Clippy 强制执行，避免二次不同 flags 触发全仓重检）
+        rust_step_names = [name for name, _, _ in hx._RUST_STEPS]
+        self.assertNotIn("rs-clippy-prod", rust_step_names)
         clippy_step = next(cmd for name, cmd, _ in hx._RUST_STEPS if name == "rs-clippy")
+        self.assertIn("--all-targets", clippy_step)
         self.assertIn("-D", clippy_step)
         self.assertIn("warnings", clippy_step)
-        prod_clippy_step = next(cmd for name, cmd, _ in hx._RUST_STEPS if name == "rs-clippy-prod")
-        self.assertIn("--lib", prod_clippy_step)
-        self.assertIn("--bins", prod_clippy_step)
-        self.assertIn("clippy::let_underscore_must_use", prod_clippy_step)
         ci_text = read(".github/workflows/ci.yml")
         self.assertIn("cargo clippy --workspace --all-targets -- -D warnings", ci_text)
-        self.assertIn(
-            "cargo clippy --workspace --lib --bins -- -D warnings -D clippy::let_underscore_must_use",
-            ci_text,
-        )
+        self.assertNotIn("rs-clippy-prod", ci_text)
+        self.assertNotIn("-D clippy::let_underscore_must_use", ci_text)
         # hx check arch 内部调用 checks.check_arch(POLICY) 并仅在零硬错误时返回 0（单次全仓扫描避免重复 I/O）
         buf = io.StringIO()
         with contextlib.redirect_stdout(buf):
@@ -1344,7 +1341,6 @@ class GateTest(IsolatedGitTestCase):
                 "run test",
                 "run test:e2e-guards",
                 "clippy --workspace --all-targets",
-                "clippy --workspace --lib",
                 "test --workspace",
                 "test -p",
                 "clippy -p runtime-dto",
@@ -1555,7 +1551,7 @@ class GateTest(IsolatedGitTestCase):
             sorted(c[1:] for c in fe_cmds),
             [["run", "ipc:check"], ["run", "lint"], ["run", "test"], ["run", "test:e2e-guards"], ["run", "typecheck"]],
         )
-        self.assertEqual(len(rs_entries), 6)
+        self.assertEqual(len(rs_entries), 5)
         for _, env in rs_entries:
             self.assertEqual(env, alt_env)
 
@@ -1612,13 +1608,15 @@ class GateTest(IsolatedGitTestCase):
         on_end = text.index("\nconcurrency:")
         on_block = text[:on_end]
         self.assertIn("\n  pull_request:", on_block)
+        self.assertIn("\n  push:", on_block)
+        self.assertIn("branches: [main]", on_block)
+        self.assertIn("paths:", on_block)
         self.assertIn("\n  schedule:", on_block)
         self.assertIn("cron:", on_block)
         self.assertIn("\n  workflow_dispatch:", on_block)
-        self.assertNotIn("\n  push:", on_block)
-        # 已移除 push 触发器，steps.scope 不得残留不可达的 push/event.before 分支
-        self.assertNotIn("github.event.before", text)
-        self.assertNotIn('github.event_name }}" = "push"', text)
+        # push 仅限定锁文件/Cargo 清单合入 main 时按域刷新缓存，steps.scope 必须以 github.event.before 判定增量范围
+        self.assertIn("github.event.before", text)
+        self.assertIn('github.event_name }}" = "push"', text)
         # 外层括号决定优先级：缺括号时 schedule 下求值为 "true" 而非 "1"，会使暗色兜底静默失效
         self.assertIn(
             "E2E_ALL_SCHEMES: ${{ (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && '1' || '' }}",

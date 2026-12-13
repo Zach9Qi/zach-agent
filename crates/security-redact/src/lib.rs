@@ -1,4 +1,5 @@
 #![forbid(unsafe_code)]
+#![cfg_attr(not(test), deny(clippy::let_underscore_must_use))]
 //! `security-redact`：全仓唯一凭据脱敏原语与流式跨行行缓冲脱敏引擎（见 ADR-0008、ADR-0015、ADR-0020）。
 //!
 //! 零 `agent-core`、数据库、异步运行时与桌面壳依赖，可供存储层、模型协议层与桌面宿主壳直接复用：

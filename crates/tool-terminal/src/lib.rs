@@ -1,4 +1,5 @@
 #![forbid(unsafe_code)]
+#![cfg_attr(not(test), deny(clippy::let_underscore_must_use))]
 //! `tool-terminal`：基于单一真 PTY 引擎（`terminal-pty`）的受控终端工具集。
 //!
 //! 严格实现 [ADR-0026](../../docs/architecture/adr/0026-three-column-workbench-and-pty-terminal.md)

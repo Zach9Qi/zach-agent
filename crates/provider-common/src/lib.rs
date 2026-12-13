@@ -1,4 +1,5 @@
 #![forbid(unsafe_code)]
+#![cfg_attr(not(test), deny(clippy::let_underscore_must_use))]
 //! `provider-common`：多协议模型适配器共享的传输、重试、错误脱敏与 SSE 切行基础设施（见 ADR-0020 第 2 节）。
 //!
 //! 职责边界：

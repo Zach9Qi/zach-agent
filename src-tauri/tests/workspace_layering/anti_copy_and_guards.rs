@@ -5,8 +5,9 @@ use super::support::{
     FORBIDDEN_SHARED_PROVIDER_FNS, find_boundary_sentinel_refs, find_const_def,
     find_duplicate_program_normalizer_refs, find_fn_defs_matching,
     find_hardcoded_builtin_tool_refs, find_ident_refs, find_let_underscore_must_use_allows,
-    find_scattered_poison_recoveries, is_forbidden_command_lexer_fn, load_workspace_prod_manifests,
-    missing_provider_common_dep, workspace_root, workspace_src_dirs_except,
+    find_scattered_poison_recoveries, has_prod_let_underscore_must_use_deny,
+    is_forbidden_command_lexer_fn, load_workspace_prod_manifests, missing_provider_common_dep,
+    workspace_root, workspace_src_dirs_except,
 };
 
 #[test]
@@ -431,11 +432,21 @@ fn c() {}
         )
         .is_empty()
     );
+    assert!(has_prod_let_underscore_must_use_deny(
+        "#![cfg_attr(not(test), deny(clippy::let_underscore_must_use))]\npub fn ok() {}\n"
+    ));
+    assert!(!has_prod_let_underscore_must_use_deny(
+        "// #![cfg_attr(not(test), deny(clippy::let_underscore_must_use))]\npub fn missing() {}\n"
+    ));
+    assert!(!has_prod_let_underscore_must_use_deny(
+        "#[cfg_attr(not(test), deny(clippy::let_underscore_must_use))]\npub fn outer_only() {}\n"
+    ));
 
     // 真仓全量生产源码扫描。
     let root = workspace_root();
     let mut poison_hits = Vec::new();
     let mut allow_hits = Vec::new();
+    let mut missing_crate_denies = Vec::new();
     let mut scan_dirs = vec![root.join("src-tauri/src")];
     for entry in std::fs::read_dir(root.join("crates")).expect("读取 crates/ 失败") {
         let dir = entry.expect("读取目录项失败").path();
@@ -445,6 +456,20 @@ fn c() {}
     }
 
     for dir in scan_dirs {
+        for entry_name in ["lib.rs", "main.rs"] {
+            let entry_file = dir.join(entry_name);
+            if entry_file.is_file() {
+                let rel = entry_file
+                    .strip_prefix(&root)
+                    .unwrap_or(&entry_file)
+                    .to_string_lossy()
+                    .replace('\\', "/");
+                let src = std::fs::read_to_string(&entry_file).expect("读取 crate 入口源码失败");
+                if !has_prod_let_underscore_must_use_deny(&src) {
+                    missing_crate_denies.push(rel);
+                }
+            }
+        }
         for file in rust_files(&dir) {
             if file.file_name().and_then(|s| s.to_str()) == Some("tests.rs") {
                 continue;
@@ -468,6 +493,10 @@ fn c() {}
         }
     }
 
+    assert!(
+        missing_crate_denies.is_empty(),
+        "G-12：每个 workspace crate 根入口（lib.rs / main.rs）必须声明 #![cfg_attr(not(test), deny(clippy::let_underscore_must_use))]，缺失：{missing_crate_denies:#?}"
+    );
     assert!(
         poison_hits.is_empty(),
         "G-12：生产代码锁中毒恢复须统一调用 agent_core::{{lock,read,write}}_unpoisoned，发现散落写法：{poison_hits:#?}"

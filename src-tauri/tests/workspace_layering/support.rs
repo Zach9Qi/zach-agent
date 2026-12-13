@@ -1021,6 +1021,48 @@ pub(super) fn find_let_underscore_must_use_allows(source: &str) -> Vec<usize> {
     hits
 }
 
+/// 校验 crate 根入口文件是否在生产代码（`not(test)`）上声明了 `#![cfg_attr(not(test), deny(clippy::let_underscore_must_use))]`。
+pub(super) fn has_prod_let_underscore_must_use_deny(source: &str) -> bool {
+    let toks = prod_tokens(source);
+    let mut i = 0usize;
+    while i + 2 < toks.len() {
+        if toks[i].kind == TokKind::Punct('#')
+            && toks[i + 1].kind == TokKind::Punct('!')
+            && toks[i + 2].kind == TokKind::Punct('[')
+        {
+            let open = i + 2;
+            let close = matching_close(&toks, open).min(toks.len());
+            let body = &toks[open + 1..close];
+            let expected: &[TokKind] = &[
+                TokKind::Ident("cfg_attr".to_owned()),
+                TokKind::Punct('('),
+                TokKind::Ident("not".to_owned()),
+                TokKind::Punct('('),
+                TokKind::Ident("test".to_owned()),
+                TokKind::Punct(')'),
+                TokKind::Punct(','),
+                TokKind::Ident("deny".to_owned()),
+                TokKind::Punct('('),
+                TokKind::Ident("clippy".to_owned()),
+                TokKind::Punct(':'),
+                TokKind::Punct(':'),
+                TokKind::Ident("let_underscore_must_use".to_owned()),
+                TokKind::Punct(')'),
+                TokKind::Punct(')'),
+            ];
+            if body.len() == expected.len()
+                && body.iter().zip(expected).all(|(t, want)| t.kind == *want)
+            {
+                return true;
+            }
+            i = close + 1;
+            continue;
+        }
+        i += 1;
+    }
+    false
+}
+
 pub(super) fn find_boundary_sentinel_refs(
     source: &str,
     check_fn_boundary: bool,

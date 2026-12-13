@@ -1,3 +1,4 @@
+#![cfg_attr(not(test), deny(clippy::let_underscore_must_use))]
 //! zach-agent 微内核。
 //!
 //! 只放协议无关 IR、生命周期事件、插件 SPI、可中断 ReAct 执行循环、

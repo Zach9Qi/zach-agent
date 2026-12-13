@@ -151,8 +151,16 @@ pub(crate) fn configure_and_init_schema(
     conn: &mut Connection,
     is_file_db: bool,
 ) -> Result<(), CoreError> {
+    configure_and_init_schema_with_busy_timeout(conn, is_file_db, BUSY_TIMEOUT_MS)
+}
+
+pub(crate) fn configure_and_init_schema_with_busy_timeout(
+    conn: &mut Connection,
+    is_file_db: bool,
+    busy_timeout_ms: u32,
+) -> Result<(), CoreError> {
     // 必须先设 busy_timeout，避免并发打开同一文件库切 WAL 时立刻返回 SQLITE_BUSY。
-    conn.pragma_update(None, "busy_timeout", BUSY_TIMEOUT_MS)
+    conn.pragma_update(None, "busy_timeout", busy_timeout_ms)
         .map_err(|err| CoreError::Storage {
             message: format!("设置 PRAGMA busy_timeout 失败: {err}"),
         })?;
@@ -182,7 +190,7 @@ pub(crate) fn configure_and_init_schema(
     ensure_supported_version(pre_version, current_version_i32)?;
 
     if is_file_db {
-        enable_wal_mode(conn)?;
+        enable_wal_mode(conn, busy_timeout_ms)?;
         conn.pragma_update(None, "synchronous", "NORMAL")
             .map_err(|err| CoreError::Storage {
                 message: format!("设置 PRAGMA synchronous = NORMAL 失败: {err}"),
@@ -217,14 +225,14 @@ pub(crate) fn configure_and_init_schema(
     Ok(())
 }
 
-fn enable_wal_mode(conn: &Connection) -> Result<(), CoreError> {
+fn enable_wal_mode(conn: &Connection, busy_timeout_ms: u32) -> Result<(), CoreError> {
     if let Ok(mode) = conn.pragma_query_value(None, "journal_mode", |row| row.get::<_, String>(0))
         && mode.eq_ignore_ascii_case("wal")
     {
         return Ok(());
     }
     let deadline =
-        std::time::Instant::now() + std::time::Duration::from_millis(u64::from(BUSY_TIMEOUT_MS));
+        std::time::Instant::now() + std::time::Duration::from_millis(u64::from(busy_timeout_ms));
     let mut backoff = std::time::Duration::from_millis(2);
     loop {
         match conn
