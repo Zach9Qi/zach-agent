@@ -2961,8 +2961,8 @@ fn user_attachment_message_builder_rejects_inline_base64_and_non_user_roles() {
 #[test]
 fn image_scaling_math_and_pixel_bomb_bounds_enforce_adr_0030() {
     use agent_core::{
-        DEFAULT_OUTBOUND_IMAGE_MAX_DIM, ImageFormat, MAX_IMAGE_RAW_DIMENSION,
-        check_image_pixel_bounds, inspect_image_bytes, scale_dimensions_to_max_edge,
+        DEFAULT_OUTBOUND_IMAGE_MAX_DIM, MAX_IMAGE_RAW_DIMENSION, check_image_pixel_bounds,
+        inspect_image_bytes, scale_dimensions_to_max_edge,
     };
 
     assert_eq!(DEFAULT_OUTBOUND_IMAGE_MAX_DIM, 2000);
@@ -2972,19 +2972,6 @@ fn image_scaling_math_and_pixel_bomb_bounds_enforce_adr_0030() {
     assert_eq!(scale_dimensions_to_max_edge(4000, 3000, 2000), (2000, 1500));
     assert_eq!(scale_dimensions_to_max_edge(100_000, 1, 2000), (2000, 1));
     assert_eq!(scale_dimensions_to_max_edge(0, 100, 2000), (0, 100));
-
-    let captured = agent_core::CapturedLocalImage {
-        tool_use_id: "tu_snap".into(),
-        canonical_path: "/ws/shot.png".into(),
-        display_path: "shot.png".into(),
-        format: ImageFormat::Png,
-        width: 16,
-        height: 16,
-        bytes: vec![0xDE, 0xAD, 0xBE, 0xEF],
-    };
-    let debug_text = format!("{captured:?}");
-    assert!(debug_text.contains("bytes_len: 4"));
-    assert!(!debug_text.contains("222"), "Debug 严禁泄露原始字节数组");
 
     // 边界：10000x10000 = 100MP 允许，超单边 32768 或超 100MP 必须拒绝。
     assert!(check_image_pixel_bounds(10_000, 10_000).is_ok());

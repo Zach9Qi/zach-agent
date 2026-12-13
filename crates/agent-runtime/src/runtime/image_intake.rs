@@ -237,7 +237,6 @@ fn resolve_verified_image_target(raw: &str) -> Result<(PathBuf, PathBuf, PathBuf
 
 /// 经路径安全、受保护规则、大小限制与二进制魔数校验后的只读本地图片载荷。
 pub(crate) struct SafeReadImageBytes {
-    pub(crate) canonical_path: PathBuf,
     pub(crate) format: ImageFormat,
     pub(crate) filename: String,
     pub(crate) bytes: Vec<u8>,
@@ -325,24 +324,6 @@ fn check_protected_image_path(
     Ok(())
 }
 
-/// 仅基于规范路径与工作区相对展示路径复核 `protected_paths`（不触碰磁盘原件，供同轮内存快照复用）。
-pub(crate) fn verify_protected_image_path_only(
-    raw: &str,
-    file_canon: &Path,
-    protected_paths: &[String],
-    workspace_root: Option<&Path>,
-    display_rel_hint: Option<&str>,
-) -> Result<(), String> {
-    check_protected_image_path(
-        raw,
-        file_canon,
-        file_canon,
-        protected_paths,
-        workspace_root,
-        display_rel_hint,
-    )
-}
-
 /// 统一执行本地图片的路径防穿越/防重解析、受保护路径（含工作区相对规则）与魔数尺寸校验。
 ///
 /// `display_rel_hint` 为工具读图时记录的展示路径；为工作区相对路径时追加按工作区内语义复核受保护规则。
@@ -420,7 +401,6 @@ pub(crate) fn read_verified_image_bytes(
     let filename = sanitize_attachment_filename(raw_name, inspected.format.extension());
     let byte_size = u64::try_from(bytes.len()).unwrap_or(u64::MAX);
     Ok(SafeReadImageBytes {
-        canonical_path: file_canon,
         format: inspected.format,
         filename,
         bytes,

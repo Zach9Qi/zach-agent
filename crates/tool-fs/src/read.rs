@@ -4,9 +4,9 @@ use std::path::Path;
 use std::sync::Arc;
 
 use agent_core::{
-    CancelToken, CapturedLocalImage, CoreError, ExtractedPathArg, ImageFormat, PathAccessKind,
-    Tool, ToolCallContext, ToolCapability, ToolDefinition, ToolImageRef, ToolOutput, ToolProgress,
-    ToolResultContent, inspect_image_bytes, tokens_from_char_counts,
+    CancelToken, CoreError, ExtractedPathArg, ImageFormat, PathAccessKind, Tool, ToolCallContext,
+    ToolCapability, ToolDefinition, ToolImageRef, ToolOutput, ToolProgress, ToolResultContent,
+    inspect_image_bytes, tokens_from_char_counts,
 };
 use serde_json::{Value, json};
 
@@ -139,8 +139,6 @@ impl Tool for ReadTool {
                         return Ok(err_text("offset and limit cannot be used with image files"));
                     }
                     return execute_read_image(
-                        &sandbox,
-                        &call.tool_use_id,
                         &file_path,
                         meta.len(),
                         expected_format,
@@ -162,8 +160,6 @@ fn detect_image_extension_format(path: &Path) -> Option<ImageFormat> {
 }
 
 fn execute_read_image(
-    sandbox: &FsSandbox,
-    tool_use_id: &str,
     path: &Path,
     expected_len: u64,
     expected_format: ImageFormat,
@@ -205,16 +201,6 @@ fn execute_read_image(
         )));
     }
     let byte_size = u64::try_from(bytes.len()).unwrap_or(u64::MAX);
-    let canonical_path = path.to_string_lossy().into_owned();
-    sandbox.record_local_image(CapturedLocalImage {
-        tool_use_id: tool_use_id.to_owned(),
-        canonical_path: canonical_path.clone(),
-        display_path: display_path.to_owned(),
-        format: inspected.format,
-        width: inspected.width,
-        height: inspected.height,
-        bytes,
-    });
     Ok(ToolOutput {
         content: vec![
             ToolResultContent::Text(format!(
@@ -222,7 +208,7 @@ fn execute_read_image(
                 inspected.width, inspected.height
             )),
             ToolResultContent::ImageRef(ToolImageRef::LocalFile {
-                path: canonical_path,
+                path: path.to_string_lossy().into_owned(),
                 display_path: display_path.to_owned(),
                 media_type: inspected.format.media_type().to_owned(),
                 width: inspected.width,

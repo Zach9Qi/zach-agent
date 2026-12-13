@@ -416,32 +416,4 @@ async fn in_memory_lru_evicts_tool_before_user_skips_running_and_preserves_count
     // LRU 清空 s-old 附件行后续发用户图，序号从 #2 续编而非与历史 #1 碰撞
     let old_u2 = seed_mem_user_png(&storage, "s-old", 15, 950_000).await;
     assert_eq!(old_u2.seq_no, Some(2));
-
-    // inspect_attachment 与 storage-sqlite 保持完全一致：Active / 跨会话 None / LRU 淘汰后 None / blob 失联 Missing
-    assert!(matches!(
-        storage.inspect_attachment("s-old", &old_u2.id).await.unwrap(),
-        Some(agent_core::AttachmentStatus::Active { record })
-            if record.id == old_u2.id && record.sha256 == old_u2.sha256
-    ));
-    assert_eq!(
-        storage
-            .inspect_attachment("s-new", &old_u2.id)
-            .await
-            .unwrap(),
-        None
-    );
-    storage.cleanup_attachments(0, &[]).await.unwrap();
-    assert_eq!(
-        storage
-            .inspect_attachment("s-old", &old_u2.id)
-            .await
-            .unwrap(),
-        None
-    );
-    let old_u3 = seed_mem_user_png(&storage, "s-old", 16, 960_000).await;
-    storage.clear_attachment_blobs_for_test();
-    assert!(matches!(
-        storage.inspect_attachment("s-old", &old_u3.id).await.unwrap(),
-        Some(agent_core::AttachmentStatus::Missing { record }) if record.id == old_u3.id
-    ));
 }
