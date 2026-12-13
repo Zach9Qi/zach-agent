@@ -3,7 +3,7 @@
 use agent_core::{ApprovalMode, CoreError, SessionRecord};
 use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
 
-use crate::attachment_cleanup::reclaim_unreferenced_blobs_in_tx;
+use crate::attachment_cleanup::{current_grace_cutoff_ms, reclaim_unreferenced_blobs_in_tx};
 use crate::attachments::BlobStorage;
 use crate::snapshots::map_session_row;
 
@@ -213,6 +213,7 @@ pub(crate) fn delete_session_sync(
     blobs: &BlobStorage,
     session_id: &str,
 ) -> Result<bool, CoreError> {
+    let grace_cutoff_ms = current_grace_cutoff_ms();
     let tx = conn
         .transaction_with_behavior(TransactionBehavior::Immediate)
         .map_err(|err| CoreError::Storage {
@@ -224,7 +225,7 @@ pub(crate) fn delete_session_sync(
             message: format!("删除会话 `{session_id}` 失败: {err}"),
         })?;
     let reclaimed = if affected > 0 {
-        reclaim_unreferenced_blobs_in_tx(&tx)?
+        reclaim_unreferenced_blobs_in_tx(&tx, grace_cutoff_ms)?
     } else {
         Vec::new()
     };

@@ -141,6 +141,26 @@ export function handleSendMessage(
     ? ctx.sessions.get(sessionId)?.workspaceRoot
     : input.workspaceRoot?.trim() || undefined;
 
+  const createdAttachments: SessionAttachmentDto[] = [];
+  for (const att of incomingAttachments) {
+    if (att.kind === "blob_ref") {
+      const staged = ctx.stagedBlobs.get(att.sha256);
+      if (!staged) {
+        return Promise.reject(invalidInput(`引用的预暂存图片 \`${att.sha256}\` 不存在或已过期`));
+      }
+      createdAttachments.push({ ...staged });
+    } else {
+      const sha256 = (++ctx.attachmentCounter).toString(16).padStart(64, "0");
+      createdAttachments.push({
+        sha256,
+        mediaType: att.mediaType,
+        byteSize: Math.floor((att.base64Data.length * 3) / 4),
+        width: 64,
+        height: 64,
+      });
+    }
+  }
+
   const now = Date.now();
   if (!ctx.sessions.has(sessionId)) {
     const firstLine = input.content.trim().split(/\r?\n/)[0]?.trim() ?? "";
@@ -164,16 +184,6 @@ export function handleSendMessage(
   const history = ctx.messagesBySession.get(sessionId) ?? [];
   const committedUserId = `mock-user-${++ctx.messageCounter}`;
   const turnSeq = history.length;
-  const createdAttachments: SessionAttachmentDto[] = incomingAttachments.map((att) => {
-    const sha256 = (++ctx.attachmentCounter).toString(16).padStart(64, "0");
-    return {
-      sha256,
-      mediaType: att.mediaType,
-      byteSize: Math.floor((att.base64Data.length * 3) / 4),
-      width: 64,
-      height: 64,
-    };
-  });
   history.push({
     id: committedUserId,
     role: "user",

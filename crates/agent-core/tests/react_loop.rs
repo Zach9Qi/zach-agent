@@ -7157,8 +7157,8 @@ fn tool_dispatch_rejects_svg_spoofed_zero_dim_and_oversized_base64_images() {
         0, 0, 2, 0, 0, 0, 0, 8, 2, 0, 0, 0, 0, 0, 0, 0,
     ];
     let mut decoded_oversized = vec![0x89u8, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A];
-    decoded_oversized.resize(agent_core::MAX_IMAGE_FILE_BYTES + 1, 0);
-    let max_b64_chars = agent_core::MAX_IMAGE_FILE_BYTES.div_ceil(3) * 4 + 4;
+    decoded_oversized.resize(agent_core::MAX_TOOL_IMAGE_BYTES + 1, 0);
+    let max_b64_chars = agent_core::MAX_TOOL_IMAGE_BYTES.div_ceil(3) * 4 + 4;
 
     let cases = [
         (

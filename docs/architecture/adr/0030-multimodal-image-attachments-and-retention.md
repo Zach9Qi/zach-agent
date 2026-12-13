@@ -1,5 +1,5 @@
 ---
-status: accepted
+status: superseded
 updated: 2026-12-13
 ---
 

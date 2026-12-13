@@ -276,15 +276,15 @@ async fn seed_mem_user_png(
     salt: u8,
     ts: i64,
 ) -> agent_core::SessionAttachmentRecord {
-    use agent_core::{NewAttachment, Storage};
+    use agent_core::{NewAttachment, Storage, UserAttachmentInput};
 
     let (_, recs) = storage
         .persist_user_message_with_attachments(
             session_id,
-            vec![NewAttachment {
+            vec![UserAttachmentInput::Inline(NewAttachment {
                 media_type: "image/png".into(),
                 bytes: salted_png(salt),
-            }],
+            })],
             ts,
             Box::new(|recs| {
                 let rec = &recs[0];
@@ -412,7 +412,7 @@ async fn in_memory_lru_evicts_by_session_updated_at_and_skips_running_sessions()
 /// 与 `storage-sqlite` Schema v13 对拍：同消息重复图去重、跨会话共享、回退与删除立即回收零引用 blob。
 #[tokio::test]
 async fn in_memory_dedup_same_message_and_reclaims_shared_blobs_on_delete_and_rewind() {
-    use agent_core::{NewAttachment, Storage};
+    use agent_core::{NewAttachment, Storage, UserAttachmentInput};
 
     let storage = crate::InMemoryStorage::new();
     for sid in ["s1", "s2"] {
@@ -434,18 +434,18 @@ async fn in_memory_dedup_same_message_and_reclaims_shared_blobs_on_delete_and_re
         .persist_user_message_with_attachments(
             "s1",
             vec![
-                NewAttachment {
+                UserAttachmentInput::Inline(NewAttachment {
                     media_type: "image/png".into(),
                     bytes: salted_png(30),
-                },
-                NewAttachment {
+                }),
+                UserAttachmentInput::Inline(NewAttachment {
                     media_type: "image/png".into(),
                     bytes: salted_png(30),
-                },
-                NewAttachment {
+                }),
+                UserAttachmentInput::Inline(NewAttachment {
                     media_type: "image/png".into(),
                     bytes: salted_png(31),
-                },
+                }),
             ],
             100,
             Box::new(|recs| Message {
@@ -518,5 +518,156 @@ async fn in_memory_dedup_same_message_and_reclaims_shared_blobs_on_delete_and_re
             .await
             .unwrap(),
         None
+    );
+}
+
+/// 与 `storage-sqlite` 对拍：预暂存宽限期保护、并发暂存+回收、过期回收、`BlobRef` 提交与 5 MiB/20 MiB 限额拆分。
+#[tokio::test]
+async fn in_memory_staged_blob_grace_protection_and_concurrent_reclaim_parity() {
+    use agent_core::{
+        CoreError, MAX_TOOL_IMAGE_BYTES, NewAttachment, STAGED_ATTACHMENT_GRACE_MS, Storage,
+        UserAttachmentInput, now_unix_ms,
+    };
+
+    let storage = crate::InMemoryStorage::new();
+    storage
+        .create_session(SessionRecord {
+            id: "s-mem-stage".into(),
+            title: "stage".into(),
+            model: None,
+            workspace_root: None,
+            approval_mode: agent_core::ApprovalMode::default(),
+            created_at_ms: 10,
+            updated_at_ms: 10,
+        })
+        .await
+        .unwrap();
+
+    let now_ms = now_unix_ms();
+    let expired_ms = now_ms.saturating_sub(STAGED_ATTACHMENT_GRACE_MS + 5_000);
+
+    let mut over_tool_png = salted_png(51);
+    over_tool_png.resize(MAX_TOOL_IMAGE_BYTES + 1, 9);
+    let staged_big = storage
+        .stage_attachment_blob(
+            NewAttachment {
+                media_type: "image/png".into(),
+                bytes: over_tool_png.clone(),
+            },
+            now_ms,
+        )
+        .await
+        .expect("内存实现用户预暂存应放行 5 MiB + 1 的有效图");
+    let tool_err = storage
+        .persist_tool_attachment(
+            "s-mem-stage",
+            0,
+            NewAttachment {
+                media_type: "image/png".into(),
+                bytes: over_tool_png,
+            },
+            20,
+        )
+        .await
+        .expect_err("内存实现工具读图超过 5 MiB 必须拒绝");
+    assert!(matches!(tool_err, CoreError::InvalidInput { .. }));
+
+    // 混用 BlobRef + Inline 提交后删除会话并发起并发暂存与清理：
+    // 未暂存与过宽限期图即时回收；宽限期内 staged 图全部保留。
+    let (_, recs) = storage
+        .persist_user_message_with_attachments(
+            "s-mem-stage",
+            vec![
+                UserAttachmentInput::BlobRef {
+                    sha256: staged_big.sha256.clone(),
+                },
+                UserAttachmentInput::Inline(NewAttachment {
+                    media_type: "image/png".into(),
+                    bytes: salted_png(52),
+                }),
+            ],
+            30,
+            Box::new(|recs| Message {
+                role: Role::User,
+                content: recs
+                    .iter()
+                    .map(|r| ContentBlock::ImageRef {
+                        sha256: r.sha256.clone(),
+                        media_type: r.media_type.clone(),
+                        byte_size: r.byte_size,
+                        width: r.width,
+                        height: r.height,
+                    })
+                    .collect(),
+            }),
+        )
+        .await
+        .unwrap();
+    let unstaged_sha = recs[1].sha256.clone();
+
+    let expired_rec = storage
+        .stage_attachment_blob(
+            NewAttachment {
+                media_type: "image/png".into(),
+                bytes: salted_png(53),
+            },
+            expired_ms,
+        )
+        .await
+        .unwrap();
+
+    let (stage_res, del_res) = tokio::join!(
+        storage.stage_attachment_blob(
+            NewAttachment {
+                media_type: "image/png".into(),
+                bytes: salted_png(54),
+            },
+            now_ms + 500,
+        ),
+        storage.delete_session("s-mem-stage"),
+    );
+    let concurrent_rec = stage_res.unwrap();
+    assert!(del_res.unwrap());
+
+    assert_eq!(
+        storage.load_attachment_blob(&unstaged_sha).await.unwrap(),
+        None
+    );
+    assert_eq!(
+        storage
+            .load_attachment_blob(&expired_rec.sha256)
+            .await
+            .unwrap(),
+        None
+    );
+    assert!(
+        storage
+            .load_attachment_blob(&staged_big.sha256)
+            .await
+            .unwrap()
+            .is_some()
+    );
+    assert!(
+        storage
+            .load_attachment_blob(&concurrent_rec.sha256)
+            .await
+            .unwrap()
+            .is_some()
+    );
+
+    storage.cleanup_attachments(0, &[]).await.unwrap();
+    assert!(
+        storage
+            .load_attachment_blob(&staged_big.sha256)
+            .await
+            .unwrap()
+            .is_some()
+    );
+    assert!(
+        storage
+            .load_attachment_blob(&concurrent_rec.sha256)
+            .await
+            .unwrap()
+            .is_some()
     );
 }

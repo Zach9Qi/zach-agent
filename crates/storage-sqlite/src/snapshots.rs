@@ -5,7 +5,7 @@ use agent_core::{
 };
 use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
 
-use crate::attachment_cleanup::reclaim_unreferenced_blobs_in_tx;
+use crate::attachment_cleanup::{current_grace_cutoff_ms, reclaim_unreferenced_blobs_in_tx};
 use crate::attachments::BlobStorage;
 
 pub(crate) fn map_session_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<SessionRecord> {
@@ -402,7 +402,7 @@ pub(crate) fn rewind_session_to_sync(
         message: format!("回退删除会话 `{session_id}` 图片附件失败: {err}"),
     })?;
 
-    let reclaimed = reclaim_unreferenced_blobs_in_tx(&tx)?;
+    let reclaimed = reclaim_unreferenced_blobs_in_tx(&tx, current_grace_cutoff_ms())?;
 
     tx.execute(
         "DELETE FROM traces WHERE session_id = ?1 AND turn_seq >= ?2",

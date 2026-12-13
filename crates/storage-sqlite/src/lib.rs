@@ -29,7 +29,7 @@ use agent_core::{
     ApprovalMode, AttachmentBlob, AttachmentCleanupReport, AttachmentMessageBuilder, BoxFuture,
     CompactionRecord, CoreError, FileSnapshotRecord, NewAttachment, SessionAttachmentRecord,
     SessionRecord, Storage, StoredMessage, ToolOutput, TraceEntry, TurnOutcomeRecord,
-    validate_new_attachments,
+    UserAttachmentInput,
 };
 use rusqlite::Connection;
 use serde_json::Value;
@@ -38,7 +38,7 @@ use tokio::sync::Mutex;
 use crate::attachment_cleanup::cleanup_attachments_sync;
 use crate::attachments::{
     BlobStorage, load_attachment_blob_sync, persist_tool_attachment_sync,
-    persist_user_message_with_attachments_sync,
+    persist_user_message_with_attachments_sync, stage_attachment_blob_sync,
 };
 
 use crate::compactions::{append_compaction_sync, load_compactions_sync, prepare_compaction};
@@ -480,16 +480,29 @@ impl Storage for SqliteStorage {
         })
     }
 
+    fn stage_attachment_blob<'a>(
+        &'a self,
+        attachment: NewAttachment,
+        staged_at_ms: i64,
+    ) -> BoxFuture<'a, Result<SessionAttachmentRecord, CoreError>> {
+        Box::pin(async move {
+            let blobs = self.blobs.clone();
+            self.run_blocking("stage_attachment_blob", move |conn| {
+                stage_attachment_blob_sync(conn, &blobs, attachment, staged_at_ms)
+            })
+            .await
+        })
+    }
+
     fn persist_user_message_with_attachments<'a>(
         &'a self,
         session_id: &'a str,
-        attachments: Vec<NewAttachment>,
+        attachments: Vec<UserAttachmentInput>,
         created_at_ms: i64,
         build_message: AttachmentMessageBuilder,
     ) -> BoxFuture<'a, Result<(StoredMessage, Vec<SessionAttachmentRecord>), CoreError>> {
         Box::pin(async move {
             validate_non_empty("session_id", session_id)?;
-            let validated = validate_new_attachments(&attachments)?;
             let sid = session_id.to_owned();
             let blobs = self.blobs.clone();
             self.run_blocking("persist_user_message_with_attachments", move |conn| {
@@ -498,7 +511,6 @@ impl Storage for SqliteStorage {
                     &blobs,
                     &sid,
                     attachments,
-                    validated,
                     created_at_ms,
                     build_message,
                 )

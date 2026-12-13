@@ -47,15 +47,24 @@ export type TimelineStep = Omit<TraceStepDto, "toolCalls" | "status"> & {
 
 export type ChatMessageStatus = "streaming" | RunFinishedOutcome;
 
-export interface PendingImageAttachment {
-  id: string;
-  mediaType: string;
-  base64Data: string;
-  width: number;
-  height: number;
-  byteSize: number;
-  previewUrl: string;
+export interface PendingImageAttachmentBase {
+  readonly id: string;
+  readonly mediaType: string;
+  readonly byteSize: number;
 }
+
+export type PendingImageAttachment =
+  | (PendingImageAttachmentBase & {
+      readonly source: "blob_ref";
+      readonly sha256: string;
+      readonly width: number;
+      readonly height: number;
+    })
+  | (PendingImageAttachmentBase & {
+      readonly source: "inline";
+      readonly base64Data: string;
+      readonly previewUrl: string;
+    });
 
 export interface ChatMessage {
   id: string;

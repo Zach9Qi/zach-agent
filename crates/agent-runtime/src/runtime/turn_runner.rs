@@ -9,7 +9,7 @@ mod prep;
 
 use std::sync::{Arc, Mutex};
 
-use agent_core::{AgentRuntime, NewAttachment, Storage, lock_unpoisoned, now_unix_ms};
+use agent_core::{AgentRuntime, Storage, UserAttachmentInput, lock_unpoisoned, now_unix_ms};
 
 use crate::dto::{
     CancelRunAck, CancelRunInput, IpcError, SendMessageInput, SessionAttachmentDto, StartRunAck,
@@ -132,37 +132,47 @@ impl ChatRuntime {
             },
         );
 
-        let provider = self.orchestrator.build_provider_for_connection(
+        let provider = match self.orchestrator.build_provider_for_connection(
             &prep.model.active.active_profile.id,
             prep.model.active.active_profile.credential_key(),
             &prep.model.active.active_connection,
             prep.credentials,
-        )?;
-        let cost_calculator = Arc::new(RuntimeCostCalculator::from_profile(
-            &prep.model.active.active_profile,
-        ));
+        ) {
+            Ok(provider) => provider,
+            Err(err) => {
+                cleanup_new_session_on_err(
+                    self.sessions.storage().as_ref(),
+                    is_new_session,
+                    &session_id,
+                )
+                .await;
+                return Err(err);
+            }
+        };
         let agent_runtime = AgentRuntime::new(provider)
             .with_storage(Arc::clone(self.sessions.storage()))
             .with_context(Arc::clone(self.orchestrator.context()))
             .with_tools(assembled.tools)
             .with_hooks(assembled.hooks)
             .with_approval_handler(approval_broker)
-            .with_cost_calculator(cost_calculator);
+            .with_cost_calculator(Arc::new(RuntimeCostCalculator::from_profile(
+                &prep.model.active.active_profile,
+            )));
 
         let used_profile_id = prep.model.active.active_profile.id.clone();
         let used_model = prep.model.active.active_model.clone();
-        let supports_vision = prep.model.active.supports_vision;
-        let (ack_attachments, pre_persisted_user_seq) = persist_turn_attachments_if_needed(
-            self.sessions.storage().as_ref(),
-            &session_id,
-            &input.content,
-            prep.new_attachments,
-        )
-        .await?;
+        let (ack_attachments, pre_persisted_user_seq) = self
+            .persist_turn_attachments_with_rollback(
+                is_new_session,
+                &session_id,
+                &input.content,
+                prep.new_attachments,
+            )
+            .await?;
 
         populate_step0_preloaded(
             &preloaded_step0,
-            supports_vision,
+            prep.model.active.supports_vision,
             preflight_images,
             &ack_attachments,
         );
@@ -268,13 +278,47 @@ impl ChatRuntime {
         )
         .await
     }
+
+    async fn persist_turn_attachments_with_rollback(
+        &self,
+        is_new_session: bool,
+        session_id: &str,
+        content: &str,
+        new_attachments: Vec<UserAttachmentInput>,
+    ) -> Result<(Vec<SessionAttachmentDto>, Option<u64>), IpcError> {
+        match persist_turn_attachments_if_needed(
+            self.sessions.storage().as_ref(),
+            session_id,
+            content,
+            new_attachments,
+        )
+        .await
+        {
+            Ok(res) => Ok(res),
+            Err(err) => {
+                cleanup_new_session_on_err(
+                    self.sessions.storage().as_ref(),
+                    is_new_session,
+                    session_id,
+                )
+                .await;
+                Err(err)
+            }
+        }
+    }
+}
+
+async fn cleanup_new_session_on_err(storage: &dyn Storage, is_new_session: bool, session_id: &str) {
+    if is_new_session && storage.delete_session(session_id).await.is_err() {
+        // 清理失败不得覆盖触发回滚的原始业务错误。
+    }
 }
 
 async fn persist_turn_attachments_if_needed(
     storage: &dyn Storage,
     session_id: &str,
     content: &str,
-    new_attachments: Vec<NewAttachment>,
+    new_attachments: Vec<UserAttachmentInput>,
 ) -> Result<(Vec<SessionAttachmentDto>, Option<u64>), IpcError> {
     if new_attachments.is_empty() {
         return Ok((Vec::new(), None));

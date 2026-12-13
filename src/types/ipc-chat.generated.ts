@@ -82,7 +82,9 @@ export type ContextUsageSource = "exact" | "exact_plus_delta" | "estimated";
 
 export type DeleteSessionAck = { deleted: boolean };
 
-export type ImageAttachmentInput = { mediaType: string; base64Data: string };
+export type ImageAttachmentInput =
+  | { "kind": "blob_ref"; sha256: string }
+  | { "kind": "inline"; mediaType: string; base64Data: string };
 
 export type ImageSourceDto = { "type": "url"; url: string };
 
@@ -96,11 +98,11 @@ export type PartialTokenUsageDto = {
 };
 
 export type PickedImageFileDto = {
+  sha256: string;
   mediaType: string;
   width: number;
   height: number;
   byteSize: number;
-  base64Data: string;
 };
 
 export type PickedImageFilesDto = { files: Array<PickedImageFileDto>; rejectedCount: number; errors?: Array<string> };

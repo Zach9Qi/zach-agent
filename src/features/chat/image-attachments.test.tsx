@@ -29,10 +29,9 @@ function makeAttachment(overrides?: Partial<SessionAttachmentDto>): SessionAttac
 function makePending(idx: number): PendingImageAttachment {
   return {
     id: `p-${idx}`,
+    source: "inline",
     mediaType: "image/png",
     base64Data: SAMPLE_PNG_B64,
-    width: 400,
-    height: 300,
     byteSize: 1024,
     previewUrl: SAMPLE_DATA_URL,
   };
@@ -362,11 +361,14 @@ describe("ChatWorkspace 多模态交互：极简缩略图、局部角标、极�
 
   it("支持按钮 pickImageFiles 与桌面原生 drag-drop + readImageFiles 入队、紧凑方图插入「图 N 」与点 × 不冒泡", async () => {
     const user = userEvent.setup({ delay: null });
+    const shaPick = "1".repeat(64);
+    const shaDrop1 = "2".repeat(64);
+    const shaDrop2 = "3".repeat(64);
     const mock = installMockTauri({
-      pickedImages: [{ files: [{ mediaType: "image/png", width: 200, height: 100, byteSize: 512, base64Data: SAMPLE_PNG_B64 }], rejectedCount: 0 }],
+      pickedImages: [{ files: [{ sha256: shaPick, mediaType: "image/png", width: 200, height: 100, byteSize: 512 }], rejectedCount: 0 }],
       readImages: [
-        { files: [{ mediaType: "image/png", width: 300, height: 200, byteSize: 600, base64Data: SAMPLE_PNG_B64 }], rejectedCount: 0 },
-        { files: [{ mediaType: "image/png", width: 300, height: 200, byteSize: 600, base64Data: SAMPLE_PNG_B64 }], rejectedCount: 0 },
+        { files: [{ sha256: shaDrop1, mediaType: "image/png", width: 300, height: 200, byteSize: 600 }], rejectedCount: 0 },
+        { files: [{ sha256: shaDrop2, mediaType: "image/png", width: 300, height: 200, byteSize: 600 }], rejectedCount: 0 },
       ],
     });
     const drafts: ComposerDraft[] = [];
@@ -379,20 +381,28 @@ describe("ChatWorkspace 多模态交互：极简缩略图、局部角标、极�
       />,
     );
 
-    // 1. 点击“添加图片”按钮触发 pick_image_files，局部角标从 1 开始且不展示文件名
+    // 1. 点击“添加图片”按钮触发 pick_image_files，桌面预暂存图直接使用 attachmentUrl(sha256) 展示方图且不展示文件名
     await user.click(screen.getByRole("button", { name: "添加图片" }));
     const firstCard = await screen.findByRole("button", { name: "插入图 1" });
     expect(within(firstCard).getByText("1")).toBeInTheDocument();
+    expect(within(firstCard).getByRole("img", { name: "图 1" })).toHaveAttribute(
+      "src",
+      `http://attachment.localhost/${shaPick}.png`,
+    );
     expect(screen.queryByText("a.png")).toBeNull();
     expect(screen.getByRole("button", { name: "发送" })).toBeEnabled();
 
-    // 2. 通过原生 tauri://drag-* + read_image_files 推送拖放图片，局部角标顺排为 2
+    // 2. 通过原生 tauri://drag-* + read_image_files 推送拖放图片，局部角标顺排为 2 且同样直连 attachmentUrl
     await waitFor(() => expect(mock.calls.filter((c) => c === "plugin:event|listen")).toHaveLength(4));
     mock.emitDragDrop("tauri://drag-enter", { paths: ["C:\\drop\\b.png"], position: { x: 0, y: 0 } });
     mock.emitDragDrop("tauri://drag-drop", { paths: ["C:\\drop\\b.png"], position: { x: 0, y: 0 } });
     await waitFor(() => expect(mock.calls).toContain("read_image_files"));
     const secondCard = await screen.findByRole("button", { name: "插入图 2" });
     expect(within(secondCard).getByText("2")).toBeInTheDocument();
+    expect(within(secondCard).getByRole("img", { name: "图 2" })).toHaveAttribute(
+      "src",
+      `http://attachment.localhost/${shaDrop1}.png`,
+    );
     expect(screen.queryByText("b.png")).toBeNull();
 
     // 3. 点击 × 移除第 2 张不冒泡触发插入；点击第 1 张插入 "图 1 "，移除第 1 张后原第 2 张重排为 1

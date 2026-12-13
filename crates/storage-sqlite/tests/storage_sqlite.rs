@@ -3616,7 +3616,7 @@ fn test_webp_vp8x_bytes(width: u32, height: u32, salt: u8) -> Vec<u8> {
 
 #[tokio::test]
 async fn schema_v13_persists_dedup_attachments_and_same_message_duplicates() {
-    use agent_core::NewAttachment;
+    use agent_core::{NewAttachment, UserAttachmentInput};
 
     // 空会话 seq=0 原子写入、同消息重复图 INSERT OR IGNORE、跨会话/跨来源 SHA-256 全局去重、用户正文不脱敏与回滚无残留
     let (dir, db_path) = temp_db_path();
@@ -3636,10 +3636,10 @@ async fn schema_v13_persists_dedup_attachments_and_same_message_duplicates() {
     let missing_err = storage
         .persist_user_message_with_attachments(
             "no-such-session",
-            vec![NewAttachment {
+            vec![UserAttachmentInput::Inline(NewAttachment {
                 media_type: "image/png".into(),
                 bytes: png_bytes.clone(),
-            }],
+            })],
             2_000,
             Box::new(|_| text_message(Role::User, "hi")),
         )
@@ -3650,10 +3650,10 @@ async fn schema_v13_persists_dedup_attachments_and_same_message_duplicates() {
     let role_err = storage
         .persist_user_message_with_attachments(
             "s1",
-            vec![NewAttachment {
+            vec![UserAttachmentInput::Inline(NewAttachment {
                 media_type: "image/png".into(),
                 bytes: png_bytes.clone(),
-            }],
+            })],
             2_000,
             Box::new(|_| text_message(Role::Assistant, "wrong role")),
         )
@@ -3667,18 +3667,18 @@ async fn schema_v13_persists_dedup_attachments_and_same_message_duplicates() {
         .persist_user_message_with_attachments(
             "s1",
             vec![
-                NewAttachment {
+                UserAttachmentInput::Inline(NewAttachment {
                     media_type: "image/png".into(),
                     bytes: png_bytes.clone(),
-                },
-                NewAttachment {
+                }),
+                UserAttachmentInput::Inline(NewAttachment {
                     media_type: "image/png".into(),
                     bytes: png_bytes.clone(),
-                },
-                NewAttachment {
+                }),
+                UserAttachmentInput::Inline(NewAttachment {
                     media_type: "image/webp".into(),
                     bytes: webp_bytes.clone(),
-                },
+                }),
             ],
             2_000,
             Box::new(move |recs| {
@@ -3705,10 +3705,10 @@ async fn schema_v13_persists_dedup_attachments_and_same_message_duplicates() {
     let (m_s2, atts_s2) = storage
         .persist_user_message_with_attachments(
             "s2",
-            vec![NewAttachment {
+            vec![UserAttachmentInput::Inline(NewAttachment {
                 media_type: "image/png".into(),
                 bytes: png_bytes.clone(),
-            }],
+            })],
             2_500,
             Box::new(|_| text_message(Role::User, "dup")),
         )
@@ -3784,7 +3784,7 @@ async fn schema_v13_persists_dedup_attachments_and_same_message_duplicates() {
 
 #[tokio::test]
 async fn schema_v13_load_attachment_blob_and_in_memory_roundtrip() {
-    use agent_core::NewAttachment;
+    use agent_core::{NewAttachment, UserAttachmentInput};
 
     let (dir, db_path) = temp_db_path();
     let storage = SqliteStorage::open(&db_path).expect("打开 v13 库失败");
@@ -3798,14 +3798,14 @@ async fn schema_v13_load_attachment_blob_and_in_memory_roundtrip() {
         .persist_user_message_with_attachments(
             "s1",
             vec![
-                NewAttachment {
+                UserAttachmentInput::Inline(NewAttachment {
                     media_type: "image/png".into(),
                     bytes: png_bytes.clone(),
-                },
-                NewAttachment {
+                }),
+                UserAttachmentInput::Inline(NewAttachment {
                     media_type: "image/webp".into(),
                     bytes: webp_bytes,
-                },
+                }),
             ],
             2_000,
             Box::new(|_| text_message(Role::User, "hi")),
@@ -3849,14 +3849,14 @@ async fn schema_v13_load_attachment_blob_and_in_memory_roundtrip() {
         .persist_user_message_with_attachments(
             "ms",
             vec![
-                NewAttachment {
+                UserAttachmentInput::Inline(NewAttachment {
                     media_type: "image/png".into(),
                     bytes: png_bytes.clone(),
-                },
-                NewAttachment {
+                }),
+                UserAttachmentInput::Inline(NewAttachment {
                     media_type: "image/png".into(),
                     bytes: parity_200,
-                },
+                }),
             ],
             20,
             Box::new(|_| text_message(Role::User, "mem")),
@@ -3880,7 +3880,7 @@ async fn schema_v13_load_attachment_blob_and_in_memory_roundtrip() {
 
 #[tokio::test]
 async fn schema_v13_rolls_back_newly_written_blobs_without_deleting_shared_blobs() {
-    use agent_core::{AttachmentCleanupReport, NewAttachment};
+    use agent_core::{AttachmentCleanupReport, NewAttachment, UserAttachmentInput};
 
     let shared_bytes = test_png_bytes(16, 12, 1);
     let fresh_bytes = test_png_bytes(24, 18, 9);
@@ -3897,10 +3897,10 @@ async fn schema_v13_rolls_back_newly_written_blobs_without_deleting_shared_blobs
     let (_, shared_atts) = storage
         .persist_user_message_with_attachments(
             "s2",
-            vec![NewAttachment {
+            vec![UserAttachmentInput::Inline(NewAttachment {
                 media_type: "image/png".into(),
                 bytes: shared_bytes.clone(),
-            }],
+            })],
             1_100,
             Box::new(|_| text_message(Role::User, "seed shared")),
         )
@@ -3926,14 +3926,14 @@ async fn schema_v13_rolls_back_newly_written_blobs_without_deleting_shared_blobs
         .persist_user_message_with_attachments(
             "s1",
             vec![
-                NewAttachment {
+                UserAttachmentInput::Inline(NewAttachment {
                     media_type: "image/png".into(),
                     bytes: shared_bytes.clone(),
-                },
-                NewAttachment {
+                }),
+                UserAttachmentInput::Inline(NewAttachment {
                     media_type: "image/png".into(),
                     bytes: fresh_bytes.clone(),
-                },
+                }),
             ],
             1_300,
             Box::new(|_| text_message(Role::User, "will conflict")),
@@ -3980,10 +3980,10 @@ async fn schema_v13_rolls_back_newly_written_blobs_without_deleting_shared_blobs
     let (_, mem_shared) = mem
         .persist_user_message_with_attachments(
             "s2",
-            vec![NewAttachment {
+            vec![UserAttachmentInput::Inline(NewAttachment {
                 media_type: "image/png".into(),
                 bytes: shared_bytes.clone(),
-            }],
+            })],
             20,
             Box::new(|_| text_message(Role::User, "seed")),
         )
@@ -4005,14 +4005,14 @@ async fn schema_v13_rolls_back_newly_written_blobs_without_deleting_shared_blobs
         mem.persist_user_message_with_attachments(
             "s1",
             vec![
-                NewAttachment {
+                UserAttachmentInput::Inline(NewAttachment {
                     media_type: "image/png".into(),
                     bytes: shared_bytes,
-                },
-                NewAttachment {
+                }),
+                UserAttachmentInput::Inline(NewAttachment {
                     media_type: "image/png".into(),
                     bytes: fresh_bytes,
-                },
+                }),
             ],
             30,
             Box::new(|_| text_message(Role::User, "conflict")),
@@ -4035,7 +4035,7 @@ async fn schema_v13_rolls_back_newly_written_blobs_without_deleting_shared_blobs
 
 #[tokio::test]
 async fn schema_v13_delete_and_rewind_reclaim_unreferenced_blobs() {
-    use agent_core::NewAttachment;
+    use agent_core::{NewAttachment, UserAttachmentInput};
 
     let (dir, db_path) = temp_db_path();
     let storage = SqliteStorage::open(&db_path).expect("打开 v13 库失败");
@@ -4054,10 +4054,10 @@ async fn schema_v13_delete_and_rewind_reclaim_unreferenced_blobs() {
     let (_, a_s1_t0) = storage
         .persist_user_message_with_attachments(
             "s1",
-            vec![NewAttachment {
+            vec![UserAttachmentInput::Inline(NewAttachment {
                 media_type: "image/png".into(),
                 bytes: b_shared.clone(),
-            }],
+            })],
             1_000,
             Box::new(|_| text_message(Role::User, "t0")),
         )
@@ -4066,10 +4066,10 @@ async fn schema_v13_delete_and_rewind_reclaim_unreferenced_blobs() {
     let (_, a_s1_t1) = storage
         .persist_user_message_with_attachments(
             "s1",
-            vec![NewAttachment {
+            vec![UserAttachmentInput::Inline(NewAttachment {
                 media_type: "image/png".into(),
                 bytes: b_s1_turn1.clone(),
-            }],
+            })],
             1_100,
             Box::new(|_| text_message(Role::User, "t1")),
         )
@@ -4080,14 +4080,14 @@ async fn schema_v13_delete_and_rewind_reclaim_unreferenced_blobs() {
         .persist_user_message_with_attachments(
             "s2",
             vec![
-                NewAttachment {
+                UserAttachmentInput::Inline(NewAttachment {
                     media_type: "image/png".into(),
                     bytes: b_shared,
-                },
-                NewAttachment {
+                }),
+                UserAttachmentInput::Inline(NewAttachment {
                     media_type: "image/png".into(),
                     bytes: b_s2_only,
-                },
+                }),
             ],
             1_200,
             Box::new(|_| text_message(Role::User, "s2")),
@@ -4108,10 +4108,10 @@ async fn schema_v13_delete_and_rewind_reclaim_unreferenced_blobs() {
     let (_, a_s1_t1_new) = storage
         .persist_user_message_with_attachments(
             "s1",
-            vec![NewAttachment {
+            vec![UserAttachmentInput::Inline(NewAttachment {
                 media_type: "image/png".into(),
                 bytes: b_s1_turn1,
-            }],
+            })],
             1_300,
             Box::new(|_| text_message(Role::User, "t1-new")),
         )
@@ -4162,15 +4162,15 @@ async fn seed_v13_user_png(
     pixel: u8,
     ts: i64,
 ) -> agent_core::SessionAttachmentRecord {
-    use agent_core::NewAttachment;
+    use agent_core::{NewAttachment, UserAttachmentInput};
 
     let (_, recs) = storage
         .persist_user_message_with_attachments(
             session_id,
-            vec![NewAttachment {
+            vec![UserAttachmentInput::Inline(NewAttachment {
                 media_type: "image/png".into(),
                 bytes: test_png_bytes(10, 10, pixel),
-            }],
+            })],
             ts,
             Box::new(|recs| {
                 let rec = &recs[0];
@@ -4395,4 +4395,267 @@ async fn schema_v13_rewind_reclaims_both_origins_and_validates_tool_attachment_e
         bytes_before,
         "拒绝打开 v12 旧库后不得改写原文件字节"
     );
+}
+
+#[tokio::test]
+async fn schema_v13_staged_blob_grace_protection_disk_repair_and_concurrent_reclaim() {
+    use agent_core::{
+        MAX_TOOL_IMAGE_BYTES, NewAttachment, STAGED_ATTACHMENT_GRACE_MS, UserAttachmentInput,
+        now_unix_ms,
+    };
+
+    let (dir, db_path) = temp_db_path();
+    let storage = SqliteStorage::open(&db_path).expect("打开 v13 库失败");
+    let att_dir = dir.path().join("attachments");
+
+    let now_ms = now_unix_ms();
+    let expired_ms = now_ms.saturating_sub(STAGED_ATTACHMENT_GRACE_MS + 5_000);
+
+    // 1. 拆分后的限额：stage / 用户附件允许 > 5 MiB（<= 20 MiB），工具附件严格受 5 MiB 限制
+    let mut over_tool_png = test_png_bytes(20, 20, 41);
+    over_tool_png.resize(MAX_TOOL_IMAGE_BYTES + 1, 7);
+    storage
+        .create_session(make_session("s-limit", "limit", None, 1_000, 1_000))
+        .await
+        .unwrap();
+    let staged_big = storage
+        .stage_attachment_blob(
+            NewAttachment {
+                media_type: "image/png".into(),
+                bytes: over_tool_png.clone(),
+            },
+            now_ms,
+        )
+        .await
+        .expect("用户预暂存应放行 5 MiB + 1 的有效图");
+    let tool_err = storage
+        .persist_tool_attachment(
+            "s-limit",
+            0,
+            NewAttachment {
+                media_type: "image/png".into(),
+                bytes: over_tool_png,
+            },
+            1_001,
+        )
+        .await
+        .expect_err("工具读图超过 MAX_TOOL_IMAGE_BYTES 必须拒绝");
+    assert!(matches!(tool_err, CoreError::InvalidInput { .. }));
+
+    // 2. ON CONFLICT 单调更新 staged_at_ms 并自动补写磁盘缺失文件；正常 Inline 入库不写 staged_at_ms
+    let blob_path = att_dir.join(format!("{}.png", staged_big.sha256));
+    assert!(blob_path.is_file());
+    std::fs::remove_file(&blob_path).unwrap();
+    assert!(!blob_path.exists());
+
+    storage
+        .stage_attachment_blob(
+            NewAttachment {
+                media_type: "image/png".into(),
+                bytes: {
+                    let mut b = test_png_bytes(20, 20, 41);
+                    b.resize(MAX_TOOL_IMAGE_BYTES + 1, 7);
+                    b
+                },
+            },
+            now_ms - 10_000,
+        )
+        .await
+        .unwrap();
+    assert!(blob_path.is_file(), "缺失磁盘文件必须在命中去重时自动补写");
+    let raw = Connection::open(&db_path).unwrap();
+    let stored_staged_ms: Option<i64> = raw
+        .query_row(
+            "SELECT staged_at_ms FROM attachment_blobs WHERE sha256 = ?1",
+            [&staged_big.sha256],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(
+        stored_staged_ms,
+        Some(now_ms),
+        "MAX 策略不得让较早 staged_at_ms 倒退"
+    );
+
+    // 3. 普通未暂存 Inline 写入保持 staged_at_ms IS NULL，删会话立即回收；宽限期内 staged blob 在并发清理/删会话/回退下均保留
+    let unstaged_png = test_png_bytes(14, 14, 42);
+    let (_, unstaged_recs) = storage
+        .persist_user_message_with_attachments(
+            "s-limit",
+            vec![
+                UserAttachmentInput::BlobRef {
+                    sha256: staged_big.sha256.clone(),
+                },
+                UserAttachmentInput::Inline(NewAttachment {
+                    media_type: "image/png".into(),
+                    bytes: unstaged_png,
+                }),
+            ],
+            1_010,
+            Box::new(|_| text_message(Role::User, "mixed")),
+        )
+        .await
+        .unwrap();
+    let unstaged_sha = unstaged_recs[1].sha256.clone();
+    let unstaged_staged_col: Option<i64> = raw
+        .query_row(
+            "SELECT staged_at_ms FROM attachment_blobs WHERE sha256 = ?1",
+            [&unstaged_sha],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(unstaged_staged_col, None);
+
+    // 删除 s-limit 同时并发预暂存另一张宽限期内图片并发 cleanup_attachments(0)
+    let concurrent_png = test_png_bytes(16, 16, 43);
+    let expired_png = test_png_bytes(18, 18, 44);
+    let expired_rec = storage
+        .stage_attachment_blob(
+            NewAttachment {
+                media_type: "image/png".into(),
+                bytes: expired_png,
+            },
+            expired_ms,
+        )
+        .await
+        .unwrap();
+
+    let (stage_res, del_res) = tokio::join!(
+        storage.stage_attachment_blob(
+            NewAttachment {
+                media_type: "image/png".into(),
+                bytes: concurrent_png,
+            },
+            now_ms + 500,
+        ),
+        storage.delete_session("s-limit"),
+    );
+    let concurrent_rec = stage_res.unwrap();
+    assert!(del_res.unwrap());
+
+    // 未暂存的 unstaged_sha 与过宽限期的 expired_rec 已被回收；宽限期内的 staged_big 与 concurrent_rec 均受保护
+    assert_eq!(
+        storage.load_attachment_blob(&unstaged_sha).await.unwrap(),
+        None
+    );
+    assert_eq!(
+        storage
+            .load_attachment_blob(&expired_rec.sha256)
+            .await
+            .unwrap(),
+        None
+    );
+    assert!(
+        storage
+            .load_attachment_blob(&staged_big.sha256)
+            .await
+            .unwrap()
+            .is_some()
+    );
+    assert!(
+        storage
+            .load_attachment_blob(&concurrent_rec.sha256)
+            .await
+            .unwrap()
+            .is_some()
+    );
+
+    // 显式 cleanup_attachments(0) 也不得淘汰宽限期内的预暂存图
+    storage.cleanup_attachments(0, &[]).await.unwrap();
+    assert!(
+        storage
+            .load_attachment_blob(&staged_big.sha256)
+            .await
+            .unwrap()
+            .is_some()
+    );
+    assert!(
+        storage
+            .load_attachment_blob(&concurrent_rec.sha256)
+            .await
+            .unwrap()
+            .is_some()
+    );
+
+    // 引用不存在 BlobRef 必须被拒绝
+    storage
+        .create_session(make_session("s-missing", "missing", None, 2_000, 2_000))
+        .await
+        .unwrap();
+    let missing_ref_err = storage
+        .persist_user_message_with_attachments(
+            "s-missing",
+            vec![UserAttachmentInput::BlobRef {
+                sha256: "e".repeat(64),
+            }],
+            2_100,
+            Box::new(|_| text_message(Role::User, "missing")),
+        )
+        .await
+        .expect_err("引用缺失 BlobRef 必须返回 InvalidInput");
+    assert!(matches!(missing_ref_err, CoreError::InvalidInput { .. }));
+}
+
+#[tokio::test]
+async fn schema_v13_five_round_large_image_dedup_keeps_exact_single_disk_copy() {
+    use agent_core::{NewAttachment, UserAttachmentInput, now_unix_ms};
+    use std::time::Instant;
+
+    let (dir, db_path) = temp_db_path();
+    let storage = SqliteStorage::open(&db_path).expect("打开 v13 库失败");
+    storage
+        .create_session(make_session("s-disk-bench", "bench", None, 1_000, 1_000))
+        .await
+        .unwrap();
+
+    let att_dir = dir.path().join("attachments");
+    let mut staged_shas = Vec::with_capacity(3);
+    let mut raw_total = 0u64;
+    for (idx, salt) in [71u8, 72, 73].into_iter().enumerate() {
+        let mut bytes = test_png_bytes(1900, 1200, salt);
+        bytes.resize(1_800_000 + idx * 100_000, salt);
+        raw_total += bytes.len() as u64;
+        let rec = storage
+            .stage_attachment_blob(
+                NewAttachment {
+                    media_type: "image/png".into(),
+                    bytes,
+                },
+                now_unix_ms(),
+            )
+            .await
+            .unwrap();
+        staged_shas.push(rec.sha256);
+    }
+
+    for round in 1..=5usize {
+        let t0 = Instant::now();
+        let inputs = staged_shas
+            .iter()
+            .map(|sha256| UserAttachmentInput::BlobRef {
+                sha256: sha256.clone(),
+            })
+            .collect();
+        storage
+            .persist_user_message_with_attachments(
+                "s-disk-bench",
+                inputs,
+                now_unix_ms() + round as i64,
+                Box::new(move |_| text_message(Role::User, &format!("round-{round}"))),
+            )
+            .await
+            .unwrap();
+        let round_ms = t0.elapsed().as_secs_f64() * 1000.0;
+        let (file_count, disk_bytes) =
+            std::fs::read_dir(&att_dir)
+                .unwrap()
+                .fold((0usize, 0u64), |(cnt, sum), entry| {
+                    let meta = entry.unwrap().metadata().unwrap();
+                    (cnt + usize::from(meta.is_file()), sum + meta.len())
+                });
+        println!(
+            "[T-143 SQLITE BENCH] round={round} persist_ms={round_ms:.2} disk_files={file_count} disk_bytes={disk_bytes} raw_bytes={raw_total}"
+        );
+        assert_eq!((file_count, disk_bytes), (3, raw_total));
+    }
 }

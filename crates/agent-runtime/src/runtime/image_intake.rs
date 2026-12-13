@@ -5,11 +5,10 @@ use std::io::Read as _;
 use std::path::{Component, Path, PathBuf};
 
 use agent_core::{
-    AttachmentCleanupReport, ImageFormat, MAX_IMAGES_PER_MESSAGE, MAX_RAW_IMAGE_INTAKE_BYTES,
-    MAX_TOTAL_ATTACHMENT_BYTES, inspect_image_bytes,
+    AttachmentCleanupReport, ImageFormat, MAX_IMAGES_PER_MESSAGE, MAX_TOTAL_ATTACHMENT_BYTES,
+    MAX_USER_IMAGE_BYTES, NewAttachment, inspect_image_bytes, now_unix_ms,
 };
-use base64::Engine as _;
-use base64::engine::general_purpose::STANDARD;
+use sha2::{Digest, Sha256};
 use workspace_sandbox::{
     find_denied_path_pattern, is_symlink_or_reparse_link, strip_display_path,
     validate_path_without_workspace,
@@ -30,8 +29,8 @@ impl ChatRuntime {
             .map_err(|err| to_ipc_error(&err))
     }
 
-    /// 使用当前 `policy.protected_paths` 安全读入宿主选图框或窗口拖放传递的本地图片路径。
-    pub fn intake_image_files(
+    /// 使用当前 `policy.protected_paths` 安全读入本地图片、按 20 MiB/魔数校验并预暂存落盘。
+    pub async fn intake_image_files(
         &self,
         paths: &[PathBuf],
         max_count: Option<u32>,
@@ -43,18 +42,96 @@ impl ChatRuntime {
                 .unwrap_or(MAX_IMAGES_PER_MESSAGE)
                 .min(MAX_IMAGES_PER_MESSAGE),
         };
-        let policy = self.config.policy_snapshot();
-        Ok(intake_image_pathbufs(paths, &policy.protected_paths, cap))
+        let protected_paths = self.config.policy_snapshot().protected_paths;
+        let owned_paths = paths.to_vec();
+        let (attachments, rejected_count, errors) = tokio::task::spawn_blocking(move || {
+            read_safe_image_pathbufs(&owned_paths, &protected_paths, cap)
+        })
+        .await
+        .map_err(|err| IpcError::internal_error(format!("图片安全读取任务失败：{err}")))?;
+
+        let mut files = Vec::with_capacity(attachments.len());
+        let staged_at_ms = now_unix_ms();
+        for attachment in attachments {
+            let rec = self
+                .sessions
+                .storage()
+                .stage_attachment_blob(attachment, staged_at_ms)
+                .await
+                .map_err(|err| to_ipc_error(&err))?;
+            files.push(PickedImageFileDto {
+                sha256: rec.sha256,
+                media_type: rec.media_type,
+                width: rec.width,
+                height: rec.height,
+                byte_size: rec.byte_size,
+            });
+        }
+        Ok(PickedImageFilesDto {
+            files,
+            rejected_count,
+            errors,
+        })
     }
 }
 
-/// 校验多条本地路径字符串并按单轮上限安全读入受支持光栅图。
-#[must_use]
-pub fn intake_image_paths(
+struct ReadSafeImageBatch {
+    files: Vec<PickedImageFileDto>,
+    rejected_count: u32,
+    errors: Vec<String>,
+}
+
+fn sha256_hex(bytes: &[u8]) -> String {
+    const HEX: &[u8; 16] = b"0123456789abcdef";
+    let digest = Sha256::digest(bytes);
+    let mut out = String::with_capacity(digest.len() * 2);
+    for byte in digest {
+        out.push(char::from(HEX[usize::from(byte >> 4)]));
+        out.push(char::from(HEX[usize::from(byte & 0x0F)]));
+    }
+    out
+}
+
+fn read_safe_image_pathbufs(
+    paths: &[PathBuf],
+    protected_paths: &[String],
+    max_count: usize,
+) -> (Vec<NewAttachment>, u32, Vec<String>) {
+    let cap = if max_count == 0 {
+        MAX_IMAGES_PER_MESSAGE
+    } else {
+        max_count.min(MAX_IMAGES_PER_MESSAGE)
+    };
+    let mut attachments = Vec::new();
+    let mut rejected_count: u32 = 0;
+    let mut errors = Vec::new();
+
+    for path in paths {
+        if attachments.len() >= cap {
+            rejected_count = rejected_count.saturating_add(1);
+            continue;
+        }
+        let Some(raw) = path.to_str() else {
+            rejected_count = rejected_count.saturating_add(1);
+            errors.push("图片路径包含无效 UTF-8 字符".to_owned());
+            continue;
+        };
+        match read_single_safe_image_raw(raw, protected_paths) {
+            Ok((attachment, _dto)) => attachments.push(attachment),
+            Err(reason) => {
+                rejected_count = rejected_count.saturating_add(1);
+                errors.push(reason);
+            }
+        }
+    }
+    (attachments, rejected_count, errors)
+}
+
+fn read_safe_image_paths_sync(
     paths: &[String],
     protected_paths: &[String],
     max_count: usize,
-) -> PickedImageFilesDto {
+) -> ReadSafeImageBatch {
     let cap = if max_count == 0 {
         MAX_IMAGES_PER_MESSAGE
     } else {
@@ -69,8 +146,8 @@ pub fn intake_image_paths(
             rejected_count = rejected_count.saturating_add(1);
             continue;
         }
-        match read_single_safe_image(raw, protected_paths) {
-            Ok(picked) => files.push(picked),
+        match read_single_safe_image_raw(raw, protected_paths) {
+            Ok((_att, picked)) => files.push(picked),
             Err(reason) => {
                 rejected_count = rejected_count.saturating_add(1);
                 errors.push(reason);
@@ -78,10 +155,25 @@ pub fn intake_image_paths(
         }
     }
 
-    PickedImageFilesDto {
+    ReadSafeImageBatch {
         files,
         rejected_count,
         errors,
+    }
+}
+
+/// 校验多条本地路径字符串并按单轮上限安全读入受支持光栅图轻量元数据（不含原图 Base64）。
+#[must_use]
+pub fn intake_image_paths(
+    paths: &[String],
+    protected_paths: &[String],
+    max_count: usize,
+) -> PickedImageFilesDto {
+    let batch = read_safe_image_paths_sync(paths, protected_paths, max_count);
+    PickedImageFilesDto {
+        files: batch.files,
+        rejected_count: batch.rejected_count,
+        errors: batch.errors,
     }
 }
 
@@ -148,10 +240,10 @@ fn is_protected_image_path(
         || find_denied_path_pattern(protected_paths, false, None, &raw_slash).is_some()
 }
 
-fn read_single_safe_image(
+fn read_single_safe_image_raw(
     raw: &str,
     protected_paths: &[String],
-) -> Result<PickedImageFileDto, String> {
+) -> Result<(NewAttachment, PickedImageFileDto), String> {
     if raw.trim().is_empty() || raw != raw.trim() {
         return Err("图片路径为空或包含禁止的前导或尾随空白字符".to_owned());
     }
@@ -189,7 +281,7 @@ fn read_single_safe_image(
         .and_then(ImageFormat::from_extension)
         .ok_or_else(|| "不支持的图片文件扩展名（仅支持 PNG/JPEG/WebP/GIF）".to_owned())?;
 
-    let max_bytes = MAX_RAW_IMAGE_INTAKE_BYTES;
+    let max_bytes = MAX_USER_IMAGE_BYTES;
     let max_bytes_u64 = u64::try_from(max_bytes).unwrap_or(u64::MAX);
     if leaf_meta.len() > max_bytes_u64 {
         return Err("图片大小超过 20 MiB 限制".to_owned());
@@ -221,14 +313,18 @@ fn read_single_safe_image(
         return Err("图片文件扩展名与实际文件头格式不一致".to_owned());
     }
 
+    let media_type = inspected.format.media_type().to_owned();
+    let sha256 = sha256_hex(&bytes);
     let byte_size = u64::try_from(bytes.len()).unwrap_or(u64::MAX);
-    Ok(PickedImageFileDto {
-        media_type: inspected.format.media_type().to_owned(),
+    let dto = PickedImageFileDto {
+        sha256,
+        media_type: media_type.clone(),
         width: inspected.width,
         height: inspected.height,
         byte_size,
-        base64_data: STANDARD.encode(&bytes),
-    })
+    };
+    let attachment = NewAttachment { media_type, bytes };
+    Ok((attachment, dto))
 }
 
 #[cfg(test)]

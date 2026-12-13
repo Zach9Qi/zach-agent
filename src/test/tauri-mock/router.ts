@@ -1,7 +1,7 @@
 // Tauri 模拟内核组合入口与 IPC 命令路由分发器。
 
 import type { AppInfo } from "../../types/ipc-app-info";
-import type { CancelRunInput, ChatMessageDto, CompactSessionInput, ContextStatusDto, PickImageFilesInput, ReadImageFilesInput, RenameSessionInput, ResolveApprovalInput, RewindSessionInput, SessionCompactionDto, SessionIdInput, SessionSummaryDto, SetSessionApprovalModeInput, SetSessionWorkspaceInput } from "../../types/ipc-chat";
+import type { CancelRunInput, ChatMessageDto, CompactSessionInput, ContextStatusDto, PickImageFilesInput, ReadImageFilesInput, RenameSessionInput, ResolveApprovalInput, RewindSessionInput, SessionAttachmentDto, SessionCompactionDto, SessionIdInput, SessionSummaryDto, SetSessionApprovalModeInput, SetSessionWorkspaceInput } from "../../types/ipc-chat";
 import type { Platform, RememberOption } from "../../types/ipc-common";
 import type { RevokeWorkspaceTrustInput, SaveSecurityPolicyInput } from "../../types/ipc-policy";
 import type { DeleteProviderProfileInput, RefreshProviderModelsInput, RuntimeStatusDto, SaveProviderProfileInput, SetActiveModelInput, SetCompactionSettingsInput, SetMaxStepsInput, SetModelFavoriteInput, SetReasoningEffortInput, SyncProviderModelsInput, TestProviderModelInput } from "../../types/ipc-provider";
@@ -94,6 +94,7 @@ export function createTauriMockCore(config: TauriMockCoreConfig): TauriMockCore 
     contextStatusBySession,
     pickedImagesQueue: [...(config.pickedImagesQueue ?? [])],
     readImageFilesQueue: [...(config.readImageFilesQueue ?? [])],
+    stagedBlobs: new Map<string, SessionAttachmentDto>(),
     attachmentCounter: 0,
     sendPlans: [...(config.sendPlans ?? [])],
     refreshModelsQueue: [...(config.refreshModelsResponses ?? [])],
@@ -208,14 +209,33 @@ export function createTauriMockCore(config: TauriMockCoreConfig): TauriMockCore 
       case "pick_image_files": {
         const input = args.input as PickImageFilesInput | undefined;
         if (input?.maxCount === 0) return Promise.reject(invalidInput("maxCount 必须至少为 1"));
-        const next = ctx.pickedImagesQueue.shift();
-        return Promise.resolve(next ?? { files: [], rejectedCount: 0 });
+        const next = ctx.pickedImagesQueue.shift() ?? { files: [], rejectedCount: 0 };
+        for (const f of next.files) {
+          ctx.stagedBlobs.set(f.sha256, {
+            sha256: f.sha256,
+            mediaType: f.mediaType,
+            byteSize: f.byteSize,
+            width: f.width,
+            height: f.height,
+          });
+        }
+        return Promise.resolve(next);
       }
       case "read_image_files": {
         const input = args.input as ReadImageFilesInput | undefined;
         if (!input || !Array.isArray(input.paths)) return Promise.reject(invalidInput("paths 不能为空"));
         if (input.maxCount === 0) return Promise.reject(invalidInput("maxCount 必须至少为 1"));
-        return Promise.resolve(ctx.readImageFilesQueue.shift() ?? { files: [], rejectedCount: 0 });
+        const next = ctx.readImageFilesQueue.shift() ?? { files: [], rejectedCount: 0 };
+        for (const f of next.files) {
+          ctx.stagedBlobs.set(f.sha256, {
+            sha256: f.sha256,
+            mediaType: f.mediaType,
+            byteSize: f.byteSize,
+            width: f.width,
+            height: f.height,
+          });
+        }
+        return Promise.resolve(next);
       }
       case "compact_session":
         return handleCompactSession(ctx, args.input as CompactSessionInput | undefined);

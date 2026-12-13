@@ -5,25 +5,39 @@ use std::fmt;
 use agent_core::SessionAttachmentRecord;
 use serde::{Deserialize, Serialize};
 
-/// 单张随用户消息上传的图片附件入参；手写 `Debug` 脱敏 `base64_data`。
+/// 单张随用户消息上传的图片附件入参；手写 `Debug` 脱敏 `Inline.base64_data`。
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
+#[serde(
+    tag = "kind",
+    rename_all = "snake_case",
+    rename_all_fields = "camelCase",
+    deny_unknown_fields
+)]
 #[cfg_attr(
     feature = "ts-export",
     derive(ts_rs::TS),
     ts(export, export_to = "chat/")
 )]
-pub struct ImageAttachmentInput {
-    pub media_type: String,
-    pub base64_data: String,
+pub enum ImageAttachmentInput {
+    BlobRef {
+        sha256: String,
+    },
+    Inline {
+        media_type: String,
+        base64_data: String,
+    },
 }
 
 impl fmt::Debug for ImageAttachmentInput {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("ImageAttachmentInput")
-            .field("media_type", &self.media_type)
-            .field("base64_data", &"[REDACTED]")
-            .finish()
+        match self {
+            Self::BlobRef { sha256 } => f.debug_struct("BlobRef").field("sha256", sha256).finish(),
+            Self::Inline { media_type, .. } => f
+                .debug_struct("Inline")
+                .field("media_type", media_type)
+                .field("base64_data", &"[REDACTED]")
+                .finish(),
+        }
     }
 }
 
@@ -76,8 +90,8 @@ pub struct PickImageFilesInput {
     pub max_count: Option<u32>,
 }
 
-/// 经宿主安全校验并读入的单张候选图片；手写 `Debug` 脱敏 `base64_data`。
-#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+/// 经宿主安全校验并预暂存落盘的单张候选图片轻量元数据（无 Base64）。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 #[cfg_attr(
     feature = "ts-export",
@@ -85,24 +99,12 @@ pub struct PickImageFilesInput {
     ts(export, export_to = "chat/")
 )]
 pub struct PickedImageFileDto {
+    pub sha256: String,
     pub media_type: String,
     pub width: u32,
     pub height: u32,
     #[cfg_attr(feature = "ts-export", ts(type = "number"))]
     pub byte_size: u64,
-    pub base64_data: String,
-}
-
-impl fmt::Debug for PickedImageFileDto {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("PickedImageFileDto")
-            .field("media_type", &self.media_type)
-            .field("width", &self.width)
-            .field("height", &self.height)
-            .field("byte_size", &self.byte_size)
-            .field("base64_data", &"[REDACTED]")
-            .finish()
-    }
 }
 
 /// `pick_image_files` 返回结果；`errors` 为空时省略序列化。

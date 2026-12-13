@@ -8,8 +8,10 @@ use crate::error::CoreError;
 use crate::ir::{
     ApprovalMode, AttachmentBlob, AttachmentCleanupReport, CompactionRecord, ContextTelemetry,
     FileSnapshotRecord, Message, NewAttachment, Role, SessionAttachmentRecord, SessionRecord,
-    StoredMessage, TokenUsage, TraceEntry, TurnOutcomeRecord, validate_new_attachments,
+    StoredMessage, TokenUsage, TraceEntry, TurnOutcomeRecord, validate_new_user_attachment,
+    validate_user_attachment_inputs,
 };
+use crate::records::UserAttachmentInput;
 use crate::spi::{
     AttachmentMessageBuilder, BoxFuture, Context, ContextInput, PreparedContext, Storage,
 };
@@ -165,10 +167,23 @@ impl Storage for NoopStorage {
         Box::pin(std::future::ready(Err(CoreError::InvalidInput { message })))
     }
 
+    fn stage_attachment_blob(
+        &self,
+        attachment: NewAttachment,
+        _staged_at_ms: i64,
+    ) -> BoxFuture<'_, Result<SessionAttachmentRecord, CoreError>> {
+        Box::pin(async move {
+            let _validated = validate_new_user_attachment(&attachment)?;
+            Err(CoreError::Storage {
+                message: "NoopStorage 不支持持久化图片附件".into(),
+            })
+        })
+    }
+
     fn persist_user_message_with_attachments<'a>(
         &'a self,
         session_id: &'a str,
-        attachments: Vec<NewAttachment>,
+        attachments: Vec<UserAttachmentInput>,
         created_at_ms: i64,
         build_message: AttachmentMessageBuilder,
     ) -> BoxFuture<'a, Result<(StoredMessage, Vec<SessionAttachmentRecord>), CoreError>> {
@@ -178,7 +193,7 @@ impl Storage for NoopStorage {
                     message: "session_id 不能为空".into(),
                 });
             }
-            let _validated = validate_new_attachments(&attachments)?;
+            let _validated = validate_user_attachment_inputs(&attachments)?;
             if !attachments.is_empty() {
                 return Err(CoreError::Storage {
                     message: "NoopStorage 不支持持久化图片附件".into(),

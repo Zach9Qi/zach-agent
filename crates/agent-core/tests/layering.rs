@@ -745,9 +745,11 @@ fn agent_core_sources_do_not_reference_desktop_shell() {
     assert!(offending.is_empty(), "{FIX_HINT}。违规位置：{offending:#?}");
 }
 
-/// 图片体积与默认外发尺寸上限只允许在 agent-core 定义一次（ADR-0030），其余 crate 一律 `use agent_core::...` 复用。
+/// 图片体积与默认外发尺寸上限只允许在 agent-core 定义一次（ADR-0031），其余 crate 一律 `use agent_core::...` 复用。
 const IMAGE_LIMIT_CONSTS: &[&str] = &[
-    "MAX_IMAGE_FILE_BYTES",
+    "MAX_USER_IMAGE_BYTES",
+    "MAX_TOOL_IMAGE_BYTES",
+    "MAX_OUTBOUND_IMAGE_BYTES",
     "MAX_TOTAL_ATTACHMENT_BYTES",
     "DEFAULT_OUTBOUND_IMAGE_MAX_DIM",
     "MAX_IMAGE_RAW_DIMENSION",
@@ -768,12 +770,12 @@ fn image_limit_const_defs(source: &str) -> Vec<(usize, String)> {
 #[test]
 fn image_limit_scan_catches_redefinitions_and_ignores_reexports() {
     let sample = "\
-pub use agent_core::MAX_IMAGE_FILE_BYTES;
-const MAX_IMAGE_FILE_BYTES: usize = 1;
+pub use agent_core::MAX_TOOL_IMAGE_BYTES;
+const MAX_TOOL_IMAGE_BYTES: usize = 1;
 pub(crate) static MAX_TOTAL_ATTACHMENT_BYTES: u64 = 2;
-// const MAX_IMAGE_FILE_BYTES: usize = 3;
-let s = \"const MAX_IMAGE_FILE_BYTES: usize = 4;\";
-const MAX_IMAGE_FILE_BYTES_HINT: usize = 5;
+// const MAX_TOOL_IMAGE_BYTES: usize = 3;
+let s = \"const MAX_TOOL_IMAGE_BYTES: usize = 4;\";
+const MAX_TOOL_IMAGE_BYTES_HINT: usize = 5;
 ";
     let lines: Vec<usize> = image_limit_const_defs(sample)
         .into_iter()

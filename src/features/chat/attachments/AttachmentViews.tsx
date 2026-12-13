@@ -191,6 +191,19 @@ export function MessageAttachments({ attachments }: { attachments: readonly Sess
   );
 }
 
+function ComposerPendingThumb({ item, label }: { item: PendingImageAttachment; label: string }) {
+  const [failedUrl, setFailedUrl] = useState<string | null>(null);
+  const src = item.source === "blob_ref" ? attachmentUrl(item.sha256, item.mediaType) : item.previewUrl;
+  if (src === null || failedUrl === src) {
+    return (
+      <span role="img" aria-label={`${label}（图片不可用）`} className="flex size-full items-center justify-center text-fg-secondary">
+        <ImageOff size={16} strokeWidth={1.6} aria-hidden className="text-fg-tertiary" />
+      </span>
+    );
+  }
+  return <img src={src} alt={label} onError={() => setFailedUrl(src)} className="size-full object-cover" />;
+}
+
 export function ComposerAttachmentStrip({
   items,
   error,
@@ -221,7 +234,7 @@ export function ComposerAttachmentStrip({
                   onClick={() => onInsertRef(index)}
                   className="relative flex size-full items-center justify-center overflow-hidden rounded-sm border border-hairline bg-surface-subtle transition-colors duration-140 ease-apple hover:border-border-strong focus-visible:ring-2 focus-visible:ring-accent focus-visible:outline-none"
                 >
-                  <img src={item.previewUrl} alt={label} className="size-full object-cover" />
+                  <ComposerPendingThumb item={item} label={label} />
                   <AttachmentIndexBadge index={index} />
                 </button>
                 <button

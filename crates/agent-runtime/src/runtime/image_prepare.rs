@@ -6,8 +6,8 @@ use std::io::Cursor;
 use std::sync::Arc;
 
 use agent_core::{
-    ImageFormat, MAX_IMAGE_RAW_DIMENSION, ProtocolKind, check_image_pixel_bounds,
-    outbound_image_max_edge, scale_dimensions_to_max_edge,
+    ImageFormat, MAX_IMAGE_RAW_DIMENSION, MAX_OUTBOUND_IMAGE_BYTES, ProtocolKind,
+    check_image_pixel_bounds, outbound_image_max_edge, scale_dimensions_to_max_edge,
 };
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
@@ -54,6 +54,7 @@ impl ProviderImageBudget {
         protocol: ProtocolKind,
         model: &str,
     ) -> Self {
+        let max_outbound_base64_cap = base64_encoded_len(MAX_OUTBOUND_IMAGE_BYTES);
         let (max_single_base64_bytes, max_images_per_request, max_total_base64_bytes) =
             match (preset, protocol) {
                 (ProviderPresetIdDto::Anthropic, ProtocolKind::AnthropicMessages) => {
@@ -65,7 +66,7 @@ impl ProviderImageBudget {
                 _ => (20_000_000, 50, 32_000_000),
             };
         Self {
-            max_single_base64_bytes,
+            max_single_base64_bytes: max_single_base64_bytes.min(max_outbound_base64_cap),
             max_images_per_request,
             max_total_base64_bytes,
             default_max_edge: outbound_image_max_edge(protocol, model),

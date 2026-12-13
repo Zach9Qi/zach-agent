@@ -9,10 +9,11 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex as StdMutex};
 
 use agent_core::{
-    AttachmentBlob, AttachmentMessageBuilder, CoreError, ImageFormat, NewAttachment,
-    SessionAttachmentRecord, StoredMessage, ValidatedAttachment,
-    build_user_message_with_attachment_records, ignore_cleanup_err, is_valid_sha256_hex,
-    lock_unpoisoned, validate_new_attachment,
+    AttachmentBlob, AttachmentMessageBuilder, CoreError, ImageFormat, MAX_TOTAL_ATTACHMENT_BYTES,
+    NewAttachment, SessionAttachmentRecord, StoredMessage, UserAttachmentInput,
+    ValidatedAttachment, build_user_message_with_attachment_records, ignore_cleanup_err,
+    is_valid_sha256_hex, lock_unpoisoned, validate_new_tool_attachment,
+    validate_new_user_attachment, validate_user_attachment_inputs,
 };
 use rusqlite::{Connection, OptionalExtension, Transaction, TransactionBehavior, params};
 use sha2::{Digest, Sha256};
@@ -53,8 +54,18 @@ impl BlobStorage {
             Self::Disk { dir } => {
                 std::fs::create_dir_all(dir).map_err(|e| db_err("创建附件目录", e))?;
                 let target = dir.join(blob_filename(sha256, ext));
-                if target.is_file() {
-                    return Ok(());
+                match std::fs::symlink_metadata(&target) {
+                    Ok(meta) if meta.is_file() => return Ok(()),
+                    Ok(_) => {
+                        return Err(CoreError::Storage {
+                            message: format!(
+                                "写入附件原件失败：目标路径 `{}` 不是常规文件",
+                                target.display()
+                            ),
+                        });
+                    }
+                    Err(err) if err.kind() == ErrorKind::NotFound => {}
+                    Err(err) => return Err(db_err("检查附件目标路径", err)),
                 }
                 let seq = TMP_FILE_SEQ.fetch_add(1, Ordering::Relaxed);
                 let tmp = dir.join(format!("{sha256}.{ext}.{}.{seq}.tmp", std::process::id()));
@@ -82,6 +93,19 @@ impl BlobStorage {
                 }
                 Ok(())
             }
+        }
+    }
+
+    fn blob_exists(&self, sha256: &str, ext: &str) -> Result<bool, CoreError> {
+        match self {
+            Self::Disk { dir } => {
+                match std::fs::symlink_metadata(dir.join(blob_filename(sha256, ext))) {
+                    Ok(meta) => Ok(meta.is_file()),
+                    Err(err) if err.kind() == ErrorKind::NotFound => Ok(false),
+                    Err(err) => Err(db_err("检查附件原件存在性", err)),
+                }
+            }
+            Self::Memory(map) => Ok(lock_unpoisoned(map).contains_key(sha256)),
         }
     }
 
@@ -265,21 +289,180 @@ fn insert_blob_and_attachment_in_tx(
     Ok(())
 }
 
+fn load_blob_meta_in_tx(
+    tx: &Transaction<'_>,
+    sha256: &str,
+) -> Result<Option<ValidatedAttachment>, CoreError> {
+    let row: Option<(String, i64, i64, i64)> = tx
+        .query_row(
+            "SELECT media_type, byte_size, width, height FROM attachment_blobs WHERE sha256 = ?1",
+            params![sha256],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+        )
+        .optional()
+        .map_err(|e| db_err("查询预暂存 attachment_blobs", e))?;
+    let Some((media_type, byte_size_raw, width_raw, height_raw)) = row else {
+        return Ok(None);
+    };
+    let format = ImageFormat::from_media_type(&media_type).ok_or_else(|| CoreError::Storage {
+        message: format!("attachment_blobs `{sha256}` 的 media_type 非法: `{media_type}`"),
+    })?;
+    let byte_size = i64_to_u64("attachment_blobs.byte_size", byte_size_raw)?;
+    let width = u32::try_from(width_raw).map_err(|err| CoreError::Storage {
+        message: format!("attachment_blobs `{sha256}` 的 width 越界: {err}"),
+    })?;
+    let height = u32::try_from(height_raw).map_err(|err| CoreError::Storage {
+        message: format!("attachment_blobs `{sha256}` 的 height 越界: {err}"),
+    })?;
+    Ok(Some(ValidatedAttachment {
+        format,
+        media_type,
+        byte_size,
+        width,
+        height,
+    }))
+}
+
+pub(crate) fn stage_attachment_blob_sync(
+    conn: &mut Connection,
+    blobs: &BlobStorage,
+    attachment: NewAttachment,
+    staged_at_ms: i64,
+) -> Result<SessionAttachmentRecord, CoreError> {
+    let validated = validate_new_user_attachment(&attachment)?;
+    let sha256 = sha256_hex(&attachment.bytes);
+    let byte_size = u64_to_i64("attachment.byte_size", validated.byte_size)?;
+
+    let tx = conn
+        .transaction_with_behavior(TransactionBehavior::Immediate)
+        .map_err(|err| db_err("开启附件预暂存事务", err))?;
+
+    let mut rollback = PendingBlobRollback::default();
+    if let Err(err) = blobs.write_blob_if_missing(
+        &sha256,
+        validated.format.extension(),
+        &attachment.bytes,
+        &mut rollback,
+    ) {
+        rollback.rollback(blobs);
+        return Err(err);
+    }
+
+    let db_res = (|| -> Result<SessionAttachmentRecord, CoreError> {
+        tx.execute(
+            "INSERT INTO attachment_blobs (sha256, media_type, byte_size, width, height, created_at_ms, staged_at_ms)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)
+             ON CONFLICT(sha256) DO UPDATE SET
+                 staged_at_ms = MAX(COALESCE(staged_at_ms, 0), excluded.staged_at_ms)",
+            params![
+                sha256,
+                validated.media_type,
+                byte_size,
+                i64::from(validated.width),
+                i64::from(validated.height),
+                staged_at_ms,
+                staged_at_ms,
+            ],
+        )
+        .map_err(|e| db_err("写入预暂存 attachment_blobs", e))?;
+        let created_at_ms: i64 = tx
+            .query_row(
+                "SELECT created_at_ms FROM attachment_blobs WHERE sha256 = ?1",
+                params![sha256],
+                |r| r.get(0),
+            )
+            .map_err(|e| db_err("读取预暂存 attachment_blobs created_at_ms", e))?;
+        Ok(SessionAttachmentRecord {
+            sha256,
+            media_type: validated.media_type,
+            byte_size: validated.byte_size,
+            width: validated.width,
+            height: validated.height,
+            created_at_ms,
+        })
+    })();
+
+    let record = match db_res {
+        Ok(rec) => rec,
+        Err(err) => {
+            rollback.rollback(blobs);
+            return Err(err);
+        }
+    };
+    if let Err(err) = tx.commit() {
+        rollback.rollback(blobs);
+        return Err(db_err("提交附件预暂存事务", err));
+    }
+    Ok(record)
+}
+
 pub(crate) fn persist_user_message_with_attachments_sync(
     conn: &mut Connection,
     blobs: &BlobStorage,
     session_id: &str,
-    attachments: Vec<NewAttachment>,
-    validated: Vec<ValidatedAttachment>,
+    attachments: Vec<UserAttachmentInput>,
     created_at_ms: i64,
     build_message: AttachmentMessageBuilder,
 ) -> Result<(StoredMessage, Vec<SessionAttachmentRecord>), CoreError> {
-    let hashes: Vec<String> = attachments.iter().map(|a| sha256_hex(&a.bytes)).collect();
+    let prevalidated = validate_user_attachment_inputs(&attachments)?;
     let tx = conn
         .transaction_with_behavior(TransactionBehavior::Immediate)
         .map_err(|e| db_err("开启附件原子落盘事务", e))?;
 
     verify_session_exists_in_tx(&tx, session_id, "写入消息与附件失败")?;
+
+    let mut validated = Vec::with_capacity(attachments.len());
+    let mut hashes = Vec::with_capacity(attachments.len());
+    let mut inline_blobs: Vec<Option<Vec<u8>>> = Vec::with_capacity(attachments.len());
+    let mut total_bytes = 0u64;
+
+    for (item, maybe_valid) in attachments.into_iter().zip(prevalidated) {
+        match (item, maybe_valid) {
+            (UserAttachmentInput::BlobRef { sha256 }, None) => {
+                let meta =
+                    load_blob_meta_in_tx(&tx, &sha256)?.ok_or_else(|| CoreError::InvalidInput {
+                        message: format!("引用的预暂存图片 `{sha256}` 不存在，请重新选择图片"),
+                    })?;
+                if !blobs.blob_exists(&sha256, meta.format.extension())? {
+                    return Err(CoreError::InvalidInput {
+                        message: format!("引用的预暂存图片 `{sha256}` 原件缺失，请重新选择图片"),
+                    });
+                }
+                total_bytes = total_bytes.checked_add(meta.byte_size).ok_or_else(|| {
+                    CoreError::InvalidInput {
+                        message: "单条消息图片总大小溢出".into(),
+                    }
+                })?;
+                validated.push(meta);
+                hashes.push(sha256);
+                inline_blobs.push(None);
+            }
+            (UserAttachmentInput::Inline(att), Some(meta)) => {
+                total_bytes = total_bytes.checked_add(meta.byte_size).ok_or_else(|| {
+                    CoreError::InvalidInput {
+                        message: "单条消息图片总大小溢出".into(),
+                    }
+                })?;
+                let hash = sha256_hex(&att.bytes);
+                validated.push(meta);
+                hashes.push(hash);
+                inline_blobs.push(Some(att.bytes));
+            }
+            _ => {
+                return Err(CoreError::Internal {
+                    message: "附件预校验结果与输入变体不匹配".into(),
+                });
+            }
+        }
+    }
+
+    if total_bytes > MAX_TOTAL_ATTACHMENT_BYTES {
+        return Err(CoreError::InvalidInput {
+            message: format!(
+                "单条消息图片总大小 {total_bytes} 字节超过上限 {MAX_TOTAL_ATTACHMENT_BYTES} 字节"
+            ),
+        });
+    }
 
     let next_seq_raw: i64 = tx
         .query_row(
@@ -302,13 +485,19 @@ pub(crate) fn persist_user_message_with_attachments_sync(
         serde_json::to_string(&stored.message).map_err(|e| db_err("序列化用户消息 IR", e))?;
 
     let mut rollback = PendingBlobRollback::default();
-    for ((att, valid), rec) in attachments.iter().zip(validated.iter()).zip(records.iter()) {
-        if let Err(err) = blobs.write_blob_if_missing(
-            &rec.sha256,
-            valid.format.extension(),
-            &att.bytes,
-            &mut rollback,
-        ) {
+    for ((maybe_bytes, valid), rec) in inline_blobs
+        .iter()
+        .zip(validated.iter())
+        .zip(records.iter())
+    {
+        if let Some(bytes) = maybe_bytes
+            && let Err(err) = blobs.write_blob_if_missing(
+                &rec.sha256,
+                valid.format.extension(),
+                bytes,
+                &mut rollback,
+            )
+        {
             rollback.rollback(blobs);
             return Err(err);
         }
@@ -349,7 +538,7 @@ pub(crate) fn persist_tool_attachment_sync(
     attachment: NewAttachment,
     created_at_ms: i64,
 ) -> Result<SessionAttachmentRecord, CoreError> {
-    let validated = validate_new_attachment(&attachment)?;
+    let validated = validate_new_tool_attachment(&attachment)?;
     let sha256 = sha256_hex(&attachment.bytes);
     let tx = conn
         .transaction_with_behavior(TransactionBehavior::Immediate)

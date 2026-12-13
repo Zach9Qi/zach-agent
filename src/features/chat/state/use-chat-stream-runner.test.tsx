@@ -438,12 +438,12 @@ describe("useChatStreamRunner 锚点与终态时间对齐", () => {
             attachments: [
               {
                 id: "pending-1",
+                source: "blob_ref",
+                sha256: "e".repeat(64),
                 mediaType: "image/png",
-                base64Data: "AAAA",
                 width: 100,
                 height: 80,
                 byteSize: 1024,
-                previewUrl: "data:image/png;base64,AAAA",
               },
             ],
           }),
@@ -459,7 +459,7 @@ describe("useChatStreamRunner 锚点与终态时间对齐", () => {
     expect(capturedInput).toMatchObject({
       sessionId: "sess-img",
       content: "",
-      attachments: [{ mediaType: "image/png", base64Data: "AAAA" }],
+      attachments: [{ kind: "blob_ref", sha256: "e".repeat(64) }],
     });
     expect(capturedInput).not.toHaveProperty("referencedAttachmentIds");
     expect(applyRunAccepted).toHaveBeenCalledWith(
@@ -688,18 +688,26 @@ describe("useChatStreamRunner 锚点与终态时间对齐", () => {
   });
 
   it("send_message 同步拒收时在新会话与已有会话中均完整保留草稿正文、待发图片顺序且允许原样重试", async () => {
-    const mkAtt = (id: string, b64: string) => ({
+    const mkInline = (id: string, b64: string) => ({
       id,
+      source: "inline" as const,
       mediaType: "image/png",
       base64Data: b64,
-      width: 100,
-      height: 80,
       byteSize: 256,
       previewUrl: `data:image/png;base64,${b64}`,
     });
-    const att1 = mkAtt("att-1", "AQ==");
-    const att2 = mkAtt("att-2", "Ag==");
-    const att3 = mkAtt("att-3", "Aw==");
+    const mkBlobRef = (id: string, hexChar: string) => ({
+      id,
+      source: "blob_ref" as const,
+      sha256: hexChar.repeat(64),
+      mediaType: "image/png",
+      width: 1080,
+      height: 10000,
+      byteSize: 2_000_000,
+    });
+    const att1 = mkBlobRef("att-1", "1");
+    const att2 = mkInline("att-2", "Ag==");
+    const att3 = mkBlobRef("att-3", "3");
     const rejectErr = { code: "INVALID_INPUT", message: "请求图片张数超过上限", retryable: false };
     const coord = createChatCoordinator();
     const { result } = renderHook(() => {
@@ -750,9 +758,9 @@ describe("useChatStreamRunner 锚点与终态时间对齐", () => {
     expect(sendMessageMock.mock.calls[1]?.[0]).toMatchObject({
       content: "请按顺序对比三张截图",
       attachments: [
-        { mediaType: "image/png", base64Data: "AQ==" },
-        { mediaType: "image/png", base64Data: "Ag==" },
-        { mediaType: "image/png", base64Data: "Aw==" },
+        { kind: "blob_ref", sha256: "1".repeat(64) },
+        { kind: "inline", mediaType: "image/png", base64Data: "Ag==" },
+        { kind: "blob_ref", sha256: "3".repeat(64) },
       ],
     });
     expect(result.current.chat.currentDraft.text).toBe("");

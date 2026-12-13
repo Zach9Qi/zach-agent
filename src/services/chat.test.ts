@@ -248,7 +248,7 @@ describe("chat IPC 流式 Channel 与预览守卫", () => {
         const paths = (args.input as { paths: string[] }).paths;
         if (paths[0] === "C:\\bad.png") throw { code: "INVALID_INPUT", message: "路径非法", retryable: false };
         return {
-          files: [{ mediaType: "image/png", width: 10, height: 10, byteSize: 42, base64Data: "AA==" }],
+          files: [{ sha256: "a".repeat(64), mediaType: "image/png", width: 10, height: 10, byteSize: 42 }],
           rejectedCount: 0,
         };
       }

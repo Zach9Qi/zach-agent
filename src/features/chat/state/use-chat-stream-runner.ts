@@ -467,10 +467,11 @@ export function useChatStreamRunner({
           : {}),
         ...(pendingAttachments.length > 0
           ? {
-              attachments: pendingAttachments.map(({ mediaType, base64Data }) => ({
-                mediaType,
-                base64Data,
-              })),
+              attachments: pendingAttachments.map((item) =>
+                item.source === "blob_ref"
+                  ? { kind: "blob_ref" as const, sha256: item.sha256 }
+                  : { kind: "inline" as const, mediaType: item.mediaType, base64Data: item.base64Data },
+              ),
             }
           : {}),
       },

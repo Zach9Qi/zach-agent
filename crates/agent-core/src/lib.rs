@@ -42,22 +42,25 @@ pub use ir::{
     AgentEvent, ApprovalDecision, ApprovalMode, ApprovalPrompt, ApprovalRequest, AttachmentBlob,
     AttachmentCleanupReport, CapturedFileChange, ContentBlock, DEFAULT_OUTBOUND_IMAGE_MAX_DIM,
     FileSnapshotPreState, FileSnapshotRecord, ImageFormat, ImageSource, InspectedImage,
-    MAX_IMAGE_DECODE_PIXELS, MAX_IMAGE_FILE_BYTES, MAX_IMAGE_RAW_DIMENSION, MAX_IMAGES_PER_MESSAGE,
-    MAX_RAW_IMAGE_INTAKE_BYTES, MAX_TOTAL_ATTACHMENT_BYTES, Message, ModelRequest, ModelResponse,
-    ModelStreamEvent, NewAttachment, PartialUsage, PathAccessKind, ProtocolKind, ReasoningConfig,
-    ReasoningEffort, ReasoningOpaque, RememberOption, RememberPayload, RememberScope, Role,
-    RunOutcome, RunResult, SessionAttachmentRecord, SessionRecord, ShellKind, StopReason,
+    MAX_IMAGE_DECODE_PIXELS, MAX_IMAGE_RAW_DIMENSION, MAX_IMAGES_PER_MESSAGE,
+    MAX_OUTBOUND_IMAGE_BYTES, MAX_TOOL_IMAGE_BYTES, MAX_TOTAL_ATTACHMENT_BYTES,
+    MAX_USER_IMAGE_BYTES, Message, ModelRequest, ModelResponse, ModelStreamEvent, NewAttachment,
+    PartialUsage, PathAccessKind, ProtocolKind, ReasoningConfig, ReasoningEffort, ReasoningOpaque,
+    RememberOption, RememberPayload, RememberScope, Role, RunOutcome, RunResult,
+    STAGED_ATTACHMENT_GRACE_MS, SessionAttachmentRecord, SessionRecord, ShellKind, StopReason,
     StoredMessage, StreamBlockDelta, StreamBlockKind, TokenUsage, ToolDefinition, ToolImageRef,
     ToolOutput, ToolOutputChannel, ToolOutputDelta, ToolResultContent, TraceEntry, TraceStepStatus,
     TraceToolRecord, TraceToolStatus, TurnOutcomeRecord, UNIVERSAL_REASONING_EFFORTS,
     ValidatedAttachment, build_user_message_with_attachment_records, check_image_pixel_bounds,
     compute_outbound_image_dimensions, decode_base64_strict, encode_base64, inspect_image_bytes,
     is_valid_sha256_hex, message_contains_inline_base64, outbound_image_max_edge,
-    scale_dimensions_to_max_edge, tool_output_contains_inline_base64, validate_new_attachment,
-    validate_new_attachments, validate_no_inline_base64_messages, validate_no_inline_base64_traces,
+    scale_dimensions_to_max_edge, tool_output_contains_inline_base64,
+    validate_new_attachment_with_limit, validate_new_tool_attachment, validate_new_user_attachment,
+    validate_no_inline_base64_messages, validate_no_inline_base64_traces,
+    validate_user_attachment_inputs,
 };
 pub use model_id::{DEFAULT_API_PATH_PREFIX, MAX_MODEL_ID_CHARS, normalize_model_id};
-pub use records::sum_recorded_cost_micro_usd;
+pub use records::{UserAttachmentInput, sum_recorded_cost_micro_usd};
 pub use runtime::{
     AgentRuntime, CompactionExecutionOutcome, CompactionRunEnv, NoopStorage, PassThroughContext,
     TurnRequest, duration_to_ms, is_first_token_event, now_unix_ms, run_compaction,

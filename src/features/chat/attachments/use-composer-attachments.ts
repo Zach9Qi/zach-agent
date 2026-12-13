@@ -117,10 +117,10 @@ export function useComposerAttachments({
   );
 
   const ingestPickedFiles = useCallback(
-    async (files: readonly PickedImageFileDto[], rejectedCount = 0, errors: readonly string[] = []) => {
+    (files: readonly PickedImageFileDto[], rejectedCount = 0, errors: readonly string[] = []) => {
       if (stateRef.current.disabled) return;
       const origin = stateRef.current.sessionKey;
-      const results = await Promise.all(files.map((file) => normalizePickedImage(file)));
+      const results = files.map((file) => normalizePickedImage(file));
       commitNormalized(origin, results, rejectedCount, errors);
     },
     [commitNormalized],

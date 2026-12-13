@@ -1,7 +1,7 @@
 //! 工具返回内联 Base64 图片的安全校验与外置存储辅助。
 
 use crate::ir::{
-    ImageFormat, ImageSource, MAX_IMAGE_FILE_BYTES, NewAttachment, ToolImageRef, ToolOutput,
+    ImageFormat, ImageSource, MAX_TOOL_IMAGE_BYTES, NewAttachment, ToolImageRef, ToolOutput,
     ToolResultContent, decode_base64_strict, inspect_image_bytes,
 };
 use crate::runtime::now_unix_ms;
@@ -15,10 +15,10 @@ async fn externalize_tool_image_item(
     media_type: String,
     data: String,
 ) -> ToolResultContent {
-    let max_b64_chars = MAX_IMAGE_FILE_BYTES.div_ceil(3) * 4 + 4;
+    let max_b64_chars = MAX_TOOL_IMAGE_BYTES.div_ceil(3) * 4 + 4;
     if data.len() > max_b64_chars {
         return ToolResultContent::Text(format!(
-            "[image from tool {tool_name} | omitted: image exceeds {MAX_IMAGE_FILE_BYTES}B limit]"
+            "[image from tool {tool_name} | omitted: image exceeds {MAX_TOOL_IMAGE_BYTES}B limit]"
         ));
     }
     let Ok(bytes) = decode_base64_strict(&data) else {
@@ -26,9 +26,9 @@ async fn externalize_tool_image_item(
             "[image from tool {tool_name} | omitted: invalid base64 payload]"
         ));
     };
-    if bytes.len() > MAX_IMAGE_FILE_BYTES {
+    if bytes.len() > MAX_TOOL_IMAGE_BYTES {
         return ToolResultContent::Text(format!(
-            "[image from tool {tool_name} | omitted: image exceeds {MAX_IMAGE_FILE_BYTES}B limit]"
+            "[image from tool {tool_name} | omitted: image exceeds {MAX_TOOL_IMAGE_BYTES}B limit]"
         ));
     }
     let Some(declared) = ImageFormat::from_media_type(&media_type) else {
