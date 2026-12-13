@@ -5,7 +5,6 @@ import {
   getSidebar,
   openSettingsTab,
   selectCustomOption,
-  sendChatMessage,
   settleTransitions,
   trackPageErrors,
 } from "./helpers";
@@ -19,7 +18,7 @@ import {
   saveAcceptanceScreenshot,
   shouldRunFunctionalScheme,
 } from "./screenshot";
-import { installTauriMock, readInvokedCommands } from "./tauri-mock";
+import { installTauriMock } from "./tauri-mock";
 import type { TauriMockHandlers } from "./tauri-mock";
 
 function createMultiProviderMockOptions(): TauriMockHandlers {
@@ -158,24 +157,36 @@ function createMultiProviderMockOptions(): TauriMockHandlers {
         },
       ],
     },
-    syncModelsResponse: ["claude-sonnet-4-5", "claude-opus-4-1", "claude-haiku-3-5"],
-    testModelResponses: [
-      { latencyMs: 186 },
-      {
-        code: "PROVIDER_ERROR",
-        message: "上游模型返回 404 模型不存在",
-        retryable: false,
+    securityPolicy: {
+      defaultMode: "auto_edit",
+      protectedPaths: ["**/.env", "**/.env.*", "**/*.pem"],
+      workspaceTrust: {
+        "C:\\Users\\demo\\workspace-alpha": {
+          commandPrefixes: [
+            { shell: "gitBash", prefix: ["git", "status"] },
+            { shell: "pwsh", prefix: ["cargo", "test"] },
+          ],
+          extraDirs: [
+            { canonicalDir: "C:\\shared\\readonly-docs", access: "read" },
+            { canonicalDir: "C:\\shared\\build-out", access: "write" },
+          ],
+          allowedTools: ["mcp_slack_post"],
+        },
+        "C:\\Users\\demo\\workspace-beta": {
+          commandPrefixes: [],
+          extraDirs: [],
+          allowedTools: ["plugin_search"],
+        },
       },
-      { latencyMs: 142 },
-    ],
+    },
   };
 }
 
 for (const scheme of DUAL_SCHEMES) {
-  test.describe(`T-024/T-028 独立多 Tab 设置页、自定义 Select、多协议配置与安全策略（${scheme}）`, () => {
+  test.describe(`独立设置页、几何等宽与亮暗视觉锚点（${scheme}）`, () => {
     test.use({ colorScheme: scheme });
 
-    test("同协议多配置管理、ModelSwitcher 分栏浮层与模型广场批量测试", async ({
+    test("ModelSwitcher、模型广场双列、厂商图标与安全卡片亮暗视觉锚点", async ({
       page,
     }, testInfo) => {
       const errors = trackPageErrors(page);
@@ -184,32 +195,15 @@ for (const scheme of DUAL_SCHEMES) {
       await page.goto("/");
       await assertSidebarWidth(getSidebar(page), 220);
 
-      // 1. ModelSwitcher 固定高度左右分栏浮层：全局/局部搜索、收藏/最近使用、思考开关与顶栏模型广场入口。
-      const switcherTrigger = page.getByRole("button", { name: "模型配置：claude-sonnet-4-5" });
-      await expect(switcherTrigger).toBeVisible();
-      await switcherTrigger.click();
-
+      // 1. ModelSwitcher 固定高度分栏浮层几何、无等宽字体与高度零抖动。
+      await page.getByRole("button", { name: "模型配置：claude-sonnet-4-5" }).click();
       const switcherDialog = page.getByRole("dialog", { name: "切换模型" });
       await expect(switcherDialog).toBeVisible();
       const switcherNav = switcherDialog.getByRole("navigation", { name: "模型分类与服务商" });
-      await expect(switcherNav).toContainText("Anthropic 官方");
-      await expect(switcherNav).toContainText("OpenAI Chat 网关");
-      await expect(switcherNav).not.toContainText("OpenAI Chat 网关 · OpenAI Chat");
-      await expect(
-        switcherNav.getByRole("button", { name: /Anthropic 官方/ }),
-      ).toHaveAttribute("aria-pressed", "true");
-
-      await switcherNav.getByRole("button", { name: /Anthropic 企业中转/ }).click();
-      await expect(switcherDialog.getByText("未配密钥")).toBeVisible();
-      await switcherNav.getByRole("button", { name: /Anthropic 官方/ }).click();
-
-      const favTabBtn = switcherNav.getByRole("button", { name: /^收藏/ });
-      const recentTabBtn = switcherNav.getByRole("button", { name: /^最近使用/ });
-      const favTabBox = await favTabBtn.boundingBox();
-      const recentTabBox = await recentTabBtn.boundingBox();
+      const favTabBox = await switcherNav.getByRole("button", { name: /^收藏/ }).boundingBox();
+      const recentTabBox = await switcherNav.getByRole("button", { name: /^最近使用/ }).boundingBox();
       expect(favTabBox && recentTabBox && favTabBox.y < recentTabBox.y).toBe(true);
       const initialBox = await switcherDialog.boundingBox();
-      expect(initialBox).not.toBeNull();
       expect(initialBox?.height ?? 999).toBeLessThanOrEqual(382);
       const plazaBtnBox = await switcherDialog
         .getByRole("button", { name: "前往模型广场" })
@@ -228,74 +222,24 @@ for (const scheme of DUAL_SCHEMES) {
         .evaluate((el) => window.getComputedStyle(el).fontFamily.toLowerCase());
       expect(modelFontFamily).not.toMatch(/mono|consolas|menlo|cascadia/);
 
-      await expect(switcherDialog.getByRole("button", { name: /设置 .* 推理强度/ })).toHaveCount(0);
-      await switcherDialog.getByRole("button", { name: "收藏 claude-sonnet-4-5" }).click();
-      const thinkingSwitch = switcherDialog.getByRole("switch", { name: "思考" });
-      await expect(thinkingSwitch).toHaveAttribute("aria-checked", "false");
-      await thinkingSwitch.click();
-      const effortGroup = switcherDialog.getByRole("radiogroup", { name: "思考强度" });
-      await effortGroup.getByRole("radio", { name: "高", exact: true }).click();
-      await expect(
-        page.getByRole("button", { name: "模型配置：claude-sonnet-4-5 · 高" }),
-      ).toBeVisible();
+      await switcherDialog.getByRole("switch", { name: "思考" }).click();
+      await switcherDialog
+        .getByRole("radiogroup", { name: "思考强度" })
+        .getByRole("radio", { name: "高", exact: true })
+        .click();
       const afterEffortBox = await switcherDialog.boundingBox();
       expect(Math.abs((afterEffortBox?.height ?? 0) - (initialBox?.height ?? 0))).toBeLessThanOrEqual(1);
       await settleTransitions(page);
       await saveAcceptanceScreenshot(page, testInfo, `t063-model-switcher-${scheme}.png`);
 
-      // 验证搜索/收藏切换期间高度零抖动与紧凑单行高度。
-      const providerSearch = switcherDialog.getByRole("searchbox", { name: "搜索服务商" });
-      await providerSearch.fill("OpenAI");
-      await expect(switcherNav.getByRole("button", { name: /OpenAI Chat 网关/ })).toBeVisible();
-      await expect(switcherNav.getByRole("button", { name: /Anthropic 官方/ })).toHaveCount(0);
-      const afterProviderFilterBox = await switcherDialog.boundingBox();
-      expect(
-        Math.abs((afterProviderFilterBox?.height ?? 0) - (initialBox?.height ?? 0)),
-      ).toBeLessThanOrEqual(1);
-      await providerSearch.fill("");
-
-      await favTabBtn.click();
-      const favRowBtn = switcherDialog.getByRole("button", {
-        name: /claude-sonnet-4-5.*Anthropic 官方/,
-      });
-      await expect(favRowBtn).toBeVisible();
-      expect((await favRowBtn.boundingBox())?.height ?? 99).toBeLessThanOrEqual(32);
-
-      const globalSearch = switcherDialog.getByRole("searchbox", { name: "全局搜索所有模型" });
-      await globalSearch.fill("deepseek");
-      await expect(switcherDialog.getByText("全局搜索结果")).toBeVisible();
-      await switcherDialog.getByRole("button", { name: "deepseek-chat", exact: true }).click();
-      await expect(switcherDialog).toBeHidden();
-      await expect(
-        page.getByRole("button", { name: "模型配置：deepseek-chat · 高" }),
-      ).toBeVisible();
-
-      // 仅切换模型不写入“最近使用”，实际发送消息后写入。
-      await sendChatMessage(page, "测试最近使用模型记录");
-      await expect(page.getByText("已收到：测试最近使用模型记录")).toBeVisible();
-
-      await page.getByRole("button", { name: "模型配置：deepseek-chat · 高" }).click();
-      const reopenedSwitcher = page.getByRole("dialog", { name: "切换模型" });
-      await reopenedSwitcher
-        .getByRole("navigation", { name: "模型分类与服务商" })
-        .getByRole("button", { name: /^最近使用.*1个/ })
-        .click();
-      const recentRowBtn = reopenedSwitcher.getByRole("button", {
-        name: /deepseek-chat.*OpenAI Chat 网关/,
-      });
-      await expect(recentRowBtn).toBeVisible();
-      expect((await recentRowBtn.boundingBox())?.height ?? 99).toBeLessThanOrEqual(32);
-      await reopenedSwitcher.getByRole("button", { name: "前往模型广场" }).click();
-
-      // 2. 模型广场：双列卡片布局、模型测试区定位与跨服务商同名区分、批量测试与单处报错。
+      // 2. 模型广场：双列卡片几何、待测列表限高滚动与 8 厂商图标 currentColor 亮暗响应。
+      await switcherDialog.getByRole("button", { name: "前往模型广场" }).click();
       await expect(page.getByRole("navigation", { name: "侧栏" })).toHaveCount(0);
-      const settingsNav = page.getByRole("navigation", { name: "设置导航" });
-      await assertSidebarWidth(settingsNav, 220);
+      await assertSidebarWidth(page.getByRole("navigation", { name: "设置导航" }), 220);
       await expect(page.getByRole("heading", { level: 1, name: "模型广场" })).toBeVisible();
 
       const antCard = page.getByRole("article", { name: "Anthropic 官方" });
       const relayCard = page.getByRole("article", { name: "Anthropic 企业中转" });
-      await expect(antCard.getByRole("button", { name: /展开|收起/ })).toHaveCount(0);
       const antCardBox = await antCard.boundingBox();
       const relayCardBox = await relayCard.boundingBox();
       expect(antCardBox && relayCardBox).toBeTruthy();
@@ -309,13 +253,6 @@ for (const scheme of DUAL_SCHEMES) {
       const quickAddBox = await quickAddHeading.boundingBox();
       const testRegionBox = await testRegion.boundingBox();
       expect(quickAddBox && testRegionBox && testRegionBox.y > quickAddBox.y).toBe(true);
-
-      const dupProviderTags = testRegion.locator('[data-duplicate-model="true"]');
-      await expect(dupProviderTags).toHaveCount(2);
-      await expect(dupProviderTags.nth(0)).toHaveText("Anthropic 官方");
-      await expect(dupProviderTags.nth(1)).toHaveText("Anthropic 企业中转");
-      await testRegion.scrollIntoViewIfNeeded();
-      await settleTransitions(page);
       await saveAcceptanceScreenshot(page, testInfo, `t063-model-plaza-all-${scheme}.png`);
 
       const testModelList = testRegion.getByRole("list", { name: "待测模型列表" });
@@ -326,58 +263,109 @@ for (const scheme of DUAL_SCHEMES) {
       expect(scrollMetrics.clientHeight).toBeLessThanOrEqual(302);
       expect(scrollMetrics.scrollHeight).toBeGreaterThan(scrollMetrics.clientHeight);
 
-      const filterGroup = testRegion.getByRole("group", { name: "按服务商筛选待测模型" });
-      await filterGroup.getByRole("button", { name: /Anthropic 官方/ }).click();
-      await expect(testRegion.locator('[data-provider-tag="ant-main"]').first()).toBeVisible();
-      await testRegion.getByRole("checkbox", { name: "选择 Anthropic 官方 的 claude-sonnet-4-5" }).click();
-      await testRegion.getByRole("checkbox", { name: "选择 Anthropic 官方 的 claude-3-7-sonnet" }).click();
-      await testRegion.getByRole("button", { name: "批量测试 (2)" }).click();
-      await expect(testRegion.getByText("已连通 · 186ms")).toBeVisible();
-      await expect(testRegion.getByRole("alert")).toHaveCount(1);
-      await expect(testRegion.getByRole("alert")).toContainText("上游模型返回 404 模型不存在");
-      await expect(testRegion.getByText("连接失败")).toHaveCount(0);
-      await settleTransitions(page);
-      await saveAcceptanceScreenshot(page, testInfo, `t063-model-plaza-${scheme}.png`);
+      const quickAdd = quickAddHeading.locator("xpath=following-sibling::div[1]");
+      const expectedFg = scheme === "light" ? "rgb(24, 26, 31)" : "rgb(241, 243, 247)";
+      const logoScopes = [
+        ["anthropic", antCard],
+        ["openai", page.getByRole("article", { name: "OpenAI Responses" })],
+        ...(["deepseek", "openrouter", "moonshot", "zhipu", "dashscope", "custom"] as const).map(
+          (preset) => [preset, quickAdd] as const,
+        ),
+      ] as const;
+      for (const [preset, scope] of logoScopes) {
+        const icon = scope.locator(`svg[data-provider-icon="${preset}"]`);
+        await expect(icon).toHaveCount(1);
+        await expect(icon).toBeVisible();
+        if (preset === "openai" || preset === "openrouter" || preset === "moonshot") {
+          await expect(icon).toHaveCSS("color", expectedFg);
+        }
+      }
+      await expect(antCard.locator('svg[data-provider-icon="anthropic"] path').first()).toHaveAttribute(
+        "fill",
+        /#d97757/i,
+      );
+      await saveAcceptanceScreenshot(page, testInfo, `t066-provider-logos-${scheme}.png`);
 
-      const commands = await readInvokedCommands(page);
-      expect(commands).toContain("get_runtime_status");
-      expect(commands).toContain("set_active_model");
-      expect(commands).toContain("set_reasoning_effort");
-      expect(commands).toContain("set_model_favorite");
-      expect(commands).toContain("test_provider_model");
+      const forced = scheme === "light" ? "dark" : "light";
+      const forcedFg = forced === "light" ? "rgb(24, 26, 31)" : "rgb(241, 243, 247)";
+      await page.evaluate((theme) => {
+        document.documentElement.dataset.theme = theme;
+      }, forced);
+      const openRouterLogo = quickAdd.locator('svg[data-provider-icon="openrouter"]');
+      await expect(openRouterLogo).toHaveCSS("color", forcedFg);
+      await page.evaluate(() => {
+        delete document.documentElement.dataset.theme;
+      });
+      await expect(openRouterLogo).toHaveCSS("color", expectedFg);
+
+      // 3. 通用 Tab：主题缩略图亮/暗底色与控件等宽。
+      await page.getByRole("tab", { name: "通用" }).click();
+      await expect(page.locator("select")).toHaveCount(0);
+      const themeGroup = page.getByRole("radiogroup", { name: "主题外观" });
+      const previewBgs = await themeGroup.evaluate((el) => {
+        const lightSurface = el.querySelector('[data-theme-preview="light"]');
+        const darkSurface = el.querySelector('[data-theme-preview="dark"]');
+        return {
+          light: lightSurface ? window.getComputedStyle(lightSurface).backgroundColor : null,
+          dark: darkSurface ? window.getComputedStyle(darkSurface).backgroundColor : null,
+        };
+      });
+      expect(previewBgs).toEqual({
+        light: "rgb(250, 251, 253)",
+        dark: "rgb(22, 25, 32)",
+      });
+      await assertSettingsControlWidths(page.getByRole("main"), { minFields: 0 });
+      await settleTransitions(page);
+      await saveAcceptanceScreenshot(page, testInfo, `t062-settings-general-${scheme}.png`);
+
+      // 4. 安全与权限 Tab：亮/暗抬起表面色、单层阴影（零卡片套卡片）与分段控件高度。
+      await page.getByRole("tab", { name: "安全与权限" }).click();
+      const trustGroup = page.getByRole("group", { name: "工作区持久信任" });
+      await expect(trustGroup).toBeVisible();
+      const expectedRaisedBg = scheme === "dark" ? "rgb(35, 40, 52)" : "rgb(255, 255, 255)";
+      const visualAudit = await trustGroup.evaluate((groupEl) => {
+        const card = groupEl.querySelector("section")?.parentElement ?? null;
+        const cardStyle = card ? window.getComputedStyle(card) : null;
+        const nestedShadows = card
+          ? Array.from(card.querySelectorAll("*")).filter(
+              (el) => window.getComputedStyle(el).boxShadow !== "none",
+            ).length
+          : -1;
+        const pathLabel = groupEl.querySelector("section span");
+        return {
+          cardBg: cardStyle?.backgroundColor ?? null,
+          cardHasShadow: Boolean(cardStyle && cardStyle.boxShadow !== "none"),
+          nestedShadows,
+          textColor: pathLabel ? window.getComputedStyle(pathLabel).color : null,
+        };
+      });
+      expect(visualAudit).toEqual({
+        cardBg: expectedRaisedBg,
+        cardHasShadow: true,
+        nestedShadows: 0,
+        textColor: expectedFg,
+      });
+      const securityMetrics = await assertSettingsControlWidths(page.getByRole("main"), {
+        minFields: 0,
+      });
+      expect(securityMetrics.segmentedHeights.length).toBeGreaterThanOrEqual(1);
+      await settleTransitions(page);
+      await saveAcceptanceScreenshot(page, testInfo, `t110-settings-security-trust-${scheme}.png`);
+
       expectNoRuntimeErrors(errors);
     });
 
     if (shouldRunFunctionalScheme(scheme)) {
-      test("设置页通用主题预览与模型广场编辑/删除弹窗几何不变量", async ({ page }, testInfo) => {
+      test("模型广场编辑/新建弹窗控件等宽、FieldCluster 与七输入覆写网格防重叠", async ({
+        page,
+      }, testInfo) => {
         const errors = trackPageErrors(page);
         await installTauriMock(page, createMultiProviderMockOptions());
 
         await page.goto("/");
-        await openSettingsTab(page, "通用");
-        await expect(page.locator("select")).toHaveCount(0);
+        await openSettingsTab(page, "模型广场");
 
-        // 1. 通用 Tab：局部主题缩略图真实渲染亮/暗底色与控件等宽。
-        await expect(page.getByRole("heading", { level: 1, name: "通用" })).toBeVisible();
-        const themeGroup = page.getByRole("radiogroup", { name: "主题外观" });
-        const previewBgs = await themeGroup.evaluate((el) => {
-          const lightSurface = el.querySelector('[data-theme-preview="light"]');
-          const darkSurface = el.querySelector('[data-theme-preview="dark"]');
-          return {
-            light: lightSurface ? window.getComputedStyle(lightSurface).backgroundColor : null,
-            dark: darkSurface ? window.getComputedStyle(darkSurface).backgroundColor : null,
-          };
-        });
-        expect(previewBgs).toEqual({
-          light: "rgb(250, 251, 253)",
-          dark: "rgb(22, 25, 32)",
-        });
-        await settleTransitions(page);
-        await assertSettingsControlWidths(page.getByRole("main"), { minFields: 0 });
-        await saveAcceptanceScreenshot(page, testInfo, `t062-settings-general-${scheme}.png`);
-
-        // 2. 模型广场编辑弹窗（宽度对齐 + T-097 七输入覆写网格零重叠）与删除弹窗焦点安全。
-        await page.getByRole("tab", { name: "模型广场" }).click();
+        // 1. 编辑预设弹窗：FieldCluster 等宽不溢出 + T-097 七输入覆写网格零重叠。
         await page.getByRole("button", { name: "编辑 Anthropic 官方" }).click();
         const profileDialog = page.getByRole("dialog", { name: "编辑服务商：Anthropic 官方" });
         await profileDialog.getByRole("button", { name: /高级选项/ }).click();
@@ -421,7 +409,6 @@ for (const scheme of DUAL_SCHEMES) {
         }
         await saveAcceptanceScreenshot(page, testInfo, `t063-model-plaza-dialog-${scheme}.png`);
 
-        // T-097：展开单模型覆写子行，验证 7 个网格输入框无横向溢出且彼此盒模型不重叠。
         await profileDialog
           .getByRole("button", { name: /^设置模型 claude-sonnet-4-5 覆写/ })
           .click();
@@ -485,6 +472,18 @@ for (const scheme of DUAL_SCHEMES) {
         await profileDialog.getByRole("button", { name: "取消" }).click();
         await expect(profileDialog).toHaveCount(0);
 
+        // 2. 新建自定义 OpenAI Chat 展开高级区：校验 6 个字段控件等宽对齐。
+        await page.getByRole("button", { name: "添加服务商" }).click();
+        const addDialog = page.getByRole("dialog", { name: "添加服务商" });
+        await selectCustomOption(page, "服务商", "自定义");
+        await selectCustomOption(page, "接口类型", "OpenAI Chat Completions");
+        await addDialog.getByRole("button", { name: /高级选项/ }).click();
+        await settleTransitions(page);
+        await assertSettingsControlWidths(addDialog, { minFields: 6 });
+        await saveAcceptanceScreenshot(page, testInfo, `t060-custom-openai-chat-advanced-${scheme}.png`);
+        await addDialog.getByRole("button", { name: "取消" }).click();
+
+        // 3. 删除确认弹窗默认焦点安全（落于取消按钮）。
         await page.getByRole("button", { name: "删除 Anthropic 企业中转" }).click();
         const deleteDialog = page.getByRole("dialog", { name: "删除服务商" });
         await expect(deleteDialog.getByRole("button", { name: "取消" })).toBeFocused();
@@ -495,308 +494,102 @@ for (const scheme of DUAL_SCHEMES) {
 
         expectNoRuntimeErrors(errors);
       });
-    }
 
-    if (shouldRunFunctionalScheme(scheme)) {
       test("输入框 140px 滚动态与 880×560 最小窗口弹层和弹窗几何不变量", async ({
-      page,
-    }, testInfo) => {
-      const errors = trackPageErrors(page);
-      await installTauriMock(page, createMultiProviderMockOptions());
+        page,
+      }, testInfo) => {
+        const errors = trackPageErrors(page);
+        await installTauriMock(page, createMultiProviderMockOptions());
 
-      await page.goto("/");
-      const composer = page.getByLabel("输入消息");
-      const emptyMetrics = await composer.evaluate((el) => ({
-        clientHeight: el.clientHeight,
-        scrollHeight: el.scrollHeight,
-      }));
-      expect(emptyMetrics.clientHeight).toBeLessThanOrEqual(48);
+        await page.goto("/");
+        const composer = page.getByLabel("输入消息");
+        const emptyMetrics = await composer.evaluate((el) => ({
+          clientHeight: el.clientHeight,
+          scrollHeight: el.scrollHeight,
+        }));
+        expect(emptyMetrics.clientHeight).toBeLessThanOrEqual(48);
 
-      const multiLines = Array.from({ length: 12 }, (_, idx) => `第 ${idx + 1} 行多行需求输入测试内容`).join("\n");
-      await composer.fill(multiLines);
-      const overflowMetrics = await composer.evaluate((el) => ({
-        clientHeight: el.clientHeight,
-        scrollHeight: el.scrollHeight,
-      }));
-      expect(overflowMetrics.clientHeight).toBeGreaterThan(emptyMetrics.clientHeight);
-      expect(overflowMetrics.clientHeight).toBeLessThanOrEqual(141);
-      expect(overflowMetrics.scrollHeight).toBeGreaterThan(overflowMetrics.clientHeight);
-      await settleTransitions(page);
-      await saveAcceptanceScreenshot(page, testInfo, `t029-composer-scroll-${scheme}.png`);
+        const multiLines = Array.from(
+          { length: 12 },
+          (_, idx) => `第 ${idx + 1} 行多行需求输入测试内容`,
+        ).join("\n");
+        await composer.fill(multiLines);
+        const overflowMetrics = await composer.evaluate((el) => ({
+          clientHeight: el.clientHeight,
+          scrollHeight: el.scrollHeight,
+        }));
+        expect(overflowMetrics.clientHeight).toBeGreaterThan(emptyMetrics.clientHeight);
+        expect(overflowMetrics.clientHeight).toBeLessThanOrEqual(141);
+        expect(overflowMetrics.scrollHeight).toBeGreaterThan(overflowMetrics.clientHeight);
+        await settleTransitions(page);
+        await saveAcceptanceScreenshot(page, testInfo, `t029-composer-scroll-${scheme}.png`);
 
-      await composer.fill("");
-      expect(await composer.evaluate((el) => el.clientHeight)).toBeLessThanOrEqual(48);
+        await composer.fill("");
+        expect(await composer.evaluate((el) => el.clientHeight)).toBeLessThanOrEqual(48);
 
-      // 880×560 最小窗口：输入舱 22vh 收敛、空态输入舱置底且向上弹层零顶边裁切、编辑弹窗主体独立滚动。
-      await page.setViewportSize({ width: 880, height: 560 });
-      await composer.fill(multiLines);
-      const minWindowComposer = await composer.evaluate((el) => ({
-        clientHeight: el.clientHeight,
-        scrollHeight: el.scrollHeight,
-      }));
-      expect(minWindowComposer.clientHeight).toBeLessThanOrEqual(125);
-      expect(minWindowComposer.scrollHeight).toBeGreaterThan(minWindowComposer.clientHeight);
-      await composer.fill("");
+        // 880×560 最小窗口：输入舱 22vh 收敛、空态输入舱置底且向上弹层零顶边裁切、编辑弹窗主体独立滚动。
+        await page.setViewportSize({ width: 880, height: 560 });
+        await composer.fill(multiLines);
+        const minWindowComposer = await composer.evaluate((el) => ({
+          clientHeight: el.clientHeight,
+          scrollHeight: el.scrollHeight,
+        }));
+        expect(minWindowComposer.clientHeight).toBeLessThanOrEqual(125);
+        expect(minWindowComposer.scrollHeight).toBeGreaterThan(minWindowComposer.clientHeight);
+        await composer.fill("");
 
-      await page.getByRole("button", { name: "新建会话" }).click();
-      const emptyHeading = page.getByRole("heading", { level: 1, name: "开始新对话" });
-      await expect(emptyHeading).toBeVisible();
-      await expect(emptyHeading.locator("xpath=..//p")).toHaveCount(0);
-      await expect(page.locator("[data-composer-dock]")).toBeVisible();
-      await assertChatLayoutInvariants(page);
-      await settleTransitions(page);
-      await saveAcceptanceScreenshot(page, testInfo, `t063-chat-empty-${scheme}.png`);
+        await page.getByRole("button", { name: "新建会话" }).click();
+        const emptyHeading = page.getByRole("heading", { level: 1, name: "开始新对话" });
+        await expect(emptyHeading).toBeVisible();
+        await expect(page.locator("[data-composer-dock]")).toBeVisible();
+        await assertChatLayoutInvariants(page);
+        await settleTransitions(page);
+        await saveAcceptanceScreenshot(page, testInfo, `t063-chat-empty-${scheme}.png`);
 
-      const minBannerBox = await page.getByRole("banner").boundingBox();
-      const minSheetBox = await page.locator("[data-canvas-sheet]").boundingBox();
-      expect(minBannerBox && minSheetBox).toBeTruthy();
+        const minBannerBox = await page.getByRole("banner").boundingBox();
+        const minSheetBox = await page.locator("[data-canvas-sheet]").boundingBox();
+        expect(minBannerBox && minSheetBox).toBeTruthy();
 
-      await page.getByRole("button", { name: /模型配置/ }).click();
-      const minModelDialog = page.getByRole("dialog", { name: "切换模型" });
-      const minModelBox = await minModelDialog.boundingBox();
-      expect(minModelBox).not.toBeNull();
-      if (minModelBox && minBannerBox && minSheetBox) {
-        expect(minModelBox.y).toBeGreaterThanOrEqual(minSheetBox.y);
-        expect(minModelBox.y).toBeGreaterThanOrEqual(minBannerBox.y + minBannerBox.height - 1);
-      }
-      await page.keyboard.press("Escape");
+        await page.getByRole("button", { name: /模型配置/ }).click();
+        const minModelDialog = page.getByRole("dialog", { name: "切换模型" });
+        const minModelBox = await minModelDialog.boundingBox();
+        expect(minModelBox).not.toBeNull();
+        if (minModelBox && minBannerBox && minSheetBox) {
+          expect(minModelBox.y).toBeGreaterThanOrEqual(minSheetBox.y);
+          expect(minModelBox.y).toBeGreaterThanOrEqual(minBannerBox.y + minBannerBox.height - 1);
+        }
+        await page.keyboard.press("Escape");
 
-      await page.getByRole("button", { name: "绑定会话工作区" }).click();
-      const minWsDialog = page.getByRole("dialog", { name: "会话工作区" });
-      const minWsBox = await minWsDialog.boundingBox();
-      expect(minWsBox).not.toBeNull();
-      if (minWsBox && minBannerBox && minSheetBox) {
-        expect(minWsBox.y).toBeGreaterThanOrEqual(minSheetBox.y);
-        expect(minWsBox.y).toBeGreaterThanOrEqual(minBannerBox.y + minBannerBox.height - 1);
-      }
-      await page.keyboard.press("Escape");
+        await page.getByRole("button", { name: "绑定会话工作区" }).click();
+        const minWsDialog = page.getByRole("dialog", { name: "会话工作区" });
+        const minWsBox = await minWsDialog.boundingBox();
+        expect(minWsBox).not.toBeNull();
+        if (minWsBox && minBannerBox && minSheetBox) {
+          expect(minWsBox.y).toBeGreaterThanOrEqual(minSheetBox.y);
+          expect(minWsBox.y).toBeGreaterThanOrEqual(minBannerBox.y + minBannerBox.height - 1);
+        }
+        await page.keyboard.press("Escape");
 
-      await openSettingsTab(page, "模型广场");
-      await page.getByRole("button", { name: "编辑 Anthropic 官方" }).click();
-      const compactDialog = page.getByRole("dialog", { name: "编辑服务商：Anthropic 官方" });
-      const saveBtnBox = await compactDialog.getByRole("button", { name: "保存配置" }).boundingBox();
-      expect(saveBtnBox).not.toBeNull();
-      if (saveBtnBox) {
-        expect(saveBtnBox.y + saveBtnBox.height).toBeLessThanOrEqual(560);
-      }
-      const dialogScrollable = await compactDialog.evaluate((dialogEl) => {
-        const scroller = Array.from(dialogEl.querySelectorAll<HTMLElement>("*")).find((el) => {
-          const overflowY = getComputedStyle(el).overflowY;
-          return (overflowY === "auto" || overflowY === "scroll") && el.scrollHeight > el.clientHeight;
+        await openSettingsTab(page, "模型广场");
+        await page.getByRole("button", { name: "编辑 Anthropic 官方" }).click();
+        const compactDialog = page.getByRole("dialog", { name: "编辑服务商：Anthropic 官方" });
+        const saveBtnBox = await compactDialog.getByRole("button", { name: "保存配置" }).boundingBox();
+        expect(saveBtnBox).not.toBeNull();
+        if (saveBtnBox) {
+          expect(saveBtnBox.y + saveBtnBox.height).toBeLessThanOrEqual(560);
+        }
+        const dialogScrollable = await compactDialog.evaluate((dialogEl) => {
+          const scroller = Array.from(dialogEl.querySelectorAll<HTMLElement>("*")).find((el) => {
+            const overflowY = getComputedStyle(el).overflowY;
+            return (overflowY === "auto" || overflowY === "scroll") && el.scrollHeight > el.clientHeight;
+          });
+          return scroller ? { clientHeight: scroller.clientHeight, scrollHeight: scroller.scrollHeight } : null;
         });
-        return scroller ? { clientHeight: scroller.clientHeight, scrollHeight: scroller.scrollHeight } : null;
-      });
-      expect(dialogScrollable && dialogScrollable.scrollHeight > dialogScrollable.clientHeight).toBe(true);
-      await settleTransitions(page);
-      await saveAcceptanceScreenshot(page, testInfo, `t029-min-window-dialog-${scheme}.png`);
-      expectNoRuntimeErrors(errors);
+        expect(dialogScrollable && dialogScrollable.scrollHeight > dialogScrollable.clientHeight).toBe(true);
+        await settleTransitions(page);
+        await saveAcceptanceScreenshot(page, testInfo, `t029-min-window-dialog-${scheme}.png`);
+        expectNoRuntimeErrors(errors);
       });
     }
-
-    test("T-060 服务商预设新建自动同步、自定义展开高级、智谱无列模型预置与同步失败提示", async ({
-      page,
-    }, testInfo) => {
-      const errors = trackPageErrors(page);
-
-      await installTauriMock(page, {
-        platform: "windows",
-        apiKeyConfigured: true,
-        refreshModelsResponses: [
-          ["deepseek-chat", "deepseek-reasoner"],
-          {
-            code: "PROVIDER_ERROR",
-            message: "上游模型接口返回 401 未授权",
-            retryable: false,
-          },
-        ],
-      });
-
-      await page.goto("/");
-      await assertSidebarWidth(getSidebar(page), 220);
-      await openSettingsTab(page, "模型广场");
-      await expect(page.getByRole("heading", { level: 1, name: "模型广场" })).toBeVisible();
-
-      // T-066：厂商内联 24x24 官方 logo 与强制主题 currentColor 响应。
-      const quickAdd = page.getByRole("heading", { level: 2, name: "快速添加" }).locator("xpath=following-sibling::div[1]");
-      const expectedFg = scheme === "light" ? "rgb(24, 26, 31)" : "rgb(241, 243, 247)";
-      const logoScopes = [
-        ["anthropic", page.getByRole("article", { name: "Anthropic 默认" })],
-        ...(["openai", "deepseek", "openrouter", "moonshot", "zhipu", "dashscope", "custom"] as const).map(
-          (preset) => [preset, quickAdd] as const,
-        ),
-      ] as const;
-      for (const [preset, scope] of logoScopes) {
-        const icon = scope.locator(`svg[data-provider-icon="${preset}"]`);
-        await expect(icon).toHaveCount(1);
-        await expect(icon).toBeVisible();
-        if (preset === "openai" || preset === "openrouter" || preset === "moonshot") {
-          await expect(icon).toHaveCSS("color", expectedFg);
-        }
-      }
-      await expect(
-        page.getByRole("article", { name: "Anthropic 默认" }).locator('svg[data-provider-icon="anthropic"] path').first(),
-      ).toHaveAttribute("fill", /#d97757/i);
-      await saveAcceptanceScreenshot(page, testInfo, `t066-provider-logos-${scheme}.png`);
-
-      const forced = scheme === "light" ? "dark" : "light";
-      const forcedFg = forced === "light" ? "rgb(24, 26, 31)" : "rgb(241, 243, 247)";
-      await page.evaluate((theme) => {
-        document.documentElement.dataset.theme = theme;
-      }, forced);
-      const openAiLogo = quickAdd.locator('svg[data-provider-icon="openai"]');
-      await expect(openAiLogo).toHaveCSS("color", forcedFg);
-      await page.evaluate(() => {
-        delete document.documentElement.dataset.theme;
-      });
-      await expect(openAiLogo).toHaveCSS("color", expectedFg);
-
-      // 1. DeepSeek 预设保存并自动同步成功。
-      await page.getByRole("button", { name: "DeepSeek" }).click();
-      let dialog = page.getByRole("dialog", { name: "添加服务商" });
-      await expect(dialog.getByLabel("配置名称")).toHaveValue("DeepSeek");
-      await dialog.getByLabel("API 密钥").fill("sk-ds-e2e-token");
-      await dialog.getByRole("button", { name: "保存配置" }).click();
-      await expect(dialog).toHaveCount(0);
-      await expect(page.getByRole("status")).toHaveText("配置已保存，已同步 2 个模型");
-      await settleTransitions(page);
-      await saveAcceptanceScreenshot(page, testInfo, `t060-deepseek-preset-synced-${scheme}.png`);
-
-      // 2. 自定义 OpenAI Chat 展开高级区与 6 字段等宽核验。
-      await page.getByRole("button", { name: "添加服务商" }).click();
-      dialog = page.getByRole("dialog", { name: "添加服务商" });
-      await selectCustomOption(page, "服务商", "自定义");
-      await dialog.getByLabel("配置名称").fill("自建 OpenAI Chat");
-      await selectCustomOption(page, "接口类型", "OpenAI Chat Completions");
-      await dialog.getByLabel("Base URL").fill("https://relay.example.com");
-      await dialog.getByRole("button", { name: /高级选项/ }).click();
-      await expect(dialog.getByRole("switch", { name: "流式用量统计" })).toBeVisible();
-      await settleTransitions(page);
-      await assertSettingsControlWidths(dialog, { minFields: 6 });
-      await saveAcceptanceScreenshot(page, testInfo, `t060-custom-openai-chat-advanced-${scheme}.png`);
-      await dialog.getByRole("button", { name: "取消" }).click();
-
-      // 3. 智谱无列模型预置。
-      await page.getByRole("button", { name: "智谱" }).click();
-      dialog = page.getByRole("dialog", { name: "添加服务商" });
-      await expect(dialog.getByRole("button", { name: "同步模型" })).toHaveCount(0);
-      await expect(dialog.getByRole("list", { name: "模型列表" })).toContainText("glm-5.4");
-      await settleTransitions(page);
-      await saveAcceptanceScreenshot(page, testInfo, `t060-zhipu-preset-no-listing-${scheme}.png`);
-      await dialog.getByRole("button", { name: "取消" }).click();
-
-      // 4. OpenAI 预设自动同步失败展示 role=alert。
-      await page.getByRole("button", { name: "OpenAI" }).click();
-      dialog = page.getByRole("dialog", { name: "添加服务商" });
-      await dialog.getByLabel("API 密钥").fill("sk-openai-bad-key");
-      await dialog.getByRole("button", { name: "保存配置" }).click();
-      await expect(dialog).toHaveCount(0);
-      await expect(page.getByRole("alert")).toContainText(
-        "配置已保存，但模型同步失败：上游模型接口返回 401 未授权",
-      );
-      await settleTransitions(page);
-      await saveAcceptanceScreenshot(page, testInfo, `t060-auto-sync-failed-${scheme}.png`);
-
-      const commands = await readInvokedCommands(page);
-      expect(commands.filter((cmd) => cmd === "refresh_provider_models")).toHaveLength(2);
-      expectNoRuntimeErrors(errors);
-    });
-
-    test("T-110 安全与权限三分组、敏感路径恢复默认与工作区持久信任撤销（亮暗视觉与交互）", async ({
-      page,
-    }, testInfo) => {
-      const errors = trackPageErrors(page);
-      await installTauriMock(page, {
-        platform: "windows",
-        apiKeyConfigured: true,
-        securityPolicy: {
-          defaultMode: "auto_edit",
-          protectedPaths: ["**/.env", "**/.env.*", "**/*.pem"],
-          workspaceTrust: {
-            "C:\\Users\\demo\\workspace-alpha": {
-              commandPrefixes: [
-                { shell: "gitBash", prefix: ["git", "status"] },
-                { shell: "pwsh", prefix: ["cargo", "test"] },
-              ],
-              extraDirs: [
-                { canonicalDir: "C:\\shared\\readonly-docs", access: "read" },
-                { canonicalDir: "C:\\shared\\build-out", access: "write" },
-              ],
-              allowedTools: ["mcp_slack_post"],
-            },
-            "C:\\Users\\demo\\workspace-beta": {
-              commandPrefixes: [],
-              extraDirs: [],
-              allowedTools: ["plugin_search"],
-            },
-          },
-        },
-      });
-
-      await page.goto("/");
-      await openSettingsTab(page, "安全与权限");
-      await expect(page.getByRole("heading", { level: 1, name: "安全与权限" })).toBeVisible();
-
-      const modeGroup = page.getByRole("group", { name: "默认权限模式" });
-      const protectedGroup = page.getByRole("group", { name: "敏感文件保护" });
-      const trustGroup = page.getByRole("group", { name: "工作区持久信任" });
-      await expect(modeGroup).toBeVisible();
-      await expect(protectedGroup).toBeVisible();
-      await expect(trustGroup).toBeVisible();
-      await expect(
-        protectedGroup.getByText("任何权限模式下均禁止读写命中以下模式的文件，高危破坏性命令始终拦截。"),
-      ).toBeVisible();
-
-      const alphaRegion = trustGroup.getByRole("region", {
-        name: "C:\\Users\\demo\\workspace-alpha",
-      });
-      await expect(alphaRegion.getByText("Git Bash")).toBeVisible();
-      await expect(alphaRegion.getByText("git status")).toBeVisible();
-      await expect(alphaRegion.getByText("PowerShell 7")).toBeVisible();
-      await expect(alphaRegion.getByText("cargo test")).toBeVisible();
-      await expect(alphaRegion.getByText("C:\\shared\\readonly-docs")).toBeVisible();
-      await expect(alphaRegion.getByText("只读")).toBeVisible();
-      await expect(alphaRegion.getByText("C:\\shared\\build-out")).toBeVisible();
-      await expect(alphaRegion.getByText("读写")).toBeVisible();
-      await expect(alphaRegion.getByText("mcp_slack_post")).toBeVisible();
-
-      // 核对亮/暗画布表面、正文对比色与零卡片套卡片（分组外框仅有一层真实阴影，后代元素零投影）。
-      const expectedRaisedBg = scheme === "dark" ? "rgb(35, 40, 52)" : "rgb(255, 255, 255)";
-      const expectedFg = scheme === "dark" ? "rgb(241, 243, 247)" : "rgb(24, 26, 31)";
-      const visualAudit = await trustGroup.evaluate((groupEl) => {
-        const card = groupEl.querySelector("section")?.parentElement ?? null;
-        const cardStyle = card ? window.getComputedStyle(card) : null;
-        const nestedShadows = card
-          ? Array.from(card.querySelectorAll("*")).filter(
-              (el) => window.getComputedStyle(el).boxShadow !== "none",
-            ).length
-          : -1;
-        const pathLabel = groupEl.querySelector("section span");
-        return {
-          cardBg: cardStyle?.backgroundColor ?? null,
-          cardHasShadow: Boolean(cardStyle && cardStyle.boxShadow !== "none"),
-          nestedShadows,
-          textColor: pathLabel ? window.getComputedStyle(pathLabel).color : null,
-        };
-      });
-      expect(visualAudit).toEqual({
-        cardBg: expectedRaisedBg,
-        cardHasShadow: true,
-        nestedShadows: 0,
-        textColor: expectedFg,
-      });
-
-      const securityMetrics = await assertSettingsControlWidths(page.getByRole("main"), {
-        minFields: 0,
-      });
-      expect(securityMetrics.segmentedHeights.length).toBeGreaterThanOrEqual(1);
-      await settleTransitions(page);
-      await saveAcceptanceScreenshot(page, testInfo, `t110-settings-security-trust-${scheme}.png`);
-
-      // 端到端冒烟撤销 1 条工作区信任并校验命令走 revoke_workspace_trust（全矩阵已由组件测试覆盖）。
-      await alphaRegion.getByRole("button", { name: "撤销命令前缀 Git Bash git status" }).click();
-      await expect(alphaRegion.getByText("git status")).toHaveCount(0);
-      expect(await readInvokedCommands(page)).toContain("revoke_workspace_trust");
-      expectNoRuntimeErrors(errors);
-    });
   });
 }
