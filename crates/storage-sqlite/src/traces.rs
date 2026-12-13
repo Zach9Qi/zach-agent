@@ -68,6 +68,7 @@ pub(crate) fn validate_traces_batch(
     session_id: &str,
     entries: &[TraceEntry],
 ) -> Result<(), CoreError> {
+    agent_core::validate_no_inline_base64_traces(entries)?;
     for entry in entries {
         validate_non_empty("trace.id", &entry.id)?;
         if entry.session_id != session_id {

@@ -1,12 +1,17 @@
 use std::sync::Arc;
 use std::time::Duration;
 
-use agent_core::{SecretString, Storage};
+use agent_core::{
+    ContentBlock, Message, NewAttachment, Role, SecretString, SessionRecord, Storage,
+    StoredMessage, ToolImageRef, ToolResultContent, decode_base64_strict,
+    message_contains_inline_base64, tool_output_contains_inline_base64,
+};
 use agent_runtime::{
-    AttachmentDataStatusDto, AuthModeDto, CancelRunInput, ChatMessageRoleDto, ChatRuntime,
-    ChatStreamEvent, CompactSessionInput, GetAttachmentDataInput, ImageAttachmentInput,
-    InMemoryStorage, IpcErrorCode, ModelOverrideDto, RewindSessionInput, RunFinishedOutcomeDto,
-    SaveProviderProfileInput, SendMessageInput, SessionIdInput,
+    ApprovalMode, AttachmentDataStatusDto, AuthModeDto, CancelRunInput, ChatMessageRoleDto,
+    ChatRuntime, ChatStreamEvent, CompactSessionInput, GetAttachmentDataInput,
+    ImageAttachmentInput, InMemoryStorage, IpcErrorCode, ModelOverrideDto, RewindSessionInput,
+    RunFinishedOutcomeDto, SaveProviderProfileInput, SendMessageInput, SessionIdInput,
+    ToolImageRefDto, ToolResultContentDto,
 };
 use serde_json::Value;
 use tokio::sync::Notify;
@@ -850,4 +855,229 @@ async fn image_turn_immediate_cancel_leaves_no_orphan_and_allows_rewind() {
             .unwrap()
             .is_empty()
     );
+}
+
+#[tokio::test]
+async fn read_tool_local_file_hydrates_for_model_without_persisting_base64_or_leaking_host_path() {
+    use super::support::sse_redacted_then_tool_use;
+
+    let tmp = temp_dir("read-local-img");
+    let ws = tmp.workspace("repo");
+    std::fs::write(
+        ws.join("sample.png"),
+        decode_base64_strict(VALID_1X1_PNG_B64).unwrap(),
+    )
+    .unwrap();
+
+    let storage = Arc::new(InMemoryStorage::new());
+    let driver = Arc::new(MemoryDriver::default());
+    let creds = Arc::new(TestCredentialStore::with_driver("read-local-img", driver));
+    let (base_url, recorded) = spawn_http_server(vec![
+        MockReply::sse(sse_redacted_then_tool_use(
+            "tu_read_png",
+            "read",
+            &serde_json::json!({ "path": "sample.png" }),
+        )),
+        MockReply::sse(anthropic_sse_text("工作区图片分析完毕")),
+    ])
+    .await;
+
+    let runtime = Arc::new(
+        ChatRuntime::with_components(tmp.config_dir(), creds, no_proxy_client())
+            .unwrap()
+            .with_storage(Arc::clone(&storage) as Arc<dyn Storage>),
+    );
+    runtime
+        .save_provider_profile(anthropic_profile_input(
+            TEST_MODEL,
+            base_url,
+            AuthModeDto::ApiKey,
+            Some(SecretString::new("sk-ant-read-local-img")),
+            false,
+        ))
+        .await
+        .unwrap();
+
+    let (ch, cap) = capture_channel(Some(Arc::clone(&runtime)));
+    let ack = runtime
+        .send_message(
+            SendMessageInput {
+                session_id: None,
+                content: "读一下 sample.png".into(),
+                workspace_root: Some(ws.to_string_lossy().into_owned()),
+                approval_mode: Some(ApprovalMode::FullAuto),
+                ..Default::default()
+            },
+            ch,
+        )
+        .await
+        .unwrap();
+    let envs = cap.wait_finished().await;
+    assert!(matches!(
+        envs.last().unwrap().event,
+        ChatStreamEvent::RunFinished {
+            outcome: RunFinishedOutcomeDto::Completed,
+            ..
+        }
+    ));
+
+    // 1. Live 事件 DTO 仅传回 LocalFile 元信息，绝不携带 Base64 与宿主机绝对路径
+    let finished_output = envs
+        .iter()
+        .find_map(|e| match &e.event {
+            ChatStreamEvent::ToolCallFinished { output, .. } => Some(output.clone()),
+            _ => None,
+        })
+        .expect("应发射 ToolCallFinished");
+    let finished_json = serde_json::to_string(&finished_output).unwrap();
+    assert!(!finished_json.contains(VALID_1X1_PNG_B64));
+    assert!(!finished_json.contains(&ws.to_string_lossy().replace('\\', "/")));
+    assert!(matches!(
+        finished_output.content.get(1),
+        Some(ToolResultContentDto::ImageRef {
+            image_ref: ToolImageRefDto::LocalFile {
+                display_path,
+                media_type,
+                width: 1,
+                height: 1,
+                ..
+            }
+        }) if display_path == "sample.png" && media_type == "image/png"
+    ));
+
+    // 2. 存储消息与 Trace 零 Base64；模型第 2 步请求收到由 ImageHydrationHook 水化后的 Base64 图片
+    let msgs = storage.load_messages(&ack.session_id).await.unwrap();
+    assert!(
+        msgs.iter()
+            .all(|m| !message_contains_inline_base64(&m.message))
+    );
+    let traces = storage.load_traces(&ack.session_id).await.unwrap();
+    assert!(
+        traces
+            .iter()
+            .flat_map(|t| &t.tool_calls)
+            .all(|tc| !tool_output_contains_inline_base64(&tc.output))
+    );
+
+    let reqs = recorded.lock().unwrap();
+    assert_eq!(reqs.len(), 2);
+    assert!(
+        reqs[1].body.contains(VALID_1X1_PNG_B64),
+        "模型第 2 步请求必须收到水化后的工具图片 Base64"
+    );
+}
+
+#[tokio::test]
+async fn tool_attachment_get_data_lru_eviction_and_cross_session_isolation() {
+    let tmp = temp_dir("tool-att-get");
+    let storage = Arc::new(InMemoryStorage::new());
+    let driver = Arc::new(MemoryDriver::default());
+    let creds = Arc::new(TestCredentialStore::with_driver("tool-att-get", driver));
+    let runtime = ChatRuntime::with_components(tmp.config_dir(), creds, no_proxy_client())
+        .unwrap()
+        .with_storage(Arc::clone(&storage) as Arc<dyn Storage>);
+
+    for (sid, updated_at) in [("s-owner", 100), ("s-other", 200)] {
+        storage
+            .create_session(SessionRecord {
+                id: sid.into(),
+                title: sid.into(),
+                model: None,
+                workspace_root: None,
+                approval_mode: ApprovalMode::ReadOnly,
+                created_at_ms: updated_at,
+                updated_at_ms: updated_at,
+            })
+            .await
+            .unwrap();
+    }
+
+    let rec = storage
+        .persist_tool_attachment(
+            "s-owner",
+            0,
+            NewAttachment {
+                filename: "browser.png".into(),
+                media_type: "image/png".into(),
+                bytes: decode_base64_strict(VALID_1X1_PNG_B64).unwrap(),
+            },
+            100,
+        )
+        .await
+        .unwrap();
+    storage
+        .append_messages(
+            "s-owner",
+            &[StoredMessage {
+                id: "s-owner:msg:0".into(),
+                session_id: "s-owner".into(),
+                seq: 0,
+                message: Message {
+                    role: Role::Tool,
+                    content: vec![ContentBlock::ToolResult {
+                        tool_use_id: "tu_1".into(),
+                        content: vec![ToolResultContent::ImageRef(ToolImageRef::Attachment {
+                            attachment_id: rec.id.clone(),
+                            media_type: rec.media_type.clone(),
+                            width: rec.width,
+                            height: rec.height,
+                            byte_size: rec.byte_size,
+                            source_label: Some("browser:shot".into()),
+                        })],
+                        is_error: false,
+                    }],
+                },
+                created_at_ms: 100,
+            }],
+        )
+        .await
+        .unwrap();
+
+    // 1. 同会话读取活跃 ToolImageRef::Attachment 成功；跨会话越权被拒绝
+    let active = runtime
+        .get_attachment_data(GetAttachmentDataInput {
+            session_id: "s-owner".into(),
+            attachment_id: rec.id.clone(),
+        })
+        .await
+        .unwrap();
+    assert_eq!(active.status, AttachmentDataStatusDto::Active);
+    assert!(
+        active
+            .data_url
+            .as_deref()
+            .is_some_and(|u| u.starts_with("data:image/png;base64,"))
+    );
+
+    let cross_err = runtime
+        .get_attachment_data(GetAttachmentDataInput {
+            session_id: "s-other".into(),
+            attachment_id: rec.id.clone(),
+        })
+        .await
+        .expect_err("跨会话访问工具图片附件必须被 InvalidInput 拒绝");
+    assert_eq!(cross_err.code, IpcErrorCode::InvalidInput);
+
+    // 2. 配额 LRU 淘汰后，同会话（历史仍引用）返回 Missing；跨会话依然是 InvalidInput
+    let report = storage.cleanup_attachments(0, &[]).await.unwrap();
+    assert_eq!(report.deleted_attachments, 1);
+
+    let missing = runtime
+        .get_attachment_data(GetAttachmentDataInput {
+            session_id: "s-owner".into(),
+            attachment_id: rec.id.clone(),
+        })
+        .await
+        .unwrap();
+    assert_eq!(missing.status, AttachmentDataStatusDto::Missing);
+    assert!(missing.data_url.is_none());
+
+    let cross_after = runtime
+        .get_attachment_data(GetAttachmentDataInput {
+            session_id: "s-other".into(),
+            attachment_id: rec.id,
+        })
+        .await
+        .expect_err("淘汰后跨会话仍不得泄露");
+    assert_eq!(cross_after.code, IpcErrorCode::InvalidInput);
 }

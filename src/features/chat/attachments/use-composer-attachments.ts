@@ -37,8 +37,8 @@ export interface AttachmentUiContextValue {
   hoveredSeqNo: number | null;
   setHoveredSeqNo: (seqNo: number | null) => void;
   openLightbox: (attachment: SessionAttachmentDto) => void;
-  ensureAttachmentData: (attachment: SessionAttachmentDto) => void;
-  getCachedDataUrl: (attachment: SessionAttachmentDto) => {
+  ensureAttachmentData: (attachment: { id: string }) => void;
+  getCachedDataUrl: (attachment: { id: string }) => {
     status: "loading" | "active" | "missing" | "error";
     dataUrl: string | null;
   };
