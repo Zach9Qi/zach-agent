@@ -1,6 +1,6 @@
 ---
 status: active
-updated: 2026-12-12
+updated: 2026-12-13
 ---
 
 # 架构决策记录（ADR）
@@ -38,4 +38,5 @@ updated: 2026-12-12
 | [0027](0027-model-catalog-and-provider-overrides.md) | 自动生成内嵌模型目录、单模型稀疏覆写与微美元计费契约（演进 0021、0025） | accepted |
 | [0028](0028-approval-mode-guardrails-and-trust-redesign.md) | 审批机制全面重构：会话权限模式、硬边界守卫、分级信任与 Hook 管线（演进 0007、0008、0010、0012、0013、0021、0022、0024，落地时取代 0009） | accepted |
 | [0029](0029-runtime-crate-split-frontend-state-and-ts-codegen.md) | 无头运行时子 crate 拆分、前端领域状态机下沉与 `ts-rs` 契约代码生成（演进 0003、0010、0024、0026、0027、0028） | accepted |
-| [0030](0030-multimodal-image-attachments-and-retention.md) | 统一多模态图片外置存储、工具读图全链路水化与三级静默清理 | accepted |
+| [0030](0030-multimodal-image-attachments-and-retention.md) | 统一多模态图片外置存储、工具读图全链路水化与三级静默清理 | accepted（演进取代方案见 0031，T-133～T-138 全部落地后转为 superseded） |
+| [0031](0031-minimal-dedup-image-pipeline.md) | 极简 SHA-256 单轨去重图片链路与受控协议渲染（取代 ADR-0030） | proposed（T-133～T-138 落地后取代 0030） |
