@@ -48,7 +48,6 @@ export interface CatalogPricing {
 }
 
 export interface CatalogModelSpec {
-  displayName: string;
   contextWindow: number;
   maxOutputTokens?: number;
   pricing?: CatalogPricing;
@@ -91,7 +90,6 @@ export interface ModelsDevCost {
 
 export interface ModelsDevModel {
   id?: unknown;
-  name?: unknown;
   modalities?: { input?: unknown; output?: unknown };
   limit?: { context?: unknown; output?: unknown };
   cost?: ModelsDevCost;
@@ -111,7 +109,6 @@ export interface OpenRouterOverride {
 
 export interface OpenRouterModel {
   id?: unknown;
-  name?: unknown;
   context_length?: unknown;
   architecture?: { input_modalities?: unknown; output_modalities?: unknown };
   top_provider?: { max_completion_tokens?: unknown };
@@ -157,16 +154,6 @@ export function parseBoundedInt(raw: unknown, min: number, max: number): number 
   const intVal = Math.trunc(raw);
   if (intVal !== raw || intVal < min || intVal > max) return undefined;
   return intVal;
-}
-
-export function normalizeDisplayName(raw: unknown, fallbackId: string): string {
-  if (typeof raw === "string") {
-    const trimmed = raw.trim();
-    if (trimmed.length > 0 && trimmed.length <= 160) {
-      return trimmed;
-    }
-  }
-  return fallbackId;
 }
 
 export function hasTextOutputModality(raw: unknown): boolean {

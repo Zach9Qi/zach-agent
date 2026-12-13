@@ -93,7 +93,7 @@ export function buildCatalog(
       for (const [rawId, model] of Object.entries(provider.models)) {
         const id = rawId.trim();
         if (!id || isBatchModelId(id)) continue;
-        const converted = convertModelsDevModel(id, model);
+        const converted = convertModelsDevModel(model);
         if (converted) bucket[id] = converted;
       }
     }
@@ -118,7 +118,7 @@ export function buildCatalog(
       const key = id.toLowerCase();
       // 跳过带厂商命名空间前缀或 :batch 异步批处理后缀的条目，确保 canonical 只由原生在线短名建索引。
       if (!key || key.includes("/") || isBatchModelId(key) || key in canonical) continue;
-      const converted = convertModelsDevModel(id, model);
+      const converted = convertModelsDevModel(model);
       if (converted) canonical[key] = converted;
     }
   }

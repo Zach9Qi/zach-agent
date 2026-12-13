@@ -11,7 +11,6 @@ import {
   collectValidModelOverrides,
   EMPTY_MODEL_OVERRIDE_INPUT,
   parseModelContextWindowInput,
-  parseModelDisplayNameInput,
   parseModelMaxOutputTokensInput,
   parseModelPriceInput,
   resolveEffectiveModelMeta,
@@ -567,7 +566,6 @@ describe("provider-profile-draft 纯函数", () => {
       ...samplePresetProfile,
       modelOverrides: {
         "claude-sonnet-4-5": {
-          displayName: "Sonnet 自定义",
           contextWindow: 200_000,
           pricing: { inputPerMillion: 2.0, outputPerMillion: 10.0, cacheReadPerMillion: 0.2 },
         },
@@ -578,15 +576,15 @@ describe("provider-profile-draft 纯函数", () => {
       },
       resolvedModels: {
         "claude-sonnet-4-5": {
-          displayName: "Sonnet 自定义",
           contextWindow: 200_000,
           maxOutputTokens: 64_000,
           pricing: { inputPerMillion: 2.0, outputPerMillion: 10.0, cacheReadPerMillion: 0.2 },
+          supportsVision: true,
         },
         "claude-haiku-3-5": {
-          displayName: "Claude Haiku 3.5",
           contextWindow: 200_000,
           pricing: { inputPerMillion: 0.8, outputPerMillion: 4.0 },
+          supportsVision: false,
         },
         "claude-custom": {
           contextWindow: 128_000,
@@ -597,7 +595,6 @@ describe("provider-profile-draft 纯函数", () => {
     let draft = createDraftFromProfile(profileWithOverrides, "ant-main", "claude-sonnet-4-5");
     expect(draft.modelOverrideInputs).toEqual({
       "claude-sonnet-4-5": {
-        displayName: "Sonnet 自定义",
         contextWindow: "200000",
         maxOutputTokens: "",
         inputPerMillion: "2",
@@ -606,7 +603,6 @@ describe("provider-profile-draft 纯函数", () => {
         cacheWritePerMillion: "",
       },
       "claude-custom": {
-        displayName: "",
         contextWindow: "128000",
         maxOutputTokens: "16384",
         inputPerMillion: "",
@@ -616,20 +612,20 @@ describe("provider-profile-draft 纯函数", () => {
       },
     });
 
-    // 清空已加载的原覆写字段时，实时预览立即隐去已删覆写值，避免误展示旧覆写。
+    // 清空已加载的原覆写字段时，实时预览立即隐去已删覆写值，并透传目录 supportsVision。
     const clearedWindowPreview = resolveEffectiveModelMeta(
       draft.resolvedModels["claude-sonnet-4-5"],
       draft.baseModelOverrides["claude-sonnet-4-5"],
-      { ...EMPTY_MODEL_OVERRIDE_INPUT, displayName: "Sonnet 自定义" },
+      { ...EMPTY_MODEL_OVERRIDE_INPUT, maxOutputTokens: "32000" },
     );
     expect(clearedWindowPreview.contextWindow).toBeUndefined();
     expect(clearedWindowPreview.pricing).toBeUndefined();
-    expect(clearedWindowPreview.displayName).toBe("Sonnet 自定义");
+    expect(clearedWindowPreview.maxOutputTokens).toBe(32_000);
+    expect(clearedWindowPreview.supportsVision).toBe(true);
 
     // 更新覆写与全空恢复默认
     draft = setModelOverrideInput(draft, "claude-haiku-3-5", {
       ...EMPTY_MODEL_OVERRIDE_INPUT,
-      displayName: " Haiku 极速 ",
       contextWindow: "64000",
       maxOutputTokens: "2000000",
       inputPerMillion: "0",
@@ -645,14 +641,12 @@ describe("provider-profile-draft 纯函数", () => {
     expect(draft.modelOverrideInputs["claude-haiku-3-5"]).toBeUndefined();
     expect(draft.resolvedModels["claude-haiku-3-5"]).toBeUndefined();
 
-    // 校验边界：窗口 < 1024 / > 10_000_000、最大输出 > 2_000_000、展示名超 160 字符或含控制字符、单价缺配或越界均拦截。
+    // 校验边界：窗口 < 1024 / > 10_000_000、最大输出 > 2_000_000、单价缺配或越界均拦截。
     const badInputs = [
       { ...EMPTY_MODEL_OVERRIDE_INPUT, contextWindow: "512" },
       { ...EMPTY_MODEL_OVERRIDE_INPUT, contextWindow: "10000001" },
       { ...EMPTY_MODEL_OVERRIDE_INPUT, maxOutputTokens: "0" },
       { ...EMPTY_MODEL_OVERRIDE_INPUT, maxOutputTokens: "2000001" },
-      { ...EMPTY_MODEL_OVERRIDE_INPUT, displayName: "a".repeat(161) },
-      { ...EMPTY_MODEL_OVERRIDE_INPUT, displayName: "bad\u0007name" },
       { ...EMPTY_MODEL_OVERRIDE_INPUT, inputPerMillion: "1.5" },
       { ...EMPTY_MODEL_OVERRIDE_INPUT, inputPerMillion: "1", outputPerMillion: "100000.1" },
       { ...EMPTY_MODEL_OVERRIDE_INPUT, inputPerMillion: "1", outputPerMillion: "2", cacheReadPerMillion: "-0.1" },
@@ -679,21 +673,21 @@ describe("provider-profile-draft 纯函数", () => {
       ["claude-opus-4-1"],
       {
         "claude-opus-4-1": {
-          displayName: "Claude Opus 4.1",
           contextWindow: 200_000,
           pricing: { inputPerMillion: 15, outputPerMillion: 75 },
+          supportsVision: true,
         },
       },
     );
     expect(syncedDraft.modelOverrideInputs["claude-sonnet-4-5"]).toBeUndefined();
     expect(syncedDraft.resolvedModels["claude-sonnet-4-5"]).toBeUndefined();
-    expect(syncedDraft.resolvedModels["claude-opus-4-1"]?.displayName).toBe("Claude Opus 4.1");
+    expect(syncedDraft.resolvedModels["claude-opus-4-1"]?.supportsVision).toBe(true);
     expect(syncedDraft.resolvedModels["claude-custom"]?.contextWindow).toBe(128_000);
 
     // 空白条目不写入 modelOverrides；合法草稿完整输出规范化稀疏结构。
     const withBlankDraft = setModelOverrideInput(syncedDraft, "claude-opus-4-1", {
       ...EMPTY_MODEL_OVERRIDE_INPUT,
-      displayName: "   ",
+      contextWindow: "   ",
     });
     const validated = validateDraftModelOverrides(withBlankDraft);
     expect(validated).toEqual({
@@ -727,12 +721,6 @@ describe("provider-profile-draft 纯函数", () => {
   });
 
   it("model-overrides-draft 各字段单点边界校验与 collectValidModelOverrides 空条目剔除", () => {
-    expect(parseModelDisplayNameInput("  ")).toEqual({ ok: true, value: null });
-    expect(parseModelDisplayNameInput("  Claude 4.5  ")).toEqual({ ok: true, value: "Claude 4.5" });
-    expect(parseModelDisplayNameInput("a".repeat(160))).toEqual({ ok: true, value: "a".repeat(160) });
-    expect(parseModelDisplayNameInput("a".repeat(161)).ok).toBe(false);
-    expect(parseModelDisplayNameInput("bad\nname").ok).toBe(false);
-
     expect(parseModelContextWindowInput("")).toEqual({ ok: true, value: null });
     expect(parseModelContextWindowInput("1024")).toEqual({ ok: true, value: 1_024 });
     expect(parseModelContextWindowInput("10000000")).toEqual({ ok: true, value: 10_000_000 });
@@ -754,12 +742,12 @@ describe("provider-profile-draft 纯函数", () => {
 
     expect(
       collectValidModelOverrides({
-        " gpt-5 ": { ...EMPTY_MODEL_OVERRIDE_INPUT, displayName: " GPT-5 " },
-        "empty-model": { ...EMPTY_MODEL_OVERRIDE_INPUT, displayName: "   " },
+        " gpt-5 ": { ...EMPTY_MODEL_OVERRIDE_INPUT, contextWindow: " 400000 " },
+        "empty-model": { ...EMPTY_MODEL_OVERRIDE_INPUT, contextWindow: "   " },
         "bad-price": { ...EMPTY_MODEL_OVERRIDE_INPUT, inputPerMillion: "1" },
       }),
     ).toEqual({
-      "gpt-5": { displayName: "GPT-5" },
+      "gpt-5": { contextWindow: 400_000 },
     });
 
     // 极小正单价（< 1e-6）往返草稿初始化不得转为科学计数法而触发校验失败。
@@ -780,7 +768,6 @@ describe("provider-profile-draft 纯函数", () => {
       "claude-sonnet-4-5",
     );
     expect(tinyPriceDraft.modelOverrideInputs["claude-sonnet-4-5"]).toEqual({
-      displayName: "",
       contextWindow: "",
       maxOutputTokens: "",
       inputPerMillion: "0.0000005",

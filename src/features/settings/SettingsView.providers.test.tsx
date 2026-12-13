@@ -194,7 +194,7 @@ describe("SettingsView 服务商连接配置弹窗与高级参数", () => {
     expect(savedInputs[3]).toMatchObject({ id: "chat-gateway", custom: { baseUrl: "https://migrated.example.com" }, clearApiKey: true });
   });
 
-  it("模型覆写预览/恢复默认/同步清理，被筛选隐藏的非法覆写自动清筛定位并提交稀疏 modelOverrides", async () => {
+  it("模型视觉标识三态显隐、覆写预览/恢复默认/同步清理与被筛选隐藏的非法覆写自动清筛定位", async () => {
     const user = userEvent.setup({ delay: null });
     const submitted: SaveProviderProfileInput[] = [];
     const metaStatus: RuntimeStatusDto = {
@@ -205,8 +205,12 @@ describe("SettingsView 服务商连接配置弹窗与高级参数", () => {
               ...p,
               modelOverrides: { "claude-sonnet-4-5": { contextWindow: 200_000 } },
               resolvedModels: {
-                "claude-sonnet-4-5": { displayName: "Claude Sonnet 4.5", contextWindow: 200_000, pricing: { inputPerMillion: 3, outputPerMillion: 15 } },
-                "claude-3-7-sonnet": { displayName: "claude-3-7-sonnet", contextWindow: 200_000 },
+                "claude-sonnet-4-5": {
+                  contextWindow: 200_000,
+                  pricing: { inputPerMillion: 3, outputPerMillion: 15 },
+                  supportsVision: true,
+                },
+                "claude-3-7-sonnet": { contextWindow: 200_000, supportsVision: false },
                 "claude-custom-preview": { contextWindow: 200_000 },
               },
             }
@@ -220,8 +224,16 @@ describe("SettingsView 服务商连接配置弹窗与高级参数", () => {
     const onSyncModels = vi.fn().mockResolvedValue({
       models: ["claude-sonnet-4-5", "claude-opus-4-1"],
       resolvedModels: {
-        "claude-sonnet-4-5": { displayName: "Claude Sonnet 4.5", contextWindow: 1_000_000, pricing: { inputPerMillion: 3, outputPerMillion: 15 } },
-        "claude-opus-4-1": { displayName: "Claude Opus 4.1", contextWindow: 200_000, pricing: { inputPerMillion: 15, outputPerMillion: 75 } },
+        "claude-sonnet-4-5": {
+          contextWindow: 1_000_000,
+          pricing: { inputPerMillion: 3, outputPerMillion: 15 },
+          supportsVision: true,
+        },
+        "claude-opus-4-1": {
+          contextWindow: 200_000,
+          pricing: { inputPerMillion: 15, outputPerMillion: 75 },
+          supportsVision: true,
+        },
       },
     });
     renderSettings({ initialTab: "providers", runtimeStatus: metaStatus, onSaveProfile, onSyncModels, aboutSlot: null });
@@ -230,12 +242,23 @@ describe("SettingsView 服务商连接配置弹窗与高级参数", () => {
     const dialog = screen.getByRole("dialog", { name: "编辑服务商：Anthropic 官方" });
     const modelList = within(dialog).getByRole("list", { name: "模型列表" });
 
-    // 编辑 3.7 覆写回车收起不提交外层；恢复默认并 Escape 仅回焦触发按钮
+    // 仅 supportsVision === true 显示视觉图标；false 与 undefined 留空不显示
+    const items = within(modelList).getAllByRole("listitem");
+    expect(within(items[0] as HTMLElement).getByRole("img", { name: "支持视觉" })).toBeVisible();
+    expect(within(items[1] as HTMLElement).queryByRole("img", { name: "支持视觉" })).toBeNull();
+    expect(within(items[2] as HTMLElement).queryByRole("img", { name: "支持视觉" })).toBeNull();
+    expect(within(dialog).getByRole("button", { name: "设置模型 claude-3-7-sonnet 覆写（200k）" })).toHaveAttribute(
+      "title",
+      expect.stringContaining("不支持视觉"),
+    );
+
+    // 编辑 3.7 覆写（不含展示名称输入与视觉开关），回车收起不提交外层；恢复默认并 Escape 仅回焦触发按钮
     await user.click(within(dialog).getByRole("button", { name: "设置模型 claude-3-7-sonnet 覆写（200k）" }));
-    await pasteInto(user, within(dialog).getByLabelText("展示名称"), "Sonnet 3.7 主力");
+    expect(within(dialog).queryByLabelText("展示名称")).toBeNull();
+    await pasteInto(user, within(dialog).getByLabelText("上下文窗口"), "512000");
     await user.keyboard("{Enter}");
     expect(onSaveProfile).not.toHaveBeenCalled();
-    expect(within(modelList).getByText("Sonnet 3.7 主力")).toBeVisible();
+    expect(within(dialog).getByRole("button", { name: "设置模型 claude-3-7-sonnet 覆写（512k）" })).toBeVisible();
 
     const sonnetBtn = within(dialog).getByRole("button", { name: "设置模型 claude-sonnet-4-5 覆写（200k）" });
     await user.click(sonnetBtn);
@@ -257,7 +280,7 @@ describe("SettingsView 服务商连接配置弹窗与高级参数", () => {
 
     await pasteInto(user, within(dialog).getByLabelText("输出单价 ($/1M)"), "6");
     await user.click(within(dialog).getByRole("button", { name: "同步模型" }));
-    expect(within(modelList).getByText("Claude Opus 4.1")).toBeVisible();
+    expect(within(modelList).getAllByRole("img", { name: "支持视觉" })).toHaveLength(2);
     expect(within(modelList).queryByText("claude-3-7-sonnet")).toBeNull();
 
     await user.click(within(dialog).getByRole("button", { name: "保存配置" }));

@@ -89,9 +89,6 @@ impl From<FlatModelPricingDto> for ModelPricingDto {
 )]
 pub struct ModelOverrideDto {
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[cfg_attr(feature = "ts-export", ts(optional))]
-    pub display_name: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "ts-export", ts(optional, type = "number"))]
     pub context_window: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -100,20 +97,13 @@ pub struct ModelOverrideDto {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "ts-export", ts(optional))]
     pub pricing: Option<FlatModelPricingDto>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[cfg_attr(feature = "ts-export", ts(optional))]
-    pub supports_vision: Option<bool>,
 }
 
 impl ModelOverrideDto {
     /// 判断全部覆写字段均为空（校验归一化时会剔除空条目，避免落盘脏键）。
     #[must_use]
     pub fn is_empty(&self) -> bool {
-        self.display_name.is_none()
-            && self.context_window.is_none()
-            && self.max_output_tokens.is_none()
-            && self.pricing.is_none()
-            && self.supports_vision.is_none()
+        self.context_window.is_none() && self.max_output_tokens.is_none() && self.pricing.is_none()
     }
 }
 
@@ -126,9 +116,6 @@ impl ModelOverrideDto {
     ts(export, export_to = "provider/")
 )]
 pub struct ResolvedModelMetaDto {
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[cfg_attr(feature = "ts-export", ts(optional))]
-    pub display_name: Option<String>,
     #[cfg_attr(feature = "ts-export", ts(type = "number"))]
     pub context_window: u64,
     #[serde(default, skip_serializing_if = "Option::is_none")]

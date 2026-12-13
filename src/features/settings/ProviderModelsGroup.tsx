@@ -1,10 +1,9 @@
-import { Check, RefreshCw, X } from "lucide-react";
+import { Check, Eye, RefreshCw, X } from "lucide-react";
 import { useRef, useState } from "react";
 
 import { cn } from "@/lib/cn";
 import { Button } from "@/lib/ui/button";
 import { ModelName } from "@/shared/model-name";
-import { getDistinctModelDisplayName } from "@/shared/model-metadata";
 import { combineModels } from "@/shared/provider-models";
 import { SearchField } from "@/lib/ui/search-field";
 import { SettingsGroup, SettingsRow } from "@/shared/settings-group";
@@ -67,15 +66,7 @@ export function ProviderModelsGroup({
   const trimmedFilter = modelFilter.trim();
   const normalizedFilter = trimmedFilter.toLowerCase();
   const filteredDraftModels = normalizedFilter
-    ? combinedDraftModels.filter((item) => {
-        if (item.id.toLowerCase().includes(normalizedFilter)) return true;
-        const effectiveDisplayName = resolveEffectiveModelMeta(
-          draft.resolvedModels[item.id],
-          draft.baseModelOverrides[item.id],
-          draft.modelOverrideInputs[item.id],
-        ).displayName;
-        return effectiveDisplayName?.toLowerCase().includes(normalizedFilter) ?? false;
-      })
+    ? combinedDraftModels.filter((item) => item.id.toLowerCase().includes(normalizedFilter))
     : combinedDraftModels;
 
   function handleAddManual() {
@@ -191,10 +182,6 @@ export function ProviderModelsGroup({
                 draft.baseModelOverrides[entry.id],
                 overrideInput,
               );
-              const distinctDisplayName = getDistinctModelDisplayName(
-                entry.id,
-                preview.displayName,
-              );
               const isOverrideOpen = overrideEditor.modelId === entry.id;
               return (
                 <li key={entry.id} className={isPreferred ? "bg-fill-selected" : undefined}>
@@ -219,14 +206,6 @@ export function ProviderModelsGroup({
                       </span>
                       <span className="flex min-w-0 flex-1 items-center gap-1.5">
                         <ModelName model={entry.id} selected={isPreferred} />
-                        {distinctDisplayName && (
-                          <span
-                            title={distinctDisplayName}
-                            className="min-w-0 truncate text-meta text-fg-secondary"
-                          >
-                            {distinctDisplayName}
-                          </span>
-                        )}
                         {!entry.synced && entry.custom && (
                           <span className="shrink-0 text-meta text-fg-secondary">自定义</span>
                         )}
@@ -234,6 +213,16 @@ export function ProviderModelsGroup({
                     </button>
 
                     <div className="relative z-10 flex shrink-0 items-center gap-0.5">
+                      {resolvedMeta?.supportsVision === true && (
+                        <span
+                          role="img"
+                          aria-label="支持视觉"
+                          title="支持视觉"
+                          className="inline-flex size-6 shrink-0 items-center justify-center text-fg-secondary"
+                        >
+                          <Eye size={13} strokeWidth={1.6} aria-hidden />
+                        </span>
+                      )}
                       <ModelOverrideButton
                         buttonRef={(node) => {
                           if (node) {

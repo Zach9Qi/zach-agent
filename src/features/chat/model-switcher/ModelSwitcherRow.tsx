@@ -1,4 +1,4 @@
-import { Check, Star } from "lucide-react";
+import { Check, Eye, Star } from "lucide-react";
 import { useId } from "react";
 
 import { cn } from "@/lib/cn";
@@ -35,11 +35,13 @@ export function ModelSwitcherRow({
   onToggleFavorite,
 }: ModelSwitcherRowProps) {
   const metaId = useId();
+  const visionId = useId();
   const resolvedMeta = profile.resolvedModels[model];
+  const supportsVision = resolvedMeta?.supportsVision === true;
   const compactContext = resolvedMeta
     ? formatContextWindowCompact(resolvedMeta.contextWindow)
     : null;
-  const metaTooltip = resolvedMeta ? formatModelMetaTooltip(model, resolvedMeta) : undefined;
+  const metaTooltip = resolvedMeta ? formatModelMetaTooltip(resolvedMeta) : undefined;
 
   return (
     <li>
@@ -52,7 +54,9 @@ export function ModelSwitcherRow({
         <button
           type="button"
           disabled={busy}
-          aria-describedby={compactContext ? metaId : undefined}
+          aria-describedby={
+            compactContext ? (supportsVision ? `${visionId} ${metaId}` : metaId) : undefined
+          }
           title={metaTooltip}
           onClick={onPick}
           className={cn(
@@ -79,12 +83,24 @@ export function ModelSwitcherRow({
           )}
           {compactContext && (
             <span
-              id={metaId}
               aria-hidden="true"
               data-model-meta
-              className="min-w-11 shrink-0 text-right font-mono text-meta whitespace-nowrap text-fg-secondary tabular-nums"
+              className="inline-flex shrink-0 items-center gap-1.5 text-meta text-fg-secondary"
             >
-              {compactContext}
+              {supportsVision && (
+                <>
+                  <Eye size={12} strokeWidth={1.6} aria-hidden className="shrink-0" />
+                  <span id={visionId} className="sr-only">
+                    支持视觉
+                  </span>
+                </>
+              )}
+              <span
+                id={metaId}
+                className="min-w-11 text-right font-mono whitespace-nowrap tabular-nums"
+              >
+                {compactContext}
+              </span>
             </span>
           )}
         </button>

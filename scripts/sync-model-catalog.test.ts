@@ -39,12 +39,10 @@ describe("sync-model-catalog 目录生成与校验", () => {
         anthropic: {
           models: {
             "claude-blank-price": {
-              name: "Blank Price",
               limit: { context: 200_000, output: 16_384 },
               cost: { input: "", output: "   ", cache_read: "", cache_write: " " },
             },
             "claude-free": {
-              name: "Explicit Free",
               limit: { context: 200_000, output: 8_192 },
               cost: { input: "0", output: 0, cache_read: "  " },
             },
@@ -54,13 +52,11 @@ describe("sync-model-catalog 目录生成与校验", () => {
       [
         {
           id: "vendor/or-blank-price",
-          name: "OR Blank Price",
           context_length: 128_000,
           pricing: { prompt: "", completion: "   ", input_cache_read: "" },
         },
         {
           id: "vendor/or-free:free",
-          name: "OR Free",
           context_length: 128_000,
           pricing: { prompt: "0", completion: "0", input_cache_read: "  " },
         },
@@ -89,22 +85,18 @@ describe("sync-model-catalog 目录生成与校验", () => {
         openai: {
           models: {
             "gpt-5": {
-              name: "GPT-5 Native",
               limit: { context: 400_000, output: 128_000 },
               cost: { input: 1.25, output: 10 },
             },
             "gpt-5:batch": {
-              name: "GPT-5 Batch",
               limit: { context: 400_000 },
               cost: { input: 0.625, output: 5 },
             },
             "dall-e-3": {
-              name: "DALL-E 3",
               modalities: { output: ["image"] },
               limit: { context: 4_096 },
             },
             "vendor/resold-skip": {
-              name: "Should Skip Canonical",
               limit: { context: 128_000 },
             },
           },
@@ -112,12 +104,10 @@ describe("sync-model-catalog 目录生成与校验", () => {
         "alibaba-cn": {
           models: {
             "gpt-5": {
-              name: "GPT-5 Resold",
               limit: { context: 128_000 },
               cost: { input: 9.9, output: 19.9 },
             },
             "qwen-batch:BATCH": {
-              name: "Qwen Batch",
               limit: { context: 128_000 },
             },
           },
@@ -126,13 +116,11 @@ describe("sync-model-catalog 目录生成与校验", () => {
       [
         {
           id: "openai/gpt-5:batch",
-          name: "OR Batch",
           context_length: 400_000,
           pricing: { prompt: "0.000001", completion: "0.000002" },
         },
         {
           id: "openrouter/auto",
-          name: "Auto Router",
           context_length: 200_000,
           pricing: { prompt: "-1", completion: "-1" },
         },
@@ -149,7 +137,6 @@ describe("sync-model-catalog 目录生成与校验", () => {
 
     // 负价格占位只丢弃 pricing，保留有效窗口。
     expect(catalog.presets.openrouter?.["openrouter/auto"]).toEqual({
-      displayName: "Auto Router",
       contextWindow: 200_000,
     });
 
@@ -164,7 +151,6 @@ describe("sync-model-catalog 目录生成与校验", () => {
         anthropic: {
           models: {
             "claude-tiered": {
-              name: "Claude Tiered",
               limit: { context: 1_000_000, output: 64_000 },
               cost: {
                 input: 3,
@@ -178,7 +164,6 @@ describe("sync-model-catalog 目录生成与校验", () => {
         openrouter: {
           models: {
             "anthropic/claude-existing": {
-              name: "From models.dev",
               limit: { context: 200_000 },
               cost: { input: 3, output: 15 },
             },
@@ -187,7 +172,6 @@ describe("sync-model-catalog 目录生成与校验", () => {
         deepseek: {
           models: {
             "ds-multi-tier": {
-              name: "DS Multi Tier",
               limit: { context: 1_000_000 },
               cost: {
                 input: 1,
@@ -205,13 +189,11 @@ describe("sync-model-catalog 目录生成与校验", () => {
       [
         {
           id: "anthropic/claude-existing",
-          name: "Should Not Overwrite",
           context_length: 999_999,
           pricing: { prompt: "0.000009", completion: "0.000019" },
         },
         {
           id: "google/gemini-or-tiered",
-          name: "Gemini OR Tiered",
           context_length: 1_000_000,
           top_provider: { max_completion_tokens: 65_536 },
           pricing: {
@@ -240,12 +222,9 @@ describe("sync-model-catalog 目录生成与校验", () => {
       { aboveInputTokens: 500_000, inputPerMillion: 4, outputPerMillion: 8 },
     ]);
     // OpenRouter 已有 models.dev 条目不被覆盖
-    expect(catalog.presets.openrouter?.["anthropic/claude-existing"]?.displayName).toBe(
-      "From models.dev",
-    );
+    expect(catalog.presets.openrouter?.["anthropic/claude-existing"]?.contextWindow).toBe(200_000);
     // OpenRouter 补充缺失模型，并按阈值升序规整 overrides（空白 completion 回退基础输出价 10）
     expect(catalog.presets.openrouter?.["google/gemini-or-tiered"]).toEqual({
-      displayName: "Gemini OR Tiered",
       contextWindow: 1_000_000,
       maxOutputTokens: 65_536,
       pricing: {
@@ -275,15 +254,13 @@ describe("sync-model-catalog 目录生成与校验", () => {
   it("applyOverrides 严格校验覆写字段范围并拒绝越界、负价、空白单价与不完整新模型", () => {
     const bucket: Record<string, CatalogModelSpec> = {
       "gpt-5": {
-        displayName: "GPT-5",
         contextWindow: 400_000,
         maxOutputTokens: 128_000,
       },
     };
     applyOverrides(bucket, {
-      "gpt-5": { displayName: "GPT-5 Custom", maxOutputTokens: 64_000 },
+      "gpt-5": { maxOutputTokens: 64_000 },
       "custom-new": {
-        displayName: "Custom New",
         contextWindow: 131_072,
         pricing: {
           inputPerMillion: 1.5,
@@ -295,7 +272,6 @@ describe("sync-model-catalog 目录生成与校验", () => {
       },
     });
     expect(bucket["gpt-5"]).toEqual({
-      displayName: "GPT-5 Custom",
       contextWindow: 400_000,
       maxOutputTokens: 64_000,
     });
@@ -321,7 +297,7 @@ describe("sync-model-catalog 目录生成与校验", () => {
       ),
     ).toThrow(/pricing/);
     expect(() =>
-      applyOverrides({ ...bucket }, { "missing-window": { displayName: "No Window" } }),
+      applyOverrides({ ...bucket }, { "missing-window": { maxOutputTokens: 4_096 } }),
     ).toThrow(/contextWindow/);
   });
 
@@ -528,21 +504,17 @@ describe("sync-model-catalog 目录生成与校验", () => {
         anthropic: {
           models: {
             "claude-vision": {
-              name: "Claude Vision",
               modalities: { input: ["text", "Image"], output: ["text"] },
               limit: { context: 200_000 },
             },
             "claude-text": {
-              name: "Claude Text",
               modalities: { input: ["text"], output: ["text"] },
               limit: { context: 200_000 },
             },
             "claude-missing-mod": {
-              name: "Claude Missing Mod",
               limit: { context: 200_000 },
             },
             "claude-empty-mod": {
-              name: "Claude Empty Mod",
               modalities: { input: [], output: ["text"] },
               limit: { context: 200_000 },
             },
@@ -552,19 +524,16 @@ describe("sync-model-catalog 目录生成与校验", () => {
       [
         {
           id: "vendor/or-vision",
-          name: "OR Vision",
           context_length: 128_000,
           architecture: { input_modalities: ["TEXT", "image"], output_modalities: ["text"] },
         },
         {
           id: "vendor/or-text",
-          name: "OR Text",
           context_length: 128_000,
           architecture: { input_modalities: ["text", "audio"], output_modalities: ["text"] },
         },
         {
           id: "vendor/or-missing-mod",
-          name: "OR Missing Mod",
           context_length: 128_000,
           architecture: { output_modalities: ["text"] },
         },
@@ -604,18 +573,18 @@ describe("sync-model-catalog 目录生成与校验", () => {
     expect(orMissing).toBeDefined();
     expect("supportsVision" in (orMissing ?? {})).toBe(false);
 
-    // 3. 序列化后绝对不含 null
+    // 3. 序列化后绝对不含 null 与 displayName
     expect(JSON.stringify(catalog)).not.toContain('"supportsVision":null');
+    expect(JSON.stringify(catalog)).not.toContain('"displayName"');
 
     // 4. applyOverrides 保留未改动字段并拒绝非布尔 supportsVision
     const bucket: Record<string, CatalogModelSpec> = {
       "m-vision": {
-        displayName: "M Vision",
         contextWindow: 128_000,
         supportsVision: true,
       },
     };
-    applyOverrides(bucket, { "m-vision": { displayName: "M Vision Renamed" } });
+    applyOverrides(bucket, { "m-vision": { maxOutputTokens: 16_384 } });
     expect(bucket["m-vision"]?.supportsVision).toBe(true);
 
     for (const badVal of [null, "true", 1]) {

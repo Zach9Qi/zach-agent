@@ -603,7 +603,7 @@ fn validates_and_roundtrips_model_overrides() {
     let _ = fs::remove_dir_all(&dir);
     fs::create_dir_all(&dir).unwrap();
 
-    // 1. 合法边界值、展示名与单价归一化读写往返，空覆写条目自动剔除，空 map 序列化省略。
+    // 1. 合法边界值与单价归一化读写往返，空覆写条目自动剔除，空 map 序列化省略。
     let valid_overrides = BTreeMap::from([
         (
             "  custom-min  ".into(),
@@ -616,7 +616,6 @@ fn validates_and_roundtrips_model_overrides() {
         (
             "custom-max".into(),
             ModelOverrideConfig {
-                display_name: Some("  企业定制版  ".into()),
                 context_window: Some(MAX_MODEL_CONTEXT_WINDOW),
                 max_output_tokens: Some(MAX_MODEL_MAX_OUTPUT_TOKENS),
                 pricing: Some(FlatModelPricingConfig {
@@ -625,7 +624,6 @@ fn validates_and_roundtrips_model_overrides() {
                     cache_read_per_million: Some(0.25),
                     cache_write_per_million: Some(3.125),
                 }),
-                supports_vision: None,
             },
         ),
         (
@@ -652,7 +650,6 @@ fn validates_and_roundtrips_model_overrides() {
             (
                 "custom-max".into(),
                 ModelOverrideConfig {
-                    display_name: Some("企业定制版".into()),
                     context_window: Some(10_000_000),
                     max_output_tokens: Some(2_000_000),
                     pricing: Some(FlatModelPricingConfig {
@@ -661,7 +658,6 @@ fn validates_and_roundtrips_model_overrides() {
                         cache_read_per_million: Some(0.25),
                         cache_write_per_million: Some(3.125),
                     }),
-                    supports_vision: None,
                 }
             ),
             (
@@ -729,7 +725,7 @@ fn validates_and_roundtrips_model_overrides() {
     assert_eq!(loaded.profiles[0].model_overrides, normalized);
     assert!(loaded.profiles[1].model_overrides.is_empty());
 
-    // 2. 越界窗口、越界输出上限、负价/NaN/空白展示名一律拒绝写盘且不覆盖既有文件。
+    // 2. 越界窗口、越界输出上限、负价/NaN 一律拒绝写盘且不覆盖既有文件。
     for bad_override in [
         ModelOverrideConfig {
             context_window: Some(1_023),
@@ -741,10 +737,6 @@ fn validates_and_roundtrips_model_overrides() {
         },
         ModelOverrideConfig {
             max_output_tokens: Some(0),
-            ..ModelOverrideConfig::default()
-        },
-        ModelOverrideConfig {
-            display_name: Some("   ".into()),
             ..ModelOverrideConfig::default()
         },
         ModelOverrideConfig {
@@ -814,12 +806,14 @@ fn validates_and_roundtrips_model_overrides() {
         normalized
     );
 
-    // 4. 磁盘含越界值、非法键、负单价或旧 modelContextWindows 字段时加载回退默认。
+    // 4. 磁盘含越界值、非法键、负单价或已移除字段（modelContextWindows / displayName / supportsVision）时加载回退默认。
     for bad_json in [
         r#"{"activeProfileId":null,"activeModel":null,"profiles":[{"id":"p1","name":"P1","preset":"openai","syncedModels":[],"customModels":[],"modelOverrides":{"m":{"contextWindow":1023}}}]}"#,
         r#"{"activeProfileId":null,"activeModel":null,"profiles":[{"id":"p1","name":"P1","preset":"openai","syncedModels":[],"customModels":[],"modelOverrides":{"m":{"pricing":{"inputPerMillion":-1,"outputPerMillion":1}}}}]}"#,
         r#"{"activeProfileId":null,"activeModel":null,"profiles":[{"id":"p1","name":"P1","preset":"openai","syncedModels":[],"customModels":[],"modelOverrides":{"   ":{"contextWindow":8192}}}]}"#,
         r#"{"activeProfileId":null,"activeModel":null,"profiles":[{"id":"p1","name":"P1","preset":"openai","syncedModels":[],"customModels":[],"modelContextWindows":{"m":8192}}]}"#,
+        r#"{"activeProfileId":null,"activeModel":null,"profiles":[{"id":"p1","name":"P1","preset":"openai","syncedModels":[],"customModels":[],"modelOverrides":{"m":{"displayName":"Alias"}}}]}"#,
+        r#"{"activeProfileId":null,"activeModel":null,"profiles":[{"id":"p1","name":"P1","preset":"openai","syncedModels":[],"customModels":[],"modelOverrides":{"m":{"supportsVision":false}}}]}"#,
     ] {
         fs::write(&path, bad_json).unwrap();
         assert_eq!(
@@ -833,114 +827,66 @@ fn validates_and_roundtrips_model_overrides() {
 }
 
 #[test]
-fn supports_vision_override_is_non_empty_and_roundtrips_without_null() {
-    use crate::model_overrides::{
-        ModelOverrideConfig, validate_model_override_dtos, validate_model_overrides,
-    };
+fn profile_to_dto_projects_catalog_supports_vision_without_manual_override() {
+    use crate::model_catalog::embedded_catalog;
+    use crate::model_overrides::{ModelOverrideConfig, validate_model_override_dtos};
     use runtime_dto::ModelOverrideDto;
 
-    let only_false = ModelOverrideConfig {
-        supports_vision: Some(false),
-        ..ModelOverrideConfig::default()
-    };
-    let only_true = ModelOverrideConfig {
-        supports_vision: Some(true),
-        ..ModelOverrideConfig::default()
-    };
-    assert!(
-        !only_false.is_empty(),
-        "仅设 supports_vision=false 不得判空"
-    );
-    assert!(!only_true.is_empty(), "仅设 supports_vision=true 不得判空");
-    assert!(ModelOverrideConfig::default().is_empty());
+    let vision_model = embedded_catalog()
+        .catalog()
+        .canonical
+        .iter()
+        .find(|(_, spec)| spec.supports_vision == Some(true))
+        .map(|(id, _)| id.clone())
+        .expect("目录中应存在支持视觉的模型");
+    let text_only_model = embedded_catalog()
+        .catalog()
+        .canonical
+        .iter()
+        .find(|(_, spec)| spec.supports_vision == Some(false))
+        .map(|(id, _)| id.clone())
+        .expect("目录中应存在纯文本模型");
 
-    let raw = BTreeMap::from([
-        ("vision-off".into(), only_false.clone()),
-        ("vision-on".into(), only_true.clone()),
-        ("empty-entry".into(), ModelOverrideConfig::default()),
-    ]);
-    let normalized = validate_model_overrides(&raw).unwrap();
-    assert_eq!(normalized.len(), 2);
-    assert_eq!(normalized["vision-off"], only_false);
-    assert_eq!(normalized["vision-on"], only_true);
-
-    // 覆盖 ModelOverrideDto <-> ModelOverrideConfig 双向转换与 validate_model_override_dtos 入口。
-    let dto_off = ModelOverrideDto {
-        supports_vision: Some(false),
+    let dto_window = ModelOverrideDto {
+        context_window: Some(64_000),
         ..ModelOverrideDto::default()
     };
-    let dto_on = ModelOverrideDto {
-        supports_vision: Some(true),
-        ..ModelOverrideDto::default()
-    };
-    assert_eq!(ModelOverrideConfig::from(&dto_off), only_false);
-    assert_eq!(ModelOverrideConfig::from(dto_off.clone()), only_false);
-    assert_eq!(ModelOverrideConfig::from(&dto_on), only_true);
-    assert_eq!(ModelOverrideConfig::from(dto_on.clone()), only_true);
-    assert_eq!(ModelOverrideDto::from(&only_false), dto_off);
-    assert_eq!(ModelOverrideDto::from(&only_true), dto_on);
-
     let raw_dtos = BTreeMap::from([
-        ("  gpt-4o  ".into(), dto_off.clone()),
-        ("custom-vision".into(), dto_on.clone()),
+        (format!("  {vision_model}  "), dto_window.clone()),
         ("empty-entry".into(), ModelOverrideDto::default()),
     ]);
-    let validated_from_dtos = validate_model_override_dtos(&raw_dtos).unwrap();
+    let validated = validate_model_override_dtos(&raw_dtos).unwrap();
+    assert_eq!(validated.len(), 1);
     assert_eq!(
-        validated_from_dtos,
-        BTreeMap::from([
-            ("gpt-4o".into(), only_false.clone()),
-            ("custom-vision".into(), only_true.clone()),
-        ])
+        validated[&vision_model],
+        ModelOverrideConfig::from(&dto_window)
     );
 
-    // 磁盘原子往返后经 ProviderProfileConfig::to_dto 验证 model_overrides 与 resolved_models 均透传生效。
-    let dir = std::env::temp_dir().join(format!(
-        "zach-agent-config-vision-override-{}",
-        std::process::id()
-    ));
-    let path = dir.join("providers.json");
-    let _ = fs::remove_dir_all(&dir);
-    fs::create_dir_all(&dir).unwrap();
-
-    let store = ProviderStoreConfig {
-        active_profile_id: Some("p-vision".into()),
-        active_model: Some("gpt-4o".into()),
-        profiles: vec![ProviderProfileConfig {
-            id: "p-vision".into(),
-            name: "视觉覆写测试".into(),
-            preset: ProviderPresetIdDto::Openai,
-            custom: None,
-            max_output_tokens: None,
-            synced_models: vec!["gpt-4o".into()],
-            custom_models: vec!["custom-vision".into()],
-            model_overrides: validated_from_dtos,
-        }],
-        ..Default::default()
+    let profile = ProviderProfileConfig {
+        id: "p-vision".into(),
+        name: "目录视觉透传测试".into(),
+        preset: ProviderPresetIdDto::Openai,
+        custom: None,
+        max_output_tokens: None,
+        synced_models: vec![vision_model.clone(), text_only_model.clone()],
+        custom_models: vec!["custom-unknown-vision".into()],
+        model_overrides: validated,
     };
-    save_provider_store_atomic(&path, &store).unwrap();
-    let loaded = load_provider_store_or_default(&path);
-    let profile_dto = loaded.profiles[0].to_dto(true);
+    let profile_dto = profile.to_dto(true);
     assert_eq!(
-        profile_dto.model_overrides,
-        BTreeMap::from([("gpt-4o".into(), dto_off), ("custom-vision".into(), dto_on),])
+        profile_dto.resolved_models[&vision_model].context_window,
+        64_000
     );
     assert_eq!(
-        profile_dto.resolved_models["gpt-4o"].supports_vision,
+        profile_dto.resolved_models[&vision_model].supports_vision,
+        Some(true)
+    );
+    assert_eq!(
+        profile_dto.resolved_models[&text_only_model].supports_vision,
         Some(false)
     );
     assert_eq!(
-        profile_dto.resolved_models["custom-vision"].supports_vision,
-        Some(true)
+        profile_dto.resolved_models["custom-unknown-vision"].supports_vision,
+        None
     );
-
-    let json_off = serde_json::to_value(&only_false).unwrap();
-    assert_eq!(json_off, serde_json::json!({ "supportsVision": false }));
-    let json_default = serde_json::to_value(ModelOverrideConfig {
-        context_window: Some(64_000),
-        ..ModelOverrideConfig::default()
-    })
-    .unwrap();
-    assert_eq!(json_default, serde_json::json!({ "contextWindow": 64_000 }));
-    let _ = fs::remove_dir_all(&dir);
 }

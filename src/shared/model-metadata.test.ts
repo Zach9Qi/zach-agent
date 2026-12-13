@@ -8,7 +8,6 @@ import {
   formatMicroUsdCost,
   formatModelMetaTooltip,
   formatUsdPerMillion,
-  getDistinctModelDisplayName,
 } from "./model-metadata";
 
 describe("model-metadata 纯函数格式化与 tooltip 组装", () => {
@@ -41,13 +40,9 @@ describe("model-metadata 纯函数格式化与 tooltip 组装", () => {
     expect(formatUsdPerMillion(Number.NaN)).toBe("");
   });
 
-  it("distinct displayName 与完整 tooltip 组装正确（不带来源后缀）", () => {
-    expect(getDistinctModelDisplayName("gpt-5", "gpt-5")).toBeNull();
-    expect(getDistinctModelDisplayName("gpt-5", "  ")).toBeNull();
-    expect(getDistinctModelDisplayName("gpt-5", " GPT-5 ")).toBe("GPT-5");
-
-    const tooltip = formatModelMetaTooltip("claude-sonnet-4-5", {
-      displayName: "Claude Sonnet 4.5",
+  it("完整 tooltip 组装正确（含视觉三态、上下文、最大输出与全项单价）", () => {
+    const visionTooltip = formatModelMetaTooltip({
+      supportsVision: true,
       contextWindow: 200_000,
       maxOutputTokens: 64_000,
       pricing: {
@@ -58,9 +53,14 @@ describe("model-metadata 纯函数格式化与 tooltip 组装", () => {
         contextTiers: [{ aboveInputTokens: 200_000, inputPerMillion: 6, outputPerMillion: 22.5 }],
       },
     });
-    expect(tooltip).toBe(
-      "Claude Sonnet 4.5 (claude-sonnet-4-5) · 上下文：200,000 tokens · 最大输出：64,000 tokens · 定价（/1M）：输入 $3 / 输出 $15 / 缓存读 $0.3 / 缓存写 $3.75（含长上下文阶梯）",
+    expect(visionTooltip).toBe(
+      "支持视觉 · 上下文：200,000 tokens · 最大输出：64,000 tokens · 定价（/1M）：输入 $3 / 输出 $15 / 缓存读 $0.3 / 缓存写 $3.75（含长上下文阶梯）",
     );
+
+    expect(formatModelMetaTooltip({ supportsVision: false, contextWindow: 128_000 })).toBe(
+      "不支持视觉 · 上下文：128,000 tokens",
+    );
+    expect(formatModelMetaTooltip({ contextWindow: 200_000 })).toBe("上下文：200,000 tokens");
   });
 
   it("formatMicroUsdCost 与 formatExactMicroUsdCost 区分免费 $0、亚毫级 < $0.001 与缺省 null", () => {
