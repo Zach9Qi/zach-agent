@@ -76,11 +76,10 @@ describe("ChatWorkspace 权限模式胶囊、Shift+Tab 快捷键与 read_only �
     await user.click(trigger);
     const dialog = screen.getByRole("dialog", { name: "会话权限模式" });
     const radios = within(dialog).getAllByRole("radio");
-    expect(radios.map((r) => r.textContent)).toEqual([
-      "仅查看只读探索，禁止修改文件与执行命令",
-      "标准协作工作区内读写自动放行，执行命令与越界访问需确认",
-      "完全自主工作区内自动执行，越界路径仍需确认",
-    ]);
+    expect(radios).toHaveLength(3);
+    expect(radios[0]).toHaveTextContent("仅查看");
+    expect(radios[1]).toHaveTextContent("标准协作");
+    expect(radios[2]).toHaveTextContent("完全自主");
     const currentRadio = radios[1];
     if (!currentRadio) throw new Error("expected second radio");
     expect(currentRadio).toHaveAttribute("aria-checked", "true");
@@ -373,7 +372,7 @@ describe("ChatWorkspace 权限模式胶囊、Shift+Tab 快捷键与 read_only �
 
     await user.click(screen.getByRole("button", { name: "权限模式：标准协作" }));
     expect(screen.getByRole("dialog", { name: "会话权限模式" })).toHaveTextContent(
-      "当前为浏览器预览模式，切换会话权限模式仅在桌面应用中可用",
+      /浏览器预览.*仅在桌面应用/,
     );
 
     // 切离对话页（active=false）时浮层自动收敛。

@@ -182,21 +182,65 @@ describe("applyStepEvent 实时归并", () => {
   it("与步骤无关的事件不改变内容，且不原地修改入参数组", () => {
     const before = reduce(TOOL_RUN);
     const snapshot = JSON.stringify(before);
-    const after = applyStepEvent(before, "run-1", {
-      type: "run_finished",
-      outcome: "completed",
-      usage: { inputTokens: 1, outputTokens: 1 },
-      finishedAtMs: 1_733_100_030_000,
-    });
-    expect(
-      applyStepEvent(before, "run-1", {
+    const ignoredEvents: ChatStreamEvent[] = [
+      {
         type: "user_message_committed",
         messageId: "s1:msg:0",
         turnSeq: 0,
         createdAtMs: 1_733_100_010_000,
-      }),
-    ).toEqual(before);
-    expect(after).toEqual(before);
+      },
+      {
+        type: "run_finished",
+        outcome: "completed",
+        usage: { inputTokens: 1, outputTokens: 1 },
+        finishedAtMs: 1_733_100_030_000,
+      },
+      {
+        type: "context_status_updated",
+        stepIndex: 0,
+        status: {
+          usedTokens: 100,
+          breakdown: {
+            systemTokens: 10,
+            toolsTokens: 10,
+            summaryTokens: 0,
+            conversationTokens: 80,
+            toolIoTokens: 0,
+            mediaTokens: 0,
+          },
+          windowTokens: 1000,
+          windowTokensKnown: true,
+          inputBudgetTokens: 900,
+          autoCompactThresholdTokens: 800,
+          usageSource: "exact",
+          compactionRecommended: false,
+          appliedMicroPrune: false,
+          appliedHardTruncate: false,
+        },
+      },
+      { type: "context_compaction_started", triggerKind: "auto" },
+      {
+        type: "context_compacted",
+        compaction: {
+          id: "cmp-1",
+          sessionId: "s1",
+          anchorTurnSeq: 0,
+          sourceMaxSeq: 1,
+          firstKeptSeq: 2,
+          summaryText: "摘要",
+          triggerKind: "auto",
+          tokensBefore: 100,
+          tokensAfter: 20,
+          readFiles: [],
+          modifiedFiles: [],
+          createdAtMs: 1_733_100_020_000,
+        },
+      },
+      { type: "context_compaction_failed", triggerKind: "auto", error: "失败" },
+    ];
+    for (const event of ignoredEvents) {
+      expect(applyStepEvent(before, "run-1", event), event.type).toEqual(before);
+    }
     applyStepEvent(before, "run-1", { type: "step_started", stepIndex: 1 });
     expect(JSON.stringify(before)).toBe(snapshot);
   });
@@ -793,6 +837,18 @@ describe("T-039/T-052 实时进度、审批等待计时与思考瞬态生命周�
     const stripped = stripLiveOutput(finished);
     expect("liveOutput" in (stripped[0]?.toolCalls[0] ?? {})).toBe(false);
     expect(stripped[0]?.toolCalls[0]?.output?.displayText).toBe("\u001b[32mok\u001b[0m");
+  });
+
+  it("step_finished 保留费用 costMicroUsd（含 $0 免费步），stripLiveOutput 原样保留", () => {
+    const usage = { inputTokens: 1, outputTokens: 1 };
+    const billed = reduce([
+      { type: "step_started", stepIndex: 0 },
+      { type: "step_finished", stepIndex: 0, durationMs: 500, usage, costMicroUsd: 700 },
+      { type: "step_started", stepIndex: 1 },
+      { type: "step_finished", stepIndex: 1, durationMs: 300, usage, costMicroUsd: 0 },
+    ]);
+    expect(billed.map((s) => s.costMicroUsd)).toEqual([700, 0]);
+    expect(stripLiveOutput(billed).map((s) => s.costMicroUsd)).toEqual([700, 0]);
   });
 
 });

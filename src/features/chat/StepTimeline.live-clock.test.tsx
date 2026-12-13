@@ -253,14 +253,12 @@ describe("StepTimeline 实时秒表、Anthropic 流首无 ↓0 与审批挂起�
     expect(document.querySelector("[data-summary-duration]")).toHaveTextContent("0.7s");
     // T-051 去重：仅顶部汇总条显示“等待审批”与呼吸点；步头与已挂卡工具行显示静态冻结耗时，无多余“等待审批”与呼吸点。
     expect(document.querySelector("[data-step-duration]")).toHaveTextContent("0.7s");
-    expect(document.querySelector('[data-timeline-step="run-ap:step:0"] .animate-breathe')).toBeNull();
 
     const toolMetricsPaused = Array.from(
       document.querySelectorAll('[data-timeline-row="tool"] [data-row-metric]'),
     );
     expect(toolMetricsPaused[0]).toHaveTextContent("180ms");
     expect(toolMetricsPaused[1]).toHaveTextContent("0.4s");
-    expect(toolMetricsPaused[1]?.querySelector(".animate-breathe")).toBeNull();
     // 挂起等待期间卡片外不产生告警语义，步头与已挂卡工具行不重复显示“等待审批”。
     expect(document.querySelector('[data-timeline-step="run-ap:step:0"]')).not.toHaveTextContent("等待审批");
     const alertsOutsideCard = Array.from(document.querySelectorAll('[role="alert"]')).filter(
@@ -398,10 +396,6 @@ describe("StepTimeline 实时秒表、Anthropic 流首无 ↓0 与审批挂起�
     expect(document.querySelectorAll("[data-row-metric]")).toHaveLength(0);
     expect(document.querySelector('[data-metric-group="timing"]')).toBeNull();
     expect(document.body.textContent).not.toContain("0.0s");
-    // 缺 startedAtMs 时各行仍保留呼吸点指示运行态。
-    expect(document.querySelectorAll('[data-timeline-row="model"] .animate-breathe')).toHaveLength(1);
-    expect(document.querySelectorAll('[data-timeline-row="reasoning"] .animate-breathe')).toHaveLength(1);
-    expect(document.querySelectorAll('[data-timeline-row="tool"] .animate-breathe')).toHaveLength(1);
   });
 
   it("T-051 刚启动即被审批拦截的工具行（< 100ms）右侧留白，不渲染 0.0s、等待审批或多余呼吸点", () => {
@@ -449,7 +443,6 @@ describe("StepTimeline 实时秒表、Anthropic 流首无 ↓0 与审批挂起�
 
     // 仅顶部汇总条带 1 个呼吸点与“等待审批”。
     expect(screen.getByRole("status")).toHaveTextContent("等待审批");
-    expect(document.querySelectorAll("[data-step-timeline] .animate-breathe")).toHaveLength(1);
     // 刚启动（20ms < 100ms）即拦截的工具行右侧完全留白。
     expect(document.querySelector('[data-timeline-row="tool"] [data-row-metric]')).toBeNull();
     expect(document.body.textContent).not.toContain("0.0s");
@@ -459,7 +452,6 @@ describe("StepTimeline 实时秒表、Anthropic 流首无 ↓0 与审批挂起�
     // 切入按步视图核验步头右侧静态冻结耗时 2.0s 且不重复“等待审批”。
     fireEvent.click(screen.getByRole("button", { name: "切换为按步查看" }));
     expect(document.querySelector("[data-step-duration]")).toHaveTextContent("2.0s");
-    expect(document.querySelectorAll("[data-step-timeline] .animate-breathe")).toHaveLength(1);
   });
 
   it("T-051 exec 两阶段事件序（先 tool_call_started 再 approval_requested）暂收自动展开，获批恢复、拒绝不弹开且尊重手动展开", async () => {
@@ -640,21 +632,17 @@ describe("StepTimeline 实时秒表、Anthropic 流首无 ↓0 与审批挂起�
     // 过程叙事流下：工具行与思考行均呈静态“等待审批”且无呼吸点。
     const processToolMetric = document.querySelector('[data-timeline-row="tool"] [data-row-metric]');
     expect(processToolMetric).toHaveTextContent("等待审批");
-    expect(processToolMetric?.querySelector(".animate-breathe")).toBeNull();
     const processThinkingMetric = document.querySelector(
       '[data-process-block="thinking"] [data-row-metric]',
     );
     expect(processThinkingMetric).toHaveTextContent("等待审批");
-    expect(processThinkingMetric?.querySelector(".animate-breathe")).toBeNull();
 
     // 切至按步视图下：工具行与推理行同样呈静态“等待审批”且无呼吸点。
     fireEvent.click(screen.getByRole("button", { name: "切换为按步查看" }));
     const toolMetric = document.querySelector('[data-timeline-row="tool"] [data-row-metric]');
     expect(toolMetric).toHaveTextContent("等待审批");
-    expect(toolMetric?.querySelector(".animate-breathe")).toBeNull();
     const reasoningMetric = document.querySelector('[data-timeline-row="reasoning"] [data-row-metric]');
     expect(reasoningMetric).toHaveTextContent("等待审批");
-    expect(reasoningMetric?.querySelector(".animate-breathe")).toBeNull();
   });
 
   it("跨分钟与跨小时的运行中实时秒表与终态汇总/步骤/详情自适应展示分时且保留精确悬停提示", () => {

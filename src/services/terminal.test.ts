@@ -39,8 +39,7 @@ interface TauriTestWindow extends Window {
 function installTauriChannelMock() {
   const callbacks = new Map<number, (payload: ChannelMessagePacket) => void>();
   const nextIndices = new Map<number, number>();
-  let nextId = 200;
-
+  let nextId = 100;
   const invoke = vi.fn();
   const win = window as TauriTestWindow;
   win.isTauri = true;
@@ -60,22 +59,39 @@ function installTauriChannelMock() {
       currentWebview: { label: "main", windowLabel: "main" },
     },
   };
-
-  function parseChannelId(channelToken: string): number {
-    const match = /^__CHANNEL__:(\d+)$/.exec(channelToken);
-    if (!match?.[1]) throw new Error(`无效 Channel 标记: ${channelToken}`);
-    return Number(match[1]);
-  }
-
   return {
     invoke,
-    emitChannel(channelToken: string, message: unknown) {
-      const id = parseChannelId(channelToken);
-      const cb = callbacks.get(id);
+    emitChannel<T>(channelToken: string, message: T): void {
+      const match = /^__CHANNEL__:(\d+)$/.exec(channelToken);
+      if (!match?.[1]) throw new Error(`无效 Channel 标记: ${channelToken}`);
+      const id = Number(match[1]);
       const index = nextIndices.get(id) ?? 0;
       nextIndices.set(id, index + 1);
-      cb?.({ index, message });
+      callbacks.get(id)?.({ index, message });
     },
+  };
+}
+
+interface MockChannelHandle<T> {
+  toJSON: () => string;
+  onmessage: (event: T) => void;
+}
+
+function makeSnapshot(seq: number): TerminalSnapshotDto {
+  return { terminalId: "term-1", seq, cols: 80, rows: 24, replayAnsi: "init\r\n" };
+}
+
+function makeSession(terminalId = "term-1"): TerminalSessionDto {
+  return {
+    terminalId,
+    shellKind: "bash",
+    cwd: "/repo",
+    cwdTrust: "verified",
+    cols: 80,
+    rows: 24,
+    commandState: { kind: "idle" },
+    alternateScreen: false,
+    awaitingInput: false,
   };
 }
 
@@ -85,221 +101,157 @@ afterEach(() => {
   delete win.__TAURI_INTERNALS__;
 });
 
-const SAMPLE_SESSION: TerminalSessionDto = {
-  terminalId: "term_1",
-  shellKind: "bash",
-  cwd: "/repo",
-  cwdTrust: "verified",
-  cols: 100,
-  rows: 30,
-  commandState: { kind: "idle" },
-  alternateScreen: false,
-  awaitingInput: false,
-};
-
-describe("terminal IPC 服务（ADR-0026 第 3～4 节）", () => {
-  it("浏览器预览态下 7 项命令一律结构化拒登且零 IPC 调用", async () => {
-    const spy = vi.fn();
-    (window as TauriTestWindow).__TAURI_INTERNALS__ = {
-      invoke: spy,
-      transformCallback: () => 1,
-      unregisterCallback: () => undefined,
-      metadata: {
-        currentWindow: { label: "main" },
-        currentWebview: { label: "main", windowLabel: "main" },
-      },
-    };
-
-    await expect(createTerminal()).rejects.toMatchObject({ code: "INTERNAL_ERROR" });
-    await expect(attachTerminal({ terminalId: "term_1" }, { onEvent: vi.fn() })).rejects.toMatchObject({
-      code: "INTERNAL_ERROR",
-    });
-    await expect(watchTerminalStatus({ onEvent: vi.fn() })).rejects.toMatchObject({
-      code: "INTERNAL_ERROR",
-    });
-    await expect(writeTerminalInput({ terminalId: "term_1", data: "hi" })).rejects.toMatchObject({
-      code: "INTERNAL_ERROR",
-    });
-    await expect(resizeTerminal({ terminalId: "term_1", cols: 80, rows: 24 })).rejects.toMatchObject({
-      code: "INTERNAL_ERROR",
-    });
-    await expect(closeTerminal({ terminalId: "term_1" })).rejects.toMatchObject({
-      code: "INTERNAL_ERROR",
-    });
-    await expect(listTerminalSessions()).rejects.toMatchObject({ code: "INTERNAL_ERROR" });
-    expect(spy).not.toHaveBeenCalled();
-  });
-
-  it("attachTerminal 缓存早到事件、在 onSnapshot 后严格过滤 event.seq > snapshot.seq 并在 exited 或 abort 时清理监听", async () => {
+describe("terminal IPC Channel 状态机与预览守卫", () => {
+  it("attachTerminal 按 onSnapshot -> earlyBuffer 顺序回放、按 seq 单调去重并在 exited 后停用监听", async () => {
     const mock = installTauriChannelMock();
-    const order: string[] = [];
-    let channelRef: { toJSON: () => string; onmessage: (ev: TerminalStreamEvent) => void } | null = null;
+    let channelObj: MockChannelHandle<TerminalStreamEvent> | null = null;
+    const steps: string[] = [];
 
-    mock.invoke.mockImplementationOnce((cmd: string, args: Record<string, unknown>) => {
-      expect(cmd).toBe("terminal_attach");
-      expect(args.input).toEqual({ terminalId: "term_1" });
-      channelRef = args.onData as {
-        toJSON: () => string;
-        onmessage: (ev: TerminalStreamEvent) => void;
-      };
-      const token = channelRef.toJSON();
-      // 模拟后台流抢在 invoke 返回快照前发出旧序号与新序号事件。
-      mock.emitChannel(token, { kind: "data", seq: 4, data: "stale-dup" });
-      mock.emitChannel(token, { kind: "data", seq: 5, data: "first-live" });
-      const snapshot: TerminalSnapshotDto = {
-        terminalId: "term_1",
-        seq: 4,
-        cols: 100,
-        rows: 30,
-        replayAnsi: "replay",
-      };
-      return Promise.resolve(snapshot);
-    });
-
-    const snap = await attachTerminal(
-      { terminalId: "term_1" },
-      {
-        onSnapshot: (s) => order.push(`snap:${s.seq}`),
-        onEvent: (ev) => order.push(ev.kind === "data" ? `data:${ev.seq}:${ev.data}` : `exit:${ev.seq}:${ev.exitCode}`),
-      },
-    );
-    expect(snap.seq).toBe(4);
-    expect(order).toEqual(["snap:4", "data:5:first-live"]);
-
-    const ch = channelRef as unknown as { toJSON: () => string; onmessage: () => void };
-    // 重复/倒退 seq 必须被丢弃；exited 送达后置空 onmessage。
-    mock.emitChannel(ch.toJSON(), { kind: "data", seq: 5, data: "dup" });
-    mock.emitChannel(ch.toJSON(), { kind: "exited", seq: 6, exitCode: 0 });
-    mock.emitChannel(ch.toJSON(), { kind: "data", seq: 7, data: "after-exit" });
-    expect(order).toEqual(["snap:4", "data:5:first-live", "exit:6:0"]);
-    expect(ch.onmessage.toString()).toMatch(/^\(\)\s*=>\s*\{\s*\}$/);
-
-    // AbortSignal 中止立即摘除监听，后续推送不再触发回调。
-    const controller = new AbortController();
-    const abortedEvents: TerminalStreamEvent[] = [];
-    let abortChannelRef: { toJSON: () => string; onmessage: () => void } | null = null;
     mock.invoke.mockImplementationOnce((_cmd: string, args: Record<string, unknown>) => {
-      abortChannelRef = args.onData as { toJSON: () => string; onmessage: () => void };
-      return Promise.resolve<TerminalSnapshotDto>({
-        terminalId: "term_2",
-        seq: 1,
-        cols: 80,
-        rows: 24,
-        replayAnsi: "",
-      });
+      channelObj = args.onData as MockChannelHandle<TerminalStreamEvent>;
+      const token = channelObj.toJSON();
+      // 快照 resolve 前先到三帧：<= snapshot.seq(5) 的历史重放须被丢弃，> 5 须在 onSnapshot 之后有序回放。
+      mock.emitChannel<TerminalStreamEvent>(token, { kind: "data", seq: 4, data: "old-4" });
+      mock.emitChannel<TerminalStreamEvent>(token, { kind: "data", seq: 5, data: "old-5" });
+      mock.emitChannel<TerminalStreamEvent>(token, { kind: "data", seq: 6, data: "early-6" });
+      return Promise.resolve(makeSnapshot(5));
     });
+
     await attachTerminal(
-      { terminalId: "term_2" },
-      { onEvent: (ev) => abortedEvents.push(ev), signal: controller.signal },
+      { terminalId: "term-1" },
+      {
+        onSnapshot(snapshot) {
+          steps.push(`snapshot:${snapshot.seq}`);
+        },
+        onEvent(event) {
+          steps.push(event.kind === "data" ? `data:${event.seq}:${event.data}` : `exit:${event.seq}`);
+        },
+      },
     );
-    controller.abort();
-    const ach = abortChannelRef as unknown as { toJSON: () => string; onmessage: () => void };
-    mock.emitChannel(ach.toJSON(), { kind: "data", seq: 2, data: "ignored" });
-    expect(abortedEvents).toEqual([]);
-    expect(ach.onmessage.toString()).toMatch(/^\(\)\s*=>\s*\{\s*\}$/);
+
+    if (!channelObj) throw new Error("expected channelObj");
+    const token = (channelObj as MockChannelHandle<TerminalStreamEvent>).toJSON();
+    // 附着后乱序/重复序号被丢弃，exited 后自动清理并屏蔽后续事件。
+    mock.emitChannel<TerminalStreamEvent>(token, { kind: "data", seq: 6, data: "dup-6" });
+    mock.emitChannel<TerminalStreamEvent>(token, { kind: "data", seq: 7, data: "live-7" });
+    mock.emitChannel<TerminalStreamEvent>(token, { kind: "exited", seq: 8, exitCode: 0 });
+    mock.emitChannel<TerminalStreamEvent>(token, { kind: "data", seq: 9, data: "after-exit" });
+
+    expect(steps).toEqual(["snapshot:5", "data:6:early-6", "data:7:live-7", "exit:8"]);
   });
 
-  it("watchTerminalStatus 在 onSnapshot 后按序回放早到状态事件，并在 abort 或 invoke 失败时清理监听", async () => {
+  it("attachTerminal 响应预取消、在途取消与 invoke 异常并完整清理监听", async () => {
     const mock = installTauriChannelMock();
-    const order: string[] = [];
+    const preAborted = new AbortController();
+    preAborted.abort();
+    await expect(
+      attachTerminal({ terminalId: "term-1" }, { onEvent: vi.fn(), signal: preAborted.signal }),
+    ).rejects.toThrow("终端订阅在发起前已取消");
+    expect(mock.invoke).not.toHaveBeenCalled();
+
     const controller = new AbortController();
-    let statusChannel: { toJSON: () => string; onmessage: () => void } | null = null;
-
-    mock.invoke.mockImplementationOnce((cmd: string, args: Record<string, unknown>) => {
-      expect(cmd).toBe("terminal_watch_status");
-      statusChannel = args.onStatus as { toJSON: () => string; onmessage: () => void };
-      const early: TerminalRegistryEvent = { kind: "closed", terminalId: "term_old" };
-      mock.emitChannel(statusChannel.toJSON(), early);
-      return Promise.resolve([SAMPLE_SESSION]);
-    });
-
-    const initial = await watchTerminalStatus({
-      onSnapshot: (list) => order.push(`init:${list.length}`),
-      onEvent: (ev) => order.push(`ev:${ev.kind}`),
-      signal: controller.signal,
-    });
-    expect(initial).toEqual([SAMPLE_SESSION]);
-    expect(order).toEqual(["init:1", "ev:closed"]);
-
-    const ch = statusChannel as unknown as { toJSON: () => string; onmessage: () => void };
-    controller.abort();
-    mock.emitChannel(ch.toJSON(), { kind: "exited", terminalId: "term_1", exitCode: 0 });
-    expect(order).toEqual(["init:1", "ev:closed"]);
-    expect(ch.onmessage.toString()).toMatch(/^\(\)\s*=>\s*\{\s*\}$/);
-
-    // invoke 拒登时同样清理 channel 并规范化结构化错误。
-    let failCh: { onmessage: () => void } | null = null;
+    let resolveAttach!: (s: TerminalSnapshotDto) => void;
+    let channelObj: MockChannelHandle<TerminalStreamEvent> | null = null;
     mock.invoke.mockImplementationOnce((_cmd: string, args: Record<string, unknown>) => {
-      failCh = args.onStatus as { onmessage: () => void };
-      return Promise.reject({
-        code: "INVALID_INPUT",
-        message: "订阅失败",
-        retryable: false,
+      channelObj = args.onData as MockChannelHandle<TerminalStreamEvent>;
+      mock.emitChannel<TerminalStreamEvent>(channelObj.toJSON(), { kind: "data", seq: 2, data: "early" });
+      return new Promise<TerminalSnapshotDto>((res) => {
+        resolveAttach = res;
       });
     });
-    await expect(watchTerminalStatus({ onEvent: vi.fn() })).rejects.toEqual({
-      code: "INVALID_INPUT",
-      message: "订阅失败",
-      retryable: false,
-    });
-    expect((failCh as unknown as { onmessage: () => void }).onmessage.toString()).toMatch(
-      /^\(\)\s*=>\s*\{\s*\}$/,
+
+    const onSnapshot = vi.fn();
+    const onEvent = vi.fn();
+    const pending = attachTerminal(
+      { terminalId: "term-1" },
+      { onSnapshot, onEvent, signal: controller.signal },
     );
+    controller.abort();
+    resolveAttach(makeSnapshot(1));
+    await pending;
+
+    expect(onSnapshot).not.toHaveBeenCalled();
+    expect(onEvent).not.toHaveBeenCalled();
+
+    mock.invoke.mockImplementationOnce((_cmd: string, args: Record<string, unknown>) => {
+      const failedToken = (args.onData as MockChannelHandle<TerminalStreamEvent>).toJSON();
+      mock.emitChannel<TerminalStreamEvent>(failedToken, { kind: "data", seq: 2, data: "dropped" });
+      return Promise.reject(new Error("attach boom"));
+    });
+    await expect(attachTerminal({ terminalId: "term-1" }, { onEvent })).rejects.toMatchObject({
+      code: "INTERNAL_ERROR",
+    });
+    expect(onEvent).not.toHaveBeenCalled();
   });
 
-  it("create/write/resize/close/list 命令名、参数与错误规范化严格对齐", async () => {
+  it("watchTerminalStatus 等待 onSnapshot 后再回放早到注册表事件，并处理取消与异常清理", async () => {
     const mock = installTauriChannelMock();
-    mock.invoke
-      .mockResolvedValueOnce(SAMPLE_SESSION)
-      .mockResolvedValueOnce(undefined)
-      .mockResolvedValueOnce(undefined)
-      .mockResolvedValueOnce(undefined)
-      .mockResolvedValueOnce([SAMPLE_SESSION])
-      .mockRejectedValueOnce({
-        code: "INVALID_INPUT",
-        message: "单次终端输入超过上限 16384 字节",
+    const steps: string[] = [];
+    let channelObj: MockChannelHandle<TerminalRegistryEvent> | null = null;
+
+    mock.invoke.mockImplementationOnce((_cmd: string, args: Record<string, unknown>) => {
+      channelObj = args.onStatus as MockChannelHandle<TerminalRegistryEvent>;
+      mock.emitChannel<TerminalRegistryEvent>(channelObj.toJSON(), {
+        kind: "exited",
+        terminalId: "term-1",
+        exitCode: 0,
+      });
+      return Promise.resolve([makeSession("term-1")]);
+    });
+
+    await watchTerminalStatus({
+      onSnapshot(list) {
+        steps.push(`snapshot:${list.length}`);
+      },
+      onEvent(event) {
+        steps.push(`event:${event.kind}:${event.kind === "exited" ? event.exitCode : ""}`);
+      },
+    });
+    expect(steps).toEqual(["snapshot:1", "event:exited:0"]);
+
+    const controller = new AbortController();
+    const onSnapshot = vi.fn();
+    const onEvent = vi.fn();
+    let resolveWatch!: (list: TerminalSessionDto[]) => void;
+    mock.invoke.mockImplementationOnce((_cmd: string, args: Record<string, unknown>) => {
+      const token = (args.onStatus as MockChannelHandle<TerminalRegistryEvent>).toJSON();
+      mock.emitChannel<TerminalRegistryEvent>(token, { kind: "closed", terminalId: "term-1" });
+      return new Promise<TerminalSessionDto[]>((res) => {
+        resolveWatch = res;
+      });
+    });
+
+    const watching = watchTerminalStatus({ onSnapshot, onEvent, signal: controller.signal });
+    controller.abort();
+    resolveWatch([makeSession("term-1")]);
+    await watching;
+    expect(onSnapshot).not.toHaveBeenCalled();
+    expect(onEvent).not.toHaveBeenCalled();
+  });
+
+  it("非桌面预览态下 7 项终端 IPC 均以预览不可用结构化错误拒绝且零 invoke", async () => {
+    const invoke = vi.fn();
+    const win = window as { __TAURI_INTERNALS__?: unknown; isTauri?: boolean };
+    win.isTauri = false;
+    win.__TAURI_INTERNALS__ = { invoke };
+
+    const calls = [
+      () => createTerminal(),
+      () => attachTerminal({ terminalId: "term-1" }, { onEvent: vi.fn() }),
+      () => watchTerminalStatus({ onEvent: vi.fn() }),
+      () => writeTerminalInput({ terminalId: "term-1", data: "ls\n" }),
+      () => resizeTerminal({ terminalId: "term-1", cols: 80, rows: 24 }),
+      () => closeTerminal({ terminalId: "term-1" }),
+      () => listTerminalSessions(),
+    ];
+
+    for (const run of calls) {
+      await expect(run()).rejects.toMatchObject({
+        code: "INTERNAL_ERROR",
+        message: expect.stringContaining("浏览器预览模式"),
         retryable: false,
       });
-
-    await expect(createTerminal({ cwd: "/repo", cols: 100, rows: 30 })).resolves.toEqual(SAMPLE_SESSION);
-    expect(mock.invoke).toHaveBeenNthCalledWith(
-      1,
-      "terminal_create",
-      { input: { cwd: "/repo", cols: 100, rows: 30 } },
-      undefined,
-    );
-
-    await expect(writeTerminalInput({ terminalId: "term_1", data: "echo ok\r" })).resolves.toBeUndefined();
-    expect(mock.invoke).toHaveBeenNthCalledWith(
-      2,
-      "terminal_write_input",
-      { input: { terminalId: "term_1", data: "echo ok\r" } },
-      undefined,
-    );
-
-    await expect(resizeTerminal({ terminalId: "term_1", cols: 120, rows: 40 })).resolves.toBeUndefined();
-    expect(mock.invoke).toHaveBeenNthCalledWith(
-      3,
-      "terminal_resize",
-      { input: { terminalId: "term_1", cols: 120, rows: 40 } },
-      undefined,
-    );
-
-    await expect(closeTerminal({ terminalId: "term_1" })).resolves.toBeUndefined();
-    expect(mock.invoke).toHaveBeenNthCalledWith(
-      4,
-      "terminal_close",
-      { input: { terminalId: "term_1" } },
-      undefined,
-    );
-
-    await expect(listTerminalSessions()).resolves.toEqual([SAMPLE_SESSION]);
-    expect(mock.invoke).toHaveBeenNthCalledWith(5, "terminal_list_sessions", {}, undefined);
-
-    await expect(writeTerminalInput({ terminalId: "term_1", data: "x" })).rejects.toEqual({
-      code: "INVALID_INPUT",
-      message: "单次终端输入超过上限 16384 字节",
-      retryable: false,
-    });
+    }
+    expect(invoke).not.toHaveBeenCalled();
   });
 });

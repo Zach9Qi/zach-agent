@@ -12,10 +12,11 @@ import { findDisallowedConditionalTests } from "./conditional-test-guard";
 import {
   isProductionSrcFile,
   readE2eSpecFiles,
+  readFilesInDirByExts,
   readProductionSrcFiles,
   readSrcUnitTestFiles,
   readTauriSmokeTestFiles,
-  SRC_MODULE_EXTS,
+  resolveLocalModule,
 } from "./src-fs";
 
 const STYLE_PARTIAL_SOURCES = import.meta.glob<string>("/src/styles/*.css", {
@@ -29,46 +30,6 @@ const ALL_STYLES_SOURCE = [
     .sort(([a], [b]) => a.localeCompare(b))
     .map(([, content]) => content),
 ].join("\n");
-
-const MODULE_EXTS = SRC_MODULE_EXTS;
-
-function normalizePosixPath(raw: string): string {
-  const stack: string[] = [];
-  for (const part of raw.split("/")) {
-    if (!part || part === ".") continue;
-    if (part === "..") stack.pop();
-    else stack.push(part);
-  }
-  return stack.join("/");
-}
-
-function dirnamePosix(filePath: string): string {
-  const slash = filePath.lastIndexOf("/");
-  return slash === -1 ? "" : filePath.slice(0, slash);
-}
-
-function resolveLocalModule(
-  fromFile: string,
-  specifier: string,
-  knownFiles: ReadonlySet<string>,
-): string | null {
-  let base: string;
-  if (specifier.startsWith("@/")) {
-    base = normalizePosixPath(`src/${specifier.slice(2)}`);
-  } else if (specifier.startsWith(".")) {
-    base = normalizePosixPath(`${dirnamePosix(fromFile)}/${specifier}`);
-  } else {
-    return null;
-  }
-  if (knownFiles.has(base)) return base;
-  for (const ext of MODULE_EXTS) {
-    if (knownFiles.has(`${base}${ext}`)) return `${base}${ext}`;
-  }
-  for (const ext of MODULE_EXTS) {
-    if (knownFiles.has(`${base}/index${ext}`)) return `${base}/index${ext}`;
-  }
-  return null;
-}
 
 const isProductionSrcPath = isProductionSrcFile;
 
@@ -796,5 +757,275 @@ describe("前端单测 AST 守卫：禁止条件注册跳过用例", () => {
       violations.push(...findDisallowedConditionalTests(relPath, content));
     }
     expect(violations).toEqual([]);
+  });
+});
+
+// ---- G-09：基于 ts-rs 生成产物的命令名、零 bigint/any、窄化别名与 strictRequiredInputs 契约守卫 ----
+
+const EXPECTED_GENERATED_IPC_FILES = [
+  "src/types/ipc-app-info.generated.ts",
+  "src/types/ipc-chat.generated.ts",
+  "src/types/ipc-common.generated.ts",
+  "src/types/ipc-policy.generated.ts",
+  "src/types/ipc-provider.generated.ts",
+  "src/types/ipc-terminal.generated.ts",
+] as const;
+
+const EXPECTED_TAURI_COMMANDS = [
+  "app_info",
+  "cancel_run",
+  "compact_session",
+  "delete_provider_profile",
+  "delete_session",
+  "get_attachment_data",
+  "get_runtime_status",
+  "get_security_policy",
+  "get_session_detail",
+  "get_terminal_shells",
+  "list_sessions",
+  "pick_image_files",
+  "preview_rewind",
+  "refresh_provider_models",
+  "rename_session",
+  "resolve_approval",
+  "revoke_workspace_trust",
+  "rewind_session",
+  "save_provider_profile",
+  "save_security_policy",
+  "send_message",
+  "set_active_model",
+  "set_compaction_settings",
+  "set_max_steps",
+  "set_model_favorite",
+  "set_reasoning_effort",
+  "set_session_approval_mode",
+  "set_session_workspace",
+  "set_terminal_shell",
+  "sync_provider_models",
+  "terminal_attach",
+  "terminal_close",
+  "terminal_create",
+  "terminal_list_sessions",
+  "terminal_resize",
+  "terminal_watch_status",
+  "terminal_write_input",
+  "test_provider_model",
+  "watch_image_drops",
+] as const;
+
+interface TsFieldShape {
+  optional: boolean;
+  nullable: boolean;
+}
+
+interface FieldExpectation {
+  typeName: string;
+  field: string;
+  optional: boolean;
+  nullable: boolean;
+}
+
+const INPUT_CONTRACT_EXPECTATIONS: readonly FieldExpectation[] = [
+  // strictRequiredInputs：虽在 Rust 带 #[serde(default)]，但契约要求前端显式传值（不得退化为 optional）
+  { typeName: "SaveProviderProfileInput", field: "syncedModels", optional: false, nullable: false },
+  { typeName: "SaveProviderProfileInput", field: "customModels", optional: false, nullable: false },
+  { typeName: "SaveProviderProfileInput", field: "modelOverrides", optional: false, nullable: false },
+  { typeName: "SetReasoningEffortInput", field: "effort", optional: false, nullable: true },
+  { typeName: "SetMaxStepsInput", field: "maxSteps", optional: false, nullable: true },
+  { typeName: "SetTerminalShellInput", field: "shell", optional: false, nullable: true },
+  { typeName: "SendMessageInput", field: "sessionId", optional: true, nullable: true },
+  { typeName: "TerminalCreateInput", field: "cwd", optional: true, nullable: true },
+  { typeName: "SaveProviderProfileInput", field: "clearApiKey", optional: true, nullable: false },
+];
+
+function isTsNullType(node: ts.TypeNode | undefined): boolean {
+  if (!node) return false;
+  if (node.kind === ts.SyntaxKind.NullKeyword) return true;
+  if (ts.isLiteralTypeNode(node) && node.literal.kind === ts.SyntaxKind.NullKeyword) return true;
+  if (ts.isParenthesizedTypeNode(node)) return isTsNullType(node.type);
+  if (ts.isUnionTypeNode(node)) return node.types.some((t) => isTsNullType(t));
+  return false;
+}
+
+function parseTsTypeIndex(tsSources: ReadonlyMap<string, string>) {
+  const typeAliases = new Map<string, { node: ts.TypeNode; file: string }>();
+  const objectTypes = new Map<string, { fields: Map<string, TsFieldShape>; intersectedTypes: string[] }>();
+
+  const collectMembers = (members: ts.NodeArray<ts.TypeElement>, out: Map<string, TsFieldShape>) => {
+    for (const member of members) {
+      if (!ts.isPropertySignature(member)) continue;
+      const name = ts.isIdentifier(member.name) ? member.name.text : ts.isStringLiteral(member.name) ? member.name.text : null;
+      if (!name) continue;
+      out.set(name, { optional: Boolean(member.questionToken), nullable: isTsNullType(member.type) });
+    }
+  };
+
+  for (const [file, content] of tsSources) {
+    const sf = ts.createSourceFile(file, content, ts.ScriptTarget.Latest, true, ts.ScriptKind.TS);
+    sf.forEachChild((node) => {
+      if (!ts.isTypeAliasDeclaration(node)) return;
+      typeAliases.set(node.name.text, { node: node.type, file });
+      const fields = new Map<string, TsFieldShape>();
+      const intersectedTypes: string[] = [];
+      if (ts.isTypeLiteralNode(node.type)) {
+        collectMembers(node.type.members, fields);
+        objectTypes.set(node.name.text, { fields, intersectedTypes });
+      } else if (ts.isIntersectionTypeNode(node.type)) {
+        for (const branch of node.type.types) {
+          if (ts.isTypeLiteralNode(branch)) collectMembers(branch.members, fields);
+          else if (ts.isTypeReferenceNode(branch) && ts.isIdentifier(branch.typeName)) intersectedTypes.push(branch.typeName.text);
+        }
+        objectTypes.set(node.name.text, { fields, intersectedTypes });
+      }
+    });
+  }
+
+  function resolveLiterals(node: ts.TypeNode, visited = new Set<string>()): string[] {
+    if (ts.isLiteralTypeNode(node) && ts.isStringLiteral(node.literal)) return [node.literal.text];
+    if (ts.isUnionTypeNode(node)) return node.types.flatMap((t) => resolveLiterals(t, visited));
+    if (ts.isParenthesizedTypeNode(node)) return resolveLiterals(node.type, visited);
+    if (ts.isTypeReferenceNode(node) && ts.isIdentifier(node.typeName)) {
+      const ref = node.typeName.text;
+      if (ref === "Exclude" && node.typeArguments?.length === 2) {
+        const [baseNode, excludedNode] = node.typeArguments;
+        if (!baseNode || !excludedNode) return [];
+        const excluded = new Set(resolveLiterals(excludedNode, visited));
+        return resolveLiterals(baseNode, visited).filter((v) => !excluded.has(v));
+      }
+      if (visited.has(ref)) return [];
+      const target = typeAliases.get(ref);
+      if (!target) return [];
+      const next = new Set(visited);
+      next.add(ref);
+      return resolveLiterals(target.node, next);
+    }
+    return [];
+  }
+
+  return {
+    getLiterals: (name: string) => {
+      const entry = typeAliases.get(name);
+      return entry ? [...new Set(resolveLiterals(entry.node))].sort() : [];
+    },
+    getFile: (name: string) => typeAliases.get(name)?.file,
+    objectTypes,
+  };
+}
+
+function extractInvokedCommands(serviceSources: ReadonlyMap<string, string>): string[] {
+  const commands: string[] = [];
+  for (const [file, content] of serviceSources) {
+    const sf = ts.createSourceFile(file, content, ts.ScriptTarget.Latest, true, ts.ScriptKind.TS);
+    const visit = (node: ts.Node): void => {
+      if (
+        ts.isCallExpression(node) &&
+        ts.isIdentifier(node.expression) &&
+        node.expression.text === "invoke" &&
+        node.arguments[0] &&
+        ts.isStringLiteral(node.arguments[0])
+      ) {
+        commands.push(node.arguments[0].text);
+      }
+      ts.forEachChild(node, visit);
+    };
+    visit(sf);
+  }
+  return [...new Set(commands)].sort();
+}
+
+function findForbiddenGeneratedTypes(sources: ReadonlyMap<string, string>): string[] {
+  const violations: string[] = [];
+  for (const [file, content] of sources) {
+    const sf = ts.createSourceFile(file, content, ts.ScriptTarget.Latest, true, ts.ScriptKind.TS);
+    const visit = (node: ts.Node): void => {
+      if (node.kind === ts.SyntaxKind.BigIntKeyword) violations.push(`${file}: 禁止生成 bigint`);
+      else if (node.kind === ts.SyntaxKind.AnyKeyword) violations.push(`${file}: 禁止生成 any`);
+      ts.forEachChild(node, visit);
+    };
+    visit(sf);
+  }
+  return violations;
+}
+
+function checkInputFieldExpectations(
+  sources: ReadonlyMap<string, string>,
+  expectations: readonly FieldExpectation[],
+): string[] {
+  const { objectTypes } = parseTsTypeIndex(sources);
+  const issues: string[] = [];
+  for (const exp of expectations) {
+    const obj = objectTypes.get(exp.typeName);
+    if (!obj) {
+      issues.push(`缺少生成类型 ${exp.typeName}`);
+      continue;
+    }
+    const actual = obj.fields.get(exp.field);
+    if (!actual) {
+      issues.push(`${exp.typeName} 缺少字段 ${exp.field}`);
+      continue;
+    }
+    if (actual.optional !== exp.optional || actual.nullable !== exp.nullable) {
+      issues.push(
+        `${exp.typeName}.${exp.field} 可选/可空漂移：期望 optional=${String(exp.optional)}, nullable=${String(exp.nullable)}，实际 optional=${String(actual.optional)}, nullable=${String(actual.nullable)}`,
+      );
+    }
+  }
+  return issues;
+}
+
+describe("G-09 ts-rs 生成契约与前端 invoke 命令集守卫", () => {
+  it("负向自检：拦截 bigint/any 泄漏及 strictRequiredInputs 退化为可选", () => {
+    const anyKeyword = ["an", "y"].join("");
+    const badGenerated = new Map<string, string>([
+      [
+        "ipc-bad.generated.ts",
+        `export type BadDto = { seq: bigint; payload: ${anyKeyword} };\nexport type SetMaxStepsInput = { maxSteps?: number | null };`,
+      ],
+    ]);
+    const forbidden = findForbiddenGeneratedTypes(badGenerated);
+    expect(forbidden.some((m) => m.includes("bigint"))).toBe(true);
+    expect(forbidden.some((m) => m.includes("any"))).toBe(true);
+
+    const strictIssues = checkInputFieldExpectations(badGenerated, [
+      { typeName: "SetMaxStepsInput", field: "maxSteps", optional: false, nullable: true },
+    ]);
+    expect(strictIssues.some((m) => m.includes("SetMaxStepsInput.maxSteps"))).toBe(true);
+  });
+
+  it("真仓断言：6 份生成产物零 bigint/any、services invoke 命令集对齐、窄化类型与 strictRequiredInputs 无漂移", () => {
+    const typeSources = readFilesInDirByExts("src/types", [".ts"]);
+    const generatedSources = new Map(
+      [...typeSources.entries()].filter(([path]) => /^src\/types\/ipc-[^/]+\.generated\.ts$/.test(path)),
+    );
+    expect([...generatedSources.keys()].sort()).toEqual([...EXPECTED_GENERATED_IPC_FILES]);
+
+    const unnamedTypes = [...typeSources.keys()].filter((file) => !/^src\/types\/(?:ipc|ui)-[^/]+\.ts$/.test(file));
+    expect(unnamedTypes).toEqual([]);
+    expect(findForbiddenGeneratedTypes(generatedSources)).toEqual([]);
+
+    const serviceSources = readFilesInDirByExts(
+      "src/services",
+      [".ts"],
+      (rel) => !rel.includes(".test.") && !rel.includes(".spec."),
+    );
+    expect(extractInvokedCommands(serviceSources)).toEqual([...EXPECTED_TAURI_COMMANDS]);
+
+    const allTs = parseTsTypeIndex(typeSources);
+    expect(allTs.getLiterals("BuiltInProviderPresetId")).toEqual(
+      allTs.getLiterals("ProviderPresetId").filter((v) => v !== "custom"),
+    );
+    expect(allTs.getLiterals("ToolCallStatus")).toEqual(
+      allTs.getLiterals("ToolCallStatusDto").filter((v) => v !== "running"),
+    );
+    expect(allTs.getLiterals("TimelineToolCallStatus")).toEqual(allTs.getLiterals("ToolCallStatusDto"));
+    expect(allTs.getFile("TimelineToolCallStatus")).toMatch(/^src\/types\/ui-/);
+    expect(allTs.getLiterals("TraceStepStatus")).toEqual(
+      allTs.getLiterals("TraceStepStatusDto").filter((v) => v !== "running"),
+    );
+    expect(allTs.getLiterals("TimelineStepStatus")).toEqual(allTs.getLiterals("TraceStepStatusDto"));
+    expect(allTs.getFile("TimelineStepStatus")).toMatch(/^src\/types\/ui-/);
+    expect(allTs.objectTypes.get("ChatStreamEnvelope")?.intersectedTypes).toEqual(["ChatStreamEvent"]);
+
+    expect(checkInputFieldExpectations(generatedSources, INPUT_CONTRACT_EXPECTATIONS)).toEqual([]);
   });
 });

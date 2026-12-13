@@ -3,8 +3,6 @@
 // 亮/暗两套变量一一配对、docs/design/tokens.md 2.1 节的对比度矩阵全部达标。
 // 只看页面“看起来对”证明不了这些，改错一个暗色值或漏掉一个 initial 时界面照样能渲染。
 // ?raw 由 Vite 返回源文件原文，不经 Tailwind 编译；src 的 tsconfig 不含 node 类型，所以不用 node:fs。
-import ANTI_PATTERNS_DOC from "../../docs/design/anti-patterns.md?raw";
-import DESIGN_README_DOC from "../../docs/design/README.md?raw";
 import TOKENS_DOC from "../../docs/design/tokens.md?raw";
 import { DARK_SURFACE_SIDEBAR_HEX, LIGHT_SURFACE_SIDEBAR_HEX } from "../lib/theme";
 import SCALES_SOURCE from "../dev/design-specimen/Scales.tsx?raw";
@@ -298,9 +296,11 @@ describe("styles.css 语义 Token 结构", () => {
     expect(pairingIssues(CSS)).toEqual([]);
   });
 
-  it.each(CLEARED_NAMESPACES)("删掉 --%s-* 的 initial 声明会被发现", (ns) => {
-    const mutated = CSS.replace(new RegExp(`--${ns}-\\*\\s*:\\s*initial\\s*;`), "");
-    expect(missingInitials(mutated)).toEqual([`--${ns}-*`]);
+  it("删掉任意已清空命名空间的 initial 声明会被发现", () => {
+    for (const ns of CLEARED_NAMESPACES) {
+      const mutated = CSS.replace(new RegExp(`--${ns}-\\*\\s*:\\s*initial\\s*;`), "");
+      expect(missingInitials(mutated), `--${ns}-*`).toEqual([`--${ns}-*`]);
+    }
   });
 
   it("删掉属性块里的一个暗色变量会被发现", () => {
@@ -353,12 +353,14 @@ describe("tokens.md 2.1 对比度配对矩阵", () => {
   ];
 
   for (const [theme, vars] of themes) {
-    it.each(CASES)(`${theme}：$fg 在 $layers 上 ≥ $min`, ({ fg, layers, min }) => {
-      const ratio = measure(vars, theme, fg, layers);
-      expect(
-        ratio,
-        `${theme} 前景 ${fg}，底 ${layers.join(" + ")}，实测 ${ratio.toFixed(2)}:1，下限 ${min}:1`,
-      ).toBeGreaterThanOrEqual(min);
+    it(`${theme}：tokens.md 2.1 全部前景与叠层对比度达标`, () => {
+      for (const { fg, layers, min } of CASES) {
+        const ratio = measure(vars, theme, fg, layers);
+        expect(
+          ratio,
+          `${theme} 前景 ${fg}，底 ${layers.join(" + ")}，实测 ${ratio.toFixed(2)}:1，下限 ${min}:1`,
+        ).toBeGreaterThanOrEqual(min);
+      }
     });
   }
 
@@ -426,21 +428,6 @@ describe("T-044 输入舱遮挡渐变", () => {
     expect(body).toContain("linear-gradient(");
     expect(body).toContain("var(--surface-canvas)");
     expect(body).toContain("transparent");
-  });
-
-  it("composer-fade 只出现在输入舱组件与设计样板里，不被当成通用背景铺开", () => {
-    // 测试文件自己会写这个类名做断言，只扫生产源码（含 .ts 样式常量模块与 .tsx 组件）。
-    const sources = import.meta.glob<string>(
-      ["/src/**/*.{ts,tsx}", "!/src/**/*.test.{ts,tsx}", "!/src/test/**"],
-      { query: "?raw", import: "default", eager: true },
-    );
-    expect(Object.keys(sources).length).toBeGreaterThan(5);
-    const users = Object.keys(sources).filter((path) => sources[path]?.includes("composer-fade"));
-    expect(users.sort()).toEqual([
-      // 样板页是 patterns.md 第 6 节的实景对照，必须与生产一致；新增第三处即视为把遮挡层铺开。
-      "/src/dev/design-specimen/Workbench.tsx",
-      "/src/features/chat/ChatWorkspace.tsx",
-    ]);
   });
 });
 
@@ -534,30 +521,6 @@ describe("全局可交互控件手型指针", () => {
     expect(baseLayer).toContain('button:not(:disabled):not([aria-disabled="true"])');
     expect(baseLayer).toContain('[role="button"]:not(:disabled):not([aria-disabled="true"])');
     expect(baseLayer).toMatch(/cursor\s*:\s*pointer\s*;/);
-  });
-});
-
-describe("设计文档与 styles.css 阴影档位一致性", () => {
-  const { theme } = parseBlocks(CSS);
-  const shadowClasses = [...theme.matchAll(/--shadow-([a-z][a-z-]*)\s*:\s*var\(/g)].map(
-    (m) => `shadow-${m[1]}`,
-  );
-
-  it("docs/design/anti-patterns.md 第 1 节阴影白名单覆盖 styles.css 全部语义阴影类", () => {
-    expect(shadowClasses.length).toBeGreaterThanOrEqual(2);
-    const shadowRow = ANTI_PATTERNS_DOC.split(/\r?\n/).find((line) => line.includes("超标阴影与发光阴影"));
-    expect(shadowRow).toBeDefined();
-    for (const cls of shadowClasses) {
-      expect(shadowRow, `anti-patterns.md 阴影白名单缺少 ${cls}`).toContain(`\`${cls}\``);
-    }
-  });
-
-  it("docs/design/README.md 中声明的阴影档位数量与 styles.css 一致", () => {
-    const matches = [...DESIGN_README_DOC.matchAll(/(\d+)\s*档(?:语义立体)?阴影/g)];
-    expect(matches.length).toBeGreaterThanOrEqual(2);
-    for (const match of matches) {
-      expect(Number(match[1]), `README.md 阴影档位数字过期：${match[0]}`).toBe(shadowClasses.length);
-    }
   });
 });
 

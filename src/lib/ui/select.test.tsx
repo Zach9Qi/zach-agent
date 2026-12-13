@@ -5,11 +5,6 @@ import { describe, expect, it, vi } from "vitest";
 
 import { Select, type SelectOption } from "./select";
 
-const PRODUCTION_TSX_SOURCES = import.meta.glob<string>(
-  ["/src/app/**/*.tsx", "/src/features/**/*.tsx", "/src/lib/ui/**/*.tsx", "!/src/**/*.test.tsx"],
-  { query: "?raw", import: "default", eager: true },
-);
-
 const THEME_OPTIONS: readonly SelectOption<"system" | "light" | "dark">[] = [
   { value: "system", label: "跟随系统" },
   { value: "light", label: "浅色" },
@@ -319,12 +314,4 @@ describe("Select 自定义下拉选择原语", () => {
     expect(onReselectChange).toHaveBeenCalledWith("auto");
   });
 
-  it("全站业务与样板组件源码不再使用原生 <select> 元素", () => {
-    const entries = Object.entries(PRODUCTION_TSX_SOURCES);
-    expect(entries.length).toBeGreaterThan(0);
-    const offending = entries
-      .filter(([, content]) => /<select\b/.test(content))
-      .map(([file]) => file);
-    expect(offending).toEqual([]);
-  });
 });

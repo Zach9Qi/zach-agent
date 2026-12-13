@@ -581,4 +581,114 @@ describe("useChatStreamRunner 锚点与终态时间对齐", () => {
       expect(committed.terminal?.userMessage.attachments).toEqual([ackAttachment]);
     }
   });
+
+  it("流中消费 context_status_updated 与 context_compaction_* 事件并分发至 sessionSink", async () => {
+    let capturedOptions: SendMessageStreamOptions | null = null;
+    sendMessageMock.mockImplementationOnce(async (_input: unknown, options: SendMessageStreamOptions) => {
+      capturedOptions = options;
+      const ack = { sessionId: "sess-ctx", runId: "run-ctx", approvalMode: "auto_edit" as const };
+      options.onAck?.(ack);
+      return ack;
+    });
+
+    const sessionSink: StreamSessionSink = {
+      clearLoadingState: vi.fn(),
+      clearPendingSessionError: vi.fn(),
+      applyRunAccepted: vi.fn(),
+      commitUserMessage: vi.fn(),
+      updateAssistantMessage: vi.fn(),
+      markSessionIdle: vi.fn(),
+      updateContextStatus: vi.fn(),
+      setStreamCompacting: vi.fn(),
+      recordStreamCompacted: vi.fn(),
+      recordStreamCompactionFailed: vi.fn(),
+      refreshSessionContextStatus: vi.fn(),
+      reportSessionError: vi.fn(),
+      reportNewSessionStartError: vi.fn(),
+      refreshSessionsList: vi.fn(),
+    };
+    const coord = createChatCoordinator();
+    coord.beginSelectSession("sess-ctx");
+
+    const { result } = renderHook(() =>
+      useChatStreamRunner({
+        isDesktop: true,
+        view: "chat",
+        coord,
+        activeSessionId: "sess-ctx",
+        newSessionViewId: 0,
+        readDraft: () => "触发上下文事件",
+        countUserMessages: () => 1,
+        activeModel: "claude-sonnet-4-5",
+        isWorkspaceSaving: () => false,
+        getPendingNewWorkspace: () => null,
+        resetPendingWorkspace: vi.fn(),
+        pinChatToBottom: vi.fn(),
+        sessionSink,
+        approvalsActions: {
+          recordApprovalRequested: vi.fn(),
+          recordApprovalResolved: vi.fn(),
+          abortRunApprovals: vi.fn(),
+        },
+      }),
+    );
+
+    await act(async () => {
+      result.current.handleSend();
+      await Promise.resolve();
+    });
+
+    const emit = (ev: ChatStreamEnvelope) => {
+      act(() => {
+        capturedOptions?.onEvent(ev);
+      });
+    };
+
+    const status = {
+      usedTokens: 50_000,
+      breakdown: {
+        systemTokens: 1_000,
+        toolsTokens: 2_000,
+        summaryTokens: 0,
+        conversationTokens: 30_000,
+        toolIoTokens: 17_000,
+        mediaTokens: 0,
+      },
+      windowTokens: 100_000,
+      windowTokensKnown: true,
+      inputBudgetTokens: 90_000,
+      autoCompactThresholdTokens: 76_500,
+      usageSource: "exact" as const,
+      compactionRecommended: false,
+      appliedMicroPrune: false,
+      appliedHardTruncate: false,
+    };
+    const compaction = {
+      id: "cmp-stream",
+      sessionId: "sess-ctx",
+      anchorTurnSeq: 1,
+      sourceMaxSeq: 2,
+      firstKeptSeq: 3,
+      summaryText: "摘要",
+      triggerKind: "auto" as const,
+      tokensBefore: 50_000,
+      tokensAfter: 12_000,
+      readFiles: [],
+      modifiedFiles: [],
+      createdAtMs: 1000,
+    };
+
+    emit({ sessionId: "sess-ctx", runId: "run-ctx", seq: 0, type: "context_status_updated", stepIndex: 0, status });
+    emit({ sessionId: "sess-ctx", runId: "run-ctx", seq: 1, type: "context_compaction_started", triggerKind: "auto" });
+    emit({ sessionId: "sess-ctx", runId: "run-ctx", seq: 2, type: "context_compacted", compaction });
+    emit({ sessionId: "sess-ctx", runId: "run-ctx", seq: 3, type: "context_compaction_failed", triggerKind: "overflow_recovery", error: "超时" });
+    emit({ sessionId: "sess-ctx", runId: "run-ctx", seq: 4, type: "run_finished", outcome: "completed", usage: { inputTokens: 1, outputTokens: 1 }, finishedAtMs: 2000 });
+
+    expect(sessionSink.updateContextStatus).toHaveBeenCalledWith("sess-ctx", status);
+    expect(sessionSink.setStreamCompacting).toHaveBeenCalledWith("sess-ctx", "auto");
+    expect(sessionSink.recordStreamCompacted).toHaveBeenCalledWith("sess-ctx", compaction);
+    expect(sessionSink.recordStreamCompactionFailed).toHaveBeenCalledWith("sess-ctx", "overflow_recovery", "超时");
+    expect(sessionSink.setStreamCompacting).toHaveBeenLastCalledWith("sess-ctx", null);
+    expect(sessionSink.refreshSessionContextStatus).toHaveBeenCalledWith("sess-ctx");
+  });
 });

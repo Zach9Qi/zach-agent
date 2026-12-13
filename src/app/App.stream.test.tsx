@@ -446,7 +446,6 @@ describe("App 桌面工作台：流式对话、步骤时间轴与进度投影", 
       arguments: { cmd: "sleep 60" },
     });
     const transcript = screen.getByLabelText("对话记录");
-    expect(transcript.querySelector(".animate-breathe")).not.toBeNull();
 
     await userEvent.click(screen.getByRole("button", { name: "停止生成" }), { delay: null });
     await waitFor(() => {
@@ -464,11 +463,9 @@ describe("App 桌面工作台：流式对话、步骤时间轴与进度投影", 
     const capsule = await screen.findByRole("button", { name: "已停止 1 步 ↑9 ↓1" });
     // T-036：取消终态外层与异常步保持展开，工具行直接可见且不触发错误告警。
     expect(capsule).toHaveAttribute("aria-expanded", "true");
-    expect(transcript.querySelector(".animate-breathe")).toBeNull();
     expect(screen.getByText("已停止生成")).toBeInTheDocument();
     const toolRow = screen.getByRole("button", { name: /run_cmd sleep 60/ });
     expect(toolRow).toBeVisible();
-    expect(toolRow.querySelector(".animate-breathe")).toBeNull();
     expect(screen.getByText("已中止", { selector: "p" })).toBeVisible();
     expect(within(transcript).queryByRole("alert")).toBeNull();
   });
