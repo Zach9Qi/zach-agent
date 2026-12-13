@@ -17,7 +17,7 @@ describe("ChatWorkspace 消息时间戳、复制、回退与会话统计信息�
     const failedTs = new Date(2026, 11, 9, 9, 11, 20).getTime();
     const streamingTs = new Date(2026, 11, 9, 9, 12, 30).getTime();
 
-    const { container } = renderWorkspace({
+    renderWorkspace({
       messages: [
         { id: "s1:msg:0", role: "user", content: "第一轮提问", createdAtMs: userTs },
         {
@@ -27,73 +27,27 @@ describe("ChatWorkspace 消息时间戳、复制、回退与会话统计信息�
           createdAtMs: completedTs,
           status: "completed",
           steps: [
-            {
-              id: "r1:step:0",
-              stepIndex: 0,
-              status: "completed",
-              text: "先读文件",
-              toolCalls: [
-                {
-                  toolUseId: "tu-1",
-                  toolName: "read",
-                  arguments: { path: "README.md" },
-                  status: "completed",
-                },
-              ],
-            },
-            {
-              id: "r1:step:1",
-              stepIndex: 1,
-              status: "completed",
-              text: "多步最终结论",
-              toolCalls: [],
-            },
+            { id: "r1:step:0", stepIndex: 0, status: "completed", text: "先读文件", toolCalls: [{ toolUseId: "tu-1", toolName: "read", arguments: { path: "README.md" }, status: "completed" }] },
+            { id: "r1:step:1", stepIndex: 1, status: "completed", text: "多步最终结论", toolCalls: [] },
           ],
         },
-        {
-          id: "s1:msg:2",
-          role: "assistant",
-          content: "中断前内容",
-          createdAtMs: cancelledTs,
-          status: "cancelled",
-        },
-        {
-          id: "s1:msg:3",
-          role: "assistant",
-          content: "步数上限内容",
-          createdAtMs: maxStepsTs,
-          status: "max_steps_exceeded",
-        },
-        {
-          id: "s1:msg:4",
-          role: "assistant",
-          content: "",
-          createdAtMs: failedTs,
-          status: "failed",
-        },
-        {
-          id: "s1:msg:5",
-          role: "assistant",
-          content: "正在流式输出",
-          createdAtMs: streamingTs,
-          status: "streaming",
-        },
+        { id: "s1:msg:2", role: "assistant", content: "中断前内容", createdAtMs: cancelledTs, status: "cancelled" },
+        { id: "s1:msg:3", role: "assistant", content: "步数上限内容", createdAtMs: maxStepsTs, status: "max_steps_exceeded" },
+        { id: "s1:msg:4", role: "assistant", content: "", createdAtMs: failedTs, status: "failed" },
+        { id: "s1:msg:5", role: "assistant", content: "正在流式输出", createdAtMs: streamingTs, status: "streaming" },
         { id: "msg-99", role: "user", content: "尚未落盘消息" },
       ],
     });
 
-    const userBlocks = container.querySelectorAll('[data-message-role="user"]');
-    expect(within(userBlocks[0] as HTMLElement).getByText("2026-12-09 09:08:07")).toBeVisible();
-    expect(userBlocks[1]?.querySelector("time")).toBeNull();
+    expect(screen.getByText("2026-12-09 09:08:07")).toBeVisible();
+    expect(screen.getByText("尚未落盘消息").closest("div")?.querySelector("time")).toBeNull();
 
-    const assistantBlocks = container.querySelectorAll('[data-message-role="assistant"]');
-    // 多步 ReAct 仅在最底部渲染一次时间。
+    const assistantBlocks = screen.getAllByRole("article");
     expect(assistantBlocks[0]?.querySelectorAll("time")).toHaveLength(1);
     expect(within(assistantBlocks[0] as HTMLElement).getByText("2026-12-09 09:08:25")).toBeVisible();
     expect(within(assistantBlocks[1] as HTMLElement).getByText("2026-12-09 09:09:10")).toBeVisible();
     expect(within(assistantBlocks[2] as HTMLElement).getByText("2026-12-09 09:10:15")).toBeVisible();
     expect(within(assistantBlocks[3] as HTMLElement).getByText("2026-12-09 09:11:20")).toBeVisible();
-    // streaming 状态不显示时间。
     expect(assistantBlocks[4]?.querySelector("time")).toBeNull();
     expect(screen.queryByText("2026-12-09 09:12:30")).toBeNull();
   });
@@ -196,84 +150,24 @@ describe("ChatWorkspace 消息时间戳、复制、回退与会话统计信息�
     await user.click(firstRewindBtn);
     expect(onRequestRewind).toHaveBeenCalledWith(committedMsg);
 
-    // 生成中禁用。
-    rerender(
+    const makeWs = (opts: { isDesktop?: boolean; isStreaming?: boolean; busy?: boolean }) => (
       <ChatWorkspace
-        isDesktop={true}
+        isDesktop={opts.isDesktop ?? true}
         onOpenSettings={vi.fn()}
-        runtime={{
-          status: readyStatus,
-          loading: false,
-          error: null,
-        }}
-        conversation={{
-          messages: [committedMsg],
-          draft: EMPTY_COMPOSER_DRAFT,
-          isStreaming: true,
-          error: null,
-          onDraftChange: vi.fn(),
-          onSend: vi.fn(),
-          onStop: vi.fn(),
-        }}
-        rewind={{
-          onRequest: onRequestRewind,
-        }}
-      />,
+        runtime={{ status: readyStatus, loading: false, error: null }}
+        conversation={{ messages: [committedMsg], draft: EMPTY_COMPOSER_DRAFT, isStreaming: opts.isStreaming ?? false, error: null, onDraftChange: vi.fn(), onSend: vi.fn(), onStop: vi.fn() }}
+        rewind={{ busy: opts.busy ?? false, onRequest: onRequestRewind }}
+      />
     );
+
+    rerender(makeWs({ isStreaming: true }));
     expect(screen.getByRole("button", { name: "回退到此消息" })).toBeDisabled();
 
-    // 非桌面预览态禁用。
-    rerender(
-      <ChatWorkspace
-        isDesktop={false}
-        onOpenSettings={vi.fn()}
-        runtime={{
-          status: readyStatus,
-          loading: false,
-          error: null,
-        }}
-        conversation={{
-          messages: [committedMsg],
-          draft: EMPTY_COMPOSER_DRAFT,
-          isStreaming: false,
-          error: null,
-          onDraftChange: vi.fn(),
-          onSend: vi.fn(),
-          onStop: vi.fn(),
-        }}
-        rewind={{
-          onRequest: onRequestRewind,
-        }}
-      />,
-    );
+    rerender(makeWs({ isDesktop: false }));
     expect(screen.getByRole("button", { name: "回退到此消息" })).toBeDisabled();
 
-    // 回退准备中/繁忙态标记 aria-busy 并拦截重入点击（不置 DOM disabled 以避免弹窗前失焦）。
     onRequestRewind.mockClear();
-    rerender(
-      <ChatWorkspace
-        isDesktop={true}
-        onOpenSettings={vi.fn()}
-        runtime={{
-          status: readyStatus,
-          loading: false,
-          error: null,
-        }}
-        conversation={{
-          messages: [committedMsg],
-          draft: EMPTY_COMPOSER_DRAFT,
-          isStreaming: false,
-          error: null,
-          onDraftChange: vi.fn(),
-          onSend: vi.fn(),
-          onStop: vi.fn(),
-        }}
-        rewind={{
-          busy: true,
-          onRequest: onRequestRewind,
-        }}
-      />,
-    );
+    rerender(makeWs({ busy: true }));
     const busyRewindBtn = screen.getByRole("button", { name: "回退到此消息" });
     expect(busyRewindBtn).toHaveAttribute("aria-busy", "true");
     await user.click(busyRewindBtn);
@@ -281,163 +175,83 @@ describe("ChatWorkspace 消息时间戳、复制、回退与会话统计信息�
   });
 
   it("T-073 输入舱下方按需渲染会话统计信息带（总耗时、速率、缓存命中），无步骤时整行隐藏", () => {
+    const makeMetricsWs = (messages: ChatMessage[], compactions?: { id: string; costMicroUsd?: number }[]) => (
+      <ChatWorkspace
+        isDesktop
+        onOpenSettings={vi.fn()}
+        runtime={{ status: readyStatus, loading: false, error: null }}
+        conversation={{ messages, draft: EMPTY_COMPOSER_DRAFT, isStreaming: false, error: null, onDraftChange: vi.fn(), onSend: vi.fn(), onStop: vi.fn() }}
+        {...(compactions
+          ? {
+              compaction: {
+                items: compactions.map((c) => ({
+                  ...c,
+                  sessionId: "sess-1",
+                  anchorTurnSeq: 0,
+                  sourceMaxSeq: 1,
+                  firstKeptSeq: 2,
+                  summaryText: "摘要",
+                  triggerKind: "manual" as const,
+                  tokensBefore: 1000,
+                  tokensAfter: 200,
+                  readFiles: [],
+                  modifiedFiles: [],
+                  createdAtMs: 1_700_000_002_000,
+                })),
+              },
+            }
+          : {})}
+      />
+    );
+
     const { rerender } = renderWorkspace({
       messages: [
         { id: "u-1", role: "user", content: "纯文本问答", createdAtMs: 1_700_000_000_000 },
-        {
-          id: "a-1",
-          role: "assistant",
-          content: "直接回答",
-          createdAtMs: 1_700_000_001_000,
-          status: "completed",
-        },
+        { id: "a-1", role: "assistant", content: "直接回答", createdAtMs: 1_700_000_001_000, status: "completed" },
       ],
     });
     expect(screen.queryByRole("region", { name: "会话统计" })).toBeNull();
 
-    // 仅含耗时的步骤：只渲染耗时，不虚构速率与 0% 缓存命中。
-    rerender(
-      <ChatWorkspace
-        isDesktop={true}
-        onOpenSettings={vi.fn()}
-        runtime={{
-          status: readyStatus,
-          loading: false,
-          error: null,
-        }}
-        conversation={{
-          messages: [
-                    { id: "u-1", role: "user", content: "执行一次", createdAtMs: 1_700_000_000_000 },
-                    {
-                      id: "a-1",
-                      role: "assistant",
-                      content: "完成",
-                      createdAtMs: 1_700_000_002_000,
-                      status: "completed",
-                      steps: [
-                        {
-                          id: "r1:step:0",
-                          stepIndex: 0,
-                          status: "completed",
-                          durationMs: 18_400,
-                          toolCalls: [],
-                        },
-                      ],
-                    },
-                  ],
-          draft: EMPTY_COMPOSER_DRAFT,
-          isStreaming: false,
-          error: null,
-          onDraftChange: vi.fn(),
-          onSend: vi.fn(),
-          onStop: vi.fn(),
-        }}
-      />,
-    );
+    rerender(makeMetricsWs([
+      { id: "u-1", role: "user", content: "执行一次", createdAtMs: 1_700_000_000_000 },
+      { id: "a-1", role: "assistant", content: "完成", createdAtMs: 1_700_000_002_000, status: "completed", steps: [{ id: "r1:step:0", stepIndex: 0, status: "completed", durationMs: 18_400, toolCalls: [] }] },
+    ]));
     const partialBar = screen.getByRole("region", { name: "会话统计" });
     expect(partialBar).toHaveTextContent("耗时 18.4s");
     expect(partialBar).not.toHaveTextContent("tok/s");
     expect(partialBar).not.toHaveTextContent("缓存命中");
 
-    // 完整上报耗时、速率与缓存读：三项同时渲染并附精确悬浮说明。
-    rerender(
-      <ChatWorkspace
-        isDesktop={true}
-        onOpenSettings={vi.fn()}
-        runtime={{
-          status: readyStatus,
-          loading: false,
-          error: null,
-        }}
-        conversation={{
-          messages: [
-                    { id: "u-1", role: "user", content: "多步分析", createdAtMs: 1_700_000_000_000 },
-                    {
-                      id: "a-1",
-                      role: "assistant",
-                      content: "分析完成",
-                      createdAtMs: 1_700_000_084_000,
-                      status: "completed",
-                      steps: [
-                        {
-                          id: "r1:step:0",
-                          stepIndex: 0,
-                          status: "completed",
-                          durationMs: 84_000,
-                          firstTokenMs: 400,
-                          modelDurationMs: 2_400,
-                          usage: {
-                            inputTokens: 1_000,
-                            outputTokens: 125,
-                            cacheReadTokens: 740,
-                          },
-                          toolCalls: [],
-                        },
-                      ],
-                    },
-                  ],
-          draft: EMPTY_COMPOSER_DRAFT,
-          isStreaming: false,
-          error: null,
-          onDraftChange: vi.fn(),
-          onSend: vi.fn(),
-          onStop: vi.fn(),
-        }}
-      />,
-    );
+    rerender(makeMetricsWs([
+      { id: "u-1", role: "user", content: "多步分析", createdAtMs: 1_700_000_000_000 },
+      {
+        id: "a-1",
+        role: "assistant",
+        content: "分析完成",
+        createdAtMs: 1_700_000_084_000,
+        status: "completed",
+        steps: [{ id: "r1:step:0", stepIndex: 0, status: "completed", durationMs: 84_000, firstTokenMs: 400, modelDurationMs: 2_400, usage: { inputTokens: 1_000, outputTokens: 125, cacheReadTokens: 740 }, toolCalls: [] }],
+      },
+    ]));
     const fullBar = screen.getByRole("region", { name: "会话统计" });
-    expect(fullBar).toHaveTextContent("耗时 1m 24s");
-    expect(fullBar).toHaveTextContent("62.5 tok/s");
-    expect(fullBar).toHaveTextContent("缓存命中 74%");
-    expect(fullBar.querySelector("[data-session-duration]")).toHaveAttribute(
-      "title",
-      "本会话累计执行耗时 1m 24s（统计 1 步）",
-    );
-    expect(fullBar.querySelector("[data-session-rate]")).toHaveAttribute(
-      "title",
-      "本会话平均速率 62.5 tok/s：下行 125 / 纯生成 2.0s（统计 1 步）",
-    );
-    expect(fullBar.querySelector("[data-session-cache]")).toHaveAttribute(
-      "title",
-      "本会话缓存命中 74%：缓存读 740 / 上行 1,000（统计 1 步）",
-    );
-    expect(fullBar.querySelector("[data-session-cost]")).toBeNull();
+    expect(within(fullBar).getByTitle("本会话累计执行耗时 1m 24s（统计 1 步）")).toHaveTextContent("耗时 1m 24s");
+    expect(within(fullBar).getByTitle("本会话平均速率 62.5 tok/s：下行 125 / 纯生成 2.0s（统计 1 步）")).toHaveTextContent("62.5 tok/s");
+    expect(within(fullBar).getByTitle("本会话缓存命中 74%：缓存读 740 / 上行 1,000（统计 1 步）")).toHaveTextContent("缓存命中 74%");
+    expect(fullBar).not.toHaveTextContent("费用");
   });
 
   it("SessionMetricsBar 按需渲染会话费用：区分 $0 免费与未知省略，混合未定价 tooltip 标明统计范围", () => {
     const { rerender } = renderWorkspace({
       messages: [
         { id: "u1", role: "user", content: "免费模型" },
-        {
-          id: "a1",
-          role: "assistant",
-          content: "ok",
-          status: "completed",
-          steps: [
-            {
-              id: "s-free:0",
-              stepIndex: 0,
-              status: "completed",
-              durationMs: 200,
-              costMicroUsd: 0,
-              stopReason: { kind: "end_turn" },
-              toolCalls: [],
-            },
-          ],
-        },
+        { id: "a1", role: "assistant", content: "ok", status: "completed", steps: [{ id: "s-free:0", stepIndex: 0, status: "completed", durationMs: 200, costMicroUsd: 0, stopReason: { kind: "end_turn" }, toolCalls: [] }] },
       ],
     });
-
     const freeBar = screen.getByRole("region", { name: "会话统计" });
-    expect(freeBar.querySelector("[data-session-cost]")).toHaveTextContent("费用 $0");
-    expect(freeBar.querySelector("[data-session-cost]")).toHaveAttribute(
-      "title",
-      "本会话累计费用 $0（统计 1 步）",
-    );
+    expect(within(freeBar).getByTitle("本会话累计费用 $0（统计 1 步）")).toHaveTextContent("费用 $0");
 
     rerender(
       <ChatWorkspace
-        isDesktop={true}
+        isDesktop
         onOpenSettings={vi.fn()}
         runtime={{ status: readyStatus, loading: false, error: null }}
         conversation={{
@@ -449,25 +263,8 @@ describe("ChatWorkspace 消息时间戳、复制、回退与会话统计信息�
               content: "done",
               status: "completed",
               steps: [
-                {
-                  id: "s-mix:0",
-                  stepIndex: 0,
-                  status: "completed",
-                  durationMs: 300,
-                  costMicroUsd: 700,
-                  stopReason: { kind: "tool_use" },
-                  usage: { inputTokens: 100, outputTokens: 20 },
-                  toolCalls: [],
-                },
-                {
-                  id: "s-mix:1",
-                  stepIndex: 1,
-                  status: "completed",
-                  durationMs: 200,
-                  stopReason: { kind: "end_turn" },
-                  usage: { inputTokens: 50, outputTokens: 10 },
-                  toolCalls: [],
-                },
+                { id: "s-mix:0", stepIndex: 0, status: "completed", durationMs: 300, costMicroUsd: 700, stopReason: { kind: "tool_use" }, usage: { inputTokens: 100, outputTokens: 20 }, toolCalls: [] },
+                { id: "s-mix:1", stepIndex: 1, status: "completed", durationMs: 200, stopReason: { kind: "end_turn" }, usage: { inputTokens: 50, outputTokens: 10 }, toolCalls: [] },
               ],
             },
           ],
@@ -478,34 +275,10 @@ describe("ChatWorkspace 消息时间戳、复制、回退与会话统计信息�
           onSend: vi.fn(),
           onStop: vi.fn(),
         }}
-        compaction={{
-          items: [
-            {
-              id: "cmp-cost",
-              sessionId: "sess-1",
-              anchorTurnSeq: 0,
-              sourceMaxSeq: 1,
-              firstKeptSeq: 2,
-              summaryText: "摘要",
-              triggerKind: "manual",
-              tokensBefore: 1000,
-              tokensAfter: 200,
-              costMicroUsd: 550,
-              readFiles: [],
-              modifiedFiles: [],
-              createdAtMs: 1_700_000_002_000,
-            },
-          ],
-        }}
+        compaction={{ items: [{ id: "cmp-cost", sessionId: "sess-1", anchorTurnSeq: 0, sourceMaxSeq: 1, firstKeptSeq: 2, summaryText: "摘要", triggerKind: "manual", tokensBefore: 1000, tokensAfter: 200, costMicroUsd: 550, readFiles: [], modifiedFiles: [], createdAtMs: 1_700_000_002_000 }] }}
       />,
     );
-
     const mixBar = screen.getByRole("region", { name: "会话统计" });
-    const costNode = mixBar.querySelector("[data-session-cost]") as HTMLElement;
-    expect(costNode).toHaveTextContent("费用 $0.001");
-    expect(costNode).toHaveAttribute(
-      "title",
-      "本会话累计费用 $0.00125（仅统计已定价步骤：已统计 1 步 与 1 次压缩，另有 1 步未定价）",
-    );
+    expect(within(mixBar).getByTitle("本会话累计费用 $0.00125（仅统计已定价步骤：已统计 1 步 与 1 次压缩，另有 1 步未定价）")).toHaveTextContent("费用 $0.001");
   });
 });

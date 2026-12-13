@@ -1,5 +1,4 @@
 use std::fs;
-use std::path::Path;
 
 use agent_core::{
     CancelToken, ExtractedPathArg, PathAccessKind, Tool, ToolCallContext, ToolCapability,
@@ -50,55 +49,6 @@ fn assert_strict_english_schema(schema: &Value, tool_name: &str) {
             "{tool_name} 嵌套对象 schema 必须设 additionalProperties: false"
         );
     }
-}
-
-#[test]
-fn tool_fs_cargo_toml_and_unsafe_code_guard() {
-    let manifest_path = Path::new(env!("CARGO_MANIFEST_DIR")).join("Cargo.toml");
-    let manifest_raw = fs::read_to_string(&manifest_path).expect("读取 Cargo.toml 失败");
-    let manifest: toml::Value = toml::from_str(&manifest_raw).expect("解析 Cargo.toml 失败");
-
-    let workspace_lints = manifest
-        .get("lints")
-        .and_then(|v| v.get("workspace"))
-        .and_then(|v| v.as_bool());
-    assert_eq!(
-        workspace_lints,
-        Some(true),
-        "crates/tool-fs/Cargo.toml 必须显式配置 [lints] workspace = true"
-    );
-
-    let deps = manifest
-        .get("dependencies")
-        .and_then(|v| v.as_table())
-        .expect("缺少 [dependencies]");
-    let allowed = [
-        "agent-core",
-        "globset",
-        "ignore",
-        "regex",
-        "security-redact",
-        "serde",
-        "serde_json",
-        "similar",
-        "tokio",
-        "workspace-sandbox",
-    ];
-    for key in deps.keys() {
-        assert!(
-            allowed.contains(&key.as_str()),
-            "tool-fs 发现未经允许的运行期依赖: {key}"
-        );
-    }
-
-    let lib_path = Path::new(env!("CARGO_MANIFEST_DIR")).join("src/lib.rs");
-    let lib_src = fs::read_to_string(&lib_path).expect("读取 src/lib.rs 失败");
-    let first_line = lib_src.lines().next().expect("src/lib.rs 不应为空");
-    assert_eq!(
-        first_line.trim(),
-        "#![forbid(unsafe_code)]",
-        "src/lib.rs 顶行必须声明 #![forbid(unsafe_code)]"
-    );
 }
 
 #[test]

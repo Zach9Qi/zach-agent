@@ -357,14 +357,9 @@ describe("SettingsView 安全与权限：三分组、串行回滚与工作区持
     });
 
     const modeGroup = screen.getByRole("radiogroup", { name: "新会话默认权限模式" });
-    const modeSection = modeGroup.closest('[data-security-group="mode"]');
-    const protectedSection = screen
-      .getByRole("group", { name: "敏感文件保护" })
-      .closest('[data-security-group="protected-paths"]');
-    expect(modeSection).not.toBeNull();
-    expect(protectedSection).not.toBeNull();
-    if (!(modeSection instanceof HTMLElement) || !(protectedSection instanceof HTMLElement)) {
-      throw new Error("缺少安全分组容器");
+    const protectedSection = screen.getByRole("group", { name: "敏感文件保护" }).parentElement;
+    if (!(protectedSection instanceof HTMLElement)) {
+      throw new Error("缺少敏感文件保护容器");
     }
 
     // 场景 1：先切换默认模式并挂起保存，期间点击清空工作区；必须等模式保存完成后再发出 revoke_workspace_trust。
@@ -426,7 +421,7 @@ describe("SettingsView 安全与权限：三分组、串行回滚与工作区持
     expect(within(protectedSection).getByRole("alert")).toHaveTextContent(
       "受保护路径模式不能包含控制字符",
     );
-    expect(within(modeSection).queryByRole("alert")).toBeNull();
+    expect(screen.getAllByRole("alert")).toHaveLength(1);
     expect(within(modeGroup).getByRole("radio", { name: "标准协作" })).toHaveAttribute(
       "aria-checked",
       "true",

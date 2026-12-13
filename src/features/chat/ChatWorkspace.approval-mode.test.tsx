@@ -71,7 +71,7 @@ describe("ChatWorkspace 权限模式胶囊、Shift+Tab 快捷键与 read_only �
 
     const trigger = screen.getByRole("button", { name: "权限模式：标准协作" });
     expect(trigger).toHaveTextContent("标准协作");
-    expect(document.querySelector("[data-read-only-hint]")).toBeNull();
+    expect(screen.queryByText("仅查看模式：禁止修改文件与执行命令")).toBeNull();
 
     await user.click(trigger);
     const dialog = screen.getByRole("dialog", { name: "会话权限模式" });
@@ -179,9 +179,7 @@ describe("ChatWorkspace 权限模式胶囊、Shift+Tab 快捷键与 read_only �
         }}
       />,
     );
-    const hint = document.querySelector("[data-read-only-hint]");
-    expect(hint).not.toBeNull();
-    expect(hint).toHaveTextContent("仅查看模式：禁止修改文件与执行命令");
+    expect(screen.getByText("仅查看模式：禁止修改文件与执行命令")).toBeVisible();
   });
 
   it("Shift+Tab 仅在 <textarea> 非 IME/非忙碌/无弹窗时循环切换模式，其他场景绝不拦截", async () => {

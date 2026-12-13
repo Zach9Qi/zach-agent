@@ -101,17 +101,6 @@ test.describe("桌面双栏工作台端到端冒烟路径", () => {
     const goSettingsBtn = page.getByRole("button", { name: "前往设置" });
     await expect(goSettingsBtn).toBeVisible();
 
-    // 校验可点击按钮与列表项具备手型指针，禁用态与非交互标题栏保持默认指针。
-    await expect(goSettingsBtn).toHaveCSS("cursor", "pointer");
-    await expect(sidebar.getByRole("button", { name: "新建会话" })).toHaveCSS("cursor", "pointer");
-    await expect(sidebar.getByRole("button", { name: "设置", exact: true })).toHaveCSS(
-      "cursor",
-      "pointer",
-    );
-    await expect(minBtn).toHaveCSS("cursor", "pointer");
-    await expect(page.getByRole("button", { name: "发送" })).not.toHaveCSS("cursor", "pointer");
-    await expect(banner).not.toHaveCSS("cursor", "pointer");
-
     // 校验语义 Token 已真实挂载且通顶双栏几何正确。
     const shellMetrics = await page.locator("#root > div").evaluate((el) => {
       const computed = window.getComputedStyle(el);

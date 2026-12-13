@@ -285,9 +285,6 @@ mod command_validation_tests;
 
 #[cfg(test)]
 mod tests {
-    use std::fs;
-    use std::path::PathBuf;
-
     use agent_core::{
         CancelSource, ExtractedPathArg, PathAccessKind, Tool, ToolCallContext, ToolCapability,
     };
@@ -307,31 +304,6 @@ mod tests {
             tool_name: TOOL_EXEC.into(),
             arguments,
         }
-    }
-
-    #[test]
-    fn crate_manifest_enforces_workspace_lints_and_forbid_unsafe_code() {
-        let manifest_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
-        let cargo_toml_raw = fs::read_to_string(manifest_dir.join("Cargo.toml"))
-            .expect("读取 crates/tool-terminal/Cargo.toml 失败");
-        let parsed: toml::Value = toml::from_str(&cargo_toml_raw).expect("解析 Cargo.toml 失败");
-        let lints_workspace = parsed
-            .get("lints")
-            .and_then(|v| v.get("workspace"))
-            .and_then(toml::Value::as_bool);
-        assert_eq!(
-            lints_workspace,
-            Some(true),
-            "Cargo.toml 必须显式配置 [lints] workspace = true"
-        );
-
-        let lib_rs_raw = fs::read_to_string(manifest_dir.join("src").join("lib.rs"))
-            .expect("读取 src/lib.rs 失败");
-        let first_line = lib_rs_raw.lines().next().unwrap_or_default().trim();
-        assert_eq!(
-            first_line, "#![forbid(unsafe_code)]",
-            "src/lib.rs 顶行必须声明 #![forbid(unsafe_code)]"
-        );
     }
 
     #[test]

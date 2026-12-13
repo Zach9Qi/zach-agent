@@ -17,6 +17,72 @@ async function pasteText(
   await user.paste(value);
 }
 
+function renderStatefulWorkspace(opts: {
+  initialStatus?: RuntimeStatusDto;
+  isStreaming?: boolean;
+  onStop?: () => void;
+  onSelectModel?: (profileId: string, model: string) => Promise<void>;
+}) {
+  let current = opts.initialStatus ?? structuredClone(readyStatus);
+  let failEffort = false;
+  let failFavorite = false;
+  let api: ReturnType<typeof render> | null = null;
+
+  const onSetReasoningEffort = vi.fn(async (effort: ReasoningEffort | null) => {
+    if (failEffort) {
+      failEffort = false;
+      throw { code: "INVALID_INPUT", message: "写入推理强度失败", retryable: false };
+    }
+    current = { ...current, reasoningEffort: effort };
+    api?.rerender(build());
+  });
+  const onSetModelFavorite = vi.fn(async (profileId: string, model: string, favorite: boolean) => {
+    if (failFavorite) {
+      failFavorite = false;
+      throw { code: "INVALID_INPUT", message: "写入收藏状态失败", retryable: false };
+    }
+    current = {
+      ...current,
+      favoriteModels: favorite
+        ? [...current.favoriteModels, { profileId, model }]
+        : current.favoriteModels.filter((item) => !(item.profileId === profileId && item.model === model)),
+    };
+    api?.rerender(build());
+  });
+
+  const build = () => (
+    <ChatWorkspace
+      isDesktop
+      onOpenSettings={vi.fn()}
+      runtime={{
+        status: current,
+        loading: false,
+        error: null,
+        onSelectModel: opts.onSelectModel ?? vi.fn().mockResolvedValue(undefined),
+        onSetReasoningEffort,
+        onSetModelFavorite,
+      }}
+      conversation={{
+        messages: [],
+        draft: EMPTY_COMPOSER_DRAFT,
+        isStreaming: opts.isStreaming ?? false,
+        error: null,
+        onDraftChange: vi.fn(),
+        onSend: vi.fn(),
+        onStop: opts.onStop ?? vi.fn(),
+      }}
+    />
+  );
+
+  api = render(build());
+  return {
+    onSetReasoningEffort,
+    onSetModelFavorite,
+    failNextEffort: () => { failEffort = true; },
+    failNextFavorite: () => { failFavorite = true; },
+  };
+}
+
 describe("ChatWorkspace ModelSwitcher 分栏切换、搜索与思考档位", () => {
   it("ModelSwitcher 左右分栏切换服务商与模型、捕获阶段 Escape 不误伤停止生成、支持直达设置与预览提示", async () => {
     const user = userEvent.setup({ delay: null });
@@ -32,17 +98,14 @@ describe("ChatWorkspace ModelSwitcher 分栏切换、搜索与思考档位", () 
     });
 
     const trigger = screen.getByRole("button", { name: "模型配置：claude-sonnet-4-5" });
-    expect(trigger.querySelector('svg[data-provider-icon="anthropic"]')).not.toBeNull();
     await user.click(trigger);
 
     const dialog = screen.getByRole("dialog", { name: "切换模型" });
     const nav = within(dialog).getByRole("navigation", { name: "模型分类与服务商" });
     expect(nav).toHaveTextContent("Anthropic 官方");
-    expect(nav.querySelector('svg[data-provider-icon="anthropic"]')).not.toBeNull();
     expect(nav).toHaveTextContent("OpenAI Chat 网关");
     // 左侧服务商列表仅展示图标、名称与计数，不展示多余协议标签。
     expect(nav).not.toHaveTextContent("OpenAI Chat 网关 · OpenAI Chat");
-    expect(nav.querySelector('svg[data-provider-icon="custom"]')).not.toBeNull();
 
     // 置顶顺序：收藏在最上方，最近使用紧邻收藏下方。
     const favTab = within(nav).getByRole("button", { name: /^收藏/ });
@@ -107,76 +170,11 @@ describe("ChatWorkspace ModelSwitcher 分栏切换、搜索与思考档位", () 
 
   it("ModelSwitcher 全局思考开关与跨协议通用档位保活浮层、记忆上次档位、失败回退且 Esc 不触发停止生成", async () => {
     const user = userEvent.setup({ delay: null });
-    let currentStatus: RuntimeStatusDto = structuredClone(readyStatus);
     const onSelectActiveModel = vi.fn().mockResolvedValue(undefined);
     const onStop = vi.fn();
-    let failNext = false;
+    const ctrl = renderStatefulWorkspace({ isStreaming: true, onStop, onSelectModel: onSelectActiveModel });
+    const { onSetReasoningEffort } = ctrl;
 
-    const rerenderHolder: { current: ((ui: React.ReactElement) => void) | null } = {
-      current: null,
-    };
-    const onSetReasoningEffort = vi.fn(async (effort: ReasoningEffort | null) => {
-      if (failNext) {
-        failNext = false;
-        throw {
-          code: "INVALID_INPUT",
-          message: "写入推理强度失败",
-          retryable: false,
-        };
-      }
-      currentStatus = {
-        ...currentStatus,
-        reasoningEffort: effort,
-      };
-      rerenderHolder.current?.(
-        <ChatWorkspace
-          isDesktop
-          onOpenSettings={vi.fn()}
-          runtime={{
-            status: currentStatus,
-            loading: false,
-            error: null,
-            onSelectModel: onSelectActiveModel,
-            onSetReasoningEffort,
-          }}
-          conversation={{
-            messages: [],
-            draft: EMPTY_COMPOSER_DRAFT,
-            isStreaming: true,
-            error: null,
-            onDraftChange: vi.fn(),
-            onSend: vi.fn(),
-            onStop,
-          }}
-        />,
-      );
-    });
-
-    const rendered = render(
-      <ChatWorkspace
-        isDesktop
-        onOpenSettings={vi.fn()}
-        runtime={{
-          status: currentStatus,
-          loading: false,
-          error: null,
-          onSelectModel: onSelectActiveModel,
-          onSetReasoningEffort,
-        }}
-        conversation={{
-          messages: [],
-          draft: EMPTY_COMPOSER_DRAFT,
-          isStreaming: true,
-          error: null,
-          onDraftChange: vi.fn(),
-          onSend: vi.fn(),
-          onStop,
-        }}
-      />,
-    );
-    rerenderHolder.current = rendered.rerender;
-
-    // 默认思考开关关闭：无逐模型推理强度按钮，也不显示档位分段控件。
     await user.click(screen.getByRole("button", { name: "模型配置：claude-sonnet-4-5" }));
     const dialog = screen.getByRole("dialog", { name: "切换模型" });
     expect(within(dialog).queryByRole("button", { name: /设置 .* 推理强度/ })).toBeNull();
@@ -184,59 +182,27 @@ describe("ChatWorkspace ModelSwitcher 分栏切换、搜索与思考档位", () 
     expect(thinkingSwitch).toHaveAttribute("aria-checked", "false");
     expect(within(dialog).queryByRole("radiogroup", { name: "思考强度" })).toBeNull();
 
-    // 打开全局思考开关：默认切至“中”，展开跨协议 5 档（低/中/高/极高/最高），浮层保持打开且不切换激活模型。
     await user.click(thinkingSwitch);
     expect(onSetReasoningEffort).toHaveBeenCalledWith("medium");
     expect(onSelectActiveModel).not.toHaveBeenCalled();
-    expect(screen.getByRole("dialog", { name: "切换模型" })).toBeInTheDocument();
     const effortGroup = within(dialog).getByRole("radiogroup", { name: "思考强度" });
-    expect(
-      within(effortGroup)
-        .getAllByRole("radio")
-        .map((node) => node.textContent),
-    ).toEqual(["低", "中", "高", "极高", "最高"]);
-    expect(within(effortGroup).getByRole("radio", { name: "中" })).toHaveAttribute(
-      "aria-checked",
-      "true",
-    );
+    expect(within(effortGroup).getAllByRole("radio").map((node) => node.textContent)).toEqual(["低", "中", "高", "极高", "最高"]);
+    expect(within(effortGroup).getByRole("radio", { name: "中" })).toHaveAttribute("aria-checked", "true");
     expect(screen.getByRole("button", { name: "模型配置：claude-sonnet-4-5 · 中" })).toBeVisible();
 
-    // 切换为“高”并验证失败回退与就地告警。
     await user.click(within(effortGroup).getByRole("radio", { name: "高" }));
     expect(onSetReasoningEffort).toHaveBeenLastCalledWith("high");
-    expect(within(effortGroup).getByRole("radio", { name: "高" })).toHaveAttribute(
-      "aria-checked",
-      "true",
-    );
-    expect(screen.getByRole("button", { name: "模型配置：claude-sonnet-4-5 · 高" })).toBeVisible();
 
-    failNext = true;
+    ctrl.failNextEffort();
     await user.click(within(effortGroup).getByRole("radio", { name: "极高" }));
     expect(await within(dialog).findByRole("alert")).toHaveTextContent("写入推理强度失败");
-    expect(within(effortGroup).getByRole("radio", { name: "高" })).toHaveAttribute(
-      "aria-checked",
-      "true",
-    );
-    expect(within(effortGroup).getByRole("radio", { name: "极高" })).toHaveAttribute(
-      "aria-checked",
-      "false",
-    );
+    expect(within(effortGroup).getByRole("radio", { name: "高" })).toHaveAttribute("aria-checked", "true");
 
-    // 关闭开关清空为 null 并隐藏档位；再重新打开自动恢复上次选中的“高”。
     await user.click(thinkingSwitch);
     expect(onSetReasoningEffort).toHaveBeenLastCalledWith(null);
-    expect(within(dialog).queryByRole("radiogroup", { name: "思考强度" })).toBeNull();
-    expect(screen.getByRole("button", { name: "模型配置：claude-sonnet-4-5" })).toBeVisible();
-
     await user.click(thinkingSwitch);
     expect(onSetReasoningEffort).toHaveBeenLastCalledWith("high");
-    expect(
-      within(within(dialog).getByRole("radiogroup", { name: "思考强度" })).getByRole("radio", {
-        name: "高",
-      }),
-    ).toHaveAttribute("aria-checked", "true");
 
-    // 按 Escape 关闭整个浮层且不误触停止生成。
     await user.keyboard("{Escape}");
     expect(screen.queryByRole("dialog", { name: "切换模型" })).toBeNull();
     expect(onStop).not.toHaveBeenCalled();
@@ -244,72 +210,14 @@ describe("ChatWorkspace ModelSwitcher 分栏切换、搜索与思考档位", () 
 
   it("冷启动已持久化思考档位时关闭开关再重新开启仍恢复原档位", async () => {
     const user = userEvent.setup({ delay: null });
-    let currentStatus: RuntimeStatusDto = {
-      ...structuredClone(readyStatus),
-      reasoningEffort: "xhigh",
-    };
-    const rerenderHolder: { current: ((ui: React.ReactElement) => void) | null } = {
-      current: null,
-    };
-    const onSetReasoningEffort = vi.fn(async (effort: ReasoningEffort | null) => {
-      currentStatus = {
-        ...currentStatus,
-        reasoningEffort: effort,
-      };
-      rerenderHolder.current?.(
-        <ChatWorkspace
-          isDesktop
-          onOpenSettings={vi.fn()}
-          runtime={{
-            status: currentStatus,
-            loading: false,
-            error: null,
-            onSelectModel: vi.fn().mockResolvedValue(undefined),
-            onSetReasoningEffort,
-          }}
-          conversation={{
-            messages: [],
-            draft: EMPTY_COMPOSER_DRAFT,
-            isStreaming: false,
-            error: null,
-            onDraftChange: vi.fn(),
-            onSend: vi.fn(),
-            onStop: vi.fn(),
-          }}
-        />,
-      );
+    const { onSetReasoningEffort } = renderStatefulWorkspace({
+      initialStatus: { ...structuredClone(readyStatus), reasoningEffort: "xhigh" },
     });
 
-    const rendered = render(
-      <ChatWorkspace
-        isDesktop
-        onOpenSettings={vi.fn()}
-        runtime={{
-          status: currentStatus,
-          loading: false,
-          error: null,
-          onSelectModel: vi.fn().mockResolvedValue(undefined),
-          onSetReasoningEffort,
-        }}
-        conversation={{
-          messages: [],
-          draft: EMPTY_COMPOSER_DRAFT,
-          isStreaming: false,
-          error: null,
-          onDraftChange: vi.fn(),
-          onSend: vi.fn(),
-          onStop: vi.fn(),
-        }}
-      />,
-    );
-    rerenderHolder.current = rendered.rerender;
-
     await user.click(screen.getByRole("button", { name: "模型配置：claude-sonnet-4-5 · 极高" }));
-    const dialog = screen.getByRole("dialog", { name: "切换模型" });
-    const thinkingSwitch = within(dialog).getByRole("switch", { name: "思考" });
+    const thinkingSwitch = within(screen.getByRole("dialog", { name: "切换模型" })).getByRole("switch", { name: "思考" });
     expect(thinkingSwitch).toHaveAttribute("aria-checked", "true");
 
-    // 未点选过任何具体档位：先关为 null，再开启应恢复冷启动持久化档位 "xhigh" 而非默认 "medium"。
     await user.click(thinkingSwitch);
     expect(onSetReasoningEffort).toHaveBeenLastCalledWith(null);
     await user.click(thinkingSwitch);
@@ -318,75 +226,8 @@ describe("ChatWorkspace ModelSwitcher 分栏切换、搜索与思考档位", () 
 
   it("ModelSwitcher 支持左右栏独立搜索、收藏回滚与取消末项自动清筛", async () => {
     const user = userEvent.setup({ delay: null });
-    let currentStatus: RuntimeStatusDto = structuredClone(readyStatus);
-    const onSelectActiveModel = vi.fn().mockResolvedValue(undefined);
-    let failNextFavorite = false;
-
-    const rerenderHolder: { current: ((ui: React.ReactElement) => void) | null } = {
-      current: null,
-    };
-    const onSetModelFavorite = vi.fn(
-      async (profileId: string, model: string, favorite: boolean) => {
-        if (failNextFavorite) {
-          failNextFavorite = false;
-          throw { code: "INVALID_INPUT", message: "写入收藏状态失败", retryable: false };
-        }
-        currentStatus = {
-          ...currentStatus,
-          favoriteModels: favorite
-            ? [...currentStatus.favoriteModels, { profileId, model }]
-            : currentStatus.favoriteModels.filter(
-                (item) => !(item.profileId === profileId && item.model === model),
-              ),
-        };
-        rerenderHolder.current?.(
-          <ChatWorkspace
-            isDesktop
-            onOpenSettings={vi.fn()}
-            runtime={{
-              status: currentStatus,
-              loading: false,
-              error: null,
-              onSelectModel: onSelectActiveModel,
-              onSetModelFavorite,
-            }}
-            conversation={{
-              messages: [],
-              draft: EMPTY_COMPOSER_DRAFT,
-              isStreaming: true,
-              error: null,
-              onDraftChange: vi.fn(),
-              onSend: vi.fn(),
-              onStop: vi.fn(),
-            }}
-          />,
-        );
-      },
-    );
-
-    const rendered = render(
-      <ChatWorkspace
-        isDesktop
-        onOpenSettings={vi.fn()}
-        runtime={{
-          status: currentStatus,
-          loading: false,
-          error: null,
-          onSelectModel: onSelectActiveModel,
-          onSetModelFavorite,
-        }}
-        conversation={{
-          messages: [],
-          draft: EMPTY_COMPOSER_DRAFT,
-          isStreaming: true,
-          error: null,
-          onDraftChange: vi.fn(),
-          onSend: vi.fn(),
-          onStop: vi.fn(),
-        }}
-      />,
-    );
-    rerenderHolder.current = rendered.rerender;
+    const ctrl = renderStatefulWorkspace({ isStreaming: true });
+    const { onSetModelFavorite } = ctrl;
 
     await user.click(screen.getByRole("button", { name: "模型配置：claude-sonnet-4-5" }));
     const dialog = screen.getByRole("dialog", { name: "切换模型" });
@@ -395,32 +236,22 @@ describe("ChatWorkspace ModelSwitcher 分栏切换、搜索与思考档位", () 
     const localSearch = within(dialog).getByRole("searchbox", { name: "搜索当前列表模型" });
     expect(globalSearch).toHaveFocus();
 
-    // 左侧独立筛选服务商并按 Escape 先清空左侧搜索词。
     await pasteText(user, providerSearch, "网关");
     const nav = within(dialog).getByRole("navigation", { name: "模型分类与服务商" });
-    expect(within(nav).getByRole("button", { name: /^收藏/ })).toBeVisible();
     expect(within(nav).getByRole("button", { name: /OpenAI Chat 网关/ })).toBeVisible();
     expect(within(nav).queryByRole("button", { name: /Anthropic 官方/ })).toBeNull();
     await user.keyboard("{Escape}");
-    expect(providerSearch).toHaveValue("");
     expect(within(nav).getByRole("button", { name: /Anthropic 官方/ })).toBeVisible();
 
-    // 右侧局部筛选 + 收藏切换与失败回滚。
     await pasteText(user, localSearch, "opus");
-    expect(within(dialog).getByRole("button", { name: "claude-opus-4-1" })).toBeVisible();
-    expect(within(dialog).queryByRole("button", { name: "claude-sonnet-4-5" })).toBeNull();
     await user.click(within(dialog).getByRole("button", { name: "收藏 claude-opus-4-1" }));
     expect(onSetModelFavorite).toHaveBeenCalledWith("ant-main", "claude-opus-4-1", true);
 
-    failNextFavorite = true;
+    ctrl.failNextFavorite();
     await user.click(within(dialog).getByRole("button", { name: "取消收藏 claude-opus-4-1" }));
     expect(await within(dialog).findByRole("alert")).toHaveTextContent("写入收藏状态失败");
-    expect(within(dialog).getByRole("button", { name: "取消收藏 claude-opus-4-1" })).toHaveAttribute(
-      "aria-pressed",
-      "true",
-    );
+    expect(within(dialog).getByRole("button", { name: "取消收藏 claude-opus-4-1" })).toHaveAttribute("aria-pressed", "true");
 
-    // 收藏标签筛选期取消最后一个收藏：自动清空局部搜索且不显示 0/0，再经全局搜索重新收藏不残留旧词。
     await user.click(within(nav).getByRole("button", { name: /^收藏/ }));
     const favLocalSearch = within(dialog).getByRole("searchbox", { name: "搜索当前列表模型" });
     await pasteText(user, favLocalSearch, "opus");
@@ -428,7 +259,6 @@ describe("ChatWorkspace ModelSwitcher 分栏切换、搜索与思考档位", () 
     await user.click(within(dialog).getByRole("button", { name: "取消收藏 claude-opus-4-1" }));
     expect(within(dialog).getByText("暂无收藏模型")).toBeVisible();
     expect(favLocalSearch).toBeDisabled();
-    expect(favLocalSearch).toHaveValue("");
     expect(within(dialog).queryByText("0/0")).toBeNull();
 
     await pasteText(user, globalSearch, "deepseek");

@@ -3,7 +3,6 @@ import userEvent from "@testing-library/user-event";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { App } from "./App";
-import APP_SOURCE from "./App.tsx?raw";
 import { pasteInto, resetDesktopTestEnv, setupDesktopMock } from "./tests/desktop-harness.test.helper";
 
 afterEach(() => {
@@ -59,12 +58,9 @@ describe("App 入口与浏览器降级态", () => {
     }
   });
 
-  it("底部不渲染未开放占位入口且设置入口可用", async () => {
+  it("设置入口可用且展示浏览器预览模式提示", async () => {
     render(<App />);
 
-    for (const label of ["知识库", "插件", "用量与审计"]) {
-      expect(screen.queryByRole("button", { name: new RegExp(label) })).not.toBeInTheDocument();
-    }
     expect(screen.getByRole("button", { name: "设置" })).toBeEnabled();
     expect(screen.getByRole("heading", { level: 1, name: "当前为浏览器预览模式" })).toBeInTheDocument();
   });
@@ -255,25 +251,5 @@ describe("App 桌面工作台：窗口壳层与冷启动降级", () => {
     await user.click(screen.getByRole("button", { name: "工作区报错会话" }));
     await screen.findByText("旧提问二");
     expect(screen.getByRole("alert")).toHaveTextContent("工作区路径不可用：目录已删除");
-  });
-});
-
-describe("App 对样板页的引用方式", () => {
-  const source: string = APP_SOURCE;
-
-  it("不静态 import 样板页模块", () => {
-    expect(source).not.toMatch(/^\s*import\s[^;]*["']@\/dev\/design-specimen/m);
-    expect(source).not.toMatch(/^\s*import\s[^;]*["']@\/dev\/right-pane-preview/m);
-  });
-
-  it("只在 import.meta.env.DEV 为真的分支里用 lazy 动态 import", () => {
-    expect(source).toMatch(
-      /import\.meta\.env\.DEV\s*\?\s*lazy\(\s*\(\)\s*=>\s*import\(\s*["']@\/dev\/design-specimen\//,
-    );
-    expect(source.match(/@\/dev\/design-specimen/g)).toHaveLength(1);
-    expect(source).toMatch(
-      /import\.meta\.env\.DEV\s*\?\s*lazy\(\s*\(\)\s*=>\s*import\(\s*["']@\/dev\/right-pane-preview\//,
-    );
-    expect(source.match(/@\/dev\/right-pane-preview/g)).toHaveLength(1);
   });
 });

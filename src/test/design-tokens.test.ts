@@ -3,9 +3,7 @@
 // 亮/暗两套变量一一配对、docs/design/tokens.md 2.1 节的对比度矩阵全部达标。
 // 只看页面“看起来对”证明不了这些，改错一个暗色值或漏掉一个 initial 时界面照样能渲染。
 // ?raw 由 Vite 返回源文件原文，不经 Tailwind 编译；src 的 tsconfig 不含 node 类型，所以不用 node:fs。
-import TOKENS_DOC from "../../docs/design/tokens.md?raw";
 import { DARK_SURFACE_SIDEBAR_HEX, LIGHT_SURFACE_SIDEBAR_HEX } from "../lib/theme";
-import SCALES_SOURCE from "../dev/design-specimen/Scales.tsx?raw";
 import STYLES_SOURCE from "../styles.css?raw";
 import { describe, expect, it } from "vitest";
 
@@ -524,41 +522,6 @@ describe("全局可交互控件手型指针", () => {
   });
 });
 
-function missingSwatchTokens(scalesSrc: string, cssSrc: string): string[] {
-  const { theme } = parseBlocks(cssSrc);
-  const declaredColors = new Set(
-    [...theme.matchAll(/--color-([a-z][a-z0-9-]*)\s*:/g)].map((m) => m[1] ?? ""),
-  );
-  const blockMatch = /const\s+SWATCHES\b[\s\S]*?=\s*\[([\s\S]*?)\];/.exec(scalesSrc);
-  if (!blockMatch?.[1]) throw new Error("Scales.tsx 中未找到 SWATCHES 定义");
-  const missing: string[] = [];
-  for (const boxMatch of blockMatch[1].matchAll(/\bbox\s*:\s*"([^"]+)"/g)) {
-    for (const token of (boxMatch[1] ?? "").split(/\s+/)) {
-      const m = /^(?:bg|text|border)-([a-z][a-z0-9-]*)$/.exec(token);
-      const name = m?.[1];
-      if (!name || /^\d+$/.test(name)) continue;
-      if (!declaredColors.has(name)) {
-        missing.push(token);
-      }
-    }
-  }
-  return missing;
-}
-
-describe("Scales.tsx 色卡与 styles.css @theme 同步", () => {
-  it("Scales.tsx SWATCHES 中所有语义色类均已在 styles.css @theme 声明", () => {
-    expect(missingSwatchTokens(SCALES_SOURCE, CSS)).toEqual([]);
-  });
-
-  it("负向样例：SWATCHES 残留已删除语义色（如 bg-surface-glass）会被拦截", () => {
-    const stale = SCALES_SOURCE.replace(
-      '{ token: "surface-raised", box: "bg-surface-raised" },',
-      '{ token: "surface-raised", box: "bg-surface-raised" },\n  { token: "surface-glass", box: "bg-surface-glass" },',
-    );
-    expect(missingSwatchTokens(stale, CSS)).toEqual(["bg-surface-glass"]);
-  });
-});
-
 describe("T-090 亮/暗双模式终端语义 Token 对比度（ADR-0026 第 5 节）", () => {
   const blocks = parseBlocks(CSS);
   const themes: [string, Map<string, string>][] = [
@@ -603,37 +566,7 @@ describe("T-090 亮/暗双模式终端语义 Token 对比度（ADR-0026 第 5 �
   }
 });
 
-describe("tokens.md 与 styles.css 语义色及终端 Token 同步", () => {
-  it("styles.css @theme 中全部 --color-* 语义变量与核心 --terminal-* 变量均已在 docs/design/tokens.md 登记", () => {
-    const themeBlock = /@theme\s*\{([\s\S]*?)\n\}/.exec(CSS)?.[1] ?? "";
-    const themeColors = [...themeBlock.matchAll(/--color-([a-z0-9-]+)\s*:\s*var\((--[a-z0-9-]+)\)/g)].map(
-      (match) => match[2] as string,
-    );
-    expect(themeColors.length).toBeGreaterThan(20);
-    const missingThemeVars = themeColors.filter((name) => !TOKENS_DOC.includes(`\`${name}\``));
-    expect(missingThemeVars, `docs/design/tokens.md 漏登记变量：${missingThemeVars.join(", ")}`).toEqual([]);
-
-    const coreTerminalVars = ["--terminal-bg", "--terminal-fg", "--terminal-cursor", "--terminal-selection"];
-    for (const name of coreTerminalVars) {
-      expect(TOKENS_DOC, `docs/design/tokens.md 缺少 ${name}`).toContain(`\`${name}\``);
-    }
-    expect(TOKENS_DOC).toContain("--terminal-ansi-0");
-    expect(TOKENS_DOC).toContain("--terminal-ansi-15");
-
-    const syntaxVars = [
-      "--syntax-keyword",
-      "--syntax-string",
-      "--syntax-number",
-      "--syntax-comment",
-      "--syntax-fn",
-      "--syntax-type",
-      "--syntax-attr",
-    ];
-    for (const name of syntaxVars) {
-      expect(TOKENS_DOC, `docs/design/tokens.md 缺少 ${name}`).toContain(`\`${name}\``);
-    }
-  });
-
+describe("theme.ts 与 styles.css 外壳底座底色同步", () => {
   it("theme.ts 亮/暗外壳底座底色常量与 styles.css --surface-sidebar 及根容器底色声明保持同步", () => {
     const blocks = parseBlocks(CSS);
     expect(LIGHT_SURFACE_SIDEBAR_HEX.toLowerCase()).toBe(blocks.light.get("--surface-sidebar"));

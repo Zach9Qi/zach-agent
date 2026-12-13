@@ -42,8 +42,7 @@ import type {
   TerminalWriteInput,
 } from "../../types/ipc-terminal";
 import {
-  clonePolicy,
-  cloneStatus,
+  cloneDto,
   invalidInput,
   makeDefaultSecurityPolicy,
   makeDefaultStatus,
@@ -109,7 +108,7 @@ export function createTauriMockCore(config: TauriMockCoreConfig): TauriMockCore 
     "windows";
 
   const initialStatus: RuntimeStatusDto = config.initialStatus
-    ? cloneStatus(config.initialStatus)
+    ? cloneDto(config.initialStatus)
     : makeDefaultStatus({
         platform: resolvedPlatform,
         providerPresets: config.providerPresets,
@@ -193,7 +192,6 @@ export function createTauriMockCore(config: TauriMockCoreConfig): TauriMockCore 
     sendPlans: [...(config.sendPlans ?? [])],
     refreshModelsQueue: [...(config.refreshModelsResponses ?? [])],
     testModelQueue: [...(config.testModelResponses ?? [])],
-    invalidWorkspaces: new Set<string>(config.invalidWorkspaces ?? []),
     resolveApprovalOutcomes: [...(config.resolveApprovalOutcomes ?? [])],
     channels: new Map<string, string>(),
     runs: new Map<string, ActiveMockRun>(),
@@ -249,13 +247,13 @@ export function createTauriMockCore(config: TauriMockCoreConfig): TauriMockCore 
           ? Promise.resolve(appInfoOutcome.value)
           : Promise.reject(appInfoOutcome.error);
       case "get_runtime_status":
-        return Promise.resolve(cloneStatus(ctx.status));
+        return Promise.resolve(cloneDto(ctx.status));
       case "get_terminal_shells":
         return terminal.getTerminalShells();
       case "set_terminal_shell":
         return terminal.setTerminalShell(args.input as SetTerminalShellInput | undefined);
       case "get_security_policy":
-        return Promise.resolve(clonePolicy(ctx.policy));
+        return Promise.resolve(cloneDto(ctx.policy));
       case "save_security_policy":
         return handleSaveSecurityPolicy(
           ctx,
@@ -409,7 +407,7 @@ export function createTauriMockCore(config: TauriMockCoreConfig): TauriMockCore 
         pushPacket(ctx.imageDropChannelId, { message: event });
       }
     },
-    getStatus: () => cloneStatus(ctx.status),
+    getStatus: () => cloneDto(ctx.status),
     setStatus(next) {
       ctx.status = next;
     },
