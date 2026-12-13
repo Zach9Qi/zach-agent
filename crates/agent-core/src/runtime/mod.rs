@@ -11,6 +11,7 @@ mod state;
 mod step;
 mod tool_approval;
 mod tool_dispatch;
+mod tool_image_ext;
 mod trace;
 
 use std::fmt;

@@ -106,7 +106,7 @@ async fn mock_tool_run_streams_redacted_tool_events_and_projects_persisted_steps
         .find_map(|e| match &e.event {
             ChatStreamEvent::ToolCallFinished { output, .. } => match &output.content[0] {
                 ToolResultContentDto::Text { text } => Some(text.clone()),
-                ToolResultContentDto::Image { .. } => None,
+                ToolResultContentDto::Image { .. } | ToolResultContentDto::ImageRef { .. } => None,
             },
             _ => None,
         })

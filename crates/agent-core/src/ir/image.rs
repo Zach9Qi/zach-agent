@@ -423,3 +423,63 @@ fn parse_webp(bytes: &[u8]) -> Result<InspectedImage, CoreError> {
     }
     Err(invalid_image("WebP 缺少图像头区块 (VP8/VP8L/VP8X)"))
 }
+
+const fn decode_base64_sextet(byte: u8) -> Option<u8> {
+    match byte {
+        b'A'..=b'Z' => Some(byte - b'A'),
+        b'a'..=b'z' => Some(byte - b'a' + 26),
+        b'0'..=b'9' => Some(byte - b'0' + 52),
+        b'+' => Some(62),
+        b'/' => Some(63),
+        _ => None,
+    }
+}
+
+/// 零依赖标准 Base64 严格解码器（RFC 4648 标准字母表、强制 4 字节对齐与规范零尾位填充）。
+pub fn decode_base64_strict(input: &str) -> Result<Vec<u8>, CoreError> {
+    let raw = input.as_bytes();
+    if raw.is_empty() || !raw.len().is_multiple_of(4) {
+        return Err(invalid_image("Base64 长度无效（为空或未按 4 字节对齐）"));
+    }
+    let chunk_count = raw.len() / 4;
+    let mut out = Vec::with_capacity(chunk_count * 3);
+    for (idx, chunk) in raw.chunks_exact(4).enumerate() {
+        let is_last = idx + 1 == chunk_count;
+        let (b0, b1, b2, b3) = (chunk[0], chunk[1], chunk[2], chunk[3]);
+        if b0 == b'=' || b1 == b'=' || (b2 == b'=' && b3 != b'=') {
+            return Err(invalid_image("Base64 填充符位置非法"));
+        }
+        if !is_last && (b2 == b'=' || b3 == b'=') {
+            return Err(invalid_image("Base64 中间分组不得出现填充符"));
+        }
+        let v0 = decode_base64_sextet(b0).ok_or_else(|| invalid_image("Base64 包含非法字符"))?;
+        let v1 = decode_base64_sextet(b1).ok_or_else(|| invalid_image("Base64 包含非法字符"))?;
+        match (b2, b3) {
+            (b'=', b'=') => {
+                if (v1 & 0x0F) != 0 {
+                    return Err(invalid_image("Base64 填充尾位非零"));
+                }
+                out.push((v0 << 2) | (v1 >> 4));
+            }
+            (c2, b'=') => {
+                let v2 =
+                    decode_base64_sextet(c2).ok_or_else(|| invalid_image("Base64 包含非法字符"))?;
+                if (v2 & 0x03) != 0 {
+                    return Err(invalid_image("Base64 填充尾位非零"));
+                }
+                out.push((v0 << 2) | (v1 >> 4));
+                out.push((v1 << 4) | (v2 >> 2));
+            }
+            (c2, c3) => {
+                let v2 =
+                    decode_base64_sextet(c2).ok_or_else(|| invalid_image("Base64 包含非法字符"))?;
+                let v3 =
+                    decode_base64_sextet(c3).ok_or_else(|| invalid_image("Base64 包含非法字符"))?;
+                out.push((v0 << 2) | (v1 >> 4));
+                out.push((v1 << 4) | (v2 >> 2));
+                out.push((v2 << 6) | v3);
+            }
+        }
+    }
+    Ok(out)
+}

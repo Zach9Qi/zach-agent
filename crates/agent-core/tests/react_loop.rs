@@ -15,13 +15,15 @@ use std::time::{Duration, Instant};
 use agent_core::{
     AgentEvent, AgentRuntime, ApprovalBroker, ApprovalDecision, ApprovalHandler, ApprovalMode,
     ApprovalPrompt, ApprovalRequest, BeforeToolCall, BoxFuture, CancelSource, CancelToken,
-    ContentBlock, Context as ContextPlugin, ContextInput, CoreError, Hook, Message, ModelProvider,
-    ModelRequest, ModelResponse, ModelStream, ModelStreamEvent, PartialUsage, PreparedContext,
-    ProtocolKind, ReasoningOpaque, RememberOption, RememberPayload, ResponseAccumulator, Role,
-    RunOutcome, SessionRecord, StopReason, Storage, StoredMessage, StreamBlockDelta,
-    StreamBlockKind, TokenUsage, Tool, ToolCallContext, ToolDefinition, ToolHookDecision,
-    ToolOutput, ToolOutputChannel, ToolOutputDelta, ToolProgress, ToolResultContent, TraceEntry,
-    TraceStepStatus, TraceToolStatus, TurnOutcomeRecord, TurnRequest,
+    ContentBlock, Context as ContextPlugin, ContextInput, CoreError, Hook, ImageSource, Message,
+    ModelProvider, ModelRequest, ModelResponse, ModelStream, ModelStreamEvent, NewAttachment,
+    PartialUsage, PreparedContext, ProtocolKind, ReasoningOpaque, RememberOption, RememberPayload,
+    ResponseAccumulator, Role, RunOutcome, SessionAttachmentRecord, SessionRecord, StopReason,
+    Storage, StoredMessage, StreamBlockDelta, StreamBlockKind, TokenUsage, Tool, ToolCallContext,
+    ToolDefinition, ToolHookDecision, ToolImageRef, ToolOutput, ToolOutputChannel, ToolOutputDelta,
+    ToolProgress, ToolResultContent, TraceEntry, TraceStepStatus, TraceToolStatus,
+    TurnOutcomeRecord, TurnRequest, inspect_image_bytes, message_contains_inline_base64,
+    tool_output_contains_inline_base64,
 };
 use futures_core::Stream;
 use serde_json::json;
@@ -411,6 +413,8 @@ struct RecordingStorage {
     turn_outcomes: Mutex<Vec<TurnOutcomeRecord>>,
     turn_outcome_call_count: AtomicUsize,
     fail_record_turn_outcome: AtomicBool,
+    tool_attachments: Mutex<Vec<(u64, SessionAttachmentRecord)>>,
+    fail_persist_tool_attachment: AtomicBool,
 }
 
 impl RecordingStorage {
@@ -457,6 +461,13 @@ impl RecordingStorage {
 
     fn turn_outcome_calls(&self) -> usize {
         self.turn_outcome_call_count.load(Ordering::SeqCst)
+    }
+
+    fn recorded_tool_attachments(&self) -> Vec<(u64, SessionAttachmentRecord)> {
+        self.tool_attachments
+            .lock()
+            .expect("storage tool_attachments lock")
+            .clone()
     }
 }
 
@@ -793,6 +804,44 @@ impl Storage for RecordingStorage {
                 .expect("storage traces lock")
                 .retain(|t| t.session_id != session_id || t.turn_seq < from_turn_seq);
             Ok(record.clone())
+        })
+    }
+
+    fn persist_tool_attachment<'a>(
+        &'a self,
+        session_id: &'a str,
+        message_seq: u64,
+        attachment: NewAttachment,
+        created_at_ms: i64,
+    ) -> BoxFuture<'a, Result<SessionAttachmentRecord, CoreError>> {
+        Box::pin(async move {
+            if self.fail_persist_tool_attachment.load(Ordering::SeqCst) {
+                return Err(CoreError::Storage {
+                    message: "simulated attachment persist failure".into(),
+                });
+            }
+            let meta = inspect_image_bytes(&attachment.bytes)?;
+            let mut list = self
+                .tool_attachments
+                .lock()
+                .expect("storage tool_attachments lock");
+            let id = format!("tool-att-{}", list.len() + 1);
+            let record = SessionAttachmentRecord {
+                id,
+                session_id: session_id.to_owned(),
+                origin: agent_core::AttachmentOrigin::Tool,
+                seq_no: None,
+                message_seq,
+                sha256: "0".repeat(64),
+                filename: attachment.filename,
+                media_type: meta.format.media_type().to_owned(),
+                byte_size: u64::try_from(attachment.bytes.len()).unwrap_or(u64::MAX),
+                width: meta.width,
+                height: meta.height,
+                created_at_ms,
+            };
+            list.push((message_seq, record.clone()));
+            Ok(record)
         })
     }
 }
@@ -7692,4 +7741,204 @@ fn pre_persisted_user_seq_reuses_persisted_message_and_fails_on_invalid_anchor()
     conflict_req.pre_persisted_user_seq = Some(2);
     let err = run_sync(&runtime, conflict_req).expect_err("冲突请求应返回 InvalidInput");
     assert!(matches!(err, CoreError::InvalidInput { .. }), "{err:?}");
+}
+
+const VALID_1X1_PNG_BASE64: &str = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==";
+
+#[test]
+fn tool_dispatch_externalizes_base64_on_normal_and_after_tool_paths_and_degrades_invalid() {
+    struct AfterToolImgHook;
+    impl Hook for AfterToolImgHook {
+        fn after_tool<'a>(
+            &'a self,
+            call: &'a ToolCallContext,
+            output: &'a mut ToolOutput,
+        ) -> BoxFuture<'a, Result<(), CoreError>> {
+            if call.tool_name == "hook_inject" {
+                output
+                    .content
+                    .push(ToolResultContent::Image(ImageSource::Base64 {
+                        media_type: "image/png".into(),
+                        data: VALID_1X1_PNG_BASE64.into(),
+                    }));
+                output.is_error = true;
+            }
+            Box::pin(std::future::ready(Ok(())))
+        }
+    }
+
+    let ok_tool = Arc::new(MockTool {
+        name: "img_ok".into(),
+        behavior: ToolBehavior::Ok(ToolOutput {
+            content: vec![
+                ToolResultContent::Text("captured".into()),
+                ToolResultContent::Image(ImageSource::Base64 {
+                    media_type: "image/png".into(),
+                    data: VALID_1X1_PNG_BASE64.into(),
+                }),
+                ToolResultContent::Image(ImageSource::Base64 {
+                    media_type: "image/png".into(),
+                    data: "not-valid-base64!!!".into(),
+                }),
+            ],
+            is_error: false,
+            display_text: None,
+        }),
+        call_count: AtomicUsize::new(0),
+        order_log: None,
+    });
+    let hook_tool = MockTool::succeeding("hook_inject", "partial", None);
+    let step0 = tool_use_stream(
+        &[("tu_ok", "img_ok", "{}"), ("tu_hook", "hook_inject", "{}")],
+        PartialUsage::default(),
+    );
+    let step1 = text_only_stream("all done", PartialUsage::default(), StopReason::EndTurn);
+    let provider = ScriptedProvider::from_event_batches(vec![step0, step1]);
+    let storage = RecordingStorage::new();
+    let runtime = AgentRuntime::new(Arc::clone(&provider) as Arc<dyn ModelProvider>)
+        .with_storage(Arc::clone(&storage) as Arc<dyn Storage>)
+        .with_tools(vec![ok_tool as Arc<dyn Tool>, hook_tool as Arc<dyn Tool>])
+        .with_hooks(vec![Arc::new(AfterToolImgHook) as Arc<dyn Hook>]);
+
+    let result = run_sync(
+        &runtime,
+        TurnRequest::new("sess_tool_ext", "mock-model", vec![user_text("截屏")]),
+    )
+    .expect("工具图片外置轮次应完成");
+    assert_eq!(result.outcome, RunOutcome::Completed);
+
+    // 1. 仅有效 Base64 进入 persist_tool_attachment，且 message_seq 严格等于 tool 消息 seq=2
+    let recorded = storage.recorded_tool_attachments();
+    assert_eq!(recorded.len(), 2);
+    assert_eq!(recorded[0].0, 2);
+    assert_eq!(recorded[0].1.id, "tool-att-1");
+    assert_eq!(recorded[0].1.origin, agent_core::AttachmentOrigin::Tool);
+    assert_eq!(recorded[0].1.seq_no, None);
+    assert_eq!(recorded[1].0, 2);
+    assert_eq!(recorded[1].1.id, "tool-att-2");
+
+    // 2. 存储消息与 Trace 均零原始 Base64；坏 Base64 已确定性降级为文本
+    let msgs = storage.all_messages("sess_tool_ext");
+    assert!(
+        msgs.iter()
+            .all(|m| !message_contains_inline_base64(&m.message))
+    );
+    assert_eq!(msgs[2].seq, 2);
+    let (c_ok, _) = tool_result_of(&msgs[2].message, "tu_ok");
+    assert!(matches!(
+        &c_ok[1],
+        ToolResultContent::ImageRef(ToolImageRef::Attachment { attachment_id, .. })
+            if attachment_id == "tool-att-1"
+    ));
+    assert!(matches!(
+        &c_ok[2],
+        ToolResultContent::Text(notice) if notice.contains("omitted")
+    ));
+    let (c_hook, hook_is_error) = tool_result_of(&msgs[2].message, "tu_hook");
+    assert!(hook_is_error);
+    assert!(matches!(
+        &c_hook[1],
+        ToolResultContent::ImageRef(ToolImageRef::Attachment { attachment_id, .. })
+            if attachment_id == "tool-att-2"
+    ));
+
+    let traces = storage.traces();
+    assert!(
+        traces[0]
+            .tool_calls
+            .iter()
+            .all(|tc| !tool_output_contains_inline_base64(&tc.output))
+    );
+
+    // 3. persist_tool_attachment 失败时同样降级为文本而非失败退出或落盘 Base64
+    let fail_storage = RecordingStorage::new();
+    fail_storage
+        .fail_persist_tool_attachment
+        .store(true, Ordering::SeqCst);
+    let fail_tool = Arc::new(MockTool {
+        name: "img_only".into(),
+        behavior: ToolBehavior::Ok(ToolOutput {
+            content: vec![ToolResultContent::Image(ImageSource::Base64 {
+                media_type: "image/png".into(),
+                data: VALID_1X1_PNG_BASE64.into(),
+            })],
+            is_error: false,
+            display_text: None,
+        }),
+        call_count: AtomicUsize::new(0),
+        order_log: None,
+    });
+    let fail_provider = ScriptedProvider::from_event_batches(vec![
+        tool_use_stream(&[("tu_fail", "img_only", "{}")], PartialUsage::default()),
+        text_only_stream("degraded", PartialUsage::default(), StopReason::EndTurn),
+    ]);
+    let fail_rt = AgentRuntime::new(fail_provider)
+        .with_storage(Arc::clone(&fail_storage) as Arc<dyn Storage>)
+        .with_tools(vec![fail_tool as Arc<dyn Tool>]);
+    let fail_res = run_sync(
+        &fail_rt,
+        TurnRequest::new("sess_tool_ext_fail", "mock-model", vec![user_text("截屏")]),
+    )
+    .expect("附件落盘失败时应降级继续");
+    assert_eq!(fail_res.outcome, RunOutcome::Completed);
+    let fail_msgs = fail_storage.all_messages("sess_tool_ext_fail");
+    assert!(
+        fail_msgs
+            .iter()
+            .all(|m| !message_contains_inline_base64(&m.message))
+    );
+    let (fail_content, _) = tool_result_of(&fail_msgs[2].message, "tu_fail");
+    assert!(matches!(
+        fail_content,
+        [ToolResultContent::Text(notice)] if notice.contains("failed to externalize tool image")
+    ));
+}
+
+#[test]
+fn tool_dispatch_externalizes_base64_during_post_return_drain_cancel() {
+    let source = CancelSource::new();
+    let hook_gate = Gate::new();
+    let tool = StreamingTool::new(
+        vec![stdout("frame")],
+        Ok(ToolOutput {
+            content: vec![ToolResultContent::Image(ImageSource::Base64 {
+                media_type: "image/png".into(),
+                data: VALID_1X1_PNG_BASE64.into(),
+            })],
+            is_error: false,
+            display_text: None,
+        }),
+    );
+    let storage = RecordingStorage::new();
+    let runtime = stream_runtime(&tool, &storage).with_hooks(vec![Arc::new(HangOnFirstDelta {
+        gate: Arc::clone(&hook_gate),
+        fired: AtomicBool::new(false),
+    }) as Arc<dyn Hook>]);
+
+    let (result, _events) = thread::scope(|scope| {
+        scope.spawn(|| {
+            hook_gate.wait_entered();
+            source.cancel();
+            hook_gate.open();
+        });
+        run_stream(&runtime, "sess_tool_drain_ext", source.token())
+    });
+    assert_eq!(result.expect("取消返回 Ok").outcome, RunOutcome::Cancelled);
+
+    let record = &storage.traces()[0].tool_calls[0];
+    assert_eq!(record.status, TraceToolStatus::Cancelled);
+    assert!(!tool_output_contains_inline_base64(&record.output));
+    assert!(matches!(
+        record.output.content.as_slice(),
+        [ToolResultContent::ImageRef(ToolImageRef::Attachment { attachment_id, .. })]
+            if attachment_id == "tool-att-1"
+    ));
+
+    let stored = storage.all_messages("sess_tool_drain_ext");
+    assert!(
+        stored
+            .iter()
+            .all(|m| !message_contains_inline_base64(&m.message))
+    );
+    assert_eq!(storage.recorded_tool_attachments()[0].0, stored[2].seq);
 }

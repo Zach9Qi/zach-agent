@@ -588,7 +588,6 @@ async fn in_memory_storage_trace_display_redaction_updated_at_and_ordering_match
             }
         };
 
-    let b64 = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABsk-ant-fakebase64";
     let tool_rec = TraceToolRecord {
         tool_use_id: "tu-sgr".into(),
         tool_name: "exec".into(),
@@ -599,9 +598,13 @@ async fn in_memory_storage_trace_display_redaction_updated_at_and_ordering_match
                 ToolResultContent::Image(ImageSource::Url {
                     url: "https://u:p@cdn.host/a.png?api_key=k2&w=100".into(),
                 }),
-                ToolResultContent::Image(ImageSource::Base64 {
+                ToolResultContent::ImageRef(agent_core::ToolImageRef::LocalFile {
+                    path: "/repo/a.png".into(),
+                    display_path: "a.png".into(),
                     media_type: "image/png".into(),
-                    data: b64.into(),
+                    width: 10,
+                    height: 10,
+                    byte_size: 40,
                 }),
             ],
             is_error: false,
@@ -680,7 +683,92 @@ async fn in_memory_storage_trace_display_redaction_updated_at_and_ordering_match
     );
     assert!(matches!(
         &out.content[2],
-        ToolResultContent::Image(ImageSource::Base64 { data, .. }) if data == b64
+        ToolResultContent::ImageRef(agent_core::ToolImageRef::LocalFile { display_path, .. }) if display_path == "a.png"
+    ));
+}
+
+#[tokio::test]
+async fn in_memory_storage_rejects_inline_base64_messages_and_traces() {
+    use agent_core::{
+        ApprovalMode, ContentBlock, ImageSource, Message, Role, StopReason, TokenUsage, ToolOutput,
+        ToolResultContent, TraceStepStatus, TraceToolRecord, TraceToolStatus,
+    };
+    use serde_json::json;
+
+    let storage = crate::InMemoryStorage::new();
+    storage
+        .create_session(SessionRecord {
+            id: "s-b64".into(),
+            title: "base64-guard".into(),
+            model: None,
+            workspace_root: None,
+            approval_mode: ApprovalMode::ReadOnly,
+            created_at_ms: 1_000,
+            updated_at_ms: 1_000,
+        })
+        .await
+        .unwrap();
+
+    let bad_trace = TraceEntry {
+        id: "tr-bad-b64".into(),
+        session_id: "s-b64".into(),
+        run_id: "r1".into(),
+        turn_seq: 0,
+        step_index: 0,
+        status: TraceStepStatus::Completed,
+        error: None,
+        request_model: None,
+        model: Some("claude-sonnet-4-5".into()),
+        duration_ms: 10,
+        first_token_ms: None,
+        model_duration_ms: None,
+        stop_reason: Some(StopReason::EndTurn),
+        usage: TokenUsage::default(),
+        tool_calls: vec![TraceToolRecord {
+            tool_use_id: "tu-b64".into(),
+            tool_name: "read".into(),
+            arguments: json!({}),
+            output: ToolOutput {
+                content: vec![ToolResultContent::Image(ImageSource::Base64 {
+                    media_type: "image/png".into(),
+                    data: "AAAA".into(),
+                })],
+                is_error: false,
+                display_text: None,
+            },
+            duration_ms: 5,
+            status: TraceToolStatus::Completed,
+        }],
+        context_through_seq: None,
+        context_hard_truncated: false,
+        context_compaction_id: None,
+        context_fingerprint: None,
+        cost_micro_usd: None,
+        created_at_ms: 1_900,
+    };
+    assert!(matches!(
+        storage.append_traces("s-b64", &[bad_trace]).await,
+        Err(CoreError::InvalidInput { .. })
+    ));
+
+    let bad_msg = StoredMessage {
+        id: "m-bad-b64".into(),
+        session_id: "s-b64".into(),
+        seq: 0,
+        message: Message {
+            role: Role::User,
+            content: vec![ContentBlock::Image {
+                source: ImageSource::Base64 {
+                    media_type: "image/png".into(),
+                    data: "AAAA".into(),
+                },
+            }],
+        },
+        created_at_ms: 1_900,
+    };
+    assert!(matches!(
+        storage.append_messages("s-b64", &[bad_msg]).await,
+        Err(CoreError::InvalidInput { .. })
     ));
 }
 

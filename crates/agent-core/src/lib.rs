@@ -47,11 +47,13 @@ pub use ir::{
     ModelStreamEvent, NewAttachment, PartialUsage, PathAccessKind, ProtocolKind, ReasoningConfig,
     ReasoningEffort, ReasoningOpaque, RememberOption, RememberPayload, RememberScope, Role,
     RunOutcome, RunResult, SessionAttachmentRecord, SessionRecord, ShellKind, StopReason,
-    StoredMessage, StreamBlockDelta, StreamBlockKind, TokenUsage, ToolDefinition, ToolOutput,
-    ToolOutputChannel, ToolOutputDelta, ToolResultContent, TraceEntry, TraceStepStatus,
+    StoredMessage, StreamBlockDelta, StreamBlockKind, TokenUsage, ToolDefinition, ToolImageRef,
+    ToolOutput, ToolOutputChannel, ToolOutputDelta, ToolResultContent, TraceEntry, TraceStepStatus,
     TraceToolRecord, TraceToolStatus, TurnOutcomeRecord, UNIVERSAL_REASONING_EFFORTS,
-    ValidatedAttachment, build_user_message_with_attachment_records, inspect_image_bytes,
-    sanitize_attachment_filename, validate_new_attachment, validate_new_attachments,
+    ValidatedAttachment, build_user_message_with_attachment_records, decode_base64_strict,
+    inspect_image_bytes, message_contains_inline_base64, sanitize_attachment_filename,
+    tool_output_contains_inline_base64, validate_new_attachment, validate_new_attachments,
+    validate_no_inline_base64_messages, validate_no_inline_base64_traces,
 };
 pub use model_id::{DEFAULT_API_PATH_PREFIX, MAX_MODEL_ID_CHARS, normalize_model_id};
 pub use records::sum_recorded_cost_micro_usd;

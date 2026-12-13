@@ -1,6 +1,6 @@
 //! 三协议模型适配器共享的请求基础校验与出站内容块编码辅助。
 
-use agent_core::{CoreError, ImageSource, ModelRequest, ToolResultContent};
+use agent_core::{CoreError, ImageSource, ModelRequest, ToolImageRef, ToolResultContent};
 use serde_json::{Map, Value};
 
 /// 校验所有协议共同的 `ModelRequest` 基础字段：`model` 非空、`max_tokens` 非 0、`temperature` 有限。
@@ -60,6 +60,20 @@ pub fn serialize_tool_use_arguments(name: &str, input: &Value) -> Result<String,
     }
 }
 
+/// 禁止未水化的工具图片引用绕过 `ImageHydrationHook` 直接进入任意协议出站负载。
+#[must_use]
+pub fn unhydrated_tool_image_ref_error(img_ref: &ToolImageRef) -> CoreError {
+    let target = match img_ref {
+        ToolImageRef::LocalFile { display_path, .. } => format!("local_file:{display_path}"),
+        ToolImageRef::Attachment { attachment_id, .. } => {
+            format!("attachment:{attachment_id}")
+        }
+    };
+    CoreError::Internal {
+        message: format!("未水化的工具图片引用不允许直接发送至模型: {target}"),
+    }
+}
+
 /// 将 `ToolResult` 文本与图片内容块拼接为纯文本（图片降级为 `[image omitted: ...]` 占位，错误前缀 `[tool_error]\n`）。
 #[must_use]
 pub fn render_tool_result_text(content: &[ToolResultContent], is_error: bool) -> String {
@@ -77,6 +91,21 @@ pub fn render_tool_result_text(content: &[ToolResultContent], is_error: bool) ->
             ToolResultContent::Image(ImageSource::Url { .. }) => {
                 segments.push("[image omitted: url]".to_owned());
             }
+            ToolResultContent::ImageRef(ToolImageRef::LocalFile {
+                display_path,
+                media_type,
+                ..
+            }) => {
+                segments.push(format!("[image omitted: {display_path} ({media_type})]"));
+            }
+            ToolResultContent::ImageRef(ToolImageRef::Attachment {
+                media_type,
+                source_label,
+                ..
+            }) => {
+                let label = source_label.as_deref().unwrap_or("attachment");
+                segments.push(format!("[image omitted: {label} ({media_type})]"));
+            }
         }
     }
     let joined = segments.join("\n");
@@ -89,7 +118,7 @@ pub fn render_tool_result_text(content: &[ToolResultContent], is_error: bool) ->
 
 #[cfg(test)]
 mod tests {
-    use agent_core::{CoreError, ImageSource, ModelRequest, ToolResultContent};
+    use agent_core::{CoreError, ImageSource, ModelRequest, ToolImageRef, ToolResultContent};
     use serde_json::json;
 
     use super::{
@@ -186,12 +215,20 @@ mod tests {
                 ToolResultContent::Image(ImageSource::Url {
                     url: "https://example.com/i.png".into(),
                 }),
+                ToolResultContent::ImageRef(ToolImageRef::LocalFile {
+                    path: "/repo/a.png".into(),
+                    display_path: "a.png".into(),
+                    media_type: "image/png".into(),
+                    width: 4,
+                    height: 4,
+                    byte_size: 40,
+                }),
             ],
             true,
         );
         assert_eq!(
             rendered,
-            "[tool_error]\nok\n[image omitted: image/webp]\n[image omitted: url]"
+            "[tool_error]\nok\n[image omitted: image/webp]\n[image omitted: url]\n[image omitted: a.png (image/png)]"
         );
     }
 }

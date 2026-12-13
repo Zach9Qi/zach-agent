@@ -92,11 +92,15 @@ fn sample_reopen_messages() -> (StoredMessage, StoredMessage, StoredMessage) {
                 ContentBlock::Text {
                     text: "帮我检查这张截图".into(),
                 },
-                ContentBlock::Image {
-                    source: ImageSource::Base64 {
-                        media_type: "image/png".into(),
-                        data: "iVBORw0KGgoAAAANSUhEUgAAAAEAAAAB".into(),
-                    },
+                ContentBlock::ImageRef {
+                    attachment_id: "att-user-1".into(),
+                    seq_no: 1,
+                    filename: "shot.png".into(),
+                    media_type: "image/png".into(),
+                    byte_size: 512,
+                    width: 800,
+                    height: 600,
+                    reattached: false,
                 },
                 ContentBlock::Image {
                     source: ImageSource::Url {
@@ -162,9 +166,13 @@ fn sample_reopen_messages() -> (StoredMessage, StoredMessage, StoredMessage) {
                 tool_use_id: "call_1".into(),
                 content: vec![
                     ToolResultContent::Text("文件内容正文".into()),
-                    ToolResultContent::Image(ImageSource::Base64 {
+                    ToolResultContent::ImageRef(agent_core::ToolImageRef::LocalFile {
+                        path: "/repo/shot.jpg".into(),
+                        display_path: "shot.jpg".into(),
                         media_type: "image/jpeg".into(),
-                        data: "/9j/4AAQSkZJRgABAQAAAQABAAD".into(),
+                        width: 640,
+                        height: 480,
+                        byte_size: 1024,
                     }),
                 ],
                 is_error: false,
@@ -998,7 +1006,7 @@ const FORBIDDEN_TRACE_LEAKS: &[&str] = &[
     "next_line_esc_pwd_53",
 ];
 
-fn sample_redaction_message(opaque_sig: &str, opaque_enc: &str, base64_img: &str) -> StoredMessage {
+fn sample_redaction_message(opaque_sig: &str, opaque_enc: &str) -> StoredMessage {
     StoredMessage {
         id: "sec-m0".into(),
         session_id: "sec-s1".into(),
@@ -1021,11 +1029,15 @@ fn sample_redaction_message(opaque_sig: &str, opaque_enc: &str, base64_img: &str
                         item_id: Some("rs_keep".into()),
                     },
                 },
-                ContentBlock::Image {
-                    source: ImageSource::Base64 {
-                        media_type: "image/png".into(),
-                        data: base64_img.into(),
-                    },
+                ContentBlock::ImageRef {
+                    attachment_id: "sec-att-1".into(),
+                    seq_no: 1,
+                    filename: "shot.png".into(),
+                    media_type: "image/png".into(),
+                    byte_size: 128,
+                    width: 64,
+                    height: 64,
+                    reattached: false,
                 },
             ],
         },
@@ -1033,7 +1045,7 @@ fn sample_redaction_message(opaque_sig: &str, opaque_enc: &str, base64_img: &str
     }
 }
 
-fn sample_redaction_trace(base64_img: &str) -> TraceEntry {
+fn sample_redaction_trace() -> TraceEntry {
     TraceEntry {
         run_id: String::new(),
         turn_seq: 0,
@@ -1096,9 +1108,13 @@ fn sample_redaction_trace(base64_img: &str) -> TraceEntry {
                     ToolResultContent::Image(ImageSource::Url {
                         url: "https://imgu:imgp_39@cdn.example.com/pic.png?token=img_tok_40&api_key=img_ak_41&width=640".into(),
                     }),
-                    ToolResultContent::Image(ImageSource::Base64 {
+                    ToolResultContent::ImageRef(agent_core::ToolImageRef::Attachment {
+                        attachment_id: "tool-att-1".into(),
                         media_type: "image/png".into(),
-                        data: base64_img.into(),
+                        width: 64,
+                        height: 64,
+                        byte_size: 128,
+                        source_label: Some("browser_shot".into()),
                     }),
                 ],
                 is_error: false,
@@ -1116,7 +1132,7 @@ fn sample_redaction_trace(base64_img: &str) -> TraceEntry {
     }
 }
 
-fn assert_redacted_trace_output_blocks(rec: &TraceToolRecord, base64_img: &str) {
+fn assert_redacted_trace_output_blocks(rec: &TraceToolRecord) {
     match &rec.output.content[0] {
         ToolResultContent::Text(json_text) => {
             let parsed: Value = serde_json::from_str(json_text).expect("脱敏后仍应是合法 JSON");
@@ -1179,16 +1195,20 @@ fn assert_redacted_trace_output_blocks(rec: &TraceToolRecord, base64_img: &str) 
         other => panic!("预期 Image(Url)，实际：{other:?}"),
     }
     match &rec.output.content[4] {
-        ToolResultContent::Image(ImageSource::Base64 { media_type, data }) => {
+        ToolResultContent::ImageRef(agent_core::ToolImageRef::Attachment {
+            attachment_id,
+            media_type,
+            ..
+        }) => {
+            assert_eq!(attachment_id, "tool-att-1");
             assert_eq!(media_type, "image/png");
-            assert_eq!(data, base64_img, "ToolOutput 中 Base64 图片数据必须无损");
         }
-        other => panic!("预期 Image(Base64)，实际：{other:?}"),
+        other => panic!("预期 ImageRef(Attachment)，实际：{other:?}"),
     }
 }
 
 #[tokio::test]
-async fn trace_redacts_secrets_verified_via_raw_sql_while_preserving_ir_and_base64() {
+async fn trace_redacts_secrets_preserves_ir_and_rejects_inline_base64() {
     let (_dir, db_path) = temp_db_path();
     let storage = SqliteStorage::open(&db_path).expect("打开数据库失败");
     storage
@@ -1204,18 +1224,44 @@ async fn trace_redacts_secrets_verified_via_raw_sql_while_preserving_ir_and_base
 
     let opaque_sig = "sig_anthropic_must_stay_intact_sk-ant-not-redacted-in-messages";
     let opaque_enc = "enc_responses_must_stay_intact_9876543210";
-    let base64_img = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNkYAAAAAYAAjCB0C8AAAAASUVORK5CYII=";
 
-    // 写入消息表：必须原样保留 ReasoningOpaque.payload 与 ImageSource::Base64。
+    // append_messages 与 append_traces 均严禁并拒绝任何内联 Base64
+    let mut bad_msg = sample_redaction_message(opaque_sig, opaque_enc);
+    bad_msg.id = "sec-bad-m".into();
+    bad_msg.message.content.push(ContentBlock::Image {
+        source: ImageSource::Base64 {
+            media_type: "image/png".into(),
+            data: "AAAA".into(),
+        },
+    });
+    assert!(matches!(
+        storage.append_messages("sec-s1", &[bad_msg]).await,
+        Err(CoreError::InvalidInput { .. })
+    ));
+    let mut bad_tr = sample_redaction_trace();
+    bad_tr.id = "sec-bad-tr".into();
+    bad_tr.tool_calls[0]
+        .output
+        .content
+        .push(ToolResultContent::Image(ImageSource::Base64 {
+            media_type: "image/png".into(),
+            data: "AAAA".into(),
+        }));
+    assert!(matches!(
+        storage.append_traces("sec-s1", &[bad_tr]).await,
+        Err(CoreError::InvalidInput { .. })
+    ));
+
+    // 写入消息表与 Trace：保留 ReasoningOpaque.payload 与轻量化 ImageRef，零 Base64 落盘
     storage
         .append_messages(
             "sec-s1",
-            &[sample_redaction_message(opaque_sig, opaque_enc, base64_img)],
+            &[sample_redaction_message(opaque_sig, opaque_enc)],
         )
         .await
         .expect("写入消息失败");
     storage
-        .append_traces("sec-s1", &[sample_redaction_trace(base64_img)])
+        .append_traces("sec-s1", &[sample_redaction_trace()])
         .await
         .expect("写入 Trace 失败");
 
@@ -1252,7 +1298,7 @@ async fn trace_redacts_secrets_verified_via_raw_sql_while_preserving_ir_and_base
         rec.arguments["nested"]["safe_field"],
         Value::String("preserve-me".into())
     );
-    assert_redacted_trace_output_blocks(rec, base64_img);
+    assert_redacted_trace_output_blocks(rec);
 
     // 2. 原生 SQL 直查 traces.tool_calls_json，验证零明文密钥残留。
     drop(storage);
@@ -1274,7 +1320,7 @@ async fn trace_redacts_secrets_verified_via_raw_sql_while_preserving_ir_and_base
     assert!(raw_tool_calls_json.contains("[REDACTED]"));
     drop(raw);
 
-    // 3. 重开验证 messages 表内 ReasoningOpaque 与 Base64 无损不变。
+    // 3. 重开验证 messages 表内 ReasoningOpaque 与 ImageRef 无损不变。
     let reopened = SqliteStorage::open(&db_path).expect("重开数据库失败");
     let msgs = reopened.load_messages("sec-s1").await.expect("读消息失败");
     assert_eq!(msgs.len(), 1);
@@ -1293,10 +1339,8 @@ async fn trace_redacts_secrets_verified_via_raw_sql_while_preserving_ir_and_base
         other => panic!("预期保留 RedactedThinking opaque，实际：{other:?}"),
     }
     match &msgs[0].message.content[2] {
-        ContentBlock::Image {
-            source: ImageSource::Base64 { data, .. },
-        } => assert_eq!(data, base64_img),
-        other => panic!("预期保留消息 Base64 图片，实际：{other:?}"),
+        ContentBlock::ImageRef { attachment_id, .. } => assert_eq!(attachment_id, "sec-att-1"),
+        other => panic!("预期保留消息 ImageRef，实际：{other:?}"),
     }
 }
 
@@ -2138,10 +2182,7 @@ async fn persists_status_and_redacts_trace_error_and_exposes_shared_redaction_he
     assert!(output.is_error);
     assert_eq!(
         output.content[1],
-        ToolResultContent::Image(ImageSource::Base64 {
-            media_type: "image/png".into(),
-            data: "iVBORw0KGgo".into(),
-        })
+        ToolResultContent::Text("[image omitted: image/png]".into())
     );
     match &output.content[0] {
         ToolResultContent::Text(text) => assert!(!text.contains("ghp_"), "{text}"),

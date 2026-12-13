@@ -2,8 +2,8 @@ use std::fs;
 use std::path::Path;
 
 use agent_core::{
-    CancelToken, ExtractedPathArg, ImageSource, PathAccessKind, Tool, ToolCallContext,
-    ToolCapability, ToolOutput, ToolProgress, ToolResultContent, estimate_text_tokens,
+    CancelToken, ExtractedPathArg, PathAccessKind, Tool, ToolCallContext, ToolCapability,
+    ToolOutput, ToolProgress, ToolResultContent, estimate_text_tokens,
 };
 use serde_json::{Value, json};
 use tempfile::TempDir;
@@ -74,7 +74,6 @@ fn tool_fs_cargo_toml_and_unsafe_code_guard() {
         .expect("缺少 [dependencies]");
     let allowed = [
         "agent-core",
-        "base64",
         "globset",
         "ignore",
         "regex",
@@ -321,7 +320,13 @@ async fn read_handles_images_and_rejects_oversized_or_binary_text() {
     );
     assert!(matches!(
         &img_out.content[1],
-        ToolResultContent::Image(ImageSource::Base64 { media_type, .. }) if media_type == "image/png"
+        ToolResultContent::ImageRef(agent_core::ToolImageRef::LocalFile {
+            display_path,
+            media_type,
+            width: 4,
+            height: 3,
+            ..
+        }) if display_path == "logo.png" && media_type == "image/png"
     ));
 
     let jpg_out = reader
@@ -339,7 +344,13 @@ async fn read_handles_images_and_rejects_oversized_or_binary_text() {
     );
     assert!(matches!(
         &jpg_out.content[1],
-        ToolResultContent::Image(ImageSource::Base64 { media_type, .. }) if media_type == "image/jpeg"
+        ToolResultContent::ImageRef(agent_core::ToolImageRef::LocalFile {
+            display_path,
+            media_type,
+            width: 2,
+            height: 5,
+            ..
+        }) if display_path == "photo.JPG" && media_type == "image/jpeg"
     ));
 
     let img_range = reader

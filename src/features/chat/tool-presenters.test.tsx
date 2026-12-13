@@ -16,6 +16,10 @@ import type { ToolOutputDto } from "@/types/ipc-chat";
 import type { TerminalShellSyntax } from "@/types/ipc-terminal";
 import type { TimelineToolCall, TimelineToolCallStatus } from "@/types/ui-chat";
 
+import {
+  AttachmentUiContext,
+  type AttachmentUiContextValue,
+} from "./attachments/use-composer-attachments";
 import { parseTerminalOutput } from "./timeline/terminal-output";
 import { InlineTerminalDetail, TerminalLiveOutput } from "./timeline/tool-details";
 import { presentTool } from "./timeline/tool-presenters";
@@ -276,27 +280,102 @@ describe("presentTool 展开区（详情）", () => {
     });
   });
 
-  it("read 图片返回渲染原生图片预览并附带格式尺寸，绝不输出 base64 文本", () => {
-    const { unmount } = renderDetail(
+  it("read 图片返回按 LocalFile 元信息卡与 Attachment 懒加载/缺失态渲染，拒绝 SVG", () => {
+    const { unmount: unmountLocal } = renderDetail(
       call(
         "read",
         { path: "assets/arch.png" },
         {
           output: "",
           content: [
-            { type: "text", text: "[image assets/arch.png 2048B]" },
-            { type: "image", source: { type: "base64", mediaType: "image/png", data: "QUJD" } },
+            { type: "text", text: "[image assets/arch.png 800x600 2048B]" },
+            {
+              type: "image_ref",
+              imageRef: {
+                kind: "local_file",
+                displayPath: "assets/arch.png",
+                mediaType: "image/png",
+                width: 800,
+                height: 600,
+                byteSize: 2048,
+              },
+            },
           ],
         },
       ),
     );
-    const img = screen.getByRole("img", { name: "assets/arch.png" }) as HTMLImageElement;
-    expect(img.src).toBe("data:image/png;base64,QUJD");
-    expect(screen.getByRole("region", { name: "详情" })).toHaveTextContent("image/png · 2.0 KB");
-    expect(screen.getByRole("region", { name: "详情" })).not.toHaveTextContent("QUJD");
-    unmount();
+    const localRegion = screen.getByRole("region", { name: "详情" });
+    expect(localRegion).toHaveTextContent("image/png · 800 × 600 · 2 KB");
+    expect(localRegion).toHaveTextContent("工作区本地原图");
+    expect(screen.queryByRole("img")).toBeNull();
+    unmountLocal();
 
-    // 非安全光栅类型（如 SVG 脚本载体）绝不作为 img data URI 渲染
+    const makeAttachmentCall = () =>
+      call(
+        "read",
+        { path: "shot.png" },
+        {
+          output: "",
+          content: [
+            {
+              type: "image_ref",
+              imageRef: {
+                kind: "attachment",
+                attachmentId: "tool-att-1",
+                mediaType: "image/png",
+                width: 640,
+                height: 480,
+                byteSize: 4096,
+                sourceLabel: "browser:shot",
+              },
+            },
+          ],
+        },
+      );
+
+    const ensureAttachmentData = vi.fn();
+    const mkCtx = (
+      status: "loading" | "active" | "missing" | "error",
+      dataUrl: string | null,
+    ): AttachmentUiContextValue => ({
+      attachmentsBySeqNo: new Map(),
+      knownSeqNos: new Set(),
+      hoveredSeqNo: null,
+      setHoveredSeqNo: () => undefined,
+      openLightbox: () => undefined,
+      ensureAttachmentData,
+      getCachedDataUrl: () => ({ status, dataUrl }),
+    });
+
+    const { rerender, unmount: unmountAtt } = render(
+      <AttachmentUiContext.Provider value={mkCtx("active", "data:image/png;base64,QUJD")}>
+        <section aria-label="详情">{presentTool(makeAttachmentCall()).detail}</section>
+      </AttachmentUiContext.Provider>,
+    );
+    expect(ensureAttachmentData).toHaveBeenCalledWith({ id: "tool-att-1" });
+    const img = screen.getByRole("img", { name: "shot.png" }) as HTMLImageElement;
+    expect(img.src).toBe("data:image/png;base64,QUJD");
+    expect(screen.getByRole("region", { name: "详情" })).toHaveTextContent("image/png · 640 × 480 · 4 KB");
+
+    rerender(
+      <AttachmentUiContext.Provider value={mkCtx("missing", null)}>
+        <section aria-label="详情">{presentTool(makeAttachmentCall()).detail}</section>
+      </AttachmentUiContext.Provider>,
+    );
+    expect(screen.getByRole("region", { name: "详情" })).toHaveTextContent("本地图片已清理或缺失");
+    expect(screen.queryByRole("img")).toBeNull();
+
+    rerender(
+      <AttachmentUiContext.Provider value={mkCtx("error", null)}>
+        <section aria-label="详情">{presentTool(makeAttachmentCall()).detail}</section>
+      </AttachmentUiContext.Provider>,
+    );
+    expect(screen.getByRole("region", { name: "详情" })).toHaveTextContent("本地图片加载失败");
+    fireEvent.click(screen.getByRole("button", { name: "重试" }));
+    expect(ensureAttachmentData).toHaveBeenCalledTimes(2);
+    unmountAtt();
+
+    // 非安全光栅类型（如 SVG 脚本载体）绝不作为 img 渲染
     renderDetail(
       call(
         "read",
@@ -305,7 +384,17 @@ describe("presentTool 展开区（详情）", () => {
           output: "",
           content: [
             { type: "text", text: "[image xss.svg 10B]" },
-            { type: "image", source: { type: "base64", mediaType: "image/svg+xml", data: "PHN2Zz4=" } },
+            {
+              type: "image_ref",
+              imageRef: {
+                kind: "attachment",
+                attachmentId: "tool-att-svg",
+                mediaType: "image/svg+xml",
+                width: 100,
+                height: 100,
+                byteSize: 10,
+              },
+            },
           ],
         },
       ),

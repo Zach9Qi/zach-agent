@@ -3,7 +3,7 @@
 //! 全部底层文本、JSON、URL 与 PEM 脱敏规则均委托给独立基础 crate `security-redact`，
 //! 本模块只负责对 `agent_core::{TraceToolRecord, ToolOutput}` 做结构字段遍历映射。
 
-use agent_core::{ToolOutput, TraceToolRecord};
+use agent_core::{ImageSource, ToolOutput, ToolResultContent, TraceToolRecord};
 
 /// 对整批 `TraceToolRecord` 执行深拷贝脱敏，返回可直接落盘的新副本。
 pub(crate) fn redact_tool_records(records: &[TraceToolRecord]) -> Vec<TraceToolRecord> {
@@ -22,19 +22,25 @@ pub(crate) fn redact_tool_record(record: &TraceToolRecord) -> TraceToolRecord {
 }
 
 /// 工具输出深拷贝脱敏：文本清洗内联凭据，`display_text` 在保持安全 SGR 色彩的同时按行防拆分脱敏，
-/// URL 图片清洗 userinfo 与敏感查询参数，Base64 原样保留。
+/// URL 图片清洗 userinfo 与敏感查询参数，`ImageRef` 保留轻量化引用，残余 Base64 统一剥离占位（禁止落盘/出站）。
 pub(crate) fn redact_tool_output(output: &ToolOutput) -> ToolOutput {
-    output.map_text_and_url_with_display(
+    let mut mapped = output.map_text_and_url_with_display(
         security_redact::redact_text,
         security_redact::redact_url,
         security_redact::redact_display_text,
-    )
+    );
+    for item in &mut mapped.content {
+        if let ToolResultContent::Image(ImageSource::Base64 { media_type, .. }) = item {
+            *item = ToolResultContent::Text(format!("[image omitted: {media_type}]"));
+        }
+    }
+    mapped
 }
 
 #[cfg(test)]
 mod tests {
     use agent_core::{
-        ImageSource, ToolOutput, ToolResultContent, TraceToolRecord, TraceToolStatus,
+        ImageSource, ToolImageRef, ToolOutput, ToolResultContent, TraceToolRecord, TraceToolStatus,
     };
     use security_redact::REDACTED_PLACEHOLDER;
     use serde_json::{Value, json};
@@ -42,8 +48,7 @@ mod tests {
     use super::redact_tool_record;
 
     #[test]
-    fn redacts_tool_record_while_preserving_base64_image() {
-        let b64 = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABsk-ant-fakebase64";
+    fn redacts_tool_record_preserving_image_ref_and_stripping_base64() {
         let record = TraceToolRecord {
             tool_use_id: "tu_1".into(),
             tool_name: "fetch".into(),
@@ -54,9 +59,17 @@ mod tests {
                     ToolResultContent::Image(ImageSource::Url {
                         url: "https://u:p@cdn.host/a.png?api_key=k2&w=100".into(),
                     }),
+                    ToolResultContent::ImageRef(ToolImageRef::LocalFile {
+                        path: "/repo/a.png".into(),
+                        display_path: "a.png".into(),
+                        media_type: "image/png".into(),
+                        width: 10,
+                        height: 10,
+                        byte_size: 80,
+                    }),
                     ToolResultContent::Image(ImageSource::Base64 {
                         media_type: "image/png".into(),
-                        data: b64.into(),
+                        data: "AAAA".into(),
                     }),
                 ],
                 is_error: false,
@@ -95,12 +108,14 @@ mod tests {
             }
             other => panic!("预期 Url，实际：{other:?}"),
         }
-        match &out.output.content[2] {
-            ToolResultContent::Image(ImageSource::Base64 { data, .. }) => {
-                assert_eq!(data, b64, "Base64 图片载荷绝不得被脱敏破坏");
-            }
-            other => panic!("预期 Base64，实际：{other:?}"),
-        }
+        assert!(matches!(
+            &out.output.content[2],
+            ToolResultContent::ImageRef(ToolImageRef::LocalFile { display_path, .. }) if display_path == "a.png"
+        ));
+        assert_eq!(
+            out.output.content[3],
+            ToolResultContent::Text("[image omitted: image/png]".into())
+        );
         let display = out
             .output
             .display_text

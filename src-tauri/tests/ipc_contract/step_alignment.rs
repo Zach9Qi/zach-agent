@@ -392,7 +392,7 @@ fn step_text_projection_handles_multiblock_retries_single_step_and_redaction_bou
         .content[0]
     {
         ToolResultContentDto::Text { text } => text.as_str(),
-        ToolResultContentDto::Image { .. } => "",
+        ToolResultContentDto::Image { .. } | ToolResultContentDto::ImageRef { .. } => "",
     };
     assert_eq!(tool_out, "[REDACTED]");
 

@@ -89,12 +89,62 @@ pub enum ImageSource {
     Url { url: String },
 }
 
-/// 工具执行结果的单个内容项（文本或图片）。
+/// 工具返回的轻量化图片引用，严禁携带原始 Base64 载荷落盘或过 IPC（ADR-0030）。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum ToolImageRef {
+    /// 工作区本地图片：原件驻留工作区磁盘，运行期按安全策略复读水化。
+    LocalFile {
+        path: String,
+        display_path: String,
+        media_type: String,
+        width: u32,
+        height: u32,
+        byte_size: u64,
+    },
+    /// 无本地原件的二进制工具图片：经 `tool_dispatch` 外置进统一 `attachment_blobs`。
+    Attachment {
+        attachment_id: String,
+        media_type: String,
+        width: u32,
+        height: u32,
+        byte_size: u64,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        source_label: Option<String>,
+    },
+}
+
+/// 工具执行结果的单个内容项（文本、外置图片引用或运行期水化图片）。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "type", content = "value", rename_all = "snake_case")]
 pub enum ToolResultContent {
     Text(String),
     Image(ImageSource),
+    ImageRef(ToolImageRef),
+}
+
+fn map_tool_result_item<FText, FUrl>(
+    item: &ToolResultContent,
+    map_text: &mut FText,
+    map_url: &mut FUrl,
+) -> ToolResultContent
+where
+    FText: FnMut(&str) -> String,
+    FUrl: FnMut(&str) -> String,
+{
+    match item {
+        ToolResultContent::Text(text) => ToolResultContent::Text(map_text(text)),
+        ToolResultContent::Image(ImageSource::Url { url }) => {
+            ToolResultContent::Image(ImageSource::Url { url: map_url(url) })
+        }
+        ToolResultContent::Image(ImageSource::Base64 { media_type, data }) => {
+            ToolResultContent::Image(ImageSource::Base64 {
+                media_type: media_type.clone(),
+                data: data.clone(),
+            })
+        }
+        ToolResultContent::ImageRef(img_ref) => ToolResultContent::ImageRef(img_ref.clone()),
+    }
 }
 
 /// 单次工具调用返回的结构化输出。
@@ -108,7 +158,7 @@ pub struct ToolOutput {
 }
 
 impl ToolOutput {
-    /// 统一遍历输出内容项与可选 UI 展示文本，对正文、图片 URL 与展示文本分别执行变换，Base64 图片原样保留。
+    /// 统一遍历输出内容项与可选 UI 展示文本，对正文、图片 URL 与展示文本分别执行变换，图片引用原样保留。
     #[must_use]
     pub fn map_text_and_url_with_display<FText, FUrl, FDisplay>(
         &self,
@@ -124,18 +174,7 @@ impl ToolOutput {
         let content = self
             .content
             .iter()
-            .map(|item| match item {
-                ToolResultContent::Text(text) => ToolResultContent::Text(map_text(text)),
-                ToolResultContent::Image(ImageSource::Url { url }) => {
-                    ToolResultContent::Image(ImageSource::Url { url: map_url(url) })
-                }
-                ToolResultContent::Image(ImageSource::Base64 { media_type, data }) => {
-                    ToolResultContent::Image(ImageSource::Base64 {
-                        media_type: media_type.clone(),
-                        data: data.clone(),
-                    })
-                }
-            })
+            .map(|item| map_tool_result_item(item, &mut map_text, &mut map_url))
             .collect();
         let display_text = self.display_text.as_deref().map(&mut map_display);
         Self {
@@ -145,7 +184,7 @@ impl ToolOutput {
         }
     }
 
-    /// 统一遍历输出内容项与可选 UI 展示文本，对文本与图片 URL 分别执行变换，Base64 图片原样保留。
+    /// 统一遍历输出内容项与可选 UI 展示文本，对文本与图片 URL 分别执行变换，图片引用原样保留。
     #[must_use]
     pub fn map_text_and_url<FText, FUrl>(&self, mut map_text: FText, mut map_url: FUrl) -> Self
     where
@@ -155,18 +194,7 @@ impl ToolOutput {
         let content = self
             .content
             .iter()
-            .map(|item| match item {
-                ToolResultContent::Text(text) => ToolResultContent::Text(map_text(text)),
-                ToolResultContent::Image(ImageSource::Url { url }) => {
-                    ToolResultContent::Image(ImageSource::Url { url: map_url(url) })
-                }
-                ToolResultContent::Image(ImageSource::Base64 { media_type, data }) => {
-                    ToolResultContent::Image(ImageSource::Base64 {
-                        media_type: media_type.clone(),
-                        data: data.clone(),
-                    })
-                }
-            })
+            .map(|item| map_tool_result_item(item, &mut map_text, &mut map_url))
             .collect();
         let display_text = self.display_text.as_deref().map(&mut map_text);
         Self {
@@ -393,3 +421,59 @@ mod image;
 pub use approval::*;
 pub use events::*;
 pub use image::*;
+
+/// 检查单条工具输出中是否仍残留内联 `ImageSource::Base64` 载荷。
+#[must_use]
+pub fn tool_output_contains_inline_base64(output: &ToolOutput) -> bool {
+    output
+        .content
+        .iter()
+        .any(|item| matches!(item, ToolResultContent::Image(ImageSource::Base64 { .. })))
+}
+
+/// 检查单条消息及其嵌套 `ToolResult` 中是否仍残留内联 `ImageSource::Base64` 载荷。
+#[must_use]
+pub fn message_contains_inline_base64(message: &Message) -> bool {
+    message.content.iter().any(|block| match block {
+        ContentBlock::Image {
+            source: ImageSource::Base64 { .. },
+        } => true,
+        ContentBlock::ToolResult { content, .. } => content
+            .iter()
+            .any(|item| matches!(item, ToolResultContent::Image(ImageSource::Base64 { .. }))),
+        _ => false,
+    })
+}
+
+/// 拒绝向持久化层写入任何内联 `ImageSource::Base64` 消息。
+pub fn validate_no_inline_base64_messages(
+    messages: &[StoredMessage],
+) -> Result<(), crate::CoreError> {
+    for msg in messages {
+        if message_contains_inline_base64(&msg.message) {
+            return Err(crate::CoreError::InvalidInput {
+                message: format!("消息 `{}` 包含禁止持久化的内联 Base64 图片载荷", msg.id),
+            });
+        }
+    }
+    Ok(())
+}
+
+/// 拒绝向 Trace 持久化层写入任何内联 `ImageSource::Base64` 工具输出。
+pub fn validate_no_inline_base64_traces(entries: &[TraceEntry]) -> Result<(), crate::CoreError> {
+    for entry in entries {
+        if entry
+            .tool_calls
+            .iter()
+            .any(|call| tool_output_contains_inline_base64(&call.output))
+        {
+            return Err(crate::CoreError::InvalidInput {
+                message: format!(
+                    "Trace `{}` 包含禁止持久化的内联 Base64 工具图片载荷",
+                    entry.id
+                ),
+            });
+        }
+    }
+    Ok(())
+}
