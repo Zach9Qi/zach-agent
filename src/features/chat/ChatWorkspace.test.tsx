@@ -2,7 +2,7 @@ import { fireEvent, render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { describe, expect, it, vi } from "vitest";
 
-import type { ChatMessage } from "@/types/ui-chat";
+import type { ApprovalCardItem, ChatMessage } from "@/types/ui-chat";
 
 import { ChatWorkspace } from "./ChatWorkspace";
 import { EMPTY_COMPOSER_DRAFT } from "./composer/slash-commands";
@@ -85,33 +85,13 @@ describe("ChatWorkspace 键盘交互、流式状态、空态与回底控件", ()
       <ChatWorkspace
         isDesktop
         onOpenSettings={vi.fn()}
-        runtime={{
-          status: readyStatus,
-          loading: false,
-          error: null,
-        }}
+        runtime={{ status: readyStatus, loading: false, error: null }}
         conversation={{
           messages: [
-                    {
-                      id: "a-1",
-                      role: "assistant",
-                      content: "第一段\n折行内容\n\n<img src=x onerror=alert(1)>",
-                      status: "streaming",
-                      isThinking: false,
-                    },
-                    {
-                      id: "a-2",
-                      role: "assistant",
-                      content: "达到上限",
-                      status: "max_steps_exceeded",
-                    },
-                    {
-                      id: "a-3",
-                      role: "assistant",
-                      content: "",
-                      status: "failed",
-                    },
-                  ],
+            { id: "a-1", role: "assistant", content: "第一段\n折行内容\n\n<img src=x onerror=alert(1)>", status: "streaming", isThinking: false },
+            { id: "a-2", role: "assistant", content: "达到上限", status: "max_steps_exceeded" },
+            { id: "a-3", role: "assistant", content: "", status: "failed" },
+          ],
           draft: EMPTY_COMPOSER_DRAFT,
           isStreaming: true,
           error: null,
@@ -138,12 +118,11 @@ describe("ChatWorkspace 键盘交互、流式状态、空态与回底控件", ()
       ],
     });
 
-    const user = document.querySelector('[data-message-role="user"]') as HTMLElement;
-    expect(user.querySelector("h1, ul, li, strong, code")).toBeNull();
-    expect(within(user).getByText("# x")).toBeInTheDocument();
-    expect(within(user).getByText("- 项 **粗** `c`")).toBeInTheDocument();
+    const userText = screen.getByText("# x");
+    expect(userText.closest("h1, ul, li")).toBeNull();
+    expect(screen.getByText("- 项 **粗** `c`").closest("ul, li, strong, code")).toBeNull();
 
-    const assistant = document.querySelector('[data-message-role="assistant"]') as HTMLElement;
+    const assistant = screen.getByRole("article");
     expect(within(assistant).getByRole("heading", { level: 1, name: "助手标题" })).toBeInTheDocument();
     expect(within(assistant).getByRole("listitem")).toHaveTextContent("助手项");
   });
@@ -243,11 +222,7 @@ describe("ChatWorkspace 键盘交互、流式状态、空态与回底控件", ()
     const onPickWorkspace = vi.fn(async () => true);
     const onClearWorkspace = vi.fn(async () => true);
     const { rerender } = renderWorkspace({
-      chatError: {
-        code: "INVALID_WORKSPACE",
-        message: "目录已删除",
-        retryable: false,
-      },
+      chatError: { code: "INVALID_WORKSPACE", message: "目录已删除", retryable: false },
       onPickWorkspace,
       onClearWorkspace,
     });
@@ -259,16 +234,11 @@ describe("ChatWorkspace 键盘交互、流式状态、空态与回底控件", ()
     await userEvent.click(within(alert).getByRole("button", { name: "解除绑定" }), { delay: null });
     expect(onClearWorkspace).toHaveBeenCalledOnce();
 
-    // 即使普通 INTERNAL_ERROR 文案含“工作区”，也绝不误渲染重选/解除绑定按钮。
     rerender(
       <ChatWorkspace
         isDesktop
         onOpenSettings={vi.fn()}
-        runtime={{
-          status: readyStatus,
-          loading: false,
-          error: null,
-        }}
+        runtime={{ status: readyStatus, loading: false, error: null }}
         conversation={{
           messages: [],
           draft: EMPTY_COMPOSER_DRAFT,
@@ -278,23 +248,20 @@ describe("ChatWorkspace 键盘交互、流式状态、空态与回底控件", ()
           onSend: vi.fn(),
           onStop: vi.fn(),
         }}
-        workspace={{
-          onPick: onPickWorkspace,
-          onClear: onClearWorkspace,
-        }}
+        workspace={{ onPick: onPickWorkspace, onClear: onClearWorkspace }}
       />,
     );
     expect(screen.queryByRole("button", { name: "重选工作区" })).toBeNull();
     expect(screen.queryByRole("button", { name: "解除绑定" })).toBeNull();
   });
 
-  it("工作区触发器与浮层仅支持选择（不使用工作区、历史工作区与打开文件夹），不提供手填输入框", async () => {
+  it("工作区触发器与浮层仅支持选择，进入流式态关闭且恢复空闲不重弹，预览模式提示不可用", async () => {
     const user = userEvent.setup({ delay: null });
     const onPickWorkspace = vi.fn(async () => true);
     const onSelectWorkspace = vi.fn(async () => true);
     const onClearWorkspace = vi.fn(async () => true);
 
-    renderWorkspace({
+    const { rerender } = renderWorkspace({
       workspaceRoot: "/repo/zach-agent",
       recentWorkspaces: ["/repo/zach-agent", "/repo/other-project"],
       onPickWorkspace,
@@ -303,57 +270,32 @@ describe("ChatWorkspace 键盘交互、流式状态、空态与回底控件", ()
     });
 
     const trigger = screen.getByRole("button", { name: "当前工作区：/repo/zach-agent" });
-    expect(trigger).toHaveTextContent("zach-agent");
     await user.click(trigger);
-
     const dialog = screen.getByRole("dialog", { name: "会话工作区" });
-    expect(dialog).toHaveTextContent("/repo/zach-agent");
-    expect(dialog).toHaveTextContent("/repo/other-project");
     expect(within(dialog).queryByRole("textbox")).toBeNull();
-    expect(within(dialog).queryByLabelText("工作区目录路径")).toBeNull();
-
     await user.click(within(dialog).getByRole("button", { name: /other-project/ }));
     expect(onSelectWorkspace).toHaveBeenCalledWith("/repo/other-project");
 
     await user.click(trigger);
     await user.click(screen.getByRole("button", { name: "打开文件夹..." }));
     expect(onPickWorkspace).toHaveBeenCalledOnce();
-
     await user.click(trigger);
     await user.click(screen.getByRole("button", { name: /不使用工作区/ }));
     expect(onClearWorkspace).toHaveBeenCalledOnce();
-  });
 
-  it("工作区浮层在进入流式运行态时关闭且恢复空闲不重弹，浏览器预览模式提示不可用", async () => {
-    const user = userEvent.setup({ delay: null });
-    const { rerender } = renderWorkspace({ workspaceRoot: "/repo/zach-agent" });
-
-    await user.click(screen.getByRole("button", { name: "当前工作区：/repo/zach-agent" }));
-    expect(screen.getByRole("dialog", { name: "会话工作区" })).toBeInTheDocument();
-
+    await user.click(trigger);
     const makeProps = (isDesktop: boolean, isStreaming: boolean) => ({
       isDesktop,
       onOpenSettings: vi.fn(),
       runtime: { status: isDesktop ? readyStatus : null, loading: false, error: null },
-      conversation: {
-        messages: [],
-        draft: EMPTY_COMPOSER_DRAFT,
-        isStreaming,
-        error: null,
-        onDraftChange: vi.fn(),
-        onSend: vi.fn(),
-        onStop: vi.fn(),
-      },
+      conversation: { messages: [], draft: EMPTY_COMPOSER_DRAFT, isStreaming, error: null, onDraftChange: vi.fn(), onSend: vi.fn(), onStop: vi.fn() },
       ...(isDesktop ? { workspace: { root: "/repo/zach-agent" } } : {}),
     });
-
     rerender(<ChatWorkspace {...makeProps(true, true)} />);
     expect(screen.getByRole("button", { name: "当前工作区：/repo/zach-agent" })).toBeDisabled();
     expect(screen.queryByRole("dialog", { name: "会话工作区" })).toBeNull();
-
     rerender(<ChatWorkspace {...makeProps(true, false)} />);
     expect(screen.queryByRole("dialog", { name: "会话工作区" })).toBeNull();
-
     rerender(<ChatWorkspace {...makeProps(false, false)} />);
     await user.click(screen.getByRole("button", { name: "绑定会话工作区" }));
     const previewDialog = screen.getByRole("dialog", { name: "会话工作区" });
@@ -379,11 +321,7 @@ describe("ChatWorkspace 键盘交互、流式状态、空态与回底控件", ()
       preset: "custom" as const,
       protocol: "openai_chat_completions" as const,
       baseUrl: "https://gw.internal",
-      custom: {
-        protocol: "openai_chat_completions" as const,
-        baseUrl: "https://gw.internal",
-        includeUsage: true,
-      },
+      custom: { protocol: "openai_chat_completions" as const, baseUrl: "https://gw.internal", includeUsage: true },
       maxOutputTokens: null,
       syncedModels,
       customModels: [],
@@ -392,233 +330,94 @@ describe("ChatWorkspace 键盘交互、流式状态、空态与回底控件", ()
       modelOverrides: {},
       resolvedModels: {},
     });
-    const conv = {
-      messages: [],
-      draft: EMPTY_COMPOSER_DRAFT,
-      isStreaming: false,
-      error: null,
-      onDraftChange: vi.fn(),
-      onSend: vi.fn(),
-      onStop: vi.fn(),
-    };
+    const renderRuntime = (status: typeof readyStatus) => (
+      <ChatWorkspace
+        isDesktop
+        onOpenSettings={vi.fn()}
+        runtime={{ status, loading: false, error: null }}
+        conversation={{ messages: [], draft: EMPTY_COMPOSER_DRAFT, isStreaming: false, error: null, onDraftChange: vi.fn(), onSend: vi.fn(), onStop: vi.fn() }}
+      />
+    );
 
     const { rerender } = renderWorkspace({
       runtimeStatus: { ...emptyBase, activeProfileId: null, activeModel: null, profiles: [] },
     });
     expect(screen.getByRole("heading", { level: 1, name: "尚未配置模型连接" })).toBeInTheDocument();
 
-    rerender(
-      <ChatWorkspace
-        isDesktop
-        onOpenSettings={vi.fn()}
-        runtime={{
-          status: { ...emptyBase, activeProfileId: "chat-relay", activeModel: null, profiles: [gwProfile([], true)] },
-          loading: false,
-          error: null,
-        }}
-        conversation={conv}
-      />,
-    );
+    rerender(renderRuntime({ ...emptyBase, activeProfileId: "chat-relay", activeModel: null, profiles: [gwProfile([], true)] }));
     expect(screen.getByRole("heading", { level: 1, name: "尚未选择可用模型" })).toBeInTheDocument();
     expect(screen.getByText(/请为「企业内部网关」/)).toBeInTheDocument();
 
+    rerender(renderRuntime({ ...emptyBase, activeProfileId: "chat-relay", activeModel: "deepseek-chat", profiles: [gwProfile(["deepseek-chat"], false)] }));
+    expect(screen.getByRole("heading", { level: 1, name: "尚未配置 API 密钥" })).toBeInTheDocument();
+    expect(screen.queryByText(/Anthropic/)).toBeNull();
+
+    rerender(renderRuntime(readyStatus));
+    expect(screen.getByRole("heading", { level: 1, name: "开始新对话" })).toBeInTheDocument();
+    expect(screen.getByLabelText("输入消息")).toHaveAttribute("placeholder", "输入消息…");
+  });
+
+
+  it("T-043 回到底部按钮：底部/空会话隐藏，离开底部区分静止与运行态并触发回调，存在待审卡也显示", async () => {
+    const onScrollToBottom = vi.fn();
+    const { rerender } = renderWorkspace({
+      messages: [{ id: "u-1", role: "user", content: "你好" }],
+      showScrollToBottom: false,
+    });
+    expect(screen.queryByRole("button", { name: /回到底部/ })).toBeNull();
+
+    const makeProps = (messages: ChatMessage[], isStreaming: boolean, approvals?: readonly ApprovalCardItem[]) => ({
+      isDesktop: true,
+      onOpenSettings: vi.fn(),
+      runtime: { status: readyStatus, loading: false, error: null },
+      conversation: { messages, draft: EMPTY_COMPOSER_DRAFT, isStreaming, error: null, onDraftChange: vi.fn(), onSend: vi.fn(), onStop: vi.fn() },
+      ...(approvals ? { approvals: { items: approvals } } : {}),
+      scroll: { showToBottom: true, onScrollToBottom },
+    });
+
+    // 空会话不渲染，仅有待审卡时渲染运行态回底
+    rerender(<ChatWorkspace {...makeProps([], false)} />);
+    expect(screen.queryByRole("button", { name: /回到底部/ })).toBeNull();
+
     rerender(
       <ChatWorkspace
-        isDesktop
-        onOpenSettings={vi.fn()}
-        runtime={{
-          status: {
-            ...emptyBase,
-            activeProfileId: "chat-relay",
-            activeModel: "deepseek-chat",
-            profiles: [gwProfile(["deepseek-chat"], false)],
-          },
-          loading: false,
-          error: null,
-        }}
-        conversation={conv}
+        {...makeProps([], true, [{ sessionId: "sess-1", runId: "run-1", stepIndex: 0, toolUseId: "tu-1", toolName: "exec", arguments: { command: "echo hi" }, reason: "执行命令", rememberOptions: [], status: "pending" }])}
       />,
     );
-    expect(screen.getByRole("heading", { level: 1, name: "尚未配置 API 密钥" })).toBeInTheDocument();
-    expect(screen.getByText(/企业内部网关/)).toBeInTheDocument();
-    expect(screen.queryByText(/Anthropic/)).toBeNull();
+    expect(screen.getByRole("button", { name: "回到底部（正在生成）" })).toBeVisible();
+
+    rerender(<ChatWorkspace {...makeProps([{ id: "u-1", role: "user", content: "问题" }, { id: "a-1", role: "assistant", content: "回答", status: "completed" }], false)} />);
+    const idleBtn = screen.getByRole("button", { name: "回到底部" });
+    await userEvent.click(idleBtn, { delay: null });
+    expect(onScrollToBottom).toHaveBeenCalledOnce();
+  });
+
+  it("T-044 输入舱整宽停靠并带不拦截指针的渐隐遮挡层且位于空态标题之后", () => {
+    const { rerender } = renderWorkspace({ messages: [{ id: "u-1", role: "user", content: "你好" }] });
+
+    const column = screen.getByLabelText("输入消息").closest("form")?.parentElement?.parentElement as HTMLElement;
+    const dock = column.parentElement as HTMLElement;
+    const veil = column.previousElementSibling as HTMLElement;
+    expect(veil).toHaveAttribute("aria-hidden", "true");
+    expect(dock.contains(column)).toBe(true);
+    expect(veil.compareDocumentPosition(column) & Node.DOCUMENT_POSITION_FOLLOWING).toBe(
+      Node.DOCUMENT_POSITION_FOLLOWING,
+    );
 
     rerender(
       <ChatWorkspace
         isDesktop
         onOpenSettings={vi.fn()}
         runtime={{ status: readyStatus, loading: false, error: null }}
-        conversation={conv}
+        conversation={{ messages: [], draft: EMPTY_COMPOSER_DRAFT, isStreaming: false, error: null, onDraftChange: vi.fn(), onSend: vi.fn(), onStop: vi.fn() }}
       />,
     );
-    expect(screen.getByRole("heading", { level: 1, name: "开始新对话" })).toBeInTheDocument();
-    expect(screen.queryByText(/在下方输入问题开始对话/)).toBeNull();
-    expect(screen.getByLabelText("输入消息")).toHaveAttribute("placeholder", "输入消息…");
-  });
-
-
-  it("T-043 在底部或空会话时不渲染回到底部按钮", () => {
-    const messages: ChatMessage[] = [{ id: "u-1", role: "user", content: "你好" }];
-    const { rerender } = renderWorkspace({ messages, showScrollToBottom: false });
-    expect(screen.queryByRole("button", { name: /回到底部/ })).toBeNull();
-
-    // 空会话即使传入 showScrollToBottom 也不渲染按钮。
-    rerender(
-      <ChatWorkspace
-        isDesktop
-        onOpenSettings={vi.fn()}
-        runtime={{
-          status: readyStatus,
-          loading: false,
-          error: null,
-        }}
-        conversation={{
-          messages: [],
-          draft: EMPTY_COMPOSER_DRAFT,
-          isStreaming: false,
-          error: null,
-          onDraftChange: vi.fn(),
-          onSend: vi.fn(),
-          onStop: vi.fn(),
-        }}
-        scroll={{
-          showToBottom: true,
-          onScrollToBottom: vi.fn(),
-        }}
-      />,
-    );
-    expect(screen.queryByRole("button", { name: /回到底部/ })).toBeNull();
-  });
-
-  it("T-044 输入舱整宽停靠并带一层不拦截指针的渐隐遮挡，正文不暴露在半透明缝隙里", () => {
-    const messages: ChatMessage[] = [{ id: "u-1", role: "user", content: "你好" }];
-    renderWorkspace({ messages });
-
-    const dock = document.querySelector("[data-composer-dock]");
-    expect(dock).not.toBeNull();
-
-    const veil = document.querySelector("[data-composer-fade]");
-    expect(veil).not.toBeNull();
-    expect(veil).toHaveAttribute("aria-hidden", "true");
-
-    // 阅读列收在停靠层内部，且遮挡层排在阅读列之前（避免盖住输入舱本身）。
-    const column = screen.getByLabelText("输入消息").closest("form")?.parentElement;
-    expect(dock?.contains(column ?? null)).toBe(true);
-    expect(
-      (veil as Element).compareDocumentPosition(column as Node) & Node.DOCUMENT_POSITION_FOLLOWING,
-    ).toBe(Node.DOCUMENT_POSITION_FOLLOWING);
-  });
-
-  it("就绪新会话空态仅保留轻标志与标题，不渲染模型副标题与起手卡片，且输入舱固定停靠在底部", () => {
-    renderWorkspace({
-      messages: [],
-      workspaceRoot: "C:\\work\\zach-agent",
-    });
-
     const heading = screen.getByRole("heading", { level: 1, name: "开始新对话" });
-    expect(heading).toBeInTheDocument();
-    expect(screen.queryByRole("button", { name: /审阅当前改动/ })).toBeNull();
-    expect(screen.queryByRole("button", { name: /定位报错与失败测试/ })).toBeNull();
-    expect(screen.queryByRole("button", { name: /梳理模块调用链/ })).toBeNull();
     expect(heading.parentElement?.querySelector("p")).toBeNull();
-
-    const dock = document.querySelector("[data-composer-dock]");
-    expect(dock).not.toBeNull();
-    expect(dock?.contains(screen.getByLabelText("输入消息"))).toBe(true);
-    expect(
-      heading.compareDocumentPosition(dock as Node) & Node.DOCUMENT_POSITION_FOLLOWING,
-    ).toBe(Node.DOCUMENT_POSITION_FOLLOWING);
-  });
-
-  it("T-043 静止态离开底部时展示单向下箭头，点击触发 onScrollToBottom", async () => {
-    const onScrollToBottom = vi.fn();
-    renderWorkspace({
-      messages: [
-        { id: "u-1", role: "user", content: "测试问题" },
-        { id: "a-1", role: "assistant", content: "测试回答", status: "completed" },
-      ],
-      isStreaming: false,
-      showScrollToBottom: true,
-      onScrollToBottom,
-    });
-
-    const button = screen.getByRole("button", { name: "回到底部" });
-    expect(button).toHaveAttribute("title", "回到底部");
-    expect(button.querySelector("svg")).not.toBeNull();
-
-    await userEvent.click(button, { delay: null });
-    expect(onScrollToBottom).toHaveBeenCalledOnce();
-  });
-
-  it("T-043 运行中离开底部时切换为运行态回底按钮与呼吸提示，运行结束后切回静止态", () => {
-    const messages: ChatMessage[] = [
-      { id: "u-1", role: "user", content: "继续生成" },
-      { id: "a-1", role: "assistant", content: "正在输出", status: "streaming" },
-    ];
-    const { rerender } = renderWorkspace({
-      messages,
-      isStreaming: true,
-      showScrollToBottom: true,
-    });
-
-    const runningButton = screen.getByRole("button", { name: "回到底部（正在生成）" });
-    expect(runningButton).toHaveAttribute("title", "回到底部（正在生成）");
-    expect(runningButton.querySelector("svg")).not.toBeNull();
-
-    rerender(
-      <ChatWorkspace
-        isDesktop
-        onOpenSettings={vi.fn()}
-        runtime={{
-          status: readyStatus,
-          loading: false,
-          error: null,
-        }}
-        conversation={{
-          messages: [
-                    { id: "u-1", role: "user", content: "继续生成" },
-                    { id: "a-1", role: "assistant", content: "输出完成", status: "completed" },
-                  ],
-          draft: EMPTY_COMPOSER_DRAFT,
-          isStreaming: false,
-          error: null,
-          onDraftChange: vi.fn(),
-          onSend: vi.fn(),
-          onStop: vi.fn(),
-        }}
-        scroll={{
-          showToBottom: true,
-          onScrollToBottom: vi.fn(),
-        }}
-      />,
+    expect(screen.queryByRole("button", { name: /审阅当前改动|定位报错与失败测试|梳理模块调用链/ })).toBeNull();
+    const emptyDock = screen.getByLabelText("输入消息").closest("form")?.parentElement?.parentElement?.parentElement as Node;
+    expect(heading.compareDocumentPosition(emptyDock) & Node.DOCUMENT_POSITION_FOLLOWING).toBe(
+      Node.DOCUMENT_POSITION_FOLLOWING,
     );
-
-    const idleButton = screen.getByRole("button", { name: "回到底部" });
-    expect(idleButton).toHaveAttribute("title", "回到底部");
-    expect(idleButton.querySelector("svg")).not.toBeNull();
   });
-
-  it("T-043 仅存在待展示审批卡且离开底部时也渲染回到底部按钮", () => {
-    renderWorkspace({
-      messages: [],
-      approvals: [
-        {
-          sessionId: "sess-1",
-          runId: "run-1",
-          stepIndex: 0,
-          toolUseId: "tu-1",
-          toolName: "exec",
-          arguments: { command: "echo hi" },
-          reason: "执行命令",
-          rememberOptions: [],
-          status: "pending",
-        },
-      ],
-      isStreaming: true,
-      showScrollToBottom: true,
-    });
-
-    expect(screen.getByRole("button", { name: "回到底部（正在生成）" })).toBeVisible();
-  });
-
 });

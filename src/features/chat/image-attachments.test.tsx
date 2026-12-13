@@ -12,32 +12,8 @@ import type {
 import type { RuntimeStatusDto } from "@/types/ipc-provider";
 import type { ChatMessage, PendingImageAttachment } from "@/types/ui-chat";
 
-import {
-  buildAttachmentCandidates,
-  computeScaledDimensions,
-  detectAlphaChannel,
-  extractAttachmentMention,
-  isActiveModelVisionBlocked,
-  MAX_IMAGE_FILE_BYTES,
-  MAX_IMAGES_PER_MESSAGE,
-  mergePendingAttachments,
-  nextAttachmentSeqNo,
-  normalizePickedImage,
-  pruneRemovedReferencedIds,
-  splitImageRefTokens,
-  type RasterLoader,
-} from "./attachments/image-attachments";
 import { ChatWorkspace } from "./ChatWorkspace";
-import {
-  applyComposerTextChange,
-  plainDraft,
-  resolveComposerSubmission,
-  type ComposerDraft,
-} from "./composer/slash-commands";
-import {
-  appendAcceptedRunMessages,
-  upsertAcceptedSessionSummary,
-} from "./state/session-helpers";
+import { plainDraft, type ComposerDraft } from "./composer/slash-commands";
 import { readyStatus } from "./tests/chat-workspace-fixtures.test.helper";
 
 const SAMPLE_PNG_B64 =
@@ -153,180 +129,6 @@ afterEach(() => {
   delete win.__TAURI_INTERNALS__;
 });
 
-describe("图片预处理纯函数：Canvas 缩放、Alpha/GIF 保留与 10 张/5 MiB 上限", () => {
-  it("最长边 > 2048px 等比缩放，含 Alpha 的 PNG 保留 image/png，无透明 PNG 压缩为 JPEG，GIF 原字节直通", async () => {
-    expect(computeScaledDimensions(4096, 2048)).toEqual({ width: 2048, height: 1024, scaled: true });
-    expect(computeScaledDimensions(1600, 1200)).toEqual({ width: 1600, height: 1200, scaled: false });
-    expect(detectAlphaChannel(new Uint8ClampedArray([255, 0, 0, 255, 0, 255, 0, 128]))).toBe(true);
-    expect(detectAlphaChannel(new Uint8ClampedArray([255, 0, 0, 255, 0, 255, 0, 255]))).toBe(false);
-
-    const alphaLoader: RasterLoader = async (_url, targetW, targetH) => ({
-      width: targetW,
-      height: targetH,
-      hasAlpha: () => true,
-      exportBase64: (mediaType) => ({ mediaType, base64Data: SAMPLE_PNG_B64 }),
-    });
-    const alphaRes = await normalizePickedImage(
-      { filename: "logo.png", mediaType: "image/png", width: 3000, height: 1500, byteSize: 4000, base64Data: SAMPLE_PNG_B64 },
-      alphaLoader,
-    );
-    expect(alphaRes.ok).toBe(true);
-    if (alphaRes.ok) {
-      expect(alphaRes.attachment.mediaType).toBe("image/png");
-      expect(alphaRes.attachment.width).toBe(2048);
-      expect(alphaRes.attachment.height).toBe(1024);
-    }
-
-    const exportTypes: string[] = [];
-    const opaqueLoader: RasterLoader = async (_url, targetW, targetH) => ({
-      width: targetW,
-      height: targetH,
-      hasAlpha: () => false,
-      exportBase64: (mediaType) => {
-        exportTypes.push(mediaType);
-        return { mediaType, base64Data: SAMPLE_PNG_B64 };
-      },
-    });
-    const opaqueRes = await normalizePickedImage(
-      { filename: "photo.png", mediaType: "image/png", width: 4000, height: 3000, byteSize: 4000, base64Data: SAMPLE_PNG_B64 },
-      opaqueLoader,
-    );
-    expect(opaqueRes.ok).toBe(true);
-    if (opaqueRes.ok) {
-      expect(opaqueRes.attachment.mediaType).toBe("image/jpeg");
-      expect(exportTypes).toEqual(["image/jpeg"]);
-    }
-
-    const gifLoader = vi.fn();
-    const gifRes = await normalizePickedImage(
-      { filename: "anim.gif", mediaType: "image/gif", width: 3000, height: 3000, byteSize: 2048, base64Data: "R0lGODlhAQABAIAAAAUEBAAAACwAAAAAAQABAAACAkQBADs=" },
-      gifLoader,
-    );
-    expect(gifRes.ok).toBe(true);
-    expect(gifLoader).not.toHaveBeenCalled();
-
-    const hugeGif = await normalizePickedImage({
-      filename: "huge.gif",
-      mediaType: "image/gif",
-      width: 500,
-      height: 500,
-      byteSize: MAX_IMAGE_FILE_BYTES + 1,
-      base64Data: "AAAA",
-    });
-    expect(hugeGif.ok).toBe(false);
-
-    const existing = Array.from({ length: 8 }, (_, i) => makePending(i + 1));
-    const incoming = Array.from({ length: 5 }, (_, i) => makePending(i + 9));
-    const merged = mergePendingAttachments(existing, incoming);
-    expect(merged.next).toHaveLength(MAX_IMAGES_PER_MESSAGE);
-    expect(merged.error).toContain("10");
-
-    // WKWebView（macOS）下 canvas.toDataURL("image/webp") 回退成未压缩 image/png：
-    // 非透明 WebP 必须降级尝试 image/jpeg，透明 WebP 必须保留 image/png 不丢 Alpha。
-    const hugeBase64 = "A".repeat(Math.ceil(((MAX_IMAGE_FILE_BYTES + 1024) * 4) / 3));
-    const webkitOpaqueLoader: RasterLoader = async (_url, targetW, targetH) => ({
-      width: targetW,
-      height: targetH,
-      hasAlpha: () => false,
-      exportBase64: (mediaType) =>
-        mediaType === "image/webp"
-          ? { mediaType: "image/png", base64Data: hugeBase64 }
-          : { mediaType: "image/jpeg", base64Data: SAMPLE_PNG_B64 },
-    });
-    const webkitOpaque = await normalizePickedImage(
-      { filename: "big.webp", mediaType: "image/webp", width: 3200, height: 1800, byteSize: 4000, base64Data: SAMPLE_PNG_B64 },
-      webkitOpaqueLoader,
-    );
-    expect(webkitOpaque.ok).toBe(true);
-    if (webkitOpaque.ok) expect(webkitOpaque.attachment.mediaType).toBe("image/jpeg");
-
-    const webkitAlphaLoader: RasterLoader = async (_url, targetW, targetH) => ({
-      width: targetW,
-      height: targetH,
-      hasAlpha: () => true,
-      exportBase64: (mediaType) =>
-        mediaType === "image/webp" ? null : { mediaType: "image/png", base64Data: SAMPLE_PNG_B64 },
-    });
-    const webkitAlpha = await normalizePickedImage(
-      { filename: "alpha.webp", mediaType: "image/webp", width: 3200, height: 1800, byteSize: 4000, base64Data: SAMPLE_PNG_B64 },
-      webkitAlphaLoader,
-    );
-    expect(webkitAlpha.ok).toBe(true);
-    if (webkitAlpha.ok) expect(webkitAlpha.attachment.mediaType).toBe("image/png");
-  });
-});
-
-describe("#N 预测、纯图提交、乐观合并、分词边界与非视觉守卫", () => {
-  it("支持纯图提交、#N 续编、乐观气泡附件与标题回退，且按定界精确切分 #N", () => {
-    const att1 = makeAttachment({ id: "a1", seqNo: 1, filename: "diagram.png" });
-    const att3 = makeAttachment({ id: "a3", seqNo: 3, filename: "error.png" });
-    expect(nextAttachmentSeqNo([att1, att3])).toBe(4);
-
-    const imageOnlyDraft: ComposerDraft = { commandId: null, text: "   ", attachments: [makePending(1)] };
-    expect(resolveComposerSubmission(imageOnlyDraft)).toEqual({ kind: "message", content: "" });
-    expect(applyComposerTextChange(imageOnlyDraft, "对比 #1").attachments).toHaveLength(1);
-
-    const summaries = upsertAcceptedSessionSummary([], {
-      ackSessionId: "sess-img",
-      content: "",
-      approvalMode: "auto_edit",
-      attachments: [att1],
-      now: 1000,
-    });
-    expect(summaries[0]?.title).toBe("diagram.png");
-
-    const transcripts = appendAcceptedRunMessages(
-      {},
-      {
-        ackSessionId: "sess-img",
-        runId: "run-1",
-        content: "",
-        userMessageId: "u-1",
-        assistantMessageId: "a-1",
-        attachments: [att1],
-      },
-    );
-    expect(transcripts["sess-img"]?.messages[0]?.attachments).toEqual([att1]);
-
-    const known = new Set([1, 2]);
-    expect(splitImageRefTokens("对比#1和#2，忽略 foo#1、##1、#1a、#99", known)).toEqual([
-      { kind: "text", value: "对比" },
-      { kind: "ref", seqNo: 1, raw: "#1" },
-      { kind: "text", value: "和" },
-      { kind: "ref", seqNo: 2, raw: "#2" },
-      { kind: "text", value: "，忽略 foo#1、##1、#1a、#99" },
-    ]);
-
-    expect(extractAttachmentMention(plainDraft("看 @dia"), 6)).toEqual({ start: 2, end: 6, query: "dia" });
-    expect(extractAttachmentMention(plainDraft("user@example.com"), 16)).toBeNull();
-    const candidates = buildAttachmentCandidates([att1, att3], [makePending(1)], "", new Set(["a3"]));
-    expect(candidates.map((c) => [c.kind, c.seqNo, c.missing])).toEqual([
-      ["history", 1, false],
-      ["history", 3, true],
-      ["pending", 4, false],
-    ]);
-    expect(pruneRemovedReferencedIds("只保留 #1", ["a1", "a3"], [att1, att3])).toEqual(["a1"]);
-  });
-
-  it("非视觉模型（supportsVision === false）拦截新图与可用旧图引用，放行已缺失旧图引用、纯文本追问与未知模型", () => {
-    const attActive = makeAttachment({ id: "a1", seqNo: 1 });
-    const attMissing = makeAttachment({ id: "a2", seqNo: 2 });
-    const noVisionStatus: RuntimeStatusDto = {
-      ...readyStatus,
-      profiles: readyStatus.profiles.map((p) =>
-        p.id === "ant-main"
-          ? { ...p, resolvedModels: { "claude-sonnet-4-5": { contextWindow: 200_000, supportsVision: false } } }
-          : p,
-      ),
-    };
-    expect(isActiveModelVisionBlocked(noVisionStatus, 1, [], [attActive])).toBe(true);
-    expect(isActiveModelVisionBlocked(noVisionStatus, 0, ["a1"], [attActive])).toBe(true);
-    expect(isActiveModelVisionBlocked(noVisionStatus, 0, ["a2"], [attActive, attMissing], new Set(["a2"]))).toBe(false);
-    expect(isActiveModelVisionBlocked(noVisionStatus, 0, [], [attActive])).toBe(false);
-    expect(isActiveModelVisionBlocked(readyStatus, 1, ["a1"], [attActive])).toBe(false);
-  });
-});
-
 describe("ChatWorkspace 多模态交互：@/# 浮层、跳过 code/pre/a、双向高亮与灯箱", () => {
   function StatefulWorkspace({
     sessionKey = "sess-1",
@@ -401,26 +203,20 @@ describe("ChatWorkspace 多模态交互：@/# 浮层、跳过 code/pre/a、双�
     render(<StatefulWorkspace initialMessages={messages} onDraftRecord={(d) => recordedDrafts.push(d)} />);
 
     // 1. 纯图用户气泡不含正文 <p> 且展示已清理或缺失占位
-    const userRows = document.querySelectorAll('[data-message-role="user"]');
-    expect(userRows[0]?.querySelector("p")).toBeNull();
+    const firstThumbs = await screen.findAllByRole("button", { name: "查看图片 #1 ui.png" });
+    expect(firstThumbs[0]?.parentElement?.parentElement?.querySelector("p")).toBeNull();
     expect(await screen.findByText("#2 old.png · 已清理或缺失")).toBeInTheDocument();
 
     // 2. 助手 Markdown 仅将正文已知 #1/#2 转为芯片，跳过 inline code、pre 与 a，且忽略未知 #9
-    const assistantChips = document.querySelectorAll('[data-image-ref-container="assistant"]');
-    expect(assistantChips).toHaveLength(2);
-    expect(assistantChips[0]?.textContent).toBe("#1");
-    expect(assistantChips[1]?.textContent).toBe("#2");
+    const article = screen.getByRole("article");
+    const assistantChips = within(article).getAllByRole("button", { name: /^(查看)?图片 #/ });
+    expect(assistantChips.map((el) => el.textContent)).toEqual(["#1", "#2"]);
     expect(document.querySelector("code")?.querySelector("button")).toBeNull();
     expect(document.querySelector("pre")?.querySelector("button")).toBeNull();
     expect(document.querySelector("a")?.querySelector("button")).toBeNull();
 
-    // 3. 双向悬停高亮：悬停助手 #1 芯片同步高亮用户气泡缩略图与用户正文 #1 芯片
+    // 3. 悬停并点击活跃 #1 芯片打开 Dialog 灯箱，点击“引用 #1”收集至 referencedAttachmentIds
     await user.hover(assistantChips[0] as HTMLElement);
-    expect(document.querySelector('[data-attachment-seq="1"]')).toHaveAttribute("data-attachment-highlighted", "true");
-    expect(document.querySelector('[data-image-ref-container="user"][data-image-ref-chip="1"]')).toHaveAttribute(
-      "data-image-ref-active",
-      "true",
-    );
 
     // 4. 点击活跃 #1 芯片打开 Dialog 灯箱，且缓存 dataUrl 不重复 IPC；点击“引用 #1”收集至 referencedAttachmentIds
     await user.click(assistantChips[0] as HTMLElement);

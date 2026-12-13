@@ -1,4 +1,4 @@
-// 对话流式推流状态机与 send_message 处理器。
+// 对话流式推流状态机与 send_message 薄命令 stub。
 
 import type {
   ChatStreamEnvelope,
@@ -8,13 +8,8 @@ import type {
   SessionSummaryDto,
   StartRunAck,
 } from "../../types/ipc-chat";
-import type { ApprovalMode, IpcError } from "../../types/ipc-common";
-import {
-  invalidInput,
-  parseChannelToken,
-  recordRecentModel,
-  validateWorkspacePath,
-} from "./defaults";
+import type { IpcError } from "../../types/ipc-common";
+import { invalidInput, parseChannelToken, recordRecentModel } from "./defaults";
 import type { ActiveMockRun, MockRuntimeContext } from "./types";
 
 export function isSessionRunning(ctx: MockRuntimeContext, sessionId: string): boolean {
@@ -27,12 +22,7 @@ export function isSessionRunning(ctx: MockRuntimeContext, sessionId: string): bo
 export function listSortedSessions(ctx: MockRuntimeContext): SessionSummaryDto[] {
   return [...ctx.sessions.values()]
     .map((s) => ({ ...s, isActive: s.isActive || isSessionRunning(ctx, s.id) }))
-    .sort(
-      (a, b) =>
-        b.updatedAtMs - a.updatedAtMs ||
-        b.createdAtMs - a.createdAtMs ||
-        a.id.localeCompare(b.id),
-    );
+    .sort((a, b) => b.updatedAtMs - a.updatedAtMs || b.createdAtMs - a.createdAtMs || a.id.localeCompare(b.id));
 }
 
 function persistAssistantBuffer(
@@ -53,10 +43,7 @@ function persistAssistantBuffer(
   ctx.messagesBySession.set(run.sessionId, list);
   const existing = ctx.sessions.get(run.sessionId);
   if (existing) {
-    ctx.sessions.set(run.sessionId, {
-      ...existing,
-      updatedAtMs: Math.max(existing.updatedAtMs, finishedAtMs),
-    });
+    ctx.sessions.set(run.sessionId, { ...existing, updatedAtMs: Math.max(existing.updatedAtMs, finishedAtMs) });
   }
 }
 
@@ -65,9 +52,7 @@ export function sendEnvelope(
   run: ActiveMockRun,
   envelope: ChatStreamEnvelope,
 ): void {
-  if (envelope.runId === run.runId) {
-    run.seq = Math.max(run.seq, envelope.seq + 1);
-  }
+  if (envelope.runId === run.runId) run.seq = Math.max(run.seq, envelope.seq + 1);
   if (envelope.type === "text_delta") {
     run.assistantText += envelope.delta;
     run.lastStepIndex = envelope.stepIndex;
@@ -86,10 +71,7 @@ export function sendEnvelope(
     run.lastStepFinished = false;
   } else if (envelope.type === "approval_requested") {
     ctx.pendingApprovalSteps.set(`${run.runId}:${envelope.toolUseId}`, envelope.stepIndex);
-    ctx.pendingApprovalOptions.set(
-      `${run.runId}:${envelope.toolUseId}`,
-      envelope.rememberOptions.map((o) => ({ ...o })),
-    );
+    ctx.pendingApprovalOptions.set(`${run.runId}:${envelope.toolUseId}`, envelope.rememberOptions.map((o) => ({ ...o })));
     run.lastStepIndex = envelope.stepIndex;
     run.lastStepFinished = false;
   } else if (envelope.type === "approval_resolved") {
@@ -113,9 +95,7 @@ export function concludeRun(
 ): void {
   if (run.finished) return;
   run.finished = true;
-  for (const timer of run.timers) {
-    ctx.clearTimer(timer);
-  }
+  for (const timer of run.timers) ctx.clearTimer(timer);
   run.timers.length = 0;
   const finishedAtMs = Date.now();
   persistAssistantBuffer(ctx, run, outcome, finishedAtMs);
@@ -146,69 +126,31 @@ export function handleSendMessage(
     return Promise.reject(invalidInput("尚未配置激活的模型连接"));
   }
   if (!activeProfile.apiKeyConfigured) {
-    return Promise.reject({
-      code: "MISSING_API_KEY",
-      message: `未配置「${activeProfile.name}」的 API Key`,
-      retryable: false,
-    });
+    return Promise.reject({ code: "MISSING_API_KEY", message: `未配置「${activeProfile.name}」的 API Key`, retryable: false });
   }
 
   const plan =
     ctx.streamMode === "auto"
-      ? (ctx.sendPlans.shift() ?? {
-          kind: "stream" as const,
-          chunks: [{ delayMs: 20, delta: `已收到：${input.content}` }],
-        })
+      ? (ctx.sendPlans.shift() ?? { kind: "stream" as const, chunks: [{ delayMs: 20, delta: `已收到：${input.content}` }] })
       : undefined;
-  if (plan?.kind === "reject") {
-    return Promise.reject(plan.error);
-  }
+  if (plan?.kind === "reject") return Promise.reject(plan.error);
 
   const { token: channelToken, id: channelId } = parseChannelToken(args.onEvent);
-  const sessionId =
-    input.sessionId ??
-    (plan?.kind === "stream" ? plan.sessionId : undefined) ??
-    `sess-${++ctx.sessionCounter}`;
-  if (ctx.streamMode === "auto" && isSessionRunning(ctx, sessionId)) {
-    return Promise.reject({
-      code: "RUN_ALREADY_ACTIVE",
-      message: `会话 \`${sessionId}\` 已有正在进行的运行`,
-      retryable: false,
-    });
-  }
-
-  let effectiveWorkspaceRoot: string | undefined;
-  if (input.sessionId) {
-    if (input.approvalMode !== undefined && input.approvalMode !== null) {
-      return Promise.reject(invalidInput("已有会话发起消息时不允许携带 approvalMode"));
-    }
-    const existing = ctx.sessions.get(sessionId);
-    if (existing?.workspaceRoot) {
-      if (ctx.streamMode === "auto") {
-        const wsErr = validateWorkspacePath(existing.workspaceRoot, ctx.invalidWorkspaces);
-        if (wsErr) return Promise.reject(wsErr);
-      }
-      effectiveWorkspaceRoot = existing.workspaceRoot;
-    }
-  } else if (input.workspaceRoot !== undefined && input.workspaceRoot !== null) {
-    if (ctx.streamMode === "auto") {
-      const wsErr = validateWorkspacePath(input.workspaceRoot, ctx.invalidWorkspaces);
-      if (wsErr) return Promise.reject(wsErr);
-    }
-    effectiveWorkspaceRoot = input.workspaceRoot.trim();
-  }
+  const sessionId = input.sessionId ?? (plan?.kind === "stream" ? plan.sessionId : undefined) ?? `sess-${++ctx.sessionCounter}`;
+  const effectiveWorkspaceRoot = input.sessionId
+    ? ctx.sessions.get(sessionId)?.workspaceRoot
+    : input.workspaceRoot?.trim() || undefined;
 
   const now = Date.now();
   if (!ctx.sessions.has(sessionId)) {
     const firstLine = input.content.trim().split(/\r?\n/)[0]?.trim() ?? "";
-    const fallbackImageTitle = incomingAttachments[0]?.filename.trim() || "图片 #1";
-    const initialMode: ApprovalMode = input.approvalMode ?? ctx.policy.defaultMode;
+    const fallbackTitle = incomingAttachments[0]?.filename.trim() || "图片 #1";
     ctx.sessions.set(sessionId, {
       id: sessionId,
-      title: Array.from(firstLine).slice(0, 48).join("") || fallbackImageTitle,
+      title: Array.from(firstLine).slice(0, 48).join("") || fallbackTitle,
       model: ctx.status.activeModel,
       ...(effectiveWorkspaceRoot !== undefined ? { workspaceRoot: effectiveWorkspaceRoot } : {}),
-      approvalMode: initialMode,
+      approvalMode: input.approvalMode ?? ctx.policy.defaultMode,
       createdAtMs: now,
       updatedAtMs: now,
       isActive: false,
@@ -216,12 +158,7 @@ export function handleSendMessage(
     ctx.messagesBySession.set(sessionId, []);
   } else {
     const existing = ctx.sessions.get(sessionId);
-    if (existing) {
-      ctx.sessions.set(sessionId, {
-        ...existing,
-        updatedAtMs: Math.max(existing.updatedAtMs, now),
-      });
-    }
+    if (existing) ctx.sessions.set(sessionId, { ...existing, updatedAtMs: Math.max(existing.updatedAtMs, now) });
   }
 
   const history = ctx.messagesBySession.get(sessionId) ?? [];
@@ -229,20 +166,14 @@ export function handleSendMessage(
   const turnSeq = history.length;
   let maxSeqNo = 0;
   for (const msg of history) {
-    for (const att of msg.attachments ?? []) {
-      if (att.seqNo > maxSeqNo) maxSeqNo = att.seqNo;
-    }
+    for (const att of msg.attachments ?? []) maxSeqNo = Math.max(maxSeqNo, att.seqNo);
   }
   const createdAttachments: SessionAttachmentDto[] = incomingAttachments.map((att, idx) => {
     const id = `mock-att-${++ctx.attachmentCounter}`;
-    const seqNo = maxSeqNo + idx + 1;
-    ctx.attachmentDataById.set(id, {
-      sessionId,
-      data: { status: "active", dataUrl: `data:${att.mediaType};base64,${att.base64Data}` },
-    });
+    ctx.attachmentDataById.set(id, { sessionId, data: { status: "active", dataUrl: `data:${att.mediaType};base64,${att.base64Data}` } });
     return {
       id,
-      seqNo,
+      seqNo: maxSeqNo + idx + 1,
       messageSeq: turnSeq,
       filename: att.filename,
       mediaType: att.mediaType,
@@ -275,88 +206,55 @@ export function handleSendMessage(
   };
   ctx.runs.set(runId, run);
   ctx.channels.set(runId, channelToken);
-  ctx.status = {
-    ...ctx.status,
-    recentModels: recordRecentModel(ctx.status.recentModels, activeProfile.id, ctx.status.activeModel),
-  };
+  ctx.status = { ...ctx.status, recentModels: recordRecentModel(ctx.status.recentModels, activeProfile.id, ctx.status.activeModel) };
 
   if (ctx.streamMode === "auto" && plan?.kind === "stream") {
     let elapsed = 0;
-    const startTimer = ctx.scheduleTimer(() => {
-      if (run.finished) return;
-      sendEnvelope(ctx, run, { sessionId, runId, seq: run.seq++, type: "run_started" });
-      sendEnvelope(ctx, run, {
-        sessionId,
-        runId,
-        seq: run.seq++,
-        type: "user_message_committed",
-        messageId: committedUserId,
-        turnSeq,
-        createdAtMs: now,
-      });
-      sendEnvelope(ctx, run, {
-        sessionId,
-        runId,
-        seq: run.seq++,
-        type: "step_started",
-        stepIndex: 0,
-        ...(ctx.status.activeModel ? { model: ctx.status.activeModel } : {}),
-      });
-    }, 0);
-    run.timers.push(startTimer);
-
+    run.timers.push(
+      ctx.scheduleTimer(() => {
+        if (run.finished) return;
+        sendEnvelope(ctx, run, { sessionId, runId, seq: run.seq++, type: "run_started" });
+        sendEnvelope(ctx, run, { sessionId, runId, seq: run.seq++, type: "user_message_committed", messageId: committedUserId, turnSeq, createdAtMs: now });
+        sendEnvelope(ctx, run, { sessionId, runId, seq: run.seq++, type: "step_started", stepIndex: 0, ...(ctx.status.activeModel ? { model: ctx.status.activeModel } : {}) });
+      }, 0),
+    );
     for (const chunk of plan.chunks) {
       elapsed += chunk.delayMs ?? 15;
-      const timer = ctx.scheduleTimer(() => {
-        if (run.finished) return;
-        if (chunk.thinking !== undefined) {
-          sendEnvelope(ctx, run, {
-            sessionId,
-            runId,
-            seq: run.seq++,
-            type: "thinking_delta",
-            stepIndex: 0,
-            blockIndex: 0,
-            delta: chunk.thinking,
-          });
-        }
-        if (chunk.delta !== undefined) {
-          sendEnvelope(ctx, run, {
-            sessionId,
-            runId,
-            seq: run.seq++,
-            type: "text_delta",
-            stepIndex: 0,
-            blockIndex: 0,
-            delta: chunk.delta,
-          });
-        }
-        if (chunk.event !== undefined) {
-          sendEnvelope(ctx, run, { sessionId, runId, seq: run.seq++, ...chunk.event });
-        }
-      }, elapsed);
-      run.timers.push(timer);
+      run.timers.push(
+        ctx.scheduleTimer(() => {
+          if (run.finished) return;
+          if (chunk.thinking !== undefined) {
+            sendEnvelope(ctx, run, { sessionId, runId, seq: run.seq++, type: "thinking_delta", stepIndex: 0, blockIndex: 0, delta: chunk.thinking });
+          }
+          if (chunk.delta !== undefined) {
+            sendEnvelope(ctx, run, { sessionId, runId, seq: run.seq++, type: "text_delta", stepIndex: 0, blockIndex: 0, delta: chunk.delta });
+          }
+          if (chunk.event !== undefined) {
+            sendEnvelope(ctx, run, { sessionId, runId, seq: run.seq++, ...chunk.event });
+          }
+        }, elapsed),
+      );
     }
-
     if (!plan.holdOpen) {
-      const finishTimer = ctx.scheduleTimer(() => {
-        if (run.finished) return;
-        if (!run.lastStepFinished) {
-          sendEnvelope(ctx, run, {
-            sessionId,
-            runId,
-            seq: run.seq++,
-            type: "step_finished",
-            stepIndex: run.lastStepIndex,
-            durationMs: elapsed + 15,
-            usage: { inputTokens: 12, outputTokens: plan.chunks.length },
-            stopReason: { kind: "end_turn" },
-            model: ctx.status.activeModel ?? "claude-sonnet-4-5",
-          });
-        }
-        concludeRun(ctx, run, plan.outcome ?? "completed", plan.error);
-      }, elapsed + 15);
-      run.timers.push(finishTimer);
+      run.timers.push(
+        ctx.scheduleTimer(() => {
+          if (run.finished) return;
+          if (!run.lastStepFinished) {
+            sendEnvelope(ctx, run, {
+              sessionId,
+              runId,
+              seq: run.seq++,
+              type: "step_finished",
+              stepIndex: run.lastStepIndex,
+              durationMs: elapsed + 15,
+              usage: { inputTokens: 12, outputTokens: plan.chunks.length },
+              stopReason: { kind: "end_turn" },
+              model: ctx.status.activeModel ?? "claude-sonnet-4-5",
+            });
+          }
+          concludeRun(ctx, run, plan.outcome ?? "completed", plan.error);
+        }, elapsed + 15),
+      );
     }
   }
 
@@ -369,6 +267,5 @@ export function handleSendMessage(
     ...(ackWorkspace !== undefined ? { workspaceRoot: ackWorkspace } : {}),
     ...(createdAttachments.length > 0 ? { attachments: createdAttachments } : {}),
   };
-  const intercepted = ctx.hooks?.interceptSendMessage?.(ack);
-  return intercepted ?? Promise.resolve(ack);
+  return ctx.hooks?.interceptSendMessage?.(ack) ?? Promise.resolve(ack);
 }

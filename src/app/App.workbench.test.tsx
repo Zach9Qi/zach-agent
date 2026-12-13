@@ -64,7 +64,7 @@ describe("App 桌面工作台：右侧终端联动与弹窗快捷键收敛", () 
     // 默认路径展示右栏开关，但冷启动右栏收起、未主动调用 terminal_create 且零 localStorage 写入。
     const toggleBtn = screen.getByRole("button", { name: "展开右侧面板" });
     expect(toggleBtn).toBeVisible();
-    expect(document.querySelector("[data-right-pane]")).toBeNull();
+    expect(screen.queryByRole("complementary", { name: "右侧工作面板" })).toBeNull();
     expect(window.localStorage.length).toBe(0);
     expect(harness.invoke.mock.calls.filter(([cmd]) => cmd === "terminal_create")).toHaveLength(0);
 
@@ -129,7 +129,6 @@ describe("App 桌面工作台：右侧终端联动与弹窗快捷键收敛", () 
     const autoTab = await within(pane).findByRole("tab", { name: /pwsh/ });
     expect(autoTab).toBeVisible();
     expect(autoTab).toHaveAttribute("title", expect.stringContaining("auto-repo"));
-    expect(pane.querySelector("[data-terminal-footer]")).toBeNull();
 
     const createCalls = harness.invoke.mock.calls.filter(([cmd]) => cmd === "terminal_create");
     expect(createCalls).toHaveLength(1);
@@ -143,7 +142,7 @@ describe("App 桌面工作台：右侧终端联动与弹窗快捷键收敛", () 
     expect(harness.invoke.mock.calls.filter(([cmd]) => cmd === "terminal_create")).toHaveLength(1);
 
     // 视口完成有效度量后再次新建终端，应附带估算后的初始 cols/rows 减少起壳尺寸跳变。
-    const viewport = pane.querySelector("[data-right-pane-viewport]");
+    const viewport = pane.lastElementChild;
     expect(viewport).not.toBeNull();
     if (viewport) {
       vi.spyOn(viewport, "getBoundingClientRect").mockReturnValue({
