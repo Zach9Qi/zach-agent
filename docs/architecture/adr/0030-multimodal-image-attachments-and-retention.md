@@ -72,7 +72,7 @@ updated: 2026-12-13
 
 ## 如何机械地守住这个决策
 
-- `crates/agent-core/tests/{layering,manifest}.rs` 与 `src-tauri/tests/workspace_layering/anti_copy_and_guards.rs` 持续守卫 `agent-core` 零重依赖与 `MAX_IMAGE_FILE_BYTES` 唯一常量源；
-- `storage-sqlite` 与 `memory_storage_parity` 锁死 Schema v12、拒绝 `Base64` 落盘 `messages`/`traces`、LRU 先 `tool` 后 `user` 与 `attachment_seq_counter` 不碰撞；
-- `tool-fs` 单测锁死魔数与扩展名校验及 `LocalFile` `ImageRef`；三家 `provider-*` 与 `context-manager` 单测锁死未水化 fail-closed、OpenAI 多模态工具编码及 `micro_prune` 旧图裁剪与估算一致性；
-- `src-tauri/tests/{config_contract.rs,ipc_contract/}`、`bun run ipc:check` 与前端单测锁死 39 项命令、二态 `AttachmentDataStatus`、`ToolOutputDto` 零 `Base64` 与零 `null`。
+- `crates/agent-core/tests/manifest.rs` 与 `crates/agent-core/tests/layering.rs` 持续守卫 `agent-core` 零重依赖，`layering.rs` 同时扫描 `crates/*/src` 与 `src-tauri/src` 锁死 `MAX_IMAGE_FILE_BYTES`、`MAX_TOTAL_ATTACHMENT_BYTES` 仅在 `agent-core/src/ir/image.rs` 定义一次；`agent-core` `ir_capability.rs` 锁死原子用户附件落盘同样拒绝内联 `Base64`；
+- `crates/storage-sqlite/tests/storage_sqlite.rs` 与 `agent-runtime` `memory_storage_parity` 同场景锁死 Schema v12、拒绝 `Base64` 落盘 `messages`/`traces`、LRU 先 `tool` 后 `user`、运行中会话避让与 `attachment_seq_counter` 不碰撞；
+- `tool-fs` 单测锁死魔数与扩展名校验及 `LocalFile` `ImageRef`；`agent-runtime` 水化单测锁死会话工作区切换后仍按相对 `display_path` 复核 `protected_paths`；三家 `provider-*` 与 `context-manager` 单测锁死未水化 fail-closed、OpenAI 多模态工具编码（含并行多工具多图聚合为单条 `user`）及 `micro_prune` 旧图裁剪（占位含路径、尺寸与字节数）与估算一致性；
+- `src-tauri/tests/config_contract.rs`、`src-tauri/tests/ipc_contract/acl.rs`、`crates/runtime-dto/tests/dto_contract.rs`、`bun run ipc:check` 与前端单测锁死 39 项命令、二态 `AttachmentDataStatus`、`ToolOutputDto` 零 `Base64` 与零 `null`。

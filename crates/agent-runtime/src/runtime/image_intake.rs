@@ -253,12 +253,29 @@ fn format_byte_limit_label(max_bytes: usize) -> String {
     }
 }
 
+/// 把工具记录的工作区相对展示路径规范为 `/` 分隔的相对路径；绝对路径、盘符或含 `.`/`..` 片段时返回 `None`。
+fn normalize_workspace_relative_hint(hint: &str) -> Option<String> {
+    let slash = hint.trim().replace('\\', "/");
+    if slash.is_empty()
+        || slash.starts_with('/')
+        || slash.contains(':')
+        || Path::new(hint).is_absolute()
+        || slash
+            .split('/')
+            .any(|seg| seg.is_empty() || seg == "." || seg == "..")
+    {
+        return None;
+    }
+    Some(slash)
+}
+
 fn check_protected_image_path(
     raw: &str,
     resolved: &Path,
     file_canon: &Path,
     protected_paths: &[String],
     workspace_root: Option<&Path>,
+    display_rel_hint: Option<&str>,
 ) -> Result<(), String> {
     let raw_slash = strip_verbatim_drive_prefix(raw).replace('\\', "/");
     let resolved_slash = strip_display_path(resolved)
@@ -286,21 +303,38 @@ fn check_protected_image_path(
     let blocked_inside = rel_slash.as_deref().is_some_and(|rel| {
         find_denied_path_pattern(protected_paths, true, Some(rel), &canon_slash).is_some()
     });
-    if blocked_outside || blocked_inside {
+    // 工具读图时记录的工作区相对展示路径只用于追加拦截（fail-closed）：会话工作区已切换、
+    // 规范路径无法回推相对路径时，仍按读图时刻的工作区内语义复核相对通配规则。
+    let blocked_by_hint = display_rel_hint
+        .and_then(normalize_workspace_relative_hint)
+        .is_some_and(|rel| {
+            find_denied_path_pattern(protected_paths, true, Some(&rel), &canon_slash).is_some()
+        });
+    if blocked_outside || blocked_inside || blocked_by_hint {
         return Err("图片路径命中受保护路径规则".to_owned());
     }
     Ok(())
 }
 
 /// 统一执行本地图片的路径防穿越/防重解析、受保护路径（含工作区相对规则）与魔数尺寸校验。
+///
+/// `display_rel_hint` 为工具读图时记录的展示路径；为工作区相对路径时追加按工作区内语义复核受保护规则。
 pub(crate) fn read_verified_image_bytes(
     raw: &str,
     protected_paths: &[String],
     workspace_root: Option<&Path>,
+    display_rel_hint: Option<&str>,
     max_bytes: usize,
 ) -> Result<SafeReadImageBytes, String> {
     let (resolved, file_candidate, file_canon) = resolve_verified_image_target(raw)?;
-    check_protected_image_path(raw, &resolved, &file_canon, protected_paths, workspace_root)?;
+    check_protected_image_path(
+        raw,
+        &resolved,
+        &file_canon,
+        protected_paths,
+        workspace_root,
+        display_rel_hint,
+    )?;
 
     let ext = file_candidate
         .extension()
@@ -372,7 +406,8 @@ fn read_single_safe_image(
     raw: &str,
     protected_paths: &[String],
 ) -> Result<PickedImageFileDto, String> {
-    let safe = read_verified_image_bytes(raw, protected_paths, None, MAX_RAW_IMAGE_INTAKE_BYTES)?;
+    let safe =
+        read_verified_image_bytes(raw, protected_paths, None, None, MAX_RAW_IMAGE_INTAKE_BYTES)?;
     Ok(PickedImageFileDto {
         filename: safe.filename,
         media_type: safe.format.media_type().to_owned(),

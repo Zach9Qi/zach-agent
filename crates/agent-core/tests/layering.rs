@@ -732,3 +732,69 @@ fn agent_core_sources_do_not_reference_desktop_shell() {
     }
     assert!(offending.is_empty(), "{FIX_HINT}。违规位置：{offending:#?}");
 }
+
+/// 图片体积上限只允许在 agent-core 定义一次（ADR-0030），其余 crate 一律 `use agent_core::...` 复用。
+const IMAGE_LIMIT_CONSTS: &[&str] = &["MAX_IMAGE_FILE_BYTES", "MAX_TOTAL_ATTACHMENT_BYTES"];
+const IMAGE_LIMIT_HOME: &str = "crates/agent-core/src/ir/image.rs";
+
+/// 返回源码中定义（`const`/`static`）图片上限常量的位置：(行号, 常量名)。
+fn image_limit_const_defs(source: &str) -> Vec<(usize, String)> {
+    let toks = code_tokens(source);
+    toks.windows(2)
+        .filter(|pair| matches!(pair[0].1.as_str(), "const" | "static"))
+        .filter(|pair| IMAGE_LIMIT_CONSTS.contains(&pair[1].1.as_str()))
+        .map(|pair| (pair[1].0, pair[1].1.clone()))
+        .collect()
+}
+
+#[test]
+fn image_limit_scan_catches_redefinitions_and_ignores_reexports() {
+    let sample = "\
+pub use agent_core::MAX_IMAGE_FILE_BYTES;
+const MAX_IMAGE_FILE_BYTES: usize = 1;
+pub(crate) static MAX_TOTAL_ATTACHMENT_BYTES: u64 = 2;
+// const MAX_IMAGE_FILE_BYTES: usize = 3;
+let s = \"const MAX_IMAGE_FILE_BYTES: usize = 4;\";
+const MAX_IMAGE_FILE_BYTES_HINT: usize = 5;
+";
+    let lines: Vec<usize> = image_limit_const_defs(sample)
+        .into_iter()
+        .map(|(l, _)| l)
+        .collect();
+    assert_eq!(lines, [2, 3]);
+}
+
+#[test]
+fn image_limit_constants_have_single_source_in_agent_core() {
+    let root = workspace_root();
+    let mut src_dirs = vec![root.join("src-tauri/src")];
+    for entry in std::fs::read_dir(root.join("crates")).expect("读取 crates 目录失败") {
+        src_dirs.push(entry.expect("读取目录项失败").path().join("src"));
+    }
+    let mut defs: Vec<(String, String)> = Vec::new();
+    for dir in src_dirs {
+        for file in rust_files(&dir) {
+            let text = std::fs::read_to_string(&file).expect("读取源码失败");
+            let rel = file
+                .strip_prefix(&root)
+                .unwrap_or(&file)
+                .to_string_lossy()
+                .replace('\\', "/");
+            for (line, name) in image_limit_const_defs(&text) {
+                defs.push((name, format!("{rel}:{line}")));
+            }
+        }
+    }
+    defs.sort();
+    for name in IMAGE_LIMIT_CONSTS {
+        let sites: Vec<&str> = defs
+            .iter()
+            .filter(|(n, _)| n == name)
+            .map(|(_, site)| site.as_str())
+            .collect();
+        assert!(
+            sites.len() == 1 && sites[0].starts_with(IMAGE_LIMIT_HOME),
+            "{name} 必须且只能在 {IMAGE_LIMIT_HOME} 定义，其余位置改为 `use agent_core::{name}`；实际定义：{sites:#?}"
+        );
+    }
+}

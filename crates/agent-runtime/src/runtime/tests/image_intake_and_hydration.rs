@@ -748,3 +748,75 @@ async fn image_hydration_hook_handles_tool_image_refs_security_and_non_vision_do
         }]
     );
 }
+
+#[tokio::test]
+async fn local_file_hydration_rechecks_relative_display_path_after_workspace_switch() {
+    let dir = TempTestDir::new("tool_hyd_ws_switch");
+    let secret_dir = dir.path().join("secrets");
+    fs::create_dir_all(&secret_dir).expect("创建秘密目录");
+    let secret_png = secret_dir.join("leak.png");
+    fs::write(&secret_png, valid_1x1_png_bytes()).expect("写入受保护 PNG");
+    let plain_png = dir.path().join("screen.png");
+    fs::write(&plain_png, valid_1x1_png_bytes()).expect("写入普通 PNG");
+    let other_ws = TempTestDir::new("tool_hyd_other_ws");
+
+    let make_local = |p: &std::path::Path, display: String| {
+        ToolResultContent::ImageRef(ToolImageRef::LocalFile {
+            path: p.to_string_lossy().into_owned(),
+            display_path: display,
+            media_type: "image/png".into(),
+            width: 1,
+            height: 1,
+            byte_size: 67,
+        })
+    };
+    // 会话工作区已切走（另一个目录或未设置）时，规范路径无法回推相对路径，
+    // 必须仍按读图时刻记录的相对 display_path 复核 `secrets/**`。
+    for workspace_root in [Some(other_ws.path().to_path_buf()), None] {
+        let hook = ImageHydrationHook::new(
+            "s-ws-switch".into(),
+            Arc::new(InMemoryStorage::new()) as Arc<dyn Storage>,
+            Some(true),
+            workspace_root.clone(),
+            vec!["secrets/**".to_owned()],
+        );
+        let mut req = ModelRequest {
+            model: "claude-sonnet-4-5".into(),
+            system: None,
+            messages: vec![Message {
+                role: Role::Tool,
+                content: vec![ContentBlock::ToolResult {
+                    tool_use_id: "tu_ws".into(),
+                    content: vec![
+                        make_local(&secret_png, "secrets/leak.png".into()),
+                        make_local(&plain_png, "screen.png".into()),
+                        // 绝对展示路径不按工作区内相对语义解释，不应误伤
+                        make_local(&plain_png, plain_png.to_string_lossy().into_owned()),
+                    ],
+                    is_error: false,
+                }],
+            }],
+            tools: Vec::new(),
+            max_tokens: None,
+            temperature: None,
+            stop_sequences: Vec::new(),
+            reasoning: None,
+        };
+        hook.before_model(0, &mut req).await.unwrap();
+        let ContentBlock::ToolResult { content, .. } = &req.messages[0].content[0] else {
+            panic!("expected tool_result");
+        };
+        assert!(
+            matches!(&content[0], ToolResultContent::Text(txt)
+                if txt.contains("secrets/leak.png") && txt.contains("local image cleaned up or missing")),
+            "workspace_root={workspace_root:?} 时受保护图应降级，实际: {:?}",
+            content[0]
+        );
+        for item in &content[1..] {
+            assert!(
+                matches!(item, ToolResultContent::Image(ImageSource::Base64 { .. })),
+                "workspace_root={workspace_root:?} 时普通图应正常水化，实际: {item:?}"
+            );
+        }
+    }
+}

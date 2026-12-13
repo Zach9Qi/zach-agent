@@ -771,6 +771,92 @@ fn flushes_tool_images_before_mid_conversation_roles_keeps_adjacent_tool_groups_
 }
 
 #[test]
+fn aggregates_parallel_multi_tool_images_into_single_trailing_user_message() {
+    let cfg = OpenAiChatConfig::default();
+    let png = |data: &str| {
+        ToolResultContent::Image(ImageSource::Base64 {
+            media_type: "image/png".into(),
+            data: data.into(),
+        })
+    };
+    let req = ModelRequest {
+        model: "gpt-4o".into(),
+        system: None,
+        messages: vec![
+            Message {
+                role: Role::Assistant,
+                content: ["c_a", "c_b"]
+                    .into_iter()
+                    .map(|id| ContentBlock::ToolUse {
+                        id: id.into(),
+                        name: "read".into(),
+                        input: json!({}),
+                    })
+                    .collect(),
+            },
+            // 同一 Role::Tool 消息内并行两个工具结果，共 3 张图
+            Message {
+                role: Role::Tool,
+                content: vec![
+                    ContentBlock::ToolResult {
+                        tool_use_id: "c_a".into(),
+                        content: vec![png("AAAA"), png("BBBB")],
+                        is_error: false,
+                    },
+                    ContentBlock::ToolResult {
+                        tool_use_id: "c_b".into(),
+                        content: vec![ToolResultContent::Text("b.png".into()), png("CCCC")],
+                        is_error: false,
+                    },
+                ],
+            },
+        ],
+        tools: vec![],
+        max_tokens: None,
+        temperature: None,
+        stop_sequences: vec![],
+        reasoning: None,
+    };
+
+    let body = encode_request(&req, &cfg).expect("编码成功");
+    let messages = body["messages"].as_array().expect("messages 数组");
+    assert_eq!(
+        messages.len(),
+        4,
+        "两条 tool 后只允许一条聚合 user：{messages:#?}"
+    );
+    assert_eq!(
+        (
+            messages[1]["role"].as_str(),
+            messages[1]["tool_call_id"].as_str()
+        ),
+        (Some("tool"), Some("c_a"))
+    );
+    assert_eq!(
+        (
+            messages[2]["role"].as_str(),
+            messages[2]["tool_call_id"].as_str()
+        ),
+        (Some("tool"), Some("c_b"))
+    );
+    let url = |data: &str| json!({ "type": "image_url", "image_url": { "url": format!("data:image/png;base64,{data}") } });
+    assert_eq!(
+        messages[3],
+        json!({
+            "role": "user",
+            "content": [
+                { "type": "text", "text": "[tool image for tool_call_id: c_a]" },
+                url("AAAA"),
+                { "type": "text", "text": "[tool image for tool_call_id: c_a]" },
+                url("BBBB"),
+                { "type": "text", "text": "[tool image for tool_call_id: c_b]" },
+                url("CCCC")
+            ]
+        })
+    );
+}
+
+#[test]
 fn fails_closed_on_unhydrated_tool_image_ref() {
     let cfg = OpenAiChatConfig::default();
     for img_ref in [
