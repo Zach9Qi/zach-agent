@@ -38,12 +38,37 @@
     {
       "role": "tool",
       "tool_call_id": "call_01read",
-      "content": "读取成功：主题=dark\n[image omitted: image/png]\n[image omitted: url]"
+      "content": "读取成功：主题=dark\n[tool image attached in following user message]\n[tool image attached in following user message]"
     },
     {
       "role": "tool",
       "tool_call_id": "call_02noop",
       "content": "[tool_error]\n文件无读取权限"
+    },
+    {
+      "role": "user",
+      "content": [
+        {
+          "type": "text",
+          "text": "[tool image for tool_call_id: call_01read]"
+        },
+        {
+          "type": "image_url",
+          "image_url": {
+            "url": "data:image/png;base64,iVBORw0KGgo="
+          }
+        },
+        {
+          "type": "text",
+          "text": "[tool image for tool_call_id: call_01read]"
+        },
+        {
+          "type": "image_url",
+          "image_url": {
+            "url": "https://example.invalid/s.png"
+          }
+        }
+      ]
     }
   ]
 }

@@ -302,7 +302,11 @@ fn encodes_stateless_request_with_reasoning_roundtrip_foreign_filtering_and_tool
         json!({
             "type": "function_call_output",
             "call_id": "call_01",
-            "output": "读取正常\n[image omitted: image/webp]\n[image omitted: url]"
+            "output": [
+                { "type": "input_text", "text": "读取正常" },
+                { "type": "input_image", "image_url": "data:image/webp;base64,UklGRg==" },
+                { "type": "input_image", "image_url": "https://example.invalid/tool.png" }
+            ]
         })
     );
     assert_eq!(
@@ -310,7 +314,11 @@ fn encodes_stateless_request_with_reasoning_roundtrip_foreign_filtering_and_tool
         json!({
             "type": "function_call_output",
             "call_id": "call_02",
-            "output": "[tool_error]\n权限不足\n[image omitted: image/jpeg]\n[image omitted: url]"
+            "output": [
+                { "type": "input_text", "text": "[tool_error]\n权限不足" },
+                { "type": "input_image", "image_url": "data:image/jpeg;base64,/9j/4AAQ" },
+                { "type": "input_image", "image_url": "https://example.invalid/err.png" }
+            ]
         })
     );
 
@@ -680,4 +688,74 @@ fn fails_closed_on_unhydrated_image_ref() {
             "未水化 ImageRef ({role:?}) 必须 fail-closed 返回 CoreError::Internal"
         );
     }
+}
+
+#[test]
+fn pure_text_tool_output_stays_string_while_image_only_error_keeps_marker() {
+    let cfg = OpenAiResponsesConfig::default();
+    let req = ModelRequest {
+        model: "gpt-5".into(),
+        system: None,
+        messages: vec![
+            Message {
+                role: Role::Assistant,
+                content: vec![
+                    ContentBlock::ToolUse {
+                        id: "c_txt".into(),
+                        name: "read".into(),
+                        input: json!({ "path": "a.txt" }),
+                    },
+                    ContentBlock::ToolUse {
+                        id: "c_img".into(),
+                        name: "read".into(),
+                        input: json!({ "path": "b.png" }),
+                    },
+                ],
+            },
+            Message {
+                role: Role::Tool,
+                content: vec![
+                    ContentBlock::ToolResult {
+                        tool_use_id: "c_txt".into(),
+                        content: vec![ToolResultContent::Text("hello".into())],
+                        is_error: false,
+                    },
+                    ContentBlock::ToolResult {
+                        tool_use_id: "c_img".into(),
+                        content: vec![ToolResultContent::Image(ImageSource::Base64 {
+                            media_type: "image/png".into(),
+                            data: "AAAA".into(),
+                        })],
+                        is_error: true,
+                    },
+                ],
+            },
+        ],
+        tools: vec![],
+        max_tokens: None,
+        temperature: None,
+        stop_sequences: vec![],
+        reasoning: None,
+    };
+    let body = encode_request(&req, &cfg).expect("编码成功");
+    let input = body["input"].as_array().expect("input 数组");
+    assert_eq!(
+        input[2],
+        json!({
+            "type": "function_call_output",
+            "call_id": "c_txt",
+            "output": "hello"
+        })
+    );
+    assert_eq!(
+        input[3],
+        json!({
+            "type": "function_call_output",
+            "call_id": "c_img",
+            "output": [
+                { "type": "input_text", "text": "[tool_error]" },
+                { "type": "input_image", "image_url": "data:image/png;base64,AAAA" }
+            ]
+        })
+    );
 }

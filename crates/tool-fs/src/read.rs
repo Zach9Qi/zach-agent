@@ -4,9 +4,9 @@ use std::path::Path;
 use std::sync::Arc;
 
 use agent_core::{
-    CancelToken, CoreError, ExtractedPathArg, ImageSource, PathAccessKind, Tool, ToolCallContext,
-    ToolCapability, ToolDefinition, ToolOutput, ToolProgress, ToolResultContent,
-    tokens_from_char_counts,
+    CancelToken, CoreError, ExtractedPathArg, ImageFormat, ImageSource, PathAccessKind, Tool,
+    ToolCallContext, ToolCapability, ToolDefinition, ToolOutput, ToolProgress, ToolResultContent,
+    inspect_image_bytes, tokens_from_char_counts,
 };
 use base64::Engine as _;
 use serde_json::{Value, json};
@@ -135,14 +135,14 @@ impl Tool for ReadTool {
                 let display_path =
                     display_rel_or_abs(target.relative_path.as_deref(), &target.path);
 
-                if let Some(media_type) = detect_image_media_type(&file_path) {
+                if let Some(expected_format) = detect_image_extension_format(&file_path) {
                     if has_explicit_range {
                         return Ok(err_text("offset and limit cannot be used with image files"));
                     }
                     return execute_read_image(
                         &file_path,
                         meta.len(),
-                        media_type,
+                        expected_format,
                         &display_path,
                         &worker_cancel,
                     );
@@ -155,21 +155,15 @@ impl Tool for ReadTool {
     }
 }
 
-fn detect_image_media_type(path: &Path) -> Option<&'static str> {
-    let ext = path.extension()?.to_str()?.to_ascii_lowercase();
-    match ext.as_str() {
-        "png" => Some("image/png"),
-        "jpg" | "jpeg" => Some("image/jpeg"),
-        "webp" => Some("image/webp"),
-        "gif" => Some("image/gif"),
-        _ => None,
-    }
+fn detect_image_extension_format(path: &Path) -> Option<ImageFormat> {
+    let ext = path.extension()?.to_str()?;
+    ImageFormat::from_extension(ext)
 }
 
 fn execute_read_image(
     path: &Path,
     expected_len: u64,
-    media_type: &'static str,
+    expected_format: ImageFormat,
     display_path: &str,
     cancel: &CancelToken,
 ) -> Result<ToolOutput, CoreError> {
@@ -186,12 +180,38 @@ fn execute_read_image(
     if bytes.is_empty() {
         return Ok(err_text(format!("image file is empty: {display_path}")));
     }
+    let inspected = match inspect_image_bytes(&bytes) {
+        Ok(info) => info,
+        Err(err) => {
+            return Ok(err_text(format!(
+                "invalid image file {display_path}: {err}"
+            )));
+        }
+    };
+    if inspected.format != expected_format {
+        return Ok(err_text(format!(
+            "image extension does not match file content ({display_path}: expected {}, detected {})",
+            expected_format.media_type(),
+            inspected.format.media_type()
+        )));
+    }
+    if inspected.width == 0 || inspected.height == 0 {
+        return Ok(err_text(format!(
+            "image file has invalid zero dimensions {display_path}: {}x{}",
+            inspected.width, inspected.height
+        )));
+    }
     let data = base64::engine::general_purpose::STANDARD.encode(&bytes);
     Ok(ToolOutput {
         content: vec![
-            ToolResultContent::Text(format!("[image {display_path} {}B]", bytes.len())),
+            ToolResultContent::Text(format!(
+                "[image {display_path} {}x{} {}B]",
+                inspected.width,
+                inspected.height,
+                bytes.len()
+            )),
             ToolResultContent::Image(ImageSource::Base64 {
-                media_type: media_type.to_owned(),
+                media_type: inspected.format.media_type().to_owned(),
                 data,
             }),
         ],

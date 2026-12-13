@@ -9,9 +9,10 @@ use std::task::{Context as TaskContext, Poll, Waker};
 use agent_core::{
     BoxFuture, CancelSource, CancelToken, CompactionDetails, CompactionRecord, CompactionRequest,
     CompactionTriggerKind, ContentBlock, Context, ContextInput, ContextUsageSource, CoreError,
-    LastStepUsage, Message, ModelProvider, ModelRequest, ModelStream, ModelStreamEvent,
-    PartialUsage, PostModelContextInput, ProtocolKind, Role, StopReason, StoredMessage,
-    StreamBlockDelta, StreamBlockKind, TokenUsage, ToolDefinition, ToolResultContent,
+    ImageSource, LastStepUsage, Message, ModelProvider, ModelRequest, ModelStream,
+    ModelStreamEvent, PartialUsage, PostModelContextInput, ProtocolKind, Role, StopReason,
+    StoredMessage, StreamBlockDelta, StreamBlockKind, TokenUsage, ToolDefinition,
+    ToolResultContent,
 };
 use futures_core::Stream;
 use serde_json::json;
@@ -1666,4 +1667,423 @@ fn observe_step_usage_returns_none_on_zero_input_invalid_window_or_tight_micro_p
             .is_none(),
         "小窗微裁剪软上限收紧时必须与 prepare_context 保持一致，不得输出 Exact"
     );
+}
+
+#[test]
+fn layer1_micro_prune_collapses_older_tool_images_keeps_latest_step_and_user_images() {
+    let plugin = ContextManagerPlugin::default();
+    let history = vec![
+        stored(
+            0,
+            Message {
+                role: Role::User,
+                content: vec![
+                    ContentBlock::Text {
+                        text: "分析这两张截图".into(),
+                    },
+                    ContentBlock::Image {
+                        source: ImageSource::Base64 {
+                            media_type: "image/png".into(),
+                            data: "USERIMG".into(),
+                        },
+                    },
+                    ContentBlock::ImageRef {
+                        attachment_id: "att-u1".into(),
+                        seq_no: 1,
+                        filename: "reattached.png".into(),
+                        media_type: "image/png".into(),
+                        reattached: true,
+                    },
+                ],
+            },
+        ),
+        stored(1, asst_tool("c-old", "read", "old.png")),
+        stored(
+            2,
+            Message {
+                role: Role::Tool,
+                content: vec![ContentBlock::ToolResult {
+                    tool_use_id: "c-old".into(),
+                    content: vec![
+                        ToolResultContent::Text("[image old.png 800x600 1024B]".into()),
+                        ToolResultContent::Image(ImageSource::Base64 {
+                            media_type: "image/png".into(),
+                            data: "OLDTOOLIMG".into(),
+                        }),
+                        ToolResultContent::Image(ImageSource::Url {
+                            url: format!("https://example.invalid/{}.png", "x".repeat(400)),
+                        }),
+                    ],
+                    is_error: false,
+                }],
+            },
+        ),
+        stored(3, asst_tool("c-new", "read", "new.png")),
+        stored(
+            4,
+            Message {
+                role: Role::Tool,
+                content: vec![ContentBlock::ToolResult {
+                    tool_use_id: "c-new".into(),
+                    content: vec![
+                        ToolResultContent::Text("[image new.png 640x480 2048B]".into()),
+                        ToolResultContent::Image(ImageSource::Base64 {
+                            media_type: "image/png".into(),
+                            data: "NEWTOOLIMG".into(),
+                        }),
+                    ],
+                    is_error: false,
+                }],
+            },
+        ),
+    ];
+
+    let prepared = plugin
+        .prepare_sync(ContextInput {
+            session_id: "s-img-prune".into(),
+            protocol: ProtocolKind::AnthropicMessages,
+            model: "claude-sonnet-4-5".into(),
+            system: None,
+            history,
+            tools: sample_tools(),
+            latest_compaction: None,
+            last_usage: None,
+            max_context_tokens: Some(200_000),
+            window_tokens_known: Some(true),
+            max_output_tokens: None,
+            auto_compact_enabled: None,
+            auto_compact_threshold_percent: None,
+        })
+        .expect("微裁剪旧步工具图成功");
+
+    assert!(prepared.telemetry.applied_micro_prune);
+    // 用户图与 ImageRef 均原样保留
+    assert!(matches!(
+        &prepared.messages[0].content[1],
+        ContentBlock::Image { .. }
+    ));
+    assert!(matches!(
+        &prepared.messages[0].content[2],
+        ContentBlock::ImageRef {
+            reattached: true,
+            ..
+        }
+    ));
+
+    // 更早步工具图（含 Base64 与超长 Url）被折叠为轻量来源占位，Token 从 IMAGE_TOKEN_ESTIMATE(1600) 降至纯文本级别
+    let ContentBlock::ToolResult {
+        content: old_res, ..
+    } = &prepared.messages[2].content[0]
+    else {
+        panic!("应保留 ToolResult");
+    };
+    assert_eq!(old_res.len(), 3);
+    let ToolResultContent::Text(notice) = &old_res[1] else {
+        panic!("旧步工具图片应被替换为文本占位: {old_res:?}");
+    };
+    assert!(notice.contains(MICRO_PRUNE_NOTICE_MARKER));
+    assert!(notice.contains("read(old.png)"));
+    assert!(notice.contains("image/png"));
+    let ToolResultContent::Text(url_notice) = &old_res[2] else {
+        panic!("旧步 URL 工具图片应被替换为截断占位: {old_res:?}");
+    };
+    assert!(url_notice.contains("url: https://example.invalid/"));
+    assert!(url_notice.contains("..."));
+    assert!(!url_notice.contains(&"x".repeat(200)));
+    assert!(estimate_message_tokens(&prepared.messages[2]) < 1600);
+
+    // 最新步工具图片原样保留
+    let ContentBlock::ToolResult {
+        content: new_res, ..
+    } = &prepared.messages[4].content[0]
+    else {
+        panic!("最新步应保留 ToolResult");
+    };
+    assert!(matches!(new_res[1], ToolResultContent::Image(_)));
+    assert!(estimate_message_tokens(&prepared.messages[4]) > 1600);
+}
+
+#[test]
+fn layer0_waterline_invalidates_anchor_on_newly_pruned_tool_image_and_preserves_after() {
+    let plugin = ContextManagerPlugin::default();
+    let msg_user = stored(0, user_text("检查两张截图"));
+    let msg_asst1 = stored(1, asst_tool("c-a", "read", "a.png"));
+    let msg_tool1 = stored(
+        2,
+        Message {
+            role: Role::Tool,
+            content: vec![ContentBlock::ToolResult {
+                tool_use_id: "c-a".into(),
+                content: vec![
+                    ToolResultContent::Text("[image a.png 100x100 500B]".into()),
+                    ToolResultContent::Image(ImageSource::Base64 {
+                        media_type: "image/png".into(),
+                        data: "IMGA".into(),
+                    }),
+                ],
+                is_error: false,
+            }],
+        },
+    );
+    let msg_asst2 = stored(3, asst_tool("c-b", "read", "b.png"));
+    let msg_tool2 = stored(
+        4,
+        Message {
+            role: Role::Tool,
+            content: vec![ContentBlock::ToolResult {
+                tool_use_id: "c-b".into(),
+                content: vec![
+                    ToolResultContent::Text("[image b.png 100x100 600B]".into()),
+                    ToolResultContent::Image(ImageSource::Base64 {
+                        media_type: "image/png".into(),
+                        data: "IMGB".into(),
+                    }),
+                ],
+                is_error: false,
+            }],
+        },
+    );
+
+    // 场景 1：多步工具循环中 through_seq=3 为产出 seq=3 Asst 时的锚点（当时 seq=2 处于最新步未裁剪并已计入 50_000）
+    let multi_step = plugin
+        .prepare_sync(ContextInput {
+            session_id: "s-wl-multi".into(),
+            protocol: ProtocolKind::AnthropicMessages,
+            model: "claude-sonnet-4-5".into(),
+            system: None,
+            history: vec![
+                msg_user.clone(),
+                msg_asst1.clone(),
+                msg_tool1.clone(),
+                msg_asst2.clone(),
+                msg_tool2.clone(),
+            ],
+            tools: sample_tools(),
+            latest_compaction: None,
+            last_usage: Some(LastStepUsage {
+                through_seq: 3,
+                input_tokens: 50_000,
+                output_tokens: 100,
+                reasoning_tokens: 0,
+            }),
+            max_context_tokens: Some(200_000),
+            window_tokens_known: Some(true),
+            max_output_tokens: None,
+            auto_compact_enabled: None,
+            auto_compact_threshold_percent: None,
+        })
+        .expect("多步准备成功");
+    assert_eq!(
+        multi_step.telemetry.usage_source,
+        ContextUsageSource::Estimated,
+        "seq=2 在 through_seq=3 时未裁剪、本步新裁剪，必须回退 Estimated 防止重复计费"
+    );
+
+    // 场景 2：下轮追问中 seq=3 Asst 直接给出终答后用户追问（seq=4 User），同样严格按 seq < 3 识别新失效锚点
+    let msg_asst_final = stored(3, asst_text("已分析 a.png"));
+    let msg_followup = stored(4, user_text("继续对比"));
+    let follow_up_first = plugin
+        .prepare_sync(ContextInput {
+            session_id: "s-wl-followup-1".into(),
+            protocol: ProtocolKind::AnthropicMessages,
+            model: "claude-sonnet-4-5".into(),
+            system: None,
+            history: vec![
+                msg_user.clone(),
+                msg_asst1.clone(),
+                msg_tool1.clone(),
+                msg_asst_final.clone(),
+                msg_followup.clone(),
+            ],
+            tools: sample_tools(),
+            latest_compaction: None,
+            last_usage: Some(LastStepUsage {
+                through_seq: 3,
+                input_tokens: 50_000,
+                output_tokens: 100,
+                reasoning_tokens: 0,
+            }),
+            max_context_tokens: Some(200_000),
+            window_tokens_known: Some(true),
+            max_output_tokens: None,
+            auto_compact_enabled: None,
+            auto_compact_threshold_percent: None,
+        })
+        .expect("追问首轮准备成功");
+    assert_eq!(
+        follow_up_first.telemetry.usage_source,
+        ContextUsageSource::Estimated
+    );
+
+    // 场景 3：再往下一轮（through_seq=5 在调用时 seq=2 已被裁剪），无新裁剪图片则保留 ExactPlusDelta
+    let msg_asst5 = stored(5, asst_text("已对比"));
+    let msg_followup2 = stored(6, user_text("还有别的吗"));
+    let follow_up_second = plugin
+        .prepare_sync(ContextInput {
+            session_id: "s-wl-followup-2".into(),
+            protocol: ProtocolKind::AnthropicMessages,
+            model: "claude-sonnet-4-5".into(),
+            system: None,
+            history: vec![
+                msg_user,
+                msg_asst1,
+                msg_tool1,
+                msg_asst_final,
+                msg_followup,
+                msg_asst5,
+                msg_followup2,
+            ],
+            tools: sample_tools(),
+            latest_compaction: None,
+            last_usage: Some(LastStepUsage {
+                through_seq: 5,
+                input_tokens: 12_000,
+                output_tokens: 80,
+                reasoning_tokens: 0,
+            }),
+            max_context_tokens: Some(200_000),
+            window_tokens_known: Some(true),
+            max_output_tokens: None,
+            auto_compact_enabled: None,
+            auto_compact_threshold_percent: None,
+        })
+        .expect("后续轮次准备成功");
+    assert_eq!(
+        follow_up_second.telemetry.usage_source,
+        ContextUsageSource::ExactPlusDelta
+    );
+}
+
+#[test]
+fn layer0_small_window_tool_image_prune_keeps_post_model_exact_without_text_cap_tightening() {
+    let plugin = ContextManagerPlugin::default();
+    let telemetry = plugin
+        .observe_step_usage(PostModelContextInput {
+            session_id: "s-small-win-img".into(),
+            protocol: ProtocolKind::AnthropicMessages,
+            model: "claude-sonnet-4-5".into(),
+            system: None,
+            history: vec![
+                stored(0, user_text("compare")),
+                stored(1, asst_tool("c-1", "read", "1.png")),
+                stored(
+                    2,
+                    Message {
+                        role: Role::Tool,
+                        content: vec![ContentBlock::ToolResult {
+                            tool_use_id: "c-1".into(),
+                            content: vec![ToolResultContent::Image(ImageSource::Base64 {
+                                media_type: "image/png".into(),
+                                data: "AAAA".into(),
+                            })],
+                            is_error: false,
+                        }],
+                    },
+                ),
+                stored(3, asst_tool("c-2", "read", "2.png")),
+                stored(
+                    4,
+                    Message {
+                        role: Role::Tool,
+                        content: vec![ContentBlock::ToolResult {
+                            tool_use_id: "c-2".into(),
+                            content: vec![ToolResultContent::Image(ImageSource::Base64 {
+                                media_type: "image/png".into(),
+                                data: "BBBB".into(),
+                            })],
+                            is_error: false,
+                        }],
+                    },
+                ),
+            ],
+            tools: Vec::new(),
+            latest_compaction: None,
+            assistant_message: asst_text("done"),
+            usage: TokenUsage {
+                input_tokens: 5_000,
+                output_tokens: 80,
+                ..Default::default()
+            },
+            // input_budget / 3 < micro_prune_soft_cap_tokens(12_000)，但仅触发旧步图片折叠、未收紧文本软上限
+            max_context_tokens: Some(24_000),
+            window_tokens_known: Some(true),
+            max_output_tokens: Some(1_024),
+            auto_compact_enabled: None,
+            auto_compact_threshold_percent: None,
+        })
+        .expect("仅旧图折叠不触发小窗文本上限收紧，应保留步末 Exact");
+    assert_eq!(telemetry.usage_source, ContextUsageSource::Exact);
+    assert!(telemetry.applied_micro_prune);
+}
+
+#[test]
+fn layer1_tool_image_pruning_and_media_estimate_stay_consistent_across_all_three_protocols() {
+    let plugin = ContextManagerPlugin::default();
+    let history = vec![
+        stored(0, user_text("compare")),
+        stored(1, asst_tool("c-1", "read", "1.png")),
+        stored(
+            2,
+            Message {
+                role: Role::Tool,
+                content: vec![ContentBlock::ToolResult {
+                    tool_use_id: "c-1".into(),
+                    content: vec![ToolResultContent::Image(ImageSource::Base64 {
+                        media_type: "image/png".into(),
+                        data: "AAAA".into(),
+                    })],
+                    is_error: false,
+                }],
+            },
+        ),
+        stored(3, asst_tool("c-2", "read", "2.png")),
+        stored(
+            4,
+            Message {
+                role: Role::Tool,
+                content: vec![ContentBlock::ToolResult {
+                    tool_use_id: "c-2".into(),
+                    content: vec![ToolResultContent::Image(ImageSource::Base64 {
+                        media_type: "image/png".into(),
+                        data: "BBBB".into(),
+                    })],
+                    is_error: false,
+                }],
+            },
+        ),
+    ];
+
+    let mut baselines = Vec::new();
+    for protocol in [
+        ProtocolKind::AnthropicMessages,
+        ProtocolKind::OpenAiResponses,
+        ProtocolKind::OpenAiChatCompletions,
+    ] {
+        let out = plugin
+            .prepare_sync(ContextInput {
+                session_id: "s-proto".into(),
+                protocol,
+                model: "vision-model".into(),
+                system: None,
+                history: history.clone(),
+                tools: Vec::new(),
+                latest_compaction: None,
+                last_usage: None,
+                max_context_tokens: Some(200_000),
+                window_tokens_known: Some(true),
+                max_output_tokens: None,
+                auto_compact_enabled: None,
+                auto_compact_threshold_percent: None,
+            })
+            .expect("三协议上下文准备均应成功");
+        // 旧步图片已折叠，仅剩最新步 1 张工具图片（IMAGE_TOKEN_ESTIMATE = 1600）
+        assert_eq!(out.telemetry.breakdown.media_tokens, 1600);
+        baselines.push((
+            out.telemetry.used_tokens,
+            out.telemetry.breakdown,
+            out.messages.len(),
+        ));
+    }
+    assert_eq!(baselines[0], baselines[1]);
+    assert_eq!(baselines[1], baselines[2]);
 }
