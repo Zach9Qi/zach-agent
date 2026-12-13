@@ -511,6 +511,130 @@ async fn image_hydration_hook_degrades_missing_blob_for_vision_and_non_vision() 
 }
 
 #[tokio::test]
+async fn image_hydration_hook_degrades_failed_user_attachment_with_local_1_based_index() {
+    let storage = Arc::new(InMemoryStorage::new());
+    storage
+        .create_session(agent_core::SessionRecord {
+            id: "s-fail".into(),
+            title: "fail".into(),
+            model: None,
+            workspace_root: None,
+            approval_mode: Default::default(),
+            created_at_ms: 1,
+            updated_at_ms: 1,
+        })
+        .await
+        .unwrap();
+
+    let mut bad_bytes = valid_1x1_png_bytes();
+    bad_bytes.push(0); // 确保与正常 1x1 PNG 产生不同的 SHA-256
+    let (_, records) = storage
+        .persist_user_message_with_attachments(
+            "s-fail",
+            vec![
+                NewAttachment {
+                    filename: "ok.png".into(),
+                    media_type: "image/png".into(),
+                    bytes: valid_1x1_png_bytes(),
+                },
+                NewAttachment {
+                    filename: "bad.png".into(),
+                    media_type: "image/png".into(),
+                    bytes: bad_bytes,
+                },
+            ],
+            100,
+            Box::new(|recs| Message {
+                role: Role::User,
+                content: recs
+                    .iter()
+                    .map(|rec| ContentBlock::ImageRef {
+                        attachment_id: rec.id.clone(),
+                        seq_no: rec.seq_no.unwrap(),
+                        filename: rec.filename.clone(),
+                        media_type: rec.media_type.clone(),
+                        byte_size: rec.byte_size,
+                        width: rec.width,
+                        height: rec.height,
+                    })
+                    .collect(),
+            }),
+        )
+        .await
+        .unwrap();
+    storage.corrupt_attachment_blob_for_test(&records[1].sha256, b"not-a-valid-png".to_vec());
+
+    let hook = ImageHydrationHook::new(
+        "s-fail".into(),
+        storage as Arc<dyn Storage>,
+        Some(true),
+        None,
+        Vec::new(),
+        ProviderImageBudget::default(),
+    );
+    let make_ref = |rec: &agent_core::SessionAttachmentRecord| ContentBlock::ImageRef {
+        attachment_id: rec.id.clone(),
+        seq_no: rec.seq_no.unwrap(),
+        filename: rec.filename.clone(),
+        media_type: rec.media_type.clone(),
+        byte_size: rec.byte_size,
+        width: rec.width,
+        height: rec.height,
+    };
+    let mut req = ModelRequest {
+        model: "claude-sonnet-4-5".into(),
+        system: None,
+        messages: vec![
+            Message {
+                role: Role::User,
+                content: vec![make_ref(&records[0]), make_ref(&records[1])],
+            },
+            Message {
+                role: Role::Assistant,
+                content: vec![ContentBlock::Text { text: "ok".into() }],
+            },
+            Message {
+                role: Role::User,
+                content: vec![make_ref(&records[0])],
+            },
+        ],
+        tools: Vec::new(),
+        max_tokens: None,
+        temperature: None,
+        stop_sequences: Vec::new(),
+        reasoning: None,
+    };
+    hook.before_model(0, &mut req).await.unwrap();
+
+    assert_eq!(req.messages[0].content.len(), 3);
+    assert_eq!(
+        req.messages[0].content[0],
+        ContentBlock::Text {
+            text: "[Image 1]".into()
+        }
+    );
+    assert!(matches!(
+        req.messages[0].content[1],
+        ContentBlock::Image { .. }
+    ));
+    assert!(
+        matches!(
+            &req.messages[0].content[2],
+            ContentBlock::Text { text }
+                if text.starts_with("[Image 2 omitted: image preparation failed (") && text.ends_with(")]")
+        ),
+        "损坏用户附件应降级为局部 1-based failed 占位，实际: {:?}",
+        req.messages[0].content[2]
+    );
+    assert_eq!(
+        req.messages[2].content[0],
+        ContentBlock::Text {
+            text: "[Image 1]".into()
+        }
+    );
+}
+
+#[tokio::test]
 async fn image_hydration_hook_handles_tool_image_refs_security_and_non_vision_downgrade() {
     let dir = TempTestDir::new("tool_hyd");
     let valid_png = dir.path().join("screen.png");
