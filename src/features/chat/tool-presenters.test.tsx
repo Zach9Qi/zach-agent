@@ -7,7 +7,7 @@ import type { TerminalShellSyntax } from "@/types/ipc-terminal";
 import type { TimelineToolCall, TimelineToolCallStatus } from "@/types/ui-chat";
 
 import { parseTerminalOutput } from "./timeline/terminal-output";
-import { InlineTerminalDetail } from "./timeline/tool-details";
+import { InlineTerminalDetail, TerminalLiveOutput } from "./timeline/tool-details";
 import { presentTool } from "./timeline/tool-presenters";
 
 function call(
@@ -707,5 +707,61 @@ describe("presentTool 展开区（详情）", () => {
     rerender(<InlineTerminalDetail command="touch a.txt" />);
     expect(container.querySelector("[data-inline-terminal-command]")).not.toBeNull();
     expect(container.querySelector("[data-inline-terminal-viewport]")).toBeNull();
+  });
+
+  it("TerminalLiveOutput 与 InlineTerminalDetail 遵守 24px 阈值贴底，用户上翻暂停后滚回恢复", () => {
+    function assertStickToBottom(el: HTMLElement, rerenderWithLines: (lines: string) => void) {
+      let currentHeight = 200;
+      Object.defineProperty(el, "scrollHeight", { get: () => currentHeight, configurable: true });
+      Object.defineProperty(el, "clientHeight", { get: () => 80, configurable: true });
+
+      currentHeight = 260;
+      rerenderWithLines("line 1\nline 2\n");
+      expect(el.scrollTop).toBe(260);
+
+      // 距底 260 - 20 - 80 = 160 > 24 时暂停贴底
+      el.scrollTop = 20;
+      fireEvent.scroll(el);
+      currentHeight = 320;
+      rerenderWithLines("line 1\nline 2\nline 3\n");
+      expect(el.scrollTop).toBe(20);
+
+      // 距底 320 - 230 - 80 = 10 <= 24 时恢复贴底
+      el.scrollTop = 230;
+      fireEvent.scroll(el);
+      currentHeight = 400;
+      rerenderWithLines("line 1\nline 2\nline 3\nline 4\n");
+      expect(el.scrollTop).toBe(400);
+    }
+
+    const live = render(<TerminalLiveOutput liveOutput={{ text: "line 1\n", truncated: false }} running />);
+    const pre = live.container.querySelector("pre[data-live-output]") as HTMLPreElement;
+    expect(pre).not.toBeNull();
+    assertStickToBottom(pre, (text) =>
+      live.rerender(<TerminalLiveOutput liveOutput={{ text, truncated: false }} running />),
+    );
+    live.unmount();
+
+    const inlineDetail = render(
+      <InlineTerminalDetail
+        command="cargo test"
+        promptDir="demo"
+        commandSyntax="powerShell"
+        running
+        liveOutput={{ text: "line 1\n", truncated: false }}
+      />,
+    );
+    const viewport = inlineDetail.container.querySelector("[data-inline-terminal-viewport]") as HTMLDivElement;
+    assertStickToBottom(viewport, (text) =>
+      inlineDetail.rerender(
+        <InlineTerminalDetail
+          command="cargo test"
+          promptDir="demo"
+          commandSyntax="powerShell"
+          running
+          liveOutput={{ text, truncated: false }}
+        />,
+      ),
+    );
   });
 });

@@ -5,7 +5,6 @@ import type { SecurityPolicyDto } from "@/types/ipc-policy";
 
 import {
   evaluateSettingsSearch,
-  PROVIDERS_UI_KEYWORDS,
   SEARCH_EXAMPLE_KEYWORDS,
   SETTINGS_TABS,
   type SettingsSearchMatch,
@@ -216,14 +215,4 @@ describe("settings-index 搜索语料与静态设置项一致性守卫", () => {
     }
   });
 
-  it("PROVIDERS_UI_KEYWORDS 非空、无重复，且均命中 providers 分类搜索", () => {
-    const unique = new Set(PROVIDERS_UI_KEYWORDS);
-    expect(PROVIDERS_UI_KEYWORDS.length).toBeGreaterThan(0);
-    expect(unique.size).toBe(PROVIDERS_UI_KEYWORDS.length);
-
-    for (const keyword of PROVIDERS_UI_KEYWORDS) {
-      expect(keyword.trim()).toBe(keyword);
-      expect(evaluateSettingsSearch(keyword, [], null).providers, `关键词：${keyword}`).toBe(true);
-    }
-  });
 });

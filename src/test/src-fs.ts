@@ -14,7 +14,7 @@ function toRepoRelPosix(filePath: string): string {
   return norm.replace(/^\.\//, "").replace(/^\//, "");
 }
 
-function readFilesInDirByExts(
+export function readFilesInDirByExts(
   dir: string,
   exts: readonly string[],
   filter?: (relPath: string) => boolean,
@@ -30,6 +30,14 @@ function readFilesInDirByExts(
     files.set(rel, content);
   }
   return files;
+}
+
+export function readRepoTextFile(relPath: string): string {
+  const content = ts.sys.readFile(relPath, "utf8");
+  if (content === undefined) {
+    throw new Error(`无法读取仓库文件：${relPath}`);
+  }
+  return content;
 }
 
 function readFilesByExts(exts: readonly string[], filter?: (relPath: string) => boolean): Map<string, string> {

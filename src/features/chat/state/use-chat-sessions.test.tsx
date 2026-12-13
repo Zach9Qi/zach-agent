@@ -3,17 +3,21 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 
 import type { SessionDetailDto, SessionSummaryDto } from "@/types/ipc-chat";
 
+import { createFrameBatcher } from "../timeline/frame-batcher";
+import { EMPTY_COMPOSER_DRAFT } from "../composer/slash-commands";
 import { createChatCoordinator } from "./chat-coordinator";
 import { useChatSessions } from "./use-chat-sessions";
 
 const listSessionsMock = vi.fn<() => Promise<SessionSummaryDto[]>>();
 const getSessionDetailMock = vi.fn<(input: { sessionId: string }) => Promise<SessionDetailDto>>();
+const renameSessionMock = vi.fn<(input: { sessionId: string; title: string }) => Promise<SessionSummaryDto>>();
+const deleteSessionMock = vi.fn<(input: { sessionId: string }) => Promise<{ deleted: boolean }>>();
 
 vi.mock("@/services/chat", () => ({
   listSessions: () => listSessionsMock(),
   getSessionDetail: (input: { sessionId: string }) => getSessionDetailMock(input),
-  renameSession: vi.fn(),
-  deleteSession: vi.fn(),
+  renameSession: (input: { sessionId: string; title: string }) => renameSessionMock(input),
+  deleteSession: (input: { sessionId: string }) => deleteSessionMock(input),
   normalizeIpcError: (error: unknown) => {
     if (error && typeof error === "object" && "code" in error && "message" in error) {
       return error;
@@ -59,6 +63,8 @@ function deferred<T>() {
 afterEach(() => {
   listSessionsMock.mockReset();
   getSessionDetailMock.mockReset();
+  renameSessionMock.mockReset();
+  deleteSessionMock.mockReset();
 });
 
 describe("useChatSessions 元数据持久化与在途查询并发同步", () => {
@@ -131,5 +137,125 @@ describe("useChatSessions 元数据持久化与在途查询并发同步", () => 
     expect(result.current.sessions.find((s) => s.id === "s1")?.approvalMode).toBe("read_only");
     expect(result.current.sessions.find((s) => s.id === "s1")?.workspaceRoot).toBe("/repo/a");
     expect(result.current.isCurrentSessionLoading).toBe(false);
+  });
+
+  it("重命名成功/失败、运行与压缩期禁止删除、删除活动会话回退空白页并清理状态", async () => {
+    const coord = createChatCoordinator();
+    const s1 = makeSummary({ id: "s1", title: "原标题" });
+    const s2 = makeSummary({ id: "s2", title: "次会话" });
+    listSessionsMock.mockResolvedValueOnce([s1, s2]);
+    getSessionDetailMock.mockResolvedValueOnce(makeDetail(s1));
+
+    const clearSessionApprovals = vi.fn();
+    const { result } = renderHook(() =>
+      useChatSessions({
+        isDesktop: true,
+        coord,
+        pruneStaleApprovals: vi.fn(),
+        clearSessionApprovals,
+      }),
+    );
+    await act(async () => {
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(result.current.activeSessionId).toBe("s1");
+
+    // 1. 重命名失败写 sidebarError 不改旧标题；成功后更新列表并清 error
+    renameSessionMock.mockRejectedValueOnce({ code: "INVALID_INPUT", message: "标题过长", retryable: false });
+    await act(async () => {
+      expect(await result.current.renameSessionById("s1", "超长")).toBe(false);
+    });
+    expect(result.current.sidebarError?.message).toBe("标题过长");
+    expect(result.current.sessions.find((s) => s.id === "s1")?.title).toBe("原标题");
+
+    renameSessionMock.mockResolvedValueOnce({ ...s1, title: "新标题", updatedAtMs: 2000 });
+    await act(async () => {
+      expect(await result.current.renameSessionById("s1", "新标题")).toBe(true);
+    });
+    expect(result.current.sidebarError).toBeNull();
+    expect(result.current.sessions.find((s) => s.id === "s1")?.title).toBe("新标题");
+
+    // 2. 运行中与压缩中均阻断删除（RUN_ALREADY_ACTIVE）且不调用 deleteSession
+    coord.registerActiveRun("s1", {
+      runId: "r1",
+      lastEventSeq: 0,
+      assistantMessageId: "a1",
+      userMessage: { id: "u1", role: "user", content: "q" },
+      expectedUserCount: 1,
+      streamedText: "",
+      steps: [],
+      deltaBatcher: createFrameBatcher(() => undefined),
+      controller: new AbortController(),
+      cancelRequestedBeforeAck: false,
+    });
+    await act(async () => {
+      expect(await result.current.deleteSessionById("s1")).toEqual({ deleted: false, clearedActive: false });
+    });
+    expect(result.current.sidebarError?.code).toBe("RUN_ALREADY_ACTIVE");
+    expect(deleteSessionMock).not.toHaveBeenCalled();
+    const activeRun = coord.getActiveRun("s1");
+    if (!activeRun) throw new Error("expected activeRun");
+    coord.completeRun("s1", activeRun, null);
+
+    expect(coord.tryBeginCompaction("s1")).toBe(true);
+    await act(async () => {
+      expect(await result.current.deleteSessionById("s1")).toEqual({ deleted: false, clearedActive: false });
+    });
+    expect(result.current.sidebarError?.message).toContain("压缩");
+    coord.finishCompaction("s1", false);
+
+    // 3. 删除当前活动会话：清掉列表、审批缓存、草稿并回退空白新会话视图
+    act(() => {
+      result.current.handleDraftChange({ ...EMPTY_COMPOSER_DRAFT, text: "未发草稿" });
+    });
+    deleteSessionMock.mockResolvedValueOnce({ deleted: true });
+    const prevViewId = result.current.newSessionViewId;
+    await act(async () => {
+      expect(await result.current.deleteSessionById("s1")).toEqual({ deleted: true, clearedActive: true });
+    });
+    expect(clearSessionApprovals).toHaveBeenCalledWith("s1");
+    expect(result.current.activeSessionId).toBeNull();
+    expect(result.current.newSessionViewId).toBeGreaterThan(prevViewId);
+    expect(result.current.sessions.map((s) => s.id)).toEqual(["s2"]);
+    expect(result.current.readDraft("s1").text).toBe("");
+  });
+
+  it("冷启动 listSessions 或 getSessionDetail 拒绝时解除 loading 并记录 sidebarError", async () => {
+    const failedListCoord = createChatCoordinator();
+    listSessionsMock.mockRejectedValueOnce({ code: "INTERNAL_ERROR", message: "索引损坏", retryable: false });
+    const failedList = renderHook(() =>
+      useChatSessions({
+        isDesktop: true,
+        coord: failedListCoord,
+        pruneStaleApprovals: vi.fn(),
+        clearSessionApprovals: vi.fn(),
+      }),
+    );
+    await act(async () => {
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(failedList.result.current.sessionsLoading).toBe(false);
+    expect(failedList.result.current.sidebarError?.message).toBe("索引损坏");
+
+    const s1 = makeSummary({ id: "s1" });
+    const failedDetailCoord = createChatCoordinator();
+    listSessionsMock.mockResolvedValueOnce([s1]);
+    getSessionDetailMock.mockRejectedValueOnce({ code: "NOT_FOUND", message: "详情丢失", retryable: false });
+    const failedDetail = renderHook(() =>
+      useChatSessions({
+        isDesktop: true,
+        coord: failedDetailCoord,
+        pruneStaleApprovals: vi.fn(),
+        clearSessionApprovals: vi.fn(),
+      }),
+    );
+    await act(async () => {
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(failedDetail.result.current.isCurrentSessionLoading).toBe(false);
+    expect(failedDetail.result.current.sidebarError?.message).toBe("详情丢失");
   });
 });
