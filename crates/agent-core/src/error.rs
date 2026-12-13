@@ -66,6 +66,7 @@ impl CoreError {
         }
         let Self::Provider {
             code,
+            message,
             status_code: Some(413),
             ..
         } = self
@@ -84,7 +85,27 @@ impl CoreError {
                 || trimmed.eq_ignore_ascii_case("invalid_api_key")
                 || trimmed.eq_ignore_ascii_case("permission_denied")
         });
-        !is_rate_or_auth
+        if is_rate_or_auth {
+            return false;
+        }
+        let msg = message.to_ascii_lowercase();
+        const RATE_MARKERS: &[&str] = &[
+            "tokens per min",
+            "requests per min",
+            "tokens per sec",
+            "tokens per day",
+            "(tpm)",
+            "(rpm)",
+            "(tpd)",
+            "rate limit",
+            "rate_limit",
+            "quota",
+            "每分钟",
+            "速率限制",
+            "限流",
+            "配额",
+        ];
+        !RATE_MARKERS.iter().any(|m| msg.contains(m))
     }
 }
 

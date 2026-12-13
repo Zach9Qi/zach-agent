@@ -262,23 +262,21 @@ impl ImageHydrationHook {
         match source {
             ImageSource::Url { .. } => SlotState::Passthrough(source.clone()),
             ImageSource::Base64 { data, .. } => {
-                let parsed = STANDARD.decode(data.trim()).ok().and_then(|bytes| {
-                    inspect_image_bytes(&bytes).ok().map(|info| RawImageData {
-                        bytes: Arc::new(bytes),
-                        format: info.format,
-                        width: info.width,
-                        height: info.height,
-                    })
-                });
-                let Some(raw) = parsed else {
-                    return if data.len() <= self.budget.max_single_base64_bytes {
-                        SlotState::Passthrough(source.clone())
-                    } else {
-                        SlotState::Failed(format!(
-                            "image exceeds provider Base64 size limit ({}B)",
-                            self.budget.max_single_base64_bytes
-                        ))
-                    };
+                let bytes = match STANDARD.decode(data.trim()) {
+                    Ok(bytes) => bytes,
+                    Err(_) => {
+                        return SlotState::Failed("invalid inline base64 encoding".to_owned());
+                    }
+                };
+                let info = match inspect_image_bytes(&bytes) {
+                    Ok(info) => info,
+                    Err(err) => return SlotState::Failed(err.to_string()),
+                };
+                let raw = RawImageData {
+                    bytes: Arc::new(bytes),
+                    format: info.format,
+                    width: info.width,
+                    height: info.height,
                 };
                 match prepare_image_off_executor(
                     &raw,

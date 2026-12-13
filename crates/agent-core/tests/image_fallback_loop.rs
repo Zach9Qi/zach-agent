@@ -244,29 +244,35 @@ fn http_413_triggers_fallback_only_when_request_contains_images() {
     ));
     assert_eq!(text_provider.recorded_requests().len(), 1);
 
-    // 3) 含图片请求遇到 413 rate_limit_exceeded（TPM 限流）：不得误判为图片载荷过大
-    let tpm_413_provider =
-        ScriptedProvider::from_steps(vec![ProviderStep::Error(CoreError::Provider {
-            code: Some("rate_limit_exceeded".into()),
-            message: "Request too large on tokens per minute (TPM)".into(),
-            retryable: false,
-            status_code: Some(413),
-        })]);
-    let tpm_runtime = AgentRuntime::new(Arc::clone(&tpm_413_provider) as Arc<dyn ModelProvider>);
-    let tpm_err = block_on_with_timeout(
-        tpm_runtime.run_turn(
-            TurnRequest::new(
-                "sess_413_tpm",
-                "claude-sonnet-4-5",
-                vec![user_message_with_image_ref("看图", "att_tpm")],
+    // 3) 含图片请求遇到 413 TPM 限流（无论是否带 rate_limit_exceeded 码）：不得误判为图片载荷过大
+    for (sid, err_code) in [
+        ("sess_413_tpm_coded", Some("rate_limit_exceeded".to_owned())),
+        ("sess_413_tpm_uncoded", None),
+    ] {
+        let tpm_413_provider =
+            ScriptedProvider::from_steps(vec![ProviderStep::Error(CoreError::Provider {
+                code: err_code,
+                message: "Request too large on tokens per min (TPM): limit 6000".into(),
+                retryable: false,
+                status_code: Some(413),
+            })]);
+        let tpm_runtime =
+            AgentRuntime::new(Arc::clone(&tpm_413_provider) as Arc<dyn ModelProvider>);
+        let tpm_err = block_on_with_timeout(
+            tpm_runtime.run_turn(
+                TurnRequest::new(
+                    sid,
+                    "claude-sonnet-4-5",
+                    vec![user_message_with_image_ref("看图", "att_tpm")],
+                ),
+                CancelSource::new().token(),
             ),
-            CancelSource::new().token(),
-        ),
-        Duration::from_secs(2),
-    )
-    .expect_err("413 TPM 限流不应触发图片降级");
-    assert!(!tpm_err.is_payload_too_large());
-    assert_eq!(tpm_413_provider.recorded_requests().len(), 1);
+            Duration::from_secs(2),
+        )
+        .expect_err("413 TPM 限流不应触发图片降级");
+        assert!(!tpm_err.is_payload_too_large());
+        assert_eq!(tpm_413_provider.recorded_requests().len(), 1);
+    }
 }
 
 #[test]

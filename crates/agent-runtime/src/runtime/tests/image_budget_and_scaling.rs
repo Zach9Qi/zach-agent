@@ -628,3 +628,62 @@ async fn total_byte_budget_secondary_downscales_history_before_evicting() {
             .any(|b| matches!(b, ContentBlock::Image { .. }))
     );
 }
+
+#[tokio::test]
+async fn inline_base64_invalid_magic_and_pixel_bomb_are_degraded_not_passed_through() {
+    let mut bomb_png = vec![
+        0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A, 0, 0, 0, 0x0D, b'I', b'H', b'D', b'R',
+    ];
+    bomb_png.extend_from_slice(&(agent_core::MAX_IMAGE_RAW_DIMENSION + 1).to_be_bytes());
+    bomb_png.extend_from_slice(&16u32.to_be_bytes());
+    bomb_png.extend_from_slice(&[8, 2, 0, 0, 0, 0, 0, 0, 0]);
+
+    let hook = ImageHydrationHook::new(
+        "s-raw-guard".into(),
+        Arc::new(InMemoryStorage::new()) as Arc<dyn Storage>,
+        Some(true),
+        None,
+        Vec::new(),
+        ProviderImageBudget::default(),
+    );
+    let mut req = bare_request(vec![Message {
+        role: Role::User,
+        content: vec![
+            ContentBlock::Image {
+                source: ImageSource::Base64 {
+                    media_type: "image/png".into(),
+                    data: STANDARD.encode(b"not-a-real-image"),
+                },
+            },
+            ContentBlock::Image {
+                source: ImageSource::Base64 {
+                    media_type: "image/png".into(),
+                    data: STANDARD.encode(&bomb_png),
+                },
+            },
+            ContentBlock::Image {
+                source: ImageSource::Url {
+                    url: "https://example.invalid/pic.png".into(),
+                },
+            },
+        ],
+    }]);
+
+    hook.before_model(0, &mut req).await.unwrap();
+    let blocks = &req.messages[0].content;
+    assert_eq!(blocks.len(), 3);
+    assert!(matches!(
+        &blocks[0],
+        ContentBlock::Text { text } if text.contains("image preparation failed")
+    ));
+    assert!(matches!(
+        &blocks[1],
+        ContentBlock::Text { text } if text.contains("image preparation failed")
+    ));
+    assert!(matches!(
+        &blocks[2],
+        ContentBlock::Image {
+            source: ImageSource::Url { url }
+        } if url == "https://example.invalid/pic.png"
+    ));
+}
