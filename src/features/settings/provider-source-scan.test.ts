@@ -1,7 +1,7 @@
 // @vitest-environment node
 import { describe, expect, it } from "vitest";
 
-// 7 个官方服务商域名字面量（唯一真相源仅允许存在于宿主 Rust provider_presets.rs 与共享黄金夹具 JSON）。
+// 7 个官方服务商域名字面量（唯一真相源仅允许存在于宿主 Rust provider_presets.rs 与服务商预设测试夹具 JSON）。
 const FORBIDDEN_PROVIDER_DOMAINS = [
   "api.anthropic.com",
   "api.openai.com",
