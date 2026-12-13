@@ -6,7 +6,6 @@
 //! - 通过 RAII Drop Guard 在预抢占失败/取消或后台任务 panic / abort 时自动回收槽位与审批锁。
 
 mod approval_flow;
-mod attachment_ops;
 mod compact_ops;
 mod context_support;
 mod cost_support;

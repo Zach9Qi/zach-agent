@@ -6,20 +6,7 @@ export const MAX_IMAGES_PER_MESSAGE = 10;
 export const MAX_IMAGE_FILE_BYTES = 5 * 1024 * 1024;
 export const MAX_IMAGE_DIMENSION = 2048;
 
-const MEDIA_TYPE_EXTENSION: Readonly<Record<string, string>> = {
-  "image/png": "png",
-  "image/jpeg": "jpg",
-  "image/webp": "webp",
-  "image/gif": "gif",
-};
-const EXTENSION_MEDIA_TYPE: Readonly<Record<string, string>> = {
-  png: "image/png",
-  jpg: "image/jpeg",
-  jpeg: "image/jpeg",
-  webp: "image/webp",
-  gif: "image/gif",
-};
-const ALLOWED_IMAGE_TYPES = new Set(Object.keys(MEDIA_TYPE_EXTENSION));
+const ALLOWED_IMAGE_TYPES = new Set(["image/png", "image/jpeg", "image/webp", "image/gif"]);
 const EXPORT_QUALITIES = [0.88, 0.78, 0.65] as const;
 
 let pendingImageCounter = 0;
@@ -104,26 +91,7 @@ async function defaultBrowserRasterLoader(
   };
 }
 
-/** 重编码切换输出格式后同步改写文件名后缀，保证可通过后端扩展名与魔数一致性校验。 */
-export function alignFilenameExtension(filename: string, mediaType: string): string {
-  const normalizedType = mediaType.toLowerCase();
-  const targetExt = MEDIA_TYPE_EXTENSION[normalizedType];
-  if (!targetExt) return filename;
-  const trimmed = filename.trim();
-  if (!trimmed || trimmed === "." || trimmed === "..") return `image.${targetExt}`;
-  const dotIdx = trimmed.lastIndexOf(".");
-  if (dotIdx === -1) return trimmed;
-  const rawExt = trimmed.slice(dotIdx + 1).toLowerCase();
-  if (EXTENSION_MEDIA_TYPE[rawExt] === normalizedType) return trimmed;
-  const stem = trimmed.slice(0, dotIdx);
-  if (rawExt === "" || EXTENSION_MEDIA_TYPE[rawExt] !== undefined) {
-    return `${stem}.${targetExt}`;
-  }
-  return `${trimmed}.${targetExt}`;
-}
-
 function makePending(
-  filename: string,
   mediaType: string,
   base64Data: string,
   width: number,
@@ -132,7 +100,6 @@ function makePending(
 ): PendingImageAttachment {
   return {
     id: `pending-img-${++pendingImageCounter}`,
-    filename,
     mediaType,
     base64Data,
     width,
@@ -147,23 +114,23 @@ export async function normalizePickedImage(
   loader: RasterLoader = defaultBrowserRasterLoader,
 ): Promise<NormalizedImageResult> {
   const mediaType = picked.mediaType.toLowerCase();
-  if (!ALLOWED_IMAGE_TYPES.has(mediaType)) return { ok: false, error: `不支持的图片格式：${picked.filename}` };
-  if (picked.width <= 0 || picked.height <= 0) return { ok: false, error: `图片尺寸无效：${picked.filename}` };
+  if (!ALLOWED_IMAGE_TYPES.has(mediaType)) return { ok: false, error: `不支持的图片格式：${picked.mediaType}` };
+  if (picked.width <= 0 || picked.height <= 0) return { ok: false, error: `图片尺寸无效：${picked.width}x${picked.height}` };
   const initialBytes = picked.byteSize || estimateBase64Bytes(picked.base64Data);
   if (mediaType === "image/gif") {
     if (initialBytes > MAX_IMAGE_FILE_BYTES) {
-      return { ok: false, error: `GIF 图片「${picked.filename}」超过 5 MiB 上限` };
+      return { ok: false, error: "GIF 图片超过 5 MiB 上限" };
     }
     return {
       ok: true,
-      attachment: makePending(picked.filename, mediaType, picked.base64Data, picked.width, picked.height, initialBytes),
+      attachment: makePending(mediaType, picked.base64Data, picked.width, picked.height, initialBytes),
     };
   }
   const target = computeScaledDimensions(picked.width, picked.height);
   if (!target.scaled && initialBytes <= MAX_IMAGE_FILE_BYTES) {
     return {
       ok: true,
-      attachment: makePending(picked.filename, mediaType, picked.base64Data, picked.width, picked.height, initialBytes),
+      attachment: makePending(mediaType, picked.base64Data, picked.width, picked.height, initialBytes),
     };
   }
   try {
@@ -179,7 +146,6 @@ export async function normalizePickedImage(
               return {
                 ok: true,
                 attachment: makePending(
-                  alignFilenameExtension(picked.filename, "image/webp"),
                   "image/webp",
                   webpOut.base64Data,
                   surface.width,
@@ -192,14 +158,14 @@ export async function normalizePickedImage(
         }
       }
       const exported = surface.exportBase64("image/png");
-      if (!exported) return { ok: false, error: `图片「${picked.filename}」导出失败` };
+      if (!exported) return { ok: false, error: "图片导出失败" };
       const byteSize = estimateBase64Bytes(exported.base64Data);
       if (byteSize > MAX_IMAGE_FILE_BYTES) {
-        return { ok: false, error: `含透明通道图片「${picked.filename}」缩放后仍超过 5 MiB 上限` };
+        return { ok: false, error: "含透明通道图片缩放后仍超过 5 MiB 上限" };
       }
       return {
         ok: true,
-        attachment: makePending(alignFilenameExtension(picked.filename, "image/png"), "image/png", exported.base64Data, surface.width, surface.height, byteSize),
+        attachment: makePending("image/png", exported.base64Data, surface.width, surface.height, byteSize),
       };
     }
     const preferredType = mediaType === "image/webp" ? "image/webp" : "image/jpeg";
@@ -214,13 +180,13 @@ export async function normalizePickedImage(
       if (byteSize <= MAX_IMAGE_FILE_BYTES) {
         return {
           ok: true,
-          attachment: makePending(alignFilenameExtension(picked.filename, candidate.mediaType), candidate.mediaType, candidate.base64Data, surface.width, surface.height, byteSize),
+          attachment: makePending(candidate.mediaType, candidate.base64Data, surface.width, surface.height, byteSize),
         };
       }
     }
-    return { ok: false, error: `图片「${picked.filename}」压缩后仍超过 5 MiB 上限` };
+    return { ok: false, error: "图片压缩后仍超过 5 MiB 上限" };
   } catch {
-    return { ok: false, error: `图片「${picked.filename}」预处理失败` };
+    return { ok: false, error: "图片预处理失败" };
   }
 }
 
@@ -238,15 +204,13 @@ export async function normalizeBrowserFile(
   loader: RasterLoader = defaultBrowserRasterLoader,
 ): Promise<NormalizedImageResult> {
   const mediaType = file.type.toLowerCase();
-  const ext = mediaType === "image/jpeg" ? "jpg" : (mediaType.split("/")[1] ?? "png");
-  const filename = file.name.trim() || `pasted-image.${ext}`;
   if (!ALLOWED_IMAGE_TYPES.has(mediaType)) {
-    return { ok: false, error: `仅支持 PNG、JPEG、WebP、GIF 图片：${filename}` };
+    return { ok: false, error: `仅支持 PNG、JPEG、WebP、GIF 图片：${mediaType || "未知格式"}` };
   }
   try {
     const dataUrl = await readFileAsDataUrl(file);
     const parsed = parseDataUrlBase64(dataUrl);
-    if (!parsed) return { ok: false, error: `图片「${filename}」读取失败` };
+    if (!parsed) return { ok: false, error: "图片读取失败" };
     let width = 1;
     let height = 1;
     if (typeof Image !== "undefined") {
@@ -255,11 +219,11 @@ export async function normalizeBrowserFile(
       height = img.naturalHeight || img.height;
     }
     return normalizePickedImage(
-      { filename, mediaType, width, height, byteSize: file.size || estimateBase64Bytes(parsed.base64Data), base64Data: parsed.base64Data },
+      { mediaType, width, height, byteSize: file.size || estimateBase64Bytes(parsed.base64Data), base64Data: parsed.base64Data },
       loader,
     );
   } catch {
-    return { ok: false, error: `图片「${filename}」解码失败` };
+    return { ok: false, error: "图片解码失败" };
   }
 }
 

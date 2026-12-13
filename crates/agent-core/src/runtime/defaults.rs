@@ -6,10 +6,9 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use crate::error::CoreError;
 use crate::ir::{
-    ApprovalMode, AttachmentBlob, AttachmentCleanupReport, AttachmentContent, CompactionRecord,
-    ContextTelemetry, FileSnapshotRecord, Message, NewAttachment, Role, SessionAttachmentRecord,
-    SessionRecord, StoredMessage, TokenUsage, TraceEntry, TurnOutcomeRecord,
-    validate_new_attachments,
+    ApprovalMode, AttachmentBlob, AttachmentCleanupReport, CompactionRecord, ContextTelemetry,
+    FileSnapshotRecord, Message, NewAttachment, Role, SessionAttachmentRecord, SessionRecord,
+    StoredMessage, TokenUsage, TraceEntry, TurnOutcomeRecord, validate_new_attachments,
 };
 use crate::spi::{
     AttachmentMessageBuilder, BoxFuture, Context, ContextInput, PreparedContext, Storage,
@@ -207,35 +206,6 @@ impl Storage for NoopStorage {
                 },
                 Vec::new(),
             ))
-        })
-    }
-
-    fn list_session_attachments<'a>(
-        &'a self,
-        session_id: &'a str,
-    ) -> BoxFuture<'a, Result<Vec<SessionAttachmentRecord>, CoreError>> {
-        Box::pin(async move {
-            if session_id.trim().is_empty() {
-                return Err(CoreError::InvalidInput {
-                    message: "session_id 不能为空".into(),
-                });
-            }
-            Ok(Vec::new())
-        })
-    }
-
-    fn load_attachment<'a>(
-        &'a self,
-        session_id: &'a str,
-        attachment_id: &'a str,
-    ) -> BoxFuture<'a, Result<Option<AttachmentContent>, CoreError>> {
-        Box::pin(async move {
-            if session_id.trim().is_empty() || attachment_id.trim().is_empty() {
-                return Err(CoreError::InvalidInput {
-                    message: "session_id 与 attachment_id 不能为空".into(),
-                });
-            }
-            Ok(None)
         })
     }
 

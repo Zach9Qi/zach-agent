@@ -719,9 +719,6 @@ fn encodes_all_five_efforts_default_max_tokens_and_rejects_unsupported_or_temp_c
 #[test]
 fn fails_closed_on_unhydrated_image_ref() {
     let image_ref = ContentBlock::ImageRef {
-        attachment_id: "att-1".into(),
-        seq_no: 1,
-        filename: "pic.png".into(),
         sha256: "a".repeat(64),
         media_type: "image/png".into(),
         byte_size: 0,

@@ -239,14 +239,12 @@ fn contains_json_null(val: &serde_json::Value) -> bool {
 #[test]
 fn image_attachment_dtos_redaction_and_zero_null_contract() {
     let img_input = ImageAttachmentInput {
-        filename: "pic.png".into(),
         media_type: "image/png".into(),
         base64_data: "SECRET_BASE64_PAYLOAD_XYZ".into(),
     };
     assert!(!format!("{img_input:?}").contains("SECRET_BASE64_PAYLOAD_XYZ"));
 
     let picked_file = PickedImageFileDto {
-        filename: "pic.png".into(),
         media_type: "image/png".into(),
         width: 100,
         height: 80,
@@ -318,7 +316,13 @@ fn image_attachment_dtos_redaction_and_zero_null_contract() {
     // deny_unknown_fields on all new *Input types
     assert!(
         serde_json::from_value::<ImageAttachmentInput>(json!({
-            "filename": "a.png", "mediaType": "image/png", "base64Data": "AA==", "extra": 1
+            "mediaType": "image/png", "base64Data": "AA==", "extra": 1
+        }))
+        .is_err()
+    );
+    assert!(
+        serde_json::from_value::<ImageAttachmentInput>(json!({
+            "filename": "a.png", "mediaType": "image/png", "base64Data": "AA=="
         }))
         .is_err()
     );
@@ -341,17 +345,19 @@ fn image_attachment_dtos_redaction_and_zero_null_contract() {
         serde_json::from_value::<SendMessageInput>(json!({
             "sessionId": null,
             "content": "",
-            "attachments": [{ "filename": "a.png", "mediaType": "image/png", "base64Data": "AA==" }]
+            "attachments": [{ "mediaType": "image/png", "base64Data": "AA==" }]
         }))
         .is_ok()
     );
-    assert!(serde_json::from_value::<SendMessageInput>(json!({
-        "sessionId": null,
-        "content": "看看图1",
-        "attachments": [{ "filename": "a.png", "mediaType": "image/png", "base64Data": "AA==" }],
-        "referencedAttachmentIds": ["att-1"]
-    }))
-    .is_err());
+    assert!(
+        serde_json::from_value::<SendMessageInput>(json!({
+            "sessionId": null,
+            "content": "看看图1",
+            "attachments": [{ "mediaType": "image/png", "base64Data": "AA==" }],
+            "referencedAttachmentIds": ["att-1"]
+        }))
+        .is_err()
+    );
 }
 
 #[test]
@@ -424,6 +430,20 @@ fn attachment_dtos_export_clean_ts_without_null_outputs() {
             && !session_att_ts.contains("seqNo")
             && !session_att_ts.contains("id:"),
         "SessionAttachmentDto 必须仅导出轻量内容寻址元数据：{session_att_ts}"
+    );
+    let img_input_ts = ImageAttachmentInput::decl(&cfg);
+    assert!(
+        !img_input_ts.contains("filename")
+            && img_input_ts.contains("mediaType: string")
+            && img_input_ts.contains("base64Data: string"),
+        "ImageAttachmentInput 不得再导出 filename：{img_input_ts}"
+    );
+    let picked_file_ts = PickedImageFileDto::decl(&cfg);
+    assert!(
+        !picked_file_ts.contains("filename")
+            && picked_file_ts.contains("mediaType: string")
+            && picked_file_ts.contains("base64Data: string"),
+        "PickedImageFileDto 不得再导出 filename：{picked_file_ts}"
     );
     let read_input_ts = ReadImageFilesInput::decl(&cfg);
     assert!(

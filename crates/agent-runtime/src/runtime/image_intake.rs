@@ -5,8 +5,8 @@ use std::io::Read as _;
 use std::path::{Component, Path, PathBuf};
 
 use agent_core::{
-    ImageFormat, MAX_IMAGES_PER_MESSAGE, MAX_RAW_IMAGE_INTAKE_BYTES, inspect_image_bytes,
-    sanitize_attachment_filename,
+    AttachmentCleanupReport, ImageFormat, MAX_IMAGES_PER_MESSAGE, MAX_RAW_IMAGE_INTAKE_BYTES,
+    MAX_TOTAL_ATTACHMENT_BYTES, inspect_image_bytes,
 };
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
@@ -15,7 +15,38 @@ use workspace_sandbox::{
     validate_path_without_workspace,
 };
 
-use crate::dto::{PickedImageFileDto, PickedImageFilesDto};
+use crate::dto::{IpcError, PickedImageFileDto, PickedImageFilesDto, to_ipc_error};
+
+use super::ChatRuntime;
+
+impl ChatRuntime {
+    /// 依据 `500 MiB` 配额上限与运行中会话集合执行一次 LRU 与孤儿/临时文件清扫。
+    pub async fn cleanup_attachments_now(&self) -> Result<AttachmentCleanupReport, IpcError> {
+        let running_ids = self.sessions.active_session_ids();
+        self.sessions
+            .storage()
+            .cleanup_attachments(MAX_TOTAL_ATTACHMENT_BYTES, &running_ids)
+            .await
+            .map_err(|err| to_ipc_error(&err))
+    }
+
+    /// 使用当前 `policy.protected_paths` 安全读入宿主选图框或窗口拖放传递的本地图片路径。
+    pub fn intake_image_files(
+        &self,
+        paths: &[PathBuf],
+        max_count: Option<u32>,
+    ) -> Result<PickedImageFilesDto, IpcError> {
+        let cap = match max_count {
+            None => MAX_IMAGES_PER_MESSAGE,
+            Some(0) => return Err(IpcError::invalid_input("maxCount 必须至少为 1")),
+            Some(n) => usize::try_from(n)
+                .unwrap_or(MAX_IMAGES_PER_MESSAGE)
+                .min(MAX_IMAGES_PER_MESSAGE),
+        };
+        let policy = self.config.policy_snapshot();
+        Ok(intake_image_pathbufs(paths, &policy.protected_paths, cap))
+    }
+}
 
 /// 校验多条本地路径字符串并按单轮上限安全读入受支持光栅图。
 #[must_use]
@@ -190,14 +221,8 @@ fn read_single_safe_image(
         return Err("图片文件扩展名与实际文件头格式不一致".to_owned());
     }
 
-    let raw_name = inspect_path
-        .file_name()
-        .and_then(|s| s.to_str())
-        .unwrap_or("image");
-    let filename = sanitize_attachment_filename(raw_name, inspected.format.extension());
     let byte_size = u64::try_from(bytes.len()).unwrap_or(u64::MAX);
     Ok(PickedImageFileDto {
-        filename,
         media_type: inspected.format.media_type().to_owned(),
         width: inspected.width,
         height: inspected.height,

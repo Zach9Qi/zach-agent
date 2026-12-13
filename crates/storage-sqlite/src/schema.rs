@@ -7,7 +7,7 @@ use agent_core::CoreError;
 use rusqlite::{Connection, TransactionBehavior};
 
 /// 当前单文件 SQLite Schema 版本（写入 `PRAGMA user_version`）；改 Schema 时直接改 DDL 并递增。
-pub const CURRENT_SCHEMA_VERSION: u32 = 12;
+pub const CURRENT_SCHEMA_VERSION: u32 = 13;
 
 /// 连接锁等待超时（毫秒），防止 WAL 并发写时瞬时触发 `SQLITE_BUSY`。
 pub(crate) const BUSY_TIMEOUT_MS: u32 = 5000;
@@ -19,7 +19,6 @@ CREATE TABLE sessions (
     model TEXT NULL,
     workspace_root TEXT NULL,
     approval_mode TEXT NOT NULL DEFAULT 'auto_edit' CHECK (approval_mode IN ('read_only', 'auto_edit', 'full_auto')),
-    attachment_seq_counter INTEGER NOT NULL DEFAULT 0,
     created_at_ms INTEGER NOT NULL,
     updated_at_ms INTEGER NOT NULL
 );
@@ -120,27 +119,16 @@ CREATE TABLE attachment_blobs (
     byte_size INTEGER NOT NULL,
     width INTEGER NOT NULL,
     height INTEGER NOT NULL,
-    created_at_ms INTEGER NOT NULL
+    created_at_ms INTEGER NOT NULL,
+    staged_at_ms INTEGER NULL
 );
 
 CREATE TABLE session_attachments (
-    id TEXT PRIMARY KEY NOT NULL,
     session_id TEXT NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,
-    origin TEXT NOT NULL CHECK (origin IN ('user', 'tool')),
-    seq_no INTEGER NULL,
     message_seq INTEGER NOT NULL,
-    sha256 TEXT NOT NULL,
-    filename TEXT NOT NULL,
-    media_type TEXT NOT NULL,
-    byte_size INTEGER NOT NULL,
-    width INTEGER NOT NULL,
-    height INTEGER NOT NULL,
-    created_at_ms INTEGER NOT NULL,
-    CHECK ((origin = 'user' AND seq_no IS NOT NULL AND seq_no > 0) OR (origin = 'tool' AND seq_no IS NULL)),
-    UNIQUE (session_id, seq_no)
+    sha256 TEXT NOT NULL REFERENCES attachment_blobs(sha256),
+    PRIMARY KEY (session_id, message_seq, sha256)
 );
-CREATE INDEX idx_session_attachments_session_msg
-    ON session_attachments (session_id, message_seq ASC, seq_no ASC);
 CREATE INDEX idx_session_attachments_sha256
     ON session_attachments (sha256);
 "#;

@@ -17,10 +17,10 @@ use crate::error::CoreError;
 pub use crate::ir::ToolOutput;
 use crate::ir::{
     AgentEvent, ApprovalDecision, ApprovalMode, ApprovalPrompt, ApprovalRequest, AttachmentBlob,
-    AttachmentCleanupReport, AttachmentContent, CapturedFileChange, CompactionRecord,
-    ContextTelemetry, FileSnapshotRecord, LastStepUsage, Message, ModelRequest, ModelStreamEvent,
-    NewAttachment, PathAccessKind, ProtocolKind, SessionAttachmentRecord, SessionRecord,
-    StoredMessage, TokenUsage, ToolDefinition, TraceEntry, TurnOutcomeRecord,
+    AttachmentCleanupReport, CapturedFileChange, CompactionRecord, ContextTelemetry,
+    FileSnapshotRecord, LastStepUsage, Message, ModelRequest, ModelStreamEvent, NewAttachment,
+    PathAccessKind, ProtocolKind, SessionAttachmentRecord, SessionRecord, StoredMessage,
+    TokenUsage, ToolDefinition, TraceEntry, TurnOutcomeRecord,
 };
 pub use crate::progress::ToolProgress;
 pub(crate) use crate::progress::{ProgressQueue, lock_queue};
@@ -355,7 +355,7 @@ pub trait Storage: Send + Sync {
         })
     }
 
-    /// 单事务原子分配消息序号与连续附件 `#N`、落盘新增图片原件并写入调用方构造的用户消息。
+    /// 单事务原子分配消息序号、落盘新增图片原件并写入调用方构造的用户消息。
     fn persist_user_message_with_attachments<'a>(
         &'a self,
         _session_id: &'a str,
@@ -368,7 +368,7 @@ pub trait Storage: Send + Sync {
         })))
     }
 
-    /// 将无本地原件的工具图片原子外置落盘为 `origin = 'tool'` 会话媒体记录（不分配用户侧 `#N` 序号）。
+    /// 将无本地原件的工具图片原子外置落盘为会话媒体关联与去重原件。
     fn persist_tool_attachment<'a>(
         &'a self,
         _session_id: &'a str,
@@ -378,27 +378,6 @@ pub trait Storage: Send + Sync {
     ) -> BoxFuture<'a, Result<SessionAttachmentRecord, CoreError>> {
         Box::pin(std::future::ready(Err(CoreError::Storage {
             message: "当前存储后端不支持工具图片附件落盘".into(),
-        })))
-    }
-
-    /// 列举指定会话的全部附件元数据（用户图按 `seq_no ASC`、工具图紧随其后按写入序排列）。
-    fn list_session_attachments<'a>(
-        &'a self,
-        _session_id: &'a str,
-    ) -> BoxFuture<'a, Result<Vec<SessionAttachmentRecord>, CoreError>> {
-        Box::pin(std::future::ready(Err(CoreError::Storage {
-            message: "当前存储后端不支持读取会话图片附件".into(),
-        })))
-    }
-
-    /// 按 `(session_id, attachment_id)` 加载单个附件状态与原始字节。
-    fn load_attachment<'a>(
-        &'a self,
-        _session_id: &'a str,
-        _attachment_id: &'a str,
-    ) -> BoxFuture<'a, Result<Option<AttachmentContent>, CoreError>> {
-        Box::pin(std::future::ready(Err(CoreError::Storage {
-            message: "当前存储后端不支持加载图片附件原件".into(),
         })))
     }
 

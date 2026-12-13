@@ -47,24 +47,7 @@ async fn externalize_tool_image_item(
         ));
     }
 
-    let safe_tool: String = tool_name
-        .chars()
-        .map(|c| {
-            if c.is_ascii_alphanumeric() || matches!(c, '-' | '_') {
-                c
-            } else {
-                '_'
-            }
-        })
-        .take(48)
-        .collect();
-    let filename_stem = if safe_tool.is_empty() {
-        "tool"
-    } else {
-        &safe_tool
-    };
     let new_att = NewAttachment {
-        filename: format!("{filename_stem}.{}", inspected.format.extension()),
         media_type: inspected.format.media_type().to_owned(),
         bytes,
     };

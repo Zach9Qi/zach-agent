@@ -6,7 +6,7 @@ use agent_core::{
 };
 use provider_common::{
     encode_image_url, render_tool_result_text, serialize_tool_use_arguments,
-    unhydrated_tool_image_ref_error, validate_request_basics,
+    unhydrated_image_ref_error, unhydrated_tool_image_ref_error, validate_request_basics,
 };
 use serde::Serialize;
 use serde_json::Value;
@@ -99,14 +99,6 @@ struct WireSummaryPart {
     text: String,
 }
 
-fn unhydrated_image_ref_error(attachment_id: &str, seq_no: u32) -> CoreError {
-    CoreError::Internal {
-        message: format!(
-            "未水化的 ImageRef 不允许直接发送至模型: attachment_id={attachment_id}, seq_no={seq_no}"
-        ),
-    }
-}
-
 fn encode_user_message(msg: &Message) -> Result<Option<WireInputItem>, CoreError> {
     let mut parts = Vec::with_capacity(msg.content.len());
     for block in &msg.content {
@@ -121,11 +113,9 @@ fn encode_user_message(msg: &Message) -> Result<Option<WireInputItem>, CoreError
                     image_url: encode_image_url(source),
                 });
             }
-            ContentBlock::ImageRef {
-                attachment_id,
-                seq_no,
-                ..
-            } => return Err(unhydrated_image_ref_error(attachment_id, *seq_no)),
+            ContentBlock::ImageRef { sha256, .. } => {
+                return Err(unhydrated_image_ref_error(sha256));
+            }
             // 用户消息中不应携带推理或工具块，静默过滤。
             ContentBlock::ToolUse { .. }
             | ContentBlock::ToolResult { .. }
@@ -220,11 +210,9 @@ fn encode_assistant_items(
                     arguments,
                 });
             }
-            ContentBlock::ImageRef {
-                attachment_id,
-                seq_no,
-                ..
-            } => return Err(unhydrated_image_ref_error(attachment_id, *seq_no)),
+            ContentBlock::ImageRef { sha256, .. } => {
+                return Err(unhydrated_image_ref_error(sha256));
+            }
             // 助手消息中不应携带 Image 或 ToolResult，静默过滤。
             ContentBlock::Image { .. } | ContentBlock::ToolResult { .. } => {}
         }
@@ -299,11 +287,9 @@ fn encode_tool_items(msg: &Message, out: &mut Vec<WireInputItem>) -> Result<(), 
                     output: encode_tool_result_output(content, *is_error)?,
                 });
             }
-            ContentBlock::ImageRef {
-                attachment_id,
-                seq_no,
-                ..
-            } => return Err(unhydrated_image_ref_error(attachment_id, *seq_no)),
+            ContentBlock::ImageRef { sha256, .. } => {
+                return Err(unhydrated_image_ref_error(sha256));
+            }
             _ => {}
         }
     }

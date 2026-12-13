@@ -1,4 +1,4 @@
-//! Schema v12 图片附件内容寻址落盘、原子媒体写入与 3 层防膨胀清理（ADR-0030）。
+//! Schema v13 图片附件内容寻址落盘、原子媒体写入与两层防膨胀清理（ADR-0031）。
 
 use std::collections::{HashMap, HashSet};
 use std::fmt::Display;
@@ -9,15 +9,15 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex as StdMutex};
 
 use agent_core::{
-    AttachmentBlob, AttachmentContent, AttachmentMessageBuilder, AttachmentOrigin, CoreError,
-    ImageFormat, NewAttachment, SessionAttachmentRecord, StoredMessage, ValidatedAttachment,
+    AttachmentBlob, AttachmentMessageBuilder, CoreError, ImageFormat, NewAttachment,
+    SessionAttachmentRecord, StoredMessage, ValidatedAttachment,
     build_user_message_with_attachment_records, ignore_cleanup_err, is_valid_sha256_hex,
     lock_unpoisoned, validate_new_attachment,
 };
 use rusqlite::{Connection, OptionalExtension, Transaction, TransactionBehavior, params};
 use sha2::{Digest, Sha256};
 
-use crate::snapshots::{i64_to_u32, i64_to_u64, u64_to_i64};
+use crate::snapshots::{i64_to_u64, u64_to_i64};
 
 static TMP_FILE_SEQ: AtomicU64 = AtomicU64::new(0);
 
@@ -237,20 +237,14 @@ fn verify_session_exists_in_tx(
     Ok(())
 }
 
-fn origin_db_str(origin: AttachmentOrigin) -> &'static str {
-    match origin {
-        AttachmentOrigin::User => "user",
-        AttachmentOrigin::Tool => "tool",
-    }
-}
-
 fn insert_blob_and_attachment_in_tx(
     tx: &Transaction<'_>,
+    session_id: &str,
+    message_seq: u64,
     rec: &SessionAttachmentRecord,
 ) -> Result<(), CoreError> {
     let byte_size = u64_to_i64("attachment.byte_size", rec.byte_size)?;
-    let msg_seq_raw = u64_to_i64("attachment.message_seq", rec.message_seq)?;
-    let seq_no_raw = rec.seq_no.map(i64::from);
+    let msg_seq_raw = u64_to_i64("attachment.message_seq", message_seq)?;
     tx.execute(
         "INSERT OR IGNORE INTO attachment_blobs (sha256, media_type, byte_size, width, height, created_at_ms) VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
         params![
@@ -264,21 +258,8 @@ fn insert_blob_and_attachment_in_tx(
     )
     .map_err(|e| db_err("写入 attachment_blobs", e))?;
     tx.execute(
-        "INSERT INTO session_attachments (id, session_id, origin, seq_no, message_seq, sha256, filename, media_type, byte_size, width, height, created_at_ms) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)",
-        params![
-            rec.id,
-            rec.session_id,
-            origin_db_str(rec.origin),
-            seq_no_raw,
-            msg_seq_raw,
-            rec.sha256,
-            rec.filename,
-            rec.media_type,
-            byte_size,
-            i64::from(rec.width),
-            i64::from(rec.height),
-            rec.created_at_ms
-        ],
+        "INSERT OR IGNORE INTO session_attachments (session_id, message_seq, sha256) VALUES (?1, ?2, ?3)",
+        params![session_id, msg_seq_raw, rec.sha256],
     )
     .map_err(|e| db_err("写入 session_attachments", e))?;
     Ok(())
@@ -308,28 +289,15 @@ pub(crate) fn persist_user_message_with_attachments_sync(
         )
         .map_err(|e| db_err("计算 next_seq", e))?;
     let next_seq = i64_to_u64("messages.seq", next_seq_raw)?;
-    let base_seq_no_raw: i64 = tx
-        .query_row(
-            "SELECT attachment_seq_counter FROM sessions WHERE id = ?1",
-            params![session_id],
-            |r| r.get(0),
-        )
-        .map_err(|e| db_err("读取会话附件序号计数器", e))?;
-    let base_seq_no = i64_to_u32("sessions.attachment_seq_counter", base_seq_no_raw)?;
 
     let (stored, records) = build_user_message_with_attachment_records(
         session_id,
         next_seq,
-        base_seq_no,
         created_at_ms,
         &validated,
         &hashes,
         build_message,
     )?;
-    let next_counter = records
-        .last()
-        .and_then(|rec| rec.seq_no)
-        .unwrap_or(base_seq_no);
     let message_json =
         serde_json::to_string(&stored.message).map_err(|e| db_err("序列化用户消息 IR", e))?;
 
@@ -348,7 +316,7 @@ pub(crate) fn persist_user_message_with_attachments_sync(
 
     let db_res = (|| -> Result<(), CoreError> {
         for rec in &records {
-            insert_blob_and_attachment_in_tx(&tx, rec)?;
+            insert_blob_and_attachment_in_tx(&tx, session_id, next_seq, rec)?;
         }
         tx.execute(
             "INSERT INTO messages (id, session_id, seq, role, message_json, created_at_ms) VALUES (?1, ?2, ?3, 'user', ?4, ?5)",
@@ -356,10 +324,10 @@ pub(crate) fn persist_user_message_with_attachments_sync(
         )
         .map_err(|e| db_err("写入用户消息", e))?;
         tx.execute(
-            "UPDATE sessions SET updated_at_ms = MAX(updated_at_ms, ?1), attachment_seq_counter = MAX(attachment_seq_counter, ?2) WHERE id = ?3",
-            params![stored.created_at_ms, i64::from(next_counter), stored.session_id],
+            "UPDATE sessions SET updated_at_ms = MAX(updated_at_ms, ?1) WHERE id = ?2",
+            params![stored.created_at_ms, stored.session_id],
         )
-        .map_err(|e| db_err("更新会话 updated_at_ms 与附件计数", e))?;
+        .map_err(|e| db_err("更新会话 updated_at_ms", e))?;
         Ok(())
     })();
     if let Err(err) = db_res {
@@ -389,44 +357,8 @@ pub(crate) fn persist_tool_attachment_sync(
 
     verify_session_exists_in_tx(&tx, session_id, "写入工具图片失败")?;
 
-    let existing_ids: HashSet<String> = {
-        let mut stmt = tx
-            .prepare(
-                "SELECT id FROM session_attachments WHERE session_id = ?1 AND origin = 'tool' AND message_seq = ?2",
-            )
-            .map_err(|e| db_err("查询同序号工具图片 ID", e))?;
-        let rows = stmt
-            .query_map(
-                params![
-                    session_id,
-                    u64_to_i64("attachment.message_seq", message_seq)?
-                ],
-                |r| r.get::<_, String>(0),
-            )
-            .map_err(|e| db_err("映射同序号工具图片 ID", e))?;
-        let mut set = HashSet::new();
-        for row in rows {
-            set.insert(row.map_err(|e| db_err("读取工具图片 ID", e))?);
-        }
-        set
-    };
-    let mut suffix = existing_ids.len();
-    let attachment_id = loop {
-        let candidate = format!("{session_id}:tool:{message_seq}:{suffix}");
-        if !existing_ids.contains(&candidate) {
-            break candidate;
-        }
-        suffix = suffix.saturating_add(1);
-    };
-
     let record = SessionAttachmentRecord {
-        id: attachment_id,
-        session_id: session_id.to_owned(),
-        origin: AttachmentOrigin::Tool,
-        seq_no: None,
-        message_seq,
         sha256,
-        filename: validated.filename,
         media_type: validated.media_type,
         byte_size: validated.byte_size,
         width: validated.width,
@@ -445,7 +377,7 @@ pub(crate) fn persist_tool_attachment_sync(
         return Err(err);
     }
 
-    if let Err(err) = insert_blob_and_attachment_in_tx(&tx, &record) {
+    if let Err(err) = insert_blob_and_attachment_in_tx(&tx, session_id, message_seq, &record) {
         rollback.rollback(blobs);
         return Err(err);
     }
@@ -454,65 +386,6 @@ pub(crate) fn persist_tool_attachment_sync(
         return Err(db_err("提交工具图片外置事务", err));
     }
     Ok(record)
-}
-
-fn map_attachment_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<SessionAttachmentRecord> {
-    let to_err = |msg: &str| {
-        rusqlite::Error::FromSqlConversionFailure(
-            0,
-            rusqlite::types::Type::Integer,
-            Box::new(std::io::Error::new(std::io::ErrorKind::InvalidData, msg)),
-        )
-    };
-    let origin_raw: String = row.get(2)?;
-    let origin = match origin_raw.as_str() {
-        "user" => AttachmentOrigin::User,
-        "tool" => AttachmentOrigin::Tool,
-        _ => return Err(to_err("origin 非法")),
-    };
-    let seq_no = row
-        .get::<_, Option<i64>>(3)?
-        .map(|val| u32::try_from(val).map_err(|_| to_err("seq_no 越界")))
-        .transpose()?;
-    Ok(SessionAttachmentRecord {
-        id: row.get(0)?,
-        session_id: row.get(1)?,
-        origin,
-        seq_no,
-        message_seq: u64::try_from(row.get::<_, i64>(4)?)
-            .map_err(|_| to_err("message_seq 越界"))?,
-        sha256: row.get(5)?,
-        filename: row.get(6)?,
-        media_type: row.get(7)?,
-        byte_size: u64::try_from(row.get::<_, i64>(8)?).map_err(|_| to_err("byte_size 越界"))?,
-        width: u32::try_from(row.get::<_, i64>(9)?).map_err(|_| to_err("width 越界"))?,
-        height: u32::try_from(row.get::<_, i64>(10)?).map_err(|_| to_err("height 越界"))?,
-        created_at_ms: row.get(11)?,
-    })
-}
-
-const ATTACHMENT_COLS: &str = "id, session_id, origin, seq_no, message_seq, sha256, filename, media_type, byte_size, width, height, created_at_ms";
-
-pub(crate) fn list_session_attachments_sync(
-    conn: &Connection,
-    session_id: &str,
-) -> Result<Vec<SessionAttachmentRecord>, CoreError> {
-    let mut stmt = conn
-        .prepare(&format!(
-            "SELECT {ATTACHMENT_COLS}
-             FROM session_attachments
-             WHERE session_id = ?1
-             ORDER BY CASE origin WHEN 'user' THEN 0 ELSE 1 END ASC, COALESCE(seq_no, 0) ASC, message_seq ASC, created_at_ms ASC, id ASC"
-        ))
-        .map_err(|e| db_err("准备会话附件查询", e))?;
-    let rows = stmt
-        .query_map(params![session_id], map_attachment_row)
-        .map_err(|e| db_err("执行会话附件查询", e))?;
-    let mut out = Vec::new();
-    for row in rows {
-        out.push(row.map_err(|e| db_err("读取会话附件行", e))?);
-    }
-    Ok(out)
 }
 
 pub(crate) fn load_attachment_blob_sync(
@@ -538,32 +411,4 @@ pub(crate) fn load_attachment_blob_sync(
     Ok(blobs
         .read_blob(sha256, ext)?
         .map(|bytes| AttachmentBlob { media_type, bytes }))
-}
-
-pub(crate) fn load_attachment_sync(
-    conn: &Connection,
-    blobs: &BlobStorage,
-    session_id: &str,
-    attachment_id: &str,
-) -> Result<Option<AttachmentContent>, CoreError> {
-    let record = conn
-        .query_row(
-            &format!("SELECT {ATTACHMENT_COLS} FROM session_attachments WHERE id = ?1 AND session_id = ?2"),
-            params![attachment_id, session_id],
-            map_attachment_row,
-        )
-        .optional()
-        .map_err(|e| db_err("查询附件", e))?;
-    let Some(record) = record else {
-        return Ok(None);
-    };
-    Ok(Some(
-        match load_attachment_blob_sync(conn, blobs, &record.sha256)? {
-            Some(blob) => AttachmentContent::Active {
-                record,
-                bytes: blob.bytes,
-            },
-            None => AttachmentContent::Missing { record },
-        },
-    ))
 }

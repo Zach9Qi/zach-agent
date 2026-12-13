@@ -2309,39 +2309,15 @@ fn image_constants_and_magic_header_dimensions_hold() {
 }
 
 #[test]
-fn image_filename_sanitization_and_batch_validation_hold() {
+fn image_batch_validation_holds() {
     use agent_core::{
-        MAX_IMAGE_FILE_BYTES, MAX_IMAGES_PER_MESSAGE, NewAttachment, sanitize_attachment_filename,
+        ImageFormat, MAX_IMAGE_FILE_BYTES, MAX_IMAGES_PER_MESSAGE, NewAttachment,
         validate_new_attachments,
     };
 
-    assert_eq!(
-        sanitize_attachment_filename("/tmp/dir/cat.png", "png"),
-        "cat.png"
-    );
-    assert_eq!(
-        sanitize_attachment_filename("C:\\Users\\alice\\photo[1]|evil\n.jpg", "jpg"),
-        "photo1evil.jpg"
-    );
-    assert_eq!(
-        sanitize_attachment_filename("bad\n[Image #2]|inject\t.png", "png"),
-        "badImage #2inject.png"
-    );
-    assert_eq!(sanitize_attachment_filename("dir/", "webp"), "image.webp");
-    assert_eq!(
-        sanitize_attachment_filename("  [|]\r\n  ", "gif"),
-        "image.gif"
-    );
-    assert_eq!(sanitize_attachment_filename("..", "png"), "image.png");
-    let long_cjk = format!("{}.png", "图".repeat(200));
-    let truncated = sanitize_attachment_filename(&long_cjk, "png");
-    assert_eq!(truncated.chars().count(), 128);
-    assert!(std::str::from_utf8(truncated.as_bytes()).is_ok());
-
     let ok_bytes = test_png(10, 10);
     let too_many: Vec<NewAttachment> = (0..=MAX_IMAGES_PER_MESSAGE)
-        .map(|i| NewAttachment {
-            filename: format!("img-{i}.png"),
+        .map(|_| NewAttachment {
             media_type: "image/png".into(),
             bytes: ok_bytes.clone(),
         })
@@ -2355,79 +2331,53 @@ fn image_filename_sanitization_and_batch_validation_hold() {
     oversized.resize(MAX_IMAGE_FILE_BYTES + 1, 0);
     assert!(matches!(
         validate_new_attachments(&[NewAttachment {
-            filename: "huge.png".into(),
             media_type: "image/png".into(),
             bytes: oversized,
         }]),
         Err(CoreError::InvalidInput { .. })
     ));
 
-    for (bad_name, bad_mime) in [
-        ("fake.jpg", "image/png"),
-        ("evil.exe", "image/png"),
-        ("bad.svg", "image/png"),
-        (&format!("{}.jpg", "a".repeat(130)), "image/png"),
-        ("ok.png", "image/jpeg"),
-        ("ok.png", "image/svg+xml"),
-    ] {
+    for bad_mime in ["image/jpeg", "image/webp", "image/gif", "image/svg+xml", ""] {
         assert!(
             matches!(
                 validate_new_attachments(&[NewAttachment {
-                    filename: bad_name.into(),
                     media_type: bad_mime.into(),
                     bytes: ok_bytes.clone(),
                 }]),
                 Err(CoreError::InvalidInput { .. })
             ),
-            "伪造扩展名或 MIME 必须拒绝：{bad_name} / {bad_mime}"
+            "声明 MIME 与魔数不一致或非法必须拒绝：{bad_mime}"
         );
     }
 
-    let valid_long = validate_new_attachments(&[
-        NewAttachment {
-            filename: format!("{}.png", "x".repeat(130)),
-            media_type: "image/png".into(),
-            bytes: ok_bytes.clone(),
-        },
-        NewAttachment {
-            filename: "clipboard".into(),
-            media_type: "image/png".into(),
-            bytes: ok_bytes.clone(),
-        },
-    ])
-    .expect("超长合法扩展名与无扩展名应放行");
-    assert_eq!(valid_long[0].filename.chars().count(), 128);
-    assert_eq!(valid_long[1].filename, "clipboard");
-
-    // 模拟前端把不透明 PNG 缩放重编码为 JPEG（或 WebP 回落 PNG）并同步改写文件名后缀后，必须通过后端校验
     let jpeg_bytes = test_jpeg(0xC0, 2048, 1536, false);
-    assert!(
-        matches!(
-            validate_new_attachments(&[NewAttachment {
-                filename: "screenshot.png".into(),
-                media_type: "image/jpeg".into(),
-                bytes: jpeg_bytes.clone(),
-            }]),
-            Err(CoreError::InvalidInput { .. })
-        ),
-        "重编码为 JPEG 但保留 .png 后缀必须被后端拒绝"
-    );
-    let renamed_reencoded = validate_new_attachments(&[
+    assert!(matches!(
+        validate_new_attachments(&[NewAttachment {
+            media_type: "image/png".into(),
+            bytes: jpeg_bytes.clone(),
+        }]),
+        Err(CoreError::InvalidInput { .. })
+    ));
+
+    let validated = validate_new_attachments(&[
         NewAttachment {
-            filename: "screenshot.jpg".into(),
-            media_type: "image/jpeg".into(),
-            bytes: jpeg_bytes,
+            media_type: "IMAGE/JPEG".into(),
+            bytes: jpeg_bytes.clone(),
         },
         NewAttachment {
-            filename: "alpha.png".into(),
             media_type: "image/png".into(),
-            bytes: ok_bytes,
+            bytes: ok_bytes.clone(),
         },
     ])
-    .expect("重编码并同步改名后缀后必须通过 validate_new_attachment");
-    assert_eq!(renamed_reencoded[0].filename, "screenshot.jpg");
-    assert_eq!(renamed_reencoded[0].media_type, "image/jpeg");
-    assert_eq!(renamed_reencoded[1].filename, "alpha.png");
+    .expect("合法附件批次应通过 validate_new_attachments");
+    assert_eq!(validated[0].format, ImageFormat::Jpeg);
+    assert_eq!(validated[0].media_type, "image/jpeg");
+    assert_eq!((validated[0].width, validated[0].height), (2048, 1536));
+    assert_eq!(validated[0].byte_size, jpeg_bytes.len() as u64);
+    assert_eq!(validated[1].format, ImageFormat::Png);
+    assert_eq!(validated[1].media_type, "image/png");
+    assert_eq!((validated[1].width, validated[1].height), (10, 10));
+    assert_eq!(validated[1].byte_size, ok_bytes.len() as u64);
 }
 
 #[test]
@@ -2565,11 +2515,10 @@ fn storage_spi_attachment_defaults_fail_explicitly_and_noop_storage_overrides() 
         Err(CoreError::Storage { .. })
     ));
     assert!(matches!(
-        block_on_with_timeout(stub.list_session_attachments("s1"), Duration::from_secs(1)),
-        Err(CoreError::Storage { .. })
-    ));
-    assert!(matches!(
-        block_on_with_timeout(stub.load_attachment("s1", "a1"), Duration::from_secs(1)),
+        block_on_with_timeout(
+            stub.load_attachment_blob("a".repeat(64).as_str()),
+            Duration::from_secs(1)
+        ),
         Err(CoreError::Storage { .. })
     ));
     assert!(matches!(
@@ -2585,7 +2534,6 @@ fn storage_spi_attachment_defaults_fail_explicitly_and_noop_storage_overrides() 
                 "s1",
                 0,
                 NewAttachment {
-                    filename: "shot.png".into(),
                     media_type: "image/png".into(),
                     bytes: test_png(10, 10),
                 },
@@ -2598,15 +2546,18 @@ fn storage_spi_attachment_defaults_fail_explicitly_and_noop_storage_overrides() 
 
     // NoopStorage 覆写：读取/清理返回空与零统计；空附件持久化成功；非空附件先校验再明确拒绝持久化
     let noop: Arc<dyn Storage> = Arc::new(NoopStorage);
-    assert!(
-        block_on_with_timeout(noop.list_session_attachments("s1"), Duration::from_secs(1))
-            .unwrap()
-            .is_empty()
-    );
     assert_eq!(
-        block_on_with_timeout(noop.load_attachment("s1", "a1"), Duration::from_secs(1)).unwrap(),
+        block_on_with_timeout(
+            noop.load_attachment_blob(&"a".repeat(64)),
+            Duration::from_secs(1)
+        )
+        .unwrap(),
         None
     );
+    assert!(matches!(
+        block_on_with_timeout(noop.load_attachment_blob("   "), Duration::from_secs(1)),
+        Err(CoreError::InvalidInput { .. })
+    ));
     assert_eq!(
         block_on_with_timeout(
             noop.cleanup_attachments(500 * 1024 * 1024, &[]),
@@ -2658,8 +2609,7 @@ fn storage_spi_attachment_defaults_fail_explicitly_and_noop_storage_overrides() 
             noop.persist_user_message_with_attachments(
                 "s1",
                 vec![NewAttachment {
-                    filename: "bad.jpg".into(),
-                    media_type: "image/png".into(),
+                    media_type: "image/jpeg".into(),
                     bytes: test_png(10, 10),
                 }],
                 100,
@@ -2677,7 +2627,6 @@ fn storage_spi_attachment_defaults_fail_explicitly_and_noop_storage_overrides() 
             noop.persist_user_message_with_attachments(
                 "s1",
                 vec![NewAttachment {
-                    filename: "ok.png".into(),
                     media_type: "image/png".into(),
                     bytes: test_png(10, 10),
                 }],
@@ -2695,31 +2644,16 @@ fn storage_spi_attachment_defaults_fail_explicitly_and_noop_storage_overrides() 
 
 #[test]
 fn image_ref_block_serde_roundtrip() {
-    let normal = ContentBlock::ImageRef {
-        attachment_id: "att-1".into(),
-        seq_no: 1,
-        filename: "screenshot.png".into(),
-        sha256: String::new(),
-        media_type: "image/png".into(),
-        byte_size: 0,
-        width: 0,
-        height: 0,
-    };
-    let legacy_json = json!({
+    let missing_sha = json!({
         "type": "image_ref",
-        "attachment_id": "att-1",
-        "seq_no": 1,
-        "filename": "screenshot.png",
         "media_type": "image/png"
     });
-    let decoded_normal: ContentBlock =
-        serde_json::from_value(legacy_json).expect("deserialize legacy defaults");
-    assert_eq!(decoded_normal, normal);
+    assert!(
+        serde_json::from_value::<ContentBlock>(missing_sha).is_err(),
+        "Schema v13 定稿后缺少 sha256 的 ImageRef 必须拒绝反序列化"
+    );
 
     let with_dims = ContentBlock::ImageRef {
-        attachment_id: "att-1".into(),
-        seq_no: 1,
-        filename: "screenshot.png".into(),
         sha256: "a".repeat(64),
         media_type: "image/png".into(),
         byte_size: 4096,
@@ -2731,9 +2665,6 @@ fn image_ref_block_serde_roundtrip() {
         encoded_normal,
         json!({
             "type": "image_ref",
-            "attachment_id": "att-1",
-            "seq_no": 1,
-            "filename": "screenshot.png",
             "sha256": "a".repeat(64),
             "media_type": "image/png",
             "byte_size": 4096,
@@ -2741,25 +2672,38 @@ fn image_ref_block_serde_roundtrip() {
             "height": 720
         })
     );
+    assert!(encoded_normal.get("attachment_id").is_none());
+    assert!(encoded_normal.get("seq_no").is_none());
+    assert!(encoded_normal.get("filename").is_none());
     assert!(encoded_normal.get("reattached").is_none());
     assert_json_roundtrip(&with_dims);
 
-    let legacy_reattached_json = json!({
+    let legacy_extra_fields = json!({
         "type": "image_ref",
         "attachment_id": "att-2",
         "seq_no": 2,
         "filename": "chart.webp",
+        "sha256": "b".repeat(64),
         "media_type": "image/webp",
         "byte_size": 1024,
         "width": 64,
         "height": 64,
         "reattached": true
     });
-    let decoded_legacy_reattached: ContentBlock =
-        serde_json::from_value(legacy_reattached_json).expect("ignore legacy reattached");
-    let reencoded =
-        serde_json::to_value(&decoded_legacy_reattached).expect("reencode without reattached");
-    assert!(reencoded.get("reattached").is_none());
+    let decoded_extra: ContentBlock =
+        serde_json::from_value(legacy_extra_fields).expect("ignore extra fields");
+    let reencoded = serde_json::to_value(&decoded_extra).expect("reencode without legacy fields");
+    assert_eq!(
+        reencoded,
+        json!({
+            "type": "image_ref",
+            "sha256": "b".repeat(64),
+            "media_type": "image/webp",
+            "byte_size": 1024,
+            "width": 64,
+            "height": 64
+        })
+    );
 }
 
 #[test]
@@ -2903,7 +2847,6 @@ fn user_attachment_message_builder_rejects_inline_base64_and_non_user_roles() {
     };
 
     let validated = validate_new_attachments(&[NewAttachment {
-        filename: "cat.png".into(),
         media_type: "image/png".into(),
         bytes: test_png(4, 4),
     }])
@@ -2913,25 +2856,30 @@ fn user_attachment_message_builder_rejects_inline_base64_and_non_user_roles() {
     let (stored, records) = build_user_message_with_attachment_records(
         "s1",
         7,
-        2,
         10,
         &validated,
         &hashes,
         Box::new(|records| Message {
             role: Role::User,
-            content: vec![ContentBlock::Text {
-                text: format!("[Image {}]", records[0].seq_no.unwrap_or(0)),
+            content: vec![ContentBlock::ImageRef {
+                sha256: records[0].sha256.clone(),
+                media_type: records[0].media_type.clone(),
+                byte_size: records[0].byte_size,
+                width: records[0].width,
+                height: records[0].height,
             }],
         }),
     )
     .expect("纯引用用户消息应放行");
     assert_eq!(stored.seq, 7);
-    assert_eq!(records[0].seq_no, Some(3));
+    assert_eq!(records[0].sha256, "deadbeef");
+    assert_eq!(records[0].media_type, "image/png");
+    assert_eq!((records[0].width, records[0].height), (4, 4));
+    assert_eq!(records[0].created_at_ms, 10);
 
     let inline = build_user_message_with_attachment_records(
         "s1",
         8,
-        3,
         11,
         &validated,
         &hashes,
@@ -2953,7 +2901,6 @@ fn user_attachment_message_builder_rejects_inline_base64_and_non_user_roles() {
     let wrong_role = build_user_message_with_attachment_records(
         "s1",
         9,
-        3,
         12,
         &validated,
         &hashes,

@@ -82,7 +82,7 @@ export type ContextUsageSource = "exact" | "exact_plus_delta" | "estimated";
 
 export type DeleteSessionAck = { deleted: boolean };
 
-export type ImageAttachmentInput = { filename: string; mediaType: string; base64Data: string };
+export type ImageAttachmentInput = { mediaType: string; base64Data: string };
 
 export type ImageSourceDto = { "type": "url"; url: string };
 
@@ -96,7 +96,6 @@ export type PartialTokenUsageDto = {
 };
 
 export type PickedImageFileDto = {
-  filename: string;
   mediaType: string;
   width: number;
   height: number;

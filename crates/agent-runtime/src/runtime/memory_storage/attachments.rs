@@ -1,12 +1,12 @@
-//! `InMemoryStorage` 图片附件内容寻址、原子落盘与 3 层清理实现（与 `SqliteStorage` 100% 对拍）。
+//! `InMemoryStorage` 图片附件内容寻址、原子落盘与两层清理实现（与 `SqliteStorage` Schema v13 对拍）。
 
 use std::collections::HashSet;
 
 use agent_core::{
-    AttachmentBlob, AttachmentCleanupReport, AttachmentContent, AttachmentMessageBuilder,
-    AttachmentOrigin, CoreError, NewAttachment, SessionAttachmentRecord, StoredMessage,
-    build_user_message_with_attachment_records, is_valid_sha256_hex, read_unpoisoned,
-    validate_new_attachment, validate_new_attachments, write_unpoisoned,
+    AttachmentBlob, AttachmentCleanupReport, AttachmentMessageBuilder, CoreError, NewAttachment,
+    SessionAttachmentRecord, StoredMessage, build_user_message_with_attachment_records,
+    is_valid_sha256_hex, read_unpoisoned, validate_new_attachment, validate_new_attachments,
+    write_unpoisoned,
 };
 use sha2::{Digest, Sha256};
 
@@ -23,8 +23,7 @@ pub(super) fn reclaim_unreferenced_memory_blobs(guard: &mut InMemoryStoreInner) 
     let active_hashes: HashSet<String> = guard
         .session_attachments
         .values()
-        .flatten()
-        .map(|att| att.sha256.clone())
+        .flat_map(|set| set.iter().map(|(_, sha256)| sha256.clone()))
         .collect();
     let mut deleted = 0u64;
     let mut reclaimed = 0u64;
@@ -40,10 +39,11 @@ pub(super) fn reclaim_unreferenced_memory_blobs(guard: &mut InMemoryStoreInner) 
     (deleted, reclaimed)
 }
 
-fn push_attachment_and_blob(
+fn insert_memory_attachment_and_blob(
     guard: &mut InMemoryStoreInner,
     session_id: &str,
-    rec: SessionAttachmentRecord,
+    message_seq: u64,
+    rec: &SessionAttachmentRecord,
     bytes: Vec<u8>,
 ) {
     guard
@@ -58,7 +58,7 @@ fn push_attachment_and_blob(
         .session_attachments
         .entry(session_id.to_owned())
         .or_default()
-        .push(rec);
+        .insert((message_seq, rec.sha256.clone()));
 }
 
 impl InMemoryStorage {
@@ -84,16 +84,10 @@ impl InMemoryStorage {
             .get(session_id)
             .and_then(|msgs| msgs.iter().map(|m| m.seq).max())
             .map_or(0, |s| s.saturating_add(1));
-        let base_seq_no = guard
-            .attachment_seq_counters
-            .get(session_id)
-            .copied()
-            .unwrap_or(0);
 
         let (stored, records) = build_user_message_with_attachment_records(
             session_id,
             next_seq,
-            base_seq_no,
             created_at_ms,
             &validated,
             &hashes,
@@ -105,23 +99,14 @@ impl InMemoryStorage {
             });
         }
 
-        let next_counter = records
-            .last()
-            .and_then(|rec| rec.seq_no)
-            .unwrap_or(base_seq_no);
         for (att, rec) in attachments.into_iter().zip(records.iter()) {
-            push_attachment_and_blob(&mut guard, session_id, rec.clone(), att.bytes);
+            insert_memory_attachment_and_blob(&mut guard, session_id, next_seq, rec, att.bytes);
         }
         guard
             .messages
             .entry(session_id.to_owned())
             .or_default()
             .push(stored.clone());
-        let counter_slot = guard
-            .attachment_seq_counters
-            .entry(session_id.to_owned())
-            .or_insert(0);
-        *counter_slot = (*counter_slot).max(next_counter);
         if let Some(session) = guard.sessions.get_mut(session_id) {
             session.updated_at_ms = session.updated_at_ms.max(created_at_ms);
         }
@@ -146,94 +131,22 @@ impl InMemoryStorage {
             });
         }
 
-        let existing_ids: HashSet<&str> = guard
-            .session_attachments
-            .get(session_id)
-            .map(|atts| {
-                atts.iter()
-                    .filter(|att| {
-                        att.origin == AttachmentOrigin::Tool && att.message_seq == message_seq
-                    })
-                    .map(|att| att.id.as_str())
-                    .collect()
-            })
-            .unwrap_or_default();
-        let mut suffix = existing_ids.len();
-        let attachment_id = loop {
-            let candidate = format!("{session_id}:tool:{message_seq}:{suffix}");
-            if !existing_ids.contains(candidate.as_str()) {
-                break candidate;
-            }
-            suffix = suffix.saturating_add(1);
-        };
-
         let record = SessionAttachmentRecord {
-            id: attachment_id,
-            session_id: session_id.to_owned(),
-            origin: AttachmentOrigin::Tool,
-            seq_no: None,
-            message_seq,
             sha256,
-            filename: validated.filename,
             media_type: validated.media_type,
             byte_size: validated.byte_size,
             width: validated.width,
             height: validated.height,
             created_at_ms,
         };
-        push_attachment_and_blob(&mut guard, session_id, record.clone(), attachment.bytes);
+        insert_memory_attachment_and_blob(
+            &mut guard,
+            session_id,
+            message_seq,
+            &record,
+            attachment.bytes,
+        );
         Ok(record)
-    }
-
-    pub(super) fn list_session_attachments_sync(
-        &self,
-        session_id: &str,
-    ) -> Result<Vec<SessionAttachmentRecord>, CoreError> {
-        validate_non_empty_id("session_id", session_id)?;
-        let guard = read_unpoisoned(&self.inner);
-        let mut list = guard
-            .session_attachments
-            .get(session_id)
-            .cloned()
-            .unwrap_or_default();
-        list.sort_by(|a, b| {
-            let origin_rank = |origin: AttachmentOrigin| match origin {
-                AttachmentOrigin::User => 0u8,
-                AttachmentOrigin::Tool => 1u8,
-            };
-            origin_rank(a.origin)
-                .cmp(&origin_rank(b.origin))
-                .then_with(|| a.seq_no.unwrap_or(0).cmp(&b.seq_no.unwrap_or(0)))
-                .then_with(|| a.message_seq.cmp(&b.message_seq))
-                .then_with(|| a.created_at_ms.cmp(&b.created_at_ms))
-                .then_with(|| a.id.cmp(&b.id))
-        });
-        Ok(list)
-    }
-
-    pub(super) fn load_attachment_sync(
-        &self,
-        session_id: &str,
-        attachment_id: &str,
-    ) -> Result<Option<AttachmentContent>, CoreError> {
-        validate_non_empty_id("session_id", session_id)?;
-        validate_non_empty_id("attachment_id", attachment_id)?;
-        let guard = read_unpoisoned(&self.inner);
-        let Some(record) = guard
-            .session_attachments
-            .get(session_id)
-            .and_then(|atts| atts.iter().find(|a| a.id == attachment_id))
-            .cloned()
-        else {
-            return Ok(None);
-        };
-        Ok(Some(match guard.attachment_blobs.get(&record.sha256) {
-            Some(blob) => AttachmentContent::Active {
-                record,
-                bytes: blob.bytes.clone(),
-            },
-            None => AttachmentContent::Missing { record },
-        }))
     }
 
     pub(super) fn load_attachment_blob_sync(
@@ -268,42 +181,35 @@ impl InMemoryStorage {
 
         let mut deleted_attachments = 0u64;
         if total_bytes > max_total_bytes {
-            let mut candidates: Vec<(i64, u8, i64, u64, u32, String, String)> = Vec::new();
+            let mut candidates: Vec<(i64, i64, String, u64, String)> = Vec::new();
             for (sid, atts) in &guard.session_attachments {
                 if running.contains(sid.as_str()) {
                     continue;
                 }
-                let updated_at_ms = guard
+                let (updated_at_ms, created_at_ms) = guard
                     .sessions
                     .get(sid)
-                    .map_or(i64::MIN, |s| s.updated_at_ms);
-                for att in atts {
-                    let origin_rank = match att.origin {
-                        AttachmentOrigin::Tool => 0u8,
-                        AttachmentOrigin::User => 1u8,
-                    };
+                    .map_or((i64::MIN, i64::MIN), |s| (s.updated_at_ms, s.created_at_ms));
+                for (msg_seq, sha256) in atts {
                     candidates.push((
                         updated_at_ms,
-                        origin_rank,
-                        att.created_at_ms,
-                        att.message_seq,
-                        att.seq_no.unwrap_or(0),
-                        att.id.clone(),
+                        created_at_ms,
                         sid.clone(),
+                        *msg_seq,
+                        sha256.clone(),
                     ));
                 }
             }
             candidates.sort();
 
-            for (_, _, _, _, _, att_id, sid) in candidates {
+            for (_, _, sid, msg_seq, sha256) in candidates {
                 if total_bytes <= max_total_bytes {
                     break;
                 }
-                let removed = guard.session_attachments.get_mut(&sid).is_some_and(|atts| {
-                    let before = atts.len();
-                    atts.retain(|a| a.id != att_id);
-                    atts.len() < before
-                });
+                let removed = guard
+                    .session_attachments
+                    .get_mut(&sid)
+                    .is_some_and(|atts| atts.remove(&(msg_seq, sha256)));
                 if removed {
                     deleted_attachments = deleted_attachments.saturating_add(1);
                     let (d, r) = reclaim_unreferenced_memory_blobs(&mut guard);

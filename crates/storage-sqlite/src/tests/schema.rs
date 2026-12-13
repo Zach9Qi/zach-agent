@@ -71,7 +71,6 @@ fn memory_init_sets_pragmas_tables_indexes_and_is_idempotent() {
         vec![
             "idx_file_snapshots_session_turn",
             "idx_messages_session_seq",
-            "idx_session_attachments_session_msg",
             "idx_session_attachments_sha256",
             "idx_session_compactions_session_order",
             "idx_sessions_updated",
@@ -124,7 +123,7 @@ fn file_init_enables_wal_normal_sync_foreign_keys_and_busy_timeout() {
 
 #[test]
 fn rejects_non_current_user_version() {
-    for bad_version in [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 99, -1] {
+    for bad_version in [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 99, -1] {
         let mut conn = Connection::open_in_memory().expect("打开内存库失败");
         conn.pragma_update(None, "user_version", bad_version)
             .expect("写入测试 user_version 失败");
@@ -262,7 +261,6 @@ fn fresh_schema_creates_current_session_and_trace_columns_directly() {
             "model",
             "workspace_root",
             "approval_mode",
-            "attachment_seq_counter",
             "created_at_ms",
             "updated_at_ms",
         ]
@@ -350,24 +348,24 @@ fn fresh_schema_creates_current_session_and_trace_columns_directly() {
             "width",
             "height",
             "created_at_ms",
+            "staged_at_ms",
         ]
     );
     assert_eq!(
         table_columns(&fresh, "session_attachments"),
-        [
-            "id",
-            "session_id",
-            "origin",
-            "seq_no",
-            "message_seq",
-            "sha256",
-            "filename",
-            "media_type",
-            "byte_size",
-            "width",
-            "height",
-            "created_at_ms",
-        ]
+        ["session_id", "message_seq", "sha256"]
+    );
+    let staged_col: (Option<String>, i64) = fresh
+        .query_row(
+            "SELECT dflt_value, \"notnull\" FROM pragma_table_info('attachment_blobs') WHERE name = 'staged_at_ms'",
+            [],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .expect("查询 attachment_blobs.staged_at_ms 列元信息失败");
+    assert_eq!(
+        staged_col,
+        (None, 0),
+        "attachment_blobs.staged_at_ms 必须允许 NULL 且不设默认值"
     );
     // 新增列由写入方显式给出；漏绑时应触发 NOT NULL 报错，而不是静默写入回填值。
     let defaults: Vec<(String, Option<String>)> = fresh
@@ -404,7 +402,7 @@ fn fresh_schema_creates_current_session_and_trace_columns_directly() {
 }
 
 #[test]
-fn schema_v12_session_attachments_check_constraints_reject_invalid_origin_seq_pairs() {
+fn schema_v13_session_attachments_foreign_keys_and_pk_dedup_hold() {
     let mut fresh = Connection::open_in_memory().expect("打开内存库失败");
     configure_and_init_schema(&mut fresh, false).expect("新库建表失败");
 
@@ -423,30 +421,68 @@ fn schema_v12_session_attachments_check_constraints_reject_invalid_origin_seq_pa
         )
         .expect("插入测试 blob 失败");
 
-    let insert_att = |id: &str, origin: &str, seq_no: Option<i64>| {
-        fresh.execute(
-            "INSERT INTO session_attachments (id, session_id, origin, seq_no, message_seq, sha256, filename, media_type, byte_size, width, height, created_at_ms)
-             VALUES (?1, 's1', ?2, ?3, 0, 'sha', 'a.png', 'image/png', 10, 1, 1, 1)",
-            rusqlite::params![id, origin, seq_no],
+    assert!(
+        fresh
+            .execute(
+                "INSERT INTO session_attachments (session_id, message_seq, sha256)
+                 VALUES ('missing-session', 0, 'sha')",
+                [],
+            )
+            .is_err(),
+        "session_attachments 必须通过外键拒绝不存在的 session_id"
+    );
+    assert!(
+        fresh
+            .execute(
+                "INSERT INTO session_attachments (session_id, message_seq, sha256)
+                 VALUES ('s1', 0, 'missing-sha')",
+                [],
+            )
+            .is_err(),
+        "session_attachments 必须通过外键拒绝不存在的 sha256"
+    );
+
+    fresh
+        .execute(
+            "INSERT INTO session_attachments (session_id, message_seq, sha256)
+             VALUES ('s1', 0, 'sha')",
+            [],
         )
-    };
+        .expect("合法联合主键行应可写入");
+    assert!(
+        fresh
+            .execute(
+                "INSERT INTO session_attachments (session_id, message_seq, sha256)
+                 VALUES ('s1', 0, 'sha')",
+                [],
+            )
+            .is_err(),
+        "同 (session_id, message_seq, sha256) 普通 INSERT 必须触发主键冲突"
+    );
+    fresh
+        .execute(
+            "INSERT OR IGNORE INTO session_attachments (session_id, message_seq, sha256)
+             VALUES ('s1', 0, 'sha')",
+            [],
+        )
+        .expect("INSERT OR IGNORE 对同消息重复图去重应成功");
+    assert!(
+        fresh
+            .execute("DELETE FROM attachment_blobs WHERE sha256 = 'sha'", [])
+            .is_err(),
+        "存在子表引用时不得直接删除 attachment_blobs（必须先删子行）"
+    );
 
-    assert!(
-        insert_att("bad-u-null", "user", None).is_err(),
-        "user 不允许 seq_no 为 NULL"
-    );
-    assert!(
-        insert_att("bad-u-zero", "user", Some(0)).is_err(),
-        "user 不允许 seq_no <= 0"
-    );
-    assert!(
-        insert_att("bad-t-one", "tool", Some(1)).is_err(),
-        "tool 必须 seq_no IS NULL"
-    );
-
-    insert_att("ok-u-1", "user", Some(1)).expect("合法 user 附件应可写入");
-    insert_att("ok-t-0", "tool", None).expect("合法 tool 附件应可写入");
-    insert_att("ok-t-1", "tool", None).expect("同 message_seq 多条 tool 附件应可共存");
+    fresh
+        .execute("DELETE FROM sessions WHERE id = 's1'", [])
+        .expect("删除会话应级联删除 session_attachments");
+    let remaining: i64 = fresh
+        .query_row("SELECT COUNT(*) FROM session_attachments", [], |r| r.get(0))
+        .expect("统计剩余子行失败");
+    assert_eq!(remaining, 0, "删除会话后 session_attachments 应级联清空");
+    fresh
+        .execute("DELETE FROM attachment_blobs WHERE sha256 = 'sha'", [])
+        .expect("子行清空后应允许删除零引用 blob");
 }
 
 #[tokio::test]

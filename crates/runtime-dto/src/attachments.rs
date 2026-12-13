@@ -1,4 +1,4 @@
-//! 图片附件及安全本地选图/拖放推送 DTO（契约见 ADR-0030）。
+//! 图片附件及安全本地选图/拖放推送 DTO（契约见 ADR-0031）。
 
 use std::fmt;
 
@@ -14,7 +14,6 @@ use serde::{Deserialize, Serialize};
     ts(export, export_to = "chat/")
 )]
 pub struct ImageAttachmentInput {
-    pub filename: String,
     pub media_type: String,
     pub base64_data: String,
 }
@@ -22,7 +21,6 @@ pub struct ImageAttachmentInput {
 impl fmt::Debug for ImageAttachmentInput {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("ImageAttachmentInput")
-            .field("filename", &self.filename)
             .field("media_type", &self.media_type)
             .field("base64_data", &"[REDACTED]")
             .finish()
@@ -87,7 +85,6 @@ pub struct PickImageFilesInput {
     ts(export, export_to = "chat/")
 )]
 pub struct PickedImageFileDto {
-    pub filename: String,
     pub media_type: String,
     pub width: u32,
     pub height: u32,
@@ -99,7 +96,6 @@ pub struct PickedImageFileDto {
 impl fmt::Debug for PickedImageFileDto {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("PickedImageFileDto")
-            .field("filename", &self.filename)
             .field("media_type", &self.media_type)
             .field("width", &self.width)
             .field("height", &self.height)

@@ -5,14 +5,13 @@ mod records;
 mod sessions;
 mod snapshots_and_rewind;
 
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 use std::sync::{Arc, RwLock};
 
 use agent_core::{
-    ApprovalMode, AttachmentBlob, AttachmentCleanupReport, AttachmentContent,
-    AttachmentMessageBuilder, BoxFuture, CompactionRecord, CoreError, FileSnapshotRecord,
-    NewAttachment, SessionAttachmentRecord, SessionRecord, Storage, StoredMessage, TraceEntry,
-    TurnOutcomeRecord,
+    ApprovalMode, AttachmentBlob, AttachmentCleanupReport, AttachmentMessageBuilder, BoxFuture,
+    CompactionRecord, CoreError, FileSnapshotRecord, NewAttachment, SessionAttachmentRecord,
+    SessionRecord, Storage, StoredMessage, TraceEntry, TurnOutcomeRecord,
 };
 
 use self::attachments::InMemoryAttachmentBlob;
@@ -26,8 +25,7 @@ pub(super) struct InMemoryStoreInner {
     pub(super) turn_outcomes: HashMap<String, Vec<TurnOutcomeRecord>>,
     pub(super) compactions: HashMap<String, Vec<CompactionRecord>>,
     attachment_blobs: HashMap<String, InMemoryAttachmentBlob>,
-    session_attachments: HashMap<String, Vec<SessionAttachmentRecord>>,
-    pub(super) attachment_seq_counters: HashMap<String, u32>,
+    session_attachments: HashMap<String, BTreeSet<(u64, String)>>,
 }
 
 /// 进程内权威会话存储：实现 `agent_core::Storage`，完整保存 IR 历史与 `ReasoningOpaque`。
@@ -251,21 +249,6 @@ impl Storage for InMemoryStorage {
         Box::pin(async move {
             self.persist_tool_attachment_sync(session_id, message_seq, attachment, created_at_ms)
         })
-    }
-
-    fn list_session_attachments<'a>(
-        &'a self,
-        session_id: &'a str,
-    ) -> BoxFuture<'a, Result<Vec<SessionAttachmentRecord>, CoreError>> {
-        Box::pin(async move { self.list_session_attachments_sync(session_id) })
-    }
-
-    fn load_attachment<'a>(
-        &'a self,
-        session_id: &'a str,
-        attachment_id: &'a str,
-    ) -> BoxFuture<'a, Result<Option<AttachmentContent>, CoreError>> {
-        Box::pin(async move { self.load_attachment_sync(session_id, attachment_id) })
     }
 
     fn load_attachment_blob<'a>(

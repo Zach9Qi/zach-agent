@@ -402,14 +402,12 @@ pub(super) fn parse_and_validate_new_attachments(
             .decode(trimmed)
             .map_err(|_| IpcError::invalid_input("图片 Base64 编码格式无效"))?;
         decoded.push(NewAttachment {
-            filename: item.filename.clone(),
             media_type: item.media_type.clone(),
             bytes,
         });
     }
     let validated = validate_new_attachments(&decoded).map_err(|err| to_ipc_error(&err))?;
     for (att, meta) in decoded.iter_mut().zip(&validated) {
-        att.filename.clone_from(&meta.filename);
         att.media_type.clone_from(&meta.media_type);
     }
     Ok(decoded)
@@ -422,9 +420,6 @@ pub(super) fn build_user_attachment_message(
     let mut blocks = Vec::with_capacity(new_records.len() + 1);
     for rec in new_records {
         blocks.push(ContentBlock::ImageRef {
-            attachment_id: rec.id.clone(),
-            seq_no: rec.seq_no.unwrap_or(0),
-            filename: rec.filename.clone(),
             sha256: rec.sha256.clone(),
             media_type: rec.media_type.clone(),
             byte_size: rec.byte_size,

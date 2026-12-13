@@ -27,7 +27,8 @@ pub use crate::client::{
 };
 pub use crate::encode::{
     encode_image_url, normalize_tool_use_input_value, render_tool_result_text,
-    serialize_tool_use_arguments, unhydrated_tool_image_ref_error, validate_request_basics,
+    serialize_tool_use_arguments, unhydrated_image_ref_error, unhydrated_tool_image_ref_error,
+    validate_request_basics,
 };
 pub use crate::error::{
     CONTEXT_LENGTH_EXCEEDED_CODE, HttpErrorDetail, HttpErrorEnvelope,

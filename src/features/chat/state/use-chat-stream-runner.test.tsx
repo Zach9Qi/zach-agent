@@ -438,7 +438,6 @@ describe("useChatStreamRunner 锚点与终态时间对齐", () => {
             attachments: [
               {
                 id: "pending-1",
-                filename: "clip.png",
                 mediaType: "image/png",
                 base64Data: "AAAA",
                 width: 100,
@@ -460,7 +459,7 @@ describe("useChatStreamRunner 锚点与终态时间对齐", () => {
     expect(capturedInput).toMatchObject({
       sessionId: "sess-img",
       content: "",
-      attachments: [{ filename: "clip.png", mediaType: "image/png", base64Data: "AAAA" }],
+      attachments: [{ mediaType: "image/png", base64Data: "AAAA" }],
     });
     expect(capturedInput).not.toHaveProperty("referencedAttachmentIds");
     expect(applyRunAccepted).toHaveBeenCalledWith(
@@ -689,9 +688,8 @@ describe("useChatStreamRunner 锚点与终态时间对齐", () => {
   });
 
   it("send_message 同步拒收时在新会话与已有会话中均完整保留草稿正文、待发图片顺序且允许原样重试", async () => {
-    const mkAtt = (id: string, filename: string, b64: string) => ({
+    const mkAtt = (id: string, b64: string) => ({
       id,
-      filename,
       mediaType: "image/png",
       base64Data: b64,
       width: 100,
@@ -699,9 +697,9 @@ describe("useChatStreamRunner 锚点与终态时间对齐", () => {
       byteSize: 256,
       previewUrl: `data:image/png;base64,${b64}`,
     });
-    const att1 = mkAtt("att-1", "first.png", "AQ==");
-    const att2 = mkAtt("att-2", "second.png", "Ag==");
-    const att3 = mkAtt("att-3", "third.png", "Aw==");
+    const att1 = mkAtt("att-1", "AQ==");
+    const att2 = mkAtt("att-2", "Ag==");
+    const att3 = mkAtt("att-3", "Aw==");
     const rejectErr = { code: "INVALID_INPUT", message: "请求图片张数超过上限", retryable: false };
     const coord = createChatCoordinator();
     const { result } = renderHook(() => {
@@ -752,9 +750,9 @@ describe("useChatStreamRunner 锚点与终态时间对齐", () => {
     expect(sendMessageMock.mock.calls[1]?.[0]).toMatchObject({
       content: "请按顺序对比三张截图",
       attachments: [
-        { filename: "first.png", base64Data: "AQ==" },
-        { filename: "second.png", base64Data: "Ag==" },
-        { filename: "third.png", base64Data: "Aw==" },
+        { mediaType: "image/png", base64Data: "AQ==" },
+        { mediaType: "image/png", base64Data: "Ag==" },
+        { mediaType: "image/png", base64Data: "Aw==" },
       ],
     });
     expect(result.current.chat.currentDraft.text).toBe("");
