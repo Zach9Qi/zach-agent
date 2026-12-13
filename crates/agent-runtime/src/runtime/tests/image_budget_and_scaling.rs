@@ -1332,3 +1332,94 @@ async fn preflight_active_history_aligns_with_context_manager_micro_prune_for_co
         "工具轮已由 Assistant 收尾时旧工具图会被 micro_prune 折叠，19+1=20 应放行"
     );
 }
+
+#[tokio::test]
+async fn preflight_skips_legacy_empty_sha256_image_ref_without_calling_storage_or_counting_quota() {
+    use super::super::turn_runner::{PreflightTurnInput, preflight_turn_image_budget};
+
+    // 回归锁（image_preflight.rs::account_blob_sha256）：
+    // T-141 窗口期内历史 Schema v12 ImageRef 缺少 sha256（serde 默认为空串）时，
+    // 预检必须直接跳过：不得传空串调用 Storage::load_attachment_blob，也不得计入活跃配额。
+    let active_png = encode_test_png_rgb(24, 24, false);
+    let (inner_storage, recs) = create_session_with_attachments(
+        "s-legacy-preflight",
+        vec![("active.png", "image/png", active_png)],
+    )
+    .await;
+    let counting = Arc::new(CountingLoadStorage {
+        inner: inner_storage,
+        load_blob_calls: AtomicUsize::new(0),
+    });
+
+    let mut content = vec![
+        ContentBlock::ImageRef {
+            attachment_id: "legacy-empty-1".into(),
+            seq_no: 1,
+            filename: "old-1.png".into(),
+            media_type: "image/png".into(),
+            byte_size: 512,
+            width: 320,
+            height: 240,
+            sha256: String::new(),
+        },
+        ContentBlock::ImageRef {
+            attachment_id: "legacy-empty-2".into(),
+            seq_no: 2,
+            filename: "old-2.png".into(),
+            media_type: "image/png".into(),
+            byte_size: 512,
+            width: 320,
+            height: 240,
+            sha256: "   ".into(),
+        },
+    ];
+    content.extend(std::iter::repeat_with(|| image_ref_block(&recs[0])).take(18));
+
+    counting
+        .append_messages(
+            "s-legacy-preflight",
+            &[StoredMessage {
+                id: "m-legacy-user".into(),
+                session_id: "s-legacy-preflight".into(),
+                seq: 1,
+                created_at_ms: 1000,
+                message: Message {
+                    role: Role::User,
+                    content,
+                },
+            }],
+        )
+        .await
+        .unwrap();
+
+    let new_att = NewAttachment {
+        filename: "new.png".into(),
+        media_type: "image/png".into(),
+        bytes: encode_test_png_rgb(16, 16, false),
+    };
+    let budget = ProviderImageBudget::for_connection(
+        ProviderPresetIdDto::Custom,
+        ProtocolKind::AnthropicMessages,
+        "claude-sonnet-4-5",
+    );
+    let res = preflight_turn_image_budget(PreflightTurnInput {
+        storage: counting.as_ref(),
+        session_id: "s-legacy-preflight",
+        is_new_session: false,
+        supports_vision: Some(true),
+        budget,
+        new_attachments: &[new_att],
+    })
+    .await;
+
+    assert!(
+        res.is_ok(),
+        "空 sha256 历史 ImageRef 不得触发 Storage InvalidInput 或占用 20 张活跃名额：{:?}",
+        res.err()
+    );
+    assert_eq!(
+        counting.load_blob_calls.load(Ordering::SeqCst),
+        1,
+        "仅应按 sha256 加载 1 次有效原件，不得对空串调用 load_attachment_blob"
+    );
+}

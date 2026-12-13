@@ -24,21 +24,16 @@ function AttachmentLightbox({
   const [failedUrl, setFailedUrl] = useState<string | null>(null);
   const hasFailed = lightboxImage !== null && failedUrl === lightboxImage.url;
 
-  const handleClose = useCallback(() => {
-    setFailedUrl(null);
-    onClose();
-  }, [onClose]);
-
   return (
     <Dialog
       open={lightboxImage !== null}
       title={lightboxImage?.title ?? ""}
       size="lg"
-      onClose={handleClose}
+      onClose={onClose}
       footer={
         lightboxImage ? (
           <div className="flex items-center justify-end gap-2">
-            <Button variant="plain" size="sm" onClick={handleClose}>
+            <Button variant="plain" size="sm" onClick={onClose}>
               关闭
             </Button>
           </div>
@@ -103,7 +98,11 @@ export function AttachmentProvider({
   return (
     <AttachmentUiContext.Provider value={contextValue}>
       {children}
-      <AttachmentLightbox lightboxImage={lightboxImage} onClose={closeLightbox} />
+      <AttachmentLightbox
+        key={lightboxImage ? `${sessionId ?? ""}:${lightboxImage.url}` : "closed"}
+        lightboxImage={lightboxImage}
+        onClose={closeLightbox}
+      />
     </AttachmentUiContext.Provider>
   );
 }

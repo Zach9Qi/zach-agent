@@ -132,7 +132,7 @@ describe("AttachmentProvider 与 MessageAttachments（attachment:// 直连）", 
     expect(within(reopened).getByRole("img", { name: "图 1" })).toBeInTheDocument();
   });
 
-  it("切换 sessionId 时自动关闭已打开的灯箱", async () => {
+  it("切换 sessionId 时自动关闭已打开的灯箱并重置其 failedUrl 状态", async () => {
     installDesktopConvertSrc();
     const user = userEvent.setup({ delay: null });
     const att = makeAttachment(5);
@@ -144,7 +144,9 @@ describe("AttachmentProvider 与 MessageAttachments（attachment:// 直连）", 
     );
 
     await user.click(screen.getByRole("button", { name: "查看图 1" }));
-    expect(screen.getByRole("dialog")).toBeInTheDocument();
+    const dialog = screen.getByRole("dialog");
+    fireEvent.error(within(dialog).getByRole("img", { name: "图 1" }));
+    expect(within(dialog).getByText("图片不可用")).toBeInTheDocument();
 
     rerender(
       <AttachmentProvider sessionId="sess-b">
@@ -152,5 +154,14 @@ describe("AttachmentProvider 与 MessageAttachments（attachment:// 直连）", 
       </AttachmentProvider>,
     );
     expect(screen.queryByRole("dialog")).toBeNull();
+
+    // 切回 sess-a 再次打开同一 URL 时，不会残留上一次未点关闭按钮时的失败态
+    rerender(
+      <AttachmentProvider sessionId="sess-a">
+        <MessageAttachments attachments={[att]} />
+      </AttachmentProvider>,
+    );
+    await user.click(screen.getByRole("button", { name: "查看图 1" }));
+    expect(within(screen.getByRole("dialog")).getByRole("img", { name: "图 1" })).toBeInTheDocument();
   });
 });
