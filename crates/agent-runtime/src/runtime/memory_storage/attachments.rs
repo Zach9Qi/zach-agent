@@ -4,12 +4,12 @@ use std::collections::HashSet;
 
 use agent_core::{
     AttachmentCleanupReport, AttachmentContent, AttachmentMessageBuilder, AttachmentOrigin,
-    AttachmentStatus, CoreError, NewAttachment, SessionAttachmentRecord, StoredMessage,
+    CoreError, NewAttachment, SessionAttachmentRecord, StoredMessage,
     build_user_message_with_attachment_records, read_unpoisoned, validate_new_attachment,
     validate_new_attachments, write_unpoisoned,
 };
+use sha2::{Digest, Sha256};
 
-use super::super::image_cache::sha256_hex;
 use super::{InMemoryStorage, InMemoryStoreInner, validate_non_empty_id};
 
 #[derive(Debug, Clone)]
@@ -209,31 +209,6 @@ impl InMemoryStorage {
         Ok(list)
     }
 
-    pub(super) fn inspect_attachment_sync(
-        &self,
-        session_id: &str,
-        attachment_id: &str,
-    ) -> Result<Option<AttachmentStatus>, CoreError> {
-        validate_non_empty_id("session_id", session_id)?;
-        validate_non_empty_id("attachment_id", attachment_id)?;
-        let guard = read_unpoisoned(&self.inner);
-        let Some(record) = guard
-            .session_attachments
-            .get(session_id)
-            .and_then(|atts| atts.iter().find(|a| a.id == attachment_id))
-            .cloned()
-        else {
-            return Ok(None);
-        };
-        Ok(Some(
-            if guard.attachment_blobs.contains_key(&record.sha256) {
-                AttachmentStatus::Active { record }
-            } else {
-                AttachmentStatus::Missing { record }
-            },
-        ))
-    }
-
     pub(super) fn load_attachment_sync(
         &self,
         session_id: &str,
@@ -326,6 +301,17 @@ impl InMemoryStorage {
             deleted_orphan_files: 0,
         })
     }
+}
+
+fn sha256_hex(bytes: &[u8]) -> String {
+    const HEX: &[u8; 16] = b"0123456789abcdef";
+    let digest = Sha256::digest(bytes);
+    let mut out = String::with_capacity(digest.len() * 2);
+    for byte in digest {
+        out.push(char::from(HEX[usize::from(byte >> 4)]));
+        out.push(char::from(HEX[usize::from(byte & 0x0F)]));
+    }
+    out
 }
 
 #[cfg(test)]

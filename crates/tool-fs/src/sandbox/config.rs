@@ -4,7 +4,7 @@ use std::fmt;
 use std::path::PathBuf;
 use std::sync::Arc;
 
-use agent_core::{FileSnapshotRecorder, LocalImageSnapshotRecorder};
+use agent_core::FileSnapshotRecorder;
 
 /// 路径越出工作区边界时的工具层处理策略。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -29,8 +29,6 @@ pub struct FsSandboxConfig {
     pub outside_workspace: OutsidePolicy,
     /// 可选文件变更前快照记录器（`write` / `edit` 写盘成功后同步上报；ADR-0023 第 2 节）。
     pub snapshot_recorder: Option<Arc<dyn FileSnapshotRecorder>>,
-    /// 可选同轮本地图片内存快照记录器（`read` 读图校验通过后同步上报；ADR-0030）。
-    pub local_image_snapshot_recorder: Option<Arc<dyn LocalImageSnapshotRecorder>>,
 }
 
 impl fmt::Debug for FsSandboxConfig {
@@ -42,10 +40,6 @@ impl fmt::Debug for FsSandboxConfig {
             .field("denied_path_patterns", &self.denied_path_patterns)
             .field("outside_workspace", &self.outside_workspace)
             .field("has_snapshot_recorder", &self.snapshot_recorder.is_some())
-            .field(
-                "has_local_image_snapshot_recorder",
-                &self.local_image_snapshot_recorder.is_some(),
-            )
             .finish()
     }
 }
@@ -57,21 +51,12 @@ impl PartialEq for FsSandboxConfig {
             (Some(a), Some(b)) => Arc::ptr_eq(a, b),
             _ => false,
         };
-        let image_recorders_eq = match (
-            &self.local_image_snapshot_recorder,
-            &other.local_image_snapshot_recorder,
-        ) {
-            (None, None) => true,
-            (Some(a), Some(b)) => Arc::ptr_eq(a, b),
-            _ => false,
-        };
         self.workspace_root == other.workspace_root
             && self.extra_allowed_roots == other.extra_allowed_roots
             && self.read_only_roots == other.read_only_roots
             && self.denied_path_patterns == other.denied_path_patterns
             && self.outside_workspace == other.outside_workspace
             && recorders_eq
-            && image_recorders_eq
     }
 }
 
@@ -88,7 +73,6 @@ impl FsSandboxConfig {
             denied_path_patterns: Vec::new(),
             outside_workspace: OutsidePolicy::Deny,
             snapshot_recorder: None,
-            local_image_snapshot_recorder: None,
         }
     }
 
@@ -149,16 +133,6 @@ impl FsSandboxConfig {
     #[must_use]
     pub fn with_snapshot_recorder(mut self, recorder: Arc<dyn FileSnapshotRecorder>) -> Self {
         self.snapshot_recorder = Some(recorder);
-        self
-    }
-
-    /// 注入同轮本地图片内存快照记录器（仅 `read` 读图成功后同步触发）。
-    #[must_use]
-    pub fn with_local_image_snapshot_recorder(
-        mut self,
-        recorder: Arc<dyn LocalImageSnapshotRecorder>,
-    ) -> Self {
-        self.local_image_snapshot_recorder = Some(recorder);
         self
     }
 }

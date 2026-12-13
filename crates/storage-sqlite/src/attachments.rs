@@ -9,8 +9,8 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex as StdMutex};
 
 use agent_core::{
-    AttachmentContent, AttachmentMessageBuilder, AttachmentOrigin, AttachmentStatus, CoreError,
-    ImageFormat, NewAttachment, SessionAttachmentRecord, StoredMessage, ValidatedAttachment,
+    AttachmentContent, AttachmentMessageBuilder, AttachmentOrigin, CoreError, ImageFormat,
+    NewAttachment, SessionAttachmentRecord, StoredMessage, ValidatedAttachment,
     build_user_message_with_attachment_records, ignore_cleanup_err, lock_unpoisoned,
     validate_new_attachment,
 };
@@ -93,17 +93,6 @@ impl BlobStorage {
                 Err(err) => Err(db_err("读取附件原件", err)),
             },
             Self::Memory(map) => Ok(lock_unpoisoned(map).get(sha256).cloned()),
-        }
-    }
-
-    fn blob_exists(&self, sha256: &str, ext: &str) -> Result<bool, CoreError> {
-        match self {
-            Self::Disk { dir } => match std::fs::metadata(dir.join(blob_filename(sha256, ext))) {
-                Ok(meta) => Ok(meta.is_file()),
-                Err(err) if err.kind() == ErrorKind::NotFound => Ok(false),
-                Err(err) => Err(db_err("核验附件原件存在性", err)),
-            },
-            Self::Memory(map) => Ok(lock_unpoisoned(map).contains_key(sha256)),
         }
     }
 
@@ -526,11 +515,12 @@ pub(crate) fn list_session_attachments_sync(
     Ok(out)
 }
 
-fn query_attachment_record_and_ext(
+pub(crate) fn load_attachment_sync(
     conn: &Connection,
+    blobs: &BlobStorage,
     session_id: &str,
     attachment_id: &str,
-) -> Result<Option<(SessionAttachmentRecord, Option<&'static str>)>, CoreError> {
+) -> Result<Option<AttachmentContent>, CoreError> {
     let record = conn
         .query_row(
             &format!("SELECT {ATTACHMENT_COLS} FROM session_attachments WHERE id = ?1 AND session_id = ?2"),
@@ -550,46 +540,10 @@ fn query_attachment_record_and_ext(
         )
         .optional()
         .map_err(|e| db_err("查询附件原件记录", e))?;
-    let ext = blob_media
-        .as_deref()
-        .map(|mt| ext_from_media_type(&record.sha256, mt))
-        .transpose()?;
-    Ok(Some((record, ext)))
-}
-
-pub(crate) fn inspect_attachment_sync(
-    conn: &Connection,
-    blobs: &BlobStorage,
-    session_id: &str,
-    attachment_id: &str,
-) -> Result<Option<AttachmentStatus>, CoreError> {
-    let Some((record, ext)) = query_attachment_record_and_ext(conn, session_id, attachment_id)?
-    else {
-        return Ok(None);
-    };
-    let Some(ext) = ext else {
-        return Ok(Some(AttachmentStatus::Missing { record }));
-    };
-    Ok(Some(if blobs.blob_exists(&record.sha256, ext)? {
-        AttachmentStatus::Active { record }
-    } else {
-        AttachmentStatus::Missing { record }
-    }))
-}
-
-pub(crate) fn load_attachment_sync(
-    conn: &Connection,
-    blobs: &BlobStorage,
-    session_id: &str,
-    attachment_id: &str,
-) -> Result<Option<AttachmentContent>, CoreError> {
-    let Some((record, ext)) = query_attachment_record_and_ext(conn, session_id, attachment_id)?
-    else {
-        return Ok(None);
-    };
-    let Some(ext) = ext else {
+    let Some(media_type) = blob_media else {
         return Ok(Some(AttachmentContent::Missing { record }));
     };
+    let ext = ext_from_media_type(&record.sha256, &media_type)?;
     Ok(Some(match blobs.read_blob(&record.sha256, ext)? {
         Some(bytes) => AttachmentContent::Active { record, bytes },
         None => AttachmentContent::Missing { record },

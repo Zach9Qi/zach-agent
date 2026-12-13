@@ -10,7 +10,7 @@ use std::fmt;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use agent_core::{ApprovalMode, FileSnapshotRecorder, LocalImageSnapshotRecorder, Tool};
+use agent_core::{ApprovalMode, FileSnapshotRecorder, Tool};
 use approval_policy::{
     ApprovalPolicyEngine, NoopTrustLookup, PolicyConfig, PolicyError, SandboxError, TrustLookup,
 };
@@ -31,7 +31,6 @@ pub type WorkspaceToolsAndEngine = (Vec<Arc<dyn Tool>>, Arc<ApprovalPolicyEngine
 #[derive(Default, Clone)]
 pub struct WorkspaceRuntimeServices {
     pub snapshot_recorder: Option<Arc<dyn FileSnapshotRecorder>>,
-    pub local_image_snapshot_recorder: Option<Arc<dyn LocalImageSnapshotRecorder>>,
     pub pty_manager: Option<Arc<PtyManager>>,
     /// 受控会话级命令溢写日志目录（配置后内置执行工具超限溢写到此，且允许只读工具读取）。
     pub exec_log_dir: Option<PathBuf>,
@@ -43,10 +42,6 @@ impl fmt::Debug for WorkspaceRuntimeServices {
             .field(
                 "snapshot_recorder",
                 &self.snapshot_recorder.as_ref().map(|_| ".."),
-            )
-            .field(
-                "local_image_snapshot_recorder",
-                &self.local_image_snapshot_recorder.as_ref().map(|_| ".."),
             )
             .field("pty_manager", &self.pty_manager.is_some())
             .field("exec_log_dir", &self.exec_log_dir)
@@ -115,7 +110,6 @@ pub fn build_tools_and_engine_with_runtime_services(
 ) -> Result<WorkspaceToolsAndEngine, IpcError> {
     let WorkspaceRuntimeServices {
         snapshot_recorder,
-        local_image_snapshot_recorder,
         pty_manager,
         exec_log_dir,
     } = services;
@@ -142,9 +136,6 @@ pub fn build_tools_and_engine_with_runtime_services(
         }
         if let Some(recorder) = snapshot_recorder {
             fs_config = fs_config.with_snapshot_recorder(recorder);
-        }
-        if let Some(recorder) = local_image_snapshot_recorder {
-            fs_config = fs_config.with_local_image_snapshot_recorder(recorder);
         }
         let fs_tools =
             builtin_fs_tools(fs_config).map_err(|err| map_policy_error(PolicyError::from(err)))?;

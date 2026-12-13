@@ -172,11 +172,8 @@ fn provider_image_budget_matches_all_connection_tiers() {
     assert_eq!(ant.max_single_base64_bytes, 10_000_000);
     assert_eq!(ant.max_images_per_request, 100);
     assert_eq!(ant.max_total_base64_bytes, 64_000_000);
-    assert_eq!(ant.primary_profile().max_edge, 2000);
-    assert_eq!(ant.primary_profile().max_base64_bytes, 10_000_000);
-    let [tier1, tier2] = ant.secondary_profiles();
-    assert_eq!((tier1.max_edge, tier1.max_base64_bytes), (1024, 512 * 1024));
-    assert_eq!((tier2.max_edge, tier2.max_base64_bytes), (512, 160 * 1024));
+    assert_eq!(ant.default_max_edge, 2000);
+    assert_eq!(ant.secondary_downscale_edge, 1024);
 
     for (preset, proto) in [
         (ProviderPresetIdDto::Custom, ProtocolKind::AnthropicMessages),
