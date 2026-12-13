@@ -441,11 +441,11 @@ pub fn decode_base64_strict(input: &str) -> Result<Vec<u8>, CoreError> {
     if raw.is_empty() || !raw.len().is_multiple_of(4) {
         return Err(invalid_image("Base64 长度无效（为空或未按 4 字节对齐）"));
     }
-    let chunk_count = raw.len() / 4;
+    let (chunks, _) = raw.as_chunks::<4>();
+    let chunk_count = chunks.len();
     let mut out = Vec::with_capacity(chunk_count * 3);
-    for (idx, chunk) in raw.chunks_exact(4).enumerate() {
+    for (idx, &[b0, b1, b2, b3]) in chunks.iter().enumerate() {
         let is_last = idx + 1 == chunk_count;
-        let (b0, b1, b2, b3) = (chunk[0], chunk[1], chunk[2], chunk[3]);
         if b0 == b'=' || b1 == b'=' || (b2 == b'=' && b3 != b'=') {
             return Err(invalid_image("Base64 填充符位置非法"));
         }
