@@ -83,9 +83,9 @@ pub use runtime_dto::{
     TerminalShellKindDto, TerminalShellOptionDto, TerminalShellPreferenceDto,
     TerminalShellSyntaxDto, TerminalShellsDto, TerminalSnapshotDto, TerminalStreamEventDto,
     TerminalWriteInput, TestProviderModelInput, TestProviderModelResult, TokenUsageDto,
-    ToolCallStatusDto, ToolOutputChannelDto, ToolOutputDto, ToolResultContentDto, TraceStepDto,
-    TraceStepStatusDto, TraceToolCallDto, WorkspaceExtraDirDto, WorkspaceTrustEntryDto,
-    project_agent_event, redact_sensitive_text, to_ipc_error,
+    ToolCallStatusDto, ToolImageRefDto, ToolOutputChannelDto, ToolOutputDto, ToolResultContentDto,
+    TraceStepDto, TraceStepStatusDto, TraceToolCallDto, WorkspaceExtraDirDto,
+    WorkspaceTrustEntryDto, project_agent_event, redact_sensitive_text, to_ipc_error,
 };
 pub use session_projection::{
     project_session_detail, project_session_detail_with_attachments,

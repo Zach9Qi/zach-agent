@@ -1,6 +1,6 @@
 //! 步骤 Trace 历史投影、停止原因与经脱敏的工具输出 DTO。
 
-use agent_core::{ImageSource, StopReason, ToolOutput, ToolResultContent};
+use agent_core::{ImageSource, StopReason, ToolImageRef, ToolOutput, ToolResultContent};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
@@ -40,7 +40,7 @@ impl From<&StopReason> for StopReasonDto {
     }
 }
 
-/// 工具输出中的图片来源 DTO；URL 已清洗 userinfo 与敏感查询参数。
+/// 工具输出中的图片来源 DTO（仅保留清洗后 URL，严禁 Base64 跨 IPC）。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(
     tag = "type",
@@ -53,8 +53,77 @@ impl From<&StopReason> for StopReasonDto {
     ts(export, export_to = "chat/")
 )]
 pub enum ImageSourceDto {
-    Base64 { media_type: String, data: String },
     Url { url: String },
+}
+
+/// 工具结果中的轻量化图片引用 DTO（不含 Base64 载荷，且不暴露宿主机绝对路径）。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(
+    tag = "kind",
+    rename_all = "snake_case",
+    rename_all_fields = "camelCase"
+)]
+#[cfg_attr(
+    feature = "ts-export",
+    derive(ts_rs::TS),
+    ts(export, export_to = "chat/")
+)]
+pub enum ToolImageRefDto {
+    LocalFile {
+        display_path: String,
+        media_type: String,
+        width: u32,
+        height: u32,
+        #[cfg_attr(feature = "ts-export", ts(type = "number"))]
+        byte_size: u64,
+    },
+    Attachment {
+        attachment_id: String,
+        media_type: String,
+        width: u32,
+        height: u32,
+        #[cfg_attr(feature = "ts-export", ts(type = "number"))]
+        byte_size: u64,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[cfg_attr(feature = "ts-export", ts(optional))]
+        source_label: Option<String>,
+    },
+}
+
+impl From<ToolImageRef> for ToolImageRefDto {
+    fn from(value: ToolImageRef) -> Self {
+        match value {
+            ToolImageRef::LocalFile {
+                path: _,
+                display_path,
+                media_type,
+                width,
+                height,
+                byte_size,
+            } => Self::LocalFile {
+                display_path: security_redact::redact_text(&display_path),
+                media_type,
+                width,
+                height,
+                byte_size,
+            },
+            ToolImageRef::Attachment {
+                attachment_id,
+                media_type,
+                width,
+                height,
+                byte_size,
+                source_label,
+            } => Self::Attachment {
+                attachment_id,
+                media_type,
+                width,
+                height,
+                byte_size,
+                source_label: source_label.map(|label| security_redact::redact_text(&label)),
+            },
+        }
+    }
 }
 
 /// 工具输出的单个内容项 DTO。
@@ -72,6 +141,7 @@ pub enum ImageSourceDto {
 pub enum ToolResultContentDto {
     Text { text: String },
     Image { source: ImageSourceDto },
+    ImageRef { image_ref: ToolImageRefDto },
 }
 
 /// 经脱敏的工具输出 DTO（`isError` 映射内核 `is_error`，`displayText` 承载保留安全 SGR 色彩的 UI 展示文本）。
@@ -98,9 +168,9 @@ impl From<ToolOutput> for ToolOutputDto {
                 .into_iter()
                 .map(|item| match item {
                     ToolResultContent::Text(text) => ToolResultContentDto::Text { text },
-                    ToolResultContent::Image(ImageSource::Base64 { media_type, data }) => {
-                        ToolResultContentDto::Image {
-                            source: ImageSourceDto::Base64 { media_type, data },
+                    ToolResultContent::Image(ImageSource::Base64 { media_type, .. }) => {
+                        ToolResultContentDto::Text {
+                            text: format!("[image {media_type} | omitted]"),
                         }
                     }
                     ToolResultContent::Image(ImageSource::Url { url }) => {
@@ -108,6 +178,9 @@ impl From<ToolOutput> for ToolOutputDto {
                             source: ImageSourceDto::Url { url },
                         }
                     }
+                    ToolResultContent::ImageRef(img_ref) => ToolResultContentDto::ImageRef {
+                        image_ref: ToolImageRefDto::from(img_ref),
+                    },
                 })
                 .collect(),
             is_error: output.is_error,

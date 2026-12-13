@@ -23,8 +23,10 @@ use agent_core::{
     ReasoningConfig, ReasoningEffort, ReasoningOpaque, RememberOption, RememberPayload,
     RememberScope, Role, RunOutcome, RunResult, SecretString, SessionRecord, ShellKind, StopReason,
     Storage, StoredMessage, StreamBlockDelta, StreamBlockKind, TokenUsage, Tool, ToolCallContext,
-    ToolCapability, ToolDefinition, ToolHookDecision, ToolOutput, ToolResultContent, TraceEntry,
-    TraceStepStatus, TraceToolRecord, TraceToolStatus, TurnOutcomeRecord,
+    ToolCapability, ToolDefinition, ToolHookDecision, ToolImageRef, ToolOutput, ToolResultContent,
+    TraceEntry, TraceStepStatus, TraceToolRecord, TraceToolStatus, TurnOutcomeRecord,
+    decode_base64_strict, message_contains_inline_base64, tool_output_contains_inline_base64,
+    validate_no_inline_base64_messages, validate_no_inline_base64_traces,
 };
 use futures_core::Stream;
 use serde::Serialize;
@@ -3036,4 +3038,134 @@ fn image_ref_block_serde_roundtrip_and_default_reattached() {
     let encoded_reattached = serde_json::to_value(&reattached).expect("serialize reattached");
     assert_eq!(encoded_reattached["reattached"], json!(true));
     assert_json_roundtrip(&reattached);
+}
+
+#[test]
+fn decode_base64_strict_and_inline_base64_guards_work() {
+    assert_eq!(decode_base64_strict("AAAA").unwrap(), vec![0, 0, 0]);
+    assert_eq!(decode_base64_strict("SGVsbG8=").unwrap(), b"Hello");
+    assert_eq!(decode_base64_strict("YWI=").unwrap(), b"ab");
+    assert_eq!(decode_base64_strict("YQ==").unwrap(), b"a");
+    for bad in [
+        "",
+        "   ",
+        "SGVsbG8",
+        "SGVs bG8=",
+        "SGVs\nbG8=",
+        "AAAAA",
+        "SGVs=bG8",
+        "YWJ=",
+        "====",
+    ] {
+        assert!(
+            decode_base64_strict(bad).is_err(),
+            "非法 Base64 输入 {bad:?} 必须拒绝"
+        );
+    }
+
+    let local_ref = ToolResultContent::ImageRef(ToolImageRef::LocalFile {
+        path: "/ws/a.png".into(),
+        display_path: "a.png".into(),
+        media_type: "image/png".into(),
+        width: 10,
+        height: 20,
+        byte_size: 128,
+    });
+    let att_ref = ToolResultContent::ImageRef(ToolImageRef::Attachment {
+        attachment_id: "att-tool-1".into(),
+        media_type: "image/webp".into(),
+        width: 30,
+        height: 40,
+        byte_size: 256,
+        source_label: Some("browser:shot".into()),
+    });
+    assert_json_roundtrip(&local_ref);
+    assert_json_roundtrip(&att_ref);
+
+    let safe_msg = StoredMessage {
+        id: "m1".into(),
+        session_id: "s1".into(),
+        seq: 0,
+        message: Message {
+            role: Role::Tool,
+            content: vec![ContentBlock::ToolResult {
+                tool_use_id: "tu1".into(),
+                content: vec![
+                    local_ref,
+                    att_ref,
+                    ToolResultContent::Image(ImageSource::Url {
+                        url: "https://example.invalid/a.png".into(),
+                    }),
+                ],
+                is_error: false,
+            }],
+        },
+        created_at_ms: 1,
+    };
+    assert!(!message_contains_inline_base64(&safe_msg.message));
+    assert!(validate_no_inline_base64_messages(&[safe_msg]).is_ok());
+
+    let bad_user_msg = StoredMessage {
+        id: "m2".into(),
+        session_id: "s1".into(),
+        seq: 1,
+        message: Message {
+            role: Role::User,
+            content: vec![ContentBlock::Image {
+                source: ImageSource::Base64 {
+                    media_type: "image/png".into(),
+                    data: "AAAA".into(),
+                },
+            }],
+        },
+        created_at_ms: 2,
+    };
+    assert!(matches!(
+        validate_no_inline_base64_messages(&[bad_user_msg]),
+        Err(CoreError::InvalidInput { .. })
+    ));
+
+    let bad_output = ToolOutput {
+        content: vec![ToolResultContent::Image(ImageSource::Base64 {
+            media_type: "image/png".into(),
+            data: "AAAA".into(),
+        })],
+        is_error: false,
+        display_text: None,
+    };
+    assert!(tool_output_contains_inline_base64(&bad_output));
+    let bad_trace = TraceEntry {
+        id: "t1".into(),
+        session_id: "s1".into(),
+        run_id: "r1".into(),
+        turn_seq: 0,
+        step_index: 0,
+        status: TraceStepStatus::Completed,
+        error: None,
+        request_model: None,
+        model: Some("m".into()),
+        duration_ms: 1,
+        first_token_ms: None,
+        model_duration_ms: None,
+        stop_reason: Some(StopReason::ToolUse),
+        usage: TokenUsage::default(),
+        tool_calls: vec![TraceToolRecord {
+            tool_use_id: "tu2".into(),
+            tool_name: "read".into(),
+            arguments: json!({}),
+            output: bad_output,
+            duration_ms: 1,
+            status: TraceToolStatus::Completed,
+        }],
+        context_through_seq: None,
+        context_hard_truncated: false,
+        context_compaction_id: None,
+        context_fingerprint: None,
+        cost_micro_usd: None,
+        created_at_ms: 3,
+    };
+    assert!(matches!(
+        validate_no_inline_base64_traces(&[bad_trace]),
+        Err(CoreError::InvalidInput { .. })
+    ));
 }

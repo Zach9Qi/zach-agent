@@ -4,11 +4,10 @@ use std::path::Path;
 use std::sync::Arc;
 
 use agent_core::{
-    CancelToken, CoreError, ExtractedPathArg, ImageFormat, ImageSource, PathAccessKind, Tool,
-    ToolCallContext, ToolCapability, ToolDefinition, ToolOutput, ToolProgress, ToolResultContent,
+    CancelToken, CoreError, ExtractedPathArg, ImageFormat, PathAccessKind, Tool, ToolCallContext,
+    ToolCapability, ToolDefinition, ToolImageRef, ToolOutput, ToolProgress, ToolResultContent,
     inspect_image_bytes, tokens_from_char_counts,
 };
-use base64::Engine as _;
 use serde_json::{Value, json};
 
 use crate::helpers::{
@@ -201,18 +200,20 @@ fn execute_read_image(
             inspected.width, inspected.height
         )));
     }
-    let data = base64::engine::general_purpose::STANDARD.encode(&bytes);
+    let byte_size = u64::try_from(bytes.len()).unwrap_or(u64::MAX);
     Ok(ToolOutput {
         content: vec![
             ToolResultContent::Text(format!(
-                "[image {display_path} {}x{} {}B]",
-                inspected.width,
-                inspected.height,
-                bytes.len()
+                "[image {display_path} {}x{} {byte_size}B]",
+                inspected.width, inspected.height
             )),
-            ToolResultContent::Image(ImageSource::Base64 {
+            ToolResultContent::ImageRef(ToolImageRef::LocalFile {
+                path: path.to_string_lossy().into_owned(),
+                display_path: display_path.to_owned(),
                 media_type: inspected.format.media_type().to_owned(),
-                data,
+                width: inspected.width,
+                height: inspected.height,
+                byte_size,
             }),
         ],
         is_error: false,

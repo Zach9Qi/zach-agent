@@ -1,16 +1,18 @@
 //! `runtime-dto` 独立契约测试：脱敏投影、部分用量折叠、Shell 偏好解析与 `IpcError` 映射。
 
 use agent_core::{
-    AgentEvent, CoreError, ModelStreamEvent, PartialUsage, ProtocolKind, ReasoningOpaque,
-    ShellKind, StreamBlockDelta, StreamBlockKind,
+    AgentEvent, CoreError, ImageSource, ModelStreamEvent, PartialUsage, ProtocolKind,
+    ReasoningOpaque, ShellKind, StreamBlockDelta, StreamBlockKind, ToolImageRef, ToolOutput,
+    ToolResultContent,
 };
 use runtime_dto::{
     AttachmentDataDto, AttachmentDataStatusDto, ChatMessageDto, ChatMessageRoleDto,
     ChatStreamEvent, GetAttachmentDataInput, ImageAttachmentInput, ImageDropEventDto, IpcError,
     IpcErrorCode, ModelOverrideDto, PartialUsageDto, PickImageFilesInput, PickedImageFileDto,
     PickedImageFilesDto, ResolvedModelMetaDto, SendMessageInput, SessionAttachmentDto, StartRunAck,
-    TerminalShellKindDto, TerminalShellPreferenceDto, TerminalWriteInput, non_blank_model,
-    project_agent_event, project_message_start_usage, project_partial_usage, to_ipc_error,
+    TerminalShellKindDto, TerminalShellPreferenceDto, TerminalWriteInput, ToolOutputDto,
+    ToolResultContentDto, non_blank_model, project_agent_event, project_message_start_usage,
+    project_partial_usage, to_ipc_error,
 };
 use serde_json::json;
 
@@ -334,6 +336,77 @@ fn image_attachment_and_retention_dtos_redaction_and_zero_null_contract() {
     .is_ok());
 }
 
+#[test]
+fn tool_image_ref_dto_omits_host_path_and_base64() {
+    // ToolOutputDto：彻底禁止 Base64 与宿主机绝对路径透出，支持 ImageRef 轻量化投影
+    let raw_out = ToolOutput {
+        content: vec![
+            ToolResultContent::Image(ImageSource::Base64 {
+                media_type: "image/png".into(),
+                data: "SECRET_RAW_BASE64".into(),
+            }),
+            ToolResultContent::ImageRef(ToolImageRef::LocalFile {
+                path: "/Users/alice/secret_repo/sub/pic.png".into(),
+                display_path: "sub/pic.png".into(),
+                media_type: "image/png".into(),
+                width: 64,
+                height: 32,
+                byte_size: 512,
+            }),
+            ToolResultContent::ImageRef(ToolImageRef::Attachment {
+                attachment_id: "tool-att-9".into(),
+                media_type: "image/webp".into(),
+                width: 100,
+                height: 80,
+                byte_size: 1024,
+                source_label: None,
+            }),
+        ],
+        is_error: false,
+        display_text: None,
+    };
+    let dto = ToolOutputDto::redacted(&raw_out);
+    let dto_json = serde_json::to_value(&dto).unwrap();
+    let dto_str = dto_json.to_string();
+    assert!(!dto_str.contains("SECRET_RAW_BASE64"));
+    assert!(!dto_str.contains("/Users/alice/secret_repo"));
+    assert!(!contains_json_null(&dto_json));
+    assert_eq!(
+        dto.content[0],
+        ToolResultContentDto::Text {
+            text: "[image image/png | omitted]".into()
+        }
+    );
+    assert_eq!(
+        dto_json["content"][1],
+        json!({
+            "type": "image_ref",
+            "imageRef": {
+                "kind": "local_file",
+                "displayPath": "sub/pic.png",
+                "mediaType": "image/png",
+                "width": 64,
+                "height": 32,
+                "byteSize": 512
+            }
+        })
+    );
+    assert_eq!(
+        dto_json["content"][2],
+        json!({
+            "type": "image_ref",
+            "imageRef": {
+                "kind": "attachment",
+                "attachmentId": "tool-att-9",
+                "mediaType": "image/webp",
+                "width": 100,
+                "height": 80,
+                "byteSize": 1024
+            }
+        })
+    );
+}
+
 #[cfg(feature = "ts-export")]
 #[test]
 fn attachment_dtos_export_clean_ts_without_null_outputs() {
@@ -359,5 +432,14 @@ fn attachment_dtos_export_clean_ts_without_null_outputs() {
     assert!(
         pick_input_ts.contains("maxCount?: number | null"),
         "PickImageFilesInput.maxCount 必须按 optional = nullable 导出：{pick_input_ts}"
+    );
+    let img_src_ts = runtime_dto::ImageSourceDto::decl(&cfg);
+    assert!(!img_src_ts.contains("base64") && img_src_ts.contains("url"));
+    let tool_ref_ts = runtime_dto::ToolImageRefDto::decl(&cfg);
+    assert!(
+        tool_ref_ts.contains("local_file")
+            && tool_ref_ts.contains("displayPath")
+            && tool_ref_ts.contains("attachmentId")
+            && !tool_ref_ts.contains("null")
     );
 }

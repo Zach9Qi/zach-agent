@@ -18,7 +18,7 @@ fn redact_trace_entry(entry: &TraceEntry) -> TraceEntry {
                 tool_use_id: record.tool_use_id.clone(),
                 tool_name: record.tool_name.clone(),
                 arguments: security_redact::redact_json_value(&record.arguments),
-                output: record.output.map_text_and_url_with_display(
+                output: record.output.sanitize_for_persistence(
                     security_redact::redact_text,
                     security_redact::redact_url,
                     security_redact::redact_display_text,
@@ -72,6 +72,7 @@ impl InMemoryStorage {
         entries: &[TraceEntry],
     ) -> Result<(), CoreError> {
         validate_non_empty_id("session_id", session_id)?;
+        agent_core::validate_no_inline_base64_traces(entries)?;
         if entries.is_empty() {
             return Ok(());
         }

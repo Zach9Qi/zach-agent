@@ -14,7 +14,6 @@ path = "tests/integration.rs"
 
 [dependencies]
 agent-core = { path = "../agent-core" }
-base64 = "0.23.1"
 globset = "0.4.20"
 ignore = "0.4.33"
 regex = "1.13.2"

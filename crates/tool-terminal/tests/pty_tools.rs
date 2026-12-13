@@ -78,7 +78,7 @@ fn output_text(out: &ToolOutput) -> String {
         .iter()
         .filter_map(|c| match c {
             ToolResultContent::Text(s) => Some(s.as_str()),
-            ToolResultContent::Image(_) => None,
+            ToolResultContent::Image(_) | ToolResultContent::ImageRef(_) => None,
         })
         .collect::<Vec<_>>()
         .join("\n")

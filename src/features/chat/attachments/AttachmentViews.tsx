@@ -49,8 +49,8 @@ function omitUnavailableEntry(
 }
 
 function useEnsureAttachmentData(
-  attachment: SessionAttachmentDto | null | undefined,
-  ensure: (att: SessionAttachmentDto) => void,
+  attachment: { id: string } | null | undefined,
+  ensure: (att: { id: string }) => void,
 ) {
   useEffect(() => {
     if (attachment) ensure(attachment);
@@ -114,7 +114,7 @@ export function AttachmentProvider({
   );
 
   const fetchAttachmentData = useCallback(
-    (att: SessionAttachmentDto, force = false) => {
+    (att: { id: string }, force = false) => {
       if (!sessionId) return;
       const reqKey = `${sessionId}:${att.id}`;
       if (!force && requestedRef.current.has(reqKey)) return;
@@ -175,14 +175,14 @@ export function AttachmentProvider({
   );
 
   const ensureAttachmentData = useCallback(
-    (att: SessionAttachmentDto) => {
+    (att: { id: string }) => {
       fetchAttachmentData(att, false);
     },
     [fetchAttachmentData],
   );
 
   const getCachedDataUrl = useCallback(
-    (att: SessionAttachmentDto) => {
+    (att: { id: string }) => {
       const dataUrl = activeEntries[att.id];
       if (dataUrl !== undefined) return { status: "active" as const, dataUrl };
       const unavailable = unavailableEntries[att.id];

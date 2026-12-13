@@ -28,6 +28,7 @@ pub(super) struct ToolUseSpec {
 pub(super) struct ToolStepCtx<'a, F> {
     pub(super) step: &'a mut StepTrace,
     pub(super) tool_result_blocks: &'a mut Vec<ContentBlock>,
+    pub(super) tool_message_seq: u64,
     pub(super) cancel: &'a CancelToken,
     pub(super) event_sink: &'a mut F,
 }
@@ -96,6 +97,7 @@ impl AgentRuntime {
         let mut tool_result_blocks: Vec<ContentBlock> = Vec::with_capacity(tool_uses.len());
         let mut cancelled_in_tools = false;
 
+        let tool_message_seq = state.next_seq.saturating_add(1);
         for tool_use in tool_uses {
             if cancel.is_cancelled() {
                 cancelled_in_tools = true;
@@ -105,6 +107,7 @@ impl AgentRuntime {
                 let mut ctx = ToolStepCtx {
                     step,
                     tool_result_blocks: &mut tool_result_blocks,
+                    tool_message_seq,
                     cancel,
                     event_sink,
                 };
@@ -263,9 +266,17 @@ impl AgentRuntime {
                 return SingleToolOutcome::Cancelled;
             }
             DriveOutcome::Cancelled(Some(saved)) => {
-                // 工具已返回、排空阶段被取消：保留真实结果，避免已产生副作用的命令被记成“已取消”。
+                // 工具已返回、排空阶段被取消：先外置/降级任意 Base64 图片再保留真实结果，绝不向持久化/事件放行裸 Base64。
                 let output = match saved {
-                    Ok(output) => output,
+                    Ok(raw) => {
+                        self.externalize_tool_output(
+                            &call.session_id,
+                            &call.tool_name,
+                            ctx.tool_message_seq,
+                            raw,
+                        )
+                        .await
+                    }
                     Err(err) => error_tool_output(&err),
                 };
                 ctx.step
@@ -353,6 +364,15 @@ impl AgentRuntime {
                 break;
             }
         }
+        // 在所有保留输出分支前统一外置/降级工具 Base64 图片，杜绝任何路径泄露原始 Base64。
+        let output = self
+            .externalize_tool_output(
+                &call.session_id,
+                &call.tool_name,
+                ctx.tool_message_seq,
+                output,
+            )
+            .await;
         match after_err {
             None => {
                 emit_event(
@@ -552,5 +572,22 @@ impl AgentRuntime {
             Ok(()) => assistant_ts,
             Err(_) => None,
         }
+    }
+
+    async fn externalize_tool_output(
+        &self,
+        session_id: &str,
+        tool_name: &str,
+        tool_message_seq: u64,
+        output: ToolOutput,
+    ) -> ToolOutput {
+        super::tool_image_ext::externalize_tool_output(
+            &*self.storage,
+            session_id,
+            tool_name,
+            tool_message_seq,
+            output,
+        )
+        .await
     }
 }

@@ -21,10 +21,10 @@ pub(crate) fn redact_tool_record(record: &TraceToolRecord) -> TraceToolRecord {
     }
 }
 
-/// 工具输出深拷贝脱敏：文本清洗内联凭据，`display_text` 在保持安全 SGR 色彩的同时按行防拆分脱敏，
-/// URL 图片清洗 userinfo 与敏感查询参数，Base64 原样保留。
+/// 工具输出深拷贝脱敏：正文、`display_text` 与 `ToolImageRef` 字符串清洗内联凭据，
+/// URL 图片清洗 userinfo 与敏感查询参数，残余 Base64 统一剥离为文本占位（禁止落盘/出站）。
 pub(crate) fn redact_tool_output(output: &ToolOutput) -> ToolOutput {
-    output.map_text_and_url_with_display(
+    output.sanitize_for_persistence(
         security_redact::redact_text,
         security_redact::redact_url,
         security_redact::redact_display_text,
@@ -34,7 +34,7 @@ pub(crate) fn redact_tool_output(output: &ToolOutput) -> ToolOutput {
 #[cfg(test)]
 mod tests {
     use agent_core::{
-        ImageSource, ToolOutput, ToolResultContent, TraceToolRecord, TraceToolStatus,
+        ImageSource, ToolImageRef, ToolOutput, ToolResultContent, TraceToolRecord, TraceToolStatus,
     };
     use security_redact::REDACTED_PLACEHOLDER;
     use serde_json::{Value, json};
@@ -42,8 +42,7 @@ mod tests {
     use super::redact_tool_record;
 
     #[test]
-    fn redacts_tool_record_while_preserving_base64_image() {
-        let b64 = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABsk-ant-fakebase64";
+    fn redacts_tool_record_preserving_image_ref_and_stripping_base64() {
         let record = TraceToolRecord {
             tool_use_id: "tu_1".into(),
             tool_name: "fetch".into(),
@@ -54,9 +53,25 @@ mod tests {
                     ToolResultContent::Image(ImageSource::Url {
                         url: "https://u:p@cdn.host/a.png?api_key=k2&w=100".into(),
                     }),
+                    ToolResultContent::ImageRef(ToolImageRef::LocalFile {
+                        path: "/repo/keys/sk-ant-api03-SECRETUNIT54/pic.png".into(),
+                        display_path: "keys/sk-proj-SECRETUNIT55/pic.png".into(),
+                        media_type: "image/png".into(),
+                        width: 10,
+                        height: 10,
+                        byte_size: 80,
+                    }),
+                    ToolResultContent::ImageRef(ToolImageRef::Attachment {
+                        attachment_id: "tool-att-unit".into(),
+                        media_type: "image/png".into(),
+                        width: 20,
+                        height: 20,
+                        byte_size: 90,
+                        source_label: Some("token=secret_unit_lbl_56".into()),
+                    }),
                     ToolResultContent::Image(ImageSource::Base64 {
                         media_type: "image/png".into(),
-                        data: b64.into(),
+                        data: "AAAA".into(),
                     }),
                 ],
                 is_error: false,
@@ -95,12 +110,25 @@ mod tests {
             }
             other => panic!("预期 Url，实际：{other:?}"),
         }
-        match &out.output.content[2] {
-            ToolResultContent::Image(ImageSource::Base64 { data, .. }) => {
-                assert_eq!(data, b64, "Base64 图片载荷绝不得被脱敏破坏");
-            }
-            other => panic!("预期 Base64，实际：{other:?}"),
-        }
+        assert!(matches!(
+            &out.output.content[2],
+            ToolResultContent::ImageRef(ToolImageRef::LocalFile {
+                path,
+                display_path,
+                ..
+            }) if path == "/repo/keys/[REDACTED]/pic.png" && display_path == "keys/[REDACTED]/pic.png"
+        ));
+        assert!(matches!(
+            &out.output.content[3],
+            ToolResultContent::ImageRef(ToolImageRef::Attachment {
+                source_label: Some(label),
+                ..
+            }) if label == "token=[REDACTED]"
+        ));
+        assert_eq!(
+            out.output.content[4],
+            ToolResultContent::Text("[image omitted: image/png]".into())
+        );
         let display = out
             .output
             .display_text
