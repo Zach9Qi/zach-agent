@@ -1,18 +1,25 @@
 //! `runtime-dto` 独立契约测试：脱敏投影、部分用量折叠、Shell 偏好解析与 `IpcError` 映射。
 
 use agent_core::{
-    AgentEvent, CoreError, ImageSource, ModelStreamEvent, PartialUsage, ProtocolKind,
-    ReasoningOpaque, ShellKind, StreamBlockDelta, StreamBlockKind, ToolImageRef, ToolOutput,
-    ToolResultContent,
+    AgentEvent, ApprovalPrompt, ApprovalRequest, CompactionDetails, CompactionRecord,
+    CompactionTriggerKind, ContentBlock, ContextTelemetry, ContextTokenBreakdown,
+    ContextUsageSource, CoreError, ImageSource, ModelResponse, ModelStreamEvent, PartialUsage,
+    ProtocolKind, ReasoningOpaque, RememberOption, RememberPayload, SecretString, ShellKind,
+    StopReason, StreamBlockDelta, StreamBlockKind, TokenUsage, ToolImageRef, ToolOutput,
+    ToolOutputChannel, ToolResultContent,
 };
 use runtime_dto::{
     AttachmentDataDto, AttachmentDataStatusDto, ChatMessageDto, ChatMessageRoleDto,
-    ChatStreamEvent, GetAttachmentDataInput, ImageAttachmentInput, ImageDropEventDto, IpcError,
-    IpcErrorCode, ModelOverrideDto, PartialUsageDto, PickImageFilesInput, PickedImageFileDto,
-    PickedImageFilesDto, ResolvedModelMetaDto, SendMessageInput, SessionAttachmentDto, StartRunAck,
-    TerminalShellKindDto, TerminalShellPreferenceDto, TerminalWriteInput, ToolOutputDto,
-    ToolResultContentDto, non_blank_model, project_agent_event, project_message_start_usage,
-    project_partial_usage, to_ipc_error,
+    ChatStreamEnvelope, ChatStreamEvent, ContextStatusDto, ContextTokenBreakdownDto,
+    GetAttachmentDataInput, ImageAttachmentInput, ImageDropEventDto, IpcError, IpcErrorCode,
+    ModelOverrideDto, PartialUsageDto, PickImageFilesInput, PickedImageFileDto,
+    PickedImageFilesDto, ProviderPresetIdDto, ResolvedModelMetaDto, RunFinishedOutcomeDto,
+    SaveProviderProfileInput, SaveSecurityPolicyInput, SendMessageInput, SessionAttachmentDto,
+    SessionCompactionDto, StartRunAck, StopReasonDto, SyncProviderModelsInput,
+    TerminalShellKindDto, TerminalShellPreferenceDto, TerminalWriteInput, TestProviderModelInput,
+    TokenUsageDto, ToolOutputDto, ToolResultContentDto, TraceStepDto, TraceStepStatusDto,
+    non_blank_model, project_agent_event, project_message_start_usage, project_partial_usage,
+    to_ipc_error,
 };
 use serde_json::json;
 
@@ -441,5 +448,427 @@ fn attachment_dtos_export_clean_ts_without_null_outputs() {
             && tool_ref_ts.contains("displayPath")
             && tool_ref_ts.contains("attachmentId")
             && !tool_ref_ts.contains("null")
+    );
+}
+
+fn contains_empty_usage_object(val: &serde_json::Value) -> bool {
+    match val {
+        serde_json::Value::Array(items) => items.iter().any(contains_empty_usage_object),
+        serde_json::Value::Object(map) => {
+            matches!(map.get("usage"), Some(serde_json::Value::Object(u)) if u.is_empty())
+                || map.values().any(contains_empty_usage_object)
+        }
+        _ => false,
+    }
+}
+
+#[test]
+fn compaction_dtos_and_events_redact_secrets_and_omit_nulls() {
+    let record = CompactionRecord {
+        id: "cmp-1".into(),
+        session_id: "s1".into(),
+        anchor_turn_seq: 0,
+        source_max_seq: 1,
+        first_kept_seq: 2,
+        summary_text: "包含 sk-ant-secret-summary-111 与 Authorization: Bearer tok_222".into(),
+        details: CompactionDetails {
+            trigger_kind: CompactionTriggerKind::Manual,
+            model: Some("  ".into()),
+            tokens_before: 100,
+            tokens_after: 20,
+            usage: None,
+            cost_micro_usd: None,
+            read_files: vec![],
+            modified_files: vec![],
+            focus_prompt: Some("focus Bearer tok_focus_333".into()),
+        },
+        created_at_ms: 1_733_100_060_000,
+    };
+    let dto = SessionCompactionDto::from_record(&record);
+    assert!(dto.model.is_none());
+    assert!(!dto.summary_text.contains("sk-ant-secret-summary-111"));
+    assert!(!dto.summary_text.contains("tok_222"));
+    assert!(
+        !dto.focus_prompt
+            .as_deref()
+            .unwrap()
+            .contains("tok_focus_333")
+    );
+
+    assert!(
+        serde_json::from_value::<ContextTokenBreakdownDto>(json!({
+            "systemTokens": 0,
+            "toolsTokens": 0,
+            "summaryTokens": 0,
+            "conversationTokens": 0,
+            "toolIoTokens": 0,
+            "mediaTokens": 0,
+            "extra": 1
+        }))
+        .is_err()
+    );
+
+    let telemetry = ContextTelemetry {
+        used_tokens: 64_000,
+        breakdown: ContextTokenBreakdown {
+            system_tokens: 1_800,
+            tools_tokens: 3_200,
+            summary_tokens: 6_400,
+            conversation_tokens: 24_600,
+            tool_io_tokens: 24_800,
+            media_tokens: 3_200,
+        },
+        window_tokens: 200_000,
+        window_tokens_known: true,
+        input_budget_tokens: 168_000,
+        auto_compact_threshold_tokens: 142_800,
+        usage_source: ContextUsageSource::Exact,
+        compaction_recommended: false,
+        applied_micro_prune: true,
+        applied_hard_truncate: false,
+    };
+    let status_val = serde_json::to_value(ContextStatusDto::from(telemetry)).unwrap();
+    assert!(!contains_json_null(&status_val));
+
+    let failed = project_agent_event(&AgentEvent::ContextCompactionFailed {
+        session_id: "s1".into(),
+        trigger_kind: CompactionTriggerKind::OverflowRecovery,
+        error: "上下文压缩失败：sk-ant-api03-COMPACTION_SECRET_999".into(),
+    })
+    .expect("ContextCompactionFailed 必须投影");
+    let raw = serde_json::to_string(&failed).unwrap();
+    assert!(!raw.contains("sk-ant-api03-COMPACTION_SECRET_999"));
+    assert!(raw.contains("[REDACTED]"));
+
+    let status_ev = project_agent_event(&AgentEvent::ContextStatusUpdated {
+        session_id: "s1".into(),
+        step_index: 0,
+        telemetry,
+    })
+    .expect("ContextStatusUpdated 必须投影");
+    assert!(!contains_json_null(
+        &serde_json::to_value(status_ev).unwrap()
+    ));
+}
+
+#[test]
+fn stream_events_redact_sgr_approval_and_tool_payloads() {
+    let styled = project_agent_event(&AgentEvent::ToolCallFinished {
+        session_id: "s1".into(),
+        step_index: 0,
+        tool_use_id: "tu-term".into(),
+        tool_name: "exec".into(),
+        output: ToolOutput {
+            content: vec![ToolResultContent::Text(
+                "ok\ntoken=sk-ant-api03-SECRET1234567890".into(),
+            )],
+            is_error: false,
+            display_text: Some(
+                "\x1b[32mok\x1b[0m\ntoken=\x1b[31msk-ant-\x1b[0mapi03-SECRET1234567890".into(),
+            ),
+        },
+        duration_ms: 85,
+    })
+    .expect("ToolCallFinished 必须投影");
+    let styled_json = serde_json::to_string(&styled).unwrap();
+    assert!(!styled_json.contains("SECRET1234567890"));
+    assert!(styled_json.contains("[REDACTED]"));
+
+    let approval_evs = [
+        AgentEvent::ApprovalRequested {
+            request: ApprovalRequest {
+                session_id: "s1".into(),
+                step_index: 0,
+                prompt: ApprovalPrompt {
+                    tool_use_id: "tu-app".into(),
+                    tool_name: "exec".into(),
+                    reason: "命令需确认 sk-ant-api03-APPROVALREASON12".into(),
+                    remember_options: vec![RememberOption {
+                        option_id: "cmd_prefix:git_status".into(),
+                        label: "允许".into(),
+                        payload: RememberPayload::CommandPrefix {
+                            shell: ShellKind::GitBash,
+                            prefix: vec!["git".into(), "status".into()],
+                        },
+                    }],
+                },
+                arguments: json!({
+                    "command": "git status",
+                    "api_key": "sk-ant-api03-APPROVALARGSECRET"
+                }),
+            },
+        },
+        AgentEvent::ApprovalResolved {
+            session_id: "s1".into(),
+            step_index: 0,
+            tool_use_id: "tu-app".into(),
+            approved: false,
+            reason: Some("用户拒绝 sk-ant-api03-DENYREASON9999".into()),
+        },
+    ];
+    for ev in &approval_evs {
+        let raw = serde_json::to_string(&project_agent_event(ev).unwrap()).unwrap();
+        for leak in [
+            "sk-ant-api03-APPROVALARGSECRET",
+            "sk-ant-api03-APPROVALREASON12",
+            "sk-ant-api03-DENYREASON9999",
+        ] {
+            assert!(!raw.contains(leak), "审批流事件泄露 {leak}");
+        }
+    }
+
+    for channel in [ToolOutputChannel::Stdout, ToolOutputChannel::Stderr] {
+        let delta = AgentEvent::ToolOutputDelta {
+            session_id: "s1".into(),
+            step_index: 0,
+            tool_use_id: "tu-1".into(),
+            channel,
+            text: "partial\n".into(),
+        };
+        assert_eq!(project_agent_event(&delta), None);
+    }
+
+    let tool_res_url = project_agent_event(&AgentEvent::ToolCallFinished {
+        session_id: "s1".into(),
+        step_index: 0,
+        tool_use_id: "tu-img".into(),
+        tool_name: "read".into(),
+        output: ToolOutput {
+            content: vec![
+                ToolResultContent::Text("ghp_StreamLeak0123456789abcdefABCD".into()),
+                ToolResultContent::Image(ImageSource::Url {
+                    url: "https://u:p@img.example.com/a.png?X-Amz-Signature=sig".into(),
+                }),
+            ],
+            is_error: true,
+            display_text: None,
+        },
+        duration_ms: 42,
+    })
+    .unwrap();
+    let res_raw = serde_json::to_string(&tool_res_url).unwrap();
+    for leak in ["ghp_StreamLeak", "u:p@", "X-Amz-Signature=sig"] {
+        assert!(!res_raw.contains(leak), "ToolCallFinished 泄露 {leak}");
+    }
+    if let ChatStreamEvent::ToolCallFinished {
+        output: ToolOutputDto { content, .. },
+        ..
+    } = tool_res_url
+    {
+        assert!(
+            matches!(&content[0], ToolResultContentDto::Text { text } if text.contains("[REDACTED]"))
+        );
+    }
+}
+
+#[test]
+fn stream_events_omit_nulls_and_fold_model_finished_cost() {
+    let make_completed =
+        |effective: Option<&str>, resp_model: Option<&str>| AgentEvent::ModelCompleted {
+            session_id: "s1".into(),
+            step_index: 0,
+            response: ModelResponse {
+                id: Some("msg_secret_id".into()),
+                model: resp_model.map(str::to_owned),
+                content: vec![ContentBlock::Text {
+                    text: "不应进 model_finished".into(),
+                }],
+                stop_reason: StopReason::EndTurn,
+                usage: TokenUsage {
+                    input_tokens: 10,
+                    output_tokens: 5,
+                    ..TokenUsage::default()
+                },
+            },
+            model: effective.map(str::to_owned),
+            first_token_ms: None,
+            model_duration_ms: 88,
+            cost_micro_usd: Some(0),
+        };
+    let rewritten = project_agent_event(&make_completed(Some("gpt-4o-mini"), None)).unwrap();
+    assert!(matches!(
+        rewritten,
+        ChatStreamEvent::ModelFinished { model: Some(ref m), cost_micro_usd: Some(0), .. } if m == "gpt-4o-mini"
+    ));
+    let rewritten_json = serde_json::to_value(&rewritten).unwrap();
+    assert_eq!(rewritten_json["costMicroUsd"], 0);
+    assert!(rewritten_json.get("content").is_none());
+
+    let fallback_resp =
+        project_agent_event(&make_completed(Some("   "), Some("claude-sonnet-4-5"))).unwrap();
+    assert!(matches!(
+        fallback_resp,
+        ChatStreamEvent::ModelFinished { model: Some(ref m), .. } if m == "claude-sonnet-4-5"
+    ));
+    let both_blank =
+        serde_json::to_value(project_agent_event(&make_completed(Some("  "), Some(""))).unwrap())
+            .unwrap();
+    assert!(both_blank.get("model").is_none());
+    assert!(!contains_json_null(&both_blank));
+
+    let empty_step = TraceStepDto {
+        id: "m1:step".into(),
+        step_index: 0,
+        model: None,
+        duration_ms: None,
+        first_token_ms: None,
+        model_duration_ms: None,
+        stop_reason: None,
+        usage: None,
+        cost_micro_usd: None,
+        thinking_text: None,
+        has_redacted_thinking: None,
+        text: None,
+        tool_calls: Vec::new(),
+        error: None,
+        status: TraceStepStatusDto::Completed,
+    };
+    let empty_step_val = serde_json::to_value(&empty_step).unwrap();
+    assert!(!contains_json_null(&empty_step_val));
+    assert!(!contains_empty_usage_object(&empty_step_val));
+
+    let env_none = ChatStreamEnvelope {
+        session_id: "s1".into(),
+        run_id: "r1".into(),
+        seq: 0,
+        event: ChatStreamEvent::RunFinished {
+            outcome: RunFinishedOutcomeDto::Completed,
+            usage: TokenUsageDto::default(),
+            finished_at_ms: 1_733_100_030_000,
+            error: None,
+        },
+    };
+    let env_val = serde_json::to_value(&env_none).unwrap();
+    assert!(!contains_json_null(&env_val));
+    assert!(!contains_empty_usage_object(&env_val));
+}
+
+#[test]
+fn input_dtos_redact_debug_reject_legacy_fields_and_ipc_error_redacts_patterns() {
+    let save: SaveProviderProfileInput = serde_json::from_value(json!({
+        "id": "ant-relay",
+        "name": "Anthropic 中转",
+        "preset": "custom",
+        "custom": { "protocol": "anthropic_messages", "baseUrl": "https://relay.example.com" },
+        "apiKey": "sk-ant-secret-debug-check-999"
+    }))
+    .unwrap();
+    assert_eq!(save.preset, ProviderPresetIdDto::Custom);
+    assert_eq!(
+        save.api_key.as_ref().map(SecretString::expose),
+        Some("sk-ant-secret-debug-check-999")
+    );
+    let save_dbg = format!("{save:?}");
+    assert!(!save_dbg.contains("sk-ant-secret-debug-check-999"));
+    assert!(save_dbg.contains("[REDACTED]"));
+
+    let sync_in: SyncProviderModelsInput = serde_json::from_value(json!({
+        "preset": "openai",
+        "apiKey": "sk-sync-secret-check-888"
+    }))
+    .unwrap();
+    assert!(!format!("{sync_in:?}").contains("sk-sync-secret-check-888"));
+
+    let probe_in: TestProviderModelInput = serde_json::from_value(json!({
+        "preset": "anthropic",
+        "apiKey": "sk-ant-probe-very-secret-9999",
+        "model": "claude-sonnet-4-5"
+    }))
+    .unwrap();
+    assert!(!format!("{probe_in:?}").contains("sk-ant-probe-very-secret-9999"));
+
+    for bad_save in [
+        json!({ "id": "p1", "name": "P1", "preset": "anthropic", "protocol": "anthropic_messages" }),
+        json!({ "id": "p1", "name": "P1", "preset": "anthropic", "baseUrl": "https://api.anthropic.com" }),
+        json!({ "id": "p1", "name": "P1", "preset": "deepseek", "systemRole": "system" }),
+        json!({ "id": "p1", "name": "P1", "preset": "deepseek", "maxTokensParam": "max_tokens" }),
+    ] {
+        assert!(serde_json::from_value::<SaveProviderProfileInput>(bad_save).is_err());
+    }
+    assert!(
+        serde_json::from_value::<SaveSecurityPolicyInput>(json!({
+            "defaultMode": "auto_edit",
+            "protectedPaths": [],
+            "workspaceTrust": {}
+        }))
+        .is_err()
+    );
+
+    let complex_err = to_ipc_error(&CoreError::Provider {
+        code: Some("authentication_error".into()),
+        message: concat!(
+            "sk-ant-api03-secret-99999 Bearer gw_bearer_token_123 ",
+            "Bearer \"quoted_bearer_124\" x-api-key: raw_key_42 x-api-key=eq_key_55 ",
+            "{\"x-api-key\": \"json_key_66\", \"authorization\": \"Bearer json_auth_77\"} ",
+            "Authorization: Bearer \"quoted_auth_bearer_89\" Authorization: Basic 'quoted_basic_90'"
+        )
+        .into(),
+        retryable: true,
+        status_code: Some(401),
+    });
+    for leak in [
+        "sk-ant-api03-secret-99999",
+        "gw_bearer_token_123",
+        "quoted_bearer_124",
+        "raw_key_42",
+        "eq_key_55",
+        "json_key_66",
+        "json_auth_77",
+        "quoted_auth_bearer_89",
+        "quoted_basic_90",
+    ] {
+        assert!(!complex_err.message.contains(leak), "未擦除 {leak}");
+    }
+    assert_eq!(
+        to_ipc_error(&CoreError::Credential {
+            message: "x".into()
+        })
+        .code,
+        IpcErrorCode::CredentialError
+    );
+    assert_eq!(
+        to_ipc_error(&CoreError::Storage {
+            message: "x".into()
+        })
+        .code,
+        IpcErrorCode::StorageError
+    );
+    assert_eq!(
+        to_ipc_error(&CoreError::Internal {
+            message: "internal sk-internal-123456".into()
+        })
+        .code,
+        IpcErrorCode::InternalError
+    );
+    assert_eq!(
+        serde_json::to_value(StopReasonDto::Other("x".into())).unwrap(),
+        json!({ "kind": "other", "value": "x" })
+    );
+
+    // T-131：ToolCallFinished 中的 ToolImageRef（LocalFile）投影不泄露绝对路径且序列化形态正确。
+    let img_ref_event = AgentEvent::ToolCallFinished {
+        session_id: "s1".into(),
+        step_index: 0,
+        tool_use_id: "tu-img".into(),
+        tool_name: "read".into(),
+        output: ToolOutput {
+            content: vec![ToolResultContent::ImageRef(ToolImageRef::LocalFile {
+                path: "/host/abs/secret/pic.png".into(),
+                display_path: "pic.png".into(),
+                media_type: "image/png".into(),
+                width: 10,
+                height: 20,
+                byte_size: 128,
+            })],
+            is_error: false,
+            display_text: None,
+        },
+        duration_ms: 5,
+    };
+    let projected_ref = serde_json::to_value(project_agent_event(&img_ref_event).unwrap()).unwrap();
+    assert!(!projected_ref.to_string().contains("/host/abs/secret"));
+    assert_eq!(
+        projected_ref["output"]["content"][0]["imageRef"]["kind"],
+        "local_file"
     );
 }

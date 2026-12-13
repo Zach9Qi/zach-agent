@@ -1,74 +1,27 @@
 //! `AgentRuntime` 检查点式压缩编排、步前 `Auto`、双路径超窗恢复、熔断与真实用量纪律测试（T-083 A3）。
 
 use std::collections::VecDeque;
-use std::future::Future;
 use std::num::NonZeroU32;
-use std::pin::Pin;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
-use std::task::{Context as TaskContext, Poll, Wake, Waker};
-use std::thread;
-use std::time::{Duration, Instant};
 
 use agent_core::{
-    AgentEvent, AgentRuntime, ApprovalMode, BoxFuture, CancelSource, CancelToken,
-    CompactionDetails, CompactionExecutionOutcome, CompactionHookContext, CompactionHookDecision,
-    CompactionRecord, CompactionRequest, CompactionRunEnv, CompactionTriggerKind, ContentBlock,
-    Context, ContextInput, ContextTelemetry, ContextTokenBreakdown, ContextUsageSource, CoreError,
-    CostCalculator, FileSnapshotRecord, Hook, LastStepUsage, Message, ModelProvider, ModelRequest,
-    ModelStream, ModelStreamEvent, NoopStorage, PartialUsage, PostModelContextInput,
-    PreparedContext, ProtocolKind, Role, RunOutcome, SessionRecord, StopReason, Storage,
-    StoredMessage, StreamBlockDelta, StreamBlockKind, TokenUsage, Tool, ToolCallContext,
-    ToolDefinition, ToolOutput, ToolProgress, ToolResultContent, TraceEntry, TurnOutcomeRecord,
+    AgentEvent, AgentRuntime, BoxFuture, CancelSource, CancelToken, CompactionDetails,
+    CompactionExecutionOutcome, CompactionHookContext, CompactionHookDecision, CompactionRecord,
+    CompactionRequest, CompactionRunEnv, CompactionTriggerKind, ContentBlock, Context,
+    ContextInput, ContextTelemetry, ContextTokenBreakdown, ContextUsageSource, CoreError,
+    CostCalculator, Hook, LastStepUsage, Message, ModelProvider, ModelRequest, ModelStream,
+    ModelStreamEvent, NoopStorage, PartialUsage, PostModelContextInput, PreparedContext,
+    ProtocolKind, Role, RunOutcome, StopReason, Storage, StoredMessage, StreamBlockDelta,
+    StreamBlockKind, TokenUsage, Tool, ToolCallContext, ToolDefinition, ToolOutput, ToolProgress,
     TurnRequest, lock_unpoisoned, run_compaction,
 };
-use futures_core::Stream;
 use serde_json::json;
 
-struct ThreadUnparkWake(thread::Thread);
-
-impl Wake for ThreadUnparkWake {
-    fn wake(self: Arc<Self>) {
-        self.0.unpark();
-    }
-    fn wake_by_ref(self: &Arc<Self>) {
-        self.0.unpark();
-    }
-}
-
-fn block_on_timeout<F: Future>(fut: F) -> F::Output {
-    let mut fut = Box::pin(fut);
-    let waker = Waker::from(Arc::new(ThreadUnparkWake(thread::current())));
-    let mut cx = TaskContext::from_waker(&waker);
-    let deadline = Instant::now() + Duration::from_secs(3);
-    loop {
-        if let Poll::Ready(v) = fut.as_mut().poll(&mut cx) {
-            return v;
-        }
-        let now = Instant::now();
-        assert!(now < deadline, "测试异步等待超时");
-        thread::park_timeout(deadline - now);
-    }
-}
-
-struct VecEventStream(VecDeque<Result<ModelStreamEvent, CoreError>>);
-
-impl Stream for VecEventStream {
-    type Item = Result<ModelStreamEvent, CoreError>;
-
-    fn poll_next(mut self: Pin<&mut Self>, _cx: &mut TaskContext<'_>) -> Poll<Option<Self::Item>> {
-        Poll::Ready(self.0.pop_front())
-    }
-}
-
-fn user_msg(text: &str) -> Message {
-    Message {
-        role: Role::User,
-        content: vec![ContentBlock::Text {
-            text: text.to_owned(),
-        }],
-    }
-}
+use super::common::async_driver::block_on_timeout;
+use super::common::mocks::{
+    MockTool, RecordingStorage as MemoryTestStorage, VecEventStream, user_text as user_msg,
+};
 
 fn sample_record(id: &str, session_id: &str) -> CompactionRecord {
     CompactionRecord {
@@ -246,192 +199,6 @@ impl ModelProvider for QueueProvider {
     }
 }
 
-struct MemoryTestStorage {
-    messages: Mutex<Vec<StoredMessage>>,
-    traces: Mutex<Vec<TraceEntry>>,
-    compactions: Mutex<Vec<CompactionRecord>>,
-    outcomes: Mutex<Vec<TurnOutcomeRecord>>,
-}
-
-impl MemoryTestStorage {
-    fn new(initial: Vec<StoredMessage>) -> Arc<Self> {
-        Arc::new(Self {
-            messages: Mutex::new(initial),
-            traces: Mutex::new(Vec::new()),
-            compactions: Mutex::new(Vec::new()),
-            outcomes: Mutex::new(Vec::new()),
-        })
-    }
-
-    fn messages(&self) -> Vec<StoredMessage> {
-        lock_unpoisoned(&self.messages).clone()
-    }
-
-    fn traces(&self) -> Vec<TraceEntry> {
-        lock_unpoisoned(&self.traces).clone()
-    }
-
-    fn compactions(&self) -> Vec<CompactionRecord> {
-        lock_unpoisoned(&self.compactions).clone()
-    }
-
-    fn outcomes(&self) -> Vec<TurnOutcomeRecord> {
-        lock_unpoisoned(&self.outcomes).clone()
-    }
-}
-
-impl Storage for MemoryTestStorage {
-    fn create_session(&self, _: SessionRecord) -> BoxFuture<'_, Result<(), CoreError>> {
-        Box::pin(std::future::ready(Ok(())))
-    }
-    fn get_session<'a>(
-        &'a self,
-        _: &'a str,
-    ) -> BoxFuture<'a, Result<Option<SessionRecord>, CoreError>> {
-        Box::pin(std::future::ready(Ok(None)))
-    }
-    fn list_sessions(&self) -> BoxFuture<'_, Result<Vec<SessionRecord>, CoreError>> {
-        Box::pin(std::future::ready(Ok(Vec::new())))
-    }
-    fn append_messages<'a>(
-        &'a self,
-        _: &'a str,
-        batch: &'a [StoredMessage],
-    ) -> BoxFuture<'a, Result<(), CoreError>> {
-        lock_unpoisoned(&self.messages).extend_from_slice(batch);
-        Box::pin(std::future::ready(Ok(())))
-    }
-    fn load_messages<'a>(
-        &'a self,
-        _: &'a str,
-    ) -> BoxFuture<'a, Result<Vec<StoredMessage>, CoreError>> {
-        let msgs = lock_unpoisoned(&self.messages).clone();
-        Box::pin(std::future::ready(Ok(msgs)))
-    }
-    fn append_traces<'a>(
-        &'a self,
-        _: &'a str,
-        traces: &'a [TraceEntry],
-    ) -> BoxFuture<'a, Result<(), CoreError>> {
-        lock_unpoisoned(&self.traces).extend_from_slice(traces);
-        Box::pin(std::future::ready(Ok(())))
-    }
-    fn load_traces<'a>(&'a self, _: &'a str) -> BoxFuture<'a, Result<Vec<TraceEntry>, CoreError>> {
-        let out = lock_unpoisoned(&self.traces).clone();
-        Box::pin(std::future::ready(Ok(out)))
-    }
-    fn rename_session<'a>(
-        &'a self,
-        _: &'a str,
-        _: &'a str,
-    ) -> BoxFuture<'a, Result<Option<SessionRecord>, CoreError>> {
-        Box::pin(std::future::ready(Ok(None)))
-    }
-    fn update_session_workspace<'a>(
-        &'a self,
-        _: &'a str,
-        _: Option<&'a str>,
-    ) -> BoxFuture<'a, Result<Option<SessionRecord>, CoreError>> {
-        Box::pin(std::future::ready(Ok(None)))
-    }
-    fn update_session_approval_mode<'a>(
-        &'a self,
-        _: &'a str,
-        _: ApprovalMode,
-    ) -> BoxFuture<'a, Result<Option<SessionRecord>, CoreError>> {
-        Box::pin(std::future::ready(Ok(None)))
-    }
-    fn delete_session<'a>(&'a self, _: &'a str) -> BoxFuture<'a, Result<bool, CoreError>> {
-        Box::pin(std::future::ready(Ok(false)))
-    }
-    fn record_turn_outcome<'a>(
-        &'a self,
-        record: &'a TurnOutcomeRecord,
-    ) -> BoxFuture<'a, Result<(), CoreError>> {
-        lock_unpoisoned(&self.outcomes).push(record.clone());
-        Box::pin(std::future::ready(Ok(())))
-    }
-    fn load_turn_outcomes<'a>(
-        &'a self,
-        _: &'a str,
-    ) -> BoxFuture<'a, Result<Vec<TurnOutcomeRecord>, CoreError>> {
-        let out = lock_unpoisoned(&self.outcomes).clone();
-        Box::pin(std::future::ready(Ok(out)))
-    }
-    fn append_file_snapshots<'a>(
-        &'a self,
-        _: &'a str,
-        _: &'a [FileSnapshotRecord],
-    ) -> BoxFuture<'a, Result<(), CoreError>> {
-        Box::pin(std::future::ready(Ok(())))
-    }
-    fn load_file_snapshots_from<'a>(
-        &'a self,
-        _: &'a str,
-        _: u64,
-    ) -> BoxFuture<'a, Result<Vec<FileSnapshotRecord>, CoreError>> {
-        Box::pin(std::future::ready(Ok(Vec::new())))
-    }
-    fn append_compaction<'a>(
-        &'a self,
-        record: &'a CompactionRecord,
-    ) -> BoxFuture<'a, Result<(), CoreError>> {
-        let res = record.validate().map(|()| {
-            lock_unpoisoned(&self.compactions).push(record.clone());
-        });
-        Box::pin(std::future::ready(res))
-    }
-    fn load_compactions<'a>(
-        &'a self,
-        session_id: &'a str,
-    ) -> BoxFuture<'a, Result<Vec<CompactionRecord>, CoreError>> {
-        let out = lock_unpoisoned(&self.compactions)
-            .iter()
-            .filter(|c| c.session_id == session_id)
-            .cloned()
-            .collect();
-        Box::pin(std::future::ready(Ok(out)))
-    }
-    fn rewind_session_to<'a>(
-        &'a self,
-        _: &'a str,
-        _: u64,
-        _: u64,
-    ) -> BoxFuture<'a, Result<SessionRecord, CoreError>> {
-        Box::pin(std::future::ready(Err(CoreError::InvalidInput {
-            message: "unused".into(),
-        })))
-    }
-}
-
-struct StubTool {
-    name: &'static str,
-}
-
-impl Tool for StubTool {
-    fn definition(&self) -> ToolDefinition {
-        ToolDefinition {
-            name: self.name.into(),
-            description: "测试工具".into(),
-            input_schema: json!({"type": "object"}),
-            strict: None,
-        }
-    }
-
-    fn execute(
-        &self,
-        _call: ToolCallContext,
-        _cancel: CancelToken,
-        _progress: ToolProgress,
-    ) -> BoxFuture<'_, Result<ToolOutput, CoreError>> {
-        Box::pin(std::future::ready(Ok(ToolOutput {
-            content: vec![ToolResultContent::Text("ok".into())],
-            is_error: false,
-            display_text: None,
-        })))
-    }
-}
-
 struct MockContext {
     prepare_inputs: Mutex<Vec<ContextInput>>,
     prepare_telemetries: Mutex<VecDeque<ContextTelemetry>>,
@@ -562,7 +329,7 @@ fn compaction_helper_handles_skip_override_validation_after_hook_and_cancel() {
 
     // 1. Skip 短路：不调用 Context::compact，不发事件，不落库
     let skip_ctx = MockContext::new(Vec::new(), Vec::new());
-    let storage = MemoryTestStorage::new(Vec::new());
+    let storage = MemoryTestStorage::with_messages(Vec::new());
     let provider = QueueProvider::new(Vec::new());
     let skip_hook = Arc::new(SkipHook {
         after_calls: AtomicUsize::new(0),
@@ -707,7 +474,7 @@ fn auto_compaction_reprepares_resets_last_usage_and_records_trace_columns() {
         ],
         vec![Ok(Some(record.clone()))],
     );
-    let storage = MemoryTestStorage::new(vec![
+    let storage = MemoryTestStorage::with_messages(vec![
         StoredMessage {
             id: "u0".into(),
             session_id: "s-auto".into(),
@@ -791,7 +558,7 @@ fn path1_pre_output_overflow_http_and_sse_error_retry_same_step_without_duplicat
     ] {
         let record = sample_record("cmp-p1", "s-p1");
         let ctx = MockContext::new(Vec::new(), vec![Ok(Some(record))]);
-        let storage = MemoryTestStorage::new(Vec::new());
+        let storage = MemoryTestStorage::with_messages(Vec::new());
         let provider = QueueProvider::new(vec![
             first_step,
             ScriptStep::Text(
@@ -852,7 +619,7 @@ fn path1_pre_output_overflow_http_and_sse_error_retry_same_step_without_duplicat
 fn path2_stop_reason_overflow_skips_message_persists_trace_and_advances_step_index() {
     let record = sample_record("cmp-p2", "s-p2");
     let ctx = MockContext::new(Vec::new(), vec![Ok(Some(record))]);
-    let storage = MemoryTestStorage::new(Vec::new());
+    let storage = MemoryTestStorage::with_messages(Vec::new());
     let provider = QueueProvider::new(vec![
         ScriptStep::StopReasonOverflow {
             partial_text: "半截输出".into(),
@@ -1021,7 +788,7 @@ fn two_consecutive_compaction_failures_trip_circuit_breaker_for_rest_of_turn() {
         ScriptStep::Text("第3步靠Layer3完成".into(), TokenUsage::default()),
     ]);
     let runtime = AgentRuntime::new(provider)
-        .with_tools(vec![Arc::new(StubTool { name: "stub" })])
+        .with_tools(vec![MockTool::succeeding("stub", "ok", None)])
         .with_context(ctx.clone());
     let mut req = TurnRequest::new("s-cb", "claude-sonnet-4-5", vec![user_msg("hi")]);
     req.auto_compact_enabled = Some(true);
@@ -1108,10 +875,10 @@ fn last_usage_discipline_updates_on_normal_step_and_resets_on_hard_truncate_or_z
             },
         ),
     ]);
-    let storage = MemoryTestStorage::new(Vec::new());
+    let storage = MemoryTestStorage::with_messages(Vec::new());
     let runtime = AgentRuntime::new(provider)
         .with_storage(storage.clone())
-        .with_tools(vec![Arc::new(StubTool { name: "stub" })])
+        .with_tools(vec![MockTool::succeeding("stub", "ok", None)])
         .with_context(ctx.clone());
     let res = block_on_timeout(runtime.run_turn(
         TurnRequest::new("s-lu", "claude-sonnet-4-5", vec![user_msg("hi")]),
@@ -1167,7 +934,7 @@ fn path2_overflow_guards_against_repeated_overflow_and_respects_cancel_during_re
             Vec::new(),
             vec![Ok(Some(sample_record("cmp-once", "s-reovf")))],
         );
-        let storage = MemoryTestStorage::new(Vec::new());
+        let storage = MemoryTestStorage::with_messages(Vec::new());
         let provider = QueueProvider::new(vec![
             ScriptStep::StopReasonOverflow {
                 partial_text: "首次溢出".into(),
@@ -1201,7 +968,7 @@ fn path2_overflow_guards_against_repeated_overflow_and_respects_cancel_during_re
         compact_outcomes: Mutex::new(VecDeque::new()),
         cancel_inside_compact: Some(cancel.clone()),
     });
-    let storage = MemoryTestStorage::new(Vec::new());
+    let storage = MemoryTestStorage::with_messages(Vec::new());
     let provider = QueueProvider::new(vec![
         ScriptStep::StopReasonOverflow {
             partial_text: "溢出半截".into(),
@@ -1229,7 +996,7 @@ fn path2_overflow_guards_against_repeated_overflow_and_respects_cancel_during_re
         Some(StopReason::ContextWindowExceeded)
     );
     assert_eq!(traces[0].context_through_seq, None);
-    let outcomes = storage.outcomes();
+    let outcomes = storage.all_turn_outcomes();
     assert_eq!(outcomes.len(), 1);
     assert_eq!(outcomes[0].outcome, RunOutcome::Cancelled);
 }
@@ -1284,7 +1051,7 @@ fn circuit_breaker_after_two_auto_failures_also_blocks_overflow_recovery() {
             final_step,
         ]);
         let runtime = AgentRuntime::new(provider.clone())
-            .with_tools(vec![Arc::new(StubTool { name: "stub" })])
+            .with_tools(vec![MockTool::succeeding("stub", "ok", None)])
             .with_context(ctx.clone());
         let mut req = TurnRequest::new("s-cb-ovf", "claude-sonnet-4-5", vec![user_msg("hi")]);
         req.auto_compact_enabled = Some(true);
@@ -1391,7 +1158,7 @@ fn cost_calculator_persists_step_and_compaction_costs_across_completion_and_tool
         ],
         vec![Ok(Some(cmp_record))],
     );
-    let storage = MemoryTestStorage::new(vec![StoredMessage {
+    let storage = MemoryTestStorage::with_messages(vec![StoredMessage {
         id: "u0".into(),
         session_id: "s-bill".into(),
         seq: 0,
@@ -1460,7 +1227,7 @@ fn cost_calculator_handles_pre_stream_error_free_model_and_retry() {
     let calc = BillingTestCostCalculator::new();
 
     // 1. 流式中断于 ModelCompleted 之前：TraceEntry.cost_micro_usd 必须保持 None
-    let storage2 = MemoryTestStorage::new(Vec::new());
+    let storage2 = MemoryTestStorage::with_messages(Vec::new());
     let runtime2 = AgentRuntime::new(QueueProvider::new(vec![ScriptStep::PreStreamError(
         CoreError::Provider {
             message: "auth failed".into(),
@@ -1479,7 +1246,7 @@ fn cost_calculator_handles_pre_stream_error_free_model_and_retry() {
     assert_eq!(storage2.traces()[0].cost_micro_usd, None);
 
     // 2. 免费模型（Some(0)）在 StepFinished 与 TraceEntry 中均严格保留 Some(0)
-    let storage3 = MemoryTestStorage::new(Vec::new());
+    let storage3 = MemoryTestStorage::with_messages(Vec::new());
     let runtime3 = AgentRuntime::new(QueueProvider::new(vec![ScriptStep::Text(
         "free".into(),
         TokenUsage {
@@ -1507,7 +1274,7 @@ fn cost_calculator_handles_pre_stream_error_free_model_and_retry() {
     )));
 
     // 3. PreOutputOverflow 自动压缩并同步重试：Path-1 无实质输出重试后，StepFinished 与 Trace 须锁存重试步费用
-    let storage4 = MemoryTestStorage::new(Vec::new());
+    let storage4 = MemoryTestStorage::with_messages(Vec::new());
     let ctx4 = MockContext::new(
         Vec::new(),
         vec![Ok(Some(sample_record("c-retry", "s-retry")))],
@@ -1609,7 +1376,7 @@ fn step_trace_records_rewritten_request_model_and_context_fingerprint_after_befo
         }
     }
 
-    let base_tool = StubTool { name: "base_tool" };
+    let base_tool = MockTool::succeeding("base_tool", "ok", None);
     let extra_tool = ToolDefinition {
         name: "hook_tool".into(),
         description: "injected by before_model".into(),
@@ -1623,10 +1390,10 @@ fn step_trace_records_rewritten_request_model_and_context_fingerprint_after_befo
         &expected_tools,
     );
 
-    let storage = MemoryTestStorage::new(Vec::new());
+    let storage = MemoryTestStorage::with_messages(Vec::new());
     let runtime = AgentRuntime::new(Arc::new(DatedModelProvider))
         .with_storage(storage.clone())
-        .with_tools(vec![Arc::new(base_tool)])
+        .with_tools(vec![base_tool])
         .with_hooks(vec![Arc::new(RewriteModelAndContextHook { extra_tool })]);
 
     let res = block_on_timeout(runtime.run_turn(
@@ -1743,7 +1510,7 @@ fn post_model_exact_context_emitted_in_order_and_forwards_before_model_rewrites(
         hard_truncate_prepare: false,
         observed: Arc::clone(&observed),
     });
-    let storage = MemoryTestStorage::new(Vec::new());
+    let storage = MemoryTestStorage::with_messages(Vec::new());
     block_on_timeout(storage.append_compaction(&sample_record("cmp-post", "s-post-order")))
         .expect("写入前序压缩检查点应成功");
     let provider = QueueProvider::new(vec![
@@ -1769,7 +1536,7 @@ fn post_model_exact_context_emitted_in_order_and_forwards_before_model_rewrites(
     let runtime = AgentRuntime::new(provider)
         .with_storage(storage)
         .with_context(ctx)
-        .with_tools(vec![Arc::new(StubTool { name: "echo" })])
+        .with_tools(vec![MockTool::succeeding("echo", "ok", None)])
         .with_hooks(vec![Arc::new(RewriteBeforeModelHook {
             extra_tool: extra_tool.clone(),
         })]);
@@ -1852,7 +1619,7 @@ fn post_model_exact_context_skips_hard_truncate_zero_usage_overflow_unmatched_an
             ..Default::default()
         },
     )]))
-    .with_storage(MemoryTestStorage::new(Vec::new()))
+    .with_storage(MemoryTestStorage::with_messages(Vec::new()))
     .with_context(Arc::new(ObservingContext {
         hard_truncate_prepare: true,
         observed: Arc::clone(&skipped_observed),
@@ -1869,7 +1636,7 @@ fn post_model_exact_context_skips_hard_truncate_zero_usage_overflow_unmatched_an
         "零用量回复".into(),
         TokenUsage::default(),
     )]))
-    .with_storage(MemoryTestStorage::new(Vec::new()))
+    .with_storage(MemoryTestStorage::with_messages(Vec::new()))
     .with_context(Arc::new(ObservingContext {
         hard_truncate_prepare: false,
         observed: Arc::clone(&skipped_observed),
@@ -1924,7 +1691,7 @@ fn post_model_exact_context_skips_hard_truncate_zero_usage_overflow_unmatched_an
         }
     }
     let unmatched_runtime = AgentRuntime::new(Arc::new(MaxTokensWithToolUseProvider))
-        .with_storage(MemoryTestStorage::new(Vec::new()))
+        .with_storage(MemoryTestStorage::with_messages(Vec::new()))
         .with_context(Arc::new(ObservingContext {
             hard_truncate_prepare: false,
             observed: Arc::clone(&skipped_observed),
@@ -1941,7 +1708,7 @@ fn post_model_exact_context_skips_hard_truncate_zero_usage_overflow_unmatched_an
         AgentRuntime::new(QueueProvider::new(vec![ScriptStep::StopReasonOverflow {
             partial_text: "半截".into(),
         }]))
-        .with_storage(MemoryTestStorage::new(Vec::new()))
+        .with_storage(MemoryTestStorage::with_messages(Vec::new()))
         .with_context(Arc::new(ObservingContext {
             hard_truncate_prepare: false,
             observed: Arc::clone(&skipped_observed),
@@ -1994,12 +1761,12 @@ fn post_model_exact_context_skips_when_cancelled_on_model_completed_for_text_and
         let cancel_token = cancel_source.token();
         let mut events = Vec::new();
         let cancel_runtime = AgentRuntime::new(QueueProvider::new(vec![step]))
-            .with_storage(MemoryTestStorage::new(Vec::new()))
+            .with_storage(MemoryTestStorage::with_messages(Vec::new()))
             .with_context(Arc::new(ObservingContext {
                 hard_truncate_prepare: false,
                 observed: Arc::clone(&skipped_observed),
             }))
-            .with_tools(vec![Arc::new(StubTool { name: "echo" })])
+            .with_tools(vec![MockTool::succeeding("echo", "ok", None)])
             .with_hooks(vec![Arc::new(CancelOnModelCompletedHook(cancel_source))]);
         let _ = block_on_timeout(cancel_runtime.run_turn_with_sink(
             TurnRequest::new(sid, "m", vec![user_msg("hi")]),

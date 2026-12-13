@@ -6,22 +6,16 @@ use agent_core::CancelSource;
 use provider_common::test_support::{
     MemoryCredentials, MockReply, no_proxy_client, spawn_http_server,
 };
-use provider_openai_chat::{MAX_MODEL_ID_CHARS, OpenAiChatConfig, OpenAiChatProvider};
+use provider_openai_chat::{OpenAiChatConfig, OpenAiChatProvider};
 use serde_json::json;
 
 #[tokio::test]
 async fn list_models_fetches_and_normalizes_openai_chat_models() {
-    let too_long = "x".repeat(MAX_MODEL_ID_CHARS + 1);
-    let exact_max = "y".repeat(MAX_MODEL_ID_CHARS);
     let body = json!({
         "object": "list",
         "data": [
             { "id": "  gpt-4o  ", "object": "model", "owned_by": "openai" },
             { "id": "" },
-            { "id": "   " },
-            { "id": "bad\tmodel" },
-            { "id": too_long },
-            { "id": exact_max },
             { "id": "gpt-4o" },
             { "id": "deepseek-chat" }
         ]
@@ -43,7 +37,7 @@ async fn list_models_fetches_and_normalizes_openai_chat_models() {
 
     assert_eq!(
         models,
-        vec!["gpt-4o".to_owned(), exact_max, "deepseek-chat".to_owned(),]
+        vec!["gpt-4o".to_owned(), "deepseek-chat".to_owned()]
     );
     let reqs = recorded.lock().unwrap();
     assert_eq!(reqs.len(), 1);

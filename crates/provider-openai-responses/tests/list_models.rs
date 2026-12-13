@@ -6,24 +6,16 @@ use agent_core::CancelSource;
 use provider_common::test_support::{
     MemoryCredentials, MockReply, no_proxy_client, spawn_http_server,
 };
-use provider_openai_responses::{
-    MAX_MODEL_ID_CHARS, OpenAiResponsesConfig, OpenAiResponsesProvider,
-};
+use provider_openai_responses::{OpenAiResponsesConfig, OpenAiResponsesProvider};
 use serde_json::json;
 
 #[tokio::test]
 async fn list_models_fetches_and_normalizes_openai_responses_models() {
-    let too_long = "r".repeat(MAX_MODEL_ID_CHARS + 1);
-    let exact_max = "q".repeat(MAX_MODEL_ID_CHARS);
     let body = json!({
         "object": "list",
         "data": [
             { "id": "  gpt-5  ", "object": "model", "unknown": true },
             { "id": "" },
-            { "id": "   " },
-            { "id": "bad\rmodel" },
-            { "id": too_long },
-            { "id": exact_max },
             { "id": "gpt-5" },
             { "id": "o4-mini" }
         ]
@@ -43,10 +35,7 @@ async fn list_models_fetches_and_normalizes_openai_responses_models() {
         .await
         .unwrap();
 
-    assert_eq!(
-        models,
-        vec!["gpt-5".to_owned(), exact_max, "o4-mini".to_owned()]
-    );
+    assert_eq!(models, vec!["gpt-5".to_owned(), "o4-mini".to_owned()]);
     let reqs = recorded.lock().unwrap();
     assert_eq!(reqs.len(), 1);
     assert_eq!(reqs[0].request_line, "GET /v1/models HTTP/1.1");

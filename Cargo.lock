@@ -26,7 +26,6 @@ dependencies = [
  "futures-core",
  "serde",
  "serde_json",
- "test-rust-lexer",
  "toml",
 ]
 
@@ -101,7 +100,6 @@ version = "0.1.0"
 dependencies = [
  "agent-core",
  "command-guard",
- "futures-core",
  "serde",
  "serde_json",
  "tempfile",
@@ -4299,7 +4297,6 @@ name = "storage-sqlite"
 version = "0.1.0"
 dependencies = [
  "agent-core",
- "futures-core",
  "rusqlite",
  "security-redact",
  "serde",
@@ -4882,10 +4879,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "test-rust-lexer"
-version = "0.1.0"
-
-[[package]]
 name = "thiserror"
 version = "1.0.69"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -5087,8 +5080,6 @@ name = "tool-fs"
 version = "0.1.0"
 dependencies = [
  "agent-core",
- "approval-policy",
- "futures-core",
  "globset",
  "ignore",
  "regex",
@@ -5107,7 +5098,6 @@ name = "tool-terminal"
 version = "0.1.0"
 dependencies = [
  "agent-core",
- "approval-policy",
  "command-guard",
  "futures-core",
  "nix 0.29.0",
@@ -6185,13 +6175,8 @@ version = "0.1.0"
 dependencies = [
  "agent-core",
  "agent-runtime",
- "approval-policy",
- "context-manager",
  "keyring",
- "provider-anthropic",
  "provider-common",
- "provider-openai-chat",
- "provider-openai-responses",
  "reqwest",
  "serde",
  "serde_json",
@@ -6202,11 +6187,8 @@ dependencies = [
  "tauri-plugin-opener",
  "tauri-plugin-wdio-webdriver",
  "terminal-pty",
- "test-rust-lexer",
  "tokio",
  "toml",
- "tool-fs",
- "tool-terminal",
 ]
 
 [[package]]

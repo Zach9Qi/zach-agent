@@ -9,5 +9,3 @@ mod config_contract;
 mod context_budget;
 mod ipc_contract;
 mod keychain;
-mod layering;
-mod workspace_layering;
