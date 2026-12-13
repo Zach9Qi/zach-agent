@@ -394,3 +394,31 @@ async fn pump_loop_does_not_emit_awaiting_input_after_close() {
     .expect("spawn_blocking 不得取消");
     join_res.expect("pump 线程应正常退出");
 }
+
+#[test]
+fn pty_manager_default_threshold_is_3s_and_custom_threshold_clamps_zero_to_1ms() {
+    assert_eq!(
+        AWAITING_INPUT_IDLE_THRESHOLD,
+        Duration::from_secs(3),
+        "生产默认 awaiting_input 静默阈值必须为 3 秒"
+    );
+    assert_eq!(
+        crate::manager::PtyManager::new().awaiting_input_threshold(),
+        Duration::from_secs(3)
+    );
+    assert_eq!(
+        crate::manager::PtyManager::default().awaiting_input_threshold(),
+        Duration::from_secs(3)
+    );
+    assert_eq!(
+        crate::manager::PtyManager::with_awaiting_input_threshold(Duration::ZERO)
+            .awaiting_input_threshold(),
+        Duration::from_millis(1),
+        "0ms 阈值必须钳位至 1ms，避免 recv_timeout 忙等"
+    );
+    assert_eq!(
+        crate::manager::PtyManager::with_awaiting_input_threshold(Duration::from_millis(250))
+            .awaiting_input_threshold(),
+        Duration::from_millis(250)
+    );
+}

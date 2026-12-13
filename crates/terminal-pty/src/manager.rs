@@ -49,6 +49,11 @@ impl PtyManager {
         }
     }
 
+    #[cfg(test)]
+    pub(crate) fn awaiting_input_threshold(&self) -> Duration {
+        self.awaiting_input_threshold
+    }
+
     /// 订阅终端注册表状态变更广播流（创建、目录/状态更新、退出、关闭）。
     #[must_use]
     pub fn subscribe_registry(&self) -> broadcast::Receiver<TerminalRegistryEvent> {

@@ -21,7 +21,9 @@ on:
 
 concurrency:
   group: ci-${{ github.event_name }}-${{ github.ref }}
-  cancel-in-progress: true
+  # 仅对 PR 连续推送取消旧运行；不取消 push main 的增量缓存热身或定时/手动全量巡检，
+  # 避免连续合并不同锁文件 PR 时前一次按 event.before 判定的域热身被中断丢失。
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   # ---------- 1. 变更范围判定 + 平台无关秒级门禁 ----------

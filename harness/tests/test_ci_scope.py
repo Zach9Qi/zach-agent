@@ -653,27 +653,52 @@ class WorkflowContractAlignmentTest(unittest.TestCase):
         self.assertIn("test-results/tauri-smoke", smoke_block)
 
     def test_ci_cache_warmup_restore_keys_and_main_only_rust_cache_save(self):
+        import re
+
         workflow = (ROOT / ".github" / "workflows" / "ci.yml").read_text(encoding="utf-8")
-        # 锁文件/Cargo 清单合入 main 时须刷新基线缓存，避免后续 PR 退回陈旧定时任务缓存
-        self.assertIn("branches: [main]", workflow)
-        for required_path in ('"Cargo.lock"', '"bun.lock"', '"Cargo.toml"', '"package.json"'):
-            self.assertIn(required_path, workflow)
-        # 所有 bun-cache 均须配 restore-keys，避免锁文件微调触发 100% 冷装
-        bun_cache_count = workflow.count("key: bun-cache-${{ runner.os }}-${{ hashFiles('bun.lock') }}")
-        self.assertGreaterEqual(bun_cache_count, 4)
-        self.assertEqual(
-            workflow.count("bun-cache-${{ runner.os }}-"),
-            bun_cache_count * 2,
-            "每处 bun-cache 都必须配置 restore-keys: bun-cache-${{ runner.os }}-",
-        )
+        on_block = workflow[:workflow.index("\nconcurrency:")]
+        push_match = re.search(r"(?ms)^  push:\n((?:    [^\n]*\n)+)", on_block)
+        self.assertIsNotNone(push_match, "ci.yml on 段缺少 push 触发器")
+        push_block = push_match.group(1)
+        self.assertIn("branches: [main]", push_block)
+        for required_path in (
+            '"Cargo.toml"',
+            '"Cargo.lock"',
+            '".cargo/config.toml"',
+            '"crates/*/Cargo.toml"',
+            '"src-tauri/Cargo.toml"',
+            '"bun.lock"',
+            '"package.json"',
+        ):
+            self.assertIn(required_path, push_block, f"push.paths 缺少 {required_path}")
+
+        conc_block = workflow[workflow.index("\nconcurrency:"):workflow.index("\njobs:")]
+        self.assertIn("cancel-in-progress: ${{ github.event_name == 'pull_request' }}", conc_block)
+        self.assertNotIn("cancel-in-progress: true", conc_block)
+
+        # 每个使用 bun-cache 的 job 块都必须显式配置 restore-keys，避免锁文件微调触发 100% 冷装
+        for job_name in ("frontend", "e2e", "harness", "tauri-smoke"):
+            block = self._extract_job_block(workflow, job_name)
+            self.assertIn("key: bun-cache-${{ runner.os }}-${{ hashFiles('bun.lock') }}", block, job_name)
+            self.assertRegex(
+                block,
+                r"restore-keys:\s*\|\s*\n\s*bun-cache-\$\{\{\s*runner\.os\s*\}\}-",
+                f"{job_name} 的 bun-cache 缺少 restore-keys",
+            )
+
         # rust 与 ipc-contract 仅在 main 分支保存 rust-cache，避免 PR 重复上传私有大缓存
         for job_name in ("rust", "ipc-contract"):
             block = self._extract_job_block(workflow, job_name)
             self.assertIn("save-if: ${{ github.ref == 'refs/heads/main' }}", block, job_name)
-        # E2E 拆为 2 分片并行执行
+
+        # E2E 拆为 2 分片并行执行，且 shard 1 必须运行 e2e-guards
         e2e_block = self._extract_job_block(workflow, "e2e")
         self.assertIn("shard: [1, 2]", e2e_block)
         self.assertIn("bun run test:e2e -- --shard=${{ matrix.shard }}/2", e2e_block)
+        self.assertRegex(
+            e2e_block,
+            r"- name: e2e-guards[^\n]*\n\s+if: matrix\.shard == 1\n\s+run: bun run test:e2e-guards",
+        )
 
 
 if __name__ == "__main__":

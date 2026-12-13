@@ -100,11 +100,19 @@ impl SqliteStorage {
         Self::open_with_busy_timeout(path, schema::BUSY_TIMEOUT_MS)
     }
 
-    /// 打开或创建单文件 SQLite 数据库并显式指定 `busy_timeout`（毫秒）；生产调用请使用 [`Self::open`]。
+    /// 打开或创建单文件 SQLite 数据库并显式指定 `busy_timeout`（毫秒，范围 `1..=i32::MAX`）；生产调用请使用 [`Self::open`]。
     pub fn open_with_busy_timeout(
         path: impl AsRef<Path>,
         busy_timeout_ms: u32,
     ) -> Result<Self, CoreError> {
+        if busy_timeout_ms == 0 || i32::try_from(busy_timeout_ms).is_err() {
+            return Err(CoreError::InvalidInput {
+                message: format!(
+                    "SQLite busy_timeout 必须在 1..={} 毫秒范围内，实际：{busy_timeout_ms}",
+                    i32::MAX
+                ),
+            });
+        }
         let path_ref = path.as_ref();
         if path_ref.as_os_str().is_empty() || path_ref.to_str().is_some_and(|s| s.trim().is_empty())
         {

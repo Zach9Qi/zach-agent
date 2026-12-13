@@ -2,12 +2,13 @@ use crate::common::rust_lexer::rust_files;
 
 use super::support::{
     DUPLICATE_LEXER_FNS, FORBIDDEN_PATH_HELPER_FNS, FORBIDDEN_SCANNER_FNS,
-    FORBIDDEN_SHARED_PROVIDER_FNS, find_boundary_sentinel_refs, find_const_def,
-    find_duplicate_program_normalizer_refs, find_fn_defs_matching,
+    FORBIDDEN_SHARED_PROVIDER_FNS, collect_member_prod_entrypoints, find_boundary_sentinel_refs,
+    find_const_def, find_duplicate_program_normalizer_refs, find_fn_defs_matching,
     find_hardcoded_builtin_tool_refs, find_ident_refs, find_let_underscore_must_use_allows,
     find_scattered_poison_recoveries, has_prod_let_underscore_must_use_deny,
     is_forbidden_command_lexer_fn, load_workspace_prod_manifests, missing_provider_common_dep,
-    workspace_root, workspace_src_dirs_except,
+    workspace_member_dirs, workspace_prod_target_entrypoints, workspace_root,
+    workspace_src_dirs_except,
 };
 
 #[test]
@@ -441,36 +442,74 @@ fn c() {}
     assert!(!has_prod_let_underscore_must_use_deny(
         "#[cfg_attr(not(test), deny(clippy::let_underscore_must_use))]\npub fn outer_only() {}\n"
     ));
+    assert!(!has_prod_let_underscore_must_use_deny(
+        "mod inner { #![cfg_attr(not(test), deny(clippy::let_underscore_must_use))] }\npub fn root_bypass() {}\n"
+    ));
 
-    // 真仓全量生产源码扫描。
+    // 正/负向样例：自定义 [lib]/[[bin]] path 与 src/bin/** 自动发现均须被枚举。
+    let fake_crate =
+        std::env::temp_dir().join(format!("zach-agent-g12-entrypoints-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&fake_crate);
+    std::fs::create_dir_all(fake_crate.join("src/bin/nested")).expect("建临时目录失败");
+    std::fs::write(
+        fake_crate.join("Cargo.toml"),
+        "[package]\nname = \"demo\"\nversion = \"0.1.0\"\nedition = \"2024\"\n[lib]\npath = \"src/custom_lib.rs\"\n[[bin]]\nname = \"cli\"\npath = \"src/custom_bin.rs\"\n",
+    )
+    .expect("写临时 Cargo.toml 失败");
+    std::fs::write(fake_crate.join("src/custom_lib.rs"), "").expect("写 custom_lib 失败");
+    std::fs::write(fake_crate.join("src/custom_bin.rs"), "").expect("写 custom_bin 失败");
+    std::fs::write(fake_crate.join("src/bin/helper.rs"), "").expect("写 helper 失败");
+    std::fs::write(fake_crate.join("src/bin/nested/main.rs"), "").expect("写 nested 失败");
+    let found_fake: Vec<String> = collect_member_prod_entrypoints(&fake_crate)
+        .into_iter()
+        .map(|p| {
+            p.strip_prefix(&fake_crate)
+                .unwrap_or(&p)
+                .to_string_lossy()
+                .replace('\\', "/")
+        })
+        .collect();
+    let _ = std::fs::remove_dir_all(&fake_crate);
+    assert_eq!(
+        found_fake,
+        vec![
+            "src/bin/helper.rs",
+            "src/bin/nested/main.rs",
+            "src/custom_bin.rs",
+            "src/custom_lib.rs",
+        ]
+    );
+
+    // 真仓全量生产源码扫描（按根 Cargo.toml [workspace].members 动态解析，覆盖 crates/* 与非 crates/* 成员及全部 lib/bin 入口）。
     let root = workspace_root();
     let mut poison_hits = Vec::new();
     let mut allow_hits = Vec::new();
     let mut missing_crate_denies = Vec::new();
-    let mut scan_dirs = vec![root.join("src-tauri/src")];
-    for entry in std::fs::read_dir(root.join("crates")).expect("读取 crates/ 失败") {
-        let dir = entry.expect("读取目录项失败").path();
-        if dir.is_dir() {
-            scan_dirs.push(dir.join("src"));
+
+    let entrypoints = workspace_prod_target_entrypoints(&root);
+    assert!(
+        entrypoints.len() >= 20,
+        "workspace 生产目标入口扫描结果异常偏少：{}",
+        entrypoints.len()
+    );
+    for entry_file in entrypoints {
+        let rel = entry_file
+            .strip_prefix(&root)
+            .unwrap_or(&entry_file)
+            .to_string_lossy()
+            .replace('\\', "/");
+        let src = std::fs::read_to_string(&entry_file).expect("读取 crate 入口源码失败");
+        if !has_prod_let_underscore_must_use_deny(&src) {
+            missing_crate_denies.push(rel);
         }
     }
 
-    for dir in scan_dirs {
-        for entry_name in ["lib.rs", "main.rs"] {
-            let entry_file = dir.join(entry_name);
-            if entry_file.is_file() {
-                let rel = entry_file
-                    .strip_prefix(&root)
-                    .unwrap_or(&entry_file)
-                    .to_string_lossy()
-                    .replace('\\', "/");
-                let src = std::fs::read_to_string(&entry_file).expect("读取 crate 入口源码失败");
-                if !has_prod_let_underscore_must_use_deny(&src) {
-                    missing_crate_denies.push(rel);
-                }
-            }
+    for member_dir in workspace_member_dirs(&root) {
+        let src_dir = member_dir.join("src");
+        if !src_dir.is_dir() {
+            continue;
         }
-        for file in rust_files(&dir) {
+        for file in rust_files(&src_dir) {
             if file.file_name().and_then(|s| s.to_str()) == Some("tests.rs") {
                 continue;
             }
@@ -495,7 +534,7 @@ fn c() {}
 
     assert!(
         missing_crate_denies.is_empty(),
-        "G-12：每个 workspace crate 根入口（lib.rs / main.rs）必须声明 #![cfg_attr(not(test), deny(clippy::let_underscore_must_use))]，缺失：{missing_crate_denies:#?}"
+        "G-12：每个 workspace 生产目标入口（[lib] / [[bin]] / src/bin/**）必须在文件根作用域声明 #![cfg_attr(not(test), deny(clippy::let_underscore_must_use))]，缺失：{missing_crate_denies:#?}"
     );
     assert!(
         poison_hits.is_empty(),
