@@ -4,7 +4,7 @@ use std::path::PathBuf;
 
 use agent_core::{
     AttachmentCleanupReport, AttachmentContent, ContentBlock, MAX_IMAGES_PER_MESSAGE,
-    MAX_TOTAL_ATTACHMENT_BYTES, StoredMessage, ToolImageRef, ToolResultContent,
+    MAX_TOTAL_ATTACHMENT_BYTES, StoredMessage,
 };
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
@@ -19,21 +19,14 @@ use super::image_intake::intake_image_pathbufs;
 
 fn session_history_has_attachment_ref(messages: &[StoredMessage], attachment_id: &str) -> bool {
     messages.iter().any(|stored| {
-        stored.message.content.iter().any(|block| match block {
-            ContentBlock::ImageRef {
-                attachment_id: block_id,
-                ..
-            } => block_id == attachment_id,
-            ContentBlock::ToolResult { content, .. } => content.iter().any(|item| {
-                matches!(
-                    item,
-                    ToolResultContent::ImageRef(ToolImageRef::Attachment {
-                        attachment_id: block_id,
-                        ..
-                    }) if block_id == attachment_id
-                )
-            }),
-            _ => false,
+        stored.message.content.iter().any(|block| {
+            matches!(
+                block,
+                ContentBlock::ImageRef {
+                    attachment_id: block_id,
+                    ..
+                } if block_id == attachment_id
+            )
         })
     })
 }

@@ -63,14 +63,11 @@ pub fn serialize_tool_use_arguments(name: &str, input: &Value) -> Result<String,
 /// 禁止未水化的工具图片引用绕过 `ImageHydrationHook` 直接进入任意协议出站负载。
 #[must_use]
 pub fn unhydrated_tool_image_ref_error(img_ref: &ToolImageRef) -> CoreError {
-    let target = match img_ref {
-        ToolImageRef::LocalFile { display_path, .. } => format!("local_file:{display_path}"),
-        ToolImageRef::Attachment { attachment_id, .. } => {
-            format!("attachment:{attachment_id}")
-        }
-    };
     CoreError::Internal {
-        message: format!("未水化的工具图片引用不允许直接发送至模型: {target}"),
+        message: format!(
+            "未水化的工具图片引用不允许直接发送至模型: sha256:{}",
+            img_ref.sha256
+        ),
     }
 }
 
@@ -91,20 +88,11 @@ pub fn render_tool_result_text(content: &[ToolResultContent], is_error: bool) ->
             ToolResultContent::Image(ImageSource::Url { .. }) => {
                 segments.push("[image omitted: url]".to_owned());
             }
-            ToolResultContent::ImageRef(ToolImageRef::LocalFile {
-                display_path,
-                media_type,
-                ..
-            }) => {
-                segments.push(format!("[image omitted: {display_path} ({media_type})]"));
-            }
-            ToolResultContent::ImageRef(ToolImageRef::Attachment {
-                media_type,
-                source_label,
-                ..
-            }) => {
-                let label = source_label.as_deref().unwrap_or("attachment");
-                segments.push(format!("[image omitted: {label} ({media_type})]"));
+            ToolResultContent::ImageRef(img_ref) => {
+                segments.push(format!(
+                    "[image omitted: {} ({}x{})]",
+                    img_ref.media_type, img_ref.width, img_ref.height
+                ));
             }
         }
     }
@@ -215,9 +203,8 @@ mod tests {
                 ToolResultContent::Image(ImageSource::Url {
                     url: "https://example.com/i.png".into(),
                 }),
-                ToolResultContent::ImageRef(ToolImageRef::LocalFile {
-                    path: "/repo/a.png".into(),
-                    display_path: "a.png".into(),
+                ToolResultContent::ImageRef(ToolImageRef {
+                    sha256: "a".repeat(64),
                     media_type: "image/png".into(),
                     width: 4,
                     height: 4,
@@ -228,7 +215,7 @@ mod tests {
         );
         assert_eq!(
             rendered,
-            "[tool_error]\nok\n[image omitted: image/webp]\n[image omitted: url]\n[image omitted: a.png (image/png)]"
+            "[tool_error]\nok\n[image omitted: image/webp]\n[image omitted: url]\n[image omitted: image/png (4x4)]"
         );
     }
 }

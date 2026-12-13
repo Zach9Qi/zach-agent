@@ -9,10 +9,10 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex as StdMutex};
 
 use agent_core::{
-    AttachmentContent, AttachmentMessageBuilder, AttachmentOrigin, CoreError, ImageFormat,
-    NewAttachment, SessionAttachmentRecord, StoredMessage, ValidatedAttachment,
-    build_user_message_with_attachment_records, ignore_cleanup_err, lock_unpoisoned,
-    validate_new_attachment,
+    AttachmentBlob, AttachmentContent, AttachmentMessageBuilder, AttachmentOrigin, CoreError,
+    ImageFormat, NewAttachment, SessionAttachmentRecord, StoredMessage, ValidatedAttachment,
+    build_user_message_with_attachment_records, ignore_cleanup_err, is_valid_sha256_hex,
+    lock_unpoisoned, validate_new_attachment,
 };
 use rusqlite::{Connection, OptionalExtension, Transaction, TransactionBehavior, params};
 use sha2::{Digest, Sha256};
@@ -515,6 +515,31 @@ pub(crate) fn list_session_attachments_sync(
     Ok(out)
 }
 
+pub(crate) fn load_attachment_blob_sync(
+    conn: &Connection,
+    blobs: &BlobStorage,
+    sha256: &str,
+) -> Result<Option<AttachmentBlob>, CoreError> {
+    if !is_valid_sha256_hex(sha256) {
+        return Ok(None);
+    }
+    let blob_media: Option<String> = conn
+        .query_row(
+            "SELECT media_type FROM attachment_blobs WHERE sha256 = ?1",
+            params![sha256],
+            |r| r.get(0),
+        )
+        .optional()
+        .map_err(|e| db_err("查询附件原件记录", e))?;
+    let Some(media_type) = blob_media else {
+        return Ok(None);
+    };
+    let ext = ext_from_media_type(sha256, &media_type)?;
+    Ok(blobs
+        .read_blob(sha256, ext)?
+        .map(|bytes| AttachmentBlob { media_type, bytes }))
+}
+
 pub(crate) fn load_attachment_sync(
     conn: &Connection,
     blobs: &BlobStorage,
@@ -532,20 +557,13 @@ pub(crate) fn load_attachment_sync(
     let Some(record) = record else {
         return Ok(None);
     };
-    let blob_media: Option<String> = conn
-        .query_row(
-            "SELECT media_type FROM attachment_blobs WHERE sha256 = ?1",
-            params![record.sha256],
-            |r| r.get(0),
-        )
-        .optional()
-        .map_err(|e| db_err("查询附件原件记录", e))?;
-    let Some(media_type) = blob_media else {
-        return Ok(Some(AttachmentContent::Missing { record }));
-    };
-    let ext = ext_from_media_type(&record.sha256, &media_type)?;
-    Ok(Some(match blobs.read_blob(&record.sha256, ext)? {
-        Some(bytes) => AttachmentContent::Active { record, bytes },
-        None => AttachmentContent::Missing { record },
-    }))
+    Ok(Some(
+        match load_attachment_blob_sync(conn, blobs, &record.sha256)? {
+            Some(blob) => AttachmentContent::Active {
+                record,
+                bytes: blob.bytes,
+            },
+            None => AttachmentContent::Missing { record },
+        },
+    ))
 }

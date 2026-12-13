@@ -3,10 +3,10 @@
 use std::collections::HashSet;
 
 use agent_core::{
-    AttachmentCleanupReport, AttachmentContent, AttachmentMessageBuilder, AttachmentOrigin,
-    CoreError, NewAttachment, SessionAttachmentRecord, StoredMessage,
-    build_user_message_with_attachment_records, read_unpoisoned, validate_new_attachment,
-    validate_new_attachments, write_unpoisoned,
+    AttachmentBlob, AttachmentCleanupReport, AttachmentContent, AttachmentMessageBuilder,
+    AttachmentOrigin, CoreError, NewAttachment, SessionAttachmentRecord, StoredMessage,
+    build_user_message_with_attachment_records, is_valid_sha256_hex, read_unpoisoned,
+    validate_new_attachment, validate_new_attachments, write_unpoisoned,
 };
 use sha2::{Digest, Sha256};
 
@@ -14,6 +14,7 @@ use super::{InMemoryStorage, InMemoryStoreInner, validate_non_empty_id};
 
 #[derive(Debug, Clone)]
 pub(super) struct InMemoryAttachmentBlob {
+    pub(super) media_type: String,
     pub(super) byte_size: u64,
     pub(super) bytes: Vec<u8>,
 }
@@ -49,6 +50,7 @@ fn push_attachment_and_blob(
         .attachment_blobs
         .entry(rec.sha256.clone())
         .or_insert(InMemoryAttachmentBlob {
+            media_type: rec.media_type.clone(),
             byte_size: rec.byte_size,
             bytes,
         });
@@ -232,6 +234,24 @@ impl InMemoryStorage {
             },
             None => AttachmentContent::Missing { record },
         }))
+    }
+
+    pub(super) fn load_attachment_blob_sync(
+        &self,
+        sha256: &str,
+    ) -> Result<Option<AttachmentBlob>, CoreError> {
+        validate_non_empty_id("sha256", sha256)?;
+        if !is_valid_sha256_hex(sha256) {
+            return Ok(None);
+        }
+        let guard = read_unpoisoned(&self.inner);
+        Ok(guard
+            .attachment_blobs
+            .get(sha256)
+            .map(|blob| AttachmentBlob {
+                media_type: blob.media_type.clone(),
+                bytes: blob.bytes.clone(),
+            }))
     }
 
     pub(super) fn cleanup_attachments_sync(

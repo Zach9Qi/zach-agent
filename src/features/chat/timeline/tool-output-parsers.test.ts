@@ -31,6 +31,8 @@ describe("tool-output-parsers 工具出参解析", () => {
   });
 
   it("extractReadImage 仅提取安全光栅引用元数据，拒绝错误状态、零宽高与 SVG", () => {
+    const shaA = "a".repeat(64);
+    const shaB = "b".repeat(64);
     expect(
       extractReadImage({
         isError: false,
@@ -39,8 +41,7 @@ describe("tool-output-parsers 工具出参解析", () => {
           {
             type: "image_ref",
             imageRef: {
-              kind: "local_file",
-              displayPath: "chart.png",
+              sha256: shaA,
               mediaType: "image/png",
               width: 800,
               height: 600,
@@ -50,8 +51,7 @@ describe("tool-output-parsers 工具出参解析", () => {
         ],
       }),
     ).toEqual({
-      kind: "local_file",
-      displayPath: "chart.png",
+      sha256: shaA,
       mediaType: "image/png",
       width: 800,
       height: 600,
@@ -66,25 +66,21 @@ describe("tool-output-parsers 工具出参解析", () => {
           {
             type: "image_ref",
             imageRef: {
-              kind: "attachment",
-              attachmentId: "tool-att-1",
+              sha256: shaB,
               mediaType: "image/webp",
               width: 320,
               height: 240,
               byteSize: 4096,
-              sourceLabel: "browser:shot",
             },
           },
         ],
       }),
     ).toEqual({
-      kind: "attachment",
-      attachmentId: "tool-att-1",
+      sha256: shaB,
       mediaType: "image/webp",
       width: 320,
       height: 240,
       byteSize: 4096,
-      sourceLabel: "browser:shot",
     });
 
     expect(
@@ -94,8 +90,7 @@ describe("tool-output-parsers 工具出参解析", () => {
           {
             type: "image_ref",
             imageRef: {
-              kind: "attachment",
-              attachmentId: "tool-att-svg",
+              sha256: shaA,
               mediaType: "image/svg+xml",
               width: 100,
               height: 100,
@@ -113,8 +108,7 @@ describe("tool-output-parsers 工具出参解析", () => {
           {
             type: "image_ref",
             imageRef: {
-              kind: "local_file",
-              displayPath: "bad.png",
+              sha256: shaA,
               mediaType: "image/png",
               width: 0,
               height: 10,

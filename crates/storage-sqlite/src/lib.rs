@@ -26,10 +26,10 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use agent_core::{
-    ApprovalMode, AttachmentCleanupReport, AttachmentContent, AttachmentMessageBuilder, BoxFuture,
-    CompactionRecord, CoreError, FileSnapshotRecord, NewAttachment, SessionAttachmentRecord,
-    SessionRecord, Storage, StoredMessage, ToolOutput, TraceEntry, TurnOutcomeRecord,
-    validate_new_attachments,
+    ApprovalMode, AttachmentBlob, AttachmentCleanupReport, AttachmentContent,
+    AttachmentMessageBuilder, BoxFuture, CompactionRecord, CoreError, FileSnapshotRecord,
+    NewAttachment, SessionAttachmentRecord, SessionRecord, Storage, StoredMessage, ToolOutput,
+    TraceEntry, TurnOutcomeRecord, validate_new_attachments,
 };
 use rusqlite::Connection;
 use serde_json::Value;
@@ -37,8 +37,8 @@ use tokio::sync::Mutex;
 
 use crate::attachment_cleanup::cleanup_attachments_sync;
 use crate::attachments::{
-    BlobStorage, list_session_attachments_sync, load_attachment_sync, persist_tool_attachment_sync,
-    persist_user_message_with_attachments_sync,
+    BlobStorage, list_session_attachments_sync, load_attachment_blob_sync, load_attachment_sync,
+    persist_tool_attachment_sync, persist_user_message_with_attachments_sync,
 };
 
 use crate::compactions::{append_compaction_sync, load_compactions_sync, prepare_compaction};
@@ -65,7 +65,7 @@ pub fn redact_tool_arguments(arguments: &Value) -> Value {
     security_redact::redact_json_value(arguments)
 }
 
-/// 对工具输出深拷贝脱敏：文本、`display_text` 与 `ToolImageRef` 字段清洗内联凭据，URL 图片清洗 userinfo 与敏感查询参数，残余 Base64 剥离为占位文本。
+/// 对工具输出深拷贝脱敏：文本与 `display_text` 清洗内联凭据，URL 图片清洗 userinfo 与敏感查询参数，残余 Base64 剥离为占位文本。
 #[must_use]
 pub fn redact_tool_output(output: &ToolOutput) -> ToolOutput {
     redact::redact_tool_output(output)
@@ -559,6 +559,21 @@ impl Storage for SqliteStorage {
             let blobs = self.blobs.clone();
             self.run_blocking("load_attachment", move |conn| {
                 load_attachment_sync(conn, &blobs, &sid, &aid)
+            })
+            .await
+        })
+    }
+
+    fn load_attachment_blob<'a>(
+        &'a self,
+        sha256: &'a str,
+    ) -> BoxFuture<'a, Result<Option<AttachmentBlob>, CoreError>> {
+        Box::pin(async move {
+            validate_non_empty("sha256", sha256)?;
+            let hash = sha256.to_owned();
+            let blobs = self.blobs.clone();
+            self.run_blocking("load_attachment_blob", move |conn| {
+                load_attachment_blob_sync(conn, &blobs, &hash)
             })
             .await
         })

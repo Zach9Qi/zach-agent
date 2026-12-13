@@ -13,26 +13,14 @@ export type ParsedReadTextOutput =
       truncatedNotice?: string;
     };
 
-export type ParsedReadImage =
-  | {
-      kind: "local_file";
-      displayPath: string;
-      mediaType: string;
-      width: number;
-      height: number;
-      byteSize: number;
-      summaryText?: string;
-    }
-  | {
-      kind: "attachment";
-      attachmentId: string;
-      mediaType: string;
-      width: number;
-      height: number;
-      byteSize: number;
-      sourceLabel?: string;
-      summaryText?: string;
-    };
+export interface ParsedReadImage {
+  sha256: string;
+  mediaType: string;
+  width: number;
+  height: number;
+  byteSize: number;
+  summaryText?: string;
+}
 
 const READ_LINE_RE = /^\s*(\d+)\| (.*)$/;
 const READ_TRUNCATED_RE = /\n(\[truncated: showing lines \d+-\d+ of \d+;[^\]]*\])$/;
@@ -58,30 +46,18 @@ export function extractReadImage(output: ToolOutputDto | undefined): ParsedReadI
       if (
         !SAFE_IMAGE_MIME_TYPES.has(ref.mediaType.toLowerCase()) ||
         ref.width <= 0 ||
-        ref.height <= 0
+        ref.height <= 0 ||
+        ref.sha256.length === 0
       ) {
         continue;
       }
-      if (ref.kind === "local_file" && ref.displayPath.length > 0) {
-        extracted = {
-          kind: "local_file",
-          displayPath: ref.displayPath,
-          mediaType: ref.mediaType,
-          width: ref.width,
-          height: ref.height,
-          byteSize: ref.byteSize,
-        };
-      } else if (ref.kind === "attachment" && ref.attachmentId.length > 0) {
-        extracted = {
-          kind: "attachment",
-          attachmentId: ref.attachmentId,
-          mediaType: ref.mediaType,
-          width: ref.width,
-          height: ref.height,
-          byteSize: ref.byteSize,
-          ...(ref.sourceLabel ? { sourceLabel: ref.sourceLabel } : {}),
-        };
-      }
+      extracted = {
+        sha256: ref.sha256,
+        mediaType: ref.mediaType,
+        width: ref.width,
+        height: ref.height,
+        byteSize: ref.byteSize,
+      };
     }
   }
   if (!extracted) return null;

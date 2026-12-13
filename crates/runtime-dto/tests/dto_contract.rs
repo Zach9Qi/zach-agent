@@ -371,28 +371,20 @@ fn image_attachment_dtos_redaction_and_zero_null_contract() {
 
 #[test]
 fn tool_image_ref_dto_omits_host_path_and_base64() {
-    // ToolOutputDto：彻底禁止 Base64 与宿主机绝对路径透出，支持 ImageRef 轻量化投影
+    // ToolOutputDto：彻底禁止 Base64 与宿主机绝对路径透出，支持统一 ToolImageRef 轻量化投影
+    let sha = "a".repeat(64);
     let raw_out = ToolOutput {
         content: vec![
             ToolResultContent::Image(ImageSource::Base64 {
                 media_type: "image/png".into(),
                 data: "SECRET_RAW_BASE64".into(),
             }),
-            ToolResultContent::ImageRef(ToolImageRef::LocalFile {
-                path: "/Users/alice/secret_repo/sub/pic.png".into(),
-                display_path: "sub/pic.png".into(),
-                media_type: "image/png".into(),
-                width: 64,
-                height: 32,
-                byte_size: 512,
-            }),
-            ToolResultContent::ImageRef(ToolImageRef::Attachment {
-                attachment_id: "tool-att-9".into(),
+            ToolResultContent::ImageRef(ToolImageRef {
+                sha256: sha.clone(),
                 media_type: "image/webp".into(),
                 width: 100,
                 height: 80,
                 byte_size: 1024,
-                source_label: None,
             }),
         ],
         is_error: false,
@@ -402,7 +394,6 @@ fn tool_image_ref_dto_omits_host_path_and_base64() {
     let dto_json = serde_json::to_value(&dto).unwrap();
     let dto_str = dto_json.to_string();
     assert!(!dto_str.contains("SECRET_RAW_BASE64"));
-    assert!(!dto_str.contains("/Users/alice/secret_repo"));
     assert!(!contains_json_null(&dto_json));
     assert_eq!(
         dto.content[0],
@@ -415,22 +406,7 @@ fn tool_image_ref_dto_omits_host_path_and_base64() {
         json!({
             "type": "image_ref",
             "imageRef": {
-                "kind": "local_file",
-                "displayPath": "sub/pic.png",
-                "mediaType": "image/png",
-                "width": 64,
-                "height": 32,
-                "byteSize": 512
-            }
-        })
-    );
-    assert_eq!(
-        dto_json["content"][2],
-        json!({
-            "type": "image_ref",
-            "imageRef": {
-                "kind": "attachment",
-                "attachmentId": "tool-att-9",
+                "sha256": sha,
                 "mediaType": "image/webp",
                 "width": 100,
                 "height": 80,
@@ -470,9 +446,10 @@ fn attachment_dtos_export_clean_ts_without_null_outputs() {
     assert!(!img_src_ts.contains("base64") && img_src_ts.contains("url"));
     let tool_ref_ts = runtime_dto::ToolImageRefDto::decl(&cfg);
     assert!(
-        tool_ref_ts.contains("local_file")
-            && tool_ref_ts.contains("displayPath")
-            && tool_ref_ts.contains("attachmentId")
+        tool_ref_ts.contains("sha256: string")
+            && tool_ref_ts.contains("mediaType: string")
+            && tool_ref_ts.contains("byteSize: number")
+            && !tool_ref_ts.contains("kind")
             && !tool_ref_ts.contains("null")
     );
 }
@@ -871,16 +848,16 @@ fn input_dtos_redact_debug_reject_legacy_fields_and_ipc_error_redacts_patterns()
         json!({ "kind": "other", "value": "x" })
     );
 
-    // T-131：ToolCallFinished 中的 ToolImageRef（LocalFile）投影不泄露绝对路径且序列化形态正确。
+    // T-139：ToolCallFinished 中的 ToolImageRef 投影仅保留扁平元数据且不含 kind。
+    let sha = "f".repeat(64);
     let img_ref_event = AgentEvent::ToolCallFinished {
         session_id: "s1".into(),
         step_index: 0,
         tool_use_id: "tu-img".into(),
         tool_name: "read".into(),
         output: ToolOutput {
-            content: vec![ToolResultContent::ImageRef(ToolImageRef::LocalFile {
-                path: "/host/abs/secret/pic.png".into(),
-                display_path: "pic.png".into(),
+            content: vec![ToolResultContent::ImageRef(ToolImageRef {
+                sha256: sha.clone(),
                 media_type: "image/png".into(),
                 width: 10,
                 height: 20,
@@ -892,9 +869,14 @@ fn input_dtos_redact_debug_reject_legacy_fields_and_ipc_error_redacts_patterns()
         duration_ms: 5,
     };
     let projected_ref = serde_json::to_value(project_agent_event(&img_ref_event).unwrap()).unwrap();
-    assert!(!projected_ref.to_string().contains("/host/abs/secret"));
     assert_eq!(
-        projected_ref["output"]["content"][0]["imageRef"]["kind"],
-        "local_file"
+        projected_ref["output"]["content"][0]["imageRef"],
+        json!({
+            "sha256": sha,
+            "mediaType": "image/png",
+            "width": 10,
+            "height": 20,
+            "byteSize": 128
+        })
     );
 }

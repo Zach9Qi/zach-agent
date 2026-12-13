@@ -7,8 +7,7 @@ use std::task::Poll;
 use agent_core::{
     CancelToken, CompactionDetails, CompactionRecord, CompactionRequest, ContentBlock, CoreError,
     Message, ModelProvider, ModelRequest, ModelStreamEvent, ResponseAccumulator, Role,
-    StoredMessage, ToolImageRef, ToolResultContent, compute_input_budget, effective_output_tokens,
-    now_unix_ms,
+    StoredMessage, ToolResultContent, compute_input_budget, effective_output_tokens, now_unix_ms,
 };
 
 use crate::config::{ContextManagerConfig, SUMMARY_OUTPUT_MAX_TOKENS, effective_budget_config};
@@ -205,17 +204,12 @@ fn format_message_for_transcript(item: &StoredMessage) -> String {
                             text_parts.push(clipped.to_owned());
                         }
                         ToolResultContent::Image(_) => text_parts.push("[image]".into()),
-                        ToolResultContent::ImageRef(img_ref) => match img_ref {
-                            ToolImageRef::LocalFile { display_path, .. } => {
-                                text_parts.push(format!("[image: {display_path}]"));
-                            }
-                            ToolImageRef::Attachment { source_label, .. } => {
-                                text_parts.push(format!(
-                                    "[image: {}]",
-                                    source_label.as_deref().unwrap_or("attachment")
-                                ));
-                            }
-                        },
+                        ToolResultContent::ImageRef(img_ref) => {
+                            text_parts.push(format!(
+                                "[image: {} {}x{}]",
+                                img_ref.media_type, img_ref.width, img_ref.height
+                            ));
+                        }
                     }
                 }
                 let status = if *is_error { "error" } else { "ok" };

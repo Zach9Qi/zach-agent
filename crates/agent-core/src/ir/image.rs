@@ -126,6 +126,22 @@ impl ImageFormat {
     }
 }
 
+/// 按内容寻址 `sha256` 加载的附件媒体类型与原始字节载荷（ADR-0031）。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AttachmentBlob {
+    pub media_type: String,
+    pub bytes: Vec<u8>,
+}
+
+/// 校验字符串是否为规范的 64 位小写十六进制 SHA-256 摘要。
+#[must_use]
+pub fn is_valid_sha256_hex(sha256: &str) -> bool {
+    sha256.len() == 64
+        && sha256
+            .bytes()
+            .all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+}
+
 /// 经二进制魔数与文件头校验提取的图片元数据。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct InspectedImage {
@@ -535,4 +551,30 @@ pub fn decode_base64_strict(input: &str) -> Result<Vec<u8>, CoreError> {
         }
     }
     Ok(out)
+}
+
+/// 零依赖标准 Base64 编码器（RFC 4648 标准字母表与规范 `=` 填充）。
+#[must_use]
+pub fn encode_base64(bytes: &[u8]) -> String {
+    const TABLE: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut out = String::with_capacity(bytes.len().div_ceil(3) * 4);
+    for chunk in bytes.chunks(3) {
+        let b0 = u32::from(chunk[0]);
+        let b1 = u32::from(chunk.get(1).copied().unwrap_or(0));
+        let b2 = u32::from(chunk.get(2).copied().unwrap_or(0));
+        let triple = (b0 << 16) | (b1 << 8) | b2;
+        out.push(char::from(TABLE[((triple >> 18) & 0x3F) as usize]));
+        out.push(char::from(TABLE[((triple >> 12) & 0x3F) as usize]));
+        out.push(if chunk.len() > 1 {
+            char::from(TABLE[((triple >> 6) & 0x3F) as usize])
+        } else {
+            '='
+        });
+        out.push(if chunk.len() > 2 {
+            char::from(TABLE[(triple & 0x3F) as usize])
+        } else {
+            '='
+        });
+    }
+    out
 }

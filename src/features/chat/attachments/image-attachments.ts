@@ -295,12 +295,6 @@ export function insertPendingImageRef(text: string, start: number, end: number, 
   return { text: `${text.slice(0, start)}${insertion}${text.slice(end)}`, cursor: start + insertion.length };
 }
 
-export function formatAttachmentBytes(bytes: number): string {
-  if (bytes < 1024) return `${bytes} B`;
-  if (bytes < 1024 * 1024) return `${Math.round(bytes / 1024)} KB`;
-  return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
-}
-
 export function recordLruCacheHit(order: string[], id: string): void {
   const idx = order.indexOf(id);
   if (idx !== -1) order.splice(idx, 1);

@@ -161,26 +161,15 @@ async fn in_memory_storage_rejects_inline_base64_messages_and_traces() {
             tool_name: "read".into(),
             arguments: json!({}),
             output: ToolOutput {
-                content: vec![
-                    ToolResultContent::ImageRef(ToolImageRef::LocalFile {
-                        path: "/repo/keys/sk-ant-api03-PARITYSECRET54/pic.png".into(),
-                        display_path: "keys/sk-proj-PARITYSECRET55/pic.png".into(),
-                        media_type: "image/png".into(),
-                        width: 10,
-                        height: 10,
-                        byte_size: 40,
-                    }),
-                    ToolResultContent::ImageRef(ToolImageRef::Attachment {
-                        attachment_id: "tool-att-parity".into(),
-                        media_type: "image/png".into(),
-                        width: 12,
-                        height: 12,
-                        byte_size: 50,
-                        source_label: Some("token=parity_tok_56".into()),
-                    }),
-                ],
+                content: vec![ToolResultContent::ImageRef(ToolImageRef {
+                    sha256: "b".repeat(64),
+                    media_type: "image/png".into(),
+                    width: 12,
+                    height: 12,
+                    byte_size: 50,
+                })],
                 is_error: false,
-                display_text: None,
+                display_text: Some("token=parity_tok_56".into()),
             },
             duration_ms: 5,
             status: TraceToolStatus::Completed,
@@ -197,19 +186,15 @@ async fn in_memory_storage_rejects_inline_base64_messages_and_traces() {
     let out = &loaded[0].tool_calls[0].output;
     assert!(matches!(
         &out.content[0],
-        ToolResultContent::ImageRef(ToolImageRef::LocalFile {
-            path,
-            display_path,
-            ..
-        }) if path == "/repo/keys/[REDACTED]/pic.png" && display_path == "keys/[REDACTED]/pic.png"
+        ToolResultContent::ImageRef(ToolImageRef {
+            sha256,
+            media_type,
+            width: 12,
+            height: 12,
+            byte_size: 50,
+        }) if sha256 == &"b".repeat(64) && media_type == "image/png"
     ));
-    assert!(matches!(
-        &out.content[1],
-        ToolResultContent::ImageRef(ToolImageRef::Attachment {
-            source_label: Some(label),
-            ..
-        }) if label == "token=[REDACTED]"
-    ));
+    assert_eq!(out.display_text.as_deref(), Some("token=[REDACTED]"));
 
     let bad_trace = TraceEntry {
         id: "tr-bad-b64".into(),

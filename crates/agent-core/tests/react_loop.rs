@@ -6844,7 +6844,7 @@ fn tool_dispatch_externalizes_base64_on_normal_and_after_tool_paths_and_degrades
     .expect("工具图片外置轮次应完成");
     assert_eq!(result.outcome, RunOutcome::Completed);
 
-    // 0. 实时 ToolCallFinished 事件同样不得携带裸 Base64，必须已转为 ImageRef::Attachment
+    // 0. 实时 ToolCallFinished 事件同样不得携带裸 Base64，必须已转为统一 ImageRef
     let finished_outputs: Vec<ToolOutput> = collector
         .events()
         .into_iter()
@@ -6861,8 +6861,8 @@ fn tool_dispatch_externalizes_base64_on_normal_and_after_tool_paths_and_degrades
     );
     assert!(matches!(
         &finished_outputs[0].content[1],
-        ToolResultContent::ImageRef(ToolImageRef::Attachment { attachment_id, .. })
-            if attachment_id == "tool-att-1"
+        ToolResultContent::ImageRef(ToolImageRef { sha256, media_type, width: 1, height: 1, .. })
+            if sha256 == &"0".repeat(64) && media_type == "image/png"
     ));
 
     // 1. 仅有效 Base64 进入 persist_tool_attachment，且 message_seq 严格等于 tool 消息 seq=2
@@ -6885,8 +6885,8 @@ fn tool_dispatch_externalizes_base64_on_normal_and_after_tool_paths_and_degrades
     let (c_ok, _) = tool_result_of(&msgs[2].message, "tu_ok");
     assert!(matches!(
         &c_ok[1],
-        ToolResultContent::ImageRef(ToolImageRef::Attachment { attachment_id, .. })
-            if attachment_id == "tool-att-1"
+        ToolResultContent::ImageRef(ToolImageRef { sha256, .. })
+            if sha256 == &recorded[0].1.sha256
     ));
     assert!(matches!(
         &c_ok[2],
@@ -6896,8 +6896,8 @@ fn tool_dispatch_externalizes_base64_on_normal_and_after_tool_paths_and_degrades
     assert!(hook_is_error);
     assert!(matches!(
         &c_hook[1],
-        ToolResultContent::ImageRef(ToolImageRef::Attachment { attachment_id, .. })
-            if attachment_id == "tool-att-2"
+        ToolResultContent::ImageRef(ToolImageRef { sha256, .. })
+            if sha256 == &recorded[1].1.sha256
     ));
 
     let traces = storage.traces();
@@ -6991,8 +6991,8 @@ fn tool_dispatch_externalizes_base64_during_post_return_drain_cancel() {
     assert!(!tool_output_contains_inline_base64(&record.output));
     assert!(matches!(
         record.output.content.as_slice(),
-        [ToolResultContent::ImageRef(ToolImageRef::Attachment { attachment_id, .. })]
-            if attachment_id == "tool-att-1"
+        [ToolResultContent::ImageRef(ToolImageRef { sha256, .. })]
+            if sha256 == &"0".repeat(64)
     ));
 
     let stored = storage.all_messages("sess_tool_drain_ext");
@@ -7058,8 +7058,8 @@ fn tool_dispatch_externalizes_base64_on_after_tool_cancel_and_error_paths() {
     let (cancel_tool_content, _) = tool_result_of(&cancel_msgs[2].message, "tu_c");
     assert!(matches!(
         cancel_tool_content,
-        [ToolResultContent::ImageRef(ToolImageRef::Attachment { attachment_id, .. })]
-            if attachment_id == "tool-att-1"
+        [ToolResultContent::ImageRef(ToolImageRef { sha256, .. })]
+            if sha256 == &"0".repeat(64)
     ));
     let cancel_traces = cancel_storage.traces();
     assert_eq!(
@@ -7071,8 +7071,8 @@ fn tool_dispatch_externalizes_base64_on_after_tool_cancel_and_error_paths() {
     ));
     assert!(matches!(
         cancel_traces[0].tool_calls[0].output.content.as_slice(),
-        [ToolResultContent::ImageRef(ToolImageRef::Attachment { attachment_id, .. })]
-            if attachment_id == "tool-att-1"
+        [ToolResultContent::ImageRef(ToolImageRef { sha256, .. })]
+            if sha256 == &"0".repeat(64)
     ));
 
     // 2. after_tool 返回非取消 CoreError：persist_partial_on_error 与 Failed Trace 同样不得存裸 Base64
@@ -7105,8 +7105,8 @@ fn tool_dispatch_externalizes_base64_on_after_tool_cancel_and_error_paths() {
     let (err_tool_content, _) = tool_result_of(&err_msgs[2].message, "tu_e");
     assert!(matches!(
         err_tool_content,
-        [ToolResultContent::ImageRef(ToolImageRef::Attachment { attachment_id, .. })]
-            if attachment_id == "tool-att-1"
+        [ToolResultContent::ImageRef(ToolImageRef { sha256, .. })]
+            if sha256 == &"0".repeat(64)
     ));
     let err_traces = err_storage.traces();
     assert!(!tool_output_contains_inline_base64(
@@ -7114,8 +7114,8 @@ fn tool_dispatch_externalizes_base64_on_after_tool_cancel_and_error_paths() {
     ));
     assert!(matches!(
         err_traces[0].tool_calls[0].output.content.as_slice(),
-        [ToolResultContent::ImageRef(ToolImageRef::Attachment { attachment_id, .. })]
-            if attachment_id == "tool-att-1"
+        [ToolResultContent::ImageRef(ToolImageRef { sha256, .. })]
+            if sha256 == &"0".repeat(64)
     ));
 }
 

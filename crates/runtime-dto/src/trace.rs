@@ -58,70 +58,29 @@ pub enum ImageSourceDto {
 
 /// 工具结果中的轻量化图片引用 DTO（不含 Base64 载荷，且不暴露宿主机绝对路径）。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(
-    tag = "kind",
-    rename_all = "snake_case",
-    rename_all_fields = "camelCase"
-)]
+#[serde(rename_all = "camelCase")]
 #[cfg_attr(
     feature = "ts-export",
     derive(ts_rs::TS),
     ts(export, export_to = "chat/")
 )]
-pub enum ToolImageRefDto {
-    LocalFile {
-        display_path: String,
-        media_type: String,
-        width: u32,
-        height: u32,
-        #[cfg_attr(feature = "ts-export", ts(type = "number"))]
-        byte_size: u64,
-    },
-    Attachment {
-        attachment_id: String,
-        media_type: String,
-        width: u32,
-        height: u32,
-        #[cfg_attr(feature = "ts-export", ts(type = "number"))]
-        byte_size: u64,
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        #[cfg_attr(feature = "ts-export", ts(optional))]
-        source_label: Option<String>,
-    },
+pub struct ToolImageRefDto {
+    pub sha256: String,
+    pub media_type: String,
+    pub width: u32,
+    pub height: u32,
+    #[cfg_attr(feature = "ts-export", ts(type = "number"))]
+    pub byte_size: u64,
 }
 
 impl From<ToolImageRef> for ToolImageRefDto {
     fn from(value: ToolImageRef) -> Self {
-        match value {
-            ToolImageRef::LocalFile {
-                path: _,
-                display_path,
-                media_type,
-                width,
-                height,
-                byte_size,
-            } => Self::LocalFile {
-                display_path: security_redact::redact_text(&display_path),
-                media_type,
-                width,
-                height,
-                byte_size,
-            },
-            ToolImageRef::Attachment {
-                attachment_id,
-                media_type,
-                width,
-                height,
-                byte_size,
-                source_label,
-            } => Self::Attachment {
-                attachment_id,
-                media_type,
-                width,
-                height,
-                byte_size,
-                source_label: source_label.map(|label| security_redact::redact_text(&label)),
-            },
+        Self {
+            sha256: value.sha256,
+            media_type: value.media_type,
+            width: value.width,
+            height: value.height,
+            byte_size: value.byte_size,
         }
     }
 }

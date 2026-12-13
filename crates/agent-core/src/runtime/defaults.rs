@@ -6,9 +6,10 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use crate::error::CoreError;
 use crate::ir::{
-    ApprovalMode, AttachmentCleanupReport, AttachmentContent, CompactionRecord, ContextTelemetry,
-    FileSnapshotRecord, Message, NewAttachment, Role, SessionAttachmentRecord, SessionRecord,
-    StoredMessage, TokenUsage, TraceEntry, TurnOutcomeRecord, validate_new_attachments,
+    ApprovalMode, AttachmentBlob, AttachmentCleanupReport, AttachmentContent, CompactionRecord,
+    ContextTelemetry, FileSnapshotRecord, Message, NewAttachment, Role, SessionAttachmentRecord,
+    SessionRecord, StoredMessage, TokenUsage, TraceEntry, TurnOutcomeRecord,
+    validate_new_attachments,
 };
 use crate::spi::{
     AttachmentMessageBuilder, BoxFuture, Context, ContextInput, PreparedContext, Storage,
@@ -232,6 +233,20 @@ impl Storage for NoopStorage {
             if session_id.trim().is_empty() || attachment_id.trim().is_empty() {
                 return Err(CoreError::InvalidInput {
                     message: "session_id 与 attachment_id 不能为空".into(),
+                });
+            }
+            Ok(None)
+        })
+    }
+
+    fn load_attachment_blob<'a>(
+        &'a self,
+        sha256: &'a str,
+    ) -> BoxFuture<'a, Result<Option<AttachmentBlob>, CoreError>> {
+        Box::pin(async move {
+            if sha256.trim().is_empty() {
+                return Err(CoreError::InvalidInput {
+                    message: "sha256 不能为空".into(),
                 });
             }
             Ok(None)

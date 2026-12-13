@@ -398,8 +398,7 @@ export function formatToolOutput(output: ToolOutputDto): string {
       if (item.type === "text") return item.text;
       if (item.type === "image") return `[图片] ${item.source.url}`;
       const ref = item.imageRef;
-      const label = ref.kind === "local_file" ? ref.displayPath : (ref.sourceLabel ?? ref.attachmentId);
-      return `[图片] ${label} (${ref.mediaType}, ${ref.width}×${ref.height})`;
+      return `[图片] ${ref.mediaType} (${ref.width}×${ref.height})`;
     })
     .join("\n");
 }

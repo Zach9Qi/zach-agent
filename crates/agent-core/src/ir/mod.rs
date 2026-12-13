@@ -89,29 +89,14 @@ pub enum ImageSource {
     Url { url: String },
 }
 
-/// 工具返回的轻量化图片引用，严禁携带原始 Base64 载荷落盘或过 IPC（ADR-0030）。
+/// 工具返回的轻量化图片引用，统一按 SHA-256 外置去重存储，严禁携带原始 Base64 载荷或宿主机绝对路径（ADR-0031）。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(tag = "kind", rename_all = "snake_case")]
-pub enum ToolImageRef {
-    /// 工作区本地图片：原件驻留工作区磁盘，运行期按安全策略复读水化。
-    LocalFile {
-        path: String,
-        display_path: String,
-        media_type: String,
-        width: u32,
-        height: u32,
-        byte_size: u64,
-    },
-    /// 无本地原件的二进制工具图片：经 `tool_dispatch` 外置进统一 `attachment_blobs`。
-    Attachment {
-        attachment_id: String,
-        media_type: String,
-        width: u32,
-        height: u32,
-        byte_size: u64,
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        source_label: Option<String>,
-    },
+pub struct ToolImageRef {
+    pub sha256: String,
+    pub media_type: String,
+    pub width: u32,
+    pub height: u32,
+    pub byte_size: u64,
 }
 
 /// 工具执行结果的单个内容项（文本、外置图片引用或运行期水化图片）。
@@ -123,42 +108,8 @@ pub enum ToolResultContent {
     ImageRef(ToolImageRef),
 }
 
-fn redact_tool_image_ref<FText>(img_ref: &ToolImageRef, map_text: &mut FText) -> ToolImageRef
-where
-    FText: FnMut(&str) -> String,
-{
-    match img_ref {
-        ToolImageRef::LocalFile {
-            path,
-            display_path,
-            media_type,
-            width,
-            height,
-            byte_size,
-        } => ToolImageRef::LocalFile {
-            path: map_text(path),
-            display_path: map_text(display_path),
-            media_type: media_type.clone(),
-            width: *width,
-            height: *height,
-            byte_size: *byte_size,
-        },
-        ToolImageRef::Attachment {
-            attachment_id,
-            media_type,
-            width,
-            height,
-            byte_size,
-            source_label,
-        } => ToolImageRef::Attachment {
-            attachment_id: attachment_id.clone(),
-            media_type: media_type.clone(),
-            width: *width,
-            height: *height,
-            byte_size: *byte_size,
-            source_label: source_label.as_deref().map(map_text),
-        },
-    }
+fn redact_tool_image_ref(img_ref: &ToolImageRef) -> ToolImageRef {
+    img_ref.clone()
 }
 
 fn map_tool_result_item<FText, FUrl>(
@@ -187,7 +138,7 @@ where
             }
         }
         ToolResultContent::ImageRef(img_ref) => {
-            ToolResultContent::ImageRef(redact_tool_image_ref(img_ref, map_text))
+            ToolResultContent::ImageRef(redact_tool_image_ref(img_ref))
         }
     }
 }
@@ -228,7 +179,7 @@ impl ToolOutput {
         }
     }
 
-    /// 统一遍历输出内容项、图片引用字符串（路径/来源标签）与展示文本执行变换（保留图片块结构供 DTO 再转换）。
+    /// 统一遍历输出内容项与展示文本执行变换（保留 `ToolImageRef` 结构供 DTO 再转换）。
     #[must_use]
     pub fn map_text_and_url_with_display<FText, FUrl, FDisplay>(
         &self,
@@ -244,7 +195,7 @@ impl ToolOutput {
         self.map_inner(map_text, map_url, map_display, false)
     }
 
-    /// 统一执行落盘前脱敏并剥离任何残余内联 `Base64` 图片，覆盖文本、`display_text`、URL 与 `ToolImageRef` 字段。
+    /// 统一执行落盘前脱敏并剥离任何残余内联 `Base64` 图片，覆盖文本、`display_text` 与 URL。
     #[must_use]
     pub fn sanitize_for_persistence<FText, FUrl, FDisplay>(
         &self,

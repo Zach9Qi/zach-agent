@@ -7,7 +7,6 @@ pub(super) mod prep;
 #[cfg(not(test))]
 mod prep;
 
-use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 
 use agent_core::{AgentRuntime, NewAttachment, Storage, lock_unpoisoned, now_unix_ms};
@@ -16,7 +15,6 @@ use crate::dto::{
     CancelRunAck, CancelRunInput, IpcError, SendMessageInput, SessionAttachmentDto, StartRunAck,
     to_ipc_error,
 };
-use crate::workspace::validate_and_canonicalize_workspace_root;
 
 use super::cost_support::RuntimeCostCalculator;
 use super::image_hydration::PreloadedStep0Images;
@@ -74,12 +72,7 @@ impl ChatRuntime {
             .await?;
 
         let preflight_ctx = self
-            .prepare_turn_images(
-                &session_id,
-                is_new_session,
-                &prep,
-                &policy_snapshot.protected_paths,
-            )
+            .prepare_turn_images(&session_id, is_new_session, &prep)
             .await?;
         let image_budget = preflight_ctx.budget;
         let preflight_images = preflight_ctx.prepared;
@@ -222,21 +215,7 @@ impl ChatRuntime {
         session_id: &str,
         is_new_session: bool,
         prep: &prep::ValidatedRunPrep,
-        protected_paths: &[String],
     ) -> Result<TurnImagePreflight, IpcError> {
-        let existing_workspace_root = if is_new_session {
-            None
-        } else {
-            self.sessions
-                .storage()
-                .get_session(session_id)
-                .await
-                .map_err(|err| to_ipc_error(&err))?
-                .and_then(|s| s.workspace_root)
-                .as_deref()
-                .and_then(|raw| validate_and_canonicalize_workspace_root(raw).ok())
-                .map(PathBuf::from)
-        };
         let budget = ProviderImageBudget::for_connection(
             prep.model.active.active_profile.preset,
             prep.model.active.active_connection.protocol.into(),
@@ -247,8 +226,6 @@ impl ChatRuntime {
             session_id,
             is_new_session,
             supports_vision: prep.model.active.supports_vision,
-            workspace_root: existing_workspace_root.as_deref(),
-            protected_paths,
             budget,
             new_attachments: &prep.new_attachments,
         })

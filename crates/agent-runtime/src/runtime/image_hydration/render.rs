@@ -7,11 +7,10 @@ use super::{ImageSlot, SlotSource, SlotState};
 const ANIMATED_GIF_NOTICE: &str = "[animated GIF: first frame extracted]";
 
 pub(super) fn tool_image_label(img_ref: &ToolImageRef) -> &str {
-    match img_ref {
-        ToolImageRef::LocalFile { display_path, .. } => display_path.as_str(),
-        ToolImageRef::Attachment { source_label, .. } => {
-            source_label.as_deref().unwrap_or("attachment")
-        }
+    if img_ref.sha256.is_empty() {
+        "attachment"
+    } else {
+        img_ref.sha256.as_str()
     }
 }
 

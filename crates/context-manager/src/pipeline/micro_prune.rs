@@ -163,27 +163,10 @@ fn build_pruned_tool_image_notice(source_hint: &str, source: &ImageSource) -> St
 }
 
 fn build_pruned_image_ref_notice(source_hint: &str, img_ref: &ToolImageRef) -> String {
-    let detail = match img_ref {
-        ToolImageRef::LocalFile {
-            display_path,
-            media_type,
-            width,
-            height,
-            byte_size,
-            ..
-        } => format!("{display_path} {width}x{height} {byte_size}B {media_type}"),
-        ToolImageRef::Attachment {
-            source_label,
-            media_type,
-            width,
-            height,
-            byte_size,
-            ..
-        } => format!(
-            "{} {width}x{height} {byte_size}B {media_type}",
-            source_label.as_deref().unwrap_or("attachment")
-        ),
-    };
+    let detail = format!(
+        "{}x{} {}B {}",
+        img_ref.width, img_ref.height, img_ref.byte_size, img_ref.media_type
+    );
     format_folded_tool_image_notice(source_hint, &detail)
 }
 

@@ -4,8 +4,8 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 
 use agent_core::{
-    AttachmentCleanupReport, AttachmentContent, AttachmentMessageBuilder, CompactionRecord,
-    ContentBlock, FileSnapshotRecord, Message, NewAttachment, Role, SecretString,
+    AttachmentBlob, AttachmentCleanupReport, AttachmentContent, AttachmentMessageBuilder,
+    CompactionRecord, ContentBlock, FileSnapshotRecord, Message, NewAttachment, Role, SecretString,
     SessionAttachmentRecord, SessionRecord, Storage, StoredMessage, ToolImageRef,
     ToolResultContent, TraceEntry, TurnOutcomeRecord, decode_base64_strict,
     message_contains_inline_base64, tool_output_contains_inline_base64,
@@ -846,7 +846,7 @@ async fn read_tool_local_file_hydrates_for_model_without_persisting_base64_or_le
         }
     ));
 
-    // 1. Live 事件 DTO 仅传回 LocalFile 元信息，绝不携带 Base64 与宿主机绝对路径
+    // 1. Live 事件 DTO 仅传回 sha256 外部化元信息，绝不携带 Base64 与宿主机绝对路径
     let finished_output = envs
         .iter()
         .find_map(|e| match &e.event {
@@ -860,14 +860,14 @@ async fn read_tool_local_file_hydrates_for_model_without_persisting_base64_or_le
     assert!(matches!(
         finished_output.content.get(1),
         Some(ToolResultContentDto::ImageRef {
-            image_ref: ToolImageRefDto::LocalFile {
-                display_path,
+            image_ref: ToolImageRefDto {
+                sha256,
                 media_type,
                 width: 1,
                 height: 1,
                 ..
             }
-        }) if display_path == "sample.png" && media_type == "image/png"
+        }) if sha256.len() == 64 && media_type == "image/png"
     ));
 
     // 2. 存储消息与 Trace 零 Base64；模型第 2 步请求收到由 ImageHydrationHook 水化后的 Base64 图片
@@ -941,13 +941,12 @@ async fn tool_attachment_get_data_lru_eviction_and_cross_session_isolation() {
                     role: Role::Tool,
                     content: vec![ContentBlock::ToolResult {
                         tool_use_id: "tu_1".into(),
-                        content: vec![ToolResultContent::ImageRef(ToolImageRef::Attachment {
-                            attachment_id: rec.id.clone(),
+                        content: vec![ToolResultContent::ImageRef(ToolImageRef {
+                            sha256: rec.sha256.clone(),
                             media_type: rec.media_type.clone(),
                             width: rec.width,
                             height: rec.height,
                             byte_size: rec.byte_size,
-                            source_label: Some("browser:shot".into()),
                         })],
                         is_error: false,
                     }],
@@ -958,7 +957,7 @@ async fn tool_attachment_get_data_lru_eviction_and_cross_session_isolation() {
         .await
         .unwrap();
 
-    // 1. 同会话读取活跃 ToolImageRef::Attachment 成功；跨会话越权被拒绝
+    // 1. 同会话读取活跃工具图片附件成功，且按内容 sha256 实体 blob 可水化；跨会话越权被拒绝
     let active = runtime
         .get_attachment_data(GetAttachmentDataInput {
             session_id: "s-owner".into(),
@@ -973,6 +972,13 @@ async fn tool_attachment_get_data_lru_eviction_and_cross_session_isolation() {
             .as_deref()
             .is_some_and(|u| u.starts_with("data:image/png;base64,"))
     );
+    assert!(
+        storage
+            .load_attachment_blob(&rec.sha256)
+            .await
+            .unwrap()
+            .is_some()
+    );
 
     let cross_err = runtime
         .get_attachment_data(GetAttachmentDataInput {
@@ -983,19 +989,32 @@ async fn tool_attachment_get_data_lru_eviction_and_cross_session_isolation() {
         .expect_err("跨会话访问工具图片附件必须被 InvalidInput 拒绝");
     assert_eq!(cross_err.code, IpcErrorCode::InvalidInput);
 
-    // 2. 配额 LRU 淘汰后，同会话（历史仍引用）返回 Missing；跨会话依然是 InvalidInput
+    // 2. 配额 LRU 淘汰后，实体 blob 与会话引用均已删除；同会话/跨会话按旧 id 回查均返回 InvalidInput
     let report = storage.cleanup_attachments(0, &[]).await.unwrap();
     assert_eq!(report.deleted_attachments, 1);
+    assert!(
+        storage
+            .load_attachment_blob(&rec.sha256)
+            .await
+            .unwrap()
+            .is_none()
+    );
+    assert!(
+        storage
+            .load_attachment("s-owner", &rec.id)
+            .await
+            .unwrap()
+            .is_none()
+    );
 
-    let missing = runtime
+    let owner_after = runtime
         .get_attachment_data(GetAttachmentDataInput {
             session_id: "s-owner".into(),
             attachment_id: rec.id.clone(),
         })
         .await
-        .unwrap();
-    assert_eq!(missing.status, AttachmentDataStatusDto::Missing);
-    assert!(missing.data_url.is_none());
+        .expect_err("淘汰清理后工具旧 attachment_id 不再回查消息返回 InvalidInput");
+    assert_eq!(owner_after.code, IpcErrorCode::InvalidInput);
 
     let cross_after = runtime
         .get_attachment_data(GetAttachmentDataInput {
@@ -1276,6 +1295,12 @@ impl Storage for CountingAttachmentStorage {
     ) -> agent_core::BoxFuture<'a, Result<Option<AttachmentContent>, agent_core::CoreError>> {
         self.load_attachment_calls.fetch_add(1, Ordering::SeqCst);
         self.inner.load_attachment(session_id, attachment_id)
+    }
+    fn load_attachment_blob<'a>(
+        &'a self,
+        sha256: &'a str,
+    ) -> agent_core::BoxFuture<'a, Result<Option<AttachmentBlob>, agent_core::CoreError>> {
+        self.inner.load_attachment_blob(sha256)
     }
     fn cleanup_attachments<'a>(
         &'a self,
@@ -1745,7 +1770,7 @@ async fn unclosed_trailing_tool_image_after_failure_is_counted_in_next_turn_pref
         // Turn 1 (10张) + Turn 2 (9张)
         MockReply::sse(anthropic_sse_text("前10张已存")),
         MockReply::sse(anthropic_sse_text("19张已存")),
-        // Turn 3 (step 0 调用 read 返回 LocalFile 工具图，step 1 上游 400 失败使末尾停留在未闭合 Role::Tool)
+        // Turn 3 (step 0 调用 read 产生单轨 sha256 工具图，step 1 上游 400 失败使末尾停留在未闭合 Role::Tool)
         MockReply::sse(sse_redacted_then_tool_use(
             "tu_trailing",
             "read",
@@ -1840,7 +1865,7 @@ async fn unclosed_trailing_tool_image_after_failure_is_counted_in_next_turn_pref
         .await
         .unwrap()
         .len();
-    assert_eq!(att_count_before, 19);
+    assert_eq!(att_count_before, 20);
 
     // Turn 4: 历史已有 19 张 User 图 + 1 张尾部未闭合活跃 Role::Tool 图 = 20 张；再发 1 张必须同步拒收且零脏消息
     let (s4, _c4) = capture_channel(Some(Arc::clone(&runtime)));

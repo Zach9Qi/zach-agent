@@ -6,10 +6,15 @@ import type { ToolOutputDto } from "@/types/ipc-chat";
 import type { TerminalShellSyntax } from "@/types/ipc-terminal";
 import type { TimelineToolCall } from "@/types/ui-chat";
 
-import { AttachmentUiContext, type AttachmentUiContextValue } from "./attachments/use-composer-attachments";
-import { DetailOpenProvider } from "./timeline/detail-open-context";
 import { InlineTerminalDetail, TerminalLiveOutput } from "./timeline/tool-details";
 import { presentTool } from "./timeline/tool-presenters";
+
+interface TauriConvertWindow extends Window {
+  isTauri?: boolean;
+  __TAURI_INTERNALS__?: {
+    convertFileSrc?: (filePath: string, protocol?: string) => string;
+  };
+}
 
 function call(
   toolName: string,
@@ -59,6 +64,9 @@ function renderDetail(
 }
 
 afterEach(() => {
+  const win = window as TauriConvertWindow;
+  delete win.isTauri;
+  delete win.__TAURI_INTERNALS__;
   vi.restoreAllMocks();
 });
 
@@ -114,82 +122,70 @@ describe("presentTool 展开区（组件渲染、交互与安全边界）", () =
     expect(screen.getByRole("region", { name: "详情" })).toHaveTextContent("执行中");
   });
 
-  it("read 图片：支持 LocalFile、Attachment 加载/重试/缺失态，并拒绝 SVG", () => {
-    const { unmount: unmountLocal } = renderDetail(
-      call("read", { path: "assets/arch.png" }, {
+  it("read 图片：经 attachmentUrl 懒加载原图，支持缺失/错误降级，并拒绝 SVG 与零尺寸", () => {
+    const validSha = "a".repeat(64);
+    const makeImageCall = (
+      path: string,
+      imageRef: { sha256: string; mediaType: string; width: number; height: number; byteSize: number },
+    ) =>
+      call("read", { path }, {
         content: [
-          { type: "text", text: "[image assets/arch.png 800x600 2048B]" },
-          { type: "image_ref", imageRef: { kind: "local_file", displayPath: "assets/arch.png", mediaType: "image/png", width: 800, height: 600, byteSize: 2048 } },
+          { type: "text", text: `[image ${path} ${imageRef.width}x${imageRef.height} ${imageRef.byteSize}B]` },
+          { type: "image_ref", imageRef },
         ],
-      }),
-    );
-    const localRegion = screen.getByRole("region", { name: "详情" });
-    expect(localRegion).toHaveTextContent("image/png · 800 × 600 · 2 KB");
-    expect(localRegion).toHaveTextContent("工作区本地原图");
-    expect(screen.queryByRole("img")).toBeNull();
-    unmountLocal();
-
-    const ensureAttachmentData = vi.fn();
-    const mkCtx = (status: "loading" | "active" | "missing" | "error", dataUrl: string | null): AttachmentUiContextValue => ({
-      openLightbox: () => undefined,
-      ensureAttachmentData,
-      getCachedDataUrl: () => ({ status, dataUrl }),
-    });
-    const attCall = () =>
-      call("read", { path: "shot.png" }, {
-        content: [{ type: "image_ref", imageRef: { kind: "attachment", attachmentId: "tool-att-1", mediaType: "image/png", width: 640, height: 480, byteSize: 4096, sourceLabel: "browser:shot" } }],
       });
 
-    const { rerender, unmount: unmountAtt } = render(
-      <AttachmentUiContext.Provider value={mkCtx("active", "data:image/png;base64,QUJD")}>
-        <section aria-label="详情">{presentTool(attCall()).detail}</section>
-      </AttachmentUiContext.Provider>,
+    // 非桌面环境时 attachmentUrl 返回 null -> 直接降级「图片不可用」
+    const nonDesktop = renderDetail(
+      makeImageCall("shot.png", { sha256: validSha, mediaType: "image/png", width: 640, height: 480, byteSize: 4096 }),
     );
-    expect(ensureAttachmentData).toHaveBeenCalledWith({ id: "tool-att-1" });
-    expect((screen.getByRole("img", { name: "shot.png" }) as HTMLImageElement).src).toBe("data:image/png;base64,QUJD");
-
-    rerender(
-      <AttachmentUiContext.Provider value={mkCtx("missing", null)}>
-        <section aria-label="详情">{presentTool(attCall()).detail}</section>
-      </AttachmentUiContext.Provider>,
-    );
-    expect(screen.getByRole("region", { name: "详情" })).toHaveTextContent("本地图片已清理或缺失");
+    expect(screen.getByRole("region", { name: "详情" })).toHaveTextContent("shot.png");
+    expect(screen.getByRole("region", { name: "详情" })).toHaveTextContent("图片不可用");
     expect(screen.queryByRole("img")).toBeNull();
+    nonDesktop.unmount();
 
-    rerender(
-      <AttachmentUiContext.Provider value={mkCtx("error", null)}>
-        <section aria-label="详情">{presentTool(attCall()).detail}</section>
-      </AttachmentUiContext.Provider>,
+    // 桌面桥接就绪时直接以 lazy loading <img src={attachmentUrl} /> 渲染，并在 onError 后切为「图片不可用」
+    const win = window as TauriConvertWindow;
+    win.isTauri = true;
+    win.__TAURI_INTERNALS__ = {
+      convertFileSrc: (filePath: string, protocol?: string) => `http://${protocol}.localhost/${filePath}`,
+    };
+    const desktop = renderDetail(
+      makeImageCall("shot.png", { sha256: validSha, mediaType: "image/png", width: 640, height: 480, byteSize: 4096 }),
     );
-    expect(screen.getByRole("region", { name: "详情" })).toHaveTextContent("本地图片加载失败");
-    fireEvent.click(screen.getByRole("button", { name: "重试" }));
-    expect(ensureAttachmentData).toHaveBeenCalledTimes(2);
-    unmountAtt();
+    const region = screen.getByRole("region", { name: "详情" });
+    expect(region).toHaveTextContent("shot.png");
+    expect(region).not.toHaveTextContent("640 × 480");
+    expect(region).not.toHaveTextContent("工作区本地原图");
+    const img = screen.getByRole("img", { name: "shot.png" }) as HTMLImageElement;
+    expect(img.src).toBe(`http://attachment.localhost/${validSha}.png`);
+    expect(img).toHaveAttribute("loading", "lazy");
 
-    ensureAttachmentData.mockClear();
-    const lazyTree = (open: boolean) => (
-      <AttachmentUiContext.Provider value={mkCtx("loading", null)}>
-        <DetailOpenProvider value={open}>
-          <section aria-label="详情">{presentTool(attCall()).detail}</section>
-        </DetailOpenProvider>
-      </AttachmentUiContext.Provider>
+    fireEvent.error(img);
+    expect(screen.getByRole("region", { name: "详情" })).toHaveTextContent("图片不可用");
+    expect(screen.queryByRole("img")).toBeNull();
+    desktop.unmount();
+
+    // 非法 sha256 即使在桌面环境也返回 null -> 降级「图片不可用」
+    const badHash = renderDetail(
+      makeImageCall("bad-hash.png", { sha256: "not-a-sha", mediaType: "image/png", width: 100, height: 100, byteSize: 10 }),
     );
-    const { rerender: rerenderLazy, unmount: unmountLazy } = render(lazyTree(false));
-    expect(ensureAttachmentData).not.toHaveBeenCalled();
-    rerenderLazy(lazyTree(true));
-    expect(ensureAttachmentData).toHaveBeenCalledWith({ id: "tool-att-1" });
-    unmountLazy();
+    expect(screen.getByRole("region", { name: "详情" })).toHaveTextContent("图片不可用");
+    expect(screen.queryByRole("img")).toBeNull();
+    badHash.unmount();
 
-    // 非安全光栅类型（如 SVG 脚本载体）绝不作为 img 渲染
-    renderDetail(
-      call("read", { path: "xss.svg" }, {
-        content: [
-          { type: "text", text: "[image xss.svg 10B]" },
-          { type: "image_ref", imageRef: { kind: "attachment", attachmentId: "tool-att-svg", mediaType: "image/svg+xml", width: 100, height: 100, byteSize: 10 } },
-        ],
-      }),
+    // 非安全光栅类型（如 SVG 脚本载体）与零尺寸绝不作为 img 渲染
+    const svgView = renderDetail(
+      makeImageCall("xss.svg", { sha256: validSha, mediaType: "image/svg+xml", width: 100, height: 100, byteSize: 10 }),
     );
     expect(screen.queryByRole("img")).toBeNull();
+    svgView.unmount();
+
+    const zeroDim = renderDetail(
+      makeImageCall("zero.png", { sha256: validSha, mediaType: "image/png", width: 0, height: 100, byteSize: 10 }),
+    );
+    expect(screen.queryByRole("img")).toBeNull();
+    zeroDim.unmount();
   });
 
   it("write：先展示出参再预览前 40 行（剥离末尾换行），支持结构化 diff 与运行中占位", () => {

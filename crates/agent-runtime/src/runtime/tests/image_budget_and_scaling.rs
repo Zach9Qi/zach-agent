@@ -1,7 +1,6 @@
 //! T-133 服务端图片分层预算、光栅缩放、动图 GIF 首帧静态化、超预算二次压小与淘汰测试。
 
 use std::collections::HashMap;
-use std::fs;
 use std::io::Cursor;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
@@ -27,7 +26,6 @@ use super::super::image_prepare::{
     ProviderImageBudget, base64_encoded_len, needs_raster_preparation, prepare_outbound_image,
 };
 use super::super::memory_storage::InMemoryStorage;
-use super::TempTestDir;
 
 fn build_test_rgb_image(width: u32, height: u32, noisy: bool) -> RgbImage {
     let mut img = RgbImage::new(width, height);
@@ -232,18 +230,39 @@ fn provider_image_budget_matches_all_connection_tiers() {
 }
 
 #[tokio::test]
-async fn tool_local_oversized_png_is_scaled_in_memory_without_mutating_disk() {
-    let dir = TempTestDir::new("img_scale_local");
+async fn tool_oversized_png_is_scaled_in_memory_without_mutating_stored_blob() {
+    let storage = Arc::new(InMemoryStorage::new());
+    storage
+        .create_session(agent_core::SessionRecord {
+            id: "s-scale".into(),
+            title: "scale".into(),
+            model: None,
+            workspace_root: None,
+            approval_mode: Default::default(),
+            created_at_ms: 1,
+            updated_at_ms: 1,
+        })
+        .await
+        .unwrap();
     let png_bytes = encode_test_png_rgb(2600, 1300, false);
-    let path = dir.path().join("wide.png");
-    fs::write(&path, &png_bytes).expect("写入大图失败");
+    let tool_att = storage
+        .persist_tool_attachment(
+            "s-scale",
+            1,
+            NewAttachment {
+                filename: "wide.png".into(),
+                media_type: "image/png".into(),
+                bytes: png_bytes.clone(),
+            },
+            10,
+        )
+        .await
+        .expect("写入工具图附件失败");
 
     let hook = ImageHydrationHook::new(
         "s-scale".into(),
-        Arc::new(InMemoryStorage::new()) as Arc<dyn Storage>,
+        Arc::clone(&storage) as Arc<dyn Storage>,
         None, // supports_vision == None（目录外自定义模型）必须正常水化放行
-        Some(dir.path().to_path_buf()),
-        Vec::new(),
         ProviderImageBudget::default(),
     );
 
@@ -251,9 +270,8 @@ async fn tool_local_oversized_png_is_scaled_in_memory_without_mutating_disk() {
         role: Role::Tool,
         content: vec![ContentBlock::ToolResult {
             tool_use_id: "tu_scale".into(),
-            content: vec![ToolResultContent::ImageRef(ToolImageRef::LocalFile {
-                path: path.to_string_lossy().into_owned(),
-                display_path: "wide.png".into(),
+            content: vec![ToolResultContent::ImageRef(ToolImageRef {
+                sha256: tool_att.sha256.clone(),
                 media_type: "image/png".into(),
                 width: 2600,
                 height: 1300,
@@ -277,8 +295,13 @@ async fn tool_local_oversized_png_is_scaled_in_memory_without_mutating_disk() {
     let info = inspect_image_bytes(&decoded).expect("合法缩放后图片");
     assert_eq!((info.width, info.height), (2000, 1000));
 
-    // 原盘文件保持一字未动
-    assert_eq!(fs::read(&path).expect("复读磁盘原件"), png_bytes);
+    // 存储原始附件字节保持一字未动
+    let stored_blob = storage
+        .load_attachment_blob(&tool_att.sha256)
+        .await
+        .expect("复读存储原件")
+        .expect("存储原件应存在");
+    assert_eq!(stored_blob.bytes, png_bytes);
 }
 
 #[test]
@@ -342,8 +365,6 @@ async fn animated_gif_extracts_first_frame_with_notice_while_static_gif_passes_t
         "s-gif".into(),
         storage as Arc<dyn Storage>,
         Some(true),
-        None,
-        Vec::new(),
         ProviderImageBudget::for_connection(
             ProviderPresetIdDto::Openai,
             ProtocolKind::OpenAiResponses,
@@ -418,8 +439,6 @@ async fn request_image_budget_uses_model_max_edge_and_rejects_excess_without_sil
         "s-many".into(),
         storage_many as Arc<dyn Storage>,
         Some(true),
-        None,
-        Vec::new(),
         ProviderImageBudget::for_connection(
             ProviderPresetIdDto::Anthropic,
             ProtocolKind::AnthropicMessages,
@@ -498,8 +517,6 @@ async fn request_image_budget_uses_model_max_edge_and_rejects_excess_without_sil
         "s-cnt".into(),
         storage_cnt as Arc<dyn Storage>,
         Some(true),
-        None,
-        Vec::new(),
         tight_count_budget,
     );
     let mut req_cnt = bare_request(vec![
@@ -535,13 +552,12 @@ async fn request_image_budget_uses_model_max_edge_and_rejects_excess_without_sil
             role: Role::Tool,
             content: vec![ContentBlock::ToolResult {
                 tool_use_id: "tu_1".into(),
-                content: vec![ToolResultContent::ImageRef(ToolImageRef::Attachment {
-                    attachment_id: tool_att.id,
+                content: vec![ToolResultContent::ImageRef(ToolImageRef {
+                    sha256: tool_att.sha256,
                     media_type: "image/png".into(),
                     width: 32,
                     height: 32,
                     byte_size: 100,
-                    source_label: Some("snap.png".into()),
                 })],
                 is_error: false,
             }],
@@ -585,8 +601,6 @@ async fn total_byte_budget_overflow_rejects_without_secondary_downscale_or_evict
         "s-total-bytes".into(),
         Arc::clone(&storage) as Arc<dyn Storage>,
         Some(true),
-        None,
-        Vec::new(),
         tight_budget,
     );
     let mut req = bare_request(vec![
@@ -807,8 +821,6 @@ async fn step0_preloaded_handover_takes_once_without_rereading_and_leaves_step1_
         "s-take".into(),
         Arc::clone(&counting) as Arc<dyn Storage>,
         Some(true),
-        None,
-        Vec::new(),
         ProviderImageBudget::default(),
         Arc::clone(&slot),
     );
@@ -861,8 +873,6 @@ async fn inline_base64_invalid_magic_and_pixel_bomb_are_degraded_not_passed_thro
         "s-raw-guard".into(),
         Arc::new(InMemoryStorage::new()) as Arc<dyn Storage>,
         Some(true),
-        None,
-        Vec::new(),
         ProviderImageBudget::default(),
     );
     let mut req = bare_request(vec![Message {
@@ -1197,13 +1207,12 @@ async fn preflight_active_history_aligns_with_context_manager_micro_prune_for_co
                 role: Role::Tool,
                 content: vec![ContentBlock::ToolResult {
                     tool_use_id: "tu_1".into(),
-                    content: vec![ToolResultContent::ImageRef(ToolImageRef::Attachment {
-                        attachment_id: tool_att.id.clone(),
+                    content: vec![ToolResultContent::ImageRef(ToolImageRef {
+                        sha256: tool_att.sha256.clone(),
                         media_type: "image/png".into(),
                         width: 16,
                         height: 16,
                         byte_size: tiny.len() as u64,
-                        source_label: Some("snap.png".into()),
                     })],
                     is_error: false,
                 }],
@@ -1227,8 +1236,6 @@ async fn preflight_active_history_aligns_with_context_manager_micro_prune_for_co
         session_id: "s-preflight-align",
         is_new_session: false,
         supports_vision: Some(true),
-        workspace_root: None,
-        protected_paths: &[],
         budget,
         new_attachments: std::slice::from_ref(&new_att),
     })
@@ -1315,8 +1322,6 @@ async fn preflight_active_history_aligns_with_context_manager_micro_prune_for_co
         session_id: "s-preflight-align",
         is_new_session: false,
         supports_vision: Some(true),
-        workspace_root: None,
-        protected_paths: &[],
         budget,
         new_attachments: &[new_att],
     })

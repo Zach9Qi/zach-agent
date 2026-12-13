@@ -72,13 +72,12 @@ async fn externalize_tool_image_item(
         .persist_tool_attachment(session_id, tool_message_seq, new_att, now_unix_ms())
         .await
     {
-        Ok(rec) => ToolResultContent::ImageRef(ToolImageRef::Attachment {
-            attachment_id: rec.id,
+        Ok(rec) => ToolResultContent::ImageRef(ToolImageRef {
+            sha256: rec.sha256,
             media_type: rec.media_type,
             width: rec.width,
             height: rec.height,
             byte_size: rec.byte_size,
-            source_label: Some(tool_name.to_owned()),
         }),
         Err(_) => ToolResultContent::Text(format!(
             "[image from tool {tool_name} | omitted: failed to externalize tool image]"
