@@ -135,7 +135,6 @@ async fn create_session_with_attachments(
                         byte_size: r[0].byte_size,
                         width: r[0].width,
                         height: r[0].height,
-                        reattached: false,
                     }],
                 }),
             )
@@ -155,7 +154,6 @@ fn image_ref_block(rec: &agent_core::SessionAttachmentRecord) -> ContentBlock {
         byte_size: rec.byte_size,
         width: rec.width,
         height: rec.height,
-        reattached: false,
     }
 }
 
@@ -383,13 +381,13 @@ async fn animated_gif_extracts_first_frame_with_notice_while_static_gif_passes_t
         .expect("GIF 水化应成功");
 
     let blocks = &req.messages[0].content;
-    // 动图：[Image #1 ...] + [animated GIF: first frame extracted] + static Image (jpeg/png)
-    // 静图：[Image #2 ...] + passthrough image/gif
+    // 动图：[Image 1] + [animated GIF: first frame extracted] + static Image (jpeg/png)
+    // 静图：[Image 2] + passthrough image/gif
     assert_eq!(blocks.len(), 5, "实际块：{blocks:?}");
     assert_eq!(
         blocks[0],
         ContentBlock::Text {
-            text: "[Image #1 | filename: anim.gif]".into()
+            text: "[Image 1]".into()
         }
     );
     assert_eq!(
@@ -407,7 +405,7 @@ async fn animated_gif_extracts_first_frame_with_notice_while_static_gif_passes_t
     assert_eq!(
         blocks[3],
         ContentBlock::Text {
-            text: "[Image #2 | filename: still.gif]".into()
+            text: "[Image 2]".into()
         }
     );
     assert!(matches!(
@@ -1239,7 +1237,6 @@ async fn preflight_active_history_aligns_with_context_manager_micro_prune_for_co
         is_new_session: false,
         supports_vision: Some(true),
         budget,
-        reattached: &[],
         new_attachments: std::slice::from_ref(&new_att),
     })
     .await
@@ -1326,7 +1323,6 @@ async fn preflight_active_history_aligns_with_context_manager_micro_prune_for_co
         is_new_session: false,
         supports_vision: Some(true),
         budget,
-        reattached: &[],
         new_attachments: &[new_att],
     })
     .await;

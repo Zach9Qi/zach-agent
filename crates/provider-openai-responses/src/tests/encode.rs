@@ -666,7 +666,6 @@ fn fails_closed_on_unhydrated_image_ref() {
         byte_size: 0,
         width: 0,
         height: 0,
-        reattached: false,
     };
     for (role, block) in [
         (Role::User, image_ref.clone()),

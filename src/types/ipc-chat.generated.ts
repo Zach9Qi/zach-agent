@@ -167,7 +167,6 @@ export type SendMessageInput = {
   workspaceRoot?: string | null;
   approvalMode?: ApprovalMode | null;
   attachments?: Array<ImageAttachmentInput>;
-  referencedAttachmentIds?: Array<string>;
 };
 
 export type SessionAttachmentDto = {

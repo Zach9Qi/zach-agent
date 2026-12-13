@@ -1,14 +1,13 @@
 //! 单轮对话发起前的输入校验、配置解析、工作区工具装配与 `TurnRequest` 构造。
 
-use std::collections::{HashMap, HashSet};
 use std::num::NonZeroU32;
 use std::sync::Arc;
 
 use agent_core::{
-    ApprovalMode, AttachmentContent, AttachmentOrigin, ContentBlock, CredentialStore,
-    FileSnapshotRecorder, Hook, LastStepUsage, MAX_IMAGE_FILE_BYTES, MAX_IMAGES_PER_MESSAGE,
-    Message, NewAttachment, ReasoningConfig, ReasoningEffort, Role, SessionAttachmentRecord,
-    SessionRecord, ShellKind, Storage, Tool, TurnRequest, now_unix_ms, validate_new_attachments,
+    ApprovalMode, ContentBlock, CredentialStore, FileSnapshotRecorder, Hook, LastStepUsage,
+    MAX_IMAGE_FILE_BYTES, MAX_IMAGES_PER_MESSAGE, Message, NewAttachment, ReasoningConfig,
+    ReasoningEffort, Role, SessionAttachmentRecord, SessionRecord, ShellKind, Storage, Tool,
+    TurnRequest, now_unix_ms, validate_new_attachments,
 };
 use approval_policy::ApprovalPolicyEngine;
 use base64::Engine as _;
@@ -423,93 +422,12 @@ pub(super) fn parse_and_validate_new_attachments(
     Ok((decoded, first_name))
 }
 
-pub(in crate::runtime) async fn resolve_reattached_attachments(
-    storage: &dyn Storage,
-    session_id: &str,
-    referenced_ids: &[String],
-    new_attachment_count: usize,
-    supports_vision: Option<bool>,
-    active_model: &str,
-) -> Result<Vec<SessionAttachmentRecord>, IpcError> {
-    if referenced_ids.is_empty() {
-        return Ok(Vec::new());
-    }
-    let budget = MAX_IMAGES_PER_MESSAGE.saturating_sub(new_attachment_count);
-    if budget == 0 {
-        return Ok(Vec::new());
-    }
-    let history = storage
-        .load_messages(session_id)
-        .await
-        .map_err(|err| to_ipc_error(&err))?;
-    let compactions = storage
-        .load_compactions(session_id)
-        .await
-        .map_err(|err| to_ipc_error(&err))?;
-    let session_attachments = storage
-        .list_session_attachments(session_id)
-        .await
-        .map_err(|err| to_ipc_error(&err))?;
-
-    let first_kept_seq = compactions.last().map_or(0, |c| c.first_kept_seq);
-    let active_window_ids: HashSet<&str> = history
-        .iter()
-        .filter(|item| item.seq >= first_kept_seq && item.message.role == Role::User)
-        .flat_map(|item| item.message.content.iter())
-        .filter_map(|block| match block {
-            ContentBlock::ImageRef { attachment_id, .. } => Some(attachment_id.as_str()),
-            _ => None,
-        })
-        .collect();
-    let att_by_id: HashMap<&str, &SessionAttachmentRecord> = session_attachments
-        .iter()
-        .filter(|att| att.origin == AttachmentOrigin::User && att.seq_no.is_some())
-        .map(|att| (att.id.as_str(), att))
-        .collect();
-
-    let mut seen: HashSet<&str> = HashSet::new();
-    let mut reattached = Vec::new();
-    for raw_id in referenced_ids {
-        let id = raw_id.as_str();
-        if !seen.insert(id) || active_window_ids.contains(id) {
-            continue;
-        }
-        if let Some(rec) = att_by_id.get(id) {
-            reattached.push((*rec).clone());
-            if reattached.len() >= budget {
-                break;
-            }
-        }
-    }
-    if supports_vision == Some(false) && !reattached.is_empty() {
-        for rec in &reattached {
-            if matches!(
-                storage
-                    .load_attachment(session_id, &rec.id)
-                    .await
-                    .map_err(|err| to_ipc_error(&err))?,
-                Some(AttachmentContent::Active { .. })
-            ) {
-                return Err(IpcError::invalid_input(format!(
-                    "当前模型 `{active_model}` 不支持视觉输入，无法回注历史图片，请切换至支持视觉的模型"
-                )));
-            }
-        }
-    }
-    Ok(reattached)
-}
-
 pub(super) fn build_user_attachment_message(
     content: String,
-    reattached: &[SessionAttachmentRecord],
     new_records: &[SessionAttachmentRecord],
 ) -> Message {
-    let mut blocks = Vec::with_capacity(reattached.len() + new_records.len() + 1);
-    for (rec, is_reattached) in reattached
-        .iter()
-        .map(|r| (r, true))
-        .chain(new_records.iter().map(|r| (r, false)))
-    {
+    let mut blocks = Vec::with_capacity(new_records.len() + 1);
+    for rec in new_records {
         blocks.push(ContentBlock::ImageRef {
             attachment_id: rec.id.clone(),
             seq_no: rec.seq_no.unwrap_or(0),
@@ -518,7 +436,6 @@ pub(super) fn build_user_attachment_message(
             byte_size: rec.byte_size,
             width: rec.width,
             height: rec.height,
-            reattached: is_reattached,
         });
     }
     if !content.trim().is_empty() {

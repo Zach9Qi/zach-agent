@@ -6682,7 +6682,6 @@ fn pre_persisted_user_seq_reuses_persisted_message_and_fails_on_invalid_anchor()
                 byte_size: 0,
                 width: 0,
                 height: 0,
-                reattached: false,
             }],
         },
         created_at_ms: 1_700_000_000_002,

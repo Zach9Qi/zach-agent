@@ -9,9 +9,7 @@ mod prep;
 
 use std::sync::{Arc, Mutex};
 
-use agent_core::{
-    AgentRuntime, NewAttachment, SessionAttachmentRecord, Storage, lock_unpoisoned, now_unix_ms,
-};
+use agent_core::{AgentRuntime, NewAttachment, Storage, lock_unpoisoned, now_unix_ms};
 
 use crate::dto::{
     CancelRunAck, CancelRunInput, IpcError, SendMessageInput, SessionAttachmentDto, StartRunAck,
@@ -34,7 +32,7 @@ pub(in crate::runtime) use image_preflight::{
 };
 use prep::{
     HydrationHookConfig, RunSessionTarget, build_turn_request, build_user_attachment_message,
-    load_initial_last_usage, resolve_reattached_attachments,
+    load_initial_last_usage,
 };
 
 impl ChatRuntime {
@@ -74,11 +72,10 @@ impl ChatRuntime {
             .await?;
 
         let preflight_ctx = self
-            .prepare_turn_images(&session_id, is_new_session, &input, &prep)
+            .prepare_turn_images(&session_id, is_new_session, &prep)
             .await?;
         let image_budget = preflight_ctx.budget;
         let preflight_images = preflight_ctx.prepared;
-        let reattached = preflight_ctx.reattached;
         let preloaded_step0: PreloadedStep0Images = Arc::new(Mutex::new(None));
 
         // 在 `Running` 槽位保护下传递本轮模型名给 `resolve_run_workspace_and_session`。
@@ -161,7 +158,6 @@ impl ChatRuntime {
             &session_id,
             &input.content,
             prep.new_attachments,
-            &reattached,
         )
         .await?;
 
@@ -218,22 +214,8 @@ impl ChatRuntime {
         &self,
         session_id: &str,
         is_new_session: bool,
-        input: &SendMessageInput,
         prep: &prep::ValidatedRunPrep,
     ) -> Result<TurnImagePreflight, IpcError> {
-        let reattached = if is_new_session {
-            Vec::new()
-        } else {
-            resolve_reattached_attachments(
-                self.sessions.storage().as_ref(),
-                session_id,
-                &input.referenced_attachment_ids,
-                prep.new_attachments.len(),
-                prep.model.active.supports_vision,
-                &prep.model.active.active_model,
-            )
-            .await?
-        };
         let budget = ProviderImageBudget::for_connection(
             prep.model.active.active_profile.preset,
             prep.model.active.active_connection.protocol.into(),
@@ -245,15 +227,10 @@ impl ChatRuntime {
             is_new_session,
             supports_vision: prep.model.active.supports_vision,
             budget,
-            reattached: &reattached,
             new_attachments: &prep.new_attachments,
         })
         .await?;
-        Ok(TurnImagePreflight {
-            budget,
-            prepared,
-            reattached,
-        })
+        Ok(TurnImagePreflight { budget, prepared })
     }
 
     /// 幂等取消指定会话的活跃运行。
@@ -299,21 +276,17 @@ async fn persist_turn_attachments_if_needed(
     session_id: &str,
     content: &str,
     new_attachments: Vec<NewAttachment>,
-    reattached: &[SessionAttachmentRecord],
 ) -> Result<(Vec<SessionAttachmentDto>, Option<u64>), IpcError> {
-    if new_attachments.is_empty() && reattached.is_empty() {
+    if new_attachments.is_empty() {
         return Ok((Vec::new(), None));
     }
     let msg_content = content.to_owned();
-    let reattached_for_msg = reattached.to_vec();
     let (stored_user, persisted_records) = storage
         .persist_user_message_with_attachments(
             session_id,
             new_attachments,
             now_unix_ms(),
-            Box::new(move |new_recs| {
-                build_user_attachment_message(msg_content, &reattached_for_msg, new_recs)
-            }),
+            Box::new(move |new_recs| build_user_attachment_message(msg_content, new_recs)),
         )
         .await
         .map_err(|err| to_ipc_error(&err))?;
@@ -327,7 +300,6 @@ async fn persist_turn_attachments_if_needed(
 struct TurnImagePreflight {
     budget: ProviderImageBudget,
     prepared: image_preflight::PreflightPreparedImages,
-    reattached: Vec<SessionAttachmentRecord>,
 }
 
 fn populate_step0_preloaded(

@@ -50,6 +50,16 @@ impl InMemoryStorage {
             guard.attachment_blobs.clear();
         }
     }
+
+    #[cfg(test)]
+    pub(crate) fn corrupt_attachment_blob_for_test(&self, sha256: &str, bytes: Vec<u8>) {
+        if let Ok(mut guard) = self.inner.write()
+            && let Some(blob) = guard.attachment_blobs.get_mut(sha256)
+        {
+            blob.byte_size = bytes.len() as u64;
+            blob.bytes = bytes;
+        }
+    }
 }
 
 pub(super) fn validate_non_empty_id(field: &str, value: &str) -> Result<(), CoreError> {

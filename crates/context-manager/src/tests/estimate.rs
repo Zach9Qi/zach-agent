@@ -263,7 +263,6 @@ fn image_ref_estimation_uses_fixed_image_token_constant() {
             byte_size: 0,
             width: 0,
             height: 0,
-            reattached: false,
         }],
     };
     let long_ref = Message {
@@ -276,7 +275,6 @@ fn image_ref_estimation_uses_fixed_image_token_constant() {
             byte_size: 0,
             width: 0,
             height: 0,
-            reattached: true,
         }],
     };
     let expected = MESSAGE_OVERHEAD_TOKENS + BLOCK_OVERHEAD_TOKENS + IMAGE_TOKEN_ESTIMATE;
@@ -316,7 +314,6 @@ fn estimated_breakdown_classifies_all_six_modules_and_preserves_request_total() 
                     byte_size: 0,
                     width: 0,
                     height: 0,
-                    reattached: false,
                 },
             ],
         },
@@ -800,7 +797,6 @@ fn dimension_and_protocol_aware_image_token_estimation_matches_provider_formulas
             byte_size: 256,
             width: 112,
             height: 112,
-            reattached: false,
         }],
     };
     let small_tokens = estimate_message_tokens_for(

@@ -92,7 +92,6 @@ fn sample_reopen_messages() -> (StoredMessage, StoredMessage, StoredMessage) {
                     byte_size: 512,
                     width: 800,
                     height: 600,
-                    reattached: false,
                 },
                 ContentBlock::Image {
                     source: ImageSource::Url {
@@ -1030,7 +1029,6 @@ fn sample_redaction_message(opaque_sig: &str, opaque_enc: &str) -> StoredMessage
                     byte_size: 128,
                     width: 64,
                     height: 64,
-                    reattached: false,
                 },
             ],
         },
@@ -4146,7 +4144,6 @@ async fn seed_v12_user_png(
                         byte_size: rec.byte_size,
                         width: rec.width,
                         height: rec.height,
-                        reattached: false,
                     }],
                 }
             }),

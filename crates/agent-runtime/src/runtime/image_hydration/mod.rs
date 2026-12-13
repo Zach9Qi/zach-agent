@@ -45,12 +45,7 @@ struct HydrationCaches {
 }
 
 pub(super) enum SlotSource {
-    UserAttachment {
-        attachment_id: String,
-        seq_no: u32,
-        filename: String,
-        reattached: bool,
-    },
+    UserAttachment { attachment_id: String },
     UserRawImage(ImageSource),
     ToolRef(ToolImageRef),
     ToolRawImage(ImageSource),
@@ -204,18 +199,9 @@ impl ImageHydrationHook {
                 Role::User => {
                     for block in &msg.content {
                         match block {
-                            ContentBlock::ImageRef {
-                                attachment_id,
-                                seq_no,
-                                filename,
-                                reattached,
-                                ..
-                            } => slots.push(ImageSlot {
+                            ContentBlock::ImageRef { attachment_id, .. } => slots.push(ImageSlot {
                                 source: SlotSource::UserAttachment {
                                     attachment_id: attachment_id.clone(),
-                                    seq_no: *seq_no,
-                                    filename: filename.clone(),
-                                    reattached: *reattached,
                                 },
                                 state: SlotState::Pending,
                             }),

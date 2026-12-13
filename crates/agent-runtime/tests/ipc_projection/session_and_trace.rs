@@ -576,7 +576,7 @@ fn tool_status_maps_trace_record_status_and_fallback_steps_never_output_cancelle
 }
 
 #[test]
-fn project_session_detail_with_attachments_projects_only_new_image_refs() {
+fn project_session_detail_with_attachments_projects_user_image_refs() {
     let session = SessionRecord {
         id: "s-img".into(),
         title: "图片投影".into(),
@@ -586,33 +586,42 @@ fn project_session_detail_with_attachments_projects_only_new_image_refs() {
         updated_at_ms: 3000,
         approval_mode: Default::default(),
     };
-    let make_ref_msg = |id: &str, seq: u64, reattached: bool, ts: i64| StoredMessage {
-        id: id.into(),
-        session_id: "s-img".into(),
-        seq,
-        message: Message {
-            role: Role::User,
-            content: vec![
-                ContentBlock::ImageRef {
-                    attachment_id: "att-1".into(),
-                    seq_no: 1,
-                    filename: "chart.png".into(),
-                    media_type: "image/png".into(),
-                    byte_size: 1024,
-                    width: 640,
-                    height: 480,
-                    reattached,
-                },
-                ContentBlock::Text {
-                    text: "看图".into(),
-                },
-            ],
-        },
-        created_at_ms: ts,
-    };
     let messages = vec![
-        make_ref_msg("s-img:msg:0", 0, false, 1100),
-        make_ref_msg("s-img:msg:1", 1, true, 2100),
+        StoredMessage {
+            id: "s-img:msg:0".into(),
+            session_id: "s-img".into(),
+            seq: 0,
+            message: Message {
+                role: Role::User,
+                content: vec![
+                    ContentBlock::ImageRef {
+                        attachment_id: "att-1".into(),
+                        seq_no: 1,
+                        filename: "chart.png".into(),
+                        media_type: "image/png".into(),
+                        byte_size: 1024,
+                        width: 640,
+                        height: 480,
+                    },
+                    ContentBlock::Text {
+                        text: "看图".into(),
+                    },
+                ],
+            },
+            created_at_ms: 1100,
+        },
+        StoredMessage {
+            id: "s-img:msg:1".into(),
+            session_id: "s-img".into(),
+            seq: 1,
+            message: Message {
+                role: Role::User,
+                content: vec![ContentBlock::Text {
+                    text: "追问无图".into(),
+                }],
+            },
+            created_at_ms: 2100,
+        },
     ];
     let records = vec![SessionAttachmentRecord {
         id: "att-1".into(),
