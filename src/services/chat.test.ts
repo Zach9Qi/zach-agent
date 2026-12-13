@@ -248,7 +248,7 @@ describe("chat IPC 流式 Channel 与预览守卫", () => {
         const paths = (args.input as { paths: string[] }).paths;
         if (paths[0] === "C:\\bad.png") throw { code: "INVALID_INPUT", message: "路径非法", retryable: false };
         return {
-          files: [{ filename: "ok.png", mediaType: "image/png", width: 10, height: 10, byteSize: 42, base64Data: "AA==" }],
+          files: [{ mediaType: "image/png", width: 10, height: 10, byteSize: 42, base64Data: "AA==" }],
           rejectedCount: 0,
         };
       }
@@ -293,7 +293,7 @@ describe("chat IPC 流式 Channel 与预览守卫", () => {
     emitDrag("tauri://drag-leave", undefined);
     expect(events[0]).toEqual({ kind: "enter" });
     expect(events[1]).toEqual({ kind: "drop", files: [], rejectedCount: 0 });
-    expect(events[2]).toMatchObject({ kind: "drop", rejectedCount: 0, files: [{ filename: "ok.png" }] });
+    expect(events[2]).toMatchObject({ kind: "drop", rejectedCount: 0, files: [{ mediaType: "image/png", width: 10, height: 10 }] });
     expect(events[3]).toEqual({ kind: "drop", files: [], rejectedCount: 1, errors: ["路径非法"] });
     expect(events[4]).toEqual({ kind: "leave" });
 

@@ -6675,9 +6675,6 @@ fn pre_persisted_user_seq_reuses_persisted_message_and_fails_on_invalid_anchor()
         message: Message {
             role: Role::User,
             content: vec![ContentBlock::ImageRef {
-                attachment_id: "att-1".into(),
-                seq_no: 1,
-                filename: "ui.png".into(),
                 sha256: "a".repeat(64),
                 media_type: "image/png".into(),
                 byte_size: 0,
@@ -6870,11 +6867,12 @@ fn tool_dispatch_externalizes_base64_on_normal_and_after_tool_paths_and_degrades
     let recorded = storage.recorded_tool_attachments();
     assert_eq!(recorded.len(), 2);
     assert_eq!(recorded[0].0, 2);
-    assert_eq!(recorded[0].1.id, "tool-att-1");
-    assert_eq!(recorded[0].1.origin, agent_core::AttachmentOrigin::Tool);
-    assert_eq!(recorded[0].1.seq_no, None);
+    assert_eq!(recorded[0].1.sha256, "0".repeat(64));
+    assert_eq!(recorded[0].1.media_type, "image/png");
+    assert_eq!((recorded[0].1.width, recorded[0].1.height), (1, 1));
+    assert!(recorded[0].1.byte_size > 0);
     assert_eq!(recorded[1].0, 2);
-    assert_eq!(recorded[1].1.id, "tool-att-2");
+    assert_eq!(recorded[1].1.sha256, "0".repeat(64));
 
     // 2. 存储消息与 Trace 均零原始 Base64；坏 Base64 已确定性降级为文本
     let msgs = storage.all_messages("sess_tool_ext");

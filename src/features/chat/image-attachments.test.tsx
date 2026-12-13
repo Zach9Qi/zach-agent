@@ -29,7 +29,6 @@ function makeAttachment(overrides?: Partial<SessionAttachmentDto>): SessionAttac
 function makePending(idx: number): PendingImageAttachment {
   return {
     id: `p-${idx}`,
-    filename: `shot-${idx}.png`,
     mediaType: "image/png",
     base64Data: SAMPLE_PNG_B64,
     width: 400,
@@ -364,10 +363,10 @@ describe("ChatWorkspace 多模态交互：极简缩略图、局部角标、极�
   it("支持按钮 pickImageFiles 与桌面原生 drag-drop + readImageFiles 入队、紧凑方图插入「图 N 」与点 × 不冒泡", async () => {
     const user = userEvent.setup({ delay: null });
     const mock = installMockTauri({
-      pickedImages: [{ files: [{ filename: "a.png", mediaType: "image/png", width: 200, height: 100, byteSize: 512, base64Data: SAMPLE_PNG_B64 }], rejectedCount: 0 }],
+      pickedImages: [{ files: [{ mediaType: "image/png", width: 200, height: 100, byteSize: 512, base64Data: SAMPLE_PNG_B64 }], rejectedCount: 0 }],
       readImages: [
-        { files: [{ filename: "b.png", mediaType: "image/png", width: 300, height: 200, byteSize: 600, base64Data: SAMPLE_PNG_B64 }], rejectedCount: 0 },
-        { files: [{ filename: "c.png", mediaType: "image/png", width: 300, height: 200, byteSize: 600, base64Data: SAMPLE_PNG_B64 }], rejectedCount: 0 },
+        { files: [{ mediaType: "image/png", width: 300, height: 200, byteSize: 600, base64Data: SAMPLE_PNG_B64 }], rejectedCount: 0 },
+        { files: [{ mediaType: "image/png", width: 300, height: 200, byteSize: 600, base64Data: SAMPLE_PNG_B64 }], rejectedCount: 0 },
       ],
     });
     const drafts: ComposerDraft[] = [];

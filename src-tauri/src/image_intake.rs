@@ -201,7 +201,8 @@ mod tests {
         .await
         .unwrap();
         assert_eq!(picked.files.len(), 1);
-        assert_eq!(picked.files[0].filename, "shot.png");
+        assert_eq!(picked.files[0].media_type, "image/png");
+        assert_eq!((picked.files[0].width, picked.files[0].height), (2, 3));
         assert_eq!(picked.rejected_count, 1);
 
         let _ = std::fs::remove_dir_all(&temp_dir);

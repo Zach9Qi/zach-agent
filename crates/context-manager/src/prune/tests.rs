@@ -682,9 +682,6 @@ fn max_output_tokens_overrides_default_reserve_and_none_uses_config_reserve() {
 fn recognizes_image_ref_user_anchor_and_strips_non_user_image_ref() {
     let plugin = layer3_only_plugin();
     let img_ref = ContentBlock::ImageRef {
-        attachment_id: "att-1".into(),
-        seq_no: 1,
-        filename: "diagram.png".into(),
         sha256: "a".repeat(64),
         media_type: "image/png".into(),
         byte_size: 0,

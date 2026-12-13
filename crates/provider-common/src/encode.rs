@@ -60,6 +60,14 @@ pub fn serialize_tool_use_arguments(name: &str, input: &Value) -> Result<String,
     }
 }
 
+/// 禁止未水化的用户图片引用绕过 `ImageHydrationHook` 直接进入任意协议出站负载。
+#[must_use]
+pub fn unhydrated_image_ref_error(sha256: &str) -> CoreError {
+    CoreError::Internal {
+        message: format!("未水化的 ImageRef 不允许直接发送至模型: sha256={sha256}"),
+    }
+}
+
 /// 禁止未水化的工具图片引用绕过 `ImageHydrationHook` 直接进入任意协议出站负载。
 #[must_use]
 pub fn unhydrated_tool_image_ref_error(img_ref: &ToolImageRef) -> CoreError {

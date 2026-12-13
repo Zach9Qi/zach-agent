@@ -1,8 +1,7 @@
 //! 文件变更前快照持久化、按轮查询、单事务回退截断与公共校验/编解码辅助（ADR-0023 第 2 节）。
 
 use agent_core::{
-    ApprovalMode, ContentBlock, CoreError, FileSnapshotPreState, FileSnapshotRecord, Message, Role,
-    SessionRecord,
+    ApprovalMode, CoreError, FileSnapshotPreState, FileSnapshotRecord, Role, SessionRecord,
 };
 use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
 
@@ -439,43 +438,6 @@ pub(crate) fn rewind_session_to_sync(
         message: format!("回退删除会话 `{session_id}` 压缩检查点失败: {err}"),
     })?;
 
-    let max_att_seq_no: i64 = tx
-        .query_row(
-            "SELECT COALESCE(MAX(seq_no), 0) FROM session_attachments WHERE session_id = ?1 AND origin = 'user'",
-            params![session_id],
-            |r| r.get(0),
-        )
-        .map_err(|err| CoreError::Storage {
-            message: format!("回退重算会话 `{session_id}` 附件序号失败: {err}"),
-        })?;
-    let mut recomputed_seq_counter = u32::try_from(max_att_seq_no).unwrap_or(0);
-    {
-        let mut msg_stmt = tx
-            .prepare("SELECT message_json FROM messages WHERE session_id = ?1 AND role = 'user'")
-            .map_err(|err| CoreError::Storage {
-                message: format!("回退重算附件计数读取消息失败: {err}"),
-            })?;
-        let rows = msg_stmt
-            .query_map(params![session_id], |r| r.get::<_, String>(0))
-            .map_err(|err| CoreError::Storage {
-                message: format!("回退重算附件计数映射消息失败: {err}"),
-            })?;
-        for row in rows {
-            let raw_json = row.map_err(|err| CoreError::Storage {
-                message: format!("回退重算附件计数读取消息行失败: {err}"),
-            })?;
-            let msg: Message =
-                serde_json::from_str(&raw_json).map_err(|err| CoreError::Storage {
-                    message: format!("回退重算附件计数反序列化消息失败: {err}"),
-                })?;
-            for block in msg.content {
-                if let ContentBlock::ImageRef { seq_no, .. } = block {
-                    recomputed_seq_counter = recomputed_seq_counter.max(seq_no);
-                }
-            }
-        }
-    }
-
     // 子表全空时 COALESCE 回落 created_at_ms，防止 MAX(..., NULL) 产生 NULL 触发 NOT NULL 约束失败。
     tx.execute(
         "UPDATE sessions
@@ -485,10 +447,9 @@ pub(crate) fn rewind_session_to_sync(
              COALESCE((SELECT MAX(created_at_ms) FROM traces WHERE session_id = ?1), created_at_ms),
              COALESCE((SELECT MAX(finished_at_ms) FROM turn_outcomes WHERE session_id = ?1), created_at_ms),
              COALESCE((SELECT MAX(created_at_ms) FROM session_compactions WHERE session_id = ?1), created_at_ms)
-         ),
-         attachment_seq_counter = ?2
+         )
          WHERE id = ?1",
-        params![session_id, i64::from(recomputed_seq_counter)],
+        params![session_id],
     )
     .map_err(|err| CoreError::Storage {
         message: format!("回退重算会话 `{session_id}` updated_at_ms 失败: {err}"),

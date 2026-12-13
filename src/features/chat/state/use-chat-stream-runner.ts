@@ -467,8 +467,7 @@ export function useChatStreamRunner({
           : {}),
         ...(pendingAttachments.length > 0
           ? {
-              attachments: pendingAttachments.map(({ filename, mediaType, base64Data }) => ({
-                filename,
+              attachments: pendingAttachments.map(({ mediaType, base64Data }) => ({
                 mediaType,
                 base64Data,
               })),

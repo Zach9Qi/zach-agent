@@ -5,7 +5,8 @@ use agent_core::{
     ToolResultContent,
 };
 use provider_common::{
-    normalize_tool_use_input_value, unhydrated_tool_image_ref_error, validate_request_basics,
+    normalize_tool_use_input_value, unhydrated_image_ref_error, unhydrated_tool_image_ref_error,
+    validate_request_basics,
 };
 use serde::Serialize;
 use serde_json::Value;
@@ -147,15 +148,7 @@ fn encode_block(role: Role, block: &ContentBlock) -> Result<Option<WireContentBl
         ContentBlock::Image { source } => Ok(Some(WireContentBlock::Image {
             source: encode_image_source(source),
         })),
-        ContentBlock::ImageRef {
-            attachment_id,
-            seq_no,
-            ..
-        } => Err(CoreError::Internal {
-            message: format!(
-                "未水化的 ImageRef 不允许直接发送至模型: attachment_id={attachment_id}, seq_no={seq_no}"
-            ),
-        }),
+        ContentBlock::ImageRef { sha256, .. } => Err(unhydrated_image_ref_error(sha256)),
         ContentBlock::ToolUse { id, name, input } => {
             if role != Role::Assistant {
                 return Ok(None);

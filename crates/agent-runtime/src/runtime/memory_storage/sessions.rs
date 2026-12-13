@@ -26,8 +26,7 @@ impl InMemoryStorage {
         guard.file_snapshots.entry(id.clone()).or_default();
         guard.turn_outcomes.entry(id.clone()).or_default();
         guard.compactions.entry(id.clone()).or_default();
-        guard.session_attachments.entry(id.clone()).or_default();
-        guard.attachment_seq_counters.insert(id, 0);
+        guard.session_attachments.entry(id).or_default();
         Ok(())
     }
 
@@ -181,7 +180,6 @@ impl InMemoryStorage {
         guard.turn_outcomes.remove(session_id);
         guard.compactions.remove(session_id);
         guard.session_attachments.remove(session_id);
-        guard.attachment_seq_counters.remove(session_id);
         reclaim_unreferenced_memory_blobs(&mut guard);
         Ok(removed)
     }

@@ -49,7 +49,6 @@ export type ChatMessageStatus = "streaming" | RunFinishedOutcome;
 
 export interface PendingImageAttachment {
   id: string;
-  filename: string;
   mediaType: string;
   base64Data: string;
   width: number;

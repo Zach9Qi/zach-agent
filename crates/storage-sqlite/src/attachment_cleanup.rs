@@ -1,4 +1,4 @@
-//! Schema v12 附件三级防膨胀清理（级联/回退无引用回收、配额 LRU 与启动期 Mark-and-Sweep 孤儿清扫）。
+//! Schema v13 附件两层防膨胀清理（级联/回退无引用回收、配额 LRU 与启动期孤儿/`.tmp` 清扫）。
 
 use std::collections::HashSet;
 
@@ -118,48 +118,47 @@ pub(crate) fn cleanup_attachments_sync(
 
     let mut deleted_attachments = 0u64;
     if total_bytes > max_total_bytes {
-        let candidates: Vec<(String, String)> = {
+        let candidates: Vec<(String, i64, String)> = {
             let mut stmt = tx
                 .prepare(
-                    "SELECT sa.id, sa.session_id, sa.sha256
+                    "SELECT sa.session_id, sa.message_seq, sa.sha256
                      FROM session_attachments sa
                      JOIN sessions s ON s.id = sa.session_id
                      ORDER BY
                          s.updated_at_ms ASC,
-                         CASE sa.origin WHEN 'tool' THEN 0 ELSE 1 END ASC,
-                         sa.created_at_ms ASC,
+                         s.created_at_ms ASC,
+                         sa.session_id ASC,
                          sa.message_seq ASC,
-                         COALESCE(sa.seq_no, 0) ASC,
-                         sa.id ASC",
+                         sa.sha256 ASC",
                 )
                 .map_err(|e| db_err("准备 LRU 待淘汰附件查询", e))?;
             let rows = stmt
                 .query_map([], |r| {
                     Ok((
                         r.get::<_, String>(0)?,
-                        r.get::<_, String>(1)?,
+                        r.get::<_, i64>(1)?,
                         r.get::<_, String>(2)?,
                     ))
                 })
                 .map_err(|e| db_err("执行 LRU 待淘汰附件查询", e))?;
             let mut list = Vec::new();
             for row in rows {
-                let (att_id, sid, sha256) = row.map_err(|e| db_err("读取待淘汰附件行", e))?;
+                let (sid, msg_seq, sha256) = row.map_err(|e| db_err("读取待淘汰附件行", e))?;
                 if !running.contains(sid.as_str()) {
-                    list.push((att_id, sha256));
+                    list.push((sid, msg_seq, sha256));
                 }
             }
             list
         };
 
-        for (att_id, sha256) in candidates {
+        for (sid, msg_seq, sha256) in candidates {
             if total_bytes <= max_total_bytes {
                 break;
             }
             let affected = tx
                 .execute(
-                    "DELETE FROM session_attachments WHERE id = ?1",
-                    params![att_id],
+                    "DELETE FROM session_attachments WHERE session_id = ?1 AND message_seq = ?2 AND sha256 = ?3",
+                    params![sid, msg_seq, sha256],
                 )
                 .map_err(|e| db_err("LRU 删除附件引用", e))?;
             if affected > 0 {

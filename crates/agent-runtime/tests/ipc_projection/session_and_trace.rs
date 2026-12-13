@@ -595,9 +595,6 @@ fn project_session_detail_projects_user_image_refs_directly_from_messages() {
                 role: Role::User,
                 content: vec![
                     ContentBlock::ImageRef {
-                        attachment_id: "att-1".into(),
-                        seq_no: 1,
-                        filename: "chart.png".into(),
                         sha256: expected_sha.clone(),
                         media_type: "image/png".into(),
                         byte_size: 1024,

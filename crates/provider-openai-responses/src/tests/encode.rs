@@ -659,9 +659,6 @@ fn encodes_all_seven_reasoning_efforts_and_omits_when_none() {
 fn fails_closed_on_unhydrated_image_ref() {
     let cfg = OpenAiResponsesConfig::default();
     let image_ref = ContentBlock::ImageRef {
-        attachment_id: "att-1".into(),
-        seq_no: 1,
-        filename: "pic.png".into(),
         sha256: "a".repeat(64),
         media_type: "image/png".into(),
         byte_size: 0,

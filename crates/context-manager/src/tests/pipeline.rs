@@ -1149,9 +1149,6 @@ fn layer2_compact_formats_image_ref_markers_and_prompts_retention() {
                 role: Role::User,
                 content: vec![
                     ContentBlock::ImageRef {
-                        attachment_id: "att-5".into(),
-                        seq_no: 5,
-                        filename: "error.png".into(),
                         sha256: "1".repeat(64),
                         media_type: "image/png".into(),
                         byte_size: 0,
@@ -1159,9 +1156,6 @@ fn layer2_compact_formats_image_ref_markers_and_prompts_retention() {
                         height: 0,
                     },
                     ContentBlock::ImageRef {
-                        attachment_id: "att-6".into(),
-                        seq_no: 6,
-                        filename: "trace.png".into(),
                         sha256: "2".repeat(64),
                         media_type: "image/png".into(),
                         byte_size: 0,
@@ -1181,9 +1175,6 @@ fn layer2_compact_formats_image_ref_markers_and_prompts_retention() {
                 role: Role::User,
                 content: vec![
                     ContentBlock::ImageRef {
-                        attachment_id: "att-7".into(),
-                        seq_no: 7,
-                        filename: "followup.png".into(),
                         sha256: "3".repeat(64),
                         media_type: "image/png".into(),
                         byte_size: 0,
@@ -1236,8 +1227,8 @@ fn layer2_compact_formats_image_ref_markers_and_prompts_retention() {
         "transcript 必须包含单条消息 1-based 图片锚点标记: {req_json}"
     );
     assert!(
-        !req_json.contains("[Image #") && !req_json.contains("error.png"),
-        "transcript 不得再包含旧的 #seq_no 或 filename 格式: {req_json}"
+        !req_json.contains("[Image #") && !req_json.contains(&"1".repeat(64)),
+        "transcript 不得再包含旧的 #seq_no 或透出 sha256: {req_json}"
     );
     assert!(
         req_json.contains("[seq:2 User] [Image 1]"),
@@ -1283,9 +1274,6 @@ fn layer0_exact_tracks_six_module_breakdown_and_ignores_plain_summary_tag() {
                         text: "检查截图中的日志错误".into(),
                     },
                     ContentBlock::ImageRef {
-                        attachment_id: "att-1".into(),
-                        seq_no: 1,
-                        filename: "err.png".into(),
                         sha256: "4".repeat(64),
                         media_type: "image/png".into(),
                         byte_size: 0,
@@ -1538,9 +1526,6 @@ fn observe_step_usage_sets_compaction_recommended_and_strips_empty_assistant_blo
         Message {
             role: Role::User,
             content: vec![ContentBlock::ImageRef {
-                attachment_id: "att-pure".into(),
-                seq_no: 1,
-                filename: "screen.png".into(),
                 sha256: "5".repeat(64),
                 media_type: "image/png".into(),
                 byte_size: 0,
@@ -1737,9 +1722,6 @@ fn layer1_micro_prune_collapses_older_tool_images_keeps_latest_step_and_user_ima
                         },
                     },
                     ContentBlock::ImageRef {
-                        attachment_id: "att-u1".into(),
-                        seq_no: 1,
-                        filename: "user_ref.png".into(),
                         sha256: "6".repeat(64),
                         media_type: "image/png".into(),
                         byte_size: 0,
@@ -2234,9 +2216,6 @@ fn layer1_micro_prune_folds_old_tool_image_ref_and_keeps_latest_step_ref() {
         Message {
             role: Role::User,
             content: vec![ContentBlock::ImageRef {
-                attachment_id: "att-hires".into(),
-                seq_no: 1,
-                filename: "hires.png".into(),
                 sha256: "7".repeat(64),
                 media_type: "image/png".into(),
                 byte_size: 4096,

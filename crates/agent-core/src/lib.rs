@@ -40,10 +40,9 @@ pub use context_budget::{
 pub use error::CoreError;
 pub use ir::{
     AgentEvent, ApprovalDecision, ApprovalMode, ApprovalPrompt, ApprovalRequest, AttachmentBlob,
-    AttachmentCleanupReport, AttachmentContent, AttachmentOrigin, CapturedFileChange, ContentBlock,
-    DEFAULT_OUTBOUND_IMAGE_MAX_DIM, FileSnapshotPreState, FileSnapshotRecord, ImageFormat,
-    ImageSource, InspectedImage, MAX_ATTACHMENT_FILENAME_CHARS, MAX_IMAGE_DECODE_PIXELS,
-    MAX_IMAGE_FILE_BYTES, MAX_IMAGE_RAW_DIMENSION, MAX_IMAGES_PER_MESSAGE,
+    AttachmentCleanupReport, CapturedFileChange, ContentBlock, DEFAULT_OUTBOUND_IMAGE_MAX_DIM,
+    FileSnapshotPreState, FileSnapshotRecord, ImageFormat, ImageSource, InspectedImage,
+    MAX_IMAGE_DECODE_PIXELS, MAX_IMAGE_FILE_BYTES, MAX_IMAGE_RAW_DIMENSION, MAX_IMAGES_PER_MESSAGE,
     MAX_RAW_IMAGE_INTAKE_BYTES, MAX_TOTAL_ATTACHMENT_BYTES, Message, ModelRequest, ModelResponse,
     ModelStreamEvent, NewAttachment, PartialUsage, PathAccessKind, ProtocolKind, ReasoningConfig,
     ReasoningEffort, ReasoningOpaque, RememberOption, RememberPayload, RememberScope, Role,
@@ -54,9 +53,8 @@ pub use ir::{
     ValidatedAttachment, build_user_message_with_attachment_records, check_image_pixel_bounds,
     compute_outbound_image_dimensions, decode_base64_strict, encode_base64, inspect_image_bytes,
     is_valid_sha256_hex, message_contains_inline_base64, outbound_image_max_edge,
-    sanitize_attachment_filename, scale_dimensions_to_max_edge, tool_output_contains_inline_base64,
-    validate_new_attachment, validate_new_attachments, validate_no_inline_base64_messages,
-    validate_no_inline_base64_traces,
+    scale_dimensions_to_max_edge, tool_output_contains_inline_base64, validate_new_attachment,
+    validate_new_attachments, validate_no_inline_base64_messages, validate_no_inline_base64_traces,
 };
 pub use model_id::{DEFAULT_API_PATH_PREFIX, MAX_MODEL_ID_CHARS, normalize_model_id};
 pub use records::sum_recorded_cost_micro_usd;

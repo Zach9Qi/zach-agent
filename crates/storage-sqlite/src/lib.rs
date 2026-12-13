@@ -26,10 +26,10 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use agent_core::{
-    ApprovalMode, AttachmentBlob, AttachmentCleanupReport, AttachmentContent,
-    AttachmentMessageBuilder, BoxFuture, CompactionRecord, CoreError, FileSnapshotRecord,
-    NewAttachment, SessionAttachmentRecord, SessionRecord, Storage, StoredMessage, ToolOutput,
-    TraceEntry, TurnOutcomeRecord, validate_new_attachments,
+    ApprovalMode, AttachmentBlob, AttachmentCleanupReport, AttachmentMessageBuilder, BoxFuture,
+    CompactionRecord, CoreError, FileSnapshotRecord, NewAttachment, SessionAttachmentRecord,
+    SessionRecord, Storage, StoredMessage, ToolOutput, TraceEntry, TurnOutcomeRecord,
+    validate_new_attachments,
 };
 use rusqlite::Connection;
 use serde_json::Value;
@@ -37,8 +37,8 @@ use tokio::sync::Mutex;
 
 use crate::attachment_cleanup::cleanup_attachments_sync;
 use crate::attachments::{
-    BlobStorage, list_session_attachments_sync, load_attachment_blob_sync, load_attachment_sync,
-    persist_tool_attachment_sync, persist_user_message_with_attachments_sync,
+    BlobStorage, load_attachment_blob_sync, persist_tool_attachment_sync,
+    persist_user_message_with_attachments_sync,
 };
 
 use crate::compactions::{append_compaction_sync, load_compactions_sync, prepare_compaction};
@@ -527,38 +527,6 @@ impl Storage for SqliteStorage {
                     attachment,
                     created_at_ms,
                 )
-            })
-            .await
-        })
-    }
-
-    fn list_session_attachments<'a>(
-        &'a self,
-        session_id: &'a str,
-    ) -> BoxFuture<'a, Result<Vec<SessionAttachmentRecord>, CoreError>> {
-        Box::pin(async move {
-            validate_non_empty("session_id", session_id)?;
-            let sid = session_id.to_owned();
-            self.run_blocking("list_session_attachments", move |conn| {
-                list_session_attachments_sync(conn, &sid)
-            })
-            .await
-        })
-    }
-
-    fn load_attachment<'a>(
-        &'a self,
-        session_id: &'a str,
-        attachment_id: &'a str,
-    ) -> BoxFuture<'a, Result<Option<AttachmentContent>, CoreError>> {
-        Box::pin(async move {
-            validate_non_empty("session_id", session_id)?;
-            validate_non_empty("attachment_id", attachment_id)?;
-            let sid = session_id.to_owned();
-            let aid = attachment_id.to_owned();
-            let blobs = self.blobs.clone();
-            self.run_blocking("load_attachment", move |conn| {
-                load_attachment_sync(conn, &blobs, &sid, &aid)
             })
             .await
         })

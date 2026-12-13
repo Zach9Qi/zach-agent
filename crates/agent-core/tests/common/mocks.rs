@@ -10,8 +10,8 @@ use std::thread;
 use std::time::Duration;
 
 use agent_core::{
-    AgentEvent, ApprovalMode, ApprovalPrompt, AttachmentOrigin, BeforeToolCall, BoxFuture,
-    CancelToken, CompactionRecord, ContentBlock, Context as ContextPlugin, ContextInput, CoreError,
+    AgentEvent, ApprovalMode, ApprovalPrompt, BeforeToolCall, BoxFuture, CancelToken,
+    CompactionRecord, ContentBlock, Context as ContextPlugin, ContextInput, CoreError,
     FileSnapshotRecord, Hook, Message, ModelProvider, ModelRequest, ModelStream, ModelStreamEvent,
     NewAttachment, PartialUsage, PreparedContext, ProtocolKind, RememberOption, Role,
     SessionAttachmentRecord, SessionRecord, StopReason, Storage, StoredMessage, StreamBlockDelta,
@@ -877,7 +877,7 @@ impl Storage for RecordingStorage {
 
     fn persist_tool_attachment<'a>(
         &'a self,
-        session_id: &'a str,
+        _session_id: &'a str,
         message_seq: u64,
         attachment: NewAttachment,
         created_at_ms: i64,
@@ -893,15 +893,8 @@ impl Storage for RecordingStorage {
                 .tool_attachments
                 .lock()
                 .expect("storage tool_attachments lock");
-            let id = format!("tool-att-{}", list.len() + 1);
             let record = SessionAttachmentRecord {
-                id,
-                session_id: session_id.to_owned(),
-                origin: AttachmentOrigin::Tool,
-                seq_no: None,
-                message_seq,
                 sha256: "0".repeat(64),
-                filename: attachment.filename,
                 media_type: meta.format.media_type().to_owned(),
                 byte_size: u64::try_from(attachment.bytes.len()).unwrap_or(u64::MAX),
                 width: meta.width,

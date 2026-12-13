@@ -4,9 +4,9 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 
 use agent_core::{
-    AttachmentBlob, AttachmentCleanupReport, AttachmentContent, AttachmentMessageBuilder,
-    CompactionRecord, FileSnapshotRecord, NewAttachment, SecretString, SessionAttachmentRecord,
-    SessionRecord, Storage, StoredMessage, TraceEntry, TurnOutcomeRecord, decode_base64_strict,
+    AttachmentBlob, AttachmentCleanupReport, AttachmentMessageBuilder, CompactionRecord,
+    FileSnapshotRecord, NewAttachment, SecretString, SessionAttachmentRecord, SessionRecord,
+    Storage, StoredMessage, TraceEntry, TurnOutcomeRecord, decode_base64_strict,
     message_contains_inline_base64, tool_output_contains_inline_base64,
 };
 use agent_runtime::{
@@ -31,9 +31,8 @@ use super::support::{
 
 const VALID_1X1_PNG_B64: &str = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==";
 
-fn sample_png_input(name: &str) -> ImageAttachmentInput {
+fn sample_png_input(_name: &str) -> ImageAttachmentInput {
     ImageAttachmentInput {
-        filename: name.to_owned(),
         media_type: "image/png".to_owned(),
         base64_data: VALID_1X1_PNG_B64.to_owned(),
     }
@@ -141,12 +140,12 @@ async fn atomic_pure_image_turn_emits_persisted_supports_rewind_and_uses_default
         .await
         .unwrap();
     assert!(rewind.detail.messages.is_empty());
-    assert!(
+    assert_eq!(
         storage
-            .list_session_attachments(&ack.session_id)
+            .load_attachment_blob(&ack.attachments[0].sha256)
             .await
-            .unwrap()
-            .is_empty()
+            .unwrap(),
+        None
     );
 }
 
@@ -338,7 +337,7 @@ async fn multi_turn_per_message_image_numbering_resets_and_preserves_prefix_afte
     c1.wait_finished().await;
     let sid = ack1.session_id.clone();
 
-    // 2) 第 2 轮上传 1 张图（全局 seq_no = 3），水化必须重新从 [Image 1] 编号
+    // 2) 第 2 轮上传 1 张图，水化必须重新从 [Image 1] 编号
     let (s2, c2) = capture_channel(None);
     let ack2 = runtime
         .send_message(
@@ -352,10 +351,25 @@ async fn multi_turn_per_message_image_numbering_resets_and_preserves_prefix_afte
         )
         .await
         .unwrap();
-    let persisted_atts = storage.list_session_attachments(&sid).await.unwrap();
-    assert_eq!(persisted_atts.len(), 3);
-    assert_eq!(persisted_atts[2].seq_no, Some(3));
-    assert_eq!(ack2.attachments[0].sha256, persisted_atts[2].sha256);
+    let detail_after_2 = runtime
+        .get_session_detail(SessionIdInput {
+            session_id: sid.clone(),
+        })
+        .await
+        .unwrap();
+    assert_eq!(detail_after_2.messages[0].attachments.len(), 2);
+    assert_eq!(detail_after_2.messages[2].attachments.len(), 1);
+    assert_eq!(
+        ack2.attachments[0].sha256,
+        detail_after_2.messages[2].attachments[0].sha256
+    );
+    assert!(
+        storage
+            .load_attachment_blob(&ack2.attachments[0].sha256)
+            .await
+            .unwrap()
+            .is_some()
+    );
     c2.wait_finished().await;
 
     // 3) 切换非视觉模型发送含 `#1` 的纯文本追问：不阻断、不回注，活跃历史图按单条消息 1-based 降级
@@ -554,7 +568,6 @@ async fn overflow_recovery_rehydrates_image_refs_deterministically_and_bad_attac
                 session_id: None,
                 content: "非法图片".into(),
                 attachments: vec![ImageAttachmentInput {
-                    filename: "bad.png".into(),
                     media_type: "image/png".into(),
                     base64_data: "not!valid!base64".into(),
                 }],
@@ -598,13 +611,13 @@ async fn overflow_recovery_rehydrates_image_refs_deterministically_and_bad_attac
         .await
         .unwrap();
     assert_eq!(ack2.attachments.len(), 1);
-    assert_eq!(
+    assert_eq!(ack2.attachments[0].sha256.len(), 64);
+    assert!(
         storage
-            .list_session_attachments(&ack1.session_id)
+            .load_attachment_blob(&ack2.attachments[0].sha256)
             .await
-            .unwrap()[1]
-            .seq_no,
-        Some(2)
+            .unwrap()
+            .is_some()
     );
     let events2 = c2.wait_finished().await;
     assert!(matches!(
@@ -730,13 +743,12 @@ async fn image_turn_immediate_cancel_leaves_no_orphan_and_allows_rewind() {
         Some(RunFinishedOutcomeDto::Cancelled)
     );
     assert!(detail.messages[1].attachments.is_empty());
-    assert_eq!(
+    assert!(
         storage
-            .list_session_attachments(&ack.session_id)
+            .load_attachment_blob(&ack.attachments[0].sha256)
             .await
             .unwrap()
-            .len(),
-        1
+            .is_some()
     );
 
     let rewind = runtime
@@ -747,12 +759,12 @@ async fn image_turn_immediate_cancel_leaves_no_orphan_and_allows_rewind() {
         .await
         .unwrap();
     assert!(rewind.detail.messages.is_empty());
-    assert!(
+    assert_eq!(
         storage
-            .list_session_attachments(&ack.session_id)
+            .load_attachment_blob(&ack.attachments[0].sha256)
             .await
-            .unwrap()
-            .is_empty()
+            .unwrap(),
+        None
     );
 }
 
@@ -1121,20 +1133,6 @@ impl Storage for CountingAttachmentStorage {
         self.inner
             .persist_tool_attachment(session_id, message_seq, attachment, created_at_ms)
     }
-    fn list_session_attachments<'a>(
-        &'a self,
-        session_id: &'a str,
-    ) -> agent_core::BoxFuture<'a, Result<Vec<SessionAttachmentRecord>, agent_core::CoreError>>
-    {
-        self.inner.list_session_attachments(session_id)
-    }
-    fn load_attachment<'a>(
-        &'a self,
-        session_id: &'a str,
-        attachment_id: &'a str,
-    ) -> agent_core::BoxFuture<'a, Result<Option<AttachmentContent>, agent_core::CoreError>> {
-        self.inner.load_attachment(session_id, attachment_id)
-    }
     fn load_attachment_blob<'a>(
         &'a self,
         sha256: &'a str,
@@ -1188,8 +1186,7 @@ async fn new_session_preflight_budget_overflow_rejects_synchronously_without_emp
         large_b64.len()
     );
     let over_total_bytes_inputs: Vec<ImageAttachmentInput> = (0..5)
-        .map(|i| ImageAttachmentInput {
-            filename: format!("new-heavy-{i}.png"),
+        .map(|_| ImageAttachmentInput {
             media_type: "image/png".into(),
             base64_data: large_b64.clone(),
         })
@@ -1287,11 +1284,16 @@ async fn existing_session_near_limit_images_reject_synchronously_without_appendi
     let _ = cap1b.wait_finished().await;
 
     let msg_count_before = storage.load_messages(&ack1.session_id).await.unwrap().len();
-    let att_count_before = storage
-        .list_session_attachments(&ack1.session_id)
+    let att_count_before: usize = runtime
+        .get_session_detail(SessionIdInput {
+            session_id: ack1.session_id.clone(),
+        })
         .await
         .unwrap()
-        .len();
+        .messages
+        .iter()
+        .map(|m| m.attachments.len())
+        .sum();
     assert_eq!(att_count_before, 19);
 
     let (sink_rej_cnt, _cap_rej_cnt) = capture_channel(Some(Arc::clone(&runtime)));
@@ -1316,13 +1318,18 @@ async fn existing_session_near_limit_images_reject_synchronously_without_appendi
         msg_count_before,
         "张数超限拒收不得追加新消息"
     );
+    let att_count_after: usize = runtime
+        .get_session_detail(SessionIdInput {
+            session_id: ack1.session_id.clone(),
+        })
+        .await
+        .unwrap()
+        .messages
+        .iter()
+        .map(|m| m.attachments.len())
+        .sum();
     assert_eq!(
-        storage
-            .list_session_attachments(&ack1.session_id)
-            .await
-            .unwrap()
-            .len(),
-        att_count_before,
+        att_count_after, att_count_before,
         "张数超限拒收不得持久化附件"
     );
     assert_eq!(recorded.lock().unwrap().len(), 2);
@@ -1335,8 +1342,7 @@ async fn existing_session_near_limit_images_reject_synchronously_without_appendi
         large_b64.len()
     );
     let big_4: Vec<ImageAttachmentInput> = (0..4)
-        .map(|i| ImageAttachmentInput {
-            filename: format!("heavy-{i}.png"),
+        .map(|_| ImageAttachmentInput {
             media_type: "image/png".into(),
             base64_data: large_b64.clone(),
         })
@@ -1382,7 +1388,6 @@ async fn existing_session_near_limit_images_reject_synchronously_without_appendi
                 session_id: Some(seeded_msgs_session.clone()),
                 content: "再发第5张大图超总字节".into(),
                 attachments: vec![ImageAttachmentInput {
-                    filename: "heavy-overflow.png".into(),
                     media_type: "image/png".into(),
                     base64_data: large_b64,
                 }],
@@ -1472,7 +1477,6 @@ async fn step0_handover_avoids_reread_and_step1_rereads_and_rejects_tool_image_o
                 content: "第1轮图片".into(),
                 workspace_root: Some(ws.to_string_lossy().into_owned()),
                 attachments: vec![ImageAttachmentInput {
-                    filename: "turn1.png".into(),
                     media_type: "image/png".into(),
                     base64_data: build_noisy_compliant_png_b64(4, 4, 1),
                 }],
@@ -1506,7 +1510,6 @@ async fn step0_handover_avoids_reread_and_step1_rereads_and_rejects_tool_image_o
                 session_id: Some(ack1.session_id.clone()),
                 content: "第2轮图片并用read读工作区图".into(),
                 attachments: vec![ImageAttachmentInput {
-                    filename: "turn2.png".into(),
                     media_type: "image/png".into(),
                     base64_data: build_noisy_compliant_png_b64(4, 4, 2),
                 }],
@@ -1708,12 +1711,17 @@ async fn unclosed_trailing_tool_image_after_failure_is_counted_in_next_turn_pref
     ));
 
     let msg_count_before = storage.load_messages(&ack1.session_id).await.unwrap().len();
-    let att_count_before = storage
-        .list_session_attachments(&ack1.session_id)
+    let att_count_before: usize = runtime
+        .get_session_detail(SessionIdInput {
+            session_id: ack1.session_id.clone(),
+        })
         .await
         .unwrap()
-        .len();
-    assert_eq!(att_count_before, 20);
+        .messages
+        .iter()
+        .map(|m| m.attachments.len())
+        .sum();
+    assert_eq!(att_count_before, 19);
 
     // Turn 4: 历史已有 19 张 User 图 + 1 张尾部未闭合活跃 Role::Tool 图 = 20 张；再发 1 张必须同步拒收且零脏消息
     let (s4, _c4) = capture_channel(Some(Arc::clone(&runtime)));
@@ -1740,13 +1748,18 @@ async fn unclosed_trailing_tool_image_after_failure_is_counted_in_next_turn_pref
         msg_count_before,
         "preflight 同步拒收绝不得写入脏用户消息"
     );
+    let att_count_after: usize = runtime
+        .get_session_detail(SessionIdInput {
+            session_id: ack1.session_id.clone(),
+        })
+        .await
+        .unwrap()
+        .messages
+        .iter()
+        .map(|m| m.attachments.len())
+        .sum();
     assert_eq!(
-        storage
-            .list_session_attachments(&ack1.session_id)
-            .await
-            .unwrap()
-            .len(),
-        att_count_before,
+        att_count_after, att_count_before,
         "preflight 同步拒收绝不得落盘新附件"
     );
     assert_eq!(

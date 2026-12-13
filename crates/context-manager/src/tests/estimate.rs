@@ -256,9 +256,6 @@ fn image_ref_estimation_uses_fixed_image_token_constant() {
     let short_ref = Message {
         role: Role::User,
         content: vec![ContentBlock::ImageRef {
-            attachment_id: "att-1".into(),
-            seq_no: 1,
-            filename: "a.png".into(),
             sha256: "a".repeat(64),
             media_type: "image/png".into(),
             byte_size: 0,
@@ -269,12 +266,9 @@ fn image_ref_estimation_uses_fixed_image_token_constant() {
     let long_ref = Message {
         role: Role::User,
         content: vec![ContentBlock::ImageRef {
-            attachment_id: "att-".repeat(256),
-            seq_no: 99,
-            filename: format!("{}.png", "long".repeat(256)),
             sha256: "b".repeat(64),
             media_type: "image/webp".into(),
-            byte_size: 0,
+            byte_size: 10_000_000,
             width: 0,
             height: 0,
         }],
@@ -309,9 +303,6 @@ fn estimated_breakdown_classifies_all_six_modules_and_preserves_request_total() 
                     text: "请看这张截图".into(),
                 },
                 ContentBlock::ImageRef {
-                    attachment_id: "att-1".into(),
-                    seq_no: 1,
-                    filename: "shot.png".into(),
                     sha256: "c".repeat(64),
                     media_type: "image/png".into(),
                     byte_size: 0,
@@ -793,9 +784,6 @@ fn dimension_and_protocol_aware_image_token_estimation_matches_provider_formulas
     let small_user_img = Message {
         role: Role::User,
         content: vec![ContentBlock::ImageRef {
-            attachment_id: "att-small".into(),
-            seq_no: 1,
-            filename: "icon.png".into(),
             sha256: "d".repeat(64),
             media_type: "image/png".into(),
             byte_size: 256,

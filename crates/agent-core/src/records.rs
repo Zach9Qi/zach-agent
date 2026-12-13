@@ -195,53 +195,22 @@ pub struct TurnOutcomeRecord {
     pub finished_at_ms: i64,
 }
 
-/// 待随用户消息原子落盘的新增图片附件入参（ADR-0030）。
+/// 待随用户消息原子落盘的新增图片附件入参（ADR-0031）。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct NewAttachment {
-    pub filename: String,
     pub media_type: String,
     pub bytes: Vec<u8>,
 }
 
-/// 会话图片附件来源分类：区分用户消息上传图与无本地原件的工具产出图（ADR-0030 Schema v12）。
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum AttachmentOrigin {
-    #[default]
-    User,
-    Tool,
-}
-
-/// 持久化于存储层的会话图片附件元数据记录（ADR-0030）。
+/// 持久化于存储层的图片附件元数据记录（ADR-0031）。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SessionAttachmentRecord {
-    pub id: String,
-    pub session_id: String,
-    #[serde(default)]
-    pub origin: AttachmentOrigin,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub seq_no: Option<u32>,
-    pub message_seq: u64,
     pub sha256: String,
-    pub filename: String,
     pub media_type: String,
     pub byte_size: u64,
     pub width: u32,
     pub height: u32,
     pub created_at_ms: i64,
-}
-
-/// 按 `(session_id, attachment_id)` 加载单个附件的当前状态与原始字节（ADR-0030）。
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(tag = "status", rename_all = "snake_case")]
-pub enum AttachmentContent {
-    Active {
-        record: SessionAttachmentRecord,
-        bytes: Vec<u8>,
-    },
-    Missing {
-        record: SessionAttachmentRecord,
-    },
 }
 
 /// 附件生命周期清理结果统计（按空间配额 LRU 与启动期孤儿/`.tmp` 清扫）。

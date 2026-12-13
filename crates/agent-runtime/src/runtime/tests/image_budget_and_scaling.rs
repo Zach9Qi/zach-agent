@@ -6,11 +6,11 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
 use agent_core::{
-    ApprovalMode, AttachmentBlob, AttachmentCleanupReport, AttachmentContent,
-    AttachmentMessageBuilder, CompactionRecord, ContentBlock, Context, ContextInput, CoreError,
-    FileSnapshotRecord, Hook, ImageFormat, ImageSource, Message, ModelRequest, NewAttachment,
-    ProtocolKind, Role, SessionAttachmentRecord, SessionRecord, Storage, StoredMessage,
-    ToolImageRef, ToolResultContent, TraceEntry, TurnOutcomeRecord, inspect_image_bytes,
+    ApprovalMode, AttachmentBlob, AttachmentCleanupReport, AttachmentMessageBuilder,
+    CompactionRecord, ContentBlock, Context, ContextInput, CoreError, FileSnapshotRecord, Hook,
+    ImageFormat, ImageSource, Message, ModelRequest, NewAttachment, ProtocolKind, Role,
+    SessionAttachmentRecord, SessionRecord, Storage, StoredMessage, ToolImageRef,
+    ToolResultContent, TraceEntry, TurnOutcomeRecord, inspect_image_bytes,
 };
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
@@ -115,12 +115,11 @@ async fn create_session_with_attachments(
         .expect("建会话失败");
 
     let mut recs = Vec::new();
-    for (idx, (filename, media_type, bytes)) in items.into_iter().enumerate() {
+    for (idx, (_filename, media_type, bytes)) in items.into_iter().enumerate() {
         let (_, batch) = storage
             .persist_user_message_with_attachments(
                 sid,
                 vec![NewAttachment {
-                    filename: filename.to_owned(),
                     media_type: media_type.to_owned(),
                     bytes,
                 }],
@@ -128,9 +127,6 @@ async fn create_session_with_attachments(
                 Box::new(|r| Message {
                     role: Role::User,
                     content: vec![ContentBlock::ImageRef {
-                        attachment_id: r[0].id.clone(),
-                        seq_no: r[0].seq_no.unwrap_or(0),
-                        filename: r[0].filename.clone(),
                         sha256: r[0].sha256.clone(),
                         media_type: r[0].media_type.clone(),
                         byte_size: r[0].byte_size,
@@ -148,9 +144,6 @@ async fn create_session_with_attachments(
 
 fn image_ref_block(rec: &agent_core::SessionAttachmentRecord) -> ContentBlock {
     ContentBlock::ImageRef {
-        attachment_id: rec.id.clone(),
-        seq_no: rec.seq_no.unwrap_or(0),
-        filename: rec.filename.clone(),
         sha256: rec.sha256.clone(),
         media_type: rec.media_type.clone(),
         byte_size: rec.byte_size,
@@ -252,7 +245,6 @@ async fn tool_oversized_png_is_scaled_in_memory_without_mutating_stored_blob() {
             "s-scale",
             1,
             NewAttachment {
-                filename: "wide.png".into(),
                 media_type: "image/png".into(),
                 bytes: png_bytes.clone(),
             },
@@ -499,7 +491,6 @@ async fn request_image_budget_uses_model_max_edge_and_rejects_excess_without_sil
             "s-cnt",
             5,
             NewAttachment {
-                filename: "tool.png".into(),
                 media_type: "image/png".into(),
                 bytes: small_png,
             },
@@ -771,19 +762,6 @@ impl Storage for CountingLoadStorage {
     ) -> agent_core::BoxFuture<'a, Result<SessionAttachmentRecord, CoreError>> {
         self.inner
             .persist_tool_attachment(session_id, message_seq, attachment, created_at_ms)
-    }
-    fn list_session_attachments<'a>(
-        &'a self,
-        session_id: &'a str,
-    ) -> agent_core::BoxFuture<'a, Result<Vec<SessionAttachmentRecord>, CoreError>> {
-        self.inner.list_session_attachments(session_id)
-    }
-    fn load_attachment<'a>(
-        &'a self,
-        session_id: &'a str,
-        attachment_id: &'a str,
-    ) -> agent_core::BoxFuture<'a, Result<Option<AttachmentContent>, CoreError>> {
-        self.inner.load_attachment(session_id, attachment_id)
     }
     fn load_attachment_blob<'a>(
         &'a self,
@@ -1167,7 +1145,6 @@ async fn preflight_active_history_aligns_with_context_manager_micro_prune_for_co
             "s-preflight-align",
             base_seq + 1,
             NewAttachment {
-                filename: "tool.png".into(),
                 media_type: "image/png".into(),
                 bytes: tiny.clone(),
             },
@@ -1228,7 +1205,6 @@ async fn preflight_active_history_aligns_with_context_manager_micro_prune_for_co
 
     // 追加 1 张新图时 preflight 必须计入尾部未闭合工具图（19 + 1 + 1 = 21 > 20）直接拒收
     let new_att = NewAttachment {
-        filename: "new.png".into(),
         media_type: "image/png".into(),
         bytes: tiny.clone(),
     };
@@ -1353,9 +1329,6 @@ async fn preflight_skips_legacy_empty_sha256_image_ref_without_calling_storage_o
 
     let mut content = vec![
         ContentBlock::ImageRef {
-            attachment_id: "legacy-empty-1".into(),
-            seq_no: 1,
-            filename: "old-1.png".into(),
             media_type: "image/png".into(),
             byte_size: 512,
             width: 320,
@@ -1363,9 +1336,6 @@ async fn preflight_skips_legacy_empty_sha256_image_ref_without_calling_storage_o
             sha256: String::new(),
         },
         ContentBlock::ImageRef {
-            attachment_id: "legacy-empty-2".into(),
-            seq_no: 2,
-            filename: "old-2.png".into(),
             media_type: "image/png".into(),
             byte_size: 512,
             width: 320,
@@ -1393,7 +1363,6 @@ async fn preflight_skips_legacy_empty_sha256_image_ref_without_calling_storage_o
         .unwrap();
 
     let new_att = NewAttachment {
-        filename: "new.png".into(),
         media_type: "image/png".into(),
         bytes: encode_test_png_rgb(16, 16, false),
     };

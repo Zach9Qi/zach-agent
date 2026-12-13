@@ -1,10 +1,10 @@
-//! 纯 Rust 图片魔数与文件头尺寸校验、共享限制常量及文件名清洗原语（ADR-0030）。
+//! 纯 Rust 图片魔数与文件头尺寸校验及共享限制常量（ADR-0031）。
 
 use serde::{Deserialize, Serialize};
 
 use crate::error::CoreError;
 use crate::ir::Role;
-use crate::records::{AttachmentOrigin, NewAttachment, SessionAttachmentRecord, StoredMessage};
+use crate::records::{NewAttachment, SessionAttachmentRecord, StoredMessage};
 use crate::spi::AttachmentMessageBuilder;
 
 /// 单张图片入库与工具读取最大字节数（5 MiB）。
@@ -13,8 +13,6 @@ pub const MAX_IMAGE_FILE_BYTES: usize = 5 * 1024 * 1024;
 pub const MAX_IMAGES_PER_MESSAGE: usize = 10;
 /// 选图与拖放原生读取未缩放原图的最大字节数（20 MiB）。
 pub const MAX_RAW_IMAGE_INTAKE_BYTES: usize = 20 * 1024 * 1024;
-/// 清洗后附件文件名的最大字符数。
-pub const MAX_ATTACHMENT_FILENAME_CHARS: usize = 128;
 /// 全局活跃附件总存储默认配额上限（500 MiB）。
 pub const MAX_TOTAL_ATTACHMENT_BYTES: u64 = 500 * 1024 * 1024;
 /// 后端水化出站统一默认最大长边像素（兼容多图 >20 规则且避免 20<->21 阈值切换打穿 Prompt Cache）。
@@ -150,11 +148,10 @@ pub struct InspectedImage {
     pub height: u32,
 }
 
-/// 经入库校验并清洗文件名后的单条附件元数据。
+/// 经入库校验的单条附件元数据。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ValidatedAttachment {
     pub format: ImageFormat,
-    pub filename: String,
     pub media_type: String,
     pub byte_size: u64,
     pub width: u32,
@@ -183,28 +180,7 @@ pub fn inspect_image_bytes(bytes: &[u8]) -> Result<InspectedImage, CoreError> {
     ))
 }
 
-/// 剥离路径前缀，移除控制字符与锚点保留字符 `[` `]` `|`，按 UTF-8 边界截断至 128 字符，空白回退 `image.<ext>`。
-#[must_use]
-pub fn sanitize_attachment_filename(raw: &str, fallback_ext: &str) -> String {
-    let cleaned = clean_basename(raw);
-    let truncated: String = cleaned
-        .chars()
-        .take(MAX_ATTACHMENT_FILENAME_CHARS)
-        .collect();
-    let final_name = truncated.trim();
-    if final_name.is_empty() || final_name == "." || final_name == ".." {
-        let ext = fallback_ext.trim().trim_start_matches('.');
-        if ext.is_empty() {
-            "image".to_owned()
-        } else {
-            format!("image.{ext}")
-        }
-    } else {
-        final_name.to_owned()
-    }
-}
-
-/// 校验单张待落盘附件的大小、魔数、非零尺寸、MIME 与扩展名一致性，并清洗文件名。
+/// 校验单张待落盘附件的大小、魔数、非零尺寸与 MIME 一致性。
 pub fn validate_new_attachment(
     attachment: &NewAttachment,
 ) -> Result<ValidatedAttachment, CoreError> {
@@ -226,26 +202,10 @@ pub fn validate_new_attachment(
         )));
     }
 
-    // 在 128 字符截断前核对清洗后基名扩展名，防止超长文件名丢失后缀或伪造扩展名绕过校验。
-    let cleaned = clean_basename(&attachment.filename);
-    if !cleaned.is_empty()
-        && cleaned != "."
-        && cleaned != ".."
-        && let Some((_, ext)) = cleaned.rsplit_once('.')
-        && ImageFormat::from_extension(ext) != Some(inspected.format)
-    {
-        return Err(invalid_image(format!(
-            "附件扩展名 `.{ext}` 与实际图片格式 `{}` 不匹配",
-            inspected.format.media_type()
-        )));
-    }
-
-    let filename = sanitize_attachment_filename(&attachment.filename, inspected.format.extension());
     let byte_size =
         u64::try_from(attachment.bytes.len()).map_err(|_| invalid_image("图片字节长度超出范围"))?;
     Ok(ValidatedAttachment {
         format: inspected.format,
-        filename,
         media_type: inspected.format.media_type().to_owned(),
         byte_size,
         width: inspected.width,
@@ -266,11 +226,10 @@ pub fn validate_new_attachments(
     attachments.iter().map(validate_new_attachment).collect()
 }
 
-/// 供 `Storage` 实现共用的附件记录与用户消息构造器，保证 SQLite 与内存实现编号、ID 与角色校验完全一致。
+/// 供 `Storage` 实现共用的附件记录与用户消息构造器，保证 SQLite 与内存实现角色和 Base64 守卫完全一致。
 pub fn build_user_message_with_attachment_records(
     session_id: &str,
     next_seq: u64,
-    base_seq_no: u32,
     created_at_ms: i64,
     validated: &[ValidatedAttachment],
     hashes: &[String],
@@ -282,19 +241,9 @@ pub fn build_user_message_with_attachment_records(
         });
     }
     let mut records = Vec::with_capacity(validated.len());
-    for (idx, (meta, sha256)) in validated.iter().zip(hashes.iter()).enumerate() {
-        let offset = u32::try_from(idx + 1).map_err(|_| invalid_image("附件序号超出 u32 范围"))?;
-        let seq_no = base_seq_no
-            .checked_add(offset)
-            .ok_or_else(|| invalid_image("会话附件序号溢出 u32"))?;
+    for (meta, sha256) in validated.iter().zip(hashes.iter()) {
         records.push(SessionAttachmentRecord {
-            id: format!("{session_id}:att:{seq_no}"),
-            session_id: session_id.to_owned(),
-            origin: AttachmentOrigin::User,
-            seq_no: Some(seq_no),
-            message_seq: next_seq,
             sha256: sha256.clone(),
-            filename: meta.filename.clone(),
             media_type: meta.media_type.clone(),
             byte_size: meta.byte_size,
             width: meta.width,
@@ -324,16 +273,6 @@ pub fn build_user_message_with_attachment_records(
         },
         records,
     ))
-}
-
-fn clean_basename(raw: &str) -> String {
-    let basename = raw.rsplit(['/', '\\']).next().unwrap_or("");
-    basename
-        .chars()
-        .filter(|&ch| !ch.is_control() && ch != '[' && ch != ']' && ch != '|')
-        .collect::<String>()
-        .trim()
-        .to_owned()
 }
 
 fn invalid_image(message: impl Into<String>) -> CoreError {

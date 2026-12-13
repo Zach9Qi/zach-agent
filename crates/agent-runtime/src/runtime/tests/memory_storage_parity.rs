@@ -1,6 +1,6 @@
 #![cfg(test)]
 //! `agent-runtime` 默认内存存储独占编排测试：`ChatRuntime` 在 `InMemoryStorage` 下对 `turn_outcomes` 的回退截断与 `rename_session` 参数校验，
-//! 以及与 `storage-sqlite` 同场景对拍的禁存内联 Base64、附件 LRU 先 tool 后 user 与 `attachment_seq_counter` 不碰撞。
+//! 以及与 `storage-sqlite` Schema v13 同场景对拍的禁存内联 Base64、同消息/跨会话去重、删除/回退回收与 LRU 避让运行中会话。
 //!
 //! 其余纯持久化契约（消息/Trace 原子性、压缩、计费聚合、孤儿清扫）由 `crates/storage-sqlite` 单一归属覆盖。
 
@@ -282,7 +282,6 @@ async fn seed_mem_user_png(
         .persist_user_message_with_attachments(
             session_id,
             vec![NewAttachment {
-                filename: format!("u{salt}.png"),
                 media_type: "image/png".into(),
                 bytes: salted_png(salt),
             }],
@@ -292,9 +291,6 @@ async fn seed_mem_user_png(
                 Message {
                     role: Role::User,
                     content: vec![ContentBlock::ImageRef {
-                        attachment_id: rec.id.clone(),
-                        seq_no: rec.seq_no.expect("用户附件必须含 seq_no"),
-                        filename: rec.filename.clone(),
                         sha256: rec.sha256.clone(),
                         media_type: rec.media_type.clone(),
                         byte_size: rec.byte_size,
@@ -309,14 +305,19 @@ async fn seed_mem_user_png(
     recs.into_iter().next().expect("应返回一条用户附件记录")
 }
 
-/// 与 `storage-sqlite` 的 `schema_v12_lru_evicts_tool_before_user_preserving_counter` 同场景对拍：
-/// 同 `updated_at_ms` 先淘汰 tool 后 user、运行中会话避让、LRU 不重置 `attachment_seq_counter`。
+/// 与 `storage-sqlite` 的 `schema_v13_lru_evicts_by_session_updated_at_skips_running_and_sweeps_orphans` 同场景对拍：
+/// 按 `sessions.updated_at_ms ASC` 淘汰最旧会话并避让运行中会话。
 #[tokio::test]
-async fn in_memory_lru_evicts_tool_before_user_skips_running_and_preserves_counter() {
-    use agent_core::{AttachmentOrigin, NewAttachment, Storage};
+async fn in_memory_lru_evicts_by_session_updated_at_and_skips_running_sessions() {
+    use agent_core::{NewAttachment, Storage};
 
     let storage = crate::InMemoryStorage::new();
-    for (sid, ts) in [("s-old", 100_000), ("s-new", 900_000), ("s-run", 50_000)] {
+    for (sid, ts) in [
+        ("s-old", 100_000),
+        ("s-mid", 200_000),
+        ("s-new", 900_000),
+        ("s-run", 50_000),
+    ] {
         storage
             .create_session(SessionRecord {
                 id: sid.into(),
@@ -332,26 +333,20 @@ async fn in_memory_lru_evicts_tool_before_user_skips_running_and_preserves_count
     }
 
     let old_user = seed_mem_user_png(&storage, "s-old", 10, 100_000).await;
-    assert_eq!(old_user.seq_no, Some(1));
-    let mut old_tools = Vec::new();
-    for salt in [11u8, 12] {
-        let rec = storage
-            .persist_tool_attachment(
-                "s-old",
-                1,
-                NewAttachment {
-                    filename: format!("tool{salt}.png"),
-                    media_type: "image/png".into(),
-                    bytes: salted_png(salt),
-                },
-                100_000,
-            )
-            .await
-            .unwrap();
-        assert_eq!((rec.origin, rec.seq_no), (AttachmentOrigin::Tool, None));
-        old_tools.push(rec);
-    }
-    seed_mem_user_png(&storage, "s-new", 13, 900_000).await;
+    let old_tool = storage
+        .persist_tool_attachment(
+            "s-old",
+            1,
+            NewAttachment {
+                media_type: "image/png".into(),
+                bytes: salted_png(11),
+            },
+            100_000,
+        )
+        .await
+        .unwrap();
+    let mid_user = seed_mem_user_png(&storage, "s-mid", 12, 200_000).await;
+    let new_user = seed_mem_user_png(&storage, "s-new", 13, 900_000).await;
     let run_user = seed_mem_user_png(&storage, "s-run", 14, 50_000).await;
 
     let running = vec!["s-run".to_owned()];
@@ -361,15 +356,23 @@ async fn in_memory_lru_evicts_tool_before_user_skips_running_and_preserves_count
         .await
         .unwrap();
     assert_eq!((r1.deleted_attachments, r1.deleted_blobs), (2, 2));
-    for tool in &old_tools {
-        assert_eq!(
-            storage.load_attachment("s-old", &tool.id).await.unwrap(),
-            None
-        );
-    }
+    assert_eq!(
+        storage
+            .load_attachment_blob(&old_user.sha256)
+            .await
+            .unwrap(),
+        None
+    );
+    assert_eq!(
+        storage
+            .load_attachment_blob(&old_tool.sha256)
+            .await
+            .unwrap(),
+        None
+    );
     assert!(
         storage
-            .load_attachment("s-old", &old_user.id)
+            .load_attachment_blob(&mid_user.sha256)
             .await
             .unwrap()
             .is_some()
@@ -382,23 +385,138 @@ async fn in_memory_lru_evicts_tool_before_user_skips_running_and_preserves_count
     assert_eq!((r2.deleted_attachments, r2.deleted_blobs), (1, 1));
     assert_eq!(
         storage
-            .load_attachment("s-old", &old_user.id)
+            .load_attachment_blob(&mid_user.sha256)
             .await
             .unwrap(),
         None
+    );
+    assert!(
+        storage
+            .load_attachment_blob(&new_user.sha256)
+            .await
+            .unwrap()
+            .is_some()
     );
 
     // 运行中会话即使最旧且超配额也不得被淘汰
     storage.cleanup_attachments(0, &running).await.unwrap();
     assert!(
         storage
-            .load_attachment("s-run", &run_user.id)
+            .load_attachment_blob(&run_user.sha256)
+            .await
+            .unwrap()
+            .is_some()
+    );
+}
+
+/// 与 `storage-sqlite` Schema v13 对拍：同消息重复图去重、跨会话共享、回退与删除立即回收零引用 blob。
+#[tokio::test]
+async fn in_memory_dedup_same_message_and_reclaims_shared_blobs_on_delete_and_rewind() {
+    use agent_core::{NewAttachment, Storage};
+
+    let storage = crate::InMemoryStorage::new();
+    for sid in ["s1", "s2"] {
+        storage
+            .create_session(SessionRecord {
+                id: sid.into(),
+                title: sid.into(),
+                model: None,
+                workspace_root: None,
+                approval_mode: agent_core::ApprovalMode::default(),
+                created_at_ms: 10,
+                updated_at_ms: 10,
+            })
+            .await
+            .unwrap();
+    }
+
+    let (_, dup_recs) = storage
+        .persist_user_message_with_attachments(
+            "s1",
+            vec![
+                NewAttachment {
+                    media_type: "image/png".into(),
+                    bytes: salted_png(30),
+                },
+                NewAttachment {
+                    media_type: "image/png".into(),
+                    bytes: salted_png(30),
+                },
+                NewAttachment {
+                    media_type: "image/png".into(),
+                    bytes: salted_png(31),
+                },
+            ],
+            100,
+            Box::new(|recs| Message {
+                role: Role::User,
+                content: recs
+                    .iter()
+                    .map(|r| ContentBlock::ImageRef {
+                        sha256: r.sha256.clone(),
+                        media_type: r.media_type.clone(),
+                        byte_size: r.byte_size,
+                        width: r.width,
+                        height: r.height,
+                    })
+                    .collect(),
+            }),
+        )
+        .await
+        .unwrap();
+    assert_eq!(dup_recs.len(), 3);
+    assert_eq!(dup_recs[0].sha256, dup_recs[1].sha256);
+
+    let turn1 = seed_mem_user_png(&storage, "s1", 32, 200).await;
+    let shared_tool = storage
+        .persist_tool_attachment(
+            "s2",
+            0,
+            NewAttachment {
+                media_type: "image/png".into(),
+                bytes: salted_png(30),
+            },
+            300,
+        )
+        .await
+        .unwrap();
+    assert_eq!(shared_tool.sha256, dup_recs[0].sha256);
+
+    storage.rewind_session_to("s1", 1, 1).await.unwrap();
+    assert_eq!(
+        storage.load_attachment_blob(&turn1.sha256).await.unwrap(),
+        None
+    );
+    assert!(
+        storage
+            .load_attachment_blob(&dup_recs[0].sha256)
             .await
             .unwrap()
             .is_some()
     );
 
-    // LRU 清空 s-old 附件行后续发用户图，序号从 #2 续编而非与历史 #1 碰撞
-    let old_u2 = seed_mem_user_png(&storage, "s-old", 15, 950_000).await;
-    assert_eq!(old_u2.seq_no, Some(2));
+    assert!(storage.delete_session("s1").await.unwrap());
+    assert_eq!(
+        storage
+            .load_attachment_blob(&dup_recs[2].sha256)
+            .await
+            .unwrap(),
+        None
+    );
+    assert!(
+        storage
+            .load_attachment_blob(&dup_recs[0].sha256)
+            .await
+            .unwrap()
+            .is_some()
+    );
+
+    assert!(storage.delete_session("s2").await.unwrap());
+    assert_eq!(
+        storage
+            .load_attachment_blob(&dup_recs[0].sha256)
+            .await
+            .unwrap(),
+        None
+    );
 }
