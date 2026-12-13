@@ -172,8 +172,11 @@ fn provider_image_budget_matches_all_connection_tiers() {
     assert_eq!(ant.max_single_base64_bytes, 10_000_000);
     assert_eq!(ant.max_images_per_request, 100);
     assert_eq!(ant.max_total_base64_bytes, 64_000_000);
-    assert_eq!(ant.effective_max_edge(20), 2048);
-    assert_eq!(ant.effective_max_edge(21), 2000);
+    assert_eq!(ant.primary_profile().max_edge, 2000);
+    assert_eq!(ant.primary_profile().max_base64_bytes, 10_000_000);
+    let [tier1, tier2] = ant.secondary_profiles();
+    assert_eq!((tier1.max_edge, tier1.max_base64_bytes), (1024, 512 * 1024));
+    assert_eq!((tier2.max_edge, tier2.max_base64_bytes), (512, 160 * 1024));
 
     for (preset, proto) in [
         (ProviderPresetIdDto::Custom, ProtocolKind::AnthropicMessages),
@@ -249,7 +252,7 @@ async fn tool_local_oversized_png_is_scaled_in_memory_without_mutating_disk() {
     assert_eq!(media_type, "image/jpeg", "无透明大图应重编码为 JPEG");
     let decoded = STANDARD.decode(data).expect("合法 Base64");
     let info = inspect_image_bytes(&decoded).expect("合法缩放后图片");
-    assert_eq!((info.width, info.height), (2048, 1024));
+    assert_eq!((info.width, info.height), (2000, 1000));
 
     // 原盘文件保持一字未动
     assert_eq!(fs::read(&path).expect("复读磁盘原件"), png_bytes);
@@ -353,7 +356,7 @@ async fn animated_gif_extracts_first_frame_with_notice_while_static_gif_passes_t
 
 #[tokio::test]
 async fn many_images_tightens_max_edge_to_2000_and_evicts_oldest_history_first() {
-    // 1) > 20 张图片时（Anthropic 官方 100 张上限）自动把 2048x2048 压到 2000x2000
+    // 1) 20 <-> 21 张图切换不改变历史 2048x2048 图片的出站字节（统一 2000px，消除前缀缓存震荡）
     let big_square = encode_test_png_rgb(2048, 2048, false);
     let tiny = encode_test_png_rgb(16, 16, false);
     let (storage_many, recs_many) = create_session_with_attachments(
@@ -364,10 +367,12 @@ async fn many_images_tightens_max_edge_to_2000_and_evicts_oldest_history_first()
         ],
     )
     .await;
-    let mut content = vec![image_ref_block(&recs_many[0])];
-    for _ in 0..20 {
-        content.push(image_ref_block(&recs_many[1]));
+    let mut content_20 = vec![image_ref_block(&recs_many[0])];
+    for _ in 0..19 {
+        content_20.push(image_ref_block(&recs_many[1]));
     }
+    let mut content_21 = content_20.clone();
+    content_21.push(image_ref_block(&recs_many[1]));
     let hook_many = ImageHydrationHook::new(
         "s-many".into(),
         storage_many as Arc<dyn Storage>,
@@ -379,25 +384,43 @@ async fn many_images_tightens_max_edge_to_2000_and_evicts_oldest_history_first()
             ProtocolKind::AnthropicMessages,
         ),
     );
-    let mut req_many = bare_request(vec![Message {
+    let mut req_20 = bare_request(vec![Message {
         role: Role::User,
-        content,
+        content: content_20,
     }]);
     hook_many
-        .before_model(0, &mut req_many)
+        .before_model(0, &mut req_20)
+        .await
+        .expect("20 张图水化应成功");
+    let mut req_21 = bare_request(vec![Message {
+        role: Role::User,
+        content: content_21,
+    }]);
+    hook_many
+        .before_model(1, &mut req_21)
         .await
         .expect("21 张图水化应成功");
     let ContentBlock::Image {
-        source: ImageSource::Base64 { data, .. },
-    } = &req_many.messages[0].content[1]
+        source: ImageSource::Base64 { data: data_20, .. },
+    } = &req_20.messages[0].content[1]
     else {
-        panic!("第 1 张图应水化成功");
+        panic!("20 张图时第 1 张图应水化成功");
     };
-    let info = inspect_image_bytes(&STANDARD.decode(data).unwrap()).unwrap();
+    let ContentBlock::Image {
+        source: ImageSource::Base64 { data: data_21, .. },
+    } = &req_21.messages[0].content[1]
+    else {
+        panic!("21 张图时第 1 张图应水化成功");
+    };
+    assert_eq!(
+        data_20, data_21,
+        "20 <-> 21 张图跨越时，历史大图 Base64 必须逐字节完全一致"
+    );
+    let info = inspect_image_bytes(&STANDARD.decode(data_21).unwrap()).unwrap();
     assert_eq!(
         (info.width, info.height),
         (2000, 2000),
-        "候选图 > 20 张时单边必须收紧至 2000px"
+        "默认出站长边必须统一为 2000px"
     );
 
     // 2) 张数超预算：优先保留当前步工具图与最新用户轮图，淘汰最旧历史用户图

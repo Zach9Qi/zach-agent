@@ -188,13 +188,13 @@ fn render_user_slot(slot: ImageSlot, out: &mut Vec<ContentBlock>) {
             }),
             SlotState::Pending => {}
         },
-        SlotSource::ToolRef(_) | SlotSource::ToolRawImage(_) => {}
+        SlotSource::ToolRef { .. } | SlotSource::ToolRawImage(_) => {}
     }
 }
 
 fn render_tool_slot(slot: ImageSlot, out: &mut Vec<ToolResultContent>) {
     match slot.source {
-        SlotSource::ToolRef(img_ref) => {
+        SlotSource::ToolRef { img_ref, .. } => {
             let label = tool_image_label(&img_ref);
             match slot.state {
                 SlotState::Ready { prepared, .. } => {

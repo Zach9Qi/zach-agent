@@ -7,7 +7,10 @@ use std::fmt;
 use std::path::PathBuf;
 use std::sync::Arc;
 
-use agent_core::{CapturedFileChange, CoreError, FileSnapshotPreState, FileSnapshotRecorder};
+use agent_core::{
+    CapturedFileChange, CapturedLocalImage, CoreError, FileSnapshotPreState, FileSnapshotRecorder,
+    LocalImageSnapshotRecorder,
+};
 use workspace_sandbox::{
     PathCheckOutcome, PathViolation, SandboxError, WorkspacePathValidator, find_denied_path_pattern,
 };
@@ -37,6 +40,7 @@ pub(crate) struct FsSandbox {
     denied_path_patterns: Vec<String>,
     outside_workspace: OutsidePolicy,
     snapshot_recorder: Option<Arc<dyn FileSnapshotRecorder>>,
+    local_image_snapshot_recorder: Option<Arc<dyn LocalImageSnapshotRecorder>>,
 }
 
 impl fmt::Debug for FsSandbox {
@@ -47,6 +51,10 @@ impl fmt::Debug for FsSandbox {
             .field("denied_path_patterns", &self.denied_path_patterns)
             .field("outside_workspace", &self.outside_workspace)
             .field("has_snapshot_recorder", &self.snapshot_recorder.is_some())
+            .field(
+                "has_local_image_snapshot_recorder",
+                &self.local_image_snapshot_recorder.is_some(),
+            )
             .finish()
     }
 }
@@ -76,6 +84,7 @@ impl FsSandbox {
             denied_path_patterns: config.denied_path_patterns,
             outside_workspace: config.outside_workspace,
             snapshot_recorder: config.snapshot_recorder,
+            local_image_snapshot_recorder: config.local_image_snapshot_recorder,
         })
     }
 
@@ -126,6 +135,12 @@ impl FsSandbox {
             pre_state,
             created_parents,
         })
+    }
+
+    pub(crate) fn record_local_image(&self, snapshot: CapturedLocalImage) {
+        if let Some(ref recorder) = self.local_image_snapshot_recorder {
+            recorder.record_local_image(snapshot);
+        }
     }
 
     pub(crate) fn validator(&self) -> &WorkspacePathValidator {
