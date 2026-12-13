@@ -1,117 +1,156 @@
-import { act, render, screen, waitFor } from "@testing-library/react";
+import { fireEvent, render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it } from "vitest";
 
-import { getAttachmentData } from "@/services/chat";
 import type { SessionAttachmentDto } from "@/types/ipc-chat";
 
 import { AttachmentProvider, MessageAttachments } from "./AttachmentViews";
+import { useAttachmentUi } from "./use-composer-attachments";
 
-vi.mock("@/services/chat", () => ({
-  getAttachmentData: vi.fn(),
-}));
+type TauriConvertWindow = Window & {
+  isTauri?: boolean;
+  __TAURI_INTERNALS__?: {
+    convertFileSrc: (filePath: string, protocol?: string) => string;
+  };
+};
 
-const SAMPLE_DATA_URL =
-  "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+X2dIAAAAASUVORK5CYII=";
+function installDesktopConvertSrc() {
+  const win = window as TauriConvertWindow;
+  win.isTauri = true;
+  win.__TAURI_INTERNALS__ = {
+    convertFileSrc: (filePath: string, protocol = "asset") => `http://${protocol}.localhost/${filePath}`,
+  };
+}
 
-function makeAttachment(idx: number): SessionAttachmentDto {
+function makeAttachment(idx: number, overrides?: Partial<SessionAttachmentDto>): SessionAttachmentDto {
+  const hex = idx.toString(16).padStart(2, "0");
   return {
-    id: `att-${idx}`,
-    seqNo: idx + 1,
-    messageSeq: 0,
-    filename: `shot-${idx}.png`,
+    sha256: `${hex}`.repeat(32),
     mediaType: "image/png",
     byteSize: 1024,
     width: 100,
     height: 100,
-    createdAtMs: 1_700_000_000_000,
+    ...overrides,
   };
 }
 
+function ToolImageTriggerProbe({ url, title }: { url: string; title: string }) {
+  const { openLightbox } = useAttachmentUi();
+  return (
+    <button type="button" onClick={() => openLightbox({ url, title, alt: title })}>
+      {`打开工具图：${title}`}
+    </button>
+  );
+}
+
 afterEach(() => {
-  vi.unstubAllGlobals();
-  vi.clearAllMocks();
+  const win = window as TauriConvertWindow;
+  delete win.isTauri;
+  delete win.__TAURI_INTERNALS__;
 });
 
-describe("AttachmentProvider 缩略图缓存淘汰与重新拉取", () => {
-  it("超过 64 张图片被 LRU 淘汰后，重新进入视口会重新拉取缩略图且不触发死循环", async () => {
-    const observers = new Map<Element, (entries: IntersectionObserverEntry[]) => void>();
-    class MockIntersectionObserver {
-      private cb: (entries: IntersectionObserverEntry[]) => void;
-      constructor(cb: (entries: IntersectionObserverEntry[]) => void) {
-        this.cb = cb;
-      }
-      observe(el: Element) {
-        observers.set(el, this.cb);
-      }
-      disconnect() {}
-      unobserve() {}
-      takeRecords() {
-        return [];
-      }
-    }
-    vi.stubGlobal("IntersectionObserver", MockIntersectionObserver);
+describe("AttachmentProvider 与 MessageAttachments（attachment:// 直连）", () => {
+  it("直接经 attachmentUrl 懒加载原图，支持多图同屏渲染与极简灯箱交互", async () => {
+    installDesktopConvertSrc();
+    const user = userEvent.setup({ delay: null });
+    const attachments = Array.from({ length: 70 }, (_, i) => makeAttachment(i));
 
-    const mockedGet = vi.mocked(getAttachmentData);
-    mockedGet.mockResolvedValue({ status: "active", dataUrl: SAMPLE_DATA_URL });
-
-    const attachments = Array.from({ length: 65 }, (_, i) => makeAttachment(i));
     render(
-      <AttachmentProvider
-        sessionId="sess-lru"
-        messages={[{ id: "u1", role: "user", content: "图集", createdAtMs: 1, attachments }]}
-      >
+      <AttachmentProvider sessionId="sess-direct">
         <MessageAttachments attachments={attachments} />
       </AttachmentProvider>,
     );
 
-    const firstBtn = screen.getByRole("button", { name: "查看图 1" });
-    const triggerVisible = (el: Element, isIntersecting: boolean) => {
-      const cb = observers.get(el);
-      cb?.([{ target: el, isIntersecting } as IntersectionObserverEntry]);
-    };
+    const imgs = screen.getAllByRole("img");
+    expect(imgs).toHaveLength(70);
+    expect(imgs[0]).toHaveAttribute("src", `http://attachment.localhost/${attachments[0]?.sha256}.png`);
+    expect(imgs[0]).toHaveAttribute("loading", "lazy");
 
-    // 1. 第 1 张进入视口加载并显示图片，随后滚出视口
-    act(() => triggerVisible(firstBtn, true));
-    await waitFor(() => expect(screen.getByRole("img", { name: "图 1" })).toBeInTheDocument());
-    act(() => triggerVisible(firstBtn, false));
+    await user.click(screen.getByRole("button", { name: "查看图 1" }));
+    const dialog = await screen.findByRole("dialog");
+    expect(within(dialog).getByRole("heading", { name: "图 1" })).toBeInTheDocument();
+    const lightboxImg = within(dialog).getByRole("img", { name: "图 1" });
+    expect(lightboxImg).toHaveAttribute("src", `http://attachment.localhost/${attachments[0]?.sha256}.png`);
+    expect(lightboxImg).toHaveAttribute("loading", "lazy");
 
-    // 2. 其余 64 张依次进入视口加载，将第 1 张从 64 槽缓存淘汰
-    for (let i = 1; i < 65; i += 1) {
-      const btn = screen.getByRole("button", { name: `查看图 ${i + 1}` });
-      act(() => triggerVisible(btn, true));
-    }
-    await waitFor(() => expect(screen.queryByRole("img", { name: "图 1" })).toBeNull());
-    const callsBeforeReenter = mockedGet.mock.calls.filter(([req]) => req.attachmentId === "att-0").length;
-    expect(callsBeforeReenter).toBe(1);
-
-    // 3. 第 1 张重新滚入视口时自动重新拉取并恢复显示，且不会与邻项循环淘汰
-    act(() => triggerVisible(firstBtn, true));
-    await waitFor(() => expect(screen.getByRole("img", { name: "图 1" })).toBeInTheDocument());
-    expect(mockedGet.mock.calls.filter(([req]) => req.attachmentId === "att-0")).toHaveLength(2);
+    await user.click(within(dialog).getByRole("button", { name: "关闭" }));
+    expect(screen.queryByRole("dialog")).toBeNull();
   });
 
-  it("全部同屏可见时被淘汰项不死循环，悬停时可按需重新拉取", async () => {
+  it("非桌面环境、空 sha256、非光栅类型或 404 onError 时展示「图片不可用」紧凑占位，灯箱失败亦可降级并重置", async () => {
     const user = userEvent.setup({ delay: null });
-    const mockedGet = vi.mocked(getAttachmentData);
-    mockedGet.mockResolvedValue({ status: "active", dataUrl: SAMPLE_DATA_URL });
+    const valid = makeAttachment(1);
 
-    const attachments = Array.from({ length: 65 }, (_, i) => makeAttachment(i));
+    // 1. 非桌面环境直接显示「图片不可用」
+    const nonDesktop = render(
+      <AttachmentProvider sessionId="sess-web">
+        <MessageAttachments attachments={[valid]} />
+      </AttachmentProvider>,
+    );
+    expect(screen.getByRole("img", { name: "图 1（图片不可用）" })).toHaveTextContent("图片不可用");
+    expect(screen.queryByRole("button", { name: "查看图 1" })).toBeNull();
+    nonDesktop.unmount();
+
+    // 2. 桌面环境下空 sha256 / SVG 降级，404 图片 onError 切换占位，灯箱 onError 降级并在关闭后恢复
+    installDesktopConvertSrc();
+    const legacyEmpty = makeAttachment(2, { sha256: "" });
+    const svgUnsafe = makeAttachment(3, { mediaType: "image/svg+xml" });
+    const flaky = makeAttachment(4);
+
     render(
-      <AttachmentProvider
-        sessionId="sess-hover"
-        messages={[{ id: "u1", role: "user", content: "同屏图集", createdAtMs: 1, attachments }]}
-      >
-        <MessageAttachments attachments={attachments} />
+      <AttachmentProvider sessionId="sess-fallback">
+        <MessageAttachments attachments={[valid, legacyEmpty, svgUnsafe, flaky]} />
+        <ToolImageTriggerProbe url={`http://attachment.localhost/${valid.sha256}.png`} title="shot.png" />
       </AttachmentProvider>,
     );
 
-    await waitFor(() => expect(screen.getAllByRole("img")).toHaveLength(64));
-    expect(screen.queryByRole("img", { name: "图 1" })).toBeNull();
-    expect(mockedGet.mock.calls.filter(([req]) => req.attachmentId === "att-0")).toHaveLength(1);
+    expect(screen.getByRole("img", { name: "图 2（图片不可用）" })).toHaveTextContent("2");
+    expect(screen.getByRole("img", { name: "图 3（图片不可用）" })).toHaveTextContent("图片不可用");
 
-    await user.hover(screen.getByRole("button", { name: "查看图 1" }));
-    await waitFor(() => expect(screen.getByRole("img", { name: "图 1" })).toBeInTheDocument());
-    expect(mockedGet.mock.calls.filter(([req]) => req.attachmentId === "att-0")).toHaveLength(2);
+    // 缩略图 404 触发 onError -> 切换为「图片不可用」
+    const flakyImg = screen.getByRole("img", { name: "图 4" });
+    fireEvent.error(flakyImg);
+    const unavailableFour = screen.getByRole("img", { name: "图 4（图片不可用）" });
+    expect(unavailableFour).toHaveTextContent("图片不可用");
+    await user.click(unavailableFour);
+    expect(screen.queryByRole("dialog")).toBeNull();
+
+    // 共用灯箱打开且支持 onError 降级与关闭重置
+    await user.click(screen.getByRole("button", { name: "打开工具图：shot.png" }));
+    const dialog = await screen.findByRole("dialog");
+    expect(within(dialog).getByRole("heading", { name: "shot.png" })).toBeInTheDocument();
+    const dialogImg = within(dialog).getByRole("img", { name: "shot.png" });
+    fireEvent.error(dialogImg);
+    expect(within(dialog).getByText("图片不可用")).toBeInTheDocument();
+    expect(within(dialog).queryByRole("img")).toBeNull();
+
+    await user.click(within(dialog).getByRole("button", { name: "关闭" }));
+    expect(screen.queryByRole("dialog")).toBeNull();
+
+    await user.click(screen.getByRole("button", { name: "查看图 1" }));
+    const reopened = await screen.findByRole("dialog");
+    expect(within(reopened).getByRole("img", { name: "图 1" })).toBeInTheDocument();
+  });
+
+  it("切换 sessionId 时自动关闭已打开的灯箱", async () => {
+    installDesktopConvertSrc();
+    const user = userEvent.setup({ delay: null });
+    const att = makeAttachment(5);
+
+    const { rerender } = render(
+      <AttachmentProvider sessionId="sess-a">
+        <MessageAttachments attachments={[att]} />
+      </AttachmentProvider>,
+    );
+
+    await user.click(screen.getByRole("button", { name: "查看图 1" }));
+    expect(screen.getByRole("dialog")).toBeInTheDocument();
+
+    rerender(
+      <AttachmentProvider sessionId="sess-b">
+        <MessageAttachments attachments={[att]} />
+      </AttachmentProvider>,
+    );
+    expect(screen.queryByRole("dialog")).toBeNull();
   });
 });

@@ -7,20 +7,20 @@ use std::fmt;
 use std::sync::Arc;
 
 use agent_runtime::{
-    AppInfo, AttachmentDataDto, CancelRunAck, CancelRunInput, ChatRuntime, ChatStreamEnvelope,
-    CompactSessionInput, CompactSessionResultDto, DeleteProviderProfileInput, DeleteSessionAck,
-    GetAttachmentDataInput, IpcError, PickImageFilesInput, PickedImageFilesDto,
-    ReadImageFilesInput, RefreshProviderModelsInput, RenameSessionInput, ResolveApprovalAck,
-    ResolveApprovalInput, RevokeWorkspaceTrustInput, RewindPreviewDto, RewindSessionInput,
-    RewindSessionResultDto, RuntimeStatusDto, SaveProviderProfileInput, SaveSecurityPolicyInput,
-    SecurityPolicyDto, SendMessageInput, SessionDetailDto, SessionIdInput, SessionSummaryDto,
-    SetActiveModelInput, SetCompactionSettingsInput, SetMaxStepsInput, SetModelFavoriteInput,
-    SetReasoningEffortInput, SetSessionApprovalModeInput, SetSessionWorkspaceInput,
-    SetTerminalShellInput, StartRunAck, StreamSink, SyncProviderModelsInput,
-    SyncProviderModelsResult, TerminalAttachInput, TerminalCloseInput, TerminalCreateInput,
-    TerminalRegistryEventDto, TerminalRegistrySink, TerminalResizeInput, TerminalSessionDto,
-    TerminalShellsDto, TerminalSnapshotDto, TerminalStreamEventDto, TerminalStreamSink,
-    TerminalWriteInput, TestProviderModelInput, TestProviderModelResult,
+    AppInfo, CancelRunAck, CancelRunInput, ChatRuntime, ChatStreamEnvelope, CompactSessionInput,
+    CompactSessionResultDto, DeleteProviderProfileInput, DeleteSessionAck, IpcError,
+    PickImageFilesInput, PickedImageFilesDto, ReadImageFilesInput, RefreshProviderModelsInput,
+    RenameSessionInput, ResolveApprovalAck, ResolveApprovalInput, RevokeWorkspaceTrustInput,
+    RewindPreviewDto, RewindSessionInput, RewindSessionResultDto, RuntimeStatusDto,
+    SaveProviderProfileInput, SaveSecurityPolicyInput, SecurityPolicyDto, SendMessageInput,
+    SessionDetailDto, SessionIdInput, SessionSummaryDto, SetActiveModelInput,
+    SetCompactionSettingsInput, SetMaxStepsInput, SetModelFavoriteInput, SetReasoningEffortInput,
+    SetSessionApprovalModeInput, SetSessionWorkspaceInput, SetTerminalShellInput, StartRunAck,
+    StreamSink, SyncProviderModelsInput, SyncProviderModelsResult, TerminalAttachInput,
+    TerminalCloseInput, TerminalCreateInput, TerminalRegistryEventDto, TerminalRegistrySink,
+    TerminalResizeInput, TerminalSessionDto, TerminalShellsDto, TerminalSnapshotDto,
+    TerminalStreamEventDto, TerminalStreamSink, TerminalWriteInput, TestProviderModelInput,
+    TestProviderModelResult,
 };
 use tauri::ipc::Channel;
 use tauri::{AppHandle, Manager, Runtime, State};
@@ -353,15 +353,6 @@ pub async fn set_compaction_settings(
     input: SetCompactionSettingsInput,
 ) -> Result<RuntimeStatusDto, IpcError> {
     state.set_compaction_settings(input).await
-}
-
-/// 按 `(sessionId, attachmentId)` 读取未过期的单张历史图片原件（Data URL）。
-#[tauri::command]
-pub async fn get_attachment_data(
-    state: State<'_, ChatRuntime>,
-    input: GetAttachmentDataInput,
-) -> Result<AttachmentDataDto, IpcError> {
-    state.get_attachment_data(input).await
 }
 
 /// 拉起原生多选图片文件框，并在运行期完成路径越界/符号链接检查与图片编解码校验。

@@ -1,9 +1,9 @@
-import { render, screen, waitFor, within } from "@testing-library/react";
+import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { useState } from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
-import type { AttachmentDataDto, PickedImageFilesDto, SessionAttachmentDto } from "@/types/ipc-chat";
+import type { PickedImageFilesDto, SessionAttachmentDto } from "@/types/ipc-chat";
 import type { RuntimeStatusDto } from "@/types/ipc-provider";
 import type { ChatMessage, PendingImageAttachment } from "@/types/ui-chat";
 
@@ -17,15 +17,11 @@ const SAMPLE_DATA_URL = `data:image/png;base64,${SAMPLE_PNG_B64}`;
 
 function makeAttachment(overrides?: Partial<SessionAttachmentDto>): SessionAttachmentDto {
   return {
-    id: "att-1",
-    seqNo: 1,
-    messageSeq: 0,
-    filename: "screen.png",
+    sha256: "a".repeat(64),
     mediaType: "image/png",
     byteSize: 2048,
     width: 1200,
     height: 800,
-    createdAtMs: 1_700_000_000_000,
     ...overrides,
   };
 }
@@ -62,7 +58,6 @@ type TauriTestWindow = Omit<Window, "__TAURI_EVENT_PLUGIN_INTERNALS__"> & {
 };
 
 function installMockTauri(options?: {
-  attachmentData?: Record<string, AttachmentDataDto>;
   pickedImages?: PickedImageFilesDto[];
   readImages?: PickedImageFilesDto[];
 }) {
@@ -82,10 +77,6 @@ function installMockTauri(options?: {
   win.__TAURI_INTERNALS__ = {
     async invoke(cmd, args = {}) {
       calls.push(cmd);
-      if (cmd === "get_attachment_data") {
-        const input = args.input as { attachmentId?: string } | undefined;
-        return (input?.attachmentId && options?.attachmentData?.[input.attachmentId]) || { status: "missing" };
-      }
       if (cmd === "pick_image_files") return pickedQueue.shift() ?? { files: [], rejectedCount: 0 };
       if (cmd === "read_image_files") return readQueue.shift() ?? { files: [], rejectedCount: 0 };
       if (cmd === "plugin:event|listen") {
@@ -166,17 +157,12 @@ describe("ChatWorkspace 多模态交互：极简缩略图、局部角标、极�
     );
   }
 
-  it("单图不贴角标、多图显 1/2 角标与缺失占位，#N 按普通文本渲染，点击打开极简 Dialog 灯箱", async () => {
+  it("单图不贴角标、多图显 1/2 角标与图片不可用占位，#N 按普通文本渲染，attachment:// 直连打开极简 Dialog 灯箱", async () => {
     const user = userEvent.setup({ delay: null });
-    const attSolo = makeAttachment({ id: "att-solo", seqNo: 1, filename: "solo.png" });
-    const att1 = makeAttachment({ id: "att-1", seqNo: 2, filename: "ui.png" });
-    const att2 = makeAttachment({ id: "att-2", seqNo: 3, filename: "old.png" });
-    const mock = installMockTauri({
-      attachmentData: {
-        "att-solo": { status: "active", dataUrl: SAMPLE_DATA_URL },
-        "att-1": { status: "active", dataUrl: SAMPLE_DATA_URL },
-      },
-    });
+    const attSolo = makeAttachment({ sha256: "1".repeat(64) });
+    const att1 = makeAttachment({ sha256: "2".repeat(64) });
+    const att2 = makeAttachment({ sha256: "" });
+    const mock = installMockTauri();
 
     const messages: ChatMessage[] = [
       { id: "u0", role: "user", content: "单图说明", createdAtMs: 1, attachments: [attSolo] },
@@ -193,7 +179,7 @@ describe("ChatWorkspace 多模态交互：极简缩略图、局部角标、极�
 
     render(<StatefulWorkspace initialMessages={messages} />);
 
-    // 1. 单图气泡不贴角标，多图纯图气泡无空 <p> 且展示局部角标 1/2 与缺失占位，不暴露 filename
+    // 1. 单图气泡不贴角标，多图纯图气泡无空 <p> 且展示局部角标 1/2 与不可用占位
     const viewButtons = await screen.findAllByRole("button", { name: "查看图 1" });
     expect(viewButtons).toHaveLength(2);
     const soloButton = viewButtons[0] as HTMLElement;
@@ -202,91 +188,84 @@ describe("ChatWorkspace 多模态交互：极简缩略图、局部角标、极�
     expect(within(multiFirstButton).getByText("1")).toBeInTheDocument();
     expect(multiFirstButton.parentElement?.parentElement?.querySelector("p")).toBeNull();
 
-    const missingTile = await screen.findByRole("img", { name: "图 2（已清理或缺失）" });
-    expect(within(missingTile).getByText("2")).toBeInTheDocument();
-    expect(screen.queryByText(/ui\.png|old\.png|solo\.png/)).toBeNull();
+    const soloImg = within(soloButton).getByRole("img", { name: "图 1" });
+    expect(soloImg).toHaveAttribute("src", `http://attachment.localhost/${"1".repeat(64)}.png`);
+    expect(soloImg).toHaveAttribute("loading", "lazy");
+
+    const unavailableTile = await screen.findByRole("img", { name: "图 2（图片不可用）" });
+    expect(within(unavailableTile).getByText("2")).toBeInTheDocument();
+    expect(within(unavailableTile).getByText("图片不可用")).toBeInTheDocument();
 
     // 2. 用户正文与助手 Markdown 中的 #1/#2 按普通文本渲染，不转芯片按钮
     const article = screen.getByRole("article");
     expect(within(article).queryAllByRole("button")).toEqual([]);
     expect(screen.getByText("结合 #1 和 #2 分析").querySelector("button")).toBeNull();
 
-    // 3. 点击活跃多图第 1 张打开极简 Dialog 灯箱：无文件名、无尺寸/体积副标题、无“引用 #N”按钮，且复用缓存不重复 IPC
-    const callsBeforeOpen = mock.calls.filter((cmd) => cmd === "get_attachment_data").length;
+    // 3. 点击活跃多图第 1 张打开极简 Dialog 灯箱：无文件名、无尺寸/体积副标题、无“引用 #N”按钮，且不触发 get_attachment_data IPC
     await user.click(multiFirstButton);
     const dialog = await screen.findByRole("dialog");
     expect(within(dialog).getByRole("heading", { name: "图 1" })).toBeInTheDocument();
-    expect(within(dialog).queryByText(/ui\.png|1200 × 800|2 KB/)).toBeNull();
+    expect(within(dialog).queryByText(/1200 × 800|2 KB/)).toBeNull();
     expect(within(dialog).queryByRole("button", { name: /引用/ })).toBeNull();
-    await waitFor(() => {
-      expect(within(dialog).getByRole("img", { name: "图 1" })).toHaveAttribute("src", SAMPLE_DATA_URL);
-    });
-    expect(mock.calls.filter((cmd) => cmd === "get_attachment_data")).toHaveLength(callsBeforeOpen);
+    expect(within(dialog).getByRole("img", { name: "图 1" })).toHaveAttribute(
+      "src",
+      `http://attachment.localhost/${"2".repeat(64)}.png`,
+    );
+    expect(mock.calls).not.toContain("get_attachment_data");
 
     await user.click(within(dialog).getByRole("button", { name: "关闭" }));
     expect(screen.queryByRole("dialog")).toBeNull();
 
-    // 4. 点击已清理占位不会打开灯箱
-    await user.click(missingTile);
+    // 4. 点击不可用占位不会打开灯箱
+    await user.click(unavailableTile);
     expect(screen.queryByRole("dialog")).toBeNull();
   });
 
-  it("长会话加载超过 64 张活跃图片不会淘汰缺失态记录，且 get_attachment_data 失败会收敛至可重试错误态", async () => {
+  it("长会话加载超过 64 张活跃图片全部经 attachment:// 并发直连且无 64 槽淘汰，404 触发 onError 降级占位", async () => {
     const user = userEvent.setup({ delay: null });
-    const missingAtt = makeAttachment({ id: "att-missing", seqNo: 1, filename: "old-gone.png" });
-    const failingAtt = makeAttachment({ id: "att-fail", seqNo: 2, filename: "flaky.png" });
+    const legacyUnavailable = makeAttachment({ sha256: "" });
+    const flakyAtt = makeAttachment({ sha256: "f".repeat(64) });
     const activeAtts = Array.from({ length: 65 }, (_, idx) =>
-      makeAttachment({ id: `att-act-${idx}`, seqNo: idx + 3, filename: `img-${idx}.png` }),
+      makeAttachment({ sha256: (idx + 1).toString(16).padStart(2, "0").repeat(32) }),
     );
-    const attachmentData: Record<string, AttachmentDataDto> = {};
-    for (const att of activeAtts) {
-      attachmentData[att.id] = { status: "active", dataUrl: SAMPLE_DATA_URL };
-    }
-    installMockTauri({ attachmentData });
-
-    const internals = (window as TauriTestWindow).__TAURI_INTERNALS__;
-    let failCount = 0;
-    const origInvoke = internals?.invoke;
-    if (internals && origInvoke) {
-      internals.invoke = async (cmd, args = {}) => {
-        if (cmd === "get_attachment_data") {
-          const id = (args.input as { attachmentId?: string } | undefined)?.attachmentId;
-          if (id === "att-fail") {
-            failCount += 1;
-            if (failCount === 1) throw new Error("IPC transient error");
-            return { status: "active", dataUrl: SAMPLE_DATA_URL };
-          }
-        }
-        return origInvoke(cmd, args);
-      };
-    }
+    const mock = installMockTauri();
 
     render(
       <StatefulWorkspace
         initialMessages={[
-          { id: "u1", role: "user", content: "长会话图集", createdAtMs: 1, attachments: [missingAtt, failingAtt, ...activeAtts] },
+          {
+            id: "u1",
+            role: "user",
+            content: "长会话图集",
+            createdAtMs: 1,
+            attachments: [legacyUnavailable, flakyAtt, ...activeAtts],
+          },
         ]}
       />,
     );
 
-    expect(await screen.findByRole("img", { name: "图 1（已清理或缺失）" })).toBeInTheDocument();
-    const failingBtn = await screen.findByTitle("图 2 · 加载失败");
-    expect(failingBtn).toHaveAccessibleName("查看图 2");
+    expect(await screen.findByRole("img", { name: "图 1（图片不可用）" })).toHaveTextContent("图片不可用");
+    const activeImgButtons = await screen.findAllByRole("button", { name: /^查看图 \d+$/ });
+    expect(activeImgButtons).toHaveLength(66);
 
-    // 打开失败项灯箱时会自动重试并成功加载图片
-    await user.click(failingBtn);
+    const flakyImg = screen.getByRole("img", { name: "图 2" });
+    expect(flakyImg).toHaveAttribute("src", `http://attachment.localhost/${"f".repeat(64)}.png`);
+    fireEvent.error(flakyImg);
+    expect(screen.getByRole("img", { name: "图 2（图片不可用）" })).toHaveTextContent("图片不可用");
+
+    await user.click(screen.getByRole("button", { name: "查看图 3" }));
     const dialog = await screen.findByRole("dialog");
-    expect(await within(dialog).findByRole("img", { name: "图 2" })).toHaveAttribute("src", SAMPLE_DATA_URL);
+    expect(within(dialog).getByRole("img", { name: "图 3" })).toHaveAttribute(
+      "src",
+      `http://attachment.localhost/${activeAtts[0]?.sha256}.png`,
+    );
+    expect(mock.calls).not.toContain("get_attachment_data");
   });
 
   it("键入 @ 或 #1 不弹出历史选图菜单，且非视觉模型仅拦截含待发送图片的草稿", async () => {
     const user = userEvent.setup({ delay: null });
-    const att1 = makeAttachment({ id: "att-1", seqNo: 1, filename: "chart.png" });
-    installMockTauri({
-      attachmentData: {
-        "att-1": { status: "active", dataUrl: SAMPLE_DATA_URL },
-      },
-    });
+    const att1 = makeAttachment({ sha256: "4".repeat(64) });
+    installMockTauri();
 
     const noVisionStatus: RuntimeStatusDto = {
       ...readyStatus,
@@ -395,7 +374,7 @@ describe("ChatWorkspace 多模态交互：极简缩略图、局部角标、极�
     const onSend = vi.fn();
     render(
       <StatefulWorkspace
-        initialMessages={[{ id: "u1", role: "user", content: "先发一张", createdAtMs: 1, attachments: [makeAttachment({ seqNo: 1 })] }]}
+        initialMessages={[{ id: "u1", role: "user", content: "先发一张", createdAtMs: 1, attachments: [makeAttachment()] }]}
         onSend={onSend}
         onDraftRecord={(d) => drafts.push(d)}
       />,

@@ -560,6 +560,7 @@ fn fails_closed_on_unhydrated_image_ref() {
         attachment_id: "att-1".into(),
         seq_no: 1,
         filename: "pic.png".into(),
+        sha256: "a".repeat(64),
         media_type: "image/png".into(),
         byte_size: 0,
         width: 0,

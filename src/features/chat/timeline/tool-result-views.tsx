@@ -6,6 +6,7 @@ import { cn } from "@/lib/cn";
 import { attachmentUrl } from "@/services/chat";
 import type { StructuredDiffHunk } from "@/shared/structured-diff";
 
+import { useAttachmentUi } from "../attachments/use-composer-attachments";
 import { CodeSurface, ToolDetailFrame } from "./code-surface";
 import { ResponsiveDiffView } from "./responsive-diff-view";
 import type {
@@ -24,6 +25,7 @@ function ToolImageDetail({
   image: ParsedReadImage;
   path: string | undefined;
 }) {
+  const { openLightbox } = useAttachmentUi();
   const label = path ?? "读取的图片";
   const url = attachmentUrl(image.sha256, image.mediaType);
   const [failedUrl, setFailedUrl] = useState<string | null>(null);
@@ -33,13 +35,21 @@ function ToolImageDetail({
     <ToolDetailFrame headerLabel={label}>
       <div className="px-3 py-2">
         {showImage ? (
-          <img
-            src={url}
-            alt={label}
-            loading="lazy"
-            onError={() => setFailedUrl(url)}
-            className="max-h-60 w-auto max-w-full rounded-xs object-contain"
-          />
+          <button
+            type="button"
+            aria-label={`查看${label}`}
+            title={label}
+            onClick={() => openLightbox({ url, title: label, alt: label })}
+            className="block max-w-full overflow-hidden rounded-xs focus-visible:ring-2 focus-visible:ring-accent focus-visible:outline-none"
+          >
+            <img
+              src={url}
+              alt={label}
+              loading="lazy"
+              onError={() => setFailedUrl(url)}
+              className="max-h-60 w-auto max-w-full object-contain"
+            />
+          </button>
         ) : (
           <div className="flex items-center gap-2 text-ui text-fg-secondary">
             <ImageOff size={15} strokeWidth={1.6} aria-hidden className="shrink-0 text-fg-tertiary" />

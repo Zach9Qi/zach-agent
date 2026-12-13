@@ -303,10 +303,6 @@ fn all_acl_command_fixtures() -> Vec<(&'static str, Value)> {
             "set_compaction_settings",
             json!({ "input": { "autoCompactEnabled": true, "autoCompactThresholdPercent": 80 } }),
         ),
-        (
-            "get_attachment_data",
-            json!({ "input": { "sessionId": "s1", "attachmentId": "att-1" } }),
-        ),
         ("pick_image_files", json!({ "input": {} })),
         ("read_image_files", json!({ "input": { "paths": [] } })),
         ("terminal_create", json!({ "input": {} })),
@@ -542,15 +538,6 @@ fn assert_acl_allows_terminal_and_policy_commands(
 fn assert_acl_allows_attachment_commands(
     main_window: &tauri::WebviewWindow<tauri::test::MockRuntime>,
 ) {
-    assert_eq!(
-        invoke_local_business_err_code(
-            main_window,
-            "get_attachment_data",
-            json!({ "input": { "sessionId": "non-existent-acl-session", "attachmentId": "att-1" } }),
-        ),
-        "INVALID_INPUT"
-    );
-
     // maxCount: 0 在弹出系统文件框之前即由参数校验拒绝，安全验证 ACL 放行与输入绑定。
     assert_eq!(
         invoke_local_business_err_code(

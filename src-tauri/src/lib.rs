@@ -363,7 +363,6 @@ pub fn configure_builder<R: tauri::Runtime>(
             commands::rewind_session,
             commands::compact_session,
             commands::set_compaction_settings,
-            commands::get_attachment_data,
             commands::pick_image_files,
             commands::read_image_files,
             commands::terminal_create,

@@ -34,15 +34,11 @@ const SAMPLE_DATA_URL = `data:image/png;base64,${SAMPLE_PNG_B64}`;
 
 function makeAttachment(overrides?: Partial<SessionAttachmentDto>): SessionAttachmentDto {
   return {
-    id: "att-1",
-    seqNo: 1,
-    messageSeq: 0,
-    filename: "screen.png",
+    sha256: "a".repeat(64),
     mediaType: "image/png",
     byteSize: 2048,
     width: 1200,
     height: 800,
-    createdAtMs: 1_700_000_000_000,
     ...overrides,
   };
 }
@@ -235,7 +231,7 @@ describe("图片预处理纯函数：Canvas 缩放、Alpha/GIF 保留与 10 张/
 
 describe("纯图提交、乐观合并、局部插标与非视觉守卫", () => {
   it("支持纯图提交、正文变更保留待发图、局部图号插入与乐观气泡附件/标题回退", () => {
-    const att1 = makeAttachment({ id: "a1", seqNo: 1, filename: "diagram.png" });
+    const att1 = makeAttachment({ sha256: "b".repeat(64) });
 
     const imageOnlyDraft: ComposerDraft = { commandId: null, text: "   ", attachments: [makePending(1)] };
     expect(resolveComposerSubmission(imageOnlyDraft)).toEqual({ kind: "message", content: "" });
@@ -253,7 +249,7 @@ describe("纯图提交、乐观合并、局部插标与非视觉守卫", () => {
       attachments: [att1],
       now: 1000,
     });
-    expect(summaries[0]?.title).toBe("diagram.png");
+    expect(summaries[0]?.title).toBe("图片消息");
 
     const transcripts = appendAcceptedRunMessages(
       {},

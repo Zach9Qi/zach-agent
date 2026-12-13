@@ -258,6 +258,8 @@ pub enum ContentBlock {
         attachment_id: String,
         seq_no: u32,
         filename: String,
+        #[serde(default)]
+        sha256: String,
         media_type: String,
         #[serde(default)]
         byte_size: u64,

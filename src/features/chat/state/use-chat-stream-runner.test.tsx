@@ -397,15 +397,11 @@ describe("useChatStreamRunner 锚点与终态时间对齐", () => {
 
   it("纯图发送透传 attachments（不含 referencedAttachmentIds），并在 onAck 回填权威附件到乐观消息与终态快照", async () => {
     const ackAttachment = {
-      id: "att-new-1",
-      seqNo: 2,
-      messageSeq: 1,
-      filename: "clip.png",
+      sha256: "c".repeat(64),
       mediaType: "image/png",
       byteSize: 1024,
       width: 100,
       height: 80,
-      createdAtMs: 1_733_100_100_000,
     };
     let capturedInput: SendMessageInput | null = null;
     let capturedOptions: SendMessageStreamOptions | null = null;

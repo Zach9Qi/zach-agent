@@ -6,11 +6,11 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
 use agent_core::{
-    ApprovalMode, AttachmentCleanupReport, AttachmentContent, AttachmentMessageBuilder,
-    CompactionRecord, ContentBlock, Context, ContextInput, CoreError, FileSnapshotRecord, Hook,
-    ImageFormat, ImageSource, Message, ModelRequest, NewAttachment, ProtocolKind, Role,
-    SessionAttachmentRecord, SessionRecord, Storage, StoredMessage, ToolImageRef,
-    ToolResultContent, TraceEntry, TurnOutcomeRecord, inspect_image_bytes,
+    ApprovalMode, AttachmentBlob, AttachmentCleanupReport, AttachmentContent,
+    AttachmentMessageBuilder, CompactionRecord, ContentBlock, Context, ContextInput, CoreError,
+    FileSnapshotRecord, Hook, ImageFormat, ImageSource, Message, ModelRequest, NewAttachment,
+    ProtocolKind, Role, SessionAttachmentRecord, SessionRecord, Storage, StoredMessage,
+    ToolImageRef, ToolResultContent, TraceEntry, TurnOutcomeRecord, inspect_image_bytes,
 };
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
@@ -131,6 +131,7 @@ async fn create_session_with_attachments(
                         attachment_id: r[0].id.clone(),
                         seq_no: r[0].seq_no.unwrap_or(0),
                         filename: r[0].filename.clone(),
+                        sha256: r[0].sha256.clone(),
                         media_type: r[0].media_type.clone(),
                         byte_size: r[0].byte_size,
                         width: r[0].width,
@@ -150,6 +151,7 @@ fn image_ref_block(rec: &agent_core::SessionAttachmentRecord) -> ContentBlock {
         attachment_id: rec.id.clone(),
         seq_no: rec.seq_no.unwrap_or(0),
         filename: rec.filename.clone(),
+        sha256: rec.sha256.clone(),
         media_type: rec.media_type.clone(),
         byte_size: rec.byte_size,
         width: rec.width,
@@ -260,7 +262,6 @@ async fn tool_oversized_png_is_scaled_in_memory_without_mutating_stored_blob() {
         .expect("写入工具图附件失败");
 
     let hook = ImageHydrationHook::new(
-        "s-scale".into(),
         Arc::clone(&storage) as Arc<dyn Storage>,
         None, // supports_vision == None（目录外自定义模型）必须正常水化放行
         ProviderImageBudget::default(),
@@ -362,7 +363,6 @@ async fn animated_gif_extracts_first_frame_with_notice_while_static_gif_passes_t
     .await;
 
     let hook = ImageHydrationHook::new(
-        "s-gif".into(),
         storage as Arc<dyn Storage>,
         Some(true),
         ProviderImageBudget::for_connection(
@@ -436,7 +436,6 @@ async fn request_image_budget_uses_model_max_edge_and_rejects_excess_without_sil
     let mut content_21 = content_20.clone();
     content_21.push(image_ref_block(&recs_many[1]));
     let hook_many = ImageHydrationHook::new(
-        "s-many".into(),
         storage_many as Arc<dyn Storage>,
         Some(true),
         ProviderImageBudget::for_connection(
@@ -514,7 +513,6 @@ async fn request_image_budget_uses_model_max_edge_and_rejects_excess_without_sil
         ..ProviderImageBudget::default()
     };
     let hook_cnt = ImageHydrationHook::new(
-        "s-cnt".into(),
         storage_cnt as Arc<dyn Storage>,
         Some(true),
         tight_count_budget,
@@ -598,7 +596,6 @@ async fn total_byte_budget_overflow_rejects_without_secondary_downscale_or_evict
         ..ProviderImageBudget::default()
     };
     let hook = ImageHydrationHook::new(
-        "s-total-bytes".into(),
         Arc::clone(&storage) as Arc<dyn Storage>,
         Some(true),
         tight_budget,
@@ -628,7 +625,7 @@ async fn total_byte_budget_overflow_rejects_without_secondary_downscale_or_evict
 
 struct CountingLoadStorage {
     inner: Arc<InMemoryStorage>,
-    load_attachment_calls: AtomicUsize,
+    load_blob_calls: AtomicUsize,
 }
 
 impl Storage for CountingLoadStorage {
@@ -786,8 +783,14 @@ impl Storage for CountingLoadStorage {
         session_id: &'a str,
         attachment_id: &'a str,
     ) -> agent_core::BoxFuture<'a, Result<Option<AttachmentContent>, CoreError>> {
-        self.load_attachment_calls.fetch_add(1, Ordering::SeqCst);
         self.inner.load_attachment(session_id, attachment_id)
+    }
+    fn load_attachment_blob<'a>(
+        &'a self,
+        sha256: &'a str,
+    ) -> agent_core::BoxFuture<'a, Result<Option<AttachmentBlob>, CoreError>> {
+        self.load_blob_calls.fetch_add(1, Ordering::SeqCst);
+        self.inner.load_attachment_blob(sha256)
     }
     fn cleanup_attachments<'a>(
         &'a self,
@@ -809,16 +812,15 @@ async fn step0_preloaded_handover_takes_once_without_rereading_and_leaves_step1_
     .await;
     let counting = Arc::new(CountingLoadStorage {
         inner: inner_storage,
-        load_attachment_calls: AtomicUsize::new(0),
+        load_blob_calls: AtomicUsize::new(0),
     });
 
     let prepared = prepare_outbound_image(&small_png, ImageFormat::Png, 24, 24, 2000, 10_000_000)
         .expect("预检准备应成功");
-    let preloaded_map = HashMap::from([(recs[0].id.clone(), prepared.clone())]);
+    let preloaded_map = HashMap::from([(recs[0].sha256.clone(), prepared.clone())]);
     let slot = Arc::new(Mutex::new(Some(preloaded_map)));
 
     let hook = ImageHydrationHook::with_preloaded(
-        "s-take".into(),
         Arc::clone(&counting) as Arc<dyn Storage>,
         Some(true),
         ProviderImageBudget::default(),
@@ -836,7 +838,7 @@ async fn step0_preloaded_handover_takes_once_without_rereading_and_leaves_step1_
         "首次 before_model 必须以 .take() 清空一次性槽位"
     );
     assert_eq!(
-        counting.load_attachment_calls.load(Ordering::SeqCst),
+        counting.load_blob_calls.load(Ordering::SeqCst),
         0,
         "第 0 步命中一次性移交后不得重复读取存储或重编"
     );
@@ -854,7 +856,7 @@ async fn step0_preloaded_handover_takes_once_without_rereading_and_leaves_step1_
     }]);
     hook.before_model(1, &mut req1).await.unwrap();
     assert_eq!(
-        counting.load_attachment_calls.load(Ordering::SeqCst),
+        counting.load_blob_calls.load(Ordering::SeqCst),
         1,
         "step >= 1 槽位已空，必须重新读取存储水化，禁止跨步缓存"
     );
@@ -870,7 +872,6 @@ async fn inline_base64_invalid_magic_and_pixel_bomb_are_degraded_not_passed_thro
     bomb_png.extend_from_slice(&[8, 2, 0, 0, 0, 0, 0, 0, 0]);
 
     let hook = ImageHydrationHook::new(
-        "s-raw-guard".into(),
         Arc::new(InMemoryStorage::new()) as Arc<dyn Storage>,
         Some(true),
         ProviderImageBudget::default(),

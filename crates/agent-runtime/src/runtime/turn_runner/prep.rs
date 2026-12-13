@@ -53,7 +53,6 @@ pub(super) struct ValidatedRunPrep {
     pub(super) credentials: Arc<dyn CredentialStore>,
     pub(super) model: TurnModelSnapshot,
     pub(super) new_attachments: Vec<NewAttachment>,
-    pub(super) first_attachment_name: Option<String>,
 }
 
 pub(super) type WorkspaceBundle = (Vec<Arc<dyn Tool>>, Arc<ApprovalPolicyEngine>);
@@ -61,7 +60,6 @@ pub(super) type WorkspaceBundle = (Vec<Arc<dyn Tool>>, Arc<ApprovalPolicyEngine>
 pub(super) enum RunSessionTarget<'a> {
     New {
         content: &'a str,
-        first_attachment_name: Option<&'a str>,
         has_attachments: bool,
         active_model: &'a str,
         workspace: Option<String>,
@@ -91,8 +89,7 @@ impl ChatRuntime {
         if input.content.trim().is_empty() && input.attachments.is_empty() {
             return Err(IpcError::invalid_input("消息内容和图片附件不能同时为空"));
         }
-        let (new_attachments, first_attachment_name) =
-            parse_and_validate_new_attachments(&input.attachments)?;
+        let new_attachments = parse_and_validate_new_attachments(&input.attachments)?;
         if input.session_id.is_some() && input.workspace_root.is_some() {
             return Err(IpcError::invalid_input(
                 "已有会话不能在 send_message 中传入 workspaceRoot，请调用 set_session_workspace",
@@ -170,7 +167,6 @@ impl ChatRuntime {
                 auto_compact_threshold_percent: settings_snapshot.auto_compact_threshold_percent,
             },
             new_attachments,
-            first_attachment_name,
         })
     }
 
@@ -211,7 +207,6 @@ impl ChatRuntime {
         match target {
             RunSessionTarget::New {
                 content,
-                first_attachment_name,
                 has_attachments,
                 active_model,
                 workspace: new_session_workspace,
@@ -222,7 +217,7 @@ impl ChatRuntime {
                 let now = now_unix_ms();
                 let record = SessionRecord {
                     id: session_id.to_owned(),
-                    title: derive_session_title(content, first_attachment_name, has_attachments),
+                    title: derive_session_title(content, has_attachments),
                     model: Some(active_model.to_owned()),
                     workspace_root: new_session_workspace.clone(),
                     approval_mode: resolved_mode,
@@ -299,7 +294,6 @@ impl ChatRuntime {
 
         run_hooks.extend(self.orchestrator.hooks().iter().cloned());
         run_hooks.push(Arc::new(ImageHydrationHook::with_preloaded(
-            session_id.to_owned(),
             Arc::clone(self.sessions.storage()),
             hydration.supports_vision,
             hydration.budget,
@@ -387,9 +381,9 @@ pub(super) fn build_turn_request(
 
 pub(super) fn parse_and_validate_new_attachments(
     inputs: &[ImageAttachmentInput],
-) -> Result<(Vec<NewAttachment>, Option<String>), IpcError> {
+) -> Result<Vec<NewAttachment>, IpcError> {
     if inputs.is_empty() {
-        return Ok((Vec::new(), None));
+        return Ok(Vec::new());
     }
     if inputs.len() > MAX_IMAGES_PER_MESSAGE {
         return Err(IpcError::invalid_input(format!(
@@ -418,8 +412,7 @@ pub(super) fn parse_and_validate_new_attachments(
         att.filename.clone_from(&meta.filename);
         att.media_type.clone_from(&meta.media_type);
     }
-    let first_name = validated.first().map(|v| v.filename.clone());
-    Ok((decoded, first_name))
+    Ok(decoded)
 }
 
 pub(super) fn build_user_attachment_message(
@@ -432,6 +425,7 @@ pub(super) fn build_user_attachment_message(
             attachment_id: rec.id.clone(),
             seq_no: rec.seq_no.unwrap_or(0),
             filename: rec.filename.clone(),
+            sha256: rec.sha256.clone(),
             media_type: rec.media_type.clone(),
             byte_size: rec.byte_size,
             width: rec.width,

@@ -121,7 +121,7 @@ export function deriveSessionTitle(messages: readonly ChatMessage[]): string {
   if (!firstUser) return "新对话";
   const fromText = deriveTitleFromContent(firstUser.content);
   if (fromText !== "新对话" || !firstUser.attachments?.length) return fromText;
-  return deriveTitleFromContent(firstUser.attachments[0]?.filename ?? "") || "图片 #1";
+  return "图片消息";
 }
 
 export function sortSessionsByRecency(list: readonly SessionSummaryDto[]): SessionSummaryDto[] {
@@ -239,9 +239,7 @@ export function upsertAcceptedSessionSummary(
       ),
     );
   }
-  const fallbackImageTitle = params.attachments?.length
-    ? (firstNonEmptyLine(params.attachments[0]?.filename ?? "") || "图片 #1")
-    : "新对话";
+  const fallbackImageTitle = params.attachments?.length ? "图片消息" : "新对话";
   const created: SessionSummaryDto = {
     id: params.ackSessionId,
     title: params.content.trim() ? deriveTitleFromContent(params.content) : fallbackImageTitle,

@@ -9,9 +9,8 @@ use agent_core::{
     ToolOutputChannel, ToolResultContent,
 };
 use runtime_dto::{
-    AttachmentDataDto, AttachmentDataStatusDto, ChatMessageDto, ChatMessageRoleDto,
-    ChatStreamEnvelope, ChatStreamEvent, ContextStatusDto, ContextTokenBreakdownDto,
-    GetAttachmentDataInput, ImageAttachmentInput, IpcError, IpcErrorCode, ModelOverrideDto,
+    ChatMessageDto, ChatMessageRoleDto, ChatStreamEnvelope, ChatStreamEvent, ContextStatusDto,
+    ContextTokenBreakdownDto, ImageAttachmentInput, IpcError, IpcErrorCode, ModelOverrideDto,
     PartialUsageDto, PickImageFilesInput, PickedImageFileDto, PickedImageFilesDto,
     ProviderPresetIdDto, ReadImageFilesInput, ResolvedModelMetaDto, RunFinishedOutcomeDto,
     SaveProviderProfileInput, SaveSecurityPolicyInput, SendMessageInput, SessionAttachmentDto,
@@ -256,33 +255,25 @@ fn image_attachment_dtos_redaction_and_zero_null_contract() {
     };
     assert!(!format!("{picked_file:?}").contains("SECRET_PICKED_PAYLOAD_XYZ"));
 
-    let data_active = AttachmentDataDto {
-        status: AttachmentDataStatusDto::Active,
-        data_url: Some("data:image/png;base64,SECRET_DATA_URL_XYZ".into()),
-    };
-    assert!(!format!("{data_active:?}").contains("SECRET_DATA_URL_XYZ"));
-    let data_missing = AttachmentDataDto {
-        status: AttachmentDataStatusDto::Missing,
-        data_url: None,
-    };
-    let missing_val = serde_json::to_value(&data_missing).unwrap();
-    assert_eq!(missing_val, json!({ "status": "missing" }));
-    assert!(!contains_json_null(&missing_val));
-
     let att = SessionAttachmentDto {
-        id: "att-1".into(),
-        seq_no: 1,
-        message_seq: 0,
-        filename: "pic.png".into(),
+        sha256: "a".repeat(64),
         media_type: "image/png".into(),
         byte_size: 2048,
         width: 100,
         height: 80,
-        created_at_ms: 1_700_000_000_000,
     };
     let att_val = serde_json::to_value(&att).unwrap();
     assert!(!contains_json_null(&att_val));
-    assert!(att_val.get("expiredAtMs").is_none());
+    assert_eq!(
+        att_val,
+        json!({
+            "sha256": "a".repeat(64),
+            "mediaType": "image/png",
+            "byteSize": 2048,
+            "width": 100,
+            "height": 80
+        })
+    );
 
     let ack_empty = StartRunAck {
         session_id: "s1".into(),
@@ -328,12 +319,6 @@ fn image_attachment_dtos_redaction_and_zero_null_contract() {
     assert!(
         serde_json::from_value::<ImageAttachmentInput>(json!({
             "filename": "a.png", "mediaType": "image/png", "base64Data": "AA==", "extra": 1
-        }))
-        .is_err()
-    );
-    assert!(
-        serde_json::from_value::<GetAttachmentDataInput>(json!({
-            "sessionId": "s1", "attachmentId": "a1", "extra": 1
         }))
         .is_err()
     );
@@ -424,13 +409,22 @@ fn attachment_dtos_export_clean_ts_without_null_outputs() {
     let cfg = ts_rs::Config::default();
     for decl in [
         SessionAttachmentDto::decl(&cfg),
-        AttachmentDataDto::decl(&cfg),
         PickedImageFilesDto::decl(&cfg),
         StartRunAck::decl(&cfg),
         ChatMessageDto::decl(&cfg),
     ] {
         assert!(!decl.contains("null"), "输出 DTO 不得含 null：{decl}");
     }
+    let session_att_ts = SessionAttachmentDto::decl(&cfg);
+    assert!(
+        session_att_ts.contains("sha256: string")
+            && session_att_ts.contains("mediaType: string")
+            && session_att_ts.contains("byteSize: number")
+            && !session_att_ts.contains("filename")
+            && !session_att_ts.contains("seqNo")
+            && !session_att_ts.contains("id:"),
+        "SessionAttachmentDto 必须仅导出轻量内容寻址元数据：{session_att_ts}"
+    );
     let read_input_ts = ReadImageFilesInput::decl(&cfg);
     assert!(
         read_input_ts.contains("paths: Array<string>")

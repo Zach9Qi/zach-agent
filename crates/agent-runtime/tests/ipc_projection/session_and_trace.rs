@@ -1,16 +1,15 @@
 use agent_core::{
-    AgentEvent, AttachmentOrigin, CancelToken, CompactionDetails, CompactionRecord,
-    CompactionTriggerKind, ContentBlock, Message, ProtocolKind, ReasoningOpaque, Role,
-    SessionAttachmentRecord, SessionRecord, StopReason, StoredMessage, TokenUsage, Tool,
-    ToolCallContext, ToolOutputChannel, ToolProgress, ToolResultContent, TraceStepStatus,
-    TraceToolRecord, TraceToolStatus,
+    AgentEvent, CancelToken, CompactionDetails, CompactionRecord, CompactionTriggerKind,
+    ContentBlock, Message, ProtocolKind, ReasoningOpaque, Role, SessionRecord, StopReason,
+    StoredMessage, TokenUsage, Tool, ToolCallContext, ToolOutputChannel, ToolProgress,
+    ToolResultContent, TraceStepStatus, TraceToolRecord, TraceToolStatus,
 };
 use agent_runtime::{
     ChatMessageRoleDto, ChatStreamEnvelope, ChatStreamEvent, RunFinishedOutcomeDto,
     SessionAttachmentDto, SessionCostSummaryDto, TokenUsageDto, ToolCallStatusDto,
     ToolOutputChannelDto, TraceStepStatusDto, finish_tool_output_redactor,
     new_tool_output_line_redactor, project_agent_event, project_session_detail,
-    project_session_detail_with_attachments, project_session_detail_with_context,
+    project_session_detail_with_context,
 };
 use serde_json::{Value, json};
 use tool_fs::{EditTool, FsSandboxConfig, TOOL_EDIT, TOOL_WRITE, WriteTool};
@@ -576,7 +575,7 @@ fn tool_status_maps_trace_record_status_and_fallback_steps_never_output_cancelle
 }
 
 #[test]
-fn project_session_detail_with_attachments_projects_user_image_refs() {
+fn project_session_detail_projects_user_image_refs_directly_from_messages() {
     let session = SessionRecord {
         id: "s-img".into(),
         title: "图片投影".into(),
@@ -586,6 +585,7 @@ fn project_session_detail_with_attachments_projects_user_image_refs() {
         updated_at_ms: 3000,
         approval_mode: Default::default(),
     };
+    let expected_sha = "a".repeat(64);
     let messages = vec![
         StoredMessage {
             id: "s-img:msg:0".into(),
@@ -598,6 +598,7 @@ fn project_session_detail_with_attachments_projects_user_image_refs() {
                         attachment_id: "att-1".into(),
                         seq_no: 1,
                         filename: "chart.png".into(),
+                        sha256: expected_sha.clone(),
                         media_type: "image/png".into(),
                         byte_size: 1024,
                         width: 640,
@@ -623,65 +624,23 @@ fn project_session_detail_with_attachments_projects_user_image_refs() {
             created_at_ms: 2100,
         },
     ];
-    let records = vec![SessionAttachmentRecord {
-        id: "att-1".into(),
-        session_id: "s-img".into(),
-        origin: AttachmentOrigin::User,
-        seq_no: Some(1),
-        message_seq: 0,
-        sha256: "deadbeef".into(),
-        filename: "chart.png".into(),
-        media_type: "image/png".into(),
-        byte_size: 1024,
-        width: 640,
-        height: 480,
-        created_at_ms: 1100,
-    }];
-    let detail = project_session_detail_with_attachments(
-        session.clone(),
-        &messages,
-        &[],
-        &[],
-        &[],
-        None,
-        &records,
-        false,
-    );
+    let detail =
+        project_session_detail_with_context(session, &messages, &[], &[], &[], None, false);
     assert_eq!(
         detail.messages[0].attachments,
         vec![SessionAttachmentDto {
-            id: "att-1".into(),
-            seq_no: 1,
-            message_seq: 0,
-            filename: "chart.png".into(),
+            sha256: expected_sha,
             media_type: "image/png".into(),
             byte_size: 1024,
             width: 640,
             height: 480,
-            created_at_ms: 1100,
         }]
     );
     assert!(detail.messages[1].attachments.is_empty());
     let json_val = serde_json::to_value(&detail).unwrap();
-    assert_no_json_null(&json_val, "sessionDetailWithAttachments");
+    assert_no_json_null(&json_val, "sessionDetailWithImageRefs");
     assert!(json_val["messages"][0].get("attachments").is_some());
     assert!(json_val["messages"][1].get("attachments").is_none());
-
-    // LRU 删除后仍可从历史 ImageRef 还原用户附件元数据。
-    let detail_after_lru = project_session_detail_with_attachments(
-        session,
-        &messages,
-        &[],
-        &[],
-        &[],
-        None,
-        &[],
-        false,
-    );
-    assert_eq!(
-        detail_after_lru.messages[0].attachments,
-        detail.messages[0].attachments
-    );
 }
 
 #[test]

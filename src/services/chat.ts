@@ -3,14 +3,12 @@ import { getCurrentWebview } from "@tauri-apps/api/webview";
 import { open } from "@tauri-apps/plugin-dialog";
 
 import type {
-  AttachmentDataDto,
   CancelRunAck,
   CancelRunInput,
   ChatStreamEnvelope,
   CompactSessionInput,
   CompactSessionResultDto,
   DeleteSessionAck,
-  GetAttachmentDataInput,
   PickedImageFilesDto,
   PickImageFilesInput,
   ReadImageFilesInput,
@@ -243,15 +241,6 @@ export function attachmentUrl(sha256: string, mediaType: string): string | null 
   const internals = (window as WindowWithTauriConvert).__TAURI_INTERNALS__;
   if (typeof internals?.convertFileSrc !== "function") return null;
   return convertFileSrc(`${sha256}.${ext}`, "attachment");
-}
-
-export async function getAttachmentData(input: GetAttachmentDataInput): Promise<AttachmentDataDto> {
-  if (!isTauriDesktop()) return { status: "missing" };
-  try {
-    return await invoke<AttachmentDataDto>("get_attachment_data", { input });
-  } catch (error) {
-    throw normalizeIpcError(error);
-  }
 }
 
 export async function pickImageFiles(input: PickImageFilesInput = {}): Promise<PickedImageFilesDto> {

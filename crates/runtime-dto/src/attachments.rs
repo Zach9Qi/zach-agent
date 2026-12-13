@@ -38,32 +38,22 @@ impl fmt::Debug for ImageAttachmentInput {
     ts(export, export_to = "chat/")
 )]
 pub struct SessionAttachmentDto {
-    pub id: String,
-    pub seq_no: u32,
-    #[cfg_attr(feature = "ts-export", ts(type = "number"))]
-    pub message_seq: u64,
-    pub filename: String,
+    pub sha256: String,
     pub media_type: String,
     #[cfg_attr(feature = "ts-export", ts(type = "number"))]
     pub byte_size: u64,
     pub width: u32,
     pub height: u32,
-    #[cfg_attr(feature = "ts-export", ts(type = "number"))]
-    pub created_at_ms: i64,
 }
 
 impl From<&SessionAttachmentRecord> for SessionAttachmentDto {
     fn from(record: &SessionAttachmentRecord) -> Self {
         Self {
-            id: record.id.clone(),
-            seq_no: record.seq_no.unwrap_or(0),
-            message_seq: record.message_seq,
-            filename: record.filename.clone(),
+            sha256: record.sha256.clone(),
             media_type: record.media_type.clone(),
             byte_size: record.byte_size,
             width: record.width,
             height: record.height,
-            created_at_ms: record.created_at_ms,
         }
     }
 }
@@ -71,56 +61,6 @@ impl From<&SessionAttachmentRecord> for SessionAttachmentDto {
 impl From<SessionAttachmentRecord> for SessionAttachmentDto {
     fn from(record: SessionAttachmentRecord) -> Self {
         Self::from(&record)
-    }
-}
-
-/// 读取单张历史图片原件（Data URL）的入参（校验 `session_id` 归属）。
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-#[cfg_attr(
-    feature = "ts-export",
-    derive(ts_rs::TS),
-    ts(export, export_to = "chat/")
-)]
-pub struct GetAttachmentDataInput {
-    pub session_id: String,
-    pub attachment_id: String,
-}
-
-/// 附件原件在本地存储的可用状态（二态：活跃或已清理缺失）。
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-#[cfg_attr(
-    feature = "ts-export",
-    derive(ts_rs::TS),
-    ts(export, rename = "AttachmentDataStatus", export_to = "chat/")
-)]
-pub enum AttachmentDataStatusDto {
-    Active,
-    Missing,
-}
-
-/// `get_attachment_data` 返回体；手写 `Debug` 脱敏 `data_url`。
-#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-#[cfg_attr(
-    feature = "ts-export",
-    derive(ts_rs::TS),
-    ts(export, export_to = "chat/")
-)]
-pub struct AttachmentDataDto {
-    pub status: AttachmentDataStatusDto,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[cfg_attr(feature = "ts-export", ts(optional))]
-    pub data_url: Option<String>,
-}
-
-impl fmt::Debug for AttachmentDataDto {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("AttachmentDataDto")
-            .field("status", &self.status)
-            .field("data_url", &self.data_url.as_ref().map(|_| "[REDACTED]"))
-            .finish()
     }
 }
 

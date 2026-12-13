@@ -295,6 +295,7 @@ async fn seed_mem_user_png(
                         attachment_id: rec.id.clone(),
                         seq_no: rec.seq_no.expect("用户附件必须含 seq_no"),
                         filename: rec.filename.clone(),
+                        sha256: rec.sha256.clone(),
                         media_type: rec.media_type.clone(),
                         byte_size: rec.byte_size,
                         width: rec.width,

@@ -777,7 +777,6 @@ const EXPECTED_TAURI_COMMANDS = [
   "compact_session",
   "delete_provider_profile",
   "delete_session",
-  "get_attachment_data",
   "get_runtime_status",
   "get_security_policy",
   "get_session_detail",

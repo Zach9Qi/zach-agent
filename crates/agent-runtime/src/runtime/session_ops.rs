@@ -198,28 +198,14 @@ fn validate_rename_title(raw: &str) -> Result<&str, IpcError> {
     Ok(trimmed)
 }
 
-pub(super) fn derive_session_title(
-    content: &str,
-    first_attachment_name: Option<&str>,
-    has_attachments: bool,
-) -> String {
+pub(super) fn derive_session_title(content: &str, has_attachments: bool) -> String {
     let first_line = content.trim().lines().next().unwrap_or("").trim();
     let title: String = first_line.chars().take(SESSION_TITLE_MAX_CHARS).collect();
     if !title.is_empty() {
         return title;
     }
     if has_attachments {
-        let name_title: String = first_attachment_name
-            .map(str::trim)
-            .unwrap_or("")
-            .chars()
-            .take(SESSION_TITLE_MAX_CHARS)
-            .collect();
-        return if name_title.is_empty() {
-            "图片 #1".to_owned()
-        } else {
-            name_title
-        };
+        return "图片消息".to_owned();
     }
     "新对话".to_owned()
 }
