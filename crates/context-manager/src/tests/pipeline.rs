@@ -2170,7 +2170,9 @@ fn layer1_micro_prune_folds_old_tool_image_ref_and_keeps_latest_step_ref() {
             if matches!(
                 content.as_slice(),
                 [ToolResultContent::Text(notice)]
-                    if notice.contains("old.png") && notice.contains("800x600")
+                    if notice.contains("old.png")
+                        && notice.contains("800x600")
+                        && notice.contains("4096B")
             )
     ));
     assert!(matches!(

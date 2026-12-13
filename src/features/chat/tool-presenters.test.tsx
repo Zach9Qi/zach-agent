@@ -7,6 +7,7 @@ import type { TerminalShellSyntax } from "@/types/ipc-terminal";
 import type { TimelineToolCall } from "@/types/ui-chat";
 
 import { AttachmentUiContext, type AttachmentUiContextValue } from "./attachments/use-composer-attachments";
+import { DetailOpenProvider } from "./timeline/detail-open-context";
 import { InlineTerminalDetail, TerminalLiveOutput } from "./timeline/tool-details";
 import { presentTool } from "./timeline/tool-presenters";
 
@@ -169,6 +170,21 @@ describe("presentTool 展开区（组件渲染、交互与安全边界）", () =
     expect(ensureAttachmentData).toHaveBeenCalledTimes(2);
     unmountAtt();
 
+    ensureAttachmentData.mockClear();
+    const lazyTree = (open: boolean) => (
+      <AttachmentUiContext.Provider value={mkCtx("loading", null)}>
+        <DetailOpenProvider value={open}>
+          <section aria-label="详情">{presentTool(attCall()).detail}</section>
+        </DetailOpenProvider>
+      </AttachmentUiContext.Provider>
+    );
+    const { rerender: rerenderLazy, unmount: unmountLazy } = render(lazyTree(false));
+    expect(ensureAttachmentData).not.toHaveBeenCalled();
+    rerenderLazy(lazyTree(true));
+    expect(ensureAttachmentData).toHaveBeenCalledWith({ id: "tool-att-1" });
+    unmountLazy();
+
+    // 非安全光栅类型（如 SVG 脚本载体）绝不作为 img 渲染
     renderDetail(
       call("read", { path: "xss.svg" }, {
         content: [

@@ -190,6 +190,12 @@ impl Storage for NoopStorage {
                     message: "persist_user_message_with_attachments 仅允许写入用户角色消息".into(),
                 });
             }
+            if crate::ir::message_contains_inline_base64(&message) {
+                return Err(CoreError::InvalidInput {
+                    message: "persist_user_message_with_attachments 禁止持久化内联 Base64 图片载荷"
+                        .into(),
+                });
+            }
             Ok((
                 StoredMessage {
                     id: format!("{session_id}:msg:0"),

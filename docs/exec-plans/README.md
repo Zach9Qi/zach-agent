@@ -1,6 +1,6 @@
 ---
 status: active
-updated: 2026-12-12
+updated: 2026-12-13
 ---
 
 # 执行计划
@@ -13,7 +13,6 @@ updated: 2026-12-12
 
 当前进行中的计划：
 - [M1 日常主力使用的极简多模型桌面助手](active/M1-desktop-assistant.md)
-- [多张图片精确指代、分层保留生命周期与 Quiet Precision 多模态交互](active/multimodal-image-attachments.md)
 
 已完成的计划：
 - [M1.5 全仓架构边界重组与去债重构](completed/M1.5-architecture-refactor.md)
@@ -25,3 +24,4 @@ updated: 2026-12-12
 - [审批机制全面重构（Mode × Guardrails × Trust × Hook）](completed/approval-redesign.md)
 - [运行时子 crate 拆分、前端领域状态机下沉与 `ts-rs` 契约代码生成](completed/architecture-layering-and-codegen.md)
 - [全仓测试体系治理、性能缺陷修复与高风险补盲](completed/test-governance-and-perf.md)
+- [多张图片精确指代、统一外置存储与工具读图全链路](completed/multimodal-image-attachments.md)

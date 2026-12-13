@@ -21,6 +21,7 @@ import type {
 } from "@/types/ui-chat";
 
 import { ApprovalCard } from "../approval/ApprovalCard";
+import { DetailOpenProvider } from "./detail-open-context";
 import { ABORTED_TOOL_TEXT, computeLiveElapsedMs } from "./step-format";
 import {
   approvalCardKey,
@@ -183,7 +184,7 @@ function ExpandableRow({
                   : DETAIL_BLOCK
           }
         >
-          {children}
+          <DetailOpenProvider value={open}>{children}</DetailOpenProvider>
         </section>
       </Collapse>
       {afterDetail}

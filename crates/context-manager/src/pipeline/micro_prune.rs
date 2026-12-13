@@ -169,16 +169,18 @@ fn build_pruned_image_ref_notice(source_hint: &str, img_ref: &ToolImageRef) -> S
             media_type,
             width,
             height,
+            byte_size,
             ..
-        } => format!("{display_path} {width}x{height} {media_type}"),
+        } => format!("{display_path} {width}x{height} {byte_size}B {media_type}"),
         ToolImageRef::Attachment {
             source_label,
             media_type,
             width,
             height,
+            byte_size,
             ..
         } => format!(
-            "{} {width}x{height} {media_type}",
+            "{} {width}x{height} {byte_size}B {media_type}",
             source_label.as_deref().unwrap_or("attachment")
         ),
     };
