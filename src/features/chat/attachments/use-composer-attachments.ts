@@ -39,7 +39,7 @@ export interface AttachmentUiContextValue {
   openLightbox: (attachment: SessionAttachmentDto) => void;
   ensureAttachmentData: (attachment: SessionAttachmentDto) => void;
   getCachedDataUrl: (attachment: SessionAttachmentDto) => {
-    status: "loading" | "active" | "missing";
+    status: "loading" | "active" | "missing" | "error";
     dataUrl: string | null;
   };
 }

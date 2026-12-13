@@ -414,7 +414,7 @@ pub(super) fn parse_and_validate_new_attachments(
     Ok((decoded, first_name))
 }
 
-pub(super) async fn resolve_reattached_attachments(
+pub(in crate::runtime) async fn resolve_reattached_attachments(
     storage: &dyn Storage,
     session_id: &str,
     referenced_ids: &[String],

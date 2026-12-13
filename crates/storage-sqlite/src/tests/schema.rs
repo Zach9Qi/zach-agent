@@ -394,3 +394,49 @@ fn fresh_schema_creates_current_session_and_trace_columns_directly() {
         "traces.cost_micro_usd 必须允许 NULL 且不设默认值"
     );
 }
+
+#[test]
+fn schema_v12_session_attachments_check_constraints_reject_invalid_origin_seq_pairs() {
+    let mut fresh = Connection::open_in_memory().expect("打开内存库失败");
+    configure_and_init_schema(&mut fresh, false).expect("新库建表失败");
+
+    fresh
+        .execute(
+            "INSERT INTO sessions (id, title, model, workspace_root, approval_mode, created_at_ms, updated_at_ms)
+             VALUES ('s1', 't', NULL, NULL, 'auto_edit', 1, 1)",
+            [],
+        )
+        .expect("插入测试会话失败");
+    fresh
+        .execute(
+            "INSERT INTO attachment_blobs (sha256, media_type, byte_size, width, height, created_at_ms)
+             VALUES ('sha', 'image/png', 10, 1, 1, 1)",
+            [],
+        )
+        .expect("插入测试 blob 失败");
+
+    let insert_att = |id: &str, origin: &str, seq_no: Option<i64>| {
+        fresh.execute(
+            "INSERT INTO session_attachments (id, session_id, origin, seq_no, message_seq, sha256, filename, media_type, byte_size, width, height, created_at_ms)
+             VALUES (?1, 's1', ?2, ?3, 0, 'sha', 'a.png', 'image/png', 10, 1, 1, 1)",
+            rusqlite::params![id, origin, seq_no],
+        )
+    };
+
+    assert!(
+        insert_att("bad-u-null", "user", None).is_err(),
+        "user 不允许 seq_no 为 NULL"
+    );
+    assert!(
+        insert_att("bad-u-zero", "user", Some(0)).is_err(),
+        "user 不允许 seq_no <= 0"
+    );
+    assert!(
+        insert_att("bad-t-one", "tool", Some(1)).is_err(),
+        "tool 必须 seq_no IS NULL"
+    );
+
+    insert_att("ok-u-1", "user", Some(1)).expect("合法 user 附件应可写入");
+    insert_att("ok-t-0", "tool", None).expect("合法 tool 附件应可写入");
+    insert_att("ok-t-1", "tool", None).expect("同 message_seq 多条 tool 附件应可共存");
+}

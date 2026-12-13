@@ -440,6 +440,53 @@ describe("ChatWorkspace 多模态交互：@/# 浮层、跳过 code/pre/a、双�
     expect(screen.queryByRole("dialog")).toBeNull();
   });
 
+  it("长会话加载超过 64 张活跃图片不会淘汰缺失态记录，且 get_attachment_data 失败会收敛至可重试错误态", async () => {
+    const user = userEvent.setup({ delay: null });
+    const missingAtt = makeAttachment({ id: "att-missing", seqNo: 1, filename: "old-gone.png" });
+    const failingAtt = makeAttachment({ id: "att-fail", seqNo: 2, filename: "flaky.png" });
+    const activeAtts = Array.from({ length: 65 }, (_, idx) =>
+      makeAttachment({ id: `att-act-${idx}`, seqNo: idx + 3, filename: `img-${idx}.png` }),
+    );
+    const attachmentData: Record<string, AttachmentDataDto> = {};
+    for (const att of activeAtts) {
+      attachmentData[att.id] = { status: "active", dataUrl: SAMPLE_DATA_URL };
+    }
+    installMockTauri({ attachmentData });
+
+    const internals = (window as TauriTestWindow).__TAURI_INTERNALS__;
+    let failCount = 0;
+    const origInvoke = internals?.invoke;
+    if (internals && origInvoke) {
+      internals.invoke = async (cmd, args = {}) => {
+        if (cmd === "get_attachment_data") {
+          const id = (args.input as { attachmentId?: string } | undefined)?.attachmentId;
+          if (id === "att-fail") {
+            failCount += 1;
+            if (failCount === 1) throw new Error("IPC transient error");
+            return { status: "active", dataUrl: SAMPLE_DATA_URL };
+          }
+        }
+        return origInvoke(cmd, args);
+      };
+    }
+
+    render(
+      <StatefulWorkspace
+        initialMessages={[
+          { id: "u1", role: "user", content: "长会话图集", createdAtMs: 1, attachments: [missingAtt, failingAtt, ...activeAtts] },
+        ]}
+      />,
+    );
+
+    expect(await screen.findByText("#1 old-gone.png · 已清理或缺失")).toBeInTheDocument();
+    expect(await screen.findByText("flaky.png · 加载失败")).toBeInTheDocument();
+
+    // 打开失败项灯箱时会自动重试并成功加载图片
+    await user.click(screen.getByRole("button", { name: "查看图片 #2 flaky.png" }));
+    const dialog = await screen.findByRole("dialog");
+    expect(await within(dialog).findByRole("img", { name: "flaky.png" })).toHaveAttribute("src", SAMPLE_DATA_URL);
+  });
+
   it("支持 @/# 浮层键盘 ArrowDown/Enter 选中第 2 项、Escape 关闭后不因 keyup 重弹，并隔离非视觉模型拦截", async () => {
     const user = userEvent.setup({ delay: null });
     const att1 = makeAttachment({ id: "att-1", seqNo: 1, filename: "chart.png" });

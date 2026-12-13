@@ -42,6 +42,13 @@ impl InMemoryStorage {
     pub fn new() -> Self {
         Self::default()
     }
+
+    #[cfg(test)]
+    pub(crate) fn clear_attachment_blobs_for_test(&self) {
+        if let Ok(mut guard) = self.inner.write() {
+            guard.attachment_blobs.clear();
+        }
+    }
 }
 
 pub(super) fn validate_non_empty_id(field: &str, value: &str) -> Result<(), CoreError> {

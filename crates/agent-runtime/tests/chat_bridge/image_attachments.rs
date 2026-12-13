@@ -437,6 +437,85 @@ async fn cross_compaction_reattach_prefix_stability_non_vision_guard_and_retenti
 }
 
 #[tokio::test]
+async fn non_vision_model_allows_evicted_reattached_history_after_compaction() {
+    let tmp = temp_dir("img-nonvision-evicted");
+    let storage = Arc::new(InMemoryStorage::new());
+    let driver = Arc::new(MemoryDriver::default());
+    let creds = Arc::new(TestCredentialStore::with_driver("img-evicted", driver));
+    let (base_url, recorded) = spawn_http_server(vec![
+        MockReply::sse(anthropic_sse_text("看图完成")),
+        MockReply::sse(anthropic_sse_text(
+            "## 当前目标与约束\n排查 [Image #1 | err.png]\n## 已完成进展与关键决策\n无\n## 涉及文件与变更\n无\n## 未解决问题与下一步\n无\n## 用户指定保留重点\n无",
+        )),
+        MockReply::sse(anthropic_sse_text("LRU清理后放行")),
+    ])
+    .await;
+
+    let runtime = Arc::new(
+        ChatRuntime::with_components(tmp.config_dir(), creds, no_proxy_client())
+            .unwrap()
+            .with_storage(Arc::clone(&storage) as Arc<dyn Storage>),
+    );
+    setup_vision_profile(&runtime, &base_url).await;
+
+    let (s1, c1) = capture_channel(None);
+    let ack1 = runtime
+        .send_message(
+            SendMessageInput {
+                session_id: None,
+                content: "看下 err.png".into(),
+                attachments: vec![sample_png_input("err.png")],
+                ..Default::default()
+            },
+            s1,
+        )
+        .await
+        .unwrap();
+    c1.wait_finished().await;
+    let sid = ack1.session_id.clone();
+
+    runtime
+        .compact_session(CompactSessionInput {
+            session_id: sid.clone(),
+            focus: None,
+        })
+        .await
+        .unwrap();
+    storage.cleanup_attachments(0, &[]).await.unwrap();
+    runtime
+        .set_active_model(agent_runtime::SetActiveModelInput {
+            profile_id: TEST_CUSTOM_PROFILE_ID.into(),
+            model: "text-only-model".into(),
+        })
+        .await
+        .unwrap();
+
+    let (s2, c2) = capture_channel(None);
+    runtime
+        .send_message(
+            SendMessageInput {
+                session_id: Some(sid),
+                content: "LRU清理后引用旧图继续追问".into(),
+                referenced_attachment_ids: vec![ack1.attachments[0].id.clone()],
+                ..Default::default()
+            },
+            s2,
+        )
+        .await
+        .expect("LRU 清理后的 referencedAttachmentIds 在非视觉模型下必须放行");
+    c2.wait_finished().await;
+    assert!(
+        recorded
+            .lock()
+            .unwrap()
+            .last()
+            .unwrap()
+            .body
+            .contains("LRU清理后引用旧图继续追问")
+    );
+}
+
+#[tokio::test]
 async fn lru_cleaned_attachment_preserves_history_projection_and_returns_missing_status() {
     let tmp = temp_dir("img-lru-missing");
     let storage = Arc::new(InMemoryStorage::new());

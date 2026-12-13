@@ -4876,3 +4876,118 @@ async fn schema_v12_rewind_recomputes_counter_and_reclaims_both_origins() {
     let u_after = seed_v12_user_png(&storage, "s-rw", "u_after.png", 23, 100_300).await;
     assert_eq!(u_after.seq_no, Some(2));
 }
+
+#[tokio::test]
+async fn schema_v12_persist_tool_attachment_validation_id_collision_and_origin_ordering() {
+    use agent_core::{AttachmentOrigin, NewAttachment};
+
+    let (dir, db_path) = temp_db_path();
+    let storage = SqliteStorage::open(&db_path).expect("打开 v12 库失败");
+    let att_dir = dir.path().join("attachments");
+
+    let bad_empty = storage
+        .persist_tool_attachment(
+            " ",
+            0,
+            NewAttachment {
+                filename: "x.png".into(),
+                media_type: "image/png".into(),
+                bytes: test_png_bytes(4, 4, 1),
+            },
+            10,
+        )
+        .await
+        .unwrap_err();
+    assert!(matches!(bad_empty, CoreError::InvalidInput { .. }));
+
+    let bad_missing_sess = storage
+        .persist_tool_attachment(
+            "no-such-session",
+            0,
+            NewAttachment {
+                filename: "x.png".into(),
+                media_type: "image/png".into(),
+                bytes: test_png_bytes(4, 4, 2),
+            },
+            10,
+        )
+        .await
+        .unwrap_err();
+    assert!(matches!(bad_missing_sess, CoreError::Storage { .. }));
+
+    storage
+        .create_session(make_session("s-ord", "s-ord", None, 200_000, 200_000))
+        .await
+        .unwrap();
+    let bad_bytes = storage
+        .persist_tool_attachment(
+            "s-ord",
+            0,
+            NewAttachment {
+                filename: "corrupt.png".into(),
+                media_type: "image/png".into(),
+                bytes: b"not-an-image".to_vec(),
+            },
+            200_010,
+        )
+        .await
+        .unwrap_err();
+    assert!(matches!(bad_bytes, CoreError::InvalidInput { .. }));
+    assert!(
+        !att_dir.exists() || std::fs::read_dir(&att_dir).unwrap().count() == 0,
+        "错误写入不得残留任何磁盘文件"
+    );
+
+    // 同会话写入 tool(msg_seq=0) + user(#1, msg_seq=0) + user(#2, msg_seq=1)：list_session_attachments 必须始终 user 在前、tool 在后
+    let t0 = seed_v12_tool_png(&storage, "s-ord", 0, "tool-m0.png", 31, 200_100).await;
+    let u1 = seed_v12_user_png(&storage, "s-ord", "u1.png", 32, 200_200).await;
+    let u2 = seed_v12_user_png(&storage, "s-ord", "u2.png", 33, 200_300).await;
+    let listed = storage.list_session_attachments("s-ord").await.unwrap();
+    assert_eq!(
+        listed
+            .iter()
+            .map(|r| (r.origin, r.seq_no, r.id.as_str()))
+            .collect::<Vec<_>>(),
+        vec![
+            (AttachmentOrigin::User, Some(1), u1.id.as_str()),
+            (AttachmentOrigin::User, Some(2), u2.id.as_str()),
+            (AttachmentOrigin::Tool, None, t0.id.as_str()),
+        ]
+    );
+
+    // 验证同 message_seq 部分 Tool 附件被 LRU 清理后继续写入不撞 ID 主键
+    storage
+        .create_session(make_session("s-id", "s-id", None, 100_000, 100_000))
+        .await
+        .unwrap();
+    let k0 = seed_v12_tool_png(&storage, "s-id", 1, "k0.png", 40, 100_000).await;
+    let k1 = seed_v12_tool_png(&storage, "s-id", 1, "k1.png", 41, 100_100).await;
+    storage
+        .cleanup_attachments(k0.byte_size * 4, &[])
+        .await
+        .unwrap();
+    assert!(
+        storage
+            .load_attachment("s-id", &k0.id)
+            .await
+            .unwrap()
+            .is_none(),
+        "最早的 k0 应先被 LRU 淘汰"
+    );
+    assert!(
+        storage
+            .load_attachment("s-id", &k1.id)
+            .await
+            .unwrap()
+            .is_some()
+    );
+    let k2 = seed_v12_tool_png(&storage, "s-id", 1, "k2.png", 42, 300_000).await;
+    assert_ne!(k2.id, k1.id);
+    assert!(
+        storage
+            .load_attachment("s-id", &k2.id)
+            .await
+            .unwrap()
+            .is_some()
+    );
+}

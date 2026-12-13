@@ -343,3 +343,180 @@ async fn image_hydration_hook_handles_non_vision_downgrade_and_expired_cleanup()
         }]
     );
 }
+
+async fn seed_compacted_reattach_session(
+    storage: &Arc<InMemoryStorage>,
+    sid: &str,
+) -> (String, u64, u32, u32) {
+    use agent_core::{
+        ApprovalMode, CompactionDetails, CompactionRecord, CompactionTriggerKind, SessionRecord,
+    };
+
+    storage
+        .create_session(SessionRecord {
+            id: sid.into(),
+            title: sid.into(),
+            model: None,
+            workspace_root: None,
+            approval_mode: ApprovalMode::default(),
+            created_at_ms: 1,
+            updated_at_ms: 1,
+        })
+        .await
+        .expect("创建测试会话失败");
+
+    let (_, recs) = storage
+        .persist_user_message_with_attachments(
+            sid,
+            vec![NewAttachment {
+                filename: "a.png".into(),
+                media_type: "image/png".into(),
+                bytes: valid_1x1_png_bytes(),
+            }],
+            10,
+            Box::new(|recs| Message {
+                role: Role::User,
+                content: vec![ContentBlock::ImageRef {
+                    attachment_id: recs[0].id.clone(),
+                    seq_no: recs[0].seq_no.expect("seq_no"),
+                    filename: recs[0].filename.clone(),
+                    media_type: recs[0].media_type.clone(),
+                    byte_size: recs[0].byte_size,
+                    width: recs[0].width,
+                    height: recs[0].height,
+                    reattached: false,
+                }],
+            }),
+        )
+        .await
+        .expect("写入用户图失败");
+    storage
+        .append_compaction(&CompactionRecord {
+            id: format!("cmp-{sid}"),
+            session_id: sid.into(),
+            anchor_turn_seq: 0,
+            source_max_seq: 0,
+            first_kept_seq: 1,
+            summary_text: "摘要".into(),
+            details: CompactionDetails {
+                trigger_kind: CompactionTriggerKind::Manual,
+                model: None,
+                tokens_before: 100,
+                tokens_after: 50,
+                usage: None,
+                cost_micro_usd: None,
+                read_files: Vec::new(),
+                modified_files: Vec::new(),
+                focus_prompt: None,
+            },
+            created_at_ms: 20,
+        })
+        .await
+        .expect("写入压缩检查点失败");
+    (
+        recs[0].id.clone(),
+        recs[0].byte_size,
+        recs[0].width,
+        recs[0].height,
+    )
+}
+
+#[tokio::test]
+async fn resolve_reattached_under_non_vision_rejects_active_and_allows_missing() {
+    use super::super::turn_runner::prep::resolve_reattached_attachments;
+
+    let storage = Arc::new(InMemoryStorage::new());
+    let (att_id, byte_size, width, height) =
+        seed_compacted_reattach_session(&storage, "s-re").await;
+
+    // 1. 活跃附件：supports_vision == Some(false) 必须拒绝
+    let active_err = resolve_reattached_attachments(
+        storage.as_ref(),
+        "s-re",
+        std::slice::from_ref(&att_id),
+        0,
+        Some(false),
+        "text-only",
+    )
+    .await
+    .expect_err("活跃附件在非视觉模型下回注应被拒绝");
+    assert_eq!(active_err.code, crate::dto::IpcErrorCode::InvalidInput);
+
+    // 2. 物理文件丢失但 session_attachments 行仍在（AttachmentContent::Missing）：放行并由水化钩子降级
+    storage.clear_attachment_blobs_for_test();
+    let missing_reattached = resolve_reattached_attachments(
+        storage.as_ref(),
+        "s-re",
+        std::slice::from_ref(&att_id),
+        0,
+        Some(false),
+        "text-only",
+    )
+    .await
+    .expect("Missing 状态的历史引用应允许非视觉模型回注并降级");
+    assert_eq!(missing_reattached.len(), 1);
+
+    let reattached_block = || ContentBlock::ImageRef {
+        attachment_id: att_id.clone(),
+        seq_no: 1,
+        filename: "a.png".into(),
+        media_type: "image/png".into(),
+        byte_size,
+        width,
+        height,
+        reattached: true,
+    };
+    let hook = ImageHydrationHook::new(
+        "s-re".into(),
+        Arc::clone(&storage) as Arc<dyn Storage>,
+        Some(false),
+    );
+    let mut degraded_req = single_user_request(vec![reattached_block()]);
+    hook.before_model(0, &mut degraded_req)
+        .await
+        .expect("非视觉水化钩子应对缺失图片完成降级");
+    assert_eq!(
+        degraded_req.messages[0].content,
+        vec![ContentBlock::Text {
+            text: "[Image #1 | filename: a.png | omitted: active model does not support vision]"
+                .into()
+        }]
+    );
+
+    let vision_hook = ImageHydrationHook::new("s-re".into(), storage, Some(true));
+    let mut missing_req = single_user_request(vec![reattached_block()]);
+    vision_hook
+        .before_model(0, &mut missing_req)
+        .await
+        .expect("视觉水化钩子应对 Missing 图片降级为缺失文本");
+    assert_eq!(
+        missing_req.messages[0].content,
+        vec![ContentBlock::Text {
+            text: "[Image #1 | filename: a.png | local image cleaned up or missing]".into()
+        }]
+    );
+}
+
+#[tokio::test]
+async fn resolve_reattached_under_non_vision_allows_lru_evicted_attachment() {
+    use super::super::turn_runner::prep::resolve_reattached_attachments;
+
+    let storage = Arc::new(InMemoryStorage::new());
+    let (att_id, ..) = seed_compacted_reattach_session(&storage, "s-lru").await;
+
+    storage
+        .cleanup_attachments(0, &[])
+        .await
+        .expect("LRU 清理失败");
+    let evicted = resolve_reattached_attachments(
+        storage.as_ref(),
+        "s-lru",
+        std::slice::from_ref(&att_id),
+        0,
+        Some(false),
+        "text-only",
+    )
+    .await
+    .expect("LRU 淘汰后的引用 ID 在非视觉模型下应正常放行");
+    assert!(evicted.is_empty());
+}
