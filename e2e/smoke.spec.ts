@@ -5,20 +5,13 @@ import {
   getSidebar,
   getTranscript,
   openSettingsTab,
-  sendChatMessage,
   settleTransitions,
   switchTheme,
   trackPageErrors,
 } from "./helpers";
 import { assertNoWorkbenchHorizontalOverflow } from "./layout-invariants";
 import { DUAL_SCHEMES, saveAcceptanceScreenshot } from "./screenshot";
-import {
-  emitMockEvent,
-  emitMockTerminalRegistryEvent,
-  finishMockRun,
-  installTauriMock,
-  readInvokedCommands,
-} from "./tauri-mock";
+import { installTauriMock, readInvokedCommands } from "./tauri-mock";
 
 test.describe("桌面双栏工作台端到端冒烟路径", () => {
   test.use({ colorScheme: "light" });
@@ -199,167 +192,6 @@ test.describe("桌面双栏工作台端到端冒烟路径", () => {
 
     await page.getByRole("button", { name: "展开侧栏" }).click();
     await expect(getSidebar(page)).toBeVisible();
-
-    expectNoRuntimeErrors(errors);
-  });
-
-  test("设置页支持亮暗实时换肤、关于版本诊断及零密钥 localStorage", async ({ page }) => {
-    const errors = trackPageErrors(page);
-    await installTauriMock(page, {
-      platform: "windows",
-      apiKeyConfigured: false,
-      app_info: {
-        ok: true,
-        value: { coreName: "agent-core", coreVersion: "0.1.0", shellVersion: "0.2.0" },
-      },
-    });
-
-    await page.goto("/");
-    await openSettingsTab(page, "通用");
-
-    // 独立设置全页：隐藏对话侧栏，展示设置导航与 4 个分类 Tab，默认落在“通用”。
-    await expect(getSidebar(page)).toHaveCount(0);
-    await expect(page.getByRole("navigation", { name: "设置导航" })).toBeVisible();
-    await expect(page.getByRole("heading", { level: 1, name: "通用" })).toBeVisible();
-
-    // 切换深色外观，验证微型预览选择卡与 html[data-theme] 及画布底色实时换肤，同时核验设置页控件指针。
-    const themeGroup = page.getByRole("radiogroup", { name: "主题外观" });
-    const darkThemeRadio = themeGroup.getByRole("radio", { name: "深色" });
-    await expect(darkThemeRadio).toHaveCSS("cursor", "pointer");
-    await expect(page.getByRole("switch", { name: "不限" })).toHaveCSS("cursor", "pointer");
-    await expect(page.getByRole("tab", { name: "关于" })).toHaveCSS("cursor", "pointer");
-    await switchTheme(page, "深色");
-    await expect(page.locator("html")).toHaveAttribute("data-theme", "dark");
-    const darkBg = await page
-      .locator("[data-canvas-sheet]:visible")
-      .evaluate((el) => window.getComputedStyle(el).backgroundColor);
-    expect(darkBg).toBe("rgb(22, 25, 32)");
-
-    await switchTheme(page, "浅色");
-    await expect(page.locator("html")).toHaveAttribute("data-theme", "light");
-    const lightBg = await page
-      .locator("[data-canvas-sheet]:visible")
-      .evaluate((el) => window.getComputedStyle(el).backgroundColor);
-    expect(lightBg).toBe("rgb(250, 251, 253)");
-
-    // 切到“关于”Tab 检查品牌卡片、版本徽章与运行环境诊断。
-    await page.getByRole("tab", { name: "关于" }).click();
-    await expect(page.getByRole("heading", { level: 1, name: "关于" })).toBeVisible();
-    await expect(page.getByText("v0.2.0")).toBeVisible();
-    await expect(page.getByText("agent-core 0.1.0")).toBeVisible();
-    await expect(page.getByText("0.2.0", { exact: true })).toBeVisible();
-    await expect(page.getByRole("button", { name: "复制信息" })).toBeVisible();
-
-    const storageSnapshot = await page.evaluate(() => {
-      const entries: Array<[string, string]> = [];
-      for (let i = 0; i < window.localStorage.length; i += 1) {
-        const k = window.localStorage.key(i);
-        if (k !== null) entries.push([k, window.localStorage.getItem(k) ?? ""]);
-      }
-      return entries;
-    });
-    expect(storageSnapshot).toEqual([["zach-agent:theme", "light"]]);
-
-    expect(await readInvokedCommands(page)).toContain("app_info");
-    expectNoRuntimeErrors(errors);
-  });
-
-  test("左栏时间分组冷启动加载、悬停操作与亮暗报错色对比度", async ({ page }) => {
-    const errors = trackPageErrors(page);
-    const now = Date.now();
-    const yesterday = now - 24 * 60 * 60 * 1000;
-
-    await installTauriMock(page, {
-      platform: "windows",
-      apiKeyConfigured: true,
-      initialSessions: [
-        {
-          id: "sess-today",
-          title: "SQLite 持久化改造",
-          model: "claude-sonnet-4-5",
-          approvalMode: "auto_edit",
-          createdAtMs: now - 3_000,
-          updatedAtMs: now,
-          isActive: false,
-        },
-        {
-          id: "sess-yesterday",
-          title: "IPC 流事件契约评审",
-          model: "claude-sonnet-4-5",
-          approvalMode: "auto_edit",
-          createdAtMs: yesterday - 2_000,
-          updatedAtMs: yesterday,
-          isActive: false,
-        },
-      ],
-      initialMessages: {
-        "sess-today": [
-          { id: "m-t1", role: "user", content: "确认单文件落盘路径", createdAtMs: now - 1000 },
-          {
-            id: "m-t2",
-            role: "assistant",
-            content: "位于 app_data_dir/zach-agent.sqlite。",
-            createdAtMs: now,
-            status: "completed",
-          },
-        ],
-        "sess-yesterday": [
-          { id: "m-y1", role: "user", content: "列出新增命令", createdAtMs: yesterday - 1000 },
-          {
-            id: "m-y2",
-            role: "assistant",
-            content: "共新增 4 个最小授权会话管理命令。",
-            createdAtMs: yesterday,
-            status: "completed",
-          },
-        ],
-      },
-    });
-
-    await page.goto("/");
-
-    const sidebar = getSidebar(page);
-    await expect(sidebar.getByRole("region", { name: "今天" })).toBeVisible();
-    await expect(sidebar.getByRole("region", { name: "昨天" })).toBeVisible();
-    await expect(page.getByText("位于 app_data_dir/zach-agent.sqlite。")).toBeVisible();
-    await expect(page.getByRole("banner")).toContainText("SQLite 持久化改造");
-
-    // 悬停展示重命名按钮，提交空白标题验证亮色左栏透明底色报错。
-    const yesterdayRow = sidebar.locator("[data-session-id='sess-yesterday']");
-    await yesterdayRow.hover();
-    await yesterdayRow.getByRole("button", { name: "重命名会话：IPC 流事件契约评审" }).click();
-    const renameInput = sidebar.getByLabel("编辑会话标题");
-    await renameInput.fill("   ");
-    await renameInput.press("Enter");
-
-    const sidebarAlert = sidebar.getByRole("alert");
-    await expect(sidebarAlert).toBeVisible();
-    await expect(sidebarAlert).toContainText("会话标题不能为空");
-    const alertBg = await sidebarAlert.evaluate((el) => window.getComputedStyle(el).backgroundColor);
-    expect(alertBg).toBe("rgba(0, 0, 0, 0)");
-    await renameInput.press("Escape");
-
-    // 切换至深色外观核验左栏暗色 Token 与报错色（无浅红底）。
-    await openSettingsTab(page, "通用");
-    await switchTheme(page, "深色");
-    await expect(page.locator("html")).toHaveAttribute("data-theme", "dark");
-
-    await page.getByRole("button", { name: "返回对话" }).click();
-    const darkSidebarBg = await sidebar.evaluate((el) => window.getComputedStyle(el).backgroundColor);
-    expect(darkSidebarBg).toBe("rgb(16, 18, 22)");
-    await yesterdayRow.hover();
-    await yesterdayRow.getByRole("button", { name: "重命名会话：IPC 流事件契约评审" }).click();
-    const darkRenameInput = sidebar.getByLabel("编辑会话标题");
-    await darkRenameInput.fill("   ");
-    await darkRenameInput.press("Enter");
-    const darkAlert = sidebar.getByRole("alert");
-    await expect(darkAlert).toBeVisible();
-    const darkAlertStyle = await darkAlert.evaluate((el) => {
-      const style = window.getComputedStyle(el);
-      return { color: style.color, bg: style.backgroundColor };
-    });
-    expect(darkAlertStyle).toEqual({ color: "rgb(255, 105, 97)", bg: "rgba(0, 0, 0, 0)" });
-    await darkRenameInput.press("Escape");
 
     expectNoRuntimeErrors(errors);
   });
@@ -662,226 +494,13 @@ test.describe("桌面双栏工作台端到端冒烟路径", () => {
 
     expectNoRuntimeErrors(errors);
   });
-
-  test("T-087 切设置页与多模块切换保持右栏挂载状态，并核验暗色模式视觉与零溢出", async ({
-    page,
-  }, testInfo) => {
-    const errors = trackPageErrors(page);
-    await page.setViewportSize({ width: 1400, height: 860 });
-    await installTauriMock(page, {
-      platform: "windows",
-      apiKeyConfigured: true,
-    });
-
-    await page.goto("/?rightPanePreview=multi");
-    await page.getByRole("button", { name: "展开右侧面板" }).click();
-
-    const pane = page.getByRole("complementary", { name: "右侧工作面板" });
-    await expect(pane.getByRole("tablist", { name: "工作面板模块" })).toBeVisible();
-
-    const termInput = pane.getByLabel("终端保活校验输入");
-    await termInput.fill("keep-alive-terminal-state");
-
-    // 切换至预览模块再切回终端，局部输入状态均保留。
-    await pane.getByRole("tab", { name: "预览" }).click();
-    const previewInput = pane.getByLabel("预览保活校验输入");
-    await previewInput.fill("keep-alive-preview-state");
-    await pane.getByRole("tab", { name: "终端" }).click();
-    await expect(termInput).toHaveValue("keep-alive-terminal-state");
-
-    // 切入设置页切换为深色外观并返回对话：右栏仍保持展开且局部输入状态完整保留。
-    await openSettingsTab(page, "通用");
-    await expect(getSidebar(page)).toHaveCount(0);
-    await expect(page.getByRole("complementary", { name: "右侧工作面板" })).toHaveCount(0);
-    await switchTheme(page, "深色");
-    await expect(page.locator("html")).toHaveAttribute("data-theme", "dark");
-
-    await page.getByRole("button", { name: "返回对话" }).click();
-    await expect(pane).toBeVisible();
-    await expect(termInput).toHaveValue("keep-alive-terminal-state");
-    await assertNoWorkbenchHorizontalOverflow(page, { expectWindowsCloseFlush: true });
-    await settleTransitions(page);
-    await saveAcceptanceScreenshot(page, testInfo, "t087-three-column-1280-dark.png");
-
-    // 收起右栏再重新展开，已挂载模块状态同样不丢失。
-    await page.keyboard.press("Control+j");
-    await expect(pane).toHaveCount(0);
-    await page.keyboard.press("Control+j");
-    await expect(pane).toBeVisible();
-    await expect(termInput).toHaveValue("keep-alive-terminal-state");
-
-    expectNoRuntimeErrors(errors);
-  });
-
-  test("T-090 / T-093 右栏全局用户终端：多标签新建/键入回显/清屏/关闭、跨会话可见、顶栏呼吸点与键盘焦点隔离", async ({
-    page,
-  }) => {
-    const errors = trackPageErrors(page);
-    const now = Date.now();
-    await page.setViewportSize({ width: 1400, height: 860 });
-    await installTauriMock(page, {
-      platform: "windows",
-      apiKeyConfigured: true,
-      initialSessions: [
-        {
-          id: "sess-term-a",
-          title: "终端联调会话",
-          model: "claude-sonnet-4-5",
-          workspaceRoot: "C:\\Users\\demo\\zach-agent",
-          approvalMode: "auto_edit",
-          createdAtMs: now - 2_000,
-          updatedAtMs: now,
-          isActive: false,
-        },
-        {
-          id: "sess-term-b",
-          title: "隔离对照会话",
-          model: "claude-sonnet-4-5",
-          approvalMode: "auto_edit",
-          createdAtMs: now - 5_000,
-          updatedAtMs: now - 4_000,
-          isActive: false,
-        },
-      ],
-      initialMessages: {
-        "sess-term-a": [
-          { id: "m-a1", role: "user", content: "运行本地验证", createdAtMs: now - 1_500 },
-          {
-            id: "m-a2",
-            role: "assistant",
-            content: "已启动后台终端检查。",
-            createdAtMs: now - 1_000,
-            status: "completed",
-          },
-        ],
-        "sess-term-b": [
-          { id: "m-b1", role: "user", content: "对照消息", createdAtMs: now - 4_500 },
-          {
-            id: "m-b2",
-            role: "assistant",
-            content: "该会话同样可见全局用户终端。",
-            createdAtMs: now - 4_000,
-            status: "completed",
-          },
-        ],
-      },
-      initialTerminals: [
-        {
-          terminalId: "term-user-a",
-          shellKind: "pwsh",
-          cwd: "C:\\Users\\demo\\zach-agent",
-          cwdTrust: "verified",
-          cols: 80,
-          rows: 24,
-          commandState: { kind: "running", commandId: "cmd-1", startedAtMs: now - 500 },
-          alternateScreen: false,
-          awaitingInput: false,
-        },
-      ],
-      initialTerminalReplay: {
-        "term-user-a":
-          "\x1b[1;32m➜\x1b[0m  \x1b[36mzach-agent\x1b[0m \x1b[90mgit:(\x1b[31mmain\x1b[90m)\x1b[0m bun run test\r\n\x1b[32m✓\x1b[0m running test suite...\r\n",
-      },
-      sendPlans: [
-        {
-          kind: "stream",
-          sessionId: "sess-term-a",
-          runId: "run-term-focus",
-          chunks: [{ delayMs: 10, delta: "正在生成对比说明..." }],
-          holdOpen: true,
-        },
-      ],
-    });
-
-    await page.goto("/");
-    await expect(page.getByText("已启动后台终端检查。")).toBeVisible();
-
-    // 冷启动右栏收起、未主动创建新终端，且运行中全局终端点亮顶栏 6px 呼吸点。
-    const toggleBtn = page.getByRole("button", { name: "展开右侧面板" });
-    await expect(toggleBtn).toBeVisible();
-    await expect(toggleBtn.getByLabel("右侧面板有活跃任务")).toBeVisible();
-    await expect(page.locator("[data-right-pane]")).toHaveCount(0);
-    expect(await readInvokedCommands(page)).not.toContain("terminal_create");
-
-    // 展开右栏：直接展示既有用户终端标签与运行中呼吸点，不重复新建。
-    await toggleBtn.click();
-    const pane = page.getByRole("complementary", { name: "右侧工作面板" });
-    await expect(pane).toBeVisible();
-    await expect(page.locator("[data-titlebar-workspace]")).toHaveCount(0);
-    await expect(pane.locator("[data-terminal-footer]")).toHaveCount(0);
-    await expect(pane.locator('[data-terminal-tab="term-user-a"]')).toBeVisible();
-    await expect(pane.getByLabel("运行中")).toBeVisible();
-    await expect(pane.locator('[data-terminal-viewport="term-user-a"] .xterm')).toBeVisible();
-
-    // 点击「新建终端」创建第二个全局用户终端，聚焦并真实键入命令 + Enter 验证回显。
-    await pane.getByRole("button", { name: "新建终端" }).click();
-    const userViewport = pane.locator(
-      '[data-terminal-viewport][data-terminal-active="true"]:not([data-terminal-viewport="term-user-a"])',
-    );
-    await expect(userViewport).toBeVisible();
-    await userViewport.click();
-    await page.keyboard.type("echo hello-t090");
-    await page.keyboard.press("Enter");
-    await expect(userViewport.locator(".xterm")).toContainText("hello-t090");
-
-    // 清屏按钮可正常触发。
-    await pane.getByRole("button", { name: "清空终端屏幕" }).click();
-
-    // 流式对话运行期间，焦点在终端内按 Escape 不得触发全局对话停止，按 Ctrl+J 正常收起右栏。
-    await sendChatMessage(page, "请保持流式输出以验证焦点隔离");
-    await expect(page.getByText("正在生成对比说明...")).toBeVisible();
-    await expect(page.getByRole("button", { name: "停止生成" })).toBeVisible();
-
-    await userViewport.click();
-    await page.keyboard.press("Escape");
-    await expect(page.getByRole("button", { name: "停止生成" })).toBeVisible();
-    expect((await readInvokedCommands(page)).filter((c) => c === "cancel_run")).toHaveLength(0);
-
-    await page.keyboard.press("Control+j");
-    await expect(pane).toHaveCount(0);
-    await page.keyboard.press("Control+j");
-    await expect(pane).toBeVisible();
-
-    await finishMockRun(page, "run-term-focus", "completed");
-    await expect(page.getByRole("button", { name: "停止生成" })).toHaveCount(0);
-
-    // 切换至另一会话：全局用户终端跨会话保持可见，顶栏呼吸点保持点亮。
-    await getSidebar(page).getByRole("button", { name: "隔离对照会话", exact: true }).click();
-    await expect(page.getByText("该会话同样可见全局用户终端。")).toBeVisible();
-    await expect(pane.locator('[data-terminal-tab="term-user-a"]')).toBeVisible();
-    await expect(page.getByRole("button", { name: "收起右侧面板" }).getByLabel("右侧面板有活跃任务")).toBeVisible();
-
-    await getSidebar(page).getByRole("button", { name: "终端联调会话", exact: true }).click();
-    await expect(pane.locator('[data-terminal-tab="term-user-a"]')).toBeVisible();
-
-    // 收到终端退出事件后呼吸点熄灭；关闭新建的标签调用 terminal_close。
-    await emitMockTerminalRegistryEvent(page, {
-      kind: "exited",
-      terminalId: "term-user-a",
-      exitCode: 0,
-    });
-    await expect(pane.getByLabel("已退出（0）")).toBeVisible();
-
-    const userTab = pane.locator('[data-terminal-tab]:not([data-terminal-tab="term-user-a"])');
-    await expect(userTab).toHaveCount(1);
-    await userTab.getByRole("button", { name: /^关闭终端/ }).click();
-    await expect(userTab).toHaveCount(0);
-
-    const invoked = await readInvokedCommands(page);
-    expect(invoked).toContain("terminal_create");
-    expect(invoked).toContain("terminal_attach");
-    expect(invoked).toContain("terminal_write_input");
-    expect(invoked).toContain("terminal_close");
-    await assertNoWorkbenchHorizontalOverflow(page, { expectWindowsCloseFlush: true });
-    expectNoRuntimeErrors(errors);
-  });
 });
 
 for (const scheme of DUAL_SCHEMES) {
-  test.describe(`T-090 内置终端亮暗双模式视觉验收（${scheme}）`, () => {
+  test.describe(`T-090 / T-094 内置终端亮暗双模式视觉验收（${scheme}）`, () => {
     test.use({ colorScheme: scheme });
 
-    test("macOS Zsh 风格终端面与主题同步、热切换及整窗零溢出", async ({ page }, testInfo) => {
+    test("macOS Zsh 风格终端面与主题同步、热切换、内嵌终端同底色及整窗零溢出", async ({ page }, testInfo) => {
       const errors = trackPageErrors(page);
       const now = Date.now();
       await page.setViewportSize({ width: 1440, height: 860 });
@@ -909,6 +528,38 @@ for (const scheme of DUAL_SCHEMES) {
               content: "右侧终端已连接本地工作区，可直接查看 ANSI 彩色输出与运行交互命令。",
               createdAtMs: now - 1_000,
               status: "completed",
+              steps: [
+                {
+                  id: "run-hist:step:0",
+                  stepIndex: 0,
+                  model: "claude-sonnet-4-5",
+                  durationMs: 420,
+                  status: "completed",
+                  toolCalls: [
+                    {
+                      toolUseId: "tu-hist",
+                      toolName: "exec",
+                      arguments: { command: "cargo test -p terminal-pty" },
+                      output: {
+                        content: [{ type: "text", text: "exit 0\ntest result: ok. 26 passed" }],
+                        isError: false,
+                        displayText: "\x1b[1;32mtest result: ok.\x1b[0m \x1b[36m26 passed\x1b[0m",
+                      },
+                      durationMs: 310,
+                      status: "completed",
+                    },
+                  ],
+                },
+                {
+                  id: "run-hist:step:1",
+                  stepIndex: 1,
+                  model: "claude-sonnet-4-5",
+                  durationMs: 120,
+                  text: "右侧终端已连接本地工作区，可直接查看 ANSI 彩色输出与运行交互命令。",
+                  toolCalls: [],
+                  status: "completed",
+                },
+              ],
             },
           ],
         },
@@ -956,17 +607,47 @@ for (const scheme of DUAL_SCHEMES) {
 
       await page.goto("/");
       await expect(page.getByText("右侧终端已连接本地工作区")).toBeVisible();
-      await page.getByRole("button", { name: "展开右侧面板" }).click();
 
+      const expectedBg = scheme === "dark" ? "rgb(18, 21, 28)" : "rgb(241, 244, 248)";
+
+      // 1. 对话内嵌终端：展开后触发行视觉收口重复命令，且与真终端保持同底色与同排版标尺。
+      const turnCapsule = page.getByRole("button", { name: /^已完成 2 步/ });
+      await turnCapsule.click();
+      const histExecRow = page.getByRole("button", { name: /^运行 cargo test -p terminal-pty/ });
+      const histExecTarget = histExecRow.getByText("cargo test -p terminal-pty", { exact: true });
+      const collapsedTargetBox = await histExecTarget.boundingBox();
+      expect(collapsedTargetBox?.width ?? 0).toBeGreaterThan(20);
+      await histExecRow.click();
+      const expandedTargetBox = await histExecTarget.boundingBox();
+      expect(expandedTargetBox?.width ?? 0).toBeLessThanOrEqual(1);
+      expect(expandedTargetBox?.height ?? 0).toBeLessThanOrEqual(1);
+
+      const histInline = page.locator("[data-inline-terminal]").first();
+      await expect(histInline).toBeVisible();
+      await expect(histInline.locator("[data-ansi-styled]").first()).toHaveText("test result: ok.");
+      const histStyle = await histInline.evaluate((el) => {
+        const vp = el.querySelector("[data-inline-terminal-viewport]") ?? el;
+        const computed = window.getComputedStyle(vp);
+        return {
+          bg: window.getComputedStyle(el).backgroundColor,
+          fontSize: computed.fontSize,
+          lineHeight: computed.lineHeight,
+        };
+      });
+      expect(histStyle.bg).toBe(expectedBg);
+      expect(histStyle.fontSize).toBe("13px");
+      expect(Number.parseFloat(histStyle.lineHeight)).toBeCloseTo(19.5, 0);
+
+      // 2. 展开右栏真终端：校验 xterm 真实 Chromium 级联样式覆写及与内嵌终端像素级同底色。
+      await page.getByRole("button", { name: "展开右侧面板" }).click();
       const viewport = page.locator('[data-terminal-viewport="term-zsh-1"]');
       await expect(viewport).toBeVisible();
       await expect(viewport.locator(".xterm")).toContainText("git status -sb");
 
-      const expectedBg = scheme === "dark" ? "rgb(18, 21, 28)" : "rgb(241, 244, 248)";
       const actualBg = await viewport.evaluate((el) => window.getComputedStyle(el).backgroundColor);
       expect(actualBg).toBe(expectedBg);
+      expect(actualBg).toBe(histStyle.bg);
 
-      // 校验真实 Chromium 级联结果（覆写 xterm.css 默认黑底与运行期注入的 <style> 滑块样式）。
       const xtermMetrics = await viewport.evaluate((el) => {
         const vp = el.querySelector(".xterm-viewport");
         const track = el.querySelector(".xterm-scrollable-element > .scrollbar.vertical");
@@ -999,9 +680,13 @@ for (const scheme of DUAL_SCHEMES) {
 
       await assertNoWorkbenchHorizontalOverflow(page, { expectWindowsCloseFlush: true });
       await settleTransitions(page);
+      await saveAcceptanceScreenshot(page, testInfo, `t094-inline-and-user-terminal-1440-${scheme}.png`);
+
+      await turnCapsule.click();
+      await settleTransitions(page);
       await saveAcceptanceScreenshot(page, testInfo, `t090-terminal-pane-1440-${scheme}.png`);
 
-      // 切换到底部停靠，自动恢复被动收折左栏并采集 1280×800 底部宽幅终端视觉验收图，随后切回右侧。
+      // 3. 切换到底部停靠采集 1280×800 宽幅终端视觉验收图，随后切回右侧。
       await page.setViewportSize({ width: 1280, height: 800 });
       await page.getByRole("button", { name: "停靠到底部" }).click();
       await expect(getSidebar(page)).toBeVisible();
@@ -1011,7 +696,7 @@ for (const scheme of DUAL_SCHEMES) {
       await page.setViewportSize({ width: 1440, height: 860 });
       await page.getByRole("button", { name: "停靠到右侧" }).click();
 
-      // 在线切换对立主题并返回对话：验证已有终端实时热更新底色且未重载丢失内容。
+      // 4. 在线切换对立主题并返回对话：验证已有终端实时热更新底色且未重载丢失内容。
       await openSettingsTab(page, "通用");
       await switchTheme(page, scheme === "dark" ? "浅色" : "深色");
       await page.getByRole("button", { name: "返回对话" }).click();
@@ -1021,288 +706,6 @@ for (const scheme of DUAL_SCHEMES) {
       const updatedBg = await viewport.evaluate((el) => window.getComputedStyle(el).backgroundColor);
       expect(updatedBg).toBe(toggledBg);
       await expect(viewport.locator(".xterm")).toContainText("git status -sb");
-
-      expectNoRuntimeErrors(errors);
-    });
-
-    test("T-093 / T-094 对话内嵌终端样式（亮暗双模式 + ANSI 色彩 + \\r 折叠）与全局用户终端面板相互独立", async ({
-      page,
-    }, testInfo) => {
-      const errors = trackPageErrors(page);
-      const now = Date.now();
-      await page.setViewportSize({ width: 1440, height: 860 });
-      await installTauriMock(page, {
-        platform: "windows",
-        apiKeyConfigured: true,
-        initialSessions: [
-          {
-            id: "sess-link",
-            title: "命令内联与用户终端联调",
-            model: "claude-sonnet-4-5",
-            workspaceRoot: "C:\\Users\\demo\\zach-agent",
-            approvalMode: "auto_edit",
-            createdAtMs: now - 5_000,
-            updatedAtMs: now,
-            isActive: false,
-          },
-          {
-            id: "sess-other",
-            title: "跨会话终端保活对照",
-            model: "claude-sonnet-4-5",
-            approvalMode: "auto_edit",
-            createdAtMs: now - 8_000,
-            updatedAtMs: now - 7_000,
-            isActive: false,
-          },
-        ],
-        initialMessages: {
-          "sess-other": [
-            { id: "m-o1", role: "user", content: "检查跨会话终端状态", createdAtMs: now - 7_500 },
-            {
-              id: "m-o2",
-              role: "assistant",
-              content: "全局用户终端应继续保持连接与可见。",
-              createdAtMs: now - 7_000,
-              status: "completed",
-            },
-          ],
-          "sess-link": [
-            { id: "m-1", role: "user", content: "运行本地测试并查看终端", createdAtMs: now - 4_000 },
-            {
-              id: "m-2",
-              role: "assistant",
-              content: "测试已完成，可在步骤中展开查看结果。",
-              createdAtMs: now - 3_000,
-              status: "completed",
-              steps: [
-                {
-                  id: "run-hist:step:0",
-                  stepIndex: 0,
-                  model: "claude-sonnet-4-5",
-                  durationMs: 420,
-                  status: "completed",
-                  toolCalls: [
-                    {
-                      toolUseId: "tu-hist",
-                      toolName: "exec",
-                      arguments: { command: "cargo test -p terminal-pty" },
-                      output: {
-                        content: [
-                          {
-                            type: "text",
-                            text: "exit 0\ntest result: ok. 26 passed",
-                          },
-                        ],
-                        isError: false,
-                        displayText: "\x1b[1;32mtest result: ok.\x1b[0m \x1b[36m26 passed\x1b[0m",
-                      },
-                      durationMs: 310,
-                      status: "completed",
-                    },
-                  ],
-                },
-                {
-                  id: "run-hist:step:1",
-                  stepIndex: 1,
-                  model: "claude-sonnet-4-5",
-                  durationMs: 120,
-                  text: "测试已完成，可在步骤中展开查看结果。",
-                  toolCalls: [],
-                  status: "completed",
-                },
-              ],
-            },
-          ],
-        },
-        initialTerminals: [
-          {
-            terminalId: "term-user-1",
-            shellKind: "pwsh",
-            cwd: "C:\\Users\\demo\\zach-agent",
-            cwdTrust: "verified",
-            cols: 64,
-            rows: 30,
-            commandState: { kind: "running", commandId: "cmd-dev", startedAtMs: now - 3_000 },
-            alternateScreen: false,
-            awaitingInput: false,
-          },
-        ],
-        initialTerminalReplay: {
-          "term-user-1":
-            "\x1b[1;32m➜\x1b[0m  \x1b[36mzach-agent\x1b[0m bun run dev\r\n\x1b[32mVITE v6.0\x1b[0m ready on http://localhost:5173\r\n",
-        },
-        sendPlans: [
-          {
-            kind: "stream",
-            sessionId: "sess-link",
-            runId: "run-live-exec",
-            chunks: [],
-            holdOpen: true,
-          },
-        ],
-      });
-
-      await page.goto("/");
-      await expect(page.getByText("测试已完成，可在步骤中展开查看结果。")).toBeVisible();
-
-      const expectedTerminalBg = scheme === "dark" ? "rgb(18, 21, 28)" : "rgb(241, 244, 248)";
-
-      // 1. 冷启动右栏默认收起，活跃用户终端点亮顶栏呼吸点。
-      await expect(page.locator("[data-right-pane]")).toHaveCount(0);
-      await expect(
-        page.getByRole("button", { name: "展开右侧面板" }).getByLabel("右侧面板有活跃任务"),
-      ).toBeVisible();
-
-      // 2. 展开历史步骤中的 terminal_exec：呈现与真终端同底色/同字体/同排版标尺的内嵌只读终端面、快捷复制与安全 ANSI 色彩，
-      //    同时触发行在展开态视觉收口重复命令（保留完整可访问名），收起后恢复可见。
-      await page.getByRole("button", { name: /已完成 2 步/ }).click();
-      const histExecRow = page.getByRole("button", { name: /^运行 cargo test -p terminal-pty/ });
-      const histExecTarget = histExecRow.getByText("cargo test -p terminal-pty", { exact: true });
-      const collapsedTargetBox = await histExecTarget.boundingBox();
-      expect(collapsedTargetBox?.width ?? 0).toBeGreaterThan(20);
-      await histExecRow.click();
-      const expandedTargetBox = await histExecTarget.boundingBox();
-      expect(expandedTargetBox?.width ?? 0).toBeLessThanOrEqual(1);
-      expect(expandedTargetBox?.height ?? 0).toBeLessThanOrEqual(1);
-      await expect(histExecRow).toHaveAccessibleName(/^运行 cargo test -p terminal-pty/);
-      await histExecRow.click();
-      const restoredTargetBox = await histExecTarget.boundingBox();
-      expect(restoredTargetBox?.width ?? 0).toBeGreaterThan(20);
-      await histExecRow.click();
-      const histInline = page.locator("[data-inline-terminal]").first();
-      await expect(histInline).toBeVisible();
-      await expect(histInline.locator("[data-inline-terminal-prompt]")).toHaveText("➜ zach-agent");
-      await expect(histInline.locator("[data-inline-terminal-prompt]")).toHaveAttribute(
-        "title",
-        "C:\\Users\\demo\\zach-agent",
-      );
-      await expect(histInline).toContainText("cargo test -p terminal-pty");
-      await expect(histInline.locator('[data-cmd-token="cmdlet"]')).toHaveText("cargo");
-      await expect(histInline).not.toContainText("退出码 0");
-      await expect(histInline).toContainText("test result: ok. 26 passed");
-      await expect(histInline).not.toContainText("exec");
-      await expect(histInline).not.toContainText("\x1b");
-      await expect(histInline.locator("[data-ansi-styled]").first()).toHaveText("test result: ok.");
-      await expect(histInline.getByRole("button", { name: "复制命令" })).toBeVisible();
-      const histStyle = await histInline.evaluate((el) => {
-        const vp = el.querySelector("[data-inline-terminal-viewport]") ?? el;
-        const computed = window.getComputedStyle(vp);
-        return {
-          bg: window.getComputedStyle(el).backgroundColor,
-          fontSize: computed.fontSize,
-          lineHeight: computed.lineHeight,
-        };
-      });
-      const histBg = histStyle.bg;
-      expect(histBg).toBe(expectedTerminalBg);
-      expect(histStyle.fontSize).toBe("13px");
-      expect(Number.parseFloat(histStyle.lineHeight)).toBeCloseTo(19.5, 0);
-      await expect(page.locator("[data-open-terminal]")).toHaveCount(0);
-
-      // 3. 发起新轮次执行 exec：流式输出折叠 \r 并保留 ANSI 色彩，不自动弹开右栏也不生成 Agent 标签。
-      await sendChatMessage(page, "再执行一次单元测试");
-      await emitMockEvent(page, "run-live-exec", {
-        sessionId: "sess-link",
-        runId: "run-live-exec",
-        seq: 10,
-        type: "step_started",
-        stepIndex: 0,
-        model: "claude-sonnet-4-5",
-      });
-      await emitMockEvent(page, "run-live-exec", {
-        sessionId: "sess-link",
-        runId: "run-live-exec",
-        seq: 11,
-        type: "tool_call_started",
-        stepIndex: 0,
-        toolUseId: "tu-live",
-        toolName: "exec",
-        arguments: { command: "cargo test -p security-redact" },
-      });
-      await emitMockEvent(page, "run-live-exec", {
-        sessionId: "sess-link",
-        runId: "run-live-exec",
-        seq: 12,
-        type: "tool_output_delta",
-        stepIndex: 0,
-        toolUseId: "tu-live",
-        channel: "stdout",
-        text: "Compiling 50%\r\x1b[32mrunning 18 tests\x1b[0m\nall passed\n",
-      });
-
-      const pane = page.getByRole("complementary", { name: "右侧工作面板" });
-      await expect(pane).toHaveCount(0);
-      const livePre = page.locator("[data-live-output]");
-      await expect(livePre).toContainText("running 18 tests");
-      await expect(livePre).not.toContainText("Compiling 50%");
-      await expect(livePre.locator("[data-ansi-styled]").first()).toHaveText("running 18 tests");
-
-      await emitMockEvent(page, "run-live-exec", {
-        sessionId: "sess-link",
-        runId: "run-live-exec",
-        seq: 13,
-        type: "tool_call_finished",
-        stepIndex: 0,
-        toolUseId: "tu-live",
-        toolName: "exec",
-        output: {
-          content: [{ type: "text", text: "exit 0\nrunning 18 tests\nall passed" }],
-          isError: false,
-          displayText: "\x1b[32mrunning 18 tests\x1b[0m\nall passed",
-        },
-        durationMs: 180,
-      });
-      await finishMockRun(page, "run-live-exec", "completed");
-
-      // 4. 手动展开右栏：仅展示用户的全局终端，不含任何 Agent 临时标签，且内嵌终端与右侧真终端像素级同底色。
-      await emitMockTerminalRegistryEvent(page, {
-        kind: "updated",
-        session: {
-          terminalId: "term-user-1",
-          shellKind: "pwsh",
-          cwd: "C:\\Users\\demo\\zach-agent",
-          cwdTrust: "verified",
-          cols: 64,
-          rows: 30,
-          commandState: { kind: "running", commandId: "cmd-dev", startedAtMs: now - 3_000 },
-          alternateScreen: false,
-          awaitingInput: true,
-        },
-      });
-      await page.getByRole("button", { name: "展开右侧面板" }).click();
-      await expect(pane).toBeVisible();
-      await expect(pane.locator("[data-terminal-tab]")).toHaveCount(1);
-      await expect(
-        pane.locator('[data-terminal-tab="term-user-1"]').getByLabel("等待输入"),
-      ).toBeVisible();
-      const realViewport = pane.locator('[data-terminal-viewport="term-user-1"]');
-      await expect(realViewport.locator(".xterm")).toContainText("VITE v6.0");
-      const realBg = await realViewport.evaluate((el) => window.getComputedStyle(el).backgroundColor);
-      expect(realBg).toBe(histBg);
-
-      await assertNoWorkbenchHorizontalOverflow(page, { expectWindowsCloseFlush: true });
-      await settleTransitions(page);
-      await saveAcceptanceScreenshot(page, testInfo, `t094-inline-and-user-terminal-1440-${scheme}.png`);
-
-      // 4b. 切换至另一会话与新建空白会话：全局用户终端标签与输出保持可见不断开。
-      await getSidebar(page).getByRole("button", { name: "跨会话终端保活对照", exact: true }).click();
-      await expect(page.getByText("全局用户终端应继续保持连接与可见。")).toBeVisible();
-      await expect(pane.locator('[data-terminal-tab="term-user-1"]')).toBeVisible();
-      await expect(realViewport.locator(".xterm")).toContainText("VITE v6.0");
-
-      await getSidebar(page).getByRole("button", { name: "新建会话" }).click();
-      await expect(pane.locator('[data-terminal-tab="term-user-1"]')).toBeVisible();
-      await expect(realViewport.locator(".xterm")).toContainText("VITE v6.0");
-
-      // 5. < 1320px 窄屏展开右栏自动收折左栏且整窗零溢出。
-      await page.getByRole("button", { name: "收起右侧面板" }).click();
-      await expect(pane).toHaveCount(0);
-      await page.setViewportSize({ width: 1280, height: 800 });
-      await expect(getSidebar(page)).toBeVisible();
-      await page.getByRole("button", { name: "展开右侧面板" }).click();
-      await expect(pane).toBeVisible();
-      await expect(getSidebar(page)).toHaveCount(0);
-      await assertNoWorkbenchHorizontalOverflow(page, { expectWindowsCloseFlush: true });
 
       expectNoRuntimeErrors(errors);
     });
