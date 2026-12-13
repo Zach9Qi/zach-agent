@@ -30,8 +30,8 @@ def _blank_keep_nl(chunk: str) -> str:
     return _RS_NON_NL.sub(lambda m: " " * len(m.group(0)), chunk)
 
 
-def _strip_rust_code(src: str) -> str:
-    """将 Rust 注释、字符串、原始字符串与字符字面量替换为等长空格，保留换行以维持行号映射。"""
+def _strip_rust_code(src: str, *, strip_strings: bool = True) -> str:
+    """将 Rust 注释（以及可选的字符串/字符字面量）替换为等长空格，保留换行以维持行号映射。"""
     n = len(src)
     out: list[str] = []
     i = 0
@@ -70,7 +70,8 @@ def _strip_rust_code(src: str) -> str:
                 pos = sm.end()
                 if sm.group(0) == '"':
                     break
-            out.append(_blank_keep_nl(src[start:pos]))
+            chunk = src[start:pos]
+            out.append(_blank_keep_nl(chunk) if strip_strings else chunk)
             i = pos
         elif tok == "'":
             if start + 1 < n and src[start + 1] == "\\" and start + 2 < n and src[start + 2] != "\n":
@@ -78,11 +79,12 @@ def _strip_rust_code(src: str) -> str:
                 while j < n and src[j] not in ("'", "\n"):
                     j += 1
                 if j < n and src[j] == "'":
-                    out.append(" " * (j - start + 1))
+                    chunk = src[start:j + 1]
+                    out.append((" " * len(chunk)) if strip_strings else chunk)
                     i = j + 1
                     continue
             elif start + 2 < n and src[start + 1] != "\n" and src[start + 2] == "'":
-                out.append("   ")
+                out.append("   " if strip_strings else src[start:start + 3])
                 i = start + 3
                 continue
             out.append("'")
@@ -91,10 +93,12 @@ def _strip_rust_code(src: str) -> str:
             end_seq = '"' + "#" * tok.count("#")
             end = src.find(end_seq, m.end())
             stop = n if end == -1 else end + len(end_seq)
-            out.append(_blank_keep_nl(src[start:stop]))
+            chunk = src[start:stop]
+            out.append(_blank_keep_nl(chunk) if strip_strings else chunk)
             i = stop
         else:
-            out.append(" " * (m.end() - start))
+            chunk = src[start:m.end()]
+            out.append((" " * len(chunk)) if strip_strings else chunk)
             i = m.end()
     return "".join(out)
 
@@ -181,13 +185,11 @@ def _scan_too_many_lines_allows(masked_prod: str) -> tuple[int, int]:
     return outer, inner
 
 
-def rust_line_stats(src: str) -> tuple[int, int, str]:
-    """返回 Rust 源码的 (生产行数, 内联 #[cfg(test)] 行数, 屏蔽注释/字符串与 #[cfg(test)] 后的生产源码)。"""
-    norm = src.replace("\r\n", "\n").replace("\r", "\n")
-    stripped = _strip_rust_code(norm)
+def _find_cfg_test_spans(stripped: str) -> tuple[bool, list[tuple[int, int]]]:
+    """返回 (整文件是否被 #![cfg(test)] 标记, 内联 #[cfg(test)] 字符范围列表)。"""
     if "cfg" not in stripped or "test" not in stripped or ("#[" not in stripped and "#![" not in stripped):
-        return len(_split_lf(norm)), 0, stripped
-    chars = list(stripped)
+        return False, []
+    chars = stripped
     n = len(chars)
     i = 0
     brace_depth = 0
@@ -206,7 +208,7 @@ def rust_line_stats(src: str) -> tuple[int, int, str]:
             if end is None:
                 break
             if brace_depth == 0 and "".join(stripped[i + 3:end - 1].split()) == "cfg(test)":
-                return 0, len(_split_lf(norm)), ""
+                return True, []
             i = end
             continue
         if chars[i] == "#" and chars[i + 1] == "[":
@@ -275,16 +277,48 @@ def rust_line_stats(src: str) -> tuple[int, int, str]:
                         pos += 1
                         break
                     pos += 1
-                for k in range(item_start, pos):
-                    if chars[k] != "\n":
-                        chars[k] = " "
                 spans.append((item_start, pos))
                 i = pos
                 continue
             i = end
             continue
         i += 1
+    return False, spans
 
+
+def strip_rust_comments(src: str) -> str:
+    """去除 Rust 注释，保留字面量字符串内容与换行映射。"""
+    norm = src.replace("\r\n", "\n").replace("\r", "\n")
+    return _strip_rust_code(norm, strip_strings=False)
+
+
+def rust_cfg_test_code(src: str) -> str:
+    """提取源码中的 #[cfg(test)] 区域（含字符串字面量、已去注释）。"""
+    norm = src.replace("\r\n", "\n").replace("\r", "\n")
+    stripped = _strip_rust_code(norm, strip_strings=True)
+    whole_file, spans = _find_cfg_test_spans(stripped)
+    if not whole_file and not spans:
+        return ""
+    comment_free = _strip_rust_code(norm, strip_strings=False)
+    if whole_file:
+        return comment_free
+    return "\n".join(comment_free[s:e] for s, e in spans)
+
+
+def rust_line_stats(src: str) -> tuple[int, int, str]:
+    """返回 Rust 源码的 (生产行数, 内联 #[cfg(test)] 行数, 屏蔽注释/字符串与 #[cfg(test)] 后的生产源码)。"""
+    norm = src.replace("\r\n", "\n").replace("\r", "\n")
+    stripped = _strip_rust_code(norm)
+    whole_file, spans = _find_cfg_test_spans(stripped)
+    if whole_file:
+        return 0, len(_split_lf(norm)), ""
+    if not spans:
+        return len(_split_lf(norm)), 0, stripped
+    chars = list(stripped)
+    for item_start, pos in spans:
+        for k in range(item_start, pos):
+            if chars[k] != "\n":
+                chars[k] = " "
     masked = "".join(chars)
     raw_lines = _split_lf(norm)
     masked_lines = _split_lf(masked)

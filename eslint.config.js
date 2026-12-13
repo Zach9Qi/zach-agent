@@ -7,6 +7,7 @@ import tseslint from "typescript-eslint";
 
 import archGuard from "./harness/eslint/arch-guard.js";
 import designGuard from "./harness/eslint/design-guard.js";
+import testGuard from "./harness/eslint/test-guard.js";
 
 // 前端分层的全部元素类型，策略里“任意元素”要显式列出（boundaries 不接受空选择器）。
 const ALL_ELEMENTS = ["types", "lib", "shared", "services", "features", "app", "dev-only", "test-support"];
@@ -95,6 +96,22 @@ export default tseslint.config(
     ignores: ["src/lib/ui/**/*.test.*", "src/lib/ui/**/*.spec.*"],
     plugins: { arch: archGuard },
     rules: { "arch/no-global-dom-query": "error" },
+  },
+  // 测试反模式 AST 守卫（防 CSS 类选择器、非白名单 data-* 探针、?raw 源码正则扫描与 E2E 琐碎 CSS 断言）。
+  {
+    files: ["src/**/*.test.tsx"],
+    plugins: { "test-guard": testGuard },
+    rules: { "test-guard/no-brittle-selectors": "error" },
+  },
+  {
+    files: ["src/test/**/*.{ts,tsx}"],
+    plugins: { "test-guard": testGuard },
+    rules: { "test-guard/no-raw-glob-source-scan": "error" },
+  },
+  {
+    files: ["e2e/**/*.{ts,mts,cts}"],
+    plugins: { "test-guard": testGuard },
+    rules: { "test-guard/no-trivial-e2e-css": "error" },
   },
   // 前端分层（docs/architecture/overview.md、ADR-0003、ADR-0024 第 3 节、ADR-0029 第 2 节）：
   // types → lib（纯通用原语）→ shared / services → features（含 features/<domain>/state/）→ app，另设独立 dev-only（src/dev/）；

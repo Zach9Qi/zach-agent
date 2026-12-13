@@ -40,6 +40,8 @@ updated: 2026-12-13
 | `G-10` | React render 期无守卫同步 `setState` 与基础 UI 越界查业务 DOM | 1) 依托已接入的 `eslint-plugin-react-hooks` 官方规则拦截渲染期无条件/非派生 `setState`（不粗暴拦截 React 官方文档认可的 `if (prop !== prevProp)` 派生重置模式）；2) `arch-guard.js` 仅禁止 `src/lib/ui/` 中调用 `document.querySelector*` 查询除 `label[for=...]` 外（`select.tsx:116` 无障碍关联白名单）的外部全局 DOM（允许在组件自身 `ref.current.querySelector*` 内查询，兼容 `select.tsx:229` 与 `dialog.tsx:47`） | `eslint.config.js` + `harness/eslint/arch-guard.js` |
 | `G-11` | 审批引擎与运行期豁免按内置工具名硬编码分支，阻断 M2 插件/MCP | 去注释源码结构测试同时扫描字面量（`"file_read"`/`"terminal_exec"` 等）与常量（`TOOL_FILE_*`/`TOOL_TERMINAL_EXEC`），精准限定作用域：`crates/approval-policy/src/` 全部生产代码，以及 `crates/agent-runtime/src/approval/` 中的运行期决策与会话豁免模块（`SessionApprovalStore`/`SessionApprovalHook`/`validate_always_upgrade`/`is_eligible_for_session_always`）；将读取冻结 IPC `BuiltinToolDefaultsDto` 构造默认规则的映射层隔离到独立装配函数作为唯一白名单位置 | `src-tauri/tests/{layering,workspace_layering}.rs` |
 | `G-12` | 生产代码静默吞错（`let _ = fallible()`）与零散锁中毒忽略 | 各 workspace crate 根入口（`lib.rs`/`main.rs`）声明 `#![cfg_attr(not(test), deny(clippy::let_underscore_must_use))]`，随日常 `cargo clippy --workspace --lib --bins -- -D warnings` 对全部生产目标生效；最佳努力资源清理用显式具名 `agent_core::ignore_cleanup_err(res)`，锁中毒恢复用 `agent_core::{lock,read,write}_unpoisoned` | `crates/agent-core/src/sync.rs` + 各 crate 入口 + `Cargo.toml` |
+| `G-13` | 测试体量失控、`tauri-mock` 双维护税与 `crates/` 重复 `Cargo.toml`/`forbid(unsafe_code)` 单测 | `harness/policy.json` `tests.budgets` 锁定 `*.test.tsx`（≤ 450 行及 3 项显式棘轮白名单）、`App*.test.tsx`（≤ 4 文件 / 450 行）、`src/test/tauri-mock/**`（≤ 2000 行且禁 `*tauri-mock*.test.*`）、`src-tauri/tests/**`（≤ 2953 行）、`e2e/*.spec.ts`（≤ 6 文件 / 单文件 ≤ 720 行 / 总计 ≤ 2950 行）；同检 `crates/` 非白名单手工读 `Cargo.toml` 或扫 `forbid(unsafe_code)` 测试，并将 `tool-fs`/`tool-terminal` 纳入 `rust_deps.py` `_FORBID_UNSAFE_CRATES` | `harness/bin/lib/test_guards.py` + `rust_deps.py` + `harness/policy.json` |
+| `G-14` | 测试代码耦合 CSS 类名/非白名单 `data-*`、新增 `src/test/` `?raw` 文本扫源码及 E2E 琐碎样式断言 | ESLint 插件按测试域分别启用 `no-brittle-selectors`（`src/**/*.test.tsx`）、`no-raw-glob-source-scan`（`src/test/**/*.{ts,tsx}` 仅放行白名单 CSS 扫描）与 `no-trivial-e2e-css`（`e2e/**/*.ts` 禁 `cursor` 等非物理布局属性），正反样例锁在 `src/test/test-guard.test.ts` | `harness/eslint/test-guard.js` + `eslint.config.js` |
 
 ## 五、接入顺序与 `hx gate` 集成方式
 
@@ -48,7 +50,7 @@ updated: 2026-12-13
 1. **随重构批次直接落地的结构测试（零 harness 脚本改动，随 `cargo test`/`bun run test` 生效）**：`G-01`、`G-02`、`G-07`、`G-08`、`G-11` 分别在 `T-045`～`T-049` 中落地。
 2. **独立 harness PR 接入静态门禁**：
    - 在 `harness/bin/lib/checks.py` 新增 `check_arch(policy)`（落地 `G-04` 文件行数棘轮与 `G-09` CSS 渐变检查），暴露 `hx check arch` 并接入 `hx gate --fast`。
-   - 新增 `harness/eslint/arch-guard.js` 并配 `src/test/arch-guard.test.ts` 正反用例，落地 `G-03`、`G-06`、`G-10`。
+   - 新增 `harness/eslint/arch-guard.js`（配 `src/test/arch-guard.test.ts` 正反用例）落地 `G-03`、`G-06`、`G-10`；新增 `harness/eslint/test-guard.js`（配 `src/test/test-guard.test.ts`）与 `harness/bin/lib/test_guards.py`（接入 `hx check tests`）落地 `G-13`、`G-14`。
    - 新增根目录 `clippy.toml` 与各 crate 根入口 `#![cfg_attr(not(test), deny(clippy::let_underscore_must_use))]`，随单遍 `rs-clippy` 落地 `G-05`、`G-12`。
 3. **里程碑复盘校准**：每个里程碑结束收缩 `arch-baseline.json` 棘轮基线；连续两个里程碑零命中的规则评估精简。新增结构守卫须遵循 [测试策略](testing-strategy.md)——优先复用 Cargo 元数据、Clippy、ESLint 或单份共享入口，禁止跨 crate 复制词法器与元测试，也不以文本扫描锁死内部私有函数名。
 
