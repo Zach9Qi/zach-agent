@@ -1,9 +1,13 @@
+use std::io::Cursor;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 
 use agent_core::{
-    ContentBlock, Message, NewAttachment, Role, SecretString, SessionRecord, Storage,
-    StoredMessage, ToolImageRef, ToolResultContent, decode_base64_strict,
+    AttachmentCleanupReport, AttachmentContent, AttachmentMessageBuilder, CompactionRecord,
+    ContentBlock, FileSnapshotRecord, Message, NewAttachment, Role, SecretString,
+    SessionAttachmentRecord, SessionRecord, Storage, StoredMessage, ToolImageRef,
+    ToolResultContent, TraceEntry, TurnOutcomeRecord, decode_base64_strict,
     message_contains_inline_base64, tool_output_contains_inline_base64,
 };
 use agent_runtime::{
@@ -13,6 +17,9 @@ use agent_runtime::{
     SaveProviderProfileInput, SendMessageInput, SessionIdInput, ToolImageRefDto,
     ToolResultContentDto,
 };
+use base64::Engine as _;
+use base64::engine::general_purpose::STANDARD as BASE64_STANDARD;
+use image::{DynamicImage, ImageBuffer, ImageFormat, Rgb};
 use serde_json::Value;
 use tokio::sync::Notify;
 
@@ -1094,17 +1101,17 @@ async fn tool_attachment_get_data_lru_eviction_and_cross_session_isolation() {
 }
 
 #[tokio::test]
-async fn custom_unknown_vision_model_auto_falls_back_on_upstream_400_image_rejection() {
-    let tmp = temp_dir("img-fallback-400");
+async fn supports_vision_none_allows_images_and_400_rejection_fails_without_retry() {
+    let tmp = temp_dir("img-no-fallback-400");
     let storage = Arc::new(InMemoryStorage::new());
     let driver = Arc::new(MemoryDriver::default());
-    let creds = Arc::new(TestCredentialStore::with_driver("img-fallback", driver));
+    let creds = Arc::new(TestCredentialStore::with_driver("img-no-fallback", driver));
     let (base_url, recorded) = spawn_http_server(vec![
+        MockReply::sse(anthropic_sse_text("未知目录模型直传成功")),
         MockReply::Error {
             status: 400,
             body: r#"{"type":"error","error":{"type":"invalid_request_error","message":"Model custom-text-only-outside-catalog does not support image inputs"}}"#.into(),
         },
-        MockReply::sse(anthropic_sse_text("我无法查看该图片，请文字描述")),
     ])
     .await;
 
@@ -1125,43 +1132,846 @@ async fn custom_unknown_vision_model_auto_falls_back_on_upstream_400_image_rejec
         .await
         .unwrap();
 
-    let (sink, cap) = capture_channel(Some(Arc::clone(&runtime)));
-    let ack = runtime
+    // 1) 上游接受图片时正常直传并完成
+    let (sink_ok, cap_ok) = capture_channel(Some(Arc::clone(&runtime)));
+    let ack_ok = runtime
         .send_message(
             SendMessageInput {
                 session_id: None,
                 content: "帮我看下这张截图".into(),
-                attachments: vec![sample_png_input("diag.png")],
+                attachments: vec![sample_png_input("diag-ok.png")],
                 ..Default::default()
             },
-            sink,
+            sink_ok,
         )
         .await
-        .expect("目录外自定义模型发送图片不得在前端/提交前误拦截");
-    assert_eq!(ack.attachments.len(), 1);
-
-    let events = cap.wait_finished().await;
+        .expect("supports_vision == None 不应在提交前拦截图片");
+    assert_eq!(ack_ok.attachments.len(), 1);
+    let events_ok = cap_ok.wait_finished().await;
     assert!(matches!(
-        &events.last().unwrap().event,
+        &events_ok.last().unwrap().event,
         ChatStreamEvent::RunFinished {
             outcome: RunFinishedOutcomeDto::Completed,
             ..
         }
     ));
 
+    // 2) 上游返回 400 图片拒收时直接失败，不做同一步降级重试
+    let (sink_err, cap_err) = capture_channel(Some(Arc::clone(&runtime)));
+    runtime
+        .send_message(
+            SendMessageInput {
+                session_id: None,
+                content: "再来一张截图".into(),
+                attachments: vec![sample_png_input("diag-err.png")],
+                ..Default::default()
+            },
+            sink_err,
+        )
+        .await
+        .unwrap();
+    let events_err = cap_err.wait_finished().await;
+    assert!(matches!(
+        &events_err.last().unwrap().event,
+        ChatStreamEvent::RunFinished {
+            outcome: RunFinishedOutcomeDto::Failed,
+            ..
+        }
+    ));
+
     let reqs = recorded.lock().unwrap();
-    assert_eq!(reqs.len(), 2, "首次 400 图片拒收 + 同一步降级重试成功");
+    assert_eq!(reqs.len(), 2, "两轮各仅发起 1 次 HTTP 请求，绝无降级重试");
+    assert!(reqs[0].body.contains(VALID_1X1_PNG_B64));
+    assert!(reqs[1].body.contains(VALID_1X1_PNG_B64));
+}
+
+fn build_noisy_compliant_png_b64(width: u32, height: u32, seed_init: u64) -> String {
+    let mut seed = seed_init;
+    let mut img = ImageBuffer::<Rgb<u8>, Vec<u8>>::new(width, height);
+    for pixel in img.pixels_mut() {
+        seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1);
+        let r = (seed >> 56) as u8;
+        let g = (seed >> 48) as u8;
+        let b = (seed >> 40) as u8;
+        *pixel = Rgb([r, g, b]);
+    }
+    let mut bytes = Vec::new();
+    DynamicImage::ImageRgb8(img)
+        .write_to(&mut Cursor::new(&mut bytes), ImageFormat::Png)
+        .expect("生成测试 PNG 失败");
+    BASE64_STANDARD.encode(&bytes)
+}
+
+struct CountingAttachmentStorage {
+    inner: Arc<InMemoryStorage>,
+    load_attachment_calls: AtomicUsize,
+}
+
+impl Storage for CountingAttachmentStorage {
+    fn create_session<'a>(
+        &'a self,
+        session: SessionRecord,
+    ) -> agent_core::BoxFuture<'a, Result<(), agent_core::CoreError>> {
+        self.inner.create_session(session)
+    }
+    fn get_session<'a>(
+        &'a self,
+        session_id: &'a str,
+    ) -> agent_core::BoxFuture<'a, Result<Option<SessionRecord>, agent_core::CoreError>> {
+        self.inner.get_session(session_id)
+    }
+    fn list_sessions(
+        &self,
+    ) -> agent_core::BoxFuture<'_, Result<Vec<SessionRecord>, agent_core::CoreError>> {
+        self.inner.list_sessions()
+    }
+    fn rename_session<'a>(
+        &'a self,
+        session_id: &'a str,
+        title: &'a str,
+    ) -> agent_core::BoxFuture<'a, Result<Option<SessionRecord>, agent_core::CoreError>> {
+        self.inner.rename_session(session_id, title)
+    }
+    fn update_session_workspace<'a>(
+        &'a self,
+        session_id: &'a str,
+        workspace_root: Option<&'a str>,
+    ) -> agent_core::BoxFuture<'a, Result<Option<SessionRecord>, agent_core::CoreError>> {
+        self.inner
+            .update_session_workspace(session_id, workspace_root)
+    }
+    fn update_session_approval_mode<'a>(
+        &'a self,
+        session_id: &'a str,
+        approval_mode: ApprovalMode,
+    ) -> agent_core::BoxFuture<'a, Result<Option<SessionRecord>, agent_core::CoreError>> {
+        self.inner
+            .update_session_approval_mode(session_id, approval_mode)
+    }
+    fn delete_session<'a>(
+        &'a self,
+        session_id: &'a str,
+    ) -> agent_core::BoxFuture<'a, Result<bool, agent_core::CoreError>> {
+        self.inner.delete_session(session_id)
+    }
+    fn append_messages<'a>(
+        &'a self,
+        session_id: &'a str,
+        messages: &'a [StoredMessage],
+    ) -> agent_core::BoxFuture<'a, Result<(), agent_core::CoreError>> {
+        self.inner.append_messages(session_id, messages)
+    }
+    fn load_messages<'a>(
+        &'a self,
+        session_id: &'a str,
+    ) -> agent_core::BoxFuture<'a, Result<Vec<StoredMessage>, agent_core::CoreError>> {
+        self.inner.load_messages(session_id)
+    }
+    fn append_traces<'a>(
+        &'a self,
+        session_id: &'a str,
+        entries: &'a [TraceEntry],
+    ) -> agent_core::BoxFuture<'a, Result<(), agent_core::CoreError>> {
+        self.inner.append_traces(session_id, entries)
+    }
+    fn load_traces<'a>(
+        &'a self,
+        session_id: &'a str,
+    ) -> agent_core::BoxFuture<'a, Result<Vec<TraceEntry>, agent_core::CoreError>> {
+        self.inner.load_traces(session_id)
+    }
+    fn record_turn_outcome<'a>(
+        &'a self,
+        record: &'a TurnOutcomeRecord,
+    ) -> agent_core::BoxFuture<'a, Result<(), agent_core::CoreError>> {
+        self.inner.record_turn_outcome(record)
+    }
+    fn load_turn_outcomes<'a>(
+        &'a self,
+        session_id: &'a str,
+    ) -> agent_core::BoxFuture<'a, Result<Vec<TurnOutcomeRecord>, agent_core::CoreError>> {
+        self.inner.load_turn_outcomes(session_id)
+    }
+    fn append_file_snapshots<'a>(
+        &'a self,
+        session_id: &'a str,
+        snapshots: &'a [FileSnapshotRecord],
+    ) -> agent_core::BoxFuture<'a, Result<(), agent_core::CoreError>> {
+        self.inner.append_file_snapshots(session_id, snapshots)
+    }
+    fn load_file_snapshots_from<'a>(
+        &'a self,
+        session_id: &'a str,
+        from_turn_seq: u64,
+    ) -> agent_core::BoxFuture<'a, Result<Vec<FileSnapshotRecord>, agent_core::CoreError>> {
+        self.inner
+            .load_file_snapshots_from(session_id, from_turn_seq)
+    }
+    fn append_compaction<'a>(
+        &'a self,
+        record: &'a CompactionRecord,
+    ) -> agent_core::BoxFuture<'a, Result<(), agent_core::CoreError>> {
+        self.inner.append_compaction(record)
+    }
+    fn load_compactions<'a>(
+        &'a self,
+        session_id: &'a str,
+    ) -> agent_core::BoxFuture<'a, Result<Vec<CompactionRecord>, agent_core::CoreError>> {
+        self.inner.load_compactions(session_id)
+    }
+    fn rewind_session_to<'a>(
+        &'a self,
+        session_id: &'a str,
+        from_seq: u64,
+        from_turn_seq: u64,
+    ) -> agent_core::BoxFuture<'a, Result<SessionRecord, agent_core::CoreError>> {
+        self.inner
+            .rewind_session_to(session_id, from_seq, from_turn_seq)
+    }
+    fn persist_user_message_with_attachments<'a>(
+        &'a self,
+        session_id: &'a str,
+        attachments: Vec<NewAttachment>,
+        created_at_ms: i64,
+        build_message: AttachmentMessageBuilder,
+    ) -> agent_core::BoxFuture<
+        'a,
+        Result<(StoredMessage, Vec<SessionAttachmentRecord>), agent_core::CoreError>,
+    > {
+        self.inner.persist_user_message_with_attachments(
+            session_id,
+            attachments,
+            created_at_ms,
+            build_message,
+        )
+    }
+    fn persist_tool_attachment<'a>(
+        &'a self,
+        session_id: &'a str,
+        message_seq: u64,
+        attachment: NewAttachment,
+        created_at_ms: i64,
+    ) -> agent_core::BoxFuture<'a, Result<SessionAttachmentRecord, agent_core::CoreError>> {
+        self.inner
+            .persist_tool_attachment(session_id, message_seq, attachment, created_at_ms)
+    }
+    fn list_session_attachments<'a>(
+        &'a self,
+        session_id: &'a str,
+    ) -> agent_core::BoxFuture<'a, Result<Vec<SessionAttachmentRecord>, agent_core::CoreError>>
+    {
+        self.inner.list_session_attachments(session_id)
+    }
+    fn load_attachment<'a>(
+        &'a self,
+        session_id: &'a str,
+        attachment_id: &'a str,
+    ) -> agent_core::BoxFuture<'a, Result<Option<AttachmentContent>, agent_core::CoreError>> {
+        self.load_attachment_calls.fetch_add(1, Ordering::SeqCst);
+        self.inner.load_attachment(session_id, attachment_id)
+    }
+    fn cleanup_attachments<'a>(
+        &'a self,
+        max_total_bytes: u64,
+        running_session_ids: &'a [String],
+    ) -> agent_core::BoxFuture<'a, Result<AttachmentCleanupReport, agent_core::CoreError>> {
+        self.inner
+            .cleanup_attachments(max_total_bytes, running_session_ids)
+    }
+}
+
+#[tokio::test]
+async fn new_session_preflight_budget_overflow_rejects_synchronously_without_empty_session() {
+    let tmp = temp_dir("img-preflight-new-session");
+    let storage = Arc::new(InMemoryStorage::new());
+    let driver = Arc::new(MemoryDriver::default());
+    let creds = Arc::new(TestCredentialStore::with_driver(
+        "img-preflight-new",
+        driver,
+    ));
+    let (base_url, recorded) = spawn_http_server(Vec::new()).await;
+
+    let runtime = Arc::new(
+        ChatRuntime::with_components(tmp.config_dir(), creds, no_proxy_client())
+            .unwrap()
+            .with_storage(Arc::clone(&storage) as Arc<dyn Storage>),
+    );
+    runtime
+        .save_provider_profile(anthropic_profile_input(
+            TEST_MODEL,
+            base_url,
+            AuthModeDto::ApiKey,
+            Some(SecretString::new("sk-ant-valid-preflight-new")),
+            false,
+        ))
+        .await
+        .unwrap();
+
+    // 单条消息 5 张 <= 单条上限 10 张，单图 ~4.5MB <= 5MB；但 5 张总出站编码 ~22.5MB > Custom+AnthropicMessages 20MB 上限，
+    // 须在 preflight 阶段同步拒收且绝不在库内创建空会话
+    let large_b64 = build_noisy_compliant_png_b64(1100, 1050, 0x0bad_c0de_1234_5678);
     assert!(
-        reqs[0].body.contains(VALID_1X1_PNG_B64),
-        "首次请求应包含水化后的图片 Base64"
+        large_b64.len() > 4_000_000 && large_b64.len() < 5_000_000,
+        "构造的大合规 PNG Base64 应在 4MB..5MB，实际 {}",
+        large_b64.len()
+    );
+    let over_total_bytes_inputs: Vec<ImageAttachmentInput> = (0..5)
+        .map(|i| ImageAttachmentInput {
+            filename: format!("new-heavy-{i}.png"),
+            media_type: "image/png".into(),
+            base64_data: large_b64.clone(),
+        })
+        .collect();
+    let (sink, _cap) = capture_channel(Some(Arc::clone(&runtime)));
+    let err = runtime
+        .send_message(
+            SendMessageInput {
+                session_id: None,
+                content: "新建会话出站总字节超限".into(),
+                attachments: over_total_bytes_inputs,
+                ..Default::default()
+            },
+            sink,
+        )
+        .await
+        .expect_err("新建会话整请求总字节超限必须同步返回 Err");
+    assert_eq!(err.code, IpcErrorCode::InvalidInput);
+    assert!(
+        storage.list_sessions().await.unwrap().is_empty(),
+        "新建会话同步拒收后库内不得残留空会话"
     );
     assert!(
-        !reqs[1].body.contains(VALID_1X1_PNG_B64),
-        "降级重试请求绝不得再包含图片 Base64"
+        recorded.lock().unwrap().is_empty(),
+        "同步拒收不得发起任何上游 HTTP 请求"
     );
+}
+
+#[tokio::test]
+async fn existing_session_near_limit_images_reject_synchronously_without_appending_messages() {
+    let tmp = temp_dir("img-preflight-existing");
+    let storage = Arc::new(InMemoryStorage::new());
+    let driver = Arc::new(MemoryDriver::default());
+    let creds = Arc::new(TestCredentialStore::with_driver(
+        "img-preflight-exist",
+        driver,
+    ));
+    let (base_url, recorded) = spawn_http_server(vec![
+        MockReply::sse(anthropic_sse_text("历史图10张已记录")),
+        MockReply::sse(anthropic_sse_text("历史图19张已记录")),
+    ])
+    .await;
+
+    let runtime = Arc::new(
+        ChatRuntime::with_components(tmp.config_dir(), creds, no_proxy_client())
+            .unwrap()
+            .with_storage(Arc::clone(&storage) as Arc<dyn Storage>),
+    );
+    runtime
+        .save_provider_profile(anthropic_profile_input(
+            TEST_MODEL,
+            base_url,
+            AuthModeDto::ApiKey,
+            Some(SecretString::new("sk-ant-valid-preflight-exist")),
+            false,
+        ))
+        .await
+        .unwrap();
+
+    // 1) 分两轮写入 19 张历史图（受单条 10 张限制：10 + 9），续发 2 张 => 合计 21 > 20 同步拒收
+    let seed_10: Vec<ImageAttachmentInput> = (0..10)
+        .map(|i| sample_png_input(&format!("seed-a-{i}.png")))
+        .collect();
+    let (sink1a, cap1a) = capture_channel(Some(Arc::clone(&runtime)));
+    let ack1 = runtime
+        .send_message(
+            SendMessageInput {
+                session_id: None,
+                content: "写入前10张历史图".into(),
+                attachments: seed_10,
+                ..Default::default()
+            },
+            sink1a,
+        )
+        .await
+        .unwrap();
+    let _ = cap1a.wait_finished().await;
+
+    let seed_9: Vec<ImageAttachmentInput> = (0..9)
+        .map(|i| sample_png_input(&format!("seed-b-{i}.png")))
+        .collect();
+    let (sink1b, cap1b) = capture_channel(Some(Arc::clone(&runtime)));
+    runtime
+        .send_message(
+            SendMessageInput {
+                session_id: Some(ack1.session_id.clone()),
+                content: "补齐到19张历史图".into(),
+                attachments: seed_9,
+                ..Default::default()
+            },
+            sink1b,
+        )
+        .await
+        .unwrap();
+    let _ = cap1b.wait_finished().await;
+
+    let msg_count_before = storage.load_messages(&ack1.session_id).await.unwrap().len();
+    let att_count_before = storage
+        .list_session_attachments(&ack1.session_id)
+        .await
+        .unwrap()
+        .len();
+    assert_eq!(att_count_before, 19);
+
+    let (sink_rej_cnt, _cap_rej_cnt) = capture_channel(Some(Arc::clone(&runtime)));
+    let err_cnt = runtime
+        .send_message(
+            SendMessageInput {
+                session_id: Some(ack1.session_id.clone()),
+                content: "再发2张超20张".into(),
+                attachments: vec![
+                    sample_png_input("extra-1.png"),
+                    sample_png_input("extra-2.png"),
+                ],
+                ..Default::default()
+            },
+            sink_rej_cnt,
+        )
+        .await
+        .expect_err("历史19张再发2张必须同步返回 Err");
+    assert_eq!(err_cnt.code, IpcErrorCode::InvalidInput);
+    assert_eq!(
+        storage.load_messages(&ack1.session_id).await.unwrap().len(),
+        msg_count_before,
+        "张数超限拒收不得追加新消息"
+    );
+    assert_eq!(
+        storage
+            .list_session_attachments(&ack1.session_id)
+            .await
+            .unwrap()
+            .len(),
+        att_count_before,
+        "张数超限拒收不得持久化附件"
+    );
+    assert_eq!(recorded.lock().unwrap().len(), 2);
+
+    // 2) 历史出站字节近上限：4 张约 4.5MB Base64 的合规 PNG（共约 18MB <= 20MB），再发 1 张使总出站 Base64 超 20MB
+    let large_b64 = build_noisy_compliant_png_b64(1100, 1050, 0x1234_5678_9abc_def0);
     assert!(
-        reqs[1].body.contains("omitted: upstream rejected image"),
-        "降级重试请求须携带图片省略占位提示，实际：{}",
-        reqs[1].body
+        large_b64.len() > 4_000_000 && large_b64.len() < 5_000_000,
+        "构造的大合规 PNG Base64 应在 4MB..5MB，实际 {}",
+        large_b64.len()
+    );
+    let big_4: Vec<ImageAttachmentInput> = (0..4)
+        .map(|i| ImageAttachmentInput {
+            filename: format!("heavy-{i}.png"),
+            media_type: "image/png".into(),
+            base64_data: large_b64.clone(),
+        })
+        .collect();
+    // 新建一个干净会话验证总出站字节近上限（复用新 mock 返回）
+    let (base_url2, recorded2) =
+        spawn_http_server(vec![MockReply::sse(anthropic_sse_text("大历史图已记录"))]).await;
+    let mut cfg = anthropic_profile_input(
+        TEST_MODEL,
+        base_url2,
+        AuthModeDto::ApiKey,
+        Some(SecretString::new("sk-ant-valid-preflight-bytes")),
+        false,
+    );
+    cfg.id = "anthropic-bytes".into();
+    runtime.save_provider_profile(cfg).await.unwrap();
+
+    let (sink_big1, cap_big1) = capture_channel(Some(Arc::clone(&runtime)));
+    let ack_big1 = runtime
+        .send_message(
+            SendMessageInput {
+                session_id: None,
+                content: "写入4张大图".into(),
+                attachments: big_4,
+                ..Default::default()
+            },
+            sink_big1,
+        )
+        .await
+        .unwrap();
+    let seeded_msgs_session = ack_big1.session_id.clone();
+    let _ = cap_big1.wait_finished().await;
+    let bytes_msg_before = storage
+        .load_messages(&seeded_msgs_session)
+        .await
+        .unwrap()
+        .len();
+
+    let (sink_rej_bytes, _cap_rej_bytes) = capture_channel(Some(Arc::clone(&runtime)));
+    let err_bytes = runtime
+        .send_message(
+            SendMessageInput {
+                session_id: Some(seeded_msgs_session.clone()),
+                content: "再发第5张大图超总字节".into(),
+                attachments: vec![ImageAttachmentInput {
+                    filename: "heavy-overflow.png".into(),
+                    media_type: "image/png".into(),
+                    base64_data: large_b64,
+                }],
+                ..Default::default()
+            },
+            sink_rej_bytes,
+        )
+        .await
+        .expect_err("总出站编码字节超 20MB 必须同步返回 Err");
+    assert_eq!(err_bytes.code, IpcErrorCode::InvalidInput);
+    assert_eq!(
+        storage
+            .load_messages(&seeded_msgs_session)
+            .await
+            .unwrap()
+            .len(),
+        bytes_msg_before,
+        "总字节超限拒收不得追加新消息"
+    );
+    assert_eq!(recorded2.lock().unwrap().len(), 1);
+}
+
+#[tokio::test]
+async fn step0_handover_avoids_reread_and_step1_rereads_and_rejects_tool_image_overflow() {
+    use super::support::sse_redacted_then_tool_use;
+
+    let tmp = temp_dir("img-handover-e2e");
+    let ws = tmp.workspace("repo");
+    std::fs::write(
+        ws.join("tool_sample.png"),
+        decode_base64_strict(VALID_1X1_PNG_B64).unwrap(),
+    )
+    .unwrap();
+
+    let inner_storage = Arc::new(InMemoryStorage::new());
+    let counting = Arc::new(CountingAttachmentStorage {
+        inner: Arc::clone(&inner_storage),
+        load_attachment_calls: AtomicUsize::new(0),
+    });
+    let driver = Arc::new(MemoryDriver::default());
+    let creds = Arc::new(TestCredentialStore::with_driver("img-handover-e2e", driver));
+    let (base_url, recorded) = spawn_http_server(vec![
+        // Turn 1 (step 0 only): 1 new image -> step 0 命中一次性移交，0 次 load_attachment
+        MockReply::sse(anthropic_sse_text("第1轮完成")),
+        // Turn 2 (step 0 + read tool -> step 1): 验证 step 0 不重读且 step >= 1 槽位已空重新读库
+        MockReply::sse(sse_redacted_then_tool_use(
+            "tu_read_1",
+            "read",
+            &serde_json::json!({ "path": "tool_sample.png" }),
+        )),
+        MockReply::sse(anthropic_sse_text("第2轮工具图分析完成")),
+        // Turn 3: 补齐 10 张图
+        MockReply::sse(anthropic_sse_text("第3轮补齐10张完成")),
+        // Turn 4 (step 0 + read tool -> step 1 超 20 张上限): step 1 显式拒绝而非静默淘汰
+        MockReply::sse(sse_redacted_then_tool_use(
+            "tu_read_2",
+            "read",
+            &serde_json::json!({ "path": "tool_sample.png" }),
+        )),
+        // 哨兵回复：若 step 1 未拦截则会真实打到上游并消费本回复而使测试失败
+        MockReply::sse(anthropic_sse_text("SENTINEL_MUST_NOT_BE_REACHED")),
+    ])
+    .await;
+
+    let runtime = Arc::new(
+        ChatRuntime::with_components(tmp.config_dir(), creds, no_proxy_client())
+            .unwrap()
+            .with_storage(Arc::clone(&counting) as Arc<dyn Storage>),
+    );
+    runtime
+        .save_provider_profile(anthropic_profile_input(
+            TEST_MODEL,
+            base_url,
+            AuthModeDto::ApiKey,
+            Some(SecretString::new("sk-ant-valid-handover")),
+            false,
+        ))
+        .await
+        .unwrap();
+
+    // Turn 1: 新建会话发 1 张图，preflight 直接处理内存字节，step 0 一次性取出 => load_attachment == 0
+    let (sink1, cap1) = capture_channel(Some(Arc::clone(&runtime)));
+    let ack1 = runtime
+        .send_message(
+            SendMessageInput {
+                session_id: None,
+                content: "第1轮图片".into(),
+                workspace_root: Some(ws.to_string_lossy().into_owned()),
+                attachments: vec![sample_png_input("turn1.png")],
+                ..Default::default()
+            },
+            sink1,
+        )
+        .await
+        .unwrap();
+    let ev1 = cap1.wait_finished().await;
+    assert!(matches!(
+        &ev1.last().unwrap().event,
+        ChatStreamEvent::RunFinished {
+            outcome: RunFinishedOutcomeDto::Completed,
+            ..
+        }
+    ));
+    assert_eq!(
+        counting.load_attachment_calls.load(Ordering::SeqCst),
+        0,
+        "Turn 1 step 0 必须复用预检移交副本，不应调用 load_attachment"
+    );
+
+    // Turn 2: 再发 1 张图，且触发工具读图进入 step 1
+    // preflight 读 1 次历史图 turn1.png (+1)；step 0 命中一次性移交 (+0)；step 1 槽位已空重新读 turn1 + turn2 (+2) => 共 3 次（非 5 次）
+    counting.load_attachment_calls.store(0, Ordering::SeqCst);
+    let (sink2, cap2) = capture_channel(Some(Arc::clone(&runtime)));
+    runtime
+        .send_message(
+            SendMessageInput {
+                session_id: Some(ack1.session_id.clone()),
+                content: "第2轮图片并用read读工作区图".into(),
+                attachments: vec![sample_png_input("turn2.png")],
+                ..Default::default()
+            },
+            sink2,
+        )
+        .await
+        .unwrap();
+    let ev2 = cap2.wait_finished().await;
+    assert!(matches!(
+        &ev2.last().unwrap().event,
+        ChatStreamEvent::RunFinished {
+            outcome: RunFinishedOutcomeDto::Completed,
+            ..
+        }
+    ));
+    assert_eq!(
+        counting.load_attachment_calls.load(Ordering::SeqCst),
+        3,
+        "preflight(+1)、step 0 一次性移交(+0)、step >= 1 无跨步缓存重读(+2) 合计应为 3 次"
+    );
+
+    // Turn 3: 写入 10 张图；因 Turn 2 正常以 Assistant 收尾，其旧工具图在后续轮次会被 micro_prune 折叠，
+    // 故活跃用户图累计为 turn1(1) + turn2(1) + pad10(10) = 12 张
+    let pad_10: Vec<ImageAttachmentInput> = (0..10)
+        .map(|i| sample_png_input(&format!("pad-a-{i}.png")))
+        .collect();
+    let (sink3, cap3) = capture_channel(Some(Arc::clone(&runtime)));
+    runtime
+        .send_message(
+            SendMessageInput {
+                session_id: Some(ack1.session_id.clone()),
+                content: "先补10张图".into(),
+                attachments: pad_10,
+                ..Default::default()
+            },
+            sink3,
+        )
+        .await
+        .unwrap();
+    let _ = cap3.wait_finished().await;
+
+    // Turn 4: 再发 8 张 => preflight 与 step 0 均恰好计 12+8=20 张通过并调用 read 读第 21 张图 => step 1 显式拒收
+    let pad_8: Vec<ImageAttachmentInput> = (0..8)
+        .map(|i| sample_png_input(&format!("pad-b-{i}.png")))
+        .collect();
+    let (sink4, cap4) = capture_channel(Some(Arc::clone(&runtime)));
+    runtime
+        .send_message(
+            SendMessageInput {
+                session_id: Some(ack1.session_id),
+                content: "补足20张再让工具多读第21张".into(),
+                attachments: pad_8,
+                ..Default::default()
+            },
+            sink4,
+        )
+        .await
+        .expect("恰好20张应通过 step 0 预检");
+    let ev4 = cap4.wait_finished().await;
+    match &ev4.last().unwrap().event {
+        ChatStreamEvent::RunFinished {
+            outcome: RunFinishedOutcomeDto::Failed,
+            error: Some(err),
+            ..
+        } => {
+            assert_eq!(
+                err.code,
+                IpcErrorCode::InvalidInput,
+                "step 1 超限必须返回 InvalidInput，实际：{err:?}"
+            );
+            assert!(
+                err.message.contains("21"),
+                "step 1 超限错误信息必须说明达到 21 张上限，实际：{}",
+                err.message
+            );
+        }
+        other => panic!(
+            "step 1 工具返回第 21 张图超出预算必须显式 Failed(InvalidInput)，实际：{other:?}"
+        ),
+    }
+    assert_eq!(
+        recorded.lock().unwrap().len(),
+        5,
+        "Turn1(1) + Turn2(2) + Turn3(1) + Turn4 step0(1)，step 1 在拦截后绝不消费第 6 条哨兵回复"
+    );
+}
+
+#[tokio::test]
+async fn unclosed_trailing_tool_image_after_failure_is_counted_in_next_turn_preflight() {
+    use super::support::sse_redacted_then_tool_use;
+
+    let tmp = temp_dir("img-preflight-trailing-tool");
+    let ws = tmp.workspace("repo");
+    std::fs::write(
+        ws.join("tool_sample.png"),
+        decode_base64_strict(VALID_1X1_PNG_B64).unwrap(),
+    )
+    .unwrap();
+
+    let storage = Arc::new(InMemoryStorage::new());
+    let driver = Arc::new(MemoryDriver::default());
+    let creds = Arc::new(TestCredentialStore::with_driver(
+        "img-trailing-tool",
+        driver,
+    ));
+    let (base_url, recorded) = spawn_http_server(vec![
+        // Turn 1 (10张) + Turn 2 (9张)
+        MockReply::sse(anthropic_sse_text("前10张已存")),
+        MockReply::sse(anthropic_sse_text("19张已存")),
+        // Turn 3 (step 0 调用 read 返回 LocalFile 工具图，step 1 上游 400 失败使末尾停留在未闭合 Role::Tool)
+        MockReply::sse(sse_redacted_then_tool_use(
+            "tu_trailing",
+            "read",
+            &serde_json::json!({ "path": "tool_sample.png" }),
+        )),
+        MockReply::Error {
+            status: 400,
+            body: r#"{"type":"error","error":{"type":"invalid_request_error","message":"downstream aborted"}}"#.into(),
+        },
+        // 哨兵回复：Turn 4 同步拒收绝不能发起第 5 次 HTTP 请求
+        MockReply::sse(anthropic_sse_text("PREFLIGHT_SHOULD_BLOCK")),
+    ])
+    .await;
+
+    let runtime = Arc::new(
+        ChatRuntime::with_components(tmp.config_dir(), creds, no_proxy_client())
+            .unwrap()
+            .with_storage(Arc::clone(&storage) as Arc<dyn Storage>),
+    );
+    runtime
+        .save_provider_profile(anthropic_profile_input(
+            TEST_MODEL,
+            base_url,
+            AuthModeDto::ApiKey,
+            Some(SecretString::new("sk-ant-valid-trailing-tool")),
+            false,
+        ))
+        .await
+        .unwrap();
+
+    let seed_10: Vec<ImageAttachmentInput> = (0..10)
+        .map(|i| sample_png_input(&format!("seed-a-{i}.png")))
+        .collect();
+    let (s1, c1) = capture_channel(Some(Arc::clone(&runtime)));
+    let ack1 = runtime
+        .send_message(
+            SendMessageInput {
+                session_id: None,
+                content: "写入10张".into(),
+                workspace_root: Some(ws.to_string_lossy().into_owned()),
+                attachments: seed_10,
+                ..Default::default()
+            },
+            s1,
+        )
+        .await
+        .unwrap();
+    let _ = c1.wait_finished().await;
+
+    let seed_9: Vec<ImageAttachmentInput> = (0..9)
+        .map(|i| sample_png_input(&format!("seed-b-{i}.png")))
+        .collect();
+    let (s2, c2) = capture_channel(Some(Arc::clone(&runtime)));
+    runtime
+        .send_message(
+            SendMessageInput {
+                session_id: Some(ack1.session_id.clone()),
+                content: "补足19张".into(),
+                attachments: seed_9,
+                ..Default::default()
+            },
+            s2,
+        )
+        .await
+        .unwrap();
+    let _ = c2.wait_finished().await;
+
+    let (s3, c3) = capture_channel(Some(Arc::clone(&runtime)));
+    runtime
+        .send_message(
+            SendMessageInput {
+                session_id: Some(ack1.session_id.clone()),
+                content: "读工具图后失败中断".into(),
+                ..Default::default()
+            },
+            s3,
+        )
+        .await
+        .unwrap();
+    let ev3 = c3.wait_finished().await;
+    assert!(matches!(
+        &ev3.last().unwrap().event,
+        ChatStreamEvent::RunFinished {
+            outcome: RunFinishedOutcomeDto::Failed,
+            ..
+        }
+    ));
+
+    let msg_count_before = storage.load_messages(&ack1.session_id).await.unwrap().len();
+    let att_count_before = storage
+        .list_session_attachments(&ack1.session_id)
+        .await
+        .unwrap()
+        .len();
+    assert_eq!(att_count_before, 19);
+
+    // Turn 4: 历史已有 19 张 User 图 + 1 张尾部未闭合活跃 Role::Tool 图 = 20 张；再发 1 张必须同步拒收且零脏消息
+    let (s4, _c4) = capture_channel(Some(Arc::clone(&runtime)));
+    let err = runtime
+        .send_message(
+            SendMessageInput {
+                session_id: Some(ack1.session_id.clone()),
+                content: "再发1张应触发preflight拒收".into(),
+                attachments: vec![sample_png_input("overflow-after-tool.png")],
+                ..Default::default()
+            },
+            s4,
+        )
+        .await
+        .expect_err("尾部未闭合活跃工具图占用名额后，再发新图超限必须由 preflight 同步拒收");
+    assert_eq!(err.code, IpcErrorCode::InvalidInput);
+    assert!(
+        err.message.contains("21"),
+        "应明确包含含未闭合工具图在内的 21 张总数提示，实际：{}",
+        err.message
+    );
+    assert_eq!(
+        storage.load_messages(&ack1.session_id).await.unwrap().len(),
+        msg_count_before,
+        "preflight 同步拒收绝不得写入脏用户消息"
+    );
+    assert_eq!(
+        storage
+            .list_session_attachments(&ack1.session_id)
+            .await
+            .unwrap()
+            .len(),
+        att_count_before,
+        "preflight 同步拒收绝不得落盘新附件"
+    );
+    assert_eq!(
+        recorded.lock().unwrap().len(),
+        4,
+        "Turn 4 同步拒收不得消耗第 5 条哨兵 HTTP 回复"
     );
 }

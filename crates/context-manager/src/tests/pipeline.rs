@@ -2192,4 +2192,75 @@ fn layer1_micro_prune_folds_old_tool_image_ref_and_keeps_latest_step_ref() {
                     if attachment_id == "att-new"
             )
     ));
+
+    // 已知 Claude 4.7+ 直接按 2576px 计费，未知模型即使携带有效尺寸也回退 IMAGE_TOKEN_ESTIMATE (1600)
+    let sized_user_img = vec![stored(
+        0,
+        Message {
+            role: Role::User,
+            content: vec![ContentBlock::ImageRef {
+                attachment_id: "att-hires".into(),
+                seq_no: 1,
+                filename: "hires.png".into(),
+                media_type: "image/png".into(),
+                byte_size: 4096,
+                width: 2400,
+                height: 1200,
+                reattached: false,
+            }],
+        },
+    )];
+    let opus_47 = plugin
+        .prepare_sync(ContextInput {
+            session_id: "s-opus47".into(),
+            protocol: ProtocolKind::AnthropicMessages,
+            model: "claude-opus-4-7".into(),
+            system: None,
+            history: sized_user_img.clone(),
+            tools: Vec::new(),
+            latest_compaction: None,
+            last_usage: None,
+            max_context_tokens: Some(200_000),
+            window_tokens_known: Some(true),
+            max_output_tokens: None,
+            auto_compact_enabled: None,
+            auto_compact_threshold_percent: None,
+        })
+        .expect("Claude 4.7+ 上下文准备应成功");
+    assert_eq!(
+        opus_47.telemetry.breakdown.media_tokens,
+        crate::estimate_image_tokens(
+            2400,
+            1200,
+            ProtocolKind::AnthropicMessages,
+            "claude-opus-4-7"
+        ) + crate::BLOCK_OVERHEAD_TOKENS
+            + crate::MESSAGE_OVERHEAD_TOKENS
+            + crate::REQUEST_OVERHEAD_TOKENS
+    );
+
+    let unknown_sized = plugin
+        .prepare_sync(ContextInput {
+            session_id: "s-unknown-img".into(),
+            protocol: ProtocolKind::OpenAiChatCompletions,
+            model: "custom-vision".into(),
+            system: None,
+            history: sized_user_img,
+            tools: Vec::new(),
+            latest_compaction: None,
+            last_usage: None,
+            max_context_tokens: Some(200_000),
+            window_tokens_known: Some(true),
+            max_output_tokens: None,
+            auto_compact_enabled: None,
+            auto_compact_threshold_percent: None,
+        })
+        .expect("未知模型上下文准备应成功");
+    assert_eq!(
+        unknown_sized.telemetry.breakdown.media_tokens,
+        crate::IMAGE_TOKEN_ESTIMATE
+            + crate::BLOCK_OVERHEAD_TOKENS
+            + crate::MESSAGE_OVERHEAD_TOKENS
+            + crate::REQUEST_OVERHEAD_TOKENS
+    );
 }

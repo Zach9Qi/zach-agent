@@ -29,7 +29,7 @@ use super::super::context_support::{
     ActiveModelSnapshot, resolve_active_profile_and_model_from_store, resolve_initial_last_usage,
     resolve_window_and_anthropic_output,
 };
-use super::super::image_hydration::ImageHydrationHook;
+use super::super::image_hydration::{ImageHydrationHook, PreloadedStep0Images};
 use super::super::image_prepare::ProviderImageBudget;
 use super::super::progress::LiveModelProgressTracker;
 use super::super::registry::RunApprovalContext;
@@ -69,6 +69,12 @@ pub(super) enum RunSessionTarget<'a> {
         approval_mode: Option<ApprovalMode>,
     },
     Existing,
+}
+
+pub(super) struct HydrationHookConfig {
+    pub(super) supports_vision: Option<bool>,
+    pub(super) budget: ProviderImageBudget,
+    pub(super) step0_preloaded: PreloadedStep0Images,
 }
 
 pub(super) struct AssembledRunHooks {
@@ -265,7 +271,7 @@ impl ChatRuntime {
         policy_snapshot: &PersistentPolicyConfig,
         shell_kind: Option<ShellKind>,
         snapshot_hook: Arc<TurnFileSnapshotHook>,
-        active: &ActiveModelSnapshot,
+        hydration: HydrationHookConfig,
     ) -> AssembledRunHooks {
         let (all_tools, policy_engine) = bundle;
         let (canonical_workspace_root, effective_shell_kind, active_snapshot_hook) =
@@ -295,18 +301,15 @@ impl ChatRuntime {
             },
         );
 
-        let image_budget = ProviderImageBudget::for_connection(
-            active.active_profile.preset,
-            active.active_connection.protocol.into(),
-        );
         run_hooks.extend(self.orchestrator.hooks().iter().cloned());
-        run_hooks.push(Arc::new(ImageHydrationHook::new(
+        run_hooks.push(Arc::new(ImageHydrationHook::with_preloaded(
             session_id.to_owned(),
             Arc::clone(self.sessions.storage()),
-            active.supports_vision,
+            hydration.supports_vision,
             hydration_workspace_root,
             policy_snapshot.protected_paths.clone(),
-            image_budget,
+            hydration.budget,
+            hydration.step0_preloaded,
         )));
 
         let progress_tracker = LiveModelProgressTracker::new();

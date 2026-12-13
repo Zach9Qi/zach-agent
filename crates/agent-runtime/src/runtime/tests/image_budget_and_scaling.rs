@@ -1,16 +1,21 @@
 //! T-133 服务端图片分层预算、光栅缩放、动图 GIF 首帧静态化、超预算二次压小与淘汰测试。
 
+use std::collections::HashMap;
 use std::fs;
 use std::io::Cursor;
-use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex};
 
 use agent_core::{
-    ContentBlock, Hook, ImageFormat, ImageSource, Message, ModelRequest, NewAttachment,
-    ProtocolKind, Role, SessionRecord, Storage, ToolImageRef, ToolResultContent,
-    inspect_image_bytes,
+    ApprovalMode, AttachmentCleanupReport, AttachmentContent, AttachmentMessageBuilder,
+    CompactionRecord, ContentBlock, Context, ContextInput, CoreError, FileSnapshotRecord, Hook,
+    ImageFormat, ImageSource, Message, ModelRequest, NewAttachment, ProtocolKind, Role,
+    SessionAttachmentRecord, SessionRecord, Storage, StoredMessage, ToolImageRef,
+    ToolResultContent, TraceEntry, TurnOutcomeRecord, inspect_image_bytes,
 };
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
+use context_manager::ContextManagerPlugin;
 use image::codecs::gif::{GifEncoder, Repeat};
 use image::codecs::jpeg::JpegEncoder;
 use image::{Delay, DynamicImage, Frame, Rgb, RgbImage, Rgba, RgbaImage};
@@ -171,44 +176,61 @@ fn bare_request(messages: Vec<Message>) -> ModelRequest {
 
 #[test]
 fn provider_image_budget_matches_all_connection_tiers() {
-    let ant = ProviderImageBudget::for_connection(
+    let ant_opus47 = ProviderImageBudget::for_connection(
         ProviderPresetIdDto::Anthropic,
         ProtocolKind::AnthropicMessages,
+        "claude-opus-4-7",
     );
-    assert_eq!(ant.max_single_base64_bytes, 10_000_000);
-    assert_eq!(ant.max_images_per_request, 100);
-    assert_eq!(ant.max_total_base64_bytes, 64_000_000);
-    assert_eq!(ant.default_max_edge, 2000);
-    assert_eq!(ant.secondary_downscale_edge, 1024);
+    assert_eq!(ant_opus47.max_single_base64_bytes, 10_000_000);
+    assert_eq!(ant_opus47.max_images_per_request, 100);
+    assert_eq!(ant_opus47.max_total_base64_bytes, 64_000_000);
+    assert_eq!(ant_opus47.default_max_edge, 2576);
 
-    for (preset, proto) in [
-        (ProviderPresetIdDto::Custom, ProtocolKind::AnthropicMessages),
+    let ant_sonnet45 = ProviderImageBudget::for_connection(
+        ProviderPresetIdDto::Anthropic,
+        ProtocolKind::AnthropicMessages,
+        "claude-sonnet-4-5",
+    );
+    assert_eq!(ant_sonnet45.default_max_edge, 1568);
+
+    for (preset, proto, model) in [
+        (
+            ProviderPresetIdDto::Custom,
+            ProtocolKind::AnthropicMessages,
+            "custom-vision",
+        ),
         (
             ProviderPresetIdDto::Zhipu,
             ProtocolKind::OpenAiChatCompletions,
+            "glm-5.4",
         ),
     ] {
-        let tight = ProviderImageBudget::for_connection(preset, proto);
+        let tight = ProviderImageBudget::for_connection(preset, proto, model);
         assert_eq!(tight.max_single_base64_bytes, 5_000_000);
         assert_eq!(tight.max_images_per_request, 20);
         assert_eq!(tight.max_total_base64_bytes, 20_000_000);
+        assert_eq!(tight.default_max_edge, 2000);
     }
 
     let dash = ProviderImageBudget::for_connection(
         ProviderPresetIdDto::Dashscope,
         ProtocolKind::OpenAiChatCompletions,
+        "qwen3-vl-plus",
     );
     assert_eq!(dash.max_single_base64_bytes, 10_000_000);
     assert_eq!(dash.max_images_per_request, 50);
     assert_eq!(dash.max_total_base64_bytes, 32_000_000);
+    assert_eq!(dash.default_max_edge, 2000);
 
     let openai = ProviderImageBudget::for_connection(
         ProviderPresetIdDto::Openai,
         ProtocolKind::OpenAiResponses,
+        "gpt-4o",
     );
     assert_eq!(openai.max_single_base64_bytes, 20_000_000);
     assert_eq!(openai.max_images_per_request, 50);
     assert_eq!(openai.max_total_base64_bytes, 32_000_000);
+    assert_eq!(openai.default_max_edge, 2048);
 }
 
 #[tokio::test]
@@ -292,6 +314,23 @@ async fn animated_gif_extracts_first_frame_with_notice_while_static_gif_passes_t
     let anim_gif = encode_test_gif(32, 24, 2);
     let static_gif = encode_test_gif(32, 24, 1);
 
+    assert!(needs_raster_preparation(
+        &anim_gif,
+        ImageFormat::Gif,
+        32,
+        24,
+        2000,
+        10_000_000
+    ));
+    assert!(!needs_raster_preparation(
+        &static_gif,
+        ImageFormat::Gif,
+        32,
+        24,
+        2000,
+        10_000_000
+    ));
+
     let (storage, recs) = create_session_with_attachments(
         "s-gif",
         vec![
@@ -310,6 +349,7 @@ async fn animated_gif_extracts_first_frame_with_notice_while_static_gif_passes_t
         ProviderImageBudget::for_connection(
             ProviderPresetIdDto::Openai,
             ProtocolKind::OpenAiResponses,
+            "gpt-4o",
         ),
     );
 
@@ -358,8 +398,8 @@ async fn animated_gif_extracts_first_frame_with_notice_while_static_gif_passes_t
 }
 
 #[tokio::test]
-async fn many_images_tightens_max_edge_to_2000_and_evicts_oldest_history_first() {
-    // 1) 20 <-> 21 张图切换不改变历史 2048x2048 图片的出站字节（统一 2000px，消除前缀缓存震荡）
+async fn request_image_budget_uses_model_max_edge_and_rejects_excess_without_silent_eviction() {
+    // 1) 20 <-> 21 张图切换不改变历史 2048x2048 图片的出站字节（未知模型稳定 2000px；Claude 4.7+ 直接使用 2576px）
     let big_square = encode_test_png_rgb(2048, 2048, false);
     let tiny = encode_test_png_rgb(16, 16, false);
     let (storage_many, recs_many) = create_session_with_attachments(
@@ -385,6 +425,7 @@ async fn many_images_tightens_max_edge_to_2000_and_evicts_oldest_history_first()
         ProviderImageBudget::for_connection(
             ProviderPresetIdDto::Anthropic,
             ProtocolKind::AnthropicMessages,
+            "custom-unknown",
         ),
     );
     let mut req_20 = bare_request(vec![Message {
@@ -423,10 +464,10 @@ async fn many_images_tightens_max_edge_to_2000_and_evicts_oldest_history_first()
     assert_eq!(
         (info.width, info.height),
         (2000, 2000),
-        "默认出站长边必须统一为 2000px"
+        "未知模型默认出站长边必须保守取 2000px"
     );
 
-    // 2) 张数超预算：优先保留当前步工具图与最新用户轮图，淘汰最旧历史用户图
+    // 2) 张数超预算：显式报错拒绝，严禁静默淘汰历史用户图
     let small_png = encode_test_png_rgb(32, 32, false);
     let (storage_cnt, recs_cnt) = create_session_with_attachments(
         "s-cnt",
@@ -508,40 +549,22 @@ async fn many_images_tightens_max_edge_to_2000_and_evicts_oldest_history_first()
             }],
         },
     ]);
-    hook_cnt
-        .before_model(0, &mut req_cnt)
+    let cnt_err = hook_cnt
+        .before_model(1, &mut req_cnt)
         .await
-        .expect("张数裁剪应成功");
-    // 较早历史两张被折叠为带 #N 回注提示的占位文本
-    assert_eq!(
-        req_cnt.messages[0].content,
-        vec![ContentBlock::Text {
-            text: "[Image #1 | filename: old1.png | omitted: request image budget exceeded (use #1 to re-attach if needed)]".into()
-        }]
-    );
-    assert_eq!(
-        req_cnt.messages[2].content,
-        vec![ContentBlock::Text {
-            text: "[Image #2 | filename: old2.png | omitted: request image budget exceeded (use #2 to re-attach if needed)]".into()
-        }]
-    );
-    // 最新用户轮图与当前步工具图均保留
+        .expect_err("张数超预算必须显式返回错误而非静默淘汰历史图");
+    assert!(matches!(cnt_err, CoreError::InvalidInput { .. }));
     assert!(
-        req_cnt.messages[4]
+        !req_cnt.messages[0]
             .content
             .iter()
-            .any(|b| matches!(b, ContentBlock::Image { .. }))
+            .any(|b| matches!(b, ContentBlock::Text { text } if text.contains("omitted: request image budget exceeded"))),
+        "拒绝请求时不得把历史图改写为静默淘汰占位"
     );
-    assert!(matches!(
-        &req_cnt.messages[6].content[0],
-        ContentBlock::ToolResult { content, .. }
-            if matches!(content.as_slice(), [ToolResultContent::Image(_)])
-    ));
 }
 
 #[tokio::test]
-async fn total_byte_budget_secondary_downscales_history_before_evicting() {
-    // 两张高噪 PNG（1400x1050），原始 PNG 均较大，经二次压小（JPEG <= 1024）可显著减小。
+async fn total_byte_budget_overflow_rejects_without_secondary_downscale_or_eviction() {
     let old_noisy = encode_test_png_rgb(1400, 1050, true);
     let latest_noisy = encode_test_png_rgb(1400, 1050, true);
     let raw_b64_each = base64_encoded_len(old_noisy.len());
@@ -555,21 +578,20 @@ async fn total_byte_budget_secondary_downscales_history_before_evicting() {
     )
     .await;
 
-    // 1) 总字节设为单张原图 + 120KB：两张原图之和超限，但把旧图二次压小至 <= 1024px JPEG 后两张均可保留！
-    let downscale_budget = ProviderImageBudget {
+    let tight_budget = ProviderImageBudget {
         max_single_base64_bytes: raw_b64_each + 64_000,
         max_total_base64_bytes: raw_b64_each + 250_000,
         ..ProviderImageBudget::default()
     };
-    let hook1 = ImageHydrationHook::new(
+    let hook = ImageHydrationHook::new(
         "s-total-bytes".into(),
         Arc::clone(&storage) as Arc<dyn Storage>,
         Some(true),
         None,
         Vec::new(),
-        downscale_budget,
+        tight_budget,
     );
-    let mut req1 = bare_request(vec![
+    let mut req = bare_request(vec![
         Message {
             role: Role::User,
             content: vec![image_ref_block(&recs[0])],
@@ -585,73 +607,246 @@ async fn total_byte_budget_secondary_downscales_history_before_evicting() {
             content: vec![image_ref_block(&recs[1])],
         },
     ]);
-    hook1.before_model(0, &mut req1).await.unwrap();
-    let ContentBlock::Image {
-        source: ImageSource::Base64 { data: old_b64, .. },
-    } = &req1.messages[0].content[1]
-    else {
-        panic!(
-            "旧图应通过二次压小保留而非直接淘汰：{:?}",
-            req1.messages[0].content
-        );
-    };
-    let old_info = inspect_image_bytes(&STANDARD.decode(old_b64).unwrap()).unwrap();
-    assert!(
-        old_info.width <= 1024 && old_info.height <= 1024,
-        "旧图二次压小后长边必须 <= 1024，实际 {}x{}",
-        old_info.width,
-        old_info.height
-    );
-    assert!(
-        req1.messages[2]
-            .content
-            .iter()
-            .any(|b| matches!(b, ContentBlock::Image { .. })),
-        "最新用户图应保持原样保留"
-    );
+    let err = hook
+        .before_model(0, &mut req)
+        .await
+        .expect_err("总编码字节超限必须显式报错，禁止二次降采样或静默淘汰");
+    assert!(matches!(err, CoreError::InvalidInput { .. }));
+}
 
-    // 2) 极紧总字节（仅够容纳最新图）：二次压小后仍超限，必须淘汰较早历史图并保留最新图
-    let evict_budget = ProviderImageBudget {
-        max_single_base64_bytes: raw_b64_each + 64_000,
-        max_total_base64_bytes: raw_b64_each + 1_024,
-        ..ProviderImageBudget::default()
-    };
-    let hook2 = ImageHydrationHook::new(
-        "s-total-bytes".into(),
-        storage as Arc<dyn Storage>,
+struct CountingLoadStorage {
+    inner: Arc<InMemoryStorage>,
+    load_attachment_calls: AtomicUsize,
+}
+
+impl Storage for CountingLoadStorage {
+    fn create_session<'a>(
+        &'a self,
+        session: SessionRecord,
+    ) -> agent_core::BoxFuture<'a, Result<(), CoreError>> {
+        self.inner.create_session(session)
+    }
+    fn get_session<'a>(
+        &'a self,
+        session_id: &'a str,
+    ) -> agent_core::BoxFuture<'a, Result<Option<SessionRecord>, CoreError>> {
+        self.inner.get_session(session_id)
+    }
+    fn list_sessions(&self) -> agent_core::BoxFuture<'_, Result<Vec<SessionRecord>, CoreError>> {
+        self.inner.list_sessions()
+    }
+    fn rename_session<'a>(
+        &'a self,
+        session_id: &'a str,
+        title: &'a str,
+    ) -> agent_core::BoxFuture<'a, Result<Option<SessionRecord>, CoreError>> {
+        self.inner.rename_session(session_id, title)
+    }
+    fn update_session_workspace<'a>(
+        &'a self,
+        session_id: &'a str,
+        workspace_root: Option<&'a str>,
+    ) -> agent_core::BoxFuture<'a, Result<Option<SessionRecord>, CoreError>> {
+        self.inner
+            .update_session_workspace(session_id, workspace_root)
+    }
+    fn update_session_approval_mode<'a>(
+        &'a self,
+        session_id: &'a str,
+        approval_mode: ApprovalMode,
+    ) -> agent_core::BoxFuture<'a, Result<Option<SessionRecord>, CoreError>> {
+        self.inner
+            .update_session_approval_mode(session_id, approval_mode)
+    }
+    fn delete_session<'a>(
+        &'a self,
+        session_id: &'a str,
+    ) -> agent_core::BoxFuture<'a, Result<bool, CoreError>> {
+        self.inner.delete_session(session_id)
+    }
+    fn append_messages<'a>(
+        &'a self,
+        session_id: &'a str,
+        messages: &'a [StoredMessage],
+    ) -> agent_core::BoxFuture<'a, Result<(), CoreError>> {
+        self.inner.append_messages(session_id, messages)
+    }
+    fn load_messages<'a>(
+        &'a self,
+        session_id: &'a str,
+    ) -> agent_core::BoxFuture<'a, Result<Vec<StoredMessage>, CoreError>> {
+        self.inner.load_messages(session_id)
+    }
+    fn append_traces<'a>(
+        &'a self,
+        session_id: &'a str,
+        entries: &'a [TraceEntry],
+    ) -> agent_core::BoxFuture<'a, Result<(), CoreError>> {
+        self.inner.append_traces(session_id, entries)
+    }
+    fn load_traces<'a>(
+        &'a self,
+        session_id: &'a str,
+    ) -> agent_core::BoxFuture<'a, Result<Vec<TraceEntry>, CoreError>> {
+        self.inner.load_traces(session_id)
+    }
+    fn record_turn_outcome<'a>(
+        &'a self,
+        record: &'a TurnOutcomeRecord,
+    ) -> agent_core::BoxFuture<'a, Result<(), CoreError>> {
+        self.inner.record_turn_outcome(record)
+    }
+    fn load_turn_outcomes<'a>(
+        &'a self,
+        session_id: &'a str,
+    ) -> agent_core::BoxFuture<'a, Result<Vec<TurnOutcomeRecord>, CoreError>> {
+        self.inner.load_turn_outcomes(session_id)
+    }
+    fn append_file_snapshots<'a>(
+        &'a self,
+        session_id: &'a str,
+        snapshots: &'a [FileSnapshotRecord],
+    ) -> agent_core::BoxFuture<'a, Result<(), CoreError>> {
+        self.inner.append_file_snapshots(session_id, snapshots)
+    }
+    fn load_file_snapshots_from<'a>(
+        &'a self,
+        session_id: &'a str,
+        from_turn_seq: u64,
+    ) -> agent_core::BoxFuture<'a, Result<Vec<FileSnapshotRecord>, CoreError>> {
+        self.inner
+            .load_file_snapshots_from(session_id, from_turn_seq)
+    }
+    fn append_compaction<'a>(
+        &'a self,
+        record: &'a CompactionRecord,
+    ) -> agent_core::BoxFuture<'a, Result<(), CoreError>> {
+        self.inner.append_compaction(record)
+    }
+    fn load_compactions<'a>(
+        &'a self,
+        session_id: &'a str,
+    ) -> agent_core::BoxFuture<'a, Result<Vec<CompactionRecord>, CoreError>> {
+        self.inner.load_compactions(session_id)
+    }
+    fn rewind_session_to<'a>(
+        &'a self,
+        session_id: &'a str,
+        from_seq: u64,
+        from_turn_seq: u64,
+    ) -> agent_core::BoxFuture<'a, Result<SessionRecord, CoreError>> {
+        self.inner
+            .rewind_session_to(session_id, from_seq, from_turn_seq)
+    }
+    fn persist_user_message_with_attachments<'a>(
+        &'a self,
+        session_id: &'a str,
+        attachments: Vec<NewAttachment>,
+        created_at_ms: i64,
+        build_message: AttachmentMessageBuilder,
+    ) -> agent_core::BoxFuture<'a, Result<(StoredMessage, Vec<SessionAttachmentRecord>), CoreError>>
+    {
+        self.inner.persist_user_message_with_attachments(
+            session_id,
+            attachments,
+            created_at_ms,
+            build_message,
+        )
+    }
+    fn persist_tool_attachment<'a>(
+        &'a self,
+        session_id: &'a str,
+        message_seq: u64,
+        attachment: NewAttachment,
+        created_at_ms: i64,
+    ) -> agent_core::BoxFuture<'a, Result<SessionAttachmentRecord, CoreError>> {
+        self.inner
+            .persist_tool_attachment(session_id, message_seq, attachment, created_at_ms)
+    }
+    fn list_session_attachments<'a>(
+        &'a self,
+        session_id: &'a str,
+    ) -> agent_core::BoxFuture<'a, Result<Vec<SessionAttachmentRecord>, CoreError>> {
+        self.inner.list_session_attachments(session_id)
+    }
+    fn load_attachment<'a>(
+        &'a self,
+        session_id: &'a str,
+        attachment_id: &'a str,
+    ) -> agent_core::BoxFuture<'a, Result<Option<AttachmentContent>, CoreError>> {
+        self.load_attachment_calls.fetch_add(1, Ordering::SeqCst);
+        self.inner.load_attachment(session_id, attachment_id)
+    }
+    fn cleanup_attachments<'a>(
+        &'a self,
+        max_total_bytes: u64,
+        running_session_ids: &'a [String],
+    ) -> agent_core::BoxFuture<'a, Result<AttachmentCleanupReport, CoreError>> {
+        self.inner
+            .cleanup_attachments(max_total_bytes, running_session_ids)
+    }
+}
+
+#[tokio::test]
+async fn step0_preloaded_handover_takes_once_without_rereading_and_leaves_step1_empty() {
+    let small_png = encode_test_png_rgb(24, 24, false);
+    let (inner_storage, recs) = create_session_with_attachments(
+        "s-take",
+        vec![("pic.png", "image/png", small_png.clone())],
+    )
+    .await;
+    let counting = Arc::new(CountingLoadStorage {
+        inner: inner_storage,
+        load_attachment_calls: AtomicUsize::new(0),
+    });
+
+    let prepared = prepare_outbound_image(&small_png, ImageFormat::Png, 24, 24, 2000, 10_000_000)
+        .expect("预检准备应成功");
+    let preloaded_map = HashMap::from([(recs[0].id.clone(), prepared.clone())]);
+    let slot = Arc::new(Mutex::new(Some(preloaded_map)));
+
+    let hook = ImageHydrationHook::with_preloaded(
+        "s-take".into(),
+        Arc::clone(&counting) as Arc<dyn Storage>,
         Some(true),
         None,
         Vec::new(),
-        evict_budget,
+        ProviderImageBudget::default(),
+        Arc::clone(&slot),
     );
-    let mut req2 = bare_request(vec![
-        Message {
-            role: Role::User,
-            content: vec![image_ref_block(&recs[0])],
-        },
-        Message {
-            role: Role::Assistant,
-            content: vec![ContentBlock::Text {
-                text: "seen".into(),
-            }],
-        },
-        Message {
-            role: Role::User,
-            content: vec![image_ref_block(&recs[1])],
-        },
-    ]);
-    hook2.before_model(0, &mut req2).await.unwrap();
-    assert_eq!(
-        req2.messages[0].content,
-        vec![ContentBlock::Text {
-            text: "[Image #1 | filename: hist.png | omitted: request image budget exceeded (use #1 to re-attach if needed)]".into()
-        }]
-    );
+
+    // 1) step 0：通过 .take() 直接复用预检副本，不读库且立即清空槽位
+    let mut req0 = bare_request(vec![Message {
+        role: Role::User,
+        content: vec![image_ref_block(&recs[0])],
+    }]);
+    hook.before_model(0, &mut req0).await.unwrap();
     assert!(
-        req2.messages[2]
-            .content
-            .iter()
-            .any(|b| matches!(b, ContentBlock::Image { .. }))
+        slot.lock().unwrap().is_none(),
+        "首次 before_model 必须以 .take() 清空一次性槽位"
+    );
+    assert_eq!(
+        counting.load_attachment_calls.load(Ordering::SeqCst),
+        0,
+        "第 0 步命中一次性移交后不得重复读取存储或重编"
+    );
+    assert!(matches!(
+        &req0.messages[0].content[1],
+        ContentBlock::Image {
+            source: ImageSource::Base64 { data, .. }
+        } if data == &prepared.base64_data
+    ));
+
+    // 2) step >= 1：槽位已空，不形成跨步缓存，必须重新从 Storage 读取
+    let mut req1 = bare_request(vec![Message {
+        role: Role::User,
+        content: vec![image_ref_block(&recs[0])],
+    }]);
+    hook.before_model(1, &mut req1).await.unwrap();
+    assert_eq!(
+        counting.load_attachment_calls.load(Ordering::SeqCst),
+        1,
+        "step >= 1 槽位已空，必须重新读取存储水化，禁止跨步缓存"
     );
 }
 
@@ -935,4 +1130,203 @@ fn outbound_reencoding_is_byte_deterministic_and_strips_volatile_metadata_across
             other => panic!("{label} 意外的重编码输出格式：{other}"),
         }
     }
+}
+
+#[tokio::test]
+async fn preflight_active_history_aligns_with_context_manager_micro_prune_for_completed_and_unclosed_tool_turns()
+ {
+    use super::super::turn_runner::{
+        PreflightTurnInput, preflight_turn_image_budget, select_step0_active_history,
+    };
+
+    let tiny = encode_test_png_rgb(16, 16, false);
+    let specs: Vec<(String, &'static str, Vec<u8>)> = (0..19)
+        .map(|i| (format!("u-{i}.png"), "image/png", tiny.clone()))
+        .collect();
+    let spec_refs: Vec<(&str, &str, Vec<u8>)> = specs
+        .iter()
+        .map(|(n, m, b)| (n.as_str(), *m, b.clone()))
+        .collect();
+    let (storage, _recs) = create_session_with_attachments("s-preflight-align", spec_refs).await;
+    let base_seq = storage
+        .load_messages("s-preflight-align")
+        .await
+        .unwrap()
+        .len() as u64;
+    let tool_att = storage
+        .persist_tool_attachment(
+            "s-preflight-align",
+            base_seq + 1,
+            NewAttachment {
+                filename: "tool.png".into(),
+                media_type: "image/png".into(),
+                bytes: tiny.clone(),
+            },
+            1000,
+        )
+        .await
+        .unwrap();
+
+    let ctx_plugin = ContextManagerPlugin::default();
+    let budget = ProviderImageBudget::for_connection(
+        ProviderPresetIdDto::Custom,
+        ProtocolKind::AnthropicMessages,
+        "claude-sonnet-4-5",
+    );
+
+    // 1) 未闭合尾部工具回合：已有 19 张历史 User 图，再追加 Assistant(ToolUse) 与尾部未闭合 Role::Tool 图 = 20 张活跃图
+    let tail_tool_turn = vec![
+        StoredMessage {
+            id: "m-asst-tu".into(),
+            session_id: "s-preflight-align".into(),
+            seq: base_seq,
+            created_at_ms: 1001,
+            message: Message {
+                role: Role::Assistant,
+                content: vec![ContentBlock::ToolUse {
+                    id: "tu_1".into(),
+                    name: "snap".into(),
+                    input: serde_json::json!({}),
+                }],
+            },
+        },
+        StoredMessage {
+            id: "m-tool".into(),
+            session_id: "s-preflight-align".into(),
+            seq: base_seq + 1,
+            created_at_ms: 1002,
+            message: Message {
+                role: Role::Tool,
+                content: vec![ContentBlock::ToolResult {
+                    tool_use_id: "tu_1".into(),
+                    content: vec![ToolResultContent::ImageRef(ToolImageRef::Attachment {
+                        attachment_id: tool_att.id.clone(),
+                        media_type: "image/png".into(),
+                        width: 16,
+                        height: 16,
+                        byte_size: tiny.len() as u64,
+                        source_label: Some("snap.png".into()),
+                    })],
+                    is_error: false,
+                }],
+            },
+        },
+    ];
+    storage
+        .append_messages("s-preflight-align", &tail_tool_turn)
+        .await
+        .unwrap();
+    let history_unclosed = storage.load_messages("s-preflight-align").await.unwrap();
+
+    // 追加 1 张新图时 preflight 必须计入尾部未闭合工具图（19 + 1 + 1 = 21 > 20）直接拒收
+    let new_att = NewAttachment {
+        filename: "new.png".into(),
+        media_type: "image/png".into(),
+        bytes: tiny.clone(),
+    };
+    let reject_err = match preflight_turn_image_budget(PreflightTurnInput {
+        storage: storage.as_ref(),
+        session_id: "s-preflight-align",
+        is_new_session: false,
+        supports_vision: Some(true),
+        workspace_root: None,
+        protected_paths: &[],
+        budget,
+        reattached: &[],
+        new_attachments: std::slice::from_ref(&new_att),
+    })
+    .await
+    {
+        Ok(_) => panic!("未闭合尾部工具图占位后继续发图超 20 张必须由 preflight 同步拒收"),
+        Err(err) => err,
+    };
+    assert!(
+        reject_err.message.contains("21"),
+        "应报告 21 张活跃图超限，实际：{}",
+        reject_err.message
+    );
+
+    // 验证当未超限（0 新图 = 20）放行时，ContextManagerPlugin::prepare 产出的活跃图片张数 <= preflight 口径
+    assert_eq!(
+        select_step0_active_history(&history_unclosed, 0).len(),
+        history_unclosed
+            .iter()
+            .filter(|m| m.message.role == Role::User)
+            .count()
+            + 1
+    );
+    let mut sim_history = history_unclosed.clone();
+    sim_history.push(StoredMessage {
+        id: "m-next-user".into(),
+        session_id: "s-preflight-align".into(),
+        seq: base_seq + 2,
+        created_at_ms: 1003,
+        message: Message {
+            role: Role::User,
+            content: vec![ContentBlock::Text {
+                text: "继续".into(),
+            }],
+        },
+    });
+    let prepared_unclosed = ctx_plugin
+        .prepare(ContextInput {
+            session_id: "s-preflight-align".into(),
+            protocol: ProtocolKind::AnthropicMessages,
+            model: "claude-sonnet-4-5".into(),
+            system: None,
+            history: sim_history,
+            tools: Vec::new(),
+            latest_compaction: None,
+            last_usage: None,
+            max_context_tokens: Some(200_000),
+            window_tokens_known: Some(true),
+            max_output_tokens: None,
+            auto_compact_enabled: None,
+            auto_compact_threshold_percent: None,
+        })
+        .await
+        .unwrap();
+    let hook_slots_unclosed =
+        ImageHydrationHook::collect_slots(&bare_request(prepared_unclosed.messages));
+    assert_eq!(
+        hook_slots_unclosed.len(),
+        20,
+        "未闭合工具图在 step 0 仍处于活跃态，collect_slots 须恰好看到 20 张"
+    );
+
+    // 2) 若工具轮正常以 Role::Assistant 收尾，则旧工具图被 micro_prune 折叠；preflight 与 step 0 均只计 19 张 User 图
+    storage
+        .append_messages(
+            "s-preflight-align",
+            &[StoredMessage {
+                id: "m-asst-done".into(),
+                session_id: "s-preflight-align".into(),
+                seq: base_seq + 2,
+                created_at_ms: 1003,
+                message: Message {
+                    role: Role::Assistant,
+                    content: vec![ContentBlock::Text {
+                        text: "工具读取完毕".into(),
+                    }],
+                },
+            }],
+        )
+        .await
+        .unwrap();
+    let ok_after_close = preflight_turn_image_budget(PreflightTurnInput {
+        storage: storage.as_ref(),
+        session_id: "s-preflight-align",
+        is_new_session: false,
+        supports_vision: Some(true),
+        workspace_root: None,
+        protected_paths: &[],
+        budget,
+        reattached: &[],
+        new_attachments: &[new_att],
+    })
+    .await;
+    assert!(
+        ok_after_close.is_ok(),
+        "工具轮已由 Assistant 收尾时旧工具图会被 micro_prune 折叠，19+1=20 应放行"
+    );
 }

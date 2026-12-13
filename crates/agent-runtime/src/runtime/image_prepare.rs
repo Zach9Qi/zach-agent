@@ -3,10 +3,11 @@
 //! 仅运行在 `agent-runtime`（严禁进入 `agent-core`），所有变换均在内存完成，绝不改写工作区文件或 SQLite 原件。
 
 use std::io::Cursor;
+use std::sync::Arc;
 
 use agent_core::{
-    DEFAULT_OUTBOUND_IMAGE_MAX_DIM, ImageFormat, MAX_IMAGE_RAW_DIMENSION, ProtocolKind,
-    check_image_pixel_bounds, scale_dimensions_to_max_edge,
+    ImageFormat, MAX_IMAGE_RAW_DIMENSION, ProtocolKind, check_image_pixel_bounds,
+    outbound_image_max_edge, scale_dimensions_to_max_edge,
 };
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
@@ -18,12 +19,11 @@ use image::{AnimationDecoder, DynamicImage, ImageDecoder, ImageReader, Limits, R
 
 use crate::dto::ProviderPresetIdDto;
 
-const SECONDARY_DOWNSCALE_MAX_EDGE: u32 = 1024;
 const MIN_STEPDOWN_EDGE: u32 = 256;
 const MAX_STEPDOWN_ROUNDS: usize = 4;
 const MAX_DECODE_ALLOC_BYTES: u64 = 512 * 1024 * 1024;
 
-/// 按连接（预设 + 协议）分层的出站图片单图与整请求预算（ADR-0030）。
+/// 按连接（预设 + 协议 + 模型）解析的出站图片单图与整请求预算（ADR-0031）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct ProviderImageBudget {
     /// 单张图片 Base64 编码后允许的最大字节数。
@@ -32,10 +32,8 @@ pub(crate) struct ProviderImageBudget {
     pub max_images_per_request: usize,
     /// 单次模型请求所有图片 Base64 总字节上限。
     pub max_total_base64_bytes: usize,
-    /// 统一默认出站最大长边像素（默认 2000，避免 20<->21 张图触发前缀缓存震荡）。
+    /// 按协议与模型解析的出站最大长边像素（未知模型保守回退 `2000`）。
     pub default_max_edge: u32,
-    /// 总字节超预算时历史用户图二次降采样目标长边（默认 1024）。
-    pub secondary_downscale_edge: u32,
 }
 
 impl Default for ProviderImageBudget {
@@ -43,16 +41,18 @@ impl Default for ProviderImageBudget {
         Self::for_connection(
             ProviderPresetIdDto::Anthropic,
             ProtocolKind::AnthropicMessages,
+            "",
         )
     }
 }
 
 impl ProviderImageBudget {
-    /// 按官方实测限值解析当前连接的图片预算。
+    /// 按连接预设、协议与当前模型解析图片预算与出站长边上限。
     #[must_use]
-    pub(crate) const fn for_connection(
+    pub(crate) fn for_connection(
         preset: ProviderPresetIdDto,
         protocol: ProtocolKind,
+        model: &str,
     ) -> Self {
         let (max_single_base64_bytes, max_images_per_request, max_total_base64_bytes) =
             match (preset, protocol) {
@@ -68,8 +68,7 @@ impl ProviderImageBudget {
             max_single_base64_bytes,
             max_images_per_request,
             max_total_base64_bytes,
-            default_max_edge: DEFAULT_OUTBOUND_IMAGE_MAX_DIM,
-            secondary_downscale_edge: SECONDARY_DOWNSCALE_MAX_EDGE,
+            default_max_edge: outbound_image_max_edge(protocol, model),
         }
     }
 }
@@ -113,7 +112,69 @@ fn jpeg_has_non_identity_orientation(bytes: &[u8]) -> bool {
         .is_ok_and(|orientation| orientation != Orientation::NoTransforms)
 }
 
-/// 判断是否需要脱离零解码直通路径进入光栅变换/GIF 帧检测。
+fn skip_gif_sub_blocks(bytes: &[u8], mut pos: usize) -> Option<usize> {
+    loop {
+        let sub_len = usize::from(*bytes.get(pos)?);
+        pos += 1;
+        if sub_len == 0 {
+            return Some(pos);
+        }
+        pos = pos.checked_add(sub_len)?;
+        if pos > bytes.len() {
+            return None;
+        }
+    }
+}
+
+/// 零像素解码探测 GIF 是否包含多帧（返回 `Some(false)` 表示确认为单帧静态 GIF）。
+fn gif_has_multiple_frames(bytes: &[u8]) -> Option<bool> {
+    if bytes.len() < 13 || (&bytes[0..6] != b"GIF87a" && &bytes[0..6] != b"GIF89a") {
+        return None;
+    }
+    let gct_packed = bytes[10];
+    let mut pos = 13usize;
+    if (gct_packed & 0x80) != 0 {
+        let gct_len = 3usize << (usize::from(gct_packed & 0x07) + 1);
+        pos = pos.checked_add(gct_len)?;
+        if pos > bytes.len() {
+            return None;
+        }
+    }
+    let mut image_count = 0usize;
+    while let Some(&marker) = bytes.get(pos) {
+        match marker {
+            0x3B => return Some(image_count > 1),
+            0x21 => {
+                // 扩展块：0x21 + label(1B) + sub-blocks
+                pos = pos.checked_add(2)?;
+                pos = skip_gif_sub_blocks(bytes, pos)?;
+            }
+            0x2C => {
+                image_count += 1;
+                if image_count > 1 {
+                    return Some(true);
+                }
+                let lct_packed = *bytes.get(pos + 9)?;
+                pos += 10;
+                if (lct_packed & 0x80) != 0 {
+                    let lct_len = 3usize << (usize::from(lct_packed & 0x07) + 1);
+                    pos = pos.checked_add(lct_len)?;
+                    if pos > bytes.len() {
+                        return None;
+                    }
+                }
+                // 跳过 LZW 最小码长字节及图像数据子块
+                let _min_code_size = *bytes.get(pos)?;
+                pos += 1;
+                pos = skip_gif_sub_blocks(bytes, pos)?;
+            }
+            _ => return None,
+        }
+    }
+    None
+}
+
+/// 判断是否需要脱离零解码直通路径进入光栅变换/GIF 帧提取。
 #[must_use]
 pub(crate) fn needs_raster_preparation(
     bytes: &[u8],
@@ -123,7 +184,7 @@ pub(crate) fn needs_raster_preparation(
     max_edge: u32,
     max_base64_bytes: usize,
 ) -> bool {
-    if format == ImageFormat::Gif {
+    if format == ImageFormat::Gif && gif_has_multiple_frames(bytes) != Some(false) {
         return true;
     }
     if width > max_edge || height > max_edge {
@@ -321,9 +382,6 @@ pub(crate) fn prepare_outbound_image(
     max_base64_bytes: usize,
 ) -> Result<PreparedOutboundImage, String> {
     check_image_pixel_bounds(width, height).map_err(|err| err.to_string())?;
-    if format == ImageFormat::Gif {
-        return prepare_gif(bytes, width, height, max_edge, max_base64_bytes);
-    }
     if !needs_raster_preparation(bytes, format, width, height, max_edge, max_base64_bytes) {
         return Ok(PreparedOutboundImage {
             media_type: format.media_type().to_owned(),
@@ -332,6 +390,9 @@ pub(crate) fn prepare_outbound_image(
             height,
             animated_gif_extracted: false,
         });
+    }
+    if format == ImageFormat::Gif {
+        return prepare_gif(bytes, width, height, max_edge, max_base64_bytes);
     }
 
     let mut reader = ImageReader::with_format(Cursor::new(bytes), to_image_crate_format(format));
@@ -346,4 +407,23 @@ pub(crate) fn prepare_outbound_image(
         img.apply_orientation(orientation);
     }
     encode_within_budget(img, max_edge, max_base64_bytes, false)
+}
+
+/// 在合规直通路径同步完成，仅需光栅重编时卸载到阻塞线程池，避免阻塞 Tokio 异步调度器。
+pub(crate) async fn prepare_image_off_executor(
+    bytes: Arc<Vec<u8>>,
+    format: ImageFormat,
+    width: u32,
+    height: u32,
+    max_edge: u32,
+    max_base64_bytes: usize,
+) -> Result<PreparedOutboundImage, String> {
+    if !needs_raster_preparation(&bytes, format, width, height, max_edge, max_base64_bytes) {
+        return prepare_outbound_image(&bytes, format, width, height, max_edge, max_base64_bytes);
+    }
+    tokio::task::spawn_blocking(move || {
+        prepare_outbound_image(&bytes, format, width, height, max_edge, max_base64_bytes)
+    })
+    .await
+    .map_err(|err| format!("image preparation task failed: {err}"))?
 }

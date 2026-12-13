@@ -48,8 +48,6 @@ pub(super) struct TurnState {
     pub(super) consecutive_compaction_failures: u32,
     /// 当前步是否由上一步超窗恢复推进而来（防止连续无进展超窗死循环）。
     pub(super) awaiting_overflow_retry: bool,
-    /// 本轮已触发上游拒图降级时的原因摘要；非空时后续步骤直接以占位文本送模，避免重复 400。
-    pub(super) image_fallback_reason: Option<String>,
 }
 
 impl TurnState {

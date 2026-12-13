@@ -125,7 +125,7 @@ fn render_user_slot(slot: ImageSlot, out: &mut Vec<ContentBlock>) {
             reattached,
             ..
         } => match slot.state {
-            SlotState::Ready { prepared, .. } => {
+            SlotState::Ready(prepared) => {
                 let anchor = if reattached {
                     format!("[Re-attached Image #{seq_no} | filename: {filename}]")
                 } else {
@@ -144,11 +144,6 @@ fn render_user_slot(slot: ImageSlot, out: &mut Vec<ContentBlock>) {
                     },
                 });
             }
-            SlotState::OmitBudgetExceeded => out.push(ContentBlock::Text {
-                text: format!(
-                    "[Image #{seq_no} | filename: {filename} | omitted: request image budget exceeded (use #{seq_no} to re-attach if needed)]"
-                ),
-            }),
             SlotState::Unavailable(_) => out.push(ContentBlock::Text {
                 text: format!(
                     "[Image #{seq_no} | filename: {filename} | local image cleaned up or missing]"
@@ -163,7 +158,7 @@ fn render_user_slot(slot: ImageSlot, out: &mut Vec<ContentBlock>) {
             SlotState::Pending => {}
         },
         SlotSource::UserRawImage(_) => match slot.state {
-            SlotState::Ready { prepared, .. } => {
+            SlotState::Ready(prepared) => {
                 if prepared.animated_gif_extracted {
                     out.push(ContentBlock::Text {
                         text: ANIMATED_GIF_NOTICE.to_owned(),
@@ -177,9 +172,6 @@ fn render_user_slot(slot: ImageSlot, out: &mut Vec<ContentBlock>) {
                 });
             }
             SlotState::Passthrough(source) => out.push(ContentBlock::Image { source }),
-            SlotState::OmitBudgetExceeded => out.push(ContentBlock::Text {
-                text: "[image | omitted: request image budget exceeded]".to_owned(),
-            }),
             SlotState::Unavailable(_) => out.push(ContentBlock::Text {
                 text: "[image | local image cleaned up or missing]".to_owned(),
             }),
@@ -197,7 +189,7 @@ fn render_tool_slot(slot: ImageSlot, out: &mut Vec<ToolResultContent>) {
         SlotSource::ToolRef(img_ref) => {
             let label = tool_image_label(&img_ref);
             match slot.state {
-                SlotState::Ready { prepared, .. } => {
+                SlotState::Ready(prepared) => {
                     if prepared.animated_gif_extracted {
                         out.push(ToolResultContent::Text(ANIMATED_GIF_NOTICE.to_owned()));
                     }
@@ -206,9 +198,6 @@ fn render_tool_slot(slot: ImageSlot, out: &mut Vec<ToolResultContent>) {
                         data: prepared.base64_data,
                     }));
                 }
-                SlotState::OmitBudgetExceeded => out.push(ToolResultContent::Text(format!(
-                    "[image {label} | omitted: request image budget exceeded]"
-                ))),
                 SlotState::Unavailable(Some(reason)) => out.push(ToolResultContent::Text(format!(
                     "[image {label} | local image cleaned up or missing ({reason})]"
                 ))),
@@ -223,7 +212,7 @@ fn render_tool_slot(slot: ImageSlot, out: &mut Vec<ToolResultContent>) {
             }
         }
         SlotSource::ToolRawImage(_) => match slot.state {
-            SlotState::Ready { prepared, .. } => {
+            SlotState::Ready(prepared) => {
                 if prepared.animated_gif_extracted {
                     out.push(ToolResultContent::Text(ANIMATED_GIF_NOTICE.to_owned()));
                 }
@@ -233,9 +222,6 @@ fn render_tool_slot(slot: ImageSlot, out: &mut Vec<ToolResultContent>) {
                 }));
             }
             SlotState::Passthrough(source) => out.push(ToolResultContent::Image(source)),
-            SlotState::OmitBudgetExceeded => out.push(ToolResultContent::Text(
-                "[image | omitted: request image budget exceeded]".to_owned(),
-            )),
             SlotState::Unavailable(_) => out.push(ToolResultContent::Text(
                 "[image | local image cleaned up or missing]".to_owned(),
             )),

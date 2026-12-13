@@ -2,5 +2,4 @@
 
 mod context_overflow;
 mod http_stream;
-mod image_error;
 mod list_models;

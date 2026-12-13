@@ -17,7 +17,6 @@ use super::defaults::{add_token_usage, make_stored_batch};
 use super::futures::{NextStreamEvent, race_cancel};
 pub(super) use super::state::{StepFlow, TurnState, emit_event};
 use super::tool_dispatch::ToolUseSpec;
-use super::tool_image_ext::{downgrade_request_images_for_fallback, request_contains_images};
 use super::trace::StepTrace;
 
 /// 经 `before_model` 钩子生效后的轻量调用元数据（不含已水化大图消息），供步末精确遥测复用。
@@ -40,11 +39,10 @@ pub(super) struct CompletedModelStep {
     pub(super) effective: EffectiveModelCall,
 }
 
-/// 模型流式阶段结果：成功响应、可做同步 Path-1 恢复的流前超窗/拒图错误，或已中止终态。
+/// 模型流式阶段结果：成功响应、可做同步 Path-1 恢复的流前超窗错误，或已中止终态。
 pub(super) enum StreamOutcome {
     Completed(ModelResponse),
     PreOutputOverflow(CoreError),
-    PreOutputImageRejected(CoreError),
     Finished(Box<Result<RunResult, CoreError>>),
 }
 
@@ -171,10 +169,6 @@ impl AgentRuntime {
             reasoning: request.reasoning.clone(),
         };
 
-        if let Some(ref reason) = state.image_fallback_reason {
-            downgrade_request_images_for_fallback(&mut model_request.messages, reason);
-        }
-
         for hook in &self.hooks {
             if let Err(err) = race_cancel(
                 cancel,
@@ -187,10 +181,6 @@ impl AgentRuntime {
                         .await,
                 );
             }
-        }
-
-        if let Some(ref reason) = state.image_fallback_reason {
-            downgrade_request_images_for_fallback(&mut model_request.messages, reason);
         }
 
         if !model_request.model.trim().is_empty() {
@@ -271,22 +261,13 @@ impl AgentRuntime {
         F: FnMut(&AgentEvent) + Send,
     {
         step.begin_model_call();
-        let request_had_images = request_contains_images(&model_request);
         let mut stream =
             match race_cancel(cancel, self.provider.stream(model_request, cancel.clone())).await {
                 Ok(stream) => stream,
                 Err(err) => {
                     step.finish_model_call();
                     return self
-                        .classify_stream_error(
-                            err,
-                            false,
-                            request_had_images,
-                            state,
-                            step,
-                            cancel,
-                            event_sink,
-                        )
+                        .classify_stream_error(err, false, state, step, cancel, event_sink)
                         .await;
                 }
             };
@@ -309,7 +290,6 @@ impl AgentRuntime {
                             .classify_stream_error(
                                 err,
                                 emitted_block_output,
-                                request_had_images,
                                 state,
                                 step,
                                 cancel,
@@ -342,7 +322,6 @@ impl AgentRuntime {
                         .classify_stream_error(
                             err,
                             emitted_block_output,
-                            request_had_images,
                             state,
                             step,
                             cancel,
@@ -361,7 +340,6 @@ impl AgentRuntime {
                     .classify_stream_error(
                         err,
                         emitted_block_output,
-                        request_had_images,
                         state,
                         step,
                         cancel,
@@ -399,12 +377,10 @@ impl AgentRuntime {
         StreamOutcome::Completed(response)
     }
 
-    #[allow(clippy::too_many_arguments)]
     async fn classify_stream_error<F>(
         &self,
         err: CoreError,
         emitted_block_output: bool,
-        request_had_images: bool,
         state: &mut TurnState,
         step: &StepTrace,
         cancel: &CancelToken,
@@ -413,13 +389,8 @@ impl AgentRuntime {
     where
         F: FnMut(&AgentEvent) + Send,
     {
-        if !emitted_block_output && !cancel.is_cancelled() {
-            if err.is_context_window_exceeded() {
-                return StreamOutcome::PreOutputOverflow(err);
-            }
-            if request_had_images && (err.is_image_input_rejected() || err.is_payload_too_large()) {
-                return StreamOutcome::PreOutputImageRejected(err);
-            }
+        if !emitted_block_output && !cancel.is_cancelled() && err.is_context_window_exceeded() {
+            return StreamOutcome::PreOutputOverflow(err);
         }
         StreamOutcome::Finished(Box::new(
             self.abort_step_and_finish(state, step, err, event_sink)

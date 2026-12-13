@@ -493,10 +493,12 @@ pub struct ModelResponse {
 mod approval;
 mod events;
 mod image;
+mod image_outbound;
 
 pub use approval::*;
 pub use events::*;
 pub use image::*;
+pub use image_outbound::*;
 
 /// 检查单条工具输出中是否仍残留内联 `ImageSource::Base64` 载荷。
 #[must_use]

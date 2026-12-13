@@ -1,29 +1,42 @@
 //! 单轮对话发起、运行前校验与工作区工具装配、后台 ReAct 执行循环及取消。
 
 mod background;
+mod image_preflight;
 #[cfg(test)]
 pub(super) mod prep;
 #[cfg(not(test))]
 mod prep;
 
-use std::sync::Arc;
+use std::path::PathBuf;
+use std::sync::{Arc, Mutex};
 
-use agent_core::{AgentRuntime, NewAttachment, SessionAttachmentRecord, Storage, now_unix_ms};
+use agent_core::{
+    AgentRuntime, NewAttachment, SessionAttachmentRecord, Storage, lock_unpoisoned, now_unix_ms,
+};
 
 use crate::dto::{
     CancelRunAck, CancelRunInput, IpcError, SendMessageInput, SessionAttachmentDto, StartRunAck,
     to_ipc_error,
 };
+use crate::workspace::validate_and_canonicalize_workspace_root;
 
 use super::cost_support::RuntimeCostCalculator;
+use super::image_hydration::PreloadedStep0Images;
+use super::image_prepare::ProviderImageBudget;
 use super::registry::{RunTerminalGuard, SlotAcquireGuard, StreamEmitter};
 use super::snapshot_hook::TurnFileSnapshotHook;
 use super::{ChatRuntime, StreamSink};
 
 pub(super) use background::spawn_background_turn;
+#[cfg(not(test))]
+use image_preflight::{PreflightTurnInput, preflight_turn_image_budget};
+#[cfg(test)]
+pub(in crate::runtime) use image_preflight::{
+    PreflightTurnInput, preflight_turn_image_budget, select_step0_active_history,
+};
 use prep::{
-    RunSessionTarget, build_turn_request, build_user_attachment_message, load_initial_last_usage,
-    resolve_reattached_attachments,
+    HydrationHookConfig, RunSessionTarget, build_turn_request, build_user_attachment_message,
+    load_initial_last_usage, resolve_reattached_attachments,
 };
 
 impl ChatRuntime {
@@ -46,7 +59,7 @@ impl ChatRuntime {
         let prep = self.validate_send_inputs_and_profile(&input).await?;
 
         let (session_id, is_new_session) = match prep.existing_session_id {
-            Some(id) => (id, false),
+            Some(ref id) => (id.clone(), false),
             None => (self.sessions.next_id("sess"), true),
         };
         let run_id = self.sessions.next_id("run");
@@ -62,19 +75,19 @@ impl ChatRuntime {
             .resolve_turn_shell_snapshot(prep.terminal_shell)
             .await?;
 
-        let reattached = if is_new_session {
-            Vec::new()
-        } else {
-            resolve_reattached_attachments(
-                self.sessions.storage().as_ref(),
+        let preflight_ctx = self
+            .prepare_turn_images(
                 &session_id,
-                &input.referenced_attachment_ids,
-                prep.new_attachments.len(),
-                prep.model.active.supports_vision,
-                &prep.model.active.active_model,
+                is_new_session,
+                &input,
+                &prep,
+                &policy_snapshot.protected_paths,
             )
-            .await?
-        };
+            .await?;
+        let image_budget = preflight_ctx.budget;
+        let preflight_images = preflight_ctx.prepared;
+        let reattached = preflight_ctx.reattached;
+        let preloaded_step0: PreloadedStep0Images = Arc::new(Mutex::new(None));
 
         // 在 `Running` 槽位保护下传递本轮模型名给 `resolve_run_workspace_and_session`。
         let session_target = if is_new_session {
@@ -124,7 +137,11 @@ impl ChatRuntime {
             &policy_snapshot,
             shell_snapshot.as_ref().map(|shell| shell.kind),
             snapshot_hook,
-            &prep.model.active,
+            HydrationHookConfig {
+                supports_vision: prep.model.active.supports_vision,
+                budget: image_budget,
+                step0_preloaded: Arc::clone(&preloaded_step0),
+            },
         );
 
         let provider = self.orchestrator.build_provider_for_connection(
@@ -146,6 +163,7 @@ impl ChatRuntime {
 
         let used_profile_id = prep.model.active.active_profile.id.clone();
         let used_model = prep.model.active.active_model.clone();
+        let supports_vision = prep.model.active.supports_vision;
         let (ack_attachments, pre_persisted_user_seq) = persist_turn_attachments_if_needed(
             self.sessions.storage().as_ref(),
             &session_id,
@@ -154,6 +172,13 @@ impl ChatRuntime {
             &reattached,
         )
         .await?;
+
+        populate_step0_preloaded(
+            &preloaded_step0,
+            supports_vision,
+            preflight_images,
+            &ack_attachments,
+        );
 
         let turn_request = build_turn_request(
             &session_id,
@@ -195,6 +220,62 @@ impl ChatRuntime {
             },
             join_handle,
         ))
+    }
+
+    async fn prepare_turn_images(
+        &self,
+        session_id: &str,
+        is_new_session: bool,
+        input: &SendMessageInput,
+        prep: &prep::ValidatedRunPrep,
+        protected_paths: &[String],
+    ) -> Result<TurnImagePreflight, IpcError> {
+        let (existing_workspace_root, reattached) = if is_new_session {
+            (None, Vec::new())
+        } else {
+            let workspace_root = self
+                .sessions
+                .storage()
+                .get_session(session_id)
+                .await
+                .map_err(|err| to_ipc_error(&err))?
+                .and_then(|s| s.workspace_root)
+                .as_deref()
+                .and_then(|raw| validate_and_canonicalize_workspace_root(raw).ok())
+                .map(PathBuf::from);
+            let reattached = resolve_reattached_attachments(
+                self.sessions.storage().as_ref(),
+                session_id,
+                &input.referenced_attachment_ids,
+                prep.new_attachments.len(),
+                prep.model.active.supports_vision,
+                &prep.model.active.active_model,
+            )
+            .await?;
+            (workspace_root, reattached)
+        };
+        let budget = ProviderImageBudget::for_connection(
+            prep.model.active.active_profile.preset,
+            prep.model.active.active_connection.protocol.into(),
+            &prep.model.active.active_model,
+        );
+        let prepared = preflight_turn_image_budget(PreflightTurnInput {
+            storage: self.sessions.storage().as_ref(),
+            session_id,
+            is_new_session,
+            supports_vision: prep.model.active.supports_vision,
+            workspace_root: existing_workspace_root.as_deref(),
+            protected_paths,
+            budget,
+            reattached: &reattached,
+            new_attachments: &prep.new_attachments,
+        })
+        .await?;
+        Ok(TurnImagePreflight {
+            budget,
+            prepared,
+            reattached,
+        })
     }
 
     /// 幂等取消指定会话的活跃运行。
@@ -263,4 +344,28 @@ async fn persist_turn_attachments_if_needed(
         .map(SessionAttachmentDto::from)
         .collect();
     Ok((dto_atts, Some(stored_user.seq)))
+}
+
+struct TurnImagePreflight {
+    budget: ProviderImageBudget,
+    prepared: image_preflight::PreflightPreparedImages,
+    reattached: Vec<SessionAttachmentRecord>,
+}
+
+fn populate_step0_preloaded(
+    preloaded_step0: &PreloadedStep0Images,
+    supports_vision: Option<bool>,
+    preflight: image_preflight::PreflightPreparedImages,
+    ack_attachments: &[SessionAttachmentDto],
+) {
+    if supports_vision == Some(false) {
+        return;
+    }
+    let mut map = preflight.by_attachment_id;
+    for (dto, prepared) in ack_attachments.iter().zip(preflight.new_attachments) {
+        map.insert(dto.id.clone(), prepared);
+    }
+    if !map.is_empty() {
+        *lock_unpoisoned(preloaded_step0) = Some(map);
+    }
 }
