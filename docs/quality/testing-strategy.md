@@ -37,9 +37,9 @@ updated: 2026-12-13
 
 ## 四、编写约束与反模式
 
-1. **短测 + 共享夹具**：单个测试用例聚焦单一行为，避免 200+ 行串行堆叠的“多幕剧”；HTTP/SSE/Mock/DTO 构造抽入共享夹具，多输入矩阵使用表驱动/参数化用例。
-2. **测行为，不锁实现**：前端断言用户可见状态、角色与关键交互结果，不锁具体 Tailwind 类、SVG 节点数或静态中文提示词；后端断言协议与领域不变量，不锁内部私有函数名。
-3. **工具跑真仓优先于元测试**：依赖方向、样式规范与复杂度优先由 `tomllib`/ESLint/Clippy 直接校验真实仓库，不为静态规则或 `.github/workflows/ci.yml` 文本结构堆砌脆弱元测试。
+1. **短测 + 共享夹具**：单个测试用例聚焦单一行为，避免 200+ 行串行堆叠的“多幕剧”；HTTP/SSE/Mock/DTO 构造抽入共享夹具，多输入矩阵使用表驱动/参数化用例。`harness/policy.json` 的 `tests.budgets` 对 `src/**/*.test.tsx`（默认 ≤ 450 行，仅极少数核心状态机/竞态测试设棘轮白名单）、`src/app/App*.test.tsx`（≤ 4 个文件、单文件 ≤ 450 行）、`src/test/tauri-mock/**`（≤ 2000 行且硬禁 `*tauri-mock*.test.*`）、`src-tauri/tests/**`（≤ 2953 行）与 `e2e/*.spec.ts`（≤ 6 个文件、单文件 ≤ 720 行、合计 ≤ 2950 行）实施硬上限校验（`hx check tests`）。
+2. **测行为，不锁实现**：前端断言用户可见状态、角色与关键交互结果，ESLint `test-guard/no-brittle-selectors` 禁止组件测试新增 CSS 类选择器与非白名单 `data-*` 探针，E2E `test-guard/no-trivial-e2e-css` 禁止 `cursor` 等非物理布局样式断言；后端断言协议与领域不变量，不锁内部私有函数名。
+3. **工具跑真仓优先于元测试**：依赖方向、样式规范与复杂度优先由 `tomllib`/ESLint/Clippy 直接校验真实仓库，`test-guard/no-raw-glob-source-scan` 禁止在 `src/test/` 新增 `?raw` 文本正则扫描（样式 Token 校验例外仅限白名单 CSS 文件），`hx check tests` 禁止在 `crates/`（除红区 `agent-core/tests/{manifest,layering}.rs`）新增手工读取 `Cargo.toml` 或扫描 `forbid(unsafe_code)` 的重复测试。
 
 ## 五、红/白区分级保护与冗余清理规则
 

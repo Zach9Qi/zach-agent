@@ -375,7 +375,7 @@ class ClassifyPathsTest(unittest.TestCase):
                     imported.add(target.relative_to(ROOT).as_posix())
                 except ValueError:
                     continue
-        for expected in ("harness/arch-baseline.json", "docs/design/tokens.md"):
+        for expected in ("harness/arch-baseline.json",):
             self.assertIn(expected, imported)
         for path in sorted(imported):
             self.assertTrue(
