@@ -87,6 +87,35 @@ pub struct PreparedContext {
     pub telemetry: ContextTelemetry,
 }
 
+/// 单步模型调用成功返回权威用量后，用于推导步末精确上下文遥测的只读输入（T-128）。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PostModelContextInput {
+    pub session_id: String,
+    pub protocol: ProtocolKind,
+    pub model: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub system: Option<String>,
+    pub history: Vec<StoredMessage>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub tools: Vec<ToolDefinition>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub latest_compaction: Option<CompactionRecord>,
+    /// 本步模型刚返回的助手回复（保留尚未配对 `ToolResult` 的 `ToolUse` 块供分项估算归类）。
+    pub assistant_message: Message,
+    /// 本步模型返回的权威 Token 用量（调用方已保证未硬裁剪且 `input_tokens > 0`）。
+    pub usage: TokenUsage,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_context_tokens: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub window_tokens_known: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_output_tokens: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub auto_compact_enabled: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub auto_compact_threshold_percent: Option<u8>,
+}
+
 /// `Hook::before_tool` 返回的策略裁决。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "decision", rename_all = "snake_case")]
@@ -401,6 +430,13 @@ pub trait Context: Send + Sync {
         Box::pin(std::future::ready(Err(CoreError::Context {
             message: "当前上下文插件不支持会话摘要压缩".into(),
         })))
+    }
+
+    /// 在单步模型调用成功返回权威用量后，同步推导步末精确上下文遥测（`Exact` + 等比归一化六模块分布）。
+    ///
+    /// 默认返回 `None`，使无遥测能力的轻量实现（如 `PassThroughContext`）保持原有事件序列与零额外开销。
+    fn observe_step_usage(&self, _input: PostModelContextInput) -> Option<ContextTelemetry> {
+        None
     }
 }
 

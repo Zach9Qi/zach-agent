@@ -1791,6 +1791,152 @@ async fn switching_protocol_with_same_model_invalidates_last_usage_in_detail_and
     );
 }
 
+#[tokio::test]
+async fn multi_step_tool_turn_streams_post_model_exact_context_per_step_matching_session_detail() {
+    struct EchoTool;
+    impl agent_core::Tool for EchoTool {
+        fn definition(&self) -> agent_core::ToolDefinition {
+            agent_core::ToolDefinition {
+                name: "echo_probe".into(),
+                description: "返回探测文本".into(),
+                input_schema: json!({
+                    "type": "object",
+                    "properties": { "text": { "type": "string" } },
+                    "required": ["text"]
+                }),
+                strict: None,
+            }
+        }
+        fn capability(&self) -> agent_core::ToolCapability {
+            agent_core::ToolCapability::ReadOnly
+        }
+        fn execute(
+            &self,
+            call: agent_core::ToolCallContext,
+            _cancel: agent_core::CancelToken,
+            _progress: agent_core::ToolProgress,
+        ) -> BoxFuture<'_, Result<agent_core::ToolOutput, CoreError>> {
+            let text = call
+                .arguments
+                .get("text")
+                .and_then(|v| v.as_str())
+                .unwrap_or("ok")
+                .to_owned();
+            Box::pin(std::future::ready(Ok(agent_core::ToolOutput {
+                content: vec![agent_core::ToolResultContent::Text(format!("probe:{text}"))],
+                is_error: false,
+                display_text: None,
+            })))
+        }
+    }
+
+    let tmp = temp_dir("post-model-exact-stream");
+    let step0_sse = concat!(
+        "data: {\"id\":\"chatcmpl-s0\",\"model\":\"gpt-4o\",\"choices\":[{\"index\":0,\"delta\":{\"role\":\"assistant\",\"tool_calls\":[{\"index\":0,\"id\":\"call_probe_1\",\"type\":\"function\",\"function\":{\"name\":\"echo_probe\",\"arguments\":\"{\\\"text\\\":\\\"hello\\\"}\"}}]},\"finish_reason\":null}]}\n\n",
+        "data: {\"id\":\"chatcmpl-s0\",\"model\":\"gpt-4o\",\"choices\":[{\"index\":0,\"delta\":{},\"finish_reason\":\"tool_calls\"}],\"usage\":{\"prompt_tokens\":10000,\"completion_tokens\":1200,\"total_tokens\":11200,\"completion_tokens_details\":{\"reasoning_tokens\":400}}}\n\n",
+        "data: [DONE]\n\n"
+    )
+    .to_owned();
+    let step1_sse = openai_chat_sse_with_reasoning("gpt-4o", "两步探测已完成", 14_500, 300, 100);
+    let (base_url, _reqs) = spawn_sse_server(vec![step0_sse, step1_sse]).await;
+
+    let driver = Arc::new(MemoryDriver::default());
+    let creds = Arc::new(TestCredentialStore::with_driver("zach-t128-stream", driver));
+    let runtime = ChatRuntime::with_components(tmp.config_dir(), creds, no_proxy_client())
+        .expect("构造 ChatRuntime 失败")
+        .with_tools(vec![Arc::new(EchoTool)]);
+
+    save_custom_profile(
+        &runtime,
+        "openai-t128",
+        ProtocolKindDto::OpenAiChatCompletions,
+        base_url,
+        &["gpt-4o"],
+        "gpt-4o",
+        BTreeMap::new(),
+    )
+    .await;
+
+    let (sink, cap) = capture_channel(None);
+    let ack = runtime
+        .send_message(
+            SendMessageInput {
+                session_id: None,
+                content: "调用 echo_probe 然后总结".into(),
+                workspace_root: None,
+                approval_mode: None,
+                ..Default::default()
+            },
+            sink,
+        )
+        .await
+        .expect("发起多步工具会话失败");
+    let events = cap.wait_finished().await;
+
+    let status_events: Vec<(
+        u32,
+        ContextUsageSourceDto,
+        u64,
+        agent_runtime::ContextTokenBreakdownDto,
+    )> = events
+        .iter()
+        .filter_map(|env| match &env.event {
+            ChatStreamEvent::ContextStatusUpdated { step_index, status } => Some((
+                *step_index,
+                status.usage_source,
+                status.used_tokens,
+                status.breakdown,
+            )),
+            _ => None,
+        })
+        .collect();
+
+    assert_eq!(
+        status_events.len(),
+        4,
+        "两步工具轮次应依次产生 步0步前Estimated / 步0步末Exact / 步1步前ExactPlusDelta / 步1步末Exact：{status_events:?}"
+    );
+    assert_eq!(status_events[0].0, 0);
+    assert_eq!(status_events[0].1, ContextUsageSourceDto::Estimated);
+
+    let breakdown_sum = |b: agent_runtime::ContextTokenBreakdownDto| {
+        b.system_tokens
+            + b.tools_tokens
+            + b.summary_tokens
+            + b.conversation_tokens
+            + b.tool_io_tokens
+            + b.media_tokens
+    };
+
+    assert_eq!(status_events[1].0, 0);
+    assert_eq!(status_events[1].1, ContextUsageSourceDto::Exact);
+    assert_eq!(status_events[1].2, 10_800, "10_000 + (1_200 - 400)");
+    assert_eq!(breakdown_sum(status_events[1].3), 10_800);
+    assert!(status_events[1].3.tools_tokens > 0);
+    assert!(status_events[1].3.tool_io_tokens > 0);
+
+    assert_eq!(status_events[2].0, 1);
+    assert_eq!(status_events[2].1, ContextUsageSourceDto::ExactPlusDelta);
+
+    assert_eq!(status_events[3].0, 1);
+    assert_eq!(status_events[3].1, ContextUsageSourceDto::Exact);
+    assert_eq!(status_events[3].2, 14_700, "14_500 + (300 - 100)");
+    assert_eq!(breakdown_sum(status_events[3].3), 14_700);
+    assert!(status_events[3].3.tool_io_tokens > 0);
+    assert!(status_events[3].3.conversation_tokens > 0);
+
+    let detail = runtime
+        .get_session_detail(SessionIdInput {
+            session_id: ack.session_id,
+        })
+        .await
+        .expect("读取会话详情失败");
+    let final_ctx = detail.context_status.expect("终态应含 contextStatus");
+    assert_eq!(final_ctx.usage_source, ContextUsageSourceDto::Exact);
+    assert_eq!(final_ctx.used_tokens, 14_700);
+    assert_eq!(final_ctx.breakdown, status_events[3].3);
+}
+
 fn assert_compaction_failed_stream_event_redacts_secrets() {
     // 验证 ContextCompactionFailed 流事件脱敏（不泄露 Bearer / sk- 密钥）。
     let failed_proj = project_agent_event(&AgentEvent::ContextCompactionFailed {

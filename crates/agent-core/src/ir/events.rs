@@ -139,7 +139,7 @@ pub enum AgentEvent {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         cost_micro_usd: Option<u64>,
     },
-    /// 步前上下文水位与遥测状态更新（ADR-0025 第 2 节）。
+    /// 步前准备或单步模型返回权威用量后的上下文水位与遥测状态更新（ADR-0025 第 2 节 / T-128）。
     ContextStatusUpdated {
         session_id: String,
         step_index: u32,
