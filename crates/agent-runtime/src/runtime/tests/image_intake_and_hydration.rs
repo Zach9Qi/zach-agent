@@ -760,10 +760,32 @@ async fn local_file_hydration_rechecks_relative_display_path_after_workspace_swi
     fs::write(&plain_png, valid_1x1_png_bytes()).expect("写入普通 PNG");
     let other_ws = TempTestDir::new("tool_hyd_other_ws");
 
-    let make_local = |p: &std::path::Path, display: String| {
+    // (真实路径, 读图时记录的 display_path)
+    let mut blocked: Vec<(std::path::PathBuf, String)> =
+        vec![(secret_png.clone(), "secrets/leak.png".into())];
+    #[cfg(windows)]
+    blocked.push((secret_png.clone(), "secrets\\leak.png".into()));
+    #[cfg(not(windows))]
+    {
+        // Unix 上 `:` 是合法文件名字符，含冒号的受保护相对路径同样必须复核
+        let colon_png = secret_dir.join("token:1.png");
+        fs::write(&colon_png, valid_1x1_png_bytes()).expect("写入含冒号 PNG");
+        blocked.push((colon_png, "secrets/token:1.png".into()));
+    }
+    let mut allowed: Vec<(std::path::PathBuf, String)> = vec![
+        (plain_png.clone(), "screen.png".into()),
+        // 绝对展示路径不按工作区内相对语义解释，即使含 secrets 段也不误伤
+        (plain_png.clone(), plain_png.to_string_lossy().into_owned()),
+    ];
+    #[cfg(windows)]
+    allowed.push((plain_png.clone(), "C:/secrets/ok.png".into()));
+    #[cfg(not(windows))]
+    allowed.push((plain_png.clone(), "/outside/secrets/ok.png".into()));
+
+    let make_local = |p: &std::path::Path, display: &str| {
         ToolResultContent::ImageRef(ToolImageRef::LocalFile {
             path: p.to_string_lossy().into_owned(),
-            display_path: display,
+            display_path: display.to_owned(),
             media_type: "image/png".into(),
             width: 1,
             height: 1,
@@ -771,15 +793,20 @@ async fn local_file_hydration_rechecks_relative_display_path_after_workspace_swi
         })
     };
     // 会话工作区已切走（另一个目录或未设置）时，规范路径无法回推相对路径，
-    // 必须仍按读图时刻记录的相对 display_path 复核 `secrets/**`。
+    // 必须仍按读图时刻记录的相对 display_path 复核相对规则。
     for workspace_root in [Some(other_ws.path().to_path_buf()), None] {
         let hook = ImageHydrationHook::new(
             "s-ws-switch".into(),
             Arc::new(InMemoryStorage::new()) as Arc<dyn Storage>,
             Some(true),
             workspace_root.clone(),
-            vec!["secrets/**".to_owned()],
+            vec!["secrets/**".to_owned(), "*/secrets/**".to_owned()],
         );
+        let content = blocked
+            .iter()
+            .chain(allowed.iter())
+            .map(|(p, display)| make_local(p, display))
+            .collect();
         let mut req = ModelRequest {
             model: "claude-sonnet-4-5".into(),
             system: None,
@@ -787,12 +814,7 @@ async fn local_file_hydration_rechecks_relative_display_path_after_workspace_swi
                 role: Role::Tool,
                 content: vec![ContentBlock::ToolResult {
                     tool_use_id: "tu_ws".into(),
-                    content: vec![
-                        make_local(&secret_png, "secrets/leak.png".into()),
-                        make_local(&plain_png, "screen.png".into()),
-                        // 绝对展示路径不按工作区内相对语义解释，不应误伤
-                        make_local(&plain_png, plain_png.to_string_lossy().into_owned()),
-                    ],
+                    content,
                     is_error: false,
                 }],
             }],
@@ -806,16 +828,18 @@ async fn local_file_hydration_rechecks_relative_display_path_after_workspace_swi
         let ContentBlock::ToolResult { content, .. } = &req.messages[0].content[0] else {
             panic!("expected tool_result");
         };
-        assert!(
-            matches!(&content[0], ToolResultContent::Text(txt)
-                if txt.contains("secrets/leak.png") && txt.contains("local image cleaned up or missing")),
-            "workspace_root={workspace_root:?} 时受保护图应降级，实际: {:?}",
-            content[0]
-        );
-        for item in &content[1..] {
+        let (blocked_out, allowed_out) = content.split_at(blocked.len());
+        for (item, (_, display)) in blocked_out.iter().zip(&blocked) {
+            assert!(
+                matches!(item, ToolResultContent::Text(txt)
+                    if txt.contains("local image cleaned up or missing")),
+                "workspace_root={workspace_root:?} 时受保护图 {display} 应降级，实际: {item:?}"
+            );
+        }
+        for (item, (_, display)) in allowed_out.iter().zip(&allowed) {
             assert!(
                 matches!(item, ToolResultContent::Image(ImageSource::Base64 { .. })),
-                "workspace_root={workspace_root:?} 时普通图应正常水化，实际: {item:?}"
+                "workspace_root={workspace_root:?} 时普通图 {display} 应正常水化，实际: {item:?}"
             );
         }
     }

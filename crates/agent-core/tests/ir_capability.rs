@@ -2601,6 +2601,26 @@ fn storage_spi_attachment_defaults_fail_explicitly_and_noop_storage_overrides() 
     .expect("NoopStorage 空附件回注路径应成功");
     assert_eq!(msg.seq, 0);
     assert!(atts.is_empty());
+    assert!(matches!(
+        block_on_with_timeout(
+            noop.persist_user_message_with_attachments(
+                "s1",
+                Vec::new(),
+                100,
+                Box::new(|_| Message {
+                    role: Role::User,
+                    content: vec![ContentBlock::Image {
+                        source: ImageSource::Base64 {
+                            media_type: "image/png".into(),
+                            data: "AAAA".into(),
+                        },
+                    }],
+                }),
+            ),
+            Duration::from_secs(1),
+        ),
+        Err(CoreError::InvalidInput { .. })
+    ));
 
     assert!(matches!(
         block_on_with_timeout(

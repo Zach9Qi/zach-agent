@@ -253,13 +253,21 @@ fn format_byte_limit_label(max_bytes: usize) -> String {
     }
 }
 
-/// 把工具记录的工作区相对展示路径规范为 `/` 分隔的相对路径；绝对路径、盘符或含 `.`/`..` 片段时返回 `None`。
+/// 把工具记录的工作区相对展示路径规范为 `/` 分隔的相对路径；绝对路径或含空/`.`/`..` 片段时返回 `None`。
+///
+/// 只在 Windows 上把 `\` 视作分隔符并拒绝 `:`（盘符与 NTFS 备用数据流）；Unix 上 `:` 与 `\` 是合法文件名字符，
+/// 必须原样参与相对规则匹配，否则含这类字符的受保护路径会在工作区切换后漏检。
 fn normalize_workspace_relative_hint(hint: &str) -> Option<String> {
-    let slash = hint.trim().replace('\\', "/");
-    if slash.is_empty()
-        || slash.starts_with('/')
-        || slash.contains(':')
-        || Path::new(hint).is_absolute()
+    if hint.is_empty() || Path::new(hint).is_absolute() {
+        return None;
+    }
+    let slash = if cfg!(windows) {
+        hint.replace('\\', "/")
+    } else {
+        hint.to_owned()
+    };
+    if slash.starts_with('/')
+        || (cfg!(windows) && slash.contains(':'))
         || slash
             .split('/')
             .any(|seg| seg.is_empty() || seg == "." || seg == "..")
