@@ -234,10 +234,8 @@ impl Storage for NoopStorage {
 
     fn cleanup_attachments<'a>(
         &'a self,
-        _retention_days: u32,
         _max_total_bytes: u64,
         _running_session_ids: &'a [String],
-        _now_ms: i64,
     ) -> BoxFuture<'a, Result<AttachmentCleanupReport, CoreError>> {
         Box::pin(std::future::ready(Ok(AttachmentCleanupReport::default())))
     }

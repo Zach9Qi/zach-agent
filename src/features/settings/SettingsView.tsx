@@ -23,7 +23,6 @@ import type {
 } from "@/types/ipc-provider";
 import type { TerminalShellPreference, TerminalShellsDto } from "@/types/ipc-terminal";
 
-import { AttachmentRetentionGroup } from "./AttachmentRetentionGroup";
 import { CompactionSettingsGroup } from "./CompactionSettingsGroup";
 import { ExecutionStepsGroup } from "./ExecutionStepsGroup";
 import type { RefreshProviderModelsOutcome } from "./provider-profile-draft";
@@ -61,7 +60,6 @@ export interface SettingsRuntimeSlice {
   onSetCompactionSettings?: (
     input: SetCompactionSettingsInput,
   ) => Promise<RuntimeStatusDto | undefined>;
-  onSetAttachmentRetentionDays?: (retentionDays: number) => Promise<RuntimeStatusDto | undefined>;
 }
 
 export interface SettingsSecuritySlice {
@@ -184,9 +182,6 @@ export function SettingsView({
     : currentTab === "general";
   const showGeneralCompaction = isSearching
     ? searchMatch.generalCompaction
-    : currentTab === "general";
-  const showGeneralAttachment = isSearching
-    ? searchMatch.generalAttachment
     : currentTab === "general";
   const showGeneralTerminal = isSearching
     ? searchMatch.generalTerminal
@@ -372,16 +367,6 @@ export function SettingsView({
                         runtimeStatus={runtimeStatus}
                         runtimeLoading={runtimeLoading}
                         onSetCompactionSettings={runtime.onSetCompactionSettings ?? NOOP_ASYNC_VOID}
-                      />
-                    </div>
-                    <div hidden={!showGeneralAttachment}>
-                      <AttachmentRetentionGroup
-                        isDesktop={isDesktop}
-                        runtimeStatus={runtimeStatus}
-                        runtimeLoading={runtimeLoading}
-                        onSetAttachmentRetentionDays={
-                          runtime.onSetAttachmentRetentionDays ?? NOOP_ASYNC_VOID
-                        }
                       />
                     </div>
                     <div hidden={!showGeneralTerminal}>

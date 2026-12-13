@@ -6,9 +6,8 @@ use agent_runtime::{
     PickImageFilesInput, PickedImageFileDto, PickedImageFilesDto, PlatformDto, ProtocolKindDto,
     ProviderPresetDto, ProviderPresetIdDto, ProviderProfileDto, ReasoningEffortDto,
     ResolvedModelMetaDto, RunFinishedOutcomeDto, RuntimeStatusDto, SaveProviderProfileInput,
-    SaveSecurityPolicyInput, SendMessageInput, SessionAttachmentDto,
-    SetAttachmentRetentionDaysInput, StartRunAck, StopReasonDto, SyncProviderModelsInput,
-    TokenUsageDto, list_provider_preset_dtos, to_ipc_error,
+    SaveSecurityPolicyInput, SendMessageInput, SessionAttachmentDto, StartRunAck, StopReasonDto,
+    SyncProviderModelsInput, TokenUsageDto, list_provider_preset_dtos, to_ipc_error,
 };
 use serde_json::{Value, json};
 
@@ -58,7 +57,6 @@ fn runtime_status_dto_serializes_with_exact_camel_case_keys_and_no_secret_fields
         max_steps: None,
         auto_compact_enabled: true,
         auto_compact_threshold_percent: 85,
-        attachment_retention_days: 30,
     };
     let val = serde_json::to_value(&dto).unwrap();
     assert_eq!(
@@ -66,7 +64,6 @@ fn runtime_status_dto_serializes_with_exact_camel_case_keys_and_no_secret_fields
         [
             "activeModel",
             "activeProfileId",
-            "attachmentRetentionDays",
             "autoCompactEnabled",
             "autoCompactThresholdPercent",
             "favoriteModels",
@@ -408,7 +405,6 @@ fn send_message_and_cancel_run_inputs_enforce_camel_case_and_deny_unknown_fields
             width: 320,
             height: 200,
             created_at_ms: 1_733_100_010_000,
-            expired_at_ms: None,
         }],
     })
     .unwrap();
@@ -904,8 +900,6 @@ fn multimodal_image_attachment_dtos_match_wire_contract_with_zero_json_null() {
     }))
     .unwrap();
     let _: PickImageFilesInput = serde_json::from_value(json!({})).unwrap();
-    let _: SetAttachmentRetentionDaysInput =
-        serde_json::from_value(json!({ "retentionDays": 30 })).unwrap();
 
     let active = serde_json::to_value(AttachmentDataDto {
         status: AttachmentDataStatusDto::Active,
@@ -915,13 +909,13 @@ fn multimodal_image_attachment_dtos_match_wire_contract_with_zero_json_null() {
     assert_no_json_null(&active, "AttachmentDataDto::Active");
     assert_eq!(sorted_keys(&active), ["dataUrl", "status"]);
 
-    let expired = serde_json::to_value(AttachmentDataDto {
-        status: AttachmentDataStatusDto::Expired,
+    let missing = serde_json::to_value(AttachmentDataDto {
+        status: AttachmentDataStatusDto::Missing,
         data_url: None,
     })
     .unwrap();
-    assert_no_json_null(&expired, "AttachmentDataDto::Expired");
-    assert_eq!(sorted_keys(&expired), ["status"]);
+    assert_no_json_null(&missing, "AttachmentDataDto::Missing");
+    assert_eq!(sorted_keys(&missing), ["status"]);
 
     let picked = serde_json::to_value(PickedImageFilesDto {
         files: vec![PickedImageFileDto {

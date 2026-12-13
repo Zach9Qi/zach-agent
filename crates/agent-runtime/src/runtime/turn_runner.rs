@@ -1,6 +1,9 @@
 //! 单轮对话发起、运行前校验与工作区工具装配、后台 ReAct 执行循环及取消。
 
 mod background;
+#[cfg(test)]
+pub(super) mod prep;
+#[cfg(not(test))]
 mod prep;
 
 use std::sync::Arc;

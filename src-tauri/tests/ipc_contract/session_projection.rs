@@ -1,7 +1,8 @@
 use agent_core::{
-    AgentEvent, CompactionDetails, CompactionRecord, CompactionTriggerKind, ContentBlock, Message,
-    ModelResponse, ProtocolKind, ReasoningOpaque, Role, SessionAttachmentRecord, SessionRecord,
-    StopReason, StoredMessage, TokenUsage, ToolResultContent, TraceEntry, TraceStepStatus,
+    AgentEvent, AttachmentOrigin, CompactionDetails, CompactionRecord, CompactionTriggerKind,
+    ContentBlock, Message, ModelResponse, ProtocolKind, ReasoningOpaque, Role,
+    SessionAttachmentRecord, SessionRecord, StopReason, StoredMessage, TokenUsage,
+    ToolResultContent, TraceEntry, TraceStepStatus,
 };
 use agent_runtime::{
     ChatMessageDto, ChatMessageRoleDto, ChatStreamEnvelope, DeleteSessionAck, RenameSessionInput,
@@ -688,6 +689,9 @@ fn project_session_detail_with_attachments_projects_only_new_image_refs() {
                         seq_no: 1,
                         filename: "chart.png".into(),
                         media_type: "image/png".into(),
+                        byte_size: 1024,
+                        width: 640,
+                        height: 480,
                         reattached: false,
                     },
                     ContentBlock::Text {
@@ -709,6 +713,9 @@ fn project_session_detail_with_attachments_projects_only_new_image_refs() {
                         seq_no: 1,
                         filename: "chart.png".into(),
                         media_type: "image/png".into(),
+                        byte_size: 1024,
+                        width: 640,
+                        height: 480,
                         reattached: true,
                     },
                     ContentBlock::Text {
@@ -722,7 +729,8 @@ fn project_session_detail_with_attachments_projects_only_new_image_refs() {
     let records = vec![SessionAttachmentRecord {
         id: "att-1".into(),
         session_id: "s-img".into(),
-        seq_no: 1,
+        origin: AttachmentOrigin::User,
+        seq_no: Some(1),
         message_seq: 0,
         sha256: "deadbeef".into(),
         filename: "chart.png".into(),
@@ -731,10 +739,9 @@ fn project_session_detail_with_attachments_projects_only_new_image_refs() {
         width: 640,
         height: 480,
         created_at_ms: 1100,
-        expired_at_ms: None,
     }];
     let detail = project_session_detail_with_attachments(
-        session,
+        session.clone(),
         &messages,
         &[],
         &[],
@@ -756,7 +763,6 @@ fn project_session_detail_with_attachments_projects_only_new_image_refs() {
             width: 640,
             height: 480,
             created_at_ms: 1100,
-            expired_at_ms: None,
         }]
     );
     assert!(
@@ -767,4 +773,20 @@ fn project_session_detail_with_attachments_projects_only_new_image_refs() {
     assert_no_json_null(&json_val, "sessionDetailWithAttachments");
     assert!(json_val["messages"][0].get("attachments").is_some());
     assert!(json_val["messages"][1].get("attachments").is_none());
+
+    // 当 LRU 删除 session_attachments 行后（records 为空），仍从历史 ImageRef 还原用户附件元数据。
+    let detail_after_lru = project_session_detail_with_attachments(
+        session,
+        &messages,
+        &[],
+        &[],
+        &[],
+        None,
+        &[],
+        false,
+    );
+    assert_eq!(
+        detail_after_lru.messages[0].attachments,
+        detail.messages[0].attachments
+    );
 }

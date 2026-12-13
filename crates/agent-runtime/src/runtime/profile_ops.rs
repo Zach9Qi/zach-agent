@@ -106,7 +106,6 @@ impl ChatRuntime {
             max_steps: settings.max_steps,
             auto_compact_enabled: settings.auto_compact_enabled,
             auto_compact_threshold_percent: settings.auto_compact_threshold_percent,
-            attachment_retention_days: settings.attachment_retention_days,
         }
     }
 

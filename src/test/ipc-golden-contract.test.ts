@@ -1064,7 +1064,6 @@ const EXPECTED_TAURI_COMMANDS = [
   "save_security_policy",
   "send_message",
   "set_active_model",
-  "set_attachment_retention_days",
   "set_compaction_settings",
   "set_max_steps",
   "set_model_favorite",

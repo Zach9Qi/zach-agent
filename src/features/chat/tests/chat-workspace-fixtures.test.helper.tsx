@@ -19,7 +19,6 @@ export const readyStatus: RuntimeStatusDto = {
   maxSteps: null,
   autoCompactEnabled: true,
   autoCompactThresholdPercent: 85,
-  attachmentRetentionDays: 30,
   providerPresets: [],
   favoriteModels: [],
   recentModels: [],

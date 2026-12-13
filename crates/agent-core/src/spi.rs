@@ -368,7 +368,20 @@ pub trait Storage: Send + Sync {
         })))
     }
 
-    /// 列举指定会话的全部附件元数据（含已过期墓碑，按 `seq_no ASC` 排序）。
+    /// 将无本地原件的工具图片原子外置落盘为 `origin = 'tool'` 会话媒体记录（不分配用户侧 `#N` 序号）。
+    fn persist_tool_attachment<'a>(
+        &'a self,
+        _session_id: &'a str,
+        _message_seq: u64,
+        _attachment: NewAttachment,
+        _created_at_ms: i64,
+    ) -> BoxFuture<'a, Result<SessionAttachmentRecord, CoreError>> {
+        Box::pin(std::future::ready(Err(CoreError::Storage {
+            message: "当前存储后端不支持工具图片附件落盘".into(),
+        })))
+    }
+
+    /// 列举指定会话的全部附件元数据（用户图按 `seq_no ASC`、工具图紧随其后按写入序排列）。
     fn list_session_attachments<'a>(
         &'a self,
         _session_id: &'a str,
@@ -389,13 +402,11 @@ pub trait Storage: Send + Sync {
         })))
     }
 
-    /// 执行 TTL 过期、总配额 LRU 淘汰与孤儿/`.tmp` 清理。
+    /// 执行总配额 LRU 淘汰与启动期 Mark-and-Sweep 孤儿/`.tmp` 清理。
     fn cleanup_attachments<'a>(
         &'a self,
-        _retention_days: u32,
         _max_total_bytes: u64,
         _running_session_ids: &'a [String],
-        _now_ms: i64,
     ) -> BoxFuture<'a, Result<AttachmentCleanupReport, CoreError>> {
         Box::pin(std::future::ready(Err(CoreError::Storage {
             message: "当前存储后端不支持图片附件清理".into(),

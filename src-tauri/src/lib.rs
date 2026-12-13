@@ -319,9 +319,7 @@ pub fn configure_builder<R: tauri::Runtime>(
             let cleanup_handle = app.handle().clone();
             drop(tauri::async_runtime::spawn(async move {
                 if let Some(runtime) = cleanup_handle.try_state::<ChatRuntime>()
-                    && let Err(_err) = runtime
-                        .cleanup_attachments_now(agent_core::now_unix_ms())
-                        .await
+                    && let Err(_err) = runtime.cleanup_attachments_now().await
                 {
                     // 非致命：首次初始化或无持久存储测试态下不阻断窗口启动。
                 }
@@ -364,7 +362,6 @@ pub fn configure_builder<R: tauri::Runtime>(
             commands::get_attachment_data,
             commands::pick_image_files,
             commands::watch_image_drops,
-            commands::set_attachment_retention_days,
             commands::terminal_create,
             commands::terminal_attach,
             commands::terminal_watch_status,

@@ -1024,8 +1024,8 @@ async fn in_memory_storage_attachments_validation_and_dedup_parity() {
             ],
             1_000_000,
             Box::new(move |recs| {
-                assert_eq!((recs[0].seq_no, recs[0].message_seq), (1, 0));
-                assert_eq!((recs[1].seq_no, recs[1].message_seq), (2, 0));
+                assert_eq!((recs[0].seq_no, recs[0].message_seq), (Some(1), 0));
+                assert_eq!((recs[1].seq_no, recs[1].message_seq), (Some(2), 0));
                 assert_eq!(recs[0].filename, "img1.png");
                 Message {
                     role: Role::User,
@@ -1107,7 +1107,7 @@ async fn in_memory_storage_attachments_rewind_and_delete_parity() {
         )
         .await
         .unwrap();
-    assert_eq!((m1.seq, a1[0].seq_no), (1, 2));
+    assert_eq!((m1.seq, a1[0].seq_no), (1, Some(2)));
 
     let (_, a_s2) = storage
         .persist_user_message_with_attachments(
@@ -1141,10 +1141,7 @@ async fn in_memory_storage_attachments_rewind_and_delete_parity() {
         1
     );
     assert_eq!(
-        storage
-            .cleanup_attachments(0, 10_000_000, &[], 1_000_250)
-            .await
-            .unwrap(),
+        storage.cleanup_attachments(10_000_000, &[]).await.unwrap(),
         AttachmentCleanupReport::default(),
         "rewind_session_to 必须在事务内直接回收无引用 blob，不得滞留到 cleanup_attachments"
     );
@@ -1165,7 +1162,7 @@ async fn in_memory_storage_attachments_rewind_and_delete_parity() {
         )
         .await
         .unwrap();
-    assert_eq!(a1_new[0].seq_no, 2);
+    assert_eq!(a1_new[0].seq_no, Some(2));
 
     assert!(storage.delete_session("s2").await.unwrap());
     assert_eq!(
@@ -1173,10 +1170,7 @@ async fn in_memory_storage_attachments_rewind_and_delete_parity() {
         None
     );
     assert_eq!(
-        storage
-            .cleanup_attachments(0, 10_000_000, &[], 1_000_400)
-            .await
-            .unwrap(),
+        storage.cleanup_attachments(10_000_000, &[]).await.unwrap(),
         AttachmentCleanupReport::default(),
         "delete_session 必须在当次清理内直接回收 s2 独享 blob"
     );
@@ -1187,106 +1181,464 @@ async fn in_memory_storage_attachments_rewind_and_delete_parity() {
 }
 
 #[tokio::test]
-async fn in_memory_storage_attachments_ttl_and_lru_cleanup_parity() {
-    use agent_core::{AttachmentCleanupReport, AttachmentContent, Message, NewAttachment, Role};
+async fn in_memory_storage_attachments_lru_tool_before_user_and_counter_parity() {
+    use agent_core::{
+        AttachmentCleanupReport, AttachmentContent, AttachmentOrigin, ContentBlock, Message,
+        NewAttachment, Role,
+    };
 
     use crate::InMemoryStorage;
 
     let storage = InMemoryStorage::new();
-    for (sid, ts) in [
-        ("s3-ttl", 100_000),
-        ("s4-lru", 900_000),
-        ("s1-new", 1_000_000),
-        ("s5-run", 50_000),
-    ] {
+    for (sid, ts) in [("s-old", 100_000), ("s-new", 900_000), ("s-run", 50_000)] {
         storage
             .create_session(mk_parity_session(sid, ts))
             .await
             .unwrap();
     }
 
-    let seed = |sid: &'static str, salt: u8, ts: i64| {
-        let storage = &storage;
-        async move {
-            storage
-                .persist_user_message_with_attachments(
-                    sid,
-                    vec![NewAttachment {
-                        filename: format!("{sid}.png"),
-                        media_type: "image/png".into(),
-                        bytes: mk_parity_png(salt),
+    let (_, a_old_user) = storage
+        .persist_user_message_with_attachments(
+            "s-old",
+            vec![NewAttachment {
+                filename: "u1.png".into(),
+                media_type: "image/png".into(),
+                bytes: mk_parity_png(4),
+            }],
+            100_000,
+            Box::new(|recs| {
+                let rec = &recs[0];
+                Message {
+                    role: Role::User,
+                    content: vec![ContentBlock::ImageRef {
+                        attachment_id: rec.id.clone(),
+                        seq_no: rec.seq_no.unwrap(),
+                        filename: rec.filename.clone(),
+                        media_type: rec.media_type.clone(),
+                        byte_size: rec.byte_size,
+                        width: rec.width,
+                        height: rec.height,
+                        reattached: false,
                     }],
-                    ts,
-                    Box::new(|_| Message {
-                        role: Role::User,
-                        content: Vec::new(),
-                    }),
-                )
-                .await
-                .unwrap()
-                .1
-        }
-    };
-    let a_s3 = seed("s3-ttl", 4, 100_000).await;
-    let a_s4 = seed("s4-lru", 5, 900_000).await;
-    let _a_s1 = seed("s1-new", 1, 1_000_000).await;
-    let a_s5 = seed("s5-run", 6, 50_000).await;
+                }
+            }),
+        )
+        .await
+        .unwrap();
+    let a_old_tool = storage
+        .persist_tool_attachment(
+            "s-old",
+            1,
+            NewAttachment {
+                filename: "t1.png".into(),
+                media_type: "image/png".into(),
+                bytes: mk_parity_png(5),
+            },
+            100_000,
+        )
+        .await
+        .unwrap();
+    assert_eq!(a_old_tool.origin, AttachmentOrigin::Tool);
+    assert_eq!(a_old_tool.seq_no, None);
 
-    let day_ms: i64 = 86_400_000;
-    let running = vec!["s5-run".to_owned()];
+    let (_, _a_new) = storage
+        .persist_user_message_with_attachments(
+            "s-new",
+            vec![NewAttachment {
+                filename: "new.png".into(),
+                media_type: "image/png".into(),
+                bytes: mk_parity_png(1),
+            }],
+            900_000,
+            Box::new(|_| Message {
+                role: Role::User,
+                content: Vec::new(),
+            }),
+        )
+        .await
+        .unwrap();
+    let (_, a_run) = storage
+        .persist_user_message_with_attachments(
+            "s-run",
+            vec![NewAttachment {
+                filename: "run.png".into(),
+                media_type: "image/png".into(),
+                bytes: mk_parity_png(6),
+            }],
+            50_000,
+            Box::new(|_| Message {
+                role: Role::User,
+                content: Vec::new(),
+            }),
+        )
+        .await
+        .unwrap();
+
+    let running = vec!["s-run".to_owned()];
     assert_eq!(
-        storage
-            .cleanup_attachments(1, 10_000_000, &running, 100_000 + day_ms)
-            .await
-            .unwrap(),
-        AttachmentCleanupReport::default()
-    );
-    let ttl_now = 100_000 + day_ms + 1;
-    assert_eq!(
-        storage
-            .cleanup_attachments(1, 10_000_000, &running, ttl_now)
-            .await
-            .unwrap(),
+        storage.cleanup_attachments(102, &running).await.unwrap(),
         AttachmentCleanupReport {
-            expired_attachments: 1,
+            deleted_attachments: 1,
             deleted_blobs: 1,
             reclaimed_bytes: 34,
             deleted_orphan_files: 0,
         }
     );
-    assert!(matches!(
-        storage
-            .load_attachment("s3-ttl", &a_s3[0].id)
-            .await
-            .unwrap(),
-        Some(AttachmentContent::Expired { .. })
-    ));
-
-    // 配额 68B（2 * 34B）按 updated_at_ms ASC 淘汰 s4-lru，保留 s1-new 与运行中 s5-run
     assert_eq!(
         storage
-            .cleanup_attachments(0, 68, &running, ttl_now + 500)
+            .load_attachment("s-old", &a_old_tool.id)
             .await
             .unwrap(),
-        AttachmentCleanupReport {
-            expired_attachments: 1,
-            deleted_blobs: 1,
-            reclaimed_bytes: 34,
-            deleted_orphan_files: 0,
-        }
+        None
     );
     assert!(matches!(
         storage
-            .load_attachment("s4-lru", &a_s4[0].id)
-            .await
-            .unwrap(),
-        Some(AttachmentContent::Expired { .. })
-    ));
-    assert!(matches!(
-        storage
-            .load_attachment("s5-run", &a_s5[0].id)
+            .load_attachment("s-old", &a_old_user[0].id)
             .await
             .unwrap(),
         Some(AttachmentContent::Active { .. })
     ));
+
+    assert_eq!(
+        storage.cleanup_attachments(68, &running).await.unwrap(),
+        AttachmentCleanupReport {
+            deleted_attachments: 1,
+            deleted_blobs: 1,
+            reclaimed_bytes: 34,
+            deleted_orphan_files: 0,
+        }
+    );
+    let (_, a_old_u2) = storage
+        .persist_user_message_with_attachments(
+            "s-old",
+            vec![NewAttachment {
+                filename: "u2.png".into(),
+                media_type: "image/png".into(),
+                bytes: mk_parity_png(7),
+            }],
+            950_000,
+            Box::new(|_| Message {
+                role: Role::User,
+                content: Vec::new(),
+            }),
+        )
+        .await
+        .unwrap();
+    assert_eq!(a_old_u2[0].seq_no, Some(2));
+    assert!(matches!(
+        storage
+            .load_attachment("s-run", &a_run[0].id)
+            .await
+            .unwrap(),
+        Some(AttachmentContent::Active { .. })
+    ));
+}
+
+#[tokio::test]
+async fn in_memory_storage_tool_attachment_validation_and_origin_ordering_parity() {
+    use agent_core::{AttachmentOrigin, CoreError, NewAttachment};
+
+    use crate::InMemoryStorage;
+
+    let storage = InMemoryStorage::new();
+    assert!(matches!(
+        storage
+            .persist_tool_attachment(
+                " ",
+                0,
+                NewAttachment {
+                    filename: "x.png".into(),
+                    media_type: "image/png".into(),
+                    bytes: mk_parity_png(1),
+                },
+                10,
+            )
+            .await
+            .unwrap_err(),
+        CoreError::InvalidInput { .. }
+    ));
+    assert!(matches!(
+        storage
+            .persist_tool_attachment(
+                "missing-sess",
+                0,
+                NewAttachment {
+                    filename: "x.png".into(),
+                    media_type: "image/png".into(),
+                    bytes: mk_parity_png(2),
+                },
+                10,
+            )
+            .await
+            .unwrap_err(),
+        CoreError::Storage { .. }
+    ));
+
+    storage
+        .create_session(mk_parity_session("s-ord", 200_000))
+        .await
+        .unwrap();
+    assert!(matches!(
+        storage
+            .persist_tool_attachment(
+                "s-ord",
+                0,
+                NewAttachment {
+                    filename: "bad.png".into(),
+                    media_type: "image/png".into(),
+                    bytes: b"bad".to_vec(),
+                },
+                200_010,
+            )
+            .await
+            .unwrap_err(),
+        CoreError::InvalidInput { .. }
+    ));
+    assert!(
+        storage
+            .list_session_attachments("s-ord")
+            .await
+            .unwrap()
+            .is_empty()
+    );
+
+    let t0 = storage
+        .persist_tool_attachment(
+            "s-ord",
+            0,
+            NewAttachment {
+                filename: "t0.png".into(),
+                media_type: "image/png".into(),
+                bytes: mk_parity_png(3),
+            },
+            200_100,
+        )
+        .await
+        .unwrap();
+    let (_, u1) = storage
+        .persist_user_message_with_attachments(
+            "s-ord",
+            vec![NewAttachment {
+                filename: "u1.png".into(),
+                media_type: "image/png".into(),
+                bytes: mk_parity_png(4),
+            }],
+            200_200,
+            Box::new(|recs| agent_core::Message {
+                role: agent_core::Role::User,
+                content: vec![agent_core::ContentBlock::Text {
+                    text: recs[0].id.clone(),
+                }],
+            }),
+        )
+        .await
+        .unwrap();
+    let listed = storage.list_session_attachments("s-ord").await.unwrap();
+    assert_eq!(
+        listed
+            .iter()
+            .map(|r| (r.origin, r.seq_no, r.id.as_str()))
+            .collect::<Vec<_>>(),
+        vec![
+            (AttachmentOrigin::User, Some(1), u1[0].id.as_str()),
+            (AttachmentOrigin::Tool, None, t0.id.as_str()),
+        ]
+    );
+}
+
+#[tokio::test]
+async fn in_memory_storage_tool_attachment_id_collision_avoidance_parity() {
+    use agent_core::NewAttachment;
+
+    use crate::InMemoryStorage;
+
+    let storage = InMemoryStorage::new();
+    // 部分 tool 附件被 LRU 清除后，同 message_seq 再写不得产生 ID 冲突
+    storage
+        .create_session(mk_parity_session("s-id", 100_000))
+        .await
+        .unwrap();
+    let k0 = storage
+        .persist_tool_attachment(
+            "s-id",
+            1,
+            NewAttachment {
+                filename: "k0.png".into(),
+                media_type: "image/png".into(),
+                bytes: mk_parity_png(5),
+            },
+            100_000,
+        )
+        .await
+        .unwrap();
+    let k1 = storage
+        .persist_tool_attachment(
+            "s-id",
+            1,
+            NewAttachment {
+                filename: "k1.png".into(),
+                media_type: "image/png".into(),
+                bytes: mk_parity_png(6),
+            },
+            100_100,
+        )
+        .await
+        .unwrap();
+    storage
+        .cleanup_attachments(k0.byte_size, &[])
+        .await
+        .unwrap();
+    assert!(
+        storage
+            .load_attachment("s-id", &k0.id)
+            .await
+            .unwrap()
+            .is_none()
+    );
+    assert!(
+        storage
+            .load_attachment("s-id", &k1.id)
+            .await
+            .unwrap()
+            .is_some()
+    );
+    let k2 = storage
+        .persist_tool_attachment(
+            "s-id",
+            1,
+            NewAttachment {
+                filename: "k2.png".into(),
+                media_type: "image/png".into(),
+                bytes: mk_parity_png(7),
+            },
+            300_000,
+        )
+        .await
+        .unwrap();
+    assert_ne!(k2.id, k1.id);
+    assert!(
+        storage
+            .load_attachment("s-id", &k2.id)
+            .await
+            .unwrap()
+            .is_some()
+    );
+}
+
+#[tokio::test]
+async fn in_memory_storage_rewind_after_lru_recomputes_counter_and_reclaims_tools_parity() {
+    use agent_core::{ContentBlock, Message, NewAttachment, Role};
+
+    use crate::InMemoryStorage;
+
+    let storage = InMemoryStorage::new();
+    storage
+        .create_session(mk_parity_session("s-rw", 100_000))
+        .await
+        .unwrap();
+
+    // #1 写入后经 LRU 清掉 session_attachments 行（messages 保留 ImageRef(seq_no=1) 与计数器）
+    let (_, u1) = storage
+        .persist_user_message_with_attachments(
+            "s-rw",
+            vec![NewAttachment {
+                filename: "u1.png".into(),
+                media_type: "image/png".into(),
+                bytes: mk_parity_png(10),
+            }],
+            100_000,
+            Box::new(|recs| {
+                let rec = &recs[0];
+                Message {
+                    role: Role::User,
+                    content: vec![ContentBlock::ImageRef {
+                        attachment_id: rec.id.clone(),
+                        seq_no: rec.seq_no.expect("用户图必含 seq_no"),
+                        filename: rec.filename.clone(),
+                        media_type: rec.media_type.clone(),
+                        byte_size: rec.byte_size,
+                        width: rec.width,
+                        height: rec.height,
+                        reattached: false,
+                    }],
+                }
+            }),
+        )
+        .await
+        .unwrap();
+    assert_eq!(u1[0].seq_no, Some(1));
+    storage.cleanup_attachments(0, &[]).await.unwrap();
+
+    // 再写入 #2 与 tool 附件，随后回退至 msg_seq=1 应同时回收 u2 与 t2 并从 #1 后继续续编为 #2
+    let (_, u2) = storage
+        .persist_user_message_with_attachments(
+            "s-rw",
+            vec![NewAttachment {
+                filename: "u2.png".into(),
+                media_type: "image/png".into(),
+                bytes: mk_parity_png(11),
+            }],
+            100_100,
+            Box::new(|_| Message {
+                role: Role::User,
+                content: Vec::new(),
+            }),
+        )
+        .await
+        .unwrap();
+    assert_eq!(u2[0].seq_no, Some(2));
+    let t2 = storage
+        .persist_tool_attachment(
+            "s-rw",
+            1,
+            NewAttachment {
+                filename: "t2.png".into(),
+                media_type: "image/png".into(),
+                bytes: mk_parity_png(12),
+            },
+            100_200,
+        )
+        .await
+        .unwrap();
+
+    storage.rewind_session_to("s-rw", 1, 1).await.unwrap();
+    assert!(
+        storage
+            .load_attachment("s-rw", &u2[0].id)
+            .await
+            .unwrap()
+            .is_none()
+    );
+    assert!(
+        storage
+            .load_attachment("s-rw", &t2.id)
+            .await
+            .unwrap()
+            .is_none()
+    );
+    assert!(
+        storage
+            .list_session_attachments("s-rw")
+            .await
+            .unwrap()
+            .is_empty()
+    );
+
+    let (_, u_after) = storage
+        .persist_user_message_with_attachments(
+            "s-rw",
+            vec![NewAttachment {
+                filename: "u_after.png".into(),
+                media_type: "image/png".into(),
+                bytes: mk_parity_png(13),
+            }],
+            100_300,
+            Box::new(|_| Message {
+                role: Role::User,
+                content: Vec::new(),
+            }),
+        )
+        .await
+        .unwrap();
+    assert_eq!(u_after[0].seq_no, Some(2));
 }

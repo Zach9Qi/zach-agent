@@ -1,10 +1,10 @@
-//! 通用运行偏好配置管理与原子落盘（`settings.json`，契约见 ADR-0021 第 1 节、ADR-0022 第 7 节、ADR-0025 第 1 节与 ADR-0030 第 4 节）。
+//! 通用运行偏好配置管理与原子落盘（`settings.json`，契约见 ADR-0021 第 1 节、ADR-0022 第 7 节与 ADR-0025 第 1 节）。
 //!
 //! 约束：
 //! - 缺失、损坏、含未知字段或非对象 JSON 时回退默认
-//!   `{ maxSteps: null, reasoningEffort: null, terminalShell: null, autoCompactEnabled: true, autoCompactThresholdPercent: 85, attachmentRetentionDays: 30 }`；
+//!   `{ maxSteps: null, reasoningEffort: null, terminalShell: null, autoCompactEnabled: true, autoCompactThresholdPercent: 85 }`；
 //! - 加载路径中越界的 `maxSteps`、非跨协议通用档位的 `reasoningEffort` 与未知 `terminalShell` 字符串重置为 `None`，
-//!   越界的 `autoCompactThresholdPercent` 静默回落 `85`，越界或非整数的 `attachmentRetentionDays` 静默回落 `30`，
+//!   越界的 `autoCompactThresholdPercent` 静默回落 `85`，
 //!   均不报错也不波及同文件其余有效字段。
 
 use std::fs;
@@ -26,12 +26,6 @@ pub const MIN_MAX_STEPS: u32 = 1;
 /// 单轮最大执行步数允许最大值（ADR-0014 决策 7）。
 pub const MAX_MAX_STEPS: u32 = 1_000;
 
-/// 附件保留天数默认值（天，ADR-0030 第 4 节）。
-pub const DEFAULT_ATTACHMENT_RETENTION_DAYS: u32 = 30;
-
-/// 附件保留天数允许最大值（天，`0` 表示永久保留，ADR-0030 第 4 节）。
-pub const MAX_ATTACHMENT_RETENTION_DAYS: u32 = 365;
-
 const fn default_auto_compact_enabled() -> bool {
     true
 }
@@ -42,10 +36,6 @@ const fn default_auto_compact_threshold_percent() -> u8 {
 
 const fn default_loaded_auto_compact_threshold_percent() -> u64 {
     DEFAULT_AUTO_COMPACT_THRESHOLD_PERCENT as u64
-}
-
-const fn default_attachment_retention_days() -> u32 {
-    DEFAULT_ATTACHMENT_RETENTION_DAYS
 }
 
 /// 落盘至 `settings.json` 的通用运行偏好配置。
@@ -62,8 +52,6 @@ pub struct AppSettingsConfig {
     pub auto_compact_enabled: bool,
     #[serde(default = "default_auto_compact_threshold_percent")]
     pub auto_compact_threshold_percent: u8,
-    #[serde(default = "default_attachment_retention_days")]
-    pub attachment_retention_days: u32,
 }
 
 impl Default for AppSettingsConfig {
@@ -74,7 +62,6 @@ impl Default for AppSettingsConfig {
             terminal_shell: None,
             auto_compact_enabled: default_auto_compact_enabled(),
             auto_compact_threshold_percent: default_auto_compact_threshold_percent(),
-            attachment_retention_days: default_attachment_retention_days(),
         }
     }
 }
@@ -116,17 +103,6 @@ pub fn validate_auto_compact_threshold_percent(raw: u8) -> Result<u8, IpcError> 
     }
 }
 
-/// 校验附件保留天数：`0` 表示永久保留，写盘期必须在 `0..=365` 内（ADR-0030 第 4 节）。
-pub fn validate_attachment_retention_days(raw: u32) -> Result<u32, IpcError> {
-    if raw <= MAX_ATTACHMENT_RETENTION_DAYS {
-        Ok(raw)
-    } else {
-        Err(IpcError::invalid_input(format!(
-            "附件保留天数须在 0 到 {MAX_ATTACHMENT_RETENTION_DAYS} 之间（0 表示永久保留），当前为 {raw}"
-        )))
-    }
-}
-
 /// 校验完整 `AppSettingsConfig` 并返回归一化副本。
 pub fn validate_app_settings_config(
     config: &AppSettingsConfig,
@@ -135,15 +111,12 @@ pub fn validate_app_settings_config(
     let reasoning_effort = validate_universal_reasoning_effort(config.reasoning_effort)?;
     let auto_compact_threshold_percent =
         validate_auto_compact_threshold_percent(config.auto_compact_threshold_percent)?;
-    let attachment_retention_days =
-        validate_attachment_retention_days(config.attachment_retention_days)?;
     Ok(AppSettingsConfig {
         max_steps,
         reasoning_effort,
         terminal_shell: config.terminal_shell,
         auto_compact_enabled: config.auto_compact_enabled,
         auto_compact_threshold_percent,
-        attachment_retention_days,
     })
 }
 
@@ -164,20 +137,9 @@ fn sanitize_loaded_settings_bounds(settings: &mut AppSettingsConfig) {
     {
         settings.auto_compact_threshold_percent = DEFAULT_AUTO_COMPACT_THRESHOLD_PERCENT;
     }
-    if settings.attachment_retention_days > MAX_ATTACHMENT_RETENTION_DAYS {
-        settings.attachment_retention_days = DEFAULT_ATTACHMENT_RETENTION_DAYS;
-    }
 }
 
-fn parse_loaded_attachment_retention_days(raw: Option<serde_json::Value>) -> u32 {
-    raw.and_then(|val| val.as_u64())
-        .and_then(|num| u32::try_from(num).ok())
-        .filter(|&days| days <= MAX_ATTACHMENT_RETENTION_DAYS)
-        .unwrap_or(DEFAULT_ATTACHMENT_RETENTION_DAYS)
-}
-
-/// 仅用于磁盘加载期的宽容反序列化视图：`terminalShell` 按原始字符串读入，未知值归 `None` 且不波及同文件其余字段；
-/// `attachmentRetentionDays` 按通用 JSON 值读入，越界、负数或非整数仅单字段回落 `30`。
+/// 仅用于磁盘加载期的宽容反序列化视图：`terminalShell` 按原始字符串读入，未知值归 `None` 且不波及同文件其余字段。
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct LoadedAppSettingsConfig {
@@ -191,14 +153,12 @@ struct LoadedAppSettingsConfig {
     auto_compact_enabled: bool,
     #[serde(default = "default_loaded_auto_compact_threshold_percent")]
     auto_compact_threshold_percent: u64,
-    #[serde(default)]
-    attachment_retention_days: Option<serde_json::Value>,
 }
 
 /// 从磁盘加载 `settings.json`；文件不存在、损坏、含未知字段或非对象时回退默认配置。
 ///
-/// 越界的 `maxSteps`、非通用 `reasoningEffort`、未知 `terminalShell` 字符串、越界的 `autoCompactThresholdPercent`
-/// 与越界/非整数的 `attachmentRetentionDays` 在加载期分别回退默认值且不报错。
+/// 越界的 `maxSteps`、非通用 `reasoningEffort`、未知 `terminalShell` 字符串与越界的 `autoCompactThresholdPercent`
+/// 在加载期分别回退默认值且不报错。
 #[must_use]
 pub fn load_settings_config_or_default(path: &Path) -> AppSettingsConfig {
     let Ok(text) = fs::read_to_string(path) else {
@@ -217,9 +177,6 @@ pub fn load_settings_config_or_default(path: &Path) -> AppSettingsConfig {
         auto_compact_enabled: raw.auto_compact_enabled,
         auto_compact_threshold_percent: u8::try_from(raw.auto_compact_threshold_percent)
             .unwrap_or(DEFAULT_AUTO_COMPACT_THRESHOLD_PERCENT),
-        attachment_retention_days: parse_loaded_attachment_retention_days(
-            raw.attachment_retention_days,
-        ),
     };
     sanitize_loaded_settings_bounds(&mut parsed);
     validate_app_settings_config(&parsed).unwrap_or_default()

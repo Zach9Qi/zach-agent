@@ -13,7 +13,6 @@ import {
 } from "../attachments/AttachmentViews";
 import {
   collectSessionAttachments,
-  isActiveModelVisionBlocked,
   MAX_IMAGES_PER_MESSAGE,
   pruneRemovedReferencedIds,
 } from "../attachments/image-attachments";
@@ -209,20 +208,12 @@ export function ChatComposer({
     disabled: isComposerBusy,
     slashMenuOpen: menuOpen,
     draft,
+    runtimeStatus: runtime.status,
     sessionAttachments,
     textareaRef,
     onDraftChange: conversation.onDraftChange,
   });
-  const visionBlocked = useMemo(
-    () =>
-      isActiveModelVisionBlocked(
-        runtime.status,
-        img.pendingAttachments.length,
-        draft.referencedAttachmentIds ?? [],
-        sessionAttachments,
-      ),
-    [draft.referencedAttachmentIds, img.pendingAttachments.length, runtime.status, sessionAttachments],
-  );
+  const { visionBlocked } = img;
 
   const submission = resolveComposerSubmission(draft);
   const canSend =

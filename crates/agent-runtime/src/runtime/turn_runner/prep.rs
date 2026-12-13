@@ -5,10 +5,10 @@ use std::num::NonZeroU32;
 use std::sync::Arc;
 
 use agent_core::{
-    ApprovalMode, ContentBlock, CredentialStore, FileSnapshotRecorder, Hook, LastStepUsage,
-    MAX_IMAGE_FILE_BYTES, MAX_IMAGES_PER_MESSAGE, Message, NewAttachment, ReasoningConfig,
-    ReasoningEffort, Role, SessionAttachmentRecord, SessionRecord, ShellKind, Storage, Tool,
-    TurnRequest, now_unix_ms, validate_new_attachments,
+    ApprovalMode, AttachmentContent, AttachmentOrigin, ContentBlock, CredentialStore,
+    FileSnapshotRecorder, Hook, LastStepUsage, MAX_IMAGE_FILE_BYTES, MAX_IMAGES_PER_MESSAGE,
+    Message, NewAttachment, ReasoningConfig, ReasoningEffort, Role, SessionAttachmentRecord,
+    SessionRecord, ShellKind, Storage, Tool, TurnRequest, now_unix_ms, validate_new_attachments,
 };
 use approval_policy::ApprovalPolicyEngine;
 use base64::Engine as _;
@@ -414,7 +414,7 @@ pub(super) fn parse_and_validate_new_attachments(
     Ok((decoded, first_name))
 }
 
-pub(super) async fn resolve_reattached_attachments(
+pub(in crate::runtime) async fn resolve_reattached_attachments(
     storage: &dyn Storage,
     session_id: &str,
     referenced_ids: &[String],
@@ -454,6 +454,7 @@ pub(super) async fn resolve_reattached_attachments(
         .collect();
     let att_by_id: HashMap<&str, &SessionAttachmentRecord> = session_attachments
         .iter()
+        .filter(|att| att.origin == AttachmentOrigin::User && att.seq_no.is_some())
         .map(|att| (att.id.as_str(), att))
         .collect();
 
@@ -471,10 +472,20 @@ pub(super) async fn resolve_reattached_attachments(
             }
         }
     }
-    if supports_vision == Some(false) && reattached.iter().any(|rec| rec.expired_at_ms.is_none()) {
-        return Err(IpcError::invalid_input(format!(
-            "当前模型 `{active_model}` 不支持视觉输入，无法回注历史图片，请切换至支持视觉的模型"
-        )));
+    if supports_vision == Some(false) && !reattached.is_empty() {
+        for rec in &reattached {
+            if matches!(
+                storage
+                    .load_attachment(session_id, &rec.id)
+                    .await
+                    .map_err(|err| to_ipc_error(&err))?,
+                Some(AttachmentContent::Active { .. })
+            ) {
+                return Err(IpcError::invalid_input(format!(
+                    "当前模型 `{active_model}` 不支持视觉输入，无法回注历史图片，请切换至支持视觉的模型"
+                )));
+            }
+        }
     }
     Ok(reattached)
 }
@@ -492,9 +503,12 @@ pub(super) fn build_user_attachment_message(
     {
         blocks.push(ContentBlock::ImageRef {
             attachment_id: rec.id.clone(),
-            seq_no: rec.seq_no,
+            seq_no: rec.seq_no.unwrap_or(0),
             filename: rec.filename.clone(),
             media_type: rec.media_type.clone(),
+            byte_size: rec.byte_size,
+            width: rec.width,
+            height: rec.height,
             reattached: is_reattached,
         });
     }

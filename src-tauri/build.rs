@@ -35,7 +35,6 @@ fn main() {
             "get_attachment_data",
             "pick_image_files",
             "watch_image_drops",
-            "set_attachment_retention_days",
             "terminal_create",
             "terminal_attach",
             "terminal_watch_status",

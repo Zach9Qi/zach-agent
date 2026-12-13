@@ -53,8 +53,7 @@ impl ImageHydrationHook {
                     media_type: record.media_type,
                     base64_data: STANDARD.encode(&bytes),
                 },
-                Some(AttachmentContent::Expired { .. } | AttachmentContent::Missing { .. })
-                | None => CachedAttachment::Unavailable,
+                Some(AttachmentContent::Missing { .. }) | None => CachedAttachment::Unavailable,
             };
             cache.insert(attachment_id.to_owned(), cached);
         }
@@ -89,6 +88,9 @@ impl Hook for ImageHydrationHook {
                         seq_no,
                         filename,
                         media_type: _,
+                        byte_size: _,
+                        width: _,
+                        height: _,
                         reattached,
                     } = block
                     else {
@@ -124,7 +126,7 @@ impl Hook for ImageHydrationHook {
                         CachedAttachment::Unavailable => {
                             hydrated.push(ContentBlock::Text {
                                 text: format!(
-                                    "[Image #{seq_no} | filename: {filename} | local image expired and cleaned up]"
+                                    "[Image #{seq_no} | filename: {filename} | local image cleaned up or missing]"
                                 ),
                             });
                         }

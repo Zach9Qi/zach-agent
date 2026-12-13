@@ -663,6 +663,9 @@ fn fails_closed_on_unhydrated_image_ref() {
         seq_no: 1,
         filename: "pic.png".into(),
         media_type: "image/png".into(),
+        byte_size: 0,
+        width: 0,
+        height: 0,
         reattached: false,
     };
     for (role, block) in [

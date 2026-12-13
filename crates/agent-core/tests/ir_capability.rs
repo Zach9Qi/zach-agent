@@ -2875,7 +2875,23 @@ fn storage_spi_attachment_defaults_fail_explicitly_and_noop_storage_overrides() 
     ));
     assert!(matches!(
         block_on_with_timeout(
-            stub.cleanup_attachments(30, 500 * 1024 * 1024, &[], 100),
+            stub.cleanup_attachments(500 * 1024 * 1024, &[]),
+            Duration::from_secs(1),
+        ),
+        Err(CoreError::Storage { .. })
+    ));
+    assert!(matches!(
+        block_on_with_timeout(
+            stub.persist_tool_attachment(
+                "s1",
+                0,
+                NewAttachment {
+                    filename: "shot.png".into(),
+                    media_type: "image/png".into(),
+                    bytes: test_png(10, 10),
+                },
+                100,
+            ),
             Duration::from_secs(1),
         ),
         Err(CoreError::Storage { .. })
@@ -2894,7 +2910,7 @@ fn storage_spi_attachment_defaults_fail_explicitly_and_noop_storage_overrides() 
     );
     assert_eq!(
         block_on_with_timeout(
-            noop.cleanup_attachments(30, 500 * 1024 * 1024, &[], 100),
+            noop.cleanup_attachments(500 * 1024 * 1024, &[]),
             Duration::from_secs(1),
         )
         .unwrap(),
@@ -2965,9 +2981,33 @@ fn image_ref_block_serde_roundtrip_and_default_reattached() {
         seq_no: 1,
         filename: "screenshot.png".into(),
         media_type: "image/png".into(),
+        byte_size: 0,
+        width: 0,
+        height: 0,
         reattached: false,
     };
-    let encoded_normal = serde_json::to_value(&normal).expect("serialize ImageRef");
+    let legacy_json = json!({
+        "type": "image_ref",
+        "attachment_id": "att-1",
+        "seq_no": 1,
+        "filename": "screenshot.png",
+        "media_type": "image/png"
+    });
+    let decoded_normal: ContentBlock =
+        serde_json::from_value(legacy_json).expect("deserialize legacy defaults");
+    assert_eq!(decoded_normal, normal);
+
+    let with_dims = ContentBlock::ImageRef {
+        attachment_id: "att-1".into(),
+        seq_no: 1,
+        filename: "screenshot.png".into(),
+        media_type: "image/png".into(),
+        byte_size: 4096,
+        width: 1280,
+        height: 720,
+        reattached: false,
+    };
+    let encoded_normal = serde_json::to_value(&with_dims).expect("serialize ImageRef");
     assert_eq!(
         encoded_normal,
         json!({
@@ -2975,19 +3015,22 @@ fn image_ref_block_serde_roundtrip_and_default_reattached() {
             "attachment_id": "att-1",
             "seq_no": 1,
             "filename": "screenshot.png",
-            "media_type": "image/png"
+            "media_type": "image/png",
+            "byte_size": 4096,
+            "width": 1280,
+            "height": 720
         })
     );
     assert!(encoded_normal.get("reattached").is_none());
-    let decoded_normal: ContentBlock =
-        serde_json::from_value(encoded_normal).expect("deserialize default reattached");
-    assert_eq!(decoded_normal, normal);
 
     let reattached = ContentBlock::ImageRef {
         attachment_id: "att-2".into(),
         seq_no: 2,
         filename: "chart.webp".into(),
         media_type: "image/webp".into(),
+        byte_size: 1024,
+        width: 64,
+        height: 64,
         reattached: true,
     };
     let encoded_reattached = serde_json::to_value(&reattached).expect("serialize reattached");

@@ -26,6 +26,7 @@ pub(super) struct InMemoryStoreInner {
     pub(super) compactions: HashMap<String, Vec<CompactionRecord>>,
     attachment_blobs: HashMap<String, InMemoryAttachmentBlob>,
     session_attachments: HashMap<String, Vec<SessionAttachmentRecord>>,
+    pub(super) attachment_seq_counters: HashMap<String, u32>,
 }
 
 /// 进程内权威会话存储：实现 `agent_core::Storage`，完整保存 IR 历史与 `ReasoningOpaque`。
@@ -40,6 +41,13 @@ impl InMemoryStorage {
     #[must_use]
     pub fn new() -> Self {
         Self::default()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn clear_attachment_blobs_for_test(&self) {
+        if let Ok(mut guard) = self.inner.write() {
+            guard.attachment_blobs.clear();
+        }
     }
 }
 
@@ -222,6 +230,18 @@ impl Storage for InMemoryStorage {
         })
     }
 
+    fn persist_tool_attachment<'a>(
+        &'a self,
+        session_id: &'a str,
+        message_seq: u64,
+        attachment: NewAttachment,
+        created_at_ms: i64,
+    ) -> BoxFuture<'a, Result<SessionAttachmentRecord, CoreError>> {
+        Box::pin(async move {
+            self.persist_tool_attachment_sync(session_id, message_seq, attachment, created_at_ms)
+        })
+    }
+
     fn list_session_attachments<'a>(
         &'a self,
         session_id: &'a str,
@@ -239,18 +259,9 @@ impl Storage for InMemoryStorage {
 
     fn cleanup_attachments<'a>(
         &'a self,
-        retention_days: u32,
         max_total_bytes: u64,
         running_session_ids: &'a [String],
-        now_ms: i64,
     ) -> BoxFuture<'a, Result<AttachmentCleanupReport, CoreError>> {
-        Box::pin(async move {
-            self.cleanup_attachments_sync(
-                retention_days,
-                max_total_bytes,
-                running_session_ids,
-                now_ms,
-            )
-        })
+        Box::pin(async move { self.cleanup_attachments_sync(max_total_bytes, running_session_ids) })
     }
 }

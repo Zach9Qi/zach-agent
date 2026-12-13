@@ -124,7 +124,7 @@ fn file_init_enables_wal_normal_sync_foreign_keys_and_busy_timeout() {
 
 #[test]
 fn rejects_non_current_user_version() {
-    for bad_version in [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 99, -1] {
+    for bad_version in [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 99, -1] {
         let mut conn = Connection::open_in_memory().expect("打开内存库失败");
         conn.pragma_update(None, "user_version", bad_version)
             .expect("写入测试 user_version 失败");
@@ -262,6 +262,7 @@ fn fresh_schema_creates_current_session_and_trace_columns_directly() {
             "model",
             "workspace_root",
             "approval_mode",
+            "attachment_seq_counter",
             "created_at_ms",
             "updated_at_ms",
         ]
@@ -356,6 +357,7 @@ fn fresh_schema_creates_current_session_and_trace_columns_directly() {
         [
             "id",
             "session_id",
+            "origin",
             "seq_no",
             "message_seq",
             "sha256",
@@ -365,7 +367,6 @@ fn fresh_schema_creates_current_session_and_trace_columns_directly() {
             "width",
             "height",
             "created_at_ms",
-            "expired_at_ms",
         ]
     );
     // 新增列由写入方显式给出；漏绑时应触发 NOT NULL 报错，而不是静默写入回填值。
@@ -400,6 +401,52 @@ fn fresh_schema_creates_current_session_and_trace_columns_directly() {
         (None, 0),
         "traces.cost_micro_usd 必须允许 NULL 且不设默认值"
     );
+}
+
+#[test]
+fn schema_v12_session_attachments_check_constraints_reject_invalid_origin_seq_pairs() {
+    let mut fresh = Connection::open_in_memory().expect("打开内存库失败");
+    configure_and_init_schema(&mut fresh, false).expect("新库建表失败");
+
+    fresh
+        .execute(
+            "INSERT INTO sessions (id, title, model, workspace_root, approval_mode, created_at_ms, updated_at_ms)
+             VALUES ('s1', 't', NULL, NULL, 'auto_edit', 1, 1)",
+            [],
+        )
+        .expect("插入测试会话失败");
+    fresh
+        .execute(
+            "INSERT INTO attachment_blobs (sha256, media_type, byte_size, width, height, created_at_ms)
+             VALUES ('sha', 'image/png', 10, 1, 1, 1)",
+            [],
+        )
+        .expect("插入测试 blob 失败");
+
+    let insert_att = |id: &str, origin: &str, seq_no: Option<i64>| {
+        fresh.execute(
+            "INSERT INTO session_attachments (id, session_id, origin, seq_no, message_seq, sha256, filename, media_type, byte_size, width, height, created_at_ms)
+             VALUES (?1, 's1', ?2, ?3, 0, 'sha', 'a.png', 'image/png', 10, 1, 1, 1)",
+            rusqlite::params![id, origin, seq_no],
+        )
+    };
+
+    assert!(
+        insert_att("bad-u-null", "user", None).is_err(),
+        "user 不允许 seq_no 为 NULL"
+    );
+    assert!(
+        insert_att("bad-u-zero", "user", Some(0)).is_err(),
+        "user 不允许 seq_no <= 0"
+    );
+    assert!(
+        insert_att("bad-t-one", "tool", Some(1)).is_err(),
+        "tool 必须 seq_no IS NULL"
+    );
+
+    insert_att("ok-u-1", "user", Some(1)).expect("合法 user 附件应可写入");
+    insert_att("ok-t-0", "tool", None).expect("合法 tool 附件应可写入");
+    insert_att("ok-t-1", "tool", None).expect("同 message_seq 多条 tool 附件应可共存");
 }
 
 #[tokio::test]

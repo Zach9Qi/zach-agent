@@ -2036,8 +2036,8 @@ async fn file_db_orders_traces_by_turn_across_reopen_and_rejects_unknown_status(
     let version: i32 = raw
         .pragma_query_value(None, "user_version", |row| row.get(0))
         .expect("读 user_version 失败");
-    assert_eq!(version, 11);
-    assert_eq!(CURRENT_SCHEMA_VERSION, 11);
+    assert_eq!(version, 12);
+    assert_eq!(CURRENT_SCHEMA_VERSION, 12);
     let index_names: Vec<String> = raw
         .prepare("SELECT name FROM sqlite_master WHERE type = 'index' AND tbl_name = 'traces' AND name LIKE 'idx_%'")
         .expect("查询索引失败")
@@ -3027,8 +3027,8 @@ async fn schema_v6_rejects_v5_and_validates_turn_outcome_inputs() {
     // 2. 入参校验与不存在会话拒绝
     let dir = TempDir::new().expect("创建临时目录失败");
     let path = dir.path().join("v6.sqlite");
-    let storage = SqliteStorage::open(&path).expect("创建 v11 库失败");
-    assert_eq!(CURRENT_SCHEMA_VERSION, 11);
+    let storage = SqliteStorage::open(&path).expect("创建 v12 库失败");
+    assert_eq!(CURRENT_SCHEMA_VERSION, 12);
 
     for bad in [
         TurnOutcomeRecord {
@@ -3397,8 +3397,8 @@ async fn schema_v7_rejects_v6_and_roundtrips_trace_context_columns() {
 
     // 2. traces 新列（context_through_seq / context_hard_truncated / context_compaction_id）完整往返与损坏行拦截
     let (_dir, path) = temp_db_path();
-    let storage = SqliteStorage::open(&path).expect("打开 v11 库失败");
-    assert_eq!(CURRENT_SCHEMA_VERSION, 11);
+    let storage = SqliteStorage::open(&path).expect("打开 v12 库失败");
+    assert_eq!(CURRENT_SCHEMA_VERSION, 12);
     storage
         .create_session(make_session("sess-v7", "v7 会话", None, 1_000, 1_000))
         .await
@@ -3689,8 +3689,8 @@ async fn schema_v8_rejects_v7_file_db_without_modifying_it() {
 async fn schema_v8_roundtrips_cost_and_aggregates_session_costs() {
     // 1. traces.cost_micro_usd 与 CompactionDetails.cost_micro_usd 精确往返（含 NULL 与 0 免费）
     let (_dir, path) = temp_db_path();
-    let storage = SqliteStorage::open(&path).expect("打开 v11 库失败");
-    assert_eq!(CURRENT_SCHEMA_VERSION, 11);
+    let storage = SqliteStorage::open(&path).expect("打开 v12 库失败");
+    assert_eq!(CURRENT_SCHEMA_VERSION, 12);
 
     for (sid, title) in [
         ("sess-unpriced", "纯未定价"),
@@ -4062,8 +4062,8 @@ async fn busy_timeout_expires_and_returns_storage_error_under_long_exclusive_loc
 #[tokio::test]
 async fn schema_v9_persists_approval_mode_without_mutating_updated_at() {
     let (_dir, path) = temp_db_path();
-    let storage = SqliteStorage::open(&path).expect("打开 v11 库失败");
-    assert_eq!(CURRENT_SCHEMA_VERSION, 11);
+    let storage = SqliteStorage::open(&path).expect("打开 v12 库失败");
+    assert_eq!(CURRENT_SCHEMA_VERSION, 12);
 
     storage
         .create_session(SessionRecord {
@@ -4145,8 +4145,8 @@ async fn schema_v10_rejects_v9_and_roundtrips_request_model_and_context_fingerpr
 
     // 2. traces.request_model 与 traces.context_fingerprint 完整跨重开往返。
     let (_dir, path) = temp_db_path();
-    let storage = SqliteStorage::open(&path).expect("打开 v11 库失败");
-    assert_eq!(CURRENT_SCHEMA_VERSION, 11);
+    let storage = SqliteStorage::open(&path).expect("打开 v12 库失败");
+    assert_eq!(CURRENT_SCHEMA_VERSION, 12);
     storage
         .create_session(make_session("sess-v10", "v10 会话", None, 1_000, 1_000))
         .await
@@ -4231,8 +4231,8 @@ async fn schema_v11_rejects_v10_and_persists_dedup_attachments_atomically() {
 
     // 2. 空会话 seq=0 原子写入、SHA-256 磁盘去重、用户正文不脱敏、文件名清洗与回滚无残留
     let (dir, db_path) = temp_db_path();
-    let storage = SqliteStorage::open(&db_path).expect("打开 v11 库失败");
-    assert_eq!(CURRENT_SCHEMA_VERSION, 11);
+    let storage = SqliteStorage::open(&db_path).expect("打开 v12 库失败");
+    assert_eq!(CURRENT_SCHEMA_VERSION, 12);
     for sid in ["s1", "s2"] {
         storage
             .create_session(make_session(sid, sid, None, 1_000, 1_000))
@@ -4300,7 +4300,7 @@ async fn schema_v11_rejects_v10_and_persists_dedup_attachments_atomically() {
             2_000,
             Box::new(move |recs| {
                 assert_eq!(recs.len(), 2);
-                assert_eq!((recs[0].seq_no, recs[1].seq_no), (1, 2));
+                assert_eq!((recs[0].seq_no, recs[1].seq_no), (Some(1), Some(2)));
                 assert_eq!(recs[0].message_seq, 0);
                 assert_eq!(recs[0].filename, "shot1.png");
                 text_message(Role::User, raw_user_text)
@@ -4595,9 +4595,7 @@ async fn schema_v11_rolls_back_newly_written_blobs_without_deleting_shared_blobs
         Err(CoreError::Storage { .. })
     ));
     assert_eq!(
-        mem.cleanup_attachments(0, 10_000_000, &[], 40)
-            .await
-            .unwrap(),
+        mem.cleanup_attachments(10_000_000, &[]).await.unwrap(),
         AttachmentCleanupReport::default(),
         "内存映射回滚后不应残留孤儿键"
     );
@@ -4651,7 +4649,7 @@ async fn schema_v11_delete_and_rewind_reclaim_unreferenced_blobs() {
         )
         .await
         .unwrap();
-    assert_eq!(a_s1_t1[0].seq_no, 2);
+    assert_eq!(a_s1_t1[0].seq_no, Some(2));
 
     let (_, a_s2) = storage
         .persist_user_message_with_attachments(
@@ -4694,7 +4692,7 @@ async fn schema_v11_delete_and_rewind_reclaim_unreferenced_blobs() {
         )
         .await
         .unwrap();
-    assert_eq!(a_s1_t1_new[0].seq_no, 2);
+    assert_eq!(a_s1_t1_new[0].seq_no, Some(2));
 
     // 闭环 ①：delete_session("s2") 回收独享 b_s2_only，保留 s1 仍活跃引用的 b_shared
     assert!(storage.delete_session("s2").await.unwrap());
@@ -4702,105 +4700,295 @@ async fn schema_v11_delete_and_rewind_reclaim_unreferenced_blobs() {
     assert!(att_dir.join(format!("{}.png", a_s1_t0[0].sha256)).exists());
 }
 
+async fn seed_v12_user_png(
+    storage: &SqliteStorage,
+    session_id: &str,
+    filename: &str,
+    pixel: u8,
+    ts: i64,
+) -> agent_core::SessionAttachmentRecord {
+    use agent_core::NewAttachment;
+
+    let (_, recs) = storage
+        .persist_user_message_with_attachments(
+            session_id,
+            vec![NewAttachment {
+                filename: filename.into(),
+                media_type: "image/png".into(),
+                bytes: test_png_bytes(10, 10, pixel),
+            }],
+            ts,
+            Box::new(|recs| {
+                let rec = &recs[0];
+                Message {
+                    role: Role::User,
+                    content: vec![ContentBlock::ImageRef {
+                        attachment_id: rec.id.clone(),
+                        seq_no: rec.seq_no.expect("用户附件必须含 seq_no"),
+                        filename: rec.filename.clone(),
+                        media_type: rec.media_type.clone(),
+                        byte_size: rec.byte_size,
+                        width: rec.width,
+                        height: rec.height,
+                        reattached: false,
+                    }],
+                }
+            }),
+        )
+        .await
+        .expect("写入测试用户附件失败");
+    recs.into_iter().next().expect("应返回一条用户附件记录")
+}
+
+async fn seed_v12_tool_png(
+    storage: &SqliteStorage,
+    session_id: &str,
+    message_seq: u64,
+    filename: &str,
+    pixel: u8,
+    ts: i64,
+) -> agent_core::SessionAttachmentRecord {
+    storage
+        .persist_tool_attachment(
+            session_id,
+            message_seq,
+            agent_core::NewAttachment {
+                filename: filename.into(),
+                media_type: "image/png".into(),
+                bytes: test_png_bytes(10, 10, pixel),
+            },
+            ts,
+        )
+        .await
+        .expect("写入测试工具附件失败")
+}
+
 #[tokio::test]
-async fn schema_v11_ttl_lru_orphan_cleanup_and_tombstone_semantics() {
-    use agent_core::{AttachmentContent, NewAttachment};
+async fn schema_v12_rejects_v11_and_lru_evicts_tool_before_user_preserving_counter() {
+    use agent_core::AttachmentOrigin;
 
     let (dir, db_path) = temp_db_path();
-    let storage = SqliteStorage::open(&db_path).expect("打开 v11 库失败");
+    let v11_conn = rusqlite::Connection::open(&db_path).unwrap();
+    v11_conn.pragma_update(None, "user_version", 11i32).unwrap();
+    drop(v11_conn);
+    assert!(matches!(
+        SqliteStorage::open(&db_path),
+        Err(CoreError::Storage { .. })
+    ));
+    let _ = std::fs::remove_file(&db_path);
+
+    let storage = SqliteStorage::open(&db_path).expect("打开 v12 库失败");
     let att_dir = dir.path().join("attachments");
 
-    for (sid, ts) in [
-        ("s3-ttl", 100_000),
-        ("s4-lru", 900_000),
-        ("s1-new", 1_000_000),
-        ("s5-run", 50_000),
-    ] {
+    for (sid, ts) in [("s-old", 100_000), ("s-new", 900_000), ("s-run", 50_000)] {
         storage
             .create_session(make_session(sid, sid, None, ts, ts))
             .await
             .unwrap();
     }
 
-    let seed = |sid: &'static str, salt: u8, ts: i64| {
-        let storage = &storage;
-        async move {
-            storage
-                .persist_user_message_with_attachments(
-                    sid,
-                    vec![NewAttachment {
-                        filename: format!("{sid}.png"),
-                        media_type: "image/png".into(),
-                        bytes: test_png_bytes(10, 10, salt),
-                    }],
-                    ts,
-                    Box::new(|_| text_message(Role::User, "img")),
-                )
-                .await
-                .unwrap()
-                .1
-        }
-    };
-    let a_s3 = seed("s3-ttl", 4, 100_000).await;
-    let a_s4 = seed("s4-lru", 5, 900_000).await;
-    let _a_s1 = seed("s1-new", 1, 1_000_000).await;
-    let a_s5 = seed("s5-run", 6, 50_000).await;
+    let a_old_user = seed_v12_user_png(&storage, "s-old", "u1.png", 10, 100_000).await;
+    assert_eq!(a_old_user.origin, AttachmentOrigin::User);
+    assert_eq!(a_old_user.seq_no, Some(1));
 
+    // 同 message_seq 允许多条 tool 附件（seq_no=NULL）
+    let a_old_tool0 = seed_v12_tool_png(&storage, "s-old", 1, "tool0.png", 11, 100_000).await;
+    let a_old_tool1 = seed_v12_tool_png(&storage, "s-old", 1, "tool1.png", 12, 100_000).await;
+    assert_eq!(a_old_tool0.origin, AttachmentOrigin::Tool);
+    assert_eq!(a_old_tool0.seq_no, None);
+    assert_ne!(a_old_tool0.id, a_old_tool1.id);
+
+    seed_v12_user_png(&storage, "s-new", "new.png", 13, 900_000).await;
+    seed_v12_user_png(&storage, "s-run", "run.png", 14, 50_000).await;
+
+    // 写入孤儿与 .tmp 文件（应由第 3 层清扫）
     std::fs::write(att_dir.join("deadbeef.png"), b"orphan").unwrap();
     std::fs::write(att_dir.join("partial.png.tmp"), b"tmp").unwrap();
 
-    let day_ms: i64 = 86_400_000;
-    let running = vec!["s5-run".to_owned()];
+    let running = vec!["s-run".to_owned()];
+    let single_size = a_old_user.byte_size;
 
-    let r0 = storage
-        .cleanup_attachments(0, 10_000_000, &running, 100_000 + 2 * day_ms)
+    // 仅限容纳 3 张图：同 updated_at_ms 下先删 s-old 的两张 tool 图，保留 s-old 用户图！
+    let r1 = storage
+        .cleanup_attachments(single_size * 3, &running)
         .await
         .unwrap();
-    assert_eq!((r0.expired_attachments, r0.deleted_orphan_files), (0, 2));
+    assert_eq!(
+        (
+            r1.deleted_attachments,
+            r1.deleted_blobs,
+            r1.deleted_orphan_files
+        ),
+        (2, 2, 2)
+    );
     assert!(!att_dir.join("deadbeef.png").exists());
     assert!(!att_dir.join("partial.png.tmp").exists());
-
-    let exact_boundary = storage
-        .cleanup_attachments(1, 10_000_000, &running, 100_000 + day_ms)
-        .await
-        .unwrap();
-    assert_eq!(exact_boundary.expired_attachments, 0);
-
-    let ttl_now = 100_000 + day_ms + 1;
-    let r_ttl = storage
-        .cleanup_attachments(1, 10_000_000, &running, ttl_now)
-        .await
-        .unwrap();
-    assert_eq!((r_ttl.expired_attachments, r_ttl.deleted_blobs), (1, 1));
-    assert!(!att_dir.join(format!("{}.png", a_s3[0].sha256)).exists());
-    assert!(matches!(
+    assert!(!att_dir.join(format!("{}.png", a_old_tool0.sha256)).exists());
+    assert!(!att_dir.join(format!("{}.png", a_old_tool1.sha256)).exists());
+    assert!(att_dir.join(format!("{}.png", a_old_user.sha256)).exists());
+    assert_eq!(
         storage
-            .load_attachment("s3-ttl", &a_s3[0].id)
+            .load_attachment("s-old", &a_old_tool0.id)
             .await
             .unwrap(),
-        Some(AttachmentContent::Expired { .. })
-    ));
-    assert_eq!(
-        storage
-            .get_session("s3-ttl")
-            .await
-            .unwrap()
-            .unwrap()
-            .updated_at_ms,
-        100_000
+        None
     );
 
-    // 闭环 ④：配额收紧至仅容纳 2 张图（s1-new + 运行中 s5-run = 68B），按 updated_at_ms ASC 淘汰 s4-lru
-    let r_lru = storage
-        .cleanup_attachments(0, 68, &running, ttl_now + 500)
+    // 再收紧配额至 2 张（s-new + s-run）：淘汰 s-old 用户图 #1，但不重置 attachment_seq_counter
+    let r2 = storage
+        .cleanup_attachments(single_size * 2, &running)
         .await
         .unwrap();
-    assert_eq!((r_lru.expired_attachments, r_lru.deleted_blobs), (1, 1));
-    assert!(!att_dir.join(format!("{}.png", a_s4[0].sha256)).exists());
-    assert!(att_dir.join(format!("{}.png", a_s5[0].sha256)).exists());
+    assert_eq!((r2.deleted_attachments, r2.deleted_blobs), (1, 1));
+    assert!(!att_dir.join(format!("{}.png", a_old_user.sha256)).exists());
+
+    // s-old 被 LRU 清空附件行后追加新用户图，序号必须从 #2 续编而非 #1 碰撞
+    let a_old_u2 = seed_v12_user_png(&storage, "s-old", "u2.png", 15, 950_000).await;
+    assert_eq!(a_old_u2.seq_no, Some(2));
+}
+
+#[tokio::test]
+async fn schema_v12_rewind_recomputes_counter_and_reclaims_both_origins() {
+    let (dir, db_path) = temp_db_path();
+    let storage = SqliteStorage::open(&db_path).expect("打开 v12 库失败");
+    let att_dir = dir.path().join("attachments");
+
+    storage
+        .create_session(make_session("s-rw", "s-rw", None, 100_000, 100_000))
+        .await
+        .unwrap();
+
+    // 先写 #1 并通过 LRU 删除其附件行（仅保留 messages 中 ImageRef(seq_no=1) 与 seq_counter=1），再追加 #2 + tool 图
+    let u1 = seed_v12_user_png(&storage, "s-rw", "u1.png", 20, 100_000).await;
+    storage.cleanup_attachments(0, &[]).await.unwrap();
+    assert!(!att_dir.join(format!("{}.png", u1.sha256)).exists());
+
+    let u2 = seed_v12_user_png(&storage, "s-rw", "u2.png", 21, 100_100).await;
+    assert_eq!(u2.seq_no, Some(2));
+    let t2 = seed_v12_tool_png(&storage, "s-rw", 1, "t2.png", 22, 100_200).await;
+    assert!(att_dir.join(format!("{}.png", u2.sha256)).exists());
+    assert!(att_dir.join(format!("{}.png", t2.sha256)).exists());
+
+    // 回退 s-rw 到 msg_seq=1（保留 msg_seq=0 上的 #1 语义）：counter 应回落至 1 并同事务回收 u2/t2 物理文件
+    storage.rewind_session_to("s-rw", 1, 1).await.unwrap();
+    assert!(!att_dir.join(format!("{}.png", u2.sha256)).exists());
+    assert!(!att_dir.join(format!("{}.png", t2.sha256)).exists());
+
+    let u_after = seed_v12_user_png(&storage, "s-rw", "u_after.png", 23, 100_300).await;
+    assert_eq!(u_after.seq_no, Some(2));
+}
+
+#[tokio::test]
+async fn schema_v12_persist_tool_attachment_validation_id_collision_and_origin_ordering() {
+    use agent_core::{AttachmentOrigin, NewAttachment};
+
+    let (dir, db_path) = temp_db_path();
+    let storage = SqliteStorage::open(&db_path).expect("打开 v12 库失败");
+    let att_dir = dir.path().join("attachments");
+
+    let bad_empty = storage
+        .persist_tool_attachment(
+            " ",
+            0,
+            NewAttachment {
+                filename: "x.png".into(),
+                media_type: "image/png".into(),
+                bytes: test_png_bytes(4, 4, 1),
+            },
+            10,
+        )
+        .await
+        .unwrap_err();
+    assert!(matches!(bad_empty, CoreError::InvalidInput { .. }));
+
+    let bad_missing_sess = storage
+        .persist_tool_attachment(
+            "no-such-session",
+            0,
+            NewAttachment {
+                filename: "x.png".into(),
+                media_type: "image/png".into(),
+                bytes: test_png_bytes(4, 4, 2),
+            },
+            10,
+        )
+        .await
+        .unwrap_err();
+    assert!(matches!(bad_missing_sess, CoreError::Storage { .. }));
+
+    storage
+        .create_session(make_session("s-ord", "s-ord", None, 200_000, 200_000))
+        .await
+        .unwrap();
+    let bad_bytes = storage
+        .persist_tool_attachment(
+            "s-ord",
+            0,
+            NewAttachment {
+                filename: "corrupt.png".into(),
+                media_type: "image/png".into(),
+                bytes: b"not-an-image".to_vec(),
+            },
+            200_010,
+        )
+        .await
+        .unwrap_err();
+    assert!(matches!(bad_bytes, CoreError::InvalidInput { .. }));
+    assert!(
+        !att_dir.exists() || std::fs::read_dir(&att_dir).unwrap().count() == 0,
+        "错误写入不得残留任何磁盘文件"
+    );
+
+    // 同会话写入 tool(msg_seq=0) + user(#1, msg_seq=0) + user(#2, msg_seq=1)：list_session_attachments 必须始终 user 在前、tool 在后
+    let t0 = seed_v12_tool_png(&storage, "s-ord", 0, "tool-m0.png", 31, 200_100).await;
+    let u1 = seed_v12_user_png(&storage, "s-ord", "u1.png", 32, 200_200).await;
+    let u2 = seed_v12_user_png(&storage, "s-ord", "u2.png", 33, 200_300).await;
+    let listed = storage.list_session_attachments("s-ord").await.unwrap();
     assert_eq!(
-        storage.list_session_attachments("s3-ttl").await.unwrap()[0].expired_at_ms,
-        Some(ttl_now),
-        "已写墓碑时间不得被二次清理覆写"
+        listed
+            .iter()
+            .map(|r| (r.origin, r.seq_no, r.id.as_str()))
+            .collect::<Vec<_>>(),
+        vec![
+            (AttachmentOrigin::User, Some(1), u1.id.as_str()),
+            (AttachmentOrigin::User, Some(2), u2.id.as_str()),
+            (AttachmentOrigin::Tool, None, t0.id.as_str()),
+        ]
+    );
+
+    // 验证同 message_seq 部分 Tool 附件被 LRU 清理后继续写入不撞 ID 主键
+    storage
+        .create_session(make_session("s-id", "s-id", None, 100_000, 100_000))
+        .await
+        .unwrap();
+    let k0 = seed_v12_tool_png(&storage, "s-id", 1, "k0.png", 40, 100_000).await;
+    let k1 = seed_v12_tool_png(&storage, "s-id", 1, "k1.png", 41, 100_100).await;
+    storage
+        .cleanup_attachments(k0.byte_size * 4, &[])
+        .await
+        .unwrap();
+    assert!(
+        storage
+            .load_attachment("s-id", &k0.id)
+            .await
+            .unwrap()
+            .is_none(),
+        "最早的 k0 应先被 LRU 淘汰"
+    );
+    assert!(
+        storage
+            .load_attachment("s-id", &k1.id)
+            .await
+            .unwrap()
+            .is_some()
+    );
+    let k2 = seed_v12_tool_png(&storage, "s-id", 1, "k2.png", 42, 300_000).await;
+    assert_ne!(k2.id, k1.id);
+    assert!(
+        storage
+            .load_attachment("s-id", &k2.id)
+            .await
+            .unwrap()
+            .is_some()
     );
 }
