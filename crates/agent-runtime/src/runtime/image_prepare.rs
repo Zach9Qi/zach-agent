@@ -18,16 +18,7 @@ use image::{AnimationDecoder, DynamicImage, ImageDecoder, ImageReader, Limits, R
 
 use crate::dto::ProviderPresetIdDto;
 
-use super::image_cache::EncodeProfileKey;
-
-/// 阶段 1 二次压小第 1 离散档位最大长边（像素）。
-pub(crate) const SECONDARY_TIER1_MAX_EDGE: u32 = 1024;
-/// 阶段 1 二次压小第 1 离散档位单图 Base64 上限（512 KiB）。
-pub(crate) const SECONDARY_TIER1_MAX_BASE64_BYTES: usize = 512 * 1024;
-/// 阶段 1 二次压小第 2 离散档位最大长边（像素）。
-pub(crate) const SECONDARY_TIER2_MAX_EDGE: u32 = 512;
-/// 阶段 1 二次压小第 2 离散档位单图 Base64 上限（160 KiB）。
-pub(crate) const SECONDARY_TIER2_MAX_BASE64_BYTES: usize = 160 * 1024;
+const SECONDARY_DOWNSCALE_MAX_EDGE: u32 = 1024;
 const MIN_STEPDOWN_EDGE: u32 = 256;
 const MAX_STEPDOWN_ROUNDS: usize = 4;
 const MAX_DECODE_ALLOC_BYTES: u64 = 512 * 1024 * 1024;
@@ -43,6 +34,8 @@ pub(crate) struct ProviderImageBudget {
     pub max_total_base64_bytes: usize,
     /// 统一默认出站最大长边像素（默认 2000，避免 20<->21 张图触发前缀缓存震荡）。
     pub default_max_edge: u32,
+    /// 总字节超预算时历史用户图二次降采样目标长边（默认 1024）。
+    pub secondary_downscale_edge: u32,
 }
 
 impl Default for ProviderImageBudget {
@@ -76,42 +69,8 @@ impl ProviderImageBudget {
             max_images_per_request,
             max_total_base64_bytes,
             default_max_edge: DEFAULT_OUTBOUND_IMAGE_MAX_DIM,
+            secondary_downscale_edge: SECONDARY_DOWNSCALE_MAX_EDGE,
         }
-    }
-
-    /// 常规出站主编码档位（固定不随请求内图片张数漂移）。
-    #[must_use]
-    pub(crate) const fn primary_profile(&self) -> EncodeProfileKey {
-        EncodeProfileKey::new(self.default_max_edge, self.max_single_base64_bytes)
-    }
-
-    /// 总字节超预算时阶段 1 依次尝试的两档固定离散压缩档位（独立于动态超额量与张数）。
-    #[must_use]
-    pub(crate) const fn secondary_profiles(&self) -> [EncodeProfileKey; 2] {
-        let tier1_edge = if self.default_max_edge < SECONDARY_TIER1_MAX_EDGE {
-            self.default_max_edge
-        } else {
-            SECONDARY_TIER1_MAX_EDGE
-        };
-        let tier1_cap = if self.max_single_base64_bytes < SECONDARY_TIER1_MAX_BASE64_BYTES {
-            self.max_single_base64_bytes
-        } else {
-            SECONDARY_TIER1_MAX_BASE64_BYTES
-        };
-        let tier2_edge = if tier1_edge < SECONDARY_TIER2_MAX_EDGE {
-            tier1_edge
-        } else {
-            SECONDARY_TIER2_MAX_EDGE
-        };
-        let tier2_cap = if self.max_single_base64_bytes < SECONDARY_TIER2_MAX_BASE64_BYTES {
-            self.max_single_base64_bytes
-        } else {
-            SECONDARY_TIER2_MAX_BASE64_BYTES
-        };
-        [
-            EncodeProfileKey::new(tier1_edge, tier1_cap),
-            EncodeProfileKey::new(tier2_edge, tier2_cap),
-        ]
     }
 }
 

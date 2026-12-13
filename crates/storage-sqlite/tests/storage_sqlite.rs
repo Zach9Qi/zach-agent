@@ -3765,7 +3765,7 @@ async fn schema_v11_persists_dedup_attachments_atomically() {
 
 #[tokio::test]
 async fn schema_v11_load_attachment_states_and_in_memory_blob_roundtrip() {
-    use agent_core::{AttachmentContent, AttachmentStatus, NewAttachment};
+    use agent_core::{AttachmentContent, NewAttachment};
 
     let (dir, db_path) = temp_db_path();
     let storage = SqliteStorage::open(&db_path).expect("打开 v11 库失败");
@@ -3806,17 +3806,7 @@ async fn schema_v11_load_attachment_states_and_in_memory_blob_roundtrip() {
         other => panic!("预期 Active，实际：{other:?}"),
     }
     assert_eq!(
-        storage.inspect_attachment("s1", &atts[0].id).await.unwrap(),
-        Some(AttachmentStatus::Active {
-            record: atts[0].clone()
-        })
-    );
-    assert_eq!(
         storage.load_attachment("s2", &atts[0].id).await.unwrap(),
-        None
-    );
-    assert_eq!(
-        storage.inspect_attachment("s2", &atts[0].id).await.unwrap(),
         None
     );
 
@@ -3829,10 +3819,6 @@ async fn schema_v11_load_attachment_states_and_in_memory_blob_roundtrip() {
     assert!(matches!(
         storage.load_attachment("s1", &atts[1].id).await.unwrap(),
         Some(AttachmentContent::Missing { .. })
-    ));
-    assert!(matches!(
-        storage.inspect_attachment("s1", &atts[1].id).await.unwrap(),
-        Some(AttachmentStatus::Missing { .. })
     ));
 
     // open_in_memory() 内存字节映射与单/多块 SHA-256 一致性校验
@@ -3875,12 +3861,6 @@ async fn schema_v11_load_attachment_states_and_in_memory_blob_roundtrip() {
         mem.load_attachment("ms", &mem_atts[0].id).await.unwrap(),
         Some(AttachmentContent::Active { bytes, .. }) if bytes == png_bytes
     ));
-    assert_eq!(
-        mem.inspect_attachment("ms", &mem_atts[0].id).await.unwrap(),
-        Some(AttachmentStatus::Active {
-            record: mem_atts[0].clone()
-        })
-    );
 }
 
 #[tokio::test]

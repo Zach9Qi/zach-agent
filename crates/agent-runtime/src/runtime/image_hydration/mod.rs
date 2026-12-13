@@ -1,31 +1,27 @@
-//! 步前确定性图片水化 Hook：按连接分层预算执行统一 2000px 缩放、GIF 首帧静态化、
-//! 同轮 `LocalFile` 快照锁定、跨步/跨轮 LRU 缓存复用、固定两档离散压小与最旧历史图降级。
+//! 步前确定性图片水化 Hook：按连接分层预算执行缩放、GIF 首帧静态化、总字节二次压小与最旧历史图降级。
 
-mod budget;
 mod render;
 
 use std::collections::HashMap;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::sync::Arc;
 
 use agent_core::{
-    AttachmentContent, AttachmentStatus, BoxFuture, ContentBlock, CoreError, Hook, ImageFormat,
-    ImageSource, MAX_IMAGE_FILE_BYTES, ModelRequest, Role, Storage, ToolImageRef,
-    ToolResultContent, inspect_image_bytes,
+    AttachmentContent, BoxFuture, ContentBlock, CoreError, Hook, ImageFormat, ImageSource,
+    MAX_IMAGE_FILE_BYTES, ModelRequest, Role, Storage, ToolImageRef, ToolResultContent,
+    inspect_image_bytes,
 };
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
 
-use super::image_cache::{
-    EncodeProfileKey, LocalSnapshotKey, OutboundImageCache, OutboundImageCacheKey,
-    TurnLocalImageSnapshots, sha256_hex,
-};
-use super::image_intake::{read_verified_image_bytes, verify_protected_image_path_only};
+use super::image_intake::read_verified_image_bytes;
 use super::image_prepare::{
     PreparedOutboundImage, ProviderImageBudget, needs_raster_preparation, prepare_outbound_image,
 };
 
 use render::{apply_slots, downgrade_non_vision_request};
+
+const MIN_SECONDARY_TARGET_BYTES: usize = 16 * 1024;
 
 #[derive(Clone)]
 pub(super) struct RawImageData {
@@ -35,12 +31,7 @@ pub(super) struct RawImageData {
     height: u32,
 }
 
-enum AttachmentProbe {
-    Active { sha256: String },
-    Unavailable,
-}
-
-pub(super) enum CachedAttachment {
+enum CachedAttachment {
     Active(RawImageData),
     Unavailable,
     Invalid(String),
@@ -54,10 +45,7 @@ pub(super) enum SlotSource {
         reattached: bool,
     },
     UserRawImage(ImageSource),
-    ToolRef {
-        tool_use_id: String,
-        img_ref: ToolImageRef,
-    },
+    ToolRef(ToolImageRef),
     ToolRawImage(ImageSource),
 }
 
@@ -65,7 +53,6 @@ pub(super) enum SlotState {
     Pending,
     Ready {
         prepared: PreparedOutboundImage,
-        sha256: Option<String>,
         raw: Option<RawImageData>,
     },
     Passthrough(ImageSource),
@@ -96,38 +83,32 @@ pub(super) struct ImageSlot {
     pub(super) state: SlotState,
 }
 
-pub(super) async fn prepare_image_off_executor(
+async fn prepare_image_off_executor(
     raw: &RawImageData,
-    profile: EncodeProfileKey,
+    max_edge: u32,
+    max_base64_bytes: usize,
 ) -> Result<PreparedOutboundImage, String> {
     if !needs_raster_preparation(
         &raw.bytes,
         raw.format,
         raw.width,
         raw.height,
-        profile.max_edge,
-        profile.max_base64_bytes,
+        max_edge,
+        max_base64_bytes,
     ) {
         return prepare_outbound_image(
             &raw.bytes,
             raw.format,
             raw.width,
             raw.height,
-            profile.max_edge,
-            profile.max_base64_bytes,
+            max_edge,
+            max_base64_bytes,
         );
     }
     let bytes = Arc::clone(&raw.bytes);
     let (format, width, height) = (raw.format, raw.width, raw.height);
     tokio::task::spawn_blocking(move || {
-        prepare_outbound_image(
-            &bytes,
-            format,
-            width,
-            height,
-            profile.max_edge,
-            profile.max_base64_bytes,
-        )
+        prepare_outbound_image(&bytes, format, width, height, max_edge, max_base64_bytes)
     })
     .await
     .map_err(|err| format!("image preparation task failed: {err}"))?
@@ -141,12 +122,9 @@ pub(super) struct ImageHydrationHook {
     workspace_root: Option<PathBuf>,
     protected_paths: Vec<String>,
     budget: ProviderImageBudget,
-    outbound_cache: Arc<OutboundImageCache>,
-    local_snapshots: Arc<TurnLocalImageSnapshots>,
 }
 
 impl ImageHydrationHook {
-    #[cfg(test)]
     pub(super) fn new(
         session_id: String,
         storage: Arc<dyn Storage>,
@@ -155,29 +133,6 @@ impl ImageHydrationHook {
         protected_paths: Vec<String>,
         budget: ProviderImageBudget,
     ) -> Self {
-        Self::with_caches(
-            session_id,
-            storage,
-            supports_vision,
-            workspace_root,
-            protected_paths,
-            budget,
-            Arc::new(OutboundImageCache::default()),
-            Arc::new(TurnLocalImageSnapshots::new()),
-        )
-    }
-
-    #[allow(clippy::too_many_arguments)]
-    pub(super) fn with_caches(
-        session_id: String,
-        storage: Arc<dyn Storage>,
-        supports_vision: Option<bool>,
-        workspace_root: Option<PathBuf>,
-        protected_paths: Vec<String>,
-        budget: ProviderImageBudget,
-        outbound_cache: Arc<OutboundImageCache>,
-        local_snapshots: Arc<TurnLocalImageSnapshots>,
-    ) -> Self {
         Self {
             session_id,
             storage,
@@ -185,35 +140,10 @@ impl ImageHydrationHook {
             workspace_root,
             protected_paths,
             budget,
-            outbound_cache,
-            local_snapshots,
         }
     }
 
-    async fn probe_attachment<'c>(
-        &self,
-        attachment_id: &str,
-        memo: &'c mut HashMap<String, AttachmentProbe>,
-    ) -> Result<&'c AttachmentProbe, CoreError> {
-        if !memo.contains_key(attachment_id) {
-            let status = self
-                .storage
-                .inspect_attachment(&self.session_id, attachment_id)
-                .await?;
-            let probe = match status {
-                Some(AttachmentStatus::Active { record }) => AttachmentProbe::Active {
-                    sha256: record.sha256,
-                },
-                Some(AttachmentStatus::Missing { .. }) | None => AttachmentProbe::Unavailable,
-            };
-            memo.insert(attachment_id.to_owned(), probe);
-        }
-        Ok(memo
-            .get(attachment_id)
-            .expect("attachment probe just inserted into local memo"))
-    }
-
-    async fn resolve_attachment_raw<'c>(
+    async fn resolve_attachment<'c>(
         &self,
         attachment_id: &str,
         cache: &'c mut HashMap<String, CachedAttachment>,
@@ -300,12 +230,7 @@ impl ImageHydrationHook {
                         1
                     };
                     for block in &msg.content {
-                        let ContentBlock::ToolResult {
-                            tool_use_id,
-                            content,
-                            ..
-                        } = block
-                        else {
+                        let ContentBlock::ToolResult { content, .. } = block else {
                             continue;
                         };
                         for item in content {
@@ -313,10 +238,7 @@ impl ImageHydrationHook {
                                 ToolResultContent::ImageRef(img_ref) => slots.push(ImageSlot {
                                     order: slots.len(),
                                     priority,
-                                    source: SlotSource::ToolRef {
-                                        tool_use_id: tool_use_id.clone(),
-                                        img_ref: img_ref.clone(),
-                                    },
+                                    source: SlotSource::ToolRef(img_ref.clone()),
                                     state: SlotState::Pending,
                                 }),
                                 ToolResultContent::Image(source) => slots.push(ImageSlot {
@@ -336,46 +258,7 @@ impl ImageHydrationHook {
         slots
     }
 
-    async fn encode_and_cache(&self, key: OutboundImageCacheKey, raw: &RawImageData) -> SlotState {
-        match prepare_image_off_executor(raw, key.profile).await {
-            Ok(prepared) => {
-                let sha256 = key.blob_sha256.clone();
-                self.outbound_cache.insert(key, prepared.clone());
-                SlotState::Ready {
-                    prepared,
-                    sha256: Some(sha256),
-                    raw: Some(raw.clone()),
-                }
-            }
-            Err(reason) => SlotState::Failed(reason),
-        }
-    }
-
-    async fn prepare_with_cache(
-        &self,
-        sha256: String,
-        raw: &RawImageData,
-        profile: EncodeProfileKey,
-    ) -> SlotState {
-        let key = OutboundImageCacheKey {
-            blob_sha256: sha256.clone(),
-            profile,
-        };
-        if let Some(hit) = self.outbound_cache.get(&key) {
-            return SlotState::Ready {
-                prepared: (*hit).clone(),
-                sha256: Some(sha256),
-                raw: Some(raw.clone()),
-            };
-        }
-        self.encode_and_cache(key, raw).await
-    }
-
-    async fn prepare_raw_source(
-        &self,
-        source: &ImageSource,
-        profile: EncodeProfileKey,
-    ) -> SlotState {
+    async fn prepare_raw_source(&self, source: &ImageSource, max_edge: u32) -> SlotState {
         match source {
             ImageSource::Url { .. } => SlotState::Passthrough(source.clone()),
             ImageSource::Base64 { data, .. } => {
@@ -389,143 +272,178 @@ impl ImageHydrationHook {
                     Ok(info) => info,
                     Err(err) => return SlotState::Failed(err.to_string()),
                 };
-                let sha256 = sha256_hex(&bytes);
                 let raw = RawImageData {
                     bytes: Arc::new(bytes),
                     format: info.format,
                     width: info.width,
                     height: info.height,
                 };
-                self.prepare_with_cache(sha256, &raw, profile).await
+                match prepare_image_off_executor(
+                    &raw,
+                    max_edge,
+                    self.budget.max_single_base64_bytes,
+                )
+                .await
+                {
+                    Ok(prepared) => SlotState::Ready {
+                        prepared,
+                        raw: Some(raw),
+                    },
+                    Err(reason) => SlotState::Failed(reason),
+                }
             }
         }
-    }
-
-    async fn prepare_attachment_slot(
-        &self,
-        attachment_id: &str,
-        profile: EncodeProfileKey,
-        status_memo: &mut HashMap<String, AttachmentProbe>,
-        raw_memo: &mut HashMap<String, CachedAttachment>,
-    ) -> Result<SlotState, CoreError> {
-        let sha256 = match self.probe_attachment(attachment_id, status_memo).await? {
-            AttachmentProbe::Active { sha256 } => sha256.clone(),
-            AttachmentProbe::Unavailable => return Ok(SlotState::Unavailable(None)),
-        };
-        let key = OutboundImageCacheKey {
-            blob_sha256: sha256.clone(),
-            profile,
-        };
-        if let Some(hit) = self.outbound_cache.get(&key) {
-            return Ok(SlotState::Ready {
-                prepared: (*hit).clone(),
-                sha256: Some(sha256),
-                raw: None,
-            });
-        }
-        let raw = match self.resolve_attachment_raw(attachment_id, raw_memo).await? {
-            CachedAttachment::Active(raw) => raw.clone(),
-            CachedAttachment::Unavailable => return Ok(SlotState::Unavailable(None)),
-            CachedAttachment::Invalid(reason) => return Ok(SlotState::Failed(reason.clone())),
-        };
-        Ok(self.encode_and_cache(key, &raw).await)
-    }
-
-    async fn prepare_local_file_slot(
-        &self,
-        tool_use_id: &str,
-        path: &str,
-        display_path: &str,
-        profile: EncodeProfileKey,
-    ) -> SlotState {
-        let snap = if let Some(captured) = self.local_snapshots.get(tool_use_id, path) {
-            if let Err(reason) = verify_protected_image_path_only(
-                path,
-                Path::new(&captured.canonical_path),
-                &self.protected_paths,
-                self.workspace_root.as_deref(),
-                Some(display_path),
-            ) {
-                return SlotState::Unavailable(Some(reason));
-            }
-            captured
-        } else {
-            let safe = match read_verified_image_bytes(
-                path,
-                &self.protected_paths,
-                self.workspace_root.as_deref(),
-                Some(display_path),
-                MAX_IMAGE_FILE_BYTES,
-            ) {
-                Ok(safe) => safe,
-                Err(reason) => return SlotState::Unavailable(Some(reason)),
-            };
-            self.local_snapshots.insert_verified(
-                LocalSnapshotKey::new(tool_use_id, path),
-                safe.canonical_path.to_string_lossy().into_owned(),
-                safe.format,
-                (safe.width, safe.height),
-                safe.bytes,
-            )
-        };
-        let raw = RawImageData {
-            bytes: snap.bytes,
-            format: snap.format,
-            width: snap.width,
-            height: snap.height,
-        };
-        self.prepare_with_cache(snap.sha256, &raw, profile).await
     }
 
     async fn prepare_slot(
         &self,
         slot: &SlotSource,
-        profile: EncodeProfileKey,
-        status_memo: &mut HashMap<String, AttachmentProbe>,
-        raw_memo: &mut HashMap<String, CachedAttachment>,
+        max_edge: u32,
+        att_cache: &mut HashMap<String, CachedAttachment>,
+        prep_cache: &mut HashMap<(String, u32, usize), PreparedOutboundImage>,
     ) -> Result<SlotState, CoreError> {
+        let max_b64 = self.budget.max_single_base64_bytes;
         match slot {
             SlotSource::UserAttachment { attachment_id, .. }
-            | SlotSource::ToolRef {
-                img_ref: ToolImageRef::Attachment { attachment_id, .. },
-                ..
-            } => {
-                self.prepare_attachment_slot(attachment_id, profile, status_memo, raw_memo)
-                    .await
+            | SlotSource::ToolRef(ToolImageRef::Attachment { attachment_id, .. }) => {
+                let raw = match self.resolve_attachment(attachment_id, att_cache).await? {
+                    CachedAttachment::Active(raw) => raw.clone(),
+                    CachedAttachment::Unavailable => return Ok(SlotState::Unavailable(None)),
+                    CachedAttachment::Invalid(reason) => {
+                        return Ok(SlotState::Failed(reason.clone()));
+                    }
+                };
+                let key = (attachment_id.clone(), max_edge, max_b64);
+                if let Some(cached) = prep_cache.get(&key) {
+                    return Ok(SlotState::Ready {
+                        prepared: cached.clone(),
+                        raw: Some(raw),
+                    });
+                }
+                match prepare_image_off_executor(&raw, max_edge, max_b64).await {
+                    Ok(prepared) => {
+                        prep_cache.insert(key, prepared.clone());
+                        Ok(SlotState::Ready {
+                            prepared,
+                            raw: Some(raw),
+                        })
+                    }
+                    Err(reason) => Ok(SlotState::Failed(reason)),
+                }
             }
-            SlotSource::ToolRef {
-                tool_use_id,
-                img_ref:
-                    ToolImageRef::LocalFile {
-                        path, display_path, ..
-                    },
-            } => Ok(self
-                .prepare_local_file_slot(tool_use_id, path, display_path, profile)
-                .await),
+            SlotSource::ToolRef(ToolImageRef::LocalFile {
+                path, display_path, ..
+            }) => {
+                let safe = match read_verified_image_bytes(
+                    path,
+                    &self.protected_paths,
+                    self.workspace_root.as_deref(),
+                    Some(display_path),
+                    MAX_IMAGE_FILE_BYTES,
+                ) {
+                    Ok(safe) => safe,
+                    Err(reason) => return Ok(SlotState::Unavailable(Some(reason))),
+                };
+                let raw = RawImageData {
+                    bytes: Arc::new(safe.bytes),
+                    format: safe.format,
+                    width: safe.width,
+                    height: safe.height,
+                };
+                match prepare_image_off_executor(&raw, max_edge, max_b64).await {
+                    Ok(prepared) => Ok(SlotState::Ready {
+                        prepared,
+                        raw: Some(raw),
+                    }),
+                    Err(reason) => Ok(SlotState::Failed(reason)),
+                }
+            }
             SlotSource::UserRawImage(source) | SlotSource::ToolRawImage(source) => {
-                Ok(self.prepare_raw_source(source, profile).await)
+                Ok(self.prepare_raw_source(source, max_edge).await)
             }
         }
     }
 
-    pub(super) async fn lazy_load_slot_raw(
-        &self,
-        source: &SlotSource,
-        raw_memo: &mut HashMap<String, CachedAttachment>,
-    ) -> Result<CachedAttachment, CoreError> {
-        match source {
-            SlotSource::UserAttachment { attachment_id, .. }
-            | SlotSource::ToolRef {
-                img_ref: ToolImageRef::Attachment { attachment_id, .. },
-                ..
-            } => Ok(
-                match self.resolve_attachment_raw(attachment_id, raw_memo).await? {
-                    CachedAttachment::Active(raw) => CachedAttachment::Active(raw.clone()),
-                    CachedAttachment::Unavailable => CachedAttachment::Unavailable,
-                    CachedAttachment::Invalid(reason) => CachedAttachment::Invalid(reason.clone()),
-                },
-            ),
-            _ => Ok(CachedAttachment::Unavailable),
+    async fn enforce_total_byte_budget(&self, slots: &mut [ImageSlot]) {
+        let limit = self.budget.max_total_base64_bytes;
+        let mut total_b64: usize = slots
+            .iter()
+            .map(|s| s.state.base64_bytes())
+            .fold(0usize, usize::saturating_add);
+        if total_b64 <= limit {
+            return;
+        }
+
+        // 阶段 1：优先对较早历史用户图（priority == 0）执行二次降采样压小，按待压槽位均摊需削减字节。
+        let live_count = slots
+            .iter()
+            .filter(|s| s.state.is_live_image())
+            .count()
+            .max(1);
+        let fair_share = (limit / live_count).max(MIN_SECONDARY_TARGET_BYTES);
+        let mut remaining_old = slots
+            .iter()
+            .filter(|s| s.priority == 0 && matches!(s.state, SlotState::Ready { raw: Some(_), .. }))
+            .count();
+        for slot in slots.iter_mut() {
+            if total_b64 <= limit {
+                break;
+            }
+            if slot.priority != 0 {
+                continue;
+            }
+            let SlotState::Ready { prepared, raw } = &slot.state else {
+                continue;
+            };
+            let Some(raw_data) = raw.clone() else {
+                continue;
+            };
+            let old_len = prepared.base64_data.len();
+            let excess = total_b64.saturating_sub(limit);
+            let per_slot_reduction = excess.div_ceil(remaining_old.max(1));
+            remaining_old = remaining_old.saturating_sub(1);
+            let needed_cap = old_len.saturating_sub(per_slot_reduction);
+            let target_cap = needed_cap
+                .min(fair_share)
+                .min(old_len.saturating_sub(1))
+                .max(MIN_SECONDARY_TARGET_BYTES);
+            if let Ok(smaller) = prepare_image_off_executor(
+                &raw_data,
+                self.budget.secondary_downscale_edge,
+                target_cap,
+            )
+            .await
+                && smaller.base64_data.len() < old_len
+            {
+                let saved = old_len - smaller.base64_data.len();
+                total_b64 = total_b64.saturating_sub(saved);
+                slot.state = SlotState::Ready {
+                    prepared: smaller,
+                    raw: Some(raw_data),
+                };
+            }
+        }
+
+        if total_b64 <= limit {
+            return;
+        }
+
+        // 阶段 2：仍超限时按 (priority ASC, order ASC) 淘汰最旧图片。
+        let mut eviction_order: Vec<usize> = slots
+            .iter()
+            .enumerate()
+            .filter(|(_, s)| s.state.is_live_image())
+            .map(|(idx, _)| idx)
+            .collect();
+        eviction_order.sort_by_key(|&idx| (slots[idx].priority, slots[idx].order));
+
+        for idx in eviction_order {
+            if total_b64 <= limit {
+                break;
+            }
+            let removed = slots[idx].state.base64_bytes();
+            slots[idx].state = SlotState::OmitBudgetExceeded;
+            total_b64 = total_b64.saturating_sub(removed);
         }
     }
 }
@@ -556,9 +474,9 @@ impl Hook for ImageHydrationHook {
                 }
             }
 
-            let primary_profile = self.budget.primary_profile();
-            let mut status_memo: HashMap<String, AttachmentProbe> = HashMap::new();
-            let mut raw_memo: HashMap<String, CachedAttachment> = HashMap::new();
+            let mut att_cache: HashMap<String, CachedAttachment> = HashMap::new();
+            let mut prep_cache: HashMap<(String, u32, usize), PreparedOutboundImage> =
+                HashMap::new();
             for slot in &mut slots {
                 if matches!(slot.state, SlotState::OmitBudgetExceeded) {
                     continue;
@@ -566,15 +484,14 @@ impl Hook for ImageHydrationHook {
                 slot.state = self
                     .prepare_slot(
                         &slot.source,
-                        primary_profile,
-                        &mut status_memo,
-                        &mut raw_memo,
+                        self.budget.default_max_edge,
+                        &mut att_cache,
+                        &mut prep_cache,
                     )
                     .await?;
             }
 
-            self.enforce_total_byte_budget(&mut slots, &mut raw_memo)
-                .await?;
+            self.enforce_total_byte_budget(&mut slots).await;
             apply_slots(request, slots);
             Ok(())
         })

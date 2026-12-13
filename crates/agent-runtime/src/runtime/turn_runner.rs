@@ -16,7 +16,6 @@ use crate::dto::{
 };
 
 use super::cost_support::RuntimeCostCalculator;
-use super::image_cache::TurnLocalImageSnapshots;
 use super::registry::{RunTerminalGuard, SlotAcquireGuard, StreamEmitter};
 use super::snapshot_hook::TurnFileSnapshotHook;
 use super::{ChatRuntime, StreamSink};
@@ -95,7 +94,6 @@ impl ChatRuntime {
             run_id.clone(),
             Arc::clone(self.sessions.storage()),
         ));
-        let local_image_snapshots = Arc::new(TurnLocalImageSnapshots::new());
         let (resolved_workspace, resolved_approval_mode, bound_bundle) = self
             .resolve_run_workspace_and_session(
                 &session_id,
@@ -103,7 +101,6 @@ impl ChatRuntime {
                 &policy_snapshot,
                 shell_snapshot.as_ref(),
                 Arc::clone(&snapshot_hook),
-                Arc::clone(&local_image_snapshots),
             )
             .await?;
 
@@ -127,7 +124,6 @@ impl ChatRuntime {
             &policy_snapshot,
             shell_snapshot.as_ref().map(|shell| shell.kind),
             snapshot_hook,
-            local_image_snapshots,
             &prep.model.active,
         );
 

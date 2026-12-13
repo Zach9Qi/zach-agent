@@ -9,9 +9,9 @@ use std::collections::HashMap;
 use std::sync::{Arc, RwLock};
 
 use agent_core::{
-    ApprovalMode, AttachmentCleanupReport, AttachmentContent, AttachmentMessageBuilder,
-    AttachmentStatus, BoxFuture, CompactionRecord, CoreError, FileSnapshotRecord, NewAttachment,
-    SessionAttachmentRecord, SessionRecord, Storage, StoredMessage, TraceEntry, TurnOutcomeRecord,
+    ApprovalMode, AttachmentCleanupReport, AttachmentContent, AttachmentMessageBuilder, BoxFuture,
+    CompactionRecord, CoreError, FileSnapshotRecord, NewAttachment, SessionAttachmentRecord,
+    SessionRecord, Storage, StoredMessage, TraceEntry, TurnOutcomeRecord,
 };
 
 use self::attachments::InMemoryAttachmentBlob;
@@ -247,14 +247,6 @@ impl Storage for InMemoryStorage {
         session_id: &'a str,
     ) -> BoxFuture<'a, Result<Vec<SessionAttachmentRecord>, CoreError>> {
         Box::pin(async move { self.list_session_attachments_sync(session_id) })
-    }
-
-    fn inspect_attachment<'a>(
-        &'a self,
-        session_id: &'a str,
-        attachment_id: &'a str,
-    ) -> BoxFuture<'a, Result<Option<AttachmentStatus>, CoreError>> {
-        Box::pin(async move { self.inspect_attachment_sync(session_id, attachment_id) })
     }
 
     fn load_attachment<'a>(
