@@ -8,7 +8,20 @@ export const MAX_IMAGES_PER_MESSAGE = 10;
 export const MAX_IMAGE_FILE_BYTES = 5 * 1024 * 1024;
 export const MAX_IMAGE_DIMENSION = 2048;
 
-const ALLOWED_IMAGE_TYPES = new Set(["image/png", "image/jpeg", "image/webp", "image/gif"]);
+const MEDIA_TYPE_EXTENSION: Readonly<Record<string, string>> = {
+  "image/png": "png",
+  "image/jpeg": "jpg",
+  "image/webp": "webp",
+  "image/gif": "gif",
+};
+const EXTENSION_MEDIA_TYPE: Readonly<Record<string, string>> = {
+  png: "image/png",
+  jpg: "image/jpeg",
+  jpeg: "image/jpeg",
+  webp: "image/webp",
+  gif: "image/gif",
+};
+const ALLOWED_IMAGE_TYPES = new Set(Object.keys(MEDIA_TYPE_EXTENSION));
 const EXPORT_QUALITIES = [0.88, 0.78, 0.65] as const;
 const IMAGE_REF_TOKEN_RE = /(?<![A-Za-z0-9_#])#([1-9]\d*)(?![A-Za-z0-9_])/g;
 const MENTION_TRIGGER_RE = /(?:^|[^A-Za-z0-9_@#])([@#])([^\s@#]*)$/;
@@ -73,18 +86,44 @@ async function defaultBrowserRasterLoader(
   targetH: number,
 ): Promise<RasterSurface> {
   const img = await loadDomImage(dataUrl);
+  // 浏览器解码后的 naturalWidth/naturalHeight 已包含 EXIF 方向旋转，
+  // 必须按实际显示方向重新计算缩放尺寸，避免竖拍照片按未旋转 SOF 宽高绘制被拉伸。
+  const naturalW = img.naturalWidth || img.width;
+  const naturalH = img.naturalHeight || img.height;
+  const resolved =
+    naturalW > 0 && naturalH > 0
+      ? computeScaledDimensions(naturalW, naturalH)
+      : { width: targetW, height: targetH };
   const canvas = document.createElement("canvas");
-  canvas.width = targetW;
-  canvas.height = targetH;
+  canvas.width = resolved.width;
+  canvas.height = resolved.height;
   const ctx = canvas.getContext("2d");
   if (!ctx) throw new Error("Canvas 上下文不可用");
-  ctx.drawImage(img, 0, 0, targetW, targetH);
+  ctx.drawImage(img, 0, 0, resolved.width, resolved.height);
   return {
-    width: targetW,
-    height: targetH,
-    hasAlpha: () => detectAlphaChannel(ctx.getImageData(0, 0, targetW, targetH).data),
+    width: resolved.width,
+    height: resolved.height,
+    hasAlpha: () => detectAlphaChannel(ctx.getImageData(0, 0, resolved.width, resolved.height).data),
     exportBase64: (mediaType, quality) => parseDataUrlBase64(canvas.toDataURL(mediaType, quality)),
   };
+}
+
+/** 重编码切换输出格式后同步改写文件名后缀，保证可通过后端扩展名与魔数一致性校验。 */
+export function alignFilenameExtension(filename: string, mediaType: string): string {
+  const normalizedType = mediaType.toLowerCase();
+  const targetExt = MEDIA_TYPE_EXTENSION[normalizedType];
+  if (!targetExt) return filename;
+  const trimmed = filename.trim();
+  if (!trimmed || trimmed === "." || trimmed === "..") return `image.${targetExt}`;
+  const dotIdx = trimmed.lastIndexOf(".");
+  if (dotIdx === -1) return trimmed;
+  const rawExt = trimmed.slice(dotIdx + 1).toLowerCase();
+  if (EXTENSION_MEDIA_TYPE[rawExt] === normalizedType) return trimmed;
+  const stem = trimmed.slice(0, dotIdx);
+  if (rawExt === "" || EXTENSION_MEDIA_TYPE[rawExt] !== undefined) {
+    return `${stem}.${targetExt}`;
+  }
+  return `${trimmed}.${targetExt}`;
 }
 
 function makePending(
@@ -144,7 +183,7 @@ export async function normalizePickedImage(
               return {
                 ok: true,
                 attachment: makePending(
-                  picked.filename,
+                  alignFilenameExtension(picked.filename, "image/webp"),
                   "image/webp",
                   webpOut.base64Data,
                   surface.width,
@@ -164,7 +203,7 @@ export async function normalizePickedImage(
       }
       return {
         ok: true,
-        attachment: makePending(picked.filename, "image/png", exported.base64Data, surface.width, surface.height, byteSize),
+        attachment: makePending(alignFilenameExtension(picked.filename, "image/png"), "image/png", exported.base64Data, surface.width, surface.height, byteSize),
       };
     }
     const preferredType = mediaType === "image/webp" ? "image/webp" : "image/jpeg";
@@ -179,7 +218,7 @@ export async function normalizePickedImage(
       if (byteSize <= MAX_IMAGE_FILE_BYTES) {
         return {
           ok: true,
-          attachment: makePending(picked.filename, candidate.mediaType, candidate.base64Data, surface.width, surface.height, byteSize),
+          attachment: makePending(alignFilenameExtension(picked.filename, candidate.mediaType), candidate.mediaType, candidate.base64Data, surface.width, surface.height, byteSize),
         };
       }
     }
@@ -387,4 +426,28 @@ export function formatAttachmentBytes(bytes: number): string {
   if (bytes < 1024) return `${bytes} B`;
   if (bytes < 1024 * 1024) return `${Math.round(bytes / 1024)} KB`;
   return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+}
+
+export function recordLruCacheHit(order: string[], id: string): void {
+  const idx = order.indexOf(id);
+  if (idx !== -1) order.splice(idx, 1);
+  order.push(id);
+}
+
+export function trimLruKeys(order: string[], maxSize: number): string[] {
+  const evicted: string[] = [];
+  while (order.length > maxSize) {
+    const oldest = order.shift();
+    if (oldest !== undefined) evicted.push(oldest);
+  }
+  return evicted;
+}
+
+export function observeElementInView(el: Element, onVisibleChange: (visible: boolean) => void): () => void {
+  const observer = new IntersectionObserver(
+    (entries) => onVisibleChange(entries.some((entry) => entry.isIntersecting)),
+    { rootMargin: "200px 0px" },
+  );
+  observer.observe(el);
+  return () => observer.disconnect();
 }

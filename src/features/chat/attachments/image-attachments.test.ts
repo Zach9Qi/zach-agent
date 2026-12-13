@@ -16,6 +16,7 @@ import {
 } from "../state/session-helpers";
 import { readyStatus } from "../tests/chat-workspace-fixtures.test.helper";
 import {
+  alignFilenameExtension,
   buildAttachmentCandidates,
   computeScaledDimensions,
   detectAlphaChannel,
@@ -104,6 +105,7 @@ describe("图片预处理纯函数：Canvas 缩放、Alpha/GIF 保留与 10 张/
     expect(opaqueRes.ok).toBe(true);
     if (opaqueRes.ok) {
       expect(opaqueRes.attachment.mediaType).toBe("image/jpeg");
+      expect(opaqueRes.attachment.filename).toBe("photo.jpg");
       expect(exportTypes).toEqual(["image/jpeg"]);
     }
 
@@ -148,7 +150,10 @@ describe("图片预处理纯函数：Canvas 缩放、Alpha/GIF 保留与 10 张/
       webkitOpaqueLoader,
     );
     expect(webkitOpaque.ok).toBe(true);
-    if (webkitOpaque.ok) expect(webkitOpaque.attachment.mediaType).toBe("image/jpeg");
+    if (webkitOpaque.ok) {
+      expect(webkitOpaque.attachment.mediaType).toBe("image/jpeg");
+      expect(webkitOpaque.attachment.filename).toBe("big.jpg");
+    }
 
     const webkitAlphaLoader: RasterLoader = async (_url, targetW, targetH) => ({
       width: targetW,
@@ -162,7 +167,73 @@ describe("图片预处理纯函数：Canvas 缩放、Alpha/GIF 保留与 10 张/
       webkitAlphaLoader,
     );
     expect(webkitAlpha.ok).toBe(true);
-    if (webkitAlpha.ok) expect(webkitAlpha.attachment.mediaType).toBe("image/png");
+    if (webkitAlpha.ok) {
+      expect(webkitAlpha.attachment.mediaType).toBe("image/png");
+      expect(webkitAlpha.attachment.filename).toBe("alpha.png");
+    }
+
+    expect(alignFilenameExtension("shot.JPEG", "image/jpeg")).toBe("shot.JPEG");
+    expect(alignFilenameExtension("clipboard", "image/jpeg")).toBe("clipboard");
+    expect(alignFilenameExtension("shot.v2", "image/jpeg")).toBe("shot.v2.jpg");
+    expect(alignFilenameExtension("shot.", "image/jpeg")).toBe("shot.jpg");
+  });
+
+  it("默认浏览器光栅器按解码后的 naturalWidth/naturalHeight 缩放，避免 EXIF 竖拍照片按 SOF 宽高被拉伸", async () => {
+    const drawCalls: Array<{ w: number; h: number; canvasW: number; canvasH: number }> = [];
+    const origImage = globalThis.Image;
+    const origCreateElement = document.createElement.bind(document);
+
+    class FakeImage {
+      naturalWidth = 3024;
+      naturalHeight = 4032;
+      width = 3024;
+      height = 4032;
+      onload: (() => void) | null = null;
+      onerror: (() => void) | null = null;
+      set src(_val: string) {
+        queueMicrotask(() => this.onload?.());
+      }
+    }
+
+    vi.stubGlobal("Image", FakeImage);
+    const createSpy = vi.spyOn(document, "createElement").mockImplementation(((tagName: string) => {
+      if (tagName !== "canvas") return origCreateElement(tagName);
+      const canvas = {
+        width: 0,
+        height: 0,
+        getContext: () => ({
+          drawImage: (_img: unknown, _x: number, _y: number, w: number, h: number) => {
+            drawCalls.push({ w, h, canvasW: canvas.width, canvasH: canvas.height });
+          },
+          getImageData: (_x: number, _y: number, w: number, h: number) => ({
+            data: new Uint8ClampedArray(w * h * 4).fill(255),
+          }),
+        }),
+        toDataURL: (mediaType: string) => `data:${mediaType};base64,${SAMPLE_PNG_B64}`,
+      };
+      return canvas as unknown as HTMLCanvasElement;
+    }) as typeof document.createElement);
+
+    try {
+      const res = await normalizePickedImage({
+        filename: "portrait.jpg",
+        mediaType: "image/jpeg",
+        width: 4032,
+        height: 3024,
+        byteSize: 2_000_000,
+        base64Data: SAMPLE_PNG_B64,
+      });
+      expect(res.ok).toBe(true);
+      if (res.ok) {
+        expect(res.attachment.width).toBe(1536);
+        expect(res.attachment.height).toBe(2048);
+        expect(res.attachment.filename).toBe("portrait.jpg");
+      }
+      expect(drawCalls).toEqual([{ w: 1536, h: 2048, canvasW: 1536, canvasH: 2048 }]);
+    } finally {
+      createSpy.mockRestore();
+      vi.stubGlobal("Image", origImage);
+    }
   });
 });
 
