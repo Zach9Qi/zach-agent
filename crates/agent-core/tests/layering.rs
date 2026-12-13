@@ -669,6 +669,18 @@ fn shared_forbidden_list_has_full_closure_and_source_coverage() {
         );
     }
 
+    for heavy_image in common::FORBIDDEN_HEAVY_IMAGE_CRATES {
+        let lock: Table =
+            format!("[[package]]\nname = \"agent-core\"\ndependencies = [\"{heavy_image}\"]\n")
+                .parse()
+                .unwrap();
+        assert_eq!(
+            forbidden_in_closure(&lock, CORE),
+            vec![format!("agent-core -> {heavy_image}")],
+            "闭包未拦截重型图片编解码禁用项 {heavy_image}"
+        );
+    }
+
     for prefix in common::PREFIX_FORBIDDEN_CRATES {
         for crate_name in [prefix.to_owned(), format!("{prefix}-ext")] {
             let lock: Table =
@@ -733,8 +745,14 @@ fn agent_core_sources_do_not_reference_desktop_shell() {
     assert!(offending.is_empty(), "{FIX_HINT}。违规位置：{offending:#?}");
 }
 
-/// 图片体积上限只允许在 agent-core 定义一次（ADR-0030），其余 crate 一律 `use agent_core::...` 复用。
-const IMAGE_LIMIT_CONSTS: &[&str] = &["MAX_IMAGE_FILE_BYTES", "MAX_TOTAL_ATTACHMENT_BYTES"];
+/// 图片体积与默认外发尺寸上限只允许在 agent-core 定义一次（ADR-0030），其余 crate 一律 `use agent_core::...` 复用。
+const IMAGE_LIMIT_CONSTS: &[&str] = &[
+    "MAX_IMAGE_FILE_BYTES",
+    "MAX_TOTAL_ATTACHMENT_BYTES",
+    "DEFAULT_OUTBOUND_IMAGE_MAX_DIM",
+    "MAX_IMAGE_RAW_DIMENSION",
+    "MAX_IMAGE_DECODE_PIXELS",
+];
 const IMAGE_LIMIT_HOME: &str = "crates/agent-core/src/ir/image.rs";
 
 /// 返回源码中定义（`const`/`static`）图片上限常量的位置：(行号, 常量名)。

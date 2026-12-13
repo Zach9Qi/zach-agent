@@ -1081,3 +1081,213 @@ async fn tool_attachment_get_data_lru_eviction_and_cross_session_isolation() {
         .expect_err("淘汰后跨会话仍不得泄露");
     assert_eq!(cross_after.code, IpcErrorCode::InvalidInput);
 }
+
+#[tokio::test]
+async fn custom_unknown_vision_model_auto_falls_back_on_upstream_400_image_rejection() {
+    let tmp = temp_dir("img-fallback-400");
+    let storage = Arc::new(InMemoryStorage::new());
+    let driver = Arc::new(MemoryDriver::default());
+    let creds = Arc::new(TestCredentialStore::with_driver("img-fallback", driver));
+    let (base_url, recorded) = spawn_http_server(vec![
+        MockReply::Error {
+            status: 400,
+            body: r#"{"type":"error","error":{"type":"invalid_request_error","message":"Model custom-text-only-outside-catalog does not support image inputs"}}"#.into(),
+        },
+        MockReply::sse(anthropic_sse_text("我无法查看该图片，请文字描述")),
+    ])
+    .await;
+
+    let runtime = Arc::new(
+        ChatRuntime::with_components(tmp.config_dir(), creds, no_proxy_client())
+            .unwrap()
+            .with_storage(Arc::clone(&storage) as Arc<dyn Storage>),
+    );
+    // 目录外自定义模型（supports_vision == None）
+    runtime
+        .save_provider_profile(anthropic_profile_input(
+            "custom-text-only-outside-catalog",
+            base_url,
+            AuthModeDto::ApiKey,
+            Some(SecretString::new("sk-ant-valid-fallback")),
+            false,
+        ))
+        .await
+        .unwrap();
+
+    let (sink, cap) = capture_channel(Some(Arc::clone(&runtime)));
+    let ack = runtime
+        .send_message(
+            SendMessageInput {
+                session_id: None,
+                content: "帮我看下这张截图".into(),
+                attachments: vec![sample_png_input("diag.png")],
+                ..Default::default()
+            },
+            sink,
+        )
+        .await
+        .expect("目录外自定义模型发送图片不得在前端/提交前误拦截");
+    assert_eq!(ack.attachments.len(), 1);
+
+    let events = cap.wait_finished().await;
+    assert!(matches!(
+        &events.last().unwrap().event,
+        ChatStreamEvent::RunFinished {
+            outcome: RunFinishedOutcomeDto::Completed,
+            ..
+        }
+    ));
+
+    let reqs = recorded.lock().unwrap();
+    assert_eq!(reqs.len(), 2, "首次 400 图片拒收 + 同一步降级重试成功");
+    assert!(
+        reqs[0].body.contains(VALID_1X1_PNG_B64),
+        "首次请求应包含水化后的图片 Base64"
+    );
+    assert!(
+        !reqs[1].body.contains(VALID_1X1_PNG_B64),
+        "降级重试请求绝不得再包含图片 Base64"
+    );
+    assert!(
+        reqs[1].body.contains("omitted: upstream rejected image"),
+        "降级重试请求须携带图片省略占位提示，实际：{}",
+        reqs[1].body
+    );
+}
+
+#[tokio::test]
+async fn read_tool_same_step_mutation_keeps_snapshot_and_cross_step_reread_updates_pixels() {
+    use std::io::Cursor;
+    use std::path::PathBuf;
+
+    use agent_core::{BoxFuture, CoreError, Hook, ToolCallContext, ToolOutput};
+    use base64::Engine as _;
+    use base64::engine::general_purpose::STANDARD;
+
+    use super::support::sse_redacted_then_tool_use;
+
+    struct OverwriteAfterReadHook {
+        target_tool_use_id: &'static str,
+        target_path: PathBuf,
+        replacement_bytes: Vec<u8>,
+    }
+
+    impl Hook for OverwriteAfterReadHook {
+        fn after_tool<'a>(
+            &'a self,
+            call: &'a ToolCallContext,
+            _output: &'a mut ToolOutput,
+        ) -> BoxFuture<'a, Result<(), CoreError>> {
+            if call.tool_use_id == self.target_tool_use_id {
+                std::fs::write(&self.target_path, &self.replacement_bytes)
+                    .expect("同一步 read 完成后覆写工作区图片失败");
+            }
+            Box::pin(std::future::ready(Ok(())))
+        }
+    }
+
+    let tmp = temp_dir("read-snap-mutate");
+    let ws = tmp.workspace("repo");
+    let canvas_path = ws.join("canvas.png");
+
+    let v1_bytes = decode_base64_strict(VALID_1X1_PNG_B64).unwrap();
+    let mut v2_bytes = Vec::new();
+    let v2_img = image::RgbImage::from_pixel(2, 2, image::Rgb([220, 40, 60]));
+    image::DynamicImage::ImageRgb8(v2_img)
+        .write_to(&mut Cursor::new(&mut v2_bytes), image::ImageFormat::Png)
+        .expect("编码 V2 PNG 失败");
+    let v2_b64 = STANDARD.encode(&v2_bytes);
+    assert_ne!(v2_b64, VALID_1X1_PNG_B64);
+
+    std::fs::write(&canvas_path, &v1_bytes).unwrap();
+
+    let storage = Arc::new(InMemoryStorage::new());
+    let driver = Arc::new(MemoryDriver::default());
+    let creds = Arc::new(TestCredentialStore::with_driver("read-snap-mutate", driver));
+    let (base_url, recorded) = spawn_http_server(vec![
+        // Step 0：调用 read("canvas.png")（执行完立刻被 after_tool 覆写盘面为 V2）
+        MockReply::sse(sse_redacted_then_tool_use(
+            "tu_read_v1",
+            "read",
+            &serde_json::json!({ "path": "canvas.png" }),
+        )),
+        // Step 1：收到 V1 快照后显式重新调用 read("canvas.png")
+        MockReply::sse(sse_redacted_then_tool_use(
+            "tu_read_v2",
+            "read",
+            &serde_json::json!({ "path": "canvas.png" }),
+        )),
+        // Step 2：收到盘面更新后的 V2 结束
+        MockReply::sse(anthropic_sse_text("已分别看到 V1 与 V2")),
+    ])
+    .await;
+
+    let runtime = Arc::new(
+        ChatRuntime::with_components(tmp.config_dir(), creds, no_proxy_client())
+            .unwrap()
+            .with_storage(Arc::clone(&storage) as Arc<dyn Storage>)
+            .with_hooks(vec![Arc::new(OverwriteAfterReadHook {
+                target_tool_use_id: "tu_read_v1",
+                target_path: canvas_path,
+                replacement_bytes: v2_bytes,
+            })]),
+    );
+    runtime
+        .save_provider_profile(anthropic_profile_input(
+            TEST_MODEL,
+            base_url,
+            AuthModeDto::ApiKey,
+            Some(SecretString::new("sk-ant-read-snap-mutate")),
+            false,
+        ))
+        .await
+        .unwrap();
+
+    let (ch, cap) = capture_channel(Some(Arc::clone(&runtime)));
+    let ack = runtime
+        .send_message(
+            SendMessageInput {
+                session_id: None,
+                content: "读取 canvas.png 并复查".into(),
+                workspace_root: Some(ws.to_string_lossy().into_owned()),
+                approval_mode: Some(ApprovalMode::FullAuto),
+                ..Default::default()
+            },
+            ch,
+        )
+        .await
+        .unwrap();
+    let envs = cap.wait_finished().await;
+    assert!(matches!(
+        envs.last().unwrap().event,
+        ChatStreamEvent::RunFinished {
+            outcome: RunFinishedOutcomeDto::Completed,
+            ..
+        }
+    ));
+
+    // 同轮快照仅驻留内存，绝不向 attachment_blobs/session_attachments 拷贝工作区原件
+    assert!(
+        storage
+            .list_session_attachments(&ack.session_id)
+            .await
+            .unwrap()
+            .is_empty(),
+        "工作区 LocalFile 快照绝不得拷贝进 session_attachments"
+    );
+
+    let reqs = recorded.lock().unwrap();
+    assert_eq!(reqs.len(), 3);
+    assert!(
+        reqs[1].body.contains(VALID_1X1_PNG_B64),
+        "Step 1 必须送出 read 时刻锁定的 V1 快照"
+    );
+    assert!(
+        !reqs[1].body.contains(&v2_b64),
+        "Step 1 绝不得被同一步改盘漂移成 V2"
+    );
+    assert!(
+        reqs[2].body.contains(&v2_b64),
+        "Step 2 跨步重新 read（新 tool_use_id）必须读到盘面最新 V2"
+    );
+}

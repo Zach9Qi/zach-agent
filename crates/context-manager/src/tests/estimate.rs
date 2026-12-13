@@ -350,7 +350,8 @@ fn estimated_breakdown_classifies_all_six_modules_and_preserves_request_total() 
         },
     ];
 
-    let breakdown = compute_estimated_breakdown(Some("你是架构助手"), &tools, &messages, true);
+    let breakdown =
+        compute_estimated_breakdown(Some("你是架构助手"), &tools, &messages, true, None);
     let expected_total = estimate_request_tokens(Some("你是架构助手"), &tools, &messages);
     assert_eq!(breakdown.total(), expected_total);
     assert_eq!(
@@ -371,7 +372,7 @@ fn estimated_breakdown_classifies_all_six_modules_and_preserves_request_total() 
     );
 
     // has_leading_summary == false 时，即便首条消息形似摘要文本也归入 conversation_tokens。
-    let without_summary = compute_estimated_breakdown(None, &[], &messages[..1], false);
+    let without_summary = compute_estimated_breakdown(None, &[], &messages[..1], false, None);
     assert_eq!(without_summary.system_tokens, 0);
     assert_eq!(without_summary.tools_tokens, 0);
     assert_eq!(without_summary.summary_tokens, 0);
@@ -394,7 +395,7 @@ fn estimated_breakdown_overhead_does_not_pollute_zero_modules() {
             },
         }],
     }];
-    let img_bd = compute_estimated_breakdown(None, &[], &image_only, false);
+    let img_bd = compute_estimated_breakdown(None, &[], &image_only, false, None);
     assert_eq!(img_bd.system_tokens, 0);
     assert_eq!(img_bd.tools_tokens, 0);
     assert_eq!(img_bd.summary_tokens, 0);
@@ -412,7 +413,7 @@ fn estimated_breakdown_overhead_does_not_pollute_zero_modules() {
             text: "<conversation_summary>仅摘要</conversation_summary>".into(),
         }],
     }];
-    let sum_bd = compute_estimated_breakdown(None, &[], &summary_only, true);
+    let sum_bd = compute_estimated_breakdown(None, &[], &summary_only, true, None);
     assert_eq!(sum_bd.conversation_tokens, 0);
     assert_eq!(sum_bd.tool_io_tokens, 0);
     assert_eq!(sum_bd.media_tokens, 0);
@@ -422,7 +423,7 @@ fn estimated_breakdown_overhead_does_not_pollute_zero_modules() {
     );
 
     // 3. 无消息时：仅统计 system + tools，不额外追加 REQUEST_OVERHEAD。
-    let empty_bd = compute_estimated_breakdown(Some("sys"), &[], &[], false);
+    let empty_bd = compute_estimated_breakdown(Some("sys"), &[], &[], false, None);
     assert_eq!(empty_bd.system_tokens, estimate_system_tokens(Some("sys")));
     assert_eq!(empty_bd.total(), empty_bd.system_tokens);
 }
@@ -632,4 +633,161 @@ fn tool_image_ref_estimation_matches_hydrated_image_tokens() {
         estimate_message_tokens(&attachment_ref),
         estimate_message_tokens(&hydrated)
     );
+}
+
+#[test]
+fn dimension_and_protocol_aware_image_token_estimation_matches_provider_formulas() {
+    use agent_core::ProtocolKind;
+
+    use crate::{
+        IMAGE_TOKEN_ESTIMATE, ImageTokenContext, estimate_image_tokens, estimate_message_tokens_for,
+    };
+
+    // 1) Anthropic 标准档（Claude 3.x / 4.5 / 4.6）：长边 1568、上限 1568 tokens
+    assert_eq!(
+        estimate_image_tokens(
+            640,
+            480,
+            ProtocolKind::AnthropicMessages,
+            "claude-sonnet-4-5"
+        ),
+        414
+    );
+    assert_eq!(
+        estimate_image_tokens(
+            1092,
+            1092,
+            ProtocolKind::AnthropicMessages,
+            "claude-sonnet-4-5-20250929"
+        ),
+        1521
+    );
+    assert_eq!(
+        estimate_image_tokens(
+            2048,
+            2048,
+            ProtocolKind::AnthropicMessages,
+            "claude-opus-4-6"
+        ),
+        1568
+    );
+
+    // 2) Anthropic 高分档（Claude 4.7+ / 5.x，含 OpenRouter/Bedrock 前缀）：上限 4784 tokens
+    assert_eq!(
+        estimate_image_tokens(
+            1920,
+            1080,
+            ProtocolKind::AnthropicMessages,
+            "claude-opus-4-7"
+        ),
+        2691
+    );
+    assert_eq!(
+        estimate_image_tokens(
+            2048,
+            2048,
+            ProtocolKind::AnthropicMessages,
+            "anthropic/claude-opus-4-7"
+        ),
+        4784
+    );
+    assert_eq!(
+        estimate_image_tokens(
+            2048,
+            2048,
+            ProtocolKind::AnthropicMessages,
+            "us.anthropic.claude-sonnet-5-20270101-v1:0"
+        ),
+        4784
+    );
+
+    // 3) OpenAI 瓦片公式（gpt-4o / gpt-4.1 / o3）：对齐官方文档精确值
+    assert_eq!(
+        estimate_image_tokens(1024, 1024, ProtocolKind::OpenAiResponses, "gpt-4o"),
+        765
+    );
+    assert_eq!(
+        estimate_image_tokens(2048, 4096, ProtocolKind::OpenAiChatCompletions, "gpt-4.1"),
+        1105
+    );
+    assert_eq!(
+        estimate_image_tokens(400, 300, ProtocolKind::OpenAiResponses, "gpt-4o"),
+        255
+    );
+
+    // 4) OpenAI Patch 模型（gpt-5 / gpt-4.1-mini / gpt-4.1-nano）
+    assert_eq!(
+        estimate_image_tokens(1024, 1024, ProtocolKind::OpenAiResponses, "gpt-5"),
+        1229
+    );
+    assert_eq!(
+        estimate_image_tokens(1024, 1024, ProtocolKind::OpenAiResponses, "gpt-4.1-mini"),
+        1659
+    );
+    assert_eq!(
+        estimate_image_tokens(
+            1024,
+            1024,
+            ProtocolKind::OpenAiChatCompletions,
+            "openai/gpt-4.1-nano"
+        ),
+        2520
+    );
+    assert_eq!(
+        estimate_image_tokens(2048, 2048, ProtocolKind::OpenAiResponses, "gpt-5-mini"),
+        1844
+    );
+
+    // 5) 超大图按 DEFAULT_OUTBOUND_IMAGE_MAX_DIM (2000) 等比缩放后再计费
+    assert_eq!(
+        estimate_image_tokens(
+            4000,
+            3000,
+            ProtocolKind::AnthropicMessages,
+            "claude-sonnet-4-5"
+        ),
+        estimate_image_tokens(
+            2000,
+            1500,
+            ProtocolKind::AnthropicMessages,
+            "claude-sonnet-4-5"
+        )
+    );
+    assert_eq!(
+        estimate_image_tokens(4000, 3000, ProtocolKind::OpenAiResponses, "gpt-4o"),
+        estimate_image_tokens(2000, 1500, ProtocolKind::OpenAiResponses, "gpt-4o")
+    );
+
+    // 6) 缺失尺寸（0x0 或裸 Image）回退 IMAGE_TOKEN_ESTIMATE
+    assert_eq!(
+        estimate_image_tokens(0, 600, ProtocolKind::AnthropicMessages, "claude-sonnet-4-5"),
+        IMAGE_TOKEN_ESTIMATE
+    );
+    assert_eq!(
+        estimate_image_tokens(800, 0, ProtocolKind::OpenAiResponses, "gpt-5"),
+        IMAGE_TOKEN_ESTIMATE
+    );
+
+    let small_user_img = Message {
+        role: Role::User,
+        content: vec![ContentBlock::ImageRef {
+            attachment_id: "att-small".into(),
+            seq_no: 1,
+            filename: "icon.png".into(),
+            media_type: "image/png".into(),
+            byte_size: 256,
+            width: 112,
+            height: 112,
+            reattached: false,
+        }],
+    };
+    let small_tokens = estimate_message_tokens_for(
+        &small_user_img,
+        Some(ImageTokenContext {
+            protocol: ProtocolKind::AnthropicMessages,
+            model: "claude-sonnet-4-5",
+        }),
+    );
+    // 112/28 = 4 => 16 tokens + BLOCK_OVERHEAD (2) + MESSAGE_OVERHEAD (4) = 22
+    assert_eq!(small_tokens, 22);
 }

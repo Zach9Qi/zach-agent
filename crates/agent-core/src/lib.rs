@@ -37,23 +37,25 @@ pub use context_budget::{
     MIN_AUTO_COMPACT_THRESHOLD_PERCENT, compute_input_budget, effective_output_tokens,
     estimate_text_tokens, tokens_from_char_counts,
 };
-pub use error::CoreError;
+pub use error::{CoreError, IMAGE_INPUT_REJECTED_CODE};
 pub use ir::{
     AgentEvent, ApprovalDecision, ApprovalMode, ApprovalPrompt, ApprovalRequest,
-    AttachmentCleanupReport, AttachmentContent, AttachmentOrigin, CapturedFileChange, ContentBlock,
+    AttachmentCleanupReport, AttachmentContent, AttachmentOrigin, AttachmentStatus,
+    CapturedFileChange, CapturedLocalImage, ContentBlock, DEFAULT_OUTBOUND_IMAGE_MAX_DIM,
     FileSnapshotPreState, FileSnapshotRecord, ImageFormat, ImageSource, InspectedImage,
-    MAX_ATTACHMENT_FILENAME_CHARS, MAX_IMAGE_FILE_BYTES, MAX_IMAGES_PER_MESSAGE,
-    MAX_RAW_IMAGE_INTAKE_BYTES, MAX_TOTAL_ATTACHMENT_BYTES, Message, ModelRequest, ModelResponse,
-    ModelStreamEvent, NewAttachment, PartialUsage, PathAccessKind, ProtocolKind, ReasoningConfig,
-    ReasoningEffort, ReasoningOpaque, RememberOption, RememberPayload, RememberScope, Role,
-    RunOutcome, RunResult, SessionAttachmentRecord, SessionRecord, ShellKind, StopReason,
-    StoredMessage, StreamBlockDelta, StreamBlockKind, TokenUsage, ToolDefinition, ToolImageRef,
-    ToolOutput, ToolOutputChannel, ToolOutputDelta, ToolResultContent, TraceEntry, TraceStepStatus,
-    TraceToolRecord, TraceToolStatus, TurnOutcomeRecord, UNIVERSAL_REASONING_EFFORTS,
-    ValidatedAttachment, build_user_message_with_attachment_records, decode_base64_strict,
+    MAX_ATTACHMENT_FILENAME_CHARS, MAX_IMAGE_DECODE_PIXELS, MAX_IMAGE_FILE_BYTES,
+    MAX_IMAGE_RAW_DIMENSION, MAX_IMAGES_PER_MESSAGE, MAX_RAW_IMAGE_INTAKE_BYTES,
+    MAX_TOTAL_ATTACHMENT_BYTES, Message, ModelRequest, ModelResponse, ModelStreamEvent,
+    NewAttachment, PartialUsage, PathAccessKind, ProtocolKind, ReasoningConfig, ReasoningEffort,
+    ReasoningOpaque, RememberOption, RememberPayload, RememberScope, Role, RunOutcome, RunResult,
+    SessionAttachmentRecord, SessionRecord, ShellKind, StopReason, StoredMessage, StreamBlockDelta,
+    StreamBlockKind, TokenUsage, ToolDefinition, ToolImageRef, ToolOutput, ToolOutputChannel,
+    ToolOutputDelta, ToolResultContent, TraceEntry, TraceStepStatus, TraceToolRecord,
+    TraceToolStatus, TurnOutcomeRecord, UNIVERSAL_REASONING_EFFORTS, ValidatedAttachment,
+    build_user_message_with_attachment_records, check_image_pixel_bounds, decode_base64_strict,
     inspect_image_bytes, message_contains_inline_base64, sanitize_attachment_filename,
-    tool_output_contains_inline_base64, validate_new_attachment, validate_new_attachments,
-    validate_no_inline_base64_messages, validate_no_inline_base64_traces,
+    scale_dimensions_to_max_edge, tool_output_contains_inline_base64, validate_new_attachment,
+    validate_new_attachments, validate_no_inline_base64_messages, validate_no_inline_base64_traces,
 };
 pub use model_id::{DEFAULT_API_PATH_PREFIX, MAX_MODEL_ID_CHARS, normalize_model_id};
 pub use records::sum_recorded_cost_micro_usd;
@@ -65,8 +67,8 @@ pub use secret::SecretString;
 pub use spi::{
     ApprovalHandler, AttachmentMessageBuilder, BeforeToolCall, BoxFuture, BoxStream, Context,
     ContextInput, CostCalculator, CredentialStore, ExtractedPathArg, FileSnapshotRecorder, Hook,
-    ModelProvider, ModelStream, PostModelContextInput, PreparedContext, Storage, Tool,
-    ToolCallContext, ToolCapability, ToolHookDecision, ToolProgress,
+    LocalImageSnapshotRecorder, ModelProvider, ModelStream, PostModelContextInput, PreparedContext,
+    Storage, Tool, ToolCallContext, ToolCapability, ToolHookDecision, ToolProgress,
 };
 pub use sync::{ignore_cleanup_err, lock_unpoisoned, read_unpoisoned, write_unpoisoned};
 

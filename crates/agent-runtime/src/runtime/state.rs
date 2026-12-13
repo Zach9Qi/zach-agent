@@ -32,6 +32,7 @@ use crate::settings_config::{
     save_settings_config_atomic,
 };
 
+use super::image_cache::OutboundImageCache;
 use super::memory_storage::InMemoryStorage;
 use super::provider_builders;
 use super::registry::RunRegistry;
@@ -272,6 +273,7 @@ pub(super) struct RuntimeOrchestrator {
     tools: Vec<Arc<dyn Tool>>,
     hooks: Vec<Arc<dyn Hook>>,
     http_client: reqwest::Client,
+    outbound_image_cache: Arc<OutboundImageCache>,
 }
 
 impl RuntimeOrchestrator {
@@ -282,6 +284,7 @@ impl RuntimeOrchestrator {
             tools: Vec::new(),
             hooks: Vec::new(),
             http_client,
+            outbound_image_cache: Arc::new(OutboundImageCache::default()),
         }
     }
 
@@ -311,6 +314,10 @@ impl RuntimeOrchestrator {
 
     pub(super) fn hooks(&self) -> &[Arc<dyn Hook>] {
         &self.hooks
+    }
+
+    pub(super) fn outbound_image_cache(&self) -> &Arc<OutboundImageCache> {
+        &self.outbound_image_cache
     }
 
     /// 基于统一解析结果 [`ResolvedConnection`] 构造对应协议适配器（ADR-0021 第 3、4 节）。

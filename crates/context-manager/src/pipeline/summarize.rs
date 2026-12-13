@@ -13,7 +13,7 @@ use agent_core::{
 
 use crate::config::{ContextManagerConfig, SUMMARY_OUTPUT_MAX_TOKENS, effective_budget_config};
 use crate::estimate::{
-    estimate_request_tokens, estimate_system_tokens, estimate_text_tokens,
+    ImageTokenContext, estimate_request_tokens_for, estimate_system_tokens, estimate_text_tokens,
     take_utf8_prefix_within_tokens, take_utf8_suffix_within_tokens,
 };
 
@@ -51,12 +51,17 @@ pub(crate) async fn compact_context(
     let mut sorted_history = req.history;
     sorted_history.sort_by_key(|m| m.seq);
 
+    let img_ctx = Some(ImageTokenContext {
+        protocol: req.protocol,
+        model: &req.model,
+    });
     let Some(plan) = plan_compaction(
         &sorted_history,
         req.latest_compaction.as_ref(),
         window,
         req.trigger_kind,
         config.keep_recent_tokens,
+        img_ctx,
     ) else {
         return Ok(None);
     };
@@ -69,6 +74,7 @@ pub(crate) async fn compact_context(
         &req.tools,
         &sorted_history,
         req.latest_compaction.as_ref(),
+        img_ctx,
     );
 
     let summary_reserve = effective_output_tokens(window, &base_budget_cfg)
@@ -135,12 +141,20 @@ pub(crate) async fn compact_context(
         created_at_ms,
     };
 
+    let post_img_ctx = Some(ImageTokenContext {
+        protocol: req.protocol,
+        model: record.details.model.as_deref().unwrap_or(""),
+    });
     let anchor_msg = format_summary_anchor_message(&record);
     let mut post_messages = Vec::with_capacity(1 + plan.kept.len());
     post_messages.push(anchor_msg);
     post_messages.extend(plan.kept.iter().map(|m| m.message.clone()));
-    record.details.tokens_after =
-        estimate_request_tokens(req.system.as_deref(), &req.tools, &post_messages);
+    record.details.tokens_after = estimate_request_tokens_for(
+        req.system.as_deref(),
+        &req.tools,
+        &post_messages,
+        post_img_ctx,
+    );
 
     record.validate()?;
     Ok(Some(record))
@@ -151,10 +165,11 @@ fn estimate_tokens_before(
     tools: &[agent_core::ToolDefinition],
     sorted_history: &[StoredMessage],
     latest_compaction: Option<&CompactionRecord>,
+    img_ctx: Option<ImageTokenContext<'_>>,
 ) -> u64 {
     let assembled = assemble_sequenced_messages(sorted_history.to_vec(), latest_compaction);
     let messages: Vec<Message> = assembled.into_iter().map(|m| m.message).collect();
-    estimate_request_tokens(system.as_deref(), tools, &messages)
+    estimate_request_tokens_for(system.as_deref(), tools, &messages, img_ctx)
 }
 
 fn format_message_for_transcript(item: &StoredMessage) -> String {

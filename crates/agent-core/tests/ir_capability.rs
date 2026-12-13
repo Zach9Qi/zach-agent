@@ -2391,12 +2391,42 @@ fn image_filename_sanitization_and_batch_validation_hold() {
         NewAttachment {
             filename: "clipboard".into(),
             media_type: "image/png".into(),
-            bytes: ok_bytes,
+            bytes: ok_bytes.clone(),
         },
     ])
     .expect("超长合法扩展名与无扩展名应放行");
     assert_eq!(valid_long[0].filename.chars().count(), 128);
     assert_eq!(valid_long[1].filename, "clipboard");
+
+    // 模拟前端把不透明 PNG 缩放重编码为 JPEG（或 WebP 回落 PNG）并同步改写文件名后缀后，必须通过后端校验
+    let jpeg_bytes = test_jpeg(0xC0, 2048, 1536, false);
+    assert!(
+        matches!(
+            validate_new_attachments(&[NewAttachment {
+                filename: "screenshot.png".into(),
+                media_type: "image/jpeg".into(),
+                bytes: jpeg_bytes.clone(),
+            }]),
+            Err(CoreError::InvalidInput { .. })
+        ),
+        "重编码为 JPEG 但保留 .png 后缀必须被后端拒绝"
+    );
+    let renamed_reencoded = validate_new_attachments(&[
+        NewAttachment {
+            filename: "screenshot.jpg".into(),
+            media_type: "image/jpeg".into(),
+            bytes: jpeg_bytes,
+        },
+        NewAttachment {
+            filename: "alpha.png".into(),
+            media_type: "image/png".into(),
+            bytes: ok_bytes,
+        },
+    ])
+    .expect("重编码并同步改名后缀后必须通过 validate_new_attachment");
+    assert_eq!(renamed_reencoded[0].filename, "screenshot.jpg");
+    assert_eq!(renamed_reencoded[0].media_type, "image/jpeg");
+    assert_eq!(renamed_reencoded[1].filename, "alpha.png");
 }
 
 #[test]
@@ -2926,4 +2956,55 @@ fn user_attachment_message_builder_rejects_inline_base64_and_non_user_roles() {
         }),
     );
     assert!(matches!(wrong_role, Err(CoreError::InvalidInput { .. })));
+}
+
+#[test]
+fn image_scaling_math_and_pixel_bomb_bounds_enforce_adr_0030() {
+    use agent_core::{
+        DEFAULT_OUTBOUND_IMAGE_MAX_DIM, ImageFormat, MAX_IMAGE_RAW_DIMENSION,
+        check_image_pixel_bounds, inspect_image_bytes, scale_dimensions_to_max_edge,
+    };
+
+    assert_eq!(DEFAULT_OUTBOUND_IMAGE_MAX_DIM, 2000);
+    assert_eq!(scale_dimensions_to_max_edge(1200, 800, 2000), (1200, 800));
+    assert_eq!(scale_dimensions_to_max_edge(4000, 2000, 2000), (2000, 1000));
+    assert_eq!(scale_dimensions_to_max_edge(2000, 4000, 2000), (1000, 2000));
+    assert_eq!(scale_dimensions_to_max_edge(4000, 3000, 2000), (2000, 1500));
+    assert_eq!(scale_dimensions_to_max_edge(100_000, 1, 2000), (2000, 1));
+    assert_eq!(scale_dimensions_to_max_edge(0, 100, 2000), (0, 100));
+
+    let captured = agent_core::CapturedLocalImage {
+        tool_use_id: "tu_snap".into(),
+        canonical_path: "/ws/shot.png".into(),
+        display_path: "shot.png".into(),
+        format: ImageFormat::Png,
+        width: 16,
+        height: 16,
+        bytes: vec![0xDE, 0xAD, 0xBE, 0xEF],
+    };
+    let debug_text = format!("{captured:?}");
+    assert!(debug_text.contains("bytes_len: 4"));
+    assert!(!debug_text.contains("222"), "Debug 严禁泄露原始字节数组");
+
+    // 边界：10000x10000 = 100MP 允许，超单边 32768 或超 100MP 必须拒绝。
+    assert!(check_image_pixel_bounds(10_000, 10_000).is_ok());
+    assert!(check_image_pixel_bounds(MAX_IMAGE_RAW_DIMENSION, 100).is_ok());
+    assert!(check_image_pixel_bounds(MAX_IMAGE_RAW_DIMENSION + 1, 100).is_err());
+    assert!(check_image_pixel_bounds(10_001, 10_001).is_err());
+
+    let safe_png = test_png(4000, 3000);
+    let inspected = inspect_image_bytes(&safe_png).expect("4000x3000 应在解码安全上限内");
+    assert_eq!((inspected.width, inspected.height), (4000, 3000));
+
+    let wide_bomb = test_png(MAX_IMAGE_RAW_DIMENSION + 1, 16);
+    assert!(
+        inspect_image_bytes(&wide_bomb).is_err(),
+        "单边超过 MAX_IMAGE_RAW_DIMENSION 的 PNG 必须被拒绝"
+    );
+
+    let area_bomb = test_png(12_000, 12_000);
+    assert!(
+        inspect_image_bytes(&area_bomb).is_err(),
+        "总像素超过 100MP 的 PNG 必须被拒绝"
+    );
 }

@@ -9,7 +9,7 @@ updated: 2026-12-13
 
 任务状态只写在各 spec 的 frontmatter `status` 中（`todo / doing / blocked / done`）。验收通过准备提 PR 时，在同一 PR 内把对应 spec 的 frontmatter `status` 改为 `done`；卡住时改成 `blocked` 并在 spec 的“待澄清”写明原因。按表中顺序取第一个 frontmatter 为 `todo` 且依赖已完成的任务。
 
-里程碑收尾时只将已完成条目归档至 `archive-M*.md` 子索引，不移动原 `T-xxx-*.md` 文件，以保持 ADR 与跨文档链接稳定（下一可用编号：`T-139`）。
+里程碑收尾时只将已完成条目归档至 `archive-M*.md` 子索引，不移动原 `T-xxx-*.md` 文件，以保持 ADR 与跨文档链接稳定（下一可用编号：`T-143`）。
 
 | 任务 | 规格 | 风险 | 依赖 |
 |---|---|---|---|
@@ -31,12 +31,16 @@ updated: 2026-12-13
 | T-130 | [移除按天保留期设置、Schema v12 统一媒体底座与缺失态适配](T-130-remove-retention-ttl-and-schema-v12.md) | high | T-129 |
 | T-131 | [工具图外置、全链路水化与 SQLite/ToolOutputDto 零 Base64](T-131-tool-image-externalization-hydration-zero-base64.md) | high | T-130 |
 | T-132 | [ADR-0030 收尾：受保护路径相对复核、微裁剪字节数与机械守卫补齐](T-132-adr0030-closure-guards.md) | high | T-131 |
-| T-133 | [前端前置减负：移除跨轮 `#N` 引用体系与重写极简预览/气泡](T-133-ui-remove-cross-turn-refs-and-filename-labels.md) | medium | - |
-| T-134 | [`attachment://` 受控协议与原生受控拖放替换](T-134-attachment-protocol-and-minimal-drag-drop.md) | high | - |
-| T-135 | [工具读图单轨外置、`image_intake` 瘦身与工具详情直连 `attachment://`](T-135-single-track-tool-images-and-timeline-view.md) | high | T-134 |
-| T-136 | [运行时移除跨轮回注与单条消息局部编号精准水化](T-136-runtime-per-message-image-hydration.md) | high | T-133, T-135 |
-| T-137 | [全量切流 `attachment://`、淘汰 `get_attachment_data` 与前端缓存池](T-137-attachment-url-cutover-and-drop-get-data.md) | high | T-133, T-134, T-135, T-136 |
-| T-138 | [SQLite Schema v13、`ImageRef` 定稿、`Storage` SPI 收口与清除 `filename`](T-138-schema-v13-dedup-storage-and-filename-removal.md) | high | T-137 |
+| T-133 | [图片协议预算、服务端缩放/GIF 归一、视觉兜底与按尺寸估算](T-133-image-budget-scaling-and-fallback.md) | high | T-132 |
+| T-134 | [图片同轮快照、跨步水化缓存与 Prompt Cache 前缀稳定性](T-134-image-snapshot-hydration-cache-and-prefix-stability.md) | high | T-133 |
+| T-135 | [精简回退图片同轮快照、跨步水化缓存与两档离散压小](T-135-revert-image-snapshot-cache-and-tiers.md) | high | - |
+| T-136 | [精简回退服务端图片缩放/GIF 归一、流前降级循环与按尺寸估算](T-136-revert-image-budget-scaling-and-fallback.md) | high | T-135 |
+| T-137 | [前端前置减负：移除跨轮 `#N` 引用与标签，保留 EXIF 缩放与后缀同步](T-137-ui-remove-cross-turn-refs-and-filename-labels.md) | medium | - |
+| T-138 | [`attachment://` 受控协议、原生拖放与 `read_image_files` 替换](T-138-attachment-protocol-and-minimal-drag-drop.md) | high | - |
+| T-139 | [工具读图单轨外置、`image_intake` 瘦身与工具详情直连 `attachment://`](T-139-single-track-tool-images-and-timeline-view.md) | high | T-136, T-138 |
+| T-140 | [运行时移除跨轮回注与单条消息局部编号精准水化](T-140-runtime-per-message-image-hydration.md) | high | T-137, T-139 |
+| T-141 | [`ImageRef` 增补 `sha256`、淘汰 `get_attachment_data` 与全量切流 `attachment://`](T-141-attachment-url-cutover-and-drop-get-data.md) | high | T-137, T-138, T-139, T-140 |
+| T-142 | [SQLite Schema v13、`ImageRef` 删旧字段、`Storage` SPI 收口与全链路去 `filename`](T-142-schema-v13-dedup-storage-and-filename-removal.md) | high | T-141 |
 
 ## 已归档索引
 - [M1（含工程骨架与设计系统，T-001～T-034，共 33 项）](archive-M1.md)

@@ -17,10 +17,11 @@ use crate::error::CoreError;
 pub use crate::ir::ToolOutput;
 use crate::ir::{
     AgentEvent, ApprovalDecision, ApprovalMode, ApprovalPrompt, ApprovalRequest,
-    AttachmentCleanupReport, AttachmentContent, CapturedFileChange, CompactionRecord,
-    ContextTelemetry, FileSnapshotRecord, LastStepUsage, Message, ModelRequest, ModelStreamEvent,
-    NewAttachment, PathAccessKind, ProtocolKind, SessionAttachmentRecord, SessionRecord,
-    StoredMessage, TokenUsage, ToolDefinition, TraceEntry, TurnOutcomeRecord,
+    AttachmentCleanupReport, AttachmentContent, AttachmentStatus, CapturedFileChange,
+    CapturedLocalImage, CompactionRecord, ContextTelemetry, FileSnapshotRecord, LastStepUsage,
+    Message, ModelRequest, ModelStreamEvent, NewAttachment, PathAccessKind, ProtocolKind,
+    SessionAttachmentRecord, SessionRecord, StoredMessage, TokenUsage, ToolDefinition, TraceEntry,
+    TurnOutcomeRecord,
 };
 pub use crate::progress::ToolProgress;
 pub(crate) use crate::progress::{ProgressQueue, lock_queue};
@@ -211,6 +212,14 @@ pub trait FileSnapshotRecorder: Send + Sync {
     fn record_file_change(&self, change: CapturedFileChange) -> Result<(), CoreError>;
 }
 
+/// 同轮本地工具图片内存快照记录器 SPI（ADR-0030）。
+///
+/// 采用同步方法签名，供 `tool-fs::ReadTool` 在阻塞读图校验通过后立即登记原字节，
+/// 仅驻留同轮有界内存（绝不拷贝进 `attachment_blobs`），供水化层复核策略并防同一步改盘漂移。
+pub trait LocalImageSnapshotRecorder: Send + Sync {
+    fn record_local_image(&self, snapshot: CapturedLocalImage);
+}
+
 /// 会话与 Trace 存储 SPI。
 pub trait Storage: Send + Sync {
     fn create_session(&self, session: SessionRecord) -> BoxFuture<'_, Result<(), CoreError>>;
@@ -389,6 +398,22 @@ pub trait Storage: Send + Sync {
         Box::pin(std::future::ready(Err(CoreError::Storage {
             message: "当前存储后端不支持读取会话图片附件".into(),
         })))
+    }
+
+    /// 按 `(session_id, attachment_id)` 轻量核验附件存活性并返回元数据（含 `sha256`），避免缓存命中时重读磁盘大文件。
+    fn inspect_attachment<'a>(
+        &'a self,
+        session_id: &'a str,
+        attachment_id: &'a str,
+    ) -> BoxFuture<'a, Result<Option<AttachmentStatus>, CoreError>> {
+        Box::pin(async move {
+            Ok(self.load_attachment(session_id, attachment_id).await?.map(
+                |content| match content {
+                    AttachmentContent::Active { record, .. } => AttachmentStatus::Active { record },
+                    AttachmentContent::Missing { record } => AttachmentStatus::Missing { record },
+                },
+            ))
+        })
     }
 
     /// 按 `(session_id, attachment_id)` 加载单个附件状态与原始字节。

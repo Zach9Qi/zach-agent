@@ -2,6 +2,9 @@
 
 use std::fmt;
 
+/// 上游模型拒收图片输入归一化后的统一 `CoreError::Provider.code`（T-133 / ADR-0030）。
+pub const IMAGE_INPUT_REJECTED_CODE: &str = "image_input_rejected";
+
 /// 微内核与全部插件 SPI 共享的结构化错误类型。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum CoreError {
@@ -43,6 +46,66 @@ impl CoreError {
                         || trimmed.eq_ignore_ascii_case("model_context_window_exceeded")
                 }
         )
+    }
+
+    /// 判断错误是否为上游模型拒收图片输入（格式/尺寸/动图/张数/不支持视觉，见 T-133）。
+    #[must_use]
+    pub fn is_image_input_rejected(&self) -> bool {
+        matches!(
+            self,
+            Self::Provider { code: Some(code), .. }
+                if code.trim().eq_ignore_ascii_case(IMAGE_INPUT_REJECTED_CODE)
+        )
+    }
+
+    /// 判断错误是否为非上下文超窗、非限流/鉴权的 HTTP 413 请求体过大错误（仅在请求含图片时作为降级触发条件）。
+    #[must_use]
+    pub fn is_payload_too_large(&self) -> bool {
+        if self.is_context_window_exceeded() {
+            return false;
+        }
+        let Self::Provider {
+            code,
+            message,
+            status_code: Some(413),
+            ..
+        } = self
+        else {
+            return false;
+        };
+        let is_rate_or_auth = code.as_deref().is_some_and(|raw| {
+            let trimmed = raw.trim();
+            trimmed.eq_ignore_ascii_case("rate_limit_exceeded")
+                || trimmed.eq_ignore_ascii_case("rate_limit_error")
+                || trimmed.eq_ignore_ascii_case("too_many_requests")
+                || trimmed.eq_ignore_ascii_case("insufficient_quota")
+                || trimmed.eq_ignore_ascii_case("quota_exceeded")
+                || trimmed.eq_ignore_ascii_case("billing_hard_limit_reached")
+                || trimmed.eq_ignore_ascii_case("authentication_error")
+                || trimmed.eq_ignore_ascii_case("invalid_api_key")
+                || trimmed.eq_ignore_ascii_case("permission_denied")
+        });
+        if is_rate_or_auth {
+            return false;
+        }
+        let msg = message.to_ascii_lowercase();
+        const RATE_MARKERS: &[&str] = &[
+            "tokens per min",
+            "requests per min",
+            "tokens per sec",
+            "tokens per day",
+            "(tpm)",
+            "(rpm)",
+            "(tpd)",
+            "rate limit",
+            "rate_limit",
+            "quota",
+            "每分钟",
+            "速率限制",
+            "限流",
+            "配额",
+        ];
+        !RATE_MARKERS.iter().any(|m| msg.contains(m))
     }
 }
 

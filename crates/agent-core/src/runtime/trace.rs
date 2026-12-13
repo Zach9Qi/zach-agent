@@ -38,6 +38,7 @@ pub(super) struct StepTrace {
     context_compaction_id: Option<String>,
     context_fingerprint: Option<String>,
     pub(super) overflow_attempted: bool,
+    pub(super) image_fallback_attempted: bool,
 }
 
 impl StepTrace {
@@ -60,6 +61,7 @@ impl StepTrace {
             context_compaction_id: None,
             context_fingerprint: None,
             overflow_attempted: false,
+            image_fallback_attempted: false,
         }
     }
 

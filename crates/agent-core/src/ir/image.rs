@@ -17,6 +17,54 @@ pub const MAX_RAW_IMAGE_INTAKE_BYTES: usize = 20 * 1024 * 1024;
 pub const MAX_ATTACHMENT_FILENAME_CHARS: usize = 128;
 /// 全局活跃附件总存储默认配额上限（500 MiB）。
 pub const MAX_TOTAL_ATTACHMENT_BYTES: u64 = 500 * 1024 * 1024;
+/// 后端水化出站统一默认最大长边像素（兼容多图 >20 规则且避免 20<->21 阈值切换打穿 Prompt Cache）。
+pub const DEFAULT_OUTBOUND_IMAGE_MAX_DIM: u32 = 2000;
+/// 原始文件头允许的最大单边像素（防畸形头与解压缩炸弹）。
+pub const MAX_IMAGE_RAW_DIMENSION: u32 = 32_768;
+/// 原始文件头允许的最大总像素数（100 MP，防解压缩炸弹 OOM）。
+pub const MAX_IMAGE_DECODE_PIXELS: u64 = 100_000_000;
+
+/// 纯整数等比缩放至长边不超过 `max_edge`（四舍五入且最小保持 `1x1`）。
+#[must_use]
+pub fn scale_dimensions_to_max_edge(width: u32, height: u32, max_edge: u32) -> (u32, u32) {
+    if width == 0 || height == 0 || max_edge == 0 {
+        return (width, height);
+    }
+    let longest = width.max(height);
+    if longest <= max_edge {
+        return (width, height);
+    }
+    let num_w = u64::from(width) * u64::from(max_edge);
+    let num_h = u64::from(height) * u64::from(max_edge);
+    let denom = u64::from(longest);
+    let scaled_w = ((num_w + denom / 2) / denom).max(1);
+    let scaled_h = ((num_h + denom / 2) / denom).max(1);
+    (
+        u32::try_from(scaled_w).unwrap_or(max_edge),
+        u32::try_from(scaled_h).unwrap_or(max_edge),
+    )
+}
+
+/// 校验图片像素尺寸非零且未超过解压缩炸弹安全上限（单边 `<= 32_768`、总像素 `<= 100 MP`）。
+pub fn check_image_pixel_bounds(width: u32, height: u32) -> Result<(), CoreError> {
+    if width == 0 || height == 0 {
+        return Err(invalid_image(format!(
+            "图片尺寸必须大于 0（解析到 {width}x{height}）"
+        )));
+    }
+    if width > MAX_IMAGE_RAW_DIMENSION || height > MAX_IMAGE_RAW_DIMENSION {
+        return Err(invalid_image(format!(
+            "图片单边像素超出安全上限 {MAX_IMAGE_RAW_DIMENSION}px（解析到 {width}x{height}）"
+        )));
+    }
+    let pixels = u64::from(width).saturating_mul(u64::from(height));
+    if pixels > MAX_IMAGE_DECODE_PIXELS {
+        return Err(invalid_image(format!(
+            "图片总像素超出安全上限 {MAX_IMAGE_DECODE_PIXELS}（解析到 {width}x{height} = {pixels}）"
+        )));
+    }
+    Ok(())
+}
 
 const PNG_SIGNATURE: [u8; 8] = [0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A];
 
@@ -283,12 +331,12 @@ fn nonzero_dimensions(
     width: u32,
     height: u32,
 ) -> Result<InspectedImage, CoreError> {
-    if width == 0 || height == 0 {
-        return Err(invalid_image(format!(
-            "{} 图片尺寸必须大于 0（解析到 {width}x{height}）",
-            format.media_type()
-        )));
-    }
+    check_image_pixel_bounds(width, height).map_err(|err| match err {
+        CoreError::InvalidInput { message } => {
+            invalid_image(format!("{} {message}", format.media_type()))
+        }
+        other => other,
+    })?;
     Ok(InspectedImage {
         format,
         width,
