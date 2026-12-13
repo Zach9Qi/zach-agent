@@ -5,9 +5,10 @@ use std::sync::Arc;
 
 use agent_core::{
     ApprovalMode, ContentBlock, CredentialStore, FileSnapshotRecorder, Hook, LastStepUsage,
-    MAX_IMAGE_FILE_BYTES, MAX_IMAGES_PER_MESSAGE, Message, NewAttachment, ReasoningConfig,
+    MAX_IMAGES_PER_MESSAGE, MAX_USER_IMAGE_BYTES, Message, NewAttachment, ReasoningConfig,
     ReasoningEffort, Role, SessionAttachmentRecord, SessionRecord, ShellKind, Storage, Tool,
-    TurnRequest, now_unix_ms, validate_new_attachments,
+    TurnRequest, UserAttachmentInput, is_valid_sha256_hex, now_unix_ms,
+    validate_new_user_attachment, validate_user_attachment_inputs,
 };
 use approval_policy::ApprovalPolicyEngine;
 use base64::Engine as _;
@@ -52,7 +53,7 @@ pub(super) struct ValidatedRunPrep {
     pub(super) terminal_shell: Option<TerminalShellPreferenceDto>,
     pub(super) credentials: Arc<dyn CredentialStore>,
     pub(super) model: TurnModelSnapshot,
-    pub(super) new_attachments: Vec<NewAttachment>,
+    pub(super) new_attachments: Vec<UserAttachmentInput>,
 }
 
 pub(super) type WorkspaceBundle = (Vec<Arc<dyn Tool>>, Arc<ApprovalPolicyEngine>);
@@ -381,7 +382,7 @@ pub(super) fn build_turn_request(
 
 pub(super) fn parse_and_validate_new_attachments(
     inputs: &[ImageAttachmentInput],
-) -> Result<Vec<NewAttachment>, IpcError> {
+) -> Result<Vec<UserAttachmentInput>, IpcError> {
     if inputs.is_empty() {
         return Ok(Vec::new());
     }
@@ -390,27 +391,43 @@ pub(super) fn parse_and_validate_new_attachments(
             "单条消息最多附带 {MAX_IMAGES_PER_MESSAGE} 张图片"
         )));
     }
-    let mut decoded = Vec::with_capacity(inputs.len());
+    let mut parsed = Vec::with_capacity(inputs.len());
     for item in inputs {
-        let trimmed = item.base64_data.trim();
-        if trimmed.is_empty() || trimmed.len() > MAX_IMAGE_FILE_BYTES.saturating_mul(2) {
-            return Err(IpcError::invalid_input(
-                "图片 Base64 数据为空或超出大小限制",
-            ));
+        match item {
+            ImageAttachmentInput::BlobRef { sha256 } => {
+                if !is_valid_sha256_hex(sha256) {
+                    return Err(IpcError::invalid_input("图片附件引用 SHA-256 格式无效"));
+                }
+                parsed.push(UserAttachmentInput::BlobRef {
+                    sha256: sha256.clone(),
+                });
+            }
+            ImageAttachmentInput::Inline {
+                media_type,
+                base64_data,
+            } => {
+                let trimmed = base64_data.trim();
+                if trimmed.is_empty() || trimmed.len() > MAX_USER_IMAGE_BYTES.saturating_mul(2) {
+                    return Err(IpcError::invalid_input(
+                        "图片 Base64 数据为空或超出大小限制",
+                    ));
+                }
+                let bytes = STANDARD
+                    .decode(trimmed)
+                    .map_err(|_| IpcError::invalid_input("图片 Base64 编码格式无效"))?;
+                let mut att = NewAttachment {
+                    media_type: media_type.clone(),
+                    bytes,
+                };
+                let validated =
+                    validate_new_user_attachment(&att).map_err(|err| to_ipc_error(&err))?;
+                att.media_type = validated.media_type;
+                parsed.push(UserAttachmentInput::Inline(att));
+            }
         }
-        let bytes = STANDARD
-            .decode(trimmed)
-            .map_err(|_| IpcError::invalid_input("图片 Base64 编码格式无效"))?;
-        decoded.push(NewAttachment {
-            media_type: item.media_type.clone(),
-            bytes,
-        });
     }
-    let validated = validate_new_attachments(&decoded).map_err(|err| to_ipc_error(&err))?;
-    for (att, meta) in decoded.iter_mut().zip(&validated) {
-        att.media_type.clone_from(&meta.media_type);
-    }
-    Ok(decoded)
+    validate_user_attachment_inputs(&parsed).map_err(|err| to_ipc_error(&err))?;
+    Ok(parsed)
 }
 
 pub(super) fn build_user_attachment_message(

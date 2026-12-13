@@ -26,8 +26,8 @@ pub const DEFAULT_READ_MAX_BYTES: usize = 32 * 1024;
 pub const DEFAULT_READ_MAX_TOKENS: u64 = 10_000;
 /// 单行最大保留字符数，超出截断并提示省略字符数。
 pub const READ_MAX_LINE_CHARS: usize = 2000;
-/// 支持读取的图片最大字节数（5 MiB，唯一真相源见 `agent_core::MAX_IMAGE_FILE_BYTES`）。
-pub use agent_core::MAX_IMAGE_FILE_BYTES;
+/// 支持读取的图片最大字节数（5 MiB，唯一真相源见 `agent_core::MAX_TOOL_IMAGE_BYTES`）。
+pub use agent_core::MAX_TOOL_IMAGE_BYTES;
 
 const READ_CHUNK_BYTES: usize = 16 * 1024;
 
@@ -166,12 +166,12 @@ fn execute_read_image(
     display_path: &str,
     cancel: &CancelToken,
 ) -> Result<ToolOutput, CoreError> {
-    if expected_len > MAX_IMAGE_FILE_BYTES as u64 {
+    if expected_len > MAX_TOOL_IMAGE_BYTES as u64 {
         return Ok(err_text(format!(
-            "image file exceeds {MAX_IMAGE_FILE_BYTES}B limit ({expected_len}B): {display_path}"
+            "image file exceeds {MAX_TOOL_IMAGE_BYTES}B limit ({expected_len}B): {display_path}"
         )));
     }
-    let bytes = match read_image_bytes_cancellable(path, MAX_IMAGE_FILE_BYTES, cancel) {
+    let bytes = match read_image_bytes_cancellable(path, MAX_TOOL_IMAGE_BYTES, cancel) {
         Ok(Ok(data)) => data,
         Ok(Err(msg)) => return Ok(err_text(format!("{msg}: {display_path}"))),
         Err(core_err) => return Err(core_err),

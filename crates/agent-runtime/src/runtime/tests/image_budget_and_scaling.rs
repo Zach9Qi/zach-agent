@@ -119,10 +119,10 @@ async fn create_session_with_attachments(
         let (_, batch) = storage
             .persist_user_message_with_attachments(
                 sid,
-                vec![NewAttachment {
+                vec![agent_core::UserAttachmentInput::Inline(NewAttachment {
                     media_type: media_type.to_owned(),
                     bytes,
-                }],
+                })],
                 100 + idx as i64,
                 Box::new(|r| Message {
                     role: Role::User,
@@ -167,12 +167,14 @@ fn bare_request(messages: Vec<Message>) -> ModelRequest {
 
 #[test]
 fn provider_image_budget_matches_all_connection_tiers() {
+    let expected_default_single =
+        super::super::image_prepare::base64_encoded_len(agent_core::MAX_OUTBOUND_IMAGE_BYTES);
     let ant_opus47 = ProviderImageBudget::for_connection(
         ProviderPresetIdDto::Anthropic,
         ProtocolKind::AnthropicMessages,
         "claude-opus-4-7",
     );
-    assert_eq!(ant_opus47.max_single_base64_bytes, 10_000_000);
+    assert_eq!(ant_opus47.max_single_base64_bytes, expected_default_single);
     assert_eq!(ant_opus47.max_images_per_request, 100);
     assert_eq!(ant_opus47.max_total_base64_bytes, 64_000_000);
     assert_eq!(ant_opus47.default_max_edge, 2576);
@@ -208,7 +210,7 @@ fn provider_image_budget_matches_all_connection_tiers() {
         ProtocolKind::OpenAiChatCompletions,
         "qwen3-vl-plus",
     );
-    assert_eq!(dash.max_single_base64_bytes, 10_000_000);
+    assert_eq!(dash.max_single_base64_bytes, expected_default_single);
     assert_eq!(dash.max_images_per_request, 50);
     assert_eq!(dash.max_total_base64_bytes, 32_000_000);
     assert_eq!(dash.default_max_edge, 2000);
@@ -218,7 +220,7 @@ fn provider_image_budget_matches_all_connection_tiers() {
         ProtocolKind::OpenAiResponses,
         "gpt-4o",
     );
-    assert_eq!(openai.max_single_base64_bytes, 20_000_000);
+    assert_eq!(openai.max_single_base64_bytes, expected_default_single);
     assert_eq!(openai.max_images_per_request, 50);
     assert_eq!(openai.max_total_base64_bytes, 32_000_000);
     assert_eq!(openai.default_max_edge, 2048);
@@ -321,6 +323,66 @@ fn single_image_over_base64_cap_and_transparent_png_compress_within_budget() {
             .expect("透明大图应缩放成功");
     assert_eq!(prepared_alpha.media_type, "image/png");
     assert_eq!((prepared_alpha.width, prepared_alpha.height), (2048, 1024));
+}
+
+#[test]
+fn outbound_image_rejects_one_byte_over_max_outbound_raw_fast_path() {
+    use super::super::image_prepare::base64_encoded_len;
+
+    let budget = ProviderImageBudget::for_connection(
+        ProviderPresetIdDto::Anthropic,
+        ProtocolKind::AnthropicMessages,
+        "claude-sonnet-4-5",
+    );
+    assert_eq!(
+        base64_encoded_len(agent_core::MAX_OUTBOUND_IMAGE_BYTES),
+        base64_encoded_len(agent_core::MAX_OUTBOUND_IMAGE_BYTES + 1)
+    );
+
+    // 构造尺寸合规、但原始字节恰好 MAX_OUTBOUND_IMAGE_BYTES + 1（5,242,881 B）的有效 PNG（前插 tEXt 辅助块）
+    let base_png = encode_test_png_rgb(400, 400, false);
+    let iend_offset = base_png.len() - 12;
+    let payload_len = (agent_core::MAX_OUTBOUND_IMAGE_BYTES + 1) - (base_png.len() + 12);
+    let mut padded_png = Vec::with_capacity(agent_core::MAX_OUTBOUND_IMAGE_BYTES + 1);
+    padded_png.extend_from_slice(&base_png[..iend_offset]);
+    padded_png.extend_from_slice(&u32::try_from(payload_len).unwrap().to_be_bytes());
+    padded_png.extend_from_slice(b"tEXt");
+    padded_png.resize(padded_png.len() + payload_len, b'x');
+    let chunk_crc_start = iend_offset + 4;
+    let mut crc = 0xFFFF_FFFFu32;
+    for &b in &padded_png[chunk_crc_start..] {
+        crc ^= u32::from(b);
+        for _ in 0..8 {
+            crc = (crc >> 1) ^ (0xEDB8_8320 & (crc & 1).wrapping_neg());
+        }
+    }
+    padded_png.extend_from_slice(&(!crc).to_be_bytes());
+    padded_png.extend_from_slice(&base_png[iend_offset..]);
+    assert_eq!(padded_png.len(), agent_core::MAX_OUTBOUND_IMAGE_BYTES + 1);
+
+    assert!(
+        needs_raster_preparation(
+            &padded_png,
+            ImageFormat::Png,
+            400,
+            400,
+            budget.default_max_edge,
+            budget.max_single_base64_bytes
+        ),
+        "5 MiB + 1 B 原图即使 Base64 对齐长度相同也绝不得走 fast-path 直通"
+    );
+    let compressed = prepare_outbound_image(
+        &padded_png,
+        ImageFormat::Png,
+        400,
+        400,
+        budget.default_max_edge,
+        budget.max_single_base64_bytes,
+    )
+    .expect("5 MiB + 1 B 有效 PNG 应触发重编码压缩回预算内");
+    let raw_out = STANDARD.decode(&compressed.base64_data).unwrap();
+    assert!(raw_out.len() <= agent_core::MAX_OUTBOUND_IMAGE_BYTES);
+    assert_eq!(compressed.media_type, "image/jpeg");
 }
 
 #[tokio::test]
@@ -738,10 +800,17 @@ impl Storage for CountingLoadStorage {
         self.inner
             .rewind_session_to(session_id, from_seq, from_turn_seq)
     }
+    fn stage_attachment_blob<'a>(
+        &'a self,
+        attachment: NewAttachment,
+        staged_at_ms: i64,
+    ) -> agent_core::BoxFuture<'a, Result<SessionAttachmentRecord, CoreError>> {
+        self.inner.stage_attachment_blob(attachment, staged_at_ms)
+    }
     fn persist_user_message_with_attachments<'a>(
         &'a self,
         session_id: &'a str,
-        attachments: Vec<NewAttachment>,
+        attachments: Vec<agent_core::UserAttachmentInput>,
         created_at_ms: i64,
         build_message: AttachmentMessageBuilder,
     ) -> agent_core::BoxFuture<'a, Result<(StoredMessage, Vec<SessionAttachmentRecord>), CoreError>>
@@ -1204,10 +1273,10 @@ async fn preflight_active_history_aligns_with_context_manager_micro_prune_for_co
     let history_unclosed = storage.load_messages("s-preflight-align").await.unwrap();
 
     // 追加 1 张新图时 preflight 必须计入尾部未闭合工具图（19 + 1 + 1 = 21 > 20）直接拒收
-    let new_att = NewAttachment {
+    let new_att = agent_core::UserAttachmentInput::Inline(NewAttachment {
         media_type: "image/png".into(),
         bytes: tiny.clone(),
-    };
+    });
     let reject_err = match preflight_turn_image_budget(PreflightTurnInput {
         storage: storage.as_ref(),
         session_id: "s-preflight-align",
@@ -1362,10 +1431,10 @@ async fn preflight_skips_legacy_empty_sha256_image_ref_without_calling_storage_o
         .await
         .unwrap();
 
-    let new_att = NewAttachment {
+    let new_att = agent_core::UserAttachmentInput::Inline(NewAttachment {
         media_type: "image/png".into(),
         bytes: encode_test_png_rgb(16, 16, false),
-    };
+    });
     let budget = ProviderImageBudget::for_connection(
         ProviderPresetIdDto::Custom,
         ProtocolKind::AnthropicMessages,

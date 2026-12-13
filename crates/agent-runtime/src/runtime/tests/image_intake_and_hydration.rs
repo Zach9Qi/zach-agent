@@ -4,8 +4,8 @@ use std::path::Path;
 use std::sync::Arc;
 
 use agent_core::{
-    ContentBlock, Hook, ImageSource, MAX_RAW_IMAGE_INTAKE_BYTES, Message, ModelRequest,
-    NewAttachment, Role, Storage, ToolImageRef, ToolResultContent,
+    ContentBlock, Hook, ImageSource, MAX_USER_IMAGE_BYTES, Message, ModelRequest, NewAttachment,
+    Role, Storage, ToolImageRef, ToolResultContent, UserAttachmentInput,
 };
 
 use super::super::image_hydration::ImageHydrationHook;
@@ -59,7 +59,7 @@ fn image_intake_rejects_traversal_unc_device_symlinks_protected_and_oversized_fi
 
     let huge_png = dir.path().join("huge.png");
     let mut huge_bytes = valid_1x1_png_bytes();
-    huge_bytes.resize(MAX_RAW_IMAGE_INTAKE_BYTES + 1, 0);
+    huge_bytes.resize(MAX_USER_IMAGE_BYTES + 1, 0);
     fs::write(&huge_png, huge_bytes).expect("写入超限 PNG");
 
     let real_sub = dir.path().join("real_sub");
@@ -205,10 +205,10 @@ async fn seed_hydration_session() -> (Arc<InMemoryStorage>, String) {
     let (_stored, records) = storage
         .persist_user_message_with_attachments(
             "s-hyd",
-            vec![NewAttachment {
+            vec![UserAttachmentInput::Inline(NewAttachment {
                 media_type: "image/png".into(),
                 bytes: valid_1x1_png_bytes(),
-            }],
+            })],
             100,
             Box::new(|recs| Message {
                 role: Role::User,
@@ -550,14 +550,14 @@ async fn image_hydration_hook_degrades_failed_user_attachment_with_local_1_based
         .persist_user_message_with_attachments(
             "s-fail",
             vec![
-                NewAttachment {
+                UserAttachmentInput::Inline(NewAttachment {
                     media_type: "image/png".into(),
                     bytes: valid_1x1_png_bytes(),
-                },
-                NewAttachment {
+                }),
+                UserAttachmentInput::Inline(NewAttachment {
                     media_type: "image/png".into(),
                     bytes: bad_bytes,
-                },
+                }),
             ],
             100,
             Box::new(|recs| Message {

@@ -1,4 +1,4 @@
-import { describe, expect, it, vi } from "vitest";
+import { describe, expect, it } from "vitest";
 
 import type { SessionAttachmentDto } from "@/types/ipc-chat";
 import type { RuntimeStatusDto } from "@/types/ipc-provider";
@@ -16,24 +16,23 @@ import {
 } from "../state/session-helpers";
 import { readyStatus } from "../tests/chat-workspace-fixtures.test.helper";
 import {
-  computeScaledDimensions,
-  detectAlphaChannel,
   insertPendingImageRef,
   isActiveModelVisionBlocked,
-  MAX_IMAGE_FILE_BYTES,
   MAX_IMAGES_PER_MESSAGE,
+  MAX_USER_IMAGE_BYTES,
   mergePendingAttachments,
+  normalizeBrowserFile,
   normalizePickedImage,
-  type RasterLoader,
 } from "./image-attachments";
 
+const SAMPLE_SHA256 = "a".repeat(64);
 const SAMPLE_PNG_B64 =
   "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+X2dIAAAAASUVORK5CYII=";
 const SAMPLE_DATA_URL = `data:image/png;base64,${SAMPLE_PNG_B64}`;
 
 function makeAttachment(overrides?: Partial<SessionAttachmentDto>): SessionAttachmentDto {
   return {
-    sha256: "a".repeat(64),
+    sha256: SAMPLE_SHA256,
     mediaType: "image/png",
     byteSize: 2048,
     width: 1200,
@@ -45,174 +44,100 @@ function makeAttachment(overrides?: Partial<SessionAttachmentDto>): SessionAttac
 function makePending(idx: number): PendingImageAttachment {
   return {
     id: `p-${idx}`,
+    source: "inline",
     mediaType: "image/png",
     base64Data: SAMPLE_PNG_B64,
-    width: 400,
-    height: 300,
     byteSize: 1024,
     previewUrl: SAMPLE_DATA_URL,
   };
 }
 
-describe("图片预处理纯函数：Canvas 缩放、Alpha/GIF 保留与 10 张/5 MiB 上限", () => {
-  it("最长边 > 2048px 等比缩放，含 Alpha 的 PNG 保留 image/png，无透明 PNG 压缩为 JPEG，GIF 原字节直通", async () => {
-    expect(computeScaledDimensions(4096, 2048)).toEqual({ width: 2048, height: 1024, scaled: true });
-    expect(computeScaledDimensions(1600, 1200)).toEqual({ width: 1600, height: 1200, scaled: false });
-    expect(detectAlphaChannel(new Uint8ClampedArray([255, 0, 0, 255, 0, 255, 0, 128]))).toBe(true);
-    expect(detectAlphaChannel(new Uint8ClampedArray([255, 0, 0, 255, 0, 255, 0, 255]))).toBe(false);
-
-    const alphaLoader: RasterLoader = async (_url, targetW, targetH) => ({
-      width: targetW,
-      height: targetH,
-      hasAlpha: () => true,
-      exportBase64: (mediaType) => ({ mediaType, base64Data: SAMPLE_PNG_B64 }),
+describe("图片前端极简预检：零 Canvas 重编直通 BlobRef 与粘贴 Inline 20 MiB 校验", () => {
+  it("桌面选图/拖放直接产出于 sha256 引用的 blob_ref，不缩放裁切也不传回 Base64", () => {
+    const tallPng = normalizePickedImage({
+      sha256: "b".repeat(64),
+      mediaType: "image/png",
+      width: 1080,
+      height: 10000,
+      byteSize: 2 * 1024 * 1024,
     });
-    const alphaRes = await normalizePickedImage(
-      { mediaType: "image/png", width: 3000, height: 1500, byteSize: 4000, base64Data: SAMPLE_PNG_B64 },
-      alphaLoader,
-    );
-    expect(alphaRes.ok).toBe(true);
-    if (alphaRes.ok) {
-      expect(alphaRes.attachment.mediaType).toBe("image/png");
-      expect(alphaRes.attachment.width).toBe(2048);
-      expect(alphaRes.attachment.height).toBe(1024);
-    }
-
-    const exportTypes: string[] = [];
-    const opaqueLoader: RasterLoader = async (_url, targetW, targetH) => ({
-      width: targetW,
-      height: targetH,
-      hasAlpha: () => false,
-      exportBase64: (mediaType) => {
-        exportTypes.push(mediaType);
-        return { mediaType, base64Data: SAMPLE_PNG_B64 };
-      },
+    expect(tallPng).toEqual({
+      ok: true,
+      attachment: expect.objectContaining({
+        source: "blob_ref",
+        sha256: "b".repeat(64),
+        mediaType: "image/png",
+        width: 1080,
+        height: 10000,
+        byteSize: 2 * 1024 * 1024,
+      }),
     });
-    const opaqueRes = await normalizePickedImage(
-      { mediaType: "image/png", width: 4000, height: 3000, byteSize: 4000, base64Data: SAMPLE_PNG_B64 },
-      opaqueLoader,
-    );
-    expect(opaqueRes.ok).toBe(true);
-    if (opaqueRes.ok) {
-      expect(opaqueRes.attachment.mediaType).toBe("image/jpeg");
-      expect(exportTypes).toEqual(["image/jpeg"]);
-    }
 
-    const gifLoader = vi.fn();
-    const gifRes = await normalizePickedImage(
-      { mediaType: "image/gif", width: 3000, height: 3000, byteSize: 2048, base64Data: "R0lGODlhAQABAIAAAAUEBAAAACwAAAAAAQABAAACAkQBADs=" },
-      gifLoader,
-    );
-    expect(gifRes.ok).toBe(true);
-    expect(gifLoader).not.toHaveBeenCalled();
-
-    const hugeGif = await normalizePickedImage({
+    const near20MiB = normalizePickedImage({
+      sha256: "c".repeat(64),
       mediaType: "image/gif",
-      width: 500,
-      height: 500,
-      byteSize: MAX_IMAGE_FILE_BYTES + 1,
-      base64Data: "AAAA",
+      width: 3000,
+      height: 3000,
+      byteSize: MAX_USER_IMAGE_BYTES,
     });
-    expect(hugeGif.ok).toBe(false);
+    expect(near20MiB.ok).toBe(true);
+
+    expect(
+      normalizePickedImage({
+        sha256: "d".repeat(64),
+        mediaType: "image/png",
+        width: 500,
+        height: 500,
+        byteSize: MAX_USER_IMAGE_BYTES + 1,
+      }).ok,
+    ).toBe(false);
+    expect(
+      normalizePickedImage({
+        sha256: "bad-hash",
+        mediaType: "image/png",
+        width: 100,
+        height: 100,
+        byteSize: 128,
+      }).ok,
+    ).toBe(false);
+    expect(
+      normalizePickedImage({
+        sha256: SAMPLE_SHA256,
+        mediaType: "image/svg+xml",
+        width: 100,
+        height: 100,
+        byteSize: 128,
+      }).ok,
+    ).toBe(false);
 
     const existing = Array.from({ length: 8 }, (_, i) => makePending(i + 1));
     const incoming = Array.from({ length: 5 }, (_, i) => makePending(i + 9));
     const merged = mergePendingAttachments(existing, incoming);
     expect(merged.next).toHaveLength(MAX_IMAGES_PER_MESSAGE);
     expect(merged.error).toContain("10");
-
-    // WKWebView（macOS）下 canvas.toDataURL("image/webp") 回退成未压缩 image/png：
-    // 非透明 WebP 必须降级尝试 image/jpeg，透明 WebP 必须保留 image/png 不丢 Alpha。
-    const hugeBase64 = "A".repeat(Math.ceil(((MAX_IMAGE_FILE_BYTES + 1024) * 4) / 3));
-    const webkitOpaqueLoader: RasterLoader = async (_url, targetW, targetH) => ({
-      width: targetW,
-      height: targetH,
-      hasAlpha: () => false,
-      exportBase64: (mediaType) =>
-        mediaType === "image/webp"
-          ? { mediaType: "image/png", base64Data: hugeBase64 }
-          : { mediaType: "image/jpeg", base64Data: SAMPLE_PNG_B64 },
-    });
-    const webkitOpaque = await normalizePickedImage(
-      { mediaType: "image/webp", width: 3200, height: 1800, byteSize: 4000, base64Data: SAMPLE_PNG_B64 },
-      webkitOpaqueLoader,
-    );
-    expect(webkitOpaque.ok).toBe(true);
-    if (webkitOpaque.ok) {
-      expect(webkitOpaque.attachment.mediaType).toBe("image/jpeg");
-    }
-
-    const webkitAlphaLoader: RasterLoader = async (_url, targetW, targetH) => ({
-      width: targetW,
-      height: targetH,
-      hasAlpha: () => true,
-      exportBase64: (mediaType) =>
-        mediaType === "image/webp" ? null : { mediaType: "image/png", base64Data: SAMPLE_PNG_B64 },
-    });
-    const webkitAlpha = await normalizePickedImage(
-      { mediaType: "image/webp", width: 3200, height: 1800, byteSize: 4000, base64Data: SAMPLE_PNG_B64 },
-      webkitAlphaLoader,
-    );
-    expect(webkitAlpha.ok).toBe(true);
-    if (webkitAlpha.ok) {
-      expect(webkitAlpha.attachment.mediaType).toBe("image/png");
-    }
   });
 
-  it("默认浏览器光栅器按解码后的 naturalWidth/naturalHeight 缩放，避免 EXIF 竖拍照片按 SOF 宽高被拉伸", async () => {
-    const drawCalls: Array<{ w: number; h: number; canvasW: number; canvasH: number }> = [];
-    const origImage = globalThis.Image;
-    const origCreateElement = document.createElement.bind(document);
-
-    class FakeImage {
-      naturalWidth = 3024;
-      naturalHeight = 4032;
-      width = 3024;
-      height = 4032;
-      onload: (() => void) | null = null;
-      onerror: (() => void) | null = null;
-      set src(_val: string) {
-        queueMicrotask(() => this.onload?.());
-      }
+  it("剪贴板粘贴/网页文件按 20 MiB 上限读取原图 Base64 本地预览，零 Canvas 介入且拒收超限图", async () => {
+    const okFile = new File([Uint8Array.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a])], "paste.png", {
+      type: "image/png",
+    });
+    const okRes = await normalizeBrowserFile(okFile);
+    expect(okRes.ok).toBe(true);
+    if (okRes.ok && okRes.attachment.source === "inline") {
+      expect(okRes.attachment.mediaType).toBe("image/png");
+      expect(okRes.attachment.previewUrl.startsWith("data:image/png;base64,")).toBe(true);
     }
 
-    vi.stubGlobal("Image", FakeImage);
-    const createSpy = vi.spyOn(document, "createElement").mockImplementation(((tagName: string) => {
-      if (tagName !== "canvas") return origCreateElement(tagName);
-      const canvas = {
-        width: 0,
-        height: 0,
-        getContext: () => ({
-          drawImage: (_img: unknown, _x: number, _y: number, w: number, h: number) => {
-            drawCalls.push({ w, h, canvasW: canvas.width, canvasH: canvas.height });
-          },
-          getImageData: (_x: number, _y: number, w: number, h: number) => ({
-            data: new Uint8ClampedArray(w * h * 4).fill(255),
-          }),
-        }),
-        toDataURL: (mediaType: string) => `data:${mediaType};base64,${SAMPLE_PNG_B64}`,
-      };
-      return canvas as unknown as HTMLCanvasElement;
-    }) as typeof document.createElement);
+    const svgFile = new File(["<svg/>"], "vec.svg", { type: "image/svg+xml" });
+    expect((await normalizeBrowserFile(svgFile)).ok).toBe(false);
 
-    try {
-      const res = await normalizePickedImage({
-        mediaType: "image/jpeg",
-        width: 4032,
-        height: 3024,
-        byteSize: 2_000_000,
-        base64Data: SAMPLE_PNG_B64,
-      });
-      expect(res.ok).toBe(true);
-      if (res.ok) {
-        expect(res.attachment.width).toBe(1536);
-        expect(res.attachment.height).toBe(2048);
-      }
-      expect(drawCalls).toEqual([{ w: 1536, h: 2048, canvasW: 1536, canvasH: 2048 }]);
-    } finally {
-      createSpy.mockRestore();
-      vi.stubGlobal("Image", origImage);
-    }
+    const oversized = {
+      name: "huge.png",
+      type: "image/png",
+      size: MAX_USER_IMAGE_BYTES + 1,
+    } as File;
+    const overRes = await normalizeBrowserFile(oversized);
+    expect(overRes.ok).toBe(false);
   });
 });
 

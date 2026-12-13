@@ -4,17 +4,21 @@ use serde::{Deserialize, Serialize};
 
 use crate::error::CoreError;
 use crate::ir::Role;
-use crate::records::{NewAttachment, SessionAttachmentRecord, StoredMessage};
+use crate::records::{NewAttachment, SessionAttachmentRecord, StoredMessage, UserAttachmentInput};
 use crate::spi::AttachmentMessageBuilder;
 
-/// 单张图片入库与工具读取最大字节数（5 MiB）。
-pub const MAX_IMAGE_FILE_BYTES: usize = 5 * 1024 * 1024;
+/// 用户图片原件入库、选图与拖放读取最大字节数（20 MiB）。
+pub const MAX_USER_IMAGE_BYTES: usize = 20 * 1024 * 1024;
+/// 工具读图（`read` 及工具图片外置）最大字节数（5 MiB）。
+pub const MAX_TOOL_IMAGE_BYTES: usize = 5 * 1024 * 1024;
+/// 发送给模型上游的单张出站图片默认最大字节数（5 MiB，并服从更严协议上限）。
+pub const MAX_OUTBOUND_IMAGE_BYTES: usize = 5 * 1024 * 1024;
 /// 单条消息最多附带图片数量。
 pub const MAX_IMAGES_PER_MESSAGE: usize = 10;
-/// 选图与拖放原生读取未缩放原图的最大字节数（20 MiB）。
-pub const MAX_RAW_IMAGE_INTAKE_BYTES: usize = 20 * 1024 * 1024;
 /// 全局活跃附件总存储默认配额上限（500 MiB）。
 pub const MAX_TOTAL_ATTACHMENT_BYTES: u64 = 500 * 1024 * 1024;
+/// 无会话预暂存附件防并发误删宽限期（10 分钟）。
+pub const STAGED_ATTACHMENT_GRACE_MS: i64 = 10 * 60 * 1000;
 /// 后端水化出站统一默认最大长边像素（兼容多图 >20 规则且避免 20<->21 阈值切换打穿 Prompt Cache）。
 pub const DEFAULT_OUTBOUND_IMAGE_MAX_DIM: u32 = 2000;
 /// 原始文件头允许的最大单边像素（防畸形头与解压缩炸弹）。
@@ -180,13 +184,14 @@ pub fn inspect_image_bytes(bytes: &[u8]) -> Result<InspectedImage, CoreError> {
     ))
 }
 
-/// 校验单张待落盘附件的大小、魔数、非零尺寸与 MIME 一致性。
-pub fn validate_new_attachment(
+/// 按指定字节上限校验单张待落盘附件的大小、魔数、非零尺寸与 MIME 一致性。
+pub fn validate_new_attachment_with_limit(
     attachment: &NewAttachment,
+    max_bytes: usize,
 ) -> Result<ValidatedAttachment, CoreError> {
-    if attachment.bytes.len() > MAX_IMAGE_FILE_BYTES {
+    if attachment.bytes.len() > max_bytes {
         return Err(invalid_image(format!(
-            "单张图片不能超过 {MAX_IMAGE_FILE_BYTES} 字节（当前 {} 字节）",
+            "单张图片不能超过 {max_bytes} 字节（当前 {} 字节）",
             attachment.bytes.len()
         )));
     }
@@ -213,17 +218,42 @@ pub fn validate_new_attachment(
     })
 }
 
-/// 校验整批待落盘附件（含单消息最多 10 张上限）。
-pub fn validate_new_attachments(
-    attachments: &[NewAttachment],
-) -> Result<Vec<ValidatedAttachment>, CoreError> {
+/// 校验单张待落盘用户附件（20 MiB 上限、魔数、非零尺寸与 MIME 一致性）。
+pub fn validate_new_user_attachment(
+    attachment: &NewAttachment,
+) -> Result<ValidatedAttachment, CoreError> {
+    validate_new_attachment_with_limit(attachment, MAX_USER_IMAGE_BYTES)
+}
+
+/// 校验单张待落盘工具附件（5 MiB 上限、魔数、非零尺寸与 MIME 一致性）。
+pub fn validate_new_tool_attachment(
+    attachment: &NewAttachment,
+) -> Result<ValidatedAttachment, CoreError> {
+    validate_new_attachment_with_limit(attachment, MAX_TOOL_IMAGE_BYTES)
+}
+
+/// 校验整批用户消息附件入参（含单消息最多 10 张上限、`BlobRef` 哈希格式与 `Inline` 20 MiB 原图校验）。
+pub fn validate_user_attachment_inputs(
+    attachments: &[UserAttachmentInput],
+) -> Result<Vec<Option<ValidatedAttachment>>, CoreError> {
     if attachments.len() > MAX_IMAGES_PER_MESSAGE {
         return Err(invalid_image(format!(
             "单条消息最多附带 {MAX_IMAGES_PER_MESSAGE} 张图片（当前 {} 张）",
             attachments.len()
         )));
     }
-    attachments.iter().map(validate_new_attachment).collect()
+    attachments
+        .iter()
+        .map(|item| match item {
+            UserAttachmentInput::BlobRef { sha256 } => {
+                if !is_valid_sha256_hex(sha256) {
+                    return Err(invalid_image("图片附件引用 SHA-256 格式无效"));
+                }
+                Ok(None)
+            }
+            UserAttachmentInput::Inline(att) => validate_new_user_attachment(att).map(Some),
+        })
+        .collect()
 }
 
 /// 供 `Storage` 实现共用的附件记录与用户消息构造器，保证 SQLite 与内存实现角色和 Base64 守卫完全一致。

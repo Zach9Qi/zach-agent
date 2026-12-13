@@ -2,7 +2,7 @@
 
 use agent_core::{CoreError, FileSnapshotRecord, SessionRecord, read_unpoisoned, write_unpoisoned};
 
-use super::attachments::reclaim_unreferenced_memory_blobs;
+use super::attachments::{current_grace_cutoff_ms, reclaim_unreferenced_memory_blobs};
 use super::{InMemoryStorage, validate_non_empty_id};
 
 impl InMemoryStorage {
@@ -93,7 +93,7 @@ impl InMemoryStorage {
         if let Some(atts) = guard.session_attachments.get_mut(session_id) {
             atts.retain(|(seq, _)| *seq < from_seq);
         }
-        reclaim_unreferenced_memory_blobs(&mut guard);
+        reclaim_unreferenced_memory_blobs(&mut guard, current_grace_cutoff_ms());
         if let Some(traces) = guard.traces.get_mut(session_id) {
             traces.retain(|t| t.turn_seq < from_turn_seq);
         }

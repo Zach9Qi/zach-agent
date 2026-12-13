@@ -11,7 +11,7 @@ use tempfile::TempDir;
 use crate::{
     DEFAULT_FIND_DEPTH, DEFAULT_FIND_LIMIT, DEFAULT_GREP_LIMIT, DEFAULT_READ_MAX_BYTES,
     DEFAULT_READ_MAX_LINES, DEFAULT_READ_MAX_TOKENS, EditTool, FindTool, FsSandboxConfig,
-    GREP_MAX_LINE_CHARS, GrepTool, MAX_EDIT_FILE_BYTES, MAX_IMAGE_FILE_BYTES,
+    GREP_MAX_LINE_CHARS, GrepTool, MAX_EDIT_FILE_BYTES, MAX_TOOL_IMAGE_BYTES,
     MAX_WRITE_CONTENT_BYTES, OutsidePolicy, READ_MAX_LINE_CHARS, ReadTool, TOOL_EDIT, TOOL_FIND,
     TOOL_GREP, TOOL_READ, TOOL_WRITE, WriteTool, builtin_fs_tools,
 };
@@ -249,7 +249,7 @@ async fn read_handles_images_and_rejects_oversized_or_binary_text() {
     fs::write(temp.path().join("corrupt.png"), b"\x89PNG\r\n\x1a\nmock").expect("写损坏 png 失败");
     fs::write(temp.path().join("zero_dim.png"), sample_png_bytes(0, 4)).expect("写零宽 png 失败");
     fs::write(temp.path().join("bin.dat"), b"\x00\x01\x02\x03").expect("写 bin 失败");
-    let big_img = vec![1u8; MAX_IMAGE_FILE_BYTES + 1];
+    let big_img = vec![1u8; MAX_TOOL_IMAGE_BYTES + 1];
     fs::write(temp.path().join("huge.webp"), &big_img).expect("写大图失败");
     fs::create_dir(temp.path().join("subdir")).expect("建目录失败");
 

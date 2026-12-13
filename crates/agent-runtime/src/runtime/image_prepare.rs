@@ -6,8 +6,8 @@ use std::io::Cursor;
 use std::sync::Arc;
 
 use agent_core::{
-    ImageFormat, MAX_IMAGE_RAW_DIMENSION, ProtocolKind, check_image_pixel_bounds,
-    outbound_image_max_edge, scale_dimensions_to_max_edge,
+    ImageFormat, MAX_IMAGE_RAW_DIMENSION, MAX_OUTBOUND_IMAGE_BYTES, ProtocolKind,
+    check_image_pixel_bounds, outbound_image_max_edge, scale_dimensions_to_max_edge,
 };
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
@@ -54,6 +54,7 @@ impl ProviderImageBudget {
         protocol: ProtocolKind,
         model: &str,
     ) -> Self {
+        let max_outbound_base64_cap = base64_encoded_len(MAX_OUTBOUND_IMAGE_BYTES);
         let (max_single_base64_bytes, max_images_per_request, max_total_base64_bytes) =
             match (preset, protocol) {
                 (ProviderPresetIdDto::Anthropic, ProtocolKind::AnthropicMessages) => {
@@ -65,7 +66,7 @@ impl ProviderImageBudget {
                 _ => (20_000_000, 50, 32_000_000),
             };
         Self {
-            max_single_base64_bytes,
+            max_single_base64_bytes: max_single_base64_bytes.min(max_outbound_base64_cap),
             max_images_per_request,
             max_total_base64_bytes,
             default_max_edge: outbound_image_max_edge(protocol, model),
@@ -174,6 +175,12 @@ fn gif_has_multiple_frames(bytes: &[u8]) -> Option<bool> {
     None
 }
 
+/// 估算原始字节长度是否同时满足默认 5 MiB 发送上限与当前协议 Base64 字节上限（消除 1 字节对齐余数漏洞）。
+#[must_use]
+const fn within_outbound_size_budget(raw_len: usize, max_base64_bytes: usize) -> bool {
+    raw_len <= MAX_OUTBOUND_IMAGE_BYTES && base64_encoded_len(raw_len) <= max_base64_bytes
+}
+
 /// 判断是否需要脱离零解码直通路径进入光栅变换/GIF 帧提取。
 #[must_use]
 pub(crate) fn needs_raster_preparation(
@@ -190,7 +197,7 @@ pub(crate) fn needs_raster_preparation(
     if width > max_edge || height > max_edge {
         return true;
     }
-    if base64_encoded_len(bytes.len()) > max_base64_bytes {
+    if !within_outbound_size_budget(bytes.len(), max_base64_bytes) {
         return true;
     }
     format == ImageFormat::Jpeg && jpeg_has_non_identity_orientation(bytes)
@@ -277,7 +284,7 @@ fn encode_within_budget(
             };
             for &q in qualities {
                 let encoded = encode_jpeg(&rgb, q)?;
-                if base64_encoded_len(encoded.len()) <= max_base64_bytes {
+                if within_outbound_size_budget(encoded.len(), max_base64_bytes) {
                     return Ok(PreparedOutboundImage {
                         media_type: ImageFormat::Jpeg.media_type().to_owned(),
                         base64_data: STANDARD.encode(&encoded),
@@ -301,7 +308,7 @@ fn encode_within_budget(
     let mut current = img;
     for _ in 0..=MAX_STEPDOWN_ROUNDS {
         let encoded = encode_png(&current)?;
-        if base64_encoded_len(encoded.len()) <= max_base64_bytes {
+        if within_outbound_size_budget(encoded.len(), max_base64_bytes) {
             return Ok(PreparedOutboundImage {
                 media_type: ImageFormat::Png.media_type().to_owned(),
                 base64_data: STANDARD.encode(&encoded),
@@ -319,7 +326,7 @@ fn encode_within_budget(
     let flattened = flatten_alpha_onto_white(&current);
     for q in [78u8, 65, 55] {
         let encoded = encode_jpeg(&flattened, q)?;
-        if base64_encoded_len(encoded.len()) <= max_base64_bytes {
+        if within_outbound_size_budget(encoded.len(), max_base64_bytes) {
             return Ok(PreparedOutboundImage {
                 media_type: ImageFormat::Jpeg.media_type().to_owned(),
                 base64_data: STANDARD.encode(&encoded),
@@ -357,7 +364,7 @@ fn prepare_gif(
     if !is_animated
         && width <= max_edge
         && height <= max_edge
-        && base64_encoded_len(bytes.len()) <= max_base64_bytes
+        && within_outbound_size_budget(bytes.len(), max_base64_bytes)
     {
         return Ok(PreparedOutboundImage {
             media_type: ImageFormat::Gif.media_type().to_owned(),

@@ -2243,13 +2243,14 @@ fn test_riff_webp(fourcc: &[u8; 4], payload: &[u8]) -> Vec<u8> {
 #[test]
 fn image_constants_and_magic_header_dimensions_hold() {
     use agent_core::{
-        ImageFormat, MAX_IMAGE_FILE_BYTES, MAX_IMAGES_PER_MESSAGE, MAX_RAW_IMAGE_INTAKE_BYTES,
-        inspect_image_bytes,
+        ImageFormat, MAX_IMAGES_PER_MESSAGE, MAX_OUTBOUND_IMAGE_BYTES, MAX_TOOL_IMAGE_BYTES,
+        MAX_USER_IMAGE_BYTES, inspect_image_bytes,
     };
 
-    assert_eq!(MAX_IMAGE_FILE_BYTES, 5 * 1024 * 1024);
+    assert_eq!(MAX_USER_IMAGE_BYTES, 20 * 1024 * 1024);
+    assert_eq!(MAX_TOOL_IMAGE_BYTES, 5 * 1024 * 1024);
+    assert_eq!(MAX_OUTBOUND_IMAGE_BYTES, 5 * 1024 * 1024);
     assert_eq!(MAX_IMAGES_PER_MESSAGE, 10);
-    assert_eq!(MAX_RAW_IMAGE_INTAKE_BYTES, 20 * 1024 * 1024);
 
     // PNG / JPEG(跳过APP1缩略图) / WebP(VP8/VP8L/VP8X) / GIF(87a/89a) 魔数与精确尺寸解析
     let png = inspect_image_bytes(&test_png(321, 245)).expect("PNG 应通过");
@@ -2311,28 +2312,54 @@ fn image_constants_and_magic_header_dimensions_hold() {
 #[test]
 fn image_batch_validation_holds() {
     use agent_core::{
-        ImageFormat, MAX_IMAGE_FILE_BYTES, MAX_IMAGES_PER_MESSAGE, NewAttachment,
-        validate_new_attachments,
+        ImageFormat, MAX_IMAGES_PER_MESSAGE, MAX_TOOL_IMAGE_BYTES, MAX_USER_IMAGE_BYTES,
+        NewAttachment, UserAttachmentInput, validate_new_tool_attachment,
+        validate_new_user_attachment, validate_user_attachment_inputs,
     };
 
     let ok_bytes = test_png(10, 10);
-    let too_many: Vec<NewAttachment> = (0..=MAX_IMAGES_PER_MESSAGE)
-        .map(|_| NewAttachment {
-            media_type: "image/png".into(),
-            bytes: ok_bytes.clone(),
+    let too_many: Vec<UserAttachmentInput> = (0..=MAX_IMAGES_PER_MESSAGE)
+        .map(|_| {
+            UserAttachmentInput::Inline(NewAttachment {
+                media_type: "image/png".into(),
+                bytes: ok_bytes.clone(),
+            })
         })
         .collect();
     assert!(matches!(
-        validate_new_attachments(&too_many),
+        validate_user_attachment_inputs(&too_many),
         Err(CoreError::InvalidInput { .. })
     ));
 
-    let mut oversized = test_png(10, 10);
-    oversized.resize(MAX_IMAGE_FILE_BYTES + 1, 0);
+    let mut tool_oversized = test_png(10, 10);
+    tool_oversized.resize(MAX_TOOL_IMAGE_BYTES + 1, 0);
     assert!(matches!(
-        validate_new_attachments(&[NewAttachment {
+        validate_new_tool_attachment(&NewAttachment {
             media_type: "image/png".into(),
-            bytes: oversized,
+            bytes: tool_oversized.clone(),
+        }),
+        Err(CoreError::InvalidInput { .. })
+    ));
+    // 用户附件上限为 20 MiB：6 MiB 合法图片允许进入用户入库，超过 20 MiB 则拒收
+    assert!(
+        validate_new_user_attachment(&NewAttachment {
+            media_type: "image/png".into(),
+            bytes: tool_oversized,
+        })
+        .is_ok()
+    );
+    let mut user_oversized = test_png(10, 10);
+    user_oversized.resize(MAX_USER_IMAGE_BYTES + 1, 0);
+    assert!(matches!(
+        validate_user_attachment_inputs(&[UserAttachmentInput::Inline(NewAttachment {
+            media_type: "image/png".into(),
+            bytes: user_oversized,
+        })]),
+        Err(CoreError::InvalidInput { .. })
+    ));
+    assert!(matches!(
+        validate_user_attachment_inputs(&[UserAttachmentInput::BlobRef {
+            sha256: "not-a-sha256".into(),
         }]),
         Err(CoreError::InvalidInput { .. })
     ));
@@ -2340,10 +2367,10 @@ fn image_batch_validation_holds() {
     for bad_mime in ["image/jpeg", "image/webp", "image/gif", "image/svg+xml", ""] {
         assert!(
             matches!(
-                validate_new_attachments(&[NewAttachment {
+                validate_user_attachment_inputs(&[UserAttachmentInput::Inline(NewAttachment {
                     media_type: bad_mime.into(),
                     bytes: ok_bytes.clone(),
-                }]),
+                })]),
                 Err(CoreError::InvalidInput { .. })
             ),
             "声明 MIME 与魔数不一致或非法必须拒绝：{bad_mime}"
@@ -2352,37 +2379,45 @@ fn image_batch_validation_holds() {
 
     let jpeg_bytes = test_jpeg(0xC0, 2048, 1536, false);
     assert!(matches!(
-        validate_new_attachments(&[NewAttachment {
+        validate_user_attachment_inputs(&[UserAttachmentInput::Inline(NewAttachment {
             media_type: "image/png".into(),
             bytes: jpeg_bytes.clone(),
-        }]),
+        })]),
         Err(CoreError::InvalidInput { .. })
     ));
 
-    let validated = validate_new_attachments(&[
-        NewAttachment {
+    let validated = validate_user_attachment_inputs(&[
+        UserAttachmentInput::Inline(NewAttachment {
             media_type: "IMAGE/JPEG".into(),
             bytes: jpeg_bytes.clone(),
-        },
-        NewAttachment {
+        }),
+        UserAttachmentInput::Inline(NewAttachment {
             media_type: "image/png".into(),
             bytes: ok_bytes.clone(),
+        }),
+        UserAttachmentInput::BlobRef {
+            sha256: "a".repeat(64),
         },
     ])
-    .expect("合法附件批次应通过 validate_new_attachments");
-    assert_eq!(validated[0].format, ImageFormat::Jpeg);
-    assert_eq!(validated[0].media_type, "image/jpeg");
-    assert_eq!((validated[0].width, validated[0].height), (2048, 1536));
-    assert_eq!(validated[0].byte_size, jpeg_bytes.len() as u64);
-    assert_eq!(validated[1].format, ImageFormat::Png);
-    assert_eq!(validated[1].media_type, "image/png");
-    assert_eq!((validated[1].width, validated[1].height), (10, 10));
-    assert_eq!(validated[1].byte_size, ok_bytes.len() as u64);
+    .expect("合法附件批次应通过 validate_user_attachment_inputs");
+    let v0 = validated[0].as_ref().unwrap();
+    let v1 = validated[1].as_ref().unwrap();
+    assert_eq!(v0.format, ImageFormat::Jpeg);
+    assert_eq!(v0.media_type, "image/jpeg");
+    assert_eq!((v0.width, v0.height), (2048, 1536));
+    assert_eq!(v0.byte_size, jpeg_bytes.len() as u64);
+    assert_eq!(v1.format, ImageFormat::Png);
+    assert_eq!(v1.media_type, "image/png");
+    assert_eq!((v1.width, v1.height), (10, 10));
+    assert_eq!(v1.byte_size, ok_bytes.len() as u64);
+    assert!(validated[2].is_none());
 }
 
 #[test]
 fn storage_spi_attachment_defaults_fail_explicitly_and_noop_storage_overrides() {
-    use agent_core::{AttachmentCleanupReport, CompactionRecord, NewAttachment, NoopStorage};
+    use agent_core::{
+        AttachmentCleanupReport, CompactionRecord, NewAttachment, NoopStorage, UserAttachmentInput,
+    };
 
     /// 仅实现 `Storage` 必需方法、完全不覆写附件默认方法的测试桩，用于验证默认拒绝实现。
     struct DefaultAttachmentStorageStub(NoopStorage);
@@ -2530,6 +2565,19 @@ fn storage_spi_attachment_defaults_fail_explicitly_and_noop_storage_overrides() 
     ));
     assert!(matches!(
         block_on_with_timeout(
+            stub.stage_attachment_blob(
+                NewAttachment {
+                    media_type: "image/png".into(),
+                    bytes: test_png(10, 10),
+                },
+                100,
+            ),
+            Duration::from_secs(1),
+        ),
+        Err(CoreError::Storage { .. })
+    ));
+    assert!(matches!(
+        block_on_with_timeout(
             stub.persist_tool_attachment(
                 "s1",
                 0,
@@ -2608,9 +2656,26 @@ fn storage_spi_attachment_defaults_fail_explicitly_and_noop_storage_overrides() 
         block_on_with_timeout(
             noop.persist_user_message_with_attachments(
                 "s1",
-                vec![NewAttachment {
+                vec![UserAttachmentInput::Inline(NewAttachment {
                     media_type: "image/jpeg".into(),
                     bytes: test_png(10, 10),
+                })],
+                100,
+                Box::new(|_| Message {
+                    role: Role::User,
+                    content: Vec::new(),
+                }),
+            ),
+            Duration::from_secs(1),
+        ),
+        Err(CoreError::InvalidInput { .. })
+    ));
+    assert!(matches!(
+        block_on_with_timeout(
+            noop.persist_user_message_with_attachments(
+                "s1",
+                vec![UserAttachmentInput::BlobRef {
+                    sha256: "bad".into(),
                 }],
                 100,
                 Box::new(|_| Message {
@@ -2626,15 +2691,28 @@ fn storage_spi_attachment_defaults_fail_explicitly_and_noop_storage_overrides() 
         block_on_with_timeout(
             noop.persist_user_message_with_attachments(
                 "s1",
-                vec![NewAttachment {
+                vec![UserAttachmentInput::Inline(NewAttachment {
                     media_type: "image/png".into(),
                     bytes: test_png(10, 10),
-                }],
+                })],
                 100,
                 Box::new(|_| Message {
                     role: Role::User,
                     content: Vec::new(),
                 }),
+            ),
+            Duration::from_secs(1),
+        ),
+        Err(CoreError::Storage { .. })
+    ));
+    assert!(matches!(
+        block_on_with_timeout(
+            noop.stage_attachment_blob(
+                NewAttachment {
+                    media_type: "image/png".into(),
+                    bytes: test_png(10, 10),
+                },
+                100,
             ),
             Duration::from_secs(1),
         ),
@@ -2843,14 +2921,16 @@ fn decode_base64_strict_and_inline_base64_guards_work() {
 #[test]
 fn user_attachment_message_builder_rejects_inline_base64_and_non_user_roles() {
     use agent_core::{
-        NewAttachment, build_user_message_with_attachment_records, validate_new_attachments,
+        NewAttachment, build_user_message_with_attachment_records, validate_new_user_attachment,
     };
 
-    let validated = validate_new_attachments(&[NewAttachment {
-        media_type: "image/png".into(),
-        bytes: test_png(4, 4),
-    }])
-    .expect("合法附件应通过校验");
+    let validated = vec![
+        validate_new_user_attachment(&NewAttachment {
+            media_type: "image/png".into(),
+            bytes: test_png(4, 4),
+        })
+        .expect("合法附件应通过校验"),
+    ];
     let hashes = vec!["deadbeef".to_owned()];
 
     let (stored, records) = build_user_message_with_attachment_records(

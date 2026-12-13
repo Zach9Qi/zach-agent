@@ -21,20 +21,15 @@ pub fn validate_pick_max_count(max_count: Option<u32>) -> Result<(), IpcError> {
     Ok(())
 }
 
-async fn intake_paths_blocking<R: Runtime>(
+async fn intake_paths<R: Runtime>(
     app: &AppHandle<R>,
     paths: Vec<PathBuf>,
     max_count: Option<u32>,
 ) -> Result<PickedImageFilesDto, IpcError> {
-    let handle = app.clone();
-    tauri::async_runtime::spawn_blocking(move || {
-        let Some(runtime) = handle.try_state::<ChatRuntime>() else {
-            return Err(IpcError::internal_error("桌面运行时尚未就绪"));
-        };
-        runtime.intake_image_files(&paths, max_count)
-    })
-    .await
-    .map_err(|err| IpcError::internal_error(format!("图片安全读取任务失败：{err}")))?
+    let Some(runtime) = app.try_state::<ChatRuntime>() else {
+        return Err(IpcError::internal_error("桌面运行时尚未就绪"));
+    };
+    runtime.intake_image_files(&paths, max_count).await
 }
 
 /// 打开原生系统多选图片对话框并将选中本地文件经 `agent-runtime` 校验读取。
@@ -74,7 +69,7 @@ pub async fn pick_image_files_via_dialog<R: Runtime>(
         });
     }
 
-    let mut picked = intake_paths_blocking(app, local_paths, input.max_count).await?;
+    let mut picked = intake_paths(app, local_paths, input.max_count).await?;
     picked.rejected_count = picked.rejected_count.saturating_add(non_local_rejected);
     picked.errors.extend(non_local_errors);
     Ok(picked)
@@ -90,7 +85,7 @@ pub async fn read_image_files_from_paths<R: Runtime>(
         return Ok(PickedImageFilesDto::default());
     }
     let paths: Vec<PathBuf> = input.paths.into_iter().map(PathBuf::from).collect();
-    intake_paths_blocking(app, paths, input.max_count).await
+    intake_paths(app, paths, input.max_count).await
 }
 
 #[cfg(test)]

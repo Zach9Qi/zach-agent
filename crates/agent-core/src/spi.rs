@@ -24,7 +24,7 @@ use crate::ir::{
 };
 pub use crate::progress::ToolProgress;
 pub(crate) use crate::progress::{ProgressQueue, lock_queue};
-use crate::records::sum_recorded_cost_micro_usd;
+use crate::records::{UserAttachmentInput, sum_recorded_cost_micro_usd};
 use crate::secret::SecretString;
 
 /// 动态分发使用的堆装箱 `Future`。
@@ -355,11 +355,22 @@ pub trait Storage: Send + Sync {
         })
     }
 
-    /// 单事务原子分配消息序号、落盘新增图片原件并写入调用方构造的用户消息。
+    /// 无会话预暂存原图（供桌面选图/拖放直入库并刷新 `staged_at_ms` 宽限时间戳）。
+    fn stage_attachment_blob(
+        &self,
+        _attachment: NewAttachment,
+        _staged_at_ms: i64,
+    ) -> BoxFuture<'_, Result<SessionAttachmentRecord, CoreError>> {
+        Box::pin(std::future::ready(Err(CoreError::Storage {
+            message: "当前存储后端不支持图片附件预暂存".into(),
+        })))
+    }
+
+    /// 单事务原子分配消息序号、按 `BlobRef` 关联或 `Inline` 落盘图片原件并写入调用方构造的用户消息。
     fn persist_user_message_with_attachments<'a>(
         &'a self,
         _session_id: &'a str,
-        _attachments: Vec<NewAttachment>,
+        _attachments: Vec<UserAttachmentInput>,
         _created_at_ms: i64,
         _build_message: AttachmentMessageBuilder,
     ) -> BoxFuture<'a, Result<(StoredMessage, Vec<SessionAttachmentRecord>), CoreError>> {

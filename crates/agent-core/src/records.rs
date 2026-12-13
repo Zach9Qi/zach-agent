@@ -202,6 +202,13 @@ pub struct NewAttachment {
     pub bytes: Vec<u8>,
 }
 
+/// 用户消息待落盘或关联的单个图片附件入参：`BlobRef` 引用已预暂存的原件，`Inline` 随消息直接落盘（ADR-0031）。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub enum UserAttachmentInput {
+    BlobRef { sha256: String },
+    Inline(NewAttachment),
+}
+
 /// 持久化于存储层的图片附件元数据记录（ADR-0031）。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SessionAttachmentRecord {

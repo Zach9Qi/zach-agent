@@ -4,8 +4,8 @@ use std::collections::HashMap;
 use std::sync::Arc;
 
 use agent_core::{
-    ContentBlock, ImageSource, NewAttachment, Role, Storage, StoredMessage, ToolImageRef,
-    ToolResultContent, inspect_image_bytes,
+    ContentBlock, ImageSource, MAX_USER_IMAGE_BYTES, Role, Storage, StoredMessage, ToolImageRef,
+    ToolResultContent, UserAttachmentInput, inspect_image_bytes,
 };
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
@@ -29,7 +29,7 @@ pub(in crate::runtime) struct PreflightTurnInput<'a> {
     pub(in crate::runtime) is_new_session: bool,
     pub(in crate::runtime) supports_vision: Option<bool>,
     pub(in crate::runtime) budget: ProviderImageBudget,
-    pub(in crate::runtime) new_attachments: &'a [NewAttachment],
+    pub(in crate::runtime) new_attachments: &'a [UserAttachmentInput],
 }
 
 /// 与 `context-manager::pipeline::micro_prune` 对齐的第 0 步活跃历史消息选择器：
@@ -56,10 +56,17 @@ pub(in crate::runtime) fn select_step0_active_history(
         .collect()
 }
 
+#[derive(Clone)]
+enum ResolvedPreflightBlob {
+    Ready(PreparedOutboundImage),
+    Missing,
+    Invalid(String),
+}
+
 struct PreflightAccumulator<'a> {
     storage: &'a dyn Storage,
     budget: ProviderImageBudget,
-    resolved_by_sha256: HashMap<String, Option<PreparedOutboundImage>>,
+    resolved_by_sha256: HashMap<String, ResolvedPreflightBlob>,
     live_count: usize,
     total_base64_bytes: usize,
 }
@@ -104,28 +111,72 @@ impl<'a> PreflightAccumulator<'a> {
         }
     }
 
-    async fn account_blob_sha256(&mut self, sha256: &str) -> Result<(), IpcError> {
+    async fn ensure_blob_loaded(&mut self, sha256: &str) -> Result<(), IpcError> {
+        if self.resolved_by_sha256.contains_key(sha256) {
+            return Ok(());
+        }
+        let loaded = self
+            .storage
+            .load_attachment_blob(sha256)
+            .await
+            .map_err(|err| to_ipc_error(&err))?;
+        let state = match loaded {
+            Some(blob) => {
+                if blob.bytes.len() > MAX_USER_IMAGE_BYTES {
+                    ResolvedPreflightBlob::Invalid(format!(
+                        "引用的图片 `{sha256}` 大小 {} 字节超过 {MAX_USER_IMAGE_BYTES} 字节上限",
+                        blob.bytes.len()
+                    ))
+                } else {
+                    match prepare_blob_bytes_for_preflight(
+                        blob.bytes,
+                        &blob.media_type,
+                        self.budget,
+                    )
+                    .await
+                    {
+                        Ok(prepared) => ResolvedPreflightBlob::Ready(prepared),
+                        Err(reason) => ResolvedPreflightBlob::Invalid(reason),
+                    }
+                }
+            }
+            None => ResolvedPreflightBlob::Missing,
+        };
+        self.resolved_by_sha256.insert(sha256.to_owned(), state);
+        Ok(())
+    }
+
+    async fn account_history_blob_sha256(&mut self, sha256: &str) -> Result<(), IpcError> {
         if sha256.trim().is_empty() {
             return Ok(());
         }
-        if !self.resolved_by_sha256.contains_key(sha256) {
-            let loaded = self
-                .storage
-                .load_attachment_blob(sha256)
-                .await
-                .map_err(|err| to_ipc_error(&err))?;
-            let prepared = match loaded {
-                Some(blob) => prepare_bytes_for_preflight(blob.bytes, self.budget)
-                    .await
-                    .ok(),
-                None => None,
-            };
-            self.resolved_by_sha256.insert(sha256.to_owned(), prepared);
-        }
-        if let Some(Some(prepared)) = self.resolved_by_sha256.get(sha256).cloned() {
+        self.ensure_blob_loaded(sha256).await?;
+        if let Some(ResolvedPreflightBlob::Ready(prepared)) =
+            self.resolved_by_sha256.get(sha256).cloned()
+        {
             self.record_prepared(&prepared);
         }
         Ok(())
+    }
+
+    async fn require_new_blob_ref(
+        &mut self,
+        sha256: &str,
+    ) -> Result<PreparedOutboundImage, IpcError> {
+        self.ensure_blob_loaded(sha256).await?;
+        let prepared = match self.resolved_by_sha256.get(sha256) {
+            Some(ResolvedPreflightBlob::Ready(prepared)) => prepared.clone(),
+            Some(ResolvedPreflightBlob::Missing) | None => {
+                return Err(IpcError::invalid_input(format!(
+                    "引用的预暂存图片 `{sha256}` 不存在或已过期，请重新选择图片"
+                )));
+            }
+            Some(ResolvedPreflightBlob::Invalid(reason)) => {
+                return Err(IpcError::invalid_input(reason.clone()));
+            }
+        };
+        self.record_prepared(&prepared);
+        Ok(prepared)
     }
 
     async fn account_history_message(&mut self, item: &StoredMessage) -> Result<(), IpcError> {
@@ -134,7 +185,7 @@ impl<'a> PreflightAccumulator<'a> {
                 for block in &item.message.content {
                     match block {
                         ContentBlock::ImageRef { sha256, .. } => {
-                            self.account_blob_sha256(sha256).await?;
+                            self.account_history_blob_sha256(sha256).await?;
                         }
                         ContentBlock::Image { source } => {
                             self.account_inline_source(source).await;
@@ -151,7 +202,7 @@ impl<'a> PreflightAccumulator<'a> {
                     for entry in content {
                         match entry {
                             ToolResultContent::ImageRef(ToolImageRef { sha256, .. }) => {
-                                self.account_blob_sha256(sha256).await?;
+                                self.account_history_blob_sha256(sha256).await?;
                             }
                             ToolResultContent::Image(source) => {
                                 self.account_inline_source(source).await;
@@ -167,30 +218,57 @@ impl<'a> PreflightAccumulator<'a> {
     }
 }
 
-async fn prepare_bytes_for_preflight(
+async fn prepare_blob_bytes_for_preflight(
     bytes: Vec<u8>,
+    declared_media_type: &str,
     budget: ProviderImageBudget,
-) -> Result<PreparedOutboundImage, Option<String>> {
-    match inspect_image_bytes(&bytes) {
-        Ok(info) => prepare_image_off_executor(
-            Arc::new(bytes),
-            info.format,
-            info.width,
-            info.height,
-            budget.default_max_edge,
-            budget.max_single_base64_bytes,
-        )
-        .await
-        .map_err(Some),
-        Err(err) => Err(Some(err.to_string())),
+) -> Result<PreparedOutboundImage, String> {
+    let info = inspect_image_bytes(&bytes).map_err(|err| err.to_string())?;
+    if info.format.media_type() != declared_media_type {
+        return Err(format!(
+            "图片 MIME `{declared_media_type}` 与实际文件头 `{}` 不一致",
+            info.format.media_type()
+        ));
     }
+    prepare_image_off_executor(
+        Arc::new(bytes),
+        info.format,
+        info.width,
+        info.height,
+        budget.default_max_edge,
+        budget.max_single_base64_bytes,
+    )
+    .await
 }
 
-/// 在建会话、写消息与发 `StartRunAck` 前，同步核算第 0 步活跃历史图（用户图 + 尾部未闭合工具图）与本轮待发图的整请求预算。
+/// 在建会话、写消息与发 `StartRunAck` 前，同步核算 `BlobRef` 存在性/文件头、第 0 步活跃历史图与本轮待发图的整请求预算。
 pub(in crate::runtime) async fn preflight_turn_image_budget(
     input: PreflightTurnInput<'_>,
 ) -> Result<PreflightPreparedImages, IpcError> {
     if input.supports_vision == Some(false) {
+        for item in input.new_attachments {
+            if let UserAttachmentInput::BlobRef { sha256 } = item {
+                let blob = input
+                    .storage
+                    .load_attachment_blob(sha256)
+                    .await
+                    .map_err(|err| to_ipc_error(&err))?
+                    .ok_or_else(|| {
+                        IpcError::invalid_input(format!(
+                            "引用的预暂存图片 `{sha256}` 不存在或已过期，请重新选择图片"
+                        ))
+                    })?;
+                if blob.bytes.len() > MAX_USER_IMAGE_BYTES {
+                    return Err(IpcError::invalid_input("图片大小超过 20 MiB 上限"));
+                }
+                let info = inspect_image_bytes(&blob.bytes).map_err(|err| to_ipc_error(&err))?;
+                if info.format.media_type() != blob.media_type {
+                    return Err(IpcError::invalid_input(
+                        "图片元数据 MIME 与文件头格式不一致",
+                    ));
+                }
+            }
+        }
         return Ok(PreflightPreparedImages::default());
     }
 
@@ -214,19 +292,25 @@ pub(in crate::runtime) async fn preflight_turn_image_budget(
     }
 
     let mut prepared_new = Vec::with_capacity(input.new_attachments.len());
-    for att in input.new_attachments {
-        let info = inspect_image_bytes(&att.bytes).map_err(|err| to_ipc_error(&err))?;
-        let prepared = prepare_image_off_executor(
-            Arc::new(att.bytes.clone()),
-            info.format,
-            info.width,
-            info.height,
-            input.budget.default_max_edge,
-            input.budget.max_single_base64_bytes,
-        )
-        .await
-        .map_err(IpcError::invalid_input)?;
-        acc.record_prepared(&prepared);
+    for item in input.new_attachments {
+        let prepared = match item {
+            UserAttachmentInput::BlobRef { sha256 } => acc.require_new_blob_ref(sha256).await?,
+            UserAttachmentInput::Inline(att) => {
+                let info = inspect_image_bytes(&att.bytes).map_err(|err| to_ipc_error(&err))?;
+                let prepared = prepare_image_off_executor(
+                    Arc::new(att.bytes.clone()),
+                    info.format,
+                    info.width,
+                    info.height,
+                    input.budget.default_max_edge,
+                    input.budget.max_single_base64_bytes,
+                )
+                .await
+                .map_err(IpcError::invalid_input)?;
+                acc.record_prepared(&prepared);
+                prepared
+            }
+        };
         prepared_new.push(prepared);
     }
 
@@ -236,7 +320,10 @@ pub(in crate::runtime) async fn preflight_turn_image_budget(
     let by_sha256 = acc
         .resolved_by_sha256
         .into_iter()
-        .filter_map(|(sha, opt)| opt.map(|prepared| (sha, prepared)))
+        .filter_map(|(sha, state)| match state {
+            ResolvedPreflightBlob::Ready(prepared) => Some((sha, prepared)),
+            ResolvedPreflightBlob::Missing | ResolvedPreflightBlob::Invalid(_) => None,
+        })
         .collect();
     Ok(PreflightPreparedImages {
         by_sha256,

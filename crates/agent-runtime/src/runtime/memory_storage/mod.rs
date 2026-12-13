@@ -11,7 +11,7 @@ use std::sync::{Arc, RwLock};
 use agent_core::{
     ApprovalMode, AttachmentBlob, AttachmentCleanupReport, AttachmentMessageBuilder, BoxFuture,
     CompactionRecord, CoreError, FileSnapshotRecord, NewAttachment, SessionAttachmentRecord,
-    SessionRecord, Storage, StoredMessage, TraceEntry, TurnOutcomeRecord,
+    SessionRecord, Storage, StoredMessage, TraceEntry, TurnOutcomeRecord, UserAttachmentInput,
 };
 
 use self::attachments::InMemoryAttachmentBlob;
@@ -222,10 +222,18 @@ impl Storage for InMemoryStorage {
         Box::pin(async move { self.load_all_session_costs_micro_usd_sync() })
     }
 
+    fn stage_attachment_blob<'a>(
+        &'a self,
+        attachment: NewAttachment,
+        staged_at_ms: i64,
+    ) -> BoxFuture<'a, Result<SessionAttachmentRecord, CoreError>> {
+        Box::pin(async move { self.stage_attachment_blob_sync(attachment, staged_at_ms) })
+    }
+
     fn persist_user_message_with_attachments<'a>(
         &'a self,
         session_id: &'a str,
-        attachments: Vec<NewAttachment>,
+        attachments: Vec<UserAttachmentInput>,
         created_at_ms: i64,
         build_message: AttachmentMessageBuilder,
     ) -> BoxFuture<'a, Result<(StoredMessage, Vec<SessionAttachmentRecord>), CoreError>> {
