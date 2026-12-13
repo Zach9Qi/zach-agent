@@ -12,18 +12,19 @@ use agent_core::{
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
 use image::codecs::gif::{GifEncoder, Repeat};
+use image::codecs::jpeg::JpegEncoder;
 use image::{Delay, DynamicImage, Frame, Rgb, RgbImage, Rgba, RgbaImage};
 
 use crate::dto::ProviderPresetIdDto;
 
 use super::super::image_hydration::ImageHydrationHook;
 use super::super::image_prepare::{
-    ProviderImageBudget, base64_encoded_len, prepare_outbound_image,
+    ProviderImageBudget, base64_encoded_len, needs_raster_preparation, prepare_outbound_image,
 };
 use super::super::memory_storage::InMemoryStorage;
 use super::TempTestDir;
 
-fn encode_test_png_rgb(width: u32, height: u32, noisy: bool) -> Vec<u8> {
+fn build_test_rgb_image(width: u32, height: u32, noisy: bool) -> RgbImage {
     let mut img = RgbImage::new(width, height);
     let mut seed: u32 = 0x1234_5678;
     for y in 0..height {
@@ -40,6 +41,11 @@ fn encode_test_png_rgb(width: u32, height: u32, noisy: bool) -> Vec<u8> {
             img.put_pixel(x, y, px);
         }
     }
+    img
+}
+
+fn encode_test_png_rgb(width: u32, height: u32, noisy: bool) -> Vec<u8> {
+    let img = build_test_rgb_image(width, height, noisy);
     let mut out = Vec::new();
     DynamicImage::ImageRgb8(img)
         .write_to(&mut Cursor::new(&mut out), image::ImageFormat::Png)
@@ -706,4 +712,227 @@ async fn inline_base64_invalid_magic_and_pixel_bomb_are_degraded_not_passed_thro
             source: ImageSource::Url { url }
         } if url == "https://example.invalid/pic.png"
     ));
+}
+
+fn crc32_ieee(bytes: &[u8]) -> u32 {
+    let mut crc = 0xFFFF_FFFFu32;
+    for &b in bytes {
+        crc ^= u32::from(b);
+        for _ in 0..8 {
+            if (crc & 1) != 0 {
+                crc = (crc >> 1) ^ 0xEDB8_8320;
+            } else {
+                crc >>= 1;
+            }
+        }
+    }
+    !crc
+}
+
+fn png_chunk(chunk_type: [u8; 4], payload: &[u8]) -> Vec<u8> {
+    let mut out = Vec::with_capacity(12 + payload.len());
+    out.extend_from_slice(&(payload.len() as u32).to_be_bytes());
+    out.extend_from_slice(&chunk_type);
+    out.extend_from_slice(payload);
+    let mut crc_input = Vec::with_capacity(4 + payload.len());
+    crc_input.extend_from_slice(&chunk_type);
+    crc_input.extend_from_slice(payload);
+    out.extend_from_slice(&crc32_ieee(&crc_input).to_be_bytes());
+    out
+}
+
+fn inject_png_volatile_chunks(png: &[u8]) -> Vec<u8> {
+    assert!(png.len() >= 12 && &png[png.len() - 8..png.len() - 4] == b"IEND");
+    let split = png.len() - 12;
+    let mut out = Vec::with_capacity(png.len() + 64);
+    out.extend_from_slice(&png[..split]);
+    out.extend_from_slice(&png_chunk(*b"tIME", &[0x07, 0xEA, 12, 13, 18, 45, 0]));
+    out.extend_from_slice(&png_chunk(*b"tEXt", b"Comment\0volatile-meta"));
+    out.extend_from_slice(&png[split..]);
+    out
+}
+
+fn encode_jpeg_with_exif_orientation_6(width: u32, height: u32) -> Vec<u8> {
+    let rgb = build_test_rgb_image(width, height, false);
+    let mut jpeg = Vec::new();
+    JpegEncoder::new_with_quality(&mut jpeg, 90)
+        .encode_image(&rgb)
+        .expect("编码 JPEG 失败");
+    assert_eq!(&jpeg[0..2], &[0xFF, 0xD8]);
+
+    let dt_str = b"2026:12:13 18:45:00\0";
+    let mut tiff = Vec::new();
+    tiff.extend_from_slice(b"II");
+    tiff.extend_from_slice(&42u16.to_le_bytes());
+    tiff.extend_from_slice(&8u32.to_le_bytes());
+    tiff.extend_from_slice(&2u16.to_le_bytes());
+    tiff.extend_from_slice(&0x0112u16.to_le_bytes());
+    tiff.extend_from_slice(&3u16.to_le_bytes());
+    tiff.extend_from_slice(&1u32.to_le_bytes());
+    tiff.extend_from_slice(&6u16.to_le_bytes());
+    tiff.extend_from_slice(&0u16.to_le_bytes());
+    let dt_offset = 38u32;
+    tiff.extend_from_slice(&0x0132u16.to_le_bytes());
+    tiff.extend_from_slice(&2u16.to_le_bytes());
+    tiff.extend_from_slice(&(dt_str.len() as u32).to_le_bytes());
+    tiff.extend_from_slice(&dt_offset.to_le_bytes());
+    tiff.extend_from_slice(&0u32.to_le_bytes());
+    assert_eq!(tiff.len(), dt_offset as usize);
+    tiff.extend_from_slice(dt_str);
+
+    let mut app1_payload = Vec::with_capacity(6 + tiff.len());
+    app1_payload.extend_from_slice(b"Exif\0\0");
+    app1_payload.extend_from_slice(&tiff);
+    let seg_len = (app1_payload.len() + 2) as u16;
+
+    let mut out = Vec::with_capacity(jpeg.len() + app1_payload.len() + 4);
+    out.extend_from_slice(&jpeg[0..2]);
+    out.extend_from_slice(&[0xFF, 0xE1]);
+    out.extend_from_slice(&seg_len.to_be_bytes());
+    out.extend_from_slice(&app1_payload);
+    out.extend_from_slice(&jpeg[2..]);
+    out
+}
+
+fn encode_webp_rgb(width: u32, height: u32) -> Vec<u8> {
+    let mut out = Vec::new();
+    DynamicImage::ImageRgb8(build_test_rgb_image(width, height, false))
+        .write_to(&mut Cursor::new(&mut out), image::ImageFormat::WebP)
+        .expect("编码 WebP 失败");
+    out
+}
+
+fn assert_no_volatile_png_chunks(bytes: &[u8]) {
+    assert!(bytes.starts_with(&[0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A]));
+    let mut pos = 8usize;
+    while pos + 12 <= bytes.len() {
+        let len = u32::from_be_bytes([bytes[pos], bytes[pos + 1], bytes[pos + 2], bytes[pos + 3]])
+            as usize;
+        let kind = &bytes[pos + 4..pos + 8];
+        assert!(
+            !matches!(kind, b"tIME" | b"eXIf" | b"tEXt" | b"iTXt" | b"zTXt"),
+            "重编码 PNG 禁止包含易变元数据块 {:?}",
+            std::str::from_utf8(kind)
+        );
+        pos += 12 + len;
+    }
+}
+
+fn assert_no_volatile_jpeg_segments(bytes: &[u8]) {
+    assert!(bytes.len() >= 4 && bytes[0] == 0xFF && bytes[1] == 0xD8);
+    let mut i = 2usize;
+    while i < bytes.len() {
+        assert_eq!(bytes[i], 0xFF, "JPEG 标记流非法");
+        while i < bytes.len() && bytes[i] == 0xFF {
+            i += 1;
+        }
+        if i >= bytes.len() {
+            break;
+        }
+        let marker = bytes[i];
+        i += 1;
+        if matches!(marker, 0xD9 | 0xDA) {
+            break;
+        }
+        if matches!(marker, 0x01 | 0xD0..=0xD8) {
+            continue;
+        }
+        assert!(
+            marker != 0xE1 && marker != 0xFE,
+            "重编码 JPEG 禁止残留 APP1(EXIF/XMP) 或 COM 注释段，实际 marker=0x{marker:02X}"
+        );
+        let seg_len = usize::from(u16::from_be_bytes([bytes[i], bytes[i + 1]]));
+        i += seg_len;
+    }
+}
+
+#[test]
+fn outbound_reencoding_is_byte_deterministic_and_strips_volatile_metadata_across_five_formats() {
+    let small_exif_jpeg = encode_jpeg_with_exif_orientation_6(160, 80);
+    assert!(
+        needs_raster_preparation(
+            &small_exif_jpeg,
+            ImageFormat::Jpeg,
+            160,
+            80,
+            2000,
+            10_000_000,
+        ),
+        "含非恒等 EXIF 方向的 JPEG 即使未超长边也必须走光栅校正"
+    );
+
+    let cases: Vec<(&str, ImageFormat, Vec<u8>, bool, (u32, u32))> = vec![
+        (
+            "opaque-png-with-tIME",
+            ImageFormat::Png,
+            inject_png_volatile_chunks(&encode_test_png_rgb(2400, 1200, false)),
+            false,
+            (2000, 1000),
+        ),
+        (
+            "small-exif-rotated-jpeg",
+            ImageFormat::Jpeg,
+            small_exif_jpeg,
+            false,
+            (80, 160),
+        ),
+        (
+            "oversized-exif-rotated-jpeg",
+            ImageFormat::Jpeg,
+            encode_jpeg_with_exif_orientation_6(2200, 1100),
+            false,
+            (1000, 2000),
+        ),
+        (
+            "oversized-webp",
+            ImageFormat::Webp,
+            encode_webp_rgb(2400, 1200),
+            false,
+            (2000, 1000),
+        ),
+        (
+            "transparent-png-with-tIME",
+            ImageFormat::Png,
+            inject_png_volatile_chunks(&encode_test_png_rgba_transparent(2400, 1200)),
+            false,
+            (2000, 1000),
+        ),
+        (
+            "animated-gif",
+            ImageFormat::Gif,
+            encode_test_gif(64, 48, 2),
+            true,
+            (64, 48),
+        ),
+    ];
+
+    for (label, format, bytes, expect_gif_extracted, expect_dims) in cases {
+        let info = inspect_image_bytes(&bytes).expect("夹具必须通过魔数校验");
+        assert_eq!(info.format, format, "{label} 格式不匹配");
+
+        let out1 =
+            prepare_outbound_image(&bytes, format, info.width, info.height, 2000, 10_000_000)
+                .unwrap_or_else(|err| panic!("{label} 首次重编码失败: {err}"));
+        let out2 =
+            prepare_outbound_image(&bytes, format, info.width, info.height, 2000, 10_000_000)
+                .unwrap_or_else(|err| panic!("{label} 二次重编码失败: {err}"));
+
+        assert_eq!(out1, out2, "{label} 重复重编码必须逐字节完全一致");
+        assert_eq!(
+            (out1.width, out1.height),
+            expect_dims,
+            "{label} 输出尺寸不符"
+        );
+        assert_eq!(
+            out1.animated_gif_extracted, expect_gif_extracted,
+            "{label} 动图标记不符"
+        );
+
+        let decoded = STANDARD.decode(&out1.base64_data).expect("合法 Base64");
+        match out1.media_type.as_str() {
+            "image/png" => assert_no_volatile_png_chunks(&decoded),
+            "image/jpeg" => assert_no_volatile_jpeg_segments(&decoded),
+            other => panic!("{label} 意外的重编码输出格式：{other}"),
+        }
+    }
 }
