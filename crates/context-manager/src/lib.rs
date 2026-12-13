@@ -13,8 +13,8 @@ mod pipeline;
 mod prune;
 
 use agent_core::{
-    BoxFuture, CancelToken, CompactionRecord, CompactionRequest, Context, ContextInput, CoreError,
-    ModelProvider, PreparedContext,
+    BoxFuture, CancelToken, CompactionRecord, CompactionRequest, Context, ContextInput,
+    ContextTelemetry, CoreError, ModelProvider, PostModelContextInput, PreparedContext,
 };
 
 pub use config::{
@@ -69,6 +69,15 @@ impl ContextManagerPlugin {
     pub fn prepare_sync(&self, input: ContextInput) -> Result<PreparedContext, CoreError> {
         pipeline::prepare_context(&self.config, input)
     }
+
+    /// 同步推导单步模型返回权威用量后的步末精确上下文遥测（T-128）。
+    #[must_use]
+    pub fn observe_step_usage_sync(
+        &self,
+        input: PostModelContextInput,
+    ) -> Option<ContextTelemetry> {
+        pipeline::observe_post_model_context(&self.config, input)
+    }
 }
 
 impl Context for ContextManagerPlugin {
@@ -89,6 +98,10 @@ impl Context for ContextManagerPlugin {
             provider,
             cancel,
         ))
+    }
+
+    fn observe_step_usage(&self, input: PostModelContextInput) -> Option<ContextTelemetry> {
+        self.observe_step_usage_sync(input)
     }
 }
 

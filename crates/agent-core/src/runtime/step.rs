@@ -6,9 +6,9 @@ use crate::compaction::{CompactionTriggerKind, compute_context_fingerprint};
 use crate::error::CoreError;
 use crate::ir::{
     AgentEvent, ContentBlock, Message, ModelRequest, ModelResponse, ModelStreamEvent, Role,
-    RunResult, ToolResultContent,
+    RunResult, ToolDefinition, ToolResultContent,
 };
-use crate::spi::{ContextInput, PreparedContext};
+use crate::spi::{ContextInput, PostModelContextInput, PreparedContext};
 
 use super::AgentRuntime;
 use super::TurnRequest;
@@ -18,6 +18,26 @@ use super::futures::{NextStreamEvent, race_cancel};
 pub(super) use super::state::{StepFlow, TurnState, emit_event};
 use super::tool_dispatch::ToolUseSpec;
 use super::trace::StepTrace;
+
+/// 经 `before_model` 钩子生效后的轻量调用元数据（不含已水化大图消息），供步末精确遥测复用。
+pub(super) struct EffectiveModelCall {
+    pub(super) model: String,
+    pub(super) system: Option<String>,
+    pub(super) tools: Vec<ToolDefinition>,
+    pub(super) max_output_tokens: Option<u64>,
+}
+
+/// 准备完成的模型请求及其轻量生效元数据。
+pub(super) struct PreparedModelCall {
+    pub(super) model_request: ModelRequest,
+    pub(super) effective: EffectiveModelCall,
+}
+
+/// 单步模型调用成功响应与对应生效调用元数据。
+pub(super) struct CompletedModelStep {
+    pub(super) response: ModelResponse,
+    pub(super) effective: EffectiveModelCall,
+}
 
 /// 模型流式阶段结果：成功响应、可做同步 Path-1 恢复的流前超窗错误，或已中止终态。
 pub(super) enum StreamOutcome {
@@ -84,7 +104,7 @@ impl AgentRuntime {
         allow_auto_compact: bool,
         cancel: &CancelToken,
         event_sink: &mut F,
-    ) -> StepFlow<ModelRequest>
+    ) -> StepFlow<PreparedModelCall>
     where
         F: FnMut(&AgentEvent) + Send,
     {
@@ -171,7 +191,61 @@ impl AgentRuntime {
             model_request.system.as_deref(),
             &model_request.tools,
         ));
-        StepFlow::Continue(model_request)
+        let effective = EffectiveModelCall {
+            model: model_request.model.clone(),
+            system: model_request.system.clone(),
+            tools: model_request.tools.clone(),
+            max_output_tokens: model_request.max_tokens.map(u64::from),
+        };
+        StepFlow::Continue(PreparedModelCall {
+            model_request,
+            effective,
+        })
+    }
+
+    /// 在单步模型调用正常返回权威用量后，按需同步推导并补发步末精确 `ContextStatusUpdated`（T-128）。
+    pub(super) async fn emit_post_model_context_status<F>(
+        &self,
+        request: &TurnRequest,
+        state: &TurnState,
+        step: &StepTrace,
+        effective: EffectiveModelCall,
+        assistant_message: &Message,
+        event_sink: &mut F,
+    ) where
+        F: FnMut(&AgentEvent) + Send,
+    {
+        if step.context_hard_truncated || step.usage.input_tokens == 0 {
+            return;
+        }
+        let input = PostModelContextInput {
+            session_id: state.session_id.clone(),
+            protocol: self.provider.protocol(),
+            model: effective.model,
+            system: effective.system,
+            history: state.history.clone(),
+            tools: effective.tools,
+            latest_compaction: state.latest_compaction.clone(),
+            assistant_message: assistant_message.clone(),
+            usage: step.usage,
+            max_context_tokens: request.max_context_tokens,
+            window_tokens_known: request.window_tokens_known,
+            max_output_tokens: effective.max_output_tokens,
+            auto_compact_enabled: request.auto_compact_enabled,
+            auto_compact_threshold_percent: request.auto_compact_threshold_percent,
+        };
+        if let Some(telemetry) = self.context.observe_step_usage(input) {
+            emit_event(
+                &self.hooks,
+                event_sink,
+                AgentEvent::ContextStatusUpdated {
+                    session_id: state.session_id.clone(),
+                    step_index: step.step_index,
+                    telemetry,
+                },
+            )
+            .await;
+        }
     }
 
     /// 发起模型流式调用并在未发出实质块输出前捕获可恢复超窗错误；其余路径完成事件累加或中止收口。

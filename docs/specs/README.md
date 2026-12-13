@@ -26,6 +26,7 @@ updated: 2026-12-13
 | T-125 | [多模态输入舱、双向 `#N` 引用灯箱与保留期设置界面](T-125-chat-image-composer-and-reference-ui.md) | medium | T-124 |
 | T-126 | [上下文六模块估算拆分、等比归一化与 IPC 契约](T-126-context-module-breakdown-contract.md) | high | T-119 |
 | T-127 | [上下文六模块估算分布浮层 UI 与运行态精确上下文保持](T-127-context-module-breakdown-ui.md) | medium | T-126 |
+| T-128 | [单步模型返回后精确上下文遥测 SPI 与实时补发](T-128-post-model-exact-context-telemetry.md) | high | T-126, T-127 |
 | T-129 | [工具读图魔数校验、OpenAI 工具图编码与第 1 层微裁剪](T-129-tool-read-magic-openai-and-micro-prune.md) | high | - |
 | T-130 | [移除按天保留期设置、Schema v12 统一媒体底座与缺失态适配](T-130-remove-retention-ttl-and-schema-v12.md) | high | T-129 |
 | T-131 | [工具图外置、全链路水化与 SQLite/ToolOutputDto 零 Base64](T-131-tool-image-externalization-hydration-zero-base64.md) | high | T-130 |

@@ -2,8 +2,8 @@
 
 use agent_core::{
     CompactionRecord, ContentBlock, ContextInput, ContextTelemetry, ContextTokenBreakdown,
-    ContextUsageSource, CoreError, Message, PreparedContext, Role, StoredMessage,
-    compute_input_budget,
+    ContextUsageSource, CoreError, Message, PostModelContextInput, PreparedContext, Role,
+    StoredMessage, compute_input_budget,
 };
 
 use crate::config::{
@@ -99,6 +99,37 @@ struct BudgetEnvelope {
     threshold: u64,
 }
 
+fn resolve_budget_envelope(
+    config: &ContextManagerConfig,
+    max_context_tokens: Option<u64>,
+    window_tokens_known: Option<bool>,
+    max_output_tokens: Option<u64>,
+    auto_compact_threshold_percent: Option<u8>,
+) -> Result<BudgetEnvelope, CoreError> {
+    let window = max_context_tokens.unwrap_or(config.budget.default_context_window);
+    let window_tokens_known = window_tokens_known.unwrap_or(max_context_tokens.is_some());
+    let effective_budget = effective_budget_config(&config.budget, max_output_tokens);
+    let input_budget = compute_input_budget(window, &effective_budget)?;
+    let threshold =
+        compute_auto_compact_threshold(input_budget, config, auto_compact_threshold_percent);
+    Ok(BudgetEnvelope {
+        window,
+        window_tokens_known,
+        input_budget,
+        threshold,
+    })
+}
+
+fn is_micro_prune_cap_tightened(
+    config: &ContextManagerConfig,
+    applied_micro_prune: bool,
+    input_budget: u64,
+) -> bool {
+    applied_micro_prune
+        && (config.micro_prune_soft_cap_tokens.min(input_budget / 3)
+            < config.micro_prune_soft_cap_tokens)
+}
+
 fn build_telemetry(
     used_tokens: u64,
     breakdown: ContextTokenBreakdown,
@@ -128,23 +159,16 @@ pub(crate) fn prepare_context(
     config: &ContextManagerConfig,
     input: ContextInput,
 ) -> Result<PreparedContext, CoreError> {
-    let window = input
-        .max_context_tokens
-        .unwrap_or(config.budget.default_context_window);
-    let window_tokens_known = input
-        .window_tokens_known
-        .unwrap_or(input.max_context_tokens.is_some());
-    let effective_budget = effective_budget_config(&config.budget, input.max_output_tokens);
-    let input_budget = compute_input_budget(window, &effective_budget)?;
+    let envelope = resolve_budget_envelope(
+        config,
+        input.max_context_tokens,
+        input.window_tokens_known,
+        input.max_output_tokens,
+        input.auto_compact_threshold_percent,
+    )?;
+    let input_budget = envelope.input_budget;
+    let threshold = envelope.threshold;
     let auto_compact_enabled = input.auto_compact_enabled.unwrap_or(false);
-    let threshold =
-        compute_auto_compact_threshold(input_budget, config, input.auto_compact_threshold_percent);
-    let envelope = BudgetEnvelope {
-        window,
-        window_tokens_known,
-        input_budget,
-        threshold,
-    };
 
     let ContextInput {
         system,
@@ -198,9 +222,8 @@ pub(crate) fn prepare_context(
             && u.through_seq >= min_kept_seq
             && cleaned.iter().any(|item| item.seq == Some(u.through_seq))
     });
-    let micro_prune_cap_tightened = applied_micro_prune
-        && (config.micro_prune_soft_cap_tokens.min(input_budget / 3)
-            < config.micro_prune_soft_cap_tokens);
+    let micro_prune_cap_tightened =
+        is_micro_prune_cap_tightened(config, applied_micro_prune, input_budget);
     let (pre_source, pre_used, pre_breakdown) = if let Some(anchor) = exact_usage {
         let mut has_delta_messages = false;
         let mut delta_tokens = 0u64;
@@ -276,4 +299,94 @@ pub(crate) fn prepare_context(
             true,
         ),
     })
+}
+
+fn sanitize_post_model_assistant_message(message: Message) -> Option<Message> {
+    let content: Vec<ContentBlock> = message
+        .content
+        .into_iter()
+        .filter(|block| match block {
+            ContentBlock::Text { text } => !text.is_empty(),
+            ContentBlock::Thinking { text, opaque } => !text.is_empty() || opaque.is_some(),
+            ContentBlock::RedactedThinking { .. } | ContentBlock::ToolUse { .. } => true,
+            ContentBlock::Image { .. }
+            | ContentBlock::ImageRef { .. }
+            | ContentBlock::ToolResult { .. } => false,
+        })
+        .collect();
+    (!content.is_empty()).then_some(Message {
+        role: Role::Assistant,
+        content,
+    })
+}
+
+/// 单步模型调用返回权威 `TokenUsage` 后推导步末精确上下文遥测（`Exact` + 等比归一化六模块分布，T-128）。
+///
+/// 仅在 `usage.input_tokens > 0`、窗口预算合法且未发生小窗微裁剪软上限收紧时返回 `Some`；
+/// 本步新产出的 `assistant_message` 按与 `sanitize_sequenced_history` 同口径剥离空文本/空思考块后
+/// 追加在已清洗历史之后，保留尚未配对的 `ToolUse` 块供 `tool_io_tokens` 归类。
+pub(crate) fn observe_post_model_context(
+    config: &ContextManagerConfig,
+    input: PostModelContextInput,
+) -> Option<ContextTelemetry> {
+    if input.usage.input_tokens == 0 {
+        return None;
+    }
+    let envelope = resolve_budget_envelope(
+        config,
+        input.max_context_tokens,
+        input.window_tokens_known,
+        input.max_output_tokens,
+        input.auto_compact_threshold_percent,
+    )
+    .ok()?;
+    let auto_compact_enabled = input.auto_compact_enabled.unwrap_or(false);
+
+    let PostModelContextInput {
+        system,
+        history,
+        tools,
+        latest_compaction,
+        assistant_message,
+        usage,
+        ..
+    } = input;
+
+    let assembled = assemble_sequenced_messages(history, latest_compaction.as_ref());
+    let mut cleaned = sanitize_sequenced_history(assembled);
+    let applied_micro_prune = if config.micro_prune_enabled {
+        apply_micro_prune(config, &mut cleaned, envelope.input_budget)
+    } else {
+        false
+    };
+    if is_micro_prune_cap_tightened(config, applied_micro_prune, envelope.input_budget) {
+        return None;
+    }
+
+    let has_leading_summary = cleaned.first().is_some_and(|item| item.seq.is_none());
+    let mut plain_messages: Vec<Message> = cleaned.into_iter().map(|item| item.message).collect();
+    if let Some(clean_assistant) = sanitize_post_model_assistant_message(assistant_message) {
+        plain_messages.push(clean_assistant);
+    }
+    let offline = compute_estimated_breakdown(
+        system.as_deref(),
+        &tools,
+        &plain_messages,
+        has_leading_summary,
+    );
+    let carried_output = usage
+        .output_tokens
+        .saturating_sub(usage.reasoning_tokens.unwrap_or(0));
+    let exact_used = usage.input_tokens.saturating_add(carried_output);
+    let breakdown = normalize_breakdown_to_total(offline, exact_used);
+    let compaction_recommended = auto_compact_enabled && exact_used >= envelope.threshold;
+    Some(build_telemetry(
+        exact_used,
+        breakdown,
+        envelope,
+        ContextUsageSource::Exact,
+        compaction_recommended,
+        applied_micro_prune,
+        false,
+    ))
 }

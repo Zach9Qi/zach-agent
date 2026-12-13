@@ -22,9 +22,7 @@ use serde::{Deserialize, Serialize};
 use crate::cancel::CancelToken;
 use crate::compaction::CompactionTriggerKind;
 use crate::error::CoreError;
-use crate::ir::{
-    AgentEvent, LastStepUsage, Message, ModelResponse, ReasoningConfig, Role, RunResult, StopReason,
-};
+use crate::ir::{AgentEvent, LastStepUsage, Message, ReasoningConfig, Role, RunResult, StopReason};
 use crate::spi::{
     ApprovalHandler, BoxFuture, Context, CostCalculator, Hook, ModelProvider, Storage, Tool,
 };
@@ -34,7 +32,7 @@ pub use defaults::{NoopStorage, PassThroughContext, now_unix_ms};
 pub use trace::{duration_to_ms, is_first_token_event};
 
 use compaction::TurnCompactionOutcome;
-use step::{StepFlow, StreamOutcome, TurnState, emit_event};
+use step::{CompletedModelStep, StepFlow, StreamOutcome, TurnState, emit_event};
 use tool_dispatch::extract_tool_uses;
 use trace::StepTrace;
 
@@ -288,9 +286,9 @@ impl AgentRuntime {
         .await;
         let mut step = StepTrace::new(step_index, request.model.clone());
 
-        let response = loop {
+        let completed = loop {
             let allow_auto_compact = !step.overflow_attempted && !state.awaiting_overflow_retry;
-            let model_request = match self
+            let prepared_call = match self
                 .prepare_model_request(
                     request,
                     state,
@@ -301,13 +299,13 @@ impl AgentRuntime {
                 )
                 .await
             {
-                StepFlow::Continue(model_request) => model_request,
+                StepFlow::Continue(prepared_call) => prepared_call,
                 StepFlow::Finish(terminal) => return SingleStepFlow::Finish(terminal),
             };
 
             match self
                 .stream_model_response_or_overflow(
-                    model_request,
+                    prepared_call.model_request,
                     state,
                     &mut step,
                     cancel,
@@ -315,7 +313,12 @@ impl AgentRuntime {
                 )
                 .await
             {
-                StreamOutcome::Completed(response) => break response,
+                StreamOutcome::Completed(response) => {
+                    break CompletedModelStep {
+                        response,
+                        effective: prepared_call.effective,
+                    };
+                }
                 StreamOutcome::PreOutputOverflow(err) => {
                     if step.overflow_attempted
                         || state.awaiting_overflow_retry
@@ -339,7 +342,7 @@ impl AgentRuntime {
             }
         };
 
-        self.handle_model_response(request, state, &mut step, response, cancel, event_sink)
+        self.handle_model_response(request, state, &mut step, completed, cancel, event_sink)
             .await
     }
 
@@ -389,13 +392,17 @@ impl AgentRuntime {
         request: &TurnRequest,
         state: &mut TurnState,
         step: &mut StepTrace,
-        response: ModelResponse,
+        completed: CompletedModelStep,
         cancel: &CancelToken,
         event_sink: &mut F,
     ) -> SingleStepFlow
     where
         F: FnMut(&AgentEvent) + Send,
     {
+        let CompletedModelStep {
+            response,
+            effective,
+        } = completed;
         if response.stop_reason == StopReason::ContextWindowExceeded {
             return self
                 .handle_path2_overflow(request, state, step, cancel, event_sink)
@@ -410,6 +417,18 @@ impl AgentRuntime {
         let tool_uses = extract_tool_uses(&response.content);
 
         if response.stop_reason != StopReason::ToolUse || tool_uses.is_empty() {
+            // 仅当终步无须补写未执行工具的错误 ToolResult 且未取消时，补发步末精确上下文遥测。
+            if tool_uses.is_empty() && !cancel.is_cancelled() {
+                self.emit_post_model_context_status(
+                    request,
+                    state,
+                    step,
+                    effective,
+                    &assistant_message,
+                    event_sink,
+                )
+                .await;
+            }
             return SingleStepFlow::Finish(Box::new(
                 self.finalize_terminal_step(
                     state,
@@ -423,6 +442,17 @@ impl AgentRuntime {
             ));
         }
 
+        if !cancel.is_cancelled() {
+            self.emit_post_model_context_status(
+                request,
+                state,
+                step,
+                effective,
+                &assistant_message,
+                event_sink,
+            )
+            .await;
+        }
         match self
             .execute_tool_step(
                 state,
