@@ -1,5 +1,5 @@
 ---
-status: active
+status: done
 updated: 2026-12-13
 ---
 
@@ -31,7 +31,7 @@ updated: 2026-12-13
 | Wave 5 | [T-130](../../specs/T-130-remove-retention-ttl-and-schema-v12.md) | high | T-129 | 端到端同步移除 `attachmentRetentionDays`/`set_attachment_retention_days`/`expired_at_ms`/`Expired`（40 -> 39 命令、前端移除 `AttachmentRetentionGroup` 并适配缺失态）、SQLite 升 Schema v12（`origin`、`attachment_seq_counter`、`persist_tool_attachment`、先 `tool` 后 `user` 500 MiB LRU、Mark-and-Sweep）与 `InMemoryStorage` 对拍 |
 | Wave 6 | [T-131](../../specs/T-131-tool-image-externalization-hydration-zero-base64.md) | high | T-130 | 切换 `tool-fs` 输出 `LocalFile`、`tool_dispatch` 全路径（含取消/异常）外置工具 Base64、SQLite 禁存 Base64、`ImageHydrationHook` 覆盖 User+Tool（含相对 `protected_paths` 复核）、三协议 fail-closed、`context-manager` `ImageRef` 估算一致与 `ToolOutputDto` 零 Base64 |
 | Wave 7 | [T-132](../../specs/T-132-adr0030-closure-guards.md) | high | T-131 | ADR 逐条审计后的收尾：相对 `display_path` 追加复核 `protected_paths`、微裁剪占位补字节数、原子用户附件拒 Base64、恢复常量唯一来源守卫与内存 LRU 对拍 |
-| Wave 7b | `low` UI PR | low | T-132 | 时间轴 `Attachment` 工具图展开后才调用 `get_attachment_data`，合并后本计划移入 `completed/` |
+| Wave 7b | `fix/timeline-tool-image-lazy-load`（`low` UI PR） | low | T-132 | 时间轴 `Attachment` 工具图首次展开才调用 `get_attachment_data`，收折时不预拉取 |
 
 ## 决策日志
 

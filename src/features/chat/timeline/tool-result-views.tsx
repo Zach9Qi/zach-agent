@@ -9,6 +9,7 @@ import type { StructuredDiffHunk } from "@/shared/structured-diff";
 import { formatAttachmentBytes } from "../attachments/image-attachments";
 import { useAttachmentUi } from "../attachments/use-composer-attachments";
 import { CodeSurface, ToolDetailFrame } from "./code-surface";
+import { useDetailOpen } from "./detail-open-context";
 import { ResponsiveDiffView } from "./responsive-diff-view";
 import type {
   ParsedGrepOutput,
@@ -32,9 +33,11 @@ function ToolAttachmentPreview({
   path: string | undefined;
 }) {
   const { ensureAttachmentData, getCachedDataUrl } = useAttachmentUi();
+  const detailOpen = useDetailOpen();
   useEffect(() => {
-    ensureAttachmentData({ id: image.attachmentId });
-  }, [ensureAttachmentData, image.attachmentId]);
+    // 收折状态不预拉取：会话打开时整条时间轴的工具图不应各自触发 get_attachment_data。
+    if (detailOpen) ensureAttachmentData({ id: image.attachmentId });
+  }, [detailOpen, ensureAttachmentData, image.attachmentId]);
 
   const cached = getCachedDataUrl({ id: image.attachmentId });
   const safeDataUrl =

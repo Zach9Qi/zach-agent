@@ -10,6 +10,7 @@ import {
   AttachmentUiContext,
   type AttachmentUiContextValue,
 } from "./attachments/use-composer-attachments";
+import { DetailOpenProvider } from "./timeline/detail-open-context";
 import { parseTerminalOutput } from "./timeline/terminal-output";
 import { InlineTerminalDetail, TerminalLiveOutput } from "./timeline/tool-details";
 import { presentTool } from "./timeline/tool-presenters";
@@ -353,6 +354,21 @@ describe("presentTool 展开区（详情）", () => {
     fireEvent.click(screen.getByRole("button", { name: "重试" }));
     expect(ensureAttachmentData).toHaveBeenCalledTimes(2);
     unmountAtt();
+
+    // 时间轴行收折时不预拉取附件图，首次展开才发起 get_attachment_data
+    ensureAttachmentData.mockClear();
+    const lazyTree = (open: boolean) => (
+      <AttachmentUiContext.Provider value={mkCtx("loading", null)}>
+        <DetailOpenProvider value={open}>
+          <section aria-label="详情">{presentTool(makeAttachmentCall()).detail}</section>
+        </DetailOpenProvider>
+      </AttachmentUiContext.Provider>
+    );
+    const { rerender: rerenderLazy, unmount: unmountLazy } = render(lazyTree(false));
+    expect(ensureAttachmentData).not.toHaveBeenCalled();
+    rerenderLazy(lazyTree(true));
+    expect(ensureAttachmentData).toHaveBeenCalledWith({ id: "tool-att-1" });
+    unmountLazy();
 
     // 非安全光栅类型（如 SVG 脚本载体）绝不作为 img 渲染
     renderDetail(
