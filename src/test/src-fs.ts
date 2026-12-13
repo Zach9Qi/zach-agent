@@ -63,3 +63,43 @@ export function readE2eSpecFiles(): Map<string, string> {
 export function readAllSrcTsFiles(): Map<string, string> {
   return readFilesByExts([".ts", ".tsx"]);
 }
+
+function normalizePosixPath(raw: string): string {
+  const stack: string[] = [];
+  for (const part of raw.split("/")) {
+    if (!part || part === ".") continue;
+    if (part === "..") stack.pop();
+    else stack.push(part);
+  }
+  return stack.join("/");
+}
+
+function dirnamePosix(filePath: string): string {
+  const slash = filePath.lastIndexOf("/");
+  return slash === -1 ? "" : filePath.slice(0, slash);
+}
+
+/** 按 `@/` 别名或相对路径，并按 `SRC_MODULE_EXTS` 与 `/index.*` 解析仓内本地模块路径。 */
+export function resolveLocalModule(
+  fromFile: string,
+  specifier: string,
+  knownFiles: ReadonlySet<string>,
+): string | null {
+  let base: string;
+  if (specifier.startsWith("@/")) {
+    base = normalizePosixPath(`src/${specifier.slice(2)}`);
+  } else if (specifier.startsWith(".")) {
+    base = normalizePosixPath(`${dirnamePosix(fromFile)}/${specifier}`);
+  } else {
+    return null;
+  }
+
+  if (knownFiles.has(base)) return base;
+  for (const ext of SRC_MODULE_EXTS) {
+    if (knownFiles.has(`${base}${ext}`)) return `${base}${ext}`;
+  }
+  for (const ext of SRC_MODULE_EXTS) {
+    if (knownFiles.has(`${base}/index${ext}`)) return `${base}/index${ext}`;
+  }
+  return null;
+}

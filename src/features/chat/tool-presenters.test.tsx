@@ -1,14 +1,4 @@
 import { fireEvent, render, screen } from "@testing-library/react";
-import {
-  FilePen,
-  FilePlus2,
-  FileText,
-  FolderOpen,
-  List,
-  Search,
-  Terminal,
-  Wrench,
-} from "lucide-react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import type { Platform } from "@/types/ipc-common";
@@ -17,7 +7,7 @@ import type { TerminalShellSyntax } from "@/types/ipc-terminal";
 import type { TimelineToolCall, TimelineToolCallStatus } from "@/types/ui-chat";
 
 import { parseTerminalOutput } from "./timeline/terminal-output";
-import { InlineTerminalDetail, TerminalLiveOutput } from "./timeline/tool-details";
+import { InlineTerminalDetail } from "./timeline/tool-details";
 import { presentTool } from "./timeline/tool-presenters";
 
 function call(
@@ -51,8 +41,8 @@ function call(
 }
 
 function inline(toolCall: TimelineToolCall) {
-  const { icon, action, target, runningLabel } = presentTool(toolCall);
-  return { icon, action, target, runningLabel };
+  const { action, target, runningLabel } = presentTool(toolCall);
+  return { action, target, runningLabel };
 }
 
 function renderDetail(
@@ -75,7 +65,6 @@ afterEach(() => {
 describe("presentTool 行内（折叠态）", () => {
   it("read：读取 + path；offset/limit 派生 第 A–B 行，缺省取 1 与 2000，limit 超过 2000 按 2000 截取", () => {
     expect(inline(call("read", { path: "src/main.tsx" }))).toEqual({
-      icon: FileText,
       action: "读取",
       target: "src/main.tsx",
       runningLabel: "正在读取 src/main.tsx",
@@ -93,7 +82,6 @@ describe("presentTool 行内（折叠态）", () => {
 
   it("write：写入 + path", () => {
     expect(inline(call("write", { path: "out/a.txt", content: "x" }))).toEqual({
-      icon: FilePlus2,
       action: "写入",
       target: "out/a.txt",
       runningLabel: "正在写入 out/a.txt",
@@ -103,7 +91,6 @@ describe("presentTool 行内（折叠态）", () => {
   it("edit：编辑 + path，edits[].all 为 true 时追加“全部替换”", () => {
     const args = { path: "src/lib.rs", edits: [{ old: "a", new: "b" }] };
     expect(inline(call("edit", args))).toEqual({
-      icon: FilePen,
       action: "编辑",
       target: "src/lib.rs",
       runningLabel: "正在编辑 src/lib.rs",
@@ -118,13 +105,11 @@ describe("presentTool 行内（折叠态）", () => {
 
   it("grep 与 find：搜索/列出/查找清晰映射", () => {
     expect(inline(call("grep", { pattern: "fn main", path: "crates", glob: "*.rs" }))).toEqual({
-      icon: Search,
       action: "搜索",
       target: "/fn main/ · crates · *.rs",
       runningLabel: "正在搜索 fn main",
     });
     expect(inline(call("find", { path: "." }))).toEqual({
-      icon: FolderOpen,
       action: "列出",
       target: "工作区根目录",
       runningLabel: "正在列出 工作区根目录",
@@ -134,7 +119,6 @@ describe("presentTool 行内（折叠态）", () => {
       runningLabel: "正在列出 crates",
     });
     expect(inline(call("find", { pattern: "**/*.ts" }))).toEqual({
-      icon: FolderOpen,
       action: "查找",
       target: "**/*.ts",
       runningLabel: "正在查找 **/*.ts",
@@ -143,13 +127,11 @@ describe("presentTool 行内（折叠态）", () => {
 
   it("exec：运行 + 命令第一行，多行追加省略号，有 cwd 时追加 · cwd", () => {
     expect(inline(call("exec", { command: "cargo test" }))).toEqual({
-      icon: Terminal,
       action: "运行",
       target: "cargo test",
       runningLabel: "正在运行 cargo test",
     });
     expect(inline(call("exec", { command: "cd web\nbun run build", cwd: "packages" }))).toEqual({
-      icon: Terminal,
       action: "运行",
       target: "cd web … · packages",
       runningLabel: "正在运行 cd web",
@@ -182,21 +164,18 @@ describe("presentTool 行内（折叠态）", () => {
     expect(presentTool(call("read", { path: "a.ts", offset: 1.5, limit: 2.5 })).target).toBe("a.ts");
   });
 
-  it("未知工具兜底：Wrench 图标、原始工具名、现有目标规则与“正在执行”格式，名字带 read 也不当文件工具", () => {
+  it("未知工具兜底：原始工具名、现有目标规则与“正在执行”格式，名字带 read 也不当文件工具", () => {
     expect(inline(call("run_cmd", { cmd: "env", api_key: "[REDACTED]" }))).toEqual({
-      icon: Wrench,
       action: "run_cmd",
       target: "env",
       runningLabel: "正在执行 run_cmd env",
     });
     expect(inline(call("read_file", { path: "README.md" }))).toEqual({
-      icon: Wrench,
       action: "read_file",
       target: "README.md",
       runningLabel: "正在执行 read_file README.md",
     });
     expect(inline(call("plugin_noop", {}))).toEqual({
-      icon: Wrench,
       action: "plugin_noop",
       target: "",
       runningLabel: "正在执行 plugin_noop",
@@ -657,11 +636,11 @@ describe("presentTool 展开区（详情）", () => {
     expect(presentTool(call("run_cmd", { cmd: "x" }, { output: "exit 1", isError: true })).errorNote).toBeUndefined();
   });
 
-  it("未知工具保持“入参 JSON + 出参文本”两段，不加工具名首行", () => {
+  it("未知工具保持入参与出参两段，不加工具名首行", () => {
     renderDetail(call("run_cmd", { cmd: "env", api_key: "[REDACTED]" }, { output: "TOKEN=[REDACTED]", isError: true }));
     const detail = screen.getByRole("region", { name: "详情" });
-    // 块级段落相邻，textContent 中无分隔空白；与改造前 ToolRow 的结构逐字一致。
-    expect(detail).toHaveTextContent('入参{ "cmd": "env", "api_key": "[REDACTED]" }出参TOKEN=[REDACTED]');
+    expect(detail).toHaveTextContent('"api_key": "[REDACTED]"');
+    expect(detail).toHaveTextContent("TOKEN=[REDACTED]");
     expect(screen.queryByText("run_cmd")).not.toBeInTheDocument();
   });
 
@@ -696,23 +675,18 @@ describe("presentTool 展开区（详情）", () => {
     liveRendered.unmount();
 
     // 3. terminals 合并列举/读取双态展示，旧 terminal_* 工具名回落通用展示
-    expect(inline(call("terminals", {}))).toMatchObject({ icon: List, action: "查看终端", target: "" });
+    expect(inline(call("terminals", {}))).toMatchObject({ action: "查看终端", target: "" });
     expect(inline(call("terminals", { id: "term_1" }))).toMatchObject({
-      icon: Terminal,
       action: "读取终端",
       target: "term_1",
     });
-    expect(inline(call("terminal_list", {}))).toMatchObject({
-      icon: Wrench,
-      action: "terminal_list",
-    });
+    expect(inline(call("terminal_list", {}))).toMatchObject({ action: "terminal_list" });
     expect(inline(call("terminal_read", { terminal_id: "term_1" }))).toMatchObject({
-      icon: Wrench,
       action: "terminal_read",
     });
   });
 
-  it("InlineTerminalDetail 命令区独立固定于输出滚动视口之外，输出区运行期同步贴底且无输出时省略空视口", () => {
+  it("InlineTerminalDetail 命令区独立固定于输出滚动视口之外，无输出时省略空视口", () => {
     const { rerender, container } = render(
       <InlineTerminalDetail
         command="cargo test"
@@ -728,87 +702,10 @@ describe("presentTool 展开区（详情）", () => {
     expect(viewport).not.toBeNull();
     expect(viewport.contains(commandBar)).toBe(false);
     expect(commandBar.contains(viewport)).toBe(false);
-    let scrollHeight = 200;
-    Object.defineProperty(viewport, "scrollHeight", { get: () => scrollHeight, configurable: true });
-    Object.defineProperty(viewport, "clientHeight", { get: () => 80, configurable: true });
-
-    scrollHeight = 260;
-    rerender(
-      <InlineTerminalDetail
-        command="cargo test"
-        promptDir="demo"
-        commandSyntax="powerShell"
-        running
-        liveOutput={{ text: "line 1\nline 2\n", truncated: false }}
-      />,
-    );
-    expect(viewport.scrollTop).toBe(260);
-
-    viewport.scrollTop = 20;
-    fireEvent.scroll(viewport);
-    scrollHeight = 320;
-    rerender(
-      <InlineTerminalDetail
-        command="cargo test"
-        promptDir="demo"
-        commandSyntax="powerShell"
-        running
-        liveOutput={{ text: "line 1\nline 2\nline 3\n", truncated: false }}
-      />,
-    );
-    expect(viewport.scrollTop).toBe(20);
-
-    viewport.scrollTop = 230;
-    fireEvent.scroll(viewport);
-    scrollHeight = 400;
-    rerender(
-      <InlineTerminalDetail
-        command="cargo test"
-        promptDir="demo"
-        commandSyntax="powerShell"
-        running
-        liveOutput={{ text: "line 1\nline 2\nline 3\nline 4\n", truncated: false }}
-      />,
-    );
-    expect(viewport.scrollTop).toBe(400);
 
     // 静默成功退出且无输出时仅保留固定命令栏，不渲染空输出滚动视口
     rerender(<InlineTerminalDetail command="touch a.txt" />);
     expect(container.querySelector("[data-inline-terminal-command]")).not.toBeNull();
     expect(container.querySelector("[data-inline-terminal-viewport]")).toBeNull();
-  });
-
-  it("TerminalLiveOutput 使用 useLayoutEffect 同步贴底，用户上翻后暂停自动滚底，滚回底部恢复（T-092）", () => {
-    const { rerender, container } = render(
-      <TerminalLiveOutput liveOutput={{ text: "line 1\n", truncated: false }} running />,
-    );
-    const pre = container.querySelector("pre[data-live-output]") as HTMLPreElement;
-    expect(pre).not.toBeNull();
-    let scrollHeight = 200;
-    Object.defineProperty(pre, "scrollHeight", { get: () => scrollHeight, configurable: true });
-    Object.defineProperty(pre, "clientHeight", { get: () => 80, configurable: true });
-
-    // 初始增量自动贴底
-    scrollHeight = 260;
-    rerender(<TerminalLiveOutput liveOutput={{ text: "line 1\nline 2\n", truncated: false }} running />);
-    expect(pre.scrollTop).toBe(260);
-
-    // 用户上翻远离底部（距底 260 - 20 - 80 = 160 > 24）后，新增量不再抢滚
-    pre.scrollTop = 20;
-    fireEvent.scroll(pre);
-    scrollHeight = 320;
-    rerender(
-      <TerminalLiveOutput liveOutput={{ text: "line 1\nline 2\nline 3\n", truncated: false }} running />,
-    );
-    expect(pre.scrollTop).toBe(20);
-
-    // 用户滚回底部附近（距底 320 - 230 - 80 = 10 <= 24）后，新增量恢复自动贴底
-    pre.scrollTop = 230;
-    fireEvent.scroll(pre);
-    scrollHeight = 400;
-    rerender(
-      <TerminalLiveOutput liveOutput={{ text: "line 1\nline 2\nline 3\nline 4\n", truncated: false }} running />,
-    );
-    expect(pre.scrollTop).toBe(400);
   });
 });

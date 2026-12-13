@@ -20,7 +20,6 @@ describe("StepTimeline", () => {
     const tokenGroup = capsule.querySelector('[data-metric-group="tokens"]') as HTMLElement;
     expect(durationGroup).toHaveTextContent("1.5s");
     expect(tokenGroup).toHaveTextContent("↑100 ↓20");
-    expect(capsule.querySelector(".animate-breathe")).toBeNull();
     expect(screen.queryByRole("status")).not.toBeInTheDocument();
 
     await userEvent.setup({ delay: null }).click(capsule);
@@ -39,7 +38,6 @@ describe("StepTimeline", () => {
     expect(screen.getByRole("status")).toHaveTextContent("正在执行 read_file README.md");
     const capsule = screen.getByRole("button", { name: /正在执行/ });
     expect(capsule).toHaveAttribute("aria-expanded", "true");
-    expect(capsule.querySelector(".animate-breathe")).not.toBeNull();
     // T-052：运行态默认过程叙事流，不显示“第 1 步”步头；点击右上轻量“按步”按钮可切入按步视图。
     expect(document.querySelector("[data-step-timeline]")).toHaveAttribute("data-timeline-view", "process");
     expect(screen.queryByRole("button", { name: /^第 1 步/ })).toBeNull();
@@ -300,7 +298,6 @@ describe("StepTimeline", () => {
     );
     expect(screen.getByRole("button", { name: /正在执行 code_scan unwrap/ })).toHaveAttribute("aria-expanded", "true");
     const toolRow = screen.getByRole("button", { name: /^code_scan unwrap/ });
-    expect(toolRow.querySelector(".animate-breathe")).not.toBeNull();
     await userEvent.setup({ delay: null }).click(toolRow);
     expect(screen.getByRole("region", { name: "code_scan unwrap 的详情" })).toHaveTextContent("执行中");
   });

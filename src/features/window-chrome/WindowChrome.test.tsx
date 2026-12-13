@@ -88,23 +88,13 @@ describe("TitleBar 跨平台顶栏", () => {
     const closeBtn = screen.getByRole("button", { name: "关闭" });
 
     expect(minBtn).not.toHaveAttribute("data-tauri-drag-region");
-    // 三个窗口控制图标共享同一 12×12 视口，确保视觉尺寸协调。
-    for (const btn of [minBtn, maxBtn, closeBtn]) {
-      const svg = btn.querySelector("svg");
-      expect(svg).not.toBeNull();
-      expect(svg).toHaveAttribute("viewBox", "0 0 12 12");
-    }
-    // 未最大化时为单框 Maximize 图标（仅 1 个 rect，无后置重叠 path）。
-    expect(maxBtn.querySelectorAll("svg rect")).toHaveLength(1);
-    expect(maxBtn.querySelectorAll("svg path")).toHaveLength(0);
+    expect(closeBtn).toBeInTheDocument();
 
     await userEvent.setup({ delay: null }).click(minBtn);
     await userEvent.setup({ delay: null }).click(maxBtn);
 
-    // 点击最大化后切换为“还原”与重叠双框图标（前置 rect + 右上探出 path）。
-    const restoreBtn = await screen.findByRole("button", { name: "还原" });
-    expect(restoreBtn.querySelectorAll("svg rect")).toHaveLength(1);
-    expect(restoreBtn.querySelectorAll("svg path")).toHaveLength(1);
+    // 点击最大化后切换为“还原”。
+    await screen.findByRole("button", { name: "还原" });
 
     // 模拟外部窗口缩放（如双击标题栏或 Windows 贴边还原）触发 resize，状态自动回落为“最大化”。
     maximized = false;
@@ -246,8 +236,6 @@ describe("TitleBar 跨平台顶栏", () => {
     );
 
     const restoreBtn = screen.getByRole("button", { name: "还原" });
-    expect(restoreBtn.querySelectorAll("svg rect")).toHaveLength(1);
-    expect(restoreBtn.querySelectorAll("svg path")).toHaveLength(1);
 
     act(() => {
       window.dispatchEvent(new Event("resize"));

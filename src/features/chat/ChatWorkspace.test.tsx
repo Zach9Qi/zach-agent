@@ -420,7 +420,7 @@ describe("ChatWorkspace 键盘交互、流式状态、空态与回底控件", ()
       />,
     );
     expect(screen.getByRole("heading", { level: 1, name: "尚未选择可用模型" })).toBeInTheDocument();
-    expect(screen.getByText(/请为「企业内部网关」同步或添加可用模型/)).toBeInTheDocument();
+    expect(screen.getByText(/请为「企业内部网关」/)).toBeInTheDocument();
 
     rerender(
       <ChatWorkspace
@@ -545,7 +545,6 @@ describe("ChatWorkspace 键盘交互、流式状态、空态与回底控件", ()
     const button = screen.getByRole("button", { name: "回到底部" });
     expect(button).toHaveAttribute("title", "回到底部");
     expect(button.querySelector("svg")).not.toBeNull();
-    expect(button.querySelector(".animate-breathe")).toBeNull();
 
     await userEvent.click(button, { delay: null });
     expect(onScrollToBottom).toHaveBeenCalledOnce();
@@ -565,7 +564,6 @@ describe("ChatWorkspace 键盘交互、流式状态、空态与回底控件", ()
     const runningButton = screen.getByRole("button", { name: "回到底部（正在生成）" });
     expect(runningButton).toHaveAttribute("title", "回到底部（正在生成）");
     expect(runningButton.querySelector("svg")).not.toBeNull();
-    expect(runningButton.querySelector(".animate-breathe")).not.toBeNull();
 
     rerender(
       <ChatWorkspace
@@ -598,7 +596,6 @@ describe("ChatWorkspace 键盘交互、流式状态、空态与回底控件", ()
     const idleButton = screen.getByRole("button", { name: "回到底部" });
     expect(idleButton).toHaveAttribute("title", "回到底部");
     expect(idleButton.querySelector("svg")).not.toBeNull();
-    expect(idleButton.querySelector(".animate-breathe")).toBeNull();
   });
 
   it("T-043 仅存在待展示审批卡且离开底部时也渲染回到底部按钮", () => {

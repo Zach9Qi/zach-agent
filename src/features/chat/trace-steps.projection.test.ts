@@ -93,6 +93,31 @@ describe("buildTimelineRows 子行投影", () => {
       ["f2:abnormal", "abnormal"],
     ]);
     expect(rows.filter((row) => row.kind === "abnormal")).toHaveLength(1);
+
+    // 失败步无推理无工具时补 model + abnormal；cancelled 工具即便带 isError=true 仍由该工具行承接中止，不补 abnormal。
+    expect(
+      buildTimelineRows([
+        { id: "f-empty", stepIndex: 0, toolCalls: [], status: "failed", error: "超时" },
+      ]).map((row) => row.kind),
+    ).toEqual(["model", "abnormal"]);
+    expect(
+      buildTimelineRows([
+        {
+          id: "c-err",
+          stepIndex: 1,
+          toolCalls: [
+            {
+              toolUseId: "tu-c",
+              toolName: "exec",
+              arguments: {},
+              status: "cancelled",
+              output: { content: [{ type: "text", text: "exit 1" }], isError: true },
+            },
+          ],
+          status: "cancelled",
+        },
+      ]).map((row) => row.kind),
+    ).toEqual(["tool"]);
   });
 });
 

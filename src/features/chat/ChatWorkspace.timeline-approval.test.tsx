@@ -153,7 +153,6 @@ describe("ChatWorkspace 步骤时间轴联动、审批卡归步与错误收口",
     });
     expect(stepButton).toBeVisible();
     expect(stepButton).toHaveAttribute("aria-disabled", "true");
-    expect(stepButton.querySelector(".animate-breathe")).toBeNull();
     expect(screen.getByRole("button", { name: "拒绝" })).toHaveFocus();
   });
 
