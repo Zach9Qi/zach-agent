@@ -17,18 +17,14 @@ import {
 import { readyStatus } from "../tests/chat-workspace-fixtures.test.helper";
 import {
   alignFilenameExtension,
-  buildAttachmentCandidates,
   computeScaledDimensions,
   detectAlphaChannel,
-  extractAttachmentMention,
+  insertPendingImageRef,
   isActiveModelVisionBlocked,
   MAX_IMAGE_FILE_BYTES,
   MAX_IMAGES_PER_MESSAGE,
   mergePendingAttachments,
-  nextAttachmentSeqNo,
   normalizePickedImage,
-  pruneRemovedReferencedIds,
-  splitImageRefTokens,
   type RasterLoader,
 } from "./image-attachments";
 
@@ -237,15 +233,18 @@ describe("图片预处理纯函数：Canvas 缩放、Alpha/GIF 保留与 10 张/
   });
 });
 
-describe("#N 预测、纯图提交、乐观合并、分词边界与非视觉守卫", () => {
-  it("支持纯图提交、#N 续编、乐观气泡附件与标题回退，且按定界精确切分 #N", () => {
+describe("纯图提交、乐观合并、局部插标与非视觉守卫", () => {
+  it("支持纯图提交、正文变更保留待发图、局部图号插入与乐观气泡附件/标题回退", () => {
     const att1 = makeAttachment({ id: "a1", seqNo: 1, filename: "diagram.png" });
-    const att3 = makeAttachment({ id: "a3", seqNo: 3, filename: "error.png" });
-    expect(nextAttachmentSeqNo([att1, att3])).toBe(4);
 
     const imageOnlyDraft: ComposerDraft = { commandId: null, text: "   ", attachments: [makePending(1)] };
     expect(resolveComposerSubmission(imageOnlyDraft)).toEqual({ kind: "message", content: "" });
-    expect(applyComposerTextChange(imageOnlyDraft, "对比 #1").attachments).toHaveLength(1);
+    expect(applyComposerTextChange(imageOnlyDraft, "对比图 1").attachments).toHaveLength(1);
+    expect(insertPendingImageRef("对比和原图", 2, 2, 1)).toEqual({
+      text: "对比图 1 和原图",
+      cursor: 6,
+    });
+    expect(plainDraft("图 1 ")).toEqual({ commandId: null, text: "图 1 " });
 
     const summaries = upsertAcceptedSessionSummary([], {
       ackSessionId: "sess-img",
@@ -268,30 +267,9 @@ describe("#N 预测、纯图提交、乐观合并、分词边界与非视觉守�
       },
     );
     expect(transcripts["sess-img"]?.messages[0]?.attachments).toEqual([att1]);
-
-    const known = new Set([1, 2]);
-    expect(splitImageRefTokens("对比#1和#2，忽略 foo#1、##1、#1a、#99", known)).toEqual([
-      { kind: "text", value: "对比" },
-      { kind: "ref", seqNo: 1, raw: "#1" },
-      { kind: "text", value: "和" },
-      { kind: "ref", seqNo: 2, raw: "#2" },
-      { kind: "text", value: "，忽略 foo#1、##1、#1a、#99" },
-    ]);
-
-    expect(extractAttachmentMention(plainDraft("看 @dia"), 6)).toEqual({ start: 2, end: 6, query: "dia" });
-    expect(extractAttachmentMention(plainDraft("user@example.com"), 16)).toBeNull();
-    const candidates = buildAttachmentCandidates([att1, att3], [makePending(1)], "", new Set(["a3"]));
-    expect(candidates.map((c) => [c.kind, c.seqNo, c.missing])).toEqual([
-      ["history", 1, false],
-      ["history", 3, true],
-      ["pending", 4, false],
-    ]);
-    expect(pruneRemovedReferencedIds("只保留 #1", ["a1", "a3"], [att1, att3])).toEqual(["a1"]);
   });
 
-  it("非视觉模型（supportsVision === false）拦截新图与可用旧图引用，放行已缺失旧图引用、纯文本追问与未知模型", () => {
-    const attActive = makeAttachment({ id: "a1", seqNo: 1 });
-    const attMissing = makeAttachment({ id: "a2", seqNo: 2 });
+  it("非视觉模型（supportsVision === false）仅拦截待发送图片，放行纯文本与未知模型", () => {
     const noVisionStatus: RuntimeStatusDto = {
       ...readyStatus,
       profiles: readyStatus.profiles.map((p) =>
@@ -300,10 +278,13 @@ describe("#N 预测、纯图提交、乐观合并、分词边界与非视觉守�
           : p,
       ),
     };
-    expect(isActiveModelVisionBlocked(noVisionStatus, 1, [], [attActive])).toBe(true);
-    expect(isActiveModelVisionBlocked(noVisionStatus, 0, ["a1"], [attActive])).toBe(true);
-    expect(isActiveModelVisionBlocked(noVisionStatus, 0, ["a2"], [attActive, attMissing], new Set(["a2"]))).toBe(false);
-    expect(isActiveModelVisionBlocked(noVisionStatus, 0, [], [attActive])).toBe(false);
-    expect(isActiveModelVisionBlocked(readyStatus, 1, ["a1"], [attActive])).toBe(false);
+    const unknownVisionStatus: RuntimeStatusDto = {
+      ...readyStatus,
+      activeModel: "unknown-model",
+    };
+    expect(isActiveModelVisionBlocked(noVisionStatus, 1)).toBe(true);
+    expect(isActiveModelVisionBlocked(noVisionStatus, 0)).toBe(false);
+    expect(isActiveModelVisionBlocked(readyStatus, 1)).toBe(false);
+    expect(isActiveModelVisionBlocked(unknownVisionStatus, 1)).toBe(false);
   });
 });
