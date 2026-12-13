@@ -4,6 +4,7 @@
 mod approval_and_locks;
 mod config_and_cost;
 mod image_budget_and_scaling;
+mod image_cache_and_snapshot;
 mod image_intake_and_hydration;
 mod memory_storage_parity;
 mod slot_guards;

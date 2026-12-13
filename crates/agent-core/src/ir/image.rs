@@ -17,12 +17,8 @@ pub const MAX_RAW_IMAGE_INTAKE_BYTES: usize = 20 * 1024 * 1024;
 pub const MAX_ATTACHMENT_FILENAME_CHARS: usize = 128;
 /// 全局活跃附件总存储默认配额上限（500 MiB）。
 pub const MAX_TOTAL_ATTACHMENT_BYTES: u64 = 500 * 1024 * 1024;
-/// 后端水化出站默认最大长边像素（对齐前端 2048px 缩放基线）。
-pub const DEFAULT_OUTBOUND_IMAGE_MAX_DIM: u32 = 2048;
-/// 触发多图紧缩尺寸的单请求图片张数门槛（Anthropic > 20 图规则）。
-pub const MANY_IMAGES_THRESHOLD: usize = 20;
-/// 请求超过 `MANY_IMAGES_THRESHOLD` 张图时每张图片的最大长边像素。
-pub const MANY_IMAGES_MAX_DIM: u32 = 2000;
+/// 后端水化出站统一默认最大长边像素（兼容多图 >20 规则且避免 20<->21 阈值切换打穿 Prompt Cache）。
+pub const DEFAULT_OUTBOUND_IMAGE_MAX_DIM: u32 = 2000;
 /// 原始文件头允许的最大单边像素（防畸形头与解压缩炸弹）。
 pub const MAX_IMAGE_RAW_DIMENSION: u32 = 32_768;
 /// 原始文件头允许的最大总像素数（100 MP，防解压缩炸弹 OOM）。

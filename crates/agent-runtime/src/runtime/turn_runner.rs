@@ -16,6 +16,7 @@ use crate::dto::{
 };
 
 use super::cost_support::RuntimeCostCalculator;
+use super::image_cache::TurnLocalImageSnapshots;
 use super::registry::{RunTerminalGuard, SlotAcquireGuard, StreamEmitter};
 use super::snapshot_hook::TurnFileSnapshotHook;
 use super::{ChatRuntime, StreamSink};
@@ -94,6 +95,7 @@ impl ChatRuntime {
             run_id.clone(),
             Arc::clone(self.sessions.storage()),
         ));
+        let local_image_snapshots = Arc::new(TurnLocalImageSnapshots::new());
         let (resolved_workspace, resolved_approval_mode, bound_bundle) = self
             .resolve_run_workspace_and_session(
                 &session_id,
@@ -101,27 +103,18 @@ impl ChatRuntime {
                 &policy_snapshot,
                 shell_snapshot.as_ref(),
                 Arc::clone(&snapshot_hook),
+                Arc::clone(&local_image_snapshots),
             )
             .await?;
 
         let initial_last_usage = if is_new_session {
             None
         } else {
-            let tool_definitions: Vec<agent_core::ToolDefinition> = bound_bundle
-                .0
-                .iter()
-                .map(|tool| tool.definition())
-                .collect();
-            let expected_fingerprint = agent_core::compute_context_fingerprint(
-                prep.model.active.active_connection.protocol.into(),
-                None,
-                &tool_definitions,
-            );
-            load_initial_last_usage(
-                self.sessions.storage().as_ref(),
+            self.load_session_initial_usage(
                 &session_id,
+                &bound_bundle.0,
                 &prep.model.active.active_model,
-                &expected_fingerprint,
+                prep.model.active.active_connection.protocol.into(),
             )
             .await?
         };
@@ -134,6 +127,7 @@ impl ChatRuntime {
             &policy_snapshot,
             shell_snapshot.as_ref().map(|shell| shell.kind),
             snapshot_hook,
+            local_image_snapshots,
             &prep.model.active,
         );
 
@@ -222,6 +216,26 @@ impl ChatRuntime {
             .runs()
             .cancel(&input.session_id, input.run_id.as_deref());
         Ok(CancelRunAck { accepted })
+    }
+
+    async fn load_session_initial_usage(
+        &self,
+        session_id: &str,
+        tools: &[Arc<dyn agent_core::Tool>],
+        active_model: &str,
+        protocol: agent_core::ProtocolKind,
+    ) -> Result<Option<agent_core::LastStepUsage>, IpcError> {
+        let tool_definitions: Vec<agent_core::ToolDefinition> =
+            tools.iter().map(|tool| tool.definition()).collect();
+        let expected_fingerprint =
+            agent_core::compute_context_fingerprint(protocol, None, &tool_definitions);
+        load_initial_last_usage(
+            self.sessions.storage().as_ref(),
+            session_id,
+            active_model,
+            &expected_fingerprint,
+        )
+        .await
     }
 }
 

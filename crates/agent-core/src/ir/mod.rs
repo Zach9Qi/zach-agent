@@ -8,10 +8,10 @@ pub use crate::compaction::{
     ContextUsageSource, LastStepUsage,
 };
 pub use crate::records::{
-    AttachmentCleanupReport, AttachmentContent, AttachmentOrigin, CapturedFileChange,
-    FileSnapshotPreState, FileSnapshotRecord, NewAttachment, SessionAttachmentRecord,
-    SessionRecord, StoredMessage, TraceEntry, TraceStepStatus, TraceToolRecord, TraceToolStatus,
-    TurnOutcomeRecord,
+    AttachmentCleanupReport, AttachmentContent, AttachmentOrigin, AttachmentStatus,
+    CapturedFileChange, CapturedLocalImage, FileSnapshotPreState, FileSnapshotRecord,
+    NewAttachment, SessionAttachmentRecord, SessionRecord, StoredMessage, TraceEntry,
+    TraceStepStatus, TraceToolRecord, TraceToolStatus, TurnOutcomeRecord,
 };
 
 /// 上游模型协议类别，用于标记不透明推理载荷的来源并在跨协议切换时鉴权。

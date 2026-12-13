@@ -6,9 +6,10 @@ use std::sync::Arc;
 
 use agent_core::{
     ApprovalMode, AttachmentContent, AttachmentOrigin, ContentBlock, CredentialStore,
-    FileSnapshotRecorder, Hook, LastStepUsage, MAX_IMAGE_FILE_BYTES, MAX_IMAGES_PER_MESSAGE,
-    Message, NewAttachment, ReasoningConfig, ReasoningEffort, Role, SessionAttachmentRecord,
-    SessionRecord, ShellKind, Storage, Tool, TurnRequest, now_unix_ms, validate_new_attachments,
+    FileSnapshotRecorder, Hook, LastStepUsage, LocalImageSnapshotRecorder, MAX_IMAGE_FILE_BYTES,
+    MAX_IMAGES_PER_MESSAGE, Message, NewAttachment, ReasoningConfig, ReasoningEffort, Role,
+    SessionAttachmentRecord, SessionRecord, ShellKind, Storage, Tool, TurnRequest, now_unix_ms,
+    validate_new_attachments,
 };
 use approval_policy::ApprovalPolicyEngine;
 use base64::Engine as _;
@@ -29,6 +30,7 @@ use super::super::context_support::{
     ActiveModelSnapshot, resolve_active_profile_and_model_from_store, resolve_initial_last_usage,
     resolve_window_and_anthropic_output,
 };
+use super::super::image_cache::TurnLocalImageSnapshots;
 use super::super::image_hydration::ImageHydrationHook;
 use super::super::image_prepare::ProviderImageBudget;
 use super::super::progress::LiveModelProgressTracker;
@@ -176,9 +178,13 @@ impl ChatRuntime {
         policy_snapshot: &PersistentPolicyConfig,
         shell_snapshot: Option<&ResolvedShell>,
         snapshot_hook: Arc<TurnFileSnapshotHook>,
+        local_image_snapshots: Arc<TurnLocalImageSnapshots>,
     ) -> Result<(Option<String>, ApprovalMode, WorkspaceBundle), IpcError> {
         let services = WorkspaceRuntimeServices {
             snapshot_recorder: Some(snapshot_hook as Arc<dyn FileSnapshotRecorder>),
+            local_image_snapshot_recorder: Some(
+                local_image_snapshots as Arc<dyn LocalImageSnapshotRecorder>,
+            ),
             pty_manager: Some(Arc::clone(self.terminals.pty())),
             exec_log_dir: Some(self.config.session_exec_log_dir(session_id)),
         };
@@ -265,6 +271,7 @@ impl ChatRuntime {
         policy_snapshot: &PersistentPolicyConfig,
         shell_kind: Option<ShellKind>,
         snapshot_hook: Arc<TurnFileSnapshotHook>,
+        local_image_snapshots: Arc<TurnLocalImageSnapshots>,
         active: &ActiveModelSnapshot,
     ) -> AssembledRunHooks {
         let (all_tools, policy_engine) = bundle;
@@ -300,13 +307,15 @@ impl ChatRuntime {
             active.active_connection.protocol.into(),
         );
         run_hooks.extend(self.orchestrator.hooks().iter().cloned());
-        run_hooks.push(Arc::new(ImageHydrationHook::new(
+        run_hooks.push(Arc::new(ImageHydrationHook::with_caches(
             session_id.to_owned(),
             Arc::clone(self.sessions.storage()),
             active.supports_vision,
             hydration_workspace_root,
             policy_snapshot.protected_paths.clone(),
             image_budget,
+            Arc::clone(self.orchestrator.outbound_image_cache()),
+            local_image_snapshots,
         )));
 
         let progress_tracker = LiveModelProgressTracker::new();

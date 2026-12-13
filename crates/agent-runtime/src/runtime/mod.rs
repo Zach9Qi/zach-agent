@@ -10,6 +10,7 @@ mod attachment_ops;
 mod compact_ops;
 mod context_support;
 mod cost_support;
+mod image_cache;
 mod image_hydration;
 mod image_intake;
 mod image_prepare;

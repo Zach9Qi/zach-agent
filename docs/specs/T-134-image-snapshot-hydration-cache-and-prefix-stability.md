@@ -1,82 +1,71 @@
 ---
-status: blocked
+status: done
 updated: 2026-12-13
 task: T-134
 ---
 
-# T-134：图片同轮快照、跨步水化缓存、IPC 零大图传输与 Prompt Cache 前缀稳定性
+# T-134：图片同轮快照、跨步水化缓存与 Prompt Cache 前缀稳定性
 
-演进 [ADR-0030](../architecture/adr/0030-multimodal-image-attachments-and-retention.md) 与 [ADR-0025](../architecture/adr/0025-context-management-and-compaction.md)；承接图片处理链路审查清单 PR-C（问题 #5、#6）及 [T-133](T-133-image-budget-scaling-and-fallback.md) 遗留的出站重编码前缀稳定性问题。
+演进 [ADR-0030](../architecture/adr/0030-multimodal-image-attachments-and-retention.md) 与 [ADR-0025](../architecture/adr/0025-context-management-and-compaction.md)；承接图片处理链路审查清单 PR-C1（问题 #5、问题 #6 后端水化缓存）及 [T-133](T-133-image-budget-scaling-and-fallback.md) 遗留的出站重编码前缀稳定性问题。
 
 ## 目标
 
-保证同轮工具读图快照不被后续磁盘改动或重试篡改、跨步/跨轮复用已编码出站图片并消除大载荷 Base64 跨 IPC 传输，同时使同一历史图片在跨步、跨轮和预算触发时维持逐字节稳定的出站 Base64 与 Prompt Cache 前缀。
-
-## 代码现状核实（基线 `origin/main` @ `51872a3`）
-
-1. **问题 #5（`ToolImageRef::LocalFile` 同轮快照缺失）核实成立**：
-   - `crates/tool-fs/src/read.rs` L174-221 读盘校验后只返 `ToolImageRef::LocalFile`，未保存字节快照；
-   - `crates/agent-runtime/src/runtime/image_hydration/mod.rs` L334-360 每次 `before_model` 都重新调用 `read_verified_image_bytes` 读盘且无缓存；
-   - 两类真实漂移场景：同一步多工具调用先 `read` 后 `write`/`exec` 改写或删除同一文件，首次 `before_model` 即读到已篡改内容；同一步压缩重试或 `PassThroughContext`/极小窗口多次进入 `before_model` 时文件变更会破坏快照语义与前缀缓存。同时跨步显式重新 `read`（新 `tool_use_id`）必须读入最新文件。
-2. **问题 #6（单次缓存 + 大载荷 Base64 跨 IPC）核实成立**：
-   - `image_hydration/mod.rs` L480-482 的 `att_cache` 与 `prep_cache` 仅在单次 `before_model` 调用栈内生存，且 `ImageHydrationHook` 在 `turn_runner/prep.rs` L303 每轮重建，导致同轮多步及跨轮每次重读并重编全部历史图片，也未使用 `AttachmentContent::Active.record.sha256`；
-   - `crates/agent-runtime/src/runtime/image_intake.rs` L413-427（`pick_image_files`、`watch_image_drops`）将最大 `20 MiB` 原图整段 Base64 经 IPC/Channel 传给前端，`image-attachments.ts` Canvas 缩放后再在 `send_message` 回传；`AttachmentViews.tsx` L136、L431-438 的 `48x48` 历史缩略图通过 `get_attachment_data` 拉取整张最大 `5 MiB` 原图 Base64。
-3. **T-133 出站重编码前缀稳定性隐患核实成立**：
-   - `image_prepare.rs` L84-90 与 `image_hydration/mod.rs` L477-478 在 `20 <-> 21` 张图时 `effective_max_edge` 在 `2048` 与 `2000` 间切换；当某步新增工具图跨过 20 张、下一步又被 `micro_prune` 折叠回 20 张时，全部 `2001..=2048 px` 历史图会反复全量重编；
-   - `image_hydration/mod.rs` L378-425 阶段 1 二次压小按 `limit / live_count` 与 `excess / remaining_old` 动态计算 `target_cap`，每到达一张新图都改变旧图的目标字节上限并生成不同 Base64；
-   - 已核实 `image 0.25.10` 与 `png 0.18.1` 默认从像素重建输出时不写入 `tIME`/EXIF 易变头，但尚缺覆盖 PNG、带 EXIF JPEG、WebP、透明 PNG、动图 GIF 的逐字节确定性与无易变元数据回归测试。
+保证同轮工具读图快照不被同一步后续工具改盘或重试篡改、跨步与跨轮按 `(blob_sha256, encode_profile_key)` 复用已编码出站图片并跳过重复读盘/重编，同时统一默认出站长边与固定离散压缩档位，确保历史图片跨步/跨轮出站 Base64 逐字节稳定以命中云端 Prompt Cache。
 
 ## 范围
 
-- **做（具体边界依“待澄清”拍板后锁定）**：
-  - 问题 #5：`ToolImageRef::LocalFile` 同轮快照一致性（`read` 时刻捕获绑定 `tool_use_id` 的有界内存快照，`ImageHydrationHook` 复核 `protected_paths` 与相对 `display_path` 并在同轮复用，跨步重新 `read` 仍读最新文件）。
-  - 问题 #6 后端缓存：按 `(blob_sha256, encode_profile_key)` 跨步/跨轮复用出站水化结果（保留存活性核验，严防 LRU 删除附件被复活），消除每步重复读盘与光栅编解码。
-  - 出站前缀稳定性：消除 `20 <-> 21` 张图 `2048 <-> 2000` 震荡与阶段 1 动态 `target_cap` 抖动，补充五格式逐字节确定性及无 `tIME`/EXIF 等易变元数据回归测试。
-  - 问题 #6 IPC 零大图传输与 ADR-0030 修订：视下方拆分方案决策，决定本 PR 还是后续 PR 收口选图/拖放/发送/缩略图大载荷 Base64。
-- **不做**：
-  - 不改变现有 `supports_vision == None` 放行与流前图片拒收降级策略；
-  - 不破坏工作区原件与 `attachment_blobs` 原始归档字节；
-  - 不在 `crates/agent-core` 引入图片编解码重依赖（守卫见 `crates/agent-core/tests/manifest.rs` 与 `layering.rs`）。
+- **做（PR-C1 纯后端）**：
+  - `crates/agent-core`（严守零重依赖）：
+    - 将 `DEFAULT_OUTBOUND_IMAGE_MAX_DIM` 统一为 `2000` 并移除 `MANY_IMAGES_THRESHOLD` / `MANY_IMAGES_MAX_DIM` 切换常量；
+    - 新增 `AttachmentStatus` 与 `Storage::inspect_attachment`（默认委托 `load_attachment`，供存储插件提供免读大文件字节的存活性与 `sha256` 查询）；
+    - 新增 `CapturedLocalImage`（手写 `Debug` 脱敏原始字节）与 `LocalImageSnapshotRecorder` 同步 SPI。
+  - `crates/storage-sqlite` 与 `crates/agent-runtime::InMemoryStorage`：
+    - 实现免读大文件的 `inspect_attachment`（校验引用行、`attachment_blobs` 与磁盘文件/内存 blob 真实存在），守住 LRU 删除/回退不复活底线。
+  - `crates/tool-fs`：
+    - `FsSandboxConfig` / `FsSandbox` 支持可选 `LocalImageSnapshotRecorder`；`ReadTool::execute` 读图校验通过后按 `call.tool_use_id` 零拷贝上报已校验原字节（不入 `attachment_blobs`）。
+  - `crates/agent-runtime`：
+    - 新增 `image_cache.rs`：`EncodeProfileKey`、进程级有界内存 LRU `OutboundImageCache`（默认 `64 MiB`，跨会话挂在 `RuntimeOrchestrator`）、同轮有界内存快照 `TurnLocalImageSnapshots`（默认 `64 MiB`，实现 `LocalImageSnapshotRecorder`）与共享 `sha256_hex`；
+    - `image_prepare.rs`：移除 `20 <-> 21` 长边切换，提供 `primary_profile()` 与两档固定离散二次压小档位（`SecondaryTier1`: `<= 1024 px` / `<= 512 KiB` Base64；`SecondaryTier2`: `<= 512 px` / `<= 160 KiB` Base64）；
+    - `image_intake.rs`：提供纯路径受保护规则复核 `verify_protected_image_path_only` 与 `SafeReadImageBytes.canonical_path`；
+    - `image_hydration/mod.rs` 与 `image_hydration/budget.rs`：接入 `inspect_attachment` + `OutboundImageCache`、接入 `TurnLocalImageSnapshots` 按 `(tool_use_id, path)` 命中并复核 `protected_paths` 与相对 `display_path`、将阶段 1 改为两档固定离散压小并支持按需懒加载原字节与缓存命中；
+    - `turn_runner` / `approval::WorkspaceRuntimeServices`：将每轮 `TurnLocalImageSnapshots` 同时注入 `ReadTool` 与 `ImageHydrationHook`，将共享 `OutboundImageCache` 注入 `ImageHydrationHook`。
+  - `crates/context-manager`：`estimate.rs` 自动复用统一的 `DEFAULT_OUTBOUND_IMAGE_MAX_DIM = 2000`，同步估算单测基准。
+  - 修订 [ADR-0030](../architecture/adr/0030-multimodal-image-attachments-and-retention.md) 并补充逐字节确定性（无 `tIME`/EXIF 易变元数据）及端到端缓存/快照回归测试。
+- **不做（拆入后续 PR-C2）**：
+  - 不改动 IPC DTO、`src-tauri` 选图/拖放/缩略图命令或前端代码（`pick_image_files` / `watch_image_drops` 服务端缩放暂存、`send_message` 零大图回传、`get_attachment_data` 缩略图/二进制传输与前端 `MAX_IMAGE_DIMENSION = 2000` 对齐由 PR-C2 独立交付）；
+  - 不变更 SQLite Schema（仍为 v12），不落盘衍生水化缓存文件。
 
-## 行为规格（待澄清确认后定稿）
+## 行为规格
 
-1. **同轮 `LocalFile` 快照**：给定模型在同轮内先调用 `read` 读取工作区图片；当同一步后续工具或同轮后续重试前该磁盘文件被改写或删除；那么同轮 `ImageHydrationHook` 仍使用 `read` 当时捕获的已校验字节与 `sha256` 水化送模；若后续步骤再次显式调用 `read`（新 `tool_use_id`），则读取当前磁盘最新内容。
-2. **跨步/跨轮出站水化缓存**：给定活跃附件或本地图已按某固定 `EncodeProfileKey` 完成出站准备；当同轮后续步骤或后续轮次再次以同一 `(blob_sha256, encode_profile_key)` 水化且存储校验仍为 `Active` 时；那么直接复用缓存的 `PreparedOutboundImage`（Base64 逐字节一致），不重复解码或重编码；若附件已被 LRU 删除或 `rewind_session_to` 回收，立即返回 `Unavailable`。
-3. **固定参数与逐字节确定性**：给定静态历史图片（含 PNG、带 EXIF 旋转 JPEG、WebP、透明 PNG、动图 GIF）；当跨步新增工具结果或历史用户图触发常规水化与阶段 1 二次压小时；那么先前未被再次降档/淘汰的历史图片产出逐字节完全一致的 Base64，输出载荷不包含 `tIME`、EXIF 等非确定性元数据块。
+1. **同轮 `ToolImageRef::LocalFile` 快照一致性**：
+   - 给定模型在同一步内先调用 `read("a.png")`（`tool_use_id = "tu_1"`），随后另一工具改写或删除了 `a.png`；当本步结束后 `ImageHydrationHook::before_model` 执行水化时；那么仍复核 `protected_paths`（含工作区相对 `display_path`）并使用 `read` 时刻捕获的原始字节与 `sha256` 完成水化，模型看到的是 `read` 当时内容；
+   - 给定同轮内同一 `tool_use_id` 多次进入 `before_model`（如流前压缩重试或未折叠路径）且期间磁盘文件被改写；那么始终复用同轮快照产出逐字节一致的 Base64；
+   - 给定后续步骤模型再次显式调用 `read("a.png")`（产生新 `tool_use_id = "tu_2"`）；那么 `ReadTool` 读取当前磁盘最新内容并在 `tu_2` 下登记新快照，不被 `tu_1` 旧快照遮蔽；
+   - 给定未经过 `ReadTool` 登记的 `LocalFile` 引用（如直接构造请求或旧轮遗留）；那么首次 `before_model` 经 `read_verified_image_bytes` 校验读盘并按 `(tool_use_id, path)` 锁入本轮快照，同轮后续不再因盘面改写而漂移。
+2. **跨步/跨轮出站水化缓存与存活性底线**：
+   - 给定附件在首步或首轮已按某 `EncodeProfileKey` 水化并写入 `OutboundImageCache`；当同轮后续步骤或后续轮次再次水化该附件时；那么仅调用 `Storage::inspect_attachment` 核验仍为 `Active` 并获取 `sha256`，直接命中 `(sha256, encode_profile_key)` 复用已编码 Base64，**不调用 `Storage::load_attachment` 读盘，也不重复编解码**；
+   - 给定附件已被 LRU 清理、`rewind_session_to` 截断或磁盘原件丢失；当水化执行时；那么 `inspect_attachment` 返回 `None` 或 `Missing`，水化立即降级为 `Unavailable` 占位文本，绝不从缓存复活已清理图片；
+   - 给定缓存总估算字节超过上限（默认 `64 MiB`）；当写入新条目时；那么按最近最少使用顺序淘汰最旧条目，维持 `total_bytes <= max_bytes`（单条超上限时跳过缓存而不破坏配额）。
+3. **统一 `2000px`、固定两档离散压小与逐字节确定性**：
+   - 给定任意请求张数（`<= 20` 或 `> 20`）；当 `ImageHydrationHook` 计算常规出站长边时；那么始终固定为 `DEFAULT_OUTBOUND_IMAGE_MAX_DIM = 2000`，不再在 `20 <-> 21` 之间切换重编；
+   - 给定多轮历史用户图导致总 Base64 字节超过 `max_total_base64_bytes`；当 `enforce_total_byte_budget` 执行阶段 1 时；那么按最旧优先仅对 `priority == 0` 历史图依次尝试固定离散档位 `SecondaryTier1`（`<= 1024 px` / `<= 512 KiB`）-> 若全部落档仍超限再依次尝试 `SecondaryTier2`（`<= 512 px` / `<= 160 KiB`）-> 仍超限再进入阶段 2 最旧淘汰；每个档位均优先查/写 `OutboundImageCache`，新图到达时已落档的更旧历史图维持逐字节不变；
+   - 给定不透明 PNG、带 EXIF 旋转的 JPEG、WebP、含透明通道 PNG 与多帧动图 GIF；当多次独立调用 `prepare_outbound_image` 或跨步/跨轮水化时；那么每次产出逐字节完全一致的 Base64，且重编码输出不包含 `tIME`、PNG `eXIf`/`tEXt`/`iTXt`/`zTXt` 或 JPEG `APP1`(EXIF) 易变元数据块。
 
 ## 验收项
 
 | id | 描述 | 检查命令 |
 |---|---|---|
-| A1 | `LocalFile` 同轮先 `read` 后改盘/删盘及跨步重读隔离测试全绿 | `cargo test -p agent-core -p tool-fs -p agent-runtime` |
-| A2 | `(blob_sha256, encode_profile_key)` 缓存复用、LRU 删除不复活与五格式逐字节确定性/无易变元数据测试全绿 | `cargo test -p agent-runtime` |
-| A3 | 若本 PR 包含 IPC 契约变更，校验 `ts-rs` 同步与桌面壳 ACL/DTO 测试 | `bun run ipc:check; cargo test -p zach-agent` |
-| A4 | ADR-0030 修订与全仓门禁全绿 | `python harness/bin/hx.py gate` |
+| A1 | `agent-core` 零重依赖、常量唯一来源与 `inspect_attachment`/`CapturedLocalImage` 契约全绿 | `cargo test -p agent-core --test integration` |
+| A2 | `storage-sqlite` 与 `InMemoryStorage` 的 `inspect_attachment` 对拍与 `tool-fs` 读图快照捕获测试全绿 | `cargo test -p storage-sqlite -p tool-fs` |
+| A3 | `agent-runtime` 同轮 `LocalFile` 快照（含同一步改盘/删盘与跨步重读）、LRU 缓存零重读/不复活、离散二档稳定前缀、统一 `2000px` 与五格式逐字节确定性/无易变元数据测试及 `context-manager` 估算测试全绿 | `cargo test -p agent-runtime -p context-manager` |
+| A4 | ADR-0030 同步修订且全仓门禁全绿 | `python harness/bin/hx.py gate` |
 
 ## 设计要点
 
-- 拟演进 [ADR-0030](../architecture/adr/0030-multimodal-image-attachments-and-retention.md) 第 1、3、4 节，补充 `LocalFile` 同轮内存快照、`OutboundImageCache` 的 `(blob_sha256, encode_profile_key)` 键控与离散出站编码档位。
-- 纯 Rust SHA-256 复用 `sha2`（或 `agent-core` 零重依赖纯 Rust 原语），不触碰 `agent-core` 重依赖红线。
+- **零新外部重依赖**：`agent-core` 保持零重依赖；`agent-runtime` 复用工作区 `Cargo.lock` 既有 `sha2 = "0.11.2"` 替换手写 SHA-256 并服务 `image_cache` 与 `memory_storage`。
+- **模块拆分控体量**：将缓存与同轮快照独立置于 `crates/agent-runtime/src/runtime/image_cache.rs`，将总字节预算控制拆入 `crates/agent-runtime/src/runtime/image_hydration/budget.rs`，保持 `image_hydration/mod.rs`、`read.rs` 与 `attachments.rs` 均低于单文件 `650` 行门禁上限。
+- **不改 SQLite Schema 与 IPC**：零跨端破坏性变更，IPC 零大图传输与前端 `2000px` 对齐留待 PR-C2 独立推进。
 
 ## 待澄清
 
-以下 5 项涉及协议契约、缓存介质与 PR 边界，需人类拍板后将 `status` 改为 `todo` 再动工：
-
-1. **默认出站长边：`2000px` 统一 vs 单调锁存（解决 `20 <-> 21` 张图震荡）**
-   - **选项 A（推荐）**：将 `DEFAULT_OUTBOUND_IMAGE_MAX_DIM` 统一收紧为 `2000`（后端出站与 `context-manager` 估算共用，取消 `> 20` 切换分支；前端 `MAX_IMAGE_DIMENSION` 若同步或经 IPC 后端缩放对齐 `2000` 可保新图零解码直通）。彻底杜绝 `20 <-> 21` 来回重编震荡且无需持久化锁存状态，代价仅长边缩小 `2.3%`。
-   - **选项 B**：保留默认 `2048px`，在会话级持久化并锁存 `effective_max_edge` 一旦降到 `2000` 不再回弹。缺点：跨过 20 图当步仍全量重编一次打穿历史缓存，且需在 SQLite `sessions` 表新增锁存列（Schema 升至 v13）。
-2. **`enforce_total_byte_budget` 阶段 1 二次压小的固定离散压缩档位**
-   - **选项 A（推荐，两档离散阶梯）**：废除按 `excess / remaining_old` 动态计算 `target_cap`，按最旧优先逐张降入固定档位：`SecondaryTier1`（长边 `<= 1024px`，单图 Base64 上限 `512 KB`）-> 全员降档仍超总预算时再逐张降入 `SecondaryTier2`（长边 `<= 512px`，上限 `160 KB`）-> 仍超则阶段 2 按最旧淘汰。旧图一旦落入某档即命中 `(sha256, SecondaryTier*)` 缓存且后续新图到达时不再反复重压。
-   - **选项 B（单档离散）**：仅保留 `SecondaryTier1`（`<= 1024px` / `<= 512 KB`），不满足总预算即直接淘汰最旧图；实现更简但极端长会话可保留旧图张数略少。
-3. **出站水化缓存介质与淘汰策略**
-   - **选项 A（进程级内存 LRU，推荐）**：在 `ChatRuntime` 持跨会话共享的有界内存 LRU（上限 `64 MiB`，按实际编码字节估算淘汰）；每次水化先做轻量存储活性校验确认未遭 LRU 删除并取得 `sha256`，再查 `(sha256, encode_profile_key)`。因编码逐字节确定性，进程重启后首步冷重编 1 次仍产出完全相同 Base64（不打穿云端 Prompt Cache），且零 SQLite Schema 变更、零额外磁盘膨胀。
-   - **选项 B（内存 LRU + 磁盘衍生物缓存）**：在 `<db_dir>/hydration_cache/` 落盘缓存编码产物并配独立配额（如 `128 MiB` LRU）及启动期孤儿清理（或在 SQLite v13 建表并纳入 500 MiB 总配额）。可免除重启后首步 CPU 重编开销，代价是增加磁盘管理与清理复杂度。
-4. **`ToolImageRef::LocalFile` 同轮快照时机（问题 #5）**
-   - **选项 A（推荐，`read` 时刻捕获 + `tool_use_id` 绑定）**：在 `agent-core` 增加轻量轮次内存快照接口（类似 `FileSnapshotRecorder`，仅存内存、不写 `attachment_blobs`），`tool-fs::ReadTool` 读图校验后按 `tool_use_id` 登记原始字节（同轮内存上限如 `64 MiB`）；`ImageHydrationHook` 按 `tool_use_id` 取快照（仍复核 `protected_paths` 与相对 `display_path`），未命中再读盘并按 `tool_use_id` 锁定本轮，跨步重新 `read` 使用新 `tool_use_id` 读取最新盘面。可同时防住“同一步内先 `read` 后 `write`/`exec` 修改原图”。
-   - **选项 B（仅 `ImageHydrationHook` 懒缓存）**：不改 `tool-fs` 与 `agent-core` SPI，仅在首次 `before_model` 读盘后缓存；无法防护同一步内后续工具改写同一图片。
-5. **问题 #6 中“IPC 零大图传输”的范围与 PR 拆分方式**
-   - **选项 A（推荐，拆为两个顺次 PR：PR-C1 纯后端 + PR-C2 IPC/前端）**：
-     - **PR-C1（本 `T-134` 分支）**：交付 #5 同轮快照、#6 跨步/持久化出站水化缓存、默认 `2000px`/离散二档与逐字节确定性回归测试 + ADR-0030 修订；不改 IPC 契约，生产体量可控（≤ 800 行）。
-     - **PR-C2（后续独立任务）**：把 `pick_image_files` / `watch_image_drops` 改为 Rust 侧用 `image_prepare` 缩放并暂存（返回 `stagedAttachmentId` + 小缩略图，不再经 IPC 传 20 MiB 原图与 5 MiB 回传），`send_message` 传 `stagedAttachmentId`；`get_attachment_data` 同步改造以消除时间轴 `48x48` 缩略图拉取 5 MiB 原图 Base64。
-   - **选项 B（单 PR 合并交付）**：在本 `T-134` PR 内同步改造 `runtime-dto`、`src-tauri`、前端 `use-composer-attachments.ts`/`use-chat-stream-runner.ts`/`AttachmentViews.tsx` 与 `tauri-mock`。风险：跨 Rust/TS/Mock 改动体量容易突破单 PR `800 行` 预算。
-   - 如需实施 IPC 零大图传输，请同时确认缩略图与原图跨 IPC 传输形态倾向：**（1）`tauri::ipc::Response` 二进制字节 + 前端 `Blob URL`**，还是 **（2）缩略图直接传 `160px` 小图（约 3–10 KB）、灯箱原图走二进制/自定义 `asset:` 协议**？
+无（5 项取舍已按推荐方案全部确认：统一 `2000px`、固定两档离散压小、进程级 `64 MiB` 内存 LRU + `inspect_attachment` 活性校验、`read` 时刻捕获 `tool_use_id` 内存快照、PR-C1 纯后端与 PR-C2 IPC/前端拆分交付）。

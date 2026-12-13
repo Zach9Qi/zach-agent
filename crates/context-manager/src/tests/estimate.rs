@@ -738,7 +738,7 @@ fn dimension_and_protocol_aware_image_token_estimation_matches_provider_formulas
         1844
     );
 
-    // 5) 超大图按 DEFAULT_OUTBOUND_IMAGE_MAX_DIM (2048) 等比缩放后再计费
+    // 5) 超大图按 DEFAULT_OUTBOUND_IMAGE_MAX_DIM (2000) 等比缩放后再计费
     assert_eq!(
         estimate_image_tokens(
             4000,
@@ -747,15 +747,15 @@ fn dimension_and_protocol_aware_image_token_estimation_matches_provider_formulas
             "claude-sonnet-4-5"
         ),
         estimate_image_tokens(
-            2048,
-            1536,
+            2000,
+            1500,
             ProtocolKind::AnthropicMessages,
             "claude-sonnet-4-5"
         )
     );
     assert_eq!(
         estimate_image_tokens(4000, 3000, ProtocolKind::OpenAiResponses, "gpt-4o"),
-        estimate_image_tokens(2048, 1536, ProtocolKind::OpenAiResponses, "gpt-4o")
+        estimate_image_tokens(2000, 1500, ProtocolKind::OpenAiResponses, "gpt-4o")
     );
 
     // 6) 缺失尺寸（0x0 或裸 Image）回退 IMAGE_TOKEN_ESTIMATE

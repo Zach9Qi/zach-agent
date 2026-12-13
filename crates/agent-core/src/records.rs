@@ -1,9 +1,13 @@
 //! 会话、消息、Trace、文件快照与回合终态等持久化记录 IR。
 
+use std::fmt;
+
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use crate::ir::{ApprovalMode, Message, RunOutcome, StopReason, TokenUsage, ToolOutput};
+use crate::ir::{
+    ApprovalMode, ImageFormat, Message, RunOutcome, StopReason, TokenUsage, ToolOutput,
+};
 
 /// 持久化会话元数据记录。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -242,6 +246,40 @@ pub enum AttachmentContent {
     Missing {
         record: SessionAttachmentRecord,
     },
+}
+
+/// 按 `(session_id, attachment_id)` 轻量核验附件存活性后的状态（不含原件大字节，供出站水化缓存跳过读盘）。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "status", rename_all = "snake_case")]
+pub enum AttachmentStatus {
+    Active { record: SessionAttachmentRecord },
+    Missing { record: SessionAttachmentRecord },
+}
+
+/// `tool-fs::ReadTool` 读图成功后同步捕获的同轮本地图片内存快照（不落盘、不入 `attachment_blobs`）。
+#[derive(Clone, PartialEq, Eq)]
+pub struct CapturedLocalImage {
+    pub tool_use_id: String,
+    pub canonical_path: String,
+    pub display_path: String,
+    pub format: ImageFormat,
+    pub width: u32,
+    pub height: u32,
+    pub bytes: Vec<u8>,
+}
+
+impl fmt::Debug for CapturedLocalImage {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("CapturedLocalImage")
+            .field("tool_use_id", &self.tool_use_id)
+            .field("canonical_path", &self.canonical_path)
+            .field("display_path", &self.display_path)
+            .field("format", &self.format)
+            .field("width", &self.width)
+            .field("height", &self.height)
+            .field("bytes_len", &self.bytes.len())
+            .finish()
+    }
 }
 
 /// 附件生命周期清理结果统计（按空间配额 LRU 与启动期孤儿/`.tmp` 清扫）。

@@ -40,9 +40,9 @@ pub use context_budget::{
 pub use error::{CoreError, IMAGE_INPUT_REJECTED_CODE};
 pub use ir::{
     AgentEvent, ApprovalDecision, ApprovalMode, ApprovalPrompt, ApprovalRequest,
-    AttachmentCleanupReport, AttachmentContent, AttachmentOrigin, CapturedFileChange, ContentBlock,
-    DEFAULT_OUTBOUND_IMAGE_MAX_DIM, FileSnapshotPreState, FileSnapshotRecord, ImageFormat,
-    ImageSource, InspectedImage, MANY_IMAGES_MAX_DIM, MANY_IMAGES_THRESHOLD,
+    AttachmentCleanupReport, AttachmentContent, AttachmentOrigin, AttachmentStatus,
+    CapturedFileChange, CapturedLocalImage, ContentBlock, DEFAULT_OUTBOUND_IMAGE_MAX_DIM,
+    FileSnapshotPreState, FileSnapshotRecord, ImageFormat, ImageSource, InspectedImage,
     MAX_ATTACHMENT_FILENAME_CHARS, MAX_IMAGE_DECODE_PIXELS, MAX_IMAGE_FILE_BYTES,
     MAX_IMAGE_RAW_DIMENSION, MAX_IMAGES_PER_MESSAGE, MAX_RAW_IMAGE_INTAKE_BYTES,
     MAX_TOTAL_ATTACHMENT_BYTES, Message, ModelRequest, ModelResponse, ModelStreamEvent,
@@ -67,8 +67,8 @@ pub use secret::SecretString;
 pub use spi::{
     ApprovalHandler, AttachmentMessageBuilder, BeforeToolCall, BoxFuture, BoxStream, Context,
     ContextInput, CostCalculator, CredentialStore, ExtractedPathArg, FileSnapshotRecorder, Hook,
-    ModelProvider, ModelStream, PostModelContextInput, PreparedContext, Storage, Tool,
-    ToolCallContext, ToolCapability, ToolHookDecision, ToolProgress,
+    LocalImageSnapshotRecorder, ModelProvider, ModelStream, PostModelContextInput, PreparedContext,
+    Storage, Tool, ToolCallContext, ToolCapability, ToolHookDecision, ToolProgress,
 };
 pub use sync::{ignore_cleanup_err, lock_unpoisoned, read_unpoisoned, write_unpoisoned};
 
