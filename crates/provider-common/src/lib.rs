@@ -19,7 +19,9 @@ mod wire;
 
 use std::time::Duration;
 
-pub use agent_core::{DEFAULT_API_PATH_PREFIX, MAX_MODEL_ID_CHARS, normalize_model_id};
+pub use agent_core::{
+    DEFAULT_API_PATH_PREFIX, IMAGE_INPUT_REJECTED_CODE, MAX_MODEL_ID_CHARS, normalize_model_id,
+};
 
 pub use crate::client::{
     ProviderRequestContext, build_bearer_headers, fetch_openai_models, open_json_sse_stream,
@@ -31,9 +33,9 @@ pub use crate::encode::{
 };
 pub use crate::error::{
     CONTEXT_LENGTH_EXCEEDED_CODE, HttpErrorDetail, HttpErrorEnvelope,
-    build_normalized_provider_error, is_context_window_exceeded_error, is_retryable_status,
-    map_http_error, map_transport_error, models_timeout_error, redact_message,
-    value_to_code_string,
+    build_normalized_provider_error, is_context_window_exceeded_error,
+    is_image_input_rejected_error, is_retryable_status, map_http_error, map_transport_error,
+    models_timeout_error, redact_message, value_to_code_string,
 };
 pub use crate::http::{
     BoundedGetOptions, MAX_ERROR_BODY_BYTES, MAX_RETRY_AFTER_SECS, RetryConfig,

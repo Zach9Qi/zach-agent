@@ -3,7 +3,8 @@
 use agent_core::{ContentBlock, Message, ToolDefinition, ToolResultContent};
 
 use crate::estimate::{
-    estimate_request_tokens, estimate_text_tokens, take_utf8_prefix_within_tokens,
+    ImageTokenContext, estimate_request_tokens_for, estimate_text_tokens,
+    take_utf8_prefix_within_tokens,
 };
 
 use super::{COMPACT_TRUNCATION_NOTICE, TRUNCATION_NOTICE};
@@ -70,6 +71,7 @@ pub(super) fn try_truncate_latest_group_tool_results(
     system: Option<&str>,
     tools: &[ToolDefinition],
     input_budget: u64,
+    img_ctx: Option<ImageTokenContext<'_>>,
 ) -> Option<Vec<Message>> {
     // 收集最新组内全部 ToolResultContent::Text 槽位长度。
     let mut slot_tokens: Vec<u64> = Vec::new();
@@ -106,7 +108,7 @@ pub(super) fn try_truncate_latest_group_tool_results(
         skeleton_messages.push(cloned);
     }
 
-    let base_tokens = estimate_request_tokens(system, tools, &skeleton_messages);
+    let base_tokens = estimate_request_tokens_for(system, tools, &skeleton_messages, img_ctx);
     if base_tokens > input_budget {
         return None;
     }
@@ -132,7 +134,7 @@ pub(super) fn try_truncate_latest_group_tool_results(
     let mut candidate = Vec::with_capacity(1 + latest_group.len());
     candidate.push(anchor_user.clone());
     candidate.extend(latest_group.iter().cloned());
-    if estimate_request_tokens(system, tools, &candidate) <= input_budget {
+    if estimate_request_tokens_for(system, tools, &candidate, img_ctx) <= input_budget {
         Some(latest_group)
     } else {
         None
@@ -144,8 +146,11 @@ pub(super) fn truncate_anchor_user_to_budget(
     system: Option<&str>,
     tools: &[ToolDefinition],
     input_budget: u64,
+    img_ctx: Option<ImageTokenContext<'_>>,
 ) -> Message {
-    if estimate_request_tokens(system, tools, std::slice::from_ref(&anchor_user)) <= input_budget {
+    if estimate_request_tokens_for(system, tools, std::slice::from_ref(&anchor_user), img_ctx)
+        <= input_budget
+    {
         return anchor_user;
     }
 
@@ -169,7 +174,7 @@ pub(super) fn truncate_anchor_user_to_budget(
         }
     }
 
-    let base_tokens = estimate_request_tokens(system, tools, &[skeleton]);
+    let base_tokens = estimate_request_tokens_for(system, tools, &[skeleton], img_ctx);
     let available = input_budget.saturating_sub(base_tokens);
     let budgets = allocate_text_budgets(&slot_tokens, available);
 

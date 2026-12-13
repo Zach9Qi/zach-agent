@@ -134,7 +134,7 @@ impl ChatRuntime {
             &policy_snapshot,
             shell_snapshot.as_ref().map(|shell| shell.kind),
             snapshot_hook,
-            prep.model.active.supports_vision,
+            &prep.model.active,
         );
 
         let provider = self.orchestrator.build_provider_for_connection(

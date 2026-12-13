@@ -42,16 +42,20 @@ updated: 2026-12-13
 
 ### 3. 全链路水化、OpenAI 工具图编码与第 1 层微裁剪
 
-- **全链路水化与非视觉降级（`ImageHydrationHook`）**：
+- **全链路水化、协议感知图片预算、服务端缩放与非视觉降级（`ImageHydrationHook` + `image_prepare`）**：
   - 同时覆盖 `Role::User` 的 `ContentBlock::ImageRef` 与 `Role::Tool`（及 `ContentBlock::ToolResult`）内的 `ToolResultContent::ImageRef` / `Image`。
-  - 当 `supports_vision == Some(false)` 时，用户图与工具图全部确定性降级为可读占位文本，杜绝切换纯文本模型触发 400。
-  - `ToolImageRef::LocalFile` 水化时复用 `image_intake` 安全读图，并结合会话 `workspace_root` 与相对 `display_path` 以工作区内语义复核 `policy.protected_paths`（防止相对通配模式漏放），校验无符号链接漂移、`MAX_IMAGE_FILE_BYTES`、`inspect_image_bytes` 与扩展名一致性；物理原件被清理、缺失或校验失败时统一降级为占位文本 `"local image cleaned up or missing"`。
+  - 当 `supports_vision == Some(false)` 时，用户图与工具图全部确定性降级为可读占位文本，杜绝切换纯文本模型触发 400；目录外自定义模型（`supports_vision == None`）保持放行并由下述流前上游图片 400 自动降级兜底。
+  - `ToolImageRef::LocalFile` 水化时复用 `image_intake` 安全读图，并结合会话 `workspace_root` 与相对 `display_path` 以工作区内语义复核 `policy.protected_paths`（防止相对通配模式漏放），校验无符号链接漂移、`MAX_IMAGE_FILE_BYTES`、`inspect_image_bytes`、扩展名一致性与解压缩炸弹像素上限（单边 `<= 32_768 px`、总像素 `<= 100 MP`）；物理原件被清理、缺失或校验失败时统一降级为占位文本 `"local image cleaned up or missing"`。
+  - **协议/连接感知出站预算与纯 Rust 缩放归一（`agent-runtime`，严禁进入 `agent-core`）**：按连接分层执行单图 Base64 与整请求图片预算（官方 `Anthropic` 单图 `<= 10 MB` / 整请求 `<= 100` 图且 `<= 64 MB`；`Custom` Anthropic 与 `Zhipu` 单图 `<= 5 MB` / `<= 20` 图且 `<= 20 MB`；`Dashscope` 单图 `<= 10 MB` / `<= 50` 图且 `<= 32 MB`；其他 OpenAI 家族单图 `<= 20 MB` / `<= 50` 图且 `<= 32 MB`）；默认出站长边 `<= 2048 px`（请求总图数 `> 20` 时收紧至 `<= 2000 px`），对超像素/超 Base64 字节的工具图与历史附件在内存中等比缩放/重编码，对多帧动图 GIF 提取第 1 帧重编码为静态 PNG/JPEG 并附 `[animated GIF: first frame extracted]` 提示，不破坏磁盘原件与 SQLite 原始附件。
+  - **整请求超预算分级降级**：当多轮累积的用户图与当前步工具图超出整请求图片预算时，优先保留当前步工具图与最新用户轮图片；仅总字节超限时先对较早历史用户图二次降采样（长边 `<= 1024 px`），仍超张数或字节上限时按最旧优先在水化层折叠为 `[Image #N | filename: <name> | omitted: request image budget exceeded ...]` 占位（用户仍可用 `#N` 手动回注，历史与 UI 气泡不变）。
+  - **上游图片拒收流前一次性降级（`AgentRuntime` + `provider-common`）**：`provider-common` 将上游 HTTP `400 | 413 | 422` 中的图片格式/尺寸/数量/动图/不支持视觉错误归一化为 `image_input_rejected`；在首块内容输出前且请求含图片时，遇 `image_input_rejected` 或非上下文超窗的 HTTP `413`，`AgentRuntime` 于本步内自动将所有图片降级为含上游原因的占位文本并重试 1 次（同轮后续步骤沿用），彻底消除坏图或纯文本自定义模型引发的会话持续毒化。
   - 三家 provider `encode.rs` 遇到任何未水化的 `ContentBlock::ImageRef` 或 `ToolResultContent::ImageRef` 一律 fail-closed 返回 `CoreError::Internal`。
 - **OpenAI 双协议工具返回图片编码**：
   - `provider-openai-responses/src/encode.rs`：纯文本 `ToolResult` 保持 `output: String`；含图片时将 `function_call_output.output` 编码为 `input_text` / `input_image` 数组。
   - `provider-openai-chat/src/encode.rs`：纯文本 `ToolResult` 保持原 `role: "tool"` 字符串编码；含图片时在当前 `Role::Tool` 消息群所有 `role: "tool"` 项输出完结后（保证多工具调用配对不被打断）紧跟一条关联 `role: "user"` 消息，携带 `tool_call_id` 文本提示与对应 `image_url` 块。
-- **第 1 层微裁剪（`micro_prune`）覆盖旧工具图片**：
-  - 仅保留当前最新步（`msg_idx >= latest_step_start_idx`）的工具图片；更早步骤的 `ToolResultContent::ImageRef` / `Image` 降级为含路径/文件名/尺寸/字节数来源提示的轻量占位文本，使模型按需重新调用 `read`；用户上传图 `#N`（含 `reattached: true`）永不被微裁剪。
+- **第 1 层微裁剪（`micro_prune`）覆盖旧工具图片与按尺寸/协议估算**：
+  - 仅保留当前最新步（`msg_idx >= latest_step_start_idx`）的工具图片；更早步骤的 `ToolResultContent::ImageRef` / `Image` 降级为含路径/文件名/尺寸/字节数来源提示的轻量占位文本，使模型按需重新调用 `read`；用户上传图 `#N`（含 `reattached: true`）永不被微裁剪（仅在出站水化触发整请求图片预算上限时按上述最旧优先策略折叠，不影响持久化记录与前缀常规稳定性）。
+  - `context-manager` 按水化后等效尺寸与目标 `ProtocolKind` / 模型族系估算 `ImageRef` 与 `ToolImageRef` 的 `media_tokens`（Anthropic `28x28` patch、OpenAI 瓦片/patch 系数），仅无尺寸图片回退 `IMAGE_TOKEN_ESTIMATE = 1600`。
   - 早期无被裁剪工具图的前缀及用户 `#N` 图保持稳定（符合 [ADR-0025](0025-context-management-and-compaction.md) 低水位缓存约束）；当某步工具图片于下一步首次被裁剪时，前缀自该 `ToolResult` 起稳定在新占位形态，且 `waterline` 在严格先于锚点产出消息的输入前缀（`seq < anchor.through_seq`，排除 `seq == anchor.through_seq` 的 `Role::Assistant` 消息本身）中存在上一步未裁剪而本步被新裁剪的工具图时诚实回退至 `Estimated`。
 
 ### 4. 受控 IPC 契约（39 命令）与前端缺失降级适配
@@ -72,7 +76,7 @@ updated: 2026-12-13
 
 ## 如何机械地守住这个决策
 
-- `crates/agent-core/tests/manifest.rs` 与 `crates/agent-core/tests/layering.rs` 持续守卫 `agent-core` 零重依赖，`layering.rs` 同时扫描 `crates/*/src` 与 `src-tauri/src` 锁死 `MAX_IMAGE_FILE_BYTES`、`MAX_TOTAL_ATTACHMENT_BYTES` 仅在 `agent-core/src/ir/image.rs` 定义一次；`agent-core` `ir_capability.rs` 锁死原子用户附件落盘同样拒绝内联 `Base64`；
+- `crates/agent-core/tests/manifest.rs` 与 `crates/agent-core/tests/layering.rs` 持续守卫 `agent-core` 零重依赖（含严禁 `image` 等光栅编解码库进入内核），`layering.rs` 同时扫描 `crates/*/src` 与 `src-tauri/src` 锁死 `MAX_IMAGE_FILE_BYTES`、`MAX_TOTAL_ATTACHMENT_BYTES`、`DEFAULT_OUTBOUND_IMAGE_MAX_DIM` 仅在 `agent-core/src/ir/image.rs` 定义一次；`agent-core` `ir_capability.rs` 与 `react_loop.rs` 锁死原子用户附件落盘拒绝内联 `Base64` 及上游图片拒收流前一次性降级恢复；
 - `crates/storage-sqlite/tests/storage_sqlite.rs` 与 `agent-runtime` `memory_storage_parity` 同场景锁死 Schema v12、拒绝 `Base64` 落盘 `messages`/`traces`、LRU 先 `tool` 后 `user`、运行中会话避让与 `attachment_seq_counter` 不碰撞；
-- `tool-fs` 单测锁死魔数与扩展名校验及 `LocalFile` `ImageRef`；`agent-runtime` 水化单测锁死会话工作区切换后仍按相对 `display_path` 复核 `protected_paths`；三家 `provider-*` 与 `context-manager` 单测锁死未水化 fail-closed、OpenAI 多模态工具编码（含并行多工具多图聚合为单条 `user`）及 `micro_prune` 旧图裁剪（占位含路径、尺寸与字节数）与估算一致性；
+- `tool-fs` 单测锁死魔数、扩展名与解压缩炸弹像素上限校验及 `LocalFile` `ImageRef`；`agent-runtime` 水化与缩放单测锁死受保护相对 `display_path` 复核、分层 Base64/图数预算、超长边与动图 GIF 首帧静态化、超预算二次降采样与最旧历史图淘汰；`provider-common` 单测锁死图片拒收 `400/413/422` 识别与防误判；三家 `provider-*` 与 `context-manager` 单测锁死未水化 fail-closed、OpenAI 多模态工具编码（含并行多工具多图聚合为单条 `user`）、`micro_prune` 旧图裁剪与按尺寸/协议图片 Token 估算一致性；
 - `src-tauri/tests/config_contract.rs`、`src-tauri/tests/ipc_contract/acl.rs`、`crates/runtime-dto/tests/dto_contract.rs`、`bun run ipc:check` 与前端单测锁死 39 项命令、二态 `AttachmentDataStatus`、`ToolOutputDto` 零 `Base64` 与零 `null`。

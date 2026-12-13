@@ -8,7 +8,10 @@ mod tests;
 
 use agent_core::{Message, ToolDefinition};
 
-use crate::estimate::{estimate_message_tokens, estimate_messages_tokens, estimate_request_tokens};
+use crate::estimate::{
+    ImageTokenContext, estimate_message_tokens_for, estimate_messages_tokens_for,
+    estimate_request_tokens_for,
+};
 
 pub(crate) use sanitize::{
     SequencedMessage, has_tool_use, is_tool_result_carrier, is_valid_user_anchor,
@@ -34,6 +37,7 @@ pub(crate) fn apply_hard_truncate_with_origin(
     system: Option<&str>,
     tools: &[ToolDefinition],
     input_budget: u64,
+    img_ctx: Option<ImageTokenContext<'_>>,
 ) -> HardTruncateResult {
     if cleaned.is_empty() {
         return HardTruncateResult {
@@ -41,8 +45,9 @@ pub(crate) fn apply_hard_truncate_with_origin(
             kept_first_message: false,
         };
     }
-    let fixed_tokens = estimate_request_tokens(system, tools, &[]);
-    if fixed_tokens.saturating_add(estimate_messages_tokens(&cleaned)) <= input_budget {
+    let fixed_tokens = estimate_request_tokens_for(system, tools, &[], img_ctx);
+    if fixed_tokens.saturating_add(estimate_messages_tokens_for(&cleaned, img_ctx)) <= input_budget
+    {
         return HardTruncateResult {
             messages: cleaned,
             kept_first_message: true,
@@ -52,7 +57,10 @@ pub(crate) fn apply_hard_truncate_with_origin(
     // 第 1 级：按有效 User 锚点划分完整用户轮次，从最旧轮次整轮丢弃，始终保留末轮。
     let mut turns = split_into_user_turns(cleaned);
     let total_turns = turns.len();
-    let turn_costs: Vec<u64> = turns.iter().map(|t| estimate_messages_tokens(t)).collect();
+    let turn_costs: Vec<u64> = turns
+        .iter()
+        .map(|t| estimate_messages_tokens_for(t, img_ctx))
+        .collect();
     let mut suffix_tokens: u64 = turn_costs.iter().copied().fold(0u64, u64::saturating_add);
     let mut start_turn = 0usize;
     while start_turn + 1 < turns.len() && fixed_tokens.saturating_add(suffix_tokens) > input_budget
@@ -77,7 +85,7 @@ pub(crate) fn apply_hard_truncate_with_origin(
         };
     };
     let anchor_user = last_turn.remove(0);
-    let anchor_tokens = estimate_message_tokens(&anchor_user);
+    let anchor_tokens = estimate_message_tokens_for(&anchor_user, img_ctx);
     let mut tail_groups = partition_tail_groups(last_turn);
 
     if tail_groups.is_empty() {
@@ -87,6 +95,7 @@ pub(crate) fn apply_hard_truncate_with_origin(
                 system,
                 tools,
                 input_budget,
+                img_ctx,
             )],
             kept_first_message,
         };
@@ -94,7 +103,7 @@ pub(crate) fn apply_hard_truncate_with_origin(
 
     let group_costs: Vec<u64> = tail_groups
         .iter()
-        .map(|g| estimate_messages_tokens(g))
+        .map(|g| estimate_messages_tokens_for(g, img_ctx))
         .collect();
     let mut tail_tokens: u64 = group_costs.iter().copied().fold(0u64, u64::saturating_add);
     let mut start_group = 0usize;
@@ -130,6 +139,7 @@ pub(crate) fn apply_hard_truncate_with_origin(
             system,
             tools,
             input_budget,
+            img_ctx,
         )
     {
         let mut kept = Vec::with_capacity(1 + truncated_group.len());
@@ -147,6 +157,7 @@ pub(crate) fn apply_hard_truncate_with_origin(
             system,
             tools,
             input_budget,
+            img_ctx,
         )],
         kept_first_message,
     }

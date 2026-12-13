@@ -12,6 +12,7 @@ mod context_support;
 mod cost_support;
 mod image_hydration;
 mod image_intake;
+mod image_prepare;
 mod memory_storage;
 mod model_probe;
 mod model_sync;

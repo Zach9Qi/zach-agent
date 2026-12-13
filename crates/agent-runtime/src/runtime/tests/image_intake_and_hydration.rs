@@ -10,6 +10,7 @@ use agent_core::{
 
 use super::super::image_hydration::ImageHydrationHook;
 use super::super::image_intake::{intake_image_pathbufs, intake_image_paths};
+use super::super::image_prepare::ProviderImageBudget;
 use super::super::memory_storage::InMemoryStorage;
 use super::TempTestDir;
 
@@ -213,6 +214,7 @@ async fn image_hydration_hook_handles_active_reattached_and_missing() {
         Some(true),
         None,
         Vec::new(),
+        ProviderImageBudget::default(),
     );
     let mut req = single_user_request(vec![
         ContentBlock::ImageRef {
@@ -296,6 +298,7 @@ async fn image_hydration_hook_handles_non_vision_downgrade_and_expired_cleanup()
         Some(false),
         None,
         Vec::new(),
+        ProviderImageBudget::default(),
     );
     let mut downgraded = single_user_request(vec![
         ContentBlock::ImageRef {
@@ -333,6 +336,7 @@ async fn image_hydration_hook_handles_non_vision_downgrade_and_expired_cleanup()
         Some(true),
         None,
         Vec::new(),
+        ProviderImageBudget::default(),
     );
     let mut expired_req = single_user_request(vec![ContentBlock::ImageRef {
         attachment_id: att_id,
@@ -481,6 +485,7 @@ async fn resolve_reattached_under_non_vision_rejects_active_and_allows_missing()
         Some(false),
         None,
         Vec::new(),
+        ProviderImageBudget::default(),
     );
     let mut degraded_req = single_user_request(vec![reattached_block()]);
     hook.before_model(0, &mut degraded_req)
@@ -494,7 +499,14 @@ async fn resolve_reattached_under_non_vision_rejects_active_and_allows_missing()
         }]
     );
 
-    let vision_hook = ImageHydrationHook::new("s-re".into(), storage, Some(true), None, Vec::new());
+    let vision_hook = ImageHydrationHook::new(
+        "s-re".into(),
+        storage,
+        Some(true),
+        None,
+        Vec::new(),
+        ProviderImageBudget::default(),
+    );
     let mut missing_req = single_user_request(vec![reattached_block()]);
     vision_hook
         .before_model(0, &mut missing_req)
@@ -595,6 +607,7 @@ async fn image_hydration_hook_handles_tool_image_refs_security_and_non_vision_do
         Some(true),
         Some(dir.path().to_path_buf()),
         vec!["secrets/**".to_owned()],
+        ProviderImageBudget::default(),
     );
 
     let missing_png = dir.path().join("missing.png");
@@ -686,6 +699,7 @@ async fn image_hydration_hook_handles_tool_image_refs_security_and_non_vision_do
         Some(false),
         Some(dir.path().to_path_buf()),
         vec!["secrets/**".to_owned()],
+        ProviderImageBudget::default(),
     );
     let mut nv_req = ModelRequest {
         model: "deepseek-chat".into(),
@@ -801,6 +815,7 @@ async fn local_file_hydration_rechecks_relative_display_path_after_workspace_swi
             Some(true),
             workspace_root.clone(),
             vec!["secrets/**".to_owned(), "*/secrets/**".to_owned()],
+            ProviderImageBudget::default(),
         );
         let content = blocked
             .iter()

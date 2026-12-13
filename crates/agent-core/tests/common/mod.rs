@@ -37,13 +37,20 @@ pub const PREFIX_FORBIDDEN_CRATES: [&str; 7] = [
     "tauri", "tokio", "hyper", "sqlx", "diesel", "sea-orm", "ts-rs",
 ];
 
+/// 重型图片像素编解码 crate（ADR-0030）：仅在依赖清单与 Cargo.lock 闭包中禁止，
+/// 不放进源码根标识扫描以免误伤 `agent-core::ir::image` 同名内部子模块。
+pub const FORBIDDEN_HEAVY_IMAGE_CRATES: [&str; 5] =
+    ["image", "png", "gif", "zune-jpeg", "image-webp"];
+
 /// 桌面壳 crate 在 Rust 源码中的 `[lib] name` 别名（`src-tauri/Cargo.toml`）。
 pub const EXTRA_FORBIDDEN_SOURCE_ROOTS: [&str; 1] = ["zach_agent_lib"];
 
 /// 判定依赖包名（`Cargo.toml` 或 `Cargo.lock`）是否命中禁用清单。
 pub fn is_forbidden_crate(name: &str) -> bool {
     let canonical = name.replace('_', "-");
-    if EXACT_FORBIDDEN_CRATES.contains(&canonical.as_str()) {
+    if EXACT_FORBIDDEN_CRATES.contains(&canonical.as_str())
+        || FORBIDDEN_HEAVY_IMAGE_CRATES.contains(&canonical.as_str())
+    {
         return true;
     }
     PREFIX_FORBIDDEN_CRATES.iter().any(|prefix| {
