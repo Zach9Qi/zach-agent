@@ -1,4 +1,4 @@
-import { Channel, invoke } from "@tauri-apps/api/core";
+import { Channel, convertFileSrc, invoke } from "@tauri-apps/api/core";
 import { getCurrentWebview } from "@tauri-apps/api/webview";
 import { open } from "@tauri-apps/plugin-dialog";
 
@@ -218,6 +218,31 @@ export async function compactSession(input: CompactSessionInput): Promise<Compac
   } catch (error) {
     throw normalizeIpcError(error);
   }
+}
+
+const ATTACHMENT_SHA256_RE = /^[0-9a-f]{64}$/;
+const ATTACHMENT_EXT_BY_MIME: Readonly<Record<string, string>> = {
+  "image/png": "png",
+  "image/jpeg": "jpg",
+  "image/webp": "webp",
+  "image/gif": "gif",
+};
+
+interface WindowWithTauriConvert extends Window {
+  __TAURI_INTERNALS__?: {
+    convertFileSrc?: unknown;
+  };
+}
+
+/** 构造经安全校验的 Tauri attachment:// 原图地址；非桌面环境、缺桥接或非法元数据返回 null。 */
+export function attachmentUrl(sha256: string, mediaType: string): string | null {
+  if (!ATTACHMENT_SHA256_RE.test(sha256)) return null;
+  const ext = ATTACHMENT_EXT_BY_MIME[mediaType.trim().toLowerCase()];
+  if (!ext) return null;
+  if (!isTauriDesktop() || typeof window === "undefined") return null;
+  const internals = (window as WindowWithTauriConvert).__TAURI_INTERNALS__;
+  if (typeof internals?.convertFileSrc !== "function") return null;
+  return convertFileSrc(`${sha256}.${ext}`, "attachment");
 }
 
 export async function getAttachmentData(input: GetAttachmentDataInput): Promise<AttachmentDataDto> {

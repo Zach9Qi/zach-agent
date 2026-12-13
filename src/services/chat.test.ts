@@ -3,6 +3,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import type { ChatStreamEnvelope, StartRunAck } from "@/types/ipc-chat";
 
 import {
+  attachmentUrl,
   compactSession,
   pickWorkspaceDirectory,
   sendMessage,
@@ -25,6 +26,7 @@ type TauriTestWindow = Omit<Window, "__TAURI_EVENT_PLUGIN_INTERNALS__"> & {
     invoke: (cmd: string, args?: Record<string, unknown>) => Promise<unknown>;
     transformCallback: (cb?: (payload: ChannelMessagePacket) => void) => number;
     unregisterCallback: (id: number) => void;
+    convertFileSrc?: (filePath: string, protocol?: string) => string;
     metadata: {
       currentWindow: { label: string };
       currentWebview: { label: string; windowLabel: string };
@@ -342,5 +344,35 @@ describe("chat IPC 流式 Channel 与预览守卫", () => {
     await pending;
     expect(unregistered).toHaveLength(4);
     expect(listeners.size).toBe(0);
+  });
+
+  it("attachmentUrl 校验桌面桥接、64 位小写十六进制哈希与光栅白名单并传无前导斜杠文件名", () => {
+    const validSha = "a".repeat(64);
+    expect(attachmentUrl(validSha, "image/png")).toBeNull();
+
+    const win = window as TauriTestWindow;
+    win.isTauri = true;
+    win.__TAURI_INTERNALS__ = {
+      invoke: vi.fn(),
+      transformCallback: () => 1,
+      unregisterCallback: () => undefined,
+      metadata: { currentWindow: { label: "main" }, currentWebview: { label: "main", windowLabel: "main" } },
+    };
+    expect(attachmentUrl(validSha, "image/png")).toBeNull();
+
+    const convertSpy = vi.fn((filePath: string, protocol?: string) => `${protocol}://localhost/${filePath}`);
+    win.__TAURI_INTERNALS__.convertFileSrc = convertSpy;
+
+    expect(attachmentUrl(validSha, "image/png")).toBe(`attachment://localhost/${validSha}.png`);
+    expect(convertSpy).toHaveBeenLastCalledWith(`${validSha}.png`, "attachment");
+    expect(attachmentUrl(validSha, "IMAGE/JPEG")).toBe(`attachment://localhost/${validSha}.jpg`);
+    expect(attachmentUrl(validSha, "image/webp")).toBe(`attachment://localhost/${validSha}.webp`);
+    expect(attachmentUrl(validSha, "image/gif")).toBe(`attachment://localhost/${validSha}.gif`);
+
+    expect(attachmentUrl("A".repeat(64), "image/png")).toBeNull();
+    expect(attachmentUrl("abc", "image/png")).toBeNull();
+    expect(attachmentUrl(`${validSha.slice(0, 63)}g`, "image/png")).toBeNull();
+    expect(attachmentUrl(validSha, "image/svg+xml")).toBeNull();
+    expect(attachmentUrl(validSha, "application/octet-stream")).toBeNull();
   });
 });

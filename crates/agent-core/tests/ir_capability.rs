@@ -24,8 +24,9 @@ use agent_core::{
     StoredMessage, StreamBlockDelta, StreamBlockKind, TokenUsage, Tool, ToolCallContext,
     ToolCapability, ToolDefinition, ToolHookDecision, ToolImageRef, ToolOutput, ToolResultContent,
     TraceEntry, TraceStepStatus, TraceToolRecord, TraceToolStatus, TurnOutcomeRecord,
-    decode_base64_strict, message_contains_inline_base64, tool_output_contains_inline_base64,
-    validate_no_inline_base64_messages, validate_no_inline_base64_traces,
+    decode_base64_strict, encode_base64, is_valid_sha256_hex, message_contains_inline_base64,
+    tool_output_contains_inline_base64, validate_no_inline_base64_messages,
+    validate_no_inline_base64_traces,
 };
 use serde::Serialize;
 use serde::de::DeserializeOwned;
@@ -2758,6 +2759,21 @@ fn image_ref_block_serde_roundtrip_and_default_reattached() {
 
 #[test]
 fn decode_base64_strict_and_inline_base64_guards_work() {
+    assert_eq!(encode_base64(b""), "");
+    assert_eq!(encode_base64(&[0, 0, 0]), "AAAA");
+    assert_eq!(encode_base64(b"Hello"), "SGVsbG8=");
+    assert_eq!(encode_base64(b"ab"), "YWI=");
+    assert_eq!(encode_base64(b"a"), "YQ==");
+    for len in 1usize..=16 {
+        let raw: Vec<u8> = (0..len).map(|i| (i * 37 + 13) as u8).collect();
+        let encoded = encode_base64(&raw);
+        assert_eq!(decode_base64_strict(&encoded).unwrap(), raw);
+    }
+
+    assert!(is_valid_sha256_hex(&"0123456789abcdef".repeat(4)));
+    assert!(!is_valid_sha256_hex(&"0123456789ABCDEF".repeat(4)));
+    assert!(!is_valid_sha256_hex("0123"));
+
     assert_eq!(decode_base64_strict("AAAA").unwrap(), vec![0, 0, 0]);
     assert_eq!(decode_base64_strict("SGVsbG8=").unwrap(), b"Hello");
     assert_eq!(decode_base64_strict("YWI=").unwrap(), b"ab");
@@ -2779,24 +2795,14 @@ fn decode_base64_strict_and_inline_base64_guards_work() {
         );
     }
 
-    let local_ref = ToolResultContent::ImageRef(ToolImageRef::LocalFile {
-        path: "/ws/a.png".into(),
-        display_path: "a.png".into(),
-        media_type: "image/png".into(),
-        width: 10,
-        height: 20,
-        byte_size: 128,
-    });
-    let att_ref = ToolResultContent::ImageRef(ToolImageRef::Attachment {
-        attachment_id: "att-tool-1".into(),
+    let tool_ref = ToolResultContent::ImageRef(ToolImageRef {
+        sha256: "a".repeat(64),
         media_type: "image/webp".into(),
         width: 30,
         height: 40,
         byte_size: 256,
-        source_label: Some("browser:shot".into()),
     });
-    assert_json_roundtrip(&local_ref);
-    assert_json_roundtrip(&att_ref);
+    assert_json_roundtrip(&tool_ref);
 
     let safe_msg = StoredMessage {
         id: "m1".into(),
@@ -2807,8 +2813,7 @@ fn decode_base64_strict_and_inline_base64_guards_work() {
             content: vec![ContentBlock::ToolResult {
                 tool_use_id: "tu1".into(),
                 content: vec![
-                    local_ref,
-                    att_ref,
+                    tool_ref,
                     ToolResultContent::Image(ImageSource::Url {
                         url: "https://example.invalid/a.png".into(),
                     }),

@@ -158,9 +158,8 @@ fn sample_reopen_messages() -> (StoredMessage, StoredMessage, StoredMessage) {
                 tool_use_id: "call_1".into(),
                 content: vec![
                     ToolResultContent::Text("文件内容正文".into()),
-                    ToolResultContent::ImageRef(agent_core::ToolImageRef::LocalFile {
-                        path: "/repo/shot.jpg".into(),
-                        display_path: "shot.jpg".into(),
+                    ToolResultContent::ImageRef(agent_core::ToolImageRef {
+                        sha256: "b".repeat(64),
                         media_type: "image/jpeg".into(),
                         width: 640,
                         height: 480,
@@ -1102,21 +1101,12 @@ fn sample_redaction_trace() -> TraceEntry {
                     ToolResultContent::Image(ImageSource::Url {
                         url: "https://imgu:imgp_39@cdn.example.com/pic.png?token=img_tok_40&api_key=img_ak_41&width=640".into(),
                     }),
-                    ToolResultContent::ImageRef(agent_core::ToolImageRef::Attachment {
-                        attachment_id: "tool-att-1".into(),
+                    ToolResultContent::ImageRef(agent_core::ToolImageRef {
+                        sha256: "c".repeat(64),
                         media_type: "image/png".into(),
                         width: 64,
                         height: 64,
                         byte_size: 128,
-                        source_label: Some("token=img_label_tok_56".into()),
-                    }),
-                    ToolResultContent::ImageRef(agent_core::ToolImageRef::LocalFile {
-                        path: "/repo/keys/sk-ant-api03-IMG_PATH_SECRET_54/pic.png".into(),
-                        display_path: "keys/sk-proj-IMG_DISPLAY_SECRET_55/pic.png".into(),
-                        media_type: "image/png".into(),
-                        width: 32,
-                        height: 32,
-                        byte_size: 64,
                     }),
                 ],
                 is_error: false,
@@ -1197,28 +1187,18 @@ fn assert_redacted_trace_output_blocks(rec: &TraceToolRecord) {
         other => panic!("预期 Image(Url)，实际：{other:?}"),
     }
     match &rec.output.content[4] {
-        ToolResultContent::ImageRef(agent_core::ToolImageRef::Attachment {
-            attachment_id,
+        ToolResultContent::ImageRef(agent_core::ToolImageRef {
+            sha256,
             media_type,
-            source_label,
-            ..
+            width,
+            height,
+            byte_size,
         }) => {
-            assert_eq!(attachment_id, "tool-att-1");
+            assert_eq!(sha256, &"c".repeat(64));
             assert_eq!(media_type, "image/png");
-            assert_eq!(source_label.as_deref(), Some("token=[REDACTED]"));
+            assert_eq!((*width, *height, *byte_size), (64, 64, 128));
         }
-        other => panic!("预期 ImageRef(Attachment)，实际：{other:?}"),
-    }
-    match &rec.output.content[5] {
-        ToolResultContent::ImageRef(agent_core::ToolImageRef::LocalFile {
-            path,
-            display_path,
-            ..
-        }) => {
-            assert_eq!(path, "/repo/keys/[REDACTED]/pic.png");
-            assert_eq!(display_path, "keys/[REDACTED]/pic.png");
-        }
-        other => panic!("预期 ImageRef(LocalFile)，实际：{other:?}"),
+        other => panic!("预期 ImageRef，实际：{other:?}"),
     }
 }
 
@@ -3805,6 +3785,18 @@ async fn schema_v11_load_attachment_states_and_in_memory_blob_roundtrip() {
         }
         other => panic!("预期 Active，实际：{other:?}"),
     }
+    let blob = storage
+        .load_attachment_blob(&atts[0].sha256)
+        .await
+        .unwrap()
+        .expect("按 sha256 加载原件应命中");
+    assert_eq!(blob.media_type, "image/png");
+    assert_eq!(blob.bytes, png_bytes);
+    assert_eq!(storage.load_attachment_blob("../evil").await.unwrap(), None);
+    assert!(matches!(
+        storage.load_attachment_blob("   ").await,
+        Err(CoreError::InvalidInput { .. })
+    ));
     assert_eq!(
         storage.load_attachment("s2", &atts[0].id).await.unwrap(),
         None
@@ -3820,6 +3812,10 @@ async fn schema_v11_load_attachment_states_and_in_memory_blob_roundtrip() {
         storage.load_attachment("s1", &atts[1].id).await.unwrap(),
         Some(AttachmentContent::Missing { .. })
     ));
+    assert_eq!(
+        storage.load_attachment_blob(&atts[1].sha256).await.unwrap(),
+        None
+    );
 
     // open_in_memory() 内存字节映射与单/多块 SHA-256 一致性校验
     let mut parity_200 = test_png_bytes(64, 32, 7);
@@ -3860,6 +3856,11 @@ async fn schema_v11_load_attachment_states_and_in_memory_blob_roundtrip() {
     assert!(matches!(
         mem.load_attachment("ms", &mem_atts[0].id).await.unwrap(),
         Some(AttachmentContent::Active { bytes, .. }) if bytes == png_bytes
+    ));
+    assert!(matches!(
+        mem.load_attachment_blob(&mem_atts[0].sha256).await.unwrap(),
+        Some(agent_core::AttachmentBlob { media_type, bytes })
+            if media_type == "image/png" && bytes == png_bytes
     ));
 }
 

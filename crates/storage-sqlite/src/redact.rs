@@ -21,7 +21,7 @@ pub(crate) fn redact_tool_record(record: &TraceToolRecord) -> TraceToolRecord {
     }
 }
 
-/// 工具输出深拷贝脱敏：正文、`display_text` 与 `ToolImageRef` 字符串清洗内联凭据，
+/// 工具输出深拷贝脱敏：正文与 `display_text` 清洗内联凭据，
 /// URL 图片清洗 userinfo 与敏感查询参数，残余 Base64 统一剥离为文本占位（禁止落盘/出站）。
 pub(crate) fn redact_tool_output(output: &ToolOutput) -> ToolOutput {
     output.sanitize_for_persistence(
@@ -53,21 +53,12 @@ mod tests {
                     ToolResultContent::Image(ImageSource::Url {
                         url: "https://u:p@cdn.host/a.png?api_key=k2&w=100".into(),
                     }),
-                    ToolResultContent::ImageRef(ToolImageRef::LocalFile {
-                        path: "/repo/keys/sk-ant-api03-SECRETUNIT54/pic.png".into(),
-                        display_path: "keys/sk-proj-SECRETUNIT55/pic.png".into(),
-                        media_type: "image/png".into(),
-                        width: 10,
-                        height: 10,
-                        byte_size: 80,
-                    }),
-                    ToolResultContent::ImageRef(ToolImageRef::Attachment {
-                        attachment_id: "tool-att-unit".into(),
+                    ToolResultContent::ImageRef(ToolImageRef {
+                        sha256: "a".repeat(64),
                         media_type: "image/png".into(),
                         width: 20,
                         height: 20,
                         byte_size: 90,
-                        source_label: Some("token=secret_unit_lbl_56".into()),
                     }),
                     ToolResultContent::Image(ImageSource::Base64 {
                         media_type: "image/png".into(),
@@ -110,23 +101,18 @@ mod tests {
             }
             other => panic!("预期 Url，实际：{other:?}"),
         }
-        assert!(matches!(
-            &out.output.content[2],
-            ToolResultContent::ImageRef(ToolImageRef::LocalFile {
-                path,
-                display_path,
-                ..
-            }) if path == "/repo/keys/[REDACTED]/pic.png" && display_path == "keys/[REDACTED]/pic.png"
-        ));
-        assert!(matches!(
-            &out.output.content[3],
-            ToolResultContent::ImageRef(ToolImageRef::Attachment {
-                source_label: Some(label),
-                ..
-            }) if label == "token=[REDACTED]"
-        ));
         assert_eq!(
-            out.output.content[4],
+            out.output.content[2],
+            ToolResultContent::ImageRef(ToolImageRef {
+                sha256: "a".repeat(64),
+                media_type: "image/png".into(),
+                width: 20,
+                height: 20,
+                byte_size: 90,
+            })
+        );
+        assert_eq!(
+            out.output.content[3],
             ToolResultContent::Text("[image omitted: image/png]".into())
         );
         let display = out

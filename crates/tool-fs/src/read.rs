@@ -4,9 +4,9 @@ use std::path::Path;
 use std::sync::Arc;
 
 use agent_core::{
-    CancelToken, CoreError, ExtractedPathArg, ImageFormat, PathAccessKind, Tool, ToolCallContext,
-    ToolCapability, ToolDefinition, ToolImageRef, ToolOutput, ToolProgress, ToolResultContent,
-    inspect_image_bytes, tokens_from_char_counts,
+    CancelToken, CoreError, ExtractedPathArg, ImageFormat, ImageSource, PathAccessKind, Tool,
+    ToolCallContext, ToolCapability, ToolDefinition, ToolOutput, ToolProgress, ToolResultContent,
+    encode_base64, inspect_image_bytes, tokens_from_char_counts,
 };
 use serde_json::{Value, json};
 
@@ -207,13 +207,9 @@ fn execute_read_image(
                 "[image {display_path} {}x{} {byte_size}B]",
                 inspected.width, inspected.height
             )),
-            ToolResultContent::ImageRef(ToolImageRef::LocalFile {
-                path: path.to_string_lossy().into_owned(),
-                display_path: display_path.to_owned(),
+            ToolResultContent::Image(ImageSource::Base64 {
                 media_type: inspected.format.media_type().to_owned(),
-                width: inspected.width,
-                height: inspected.height,
-                byte_size,
+                data: encode_base64(&bytes),
             }),
         ],
         is_error: false,

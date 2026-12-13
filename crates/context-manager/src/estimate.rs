@@ -108,10 +108,7 @@ fn estimate_image_dims_tokens(
 }
 
 fn tool_image_ref_dims(img_ref: &ToolImageRef) -> (u32, u32) {
-    match img_ref {
-        ToolImageRef::LocalFile { width, height, .. }
-        | ToolImageRef::Attachment { width, height, .. } => (*width, *height),
-    }
+    (img_ref.width, img_ref.height)
 }
 
 /// 向下对齐至不超过 `max_bytes` 的合法 UTF-8 字符边界。

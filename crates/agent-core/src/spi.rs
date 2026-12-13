@@ -16,7 +16,7 @@ pub use crate::compaction::{CompactionHookContext, CompactionHookDecision, Compa
 use crate::error::CoreError;
 pub use crate::ir::ToolOutput;
 use crate::ir::{
-    AgentEvent, ApprovalDecision, ApprovalMode, ApprovalPrompt, ApprovalRequest,
+    AgentEvent, ApprovalDecision, ApprovalMode, ApprovalPrompt, ApprovalRequest, AttachmentBlob,
     AttachmentCleanupReport, AttachmentContent, CapturedFileChange, CompactionRecord,
     ContextTelemetry, FileSnapshotRecord, LastStepUsage, Message, ModelRequest, ModelStreamEvent,
     NewAttachment, PathAccessKind, ProtocolKind, SessionAttachmentRecord, SessionRecord,
@@ -399,6 +399,16 @@ pub trait Storage: Send + Sync {
     ) -> BoxFuture<'a, Result<Option<AttachmentContent>, CoreError>> {
         Box::pin(std::future::ready(Err(CoreError::Storage {
             message: "当前存储后端不支持加载图片附件原件".into(),
+        })))
+    }
+
+    /// 按内容寻址 `sha256` 加载附件媒体类型与原始字节（缺失返回 `Ok(None)`）。
+    fn load_attachment_blob<'a>(
+        &'a self,
+        _sha256: &'a str,
+    ) -> BoxFuture<'a, Result<Option<AttachmentBlob>, CoreError>> {
+        Box::pin(std::future::ready(Err(CoreError::Storage {
+            message: "当前存储后端不支持按内容哈希加载图片附件".into(),
         })))
     }
 

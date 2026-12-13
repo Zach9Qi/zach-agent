@@ -265,9 +265,13 @@ export type TokenUsageDto = {
 
 export type ToolCallStatusDto = "running" | "completed" | "error" | "cancelled";
 
-export type ToolImageRefDto =
-  | { "kind": "local_file"; displayPath: string; mediaType: string; width: number; height: number; byteSize: number }
-  | { "kind": "attachment"; attachmentId: string; mediaType: string; width: number; height: number; byteSize: number; sourceLabel?: string };
+export type ToolImageRefDto = {
+  sha256: string;
+  mediaType: string;
+  width: number;
+  height: number;
+  byteSize: number;
+};
 
 export type ToolOutputChannel = "stdout" | "stderr";
 

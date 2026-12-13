@@ -2112,9 +2112,8 @@ fn layer1_micro_prune_folds_old_tool_image_ref_and_keeps_latest_step_ref() {
                 role: Role::Tool,
                 content: vec![ContentBlock::ToolResult {
                     tool_use_id: "c-1".into(),
-                    content: vec![ToolResultContent::ImageRef(ToolImageRef::LocalFile {
-                        path: "/ws/old.png".into(),
-                        display_path: "old.png".into(),
+                    content: vec![ToolResultContent::ImageRef(ToolImageRef {
+                        sha256: "a".repeat(64),
                         media_type: "image/png".into(),
                         width: 800,
                         height: 600,
@@ -2131,13 +2130,12 @@ fn layer1_micro_prune_folds_old_tool_image_ref_and_keeps_latest_step_ref() {
                 role: Role::Tool,
                 content: vec![ContentBlock::ToolResult {
                     tool_use_id: "c-2".into(),
-                    content: vec![ToolResultContent::ImageRef(ToolImageRef::Attachment {
-                        attachment_id: "att-new".into(),
+                    content: vec![ToolResultContent::ImageRef(ToolImageRef {
+                        sha256: "b".repeat(64),
                         media_type: "image/png".into(),
                         width: 640,
                         height: 480,
                         byte_size: 2048,
-                        source_label: Some("new.png".into()),
                     })],
                     is_error: false,
                 }],
@@ -2188,8 +2186,8 @@ fn layer1_micro_prune_folds_old_tool_image_ref_and_keeps_latest_step_ref() {
         ContentBlock::ToolResult { content, .. }
             if matches!(
                 content.as_slice(),
-                [ToolResultContent::ImageRef(ToolImageRef::Attachment { attachment_id, .. })]
-                    if attachment_id == "att-new"
+                [ToolResultContent::ImageRef(ToolImageRef { sha256, .. })]
+                    if sha256 == &"b".repeat(64)
             )
     ));
 

@@ -1,4 +1,4 @@
-import { expect, test } from "@playwright/test";
+import { expect, test, type Route } from "@playwright/test";
 
 import type { ChatMessageDto } from "../src/types/ipc-chat";
 import {
@@ -527,11 +527,57 @@ for (const scheme of DUAL_SCHEMES) {
       });
     }
 
-    test("T-131 工具图片引用：LocalFile 元信息卡与 Attachment 预览/缺失降级态", async ({ page }, testInfo) => {
-      const errors = trackPageErrors(page);
+    test("T-131 工具图片引用：attachment:// 原图懒加载与 404 不可用降级态", async ({ page }, testInfo) => {
+      const okSha = "a".repeat(64);
+      const missingSha = "b".repeat(64);
+      const expectedMissingUrls = new Set([
+        `http://attachment.localhost/${missingSha}.png`,
+        `attachment://localhost/${missingSha}.png`,
+      ]);
+      const errors: { pageErrors: string[]; consoleErrors: string[] } = {
+        pageErrors: [],
+        consoleErrors: [],
+      };
+      page.on("pageerror", (error) => {
+        errors.pageErrors.push(error.message);
+      });
+      page.on("console", (message) => {
+        if (message.type() !== "error") return;
+        const url = message.location()?.url ?? "";
+        if (expectedMissingUrls.has(url) && message.text().includes("404")) {
+          return;
+        }
+        errors.consoleErrors.push(`${message.text()} (${url})`);
+      });
+
+      const pngBytes = Buffer.from(
+        "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==",
+        "base64",
+      );
+      const routeAttachment = async (route: Route) => {
+        const reqUrl = route.request().url();
+        if (reqUrl === `http://attachment.localhost/${okSha}.png` || reqUrl === `attachment://localhost/${okSha}.png`) {
+          await route.fulfill({
+            status: 200,
+            contentType: "image/png",
+            body: pngBytes,
+          });
+          return;
+        }
+        if (expectedMissingUrls.has(reqUrl)) {
+          await route.fulfill({
+            status: 404,
+            contentType: "text/plain",
+            body: "Not Found",
+          });
+          return;
+        }
+        await route.abort();
+      };
+      await page.route("http://attachment.localhost/**", routeAttachment);
+      await page.route("attachment://localhost/**", routeAttachment);
+
       const now = Date.now();
-      const pngDataUrl =
-        "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==";
       await installTauriMock(page, {
         platform: "windows",
         apiKeyConfigured: true,
@@ -546,16 +592,13 @@ for (const scheme of DUAL_SCHEMES) {
             isActive: false,
           },
         ],
-        initialAttachmentData: {
-          "tool-att-ok": { status: "active", dataUrl: pngDataUrl },
-        },
         initialMessages: {
           "sess-t131": [
-            { id: "u1", role: "user", content: "检查三张工具图片状态", createdAtMs: now - 4_000 },
+            { id: "u1", role: "user", content: "检查两张工具图片状态", createdAtMs: now - 4_000 },
             {
               id: "a1",
               role: "assistant",
-              content: "已检查工作区图、活跃工具图与被清理工具图。",
+              content: "已检查活跃工具图与缺失工具图。",
               createdAtMs: now - 3_000,
               status: "completed",
               usage: { inputTokens: 300, outputTokens: 80 },
@@ -569,46 +612,21 @@ for (const scheme of DUAL_SCHEMES) {
                   usage: { inputTokens: 300, outputTokens: 80 },
                   toolCalls: [
                     {
-                      toolUseId: "tu-local",
-                      toolName: "read",
-                      arguments: { path: "assets/arch.png" },
-                      output: {
-                        isError: false,
-                        content: [
-                          { type: "text", text: "[image assets/arch.png 800x600 2048B]" },
-                          {
-                            type: "image_ref",
-                            imageRef: {
-                              kind: "local_file",
-                              displayPath: "assets/arch.png",
-                              mediaType: "image/png",
-                              width: 800,
-                              height: 600,
-                              byteSize: 2048,
-                            },
-                          },
-                        ],
-                      },
-                      durationMs: 8,
-                      status: "completed",
-                    },
-                    {
                       toolUseId: "tu-att-ok",
                       toolName: "read",
-                      arguments: { path: "shot-ok.png" },
+                      arguments: { path: "assets/shot-ok.png" },
                       output: {
                         isError: false,
                         content: [
+                          { type: "text", text: "[image assets/shot-ok.png 640x480 4096B]" },
                           {
                             type: "image_ref",
                             imageRef: {
-                              kind: "attachment",
-                              attachmentId: "tool-att-ok",
+                              sha256: okSha,
                               mediaType: "image/png",
                               width: 640,
                               height: 480,
                               byteSize: 4096,
-                              sourceLabel: "shot-ok.png",
                             },
                           },
                         ],
@@ -619,20 +637,19 @@ for (const scheme of DUAL_SCHEMES) {
                     {
                       toolUseId: "tu-att-missing",
                       toolName: "read",
-                      arguments: { path: "shot-gone.png" },
+                      arguments: { path: "assets/shot-gone.png" },
                       output: {
                         isError: false,
                         content: [
+                          { type: "text", text: "[image assets/shot-gone.png 320x240 1024B]" },
                           {
                             type: "image_ref",
                             imageRef: {
-                              kind: "attachment",
-                              attachmentId: "tool-att-gone",
+                              sha256: missingSha,
                               mediaType: "image/png",
                               width: 320,
                               height: 240,
                               byteSize: 1024,
-                              sourceLabel: "shot-gone.png",
                             },
                           },
                         ],
@@ -653,20 +670,21 @@ for (const scheme of DUAL_SCHEMES) {
       const transcript = getTranscript(page);
       await transcript.getByRole("button", { name: /^已完成 1 步/ }).click();
       const list = transcript.getByRole("list", { name: "执行步骤" });
-      await list.getByRole("button", { name: /读取 assets\/arch\.png/ }).click();
-      await list.getByRole("button", { name: /读取 shot-ok\.png/ }).click();
-      await list.getByRole("button", { name: /读取 shot-gone\.png/ }).click();
+      await list.getByRole("button", { name: /读取 assets\/shot-ok\.png/ }).click();
+      await list.getByRole("button", { name: /读取 assets\/shot-gone\.png/ }).click();
 
-      const localDetail = page.getByRole("region", { name: "读取 assets/arch.png 的详情" });
-      await expect(localDetail).toContainText("image/png · 800 × 600 · 2 KB");
-      await expect(localDetail).toContainText("工作区本地原图");
-      await expect(localDetail.locator("img")).toHaveCount(0);
+      const okDetail = page.getByRole("region", { name: "读取 assets/shot-ok.png 的详情" });
+      await expect(okDetail).toContainText("assets/shot-ok.png");
+      const okImg = okDetail.getByRole("img", { name: "assets/shot-ok.png" });
+      await expect(okImg).toBeVisible();
+      await expect(okImg).toHaveAttribute("loading", "lazy");
+      await expect
+        .poll(() => okImg.evaluate((node) => (node as HTMLImageElement).naturalWidth))
+        .toBe(1);
 
-      const okDetail = page.getByRole("region", { name: "读取 shot-ok.png 的详情" });
-      await expect(okDetail.getByRole("img", { name: "shot-ok.png" })).toBeVisible();
-
-      const missingDetail = page.getByRole("region", { name: "读取 shot-gone.png 的详情" });
-      await expect(missingDetail).toContainText("本地图片已清理或缺失");
+      const missingDetail = page.getByRole("region", { name: "读取 assets/shot-gone.png 的详情" });
+      await expect(missingDetail).toContainText("assets/shot-gone.png");
+      await expect(missingDetail).toContainText("图片不可用");
       await expect(missingDetail.locator("img")).toHaveCount(0);
 
       await settleTransitions(page);

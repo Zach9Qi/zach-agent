@@ -1,8 +1,9 @@
 use std::fs;
 
 use agent_core::{
-    CancelToken, ExtractedPathArg, PathAccessKind, Tool, ToolCallContext, ToolCapability,
-    ToolOutput, ToolProgress, ToolResultContent, estimate_text_tokens,
+    CancelToken, ExtractedPathArg, ImageSource, PathAccessKind, Tool, ToolCallContext,
+    ToolCapability, ToolOutput, ToolProgress, ToolResultContent, decode_base64_strict,
+    estimate_text_tokens,
 };
 use serde_json::{Value, json};
 use tempfile::TempDir;
@@ -270,13 +271,8 @@ async fn read_handles_images_and_rejects_oversized_or_binary_text() {
     );
     assert!(matches!(
         &img_out.content[1],
-        ToolResultContent::ImageRef(agent_core::ToolImageRef::LocalFile {
-            display_path,
-            media_type,
-            width: 4,
-            height: 3,
-            ..
-        }) if display_path == "logo.png" && media_type == "image/png"
+        ToolResultContent::Image(ImageSource::Base64 { media_type, data })
+            if media_type == "image/png" && decode_base64_strict(data).as_deref() == Ok(valid_png.as_slice())
     ));
 
     let jpg_out = reader
@@ -294,13 +290,8 @@ async fn read_handles_images_and_rejects_oversized_or_binary_text() {
     );
     assert!(matches!(
         &jpg_out.content[1],
-        ToolResultContent::ImageRef(agent_core::ToolImageRef::LocalFile {
-            display_path,
-            media_type,
-            width: 2,
-            height: 5,
-            ..
-        }) if display_path == "photo.JPG" && media_type == "image/jpeg"
+        ToolResultContent::Image(ImageSource::Base64 { media_type, data })
+            if media_type == "image/jpeg" && decode_base64_strict(data).as_deref() == Ok(valid_jpeg.as_slice())
     ));
 
     let img_range = reader
@@ -826,11 +817,9 @@ async fn read_image_rejects_decompression_bombs_but_allows_large_valid_images() 
     assert!(!ok_out.is_error, "4000x3000 合法大图应放行交水化缩放");
     assert!(ok_out.content.iter().any(|item| matches!(
         item,
-        ToolResultContent::ImageRef(agent_core::ToolImageRef::LocalFile {
-            width: 4000,
-            height: 3000,
-            ..
-        })
+        ToolResultContent::Image(ImageSource::Base64 { media_type, data })
+            if media_type == "image/png"
+                && decode_base64_strict(data).as_deref() == Ok(minimal_png_header(4000, 3000).as_slice())
     )));
 
     for bomb in ["wide_bomb.png", "area_bomb.png"] {

@@ -1,13 +1,11 @@
 //! 第 0 步发送前整请求图片预算同步预检与合规发送副本一次性装配（ADR-0031）。
 
 use std::collections::HashMap;
-use std::path::Path;
 use std::sync::Arc;
 
 use agent_core::{
-    AttachmentContent, ContentBlock, ImageSource, MAX_IMAGE_FILE_BYTES, NewAttachment, Role,
-    SessionAttachmentRecord, Storage, StoredMessage, ToolImageRef, ToolResultContent,
-    inspect_image_bytes,
+    AttachmentContent, ContentBlock, ImageSource, NewAttachment, Role, SessionAttachmentRecord,
+    Storage, StoredMessage, ToolImageRef, ToolResultContent, inspect_image_bytes,
 };
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
@@ -15,7 +13,6 @@ use base64::engine::general_purpose::STANDARD;
 use crate::dto::{IpcError, to_ipc_error};
 
 use super::super::image_hydration::check_request_image_budget;
-use super::super::image_intake::read_verified_image_bytes;
 use super::super::image_prepare::{
     PreparedOutboundImage, ProviderImageBudget, prepare_image_off_executor,
 };
@@ -31,8 +28,6 @@ pub(in crate::runtime) struct PreflightTurnInput<'a> {
     pub(in crate::runtime) session_id: &'a str,
     pub(in crate::runtime) is_new_session: bool,
     pub(in crate::runtime) supports_vision: Option<bool>,
-    pub(in crate::runtime) workspace_root: Option<&'a Path>,
-    pub(in crate::runtime) protected_paths: &'a [String],
     pub(in crate::runtime) budget: ProviderImageBudget,
     pub(in crate::runtime) reattached: &'a [SessionAttachmentRecord],
     pub(in crate::runtime) new_attachments: &'a [NewAttachment],
@@ -65,10 +60,9 @@ pub(in crate::runtime) fn select_step0_active_history(
 struct PreflightAccumulator<'a> {
     storage: &'a dyn Storage,
     session_id: &'a str,
-    workspace_root: Option<&'a Path>,
-    protected_paths: &'a [String],
     budget: ProviderImageBudget,
     resolved_by_id: HashMap<String, Option<PreparedOutboundImage>>,
+    resolved_by_sha256: HashMap<String, Option<PreparedOutboundImage>>,
     live_count: usize,
     total_base64_bytes: usize,
 }
@@ -78,10 +72,9 @@ impl<'a> PreflightAccumulator<'a> {
         Self {
             storage: input.storage,
             session_id: input.session_id,
-            workspace_root: input.workspace_root,
-            protected_paths: input.protected_paths,
             budget: input.budget,
             resolved_by_id: HashMap::new(),
+            resolved_by_sha256: HashMap::new(),
             live_count: 0,
             total_base64_bytes: 0,
         }
@@ -143,28 +136,25 @@ impl<'a> PreflightAccumulator<'a> {
         }
     }
 
-    async fn account_local_file(&mut self, path: &str, display_path: &str) {
-        let Ok(safe) = read_verified_image_bytes(
-            path,
-            self.protected_paths,
-            self.workspace_root,
-            Some(display_path),
-            MAX_IMAGE_FILE_BYTES,
-        ) else {
-            return;
-        };
-        if let Ok(prepared) = prepare_image_off_executor(
-            Arc::new(safe.bytes),
-            safe.format,
-            safe.width,
-            safe.height,
-            self.budget.default_max_edge,
-            self.budget.max_single_base64_bytes,
-        )
-        .await
-        {
+    async fn account_tool_blob_sha256(&mut self, sha256: &str) -> Result<(), IpcError> {
+        if !self.resolved_by_sha256.contains_key(sha256) {
+            let loaded = self
+                .storage
+                .load_attachment_blob(sha256)
+                .await
+                .map_err(|err| to_ipc_error(&err))?;
+            let prepared = match loaded {
+                Some(blob) => prepare_bytes_for_preflight(blob.bytes, self.budget)
+                    .await
+                    .ok(),
+                None => None,
+            };
+            self.resolved_by_sha256.insert(sha256.to_owned(), prepared);
+        }
+        if let Some(Some(prepared)) = self.resolved_by_sha256.get(sha256).cloned() {
             self.record_prepared(&prepared);
         }
+        Ok(())
     }
 
     async fn account_history_message(&mut self, item: &StoredMessage) -> Result<(), IpcError> {
@@ -189,18 +179,8 @@ impl<'a> PreflightAccumulator<'a> {
                     };
                     for entry in content {
                         match entry {
-                            ToolResultContent::ImageRef(ToolImageRef::Attachment {
-                                attachment_id,
-                                ..
-                            }) => {
-                                self.account_attachment_id(attachment_id, false).await?;
-                            }
-                            ToolResultContent::ImageRef(ToolImageRef::LocalFile {
-                                path,
-                                display_path,
-                                ..
-                            }) => {
-                                self.account_local_file(path, display_path).await;
+                            ToolResultContent::ImageRef(ToolImageRef { sha256, .. }) => {
+                                self.account_tool_blob_sha256(sha256).await?;
                             }
                             ToolResultContent::Image(source) => {
                                 self.account_inline_source(source).await;
@@ -216,6 +196,25 @@ impl<'a> PreflightAccumulator<'a> {
     }
 }
 
+async fn prepare_bytes_for_preflight(
+    bytes: Vec<u8>,
+    budget: ProviderImageBudget,
+) -> Result<PreparedOutboundImage, Option<String>> {
+    match inspect_image_bytes(&bytes) {
+        Ok(info) => prepare_image_off_executor(
+            Arc::new(bytes),
+            info.format,
+            info.width,
+            info.height,
+            budget.default_max_edge,
+            budget.max_single_base64_bytes,
+        )
+        .await
+        .map_err(Some),
+        Err(err) => Err(Some(err.to_string())),
+    }
+}
+
 async fn prepare_stored_attachment_for_preflight(
     storage: &dyn Storage,
     session_id: &str,
@@ -227,22 +226,9 @@ async fn prepare_stored_attachment_for_preflight(
         .await
         .map_err(|err| to_ipc_error(&err))?;
     match loaded {
-        Some(AttachmentContent::Active { bytes, .. }) => match inspect_image_bytes(&bytes) {
-            Ok(info) => match prepare_image_off_executor(
-                Arc::new(bytes),
-                info.format,
-                info.width,
-                info.height,
-                budget.default_max_edge,
-                budget.max_single_base64_bytes,
-            )
-            .await
-            {
-                Ok(prepared) => Ok(Ok(prepared)),
-                Err(reason) => Ok(Err(Some(reason))),
-            },
-            Err(err) => Ok(Err(Some(err.to_string()))),
-        },
+        Some(AttachmentContent::Active { bytes, .. }) => {
+            Ok(prepare_bytes_for_preflight(bytes, budget).await)
+        }
         Some(AttachmentContent::Missing { .. }) | None => Ok(Err(None)),
     }
 }

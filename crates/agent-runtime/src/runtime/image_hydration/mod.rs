@@ -3,18 +3,16 @@
 mod render;
 
 use std::collections::HashMap;
-use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 
 use agent_core::{
     AttachmentContent, BoxFuture, ContentBlock, CoreError, Hook, ImageFormat, ImageSource,
-    MAX_IMAGE_FILE_BYTES, ModelRequest, Role, Storage, ToolImageRef, ToolResultContent,
-    inspect_image_bytes, lock_unpoisoned,
+    ModelRequest, Role, Storage, ToolImageRef, ToolResultContent, inspect_image_bytes,
+    lock_unpoisoned,
 };
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
 
-use super::image_intake::read_verified_image_bytes;
 use super::image_prepare::{
     PreparedOutboundImage, ProviderImageBudget, prepare_image_off_executor,
 };
@@ -36,6 +34,14 @@ enum CachedAttachment {
     Active(RawImageData),
     Unavailable,
     Invalid(String),
+}
+
+#[derive(Default)]
+struct HydrationCaches {
+    att: HashMap<String, CachedAttachment>,
+    blob: HashMap<String, CachedAttachment>,
+    prep: HashMap<String, PreparedOutboundImage>,
+    blob_prep: HashMap<String, PreparedOutboundImage>,
 }
 
 pub(super) enum SlotSource {
@@ -93,13 +99,23 @@ async fn prepare_raw_data(
     .await
 }
 
+fn inspect_cached_bytes(bytes: Vec<u8>) -> CachedAttachment {
+    match inspect_image_bytes(&bytes) {
+        Ok(info) => CachedAttachment::Active(RawImageData {
+            bytes: Arc::new(bytes),
+            format: info.format,
+            width: info.width,
+            height: info.height,
+        }),
+        Err(reason) => CachedAttachment::Invalid(reason.to_string()),
+    }
+}
+
 /// 在每次 `ModelProvider::stream` 前将用户与工具图片引用确定性水化为模型输入，并施加预算拒收与非视觉降级。
 pub(super) struct ImageHydrationHook {
     session_id: String,
     storage: Arc<dyn Storage>,
     supports_vision: Option<bool>,
-    workspace_root: Option<PathBuf>,
-    protected_paths: Vec<String>,
     budget: ProviderImageBudget,
     step0_preloaded: PreloadedStep0Images,
 }
@@ -110,16 +126,12 @@ impl ImageHydrationHook {
         session_id: String,
         storage: Arc<dyn Storage>,
         supports_vision: Option<bool>,
-        workspace_root: Option<PathBuf>,
-        protected_paths: Vec<String>,
         budget: ProviderImageBudget,
     ) -> Self {
         Self::with_preloaded(
             session_id,
             storage,
             supports_vision,
-            workspace_root,
-            protected_paths,
             budget,
             Arc::new(Mutex::new(None)),
         )
@@ -129,8 +141,6 @@ impl ImageHydrationHook {
         session_id: String,
         storage: Arc<dyn Storage>,
         supports_vision: Option<bool>,
-        workspace_root: Option<PathBuf>,
-        protected_paths: Vec<String>,
         budget: ProviderImageBudget,
         step0_preloaded: PreloadedStep0Images,
     ) -> Self {
@@ -138,8 +148,6 @@ impl ImageHydrationHook {
             session_id,
             storage,
             supports_vision,
-            workspace_root,
-            protected_paths,
             budget,
             step0_preloaded,
         }
@@ -161,17 +169,7 @@ impl ImageHydrationHook {
                 .load_attachment(&self.session_id, attachment_id)
                 .await?;
             let entry = match loaded {
-                Some(AttachmentContent::Active { bytes, .. }) => {
-                    match inspect_image_bytes(&bytes) {
-                        Ok(info) => CachedAttachment::Active(RawImageData {
-                            bytes: Arc::new(bytes),
-                            format: info.format,
-                            width: info.width,
-                            height: info.height,
-                        }),
-                        Err(reason) => CachedAttachment::Invalid(reason.to_string()),
-                    }
-                }
+                Some(AttachmentContent::Active { bytes, .. }) => inspect_cached_bytes(bytes),
                 Some(AttachmentContent::Missing { .. }) | None => CachedAttachment::Unavailable,
             };
             cache.insert(attachment_id.to_owned(), entry);
@@ -179,6 +177,24 @@ impl ImageHydrationHook {
         Ok(cache
             .get(attachment_id)
             .expect("attachment entry just inserted into local cache"))
+    }
+
+    async fn resolve_blob<'c>(
+        &self,
+        sha256: &str,
+        cache: &'c mut HashMap<String, CachedAttachment>,
+    ) -> Result<&'c CachedAttachment, CoreError> {
+        if !cache.contains_key(sha256) {
+            let loaded = self.storage.load_attachment_blob(sha256).await?;
+            let entry = match loaded {
+                Some(blob) => inspect_cached_bytes(blob.bytes),
+                None => CachedAttachment::Unavailable,
+            };
+            cache.insert(sha256.to_owned(), entry);
+        }
+        Ok(cache
+            .get(sha256)
+            .expect("blob entry just inserted into local cache"))
     }
 
     pub(super) fn collect_slots(request: &ModelRequest) -> Vec<ImageSlot> {
@@ -270,20 +286,21 @@ impl ImageHydrationHook {
         slot: &SlotSource,
         max_edge: u32,
         preloaded: Option<&HashMap<String, PreparedOutboundImage>>,
-        att_cache: &mut HashMap<String, CachedAttachment>,
-        prep_cache: &mut HashMap<String, PreparedOutboundImage>,
+        caches: &mut HydrationCaches,
     ) -> Result<SlotState, CoreError> {
         let max_b64 = self.budget.max_single_base64_bytes;
         match slot {
-            SlotSource::UserAttachment { attachment_id, .. }
-            | SlotSource::ToolRef(ToolImageRef::Attachment { attachment_id, .. }) => {
+            SlotSource::UserAttachment { attachment_id, .. } => {
                 if let Some(prepared) = preloaded.and_then(|map| map.get(attachment_id)) {
                     return Ok(SlotState::Ready(prepared.clone()));
                 }
-                if let Some(cached) = prep_cache.get(attachment_id) {
+                if let Some(cached) = caches.prep.get(attachment_id) {
                     return Ok(SlotState::Ready(cached.clone()));
                 }
-                let raw = match self.resolve_attachment(attachment_id, att_cache).await? {
+                let raw = match self
+                    .resolve_attachment(attachment_id, &mut caches.att)
+                    .await?
+                {
                     CachedAttachment::Active(raw) => raw.clone(),
                     CachedAttachment::Unavailable => return Ok(SlotState::Unavailable(None)),
                     CachedAttachment::Invalid(reason) => {
@@ -292,33 +309,28 @@ impl ImageHydrationHook {
                 };
                 match prepare_raw_data(&raw, max_edge, max_b64).await {
                     Ok(prepared) => {
-                        prep_cache.insert(attachment_id.clone(), prepared.clone());
+                        caches.prep.insert(attachment_id.clone(), prepared.clone());
                         Ok(SlotState::Ready(prepared))
                     }
                     Err(reason) => Ok(SlotState::Failed(reason)),
                 }
             }
-            SlotSource::ToolRef(ToolImageRef::LocalFile {
-                path, display_path, ..
-            }) => {
-                let safe = match read_verified_image_bytes(
-                    path,
-                    &self.protected_paths,
-                    self.workspace_root.as_deref(),
-                    Some(display_path),
-                    MAX_IMAGE_FILE_BYTES,
-                ) {
-                    Ok(safe) => safe,
-                    Err(reason) => return Ok(SlotState::Unavailable(Some(reason))),
-                };
-                let raw = RawImageData {
-                    bytes: Arc::new(safe.bytes),
-                    format: safe.format,
-                    width: safe.width,
-                    height: safe.height,
+            SlotSource::ToolRef(ToolImageRef { sha256, .. }) => {
+                if let Some(cached) = caches.blob_prep.get(sha256) {
+                    return Ok(SlotState::Ready(cached.clone()));
+                }
+                let raw = match self.resolve_blob(sha256, &mut caches.blob).await? {
+                    CachedAttachment::Active(raw) => raw.clone(),
+                    CachedAttachment::Unavailable => return Ok(SlotState::Unavailable(None)),
+                    CachedAttachment::Invalid(reason) => {
+                        return Ok(SlotState::Failed(reason.clone()));
+                    }
                 };
                 match prepare_raw_data(&raw, max_edge, max_b64).await {
-                    Ok(prepared) => Ok(SlotState::Ready(prepared)),
+                    Ok(prepared) => {
+                        caches.blob_prep.insert(sha256.clone(), prepared.clone());
+                        Ok(SlotState::Ready(prepared))
+                    }
                     Err(reason) => Ok(SlotState::Failed(reason)),
                 }
             }
@@ -367,8 +379,7 @@ impl Hook for ImageHydrationHook {
                 return Ok(());
             }
 
-            let mut att_cache: HashMap<String, CachedAttachment> = HashMap::new();
-            let mut prep_cache: HashMap<String, PreparedOutboundImage> = HashMap::new();
+            let mut caches = HydrationCaches::default();
             let mut live_count = 0usize;
             let mut total_base64_bytes = 0usize;
             for slot in &mut slots {
@@ -377,8 +388,7 @@ impl Hook for ImageHydrationHook {
                         &slot.source,
                         self.budget.default_max_edge,
                         preloaded.as_ref(),
-                        &mut att_cache,
-                        &mut prep_cache,
+                        &mut caches,
                     )
                     .await?;
                 if slot.state.is_live_image() {

@@ -7,7 +7,6 @@ pub(super) mod prep;
 #[cfg(not(test))]
 mod prep;
 
-use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 
 use agent_core::{
@@ -18,7 +17,6 @@ use crate::dto::{
     CancelRunAck, CancelRunInput, IpcError, SendMessageInput, SessionAttachmentDto, StartRunAck,
     to_ipc_error,
 };
-use crate::workspace::validate_and_canonicalize_workspace_root;
 
 use super::cost_support::RuntimeCostCalculator;
 use super::image_hydration::PreloadedStep0Images;
@@ -76,13 +74,7 @@ impl ChatRuntime {
             .await?;
 
         let preflight_ctx = self
-            .prepare_turn_images(
-                &session_id,
-                is_new_session,
-                &input,
-                &prep,
-                &policy_snapshot.protected_paths,
-            )
+            .prepare_turn_images(&session_id, is_new_session, &input, &prep)
             .await?;
         let image_budget = preflight_ctx.budget;
         let preflight_images = preflight_ctx.prepared;
@@ -228,22 +220,11 @@ impl ChatRuntime {
         is_new_session: bool,
         input: &SendMessageInput,
         prep: &prep::ValidatedRunPrep,
-        protected_paths: &[String],
     ) -> Result<TurnImagePreflight, IpcError> {
-        let (existing_workspace_root, reattached) = if is_new_session {
-            (None, Vec::new())
+        let reattached = if is_new_session {
+            Vec::new()
         } else {
-            let workspace_root = self
-                .sessions
-                .storage()
-                .get_session(session_id)
-                .await
-                .map_err(|err| to_ipc_error(&err))?
-                .and_then(|s| s.workspace_root)
-                .as_deref()
-                .and_then(|raw| validate_and_canonicalize_workspace_root(raw).ok())
-                .map(PathBuf::from);
-            let reattached = resolve_reattached_attachments(
+            resolve_reattached_attachments(
                 self.sessions.storage().as_ref(),
                 session_id,
                 &input.referenced_attachment_ids,
@@ -251,8 +232,7 @@ impl ChatRuntime {
                 prep.model.active.supports_vision,
                 &prep.model.active.active_model,
             )
-            .await?;
-            (workspace_root, reattached)
+            .await?
         };
         let budget = ProviderImageBudget::for_connection(
             prep.model.active.active_profile.preset,
@@ -264,8 +244,6 @@ impl ChatRuntime {
             session_id,
             is_new_session,
             supports_vision: prep.model.active.supports_vision,
-            workspace_root: existing_workspace_root.as_deref(),
-            protected_paths,
             budget,
             reattached: &reattached,
             new_attachments: &prep.new_attachments,

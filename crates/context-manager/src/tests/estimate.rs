@@ -589,15 +589,14 @@ fn tool_image_ref_estimation_matches_hydrated_image_tokens() {
             is_error: false,
         }],
     };
-    let local_ref = Message {
+    let image_ref_msg = Message {
         role: Role::Tool,
         content: vec![ContentBlock::ToolResult {
             tool_use_id: "tu_1".into(),
             content: vec![
                 ToolResultContent::Text("[image a.png 2x3 64B]".into()),
-                ToolResultContent::ImageRef(ToolImageRef::LocalFile {
-                    path: "/ws/a.png".into(),
-                    display_path: "a.png".into(),
+                ToolResultContent::ImageRef(ToolImageRef {
+                    sha256: "a".repeat(64),
                     media_type: "image/png".into(),
                     width: 2,
                     height: 3,
@@ -607,30 +606,8 @@ fn tool_image_ref_estimation_matches_hydrated_image_tokens() {
             is_error: false,
         }],
     };
-    let attachment_ref = Message {
-        role: Role::Tool,
-        content: vec![ContentBlock::ToolResult {
-            tool_use_id: "tu_1".into(),
-            content: vec![
-                ToolResultContent::Text("[image a.png 2x3 64B]".into()),
-                ToolResultContent::ImageRef(ToolImageRef::Attachment {
-                    attachment_id: "att-1".into(),
-                    media_type: "image/png".into(),
-                    width: 2,
-                    height: 3,
-                    byte_size: 64,
-                    source_label: None,
-                }),
-            ],
-            is_error: false,
-        }],
-    };
     assert_eq!(
-        estimate_message_tokens(&local_ref),
-        estimate_message_tokens(&hydrated)
-    );
-    assert_eq!(
-        estimate_message_tokens(&attachment_ref),
+        estimate_message_tokens(&image_ref_msg),
         estimate_message_tokens(&hydrated)
     );
 }

@@ -74,18 +74,6 @@ export function createTauriMockCore(config: TauriMockCoreConfig): TauriMockCore 
         const preset = config.initialAttachmentData?.[att.id];
         if (preset) attachmentDataById.set(att.id, { sessionId: s.id, data: preset });
       }
-      for (const step of msg.steps ?? []) {
-        for (const call of step.toolCalls) {
-          for (const item of call.output?.content ?? []) {
-            if (item.type === "image_ref" && item.imageRef.kind === "attachment") {
-              const preset = config.initialAttachmentData?.[item.imageRef.attachmentId];
-              if (preset) {
-                attachmentDataById.set(item.imageRef.attachmentId, { sessionId: s.id, data: preset });
-              }
-            }
-          }
-        }
-      }
     }
     compactionsBySession.set(s.id, [...(config.initialCompactions?.[s.id] ?? [])]);
     const ctxStatus = config.initialContextStatus?.[s.id];
