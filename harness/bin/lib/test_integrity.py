@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import re
 
-from . import arch as arch_mod, code_strip, core
+from . import arch as arch_mod, code_strip, core, test_guards
 
 _MIN_WAIVER_REASON_LEN = 10
 _RS_TEST_FN_RE = re.compile(
@@ -308,4 +308,7 @@ def check_tests(policy: dict) -> tuple[list[str], list[str]]:
                     warns.append(
                         f"{p}: [红区核心测试] 断言净减少 {removed - added} 条（请确认未削弱核心不变量并在 PR 说明替代覆盖）。"
                     )
+    g_errs, g_warns = test_guards.check_test_budgets_and_patterns(policy)
+    errors += g_errs
+    warns += g_warns
     return errors, warns

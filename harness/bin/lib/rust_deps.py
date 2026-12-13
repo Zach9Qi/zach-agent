@@ -76,7 +76,7 @@ _REQUIRED_OPTIONAL_INACTIVE: dict[str, tuple[str, ...]] = {
     "zach-agent": ("tauri-plugin-wdio-webdriver", "reqwest", "serde-json"),
 }
 _NO_DEFAULT_TS_RS_PKGS = ("runtime-dto", "runtime-config", "agent-runtime", "zach-agent")
-_FORBID_UNSAFE_CRATES = ("runtime-dto", "runtime-config", "terminal-pty")
+_FORBID_UNSAFE_CRATES = ("runtime-dto", "runtime-config", "terminal-pty", "tool-fs", "tool-terminal")
 
 
 @dataclass(frozen=True)

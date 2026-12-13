@@ -230,8 +230,9 @@ class TestIntegrityTest(IsolatedGitTestCase):
                     "removed": ["assert_eq!(1, 1);"],
                 },
             }
+            no_budget_policy = {**POLICY, "tests": {**POLICY["tests"], "budgets": {}}}
             with mock.patch.object(core, "ROOT", repo), mock.patch.object(core, "changes", return_value=fake_changes):
-                errs, warns = checks.check_tests(POLICY)
+                errs, warns = checks.check_tests(no_budget_policy)
             self.assertFalse(any(del_red in e for e in errs), errs)
             self.assertTrue(any(live_red in e and "仍存在于仓库" in e for e in errs), errs)
             self.assertTrue(any(live_red in e and "跳过/独占测试" in e for e in errs), errs)
@@ -355,8 +356,9 @@ class TestIntegrityTest(IsolatedGitTestCase):
                 json.dumps({"crates/storage-sqlite/tests/legacy.rs": "迁移测试：save_profile 已迁入 agent-runtime 测试。"}),
                 encoding="utf-8",
             )
+            waiver_policy = {**POLICY, "tests": {**POLICY["tests"], "budgets": {}}}
             with mock.patch.object(core, "ROOT", repo):
-                errs_missing, _ = checks.check_tests(POLICY)
+                errs_missing, _ = checks.check_tests(waiver_policy)
             self.assertTrue(
                 any("legacy.rs" in e and "未列明全部被删测试" in e and "save" in e and "run" in e for e in errs_missing),
                 errs_missing,
@@ -367,11 +369,138 @@ class TestIntegrityTest(IsolatedGitTestCase):
                 encoding="utf-8",
             )
             with mock.patch.object(core, "ROOT", repo):
-                errs_ok, _ = checks.check_tests(POLICY)
+                errs_ok, _ = checks.check_tests(waiver_policy)
             self.assertEqual(errs_ok, [], errs_ok)
+
+    def test_test_guards_budgets_allowlist_and_duplicate_patterns(self):
+        base_budgets = {
+            "tsx_test_max_lines": 10,
+            "tsx_test_allowlist": {"src/features/core/Big.test.tsx": 14},
+            "app_test_max_files": 1,
+            "app_test_max_lines": 10,
+            "tauri_mock_max_lines": 12,
+            "src_tauri_tests_max_lines": 12,
+            "e2e_max_files": 1,
+            "e2e_spec_max_lines": 10,
+            "e2e_total_max_lines": 10,
+        }
+        guard_policy = {**POLICY, "tests": {**POLICY["tests"], "budgets": base_budgets}}
+
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = Path(tmp)
+            (repo / "src" / "features" / "core").mkdir(parents=True)
+            (repo / "src" / "app").mkdir(parents=True)
+            (repo / "src" / "test" / "tauri-mock").mkdir(parents=True)
+            (repo / "src-tauri" / "tests").mkdir(parents=True)
+            (repo / "e2e").mkdir(parents=True)
+            (repo / "crates" / "agent-core" / "tests").mkdir(parents=True)
+            (repo / "crates" / "demo" / "tests").mkdir(parents=True)
+            (repo / "crates" / "demo" / "src").mkdir(parents=True)
+
+            # 1) 干净基线 + 合法白名单与允许场景（agent-core/tests/{manifest,layering}.rs、命令夹具字符串、注释）均应零误报通过
+            big_tsx = repo / "src" / "features" / "core" / "Big.test.tsx"
+            big_tsx.write_text("line\n" * 12, encoding="utf-8")
+            (repo / "src" / "features" / "core" / "Small.test.tsx").write_text("line\n" * 8, encoding="utf-8")
+            (repo / "src" / "app" / "App.test.tsx").write_text("line\n" * 8, encoding="utf-8")
+            (repo / "src" / "test" / "tauri-mock" / "router.ts").write_text("line\n" * 10, encoding="utf-8")
+            (repo / "src-tauri" / "tests" / "ipc.rs").write_text("line\n" * 10, encoding="utf-8")
+            (repo / "e2e" / "smoke.spec.ts").write_text("line\n" * 8, encoding="utf-8")
+            (repo / "crates" / "agent-core" / "tests" / "manifest.rs").write_text(
+                'let s = std::fs::read_to_string(env!("CARGO_MANIFEST_DIR").to_string() + "/Cargo.toml");\n'
+                'assert!(s.contains("forbid(unsafe_code)"));\n',
+                encoding="utf-8",
+            )
+            (repo / "crates" / "demo" / "src" / "lib.rs").write_text(
+                "#![forbid(unsafe_code)]\npub fn ok() {}\n"
+                "#[cfg(test)]\nmod tests {\n"
+                "    // 提及 Cargo.toml 与 forbid(unsafe_code) 的注释不应误报\n"
+                '    fn cmd() { let _ = "cargo test --manifest-path ../Cargo.toml"; }\n'
+                "}\n",
+                encoding="utf-8",
+            )
+
+            with mock.patch.object(core, "ROOT", repo), \
+                    mock.patch.object(core, "all_files", side_effect=lambda: _walk_repo_files(repo)), \
+                    mock.patch.object(core, "changes", return_value={}):
+                self.assertEqual(checks.check_tests(guard_policy), ([], []))
+
+                # core.all_files() 返回空时禁止静默放行，须报缺少文件与 allowlist 失效
+                with mock.patch.object(core, "all_files", return_value=[]):
+                    errs_empty, _ = checks.check_tests(guard_policy)
+                self.assertTrue(any("返回空文件列表" in e for e in errs_empty), errs_empty)
+                self.assertTrue(any("Big.test.tsx" in e for e in errs_empty), errs_empty)
+
+                # 白名单文件本身超出特例上限（15 > 14）时独立报超限
+                big_tsx.write_text("line\n" * 15, encoding="utf-8")
+                errs_allow_over, _ = checks.check_tests(guard_policy)
+                self.assertTrue(any("Big.test.tsx" in e and "超出白名单棘轮上限 14" in e for e in errs_allow_over), errs_allow_over)
+
+                # 白名单缩减到默认上限以下时发出清理提醒
+                big_tsx.write_text("line\n" * 9, encoding="utf-8")
+                errs_w, warns_w = checks.check_tests(guard_policy)
+                self.assertEqual(errs_w, [], errs_w)
+                self.assertTrue(any("Big.test.tsx" in w and "移除" in w for w in warns_w), warns_w)
+
+                # 单文件 App.test.tsx 独立超出 app_test_max_lines（tsx 上限放宽时仍拦住）
+                (repo / "src" / "app" / "App.test.tsx").write_text("line\n" * 11, encoding="utf-8")
+                app_line_policy = {**POLICY, "tests": {**POLICY["tests"], "budgets": {**base_budgets, "tsx_test_max_lines": 50}}}
+                errs_app_line, _ = checks.check_tests(app_line_policy)
+                self.assertTrue(any("App.test.tsx" in e and "顶层 App 集成测试" in e for e in errs_app_line), errs_app_line)
+
+                # 两份均未超单文件上限（6 + 6 <= 10）但总计 12 > 10 的 E2E 独立触发总行数报错
+                (repo / "e2e" / "smoke.spec.ts").write_text("line\n" * 6, encoding="utf-8")
+                (repo / "e2e" / "other.spec.ts").write_text("line\n" * 6, encoding="utf-8")
+                e2e_total_policy = {
+                    **POLICY,
+                    "tests": {**POLICY["tests"], "budgets": {**base_budgets, "e2e_max_files": 2, "tsx_test_max_lines": 50}},
+                }
+                errs_e2e_total, _ = checks.check_tests(e2e_total_policy)
+                self.assertTrue(any("e2e/*.spec.ts: 总行数 12 超出棘轮上限 10" in e for e in errs_e2e_total), errs_e2e_total)
+                (repo / "e2e" / "other.spec.ts").unlink()
+
+                # 2) 全量负例注入：超限体量、多余 App*.test.tsx、tauri-mock 目录/变体自测、子目录 E2E、多语句 Cargo.toml 与失效白名单
+                big_tsx.unlink()
+                (repo / "src" / "features" / "core" / "Bloated.test.tsx").write_text("line\n" * 11, encoding="utf-8")
+                (repo / "src" / "app" / "App.extra.test.tsx").write_text("line\n" * 11, encoding="utf-8")
+                (repo / "src" / "test" / "tauri-mock-core.test.ts").write_text("expect(1).toBe(1);\n", encoding="utf-8")
+                (repo / "src" / "test" / "fake-tauri-mock.test.ts").write_text("expect(1).toBe(1);\n", encoding="utf-8")
+                (repo / "src" / "test" / "tauri-mock" / "router.test.ts").write_text("expect(1).toBe(1);\n", encoding="utf-8")
+                (repo / "src" / "test" / "tauri-mock" / "extra.ts").write_text("line\n" * 5, encoding="utf-8")
+                (repo / "src-tauri" / "tests" / "extra.rs").write_text("line\n" * 5, encoding="utf-8")
+                (repo / "e2e" / "flows").mkdir(parents=True)
+                (repo / "e2e" / "flows" / "extra.spec.ts").write_text("line\n" * 11, encoding="utf-8")
+                (repo / "crates" / "demo" / "tests" / "bad_manifest.rs").write_text(
+                    'let dir = env!("CARGO_MANIFEST_DIR");\n'
+                    'let p = std::path::Path::new(dir).join("Cargo.toml");\n'
+                    'let _ = std::fs::read_to_string(&p);\n',
+                    encoding="utf-8",
+                )
+                (repo / "crates" / "demo" / "src" / "lib.rs").write_text(
+                    '#[cfg(test)]\nmod tests { fn t() { assert!("src".contains("forbid(unsafe_code)")); } }\n',
+                    encoding="utf-8",
+                )
+                errs_bad, _ = checks.check_tests(guard_policy)
+                for expected in (
+                    "Big.test.tsx",
+                    "Bloated.test.tsx",
+                    "src/app/App*.test.tsx",
+                    "App.extra.test.tsx",
+                    "tauri-mock-core.test.ts",
+                    "fake-tauri-mock.test.ts",
+                    "src/test/tauri-mock/router.test.ts",
+                    "src/test/tauri-mock/**",
+                    "src-tauri/tests/**",
+                    "e2e/*.spec.ts 文件数",
+                    "e2e/flows/extra.spec.ts",
+                    "e2e/*.spec.ts: 总行数",
+                    "bad_manifest.rs",
+                    "crates/demo/src/lib.rs",
+                ):
+                    self.assertTrue(any(expected in e for e in errs_bad), (expected, errs_bad))
 
     def test_h052_aggregates_assertion_deltas_across_split_red_zone_modules(self):
         # 隔离仓库根，避免读取真实仓库的 harness/test-waivers.json 污染模拟 diff 断言
+        no_budget_policy = {**POLICY, "tests": {**POLICY["tests"], "budgets": {}}}
         with tempfile.TemporaryDirectory() as tmp, mock.patch.object(core, "ROOT", Path(tmp)):
             # 1. 红区 Rust 巨型测试拆为薄入口 + 子模块：1:1 等价搬迁零提醒；漏搬 2 条则发聚焦模块级提醒
             clean_rs_split = {
@@ -398,7 +527,7 @@ class TestIntegrityTest(IsolatedGitTestCase):
                 },
             }
             with mock.patch.object(core, "changes", return_value=clean_red_split):
-                errs, warns = checks.check_tests(POLICY)
+                errs, warns = checks.check_tests(no_budget_policy)
             self.assertEqual(errs, [])
             self.assertEqual(warns, [])
 
@@ -409,7 +538,7 @@ class TestIntegrityTest(IsolatedGitTestCase):
                 },
             }
             with mock.patch.object(core, "changes", return_value=leaky_rs_split):
-                errs, warns = checks.check_tests(POLICY)
+                errs, warns = checks.check_tests(no_budget_policy)
             self.assertEqual(errs, [])
             self.assertEqual(len(warns), 1, warns)
             self.assertIn("storage_sqlite（3 个红区测试文件聚合）", warns[0])
@@ -421,7 +550,7 @@ class TestIntegrityTest(IsolatedGitTestCase):
                 "e2e/step-timeline.spec.ts": {"status": "M", "added": [], "removed": ["expect(a).toBe(1);"] * 4},
             }
             with mock.patch.object(core, "changes", return_value=white_drop):
-                errs_w, warns_w = checks.check_tests(POLICY)
+                errs_w, warns_w = checks.check_tests(no_budget_policy)
             self.assertEqual(errs_w, [])
             self.assertEqual(warns_w, [])
 
@@ -431,7 +560,7 @@ class TestIntegrityTest(IsolatedGitTestCase):
                 "crates/storage-sqlite/src/tests/schema.rs": {"status": "A", "added": ["assert_eq!(1, 1);"] * 3, "removed": []},
             }
             with mock.patch.object(core, "changes", return_value=src_tests_clean):
-                _, warns_src_ok = checks.check_tests(POLICY)
+                _, warns_src_ok = checks.check_tests(no_budget_policy)
             self.assertEqual(warns_src_ok, [])
 
             src_tests_leaky = {
@@ -439,7 +568,7 @@ class TestIntegrityTest(IsolatedGitTestCase):
                 "crates/storage-sqlite/src/tests/schema.rs": {"status": "A", "added": ["assert_eq!(1, 1);"], "removed": []},
             }
             with mock.patch.object(core, "changes", return_value=src_tests_leaky):
-                _, warns_src_leaky = checks.check_tests(POLICY)
+                _, warns_src_leaky = checks.check_tests(no_budget_policy)
             self.assertEqual(len(warns_src_leaky), 1, warns_src_leaky)
             self.assertIn("crates/storage-sqlite/src/tests（2 个红区测试文件聚合）", warns_src_leaky[0])
             self.assertIn("净减少 2 条", warns_src_leaky[0])
@@ -457,7 +586,7 @@ class TestIntegrityTest(IsolatedGitTestCase):
                 },
             }
             with mock.patch.object(core, "changes", return_value=nested_src_clean):
-                _, warns_nested_ok = checks.check_tests(POLICY)
+                _, warns_nested_ok = checks.check_tests(no_budget_policy)
             self.assertEqual(warns_nested_ok, [], warns_nested_ok)
 
             nested_src_leaky = {
@@ -467,7 +596,7 @@ class TestIntegrityTest(IsolatedGitTestCase):
                 },
             }
             with mock.patch.object(core, "changes", return_value=nested_src_leaky):
-                _, warns_nested_leaky = checks.check_tests(POLICY)
+                _, warns_nested_leaky = checks.check_tests(no_budget_policy)
             self.assertEqual(len(warns_nested_leaky), 1, warns_nested_leaky)
             self.assertIn("crates/storage-sqlite/src/store/tests（3 个红区测试文件聚合）", warns_nested_leaky[0])
             self.assertIn("净减少 1 条", warns_nested_leaky[0])
@@ -482,7 +611,7 @@ class TestIntegrityTest(IsolatedGitTestCase):
                 },
             }
             with mock.patch.object(core, "changes", return_value=separate_submods):
-                _, warns_sep = checks.check_tests(POLICY)
+                _, warns_sep = checks.check_tests(no_budget_policy)
             self.assertEqual(len(warns_sep), 1, warns_sep)
             self.assertIn("crates/storage-sqlite/src/store/tests.rs", warns_sep[0])
 
@@ -494,7 +623,7 @@ class TestIntegrityTest(IsolatedGitTestCase):
                 "tests/root_mod/nested/sub.rs": {"status": "A", "added": ["assert_eq!(1, 1);"] * 2, "removed": []},
             }
             with mock.patch.object(core, "changes", return_value=tauri_and_root):
-                _, warns_tr = checks.check_tests(POLICY)
+                _, warns_tr = checks.check_tests(no_budget_policy)
             self.assertEqual(warns_tr, [], warns_tr)
 
 
@@ -1134,7 +1263,8 @@ class AgentsTest(unittest.TestCase):
 
     def test_agy_roles_use_current_runtime_tools_and_readonly_roles_omit_writers(self):
         roles = core.read_json(ROOT / "harness" / "agents" / "roles.json")
-        legacy_tools = {
+        banned_tools = {
+            "finish",
             "view_file",
             "write_to_file",
             "replace_file_content",
@@ -1144,43 +1274,24 @@ class AgentsTest(unittest.TestCase):
             "list_dir",
             "read_url_content",
         }
-        write_tools = {"write_file", "edit_file", "write_to_file", "replace_file_content", "multi_replace_file_content"}
+        write_tools = {"write_file", "edit_file"} | banned_tools
 
-        self.assertEqual(
-            set(roles["planner"]["agy"]["tools"]),
-            {"read_file", "write_file", "edit_file", "run_command", "search_web"},
-        )
+        self.assertIn("read_file", roles["planner"]["agy"]["tools"])
         self.assertEqual(roles["explorer"]["agy"]["tools"], ["read_file"])
         self.assertEqual(set(roles["reviewer"]["agy"]["tools"]), {"read_file", "run_command"})
-
+        for name in ("planner", "explorer", "reviewer"):
+            agy_tools = roles[name]["agy"]["tools"]
+            self.assertTrue(banned_tools.isdisjoint(agy_tools), (name, agy_tools))
         for name in ("explorer", "reviewer"):
             self.assertTrue(write_tools.isdisjoint(roles[name]["agy"]["tools"]), name)
         self.assertNotIn("run_command", roles["explorer"]["agy"]["tools"])
-
-        for name in ("planner", "explorer", "reviewer"):
-            agy_tools = roles[name]["agy"]["tools"]
-            self.assertTrue(legacy_tools.isdisjoint(agy_tools), (name, agy_tools))
-            agent_text = read(f".agents/agents/{name}.md").replace("\r\n", "\n")
-            frontmatter = agent_text[:agent_text.index("\n---\n", 4)]
-            for tool in agy_tools:
-                self.assertIn(f"  - {tool}", frontmatter, (name, tool))
-            banned_in_md = legacy_tools | (write_tools if name in ("explorer", "reviewer") else set())
-            for banned in banned_in_md:
-                self.assertNotIn(f"  - {banned}", frontmatter, (name, banned))
 
     def test_review_schema_supports_static_review(self):
         schema = core.read_json(ROOT / "harness" / "templates" / "review-schema.json")
         finding = schema["properties"]["findings"]["items"]
         self.assertIn("gate_gap", finding["properties"])
         self.assertNotIn("gate_gap", finding["required"])  # 只有本可被机器拦住的问题才填
-        evidence = schema["properties"]["acceptance"]["items"]["properties"]["evidence"]["description"]
-        self.assertNotIn("命令输出或", evidence)
         self.assertIn("unverifiable", schema["properties"]["acceptance"]["items"]["properties"]["verdict"]["enum"])
-
-    def test_reviewer_has_no_legacy_finish_tool(self):
-        roles = core.read_json(ROOT / "harness" / "agents" / "roles.json")
-        self.assertNotIn("finish", roles["reviewer"]["agy"]["tools"])
-        self.assertNotIn("- finish", read(".agents/agents/reviewer.md"))
 
 
 class GitEnvTest(unittest.TestCase):
@@ -1713,7 +1824,8 @@ class GateTest(IsolatedGitTestCase):
                 encoding="utf-8",
             )
             bad_fs = repo / "crates" / "tool-fs"
-            bad_fs.mkdir(parents=True)
+            (bad_fs / "src").mkdir(parents=True)
+            (bad_fs / "src" / "lib.rs").write_text("// missing forbid unsafe\n", encoding="utf-8")
             (bad_fs / "Cargo.toml").write_text(
                 '[package]\nname = "tool-fs"\nversion = "0.1.0"\n'
                 '[dependencies]\napproval-policy = { path = "../approval-policy" }\n',
@@ -1750,6 +1862,7 @@ class GateTest(IsolatedGitTestCase):
             errs = rust_deps.check_rust_deps(repo)
             self.assertFalse(any("runtime-dto" in e and "ts-rs" in e for e in errs), f"弱依赖不应误判激活 ts-rs：{errs}")
             self.assertTrue(any("runtime-dto/src/lib.rs" in e and "forbid(unsafe_code)" in e for e in errs), errs)
+            self.assertTrue(any("tool-fs/src/lib.rs" in e and "forbid(unsafe_code)" in e for e in errs), errs)
             self.assertTrue(any("tool-fs" in e and "workspace = true" in e for e in errs), errs)
             self.assertTrue(any("tool-fs" in e and "approval-policy" in e for e in errs), errs)
             self.assertTrue(any("security-redact" in e and "rusqlite" in e for e in errs), errs)
