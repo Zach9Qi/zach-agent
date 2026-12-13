@@ -25,7 +25,7 @@ updated: 2026-12-13
 - **用户上传图保留既有高价值契约**：保持会话级单调 `#N` 编号（`1` 起递增，`rewind_session_to` 后按剩余最大序号续编）、原子用户轮落盘（`TurnRequest.pre_persisted_user_seq` + `AgentEvent::UserMessagePersisted`）、交错文本锚点（`[Image #N | filename: <name>]` / `[Re-attached Image #N | filename: <name>]`）、`sanitize_attachment_filename`、纯图片发送与结构化 `referencedAttachmentIds` 持久化跨压缩回注（`reattached: true`）。`ContentBlock::ImageRef` 增补轻量标量元数据 `byte_size`、`width`、`height`，确保在 LRU 直接删除 `session_attachments` 引用行后，历史详情投影仍能完整还原用户气泡附件元数据。
 - **区分两类工具图片引用（`ToolImageRef`）**：新增 `ToolResultContent::ImageRef(ToolImageRef)`：
   1. `ToolImageRef::LocalFile { path, display_path, media_type, width, height, byte_size }`：工作区或本地文件读图（`tool-fs/src/read.rs`）原件保留在原路径，不向 `attachment_blobs` 拷贝冗余副本；`read.rs` 读入后强制调用 `agent_core::inspect_image_bytes` 验证魔数、非零 `(width, height)` 与扩展名一致性，失败直接返回工具错误。
-  2. `ToolImageRef::Attachment { attachment_id, media_type, width, height, byte_size, source_label? }`：无本地原件的工具二进制图（为未来浏览器截图、MCP 工具图打底）。工具若返回 `ToolResultContent::Image(ImageSource::Base64 { .. })`，由 `agent-core::tool_dispatch` 在工具完成后、`after_tool` Hook 之后、发射 `ToolCallFinished` 及写入 `messages`/`traces` 之前，使用纯 Rust 解码并经 `inspect_image_bytes` 与 `MAX_IMAGE_FILE_BYTES` 校验后调用 `Storage::persist_tool_attachment` 外置落盘为 `Attachment` 引用；坏图或超限图直接降级为诊断文本，防止会话毒化。
+  2. `ToolImageRef::Attachment { attachment_id, media_type, width, height, byte_size, source_label? }`：无本地原件的工具二进制图（为未来浏览器截图、MCP 工具图打底）。工具若返回 `ToolResultContent::Image(ImageSource::Base64 { .. })`，由 `agent-core::tool_dispatch` 在所有保留工具输出的路径（正常完成、进度排空期 `DriveOutcome::Cancelled(Some(Ok(output)))`、`after_tool` 取消或报错）于写入 `ctx.step`/`ctx.tool_result_blocks` 或发射 `ToolCallFinished` 之前，使用纯 Rust 解码并经 `inspect_image_bytes` 与 `MAX_IMAGE_FILE_BYTES` 校验后调用 `Storage::persist_tool_attachment` 外置落盘为 `Attachment` 引用；坏图、超限图、取消路径无法写库或持久化失败时，一律确定性降级为诊断文本占位，绝不向 `messages`/`traces` 放行裸 `ImageSource::Base64`。
 - **严禁 Base64 落盘与跨 IPC**：`Storage::append_messages` 与 `Storage::append_traces`（`SqliteStorage` 与 `InMemoryStorage`）拒绝包含任何 `ImageSource::Base64` 的记录；`runtime-dto::ImageSourceDto` 移除 `Base64` 变体，新增 `ToolImageRefDto`，`ToolOutputDto` 仅携带轻量图片元信息/引用（`mediaType`、尺寸/字节数、展示路径或 `attachmentId`），彻底杜绝双份 Base64 膨胀与大载荷跨 IPC。
 
 ### 2. SQLite Schema v12 统一引用表与三级静默清理
@@ -45,17 +45,18 @@ updated: 2026-12-13
 - **全链路水化与非视觉降级（`ImageHydrationHook`）**：
   - 同时覆盖 `Role::User` 的 `ContentBlock::ImageRef` 与 `Role::Tool`（及 `ContentBlock::ToolResult`）内的 `ToolResultContent::ImageRef` / `Image`。
   - 当 `supports_vision == Some(false)` 时，用户图与工具图全部确定性降级为可读占位文本，杜绝切换纯文本模型触发 400。
-  - `ToolImageRef::LocalFile` 水化时复用 `image_intake` 安全读图（校验无符号链接漂移、`policy.protected_paths`、`MAX_IMAGE_FILE_BYTES`、`inspect_image_bytes` 与扩展名一致性）；物理原件被清理、缺失或校验失败时统一降级为占位文本 `"local image cleaned up or missing"`。
+  - `ToolImageRef::LocalFile` 水化时复用 `image_intake` 安全读图，并结合会话 `workspace_root` 与相对 `display_path` 以工作区内语义复核 `policy.protected_paths`（防止相对通配模式漏放），校验无符号链接漂移、`MAX_IMAGE_FILE_BYTES`、`inspect_image_bytes` 与扩展名一致性；物理原件被清理、缺失或校验失败时统一降级为占位文本 `"local image cleaned up or missing"`。
   - 三家 provider `encode.rs` 遇到任何未水化的 `ContentBlock::ImageRef` 或 `ToolResultContent::ImageRef` 一律 fail-closed 返回 `CoreError::Internal`。
 - **OpenAI 双协议工具返回图片编码**：
   - `provider-openai-responses/src/encode.rs`：纯文本 `ToolResult` 保持 `output: String`；含图片时将 `function_call_output.output` 编码为 `input_text` / `input_image` 数组。
   - `provider-openai-chat/src/encode.rs`：纯文本 `ToolResult` 保持原 `role: "tool"` 字符串编码；含图片时在当前 `Role::Tool` 消息群所有 `role: "tool"` 项输出完结后（保证多工具调用配对不被打断）紧跟一条关联 `role: "user"` 消息，携带 `tool_call_id` 文本提示与对应 `image_url` 块。
 - **第 1 层微裁剪（`micro_prune`）覆盖旧工具图片**：
-  - 默认保留当前最新步（`micro_prune_keep_recent_tool_image_steps = 1`）的工具图片；更早步骤的 `ToolResultContent::ImageRef` / `Image` 降级为含路径/文件名/尺寸/字节数来源提示的轻量占位文本，使模型按需重新调用 `read`；用户上传图 `#N`（含 `reattached: true`）永不被微裁剪，且保持低水位前缀缓存规则；若紧邻 `last_usage.through_seq` 的工具图片被新裁剪，`waterline` 诚实回退至 `Estimated` 防止虚高估算。
+  - 仅保留当前最新步（`msg_idx >= latest_step_start_idx`）的工具图片；更早步骤的 `ToolResultContent::ImageRef` / `Image` 降级为含路径/文件名/尺寸/字节数来源提示的轻量占位文本，使模型按需重新调用 `read`；用户上传图 `#N`（含 `reattached: true`）永不被微裁剪。
+  - 早期无被裁剪工具图的前缀及用户 `#N` 图保持稳定（符合 [ADR-0025](0025-context-management-and-compaction.md) 低水位缓存约束）；当某步工具图片于下一步首次被裁剪时，前缀自该 `ToolResult` 起稳定在新占位形态，且 `waterline` 在 `seq <= anchor.through_seq` 存在上一步未裁剪而本步被新裁剪的工具图时诚实回退至 `Estimated`。
 
 ### 4. 受控 IPC 契约（39 命令）与前端缺失降级适配
 
-- 保留受控 `pick_image_files`、`watch_image_drops`（`Channel` 零路径跨 IPC、禁 `core:event:*`）、`get_attachment_data`（对于已被 LRU 删除引用行但仍存在于会话消息历史中的 `attachmentId`，返回 `{ status: "missing" }`；跨会话越权或完全不存在的 `attachmentId` 仍返回 `InvalidInput`）与前端 Canvas `<= 2048px` 缩放、纯图发送、双向 `#N` 芯片和 `Dialog` 灯箱。
+- 保留受控 `pick_image_files`、`watch_image_drops`（`Channel` 零路径跨 IPC、禁 `core:event:*`）、`get_attachment_data`（当 `load_attachment` 未命中时回查会话历史消息中的用户 `ImageRef` 与工具 `ToolImageRef::Attachment`，命中返回 `{ status: "missing" }`，跨会话越权或完全不存在的 `attachmentId` 仍返回 `InvalidInput`）与前端 Canvas `<= 2048px` 缩放、纯图发送、双向 `#N` 芯片和 `Dialog` 灯箱。
 - `project_session_detail_with_attachments` 对用户消息非回注 `ImageRef` 在 `session_attachments` 被 LRU 删除后直接用 `ImageRef` 携带的尺寸/字节数与消息元信息重建 `SessionAttachmentDto`，由前端 `AttachmentProvider` 缓存的 `get_attachment_data` 二态结果统一驱动气泡与灯箱的 `"active" | "missing"`（“本地图片已清理或缺失”）降级展示；时间轴 `ReadDetailView` 适配无 Base64 的轻量图片元信息展示。
 
 ## 备选方案与放弃原因
