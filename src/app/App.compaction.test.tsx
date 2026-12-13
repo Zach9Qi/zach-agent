@@ -235,7 +235,7 @@ describe("App 上下文压缩端到端接线（/compact、取消、流事件）"
       turnSeq: 2,
       createdAtMs: 1_700_000_008_000,
     });
-    // 含估算增量的中间态 context_status_updated 不向用户展示伪准确百分比
+    // 含估算增量的中间态 context_status_updated 不展示 78% 伪准确值，同时保留已有的 52% 精确快照不闪烁隐藏
     harness.emit(runId, {
       sessionId: "sess-1",
       runId,
@@ -250,8 +250,8 @@ describe("App 上下文压缩端到端接线（/compact、取消、流事件）"
       },
     });
     await waitFor(() => {
-      expect(screen.queryByRole("button", { name: /^上下文\s/ })).toBeNull();
-      expect(document.querySelector("[data-session-context]")).toBeNull();
+      expect(screen.getByRole("button", { name: /上下文\s*52%/ })).toBeInTheDocument();
+      expect(screen.queryByRole("button", { name: /上下文\s*78%/ })).toBeNull();
     });
 
     harness.emit(runId, {
@@ -296,6 +296,9 @@ describe("App 上下文压缩端到端接线（/compact、取消、流事件）"
     expect(
       await screen.findByRole("button", { name: /已压缩上下文.*82\.0k.*18\.0k.*自动/ }),
     ).toBeInTheDocument();
+    // 流中压缩提交后立即清空压缩前 82% 的过期精确快照
+    expect(screen.queryByRole("button", { name: /^上下文\s/ })).toBeNull();
+    expect(document.querySelector("[data-session-context]")).toBeNull();
 
     harness.emit(runId, {
       sessionId: "sess-1",

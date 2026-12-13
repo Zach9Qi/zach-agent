@@ -54,7 +54,7 @@ function makeCompaction(override?: Partial<SessionCompactionDto>): SessionCompac
 }
 
 describe("ChatWorkspace 上下文占用只读 Popover、压缩分界线与压缩运行态", () => {
-  it("已知窗口准确态展示上下文百分比与只读单段浮层（无来源徽章、无估算分类、无弹窗压缩按钮）", async () => {
+  it("已知窗口准确态展示精确总量、单段窗口条与非零六模块估算分布（0 值隐藏，无来源徽章与弹窗压缩按钮）", async () => {
     const user = userEvent.setup({ delay: null });
 
     render(
@@ -99,11 +99,29 @@ describe("ChatWorkspace 上下文占用只读 Popover、压缩分界线与压缩
     expect(within(dialog).getByText("已对超长工具输出启用头尾软保护")).toBeInTheDocument();
     expect(within(dialog).getByText(/\/compact/)).toBeInTheDocument();
 
-    // 不再显示来源标签、三项估算分类及弹窗手动压缩表单
+    // 展示非零六模块估算分布并隐藏 0 值模块（summaryTokens / mediaTokens 为 0）
+    const breakdownSection = dialog.querySelector("[data-context-breakdown]") as HTMLElement;
+    expect(breakdownSection).not.toBeNull();
+    expect(within(breakdownSection).getByText("模块构成")).toBeInTheDocument();
+    expect(within(breakdownSection).getByText("估算占比")).toBeInTheDocument();
+    expect(within(breakdownSection).getByText("系统指令")).toBeInTheDocument();
+    expect(within(breakdownSection).getByText("4,000")).toBeInTheDocument();
+    expect(within(breakdownSection).getByText("6%")).toBeInTheDocument();
+    expect(within(breakdownSection).getByText("工具定义")).toBeInTheDocument();
+    expect(within(breakdownSection).getByText("10,000")).toBeInTheDocument();
+    expect(within(breakdownSection).getByText("16%")).toBeInTheDocument();
+    expect(within(breakdownSection).getByText("对话文本")).toBeInTheDocument();
+    expect(within(breakdownSection).getByText("30,000")).toBeInTheDocument();
+    expect(within(breakdownSection).getByText("47%")).toBeInTheDocument();
+    expect(within(breakdownSection).getByText("工具调用与输出")).toBeInTheDocument();
+    expect(within(breakdownSection).getByText("20,000")).toBeInTheDocument();
+    expect(within(breakdownSection).getByText("31%")).toBeInTheDocument();
+    expect(within(breakdownSection).queryByText("压缩摘要")).toBeNull();
+    expect(within(breakdownSection).queryByText("图片附件")).toBeNull();
+
+    // 不显示来源标签与弹窗手动压缩表单
     expect(within(dialog).queryByText("精确")).toBeNull();
     expect(within(dialog).queryByText("估算")).toBeNull();
-    expect(within(dialog).queryByText("系统指令")).toBeNull();
-    expect(within(dialog).queryByText("工具定义")).toBeNull();
     expect(within(dialog).queryByText("对话历史")).toBeNull();
     expect(within(dialog).queryByLabelText("压缩保留重点")).toBeNull();
     expect(within(dialog).queryByRole("button", { name: "立即压缩上下文" })).toBeNull();
@@ -163,7 +181,7 @@ describe("ChatWorkspace 上下文占用只读 Popover、压缩分界线与压缩
     }
   });
 
-  it("未知模型窗口（windowTokensKnown=false）仅展示精确已用 token 数，不显示伪百分比、/200k 或进度条", async () => {
+  it("未知模型窗口（windowTokensKnown=false）不显示 /200k、窗口占比或阈值，但仍展示非零六模块估算构成", async () => {
     const user = userEvent.setup({ delay: null });
 
     render(
@@ -192,6 +210,14 @@ describe("ChatWorkspace 上下文占用只读 Popover、压缩分界线与压缩
         compaction={{
           contextStatus: makeStatus({
             usedTokens: 42_500,
+            breakdown: {
+              systemTokens: 2_500,
+              toolsTokens: 8_000,
+              summaryTokens: 5_000,
+              conversationTokens: 17_000,
+              toolIoTokens: 8_000,
+              mediaTokens: 2_000,
+            },
             windowTokens: 200_000,
             windowTokensKnown: false,
             autoCompactThresholdTokens: 153_000,
@@ -209,11 +235,70 @@ describe("ChatWorkspace 上下文占用只读 Popover、压缩分界线与压缩
     const dialog = screen.getByRole("dialog", { name: "上下文占用" });
     expect(within(dialog).getByText("42,500 tokens")).toBeInTheDocument();
     expect(within(dialog).queryByText(/200,000/)).toBeNull();
-    expect(within(dialog).queryByText(/%/)).toBeNull();
     expect(within(dialog).queryByText("自动压缩阈值")).toBeNull();
     expect(within(dialog).getByText(/未对齐上下文窗口上限/)).toBeInTheDocument();
+
+    const breakdownSection = dialog.querySelector("[data-context-breakdown]") as HTMLElement;
+    expect(breakdownSection).not.toBeNull();
+    expect(within(breakdownSection).getByText("系统指令")).toBeInTheDocument();
+    expect(within(breakdownSection).getByText("工具定义")).toBeInTheDocument();
+    expect(within(breakdownSection).getByText("压缩摘要")).toBeInTheDocument();
+    expect(within(breakdownSection).getByText("对话文本")).toBeInTheDocument();
+    expect(within(breakdownSection).getByText("工具调用与输出")).toBeInTheDocument();
+    expect(within(breakdownSection).getByText("图片附件")).toBeInTheDocument();
+    expect(within(breakdownSection).getByText("17,000")).toBeInTheDocument();
+    expect(within(breakdownSection).getByText("40%")).toBeInTheDocument();
+
     expect(within(dialog).getByText(/\/compact/)).toBeInTheDocument();
     expect(within(dialog).queryByRole("button", { name: "立即压缩上下文" })).toBeNull();
+  });
+
+  it("breakdown 六项全为 0 时省略模块构成区而保留顶部精确总量", async () => {
+    const user = userEvent.setup({ delay: null });
+
+    render(
+      <ChatWorkspace
+        isDesktop
+        onOpenSettings={vi.fn()}
+        runtime={{ status: readyStatus, loading: false, error: null }}
+        conversation={{
+          messages: [
+            { id: "u1", role: "user", content: "测试", createdAtMs: 1_700_000_000_000 },
+            {
+              id: "a1",
+              role: "assistant",
+              content: "完成",
+              createdAtMs: 1_700_000_001_000,
+              status: "completed",
+            },
+          ],
+          draft: EMPTY_COMPOSER_DRAFT,
+          isStreaming: false,
+          error: null,
+          onDraftChange: vi.fn(),
+          onSend: vi.fn(),
+          onStop: vi.fn(),
+        }}
+        compaction={{
+          contextStatus: makeStatus({
+            usedTokens: 12_000,
+            breakdown: {
+              systemTokens: 0,
+              toolsTokens: 0,
+              summaryTokens: 0,
+              conversationTokens: 0,
+              toolIoTokens: 0,
+              mediaTokens: 0,
+            },
+          }),
+        }}
+      />,
+    );
+
+    await user.click(screen.getByRole("button", { name: /上下文\s*12%/ }));
+    const dialog = screen.getByRole("dialog", { name: "上下文占用" });
+    expect(within(dialog).getByText("12,000 / 100,000")).toBeInTheDocument();
+    expect(dialog.querySelector("[data-context-breakdown]")).toBeNull();
   });
 
   it("非破坏性压缩分界线默认收折，点击原位展开显示摘要正文、保留重点与涉及文件", async () => {

@@ -13,13 +13,14 @@ import {
 import { formatTokenCount } from "../timeline/step-format";
 
 import {
+  buildContextBreakdownItems,
   computeContextUsageBar,
   formatContextUsagePercent,
   resolveContextPressureLevel,
   type ContextPressureLevel,
 } from "./compaction-helpers";
 
-const MAX_POPOVER_HEIGHT = 360;
+const MAX_POPOVER_HEIGHT = 440;
 const MIN_POPOVER_HEIGHT = 180;
 const CONTEXT_POPOVER_PREFERRED_WIDTH = 288;
 
@@ -41,7 +42,7 @@ const BAR_PRIMARY_CLASS: Record<ContextPressureLevel, string> = {
 };
 
 /**
- * 输入舱下方会话指标带中的「上下文」交互微项与向上弹出的精简只读上下文占用浮层（T-085 / T-120 / ADR-0025）。
+ * 输入舱下方会话指标带中的「上下文」交互微项与向上弹出的只读上下文占用与六模块估算浮层（T-085 / T-120 / T-127 / ADR-0025）。
  */
 function ContextStatusPopoverContent({ status, active = true }: ContextStatusPopoverProps) {
   const [open, setOpen] = useState(false);
@@ -106,6 +107,7 @@ function ContextStatusPopoverContent({ status, active = true }: ContextStatusPop
     ? resolveContextPressureLevel(status)
     : "normal";
   const usageBar = windowKnown ? computeContextUsageBar(status) : null;
+  const breakdownItems = buildContextBreakdownItems(status);
   const summaryTitle = windowKnown
     ? `上下文占用 ${usedLabel} / ${windowLabel} tokens`
     : `上下文已用 ${usedLabel} tokens（当前模型未对齐上下文窗口上限）`;
@@ -208,6 +210,39 @@ function ContextStatusPopoverContent({ status, active = true }: ContextStatusPop
                 当前模型未对齐上下文窗口上限，可在设置中为模型覆写上下文窗口。
               </p>
             </>
+          )}
+
+          {breakdownItems.length > 0 && (
+            <div data-context-breakdown className="mt-2.5 border-t border-hairline pt-2">
+              <div className="flex items-baseline justify-between gap-2 text-meta text-fg-secondary">
+                <span>模块构成</span>
+                <span>估算占比</span>
+              </div>
+              <ul className="mt-1.5 space-y-2 text-meta tabular-nums">
+                {breakdownItems.map((item) => (
+                  <li key={item.key} data-context-breakdown-item={item.key}>
+                    <div className="flex items-baseline justify-between gap-2">
+                      <span className="text-fg-secondary">{item.label}</span>
+                      <span className="flex items-baseline gap-1.5">
+                        <span className="font-medium text-fg">{formatTokenCount(item.tokens)}</span>
+                        <span className="min-w-9 text-right text-fg-secondary">
+                          {item.shareLabel}
+                        </span>
+                      </span>
+                    </div>
+                    <div
+                      aria-hidden
+                      className="mt-1 h-1 w-full overflow-hidden rounded-full bg-control-track"
+                    >
+                      <div
+                        className="h-full rounded-full bg-fg-secondary"
+                        style={{ width: `${item.sharePercent}%` }}
+                      />
+                    </div>
+                  </li>
+                ))}
+              </ul>
+            </div>
           )}
 
           {(status.appliedMicroPrune || status.appliedHardTruncate) && (
