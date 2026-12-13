@@ -20,12 +20,12 @@ task: T-135
   - `crates/storage-sqlite` & `crates/agent-runtime::InMemoryStorage`：删除 `inspect_attachment` 实现（`storage-sqlite/src/{attachments.rs, lib.rs}`、`memory_storage/{mod.rs, attachments.rs}`）及 `storage_sqlite.rs`、`memory_storage_parity.rs` 中对应 `inspect_attachment` 断言；`memory_storage/attachments.rs` 在模块内保留基于已有 `sha2` 的简洁 `sha256_hex` 辅助函数。
   - `crates/agent-runtime`：
     - 删除 `src/runtime/image_cache.rs`、`src/runtime/image_hydration/budget.rs` 与 `src/runtime/tests/image_cache_and_snapshot.rs`（同步更新 `src/runtime/mod.rs`、`src/runtime/tests.rs`）；
-    - `src/runtime/image_prepare.rs`、`src/runtime/image_hydration/{mod.rs, render.rs}` 与 `src/runtime/tests/image_budget_and_scaling.rs` 移除 `OutboundImageCache`、`TurnLocalImageSnapshots`、`inspect_attachment` 与 `SecondaryTier1`/`SecondaryTier2`/`EncodeProfileKey` 离散档位逻辑，回退为单步无缓存直接水化（`DEFAULT_OUTBOUND_IMAGE_MAX_DIM` 等剩余 `#254` 缩放链路交由 `T-136` 整体拆除）；
+    - `src/runtime/image_prepare.rs`、`src/runtime/image_hydration/{mod.rs, render.rs}` 与 `src/runtime/tests/image_budget_and_scaling.rs` 移除 `OutboundImageCache`、`TurnLocalImageSnapshots`、`inspect_attachment` 与 `SecondaryTier1`/`SecondaryTier2`/`EncodeProfileKey` 离散档位逻辑，回退为单步无缓存直接水化（按需发送尺寸规则、历史图静默淘汰与流前重试循环交由 `T-136` 收敛与拆除）；
     - `src/runtime/image_intake.rs` 删除 `verify_protected_image_path_only` 与 `SafeReadImageBytes.canonical_path`；
     - `src/runtime/state.rs`、`src/approval/assembly.rs`、`src/runtime/turn_runner.rs` 与 `src/runtime/turn_runner/prep.rs` 移除 `outbound_image_cache`、`TurnLocalImageSnapshots` 与 `local_image_snapshot_recorder` 装配；
     - `tests/chat_bridge/image_attachments.rs` 删除 `read_tool_same_step_mutation_keeps_snapshot_and_cross_step_reread_updates_pixels`。
 - 不做：
-  - 不在此波卸载 `image` 依赖、不改 `image_prepare.rs` 主体缩放与流前降级循环（交 `T-136`）；不改动 IPC DTO、`Cargo.lock`（`sha2` 暂留服务 `memory_storage`）或前端代码。
+  - 不在此波修改 `image_prepare.rs` 主体按需编解码、流前拒图重试循环与估算公式（交 `T-136` 收敛）；不改动 IPC DTO、`Cargo.lock`（`sha2` 暂留服务 `memory_storage`）或前端代码。
 
 ## 行为规格
 

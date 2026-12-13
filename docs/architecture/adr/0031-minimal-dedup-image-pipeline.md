@@ -7,44 +7,42 @@ updated: 2026-12-13
 
 ## 背景
 
-[ADR-0030](0030-multimodal-image-attachments-and-retention.md) 及其演进 PR（`#254`/原 T-133、`#255`/原 T-134）积累了过多复杂机制：后端引入 `image` crate 执行协议预算判定、服务端缩放与动图 GIF 首帧静态化、两档离散压小、64 MiB `OutboundImageCache`、同轮 `LocalFile` 内存快照 `CapturedLocalImage`、流前 400/413/422 图片拒收降级循环、按尺寸/协议估算 Token；同时底层还存在 `LocalFile`/`Attachment` 双轨分裂、`session_attachments` 冗余字段、跨轮 `#N` 回注、`watch_image_drops` 私有通道与 200 余行多级 TOCTOU 祖先目录校验、`get_attachment_data` Base64 IPC 与前端 64 项缓存池、`DetailOpenProvider`、`ImageReferencePopover`/`remarkImageRefs` 及标签堆砌。首个正式版本前不做迁移与兼容，拆分为 [T-135](../../specs/T-135-revert-image-snapshot-cache-and-tiers.md)～[T-142](../../specs/T-142-schema-v13-dedup-storage-and-filename-removal.md) 彻底精简重构（全部落地后将 ADR-0030 标为 `superseded`）。
+[ADR-0030](0030-multimodal-image-attachments-and-retention.md) 及其演进 PR（`#254`/原 T-133、`#255`/原 T-134）积累了过多复杂机制：同轮内存快照、64 MiB 跨步缓存、两档离散压小、流前图片拒收自动重试循环、历史图静默淘汰、估算器与编码器独立缩放产生的偏差、`LocalFile`/`Attachment` 双轨分裂、`session_attachments` 冗余字段、跨轮 `#N` 回注、200 余行多级 TOCTOU 祖先遍历、`watch_image_drops`、`get_attachment_data` Base64 IPC、前端 Canvas 提前缩小原图以及输入舱/气泡/详情页的标签堆砌。首个正式版本前不做兼容，拆分为 [T-135](../../specs/T-135-revert-image-snapshot-cache-and-tiers.md)～[T-143](../../specs/T-143-raw-blob-intake-and-final-validation.md) 收敛为“导入保存原件 + 发送前按需最小处理”的极简单轨方案（全部落地后将 ADR-0030 标为 `superseded`）。
 
 ## 决策
 
-1. **回退后端服务端缩放/预算/缓存/快照并保留前端 EXIF 缩放**
-   - 精简回退 `#255`（[T-135](../../specs/T-135-revert-image-snapshot-cache-and-tiers.md)）与 `#254`（[T-136](../../specs/T-136-revert-image-budget-scaling-and-fallback.md)）：移除同轮 `CapturedLocalImage`/`LocalImageSnapshotRecorder`、`Storage::inspect_attachment`、64 MiB `OutboundImageCache`、两档离散压小、`image_prepare.rs`、`image_hydration/{mod, render, budget}.rs`（收敛回轻量单文件 `image_hydration.rs`）、流前图片拒收重试循环、`provider-common` 图片错误码归一化与按尺寸/协议公式估算；卸载 `crates/agent-runtime` 的 `image` crate 依赖，恢复 `context-manager` 固定 `IMAGE_TOKEN_ESTIMATE = 1600`。
-   - 保留 `#253` 中前端 Canvas 基于 `naturalWidth`/`naturalHeight` 的 EXIF 方向缩放（`<= 2048px`、`<= 5 MiB`，GIF 直通，单消息 `<= 10` 张）；`#253` 中服务于 64 项缓存池的淘汰重拉逻辑与重编码后缀同步随缓存池及 `filename` 一并淘汰（[T-141](../../specs/T-141-attachment-url-cutover-and-drop-get-data.md)、[T-142](../../specs/T-142-schema-v13-dedup-storage-and-filename-removal.md)）。
+1. **导入保存原件、精确字节去重与双口径上限**
+   - **去重承诺**：仅对应用收到的原始字节完全一致的图片去重只存一份（文件选择、桌面拖放与 `tool-fs::read` 读取同一未改动磁盘文件必得同一 `SHA-256` 并复用原件；剪贴板粘贴图可能已被 OS 重编码，不保证与磁盘原件同哈希，不引入感知哈希）。
+   - **分开两个上限**：用户原件入库上限 `MAX_USER_IMAGE_BYTES = 20 MiB`，工具 `read` 读图上限 `MAX_TOOL_IMAGE_BYTES = 5 MiB`，发送副本默认不超过 `5 MiB`（`MAX_OUTBOUND_IMAGE_BYTES`）并服从更严协议接口上限；超限直接拒收并明确报错。
+   - **原件直入库与零大图往返（[T-143](../../specs/T-143-raw-blob-intake-and-final-validation.md)）**：彻底移除前端 Canvas 缩放与三档重编码流水线（避免提前缩小导致与 `read` 哈希分叉或切换高分模型丢失细节，预览副本绝不入库）。`pick_image_files` 与 `read_image_files` 在 Rust 端完成校验后直接写入 `attachments/{sha256}.{ext}` 与 `attachment_blobs`（仅返 `{ sha256, mediaType, width, height, byteSize }`），前端经 `attachmentUrl` 预览；`send_message` 对文件/拖放直接传 `BlobRef { sha256 }`，仅剪贴板粘贴与非桌面文件选择传 `Inline` 原始字节入库。`delete_session`/`rewind_session` 仅回收本次释放的 `sha256` 中引用归零者，启动全局清扫对新建宽限期内的零引用 `attachment_blobs` 跳过回收，防未提交草稿被误删；发送时若 `sha256` 缺失则明确报错并保留草稿与图片顺序。
 
-2. **所有图片统一 SHA-256 单轨去重存储与 Schema v13**
-   - 用户上传/粘贴/拖拽、`tool-fs::read` 及未来任何产图工具返回的图片，统一按原始字节 SHA-256 存入 `<db_parent>/attachments/{sha256}.{ext}`，跨会话跨来源全局只存一份原件。
-   - 保持零循环分层（[ADR-0003](0003-layering-enforcement.md)）：`agent-core::ir::image` 提供纯 Rust `encode_base64`/`decode_base64_strict`，`tool-fs::read` 魔数校验后输出 `ToolResultContent::Image(ImageSource::Base64 { .. })`，由 `agent-core::runtime::tool_image_ext` 全路径外置为单一结构体 `ToolImageRef { sha256, media_type, width, height, byte_size }`；彻底删除 `ToolImageRef::LocalFile`、`AttachmentOrigin`、拼接 ID 与全部 `filename` 元数据（图片首轮空文本标题回退 `"图片消息"`）。
-   - SQLite 升至 `CURRENT_SCHEMA_VERSION = 13`（直接删库重建）：删 `sessions.attachment_seq_counter`；`attachment_blobs(sha256 PRIMARY KEY, media_type, byte_size, width, height, created_at_ms)` 与 `session_attachments(session_id, message_seq, sha256, PRIMARY KEY(session_id, message_seq, sha256))`（外键 `session_id ON DELETE CASCADE`、`sha256 REFERENCES attachment_blobs(sha256)`，写入用 `INSERT OR IGNORE`）；`messages`/`traces` 依然严禁落盘 Base64。`ContentBlock::ImageRef` 先在 [T-141](../../specs/T-141-attachment-url-cutover-and-drop-get-data.md) 增补 `sha256` 解耦前端切流，再随 [T-142](../../specs/T-142-schema-v13-dedup-storage-and-filename-removal.md) Schema v13 删除 `attachment_id`/`seq_no`/`filename` 旧字段。
-   - 清理收敛为 2 层 + 启动清扫：① `delete_session`/`rewind_session` 立即删关联行并回收零引用 blob 与磁盘文件；② 启动异步执行 `500 MiB` 配额静默 LRU（跳过运行中会话，按 `sessions.updated_at_ms ASC` 删最旧会话关联行并回收零引用 blob）+ 清扫 `.tmp` 与孤儿磁盘文件。
+2. **最小发送前处理与统一尺寸估算（保留最小 `image` crate）**
+   - **只删复杂状态机，保留必要编解码能力**：在 [T-135](../../specs/T-135-revert-image-snapshot-cache-and-tiers.md)、[T-136](../../specs/T-136-revert-image-budget-scaling-and-fallback.md) 中删除同轮 `CapturedLocalImage`、`Storage::inspect_attachment`、64 MiB `OutboundImageCache`、两档离散压小、流前图片拒收重试循环、`provider-common` 图片错误码归一化及历史图静默淘汰。继续在 `agent-runtime` 保留最小纯 Rust `image` crate 依赖（`agent-core` 仍严禁像素解码依赖）。
+   - **三步发送前处理（用户图与工具图共用）**：① Fast-path 检查格式（静态 GIF）、尺寸、EXIF 方向与字节数，全部满足目标发送要求时跳过解码直接复用原字节；② 不满足时仅在内存中一次性等比缩放为完整画面（保留 EXIF 方向校正、透明通道处理、动图 GIF 首帧静态化及像素/解码内存上限；未知模型沿用保守默认长边 `DEFAULT_OUTBOUND_IMAGE_MAX_DIM = 2000`，不猜测高清能力；不持久化发送副本、不建跨步缓存）；③ 单图合规后核对整请求张数与总编码字节，超限直接拒绝报错并保留前端草稿与待发图片顺序（送审提交前校验 + `ImageHydrationHook` 兜底拒绝，不做自动重试与静默淘汰）。
+   - **统一估算基准**：目标发送尺寸纯函数（`outbound_image_max_edge` / `compute_outbound_image_dimensions`）统一收口在零依赖 `agent-core::ir::image`，由 `agent-runtime::image_prepare` 与 `context-manager::estimate` 共用；`estimate` 按最终发送宽高与已知模型规则估算，仅缺尺寸或缺已知规则时回退 `IMAGE_TOKEN_ESTIMATE = 1600`，不另设固定图片 Token 配额。
 
-3. **单条消息内 1-based 局部编号与统一水化**
-   - 移除 `attachment_seq_counter`、`seq_no`、`SendMessageInput.referenced_attachment_ids`、`reattached`、`ImageReferencePopover`、`remarkImageRefs`、双向悬停高亮及灯箱历史引用按钮。
-   - `ImageHydrationHook` 仅对每条 `Role::User` 消息内图片按序插 `[Image 1]`、`[Image 2]`，所有 `Role::User` 与 `Role::Tool` 图片统一调用 `Storage::load_attachment_blob(&sha256)` 水化（缺失降级占位）。保留 `supportsVision === false` 发送阻断与降级（自定义 `None` 仍放行）、OpenAI Chat 工具图聚合为后续 `user` 消息、OpenAI Responses `input_image`、Anthropic 原生 `image` 与 `context-manager` 第 1 层 `micro_prune`。
+3. **统一 `ToolImageRef`、Schema v13 与单条消息 `[Image N]`**
+   - `tool-fs::read` 保留像素炸弹与 `5 MiB` 校验并产出 `ImageSource::Base64`，由 `agent-core::runtime::tool_image_ext` 统一外置为单一结构体 `ToolImageRef { sha256, media_type, width, height, byte_size }`（取消 `LocalFile`/`Attachment` 分裂）。
+   - SQLite 升至 Schema v13（不写迁移直接重建）：`sessions` 删 `attachment_seq_counter`；`session_attachments(session_id, message_seq, sha256)` 仅存联合主键与双外键（`ON DELETE CASCADE` / `REFERENCES attachment_blobs(sha256)`，`INSERT OR IGNORE`）；全链路删除 `filename`（空文本首轮图片会话标题回退 `"图片消息"`）；`ContentBlock::ImageRef` 先在 [T-141](../../specs/T-141-attachment-url-cutover-and-drop-get-data.md) 补 `#[serde(default)] sha256` 再随 [T-142](../../specs/T-142-schema-v13-dedup-storage-and-filename-removal.md) Schema v13 删旧字段；清理收敛为 `delete`/`rewind` 零引用回收 + 启动异步 `500 MiB` `updated_at_ms ASC` LRU（跳运行中会话及未提交宽限期）+ `.tmp`/孤儿清扫。
+   - 删 `referenced_attachment_ids`、`reattached`、`ImageReferencePopover` 与 `remarkImageRefs`；`ImageHydrationHook` 仅对每条 `Role::User` 内图片从 `1` 编号插 `[Image 1]`、`[Image 2]`，所有图片统一调用 `Storage::load_attachment_blob(&sha256)` 水化（缺失降级占位）；保留 `supportsVision === false` 阻断降级（`None` 放行）、三协议工具图编码与 `micro_prune`。
 
-4. **Tauri 自定义受控协议 `attachment://` 与极简桌面拖拽**
-   - 通过 `register_uri_scheme_protocol("attachment", ...)` 只读提供 `<db_parent>/attachments/{64位小写hex}.{png|jpg|webp|gif}`（返回 `Content-Type`、`Cache-Control: public, max-age=31536000, immutable` 与 `X-Content-Type-Options: nosniff`，非法或缺失返回 `404`），更新 `tauri.conf.json` CSP `img-src 'self' attachment: http://attachment.localhost asset: data:`；在首个消费波（[T-139](../../specs/T-139-single-track-tool-images-and-timeline-view.md)）导出带安全守卫的 `attachmentUrl(sha256, mediaType): string | null`（校验 64 位小写 hex、受支持光栅 MIME 及 `isTauriDesktop() && typeof win.__TAURI_INTERNALS__?.convertFileSrc === "function"`，不满足时返回 `null` 由组件安全降级）并同步删除 `DetailOpenProvider`，再于 [T-141](../../specs/T-141-attachment-url-cutover-and-drop-get-data.md) 删 `get_attachment_data`（39 -> 38 命令）与前端 64 项缓存池。
-   - 删 `watch_image_drops`、`ImageDropEventDto` 及 `image_intake.rs` 200 余行多级 TOCTOU 祖先遍历、macOS 根别名特判与 `read_verified_image_bytes`（随 `LocalFile` 退场同步瘦身），收口为拒绝空白与 `.`/`..` 片段、对叶文件以 `symlink_metadata` 拦截符号链接/重解析点、由单次 `fs::canonicalize` 展开中间目录（天然兼容 macOS `/var`/`/tmp`）并对真实规范目标复核 `protected_paths`、`20 MiB` 限额与 `inspect_image_bytes` 魔数；仅在 `src/services/chat.ts` 调用 `getCurrentWebview().onDragDropEvent` -> `read_image_files(paths)`，`capabilities/default.json` 仅向 `main` 授予 `"core:event:allow-listen"` 与 `"core:event:allow-unlisten"`（严禁 `allow-emit*`/`default`/`*`）。
-
-5. **极简克制的前端 UI**
-   - 遵循 [设计令牌](../../design/tokens.md) 与 [反模式清单](../../design/anti-patterns.md)：输入舱仅保留紧凑圆角方图（角标 `1`/`2`/`3` + `×`，点击插 `"图 N "`，去文件名药丸）；用户气泡仅保留圆角缩略图（`>= 2` 张显角标）；点击用户图与 `read` 工具详情共用极简 `Dialog` 灯箱；工具详情直连 `<img src={attachmentUrl(...)} loading="lazy" />` + 简洁路径，404 由 `onError` 切到紧凑 `"图片不可用"` 占位块，双向清理 `formatAttachmentBytes`。
+4. **Tauri 受控协议 `attachment://`、原生拖拽与极简 UI**
+   - 注册 `register_uri_scheme_protocol("attachment", ...)`（`GET /{64hex}.{png|jpg|webp|gif}`，带 `immutable` 缓存头与 `404` 边界）及 CSP `img-src 'self' attachment: http://attachment.localhost asset: data:`；在首个消费波（[T-139](../../specs/T-139-single-track-tool-images-and-timeline-view.md)）导出带安全守卫返回 `string | null` 的 `attachmentUrl` 并删 `DetailOpenProvider`；[T-141](../../specs/T-141-attachment-url-cutover-and-drop-get-data.md) 删 `get_attachment_data`（39 -> 38 命令）与 64 项前端缓存池。
+   - 删 `watch_image_drops`、`ImageDropEventDto` 与 `image_intake.rs` 200 余行祖先遍历及 `read_verified_image_bytes`（[T-139](../../specs/T-139-single-track-tool-images-and-timeline-view.md) 随 `LocalFile` 退场收口为叶文件 `symlink_metadata` + 中间目录单次 `fs::canonicalize` + `protected_paths`）；仅在 `src/services/chat.ts` 用 `getCurrentWebview().onDragDropEvent` -> `read_image_files`，`capabilities/default.json` 仅向 `main` 授予 `"core:event:allow-listen"` 与 `"core:event:allow-unlisten"`。
+   - 遵循 [设计令牌](../../design/tokens.md) 与 [反模式清单](../../design/anti-patterns.md)：输入舱仅圆角方图（角标 `1`/`2`/`3` + `×`，点击插 `"图 N "`，去文件名），用户气泡干净缩略图（`>= 2` 张显角标），点击气泡与 `read` 详情共用极简 `Dialog` 灯箱，404 由 `onError` 切紧凑 `"图片不可用"`，双向清理 `formatAttachmentBytes`。
 
 ## 备选方案与放弃原因
 
-1. **保留服务端 `image` 缩放、64 MiB 缓存与流前降级循环**：需长期维护 6,000 余行重型编解码/两档压缩/同轮快照状态机并绑定 `image` 传递依赖，与桌面助手按需原图缩放及单轨设计背离。
-2. **保留 `watch_image_drops` 私有 `Channel`**：避免放开 `core:event:allow-listen/unlisten`，但需维持独立 `Channel` 槽与窗口事件桥接；在禁用 `emit*`/`*`、全仓禁导 `@tauri-apps/api/event`、严格 CSP 与 `read_image_files` 光栅校验下可控。
+1. **完全卸载 Rust `image` crate 并退回固定 1600 估算**：一旦取消前端提前压缩又去掉服务端按需缩放，高分辨率图片将无法按各模型规则生成合规发送副本且上下文估算失真；保留最小 `image` crate 并在 fast-path 跳过合规原图是最轻平衡。
+2. **仅由前端 Canvas 提前压缩到 `2048px`**：会破坏原件留存与跨来源同文件 SHA-256 去重，且切换高分辨率模型后无法重新读取高清原件。
 
 ## 后果（好的和坏的）
 
-- **正向后果**：回退 `#254`/`#255` 约 6,000 行冗余后端代码及 `image` crate，叠加单轨去重与 `attachment://` 渲染改造后净精简幅度极大；消除双份存储、Base64 IPC 往返与跨轮状态耦合。
-- **负向后果与注意点**：① 删除 `agent-core` 红区测试 `image_fallback_loop.rs` 需按 `harness/test-waivers.json` 登记被删测试函数并由人类合并；② 移除服务端降采样后，未压缩大图（`<= 5 MiB`）原样送模依赖客户端选图/粘贴压缩守住 `2048 px` / `5 MiB`。
+- **正向后果**：既保有原件无损留存、严格同字节去重与高精度估算，又剔除缓存/快照/离散档位/重试循环/双轨/Base64 IPC 与标签堆砌等重负；文件选择与拖放实现零 20 MiB 大图跨 IPC 往返。
+- **负向后果与注意点**：① `T-136` 删除红区测试 `image_fallback_loop.rs` 须在 `harness/test-waivers.json` 登记并由人类合并；② 启动孤儿清理须尊重未提交原件宽限窗口，避免误清刚选未发的草稿附件。
 
 ## 如何机械地守住这个决策
 
-- `storage-sqlite` 与 `memory_storage_parity` 锁死 Schema v13 两表外键、`INSERT OR IGNORE`、两层零引用回收、500 MiB `updated_at_ms ASC` LRU、`.tmp`/孤儿清扫与拒绝 Base64 落盘；
-- `agent-core` `manifest.rs`/`layering.rs` 锁死零重依赖（含禁用 `image`/`png`/`gif` 等像素解码库）及 `tool_dispatch` 全路径外置；
-- `src-tauri` `config_contract.rs` 与 `acl.rs` 锁死 38 命令、仅 `allow-listen/unlisten`（`emit*`/`default`/`*` 恒拒绝）与 `attachment://` 404 防穿越边界；
-- `eslint.config.js`、`frontend-hygiene.test.ts`、`bun run ipc:check`、`design-guard` 与 `e2e/step-timeline.spec.ts` 锁死 `@tauri-apps/api/event` 禁用、`onDragDropEvent` 限 `src/services/`、契约零漂移、404 降级展示与亮/暗双模式合规。
+- `agent-core` `manifest.rs`/`layering.rs` 锁死内核零像素库、`IMAGE_LIMIT_CONSTS` 单源定义及 `outbound_image_max_edge` 与估算一致性；
+- `storage-sqlite` 与 `memory_storage_parity` 锁死 Schema v13 外键、`INSERT OR IGNORE`、宽限期防误删、500 MiB LRU 与拒绝 Base64 落盘；
+- `src-tauri` `config_contract.rs`、`acl.rs`、`eslint.config.js`、`frontend-hygiene.test.ts` 与 `e2e/step-timeline.spec.ts` 锁死 38 命令、仅 `allow-listen/unlisten`、`attachment://` 404 防穿越与 `@tauri-apps/api/event` 全仓禁用。

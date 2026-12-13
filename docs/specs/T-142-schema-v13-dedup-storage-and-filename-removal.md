@@ -22,10 +22,9 @@ task: T-142
     - `attachment_cleanup.rs` 收敛为 2 层与启动孤儿清扫：① `delete_session`/`rewind_session` 立即删关联行并先删子行再回收零引用 `attachment_blobs` 与磁盘文件；② 启动异步执行 `500 MiB` 配额 LRU（跳过 `running_session_ids`，按 `sessions.updated_at_ms ASC` 删最旧会话关联行并回收零引用 blob）+ 清扫 `.tmp` 与孤儿文件；
     - `sessions.rs` 与 `snapshots.rs` 删除 `attachment_seq_counter` 读写与回退重算。
   - `crates/agent-runtime`：`memory_storage/*` 与 Schema v13 精确对拍；`image_intake.rs`、`turn_runner.rs` 与 `prep.rs` 移除 `NewAttachment.filename` 与 `sanitize_attachment_filename` 调用；将 `attachment_ops.rs` 剩余的 `ChatRuntime::cleanup_attachments_now` 与 `ChatRuntime::intake_image_files` 收拢至 `image_intake.rs`（保持 `ChatRuntime` 方法签名与 `src-tauri` 调用不变）后再删除 `attachment_ops.rs`。
-  - `crates/runtime-dto/src/attachments.rs`、`src/types/ipc-chat.generated.ts`、`src/types/ui-chat.ts`、`src/features/chat/attachments/{image-attachments.ts, use-composer-attachments.ts}`、`src/features/chat/state/use-chat-stream-runner.ts` 与测试/mock（含 `image-attachments.test.{ts,tsx}`、`use-chat-stream-runner.test.tsx`、`src/test/tauri-mock/session-stream.ts`）：从 `ImageAttachmentInput` 与 `PickedImageFileDto` 移除 `filename` 并执行 `bun run ipc:sync`；移除 `image-attachments.ts` 的 `alignFilenameExtension`、`makePending` 与错误提示中的 `filename`（保留 `#253` 基于 `naturalWidth`/`naturalHeight` 的 EXIF 方向缩放及对应单测）与 `PendingImageAttachment.filename` / mock 残余 `filename`（零 React JSX 修改）。
-  - 完成后更新文档状态：将 `docs/architecture/adr/0030-multimodal-image-attachments-and-retention.md` 标为 `superseded`，将 `ADR-0031` 标为 `accepted`，并将执行计划移至 `docs/exec-plans/completed/`。
+  - `crates/runtime-dto/src/attachments.rs`、`src/types/ipc-chat.generated.ts`、`src/types/ui-chat.ts`、`src/features/chat/attachments/{image-attachments.ts, use-composer-attachments.ts}`、`src/features/chat/state/use-chat-stream-runner.ts` 与测试/mock（含 `image-attachments.test.{ts,tsx}`、`use-chat-stream-runner.test.tsx`、`src/test/tauri-mock/session-stream.ts`）：从 `ImageAttachmentInput` 与 `PickedImageFileDto` 移除 `filename` 并执行 `bun run ipc:sync`；移除 `image-attachments.ts` 的 `alignFilenameExtension`、`makePending` 与错误提示中的 `filename`（Canvas EXIF 方向缩放流水线暂留至 `T-143` 切换原件直入库时一并移除）与 `PendingImageAttachment.filename` / mock 残余 `filename`（零 React JSX 修改）。
 - 不做：
-  - 不编写 v12 -> v13 数据迁移逻辑；不修改 React UI 视觉布局。
+  - 不编写 v12 -> v13 数据迁移逻辑；不修改 React UI 视觉布局；不在此波切换 20 MiB 原件直入库、移除前端 Canvas 缩放及归档 ADR/执行计划（归 `T-143` 收尾）。
 
 ## 行为规格
 
@@ -43,7 +42,7 @@ task: T-142
 
 ## 设计要点
 
-- 待所有旧字段、旧 SPI 与 `filename` 同步清除后再收尾 ADR-0030 为 `superseded`，确保迁移前后的单轨收口一次成形、不遗留任何无用字段或空壳模块。
+- 待 `T-142` 先完成 Schema v13 与全链路 `filename` 清除后，再由 `T-143` 统一落地原件直入库与文档归档，控制单波 PR 体积并消除中间字段残留。
 
 ## 待澄清
 
