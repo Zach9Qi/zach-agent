@@ -1,6 +1,6 @@
 ---
 status: active
-updated: 2026-12-10
+updated: 2026-12-13
 ---
 
 # 可程序化架构与代码质量约束清单（Harness 接入指南）
@@ -39,7 +39,7 @@ updated: 2026-12-10
 |---|---|---|---|
 | `G-10` | React render 期无守卫同步 `setState` 与基础 UI 越界查业务 DOM | 1) 依托已接入的 `eslint-plugin-react-hooks` 官方规则拦截渲染期无条件/非派生 `setState`（不粗暴拦截 React 官方文档认可的 `if (prop !== prevProp)` 派生重置模式）；2) `arch-guard.js` 仅禁止 `src/lib/ui/` 中调用 `document.querySelector*` 查询除 `label[for=...]` 外（`select.tsx:116` 无障碍关联白名单）的外部全局 DOM（允许在组件自身 `ref.current.querySelector*` 内查询，兼容 `select.tsx:229` 与 `dialog.tsx:47`） | `eslint.config.js` + `harness/eslint/arch-guard.js` |
 | `G-11` | 审批引擎与运行期豁免按内置工具名硬编码分支，阻断 M2 插件/MCP | 去注释源码结构测试同时扫描字面量（`"file_read"`/`"terminal_exec"` 等）与常量（`TOOL_FILE_*`/`TOOL_TERMINAL_EXEC`），精准限定作用域：`crates/approval-policy/src/` 全部生产代码，以及 `crates/agent-runtime/src/approval/` 中的运行期决策与会话豁免模块（`SessionApprovalStore`/`SessionApprovalHook`/`validate_always_upgrade`/`is_eligible_for_session_always`）；将读取冻结 IPC `BuiltinToolDefaultsDto` 构造默认规则的映射层隔离到独立装配函数作为唯一白名单位置 | `src-tauri/tests/{layering,workspace_layering}.rs` |
-| `G-12` | 生产代码静默吞错（`let _ = fallible()`）与零散锁中毒忽略 | 仅对**生产目标**（`--lib --bins`，避免误杀测试文件）启用 `-D clippy::let_underscore_must_use`（`src-tauri/src/commands.rs` 仅豁免 Tauri 宏展开并由 `layering.rs` 锁死零手写 `let _ =`）；最佳努力资源清理改为显式具名 `agent_core::ignore_cleanup_err(res)`；`unwrap_or_else(\|p\| p.into_inner())` 收敛为 `agent_core::{lock,read,write}_unpoisoned` 并由 `workspace_layering.rs` 禁止散落写法 | `crates/agent-core/src/sync.rs` + `harness/bin/hx.py` + `src-tauri/tests/{layering,workspace_layering}.rs` |
+| `G-12` | 生产代码静默吞错（`let _ = fallible()`）与零散锁中毒忽略 | 各 workspace crate 根入口（`lib.rs`/`main.rs`）声明 `#![cfg_attr(not(test), deny(clippy::let_underscore_must_use))]`（由 `workspace_layering.rs` 锁死全覆盖），随单遍 `cargo clippy --workspace --all-targets -- -D warnings` 仅对生产目标生效（`src-tauri/src/commands.rs` 仅豁免 Tauri 宏展开并由 `layering.rs` 锁死零手写 `let _ =`）；最佳努力资源清理改为显式具名 `agent_core::ignore_cleanup_err(res)`；`unwrap_or_else(\|p\| p.into_inner())` 收敛为 `agent_core::{lock,read,write}_unpoisoned` 并由 `workspace_layering.rs` 禁止散落写法 | `crates/agent-core/src/sync.rs` + 各 crate 入口 + `src-tauri/tests/{layering,workspace_layering}.rs` |
 
 ## 五、接入顺序与 `hx gate` 集成方式
 
@@ -49,7 +49,7 @@ updated: 2026-12-10
 2. **独立 harness PR 接入静态门禁**：
    - 在 `harness/bin/lib/checks.py` 新增 `check_arch(policy)`（落地 `G-04` 文件行数棘轮与 `G-09` CSS 渐变检查），暴露 `hx check arch` 并接入 `hx gate --fast`。
    - 新增 `harness/eslint/arch-guard.js` 并配 `src/test/arch-guard.test.ts` 正反用例，落地 `G-03`、`G-06`、`G-10`。
-   - 新增根目录 `clippy.toml` 并在 `hx.py` 生产目标 clippy 步骤落地 `G-05`、`G-12`。
+   - 新增根目录 `clippy.toml` 与各 crate 根入口 `#![cfg_attr(not(test), deny(clippy::let_underscore_must_use))]`，随单遍 `rs-clippy` 落地 `G-05`、`G-12`。
 3. **里程碑复盘校准**：每个里程碑结束收缩 `arch-baseline.json` 棘轮基线；连续两个里程碑零命中的规则评估精简。新增结构守卫须遵循 [测试策略](testing-strategy.md)——优先复用 Cargo 元数据、Clippy、ESLint 或单份共享入口，禁止跨 crate 复制词法器与元测试，也不以文本扫描锁死内部私有函数名。
 
 ## 六、边界：不适合程序化、保留给 `reviewer` 的审查项

@@ -210,15 +210,11 @@ _FRONTEND_STEPS = (
 )
 _RUST_STEPS = (
     ("rs-fmt", ["cargo", "fmt", "--all", "--", "--check"], True),
-    # 生产函数行数上限（clippy::too_many_lines）已通过根 Cargo.toml [workspace.lints.clippy] 纳入全目标 Clippy，
-    # 生产源码禁止新增 allow 由 hx check arch 棘轮锁死；
-    # G-12 仅对生产目标（--lib --bins）启用 -D clippy::let_underscore_must_use，避免误伤测试文件。
+    # 生产函数行数上限（clippy::too_many_lines）通过根 Cargo.toml [workspace.lints.clippy] 生效，
+    # G-12 生产目标禁吞 must_use（clippy::let_underscore_must_use）通过各 crate 根入口
+    # #![cfg_attr(not(test), deny(clippy::let_underscore_must_use))] 生效（由 workspace_layering 守卫锁死全覆盖），
+    # 合并为单遍全目标 Clippy，消除不同 flags 触发的全仓二次重检与双份 .rmeta 缓存。
     ("rs-clippy", ["cargo", "clippy", "--workspace", "--all-targets", "--", "-D", "warnings"], False),
-    (
-        "rs-clippy-prod",
-        ["cargo", "clippy", "--workspace", "--lib", "--bins", "--", "-D", "warnings", "-D", "clippy::let_underscore_must_use"],
-        False,
-    ),
     ("rs-test", ["cargo", "test", "--workspace"], False),
 )
 _IPC_CONTRACT_STEPS = (

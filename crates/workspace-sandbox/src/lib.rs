@@ -1,4 +1,5 @@
 #![forbid(unsafe_code)]
+#![cfg_attr(not(test), deny(clippy::let_underscore_must_use))]
 //! `workspace-sandbox`：跨平台工作区路径边界校验、glob 通配匹配与禁用路径模式引擎（见 ADR-0009、ADR-0020）。
 //!
 //! 零 `agent-core`、`approval-policy`、数据库、异步运行时与桌面壳依赖，

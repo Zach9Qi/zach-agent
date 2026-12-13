@@ -29,7 +29,7 @@ const MIN_PTY_COLS: u16 = 20;
 const MAX_PTY_COLS: u16 = 500;
 const MIN_PTY_ROWS: u16 = 5;
 const MAX_PTY_ROWS: u16 = 200;
-pub(super) const AWAITING_INPUT_IDLE_THRESHOLD: Duration = Duration::from_secs(3);
+pub(crate) const AWAITING_INPUT_IDLE_THRESHOLD: Duration = Duration::from_secs(3);
 /// 单个交互终端订阅者输出流有界缓冲容量（512 × 8 KiB ≈ 4 MiB），防止僵死消费者无界占内存。
 pub(crate) const STREAM_SUBSCRIBER_CHANNEL_CAPACITY: usize = 512;
 
@@ -83,6 +83,7 @@ impl TerminalSession {
         terminal_id: String,
         opts: CreateSessionOptions,
         registry_tx: broadcast::Sender<TerminalRegistryEvent>,
+        awaiting_input_threshold: Duration,
     ) -> Result<Arc<Self>, PtyError> {
         let (cols, rows) = clamp_dimensions(opts.cols, opts.rows);
         let plan = build_launch_plan(&opts.shell)
@@ -156,7 +157,7 @@ impl TerminalSession {
             master: Arc::new(Mutex::new(Some(pair.master))),
             process: Mutex::new(Some(proc_handle)),
             closing: Arc::new(AtomicBool::new(false)),
-            awaiting_input_threshold: AWAITING_INPUT_IDLE_THRESHOLD,
+            awaiting_input_threshold,
             registry_tx,
             threads: Mutex::new(Vec::new()),
             _temp_dir: Mutex::new(plan.temp_dir),

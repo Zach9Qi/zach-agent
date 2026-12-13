@@ -1,3 +1,4 @@
+#![cfg_attr(not(test), deny(clippy::let_underscore_must_use))]
 //! 单文件 SQLite 会话与 Trace 存储插件（见 ADR-0008、ADR-0011、ADR-0012）。
 //!
 //! 实现 `agent_core::Storage` 全部异步方法：通过 `tokio::task::spawn_blocking`
@@ -91,11 +92,27 @@ impl fmt::Debug for SqliteStorage {
 }
 
 impl SqliteStorage {
-    /// 打开或创建单文件 SQLite 数据库，启用 WAL/外键并为空库建当前 Schema。
+    /// 打开或创建单文件 SQLite 数据库，启用 WAL/外键并为空库建当前 Schema（默认 5000ms `busy_timeout`）。
     ///
     /// - 路径为空、纯空白或 `":memory:"` 返回 `CoreError::InvalidInput`；
     /// - 遇到无法打开的文件路径或非当前版本的 Schema（不迁移，须删库重建）返回 `CoreError::Storage`。
     pub fn open(path: impl AsRef<Path>) -> Result<Self, CoreError> {
+        Self::open_with_busy_timeout(path, schema::BUSY_TIMEOUT_MS)
+    }
+
+    /// 打开或创建单文件 SQLite 数据库并显式指定 `busy_timeout`（毫秒，范围 `1..=i32::MAX`）；生产调用请使用 [`Self::open`]。
+    pub fn open_with_busy_timeout(
+        path: impl AsRef<Path>,
+        busy_timeout_ms: u32,
+    ) -> Result<Self, CoreError> {
+        if busy_timeout_ms == 0 || i32::try_from(busy_timeout_ms).is_err() {
+            return Err(CoreError::InvalidInput {
+                message: format!(
+                    "SQLite busy_timeout 必须在 1..={} 毫秒范围内，实际：{busy_timeout_ms}",
+                    i32::MAX
+                ),
+            });
+        }
         let path_ref = path.as_ref();
         if path_ref.as_os_str().is_empty() || path_ref.to_str().is_some_and(|s| s.trim().is_empty())
         {
@@ -118,12 +135,13 @@ impl SqliteStorage {
             message: format!("打开 SQLite 数据库失败: {err}"),
         })?;
         // 附上库文件路径：版本被拒时用户需据此找到并删除本地库。
-        schema::configure_and_init_schema(&mut conn, true).map_err(|err| match err {
-            CoreError::Storage { message } => CoreError::Storage {
-                message: format!("{message}（数据库文件：`{}`）", path_ref.display()),
-            },
-            other => other,
-        })?;
+        schema::configure_and_init_schema_with_busy_timeout(&mut conn, true, busy_timeout_ms)
+            .map_err(|err| match err {
+                CoreError::Storage { message } => CoreError::Storage {
+                    message: format!("{message}（数据库文件：`{}`）", path_ref.display()),
+                },
+                other => other,
+            })?;
         let blobs = BlobStorage::for_db_path(path_ref);
         Ok(Self {
             conn: Arc::new(Mutex::new(conn)),

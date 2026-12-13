@@ -1021,6 +1021,193 @@ pub(super) fn find_let_underscore_must_use_allows(source: &str) -> Vec<usize> {
     hits
 }
 
+/// 校验 crate 根入口文件是否在文件根作用域（`brace_depth == 0`）对生产代码（`not(test)`）
+/// 声明了 `#![cfg_attr(not(test), deny(clippy::let_underscore_must_use))]`。
+pub(super) fn has_prod_let_underscore_must_use_deny(source: &str) -> bool {
+    let toks = prod_tokens(source);
+    let expected: &[TokKind] = &[
+        TokKind::Ident("cfg_attr".to_owned()),
+        TokKind::Punct('('),
+        TokKind::Ident("not".to_owned()),
+        TokKind::Punct('('),
+        TokKind::Ident("test".to_owned()),
+        TokKind::Punct(')'),
+        TokKind::Punct(','),
+        TokKind::Ident("deny".to_owned()),
+        TokKind::Punct('('),
+        TokKind::Ident("clippy".to_owned()),
+        TokKind::Punct(':'),
+        TokKind::Punct(':'),
+        TokKind::Ident("let_underscore_must_use".to_owned()),
+        TokKind::Punct(')'),
+        TokKind::Punct(')'),
+    ];
+    let mut brace_depth = 0usize;
+    let mut i = 0usize;
+    while i < toks.len() {
+        match toks[i].kind {
+            TokKind::Punct('{') => {
+                brace_depth += 1;
+                i += 1;
+                continue;
+            }
+            TokKind::Punct('}') => {
+                brace_depth = brace_depth.saturating_sub(1);
+                i += 1;
+                continue;
+            }
+            TokKind::Punct('#')
+                if brace_depth == 0
+                    && i + 2 < toks.len()
+                    && toks[i + 1].kind == TokKind::Punct('!')
+                    && toks[i + 2].kind == TokKind::Punct('[') =>
+            {
+                let open = i + 2;
+                let close = matching_close(&toks, open).min(toks.len());
+                let body = &toks[open + 1..close];
+                if body.len() == expected.len()
+                    && body.iter().zip(expected).all(|(t, want)| t.kind == *want)
+                {
+                    return true;
+                }
+                i = close + 1;
+                continue;
+            }
+            _ => {}
+        }
+        i += 1;
+    }
+    false
+}
+
+/// 从根 `Cargo.toml` `[workspace].members` 解析全部成员目录（展开 `dir/*` 通配并排除 `[workspace].exclude`）。
+pub(super) fn workspace_member_dirs(root: &Path) -> Vec<PathBuf> {
+    let raw = std::fs::read_to_string(root.join("Cargo.toml")).expect("读取根 Cargo.toml 失败");
+    let doc: Table = raw.parse().expect("解析根 Cargo.toml 失败");
+    let ws = doc
+        .get("workspace")
+        .and_then(Value::as_table)
+        .expect("根 Cargo.toml 缺少 [workspace]");
+    let excluded: BTreeSet<PathBuf> = ws
+        .get("exclude")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(Value::as_str)
+        .map(|s| root.join(s))
+        .collect();
+
+    let mut dirs = BTreeSet::new();
+    for pat in ws
+        .get("members")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(Value::as_str)
+    {
+        if let Some(prefix) = pat.strip_suffix("/*") {
+            let parent = root.join(prefix);
+            if parent.is_dir() {
+                for entry in std::fs::read_dir(&parent).expect("读取 workspace 成员目录失败")
+                {
+                    let p = entry.expect("读取目录项失败").path();
+                    if p.is_dir() && p.join("Cargo.toml").is_file() && !excluded.contains(&p) {
+                        dirs.insert(p);
+                    }
+                }
+            }
+        } else {
+            let p = root.join(pat);
+            if p.join("Cargo.toml").is_file() && !excluded.contains(&p) {
+                dirs.insert(p);
+            }
+        }
+    }
+    dirs.into_iter().collect()
+}
+
+/// 按 Cargo 目标发现规则枚举单个 crate 的全部生产目标根入口（`[lib]`、`[[bin]]` 与自动发现的 `src/lib.rs`、`src/main.rs`、`src/bin/*.rs`、`src/bin/*/main.rs`）。
+pub(super) fn collect_member_prod_entrypoints(member_dir: &Path) -> Vec<PathBuf> {
+    let manifest_path = member_dir.join("Cargo.toml");
+    let raw = std::fs::read_to_string(&manifest_path).expect("读取成员 Cargo.toml 失败");
+    let doc: Table = raw.parse().expect("解析成员 Cargo.toml 失败");
+    let pkg = doc.get("package").and_then(Value::as_table);
+    let pkg_name = pkg
+        .and_then(|p| p.get("name"))
+        .and_then(Value::as_str)
+        .unwrap_or("");
+    let autobins = pkg
+        .and_then(|p| p.get("autobins"))
+        .and_then(Value::as_bool)
+        .unwrap_or(true);
+
+    let mut out = BTreeSet::new();
+    if let Some(lib_path) = doc
+        .get("lib")
+        .and_then(Value::as_table)
+        .and_then(|t| t.get("path"))
+        .and_then(Value::as_str)
+    {
+        out.insert(member_dir.join(lib_path));
+    } else if member_dir.join("src/lib.rs").is_file() {
+        out.insert(member_dir.join("src/lib.rs"));
+    }
+
+    if let Some(bins) = doc.get("bin").and_then(Value::as_array) {
+        for bin in bins.iter().filter_map(Value::as_table) {
+            if let Some(p) = bin.get("path").and_then(Value::as_str) {
+                out.insert(member_dir.join(p));
+                continue;
+            }
+            if let Some(name) = bin.get("name").and_then(Value::as_str) {
+                let cands = [
+                    member_dir.join(format!("src/bin/{name}.rs")),
+                    member_dir.join(format!("src/bin/{name}/main.rs")),
+                    member_dir.join("src/main.rs"),
+                ];
+                for cand in cands {
+                    if cand.is_file()
+                        && (cand != member_dir.join("src/main.rs") || name == pkg_name)
+                    {
+                        out.insert(cand);
+                        break;
+                    }
+                }
+            }
+        }
+    }
+
+    if autobins {
+        let default_main = member_dir.join("src/main.rs");
+        if default_main.is_file() {
+            out.insert(default_main);
+        }
+        let bin_dir = member_dir.join("src/bin");
+        if bin_dir.is_dir() {
+            for entry in std::fs::read_dir(&bin_dir).expect("读取 src/bin 失败") {
+                let p = entry.expect("读取 src/bin 项失败").path();
+                if p.is_file() && p.extension().and_then(|e| e.to_str()) == Some("rs") {
+                    out.insert(p);
+                } else if p.is_dir() && p.join("main.rs").is_file() {
+                    out.insert(p.join("main.rs"));
+                }
+            }
+        }
+    }
+    out.into_iter().collect()
+}
+
+/// 枚举整个 workspace 所有成员的生产 `[lib]` / `[[bin]]` 入口文件。
+pub(super) fn workspace_prod_target_entrypoints(root: &Path) -> Vec<PathBuf> {
+    let mut out = BTreeSet::new();
+    for member in workspace_member_dirs(root) {
+        for entry in collect_member_prod_entrypoints(&member) {
+            out.insert(entry);
+        }
+    }
+    out.into_iter().collect()
+}
+
 pub(super) fn find_boundary_sentinel_refs(
     source: &str,
     check_fn_boundary: bool,

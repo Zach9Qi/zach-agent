@@ -1,4 +1,5 @@
 #![forbid(unsafe_code)]
+#![cfg_attr(not(test), deny(clippy::let_underscore_must_use))]
 //! `command-guard`：跨平台高危命令拦截基线、保守单命令安全前缀抽取/二次复检与内置只读白名单。
 //!
 //! 职责收敛为三项（零上层 crate 与运行时依赖）：

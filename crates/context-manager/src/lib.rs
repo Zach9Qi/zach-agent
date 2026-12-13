@@ -1,4 +1,5 @@
 #![forbid(unsafe_code)]
+#![cfg_attr(not(test), deny(clippy::let_underscore_must_use))]
 //! zach-agent 四层渐进式上下文管理插件（实现 `agent_core::Context` SPI）。
 //!
 //! 职责边界（见 ADR-0025）：

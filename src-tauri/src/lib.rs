@@ -1,3 +1,4 @@
+#![cfg_attr(not(test), deny(clippy::let_underscore_must_use))]
 //! zach-agent 桌面壳：组装 Tauri 应用、系统钥匙串与 SQLite 存储，把 `agent-runtime` 暴露为最小授权前端 IPC。
 
 mod commands;

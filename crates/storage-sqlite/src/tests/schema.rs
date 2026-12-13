@@ -28,6 +28,10 @@ fn memory_init_sets_pragmas_tables_indexes_and_is_idempotent() {
     let timeout: u32 = conn
         .pragma_query_value(None, "busy_timeout", |r| r.get(0))
         .expect("读取 busy_timeout 失败");
+    assert_eq!(
+        BUSY_TIMEOUT_MS, 5_000,
+        "生产默认 busy_timeout 必须保持 5000ms"
+    );
     assert_eq!(timeout, BUSY_TIMEOUT_MS);
 
     let mut stmt = conn
@@ -103,6 +107,10 @@ fn file_init_enables_wal_normal_sync_foreign_keys_and_busy_timeout() {
     let timeout: u32 = conn
         .pragma_query_value(None, "busy_timeout", |r| r.get(0))
         .expect("读取 busy_timeout 失败");
+    assert_eq!(
+        BUSY_TIMEOUT_MS, 5_000,
+        "生产默认 busy_timeout 必须保持 5000ms"
+    );
     assert_eq!(timeout, BUSY_TIMEOUT_MS);
 
     let version: i32 = conn
@@ -392,4 +400,33 @@ fn fresh_schema_creates_current_session_and_trace_columns_directly() {
         (None, 0),
         "traces.cost_micro_usd 必须允许 NULL 且不设默认值"
     );
+}
+
+#[tokio::test]
+async fn sqlite_storage_open_applies_5000ms_busy_timeout_and_rejects_out_of_range_timeout() {
+    let dir = tempfile::tempdir().expect("创建临时目录失败");
+    let db_path = dir.path().join("default-timeout.sqlite");
+    let storage = crate::SqliteStorage::open(&db_path).expect("默认打开文件库失败");
+    let applied: u32 = storage
+        .run_blocking("query_busy_timeout", |conn| {
+            conn.pragma_query_value(None, "busy_timeout", |r| r.get(0))
+                .map_err(|err| CoreError::Storage {
+                    message: format!("读取 busy_timeout 失败: {err}"),
+                })
+        })
+        .await
+        .expect("查询默认 busy_timeout 失败");
+    assert_eq!(
+        applied, 5_000,
+        "SqliteStorage::open 必须实际应用 5000ms busy_timeout"
+    );
+
+    for bad_ms in [0u32, u32::MAX, (i32::MAX as u32) + 1] {
+        let err = crate::SqliteStorage::open_with_busy_timeout(&db_path, bad_ms)
+            .expect_err("越界 busy_timeout 必须返回 CoreError::InvalidInput");
+        assert!(
+            matches!(err, CoreError::InvalidInput { .. }),
+            "busy_timeout={bad_ms} 应返回 CoreError::InvalidInput，实际：{err:?}"
+        );
+    }
 }
