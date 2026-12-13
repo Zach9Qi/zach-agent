@@ -12,7 +12,8 @@ use crate::config::{
     effective_budget_config,
 };
 use crate::estimate::{
-    compute_estimated_breakdown, estimate_message_tokens, normalize_breakdown_to_total,
+    ImageTokenContext, compute_estimated_breakdown, estimate_message_tokens_for,
+    normalize_breakdown_to_total,
 };
 use crate::prune::{SequencedMessage, apply_hard_truncate_with_origin, sanitize_sequenced_history};
 
@@ -201,6 +202,8 @@ pub(crate) fn prepare_context(
     let auto_compact_enabled = input.auto_compact_enabled.unwrap_or(false);
 
     let ContextInput {
+        protocol,
+        model,
         system,
         history,
         tools,
@@ -208,11 +211,15 @@ pub(crate) fn prepare_context(
         last_usage,
         ..
     } = input;
+    let img_ctx = Some(ImageTokenContext {
+        protocol,
+        model: &model,
+    });
 
     let assembled = assemble_sequenced_messages(history, latest_compaction.as_ref());
     let mut cleaned = sanitize_sequenced_history(assembled);
     if cleaned.is_empty() {
-        let breakdown = compute_estimated_breakdown(system.as_deref(), &tools, &[], false);
+        let breakdown = compute_estimated_breakdown(system.as_deref(), &tools, &[], false, img_ctx);
         let used = breakdown.total();
         return Ok(PreparedContext {
             system,
@@ -244,6 +251,7 @@ pub(crate) fn prepare_context(
         &tools,
         &plain_messages,
         has_leading_summary,
+        img_ctx,
     );
     let offline_used = offline.total();
     let min_kept_seq = latest_compaction.as_ref().map_or(0, |cp| cp.first_kept_seq);
@@ -266,7 +274,8 @@ pub(crate) fn prepare_context(
         for item in &cleaned {
             if item.seq.is_some_and(|seq| seq > anchor.through_seq) {
                 has_delta_messages = true;
-                delta_tokens = delta_tokens.saturating_add(estimate_message_tokens(&item.message));
+                delta_tokens = delta_tokens
+                    .saturating_add(estimate_message_tokens_for(&item.message, img_ctx));
             }
         }
         let carried_output_tokens = anchor.output_tokens.saturating_sub(anchor.reasoning_tokens);
@@ -310,14 +319,20 @@ pub(crate) fn prepare_context(
         input_budget
     };
 
-    let truncated =
-        apply_hard_truncate_with_origin(plain_messages, system.as_deref(), &tools, hard_budget);
+    let truncated = apply_hard_truncate_with_origin(
+        plain_messages,
+        system.as_deref(),
+        &tools,
+        hard_budget,
+        img_ctx,
+    );
     let post_has_summary = has_leading_summary && truncated.kept_first_message;
     let post_breakdown = compute_estimated_breakdown(
         system.as_deref(),
         &tools,
         &truncated.messages,
         post_has_summary,
+        img_ctx,
     );
     let post_used = post_breakdown.total();
     let recommended = compaction_recommended || (auto_compact_enabled && post_used >= threshold);
@@ -379,6 +394,8 @@ pub(crate) fn observe_post_model_context(
     let auto_compact_enabled = input.auto_compact_enabled.unwrap_or(false);
 
     let PostModelContextInput {
+        protocol,
+        model,
         system,
         history,
         tools,
@@ -387,6 +404,10 @@ pub(crate) fn observe_post_model_context(
         usage,
         ..
     } = input;
+    let img_ctx = Some(ImageTokenContext {
+        protocol,
+        model: &model,
+    });
 
     let assembled = assemble_sequenced_messages(history, latest_compaction.as_ref());
     let mut cleaned = sanitize_sequenced_history(assembled);
@@ -414,6 +435,7 @@ pub(crate) fn observe_post_model_context(
         &tools,
         &plain_messages,
         has_leading_summary,
+        img_ctx,
     );
     let carried_output = usage
         .output_tokens

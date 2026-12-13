@@ -1081,3 +1081,76 @@ async fn tool_attachment_get_data_lru_eviction_and_cross_session_isolation() {
         .expect_err("淘汰后跨会话仍不得泄露");
     assert_eq!(cross_after.code, IpcErrorCode::InvalidInput);
 }
+
+#[tokio::test]
+async fn custom_unknown_vision_model_auto_falls_back_on_upstream_400_image_rejection() {
+    let tmp = temp_dir("img-fallback-400");
+    let storage = Arc::new(InMemoryStorage::new());
+    let driver = Arc::new(MemoryDriver::default());
+    let creds = Arc::new(TestCredentialStore::with_driver("img-fallback", driver));
+    let (base_url, recorded) = spawn_http_server(vec![
+        MockReply::Error {
+            status: 400,
+            body: r#"{"type":"error","error":{"type":"invalid_request_error","message":"Model custom-text-only-outside-catalog does not support image inputs"}}"#.into(),
+        },
+        MockReply::sse(anthropic_sse_text("我无法查看该图片，请文字描述")),
+    ])
+    .await;
+
+    let runtime = Arc::new(
+        ChatRuntime::with_components(tmp.config_dir(), creds, no_proxy_client())
+            .unwrap()
+            .with_storage(Arc::clone(&storage) as Arc<dyn Storage>),
+    );
+    // 目录外自定义模型（supports_vision == None）
+    runtime
+        .save_provider_profile(anthropic_profile_input(
+            "custom-text-only-outside-catalog",
+            base_url,
+            AuthModeDto::ApiKey,
+            Some(SecretString::new("sk-ant-valid-fallback")),
+            false,
+        ))
+        .await
+        .unwrap();
+
+    let (sink, cap) = capture_channel(Some(Arc::clone(&runtime)));
+    let ack = runtime
+        .send_message(
+            SendMessageInput {
+                session_id: None,
+                content: "帮我看下这张截图".into(),
+                attachments: vec![sample_png_input("diag.png")],
+                ..Default::default()
+            },
+            sink,
+        )
+        .await
+        .expect("目录外自定义模型发送图片不得在前端/提交前误拦截");
+    assert_eq!(ack.attachments.len(), 1);
+
+    let events = cap.wait_finished().await;
+    assert!(matches!(
+        &events.last().unwrap().event,
+        ChatStreamEvent::RunFinished {
+            outcome: RunFinishedOutcomeDto::Completed,
+            ..
+        }
+    ));
+
+    let reqs = recorded.lock().unwrap();
+    assert_eq!(reqs.len(), 2, "首次 400 图片拒收 + 同一步降级重试成功");
+    assert!(
+        reqs[0].body.contains(VALID_1X1_PNG_B64),
+        "首次请求应包含水化后的图片 Base64"
+    );
+    assert!(
+        !reqs[1].body.contains(VALID_1X1_PNG_B64),
+        "降级重试请求绝不得再包含图片 Base64"
+    );
+    assert!(
+        reqs[1].body.contains("omitted: upstream rejected image"),
+        "降级重试请求须携带图片省略占位提示，实际：{}",
+        reqs[1].body
+    );
+}

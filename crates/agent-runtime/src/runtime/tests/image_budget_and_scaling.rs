@@ -1,0 +1,630 @@
+//! T-133 服务端图片分层预算、光栅缩放、动图 GIF 首帧静态化、超预算二次压小与淘汰测试。
+
+use std::fs;
+use std::io::Cursor;
+use std::sync::Arc;
+
+use agent_core::{
+    ContentBlock, Hook, ImageFormat, ImageSource, Message, ModelRequest, NewAttachment,
+    ProtocolKind, Role, SessionRecord, Storage, ToolImageRef, ToolResultContent,
+    inspect_image_bytes,
+};
+use base64::Engine as _;
+use base64::engine::general_purpose::STANDARD;
+use image::codecs::gif::{GifEncoder, Repeat};
+use image::{Delay, DynamicImage, Frame, Rgb, RgbImage, Rgba, RgbaImage};
+
+use crate::dto::ProviderPresetIdDto;
+
+use super::super::image_hydration::ImageHydrationHook;
+use super::super::image_prepare::{
+    ProviderImageBudget, base64_encoded_len, prepare_outbound_image,
+};
+use super::super::memory_storage::InMemoryStorage;
+use super::TempTestDir;
+
+fn encode_test_png_rgb(width: u32, height: u32, noisy: bool) -> Vec<u8> {
+    let mut img = RgbImage::new(width, height);
+    let mut seed: u32 = 0x1234_5678;
+    for y in 0..height {
+        for x in 0..width {
+            let px = if noisy {
+                seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+                let r = (seed >> 24) as u8;
+                let g = (seed >> 16) as u8;
+                let b = (seed >> 8) as u8;
+                Rgb([r, g, b])
+            } else {
+                Rgb([(x % 256) as u8, (y % 256) as u8, ((x + y) % 256) as u8])
+            };
+            img.put_pixel(x, y, px);
+        }
+    }
+    let mut out = Vec::new();
+    DynamicImage::ImageRgb8(img)
+        .write_to(&mut Cursor::new(&mut out), image::ImageFormat::Png)
+        .expect("编码测试 PNG 失败");
+    out
+}
+
+fn encode_test_png_rgba_transparent(width: u32, height: u32) -> Vec<u8> {
+    let mut img = RgbaImage::new(width, height);
+    for y in 0..height {
+        let alpha = if y < height / 2 { 128 } else { 255 };
+        for x in 0..width {
+            img.put_pixel(
+                x,
+                y,
+                Rgba([((x / 8) % 255) as u8, ((y / 8) % 255) as u8, 200, alpha]),
+            );
+        }
+    }
+    let mut out = Vec::new();
+    DynamicImage::ImageRgba8(img)
+        .write_to(&mut Cursor::new(&mut out), image::ImageFormat::Png)
+        .expect("编码透明 PNG 失败");
+    out
+}
+
+fn encode_test_gif(width: u32, height: u32, frame_count: usize) -> Vec<u8> {
+    let mut out = Vec::new();
+    {
+        let mut encoder = GifEncoder::new(&mut out);
+        encoder.set_repeat(Repeat::Infinite).expect("设置 GIF 重复");
+        for idx in 0..frame_count {
+            let mut buf = RgbaImage::new(width, height);
+            let c = ((idx * 80) % 255) as u8;
+            for px in buf.pixels_mut() {
+                *px = Rgba([c, 120, 220, 255]);
+            }
+            let frame = Frame::from_parts(buf, 0, 0, Delay::from_numer_denom_ms(100, 1));
+            encoder.encode_frame(frame).expect("编码 GIF 帧失败");
+        }
+    }
+    out
+}
+
+async fn create_session_with_attachments(
+    sid: &str,
+    items: Vec<(&str, &str, Vec<u8>)>,
+) -> (
+    Arc<InMemoryStorage>,
+    Vec<agent_core::SessionAttachmentRecord>,
+) {
+    let storage = Arc::new(InMemoryStorage::new());
+    storage
+        .create_session(SessionRecord {
+            id: sid.into(),
+            title: sid.into(),
+            model: None,
+            workspace_root: None,
+            approval_mode: Default::default(),
+            created_at_ms: 1,
+            updated_at_ms: 1,
+        })
+        .await
+        .expect("建会话失败");
+
+    let mut recs = Vec::new();
+    for (idx, (filename, media_type, bytes)) in items.into_iter().enumerate() {
+        let (_, batch) = storage
+            .persist_user_message_with_attachments(
+                sid,
+                vec![NewAttachment {
+                    filename: filename.to_owned(),
+                    media_type: media_type.to_owned(),
+                    bytes,
+                }],
+                100 + idx as i64,
+                Box::new(|r| Message {
+                    role: Role::User,
+                    content: vec![ContentBlock::ImageRef {
+                        attachment_id: r[0].id.clone(),
+                        seq_no: r[0].seq_no.unwrap_or(0),
+                        filename: r[0].filename.clone(),
+                        media_type: r[0].media_type.clone(),
+                        byte_size: r[0].byte_size,
+                        width: r[0].width,
+                        height: r[0].height,
+                        reattached: false,
+                    }],
+                }),
+            )
+            .await
+            .expect("持久化测试附件失败");
+        recs.push(batch.into_iter().next().unwrap());
+    }
+    (storage, recs)
+}
+
+fn image_ref_block(rec: &agent_core::SessionAttachmentRecord) -> ContentBlock {
+    ContentBlock::ImageRef {
+        attachment_id: rec.id.clone(),
+        seq_no: rec.seq_no.unwrap_or(0),
+        filename: rec.filename.clone(),
+        media_type: rec.media_type.clone(),
+        byte_size: rec.byte_size,
+        width: rec.width,
+        height: rec.height,
+        reattached: false,
+    }
+}
+
+fn bare_request(messages: Vec<Message>) -> ModelRequest {
+    ModelRequest {
+        model: "claude-sonnet-4-5".into(),
+        system: None,
+        messages,
+        tools: Vec::new(),
+        max_tokens: None,
+        temperature: None,
+        stop_sequences: Vec::new(),
+        reasoning: None,
+    }
+}
+
+#[test]
+fn provider_image_budget_matches_all_connection_tiers() {
+    let ant = ProviderImageBudget::for_connection(
+        ProviderPresetIdDto::Anthropic,
+        ProtocolKind::AnthropicMessages,
+    );
+    assert_eq!(ant.max_single_base64_bytes, 10_000_000);
+    assert_eq!(ant.max_images_per_request, 100);
+    assert_eq!(ant.max_total_base64_bytes, 64_000_000);
+    assert_eq!(ant.effective_max_edge(20), 2048);
+    assert_eq!(ant.effective_max_edge(21), 2000);
+
+    for (preset, proto) in [
+        (ProviderPresetIdDto::Custom, ProtocolKind::AnthropicMessages),
+        (
+            ProviderPresetIdDto::Zhipu,
+            ProtocolKind::OpenAiChatCompletions,
+        ),
+    ] {
+        let tight = ProviderImageBudget::for_connection(preset, proto);
+        assert_eq!(tight.max_single_base64_bytes, 5_000_000);
+        assert_eq!(tight.max_images_per_request, 20);
+        assert_eq!(tight.max_total_base64_bytes, 20_000_000);
+    }
+
+    let dash = ProviderImageBudget::for_connection(
+        ProviderPresetIdDto::Dashscope,
+        ProtocolKind::OpenAiChatCompletions,
+    );
+    assert_eq!(dash.max_single_base64_bytes, 10_000_000);
+    assert_eq!(dash.max_images_per_request, 50);
+    assert_eq!(dash.max_total_base64_bytes, 32_000_000);
+
+    let openai = ProviderImageBudget::for_connection(
+        ProviderPresetIdDto::Openai,
+        ProtocolKind::OpenAiResponses,
+    );
+    assert_eq!(openai.max_single_base64_bytes, 20_000_000);
+    assert_eq!(openai.max_images_per_request, 50);
+    assert_eq!(openai.max_total_base64_bytes, 32_000_000);
+}
+
+#[tokio::test]
+async fn tool_local_oversized_png_is_scaled_in_memory_without_mutating_disk() {
+    let dir = TempTestDir::new("img_scale_local");
+    let png_bytes = encode_test_png_rgb(2600, 1300, false);
+    let path = dir.path().join("wide.png");
+    fs::write(&path, &png_bytes).expect("写入大图失败");
+
+    let hook = ImageHydrationHook::new(
+        "s-scale".into(),
+        Arc::new(InMemoryStorage::new()) as Arc<dyn Storage>,
+        None, // supports_vision == None（目录外自定义模型）必须正常水化放行
+        Some(dir.path().to_path_buf()),
+        Vec::new(),
+        ProviderImageBudget::default(),
+    );
+
+    let mut req = bare_request(vec![Message {
+        role: Role::Tool,
+        content: vec![ContentBlock::ToolResult {
+            tool_use_id: "tu_scale".into(),
+            content: vec![ToolResultContent::ImageRef(ToolImageRef::LocalFile {
+                path: path.to_string_lossy().into_owned(),
+                display_path: "wide.png".into(),
+                media_type: "image/png".into(),
+                width: 2600,
+                height: 1300,
+                byte_size: png_bytes.len() as u64,
+            })],
+            is_error: false,
+        }],
+    }]);
+
+    hook.before_model(0, &mut req)
+        .await
+        .expect("水化缩放应成功");
+    let ContentBlock::ToolResult { content, .. } = &req.messages[0].content[0] else {
+        panic!("expected tool result");
+    };
+    let ToolResultContent::Image(ImageSource::Base64 { media_type, data }) = &content[0] else {
+        panic!("expected hydrated image, got {:?}", content[0]);
+    };
+    assert_eq!(media_type, "image/jpeg", "无透明大图应重编码为 JPEG");
+    let decoded = STANDARD.decode(data).expect("合法 Base64");
+    let info = inspect_image_bytes(&decoded).expect("合法缩放后图片");
+    assert_eq!((info.width, info.height), (2048, 1024));
+
+    // 原盘文件保持一字未动
+    assert_eq!(fs::read(&path).expect("复读磁盘原件"), png_bytes);
+}
+
+#[test]
+fn single_image_over_base64_cap_and_transparent_png_compress_within_budget() {
+    let noisy_png = encode_test_png_rgb(1024, 768, true);
+    assert!(
+        base64_encoded_len(noisy_png.len()) > 200_000,
+        "噪声 PNG 应超过紧凑单图预算以触发压缩，实际 Base64={}B",
+        base64_encoded_len(noisy_png.len())
+    );
+    let prepared = prepare_outbound_image(&noisy_png, ImageFormat::Png, 1024, 768, 2048, 120_000)
+        .expect("噪声图应压缩至 120KB Base64 以内");
+    assert!(
+        prepared.base64_data.len() <= 120_000,
+        "压缩后仍超限：{}B",
+        prepared.base64_data.len()
+    );
+    assert_eq!(prepared.media_type, "image/jpeg");
+
+    // 含真实透明通道的超大 PNG 缩放后优先保持 PNG 透明性
+    let alpha_png = encode_test_png_rgba_transparent(2200, 1100);
+    let prepared_alpha =
+        prepare_outbound_image(&alpha_png, ImageFormat::Png, 2200, 1100, 2048, 5_000_000)
+            .expect("透明大图应缩放成功");
+    assert_eq!(prepared_alpha.media_type, "image/png");
+    assert_eq!((prepared_alpha.width, prepared_alpha.height), (2048, 1024));
+}
+
+#[tokio::test]
+async fn animated_gif_extracts_first_frame_with_notice_while_static_gif_passes_through() {
+    let anim_gif = encode_test_gif(32, 24, 2);
+    let static_gif = encode_test_gif(32, 24, 1);
+
+    let (storage, recs) = create_session_with_attachments(
+        "s-gif",
+        vec![
+            ("anim.gif", "image/gif", anim_gif),
+            ("still.gif", "image/gif", static_gif),
+        ],
+    )
+    .await;
+
+    let hook = ImageHydrationHook::new(
+        "s-gif".into(),
+        storage as Arc<dyn Storage>,
+        Some(true),
+        None,
+        Vec::new(),
+        ProviderImageBudget::for_connection(
+            ProviderPresetIdDto::Openai,
+            ProtocolKind::OpenAiResponses,
+        ),
+    );
+
+    let mut req = bare_request(vec![Message {
+        role: Role::User,
+        content: vec![image_ref_block(&recs[0]), image_ref_block(&recs[1])],
+    }]);
+    hook.before_model(0, &mut req)
+        .await
+        .expect("GIF 水化应成功");
+
+    let blocks = &req.messages[0].content;
+    // 动图：[Image #1 ...] + [animated GIF: first frame extracted] + static Image (jpeg/png)
+    // 静图：[Image #2 ...] + passthrough image/gif
+    assert_eq!(blocks.len(), 5, "实际块：{blocks:?}");
+    assert_eq!(
+        blocks[0],
+        ContentBlock::Text {
+            text: "[Image #1 | filename: anim.gif]".into()
+        }
+    );
+    assert_eq!(
+        blocks[1],
+        ContentBlock::Text {
+            text: "[animated GIF: first frame extracted]".into()
+        }
+    );
+    assert!(matches!(
+        &blocks[2],
+        ContentBlock::Image {
+            source: ImageSource::Base64 { media_type, .. }
+        } if media_type == "image/jpeg" || media_type == "image/png"
+    ));
+    assert_eq!(
+        blocks[3],
+        ContentBlock::Text {
+            text: "[Image #2 | filename: still.gif]".into()
+        }
+    );
+    assert!(matches!(
+        &blocks[4],
+        ContentBlock::Image {
+            source: ImageSource::Base64 { media_type, .. }
+        } if media_type == "image/gif"
+    ));
+}
+
+#[tokio::test]
+async fn many_images_tightens_max_edge_to_2000_and_evicts_oldest_history_first() {
+    // 1) > 20 张图片时（Anthropic 官方 100 张上限）自动把 2048x2048 压到 2000x2000
+    let big_square = encode_test_png_rgb(2048, 2048, false);
+    let tiny = encode_test_png_rgb(16, 16, false);
+    let (storage_many, recs_many) = create_session_with_attachments(
+        "s-many",
+        vec![
+            ("sq.png", "image/png", big_square),
+            ("t.png", "image/png", tiny),
+        ],
+    )
+    .await;
+    let mut content = vec![image_ref_block(&recs_many[0])];
+    for _ in 0..20 {
+        content.push(image_ref_block(&recs_many[1]));
+    }
+    let hook_many = ImageHydrationHook::new(
+        "s-many".into(),
+        storage_many as Arc<dyn Storage>,
+        Some(true),
+        None,
+        Vec::new(),
+        ProviderImageBudget::for_connection(
+            ProviderPresetIdDto::Anthropic,
+            ProtocolKind::AnthropicMessages,
+        ),
+    );
+    let mut req_many = bare_request(vec![Message {
+        role: Role::User,
+        content,
+    }]);
+    hook_many
+        .before_model(0, &mut req_many)
+        .await
+        .expect("21 张图水化应成功");
+    let ContentBlock::Image {
+        source: ImageSource::Base64 { data, .. },
+    } = &req_many.messages[0].content[1]
+    else {
+        panic!("第 1 张图应水化成功");
+    };
+    let info = inspect_image_bytes(&STANDARD.decode(data).unwrap()).unwrap();
+    assert_eq!(
+        (info.width, info.height),
+        (2000, 2000),
+        "候选图 > 20 张时单边必须收紧至 2000px"
+    );
+
+    // 2) 张数超预算：优先保留当前步工具图与最新用户轮图，淘汰最旧历史用户图
+    let small_png = encode_test_png_rgb(32, 32, false);
+    let (storage_cnt, recs_cnt) = create_session_with_attachments(
+        "s-cnt",
+        vec![
+            ("old1.png", "image/png", small_png.clone()),
+            ("old2.png", "image/png", small_png.clone()),
+            ("latest.png", "image/png", small_png.clone()),
+        ],
+    )
+    .await;
+    let tool_att = storage_cnt
+        .persist_tool_attachment(
+            "s-cnt",
+            5,
+            NewAttachment {
+                filename: "tool.png".into(),
+                media_type: "image/png".into(),
+                bytes: small_png,
+            },
+            200,
+        )
+        .await
+        .unwrap();
+
+    let tight_count_budget = ProviderImageBudget {
+        max_images_per_request: 2,
+        ..ProviderImageBudget::default()
+    };
+    let hook_cnt = ImageHydrationHook::new(
+        "s-cnt".into(),
+        storage_cnt as Arc<dyn Storage>,
+        Some(true),
+        None,
+        Vec::new(),
+        tight_count_budget,
+    );
+    let mut req_cnt = bare_request(vec![
+        Message {
+            role: Role::User,
+            content: vec![image_ref_block(&recs_cnt[0])],
+        },
+        Message {
+            role: Role::Assistant,
+            content: vec![ContentBlock::Text { text: "ok1".into() }],
+        },
+        Message {
+            role: Role::User,
+            content: vec![image_ref_block(&recs_cnt[1])],
+        },
+        Message {
+            role: Role::Assistant,
+            content: vec![ContentBlock::Text { text: "ok2".into() }],
+        },
+        Message {
+            role: Role::User,
+            content: vec![image_ref_block(&recs_cnt[2])],
+        },
+        Message {
+            role: Role::Assistant,
+            content: vec![ContentBlock::ToolUse {
+                id: "tu_1".into(),
+                name: "snap".into(),
+                input: serde_json::json!({}),
+            }],
+        },
+        Message {
+            role: Role::Tool,
+            content: vec![ContentBlock::ToolResult {
+                tool_use_id: "tu_1".into(),
+                content: vec![ToolResultContent::ImageRef(ToolImageRef::Attachment {
+                    attachment_id: tool_att.id,
+                    media_type: "image/png".into(),
+                    width: 32,
+                    height: 32,
+                    byte_size: 100,
+                    source_label: Some("snap.png".into()),
+                })],
+                is_error: false,
+            }],
+        },
+    ]);
+    hook_cnt
+        .before_model(0, &mut req_cnt)
+        .await
+        .expect("张数裁剪应成功");
+    // 较早历史两张被折叠为带 #N 回注提示的占位文本
+    assert_eq!(
+        req_cnt.messages[0].content,
+        vec![ContentBlock::Text {
+            text: "[Image #1 | filename: old1.png | omitted: request image budget exceeded (use #1 to re-attach if needed)]".into()
+        }]
+    );
+    assert_eq!(
+        req_cnt.messages[2].content,
+        vec![ContentBlock::Text {
+            text: "[Image #2 | filename: old2.png | omitted: request image budget exceeded (use #2 to re-attach if needed)]".into()
+        }]
+    );
+    // 最新用户轮图与当前步工具图均保留
+    assert!(
+        req_cnt.messages[4]
+            .content
+            .iter()
+            .any(|b| matches!(b, ContentBlock::Image { .. }))
+    );
+    assert!(matches!(
+        &req_cnt.messages[6].content[0],
+        ContentBlock::ToolResult { content, .. }
+            if matches!(content.as_slice(), [ToolResultContent::Image(_)])
+    ));
+}
+
+#[tokio::test]
+async fn total_byte_budget_secondary_downscales_history_before_evicting() {
+    // 两张高噪 PNG（1400x1050），原始 PNG 均较大，经二次压小（JPEG <= 1024）可显著减小。
+    let old_noisy = encode_test_png_rgb(1400, 1050, true);
+    let latest_noisy = encode_test_png_rgb(1400, 1050, true);
+    let raw_b64_each = base64_encoded_len(old_noisy.len());
+
+    let (storage, recs) = create_session_with_attachments(
+        "s-total-bytes",
+        vec![
+            ("hist.png", "image/png", old_noisy),
+            ("curr.png", "image/png", latest_noisy),
+        ],
+    )
+    .await;
+
+    // 1) 总字节设为单张原图 + 120KB：两张原图之和超限，但把旧图二次压小至 <= 1024px JPEG 后两张均可保留！
+    let downscale_budget = ProviderImageBudget {
+        max_single_base64_bytes: raw_b64_each + 64_000,
+        max_total_base64_bytes: raw_b64_each + 250_000,
+        ..ProviderImageBudget::default()
+    };
+    let hook1 = ImageHydrationHook::new(
+        "s-total-bytes".into(),
+        Arc::clone(&storage) as Arc<dyn Storage>,
+        Some(true),
+        None,
+        Vec::new(),
+        downscale_budget,
+    );
+    let mut req1 = bare_request(vec![
+        Message {
+            role: Role::User,
+            content: vec![image_ref_block(&recs[0])],
+        },
+        Message {
+            role: Role::Assistant,
+            content: vec![ContentBlock::Text {
+                text: "seen".into(),
+            }],
+        },
+        Message {
+            role: Role::User,
+            content: vec![image_ref_block(&recs[1])],
+        },
+    ]);
+    hook1.before_model(0, &mut req1).await.unwrap();
+    let ContentBlock::Image {
+        source: ImageSource::Base64 { data: old_b64, .. },
+    } = &req1.messages[0].content[1]
+    else {
+        panic!(
+            "旧图应通过二次压小保留而非直接淘汰：{:?}",
+            req1.messages[0].content
+        );
+    };
+    let old_info = inspect_image_bytes(&STANDARD.decode(old_b64).unwrap()).unwrap();
+    assert!(
+        old_info.width <= 1024 && old_info.height <= 1024,
+        "旧图二次压小后长边必须 <= 1024，实际 {}x{}",
+        old_info.width,
+        old_info.height
+    );
+    assert!(
+        req1.messages[2]
+            .content
+            .iter()
+            .any(|b| matches!(b, ContentBlock::Image { .. })),
+        "最新用户图应保持原样保留"
+    );
+
+    // 2) 极紧总字节（仅够容纳最新图）：二次压小后仍超限，必须淘汰较早历史图并保留最新图
+    let evict_budget = ProviderImageBudget {
+        max_single_base64_bytes: raw_b64_each + 64_000,
+        max_total_base64_bytes: raw_b64_each + 1_024,
+        ..ProviderImageBudget::default()
+    };
+    let hook2 = ImageHydrationHook::new(
+        "s-total-bytes".into(),
+        storage as Arc<dyn Storage>,
+        Some(true),
+        None,
+        Vec::new(),
+        evict_budget,
+    );
+    let mut req2 = bare_request(vec![
+        Message {
+            role: Role::User,
+            content: vec![image_ref_block(&recs[0])],
+        },
+        Message {
+            role: Role::Assistant,
+            content: vec![ContentBlock::Text {
+                text: "seen".into(),
+            }],
+        },
+        Message {
+            role: Role::User,
+            content: vec![image_ref_block(&recs[1])],
+        },
+    ]);
+    hook2.before_model(0, &mut req2).await.unwrap();
+    assert_eq!(
+        req2.messages[0].content,
+        vec![ContentBlock::Text {
+            text: "[Image #1 | filename: hist.png | omitted: request image budget exceeded (use #1 to re-attach if needed)]".into()
+        }]
+    );
+    assert!(
+        req2.messages[2]
+            .content
+            .iter()
+            .any(|b| matches!(b, ContentBlock::Image { .. }))
+    );
+}

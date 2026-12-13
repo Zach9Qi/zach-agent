@@ -187,6 +187,7 @@ impl AgentRuntime {
             last_usage: request.initial_last_usage,
             consecutive_compaction_failures: 0,
             awaiting_overflow_retry: false,
+            image_fallback_reason: None,
         })
     }
 }

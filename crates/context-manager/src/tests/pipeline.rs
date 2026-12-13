@@ -2163,7 +2163,15 @@ fn layer1_micro_prune_folds_old_tool_image_ref_and_keeps_latest_step_ref() {
         })
         .expect("微裁剪 ToolImageRef 应成功");
     assert!(out.telemetry.applied_micro_prune);
-    assert_eq!(out.telemetry.breakdown.media_tokens, 1600);
+    assert_eq!(
+        out.telemetry.breakdown.media_tokens,
+        crate::estimate_image_tokens(
+            640,
+            480,
+            ProtocolKind::AnthropicMessages,
+            "claude-sonnet-4-5"
+        )
+    );
     assert!(matches!(
         &out.messages[2].content[0],
         ContentBlock::ToolResult { content, .. }

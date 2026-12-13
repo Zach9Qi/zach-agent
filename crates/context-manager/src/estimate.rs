@@ -2,8 +2,9 @@
 
 pub use agent_core::estimate_text_tokens;
 use agent_core::{
-    ContentBlock, ContextTokenBreakdown, Message, ReasoningOpaque, Role, ToolDefinition,
-    ToolResultContent, tokens_from_char_counts,
+    ContentBlock, ContextTokenBreakdown, DEFAULT_OUTBOUND_IMAGE_MAX_DIM, Message, ProtocolKind,
+    ReasoningOpaque, Role, ToolDefinition, ToolImageRef, ToolResultContent,
+    scale_dimensions_to_max_edge, tokens_from_char_counts,
 };
 use serde_json::Value;
 
@@ -17,6 +18,125 @@ pub const TOOL_RESULT_OVERHEAD_TOKENS: u64 = 8;
 pub const THINKING_OVERHEAD_TOKENS: u64 = 4;
 pub const OPAQUE_OVERHEAD_TOKENS: u64 = 4;
 pub const IMAGE_TOKEN_ESTIMATE: u64 = 1_600;
+
+/// 图片 Token 估算上下文（绑定协议与模型 ID，供按尺寸/族系精确估算）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ImageTokenContext<'a> {
+    pub protocol: ProtocolKind,
+    pub model: &'a str,
+}
+
+fn is_claude_high_res_model(bare_model: &str) -> bool {
+    if !bare_model.contains("claude") {
+        return false;
+    }
+    let tokens: Vec<&str> = bare_model
+        .split(['-', '_', '.', '/', ':'])
+        .filter(|t| !t.is_empty())
+        .collect();
+    let Some(claude_idx) = tokens.iter().position(|&t| t == "claude") else {
+        return false;
+    };
+    let tail = &tokens[claude_idx + 1..];
+    for (idx, tok) in tail.iter().enumerate() {
+        if let Ok(major) = tok.parse::<u32>()
+            && (1..=99).contains(&major)
+        {
+            let minor = tail
+                .get(idx + 1)
+                .and_then(|next| next.parse::<u32>().ok())
+                .filter(|&v| v <= 99)
+                .unwrap_or(0);
+            return major > 4 || (major == 4 && minor >= 7);
+        }
+    }
+    false
+}
+
+fn openai_patch_multiplier_pct(bare_model: &str) -> Option<u64> {
+    if bare_model.starts_with("gpt-4.1-nano") || bare_model.contains("gpt-4.1-nano") {
+        return Some(246);
+    }
+    if bare_model.starts_with("gpt-4.1-mini") || bare_model.contains("gpt-4.1-mini") {
+        return Some(162);
+    }
+    if bare_model.starts_with("gpt-5") || bare_model.contains("gpt-5") {
+        return Some(120);
+    }
+    None
+}
+
+/// 按送模前等效尺寸（先按 `DEFAULT_OUTBOUND_IMAGE_MAX_DIM` 收敛）、协议与模型族系估算单张图片 Token 数（纯整数）。
+///
+/// 无有效尺寸（`width == 0 || height == 0`）回退 `IMAGE_TOKEN_ESTIMATE`（`1600`）。
+#[must_use]
+pub fn estimate_image_tokens(width: u32, height: u32, protocol: ProtocolKind, model: &str) -> u64 {
+    if width == 0 || height == 0 {
+        return IMAGE_TOKEN_ESTIMATE;
+    }
+    let (w, h) = scale_dimensions_to_max_edge(width, height, DEFAULT_OUTBOUND_IMAGE_MAX_DIM);
+    let lower = model.trim().to_ascii_lowercase();
+    let bare = lower.rsplit('/').next().unwrap_or(&lower);
+
+    match protocol {
+        ProtocolKind::AnthropicMessages => {
+            let (max_edge, max_tokens) = if is_claude_high_res_model(bare) {
+                (2576u32, 4784u64)
+            } else {
+                (1568u32, 1568u64)
+            };
+            let (sw, sh) = scale_dimensions_to_max_edge(w, h, max_edge);
+            let patches_w = u64::from(sw).div_ceil(28);
+            let patches_h = u64::from(sh).div_ceil(28);
+            patches_w.saturating_mul(patches_h).clamp(1, max_tokens)
+        }
+        ProtocolKind::OpenAiResponses | ProtocolKind::OpenAiChatCompletions => {
+            if let Some(mult_pct) = openai_patch_multiplier_pct(bare) {
+                let raw_patches = u64::from(w)
+                    .div_ceil(32)
+                    .saturating_mul(u64::from(h).div_ceil(32));
+                let capped = raw_patches.min(1536);
+                capped.saturating_mul(mult_pct).div_ceil(100).max(1)
+            } else {
+                let short = w.min(h);
+                let (tw, th) = if short > 768 {
+                    let denom = u64::from(short);
+                    let scaled_w = u32::try_from((u64::from(w) * 768 + denom / 2) / denom)
+                        .unwrap_or(u32::MAX)
+                        .max(1);
+                    let scaled_h = u32::try_from((u64::from(h) * 768 + denom / 2) / denom)
+                        .unwrap_or(u32::MAX)
+                        .max(1);
+                    (scaled_w, scaled_h)
+                } else {
+                    (w, h)
+                };
+                let tiles = u64::from(tw)
+                    .div_ceil(512)
+                    .saturating_mul(u64::from(th).div_ceil(512));
+                85u64.saturating_add(170u64.saturating_mul(tiles))
+            }
+        }
+    }
+}
+
+fn estimate_image_dims_tokens(
+    width: u32,
+    height: u32,
+    img_ctx: Option<ImageTokenContext<'_>>,
+) -> u64 {
+    match img_ctx {
+        Some(ctx) => estimate_image_tokens(width, height, ctx.protocol, ctx.model),
+        None => IMAGE_TOKEN_ESTIMATE,
+    }
+}
+
+fn tool_image_ref_dims(img_ref: &ToolImageRef) -> (u32, u32) {
+    match img_ref {
+        ToolImageRef::LocalFile { width, height, .. }
+        | ToolImageRef::Attachment { width, height, .. } => (*width, *height),
+    }
+}
 
 /// 向下对齐至不超过 `max_bytes` 的合法 UTF-8 字符边界。
 pub(crate) fn floor_char_boundary(s: &str, max_bytes: usize) -> usize {
@@ -101,18 +221,27 @@ fn estimate_opaque_tokens(opaque: &ReasoningOpaque) -> u64 {
 }
 
 /// 将单个内容块按 `(conversation, tool_io, media)` 精确拆分，三者之和严格等于该块总估算。
-fn estimate_block_module_tokens(block: &ContentBlock) -> (u64, u64, u64) {
+fn estimate_block_module_tokens(
+    block: &ContentBlock,
+    img_ctx: Option<ImageTokenContext<'_>>,
+) -> (u64, u64, u64) {
     match block {
         ContentBlock::Text { text } => (
             BLOCK_OVERHEAD_TOKENS.saturating_add(estimate_text_tokens(text)),
             0,
             0,
         ),
-        // 图片与引用锚点按固定视觉 token 常量估算，绝不读取 Base64、URL 或文件长度以免撑爆窗口。
-        ContentBlock::Image { .. } | ContentBlock::ImageRef { .. } => (
+        // 裸 Image 不携带尺寸信息，按固定兜底常量估算；严禁按 Base64/URL 长度计费。
+        ContentBlock::Image { .. } => (
             0,
             0,
             BLOCK_OVERHEAD_TOKENS.saturating_add(IMAGE_TOKEN_ESTIMATE),
+        ),
+        ContentBlock::ImageRef { width, height, .. } => (
+            0,
+            0,
+            BLOCK_OVERHEAD_TOKENS
+                .saturating_add(estimate_image_dims_tokens(*width, *height, img_ctx)),
         ),
         ContentBlock::ToolUse { id, name, input } => (
             0,
@@ -137,8 +266,12 @@ fn estimate_block_module_tokens(block: &ContentBlock) -> (u64, u64, u64) {
                     ToolResultContent::Text(text) => {
                         tool_io = tool_io.saturating_add(estimate_text_tokens(text));
                     }
-                    ToolResultContent::Image(_) | ToolResultContent::ImageRef(_) => {
+                    ToolResultContent::Image(_) => {
                         media = media.saturating_add(IMAGE_TOKEN_ESTIMATE);
+                    }
+                    ToolResultContent::ImageRef(img_ref) => {
+                        let (w, h) = tool_image_ref_dims(img_ref);
+                        media = media.saturating_add(estimate_image_dims_tokens(w, h, img_ctx));
                     }
                 }
             }
@@ -162,18 +295,21 @@ fn estimate_block_module_tokens(block: &ContentBlock) -> (u64, u64, u64) {
     }
 }
 
-fn estimate_block_tokens(block: &ContentBlock) -> u64 {
-    let (conv, tool_io, media) = estimate_block_module_tokens(block);
+fn estimate_block_tokens(block: &ContentBlock, img_ctx: Option<ImageTokenContext<'_>>) -> u64 {
+    let (conv, tool_io, media) = estimate_block_module_tokens(block, img_ctx);
     conv.saturating_add(tool_io).saturating_add(media)
 }
 
 /// 将单条非摘要消息拆分为 `(conversation, tool_io, media)`，并把 `MESSAGE_OVERHEAD_TOKENS` 归入已非零类别以免污染 0 值模块。
-fn estimate_message_module_tokens(message: &Message) -> (u64, u64, u64) {
+fn estimate_message_module_tokens(
+    message: &Message,
+    img_ctx: Option<ImageTokenContext<'_>>,
+) -> (u64, u64, u64) {
     let mut conv = 0u64;
     let mut tool_io = 0u64;
     let mut media = 0u64;
     for block in &message.content {
-        let (c, t, m) = estimate_block_module_tokens(block);
+        let (c, t, m) = estimate_block_module_tokens(block, img_ctx);
         conv = conv.saturating_add(c);
         tool_io = tool_io.saturating_add(t);
         media = media.saturating_add(m);
@@ -214,44 +350,68 @@ pub(crate) fn estimate_tools_tokens(tools: &[ToolDefinition]) -> u64 {
     })
 }
 
-/// 估算单条消息的 Token 数。
+/// 估算单条消息的 Token 数（无协议上下文时图片统一回退 `IMAGE_TOKEN_ESTIMATE`）。
 #[must_use]
 pub fn estimate_message_tokens(message: &Message) -> u64 {
+    estimate_message_tokens_for(message, None)
+}
+
+/// 在指定协议与模型上下文中估算单条消息的 Token 数。
+#[must_use]
+pub fn estimate_message_tokens_for(
+    message: &Message,
+    img_ctx: Option<ImageTokenContext<'_>>,
+) -> u64 {
     message
         .content
         .iter()
         .fold(MESSAGE_OVERHEAD_TOKENS, |acc, block| {
-            acc.saturating_add(estimate_block_tokens(block))
+            acc.saturating_add(estimate_block_tokens(block, img_ctx))
         })
 }
 
-/// 估算消息列表的累计 Token 数（与 `estimate_request_tokens` 共用同一求和口径）。
-pub(crate) fn estimate_messages_tokens(messages: &[Message]) -> u64 {
+/// 估算消息列表的累计 Token 数（与 `estimate_request_tokens_for` 共用同一求和口径）。
+pub(crate) fn estimate_messages_tokens_for(
+    messages: &[Message],
+    img_ctx: Option<ImageTokenContext<'_>>,
+) -> u64 {
     messages.iter().fold(0u64, |acc, msg| {
-        acc.saturating_add(estimate_message_tokens(msg))
+        acc.saturating_add(estimate_message_tokens_for(msg, img_ctx))
     })
 }
 
-/// 估算整次模型输入请求（含 `system`、`tools` 与 `messages`）的 Token 数。
+/// 估算整次模型输入请求（含 `system`、`tools` 与 `messages`）的 Token 数（无协议上下文时图片按兜底常量计）。
 #[must_use]
 pub fn estimate_request_tokens(
     system: Option<&str>,
     tools: &[ToolDefinition],
     messages: &[Message],
 ) -> u64 {
+    estimate_request_tokens_for(system, tools, messages, None)
+}
+
+/// 在指定协议与模型上下文中估算整次模型输入请求的 Token 数。
+#[must_use]
+pub fn estimate_request_tokens_for(
+    system: Option<&str>,
+    tools: &[ToolDefinition],
+    messages: &[Message],
+    img_ctx: Option<ImageTokenContext<'_>>,
+) -> u64 {
     REQUEST_OVERHEAD_TOKENS
         .saturating_add(estimate_system_tokens(system))
         .saturating_add(estimate_tools_tokens(tools))
-        .saturating_add(estimate_messages_tokens(messages))
+        .saturating_add(estimate_messages_tokens_for(messages, img_ctx))
 }
 
 /// 计算 `Estimated` 模式下的六模块估算分布：
-/// 无消息时不额外分摊请求头；有消息时 6 项总和精确对齐 `estimate_request_tokens`，且不污染原本为 0 的模块。
+/// 无消息时不额外分摊请求头；有消息时 6 项总和精确对齐 `estimate_request_tokens_for`，且不污染原本为 0 的模块。
 pub(crate) fn compute_estimated_breakdown(
     system: Option<&str>,
     tools: &[ToolDefinition],
     messages: &[Message],
     has_leading_summary: bool,
+    img_ctx: Option<ImageTokenContext<'_>>,
 ) -> ContextTokenBreakdown {
     let system_tokens = estimate_system_tokens(system);
     let tools_tokens = estimate_tools_tokens(tools);
@@ -270,9 +430,10 @@ pub(crate) fn compute_estimated_breakdown(
 
     for (idx, msg) in messages.iter().enumerate() {
         if idx == 0 && has_leading_summary {
-            summary_tokens = summary_tokens.saturating_add(estimate_message_tokens(msg));
+            summary_tokens =
+                summary_tokens.saturating_add(estimate_message_tokens_for(msg, img_ctx));
         } else {
-            let (c, t, m) = estimate_message_module_tokens(msg);
+            let (c, t, m) = estimate_message_module_tokens(msg, img_ctx);
             conversation_tokens = conversation_tokens.saturating_add(c);
             tool_io_tokens = tool_io_tokens.saturating_add(t);
             media_tokens = media_tokens.saturating_add(m);

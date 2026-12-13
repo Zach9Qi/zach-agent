@@ -30,6 +30,7 @@ use super::super::context_support::{
     resolve_window_and_anthropic_output,
 };
 use super::super::image_hydration::ImageHydrationHook;
+use super::super::image_prepare::ProviderImageBudget;
 use super::super::progress::LiveModelProgressTracker;
 use super::super::registry::RunApprovalContext;
 use super::super::session_ops::derive_session_title;
@@ -264,7 +265,7 @@ impl ChatRuntime {
         policy_snapshot: &PersistentPolicyConfig,
         shell_kind: Option<ShellKind>,
         snapshot_hook: Arc<TurnFileSnapshotHook>,
-        supports_vision: Option<bool>,
+        active: &ActiveModelSnapshot,
     ) -> AssembledRunHooks {
         let (all_tools, policy_engine) = bundle;
         let (canonical_workspace_root, effective_shell_kind, active_snapshot_hook) =
@@ -294,13 +295,18 @@ impl ChatRuntime {
             },
         );
 
+        let image_budget = ProviderImageBudget::for_connection(
+            active.active_profile.preset,
+            active.active_connection.protocol.into(),
+        );
         run_hooks.extend(self.orchestrator.hooks().iter().cloned());
         run_hooks.push(Arc::new(ImageHydrationHook::new(
             session_id.to_owned(),
             Arc::clone(self.sessions.storage()),
-            supports_vision,
+            active.supports_vision,
             hydration_workspace_root,
             policy_snapshot.protected_paths.clone(),
+            image_budget,
         )));
 
         let progress_tracker = LiveModelProgressTracker::new();

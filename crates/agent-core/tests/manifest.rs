@@ -169,8 +169,11 @@ fn manifest_check_catches_forbidden_runtime_http_db_and_keyring() {
 #[test]
 fn manifest_check_covers_every_entry_in_shared_forbidden_list() {
     // 结构自检：共享禁用清单中每一项（含连字符与下划线写法、前缀族本体与子 crate）均必须被拦截。
-    for exact in common::EXACT_FORBIDDEN_CRATES {
-        for variant in [exact.to_owned(), exact.replace('-', "_")] {
+    for exact in common::EXACT_FORBIDDEN_CRATES
+        .iter()
+        .chain(common::FORBIDDEN_HEAVY_IMAGE_CRATES.iter())
+    {
+        for variant in [(*exact).to_owned(), exact.replace('-', "_")] {
             let sample: Table = format!("[dependencies]\n\"{variant}\" = \"1\"\n")
                 .parse()
                 .unwrap();

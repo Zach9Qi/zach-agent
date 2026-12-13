@@ -1,11 +1,15 @@
 //! 工具返回内联 Base64 图片的安全校验、外置存储与降级占位辅助。
 
+use crate::error::CoreError;
 use crate::ir::{
-    ImageFormat, ImageSource, MAX_IMAGE_FILE_BYTES, NewAttachment, ToolImageRef, ToolOutput,
-    ToolResultContent, decode_base64_strict, inspect_image_bytes,
+    ContentBlock, ImageFormat, ImageSource, MAX_IMAGE_FILE_BYTES, Message, ModelRequest,
+    NewAttachment, ToolImageRef, ToolOutput, ToolResultContent, decode_base64_strict,
+    inspect_image_bytes,
 };
 use crate::runtime::now_unix_ms;
 use crate::spi::Storage;
+
+const MAX_FALLBACK_REASON_CHARS: usize = 160;
 
 async fn externalize_tool_image_item(
     storage: &dyn Storage,
@@ -123,4 +127,102 @@ pub(super) async fn externalize_tool_output(
     }
     output.content = next;
     output
+}
+
+/// 判断送往模型的 `ModelRequest` 是否包含任意图片块或图片引用。
+pub(super) fn request_contains_images(request: &ModelRequest) -> bool {
+    request.messages.iter().any(|msg| {
+        msg.content.iter().any(|block| match block {
+            ContentBlock::Image { .. } | ContentBlock::ImageRef { .. } => true,
+            ContentBlock::ToolResult { content, .. } => content.iter().any(|item| {
+                matches!(
+                    item,
+                    ToolResultContent::Image(_) | ToolResultContent::ImageRef(_)
+                )
+            }),
+            _ => false,
+        })
+    })
+}
+
+/// 将上游拒图错误收敛为单行有界诊断摘要，供降级占位文本回传给模型。
+pub(super) fn summarize_image_fallback_reason(err: &CoreError) -> String {
+    let raw = match err {
+        CoreError::Provider { message, .. } => message.as_str(),
+        other => {
+            let owned = other.to_string();
+            return clean_single_line_reason(&owned);
+        }
+    };
+    clean_single_line_reason(raw)
+}
+
+fn clean_single_line_reason(raw: &str) -> String {
+    let normalized: String = raw
+        .chars()
+        .map(|ch| if ch.is_control() { ' ' } else { ch })
+        .collect();
+    let trimmed = normalized.split_whitespace().collect::<Vec<_>>().join(" ");
+    let clipped: String = trimmed.chars().take(MAX_FALLBACK_REASON_CHARS).collect();
+    if clipped.is_empty() {
+        "upstream rejected image".to_owned()
+    } else if trimmed.chars().count() > MAX_FALLBACK_REASON_CHARS {
+        format!("{clipped}...")
+    } else {
+        clipped
+    }
+}
+
+fn tool_image_ref_label(img_ref: &ToolImageRef) -> &str {
+    match img_ref {
+        ToolImageRef::LocalFile { display_path, .. } => display_path.as_str(),
+        ToolImageRef::Attachment { source_label, .. } => {
+            source_label.as_deref().unwrap_or("attachment")
+        }
+    }
+}
+
+/// 将消息列表中的全部用户/工具图片与图片引用确定性降级为明确说明未见原图的文本占位。
+pub(super) fn downgrade_request_images_for_fallback(messages: &mut [Message], reason: &str) {
+    for msg in messages {
+        for block in &mut msg.content {
+            match block {
+                ContentBlock::ImageRef {
+                    seq_no, filename, ..
+                } => {
+                    *block = ContentBlock::Text {
+                        text: format!(
+                            "[Image #{seq_no} | filename: {filename} | omitted: upstream rejected image ({reason}); inform the user you cannot view this image]"
+                        ),
+                    };
+                }
+                ContentBlock::Image { .. } => {
+                    *block = ContentBlock::Text {
+                        text: format!(
+                            "[image | omitted: upstream rejected image ({reason}); inform the user you cannot view this image]"
+                        ),
+                    };
+                }
+                ContentBlock::ToolResult { content, .. } => {
+                    for item in content {
+                        match item {
+                            ToolResultContent::ImageRef(img_ref) => {
+                                let label = tool_image_ref_label(img_ref);
+                                *item = ToolResultContent::Text(format!(
+                                    "[image {label} | omitted: upstream rejected image ({reason})]"
+                                ));
+                            }
+                            ToolResultContent::Image(_) => {
+                                *item = ToolResultContent::Text(format!(
+                                    "[image | omitted: upstream rejected image ({reason})]"
+                                ));
+                            }
+                            ToolResultContent::Text(_) => {}
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
 }

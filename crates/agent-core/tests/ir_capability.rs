@@ -2957,3 +2957,41 @@ fn user_attachment_message_builder_rejects_inline_base64_and_non_user_roles() {
     );
     assert!(matches!(wrong_role, Err(CoreError::InvalidInput { .. })));
 }
+
+#[test]
+fn image_scaling_math_and_pixel_bomb_bounds_enforce_adr_0030() {
+    use agent_core::{
+        DEFAULT_OUTBOUND_IMAGE_MAX_DIM, MAX_IMAGE_RAW_DIMENSION, check_image_pixel_bounds,
+        inspect_image_bytes, scale_dimensions_to_max_edge,
+    };
+
+    assert_eq!(DEFAULT_OUTBOUND_IMAGE_MAX_DIM, 2048);
+    assert_eq!(scale_dimensions_to_max_edge(1200, 800, 2048), (1200, 800));
+    assert_eq!(scale_dimensions_to_max_edge(4096, 2048, 2048), (2048, 1024));
+    assert_eq!(scale_dimensions_to_max_edge(2048, 4096, 2048), (1024, 2048));
+    assert_eq!(scale_dimensions_to_max_edge(4000, 3000, 2000), (2000, 1500));
+    assert_eq!(scale_dimensions_to_max_edge(100_000, 1, 2048), (2048, 1));
+    assert_eq!(scale_dimensions_to_max_edge(0, 100, 2048), (0, 100));
+
+    // 边界：10000x10000 = 100MP 允许，超单边 32768 或超 100MP 必须拒绝。
+    assert!(check_image_pixel_bounds(10_000, 10_000).is_ok());
+    assert!(check_image_pixel_bounds(MAX_IMAGE_RAW_DIMENSION, 100).is_ok());
+    assert!(check_image_pixel_bounds(MAX_IMAGE_RAW_DIMENSION + 1, 100).is_err());
+    assert!(check_image_pixel_bounds(10_001, 10_001).is_err());
+
+    let safe_png = test_png(4000, 3000);
+    let inspected = inspect_image_bytes(&safe_png).expect("4000x3000 应在解码安全上限内");
+    assert_eq!((inspected.width, inspected.height), (4000, 3000));
+
+    let wide_bomb = test_png(MAX_IMAGE_RAW_DIMENSION + 1, 16);
+    assert!(
+        inspect_image_bytes(&wide_bomb).is_err(),
+        "单边超过 MAX_IMAGE_RAW_DIMENSION 的 PNG 必须被拒绝"
+    );
+
+    let area_bomb = test_png(12_000, 12_000);
+    assert!(
+        inspect_image_bytes(&area_bomb).is_err(),
+        "总像素超过 100MP 的 PNG 必须被拒绝"
+    );
+}

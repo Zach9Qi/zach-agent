@@ -783,3 +783,70 @@ async fn write_and_edit_display_diff_redacts_multiline_pem_and_crossline_secrets
         serde_json::from_str(write_display).expect("write display_text 应为合法 JSON");
     assert!(parsed_write["hunks"].is_array());
 }
+
+fn minimal_png_header(width: u32, height: u32) -> Vec<u8> {
+    let mut out = vec![
+        0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A, 0, 0, 0, 0x0D, b'I', b'H', b'D', b'R',
+    ];
+    out.extend_from_slice(&width.to_be_bytes());
+    out.extend_from_slice(&height.to_be_bytes());
+    out.extend_from_slice(&[8, 2, 0, 0, 0, 0, 0, 0, 0]);
+    out
+}
+
+#[tokio::test]
+async fn read_image_rejects_decompression_bombs_but_allows_large_valid_images() {
+    let temp = TempDir::new().expect("创建临时目录失败");
+    fs::write(
+        temp.path().join("valid_4k.png"),
+        minimal_png_header(4000, 3000),
+    )
+    .expect("写入合法大图失败");
+    fs::write(
+        temp.path().join("wide_bomb.png"),
+        minimal_png_header(agent_core::MAX_IMAGE_RAW_DIMENSION + 1, 16),
+    )
+    .expect("写入超宽炸弹图失败");
+    fs::write(
+        temp.path().join("area_bomb.png"),
+        minimal_png_header(12_000, 12_000),
+    )
+    .expect("写入超大像素炸弹图失败");
+
+    let read = ReadTool::new(FsSandboxConfig::new(temp.path())).expect("初始化 ReadTool 失败");
+
+    let ok_out = read
+        .execute(
+            make_call(TOOL_READ, json!({ "path": "valid_4k.png" })),
+            CancelToken::default(),
+            ToolProgress::noop(),
+        )
+        .await
+        .expect("不应 CoreError");
+    assert!(!ok_out.is_error, "4000x3000 合法大图应放行交水化缩放");
+    assert!(ok_out.content.iter().any(|item| matches!(
+        item,
+        ToolResultContent::ImageRef(agent_core::ToolImageRef::LocalFile {
+            width: 4000,
+            height: 3000,
+            ..
+        })
+    )));
+
+    for bomb in ["wide_bomb.png", "area_bomb.png"] {
+        let err_out = read
+            .execute(
+                make_call(TOOL_READ, json!({ "path": bomb })),
+                CancelToken::default(),
+                ToolProgress::noop(),
+            )
+            .await
+            .expect("不应 CoreError");
+        assert!(err_out.is_error, "解压缩炸弹 {bomb} 必须返回 is_error=true");
+        assert!(
+            output_text(&err_out).contains("invalid image file"),
+            "预期错误文案包含 invalid image file，实际：{}",
+            output_text(&err_out)
+        );
+    }
+}

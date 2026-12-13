@@ -2,7 +2,7 @@
 
 use agent_core::{CompactionRecord, CompactionTriggerKind, StoredMessage};
 
-use crate::estimate::estimate_message_tokens;
+use crate::estimate::{ImageTokenContext, estimate_message_tokens_for};
 use crate::prune::{has_tool_use, is_tool_result_carrier, is_valid_user_anchor};
 
 /// 第 2 层安全切分规划结果：严格保证 `anchor_turn_seq <= source_max_seq < first_kept_seq`。
@@ -39,6 +39,7 @@ pub(crate) fn plan_compaction<'a>(
     window: u64,
     trigger_kind: CompactionTriggerKind,
     keep_recent_tokens_cap: u64,
+    img_ctx: Option<ImageTokenContext<'_>>,
 ) -> Option<CompactionPlan<'a>> {
     let min_kept_seq = latest_compaction.map_or(0, |cp| cp.first_kept_seq);
     let active_start = sorted_history.partition_point(|m| m.seq < min_kept_seq);
@@ -91,8 +92,8 @@ pub(crate) fn plan_compaction<'a>(
     // 预计算每个下标起始尾部的 Token 累计值。
     let mut suffix_tokens = vec![0u64; active.len() + 1];
     for idx in (0..active.len()).rev() {
-        suffix_tokens[idx] =
-            suffix_tokens[idx + 1].saturating_add(estimate_message_tokens(&active[idx].message));
+        suffix_tokens[idx] = suffix_tokens[idx + 1]
+            .saturating_add(estimate_message_tokens_for(&active[idx].message, img_ctx));
     }
     let total_active_tokens = suffix_tokens[0];
     let keep_recent = keep_recent_tokens_cap
