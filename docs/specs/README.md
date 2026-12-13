@@ -32,11 +32,11 @@ updated: 2026-12-13
 | T-131 | [工具图外置、全链路水化与 SQLite/ToolOutputDto 零 Base64](T-131-tool-image-externalization-hydration-zero-base64.md) | high | T-130 |
 | T-132 | [ADR-0030 收尾：受保护路径相对复核、微裁剪字节数与机械守卫补齐](T-132-adr0030-closure-guards.md) | high | T-131 |
 | T-133 | [前端前置减负：移除跨轮 `#N` 引用体系与重写极简预览/气泡](T-133-ui-remove-cross-turn-refs-and-filename-labels.md) | medium | - |
-| T-134 | [`attachment://` 受控协议、原生拖放替换与 `image_intake` 瘦身](T-134-attachment-protocol-and-minimal-drag-drop.md) | high | - |
-| T-135 | [工具读图单轨外置、统一 `ToolImageRef` 与工具详情直连 `attachment://`](T-135-single-track-tool-images-and-timeline-view.md) | high | T-134 |
+| T-134 | [`attachment://` 受控协议与原生受控拖放替换](T-134-attachment-protocol-and-minimal-drag-drop.md) | high | - |
+| T-135 | [工具读图单轨外置、`image_intake` 瘦身与工具详情直连 `attachment://`](T-135-single-track-tool-images-and-timeline-view.md) | high | T-134 |
 | T-136 | [运行时移除跨轮回注与单条消息局部编号精准水化](T-136-runtime-per-message-image-hydration.md) | high | T-133, T-135 |
-| T-137 | [`ImageRef.sha256` 终态化、淘汰 `get_attachment_data` 与全量切换 `attachment://`](T-137-attachment-url-cutover-and-drop-get-data.md) | high | T-133, T-134, T-135, T-136 |
-| T-138 | [SQLite Schema v13 单轨去重表、`Storage` SPI 收口与清除 `filename`](T-138-schema-v13-dedup-storage-and-filename-removal.md) | high | T-137 |
+| T-137 | [全量切流 `attachment://`、淘汰 `get_attachment_data` 与前端缓存池](T-137-attachment-url-cutover-and-drop-get-data.md) | high | T-133, T-134, T-135, T-136 |
+| T-138 | [SQLite Schema v13、`ImageRef` 定稿、`Storage` SPI 收口与清除 `filename`](T-138-schema-v13-dedup-storage-and-filename-removal.md) | high | T-137 |
 
 ## 已归档索引
 - [M1（含工程骨架与设计系统，T-001～T-034，共 33 项）](archive-M1.md)

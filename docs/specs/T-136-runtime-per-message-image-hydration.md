@@ -20,8 +20,8 @@ task: T-136
   - `crates/agent-runtime`：
     - 删除 `turn_runner.rs` 与 `turn_runner/prep.rs` 中的 `resolve_reattached_attachments`、回注检验与 `reattached` 分支；删除 `session_projection.rs` 中的 `!reattached` 过滤分支；
     - 更新 `image_hydration.rs`：`hydrate_user_message` 为当前用户消息内每张图片按出现顺序从 `1` 计数插入 `[Image 1]`、`[Image 2]`（每条新 `Role::User` 消息重新从 `1` 起算），彻底去除 `#{seq_no}`、`filename` 与 `Re-attached Image` 模板；继续保持非视觉模型（`supports_vision == Some(false)`）发送拦截与 `[Image 1 omitted: active model does not support vision]` / 缺失 `[Image 1: unavailable]` 降级。
-  - `crates/context-manager/src/pipeline/summarize.rs`：移除摘要系统提示中关于跨轮 `#N` 回注与文件名保留的旧指令，改为按当前消息保留 `[Image N]` 事实摘要。
-  - 更新后端与服务层测试：`agent-runtime`、`context-manager`、`runtime-dto`、`use-chat-stream-runner.test.tsx`（零 React JSX 组件修改）。
+  - `crates/context-manager/src/pipeline/summarize.rs`：移除摘要系统提示中关于跨轮 `#N` 回注与文件名保留的旧指令，并将 `format_message_for_transcript` 中 `[Image #{seq_no} | {filename}]` 收敛为按当前消息 1-based 输出 `[Image N]`。
+  - 更新后端与服务层测试：`agent-core`、`agent-runtime`、`context-manager`、`storage-sqlite`（`storage_sqlite.rs` 移除 `reattached: false`）、三家 `provider-*`（`tests/encode.rs` 移除 `reattached: false`）、`runtime-dto`、`use-chat-stream-runner.test.tsx`（零 React JSX 组件修改）。
 - 不做：
   - 不改 SQLite Schema、不改 `ContentBlock::ImageRef` 的 `attachment_id`/`seq_no`（由 T-137～T-138 收口）。
 
@@ -36,7 +36,7 @@ task: T-136
 
 | id | 描述 | 检查命令 |
 |---|---|---|
-| A1 | `agent-core`、`agent-runtime`（含 `ImageHydrationHook` 单条消息 1-based 重置、非视觉降级与无回注）与 `context-manager` 单测通过 | `cargo test -p agent-core -p agent-runtime -p context-manager` |
+| A1 | `agent-core`、`agent-runtime`、`context-manager`、`storage-sqlite` 与三家 `provider-*` 单测通过 | `cargo test -p agent-core -p agent-runtime -p context-manager -p storage-sqlite -p provider-anthropic -p provider-openai-chat -p provider-openai-responses` |
 | A2 | `runtime-dto`、`bun run ipc:check`、前端单测/类型/lint 与全仓门禁通过 | `cargo test -p runtime-dto --features ts-export`; `bun run ipc:check`; `bun run test`; `bun run typecheck`; `python harness/bin/hx.py gate` |
 
 ## 设计要点

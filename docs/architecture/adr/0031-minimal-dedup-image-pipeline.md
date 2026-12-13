@@ -28,7 +28,7 @@ updated: 2026-12-13
 
 4. **极简原生桌面拖拽与读图防线**
    - 保留前端 Canvas 压缩（最长边 `<= 2048px`、`<= 5 MiB`，GIF 直通，单消息 `<= 10` 张）、后端 `inspect_image_bytes` 魔数与非零宽高校验、`5 MiB` 入库 / `20 MiB` 选图初读上限及 `protected_paths` 校验。
-   - 删除 `watch_image_drops` `Channel`、`ImageDropEventDto`、`ImageDropSubscription`、`WindowEvent::DragDrop` 转发及 `image_intake.rs` 中 200 余行多级 TOCTOU 祖先目录遍历与 macOS 根别名特判，改为单一 `fs::canonicalize` + 符号链接/重解析点校验 + `protected_paths`。
+   - 删除 `watch_image_drops` `Channel`、`ImageDropEventDto`、`ImageDropSubscription`、`WindowEvent::DragDrop` 转发及 `image_intake.rs` 中 200 余行逐级祖先目录重遍历与 macOS 根别名特判；收口为清晰可测的单一防线：拒绝空白与 `.`/`..` 片段、对叶文件以 `symlink_metadata` 拦截符号链接/重解析点、由单次 `fs::canonicalize` 展开中间目录（天然兼容 macOS `/var`/`/tmp`）并对真实规范目标复核 `protected_paths`、`20 MiB` 上限与魔数。
    - 前端仅在 `src/services/chat.ts` 调用 `getCurrentWebview().onDragDropEvent` 捕获原生拖放路径，再调用受控 IPC `read_image_files(paths)` 复走 `ChatRuntime::intake_image_files`；`capabilities/default.json` 仅向 `main` 窗口新增最小事件权限 `"core:event:allow-listen"` 与 `"core:event:allow-unlisten"`，同时严禁 `allow-emit`、`allow-emit-to`、`default` 与 `*`。
 
 5. **极简克制的前端 UI**

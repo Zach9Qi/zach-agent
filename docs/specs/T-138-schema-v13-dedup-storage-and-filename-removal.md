@@ -4,18 +4,18 @@ updated: 2026-12-13
 task: T-138
 ---
 
-# T-138：SQLite Schema v13 单轨去重表、`Storage` SPI 收口与清除 `filename`
+# T-138：SQLite Schema v13、`ImageRef` 定稿、`Storage` SPI 收口与清除 `filename`
 
 依据 [ADR-0031](../architecture/adr/0031-minimal-dedup-image-pipeline.md) 与 [ADR-0008](../architecture/adr/0008-sqlite-storage-schema-and-trace-redaction.md)；前置依赖 [T-137](T-137-attachment-url-cutover-and-drop-get-data.md)。
 
 ## 目标
 
-完成 SQLite Schema v13 极简两表重建、`Storage` SPI 与 `InMemoryStorage` 收口、两层引用回收 + 500 MiB LRU 与孤儿清扫，并彻底移除全链路残余 `filename`、`AttachmentOrigin` 与 `attachment_seq_counter`。
+完成 SQLite Schema v13 极简两表重建、同步从 `ContentBlock::ImageRef` 移除旧字段（定稿为 `{ sha256, media_type, byte_size, width, height }`）、收口 `Storage` SPI 与 `InMemoryStorage`、两层引用回收 + 500 MiB LRU 与孤儿清扫，并彻底移除全链路残余 `filename`、`AttachmentOrigin` 与 `attachment_seq_counter`。
 
 ## 范围
 
 - 做：
-  - `crates/agent-core`：删除 `AttachmentOrigin`、`AttachmentContent`、`MAX_ATTACHMENT_FILENAME_CHARS`、`sanitize_attachment_filename`、`SessionRecord.attachment_seq_counter`、`Storage::list_session_attachments` 与 `Storage::load_attachment`；简化 `NewAttachment { media_type, bytes }`、`ValidatedAttachment`（无 `filename`）、`SessionAttachmentRecord { sha256, media_type, byte_size, width, height, created_at_ms }` 与 `NoopStorage`。
+  - `crates/agent-core`：将 `ContentBlock::ImageRef` 定稿为 `{ sha256, media_type, byte_size, width, height }`（移除 `attachment_id`/`seq_no`/`filename`），同步收口 `context-manager` 与三家 `provider-*/src/encode.rs`；删除 `AttachmentOrigin`、`AttachmentContent`、`MAX_ATTACHMENT_FILENAME_CHARS`、`sanitize_attachment_filename`、`Storage::list_session_attachments` 与 `Storage::load_attachment`；简化 `NewAttachment { media_type, bytes }`、`ValidatedAttachment`（无 `filename`）、`SessionAttachmentRecord { sha256, media_type, byte_size, width, height, created_at_ms }` 与 `NoopStorage`。
   - `crates/storage-sqlite`：
     - `schema.rs` 升至 `CURRENT_SCHEMA_VERSION = 13`（发布前直接删库重建，零迁移兼容代码）：`sessions` 移除 `attachment_seq_counter`；`session_attachments` 收敛为 `(session_id, message_seq, sha256)`（`PRIMARY KEY (session_id, message_seq, sha256)`，外键 `session_id REFERENCES sessions(id) ON DELETE CASCADE`、`sha256 REFERENCES attachment_blobs(sha256)`，删 `id`、`origin`、`seq_no`、`filename` 与复合 `CHECK`）；
     - `attachments.rs` 使用 `INSERT OR IGNORE INTO session_attachments` 实现同消息重复图安全入库与跨会话/跨来源 `SHA-256` 全局单份去重；
@@ -41,7 +41,7 @@ task: T-138
 | id | 描述 | 检查命令 |
 |---|---|---|
 | A1 | `storage-sqlite` Schema v13、重复图入库、级联/回退回收、LRU 跳过运行中会话与孤儿清扫及 `InMemoryStorage` 对拍通过 | `cargo test -p storage-sqlite`; `cargo test -p agent-runtime` |
-| A2 | `agent-core`、`runtime-dto --features ts-export`、`src-tauri` 集成测试、`bun run ipc:check`、前端单测/类型/lint 与全仓门禁通过 | `cargo test -p agent-core`; `cargo test -p runtime-dto --features ts-export`; `cargo test -p zach-agent`; `bun run ipc:check`; `bun run test`; `bun run typecheck`; `python harness/bin/hx.py gate` |
+| A2 | `agent-core`、`context-manager`、三协议、`runtime-dto --features ts-export`、`src-tauri` 集成测试、`bun run ipc:check`、前端单测/类型/lint 与全仓门禁通过 | `cargo test -p agent-core -p context-manager -p provider-anthropic -p provider-openai-chat -p provider-openai-responses`; `cargo test -p runtime-dto --features ts-export`; `cargo test -p zach-agent`; `bun run ipc:check`; `bun run test`; `bun run typecheck`; `python harness/bin/hx.py gate` |
 
 ## 设计要点
 
