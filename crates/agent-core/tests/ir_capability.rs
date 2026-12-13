@@ -2401,10 +2401,123 @@ fn image_filename_sanitization_and_batch_validation_hold() {
 
 #[test]
 fn storage_spi_attachment_defaults_fail_explicitly_and_noop_storage_overrides() {
-    use agent_core::{AttachmentCleanupReport, NewAttachment, NoopStorage};
+    use agent_core::{AttachmentCleanupReport, CompactionRecord, NewAttachment, NoopStorage};
 
-    // 未覆写新方法的 RecordingStorage 测试桩直接复用默认不支持报错
-    let stub: Arc<dyn Storage> = RecordingStorage::new();
+    /// 仅实现 `Storage` 必需方法、完全不覆写附件默认方法的测试桩，用于验证默认拒绝实现。
+    struct DefaultAttachmentStorageStub(NoopStorage);
+    impl Storage for DefaultAttachmentStorageStub {
+        fn create_session(&self, s: SessionRecord) -> BoxFuture<'_, Result<(), CoreError>> {
+            self.0.create_session(s)
+        }
+        fn get_session<'a>(
+            &'a self,
+            id: &'a str,
+        ) -> BoxFuture<'a, Result<Option<SessionRecord>, CoreError>> {
+            self.0.get_session(id)
+        }
+        fn list_sessions(&self) -> BoxFuture<'_, Result<Vec<SessionRecord>, CoreError>> {
+            self.0.list_sessions()
+        }
+        fn append_messages<'a>(
+            &'a self,
+            id: &'a str,
+            m: &'a [StoredMessage],
+        ) -> BoxFuture<'a, Result<(), CoreError>> {
+            self.0.append_messages(id, m)
+        }
+        fn load_messages<'a>(
+            &'a self,
+            id: &'a str,
+        ) -> BoxFuture<'a, Result<Vec<StoredMessage>, CoreError>> {
+            self.0.load_messages(id)
+        }
+        fn append_traces<'a>(
+            &'a self,
+            id: &'a str,
+            e: &'a [TraceEntry],
+        ) -> BoxFuture<'a, Result<(), CoreError>> {
+            self.0.append_traces(id, e)
+        }
+        fn load_traces<'a>(
+            &'a self,
+            id: &'a str,
+        ) -> BoxFuture<'a, Result<Vec<TraceEntry>, CoreError>> {
+            self.0.load_traces(id)
+        }
+        fn rename_session<'a>(
+            &'a self,
+            id: &'a str,
+            t: &'a str,
+        ) -> BoxFuture<'a, Result<Option<SessionRecord>, CoreError>> {
+            self.0.rename_session(id, t)
+        }
+        fn update_session_workspace<'a>(
+            &'a self,
+            id: &'a str,
+            r: Option<&'a str>,
+        ) -> BoxFuture<'a, Result<Option<SessionRecord>, CoreError>> {
+            self.0.update_session_workspace(id, r)
+        }
+        fn update_session_approval_mode<'a>(
+            &'a self,
+            id: &'a str,
+            m: agent_core::ApprovalMode,
+        ) -> BoxFuture<'a, Result<Option<SessionRecord>, CoreError>> {
+            self.0.update_session_approval_mode(id, m)
+        }
+        fn delete_session<'a>(&'a self, id: &'a str) -> BoxFuture<'a, Result<bool, CoreError>> {
+            self.0.delete_session(id)
+        }
+        fn record_turn_outcome<'a>(
+            &'a self,
+            r: &'a TurnOutcomeRecord,
+        ) -> BoxFuture<'a, Result<(), CoreError>> {
+            self.0.record_turn_outcome(r)
+        }
+        fn load_turn_outcomes<'a>(
+            &'a self,
+            id: &'a str,
+        ) -> BoxFuture<'a, Result<Vec<TurnOutcomeRecord>, CoreError>> {
+            self.0.load_turn_outcomes(id)
+        }
+        fn append_file_snapshots<'a>(
+            &'a self,
+            id: &'a str,
+            s: &'a [FileSnapshotRecord],
+        ) -> BoxFuture<'a, Result<(), CoreError>> {
+            self.0.append_file_snapshots(id, s)
+        }
+        fn load_file_snapshots_from<'a>(
+            &'a self,
+            id: &'a str,
+            seq: u64,
+        ) -> BoxFuture<'a, Result<Vec<FileSnapshotRecord>, CoreError>> {
+            self.0.load_file_snapshots_from(id, seq)
+        }
+        fn append_compaction<'a>(
+            &'a self,
+            r: &'a CompactionRecord,
+        ) -> BoxFuture<'a, Result<(), CoreError>> {
+            self.0.append_compaction(r)
+        }
+        fn load_compactions<'a>(
+            &'a self,
+            id: &'a str,
+        ) -> BoxFuture<'a, Result<Vec<CompactionRecord>, CoreError>> {
+            self.0.load_compactions(id)
+        }
+        fn rewind_session_to<'a>(
+            &'a self,
+            id: &'a str,
+            fs: u64,
+            ft: u64,
+        ) -> BoxFuture<'a, Result<SessionRecord, CoreError>> {
+            self.0.rewind_session_to(id, fs, ft)
+        }
+    }
+
+    // 未覆写附件方法的测试桩直接复用 Storage trait 默认不支持报错
+    let stub: Arc<dyn Storage> = Arc::new(DefaultAttachmentStorageStub(NoopStorage));
     assert!(matches!(
         block_on_with_timeout(
             stub.persist_user_message_with_attachments(
