@@ -192,7 +192,6 @@ export function createTauriMockCore(config: TauriMockCoreConfig): TauriMockCore 
     sendPlans: [...(config.sendPlans ?? [])],
     refreshModelsQueue: [...(config.refreshModelsResponses ?? [])],
     testModelQueue: [...(config.testModelResponses ?? [])],
-    invalidWorkspaces: new Set<string>(config.invalidWorkspaces ?? []),
     resolveApprovalOutcomes: [...(config.resolveApprovalOutcomes ?? [])],
     channels: new Map<string, string>(),
     runs: new Map<string, ActiveMockRun>(),

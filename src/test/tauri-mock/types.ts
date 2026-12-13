@@ -131,7 +131,6 @@ export interface TauriMockCoreConfig {
   dialogPaths?: Array<string | null>;
   initialAttachmentData?: Record<string, AttachmentDataDto>;
   pickedImagesQueue?: PickedImageFilesDto[];
-  invalidWorkspaces?: string[];
   resolveApprovalOutcomes?: MockResolveApprovalOutcome[];
   rewindPreviews?: Record<string, Partial<RewindPreviewDto>>;
   rewindError?: IpcError;
@@ -212,7 +211,6 @@ export interface MockRuntimeContext {
   readonly sendPlans: MockSendPlan[];
   readonly refreshModelsQueue: MockRefreshModelsOutcome[];
   readonly testModelQueue: MockTestModelOutcome[];
-  readonly invalidWorkspaces: Set<string>;
   readonly resolveApprovalOutcomes: MockResolveApprovalOutcome[];
   readonly channels: Map<string, string>;
   readonly runs: Map<string, ActiveMockRun>;

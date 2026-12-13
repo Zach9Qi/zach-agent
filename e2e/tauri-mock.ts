@@ -68,7 +68,6 @@ export interface TauriMockHandlers {
   sendPlans?: MockSendPlan[];
   dialogPaths?: Array<string | null>;
   initialAttachmentData?: Record<string, AttachmentDataDto>;
-  invalidWorkspaces?: string[];
   resolveApprovalOutcomes?: MockResolveApprovalOutcome[];
   rewindPreviews?: Record<string, Partial<RewindPreviewDto>>;
   rewindError?: IpcError;

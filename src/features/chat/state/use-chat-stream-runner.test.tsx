@@ -691,4 +691,172 @@ describe("useChatStreamRunner 锚点与终态时间对齐", () => {
     expect(sessionSink.setStreamCompacting).toHaveBeenLastCalledWith("sess-ctx", null);
     expect(sessionSink.refreshSessionContextStatus).toHaveBeenCalledWith("sess-ctx");
   });
+
+  it("model_progress 与审批事件同步流式步骤快照并按序驱动 approvalsActions", async () => {
+    let capturedOptions: SendMessageStreamOptions | null = null;
+    sendMessageMock.mockImplementation(async (_input: unknown, options: SendMessageStreamOptions) => {
+      capturedOptions = options;
+      const ack = { sessionId: "sess-flow", runId: "run-flow", approvalMode: "auto_edit" as const };
+      options.onAck?.(ack);
+      return ack;
+    });
+
+    const coord = createChatCoordinator();
+    coord.beginSelectSession("sess-flow");
+    let transcripts: Record<string, SessionTranscriptState> = {};
+    const sessionSink: StreamSessionSink = {
+      clearLoadingState: vi.fn(),
+      clearPendingSessionError: vi.fn(),
+      applyRunAccepted: vi.fn((payload) => {
+        transcripts = {
+          ...transcripts,
+          [payload.ackSessionId]: {
+            error: null,
+            messages: [
+              { id: payload.userMessageId, role: "user", content: payload.content },
+              {
+                id: payload.assistantMessageId,
+                role: "assistant",
+                content: "",
+                status: "streaming",
+                runId: payload.runId,
+              },
+            ],
+          },
+        };
+      }),
+      commitUserMessage: vi.fn(),
+      updateAssistantMessage: vi.fn((sessionId, assistantMessageId, updater) => {
+        const current = transcripts[sessionId];
+        if (!current) return;
+        transcripts = {
+          ...transcripts,
+          [sessionId]: {
+            ...current,
+            messages: current.messages.map((item) =>
+              item.id === assistantMessageId ? updater(item) : item,
+            ),
+          },
+        };
+      }),
+      markSessionIdle: vi.fn(),
+      updateContextStatus: vi.fn(),
+      setStreamCompacting: vi.fn(),
+      recordStreamCompacted: vi.fn(),
+      recordStreamCompactionFailed: vi.fn(),
+      refreshSessionContextStatus: vi.fn(),
+      reportSessionError: vi.fn(),
+      reportNewSessionStartError: vi.fn(),
+      refreshSessionsList: vi.fn(),
+    };
+    const approvalsActions = {
+      recordApprovalRequested: vi.fn(),
+      recordApprovalResolved: vi.fn(),
+      abortRunApprovals: vi.fn(),
+    };
+
+    let now = 10_000;
+    const dateNowSpy = vi.spyOn(Date, "now").mockImplementation(() => now);
+    try {
+      const { result } = renderHook(() =>
+        useChatStreamRunner({
+          isDesktop: true,
+          view: "chat",
+          coord,
+          activeSessionId: "sess-flow",
+          newSessionViewId: 0,
+          readDraft: () => "执行并审批",
+          countUserMessages: () => 1,
+          activeModel: "claude-sonnet-4-5",
+          isWorkspaceSaving: () => false,
+          getPendingNewWorkspace: () => null,
+          resetPendingWorkspace: vi.fn(),
+          pinChatToBottom: vi.fn(),
+          sessionSink,
+          approvalsActions,
+        }),
+      );
+
+      await act(async () => {
+        result.current.handleSend();
+        await Promise.resolve();
+      });
+
+      const emit = (envelope: ChatStreamEnvelope) => {
+        act(() => {
+          capturedOptions?.onEvent(envelope);
+        });
+      };
+
+      emit({ sessionId: "sess-flow", runId: "run-flow", seq: 0, type: "step_started", stepIndex: 0, model: "claude-sonnet-4-5" });
+      emit({
+        sessionId: "sess-flow",
+        runId: "run-flow",
+        seq: 1,
+        type: "model_progress",
+        stepIndex: 0,
+        firstTokenMs: 120,
+        usage: { inputTokens: 800, cacheReadTokens: 600 },
+      });
+      expect(transcripts["sess-flow"]?.messages[1]?.steps?.[0]).toMatchObject({
+        firstTokenMs: 120,
+        liveUsage: { inputTokens: 800, cacheReadTokens: 600 },
+      });
+
+      now = 10_500;
+      const approvalReq: ChatStreamEnvelope = {
+        sessionId: "sess-flow",
+        runId: "run-flow",
+        seq: 2,
+        type: "approval_requested",
+        stepIndex: 0,
+        toolUseId: "tu-flow-1",
+        toolName: "exec",
+        arguments: { command: "pwd" },
+        reason: "需要确认执行命令",
+        rememberOptions: [],
+      };
+      emit(approvalReq);
+      expect(approvalsActions.recordApprovalRequested).toHaveBeenCalledTimes(1);
+      expect(approvalsActions.recordApprovalRequested).toHaveBeenCalledWith(approvalReq);
+      expect(transcripts["sess-flow"]?.messages[1]?.steps?.[0]?.pausedAtMs).toBe(10_500);
+
+      now = 15_500;
+      const approvalRes: ChatStreamEnvelope = {
+        sessionId: "sess-flow",
+        runId: "run-flow",
+        seq: 3,
+        type: "approval_resolved",
+        stepIndex: 0,
+        toolUseId: "tu-flow-1",
+        approved: true,
+        reason: "allowed_once",
+      };
+      emit(approvalRes);
+      expect(approvalsActions.recordApprovalResolved).toHaveBeenCalledTimes(1);
+      expect(approvalsActions.recordApprovalResolved).toHaveBeenCalledWith(approvalRes);
+      expect(transcripts["sess-flow"]?.messages[1]?.steps?.[0]?.pausedAtMs).toBeUndefined();
+      expect(transcripts["sess-flow"]?.messages[1]?.steps?.[0]?.excludedWaitMs).toBe(5_000);
+
+      emit({
+        sessionId: "sess-flow",
+        runId: "run-flow",
+        seq: 4,
+        type: "run_finished",
+        outcome: "completed",
+        usage: { inputTokens: 800, outputTokens: 20 },
+        finishedAtMs: 16_000,
+      });
+      expect(approvalsActions.abortRunApprovals).toHaveBeenCalledWith("sess-flow", "run-flow");
+
+      const reqOrder = approvalsActions.recordApprovalRequested.mock.invocationCallOrder[0] ?? -1;
+      const resOrder = approvalsActions.recordApprovalResolved.mock.invocationCallOrder[0] ?? -1;
+      const abortOrder = approvalsActions.abortRunApprovals.mock.invocationCallOrder[0] ?? -1;
+      expect(reqOrder).toBeGreaterThan(0);
+      expect(reqOrder).toBeLessThan(resOrder);
+      expect(resOrder).toBeLessThan(abortOrder);
+    } finally {
+      dateNowSpy.mockRestore();
+    }
+  });
 });

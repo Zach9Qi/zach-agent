@@ -136,6 +136,28 @@ describe("ChatWorkspace 步骤时间轴、审批卡归属路由与错误收口",
     const orphanDenied = screen.getByRole("status");
     expect(within(orphanDenied).queryAllByRole("button")).toHaveLength(0);
     expect(orphanDenied).toHaveTextContent("已拒绝：用户拒绝");
+
+    // 全部步骤已 completed 但消息终态为 max_steps_exceeded 时，外层时间轴仍必须保持展开（约束 status 透传）。
+    rerender(
+      <ChatWorkspace
+        isDesktop
+        onOpenSettings={vi.fn()}
+        runtime={{ status: readyStatus, loading: false, error: null }}
+        conversation={{
+          messages: [
+            { id: "u-max", role: "user", content: "多步上限" },
+            { id: "a-max", role: "assistant", content: "未完成收尾", status: "max_steps_exceeded", runId: "run-max", steps: [{ id: "run-max:step:0", stepIndex: 0, text: "步1", toolCalls: [], status: "completed" }] },
+          ],
+          draft: EMPTY_COMPOSER_DRAFT,
+          isStreaming: false,
+          error: null,
+          onDraftChange: vi.fn(),
+          onSend: vi.fn(),
+          onStop: vi.fn(),
+        }}
+      />,
+    );
+    expect(screen.getByRole("button", { name: /^已达步数上限 1 步/ })).toHaveAttribute("aria-expanded", "true");
   });
 
   it("含报错工具的失败步：同文多行错误单处展示；exec 退出码与拒绝审批不吞掉输入舱步级错误横幅", () => {

@@ -61,12 +61,24 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
-describe("presentTool 行内兜底", () => {
-  it("未知工具不伪装内置动作，入参类型异常时降级为空目标不抛错", () => {
-    const plugin = presentTool(call("read_plugin", { path: "a.ts" }));
-    expect(plugin.action).toBe("read_plugin");
-    expect(plugin.target).toBe("a.ts");
-    expect(plugin.runningLabel).toBe("正在执行 read_plugin a.ts");
+describe("presentTool 行内映射与兜底", () => {
+  it("7 个内置工具与未知工具正确映射 action/target/runningLabel，入参类型异常不抛错", () => {
+    const cases: Array<[TimelineToolCall, { action: string; target: string; runningLabel: string }]> = [
+      [call("read", { path: "a.ts", offset: 11, limit: 5000 }), { action: "读取", target: "a.ts · 第 11–2010 行", runningLabel: "正在读取 a.ts" }],
+      [call("write", { path: "out/a.txt", content: "x" }), { action: "写入", target: "out/a.txt", runningLabel: "正在写入 out/a.txt" }],
+      [call("edit", { path: "src/lib.rs", edits: [{ old: "a", new: "b", all: true }] }), { action: "编辑", target: "src/lib.rs · 全部替换", runningLabel: "正在编辑 src/lib.rs" }],
+      [call("grep", { pattern: "fn main", path: "crates", glob: "*.rs" }), { action: "搜索", target: "/fn main/ · crates · *.rs", runningLabel: "正在搜索 fn main" }],
+      [call("find", { path: "." }), { action: "列出", target: "工作区根目录", runningLabel: "正在列出 工作区根目录" }],
+      [call("find", { pattern: "**/*.ts" }), { action: "查找", target: "**/*.ts", runningLabel: "正在查找 **/*.ts" }],
+      [call("exec", { command: "cd web\nbun run build", cwd: "packages" }), { action: "运行", target: "cd web … · packages", runningLabel: "正在运行 cd web" }],
+      [call("terminals", { id: "t1" }), { action: "读取终端", target: "t1", runningLabel: "正在读取终端 t1" }],
+      [call("terminals", {}), { action: "查看终端", target: "", runningLabel: "正在查看终端" }],
+      [call("read_plugin", { path: "a.ts" }), { action: "read_plugin", target: "a.ts", runningLabel: "正在执行 read_plugin a.ts" }],
+    ];
+    for (const [toolCall, expected] of cases) {
+      const { action, target, runningLabel } = presentTool(toolCall);
+      expect({ action, target, runningLabel }).toEqual(expected);
+    }
 
     for (const [name, args] of [["read", null], ["read", "[REDACTED]"], ["exec", 42]] as const) {
       expect(() => renderDetail(call(name, args, { output: "x" })).unmount()).not.toThrow();
