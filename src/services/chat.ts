@@ -1,4 +1,5 @@
 import { Channel, invoke } from "@tauri-apps/api/core";
+import { getCurrentWebview } from "@tauri-apps/api/webview";
 import { open } from "@tauri-apps/plugin-dialog";
 
 import type {
@@ -10,9 +11,9 @@ import type {
   CompactSessionResultDto,
   DeleteSessionAck,
   GetAttachmentDataInput,
-  ImageDropEventDto,
   PickedImageFilesDto,
   PickImageFilesInput,
+  ReadImageFilesInput,
   RenameSessionInput,
   ResolveApprovalAck,
   ResolveApprovalInput,
@@ -237,29 +238,68 @@ export async function pickImageFiles(input: PickImageFilesInput = {}): Promise<P
   }
 }
 
+type ImageDropCallbackEvent =
+  | { kind: "enter" }
+  | { kind: "leave" }
+  | ({ kind: "drop" } & PickedImageFilesDto);
+
 export async function watchImageDrops(options: {
-  onEvent: (event: ImageDropEventDto) => void;
+  onEvent: (event: ImageDropCallbackEvent) => void;
   signal?: AbortSignal;
 }): Promise<void> {
   if (!isTauriDesktop() || options.signal?.aborted) return;
-  const channel = new Channel<ImageDropEventDto>();
-  let activeChannel: Channel<ImageDropEventDto> | null = channel;
+
+  let unlisten: (() => void) | null = null;
   let closed = false;
   const cleanup = () => {
     if (closed) return;
     closed = true;
     options.signal?.removeEventListener("abort", cleanup);
-    if (activeChannel) {
-      activeChannel.onmessage = () => {};
-      activeChannel = null;
+    const fn = unlisten;
+    unlisten = null;
+    if (fn) {
+      void Promise.resolve(fn()).catch(() => undefined);
     }
   };
   options.signal?.addEventListener("abort", cleanup, { once: true });
-  channel.onmessage = (event) => {
-    if (!closed) options.onEvent(event);
-  };
+
   try {
-    await invoke("watch_image_drops", { onEvent: channel });
+    const registered = await getCurrentWebview().onDragDropEvent((event) => {
+      if (closed) return;
+      if (event.payload.type === "enter") {
+        options.onEvent({ kind: "enter" });
+      } else if (event.payload.type === "leave") {
+        options.onEvent({ kind: "leave" });
+      } else if (event.payload.type === "drop") {
+        const paths = event.payload.paths;
+        if (paths.length === 0) {
+          options.onEvent({ kind: "drop", files: [], rejectedCount: 0 });
+          return;
+        }
+        const input: ReadImageFilesInput = { paths };
+        void invoke<PickedImageFilesDto>("read_image_files", { input })
+          .then((picked) => {
+            if (!closed) options.onEvent({ kind: "drop", ...picked });
+          })
+          .catch((error: unknown) => {
+            if (!closed) {
+              options.onEvent({
+                kind: "drop",
+                files: [],
+                rejectedCount: paths.length,
+                errors: [normalizeIpcError(error).message],
+              });
+            }
+          });
+      }
+    });
+    if (closed || options.signal?.aborted) {
+      closed = true;
+      options.signal?.removeEventListener("abort", cleanup);
+      await Promise.resolve(registered()).catch(() => undefined);
+      return;
+    }
+    unlisten = registered;
   } catch (error) {
     cleanup();
     throw normalizeIpcError(error);

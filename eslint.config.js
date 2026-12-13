@@ -19,6 +19,36 @@ const TYPES_UI = { file: { categories: "types-ui" } };
 const SCRIPT_EXTS = "{ts,tsx,mts,cts,js,jsx,mjs,cjs}";
 // src 下所有脚本扩展名都要过分层检查，只列 ts/tsx 时 .mts/.js 等文件能整个绕过（T-002 首轮审查）。
 const SRC_SCRIPTS = `src/**/*.${SCRIPT_EXTS}`;
+const FORBIDDEN_EVENT_MODULE_SYNTAX = [
+  {
+    selector: 'ImportExpression[source.value="@tauri-apps/api/event"]',
+    message:
+      "禁止动态导入 @tauri-apps/api/event（ACL 仅放行 main 窗口 listen/unlisten 供受控拖放使用），业务事件推送请改用 tauri::ipc::Channel",
+  },
+  {
+    selector:
+      'CallExpression[callee.name="require"][arguments.0.value="@tauri-apps/api/event"]',
+    message:
+      "禁止引入 @tauri-apps/api/event（ACL 仅放行 main 窗口 listen/unlisten 供受控拖放使用），业务事件推送请改用 tauri::ipc::Channel",
+  },
+];
+const FORBIDDEN_DRAG_DROP_SYNTAX = [
+  {
+    selector: 'CallExpression[callee.name="onDragDropEvent"]',
+    message:
+      "仅允许在 src/services/** 调用 getCurrentWebview().onDragDropEvent，请改用 @/services/chat 的 watchImageDrops",
+  },
+  {
+    selector: 'CallExpression[callee.property.name="onDragDropEvent"]',
+    message:
+      "仅允许在 src/services/** 调用 getCurrentWebview().onDragDropEvent，请改用 @/services/chat 的 watchImageDrops",
+  },
+  {
+    selector: 'ImportSpecifier[imported.name="onDragDropEvent"]',
+    message:
+      "仅允许在 src/services/** 导入或调用 onDragDropEvent，请改用 @/services/chat 的 watchImageDrops",
+  },
+];
 
 export default tseslint.config(
   { ignores: ["dist", "coverage", "target", "src-tauri", "node_modules", "playwright-report", "test-results", ".claude"] },
@@ -157,40 +187,12 @@ export default tseslint.config(
             {
               name: "@tauri-apps/api/event",
               message:
-                "禁止导入 @tauri-apps/api/event（ACL 已禁用 core:event:*），桌面事件推送请改用 tauri::ipc::Channel",
+                "禁止导入 @tauri-apps/api/event（ACL 仅放行 main 窗口 listen/unlisten 供受控拖放使用），业务事件推送请改用 tauri::ipc::Channel",
             },
           ],
         },
       ],
-      "no-restricted-syntax": [
-        "error",
-        {
-          selector: 'ImportExpression[source.value="@tauri-apps/api/event"]',
-          message:
-            "禁止动态导入 @tauri-apps/api/event（ACL 已禁用 core:event:*），桌面事件推送请改用 tauri::ipc::Channel",
-        },
-        {
-          selector:
-            'CallExpression[callee.name="require"][arguments.0.value="@tauri-apps/api/event"]',
-          message:
-            "禁止引入 @tauri-apps/api/event（ACL 已禁用 core:event:*），桌面事件推送请改用 tauri::ipc::Channel",
-        },
-        {
-          selector: 'CallExpression[callee.name="onDragDropEvent"]',
-          message:
-            "禁止调用 onDragDropEvent（依赖被 ACL 禁用的 core:event:*），桌面拖放请改用 watchImageDrops",
-        },
-        {
-          selector: 'CallExpression[callee.property.name="onDragDropEvent"]',
-          message:
-            "禁止调用 onDragDropEvent（依赖被 ACL 禁用的 core:event:*），桌面拖放请改用 watchImageDrops",
-        },
-        {
-          selector: 'ImportSpecifier[imported.name="onDragDropEvent"]',
-          message:
-            "禁止导入 onDragDropEvent（依赖被 ACL 禁用的 core:event:*），桌面拖放请改用 watchImageDrops",
-        },
-      ],
+      "no-restricted-syntax": ["error", ...FORBIDDEN_EVENT_MODULE_SYNTAX, ...FORBIDDEN_DRAG_DROP_SYNTAX],
       "boundaries/dependencies": [
         "error",
         {
@@ -378,6 +380,12 @@ export default tseslint.config(
           ],
         },
       ],
+    },
+  },
+  {
+    files: [`src/services/**/*.${SCRIPT_EXTS}`],
+    rules: {
+      "no-restricted-syntax": ["error", ...FORBIDDEN_EVENT_MODULE_SYNTAX],
     },
   },
 );

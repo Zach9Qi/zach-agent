@@ -7,6 +7,7 @@ import {
   pickWorkspaceDirectory,
   sendMessage,
   setSessionWorkspace,
+  watchImageDrops,
 } from "./chat";
 
 interface ChannelMessagePacket {
@@ -15,8 +16,11 @@ interface ChannelMessagePacket {
   end?: true;
 }
 
-interface TauriTestWindow extends Window {
+type TauriTestWindow = Omit<Window, "__TAURI_EVENT_PLUGIN_INTERNALS__"> & {
   isTauri?: boolean;
+  __TAURI_EVENT_PLUGIN_INTERNALS__?: {
+    unregisterListener: (event: string, eventId: number) => void;
+  };
   __TAURI_INTERNALS__?: {
     invoke: (cmd: string, args?: Record<string, unknown>) => Promise<unknown>;
     transformCallback: (cb?: (payload: ChannelMessagePacket) => void) => number;
@@ -26,7 +30,7 @@ interface TauriTestWindow extends Window {
       currentWebview: { label: string; windowLabel: string };
     };
   };
-}
+};
 
 function installTauriChannelMock() {
   const callbacks = new Map<number, (payload: ChannelMessagePacket) => void>();
@@ -70,6 +74,7 @@ afterEach(() => {
   const win = window as TauriTestWindow;
   delete win.isTauri;
   delete win.__TAURI_INTERNALS__;
+  delete win.__TAURI_EVENT_PLUGIN_INTERNALS__;
 });
 
 describe("chat IPC 流式 Channel 与预览守卫", () => {
@@ -212,5 +217,130 @@ describe("chat IPC 流式 Channel 与预览守卫", () => {
       code: "INTERNAL_ERROR",
     });
     expect(spy).not.toHaveBeenCalled();
+  });
+
+  it("watchImageDrops 通过原生 drag 事件与 read_image_files 转发拖放、处理 IPC 错误并在 abort 时反注册", async () => {
+    const callbacks = new Map<number, (payload: unknown) => void>();
+    const listeners = new Map<string, Map<number, number>>();
+    const unregistered: Array<[string, number]> = [];
+    let nextCbId = 1;
+    let nextEvId = 1;
+
+    const invoke = vi.fn(async (cmd: string, args: Record<string, unknown> = {}) => {
+      if (cmd === "plugin:event|listen") {
+        const ev = String(args.event);
+        const evId = nextEvId++;
+        let bucket = listeners.get(ev);
+        if (!bucket) {
+          bucket = new Map();
+          listeners.set(ev, bucket);
+        }
+        bucket.set(evId, Number(args.handler));
+        return evId;
+      }
+      if (cmd === "plugin:event|unlisten") {
+        listeners.get(String(args.event))?.delete(Number(args.eventId));
+        return undefined;
+      }
+      if (cmd === "read_image_files") {
+        const paths = (args.input as { paths: string[] }).paths;
+        if (paths[0] === "C:\\bad.png") throw { code: "INVALID_INPUT", message: "路径非法", retryable: false };
+        return {
+          files: [{ filename: "ok.png", mediaType: "image/png", width: 10, height: 10, byteSize: 42, base64Data: "AA==" }],
+          rejectedCount: 0,
+        };
+      }
+      return undefined;
+    });
+
+    const win = window as TauriTestWindow;
+    win.isTauri = true;
+    win.__TAURI_INTERNALS__ = {
+      invoke,
+      transformCallback(cb) {
+        const id = nextCbId++;
+        if (cb) callbacks.set(id, cb as (payload: unknown) => void);
+        return id;
+      },
+      unregisterCallback(id) { callbacks.delete(id); },
+      metadata: { currentWindow: { label: "main" }, currentWebview: { label: "main", windowLabel: "main" } },
+    };
+    win.__TAURI_EVENT_PLUGIN_INTERNALS__ = {
+      unregisterListener(ev, evId) {
+        unregistered.push([ev, evId]);
+        listeners.get(ev)?.delete(evId);
+      },
+    };
+
+    const emitDrag = (ev: string, payload: unknown) => {
+      for (const [evId, cbId] of listeners.get(ev) ?? []) {
+        callbacks.get(cbId)?.({ event: ev, id: evId, payload });
+      }
+    };
+
+    const events: unknown[] = [];
+    const controller = new AbortController();
+    await watchImageDrops({ signal: controller.signal, onEvent: (ev) => events.push(ev) });
+    emitDrag("tauri://drag-enter", { paths: ["C:\\ok.png"], position: { x: 0, y: 0 } });
+    emitDrag("tauri://drag-over", { position: { x: 5, y: 5 } });
+    emitDrag("tauri://drag-drop", { paths: [], position: { x: 0, y: 0 } });
+    emitDrag("tauri://drag-drop", { paths: ["C:\\ok.png"], position: { x: 0, y: 0 } });
+    await vi.waitFor(() => expect(events).toHaveLength(3));
+    emitDrag("tauri://drag-drop", { paths: ["C:\\bad.png"], position: { x: 0, y: 0 } });
+    await vi.waitFor(() => expect(events).toHaveLength(4));
+    emitDrag("tauri://drag-leave", undefined);
+    expect(events[0]).toEqual({ kind: "enter" });
+    expect(events[1]).toEqual({ kind: "drop", files: [], rejectedCount: 0 });
+    expect(events[2]).toMatchObject({ kind: "drop", rejectedCount: 0, files: [{ filename: "ok.png" }] });
+    expect(events[3]).toEqual({ kind: "drop", files: [], rejectedCount: 1, errors: ["路径非法"] });
+    expect(events[4]).toEqual({ kind: "leave" });
+
+    controller.abort();
+    await vi.waitFor(() => expect(unregistered).toHaveLength(4));
+    expect([...listeners.values()].every((m) => m.size === 0)).toBe(true);
+  });
+
+  it("watchImageDrops 在 await 注册期间被 abort 会在完成后立即反注册防泄漏", async () => {
+    const gate: { release?: () => void } = {};
+    const listeners = new Map<string, number>();
+    const unregistered: string[] = [];
+    let nextEvId = 1;
+
+    const win = window as TauriTestWindow;
+    win.isTauri = true;
+    win.__TAURI_INTERNALS__ = {
+      invoke: vi.fn((cmd: string, args: Record<string, unknown> = {}) => {
+        if (cmd === "plugin:event|listen") {
+          const ev = String(args.event);
+          const evId = nextEvId++;
+          listeners.set(ev, evId);
+          if (ev === "tauri://drag-leave") {
+            return new Promise<number>((resolve) => {
+              gate.release = () => resolve(evId);
+            });
+          }
+          return Promise.resolve(evId);
+        }
+        if (cmd === "plugin:event|unlisten") {
+          listeners.delete(String(args.event));
+        }
+        return Promise.resolve(undefined);
+      }),
+      transformCallback: () => 1,
+      unregisterCallback: () => undefined,
+      metadata: { currentWindow: { label: "main" }, currentWebview: { label: "main", windowLabel: "main" } },
+    };
+    win.__TAURI_EVENT_PLUGIN_INTERNALS__ = {
+      unregisterListener(ev) { unregistered.push(ev); },
+    };
+
+    const controller = new AbortController();
+    const pending = watchImageDrops({ signal: controller.signal, onEvent: vi.fn() });
+    await vi.waitFor(() => expect(gate.release).toBeTypeOf("function"));
+    controller.abort();
+    gate.release?.();
+    await pending;
+    expect(unregistered).toHaveLength(4);
+    expect(listeners.size).toBe(0);
   });
 });

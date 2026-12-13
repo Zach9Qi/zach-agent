@@ -25,7 +25,7 @@ pub use approval::{
 };
 pub use attachments::{
     AttachmentDataDto, AttachmentDataStatusDto, GetAttachmentDataInput, ImageAttachmentInput,
-    ImageDropEventDto, PickImageFilesInput, PickedImageFileDto, PickedImageFilesDto,
+    PickImageFilesInput, PickedImageFileDto, PickedImageFilesDto, ReadImageFilesInput,
     SessionAttachmentDto,
 };
 pub use common::{

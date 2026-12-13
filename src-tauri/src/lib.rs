@@ -1,6 +1,7 @@
 #![cfg_attr(not(test), deny(clippy::let_underscore_must_use))]
 //! zach-agent 桌面壳：组装 Tauri 应用、系统钥匙串与 SQLite 存储，把 `agent-runtime` 暴露为最小授权前端 IPC。
 
+mod attachment_protocol;
 mod commands;
 #[cfg(feature = "e2e-harness")]
 mod e2e_harness;
@@ -11,6 +12,7 @@ mod navigation;
 use std::sync::Arc;
 
 use agent_core::CredentialStore;
+use attachment_protocol::{AttachmentRoot, handle_attachment_request};
 use storage_sqlite::SqliteStorage;
 use tauri::Manager;
 
@@ -262,19 +264,15 @@ pub fn configure_builder<R: tauri::Runtime>(
     runtime: Option<ChatRuntime>,
 ) -> tauri::Builder<R> {
     let has_injected = runtime.is_some();
-    builder = builder.manage(image_intake::ImageDropSubscription::default());
     if let Some(injected) = runtime {
         builder = builder.manage(injected);
     }
     let builder = builder
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_opener::init())
-        .on_window_event(|window, event| {
-            if window.label() == "main"
-                && let tauri::WindowEvent::DragDrop(drag_event) = event
-            {
-                image_intake::handle_window_drag_drop(window.app_handle(), drag_event);
-            }
+        .register_uri_scheme_protocol("attachment", |ctx, request| {
+            let root = ctx.app_handle().try_state::<AttachmentRoot>();
+            handle_attachment_request(root.as_deref().map(AttachmentRoot::path), &request)
         });
     #[cfg(feature = "e2e-harness")]
     let builder = builder.plugin(tauri_plugin_wdio_webdriver::init());
@@ -289,6 +287,9 @@ pub fn configure_builder<R: tauri::Runtime>(
                         .ensure_dirs()
                         .map_err(|msg| -> Box<dyn std::error::Error> { msg.into() })?;
                     let storage = Arc::new(SqliteStorage::open(&e2e_paths.db_path)?);
+                    if app.try_state::<AttachmentRoot>().is_none() {
+                        app.manage(AttachmentRoot::from_db_path(&e2e_paths.db_path));
+                    }
                     let credentials: Arc<dyn CredentialStore> =
                         e2e_harness::build_credential_store(&e2e_paths);
                     let http_client = e2e_harness::build_no_proxy_http_client()
@@ -308,6 +309,9 @@ pub fn configure_builder<R: tauri::Runtime>(
                     let config_dir = app.path().app_config_dir()?;
                     let db_path = app.path().app_data_dir()?.join(DATABASE_FILENAME);
                     let storage = Arc::new(SqliteStorage::open(&db_path)?);
+                    if app.try_state::<AttachmentRoot>().is_none() {
+                        app.manage(AttachmentRoot::from_db_path(&db_path));
+                    }
                     let credentials: Arc<dyn CredentialStore> =
                         Arc::new(KeychainCredentialStore::new());
                     app.manage(ChatRuntime::new(config_dir, credentials)?.with_storage(storage));
@@ -361,7 +365,7 @@ pub fn configure_builder<R: tauri::Runtime>(
             commands::set_compaction_settings,
             commands::get_attachment_data,
             commands::pick_image_files,
-            commands::watch_image_drops,
+            commands::read_image_files,
             commands::terminal_create,
             commands::terminal_attach,
             commands::terminal_watch_status,

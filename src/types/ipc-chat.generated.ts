@@ -90,11 +90,6 @@ export type GetAttachmentDataInput = { sessionId: string; attachmentId: string }
 
 export type ImageAttachmentInput = { filename: string; mediaType: string; base64Data: string };
 
-export type ImageDropEventDto =
-  | { "kind": "enter" }
-  | { "kind": "leave" }
-  | { "kind": "drop"; files: Array<PickedImageFileDto>; rejectedCount: number; errors?: Array<string> };
-
 export type ImageSourceDto = { "type": "url"; url: string };
 
 export type PartialTokenUsageDto = {
@@ -118,6 +113,8 @@ export type PickedImageFileDto = {
 export type PickedImageFilesDto = { files: Array<PickedImageFileDto>; rejectedCount: number; errors?: Array<string> };
 
 export type PickImageFilesInput = { maxCount?: number | null };
+
+export type ReadImageFilesInput = { paths: Array<string>; maxCount?: number | null };
 
 export type RenameSessionInput = { sessionId: string; title: string };
 

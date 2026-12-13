@@ -10,6 +10,7 @@ import {
   makeDefaultStatus as coreMakeDefaultStatus,
   makeDefaultTerminalShells as coreMakeDefaultTerminalShells,
   UNIVERSAL_EFFORTS as CORE_UNIVERSAL_EFFORTS,
+  type TauriEventPluginInternals,
   type TauriInternalsBridge,
 // eslint-disable-next-line boundaries/dependencies -- 测试辅助模块（非生产代码）复用 src/test 共享 Tauri Mock 内核
 } from "@/test/tauri-mock-core";
@@ -55,10 +56,11 @@ import type {
   TerminalShellsDto,
 } from "@/types/ipc-terminal";
 
-export interface TauriTestWindow extends Window {
+export type TauriTestWindow = Omit<Window, "__TAURI_EVENT_PLUGIN_INTERNALS__"> & {
   isTauri?: boolean;
   __TAURI_INTERNALS__?: TauriInternalsBridge;
-}
+  __TAURI_EVENT_PLUGIN_INTERNALS__?: TauriEventPluginInternals;
+};
 
 type InvokeFn = (cmd: string, args?: Record<string, unknown>) => Promise<unknown>;
 
@@ -504,6 +506,7 @@ export function setupDesktopMock(options?: {
   const win = window as TauriTestWindow;
   win.isTauri = true;
   win.__TAURI_INTERNALS__ = core.createInternals(harness.invoke);
+  win.__TAURI_EVENT_PLUGIN_INTERNALS__ = core.createEventPluginInternals();
 
   return harness;
 }
@@ -512,6 +515,7 @@ export function resetDesktopTestEnv(): void {
   const win = window as TauriTestWindow;
   delete win.isTauri;
   delete win.__TAURI_INTERNALS__;
+  delete win.__TAURI_EVENT_PLUGIN_INTERNALS__;
   window.localStorage.clear();
   delete document.documentElement.dataset.theme;
   window.history.replaceState(null, "", "/");
