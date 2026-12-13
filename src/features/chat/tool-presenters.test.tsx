@@ -1,4 +1,5 @@
 import { fireEvent, render, screen, within } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import type { Platform } from "@/types/ipc-common";
@@ -6,6 +7,7 @@ import type { ToolOutputDto } from "@/types/ipc-chat";
 import type { TerminalShellSyntax } from "@/types/ipc-terminal";
 import type { TimelineToolCall } from "@/types/ui-chat";
 
+import { AttachmentProvider } from "./attachments/AttachmentViews";
 import { InlineTerminalDetail, TerminalLiveOutput } from "./timeline/tool-details";
 import { presentTool } from "./timeline/tool-presenters";
 
@@ -122,7 +124,8 @@ describe("presentTool 展开区（组件渲染、交互与安全边界）", () =
     expect(screen.getByRole("region", { name: "详情" })).toHaveTextContent("执行中");
   });
 
-  it("read 图片：经 attachmentUrl 懒加载原图，支持缺失/错误降级，并拒绝 SVG 与零尺寸", () => {
+  it("read 图片：经 attachmentUrl 懒加载原图，支持缺失/错误降级，点击共用灯箱并拒绝 SVG 与零尺寸", async () => {
+    const user = userEvent.setup({ delay: null });
     const validSha = "a".repeat(64);
     const makeImageCall = (
       path: string,
@@ -150,8 +153,23 @@ describe("presentTool 展开区（组件渲染、交互与安全边界）", () =
     win.__TAURI_INTERNALS__ = {
       convertFileSrc: (filePath: string, protocol?: string) => `http://${protocol}.localhost/${filePath}`,
     };
-    const desktop = renderDetail(
-      makeImageCall("shot.png", { sha256: validSha, mediaType: "image/png", width: 640, height: 480, byteSize: 4096 }),
+    const desktop = render(
+      <AttachmentProvider sessionId="sess-tool">
+        <section aria-label="详情">
+          {
+            presentTool(
+              makeImageCall("shot.png", {
+                sha256: validSha,
+                mediaType: "image/png",
+                width: 640,
+                height: 480,
+                byteSize: 4096,
+              }),
+              { platform: "windows" },
+            ).detail
+          }
+        </section>
+      </AttachmentProvider>,
     );
     const region = screen.getByRole("region", { name: "详情" });
     expect(region).toHaveTextContent("shot.png");
@@ -160,6 +178,17 @@ describe("presentTool 展开区（组件渲染、交互与安全边界）", () =
     const img = screen.getByRole("img", { name: "shot.png" }) as HTMLImageElement;
     expect(img.src).toBe(`http://attachment.localhost/${validSha}.png`);
     expect(img).toHaveAttribute("loading", "lazy");
+
+    // 点击工具读图卡片通过 AttachmentProvider 共用灯箱打开大图，关闭后仍留在原详情中
+    await user.click(screen.getByRole("button", { name: "查看shot.png" }));
+    const dialog = await screen.findByRole("dialog");
+    expect(within(dialog).getByRole("heading", { name: "shot.png" })).toBeInTheDocument();
+    expect(within(dialog).getByRole("img", { name: "shot.png" })).toHaveAttribute(
+      "src",
+      `http://attachment.localhost/${validSha}.png`,
+    );
+    await user.click(within(dialog).getByRole("button", { name: "关闭" }));
+    expect(screen.queryByRole("dialog")).toBeNull();
 
     fireEvent.error(img);
     expect(screen.getByRole("region", { name: "详情" })).toHaveTextContent("图片不可用");

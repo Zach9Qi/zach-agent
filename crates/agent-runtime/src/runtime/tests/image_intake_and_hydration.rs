@@ -188,7 +188,7 @@ fn image_intake_rejects_traversal_unc_device_symlinks_protected_and_oversized_fi
     }
 }
 
-async fn seed_hydration_session() -> (Arc<InMemoryStorage>, String) {
+async fn seed_hydration_session() -> (Arc<InMemoryStorage>, String, String) {
     let storage = Arc::new(InMemoryStorage::new());
     storage
         .create_session(agent_core::SessionRecord {
@@ -218,6 +218,7 @@ async fn seed_hydration_session() -> (Arc<InMemoryStorage>, String) {
                     attachment_id: recs[0].id.clone(),
                     seq_no: recs[0].seq_no.unwrap(),
                     filename: recs[0].filename.clone(),
+                    sha256: recs[0].sha256.clone(),
                     media_type: recs[0].media_type.clone(),
                     byte_size: recs[0].byte_size,
                     width: recs[0].width,
@@ -227,7 +228,7 @@ async fn seed_hydration_session() -> (Arc<InMemoryStorage>, String) {
         )
         .await
         .unwrap();
-    (storage, records[0].id.clone())
+    (storage, records[0].id.clone(), records[0].sha256.clone())
 }
 
 fn single_user_request(blocks: Vec<ContentBlock>) -> ModelRequest {
@@ -248,9 +249,8 @@ fn single_user_request(blocks: Vec<ContentBlock>) -> ModelRequest {
 
 #[tokio::test]
 async fn image_hydration_hook_resets_1_based_index_per_user_message_and_degrades_missing() {
-    let (storage, att_id) = seed_hydration_session().await;
+    let (storage, att_id, sha) = seed_hydration_session().await;
     let vision_hook = ImageHydrationHook::new(
-        "s-hyd".into(),
         Arc::clone(&storage) as Arc<dyn Storage>,
         Some(true),
         ProviderImageBudget::default(),
@@ -266,6 +266,7 @@ async fn image_hydration_hook_resets_1_based_index_per_user_message_and_degrades
                         attachment_id: att_id.clone(),
                         seq_no: 4,
                         filename: "a.png".into(),
+                        sha256: sha.clone(),
                         media_type: "image/png".into(),
                         byte_size: 67,
                         width: 1,
@@ -275,6 +276,7 @@ async fn image_hydration_hook_resets_1_based_index_per_user_message_and_degrades
                         attachment_id: att_id.clone(),
                         seq_no: 5,
                         filename: "b.png".into(),
+                        sha256: sha.clone(),
                         media_type: "image/png".into(),
                         byte_size: 67,
                         width: 1,
@@ -284,6 +286,17 @@ async fn image_hydration_hook_resets_1_based_index_per_user_message_and_degrades
                         attachment_id: "missing-att".into(),
                         seq_no: 9,
                         filename: "gone.png".into(),
+                        sha256: "e".repeat(64),
+                        media_type: "image/png".into(),
+                        byte_size: 12,
+                        width: 1,
+                        height: 1,
+                    },
+                    ContentBlock::ImageRef {
+                        attachment_id: "legacy-v12-empty-sha".into(),
+                        seq_no: 10,
+                        filename: "legacy.png".into(),
+                        sha256: String::new(),
                         media_type: "image/png".into(),
                         byte_size: 12,
                         width: 1,
@@ -307,6 +320,7 @@ async fn image_hydration_hook_resets_1_based_index_per_user_message_and_degrades
                         attachment_id: att_id,
                         seq_no: 12,
                         filename: "c.png".into(),
+                        sha256: sha,
                         media_type: "image/png".into(),
                         byte_size: 67,
                         width: 1,
@@ -325,7 +339,7 @@ async fn image_hydration_hook_resets_1_based_index_per_user_message_and_degrades
         reasoning: None,
     };
     vision_hook.before_model(0, &mut req).await.unwrap();
-    assert_eq!(req.messages[0].content.len(), 6);
+    assert_eq!(req.messages[0].content.len(), 7);
     assert_eq!(
         req.messages[0].content[0],
         ContentBlock::Text {
@@ -357,6 +371,12 @@ async fn image_hydration_hook_resets_1_based_index_per_user_message_and_degrades
     assert_eq!(
         req.messages[0].content[5],
         ContentBlock::Text {
+            text: "[Image 4: unavailable]".into()
+        }
+    );
+    assert_eq!(
+        req.messages[0].content[6],
+        ContentBlock::Text {
             text: "请分析".into()
         }
     );
@@ -381,9 +401,8 @@ async fn image_hydration_hook_resets_1_based_index_per_user_message_and_degrades
 
 #[tokio::test]
 async fn image_hydration_hook_handles_non_vision_downgrade_and_expired_cleanup() {
-    let (storage, att_id) = seed_hydration_session().await;
+    let (storage, att_id, sha) = seed_hydration_session().await;
     let non_vision_hook = ImageHydrationHook::new(
-        "s-hyd".into(),
         Arc::clone(&storage) as Arc<dyn Storage>,
         Some(false),
         ProviderImageBudget::default(),
@@ -399,6 +418,7 @@ async fn image_hydration_hook_handles_non_vision_downgrade_and_expired_cleanup()
                         attachment_id: att_id.clone(),
                         seq_no: 3,
                         filename: "a.png".into(),
+                        sha256: sha.clone(),
                         media_type: "image/png".into(),
                         byte_size: 67,
                         width: 1,
@@ -408,6 +428,7 @@ async fn image_hydration_hook_handles_non_vision_downgrade_and_expired_cleanup()
                         attachment_id: att_id.clone(),
                         seq_no: 4,
                         filename: "b.png".into(),
+                        sha256: sha.clone(),
                         media_type: "image/png".into(),
                         byte_size: 67,
                         width: 1,
@@ -430,6 +451,7 @@ async fn image_hydration_hook_handles_non_vision_downgrade_and_expired_cleanup()
                     attachment_id: att_id.clone(),
                     seq_no: 5,
                     filename: "c.png".into(),
+                    sha256: sha.clone(),
                     media_type: "image/png".into(),
                     byte_size: 67,
                     width: 1,
@@ -470,7 +492,6 @@ async fn image_hydration_hook_handles_non_vision_downgrade_and_expired_cleanup()
     assert_eq!(report.deleted_attachments, 1);
 
     let vision_hook = ImageHydrationHook::new(
-        "s-hyd".into(),
         storage as Arc<dyn Storage>,
         Some(true),
         ProviderImageBudget::default(),
@@ -479,6 +500,7 @@ async fn image_hydration_hook_handles_non_vision_downgrade_and_expired_cleanup()
         attachment_id: att_id,
         seq_no: 7,
         filename: "a.png".into(),
+        sha256: sha,
         media_type: "image/png".into(),
         byte_size: 67,
         width: 1,
@@ -495,13 +517,14 @@ async fn image_hydration_hook_handles_non_vision_downgrade_and_expired_cleanup()
 
 #[tokio::test]
 async fn image_hydration_hook_degrades_missing_blob_for_vision_and_non_vision() {
-    let (storage, att_id) = seed_hydration_session().await;
+    let (storage, att_id, sha) = seed_hydration_session().await;
     storage.clear_attachment_blobs_for_test();
 
     let make_ref = || ContentBlock::ImageRef {
         attachment_id: att_id.clone(),
         seq_no: 8,
         filename: "missing-blob.png".into(),
+        sha256: sha.clone(),
         media_type: "image/png".into(),
         byte_size: 67,
         width: 1,
@@ -509,7 +532,6 @@ async fn image_hydration_hook_degrades_missing_blob_for_vision_and_non_vision() 
     };
 
     let non_vision_hook = ImageHydrationHook::new(
-        "s-hyd".into(),
         Arc::clone(&storage) as Arc<dyn Storage>,
         Some(false),
         ProviderImageBudget::default(),
@@ -527,7 +549,6 @@ async fn image_hydration_hook_degrades_missing_blob_for_vision_and_non_vision() 
     );
 
     let vision_hook = ImageHydrationHook::new(
-        "s-hyd".into(),
         storage as Arc<dyn Storage>,
         Some(true),
         ProviderImageBudget::default(),
@@ -584,6 +605,7 @@ async fn image_hydration_hook_degrades_failed_user_attachment_with_local_1_based
                         attachment_id: rec.id.clone(),
                         seq_no: rec.seq_no.unwrap(),
                         filename: rec.filename.clone(),
+                        sha256: rec.sha256.clone(),
                         media_type: rec.media_type.clone(),
                         byte_size: rec.byte_size,
                         width: rec.width,
@@ -597,7 +619,6 @@ async fn image_hydration_hook_degrades_failed_user_attachment_with_local_1_based
     storage.corrupt_attachment_blob_for_test(&records[1].sha256, b"not-a-valid-png".to_vec());
 
     let hook = ImageHydrationHook::new(
-        "s-fail".into(),
         storage as Arc<dyn Storage>,
         Some(true),
         ProviderImageBudget::default(),
@@ -606,6 +627,7 @@ async fn image_hydration_hook_degrades_failed_user_attachment_with_local_1_based
         attachment_id: rec.id.clone(),
         seq_no: rec.seq_no.unwrap(),
         filename: rec.filename.clone(),
+        sha256: rec.sha256.clone(),
         media_type: rec.media_type.clone(),
         byte_size: rec.byte_size,
         width: rec.width,
@@ -710,7 +732,6 @@ async fn image_hydration_hook_handles_tool_image_refs_missing_corrupt_and_non_vi
         .unwrap();
 
     let hook = ImageHydrationHook::new(
-        "s-tool-hyd".into(),
         Arc::clone(&storage) as Arc<dyn Storage>,
         Some(true),
         ProviderImageBudget::default(),
@@ -778,7 +799,6 @@ async fn image_hydration_hook_handles_tool_image_refs_missing_corrupt_and_non_vi
 
     // 切换纯文本模型：用户图 + 工具图 + 已有裸 Base64 图片全部确定性降级
     let non_vision = ImageHydrationHook::new(
-        "s-tool-hyd".into(),
         storage as Arc<dyn Storage>,
         Some(false),
         ProviderImageBudget::default(),

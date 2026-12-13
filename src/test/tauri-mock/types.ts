@@ -1,7 +1,7 @@
 // Tauri 2 IPC 模拟内核的公开与内部类型定义（仅使用 import type，零运行时外部依赖）。
 
 import type { AppInfo } from "../../types/ipc-app-info";
-import type { AttachmentDataDto, ChatMessageDto, ChatStreamEnvelope, ChatStreamEvent, ContextStatusDto, PickedImageFilesDto, RewindPreviewDto, RunFinishedOutcome, SessionCompactionDto, SessionDetailDto, SessionSummaryDto, StartRunAck } from "../../types/ipc-chat";
+import type { ChatMessageDto, ChatStreamEnvelope, ChatStreamEvent, ContextStatusDto, PickedImageFilesDto, RewindPreviewDto, RunFinishedOutcome, SessionCompactionDto, SessionDetailDto, SessionSummaryDto, StartRunAck } from "../../types/ipc-chat";
 import type { IpcError, Platform, RememberOption } from "../../types/ipc-common";
 import type { SecurityPolicyDto } from "../../types/ipc-policy";
 import type { ProviderPresetDto, RuntimeStatusDto } from "../../types/ipc-provider";
@@ -116,7 +116,6 @@ export interface TauriMockCoreConfig {
   terminalCreateError?: IpcError;
   sendPlans?: MockSendPlan[];
   dialogPaths?: Array<string | null>;
-  initialAttachmentData?: Record<string, AttachmentDataDto>;
   pickedImagesQueue?: PickedImageFilesDto[];
   readImageFilesQueue?: PickedImageFilesDto[];
   resolveApprovalOutcomes?: MockResolveApprovalOutcome[];
@@ -192,7 +191,6 @@ export interface MockRuntimeContext {
   readonly messagesBySession: Map<string, ChatMessageDto[]>;
   readonly compactionsBySession: Map<string, SessionCompactionDto[]>;
   readonly contextStatusBySession: Map<string, ContextStatusDto>;
-  readonly attachmentDataById: Map<string, { sessionId: string; data: AttachmentDataDto }>;
   readonly pickedImagesQueue: PickedImageFilesDto[];
   readonly readImageFilesQueue: PickedImageFilesDto[];
   attachmentCounter: number;

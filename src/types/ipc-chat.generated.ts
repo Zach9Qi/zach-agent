@@ -8,10 +8,6 @@ import type {
   RememberOption,
 } from "./ipc-common.generated";
 
-export type AttachmentDataDto = { status: AttachmentDataStatus; dataUrl?: string };
-
-export type AttachmentDataStatus = "active" | "missing";
-
 export type CancelRunAck = { accepted: boolean };
 
 export type CancelRunInput = { sessionId: string; runId?: string | null };
@@ -85,8 +81,6 @@ export type ContextTokenBreakdown = {
 export type ContextUsageSource = "exact" | "exact_plus_delta" | "estimated";
 
 export type DeleteSessionAck = { deleted: boolean };
-
-export type GetAttachmentDataInput = { sessionId: string; attachmentId: string };
 
 export type ImageAttachmentInput = { filename: string; mediaType: string; base64Data: string };
 
@@ -170,15 +164,11 @@ export type SendMessageInput = {
 };
 
 export type SessionAttachmentDto = {
-  id: string;
-  seqNo: number;
-  messageSeq: number;
-  filename: string;
+  sha256: string;
   mediaType: string;
   byteSize: number;
   width: number;
   height: number;
-  createdAtMs: number;
 };
 
 export type SessionCompactionDto = {

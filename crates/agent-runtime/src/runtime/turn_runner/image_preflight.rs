@@ -4,8 +4,8 @@ use std::collections::HashMap;
 use std::sync::Arc;
 
 use agent_core::{
-    AttachmentContent, ContentBlock, ImageSource, NewAttachment, Role, Storage, StoredMessage,
-    ToolImageRef, ToolResultContent, inspect_image_bytes,
+    ContentBlock, ImageSource, NewAttachment, Role, Storage, StoredMessage, ToolImageRef,
+    ToolResultContent, inspect_image_bytes,
 };
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
@@ -19,7 +19,7 @@ use super::super::image_prepare::{
 
 #[derive(Default)]
 pub(in crate::runtime) struct PreflightPreparedImages {
-    pub(super) by_attachment_id: HashMap<String, PreparedOutboundImage>,
+    pub(super) by_sha256: HashMap<String, PreparedOutboundImage>,
     pub(super) new_attachments: Vec<PreparedOutboundImage>,
 }
 
@@ -58,9 +58,7 @@ pub(in crate::runtime) fn select_step0_active_history(
 
 struct PreflightAccumulator<'a> {
     storage: &'a dyn Storage,
-    session_id: &'a str,
     budget: ProviderImageBudget,
-    resolved_by_id: HashMap<String, Option<PreparedOutboundImage>>,
     resolved_by_sha256: HashMap<String, Option<PreparedOutboundImage>>,
     live_count: usize,
     total_base64_bytes: usize,
@@ -70,9 +68,7 @@ impl<'a> PreflightAccumulator<'a> {
     fn new(input: &PreflightTurnInput<'a>) -> Self {
         Self {
             storage: input.storage,
-            session_id: input.session_id,
             budget: input.budget,
-            resolved_by_id: HashMap::new(),
             resolved_by_sha256: HashMap::new(),
             live_count: 0,
             total_base64_bytes: 0,
@@ -84,25 +80,6 @@ impl<'a> PreflightAccumulator<'a> {
         self.total_base64_bytes = self
             .total_base64_bytes
             .saturating_add(prepared.base64_data.len());
-    }
-
-    async fn account_attachment_id(&mut self, attachment_id: &str) -> Result<(), IpcError> {
-        if !self.resolved_by_id.contains_key(attachment_id) {
-            let prepared = prepare_stored_attachment_for_preflight(
-                self.storage,
-                self.session_id,
-                attachment_id,
-                self.budget,
-            )
-            .await?
-            .ok();
-            self.resolved_by_id
-                .insert(attachment_id.to_owned(), prepared);
-        }
-        if let Some(Some(prepared)) = self.resolved_by_id.get(attachment_id).cloned() {
-            self.record_prepared(&prepared);
-        }
-        Ok(())
     }
 
     async fn account_inline_source(&mut self, source: &ImageSource) {
@@ -127,7 +104,10 @@ impl<'a> PreflightAccumulator<'a> {
         }
     }
 
-    async fn account_tool_blob_sha256(&mut self, sha256: &str) -> Result<(), IpcError> {
+    async fn account_blob_sha256(&mut self, sha256: &str) -> Result<(), IpcError> {
+        if sha256.trim().is_empty() {
+            return Ok(());
+        }
         if !self.resolved_by_sha256.contains_key(sha256) {
             let loaded = self
                 .storage
@@ -153,8 +133,8 @@ impl<'a> PreflightAccumulator<'a> {
             Role::User => {
                 for block in &item.message.content {
                     match block {
-                        ContentBlock::ImageRef { attachment_id, .. } => {
-                            self.account_attachment_id(attachment_id).await?;
+                        ContentBlock::ImageRef { sha256, .. } => {
+                            self.account_blob_sha256(sha256).await?;
                         }
                         ContentBlock::Image { source } => {
                             self.account_inline_source(source).await;
@@ -171,7 +151,7 @@ impl<'a> PreflightAccumulator<'a> {
                     for entry in content {
                         match entry {
                             ToolResultContent::ImageRef(ToolImageRef { sha256, .. }) => {
-                                self.account_tool_blob_sha256(sha256).await?;
+                                self.account_blob_sha256(sha256).await?;
                             }
                             ToolResultContent::Image(source) => {
                                 self.account_inline_source(source).await;
@@ -203,24 +183,6 @@ async fn prepare_bytes_for_preflight(
         .await
         .map_err(Some),
         Err(err) => Err(Some(err.to_string())),
-    }
-}
-
-async fn prepare_stored_attachment_for_preflight(
-    storage: &dyn Storage,
-    session_id: &str,
-    attachment_id: &str,
-    budget: ProviderImageBudget,
-) -> Result<Result<PreparedOutboundImage, Option<String>>, IpcError> {
-    let loaded = storage
-        .load_attachment(session_id, attachment_id)
-        .await
-        .map_err(|err| to_ipc_error(&err))?;
-    match loaded {
-        Some(AttachmentContent::Active { bytes, .. }) => {
-            Ok(prepare_bytes_for_preflight(bytes, budget).await)
-        }
-        Some(AttachmentContent::Missing { .. }) | None => Ok(Err(None)),
     }
 }
 
@@ -271,13 +233,13 @@ pub(in crate::runtime) async fn preflight_turn_image_budget(
     check_request_image_budget(acc.live_count, acc.total_base64_bytes, input.budget)
         .map_err(IpcError::invalid_input)?;
 
-    let by_attachment_id = acc
-        .resolved_by_id
+    let by_sha256 = acc
+        .resolved_by_sha256
         .into_iter()
-        .filter_map(|(id, opt)| opt.map(|prepared| (id, prepared)))
+        .filter_map(|(sha, opt)| opt.map(|prepared| (sha, prepared)))
         .collect();
     Ok(PreflightPreparedImages {
-        by_attachment_id,
+        by_sha256,
         new_attachments: prepared_new,
     })
 }

@@ -47,7 +47,7 @@ describe("session-helpers 纯函数", () => {
     expect(Array.from(deriveTitleFromContent(longTitle))).toHaveLength(SESSION_TITLE_MAX_CHARS);
   });
 
-  it("deriveSessionTitle 取首条用户消息，无用户消息回退新对话", () => {
+  it("deriveSessionTitle 取首条用户消息，纯图空文本兜底图片消息，无用户消息回退新对话", () => {
     expect(deriveSessionTitle([])).toBe("新对话");
     expect(
       deriveSessionTitle([
@@ -55,6 +55,24 @@ describe("session-helpers 纯函数", () => {
         { id: "m2", role: "user", content: "检查目录结构" },
       ]),
     ).toBe("检查目录结构");
+    expect(
+      deriveSessionTitle([
+        {
+          id: "m1",
+          role: "user",
+          content: "   ",
+          attachments: [
+            {
+              sha256: "a".repeat(64),
+              mediaType: "image/png",
+              byteSize: 100,
+              width: 10,
+              height: 10,
+            },
+          ],
+        },
+      ]),
+    ).toBe("图片消息");
   });
 
   it("sortSessionsByRecency 按 updatedAtMs 降序、createdAtMs 降序、id 升序稳定排序", () => {

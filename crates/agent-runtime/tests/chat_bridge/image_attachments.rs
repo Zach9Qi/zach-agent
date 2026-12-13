@@ -5,17 +5,15 @@ use std::time::Duration;
 
 use agent_core::{
     AttachmentBlob, AttachmentCleanupReport, AttachmentContent, AttachmentMessageBuilder,
-    CompactionRecord, ContentBlock, FileSnapshotRecord, Message, NewAttachment, Role, SecretString,
-    SessionAttachmentRecord, SessionRecord, Storage, StoredMessage, ToolImageRef,
-    ToolResultContent, TraceEntry, TurnOutcomeRecord, decode_base64_strict,
+    CompactionRecord, FileSnapshotRecord, NewAttachment, SecretString, SessionAttachmentRecord,
+    SessionRecord, Storage, StoredMessage, TraceEntry, TurnOutcomeRecord, decode_base64_strict,
     message_contains_inline_base64, tool_output_contains_inline_base64,
 };
 use agent_runtime::{
-    ApprovalMode, AttachmentDataStatusDto, AuthModeDto, CancelRunInput, ChatMessageRoleDto,
-    ChatRuntime, ChatStreamEvent, CompactSessionInput, GetAttachmentDataInput,
-    ImageAttachmentInput, InMemoryStorage, IpcErrorCode, RewindSessionInput, RunFinishedOutcomeDto,
-    SaveProviderProfileInput, SendMessageInput, SessionIdInput, ToolImageRefDto,
-    ToolResultContentDto,
+    ApprovalMode, AuthModeDto, CancelRunInput, ChatMessageRoleDto, ChatRuntime, ChatStreamEvent,
+    CompactSessionInput, ImageAttachmentInput, InMemoryStorage, IpcErrorCode, RewindSessionInput,
+    RunFinishedOutcomeDto, SaveProviderProfileInput, SendMessageInput, SessionIdInput,
+    ToolImageRefDto, ToolResultContentDto,
 };
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD as BASE64_STANDARD;
@@ -42,8 +40,7 @@ fn sample_png_input(name: &str) -> ImageAttachmentInput {
 }
 
 #[tokio::test]
-async fn atomic_pure_image_turn_emits_persisted_supports_rewind_and_validates_get_attachment_data()
-{
+async fn atomic_pure_image_turn_emits_persisted_supports_rewind_and_uses_default_title() {
     let tmp = temp_dir("img-atomic");
     let storage = Arc::new(InMemoryStorage::new());
     let driver = Arc::new(MemoryDriver::default());
@@ -67,7 +64,7 @@ async fn atomic_pure_image_turn_emits_persisted_supports_rewind_and_validates_ge
         .await
         .unwrap();
 
-    // 纯图片首轮发送：允许 content 为空，标题回退为清洗后文件名，StartRunAck 返回权威附件元数据
+    // 纯图片首轮发送：允许 content 为空，标题统一兜底 "图片消息"，StartRunAck 返回轻量内容寻址元数据
     let (sink, cap) = capture_channel(Some(Arc::clone(&runtime)));
     let ack = runtime
         .send_message(
@@ -83,9 +80,13 @@ async fn atomic_pure_image_turn_emits_persisted_supports_rewind_and_validates_ge
         .await
         .expect("纯图发送应成功");
     assert_eq!(ack.attachments.len(), 1);
-    assert_eq!(ack.attachments[0].seq_no, 1);
-    assert_eq!(ack.attachments[0].message_seq, 0);
-    assert_eq!(ack.attachments[0].filename, "bug 1v2.png");
+    assert_eq!(ack.attachments[0].sha256.len(), 64);
+    assert_eq!(ack.attachments[0].media_type, "image/png");
+    assert_eq!(
+        (ack.attachments[0].width, ack.attachments[0].height),
+        (1, 1)
+    );
+    assert!(ack.attachments[0].byte_size > 0);
 
     let events = cap.wait_finished().await;
     assert!(events.iter().any(|ev| matches!(
@@ -117,35 +118,19 @@ async fn atomic_pure_image_turn_emits_persisted_supports_rewind_and_validates_ge
         })
         .await
         .unwrap();
-    assert_eq!(detail.session.title, "bug 1v2.png");
+    assert_eq!(detail.session.title, "图片消息");
     assert_eq!(detail.messages[0].content, "");
     assert_eq!(detail.messages[0].attachments.len(), 1);
-    assert_eq!(detail.messages[0].attachments[0].id, ack.attachments[0].id);
+    assert_eq!(detail.messages[0].attachments[0], ack.attachments[0]);
 
-    // get_attachment_data 校验会话归属
-    let data = runtime
-        .get_attachment_data(GetAttachmentDataInput {
-            session_id: ack.session_id.clone(),
-            attachment_id: ack.attachments[0].id.clone(),
-        })
-        .await
-        .unwrap();
-    assert_eq!(data.status, AttachmentDataStatusDto::Active);
+    // 实体 blob 可按 sha256 直接读取
     assert!(
-        data.data_url
-            .as_deref()
+        storage
+            .load_attachment_blob(&ack.attachments[0].sha256)
+            .await
             .unwrap()
-            .starts_with("data:image/png;base64,")
+            .is_some()
     );
-
-    let wrong_session_err = runtime
-        .get_attachment_data(GetAttachmentDataInput {
-            session_id: "other-session".into(),
-            attachment_id: ack.attachments[0].id.clone(),
-        })
-        .await
-        .expect_err("错误会话查询附件必须被拒绝");
-    assert_eq!(wrong_session_err.code, IpcErrorCode::InvalidInput);
 
     // 当场 rewind_session 可用且同步回收附件与 blob
     let rewind = runtime
@@ -367,7 +352,10 @@ async fn multi_turn_per_message_image_numbering_resets_and_preserves_prefix_afte
         )
         .await
         .unwrap();
-    assert_eq!(ack2.attachments[0].seq_no, 3);
+    let persisted_atts = storage.list_session_attachments(&sid).await.unwrap();
+    assert_eq!(persisted_atts.len(), 3);
+    assert_eq!(persisted_atts[2].seq_no, Some(3));
+    assert_eq!(ack2.attachments[0].sha256, persisted_atts[2].sha256);
     c2.wait_finished().await;
 
     // 3) 切换非视觉模型发送含 `#1` 的纯文本追问：不阻断、不回注，活跃历史图按单条消息 1-based 降级
@@ -436,7 +424,7 @@ async fn multi_turn_per_message_image_numbering_resets_and_preserves_prefix_afte
 }
 
 #[tokio::test]
-async fn lru_cleaned_attachment_preserves_history_projection_and_returns_missing_status() {
+async fn lru_cleaned_attachment_preserves_history_projection() {
     let tmp = temp_dir("img-lru-missing");
     let storage = Arc::new(InMemoryStorage::new());
     let driver = Arc::new(MemoryDriver::default());
@@ -478,7 +466,7 @@ async fn lru_cleaned_attachment_preserves_history_projection_and_returns_missing
     c1.wait_finished().await;
 
     let (s2, c2) = capture_channel(None);
-    let ack2 = runtime
+    let _ack2 = runtime
         .send_message(
             SendMessageInput {
                 session_id: None,
@@ -492,9 +480,16 @@ async fn lru_cleaned_attachment_preserves_history_projection_and_returns_missing
         .unwrap();
     c2.wait_finished().await;
 
-    // 通过 LRU 直接删除 session_attachments 引用行，模拟历史附件已被空间配额清理
+    // 通过 LRU 直接删除 session_attachments 引用行与 blob，模拟历史附件已被空间配额清理
     let report = storage.cleanup_attachments(0, &[]).await.unwrap();
     assert_eq!(report.deleted_attachments, 1);
+    assert!(
+        storage
+            .load_attachment_blob(&ack1.attachments[0].sha256)
+            .await
+            .unwrap()
+            .is_none()
+    );
 
     let detail = runtime
         .get_session_detail(SessionIdInput {
@@ -503,36 +498,7 @@ async fn lru_cleaned_attachment_preserves_history_projection_and_returns_missing
         .await
         .unwrap();
     assert_eq!(detail.messages[0].attachments.len(), 1);
-    assert_eq!(detail.messages[0].attachments[0].id, ack1.attachments[0].id);
-    assert_eq!(detail.messages[0].attachments[0].seq_no, 1);
-    assert_eq!(detail.messages[0].attachments[0].filename, "legacy.png");
-    assert_eq!(detail.messages[0].attachments[0].byte_size, 70);
-    assert_eq!(
-        (
-            detail.messages[0].attachments[0].width,
-            detail.messages[0].attachments[0].height
-        ),
-        (1, 1)
-    );
-
-    let data = runtime
-        .get_attachment_data(GetAttachmentDataInput {
-            session_id: ack1.session_id.clone(),
-            attachment_id: ack1.attachments[0].id.clone(),
-        })
-        .await
-        .unwrap();
-    assert_eq!(data.status, AttachmentDataStatusDto::Missing);
-    assert!(data.data_url.is_none());
-
-    let cross_err = runtime
-        .get_attachment_data(GetAttachmentDataInput {
-            session_id: ack2.session_id,
-            attachment_id: ack1.attachments[0].id.clone(),
-        })
-        .await
-        .unwrap_err();
-    assert_eq!(cross_err.code, IpcErrorCode::InvalidInput);
+    assert_eq!(detail.messages[0].attachments[0], ack1.attachments[0]);
 
     let _ = runtime.cleanup_attachments_now().await.unwrap();
 }
@@ -631,7 +597,15 @@ async fn overflow_recovery_rehydrates_image_refs_deterministically_and_bad_attac
         )
         .await
         .unwrap();
-    assert_eq!(ack2.attachments[0].seq_no, 2);
+    assert_eq!(ack2.attachments.len(), 1);
+    assert_eq!(
+        storage
+            .list_session_attachments(&ack1.session_id)
+            .await
+            .unwrap()[1]
+            .seq_no,
+        Some(2)
+    );
     let events2 = c2.wait_finished().await;
     assert!(matches!(
         &events2.last().unwrap().event,
@@ -749,7 +723,7 @@ async fn image_turn_immediate_cancel_leaves_no_orphan_and_allows_rewind() {
     assert_eq!(detail.messages.len(), 2);
     assert_eq!(detail.messages[0].role, ChatMessageRoleDto::User);
     assert_eq!(detail.messages[0].attachments.len(), 1);
-    assert_eq!(detail.messages[0].attachments[0].id, ack.attachments[0].id);
+    assert_eq!(detail.messages[0].attachments[0], ack.attachments[0]);
     assert_eq!(detail.messages[1].role, ChatMessageRoleDto::Assistant);
     assert_eq!(
         detail.messages[1].status,
@@ -893,140 +867,6 @@ async fn read_tool_local_file_hydrates_for_model_without_persisting_base64_or_le
 }
 
 #[tokio::test]
-async fn tool_attachment_get_data_lru_eviction_and_cross_session_isolation() {
-    let tmp = temp_dir("tool-att-get");
-    let storage = Arc::new(InMemoryStorage::new());
-    let driver = Arc::new(MemoryDriver::default());
-    let creds = Arc::new(TestCredentialStore::with_driver("tool-att-get", driver));
-    let runtime = ChatRuntime::with_components(tmp.config_dir(), creds, no_proxy_client())
-        .unwrap()
-        .with_storage(Arc::clone(&storage) as Arc<dyn Storage>);
-
-    for (sid, updated_at) in [("s-owner", 100), ("s-other", 200)] {
-        storage
-            .create_session(SessionRecord {
-                id: sid.into(),
-                title: sid.into(),
-                model: None,
-                workspace_root: None,
-                approval_mode: ApprovalMode::ReadOnly,
-                created_at_ms: updated_at,
-                updated_at_ms: updated_at,
-            })
-            .await
-            .unwrap();
-    }
-
-    let rec = storage
-        .persist_tool_attachment(
-            "s-owner",
-            0,
-            NewAttachment {
-                filename: "browser.png".into(),
-                media_type: "image/png".into(),
-                bytes: decode_base64_strict(VALID_1X1_PNG_B64).unwrap(),
-            },
-            100,
-        )
-        .await
-        .unwrap();
-    storage
-        .append_messages(
-            "s-owner",
-            &[StoredMessage {
-                id: "s-owner:msg:0".into(),
-                session_id: "s-owner".into(),
-                seq: 0,
-                message: Message {
-                    role: Role::Tool,
-                    content: vec![ContentBlock::ToolResult {
-                        tool_use_id: "tu_1".into(),
-                        content: vec![ToolResultContent::ImageRef(ToolImageRef {
-                            sha256: rec.sha256.clone(),
-                            media_type: rec.media_type.clone(),
-                            width: rec.width,
-                            height: rec.height,
-                            byte_size: rec.byte_size,
-                        })],
-                        is_error: false,
-                    }],
-                },
-                created_at_ms: 100,
-            }],
-        )
-        .await
-        .unwrap();
-
-    // 1. 同会话读取活跃工具图片附件成功，且按内容 sha256 实体 blob 可水化；跨会话越权被拒绝
-    let active = runtime
-        .get_attachment_data(GetAttachmentDataInput {
-            session_id: "s-owner".into(),
-            attachment_id: rec.id.clone(),
-        })
-        .await
-        .unwrap();
-    assert_eq!(active.status, AttachmentDataStatusDto::Active);
-    assert!(
-        active
-            .data_url
-            .as_deref()
-            .is_some_and(|u| u.starts_with("data:image/png;base64,"))
-    );
-    assert!(
-        storage
-            .load_attachment_blob(&rec.sha256)
-            .await
-            .unwrap()
-            .is_some()
-    );
-
-    let cross_err = runtime
-        .get_attachment_data(GetAttachmentDataInput {
-            session_id: "s-other".into(),
-            attachment_id: rec.id.clone(),
-        })
-        .await
-        .expect_err("跨会话访问工具图片附件必须被 InvalidInput 拒绝");
-    assert_eq!(cross_err.code, IpcErrorCode::InvalidInput);
-
-    // 2. 配额 LRU 淘汰后，实体 blob 与会话引用均已删除；同会话/跨会话按旧 id 回查均返回 InvalidInput
-    let report = storage.cleanup_attachments(0, &[]).await.unwrap();
-    assert_eq!(report.deleted_attachments, 1);
-    assert!(
-        storage
-            .load_attachment_blob(&rec.sha256)
-            .await
-            .unwrap()
-            .is_none()
-    );
-    assert!(
-        storage
-            .load_attachment("s-owner", &rec.id)
-            .await
-            .unwrap()
-            .is_none()
-    );
-
-    let owner_after = runtime
-        .get_attachment_data(GetAttachmentDataInput {
-            session_id: "s-owner".into(),
-            attachment_id: rec.id.clone(),
-        })
-        .await
-        .expect_err("淘汰清理后工具旧 attachment_id 不再回查消息返回 InvalidInput");
-    assert_eq!(owner_after.code, IpcErrorCode::InvalidInput);
-
-    let cross_after = runtime
-        .get_attachment_data(GetAttachmentDataInput {
-            session_id: "s-other".into(),
-            attachment_id: rec.id,
-        })
-        .await
-        .expect_err("淘汰后跨会话仍不得泄露");
-    assert_eq!(cross_after.code, IpcErrorCode::InvalidInput);
-}
-
-#[tokio::test]
 async fn supports_vision_none_allows_images_and_400_rejection_fails_without_retry() {
     let tmp = temp_dir("img-no-fallback-400");
     let storage = Arc::new(InMemoryStorage::new());
@@ -1130,7 +970,7 @@ fn build_noisy_compliant_png_b64(width: u32, height: u32, seed_init: u64) -> Str
 
 struct CountingAttachmentStorage {
     inner: Arc<InMemoryStorage>,
-    load_attachment_calls: AtomicUsize,
+    load_blob_calls: AtomicUsize,
 }
 
 impl Storage for CountingAttachmentStorage {
@@ -1293,13 +1133,13 @@ impl Storage for CountingAttachmentStorage {
         session_id: &'a str,
         attachment_id: &'a str,
     ) -> agent_core::BoxFuture<'a, Result<Option<AttachmentContent>, agent_core::CoreError>> {
-        self.load_attachment_calls.fetch_add(1, Ordering::SeqCst);
         self.inner.load_attachment(session_id, attachment_id)
     }
     fn load_attachment_blob<'a>(
         &'a self,
         sha256: &'a str,
     ) -> agent_core::BoxFuture<'a, Result<Option<AttachmentBlob>, agent_core::CoreError>> {
+        self.load_blob_calls.fetch_add(1, Ordering::SeqCst);
         self.inner.load_attachment_blob(sha256)
     }
     fn cleanup_attachments<'a>(
@@ -1580,12 +1420,12 @@ async fn step0_handover_avoids_reread_and_step1_rereads_and_rejects_tool_image_o
     let inner_storage = Arc::new(InMemoryStorage::new());
     let counting = Arc::new(CountingAttachmentStorage {
         inner: Arc::clone(&inner_storage),
-        load_attachment_calls: AtomicUsize::new(0),
+        load_blob_calls: AtomicUsize::new(0),
     });
     let driver = Arc::new(MemoryDriver::default());
     let creds = Arc::new(TestCredentialStore::with_driver("img-handover-e2e", driver));
     let (base_url, recorded) = spawn_http_server(vec![
-        // Turn 1 (step 0 only): 1 new image -> step 0 命中一次性移交，0 次 load_attachment
+        // Turn 1 (step 0 only): 1 new image -> step 0 命中一次性移交，0 次 load_attachment_blob
         MockReply::sse(anthropic_sse_text("第1轮完成")),
         // Turn 2 (step 0 + read tool -> step 1): 验证 step 0 不重读且 step >= 1 槽位已空重新读库
         MockReply::sse(sse_redacted_then_tool_use(
@@ -1623,7 +1463,7 @@ async fn step0_handover_avoids_reread_and_step1_rereads_and_rejects_tool_image_o
         .await
         .unwrap();
 
-    // Turn 1: 新建会话发 1 张图，preflight 直接处理内存字节，step 0 一次性取出 => load_attachment == 0
+    // Turn 1: 新建会话发 1 张图，preflight 直接处理内存字节，step 0 一次性取出 => load_attachment_blob == 0
     let (sink1, cap1) = capture_channel(Some(Arc::clone(&runtime)));
     let ack1 = runtime
         .send_message(
@@ -1631,7 +1471,11 @@ async fn step0_handover_avoids_reread_and_step1_rereads_and_rejects_tool_image_o
                 session_id: None,
                 content: "第1轮图片".into(),
                 workspace_root: Some(ws.to_string_lossy().into_owned()),
-                attachments: vec![sample_png_input("turn1.png")],
+                attachments: vec![ImageAttachmentInput {
+                    filename: "turn1.png".into(),
+                    media_type: "image/png".into(),
+                    base64_data: build_noisy_compliant_png_b64(4, 4, 1),
+                }],
                 ..Default::default()
             },
             sink1,
@@ -1647,21 +1491,25 @@ async fn step0_handover_avoids_reread_and_step1_rereads_and_rejects_tool_image_o
         }
     ));
     assert_eq!(
-        counting.load_attachment_calls.load(Ordering::SeqCst),
+        counting.load_blob_calls.load(Ordering::SeqCst),
         0,
-        "Turn 1 step 0 必须复用预检移交副本，不应调用 load_attachment"
+        "Turn 1 step 0 必须复用预检移交副本，不应调用 load_attachment_blob"
     );
 
-    // Turn 2: 再发 1 张图，且触发工具读图进入 step 1
-    // preflight 读 1 次历史图 turn1.png (+1)；step 0 命中一次性移交 (+0)；step 1 槽位已空重新读 turn1 + turn2 (+2) => 共 3 次（非 5 次）
-    counting.load_attachment_calls.store(0, Ordering::SeqCst);
+    // Turn 2: 再发 1 张不同哈希的图，且触发工具读图进入 step 1
+    // preflight 读 1 次历史图 turn1.png (+1)；step 0 命中一次性移交 (+0)；step 1 槽位已空重新读 turn1 + turn2 + tool_sample (+3) => 共 4 次
+    counting.load_blob_calls.store(0, Ordering::SeqCst);
     let (sink2, cap2) = capture_channel(Some(Arc::clone(&runtime)));
     runtime
         .send_message(
             SendMessageInput {
                 session_id: Some(ack1.session_id.clone()),
                 content: "第2轮图片并用read读工作区图".into(),
-                attachments: vec![sample_png_input("turn2.png")],
+                attachments: vec![ImageAttachmentInput {
+                    filename: "turn2.png".into(),
+                    media_type: "image/png".into(),
+                    base64_data: build_noisy_compliant_png_b64(4, 4, 2),
+                }],
                 ..Default::default()
             },
             sink2,
@@ -1677,9 +1525,9 @@ async fn step0_handover_avoids_reread_and_step1_rereads_and_rejects_tool_image_o
         }
     ));
     assert_eq!(
-        counting.load_attachment_calls.load(Ordering::SeqCst),
-        3,
-        "preflight(+1)、step 0 一次性移交(+0)、step >= 1 无跨步缓存重读(+2) 合计应为 3 次"
+        counting.load_blob_calls.load(Ordering::SeqCst),
+        4,
+        "preflight(+1)、step 0 一次性移交(+0)、step >= 1 无跨步缓存重读(+3) 合计应为 4 次"
     );
 
     // Turn 3: 写入 10 张图；因 Turn 2 正常以 Assistant 收尾，其旧工具图在后续轮次会被 micro_prune 折叠，

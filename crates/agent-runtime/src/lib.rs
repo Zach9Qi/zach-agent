@@ -57,14 +57,13 @@ pub use runtime_config::{
     validate_single_model_override, validate_universal_reasoning_effort,
 };
 pub use runtime_dto::{
-    AppInfo, ApprovalDecisionDto, ApprovalMode, ApprovalPrompt, AttachmentDataDto,
-    AttachmentDataStatusDto, AuthModeDto, CancelRunAck, CancelRunInput, ChatMessageDto,
-    ChatMessageRoleDto, ChatStreamEnvelope, ChatStreamEvent, CommandPrefixRuleDto,
-    CompactSessionInput, CompactSessionOutcomeDto, CompactSessionResultDto,
+    AppInfo, ApprovalDecisionDto, ApprovalMode, ApprovalPrompt, AuthModeDto, CancelRunAck,
+    CancelRunInput, ChatMessageDto, ChatMessageRoleDto, ChatStreamEnvelope, ChatStreamEvent,
+    CommandPrefixRuleDto, CompactSessionInput, CompactSessionOutcomeDto, CompactSessionResultDto,
     CompactionTriggerKindDto, ContextPricingTierDto, ContextStatusDto, ContextTokenBreakdownDto,
     ContextUsageSourceDto, CustomConnectionDto, DeleteProviderProfileInput, DeleteSessionAck,
-    FlatModelPricingDto, GetAttachmentDataInput, ImageAttachmentInput, ImageSourceDto, IpcError,
-    IpcErrorCode, ModelOverrideDto, ModelPricingDto, ModelRefDto, PartialUsageDto, PathAccessKind,
+    FlatModelPricingDto, ImageAttachmentInput, ImageSourceDto, IpcError, IpcErrorCode,
+    ModelOverrideDto, ModelPricingDto, ModelRefDto, PartialUsageDto, PathAccessKind,
     PickImageFilesInput, PickedImageFileDto, PickedImageFilesDto, PlatformDto, ProtocolKindDto,
     ProviderPresetDto, ProviderPresetIdDto, ProviderProfileDto, ReadImageFilesInput,
     ReasoningEffortDto, RefreshProviderModelsInput, RememberOption, RememberPayload, RememberScope,
@@ -86,8 +85,5 @@ pub use runtime_dto::{
     TraceStepDto, TraceStepStatusDto, TraceToolCallDto, WorkspaceExtraDirDto,
     WorkspaceTrustEntryDto, project_agent_event, redact_sensitive_text, to_ipc_error,
 };
-pub use session_projection::{
-    project_session_detail, project_session_detail_with_attachments,
-    project_session_detail_with_context,
-};
+pub use session_projection::{project_session_detail, project_session_detail_with_context};
 pub use workspace::validate_and_canonicalize_workspace_root;

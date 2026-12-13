@@ -6678,6 +6678,7 @@ fn pre_persisted_user_seq_reuses_persisted_message_and_fails_on_invalid_anchor()
                 attachment_id: "att-1".into(),
                 seq_no: 1,
                 filename: "ui.png".into(),
+                sha256: "a".repeat(64),
                 media_type: "image/png".into(),
                 byte_size: 0,
                 width: 0,

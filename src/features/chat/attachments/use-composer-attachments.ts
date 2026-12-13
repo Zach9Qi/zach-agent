@@ -12,7 +12,7 @@ import {
 } from "react";
 
 import { normalizeIpcError, pickImageFiles, watchImageDrops } from "@/services/chat";
-import type { PickedImageFileDto, SessionAttachmentDto } from "@/types/ipc-chat";
+import type { PickedImageFileDto } from "@/types/ipc-chat";
 import type { RuntimeStatusDto } from "@/types/ipc-provider";
 import type { PendingImageAttachment } from "@/types/ui-chat";
 
@@ -26,19 +26,20 @@ import {
   normalizePickedImage,
 } from "./image-attachments";
 
+export interface LightboxImage {
+  url: string;
+  title: string;
+  alt?: string;
+}
+
 export interface AttachmentUiContextValue {
-  openLightbox: (attachment: SessionAttachmentDto, index?: number) => void;
-  ensureAttachmentData: (attachment: { id: string }) => void;
-  getCachedDataUrl: (attachment: { id: string }) => {
-    status: "loading" | "active" | "missing" | "error";
-    dataUrl: string | null;
-  };
+  lightboxImage: LightboxImage | null;
+  openLightbox: (image: LightboxImage) => void;
 }
 
 const DEFAULT_ATTACHMENT_UI: AttachmentUiContextValue = {
+  lightboxImage: null,
   openLightbox: () => undefined,
-  ensureAttachmentData: () => undefined,
-  getCachedDataUrl: () => ({ status: "missing", dataUrl: null }),
 };
 
 export const AttachmentUiContext = createContext<AttachmentUiContextValue>(DEFAULT_ATTACHMENT_UI);

@@ -144,7 +144,7 @@ export function handleSendMessage(
   const now = Date.now();
   if (!ctx.sessions.has(sessionId)) {
     const firstLine = input.content.trim().split(/\r?\n/)[0]?.trim() ?? "";
-    const fallbackTitle = incomingAttachments[0]?.filename.trim() || "图片 #1";
+    const fallbackTitle = incomingAttachments.length > 0 ? "图片消息" : "新对话";
     ctx.sessions.set(sessionId, {
       id: sessionId,
       title: Array.from(firstLine).slice(0, 48).join("") || fallbackTitle,
@@ -164,23 +164,14 @@ export function handleSendMessage(
   const history = ctx.messagesBySession.get(sessionId) ?? [];
   const committedUserId = `mock-user-${++ctx.messageCounter}`;
   const turnSeq = history.length;
-  let maxSeqNo = 0;
-  for (const msg of history) {
-    for (const att of msg.attachments ?? []) maxSeqNo = Math.max(maxSeqNo, att.seqNo);
-  }
-  const createdAttachments: SessionAttachmentDto[] = incomingAttachments.map((att, idx) => {
-    const id = `mock-att-${++ctx.attachmentCounter}`;
-    ctx.attachmentDataById.set(id, { sessionId, data: { status: "active", dataUrl: `data:${att.mediaType};base64,${att.base64Data}` } });
+  const createdAttachments: SessionAttachmentDto[] = incomingAttachments.map((att) => {
+    const sha256 = (++ctx.attachmentCounter).toString(16).padStart(64, "0");
     return {
-      id,
-      seqNo: maxSeqNo + idx + 1,
-      messageSeq: turnSeq,
-      filename: att.filename,
+      sha256,
       mediaType: att.mediaType,
       byteSize: Math.floor((att.base64Data.length * 3) / 4),
       width: 64,
       height: 64,
-      createdAtMs: now,
     };
   });
   history.push({

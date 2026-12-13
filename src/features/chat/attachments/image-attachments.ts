@@ -294,27 +294,3 @@ export function insertPendingImageRef(text: string, start: number, end: number, 
   const insertion = `图 ${index} `;
   return { text: `${text.slice(0, start)}${insertion}${text.slice(end)}`, cursor: start + insertion.length };
 }
-
-export function recordLruCacheHit(order: string[], id: string): void {
-  const idx = order.indexOf(id);
-  if (idx !== -1) order.splice(idx, 1);
-  order.push(id);
-}
-
-export function trimLruKeys(order: string[], maxSize: number): string[] {
-  const evicted: string[] = [];
-  while (order.length > maxSize) {
-    const oldest = order.shift();
-    if (oldest !== undefined) evicted.push(oldest);
-  }
-  return evicted;
-}
-
-export function observeElementInView(el: Element, onVisibleChange: (visible: boolean) => void): () => void {
-  const observer = new IntersectionObserver(
-    (entries) => onVisibleChange(entries.some((entry) => entry.isIntersecting)),
-    { rootMargin: "200px 0px" },
-  );
-  observer.observe(el);
-  return () => observer.disconnect();
-}

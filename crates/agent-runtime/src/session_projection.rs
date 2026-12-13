@@ -7,9 +7,8 @@
 use std::collections::HashMap;
 
 use agent_core::{
-    AttachmentOrigin, CompactionRecord, ContentBlock, Role, RunOutcome, SessionAttachmentRecord,
-    SessionRecord, StopReason, StoredMessage, ToolOutput, TraceEntry, TraceStepStatus,
-    TraceToolStatus, TurnOutcomeRecord,
+    CompactionRecord, ContentBlock, Role, RunOutcome, SessionRecord, StopReason, StoredMessage,
+    ToolOutput, TraceEntry, TraceStepStatus, TraceToolStatus, TurnOutcomeRecord,
 };
 
 use crate::dto::{
@@ -64,36 +63,6 @@ pub fn project_session_detail_with_context(
     context_status: Option<ContextStatusDto>,
     is_active: bool,
 ) -> SessionDetailDto {
-    project_session_detail_with_attachments(
-        session,
-        stored_messages,
-        traces,
-        turn_outcomes,
-        compactions,
-        context_status,
-        &[],
-        is_active,
-    )
-}
-
-/// 同 [`project_session_detail_with_context`]，同时注入会话附件元数据并映射至用户消息（ADR-0031）。
-#[must_use]
-#[allow(clippy::too_many_arguments)]
-pub fn project_session_detail_with_attachments(
-    session: SessionRecord,
-    stored_messages: &[StoredMessage],
-    traces: &[TraceEntry],
-    turn_outcomes: &[TurnOutcomeRecord],
-    compactions: &[CompactionRecord],
-    context_status: Option<ContextStatusDto>,
-    attachments: &[SessionAttachmentRecord],
-    is_active: bool,
-) -> SessionDetailDto {
-    let attachments_by_id: HashMap<&str, &SessionAttachmentRecord> = attachments
-        .iter()
-        .filter(|att| att.origin == AttachmentOrigin::User)
-        .map(|att| (att.id.as_str(), att))
-        .collect();
     let mut sorted: Vec<&StoredMessage> = stored_messages.iter().collect();
     sorted.sort_by(|a, b| {
         a.seq
@@ -156,29 +125,19 @@ pub fn project_session_detail_with_attachments(
                 .iter()
                 .filter_map(|block| match block {
                     ContentBlock::ImageRef {
-                        attachment_id,
-                        seq_no,
-                        filename,
+                        sha256,
                         media_type,
                         byte_size,
                         width,
                         height,
-                    } => Some(
-                        attachments_by_id
-                            .get(attachment_id.as_str())
-                            .map(|rec| SessionAttachmentDto::from(*rec))
-                            .unwrap_or_else(|| SessionAttachmentDto {
-                                id: attachment_id.clone(),
-                                seq_no: *seq_no,
-                                message_seq: user.seq,
-                                filename: filename.clone(),
-                                media_type: media_type.clone(),
-                                byte_size: *byte_size,
-                                width: *width,
-                                height: *height,
-                                created_at_ms: user.created_at_ms,
-                            }),
-                    ),
+                        ..
+                    } => Some(SessionAttachmentDto {
+                        sha256: sha256.clone(),
+                        media_type: media_type.clone(),
+                        byte_size: *byte_size,
+                        width: *width,
+                        height: *height,
+                    }),
                     _ => None,
                 })
                 .collect();

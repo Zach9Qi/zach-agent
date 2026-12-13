@@ -1,7 +1,7 @@
 // Tauri 模拟内核组合入口与 IPC 命令路由分发器。
 
 import type { AppInfo } from "../../types/ipc-app-info";
-import type { AttachmentDataDto, CancelRunInput, ChatMessageDto, CompactSessionInput, ContextStatusDto, GetAttachmentDataInput, PickImageFilesInput, ReadImageFilesInput, RenameSessionInput, ResolveApprovalInput, RewindSessionInput, SessionCompactionDto, SessionIdInput, SessionSummaryDto, SetSessionApprovalModeInput, SetSessionWorkspaceInput } from "../../types/ipc-chat";
+import type { CancelRunInput, ChatMessageDto, CompactSessionInput, ContextStatusDto, PickImageFilesInput, ReadImageFilesInput, RenameSessionInput, ResolveApprovalInput, RewindSessionInput, SessionCompactionDto, SessionIdInput, SessionSummaryDto, SetSessionApprovalModeInput, SetSessionWorkspaceInput } from "../../types/ipc-chat";
 import type { Platform, RememberOption } from "../../types/ipc-common";
 import type { RevokeWorkspaceTrustInput, SaveSecurityPolicyInput } from "../../types/ipc-policy";
 import type { DeleteProviderProfileInput, RefreshProviderModelsInput, RuntimeStatusDto, SaveProviderProfileInput, SetActiveModelInput, SetCompactionSettingsInput, SetMaxStepsInput, SetModelFavoriteInput, SetReasoningEffortInput, SyncProviderModelsInput, TestProviderModelInput } from "../../types/ipc-provider";
@@ -64,17 +64,10 @@ export function createTauriMockCore(config: TauriMockCoreConfig): TauriMockCore 
   const messagesBySession = new Map<string, ChatMessageDto[]>();
   const compactionsBySession = new Map<string, SessionCompactionDto[]>();
   const contextStatusBySession = new Map<string, ContextStatusDto>();
-  const attachmentDataById = new Map<string, { sessionId: string; data: AttachmentDataDto }>();
   for (const s of config.initialSessions ?? []) {
     sessions.set(s.id, { ...s, approvalMode: s.approvalMode ?? "auto_edit" });
     const sessionMsgs = [...(config.initialMessages?.[s.id] ?? [])];
     messagesBySession.set(s.id, sessionMsgs);
-    for (const msg of sessionMsgs) {
-      for (const att of msg.attachments ?? []) {
-        const preset = config.initialAttachmentData?.[att.id];
-        if (preset) attachmentDataById.set(att.id, { sessionId: s.id, data: preset });
-      }
-    }
     compactionsBySession.set(s.id, [...(config.initialCompactions?.[s.id] ?? [])]);
     const ctxStatus = config.initialContextStatus?.[s.id];
     if (ctxStatus) {
@@ -99,7 +92,6 @@ export function createTauriMockCore(config: TauriMockCoreConfig): TauriMockCore 
     messagesBySession,
     compactionsBySession,
     contextStatusBySession,
-    attachmentDataById,
     pickedImagesQueue: [...(config.pickedImagesQueue ?? [])],
     readImageFilesQueue: [...(config.readImageFilesQueue ?? [])],
     attachmentCounter: 0,
@@ -213,18 +205,6 @@ export function createTauriMockCore(config: TauriMockCoreConfig): TauriMockCore 
         return handleSetMaxSteps(ctx, args.input as SetMaxStepsInput | undefined);
       case "set_compaction_settings":
         return handleSetCompactionSettings(ctx, args.input as SetCompactionSettingsInput | undefined);
-      case "get_attachment_data": {
-        const input = args.input as GetAttachmentDataInput | undefined;
-        if (!input?.sessionId.trim() || !input.attachmentId.trim()) {
-          return Promise.reject(invalidInput("sessionId 与 attachmentId 不能为空"));
-        }
-        const entry = ctx.attachmentDataById.get(input.attachmentId);
-        if (!entry) return Promise.resolve({ status: "missing" });
-        if (entry.sessionId !== input.sessionId) {
-          return Promise.reject(invalidInput("附件不属于指定会话"));
-        }
-        return Promise.resolve(entry.data);
-      }
       case "pick_image_files": {
         const input = args.input as PickImageFilesInput | undefined;
         if (input?.maxCount === 0) return Promise.reject(invalidInput("maxCount 必须至少为 1"));

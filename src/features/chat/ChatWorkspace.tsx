@@ -343,10 +343,7 @@ export function ChatWorkspace({
   );
 
   return (
-    <AttachmentProvider
-      sessionId={conversation.sessionId ?? null}
-      messages={messages}
-    >
+    <AttachmentProvider sessionId={conversation.sessionId ?? null}>
       <div
         data-approval-mode={approvalMode?.mode}
         className="@container flex min-w-0 flex-1 flex-col"

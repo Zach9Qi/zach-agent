@@ -23,7 +23,7 @@ use crate::model_catalog::{has_known_context_window, resolve_model_meta};
 use crate::policy_config::PersistentPolicyConfig;
 use crate::provider_config::{ProviderProfileConfig, ProviderStoreConfig};
 use crate::provider_presets::ResolvedConnection;
-use crate::session_projection::project_session_detail_with_attachments;
+use crate::session_projection::project_session_detail_with_context;
 use crate::workspace::validate_and_canonicalize_workspace_root;
 
 use super::ChatRuntime;
@@ -397,21 +397,16 @@ impl ChatRuntime {
             .load_compactions(&session.id)
             .await
             .map_err(|err| to_ipc_error(&err))?;
-        let attachments = storage
-            .list_session_attachments(&session.id)
-            .await
-            .map_err(|err| to_ipc_error(&err))?;
         let context_status = self
             .compute_context_status_for_session(&session, &messages, &traces, &compactions)
             .await?;
-        Ok(project_session_detail_with_attachments(
+        Ok(project_session_detail_with_context(
             session,
             &messages,
             &traces,
             &turn_outcomes,
             &compactions,
             context_status,
-            &attachments,
             is_active,
         ))
     }

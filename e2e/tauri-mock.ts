@@ -20,7 +20,6 @@ import type {
 } from "../src/test/tauri-mock-core";
 import type { AppInfo } from "../src/types/ipc-app-info";
 import type {
-  AttachmentDataDto,
   ChatMessageDto,
   ChatStreamEnvelope,
   PickedImageFilesDto,
@@ -69,7 +68,6 @@ export interface TauriMockHandlers {
   terminalCreateError?: IpcError;
   sendPlans?: MockSendPlan[];
   dialogPaths?: Array<string | null>;
-  initialAttachmentData?: Record<string, AttachmentDataDto>;
   readImageFilesQueue?: PickedImageFilesDto[];
   resolveApprovalOutcomes?: MockResolveApprovalOutcome[];
   rewindPreviews?: Record<string, Partial<RewindPreviewDto>>;

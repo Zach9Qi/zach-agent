@@ -82,7 +82,6 @@ impl ChatRuntime {
         let session_target = if is_new_session {
             RunSessionTarget::New {
                 content: &input.content,
-                first_attachment_name: prep.first_attachment_name.as_deref(),
                 has_attachments: !prep.new_attachments.is_empty(),
                 active_model: &prep.model.active.active_model,
                 workspace: prep.new_session_workspace,
@@ -311,9 +310,9 @@ fn populate_step0_preloaded(
     if supports_vision == Some(false) {
         return;
     }
-    let mut map = preflight.by_attachment_id;
+    let mut map = preflight.by_sha256;
     for (dto, prepared) in ack_attachments.iter().zip(preflight.new_attachments) {
-        map.insert(dto.id.clone(), prepared);
+        map.insert(dto.sha256.clone(), prepared);
     }
     if !map.is_empty() {
         *lock_unpoisoned(preloaded_step0) = Some(map);

@@ -1,4 +1,4 @@
-import { expect, test, type Route } from "@playwright/test";
+import { expect, test, type Locator, type Route } from "@playwright/test";
 
 import type { ChatMessageDto } from "../src/types/ipc-chat";
 import {
@@ -11,7 +11,7 @@ import {
 } from "./helpers";
 import { assertChatLayoutInvariants } from "./layout-invariants";
 import { DUAL_SCHEMES, saveAcceptanceScreenshot, shouldRunFunctionalScheme } from "./screenshot";
-import { emitMockEvent, finishMockRun, installTauriMock } from "./tauri-mock";
+import { emitMockEvent, finishMockRun, installTauriMock, readInvokedCommands } from "./tauri-mock";
 
 // T-032/T-038/T-040 步骤时间轴：真实浏览器内的 Diff 容器响应、CSS 色彩、三档视口防重叠与超长模型截断几何；
 // 纯 <dl> 文案、tooltip 格式化与 process-projection 状态机已由 Vitest 单测覆盖，实时流式滚动物理见 e2e/step-timeline-live.spec.ts。
@@ -527,26 +527,21 @@ for (const scheme of DUAL_SCHEMES) {
       });
     }
 
-    test("T-131 工具图片引用：attachment:// 原图懒加载与 404 不可用降级态", async ({ page }, testInfo) => {
+    test("T-131 / T-141 用户附件与工具图片引用：attachment:// 原图懒加载、共用灯箱与 404 不可用降级态", async ({
+      page,
+    }, testInfo) => {
       const okSha = "a".repeat(64);
       const missingSha = "b".repeat(64);
       const expectedMissingUrls = new Set([
         `http://attachment.localhost/${missingSha}.png`,
         `attachment://localhost/${missingSha}.png`,
       ]);
-      const errors: { pageErrors: string[]; consoleErrors: string[] } = {
-        pageErrors: [],
-        consoleErrors: [],
-      };
-      page.on("pageerror", (error) => {
-        errors.pageErrors.push(error.message);
-      });
+      const errors: { pageErrors: string[]; consoleErrors: string[] } = { pageErrors: [], consoleErrors: [] };
+      page.on("pageerror", (error) => errors.pageErrors.push(error.message));
       page.on("console", (message) => {
         if (message.type() !== "error") return;
         const url = message.location()?.url ?? "";
-        if (expectedMissingUrls.has(url) && message.text().includes("404")) {
-          return;
-        }
+        if (expectedMissingUrls.has(url) && message.text().includes("404")) return;
         errors.consoleErrors.push(`${message.text()} (${url})`);
       });
 
@@ -557,19 +552,11 @@ for (const scheme of DUAL_SCHEMES) {
       const routeAttachment = async (route: Route) => {
         const reqUrl = route.request().url();
         if (reqUrl === `http://attachment.localhost/${okSha}.png` || reqUrl === `attachment://localhost/${okSha}.png`) {
-          await route.fulfill({
-            status: 200,
-            contentType: "image/png",
-            body: pngBytes,
-          });
+          await route.fulfill({ status: 200, contentType: "image/png", body: pngBytes });
           return;
         }
         if (expectedMissingUrls.has(reqUrl)) {
-          await route.fulfill({
-            status: 404,
-            contentType: "text/plain",
-            body: "Not Found",
-          });
+          await route.fulfill({ status: 404, contentType: "text/plain", body: "Not Found" });
           return;
         }
         await route.abort();
@@ -577,24 +564,54 @@ for (const scheme of DUAL_SCHEMES) {
       await page.route("http://attachment.localhost/**", routeAttachment);
       await page.route("attachment://localhost/**", routeAttachment);
 
+      const makeReadImageCall = (toolUseId: string, path: string, sha256: string, width: number, height: number, byteSize: number) => ({
+        toolUseId,
+        toolName: "read" as const,
+        arguments: { path },
+        output: {
+          isError: false,
+          content: [
+            { type: "text" as const, text: `[image ${path} ${width}x${height} ${byteSize}B]` },
+            { type: "image_ref" as const, imageRef: { sha256, mediaType: "image/png", width, height, byteSize } },
+          ],
+        },
+        durationMs: 12,
+        status: "completed" as const,
+      });
+      const expectLightboxFor = async (trigger: Locator, title: string) => {
+        await trigger.click();
+        const dialog = page.getByRole("dialog");
+        await expect(dialog.getByRole("heading", { name: title })).toBeVisible();
+        await expect.poll(() => dialog.getByRole("img", { name: title }).evaluate((n) => (n as HTMLImageElement).naturalWidth)).toBe(1);
+        await dialog.getByRole("button", { name: "关闭", exact: true }).click();
+        await expect(page.getByRole("dialog")).toHaveCount(0);
+      };
+
       const now = Date.now();
       await installTauriMock(page, {
         platform: "windows",
         apiKeyConfigured: true,
-        initialSessions: [
-          {
-            id: "sess-t131",
-            title: "工具读图引用校验",
-            model: "claude-sonnet-4-5",
-            approvalMode: "auto_edit",
-            createdAtMs: now - 5_000,
-            updatedAtMs: now,
-            isActive: false,
-          },
-        ],
+        initialSessions: [{
+          id: "sess-t131",
+          title: "工具读图引用校验",
+          model: "claude-sonnet-4-5",
+          approvalMode: "auto_edit",
+          createdAtMs: now - 5_000,
+          updatedAtMs: now,
+          isActive: false,
+        }],
         initialMessages: {
           "sess-t131": [
-            { id: "u1", role: "user", content: "检查两张工具图片状态", createdAtMs: now - 4_000 },
+            {
+              id: "u1",
+              role: "user",
+              content: "检查用户附件与工具图片状态",
+              createdAtMs: now - 4_000,
+              attachments: [
+                { sha256: okSha, mediaType: "image/png", byteSize: 4096, width: 640, height: 480 },
+                { sha256: missingSha, mediaType: "image/png", byteSize: 1024, width: 320, height: 240 },
+              ],
+            },
             {
               id: "a1",
               role: "assistant",
@@ -602,65 +619,19 @@ for (const scheme of DUAL_SCHEMES) {
               createdAtMs: now - 3_000,
               status: "completed",
               usage: { inputTokens: 300, outputTokens: 80 },
-              steps: [
-                {
-                  id: "run-img:step:0",
-                  stepIndex: 0,
-                  model: "claude-sonnet-4-5",
-                  durationMs: 600,
-                  stopReason: { kind: "end_turn" },
-                  usage: { inputTokens: 300, outputTokens: 80 },
-                  toolCalls: [
-                    {
-                      toolUseId: "tu-att-ok",
-                      toolName: "read",
-                      arguments: { path: "assets/shot-ok.png" },
-                      output: {
-                        isError: false,
-                        content: [
-                          { type: "text", text: "[image assets/shot-ok.png 640x480 4096B]" },
-                          {
-                            type: "image_ref",
-                            imageRef: {
-                              sha256: okSha,
-                              mediaType: "image/png",
-                              width: 640,
-                              height: 480,
-                              byteSize: 4096,
-                            },
-                          },
-                        ],
-                      },
-                      durationMs: 12,
-                      status: "completed",
-                    },
-                    {
-                      toolUseId: "tu-att-missing",
-                      toolName: "read",
-                      arguments: { path: "assets/shot-gone.png" },
-                      output: {
-                        isError: false,
-                        content: [
-                          { type: "text", text: "[image assets/shot-gone.png 320x240 1024B]" },
-                          {
-                            type: "image_ref",
-                            imageRef: {
-                              sha256: missingSha,
-                              mediaType: "image/png",
-                              width: 320,
-                              height: 240,
-                              byteSize: 1024,
-                            },
-                          },
-                        ],
-                      },
-                      durationMs: 10,
-                      status: "completed",
-                    },
-                  ],
-                  status: "completed",
-                },
-              ],
+              steps: [{
+                id: "run-img:step:0",
+                stepIndex: 0,
+                model: "claude-sonnet-4-5",
+                durationMs: 600,
+                stopReason: { kind: "end_turn" },
+                usage: { inputTokens: 300, outputTokens: 80 },
+                toolCalls: [
+                  makeReadImageCall("tu-att-ok", "assets/shot-ok.png", okSha, 640, 480, 4096),
+                  makeReadImageCall("tu-att-missing", "assets/shot-gone.png", missingSha, 320, 240, 1024),
+                ],
+                status: "completed",
+              }],
             },
           ],
         },
@@ -668,6 +639,14 @@ for (const scheme of DUAL_SCHEMES) {
       await page.goto("/");
 
       const transcript = getTranscript(page);
+      const userOkBtn = transcript.getByRole("button", { name: "查看图 1" });
+      const userOkImg = userOkBtn.getByRole("img", { name: "图 1" });
+      await expect(userOkImg).toBeVisible();
+      await expect(userOkImg).toHaveAttribute("loading", "lazy");
+      await expect.poll(() => userOkImg.evaluate((n) => (n as HTMLImageElement).naturalWidth)).toBe(1);
+      await expect(transcript.getByRole("img", { name: "图 2（图片不可用）" })).toContainText("图片不可用");
+      await expectLightboxFor(userOkBtn, "图 1");
+
       await transcript.getByRole("button", { name: /^已完成 1 步/ }).click();
       const list = transcript.getByRole("list", { name: "执行步骤" });
       await list.getByRole("button", { name: /读取 assets\/shot-ok\.png/ }).click();
@@ -678,20 +657,18 @@ for (const scheme of DUAL_SCHEMES) {
       const okImg = okDetail.getByRole("img", { name: "assets/shot-ok.png" });
       await expect(okImg).toBeVisible();
       await expect(okImg).toHaveAttribute("loading", "lazy");
-      await expect
-        .poll(() => okImg.evaluate((node) => (node as HTMLImageElement).naturalWidth))
-        .toBe(1);
+      await expect.poll(() => okImg.evaluate((n) => (n as HTMLImageElement).naturalWidth)).toBe(1);
+      await expectLightboxFor(okDetail.getByRole("button", { name: "查看assets/shot-ok.png" }), "assets/shot-ok.png");
 
       const missingDetail = page.getByRole("region", { name: "读取 assets/shot-gone.png 的详情" });
       await expect(missingDetail).toContainText("assets/shot-gone.png");
       await expect(missingDetail).toContainText("图片不可用");
       await expect(missingDetail.locator("img")).toHaveCount(0);
 
+      expect(await readInvokedCommands(page)).not.toContain("get_attachment_data");
       await settleTransitions(page);
       await assertChatLayoutInvariants(page);
-      await saveAcceptanceScreenshot(page, testInfo, `t131-tool-image-refs-${scheme}.png`, {
-        fullPage: true,
-      });
+      await saveAcceptanceScreenshot(page, testInfo, `t131-tool-image-refs-${scheme}.png`, { fullPage: true });
       expectNoRuntimeErrors(errors);
     });
   });

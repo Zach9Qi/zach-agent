@@ -36,7 +36,6 @@ const EXPECTED_COMMANDS: &[&str] = &[
     "rewind_session",
     "compact_session",
     "set_compaction_settings",
-    "get_attachment_data",
     "pick_image_files",
     "read_image_files",
     "terminal_create",
