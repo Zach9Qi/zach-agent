@@ -89,8 +89,8 @@ export default defineConfig({
     // Tailwind 默认主题（供 src/test/design-guard.test.ts 读取色族名）。组件测试不导入它们，不受影响。
     css: { include: [/src[\\/]styles\.css/, /src[\\/]styles[\\/].*\.css/, /tailwindcss[\\/]theme\.css/] },
     // 常规 UI / 单测用 vmThreads（保持文件级 VM 隔离的同时按 worker 复用 jsdom，消除 50+ 次 jsdom 冷启动）；
-    // 需要真实 Node 上下文的守卫测试按域拆分为 node-guards / e2e-guards / harness-guards，
-    // 避免日常前端单测拉起 Playwright --list 或 Python hook.py 子进程。
+    // 需要真实 Node 上下文的守卫测试按域拆分为 node-guards / harness-guards，
+    // 避免日常前端单测拉起 Python hook.py 子进程。
     projects: [
       {
         extends: true,
@@ -121,15 +121,6 @@ export default defineConfig({
             "src/test/layering.test.ts",
             "scripts/**/*.test.ts",
           ],
-        },
-      },
-      {
-        extends: true,
-        test: {
-          name: "e2e-guards",
-          pool: "forks",
-          environment: "node",
-          include: ["e2e/screenshot.test.ts"],
         },
       },
       {

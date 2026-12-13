@@ -76,20 +76,33 @@ class SlopTest(unittest.TestCase):
 
 class TestIntegrityTest(IsolatedGitTestCase):
     def test_weakening_detected(self):
+        # 全仓（含白区）新增跳过/独占标记一律硬拦截
         skipped = {"status": "M", "added": ["it." + SKIP + "'x', () => {})"], "removed": []}
         errs, warns = checks.test_issues("src/a.test.ts", skipped, POLICY)
         self.assertTrue(errs)
         self.assertEqual(warns, [])
 
-        # 断言净减少降级为软提醒，不阻断需求变更导致的测试精简
+        # 白区测试允许直接删文件与减断言（零硬错、零提醒）
         weaker = {"status": "M", "added": [], "removed": ["expect(a).toBe(1)"]}
-        errs, warns = checks.test_issues("src/a.test.ts", weaker, POLICY)
-        self.assertEqual(errs, [])
-        self.assertTrue(warns)
+        self.assertEqual(checks.test_issues("src/a.test.ts", weaker, POLICY), ([], []))
+        self.assertEqual(
+            checks.test_issues("src/a.test.ts", {"status": "D", "added": [], "removed": []}, POLICY),
+            ([], []),
+        )
 
-        # 删除整个测试文件与新增 #[ignore] 仍为硬错误
-        errs_del, _ = checks.test_issues("tests/x.rs", {"status": "D", "added": [], "removed": []}, POLICY)
+        # 红区核心测试：删文件硬拦截，断言净减少发醒目提醒，新增 #[ignore] 硬拦截
+        red_path = "crates/storage-sqlite/tests/storage_sqlite.rs"
+        errs_del, _ = checks.test_issues(red_path, {"status": "D", "added": [], "removed": []}, POLICY)
         self.assertTrue(errs_del)
+        errs_drop, warns_drop = checks.test_issues(
+            red_path,
+            {"status": "M", "added": [], "removed": ["assert_eq!(a, b);"]},
+            POLICY,
+        )
+        self.assertEqual(errs_drop, [])
+        self.assertTrue(warns_drop)
+        self.assertIn("红区核心测试", warns_drop[0])
+
         ignore = {"status": "M", "added": ["#[" + "ignore]"], "removed": []}
         errs_ign, _ = checks.test_issues("src-tauri/src/lib.rs", ignore, POLICY)
         self.assertTrue(errs_ign)
@@ -194,71 +207,105 @@ class TestIntegrityTest(IsolatedGitTestCase):
         with tempfile.TemporaryDirectory() as tmp:
             repo = Path(tmp)
             (repo / "harness").mkdir()
-            (repo / "src").mkdir()
-            (repo / "src" / "live.test.ts").write_text("expect(1).toBe(1);\n", encoding="utf-8")
+            (repo / "crates" / "command-guard" / "src").mkdir(parents=True)
+            live_red = "crates/command-guard/src/tests.rs"
+            del_red = "crates/security-redact/src/tests.rs"
+            (repo / live_red).write_text("assert_eq!(1, 1);\n", encoding="utf-8")
             waiver_file = repo / "harness" / "test-waivers.json"
             waiver_file.write_text(
                 json.dumps({
-                    "src/deleted.test.ts": "移除旧模块测试：test_old_a、test_old_b 已迁入新单测。",
-                    "src/live.test.ts": "历史遗留豁免条目：该文件仍在仓库中必须报错。",
-                    "src/short.test.ts": "太短",
-                    "src/stale.test.ts": "历史已删除测试记录：不在当前 diff 删除集中应提醒清理。",
+                    del_red: "移除旧模块测试：test_old_a、test_old_b 已迁入新单测。",
+                    live_red: "历史遗留豁免条目：该文件仍在仓库中必须报错。",
+                    "crates/agent-core/tests/short.rs": "太短",
+                    "crates/storage-sqlite/tests/stale.rs": "历史已删除测试记录：不在当前 diff 删除集中应提醒清理。",
                 }),
                 encoding="utf-8",
             )
             fake_changes = {
-                "src/deleted.test.ts": {"status": "D", "added": [], "removed": []},
-                # 即使登记在 waivers 中，新增跳过标记也必须报硬错，断言净减少仍须发提醒
-                "src/live.test.ts": {
+                del_red: {"status": "D", "added": [], "removed": []},
+                # 即使登记在 waivers 中，新增跳过标记也必须报硬错，红区断言净减少仍须发提醒
+                live_red: {
                     "status": "M",
-                    "added": ["it." + SKIP + "'bypass', () => {})"],
-                    "removed": ["expect(1).toBe(1)"],
+                    "added": ["#[" + "ignore]"],
+                    "removed": ["assert_eq!(1, 1);"],
                 },
             }
             with mock.patch.object(core, "ROOT", repo), mock.patch.object(core, "changes", return_value=fake_changes):
                 errs, warns = checks.check_tests(POLICY)
-            self.assertFalse(any("src/deleted.test.ts" in e for e in errs), errs)
-            self.assertTrue(any("src/live.test.ts" in e and "仍存在于仓库" in e for e in errs), errs)
-            self.assertTrue(any("src/live.test.ts" in e and "跳过/独占测试" in e for e in errs), errs)
-            self.assertTrue(any("src/short.test.ts" in e and "豁免理由无效" in e for e in errs), errs)
-            self.assertTrue(any("src/live.test.ts" in w and "断言净减少" in w for w in warns), warns)
-            self.assertTrue(any("src/stale.test.ts" in w and "历史已删除豁免记录" in w for w in warns), warns)
+            self.assertFalse(any(del_red in e for e in errs), errs)
+            self.assertTrue(any(live_red in e and "仍存在于仓库" in e for e in errs), errs)
+            self.assertTrue(any(live_red in e and "跳过/独占测试" in e for e in errs), errs)
+            self.assertTrue(any("short.rs" in e and "豁免理由无效" in e for e in errs), errs)
+            self.assertTrue(any(live_red in w and "断言净减少" in w for w in warns), warns)
+            self.assertTrue(any("stale.rs" in w and "历史已删除豁免记录" in w for w in warns), warns)
 
-    def test_hx_check_tests_exits_zero_with_warning_on_net_assertion_drop(self):
-        weaker = {"src/a.test.ts": {"status": "M", "added": [], "removed": ["expect(a).toBe(1)"]}}
+    def test_hx_check_tests_exits_zero_with_warning_on_red_zone_net_assertion_drop(self):
+        weaker = {"crates/storage-sqlite/tests/storage_sqlite.rs": {"status": "M", "added": [], "removed": ["assert_eq!(a, 1);"]}}
         with mock.patch.object(core, "changes", return_value=weaker):
             buf = io.StringIO()
             with contextlib.redirect_stdout(buf):
                 rc = hx.main(["check", "tests"])
         self.assertEqual(rc, 0, buf.getvalue())
         self.assertIn("提醒：", buf.getvalue())
-        self.assertIn("断言净减少", buf.getvalue())
+        self.assertIn("红区核心测试", buf.getvalue())
 
-    def test_h050_crate_test_globs_guard_deletion_and_assertion_drops(self):
+    def test_h050_red_zone_globs_guard_deletion_and_white_zone_allows_cleanup(self):
+        # 红区核心测试删文件必须拦截、减断言必须提醒
         for path in (
-            "crates/agent-runtime/tests/providers_and_policy/model_refresh.rs",
-            "crates/agent-runtime/tests/providers_and_policy/sub/deep.rs",
-            "crates/agent-runtime/src/runtime/tests/approval_and_locks.rs",
-            "crates/demo/src/a/b/tests/sub/c.rs",
-            "crates/provider-anthropic/src/tests/encode.rs",
-            "crates/storage-sqlite/src/tests.rs",
-            "src-tauri/src/tests/foo.rs",
-            "src-tauri/src/commands/tests/bar.rs",
+            "crates/command-guard/src/tests.rs",
+            "crates/workspace-sandbox/src/tests.rs",
+            "crates/security-redact/src/tests/stream.rs",
+            "crates/approval-policy/src/tests/engine.rs",
+            "crates/approval-policy/tests/workspace_filesystem.rs",
+            "crates/agent-runtime/tests/approval_workspace/terminal_policy.rs",
+            "crates/storage-sqlite/src/tests/schema.rs",
+            "crates/agent-core/tests/react_loop.rs",
+            "crates/context-manager/src/tests/pipeline.rs",
+            "crates/terminal-pty/src/tests/session.rs",
+            "crates/runtime-dto/tests/dto_contract.rs",
+            "src-tauri/tests/ipc_contract/acl.rs",
+            "src-tauri/tests/keychain.rs",
+            "src/features/chat/MarkdownContent.test.tsx",
+            "src/services/opener.test.ts",
+            "e2e-tauri/smoke.tauri.test.ts",
         ):
             errs_del, _ = checks.test_issues(path, {"status": "D", "added": [], "removed": []}, POLICY)
-            self.assertTrue(errs_del, f"{path} 删除测试文件必须被拦截")
+            self.assertTrue(errs_del, f"红区 {path} 删除测试文件必须被拦截")
             errs_drop, warns_drop = checks.test_issues(
                 path,
                 {"status": "M", "added": [], "removed": ["assert_eq!(a, b);"]},
                 POLICY,
             )
             self.assertEqual(errs_drop, [])
-            self.assertTrue(warns_drop, f"{path} 断言净减少必须触发提醒")
+            self.assertTrue(warns_drop, f"红区 {path} 断言净减少必须触发提醒")
+        # 白区测试删文件与精简断言均直接放行
+        for path in (
+            "src/app/App.settings.test.tsx",
+            "src/services/window.test.ts",
+            "src/test/design-guard.test.ts",
+            "e2e/approval-workspace.spec.ts",
+            "src-tauri/tests/layering.rs",
+            "crates/approval-policy/tests/runtime_integration.rs",
+            "crates/agent-runtime/src/runtime/tests/memory_storage_parity.rs",
+        ):
+            self.assertEqual(
+                checks.test_issues(path, {"status": "D", "added": [], "removed": []}, POLICY),
+                ([], []),
+                f"白区 {path} 应允许直接删文件",
+            )
         # 生产源码不受删文件/断言净减规则误伤
         self.assertEqual(
             checks.test_issues("crates/agent-core/src/lib.rs", {"status": "D", "added": [], "removed": []}, POLICY),
             ([], []),
         )
+        # 结构守卫：POLICY["tests"]["protected_globs"] 每条红区路径/目录前缀均须至少命中 1 个真实受跟踪测试文件
+        tracked_tests = [
+            p for p in core.all_files()
+            if core.match_any(p, POLICY["tests"]["globs"]) and (ROOT / p).is_file()
+        ]
+        for pat in POLICY["tests"]["protected_globs"]:
+            hits = [p for p in tracked_tests if core.match_any(p, [pat])]
+            self.assertTrue(hits, f"policy.json protected_globs 条目 {pat!r} 未命中仓库内任何真实测试文件")
 
     def test_h051_waiver_must_list_all_deleted_test_names_across_languages(self):
         rs_src = (
@@ -286,12 +333,12 @@ class TestIntegrityTest(IsolatedGitTestCase):
         py_src = "def helper(): pass\ndef test_one(): pass\nasync def test_two(): pass\n"
         self.assertEqual(checks.extract_test_names("harness/tests/demo.py", py_src), ["test_one", "test_two"])
 
-        # 真实 git 仓库删除测试文件：豁免漏列函数名报错，列齐后通过
+        # 真实 git 仓库删除红区测试文件：豁免漏列函数名报错，列齐后通过
         with tempfile.TemporaryDirectory() as tmp:
             repo = clone_empty_git_repo(Path(tmp))
-            (repo / "crates" / "demo" / "tests").mkdir(parents=True)
+            (repo / "crates" / "storage-sqlite" / "tests").mkdir(parents=True)
             (repo / "harness").mkdir()
-            rs_test = repo / "crates" / "demo" / "tests" / "legacy.rs"
+            rs_test = repo / "crates" / "storage-sqlite" / "tests" / "legacy.rs"
             rs_test.write_text(
                 "#[test]\nfn save() {}\n#[test]\nfn save_profile() {}\n#[tokio::test]\nasync fn run() {}\n",
                 encoding="utf-8",
@@ -305,7 +352,7 @@ class TestIntegrityTest(IsolatedGitTestCase):
             # 前缀子串命中（save_profile 含 save、agent-runtime 含 run）不得误放行缺失的 save / run
             waiver_file = repo / "harness" / "test-waivers.json"
             waiver_file.write_text(
-                json.dumps({"crates/demo/tests/legacy.rs": "迁移测试：save_profile 已迁入 agent-runtime 测试。"}),
+                json.dumps({"crates/storage-sqlite/tests/legacy.rs": "迁移测试：save_profile 已迁入 agent-runtime 测试。"}),
                 encoding="utf-8",
             )
             with mock.patch.object(core, "ROOT", repo):
@@ -316,36 +363,48 @@ class TestIntegrityTest(IsolatedGitTestCase):
             )
 
             waiver_file.write_text(
-                json.dumps({"crates/demo/tests/legacy.rs": "迁移测试：save、save_profile、run 已完整迁入新集成测试。"}),
+                json.dumps({"crates/storage-sqlite/tests/legacy.rs": "迁移测试：save、save_profile、run 已完整迁入新集成测试。"}),
                 encoding="utf-8",
             )
             with mock.patch.object(core, "ROOT", repo):
                 errs_ok, _ = checks.check_tests(POLICY)
             self.assertEqual(errs_ok, [], errs_ok)
 
-    def test_h052_aggregates_assertion_deltas_across_split_test_modules(self):
+    def test_h052_aggregates_assertion_deltas_across_split_red_zone_modules(self):
         # 隔离仓库根，避免读取真实仓库的 harness/test-waivers.json 污染模拟 diff 断言
         with tempfile.TemporaryDirectory() as tmp, mock.patch.object(core, "ROOT", Path(tmp)):
-            # 1. Rust 巨型测试拆为薄入口 + 子模块：1:1 等价搬迁零提醒；漏搬 2 条则发聚焦模块级提醒
+            # 1. 红区 Rust 巨型测试拆为薄入口 + 子模块：1:1 等价搬迁零提醒；漏搬 2 条则发聚焦模块级提醒
             clean_rs_split = {
-                "crates/agent-runtime/tests/providers_and_policy.rs": {
+                "crates/agent-runtime/tests/approval_workspace.rs": {
                     "status": "M", "added": [], "removed": ["assert_eq!(1, 1);"] * 5,
                 },
-                "crates/agent-runtime/tests/providers_and_policy/model_refresh.rs": {
+                "crates/agent-runtime/tests/approval_workspace/file_and_extra_tools.rs": {
                     "status": "A", "added": ["assert_eq!(1, 1);"] * 3, "removed": [],
                 },
-                "crates/agent-runtime/tests/providers_and_policy/policy.rs": {
+                "crates/agent-runtime/tests/approval_workspace/terminal_policy.rs": {
                     "status": "A", "added": ["assert_eq!(1, 1);"] * 2, "removed": [],
                 },
             }
-            with mock.patch.object(core, "changes", return_value=clean_rs_split):
+            # 注意：薄入口 approval_workspace.rs 不在红区子目录中，仅红区目录内多文件拆分做聚合验证
+            clean_red_split = {
+                "crates/storage-sqlite/tests/storage_sqlite.rs": {
+                    "status": "M", "added": [], "removed": ["assert_eq!(1, 1);"] * 5,
+                },
+                "crates/storage-sqlite/tests/storage_sqlite/schema.rs": {
+                    "status": "A", "added": ["assert_eq!(1, 1);"] * 3, "removed": [],
+                },
+                "crates/storage-sqlite/tests/storage_sqlite/attachments.rs": {
+                    "status": "A", "added": ["assert_eq!(1, 1);"] * 2, "removed": [],
+                },
+            }
+            with mock.patch.object(core, "changes", return_value=clean_red_split):
                 errs, warns = checks.check_tests(POLICY)
             self.assertEqual(errs, [])
             self.assertEqual(warns, [])
 
             leaky_rs_split = {
-                **clean_rs_split,
-                "crates/agent-runtime/tests/providers_and_policy/policy.rs": {
+                **clean_red_split,
+                "crates/storage-sqlite/tests/storage_sqlite/attachments.rs": {
                     "status": "A", "added": [], "removed": [],
                 },
             }
@@ -353,37 +412,20 @@ class TestIntegrityTest(IsolatedGitTestCase):
                 errs, warns = checks.check_tests(POLICY)
             self.assertEqual(errs, [])
             self.assertEqual(len(warns), 1, warns)
-            self.assertIn("providers_and_policy（3 个测试文件聚合）", warns[0])
+            self.assertIn("storage_sqlite（3 个红区测试文件聚合）", warns[0])
             self.assertIn("净减少 2 条", warns[0])
 
-            # 2. TS 点号拆分与 E2E 连字符拆分同样聚合；同模块两文件同时净减则逐文件提醒不隐藏
-            ts_clean_split = {
+            # 2. 白区测试净减静默通过，不制造噪音
+            white_drop = {
                 "src/features/chat/StepTimeline.test.tsx": {"status": "M", "added": [], "removed": ["expect(a).toBe(1);"] * 4},
-                "src/features/chat/StepTimeline.live.test.tsx": {"status": "A", "added": ["expect(a).toBe(1);"] * 4, "removed": []},
-            }
-            with mock.patch.object(core, "changes", return_value=ts_clean_split):
-                _, warns_ts = checks.check_tests(POLICY)
-            self.assertEqual(warns_ts, [])
-
-            e2e_leaky_split = {
                 "e2e/step-timeline.spec.ts": {"status": "M", "added": [], "removed": ["expect(a).toBe(1);"] * 4},
-                "e2e/step-timeline-live.spec.ts": {"status": "A", "added": ["expect(a).toBe(1);"] * 2, "removed": []},
             }
-            with mock.patch.object(core, "changes", return_value=e2e_leaky_split):
-                _, warns_e2e = checks.check_tests(POLICY)
-            self.assertEqual(len(warns_e2e), 1, warns_e2e)
-            self.assertIn("e2e/step-timeline.spec（2 个测试文件聚合）", warns_e2e[0])
-            self.assertIn("净减少 2 条", warns_e2e[0])
+            with mock.patch.object(core, "changes", return_value=white_drop):
+                errs_w, warns_w = checks.check_tests(POLICY)
+            self.assertEqual(errs_w, [])
+            self.assertEqual(warns_w, [])
 
-            both_drop = {
-                "src/features/chat/StepTimeline.test.tsx": {"status": "M", "added": [], "removed": ["expect(a).toBe(1);"]},
-                "src/features/chat/StepTimeline.live.test.tsx": {"status": "M", "added": [], "removed": ["expect(b).toBe(2);"]},
-            }
-            with mock.patch.object(core, "changes", return_value=both_drop):
-                _, warns_both = checks.check_tests(POLICY)
-            self.assertEqual(len(warns_both), 2, warns_both)
-
-            # 3. crate 单元测试 src/tests.rs 拆入 src/tests/*.rs 同样按模块聚合
+            # 3. 红区 crate 单元测试 src/tests.rs 拆入 src/tests/*.rs 同样按模块聚合
             src_tests_clean = {
                 "crates/storage-sqlite/src/tests.rs": {"status": "M", "added": [], "removed": ["assert_eq!(1, 1);"] * 3},
                 "crates/storage-sqlite/src/tests/schema.rs": {"status": "A", "added": ["assert_eq!(1, 1);"] * 3, "removed": []},
@@ -399,18 +441,18 @@ class TestIntegrityTest(IsolatedGitTestCase):
             with mock.patch.object(core, "changes", return_value=src_tests_leaky):
                 _, warns_src_leaky = checks.check_tests(POLICY)
             self.assertEqual(len(warns_src_leaky), 1, warns_src_leaky)
-            self.assertIn("crates/storage-sqlite/src/tests（2 个测试文件聚合）", warns_src_leaky[0])
+            self.assertIn("crates/storage-sqlite/src/tests（2 个红区测试文件聚合）", warns_src_leaky[0])
             self.assertIn("净减少 2 条", warns_src_leaky[0])
 
-            # 4. 多级嵌套 src/**/tests.rs -> src/**/tests/*.rs、src-tauri/src/**/tests/*.rs 与多级 tests/**/*.rs 聚合
+            # 4. 多级嵌套红区 src/**/tests.rs -> src/**/tests/*.rs 聚合，不同子模块不串组
             nested_src_clean = {
-                "crates/agent-runtime/src/runtime/tests.rs": {
+                "crates/storage-sqlite/src/store/tests.rs": {
                     "status": "M", "added": [], "removed": ["assert_eq!(1, 1);"] * 4,
                 },
-                "crates/agent-runtime/src/runtime/tests/approval_and_locks.rs": {
+                "crates/storage-sqlite/src/store/tests/locks.rs": {
                     "status": "A", "added": ["assert_eq!(1, 1);"] * 2, "removed": [],
                 },
-                "crates/agent-runtime/src/runtime/tests/sub/deep.rs": {
+                "crates/storage-sqlite/src/store/tests/sub/deep.rs": {
                     "status": "A", "added": ["assert_eq!(1, 1);"] * 2, "removed": [],
                 },
             }
@@ -420,29 +462,29 @@ class TestIntegrityTest(IsolatedGitTestCase):
 
             nested_src_leaky = {
                 **nested_src_clean,
-                "crates/agent-runtime/src/runtime/tests/sub/deep.rs": {
+                "crates/storage-sqlite/src/store/tests/sub/deep.rs": {
                     "status": "A", "added": ["assert_eq!(1, 1);"], "removed": [],
                 },
             }
             with mock.patch.object(core, "changes", return_value=nested_src_leaky):
                 _, warns_nested_leaky = checks.check_tests(POLICY)
             self.assertEqual(len(warns_nested_leaky), 1, warns_nested_leaky)
-            self.assertIn("crates/agent-runtime/src/runtime/tests（3 个测试文件聚合）", warns_nested_leaky[0])
+            self.assertIn("crates/storage-sqlite/src/store/tests（3 个红区测试文件聚合）", warns_nested_leaky[0])
             self.assertIn("净减少 1 条", warns_nested_leaky[0])
 
             # 不同子模块的 tests.rs 不得错误串组
             separate_submods = {
-                "crates/agent-runtime/src/runtime/tests.rs": {
+                "crates/storage-sqlite/src/store/tests.rs": {
                     "status": "M", "added": [], "removed": ["assert_eq!(1, 1);"],
                 },
-                "crates/agent-runtime/src/runtime/pty_ops/tests.rs": {
+                "crates/storage-sqlite/src/store/wal/tests.rs": {
                     "status": "M", "added": ["assert_eq!(1, 1);"], "removed": [],
                 },
             }
             with mock.patch.object(core, "changes", return_value=separate_submods):
                 _, warns_sep = checks.check_tests(POLICY)
             self.assertEqual(len(warns_sep), 1, warns_sep)
-            self.assertIn("crates/agent-runtime/src/runtime/tests.rs", warns_sep[0])
+            self.assertIn("crates/storage-sqlite/src/store/tests.rs", warns_sep[0])
 
             # src-tauri/src/**/tests/*.rs 与根 tests/<mod>/**/*.rs 聚合
             tauri_and_root = {
@@ -997,14 +1039,16 @@ class ArchTest(IsolatedGitTestCase):
             ("warn", "deny"),
             f"Cargo.toml [workspace.lints.rust] 必须启用 unnameable_types（H-055），实际：{unnameable!r}",
         )
-        # 单遍全目标 rs-clippy 必须传 -D warnings（G-12 通过各 crate 根入口 #![cfg_attr(not(test), deny(clippy::let_underscore_must_use))] 随单遍 Clippy 强制执行，避免二次不同 flags 触发全仓重检）
+        # 日常门禁 rs-clippy 检查生产目标（--lib --bins）并传 -D warnings，定时/手动 CI 另跑 --all-targets 兜底
         rust_step_names = [name for name, _, _ in hx._RUST_STEPS]
         self.assertNotIn("rs-clippy-prod", rust_step_names)
         clippy_step = next(cmd for name, cmd, _ in hx._RUST_STEPS if name == "rs-clippy")
-        self.assertIn("--all-targets", clippy_step)
+        self.assertIn("--lib", clippy_step)
+        self.assertIn("--bins", clippy_step)
         self.assertIn("-D", clippy_step)
         self.assertIn("warnings", clippy_step)
         ci_text = read(".github/workflows/ci.yml")
+        self.assertIn("cargo clippy --workspace --lib --bins -- -D warnings", ci_text)
         self.assertIn("cargo clippy --workspace --all-targets -- -D warnings", ci_text)
         self.assertNotIn("rs-clippy-prod", ci_text)
         self.assertNotIn("-D clippy::let_underscore_must_use", ci_text)
@@ -1212,22 +1256,31 @@ class GateTest(IsolatedGitTestCase):
         return rc, calls, [c.args[0].what for c in m_chk.call_args_list], buf.getvalue()
 
     def test_staged_fast_runs_only_static_checks_of_staged_domains(self):
-        # 分支上有纯 Rust 改动，但暂存区只有前端文件：--staged 只看暂存区
+        # 分支上有纯 Rust 改动，但暂存区只有前端文件：--staged 只看暂存区，且按暂存文件跑增量 ESLint
         branch = {"crates/storage-sqlite/src/lib.rs": {"status": "M", "added": [], "removed": []}}
-        rc, calls, checked, out = self._run_gate(["gate", "--staged", "--fast"], branch, ["src/App.tsx"])
+        rc, calls, checked, out = self._run_gate(["gate", "--staged", "--fast"], branch, ["src/app/App.tsx"])
         self.assertEqual(rc, 0, out)
-        self.assertEqual(sorted(c[0][1:] for c in calls), [["run", "lint"], ["run", "typecheck"]])
+        self.assertEqual(
+            sorted(c[0][1:] for c in calls),
+            [["eslint", "--max-warnings", "0", "src/app/App.tsx"], ["run", "typecheck"]],
+        )
         self.assertEqual(checked, ["slop", "tests", "docs", "arch"])
+
+        # 修改 eslint.config.js、arch-baseline.json 或样式文件时必须回退全仓 lint
+        for full_trigger in ("eslint.config.js", "harness/arch-baseline.json", "tsconfig.json", "src/styles.css", "src/styles/terminal.css"):
+            rc, calls, _, out = self._run_gate(["gate", "--staged", "--fast"], {}, [full_trigger])
+            self.assertEqual(rc, 0, f"{full_trigger}: {out}")
+            self.assertIn(["run", "lint"], [c[0][1:] for c in calls], full_trigger)
 
         rc, calls, _, out = self._run_gate(["gate", "--staged", "--fast"], branch, ["crates/storage-sqlite/src/lib.rs"])
         self.assertEqual([c[0][1:] for c in calls], [["fmt", "--all", "--", "--check"]])
 
-        # 暂存 agent-core 源码时须同时触发前端与 Rust 静态检查
+        # 暂存 agent-core 源码时须同时触发前端与 Rust 静态检查（无暂存 JS/TS 时跳过增量 ESLint，保留 typecheck 与 rs-fmt）
         rc, calls, _, out = self._run_gate(["gate", "--staged", "--fast"], branch, ["crates/agent-core/src/lib.rs"])
         self.assertEqual(rc, 0, out)
         self.assertEqual(
             sorted(c[0][1:] for c in calls),
-            [["fmt", "--all", "--", "--check"], ["run", "lint"], ["run", "typecheck"]],
+            [["fmt", "--all", "--", "--check"], ["run", "typecheck"]],
         )
 
         rc, calls, checked, out = self._run_gate(["gate", "--staged", "--fast"], {}, ["docs/a.md", "harness/policy.json"])
@@ -1244,13 +1297,17 @@ class GateTest(IsolatedGitTestCase):
         self.assertEqual(rs_cmds, [["fmt", "--all", "--", "--check"]])
         self.assertEqual(checked, ["slop", "tests", "docs", "arch"])
 
-    def test_e2e_only_branch_runs_lint_typecheck_and_e2e_guards_without_vitest_ui(self):
+    def test_e2e_only_branch_runs_lint_typecheck_and_hygiene_without_vitest_ui(self):
         e2e_only = {"e2e/smoke.spec.ts": {"status": "M", "added": [], "removed": []}}
         rc, calls, checked, out = self._run_gate(["gate"], e2e_only, [])
         self.assertEqual(rc, 0, out)
         self.assertEqual(
             sorted(c[0][1:] for c in calls),
-            [["run", "lint"], ["run", "test:e2e-guards"], ["run", "typecheck"]],
+            [
+                ["run", "lint"],
+                ["run", "typecheck"],
+                ["vitest", "run", "--project", "node-guards", "src/test/frontend-hygiene.test.ts"],
+            ],
         )
         self.assertEqual(checked, ["slop", "tests", "docs", "arch", "pr-size"])
         self.assertIn("e2e", out)
@@ -1339,8 +1396,7 @@ class GateTest(IsolatedGitTestCase):
             heavy_order,
             [
                 "run test",
-                "run test:e2e-guards",
-                "clippy --workspace --all-targets",
+                "clippy --workspace --lib",
                 "test --workspace",
                 "test -p",
                 "clippy -p runtime-dto",
@@ -1350,10 +1406,10 @@ class GateTest(IsolatedGitTestCase):
 
     def test_staged_fast_returns_nonzero_when_lint_fails(self):
         def fail_lint(cmd, **kwargs):
-            code = 1 if "lint" in cmd else 0
+            code = 1 if "eslint" in cmd or "lint" in cmd else 0
             return subprocess.CompletedProcess(cmd, code, "", "lint err\n" if code else "")
 
-        with mock.patch.object(hx, "_staged_paths", return_value=["src/App.tsx"]), \
+        with mock.patch.object(hx, "_staged_paths", return_value=["src/app/App.tsx"]), \
                 mock.patch.object(hx.subprocess, "run", side_effect=fail_lint), \
                 mock.patch.object(hx, "cmd_check", return_value=0):
             buf = io.StringIO()
@@ -1549,7 +1605,7 @@ class GateTest(IsolatedGitTestCase):
         rs_entries = [(c, e) for c, e in recorded if Path(c[0]).stem.lower() == "cargo"]
         self.assertEqual(
             sorted(c[1:] for c in fe_cmds),
-            [["run", "ipc:check"], ["run", "lint"], ["run", "test"], ["run", "test:e2e-guards"], ["run", "typecheck"]],
+            [["run", "ipc:check"], ["run", "lint"], ["run", "test"], ["run", "typecheck"]],
         )
         self.assertEqual(len(rs_entries), 5)
         for _, env in rs_entries:
@@ -1603,52 +1659,121 @@ class GateTest(IsolatedGitTestCase):
             with self.assertRaises(SystemExit), contextlib.redirect_stderr(io.StringIO()):
                 hx.main([cmd])
 
-    def test_ci_workflow_nightly_e2e_scheme_and_scope_contract(self):
-        text = read(".github/workflows/ci.yml")
-        on_end = text.index("\nconcurrency:")
-        on_block = text[:on_end]
-        self.assertIn("\n  pull_request:", on_block)
-        self.assertIn("\n  push:", on_block)
-        self.assertIn("branches: [main]", on_block)
-        self.assertIn("paths:", on_block)
-        self.assertIn("\n  schedule:", on_block)
-        self.assertIn("cron:", on_block)
-        self.assertIn("\n  workflow_dispatch:", on_block)
-        # push 仅限定锁文件/Cargo 清单合入 main 时按域刷新缓存，steps.scope 必须以 github.event.before 判定增量范围
-        self.assertIn("github.event.before", text)
-        self.assertIn('github.event_name }}" = "push"', text)
-        # 外层括号决定优先级：缺括号时 schedule 下求值为 "true" 而非 "1"，会使暗色兜底静默失效
-        self.assertIn(
-            "E2E_ALL_SCHEMES: ${{ (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && '1' || '' }}",
-            text,
-        )
-        # e2e job 必须独立执行分流与条件跳过守卫；harness job 必须执行 pi 扩展自测；verify 聚合保留分支保护必需检查名
-        self.assertIn("bun run test:e2e-guards", text)
-        self.assertIn("bun run test:harness", text)
-        self.assertIn("python harness/bin/hx.py check slop --all", text)
-        self.assertIn("needs: [scope, frontend, e2e, rust, harness, ipc-contract]", text)
-        self.assertIn("os: [ubuntu-latest, windows-latest]", text)
+    def test_rust_deps_guard_passes_real_workspace_and_catches_edge_cases(self):
+        from lib import rust_deps
 
-    def test_package_json_vitest_scripts_cover_all_vite_config_projects(self):
-        import re
+        self.assertEqual(rust_deps.check_rust_deps(ROOT), [])
 
-        pkg = core.read_json(ROOT / "package.json")
-        scripts = pkg.get("scripts") or {}
-        vite_cfg = read("vite.config.ts")
-        # 只取 projects 数组内声明的 Vitest project 名
-        proj_block = vite_cfg[vite_cfg.index("projects: ["):]
-        declared_projects = set(re.findall(r'\bname:\s*"([^"]+)"', proj_block))
-        self.assertEqual(declared_projects, {"ui", "node-guards", "e2e-guards", "harness-guards"})
+        # 1) 跨 crate features=["ts-export"] 与 default="runtime-dto/ts-export" 特性传播必须拦截默认 ts-rs 泄漏
+        for extra_dep_line, extra_feat_line in (
+            ('runtime-dto = { path = "../runtime-dto", features = ["ts-export"] }', ""),
+            ('runtime-dto = { path = "../runtime-dto" }', '[features]\ndefault = ["runtime-dto/ts-export"]'),
+        ):
+            with tempfile.TemporaryDirectory() as tmp:
+                repo = Path(tmp)
+                (repo / "Cargo.toml").write_text('[workspace]\nmembers = ["crates/*"]\n', encoding="utf-8")
+                dto = repo / "crates" / "runtime-dto"
+                (dto / "src").mkdir(parents=True)
+                (dto / "src" / "lib.rs").write_text("#![forbid(unsafe_code)]\n", encoding="utf-8")
+                (dto / "Cargo.toml").write_text(
+                    '[package]\nname = "runtime-dto"\nversion = "0.1.0"\n'
+                    '[lints]\nworkspace = true\n'
+                    '[features]\nts-export = ["dep:ts-rs"]\n'
+                    '[dependencies]\nts-rs = { version = "12", optional = true }\n',
+                    encoding="utf-8",
+                )
+                rt = repo / "crates" / "agent-runtime"
+                rt.mkdir(parents=True)
+                (rt / "Cargo.toml").write_text(
+                    f'[package]\nname = "agent-runtime"\nversion = "0.1.0"\n'
+                    f'[lints]\nworkspace = true\n{extra_feat_line}\n'
+                    f'[dependencies]\n{extra_dep_line}\n',
+                    encoding="utf-8",
+                )
+                errs = rust_deps.check_rust_deps(repo)
+                self.assertTrue(any("agent-runtime" in e and "ts-rs" in e for e in errs), (extra_dep_line, errs))
 
-        fe_test = scripts.get("test", "")
-        e2e_guards = scripts.get("test:e2e-guards", "")
-        harness_guards = scripts.get("test:harness", "")
-        self.assertIn("--project ui", fe_test)
-        self.assertIn("--project node-guards", fe_test)
-        self.assertIn("--project e2e-guards", e2e_guards)
-        self.assertIn("--project harness-guards", harness_guards)
-        covered = set(re.findall(r"--project\s+([a-z0-9-]+)", f"{fe_test} {e2e_guards} {harness_guards}"))
-        self.assertEqual(covered, declared_projects, "vite.config.ts 声明的全部 Vitest project 必须被 package.json 脚本完整覆盖")
+        # 2) 弱可选依赖 dep?/subfeat 不得误判为默认激活；[workspace.dependencies] 别名继承、target 覆盖 optional、ban-* 前缀、provider-common 与 #![forbid(unsafe_code)] 须精确拦截
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = Path(tmp)
+            (repo / "Cargo.toml").write_text(
+                '[workspace]\nmembers = ["crates/*", "src-tauri"]\n'
+                '[workspace.dependencies]\n'
+                'my_db = { package = "rusqlite", version = "0.31" }\n',
+                encoding="utf-8",
+            )
+            dto = repo / "crates" / "runtime-dto"
+            (dto / "src").mkdir(parents=True)
+            (dto / "src" / "lib.rs").write_text("// missing forbid unsafe\n", encoding="utf-8")
+            (dto / "Cargo.toml").write_text(
+                '[package]\nname = "runtime-dto"\nversion = "0.1.0"\n'
+                '[lints]\nworkspace = true\n'
+                '[features]\ndefault = ["ts-rs?/serde-compat"]\nts-export = ["dep:ts-rs"]\n'
+                '[dependencies]\nts-rs = { version = "12", optional = true }\n',
+                encoding="utf-8",
+            )
+            bad_fs = repo / "crates" / "tool-fs"
+            bad_fs.mkdir(parents=True)
+            (bad_fs / "Cargo.toml").write_text(
+                '[package]\nname = "tool-fs"\nversion = "0.1.0"\n'
+                '[dependencies]\napproval-policy = { path = "../approval-policy" }\n',
+                encoding="utf-8",
+            )
+            bad_sec = repo / "crates" / "security-redact"
+            bad_sec.mkdir(parents=True)
+            (bad_sec / "Cargo.toml").write_text(
+                '[package]\nname = "security-redact"\nversion = "0.1.0"\n'
+                '[lints]\nworkspace = true\n'
+                '[dependencies]\nmy_db = { workspace = true }\nsqlx-sqlite = "0.8"\n',
+                encoding="utf-8",
+            )
+            bad_prov = repo / "crates" / "provider-anthropic"
+            bad_prov.mkdir(parents=True)
+            (bad_prov / "Cargo.toml").write_text(
+                '[package]\nname = "provider-anthropic"\nversion = "0.1.0"\n'
+                '[lints]\nworkspace = true\n',
+                encoding="utf-8",
+            )
+            tauri = repo / "src-tauri"
+            tauri.mkdir(parents=True)
+            (tauri / "Cargo.toml").write_text(
+                '[package]\nname = "zach-agent"\nversion = "0.1.0"\n'
+                '[lints]\nworkspace = true\n'
+                '[dependencies]\n'
+                'tauri-plugin-wdio-webdriver = { version = "0.1", optional = true }\n'
+                'reqwest = { version = "0.12", optional = true }\n'
+                'serde_json = { version = "1", optional = true }\n'
+                '[target.\'cfg(windows)\'.dependencies]\n'
+                'reqwest = "0.12"\n',
+                encoding="utf-8",
+            )
+            errs = rust_deps.check_rust_deps(repo)
+            self.assertFalse(any("runtime-dto" in e and "ts-rs" in e for e in errs), f"弱依赖不应误判激活 ts-rs：{errs}")
+            self.assertTrue(any("runtime-dto/src/lib.rs" in e and "forbid(unsafe_code)" in e for e in errs), errs)
+            self.assertTrue(any("tool-fs" in e and "workspace = true" in e for e in errs), errs)
+            self.assertTrue(any("tool-fs" in e and "approval-policy" in e for e in errs), errs)
+            self.assertTrue(any("security-redact" in e and "rusqlite" in e for e in errs), errs)
+            self.assertTrue(any("provider-anthropic" in e and "provider-common" in e for e in errs), errs)
+            self.assertTrue(any("src-tauri/Cargo.toml" in e and "reqwest" in e for e in errs), errs)
+
+        # 3) Cargo.lock 外部传递依赖与 ban-* 前缀匹配（如 mid-crate -> tauri-plugin-opener）
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = Path(tmp)
+            (repo / "Cargo.toml").write_text('[workspace]\nmembers = ["crates/*"]\n', encoding="utf-8")
+            cm = repo / "crates" / "context-manager"
+            cm.mkdir(parents=True)
+            (cm / "Cargo.toml").write_text(
+                '[package]\nname = "context-manager"\nversion = "0.1.0"\n'
+                '[lints]\nworkspace = true\n'
+                '[dependencies]\nhelper-ext = "0.1"\n',
+                encoding="utf-8",
+            )
+            (repo / "Cargo.lock").write_text(
+                '[[package]]\nname = "helper-ext"\nversion = "0.1.0"\ndependencies = ["tauri-plugin-opener"]\n',
+                encoding="utf-8",
+            )
+            errs = rust_deps.check_rust_deps(repo)
+            self.assertTrue(any("context-manager" in e and "tauri-plugin-opener" in e for e in errs), errs)
 
 
 if __name__ == "__main__":

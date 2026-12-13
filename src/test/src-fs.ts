@@ -56,6 +56,10 @@ export function readTauriSmokeTestFiles(): Map<string, string> {
   return readFilesInDirByExts("e2e-tauri", [".ts"], (rel) => rel.endsWith(".test.ts"));
 }
 
+export function readE2eSpecFiles(): Map<string, string> {
+  return readFilesInDirByExts("e2e", [".ts"], (rel) => rel.endsWith(".spec.ts"));
+}
+
 export function readAllSrcTsFiles(): Map<string, string> {
   return readFilesByExts([".ts", ".tsx"]);
 }

@@ -1,51 +1,50 @@
 ---
 status: active
-updated: 2026-12-12
+updated: 2026-12-13
 ---
 
-# 测试策略：分层归属与风险分级
+# 测试策略：红白区分级、单一归属层与精简准则
 
-本文档定义 zach-agent 的测试编写、验收与精简准则，配合 [审查标准](review-rubric.md) 与 [操作手册](../runbooks/README.md) 控制测试体量、执行耗时与维护成本，避免单向膨胀。
+本文档定义 zach-agent 的测试分层、红/白区保护、编写准入与清理规则，配合 [审查标准](review-rubric.md) 与 [操作手册](../runbooks/README.md) 在守住核心质量底线的同时防止测试单向膨胀。
 
-## 一、核心原则：单一归属层
+## 一、核心原则：单一归属层与故障模式准入
 
 同一业务规则、算法或边界条件，只在**最贴近源码、运行最便宜**的那一层测一次。上层只验证接线、编排与跨层契约，不复测下层已覆盖的细粒度矩阵。
+
+新增测试须通过**不可替代故障模式**准入：若该代码写错后能被类型检查/lint 拦住、或后果轻微且人工点测易发现，不强写持久测试；仅对高风险安全、数据完整性、死锁/竞态、协议契约或复杂状态机编写持久回归测试。
 
 | 测试层 | 职责（只测这些） | 禁止（不要写在这里） |
 |---|---|---|
 | 底层纯单测（`crates/*` 单测、前端纯函数 Node 单测） | 算法、状态归并、协议编解码、脱敏/沙箱/审批规则、表单草稿校验与边界错误路径 | 测外部框架胶水、读无关文件扫源码 |
-| 宿主集成与契约测（`src-tauri/tests/*`、`ipc-golden-contract`） | 跨 crate 编排、IPC DTO 双向契约、能力最小授权、持久化/凭据写锁竞态、核心主链路接线 | 复测底层 crate 已覆盖的公共 HTTP 重试、SSE 切行、正则脱敏细粒度矩阵 |
-| 前端组件与交互原语单测（Vitest jsdom） | 有复杂状态机的组件/Hook（滚动贴底、焦点与键盘导航、浮层关闭、Markdown XSS 防护），断言可观测行为与无障碍状态 | 断言具体 Tailwind 类名、图标 class、静态文案、原生 props 透传、不进生产包的开发样板页 |
-| Playwright E2E（`e2e/*.spec.ts`） | jsdom 无法替代的真实浏览器几何/滚动物理/溢出/剪贴板、关键页面亮/暗视觉回归，及 1~2 条精简核心主链路冒烟 | 常规业务 CRUD、表单校验、Mock 内部竞态，或把组件单测已覆盖的分支再写一遍纯 Mock E2E |
-| 真实 Tauri 窗口 Smoke（`e2e-tauri/*.tauri.test.ts`） | 仅测 Mock/jsdom 无法替代的 3~5 条生产打包链路：嵌入 `dist/` 与 CSP 冷启动、真实 WebView IPC/Channel 与 SQLite 重启恢复、真 PTY → xterm.js 回显、无边框窗体控制与导航拦截（经 `e2e-harness` 编译期隔离，本地按需 `bun run test:e2e:tauri`、CI 仅每日 `schedule`/手动触发） | 把常规 UI 交互、视觉像素回归或表单校验塞进真窗套件，或在日常 PR 必跑门禁中全量编译真窗 |
-| 静态门禁与结构守卫（ESLint `design-guard`/`boundaries`、Clippy、`hx check`） | 样式 Token 合规、模块依赖方向、文件与函数体量棘轮、禁止跳过测试 | 把静态规范重复写成业务单测；跨 crate 复制词法器扫源码或锁内部私有函数名 |
+| 宿主集成与契约测（`src-tauri/tests/*`、`crates/runtime-dto`） | 跨 crate 编排、`ts-rs` 跨端契约、能力最小授权（`acl.rs`）、持久化/凭据写锁竞态、核心主链路接线 | 复测底层 crate 已覆盖的 HTTP 重试、SSE 切行、脱敏矩阵，或在宿主二进制里塞静态源码扫描 |
+| 前端组件与交互原语单测（Vitest jsdom） | 有复杂状态机的组件/Hook（滚动贴底、焦点与键盘导航、浮层关闭、Markdown XSS 防护），断言可观测行为与无障碍状态 | 断言具体 Tailwind 类名、图标/SVG 节点数、静态文案、原生 props 或薄 `invoke` 透传，或整页 `<App />` 复测 `features/` |
+| Playwright E2E（`e2e/*.spec.ts`） | jsdom 无法替代的真实浏览器几何/滚动物理/溢出/剪贴板、关键页面亮/暗视觉回归，及 1~2 条精简核心主链路冒烟 | 常规业务 CRUD、表单校验、Mock 内部竞态，或把组件单测已覆盖的状态机再写一遍纯 Mock E2E |
+| 真实 Tauri 窗口 Smoke（`e2e-tauri/*.tauri.test.ts`） | 仅测 Mock/jsdom 无法替代的 3~5 条生产打包链路（`e2e-harness` 编译期隔离，本地按需 `bun run test:e2e:tauri`、CI 仅每日 `schedule`/手动触发） | 把常规 UI 交互、视觉像素回归或表单校验塞进真窗套件 |
+| 静态门禁与结构守卫（ESLint、`hx check arch`、Clippy） | 样式 Token 合规、模块依赖方向（`rust_deps.py`）、文件与函数体量棘轮、禁止跳过测试 | 为静态规则或 CI 文本配置编写数百行套娃元测试、手写词法器或锁内部私有函数名 |
 
 ## 二、按风险等级分配测试投入
-
-测试投入与 [操作手册](../runbooks/README.md) 中的 PR 风险等级对齐，不再一刀切要求所有改动都补齐多层测试：
 
 | 风险等级 | 典型改动 | 测试要求 |
 |---|---|---|
 | `high` | 安全（审批、沙箱、脱敏、凭据）、IPC、持久化 Schema、跨模块 SPI/ADR、核心 ReAct 状态机 | 严格先写失败测试；覆盖关键错误路径与并发边界；核心条件取反或删行必须有测试失败 |
 | `medium` | 单模块功能、新 provider 适配、业务 UI 功能页、一般交互 | 核心纯逻辑写底层单测 + 1 条主路径集成/接线测试；一般 UI 展示分支、样式与文案不强求单测 |
-| `low` | 人类直接局部指令、默认配置/行为调整、纯 UI 微调、文案、普通文档、局部重构（按原始 `git diff --numstat` 生产改动 ≤ 150 行，且不碰高风险域、`docs/architecture/adr/`、顶层窗口/滚动壳层与新增 `design-waiver`） | **不强制新增测试**；保证既有核心测试、类型检查与 lint 全绿即可 |
+| `low` | 人类直接局部指令、默认配置/行为调整、纯 UI 微调、文案、普通文档、局部重构（生产改动 ≤ 150 行且不碰高风险域/ADR/顶层壳层/`design-waiver`） | **不强制新增测试**；保证既有核心测试、类型检查与 lint 全绿即可 |
 
 ## 三、UI 验收与 E2E 准入
 
-- 常规 UI 调整、文案与样式微调由 ESLint `design-guard` 与主会话内置浏览器（或复用既有 `E2E_SCREENSHOTS=1` 截图）核对 [anti-patterns.md](../design/anti-patterns.md) 第 2 节，**不强制为每个 UI 任务新增 E2E 或样式单测**。
-- 仅当改动引入新的顶层页面、改变复杂滚动/定位布局物理，或存在高风险双模式主题回归时，才新增或扩充 `e2e/*.spec.ts` 用例。
+- 常规 UI 调整、文案与样式微调由 ESLint `design-guard` 与主会话内置浏览器核对 [anti-patterns.md](../design/anti-patterns.md) 第 2 节，**不强制新增 E2E 或样式单测**；PR CI 仅在改动命中布局/滚动/时间轴/样式/顶层壳层或 `e2e/` 时触发 Playwright E2E，每日定时巡检跑全量双模式。
+- 仅当改动引入新的顶层页面、改变复杂滚动/定位布局物理，或存在高风险双模式主题回归时，才扩充 `e2e/*.spec.ts`。
 
 ## 四、编写约束与反模式
 
-1. **短测 + 共享夹具**：单个测试用例聚焦单一行为，避免 200+ 行按步骤串行堆叠的“多幕剧”；HTTP/SSE/Mock/DTO 构造统一抽入共享测试夹具或 builder，多输入矩阵优先使用表驱动/参数化用例。
-2. **测行为，不锁实现**：前端断言用户可见状态、角色与关键交互结果，不锁死具体 Tailwind 工具类、DOM 嵌套深度或静态中文提示词；后端断言协议与领域不变量，不锁内部私有函数清单。
-3. **结构守卫标准工具优先**：依赖边界、样式规范与代码复杂度优先使用 Cargo 元数据、Clippy、ESLint 规则或单份共享入口实现，避免在多个测试文件中复制文本解析器及对应的词法器元测试。
+1. **短测 + 共享夹具**：单个测试用例聚焦单一行为，避免 200+ 行串行堆叠的“多幕剧”；HTTP/SSE/Mock/DTO 构造抽入共享夹具，多输入矩阵使用表驱动/参数化用例。
+2. **测行为，不锁实现**：前端断言用户可见状态、角色与关键交互结果，不锁具体 Tailwind 类、SVG 节点数或静态中文提示词；后端断言协议与领域不变量，不锁内部私有函数名。
+3. **工具跑真仓优先于元测试**：依赖方向、样式规范与复杂度优先由 `tomllib`/ESLint/Clippy 直接校验真实仓库，不为静态规则或 `.github/workflows/ci.yml` 文本结构堆砌脆弱元测试。
 
-## 五、冗余测试精简与删除规则
+## 五、红/白区分级保护与冗余清理规则
 
-打破“只增不减”的测试棘轮，同时守住防作弊底线：
+打破全仓“只增不减”棘轮，将强保护聚焦于核心不变量测试，同时守住防作弊底线：
 
-- **不可退让的底线**：严禁新增 `.skip` / `only` / `#[ignore]` 等跳过标记；严禁为了迁就错误实现而删改或放宽核心断言。
-- **允许直接删减用例**：当需求变更、能力下沉至更底层 crate、或清理跨层重复与锁死类名的脆弱用例时，可在同 PR 或专门清理 PR 中删减冗余用例（`hx check tests` 对断言净减少仅发软提醒），并在 PR 描述中逐项写明“删减内容 → 替代覆盖位置或不再适用的原因”。若下沉/精简涉及高风险安全状态机（如流式脱敏、审批状态机、路径沙箱），须逐一核对目标模块自身状态枚举全部分支已在底层单测直接覆盖，不得以批处理入口单测代替流式/状态机单测。
-- **删除整个测试文件**：受 `hx check tests` 机械保护，须在 [harness/test-waivers.json](../../harness/test-waivers.json) 逐条列明原因与替代覆盖（若有），由人类合并批准。
-- **暗色视觉锚点衔接**：`e2e/screenshot.test.ts` 的用例与文件总数守卫已采用相对不变量（不再锁死固定条数）；若清理涉及其中 `requiredVisualDarkAnchors` 所列的代表性暗色视觉锚点，须在同 PR 同步更新对应锚点并写明原因。
+- **全仓统一底线**：严禁在任何测试文件中新增 `.skip` / `.only` / `.todo` / `#[ignore]` 等跳过标记；严禁为了迁就错误实现而放宽核心断言。
+- **红区核心测试（`harness/policy.json` 中 `tests.protected_globs`）**：覆盖安全与隔离（`command-guard`、`workspace-sandbox`、`security-redact`、`approval-policy` 引擎与工作区、`agent-runtime/tests/approval_workspace`、`acl.rs`、`keychain.rs`、`MarkdownContent.test.tsx`、`src/services/opener.test.ts`）、数据与核心引擎（`storage-sqlite`、`agent-core`、`context-manager/src/tests/pipeline.rs`、`terminal-pty`）、跨端契约（`runtime-dto`）与真窗 Smoke（`e2e-tauri/`）。删除红区测试文件受 `hx check tests` 硬拦截，须在 [harness/test-waivers.json](../../harness/test-waivers.json) 逐条列明原因并由人类合并；红区断言净减少会触发醒目提醒。
+- **白区测试（红区之外的全部普通业务、UI、Mock 集成、E2E、静态守卫自测与 Harness 测试）**：**允许直接删除文件或删减用例，零 `test-waivers.json` 手续**。需求变更、能力下沉、或发现跨层重复、薄包装透传、锁实现细节与高耗时低收益测试时，直接清理即可。

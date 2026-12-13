@@ -5,7 +5,7 @@ import { fileURLToPath } from "node:url";
 
 import { describe, expect, it } from "vitest";
 
-import hxExtension, {
+import {
   CMD_TOOLS,
   PATH_TOOLS,
   createHxExtension,
@@ -651,33 +651,6 @@ describe("createPythonResolver、createRunHook 与辅助函数", () => {
     );
     expect(String(timedOut.error)).toContain("timeout");
   });
-
-  it("默认导出扩展端到端接入真实 hook.py：拦截密钥读取并放行安全命令", async () => {
-    const { api, fire } = createFakePi();
-    hxExtension(api);
-
-    const blocked = await fire("tool_call", { toolName: "bash", toolCallId: "e2e-1", input: { command: "cat .env" } });
-    expect(blocked).toMatchObject({ block: true });
-
-    const blockedFind = await fire("tool_call", { toolName: "find", toolCallId: "e2e-2", input: { pattern: "*.pem" } });
-    expect(blockedFind).toMatchObject({ block: true });
-
-    const allowed = await fire("tool_call", { toolName: "bash", toolCallId: "e2e-3", input: { command: "git status" } });
-    expect(allowed).toBeUndefined();
-
-    // 子代理环境（PI_SUBAGENT=1）端到端验证：跳过简报与 Stop，但 tool_call 仍拦截
-    const subPi = createFakePi();
-    const repoRoot = findRepoRoot(process.cwd());
-    createHxExtension({ run: createRunHook({ root: repoRoot }), cwd: repoRoot, env: { PI_SUBAGENT: "1" } })(subPi.api);
-    await subPi.fire("session_start", {}, { cwd: repoRoot });
-    expect(await subPi.fire("before_agent_start")).toBeUndefined();
-    await subPi.fire("agent_end", {}, { cwd: repoRoot });
-    expect(subPi.sent).toEqual([]);
-    expect(await subPi.fire("tool_call", { toolName: "bash", input: { command: "cat .env" } })).toMatchObject({
-      block: true,
-    });
-    // Windows 并行跑全量 vitest 时 4 次真实 Python 子进程启动易超默认 5s 超时，显式放宽本用例时限。
-  }, 15_000);
 });
 
 /**

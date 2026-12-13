@@ -202,6 +202,40 @@ def _staged_paths() -> list[str]:
     return [line for line in r.stdout.splitlines() if line.strip()] if r.returncode == 0 else []
 
 
+_ESLINT_EXTS = (".js", ".jsx", ".mjs", ".cjs", ".ts", ".tsx", ".mts", ".cts")
+_ESLINT_IGNORED_PREFIXES = (
+    "dist/", "coverage/", "target/", "src-tauri/", "node_modules/",
+    "playwright-report/", "test-results/", ".claude/",
+)
+_FULL_LINT_TRIGGER_FILES = frozenset({
+    "package.json",
+    "bun.lock",
+    "tsconfig.json",
+    "harness/arch-baseline.json",
+    "src/styles.css",
+})
+_FULL_LINT_TRIGGER_PREFIXES = ("harness/eslint/", "eslint.config.", "src/styles/")
+
+
+def _staged_lint_cmd(paths: list[str]) -> list[str] | None:
+    """pre-commit（--staged --fast）按暂存文件跑增量 ESLint；空列表或改 ESLint/样式/基线配置时回退全仓。"""
+    if not paths:
+        return ["bun", "run", "lint"]
+    for raw in paths:
+        p = raw.strip().replace("\\", "/")
+        if p in _FULL_LINT_TRIGGER_FILES or p.startswith(_FULL_LINT_TRIGGER_PREFIXES):
+            return ["bun", "run", "lint"]
+    targets = [
+        p for p in (raw.strip().replace("\\", "/") for raw in paths)
+        if p.endswith(_ESLINT_EXTS)
+        and not p.startswith(_ESLINT_IGNORED_PREFIXES)
+        and (core.ROOT / p).is_file()
+    ]
+    if not targets:
+        return None
+    return ["bunx", "eslint", "--max-warnings", "0", *targets]
+
+
 # (名称, 命令, 是否属于 --fast)；--fast 只留秒级到十秒级的静态检查，测试与 clippy 留给手跑 hx gate / CI
 _FRONTEND_STEPS = (
     ("fe-lint", ["bun", "run", "lint"], True),
@@ -210,18 +244,17 @@ _FRONTEND_STEPS = (
 )
 _RUST_STEPS = (
     ("rs-fmt", ["cargo", "fmt", "--all", "--", "--check"], True),
-    # 生产函数行数上限（clippy::too_many_lines）通过根 Cargo.toml [workspace.lints.clippy] 生效，
-    # G-12 生产目标禁吞 must_use（clippy::let_underscore_must_use）通过各 crate 根入口
-    # #![cfg_attr(not(test), deny(clippy::let_underscore_must_use))] 生效（由 workspace_layering 守卫锁死全覆盖），
-    # 合并为单遍全目标 Clippy，消除不同 flags 触发的全仓二次重检与双份 .rmeta 缓存。
-    ("rs-clippy", ["cargo", "clippy", "--workspace", "--all-targets", "--", "-D", "warnings"], False),
-    ("rs-test", ["cargo", "test", "--workspace"], False),
+    # 日常门禁与 PR Clippy 仅检查生产目标（--lib --bins，覆盖 too_many_lines 与 G-12 let_underscore_must_use），
+    # 避免对数万行测试目标重复执行 clippy-driver；全目标 --all-targets 由每日定时 CI 巡检兜底。
+    ("rs-clippy", ["cargo", "clippy", "--workspace", "--lib", "--bins", "--", "-D", "warnings"], False),
+    # 跳过 0 用例的 doc-tests（全仓 19 次空 rustdoc 调用），仅执行 lib/tests/bins。
+    ("rs-test", ["cargo", "test", "--workspace", "--lib", "--tests", "--bins"], False),
 )
 _IPC_CONTRACT_STEPS = (
-    ("ipc-dto-test", ["cargo", "test", "-p", "runtime-dto", "--features", "ts-export"], False),
+    ("ipc-dto-test", ["cargo", "test", "-p", "runtime-dto", "--features", "ts-export", "--lib", "--tests"], False),
     (
         "ipc-dto-clippy",
-        ["cargo", "clippy", "-p", "runtime-dto", "--all-targets", "--features", "ts-export", "--", "-D", "warnings"],
+        ["cargo", "clippy", "-p", "runtime-dto", "--lib", "--features", "ts-export", "--", "-D", "warnings"],
         False,
     ),
     ("ipc-check", ["bun", "run", "ipc:check"], False),
@@ -242,15 +275,26 @@ def cmd_gate(args) -> int:
     heavy_jobs: list[tuple[str, list[str], dict[str, str] | None]] = []
 
     if scope["frontend"] or scope["e2e"]:
-        # 只改 e2e/（不含 e2e/tauri-mock.ts）时只跑 lint、typecheck 与 e2e-guards，跳过全量 Vitest UI 单测
+        # 只改 e2e/（不含 e2e/tauri-mock.ts）时跳过全量 Vitest UI，但仍跑毫秒级 frontend-hygiene 覆盖 e2e/*.spec.ts 条件注册 AST 守卫
         run_vitest = scope["frontend"] and not args.fast
         for name, cmd, fast in _FRONTEND_STEPS:
             if fast:
-                fast_jobs.append((name, cmd, None))
+                if name == "fe-lint" and args.staged and args.fast:
+                    staged_cmd = _staged_lint_cmd(paths)
+                    if staged_cmd is not None:
+                        fast_jobs.append((name, staged_cmd, None))
+                else:
+                    fast_jobs.append((name, cmd, None))
             elif run_vitest:
                 heavy_jobs.append((name, cmd, None))
-        if scope["e2e"] and not args.fast:
-            heavy_jobs.append(("e2e-guards", ["bun", "run", "test:e2e-guards"], None))
+        if scope["e2e"] and not scope["frontend"] and not args.fast:
+            heavy_jobs.append(
+                (
+                    "fe-hygiene",
+                    ["bunx", "vitest", "run", "--project", "node-guards", "src/test/frontend-hygiene.test.ts"],
+                    None,
+                )
+            )
     cargo_env: dict[str, str] | None = None
     if scope["rust"] or (scope["ipc-contract"] and not args.fast):
         cargo_env, alt_target = _cargo_env()

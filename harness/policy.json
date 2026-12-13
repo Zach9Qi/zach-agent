@@ -49,7 +49,25 @@
   },
 
   "tests": {
-    "globs": ["*.test.ts", "*.test.tsx", "*.spec.ts", "*.spec.tsx", "tests/*", "e2e/*", "src-tauri/tests/*", "src-tauri/src/tests/*", "src-tauri/src/*/tests/*", "crates/*/tests/*", "crates/*/src/tests/*", "crates/*/src/*/tests/*", "*/tests.rs", "harness/tests/*"],
+    "globs": ["*.test.ts", "*.test.tsx", "*.spec.ts", "*.spec.tsx", "tests/*", "e2e/*", "e2e-tauri/*", "src-tauri/tests/*", "src-tauri/src/tests/*", "src-tauri/src/*/tests/*", "crates/*/tests/*", "crates/*/src/tests/*", "crates/*/src/*/tests/*", "*/tests.rs", "harness/tests/*"],
+    "protected_globs": [
+      "crates/command-guard/",
+      "crates/workspace-sandbox/",
+      "crates/security-redact/",
+      "crates/approval-policy/src/",
+      "crates/approval-policy/tests/workspace_filesystem.rs",
+      "crates/agent-runtime/tests/approval_workspace/",
+      "crates/storage-sqlite/",
+      "crates/agent-core/",
+      "crates/context-manager/src/tests/pipeline.rs",
+      "crates/terminal-pty/",
+      "crates/runtime-dto/",
+      "src-tauri/tests/ipc_contract/acl.rs",
+      "src-tauri/tests/keychain.rs",
+      "src/features/chat/MarkdownContent.test.tsx",
+      "src/services/opener.test.ts",
+      "e2e-tauri/"
+    ],
     "banned_globs": ["*.ts", "*.tsx", "*.js", "*.jsx", "*.rs", "*.py"],
     "banned_pattern": "(?<![\\w.$])(?:(?:test\\s*\\.\\s*)?describe|it|test)(?:\\s*\\.\\s*(?:concurrent|sequential))*\\s*\\.\\s*(?:skip|only|todo|fixme)(?:\\s*\\.\\s*(?:each|for|concurrent|sequential))*\\s*\\(|(?<![\\w.$])x(?:it|describe|test)\\s*\\(|#\\[\\s*(?:ignore(?:\\s*=[^\\]]*)?|cfg_attr\\s*\\([^\\]]*,\\s*ignore(?:\\s*=[^)\\]]*)?\\s*\\))\\s*\\]|@\\s*unittest\\s*\\.\\s*skip|pytest\\s*\\.\\s*mark\\s*\\.\\s*skip",
     "assert_pattern": "\\bexpect\\(|\\bassert|\\.should\\b|assert_eq!|assert_ne!|assert!|\\.toBe|\\.toEqual|\\.toThrow",

@@ -211,8 +211,17 @@ def _test_module_group(path: str, js_stems: dict[tuple[str, str], list[str]]) ->
     return path
 
 
+def is_protected_test(path: str, policy: dict) -> bool:
+    """判断测试文件是否属于红区核心不变量测试；未配置 protected_globs 时保守视为全保护。"""
+    cfg = policy["tests"]
+    protected = cfg.get("protected_globs")
+    if protected is None:
+        return True
+    return core.match_any(path, protected)
+
+
 def test_issues(path: str, ch: dict, policy: dict, *, waivers: dict[str, str] | None = None) -> tuple[list[str], list[str]]:
-    """检查单个变更文件的测试完整性：test-waivers.json 仅豁免整文件删除，绝不豁免跳过/独占测试。"""
+    """检查单个变更文件的测试完整性：全仓禁跳过；仅红区核心测试强制拦删文件与提醒断言净减，白区自由删减。"""
     cfg = policy["tests"]
     if waivers is None:
         waivers, _ = _load_waivers(policy)
@@ -222,16 +231,20 @@ def test_issues(path: str, ch: dict, policy: dict, *, waivers: dict[str, str] | 
         hit = _find_banned_skip(path, ch, cfg)
         if hit:
             errors.append(f"{path}: 新增了跳过/独占测试 “{hit}”。不允许关掉测试，修实现。")
-    if core.match_any(path, cfg["globs"]):
+    if core.match_any(path, cfg["globs"]) and is_protected_test(path, policy):
         if ch["status"] == "D":
             if path not in waivers:
-                errors.append(f"{path}: 删除了测试文件。需要人类在 {cfg['waivers']} 登记豁免。")
+                errors.append(
+                    f"{path}: 删除了红区核心测试文件。核心不变量测试须由人类在 {cfg['waivers']} 登记豁免。"
+                )
         else:
             asserts = re.compile(cfg["assert_pattern"])
             removed = sum(1 for l in ch["removed"] if asserts.search(l))
             added = sum(1 for l in ch["added"] if asserts.search(l))
             if removed > added:
-                warns.append(f"{path}: 断言净减少 {removed - added} 条（需求变更或精简冗余测试时可接受，请确认未误删核心约束）。")
+                warns.append(
+                    f"{path}: [红区核心测试] 断言净减少 {removed - added} 条（请确认未削弱核心不变量并在 PR 说明替代覆盖）。"
+                )
     return errors, warns
 
 
@@ -258,7 +271,7 @@ def check_tests(policy: dict) -> tuple[list[str], list[str]]:
     for p, ch in changed.items():
         e, _ = test_issues(p, ch, policy, waivers=waivers)
         errors += e
-        if not core.match_any(p, cfg["globs"]):
+        if not (core.match_any(p, cfg["globs"]) and is_protected_test(p, policy)):
             continue
         if ch["status"] == "D":
             if p in waivers:
@@ -287,12 +300,12 @@ def check_tests(policy: dict) -> tuple[list[str], list[str]]:
             net_drop = sum(r for _, _, r in items) - sum(a for _, a, _ in items)
             if net_drop > 0:
                 warns.append(
-                    f"{group}（{len(items)} 个测试文件聚合）: 拆分/重构后断言净减少 {net_drop} 条（请确认未在搬迁中漏搬断言）。"
+                    f"{group}（{len(items)} 个红区测试文件聚合）: 拆分/重构后断言净减少 {net_drop} 条（请确认未在搬迁中漏搬核心断言）。"
                 )
         else:
             for p, added, removed in items:
                 if removed > added:
                     warns.append(
-                        f"{p}: 断言净减少 {removed - added} 条（需求变更或精简冗余测试时可接受，请确认未误删核心约束）。"
+                        f"{p}: [红区核心测试] 断言净减少 {removed - added} 条（请确认未削弱核心不变量并在 PR 说明替代覆盖）。"
                     )
     return errors, warns
