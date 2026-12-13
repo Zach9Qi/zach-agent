@@ -5,7 +5,7 @@ import { fileURLToPath } from "node:url";
 import type { Page } from "@playwright/test";
 import ts from "typescript";
 
-import GOLDEN from "../src/test/fixtures/session-ipc-golden.json" with { type: "json" };
+import PROVIDER_PRESETS from "../src/test/fixtures/provider-presets.json" with { type: "json" };
 import type {
   CommandOutcome,
   MockRefreshModelsOutcome,
@@ -43,7 +43,7 @@ export type {
   RecordedInvokeCall,
 };
 
-const GOLDEN_PROVIDER_PRESETS = GOLDEN.runtimeStatus.providerPresets as ProviderPresetDto[];
+const GOLDEN_PROVIDER_PRESETS = PROVIDER_PRESETS as ProviderPresetDto[];
 const MOCK_TEST_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../src/test");
 const CORE_SOURCE_PATH = path.join(MOCK_TEST_ROOT, "tauri-mock-core.ts");
 const MOCK_SUBDIR_PREFIX = `${path.join(MOCK_TEST_ROOT, "tauri-mock")}${path.sep}`;

@@ -2,8 +2,8 @@ import { act } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { vi } from "vitest";
 
-// eslint-disable-next-line boundaries/dependencies -- 测试辅助模块（非生产代码）复用黄金夹具预设单源
-import GOLDEN from "@/test/fixtures/session-ipc-golden.json";
+// eslint-disable-next-line boundaries/dependencies -- 测试辅助模块（非生产代码）复用服务商预设测试夹具单源
+import PROVIDER_PRESETS from "@/test/fixtures/provider-presets.json";
 import {
   createTauriMockCore,
   DEFAULT_DENIED_PATTERNS as CORE_DEFAULT_DENIED_PATTERNS,
@@ -145,7 +145,7 @@ export const DEFAULT_DENIED_PATTERNS: string[] = [...CORE_DEFAULT_DENIED_PATTERN
 export const UNIVERSAL_EFFORTS: ReasoningEffort[] = [...CORE_UNIVERSAL_EFFORTS];
 
 export const TEST_PROVIDER_PRESETS: ProviderPresetDto[] =
-  GOLDEN.runtimeStatus.providerPresets as ProviderPresetDto[];
+  PROVIDER_PRESETS as ProviderPresetDto[];
 
 export function makeDefaultStatus(platform: Platform, apiKeyConfigured: boolean): RuntimeStatusDto {
   return coreMakeDefaultStatus({

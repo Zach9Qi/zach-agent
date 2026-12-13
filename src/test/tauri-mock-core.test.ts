@@ -11,7 +11,7 @@ import type {
 } from "@/types/ipc-provider";
 import type { TerminalSessionDto, TerminalShellsDto } from "@/types/ipc-terminal";
 
-import GOLDEN from "./fixtures/session-ipc-golden.json";
+import PROVIDER_PRESETS from "./fixtures/provider-presets.json";
 import {
   createTauriMockCore,
   makeDefaultSecurityPolicy,
@@ -20,7 +20,7 @@ import {
   validateBaseUrl,
 } from "./tauri-mock-core";
 
-const PRESETS = GOLDEN.runtimeStatus.providerPresets as ProviderPresetDto[];
+const PRESETS = PROVIDER_PRESETS as ProviderPresetDto[];
 
 function createMock(overrides?: Partial<Parameters<typeof createTauriMockCore>[0]>) {
   return createTauriMockCore({

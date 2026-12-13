@@ -1,0 +1,64 @@
+[
+  {
+    "id": "anthropic",
+    "name": "Anthropic",
+    "protocol": "anthropic_messages",
+    "baseUrl": "https://api.anthropic.com",
+    "supportsModelListing": true,
+    "defaultModels": []
+  },
+  {
+    "id": "openai",
+    "name": "OpenAI",
+    "protocol": "openai_responses",
+    "baseUrl": "https://api.openai.com",
+    "supportsModelListing": true,
+    "defaultModels": []
+  },
+  {
+    "id": "deepseek",
+    "name": "DeepSeek",
+    "protocol": "openai_chat_completions",
+    "baseUrl": "https://api.deepseek.com",
+    "supportsModelListing": true,
+    "defaultModels": []
+  },
+  {
+    "id": "openrouter",
+    "name": "OpenRouter",
+    "protocol": "openai_chat_completions",
+    "baseUrl": "https://openrouter.ai/api",
+    "supportsModelListing": true,
+    "defaultModels": []
+  },
+  {
+    "id": "moonshot",
+    "name": "Moonshot（Kimi）",
+    "protocol": "openai_chat_completions",
+    "baseUrl": "https://api.moonshot.cn",
+    "supportsModelListing": true,
+    "defaultModels": []
+  },
+  {
+    "id": "zhipu",
+    "name": "智谱",
+    "protocol": "openai_chat_completions",
+    "baseUrl": "https://open.bigmodel.cn/api/paas",
+    "supportsModelListing": false,
+    "defaultModels": [
+      "glm-5.4"
+    ]
+  },
+  {
+    "id": "dashscope",
+    "name": "通义（DashScope）",
+    "protocol": "openai_chat_completions",
+    "baseUrl": "https://dashscope.aliyuncs.com/compatible-mode",
+    "supportsModelListing": false,
+    "defaultModels": [
+      "qwen4-max",
+      "qwen3.7-plus",
+      "qwen3.8-flash"
+    ]
+  }
+]
