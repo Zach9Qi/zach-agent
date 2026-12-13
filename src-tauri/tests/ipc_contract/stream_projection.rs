@@ -532,4 +532,34 @@ fn model_completed_projection_preserves_model_priority_and_omits_fallback_timing
     assert_eq!(fb_step.model_duration_ms, None);
     let fb_val = serde_json::to_value(fb_step).unwrap();
     assert_no_json_null(&fb_val, "fallback_step");
+
+    // 3. ToolCallFinished 中的 ToolImageRef（LocalFile / Attachment）投影不泄露路径与 null。
+    let img_ref_event = AgentEvent::ToolCallFinished {
+        session_id: "s1".into(),
+        step_index: 0,
+        tool_use_id: "tu-img".into(),
+        tool_name: "read".into(),
+        output: ToolOutput {
+            content: vec![ToolResultContent::ImageRef(
+                agent_core::ToolImageRef::LocalFile {
+                    path: "/host/abs/secret/pic.png".into(),
+                    display_path: "pic.png".into(),
+                    media_type: "image/png".into(),
+                    width: 10,
+                    height: 20,
+                    byte_size: 128,
+                },
+            )],
+            is_error: false,
+            display_text: None,
+        },
+        duration_ms: 5,
+    };
+    let projected_ref = serde_json::to_value(project_agent_event(&img_ref_event).unwrap()).unwrap();
+    assert_no_json_null(&projected_ref, "tool_call_finished_image_ref");
+    assert!(!projected_ref.to_string().contains("/host/abs/secret"));
+    assert_eq!(
+        projected_ref["output"]["content"][0]["imageRef"]["kind"],
+        "local_file"
+    );
 }

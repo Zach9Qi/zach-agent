@@ -9,6 +9,7 @@ import {
   settleTransitions,
   trackPageErrors,
 } from "./helpers";
+import { assertChatLayoutInvariants } from "./layout-invariants";
 import { DUAL_SCHEMES, saveAcceptanceScreenshot, shouldRunFunctionalScheme } from "./screenshot";
 import { emitMockEvent, finishMockRun, installTauriMock } from "./tauri-mock";
 
@@ -525,5 +526,155 @@ for (const scheme of DUAL_SCHEMES) {
         expectNoRuntimeErrors(errors);
       });
     }
+
+    test("T-131 工具图片引用：LocalFile 元信息卡与 Attachment 预览/缺失降级态", async ({ page }, testInfo) => {
+      const errors = trackPageErrors(page);
+      const now = Date.now();
+      const pngDataUrl =
+        "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==";
+      await installTauriMock(page, {
+        platform: "windows",
+        apiKeyConfigured: true,
+        initialSessions: [
+          {
+            id: "sess-t131",
+            title: "工具读图引用校验",
+            model: "claude-sonnet-4-5",
+            approvalMode: "auto_edit",
+            createdAtMs: now - 5_000,
+            updatedAtMs: now,
+            isActive: false,
+          },
+        ],
+        initialAttachmentData: {
+          "tool-att-ok": { status: "active", dataUrl: pngDataUrl },
+        },
+        initialMessages: {
+          "sess-t131": [
+            { id: "u1", role: "user", content: "检查三张工具图片状态", createdAtMs: now - 4_000 },
+            {
+              id: "a1",
+              role: "assistant",
+              content: "已检查工作区图、活跃工具图与被清理工具图。",
+              createdAtMs: now - 3_000,
+              status: "completed",
+              usage: { inputTokens: 300, outputTokens: 80 },
+              steps: [
+                {
+                  id: "run-img:step:0",
+                  stepIndex: 0,
+                  model: "claude-sonnet-4-5",
+                  durationMs: 600,
+                  stopReason: { kind: "end_turn" },
+                  usage: { inputTokens: 300, outputTokens: 80 },
+                  toolCalls: [
+                    {
+                      toolUseId: "tu-local",
+                      toolName: "read",
+                      arguments: { path: "assets/arch.png" },
+                      output: {
+                        isError: false,
+                        content: [
+                          { type: "text", text: "[image assets/arch.png 800x600 2048B]" },
+                          {
+                            type: "image_ref",
+                            imageRef: {
+                              kind: "local_file",
+                              displayPath: "assets/arch.png",
+                              mediaType: "image/png",
+                              width: 800,
+                              height: 600,
+                              byteSize: 2048,
+                            },
+                          },
+                        ],
+                      },
+                      durationMs: 8,
+                      status: "completed",
+                    },
+                    {
+                      toolUseId: "tu-att-ok",
+                      toolName: "read",
+                      arguments: { path: "shot-ok.png" },
+                      output: {
+                        isError: false,
+                        content: [
+                          {
+                            type: "image_ref",
+                            imageRef: {
+                              kind: "attachment",
+                              attachmentId: "tool-att-ok",
+                              mediaType: "image/png",
+                              width: 640,
+                              height: 480,
+                              byteSize: 4096,
+                              sourceLabel: "shot-ok.png",
+                            },
+                          },
+                        ],
+                      },
+                      durationMs: 12,
+                      status: "completed",
+                    },
+                    {
+                      toolUseId: "tu-att-missing",
+                      toolName: "read",
+                      arguments: { path: "shot-gone.png" },
+                      output: {
+                        isError: false,
+                        content: [
+                          {
+                            type: "image_ref",
+                            imageRef: {
+                              kind: "attachment",
+                              attachmentId: "tool-att-gone",
+                              mediaType: "image/png",
+                              width: 320,
+                              height: 240,
+                              byteSize: 1024,
+                              sourceLabel: "shot-gone.png",
+                            },
+                          },
+                        ],
+                      },
+                      durationMs: 10,
+                      status: "completed",
+                    },
+                  ],
+                  status: "completed",
+                },
+              ],
+            },
+          ],
+        },
+      });
+      await page.goto("/");
+
+      const transcript = getTranscript(page);
+      await transcript.getByRole("button", { name: /^已完成 1 步/ }).click();
+      const list = transcript.getByRole("list", { name: "执行步骤" });
+      await list.getByRole("button", { name: /读取 assets\/arch\.png/ }).click();
+      await list.getByRole("button", { name: /读取 shot-ok\.png/ }).click();
+      await list.getByRole("button", { name: /读取 shot-gone\.png/ }).click();
+
+      const localDetail = page.getByRole("region", { name: "读取 assets/arch.png 的详情" });
+      await expect(localDetail).toContainText("image/png · 800 × 600 · 2 KB");
+      await expect(localDetail).toContainText("工作区本地原图");
+      await expect(localDetail.locator("img")).toHaveCount(0);
+
+      const okDetail = page.getByRole("region", { name: "读取 shot-ok.png 的详情" });
+      await expect(okDetail.getByRole("img", { name: "shot-ok.png" })).toBeVisible();
+
+      const missingDetail = page.getByRole("region", { name: "读取 shot-gone.png 的详情" });
+      await expect(missingDetail).toContainText("本地图片已清理或缺失");
+      await expect(missingDetail.locator("img")).toHaveCount(0);
+
+      await settleTransitions(page);
+      await assertChatLayoutInvariants(page);
+      await saveAcceptanceScreenshot(page, testInfo, `t131-tool-image-refs-${scheme}.png`, {
+        fullPage: true,
+      });
+      expectNoRuntimeErrors(errors);
+    });
   });
 }

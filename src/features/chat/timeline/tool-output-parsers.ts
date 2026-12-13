@@ -13,11 +13,26 @@ export type ParsedReadTextOutput =
       truncatedNotice?: string;
     };
 
-export interface ParsedReadImage {
-  mediaType: string;
-  data: string;
-  summaryText?: string;
-}
+export type ParsedReadImage =
+  | {
+      kind: "local_file";
+      displayPath: string;
+      mediaType: string;
+      width: number;
+      height: number;
+      byteSize: number;
+      summaryText?: string;
+    }
+  | {
+      kind: "attachment";
+      attachmentId: string;
+      mediaType: string;
+      width: number;
+      height: number;
+      byteSize: number;
+      sourceLabel?: string;
+      summaryText?: string;
+    };
 
 const READ_LINE_RE = /^\s*(\d+)\| (.*)$/;
 const READ_TRUNCATED_RE = /\n(\[truncated: showing lines \d+-\d+ of \d+;[^\]]*\])$/;
@@ -29,26 +44,48 @@ const SAFE_IMAGE_MIME_TYPES = new Set([
   "image/gif",
 ]);
 
-/** 从 read 出参提取安全的 Base64 光栅图片预览（明确拒绝 SVG 等脚本载体）。 */
+/** 从 read / 工具出参提取轻量化光栅图引用元数据（绝不含 Base64，明确拒绝 SVG 等脚本载体）。 */
 export function extractReadImage(output: ToolOutputDto | undefined): ParsedReadImage | null {
   if (!output || output.isError) return null;
-  let imageItem: { mediaType: string; data: string } | null = null;
+  let extracted: ParsedReadImage | null = null;
   let summaryText: string | undefined;
 
   for (const block of output.content) {
     if (block.type === "text" && block.text.trim().length > 0 && !summaryText) {
       summaryText = block.text.trim();
-    } else if (
-      block.type === "image" &&
-      block.source.type === "base64" &&
-      SAFE_IMAGE_MIME_TYPES.has(block.source.mediaType.toLowerCase()) &&
-      block.source.data.length > 0
-    ) {
-      imageItem = { mediaType: block.source.mediaType, data: block.source.data };
+    } else if (block.type === "image_ref") {
+      const ref = block.imageRef;
+      if (
+        !SAFE_IMAGE_MIME_TYPES.has(ref.mediaType.toLowerCase()) ||
+        ref.width <= 0 ||
+        ref.height <= 0
+      ) {
+        continue;
+      }
+      if (ref.kind === "local_file" && ref.displayPath.length > 0) {
+        extracted = {
+          kind: "local_file",
+          displayPath: ref.displayPath,
+          mediaType: ref.mediaType,
+          width: ref.width,
+          height: ref.height,
+          byteSize: ref.byteSize,
+        };
+      } else if (ref.kind === "attachment" && ref.attachmentId.length > 0) {
+        extracted = {
+          kind: "attachment",
+          attachmentId: ref.attachmentId,
+          mediaType: ref.mediaType,
+          width: ref.width,
+          height: ref.height,
+          byteSize: ref.byteSize,
+          ...(ref.sourceLabel ? { sourceLabel: ref.sourceLabel } : {}),
+        };
+      }
     }
   }
-  if (!imageItem) return null;
-  return summaryText ? { ...imageItem, summaryText } : imageItem;
+  if (!extracted) return null;
+  return summaryText ? { ...extracted, summaryText } : extracted;
 }
 
 /** 解析 read 文本输出的行号前缀与可选截断尾部；格式不符时原样回退 raw。 */

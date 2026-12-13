@@ -5,7 +5,7 @@ use std::sync::Arc;
 
 use agent_core::{
     ContentBlock, Hook, ImageSource, MAX_RAW_IMAGE_INTAKE_BYTES, Message, ModelRequest,
-    NewAttachment, Role, Storage,
+    NewAttachment, Role, Storage, ToolImageRef, ToolResultContent,
 };
 
 use super::super::image_hydration::ImageHydrationHook;
@@ -211,6 +211,8 @@ async fn image_hydration_hook_handles_active_reattached_and_missing() {
         "s-hyd".into(),
         Arc::clone(&storage) as Arc<dyn Storage>,
         Some(true),
+        None,
+        Vec::new(),
     );
     let mut req = single_user_request(vec![
         ContentBlock::ImageRef {
@@ -292,6 +294,8 @@ async fn image_hydration_hook_handles_non_vision_downgrade_and_expired_cleanup()
         "s-hyd".into(),
         Arc::clone(&storage) as Arc<dyn Storage>,
         Some(false),
+        None,
+        Vec::new(),
     );
     let mut downgraded = single_user_request(vec![
         ContentBlock::ImageRef {
@@ -323,8 +327,13 @@ async fn image_hydration_hook_handles_non_vision_downgrade_and_expired_cleanup()
     let report = storage.cleanup_attachments(0, &[]).await.unwrap();
     assert_eq!(report.deleted_attachments, 1);
 
-    let vision_hook =
-        ImageHydrationHook::new("s-hyd".into(), storage as Arc<dyn Storage>, Some(true));
+    let vision_hook = ImageHydrationHook::new(
+        "s-hyd".into(),
+        storage as Arc<dyn Storage>,
+        Some(true),
+        None,
+        Vec::new(),
+    );
     let mut expired_req = single_user_request(vec![ContentBlock::ImageRef {
         attachment_id: att_id,
         seq_no: 1,
@@ -470,6 +479,8 @@ async fn resolve_reattached_under_non_vision_rejects_active_and_allows_missing()
         "s-re".into(),
         Arc::clone(&storage) as Arc<dyn Storage>,
         Some(false),
+        None,
+        Vec::new(),
     );
     let mut degraded_req = single_user_request(vec![reattached_block()]);
     hook.before_model(0, &mut degraded_req)
@@ -483,7 +494,7 @@ async fn resolve_reattached_under_non_vision_rejects_active_and_allows_missing()
         }]
     );
 
-    let vision_hook = ImageHydrationHook::new("s-re".into(), storage, Some(true));
+    let vision_hook = ImageHydrationHook::new("s-re".into(), storage, Some(true), None, Vec::new());
     let mut missing_req = single_user_request(vec![reattached_block()]);
     vision_hook
         .before_model(0, &mut missing_req)
@@ -519,4 +530,221 @@ async fn resolve_reattached_under_non_vision_allows_lru_evicted_attachment() {
     .await
     .expect("LRU 淘汰后的引用 ID 在非视觉模型下应正常放行");
     assert!(evicted.is_empty());
+}
+
+#[tokio::test]
+async fn image_hydration_hook_handles_tool_image_refs_security_and_non_vision_downgrade() {
+    let dir = TempTestDir::new("tool_hyd");
+    let valid_png = dir.path().join("screen.png");
+    fs::write(&valid_png, valid_1x1_png_bytes()).expect("写入合法工作区 PNG");
+
+    let spoofed_png = dir.path().join("spoofed.png");
+    fs::write(&spoofed_png, b"not-a-png").expect("写入伪造 PNG");
+
+    let secret_dir = dir.path().join("secrets");
+    fs::create_dir_all(&secret_dir).expect("创建秘密目录");
+    let secret_png = secret_dir.join("leak.png");
+    fs::write(&secret_png, valid_1x1_png_bytes()).expect("写入受保护 PNG");
+
+    let oversized_png = dir.path().join("oversized.png");
+    let mut oversized_bytes = valid_1x1_png_bytes();
+    oversized_bytes.resize(agent_core::MAX_IMAGE_FILE_BYTES + 1, 0);
+    fs::write(&oversized_png, oversized_bytes).expect("写入超限 PNG");
+
+    let real_sub = dir.path().join("real_sub");
+    fs::create_dir_all(&real_sub).expect("创建子目录");
+    fs::write(real_sub.join("linked.png"), valid_1x1_png_bytes()).expect("写入目标 PNG");
+    let linked_sub = dir.path().join("link_sub");
+    #[cfg(unix)]
+    std::os::unix::fs::symlink(&real_sub, &linked_sub).expect("Unix 创建目录软链");
+    #[cfg(windows)]
+    create_junction_for_test(&linked_sub, &real_sub);
+    let via_symlink = linked_sub.join("linked.png");
+
+    let storage = Arc::new(InMemoryStorage::new());
+    storage
+        .create_session(agent_core::SessionRecord {
+            id: "s-tool-hyd".into(),
+            title: "tool-hyd".into(),
+            model: None,
+            workspace_root: Some(dir.path().to_string_lossy().into_owned()),
+            approval_mode: Default::default(),
+            created_at_ms: 1,
+            updated_at_ms: 1,
+        })
+        .await
+        .unwrap();
+    let tool_att = storage
+        .persist_tool_attachment(
+            "s-tool-hyd",
+            1,
+            NewAttachment {
+                filename: "shot.png".into(),
+                media_type: "image/png".into(),
+                bytes: valid_1x1_png_bytes(),
+            },
+            10,
+        )
+        .await
+        .unwrap();
+
+    // 使用 workspace 相对保护规则 `secrets/**`，验证 `inside_workspace = true` 相对路径校验生效
+    let hook = ImageHydrationHook::new(
+        "s-tool-hyd".into(),
+        Arc::clone(&storage) as Arc<dyn Storage>,
+        Some(true),
+        Some(dir.path().to_path_buf()),
+        vec!["secrets/**".to_owned()],
+    );
+
+    let missing_png = dir.path().join("missing.png");
+    let make_local = |p: &std::path::Path, display: &str| {
+        ToolResultContent::ImageRef(ToolImageRef::LocalFile {
+            path: p.to_string_lossy().into_owned(),
+            display_path: display.to_owned(),
+            media_type: "image/png".into(),
+            width: 2,
+            height: 3,
+            byte_size: 45,
+        })
+    };
+    let make_att = |id: &str| {
+        ToolResultContent::ImageRef(ToolImageRef::Attachment {
+            attachment_id: id.to_owned(),
+            media_type: "image/png".into(),
+            width: 2,
+            height: 3,
+            byte_size: 45,
+            source_label: Some("browser:shot".into()),
+        })
+    };
+
+    let mut req = ModelRequest {
+        model: "claude-sonnet-4-5".into(),
+        system: None,
+        messages: vec![Message {
+            role: Role::Tool,
+            content: vec![ContentBlock::ToolResult {
+                tool_use_id: "tu_1".into(),
+                content: vec![
+                    make_local(&valid_png, "screen.png"),
+                    make_local(&missing_png, "missing.png"),
+                    make_local(&spoofed_png, "spoofed.png"),
+                    make_local(&secret_png, "secrets/leak.png"),
+                    make_local(&oversized_png, "oversized.png"),
+                    make_local(&via_symlink, "link_sub/linked.png"),
+                    make_att(&tool_att.id),
+                    make_att("gone-tool-att"),
+                ],
+                is_error: false,
+            }],
+        }],
+        tools: Vec::new(),
+        max_tokens: None,
+        temperature: None,
+        stop_sequences: Vec::new(),
+        reasoning: None,
+    };
+
+    hook.before_model(0, &mut req).await.unwrap();
+    let ContentBlock::ToolResult { content, .. } = &req.messages[0].content[0] else {
+        panic!("expected tool_result");
+    };
+    assert_eq!(content.len(), 8);
+    assert!(matches!(
+        &content[0],
+        ToolResultContent::Image(ImageSource::Base64 { media_type, data })
+            if media_type == "image/png" && !data.is_empty()
+    ));
+    for (idx, expected_label) in [
+        (1usize, "missing.png"),
+        (2, "spoofed.png"),
+        (3, "secrets/leak.png"),
+        (4, "oversized.png"),
+        (5, "link_sub/linked.png"),
+    ] {
+        assert!(
+            matches!(&content[idx], ToolResultContent::Text(txt) if txt.contains(expected_label) && txt.contains("local image cleaned up or missing")),
+            "item {idx} 应降级为缺失/拒绝文本，实际: {:?}",
+            content[idx]
+        );
+    }
+    assert!(matches!(
+        &content[6],
+        ToolResultContent::Image(ImageSource::Base64 { media_type, data })
+            if media_type == "image/png" && !data.is_empty()
+    ));
+    assert_eq!(
+        content[7],
+        ToolResultContent::Text("[image browser:shot | local image cleaned up or missing]".into())
+    );
+
+    // 切换纯文本模型：用户图 + 工具图 + 已有裸 Base64 图片全部确定性降级
+    let non_vision = ImageHydrationHook::new(
+        "s-tool-hyd".into(),
+        storage as Arc<dyn Storage>,
+        Some(false),
+        Some(dir.path().to_path_buf()),
+        vec!["secrets/**".to_owned()],
+    );
+    let mut nv_req = ModelRequest {
+        model: "deepseek-chat".into(),
+        system: None,
+        messages: vec![
+            Message {
+                role: Role::User,
+                content: vec![ContentBlock::Image {
+                    source: ImageSource::Base64 {
+                        media_type: "image/png".into(),
+                        data: "AAAA".into(),
+                    },
+                }],
+            },
+            Message {
+                role: Role::Tool,
+                content: vec![ContentBlock::ToolResult {
+                    tool_use_id: "tu_2".into(),
+                    content: vec![
+                        make_local(&valid_png, "screen.png"),
+                        make_att(&tool_att.id),
+                        ToolResultContent::Image(ImageSource::Base64 {
+                            media_type: "image/png".into(),
+                            data: "AAAA".into(),
+                        }),
+                    ],
+                    is_error: false,
+                }],
+            },
+        ],
+        tools: Vec::new(),
+        max_tokens: None,
+        temperature: None,
+        stop_sequences: Vec::new(),
+        reasoning: None,
+    };
+    non_vision.before_model(0, &mut nv_req).await.unwrap();
+    assert_eq!(
+        nv_req.messages[0].content,
+        vec![ContentBlock::Text {
+            text: "[image | omitted: active model does not support vision]".into()
+        }]
+    );
+    assert_eq!(
+        nv_req.messages[1].content,
+        vec![ContentBlock::ToolResult {
+            tool_use_id: "tu_2".into(),
+            content: vec![
+                ToolResultContent::Text(
+                    "[image screen.png | omitted: active model does not support vision]".into()
+                ),
+                ToolResultContent::Text(
+                    "[image browser:shot | omitted: active model does not support vision]".into()
+                ),
+                ToolResultContent::Text(
+                    "[image | omitted: active model does not support vision]".into()
+                ),
+            ],
+            is_error: false,
+        }]
+    );
 }

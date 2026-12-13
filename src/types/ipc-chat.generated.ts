@@ -95,9 +95,7 @@ export type ImageDropEventDto =
   | { "kind": "leave" }
   | { "kind": "drop"; files: Array<PickedImageFileDto>; rejectedCount: number; errors?: Array<string> };
 
-export type ImageSourceDto =
-  | { "type": "base64"; mediaType: string; data: string }
-  | { "type": "url"; url: string };
+export type ImageSourceDto = { "type": "url"; url: string };
 
 export type PartialTokenUsageDto = {
   inputTokens?: number;
@@ -270,13 +268,18 @@ export type TokenUsageDto = {
 
 export type ToolCallStatusDto = "running" | "completed" | "error" | "cancelled";
 
+export type ToolImageRefDto =
+  | { "kind": "local_file"; displayPath: string; mediaType: string; width: number; height: number; byteSize: number }
+  | { "kind": "attachment"; attachmentId: string; mediaType: string; width: number; height: number; byteSize: number; sourceLabel?: string };
+
 export type ToolOutputChannel = "stdout" | "stderr";
 
 export type ToolOutputDto = { content: Array<ToolResultContentDto>; isError: boolean; displayText?: string };
 
 export type ToolResultContentDto =
   | { "type": "text"; text: string }
-  | { "type": "image"; source: ImageSourceDto };
+  | { "type": "image"; source: ImageSourceDto }
+  | { "type": "image_ref"; imageRef: ToolImageRefDto };
 
 export type TraceStepDto = {
   id: string;

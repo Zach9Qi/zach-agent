@@ -281,6 +281,9 @@ impl ChatRuntime {
         if let Some(ref hook) = active_snapshot_hook {
             run_hooks.push(Arc::clone(hook) as Arc<dyn Hook>);
         }
+        let hydration_workspace_root = canonical_workspace_root
+            .as_deref()
+            .map(std::path::PathBuf::from);
         self.sessions.runs().set_running_approval_context(
             session_id,
             run_id,
@@ -296,6 +299,8 @@ impl ChatRuntime {
             session_id.to_owned(),
             Arc::clone(self.sessions.storage()),
             supports_vision,
+            hydration_workspace_root,
+            policy_snapshot.protected_paths.clone(),
         )));
 
         let progress_tracker = LiveModelProgressTracker::new();

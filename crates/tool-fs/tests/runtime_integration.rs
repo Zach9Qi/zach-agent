@@ -314,7 +314,8 @@ async fn runtime_auto_allows_workspace_read_and_hard_denies_bypass_broker() {
                     .iter()
                     .filter_map(|c| match c {
                         agent_core::ToolResultContent::Text(t) => Some(t.as_str()),
-                        agent_core::ToolResultContent::Image(_) => None,
+                        agent_core::ToolResultContent::Image(_)
+                        | agent_core::ToolResultContent::ImageRef(_) => None,
                     })
                     .collect::<Vec<_>>()
                     .join("\n");

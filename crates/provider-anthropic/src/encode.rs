@@ -4,7 +4,9 @@ use agent_core::{
     ContentBlock, CoreError, ImageSource, ModelRequest, ProtocolKind, ReasoningEffort, Role,
     ToolResultContent,
 };
-use provider_common::{normalize_tool_use_input_value, validate_request_basics};
+use provider_common::{
+    normalize_tool_use_input_value, unhydrated_tool_image_ref_error, validate_request_basics,
+};
 use serde::Serialize;
 use serde_json::Value;
 
@@ -186,6 +188,9 @@ fn encode_block(role: Role, block: &ContentBlock) -> Result<Option<WireContentBl
                         parts.push(WireToolResultPart::Image {
                             source: encode_image_source(source),
                         });
+                    }
+                    ToolResultContent::ImageRef(img_ref) => {
+                        return Err(unhydrated_tool_image_ref_error(img_ref));
                     }
                 }
             }
