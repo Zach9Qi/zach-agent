@@ -2601,6 +2601,26 @@ fn storage_spi_attachment_defaults_fail_explicitly_and_noop_storage_overrides() 
     .expect("NoopStorage 空附件回注路径应成功");
     assert_eq!(msg.seq, 0);
     assert!(atts.is_empty());
+    assert!(matches!(
+        block_on_with_timeout(
+            noop.persist_user_message_with_attachments(
+                "s1",
+                Vec::new(),
+                100,
+                Box::new(|_| Message {
+                    role: Role::User,
+                    content: vec![ContentBlock::Image {
+                        source: ImageSource::Base64 {
+                            media_type: "image/png".into(),
+                            data: "AAAA".into(),
+                        },
+                    }],
+                }),
+            ),
+            Duration::from_secs(1),
+        ),
+        Err(CoreError::InvalidInput { .. })
+    ));
 
     assert!(matches!(
         block_on_with_timeout(
@@ -2834,4 +2854,76 @@ fn decode_base64_strict_and_inline_base64_guards_work() {
         validate_no_inline_base64_traces(&[bad_trace]),
         Err(CoreError::InvalidInput { .. })
     ));
+}
+
+#[test]
+fn user_attachment_message_builder_rejects_inline_base64_and_non_user_roles() {
+    use agent_core::{
+        NewAttachment, build_user_message_with_attachment_records, validate_new_attachments,
+    };
+
+    let validated = validate_new_attachments(&[NewAttachment {
+        filename: "cat.png".into(),
+        media_type: "image/png".into(),
+        bytes: test_png(4, 4),
+    }])
+    .expect("合法附件应通过校验");
+    let hashes = vec!["deadbeef".to_owned()];
+
+    let (stored, records) = build_user_message_with_attachment_records(
+        "s1",
+        7,
+        2,
+        10,
+        &validated,
+        &hashes,
+        Box::new(|records| Message {
+            role: Role::User,
+            content: vec![ContentBlock::Text {
+                text: format!(
+                    "[Image #{} | filename: cat.png]",
+                    records[0].seq_no.unwrap_or(0)
+                ),
+            }],
+        }),
+    )
+    .expect("纯引用用户消息应放行");
+    assert_eq!(stored.seq, 7);
+    assert_eq!(records[0].seq_no, Some(3));
+
+    let inline = build_user_message_with_attachment_records(
+        "s1",
+        8,
+        3,
+        11,
+        &validated,
+        &hashes,
+        Box::new(|_| Message {
+            role: Role::User,
+            content: vec![ContentBlock::Image {
+                source: ImageSource::Base64 {
+                    media_type: "image/png".into(),
+                    data: "AAAA".into(),
+                },
+            }],
+        }),
+    );
+    assert!(
+        matches!(inline, Err(CoreError::InvalidInput { .. })),
+        "原子用户附件落盘不得放行内联 Base64"
+    );
+
+    let wrong_role = build_user_message_with_attachment_records(
+        "s1",
+        9,
+        3,
+        12,
+        &validated,
+        &hashes,
+        Box::new(|_| Message {
+            role: Role::Assistant,
+            content: Vec::new(),
+        }),
+    );
+    assert!(matches!(wrong_role, Err(CoreError::InvalidInput { .. })));
 }

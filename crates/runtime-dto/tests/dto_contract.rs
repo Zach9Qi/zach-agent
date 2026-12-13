@@ -222,7 +222,7 @@ fn contains_json_null(val: &serde_json::Value) -> bool {
 }
 
 #[test]
-fn image_attachment_and_retention_dtos_redaction_and_zero_null_contract() {
+fn image_attachment_dtos_redaction_and_zero_null_contract() {
     let img_input = ImageAttachmentInput {
         filename: "pic.png".into(),
         media_type: "image/png".into(),

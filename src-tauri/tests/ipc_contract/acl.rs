@@ -450,7 +450,7 @@ fn acl_allows_config_provider_shell_and_policy_commands_from_main_local_origin()
         );
 
         assert_acl_allows_terminal_and_policy_commands(&main_window);
-        assert_acl_allows_attachment_and_retention_commands(&main_window);
+        assert_acl_allows_attachment_commands(&main_window);
 
         verified_cb.store(true, Ordering::SeqCst);
         main_window.close().expect("关闭测试 main 窗口失败");
@@ -531,7 +531,7 @@ fn assert_acl_allows_terminal_and_policy_commands(
     );
 }
 
-fn assert_acl_allows_attachment_and_retention_commands(
+fn assert_acl_allows_attachment_commands(
     main_window: &tauri::WebviewWindow<tauri::test::MockRuntime>,
 ) {
     assert_eq!(

@@ -171,6 +171,7 @@ impl ImageHydrationHook {
                     &path,
                     &self.protected_paths,
                     self.workspace_root.as_deref(),
+                    Some(&display_path),
                     MAX_IMAGE_FILE_BYTES,
                 ) {
                     Ok(safe) => ToolResultContent::Image(ImageSource::Base64 {

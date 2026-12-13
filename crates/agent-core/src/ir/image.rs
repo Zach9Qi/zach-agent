@@ -245,6 +245,11 @@ pub fn build_user_message_with_attachment_records(
             "persist_user_message_with_attachments 仅允许写入用户角色消息",
         ));
     }
+    if super::message_contains_inline_base64(&message) {
+        return Err(invalid_image(
+            "persist_user_message_with_attachments 禁止持久化内联 Base64 图片载荷",
+        ));
+    }
     Ok((
         StoredMessage {
             id: format!("{session_id}:msg:{next_seq}"),
