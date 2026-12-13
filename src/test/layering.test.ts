@@ -71,6 +71,18 @@ describe("前端分层：ESLint 配置启用与核心正反冒烟", () => {
     );
     expect(staticEvent.some((m) => m.ruleId === "no-restricted-imports")).toBe(true);
 
+    const dynamicEvent = await lint(
+      "src/services/sample.ts",
+      'export const load = () => import("@tauri-apps/api/event");\n',
+    );
+    expect(dynamicEvent.some((m) => m.ruleId === "no-restricted-syntax")).toBe(true);
+
+    const featureDragDrop = await lint(
+      "src/features/chat/sample.ts",
+      'export const watch = (w: { onDragDropEvent: (cb: () => void) => void }) => w.onDragDropEvent(() => undefined);\n',
+    );
+    expect(featureDragDrop.some((m) => m.ruleId === "no-restricted-syntax")).toBe(true);
+
     const unknownMsgs = await lint("src/utils/sample.ts", "export const x = 1;\n");
     expect(unknownMsgs.filter((m) => m.ruleId === UNKNOWN_FILE_RULE)).toHaveLength(1);
     expect(await eslint.isPathIgnored(".claude/worktrees/demo/src/app/App.tsx")).toBe(true);
@@ -94,6 +106,13 @@ describe("前端分层：ESLint 配置启用与核心正反冒烟", () => {
       await layerErrors(
         "src/services/sample.ts",
         'import { invoke } from "@tauri-apps/api/core";\nimport type { SessionSummaryDto } from "@/types/ipc-chat";\nexport const f = invoke;\nexport type S = SessionSummaryDto;\n',
+      ),
+    ).toEqual([]);
+
+    expect(
+      await lint(
+        "src/services/sample.ts",
+        'import { getCurrentWebview } from "@tauri-apps/api/webview";\nexport const watch = () => getCurrentWebview().onDragDropEvent(() => undefined);\n',
       ),
     ).toEqual([]);
   });

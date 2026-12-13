@@ -13,6 +13,7 @@ import type {
   MockSendPlan,
   MockTestModelOutcome,
   RecordedInvokeCall,
+  TauriEventPluginInternals,
   TauriInternalsBridge,
   TauriMockCore,
   TauriMockCoreConfig,
@@ -22,6 +23,7 @@ import type {
   AttachmentDataDto,
   ChatMessageDto,
   ChatStreamEnvelope,
+  PickedImageFilesDto,
   RewindPreviewDto,
   RunFinishedOutcome,
   SessionSummaryDto,
@@ -68,6 +70,7 @@ export interface TauriMockHandlers {
   sendPlans?: MockSendPlan[];
   dialogPaths?: Array<string | null>;
   initialAttachmentData?: Record<string, AttachmentDataDto>;
+  readImageFilesQueue?: PickedImageFilesDto[];
   resolveApprovalOutcomes?: MockResolveApprovalOutcome[];
   rewindPreviews?: Record<string, Partial<RewindPreviewDto>>;
   rewindError?: IpcError;
@@ -82,14 +85,15 @@ interface TauriMockCoreModule {
   createTauriMockCore: (config: TauriMockCoreConfig) => TauriMockCore;
 }
 
-interface TauriMockWindow extends Window {
+type TauriMockWindow = Omit<Window, "__TAURI_EVENT_PLUGIN_INTERNALS__"> & {
   isTauri?: boolean;
   __TAURI_INTERNALS__?: TauriInternalsBridge;
+  __TAURI_EVENT_PLUGIN_INTERNALS__?: TauriEventPluginInternals;
   __ZACH_TAURI_MOCK_CORE__?: TauriMockCoreModule;
   __ZACH_E2E_INVOKES__?: string[];
   __ZACH_E2E_CALLS__?: RecordedInvokeCall[];
   __ZACH_E2E_CONTROL__?: TauriMockControl;
-}
+};
 
 let cachedCoreBundle: string | null = null;
 
@@ -245,6 +249,7 @@ export async function installTauriMock(page: Page, handlers: TauriMockHandlers =
       };
       win.isTauri = true;
       win.__TAURI_INTERNALS__ = core.createInternals();
+      win.__TAURI_EVENT_PLUGIN_INTERNALS__ = core.createEventPluginInternals();
     },
     { config: handlers, goldenPresets: GOLDEN_PROVIDER_PRESETS },
   );

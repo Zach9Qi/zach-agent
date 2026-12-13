@@ -12,6 +12,8 @@
     "core:window:allow-close",
     "core:window:allow-set-background-color",
     "core:webview:allow-set-webview-background-color",
+    "core:event:allow-listen",
+    "core:event:allow-unlisten",
     "dialog:allow-open",
     {
       "identifier": "opener:allow-open-url",
@@ -48,7 +50,7 @@
     "allow-set-compaction-settings",
     "allow-get-attachment-data",
     "allow-pick-image-files",
-    "allow-watch-image-drops",
+    "allow-read-image-files",
     "allow-terminal-create",
     "allow-terminal-attach",
     "allow-terminal-watch-status",

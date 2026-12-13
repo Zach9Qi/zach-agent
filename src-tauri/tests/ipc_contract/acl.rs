@@ -3,9 +3,9 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use agent_runtime::{
-    CancelRunAck, ChatRuntime, DeleteSessionAck, ModelRefDto, ReasoningEffortDto,
-    ResolveApprovalAck, RuntimeStatusDto, SecurityPolicyDto, SessionDetailDto, SessionSummaryDto,
-    StartRunAck, TerminalSessionDto, TerminalShellsDto, TerminalSnapshotDto,
+    CancelRunAck, ChatRuntime, DeleteSessionAck, ModelRefDto, PickedImageFilesDto,
+    ReasoningEffortDto, ResolveApprovalAck, RuntimeStatusDto, SecurityPolicyDto, SessionDetailDto,
+    SessionSummaryDto, StartRunAck, TerminalSessionDto, TerminalShellsDto, TerminalSnapshotDto,
 };
 use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
@@ -134,6 +134,14 @@ fn permission_to_acl_fixture(
         "core:webview:allow-set-webview-background-color" => (
             "plugin:webview|set_webview_background_color",
             json!({ "label": label, "value": "#161920" }),
+        ),
+        "core:event:allow-listen" => (
+            "plugin:event|listen",
+            json!({ "event": "tauri://drag-drop", "target": { "kind": "Webview", "label": label }, "handler": 1 }),
+        ),
+        "core:event:allow-unlisten" => (
+            "plugin:event|unlisten",
+            json!({ "event": "tauri://drag-drop", "eventId": 1 }),
         ),
         // 正向仅校验 ACL 放行与入参解析边界（传非对象/非法类型阻断触发宿主机系统文件框或外部浏览器）。
         "dialog:allow-open" => (
@@ -300,7 +308,7 @@ fn all_acl_command_fixtures() -> Vec<(&'static str, Value)> {
             json!({ "input": { "sessionId": "s1", "attachmentId": "att-1" } }),
         ),
         ("pick_image_files", json!({ "input": {} })),
-        ("watch_image_drops", json!({ "onEvent": "__CHANNEL__:4" })),
+        ("read_image_files", json!({ "input": { "paths": [] } })),
         ("terminal_create", json!({ "input": {} })),
         (
             "terminal_attach",
@@ -553,15 +561,31 @@ fn assert_acl_allows_attachment_commands(
         "INVALID_INPUT"
     );
 
-    let (): () = invoke_local_ok(
+    assert_eq!(
+        invoke_local_business_err_code(
+            main_window,
+            "read_image_files",
+            json!({ "input": { "paths": [], "maxCount": 0 } }),
+        ),
+        "INVALID_INPUT"
+    );
+    let empty_drop: PickedImageFilesDto = invoke_local_ok(
         main_window,
-        "watch_image_drops",
-        json!({ "onEvent": "__CHANNEL__:12" }),
+        "read_image_files",
+        json!({ "input": { "paths": [] } }),
+    );
+    assert!(empty_drop.files.is_empty());
+    assert_eq!(empty_drop.rejected_count, 0);
+
+    let event_id: u32 = invoke_local_ok(
+        main_window,
+        "plugin:event|listen",
+        json!({ "event": "tauri://drag-drop", "target": { "kind": "Webview", "label": "main" }, "handler": 1 }),
     );
     let (): () = invoke_local_ok(
         main_window,
-        "watch_image_drops",
-        json!({ "onEvent": "__CHANNEL__:13" }),
+        "plugin:event|unlisten",
+        json!({ "event": "tauri://drag-drop", "eventId": event_id }),
     );
 }
 
@@ -688,7 +712,7 @@ fn acl_allows_chat_session_approval_rewind_and_window_commands_from_main_local_o
             "INVALID_INPUT"
         );
 
-        // 10 项窗口/WebView/插件权限必须与 config_contract 一一对齐；main 本地源均应通过 ACL。
+        // 12 项窗口/WebView/插件权限必须与 config_contract 一一对齐；main 本地源均应通过 ACL。
         let window_and_plugin_fixtures = all_window_and_plugin_acl_fixtures("main", true);
         let covered_cmds: BTreeSet<&str> =
             window_and_plugin_fixtures.iter().map(|(c, _)| *c).collect();
@@ -718,7 +742,7 @@ fn acl_allows_chat_session_approval_rewind_and_window_commands_from_main_local_o
 }
 
 #[test]
-fn acl_rejects_non_main_window_remote_origin_and_undeclared_event_listen() {
+fn acl_rejects_non_main_window_remote_origin_and_undeclared_event_emit() {
     let (_tmp, app) = build_mock_app("acl-deny", "zach-agent-acl-deny");
     let verified = Arc::new(AtomicBool::new(false));
     let verified_cb = Arc::clone(&verified);
@@ -753,13 +777,20 @@ fn acl_rejects_non_main_window_remote_origin_and_undeclared_event_listen() {
             );
         }
 
-        // 未声明的 plugin:event|listen、plugin:dialog|save 与越权窗口/来源调用必须被 ACL 拒绝。
+        // 未声明的 plugin:event|emit(_to)、plugin:dialog|save 与越权窗口/来源调用必须被 ACL 拒绝。
         assert_acl_denied(
             &main_window,
             local_origin(),
-            "plugin:event|listen",
-            json!({ "event": "chat-stream", "target": { "kind": "Any" }, "handler": 1 }),
-            "main 本地源未声明事件监听",
+            "plugin:event|emit",
+            json!({ "event": "chat-stream", "payload": null }),
+            "main 本地源未声明事件广播",
+        );
+        assert_acl_denied(
+            &main_window,
+            local_origin(),
+            "plugin:event|emit_to",
+            json!({ "target": { "kind": "Any" }, "event": "chat-stream", "payload": null }),
+            "main 本地源未声明定向事件广播",
         );
         assert_acl_denied(
             &main_window,
