@@ -4024,7 +4024,8 @@ async fn busy_timeout_waits_short_lock_and_same_session_concurrent_writes_stay_c
 #[tokio::test]
 async fn busy_timeout_expires_and_returns_storage_error_under_long_exclusive_lock() {
     let (_dir, db_path) = temp_db_path();
-    let storage = SqliteStorage::open(&db_path).expect("打开数据库失败");
+    // 生产默认 5000ms busy_timeout 已由 schema 单测断言；此处注入短超时覆盖真实 SQLite 锁超时路径，避免每次测试硬等 5s。
+    let storage = SqliteStorage::open_with_busy_timeout(&db_path, 150).expect("打开数据库失败");
 
     let (locked_tx, locked_rx) = std::sync::mpsc::channel();
     let (release_tx, release_rx) = std::sync::mpsc::channel();
@@ -4043,7 +4044,7 @@ async fn busy_timeout_expires_and_returns_storage_error_under_long_exclusive_loc
     let err = storage
         .create_session(make_session("s-timeout", "超时会话", None, 1, 1))
         .await
-        .expect_err("超过 BUSY_TIMEOUT_MS 的独占锁应返回 CoreError::Storage");
+        .expect_err("超过 busy_timeout 的独占锁应返回 CoreError::Storage");
     let elapsed = t0.elapsed();
     let _ = release_tx.send(());
     locker.join().expect("长锁线程 panic");
@@ -4053,8 +4054,8 @@ async fn busy_timeout_expires_and_returns_storage_error_under_long_exclusive_loc
         "超时应返回 CoreError::Storage，实际：{err:?}"
     );
     assert!(
-        elapsed >= std::time::Duration::from_millis(4_500),
-        "应等待接近 5000ms busy_timeout 后再失败，实际耗时：{elapsed:?}"
+        elapsed >= std::time::Duration::from_millis(120),
+        "应等待接近 150ms busy_timeout 后再失败，实际耗时：{elapsed:?}"
     );
 }
 

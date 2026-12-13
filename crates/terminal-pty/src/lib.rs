@@ -1,4 +1,5 @@
 #![forbid(unsafe_code)]
+#![cfg_attr(not(test), deny(clippy::let_underscore_must_use))]
 //! `terminal-pty`：跨平台单一真 PTY 终端引擎（全局人类交互终端 + 一次性按需 Agent 命令 PTY，ADR-0026）。
 
 pub mod env;

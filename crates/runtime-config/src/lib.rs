@@ -1,4 +1,5 @@
 #![forbid(unsafe_code)]
+#![cfg_attr(not(test), deny(clippy::let_underscore_must_use))]
 //! `runtime-config`：静态 JSON 配置原子持久化、服务商预设注册表、内嵌模型元数据目录与单步计费（见 ADR-0021、ADR-0027、ADR-0028、ADR-0029 第 1 节）。
 //!
 //! 严格纯同步、零网络、零异步运行时、零协议适配器、零终端/审批引擎/工具/存储/桌面壳依赖。

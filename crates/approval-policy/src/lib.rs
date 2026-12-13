@@ -1,3 +1,4 @@
+#![cfg_attr(not(test), deny(clippy::let_underscore_must_use))]
 //! `approval-policy`：6 步线性审批策略引擎（路径沙箱委托 `workspace-sandbox`，命令基线与安全前缀委托 `command-guard`）。
 
 pub mod engine;

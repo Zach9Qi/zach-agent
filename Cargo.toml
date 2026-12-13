@@ -28,6 +28,20 @@ unwrap_used = "warn"
 print_stdout = "warn"
 print_stderr = "warn"
 
+# 保留 workspace 源码的行号调试信息（panic / 测试回溯带文件名与行号），
+# 关闭第三方依赖调试符号以显著压降 Windows MSVC 链接耗时、本地 target 体积与 CI rust-cache 大小。
+[profile.dev]
+debug = "line-tables-only"
+
+[profile.dev.package."*"]
+debug = false
+
+[profile.test]
+debug = "line-tables-only"
+
+[profile.test.package."*"]
+debug = false
+
 [profile.release]
 codegen-units = 1
 lto = true

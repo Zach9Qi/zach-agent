@@ -1,4 +1,5 @@
 #![forbid(unsafe_code)]
+#![cfg_attr(not(test), deny(clippy::let_underscore_must_use))]
 //! `agent-runtime`：无头对话运行时、审批会话记忆、工作区工具装配、终端编排与协议适配（见 ADR-0024 第 1 节、ADR-0028、ADR-0029 第 1 节）。
 //!
 //! 零桌面壳（`tauri`/`wry`/`tao`）、零系统钥匙串（`keyring`）与零 SQLite 生产依赖；

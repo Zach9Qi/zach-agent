@@ -1,4 +1,5 @@
 #![forbid(unsafe_code)]
+#![cfg_attr(not(test), deny(clippy::let_underscore_must_use))]
 //! 工作区测试共享的 Rust 源码词法器与 `#[cfg(test)]` 过滤原语。
 //!
 //! 为 `agent-core` 与 `src-tauri` 的结构分层/反复制/G-11/G-12 守卫提供唯一词法真相源，

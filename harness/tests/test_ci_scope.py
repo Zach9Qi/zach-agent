@@ -652,6 +652,54 @@ class WorkflowContractAlignmentTest(unittest.TestCase):
         self.assertIn("bun run test:e2e:tauri", smoke_block)
         self.assertIn("test-results/tauri-smoke", smoke_block)
 
+    def test_ci_cache_warmup_restore_keys_and_main_only_rust_cache_save(self):
+        import re
+
+        workflow = (ROOT / ".github" / "workflows" / "ci.yml").read_text(encoding="utf-8")
+        on_block = workflow[:workflow.index("\nconcurrency:")]
+        push_match = re.search(r"(?ms)^  push:\n((?:    [^\n]*\n)+)", on_block)
+        self.assertIsNotNone(push_match, "ci.yml on 段缺少 push 触发器")
+        push_block = push_match.group(1)
+        self.assertIn("branches: [main]", push_block)
+        for required_path in (
+            '"Cargo.toml"',
+            '"Cargo.lock"',
+            '".cargo/config.toml"',
+            '"crates/*/Cargo.toml"',
+            '"src-tauri/Cargo.toml"',
+            '"bun.lock"',
+            '"package.json"',
+        ):
+            self.assertIn(required_path, push_block, f"push.paths 缺少 {required_path}")
+
+        conc_block = workflow[workflow.index("\nconcurrency:"):workflow.index("\njobs:")]
+        self.assertIn("cancel-in-progress: ${{ github.event_name == 'pull_request' }}", conc_block)
+        self.assertNotIn("cancel-in-progress: true", conc_block)
+
+        # 每个使用 bun-cache 的 job 块都必须显式配置 restore-keys，避免锁文件微调触发 100% 冷装
+        for job_name in ("frontend", "e2e", "harness", "tauri-smoke"):
+            block = self._extract_job_block(workflow, job_name)
+            self.assertIn("key: bun-cache-${{ runner.os }}-${{ hashFiles('bun.lock') }}", block, job_name)
+            self.assertRegex(
+                block,
+                r"restore-keys:\s*\|\s*\n\s*bun-cache-\$\{\{\s*runner\.os\s*\}\}-",
+                f"{job_name} 的 bun-cache 缺少 restore-keys",
+            )
+
+        # rust 与 ipc-contract 仅在 main 分支保存 rust-cache，避免 PR 重复上传私有大缓存
+        for job_name in ("rust", "ipc-contract"):
+            block = self._extract_job_block(workflow, job_name)
+            self.assertIn("save-if: ${{ github.ref == 'refs/heads/main' }}", block, job_name)
+
+        # E2E 拆为 2 分片并行执行，且 shard 1 必须运行 e2e-guards
+        e2e_block = self._extract_job_block(workflow, "e2e")
+        self.assertIn("shard: [1, 2]", e2e_block)
+        self.assertIn("bun run test:e2e -- --shard=${{ matrix.shard }}/2", e2e_block)
+        self.assertRegex(
+            e2e_block,
+            r"- name: e2e-guards[^\n]*\n\s+if: matrix\.shard == 1\n\s+run: bun run test:e2e-guards",
+        )
+
 
 if __name__ == "__main__":
     unittest.main()

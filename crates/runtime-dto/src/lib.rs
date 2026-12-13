@@ -1,4 +1,5 @@
 #![forbid(unsafe_code)]
+#![cfg_attr(not(test), deny(clippy::let_underscore_must_use))]
 //! `runtime-dto`：跨端 IPC 传输 DTO、事件脱敏投影与结构化错误底座（契约见 ADR-0010 第 2 节、ADR-0028 第 4～6 节、ADR-0029 第 1 节）。
 //!
 //! 生产依赖严格限定为 `agent-core`、`security-redact`、`serde`、`serde_json`，
