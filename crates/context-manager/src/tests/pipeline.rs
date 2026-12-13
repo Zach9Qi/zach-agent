@@ -1710,6 +1710,9 @@ fn layer1_micro_prune_collapses_older_tool_images_keeps_latest_step_and_user_ima
                             media_type: "image/png".into(),
                             data: "OLDTOOLIMG".into(),
                         }),
+                        ToolResultContent::Image(ImageSource::Url {
+                            url: format!("https://example.invalid/{}.png", "x".repeat(400)),
+                        }),
                     ],
                     is_error: false,
                 }],
@@ -1767,20 +1770,26 @@ fn layer1_micro_prune_collapses_older_tool_images_keeps_latest_step_and_user_ima
         }
     ));
 
-    // 更早步工具图被折叠为轻量来源占位，Token 从 IMAGE_TOKEN_ESTIMATE(1600) 降至纯文本级别
+    // 更早步工具图（含 Base64 与超长 Url）被折叠为轻量来源占位，Token 从 IMAGE_TOKEN_ESTIMATE(1600) 降至纯文本级别
     let ContentBlock::ToolResult {
         content: old_res, ..
     } = &prepared.messages[2].content[0]
     else {
         panic!("应保留 ToolResult");
     };
-    assert_eq!(old_res.len(), 2);
+    assert_eq!(old_res.len(), 3);
     let ToolResultContent::Text(notice) = &old_res[1] else {
         panic!("旧步工具图片应被替换为文本占位: {old_res:?}");
     };
     assert!(notice.contains(MICRO_PRUNE_NOTICE_MARKER));
     assert!(notice.contains("read(old.png)"));
     assert!(notice.contains("image/png"));
+    let ToolResultContent::Text(url_notice) = &old_res[2] else {
+        panic!("旧步 URL 工具图片应被替换为截断占位: {old_res:?}");
+    };
+    assert!(url_notice.contains("url: https://example.invalid/"));
+    assert!(url_notice.contains("..."));
+    assert!(!url_notice.contains(&"x".repeat(200)));
     assert!(estimate_message_tokens(&prepared.messages[2]) < 1600);
 
     // 最新步工具图片原样保留
