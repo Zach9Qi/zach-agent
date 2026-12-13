@@ -3,9 +3,8 @@
 use std::collections::{HashMap, HashSet};
 
 use agent_core::{
-    CompactionRecord, CoreError, ImageSource, RunOutcome, ToolResultContent, TraceEntry,
-    TraceToolRecord, TurnOutcomeRecord, read_unpoisoned, sum_recorded_cost_micro_usd,
-    write_unpoisoned,
+    CompactionRecord, CoreError, RunOutcome, TraceEntry, TraceToolRecord, TurnOutcomeRecord,
+    read_unpoisoned, sum_recorded_cost_micro_usd, write_unpoisoned,
 };
 
 use super::{InMemoryStorage, validate_non_empty_id};
@@ -19,23 +18,11 @@ fn redact_trace_entry(entry: &TraceEntry) -> TraceEntry {
                 tool_use_id: record.tool_use_id.clone(),
                 tool_name: record.tool_name.clone(),
                 arguments: security_redact::redact_json_value(&record.arguments),
-                output: {
-                    let mut mapped = record.output.map_text_and_url_with_display(
-                        security_redact::redact_text,
-                        security_redact::redact_url,
-                        security_redact::redact_display_text,
-                    );
-                    for item in &mut mapped.content {
-                        if let ToolResultContent::Image(ImageSource::Base64 {
-                            media_type, ..
-                        }) = item
-                        {
-                            *item =
-                                ToolResultContent::Text(format!("[image omitted: {media_type}]"));
-                        }
-                    }
-                    mapped
-                },
+                output: record.output.sanitize_for_persistence(
+                    security_redact::redact_text,
+                    security_redact::redact_url,
+                    security_redact::redact_display_text,
+                ),
                 duration_ms: record.duration_ms,
                 status: record.status,
             })

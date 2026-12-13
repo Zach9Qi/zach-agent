@@ -1004,6 +1004,9 @@ const FORBIDDEN_TRACE_LEAKS: &[&str] = &[
     "trunc_key_51",
     "next_line_pwd_52",
     "next_line_esc_pwd_53",
+    "IMG_PATH_SECRET_54",
+    "IMG_DISPLAY_SECRET_55",
+    "img_label_tok_56",
 ];
 
 fn sample_redaction_message(opaque_sig: &str, opaque_enc: &str) -> StoredMessage {
@@ -1114,7 +1117,15 @@ fn sample_redaction_trace() -> TraceEntry {
                         width: 64,
                         height: 64,
                         byte_size: 128,
-                        source_label: Some("browser_shot".into()),
+                        source_label: Some("token=img_label_tok_56".into()),
+                    }),
+                    ToolResultContent::ImageRef(agent_core::ToolImageRef::LocalFile {
+                        path: "/repo/keys/sk-ant-api03-IMG_PATH_SECRET_54/pic.png".into(),
+                        display_path: "keys/sk-proj-IMG_DISPLAY_SECRET_55/pic.png".into(),
+                        media_type: "image/png".into(),
+                        width: 32,
+                        height: 32,
+                        byte_size: 64,
                     }),
                 ],
                 is_error: false,
@@ -1198,12 +1209,25 @@ fn assert_redacted_trace_output_blocks(rec: &TraceToolRecord) {
         ToolResultContent::ImageRef(agent_core::ToolImageRef::Attachment {
             attachment_id,
             media_type,
+            source_label,
             ..
         }) => {
             assert_eq!(attachment_id, "tool-att-1");
             assert_eq!(media_type, "image/png");
+            assert_eq!(source_label.as_deref(), Some("token=[REDACTED]"));
         }
         other => panic!("预期 ImageRef(Attachment)，实际：{other:?}"),
+    }
+    match &rec.output.content[5] {
+        ToolResultContent::ImageRef(agent_core::ToolImageRef::LocalFile {
+            path,
+            display_path,
+            ..
+        }) => {
+            assert_eq!(path, "/repo/keys/[REDACTED]/pic.png");
+            assert_eq!(display_path, "keys/[REDACTED]/pic.png");
+        }
+        other => panic!("预期 ImageRef(LocalFile)，实际：{other:?}"),
     }
 }
 

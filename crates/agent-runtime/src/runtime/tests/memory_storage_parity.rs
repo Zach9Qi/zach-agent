@@ -683,15 +683,17 @@ async fn in_memory_storage_trace_display_redaction_updated_at_and_ordering_match
     );
     assert!(matches!(
         &out.content[2],
-        ToolResultContent::ImageRef(agent_core::ToolImageRef::LocalFile { display_path, .. }) if display_path == "a.png"
+        ToolResultContent::ImageRef(agent_core::ToolImageRef::LocalFile { display_path, .. })
+            if display_path == "a.png"
     ));
 }
 
 #[tokio::test]
 async fn in_memory_storage_rejects_inline_base64_messages_and_traces() {
     use agent_core::{
-        ApprovalMode, ContentBlock, ImageSource, Message, Role, StopReason, TokenUsage, ToolOutput,
-        ToolResultContent, TraceStepStatus, TraceToolRecord, TraceToolStatus,
+        ApprovalMode, ContentBlock, ImageSource, Message, Role, StopReason, TokenUsage,
+        ToolImageRef, ToolOutput, ToolResultContent, TraceStepStatus, TraceToolRecord,
+        TraceToolStatus,
     };
     use serde_json::json;
 
@@ -708,6 +710,76 @@ async fn in_memory_storage_rejects_inline_base64_messages_and_traces() {
         })
         .await
         .unwrap();
+
+    let safe_trace = TraceEntry {
+        id: "tr-redacted-ref".into(),
+        session_id: "s-b64".into(),
+        run_id: "r1".into(),
+        turn_seq: 0,
+        step_index: 0,
+        status: TraceStepStatus::Completed,
+        error: None,
+        request_model: None,
+        model: Some("claude-sonnet-4-5".into()),
+        duration_ms: 10,
+        first_token_ms: None,
+        model_duration_ms: None,
+        stop_reason: Some(StopReason::EndTurn),
+        usage: TokenUsage::default(),
+        tool_calls: vec![TraceToolRecord {
+            tool_use_id: "tu-ref".into(),
+            tool_name: "read".into(),
+            arguments: json!({}),
+            output: ToolOutput {
+                content: vec![
+                    ToolResultContent::ImageRef(ToolImageRef::LocalFile {
+                        path: "/repo/keys/sk-ant-api03-PARITYSECRET54/pic.png".into(),
+                        display_path: "keys/sk-proj-PARITYSECRET55/pic.png".into(),
+                        media_type: "image/png".into(),
+                        width: 10,
+                        height: 10,
+                        byte_size: 40,
+                    }),
+                    ToolResultContent::ImageRef(ToolImageRef::Attachment {
+                        attachment_id: "tool-att-parity".into(),
+                        media_type: "image/png".into(),
+                        width: 12,
+                        height: 12,
+                        byte_size: 50,
+                        source_label: Some("token=parity_tok_56".into()),
+                    }),
+                ],
+                is_error: false,
+                display_text: None,
+            },
+            duration_ms: 5,
+            status: TraceToolStatus::Completed,
+        }],
+        context_through_seq: None,
+        context_hard_truncated: false,
+        context_compaction_id: None,
+        context_fingerprint: None,
+        cost_micro_usd: None,
+        created_at_ms: 1_800,
+    };
+    storage.append_traces("s-b64", &[safe_trace]).await.unwrap();
+    let loaded = storage.load_traces("s-b64").await.unwrap();
+    let out = &loaded[0].tool_calls[0].output;
+    assert!(matches!(
+        &out.content[0],
+        ToolResultContent::ImageRef(ToolImageRef::LocalFile {
+            path,
+            display_path,
+            ..
+        }) if path == "/repo/keys/[REDACTED]/pic.png" && display_path == "keys/[REDACTED]/pic.png"
+    ));
+    assert!(matches!(
+        &out.content[1],
+        ToolResultContent::ImageRef(ToolImageRef::Attachment {
+            source_label: Some(label),
+            ..
+        }) if label == "token=[REDACTED]"
+    ));
 
     let bad_trace = TraceEntry {
         id: "tr-bad-b64".into(),

@@ -65,7 +65,7 @@ pub fn redact_tool_arguments(arguments: &Value) -> Value {
     security_redact::redact_json_value(arguments)
 }
 
-/// 对工具输出深拷贝脱敏：文本项清洗内联凭据，URL 图片清洗 userinfo 与敏感查询参数，Base64 原样保留。
+/// 对工具输出深拷贝脱敏：文本、`display_text` 与 `ToolImageRef` 字段清洗内联凭据，URL 图片清洗 userinfo 与敏感查询参数，残余 Base64 剥离为占位文本。
 #[must_use]
 pub fn redact_tool_output(output: &ToolOutput) -> ToolOutput {
     redact::redact_tool_output(output)

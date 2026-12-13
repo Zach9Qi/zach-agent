@@ -123,10 +123,49 @@ pub enum ToolResultContent {
     ImageRef(ToolImageRef),
 }
 
+fn redact_tool_image_ref<FText>(img_ref: &ToolImageRef, map_text: &mut FText) -> ToolImageRef
+where
+    FText: FnMut(&str) -> String,
+{
+    match img_ref {
+        ToolImageRef::LocalFile {
+            path,
+            display_path,
+            media_type,
+            width,
+            height,
+            byte_size,
+        } => ToolImageRef::LocalFile {
+            path: map_text(path),
+            display_path: map_text(display_path),
+            media_type: media_type.clone(),
+            width: *width,
+            height: *height,
+            byte_size: *byte_size,
+        },
+        ToolImageRef::Attachment {
+            attachment_id,
+            media_type,
+            width,
+            height,
+            byte_size,
+            source_label,
+        } => ToolImageRef::Attachment {
+            attachment_id: attachment_id.clone(),
+            media_type: media_type.clone(),
+            width: *width,
+            height: *height,
+            byte_size: *byte_size,
+            source_label: source_label.as_deref().map(map_text),
+        },
+    }
+}
+
 fn map_tool_result_item<FText, FUrl>(
     item: &ToolResultContent,
     map_text: &mut FText,
     map_url: &mut FUrl,
+    strip_base64: bool,
 ) -> ToolResultContent
 where
     FText: FnMut(&str) -> String,
@@ -138,12 +177,18 @@ where
             ToolResultContent::Image(ImageSource::Url { url: map_url(url) })
         }
         ToolResultContent::Image(ImageSource::Base64 { media_type, data }) => {
-            ToolResultContent::Image(ImageSource::Base64 {
-                media_type: media_type.clone(),
-                data: data.clone(),
-            })
+            if strip_base64 {
+                ToolResultContent::Text(format!("[image omitted: {media_type}]"))
+            } else {
+                ToolResultContent::Image(ImageSource::Base64 {
+                    media_type: media_type.clone(),
+                    data: data.clone(),
+                })
+            }
         }
-        ToolResultContent::ImageRef(img_ref) => ToolResultContent::ImageRef(img_ref.clone()),
+        ToolResultContent::ImageRef(img_ref) => {
+            ToolResultContent::ImageRef(redact_tool_image_ref(img_ref, map_text))
+        }
     }
 }
 
@@ -158,13 +203,12 @@ pub struct ToolOutput {
 }
 
 impl ToolOutput {
-    /// 统一遍历输出内容项与可选 UI 展示文本，对正文、图片 URL 与展示文本分别执行变换，图片引用原样保留。
-    #[must_use]
-    pub fn map_text_and_url_with_display<FText, FUrl, FDisplay>(
+    fn map_inner<FText, FUrl, FDisplay>(
         &self,
         mut map_text: FText,
         mut map_url: FUrl,
         mut map_display: FDisplay,
+        strip_base64: bool,
     ) -> Self
     where
         FText: FnMut(&str) -> String,
@@ -174,7 +218,7 @@ impl ToolOutput {
         let content = self
             .content
             .iter()
-            .map(|item| map_tool_result_item(item, &mut map_text, &mut map_url))
+            .map(|item| map_tool_result_item(item, &mut map_text, &mut map_url, strip_base64))
             .collect();
         let display_text = self.display_text.as_deref().map(&mut map_display);
         Self {
@@ -184,7 +228,39 @@ impl ToolOutput {
         }
     }
 
-    /// 统一遍历输出内容项与可选 UI 展示文本，对文本与图片 URL 分别执行变换，图片引用原样保留。
+    /// 统一遍历输出内容项、图片引用字符串（路径/来源标签）与展示文本执行变换（保留图片块结构供 DTO 再转换）。
+    #[must_use]
+    pub fn map_text_and_url_with_display<FText, FUrl, FDisplay>(
+        &self,
+        map_text: FText,
+        map_url: FUrl,
+        map_display: FDisplay,
+    ) -> Self
+    where
+        FText: FnMut(&str) -> String,
+        FUrl: FnMut(&str) -> String,
+        FDisplay: FnMut(&str) -> String,
+    {
+        self.map_inner(map_text, map_url, map_display, false)
+    }
+
+    /// 统一执行落盘前脱敏并剥离任何残余内联 `Base64` 图片，覆盖文本、`display_text`、URL 与 `ToolImageRef` 字段。
+    #[must_use]
+    pub fn sanitize_for_persistence<FText, FUrl, FDisplay>(
+        &self,
+        map_text: FText,
+        map_url: FUrl,
+        map_display: FDisplay,
+    ) -> Self
+    where
+        FText: FnMut(&str) -> String,
+        FUrl: FnMut(&str) -> String,
+        FDisplay: FnMut(&str) -> String,
+    {
+        self.map_inner(map_text, map_url, map_display, true)
+    }
+
+    /// 统一遍历输出内容项、`ToolImageRef` 与展示文本执行文本与 URL 变换。
     #[must_use]
     pub fn map_text_and_url<FText, FUrl>(&self, mut map_text: FText, mut map_url: FUrl) -> Self
     where
@@ -194,7 +270,7 @@ impl ToolOutput {
         let content = self
             .content
             .iter()
-            .map(|item| map_tool_result_item(item, &mut map_text, &mut map_url))
+            .map(|item| map_tool_result_item(item, &mut map_text, &mut map_url, false))
             .collect();
         let display_text = self.display_text.as_deref().map(&mut map_text);
         Self {
