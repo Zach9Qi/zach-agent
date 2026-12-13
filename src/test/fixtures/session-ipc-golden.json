@@ -711,7 +711,6 @@
     "maxSteps": 32,
     "autoCompactEnabled": true,
     "autoCompactThresholdPercent": 85,
-    "attachmentRetentionDays": 30,
     "providerPresets": [
       {
         "id": "anthropic",

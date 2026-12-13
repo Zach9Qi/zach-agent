@@ -116,7 +116,7 @@ fn file_init_enables_wal_normal_sync_foreign_keys_and_busy_timeout() {
 
 #[test]
 fn rejects_non_current_user_version() {
-    for bad_version in [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 99, -1] {
+    for bad_version in [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 99, -1] {
         let mut conn = Connection::open_in_memory().expect("打开内存库失败");
         conn.pragma_update(None, "user_version", bad_version)
             .expect("写入测试 user_version 失败");
@@ -254,6 +254,7 @@ fn fresh_schema_creates_current_session_and_trace_columns_directly() {
             "model",
             "workspace_root",
             "approval_mode",
+            "attachment_seq_counter",
             "created_at_ms",
             "updated_at_ms",
         ]
@@ -348,6 +349,7 @@ fn fresh_schema_creates_current_session_and_trace_columns_directly() {
         [
             "id",
             "session_id",
+            "origin",
             "seq_no",
             "message_seq",
             "sha256",
@@ -357,7 +359,6 @@ fn fresh_schema_creates_current_session_and_trace_columns_directly() {
             "width",
             "height",
             "created_at_ms",
-            "expired_at_ms",
         ]
     );
     // 新增列由写入方显式给出；漏绑时应触发 NOT NULL 报错，而不是静默写入回填值。

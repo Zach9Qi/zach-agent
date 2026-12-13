@@ -11,7 +11,6 @@ import type {
   RuntimeStatusDto,
   SaveProviderProfileInput,
   SetActiveModelInput,
-  SetAttachmentRetentionDaysInput,
   SetCompactionSettingsInput,
   SetMaxStepsInput,
   SetModelFavoriteInput,
@@ -114,19 +113,6 @@ export async function setCompactionSettings(
   }
   try {
     return await invoke<RuntimeStatusDto>("set_compaction_settings", { input });
-  } catch (error) {
-    throw normalizeIpcError(error);
-  }
-}
-
-export async function setAttachmentRetentionDays(
-  input: SetAttachmentRetentionDaysInput,
-): Promise<RuntimeStatusDto> {
-  if (!isTauriDesktop()) {
-    throw previewRuntimeUnavailableError("设置图片附件保留期限");
-  }
-  try {
-    return await invoke<RuntimeStatusDto>("set_attachment_retention_days", { input });
   } catch (error) {
     throw normalizeIpcError(error);
   }

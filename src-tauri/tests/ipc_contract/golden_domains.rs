@@ -54,7 +54,6 @@ fn golden_runtime_status_dto() -> RuntimeStatusDto {
         max_steps: Some(32),
         auto_compact_enabled: true,
         auto_compact_threshold_percent: 85,
-        attachment_retention_days: 30,
         provider_presets: list_provider_preset_dtos(),
         profiles: vec![
             ProviderProfileDto {

@@ -6,10 +6,9 @@ use runtime_dto::{IpcErrorCode, ReasoningEffortDto, TerminalShellPreferenceDto};
 use serde_json::{Value, json};
 
 use crate::settings_config::{
-    AppSettingsConfig, DEFAULT_ATTACHMENT_RETENTION_DAYS, MAX_ATTACHMENT_RETENTION_DAYS,
-    load_settings_config_or_default, save_settings_config_atomic,
-    validate_attachment_retention_days, validate_auto_compact_threshold_percent,
-    validate_max_steps, validate_universal_reasoning_effort,
+    AppSettingsConfig, load_settings_config_or_default, save_settings_config_atomic,
+    validate_auto_compact_threshold_percent, validate_max_steps,
+    validate_universal_reasoning_effort,
 };
 
 fn test_path(tag: &str) -> (std::path::PathBuf, std::path::PathBuf) {
@@ -36,8 +35,6 @@ fn assert_invalid_save(path: &Path, cfg: &AppSettingsConfig) {
 #[test]
 fn defaults_and_missing_file_load_expected_values() {
     let (_dir, path) = test_path("default");
-    assert_eq!(DEFAULT_ATTACHMENT_RETENTION_DAYS, 30);
-    assert_eq!(MAX_ATTACHMENT_RETENTION_DAYS, 365);
     let defaults = AppSettingsConfig::default();
     assert_eq!(
         defaults,
@@ -47,7 +44,6 @@ fn defaults_and_missing_file_load_expected_values() {
             terminal_shell: None,
             auto_compact_enabled: true,
             auto_compact_threshold_percent: DEFAULT_AUTO_COMPACT_THRESHOLD_PERCENT,
-            attachment_retention_days: DEFAULT_ATTACHMENT_RETENTION_DAYS,
         }
     );
     assert_eq!(load_settings_config_or_default(&path), defaults);
@@ -78,12 +74,6 @@ fn validates_bounds_and_rejects_invalid_save_without_disk_write() {
         assert_eq!(
             validate_auto_compact_threshold_percent(valid_pct).unwrap(),
             valid_pct
-        );
-    }
-    for valid_days in [0u32, 1, 30, 365] {
-        assert_eq!(
-            validate_attachment_retention_days(valid_days).unwrap(),
-            valid_days
         );
     }
 
@@ -124,21 +114,6 @@ fn validates_bounds_and_rejects_invalid_save_without_disk_write() {
             },
         );
     }
-    for bad_days in [366u32, 1000, u32::MAX] {
-        assert_eq!(
-            validate_attachment_retention_days(bad_days)
-                .unwrap_err()
-                .code,
-            IpcErrorCode::InvalidInput
-        );
-        assert_invalid_save(
-            &path,
-            &AppSettingsConfig {
-                attachment_retention_days: bad_days,
-                ..Default::default()
-            },
-        );
-    }
     assert!(!path.exists(), "校验失败不得创建 settings.json");
 }
 
@@ -149,22 +124,13 @@ fn loads_valid_sanitizes_out_of_range_and_preserves_missing_field_defaults() {
 
     let cases = [
         (
-            r#"{"maxSteps": 25, "reasoningEffort": "high", "terminalShell": "gitBash", "autoCompactEnabled": false, "autoCompactThresholdPercent": 65, "attachmentRetentionDays": 0}"#.to_owned(),
+            r#"{"maxSteps": 25, "reasoningEffort": "high", "terminalShell": "gitBash", "autoCompactEnabled": false, "autoCompactThresholdPercent": 65}"#.to_owned(),
             AppSettingsConfig {
                 max_steps: Some(25),
                 reasoning_effort: Some(ReasoningEffortDto::High),
                 terminal_shell: Some(TerminalShellPreferenceDto::GitBash),
                 auto_compact_enabled: false,
                 auto_compact_threshold_percent: 65,
-                attachment_retention_days: 0,
-            },
-        ),
-        (
-            r#"{"maxSteps": 25, "attachmentRetentionDays": 365}"#.to_owned(),
-            AppSettingsConfig {
-                max_steps: Some(25),
-                attachment_retention_days: 365,
-                ..Default::default()
             },
         ),
         ("{}".to_owned(), AppSettingsConfig::default()),
@@ -225,35 +191,6 @@ fn loads_valid_sanitizes_out_of_range_and_preserves_missing_field_defaults() {
                 terminal_shell: Some(TerminalShellPreferenceDto::Pwsh),
                 auto_compact_enabled: false,
                 auto_compact_threshold_percent: 85,
-                attachment_retention_days: 30,
-            },
-        );
-    }
-    // attachmentRetentionDays 单字段越界、负数或非整数仅回落 30，不重置同文件其余有效字段。
-    for bad_retention_json in [
-        "366",
-        "999999999999",
-        "-1",
-        "30.5",
-        r#""30""#,
-        "null",
-        "true",
-        "{}",
-        "[]",
-    ] {
-        let raw = format!(
-            r#"{{"maxSteps": 40, "reasoningEffort": "high", "terminalShell": "pwsh", "autoCompactEnabled": false, "autoCompactThresholdPercent": 65, "attachmentRetentionDays": {bad_retention_json}}}"#
-        );
-        assert_load(
-            &path,
-            &raw,
-            &AppSettingsConfig {
-                max_steps: Some(40),
-                reasoning_effort: Some(ReasoningEffortDto::High),
-                terminal_shell: Some(TerminalShellPreferenceDto::Pwsh),
-                auto_compact_enabled: false,
-                auto_compact_threshold_percent: 65,
-                attachment_retention_days: 30,
             },
         );
     }
@@ -282,6 +219,7 @@ fn falls_back_on_corrupt_unknown_or_non_object_and_saves_atomically() {
         r#"{"autoCompactThresholdPercent": "85"}"#,
         r#"{"autoCompactThresholdPercent": null}"#,
         r#"{"autoCompactEnabled": "true"}"#,
+        r#"{"maxSteps": 40, "attachmentRetentionDays": 30}"#,
     ] {
         assert_load(&path, bad_raw, &AppSettingsConfig::default());
     }
@@ -292,13 +230,12 @@ fn falls_back_on_corrupt_unknown_or_non_object_and_saves_atomically() {
         terminal_shell: Some(TerminalShellPreferenceDto::Pwsh),
         auto_compact_enabled: false,
         auto_compact_threshold_percent: 70,
-        attachment_retention_days: 90,
     };
     save_settings_config_atomic(&path, &cfg).unwrap();
     let disk_json: Value = serde_json::from_str(&fs::read_to_string(&path).unwrap()).unwrap();
     assert_eq!(
         disk_json,
-        json!({ "maxSteps": 40, "reasoningEffort": "xhigh", "terminalShell": "pwsh", "autoCompactEnabled": false, "autoCompactThresholdPercent": 70, "attachmentRetentionDays": 90 })
+        json!({ "maxSteps": 40, "reasoningEffort": "xhigh", "terminalShell": "pwsh", "autoCompactEnabled": false, "autoCompactThresholdPercent": 70 })
     );
     assert_eq!(load_settings_config_or_default(&path), cfg);
 
@@ -309,20 +246,13 @@ fn falls_back_on_corrupt_unknown_or_non_object_and_saves_atomically() {
             ..cfg.clone()
         },
     );
-    assert_invalid_save(
-        &path,
-        &AppSettingsConfig {
-            attachment_retention_days: 366,
-            ..cfg.clone()
-        },
-    );
     assert_eq!(load_settings_config_or_default(&path), cfg);
 
     save_settings_config_atomic(&path, &AppSettingsConfig::default()).unwrap();
     let cleared_json: Value = serde_json::from_str(&fs::read_to_string(&path).unwrap()).unwrap();
     assert_eq!(
         cleared_json,
-        json!({ "maxSteps": null, "reasoningEffort": null, "terminalShell": null, "autoCompactEnabled": true, "autoCompactThresholdPercent": 85, "attachmentRetentionDays": 30 })
+        json!({ "maxSteps": null, "reasoningEffort": null, "terminalShell": null, "autoCompactEnabled": true, "autoCompactThresholdPercent": 85 })
     );
     let names: Vec<String> = fs::read_dir(path.parent().unwrap())
         .unwrap()

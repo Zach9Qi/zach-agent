@@ -8,10 +8,9 @@ use runtime_dto::{
     AttachmentDataDto, AttachmentDataStatusDto, ChatMessageDto, ChatMessageRoleDto,
     ChatStreamEvent, GetAttachmentDataInput, ImageAttachmentInput, ImageDropEventDto, IpcError,
     IpcErrorCode, ModelOverrideDto, PartialUsageDto, PickImageFilesInput, PickedImageFileDto,
-    PickedImageFilesDto, ResolvedModelMetaDto, SendMessageInput, SessionAttachmentDto,
-    SetAttachmentRetentionDaysInput, StartRunAck, TerminalShellKindDto, TerminalShellPreferenceDto,
-    TerminalWriteInput, non_blank_model, project_agent_event, project_message_start_usage,
-    project_partial_usage, to_ipc_error,
+    PickedImageFilesDto, ResolvedModelMetaDto, SendMessageInput, SessionAttachmentDto, StartRunAck,
+    TerminalShellKindDto, TerminalShellPreferenceDto, TerminalWriteInput, non_blank_model,
+    project_agent_event, project_message_start_usage, project_partial_usage, to_ipc_error,
 };
 use serde_json::json;
 
@@ -237,13 +236,13 @@ fn image_attachment_and_retention_dtos_redaction_and_zero_null_contract() {
         data_url: Some("data:image/png;base64,SECRET_DATA_URL_XYZ".into()),
     };
     assert!(!format!("{data_active:?}").contains("SECRET_DATA_URL_XYZ"));
-    let data_expired = AttachmentDataDto {
-        status: AttachmentDataStatusDto::Expired,
+    let data_missing = AttachmentDataDto {
+        status: AttachmentDataStatusDto::Missing,
         data_url: None,
     };
-    let expired_val = serde_json::to_value(&data_expired).unwrap();
-    assert_eq!(expired_val, json!({ "status": "expired" }));
-    assert!(!contains_json_null(&expired_val));
+    let missing_val = serde_json::to_value(&data_missing).unwrap();
+    assert_eq!(missing_val, json!({ "status": "missing" }));
+    assert!(!contains_json_null(&missing_val));
 
     let att = SessionAttachmentDto {
         id: "att-1".into(),
@@ -255,7 +254,6 @@ fn image_attachment_and_retention_dtos_redaction_and_zero_null_contract() {
         width: 100,
         height: 80,
         created_at_ms: 1_700_000_000_000,
-        expired_at_ms: None,
     };
     let att_val = serde_json::to_value(&att).unwrap();
     assert!(!contains_json_null(&att_val));
@@ -327,12 +325,6 @@ fn image_attachment_and_retention_dtos_redaction_and_zero_null_contract() {
     );
     assert!(serde_json::from_value::<PickImageFilesInput>(json!({ "extra": 1 })).is_err());
     assert!(serde_json::from_value::<PickImageFilesInput>(json!({})).is_ok());
-    assert!(
-        serde_json::from_value::<SetAttachmentRetentionDaysInput>(json!({
-            "retentionDays": 30, "extra": 1
-        }))
-        .is_err()
-    );
     assert!(serde_json::from_value::<SendMessageInput>(json!({
         "sessionId": null,
         "content": "",

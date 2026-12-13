@@ -14,6 +14,7 @@ import {
 
 import { normalizeIpcError, pickImageFiles, watchImageDrops } from "@/services/chat";
 import type { PickedImageFileDto, SessionAttachmentDto } from "@/types/ipc-chat";
+import type { RuntimeStatusDto } from "@/types/ipc-provider";
 import type { PendingImageAttachment } from "@/types/ui-chat";
 
 import type { ComposerDraft } from "../composer/slash-commands";
@@ -21,6 +22,7 @@ import {
   buildAttachmentCandidates,
   extractAttachmentMention,
   insertAttachmentRef,
+  isActiveModelVisionBlocked,
   MAX_IMAGES_PER_MESSAGE,
   mergePendingAttachments,
   nextAttachmentSeqNo,
@@ -37,7 +39,7 @@ export interface AttachmentUiContextValue {
   openLightbox: (attachment: SessionAttachmentDto) => void;
   ensureAttachmentData: (attachment: SessionAttachmentDto) => void;
   getCachedDataUrl: (attachment: SessionAttachmentDto) => {
-    status: "loading" | "active" | "expired" | "missing";
+    status: "loading" | "active" | "missing";
     dataUrl: string | null;
   };
 }
@@ -65,6 +67,7 @@ export interface UseComposerAttachmentsOptions {
   disabled: boolean;
   slashMenuOpen: boolean;
   draft: ComposerDraft;
+  runtimeStatus: RuntimeStatusDto | null;
   sessionAttachments: readonly SessionAttachmentDto[];
   textareaRef: RefObject<HTMLTextAreaElement | null>;
   onDraftChange: (next: ComposerDraft) => void;
@@ -89,6 +92,7 @@ export function useComposerAttachments({
   disabled,
   slashMenuOpen,
   draft,
+  runtimeStatus,
   sessionAttachments,
   textareaRef,
   onDraftChange,
@@ -113,7 +117,34 @@ export function useComposerAttachments({
     stateRef.current = { draft, sessionKey, onDraftChange, disabled };
   });
 
+  const { getCachedDataUrl } = useAttachmentUi();
+  const missingAttachmentIds = useMemo(
+    () =>
+      new Set(
+        sessionAttachments
+          .filter((att) => getCachedDataUrl(att).status === "missing")
+          .map((att) => att.id),
+      ),
+    [getCachedDataUrl, sessionAttachments],
+  );
   const pendingAttachments = useMemo(() => draft.attachments ?? [], [draft.attachments]);
+  const visionBlocked = useMemo(
+    () =>
+      isActiveModelVisionBlocked(
+        runtimeStatus,
+        pendingAttachments.length,
+        draft.referencedAttachmentIds ?? [],
+        sessionAttachments,
+        missingAttachmentIds,
+      ),
+    [
+      draft.referencedAttachmentIds,
+      missingAttachmentIds,
+      pendingAttachments.length,
+      runtimeStatus,
+      sessionAttachments,
+    ],
+  );
   const nextSeqNo = useMemo(() => nextAttachmentSeqNo(sessionAttachments), [sessionAttachments]);
   const totalAttachments = sessionAttachments.length + pendingAttachments.length;
 
@@ -189,8 +220,16 @@ export function useComposerAttachments({
   const mentionOpen =
     active && !disabled && currentMentionKey !== null && dismissedMentionKey !== currentMentionKey;
   const mentionCandidates = useMemo(
-    () => (trigger ? buildAttachmentCandidates(sessionAttachments, pendingAttachments, trigger.query) : []),
-    [pendingAttachments, sessionAttachments, trigger],
+    () =>
+      trigger
+        ? buildAttachmentCandidates(
+            sessionAttachments,
+            pendingAttachments,
+            trigger.query,
+            missingAttachmentIds,
+          )
+        : [],
+    [missingAttachmentIds, pendingAttachments, sessionAttachments, trigger],
   );
   const effectiveHighlightIdx =
     mentionCandidates.length === 0 ? -1 : Math.min(mentionHighlightIdx, mentionCandidates.length - 1);
@@ -364,6 +403,7 @@ export function useComposerAttachments({
 
   return {
     pendingAttachments,
+    visionBlocked,
     nextSeqNo,
     isDraggingOver,
     attachmentError,

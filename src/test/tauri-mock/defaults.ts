@@ -284,10 +284,6 @@ export function makeDefaultStatus(options: {
       options.runtimeStatus && "autoCompactThresholdPercent" in options.runtimeStatus
         ? (options.runtimeStatus.autoCompactThresholdPercent ?? 85)
         : 85,
-    attachmentRetentionDays:
-      options.runtimeStatus && "attachmentRetentionDays" in options.runtimeStatus
-        ? (options.runtimeStatus.attachmentRetentionDays ?? 30)
-        : 30,
     providerPresets,
     favoriteModels: (options.runtimeStatus?.favoriteModels ?? []).map((item) => ({ ...item })),
     recentModels: (options.runtimeStatus?.recentModels ?? []).map((item) => ({ ...item })),

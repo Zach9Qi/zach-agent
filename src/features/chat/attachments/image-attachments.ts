@@ -267,13 +267,18 @@ export function isActiveModelVisionBlocked(
   pendingCount: number,
   referencedIds: readonly string[],
   sessionAttachments: readonly SessionAttachmentDto[],
+  missingAttachmentIds?: ReadonlySet<string>,
 ): boolean {
   if (!status?.activeProfileId || !status.activeModel) return false;
   const profile = status.profiles.find((item) => item.id === status.activeProfileId);
   if (profile?.resolvedModels[status.activeModel]?.supportsVision !== false) return false;
   if (pendingCount > 0) return true;
   if (referencedIds.length === 0) return false;
-  const activeIds = new Set(sessionAttachments.filter((a) => a.expiredAtMs === undefined).map((a) => a.id));
+  const activeIds = new Set(
+    sessionAttachments
+      .filter((a) => !missingAttachmentIds?.has(a.id))
+      .map((a) => a.id),
+  );
   return referencedIds.some((id) => activeIds.has(id));
 }
 
@@ -318,7 +323,7 @@ export interface AttachmentMentionCandidate {
   kind: "history" | "pending";
   seqNo: number;
   filename: string;
-  expired: boolean;
+  missing: boolean;
   attachment?: SessionAttachmentDto;
   previewUrl?: string;
 }
@@ -327,6 +332,7 @@ export function buildAttachmentCandidates(
   sessionAttachments: readonly SessionAttachmentDto[],
   pendingAttachments: readonly PendingImageAttachment[],
   query: string,
+  missingAttachmentIds?: ReadonlySet<string>,
 ): AttachmentMentionCandidate[] {
   const startSeq = nextAttachmentSeqNo(sessionAttachments);
   const all: AttachmentMentionCandidate[] = [
@@ -335,7 +341,7 @@ export function buildAttachmentCandidates(
       kind: "history" as const,
       seqNo: att.seqNo,
       filename: att.filename,
-      expired: att.expiredAtMs !== undefined,
+      missing: missingAttachmentIds?.has(att.id) ?? false,
       attachment: att,
     })),
     ...pendingAttachments.map((att, idx) => ({
@@ -343,7 +349,7 @@ export function buildAttachmentCandidates(
       kind: "pending" as const,
       seqNo: startSeq + idx,
       filename: att.filename,
-      expired: false,
+      missing: false,
       previewUrl: att.previewUrl,
     })),
   ];

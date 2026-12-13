@@ -26,7 +26,6 @@ import type {
   RuntimeStatusDto,
   SaveProviderProfileInput,
   SetActiveModelInput,
-  SetAttachmentRetentionDaysInput,
   SetCompactionSettingsInput,
   SetMaxStepsInput,
   SetModelFavoriteInput,
@@ -277,14 +276,6 @@ export function createTauriMockCore(config: TauriMockCoreConfig): TauriMockCore 
         return handleSetMaxSteps(ctx, args.input as SetMaxStepsInput | undefined);
       case "set_compaction_settings":
         return handleSetCompactionSettings(ctx, args.input as SetCompactionSettingsInput | undefined);
-      case "set_attachment_retention_days": {
-        const input = args.input as SetAttachmentRetentionDaysInput | undefined;
-        if (!input || !Number.isInteger(input.retentionDays) || input.retentionDays < 0 || input.retentionDays > 365) {
-          return Promise.reject(invalidInput("图片保留天数须在 0 到 365 之间"));
-        }
-        ctx.status = { ...ctx.status, attachmentRetentionDays: input.retentionDays };
-        return Promise.resolve(cloneStatus(ctx.status));
-      }
       case "get_attachment_data": {
         const input = args.input as GetAttachmentDataInput | undefined;
         if (!input?.sessionId.trim() || !input.attachmentId.trim()) {

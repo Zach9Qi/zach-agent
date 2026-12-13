@@ -173,9 +173,12 @@ async fn seed_hydration_session() -> (Arc<InMemoryStorage>, String) {
                 role: Role::User,
                 content: vec![ContentBlock::ImageRef {
                     attachment_id: recs[0].id.clone(),
-                    seq_no: recs[0].seq_no,
+                    seq_no: recs[0].seq_no.unwrap(),
                     filename: recs[0].filename.clone(),
                     media_type: recs[0].media_type.clone(),
+                    byte_size: recs[0].byte_size,
+                    width: recs[0].width,
+                    height: recs[0].height,
                     reattached: false,
                 }],
             }),
@@ -215,6 +218,9 @@ async fn image_hydration_hook_handles_active_reattached_and_missing() {
             seq_no: 1,
             filename: "a.png".into(),
             media_type: "image/png".into(),
+            byte_size: 67,
+            width: 1,
+            height: 1,
             reattached: false,
         },
         ContentBlock::ImageRef {
@@ -222,6 +228,9 @@ async fn image_hydration_hook_handles_active_reattached_and_missing() {
             seq_no: 1,
             filename: "a.png".into(),
             media_type: "image/png".into(),
+            byte_size: 67,
+            width: 1,
+            height: 1,
             reattached: true,
         },
         ContentBlock::ImageRef {
@@ -229,6 +238,9 @@ async fn image_hydration_hook_handles_active_reattached_and_missing() {
             seq_no: 9,
             filename: "gone.png".into(),
             media_type: "image/png".into(),
+            byte_size: 12,
+            width: 1,
+            height: 1,
             reattached: false,
         },
         ContentBlock::Text {
@@ -262,7 +274,7 @@ async fn image_hydration_hook_handles_active_reattached_and_missing() {
     assert_eq!(
         req.messages[0].content[4],
         ContentBlock::Text {
-            text: "[Image #9 | filename: gone.png | local image expired and cleaned up]".into()
+            text: "[Image #9 | filename: gone.png | local image cleaned up or missing]".into()
         }
     );
     assert_eq!(
@@ -287,6 +299,9 @@ async fn image_hydration_hook_handles_non_vision_downgrade_and_expired_cleanup()
             seq_no: 1,
             filename: "a.png".into(),
             media_type: "image/png".into(),
+            byte_size: 67,
+            width: 1,
+            height: 1,
             reattached: false,
         },
         ContentBlock::Text {
@@ -305,11 +320,8 @@ async fn image_hydration_hook_handles_non_vision_downgrade_and_expired_cleanup()
         }
     );
 
-    let report = storage
-        .cleanup_attachments(1, 500 * 1024 * 1024, &[], 1_000_000_000_000)
-        .await
-        .unwrap();
-    assert_eq!(report.expired_attachments, 1);
+    let report = storage.cleanup_attachments(0, &[]).await.unwrap();
+    assert_eq!(report.deleted_attachments, 1);
 
     let vision_hook =
         ImageHydrationHook::new("s-hyd".into(), storage as Arc<dyn Storage>, Some(true));
@@ -318,13 +330,16 @@ async fn image_hydration_hook_handles_non_vision_downgrade_and_expired_cleanup()
         seq_no: 1,
         filename: "a.png".into(),
         media_type: "image/png".into(),
+        byte_size: 67,
+        width: 1,
+        height: 1,
         reattached: false,
     }]);
     vision_hook.before_model(0, &mut expired_req).await.unwrap();
     assert_eq!(
         expired_req.messages[0].content,
         vec![ContentBlock::Text {
-            text: "[Image #1 | filename: a.png | local image expired and cleaned up]".into()
+            text: "[Image #1 | filename: a.png | local image cleaned up or missing]".into()
         }]
     );
 }

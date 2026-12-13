@@ -1,4 +1,4 @@
-//! Schema v11 图片附件内容寻址落盘、原子用户消息写入与 4 重防膨胀清理（ADR-0030）。
+//! Schema v12 图片附件内容寻址落盘、原子媒体写入与 3 层防膨胀清理（ADR-0030）。
 
 use std::collections::{HashMap, HashSet};
 use std::fmt::Display;
@@ -9,9 +9,10 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex as StdMutex};
 
 use agent_core::{
-    AttachmentCleanupReport, AttachmentContent, AttachmentMessageBuilder, CoreError, ImageFormat,
+    AttachmentContent, AttachmentMessageBuilder, AttachmentOrigin, CoreError, ImageFormat,
     NewAttachment, SessionAttachmentRecord, StoredMessage, ValidatedAttachment,
     build_user_message_with_attachment_records, ignore_cleanup_err, lock_unpoisoned,
+    validate_new_attachment,
 };
 use rusqlite::{Connection, OptionalExtension, Transaction, TransactionBehavior, params};
 use sha2::{Digest, Sha256};
@@ -113,7 +114,7 @@ impl BlobStorage {
         }
     }
 
-    fn sweep_orphans(
+    pub(crate) fn sweep_orphans(
         &self,
         active_filenames: &HashSet<String>,
         active_sha256s: &HashSet<String>,
@@ -183,17 +184,20 @@ pub(crate) struct ReclaimedBlob {
     pub(crate) byte_size: u64,
 }
 
-fn db_err(op: &str, err: impl Display) -> CoreError {
+pub(crate) fn db_err(op: &str, err: impl Display) -> CoreError {
     CoreError::Storage {
         message: format!("{op}失败: {err}"),
     }
 }
 
-fn blob_filename(sha256: &str, ext: &str) -> String {
+pub(crate) fn blob_filename(sha256: &str, ext: &str) -> String {
     format!("{sha256}.{ext}")
 }
 
-fn ext_from_media_type(sha256: &str, media_type: &str) -> Result<&'static str, CoreError> {
+pub(crate) fn ext_from_media_type(
+    sha256: &str,
+    media_type: &str,
+) -> Result<&'static str, CoreError> {
     ImageFormat::from_media_type(media_type)
         .map(ImageFormat::extension)
         .ok_or_else(|| CoreError::Storage {
@@ -212,52 +216,72 @@ fn sha256_hex(bytes: &[u8]) -> String {
     out
 }
 
-pub(crate) fn reclaim_unreferenced_blobs_in_tx(
+fn verify_session_exists_in_tx(
     tx: &Transaction<'_>,
-) -> Result<Vec<ReclaimedBlob>, CoreError> {
-    let mut stmt = tx
-        .prepare(
-            "SELECT sha256, media_type, byte_size FROM attachment_blobs
-             WHERE NOT EXISTS (
-                 SELECT 1 FROM session_attachments sa
-                 WHERE sa.sha256 = attachment_blobs.sha256 AND sa.expired_at_ms IS NULL
-             )",
+    session_id: &str,
+    op: &str,
+) -> Result<(), CoreError> {
+    let exists: Option<String> = tx
+        .query_row(
+            "SELECT id FROM sessions WHERE id = ?1",
+            params![session_id],
+            |r| r.get(0),
         )
-        .map_err(|e| db_err("准备无引用附件查询", e))?;
-    let rows = stmt
-        .query_map([], |r| {
-            Ok((
-                r.get::<_, String>(0)?,
-                r.get::<_, String>(1)?,
-                r.get::<_, i64>(2)?,
-            ))
-        })
-        .map_err(|e| db_err("执行无引用附件查询", e))?;
-
-    let mut reclaimed = Vec::new();
-    for row in rows {
-        let (sha256, media_type, size_raw) = row.map_err(|e| db_err("读取无引用附件行", e))?;
-        let ext = ext_from_media_type(&sha256, &media_type)?;
-        let byte_size = i64_to_u64("attachment_blobs.byte_size", size_raw)?;
-        reclaimed.push(ReclaimedBlob {
-            sha256,
-            ext,
-            byte_size,
+        .optional()
+        .map_err(|e| db_err("核验会话", e))?;
+    if exists.is_none() {
+        return Err(CoreError::Storage {
+            message: format!("{op}：会话 `{session_id}` 不存在"),
         });
     }
-    drop(stmt);
+    Ok(())
+}
 
-    if !reclaimed.is_empty() {
-        tx.execute(
-            "DELETE FROM attachment_blobs WHERE NOT EXISTS (
-                 SELECT 1 FROM session_attachments sa
-                 WHERE sa.sha256 = attachment_blobs.sha256 AND sa.expired_at_ms IS NULL
-             )",
-            [],
-        )
-        .map_err(|e| db_err("清理无引用 attachment_blobs", e))?;
+fn origin_db_str(origin: AttachmentOrigin) -> &'static str {
+    match origin {
+        AttachmentOrigin::User => "user",
+        AttachmentOrigin::Tool => "tool",
     }
-    Ok(reclaimed)
+}
+
+fn insert_blob_and_attachment_in_tx(
+    tx: &Transaction<'_>,
+    rec: &SessionAttachmentRecord,
+) -> Result<(), CoreError> {
+    let byte_size = u64_to_i64("attachment.byte_size", rec.byte_size)?;
+    let msg_seq_raw = u64_to_i64("attachment.message_seq", rec.message_seq)?;
+    let seq_no_raw = rec.seq_no.map(i64::from);
+    tx.execute(
+        "INSERT OR IGNORE INTO attachment_blobs (sha256, media_type, byte_size, width, height, created_at_ms) VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+        params![
+            rec.sha256,
+            rec.media_type,
+            byte_size,
+            i64::from(rec.width),
+            i64::from(rec.height),
+            rec.created_at_ms
+        ],
+    )
+    .map_err(|e| db_err("写入 attachment_blobs", e))?;
+    tx.execute(
+        "INSERT INTO session_attachments (id, session_id, origin, seq_no, message_seq, sha256, filename, media_type, byte_size, width, height, created_at_ms) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)",
+        params![
+            rec.id,
+            rec.session_id,
+            origin_db_str(rec.origin),
+            seq_no_raw,
+            msg_seq_raw,
+            rec.sha256,
+            rec.filename,
+            rec.media_type,
+            byte_size,
+            i64::from(rec.width),
+            i64::from(rec.height),
+            rec.created_at_ms
+        ],
+    )
+    .map_err(|e| db_err("写入 session_attachments", e))?;
+    Ok(())
 }
 
 pub(crate) fn persist_user_message_with_attachments_sync(
@@ -274,19 +298,7 @@ pub(crate) fn persist_user_message_with_attachments_sync(
         .transaction_with_behavior(TransactionBehavior::Immediate)
         .map_err(|e| db_err("开启附件原子落盘事务", e))?;
 
-    let exists: Option<String> = tx
-        .query_row(
-            "SELECT id FROM sessions WHERE id = ?1",
-            params![session_id],
-            |r| r.get(0),
-        )
-        .optional()
-        .map_err(|e| db_err("核验会话", e))?;
-    if exists.is_none() {
-        return Err(CoreError::Storage {
-            message: format!("写入消息与附件失败：会话 `{session_id}` 不存在"),
-        });
-    }
+    verify_session_exists_in_tx(&tx, session_id, "写入消息与附件失败")?;
 
     let next_seq_raw: i64 = tx
         .query_row(
@@ -298,12 +310,12 @@ pub(crate) fn persist_user_message_with_attachments_sync(
     let next_seq = i64_to_u64("messages.seq", next_seq_raw)?;
     let base_seq_no_raw: i64 = tx
         .query_row(
-            "SELECT COALESCE(MAX(seq_no), 0) FROM session_attachments WHERE session_id = ?1",
+            "SELECT attachment_seq_counter FROM sessions WHERE id = ?1",
             params![session_id],
             |r| r.get(0),
         )
-        .map_err(|e| db_err("计算最大附件序号", e))?;
-    let base_seq_no = i64_to_u32("session_attachments.seq_no", base_seq_no_raw)?;
+        .map_err(|e| db_err("读取会话附件序号计数器", e))?;
+    let base_seq_no = i64_to_u32("sessions.attachment_seq_counter", base_seq_no_raw)?;
 
     let (stored, records) = build_user_message_with_attachment_records(
         session_id,
@@ -314,6 +326,10 @@ pub(crate) fn persist_user_message_with_attachments_sync(
         &hashes,
         build_message,
     )?;
+    let next_counter = records
+        .last()
+        .and_then(|rec| rec.seq_no)
+        .unwrap_or(base_seq_no);
     let message_json =
         serde_json::to_string(&stored.message).map_err(|e| db_err("序列化用户消息 IR", e))?;
 
@@ -330,8 +346,22 @@ pub(crate) fn persist_user_message_with_attachments_sync(
         }
     }
 
-    let db_res =
-        write_message_and_attachments_in_tx(&tx, &stored, next_seq_raw, &message_json, &records);
+    let db_res = (|| -> Result<(), CoreError> {
+        for rec in &records {
+            insert_blob_and_attachment_in_tx(&tx, rec)?;
+        }
+        tx.execute(
+            "INSERT INTO messages (id, session_id, seq, role, message_json, created_at_ms) VALUES (?1, ?2, ?3, 'user', ?4, ?5)",
+            params![stored.id, stored.session_id, next_seq_raw, message_json, stored.created_at_ms],
+        )
+        .map_err(|e| db_err("写入用户消息", e))?;
+        tx.execute(
+            "UPDATE sessions SET updated_at_ms = MAX(updated_at_ms, ?1), attachment_seq_counter = MAX(attachment_seq_counter, ?2) WHERE id = ?3",
+            params![stored.created_at_ms, i64::from(next_counter), stored.session_id],
+        )
+        .map_err(|e| db_err("更新会话 updated_at_ms 与附件计数", e))?;
+        Ok(())
+    })();
     if let Err(err) = db_res {
         rollback.rollback(blobs);
         return Err(err);
@@ -343,60 +373,87 @@ pub(crate) fn persist_user_message_with_attachments_sync(
     Ok((stored, records))
 }
 
-fn write_message_and_attachments_in_tx(
-    tx: &Transaction<'_>,
-    stored: &StoredMessage,
-    next_seq_raw: i64,
-    message_json: &str,
-    records: &[SessionAttachmentRecord],
-) -> Result<(), CoreError> {
-    let mut blob_stmt = tx
-        .prepare("INSERT OR IGNORE INTO attachment_blobs (sha256, media_type, byte_size, width, height, created_at_ms) VALUES (?1, ?2, ?3, ?4, ?5, ?6)")
-        .map_err(|e| db_err("准备 attachment_blobs 插入", e))?;
-    let mut att_stmt = tx
-        .prepare("INSERT INTO session_attachments (id, session_id, seq_no, message_seq, sha256, filename, media_type, byte_size, width, height, created_at_ms, expired_at_ms) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, NULL)")
-        .map_err(|e| db_err("准备 session_attachments 插入", e))?;
-    for rec in records {
-        let byte_size = u64_to_i64("attachment.byte_size", rec.byte_size)?;
-        blob_stmt
-            .execute(params![
-                rec.sha256,
-                rec.media_type,
-                byte_size,
-                i64::from(rec.width),
-                i64::from(rec.height),
-                rec.created_at_ms
-            ])
-            .map_err(|e| db_err("写入 attachment_blobs", e))?;
-        att_stmt
-            .execute(params![
-                rec.id,
-                rec.session_id,
-                i64::from(rec.seq_no),
-                next_seq_raw,
-                rec.sha256,
-                rec.filename,
-                rec.media_type,
-                byte_size,
-                i64::from(rec.width),
-                i64::from(rec.height),
-                rec.created_at_ms
-            ])
-            .map_err(|e| db_err("写入 session_attachments", e))?;
+pub(crate) fn persist_tool_attachment_sync(
+    conn: &mut Connection,
+    blobs: &BlobStorage,
+    session_id: &str,
+    message_seq: u64,
+    attachment: NewAttachment,
+    created_at_ms: i64,
+) -> Result<SessionAttachmentRecord, CoreError> {
+    let validated = validate_new_attachment(&attachment)?;
+    let sha256 = sha256_hex(&attachment.bytes);
+    let tx = conn
+        .transaction_with_behavior(TransactionBehavior::Immediate)
+        .map_err(|e| db_err("开启工具图片外置事务", e))?;
+
+    verify_session_exists_in_tx(&tx, session_id, "写入工具图片失败")?;
+
+    let existing_ids: HashSet<String> = {
+        let mut stmt = tx
+            .prepare(
+                "SELECT id FROM session_attachments WHERE session_id = ?1 AND origin = 'tool' AND message_seq = ?2",
+            )
+            .map_err(|e| db_err("查询同序号工具图片 ID", e))?;
+        let rows = stmt
+            .query_map(
+                params![
+                    session_id,
+                    u64_to_i64("attachment.message_seq", message_seq)?
+                ],
+                |r| r.get::<_, String>(0),
+            )
+            .map_err(|e| db_err("映射同序号工具图片 ID", e))?;
+        let mut set = HashSet::new();
+        for row in rows {
+            set.insert(row.map_err(|e| db_err("读取工具图片 ID", e))?);
+        }
+        set
+    };
+    let mut suffix = existing_ids.len();
+    let attachment_id = loop {
+        let candidate = format!("{session_id}:tool:{message_seq}:{suffix}");
+        if !existing_ids.contains(&candidate) {
+            break candidate;
+        }
+        suffix = suffix.saturating_add(1);
+    };
+
+    let record = SessionAttachmentRecord {
+        id: attachment_id,
+        session_id: session_id.to_owned(),
+        origin: AttachmentOrigin::Tool,
+        seq_no: None,
+        message_seq,
+        sha256,
+        filename: validated.filename,
+        media_type: validated.media_type,
+        byte_size: validated.byte_size,
+        width: validated.width,
+        height: validated.height,
+        created_at_ms,
+    };
+
+    let mut rollback = PendingBlobRollback::default();
+    if let Err(err) = blobs.write_blob_if_missing(
+        &record.sha256,
+        validated.format.extension(),
+        &attachment.bytes,
+        &mut rollback,
+    ) {
+        rollback.rollback(blobs);
+        return Err(err);
     }
-    drop(blob_stmt);
-    drop(att_stmt);
-    tx.execute(
-        "INSERT INTO messages (id, session_id, seq, role, message_json, created_at_ms) VALUES (?1, ?2, ?3, 'user', ?4, ?5)",
-        params![stored.id, stored.session_id, next_seq_raw, message_json, stored.created_at_ms],
-    )
-    .map_err(|e| db_err("写入用户消息", e))?;
-    tx.execute(
-        "UPDATE sessions SET updated_at_ms = MAX(updated_at_ms, ?1) WHERE id = ?2",
-        params![stored.created_at_ms, stored.session_id],
-    )
-    .map_err(|e| db_err("更新会话 updated_at_ms", e))?;
-    Ok(())
+
+    if let Err(err) = insert_blob_and_attachment_in_tx(&tx, &record) {
+        rollback.rollback(blobs);
+        return Err(err);
+    }
+    if let Err(err) = tx.commit() {
+        rollback.rollback(blobs);
+        return Err(db_err("提交工具图片外置事务", err));
+    }
+    Ok(record)
 }
 
 fn map_attachment_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<SessionAttachmentRecord> {
@@ -407,31 +464,46 @@ fn map_attachment_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<SessionAttach
             Box::new(std::io::Error::new(std::io::ErrorKind::InvalidData, msg)),
         )
     };
+    let origin_raw: String = row.get(2)?;
+    let origin = match origin_raw.as_str() {
+        "user" => AttachmentOrigin::User,
+        "tool" => AttachmentOrigin::Tool,
+        _ => return Err(to_err("origin 非法")),
+    };
+    let seq_no = row
+        .get::<_, Option<i64>>(3)?
+        .map(|val| u32::try_from(val).map_err(|_| to_err("seq_no 越界")))
+        .transpose()?;
     Ok(SessionAttachmentRecord {
         id: row.get(0)?,
         session_id: row.get(1)?,
-        seq_no: u32::try_from(row.get::<_, i64>(2)?).map_err(|_| to_err("seq_no 越界"))?,
-        message_seq: u64::try_from(row.get::<_, i64>(3)?)
+        origin,
+        seq_no,
+        message_seq: u64::try_from(row.get::<_, i64>(4)?)
             .map_err(|_| to_err("message_seq 越界"))?,
-        sha256: row.get(4)?,
-        filename: row.get(5)?,
-        media_type: row.get(6)?,
-        byte_size: u64::try_from(row.get::<_, i64>(7)?).map_err(|_| to_err("byte_size 越界"))?,
-        width: u32::try_from(row.get::<_, i64>(8)?).map_err(|_| to_err("width 越界"))?,
-        height: u32::try_from(row.get::<_, i64>(9)?).map_err(|_| to_err("height 越界"))?,
-        created_at_ms: row.get(10)?,
-        expired_at_ms: row.get(11)?,
+        sha256: row.get(5)?,
+        filename: row.get(6)?,
+        media_type: row.get(7)?,
+        byte_size: u64::try_from(row.get::<_, i64>(8)?).map_err(|_| to_err("byte_size 越界"))?,
+        width: u32::try_from(row.get::<_, i64>(9)?).map_err(|_| to_err("width 越界"))?,
+        height: u32::try_from(row.get::<_, i64>(10)?).map_err(|_| to_err("height 越界"))?,
+        created_at_ms: row.get(11)?,
     })
 }
 
-const ATTACHMENT_COLS: &str = "id, session_id, seq_no, message_seq, sha256, filename, media_type, byte_size, width, height, created_at_ms, expired_at_ms";
+const ATTACHMENT_COLS: &str = "id, session_id, origin, seq_no, message_seq, sha256, filename, media_type, byte_size, width, height, created_at_ms";
 
 pub(crate) fn list_session_attachments_sync(
     conn: &Connection,
     session_id: &str,
 ) -> Result<Vec<SessionAttachmentRecord>, CoreError> {
     let mut stmt = conn
-        .prepare(&format!("SELECT {ATTACHMENT_COLS} FROM session_attachments WHERE session_id = ?1 ORDER BY seq_no ASC"))
+        .prepare(&format!(
+            "SELECT {ATTACHMENT_COLS}
+             FROM session_attachments
+             WHERE session_id = ?1
+             ORDER BY CASE origin WHEN 'user' THEN 0 ELSE 1 END ASC, COALESCE(seq_no, 0) ASC, message_seq ASC, created_at_ms ASC, id ASC"
+        ))
         .map_err(|e| db_err("准备会话附件查询", e))?;
     let rows = stmt
         .query_map(params![session_id], map_attachment_row)
@@ -460,9 +532,6 @@ pub(crate) fn load_attachment_sync(
     let Some(record) = record else {
         return Ok(None);
     };
-    if record.expired_at_ms.is_some() {
-        return Ok(Some(AttachmentContent::Expired { record }));
-    }
     let blob_media: Option<String> = conn
         .query_row(
             "SELECT media_type FROM attachment_blobs WHERE sha256 = ?1",
@@ -479,127 +548,4 @@ pub(crate) fn load_attachment_sync(
         Some(bytes) => AttachmentContent::Active { record, bytes },
         None => AttachmentContent::Missing { record },
     }))
-}
-
-fn expire_session_attachments_in_tx(
-    tx: &Transaction<'_>,
-    sid: &str,
-    now_ms: i64,
-) -> Result<u64, CoreError> {
-    let changed = tx
-        .execute(
-            "UPDATE session_attachments SET expired_at_ms = ?1 WHERE session_id = ?2 AND expired_at_ms IS NULL",
-            params![now_ms, sid],
-        )
-        .map_err(|e| db_err("写附件过期墓碑", e))?;
-    Ok(u64::try_from(changed).unwrap_or(0))
-}
-
-pub(crate) fn cleanup_attachments_sync(
-    conn: &mut Connection,
-    blobs: &BlobStorage,
-    retention_days: u32,
-    max_total_bytes: u64,
-    running_session_ids: &[String],
-    now_ms: i64,
-) -> Result<AttachmentCleanupReport, CoreError> {
-    let running: HashSet<&str> = running_session_ids.iter().map(String::as_str).collect();
-    let tx = conn
-        .transaction_with_behavior(TransactionBehavior::Immediate)
-        .map_err(|e| db_err("开启附件清理事务", e))?;
-
-    let candidates: Vec<(String, i64)> = {
-        let mut stmt = tx
-            .prepare(
-                "SELECT s.id, s.updated_at_ms FROM sessions s
-                 WHERE EXISTS (SELECT 1 FROM session_attachments sa WHERE sa.session_id = s.id AND sa.expired_at_ms IS NULL)
-                 ORDER BY s.updated_at_ms ASC, s.created_at_ms ASC, s.id ASC",
-            )
-            .map_err(|e| db_err("准备待清理会话查询", e))?;
-        let rows = stmt
-            .query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?)))
-            .map_err(|e| db_err("执行待清理会话查询", e))?;
-        let mut list = Vec::new();
-        for row in rows {
-            let pair = row.map_err(|e| db_err("读取待清理会话", e))?;
-            if !running.contains(pair.0.as_str()) {
-                list.push(pair);
-            }
-        }
-        list
-    };
-
-    let mut expired_attachments = 0u64;
-    let mut evicted_sessions = HashSet::new();
-    if retention_days > 0 {
-        let ttl_ms = i128::from(retention_days) * 86_400_000_i128;
-        for (sid, updated_at_ms) in &candidates {
-            if i128::from(now_ms) - i128::from(*updated_at_ms) > ttl_ms {
-                expired_attachments = expired_attachments
-                    .saturating_add(expire_session_attachments_in_tx(&tx, sid, now_ms)?);
-                evicted_sessions.insert(sid.as_str());
-            }
-        }
-    }
-
-    let mut reclaimed = reclaim_unreferenced_blobs_in_tx(&tx)?;
-    let total_raw: i64 = tx
-        .query_row(
-            "SELECT COALESCE(SUM(byte_size), 0) FROM attachment_blobs",
-            [],
-            |r| r.get(0),
-        )
-        .map_err(|e| db_err("统计活跃附件总大小", e))?;
-    let mut total_bytes = i64_to_u64("SUM(attachment_blobs.byte_size)", total_raw)?;
-
-    for (sid, _) in &candidates {
-        if total_bytes <= max_total_bytes {
-            break;
-        }
-        if evicted_sessions.contains(sid.as_str()) {
-            continue;
-        }
-        expired_attachments =
-            expired_attachments.saturating_add(expire_session_attachments_in_tx(&tx, sid, now_ms)?);
-        let newly_reclaimed = reclaim_unreferenced_blobs_in_tx(&tx)?;
-        for item in &newly_reclaimed {
-            total_bytes = total_bytes.saturating_sub(item.byte_size);
-        }
-        reclaimed.extend(newly_reclaimed);
-    }
-
-    let (active_filenames, active_sha256s) = collect_active_blobs_in_tx(&tx)?;
-    tx.commit().map_err(|e| db_err("提交附件清理事务", e))?;
-
-    let deleted_blobs = u64::try_from(reclaimed.len()).unwrap_or(u64::MAX);
-    let reclaimed_bytes = reclaimed.iter().map(|b| b.byte_size).sum();
-    blobs.remove_blobs(&reclaimed);
-    let deleted_orphan_files = blobs.sweep_orphans(&active_filenames, &active_sha256s)?;
-
-    Ok(AttachmentCleanupReport {
-        expired_attachments,
-        deleted_blobs,
-        reclaimed_bytes,
-        deleted_orphan_files,
-    })
-}
-
-fn collect_active_blobs_in_tx(
-    tx: &Transaction<'_>,
-) -> Result<(HashSet<String>, HashSet<String>), CoreError> {
-    let mut stmt = tx
-        .prepare("SELECT sha256, media_type FROM attachment_blobs")
-        .map_err(|e| db_err("查询剩余活跃附件", e))?;
-    let rows = stmt
-        .query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))
-        .map_err(|e| db_err("映射剩余活跃附件", e))?;
-    let mut names = HashSet::new();
-    let mut hashes = HashSet::new();
-    for row in rows {
-        let (sha256, media_type) = row.map_err(|e| db_err("读取剩余活跃附件行", e))?;
-        let ext = ext_from_media_type(&sha256, &media_type)?;
-        names.insert(blob_filename(&sha256, ext));
-        hashes.insert(sha256);
-    }
-    Ok((names, hashes))
 }

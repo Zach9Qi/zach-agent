@@ -45,9 +45,8 @@ pub use provider_presets::{
     find_provider_preset, list_provider_preset_dtos, resolve_connection_spec,
 };
 pub use settings_config::{
-    AppSettingsConfig, DEFAULT_ATTACHMENT_RETENTION_DAYS, MAX_ATTACHMENT_RETENTION_DAYS,
-    MAX_MAX_STEPS, MIN_MAX_STEPS, load_settings_config_or_default, save_settings_config_atomic,
-    validate_app_settings_config, validate_attachment_retention_days,
+    AppSettingsConfig, MAX_MAX_STEPS, MIN_MAX_STEPS, load_settings_config_or_default,
+    save_settings_config_atomic, validate_app_settings_config,
     validate_auto_compact_threshold_percent, validate_max_steps,
     validate_universal_reasoning_effort,
 };

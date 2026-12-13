@@ -109,26 +109,6 @@ export const GENERAL_TERMINAL_KEYWORDS = [
   "general",
 ].join(" ");
 
-export const GENERAL_ATTACHMENT_KEYWORDS = [
-  "通用",
-  "图片附件",
-  "图片保留期限",
-  "保留期限",
-  "保留天数",
-  "附件保留",
-  "图片",
-  "附件",
-  "7 天",
-  "30 天",
-  "90 天",
-  "永久保留",
-  "attachment",
-  "image",
-  "retention",
-  "attachmentRetentionDays",
-  "general",
-].join(" ");
-
 // 静态界面控件与标签关键词：每项由 settings-index.test.ts 守卫核对真实存在于设置域非测试源码中。
 export const PROVIDERS_UI_KEYWORDS = [
   "模型广场",
@@ -341,7 +321,6 @@ export interface SettingsSearchMatch {
   generalAppearance: boolean;
   generalExecution: boolean;
   generalCompaction: boolean;
-  generalAttachment: boolean;
   generalTerminal: boolean;
   providers: boolean;
   securityMode: boolean;
@@ -361,7 +340,6 @@ export function evaluateSettingsSearch(
       generalAppearance: true,
       generalExecution: true,
       generalCompaction: true,
-      generalAttachment: true,
       generalTerminal: true,
       providers: true,
       securityMode: true,
@@ -374,13 +352,11 @@ export function evaluateSettingsSearch(
   const generalAppearance = matchesQuery(query, GENERAL_APPEARANCE_KEYWORDS);
   const generalExecution = matchesQuery(query, GENERAL_EXECUTION_KEYWORDS);
   const generalCompaction = matchesQuery(query, GENERAL_COMPACTION_KEYWORDS);
-  const generalAttachment = matchesQuery(query, GENERAL_ATTACHMENT_KEYWORDS);
   const generalTerminal = matchesQuery(query, GENERAL_TERMINAL_KEYWORDS);
   const general =
     generalAppearance ||
     generalExecution ||
     generalCompaction ||
-    generalAttachment ||
     generalTerminal;
   const providers =
     matchesQuery(query, PROVIDERS_SECTION_KEYWORDS) ||
@@ -404,7 +380,6 @@ export function evaluateSettingsSearch(
     generalAppearance,
     generalExecution,
     generalCompaction,
-    generalAttachment,
     generalTerminal,
     providers,
     securityMode,

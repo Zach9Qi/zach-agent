@@ -37,7 +37,7 @@ import {
 const MAX_DATA_URL_CACHE = 64;
 
 interface CachedEntry {
-  status: "active" | "expired" | "missing";
+  status: "active" | "missing";
   dataUrl: string | null;
 }
 
@@ -48,7 +48,7 @@ function useEnsureAttachmentData(
   ensure: (att: SessionAttachmentDto) => void,
 ) {
   useEffect(() => {
-    if (attachment && attachment.expiredAtMs === undefined) ensure(attachment);
+    if (attachment) ensure(attachment);
   }, [attachment, ensure]);
 }
 
@@ -103,7 +103,7 @@ export function AttachmentProvider({
 
   const ensureAttachmentData = useCallback(
     (att: SessionAttachmentDto) => {
-      if (att.expiredAtMs !== undefined || !sessionId) return;
+      if (!sessionId) return;
       const reqKey = `${sessionId}:${att.id}`;
       if (requestedRef.current.has(reqKey)) return;
       requestedRef.current.add(reqKey);
@@ -140,7 +140,6 @@ export function AttachmentProvider({
 
   const getCachedDataUrl = useCallback(
     (att: SessionAttachmentDto) => {
-      if (att.expiredAtMs !== undefined) return { status: "expired" as const, dataUrl: null };
       return cacheEntries[att.id] ?? { status: "loading" as const, dataUrl: null };
     },
     [cacheEntries],
@@ -150,11 +149,14 @@ export function AttachmentProvider({
     setHoveredState({ sessionId: sessionIdRef.current, seqNo });
   }, []);
 
-  const openLightbox = useCallback((att: SessionAttachmentDto) => {
-    if (att.expiredAtMs === undefined) {
-      setLightboxState({ sessionId: sessionIdRef.current, att });
-    }
-  }, []);
+  const openLightbox = useCallback(
+    (att: SessionAttachmentDto) => {
+      if (cacheEntries[att.id]?.status !== "missing") {
+        setLightboxState({ sessionId: sessionIdRef.current, att });
+      }
+    },
+    [cacheEntries],
+  );
 
   const closeLightbox = useCallback(() => {
     setLightboxState({ sessionId: sessionIdRef.current, att: null });
@@ -202,7 +204,7 @@ export function AttachmentProvider({
         footer={
           activeLightbox ? (
             <div className="flex items-center justify-end gap-2">
-              {onReferenceHistoryAttachment && activeLightbox.expiredAtMs === undefined && (
+              {onReferenceHistoryAttachment && lightboxData?.status === "active" && (
                 <Button
                   variant="outline"
                   size="sm"
@@ -231,7 +233,7 @@ export function AttachmentProvider({
               />
             ) : (
               <p className="text-ui text-fg-secondary">
-                {lightboxData?.status === "loading" ? "正在加载图片…" : "本地图片已清理或不可用"}
+                {lightboxData?.status === "loading" ? "正在加载图片…" : "本地图片已清理或缺失"}
               </p>
             )}
           </div>
@@ -242,25 +244,33 @@ export function AttachmentProvider({
 }
 
 export function ImageRefChip({ seqNo, container }: { seqNo: number; container: "user" | "assistant" }) {
-  const { attachmentsBySeqNo, hoveredSeqNo, setHoveredSeqNo, openLightbox } = useAttachmentUi();
+  const {
+    attachmentsBySeqNo,
+    hoveredSeqNo,
+    setHoveredSeqNo,
+    openLightbox,
+    ensureAttachmentData,
+    getCachedDataUrl,
+  } = useAttachmentUi();
   const att = attachmentsBySeqNo.get(seqNo);
+  useEnsureAttachmentData(att, ensureAttachmentData);
   if (!att) return <>#{seqNo}</>;
-  const expired = att.expiredAtMs !== undefined;
+  const missing = getCachedDataUrl(att).status === "missing";
   const highlighted = hoveredSeqNo === seqNo;
   const sharedProps = {
     type: "button" as const,
     "data-image-ref-chip": seqNo,
     "data-image-ref-container": container,
     "data-image-ref-active": highlighted ? "true" : undefined,
-    "aria-label": expired
-      ? `图片 #${seqNo} ${att.filename}（已清理）`
+    "aria-label": missing
+      ? `图片 #${seqNo} ${att.filename}（已清理或缺失）`
       : `查看图片 #${seqNo} ${att.filename}`,
-    "aria-disabled": expired || undefined,
-    title: expired ? `#${seqNo} ${att.filename} · 已清理` : `#${seqNo} ${att.filename}`,
+    "aria-disabled": missing || undefined,
+    title: missing ? `#${seqNo} ${att.filename} · 已清理或缺失` : `#${seqNo} ${att.filename}`,
     onMouseEnter: () => setHoveredSeqNo(seqNo),
     onMouseLeave: () => setHoveredSeqNo(null),
     onClick: () => {
-      if (!expired) openLightbox(att);
+      if (!missing) openLightbox(att);
     },
   };
   const baseClass =
@@ -270,7 +280,7 @@ export function ImageRefChip({ seqNo, container }: { seqNo: number; container: "
     return (
       <button
         {...sharedProps}
-        className={cn(baseClass, expired && "cursor-default", "border-accent-border bg-accent-soft text-accent")}
+        className={cn(baseClass, missing && "cursor-default", "border-accent-border bg-accent-soft text-accent")}
       >
         #{seqNo}
       </button>
@@ -282,7 +292,7 @@ export function ImageRefChip({ seqNo, container }: { seqNo: number; container: "
       {...sharedProps}
       className={cn(
         baseClass,
-        expired && "cursor-default",
+        missing && "cursor-default",
         container === "user"
           ? highlighted
             ? "border-accent bg-surface-raised text-accent"
@@ -299,12 +309,13 @@ function MessageAttachmentTile({ attachment }: { attachment: SessionAttachmentDt
   const { hoveredSeqNo, setHoveredSeqNo, openLightbox, ensureAttachmentData, getCachedDataUrl } = useAttachmentUi();
   useEnsureAttachmentData(attachment, ensureAttachmentData);
   const highlighted = hoveredSeqNo === attachment.seqNo;
+  const { status, dataUrl } = getCachedDataUrl(attachment);
 
-  if (attachment.expiredAtMs !== undefined) {
+  if (status === "missing") {
     return (
       <span
         data-attachment-seq={attachment.seqNo}
-        data-attachment-expired="true"
+        data-attachment-missing="true"
         data-attachment-highlighted={highlighted ? "true" : undefined}
         onMouseEnter={() => setHoveredSeqNo(attachment.seqNo)}
         onMouseLeave={() => setHoveredSeqNo(null)}
@@ -315,13 +326,11 @@ function MessageAttachmentTile({ attachment }: { attachment: SessionAttachmentDt
       >
         <ImageOff size={14} strokeWidth={1.6} aria-hidden className="shrink-0" />
         <span className="max-w-[220px] truncate font-mono">
-          #{attachment.seqNo} {attachment.filename} · 已清理
+          #{attachment.seqNo} {attachment.filename} · 已清理或缺失
         </span>
       </span>
     );
   }
-
-  const { dataUrl } = getCachedDataUrl(attachment);
   return (
     <button
       type="button"
@@ -437,7 +446,8 @@ export function ComposerAttachmentStrip({
 function CandidateThumb({ item }: { item: AttachmentMentionCandidate }) {
   const { ensureAttachmentData, getCachedDataUrl } = useAttachmentUi();
   useEnsureAttachmentData(item.attachment, ensureAttachmentData);
-  if (item.expired) {
+  const missing = item.missing || (item.attachment ? getCachedDataUrl(item.attachment).status === "missing" : false);
+  if (missing) {
     return (
       <span className="flex size-7 shrink-0 items-center justify-center rounded-xs bg-surface-subtle">
         <ImageOff size={13} strokeWidth={1.6} aria-hidden className="text-fg-tertiary" />
@@ -535,7 +545,7 @@ export function ImageReferencePopover({
               <span className="font-mono text-ui font-medium text-fg">#{item.seqNo}</span>
               <span className="min-w-0 flex-1 truncate text-ui text-fg-secondary">{item.filename}</span>
               <span className="shrink-0 text-meta text-fg-secondary">
-                {item.expired ? "已清理" : item.kind === "pending" ? "待发送" : "历史"}
+                {item.missing ? "已清理或缺失" : item.kind === "pending" ? "待发送" : "历史"}
               </span>
             </button>
           ))}

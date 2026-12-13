@@ -1,6 +1,9 @@
 //! `InMemoryStorage` 文件快照记录与会话级原子回退截断实现。
 
-use agent_core::{CoreError, FileSnapshotRecord, SessionRecord, read_unpoisoned, write_unpoisoned};
+use agent_core::{
+    AttachmentOrigin, ContentBlock, CoreError, FileSnapshotRecord, Role, SessionRecord,
+    read_unpoisoned, write_unpoisoned,
+};
 
 use super::attachments::reclaim_unreferenced_memory_blobs;
 use super::{InMemoryStorage, validate_non_empty_id};
@@ -94,6 +97,33 @@ impl InMemoryStorage {
             atts.retain(|a| a.message_seq < from_seq);
         }
         reclaim_unreferenced_memory_blobs(&mut guard);
+        let max_att_seq_no = guard
+            .session_attachments
+            .get(session_id)
+            .and_then(|atts| {
+                atts.iter()
+                    .filter(|a| a.origin == AttachmentOrigin::User)
+                    .filter_map(|a| a.seq_no)
+                    .max()
+            })
+            .unwrap_or(0);
+        let max_msg_seq_no = guard
+            .messages
+            .get(session_id)
+            .and_then(|msgs| {
+                msgs.iter()
+                    .filter(|m| m.message.role == Role::User)
+                    .flat_map(|m| m.message.content.iter())
+                    .filter_map(|b| match b {
+                        ContentBlock::ImageRef { seq_no, .. } => Some(*seq_no),
+                        _ => None,
+                    })
+                    .max()
+            })
+            .unwrap_or(0);
+        guard
+            .attachment_seq_counters
+            .insert(session_id.to_owned(), max_att_seq_no.max(max_msg_seq_no));
         if let Some(traces) = guard.traces.get_mut(session_id) {
             traces.retain(|t| t.turn_seq < from_turn_seq);
         }

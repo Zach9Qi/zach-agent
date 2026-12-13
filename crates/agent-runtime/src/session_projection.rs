@@ -7,9 +7,9 @@
 use std::collections::HashMap;
 
 use agent_core::{
-    CompactionRecord, ContentBlock, Role, RunOutcome, SessionAttachmentRecord, SessionRecord,
-    StopReason, StoredMessage, ToolOutput, TraceEntry, TraceStepStatus, TraceToolStatus,
-    TurnOutcomeRecord,
+    AttachmentOrigin, CompactionRecord, ContentBlock, Role, RunOutcome, SessionAttachmentRecord,
+    SessionRecord, StopReason, StoredMessage, ToolOutput, TraceEntry, TraceStepStatus,
+    TraceToolStatus, TurnOutcomeRecord,
 };
 
 use crate::dto::{
@@ -91,6 +91,7 @@ pub fn project_session_detail_with_attachments(
 ) -> SessionDetailDto {
     let attachments_by_id: HashMap<&str, &SessionAttachmentRecord> = attachments
         .iter()
+        .filter(|att| att.origin == AttachmentOrigin::User)
         .map(|att| (att.id.as_str(), att))
         .collect();
     let mut sorted: Vec<&StoredMessage> = stored_messages.iter().collect();
@@ -156,11 +157,29 @@ pub fn project_session_detail_with_attachments(
                 .filter_map(|block| match block {
                     ContentBlock::ImageRef {
                         attachment_id,
+                        seq_no,
+                        filename,
+                        media_type,
+                        byte_size,
+                        width,
+                        height,
                         reattached: false,
-                        ..
-                    } => attachments_by_id
-                        .get(attachment_id.as_str())
-                        .map(|rec| SessionAttachmentDto::from(*rec)),
+                    } => Some(
+                        attachments_by_id
+                            .get(attachment_id.as_str())
+                            .map(|rec| SessionAttachmentDto::from(*rec))
+                            .unwrap_or_else(|| SessionAttachmentDto {
+                                id: attachment_id.clone(),
+                                seq_no: *seq_no,
+                                message_seq: user.seq,
+                                filename: filename.clone(),
+                                media_type: media_type.clone(),
+                                byte_size: *byte_size,
+                                width: *width,
+                                height: *height,
+                                created_at_ms: user.created_at_ms,
+                            }),
+                    ),
                     _ => None,
                 })
                 .collect();

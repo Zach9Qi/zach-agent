@@ -1,4 +1,4 @@
-//! 图片附件、安全本地选图/拖放推送与保留期设置 DTO（契约见 ADR-0030）。
+//! 图片附件及安全本地选图/拖放推送 DTO（契约见 ADR-0030）。
 
 use std::fmt;
 
@@ -29,7 +29,7 @@ impl fmt::Debug for ImageAttachmentInput {
     }
 }
 
-/// 持久化会话图片附件元数据 DTO（不含原图字节与 `expiredAtMs: null`）。
+/// 持久化会话图片附件元数据 DTO（不含原图字节）。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 #[cfg_attr(
@@ -50,16 +50,13 @@ pub struct SessionAttachmentDto {
     pub height: u32,
     #[cfg_attr(feature = "ts-export", ts(type = "number"))]
     pub created_at_ms: i64,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[cfg_attr(feature = "ts-export", ts(optional, type = "number"))]
-    pub expired_at_ms: Option<i64>,
 }
 
 impl From<&SessionAttachmentRecord> for SessionAttachmentDto {
     fn from(record: &SessionAttachmentRecord) -> Self {
         Self {
             id: record.id.clone(),
-            seq_no: record.seq_no,
+            seq_no: record.seq_no.unwrap_or(0),
             message_seq: record.message_seq,
             filename: record.filename.clone(),
             media_type: record.media_type.clone(),
@@ -67,7 +64,6 @@ impl From<&SessionAttachmentRecord> for SessionAttachmentDto {
             width: record.width,
             height: record.height,
             created_at_ms: record.created_at_ms,
-            expired_at_ms: record.expired_at_ms,
         }
     }
 }
@@ -91,7 +87,7 @@ pub struct GetAttachmentDataInput {
     pub attachment_id: String,
 }
 
-/// 附件原件在本地存储的可用状态。
+/// 附件原件在本地存储的可用状态（二态：活跃或已清理缺失）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 #[cfg_attr(
@@ -101,7 +97,6 @@ pub struct GetAttachmentDataInput {
 )]
 pub enum AttachmentDataStatusDto {
     Active,
-    Expired,
     Missing,
 }
 
@@ -212,16 +207,4 @@ pub enum ImageDropEventDto {
         #[cfg_attr(feature = "ts-export", ts(optional, as = "Option<Vec<String>>"))]
         errors: Vec<String>,
     },
-}
-
-/// 更新全局图片附件保留天数的入参（`0..=365`，`0` 表示永久保留）。
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-#[cfg_attr(
-    feature = "ts-export",
-    derive(ts_rs::TS),
-    ts(export, export_to = "provider/")
-)]
-pub struct SetAttachmentRetentionDaysInput {
-    pub retention_days: u32,
 }

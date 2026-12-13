@@ -301,10 +301,6 @@ fn all_acl_command_fixtures() -> Vec<(&'static str, Value)> {
         ),
         ("pick_image_files", json!({ "input": {} })),
         ("watch_image_drops", json!({ "onEvent": "__CHANNEL__:4" })),
-        (
-            "set_attachment_retention_days",
-            json!({ "input": { "retentionDays": 30 } }),
-        ),
         ("terminal_create", json!({ "input": {} })),
         (
             "terminal_attach",
@@ -538,21 +534,6 @@ fn assert_acl_allows_terminal_and_policy_commands(
 fn assert_acl_allows_attachment_and_retention_commands(
     main_window: &tauri::WebviewWindow<tauri::test::MockRuntime>,
 ) {
-    let retention_dto: RuntimeStatusDto = invoke_local_ok(
-        main_window,
-        "set_attachment_retention_days",
-        json!({ "input": { "retentionDays": 90 } }),
-    );
-    assert_eq!(retention_dto.attachment_retention_days, 90);
-    assert_eq!(
-        invoke_local_business_err_code(
-            main_window,
-            "set_attachment_retention_days",
-            json!({ "input": { "retentionDays": 366 } }),
-        ),
-        "INVALID_INPUT"
-    );
-
     assert_eq!(
         invoke_local_business_err_code(
             main_window,

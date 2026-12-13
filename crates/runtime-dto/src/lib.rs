@@ -25,7 +25,7 @@ pub use approval::{
 pub use attachments::{
     AttachmentDataDto, AttachmentDataStatusDto, GetAttachmentDataInput, ImageAttachmentInput,
     ImageDropEventDto, PickImageFilesInput, PickedImageFileDto, PickedImageFilesDto,
-    SessionAttachmentDto, SetAttachmentRetentionDaysInput,
+    SessionAttachmentDto,
 };
 pub use common::{
     AppInfo, IpcError, IpcErrorCode, PlatformDto, non_blank_model, redact_sensitive_text,

@@ -8,9 +8,10 @@ pub use crate::compaction::{
     ContextUsageSource, LastStepUsage,
 };
 pub use crate::records::{
-    AttachmentCleanupReport, AttachmentContent, CapturedFileChange, FileSnapshotPreState,
-    FileSnapshotRecord, NewAttachment, SessionAttachmentRecord, SessionRecord, StoredMessage,
-    TraceEntry, TraceStepStatus, TraceToolRecord, TraceToolStatus, TurnOutcomeRecord,
+    AttachmentCleanupReport, AttachmentContent, AttachmentOrigin, CapturedFileChange,
+    FileSnapshotPreState, FileSnapshotRecord, NewAttachment, SessionAttachmentRecord,
+    SessionRecord, StoredMessage, TraceEntry, TraceStepStatus, TraceToolRecord, TraceToolStatus,
+    TurnOutcomeRecord,
 };
 
 /// 上游模型协议类别，用于标记不透明推理载荷的来源并在跨协议切换时鉴权。
@@ -208,6 +209,12 @@ pub enum ContentBlock {
         seq_no: u32,
         filename: String,
         media_type: String,
+        #[serde(default)]
+        byte_size: u64,
+        #[serde(default)]
+        width: u32,
+        #[serde(default)]
+        height: u32,
         #[serde(default, skip_serializing_if = "is_false")]
         reattached: bool,
     },

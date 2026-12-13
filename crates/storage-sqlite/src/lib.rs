@@ -4,6 +4,7 @@
 //! 将同步 `rusqlite` I/O 卸载至阻塞线程池，使用 `BEGIN IMMEDIATE` 事务保证批量写入与
 //! `sessions.updated_at_ms` 同步更新的原子性，并在 `append_traces` 与 `record_turn_outcome` 落盘前强制脱敏敏感信息。
 
+mod attachment_cleanup;
 mod attachments;
 mod compactions;
 mod costs;
@@ -33,8 +34,9 @@ use rusqlite::Connection;
 use serde_json::Value;
 use tokio::sync::Mutex;
 
+use crate::attachment_cleanup::cleanup_attachments_sync;
 use crate::attachments::{
-    BlobStorage, cleanup_attachments_sync, list_session_attachments_sync, load_attachment_sync,
+    BlobStorage, list_session_attachments_sync, load_attachment_sync, persist_tool_attachment_sync,
     persist_user_message_with_attachments_sync,
 };
 
@@ -487,6 +489,31 @@ impl Storage for SqliteStorage {
         })
     }
 
+    fn persist_tool_attachment<'a>(
+        &'a self,
+        session_id: &'a str,
+        message_seq: u64,
+        attachment: NewAttachment,
+        created_at_ms: i64,
+    ) -> BoxFuture<'a, Result<SessionAttachmentRecord, CoreError>> {
+        Box::pin(async move {
+            validate_non_empty("session_id", session_id)?;
+            let sid = session_id.to_owned();
+            let blobs = self.blobs.clone();
+            self.run_blocking("persist_tool_attachment", move |conn| {
+                persist_tool_attachment_sync(
+                    conn,
+                    &blobs,
+                    &sid,
+                    message_seq,
+                    attachment,
+                    created_at_ms,
+                )
+            })
+            .await
+        })
+    }
+
     fn list_session_attachments<'a>(
         &'a self,
         session_id: &'a str,
@@ -521,23 +548,14 @@ impl Storage for SqliteStorage {
 
     fn cleanup_attachments<'a>(
         &'a self,
-        retention_days: u32,
         max_total_bytes: u64,
         running_session_ids: &'a [String],
-        now_ms: i64,
     ) -> BoxFuture<'a, Result<AttachmentCleanupReport, CoreError>> {
         Box::pin(async move {
             let running = running_session_ids.to_vec();
             let blobs = self.blobs.clone();
             self.run_blocking("cleanup_attachments", move |conn| {
-                cleanup_attachments_sync(
-                    conn,
-                    &blobs,
-                    retention_days,
-                    max_total_bytes,
-                    &running,
-                    now_ms,
-                )
+                cleanup_attachments_sync(conn, &blobs, max_total_bytes, &running)
             })
             .await
         })

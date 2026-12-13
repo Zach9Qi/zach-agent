@@ -10,7 +10,7 @@ import type {
 
 export type AttachmentDataDto = { status: AttachmentDataStatus; dataUrl?: string };
 
-export type AttachmentDataStatus = "active" | "expired" | "missing";
+export type AttachmentDataStatus = "active" | "missing";
 
 export type CancelRunAck = { accepted: boolean };
 
@@ -185,7 +185,6 @@ export type SessionAttachmentDto = {
   width: number;
   height: number;
   createdAtMs: number;
-  expiredAtMs?: number;
 };
 
 export type SessionCompactionDto = {

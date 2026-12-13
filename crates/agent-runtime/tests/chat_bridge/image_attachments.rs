@@ -6,7 +6,7 @@ use agent_runtime::{
     AttachmentDataStatusDto, AuthModeDto, CancelRunInput, ChatMessageRoleDto, ChatRuntime,
     ChatStreamEvent, CompactSessionInput, GetAttachmentDataInput, ImageAttachmentInput,
     InMemoryStorage, IpcErrorCode, ModelOverrideDto, RewindSessionInput, RunFinishedOutcomeDto,
-    SaveProviderProfileInput, SendMessageInput, SessionIdInput, SetAttachmentRetentionDaysInput,
+    SaveProviderProfileInput, SendMessageInput, SessionIdInput,
 };
 use serde_json::Value;
 use tokio::sync::Notify;
@@ -437,30 +437,105 @@ async fn cross_compaction_reattach_prefix_stability_non_vision_guard_and_retenti
 }
 
 #[tokio::test]
-async fn set_attachment_retention_days_and_cleanup_work() {
-    let tmp = temp_dir("img-retention");
+async fn lru_cleaned_attachment_preserves_history_projection_and_returns_missing_status() {
+    let tmp = temp_dir("img-lru-missing");
     let storage = Arc::new(InMemoryStorage::new());
     let driver = Arc::new(MemoryDriver::default());
-    let creds = Arc::new(TestCredentialStore::with_driver("img-retention", driver));
+    let creds = Arc::new(TestCredentialStore::with_driver("img-lru-missing", driver));
+    let (base_url, _) = spawn_http_server(vec![
+        MockReply::sse(anthropic_sse_text("ok1")),
+        MockReply::sse(anthropic_sse_text("ok2")),
+    ])
+    .await;
     let runtime = Arc::new(
         ChatRuntime::with_components(tmp.config_dir(), creds, no_proxy_client())
             .unwrap()
             .with_storage(Arc::clone(&storage) as Arc<dyn Storage>),
     );
-    let status = runtime
-        .set_attachment_retention_days(SetAttachmentRetentionDaysInput { retention_days: 90 })
+    runtime
+        .save_provider_profile(anthropic_profile_input(
+            TEST_MODEL,
+            base_url,
+            AuthModeDto::ApiKey,
+            Some(SecretString::new("sk-ant-valid-lru")),
+            false,
+        ))
         .await
         .unwrap();
-    assert_eq!(status.attachment_retention_days, 90);
-    assert!(
-        runtime
-            .set_attachment_retention_days(SetAttachmentRetentionDaysInput {
-                retention_days: 366
-            })
-            .await
-            .is_err()
+
+    let (s1, c1) = capture_channel(None);
+    let ack1 = runtime
+        .send_message(
+            SendMessageInput {
+                session_id: None,
+                content: "历史截图".into(),
+                attachments: vec![sample_png_input("legacy.png")],
+                ..Default::default()
+            },
+            s1,
+        )
+        .await
+        .unwrap();
+    c1.wait_finished().await;
+
+    let (s2, c2) = capture_channel(None);
+    let ack2 = runtime
+        .send_message(
+            SendMessageInput {
+                session_id: None,
+                content: "另一会话".into(),
+                attachments: Vec::new(),
+                ..Default::default()
+            },
+            s2,
+        )
+        .await
+        .unwrap();
+    c2.wait_finished().await;
+
+    // 通过 LRU 直接删除 session_attachments 引用行，模拟历史附件已被空间配额清理
+    let report = storage.cleanup_attachments(0, &[]).await.unwrap();
+    assert_eq!(report.deleted_attachments, 1);
+
+    let detail = runtime
+        .get_session_detail(SessionIdInput {
+            session_id: ack1.session_id.clone(),
+        })
+        .await
+        .unwrap();
+    assert_eq!(detail.messages[0].attachments.len(), 1);
+    assert_eq!(detail.messages[0].attachments[0].id, ack1.attachments[0].id);
+    assert_eq!(detail.messages[0].attachments[0].seq_no, 1);
+    assert_eq!(detail.messages[0].attachments[0].filename, "legacy.png");
+    assert_eq!(detail.messages[0].attachments[0].byte_size, 70);
+    assert_eq!(
+        (
+            detail.messages[0].attachments[0].width,
+            detail.messages[0].attachments[0].height
+        ),
+        (1, 1)
     );
-    let _ = runtime.cleanup_attachments_now(1_000_000).await.unwrap();
+
+    let data = runtime
+        .get_attachment_data(GetAttachmentDataInput {
+            session_id: ack1.session_id.clone(),
+            attachment_id: ack1.attachments[0].id.clone(),
+        })
+        .await
+        .unwrap();
+    assert_eq!(data.status, AttachmentDataStatusDto::Missing);
+    assert!(data.data_url.is_none());
+
+    let cross_err = runtime
+        .get_attachment_data(GetAttachmentDataInput {
+            session_id: ack2.session_id,
+            attachment_id: ack1.attachments[0].id.clone(),
+        })
+        .await
+        .unwrap_err();
+    assert_eq!(cross_err.code, IpcErrorCode::InvalidInput);
+
+    let _ = runtime.cleanup_attachments_now().await.unwrap();
 }
 
 #[tokio::test]

@@ -259,7 +259,7 @@ describe("图片预处理纯函数：Canvas 缩放、Alpha/GIF 保留与 10 张/
 describe("#N 预测、纯图提交、乐观合并、分词边界与非视觉守卫", () => {
   it("支持纯图提交、#N 续编、乐观气泡附件与标题回退，且按定界精确切分 #N", () => {
     const att1 = makeAttachment({ id: "a1", seqNo: 1, filename: "diagram.png" });
-    const att3 = makeAttachment({ id: "a3", seqNo: 3, filename: "error.png", expiredAtMs: 1_700_000_001_000 });
+    const att3 = makeAttachment({ id: "a3", seqNo: 3, filename: "error.png" });
     expect(nextAttachmentSeqNo([att1, att3])).toBe(4);
 
     const imageOnlyDraft: ComposerDraft = { commandId: null, text: "   ", attachments: [makePending(1)] };
@@ -299,8 +299,8 @@ describe("#N 预测、纯图提交、乐观合并、分词边界与非视觉守�
 
     expect(extractAttachmentMention(plainDraft("看 @dia"), 6)).toEqual({ start: 2, end: 6, query: "dia" });
     expect(extractAttachmentMention(plainDraft("user@example.com"), 16)).toBeNull();
-    const candidates = buildAttachmentCandidates([att1, att3], [makePending(1)], "");
-    expect(candidates.map((c) => [c.kind, c.seqNo, c.expired])).toEqual([
+    const candidates = buildAttachmentCandidates([att1, att3], [makePending(1)], "", new Set(["a3"]));
+    expect(candidates.map((c) => [c.kind, c.seqNo, c.missing])).toEqual([
       ["history", 1, false],
       ["history", 3, true],
       ["pending", 4, false],
@@ -308,9 +308,9 @@ describe("#N 预测、纯图提交、乐观合并、分词边界与非视觉守�
     expect(pruneRemovedReferencedIds("只保留 #1", ["a1", "a3"], [att1, att3])).toEqual(["a1"]);
   });
 
-  it("非视觉模型（supportsVision === false）拦截新图与未过期旧图引用，放行纯文本追问与未知模型", () => {
+  it("非视觉模型（supportsVision === false）拦截新图与可用旧图引用，放行已缺失旧图引用、纯文本追问与未知模型", () => {
     const attActive = makeAttachment({ id: "a1", seqNo: 1 });
-    const attExpired = makeAttachment({ id: "a2", seqNo: 2, expiredAtMs: 1234 });
+    const attMissing = makeAttachment({ id: "a2", seqNo: 2 });
     const noVisionStatus: RuntimeStatusDto = {
       ...readyStatus,
       profiles: readyStatus.profiles.map((p) =>
@@ -321,13 +321,13 @@ describe("#N 预测、纯图提交、乐观合并、分词边界与非视觉守�
     };
     expect(isActiveModelVisionBlocked(noVisionStatus, 1, [], [attActive])).toBe(true);
     expect(isActiveModelVisionBlocked(noVisionStatus, 0, ["a1"], [attActive])).toBe(true);
-    expect(isActiveModelVisionBlocked(noVisionStatus, 0, ["a2"], [attActive, attExpired])).toBe(false);
+    expect(isActiveModelVisionBlocked(noVisionStatus, 0, ["a2"], [attActive, attMissing], new Set(["a2"]))).toBe(false);
     expect(isActiveModelVisionBlocked(noVisionStatus, 0, [], [attActive])).toBe(false);
     expect(isActiveModelVisionBlocked(readyStatus, 1, ["a1"], [attActive])).toBe(false);
   });
 });
 
-describe("ChatWorkspace 多模态交互：@/# 浮层、跳过 code/pre/a、双向高亮、灯箱与保留期设置", () => {
+describe("ChatWorkspace 多模态交互：@/# 浮层、跳过 code/pre/a、双向高亮与灯箱", () => {
   function StatefulWorkspace({
     sessionKey = "sess-1",
     initialMessages,
@@ -367,10 +367,10 @@ describe("ChatWorkspace 多模态交互：@/# 浮层、跳过 code/pre/a、双�
     );
   }
 
-  it("渲染纯图气泡（无空 <p>）、过期占位、助手跳过 code/pre/a 的 #N 芯片、双向高亮与 Dialog 灯箱", async () => {
+  it("渲染纯图气泡（无空 <p>）、缺失占位、助手跳过 code/pre/a 的 #N 芯片、双向高亮与 Dialog 灯箱", async () => {
     const user = userEvent.setup({ delay: null });
     const att1 = makeAttachment({ id: "att-1", seqNo: 1, filename: "ui.png" });
-    const att2 = makeAttachment({ id: "att-2", seqNo: 2, filename: "old.png", expiredAtMs: 1_700_000_005_000 });
+    const att2 = makeAttachment({ id: "att-2", seqNo: 2, filename: "old.png" });
     const mock = installMockTauri({
       attachmentData: {
         "att-1": { status: "active", dataUrl: SAMPLE_DATA_URL },
@@ -400,10 +400,10 @@ describe("ChatWorkspace 多模态交互：@/# 浮层、跳过 code/pre/a、双�
     const recordedDrafts: ComposerDraft[] = [];
     render(<StatefulWorkspace initialMessages={messages} onDraftRecord={(d) => recordedDrafts.push(d)} />);
 
-    // 1. 纯图用户气泡不含正文 <p> 且展示过期占位
+    // 1. 纯图用户气泡不含正文 <p> 且展示已清理或缺失占位
     const userRows = document.querySelectorAll('[data-message-role="user"]');
     expect(userRows[0]?.querySelector("p")).toBeNull();
-    expect(screen.getByText("#2 old.png · 已清理")).toBeInTheDocument();
+    expect(await screen.findByText("#2 old.png · 已清理或缺失")).toBeInTheDocument();
 
     // 2. 助手 Markdown 仅将正文已知 #1/#2 转为芯片，跳过 inline code、pre 与 a，且忽略未知 #9
     const assistantChips = document.querySelectorAll('[data-image-ref-container="assistant"]');
@@ -430,7 +430,7 @@ describe("ChatWorkspace 多模态交互：@/# 浮层、跳过 code/pre/a、双�
     await waitFor(() => {
       expect(within(dialog).getByRole("img", { name: "ui.png" })).toHaveAttribute("src", SAMPLE_DATA_URL);
     });
-    expect(mock.calls.filter((cmd) => cmd === "get_attachment_data")).toHaveLength(1);
+    expect(mock.calls.filter((cmd) => cmd === "get_attachment_data")).toHaveLength(2);
 
     await user.click(within(dialog).getByRole("button", { name: "引用 #1" }));
     expect(recordedDrafts.at(-1)?.referencedAttachmentIds).toEqual(["att-1"]);
@@ -444,7 +444,12 @@ describe("ChatWorkspace 多模态交互：@/# 浮层、跳过 code/pre/a、双�
     const user = userEvent.setup({ delay: null });
     const att1 = makeAttachment({ id: "att-1", seqNo: 1, filename: "chart.png" });
     const att2 = makeAttachment({ id: "att-2", seqNo: 2, filename: "second.png" });
-    installMockTauri();
+    installMockTauri({
+      attachmentData: {
+        "att-1": { status: "active", dataUrl: SAMPLE_DATA_URL },
+        "att-2": { status: "active", dataUrl: SAMPLE_DATA_URL },
+      },
+    });
 
     const noVisionStatus: RuntimeStatusDto = {
       ...readyStatus,

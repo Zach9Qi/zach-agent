@@ -14,13 +14,13 @@ use agent_runtime::{
     RevokeWorkspaceTrustInput, RewindPreviewDto, RewindSessionInput, RewindSessionResultDto,
     RuntimeStatusDto, SaveProviderProfileInput, SaveSecurityPolicyInput, SecurityPolicyDto,
     SendMessageInput, SessionDetailDto, SessionIdInput, SessionSummaryDto, SetActiveModelInput,
-    SetAttachmentRetentionDaysInput, SetCompactionSettingsInput, SetMaxStepsInput,
-    SetModelFavoriteInput, SetReasoningEffortInput, SetSessionApprovalModeInput,
-    SetSessionWorkspaceInput, SetTerminalShellInput, StartRunAck, StreamSink,
-    SyncProviderModelsInput, SyncProviderModelsResult, TerminalAttachInput, TerminalCloseInput,
-    TerminalCreateInput, TerminalRegistryEventDto, TerminalRegistrySink, TerminalResizeInput,
-    TerminalSessionDto, TerminalShellsDto, TerminalSnapshotDto, TerminalStreamEventDto,
-    TerminalStreamSink, TerminalWriteInput, TestProviderModelInput, TestProviderModelResult,
+    SetCompactionSettingsInput, SetMaxStepsInput, SetModelFavoriteInput, SetReasoningEffortInput,
+    SetSessionApprovalModeInput, SetSessionWorkspaceInput, SetTerminalShellInput, StartRunAck,
+    StreamSink, SyncProviderModelsInput, SyncProviderModelsResult, TerminalAttachInput,
+    TerminalCloseInput, TerminalCreateInput, TerminalRegistryEventDto, TerminalRegistrySink,
+    TerminalResizeInput, TerminalSessionDto, TerminalShellsDto, TerminalSnapshotDto,
+    TerminalStreamEventDto, TerminalStreamSink, TerminalWriteInput, TestProviderModelInput,
+    TestProviderModelResult,
 };
 use tauri::ipc::Channel;
 use tauri::{AppHandle, Manager, Runtime, State};
@@ -381,15 +381,6 @@ pub fn watch_image_drops(
 ) -> Result<(), IpcError> {
     state.subscribe(on_event);
     Ok(())
-}
-
-/// 更新全局图片附件保留天数（`0..=365`，`0` 表示永久保留）并返回最新运行态。
-#[tauri::command]
-pub async fn set_attachment_retention_days(
-    state: State<'_, ChatRuntime>,
-    input: SetAttachmentRetentionDaysInput,
-) -> Result<RuntimeStatusDto, IpcError> {
-    state.set_attachment_retention_days(input).await
 }
 
 /// 创建全局人类交互真 PTY 终端（严检 `cwd` 有效性并规范化路径）。

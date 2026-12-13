@@ -3,7 +3,8 @@
 use agent_core::{ApprovalMode, CoreError, SessionRecord};
 use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
 
-use crate::attachments::{BlobStorage, reclaim_unreferenced_blobs_in_tx};
+use crate::attachment_cleanup::reclaim_unreferenced_blobs_in_tx;
+use crate::attachments::BlobStorage;
 use crate::snapshots::map_session_row;
 
 const SESSION_SELECT_COLUMNS: &str =

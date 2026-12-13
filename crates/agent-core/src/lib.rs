@@ -39,7 +39,7 @@ pub use context_budget::{
 pub use error::CoreError;
 pub use ir::{
     AgentEvent, ApprovalDecision, ApprovalMode, ApprovalPrompt, ApprovalRequest,
-    AttachmentCleanupReport, AttachmentContent, CapturedFileChange, ContentBlock,
+    AttachmentCleanupReport, AttachmentContent, AttachmentOrigin, CapturedFileChange, ContentBlock,
     FileSnapshotPreState, FileSnapshotRecord, ImageFormat, ImageSource, InspectedImage,
     MAX_ATTACHMENT_FILENAME_CHARS, MAX_IMAGE_FILE_BYTES, MAX_IMAGES_PER_MESSAGE,
     MAX_RAW_IMAGE_INTAKE_BYTES, MAX_TOTAL_ATTACHMENT_BYTES, Message, ModelRequest, ModelResponse,

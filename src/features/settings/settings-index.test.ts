@@ -56,7 +56,6 @@ describe("settings-index 搜索语料与静态设置项一致性守卫", () => {
         emptyMatch.generalAppearance &&
         emptyMatch.generalExecution &&
         emptyMatch.generalCompaction &&
-        emptyMatch.generalAttachment &&
         emptyMatch.generalTerminal &&
         emptyMatch.providers &&
         emptyMatch.securityMode &&
@@ -88,12 +87,6 @@ describe("settings-index 搜索语料与静态设置项一致性守卫", () => {
       { query: "自动压缩上下文", check: (m) => m.general && m.generalCompaction },
       { query: "自动压缩触发阈值", check: (m) => m.general && m.generalCompaction },
       { query: "compact", check: (m) => m.general && m.generalCompaction },
-      {
-        query: "图片保留期限",
-        check: (m) => m.general && m.generalAttachment && !m.generalAppearance && !m.generalTerminal,
-      },
-      { query: "永久保留", check: (m) => m.general && m.generalAttachment },
-      { query: "attachmentRetentionDays", check: (m) => m.general && m.generalAttachment },
       {
         query: "Git Bash",
         check: (m) => m.general && m.generalTerminal && !m.generalAppearance && !m.generalExecution,
@@ -173,6 +166,10 @@ describe("settings-index 搜索语料与静态设置项一致性守卫", () => {
     for (const removed of removedKeywords) {
       const result = evaluateSettingsSearch(removed, [], null);
       expect(result.providers, `已删除词“${removed}”不应命中 providers`).toBe(false);
+    }
+    for (const removedGeneral of ["图片保留期限", "attachmentRetentionDays"]) {
+      const result = evaluateSettingsSearch(removedGeneral, [], null);
+      expect(result.general, `已删除通用设置词“${removedGeneral}”不应命中 general`).toBe(false);
     }
   });
 

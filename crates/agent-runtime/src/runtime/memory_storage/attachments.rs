@@ -1,11 +1,12 @@
-//! `InMemoryStorage` 图片附件内容寻址、原子落盘及 4 重清理实现（与 `SqliteStorage` 100% 对拍）。
+//! `InMemoryStorage` 图片附件内容寻址、原子落盘与 3 层清理实现（与 `SqliteStorage` 100% 对拍）。
 
 use std::collections::HashSet;
 
 use agent_core::{
-    AttachmentCleanupReport, AttachmentContent, AttachmentMessageBuilder, CoreError, NewAttachment,
-    SessionAttachmentRecord, StoredMessage, build_user_message_with_attachment_records,
-    read_unpoisoned, validate_new_attachments, write_unpoisoned,
+    AttachmentCleanupReport, AttachmentContent, AttachmentMessageBuilder, AttachmentOrigin,
+    CoreError, NewAttachment, SessionAttachmentRecord, StoredMessage,
+    build_user_message_with_attachment_records, read_unpoisoned, validate_new_attachment,
+    validate_new_attachments, write_unpoisoned,
 };
 
 use super::{InMemoryStorage, InMemoryStoreInner, validate_non_empty_id};
@@ -21,7 +22,6 @@ pub(super) fn reclaim_unreferenced_memory_blobs(guard: &mut InMemoryStoreInner) 
         .session_attachments
         .values()
         .flatten()
-        .filter(|att| att.expired_at_ms.is_none())
         .map(|att| att.sha256.clone())
         .collect();
     let mut deleted = 0u64;
@@ -38,19 +38,24 @@ pub(super) fn reclaim_unreferenced_memory_blobs(guard: &mut InMemoryStoreInner) 
     (deleted, reclaimed)
 }
 
-fn expire_session_attachments_in_mem(
+fn push_attachment_and_blob(
     guard: &mut InMemoryStoreInner,
     session_id: &str,
-    now_ms: i64,
-) -> u64 {
-    let mut count = 0u64;
-    if let Some(atts) = guard.session_attachments.get_mut(session_id) {
-        for att in atts.iter_mut().filter(|a| a.expired_at_ms.is_none()) {
-            att.expired_at_ms = Some(now_ms);
-            count = count.saturating_add(1);
-        }
-    }
-    count
+    rec: SessionAttachmentRecord,
+    bytes: Vec<u8>,
+) {
+    guard
+        .attachment_blobs
+        .entry(rec.sha256.clone())
+        .or_insert(InMemoryAttachmentBlob {
+            byte_size: rec.byte_size,
+            bytes,
+        });
+    guard
+        .session_attachments
+        .entry(session_id.to_owned())
+        .or_default()
+        .push(rec);
 }
 
 impl InMemoryStorage {
@@ -77,9 +82,9 @@ impl InMemoryStorage {
             .and_then(|msgs| msgs.iter().map(|m| m.seq).max())
             .map_or(0, |s| s.saturating_add(1));
         let base_seq_no = guard
-            .session_attachments
+            .attachment_seq_counters
             .get(session_id)
-            .and_then(|atts| atts.iter().map(|a| a.seq_no).max())
+            .copied()
             .unwrap_or(0);
 
         let (stored, records) = build_user_message_with_attachment_records(
@@ -97,29 +102,84 @@ impl InMemoryStorage {
             });
         }
 
+        let next_counter = records
+            .last()
+            .and_then(|rec| rec.seq_no)
+            .unwrap_or(base_seq_no);
         for (att, rec) in attachments.into_iter().zip(records.iter()) {
-            guard
-                .attachment_blobs
-                .entry(rec.sha256.clone())
-                .or_insert(InMemoryAttachmentBlob {
-                    byte_size: rec.byte_size,
-                    bytes: att.bytes,
-                });
+            push_attachment_and_blob(&mut guard, session_id, rec.clone(), att.bytes);
         }
-        guard
-            .session_attachments
-            .entry(session_id.to_owned())
-            .or_default()
-            .extend(records.clone());
         guard
             .messages
             .entry(session_id.to_owned())
             .or_default()
             .push(stored.clone());
+        let counter_slot = guard
+            .attachment_seq_counters
+            .entry(session_id.to_owned())
+            .or_insert(0);
+        *counter_slot = (*counter_slot).max(next_counter);
         if let Some(session) = guard.sessions.get_mut(session_id) {
             session.updated_at_ms = session.updated_at_ms.max(created_at_ms);
         }
         Ok((stored, records))
+    }
+
+    pub(super) fn persist_tool_attachment_sync(
+        &self,
+        session_id: &str,
+        message_seq: u64,
+        attachment: NewAttachment,
+        created_at_ms: i64,
+    ) -> Result<SessionAttachmentRecord, CoreError> {
+        validate_non_empty_id("session_id", session_id)?;
+        let validated = validate_new_attachment(&attachment)?;
+        let sha256 = sha256_hex(&attachment.bytes);
+
+        let mut guard = write_unpoisoned(&self.inner);
+        if !guard.sessions.contains_key(session_id) {
+            return Err(CoreError::Storage {
+                message: format!("写入工具图片失败：会话 `{session_id}` 不存在"),
+            });
+        }
+
+        let existing_ids: HashSet<&str> = guard
+            .session_attachments
+            .get(session_id)
+            .map(|atts| {
+                atts.iter()
+                    .filter(|att| {
+                        att.origin == AttachmentOrigin::Tool && att.message_seq == message_seq
+                    })
+                    .map(|att| att.id.as_str())
+                    .collect()
+            })
+            .unwrap_or_default();
+        let mut suffix = existing_ids.len();
+        let attachment_id = loop {
+            let candidate = format!("{session_id}:tool:{message_seq}:{suffix}");
+            if !existing_ids.contains(candidate.as_str()) {
+                break candidate;
+            }
+            suffix = suffix.saturating_add(1);
+        };
+
+        let record = SessionAttachmentRecord {
+            id: attachment_id,
+            session_id: session_id.to_owned(),
+            origin: AttachmentOrigin::Tool,
+            seq_no: None,
+            message_seq,
+            sha256,
+            filename: validated.filename,
+            media_type: validated.media_type,
+            byte_size: validated.byte_size,
+            width: validated.width,
+            height: validated.height,
+            created_at_ms,
+        };
+        push_attachment_and_blob(&mut guard, session_id, record.clone(), attachment.bytes);
+        Ok(record)
     }
 
     pub(super) fn list_session_attachments_sync(
@@ -133,7 +193,18 @@ impl InMemoryStorage {
             .get(session_id)
             .cloned()
             .unwrap_or_default();
-        list.sort_by_key(|att| att.seq_no);
+        list.sort_by(|a, b| {
+            let origin_rank = |origin: AttachmentOrigin| match origin {
+                AttachmentOrigin::User => 0u8,
+                AttachmentOrigin::Tool => 1u8,
+            };
+            origin_rank(a.origin)
+                .cmp(&origin_rank(b.origin))
+                .then_with(|| a.seq_no.unwrap_or(0).cmp(&b.seq_no.unwrap_or(0)))
+                .then_with(|| a.message_seq.cmp(&b.message_seq))
+                .then_with(|| a.created_at_ms.cmp(&b.created_at_ms))
+                .then_with(|| a.id.cmp(&b.id))
+        });
         Ok(list)
     }
 
@@ -153,9 +224,6 @@ impl InMemoryStorage {
         else {
             return Ok(None);
         };
-        if record.expired_at_ms.is_some() {
-            return Ok(Some(AttachmentContent::Expired { record }));
-        }
         Ok(Some(match guard.attachment_blobs.get(&record.sha256) {
             Some(blob) => AttachmentContent::Active {
                 record,
@@ -167,62 +235,66 @@ impl InMemoryStorage {
 
     pub(super) fn cleanup_attachments_sync(
         &self,
-        retention_days: u32,
         max_total_bytes: u64,
         running_session_ids: &[String],
-        now_ms: i64,
     ) -> Result<AttachmentCleanupReport, CoreError> {
         let running: HashSet<&str> = running_session_ids.iter().map(String::as_str).collect();
         let mut guard = write_unpoisoned(&self.inner);
-
-        let mut candidates: Vec<(String, i64, i64)> = guard
-            .sessions
-            .values()
-            .filter(|s| !running.contains(s.id.as_str()))
-            .filter(|s| {
-                guard
-                    .session_attachments
-                    .get(&s.id)
-                    .is_some_and(|atts| atts.iter().any(|a| a.expired_at_ms.is_none()))
-            })
-            .map(|s| (s.id.clone(), s.updated_at_ms, s.created_at_ms))
-            .collect();
-        candidates.sort_by(|a, b| a.1.cmp(&b.1).then(a.2.cmp(&b.2)).then(a.0.cmp(&b.0)));
-
-        let mut expired_attachments = 0u64;
-        let mut evicted_sessions = HashSet::new();
-        if retention_days > 0 {
-            let ttl_ms = i128::from(retention_days) * 86_400_000_i128;
-            for (sid, updated_at_ms, _) in &candidates {
-                if i128::from(now_ms) - i128::from(*updated_at_ms) > ttl_ms {
-                    expired_attachments = expired_attachments
-                        .saturating_add(expire_session_attachments_in_mem(&mut guard, sid, now_ms));
-                    evicted_sessions.insert(sid.as_str());
-                }
-            }
-        }
 
         let (mut deleted_blobs, mut reclaimed_bytes) =
             reclaim_unreferenced_memory_blobs(&mut guard);
         let mut total_bytes: u64 = guard.attachment_blobs.values().map(|b| b.byte_size).sum();
 
-        for (sid, _, _) in &candidates {
-            if total_bytes <= max_total_bytes {
-                break;
+        let mut deleted_attachments = 0u64;
+        if total_bytes > max_total_bytes {
+            let mut candidates: Vec<(i64, u8, i64, u64, u32, String, String)> = Vec::new();
+            for (sid, atts) in &guard.session_attachments {
+                if running.contains(sid.as_str()) {
+                    continue;
+                }
+                let updated_at_ms = guard
+                    .sessions
+                    .get(sid)
+                    .map_or(i64::MIN, |s| s.updated_at_ms);
+                for att in atts {
+                    let origin_rank = match att.origin {
+                        AttachmentOrigin::Tool => 0u8,
+                        AttachmentOrigin::User => 1u8,
+                    };
+                    candidates.push((
+                        updated_at_ms,
+                        origin_rank,
+                        att.created_at_ms,
+                        att.message_seq,
+                        att.seq_no.unwrap_or(0),
+                        att.id.clone(),
+                        sid.clone(),
+                    ));
+                }
             }
-            if evicted_sessions.contains(sid.as_str()) {
-                continue;
+            candidates.sort();
+
+            for (_, _, _, _, _, att_id, sid) in candidates {
+                if total_bytes <= max_total_bytes {
+                    break;
+                }
+                let removed = guard.session_attachments.get_mut(&sid).is_some_and(|atts| {
+                    let before = atts.len();
+                    atts.retain(|a| a.id != att_id);
+                    atts.len() < before
+                });
+                if removed {
+                    deleted_attachments = deleted_attachments.saturating_add(1);
+                    let (d, r) = reclaim_unreferenced_memory_blobs(&mut guard);
+                    deleted_blobs = deleted_blobs.saturating_add(d);
+                    reclaimed_bytes = reclaimed_bytes.saturating_add(r);
+                    total_bytes = total_bytes.saturating_sub(r);
+                }
             }
-            expired_attachments = expired_attachments
-                .saturating_add(expire_session_attachments_in_mem(&mut guard, sid, now_ms));
-            let (d, r) = reclaim_unreferenced_memory_blobs(&mut guard);
-            deleted_blobs = deleted_blobs.saturating_add(d);
-            reclaimed_bytes = reclaimed_bytes.saturating_add(r);
-            total_bytes = total_bytes.saturating_sub(r);
         }
 
         Ok(AttachmentCleanupReport {
-            expired_attachments,
+            deleted_attachments,
             deleted_blobs,
             reclaimed_bytes,
             deleted_orphan_files: 0,

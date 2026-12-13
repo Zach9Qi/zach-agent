@@ -4,7 +4,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::error::CoreError;
 use crate::ir::Role;
-use crate::records::{NewAttachment, SessionAttachmentRecord, StoredMessage};
+use crate::records::{AttachmentOrigin, NewAttachment, SessionAttachmentRecord, StoredMessage};
 use crate::spi::AttachmentMessageBuilder;
 
 /// 单张图片入库与工具读取最大字节数（5 MiB）。
@@ -226,7 +226,8 @@ pub fn build_user_message_with_attachment_records(
         records.push(SessionAttachmentRecord {
             id: format!("{session_id}:att:{seq_no}"),
             session_id: session_id.to_owned(),
-            seq_no,
+            origin: AttachmentOrigin::User,
+            seq_no: Some(seq_no),
             message_seq: next_seq,
             sha256: sha256.clone(),
             filename: meta.filename.clone(),
@@ -235,7 +236,6 @@ pub fn build_user_message_with_attachment_records(
             width: meta.width,
             height: meta.height,
             created_at_ms,
-            expired_at_ms: None,
         });
     }
 
