@@ -16,7 +16,7 @@ use crate::estimate::{
 };
 use crate::prune::{SequencedMessage, apply_hard_truncate_with_origin, sanitize_sequenced_history};
 
-use super::micro_prune::apply_micro_prune;
+use super::micro_prune::{MicroPruneOutcome, apply_micro_prune, compute_latest_step_start_idx};
 
 /// 根据检查点记录合成首条 `Role::User` 摘要锚点正文（第 0 层送模与第 2 层计算 `tokens_after` 共用）。
 pub(super) fn format_summary_anchor_message(record: &CompactionRecord) -> Message {
@@ -120,14 +120,44 @@ fn resolve_budget_envelope(
     })
 }
 
-fn is_micro_prune_cap_tightened(
+fn is_micro_prune_text_cap_tightened(
     config: &ContextManagerConfig,
-    applied_micro_prune: bool,
+    applied_text_prune: bool,
     input_budget: u64,
 ) -> bool {
-    applied_micro_prune
+    applied_text_prune
         && (config.micro_prune_soft_cap_tokens.min(input_budget / 3)
             < config.micro_prune_soft_cap_tokens)
+}
+
+fn has_newly_pruned_image_at_anchor(
+    cleaned: &[SequencedMessage],
+    pruned_image_seqs: &[u64],
+    through_seq: u64,
+) -> bool {
+    if pruned_image_seqs.is_empty() {
+        return false;
+    }
+    let Some(anchor_pos) = cleaned
+        .iter()
+        .position(|item| item.seq == Some(through_seq))
+    else {
+        return true;
+    };
+    // 依据 agent-core 的 through_seq 语义，它记录该步模型调用产出的 Role::Assistant 消息序号；
+    // 模型当次真正看到的输入仅为严格早于该产出消息的前缀（seq < through_seq）。
+    let anchor_input = if cleaned[anchor_pos].message.role == Role::Assistant {
+        &cleaned[..anchor_pos]
+    } else {
+        &cleaned[..=anchor_pos]
+    };
+    let anchor_latest_step_start_idx = compute_latest_step_start_idx(anchor_input);
+    pruned_image_seqs.iter().any(|&seq| {
+        anchor_input
+            .iter()
+            .position(|item| item.seq == Some(seq))
+            .is_some_and(|idx| idx >= anchor_latest_step_start_idx)
+    })
 }
 
 fn build_telemetry(
@@ -199,12 +229,13 @@ pub(crate) fn prepare_context(
         });
     }
 
-    // 第 1 层：低水位零前缀扰动，仅针对超软上限的单个 ToolResult 文本头尾软截断。
-    let applied_micro_prune = if config.micro_prune_enabled {
+    // 第 1 层：低水位零前缀扰动，针对超软上限文本头尾软截断，并将更早步工具图片折叠为占位文本。
+    let micro_prune_outcome = if config.micro_prune_enabled {
         apply_micro_prune(config, &mut cleaned, input_budget)
     } else {
-        false
+        MicroPruneOutcome::default()
     };
+    let applied_micro_prune = micro_prune_outcome.applied();
 
     let has_leading_summary = cleaned.first().is_some_and(|item| item.seq.is_none());
     let plain_messages: Vec<Message> = cleaned.iter().map(|item| item.message.clone()).collect();
@@ -221,9 +252,14 @@ pub(crate) fn prepare_context(
         u.input_tokens > 0
             && u.through_seq >= min_kept_seq
             && cleaned.iter().any(|item| item.seq == Some(u.through_seq))
+            && !has_newly_pruned_image_at_anchor(
+                &cleaned,
+                &micro_prune_outcome.pruned_image_seqs,
+                u.through_seq,
+            )
     });
     let micro_prune_cap_tightened =
-        is_micro_prune_cap_tightened(config, applied_micro_prune, input_budget);
+        is_micro_prune_text_cap_tightened(config, micro_prune_outcome.applied_text, input_budget);
     let (pre_source, pre_used, pre_breakdown) = if let Some(anchor) = exact_usage {
         let mut has_delta_messages = false;
         let mut delta_tokens = 0u64;
@@ -354,12 +390,17 @@ pub(crate) fn observe_post_model_context(
 
     let assembled = assemble_sequenced_messages(history, latest_compaction.as_ref());
     let mut cleaned = sanitize_sequenced_history(assembled);
-    let applied_micro_prune = if config.micro_prune_enabled {
+    let micro_prune_outcome = if config.micro_prune_enabled {
         apply_micro_prune(config, &mut cleaned, envelope.input_budget)
     } else {
-        false
+        MicroPruneOutcome::default()
     };
-    if is_micro_prune_cap_tightened(config, applied_micro_prune, envelope.input_budget) {
+    let applied_micro_prune = micro_prune_outcome.applied();
+    if is_micro_prune_text_cap_tightened(
+        config,
+        micro_prune_outcome.applied_text,
+        envelope.input_budget,
+    ) {
         return None;
     }
 

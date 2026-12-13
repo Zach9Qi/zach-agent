@@ -2,7 +2,7 @@
 
 use std::collections::HashMap;
 
-use agent_core::{ContentBlock, Role, ToolResultContent};
+use agent_core::{ContentBlock, ImageSource, Role, ToolResultContent};
 
 use crate::config::ContextManagerConfig;
 use crate::estimate::{
@@ -120,34 +120,71 @@ fn soft_prune_single_text(
     Some(combined)
 }
 
-/// 扫描全部 `ToolResult` 文本块：仅对超过第 1 层软上限的大块执行头尾截断，返回是否实际发生改动。
+/// 第 1 层微裁剪执行结果（区分文本软截断与旧步工具图片折叠，供第 0 层水线精确校准）。
+#[derive(Debug, Default, PartialEq, Eq)]
+pub(super) struct MicroPruneOutcome {
+    pub(super) applied_text: bool,
+    pub(super) pruned_image_seqs: Vec<u64>,
+}
+
+impl MicroPruneOutcome {
+    pub(super) fn applied(&self) -> bool {
+        self.applied_text || !self.pruned_image_seqs.is_empty()
+    }
+}
+
+/// 计算当前最新一步工具结果的起始消息索引（最后一条 `Assistant` 消息之后）。
+pub(super) fn compute_latest_step_start_idx(messages: &[SequencedMessage]) -> usize {
+    messages
+        .iter()
+        .rposition(|m| m.message.role == Role::Assistant)
+        .map_or(usize::MAX, |idx| idx + 1)
+}
+
+fn build_pruned_tool_image_notice(source_hint: &str, source: &ImageSource) -> String {
+    let detail = match source {
+        ImageSource::Base64 { media_type, .. } => media_type.clone(),
+        ImageSource::Url { url } => {
+            let prefix = take_utf8_prefix_within_tokens(url, 16);
+            if prefix.len() < url.len() {
+                format!("url: {prefix}...")
+            } else {
+                format!("url: {url}")
+            }
+        }
+    };
+    format!(
+        "[{MICRO_PRUNE_NOTICE_MARKER}：旧步工具图片已折叠（{detail}; 来源: {source_hint}）；如需查看细节请重新调用工具读取]"
+    )
+}
+
+/// 扫描全部 `ToolResult`：对超第 1 层软上限的文本执行头尾截断，并对更早步工具图片执行轻量文本占位折叠。
 pub(super) fn apply_micro_prune(
     config: &ContextManagerConfig,
     messages: &mut [SequencedMessage],
     input_budget: u64,
-) -> bool {
+) -> MicroPruneOutcome {
     let token_cap = config.micro_prune_soft_cap_tokens.min(input_budget / 3);
     let byte_cap = config.micro_prune_soft_cap_bytes;
     // 极端极小预算留给第 3 层确定性兜底处理，避免第 1 层在不足以容纳头尾提示的窗口里误触发。
     if token_cap < 64 || byte_cap < 128 {
-        return false;
+        return MicroPruneOutcome::default();
     }
 
     let hints = collect_tool_source_hints(messages);
-    let latest_step_start_idx = messages
-        .iter()
-        .rposition(|m| m.message.role == Role::Assistant)
-        .map_or(usize::MAX, |idx| idx + 1);
-    let mut applied = false;
+    let latest_step_start_idx = compute_latest_step_start_idx(messages);
+    let mut outcome = MicroPruneOutcome::default();
 
     for (msg_idx, item) in messages.iter_mut().enumerate() {
         let is_current_step_result = msg_idx >= latest_step_start_idx;
+        let allow_image_prune = !is_current_step_result && item.message.role != Role::User;
         let effective_token_cap = if is_current_step_result {
             // 当前步刚返回的工具结果只要未超 32 KiB / 12k tokens 软上限就不在当步二次暴力裁剪为 4 KiB。
             config.micro_prune_soft_cap_tokens
         } else {
             token_cap
         };
+        let mut pruned_image_in_msg = false;
         for block in &mut item.message.content {
             if let ContentBlock::ToolResult {
                 tool_use_id,
@@ -157,22 +194,33 @@ pub(super) fn apply_micro_prune(
             {
                 let source_hint = hints.get(tool_use_id).map_or("tool_result", String::as_str);
                 for entry in content {
-                    if let ToolResultContent::Text(text) = entry
-                        && let Some(pruned) = soft_prune_single_text(
-                            text,
-                            source_hint,
-                            config,
-                            effective_token_cap,
-                            byte_cap,
-                        )
-                    {
-                        *text = pruned;
-                        applied = true;
+                    match entry {
+                        ToolResultContent::Text(text) => {
+                            if let Some(pruned) = soft_prune_single_text(
+                                text,
+                                source_hint,
+                                config,
+                                effective_token_cap,
+                                byte_cap,
+                            ) {
+                                *text = pruned;
+                                outcome.applied_text = true;
+                            }
+                        }
+                        ToolResultContent::Image(source) if allow_image_prune => {
+                            let notice = build_pruned_tool_image_notice(source_hint, source);
+                            *entry = ToolResultContent::Text(notice);
+                            pruned_image_in_msg = true;
+                        }
+                        ToolResultContent::Image(_) => {}
                     }
                 }
             }
         }
+        if pruned_image_in_msg && let Some(seq) = item.seq {
+            outcome.pruned_image_seqs.push(seq);
+        }
     }
 
-    applied
+    outcome
 }

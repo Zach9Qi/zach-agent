@@ -269,10 +269,35 @@ async fn read_handles_lines_truncation_bom_empty_offset_and_readonly_roots() {
     assert!(output_text(&ro_out).contains("use offset=3 to continue"));
 }
 
+fn sample_png_bytes(width: u32, height: u32) -> Vec<u8> {
+    let mut out = Vec::with_capacity(24);
+    out.extend_from_slice(b"\x89PNG\r\n\x1a\n");
+    out.extend_from_slice(&13u32.to_be_bytes());
+    out.extend_from_slice(b"IHDR");
+    out.extend_from_slice(&width.to_be_bytes());
+    out.extend_from_slice(&height.to_be_bytes());
+    out.extend_from_slice(&[8, 6, 0, 0, 0]);
+    out
+}
+
+fn sample_jpeg_bytes(width: u16, height: u16) -> Vec<u8> {
+    let mut out = vec![0xFF, 0xD8, 0xFF, 0xC0, 0x00, 0x08, 0x08];
+    out.extend_from_slice(&height.to_be_bytes());
+    out.extend_from_slice(&width.to_be_bytes());
+    out.extend_from_slice(&[0x01, 0xFF, 0xD9]);
+    out
+}
+
 #[tokio::test]
 async fn read_handles_images_and_rejects_oversized_or_binary_text() {
     let temp = TempDir::new().expect("创建临时目录失败");
-    fs::write(temp.path().join("logo.png"), b"\x89PNG\r\n\x1a\nmock").expect("写 png 失败");
+    let valid_png = sample_png_bytes(4, 3);
+    let valid_jpeg = sample_jpeg_bytes(2, 5);
+    fs::write(temp.path().join("logo.png"), &valid_png).expect("写 png 失败");
+    fs::write(temp.path().join("photo.JPG"), &valid_jpeg).expect("写 jpg 失败");
+    fs::write(temp.path().join("spoofed.png"), &valid_jpeg).expect("写伪造 png 失败");
+    fs::write(temp.path().join("corrupt.png"), b"\x89PNG\r\n\x1a\nmock").expect("写损坏 png 失败");
+    fs::write(temp.path().join("zero_dim.png"), sample_png_bytes(0, 4)).expect("写零宽 png 失败");
     fs::write(temp.path().join("bin.dat"), b"\x00\x01\x02\x03").expect("写 bin 失败");
     let big_img = vec![1u8; MAX_IMAGE_FILE_BYTES + 1];
     fs::write(temp.path().join("huge.webp"), &big_img).expect("写大图失败");
@@ -290,10 +315,31 @@ async fn read_handles_images_and_rejects_oversized_or_binary_text() {
         .expect("不应 CoreError");
     assert!(!img_out.is_error);
     assert_eq!(img_out.content.len(), 2);
-    assert_eq!(output_text(&img_out), "[image logo.png 12B]");
+    assert_eq!(
+        output_text(&img_out),
+        format!("[image logo.png 4x3 {}B]", valid_png.len())
+    );
     assert!(matches!(
         &img_out.content[1],
         ToolResultContent::Image(ImageSource::Base64 { media_type, .. }) if media_type == "image/png"
+    ));
+
+    let jpg_out = reader
+        .execute(
+            make_call(TOOL_READ, json!({ "path": "photo.JPG" })),
+            CancelToken::default(),
+            ToolProgress::noop(),
+        )
+        .await
+        .expect("不应 CoreError");
+    assert!(!jpg_out.is_error);
+    assert_eq!(
+        output_text(&jpg_out),
+        format!("[image photo.JPG 2x5 {}B]", valid_jpeg.len())
+    );
+    assert!(matches!(
+        &jpg_out.content[1],
+        ToolResultContent::Image(ImageSource::Base64 { media_type, .. }) if media_type == "image/jpeg"
     ));
 
     let img_range = reader
@@ -306,7 +352,14 @@ async fn read_handles_images_and_rejects_oversized_or_binary_text() {
         .expect("不应 CoreError");
     assert!(img_range.is_error);
 
-    for bad_path in ["huge.webp", "bin.dat", "subdir"] {
+    for bad_path in [
+        "spoofed.png",
+        "corrupt.png",
+        "zero_dim.png",
+        "huge.webp",
+        "bin.dat",
+        "subdir",
+    ] {
         let out = reader
             .execute(
                 make_call(TOOL_READ, json!({ "path": bad_path })),

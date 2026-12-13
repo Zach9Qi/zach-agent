@@ -187,8 +187,8 @@ fn encodes_full_request_drops_all_thinking_skips_empty_assistant_and_splits_tool
     );
 
     let messages = body["messages"].as_array().expect("messages 必须为数组");
-    // system(developer) + user + assistant(跳过变空的那条) + 2 条 tool = 5 条
-    assert_eq!(messages.len(), 5);
+    // system(developer) + user + assistant + 2 条 tool + 1 条聚合 tool-image user = 6 条
+    assert_eq!(messages.len(), 6);
 
     assert_eq!(
         messages[0],
@@ -235,7 +235,7 @@ fn encodes_full_request_drops_all_thinking_skips_empty_assistant_and_splits_tool
         json!({
             "role": "tool",
             "tool_call_id": "call_01",
-            "content": "读取正常\n[image omitted: image/webp]\n[image omitted: url]"
+            "content": "读取正常\n[tool image attached in following user message]\n[tool image attached in following user message]"
         })
     );
     assert_eq!(
@@ -243,7 +243,21 @@ fn encodes_full_request_drops_all_thinking_skips_empty_assistant_and_splits_tool
         json!({
             "role": "tool",
             "tool_call_id": "call_02",
-            "content": "[tool_error]\n权限不足\n[image omitted: image/jpeg]"
+            "content": "[tool_error]\n权限不足\n[tool image attached in following user message]"
+        })
+    );
+    assert_eq!(
+        messages[5],
+        json!({
+            "role": "user",
+            "content": [
+                { "type": "text", "text": "[tool image for tool_call_id: call_01]" },
+                { "type": "image_url", "image_url": { "url": "data:image/webp;base64,UklGRg==" } },
+                { "type": "text", "text": "[tool image for tool_call_id: call_01]" },
+                { "type": "image_url", "image_url": { "url": "https://example.invalid/tool.png" } },
+                { "type": "text", "text": "[tool image for tool_call_id: call_02]" },
+                { "type": "image_url", "image_url": { "url": "data:image/jpeg;base64,/9j/4AAQ" } }
+            ]
         })
     );
 
@@ -572,4 +586,183 @@ fn fails_closed_on_unhydrated_image_ref() {
             "未水化 ImageRef ({role:?}) 必须 fail-closed 返回 CoreError::Internal"
         );
     }
+}
+
+#[test]
+fn pure_text_tool_results_do_not_emit_extra_user_message() {
+    let cfg = OpenAiChatConfig::default();
+    let req = ModelRequest {
+        model: "gpt-4o".into(),
+        system: None,
+        messages: vec![
+            Message {
+                role: Role::Assistant,
+                content: vec![ContentBlock::ToolUse {
+                    id: "c_txt".into(),
+                    name: "read".into(),
+                    input: json!({ "path": "Cargo.toml" }),
+                }],
+            },
+            Message {
+                role: Role::Tool,
+                content: vec![ContentBlock::ToolResult {
+                    tool_use_id: "c_txt".into(),
+                    content: vec![ToolResultContent::Text("ok".into())],
+                    is_error: false,
+                }],
+            },
+            Message {
+                role: Role::User,
+                content: vec![ContentBlock::Text {
+                    text: "继续".into(),
+                }],
+            },
+        ],
+        tools: vec![],
+        max_tokens: None,
+        temperature: None,
+        stop_sequences: vec![],
+        reasoning: None,
+    };
+    let body = encode_request(&req, &cfg).expect("编码成功");
+    let messages = body["messages"].as_array().expect("messages 数组");
+    assert_eq!(messages.len(), 3);
+    assert_eq!(messages[1]["role"], "tool");
+    assert_eq!(messages[2], json!({ "role": "user", "content": "继续" }));
+}
+
+#[test]
+fn flushes_tool_images_before_mid_conversation_roles_keeps_adjacent_tool_groups_and_image_only_error()
+ {
+    let cfg = OpenAiChatConfig::default();
+    let req = ModelRequest {
+        model: "gpt-4o".into(),
+        system: None,
+        messages: vec![
+            Message {
+                role: Role::Assistant,
+                content: vec![
+                    ContentBlock::ToolUse {
+                        id: "c_img_err".into(),
+                        name: "shot".into(),
+                        input: json!({}),
+                    },
+                    ContentBlock::ToolUse {
+                        id: "c_txt_next".into(),
+                        name: "stat".into(),
+                        input: json!({}),
+                    },
+                ],
+            },
+            // 相邻两条 Role::Tool 消息：第 1 条仅含图片且 is_error=true，第 2 条纯文本
+            Message {
+                role: Role::Tool,
+                content: vec![ContentBlock::ToolResult {
+                    tool_use_id: "c_img_err".into(),
+                    content: vec![ToolResultContent::Image(ImageSource::Base64 {
+                        media_type: "image/png".into(),
+                        data: "AAAA".into(),
+                    })],
+                    is_error: true,
+                }],
+            },
+            Message {
+                role: Role::Tool,
+                content: vec![ContentBlock::ToolResult {
+                    tool_use_id: "c_txt_next".into(),
+                    content: vec![ToolResultContent::Text("ok".into())],
+                    is_error: false,
+                }],
+            },
+            // 后接中段 Assistant 与后续含图 ToolResult + User，验证两个 flush 边界均紧跟在对应工具群之后
+            Message {
+                role: Role::Assistant,
+                content: vec![
+                    ContentBlock::Text {
+                        text: "继续看第二张".into(),
+                    },
+                    ContentBlock::ToolUse {
+                        id: "c_mid".into(),
+                        name: "read".into(),
+                        input: json!({ "path": "b.png" }),
+                    },
+                ],
+            },
+            Message {
+                role: Role::Tool,
+                content: vec![ContentBlock::ToolResult {
+                    tool_use_id: "c_mid".into(),
+                    content: vec![ToolResultContent::Image(ImageSource::Url {
+                        url: "https://example.invalid/mid.png".into(),
+                    })],
+                    is_error: false,
+                }],
+            },
+            Message {
+                role: Role::User,
+                content: vec![ContentBlock::Text {
+                    text: "总结".into(),
+                }],
+            },
+        ],
+        tools: vec![],
+        max_tokens: None,
+        temperature: None,
+        stop_sequences: vec![],
+        reasoning: None,
+    };
+
+    let body = encode_request(&req, &cfg).expect("编码成功");
+    let messages = body["messages"].as_array().expect("messages 数组");
+    assert_eq!(messages.len(), 8);
+    // 相邻两条 Role::Tool 必须连续输出，不得被 user 图片消息拆开
+    assert_eq!(messages[0]["role"], "assistant");
+    assert_eq!(
+        messages[1],
+        json!({
+            "role": "tool",
+            "tool_call_id": "c_img_err",
+            "content": "[tool_error]\n[tool image attached in following user message]"
+        })
+    );
+    assert_eq!(
+        messages[2],
+        json!({
+            "role": "tool",
+            "tool_call_id": "c_txt_next",
+            "content": "ok"
+        })
+    );
+    // 紧跟一条聚合 user 图片消息，随后才是中段 assistant
+    assert_eq!(
+        messages[3],
+        json!({
+            "role": "user",
+            "content": [
+                { "type": "text", "text": "[tool image for tool_call_id: c_img_err]" },
+                { "type": "image_url", "image_url": { "url": "data:image/png;base64,AAAA" } }
+            ]
+        })
+    );
+    assert_eq!(messages[4]["role"], "assistant");
+    assert_eq!(
+        messages[5],
+        json!({
+            "role": "tool",
+            "tool_call_id": "c_mid",
+            "content": "[tool image attached in following user message]"
+        })
+    );
+    // 紧跟在中段 role:"tool" 之后、Role::User 之前的图片 user 消息
+    assert_eq!(
+        messages[6],
+        json!({
+            "role": "user",
+            "content": [
+                { "type": "text", "text": "[tool image for tool_call_id: c_mid]" },
+                { "type": "image_url", "image_url": { "url": "https://example.invalid/mid.png" } }
+            ]
+        })
+    );
+    assert_eq!(messages[7], json!({ "role": "user", "content": "总结" }));
 }
