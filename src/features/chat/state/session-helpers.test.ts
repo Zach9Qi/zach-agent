@@ -1,7 +1,12 @@
 // @vitest-environment node
 import { describe, expect, it } from "vitest";
 
-import type { SessionSummaryDto, TraceStepDto } from "@/types/ipc-chat";
+import type {
+  ContextStatusDto,
+  SessionCompactionDto,
+  SessionSummaryDto,
+  TraceStepDto,
+} from "@/types/ipc-chat";
 import type { ChatMessage } from "@/types/ui-chat";
 
 import {
@@ -14,8 +19,10 @@ import {
   mergeInitialSessionsList,
   mergePersistedSessionField,
   omitRecordKey,
+  recordStreamCompactedInTranscript,
   SESSION_TITLE_MAX_CHARS,
   sortSessionsByRecency,
+  updateContextStatusInTranscript,
   type SessionRunState,
   type SessionTerminalSnapshot,
   type SessionTranscriptState,
@@ -306,5 +313,92 @@ describe("session-helpers 纯函数", () => {
       updatedAtMs: 600,
       isActive: true,
     });
+  });
+
+  it("流中上下文更新保留既有 exact 跨过非硬裁剪 exact_plus_delta，并在新 exact、estimated、硬裁剪或压缩时立即刷新/清空", () => {
+    const exactStatus: ContextStatusDto = {
+      usedTokens: 40_000,
+      breakdown: {
+        systemTokens: 2_000,
+        toolsTokens: 8_000,
+        summaryTokens: 0,
+        conversationTokens: 20_000,
+        toolIoTokens: 10_000,
+        mediaTokens: 0,
+      },
+      windowTokens: 100_000,
+      windowTokensKnown: true,
+      inputBudgetTokens: 90_000,
+      autoCompactThresholdTokens: 76_500,
+      usageSource: "exact",
+      compactionRecommended: false,
+      appliedMicroPrune: false,
+      appliedHardTruncate: false,
+    };
+
+    const initial: Record<string, SessionTranscriptState> = {
+      s1: { messages: [], error: null, contextStatus: exactStatus },
+    };
+
+    // 非硬裁剪 exact_plus_delta 不覆盖已有 exact（返回原引用避免多余重渲染）
+    const afterDelta = updateContextStatusInTranscript(initial, "s1", {
+      ...exactStatus,
+      usedTokens: 48_000,
+      usageSource: "exact_plus_delta",
+    });
+    expect(afterDelta).toBe(initial);
+    expect(afterDelta.s1?.contextStatus?.usedTokens).toBe(40_000);
+
+    // 新的 exact 立即刷新
+    const newerExact: ContextStatusDto = { ...exactStatus, usedTokens: 52_000 };
+    const afterNewExact = updateContextStatusInTranscript(afterDelta, "s1", newerExact);
+    expect(afterNewExact.s1?.contextStatus?.usedTokens).toBe(52_000);
+
+    // 硬裁剪即便是 exact_plus_delta 也立即覆盖（防止继续显示过期的未裁剪精确值）
+    const afterHardTruncate = updateContextStatusInTranscript(afterNewExact, "s1", {
+      ...exactStatus,
+      usedTokens: 60_000,
+      usageSource: "exact_plus_delta",
+      appliedHardTruncate: true,
+    });
+    expect(afterHardTruncate.s1?.contextStatus?.appliedHardTruncate).toBe(true);
+    expect(afterHardTruncate.s1?.contextStatus?.usageSource).toBe("exact_plus_delta");
+
+    // 锚点失效退化为 estimated 立即覆盖原 exact
+    const afterEstimated = updateContextStatusInTranscript(afterNewExact, "s1", {
+      ...exactStatus,
+      usedTokens: 15_000,
+      usageSource: "estimated",
+    });
+    expect(afterEstimated.s1?.contextStatus?.usageSource).toBe("estimated");
+
+    // 无既有 exact 的新会话正常接收 exact_plus_delta
+    const emptyState: Record<string, SessionTranscriptState> = {
+      s2: { messages: [], error: null, contextStatus: null },
+    };
+    const afterFreshDelta = updateContextStatusInTranscript(emptyState, "s2", {
+      ...exactStatus,
+      usageSource: "exact_plus_delta",
+    });
+    expect(afterFreshDelta.s2?.contextStatus?.usageSource).toBe("exact_plus_delta");
+
+    // 流中压缩提交后立即清空过期 exact 快照
+    const compaction: SessionCompactionDto = {
+      id: "cmp-1",
+      sessionId: "s1",
+      anchorTurnSeq: 1,
+      sourceMaxSeq: 2,
+      firstKeptSeq: 3,
+      summaryText: "摘要",
+      triggerKind: "auto",
+      tokensBefore: 52_000,
+      tokensAfter: 12_000,
+      readFiles: [],
+      modifiedFiles: [],
+      createdAtMs: 2_000,
+    };
+    const afterCompacted = recordStreamCompactedInTranscript(afterNewExact, "s1", compaction);
+    expect(afterCompacted.s1?.contextStatus).toBeNull();
+    expect(afterCompacted.s1?.compactions).toEqual([compaction]);
   });
 });

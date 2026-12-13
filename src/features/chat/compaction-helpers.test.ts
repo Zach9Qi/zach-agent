@@ -5,6 +5,7 @@ import type { ContextStatusDto, SessionCompactionDto } from "@/types/ipc-chat";
 import type { ChatMessage } from "@/types/ui-chat";
 
 import {
+  buildContextBreakdownItems,
   computeContextUsageBar,
   computeContextUsagePercent,
   formatContextUsagePercent,
@@ -159,6 +160,92 @@ describe("上下文显隐判定、水位压力分级与单段进度条计算", (
       usedPercent: 0,
       thresholdPercent: null,
     });
+  });
+
+  it("buildContextBreakdownItems 按固定六模块顺序过滤 0 值并计算估算占比", () => {
+    expect(buildContextBreakdownItems(makeContextStatus())).toEqual([
+      { key: "system", label: "系统指令", tokens: 2_000, sharePercent: 4.76, shareLabel: "5%" },
+      { key: "tools", label: "工具定义", tokens: 8_000, sharePercent: 19.05, shareLabel: "19%" },
+      { key: "conversation", label: "对话文本", tokens: 22_000, sharePercent: 52.38, shareLabel: "52%" },
+      { key: "toolIo", label: "工具调用与输出", tokens: 10_000, sharePercent: 23.81, shareLabel: "24%" },
+    ]);
+
+    // 全部 6 个模块均非零且窗口未对齐时，仍按已用总和计算构成占比，不依赖兜底窗口
+    const allSix = buildContextBreakdownItems(
+      makeContextStatus({
+        usedTokens: 100_000,
+        windowTokensKnown: false,
+        breakdown: {
+          systemTokens: 10_000,
+          toolsTokens: 15_000,
+          summaryTokens: 5_000,
+          conversationTokens: 40_000,
+          toolIoTokens: 20_000,
+          mediaTokens: 10_000,
+        },
+      }),
+    );
+    expect(allSix.map((item) => [item.key, item.label, item.shareLabel])).toEqual([
+      ["system", "系统指令", "10%"],
+      ["tools", "工具定义", "15%"],
+      ["summary", "压缩摘要", "5%"],
+      ["conversation", "对话文本", "40%"],
+      ["toolIo", "工具调用与输出", "20%"],
+      ["media", "图片附件", "10%"],
+    ]);
+
+    // 单模块非零为 100%；多模块极端悬殊时小项 <1%、大项封顶 99%；全零返回空数组
+    expect(
+      buildContextBreakdownItems(
+        makeContextStatus({
+          usedTokens: 5_000,
+          breakdown: {
+            systemTokens: 0,
+            toolsTokens: 0,
+            summaryTokens: 0,
+            conversationTokens: 5_000,
+            toolIoTokens: 0,
+            mediaTokens: 0,
+          },
+        }),
+      ),
+    ).toEqual([
+      { key: "conversation", label: "对话文本", tokens: 5_000, sharePercent: 100, shareLabel: "100%" },
+    ]);
+
+    expect(
+      buildContextBreakdownItems(
+        makeContextStatus({
+          usedTokens: 100_000,
+          breakdown: {
+            systemTokens: 100,
+            toolsTokens: 0,
+            summaryTokens: 0,
+            conversationTokens: 99_900,
+            toolIoTokens: 0,
+            mediaTokens: 0,
+          },
+        }),
+      ),
+    ).toEqual([
+      { key: "system", label: "系统指令", tokens: 100, sharePercent: 0.1, shareLabel: "<1%" },
+      { key: "conversation", label: "对话文本", tokens: 99_900, sharePercent: 99.9, shareLabel: "99%" },
+    ]);
+
+    expect(
+      buildContextBreakdownItems(
+        makeContextStatus({
+          breakdown: {
+            systemTokens: 0,
+            toolsTokens: 0,
+            summaryTokens: 0,
+            conversationTokens: 0,
+            toolIoTokens: 0,
+            mediaTokens: 0,
+          },
+        }),
+      ),
+    ).toEqual([]);
   });
 });
 

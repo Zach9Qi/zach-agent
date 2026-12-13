@@ -12,7 +12,10 @@ import type {
 import type { ApprovalMode, IpcError } from "@/types/ipc-common";
 import type { ApprovalCardItem, ChatMessage, CompactionNotice, TimelineStep } from "@/types/ui-chat";
 
-import { upsertCompactionRecord } from "../compaction/compaction-helpers";
+import {
+  isDisplayableExactContextStatus,
+  upsertCompactionRecord,
+} from "../compaction/compaction-helpers";
 import type { FrameBatcher } from "../timeline/frame-batcher";
 import { sumStepUsages } from "../timeline/step-format";
 import { joinStepTexts, mergeTerminalSteps } from "../timeline/step-reducer";
@@ -473,6 +476,15 @@ export function updateContextStatusInTranscript(
   status: ContextStatusDto,
 ): Record<string, SessionTranscriptState> {
   const existing = prev[sessionId] ?? { messages: [], error: null };
+  // 流中步前准备阶段会推送含增量估算的 exact_plus_delta（锚点仍有效）：若已有可用精确态快照且未触发硬裁剪，
+  // 则保留原精确快照直到更新的 exact 到来、压缩提交或轮末刷新；锚点失效（estimated）或硬裁剪立即覆盖。
+  if (
+    status.usageSource === "exact_plus_delta" &&
+    !status.appliedHardTruncate &&
+    isDisplayableExactContextStatus(existing.contextStatus)
+  ) {
+    return prev;
+  }
   return {
     ...prev,
     [sessionId]: { ...existing, contextStatus: status },
@@ -507,6 +519,8 @@ export function recordStreamCompactedInTranscript(
     [sessionId]: {
       ...existing,
       compactions: upsertCompactionRecord(existing.compactions ?? [], compaction),
+      // 流中压缩提交后历史已缩减，清空压缩前的过期精确快照，待后续模型返回新 exact 后再展示。
+      contextStatus: null,
       streamCompactingTrigger: null,
       compactionNotice: null,
     },

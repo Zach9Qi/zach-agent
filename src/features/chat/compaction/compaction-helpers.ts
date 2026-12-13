@@ -1,4 +1,4 @@
-// 对话侧上下文状态计算、`/compact` 命令解析与压缩分界线时间轴交错纯函数（T-085 / T-120 / ADR-0025）。
+// 对话侧上下文状态计算、六模块估算分布整理、`/compact` 命令解析与压缩分界线时间轴交错纯函数（T-085 / T-120 / T-127 / ADR-0025）。
 // 零 React / DOM 依赖，归属底层纯单测层（testing-strategy.md）。
 
 import type {
@@ -112,6 +112,80 @@ export function computeContextUsageBar(status: ContextStatusDto): ContextUsageBa
     usedPercent,
     thresholdPercent,
   };
+}
+
+export type ContextBreakdownModuleKey =
+  | "system"
+  | "tools"
+  | "summary"
+  | "conversation"
+  | "toolIo"
+  | "media";
+
+export interface ContextBreakdownItem {
+  readonly key: ContextBreakdownModuleKey;
+  readonly label: string;
+  readonly tokens: number;
+  /** 占当前总已用上下文的比例（`0..=100`，两位小数，供进度条宽度使用）。 */
+  readonly sharePercent: number;
+  /** 占比展示文案：单项非零为 `100%`，多项时不足 `0.5%` 显示 `<1%`、未达 `100%` 封顶 `99%`。 */
+  readonly shareLabel: string;
+}
+
+interface RawBreakdownModule {
+  readonly key: ContextBreakdownModuleKey;
+  readonly label: string;
+  readonly tokens: number;
+}
+
+/**
+ * 将后端六模块等比归一化估算结果整理为只读浮层展示项：
+ * - 按固定业务顺序输出，严格隐藏 `<= 0` 或非有限值模块；
+ * - 占比分母取非零项总和（后端不变量下恒等于 `usedTokens`），不依赖兜底上下文窗口。
+ */
+export function buildContextBreakdownItems(status: ContextStatusDto): ContextBreakdownItem[] {
+  const { breakdown } = status;
+  const candidates: readonly RawBreakdownModule[] = [
+    { key: "system", label: "系统指令", tokens: breakdown.systemTokens },
+    { key: "tools", label: "工具定义", tokens: breakdown.toolsTokens },
+    { key: "summary", label: "压缩摘要", tokens: breakdown.summaryTokens },
+    { key: "conversation", label: "对话文本", tokens: breakdown.conversationTokens },
+    { key: "toolIo", label: "工具调用与输出", tokens: breakdown.toolIoTokens },
+    { key: "media", label: "图片附件", tokens: breakdown.mediaTokens },
+  ];
+
+  const nonZero: RawBreakdownModule[] = [];
+  let totalTokens = 0;
+  for (const candidate of candidates) {
+    if (!Number.isFinite(candidate.tokens) || candidate.tokens <= 0) continue;
+    const tokens = Math.round(candidate.tokens);
+    if (tokens <= 0) continue;
+    nonZero.push({ key: candidate.key, label: candidate.label, tokens });
+    totalTokens += tokens;
+  }
+
+  if (nonZero.length === 0 || totalTokens <= 0) {
+    return [];
+  }
+
+  return nonZero.map((item) => {
+    if (nonZero.length === 1) {
+      return {
+        ...item,
+        sharePercent: 100,
+        shareLabel: "100%",
+      };
+    }
+    const ratio = item.tokens / totalTokens;
+    const sharePercent = Math.min(100, Math.max(0, Number((ratio * 100).toFixed(2))));
+    const rounded = Math.round(ratio * 100);
+    const shareLabel = rounded <= 0 ? "<1%" : rounded >= 100 ? "99%" : `${rounded}%`;
+    return {
+      ...item,
+      sharePercent,
+      shareLabel,
+    };
+  });
 }
 
 export function formatCompactionTriggerLabel(triggerKind: CompactionTriggerKind): string {
