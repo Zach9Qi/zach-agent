@@ -1,29 +1,11 @@
 // Tauri 2 IPC 模拟内核的公开与内部类型定义（仅使用 import type，零运行时外部依赖）。
 
 import type { AppInfo } from "../../types/ipc-app-info";
-import type {
-  AttachmentDataDto,
-  ChatMessageDto,
-  ChatStreamEnvelope,
-  ChatStreamEvent,
-  ContextStatusDto,
-  ImageDropEventDto,
-  PickedImageFilesDto,
-  RewindPreviewDto,
-  RunFinishedOutcome,
-  SessionCompactionDto,
-  SessionDetailDto,
-  SessionSummaryDto,
-  StartRunAck,
-} from "../../types/ipc-chat";
+import type { AttachmentDataDto, ChatMessageDto, ChatStreamEnvelope, ChatStreamEvent, ContextStatusDto, PickedImageFilesDto, RewindPreviewDto, RunFinishedOutcome, SessionCompactionDto, SessionDetailDto, SessionSummaryDto, StartRunAck } from "../../types/ipc-chat";
 import type { IpcError, Platform, RememberOption } from "../../types/ipc-common";
 import type { SecurityPolicyDto } from "../../types/ipc-policy";
 import type { ProviderPresetDto, RuntimeStatusDto } from "../../types/ipc-provider";
-import type {
-  TerminalRegistryEvent,
-  TerminalSessionDto,
-  TerminalShellsDto,
-} from "../../types/ipc-terminal";
+import type { TerminalRegistryEvent, TerminalSessionDto, TerminalShellsDto } from "../../types/ipc-terminal";
 
 export type CommandOutcome<T> =
   | { ok: true; value: T }
@@ -73,10 +55,15 @@ export interface ChannelPacket {
   end?: true;
 }
 
+export interface TauriEventPluginInternals {
+  unregisterListener: (event: string, eventId: number) => void;
+}
+
 export interface TauriInternalsBridge {
   invoke: (cmd: string, args?: Record<string, unknown>) => Promise<unknown>;
   transformCallback: (cb?: (payload: ChannelPacket) => void) => number;
   unregisterCallback: (id: number) => void;
+  convertFileSrc: (filePath: string, protocol?: string) => string;
   metadata: {
     currentWindow: { label: string };
     currentWebview: { label: string; windowLabel: string };
@@ -131,6 +118,7 @@ export interface TauriMockCoreConfig {
   dialogPaths?: Array<string | null>;
   initialAttachmentData?: Record<string, AttachmentDataDto>;
   pickedImagesQueue?: PickedImageFilesDto[];
+  readImageFilesQueue?: PickedImageFilesDto[];
   resolveApprovalOutcomes?: MockResolveApprovalOutcome[];
   rewindPreviews?: Record<string, Partial<RewindPreviewDto>>;
   rewindError?: IpcError;
@@ -153,12 +141,12 @@ export interface TauriMockCore {
   transformCallback: (cb?: (payload: ChannelPacket) => void) => number;
   unregisterCallback: (id: number) => void;
   createInternals: (invokeOverride?: TauriInternalsBridge["invoke"]) => TauriInternalsBridge;
+  createEventPluginInternals: () => TauriEventPluginInternals;
   emit: (runId: string, envelope: ChatStreamEnvelope) => void;
   finish: (runId: string, outcome: RunFinishedOutcome, error?: IpcError) => void;
   emitTerminalData: (terminalId: string, data: string) => void;
   emitTerminalExited: (terminalId: string, exitCode: number) => void;
   emitTerminalRegistryEvent: (event: TerminalRegistryEvent) => void;
-  emitImageDrop: (event: ImageDropEventDto) => void;
   getStatus: () => RuntimeStatusDto;
   setStatus: (next: RuntimeStatusDto) => void;
   applyRefreshedModels: (
@@ -206,7 +194,7 @@ export interface MockRuntimeContext {
   readonly contextStatusBySession: Map<string, ContextStatusDto>;
   readonly attachmentDataById: Map<string, { sessionId: string; data: AttachmentDataDto }>;
   readonly pickedImagesQueue: PickedImageFilesDto[];
-  imageDropChannelId: number | null;
+  readonly readImageFilesQueue: PickedImageFilesDto[];
   attachmentCounter: number;
   readonly sendPlans: MockSendPlan[];
   readonly refreshModelsQueue: MockRefreshModelsOutcome[];

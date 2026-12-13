@@ -3,12 +3,7 @@ import userEvent from "@testing-library/user-event";
 import { useState } from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
-import type {
-  AttachmentDataDto,
-  ImageDropEventDto,
-  PickedImageFilesDto,
-  SessionAttachmentDto,
-} from "@/types/ipc-chat";
+import type { AttachmentDataDto, PickedImageFilesDto, SessionAttachmentDto } from "@/types/ipc-chat";
 import type { RuntimeStatusDto } from "@/types/ipc-provider";
 import type { ChatMessage, PendingImageAttachment } from "@/types/ui-chat";
 
@@ -54,32 +49,36 @@ interface ChannelPacket {
   end?: true;
 }
 
-interface TauriTestWindow extends Window {
+type TauriTestWindow = Omit<Window, "__TAURI_EVENT_PLUGIN_INTERNALS__"> & {
   isTauri?: boolean;
+  __TAURI_EVENT_PLUGIN_INTERNALS__?: { unregisterListener: (event: string, eventId: number) => void };
   __TAURI_INTERNALS__?: {
     invoke: (cmd: string, args?: Record<string, unknown>) => Promise<unknown>;
     transformCallback: (cb?: (payload: ChannelPacket) => void) => number;
     unregisterCallback: (id: number) => void;
-    metadata: {
-      currentWindow: { label: string };
-      currentWebview: { label: string; windowLabel: string };
-    };
+    convertFileSrc: (filePath: string, protocol?: string) => string;
+    metadata: { currentWindow: { label: string }; currentWebview: { label: string; windowLabel: string } };
   };
-}
+};
 
 function installMockTauri(options?: {
   attachmentData?: Record<string, AttachmentDataDto>;
   pickedImages?: PickedImageFilesDto[];
+  readImages?: PickedImageFilesDto[];
 }) {
   const calls: string[] = [];
-  const callbacks = new Map<number, (packet: ChannelPacket) => void>();
+  const callbacks = new Map<number, (payload: unknown) => void>();
+  const eventListeners = new Map<string, Map<number, number>>();
   const pickedQueue = [...(options?.pickedImages ?? [])];
+  const readQueue = [...(options?.readImages ?? [])];
   let nextCbId = 1;
-  let dropChannelId: number | null = null;
-  let packetIndex = 0;
+  let nextEvId = 1;
 
   const win = window as TauriTestWindow;
   win.isTauri = true;
+  win.__TAURI_EVENT_PLUGIN_INTERNALS__ = {
+    unregisterListener(ev, evId) { eventListeners.get(ev)?.delete(evId); },
+  };
   win.__TAURI_INTERNALS__ = {
     async invoke(cmd, args = {}) {
       calls.push(cmd);
@@ -87,37 +86,34 @@ function installMockTauri(options?: {
         const input = args.input as { attachmentId?: string } | undefined;
         return (input?.attachmentId && options?.attachmentData?.[input.attachmentId]) || { status: "missing" };
       }
-      if (cmd === "pick_image_files") {
-        return pickedQueue.shift() ?? { files: [], rejectedCount: 0 };
+      if (cmd === "pick_image_files") return pickedQueue.shift() ?? { files: [], rejectedCount: 0 };
+      if (cmd === "read_image_files") return readQueue.shift() ?? { files: [], rejectedCount: 0 };
+      if (cmd === "plugin:event|listen") {
+        const ev = String(args.event);
+        const evId = nextEvId++;
+        let bucket = eventListeners.get(ev);
+        if (!bucket) { bucket = new Map(); eventListeners.set(ev, bucket); }
+        bucket.set(evId, Number(args.handler));
+        return evId;
       }
-      if (cmd === "watch_image_drops") {
-        const raw = args.onEvent as { toJSON?: () => string } | string | undefined;
-        const token = typeof raw === "string" ? raw : (raw?.toJSON?.() ?? "");
-        const match = /^__CHANNEL__:(\d+)$/.exec(token);
-        if (match?.[1]) dropChannelId = Number(match[1]);
-        return undefined;
-      }
+      if (cmd === "plugin:event|unlisten") eventListeners.get(String(args.event))?.delete(Number(args.eventId));
       return undefined;
     },
     transformCallback(cb) {
       const id = nextCbId++;
-      if (cb) callbacks.set(id, cb);
+      if (cb) callbacks.set(id, cb as (payload: unknown) => void);
       return id;
     },
-    unregisterCallback(id) {
-      callbacks.delete(id);
-    },
-    metadata: {
-      currentWindow: { label: "main" },
-      currentWebview: { label: "main", windowLabel: "main" },
-    },
+    unregisterCallback(id) { callbacks.delete(id); },
+    convertFileSrc: (filePath, protocol = "asset") => `http://${protocol}.localhost/${encodeURIComponent(filePath)}`,
+    metadata: { currentWindow: { label: "main" }, currentWebview: { label: "main", windowLabel: "main" } },
   };
 
   return {
     calls,
-    emitImageDrop(event: ImageDropEventDto) {
-      if (dropChannelId !== null) {
-        callbacks.get(dropChannelId)?.({ index: packetIndex++, message: event });
+    emitDragDrop(event: "tauri://drag-enter" | "tauri://drag-drop" | "tauri://drag-leave", payload?: unknown) {
+      for (const [evId, cbId] of eventListeners.get(event) ?? []) {
+        callbacks.get(cbId)?.({ event, id: evId, payload });
       }
     },
   };
@@ -127,6 +123,7 @@ afterEach(() => {
   const win = window as TauriTestWindow;
   delete win.isTauri;
   delete win.__TAURI_INTERNALS__;
+  delete win.__TAURI_EVENT_PLUGIN_INTERNALS__;
 });
 
 describe("ChatWorkspace 多模态交互：@/# 浮层、跳过 code/pre/a、双向高亮与灯箱", () => {
@@ -393,14 +390,18 @@ describe("ChatWorkspace 多模态交互：@/# 浮层、跳过 code/pre/a、双�
     expect(screen.queryByText("文件超过 5 MiB 上限")).toBeNull();
   });
 
-  it("支持按钮 pickImageFiles 与桌面 watchImageDrops 通道入队、#N 快捷插入与删除重排", async () => {
+  it("支持按钮 pickImageFiles 与桌面原生 drag-drop + readImageFiles 入队、#N 快捷插入与删除重排", async () => {
     const user = userEvent.setup({ delay: null });
     const mock = installMockTauri({
       pickedImages: [
         {
-          files: [
-            { filename: "a.png", mediaType: "image/png", width: 200, height: 100, byteSize: 512, base64Data: SAMPLE_PNG_B64 },
-          ],
+          files: [{ filename: "a.png", mediaType: "image/png", width: 200, height: 100, byteSize: 512, base64Data: SAMPLE_PNG_B64 }],
+          rejectedCount: 0,
+        },
+      ],
+      readImages: [
+        {
+          files: [{ filename: "b.png", mediaType: "image/png", width: 300, height: 200, byteSize: 600, base64Data: SAMPLE_PNG_B64 }],
           rejectedCount: 0,
         },
       ],
@@ -420,16 +421,11 @@ describe("ChatWorkspace 多模态交互：@/# 浮层、跳过 code/pre/a、双�
     expect(await screen.findByRole("button", { name: "插入图片 #2 a.png" })).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "发送" })).toBeEnabled();
 
-    // 2. 通过 watch_image_drops Channel 推送拖放图片，续编为 #3
-    await waitFor(() => expect(mock.calls).toContain("watch_image_drops"));
-    mock.emitImageDrop({ kind: "enter" });
-    mock.emitImageDrop({
-      kind: "drop",
-      files: [
-        { filename: "b.png", mediaType: "image/png", width: 300, height: 200, byteSize: 600, base64Data: SAMPLE_PNG_B64 },
-      ],
-      rejectedCount: 0,
-    });
+    // 2. 通过原生 tauri://drag-* + read_image_files 推送拖放图片，续编为 #3
+    await waitFor(() => expect(mock.calls.filter((c) => c === "plugin:event|listen")).toHaveLength(4));
+    mock.emitDragDrop("tauri://drag-enter", { paths: ["C:\\drop\\b.png"], position: { x: 0, y: 0 } });
+    mock.emitDragDrop("tauri://drag-drop", { paths: ["C:\\drop\\b.png"], position: { x: 0, y: 0 } });
+    await waitFor(() => expect(mock.calls).toContain("read_image_files"));
     expect(await screen.findByRole("button", { name: "插入图片 #3 b.png" })).toBeInTheDocument();
 
     // 3. 点击缩略图快捷插入 #2，删除 #2 后原 #3 自动重排为 #2

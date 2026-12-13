@@ -785,6 +785,7 @@ const EXPECTED_TAURI_COMMANDS = [
   "list_sessions",
   "pick_image_files",
   "preview_rewind",
+  "read_image_files",
   "refresh_provider_models",
   "rename_session",
   "resolve_approval",
@@ -810,7 +811,6 @@ const EXPECTED_TAURI_COMMANDS = [
   "terminal_watch_status",
   "terminal_write_input",
   "test_provider_model",
-  "watch_image_drops",
 ] as const;
 
 interface TsFieldShape {
@@ -836,6 +836,8 @@ const INPUT_CONTRACT_EXPECTATIONS: readonly FieldExpectation[] = [
   { typeName: "SendMessageInput", field: "sessionId", optional: true, nullable: true },
   { typeName: "TerminalCreateInput", field: "cwd", optional: true, nullable: true },
   { typeName: "SaveProviderProfileInput", field: "clearApiKey", optional: true, nullable: false },
+  { typeName: "ReadImageFilesInput", field: "paths", optional: false, nullable: false },
+  { typeName: "ReadImageFilesInput", field: "maxCount", optional: true, nullable: true },
 ];
 
 function isTsNullType(node: ts.TypeNode | undefined): boolean {

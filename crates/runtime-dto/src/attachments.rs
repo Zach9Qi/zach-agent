@@ -185,26 +185,17 @@ pub struct PickedImageFilesDto {
     pub errors: Vec<String>,
 }
 
-/// `watch_image_drops` 经 `Channel` 推送的窗口原生图片拖放事件。
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(
-    tag = "kind",
-    rename_all = "snake_case",
-    rename_all_fields = "camelCase"
-)]
+/// `read_image_files` 入参；按本地路径读取拖放或选中的候选图片并执行安全校验。
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 #[cfg_attr(
     feature = "ts-export",
     derive(ts_rs::TS),
     ts(export, export_to = "chat/")
 )]
-pub enum ImageDropEventDto {
-    Enter,
-    Leave,
-    Drop {
-        files: Vec<PickedImageFileDto>,
-        rejected_count: u32,
-        #[serde(default, skip_serializing_if = "Vec::is_empty")]
-        #[cfg_attr(feature = "ts-export", ts(optional, as = "Option<Vec<String>>"))]
-        errors: Vec<String>,
-    },
+pub struct ReadImageFilesInput {
+    pub paths: Vec<String>,
+    #[serde(default)]
+    #[cfg_attr(feature = "ts-export", ts(optional = nullable))]
+    pub max_count: Option<u32>,
 }

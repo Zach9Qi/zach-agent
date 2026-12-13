@@ -1,95 +1,19 @@
 // Tauri 模拟内核组合入口与 IPC 命令路由分发器。
 
 import type { AppInfo } from "../../types/ipc-app-info";
-import type {
-  AttachmentDataDto,
-  CancelRunInput,
-  ChatMessageDto,
-  CompactSessionInput,
-  ContextStatusDto,
-  GetAttachmentDataInput,
-  PickImageFilesInput,
-  RenameSessionInput,
-  ResolveApprovalInput,
-  RewindSessionInput,
-  SessionCompactionDto,
-  SessionIdInput,
-  SessionSummaryDto,
-  SetSessionApprovalModeInput,
-  SetSessionWorkspaceInput,
-} from "../../types/ipc-chat";
+import type { AttachmentDataDto, CancelRunInput, ChatMessageDto, CompactSessionInput, ContextStatusDto, GetAttachmentDataInput, PickImageFilesInput, ReadImageFilesInput, RenameSessionInput, ResolveApprovalInput, RewindSessionInput, SessionCompactionDto, SessionIdInput, SessionSummaryDto, SetSessionApprovalModeInput, SetSessionWorkspaceInput } from "../../types/ipc-chat";
 import type { Platform, RememberOption } from "../../types/ipc-common";
 import type { RevokeWorkspaceTrustInput, SaveSecurityPolicyInput } from "../../types/ipc-policy";
-import type {
-  DeleteProviderProfileInput,
-  RefreshProviderModelsInput,
-  RuntimeStatusDto,
-  SaveProviderProfileInput,
-  SetActiveModelInput,
-  SetCompactionSettingsInput,
-  SetMaxStepsInput,
-  SetModelFavoriteInput,
-  SetReasoningEffortInput,
-  SyncProviderModelsInput,
-  TestProviderModelInput,
-} from "../../types/ipc-provider";
-import type {
-  SetTerminalShellInput,
-  TerminalAttachInput,
-  TerminalCloseInput,
-  TerminalCreateInput,
-  TerminalResizeInput,
-  TerminalWriteInput,
-} from "../../types/ipc-terminal";
-import {
-  cloneDto,
-  invalidInput,
-  makeDefaultSecurityPolicy,
-  makeDefaultStatus,
-  makeDefaultTerminalShells,
-  parseChannelToken,
-} from "./defaults";
+import type { DeleteProviderProfileInput, RefreshProviderModelsInput, RuntimeStatusDto, SaveProviderProfileInput, SetActiveModelInput, SetCompactionSettingsInput, SetMaxStepsInput, SetModelFavoriteInput, SetReasoningEffortInput, SyncProviderModelsInput, TestProviderModelInput } from "../../types/ipc-provider";
+import type { SetTerminalShellInput, TerminalAttachInput, TerminalCloseInput, TerminalCreateInput, TerminalResizeInput, TerminalWriteInput } from "../../types/ipc-terminal";
+import { cloneDto, invalidInput, makeDefaultSecurityPolicy, makeDefaultStatus, makeDefaultTerminalShells } from "./defaults";
 import { handleRevokeWorkspaceTrust, handleSaveSecurityPolicy } from "./policy";
-import {
-  applyRefreshedModels,
-  handleRefreshProviderModels,
-  handleSyncProviderModels,
-  handleTestProviderModel,
-} from "./provider-models";
-import {
-  handleDeleteProviderProfile,
-  handleSaveProviderProfile,
-  handleSetActiveModel,
-  handleSetCompactionSettings,
-  handleSetMaxSteps,
-  handleSetModelFavorite,
-  handleSetReasoningEffort,
-} from "./providers";
+import { applyRefreshedModels, handleRefreshProviderModels, handleSyncProviderModels, handleTestProviderModel } from "./provider-models";
+import { handleDeleteProviderProfile, handleSaveProviderProfile, handleSetActiveModel, handleSetCompactionSettings, handleSetMaxSteps, handleSetModelFavorite, handleSetReasoningEffort } from "./providers";
 import { concludeRun, handleSendMessage, sendEnvelope } from "./session-stream";
-import {
-  handleCancelRun,
-  handleCompactSession,
-  handleDeleteSession,
-  handleGetSessionDetail,
-  handleListSessions,
-  handlePreviewRewind,
-  handleRenameSession,
-  handleResolveApproval,
-  handleRewindSession,
-  handleSetSessionApprovalMode,
-  handleSetSessionWorkspace,
-} from "./sessions";
+import { handleCancelRun, handleCompactSession, handleDeleteSession, handleGetSessionDetail, handleListSessions, handlePreviewRewind, handleRenameSession, handleResolveApproval, handleRewindSession, handleSetSessionApprovalMode, handleSetSessionWorkspace } from "./sessions";
 import { createTerminalController } from "./terminal";
-import type {
-  ActiveMockRun,
-  ChannelPacket,
-  CommandOutcome,
-  MockRuntimeContext,
-  RecordedInvokeCall,
-  TauriInternalsBridge,
-  TauriMockCore,
-  TauriMockCoreConfig,
-} from "./types";
+import type { ActiveMockRun, ChannelPacket, CommandOutcome, MockRuntimeContext, RecordedInvokeCall, TauriEventPluginInternals, TauriInternalsBridge, TauriMockCore, TauriMockCoreConfig } from "./types";
 
 export function createTauriMockCore(config: TauriMockCoreConfig): TauriMockCore {
   const streamMode = config.streamMode ?? "auto";
@@ -123,7 +47,9 @@ export function createTauriMockCore(config: TauriMockCoreConfig): TauriMockCore 
   const dialogPaths: Array<string | null> = [...(config.dialogPaths ?? [])];
   const callbacks = new Map<number, (packet: ChannelPacket) => void>();
   const channelNextIndex = new Map<number, number>();
+  const eventListeners = new Map<string, Map<number, number>>();
   let nextCallbackId = 1;
+  let nextEventId = 1;
   let windowMaximized = false;
 
   function pushPacket(channelId: number, packet: Omit<ChannelPacket, "index">): void {
@@ -187,7 +113,7 @@ export function createTauriMockCore(config: TauriMockCoreConfig): TauriMockCore 
     contextStatusBySession,
     attachmentDataById,
     pickedImagesQueue: [...(config.pickedImagesQueue ?? [])],
-    imageDropChannelId: null,
+    readImageFilesQueue: [...(config.readImageFilesQueue ?? [])],
     attachmentCounter: 0,
     sendPlans: [...(config.sendPlans ?? [])],
     refreshModelsQueue: [...(config.refreshModelsResponses ?? [])],
@@ -226,6 +152,19 @@ export function createTauriMockCore(config: TauriMockCoreConfig): TauriMockCore 
       return Promise.resolve(undefined);
     }
     if (cmd.startsWith("plugin:window|") || cmd === "plugin:webview|set_webview_background_color") {
+      return Promise.resolve(undefined);
+    }
+    if (cmd === "plugin:event|listen") {
+      const ev = typeof args.event === "string" ? args.event : "";
+      const handlerId = typeof args.handler === "number" ? args.handler : 0;
+      const eventId = nextEventId++;
+      let bucket = eventListeners.get(ev);
+      if (!bucket) { bucket = new Map(); eventListeners.set(ev, bucket); }
+      bucket.set(eventId, handlerId);
+      return Promise.resolve(eventId);
+    }
+    if (cmd === "plugin:event|unlisten") {
+      eventListeners.get(typeof args.event === "string" ? args.event : "")?.delete(typeof args.eventId === "number" ? args.eventId : -1);
       return Promise.resolve(undefined);
     }
     if (cmd === "plugin:dialog|open") {
@@ -304,10 +243,11 @@ export function createTauriMockCore(config: TauriMockCoreConfig): TauriMockCore 
         const next = ctx.pickedImagesQueue.shift();
         return Promise.resolve(next ?? { files: [], rejectedCount: 0 });
       }
-      case "watch_image_drops": {
-        const { id } = parseChannelToken(args.onEvent);
-        ctx.imageDropChannelId = id;
-        return Promise.resolve(undefined);
+      case "read_image_files": {
+        const input = args.input as ReadImageFilesInput | undefined;
+        if (!input || !Array.isArray(input.paths)) return Promise.reject(invalidInput("paths 不能为空"));
+        if (input.maxCount === 0) return Promise.reject(invalidInput("maxCount 必须至少为 1"));
+        return Promise.resolve(ctx.readImageFilesQueue.shift() ?? { files: [], rejectedCount: 0 });
       }
       case "compact_session":
         return handleCompactSession(ctx, args.input as CompactSessionInput | undefined);
@@ -372,9 +312,21 @@ export function createTauriMockCore(config: TauriMockCoreConfig): TauriMockCore 
       invoke: invokeOverride ?? invoke,
       transformCallback,
       unregisterCallback,
+      convertFileSrc(filePath, protocol = "asset") {
+        const encoded = encodeURIComponent(filePath);
+        return resolvedPlatform === "windows" ? `http://${protocol}.localhost/${encoded}` : `${protocol}://localhost/${encoded}`;
+      },
       metadata: {
         currentWindow: { label: "main" },
         currentWebview: { label: "main", windowLabel: "main" },
+      },
+    };
+  }
+
+  function createEventPluginInternals(): TauriEventPluginInternals {
+    return {
+      unregisterListener(event, eventId) {
+        eventListeners.get(event)?.delete(eventId);
       },
     };
   }
@@ -384,6 +336,7 @@ export function createTauriMockCore(config: TauriMockCoreConfig): TauriMockCore 
     transformCallback,
     unregisterCallback,
     createInternals,
+    createEventPluginInternals,
     emit(runId, envelope) {
       const run = ctx.runs.get(runId);
       if (!run) {
@@ -402,11 +355,6 @@ export function createTauriMockCore(config: TauriMockCoreConfig): TauriMockCore 
     emitTerminalData: terminal.emitData,
     emitTerminalExited: terminal.emitExited,
     emitTerminalRegistryEvent: terminal.emitRegistryEvent,
-    emitImageDrop(event) {
-      if (ctx.imageDropChannelId !== null) {
-        pushPacket(ctx.imageDropChannelId, { message: event });
-      }
-    },
     getStatus: () => cloneDto(ctx.status),
     setStatus(next) {
       ctx.status = next;

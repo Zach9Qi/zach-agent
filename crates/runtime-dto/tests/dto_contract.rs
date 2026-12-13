@@ -11,9 +11,9 @@ use agent_core::{
 use runtime_dto::{
     AttachmentDataDto, AttachmentDataStatusDto, ChatMessageDto, ChatMessageRoleDto,
     ChatStreamEnvelope, ChatStreamEvent, ContextStatusDto, ContextTokenBreakdownDto,
-    GetAttachmentDataInput, ImageAttachmentInput, ImageDropEventDto, IpcError, IpcErrorCode,
-    ModelOverrideDto, PartialUsageDto, PickImageFilesInput, PickedImageFileDto,
-    PickedImageFilesDto, ProviderPresetIdDto, ResolvedModelMetaDto, RunFinishedOutcomeDto,
+    GetAttachmentDataInput, ImageAttachmentInput, IpcError, IpcErrorCode, ModelOverrideDto,
+    PartialUsageDto, PickImageFilesInput, PickedImageFileDto, PickedImageFilesDto,
+    ProviderPresetIdDto, ReadImageFilesInput, ResolvedModelMetaDto, RunFinishedOutcomeDto,
     SaveProviderProfileInput, SaveSecurityPolicyInput, SendMessageInput, SessionAttachmentDto,
     SessionCompactionDto, StartRunAck, StopReasonDto, SyncProviderModelsInput,
     TerminalShellKindDto, TerminalShellPreferenceDto, TerminalWriteInput, TestProviderModelInput,
@@ -299,17 +299,6 @@ fn image_attachment_dtos_redaction_and_zero_null_contract() {
             .is_none()
     );
 
-    let drop_ev = ImageDropEventDto::Drop {
-        files: vec![picked_file],
-        rejected_count: 1,
-        errors: Vec::new(),
-    };
-    let drop_val = serde_json::to_value(&drop_ev).unwrap();
-    assert_eq!(drop_val["kind"], "drop");
-    assert_eq!(drop_val["rejectedCount"], 1);
-    assert!(drop_val.get("errors").is_none());
-    assert!(!contains_json_null(&drop_val));
-
     let picked_empty = PickedImageFilesDto {
         files: Vec::new(),
         rejected_count: 0,
@@ -334,6 +323,19 @@ fn image_attachment_dtos_redaction_and_zero_null_contract() {
     );
     assert!(serde_json::from_value::<PickImageFilesInput>(json!({ "extra": 1 })).is_err());
     assert!(serde_json::from_value::<PickImageFilesInput>(json!({})).is_ok());
+    assert!(
+        serde_json::from_value::<ReadImageFilesInput>(json!({ "paths": ["/tmp/a.png"] })).is_ok()
+    );
+    assert!(
+        serde_json::from_value::<ReadImageFilesInput>(
+            json!({ "paths": ["/tmp/a.png"], "maxCount": 3 })
+        )
+        .is_ok()
+    );
+    assert!(
+        serde_json::from_value::<ReadImageFilesInput>(json!({ "paths": [], "extra": 1 })).is_err()
+    );
+    assert!(serde_json::from_value::<ReadImageFilesInput>(json!({})).is_err());
     assert!(serde_json::from_value::<SendMessageInput>(json!({
         "sessionId": null,
         "content": "",
@@ -424,16 +426,16 @@ fn attachment_dtos_export_clean_ts_without_null_outputs() {
         SessionAttachmentDto::decl(&cfg),
         AttachmentDataDto::decl(&cfg),
         PickedImageFilesDto::decl(&cfg),
-        ImageDropEventDto::decl(&cfg),
         StartRunAck::decl(&cfg),
         ChatMessageDto::decl(&cfg),
     ] {
         assert!(!decl.contains("null"), "输出 DTO 不得含 null：{decl}");
     }
-    let drop_ts = ImageDropEventDto::decl(&cfg);
+    let read_input_ts = ReadImageFilesInput::decl(&cfg);
     assert!(
-        drop_ts.contains("rejectedCount") && drop_ts.contains("kind"),
-        "ImageDropEventDto 字段名未按 camelCase/kind 导出：{drop_ts}"
+        read_input_ts.contains("paths: Array<string>")
+            && read_input_ts.contains("maxCount?: number | null"),
+        "ReadImageFilesInput 必须按契约导出 paths 与 optional = nullable maxCount：{read_input_ts}"
     );
     let pick_input_ts = PickImageFilesInput::decl(&cfg);
     assert!(

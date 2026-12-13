@@ -34,7 +34,7 @@ fn main() {
             "set_compaction_settings",
             "get_attachment_data",
             "pick_image_files",
-            "watch_image_drops",
+            "read_image_files",
             "terminal_create",
             "terminal_attach",
             "terminal_watch_status",

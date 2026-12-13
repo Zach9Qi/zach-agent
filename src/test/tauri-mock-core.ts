@@ -10,6 +10,7 @@ export type {
   MockSendPlan,
   MockTestModelOutcome,
   RecordedInvokeCall,
+  TauriEventPluginInternals,
   TauriInternalsBridge,
   TauriMockCore,
   TauriMockCoreConfig,

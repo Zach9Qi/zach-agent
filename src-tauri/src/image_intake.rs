@@ -1,53 +1,17 @@
-//! 桌面端原生图片选图框与窗口拖放订阅桥接。
+//! 桌面端原生图片选图框与受控路径读图桥接。
 //!
-//! 仅承担 `tauri_plugin_dialog` 模态选图回调桥接、`WindowEvent::DragDrop` 监听与 `Channel<ImageDropEventDto>`
-//! 状态管理；全部路径安全边界、链接防穿透与图元校验均委托 `ChatRuntime::intake_image_files` 执行。
+//! 仅承担 `tauri_plugin_dialog` 模态选图回调与 `read_image_files` 路径入参桥接；
+//! 全部路径安全边界、链接防穿透与图元校验均委托 `ChatRuntime::intake_image_files` 执行。
 
 use std::path::PathBuf;
-use std::sync::{Mutex, MutexGuard};
 
 use agent_runtime::{
-    ChatRuntime, ImageDropEventDto, IpcError, PickImageFilesInput, PickedImageFilesDto,
+    ChatRuntime, IpcError, PickImageFilesInput, PickedImageFilesDto, ReadImageFilesInput,
 };
-use tauri::ipc::Channel;
-use tauri::{AppHandle, DragDropEvent, Manager, Runtime};
+use tauri::{AppHandle, Manager, Runtime};
 use tauri_plugin_dialog::{DialogExt, FilePath};
 
 const PICKER_IMAGE_EXTENSIONS: &[&str] = &["png", "jpg", "jpeg", "webp", "gif"];
-
-/// 单槽管理窗口拖放订阅通道，重订阅时覆盖旧通道且不泄漏监听。
-#[derive(Default)]
-pub struct ImageDropSubscription {
-    channel: Mutex<Option<Channel<ImageDropEventDto>>>,
-}
-
-impl ImageDropSubscription {
-    fn lock_channel(&self) -> MutexGuard<'_, Option<Channel<ImageDropEventDto>>> {
-        match self.channel.lock() {
-            Ok(guard) => guard,
-            Err(poisoned) => poisoned.into_inner(),
-        }
-    }
-
-    pub fn subscribe(&self, channel: Channel<ImageDropEventDto>) {
-        *self.lock_channel() = Some(channel);
-    }
-
-    #[must_use]
-    pub fn has_listener(&self) -> bool {
-        self.lock_channel().is_some()
-    }
-
-    pub fn emit(&self, event: ImageDropEventDto) {
-        let mut guard = self.lock_channel();
-        let Some(channel) = guard.as_ref() else {
-            return;
-        };
-        if channel.send(event).is_err() {
-            *guard = None;
-        }
-    }
-}
 
 /// 在拉起原生文件选择框之前先校验 `maxCount` 下限。
 pub fn validate_pick_max_count(max_count: Option<u32>) -> Result<(), IpcError> {
@@ -116,75 +80,31 @@ pub async fn pick_image_files_via_dialog<R: Runtime>(
     Ok(picked)
 }
 
-/// 将 `WindowEvent::DragDrop` 转为前端 `ImageDropEventDto` 并推送至当前订阅通道。
-pub fn handle_window_drag_drop<R: Runtime>(app: &AppHandle<R>, event: &DragDropEvent) {
-    match event {
-        DragDropEvent::Enter { .. } => {
-            if let Some(sub) = app.try_state::<ImageDropSubscription>() {
-                sub.emit(ImageDropEventDto::Enter);
-            }
-        }
-        DragDropEvent::Leave => {
-            if let Some(sub) = app.try_state::<ImageDropSubscription>() {
-                sub.emit(ImageDropEventDto::Leave);
-            }
-        }
-        DragDropEvent::Over { .. } => {}
-        DragDropEvent::Drop { paths, .. } => {
-            let Some(sub) = app.try_state::<ImageDropSubscription>() else {
-                return;
-            };
-            if !sub.has_listener() {
-                return;
-            }
-            if paths.is_empty() {
-                sub.emit(ImageDropEventDto::Drop {
-                    files: Vec::new(),
-                    rejected_count: 0,
-                    errors: Vec::new(),
-                });
-                return;
-            }
-            let drop_paths = paths.clone();
-            let app_handle = app.clone();
-            drop(tauri::async_runtime::spawn(async move {
-                let result = intake_paths_blocking(&app_handle, drop_paths.clone(), None).await;
-                let Some(sub) = app_handle.try_state::<ImageDropSubscription>() else {
-                    return;
-                };
-                let payload = match result {
-                    Ok(picked) => ImageDropEventDto::Drop {
-                        files: picked.files,
-                        rejected_count: picked.rejected_count,
-                        errors: picked.errors,
-                    },
-                    Err(err) => ImageDropEventDto::Drop {
-                        files: Vec::new(),
-                        rejected_count: u32::try_from(drop_paths.len()).unwrap_or(u32::MAX),
-                        errors: vec![err.message],
-                    },
-                };
-                sub.emit(payload);
-            }));
-        }
-        _ => {}
+/// 读取原生拖放事件传入的本地图片路径列表并委托 `agent-runtime` 执行安全校验。
+pub async fn read_image_files_from_paths<R: Runtime>(
+    app: &AppHandle<R>,
+    input: ReadImageFilesInput,
+) -> Result<PickedImageFilesDto, IpcError> {
+    validate_pick_max_count(input.max_count)?;
+    if input.paths.is_empty() {
+        return Ok(PickedImageFilesDto::default());
     }
+    let paths: Vec<PathBuf> = input.paths.into_iter().map(PathBuf::from).collect();
+    intake_paths_blocking(app, paths, input.max_count).await
 }
 
 #[cfg(test)]
 mod tests {
     use std::future::Future;
-    use std::path::PathBuf;
     use std::pin::Pin;
-    use std::sync::{Arc, Mutex, mpsc};
-    use std::time::{Duration, SystemTime, UNIX_EPOCH};
+    use std::sync::Arc;
+    use std::time::{SystemTime, UNIX_EPOCH};
 
     use agent_core::{CoreError, CredentialStore, SecretString};
-    use agent_runtime::{ChatRuntime, ImageDropEventDto};
-    use tauri::ipc::{Channel, InvokeResponseBody};
-    use tauri::{DragDropEvent, Manager, PhysicalPosition};
+    use agent_runtime::{ChatRuntime, IpcErrorCode, ReadImageFilesInput};
+    use tauri::Manager;
 
-    use super::{ImageDropSubscription, handle_window_drag_drop, validate_pick_max_count};
+    use super::{read_image_files_from_paths, validate_pick_max_count};
 
     #[derive(Debug)]
     struct DummyCreds;
@@ -230,112 +150,59 @@ mod tests {
         assert!(validate_pick_max_count(Some(1)).is_ok());
     }
 
-    #[test]
-    fn image_drop_subscription_resubscribe_overwrites_old_channel_and_clears_failed_channel() {
-        let sub = ImageDropSubscription::default();
-        assert!(!sub.has_listener());
-
-        let first_events: Arc<Mutex<Vec<String>>> = Arc::new(Mutex::new(Vec::new()));
-        let first_sink = Arc::clone(&first_events);
-        let ch1: Channel<ImageDropEventDto> = Channel::new(move |body| {
-            if let InvokeResponseBody::Json(raw) = body {
-                first_sink.lock().unwrap().push(raw);
-            }
-            Ok(())
-        });
-
-        let second_events: Arc<Mutex<Vec<String>>> = Arc::new(Mutex::new(Vec::new()));
-        let second_sink = Arc::clone(&second_events);
-        let ch2: Channel<ImageDropEventDto> = Channel::new(move |body| {
-            if let InvokeResponseBody::Json(raw) = body {
-                second_sink.lock().unwrap().push(raw);
-            }
-            Ok(())
-        });
-
-        sub.subscribe(ch1);
-        assert!(sub.has_listener());
-        sub.emit(ImageDropEventDto::Enter);
-        assert_eq!(first_events.lock().unwrap().len(), 1);
-
-        // 重订阅必须覆盖旧通道，仅向新通道推送后续事件。
-        sub.subscribe(ch2);
-        sub.emit(ImageDropEventDto::Leave);
-        assert_eq!(first_events.lock().unwrap().len(), 1);
-        assert_eq!(second_events.lock().unwrap().len(), 1);
-        assert!(second_events.lock().unwrap()[0].contains("\"leave\""));
-
-        // 通道失效返回 Err 时应自动摘除监听，避免向关闭窗口重复发送。
-        let failing: Channel<ImageDropEventDto> =
-            Channel::new(|_| Err(tauri::Error::AssetNotFound("closed".into())));
-        sub.subscribe(failing);
-        sub.emit(ImageDropEventDto::Enter);
-        assert!(!sub.has_listener());
-    }
-
-    #[test]
-    fn handle_window_drag_drop_processes_enter_over_leave_and_validated_drop() {
+    #[tokio::test]
+    async fn read_image_files_from_paths_validates_max_count_empty_and_safe_paths() {
         let nanos = SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .unwrap()
             .as_nanos();
-        let temp_dir = std::env::temp_dir().join(format!("zach-agent-drag-drop-{nanos}"));
+        let temp_dir = std::env::temp_dir().join(format!("zach-agent-read-img-{nanos}"));
         std::fs::create_dir_all(&temp_dir).unwrap();
         let png_path = temp_dir.join("shot.png");
         std::fs::write(&png_path, png_header_bytes()).unwrap();
-        let bad_path = PathBuf::from("relative/shot.png");
 
         let app = tauri::test::mock_app();
         let runtime = ChatRuntime::new(temp_dir.clone(), Arc::new(DummyCreds)).unwrap();
         app.manage(runtime);
-        app.manage(ImageDropSubscription::default());
 
-        let (tx, rx) = mpsc::channel::<String>();
-        let ch: Channel<ImageDropEventDto> = Channel::new(move |body| {
-            if let InvokeResponseBody::Json(raw) = body {
-                let _ = tx.send(raw);
-            }
-            Ok(())
-        });
-        app.state::<ImageDropSubscription>().subscribe(ch);
-
-        let pos = PhysicalPosition::new(10.0, 20.0);
-        handle_window_drag_drop(
+        let err = read_image_files_from_paths(
             app.handle(),
-            &DragDropEvent::Enter {
-                paths: vec![png_path.clone()],
-                position: pos,
+            ReadImageFilesInput {
+                paths: vec![png_path.to_string_lossy().into_owned()],
+                max_count: Some(0),
             },
-        );
-        handle_window_drag_drop(app.handle(), &DragDropEvent::Over { position: pos });
-        handle_window_drag_drop(
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(err.code, IpcErrorCode::InvalidInput);
+
+        let empty = read_image_files_from_paths(
             app.handle(),
-            &DragDropEvent::Drop {
+            ReadImageFilesInput {
                 paths: Vec::new(),
-                position: pos,
+                max_count: None,
             },
-        );
-        handle_window_drag_drop(
-            app.handle(),
-            &DragDropEvent::Drop {
-                paths: vec![png_path, bad_path],
-                position: pos,
-            },
-        );
-        handle_window_drag_drop(app.handle(), &DragDropEvent::Leave);
+        )
+        .await
+        .unwrap();
+        assert!(empty.files.is_empty());
+        assert_eq!(empty.rejected_count, 0);
 
-        let mut received = Vec::new();
-        for _ in 0..4 {
-            received.push(rx.recv_timeout(Duration::from_secs(5)).unwrap());
-        }
-        assert!(received.iter().any(|r| r.contains("\"enter\"")));
-        assert!(received.iter().any(|r| r.contains("\"leave\"")));
-        assert!(
-            received.iter().any(|r| r.contains("\"drop\"")
-                && r.contains("shot.png")
-                && r.contains("\"rejectedCount\":1")),
-            "Drop 事件应经 agent-runtime 安全读取并返回 1 张合法图片 + 1 条拒绝：{received:?}"
-        );
+        let picked = read_image_files_from_paths(
+            app.handle(),
+            ReadImageFilesInput {
+                paths: vec![
+                    png_path.to_string_lossy().into_owned(),
+                    "relative/shot.png".to_owned(),
+                ],
+                max_count: None,
+            },
+        )
+        .await
+        .unwrap();
+        assert_eq!(picked.files.len(), 1);
+        assert_eq!(picked.files[0].filename, "shot.png");
+        assert_eq!(picked.rejected_count, 1);
 
         let _ = std::fs::remove_dir_all(&temp_dir);
     }
