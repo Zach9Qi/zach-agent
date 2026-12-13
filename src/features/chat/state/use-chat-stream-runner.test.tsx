@@ -6,6 +6,7 @@ import type { SendMessageStreamOptions } from "@/services/chat";
 import type {
   ChatStreamEnvelope,
   SendMessageInput,
+  SessionDetailDto,
   SessionSummaryDto,
   StartRunAck,
 } from "@/types/ipc-chat";
@@ -16,21 +17,124 @@ import {
   type SessionTranscriptState,
   type StreamSessionSink,
 } from "./session-helpers";
+import { useChatSessions } from "./use-chat-sessions";
 import { useChatStreamRunner } from "./use-chat-stream-runner";
 
 const sendMessageMock = vi.fn();
+const listSessionsMock = vi.fn(async (): Promise<SessionSummaryDto[]> => []);
+const getSessionDetailMock = vi.fn<() => Promise<SessionDetailDto>>();
 
 vi.mock("@/services/chat", async (importOriginal) => {
   const actual = await importOriginal<typeof ChatServiceModule>();
   return {
     ...actual,
-    sendMessage: (...args: unknown[]) => sendMessageMock(...args),
+    sendMessage: (...args: Parameters<typeof ChatServiceModule.sendMessage>) =>
+      sendMessageMock(...args),
+    listSessions: () => listSessionsMock(),
+    getSessionDetail: () => getSessionDetailMock(),
   };
 });
 
 afterEach(() => {
   sendMessageMock.mockReset();
+  listSessionsMock.mockReset();
+  listSessionsMock.mockResolvedValue([]);
+  getSessionDetailMock.mockReset();
 });
+
+function createTranscriptHarness() {
+  let transcripts: Record<string, SessionTranscriptState> = {};
+  const sessions: SessionSummaryDto[] = [];
+  const sink = createMockSessionSink({
+    applyRunAccepted: vi.fn((payload) => {
+      sessions.push({
+        id: payload.ackSessionId,
+        title: payload.content,
+        approvalMode: payload.approvalMode,
+        createdAtMs: 1,
+        updatedAtMs: 1,
+        isActive: true,
+      });
+      const existing = transcripts[payload.ackSessionId] ?? { messages: [], error: null };
+      transcripts = {
+        ...transcripts,
+        [payload.ackSessionId]: {
+          error: null,
+          messages: [
+            ...existing.messages,
+            { id: payload.userMessageId, role: "user", content: payload.content },
+            { id: payload.assistantMessageId, role: "assistant", content: "", status: "streaming", runId: payload.runId },
+          ],
+        },
+      };
+    }),
+    commitUserMessage: vi.fn((sessionId, previousMessageId, committed) => {
+      transcripts = commitUserMessageInTranscript(transcripts, sessionId, previousMessageId, committed);
+    }),
+    updateAssistantMessage: vi.fn((sessionId, assistantMessageId, updater, overrideError) => {
+      const current = transcripts[sessionId];
+      if (!current) return;
+      transcripts = {
+        ...transcripts,
+        [sessionId]: {
+          ...current,
+          ...(overrideError !== undefined ? { error: overrideError } : {}),
+          messages: current.messages.map((item) => (item.id === assistantMessageId ? updater(item) : item)),
+        },
+      };
+    }),
+  });
+  return { getTranscripts: () => transcripts, sessions, sink };
+}
+
+function createMockApprovals() {
+  return {
+    recordApprovalRequested: vi.fn(),
+    recordApprovalResolved: vi.fn(),
+    abortRunApprovals: vi.fn(),
+  };
+}
+
+type RunnerProps = Parameters<typeof useChatStreamRunner>[0];
+
+function createRunnerProps(
+  overrides: Partial<RunnerProps> & Pick<RunnerProps, "coord" | "readDraft" | "sessionSink">,
+): RunnerProps {
+  return {
+    isDesktop: true,
+    view: "chat",
+    activeSessionId: null,
+    newSessionViewId: 0,
+    countUserMessages: () => 0,
+    activeModel: "claude-sonnet-4-5",
+    isWorkspaceSaving: () => false,
+    getPendingNewWorkspace: () => null,
+    resetPendingWorkspace: vi.fn(),
+    pinChatToBottom: vi.fn(),
+    approvalsActions: createMockApprovals(),
+    ...overrides,
+  };
+}
+
+function createMockSessionSink(overrides: Partial<StreamSessionSink> = {}): StreamSessionSink {
+  return {
+    clearLoadingState: vi.fn(),
+    clearPendingSessionError: vi.fn(),
+    applyRunAccepted: vi.fn(),
+    commitUserMessage: vi.fn(),
+    updateAssistantMessage: vi.fn(),
+    markSessionIdle: vi.fn(),
+    updateContextStatus: vi.fn(),
+    setStreamCompacting: vi.fn(),
+    recordStreamCompacted: vi.fn(),
+    recordStreamCompactionFailed: vi.fn(),
+    refreshSessionContextStatus: vi.fn(),
+    reportSessionError: vi.fn(),
+    reportNewSessionStartError: vi.fn(),
+    refreshSessionsList: vi.fn(),
+    ...overrides,
+  };
+}
 
 describe("useChatStreamRunner 锚点与终态时间对齐", () => {
   it("收到 user_message_committed 后原位替换转录与 runState.userMessage 的临时 ID，并在 run_finished 写入 finishedAtMs", async () => {
@@ -43,95 +147,18 @@ describe("useChatStreamRunner 锚点与终态时间对齐", () => {
     });
 
     const coord = createChatCoordinator();
-    let transcripts: Record<string, SessionTranscriptState> = {};
-    const sessions: SessionSummaryDto[] = [];
-
-    const sessionSink: StreamSessionSink = {
-      clearLoadingState: vi.fn(),
-      clearPendingSessionError: vi.fn(),
-      applyRunAccepted: vi.fn((payload) => {
-        sessions.push({
-          id: payload.ackSessionId,
-          title: payload.content,
-          approvalMode: payload.approvalMode,
-          createdAtMs: 1,
-          updatedAtMs: 1,
-          isActive: true,
-        });
-        const existing = transcripts[payload.ackSessionId] ?? { messages: [], error: null };
-        transcripts = {
-          ...transcripts,
-          [payload.ackSessionId]: {
-            error: null,
-            messages: [
-              ...existing.messages,
-              { id: payload.userMessageId, role: "user", content: payload.content },
-              {
-                id: payload.assistantMessageId,
-                role: "assistant",
-                content: "",
-                status: "streaming",
-                runId: payload.runId,
-              },
-            ],
-          },
-        };
-      }),
-      commitUserMessage: vi.fn((sessionId, previousMessageId, committed) => {
-        transcripts = commitUserMessageInTranscript(
-          transcripts,
-          sessionId,
-          previousMessageId,
-          committed,
-        );
-      }),
-      updateAssistantMessage: vi.fn((sessionId, assistantMessageId, updater, overrideError) => {
-        const current = transcripts[sessionId];
-        if (!current) return;
-        transcripts = {
-          ...transcripts,
-          [sessionId]: {
-            ...current,
-            ...(overrideError !== undefined ? { error: overrideError } : {}),
-            messages: current.messages.map((item) =>
-              item.id === assistantMessageId ? updater(item) : item,
-            ),
-          },
-        };
-      }),
-      markSessionIdle: vi.fn(),
-      updateContextStatus: vi.fn(),
-      setStreamCompacting: vi.fn(),
-      recordStreamCompacted: vi.fn(),
-      recordStreamCompactionFailed: vi.fn(),
-      refreshSessionContextStatus: vi.fn(),
-      reportSessionError: vi.fn(),
-      reportNewSessionStartError: vi.fn(),
-      refreshSessionsList: vi.fn(),
-    };
+    const { getTranscripts, sessions, sink: sessionSink } = createTranscriptHarness();
 
     const { result } = renderHook(() =>
-      useChatStreamRunner({
-        isDesktop: true,
-        view: "chat",
-        coord,
-        activeSessionId: null,
-        newSessionViewId: 0,
-        readDraft: () => "检查时间戳对齐",
-        countUserMessages: (sid) =>
-          transcripts[sid]?.messages.filter((item) => item.role === "user").length ?? 0,
-        activeModel: "claude-sonnet-4-5",
-        isWorkspaceSaving: () => false,
-        getPendingNewWorkspace: () => null,
-        resetPendingWorkspace: vi.fn(),
-        pinChatToBottom: vi.fn(),
-        sessionSink,
-        approvalsActions: {
-          recordApprovalRequested: vi.fn(),
-          recordApprovalResolved: vi.fn(),
-          abortRunApprovals: vi.fn(),
-        },
-      }),
+      useChatStreamRunner(
+        createRunnerProps({
+          coord,
+          readDraft: () => "检查时间戳对齐",
+          countUserMessages: (sid) =>
+            getTranscripts()[sid]?.messages.filter((item) => item.role === "user").length ?? 0,
+          sessionSink,
+        }),
+      ),
     );
 
     await act(async () => {
@@ -140,8 +167,8 @@ describe("useChatStreamRunner 锚点与终态时间对齐", () => {
     });
 
     expect(sessions.some((s) => s.id === "sess-1")).toBe(true);
-    expect(transcripts["sess-1"]?.messages[0]?.id).toMatch(/^msg-\d+$/);
-    expect(transcripts["sess-1"]?.messages[0]?.createdAtMs).toBeUndefined();
+    expect(getTranscripts()["sess-1"]?.messages[0]?.id).toMatch(/^msg-\d+$/);
+    expect(getTranscripts()["sess-1"]?.messages[0]?.createdAtMs).toBeUndefined();
 
     const emit = (envelope: ChatStreamEnvelope) => {
       act(() => {
@@ -165,7 +192,7 @@ describe("useChatStreamRunner 锚点与终态时间对齐", () => {
       createdAtMs: 1_733_100_010_000,
     });
 
-    expect(transcripts["sess-1"]?.messages[0]).toEqual({
+    expect(getTranscripts()["sess-1"]?.messages[0]).toEqual({
       id: "sess-1:msg:0",
       role: "user",
       content: "检查时间戳对齐",
@@ -189,7 +216,7 @@ describe("useChatStreamRunner 锚点与终态时间对齐", () => {
       error: { code: "PROVIDER_ERROR", message: "上游超时", retryable: true },
     });
 
-    expect(transcripts["sess-1"]?.messages[1]?.createdAtMs).toBe(1_733_100_025_000);
+    expect(getTranscripts()["sess-1"]?.messages[1]?.createdAtMs).toBe(1_733_100_025_000);
     expect(coord.getTerminalSnapshot("sess-1")).toMatchObject({
       outcome: "failed",
       finishedAtMs: 1_733_100_025_000,
@@ -216,48 +243,21 @@ describe("useChatStreamRunner 锚点与终态时间对齐", () => {
     const coord = createChatCoordinator();
     const resetPendingApprovalMode = vi.fn();
     let modeSaving = false;
-    const sessionSink: StreamSessionSink = {
-      clearLoadingState: vi.fn(),
-      clearPendingSessionError: vi.fn(),
-      applyRunAccepted: vi.fn(),
-      commitUserMessage: vi.fn(),
-      updateAssistantMessage: vi.fn(),
-      markSessionIdle: vi.fn(),
-      updateContextStatus: vi.fn(),
-      setStreamCompacting: vi.fn(),
-      recordStreamCompacted: vi.fn(),
-      recordStreamCompactionFailed: vi.fn(),
-      refreshSessionContextStatus: vi.fn(),
-      reportSessionError: vi.fn(),
-      reportNewSessionStartError: vi.fn(),
-      refreshSessionsList: vi.fn(),
-    };
+    const sessionSink = createMockSessionSink();
 
     const { result, rerender } = renderHook(
       ({ activeSessionId }: { activeSessionId: string | null }) =>
-        useChatStreamRunner({
-          isDesktop: true,
-          view: "chat",
-          coord,
-          activeSessionId,
-          newSessionViewId: 0,
-          readDraft: () => "只读检查仓库",
-          countUserMessages: () => 0,
-          activeModel: "claude-sonnet-4-5",
-          isWorkspaceSaving: () => false,
-          getPendingNewWorkspace: () => null,
-          resetPendingWorkspace: vi.fn(),
-          isApprovalModeSaving: () => modeSaving,
-          getPendingNewApprovalMode: () => "read_only",
-          resetPendingApprovalMode,
-          pinChatToBottom: vi.fn(),
-          sessionSink,
-          approvalsActions: {
-            recordApprovalRequested: vi.fn(),
-            recordApprovalResolved: vi.fn(),
-            abortRunApprovals: vi.fn(),
-          },
-        }),
+        useChatStreamRunner(
+          createRunnerProps({
+            coord,
+            activeSessionId,
+            readDraft: () => "只读检查仓库",
+            isApprovalModeSaving: () => modeSaving,
+            getPendingNewApprovalMode: () => "read_only",
+            resetPendingApprovalMode,
+            sessionSink,
+          }),
+        ),
       { initialProps: { activeSessionId: null as string | null } },
     );
 
@@ -308,76 +308,16 @@ describe("useChatStreamRunner 锚点与终态时间对齐", () => {
     });
 
     const coord = createChatCoordinator();
-    let transcripts: Record<string, SessionTranscriptState> = {};
-
-    const sessionSink: StreamSessionSink = {
-      clearLoadingState: vi.fn(),
-      clearPendingSessionError: vi.fn(),
-      applyRunAccepted: vi.fn((payload) => {
-        transcripts = {
-          ...transcripts,
-          [payload.ackSessionId]: {
-            error: null,
-            messages: [
-              { id: payload.userMessageId, role: "user", content: payload.content },
-              {
-                id: payload.assistantMessageId,
-                role: "assistant",
-                content: "",
-                status: "streaming",
-                runId: payload.runId,
-              },
-            ],
-          },
-        };
-      }),
-      commitUserMessage: vi.fn(),
-      updateAssistantMessage: vi.fn((sessionId, assistantMessageId, updater, overrideError) => {
-        const current = transcripts[sessionId];
-        if (!current) return;
-        transcripts = {
-          ...transcripts,
-          [sessionId]: {
-            ...current,
-            ...(overrideError !== undefined ? { error: overrideError } : {}),
-            messages: current.messages.map((item) =>
-              item.id === assistantMessageId ? updater(item) : item,
-            ),
-          },
-        };
-      }),
-      markSessionIdle: vi.fn(),
-      updateContextStatus: vi.fn(),
-      setStreamCompacting: vi.fn(),
-      recordStreamCompacted: vi.fn(),
-      recordStreamCompactionFailed: vi.fn(),
-      refreshSessionContextStatus: vi.fn(),
-      reportSessionError: vi.fn(),
-      reportNewSessionStartError: vi.fn(),
-      refreshSessionsList: vi.fn(),
-    };
+    const { getTranscripts, sink: sessionSink } = createTranscriptHarness();
 
     const { result } = renderHook(() =>
-      useChatStreamRunner({
-        isDesktop: true,
-        view: "chat",
-        coord,
-        activeSessionId: null,
-        newSessionViewId: 0,
-        readDraft: () => "验证乱序与重复 seq",
-        countUserMessages: () => 0,
-        activeModel: "claude-sonnet-4-5",
-        isWorkspaceSaving: () => false,
-        getPendingNewWorkspace: () => null,
-        resetPendingWorkspace: vi.fn(),
-        pinChatToBottom: vi.fn(),
-        sessionSink,
-        approvalsActions: {
-          recordApprovalRequested: vi.fn(),
-          recordApprovalResolved: vi.fn(),
-          abortRunApprovals: vi.fn(),
-        },
-      }),
+      useChatStreamRunner(
+        createRunnerProps({
+          coord,
+          readDraft: () => "验证乱序与重复 seq",
+          sessionSink,
+        }),
+      ),
     );
 
     await act(async () => {
@@ -448,7 +388,7 @@ describe("useChatStreamRunner 锚点与终态时间对齐", () => {
       finishedAtMs: 1_733_100_099_000,
     });
 
-    const assistant = transcripts["sess-seq"]?.messages[1];
+    const assistant = getTranscripts()["sess-seq"]?.messages[1];
     expect(assistant?.status).toBe("completed");
     expect(assistant?.content).toBe("第一段第二段");
     expect(assistant?.steps?.[0]?.thinkingText).toBe("思路1");
@@ -487,59 +427,33 @@ describe("useChatStreamRunner 锚点与终态时间对齐", () => {
     const coord = createChatCoordinator();
     coord.beginSelectSession("sess-img");
     const applyRunAccepted = vi.fn();
-    const sessionSink: StreamSessionSink = {
-      clearLoadingState: vi.fn(),
-      clearPendingSessionError: vi.fn(),
-      applyRunAccepted,
-      commitUserMessage: vi.fn(),
-      updateAssistantMessage: vi.fn(),
-      markSessionIdle: vi.fn(),
-      updateContextStatus: vi.fn(),
-      setStreamCompacting: vi.fn(),
-      recordStreamCompacted: vi.fn(),
-      recordStreamCompactionFailed: vi.fn(),
-      refreshSessionContextStatus: vi.fn(),
-      reportSessionError: vi.fn(),
-      reportNewSessionStartError: vi.fn(),
-      refreshSessionsList: vi.fn(),
-    };
+    const sessionSink = createMockSessionSink({ applyRunAccepted });
 
     const { result } = renderHook(() =>
-      useChatStreamRunner({
-        isDesktop: true,
-        view: "chat",
-        coord,
-        activeSessionId: "sess-img",
-        newSessionViewId: 0,
-        readDraft: () => ({
-          commandId: null,
-          text: "   ",
-          attachments: [
-            {
-              id: "pending-1",
-              filename: "clip.png",
-              mediaType: "image/png",
-              base64Data: "AAAA",
-              width: 100,
-              height: 80,
-              byteSize: 1024,
-              previewUrl: "data:image/png;base64,AAAA",
-            },
-          ],
+      useChatStreamRunner(
+        createRunnerProps({
+          coord,
+          activeSessionId: "sess-img",
+          countUserMessages: () => 1,
+          sessionSink,
+          readDraft: () => ({
+            commandId: null,
+            text: "   ",
+            attachments: [
+              {
+                id: "pending-1",
+                filename: "clip.png",
+                mediaType: "image/png",
+                base64Data: "AAAA",
+                width: 100,
+                height: 80,
+                byteSize: 1024,
+                previewUrl: "data:image/png;base64,AAAA",
+              },
+            ],
+          }),
         }),
-        countUserMessages: () => 1,
-        activeModel: "claude-sonnet-4-5",
-        isWorkspaceSaving: () => false,
-        getPendingNewWorkspace: () => null,
-        resetPendingWorkspace: vi.fn(),
-        pinChatToBottom: vi.fn(),
-        sessionSink,
-        approvalsActions: {
-          recordApprovalRequested: vi.fn(),
-          recordApprovalResolved: vi.fn(),
-          abortRunApprovals: vi.fn(),
-        },
-      }),
+      ),
     );
 
     await act(async () => {
@@ -590,46 +504,20 @@ describe("useChatStreamRunner 锚点与终态时间对齐", () => {
       return ack;
     });
 
-    const sessionSink: StreamSessionSink = {
-      clearLoadingState: vi.fn(),
-      clearPendingSessionError: vi.fn(),
-      applyRunAccepted: vi.fn(),
-      commitUserMessage: vi.fn(),
-      updateAssistantMessage: vi.fn(),
-      markSessionIdle: vi.fn(),
-      updateContextStatus: vi.fn(),
-      setStreamCompacting: vi.fn(),
-      recordStreamCompacted: vi.fn(),
-      recordStreamCompactionFailed: vi.fn(),
-      refreshSessionContextStatus: vi.fn(),
-      reportSessionError: vi.fn(),
-      reportNewSessionStartError: vi.fn(),
-      refreshSessionsList: vi.fn(),
-    };
+    const sessionSink = createMockSessionSink();
     const coord = createChatCoordinator();
     coord.beginSelectSession("sess-ctx");
 
     const { result } = renderHook(() =>
-      useChatStreamRunner({
-        isDesktop: true,
-        view: "chat",
-        coord,
-        activeSessionId: "sess-ctx",
-        newSessionViewId: 0,
-        readDraft: () => "触发上下文事件",
-        countUserMessages: () => 1,
-        activeModel: "claude-sonnet-4-5",
-        isWorkspaceSaving: () => false,
-        getPendingNewWorkspace: () => null,
-        resetPendingWorkspace: vi.fn(),
-        pinChatToBottom: vi.fn(),
-        sessionSink,
-        approvalsActions: {
-          recordApprovalRequested: vi.fn(),
-          recordApprovalResolved: vi.fn(),
-          abortRunApprovals: vi.fn(),
-        },
-      }),
+      useChatStreamRunner(
+        createRunnerProps({
+          coord,
+          activeSessionId: "sess-ctx",
+          readDraft: () => "触发上下文事件",
+          countUserMessages: () => 1,
+          sessionSink,
+        }),
+      ),
     );
 
     await act(async () => {
@@ -702,78 +590,23 @@ describe("useChatStreamRunner 锚点与终态时间对齐", () => {
 
     const coord = createChatCoordinator();
     coord.beginSelectSession("sess-flow");
-    let transcripts: Record<string, SessionTranscriptState> = {};
-    const sessionSink: StreamSessionSink = {
-      clearLoadingState: vi.fn(),
-      clearPendingSessionError: vi.fn(),
-      applyRunAccepted: vi.fn((payload) => {
-        transcripts = {
-          ...transcripts,
-          [payload.ackSessionId]: {
-            error: null,
-            messages: [
-              { id: payload.userMessageId, role: "user", content: payload.content },
-              {
-                id: payload.assistantMessageId,
-                role: "assistant",
-                content: "",
-                status: "streaming",
-                runId: payload.runId,
-              },
-            ],
-          },
-        };
-      }),
-      commitUserMessage: vi.fn(),
-      updateAssistantMessage: vi.fn((sessionId, assistantMessageId, updater) => {
-        const current = transcripts[sessionId];
-        if (!current) return;
-        transcripts = {
-          ...transcripts,
-          [sessionId]: {
-            ...current,
-            messages: current.messages.map((item) =>
-              item.id === assistantMessageId ? updater(item) : item,
-            ),
-          },
-        };
-      }),
-      markSessionIdle: vi.fn(),
-      updateContextStatus: vi.fn(),
-      setStreamCompacting: vi.fn(),
-      recordStreamCompacted: vi.fn(),
-      recordStreamCompactionFailed: vi.fn(),
-      refreshSessionContextStatus: vi.fn(),
-      reportSessionError: vi.fn(),
-      reportNewSessionStartError: vi.fn(),
-      refreshSessionsList: vi.fn(),
-    };
-    const approvalsActions = {
-      recordApprovalRequested: vi.fn(),
-      recordApprovalResolved: vi.fn(),
-      abortRunApprovals: vi.fn(),
-    };
+    const { getTranscripts, sink: sessionSink } = createTranscriptHarness();
+    const approvalsActions = createMockApprovals();
 
     let now = 10_000;
     const dateNowSpy = vi.spyOn(Date, "now").mockImplementation(() => now);
     try {
       const { result } = renderHook(() =>
-        useChatStreamRunner({
-          isDesktop: true,
-          view: "chat",
-          coord,
-          activeSessionId: "sess-flow",
-          newSessionViewId: 0,
-          readDraft: () => "执行并审批",
-          countUserMessages: () => 1,
-          activeModel: "claude-sonnet-4-5",
-          isWorkspaceSaving: () => false,
-          getPendingNewWorkspace: () => null,
-          resetPendingWorkspace: vi.fn(),
-          pinChatToBottom: vi.fn(),
-          sessionSink,
-          approvalsActions,
-        }),
+        useChatStreamRunner(
+          createRunnerProps({
+            coord,
+            activeSessionId: "sess-flow",
+            readDraft: () => "执行并审批",
+            countUserMessages: () => 1,
+            sessionSink,
+            approvalsActions,
+          }),
+        ),
       );
 
       await act(async () => {
@@ -797,7 +630,7 @@ describe("useChatStreamRunner 锚点与终态时间对齐", () => {
         firstTokenMs: 120,
         usage: { inputTokens: 800, cacheReadTokens: 600 },
       });
-      expect(transcripts["sess-flow"]?.messages[1]?.steps?.[0]).toMatchObject({
+      expect(getTranscripts()["sess-flow"]?.messages[1]?.steps?.[0]).toMatchObject({
         firstTokenMs: 120,
         liveUsage: { inputTokens: 800, cacheReadTokens: 600 },
       });
@@ -818,7 +651,7 @@ describe("useChatStreamRunner 锚点与终态时间对齐", () => {
       emit(approvalReq);
       expect(approvalsActions.recordApprovalRequested).toHaveBeenCalledTimes(1);
       expect(approvalsActions.recordApprovalRequested).toHaveBeenCalledWith(approvalReq);
-      expect(transcripts["sess-flow"]?.messages[1]?.steps?.[0]?.pausedAtMs).toBe(10_500);
+      expect(getTranscripts()["sess-flow"]?.messages[1]?.steps?.[0]?.pausedAtMs).toBe(10_500);
 
       now = 15_500;
       const approvalRes: ChatStreamEnvelope = {
@@ -834,8 +667,8 @@ describe("useChatStreamRunner 锚点与终态时间对齐", () => {
       emit(approvalRes);
       expect(approvalsActions.recordApprovalResolved).toHaveBeenCalledTimes(1);
       expect(approvalsActions.recordApprovalResolved).toHaveBeenCalledWith(approvalRes);
-      expect(transcripts["sess-flow"]?.messages[1]?.steps?.[0]?.pausedAtMs).toBeUndefined();
-      expect(transcripts["sess-flow"]?.messages[1]?.steps?.[0]?.excludedWaitMs).toBe(5_000);
+      expect(getTranscripts()["sess-flow"]?.messages[1]?.steps?.[0]?.pausedAtMs).toBeUndefined();
+      expect(getTranscripts()["sess-flow"]?.messages[1]?.steps?.[0]?.excludedWaitMs).toBe(5_000);
 
       emit({
         sessionId: "sess-flow",
@@ -857,5 +690,112 @@ describe("useChatStreamRunner 锚点与终态时间对齐", () => {
     } finally {
       dateNowSpy.mockRestore();
     }
+  });
+
+  it("send_message 同步拒收时在新会话与已有会话中均完整保留草稿正文、待发图片顺序且允许原样重试", async () => {
+    const mkAtt = (id: string, filename: string, b64: string) => ({
+      id,
+      filename,
+      mediaType: "image/png",
+      base64Data: b64,
+      width: 100,
+      height: 80,
+      byteSize: 256,
+      previewUrl: `data:image/png;base64,${b64}`,
+    });
+    const att1 = mkAtt("att-1", "first.png", "AQ==");
+    const att2 = mkAtt("att-2", "second.png", "Ag==");
+    const att3 = mkAtt("att-3", "third.png", "Aw==");
+    const rejectErr = { code: "INVALID_INPUT", message: "请求图片张数超过上限", retryable: false };
+    const coord = createChatCoordinator();
+    const { result } = renderHook(() => {
+      const chat = useChatSessions({
+        isDesktop: true,
+        coord,
+        pruneStaleApprovals: vi.fn(),
+        clearSessionApprovals: vi.fn(),
+      });
+      const runner = useChatStreamRunner(
+        createRunnerProps({
+          coord,
+          activeSessionId: chat.activeSessionId,
+          newSessionViewId: chat.newSessionViewId,
+          readDraft: chat.readDraft,
+          countUserMessages: chat.countUserMessages,
+          sessionSink: chat.streamSink,
+        }),
+      );
+      return { chat, runner };
+    });
+    await act(async () => {
+      await Promise.resolve();
+    });
+
+    // 1) 新建会话同步拒收：草稿正文与 3 张图片顺序原封保留，不产生空会话
+    const newDraft = { commandId: null, text: "请按顺序对比三张截图", attachments: [att1, att2, att3] };
+    act(() => result.current.chat.handleDraftChange(newDraft));
+    sendMessageMock.mockRejectedValueOnce(rejectErr);
+    await act(async () => {
+      result.current.runner.handleSend();
+      await Promise.resolve();
+    });
+    expect(result.current.chat.currentDraft).toEqual(newDraft);
+    expect(result.current.chat.currentChatError).toEqual(rejectErr);
+    expect(result.current.chat.sessions).toHaveLength(0);
+
+    // 删除后重发（保持原有顺序）通过并在 ack 后清空草稿
+    sendMessageMock.mockImplementationOnce(async (_input: SendMessageInput, options: SendMessageStreamOptions) => {
+      const ack: StartRunAck = { sessionId: "sess-new-ok", runId: "run-ok", approvalMode: "auto_edit" };
+      options.onAck?.(ack);
+      return ack;
+    });
+    await act(async () => {
+      result.current.runner.handleSend();
+      await Promise.resolve();
+    });
+    expect(sendMessageMock.mock.calls[1]?.[0]).toMatchObject({
+      content: "请按顺序对比三张截图",
+      attachments: [
+        { filename: "first.png", base64Data: "AQ==" },
+        { filename: "second.png", base64Data: "Ag==" },
+        { filename: "third.png", base64Data: "Aw==" },
+      ],
+    });
+    expect(result.current.chat.currentDraft.text).toBe("");
+    expect(result.current.chat.currentDraft.attachments ?? []).toHaveLength(0);
+
+    // 2) 已有会话同步拒收：草稿正文与图片顺序完整保留且历史消息不增
+    const existingSession: SessionSummaryDto = {
+      id: "sess-exist",
+      title: "已有会话",
+      approvalMode: "auto_edit",
+      createdAtMs: 1,
+      updatedAtMs: 1,
+      isActive: false,
+    };
+    getSessionDetailMock.mockResolvedValueOnce({
+      session: existingSession,
+      messages: [{ id: "m0", role: "user", content: "历史消息", createdAtMs: 1 }],
+      compactions: [],
+      isActive: false,
+    });
+    await act(async () => {
+      result.current.chat.selectSession("sess-exist");
+      await Promise.resolve();
+    });
+    const existDraft = { commandId: null, text: "已有会话续问草稿", attachments: [att3, att1] };
+    act(() => result.current.chat.handleDraftChange(existDraft));
+    sendMessageMock.mockRejectedValueOnce(rejectErr);
+    await act(async () => {
+      result.current.runner.handleSend();
+      await Promise.resolve();
+    });
+    expect(result.current.chat.currentDraft).toEqual(existDraft);
+    expect((result.current.chat.currentDraft.attachments ?? []).map((a) => a.id)).toEqual([
+      "att-3",
+      "att-1",
+    ]);
+    expect(result.current.chat.currentMessages).toHaveLength(1);
+    expect(result.current.chat.currentChatError).toEqual(rejectErr);
   });
 });

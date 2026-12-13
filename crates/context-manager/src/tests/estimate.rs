@@ -738,7 +738,7 @@ fn dimension_and_protocol_aware_image_token_estimation_matches_provider_formulas
         1844
     );
 
-    // 5) 超大图按 DEFAULT_OUTBOUND_IMAGE_MAX_DIM (2000) 等比缩放后再计费
+    // 5) 超大图统一按 agent_core::compute_outbound_image_dimensions 直缩放至各已知模型目标长边（无 2000px 独立二次缩放偏差）
     assert_eq!(
         estimate_image_tokens(
             4000,
@@ -747,18 +747,47 @@ fn dimension_and_protocol_aware_image_token_estimation_matches_provider_formulas
             "claude-sonnet-4-5"
         ),
         estimate_image_tokens(
-            2000,
-            1500,
+            1568,
+            1176,
             ProtocolKind::AnthropicMessages,
             "claude-sonnet-4-5"
         )
     );
+    // Claude 4.7+ 直接按 2576px 计费，不再被 2000px 预先截断（3000x2000 => 2576x1717 => 92*62=5704 -> clamp 4784；2400x1600 => 2400x1600 => 86*58=4988 -> 4784；对比 2400x1200 => 86*43=3698，若错截为 2000x1000 则得 72*36=2592）
+    assert_eq!(
+        estimate_image_tokens(
+            2400,
+            1200,
+            ProtocolKind::AnthropicMessages,
+            "claude-opus-4-7"
+        ),
+        3698
+    );
+    assert_eq!(
+        estimate_image_tokens(
+            4000,
+            2000,
+            ProtocolKind::AnthropicMessages,
+            "claude-opus-4-7"
+        ),
+        estimate_image_tokens(
+            2576,
+            1288,
+            ProtocolKind::AnthropicMessages,
+            "claude-opus-4-7"
+        )
+    );
     assert_eq!(
         estimate_image_tokens(4000, 3000, ProtocolKind::OpenAiResponses, "gpt-4o"),
-        estimate_image_tokens(2000, 1500, ProtocolKind::OpenAiResponses, "gpt-4o")
+        estimate_image_tokens(2048, 1536, ProtocolKind::OpenAiResponses, "gpt-4o")
+    );
+    // 2048x1024 在 gpt-5 下直接按 2048px 计费（ceil(2048/32)*ceil(1024/32)=64*32=2048 -> clamp 1536 -> 1844），与 2000x1000 相比保留完整尺寸语义
+    assert_eq!(
+        estimate_image_tokens(4000, 1000, ProtocolKind::OpenAiResponses, "gpt-5"),
+        estimate_image_tokens(2048, 512, ProtocolKind::OpenAiResponses, "gpt-5")
     );
 
-    // 6) 缺失尺寸（0x0 或裸 Image）回退 IMAGE_TOKEN_ESTIMATE
+    // 6) 缺失尺寸（0x0 或裸 Image）以及未知模型/未知协议规则统一回退 IMAGE_TOKEN_ESTIMATE (1600)
     assert_eq!(
         estimate_image_tokens(0, 600, ProtocolKind::AnthropicMessages, "claude-sonnet-4-5"),
         IMAGE_TOKEN_ESTIMATE
@@ -767,6 +796,22 @@ fn dimension_and_protocol_aware_image_token_estimation_matches_provider_formulas
         estimate_image_tokens(800, 0, ProtocolKind::OpenAiResponses, "gpt-5"),
         IMAGE_TOKEN_ESTIMATE
     );
+    for (proto, model) in [
+        (ProtocolKind::AnthropicMessages, "glm-5.4"),
+        (ProtocolKind::AnthropicMessages, "custom-vision"),
+        (ProtocolKind::AnthropicMessages, "gpt-4o"),
+        (ProtocolKind::OpenAiChatCompletions, "deepseek-chat"),
+        (ProtocolKind::OpenAiChatCompletions, "qwen3-vl-plus"),
+        (ProtocolKind::OpenAiChatCompletions, "vision-model"),
+        (ProtocolKind::OpenAiResponses, "claude-opus-4-7"),
+        (ProtocolKind::OpenAiResponses, "unknown-model"),
+    ] {
+        assert_eq!(
+            estimate_image_tokens(640, 480, proto, model),
+            IMAGE_TOKEN_ESTIMATE,
+            "未知模型或未匹配规则必须回退 1600：{proto:?}/{model}"
+        );
+    }
 
     let small_user_img = Message {
         role: Role::User,

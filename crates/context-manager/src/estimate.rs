@@ -4,7 +4,7 @@ pub use agent_core::estimate_text_tokens;
 use agent_core::{
     ContentBlock, ContextTokenBreakdown, DEFAULT_OUTBOUND_IMAGE_MAX_DIM, Message, ProtocolKind,
     ReasoningOpaque, Role, ToolDefinition, ToolImageRef, ToolResultContent,
-    scale_dimensions_to_max_edge, tokens_from_char_counts,
+    compute_outbound_image_dimensions, outbound_image_max_edge, tokens_from_char_counts,
 };
 use serde_json::Value;
 
@@ -26,68 +26,44 @@ pub struct ImageTokenContext<'a> {
     pub model: &'a str,
 }
 
-fn is_claude_high_res_model(bare_model: &str) -> bool {
-    if !bare_model.contains("claude") {
-        return false;
-    }
-    let tokens: Vec<&str> = bare_model
-        .split(['-', '_', '.', '/', ':'])
-        .filter(|t| !t.is_empty())
-        .collect();
-    let Some(claude_idx) = tokens.iter().position(|&t| t == "claude") else {
-        return false;
-    };
-    let tail = &tokens[claude_idx + 1..];
-    for (idx, tok) in tail.iter().enumerate() {
-        if let Ok(major) = tok.parse::<u32>()
-            && (1..=99).contains(&major)
-        {
-            let minor = tail
-                .get(idx + 1)
-                .and_then(|next| next.parse::<u32>().ok())
-                .filter(|&v| v <= 99)
-                .unwrap_or(0);
-            return major > 4 || (major == 4 && minor >= 7);
-        }
-    }
-    false
-}
-
 fn openai_patch_multiplier_pct(bare_model: &str) -> Option<u64> {
-    if bare_model.starts_with("gpt-4.1-nano") || bare_model.contains("gpt-4.1-nano") {
+    let name = bare_model.split([':', '@']).next().unwrap_or(bare_model);
+    if name == "gpt-4.1-nano" || name.starts_with("gpt-4.1-nano-") {
         return Some(246);
     }
-    if bare_model.starts_with("gpt-4.1-mini") || bare_model.contains("gpt-4.1-mini") {
+    if name == "gpt-4.1-mini" || name.starts_with("gpt-4.1-mini-") {
         return Some(162);
     }
-    if bare_model.starts_with("gpt-5") || bare_model.contains("gpt-5") {
+    if name == "gpt-5" || name.starts_with("gpt-5-") || name.starts_with("gpt-5.") {
         return Some(120);
     }
     None
 }
 
-/// 按送模前等效尺寸（先按 `DEFAULT_OUTBOUND_IMAGE_MAX_DIM` 收敛）、协议与模型族系估算单张图片 Token 数（纯整数）。
+/// 按最终发送宽高（复用 `agent_core::compute_outbound_image_dimensions`）、协议与已知模型规则估算单张图片 Token 数（纯整数）。
 ///
-/// 无有效尺寸（`width == 0 || height == 0`）回退 `IMAGE_TOKEN_ESTIMATE`（`1600`）。
+/// 无有效尺寸（`width == 0 || height == 0`）或未知模型/规则统一回退 `IMAGE_TOKEN_ESTIMATE`（`1600`）。
 #[must_use]
 pub fn estimate_image_tokens(width: u32, height: u32, protocol: ProtocolKind, model: &str) -> u64 {
     if width == 0 || height == 0 {
         return IMAGE_TOKEN_ESTIMATE;
     }
-    let (w, h) = scale_dimensions_to_max_edge(width, height, DEFAULT_OUTBOUND_IMAGE_MAX_DIM);
+    let max_edge = outbound_image_max_edge(protocol, model);
+    if max_edge == DEFAULT_OUTBOUND_IMAGE_MAX_DIM {
+        return IMAGE_TOKEN_ESTIMATE;
+    }
+    let (w, h) = compute_outbound_image_dimensions(width, height, protocol, model);
     let lower = model.trim().to_ascii_lowercase();
-    let bare = lower.rsplit('/').next().unwrap_or(&lower);
+    let bare = lower
+        .rsplit('/')
+        .find(|part| !part.is_empty())
+        .unwrap_or(&lower);
 
     match protocol {
         ProtocolKind::AnthropicMessages => {
-            let (max_edge, max_tokens) = if is_claude_high_res_model(bare) {
-                (2576u32, 4784u64)
-            } else {
-                (1568u32, 1568u64)
-            };
-            let (sw, sh) = scale_dimensions_to_max_edge(w, h, max_edge);
-            let patches_w = u64::from(sw).div_ceil(28);
-            let patches_h = u64::from(sh).div_ceil(28);
+            let max_tokens = if max_edge > 1568 { 4784u64 } else { 1568u64 };
+            let patches_w = u64::from(w).div_ceil(28);
+            let patches_h = u64::from(h).div_ceil(28);
             patches_w.saturating_mul(patches_h).clamp(1, max_tokens)
         }
         ProtocolKind::OpenAiResponses | ProtocolKind::OpenAiChatCompletions => {

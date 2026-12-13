@@ -2995,3 +2995,117 @@ fn image_scaling_math_and_pixel_bomb_bounds_enforce_adr_0030() {
         "总像素超过 100MP 的 PNG 必须被拒绝"
     );
 }
+
+#[test]
+fn outbound_image_dimensions_align_known_models_and_conservatively_default_unknowns() {
+    use agent_core::{
+        DEFAULT_OUTBOUND_IMAGE_MAX_DIM, ProtocolKind, compute_outbound_image_dimensions,
+        outbound_image_max_edge,
+    };
+
+    // 已知 Claude 4.7+ -> 2576
+    for model in [
+        "claude-opus-4-7",
+        "anthropic/claude-opus-4.7",
+        "us.anthropic.claude-sonnet-5-20270101-v1:0",
+    ] {
+        assert_eq!(
+            outbound_image_max_edge(ProtocolKind::AnthropicMessages, model),
+            2576,
+            "model={model}"
+        );
+    }
+    assert_eq!(
+        compute_outbound_image_dimensions(
+            4000,
+            3000,
+            ProtocolKind::AnthropicMessages,
+            "claude-opus-4-7"
+        ),
+        (2576, 1932)
+    );
+
+    // 标准 Claude -> 1568
+    for model in [
+        "claude-sonnet-4-5",
+        "claude-sonnet-4-5-20250929",
+        "claude-opus-4-6",
+        "claude-3-5-sonnet-20241022",
+    ] {
+        assert_eq!(
+            outbound_image_max_edge(ProtocolKind::AnthropicMessages, model),
+            1568,
+            "model={model}"
+        );
+    }
+    assert_eq!(
+        compute_outbound_image_dimensions(
+            4000,
+            3000,
+            ProtocolKind::AnthropicMessages,
+            "claude-sonnet-4-5"
+        ),
+        (1568, 1176)
+    );
+
+    // 已知 OpenAI 视觉模型 -> 2048
+    for proto in [
+        ProtocolKind::OpenAiResponses,
+        ProtocolKind::OpenAiChatCompletions,
+    ] {
+        for model in [
+            "gpt-4o",
+            "gpt-4o-mini",
+            "gpt-4.1",
+            "gpt-4.1-mini",
+            "openai/gpt-4.1-nano",
+            "gpt-5",
+            "gpt-5-mini",
+            "o3",
+            "o4-mini",
+        ] {
+            assert_eq!(
+                outbound_image_max_edge(proto, model),
+                2048,
+                "{proto:?}/{model}"
+            );
+        }
+        assert_eq!(
+            compute_outbound_image_dimensions(4000, 3000, proto, "gpt-4o"),
+            (2048, 1536)
+        );
+    }
+
+    // 未知模型、空白、非视觉变体或跨协议不匹配 -> 保守 DEFAULT_OUTBOUND_IMAGE_MAX_DIM (2000)
+    for (proto, model) in [
+        (ProtocolKind::AnthropicMessages, ""),
+        (ProtocolKind::AnthropicMessages, "glm-5.4"),
+        (ProtocolKind::AnthropicMessages, "gpt-4o"),
+        (ProtocolKind::AnthropicMessages, "claude-2.1"),
+        (ProtocolKind::OpenAiChatCompletions, "deepseek-chat"),
+        (ProtocolKind::OpenAiChatCompletions, "qwen3-vl-plus"),
+        (ProtocolKind::OpenAiChatCompletions, "gpt-oss-120b"),
+        (ProtocolKind::OpenAiChatCompletions, "gpt-4o-audio-preview"),
+        (ProtocolKind::OpenAiResponses, "claude-opus-4-7"),
+        (ProtocolKind::OpenAiResponses, "custom-vision-model"),
+    ] {
+        assert_eq!(
+            outbound_image_max_edge(proto, model),
+            DEFAULT_OUTBOUND_IMAGE_MAX_DIM,
+            "未知模型须保守取 2000：{proto:?}/{model}"
+        );
+        assert_eq!(
+            compute_outbound_image_dimensions(4000, 3000, proto, model),
+            (2000, 1500)
+        );
+    }
+    assert_eq!(
+        compute_outbound_image_dimensions(
+            0,
+            100,
+            ProtocolKind::AnthropicMessages,
+            "claude-opus-4-7"
+        ),
+        (0, 100)
+    );
+}

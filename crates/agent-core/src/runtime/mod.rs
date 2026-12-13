@@ -35,7 +35,6 @@ pub use trace::{duration_to_ms, is_first_token_event};
 use compaction::TurnCompactionOutcome;
 use step::{CompletedModelStep, StepFlow, StreamOutcome, TurnState, emit_event};
 use tool_dispatch::extract_tool_uses;
-use tool_image_ext::summarize_image_fallback_reason;
 use trace::StepTrace;
 
 enum SingleStepFlow {
@@ -338,17 +337,6 @@ impl AgentRuntime {
                     {
                         return SingleStepFlow::Finish(terminal);
                     }
-                    step.reset_for_retry(&request.model);
-                }
-                StreamOutcome::PreOutputImageRejected(err) => {
-                    if step.image_fallback_attempted {
-                        return SingleStepFlow::Finish(Box::new(
-                            self.abort_step_and_finish(state, &step, err, event_sink)
-                                .await,
-                        ));
-                    }
-                    step.image_fallback_attempted = true;
-                    state.image_fallback_reason = Some(summarize_image_fallback_reason(&err));
                     step.reset_for_retry(&request.model);
                 }
                 StreamOutcome::Finished(terminal) => return SingleStepFlow::Finish(terminal),

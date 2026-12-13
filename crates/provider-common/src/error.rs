@@ -1,6 +1,6 @@
 //! 统一 HTTP / 传输错误映射、瞬态状态码白名单与基于 `security-redact` 的错误脱敏。
 
-use agent_core::{CoreError, IMAGE_INPUT_REJECTED_CODE, SecretString};
+use agent_core::{CoreError, SecretString};
 use serde::Deserialize;
 use serde_json::Value;
 
@@ -287,172 +287,7 @@ pub fn is_context_window_exceeded_error(
     matches_context_overflow_message(&msg)
 }
 
-fn is_explicit_image_rejected_code(val: &str) -> bool {
-    matches!(
-        val,
-        "image_input_rejected"
-            | "invalid_image"
-            | "invalid_image_format"
-            | "invalid_image_url"
-            | "invalid_image_mode"
-            | "image_parse_error"
-            | "unsupported_image_format"
-            | "image_too_large"
-            | "image_exceeds_max_size"
-            | "vision_not_supported"
-            | "multimodal_not_supported"
-    )
-}
-
-fn matches_image_rejected_message(msg: &str) -> bool {
-    const DIRECT_PATTERNS: &[&str] = &[
-        "does not support image",
-        "doesn't support image",
-        "not support image",
-        "does not support vision",
-        "doesn't support vision",
-        "not support vision",
-        "does not support multimodal",
-        "doesn't support multimodal",
-        "not support multimodal",
-        "image input is not supported",
-        "image inputs are not supported",
-        "images are not supported",
-        "vision is not supported",
-        "vision not supported",
-        "no endpoints found that support image input",
-        "animated gif",
-        "animated webp",
-        "image exceeds",
-        "image size exceeds",
-        "image dimensions exceed",
-        "image dimension",
-        "too many images",
-        "maximum number of images",
-        "could not process image",
-        "unable to process image",
-        "failed to process image",
-        "invalid base64 image",
-        "invalid image",
-        "unsupported image",
-        "corrupted image",
-        "unknown variant `image`",
-        "unknown variant `image_url`",
-        "unknown variant `input_image`",
-        "unsupported content type: image",
-        "invalid content type: image",
-        "不支持图片",
-        "不支持图像",
-        "不支持视觉",
-        "不支持多模态",
-        "图片过大",
-        "图像过大",
-        "图片尺寸",
-        "图像尺寸",
-        "图片数量",
-        "图片格式",
-        "无法解析图片",
-        "动图",
-    ];
-    if DIRECT_PATTERNS.iter().any(|p| msg.contains(p)) {
-        return true;
-    }
-
-    const IMAGE_SUBJECTS: &[&str] = &[
-        "image_url",
-        "input_image",
-        "image block",
-        "image content",
-        "image data",
-        "image file",
-        "image payload",
-        "image size",
-        "image format",
-        "image media_type",
-        "base64 image",
-        "vision",
-    ];
-    const REJECTION_MARKERS: &[&str] = &[
-        "not support",
-        "unsupported",
-        "invalid",
-        "exceed",
-        "too large",
-        "too big",
-        "too many",
-        "maximum",
-        "limit",
-        "reject",
-        "cannot",
-        "can't",
-        "unable",
-        "fail",
-        "only supports text",
-        "text only",
-        "text-only",
-        "must be",
-    ];
-    IMAGE_SUBJECTS.iter().any(|s| msg.contains(s))
-        && REJECTION_MARKERS.iter().any(|m| msg.contains(m))
-}
-
-/// 判断上游错误状态码、错误码/类型与错误文本是否指示模型拒收图片输入（见 T-133）。
-///
-/// 仅在 `status` 为 `None` 或 `400 | 413 | 422` 时判定，
-/// 并显式排除上下文超窗、限流/鉴权、过载及纯输出参数校验错误。
-#[must_use]
-pub fn is_image_input_rejected_error(
-    status: Option<u16>,
-    code: Option<&str>,
-    kind: Option<&str>,
-    message: &str,
-) -> bool {
-    if let Some(code_num) = status
-        && !matches!(code_num, 400 | 413 | 422)
-    {
-        return false;
-    }
-    if is_context_window_exceeded_error(status, code, kind, message) {
-        return false;
-    }
-
-    let norm_code = code
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .map(str::to_ascii_lowercase);
-    let norm_kind = kind
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .map(str::to_ascii_lowercase);
-
-    if norm_code
-        .as_deref()
-        .is_some_and(is_explicit_non_overflow_code)
-        || norm_kind
-            .as_deref()
-            .is_some_and(is_explicit_non_overflow_code)
-    {
-        return false;
-    }
-
-    if norm_code
-        .as_deref()
-        .is_some_and(is_explicit_image_rejected_code)
-        || norm_kind
-            .as_deref()
-            .is_some_and(is_explicit_image_rejected_code)
-    {
-        return true;
-    }
-
-    let msg = message.trim().to_ascii_lowercase();
-    if msg.is_empty() || is_non_overflow_limit_message(&msg) {
-        return false;
-    }
-    matches_image_rejected_message(&msg)
-}
-
-/// 构造已脱敏的 `CoreError::Provider`，并在命中上下文超窗或图片拒收时统一归一化 `code` 与 `retryable = false`。
+/// 构造已脱敏的 `CoreError::Provider`，并在命中上下文超窗时统一归一化 `code` 与 `retryable = false`。
 #[must_use]
 pub fn build_normalized_provider_error(
     status_code: Option<u16>,
@@ -467,14 +302,6 @@ pub fn build_normalized_provider_error(
     if is_context_window_exceeded_error(status_code, code.as_deref(), kind.as_deref(), &message) {
         return CoreError::Provider {
             code: Some(CONTEXT_LENGTH_EXCEEDED_CODE.to_owned()),
-            message,
-            retryable: false,
-            status_code,
-        };
-    }
-    if is_image_input_rejected_error(status_code, code.as_deref(), kind.as_deref(), &message) {
-        return CoreError::Provider {
-            code: Some(IMAGE_INPUT_REJECTED_CODE.to_owned()),
             message,
             retryable: false,
             status_code,
