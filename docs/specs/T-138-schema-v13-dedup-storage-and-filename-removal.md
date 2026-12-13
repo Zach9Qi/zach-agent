@@ -22,7 +22,7 @@ task: T-138
     - `attachment_cleanup.rs` 收敛为 2 层与启动孤儿清扫：① `delete_session` / `rewind_session` 立即删关联引用行并回收零引用 blob 与磁盘文件；② 启动异步执行 `500 MiB` 配额 LRU（跳过 `running_session_ids`，按 `sessions.updated_at_ms ASC` 删最旧会话关联行并先删子行再回收零引用 `attachment_blobs` 与文件）+ 清扫 `.tmp` 与孤儿磁盘文件；
     - `sessions.rs` 与 `snapshots.rs` 移除 `attachment_seq_counter` 读写与回退重算。
   - `crates/agent-runtime`：`memory_storage/*` 与 Schema v13 精确对拍；`turn_runner.rs`、`prep.rs`、`session_ops.rs`、`image_intake.rs` 删除 `first_attachment_name`（纯图片首轮新会话标题回退 `"图片消息"`）、`NewAttachment.filename` 与 `sanitize_attachment_filename` 调用；移除 `attachment_ops.rs` 空壳（`pick_image_files` 由 `image_intake` / `commands.rs` 直接承载）。
-  - `crates/runtime-dto/src/attachments.rs`、`src/types/ipc-chat.generated.ts`、`src/services/`、`src/types/ui-chat.ts`、`use-composer-attachments.ts`、`use-chat-stream-runner.ts` 与 `src/test/`：从 `ImageAttachmentInput`、`PickedImageFileDto`、`PendingImageAttachment` 与 mock 中清除 `filename`，执行 `bun run ipc:sync`（零 React JSX 修改）。
+  - `crates/runtime-dto/src/attachments.rs`、`src/types/ipc-chat.generated.ts`、`src/services/`、`src/types/ui-chat.ts`、`src/features/chat/attachments/image-attachments.ts`、`use-composer-attachments.ts`、`use-chat-stream-runner.ts` 与测试/mock（含 `image-attachments.test.{ts,tsx}`、`use-chat-stream-runner.test.tsx`、`src/test/tauri-mock/session-stream.ts`）：从 `ImageAttachmentInput`、`PickedImageFileDto`、`PendingImageAttachment`、`makePending` 与校验错误文案中彻底清除 `filename`，执行 `bun run ipc:sync`（零 React JSX 修改）。
   - 完成后更新 ADR 状态与执行计划归档（将 ADR-0030 改为 `superseded`、ADR-0031 改为 `accepted`，并将执行计划移至 `docs/exec-plans/completed/`）。
 - 不做：
   - 不编写 v12 -> v13 数据迁移逻辑；不修改 UI 布局样式。
