@@ -301,10 +301,30 @@ pub(crate) fn prepare_context(
     })
 }
 
+fn sanitize_post_model_assistant_message(message: Message) -> Option<Message> {
+    let content: Vec<ContentBlock> = message
+        .content
+        .into_iter()
+        .filter(|block| match block {
+            ContentBlock::Text { text } => !text.is_empty(),
+            ContentBlock::Thinking { text, opaque } => !text.is_empty() || opaque.is_some(),
+            ContentBlock::RedactedThinking { .. } | ContentBlock::ToolUse { .. } => true,
+            ContentBlock::Image { .. }
+            | ContentBlock::ImageRef { .. }
+            | ContentBlock::ToolResult { .. } => false,
+        })
+        .collect();
+    (!content.is_empty()).then_some(Message {
+        role: Role::Assistant,
+        content,
+    })
+}
+
 /// 单步模型调用返回权威 `TokenUsage` 后推导步末精确上下文遥测（`Exact` + 等比归一化六模块分布，T-128）。
 ///
 /// 仅在 `usage.input_tokens > 0`、窗口预算合法且未发生小窗微裁剪软上限收紧时返回 `Some`；
-/// 本步新产出的 `assistant_message` 追加在已清洗历史之后，保留尚未配对的 `ToolUse` 块供 `tool_io_tokens` 归类。
+/// 本步新产出的 `assistant_message` 按与 `sanitize_sequenced_history` 同口径剥离空文本/空思考块后
+/// 追加在已清洗历史之后，保留尚未配对的 `ToolUse` 块供 `tool_io_tokens` 归类。
 pub(crate) fn observe_post_model_context(
     config: &ContextManagerConfig,
     input: PostModelContextInput,
@@ -345,7 +365,9 @@ pub(crate) fn observe_post_model_context(
 
     let has_leading_summary = cleaned.first().is_some_and(|item| item.seq.is_none());
     let mut plain_messages: Vec<Message> = cleaned.into_iter().map(|item| item.message).collect();
-    plain_messages.push(assistant_message);
+    if let Some(clean_assistant) = sanitize_post_model_assistant_message(assistant_message) {
+        plain_messages.push(clean_assistant);
+    }
     let offline = compute_estimated_breakdown(
         system.as_deref(),
         &tools,

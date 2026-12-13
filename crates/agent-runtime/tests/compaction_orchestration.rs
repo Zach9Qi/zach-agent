@@ -1937,6 +1937,157 @@ async fn multi_step_tool_turn_streams_post_model_exact_context_per_step_matching
     assert_eq!(final_ctx.breakdown, status_events[3].3);
 }
 
+#[tokio::test]
+async fn auto_compaction_turn_streams_post_model_exact_with_summary_breakdown_matching_detail() {
+    let tmp = temp_dir("post-model-exact-auto-compact");
+    // 请求 1：步前 Auto 压缩摘要调用；请求 2：压缩后正式模型答复。
+    let summary_sse = openai_chat_sse_with_reasoning(
+        "gpt-4o",
+        "## 当前目标与约束\\n保留关键实现。\\n## 已完成进展与关键决策\\n已完成前置检查。",
+        800,
+        120,
+        0,
+    );
+    let reply_sse = openai_chat_sse_with_reasoning("gpt-4o", "压缩后继续答复完成", 3_200, 260, 60);
+    let (base_url, _reqs) = spawn_sse_server(vec![summary_sse, reply_sse]).await;
+
+    let driver = Arc::new(MemoryDriver::default());
+    let creds = Arc::new(TestCredentialStore::with_driver(
+        "zach-t128-auto-compact",
+        driver,
+    ));
+    let runtime = ChatRuntime::with_components(tmp.config_dir(), creds, no_proxy_client())
+        .expect("构造 ChatRuntime 失败");
+
+    // 为 gpt-4o 覆写较小上下文窗口（16_000）并开启 50% 自动压缩阈值，以便预置两轮历史后触发步前自动压缩。
+    let mut overrides = BTreeMap::new();
+    overrides.insert("gpt-4o".to_owned(), 16_000);
+    save_custom_profile(
+        &runtime,
+        "openai-auto-t128",
+        ProtocolKindDto::OpenAiChatCompletions,
+        base_url,
+        &["gpt-4o"],
+        "gpt-4o",
+        overrides,
+    )
+    .await;
+    runtime
+        .set_compaction_settings(SetCompactionSettingsInput {
+            auto_compact_enabled: true,
+            auto_compact_threshold_percent: 50,
+        })
+        .await
+        .expect("开启自动压缩阈值失败");
+
+    let sid = "sess-auto-t128";
+    let storage = runtime.storage();
+    storage
+        .create_session(SessionRecord {
+            id: sid.into(),
+            title: "自动压缩步末精确测试".into(),
+            model: Some("gpt-4o".into()),
+            workspace_root: None,
+            approval_mode: agent_core::ApprovalMode::AutoEdit,
+            created_at_ms: 1_000,
+            updated_at_ms: 2_000,
+        })
+        .await
+        .expect("创建预置会话失败");
+    let long_chunk = "历史上下文细节说明，用于跨越小窗自动压缩阈值。".repeat(100);
+    let recent_chunk = "近期保留轮次正文，确保尾部保留区满足安全切分下限。".repeat(60);
+    let make_msg = |seq: u64, role: Role, text: String, created_at_ms: i64| StoredMessage {
+        id: format!("{sid}:msg:{seq}"),
+        session_id: sid.into(),
+        seq,
+        message: Message {
+            role,
+            content: vec![ContentBlock::Text { text }],
+        },
+        created_at_ms,
+    };
+    storage
+        .append_messages(
+            sid,
+            &[
+                make_msg(0, Role::User, format!("第一轮：{long_chunk}"), 1_100),
+                make_msg(
+                    1,
+                    Role::Assistant,
+                    format!("第一轮答复：{long_chunk}"),
+                    1_200,
+                ),
+                make_msg(2, Role::User, format!("第二轮：{recent_chunk}"), 1_300),
+                make_msg(
+                    3,
+                    Role::Assistant,
+                    format!("第二轮答复：{recent_chunk}"),
+                    1_400,
+                ),
+            ],
+        )
+        .await
+        .expect("写入预置历史失败");
+
+    let (sink, cap) = capture_channel(None);
+    let _ack = runtime
+        .send_message(
+            SendMessageInput {
+                session_id: Some(sid.into()),
+                content: "触发步前自动压缩并继续".into(),
+                workspace_root: None,
+                approval_mode: None,
+                ..Default::default()
+            },
+            sink,
+        )
+        .await
+        .expect("发起自动压缩轮次失败");
+    let events = cap.wait_finished().await;
+
+    let compacted_idx = events
+        .iter()
+        .position(|env| matches!(env.event, ChatStreamEvent::ContextCompacted { .. }))
+        .unwrap_or_else(|| panic!("应先触发步前自动压缩 ContextCompacted，实际事件：{events:?}"));
+
+    let post_compact_exact = events[compacted_idx + 1..]
+        .iter()
+        .find_map(|env| match &env.event {
+            ChatStreamEvent::ContextStatusUpdated { status, .. }
+                if status.usage_source == ContextUsageSourceDto::Exact =>
+            {
+                Some(status)
+            }
+            _ => None,
+        })
+        .expect("自动压缩后模型完成必须流式补发 Exact ContextStatusUpdated");
+
+    assert_eq!(post_compact_exact.used_tokens, 3_400, "3200 + (260 - 60)");
+    assert!(
+        post_compact_exact.breakdown.summary_tokens > 0,
+        "自动压缩后的步末 Exact 必须携带 latest_compaction 摘要占比：{:?}",
+        post_compact_exact.breakdown
+    );
+    let breakdown_sum = post_compact_exact.breakdown.system_tokens
+        + post_compact_exact.breakdown.tools_tokens
+        + post_compact_exact.breakdown.summary_tokens
+        + post_compact_exact.breakdown.conversation_tokens
+        + post_compact_exact.breakdown.tool_io_tokens
+        + post_compact_exact.breakdown.media_tokens;
+    assert_eq!(breakdown_sum, 3_400);
+
+    let detail = runtime
+        .get_session_detail(SessionIdInput {
+            session_id: sid.into(),
+        })
+        .await
+        .expect("读取自动压缩后会话详情失败");
+    let final_ctx = detail.context_status.expect("终态应含 contextStatus");
+    assert_eq!(final_ctx.usage_source, ContextUsageSourceDto::Exact);
+    assert_eq!(final_ctx.used_tokens, 3_400);
+    assert_eq!(final_ctx.breakdown, post_compact_exact.breakdown);
+}
+
 fn assert_compaction_failed_stream_event_redacts_secrets() {
     // 验证 ContextCompactionFailed 流事件脱敏（不泄露 Bearer / sk- 密钥）。
     let failed_proj = project_agent_event(&AgentEvent::ContextCompactionFailed {

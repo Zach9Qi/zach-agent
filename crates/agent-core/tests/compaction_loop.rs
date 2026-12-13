@@ -1715,7 +1715,9 @@ impl Context for ObservingContext {
 
 #[test]
 fn post_model_exact_context_emitted_in_order_and_forwards_before_model_rewrites() {
-    struct RewriteBeforeModelHook;
+    struct RewriteBeforeModelHook {
+        extra_tool: ToolDefinition,
+    }
     impl Hook for RewriteBeforeModelHook {
         fn before_model<'a>(
             &'a self,
@@ -1725,15 +1727,25 @@ fn post_model_exact_context_emitted_in_order_and_forwards_before_model_rewrites(
             request.model = "rewritten-model".into();
             request.system = Some("hook-system".into());
             request.max_tokens = Some(2_048);
+            request.tools.push(self.extra_tool.clone());
             Box::pin(std::future::ready(Ok(())))
         }
     }
 
+    let extra_tool = ToolDefinition {
+        name: "hook_extra".into(),
+        description: "hook injected".into(),
+        input_schema: json!({"type": "object"}),
+        strict: None,
+    };
     let observed = Arc::new(Mutex::new(Vec::new()));
     let ctx = Arc::new(ObservingContext {
         hard_truncate_prepare: false,
         observed: Arc::clone(&observed),
     });
+    let storage = MemoryTestStorage::new(Vec::new());
+    block_on_timeout(storage.append_compaction(&sample_record("cmp-post", "s-post-order")))
+        .expect("写入前序压缩检查点应成功");
     let provider = QueueProvider::new(vec![
         ScriptStep::ToolCall {
             id: "tu-post-1".into(),
@@ -1755,10 +1767,12 @@ fn post_model_exact_context_emitted_in_order_and_forwards_before_model_rewrites(
         ),
     ]);
     let runtime = AgentRuntime::new(provider)
-        .with_storage(MemoryTestStorage::new(Vec::new()))
+        .with_storage(storage)
         .with_context(ctx)
         .with_tools(vec![Arc::new(StubTool { name: "echo" })])
-        .with_hooks(vec![Arc::new(RewriteBeforeModelHook)]);
+        .with_hooks(vec![Arc::new(RewriteBeforeModelHook {
+            extra_tool: extra_tool.clone(),
+        })]);
 
     let mut events = Vec::new();
     let res = block_on_timeout(runtime.run_turn_with_sink(
@@ -1811,6 +1825,18 @@ fn post_model_exact_context_emitted_in_order_and_forwards_before_model_rewrites(
     assert_eq!(captured[0].model, "rewritten-model");
     assert_eq!(captured[0].system.as_deref(), Some("hook-system"));
     assert_eq!(captured[0].max_output_tokens, Some(2_048));
+    assert!(
+        captured[0].tools.iter().any(|t| t.name == extra_tool.name),
+        "PostModelContextInput.tools 必须透传 before_model 改写后的工具清单"
+    );
+    assert_eq!(
+        captured[0]
+            .latest_compaction
+            .as_ref()
+            .map(|c| c.id.as_str()),
+        Some("cmp-post"),
+        "PostModelContextInput.latest_compaction 必须透传当前最新压缩检查点"
+    );
 }
 
 #[test]
@@ -1925,8 +1951,11 @@ fn post_model_exact_context_skips_hard_truncate_zero_usage_overflow_unmatched_an
         CancelSource::new().token(),
     ));
     assert!(lock_unpoisoned(&skipped_observed).is_empty());
+}
 
-    // 5. 模型刚返回即被取消时不得补发 Exact。
+#[test]
+fn post_model_exact_context_skips_when_cancelled_on_model_completed_for_text_and_tool_steps() {
+    let skipped_observed = Arc::new(Mutex::new(Vec::new()));
     struct CancelOnModelCompletedHook(CancelSource);
     impl Hook for CancelOnModelCompletedHook {
         fn on_event<'a>(&'a self, event: &'a AgentEvent) -> BoxFuture<'a, ()> {
@@ -1936,25 +1965,55 @@ fn post_model_exact_context_skips_hard_truncate_zero_usage_overflow_unmatched_an
             Box::pin(std::future::ready(()))
         }
     }
-    let cancel_source = CancelSource::new();
-    let cancel_token = cancel_source.token();
-    let cancel_runtime = AgentRuntime::new(QueueProvider::new(vec![ScriptStep::Text(
-        "刚完即取消".into(),
-        TokenUsage {
-            input_tokens: 6_000,
-            output_tokens: 120,
-            ..Default::default()
-        },
-    )]))
-    .with_storage(MemoryTestStorage::new(Vec::new()))
-    .with_context(Arc::new(ObservingContext {
-        hard_truncate_prepare: false,
-        observed: Arc::clone(&skipped_observed),
-    }))
-    .with_hooks(vec![Arc::new(CancelOnModelCompletedHook(cancel_source))]);
-    let _ = block_on_timeout(cancel_runtime.run_turn(
-        TurnRequest::new("s-cancel-skip", "m", vec![user_msg("hi")]),
-        cancel_token,
-    ));
-    assert!(lock_unpoisoned(&skipped_observed).is_empty());
+    for (sid, step) in [
+        (
+            "s-cancel-text",
+            ScriptStep::Text(
+                "刚完即取消".into(),
+                TokenUsage {
+                    input_tokens: 6_000,
+                    output_tokens: 120,
+                    ..Default::default()
+                },
+            ),
+        ),
+        (
+            "s-cancel-tool",
+            ScriptStep::ToolCall {
+                id: "tu-cancel-post".into(),
+                name: "echo".into(),
+                usage: TokenUsage {
+                    input_tokens: 6_500,
+                    output_tokens: 180,
+                    ..Default::default()
+                },
+            },
+        ),
+    ] {
+        let cancel_source = CancelSource::new();
+        let cancel_token = cancel_source.token();
+        let mut events = Vec::new();
+        let cancel_runtime = AgentRuntime::new(QueueProvider::new(vec![step]))
+            .with_storage(MemoryTestStorage::new(Vec::new()))
+            .with_context(Arc::new(ObservingContext {
+                hard_truncate_prepare: false,
+                observed: Arc::clone(&skipped_observed),
+            }))
+            .with_tools(vec![Arc::new(StubTool { name: "echo" })])
+            .with_hooks(vec![Arc::new(CancelOnModelCompletedHook(cancel_source))]);
+        let _ = block_on_timeout(cancel_runtime.run_turn_with_sink(
+            TurnRequest::new(sid, "m", vec![user_msg("hi")]),
+            cancel_token,
+            |ev| events.push(ev.clone()),
+        ));
+        assert!(lock_unpoisoned(&skipped_observed).is_empty());
+        assert!(
+            !events.iter().any(|ev| matches!(
+                ev,
+                AgentEvent::ContextStatusUpdated { telemetry, .. }
+                    if telemetry.usage_source == ContextUsageSource::Exact
+            )),
+            "{sid} 取消分支不得发射步末 Exact ContextStatusUpdated"
+        );
+    }
 }

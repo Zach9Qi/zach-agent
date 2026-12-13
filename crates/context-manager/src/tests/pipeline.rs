@@ -1481,6 +1481,86 @@ fn observe_step_usage_emits_exact_six_module_telemetry_and_preserves_unpaired_to
 }
 
 #[test]
+fn observe_step_usage_sets_compaction_recommended_and_strips_empty_assistant_blocks() {
+    let plugin = ContextManagerPlugin::default();
+
+    // 高水位达自动压缩阈值时按 auto_compact_enabled 正确设置 compaction_recommended，
+    // 且纯图用户轮次下助手空 Text / 空 Thinking 块被剥离，不污染 conversation_tokens。
+    let image_only_user = stored(
+        0,
+        Message {
+            role: Role::User,
+            content: vec![ContentBlock::ImageRef {
+                attachment_id: "att-pure".into(),
+                seq_no: 1,
+                filename: "screen.png".into(),
+                media_type: "image/png".into(),
+                reattached: false,
+            }],
+        },
+    );
+    let empty_text_and_tool_assistant = Message {
+        role: Role::Assistant,
+        content: vec![
+            ContentBlock::Text {
+                text: String::new(),
+            },
+            ContentBlock::Thinking {
+                text: String::new(),
+                opaque: None,
+            },
+            ContentBlock::ToolUse {
+                id: "call-img".into(),
+                name: "file_read".into(),
+                input: json!({"path": "a.rs"}),
+            },
+        ],
+    };
+    let make_high_water_input = |auto_compact_enabled: bool| PostModelContextInput {
+        session_id: "s-post-high".into(),
+        protocol: ProtocolKind::AnthropicMessages,
+        model: "claude-sonnet-4-5".into(),
+        system: None,
+        history: vec![image_only_user.clone()],
+        tools: Vec::new(),
+        latest_compaction: None,
+        assistant_message: empty_text_and_tool_assistant.clone(),
+        usage: TokenUsage {
+            input_tokens: 72_000,
+            output_tokens: 8_000,
+            ..Default::default()
+        },
+        max_context_tokens: Some(100_000),
+        window_tokens_known: Some(true),
+        max_output_tokens: None,
+        auto_compact_enabled: Some(auto_compact_enabled),
+        auto_compact_threshold_percent: Some(75),
+    };
+    let high_enabled = plugin
+        .observe_step_usage(make_high_water_input(true))
+        .expect("高水位应返回 Exact");
+    assert!(
+        high_enabled.compaction_recommended,
+        "开启自动压缩且 exact_used 达阈值时 compaction_recommended 必须为 true"
+    );
+    assert_eq!(
+        high_enabled.breakdown.conversation_tokens, 0,
+        "纯图首轮叠加空 Text/空 Thinking 块不得污染 conversation_tokens"
+    );
+    assert!(high_enabled.breakdown.media_tokens > 0);
+    assert!(high_enabled.breakdown.tool_io_tokens > 0);
+    assert_eq!(high_enabled.breakdown.total(), 80_000);
+
+    let high_disabled = plugin
+        .observe_step_usage(make_high_water_input(false))
+        .expect("关闭自动压缩时仍应返回 Exact");
+    assert!(
+        !high_disabled.compaction_recommended,
+        "关闭自动压缩时 compaction_recommended 必须为 false"
+    );
+}
+
+#[test]
 fn observe_step_usage_returns_none_on_zero_input_invalid_window_or_tight_micro_prune() {
     let plugin = ContextManagerPlugin::default();
 
