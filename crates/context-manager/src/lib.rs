@@ -2,7 +2,7 @@
 //! zach-agent 四层渐进式上下文管理插件（实现 `agent_core::Context` SPI）。
 //!
 //! 职责边界（见 ADR-0025）：
-//! - 第 0 层：混合水位观测（`ExactPlusDelta` / `Estimated` + `system_tokens` / `tools_tokens` / `messages_tokens` 分项）与检查点切片恢复；
+//! - 第 0 层：混合水位观测（`Exact` / `ExactPlusDelta` / `Estimated` + 六模块等比归一化 `ContextTokenBreakdown`）与检查点切片恢复；
 //! - 第 1 层：低水位零前缀扰动与超大 `ToolResult` 头尾软保护；
 //! - 第 2 层：复用会话激活模型的安全切点检查点式滚动增量结构化摘要（禁工具、禁推理、可取消）；
 //! - 第 3 层：协议不变量清理、旧轮/旧原子组丢弃与 UTF-8 水平衡确定性兜底。

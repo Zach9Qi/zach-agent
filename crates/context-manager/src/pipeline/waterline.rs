@@ -1,8 +1,9 @@
 //! 第 0 层混合水位观测、检查点摘要锚点重构、第 1 层调度与第 3 层降级衔接。
 
 use agent_core::{
-    CompactionRecord, ContentBlock, ContextInput, ContextTelemetry, ContextUsageSource, CoreError,
-    Message, PreparedContext, Role, StoredMessage, compute_input_budget,
+    CompactionRecord, ContentBlock, ContextInput, ContextTelemetry, ContextTokenBreakdown,
+    ContextUsageSource, CoreError, Message, PreparedContext, Role, StoredMessage,
+    compute_input_budget,
 };
 
 use crate::config::{
@@ -11,9 +12,9 @@ use crate::config::{
     effective_budget_config,
 };
 use crate::estimate::{
-    TokenBreakdown, compute_estimated_breakdown, compute_exact_breakdown, estimate_message_tokens,
+    compute_estimated_breakdown, estimate_message_tokens, normalize_breakdown_to_total,
 };
-use crate::prune::{SequencedMessage, apply_hard_truncate, sanitize_sequenced_history};
+use crate::prune::{SequencedMessage, apply_hard_truncate_with_origin, sanitize_sequenced_history};
 
 use super::micro_prune::apply_micro_prune;
 
@@ -99,18 +100,18 @@ struct BudgetEnvelope {
 }
 
 fn build_telemetry(
-    breakdown: TokenBreakdown,
+    used_tokens: u64,
+    breakdown: ContextTokenBreakdown,
     envelope: BudgetEnvelope,
     usage_source: ContextUsageSource,
     compaction_recommended: bool,
     applied_micro_prune: bool,
     applied_hard_truncate: bool,
 ) -> ContextTelemetry {
+    debug_assert_eq!(breakdown.total(), used_tokens);
     ContextTelemetry {
-        used_tokens: breakdown.used,
-        system_tokens: breakdown.system,
-        tools_tokens: breakdown.tools,
-        messages_tokens: breakdown.messages,
+        used_tokens,
+        breakdown,
         window_tokens: envelope.window,
         window_tokens_known: envelope.window_tokens_known,
         input_budget_tokens: envelope.input_budget,
@@ -157,15 +158,17 @@ pub(crate) fn prepare_context(
     let assembled = assemble_sequenced_messages(history, latest_compaction.as_ref());
     let mut cleaned = sanitize_sequenced_history(assembled);
     if cleaned.is_empty() {
-        let breakdown = compute_estimated_breakdown(system.as_deref(), &tools, &[]);
+        let breakdown = compute_estimated_breakdown(system.as_deref(), &tools, &[], false);
+        let used = breakdown.total();
         return Ok(PreparedContext {
             system,
             messages: Vec::new(),
             telemetry: build_telemetry(
+                used,
                 breakdown,
                 envelope,
                 ContextUsageSource::Estimated,
-                auto_compact_enabled && breakdown.used >= threshold,
+                auto_compact_enabled && used >= threshold,
                 false,
                 false,
             ),
@@ -179,8 +182,15 @@ pub(crate) fn prepare_context(
         false
     };
 
+    let has_leading_summary = cleaned.first().is_some_and(|item| item.seq.is_none());
     let plain_messages: Vec<Message> = cleaned.iter().map(|item| item.message.clone()).collect();
-    let offline = compute_estimated_breakdown(system.as_deref(), &tools, &plain_messages);
+    let offline = compute_estimated_breakdown(
+        system.as_deref(),
+        &tools,
+        &plain_messages,
+        has_leading_summary,
+    );
+    let offline_used = offline.total();
     let min_kept_seq = latest_compaction.as_ref().map_or(0, |cp| cp.first_kept_seq);
 
     let exact_usage = last_usage.filter(|u| {
@@ -191,7 +201,7 @@ pub(crate) fn prepare_context(
     let micro_prune_cap_tightened = applied_micro_prune
         && (config.micro_prune_soft_cap_tokens.min(input_budget / 3)
             < config.micro_prune_soft_cap_tokens);
-    let (pre_source, pre_breakdown) = if let Some(anchor) = exact_usage {
+    let (pre_source, pre_used, pre_breakdown) = if let Some(anchor) = exact_usage {
         let mut has_delta_messages = false;
         let mut delta_tokens = 0u64;
         for item in &cleaned {
@@ -210,21 +220,19 @@ pub(crate) fn prepare_context(
         } else {
             ContextUsageSource::ExactPlusDelta
         };
-        (
-            source,
-            compute_exact_breakdown(system.as_deref(), &tools, total),
-        )
+        (source, total, normalize_breakdown_to_total(offline, total))
     } else {
-        (ContextUsageSource::Estimated, offline)
+        (ContextUsageSource::Estimated, offline_used, offline)
     };
 
-    let compaction_recommended = auto_compact_enabled && pre_breakdown.used >= threshold;
-    let needs_hard_truncate = offline.used > input_budget || pre_breakdown.used > input_budget;
+    let compaction_recommended = auto_compact_enabled && pre_used >= threshold;
+    let needs_hard_truncate = offline_used > input_budget || pre_used > input_budget;
     if !needs_hard_truncate {
         return Ok(PreparedContext {
             system,
             messages: plain_messages,
             telemetry: build_telemetry(
+                pre_used,
                 pre_breakdown,
                 envelope,
                 pre_source,
@@ -236,24 +244,30 @@ pub(crate) fn prepare_context(
     }
 
     // 若精确口径超出输入预算而离线估算尚低估，收紧第 3 层目标预算，确保仍能裁掉足以抵消超额的历史轮次。
-    let hard_budget = if pre_breakdown.used > input_budget && offline.used <= input_budget {
-        let excess = pre_breakdown.used.saturating_sub(input_budget);
-        offline.used.saturating_sub(excess).min(input_budget).max(1)
+    let hard_budget = if pre_used > input_budget && offline_used <= input_budget {
+        let excess = pre_used.saturating_sub(input_budget);
+        offline_used.saturating_sub(excess).min(input_budget).max(1)
     } else {
         input_budget
     };
 
-    let truncated_messages =
-        apply_hard_truncate(plain_messages, system.as_deref(), &tools, hard_budget);
-    let post_breakdown =
-        compute_estimated_breakdown(system.as_deref(), &tools, &truncated_messages);
-    let recommended =
-        compaction_recommended || (auto_compact_enabled && post_breakdown.used >= threshold);
+    let truncated =
+        apply_hard_truncate_with_origin(plain_messages, system.as_deref(), &tools, hard_budget);
+    let post_has_summary = has_leading_summary && truncated.kept_first_message;
+    let post_breakdown = compute_estimated_breakdown(
+        system.as_deref(),
+        &tools,
+        &truncated.messages,
+        post_has_summary,
+    );
+    let post_used = post_breakdown.total();
+    let recommended = compaction_recommended || (auto_compact_enabled && post_used >= threshold);
 
     Ok(PreparedContext {
         system,
-        messages: truncated_messages,
+        messages: truncated.messages,
         telemetry: build_telemetry(
+            post_used,
             post_breakdown,
             envelope,
             ContextUsageSource::Estimated,

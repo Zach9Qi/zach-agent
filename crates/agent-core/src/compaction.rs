@@ -115,16 +115,42 @@ pub struct LastStepUsage {
     pub reasoning_tokens: u64,
 }
 
-/// `Context::prepare` 返回的上下文水位与裁剪观测遥测。
+/// 上下文六大模块的估算 Token 分布（严格满足 6 项之和等于 `ContextTelemetry::used_tokens`）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
-pub struct ContextTelemetry {
-    pub used_tokens: u64,
+pub struct ContextTokenBreakdown {
     #[serde(default)]
     pub system_tokens: u64,
     #[serde(default)]
     pub tools_tokens: u64,
     #[serde(default)]
-    pub messages_tokens: u64,
+    pub summary_tokens: u64,
+    #[serde(default)]
+    pub conversation_tokens: u64,
+    #[serde(default)]
+    pub tool_io_tokens: u64,
+    #[serde(default)]
+    pub media_tokens: u64,
+}
+
+impl ContextTokenBreakdown {
+    /// 计算六项分摊的饱和总和。
+    #[must_use]
+    pub const fn total(&self) -> u64 {
+        self.system_tokens
+            .saturating_add(self.tools_tokens)
+            .saturating_add(self.summary_tokens)
+            .saturating_add(self.conversation_tokens)
+            .saturating_add(self.tool_io_tokens)
+            .saturating_add(self.media_tokens)
+    }
+}
+
+/// `Context::prepare` 返回的上下文水位与裁剪观测遥测。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct ContextTelemetry {
+    pub used_tokens: u64,
+    #[serde(default)]
+    pub breakdown: ContextTokenBreakdown,
     pub window_tokens: u64,
     /// `window_tokens` 是否来自模型目录或用户覆写的明确对齐值（`false` 表示回退 200k 兜底窗口）。
     #[serde(default)]

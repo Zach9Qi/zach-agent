@@ -866,9 +866,14 @@ describe("双端黄金 DTO 契约对齐（共享 src/test/fixtures/session-ipc-g
 
     const ctxStatus: ContextStatusDto | undefined = compacted.detail.contextStatus;
     expect(ctxStatus).toEqual(GOLDEN.contextStatus);
-    expect(ctxStatus?.systemTokens).toBe(1800);
-    expect(ctxStatus?.toolsTokens).toBe(3200);
-    expect(ctxStatus?.messagesTokens).toBe(59000);
+    expect(ctxStatus?.breakdown).toEqual({
+      systemTokens: 1800,
+      toolsTokens: 3200,
+      summaryTokens: 6400,
+      conversationTokens: 24600,
+      toolIoTokens: 24800,
+      mediaTokens: 3200,
+    });
     expect(ctxStatus?.windowTokensKnown).toBe(true);
     expect(ctxStatus?.usageSource).toBe("exact");
 

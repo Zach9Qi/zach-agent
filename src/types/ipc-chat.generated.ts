@@ -62,9 +62,7 @@ export type CompactSessionResultDto = { status: CompactSessionOutcome; detail: S
 
 export type ContextStatusDto = {
   usedTokens: number;
-  systemTokens: number;
-  toolsTokens: number;
-  messagesTokens: number;
+  breakdown: ContextTokenBreakdown;
   windowTokens: number;
   windowTokensKnown: boolean;
   inputBudgetTokens: number;
@@ -73,6 +71,15 @@ export type ContextStatusDto = {
   compactionRecommended: boolean;
   appliedMicroPrune: boolean;
   appliedHardTruncate: boolean;
+};
+
+export type ContextTokenBreakdown = {
+  systemTokens: number;
+  toolsTokens: number;
+  summaryTokens: number;
+  conversationTokens: number;
+  toolIoTokens: number;
+  mediaTokens: number;
 };
 
 export type ContextUsageSource = "exact" | "exact_plus_delta" | "estimated";

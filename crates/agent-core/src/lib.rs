@@ -26,8 +26,8 @@ pub use approval::ApprovalBroker;
 pub use cancel::{CancelFuture, CancelSource, CancelToken};
 pub use compaction::{
     CompactionDetails, CompactionHookContext, CompactionHookDecision, CompactionRecord,
-    CompactionRequest, CompactionTriggerKind, ContextTelemetry, ContextUsageSource, LastStepUsage,
-    compute_context_fingerprint,
+    CompactionRequest, CompactionTriggerKind, ContextTelemetry, ContextTokenBreakdown,
+    ContextUsageSource, LastStepUsage, compute_context_fingerprint,
 };
 pub use context_budget::{
     ContextBudgetConfig, DEFAULT_AUTO_COMPACT_THRESHOLD_PERCENT, DEFAULT_CONTEXT_WINDOW_TOKENS,

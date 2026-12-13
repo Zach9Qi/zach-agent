@@ -249,14 +249,15 @@ fn layer0_waterline_populates_breakdown_exact_plus_delta_and_threshold_clamping(
     assert_eq!(estimated.telemetry.auto_compact_threshold_tokens, 165_648);
     assert!(!estimated.telemetry.compaction_recommended);
     assert_eq!(
-        estimated.telemetry.system_tokens
-            + estimated.telemetry.tools_tokens
-            + estimated.telemetry.messages_tokens,
+        estimated.telemetry.breakdown.total(),
         estimated.telemetry.used_tokens
     );
-    assert!(estimated.telemetry.system_tokens > 0);
-    assert!(estimated.telemetry.tools_tokens > 0);
-    assert!(estimated.telemetry.messages_tokens > 0);
+    assert!(estimated.telemetry.breakdown.system_tokens > 0);
+    assert!(estimated.telemetry.breakdown.tools_tokens > 0);
+    assert!(estimated.telemetry.breakdown.summary_tokens > 0);
+    assert!(estimated.telemetry.breakdown.conversation_tokens > 0);
+    assert_eq!(estimated.telemetry.breakdown.tool_io_tokens, 0);
+    assert_eq!(estimated.telemetry.breakdown.media_tokens, 0);
     // 第 0 条必须为包含 summary + 文件清单的合成 User 锚点，紧跟 seq >= 2 原文
     let first_json = serde_json::to_string(&estimated.messages[0]).expect("serialize");
     assert!(first_json.contains("<conversation_summary"));
@@ -298,11 +299,15 @@ fn layer0_waterline_populates_breakdown_exact_plus_delta_and_threshold_clamping(
         165_600 + 40 + estimate_message_tokens(&history[4].message)
     );
     assert_eq!(
-        exact.telemetry.system_tokens
-            + exact.telemetry.tools_tokens
-            + exact.telemetry.messages_tokens,
+        exact.telemetry.breakdown.total(),
         exact.telemetry.used_tokens
     );
+    assert!(exact.telemetry.breakdown.system_tokens > 0);
+    assert!(exact.telemetry.breakdown.tools_tokens > 0);
+    assert!(exact.telemetry.breakdown.summary_tokens > 0);
+    assert!(exact.telemetry.breakdown.conversation_tokens > 0);
+    assert_eq!(exact.telemetry.breakdown.tool_io_tokens, 0);
+    assert_eq!(exact.telemetry.breakdown.media_tokens, 0);
 
     // 3. 零用量或陈旧 through_seq < first_kept_seq 必须退化为 Estimated
     let zero_usage = plugin
@@ -386,10 +391,11 @@ fn layer0_exact_plus_delta_caps_breakdown_on_tiny_last_usage() {
         })
         .expect("breakdown bounded");
     assert_eq!(out.telemetry.used_tokens, 15);
-    assert_eq!(
-        out.telemetry.system_tokens + out.telemetry.tools_tokens + out.telemetry.messages_tokens,
-        out.telemetry.used_tokens
-    );
+    assert_eq!(out.telemetry.breakdown.total(), out.telemetry.used_tokens);
+    assert!(out.telemetry.breakdown.system_tokens > 0);
+    assert_eq!(out.telemetry.breakdown.summary_tokens, 0);
+    assert_eq!(out.telemetry.breakdown.tool_io_tokens, 0);
+    assert_eq!(out.telemetry.breakdown.media_tokens, 0);
 }
 
 #[test]
@@ -1192,5 +1198,190 @@ fn layer2_compact_formats_image_ref_markers_and_prompts_retention() {
     assert!(
         req_json.contains("[Image #1 | error.png]"),
         "transcript 必须包含确定性图片锚点标记: {req_json}"
+    );
+}
+
+fn sample_six_module_compaction() -> CompactionRecord {
+    CompactionRecord {
+        id: "cmp-six".into(),
+        session_id: "s-six".into(),
+        anchor_turn_seq: 0,
+        source_max_seq: 1,
+        first_kept_seq: 2,
+        summary_text: "前序工作区分析与架构摘要".repeat(8),
+        details: CompactionDetails {
+            trigger_kind: CompactionTriggerKind::Manual,
+            model: Some("claude-sonnet-4-5".into()),
+            tokens_before: 10_000,
+            tokens_after: 800,
+            usage: None,
+            cost_micro_usd: None,
+            read_files: vec!["src/app.rs".into()],
+            modified_files: vec![],
+            focus_prompt: None,
+        },
+        created_at_ms: 1_000,
+    }
+}
+
+#[test]
+fn layer0_exact_tracks_six_module_breakdown_and_ignores_plain_summary_tag() {
+    let plugin = ContextManagerPlugin::default();
+    let cp = sample_six_module_compaction();
+
+    let history = vec![
+        stored(
+            2,
+            Message {
+                role: Role::User,
+                content: vec![
+                    ContentBlock::Text {
+                        text: "检查截图中的日志错误".into(),
+                    },
+                    ContentBlock::ImageRef {
+                        attachment_id: "att-1".into(),
+                        seq_no: 1,
+                        filename: "err.png".into(),
+                        media_type: "image/png".into(),
+                        reattached: false,
+                    },
+                ],
+            },
+        ),
+        stored(3, asst_tool("call_read", "read", "src/app.rs")),
+        stored(4, tool_res("call_read", &"log line\n".repeat(40))),
+        stored(5, asst_text("已经定位到空指针问题。")),
+    ];
+
+    // 1. Exact 态：system 为 None => system_tokens 必须恒为 0，其余 5 项均 > 0 且总和等于 exact 总量。
+    let exact = plugin
+        .prepare_sync(ContextInput {
+            session_id: "s-six".into(),
+            protocol: ProtocolKind::AnthropicMessages,
+            model: "claude-sonnet-4-5".into(),
+            system: None,
+            history,
+            tools: sample_tools(),
+            latest_compaction: Some(cp),
+            last_usage: Some(LastStepUsage {
+                through_seq: 5,
+                input_tokens: 18_000,
+                output_tokens: 1_200,
+                reasoning_tokens: 200,
+            }),
+            max_context_tokens: Some(200_000),
+            window_tokens_known: Some(true),
+            max_output_tokens: None,
+            auto_compact_enabled: None,
+            auto_compact_threshold_percent: None,
+        })
+        .expect("exact 准备成功");
+
+    assert_eq!(exact.telemetry.usage_source, ContextUsageSource::Exact);
+    assert_eq!(exact.telemetry.used_tokens, 19_000);
+    let bd = exact.telemetry.breakdown;
+    assert_eq!(bd.total(), 19_000);
+    assert_eq!(bd.system_tokens, 0);
+    assert!(bd.tools_tokens > 0);
+    assert!(bd.summary_tokens > 0);
+    assert!(bd.conversation_tokens > 0);
+    assert!(bd.tool_io_tokens > 0);
+    assert!(bd.media_tokens > 0);
+
+    // 2. 用户手打 <conversation_summary> 文本且无 latest_compaction 时，绝不误判为 summary_tokens。
+    let fake_summary = plugin
+        .prepare_sync(ContextInput {
+            session_id: "s-fake".into(),
+            protocol: ProtocolKind::AnthropicMessages,
+            model: "claude-sonnet-4-5".into(),
+            system: None,
+            history: vec![stored(
+                0,
+                user_text("<conversation_summary>用户手打文本</conversation_summary>"),
+            )],
+            tools: Vec::new(),
+            latest_compaction: None,
+            last_usage: None,
+            max_context_tokens: Some(200_000),
+            window_tokens_known: Some(true),
+            max_output_tokens: None,
+            auto_compact_enabled: None,
+            auto_compact_threshold_percent: None,
+        })
+        .expect("fake summary");
+    assert_eq!(fake_summary.telemetry.breakdown.summary_tokens, 0);
+    assert_eq!(
+        fake_summary.telemetry.breakdown.conversation_tokens,
+        fake_summary.telemetry.used_tokens
+    );
+}
+
+#[test]
+fn layer3_hard_truncate_updates_summary_breakdown_on_drop_and_keep() {
+    let plugin = ContextManagerPlugin::default();
+    let cp = sample_six_module_compaction();
+
+    // 1. 第 3 层硬裁剪丢弃首轮摘要锚点后，summary_tokens 必须归零。
+    let hard_drop_summary = plugin
+        .prepare_sync(ContextInput {
+            session_id: "s-drop-summary".into(),
+            protocol: ProtocolKind::AnthropicMessages,
+            model: "claude-sonnet-4-5".into(),
+            system: None,
+            history: vec![
+                stored(2, user_text(&"早期保留轮次内容".repeat(200))),
+                stored(3, asst_text("收到")),
+                stored(4, user_text("末轮短问")),
+            ],
+            tools: Vec::new(),
+            latest_compaction: Some(cp.clone()),
+            last_usage: None,
+            max_context_tokens: Some(600),
+            window_tokens_known: Some(true),
+            max_output_tokens: Some(64),
+            auto_compact_enabled: None,
+            auto_compact_threshold_percent: None,
+        })
+        .expect("硬裁剪丢弃摘要应成功");
+    assert!(hard_drop_summary.telemetry.applied_hard_truncate);
+    assert_eq!(hard_drop_summary.telemetry.breakdown.summary_tokens, 0);
+    assert_eq!(
+        hard_drop_summary.telemetry.breakdown.total(),
+        hard_drop_summary.telemetry.used_tokens
+    );
+
+    // 2. 仅剩摘要轮自身（无后续历史）且触发硬裁剪截断时，仍识别为 summary_tokens > 0。
+    let hard_keep_only_summary = plugin
+        .prepare_sync(ContextInput {
+            session_id: "s-keep-summary".into(),
+            protocol: ProtocolKind::AnthropicMessages,
+            model: "claude-sonnet-4-5".into(),
+            system: None,
+            history: Vec::new(),
+            tools: Vec::new(),
+            latest_compaction: Some(CompactionRecord {
+                summary_text: "超长压缩摘要正文".repeat(300),
+                ..cp
+            }),
+            last_usage: None,
+            max_context_tokens: Some(500),
+            window_tokens_known: Some(true),
+            max_output_tokens: Some(64),
+            auto_compact_enabled: None,
+            auto_compact_threshold_percent: None,
+        })
+        .expect("仅剩摘要触发截断应成功");
+    assert!(hard_keep_only_summary.telemetry.applied_hard_truncate);
+    assert!(hard_keep_only_summary.telemetry.breakdown.summary_tokens > 0);
+    assert_eq!(
+        hard_keep_only_summary
+            .telemetry
+            .breakdown
+            .conversation_tokens,
+        0
+    );
+    assert_eq!(
+        hard_keep_only_summary.telemetry.breakdown.total(),
+        hard_keep_only_summary.telemetry.used_tokens
     );
 }

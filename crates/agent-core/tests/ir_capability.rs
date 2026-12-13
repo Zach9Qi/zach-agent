@@ -2361,7 +2361,8 @@ fn sample_compaction_record() -> agent_core::CompactionRecord {
 #[test]
 fn compaction_ir_roundtrip_and_validation() {
     use agent_core::{
-        CompactionTriggerKind, ContextTelemetry, ContextUsageSource, LastStepUsage, TurnRequest,
+        CompactionTriggerKind, ContextTelemetry, ContextTokenBreakdown, ContextUsageSource,
+        LastStepUsage, TurnRequest,
     };
 
     let valid_record = sample_compaction_record();
@@ -2391,11 +2392,20 @@ fn compaction_ir_roundtrip_and_validation() {
         ));
     }
 
-    let telemetry = ContextTelemetry {
-        used_tokens: 120_000,
+    let breakdown = ContextTokenBreakdown {
         system_tokens: 4_000,
         tools_tokens: 6_000,
-        messages_tokens: 110_000,
+        summary_tokens: 10_000,
+        conversation_tokens: 45_000,
+        tool_io_tokens: 51_800,
+        media_tokens: 3_200,
+    };
+    assert_eq!(breakdown.total(), 120_000);
+    assert_json_roundtrip(&breakdown);
+
+    let telemetry = ContextTelemetry {
+        used_tokens: 120_000,
+        breakdown,
         window_tokens: 200_000,
         window_tokens_known: true,
         input_budget_tokens: 194_880,
@@ -2421,10 +2431,9 @@ fn compaction_ir_roundtrip_and_validation() {
             "applied_hard_truncate": false
         }"#,
     )
-    .expect("legacy telemetry without breakdown fields must deserialize via #[serde(default)]");
-    assert_eq!(legacy_telemetry.system_tokens, 0);
-    assert_eq!(legacy_telemetry.tools_tokens, 0);
-    assert_eq!(legacy_telemetry.messages_tokens, 0);
+    .expect("telemetry without breakdown must deserialize via #[serde(default)]");
+    assert_eq!(legacy_telemetry.breakdown, ContextTokenBreakdown::default());
+    assert_eq!(legacy_telemetry.breakdown.total(), 0);
     assert!(!legacy_telemetry.window_tokens_known);
     assert_json_roundtrip(&LastStepUsage {
         through_seq: 5,

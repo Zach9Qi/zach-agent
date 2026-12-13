@@ -14,12 +14,12 @@ use agent_core::{
     AgentEvent, AgentRuntime, ApprovalMode, BoxFuture, CancelSource, CancelToken,
     CompactionDetails, CompactionExecutionOutcome, CompactionHookContext, CompactionHookDecision,
     CompactionRecord, CompactionRequest, CompactionRunEnv, CompactionTriggerKind, ContentBlock,
-    Context, ContextInput, ContextTelemetry, ContextUsageSource, CoreError, CostCalculator,
-    FileSnapshotRecord, Hook, LastStepUsage, Message, ModelProvider, ModelRequest, ModelStream,
-    ModelStreamEvent, NoopStorage, PartialUsage, PreparedContext, ProtocolKind, Role, RunOutcome,
-    SessionRecord, StopReason, Storage, StoredMessage, StreamBlockDelta, StreamBlockKind,
-    TokenUsage, Tool, ToolCallContext, ToolDefinition, ToolOutput, ToolProgress, ToolResultContent,
-    TraceEntry, TurnOutcomeRecord, TurnRequest, lock_unpoisoned, run_compaction,
+    Context, ContextInput, ContextTelemetry, ContextTokenBreakdown, ContextUsageSource, CoreError,
+    CostCalculator, FileSnapshotRecord, Hook, LastStepUsage, Message, ModelProvider, ModelRequest,
+    ModelStream, ModelStreamEvent, NoopStorage, PartialUsage, PreparedContext, ProtocolKind, Role,
+    RunOutcome, SessionRecord, StopReason, Storage, StoredMessage, StreamBlockDelta,
+    StreamBlockKind, TokenUsage, Tool, ToolCallContext, ToolDefinition, ToolOutput, ToolProgress,
+    ToolResultContent, TraceEntry, TurnOutcomeRecord, TurnRequest, lock_unpoisoned, run_compaction,
 };
 use futures_core::Stream;
 use serde_json::json;
@@ -667,9 +667,14 @@ fn auto_compaction_reprepares_resets_last_usage_and_records_trace_columns() {
         vec![
             ContextTelemetry {
                 used_tokens: 180_000,
-                system_tokens: 1_000,
-                tools_tokens: 2_000,
-                messages_tokens: 177_000,
+                breakdown: ContextTokenBreakdown {
+                    system_tokens: 1_000,
+                    tools_tokens: 2_000,
+                    summary_tokens: 0,
+                    conversation_tokens: 100_000,
+                    tool_io_tokens: 77_000,
+                    media_tokens: 0,
+                },
                 window_tokens: 200_000,
                 window_tokens_known: true,
                 input_budget_tokens: 194_880,
@@ -681,9 +686,14 @@ fn auto_compaction_reprepares_resets_last_usage_and_records_trace_columns() {
             },
             ContextTelemetry {
                 used_tokens: 12_000,
-                system_tokens: 1_000,
-                tools_tokens: 2_000,
-                messages_tokens: 9_000,
+                breakdown: ContextTokenBreakdown {
+                    system_tokens: 1_000,
+                    tools_tokens: 2_000,
+                    summary_tokens: 6_000,
+                    conversation_tokens: 3_000,
+                    tool_io_tokens: 0,
+                    media_tokens: 0,
+                },
                 window_tokens: 200_000,
                 window_tokens_known: true,
                 input_budget_tokens: 194_880,
