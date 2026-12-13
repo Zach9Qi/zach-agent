@@ -7,17 +7,16 @@ from pathlib import Path
 from . import core
 from .rust_lines import rust_cfg_test_code, strip_rust_comments
 
-_TAURI_MOCK_TEST_RE = re.compile(r"(^|/)tauri-mock[^/]*\.test\.[^/]+$")
+_TAURI_MOCK_TEST_RE = re.compile(r"(^|/)[^/]*tauri-mock[^/]*\.(?:test|spec)\.[^/]+$")
+_JS_TEST_OR_SPEC_RE = re.compile(r"\.(?:test|spec)\.[^/]+$")
 _RUST_MANIFEST_TEST_ALLOWLIST = frozenset({
     "crates/agent-core/tests/manifest.rs",
     "crates/agent-core/tests/layering.rs",
     "crates/agent-core/tests/common/mod.rs",
 })
-_CARGO_TOML_READ_RE = re.compile(
-    r"CARGO_MANIFEST_DIR[^;]*Cargo\.toml"
-    r"|(?:read_to_string|fs::read|include_str!)\s*\([^;]*Cargo\.toml"
-    r"|Cargo\.toml[^;]*toml::(?:Table|Value|from_str)",
-    re.DOTALL,
+_CARGO_DIRECT_REF_RE = re.compile(
+    r"(?:\.\s*join|Path::new|PathBuf::from|read_to_string|fs::read|File::open|include_str!|include_bytes!)"
+    r"\s*\(\s*[^)]*[\"'][^\"']*Cargo\.toml"
 )
 _FORBID_UNSAFE_TEST_RE = re.compile(r"forbid\s*\(\s*unsafe_code\s*\)")
 
@@ -74,7 +73,10 @@ def _check_tsx_and_app_budgets(
                 if lines > tsx_limit:
                     errors.append(f"{p}: 组件测试 {lines} 行超出上限 {tsx_limit}，请下沉纯函数逻辑或拆分为聚焦单测。")
 
-    app_tests = [p for p in existing if p.startswith("src/app/App") and p.endswith(".test.tsx")]
+    app_tests = [
+        p for p in existing
+        if p.startswith("src/app/") and p.rsplit("/", 1)[-1].startswith("App") and p.endswith(".test.tsx")
+    ]
     app_max_files = budgets.get("app_test_max_files")
     if app_max_files is not None and len(app_tests) > int(app_max_files):
         errors.append(
@@ -108,7 +110,7 @@ def _check_group_and_e2e_budgets(existing: list[str], budgets: dict) -> list[str
                 f"src-tauri/tests/**: 总行数 {tauri_lines} 超出棘轮上限 {int(tauri_max)}，禁止非 Tauri 业务逻辑回流壳层集成测试。"
             )
 
-    e2e_specs = [p for p in existing if p.startswith("e2e/") and p.endswith(".spec.ts") and "/" not in p[4:]]
+    e2e_specs = [p for p in existing if p.startswith("e2e/") and p.endswith(".spec.ts")]
     e2e_max_files = budgets.get("e2e_max_files")
     if e2e_max_files is not None and len(e2e_specs) > int(e2e_max_files):
         errors.append(f"e2e/*.spec.ts 文件数 {len(e2e_specs)} 超出上限 {int(e2e_max_files)}。")
@@ -139,7 +141,11 @@ def _check_rust_duplicate_manifest_tests(existing: list[str]) -> list[str]:
         test_code = _extract_crates_test_code(p, text)
         if not test_code:
             continue
-        if _CARGO_TOML_READ_RE.search(test_code):
+        has_cargo_read = (
+            _CARGO_DIRECT_REF_RE.search(test_code) is not None
+            or ("Cargo.toml" in test_code and ("CARGO_MANIFEST_DIR" in test_code or "toml::" in test_code))
+        )
+        if has_cargo_read:
             errors.append(f"{p}: 禁止在 crates/ 测试中手工读取或解析 Cargo.toml（已由 rust_deps.py 统一守护）。")
         if _FORBID_UNSAFE_TEST_RE.search(test_code):
             errors.append(f"{p}: 禁止在 crates/ 测试中手工扫描 forbid(unsafe_code)（已由 rust_deps.py 统一守护）。")
@@ -149,18 +155,18 @@ def _check_rust_duplicate_manifest_tests(existing: list[str]) -> list[str]:
 def check_test_budgets_and_patterns(policy: dict) -> tuple[list[str], list[str]]:
     """校验测试体量棘轮上限、禁止新增假后端自测以及 Rust 重复 Cargo.toml/unsafe 检查测试。"""
     existing = sorted(p for p in core.all_files() if (core.ROOT / p).is_file())
-    if not existing:
-        return [], []
     existing_set = set(existing)
     errors: list[str] = []
     warns: list[str] = []
 
     for p in existing:
-        if _TAURI_MOCK_TEST_RE.search(p):
+        if _TAURI_MOCK_TEST_RE.search(p) or (p.startswith("src/test/tauri-mock/") and _JS_TEST_OR_SPEC_RE.search(p)):
             errors.append(f"{p}: 禁止新增 tauri-mock 自测文件（假后端只保留最薄命令 stub）。")
 
     budgets = (policy.get("tests") or {}).get("budgets") or {}
     if budgets:
+        if not existing:
+            errors.append("core.all_files() 返回空文件列表，无法执行测试体量守卫（请检查 git 索引与 ROOT 配置）。")
         b_errs, b_warns = _check_tsx_and_app_budgets(existing, existing_set, budgets)
         errors += b_errs
         warns += b_warns

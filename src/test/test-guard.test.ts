@@ -101,18 +101,21 @@ describe("test-guard：测试反模式 ESLint 启用与正反冒烟", () => {
   it("no-brittle-selectors 拦截 CSS 类选择器与非白名单 data-*，放行语义查询与白名单探针", async () => {
     const bad = [
       'document.querySelector(".step-card");',
+      'document.querySelector("div.step-card");',
+      'el.querySelector(".terminal-xterm-host.secret-cls");',
       'document.querySelectorAll("[data-summary-duration]");',
       'el.getAttribute("data-tool-status");',
       'expect(el).toHaveAttribute("data-internal-step", "1");',
     ].join("\n");
     const badHits = await lintRule(bad, BRITTLE_RULE, TSX_TEST_FILE);
-    expect(badHits).toHaveLength(4);
+    expect(badHits).toHaveLength(6);
 
     const ok = [
       'screen.getByRole("button", { name: "发送" });',
       'document.querySelector("[data-testid=\'ok\']");',
       'document.querySelector("[data-workbench-chat]");',
       'el.querySelector(".terminal-xterm-host");',
+      'el.querySelector("textarea.xterm-helper-textarea");',
       'expect(el).toHaveAttribute("data-tauri-drag-region");',
     ].join("\n");
     expect(await lintRule(ok, BRITTLE_RULE, TSX_TEST_FILE)).toEqual([]);
@@ -133,12 +136,14 @@ describe("test-guard：测试反模式 ESLint 启用与正反冒烟", () => {
     const bad = [
       'await expect(btn).toHaveCSS("cursor", "pointer");',
       'const c = window.getComputedStyle(el).cursor;',
+      'const p = window.getComputedStyle(el).getPropertyValue("cursor");',
     ].join("\n");
-    expect(await lintRule(bad, TRIVIAL_E2E_CSS_RULE, E2E_SPEC_FILE)).toHaveLength(2);
+    expect(await lintRule(bad, TRIVIAL_E2E_CSS_RULE, E2E_SPEC_FILE)).toHaveLength(3);
 
     const ok = [
       'await expect(icon).toHaveCSS("color", expectedFg);',
       'const overflow = window.getComputedStyle(el).overflowY;',
+      'const overflowProp = window.getComputedStyle(el).getPropertyValue("overflow-y");',
     ].join("\n");
     expect(await lintRule(ok, TRIVIAL_E2E_CSS_RULE, E2E_SPEC_FILE)).toEqual([]);
   });

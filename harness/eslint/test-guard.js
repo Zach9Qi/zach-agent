@@ -104,7 +104,7 @@ const noBrittleSelectorsRule = {
           }
 
           const withoutAttrs = selector.replace(/\[[^\]]*\]/g, " ");
-          for (const m of withoutAttrs.matchAll(/(?:^|[\s>+~,(])\.([a-zA-Z_-][a-zA-Z0-9_-]*)/g)) {
+          for (const m of withoutAttrs.matchAll(/(?<!\\)\.([a-zA-Z_-][a-zA-Z0-9_-]*)/g)) {
             const cls = m[1];
             if (cls && !ALLOWED_CLASS_SELECTORS.has(cls)) {
               context.report({ node: node.arguments[0], messageId: "brittleClass", data: { cls } });
@@ -209,10 +209,23 @@ const noTrivialE2eCssRule = {
   create(/** @type {any} */ context) {
     return {
       CallExpression(/** @type {AnyNode} */ node) {
-        if (memberMethodName(node.callee) !== "toHaveCSS") return;
-        const prop = staticStringValue(node.arguments?.[0]);
-        if (prop && TRIVIAL_CSS_PROPS.has(prop.toLowerCase())) {
-          context.report({ node: node.arguments[0], messageId: "trivialCss", data: { prop } });
+        const method = memberMethodName(node.callee);
+        if (method === "toHaveCSS") {
+          const prop = staticStringValue(node.arguments?.[0]);
+          if (prop && TRIVIAL_CSS_PROPS.has(prop.toLowerCase())) {
+            context.report({ node: node.arguments[0], messageId: "trivialCss", data: { prop } });
+          }
+          return;
+        }
+        if (
+          method === "getPropertyValue" &&
+          node.callee?.type === "MemberExpression" &&
+          isGetComputedStyleCall(node.callee.object)
+        ) {
+          const prop = staticStringValue(node.arguments?.[0]);
+          if (prop && TRIVIAL_CSS_PROPS.has(prop.toLowerCase())) {
+            context.report({ node: node.arguments[0], messageId: "trivialCss", data: { prop } });
+          }
         }
       },
       MemberExpression(/** @type {AnyNode} */ node) {
