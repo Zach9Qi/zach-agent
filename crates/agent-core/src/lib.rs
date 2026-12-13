@@ -62,8 +62,8 @@ pub use secret::SecretString;
 pub use spi::{
     ApprovalHandler, AttachmentMessageBuilder, BeforeToolCall, BoxFuture, BoxStream, Context,
     ContextInput, CostCalculator, CredentialStore, ExtractedPathArg, FileSnapshotRecorder, Hook,
-    ModelProvider, ModelStream, PreparedContext, Storage, Tool, ToolCallContext, ToolCapability,
-    ToolHookDecision, ToolProgress,
+    ModelProvider, ModelStream, PostModelContextInput, PreparedContext, Storage, Tool,
+    ToolCallContext, ToolCapability, ToolHookDecision, ToolProgress,
 };
 pub use sync::{ignore_cleanup_err, lock_unpoisoned, read_unpoisoned, write_unpoisoned};
 

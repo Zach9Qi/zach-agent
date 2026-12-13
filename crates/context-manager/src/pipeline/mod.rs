@@ -8,4 +8,4 @@ mod waterline;
 
 pub use micro_prune::MICRO_PRUNE_NOTICE_MARKER;
 pub(crate) use summarize::compact_context;
-pub(crate) use waterline::prepare_context;
+pub(crate) use waterline::{observe_post_model_context, prepare_context};

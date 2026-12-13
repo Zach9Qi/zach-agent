@@ -16,10 +16,11 @@ use agent_core::{
     CompactionRecord, CompactionRequest, CompactionRunEnv, CompactionTriggerKind, ContentBlock,
     Context, ContextInput, ContextTelemetry, ContextTokenBreakdown, ContextUsageSource, CoreError,
     CostCalculator, FileSnapshotRecord, Hook, LastStepUsage, Message, ModelProvider, ModelRequest,
-    ModelStream, ModelStreamEvent, NoopStorage, PartialUsage, PreparedContext, ProtocolKind, Role,
-    RunOutcome, SessionRecord, StopReason, Storage, StoredMessage, StreamBlockDelta,
-    StreamBlockKind, TokenUsage, Tool, ToolCallContext, ToolDefinition, ToolOutput, ToolProgress,
-    ToolResultContent, TraceEntry, TurnOutcomeRecord, TurnRequest, lock_unpoisoned, run_compaction,
+    ModelStream, ModelStreamEvent, NoopStorage, PartialUsage, PostModelContextInput,
+    PreparedContext, ProtocolKind, Role, RunOutcome, SessionRecord, StopReason, Storage,
+    StoredMessage, StreamBlockDelta, StreamBlockKind, TokenUsage, Tool, ToolCallContext,
+    ToolDefinition, ToolOutput, ToolProgress, ToolResultContent, TraceEntry, TurnOutcomeRecord,
+    TurnRequest, lock_unpoisoned, run_compaction,
 };
 use futures_core::Stream;
 use serde_json::json;
@@ -1652,4 +1653,367 @@ fn step_trace_records_rewritten_request_model_and_context_fingerprint_after_befo
         Some(expected_fp.as_str()),
         "context_fingerprint 必须基于 before_model 钩子改写后的 protocol/system/tools 计算"
     );
+}
+
+struct ObservingContext {
+    hard_truncate_prepare: bool,
+    observed: Arc<Mutex<Vec<PostModelContextInput>>>,
+}
+
+impl Context for ObservingContext {
+    fn prepare(&self, input: ContextInput) -> BoxFuture<'_, Result<PreparedContext, CoreError>> {
+        let hard = self.hard_truncate_prepare;
+        Box::pin(std::future::ready(Ok(PreparedContext {
+            system: input.system,
+            messages: input.history.into_iter().map(|m| m.message).collect(),
+            telemetry: ContextTelemetry {
+                used_tokens: 1_000,
+                breakdown: ContextTokenBreakdown {
+                    conversation_tokens: 1_000,
+                    ..Default::default()
+                },
+                window_tokens: 100_000,
+                window_tokens_known: true,
+                input_budget_tokens: 90_000,
+                auto_compact_threshold_tokens: 76_500,
+                usage_source: if input.last_usage.is_some() && !hard {
+                    ContextUsageSource::ExactPlusDelta
+                } else {
+                    ContextUsageSource::Estimated
+                },
+                compaction_recommended: false,
+                applied_micro_prune: false,
+                applied_hard_truncate: hard,
+            },
+        })))
+    }
+
+    fn observe_step_usage(&self, input: PostModelContextInput) -> Option<ContextTelemetry> {
+        let carried = input
+            .usage
+            .output_tokens
+            .saturating_sub(input.usage.reasoning_tokens.unwrap_or(0));
+        let used = input.usage.input_tokens.saturating_add(carried);
+        lock_unpoisoned(&self.observed).push(input);
+        Some(ContextTelemetry {
+            used_tokens: used,
+            breakdown: ContextTokenBreakdown {
+                conversation_tokens: used,
+                ..Default::default()
+            },
+            window_tokens: 100_000,
+            window_tokens_known: true,
+            input_budget_tokens: 90_000,
+            auto_compact_threshold_tokens: 76_500,
+            usage_source: ContextUsageSource::Exact,
+            compaction_recommended: false,
+            applied_micro_prune: false,
+            applied_hard_truncate: false,
+        })
+    }
+}
+
+#[test]
+fn post_model_exact_context_emitted_in_order_and_forwards_before_model_rewrites() {
+    struct RewriteBeforeModelHook {
+        extra_tool: ToolDefinition,
+    }
+    impl Hook for RewriteBeforeModelHook {
+        fn before_model<'a>(
+            &'a self,
+            _step: u32,
+            request: &'a mut ModelRequest,
+        ) -> BoxFuture<'a, Result<(), CoreError>> {
+            request.model = "rewritten-model".into();
+            request.system = Some("hook-system".into());
+            request.max_tokens = Some(2_048);
+            request.tools.push(self.extra_tool.clone());
+            Box::pin(std::future::ready(Ok(())))
+        }
+    }
+
+    let extra_tool = ToolDefinition {
+        name: "hook_extra".into(),
+        description: "hook injected".into(),
+        input_schema: json!({"type": "object"}),
+        strict: None,
+    };
+    let observed = Arc::new(Mutex::new(Vec::new()));
+    let ctx = Arc::new(ObservingContext {
+        hard_truncate_prepare: false,
+        observed: Arc::clone(&observed),
+    });
+    let storage = MemoryTestStorage::new(Vec::new());
+    block_on_timeout(storage.append_compaction(&sample_record("cmp-post", "s-post-order")))
+        .expect("写入前序压缩检查点应成功");
+    let provider = QueueProvider::new(vec![
+        ScriptStep::ToolCall {
+            id: "tu-post-1".into(),
+            name: "echo".into(),
+            usage: TokenUsage {
+                input_tokens: 10_000,
+                output_tokens: 1_200,
+                reasoning_tokens: Some(400),
+                ..Default::default()
+            },
+        },
+        ScriptStep::Text(
+            "完成两步".into(),
+            TokenUsage {
+                input_tokens: 14_500,
+                output_tokens: 300,
+                ..Default::default()
+            },
+        ),
+    ]);
+    let runtime = AgentRuntime::new(provider)
+        .with_storage(storage)
+        .with_context(ctx)
+        .with_tools(vec![Arc::new(StubTool { name: "echo" })])
+        .with_hooks(vec![Arc::new(RewriteBeforeModelHook {
+            extra_tool: extra_tool.clone(),
+        })]);
+
+    let mut events = Vec::new();
+    let res = block_on_timeout(runtime.run_turn_with_sink(
+        TurnRequest::new("s-post-order", "orig-model", vec![user_msg("执行两步")]),
+        CancelSource::new().token(),
+        |ev| events.push(ev.clone()),
+    ))
+    .expect("多步工具流应成功");
+    assert_eq!(res.outcome, RunOutcome::Completed);
+
+    let timeline: Vec<String> = events
+        .iter()
+        .filter_map(|ev| match ev {
+            AgentEvent::ContextStatusUpdated {
+                step_index,
+                telemetry,
+                ..
+            } => Some(format!(
+                "ContextStatus({step_index},{:?},{})",
+                telemetry.usage_source, telemetry.used_tokens
+            )),
+            AgentEvent::ModelCompleted { step_index, .. } => {
+                Some(format!("ModelCompleted({step_index})"))
+            }
+            AgentEvent::ToolCallStarted { step_index, .. } => {
+                Some(format!("ToolCallStarted({step_index})"))
+            }
+            AgentEvent::StepFinished { step_index, .. } => {
+                Some(format!("StepFinished({step_index})"))
+            }
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        timeline,
+        vec![
+            "ContextStatus(0,Estimated,1000)",
+            "ModelCompleted(0)",
+            "ContextStatus(0,Exact,10800)",
+            "ToolCallStarted(0)",
+            "StepFinished(0)",
+            "ContextStatus(1,ExactPlusDelta,1000)",
+            "ModelCompleted(1)",
+            "ContextStatus(1,Exact,14800)",
+            "StepFinished(1)",
+        ]
+    );
+    let captured = lock_unpoisoned(&observed);
+    assert_eq!(captured.len(), 2);
+    assert_eq!(captured[0].model, "rewritten-model");
+    assert_eq!(captured[0].system.as_deref(), Some("hook-system"));
+    assert_eq!(captured[0].max_output_tokens, Some(2_048));
+    assert!(
+        captured[0].tools.iter().any(|t| t.name == extra_tool.name),
+        "PostModelContextInput.tools 必须透传 before_model 改写后的工具清单"
+    );
+    assert_eq!(
+        captured[0]
+            .latest_compaction
+            .as_ref()
+            .map(|c| c.id.as_str()),
+        Some("cmp-post"),
+        "PostModelContextInput.latest_compaction 必须透传当前最新压缩检查点"
+    );
+}
+
+#[test]
+fn post_model_exact_context_skips_hard_truncate_zero_usage_overflow_unmatched_and_cancel() {
+    let skipped_observed = Arc::new(Mutex::new(Vec::new()));
+
+    // 1. 硬裁剪步不得补发步末 Exact 遥测。
+    let hard_runtime = AgentRuntime::new(QueueProvider::new(vec![ScriptStep::Text(
+        "硬裁剪后回复".into(),
+        TokenUsage {
+            input_tokens: 9_000,
+            output_tokens: 100,
+            ..Default::default()
+        },
+    )]))
+    .with_storage(MemoryTestStorage::new(Vec::new()))
+    .with_context(Arc::new(ObservingContext {
+        hard_truncate_prepare: true,
+        observed: Arc::clone(&skipped_observed),
+    }));
+    let _ = block_on_timeout(hard_runtime.run_turn(
+        TurnRequest::new("s-hard-skip", "m", vec![user_msg("hi")]),
+        CancelSource::new().token(),
+    ))
+    .expect("硬裁剪步应完成");
+    assert!(lock_unpoisoned(&skipped_observed).is_empty());
+
+    // 2. input_tokens == 0 不得补发步末 Exact 遥测。
+    let zero_runtime = AgentRuntime::new(QueueProvider::new(vec![ScriptStep::Text(
+        "零用量回复".into(),
+        TokenUsage::default(),
+    )]))
+    .with_storage(MemoryTestStorage::new(Vec::new()))
+    .with_context(Arc::new(ObservingContext {
+        hard_truncate_prepare: false,
+        observed: Arc::clone(&skipped_observed),
+    }));
+    let _ = block_on_timeout(zero_runtime.run_turn(
+        TurnRequest::new("s-zero-skip", "m", vec![user_msg("hi")]),
+        CancelSource::new().token(),
+    ))
+    .expect("零用量步应完成");
+    assert!(lock_unpoisoned(&skipped_observed).is_empty());
+
+    // 3. 非 ToolUse 终步（MaxTokens）含未执行 ToolUse 不得补发 Exact。
+    struct MaxTokensWithToolUseProvider;
+    impl ModelProvider for MaxTokensWithToolUseProvider {
+        fn id(&self) -> &'static str {
+            "max-tokens-tool"
+        }
+        fn protocol(&self) -> ProtocolKind {
+            ProtocolKind::AnthropicMessages
+        }
+        fn stream(
+            &self,
+            _request: ModelRequest,
+            _cancel: CancelToken,
+        ) -> BoxFuture<'_, Result<ModelStream, CoreError>> {
+            let events = vec![
+                Ok(ModelStreamEvent::BlockStart {
+                    index: 0,
+                    kind: StreamBlockKind::ToolUse {
+                        id: "tu-unmatched".into(),
+                        name: "echo".into(),
+                    },
+                }),
+                Ok(ModelStreamEvent::BlockDelta {
+                    index: 0,
+                    delta: StreamBlockDelta::ToolInputJson("{}".into()),
+                }),
+                Ok(ModelStreamEvent::BlockStop { index: 0 }),
+                Ok(ModelStreamEvent::MessageDelta {
+                    stop_reason: Some(StopReason::MaxTokens),
+                    usage: Some(PartialUsage {
+                        input_tokens: Some(8_000),
+                        output_tokens: Some(400),
+                        ..Default::default()
+                    }),
+                }),
+                Ok(ModelStreamEvent::MessageStop),
+            ];
+            Box::pin(std::future::ready(Ok(
+                Box::pin(VecEventStream(events.into())) as ModelStream,
+            )))
+        }
+    }
+    let unmatched_runtime = AgentRuntime::new(Arc::new(MaxTokensWithToolUseProvider))
+        .with_storage(MemoryTestStorage::new(Vec::new()))
+        .with_context(Arc::new(ObservingContext {
+            hard_truncate_prepare: false,
+            observed: Arc::clone(&skipped_observed),
+        }));
+    let _ = block_on_timeout(unmatched_runtime.run_turn(
+        TurnRequest::new("s-unmatched-skip", "m", vec![user_msg("hi")]),
+        CancelSource::new().token(),
+    ))
+    .expect("MaxTokens 未配对工具步应完成");
+    assert!(lock_unpoisoned(&skipped_observed).is_empty());
+
+    // 4. StopReason::ContextWindowExceeded（Path 2 超窗）不得补发 Exact。
+    let overflow_runtime =
+        AgentRuntime::new(QueueProvider::new(vec![ScriptStep::StopReasonOverflow {
+            partial_text: "半截".into(),
+        }]))
+        .with_storage(MemoryTestStorage::new(Vec::new()))
+        .with_context(Arc::new(ObservingContext {
+            hard_truncate_prepare: false,
+            observed: Arc::clone(&skipped_observed),
+        }));
+    let _ = block_on_timeout(overflow_runtime.run_turn(
+        TurnRequest::new("s-overflow-skip", "m", vec![user_msg("hi")]),
+        CancelSource::new().token(),
+    ));
+    assert!(lock_unpoisoned(&skipped_observed).is_empty());
+}
+
+#[test]
+fn post_model_exact_context_skips_when_cancelled_on_model_completed_for_text_and_tool_steps() {
+    let skipped_observed = Arc::new(Mutex::new(Vec::new()));
+    struct CancelOnModelCompletedHook(CancelSource);
+    impl Hook for CancelOnModelCompletedHook {
+        fn on_event<'a>(&'a self, event: &'a AgentEvent) -> BoxFuture<'a, ()> {
+            if matches!(event, AgentEvent::ModelCompleted { .. }) {
+                self.0.cancel();
+            }
+            Box::pin(std::future::ready(()))
+        }
+    }
+    for (sid, step) in [
+        (
+            "s-cancel-text",
+            ScriptStep::Text(
+                "刚完即取消".into(),
+                TokenUsage {
+                    input_tokens: 6_000,
+                    output_tokens: 120,
+                    ..Default::default()
+                },
+            ),
+        ),
+        (
+            "s-cancel-tool",
+            ScriptStep::ToolCall {
+                id: "tu-cancel-post".into(),
+                name: "echo".into(),
+                usage: TokenUsage {
+                    input_tokens: 6_500,
+                    output_tokens: 180,
+                    ..Default::default()
+                },
+            },
+        ),
+    ] {
+        let cancel_source = CancelSource::new();
+        let cancel_token = cancel_source.token();
+        let mut events = Vec::new();
+        let cancel_runtime = AgentRuntime::new(QueueProvider::new(vec![step]))
+            .with_storage(MemoryTestStorage::new(Vec::new()))
+            .with_context(Arc::new(ObservingContext {
+                hard_truncate_prepare: false,
+                observed: Arc::clone(&skipped_observed),
+            }))
+            .with_tools(vec![Arc::new(StubTool { name: "echo" })])
+            .with_hooks(vec![Arc::new(CancelOnModelCompletedHook(cancel_source))]);
+        let _ = block_on_timeout(cancel_runtime.run_turn_with_sink(
+            TurnRequest::new(sid, "m", vec![user_msg("hi")]),
+            cancel_token,
+            |ev| events.push(ev.clone()),
+        ));
+        assert!(lock_unpoisoned(&skipped_observed).is_empty());
+        assert!(
+            !events.iter().any(|ev| matches!(
+                ev,
+                AgentEvent::ContextStatusUpdated { telemetry, .. }
+                    if telemetry.usage_source == ContextUsageSource::Exact
+            )),
+            "{sid} 取消分支不得发射步末 Exact ContextStatusUpdated"
+        );
+    }
 }
