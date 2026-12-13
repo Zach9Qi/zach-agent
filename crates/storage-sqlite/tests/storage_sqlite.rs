@@ -4597,6 +4597,196 @@ async fn schema_v13_staged_blob_grace_protection_disk_repair_and_concurrent_recl
 }
 
 #[tokio::test]
+async fn schema_v13_inline_null_promoted_to_staged_survives_rewind_delete_and_active_lru() {
+    use agent_core::{NewAttachment, UserAttachmentInput, now_unix_ms};
+
+    let (dir, db_path) = temp_db_path();
+    let storage = SqliteStorage::open(&db_path).expect("打开 v13 库失败");
+    let att_dir = dir.path().join("attachments");
+    for (sid, ts) in [
+        ("s-old-a", 1_000),
+        ("s-lru-staged", 2_000),
+        ("s-lru-normal", 3_000),
+    ] {
+        storage
+            .create_session(make_session(sid, sid, None, ts, ts))
+            .await
+            .unwrap();
+    }
+
+    // 1. 会话 A 先以 Inline 提交（staged_at_ms 为 NULL）Turn 0（h_del + u_del）与 Turn 1（h_rw + u_rw）
+    let b_h_del = test_png_bytes(10, 10, 81);
+    let b_u_del = test_png_bytes(10, 10, 82);
+    let b_h_rw = test_png_bytes(10, 10, 83);
+    let b_u_rw = test_png_bytes(10, 10, 84);
+    let (_, recs_t0) = storage
+        .persist_user_message_with_attachments(
+            "s-old-a",
+            vec![
+                UserAttachmentInput::Inline(NewAttachment {
+                    media_type: "image/png".into(),
+                    bytes: b_h_del.clone(),
+                }),
+                UserAttachmentInput::Inline(NewAttachment {
+                    media_type: "image/png".into(),
+                    bytes: b_u_del,
+                }),
+            ],
+            1_010,
+            Box::new(|_| text_message(Role::User, "a-t0")),
+        )
+        .await
+        .unwrap();
+    let (_, recs_t1) = storage
+        .persist_user_message_with_attachments(
+            "s-old-a",
+            vec![
+                UserAttachmentInput::Inline(NewAttachment {
+                    media_type: "image/png".into(),
+                    bytes: b_h_rw.clone(),
+                }),
+                UserAttachmentInput::Inline(NewAttachment {
+                    media_type: "image/png".into(),
+                    bytes: b_u_rw,
+                }),
+            ],
+            1_020,
+            Box::new(|_| text_message(Role::User, "a-t1")),
+        )
+        .await
+        .unwrap();
+    let sha_h_del = recs_t0[0].sha256.clone();
+    let sha_u_del = recs_t0[1].sha256.clone();
+    let sha_h_rw = recs_t1[0].sha256.clone();
+    let sha_u_rw = recs_t1[1].sha256.clone();
+
+    let raw = Connection::open(&db_path).unwrap();
+    let pre_staged: Option<i64> = raw
+        .query_row(
+            "SELECT staged_at_ms FROM attachment_blobs WHERE sha256 = ?1",
+            [&sha_h_del],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(pre_staged, None, "Inline 原图初始 staged_at_ms 必须为 NULL");
+
+    // 2. 会话 B 草稿区选中同字节图片，对 staged_at_ms IS NULL 行触发 ON CONFLICT COALESCE 写入 now_ms
+    let now_ms = now_unix_ms();
+    storage
+        .stage_attachment_blob(
+            NewAttachment {
+                media_type: "image/png".into(),
+                bytes: b_h_del,
+            },
+            now_ms,
+        )
+        .await
+        .unwrap();
+    storage
+        .stage_attachment_blob(
+            NewAttachment {
+                media_type: "image/png".into(),
+                bytes: b_h_rw,
+            },
+            now_ms,
+        )
+        .await
+        .unwrap();
+
+    // 3. rewind_session_to(s-old-a, 1, 1)：未暂存 u_rw 即时回收，刚转暂存的 h_rw 在宽限期内保留
+    storage.rewind_session_to("s-old-a", 1, 1).await.unwrap();
+    assert_eq!(storage.load_attachment_blob(&sha_u_rw).await.unwrap(), None);
+    assert!(!att_dir.join(format!("{sha_u_rw}.png")).exists());
+    assert!(
+        storage
+            .load_attachment_blob(&sha_h_rw)
+            .await
+            .unwrap()
+            .is_some()
+    );
+    assert!(att_dir.join(format!("{sha_h_rw}.png")).exists());
+
+    // 4. delete_session(s-old-a)：未暂存 u_del 即时回收，刚转暂存的 h_del 在宽限期内保留
+    assert!(storage.delete_session("s-old-a").await.unwrap());
+    assert_eq!(
+        storage.load_attachment_blob(&sha_u_del).await.unwrap(),
+        None
+    );
+    assert!(!att_dir.join(format!("{sha_u_del}.png")).exists());
+    assert!(
+        storage
+            .load_attachment_blob(&sha_h_del)
+            .await
+            .unwrap()
+            .is_some()
+    );
+    assert!(att_dir.join(format!("{sha_h_del}.png")).exists());
+
+    // 5. 保留非运行会话持有宽限期 staged_at_ms 附件引用行时，cleanup_attachments(0) 不得由 LRU 删掉其引用或原件，仅淘汰未暂存会话
+    let staged_lru_rec = storage
+        .stage_attachment_blob(
+            NewAttachment {
+                media_type: "image/png".into(),
+                bytes: test_png_bytes(10, 10, 85),
+            },
+            now_ms,
+        )
+        .await
+        .unwrap();
+    storage
+        .persist_user_message_with_attachments(
+            "s-lru-staged",
+            vec![UserAttachmentInput::BlobRef {
+                sha256: staged_lru_rec.sha256.clone(),
+            }],
+            2_010,
+            Box::new(|_| text_message(Role::User, "staged-lru")),
+        )
+        .await
+        .unwrap();
+    let (_, lru_normal_recs) = storage
+        .persist_user_message_with_attachments(
+            "s-lru-normal",
+            vec![UserAttachmentInput::Inline(NewAttachment {
+                media_type: "image/png".into(),
+                bytes: test_png_bytes(10, 10, 86),
+            })],
+            3_010,
+            Box::new(|_| text_message(Role::User, "normal-lru")),
+        )
+        .await
+        .unwrap();
+
+    let report = storage.cleanup_attachments(0, &[]).await.unwrap();
+    assert_eq!((report.deleted_attachments, report.deleted_blobs), (1, 1));
+    assert_eq!(
+        storage
+            .load_attachment_blob(&lru_normal_recs[0].sha256)
+            .await
+            .unwrap(),
+        None
+    );
+    assert!(
+        storage
+            .load_attachment_blob(&staged_lru_rec.sha256)
+            .await
+            .unwrap()
+            .is_some()
+    );
+    let kept_links: i64 = raw
+        .query_row(
+            "SELECT COUNT(*) FROM session_attachments WHERE session_id = 's-lru-staged'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(
+        kept_links, 1,
+        "宽限期内活跃引用的 session_attachments 绝不得被 LRU 提前卸载"
+    );
+}
+
+#[tokio::test]
 async fn schema_v13_five_round_large_image_dedup_keeps_exact_single_disk_copy() {
     use agent_core::{NewAttachment, UserAttachmentInput, now_unix_ms};
     use std::time::Instant;

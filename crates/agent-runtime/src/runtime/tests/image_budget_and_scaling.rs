@@ -325,6 +325,66 @@ fn single_image_over_base64_cap_and_transparent_png_compress_within_budget() {
     assert_eq!((prepared_alpha.width, prepared_alpha.height), (2048, 1024));
 }
 
+#[test]
+fn outbound_image_rejects_one_byte_over_max_outbound_raw_fast_path() {
+    use super::super::image_prepare::base64_encoded_len;
+
+    let budget = ProviderImageBudget::for_connection(
+        ProviderPresetIdDto::Anthropic,
+        ProtocolKind::AnthropicMessages,
+        "claude-sonnet-4-5",
+    );
+    assert_eq!(
+        base64_encoded_len(agent_core::MAX_OUTBOUND_IMAGE_BYTES),
+        base64_encoded_len(agent_core::MAX_OUTBOUND_IMAGE_BYTES + 1)
+    );
+
+    // 构造尺寸合规、但原始字节恰好 MAX_OUTBOUND_IMAGE_BYTES + 1（5,242,881 B）的有效 PNG（前插 tEXt 辅助块）
+    let base_png = encode_test_png_rgb(400, 400, false);
+    let iend_offset = base_png.len() - 12;
+    let payload_len = (agent_core::MAX_OUTBOUND_IMAGE_BYTES + 1) - (base_png.len() + 12);
+    let mut padded_png = Vec::with_capacity(agent_core::MAX_OUTBOUND_IMAGE_BYTES + 1);
+    padded_png.extend_from_slice(&base_png[..iend_offset]);
+    padded_png.extend_from_slice(&u32::try_from(payload_len).unwrap().to_be_bytes());
+    padded_png.extend_from_slice(b"tEXt");
+    padded_png.resize(padded_png.len() + payload_len, b'x');
+    let chunk_crc_start = iend_offset + 4;
+    let mut crc = 0xFFFF_FFFFu32;
+    for &b in &padded_png[chunk_crc_start..] {
+        crc ^= u32::from(b);
+        for _ in 0..8 {
+            crc = (crc >> 1) ^ (0xEDB8_8320 & (crc & 1).wrapping_neg());
+        }
+    }
+    padded_png.extend_from_slice(&(!crc).to_be_bytes());
+    padded_png.extend_from_slice(&base_png[iend_offset..]);
+    assert_eq!(padded_png.len(), agent_core::MAX_OUTBOUND_IMAGE_BYTES + 1);
+
+    assert!(
+        needs_raster_preparation(
+            &padded_png,
+            ImageFormat::Png,
+            400,
+            400,
+            budget.default_max_edge,
+            budget.max_single_base64_bytes
+        ),
+        "5 MiB + 1 B 原图即使 Base64 对齐长度相同也绝不得走 fast-path 直通"
+    );
+    let compressed = prepare_outbound_image(
+        &padded_png,
+        ImageFormat::Png,
+        400,
+        400,
+        budget.default_max_edge,
+        budget.max_single_base64_bytes,
+    )
+    .expect("5 MiB + 1 B 有效 PNG 应触发重编码压缩回预算内");
+    let raw_out = STANDARD.decode(&compressed.base64_data).unwrap();
+    assert!(raw_out.len() <= agent_core::MAX_OUTBOUND_IMAGE_BYTES);
+    assert_eq!(compressed.media_type, "image/jpeg");
+}
+
 #[tokio::test]
 async fn animated_gif_extracts_first_frame_with_notice_while_static_gif_passes_through() {
     let anim_gif = encode_test_gif(32, 24, 2);

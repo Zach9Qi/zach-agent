@@ -671,3 +671,186 @@ async fn in_memory_staged_blob_grace_protection_and_concurrent_reclaim_parity() 
             .is_some()
     );
 }
+
+#[tokio::test]
+async fn in_memory_inline_null_promoted_to_staged_survives_rewind_delete_and_active_lru() {
+    use agent_core::{NewAttachment, Storage, UserAttachmentInput, now_unix_ms};
+
+    let storage = crate::InMemoryStorage::new();
+    for (sid, ts) in [
+        ("s-mem-old-a", 1_000),
+        ("s-mem-lru-staged", 2_000),
+        ("s-mem-lru-normal", 3_000),
+    ] {
+        storage
+            .create_session(SessionRecord {
+                id: sid.into(),
+                title: sid.into(),
+                model: None,
+                workspace_root: None,
+                approval_mode: agent_core::ApprovalMode::default(),
+                created_at_ms: ts,
+                updated_at_ms: ts,
+            })
+            .await
+            .unwrap();
+    }
+
+    let b_h_del = salted_png(81);
+    let b_h_rw = salted_png(83);
+    let (_, recs_t0) = storage
+        .persist_user_message_with_attachments(
+            "s-mem-old-a",
+            vec![
+                UserAttachmentInput::Inline(NewAttachment {
+                    media_type: "image/png".into(),
+                    bytes: b_h_del.clone(),
+                }),
+                UserAttachmentInput::Inline(NewAttachment {
+                    media_type: "image/png".into(),
+                    bytes: salted_png(82),
+                }),
+            ],
+            1_010,
+            Box::new(|_| Message {
+                role: Role::User,
+                content: vec![ContentBlock::Text { text: "t0".into() }],
+            }),
+        )
+        .await
+        .unwrap();
+    let (_, recs_t1) = storage
+        .persist_user_message_with_attachments(
+            "s-mem-old-a",
+            vec![
+                UserAttachmentInput::Inline(NewAttachment {
+                    media_type: "image/png".into(),
+                    bytes: b_h_rw.clone(),
+                }),
+                UserAttachmentInput::Inline(NewAttachment {
+                    media_type: "image/png".into(),
+                    bytes: salted_png(84),
+                }),
+            ],
+            1_020,
+            Box::new(|_| Message {
+                role: Role::User,
+                content: vec![ContentBlock::Text { text: "t1".into() }],
+            }),
+        )
+        .await
+        .unwrap();
+    let (sha_h_del, sha_u_del) = (recs_t0[0].sha256.clone(), recs_t0[1].sha256.clone());
+    let (sha_h_rw, sha_u_rw) = (recs_t1[0].sha256.clone(), recs_t1[1].sha256.clone());
+
+    let now_ms = now_unix_ms();
+    storage
+        .stage_attachment_blob(
+            NewAttachment {
+                media_type: "image/png".into(),
+                bytes: b_h_del,
+            },
+            now_ms,
+        )
+        .await
+        .unwrap();
+    storage
+        .stage_attachment_blob(
+            NewAttachment {
+                media_type: "image/png".into(),
+                bytes: b_h_rw,
+            },
+            now_ms,
+        )
+        .await
+        .unwrap();
+
+    // rewind 立即回收未暂存 u_rw，保留转暂存的 h_rw；delete 立即回收未暂存 u_del，保留转暂存的 h_del
+    storage
+        .rewind_session_to("s-mem-old-a", 1, 1)
+        .await
+        .unwrap();
+    assert_eq!(storage.load_attachment_blob(&sha_u_rw).await.unwrap(), None);
+    assert!(
+        storage
+            .load_attachment_blob(&sha_h_rw)
+            .await
+            .unwrap()
+            .is_some()
+    );
+
+    assert!(storage.delete_session("s-mem-old-a").await.unwrap());
+    assert_eq!(
+        storage.load_attachment_blob(&sha_u_del).await.unwrap(),
+        None
+    );
+    assert!(
+        storage
+            .load_attachment_blob(&sha_h_del)
+            .await
+            .unwrap()
+            .is_some()
+    );
+
+    // 非运行会话持有宽限期 staged_at_ms 引用时，cleanup_attachments(0) 仅淘汰未暂存会话，跳过宽限期引用与原件
+    let staged_lru_rec = storage
+        .stage_attachment_blob(
+            NewAttachment {
+                media_type: "image/png".into(),
+                bytes: salted_png(85),
+            },
+            now_ms,
+        )
+        .await
+        .unwrap();
+    storage
+        .persist_user_message_with_attachments(
+            "s-mem-lru-staged",
+            vec![UserAttachmentInput::BlobRef {
+                sha256: staged_lru_rec.sha256.clone(),
+            }],
+            2_010,
+            Box::new(|_| Message {
+                role: Role::User,
+                content: vec![ContentBlock::Text {
+                    text: "staged".into(),
+                }],
+            }),
+        )
+        .await
+        .unwrap();
+    let (_, normal_lru_recs) = storage
+        .persist_user_message_with_attachments(
+            "s-mem-lru-normal",
+            vec![UserAttachmentInput::Inline(NewAttachment {
+                media_type: "image/png".into(),
+                bytes: salted_png(86),
+            })],
+            3_010,
+            Box::new(|_| Message {
+                role: Role::User,
+                content: vec![ContentBlock::Text {
+                    text: "normal".into(),
+                }],
+            }),
+        )
+        .await
+        .unwrap();
+
+    let report = storage.cleanup_attachments(0, &[]).await.unwrap();
+    assert_eq!((report.deleted_attachments, report.deleted_blobs), (1, 1));
+    assert_eq!(
+        storage
+            .load_attachment_blob(&normal_lru_recs[0].sha256)
+            .await
+            .unwrap(),
+        None
+    );
+    assert!(
+        storage
+            .load_attachment_blob(&staged_lru_rec.sha256)
+            .await
+            .unwrap()
+            .is_some()
+    );
+}
