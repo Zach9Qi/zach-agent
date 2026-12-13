@@ -207,16 +207,23 @@ _ESLINT_IGNORED_PREFIXES = (
     "dist/", "coverage/", "target/", "src-tauri/", "node_modules/",
     "playwright-report/", "test-results/", ".claude/",
 )
-_FULL_LINT_TRIGGER_FILES = frozenset({"package.json", "bun.lock"})
+_FULL_LINT_TRIGGER_FILES = frozenset({
+    "package.json",
+    "bun.lock",
+    "tsconfig.json",
+    "harness/arch-baseline.json",
+    "src/styles.css",
+})
+_FULL_LINT_TRIGGER_PREFIXES = ("harness/eslint/", "eslint.config.", "src/styles/")
 
 
 def _staged_lint_cmd(paths: list[str]) -> list[str] | None:
-    """pre-commit（--staged --fast）按暂存文件跑增量 ESLint；空列表或改 ESLint 配置时回退全仓。"""
+    """pre-commit（--staged --fast）按暂存文件跑增量 ESLint；空列表或改 ESLint/样式/基线配置时回退全仓。"""
     if not paths:
         return ["bun", "run", "lint"]
     for raw in paths:
         p = raw.strip().replace("\\", "/")
-        if p in _FULL_LINT_TRIGGER_FILES or p.startswith("harness/eslint/") or p.startswith("eslint.config."):
+        if p in _FULL_LINT_TRIGGER_FILES or p.startswith(_FULL_LINT_TRIGGER_PREFIXES):
             return ["bun", "run", "lint"]
     targets = [
         p for p in (raw.strip().replace("\\", "/") for raw in paths)
@@ -268,7 +275,7 @@ def cmd_gate(args) -> int:
     heavy_jobs: list[tuple[str, list[str], dict[str, str] | None]] = []
 
     if scope["frontend"] or scope["e2e"]:
-        # 只改 e2e/（不含 e2e/tauri-mock.ts）时只跑 lint 与 typecheck，跳过全量 Vitest UI 单测
+        # 只改 e2e/（不含 e2e/tauri-mock.ts）时跳过全量 Vitest UI，但仍跑毫秒级 frontend-hygiene 覆盖 e2e/*.spec.ts 条件注册 AST 守卫
         run_vitest = scope["frontend"] and not args.fast
         for name, cmd, fast in _FRONTEND_STEPS:
             if fast:
@@ -280,6 +287,14 @@ def cmd_gate(args) -> int:
                     fast_jobs.append((name, cmd, None))
             elif run_vitest:
                 heavy_jobs.append((name, cmd, None))
+        if scope["e2e"] and not scope["frontend"] and not args.fast:
+            heavy_jobs.append(
+                (
+                    "fe-hygiene",
+                    ["bunx", "vitest", "run", "--project", "node-guards", "src/test/frontend-hygiene.test.ts"],
+                    None,
+                )
+            )
     cargo_env: dict[str, str] | None = None
     if scope["rust"] or (scope["ipc-contract"] and not args.fast):
         cargo_env, alt_target = _cargo_env()

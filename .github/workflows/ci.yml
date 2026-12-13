@@ -125,6 +125,10 @@ jobs:
         if: needs.scope.outputs.frontend == 'true'
         run: bun run test
 
+      - name: fe-hygiene（仅 E2E 改动时补跑条件跳过 AST 守卫）
+        if: needs.scope.outputs.frontend != 'true' && needs.scope.outputs.e2e == 'true'
+        run: bunx vitest run --project node-guards src/test/frontend-hygiene.test.ts
+
       # 单测里 import.meta.env.DEV 恒为 true，测不到生产分支；只能对真实产物断言样板页没被打包（T-006 A2）。
       # 前一步已跑 fe-typecheck，直接调用 vite build 避免重复执行 tsc。
       - name: fe-build 产物不含开发态样板页

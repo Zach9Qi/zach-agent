@@ -46,5 +46,5 @@ updated: 2026-12-13
 打破全仓“只增不减”棘轮，将强保护聚焦于核心不变量测试，同时守住防作弊底线：
 
 - **全仓统一底线**：严禁在任何测试文件中新增 `.skip` / `.only` / `.todo` / `#[ignore]` 等跳过标记；严禁为了迁就错误实现而放宽核心断言。
-- **红区核心测试（`harness/policy.json` 中 `tests.protected_globs`）**：覆盖安全与隔离（`command-guard`、`workspace-sandbox`、`security-redact`、`approval-policy` 引擎与工作区、`agent-runtime/tests/approval_workspace`、`acl.rs`、`keychain.rs`、`MarkdownContent.test.tsx`、`opener.test.ts`）、数据与核心引擎（`storage-sqlite`、`agent-core`、`context-manager/src/tests/pipeline.rs`、`terminal-pty`）、跨端契约（`runtime-dto`）与真窗 Smoke（`e2e-tauri/`）。删除红区测试文件受 `hx check tests` 硬拦截，须在 [harness/test-waivers.json](../../harness/test-waivers.json) 逐条列明原因并由人类合并；红区断言净减少会触发醒目提醒。
+- **红区核心测试（`harness/policy.json` 中 `tests.protected_globs`）**：覆盖安全与隔离（`command-guard`、`workspace-sandbox`、`security-redact`、`approval-policy` 引擎与工作区、`agent-runtime/tests/approval_workspace`、`acl.rs`、`keychain.rs`、`MarkdownContent.test.tsx`、`src/services/opener.test.ts`）、数据与核心引擎（`storage-sqlite`、`agent-core`、`context-manager/src/tests/pipeline.rs`、`terminal-pty`）、跨端契约（`runtime-dto`）与真窗 Smoke（`e2e-tauri/`）。删除红区测试文件受 `hx check tests` 硬拦截，须在 [harness/test-waivers.json](../../harness/test-waivers.json) 逐条列明原因并由人类合并；红区断言净减少会触发醒目提醒。
 - **白区测试（红区之外的全部普通业务、UI、Mock 集成、E2E、静态守卫自测与 Harness 测试）**：**允许直接删除文件或删减用例，零 `test-waivers.json` 手续**。需求变更、能力下沉、或发现跨层重复、薄包装透传、锁实现细节与高耗时低收益测试时，直接清理即可。

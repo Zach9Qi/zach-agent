@@ -11,6 +11,7 @@ import STYLES_SOURCE from "../styles.css?raw";
 import { findDisallowedConditionalTests } from "./conditional-test-guard";
 import {
   isProductionSrcFile,
+  readE2eSpecFiles,
   readProductionSrcFiles,
   readSrcUnitTestFiles,
   readTauriSmokeTestFiles,
@@ -779,13 +780,19 @@ describe("前端单测 AST 守卫：禁止条件注册跳过用例", () => {
     ).toEqual([]);
   });
 
-  it("真仓断言：src/ 单测与 e2e-tauri/ 真窗 Smoke 均无条件注册跳过用例", () => {
+  it("真仓断言：src/ 单测、e2e/ 规格与 e2e-tauri/ 真窗 Smoke 均无条件注册跳过用例", () => {
     const unitTests = readSrcUnitTestFiles();
     expect(unitTests.size).toBeGreaterThan(20);
+    const e2eSpecs = readE2eSpecFiles();
+    expect(e2eSpecs.size).toBeGreaterThan(0);
     const tauriSmokeTests = readTauriSmokeTestFiles();
     expect(tauriSmokeTests.size).toBeGreaterThan(0);
     const violations: string[] = [];
-    for (const [relPath, content] of [...unitTests.entries(), ...tauriSmokeTests.entries()]) {
+    for (const [relPath, content] of [
+      ...unitTests.entries(),
+      ...e2eSpecs.entries(),
+      ...tauriSmokeTests.entries(),
+    ]) {
       violations.push(...findDisallowedConditionalTests(relPath, content));
     }
     expect(violations).toEqual([]);

@@ -275,14 +275,20 @@ class ClassifyPathsTest(unittest.TestCase):
         )
 
     def test_vitest_guard_scanned_test_dirs_trigger_their_owning_domain(self):
-        """结构守卫：各 Vitest 守卫项目扫描的仓库测试目录变更时，必须触发其所属域执行 AST 条件注册守卫。"""
+        """结构守卫：条件测试 AST 守卫覆盖的 4 个测试目录变更时，均由对应域执行 AST 条件注册守卫。"""
         self.assertTrue(ci_scope.classify_paths(["src/app/App.test.tsx"])["frontend"])
         self.assertTrue(ci_scope.classify_paths(["src/features/chat/cache-stats.test.ts"])["frontend"])
-        self.assertTrue(ci_scope.classify_paths(["scripts/sync-model-catalog.test.ts"])["frontend"])
+        self.assertTrue(ci_scope.classify_paths(["e2e-tauri/smoke.tauri.test.ts"])["frontend"])
         self.assertTrue(ci_scope.classify_paths(["e2e/smoke.spec.ts"])["e2e"])
         self.assertTrue(ci_scope.classify_paths([".pi/extensions/hx/index.test.ts"])["harness"])
         shared = ci_scope.classify_paths(["src/test/conditional-test-guard.ts"])
         self.assertTrue(shared["frontend"] and shared["harness"], shared)
+        # 核验 frontend-hygiene.test.ts 真实扫描 src/、e2e/ 与 e2e-tauri/ 三类测试，且 .pi/ 由 harness-guards 独立扫描
+        hygiene_src = (ROOT / "src" / "test" / "frontend-hygiene.test.ts").read_text(encoding="utf-8")
+        for fn_name in ("readSrcUnitTestFiles", "readE2eSpecFiles", "readTauriSmokeTestFiles"):
+            self.assertIn(fn_name, hygiene_src)
+        pi_src = (ROOT / ".pi" / "extensions" / "hx" / "index.test.ts").read_text(encoding="utf-8")
+        self.assertIn("findDisallowedConditionalTests", pi_src)
 
     def test_all_repo_files_read_by_harness_tests_trigger_harness_scope(self):
         """结构守卫：凡被 harness/tests 直接读取断言的仓库静态文件，变更时必须触发 harness=True。"""

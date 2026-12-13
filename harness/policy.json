@@ -65,7 +65,7 @@
       "src-tauri/tests/ipc_contract/acl.rs",
       "src-tauri/tests/keychain.rs",
       "src/features/chat/MarkdownContent.test.tsx",
-      "src/shared/opener.test.ts",
+      "src/services/opener.test.ts",
       "e2e-tauri/"
     ],
     "banned_globs": ["*.ts", "*.tsx", "*.js", "*.jsx", "*.rs", "*.py"],

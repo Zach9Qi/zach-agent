@@ -266,7 +266,7 @@ class TestIntegrityTest(IsolatedGitTestCase):
             "src-tauri/tests/ipc_contract/acl.rs",
             "src-tauri/tests/keychain.rs",
             "src/features/chat/MarkdownContent.test.tsx",
-            "src/shared/opener.test.ts",
+            "src/services/opener.test.ts",
             "e2e-tauri/smoke.tauri.test.ts",
         ):
             errs_del, _ = checks.test_issues(path, {"status": "D", "added": [], "removed": []}, POLICY)
@@ -298,6 +298,14 @@ class TestIntegrityTest(IsolatedGitTestCase):
             checks.test_issues("crates/agent-core/src/lib.rs", {"status": "D", "added": [], "removed": []}, POLICY),
             ([], []),
         )
+        # 结构守卫：POLICY["tests"]["protected_globs"] 每条红区路径/目录前缀均须至少命中 1 个真实受跟踪测试文件
+        tracked_tests = [
+            p for p in core.all_files()
+            if core.match_any(p, POLICY["tests"]["globs"]) and (ROOT / p).is_file()
+        ]
+        for pat in POLICY["tests"]["protected_globs"]:
+            hits = [p for p in tracked_tests if core.match_any(p, [pat])]
+            self.assertTrue(hits, f"policy.json protected_globs 条目 {pat!r} 未命中仓库内任何真实测试文件")
 
     def test_h051_waiver_must_list_all_deleted_test_names_across_languages(self):
         rs_src = (
@@ -1258,10 +1266,11 @@ class GateTest(IsolatedGitTestCase):
         )
         self.assertEqual(checked, ["slop", "tests", "docs", "arch"])
 
-        # 修改 eslint.config.js 时必须回退全仓 lint
-        rc, calls, _, out = self._run_gate(["gate", "--staged", "--fast"], {}, ["eslint.config.js"])
-        self.assertEqual(rc, 0, out)
-        self.assertEqual(sorted(c[0][1:] for c in calls), [["run", "lint"], ["run", "typecheck"]])
+        # 修改 eslint.config.js、arch-baseline.json 或样式文件时必须回退全仓 lint
+        for full_trigger in ("eslint.config.js", "harness/arch-baseline.json", "tsconfig.json", "src/styles.css", "src/styles/terminal.css"):
+            rc, calls, _, out = self._run_gate(["gate", "--staged", "--fast"], {}, [full_trigger])
+            self.assertEqual(rc, 0, f"{full_trigger}: {out}")
+            self.assertIn(["run", "lint"], [c[0][1:] for c in calls], full_trigger)
 
         rc, calls, _, out = self._run_gate(["gate", "--staged", "--fast"], branch, ["crates/storage-sqlite/src/lib.rs"])
         self.assertEqual([c[0][1:] for c in calls], [["fmt", "--all", "--", "--check"]])
@@ -1288,13 +1297,17 @@ class GateTest(IsolatedGitTestCase):
         self.assertEqual(rs_cmds, [["fmt", "--all", "--", "--check"]])
         self.assertEqual(checked, ["slop", "tests", "docs", "arch"])
 
-    def test_e2e_only_branch_runs_lint_and_typecheck_without_vitest_ui(self):
+    def test_e2e_only_branch_runs_lint_typecheck_and_hygiene_without_vitest_ui(self):
         e2e_only = {"e2e/smoke.spec.ts": {"status": "M", "added": [], "removed": []}}
         rc, calls, checked, out = self._run_gate(["gate"], e2e_only, [])
         self.assertEqual(rc, 0, out)
         self.assertEqual(
             sorted(c[0][1:] for c in calls),
-            [["run", "lint"], ["run", "typecheck"]],
+            [
+                ["run", "lint"],
+                ["run", "typecheck"],
+                ["vitest", "run", "--project", "node-guards", "src/test/frontend-hygiene.test.ts"],
+            ],
         )
         self.assertEqual(checked, ["slop", "tests", "docs", "arch", "pr-size"])
         self.assertIn("e2e", out)
@@ -1646,22 +1659,121 @@ class GateTest(IsolatedGitTestCase):
             with self.assertRaises(SystemExit), contextlib.redirect_stderr(io.StringIO()):
                 hx.main([cmd])
 
-    def test_rust_deps_guard_passes_real_workspace_and_catches_forbidden_closure(self):
+    def test_rust_deps_guard_passes_real_workspace_and_catches_edge_cases(self):
         from lib import rust_deps
 
         self.assertEqual(rust_deps.check_rust_deps(ROOT), [])
+
+        # 1) 跨 crate features=["ts-export"] 与 default="runtime-dto/ts-export" 特性传播必须拦截默认 ts-rs 泄漏
+        for extra_dep_line, extra_feat_line in (
+            ('runtime-dto = { path = "../runtime-dto", features = ["ts-export"] }', ""),
+            ('runtime-dto = { path = "../runtime-dto" }', '[features]\ndefault = ["runtime-dto/ts-export"]'),
+        ):
+            with tempfile.TemporaryDirectory() as tmp:
+                repo = Path(tmp)
+                (repo / "Cargo.toml").write_text('[workspace]\nmembers = ["crates/*"]\n', encoding="utf-8")
+                dto = repo / "crates" / "runtime-dto"
+                (dto / "src").mkdir(parents=True)
+                (dto / "src" / "lib.rs").write_text("#![forbid(unsafe_code)]\n", encoding="utf-8")
+                (dto / "Cargo.toml").write_text(
+                    '[package]\nname = "runtime-dto"\nversion = "0.1.0"\n'
+                    '[lints]\nworkspace = true\n'
+                    '[features]\nts-export = ["dep:ts-rs"]\n'
+                    '[dependencies]\nts-rs = { version = "12", optional = true }\n',
+                    encoding="utf-8",
+                )
+                rt = repo / "crates" / "agent-runtime"
+                rt.mkdir(parents=True)
+                (rt / "Cargo.toml").write_text(
+                    f'[package]\nname = "agent-runtime"\nversion = "0.1.0"\n'
+                    f'[lints]\nworkspace = true\n{extra_feat_line}\n'
+                    f'[dependencies]\n{extra_dep_line}\n',
+                    encoding="utf-8",
+                )
+                errs = rust_deps.check_rust_deps(repo)
+                self.assertTrue(any("agent-runtime" in e and "ts-rs" in e for e in errs), (extra_dep_line, errs))
+
+        # 2) 弱可选依赖 dep?/subfeat 不得误判为默认激活；[workspace.dependencies] 别名继承、target 覆盖 optional、ban-* 前缀、provider-common 与 #![forbid(unsafe_code)] 须精确拦截
         with tempfile.TemporaryDirectory() as tmp:
             repo = Path(tmp)
-            (repo / "Cargo.toml").write_text('[workspace]\nmembers = ["crates/*"]\n', encoding="utf-8")
-            bad = repo / "crates" / "tool-fs"
-            bad.mkdir(parents=True)
-            (bad / "Cargo.toml").write_text(
-                '[package]\nname = "tool-fs"\nversion = "0.1.0"\n\n[dependencies]\napproval-policy = { path = "../approval-policy" }\n',
+            (repo / "Cargo.toml").write_text(
+                '[workspace]\nmembers = ["crates/*", "src-tauri"]\n'
+                '[workspace.dependencies]\n'
+                'my_db = { package = "rusqlite", version = "0.31" }\n',
+                encoding="utf-8",
+            )
+            dto = repo / "crates" / "runtime-dto"
+            (dto / "src").mkdir(parents=True)
+            (dto / "src" / "lib.rs").write_text("// missing forbid unsafe\n", encoding="utf-8")
+            (dto / "Cargo.toml").write_text(
+                '[package]\nname = "runtime-dto"\nversion = "0.1.0"\n'
+                '[lints]\nworkspace = true\n'
+                '[features]\ndefault = ["ts-rs?/serde-compat"]\nts-export = ["dep:ts-rs"]\n'
+                '[dependencies]\nts-rs = { version = "12", optional = true }\n',
+                encoding="utf-8",
+            )
+            bad_fs = repo / "crates" / "tool-fs"
+            bad_fs.mkdir(parents=True)
+            (bad_fs / "Cargo.toml").write_text(
+                '[package]\nname = "tool-fs"\nversion = "0.1.0"\n'
+                '[dependencies]\napproval-policy = { path = "../approval-policy" }\n',
+                encoding="utf-8",
+            )
+            bad_sec = repo / "crates" / "security-redact"
+            bad_sec.mkdir(parents=True)
+            (bad_sec / "Cargo.toml").write_text(
+                '[package]\nname = "security-redact"\nversion = "0.1.0"\n'
+                '[lints]\nworkspace = true\n'
+                '[dependencies]\nmy_db = { workspace = true }\nsqlx-sqlite = "0.8"\n',
+                encoding="utf-8",
+            )
+            bad_prov = repo / "crates" / "provider-anthropic"
+            bad_prov.mkdir(parents=True)
+            (bad_prov / "Cargo.toml").write_text(
+                '[package]\nname = "provider-anthropic"\nversion = "0.1.0"\n'
+                '[lints]\nworkspace = true\n',
+                encoding="utf-8",
+            )
+            tauri = repo / "src-tauri"
+            tauri.mkdir(parents=True)
+            (tauri / "Cargo.toml").write_text(
+                '[package]\nname = "zach-agent"\nversion = "0.1.0"\n'
+                '[lints]\nworkspace = true\n'
+                '[dependencies]\n'
+                'tauri-plugin-wdio-webdriver = { version = "0.1", optional = true }\n'
+                'reqwest = { version = "0.12", optional = true }\n'
+                'serde_json = { version = "1", optional = true }\n'
+                '[target.\'cfg(windows)\'.dependencies]\n'
+                'reqwest = "0.12"\n',
                 encoding="utf-8",
             )
             errs = rust_deps.check_rust_deps(repo)
-            self.assertTrue(any("workspace = true" in e for e in errs), errs)
+            self.assertFalse(any("runtime-dto" in e and "ts-rs" in e for e in errs), f"弱依赖不应误判激活 ts-rs：{errs}")
+            self.assertTrue(any("runtime-dto/src/lib.rs" in e and "forbid(unsafe_code)" in e for e in errs), errs)
+            self.assertTrue(any("tool-fs" in e and "workspace = true" in e for e in errs), errs)
             self.assertTrue(any("tool-fs" in e and "approval-policy" in e for e in errs), errs)
+            self.assertTrue(any("security-redact" in e and "rusqlite" in e for e in errs), errs)
+            self.assertTrue(any("provider-anthropic" in e and "provider-common" in e for e in errs), errs)
+            self.assertTrue(any("src-tauri/Cargo.toml" in e and "reqwest" in e for e in errs), errs)
+
+        # 3) Cargo.lock 外部传递依赖与 ban-* 前缀匹配（如 mid-crate -> tauri-plugin-opener）
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = Path(tmp)
+            (repo / "Cargo.toml").write_text('[workspace]\nmembers = ["crates/*"]\n', encoding="utf-8")
+            cm = repo / "crates" / "context-manager"
+            cm.mkdir(parents=True)
+            (cm / "Cargo.toml").write_text(
+                '[package]\nname = "context-manager"\nversion = "0.1.0"\n'
+                '[lints]\nworkspace = true\n'
+                '[dependencies]\nhelper-ext = "0.1"\n',
+                encoding="utf-8",
+            )
+            (repo / "Cargo.lock").write_text(
+                '[[package]]\nname = "helper-ext"\nversion = "0.1.0"\ndependencies = ["tauri-plugin-opener"]\n',
+                encoding="utf-8",
+            )
+            errs = rust_deps.check_rust_deps(repo)
+            self.assertTrue(any("context-manager" in e and "tauri-plugin-opener" in e for e in errs), errs)
 
 
 if __name__ == "__main__":
