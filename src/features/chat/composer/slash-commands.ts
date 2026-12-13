@@ -11,7 +11,6 @@ export interface ComposerDraft {
   readonly commandId: SlashCommandId | null;
   readonly text: string;
   readonly attachments?: readonly PendingImageAttachment[];
-  readonly referencedAttachmentIds?: readonly string[];
 }
 
 export const EMPTY_COMPOSER_DRAFT: ComposerDraft = {
@@ -27,10 +26,7 @@ export function areComposerDraftsEqual(a: ComposerDraft, b: ComposerDraft): bool
   if (a.commandId !== b.commandId || a.text !== b.text) return false;
   const aAtt = a.attachments ?? [];
   const bAtt = b.attachments ?? [];
-  if (aAtt.length !== bAtt.length || aAtt.some((item, i) => item.id !== bAtt[i]?.id)) return false;
-  const aRef = a.referencedAttachmentIds ?? [];
-  const bRef = b.referencedAttachmentIds ?? [];
-  return aRef.length === bRef.length && aRef.every((id, i) => id === bRef[i]);
+  return aAtt.length === bAtt.length && aAtt.every((item, i) => item.id === bAtt[i]?.id);
 }
 
 export interface SlashCommandContext {
@@ -177,12 +173,7 @@ export function applyComposerTextChange(
   currentDraft: ComposerDraft,
   nextText: string,
 ): ComposerDraft {
-  const carry = {
-    ...(currentDraft.attachments?.length ? { attachments: currentDraft.attachments } : {}),
-    ...(currentDraft.referencedAttachmentIds?.length
-      ? { referencedAttachmentIds: currentDraft.referencedAttachmentIds }
-      : {}),
-  };
+  const carry = currentDraft.attachments?.length ? { attachments: currentDraft.attachments } : {};
   if (currentDraft.commandId !== null) {
     return { commandId: currentDraft.commandId, text: nextText, ...carry };
   }
@@ -193,7 +184,9 @@ export function applyComposerTextChange(
       return { commandId: matched.id, text: match[2] ?? "", ...carry };
     }
   }
-  return Object.keys(carry).length > 0 ? { commandId: null, text: nextText, ...carry } : plainDraft(nextText);
+  return currentDraft.attachments?.length
+    ? { commandId: null, text: nextText, attachments: currentDraft.attachments }
+    : plainDraft(nextText);
 }
 
 /** 识别不含参数的精确单段已知命令（大小写不敏感，如 `/compact`、`/COMPACT`）。 */

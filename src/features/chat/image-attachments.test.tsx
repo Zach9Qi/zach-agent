@@ -126,7 +126,7 @@ afterEach(() => {
   delete win.__TAURI_EVENT_PLUGIN_INTERNALS__;
 });
 
-describe("ChatWorkspace 多模态交互：@/# 浮层、跳过 code/pre/a、双向高亮与灯箱", () => {
+describe("ChatWorkspace 多模态交互：极简缩略图、局部角标、极简灯箱与去跨轮引用", () => {
   function StatefulWorkspace({
     sessionKey = "sess-1",
     initialMessages,
@@ -166,70 +166,68 @@ describe("ChatWorkspace 多模态交互：@/# 浮层、跳过 code/pre/a、双�
     );
   }
 
-  it("渲染纯图气泡（无空 <p>）、缺失占位、助手跳过 code/pre/a 的 #N 芯片、双向高亮与 Dialog 灯箱", async () => {
+  it("单图不贴角标、多图显 1/2 角标与缺失占位，#N 按普通文本渲染，点击打开极简 Dialog 灯箱", async () => {
     const user = userEvent.setup({ delay: null });
-    const att1 = makeAttachment({ id: "att-1", seqNo: 1, filename: "ui.png" });
-    const att2 = makeAttachment({ id: "att-2", seqNo: 2, filename: "old.png" });
+    const attSolo = makeAttachment({ id: "att-solo", seqNo: 1, filename: "solo.png" });
+    const att1 = makeAttachment({ id: "att-1", seqNo: 2, filename: "ui.png" });
+    const att2 = makeAttachment({ id: "att-2", seqNo: 3, filename: "old.png" });
     const mock = installMockTauri({
       attachmentData: {
+        "att-solo": { status: "active", dataUrl: SAMPLE_DATA_URL },
         "att-1": { status: "active", dataUrl: SAMPLE_DATA_URL },
       },
     });
 
     const messages: ChatMessage[] = [
-      { id: "u1", role: "user", content: "", createdAtMs: 1, attachments: [att1, att2] },
-      { id: "u2", role: "user", content: "结合 #1 和 #2 分析", createdAtMs: 2 },
+      { id: "u0", role: "user", content: "单图说明", createdAtMs: 1, attachments: [attSolo] },
+      { id: "u1", role: "user", content: "", createdAtMs: 2, attachments: [att1, att2] },
+      { id: "u2", role: "user", content: "结合 #1 和 #2 分析", createdAtMs: 3 },
       {
         id: "a1",
         role: "assistant",
-        content: [
-          "请看 #1 与已清理的 #2，忽略不存在的 #9。",
-          "",
-          "行内代码 `#1` 与链接 [查看 #1](https://example.com) 不应转芯片。",
-          "",
-          "```txt",
-          "#1 inside fence",
-          "```",
-        ].join("\n"),
+        content: "请看 #1 与已清理的 #2，不应渲染为引用按钮。",
         status: "completed",
-        createdAtMs: 3,
+        createdAtMs: 4,
       },
     ];
 
-    const recordedDrafts: ComposerDraft[] = [];
-    render(<StatefulWorkspace initialMessages={messages} onDraftRecord={(d) => recordedDrafts.push(d)} />);
+    render(<StatefulWorkspace initialMessages={messages} />);
 
-    // 1. 纯图用户气泡不含正文 <p> 且展示已清理或缺失占位
-    const firstThumbs = await screen.findAllByRole("button", { name: "查看图片 #1 ui.png" });
-    expect(firstThumbs[0]?.parentElement?.parentElement?.querySelector("p")).toBeNull();
-    expect(await screen.findByText("#2 old.png · 已清理或缺失")).toBeInTheDocument();
+    // 1. 单图气泡不贴角标，多图纯图气泡无空 <p> 且展示局部角标 1/2 与缺失占位，不暴露 filename
+    const viewButtons = await screen.findAllByRole("button", { name: "查看图 1" });
+    expect(viewButtons).toHaveLength(2);
+    const soloButton = viewButtons[0] as HTMLElement;
+    const multiFirstButton = viewButtons[1] as HTMLElement;
+    expect(within(soloButton).queryByText("1")).toBeNull();
+    expect(within(multiFirstButton).getByText("1")).toBeInTheDocument();
+    expect(multiFirstButton.parentElement?.parentElement?.querySelector("p")).toBeNull();
 
-    // 2. 助手 Markdown 仅将正文已知 #1/#2 转为芯片，跳过 inline code、pre 与 a，且忽略未知 #9
+    const missingTile = await screen.findByRole("img", { name: "图 2（已清理或缺失）" });
+    expect(within(missingTile).getByText("2")).toBeInTheDocument();
+    expect(screen.queryByText(/ui\.png|old\.png|solo\.png/)).toBeNull();
+
+    // 2. 用户正文与助手 Markdown 中的 #1/#2 按普通文本渲染，不转芯片按钮
     const article = screen.getByRole("article");
-    const assistantChips = within(article).getAllByRole("button", { name: /^(查看)?图片 #/ });
-    expect(assistantChips.map((el) => el.textContent)).toEqual(["#1", "#2"]);
-    expect(document.querySelector("code")?.querySelector("button")).toBeNull();
-    expect(document.querySelector("pre")?.querySelector("button")).toBeNull();
-    expect(document.querySelector("a")?.querySelector("button")).toBeNull();
+    expect(within(article).queryAllByRole("button")).toEqual([]);
+    expect(screen.getByText("结合 #1 和 #2 分析").querySelector("button")).toBeNull();
 
-    // 3. 悬停并点击活跃 #1 芯片打开 Dialog 灯箱，点击“引用 #1”收集至 referencedAttachmentIds
-    await user.hover(assistantChips[0] as HTMLElement);
-
-    // 4. 点击活跃 #1 芯片打开 Dialog 灯箱，且缓存 dataUrl 不重复 IPC；点击“引用 #1”收集至 referencedAttachmentIds
-    await user.click(assistantChips[0] as HTMLElement);
+    // 3. 点击活跃多图第 1 张打开极简 Dialog 灯箱：无文件名、无尺寸/体积副标题、无“引用 #N”按钮，且复用缓存不重复 IPC
+    const callsBeforeOpen = mock.calls.filter((cmd) => cmd === "get_attachment_data").length;
+    await user.click(multiFirstButton);
     const dialog = await screen.findByRole("dialog");
-    expect(within(dialog).getByText("#1 ui.png")).toBeInTheDocument();
-    expect(within(dialog).getByText("1200 × 800 · 2 KB")).toBeInTheDocument();
+    expect(within(dialog).getByRole("heading", { name: "图 1" })).toBeInTheDocument();
+    expect(within(dialog).queryByText(/ui\.png|1200 × 800|2 KB/)).toBeNull();
+    expect(within(dialog).queryByRole("button", { name: /引用/ })).toBeNull();
     await waitFor(() => {
-      expect(within(dialog).getByRole("img", { name: "ui.png" })).toHaveAttribute("src", SAMPLE_DATA_URL);
+      expect(within(dialog).getByRole("img", { name: "图 1" })).toHaveAttribute("src", SAMPLE_DATA_URL);
     });
-    expect(mock.calls.filter((cmd) => cmd === "get_attachment_data")).toHaveLength(2);
+    expect(mock.calls.filter((cmd) => cmd === "get_attachment_data")).toHaveLength(callsBeforeOpen);
 
-    await user.click(within(dialog).getByRole("button", { name: "引用 #1" }));
-    expect(recordedDrafts.at(-1)?.referencedAttachmentIds).toEqual(["att-1"]);
+    await user.click(within(dialog).getByRole("button", { name: "关闭" }));
+    expect(screen.queryByRole("dialog")).toBeNull();
 
-    // 5. 点击已清理 #2 芯片不会打开灯箱
-    await user.click(assistantChips[1] as HTMLElement);
+    // 4. 点击已清理占位不会打开灯箱
+    await user.click(missingTile);
     expect(screen.queryByRole("dialog")).toBeNull();
   });
 
@@ -271,23 +269,22 @@ describe("ChatWorkspace 多模态交互：@/# 浮层、跳过 code/pre/a、双�
       />,
     );
 
-    expect(await screen.findByText("#1 old-gone.png · 已清理或缺失")).toBeInTheDocument();
-    expect(await screen.findByText("flaky.png · 加载失败")).toBeInTheDocument();
+    expect(await screen.findByRole("img", { name: "图 1（已清理或缺失）" })).toBeInTheDocument();
+    const failingBtn = await screen.findByTitle("图 2 · 加载失败");
+    expect(failingBtn).toHaveAccessibleName("查看图 2");
 
     // 打开失败项灯箱时会自动重试并成功加载图片
-    await user.click(screen.getByRole("button", { name: "查看图片 #2 flaky.png" }));
+    await user.click(failingBtn);
     const dialog = await screen.findByRole("dialog");
-    expect(await within(dialog).findByRole("img", { name: "flaky.png" })).toHaveAttribute("src", SAMPLE_DATA_URL);
+    expect(await within(dialog).findByRole("img", { name: "图 2" })).toHaveAttribute("src", SAMPLE_DATA_URL);
   });
 
-  it("支持 @/# 浮层键盘 ArrowDown/Enter 选中第 2 项、Escape 关闭后不因 keyup 重弹，并隔离非视觉模型拦截", async () => {
+  it("键入 @ 或 #1 不弹出历史选图菜单，且非视觉模型仅拦截含待发送图片的草稿", async () => {
     const user = userEvent.setup({ delay: null });
     const att1 = makeAttachment({ id: "att-1", seqNo: 1, filename: "chart.png" });
-    const att2 = makeAttachment({ id: "att-2", seqNo: 2, filename: "second.png" });
     installMockTauri({
       attachmentData: {
         "att-1": { status: "active", dataUrl: SAMPLE_DATA_URL },
-        "att-2": { status: "active", dataUrl: SAMPLE_DATA_URL },
       },
     });
 
@@ -301,35 +298,30 @@ describe("ChatWorkspace 多模态交互：@/# 浮层、跳过 code/pre/a、双�
     };
 
     const onSend = vi.fn();
-    const drafts: ComposerDraft[] = [];
-    render(
+    const { rerender } = render(
       <StatefulWorkspace
-        initialMessages={[{ id: "u1", role: "user", content: "看图", createdAtMs: 1, attachments: [att1, att2] }]}
+        initialMessages={[{ id: "u1", role: "user", content: "看图", createdAtMs: 1, attachments: [att1] }]}
         runtimeStatus={noVisionStatus}
         onSend={onSend}
-        onDraftRecord={(d) => drafts.push(d)}
       />,
     );
 
     const textarea = screen.getByRole("textbox", { name: "输入消息" });
-    // 手打自由正文 "修复 PR #1" 后按真实键盘 Escape 关闭浮层，keyup 后必须保持关闭且不误收集 referencedAttachmentIds
-    await user.type(textarea, "修复 PR #1");
-    expect(screen.getByRole("listbox", { name: "引用图片" })).toBeInTheDocument();
-    await user.keyboard("{Escape}");
-    expect(screen.queryByRole("listbox", { name: "引用图片" })).toBeNull();
-    expect(drafts.at(-1)?.referencedAttachmentIds).toBeUndefined();
+    await user.type(textarea, "@图1 #1");
+    expect(screen.queryByRole("listbox")).toBeNull();
     expect(screen.queryByText(/当前模型不支持图片输入/)).toBeNull();
     expect(screen.getByRole("button", { name: "发送" })).toBeEnabled();
 
-    // 清空后键入 @ 打开浮层，按真实键盘 {ArrowDown}{Enter} 必须选中第 2 项（#2）并收集 att-2 且触发非视觉拦截
-    await user.clear(textarea);
-    await user.type(textarea, "@");
-    const listbox = await screen.findByRole("listbox", { name: "引用图片" });
-    expect(within(listbox).getAllByRole("option")).toHaveLength(2);
-    await user.keyboard("{ArrowDown}{Enter}");
-    expect(screen.queryByRole("listbox", { name: "引用图片" })).toBeNull();
-    expect(drafts.at(-1)?.text).toBe("#2 ");
-    expect(drafts.at(-1)?.referencedAttachmentIds).toEqual(["att-2"]);
+    rerender(
+      <StatefulWorkspace
+        key="sess-pending-novision"
+        sessionKey="sess-pending-novision"
+        initialMessages={[{ id: "u1", role: "user", content: "看图", createdAtMs: 1, attachments: [att1] }]}
+        initialDraft={{ commandId: null, text: "", attachments: [makePending(1)] }}
+        runtimeStatus={noVisionStatus}
+        onSend={onSend}
+      />,
+    );
     expect(screen.getByText(/当前模型不支持图片输入/)).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "发送" })).toBeDisabled();
   });
@@ -360,7 +352,7 @@ describe("ChatWorkspace 多模态交互：@/# 浮层、跳过 code/pre/a、双�
     await user.type(textarea, "/compact ");
     expect(screen.getByRole("button", { name: "退出命令" })).toBeInTheDocument();
     await user.click(screen.getByRole("button", { name: "退出命令" }));
-    expect(screen.getByRole("button", { name: "插入图片 #1 shot-1.png" })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "插入图 1" })).toBeInTheDocument();
 
     // 2. 触发选图错误后，切换到 sess-b 不应残留 sess-a 的错误条
     await user.click(screen.getByRole("button", { name: "添加图片" }));
@@ -390,20 +382,13 @@ describe("ChatWorkspace 多模态交互：@/# 浮层、跳过 code/pre/a、双�
     expect(screen.queryByText("文件超过 5 MiB 上限")).toBeNull();
   });
 
-  it("支持按钮 pickImageFiles 与桌面原生 drag-drop + readImageFiles 入队、#N 快捷插入与删除重排", async () => {
+  it("支持按钮 pickImageFiles 与桌面原生 drag-drop + readImageFiles 入队、紧凑方图插入「图 N 」与点 × 不冒泡", async () => {
     const user = userEvent.setup({ delay: null });
     const mock = installMockTauri({
-      pickedImages: [
-        {
-          files: [{ filename: "a.png", mediaType: "image/png", width: 200, height: 100, byteSize: 512, base64Data: SAMPLE_PNG_B64 }],
-          rejectedCount: 0,
-        },
-      ],
+      pickedImages: [{ files: [{ filename: "a.png", mediaType: "image/png", width: 200, height: 100, byteSize: 512, base64Data: SAMPLE_PNG_B64 }], rejectedCount: 0 }],
       readImages: [
-        {
-          files: [{ filename: "b.png", mediaType: "image/png", width: 300, height: 200, byteSize: 600, base64Data: SAMPLE_PNG_B64 }],
-          rejectedCount: 0,
-        },
+        { files: [{ filename: "b.png", mediaType: "image/png", width: 300, height: 200, byteSize: 600, base64Data: SAMPLE_PNG_B64 }], rejectedCount: 0 },
+        { files: [{ filename: "c.png", mediaType: "image/png", width: 300, height: 200, byteSize: 600, base64Data: SAMPLE_PNG_B64 }], rejectedCount: 0 },
       ],
     });
     const drafts: ComposerDraft[] = [];
@@ -416,22 +401,34 @@ describe("ChatWorkspace 多模态交互：@/# 浮层、跳过 code/pre/a、双�
       />,
     );
 
-    // 1. 点击“添加图片”按钮触发 pick_image_files 并按 max(seqNo)+1 预测为 #2
+    // 1. 点击“添加图片”按钮触发 pick_image_files，局部角标从 1 开始且不展示文件名
     await user.click(screen.getByRole("button", { name: "添加图片" }));
-    expect(await screen.findByRole("button", { name: "插入图片 #2 a.png" })).toBeInTheDocument();
+    const firstCard = await screen.findByRole("button", { name: "插入图 1" });
+    expect(within(firstCard).getByText("1")).toBeInTheDocument();
+    expect(screen.queryByText("a.png")).toBeNull();
     expect(screen.getByRole("button", { name: "发送" })).toBeEnabled();
 
-    // 2. 通过原生 tauri://drag-* + read_image_files 推送拖放图片，续编为 #3
+    // 2. 通过原生 tauri://drag-* + read_image_files 推送拖放图片，局部角标顺排为 2
     await waitFor(() => expect(mock.calls.filter((c) => c === "plugin:event|listen")).toHaveLength(4));
     mock.emitDragDrop("tauri://drag-enter", { paths: ["C:\\drop\\b.png"], position: { x: 0, y: 0 } });
     mock.emitDragDrop("tauri://drag-drop", { paths: ["C:\\drop\\b.png"], position: { x: 0, y: 0 } });
     await waitFor(() => expect(mock.calls).toContain("read_image_files"));
-    expect(await screen.findByRole("button", { name: "插入图片 #3 b.png" })).toBeInTheDocument();
+    const secondCard = await screen.findByRole("button", { name: "插入图 2" });
+    expect(within(secondCard).getByText("2")).toBeInTheDocument();
+    expect(screen.queryByText("b.png")).toBeNull();
 
-    // 3. 点击缩略图快捷插入 #2，删除 #2 后原 #3 自动重排为 #2
-    await user.click(screen.getByRole("button", { name: "插入图片 #2 a.png" }));
-    expect(drafts.at(-1)?.text).toContain("#2 ");
-    await user.click(screen.getByRole("button", { name: "移除图片 #2" }));
-    expect(await screen.findByRole("button", { name: "插入图片 #2 b.png" })).toBeInTheDocument();
+    // 3. 点击 × 移除第 2 张不冒泡触发插入；点击第 1 张插入 "图 1 "，移除第 1 张后原第 2 张重排为 1
+    await user.click(screen.getByRole("button", { name: "移除图 2" }));
+    expect(drafts.at(-1)?.text).toBe("");
+    expect(screen.queryByRole("button", { name: "插入图 2" })).toBeNull();
+
+    mock.emitDragDrop("tauri://drag-drop", { paths: ["C:\\drop\\c.png"], position: { x: 0, y: 0 } });
+    await waitFor(() => expect(mock.calls.filter((c) => c === "read_image_files")).toHaveLength(2));
+    await screen.findByRole("button", { name: "插入图 2" });
+    await user.click(screen.getByRole("button", { name: "插入图 1" }));
+    expect(drafts.at(-1)?.text).toBe("图 1 ");
+    await user.click(screen.getByRole("button", { name: "移除图 1" }));
+    expect(drafts.at(-1)?.text).toBe("图 1 ");
+    expect(await screen.findByRole("button", { name: "插入图 1" })).toBeInTheDocument();
   });
 });

@@ -1,8 +1,6 @@
-import type { PickedImageFileDto, SessionAttachmentDto } from "@/types/ipc-chat";
+import type { PickedImageFileDto } from "@/types/ipc-chat";
 import type { RuntimeStatusDto } from "@/types/ipc-provider";
-import type { ChatMessage, PendingImageAttachment } from "@/types/ui-chat";
-
-import type { ComposerDraft } from "../composer/slash-commands";
+import type { PendingImageAttachment } from "@/types/ui-chat";
 
 export const MAX_IMAGES_PER_MESSAGE = 10;
 export const MAX_IMAGE_FILE_BYTES = 5 * 1024 * 1024;
@@ -23,8 +21,6 @@ const EXTENSION_MEDIA_TYPE: Readonly<Record<string, string>> = {
 };
 const ALLOWED_IMAGE_TYPES = new Set(Object.keys(MEDIA_TYPE_EXTENSION));
 const EXPORT_QUALITIES = [0.88, 0.78, 0.65] as const;
-const IMAGE_REF_TOKEN_RE = /(?<![A-Za-z0-9_#])#([1-9]\d*)(?![A-Za-z0-9_])/g;
-const MENTION_TRIGGER_RE = /(?:^|[^A-Za-z0-9_@#])([@#])([^\s@#]*)$/;
 
 let pendingImageCounter = 0;
 
@@ -285,141 +281,18 @@ export function mergePendingAttachments(
   return { next: [...existing, ...accepted], error: errors.length > 0 ? errors.join("；") : null };
 }
 
-export function collectSessionAttachments(messages: readonly ChatMessage[]): SessionAttachmentDto[] {
-  const list: SessionAttachmentDto[] = [];
-  for (const message of messages) {
-    if (message.attachments) list.push(...message.attachments);
-  }
-  return list.sort((a, b) => a.seqNo - b.seqNo);
-}
-
-export function nextAttachmentSeqNo(sessionAttachments: readonly SessionAttachmentDto[]): number {
-  let maxSeq = 0;
-  for (const att of sessionAttachments) {
-    if (att.seqNo > maxSeq) maxSeq = att.seqNo;
-  }
-  return maxSeq + 1;
-}
-
 export function isActiveModelVisionBlocked(
   status: RuntimeStatusDto | null,
   pendingCount: number,
-  referencedIds: readonly string[],
-  sessionAttachments: readonly SessionAttachmentDto[],
-  missingAttachmentIds?: ReadonlySet<string>,
 ): boolean {
-  if (!status?.activeProfileId || !status.activeModel) return false;
+  if (pendingCount <= 0 || !status?.activeProfileId || !status.activeModel) return false;
   const profile = status.profiles.find((item) => item.id === status.activeProfileId);
-  if (profile?.resolvedModels[status.activeModel]?.supportsVision !== false) return false;
-  if (pendingCount > 0) return true;
-  if (referencedIds.length === 0) return false;
-  const activeIds = new Set(
-    sessionAttachments
-      .filter((a) => !missingAttachmentIds?.has(a.id))
-      .map((a) => a.id),
-  );
-  return referencedIds.some((id) => activeIds.has(id));
+  return profile?.resolvedModels[status.activeModel]?.supportsVision === false;
 }
 
-export type ImageRefSegment =
-  | { kind: "text"; value: string }
-  | { kind: "ref"; seqNo: number; raw: string };
-
-export function splitImageRefTokens(text: string, knownSeqNos: ReadonlySet<number>): ImageRefSegment[] {
-  if (knownSeqNos.size === 0 || !text.includes("#")) return [{ kind: "text", value: text }];
-  const out: ImageRefSegment[] = [];
-  let cursor = 0;
-  IMAGE_REF_TOKEN_RE.lastIndex = 0;
-  let match: RegExpExecArray | null;
-  while ((match = IMAGE_REF_TOKEN_RE.exec(text)) !== null) {
-    const seqNo = Number(match[1]);
-    if (!knownSeqNos.has(seqNo)) continue;
-    if (match.index > cursor) out.push({ kind: "text", value: text.slice(cursor, match.index) });
-    out.push({ kind: "ref", seqNo, raw: match[0] });
-    cursor = match.index + match[0].length;
-  }
-  if (cursor < text.length) out.push({ kind: "text", value: text.slice(cursor) });
-  return out.length > 0 ? out : [{ kind: "text", value: text }];
-}
-
-export interface AttachmentMentionTrigger {
-  start: number;
-  end: number;
-  query: string;
-}
-
-export function extractAttachmentMention(draft: ComposerDraft, cursor: number): AttachmentMentionTrigger | null {
-  if (draft.commandId !== null) return null;
-  const safeCursor = Math.max(0, Math.min(cursor, draft.text.length));
-  const match = MENTION_TRIGGER_RE.exec(draft.text.slice(0, safeCursor));
-  if (!match?.[1]) return null;
-  const query = match[2] ?? "";
-  return { start: safeCursor - query.length - 1, end: safeCursor, query };
-}
-
-export interface AttachmentMentionCandidate {
-  key: string;
-  kind: "history" | "pending";
-  seqNo: number;
-  filename: string;
-  missing: boolean;
-  attachment?: SessionAttachmentDto;
-  previewUrl?: string;
-}
-
-export function buildAttachmentCandidates(
-  sessionAttachments: readonly SessionAttachmentDto[],
-  pendingAttachments: readonly PendingImageAttachment[],
-  query: string,
-  missingAttachmentIds?: ReadonlySet<string>,
-): AttachmentMentionCandidate[] {
-  const startSeq = nextAttachmentSeqNo(sessionAttachments);
-  const all: AttachmentMentionCandidate[] = [
-    ...sessionAttachments.map((att) => ({
-      key: `history:${att.id}`,
-      kind: "history" as const,
-      seqNo: att.seqNo,
-      filename: att.filename,
-      missing: missingAttachmentIds?.has(att.id) ?? false,
-      attachment: att,
-    })),
-    ...pendingAttachments.map((att, idx) => ({
-      key: `pending:${att.id}`,
-      kind: "pending" as const,
-      seqNo: startSeq + idx,
-      filename: att.filename,
-      missing: false,
-      previewUrl: att.previewUrl,
-    })),
-  ];
-  const needle = query.trim().toLowerCase();
-  if (!needle) return all;
-  return all.filter(
-    (item) => `#${item.seqNo}`.includes(needle) || item.filename.toLowerCase().includes(needle),
-  );
-}
-
-export function insertAttachmentRef(text: string, start: number, end: number, seqNo: number) {
-  const insertion = `#${seqNo} `;
+export function insertPendingImageRef(text: string, start: number, end: number, index: number) {
+  const insertion = `图 ${index} `;
   return { text: `${text.slice(0, start)}${insertion}${text.slice(end)}`, cursor: start + insertion.length };
-}
-
-export function pruneRemovedReferencedIds(
-  nextText: string,
-  referencedIds: readonly string[] | undefined,
-  sessionAttachments: readonly SessionAttachmentDto[],
-): string[] | undefined {
-  if (!referencedIds || referencedIds.length === 0) return undefined;
-  const seqById = new Map(sessionAttachments.map((att) => [att.id, att.seqNo]));
-  const presentSeqs = new Set<number>();
-  IMAGE_REF_TOKEN_RE.lastIndex = 0;
-  let match: RegExpExecArray | null;
-  while ((match = IMAGE_REF_TOKEN_RE.exec(nextText)) !== null) presentSeqs.add(Number(match[1]));
-  const kept = referencedIds.filter((id) => {
-    const seqNo = seqById.get(id);
-    return seqNo !== undefined && presentSeqs.has(seqNo);
-  });
-  return kept.length > 0 ? kept : undefined;
 }
 
 export function formatAttachmentBytes(bytes: number): string {
