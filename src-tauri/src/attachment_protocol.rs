@@ -157,20 +157,25 @@ mod tests {
             .expect("构造测试 HTTP 请求失败")
     }
 
+    fn get_resp(root: Option<&Path>, uri: &str) -> Response<Cow<'static, [u8]>> {
+        handle_attachment_request(root, &make_req(Method::GET, uri))
+    }
+
+    fn hdr<'a>(
+        resp: &'a Response<Cow<'static, [u8]>>,
+        name: &tauri::http::HeaderName,
+    ) -> Option<&'a str> {
+        resp.headers().get(name).and_then(|v| v.to_str().ok())
+    }
+
     fn assert_404_no_leak(resp: &Response<Cow<'static, [u8]>>, secret_root: &Path, case: &str) {
         assert_eq!(resp.status(), StatusCode::NOT_FOUND, "应返回 404：{case}");
         let body = String::from_utf8_lossy(resp.body());
-        let root_str = secret_root.to_string_lossy();
         assert!(
-            !body.contains(root_str.as_ref()) && !body.contains("attachments"),
+            !body.contains(secret_root.to_string_lossy().as_ref()) && !body.contains("attachments"),
             "404 响应不得泄露物理路径：{case} -> {body}"
         );
-        assert_eq!(
-            resp.headers()
-                .get(X_CONTENT_TYPE_OPTIONS)
-                .and_then(|v| v.to_str().ok()),
-            Some("nosniff")
-        );
+        assert_eq!(hdr(resp, &X_CONTENT_TYPE_OPTIONS), Some("nosniff"));
     }
 
     #[derive(Debug)]
@@ -220,28 +225,12 @@ mod tests {
                 format!("attachment://localhost/{VALID_HEX}.{ext}"),
                 format!("http://attachment.localhost/{VALID_HEX}.{ext}"),
             ] {
-                let resp =
-                    handle_attachment_request(Some(att_root.path()), &make_req(Method::GET, &url));
+                let resp = get_resp(Some(att_root.path()), &url);
                 assert_eq!(resp.status(), StatusCode::OK, "应放行：{url}");
                 assert_eq!(resp.body().as_ref(), payload.as_slice());
-                assert_eq!(
-                    resp.headers()
-                        .get(CONTENT_TYPE)
-                        .and_then(|v| v.to_str().ok()),
-                    Some(mime)
-                );
-                assert_eq!(
-                    resp.headers()
-                        .get(CACHE_CONTROL)
-                        .and_then(|v| v.to_str().ok()),
-                    Some(CACHE_CONTROL_IMMUTABLE)
-                );
-                assert_eq!(
-                    resp.headers()
-                        .get(X_CONTENT_TYPE_OPTIONS)
-                        .and_then(|v| v.to_str().ok()),
-                    Some("nosniff")
-                );
+                assert_eq!(hdr(&resp, &CONTENT_TYPE), Some(mime));
+                assert_eq!(hdr(&resp, &CACHE_CONTROL), Some(CACHE_CONTROL_IMMUTABLE));
+                assert_eq!(hdr(&resp, &X_CONTENT_TYPE_OPTIONS), Some("nosniff"));
             }
         }
         let _ = fs::remove_dir_all(&root);
@@ -294,18 +283,62 @@ mod tests {
             format!("attachment://localhost/{dir_as_file}"),
         ];
         for url in invalid_urls {
-            let resp = handle_attachment_request(Some(&att_dir), &make_req(Method::GET, &url));
-            assert_404_no_leak(&resp, &att_dir, &url);
+            assert_404_no_leak(&get_resp(Some(&att_dir), &url), &att_dir, &url);
         }
 
-        let no_root = handle_attachment_request(
-            None,
-            &make_req(
-                Method::GET,
-                &format!("attachment://localhost/{VALID_HEX}.png"),
-            ),
-        );
+        let no_root = get_resp(None, &format!("attachment://localhost/{VALID_HEX}.png"));
         assert_404_no_leak(&no_root, &att_dir, "missing root state");
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn attachment_protocol_rejects_symlinks_and_reparse_points() {
+        let root = temp_dir("symlink");
+        let (att_dir, outside_dir) = (root.join("attachments"), root.join("outside"));
+        fs::create_dir_all(&att_dir).unwrap();
+        fs::create_dir_all(&outside_dir).unwrap();
+        let outside_file = outside_dir.join("secret.png");
+        fs::write(&outside_file, b"secret-bytes").unwrap();
+        let check_404 = |hex: &str, case: &str| {
+            let url = format!("attachment://localhost/{hex}.png");
+            assert_404_no_leak(&get_resp(Some(&att_dir), &url), &att_dir, case);
+        };
+
+        #[cfg(unix)]
+        {
+            let link_hex = "a".repeat(64);
+            std::os::unix::fs::symlink(&outside_file, att_dir.join(format!("{link_hex}.png")))
+                .unwrap();
+            check_404(&link_hex, "unix file symlink");
+        }
+        #[cfg(windows)]
+        {
+            let link_hex = "a".repeat(64);
+            let link_path = att_dir.join(format!("{link_hex}.png"));
+            match std::os::windows::fs::symlink_file(&outside_file, &link_path) {
+                Ok(()) => {
+                    let meta = fs::symlink_metadata(&link_path).unwrap();
+                    assert!(meta.file_type().is_symlink() && is_windows_reparse_point(&meta));
+                    check_404(&link_hex, "windows file symlink");
+                }
+                Err(err) if err.raw_os_error() == Some(1314) => {}
+                Err(err) => panic!("创建 Windows 符号链接失败：{err}"),
+            }
+            let junc_hex = "b".repeat(64);
+            let junc_path = att_dir.join(format!("{junc_hex}.png"));
+            let out = std::process::Command::new("cmd")
+                .args(["/C", "mklink", "/J"])
+                .arg(&junc_path)
+                .arg(&outside_dir)
+                .output()
+                .expect("执行 mklink /J 失败");
+            assert!(out.status.success(), "mklink /J 失败：{out:?}");
+            assert!(is_windows_reparse_point(
+                &fs::symlink_metadata(&junc_path).unwrap()
+            ));
+            check_404(&junc_hex, "windows junction reparse point");
+            let _ = fs::remove_dir(&junc_path);
+        }
         let _ = fs::remove_dir_all(&root);
     }
 
