@@ -11,9 +11,10 @@ use agent_core::{
     ToolOutput, ToolProgress, ToolResultContent,
 };
 use agent_runtime::{
-    AuthModeDto, ChatMessageRoleDto, ChatRuntime, ChatStreamEnvelope, ChatStreamEvent,
-    CustomConnectionDto, IpcErrorCode, ProtocolKindDto, ProviderPresetIdDto, RenameSessionInput,
-    RunFinishedOutcomeDto, SaveProviderProfileInput, SendMessageInput, SessionIdInput, StreamSink,
+    ApprovalMode, AuthModeDto, ChatMessageRoleDto, ChatRuntime, ChatStreamEnvelope,
+    ChatStreamEvent, CustomConnectionDto, IpcErrorCode, ProtocolKindDto, ProviderPresetIdDto,
+    RenameSessionInput, RunFinishedOutcomeDto, SaveProviderProfileInput, SendMessageInput,
+    SessionIdInput, StreamSink,
 };
 use serde_json::json;
 use storage_sqlite::SqliteStorage;
@@ -28,13 +29,7 @@ const TEST_CUSTOM_PROFILE_ID: &str = "anthropic-mock";
 const TEST_PROFILE_NAME: &str = "Anthropic";
 const TEST_MODEL: &str = "claude-sonnet-4-5";
 
-fn anthropic_profile_input(
-    model: &str,
-    base_url: String,
-    auth_mode: AuthModeDto,
-    api_key: Option<SecretString>,
-    clear_api_key: bool,
-) -> SaveProviderProfileInput {
+fn anthropic_profile_input(base_url: String, api_key: &str) -> SaveProviderProfileInput {
     SaveProviderProfileInput {
         id: TEST_CUSTOM_PROFILE_ID.into(),
         name: TEST_PROFILE_NAME.into(),
@@ -42,17 +37,31 @@ fn anthropic_profile_input(
         custom: Some(CustomConnectionDto {
             protocol: ProtocolKindDto::AnthropicMessages,
             base_url,
-            auth_mode: Some(auth_mode),
+            auth_mode: Some(AuthModeDto::ApiKey),
             include_usage: None,
         }),
         max_output_tokens: None,
         synced_models: Vec::new(),
-        custom_models: vec![model.into()],
-        api_key,
-        clear_api_key,
+        custom_models: vec![TEST_MODEL.into()],
+        api_key: Some(SecretString::new(api_key)),
+        clear_api_key: false,
         activate: Some(true),
-        preferred_model: Some(model.into()),
+        preferred_model: Some(TEST_MODEL.into()),
         model_overrides: Default::default(),
+    }
+}
+
+fn msg_input(
+    session_id: Option<&str>,
+    content: &str,
+    approval_mode: Option<ApprovalMode>,
+) -> SendMessageInput {
+    SendMessageInput {
+        session_id: session_id.map(str::to_owned),
+        content: content.into(),
+        workspace_root: None,
+        approval_mode,
+        ..Default::default()
     }
 }
 
@@ -73,60 +82,70 @@ fn make_sqlite_runtime(tmp: &TempDir) -> (Arc<ChatRuntime>, Arc<MemoryDriver>) {
     (Arc::new(rt), driver)
 }
 
+fn sse_stream(
+    msg_id: &str,
+    in_tokens: u64,
+    out_tokens: u64,
+    stop_reason: &str,
+    blocks: Vec<(serde_json::Value, Vec<serde_json::Value>)>,
+) -> String {
+    let mut out = sse_event(
+        "message_start",
+        &json!({"type":"message_start","message":{"id":msg_id,"model":"claude-sonnet-4-5","usage":{"input_tokens":in_tokens,"output_tokens":0}}}),
+    );
+    for (idx, (block, deltas)) in blocks.into_iter().enumerate() {
+        out.push_str(&sse_event(
+            "content_block_start",
+            &json!({"type":"content_block_start","index":idx,"content_block":block}),
+        ));
+        for delta in deltas {
+            out.push_str(&sse_event(
+                "content_block_delta",
+                &json!({"type":"content_block_delta","index":idx,"delta":delta}),
+            ));
+        }
+        out.push_str(&sse_event(
+            "content_block_stop",
+            &json!({"type":"content_block_stop","index":idx}),
+        ));
+    }
+    out.push_str(&sse_event(
+        "message_delta",
+        &json!({"type":"message_delta","delta":{"stop_reason":stop_reason},"usage":{"output_tokens":out_tokens}}),
+    ));
+    out.push_str(&sse_event("message_stop", &json!({"type":"message_stop"})));
+    out
+}
+
 fn sse_thinking_and_text_turn(
     thinking: &str,
     signature: &str,
     redacted_data: &str,
     text: &str,
 ) -> String {
-    [
-        sse_event(
-            "message_start",
-            &json!({"type":"message_start","message":{"id":"msg_t","model":"claude-sonnet-4-5","usage":{"input_tokens":20,"output_tokens":0}}}),
-        ),
-        sse_event(
-            "content_block_start",
-            &json!({"type":"content_block_start","index":0,"content_block":{"type":"thinking","thinking":""}}),
-        ),
-        sse_event(
-            "content_block_delta",
-            &json!({"type":"content_block_delta","index":0,"delta":{"type":"thinking_delta","thinking":thinking}}),
-        ),
-        sse_event(
-            "content_block_delta",
-            &json!({"type":"content_block_delta","index":0,"delta":{"type":"signature_delta","signature":signature}}),
-        ),
-        sse_event(
-            "content_block_stop",
-            &json!({"type":"content_block_stop","index":0}),
-        ),
-        sse_event(
-            "content_block_start",
-            &json!({"type":"content_block_start","index":1,"content_block":{"type":"redacted_thinking","data":redacted_data}}),
-        ),
-        sse_event(
-            "content_block_stop",
-            &json!({"type":"content_block_stop","index":1}),
-        ),
-        sse_event(
-            "content_block_start",
-            &json!({"type":"content_block_start","index":2,"content_block":{"type":"text","text":""}}),
-        ),
-        sse_event(
-            "content_block_delta",
-            &json!({"type":"content_block_delta","index":2,"delta":{"type":"text_delta","text":text}}),
-        ),
-        sse_event(
-            "content_block_stop",
-            &json!({"type":"content_block_stop","index":2}),
-        ),
-        sse_event(
-            "message_delta",
-            &json!({"type":"message_delta","delta":{"stop_reason":"end_turn"},"usage":{"output_tokens":12}}),
-        ),
-        sse_event("message_stop", &json!({"type":"message_stop"})),
-    ]
-    .concat()
+    sse_stream(
+        "msg_t",
+        20,
+        12,
+        "end_turn",
+        vec![
+            (
+                json!({"type":"thinking","thinking":""}),
+                vec![
+                    json!({"type":"thinking_delta","thinking":thinking}),
+                    json!({"type":"signature_delta","signature":signature}),
+                ],
+            ),
+            (
+                json!({"type":"redacted_thinking","data":redacted_data}),
+                vec![],
+            ),
+            (
+                json!({"type":"text","text":""}),
+                vec![json!({"type":"text_delta","text":text})],
+            ),
+        ],
+    )
 }
 
 struct CapturedStream {
@@ -233,27 +252,15 @@ async fn sqlite_persistence_recovers_after_restart_replays_opaque_and_deletes_id
         let (runtime, _) = make_sqlite_runtime(&tmp);
         runtime
             .save_provider_profile(anthropic_profile_input(
-                TEST_MODEL,
                 base_url.clone(),
-                AuthModeDto::ApiKey,
-                Some(SecretString::new("sk-ant-sqlite-restart-123")),
-                false,
+                "sk-ant-sqlite-restart-123",
             ))
             .await
             .unwrap();
 
         let (sink, _events) = capture_channel(Arc::clone(&runtime));
         let (ack, handle) = runtime
-            .spawn_message_run(
-                SendMessageInput {
-                    session_id: None,
-                    content: "你好，请记住这个项目".into(),
-                    workspace_root: None,
-                    approval_mode: None,
-                    ..Default::default()
-                },
-                sink,
-            )
+            .spawn_message_run(msg_input(None, "你好，请记住这个项目", None), sink)
             .await
             .unwrap();
         handle.await.unwrap();
@@ -276,11 +283,8 @@ async fn sqlite_persistence_recovers_after_restart_replays_opaque_and_deletes_id
     let (restarted, _) = make_sqlite_runtime(&tmp);
     restarted
         .save_provider_profile(anthropic_profile_input(
-            TEST_MODEL,
             base_url,
-            AuthModeDto::ApiKey,
-            Some(SecretString::new("sk-ant-sqlite-restart-123")),
-            false,
+            "sk-ant-sqlite-restart-123",
         ))
         .await
         .unwrap();
@@ -313,16 +317,7 @@ async fn sqlite_persistence_recovers_after_restart_replays_opaque_and_deletes_id
     // 重启后续发第 2 轮，验证底层 SQLite 完整保留了 Thinking.opaque 并随历史回传给上游。
     let (sink2, _events2) = capture_channel(Arc::clone(&restarted));
     let (_ack2, handle2) = restarted
-        .spawn_message_run(
-            SendMessageInput {
-                session_id: Some(session_id.clone()),
-                content: "继续上一轮".into(),
-                workspace_root: None,
-                approval_mode: None,
-                ..Default::default()
-            },
-            sink2,
-        )
+        .spawn_message_run(msg_input(Some(&session_id), "继续上一轮", None), sink2)
         .await
         .unwrap();
     handle2.await.unwrap();
@@ -384,68 +379,36 @@ async fn mock_tool_run_projects_per_step_intermediate_and_final_text_from_sqlite
                 text: "文件内容正常",
             }) as Arc<dyn Tool>]),
     );
-    let step0_sse = [
-        sse_event(
-            "message_start",
-            &json!({"type":"message_start","message":{"id":"msg_step0","model":"claude-sonnet-4-5","usage":{"input_tokens":15,"output_tokens":0}}}),
-        ),
-        sse_event(
-            "content_block_start",
-            &json!({"type":"content_block_start","index":0,"content_block":{"type":"text","text":""}}),
-        ),
-        sse_event(
-            "content_block_delta",
-            &json!({"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"先读一下 README。"}}),
-        ),
-        sse_event(
-            "content_block_stop",
-            &json!({"type":"content_block_stop","index":0}),
-        ),
-        sse_event(
-            "content_block_start",
-            &json!({"type":"content_block_start","index":1,"content_block":{"type":"tool_use","id":"toolu_035","name":"read_file","input":{}}}),
-        ),
-        sse_event(
-            "content_block_delta",
-            &json!({"type":"content_block_delta","index":1,"delta":{"type":"input_json_delta","partial_json":"{\"path\":\"README.md\"}"}}),
-        ),
-        sse_event(
-            "content_block_stop",
-            &json!({"type":"content_block_stop","index":1}),
-        ),
-        sse_event(
-            "message_delta",
-            &json!({"type":"message_delta","delta":{"stop_reason":"tool_use"},"usage":{"output_tokens":8}}),
-        ),
-        sse_event("message_stop", &json!({"type":"message_stop"})),
-    ]
-    .concat();
+    let step0_sse = sse_stream(
+        "msg_step0",
+        15,
+        8,
+        "tool_use",
+        vec![
+            (
+                json!({"type":"text","text":""}),
+                vec![json!({"type":"text_delta","text":"先读一下 README。"})],
+            ),
+            (
+                json!({"type":"tool_use","id":"toolu_035","name":"read_file","input":{}}),
+                vec![json!({"type":"input_json_delta","partial_json":"{\"path\":\"README.md\"}"})],
+            ),
+        ],
+    );
     let (base_url, _) = spawn_sse_server(vec![
         step0_sse,
         anthropic_sse_text("已核验完成，一切正常。"),
     ])
     .await;
     runtime
-        .save_provider_profile(anthropic_profile_input(
-            TEST_MODEL,
-            base_url,
-            AuthModeDto::ApiKey,
-            Some(SecretString::new("sk-ant-tool-sqlite-test")),
-            false,
-        ))
+        .save_provider_profile(anthropic_profile_input(base_url, "sk-ant-tool-sqlite-test"))
         .await
         .unwrap();
 
     let (sink, captured) = capture_channel(Arc::clone(&runtime));
     let ack = runtime
         .send_message(
-            SendMessageInput {
-                session_id: None,
-                content: "检查 README".into(),
-                workspace_root: None,
-                approval_mode: Some(agent_runtime::ApprovalMode::FullAuto),
-                ..Default::default()
-            },
+            msg_input(None, "检查 README", Some(ApprovalMode::FullAuto)),
             sink,
         )
         .await
@@ -486,11 +449,8 @@ async fn tauri_channel_sink_streams_events_and_releases_slot_when_channel_errors
     let (runtime, _) = make_sqlite_runtime(&tmp);
     runtime
         .save_provider_profile(anthropic_profile_input(
-            TEST_MODEL,
             base_url,
-            AuthModeDto::ApiKey,
-            Some(SecretString::new("sk-ant-channel-sink-test")),
-            false,
+            "sk-ant-channel-sink-test",
         ))
         .await
         .unwrap();
@@ -498,16 +458,7 @@ async fn tauri_channel_sink_streams_events_and_releases_slot_when_channel_errors
     // 1. 正常通道：`TauriChannelSink` 按序转发事件并正常收尾。
     let (sink, captured) = capture_channel(Arc::clone(&runtime));
     let (ack, handle) = runtime
-        .spawn_message_run(
-            SendMessageInput {
-                session_id: None,
-                content: "第一轮".into(),
-                workspace_root: None,
-                approval_mode: None,
-                ..Default::default()
-            },
-            sink,
-        )
+        .spawn_message_run(msg_input(None, "第一轮", None), sink)
         .await
         .expect("发起第 1 轮失败");
     handle.await.expect("第 1 轮后台任务异常退出");
@@ -534,13 +485,7 @@ async fn tauri_channel_sink_streams_events_and_releases_slot_when_channel_errors
     let failing_sink: Arc<dyn StreamSink> = Arc::new(TauriChannelSink::new(failing_channel));
     let (_ack2, handle2) = runtime
         .spawn_message_run(
-            SendMessageInput {
-                session_id: Some(ack.session_id.clone()),
-                content: "第二轮".into(),
-                workspace_root: None,
-                approval_mode: None,
-                ..Default::default()
-            },
+            msg_input(Some(&ack.session_id), "第二轮", None),
             failing_sink,
         )
         .await

@@ -265,7 +265,7 @@ describe("SettingsView 模型广场、按需同步与独立模型测试区", () 
           baseUrl: "https://a.example.com",
           custom: { protocol: "openai_chat_completions", baseUrl: "https://a.example.com" },
           syncedModels: ["claude-sonnet-4-5"],
-          resolvedModels: { "claude-sonnet-4-5": { displayName: "Claude Sonnet 4.5", contextWindow: 1_000_000, pricing: { inputPerMillion: 3, outputPerMillion: 15 } } },
+          resolvedModels: { "claude-sonnet-4-5": { contextWindow: 1_000_000, pricing: { inputPerMillion: 3, outputPerMillion: 15 }, supportsVision: true } },
         }),
         customGw({
           id: "dup-b",
@@ -283,7 +283,9 @@ describe("SettingsView 模型广场、按需同步与独立模型测试区", () 
     expect(within(r2).queryByRole("checkbox", { name: "选择 自用网关 · b.example.com 的 claude-sonnet-4-5" })).toBeNull();
 
     const cards = screen.getAllByRole("article", { name: "自用网关" });
-    expect(cards[0]).toHaveTextContent("Claude Sonnet 4.5");
+    expect(cards[0]).toHaveTextContent("claude-sonnet-4-5");
+    expect(within(cards[0] as HTMLElement).getByRole("img", { name: "支持视觉" })).toBeVisible();
+    expect(within(cards[0] as HTMLElement).getByText("1M")).toHaveAttribute("title", expect.stringContaining("支持视觉"));
     expect(within(cards[0] as HTMLElement).getByText("1M")).toHaveAttribute("title", expect.stringContaining("输入 $3 / 输出 $15"));
   });
 });

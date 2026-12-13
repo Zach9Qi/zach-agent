@@ -125,7 +125,6 @@ export const PROVIDERS_UI_KEYWORDS = [
   "流式用量统计",
   "API 密钥",
   "可用模型",
-  "展示名称",
   "上下文窗口",
   "输出 Token 上限",
   "输入单价",
@@ -290,7 +289,6 @@ export function profileMatchesQuery(profile: ProviderProfileDto, query: string):
     profile.baseUrl,
     ...profile.syncedModels,
     ...profile.customModels,
-    ...Object.values(profile.resolvedModels).map((meta) => meta.displayName),
   );
 }
 

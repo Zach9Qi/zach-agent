@@ -3,6 +3,7 @@
 use std::collections::BTreeSet;
 use std::path::Path;
 
+use serde::Deserialize;
 use serde_json::Value;
 
 const EXPECTED_COMMANDS: &[&str] = &[
@@ -37,7 +38,7 @@ const EXPECTED_COMMANDS: &[&str] = &[
     "set_compaction_settings",
     "get_attachment_data",
     "pick_image_files",
-    "watch_image_drops",
+    "read_image_files",
     "terminal_create",
     "terminal_attach",
     "terminal_watch_status",
@@ -58,65 +59,71 @@ pub(crate) const EXPECTED_WINDOW_PERMISSIONS: &[&str] = &[
     "core:webview:allow-set-webview-background-color",
 ];
 
-pub(crate) const EXPECTED_PLUGIN_PERMISSIONS: &[&str] =
-    &["dialog:allow-open", "opener:allow-open-url"];
+pub(crate) const EXPECTED_PLUGIN_PERMISSIONS: &[&str] = &[
+    "core:event:allow-listen",
+    "core:event:allow-unlisten",
+    "dialog:allow-open",
+    "opener:allow-open-url",
+];
 
-const FORBIDDEN_BROAD_PERMISSIONS: &[&str] = &["core:default", "dialog:default", "opener:default"];
+const FORBIDDEN_BROAD_PERMISSIONS: &[&str] = &[
+    "core:default",
+    "core:event:default",
+    "core:event:allow-emit",
+    "core:event:allow-emit-to",
+    "dialog:default",
+    "opener:default",
+];
 
-#[derive(Debug, Clone, PartialEq)]
-struct PermissionEntry {
+fn is_forbidden_permission(perm: &str) -> bool {
+    FORBIDDEN_BROAD_PERMISSIONS.contains(&perm)
+        || perm.contains('*')
+        || (perm.starts_with("core:event:")
+            && !matches!(
+                perm,
+                "core:event:allow-listen" | "core:event:allow-unlisten"
+            ))
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct PermissionObj {
     identifier: String,
     allow: Option<Vec<Value>>,
     deny: Option<Vec<Value>>,
 }
 
-fn parse_scope_list(entry: &Value, key: &str) -> Result<Option<Vec<Value>>, String> {
-    match entry.get(key) {
-        None => Ok(None),
-        Some(Value::Array(items)) => Ok(Some(items.clone())),
-        Some(other) => Err(format!("对象条目的 {key} 必须是数组：{other}")),
-    }
+#[derive(Debug, Deserialize)]
+#[serde(untagged)]
+enum PermissionEntry {
+    Ident(String),
+    Obj(PermissionObj),
 }
 
-fn parse_permission_entry(entry: &Value) -> Result<PermissionEntry, String> {
-    match entry {
-        Value::String(identifier) => Ok(PermissionEntry {
-            identifier: identifier.clone(),
-            allow: None,
-            deny: None,
-        }),
-        Value::Object(map) => {
-            if let Some(extra) = map
-                .keys()
-                .find(|key| !matches!(key.as_str(), "identifier" | "allow" | "deny"))
-            {
-                return Err(format!("对象条目出现未知键 `{extra}`：{entry}"));
-            }
-            let identifier = match map.get("identifier") {
-                Some(Value::String(identifier)) => identifier.clone(),
-                Some(other) => return Err(format!("对象条目的 identifier 必须是字符串：{other}")),
-                None => return Err(format!("对象条目缺少 identifier：{entry}")),
-            };
-            Ok(PermissionEntry {
-                identifier,
-                allow: parse_scope_list(entry, "allow")?,
-                deny: parse_scope_list(entry, "deny")?,
-            })
+impl PermissionEntry {
+    fn id(&self) -> &str {
+        match self {
+            Self::Ident(s) => s,
+            Self::Obj(o) => &o.identifier,
         }
-        other => Err(format!(
-            "capability 条目只能是字符串或 {{ identifier, allow?, deny? }} 对象：{other}"
-        )),
+    }
+    fn allow(&self) -> Option<&Vec<Value>> {
+        match self {
+            Self::Ident(_) => None,
+            Self::Obj(o) => o.allow.as_ref(),
+        }
+    }
+    fn deny(&self) -> Option<&Vec<Value>> {
+        match self {
+            Self::Ident(_) => None,
+            Self::Obj(o) => o.deny.as_ref(),
+        }
     }
 }
 
 fn default_capability_permissions() -> Vec<PermissionEntry> {
-    let cap = read_json("capabilities/default.json");
-    cap["permissions"]
-        .as_array()
-        .expect("capabilities/default.json 缺少 permissions 数组")
-        .iter()
-        .map(parse_permission_entry)
-        .collect::<Result<Vec<_>, _>>()
+    let raw = read_json("capabilities/default.json")["permissions"].clone();
+    serde_json::from_value(raw)
         .unwrap_or_else(|err| panic!("capabilities/default.json 条目形状不合契约：{err}"))
 }
 
@@ -140,41 +147,42 @@ fn command_to_allow_permission(cmd: &str) -> String {
 }
 
 fn parse_build_rs_commands(source: &str) -> Vec<String> {
-    let start = source
-        .find(".commands(&[")
-        .expect("build.rs 必须调用 AppManifest::new().commands(&[...])");
-    let rest = &source[start + ".commands(&[".len()..];
-    let end = rest
-        .find("])")
-        .expect("build.rs 中 .commands(&[...]) 未闭合");
-    let body = &rest[..end];
-    let mut cmds = Vec::new();
-    let mut iter = body.chars();
-    while let Some(ch) = iter.next() {
-        if ch == '"' {
-            let mut literal = String::new();
-            for next in iter.by_ref() {
-                if next == '"' {
-                    break;
-                }
-                literal.push(next);
-            }
-            cmds.push(literal);
-        }
-    }
-    cmds
+    let body = source
+        .split_once(".commands(&[")
+        .and_then(|(_, rest)| rest.split_once("])"))
+        .expect("build.rs 必须调用 AppManifest::new().commands(&[...])")
+        .0;
+    body.lines()
+        .filter_map(|line| {
+            line.trim()
+                .trim_end_matches(',')
+                .strip_prefix('"')?
+                .strip_suffix('"')
+                .map(str::to_owned)
+        })
+        .collect()
+}
+
+fn read_dir_filenames(relative: &str) -> BTreeSet<String> {
+    let dir = manifest_dir().join(relative);
+    std::fs::read_dir(&dir)
+        .unwrap_or_else(|err| panic!("读取 {} 失败：{err}", dir.display()))
+        .map(|e| {
+            e.expect("读取目录项失败")
+                .file_name()
+                .to_string_lossy()
+                .into_owned()
+        })
+        .collect()
 }
 
 fn parse_generate_handler_commands(source: &str) -> Vec<String> {
-    let start = source
-        .find("generate_handler![")
-        .expect("lib.rs 必须调用 tauri::generate_handler![...]");
-    let rest = &source[start + "generate_handler![".len()..];
-    let end = rest
-        .find(']')
-        .expect("lib.rs 中 generate_handler![...] 未闭合");
-    rest[..end]
-        .split(',')
+    let body = source
+        .split_once("generate_handler![")
+        .and_then(|(_, rest)| rest.split_once(']'))
+        .expect("lib.rs 必须调用 tauri::generate_handler![...]")
+        .0;
+    body.split(',')
         .map(str::trim)
         .filter(|s| !s.is_empty())
         .map(|entry| entry.rsplit("::").next().unwrap_or(entry).to_owned())
@@ -182,21 +190,20 @@ fn parse_generate_handler_commands(source: &str) -> Vec<String> {
 }
 
 fn parse_command_fn_names(source: &str) -> Vec<String> {
-    let lines: Vec<&str> = source.lines().collect();
+    let mut lines = source.lines();
     let mut out = Vec::new();
-    for (i, line) in lines.iter().enumerate() {
-        if line.trim().starts_with("#[tauri::command") {
-            for candidate in &lines[i + 1..] {
-                if let Some(after_fn) = candidate.trim().split_once("fn ").map(|(_, tail)| tail) {
-                    let name: String = after_fn
-                        .chars()
-                        .take_while(|c| c.is_ascii_alphanumeric() || *c == '_')
-                        .collect();
-                    if !name.is_empty() {
-                        out.push(name);
-                    }
-                    break;
-                }
+    while let Some(line) = lines.next() {
+        if line.trim().starts_with("#[tauri::command")
+            && let Some(tail) = lines
+                .by_ref()
+                .find_map(|l| l.trim().split_once("fn ").map(|x| x.1))
+        {
+            let name: String = tail
+                .chars()
+                .take_while(|c| c.is_ascii_alphanumeric() || *c == '_')
+                .collect();
+            if !name.is_empty() {
+                out.push(name);
             }
         }
     }
@@ -205,27 +212,31 @@ fn parse_command_fn_names(source: &str) -> Vec<String> {
 
 #[test]
 fn capabilities_directory_contains_only_default_json() {
-    let dir = manifest_dir().join("capabilities");
-    let mut entries: Vec<String> = std::fs::read_dir(&dir)
-        .unwrap_or_else(|err| panic!("读取 {} 失败：{err}", dir.display()))
-        .map(|entry| {
-            entry
-                .expect("读取 capabilities 目录项失败")
-                .file_name()
-                .to_string_lossy()
-                .into_owned()
-        })
-        .collect();
-    entries.sort();
+    let entries: Vec<String> = read_dir_filenames("capabilities").into_iter().collect();
     assert_eq!(
         entries,
         vec!["default.json".to_owned()],
-        "src-tauri/capabilities/ 仅允许存在 default.json（防止侧门放权）"
+        "src-tauri/capabilities/ 仅允许存在 default.json"
     );
 }
 
 #[test]
 fn default_capability_enforces_least_privilege_for_main_window() {
+    for bad in [
+        "core:event:allow-emit",
+        "core:event:allow-emit-to",
+        "core:event:default",
+        "core:event:*",
+        "*",
+    ] {
+        assert!(
+            is_forbidden_permission(bad),
+            "必须禁止过度事件/通配权限：{bad}"
+        );
+    }
+    assert!(!is_forbidden_permission("core:event:allow-listen"));
+    assert!(!is_forbidden_permission("core:event:allow-unlisten"));
+
     let capability = read_json("capabilities/default.json");
     let windows: Vec<&str> = capability["windows"]
         .as_array()
@@ -237,63 +248,66 @@ fn default_capability_enforces_least_privilege_for_main_window() {
 
     let entries = default_capability_permissions();
     for entry in &entries {
-        let perm = entry.identifier.as_str();
+        let perm = entry.id();
         assert!(
-            !FORBIDDEN_BROAD_PERMISSIONS.contains(&perm),
-            "禁止授予宽泛权限：{perm}"
-        );
-        assert!(
-            !perm.starts_with("core:event:") && !perm.contains('*'),
-            "禁止授予事件或通配权限：{perm}"
+            !is_forbidden_permission(perm),
+            "禁止授予宽泛或越权事件权限：{perm}"
         );
         if perm != "opener:allow-open-url" {
             assert!(
-                entry.allow.is_none() && entry.deny.is_none(),
+                entry.allow().is_none() && entry.deny().is_none(),
                 "只有 opener:allow-open-url 需要 scope：{entry:?}"
             );
         }
     }
 
+    let csp = read_json("tauri.conf.json")["app"]["security"]["csp"]
+        .as_str()
+        .expect("缺少 CSP")
+        .to_owned();
+    assert!(
+        csp.contains("img-src 'self' attachment: http://attachment.localhost asset: data:"),
+        "CSP img-src 缺少 attachment 放行：{csp}"
+    );
+
     let opener: Vec<&PermissionEntry> = entries
         .iter()
-        .filter(|e| e.identifier.starts_with("opener:"))
+        .filter(|e| e.id().starts_with("opener:"))
         .collect();
     assert_eq!(opener.len(), 1);
-    assert_eq!(opener[0].identifier, "opener:allow-open-url");
+    assert_eq!(opener[0].id(), "opener:allow-open-url");
     assert_eq!(
-        opener[0].allow,
-        Some(vec![
+        opener[0].allow(),
+        Some(&vec![
             serde_json::json!({ "url": "https://*" }),
-            serde_json::json!({ "url": "http://*" }),
+            serde_json::json!({ "url": "http://*" })
         ])
     );
-    assert_eq!(opener[0].deny, None);
+    assert_eq!(opener[0].deny(), None);
 
     // capability 放行的协议集合必须覆盖终端 OSC 8 允许白名单。
     let opener_schemes: BTreeSet<String> = opener[0]
-        .allow
-        .as_ref()
+        .allow()
         .expect("opener:allow-open-url 必须显式声明 allow")
         .iter()
         .map(|item| {
             item["url"]
                 .as_str()
-                .expect("opener allow 条目必须包含字符串 url")
+                .expect("opener allow 须含 url")
                 .strip_suffix('*')
-                .expect("opener url scope 应以 * 结尾")
+                .expect("url scope 须以 * 结尾")
                 .to_ascii_lowercase()
         })
         .collect();
     for &scheme in terminal_pty::ALLOWED_OSC8_SCHEMES {
         assert!(
             opener_schemes.contains(&scheme.to_ascii_lowercase()),
-            "OSC 8 白名单协议 `{scheme}` 未在 capabilities/default.json 授权"
+            "OSC 8 `{scheme}` 未授权"
         );
     }
 
-    let permissions: Vec<&str> = entries.iter().map(|e| e.identifier.as_str()).collect();
-    let actual: BTreeSet<String> = permissions.iter().map(|s| (*s).to_owned()).collect();
-    assert_eq!(actual.len(), permissions.len(), "capability 条目不得重复");
+    let actual: BTreeSet<String> = entries.iter().map(|e| e.id().to_owned()).collect();
+    assert_eq!(actual.len(), entries.len(), "capability 条目不得重复");
 
     let expected: BTreeSet<String> = EXPECTED_WINDOW_PERMISSIONS
         .iter()
@@ -315,31 +329,24 @@ fn default_capability_enforces_least_privilege_for_main_window() {
 fn build_rs_commands_lib_commands_and_capabilities_are_in_sync() {
     let expected_cmds: BTreeSet<String> =
         EXPECTED_COMMANDS.iter().map(|s| (*s).to_owned()).collect();
-
-    let build_cmds: BTreeSet<String> = parse_build_rs_commands(&read_text("build.rs"))
-        .into_iter()
-        .collect();
-    assert_eq!(build_cmds, expected_cmds, "build.rs 命令列表不一致");
-
-    let handler_cmds: BTreeSet<String> = parse_generate_handler_commands(&read_text("src/lib.rs"))
-        .into_iter()
-        .collect();
-    assert_eq!(
-        handler_cmds, expected_cmds,
-        "lib.rs generate_handler! 命令列表不一致"
-    );
-
-    let defined_cmds: BTreeSet<String> = parse_command_fn_names(&read_text("src/commands.rs"))
-        .into_iter()
-        .collect();
-    assert_eq!(
-        defined_cmds, expected_cmds,
-        "src/commands.rs #[tauri::command] 定义不一致"
-    );
+    for (src, parsed) in [
+        ("build.rs", parse_build_rs_commands(&read_text("build.rs"))),
+        (
+            "src/lib.rs",
+            parse_generate_handler_commands(&read_text("src/lib.rs")),
+        ),
+        (
+            "src/commands.rs",
+            parse_command_fn_names(&read_text("src/commands.rs")),
+        ),
+    ] {
+        let actual: BTreeSet<String> = parsed.into_iter().collect();
+        assert_eq!(actual, expected_cmds, "{src} 命令列表不一致");
+    }
 
     let app_perms: BTreeSet<String> = default_capability_permissions()
         .into_iter()
-        .map(|e| e.identifier)
+        .map(|e| e.id().to_owned())
         .filter(|p| p.starts_with("allow-"))
         .collect();
     let expected_app_perms: BTreeSet<String> = expected_cmds
@@ -351,17 +358,7 @@ fn build_rs_commands_lib_commands_and_capabilities_are_in_sync() {
         "capabilities/default.json 应用命令权限不一致"
     );
 
-    let autogen_dir = manifest_dir().join("permissions").join("autogenerated");
-    let actual_autogen_files: BTreeSet<String> = std::fs::read_dir(&autogen_dir)
-        .unwrap_or_else(|err| panic!("读取 {} 失败：{err}", autogen_dir.display()))
-        .map(|entry| {
-            entry
-                .expect("读取 permissions/autogenerated 目录项失败")
-                .file_name()
-                .to_string_lossy()
-                .into_owned()
-        })
-        .collect();
+    let actual_autogen_files = read_dir_filenames("permissions/autogenerated");
     let expected_autogen_files: BTreeSet<String> = expected_cmds
         .iter()
         .map(|cmd| format!("{cmd}.toml"))
@@ -372,8 +369,10 @@ fn build_rs_commands_lib_commands_and_capabilities_are_in_sync() {
     );
     for cmd in &expected_cmds {
         let perm_text = read_text(&format!("permissions/autogenerated/{cmd}.toml"));
-        let allow_id = command_to_allow_permission(cmd);
-        assert!(perm_text.contains(&format!("identifier = \"{allow_id}\"")));
+        assert!(perm_text.contains(&format!(
+            "identifier = \"{}\"",
+            command_to_allow_permission(cmd)
+        )));
         assert!(perm_text.contains(&format!("commands.allow = [\"{cmd}\"]")));
     }
 }

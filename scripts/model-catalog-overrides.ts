@@ -83,18 +83,6 @@ function validateOverridePricing(label: string, raw: unknown): CatalogPricing {
   return buildCatalogPricing(input, output, cacheRead, cacheWrite, normalizedTiers);
 }
 
-function parseOverrideDisplayName(label: string, raw: unknown): string | undefined {
-  if (raw === undefined) return undefined;
-  if (typeof raw !== "string") {
-    throw new Error(`覆写项 ${label}.displayName 必须为非空字符串`);
-  }
-  const trimmedName = raw.trim();
-  if (!trimmedName || trimmedName.length > 160) {
-    throw new Error(`覆写项 ${label}.displayName 长度须在 1..160 之间`);
-  }
-  return trimmedName;
-}
-
 function parseOverrideBound(
   label: string,
   field: string,
@@ -134,7 +122,6 @@ export function applyOverrides(
       throw new Error(`覆写项 ${label} 必须为对象`);
     }
     const patch = rawPatch as Record<string, unknown>;
-    const displayName = parseOverrideDisplayName(label, patch.displayName);
     const contextWindow = parseOverrideBound(
       label,
       "contextWindow",
@@ -156,7 +143,6 @@ export function applyOverrides(
     const existing = target[modelId];
     if (existing) {
       target[modelId] = {
-        displayName: displayName ?? existing.displayName,
         contextWindow: contextWindow ?? existing.contextWindow,
         ...(maxOutputTokens !== undefined
           ? { maxOutputTokens }
@@ -176,7 +162,6 @@ export function applyOverrides(
       };
     } else if (contextWindow !== undefined) {
       target[modelId] = {
-        displayName: displayName ?? modelId,
         contextWindow,
         ...(maxOutputTokens !== undefined ? { maxOutputTokens } : {}),
         ...(pricing !== undefined ? { pricing } : {}),

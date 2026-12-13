@@ -151,6 +151,7 @@ describe("settings-index 搜索语料与静态设置项一致性守卫", () => {
       "会话状态模式",
       "钥匙串状态",
       "清除密钥",
+      "展示名称",
     ];
     for (const removed of removedKeywords) {
       const result = evaluateSettingsSearch(removed, [], null);

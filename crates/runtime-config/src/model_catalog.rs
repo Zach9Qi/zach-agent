@@ -25,7 +25,6 @@ const EMBEDDED_CATALOG_JSON: &str = include_str!("../data/model-catalog.generate
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct CatalogModelSpec {
-    pub display_name: String,
     pub context_window: u64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub max_output_tokens: Option<u64>,
@@ -152,7 +151,7 @@ impl CatalogIndex {
             || self.lookup_exact_spec(model_id).is_some()
     }
 
-    /// 按“用户覆写 > 精确模型名目录 > 默认 200k”字段级合并解析单模型元数据。
+    /// 按“用户覆写 > 精确模型名目录 > 默认 200k”字段级合并解析单模型元数据（`supports_vision` 仅来自上游目录，不支持手工覆写）。
     #[must_use]
     pub fn resolve_model_meta(
         &self,
@@ -160,10 +159,6 @@ impl CatalogIndex {
         override_cfg: Option<&ModelOverrideConfig>,
     ) -> ResolvedModelMetaDto {
         let catalog_spec = self.lookup_exact_spec(model_id);
-
-        let display_name = override_cfg
-            .and_then(|ov| ov.display_name.clone())
-            .or_else(|| catalog_spec.map(|spec| spec.display_name.clone()));
 
         let context_window = override_cfg
             .and_then(|ov| ov.context_window)
@@ -179,12 +174,9 @@ impl CatalogIndex {
             .map(|flat| ModelPricingDto::from(FlatModelPricingDto::from(&flat)))
             .or_else(|| catalog_spec.and_then(|spec| spec.pricing.clone()));
 
-        let supports_vision = override_cfg
-            .and_then(|ov| ov.supports_vision)
-            .or_else(|| catalog_spec.and_then(|spec| spec.supports_vision));
+        let supports_vision = catalog_spec.and_then(|spec| spec.supports_vision);
 
         ResolvedModelMetaDto {
-            display_name,
             context_window,
             max_output_tokens,
             pricing,

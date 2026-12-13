@@ -138,7 +138,6 @@ async fn save_provider_profile_round_trips_and_validates_model_overrides() {
     let runtime = build_test_runtime(&dir, Arc::new(MapCredentials::default()));
 
     let expected_override = ModelOverrideDto {
-        display_name: Some("自建大模型".into()),
         context_window: Some(160_000),
         max_output_tokens: Some(8_192),
         pricing: Some(FlatModelPricingDto {
@@ -147,10 +146,8 @@ async fn save_provider_profile_round_trips_and_validates_model_overrides() {
             cache_read_per_million: Some(0.15),
             cache_write_per_million: None,
         }),
-        supports_vision: None,
     };
-    let mut raw_override = expected_override.clone();
-    raw_override.display_name = Some(" 自建大模型 ".into());
+    let raw_override = expected_override.clone();
 
     // 1. 新建 Profile 时校验归一化 modelOverrides 并返回 resolvedModels。
     let status = runtime
@@ -180,10 +177,8 @@ async fn save_provider_profile_round_trips_and_validates_model_overrides() {
         160_000
     );
     assert_eq!(
-        profile_dto.resolved_models["custom-llm"]
-            .display_name
-            .as_deref(),
-        Some("自建大模型")
+        profile_dto.resolved_models["custom-llm"].max_output_tokens,
+        Some(8_192)
     );
     assert_eq!(profile_dto.resolved_models["gpt-5"].context_window, 400_000);
     assert!(profile_dto.resolved_models["gpt-5"].pricing.is_some());
@@ -307,7 +302,6 @@ fn runtime_cost_calculator_precedence_free_cache_tiers_and_unpriced() {
     overrides.insert(
         "custom-alias".to_owned(),
         ModelOverrideConfig {
-            display_name: None,
             context_window: None,
             max_output_tokens: None,
             pricing: Some(FlatModelPricingConfig {
@@ -316,13 +310,11 @@ fn runtime_cost_calculator_precedence_free_cache_tiers_and_unpriced() {
                 cache_read_per_million: Some(1.0),
                 cache_write_per_million: Some(5.0),
             }),
-            supports_vision: None,
         },
     );
     overrides.insert(
         "eff-only".to_owned(),
         ModelOverrideConfig {
-            display_name: None,
             context_window: None,
             max_output_tokens: None,
             pricing: Some(FlatModelPricingConfig {
@@ -331,13 +323,11 @@ fn runtime_cost_calculator_precedence_free_cache_tiers_and_unpriced() {
                 cache_read_per_million: None,
                 cache_write_per_million: None,
             }),
-            supports_vision: None,
         },
     );
     overrides.insert(
         "free-tier-model".to_owned(),
         ModelOverrideConfig {
-            display_name: None,
             context_window: None,
             max_output_tokens: None,
             pricing: Some(FlatModelPricingConfig {
@@ -346,17 +336,14 @@ fn runtime_cost_calculator_precedence_free_cache_tiers_and_unpriced() {
                 cache_read_per_million: None,
                 cache_write_per_million: None,
             }),
-            supports_vision: None,
         },
     );
     overrides.insert(
         catalog_model.clone(),
         ModelOverrideConfig {
-            display_name: Some("只覆写窗口".into()),
             context_window: Some(128_000),
             max_output_tokens: None,
             pricing: None,
-            supports_vision: None,
         },
     );
 
