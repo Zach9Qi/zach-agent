@@ -5,7 +5,6 @@ import { Button } from "@/lib/ui/button";
 import type {
   CompactionTriggerKind,
   ContextStatusDto,
-  SessionAttachmentDto,
   SessionCompactionDto,
 } from "@/types/ipc-chat";
 import type { ApprovalDecision, ApprovalMode, IpcError } from "@/types/ipc-common";
@@ -343,23 +342,10 @@ export function ChatWorkspace({
     />
   );
 
-  function handleReferenceHistoryAttachment(att: SessionAttachmentDto) {
-    const prevRefs = conversation.draft.referencedAttachmentIds ?? [];
-    const nextRefs = prevRefs.includes(att.id) ? prevRefs : [...prevRefs, att.id];
-    const sep =
-      conversation.draft.text.length > 0 && !/\s$/.test(conversation.draft.text) ? " " : "";
-    conversation.onDraftChange({
-      ...conversation.draft,
-      text: `${conversation.draft.text}${sep}#${att.seqNo} `,
-      referencedAttachmentIds: nextRefs,
-    });
-  }
-
   return (
     <AttachmentProvider
       sessionId={conversation.sessionId ?? null}
       messages={messages}
-      onReferenceHistoryAttachment={handleReferenceHistoryAttachment}
     >
       <div
         data-approval-mode={approvalMode?.mode}

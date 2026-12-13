@@ -8,7 +8,6 @@ import {
   useState,
   type ClipboardEvent,
   type DragEvent,
-  type KeyboardEvent,
   type RefObject,
 } from "react";
 
@@ -19,24 +18,16 @@ import type { PendingImageAttachment } from "@/types/ui-chat";
 
 import type { ComposerDraft } from "../composer/slash-commands";
 import {
-  buildAttachmentCandidates,
-  extractAttachmentMention,
-  insertAttachmentRef,
+  insertPendingImageRef,
   isActiveModelVisionBlocked,
   MAX_IMAGES_PER_MESSAGE,
   mergePendingAttachments,
-  nextAttachmentSeqNo,
   normalizeBrowserFile,
   normalizePickedImage,
-  type AttachmentMentionCandidate,
 } from "./image-attachments";
 
 export interface AttachmentUiContextValue {
-  attachmentsBySeqNo: ReadonlyMap<number, SessionAttachmentDto>;
-  knownSeqNos: ReadonlySet<number>;
-  hoveredSeqNo: number | null;
-  setHoveredSeqNo: (seqNo: number | null) => void;
-  openLightbox: (attachment: SessionAttachmentDto) => void;
+  openLightbox: (attachment: SessionAttachmentDto, index?: number) => void;
   ensureAttachmentData: (attachment: { id: string }) => void;
   getCachedDataUrl: (attachment: { id: string }) => {
     status: "loading" | "active" | "missing" | "error";
@@ -45,10 +36,6 @@ export interface AttachmentUiContextValue {
 }
 
 const DEFAULT_ATTACHMENT_UI: AttachmentUiContextValue = {
-  attachmentsBySeqNo: new Map(),
-  knownSeqNos: new Set(),
-  hoveredSeqNo: null,
-  setHoveredSeqNo: () => undefined,
   openLightbox: () => undefined,
   ensureAttachmentData: () => undefined,
   getCachedDataUrl: () => ({ status: "missing", dataUrl: null }),
@@ -65,35 +52,19 @@ export interface UseComposerAttachmentsOptions {
   isDesktop: boolean;
   active: boolean;
   disabled: boolean;
-  slashMenuOpen: boolean;
   draft: ComposerDraft;
   runtimeStatus: RuntimeStatusDto | null;
-  sessionAttachments: readonly SessionAttachmentDto[];
   textareaRef: RefObject<HTMLTextAreaElement | null>;
   onDraftChange: (next: ComposerDraft) => void;
 }
-
-const IGNORED_CURSOR_KEYUP_KEYS = new Set([
-  "ArrowDown",
-  "ArrowUp",
-  "Escape",
-  "Enter",
-  "Tab",
-  "Shift",
-  "Control",
-  "Meta",
-  "Alt",
-]);
 
 export function useComposerAttachments({
   sessionKey,
   isDesktop,
   active,
   disabled,
-  slashMenuOpen,
   draft,
   runtimeStatus,
-  sessionAttachments,
   textareaRef,
   onDraftChange,
 }: UseComposerAttachmentsOptions) {
@@ -102,9 +73,6 @@ export function useComposerAttachments({
     sessionKey: string;
     message: string;
   } | null>(null);
-  const [mentionCursor, setMentionCursor] = useState(0);
-  const [dismissedMentionKey, setDismissedMentionKey] = useState<string | null>(null);
-  const [mentionHighlightIdx, setMentionHighlightIdx] = useState(0);
 
   const attachmentError =
     attachmentErrorState?.sessionKey === sessionKey ? attachmentErrorState.message : null;
@@ -117,36 +85,11 @@ export function useComposerAttachments({
     stateRef.current = { draft, sessionKey, onDraftChange, disabled };
   });
 
-  const { getCachedDataUrl } = useAttachmentUi();
-  const missingAttachmentIds = useMemo(
-    () =>
-      new Set(
-        sessionAttachments
-          .filter((att) => getCachedDataUrl(att).status === "missing")
-          .map((att) => att.id),
-      ),
-    [getCachedDataUrl, sessionAttachments],
-  );
   const pendingAttachments = useMemo(() => draft.attachments ?? [], [draft.attachments]);
   const visionBlocked = useMemo(
-    () =>
-      isActiveModelVisionBlocked(
-        runtimeStatus,
-        pendingAttachments.length,
-        draft.referencedAttachmentIds ?? [],
-        sessionAttachments,
-        missingAttachmentIds,
-      ),
-    [
-      draft.referencedAttachmentIds,
-      missingAttachmentIds,
-      pendingAttachments.length,
-      runtimeStatus,
-      sessionAttachments,
-    ],
+    () => isActiveModelVisionBlocked(runtimeStatus, pendingAttachments.length),
+    [pendingAttachments.length, runtimeStatus],
   );
-  const nextSeqNo = useMemo(() => nextAttachmentSeqNo(sessionAttachments), [sessionAttachments]);
-  const totalAttachments = sessionAttachments.length + pendingAttachments.length;
 
   const commitNormalized = useCallback(
     (
@@ -212,47 +155,6 @@ export function useComposerAttachments({
     };
   }, [active, ingestPickedFiles, isDesktop]);
 
-  const trigger = useMemo(
-    () => (totalAttachments > 0 && !slashMenuOpen ? extractAttachmentMention(draft, mentionCursor) : null),
-    [draft, mentionCursor, slashMenuOpen, totalAttachments],
-  );
-  const currentMentionKey = trigger ? `${sessionKey}:${trigger.start}:${trigger.query}` : null;
-  const mentionOpen =
-    active && !disabled && currentMentionKey !== null && dismissedMentionKey !== currentMentionKey;
-  const mentionCandidates = useMemo(
-    () =>
-      trigger
-        ? buildAttachmentCandidates(
-            sessionAttachments,
-            pendingAttachments,
-            trigger.query,
-            missingAttachmentIds,
-          )
-        : [],
-    [missingAttachmentIds, pendingAttachments, sessionAttachments, trigger],
-  );
-  const effectiveHighlightIdx =
-    mentionCandidates.length === 0 ? -1 : Math.min(mentionHighlightIdx, mentionCandidates.length - 1);
-
-  const applyTextCursorUpdate = useCallback((el: HTMLTextAreaElement) => {
-    setMentionCursor(el.selectionStart ?? el.value.length);
-    setDismissedMentionKey(null);
-    setMentionHighlightIdx(0);
-  }, []);
-
-  const syncCursorPosition = useCallback((el: HTMLTextAreaElement) => {
-    const nextPos = el.selectionStart ?? el.value.length;
-    setMentionCursor((prev) => (prev === nextPos ? prev : nextPos));
-  }, []);
-
-  const handleCursorKeyUp = useCallback(
-    (event: KeyboardEvent<HTMLTextAreaElement>) => {
-      if (IGNORED_CURSOR_KEYUP_KEYS.has(event.key)) return;
-      syncCursorPosition(event.currentTarget);
-    },
-    [syncCursorPosition],
-  );
-
   const focusWithCursor = useCallback(
     (cursor: number) => {
       requestAnimationFrame(() => {
@@ -260,36 +162,17 @@ export function useComposerAttachments({
         if (!el) return;
         el.focus();
         el.setSelectionRange(cursor, cursor);
-        setMentionCursor(cursor);
       });
     },
     [textareaRef],
   );
 
-  const selectMentionCandidate = useCallback(
-    (candidate: AttachmentMentionCandidate) => {
-      if (!trigger) return;
-      const { text, cursor } = insertAttachmentRef(draft.text, trigger.start, trigger.end, candidate.seqNo);
-      const prevRefs = draft.referencedAttachmentIds ?? [];
-      const nextRefs =
-        candidate.kind === "history" && candidate.attachment && !prevRefs.includes(candidate.attachment.id)
-          ? [...prevRefs, candidate.attachment.id]
-          : prevRefs;
-      setDismissedMentionKey(null);
-      setMentionCursor(cursor);
-      onDraftChange({ ...draft, text, ...(nextRefs.length > 0 ? { referencedAttachmentIds: nextRefs } : {}) });
-      focusWithCursor(cursor);
-    },
-    [draft, focusWithCursor, onDraftChange, trigger],
-  );
-
   const handleInsertPendingRef = useCallback(
-    (seqNo: number) => {
+    (index: number) => {
       const el = textareaRef.current;
       const start = el?.selectionStart ?? draft.text.length;
       const end = el?.selectionEnd ?? start;
-      const { text, cursor } = insertAttachmentRef(draft.text, start, end, seqNo);
-      setMentionCursor(cursor);
+      const { text, cursor } = insertPendingImageRef(draft.text, start, end, index);
       onDraftChange({ ...draft, text });
       focusWithCursor(cursor);
     },
@@ -304,10 +187,9 @@ export function useComposerAttachments({
         commandId: draft.commandId,
         text: draft.text,
         ...(next.length > 0 ? { attachments: next } : {}),
-        ...(draft.referencedAttachmentIds?.length ? { referencedAttachmentIds: draft.referencedAttachmentIds } : {}),
       });
     },
-    [draft.commandId, draft.referencedAttachmentIds, draft.text, onDraftChange, pendingAttachments, setSessionAttachmentError],
+    [draft.commandId, draft.text, onDraftChange, pendingAttachments, setSessionAttachmentError],
   );
 
   const handlePickDesktopImages = useCallback(async () => {
@@ -372,53 +254,12 @@ export function useComposerAttachments({
     [ingestBrowserFiles, isDesktop],
   );
 
-  const handleMentionKeyDown = useCallback(
-    (event: KeyboardEvent<HTMLTextAreaElement>): boolean => {
-      if (!mentionOpen || event.nativeEvent.isComposing) return false;
-      if (event.key === "Escape") {
-        event.preventDefault();
-        event.stopPropagation();
-        if (currentMentionKey) setDismissedMentionKey(currentMentionKey);
-        return true;
-      }
-      if (mentionCandidates.length === 0) return false;
-      if (event.key === "ArrowDown" || event.key === "ArrowUp") {
-        event.preventDefault();
-        const delta = event.key === "ArrowDown" ? 1 : -1;
-        setMentionHighlightIdx((effectiveHighlightIdx + delta + mentionCandidates.length) % mentionCandidates.length);
-        return true;
-      }
-      if (event.key === "Enter" || event.key === "Tab") {
-        const picked = mentionCandidates[effectiveHighlightIdx];
-        if (picked) {
-          event.preventDefault();
-          selectMentionCandidate(picked);
-          return true;
-        }
-      }
-      return false;
-    },
-    [currentMentionKey, effectiveHighlightIdx, mentionCandidates, mentionOpen, selectMentionCandidate],
-  );
-
   return {
     pendingAttachments,
     visionBlocked,
-    nextSeqNo,
     isDraggingOver,
     attachmentError,
     clearAttachmentError: () => setAttachmentErrorState(null),
-    mentionOpen,
-    mentionCandidates,
-    mentionHighlightIdx: effectiveHighlightIdx,
-    setMentionHighlightIdx,
-    dismissMention: () => {
-      if (currentMentionKey) setDismissedMentionKey(currentMentionKey);
-    },
-    applyTextCursorUpdate,
-    syncCursorPosition,
-    handleCursorKeyUp,
-    selectMentionCandidate,
     handleInsertPendingRef,
     handleRemovePending,
     handlePickDesktopImages,
@@ -427,6 +268,5 @@ export function useComposerAttachments({
     handleDragOver,
     handleDragLeave,
     handleDrop,
-    handleMentionKeyDown,
   };
 }

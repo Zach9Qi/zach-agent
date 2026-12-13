@@ -16,23 +16,17 @@ import { Button } from "@/lib/ui/button";
 import { useCopyFeedback } from "@/lib/ui/use-copy-feedback";
 import { isExternalHttpUrl, openExternalUrl } from "@/services/opener";
 
-import { ImageRefChip } from "./attachments/AttachmentViews";
-import { useAttachmentUi } from "./attachments/use-composer-attachments";
-
 type HastElement = NonNullable<ExtraProps["node"]>;
 type HastChild = HastElement["children"][number];
 
-// remark 语法树只用到 type/value/children/data 字段，按结构声明，不额外依赖 mdast 类型包。
+// remark 语法树只用到 type/value/children 字段，按结构声明，不额外依赖 mdast 类型包。
 interface MarkdownNode {
   type: string;
   value?: string;
   children?: MarkdownNode[];
-  data?: { hName?: string; hProperties?: Record<string, string> };
 }
 
 const BLOCK_CONTAINERS = new Set(["root", "blockquote", "listItem", "footnoteDefinition"]);
-const IMAGE_REF_SKIP_NODES = new Set(["code", "inlineCode", "link", "linkReference", "definition", "image", "html"]);
-const MARKDOWN_IMAGE_REF_RE = /(?<![A-Za-z0-9_#])#([1-9]\d*)(?![A-Za-z0-9_])/g;
 
 // 原始 HTML 一律按字面文字显示（spec T-031“不做”：不接 rehype-raw）。块级 HTML 包成段落，
 // 与 T-013 安全文本渲染时“看得到原文、不生成元素”的行为一致；行内 HTML 原位转成文本。
@@ -54,42 +48,7 @@ function remarkHtmlAsText() {
   };
 }
 
-function remarkImageRefs() {
-  function walk(node: MarkdownNode): void {
-    if (!node.children || IMAGE_REF_SKIP_NODES.has(node.type)) return;
-    const next: MarkdownNode[] = [];
-    for (const child of node.children) {
-      if (child.type !== "text" || !child.value?.includes("#")) {
-        walk(child);
-        next.push(child);
-        continue;
-      }
-      const value = child.value;
-      let cursor = 0;
-      MARKDOWN_IMAGE_REF_RE.lastIndex = 0;
-      let match: RegExpExecArray | null;
-      while ((match = MARKDOWN_IMAGE_REF_RE.exec(value)) !== null) {
-        if (match.index > cursor) {
-          next.push({ type: "text", value: value.slice(cursor, match.index) });
-        }
-        next.push({
-          type: "imageRef",
-          data: { hName: "span", hProperties: { dataImageRefSeq: match[1] ?? "" } },
-          children: [{ type: "text", value: match[0] }],
-        });
-        cursor = match.index + match[0].length;
-      }
-      if (cursor === 0) next.push(child);
-      else if (cursor < value.length) next.push({ type: "text", value: value.slice(cursor) });
-    }
-    node.children = next;
-  }
-  return (tree: MarkdownNode) => {
-    walk(tree);
-  };
-}
-
-const REMARK_PLUGINS = [remarkGfm, remarkHtmlAsText, remarkImageRefs];
+const REMARK_PLUGINS = [remarkGfm, remarkHtmlAsText];
 
 function hastText(node: HastChild | HastElement): string {
   if (node.type === "text") return node.value;
@@ -204,22 +163,8 @@ function hasClass(className: string | undefined, name: string): boolean {
   return className?.split(/\s+/).includes(name) ?? false;
 }
 
-function MarkdownImageRef({ seqNo }: { seqNo: number }) {
-  const insideLink = useContext(InsideLinkContext);
-  const { knownSeqNos } = useAttachmentUi();
-  if (insideLink || !knownSeqNos.has(seqNo)) return <>#{seqNo}</>;
-  return <ImageRefChip seqNo={seqNo} container="assistant" />;
-}
-
 // 元素到 Token 的映射见 spec T-031 设计要点；只取 children 等必要字段，不把 node 等内部属性透传到 DOM。
 const COMPONENTS: Components = {
-  span: ({ node, children }) => {
-    const rawSeq = node?.properties?.dataImageRefSeq;
-    if (typeof rawSeq === "string" || typeof rawSeq === "number") {
-      return <MarkdownImageRef seqNo={Number(rawSeq)} />;
-    }
-    return <span>{children}</span>;
-  },
   p: ({ children }) => <p className="text-body">{children}</p>,
   h1: ({ children }) => <h1 className="text-heading text-fg">{children}</h1>,
   h2: ({ children }) => <h2 className="text-heading text-fg">{children}</h2>,

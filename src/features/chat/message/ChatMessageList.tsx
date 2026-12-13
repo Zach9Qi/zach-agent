@@ -6,9 +6,7 @@ import type { TerminalShellSyntax } from "@/types/ipc-terminal";
 import type { ApprovalCardItem, ChatMessage, TimelineStep } from "@/types/ui-chat";
 
 import { ApprovalCard } from "../approval/ApprovalCard";
-import { ImageRefChip, MessageAttachments } from "../attachments/AttachmentViews";
-import { splitImageRefTokens } from "../attachments/image-attachments";
-import { useAttachmentUi } from "../attachments/use-composer-attachments";
+import { MessageAttachments } from "../attachments/AttachmentViews";
 import {
   formatStreamCompactingPhase,
   interleaveMessagesAndCompactions,
@@ -44,8 +42,7 @@ const EMPTY_STEP_APPROVAL_ASSIGNMENT = {
 };
 
 // 用户消息不解析 Markdown（spec T-031 Q1）：按双换行分段、单换行折行安全渲染，严禁拼接原始 HTML。
-// 命中会话已知 `#N` 图片序号时渲染可交互引用芯片（T-125），其余文本原样显示。
-function renderParagraphs(text: string, knownSeqNos: ReadonlySet<number>): ReactNode {
+function renderParagraphs(text: string): ReactNode {
   const paragraphs = text.split(/\n{2,}/);
   return paragraphs.map((paragraph, paragraphIndex) => {
     const lines = paragraph.split("\n");
@@ -54,13 +51,7 @@ function renderParagraphs(text: string, knownSeqNos: ReadonlySet<number>): React
         {lines.map((line, lineIndex) => (
           <Fragment key={lineIndex}>
             {lineIndex > 0 && <br />}
-            {splitImageRefTokens(line, knownSeqNos).map((seg, segIdx) =>
-              seg.kind === "ref" ? (
-                <ImageRefChip key={`${lineIndex}-${segIdx}`} seqNo={seg.seqNo} container="user" />
-              ) : (
-                <Fragment key={`${lineIndex}-${segIdx}`}>{seg.value}</Fragment>
-              ),
-            )}
+            {line}
           </Fragment>
         ))}
       </p>
@@ -97,7 +88,6 @@ const UserMessageRow = memo(function UserMessageRow({
   rewindBusy,
   onRequestRewind,
 }: UserMessageRowProps) {
-  const { knownSeqNos } = useAttachmentUi();
   const hasAttachments = (message.attachments?.length ?? 0) > 0;
   const hasText = message.content.trim() !== "";
   return (
@@ -106,7 +96,7 @@ const UserMessageRow = memo(function UserMessageRow({
         {hasAttachments && message.attachments && (
           <MessageAttachments attachments={message.attachments} />
         )}
-        {hasText && renderParagraphs(message.content, knownSeqNos)}
+        {hasText && renderParagraphs(message.content)}
       </div>
       <UserMessageFooter
         message={message}

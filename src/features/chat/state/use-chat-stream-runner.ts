@@ -371,7 +371,6 @@ export function useChatStreamRunner({
       typeof rawDraft === "string" ? { commandId: null, text: rawDraft } : rawDraft;
     const content = draft.text.trim();
     const pendingAttachments = draft.attachments ?? [];
-    const referencedAttachmentIds = draft.referencedAttachmentIds ?? [];
     if (content === "" && pendingAttachments.length === 0) return;
 
     const plan = coord.beginRunAttempt(target);
@@ -474,9 +473,6 @@ export function useChatStreamRunner({
                 base64Data,
               })),
             }
-          : {}),
-        ...(referencedAttachmentIds.length > 0
-          ? { referencedAttachmentIds: [...referencedAttachmentIds] }
           : {}),
       },
       {

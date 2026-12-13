@@ -131,10 +131,6 @@ describe("presentTool 展开区（组件渲染、交互与安全边界）", () =
 
     const ensureAttachmentData = vi.fn();
     const mkCtx = (status: "loading" | "active" | "missing" | "error", dataUrl: string | null): AttachmentUiContextValue => ({
-      attachmentsBySeqNo: new Map(),
-      knownSeqNos: new Set(),
-      hoveredSeqNo: null,
-      setHoveredSeqNo: () => undefined,
       openLightbox: () => undefined,
       ensureAttachmentData,
       getCachedDataUrl: () => ({ status, dataUrl }),

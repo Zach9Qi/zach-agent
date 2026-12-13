@@ -195,6 +195,14 @@ describe("MarkdownContent 渲染", () => {
     expect(container).toHaveTextContent("[图片] 本地");
   });
 
+  it("正文中的 #1 / #2 按普通文本渲染，不转为引用芯片按钮", () => {
+    const { container } = render(
+      <MarkdownContent content={"请对比 #1 与 #2 的差异，修复 PR #12。"} />,
+    );
+    expect(container.querySelector("button")).toBeNull();
+    expect(container).toHaveTextContent("请对比 #1 与 #2 的差异，修复 PR #12。");
+  });
+
   it("链接内的图片只渲染文字，不嵌套 a", () => {
     const { container } = render(
       <MarkdownContent content="[![徽章](https://example.com/b.svg)](https://example.com/repo)" />,
