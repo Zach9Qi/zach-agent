@@ -52,7 +52,7 @@ updated: 2026-12-13
   - `provider-openai-chat/src/encode.rs`：纯文本 `ToolResult` 保持原 `role: "tool"` 字符串编码；含图片时在当前 `Role::Tool` 消息群所有 `role: "tool"` 项输出完结后（保证多工具调用配对不被打断）紧跟一条关联 `role: "user"` 消息，携带 `tool_call_id` 文本提示与对应 `image_url` 块。
 - **第 1 层微裁剪（`micro_prune`）覆盖旧工具图片**：
   - 仅保留当前最新步（`msg_idx >= latest_step_start_idx`）的工具图片；更早步骤的 `ToolResultContent::ImageRef` / `Image` 降级为含路径/文件名/尺寸/字节数来源提示的轻量占位文本，使模型按需重新调用 `read`；用户上传图 `#N`（含 `reattached: true`）永不被微裁剪。
-  - 早期无被裁剪工具图的前缀及用户 `#N` 图保持稳定（符合 [ADR-0025](0025-context-management-and-compaction.md) 低水位缓存约束）；当某步工具图片于下一步首次被裁剪时，前缀自该 `ToolResult` 起稳定在新占位形态，且 `waterline` 在 `seq <= anchor.through_seq` 存在上一步未裁剪而本步被新裁剪的工具图时诚实回退至 `Estimated`。
+  - 早期无被裁剪工具图的前缀及用户 `#N` 图保持稳定（符合 [ADR-0025](0025-context-management-and-compaction.md) 低水位缓存约束）；当某步工具图片于下一步首次被裁剪时，前缀自该 `ToolResult` 起稳定在新占位形态，且 `waterline` 在严格先于锚点产出消息的输入前缀（`seq < anchor.through_seq`，排除 `seq == anchor.through_seq` 的 `Role::Assistant` 消息本身）中存在上一步未裁剪而本步被新裁剪的工具图时诚实回退至 `Estimated`。
 
 ### 4. 受控 IPC 契约（39 命令）与前端缺失降级适配
 
