@@ -35,7 +35,7 @@ updated: 2026-12-13
 | `high` | 安全（审批、沙箱、脱敏、凭据）、IPC、持久化 Schema、跨模块 SPI/ADR | 有 `blocker`/`major` 均须复审，最多 2 轮（首审 + 复审 1 轮，第 2 轮未过交人类）；`approve`（仅余 `minor`）即停；需要时可跨模型 |
 | `harness` | `harness/`、钩子、CI、流程与权限配置 | 放宽类改动（门禁/守卫/测试豁免/审查与合并授权）按 `high` 审查（最多 2 轮）并交人类合并；其余非放宽改动按 `medium` 审查（首轮 1 次，仅 `blocker` 复审至最多 2 轮，0 `blocker` 仅余 `major` 附修复证据后合并） |
 
-- **测试分层与 UI 视觉验收**：测试编写、风险投入与冗余清理遵循 [测试策略](../quality/testing-strategy.md)（同一规则只在单一归属层测一次，`low` 改动免强补测，禁止锁 Tailwind 类名与跨层重复）。常规 UI 变更为 `design-guard` + 主会话内置浏览器（或按需 `E2E_SCREENSHOTS=1 bun run test:e2e` 复用既有亮/暗截图）核对 [anti-patterns.md](../design/anti-patterns.md) 第 2 节，不强制为每个 UI 任务新增 E2E 用例；仅新增关键页面、复杂布局/滚动物理或高风险主题回归时扩充 `e2e/*.spec.ts`（日常 PR CI 跳过 50 张无自动对比的落盘截图，纯功能/状态机 E2E 仅跑 `light` 单模式，视觉/主题/像素/多视口用例保持亮/暗双模式；`E2E_SCREENSHOTS=1`、`E2E_ALL_SCHEMES=1` 与每日定时/手动全量 CI 均恢复全套亮/暗双模式）。
+- **测试分层与 UI 视觉验收**：测试编写、红/白区分级保护与冗余清理遵循 [测试策略](../quality/testing-strategy.md)（红区核心不变量测试受 `hx check tests` 删文件硬保护，白区测试可自由删减无需 `test-waivers.json`；同一规则只在单一归属层测一次，`low` 改动免强补测，禁止锁 Tailwind 类名与跨层重复）。日常 PR CI 的 Rust Clippy 仅扫生产目标（`--lib --bins`）、`cargo test` 跳过 0 用例 doc-tests，且 Playwright E2E 仅在改动命中布局/滚动/时间轴/样式/顶层壳层或 `e2e/` 时触发；每日定时 `schedule` 与手动 `workflow_dispatch` 恢复全目标 `--all-targets` Clippy、全量双模式 E2E 与真实 Tauri 窗口 Smoke。常规 UI 变更为 `design-guard` + 主会话内置浏览器核对 [anti-patterns.md](../design/anti-patterns.md) 第 2 节，不强制为每个 UI 任务新增 E2E 用例。
 
 ## 3. 发布与回滚
 代理负责准备发布 PR，人类负责打 tag 与发布；代理不打 tag、不运行 `gh release`、不 publish。

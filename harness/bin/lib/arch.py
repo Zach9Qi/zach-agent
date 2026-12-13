@@ -1,7 +1,7 @@
 """架构体量与复杂度棘轮检查（G-04 / G-05 / G-09 / H-049）：生产行数、内联测试行数、too_many_lines 与 CSS 渐变。"""
 from __future__ import annotations
 
-from . import core, css_guard
+from . import core, css_guard, rust_deps
 from .rust_lines import (  # noqa: F401
     _scan_too_many_lines_allows,
     _split_lf,
@@ -220,4 +220,5 @@ def check_arch(policy: dict) -> tuple[list[str], list[str]]:
         errors.extend(_validate_extra_baselines(raw_baseline, baseline_rel, seen))
 
     errors.extend(css_guard.check_css_gradients(policy, all_files=all_repo_files))
+    errors.extend(rust_deps.check_rust_deps(core.ROOT))
     return errors, warns

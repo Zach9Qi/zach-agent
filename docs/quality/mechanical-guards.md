@@ -11,7 +11,7 @@ updated: 2026-12-13
 
 | 规则 ID | 拦截问题 | 机械实现方案 | 载体 |
 |---|---|---|---|
-| `G-01` | Crate 依赖倒置（如 `tool-* -> approval-policy`、`src-tauri` 业务层直引 `storage-sqlite`、`security-redact` 引入 DB/HTTP） | 1) 解析各内部 crate `Cargo.toml` 的全部生产依赖（同时采集 `[dependencies]` 与 `[target.*.dependencies]`，仅排除 `[dev-dependencies]` 与 `[build-dependencies]`，与 `crates/agent-core/tests/manifest.rs` 口径一致）计算传递闭包，按显式白名单矩阵断言：`agent-core` 保持 `Cargo.lock` 全闭包零运行时/IO；`security-redact`/`workspace-sandbox`/`command-guard` 零 `agent-core`/DB/HTTP/Tauri；`tool-fs`/`tool-terminal` 生产依赖闭包不含 `approval-policy`；`src-tauri` 允许依赖 `provider-common` 复用常量；2) 复用 `layering.rs` 的 `code_only` 分词器先去除注释与字符串字面量，再断言 `src-tauri/src/` 除 `lib.rs` 外禁止出现 `storage_sqlite::`（避免误报 `runtime.rs:291` 文档注释） | `crates/agent-core/tests/layering.rs`、`src-tauri/tests/{layering,workspace_layering}.rs` |
+| `G-01` | Crate 依赖倒置（如 `tool-* -> approval-policy`、`security-redact` 引入 DB/HTTP、默认构建泄漏 `ts-rs`/`wdio`） | 由 Python `harness/bin/lib/rust_deps.py`（通过标准库 `tomllib` 解析全仓 `Cargo.toml` 与 `Cargo.lock`，零编译开销）计算默认生产依赖传递闭包并校验禁用矩阵、`[lints] workspace = true`、可选依赖隔离与核心 crate `#![forbid(unsafe_code)]`，随 `hx check arch` 在 `pre-commit` 与 CI `scope` 秒级执行；`agent-core` 零运行时/IO 另保留于 `crates/agent-core/tests/{manifest,layering}.rs` | `harness/bin/lib/rust_deps.py` + `hx check arch` |
 | `G-02` | 前端同层模块循环依赖（如 `trace-steps.ts ↔ tool-presenters.tsx`） | 在 `src/test/layering.test.ts` 中解析 `src/` 静态运行时 `import`（忽略 `import type`）建有向图做 DFS 判环，零新增 npm 依赖；报出完整环路径 `A -> B -> A` 并附正反样例自检 | `src/test/layering.test.ts` |
 | `G-03` | `src/types/` 混入前端运行态或窗口导航枚举，导致非关联 feature 反向耦合 | 拆分为 `src/types/ipc-*.ts`（纯后端 DTO，禁引用 React/UI/导航类型）与 `src/types/ui-*.ts`；在 `eslint.config.js` 的 `boundaries/elements` 拆分 `types-ipc`/`types-ui` 并约束 `services` 仅依赖 `types-ipc` | `eslint.config.js` + `src/test/layering.test.ts` |
 
@@ -22,7 +22,7 @@ updated: 2026-12-13
 | 规则 ID | 拦截问题 | 机械实现方案与推荐阈值 | 载体 |
 |---|---|---|---|
 | `G-04` | 单文件职责过重（如 1400–2400 行上帝模块）与超长内联测试 | `hx check arch` 扫描 `src/`、`crates/*/src/`、`src-tauri/src/` 生产有效行数（Rust 遇 `#[cfg(test)]` 屏蔽对应项，排除测试文件）：新文件硬上限 **650 行**（软告警 500 行），单文件内联 `#[cfg(test)]` 上限 **250 行**（`H-049`），存量超标文件按 `arch-baseline.json` 棘轮只减不增 | `harness/bin/lib/arch.py` + `harness/policy.json` |
-| `G-05` | 单函数过度膨胀（如 988 行 `execute_turn`）与超长参数列表 | 根目录 `clippy.toml` 声明 `too-many-lines-threshold = 150`，并在根 `Cargo.toml` `[workspace.lints.clippy]` 启用 `too_many_lines = "warn"`，随单遍 `cargo clippy --workspace --all-targets -- -D warnings` 强制执行；生产源码禁止新增 `#[allow(clippy::too_many_lines)]`（由 `hx check arch` + `arch-baseline.json` 棘轮锁死），仅存量长测试模块按测试域放行 | `Cargo.toml` + `clippy.toml` + `harness/bin/hx.py` |
+| `G-05` | 单函数过度膨胀（如 988 行 `execute_turn`）与超长参数列表 | 根目录 `clippy.toml` 声明 `too-many-lines-threshold = 150`，并在根 `Cargo.toml` `[workspace.lints.clippy]` 启用 `too_many_lines = "warn"`，随日常 PR/本地 `cargo clippy --workspace --lib --bins -- -D warnings` 强制执行（全目标 `--all-targets` 由每日定时 CI 巡检兜底）；生产源码禁止新增 `#[allow(clippy::too_many_lines)]`（由 `hx check arch` + `arch-baseline.json` 棘轮锁死） | `Cargo.toml` + `clippy.toml` + `harness/bin/hx.py` |
 | `G-06` | React 组件状态与 Props 爆炸（如 `App.tsx` 27 `useState` + 15 `useRef` + 28 props） | 自定义 ESLint 规则扫描 TSX 组件函数体与 `*Props` 接口：单组件 `useState <= 8`、`useRef <= 8`（兼容现有 `Dialog` 7 个 ref）、`Props` 字段 `<= 15`；超限强制下沉至自定义 hook 或分组对象，存量登记至 `arch-baseline.json` | `harness/eslint/arch-guard.js` + `eslint.config.js` |
 
 ## 三、唯一真相源与反复制守卫（防多套实现漂移）
@@ -39,11 +39,11 @@ updated: 2026-12-13
 |---|---|---|---|
 | `G-10` | React render 期无守卫同步 `setState` 与基础 UI 越界查业务 DOM | 1) 依托已接入的 `eslint-plugin-react-hooks` 官方规则拦截渲染期无条件/非派生 `setState`（不粗暴拦截 React 官方文档认可的 `if (prop !== prevProp)` 派生重置模式）；2) `arch-guard.js` 仅禁止 `src/lib/ui/` 中调用 `document.querySelector*` 查询除 `label[for=...]` 外（`select.tsx:116` 无障碍关联白名单）的外部全局 DOM（允许在组件自身 `ref.current.querySelector*` 内查询，兼容 `select.tsx:229` 与 `dialog.tsx:47`） | `eslint.config.js` + `harness/eslint/arch-guard.js` |
 | `G-11` | 审批引擎与运行期豁免按内置工具名硬编码分支，阻断 M2 插件/MCP | 去注释源码结构测试同时扫描字面量（`"file_read"`/`"terminal_exec"` 等）与常量（`TOOL_FILE_*`/`TOOL_TERMINAL_EXEC`），精准限定作用域：`crates/approval-policy/src/` 全部生产代码，以及 `crates/agent-runtime/src/approval/` 中的运行期决策与会话豁免模块（`SessionApprovalStore`/`SessionApprovalHook`/`validate_always_upgrade`/`is_eligible_for_session_always`）；将读取冻结 IPC `BuiltinToolDefaultsDto` 构造默认规则的映射层隔离到独立装配函数作为唯一白名单位置 | `src-tauri/tests/{layering,workspace_layering}.rs` |
-| `G-12` | 生产代码静默吞错（`let _ = fallible()`）与零散锁中毒忽略 | 各 workspace crate 根入口（`lib.rs`/`main.rs`）声明 `#![cfg_attr(not(test), deny(clippy::let_underscore_must_use))]`（由 `workspace_layering.rs` 锁死全覆盖），随单遍 `cargo clippy --workspace --all-targets -- -D warnings` 仅对生产目标生效（`src-tauri/src/commands.rs` 仅豁免 Tauri 宏展开并由 `layering.rs` 锁死零手写 `let _ =`）；最佳努力资源清理改为显式具名 `agent_core::ignore_cleanup_err(res)`；`unwrap_or_else(\|p\| p.into_inner())` 收敛为 `agent_core::{lock,read,write}_unpoisoned` 并由 `workspace_layering.rs` 禁止散落写法 | `crates/agent-core/src/sync.rs` + 各 crate 入口 + `src-tauri/tests/{layering,workspace_layering}.rs` |
+| `G-12` | 生产代码静默吞错（`let _ = fallible()`）与零散锁中毒忽略 | 各 workspace crate 根入口（`lib.rs`/`main.rs`）声明 `#![cfg_attr(not(test), deny(clippy::let_underscore_must_use))]`，随日常 `cargo clippy --workspace --lib --bins -- -D warnings` 对全部生产目标生效；最佳努力资源清理用显式具名 `agent_core::ignore_cleanup_err(res)`，锁中毒恢复用 `agent_core::{lock,read,write}_unpoisoned` | `crates/agent-core/src/sync.rs` + 各 crate 入口 + `Cargo.toml` |
 
 ## 五、接入顺序与 `hx gate` 集成方式
 
-所有新增守卫均须附带正/负向样例测试（符合 `ADR-0003` 先证明拦得住再断言真仓干净）：
+新增守卫优先复用标准工具（`tomllib`/Clippy/ESLint）在真实仓库直接跑绿，**不再强制为每条规则或 CI 配置堆砌上百行正反合成元测试**，仅对核心通用解析器保留精简代表性用例：
 
 1. **随重构批次直接落地的结构测试（零 harness 脚本改动，随 `cargo test`/`bun run test` 生效）**：`G-01`、`G-02`、`G-07`、`G-08`、`G-11` 分别在 `T-045`～`T-049` 中落地。
 2. **独立 harness PR 接入静态门禁**：

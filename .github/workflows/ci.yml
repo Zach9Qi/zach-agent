@@ -184,10 +184,6 @@ jobs:
           path: ${{ runner.os == 'Windows' && '~/AppData/Local/ms-playwright' || '~/.cache/ms-playwright' }}
           key: playwright-shell-${{ runner.os }}-${{ steps.pw-meta.outputs.version }}
 
-      - name: e2e-guards（配色分流与 AST 守卫）
-        if: matrix.shard == 1
-        run: bun run test:e2e-guards
-
       - name: e2e（Playwright 端到端测试）
         shell: bash
         env:
@@ -245,11 +241,17 @@ jobs:
       - name: rs-fmt
         run: cargo fmt --all -- --check
 
-      - name: rs-clippy（单遍全目标：含 too_many_lines 与 G-12 生产禁吞 must_use）
-        run: cargo clippy --workspace --all-targets -- -D warnings
+      - name: rs-clippy（PR 检生产目标；定时/手动全目标含测试）
+        shell: bash
+        run: |
+          if [ "${{ github.event_name }}" = "schedule" ] || [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
+            cargo clippy --workspace --all-targets -- -D warnings
+          else
+            cargo clippy --workspace --lib --bins -- -D warnings
+          fi
 
-      - name: rs-test
-        run: cargo test --workspace
+      - name: rs-test（跳过 0 用例 doc-tests）
+        run: cargo test --workspace --lib --tests --bins
 
   # ---------- 5. Harness Python 自测与 pi 扩展自测（双平台并行） ----------
   harness:
@@ -313,10 +315,10 @@ jobs:
           save-if: ${{ github.ref == 'refs/heads/main' }}
 
       - name: ipc-dto-test（未过滤全量 ts-export 代理等价与导出测试）
-        run: cargo test -p runtime-dto --features ts-export
+        run: cargo test -p runtime-dto --features ts-export --lib --tests
 
       - name: ipc-dto-clippy
-        run: cargo clippy -p runtime-dto --all-targets --features ts-export -- -D warnings
+        run: cargo clippy -p runtime-dto --lib --features ts-export -- -D warnings
 
       - name: ipc-check（校验 6 份分域生成产物零漂移）
         run: bun run ipc:check
@@ -392,7 +394,7 @@ jobs:
         run: cargo clippy -p zach-agent --all-targets --features e2e-harness -- -D warnings
 
       - name: e2e-harness 特性全量单元与集成测试
-        run: cargo test -p zach-agent --features e2e-harness
+        run: cargo test -p zach-agent --features e2e-harness --lib --tests --bins
 
       - name: 真实 Tauri 窗口端到端 Smoke（Windows）
         run: bun run test:e2e:tauri

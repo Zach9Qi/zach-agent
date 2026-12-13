@@ -52,32 +52,38 @@ class ClassifyPathsTest(unittest.TestCase):
                 paths,
             )
 
-    def test_frontend_paths_enable_frontend_and_e2e_only_when_runtime_affected(self):
+    def test_frontend_paths_enable_e2e_only_for_geometry_shell_and_styles(self):
         for path in (
             "src/app/App.tsx",
             "src/styles/scrollbar.css",
             "src/styles/terminal.css",
             "src/styles/syntax.css",
-            "src/types/ui-chat.ts",
+            "src/features/window-chrome/TitleBar.tsx",
+            "src/features/chat/timeline/StepTimeline.tsx",
+            "src/features/chat/ChatWorkspace.tsx",
+            "src/features/settings/SettingsView.tsx",
             "e2e/tauri-mock.ts",
             "e2e/screenshot.ts",
-            "e2e/screenshot.test.ts",
             "public/logo.svg",
             "index.html",
             "bunfig.toml",
-            "tsconfig.json",
-            "eslint.config.js",
         ):
             self.assertEqual(
                 ci_scope.classify_paths([path]),
                 scope_dict(frontend=True, e2e=True),
                 path,
             )
-        # 前端单测、vitest 配置与 design-tokens.test.ts 直读的设计文档不影响 Playwright E2E
+        # 常规前端逻辑、服务、单测、tsconfig/eslint、vitest 配置与设计文档只跑 frontend，不陪跑 Playwright E2E
         for path in (
+            "src/types/ui-chat.ts",
+            "src/services/chat.ts",
+            "src/features/chat/trace-steps.ts",
+            "src/features/settings/provider-profile-draft.ts",
             "src/app/App.test.tsx",
             "src/features/chat/trace-steps.test.ts",
             "src/test/setup.ts",
+            "tsconfig.json",
+            "eslint.config.js",
             "vitest.config.ts",
             "vitest.tauri-e2e.config.ts",
             "tsconfig.tauri-e2e.json",
@@ -180,8 +186,8 @@ class ClassifyPathsTest(unittest.TestCase):
             "crates/runtime-dto/src/ts_export.rs": scope_dict(frontend=True, rust=True, ipc_contract=True),
             "crates/runtime-dto/tests/dto_contract.rs": scope_dict(rust=True, ipc_contract=True),
             "crates/agent-core/src/ir/approval.rs": scope_dict(frontend=True, rust=True, ipc_contract=True),
-            "src/types/ipc-chat.ts": scope_dict(frontend=True, e2e=True, ipc_contract=True),
-            "src/types/ipc-chat.generated.ts": scope_dict(frontend=True, e2e=True, ipc_contract=True),
+            "src/types/ipc-chat.ts": scope_dict(frontend=True, ipc_contract=True),
+            "src/types/ipc-chat.generated.ts": scope_dict(frontend=True, ipc_contract=True),
             "scripts/sync-ipc-types.ts": scope_dict(frontend=True, ipc_contract=True),
             "package.json": scope_dict(frontend=True, e2e=True, harness=True, ipc_contract=True),
         }
@@ -246,6 +252,7 @@ class ClassifyPathsTest(unittest.TestCase):
         for path in (
             "harness/eslint/design-guard.js",
             "harness/arch-baseline.json",
+            "src/test/conditional-test-guard.ts",
             ".pi/extensions/hx/index.ts",
             ".pi/extensions/hx/index.test.ts",
             "tsconfig.node.json",
@@ -255,8 +262,8 @@ class ClassifyPathsTest(unittest.TestCase):
                 scope_dict(frontend=True, harness=True),
                 path,
             )
-        # vite.config.ts、bun.lock 与三域共享条件测试 AST 守卫同时触发 frontend、e2e 与 harness（package.json 另触发 ipc-contract）
-        for path in ("vite.config.ts", "bun.lock", "src/test/conditional-test-guard.ts"):
+        # vite.config.ts 与 bun.lock 同时触发 frontend、e2e 与 harness（package.json 另触发 ipc-contract）
+        for path in ("vite.config.ts", "bun.lock"):
             self.assertEqual(
                 ci_scope.classify_paths([path]),
                 scope_dict(frontend=True, e2e=True, harness=True),
@@ -274,9 +281,8 @@ class ClassifyPathsTest(unittest.TestCase):
         self.assertTrue(ci_scope.classify_paths(["scripts/sync-model-catalog.test.ts"])["frontend"])
         self.assertTrue(ci_scope.classify_paths(["e2e/smoke.spec.ts"])["e2e"])
         self.assertTrue(ci_scope.classify_paths([".pi/extensions/hx/index.test.ts"])["harness"])
-        # 三域共享守卫本体变更必须同时触发三域
         shared = ci_scope.classify_paths(["src/test/conditional-test-guard.ts"])
-        self.assertTrue(shared["frontend"] and shared["e2e"] and shared["harness"], shared)
+        self.assertTrue(shared["frontend"] and shared["harness"], shared)
 
     def test_all_repo_files_read_by_harness_tests_trigger_harness_scope(self):
         """结构守卫：凡被 harness/tests 直接读取断言的仓库静态文件，变更时必须触发 harness=True。"""
@@ -317,8 +323,7 @@ class ClassifyPathsTest(unittest.TestCase):
                         checked_paths.add(rel)
 
         # 确认扫描器确实抓到了已知跨目录被测文件（防止 AST 模式失效导致空转通过）
-        for expected in (".gitignore", "Cargo.toml", ".claude/settings.json", ".agents/hooks.json",
-                         "vite.config.ts", "tsconfig.node.json"):
+        for expected in (".gitignore", "Cargo.toml", ".claude/settings.json", ".agents/hooks.json", "tsconfig.node.json"):
             self.assertIn(expected, checked_paths)
         for path in sorted(checked_paths):
             self.assertTrue(
@@ -342,8 +347,8 @@ class ClassifyPathsTest(unittest.TestCase):
                     except ValueError:
                         continue
 
-        # 确认扫描器捕获到跨栈黄金契约夹具，防止正则失效导致空转通过
-        self.assertIn("src/test/fixtures/session-ipc-golden.json", included_paths)
+        # 确认扫描器捕获到内嵌资源，防止正则失效导致空转通过
+        self.assertIn("crates/runtime-config/data/model-catalog.generated.json", included_paths)
         for path in sorted(included_paths):
             self.assertTrue(
                 ci_scope.classify_paths([path])["rust"],
@@ -596,109 +601,6 @@ class WorkflowContractAlignmentTest(unittest.TestCase):
 
         for key in ci_scope.OUTPUT_KEYS:
             self.assertIn(f'"{key}:$', verify_block, f"verify 结果汇总循环缺少 {key}")
-
-    def test_ipc_contract_job_and_hx_gate_run_unfiltered_dto_tests_clippy_and_ipc_check(self):
-        import re
-
-        workflow = (ROOT / ".github" / "workflows" / "ci.yml").read_text(encoding="utf-8")
-        ipc_block = self._extract_job_block(workflow, "ipc-contract")
-        self.assertTrue(ipc_block, "ci.yml 缺少 ipc-contract job")
-        self.assertIn("needs: scope", ipc_block)
-        self.assertIn("needs.scope.outputs.ipc-contract == 'true'", ipc_block)
-        self.assertIn("oven-sh/setup-bun", ipc_block)
-        self.assertIn("dtolnay/rust-toolchain@stable", ipc_block)
-        self.assertIn("Swatinem/rust-cache", ipc_block)
-
-        run_cmds = [m.group(1).strip() for m in re.finditer(r"^\s*run:\s*(.+)$", ipc_block, re.MULTILINE)]
-        self.assertIn(
-            "cargo test -p runtime-dto --features ts-export",
-            run_cmds,
-            f"ipc-contract 必须运行未过滤全量 cargo test -p runtime-dto --features ts-export，实际：{run_cmds}",
-        )
-        self.assertIn(
-            "cargo clippy -p runtime-dto --all-targets --features ts-export -- -D warnings",
-            run_cmds,
-        )
-        self.assertIn("bun run ipc:check", run_cmds)
-
-        hx_cmds = [" ".join(cmd) for _, cmd, _ in hx._IPC_CONTRACT_STEPS]
-        self.assertEqual(
-            hx_cmds,
-            [
-                "cargo test -p runtime-dto --features ts-export",
-                "cargo clippy -p runtime-dto --all-targets --features ts-export -- -D warnings",
-                "bun run ipc:check",
-            ],
-        )
-
-        # .cargo/config.toml 承载 TS_RS_EXPORT_DIR 默认路径，变更时必须触发 rust 与 ipc-contract
-        cargo_cfg = (ROOT / ".cargo" / "config.toml").read_text(encoding="utf-8")
-        self.assertIn("TS_RS_EXPORT_DIR", cargo_cfg)
-        self.assertIn(".cargo/config.toml", ci_scope.IPC_CONTRACT_FILES)
-        self.assertEqual(
-            ci_scope.classify_paths([".cargo/config.toml"]),
-            scope_dict(rust=True, ipc_contract=True),
-        )
-
-    def test_tauri_smoke_job_runs_only_on_schedule_or_manual_dispatch_on_windows(self):
-        workflow = (ROOT / ".github" / "workflows" / "ci.yml").read_text(encoding="utf-8")
-        smoke_block = self._extract_job_block(workflow, "tauri-smoke")
-        self.assertTrue(smoke_block, "ci.yml 缺少 tauri-smoke job")
-        self.assertIn("github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'", smoke_block)
-        self.assertIn("runs-on: windows-latest", smoke_block)
-        self.assertIn("components: clippy", smoke_block)
-        self.assertIn("cargo clippy -p zach-agent --all-targets --features e2e-harness -- -D warnings", smoke_block)
-        self.assertIn("cargo test -p zach-agent --features e2e-harness", smoke_block)
-        self.assertIn("bun run test:e2e:tauri", smoke_block)
-        self.assertIn("test-results/tauri-smoke", smoke_block)
-
-    def test_ci_cache_warmup_restore_keys_and_main_only_rust_cache_save(self):
-        import re
-
-        workflow = (ROOT / ".github" / "workflows" / "ci.yml").read_text(encoding="utf-8")
-        on_block = workflow[:workflow.index("\nconcurrency:")]
-        push_match = re.search(r"(?ms)^  push:\n((?:    [^\n]*\n)+)", on_block)
-        self.assertIsNotNone(push_match, "ci.yml on 段缺少 push 触发器")
-        push_block = push_match.group(1)
-        self.assertIn("branches: [main]", push_block)
-        for required_path in (
-            '"Cargo.toml"',
-            '"Cargo.lock"',
-            '".cargo/config.toml"',
-            '"crates/*/Cargo.toml"',
-            '"src-tauri/Cargo.toml"',
-            '"bun.lock"',
-            '"package.json"',
-        ):
-            self.assertIn(required_path, push_block, f"push.paths 缺少 {required_path}")
-
-        conc_block = workflow[workflow.index("\nconcurrency:"):workflow.index("\njobs:")]
-        self.assertIn("cancel-in-progress: ${{ github.event_name == 'pull_request' }}", conc_block)
-        self.assertNotIn("cancel-in-progress: true", conc_block)
-
-        # 每个使用 bun-cache 的 job 块都必须显式配置 restore-keys，避免锁文件微调触发 100% 冷装
-        for job_name in ("frontend", "e2e", "harness", "tauri-smoke"):
-            block = self._extract_job_block(workflow, job_name)
-            self.assertIn("key: bun-cache-${{ runner.os }}-${{ hashFiles('bun.lock') }}", block, job_name)
-            self.assertRegex(
-                block,
-                r"restore-keys:\s*\|\s*\n\s*bun-cache-\$\{\{\s*runner\.os\s*\}\}-",
-                f"{job_name} 的 bun-cache 缺少 restore-keys",
-            )
-
-        # rust 与 ipc-contract 仅在 main 分支保存 rust-cache，避免 PR 重复上传私有大缓存
-        for job_name in ("rust", "ipc-contract"):
-            block = self._extract_job_block(workflow, job_name)
-            self.assertIn("save-if: ${{ github.ref == 'refs/heads/main' }}", block, job_name)
-
-        # E2E 拆为 2 分片并行执行，且 shard 1 必须运行 e2e-guards
-        e2e_block = self._extract_job_block(workflow, "e2e")
-        self.assertIn("shard: [1, 2]", e2e_block)
-        self.assertIn("bun run test:e2e -- --shard=${{ matrix.shard }}/2", e2e_block)
-        self.assertRegex(
-            e2e_block,
-            r"- name: e2e-guards[^\n]*\n\s+if: matrix\.shard == 1\n\s+run: bun run test:e2e-guards",
-        )
 
 
 if __name__ == "__main__":

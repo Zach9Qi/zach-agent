@@ -33,6 +33,7 @@ FRONTEND_UNIT_ONLY_PREFIXES = ("e2e-tauri/",)
 FRONTEND_UNIT_ONLY_FILES = frozenset({
     "vitest.config.ts",
     "vitest.tauri-e2e.config.ts",
+    "tsconfig.json",
     "tsconfig.tauri-e2e.json",
     "src/test/setup.ts",
     "docs/design/tokens.md",
@@ -41,6 +42,7 @@ FRONTEND_UNIT_ONLY_FILES = frozenset({
 })
 FRONTEND_UNIT_ONLY_GLOBS = (
     "vitest.config.*",
+    "eslint.config.*",
     "scripts/*.ts",
     "scripts/*.mts",
     "scripts/*.cts",
@@ -49,7 +51,7 @@ FRONTEND_UNIT_ONLY_GLOBS = (
     "scripts/*.cjs",
     "scripts/*.json",
 )
-# 仅影响 Playwright E2E，不需要重跑 Vitest 全量单测（e2e/tauri-mock.ts 与 e2e/screenshot*.ts 除外，前者受单测扫描、后者由 Vitest 守卫校验）。
+# 仅影响 Playwright E2E，不需要重跑 Vitest 全量单测（e2e/tauri-mock.ts 与 e2e/screenshot.ts 除外，受单测或构建共享）。
 E2E_ONLY_PREFIXES = ("e2e/",)
 E2E_ONLY_FILES = frozenset({"tsconfig.e2e.json"})
 E2E_ONLY_GLOBS = ("playwright.config.*",)
@@ -57,17 +59,15 @@ E2E_ONLY_GLOBS = ("playwright.config.*",)
 BOTH_FE_E2E_FILES = frozenset({
     "e2e/tauri-mock.ts",
     "e2e/screenshot.ts",
-    "e2e/screenshot.test.ts",
     "index.html",
     "bunfig.toml",
 })
 BOTH_FE_E2E_GLOBS = (
-    "tsconfig*.json",
     "vite.config.*",
-    "eslint.config.*",
     "postcss.config.*",
     "tailwind.config.*",
 )
+BOTH_FE_E2E_PREFIXES = ("public/",)
 
 RUST_PREFIXES = ("crates/", "src-tauri/", ".cargo/")
 RUST_FILES = frozenset({
@@ -91,15 +91,18 @@ BOTH_RS_FE_UNIT_FILES = frozenset({
     "crates/runtime-config/src/provider_presets.rs",
     "crates/runtime-config/src/model_catalog.rs",
 })
-# 本地 ESLint 插件、.pi/extensions/ TS 扩展、架构棘轮基线与 node tsconfig 同时受前端单测与 harness 约束（不触发 E2E）。
+# 本地 ESLint 插件、.pi/extensions/ TS 扩展、架构棘轮基线、条件测试守卫与 node tsconfig 同时受前端单测与 harness 约束（不触发 E2E）。
 BOTH_FE_HARNESS_PREFIXES = ("harness/eslint/", ".pi/extensions/")
-BOTH_FE_HARNESS_FILES = frozenset({"tsconfig.node.json", "harness/arch-baseline.json"})
-# vite.config.ts、package.json、bun.lock 与三域共享条件测试 AST 守卫同时影响前端、E2E 与 harness 测试。
+BOTH_FE_HARNESS_FILES = frozenset({
+    "tsconfig.node.json",
+    "harness/arch-baseline.json",
+    "src/test/conditional-test-guard.ts",
+})
+# vite.config.ts、package.json、bun.lock 同时影响前端、E2E 与 harness 测试。
 BOTH_FE_E2E_HARNESS_FILES = frozenset({
     "vite.config.ts",
     "package.json",
     "bun.lock",
-    "src/test/conditional-test-guard.ts",
 })
 # 根 Cargo.toml 与 clippy.toml 同时受 Rust 构建与 harness 自测约束。
 BOTH_RS_HARNESS_FILES = frozenset({"Cargo.toml", "clippy.toml"})
@@ -121,7 +124,8 @@ IPC_CONTRACT_PREFIXES = (
 HARNESS_PREFIXES = ("harness/", ".githooks/", ".claude/", ".agents/", ".pi/", ".github/")
 HARNESS_FILES = frozenset({"AGENTS.md", "CLAUDE.md", ".gitignore"})
 
-# 本地 hx gate 定向 E2E 提醒映射（H-061 / H-062）：按路径分类提示推 PR 前需补跑的 Playwright 用例。
+# 本地 hx gate 定向 E2E 提醒与 PR CI E2E 精准触发白名单：
+# 仅命中浏览器几何/布局/滚动/样式/顶层壳层路径时在 PR CI 运行 Playwright E2E，常规业务逻辑/文案/单测只跑 Vitest。
 E2E_HINT_ORDER = (
     "e2e/smoke.spec.ts",
     "e2e/step-timeline.spec.ts",
@@ -136,7 +140,7 @@ E2E_SMOKE_FILES = frozenset({
     "src/features/settings/SettingsView.tsx",
     "src/styles.css",
 })
-E2E_SMOKE_PREFIXES = ("src/features/right-pane/", "src/styles/")
+E2E_SMOKE_PREFIXES = ("src/features/right-pane/", "src/features/window-chrome/", "src/styles/")
 E2E_TIMELINE_PREFIXES = ("src/features/chat/timeline/",)
 E2E_CHAT_SCROLL_FILES = frozenset({
     "src/app/App.tsx",
@@ -149,7 +153,9 @@ E2E_CHAT_SCROLL_FILES = frozenset({
     "src/lib/ui/use-stick-to-bottom.ts",
     "src/lib/ui/scrollbar-activity.ts",
 })
-E2E_CHAT_SCROLL_PREFIXES = ("src/styles/",)
+E2E_CHAT_SCROLL_PREFIXES = ("src/styles/", "src/features/chat/message/")
+E2E_TRIGGER_FILES = E2E_SMOKE_FILES | E2E_CHAT_SCROLL_FILES
+E2E_TRIGGER_PREFIXES = E2E_SMOKE_PREFIXES + E2E_TIMELINE_PREFIXES + E2E_CHAT_SCROLL_PREFIXES
 
 
 def _normalize(path: str) -> str:
@@ -226,7 +232,7 @@ def classify_paths(paths: list[str]) -> dict[str, bool]:
             scope["rust"] = True
             scope["harness"] = True
             continue
-        if p in BOTH_FE_E2E_FILES:
+        if p in BOTH_FE_E2E_FILES or p.startswith(BOTH_FE_E2E_PREFIXES) or _matches_any_glob(p, BOTH_FE_E2E_GLOBS):
             scope["frontend"] = True
             scope["e2e"] = True
             continue
@@ -242,9 +248,10 @@ def classify_paths(paths: list[str]) -> dict[str, bool]:
             scope["frontend"] = True
             continue
         matched = False
-        if p.startswith(FRONTEND_PREFIXES) or _matches_any_glob(p, BOTH_FE_E2E_GLOBS):
+        if p.startswith(FRONTEND_PREFIXES):
             scope["frontend"] = True
-            scope["e2e"] = True
+            if (not _is_non_runtime_src(p)) and (p in E2E_TRIGGER_FILES or p.startswith(E2E_TRIGGER_PREFIXES)):
+                scope["e2e"] = True
             matched = True
         if p in RUST_FILES or p.startswith(RUST_PREFIXES):
             scope["rust"] = True
