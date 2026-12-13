@@ -7,15 +7,8 @@ import { findEdgeEnabledIndex } from "@/lib/ui/option-navigation";
 import { useAutoResizeTextarea } from "@/lib/ui/use-auto-resize-textarea";
 import type { SettingsTabId } from "@/types/ui-navigation";
 
-import {
-  ComposerAttachmentStrip,
-  ImageReferencePopover,
-} from "../attachments/AttachmentViews";
-import {
-  collectSessionAttachments,
-  MAX_IMAGES_PER_MESSAGE,
-  pruneRemovedReferencedIds,
-} from "../attachments/image-attachments";
+import { ComposerAttachmentStrip } from "../attachments/AttachmentViews";
+import { MAX_IMAGES_PER_MESSAGE } from "../attachments/image-attachments";
 import { useComposerAttachments } from "../attachments/use-composer-attachments";
 import type {
   ChatApprovalModeSlice,
@@ -108,7 +101,6 @@ export function ChatComposer({
   const fileInputRef = useRef<HTMLInputElement>(null);
   const handledFocusSignalRef = useRef(focusComposerSignal);
   const menuId = useId();
-  const mentionMenuId = useId();
 
   const [dismissedMenuKey, setDismissedMenuKey] = useState<string | null>(null);
   const [highlightedId, setHighlightedId] = useState<SlashCommandId | null>(null);
@@ -200,16 +192,13 @@ export function ChatComposer({
 
   const baseComposerReady = isDesktop && !isComposerBusy;
 
-  const sessionAttachments = useMemo(() => collectSessionAttachments(messages), [messages]);
   const img = useComposerAttachments({
     sessionKey,
     isDesktop,
     active,
     disabled: isComposerBusy,
-    slashMenuOpen: menuOpen,
     draft,
     runtimeStatus: runtime.status,
-    sessionAttachments,
     textareaRef,
     onDraftChange: conversation.onDraftChange,
   });
@@ -228,9 +217,6 @@ export function ChatComposer({
       commandId,
       text: "",
       ...(draft.attachments?.length ? { attachments: draft.attachments } : {}),
-      ...(draft.referencedAttachmentIds?.length
-        ? { referencedAttachmentIds: draft.referencedAttachmentIds }
-        : {}),
     });
     textareaRef.current?.focus();
   }
@@ -241,30 +227,13 @@ export function ChatComposer({
     conversation.onDraftChange({
       ...plainDraft(draft.text),
       ...(draft.attachments?.length ? { attachments: draft.attachments } : {}),
-      ...(draft.referencedAttachmentIds?.length
-        ? { referencedAttachmentIds: draft.referencedAttachmentIds }
-        : {}),
     });
     textareaRef.current?.focus();
   }
 
   function handleTextChange(nextText: string) {
     setDismissedMenuKey(null);
-    const prunedRefs = pruneRemovedReferencedIds(
-      nextText,
-      draft.referencedAttachmentIds,
-      sessionAttachments,
-    );
-    const baseDraft =
-      prunedRefs === draft.referencedAttachmentIds
-        ? draft
-        : {
-            commandId: draft.commandId,
-            text: draft.text,
-            ...(draft.attachments?.length ? { attachments: draft.attachments } : {}),
-            ...(prunedRefs ? { referencedAttachmentIds: prunedRefs } : {}),
-          };
-    conversation.onDraftChange(applyComposerTextChange(baseDraft, nextText));
+    conversation.onDraftChange(applyComposerTextChange(draft, nextText));
   }
 
   function submitDraft() {
@@ -279,7 +248,6 @@ export function ChatComposer({
   }
 
   function handleKeyDown(event: KeyboardEvent<HTMLTextAreaElement>) {
-    if (img.handleMentionKeyDown(event)) return;
     if (isApprovalModeCycleShortcut(event)) {
       if (menuOpen) {
         event.preventDefault();
@@ -420,18 +388,6 @@ export function ChatComposer({
         }}
       />
 
-      <ImageReferencePopover
-        open={img.mentionOpen}
-        menuId={mentionMenuId}
-        anchorRef={anchorRef}
-        dismissAnchorRef={textareaRef}
-        candidates={img.mentionCandidates}
-        highlightedIndex={img.mentionHighlightIdx}
-        onHighlight={img.setMentionHighlightIdx}
-        onSelect={img.selectMentionCandidate}
-        onDismiss={img.dismissMention}
-      />
-
       <form
         onSubmit={handleSubmit}
         onDragOver={img.handleDragOver}
@@ -444,7 +400,6 @@ export function ChatComposer({
       >
         <ComposerAttachmentStrip
           items={img.pendingAttachments}
-          startSeqNo={img.nextSeqNo}
           error={img.attachmentError}
           onInsertRef={img.handleInsertPendingRef}
           onRemove={img.handleRemovePending}
@@ -486,16 +441,11 @@ export function ChatComposer({
         <textarea
           ref={textareaRef}
           aria-label="输入消息"
-          aria-controls={menuOpen ? menuId : img.mentionOpen ? mentionMenuId : undefined}
+          aria-controls={menuOpen ? menuId : undefined}
           aria-activedescendant={activeDescendantId}
           rows={1}
           value={draft.text}
-          onChange={(event) => {
-            handleTextChange(event.target.value);
-            img.applyTextCursorUpdate(event.currentTarget);
-          }}
-          onClick={(event) => img.syncCursorPosition(event.currentTarget)}
-          onKeyUp={img.handleCursorKeyUp}
+          onChange={(event) => handleTextChange(event.target.value)}
           onPaste={img.handlePaste}
           onKeyDown={handleKeyDown}
           placeholder={placeholder}

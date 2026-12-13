@@ -455,7 +455,7 @@ describe("useChatStreamRunner 锚点与终态时间对齐", () => {
     expect(assistant?.steps?.[0]?.toolCalls[0]?.liveOutput?.text).toBe("line-2\n");
   });
 
-  it("纯图与历史引用发送透传 attachments/referencedAttachmentIds，并在 onAck 回填权威附件到乐观消息与终态快照", async () => {
+  it("纯图发送透传 attachments（不含 referencedAttachmentIds），并在 onAck 回填权威附件到乐观消息与终态快照", async () => {
     const ackAttachment = {
       id: "att-new-1",
       seqNo: 2,
@@ -526,7 +526,6 @@ describe("useChatStreamRunner 锚点与终态时间对齐", () => {
               previewUrl: "data:image/png;base64,AAAA",
             },
           ],
-          referencedAttachmentIds: ["att-old-1"],
         }),
         countUserMessages: () => 1,
         activeModel: "claude-sonnet-4-5",
@@ -552,8 +551,8 @@ describe("useChatStreamRunner 锚点与终态时间对齐", () => {
       sessionId: "sess-img",
       content: "",
       attachments: [{ filename: "clip.png", mediaType: "image/png", base64Data: "AAAA" }],
-      referencedAttachmentIds: ["att-old-1"],
     });
+    expect(capturedInput).not.toHaveProperty("referencedAttachmentIds");
     expect(applyRunAccepted).toHaveBeenCalledWith(
       expect.objectContaining({
         ackSessionId: "sess-img",

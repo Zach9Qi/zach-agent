@@ -65,7 +65,7 @@ describe("AttachmentProvider 缩略图缓存淘汰与重新拉取", () => {
       </AttachmentProvider>,
     );
 
-    const firstBtn = screen.getByRole("button", { name: "查看图片 #1 shot-0.png" });
+    const firstBtn = screen.getByRole("button", { name: "查看图 1" });
     const triggerVisible = (el: Element, isIntersecting: boolean) => {
       const cb = observers.get(el);
       cb?.([{ target: el, isIntersecting } as IntersectionObserverEntry]);
@@ -73,21 +73,21 @@ describe("AttachmentProvider 缩略图缓存淘汰与重新拉取", () => {
 
     // 1. 第 1 张进入视口加载并显示图片，随后滚出视口
     act(() => triggerVisible(firstBtn, true));
-    await waitFor(() => expect(screen.getByRole("img", { name: "shot-0.png" })).toBeInTheDocument());
+    await waitFor(() => expect(screen.getByRole("img", { name: "图 1" })).toBeInTheDocument());
     act(() => triggerVisible(firstBtn, false));
 
     // 2. 其余 64 张依次进入视口加载，将第 1 张从 64 槽缓存淘汰
     for (let i = 1; i < 65; i += 1) {
-      const btn = screen.getByRole("button", { name: `查看图片 #${i + 1} shot-${i}.png` });
+      const btn = screen.getByRole("button", { name: `查看图 ${i + 1}` });
       act(() => triggerVisible(btn, true));
     }
-    await waitFor(() => expect(screen.queryByRole("img", { name: "shot-0.png" })).toBeNull());
+    await waitFor(() => expect(screen.queryByRole("img", { name: "图 1" })).toBeNull());
     const callsBeforeReenter = mockedGet.mock.calls.filter(([req]) => req.attachmentId === "att-0").length;
     expect(callsBeforeReenter).toBe(1);
 
     // 3. 第 1 张重新滚入视口时自动重新拉取并恢复显示，且不会与邻项循环淘汰
     act(() => triggerVisible(firstBtn, true));
-    await waitFor(() => expect(screen.getByRole("img", { name: "shot-0.png" })).toBeInTheDocument());
+    await waitFor(() => expect(screen.getByRole("img", { name: "图 1" })).toBeInTheDocument());
     expect(mockedGet.mock.calls.filter(([req]) => req.attachmentId === "att-0")).toHaveLength(2);
   });
 
@@ -107,11 +107,11 @@ describe("AttachmentProvider 缩略图缓存淘汰与重新拉取", () => {
     );
 
     await waitFor(() => expect(screen.getAllByRole("img")).toHaveLength(64));
-    expect(screen.queryByRole("img", { name: "shot-0.png" })).toBeNull();
+    expect(screen.queryByRole("img", { name: "图 1" })).toBeNull();
     expect(mockedGet.mock.calls.filter(([req]) => req.attachmentId === "att-0")).toHaveLength(1);
 
-    await user.hover(screen.getByRole("button", { name: "查看图片 #1 shot-0.png" }));
-    await waitFor(() => expect(screen.getByRole("img", { name: "shot-0.png" })).toBeInTheDocument());
+    await user.hover(screen.getByRole("button", { name: "查看图 1" }));
+    await waitFor(() => expect(screen.getByRole("img", { name: "图 1" })).toBeInTheDocument());
     expect(mockedGet.mock.calls.filter(([req]) => req.attachmentId === "att-0")).toHaveLength(2);
   });
 });
