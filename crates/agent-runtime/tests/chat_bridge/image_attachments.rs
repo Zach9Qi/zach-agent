@@ -1659,6 +1659,8 @@ async fn step0_handover_avoids_reread_and_step1_rereads_and_rejects_tool_image_o
             "read",
             &serde_json::json!({ "path": "tool_sample.png" }),
         )),
+        // 哨兵回复：若 step 1 未拦截则会真实打到上游并消费本回复而使测试失败
+        MockReply::sse(anthropic_sse_text("SENTINEL_MUST_NOT_BE_REACHED")),
     ])
     .await;
 
@@ -1737,7 +1739,8 @@ async fn step0_handover_avoids_reread_and_step1_rereads_and_rejects_tool_image_o
         "preflight(+1)、step 0 一次性移交(+0)、step >= 1 无跨步缓存重读(+2) 合计应为 3 次"
     );
 
-    // Turn 3: 写入 10 张图，此时活跃图累计为 turn1(1) + turn2(1) + turn2工具图(1) + pad10(10) = 13 张
+    // Turn 3: 写入 10 张图；因 Turn 2 正常以 Assistant 收尾，其旧工具图在后续轮次会被 micro_prune 折叠，
+    // 故活跃用户图累计为 turn1(1) + turn2(1) + pad10(10) = 12 张
     let pad_10: Vec<ImageAttachmentInput> = (0..10)
         .map(|i| sample_png_input(&format!("pad-a-{i}.png")))
         .collect();
@@ -1756,8 +1759,8 @@ async fn step0_handover_avoids_reread_and_step1_rereads_and_rejects_tool_image_o
         .unwrap();
     let _ = cap3.wait_finished().await;
 
-    // Turn 4: 再发 7 张 => preflight 计 12+7=19 张通过，step 0 计 13+7=20 张通过并调用 read 读第 21 张图 => step 1 显式拒收
-    let pad_7: Vec<ImageAttachmentInput> = (0..7)
+    // Turn 4: 再发 8 张 => preflight 与 step 0 均恰好计 12+8=20 张通过并调用 read 读第 21 张图 => step 1 显式拒收
+    let pad_8: Vec<ImageAttachmentInput> = (0..8)
         .map(|i| sample_png_input(&format!("pad-b-{i}.png")))
         .collect();
     let (sink4, cap4) = capture_channel(Some(Arc::clone(&runtime)));
@@ -1766,7 +1769,7 @@ async fn step0_handover_avoids_reread_and_step1_rereads_and_rejects_tool_image_o
             SendMessageInput {
                 session_id: Some(ack1.session_id),
                 content: "补足20张再让工具多读第21张".into(),
-                attachments: pad_7,
+                attachments: pad_8,
                 ..Default::default()
             },
             sink4,
@@ -1774,19 +1777,190 @@ async fn step0_handover_avoids_reread_and_step1_rereads_and_rejects_tool_image_o
         .await
         .expect("恰好20张应通过 step 0 预检");
     let ev4 = cap4.wait_finished().await;
-    assert!(
-        matches!(
-            &ev4.last().unwrap().event,
-            ChatStreamEvent::RunFinished {
-                outcome: RunFinishedOutcomeDto::Failed,
-                ..
-            }
+    match &ev4.last().unwrap().event {
+        ChatStreamEvent::RunFinished {
+            outcome: RunFinishedOutcomeDto::Failed,
+            error: Some(err),
+            ..
+        } => {
+            assert_eq!(
+                err.code,
+                IpcErrorCode::InvalidInput,
+                "step 1 超限必须返回 InvalidInput，实际：{err:?}"
+            );
+            assert!(
+                err.message.contains("21"),
+                "step 1 超限错误信息必须说明达到 21 张上限，实际：{}",
+                err.message
+            );
+        }
+        other => panic!(
+            "step 1 工具返回第 21 张图超出预算必须显式 Failed(InvalidInput)，实际：{other:?}"
         ),
-        "step 1 工具返回第 21 张图超出预算必须显式 Failed 而非静默淘汰历史图"
-    );
+    }
     assert_eq!(
         recorded.lock().unwrap().len(),
         5,
-        "Turn1(1) + Turn2(2) + Turn3(1) + Turn4 step0(1)，step 1 在拦截后不得再发上游请求"
+        "Turn1(1) + Turn2(2) + Turn3(1) + Turn4 step0(1)，step 1 在拦截后绝不消费第 6 条哨兵回复"
+    );
+}
+
+#[tokio::test]
+async fn unclosed_trailing_tool_image_after_failure_is_counted_in_next_turn_preflight() {
+    use super::support::sse_redacted_then_tool_use;
+
+    let tmp = temp_dir("img-preflight-trailing-tool");
+    let ws = tmp.workspace("repo");
+    std::fs::write(
+        ws.join("tool_sample.png"),
+        decode_base64_strict(VALID_1X1_PNG_B64).unwrap(),
+    )
+    .unwrap();
+
+    let storage = Arc::new(InMemoryStorage::new());
+    let driver = Arc::new(MemoryDriver::default());
+    let creds = Arc::new(TestCredentialStore::with_driver(
+        "img-trailing-tool",
+        driver,
+    ));
+    let (base_url, recorded) = spawn_http_server(vec![
+        // Turn 1 (10张) + Turn 2 (9张)
+        MockReply::sse(anthropic_sse_text("前10张已存")),
+        MockReply::sse(anthropic_sse_text("19张已存")),
+        // Turn 3 (step 0 调用 read 返回 LocalFile 工具图，step 1 上游 400 失败使末尾停留在未闭合 Role::Tool)
+        MockReply::sse(sse_redacted_then_tool_use(
+            "tu_trailing",
+            "read",
+            &serde_json::json!({ "path": "tool_sample.png" }),
+        )),
+        MockReply::Error {
+            status: 400,
+            body: r#"{"type":"error","error":{"type":"invalid_request_error","message":"downstream aborted"}}"#.into(),
+        },
+        // 哨兵回复：Turn 4 同步拒收绝不能发起第 5 次 HTTP 请求
+        MockReply::sse(anthropic_sse_text("PREFLIGHT_SHOULD_BLOCK")),
+    ])
+    .await;
+
+    let runtime = Arc::new(
+        ChatRuntime::with_components(tmp.config_dir(), creds, no_proxy_client())
+            .unwrap()
+            .with_storage(Arc::clone(&storage) as Arc<dyn Storage>),
+    );
+    runtime
+        .save_provider_profile(anthropic_profile_input(
+            TEST_MODEL,
+            base_url,
+            AuthModeDto::ApiKey,
+            Some(SecretString::new("sk-ant-valid-trailing-tool")),
+            false,
+        ))
+        .await
+        .unwrap();
+
+    let seed_10: Vec<ImageAttachmentInput> = (0..10)
+        .map(|i| sample_png_input(&format!("seed-a-{i}.png")))
+        .collect();
+    let (s1, c1) = capture_channel(Some(Arc::clone(&runtime)));
+    let ack1 = runtime
+        .send_message(
+            SendMessageInput {
+                session_id: None,
+                content: "写入10张".into(),
+                workspace_root: Some(ws.to_string_lossy().into_owned()),
+                attachments: seed_10,
+                ..Default::default()
+            },
+            s1,
+        )
+        .await
+        .unwrap();
+    let _ = c1.wait_finished().await;
+
+    let seed_9: Vec<ImageAttachmentInput> = (0..9)
+        .map(|i| sample_png_input(&format!("seed-b-{i}.png")))
+        .collect();
+    let (s2, c2) = capture_channel(Some(Arc::clone(&runtime)));
+    runtime
+        .send_message(
+            SendMessageInput {
+                session_id: Some(ack1.session_id.clone()),
+                content: "补足19张".into(),
+                attachments: seed_9,
+                ..Default::default()
+            },
+            s2,
+        )
+        .await
+        .unwrap();
+    let _ = c2.wait_finished().await;
+
+    let (s3, c3) = capture_channel(Some(Arc::clone(&runtime)));
+    runtime
+        .send_message(
+            SendMessageInput {
+                session_id: Some(ack1.session_id.clone()),
+                content: "读工具图后失败中断".into(),
+                ..Default::default()
+            },
+            s3,
+        )
+        .await
+        .unwrap();
+    let ev3 = c3.wait_finished().await;
+    assert!(matches!(
+        &ev3.last().unwrap().event,
+        ChatStreamEvent::RunFinished {
+            outcome: RunFinishedOutcomeDto::Failed,
+            ..
+        }
+    ));
+
+    let msg_count_before = storage.load_messages(&ack1.session_id).await.unwrap().len();
+    let att_count_before = storage
+        .list_session_attachments(&ack1.session_id)
+        .await
+        .unwrap()
+        .len();
+    assert_eq!(att_count_before, 19);
+
+    // Turn 4: 历史已有 19 张 User 图 + 1 张尾部未闭合活跃 Role::Tool 图 = 20 张；再发 1 张必须同步拒收且零脏消息
+    let (s4, _c4) = capture_channel(Some(Arc::clone(&runtime)));
+    let err = runtime
+        .send_message(
+            SendMessageInput {
+                session_id: Some(ack1.session_id.clone()),
+                content: "再发1张应触发preflight拒收".into(),
+                attachments: vec![sample_png_input("overflow-after-tool.png")],
+                ..Default::default()
+            },
+            s4,
+        )
+        .await
+        .expect_err("尾部未闭合活跃工具图占用名额后，再发新图超限必须由 preflight 同步拒收");
+    assert_eq!(err.code, IpcErrorCode::InvalidInput);
+    assert!(
+        err.message.contains("21"),
+        "应明确包含含未闭合工具图在内的 21 张总数提示，实际：{}",
+        err.message
+    );
+    assert_eq!(
+        storage.load_messages(&ack1.session_id).await.unwrap().len(),
+        msg_count_before,
+        "preflight 同步拒收绝不得写入脏用户消息"
+    );
+    assert_eq!(
+        storage
+            .list_session_attachments(&ack1.session_id)
+            .await
+            .unwrap()
+            .len(),
+        att_count_before,
+        "preflight 同步拒收绝不得落盘新附件"
+    );
+    assert_eq!(
+        recorded.lock().unwrap().len(),
+        4,
+        "Turn 4 同步拒收不得消耗第 5 条哨兵 HTTP 回复"
     );
 }

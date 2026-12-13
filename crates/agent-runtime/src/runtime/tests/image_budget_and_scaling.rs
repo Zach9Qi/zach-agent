@@ -8,13 +8,14 @@ use std::sync::{Arc, Mutex};
 
 use agent_core::{
     ApprovalMode, AttachmentCleanupReport, AttachmentContent, AttachmentMessageBuilder,
-    CompactionRecord, ContentBlock, CoreError, FileSnapshotRecord, Hook, ImageFormat, ImageSource,
-    Message, ModelRequest, NewAttachment, ProtocolKind, Role, SessionAttachmentRecord,
-    SessionRecord, Storage, StoredMessage, ToolImageRef, ToolResultContent, TraceEntry,
-    TurnOutcomeRecord, inspect_image_bytes,
+    CompactionRecord, ContentBlock, Context, ContextInput, CoreError, FileSnapshotRecord, Hook,
+    ImageFormat, ImageSource, Message, ModelRequest, NewAttachment, ProtocolKind, Role,
+    SessionAttachmentRecord, SessionRecord, Storage, StoredMessage, ToolImageRef,
+    ToolResultContent, TraceEntry, TurnOutcomeRecord, inspect_image_bytes,
 };
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
+use context_manager::ContextManagerPlugin;
 use image::codecs::gif::{GifEncoder, Repeat};
 use image::codecs::jpeg::JpegEncoder;
 use image::{Delay, DynamicImage, Frame, Rgb, RgbImage, Rgba, RgbaImage};
@@ -1129,4 +1130,203 @@ fn outbound_reencoding_is_byte_deterministic_and_strips_volatile_metadata_across
             other => panic!("{label} 意外的重编码输出格式：{other}"),
         }
     }
+}
+
+#[tokio::test]
+async fn preflight_active_history_aligns_with_context_manager_micro_prune_for_completed_and_unclosed_tool_turns()
+ {
+    use super::super::turn_runner::{
+        PreflightTurnInput, preflight_turn_image_budget, select_step0_active_history,
+    };
+
+    let tiny = encode_test_png_rgb(16, 16, false);
+    let specs: Vec<(String, &'static str, Vec<u8>)> = (0..19)
+        .map(|i| (format!("u-{i}.png"), "image/png", tiny.clone()))
+        .collect();
+    let spec_refs: Vec<(&str, &str, Vec<u8>)> = specs
+        .iter()
+        .map(|(n, m, b)| (n.as_str(), *m, b.clone()))
+        .collect();
+    let (storage, _recs) = create_session_with_attachments("s-preflight-align", spec_refs).await;
+    let base_seq = storage
+        .load_messages("s-preflight-align")
+        .await
+        .unwrap()
+        .len() as u64;
+    let tool_att = storage
+        .persist_tool_attachment(
+            "s-preflight-align",
+            base_seq + 1,
+            NewAttachment {
+                filename: "tool.png".into(),
+                media_type: "image/png".into(),
+                bytes: tiny.clone(),
+            },
+            1000,
+        )
+        .await
+        .unwrap();
+
+    let ctx_plugin = ContextManagerPlugin::default();
+    let budget = ProviderImageBudget::for_connection(
+        ProviderPresetIdDto::Custom,
+        ProtocolKind::AnthropicMessages,
+        "claude-sonnet-4-5",
+    );
+
+    // 1) 未闭合尾部工具回合：已有 19 张历史 User 图，再追加 Assistant(ToolUse) 与尾部未闭合 Role::Tool 图 = 20 张活跃图
+    let tail_tool_turn = vec![
+        StoredMessage {
+            id: "m-asst-tu".into(),
+            session_id: "s-preflight-align".into(),
+            seq: base_seq,
+            created_at_ms: 1001,
+            message: Message {
+                role: Role::Assistant,
+                content: vec![ContentBlock::ToolUse {
+                    id: "tu_1".into(),
+                    name: "snap".into(),
+                    input: serde_json::json!({}),
+                }],
+            },
+        },
+        StoredMessage {
+            id: "m-tool".into(),
+            session_id: "s-preflight-align".into(),
+            seq: base_seq + 1,
+            created_at_ms: 1002,
+            message: Message {
+                role: Role::Tool,
+                content: vec![ContentBlock::ToolResult {
+                    tool_use_id: "tu_1".into(),
+                    content: vec![ToolResultContent::ImageRef(ToolImageRef::Attachment {
+                        attachment_id: tool_att.id.clone(),
+                        media_type: "image/png".into(),
+                        width: 16,
+                        height: 16,
+                        byte_size: tiny.len() as u64,
+                        source_label: Some("snap.png".into()),
+                    })],
+                    is_error: false,
+                }],
+            },
+        },
+    ];
+    storage
+        .append_messages("s-preflight-align", &tail_tool_turn)
+        .await
+        .unwrap();
+    let history_unclosed = storage.load_messages("s-preflight-align").await.unwrap();
+
+    // 追加 1 张新图时 preflight 必须计入尾部未闭合工具图（19 + 1 + 1 = 21 > 20）直接拒收
+    let new_att = NewAttachment {
+        filename: "new.png".into(),
+        media_type: "image/png".into(),
+        bytes: tiny.clone(),
+    };
+    let reject_err = match preflight_turn_image_budget(PreflightTurnInput {
+        storage: storage.as_ref(),
+        session_id: "s-preflight-align",
+        is_new_session: false,
+        supports_vision: Some(true),
+        workspace_root: None,
+        protected_paths: &[],
+        budget,
+        reattached: &[],
+        new_attachments: std::slice::from_ref(&new_att),
+    })
+    .await
+    {
+        Ok(_) => panic!("未闭合尾部工具图占位后继续发图超 20 张必须由 preflight 同步拒收"),
+        Err(err) => err,
+    };
+    assert!(
+        reject_err.message.contains("21"),
+        "应报告 21 张活跃图超限，实际：{}",
+        reject_err.message
+    );
+
+    // 验证当未超限（0 新图 = 20）放行时，ContextManagerPlugin::prepare 产出的活跃图片张数 <= preflight 口径
+    assert_eq!(
+        select_step0_active_history(&history_unclosed, 0).len(),
+        history_unclosed
+            .iter()
+            .filter(|m| m.message.role == Role::User)
+            .count()
+            + 1
+    );
+    let mut sim_history = history_unclosed.clone();
+    sim_history.push(StoredMessage {
+        id: "m-next-user".into(),
+        session_id: "s-preflight-align".into(),
+        seq: base_seq + 2,
+        created_at_ms: 1003,
+        message: Message {
+            role: Role::User,
+            content: vec![ContentBlock::Text {
+                text: "继续".into(),
+            }],
+        },
+    });
+    let prepared_unclosed = ctx_plugin
+        .prepare(ContextInput {
+            session_id: "s-preflight-align".into(),
+            protocol: ProtocolKind::AnthropicMessages,
+            model: "claude-sonnet-4-5".into(),
+            system: None,
+            history: sim_history,
+            tools: Vec::new(),
+            latest_compaction: None,
+            last_usage: None,
+            max_context_tokens: Some(200_000),
+            window_tokens_known: Some(true),
+            max_output_tokens: None,
+            auto_compact_enabled: None,
+            auto_compact_threshold_percent: None,
+        })
+        .await
+        .unwrap();
+    let hook_slots_unclosed =
+        ImageHydrationHook::collect_slots(&bare_request(prepared_unclosed.messages));
+    assert_eq!(
+        hook_slots_unclosed.len(),
+        20,
+        "未闭合工具图在 step 0 仍处于活跃态，collect_slots 须恰好看到 20 张"
+    );
+
+    // 2) 若工具轮正常以 Role::Assistant 收尾，则旧工具图被 micro_prune 折叠；preflight 与 step 0 均只计 19 张 User 图
+    storage
+        .append_messages(
+            "s-preflight-align",
+            &[StoredMessage {
+                id: "m-asst-done".into(),
+                session_id: "s-preflight-align".into(),
+                seq: base_seq + 2,
+                created_at_ms: 1003,
+                message: Message {
+                    role: Role::Assistant,
+                    content: vec![ContentBlock::Text {
+                        text: "工具读取完毕".into(),
+                    }],
+                },
+            }],
+        )
+        .await
+        .unwrap();
+    let ok_after_close = preflight_turn_image_budget(PreflightTurnInput {
+        storage: storage.as_ref(),
+        session_id: "s-preflight-align",
+        is_new_session: false,
+        supports_vision: Some(true),
+        workspace_root: None,
+        protected_paths: &[],
+        budget,
+        reattached: &[],
+        new_attachments: &[new_att],
+    })
+    .await;
+    assert!(
+        ok_after_close.is_ok(),
+        "工具轮已由 Assistant 收尾时旧工具图会被 micro_prune 折叠，19+1=20 应放行"
+    );
 }

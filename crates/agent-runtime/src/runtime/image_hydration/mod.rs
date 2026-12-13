@@ -181,7 +181,7 @@ impl ImageHydrationHook {
             .expect("attachment entry just inserted into local cache"))
     }
 
-    fn collect_slots(request: &ModelRequest) -> Vec<ImageSlot> {
+    pub(super) fn collect_slots(request: &ModelRequest) -> Vec<ImageSlot> {
         let mut slots = Vec::new();
         for msg in &request.messages {
             match msg.role {

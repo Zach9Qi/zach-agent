@@ -1,11 +1,13 @@
 //! 第 0 步发送前整请求图片预算同步预检与合规发送副本一次性装配（ADR-0031）。
 
 use std::collections::HashMap;
+use std::path::Path;
 use std::sync::Arc;
 
 use agent_core::{
-    AttachmentContent, ContentBlock, ImageSource, NewAttachment, Role, SessionAttachmentRecord,
-    Storage, inspect_image_bytes,
+    AttachmentContent, ContentBlock, ImageSource, MAX_IMAGE_FILE_BYTES, NewAttachment, Role,
+    SessionAttachmentRecord, Storage, StoredMessage, ToolImageRef, ToolResultContent,
+    inspect_image_bytes,
 };
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
@@ -13,14 +15,205 @@ use base64::engine::general_purpose::STANDARD;
 use crate::dto::{IpcError, to_ipc_error};
 
 use super::super::image_hydration::check_request_image_budget;
+use super::super::image_intake::read_verified_image_bytes;
 use super::super::image_prepare::{
     PreparedOutboundImage, ProviderImageBudget, prepare_image_off_executor,
 };
 
 #[derive(Default)]
-pub(super) struct PreflightPreparedImages {
+pub(in crate::runtime) struct PreflightPreparedImages {
     pub(super) by_attachment_id: HashMap<String, PreparedOutboundImage>,
     pub(super) new_attachments: Vec<PreparedOutboundImage>,
+}
+
+pub(in crate::runtime) struct PreflightTurnInput<'a> {
+    pub(in crate::runtime) storage: &'a dyn Storage,
+    pub(in crate::runtime) session_id: &'a str,
+    pub(in crate::runtime) is_new_session: bool,
+    pub(in crate::runtime) supports_vision: Option<bool>,
+    pub(in crate::runtime) workspace_root: Option<&'a Path>,
+    pub(in crate::runtime) protected_paths: &'a [String],
+    pub(in crate::runtime) budget: ProviderImageBudget,
+    pub(in crate::runtime) reattached: &'a [SessionAttachmentRecord],
+    pub(in crate::runtime) new_attachments: &'a [NewAttachment],
+}
+
+/// 与 `context-manager::pipeline::micro_prune` 对齐的第 0 步活跃历史消息选择器：
+/// 保留最新压缩点之后全部 `Role::User` 消息，以及位于最后一条 `Role::Assistant` 之后的未闭合 `Role::Tool` 消息。
+pub(in crate::runtime) fn select_step0_active_history(
+    history: &[StoredMessage],
+    first_kept_seq: u64,
+) -> Vec<&StoredMessage> {
+    let active: Vec<&StoredMessage> = history
+        .iter()
+        .filter(|item| item.seq >= first_kept_seq)
+        .collect();
+    let last_assistant_idx = active
+        .iter()
+        .rposition(|item| item.message.role == Role::Assistant);
+    active
+        .into_iter()
+        .enumerate()
+        .filter_map(|(idx, item)| match item.message.role {
+            Role::User => Some(item),
+            Role::Tool if last_assistant_idx.is_some_and(|a_idx| idx > a_idx) => Some(item),
+            _ => None,
+        })
+        .collect()
+}
+
+struct PreflightAccumulator<'a> {
+    storage: &'a dyn Storage,
+    session_id: &'a str,
+    workspace_root: Option<&'a Path>,
+    protected_paths: &'a [String],
+    budget: ProviderImageBudget,
+    resolved_by_id: HashMap<String, Option<PreparedOutboundImage>>,
+    live_count: usize,
+    total_base64_bytes: usize,
+}
+
+impl<'a> PreflightAccumulator<'a> {
+    fn new(input: &PreflightTurnInput<'a>) -> Self {
+        Self {
+            storage: input.storage,
+            session_id: input.session_id,
+            workspace_root: input.workspace_root,
+            protected_paths: input.protected_paths,
+            budget: input.budget,
+            resolved_by_id: HashMap::new(),
+            live_count: 0,
+            total_base64_bytes: 0,
+        }
+    }
+
+    fn record_prepared(&mut self, prepared: &PreparedOutboundImage) {
+        self.live_count += 1;
+        self.total_base64_bytes = self
+            .total_base64_bytes
+            .saturating_add(prepared.base64_data.len());
+    }
+
+    async fn account_attachment_id(
+        &mut self,
+        attachment_id: &str,
+        reject_invalid: bool,
+    ) -> Result<(), IpcError> {
+        if !self.resolved_by_id.contains_key(attachment_id) {
+            let prepared = match prepare_stored_attachment_for_preflight(
+                self.storage,
+                self.session_id,
+                attachment_id,
+                self.budget,
+            )
+            .await?
+            {
+                Ok(prepared) => Some(prepared),
+                Err(Some(reason)) if reject_invalid => return Err(IpcError::invalid_input(reason)),
+                Err(_) => None,
+            };
+            self.resolved_by_id
+                .insert(attachment_id.to_owned(), prepared);
+        }
+        if let Some(Some(prepared)) = self.resolved_by_id.get(attachment_id).cloned() {
+            self.record_prepared(&prepared);
+        }
+        Ok(())
+    }
+
+    async fn account_inline_source(&mut self, source: &ImageSource) {
+        match source {
+            ImageSource::Url { .. } => self.live_count += 1,
+            ImageSource::Base64 { data, .. } => {
+                if let Ok(bytes) = STANDARD.decode(data.trim())
+                    && let Ok(info) = inspect_image_bytes(&bytes)
+                    && let Ok(prepared) = prepare_image_off_executor(
+                        Arc::new(bytes),
+                        info.format,
+                        info.width,
+                        info.height,
+                        self.budget.default_max_edge,
+                        self.budget.max_single_base64_bytes,
+                    )
+                    .await
+                {
+                    self.record_prepared(&prepared);
+                }
+            }
+        }
+    }
+
+    async fn account_local_file(&mut self, path: &str, display_path: &str) {
+        let Ok(safe) = read_verified_image_bytes(
+            path,
+            self.protected_paths,
+            self.workspace_root,
+            Some(display_path),
+            MAX_IMAGE_FILE_BYTES,
+        ) else {
+            return;
+        };
+        if let Ok(prepared) = prepare_image_off_executor(
+            Arc::new(safe.bytes),
+            safe.format,
+            safe.width,
+            safe.height,
+            self.budget.default_max_edge,
+            self.budget.max_single_base64_bytes,
+        )
+        .await
+        {
+            self.record_prepared(&prepared);
+        }
+    }
+
+    async fn account_history_message(&mut self, item: &StoredMessage) -> Result<(), IpcError> {
+        match item.message.role {
+            Role::User => {
+                for block in &item.message.content {
+                    match block {
+                        ContentBlock::ImageRef { attachment_id, .. } => {
+                            self.account_attachment_id(attachment_id, false).await?;
+                        }
+                        ContentBlock::Image { source } => {
+                            self.account_inline_source(source).await;
+                        }
+                        _ => {}
+                    }
+                }
+            }
+            Role::Tool => {
+                for block in &item.message.content {
+                    let ContentBlock::ToolResult { content, .. } = block else {
+                        continue;
+                    };
+                    for entry in content {
+                        match entry {
+                            ToolResultContent::ImageRef(ToolImageRef::Attachment {
+                                attachment_id,
+                                ..
+                            }) => {
+                                self.account_attachment_id(attachment_id, false).await?;
+                            }
+                            ToolResultContent::ImageRef(ToolImageRef::LocalFile {
+                                path,
+                                display_path,
+                                ..
+                            }) => {
+                                self.account_local_file(path, display_path).await;
+                            }
+                            ToolResultContent::Image(source) => {
+                                self.account_inline_source(source).await;
+                            }
+                            ToolResultContent::Text(_) => {}
+                        }
+                    }
+                }
+            }
+            Role::Assistant => {}
+        }
+        Ok(())
+    }
 }
 
 async fn prepare_stored_attachment_for_preflight(
@@ -54,126 +247,59 @@ async fn prepare_stored_attachment_for_preflight(
     }
 }
 
-/// 在建会话、写消息与发 `StartRunAck` 前，同步核算最新压缩检查点后活跃用户图与本轮待发图的整请求预算。
-pub(super) async fn preflight_turn_image_budget(
-    storage: &dyn Storage,
-    session_id: &str,
-    is_new_session: bool,
-    supports_vision: Option<bool>,
-    budget: ProviderImageBudget,
-    reattached: &[SessionAttachmentRecord],
-    new_attachments: &[NewAttachment],
+/// 在建会话、写消息与发 `StartRunAck` 前，同步核算第 0 步活跃历史图（用户图 + 尾部未闭合工具图）与本轮待发图的整请求预算。
+pub(in crate::runtime) async fn preflight_turn_image_budget(
+    input: PreflightTurnInput<'_>,
 ) -> Result<PreflightPreparedImages, IpcError> {
-    if supports_vision == Some(false) {
+    if input.supports_vision == Some(false) {
         return Ok(PreflightPreparedImages::default());
     }
 
-    let mut resolved_by_id: HashMap<String, Option<PreparedOutboundImage>> = HashMap::new();
-    let mut live_count = 0usize;
-    let mut total_base64_bytes = 0usize;
+    let mut acc = PreflightAccumulator::new(&input);
 
-    if !is_new_session {
-        let compactions = storage
-            .load_compactions(session_id)
+    if !input.is_new_session {
+        let compactions = input
+            .storage
+            .load_compactions(input.session_id)
             .await
             .map_err(|err| to_ipc_error(&err))?;
-        let history = storage
-            .load_messages(session_id)
+        let history = input
+            .storage
+            .load_messages(input.session_id)
             .await
             .map_err(|err| to_ipc_error(&err))?;
         let first_kept_seq = compactions.last().map_or(0, |c| c.first_kept_seq);
-
-        for item in history
-            .iter()
-            .filter(|item| item.seq >= first_kept_seq && item.message.role == Role::User)
-        {
-            for block in &item.message.content {
-                match block {
-                    ContentBlock::ImageRef { attachment_id, .. } => {
-                        if !resolved_by_id.contains_key(attachment_id) {
-                            let prepared = prepare_stored_attachment_for_preflight(
-                                storage,
-                                session_id,
-                                attachment_id,
-                                budget,
-                            )
-                            .await?
-                            .ok();
-                            resolved_by_id.insert(attachment_id.clone(), prepared);
-                        }
-                        if let Some(Some(prepared)) = resolved_by_id.get(attachment_id) {
-                            live_count += 1;
-                            total_base64_bytes =
-                                total_base64_bytes.saturating_add(prepared.base64_data.len());
-                        }
-                    }
-                    ContentBlock::Image { source } => match source {
-                        ImageSource::Url { .. } => live_count += 1,
-                        ImageSource::Base64 { data, .. } => {
-                            if let Ok(bytes) = STANDARD.decode(data.trim())
-                                && let Ok(info) = inspect_image_bytes(&bytes)
-                                && let Ok(prepared) = prepare_image_off_executor(
-                                    Arc::new(bytes),
-                                    info.format,
-                                    info.width,
-                                    info.height,
-                                    budget.default_max_edge,
-                                    budget.max_single_base64_bytes,
-                                )
-                                .await
-                            {
-                                live_count += 1;
-                                total_base64_bytes =
-                                    total_base64_bytes.saturating_add(prepared.base64_data.len());
-                            }
-                        }
-                    },
-                    _ => {}
-                }
-            }
+        for item in select_step0_active_history(&history, first_kept_seq) {
+            acc.account_history_message(item).await?;
         }
     }
 
-    for rec in reattached {
-        if !resolved_by_id.contains_key(&rec.id) {
-            let prepared =
-                match prepare_stored_attachment_for_preflight(storage, session_id, &rec.id, budget)
-                    .await?
-                {
-                    Ok(prepared) => Some(prepared),
-                    Err(Some(reason)) => return Err(IpcError::invalid_input(reason)),
-                    Err(None) => None,
-                };
-            resolved_by_id.insert(rec.id.clone(), prepared);
-        }
-        if let Some(Some(prepared)) = resolved_by_id.get(&rec.id) {
-            live_count += 1;
-            total_base64_bytes = total_base64_bytes.saturating_add(prepared.base64_data.len());
-        }
+    for rec in input.reattached {
+        acc.account_attachment_id(&rec.id, true).await?;
     }
 
-    let mut prepared_new = Vec::with_capacity(new_attachments.len());
-    for att in new_attachments {
+    let mut prepared_new = Vec::with_capacity(input.new_attachments.len());
+    for att in input.new_attachments {
         let info = inspect_image_bytes(&att.bytes).map_err(|err| to_ipc_error(&err))?;
         let prepared = prepare_image_off_executor(
             Arc::new(att.bytes.clone()),
             info.format,
             info.width,
             info.height,
-            budget.default_max_edge,
-            budget.max_single_base64_bytes,
+            input.budget.default_max_edge,
+            input.budget.max_single_base64_bytes,
         )
         .await
         .map_err(IpcError::invalid_input)?;
-        live_count += 1;
-        total_base64_bytes = total_base64_bytes.saturating_add(prepared.base64_data.len());
+        acc.record_prepared(&prepared);
         prepared_new.push(prepared);
     }
 
-    check_request_image_budget(live_count, total_base64_bytes, budget)
+    check_request_image_budget(acc.live_count, acc.total_base64_bytes, input.budget)
         .map_err(IpcError::invalid_input)?;
 
-    let by_attachment_id = resolved_by_id
+    let by_attachment_id = acc
+        .resolved_by_id
         .into_iter()
         .filter_map(|(id, opt)| opt.map(|prepared| (id, prepared)))
         .collect();

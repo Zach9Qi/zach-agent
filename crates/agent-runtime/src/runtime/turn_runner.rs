@@ -7,6 +7,7 @@ pub(super) mod prep;
 #[cfg(not(test))]
 mod prep;
 
+use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 
 use agent_core::{
@@ -17,6 +18,7 @@ use crate::dto::{
     CancelRunAck, CancelRunInput, IpcError, SendMessageInput, SessionAttachmentDto, StartRunAck,
     to_ipc_error,
 };
+use crate::workspace::validate_and_canonicalize_workspace_root;
 
 use super::cost_support::RuntimeCostCalculator;
 use super::image_hydration::PreloadedStep0Images;
@@ -26,7 +28,12 @@ use super::snapshot_hook::TurnFileSnapshotHook;
 use super::{ChatRuntime, StreamSink};
 
 pub(super) use background::spawn_background_turn;
-use image_preflight::preflight_turn_image_budget;
+#[cfg(not(test))]
+use image_preflight::{PreflightTurnInput, preflight_turn_image_budget};
+#[cfg(test)]
+pub(in crate::runtime) use image_preflight::{
+    PreflightTurnInput, preflight_turn_image_budget, select_step0_active_history,
+};
 use prep::{
     HydrationHookConfig, RunSessionTarget, build_turn_request, build_user_attachment_message,
     load_initial_last_usage, resolve_reattached_attachments,
@@ -69,7 +76,13 @@ impl ChatRuntime {
             .await?;
 
         let preflight_ctx = self
-            .prepare_turn_images(&session_id, is_new_session, &input, &prep)
+            .prepare_turn_images(
+                &session_id,
+                is_new_session,
+                &input,
+                &prep,
+                &policy_snapshot.protected_paths,
+            )
             .await?;
         let image_budget = preflight_ctx.budget;
         let preflight_images = preflight_ctx.prepared;
@@ -215,11 +228,22 @@ impl ChatRuntime {
         is_new_session: bool,
         input: &SendMessageInput,
         prep: &prep::ValidatedRunPrep,
+        protected_paths: &[String],
     ) -> Result<TurnImagePreflight, IpcError> {
-        let reattached = if is_new_session {
-            Vec::new()
+        let (existing_workspace_root, reattached) = if is_new_session {
+            (None, Vec::new())
         } else {
-            resolve_reattached_attachments(
+            let workspace_root = self
+                .sessions
+                .storage()
+                .get_session(session_id)
+                .await
+                .map_err(|err| to_ipc_error(&err))?
+                .and_then(|s| s.workspace_root)
+                .as_deref()
+                .and_then(|raw| validate_and_canonicalize_workspace_root(raw).ok())
+                .map(PathBuf::from);
+            let reattached = resolve_reattached_attachments(
                 self.sessions.storage().as_ref(),
                 session_id,
                 &input.referenced_attachment_ids,
@@ -227,22 +251,25 @@ impl ChatRuntime {
                 prep.model.active.supports_vision,
                 &prep.model.active.active_model,
             )
-            .await?
+            .await?;
+            (workspace_root, reattached)
         };
         let budget = ProviderImageBudget::for_connection(
             prep.model.active.active_profile.preset,
             prep.model.active.active_connection.protocol.into(),
             &prep.model.active.active_model,
         );
-        let prepared = preflight_turn_image_budget(
-            self.sessions.storage().as_ref(),
+        let prepared = preflight_turn_image_budget(PreflightTurnInput {
+            storage: self.sessions.storage().as_ref(),
             session_id,
             is_new_session,
-            prep.model.active.supports_vision,
+            supports_vision: prep.model.active.supports_vision,
+            workspace_root: existing_workspace_root.as_deref(),
+            protected_paths,
             budget,
-            &reattached,
-            &prep.new_attachments,
-        )
+            reattached: &reattached,
+            new_attachments: &prep.new_attachments,
+        })
         .await?;
         Ok(TurnImagePreflight {
             budget,
