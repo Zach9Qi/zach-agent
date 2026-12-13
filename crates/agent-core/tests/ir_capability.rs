@@ -2391,12 +2391,42 @@ fn image_filename_sanitization_and_batch_validation_hold() {
         NewAttachment {
             filename: "clipboard".into(),
             media_type: "image/png".into(),
-            bytes: ok_bytes,
+            bytes: ok_bytes.clone(),
         },
     ])
     .expect("超长合法扩展名与无扩展名应放行");
     assert_eq!(valid_long[0].filename.chars().count(), 128);
     assert_eq!(valid_long[1].filename, "clipboard");
+
+    // 模拟前端把不透明 PNG 缩放重编码为 JPEG（或 WebP 回落 PNG）并同步改写文件名后缀后，必须通过后端校验
+    let jpeg_bytes = test_jpeg(0xC0, 2048, 1536, false);
+    assert!(
+        matches!(
+            validate_new_attachments(&[NewAttachment {
+                filename: "screenshot.png".into(),
+                media_type: "image/jpeg".into(),
+                bytes: jpeg_bytes.clone(),
+            }]),
+            Err(CoreError::InvalidInput { .. })
+        ),
+        "重编码为 JPEG 但保留 .png 后缀必须被后端拒绝"
+    );
+    let renamed_reencoded = validate_new_attachments(&[
+        NewAttachment {
+            filename: "screenshot.jpg".into(),
+            media_type: "image/jpeg".into(),
+            bytes: jpeg_bytes,
+        },
+        NewAttachment {
+            filename: "alpha.png".into(),
+            media_type: "image/png".into(),
+            bytes: ok_bytes,
+        },
+    ])
+    .expect("重编码并同步改名后缀后必须通过 validate_new_attachment");
+    assert_eq!(renamed_reencoded[0].filename, "screenshot.jpg");
+    assert_eq!(renamed_reencoded[0].media_type, "image/jpeg");
+    assert_eq!(renamed_reencoded[1].filename, "alpha.png");
 }
 
 #[test]

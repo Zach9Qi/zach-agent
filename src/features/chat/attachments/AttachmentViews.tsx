@@ -26,6 +26,9 @@ import {
 import {
   collectSessionAttachments,
   formatAttachmentBytes,
+  observeElementInView,
+  recordLruCacheHit,
+  trimLruKeys,
   type AttachmentMentionCandidate,
 } from "./image-attachments";
 import {
@@ -86,6 +89,7 @@ export function AttachmentProvider({
   }>({ sessionId, entries: {} });
 
   const requestedRef = useRef<Set<string>>(new Set());
+  const lruOrderRef = useRef<string[]>([]);
   const sessionIdRef = useRef<string | null>(sessionId);
 
   const activeEntries =
@@ -101,6 +105,7 @@ export function AttachmentProvider({
     for (const key of requestedRef.current) {
       if (!prefix || !key.startsWith(prefix)) requestedRef.current.delete(key);
     }
+    lruOrderRef.current = [];
   }, [sessionId]);
 
   const sessionAttachments = useMemo(() => collectSessionAttachments(messages), [messages]);
@@ -117,7 +122,10 @@ export function AttachmentProvider({
     (att: { id: string }, force = false) => {
       if (!sessionId) return;
       const reqKey = `${sessionId}:${att.id}`;
-      if (!force && requestedRef.current.has(reqKey)) return;
+      if (!force && requestedRef.current.has(reqKey)) {
+        if (lruOrderRef.current.includes(att.id)) recordLruCacheHit(lruOrderRef.current, att.id);
+        return;
+      }
       requestedRef.current.add(reqKey);
       if (force) {
         setUnavailableState((prev) => {
@@ -130,30 +138,28 @@ export function AttachmentProvider({
           if (sessionIdRef.current !== sessionId) return;
           if (res.status === "active" && res.dataUrl) {
             const url = res.dataUrl;
-            setUnavailableState((prev) => {
-              if (prev.sessionId !== sessionId || !(att.id in prev.entries)) return prev;
-              return { sessionId, entries: omitUnavailableEntry(prev.entries, att.id) };
-            });
+            requestedRef.current.add(reqKey);
+            recordLruCacheHit(lruOrderRef.current, att.id);
+            const evictedIds = trimLruKeys(lruOrderRef.current, MAX_DATA_URL_CACHE);
+            for (const id of evictedIds) requestedRef.current.delete(`${sessionId}:${id}`);
+            const evictedSet = evictedIds.length > 0 ? new Set(evictedIds) : null;
+            setUnavailableState((prev) =>
+              prev.sessionId === sessionId && att.id in prev.entries
+                ? { sessionId, entries: omitUnavailableEntry(prev.entries, att.id) }
+                : prev,
+            );
             setActiveCacheState((prev) => {
               if (sessionIdRef.current !== sessionId) return prev;
               const base = prev.sessionId === sessionId ? prev.entries : {};
-              const keys = Object.keys(base).filter((k) => k !== att.id);
-              const trimmed: Record<string, string> = {};
-              const start =
-                keys.length >= MAX_DATA_URL_CACHE ? keys.length - MAX_DATA_URL_CACHE + 1 : 0;
-              for (let i = 0; i < start; i += 1) {
-                const evicted = keys[i];
-                if (evicted !== undefined) requestedRef.current.delete(`${sessionId}:${evicted}`);
-              }
-              for (let i = start; i < keys.length; i += 1) {
-                const key = keys[i];
-                if (key !== undefined && base[key] !== undefined) trimmed[key] = base[key];
-              }
+              const trimmed = Object.fromEntries(
+                Object.entries(base).filter(([key]) => key !== att.id && !evictedSet?.has(key)),
+              );
               trimmed[att.id] = url;
               return { sessionId, entries: trimmed };
             });
             return;
           }
+          requestedRef.current.add(reqKey);
           setUnavailableState((prev) => {
             if (sessionIdRef.current !== sessionId) return prev;
             const base = prev.sessionId === sessionId ? prev.entries : {};
@@ -162,6 +168,7 @@ export function AttachmentProvider({
           });
         })
         .catch(() => {
+          if (sessionIdRef.current !== sessionId) return;
           requestedRef.current.delete(reqKey);
           setUnavailableState((prev) => {
             if (sessionIdRef.current !== sessionId) return prev;
@@ -367,11 +374,25 @@ export function ImageRefChip({ seqNo, container }: { seqNo: number; container: "
 
 function MessageAttachmentTile({ attachment }: { attachment: SessionAttachmentDto }) {
   const { hoveredSeqNo, setHoveredSeqNo, openLightbox, ensureAttachmentData, getCachedDataUrl } = useAttachmentUi();
-  useEnsureAttachmentData(attachment, ensureAttachmentData);
+  const buttonRef = useRef<HTMLButtonElement>(null);
+  const [inView, setInView] = useState(() => typeof IntersectionObserver === "undefined");
   const highlighted = hoveredSeqNo === attachment.seqNo;
   const { status, dataUrl } = getCachedDataUrl(attachment);
+  const isMissing = status === "missing";
 
-  if (status === "missing") {
+  useEffect(() => {
+    const el = buttonRef.current;
+    if (isMissing || !el || typeof IntersectionObserver === "undefined") return;
+    return observeElementInView(el, (visible) => setInView((prev) => (prev === visible ? prev : visible)));
+  }, [attachment.id, isMissing]);
+
+  const statusRef = useRef(status);
+  useEffect(() => { statusRef.current = status; });
+  useEffect(() => {
+    if (inView && statusRef.current === "loading") ensureAttachmentData(attachment);
+  }, [attachment, ensureAttachmentData, inView]);
+
+  if (isMissing) {
     return (
       <span
         data-attachment-seq={attachment.seqNo}
@@ -393,12 +414,14 @@ function MessageAttachmentTile({ attachment }: { attachment: SessionAttachmentDt
   }
   return (
     <button
+      ref={buttonRef}
       type="button"
       data-attachment-seq={attachment.seqNo}
       data-attachment-highlighted={highlighted ? "true" : undefined}
       aria-label={`查看图片 #${attachment.seqNo} ${attachment.filename}`}
-      onMouseEnter={() => setHoveredSeqNo(attachment.seqNo)}
+      onMouseEnter={() => { setHoveredSeqNo(attachment.seqNo); if (status === "loading") ensureAttachmentData(attachment); }}
       onMouseLeave={() => setHoveredSeqNo(null)}
+      onFocus={() => { if (status === "loading") ensureAttachmentData(attachment); }}
       onClick={() => openLightbox(attachment)}
       className={cn(
         "inline-flex items-center gap-2 rounded-sm border bg-surface-raised p-1 pr-2.5 text-left transition-colors duration-140 ease-apple focus-visible:ring-2 focus-visible:ring-accent focus-visible:outline-none",
