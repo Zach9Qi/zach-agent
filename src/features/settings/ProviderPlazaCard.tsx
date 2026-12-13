@@ -1,10 +1,9 @@
-import { Pencil, RefreshCw, Trash2 } from "lucide-react";
+import { Eye, Pencil, RefreshCw, Trash2 } from "lucide-react";
 
 import { Button } from "@/lib/ui/button";
 import {
   formatContextWindowCompact,
   formatModelMetaTooltip,
-  getDistinctModelDisplayName,
 } from "@/shared/model-metadata";
 import { ProviderIconTile } from "@/shared/provider-icon";
 import { combineModels } from "@/shared/provider-models";
@@ -42,11 +41,7 @@ export function ProviderPlazaCard({
         ? soleModelId
         : null;
   const featuredMeta = featuredModel ? profile.resolvedModels[featuredModel] : undefined;
-  const distinctDisplayName = featuredModel
-    ? getDistinctModelDisplayName(featuredModel, featuredMeta?.displayName)
-    : null;
-  const featuredTooltip =
-    featuredModel && featuredMeta ? formatModelMetaTooltip(featuredModel, featuredMeta) : undefined;
+  const featuredTooltip = featuredMeta ? formatModelMetaTooltip(featuredMeta) : undefined;
 
   const summaryParts: string[] = [`${models.length} 个模型`];
   if (profile.preset === "custom" && profile.baseUrl) {
@@ -78,23 +73,28 @@ export function ProviderPlazaCard({
               title={featuredTooltip || featuredModel}
               className="mt-0.5 truncate text-meta text-fg-secondary tabular-nums"
             >
-              {distinctDisplayName ? (
-                <>
-                  <span className="font-medium text-fg">{distinctDisplayName}</span>{" "}
-                  <span>({featuredModel})</span>
-                </>
-              ) : (
-                featuredModel
-              )}
+              {featuredModel}
             </p>
           )}
-          <div className="mt-0.5 flex flex-wrap items-center gap-x-2 gap-y-0.5 text-meta text-fg-secondary tabular-nums">
+          <div className="mt-0.5 flex items-center gap-2 text-meta text-fg-secondary tabular-nums">
             {featuredMeta && (
-              <span
-                title={featuredTooltip}
-                className="shrink-0 font-mono text-meta whitespace-nowrap tabular-nums"
-              >
-                {formatContextWindowCompact(featuredMeta.contextWindow)}
+              <span className="inline-flex shrink-0 items-center gap-1">
+                {featuredMeta.supportsVision === true && (
+                  <span
+                    role="img"
+                    aria-label="支持视觉"
+                    title="支持视觉"
+                    className="inline-flex shrink-0 items-center text-fg-secondary"
+                  >
+                    <Eye size={12} strokeWidth={1.6} aria-hidden />
+                  </span>
+                )}
+                <span
+                  title={featuredTooltip}
+                  className="shrink-0 font-mono text-meta whitespace-nowrap tabular-nums"
+                >
+                  {formatContextWindowCompact(featuredMeta.contextWindow)}
+                </span>
               </span>
             )}
             <span className="min-w-0 truncate">{summaryParts.join(" · ")}</span>

@@ -1,7 +1,7 @@
 //! `providers.json` 单模型稀疏覆写配置模型与边界校验（ADR-0027）。
 //!
-//! 取代原 `modelContextWindows: BTreeMap<String, u64>`，统一承接按模型的展示名、
-//! 上下文窗口、最大输出 Token 与平面单价覆写；全部字段缺省时自动省略不落盘。
+//! 取代原 `modelContextWindows: BTreeMap<String, u64>`，统一承接按模型的上下文窗口、
+//! 最大输出 Token 与平面单价覆写；全部字段缺省时自动省略不落盘。
 
 use std::collections::BTreeMap;
 
@@ -10,8 +10,6 @@ use serde::{Deserialize, Serialize};
 use crate::provider_config::{MAX_MODEL_CONTEXT_WINDOW, MIN_MODEL_CONTEXT_WINDOW, validate_model};
 use runtime_dto::{FlatModelPricingDto, IpcError, ModelOverrideDto};
 
-/// 单模型展示名最大字符数。
-pub const MAX_MODEL_DISPLAY_NAME_CHARS: usize = 160;
 /// 单模型自定义最大输出 Token 允许最小值。
 pub const MIN_MODEL_MAX_OUTPUT_TOKENS: u64 = 1;
 /// 单模型自定义最大输出 Token 允许最大值。
@@ -58,37 +56,27 @@ impl From<&FlatModelPricingConfig> for FlatModelPricingDto {
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct ModelOverrideConfig {
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub display_name: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub context_window: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub max_output_tokens: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pricing: Option<FlatModelPricingConfig>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub supports_vision: Option<bool>,
 }
 
 impl ModelOverrideConfig {
     /// 判断是否无任何有效覆写字段。
     #[must_use]
     pub fn is_empty(&self) -> bool {
-        self.display_name.is_none()
-            && self.context_window.is_none()
-            && self.max_output_tokens.is_none()
-            && self.pricing.is_none()
-            && self.supports_vision.is_none()
+        self.context_window.is_none() && self.max_output_tokens.is_none() && self.pricing.is_none()
     }
 }
 
 impl From<ModelOverrideDto> for ModelOverrideConfig {
     fn from(value: ModelOverrideDto) -> Self {
         Self {
-            display_name: value.display_name,
             context_window: value.context_window,
             max_output_tokens: value.max_output_tokens,
             pricing: value.pricing.map(FlatModelPricingConfig::from),
-            supports_vision: value.supports_vision,
         }
     }
 }
@@ -96,11 +84,9 @@ impl From<ModelOverrideDto> for ModelOverrideConfig {
 impl From<&ModelOverrideDto> for ModelOverrideConfig {
     fn from(value: &ModelOverrideDto) -> Self {
         Self {
-            display_name: value.display_name.clone(),
             context_window: value.context_window,
             max_output_tokens: value.max_output_tokens,
             pricing: value.pricing.map(FlatModelPricingConfig::from),
-            supports_vision: value.supports_vision,
         }
     }
 }
@@ -108,11 +94,9 @@ impl From<&ModelOverrideDto> for ModelOverrideConfig {
 impl From<&ModelOverrideConfig> for ModelOverrideDto {
     fn from(value: &ModelOverrideConfig) -> Self {
         Self {
-            display_name: value.display_name.clone(),
             context_window: value.context_window,
             max_output_tokens: value.max_output_tokens,
             pricing: value.pricing.as_ref().map(FlatModelPricingDto::from),
-            supports_vision: value.supports_vision,
         }
     }
 }
@@ -150,36 +134,11 @@ fn validate_flat_pricing(
     })
 }
 
-fn validate_display_name(model: &str, raw: &str) -> Result<String, IpcError> {
-    if raw.chars().any(char::is_control) {
-        return Err(IpcError::invalid_input(format!(
-            "模型 `{model}` 的展示名称不能包含控制字符"
-        )));
-    }
-    let trimmed = raw.trim();
-    if trimmed.is_empty() {
-        return Err(IpcError::invalid_input(format!(
-            "模型 `{model}` 的展示名称不能为空白"
-        )));
-    }
-    if trimmed.chars().count() > MAX_MODEL_DISPLAY_NAME_CHARS {
-        return Err(IpcError::invalid_input(format!(
-            "模型 `{model}` 的展示名称不能超过 {MAX_MODEL_DISPLAY_NAME_CHARS} 个字符"
-        )));
-    }
-    Ok(trimmed.to_owned())
-}
-
 /// 校验并归一化单条 [`ModelOverrideConfig`]。
 pub fn validate_single_model_override(
     model: &str,
     raw: &ModelOverrideConfig,
 ) -> Result<ModelOverrideConfig, IpcError> {
-    let display_name = raw
-        .display_name
-        .as_deref()
-        .map(|name| validate_display_name(model, name))
-        .transpose()?;
     let context_window = match raw.context_window {
         None => None,
         Some(window) if (MIN_MODEL_CONTEXT_WINDOW..=MAX_MODEL_CONTEXT_WINDOW).contains(&window) => {
@@ -210,11 +169,9 @@ pub fn validate_single_model_override(
         .map(|p| validate_flat_pricing(model, p))
         .transpose()?;
     Ok(ModelOverrideConfig {
-        display_name,
         context_window,
         max_output_tokens,
         pricing,
-        supports_vision: raw.supports_vision,
     })
 }
 

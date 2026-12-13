@@ -9,9 +9,9 @@ use agent_core::{
 use agent_runtime::{
     ApprovalMode, AttachmentDataStatusDto, AuthModeDto, CancelRunInput, ChatMessageRoleDto,
     ChatRuntime, ChatStreamEvent, CompactSessionInput, GetAttachmentDataInput,
-    ImageAttachmentInput, InMemoryStorage, IpcErrorCode, ModelOverrideDto, RewindSessionInput,
-    RunFinishedOutcomeDto, SaveProviderProfileInput, SendMessageInput, SessionIdInput,
-    ToolImageRefDto, ToolResultContentDto,
+    ImageAttachmentInput, InMemoryStorage, IpcErrorCode, RewindSessionInput, RunFinishedOutcomeDto,
+    SaveProviderProfileInput, SendMessageInput, SessionIdInput, ToolImageRefDto,
+    ToolResultContentDto,
 };
 use serde_json::Value;
 use tokio::sync::Notify;
@@ -162,7 +162,29 @@ async fn atomic_pure_image_turn_emits_persisted_supports_rewind_and_validates_ge
     );
 }
 
+fn catalog_vision_model() -> String {
+    agent_runtime::embedded_catalog()
+        .catalog()
+        .canonical
+        .iter()
+        .find(|(_, spec)| spec.supports_vision == Some(true))
+        .map(|(id, _)| id.clone())
+        .expect("内嵌目录必须存在支持视觉的模型")
+}
+
+fn catalog_text_only_model() -> String {
+    agent_runtime::embedded_catalog()
+        .catalog()
+        .canonical
+        .iter()
+        .find(|(_, spec)| spec.supports_vision == Some(false))
+        .map(|(id, _)| id.clone())
+        .expect("内嵌目录必须存在不支持视觉的纯文本模型")
+}
+
 async fn setup_vision_profile(runtime: &ChatRuntime, base_url: &str) {
+    let vision_model = catalog_vision_model();
+    let text_only_model = catalog_text_only_model();
     let profile = SaveProviderProfileInput {
         id: TEST_CUSTOM_PROFILE_ID.into(),
         name: TEST_PROFILE_NAME.into(),
@@ -175,23 +197,12 @@ async fn setup_vision_profile(runtime: &ChatRuntime, base_url: &str) {
         }),
         max_output_tokens: None,
         synced_models: Vec::new(),
-        custom_models: vec!["vision-model".into(), "text-only-model".into()],
+        custom_models: vec![vision_model.clone(), text_only_model],
         api_key: Some(SecretString::new("sk-ant-valid-002")),
         clear_api_key: false,
         activate: Some(true),
-        preferred_model: Some("vision-model".into()),
-        model_overrides: [(
-            "text-only-model".into(),
-            ModelOverrideDto {
-                display_name: None,
-                context_window: None,
-                max_output_tokens: None,
-                pricing: None,
-                supports_vision: Some(false),
-            },
-        )]
-        .into_iter()
-        .collect(),
+        preferred_model: Some(vision_model),
+        model_overrides: Default::default(),
     };
     runtime
         .save_provider_profile(profile)
@@ -252,7 +263,7 @@ async fn non_vision_model_guards_new_image_and_downgrades_active_history() {
     runtime
         .set_active_model(agent_runtime::SetActiveModelInput {
             profile_id: TEST_CUSTOM_PROFILE_ID.into(),
-            model: "text-only-model".into(),
+            model: catalog_text_only_model(),
         })
         .await
         .unwrap();
@@ -349,7 +360,7 @@ async fn cross_compaction_reattach_prefix_stability_non_vision_guard_and_retenti
     runtime
         .set_active_model(agent_runtime::SetActiveModelInput {
             profile_id: TEST_CUSTOM_PROFILE_ID.into(),
-            model: "text-only-model".into(),
+            model: catalog_text_only_model(),
         })
         .await
         .unwrap();
@@ -377,7 +388,7 @@ async fn cross_compaction_reattach_prefix_stability_non_vision_guard_and_retenti
     runtime
         .set_active_model(agent_runtime::SetActiveModelInput {
             profile_id: TEST_CUSTOM_PROFILE_ID.into(),
-            model: "vision-model".into(),
+            model: catalog_vision_model(),
         })
         .await
         .unwrap();
@@ -490,7 +501,7 @@ async fn non_vision_model_allows_evicted_reattached_history_after_compaction() {
     runtime
         .set_active_model(agent_runtime::SetActiveModelInput {
             profile_id: TEST_CUSTOM_PROFILE_ID.into(),
-            model: "text-only-model".into(),
+            model: catalog_text_only_model(),
         })
         .await
         .unwrap();

@@ -62,8 +62,8 @@ export function ModelOverrideButton({
         ? `设置模型 ${modelId} 覆写（已覆写）`
         : `设置模型 ${modelId} 覆写`;
   const tooltip = hasAnyDisplay
-    ? formatModelMetaTooltip(modelId, preview) || "已配置单模型覆写"
-    : "配置展示名、上下文窗口与单价覆写";
+    ? formatModelMetaTooltip(preview) || "已配置单模型覆写"
+    : "配置上下文窗口、输出上限与单价覆写";
 
   return (
     <Button
@@ -155,7 +155,6 @@ export function ModelOverrideSubRow({
     }
   }
 
-  const displayNameId = `${baseId}-display-name`;
   const contextWindowId = `${baseId}-context-window`;
   const maxOutputId = `${baseId}-max-output`;
   const inputPriceId = `${baseId}-price-input`;
@@ -170,27 +169,13 @@ export function ModelOverrideSubRow({
       ref={rowRef}
       className="space-y-2.5 border-t border-hairline bg-surface-subtle px-3 py-2.5 pl-8"
     >
-      <div className="grid grid-cols-1 gap-2 sm:grid-cols-3">
-        <div className="min-w-0 space-y-1">
-          <label htmlFor={displayNameId} className="block text-meta text-fg-secondary">
-            展示名称
-          </label>
-          <TextField
-            ref={firstInputRef}
-            id={displayNameId}
-            width="fill"
-            value={overrideInput.displayName}
-            disabled={disabled}
-            onChange={(event) => updateField("displayName", event.target.value)}
-            onKeyDown={handleInputKeyDown}
-            placeholder={resolvedMeta?.displayName ?? "留空沿用默认"}
-          />
-        </div>
+      <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
         <div className="min-w-0 space-y-1">
           <label htmlFor={contextWindowId} className="block text-meta text-fg-secondary">
             上下文窗口
           </label>
           <TextField
+            ref={firstInputRef}
             id={contextWindowId}
             width="fill"
             inputMode="numeric"

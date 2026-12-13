@@ -65,7 +65,6 @@ fn pricing_sse(model: Option<&str>, input: u64, output: u64, text: &str) -> Stri
 
 fn override_with_price(in_pm: f64, out_pm: f64) -> ModelOverrideDto {
     ModelOverrideDto {
-        display_name: None,
         context_window: None,
         max_output_tokens: None,
         pricing: Some(FlatModelPricingDto {
@@ -74,7 +73,6 @@ fn override_with_price(in_pm: f64, out_pm: f64) -> ModelOverrideDto {
             cache_read_per_million: None,
             cache_write_per_million: None,
         }),
-        supports_vision: None,
     }
 }
 

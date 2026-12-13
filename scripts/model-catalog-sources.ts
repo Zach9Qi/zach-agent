@@ -19,7 +19,6 @@ import {
   type ModelsDevCost,
   type ModelsDevModel,
   type ModelsDevTier,
-  normalizeDisplayName,
   type OpenRouterModel,
   type OpenRouterOverride,
   parseBoundedInt,
@@ -73,10 +72,7 @@ function convertModelsDevCost(cost: ModelsDevCost | undefined): CatalogPricing |
   return buildCatalogPricing(input, output, cacheRead, cacheWrite, dedupeAndSortTiers(tiers));
 }
 
-export function convertModelsDevModel(
-  id: string,
-  model: ModelsDevModel,
-): CatalogModelSpec | undefined {
+export function convertModelsDevModel(model: ModelsDevModel): CatalogModelSpec | undefined {
   if (!hasTextOutputModality(model.modalities?.output)) return undefined;
   const contextWindow = parseBoundedInt(
     model.limit?.context,
@@ -89,7 +85,6 @@ export function convertModelsDevModel(
   const pricing = convertModelsDevCost(model.cost);
   const supportsVision = inferSupportsVision(model.modalities?.input);
   return {
-    displayName: normalizeDisplayName(model.name, id),
     contextWindow,
     ...(maxOutputTokens !== undefined ? { maxOutputTokens } : {}),
     ...(pricing !== undefined ? { pricing } : {}),
@@ -153,7 +148,6 @@ export function convertOpenRouterModel(
   return [
     id,
     {
-      displayName: normalizeDisplayName(model.name, id),
       contextWindow,
       ...(maxOutputTokens !== undefined ? { maxOutputTokens } : {}),
       ...(pricing !== undefined ? { pricing } : {}),

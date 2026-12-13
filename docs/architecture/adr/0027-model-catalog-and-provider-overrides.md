@@ -1,6 +1,6 @@
 ---
 status: accepted
-updated: 2026-12-12
+updated: 2026-12-13
 ---
 
 # ADR-0027 自动生成内嵌模型目录、单模型稀疏覆写与微美元计费契约
@@ -26,22 +26,22 @@ updated: 2026-12-12
 
 - `providers.json` 的 `syncedModels` / `customModels` 保持 `Vec<String>`，不落盘目录快照。
 - `ProviderProfileConfig` 删除 `model_context_windows: BTreeMap<String, u64>`，改为稀疏覆写表 `model_overrides: BTreeMap<String, ModelOverrideConfig>`（空 map 与全空覆写条目均自动剔除不落盘）：
-  - `display_name: Option<String>`（trim 后 `1..=160` 字符、无控制字符）
   - `context_window: Option<u64>`（`1_024..=10_000_000`）
   - `max_output_tokens: Option<u64>`（`1..=2_000_000`）
   - `pricing: Option<FlatModelPricingConfig>`（仅 4 项平面单价 `inputPerMillion`、`outputPerMillion`、`cacheReadPerMillion?`、`cacheWritePerMillion?`，要求有限且 `0.0..=100_000.0`，不暴露复杂阶梯）
-- 非法键值、归一化重复模型键或磁盘遗留旧 `modelContextWindows` 字段时，写盘返回 `INVALID_INPUT`，加载整文件回退空默认配置。
+- 2026-12-13 修订：全局移除模型 `displayName`（界面统一直接展示模型 ID），且 `supportsVision` 仅依赖上游目录数据同步，不支持在 `modelOverrides` 中手工覆写。
+- 非法键值、归一化重复模型键或磁盘遗留旧 `modelContextWindows` / `displayName` / `supportsVision`（覆写位）字段时，写盘返回 `INVALID_INPUT`，加载整文件回退空默认配置。
 
-### 3. 服务商无关精确匹配与前端只读下发（2026-12-12 简化修订）
+### 3. 服务商无关精确匹配与前端只读下发（2026-12-13 修订）
 
-`CatalogIndex::resolve_model_meta(model_id, override_cfg)` 完全忽略服务商预设与协议，按字段独立合并（如仅覆写窗口时仍自动继承目录展示名、最大输出与价格），且彻底移除 `MetadataSource` 来源区分标签与字段：
+`CatalogIndex::resolve_model_meta(model_id, override_cfg)` 完全忽略服务商预设与协议，按字段独立合并（如仅覆写窗口时仍自动继承目录最大输出、价格与视觉能力），且彻底移除 `MetadataSource` 来源区分标签与字段：
 
-1. **L1（用户覆写）**：`profile.model_overrides.get(model_id)`。
-2. **L2（精确模型名目录）**：按模型名本身做大小写不敏感精确匹配，兼容带 `厂商/` 前缀的模型 ID（如 `anthropic/claude-fable-5` 取斜杠后裸名精确查表）。查表顺序为：原生 `canonical` 精确/裸名 > 合并预设完整键 > 合并预设剥离 `厂商/` 后的精确裸名（原生预设优先于聚合转售桶 `openrouter` / `dashscope`）。**不做日期/标签剥离，也不做老模型族模糊前缀猜测**。
-3. **L3（保底默认）**：未命中时 `context_window = 200_000`（`DEFAULT_CONTEXT_WINDOW_TOKENS`），`display_name = None`，`max_output_tokens = None`，`pricing = None`。
+1. **L1（用户覆写）**：`profile.model_overrides.get(model_id)`（仅覆盖 `context_window`、`max_output_tokens`、`pricing`）。
+2. **L2（精确模型名目录）**：按模型名本身做大小写不敏感精确匹配，兼容带 `厂商/` 前缀的模型 ID（如 `anthropic/claude-fable-5` 取斜杠后裸名精确查表）。查表顺序为：原生 `canonical` 精确/裸名 > 合并预设完整键 > 合并预设剥离 `厂商/` 后的精确裸名（原生预设优先于聚合转售桶 `openrouter` / `dashscope`）。**不做日期/标签剥离，也不做老模型族模糊前缀猜测**。`supports_vision` 严格取自目录输入模态推断（`true` / `false` / 省略）。
+3. **L3（保底默认）**：未命中时 `context_window = 200_000`（`DEFAULT_CONTEXT_WINDOW_TOKENS`），`max_output_tokens = None`，`pricing = None`，`supports_vision = None`。
 
 - **IPC 契约（零新增命令）**：
-  - `ResolvedModelMetaDto` 仅携带 `displayName?`、`contextWindow`、`maxOutputTokens?`、`pricing?`，不再导出 `MetadataSource`、`contextWindowSource` 与 `pricingSource`。
+  - `ResolvedModelMetaDto` 仅携带 `contextWindow`、`maxOutputTokens?`、`pricing?`、`supportsVision?`，不再包含 `displayName`、`MetadataSource`、`contextWindowSource` 与 `pricingSource`。
   - `ProviderProfileDto` 保留 `modelOverrides` 与只读 `resolvedModels: Record<string, ResolvedModelMetaDto>`（覆盖 `syncedModels ∪ customModels`）。
   - `SaveProviderProfileInput` 保留 `modelOverrides`；`SyncProviderModelsResult` 保留只读 `resolvedModels: Record<string, ResolvedModelMetaDto>`。
   - `context_support::resolve_window_and_anthropic_output` 改用服务商无关的 `resolve_model_meta`；Anthropic 输出上限按单模型覆写 > Profile 级 `max_output_tokens` > 默认档位解析并受窗口预算封顶。
@@ -62,7 +62,7 @@ updated: 2026-12-12
 
 ## 后果（好的和坏的）
 
-- **好**：7 个预设现役模型与中转站模型自动获得精确 1M/1.05M 窗口、展示名与定价；前端零目录副本与零新增 IPC 权限；后续纯 UI 上下文展示与会话计费批次可直接消费既有契约与计费原语。
+- **好**：7 个预设现役模型与中转站模型自动获得精确 1M/1.05M 窗口、定价与视觉能力；前端零目录副本与零新增 IPC 权限；后续纯 UI 上下文展示与会话计费批次可直接消费既有契约与计费原语。
 - **坏**：升级后含旧 `modelContextWindows` 字段的 `providers.json` 会按“发布前不做兼容”规则回退默认，用户需重新保存配置；目录价格随脚本重新生成与发版更新，非实时自动拉取。
 
 ## 如何机械地守住这个决策

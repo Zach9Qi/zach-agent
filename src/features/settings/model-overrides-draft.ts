@@ -6,7 +6,6 @@ import type {
   ResolvedModelMetaDto,
 } from "@/types/ipc-provider";
 
-export const MAX_MODEL_DISPLAY_NAME_CHARS = 160;
 export const MIN_MODEL_CONTEXT_WINDOW = 1_024;
 export const MAX_MODEL_CONTEXT_WINDOW = 10_000_000;
 export const MIN_MODEL_MAX_OUTPUT_TOKENS = 1;
@@ -14,7 +13,6 @@ export const MAX_MODEL_MAX_OUTPUT_TOKENS = 2_000_000;
 export const MAX_MODEL_PRICE_PER_MILLION = 100_000;
 
 export interface ModelOverrideDraftInput {
-  displayName: string;
   contextWindow: string;
   maxOutputTokens: string;
   inputPerMillion: string;
@@ -24,7 +22,6 @@ export interface ModelOverrideDraftInput {
 }
 
 export const EMPTY_MODEL_OVERRIDE_INPUT: ModelOverrideDraftInput = {
-  displayName: "",
   contextWindow: "",
   maxOutputTokens: "",
   inputPerMillion: "",
@@ -34,28 +31,17 @@ export const EMPTY_MODEL_OVERRIDE_INPUT: ModelOverrideDraftInput = {
 };
 
 export interface EffectiveModelMetaPreview {
-  displayName?: string;
   contextWindow?: number;
   maxOutputTokens?: number;
   pricing?: ModelPricingDto;
+  supportsVision?: boolean;
   hasOverride: boolean;
   errorMessage: string | null;
-}
-
-function hasControlChar(text: string): boolean {
-  for (const ch of text) {
-    const code = ch.codePointAt(0) ?? 0;
-    if (code <= 0x1f || (code >= 0x7f && code <= 0x9f)) {
-      return true;
-    }
-  }
-  return false;
 }
 
 export function isModelOverrideDraftEmpty(input: ModelOverrideDraftInput | undefined): boolean {
   if (!input) return true;
   return (
-    input.displayName === "" &&
     input.contextWindow === "" &&
     input.maxOutputTokens === "" &&
     input.inputPerMillion === "" &&
@@ -124,7 +110,6 @@ export function toModelOverrideDraftInputs(
     const trimmedId = modelId.trim();
     if (!trimmedId) continue;
     const draft: ModelOverrideDraftInput = {
-      displayName: entry.displayName ?? "",
       contextWindow: entry.contextWindow !== undefined ? String(entry.contextWindow) : "",
       maxOutputTokens: entry.maxOutputTokens !== undefined ? String(entry.maxOutputTokens) : "",
       inputPerMillion:
@@ -145,25 +130,6 @@ export function toModelOverrideDraftInputs(
     }
   }
   return out;
-}
-
-export function parseModelDisplayNameInput(
-  raw: string,
-): { ok: true; value: string | null } | { ok: false; message: string } {
-  if (hasControlChar(raw)) {
-    return { ok: false, message: "展示名称不能包含控制字符" };
-  }
-  const trimmed = raw.trim();
-  if (trimmed === "") {
-    return { ok: true, value: null };
-  }
-  if (Array.from(trimmed).length > MAX_MODEL_DISPLAY_NAME_CHARS) {
-    return {
-      ok: false,
-      message: `展示名称不能超过 ${MAX_MODEL_DISPLAY_NAME_CHARS} 个字符`,
-    };
-  }
-  return { ok: true, value: trimmed };
 }
 
 export function parseModelContextWindowInput(
@@ -245,8 +211,6 @@ function parsePricingFields(
 export function parseModelOverrideDraftInput(
   input: ModelOverrideDraftInput,
 ): { ok: true; value: ModelOverrideDto | null } | { ok: false; message: string } {
-  const displayName = parseModelDisplayNameInput(input.displayName);
-  if (!displayName.ok) return displayName;
   const contextWindow = parseModelContextWindowInput(input.contextWindow);
   if (!contextWindow.ok) return contextWindow;
   const maxOutputTokens = parseModelMaxOutputTokensInput(input.maxOutputTokens);
@@ -255,13 +219,11 @@ export function parseModelOverrideDraftInput(
   if (!pricing.ok) return pricing;
 
   const out: ModelOverrideDto = {
-    ...(displayName.value !== null ? { displayName: displayName.value } : {}),
     ...(contextWindow.value !== null ? { contextWindow: contextWindow.value } : {}),
     ...(maxOutputTokens.value !== null ? { maxOutputTokens: maxOutputTokens.value } : {}),
     ...(pricing.value !== null ? { pricing: pricing.value } : {}),
   };
   if (
-    out.displayName === undefined &&
     out.contextWindow === undefined &&
     out.maxOutputTokens === undefined &&
     out.pricing === undefined
@@ -334,32 +296,17 @@ export function resolveEffectiveModelMeta(
   draftInput: ModelOverrideDraftInput | undefined,
 ): EffectiveModelMetaPreview {
   const input = draftInput ?? EMPTY_MODEL_OVERRIDE_INPUT;
-  const displayParsed = parseModelDisplayNameInput(input.displayName);
   const windowParsed = parseModelContextWindowInput(input.contextWindow);
   const maxOutParsed = parseModelMaxOutputTokensInput(input.maxOutputTokens);
   const pricingParsed = parsePricingFields(input);
 
-  const errorMessage = !displayParsed.ok
-    ? displayParsed.message
-    : !windowParsed.ok
-      ? windowParsed.message
-      : !maxOutParsed.ok
-        ? maxOutParsed.message
-        : !pricingParsed.ok
-          ? pricingParsed.message
-          : null;
-
-  const clearedDisplayName =
-    baseOverride?.displayName !== undefined &&
-    displayParsed.ok &&
-    displayParsed.value === null &&
-    baseResolved?.displayName === baseOverride.displayName;
-  const displayName =
-    displayParsed.ok && displayParsed.value !== null
-      ? displayParsed.value
-      : clearedDisplayName
-        ? undefined
-        : baseResolved?.displayName;
+  const errorMessage = !windowParsed.ok
+    ? windowParsed.message
+    : !maxOutParsed.ok
+      ? maxOutParsed.message
+      : !pricingParsed.ok
+        ? pricingParsed.message
+        : null;
 
   const clearedWindow =
     baseOverride?.contextWindow !== undefined &&
@@ -403,10 +350,12 @@ export function resolveEffectiveModelMeta(
         : baseResolved?.pricing;
 
   return {
-    ...(displayName !== undefined ? { displayName } : {}),
     ...(contextWindow !== undefined ? { contextWindow } : {}),
     ...(maxOutputTokens !== undefined ? { maxOutputTokens } : {}),
     ...(pricing !== undefined ? { pricing } : {}),
+    ...(baseResolved?.supportsVision !== undefined
+      ? { supportsVision: baseResolved.supportsVision }
+      : {}),
     hasOverride: !isModelOverrideDraftEmpty(draftInput),
     errorMessage,
   };

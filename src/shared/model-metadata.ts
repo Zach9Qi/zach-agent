@@ -69,27 +69,13 @@ export function formatExactMicroUsdCost(microUsd: number | null | undefined): st
   return `$${usd.toFixed(6).replace(/\.?0+$/, "")}`;
 }
 
-/** 仅在展示名非空且与模型 ID 不同时返回规范化展示名，否则返回 `null`。 */
-export function getDistinctModelDisplayName(
-  modelId: string,
-  displayName: string | undefined,
-): string | null {
-  const trimmed = displayName?.trim();
-  if (!trimmed || trimmed === modelId.trim()) {
-    return null;
-  }
-  return trimmed;
-}
-
-/** 组装单模型解析元数据的完整悬浮提示文本（含展示名、精确上下文上限、输出上限与全项单价）。 */
-export function formatModelMetaTooltip(
-  modelId: string,
-  meta: Partial<ResolvedModelMetaDto>,
-): string {
+/** 组装单模型解析元数据的完整悬浮提示文本（含视觉能力、精确上下文上限、输出上限与全项单价）。 */
+export function formatModelMetaTooltip(meta: Partial<ResolvedModelMetaDto>): string {
   const parts: string[] = [];
-  const distinctName = getDistinctModelDisplayName(modelId, meta.displayName);
-  if (distinctName) {
-    parts.push(`${distinctName} (${modelId})`);
+  if (meta.supportsVision === true) {
+    parts.push("支持视觉");
+  } else if (meta.supportsVision === false) {
+    parts.push("不支持视觉");
   }
   if (meta.contextWindow !== undefined) {
     parts.push(`上下文：${formatExactTokenCount(meta.contextWindow)} tokens`);

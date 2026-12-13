@@ -146,26 +146,32 @@ fn terminal_shell_preference_parses_wire_strings_and_reuses_core_display_names()
 fn model_override_and_resolved_meta_supports_vision_contracts() {
     assert!(ModelOverrideDto::default().is_empty());
 
-    let only_false = ModelOverrideDto {
-        supports_vision: Some(false),
+    let only_window = ModelOverrideDto {
+        context_window: Some(128_000),
         ..ModelOverrideDto::default()
     };
-    let only_true = ModelOverrideDto {
-        supports_vision: Some(true),
-        ..ModelOverrideDto::default()
-    };
-    assert!(!only_false.is_empty());
-    assert!(!only_true.is_empty());
+    assert!(!only_window.is_empty());
 
     let omitted_ov = serde_json::to_value(ModelOverrideDto::default()).unwrap();
     assert_eq!(omitted_ov, json!({}));
     assert_eq!(
-        serde_json::to_value(&only_false).unwrap(),
-        json!({ "supportsVision": false })
+        serde_json::to_value(&only_window).unwrap(),
+        json!({ "contextWindow": 128_000 })
     );
 
+    // deny_unknown_fields：ModelOverrideDto 拒绝已移除的 displayName 与不支持手工覆写的 supportsVision
+    for bad_ov in [
+        json!({ "displayName": "Alias" }),
+        json!({ "supportsVision": false }),
+        json!({ "supportsVision": true }),
+    ] {
+        assert!(
+            serde_json::from_value::<ModelOverrideDto>(bad_ov.clone()).is_err(),
+            "ModelOverrideDto 必须拒绝未知/已移除字段：{bad_ov}"
+        );
+    }
+
     let meta_none = ResolvedModelMetaDto {
-        display_name: None,
         context_window: 200_000,
         max_output_tokens: None,
         pricing: None,
@@ -177,7 +183,6 @@ fn model_override_and_resolved_meta_supports_vision_contracts() {
     );
 
     let meta_vision = ResolvedModelMetaDto {
-        display_name: Some("Vision".into()),
         context_window: 128_000,
         max_output_tokens: None,
         pricing: None,
@@ -186,10 +191,17 @@ fn model_override_and_resolved_meta_supports_vision_contracts() {
     assert_eq!(
         serde_json::to_value(&meta_vision).unwrap(),
         json!({
-            "displayName": "Vision",
             "contextWindow": 128_000,
             "supportsVision": true
         })
+    );
+    assert!(
+        serde_json::from_value::<ResolvedModelMetaDto>(json!({
+            "displayName": "Vision",
+            "contextWindow": 128_000
+        }))
+        .is_err(),
+        "ResolvedModelMetaDto 必须拒绝已移除的 displayName 字段"
     );
 }
 
@@ -202,8 +214,12 @@ fn model_override_and_resolved_meta_export_optional_supports_vision_without_null
     let ov_ts = ModelOverrideDto::inline(&cfg);
     let meta_ts = ResolvedModelMetaDto::inline(&cfg);
     assert!(
-        ov_ts.contains("supportsVision?: boolean"),
-        "ModelOverrideDto TS 声明缺少 optional supportsVision：{ov_ts}"
+        !ov_ts.contains("displayName") && !ov_ts.contains("supportsVision"),
+        "ModelOverrideDto TS 声明不得导出 displayName 或 supportsVision：{ov_ts}"
+    );
+    assert!(
+        !meta_ts.contains("displayName"),
+        "ResolvedModelMetaDto TS 声明不得导出 displayName：{meta_ts}"
     );
     assert!(
         meta_ts.contains("supportsVision?: boolean"),

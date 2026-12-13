@@ -363,7 +363,7 @@ describe("ChatWorkspace ModelSwitcher 分栏切换、搜索与思考档位", () 
     expect(screen.queryByRole("dialog", { name: "切换模型" })).toBeNull();
   });
 
-  it("ModelSwitcher 行内统一仅展示上下文上限（价格收进悬浮提示），且不改变按钮可访问名称与单行点击选择", async () => {
+  it("ModelSwitcher 行内展示视觉能力标识与上下文上限（价格与视觉详情收进悬浮提示），且不改变按钮可访问名称", async () => {
     const user = userEvent.setup({ delay: null });
     const onSelectActiveModel = vi.fn().mockResolvedValue(undefined);
     const statusWithMeta: RuntimeStatusDto = {
@@ -375,12 +375,13 @@ describe("ChatWorkspace ModelSwitcher 分栏切换、搜索与思考档位", () 
               ...p,
               resolvedModels: {
                 "claude-sonnet-4-5": {
-                  displayName: "Claude Sonnet 4.5",
                   contextWindow: 1_000_000,
                   pricing: { inputPerMillion: 3, outputPerMillion: 15 },
+                  supportsVision: true,
                 },
                 "claude-opus-4-1": {
                   contextWindow: 200_000,
+                  supportsVision: false,
                 },
               },
             }
@@ -388,7 +389,6 @@ describe("ChatWorkspace ModelSwitcher 分栏切换、搜索与思考档位", () 
               ...p,
               resolvedModels: {
                 "deepseek-chat": {
-                  displayName: "DeepSeek Free",
                   contextWindow: 128_000,
                   pricing: { inputPerMillion: 0, outputPerMillion: 0 },
                 },
@@ -405,18 +405,21 @@ describe("ChatWorkspace ModelSwitcher 分栏切换、搜索与思考档位", () 
     await user.click(screen.getByRole("button", { name: "模型配置：claude-sonnet-4-5" }));
     const dialog = screen.getByRole("dialog", { name: "切换模型" });
 
-    // 行内统一仅展示紧凑上下文上限，不拼接美元单价；单价保留于悬停提示中。
+    // 支持视觉的模型在上下文上限左侧展示视觉标识并写入无障碍描述与 tooltip；不支持/未知模型仅展示上下文上限。
     const sonnetBtn = within(dialog).getByRole("button", { name: "claude-sonnet-4-5" });
     expect(sonnetBtn).toHaveTextContent("1M");
     expect(sonnetBtn).not.toHaveTextContent("$");
-    expect(sonnetBtn).toHaveAccessibleDescription("1M");
+    expect(sonnetBtn).toHaveAccessibleDescription("支持视觉 1M");
+    expect(sonnetBtn).toHaveAttribute("title", expect.stringContaining("支持视觉"));
     expect(sonnetBtn).toHaveAttribute("title", expect.stringContaining("输入 $3 / 输出 $15"));
 
     const opusBtn = within(dialog).getByRole("button", { name: "claude-opus-4-1" });
     expect(opusBtn).toHaveTextContent("200k");
     expect(opusBtn).not.toHaveTextContent("$");
+    expect(opusBtn).toHaveAccessibleDescription("200k");
+    expect(opusBtn).toHaveAttribute("title", expect.stringContaining("不支持视觉"));
 
-    // 收藏页签同样仅展示上下文上限且可按 displayName 检索。
+    // 收藏页签同样仅展示上下文上限并按模型 ID/服务商检索。
     await user.click(
       within(within(dialog).getByRole("navigation", { name: "模型分类与服务商" })).getByRole(
         "button",
@@ -426,10 +429,11 @@ describe("ChatWorkspace ModelSwitcher 分栏切换、搜索与思考档位", () 
     const favBtn = within(dialog).getByRole("button", { name: /deepseek-chat.*OpenAI Chat 网关/ });
     expect(favBtn).toHaveTextContent("128k");
     expect(favBtn).not.toHaveTextContent("$");
+    expect(favBtn).toHaveAccessibleDescription("128k");
     await pasteText(
       user,
       within(dialog).getByRole("searchbox", { name: "搜索当前列表模型" }),
-      "DeepSeek Free",
+      "deepseek",
     );
     expect(within(dialog).getByRole("button", { name: /deepseek-chat.*OpenAI Chat 网关/ })).toBeVisible();
 

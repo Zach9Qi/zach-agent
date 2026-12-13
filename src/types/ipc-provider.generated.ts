@@ -29,13 +29,7 @@ export type FlatModelPricingDto = {
   cacheWritePerMillion?: number;
 };
 
-export type ModelOverrideDto = {
-  displayName?: string;
-  contextWindow?: number;
-  maxOutputTokens?: number;
-  pricing?: FlatModelPricingDto;
-  supportsVision?: boolean;
-};
+export type ModelOverrideDto = { contextWindow?: number; maxOutputTokens?: number; pricing?: FlatModelPricingDto };
 
 export type ModelPricingDto = {
   inputPerMillion: number;
@@ -89,7 +83,6 @@ export type ReasoningEffort = "none" | "minimal" | "low" | "medium" | "high" | "
 export type RefreshProviderModelsInput = { profileId: string };
 
 export type ResolvedModelMetaDto = {
-  displayName?: string;
   contextWindow: number;
   maxOutputTokens?: number;
   pricing?: ModelPricingDto;

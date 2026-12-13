@@ -55,20 +55,20 @@ function createMultiProviderMockOptions(): TauriMockHandlers {
           modelOverrides: {},
           resolvedModels: {
             "claude-sonnet-4-5": {
-              displayName: "Claude Sonnet 4.5",
               contextWindow: 1_000_000,
               maxOutputTokens: 64_000,
               pricing: { inputPerMillion: 3, outputPerMillion: 15, cacheReadPerMillion: 0.3 },
+              supportsVision: true,
             },
             "claude-3-7-sonnet": {
-              displayName: "Claude Sonnet 3.7",
               contextWindow: 200_000,
               pricing: { inputPerMillion: 3, outputPerMillion: 15 },
+              supportsVision: true,
             },
             "claude-opus-4-1": {
-              displayName: "Claude Opus 4.1",
               contextWindow: 200_000,
               pricing: { inputPerMillion: 15, outputPerMillion: 75 },
+              supportsVision: true,
             },
             "claude-custom-lab": {
               contextWindow: 200_000,
@@ -94,9 +94,9 @@ function createMultiProviderMockOptions(): TauriMockHandlers {
           modelOverrides: {},
           resolvedModels: {
             "claude-sonnet-4-5": {
-              displayName: "Claude Sonnet 4.5",
               contextWindow: 1_000_000,
               pricing: { inputPerMillion: 3, outputPerMillion: 15 },
+              supportsVision: true,
             },
           },
         },
@@ -119,14 +119,14 @@ function createMultiProviderMockOptions(): TauriMockHandlers {
           modelOverrides: {},
           resolvedModels: {
             "deepseek-chat": {
-              displayName: "DeepSeek V3",
               contextWindow: 128_000,
               pricing: { inputPerMillion: 0.28, outputPerMillion: 0.42 },
+              supportsVision: false,
             },
             "qwen-max": {
-              displayName: "Qwen Max",
               contextWindow: 131_072,
               pricing: { inputPerMillion: 1.6, outputPerMillion: 6.4 },
+              supportsVision: false,
             },
           },
         },
@@ -144,14 +144,14 @@ function createMultiProviderMockOptions(): TauriMockHandlers {
           modelOverrides: {},
           resolvedModels: {
             "gpt-5": {
-              displayName: "GPT-5",
               contextWindow: 400_000,
               pricing: { inputPerMillion: 1.25, outputPerMillion: 10 },
+              supportsVision: true,
             },
             "o4-mini": {
-              displayName: "o4-mini",
               contextWindow: 200_000,
               pricing: { inputPerMillion: 1.1, outputPerMillion: 4.4 },
+              supportsVision: true,
             },
           },
         },
@@ -356,7 +356,7 @@ for (const scheme of DUAL_SCHEMES) {
     });
 
     if (shouldRunFunctionalScheme(scheme)) {
-      test("模型广场编辑/新建弹窗控件等宽、FieldCluster 与七输入覆写网格防重叠", async ({
+      test("模型广场编辑/新建弹窗控件等宽、FieldCluster 与六输入覆写网格防重叠", async ({
         page,
       }, testInfo) => {
         const errors = trackPageErrors(page);
@@ -365,7 +365,7 @@ for (const scheme of DUAL_SCHEMES) {
         await page.goto("/");
         await openSettingsTab(page, "模型广场");
 
-        // 1. 编辑预设弹窗：FieldCluster 等宽不溢出 + T-097 七输入覆写网格零重叠。
+        // 1. 编辑预设弹窗：FieldCluster 等宽不溢出 + 六输入覆写网格零重叠。
         await page.getByRole("button", { name: "编辑 Anthropic 官方" }).click();
         const profileDialog = page.getByRole("dialog", { name: "编辑服务商：Anthropic 官方" });
         await profileDialog.getByRole("button", { name: /高级选项/ }).click();
@@ -415,7 +415,6 @@ for (const scheme of DUAL_SCHEMES) {
         await expect(profileDialog.getByLabel("输入单价 ($/1M)")).toBeVisible();
         const subrowMetrics = await modelList.evaluate((listEl) => {
           const labels = [
-            "展示名称",
             "上下文窗口",
             "输出 Token 上限",
             "输入单价 ($/1M)",
