@@ -1,6 +1,9 @@
 //! 将协议无关 `ModelRequest` 编码为 OpenAI Chat Completions (`/v1/chat/completions`) 请求 JSON。
 
-use agent_core::{ContentBlock, CoreError, Message, ModelRequest, ReasoningEffort, Role};
+use agent_core::{
+    ContentBlock, CoreError, ImageSource, Message, ModelRequest, ReasoningEffort, Role,
+    ToolResultContent,
+};
 use provider_common::{
     encode_image_url, render_tool_result_text, serialize_tool_use_arguments,
     validate_request_basics,
@@ -220,7 +223,73 @@ fn encode_assistant_message(msg: &Message) -> Result<Option<WireMessage>, CoreEr
     }))
 }
 
-fn encode_tool_messages(msg: &Message, out: &mut Vec<WireMessage>) -> Result<(), CoreError> {
+fn render_chat_tool_result(
+    content: &[ToolResultContent],
+    is_error: bool,
+) -> (String, Vec<ImageSource>) {
+    let mut images = Vec::new();
+    for item in content {
+        if let ToolResultContent::Image(source) = item {
+            images.push(source.clone());
+        }
+    }
+    if images.is_empty() {
+        return (render_tool_result_text(content, is_error), images);
+    }
+
+    let mut segments = Vec::with_capacity(content.len());
+    for item in content {
+        match item {
+            ToolResultContent::Text(text) => {
+                if !text.is_empty() {
+                    segments.push(text.clone());
+                }
+            }
+            ToolResultContent::Image(_) => {
+                segments.push("[tool image attached in following user message]".to_owned());
+            }
+        }
+    }
+    let joined = segments.join("\n");
+    let rendered = if is_error {
+        format!("[tool_error]\n{joined}")
+    } else {
+        joined
+    };
+    (rendered, images)
+}
+
+fn flush_pending_tool_images(
+    pending_tool_images: &mut Vec<(String, ImageSource)>,
+    out: &mut Vec<WireMessage>,
+    conversation_count: &mut usize,
+) {
+    if pending_tool_images.is_empty() {
+        return;
+    }
+    let mut parts = Vec::with_capacity(pending_tool_images.len() * 2);
+    for (tool_call_id, source) in pending_tool_images.drain(..) {
+        parts.push(WireUserPart::Text {
+            text: format!("[tool image for tool_call_id: {tool_call_id}]"),
+        });
+        parts.push(WireUserPart::ImageUrl {
+            image_url: WireImageUrl {
+                url: encode_image_url(&source),
+            },
+        });
+    }
+    out.push(WireMessage::User {
+        role: "user",
+        content: WireUserContent::Parts(parts),
+    });
+    *conversation_count += 1;
+}
+
+fn encode_tool_messages(
+    msg: &Message,
+    out: &mut Vec<WireMessage>,
+    pending_tool_images: &mut Vec<(String, ImageSource)>,
+) -> Result<(), CoreError> {
     for block in &msg.content {
         match block {
             ContentBlock::ToolResult {
@@ -228,12 +297,15 @@ fn encode_tool_messages(msg: &Message, out: &mut Vec<WireMessage>) -> Result<(),
                 content,
                 is_error,
             } => {
-                let rendered = render_tool_result_text(content, *is_error);
+                let (rendered, images) = render_chat_tool_result(content, *is_error);
                 out.push(WireMessage::Tool {
                     role: "tool",
                     tool_call_id: tool_use_id.clone(),
                     content: rendered,
                 });
+                for source in images {
+                    pending_tool_images.push((tool_use_id.clone(), source));
+                }
             }
             ContentBlock::ImageRef {
                 attachment_id,
@@ -266,15 +338,26 @@ pub(crate) fn encode_request(
     }
 
     let mut conversation_count = 0usize;
+    let mut pending_tool_images = Vec::new();
     for msg in &request.messages {
         match msg.role {
             Role::User => {
+                flush_pending_tool_images(
+                    &mut pending_tool_images,
+                    &mut messages,
+                    &mut conversation_count,
+                );
                 if let Some(encoded) = encode_user_message(msg)? {
                     messages.push(encoded);
                     conversation_count += 1;
                 }
             }
             Role::Assistant => {
+                flush_pending_tool_images(
+                    &mut pending_tool_images,
+                    &mut messages,
+                    &mut conversation_count,
+                );
                 if let Some(encoded) = encode_assistant_message(msg)? {
                     messages.push(encoded);
                     conversation_count += 1;
@@ -282,11 +365,16 @@ pub(crate) fn encode_request(
             }
             Role::Tool => {
                 let before = messages.len();
-                encode_tool_messages(msg, &mut messages)?;
+                encode_tool_messages(msg, &mut messages, &mut pending_tool_images)?;
                 conversation_count += messages.len() - before;
             }
         }
     }
+    flush_pending_tool_images(
+        &mut pending_tool_images,
+        &mut messages,
+        &mut conversation_count,
+    );
 
     if conversation_count == 0 {
         return Err(CoreError::InvalidInput {

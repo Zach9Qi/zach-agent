@@ -56,12 +56,30 @@
     {
       "type": "function_call_output",
       "call_id": "call_01read",
-      "output": "{\"mode\":\"local\"}\n[image omitted: image/png]"
+      "output": [
+        {
+          "type": "input_text",
+          "text": "{\"mode\":\"local\"}"
+        },
+        {
+          "type": "input_image",
+          "image_url": "data:image/png;base64,AAAA"
+        }
+      ]
     },
     {
       "type": "function_call_output",
       "call_id": "call_02noop",
-      "output": "[tool_error]\n服务未启动\n[image omitted: url]"
+      "output": [
+        {
+          "type": "input_text",
+          "text": "[tool_error]\n服务未启动"
+        },
+        {
+          "type": "input_image",
+          "image_url": "https://example.invalid/s.png"
+        }
+      ]
     }
   ],
   "reasoning": {

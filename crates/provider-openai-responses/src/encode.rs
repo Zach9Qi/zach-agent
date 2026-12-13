@@ -2,7 +2,7 @@
 
 use agent_core::{
     ContentBlock, CoreError, Message, ModelRequest, ProtocolKind, ReasoningEffort, ReasoningOpaque,
-    Role,
+    Role, ToolResultContent,
 };
 use provider_common::{
     encode_image_url, render_tool_result_text, serialize_tool_use_arguments,
@@ -73,8 +73,15 @@ enum WireInputItem {
     },
     FunctionCallOutput {
         call_id: String,
-        output: String,
+        output: WireFunctionCallOutput,
     },
+}
+
+#[derive(Debug, Serialize)]
+#[serde(untagged)]
+enum WireFunctionCallOutput {
+    Text(String),
+    Parts(Vec<WireMessageContent>),
 }
 
 #[derive(Debug, Serialize)]
@@ -225,6 +232,49 @@ fn encode_assistant_items(
     Ok(())
 }
 
+fn encode_tool_result_output(
+    content: &[ToolResultContent],
+    is_error: bool,
+) -> WireFunctionCallOutput {
+    let has_image = content
+        .iter()
+        .any(|item| matches!(item, ToolResultContent::Image(_)));
+    if !has_image {
+        return WireFunctionCallOutput::Text(render_tool_result_text(content, is_error));
+    }
+
+    let mut parts = Vec::with_capacity(content.len() + usize::from(is_error));
+    let mut pending_error_prefix = is_error;
+    for item in content {
+        match item {
+            ToolResultContent::Text(text) => {
+                if !text.is_empty() {
+                    let rendered = if std::mem::take(&mut pending_error_prefix) {
+                        format!("[tool_error]\n{text}")
+                    } else {
+                        text.clone()
+                    };
+                    parts.push(WireMessageContent::InputText { text: rendered });
+                }
+            }
+            ToolResultContent::Image(source) => {
+                if std::mem::take(&mut pending_error_prefix) {
+                    parts.insert(
+                        0,
+                        WireMessageContent::InputText {
+                            text: "[tool_error]".to_owned(),
+                        },
+                    );
+                }
+                parts.push(WireMessageContent::InputImage {
+                    image_url: encode_image_url(source),
+                });
+            }
+        }
+    }
+    WireFunctionCallOutput::Parts(parts)
+}
+
 fn encode_tool_items(msg: &Message, out: &mut Vec<WireInputItem>) -> Result<(), CoreError> {
     for block in &msg.content {
         match block {
@@ -233,10 +283,9 @@ fn encode_tool_items(msg: &Message, out: &mut Vec<WireInputItem>) -> Result<(), 
                 content,
                 is_error,
             } => {
-                let rendered = render_tool_result_text(content, *is_error);
                 out.push(WireInputItem::FunctionCallOutput {
                     call_id: tool_use_id.clone(),
-                    output: rendered,
+                    output: encode_tool_result_output(content, *is_error),
                 });
             }
             ContentBlock::ImageRef {
