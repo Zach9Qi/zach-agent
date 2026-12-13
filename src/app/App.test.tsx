@@ -1,10 +1,10 @@
-import { act, render, screen, waitFor } from "@testing-library/react";
+import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { App } from "./App";
 import APP_SOURCE from "./App.tsx?raw";
-import { resetDesktopTestEnv, setupDesktopMock } from "./tests/desktop-harness.test.helper";
+import { pasteInto, resetDesktopTestEnv, setupDesktopMock } from "./tests/desktop-harness.test.helper";
 
 afterEach(() => {
   resetDesktopTestEnv();
@@ -184,6 +184,77 @@ describe("App 桌面工作台：窗口壳层与冷启动降级", () => {
     } finally {
       uaSpy.mockRestore();
     }
+  });
+
+  it("顶层跨面板协调：保存密钥经 onApiKeyReady 仅清除 MISSING_API_KEY、切设置作废在途回退预览、返回刷新上下文详情", async () => {
+    const user = userEvent.setup({ delay: null });
+    const harness = setupDesktopMock({
+      apiKeyConfigured: false,
+      initialSessions: [
+        { id: "s-1", title: "缺密钥会话", approvalMode: "auto_edit", createdAtMs: 2000, updatedAtMs: 2000, isActive: false },
+        { id: "s-2", title: "工作区报错会话", approvalMode: "auto_edit", createdAtMs: 1000, updatedAtMs: 1000, isActive: false },
+      ],
+      initialMessages: {
+        "s-1": [
+          { id: "m-1", role: "user", content: "旧提问一", createdAtMs: 2000 },
+          { id: "m-1a", role: "assistant", content: "旧回答一", createdAtMs: 2001, status: "completed" },
+        ],
+        "s-2": [{ id: "m-2", role: "user", content: "旧提问二", createdAtMs: 1000 }],
+      },
+    });
+    render(<App />);
+
+    await screen.findByText("旧回答一");
+
+    // 1. s-1 触发 MISSING_API_KEY，s-2 触发 INVALID_WORKSPACE，切回 s-1 发起挂起的 preview_rewind。
+    harness.failNextSend = { code: "MISSING_API_KEY", message: "请先在设置中配置密钥", retryable: false };
+    await pasteInto(screen.getByLabelText("输入消息"), "s1 发送", user);
+    await user.click(screen.getByRole("button", { name: "发送" }));
+    expect(await screen.findByRole("alert")).toHaveTextContent("尚未配置 API 密钥");
+
+    await user.click(screen.getByRole("button", { name: "工作区报错会话" }));
+    await screen.findByText("旧提问二");
+    harness.failNextSend = { code: "INVALID_WORKSPACE", message: "目录已删除", retryable: false };
+    await pasteInto(screen.getByLabelText("输入消息"), "s2 发送", user);
+    await user.click(screen.getByRole("button", { name: "发送" }));
+    expect(await screen.findByRole("alert")).toHaveTextContent("工作区路径不可用");
+
+    await user.click(screen.getByRole("button", { name: "缺密钥会话" }));
+    await screen.findByText("旧回答一");
+    harness.deferNextPreviewRewind = true;
+    await user.click(screen.getByRole("button", { name: "回退到此消息" }));
+
+    // 2. 切往设置作废在途回退预览；保存密钥触发 onApiKeyReady 清除 s-1 的 MISSING_API_KEY。
+    await user.click(screen.getByRole("button", { name: "设置" }));
+    await act(async () => {
+      harness.resolveDeferredPreviewRewind?.();
+      await Promise.resolve();
+    });
+    await user.click(screen.getByRole("tab", { name: "模型广场" }));
+    await user.click(screen.getByRole("button", { name: "编辑 Anthropic 默认" }));
+    const dialog = screen.getByRole("dialog", { name: "编辑服务商：Anthropic 默认" });
+    await pasteInto(within(dialog).getByLabelText("API 密钥"), "sk-ant-valid-123", user);
+    await user.click(within(dialog).getByRole("button", { name: "保存配置" }));
+    expect(await screen.findByText("配置已保存，已同步 2 个模型")).toBeVisible();
+
+    const detailCallsBeforeReturn = harness.invoke.mock.calls.filter(
+      ([cmd]) => cmd === "get_session_detail",
+    ).length;
+
+    // 3. 返回对话：刷新当前会话上下文详情、作废的预览不突弹、s-1 缺密钥已清除且 s-2 工作区报错保留。
+    await user.click(screen.getByRole("button", { name: "返回对话" }));
+    await screen.findByText("旧回答一");
+    await waitFor(() => {
+      expect(
+        harness.invoke.mock.calls.filter(([cmd]) => cmd === "get_session_detail").length,
+      ).toBe(detailCallsBeforeReturn + 1);
+    });
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(screen.queryByRole("alert")).toBeNull();
+
+    await user.click(screen.getByRole("button", { name: "工作区报错会话" }));
+    await screen.findByText("旧提问二");
+    expect(screen.getByRole("alert")).toHaveTextContent("工作区路径不可用：目录已删除");
   });
 });
 

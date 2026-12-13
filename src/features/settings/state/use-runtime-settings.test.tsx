@@ -1,0 +1,215 @@
+import { act, renderHook } from "@testing-library/react";
+import { afterEach, describe, expect, it, vi } from "vitest";
+
+import type { SecurityPolicyDto } from "@/types/ipc-policy";
+import type { RuntimeStatusDto } from "@/types/ipc-provider";
+import type { TerminalShellsDto } from "@/types/ipc-terminal";
+
+import { useRuntimeSettings } from "./use-runtime-settings";
+
+function makePolicy(): SecurityPolicyDto {
+  return {
+    defaultMode: "auto_edit",
+    protectedPaths: ["**/.env"],
+    defaultProtectedPaths: ["**/.env"],
+    workspaceTrust: {},
+  };
+}
+
+function makeStatus(overrides: Partial<RuntimeStatusDto> = {}): RuntimeStatusDto {
+  return {
+    platform: "windows",
+    activeProfileId: "default",
+    activeModel: "gpt-4o",
+    reasoningEffort: null,
+    supportedReasoningEfforts: [],
+    profiles: [
+      {
+        id: "default",
+        name: "默认配置",
+        preset: "openai",
+        protocol: "openai_responses",
+        baseUrl: "https://api.example.com/v1",
+        maxOutputTokens: null,
+        syncedModels: ["gpt-4o"],
+        customModels: [],
+        supportsModelListing: true,
+        apiKeyConfigured: true,
+        modelOverrides: {},
+        resolvedModels: {},
+      },
+    ],
+    providerPresets: [],
+    favoriteModels: [],
+    recentModels: [],
+    maxSteps: null,
+    autoCompactEnabled: true,
+    autoCompactThresholdPercent: 80,
+    ...overrides,
+  };
+}
+
+function makeShells(selected: TerminalShellsDto["selected"] = null): TerminalShellsDto {
+  return {
+    selected,
+    effective: null,
+    selectedUnavailable: false,
+    options: [],
+  };
+}
+
+const getRuntimeStatusMock = vi.fn<() => Promise<RuntimeStatusDto>>();
+const getSecurityPolicyMock = vi.fn<() => Promise<SecurityPolicyDto>>();
+const getTerminalShellsMock = vi.fn<() => Promise<TerminalShellsDto>>();
+const saveProviderProfileMock = vi.fn();
+const deleteProviderProfileMock = vi.fn();
+const refreshProviderModelsMock = vi.fn();
+const saveSecurityPolicyMock = vi.fn();
+const revokeWorkspaceTrustMock = vi.fn();
+const setTerminalShellMock = vi.fn();
+
+vi.mock("@/services/settings", () => ({
+  getRuntimeStatus: () => getRuntimeStatusMock(),
+  getSecurityPolicy: () => getSecurityPolicyMock(),
+  getTerminalShells: () => getTerminalShellsMock(),
+  saveProviderProfile: (input: unknown) => saveProviderProfileMock(input),
+  deleteProviderProfile: (input: unknown) => deleteProviderProfileMock(input),
+  refreshProviderModels: (input: unknown) => refreshProviderModelsMock(input),
+  saveSecurityPolicy: (input: unknown) => saveSecurityPolicyMock(input),
+  revokeWorkspaceTrust: (input: unknown) => revokeWorkspaceTrustMock(input),
+  setTerminalShell: (input: unknown) => setTerminalShellMock(input),
+  setActiveModel: vi.fn(),
+  setCompactionSettings: vi.fn(),
+  setMaxSteps: vi.fn(),
+  setModelFavorite: vi.fn(),
+  setReasoningEffort: vi.fn(),
+  syncProviderModels: vi.fn(),
+  testProviderModel: vi.fn(),
+}));
+
+function deferred<T>() {
+  let resolve!: (value: T) => void;
+  let reject!: (reason?: unknown) => void;
+  const promise = new Promise<T>((res, rej) => {
+    resolve = res;
+    reject = rej;
+  });
+  return { promise, resolve, reject };
+}
+
+afterEach(() => {
+  vi.clearAllMocks();
+});
+
+describe("useRuntimeSettings 纪元并发与序列号防覆盖守卫", () => {
+  it("handleRefreshModels 遭遇并发保存、删除或新刷新时按 profileEpochRef 丢弃过期成功/失败响应", async () => {
+    const baseStatus = makeStatus();
+    getRuntimeStatusMock.mockResolvedValue(baseStatus);
+    getSecurityPolicyMock.mockResolvedValue(makePolicy());
+    getTerminalShellsMock.mockResolvedValue(makeShells());
+
+    const onApiKeyReady = vi.fn();
+    const { result } = renderHook(() => useRuntimeSettings({ isDesktop: true, onApiKeyReady }));
+    await act(async () => {
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+
+    const refreshModels = result.current.settingsRuntime.onRefreshModels;
+    if (!refreshModels) throw new Error("expected onRefreshModels");
+
+    // 1. 慢刷新进行中触发保存，保存生效后慢刷新即使成功也不得覆盖新配置，返回 { status: "stale" }
+    const slowRefresh = deferred<RuntimeStatusDto>();
+    const savedStatus: RuntimeStatusDto = { ...baseStatus, activeModel: "gpt-saved" };
+    refreshProviderModelsMock.mockReturnValueOnce(slowRefresh.promise);
+    saveProviderProfileMock.mockResolvedValueOnce(savedStatus);
+
+    let staleOutcomePromise!: ReturnType<typeof refreshModels>;
+    act(() => {
+      staleOutcomePromise = refreshModels("default");
+    });
+
+    await act(async () => {
+      await result.current.settingsRuntime.onSaveProfile({
+        id: "default",
+        name: "已保存配置",
+        preset: "openai",
+        syncedModels: [],
+        customModels: ["gpt-saved"],
+        modelOverrides: {},
+      });
+    });
+
+    await act(async () => {
+      slowRefresh.resolve({ ...baseStatus, activeModel: "old-synced" });
+      expect(await staleOutcomePromise).toEqual({ status: "stale" });
+    });
+    expect(result.current.settingsRuntime.status?.activeModel).toBe("gpt-saved");
+
+    // 2. 删除配置同样使在途刷新失败收敛为 { status: "stale" }（不得透出 error）
+    const slowFailRefresh = deferred<RuntimeStatusDto>();
+    refreshProviderModelsMock.mockReturnValueOnce(slowFailRefresh.promise);
+    deleteProviderProfileMock.mockResolvedValueOnce({ ...baseStatus, activeProfileId: null, profiles: [] });
+
+    let deleteStalePromise!: ReturnType<typeof refreshModels>;
+    act(() => {
+      deleteStalePromise = refreshModels("default");
+    });
+    await act(async () => {
+      await result.current.settingsRuntime.onDeleteProfile("default");
+      slowFailRefresh.reject(new Error("profile deleted"));
+      expect(await deleteStalePromise).toEqual({ status: "stale" });
+    });
+    expect(result.current.settingsRuntime.status?.profiles).toEqual([]);
+  });
+
+  it("securityPolicySeqRef 与 terminalShellSeqRef 拦截早先慢回探测覆写刚保存的新值", async () => {
+    const basePolicy = makePolicy();
+    const baseShells = makeShells();
+    const slowPolicy = deferred<SecurityPolicyDto>();
+    const slowShells = deferred<TerminalShellsDto>();
+
+    getRuntimeStatusMock.mockResolvedValue(makeStatus());
+    getSecurityPolicyMock.mockReturnValueOnce(slowPolicy.promise);
+    getTerminalShellsMock.mockResolvedValueOnce(baseShells);
+
+    const { result } = renderHook(() => useRuntimeSettings({ isDesktop: true, onApiKeyReady: vi.fn() }));
+    await act(async () => {
+      await Promise.resolve();
+    });
+
+    // 在初始 getSecurityPolicy 尚未返回前保存 read_only 策略
+    const savedPolicy: SecurityPolicyDto = { ...basePolicy, defaultMode: "read_only" };
+    saveSecurityPolicyMock.mockResolvedValueOnce(savedPolicy);
+    await act(async () => {
+      await result.current.settingsSecurity.onSavePolicy({
+        defaultMode: "read_only",
+        protectedPaths: [],
+      });
+    });
+    expect(result.current.settingsSecurity.policy?.defaultMode).toBe("read_only");
+
+    // 初始慢探测迟到返回 auto_edit，必须被 securityPolicySeqRef 丢弃
+    await act(async () => {
+      slowPolicy.resolve({ ...basePolicy, defaultMode: "auto_edit" });
+      await Promise.resolve();
+    });
+    expect(result.current.settingsSecurity.policy?.defaultMode).toBe("read_only");
+
+    // 触发后台 refreshTerminalShells，再于其返回前写入新 shell，旧探测不得回写
+    const setShell = result.current.settingsTerminal.onSetShell;
+    if (!setShell) throw new Error("expected onSetShell");
+    getTerminalShellsMock.mockReturnValueOnce(slowShells.promise);
+    act(() => {
+      result.current.refreshTerminalShells();
+    });
+    const newShells: TerminalShellsDto = { ...baseShells, selected: "bash" };
+    setTerminalShellMock.mockResolvedValueOnce(newShells);
+    await act(async () => {
+      await setShell("bash");
+      slowShells.resolve({ ...baseShells, selected: "pwsh" });
+      await Promise.resolve();
+    });
+    expect(result.current.settingsTerminal.shells?.selected).toBe("bash");
+  });
+});

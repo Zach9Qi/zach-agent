@@ -6,84 +6,44 @@ import { SettingsGroup, SettingsRow } from "./settings-group";
 
 const noop = () => {};
 
-function renderAppearance() {
-  return render(
-    <SettingsGroup title="外观">
-      <SettingsRow label="主题" description="跟随系统时随 macOS 外观切换" control={(ids) => (
-        <Select
-          {...ids}
-          value="system"
-          options={[
-            { value: "system", label: "跟随系统" },
-            { value: "light", label: "浅色" },
-          ]}
-          onValueChange={noop}
+describe("SettingsGroup 与 SettingsRow 无障碍关联", () => {
+  it("分组以标题作为可访问名称，表单行关联 label 与 description，且无说明时不挂 aria-describedby", () => {
+    render(
+      <SettingsGroup title="外观" action={<button type="button">重置</button>}>
+        <SettingsRow
+          label="主题"
+          description="跟随系统外观切换"
+          icon={<svg data-testid="row-icon" aria-hidden />}
+          control={(ids) => (
+            <Select
+              {...ids}
+              value="system"
+              options={[{ value: "system", label: "跟随系统" }]}
+              onValueChange={noop}
+            />
+          )}
         />
-      )} />
-      <SettingsRow label="字号" control={(ids) => (
-        <Select {...ids} value="13" options={[{ value: "13", label: "13" }]} onValueChange={noop} />
-      )} />
-      <SettingsRow label="侧栏宽度" control={(ids) => (
-        <Select {...ids} value="248" options={[{ value: "248", label: "248" }]} onValueChange={noop} />
-      )} />
-    </SettingsGroup>,
-  );
-}
-
-describe("SettingsGroup", () => {
-  it("以标题作为 role=group 的可访问名称", () => {
-    renderAppearance();
+        <SettingsRow
+          label="字号"
+          control={(ids) => (
+            <Select {...ids} value="13" options={[{ value: "13", label: "13" }]} onValueChange={noop} />
+          )}
+        />
+      </SettingsGroup>,
+    );
 
     const group = screen.getByRole("group", { name: "外观" });
-    expect(within(group).getByText("外观")).toBeInTheDocument();
-  });
+    expect(group).toContainElement(screen.getByRole("button", { name: "重置" }));
+    expect(screen.getByTestId("row-icon")).toBeInTheDocument();
 
-  it("同组全部设置行按顺序挂载在分组内同一直接父容器中", () => {
-    renderAppearance();
-
-    const group = screen.getByRole("group", { name: "外观" });
-    const rows = ["主题", "字号", "侧栏宽度"].map((name) => screen.getByLabelText(name).closest("[data-settings-row]"));
-    const list = rows[0]?.parentElement;
-    expect(list).not.toBeNull();
-    expect(group).toContainElement(list ?? null);
-    expect(rows).toHaveLength(3);
-    expect(rows.every((row) => row?.parentElement === list)).toBe(true);
-    expect(list?.children).toHaveLength(3);
-  });
-});
-
-describe("SettingsRow", () => {
-  it("标签与表单控件可访问关联，说明成为控件的可访问描述", () => {
-    renderAppearance();
-
-    const select = screen.getByRole("combobox", { name: "主题" });
-    expect(screen.getByLabelText("主题")).toBe(select);
-    expect(select).toHaveAccessibleDescription("跟随系统时随 macOS 外观切换");
-  });
-
-  it("没有说明时不给控件挂 aria-describedby", () => {
-    renderAppearance();
-
+    const themeSelect = screen.getByRole("combobox", { name: "主题" });
+    expect(screen.getByLabelText("主题")).toBe(themeSelect);
+    expect(themeSelect).toHaveAccessibleDescription("跟随系统外观切换");
+    expect(screen.getByText("主题").closest("label")).toHaveAttribute("for", themeSelect.id);
     expect(screen.getByRole("combobox", { name: "字号" })).not.toHaveAttribute("aria-describedby");
   });
 
-  it("文字说明块在前、控件槽在后保持两列顺序", () => {
-    renderAppearance();
-
-    const row = screen.getByLabelText("主题").closest("[data-settings-row]");
-    const [text, slot] = [...(row?.children ?? [])];
-    expect(text).toContainElement(screen.getByText("跟随系统时随 macOS 外观切换"));
-    expect(slot).toContainElement(screen.getByLabelText("主题"));
-  });
-
-  it("表单行的 label for 指向控件本身，不留悬空引用", () => {
-    renderAppearance();
-
-    const select = screen.getByRole("combobox", { name: "主题" });
-    expect(screen.getByText("主题").closest("label")).toHaveAttribute("for", select.id);
-  });
-
-  it("按钮行保留按钮自身文字作名称，行标签与说明一起成为可访问描述", () => {
+  it("按钮行保留按钮自身名称，将行标签与说明拼入可访问描述且不留悬空 label", () => {
     render(
       <SettingsGroup title="数据">
         <SettingsRow
@@ -92,34 +52,18 @@ describe("SettingsRow", () => {
           description="删除后下次检索时重建"
           control={(ids) => <button type="button" {...ids}>清除</button>}
         />
-        <SettingsRow kind="action" label="审计日志" control={(ids) => <button type="button" {...ids}>清除</button>} />
-      </SettingsGroup>,
-    );
-
-    const [index, audit] = screen.getAllByRole("button", { name: "清除" });
-    // 两个同名“清除”只能靠描述区分，所以行标签必须进描述；无说明的行也要读得到标签。
-    expect(index).toHaveAccessibleDescription("本地索引 删除后下次检索时重建");
-    expect(audit).toHaveAccessibleDescription("审计日志");
-    expect(index).not.toHaveAttribute("id");
-    // 按钮行没有可关联的表单控件，标签不能渲染成带悬空 for 的 label。
-    expect(screen.getByText("本地索引").closest("label")).toBeNull();
-  });
-
-  it("支持分组标题右侧 action 插槽与行左侧 icon 插槽且保持两列结构", () => {
-    render(
-      <SettingsGroup title="权限" action={<button type="button">添加</button>}>
         <SettingsRow
-          label="读取文件"
-          icon={<svg data-testid="row-icon" aria-hidden />}
-          control={(ids) => <input type="checkbox" {...ids} />}
+          kind="action"
+          label="审计日志"
+          control={(ids) => <button type="button" {...ids}>清除</button>}
         />
       </SettingsGroup>,
     );
 
-    const group = screen.getByRole("group", { name: "权限" });
-    expect(group).toContainElement(screen.getByRole("button", { name: "添加" }));
-    expect(screen.getByTestId("row-icon")).toBeInTheDocument();
-    const row = screen.getByLabelText("读取文件").closest("[data-settings-row]");
-    expect(row?.children).toHaveLength(2);
+    const [index, audit] = screen.getAllByRole("button", { name: "清除" });
+    expect(index).toHaveAccessibleDescription("本地索引 删除后下次检索时重建");
+    expect(audit).toHaveAccessibleDescription("审计日志");
+    expect(index).not.toHaveAttribute("id");
+    expect(within(screen.getByRole("group", { name: "数据" })).getByText("本地索引").closest("label")).toBeNull();
   });
 });

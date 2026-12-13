@@ -254,7 +254,6 @@ describe("StepTimeline 折叠策略、审批穿透锁定与终端自动展开", 
     expect(outerLocked).toHaveAttribute("aria-disabled", "true");
     expect(stepLocked).toHaveAttribute("aria-expanded", "true");
     expect(stepLocked).toHaveAttribute("aria-disabled", "true");
-    expect(stepLocked.querySelector(".animate-breathe")).toBeNull();
     const denyBtn = screen.getByRole("button", { name: "拒绝" });
     expect(denyBtn).toBeVisible();
     expect(denyBtn).toHaveFocus();

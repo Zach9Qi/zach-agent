@@ -1,6 +1,8 @@
 // @vitest-environment node
 import { describe, expect, it } from "vitest";
 
+import IPC_COMMON_DTS from "@/types/ipc-common.generated.ts?raw";
+
 import { isIpcError, normalizeIpcError, previewRuntimeUnavailableError } from "./ipc-error";
 
 describe("ipc-error：结构化 IPC 错误判定与规范化", () => {
@@ -69,11 +71,18 @@ describe("ipc-error：结构化 IPC 错误判定与规范化", () => {
     });
   });
 
-  it("previewRuntimeUnavailableError 产出一致的预览不可用结构化错误", () => {
+  it("previewRuntimeUnavailableError 产出一致的预览不可用结构化错误，且 IPC_ERROR_CODES 覆盖全部 ts-rs 错误码", () => {
     expect(previewRuntimeUnavailableError("绑定本地工作区")).toEqual({
       code: "INTERNAL_ERROR",
       message: "当前为浏览器预览模式，绑定本地工作区仅在桌面应用中可用",
       retryable: false,
     });
+
+    const block = /export type IpcErrorCode =([\s\S]*?);/.exec(IPC_COMMON_DTS)?.[1] ?? "";
+    const generatedCodes = [...block.matchAll(/"([A-Z0-9_]+)"/g)].map((m) => m[1] ?? "");
+    expect(generatedCodes.length).toBeGreaterThanOrEqual(8);
+    for (const code of generatedCodes) {
+      expect(isIpcError({ code, message: "msg", retryable: false }), code).toBe(true);
+    }
   });
 });

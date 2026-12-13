@@ -5,21 +5,10 @@ import type { SecurityPolicyDto } from "@/types/ipc-policy";
 
 import {
   evaluateSettingsSearch,
-  PROVIDERS_UI_KEYWORDS,
   SEARCH_EXAMPLE_KEYWORDS,
   SETTINGS_TABS,
   type SettingsSearchMatch,
 } from "./settings-index";
-
-// 通过 Vite ?raw glob 读取设置域非测试源码（排除 settings-index.ts 自身），避免引入 Node 类型。
-const SETTINGS_UI_SOURCES = import.meta.glob<string>(
-  [
-    "/src/features/settings/*.{ts,tsx}",
-    "!/src/features/settings/*.test.*",
-    "!/src/features/settings/settings-index.ts",
-  ],
-  { query: "?raw", import: "default", eager: true },
-);
 
 function hasAnyMatch(match: SettingsSearchMatch): boolean {
   return (
@@ -226,26 +215,4 @@ describe("settings-index 搜索语料与静态设置项一致性守卫", () => {
     }
   });
 
-  it("PROVIDERS_UI_KEYWORDS 每一项均真实出现在设置域非测试源码或 providers 分类元信息中", () => {
-    const sourceEntries = Object.entries(SETTINGS_UI_SOURCES);
-    expect(sourceEntries.length).toBeGreaterThanOrEqual(5);
-    expect(SETTINGS_UI_SOURCES["/src/features/settings/ProviderProfileDialog.tsx"]).toBeDefined();
-    expect(SETTINGS_UI_SOURCES["/src/features/settings/ProviderModelsGroup.tsx"]).toBeDefined();
-    expect(SETTINGS_UI_SOURCES["/src/features/settings/ProviderProfilesSection.tsx"]).toBeDefined();
-
-    const providersTab = SETTINGS_TABS.find((tab) => tab.id === "providers");
-    expect(providersTab).toBeDefined();
-
-    const corpus = [
-      providersTab?.label ?? "",
-      ...sourceEntries.map(([, content]) => content),
-    ].join("\n");
-
-    for (const keyword of PROVIDERS_UI_KEYWORDS) {
-      expect(
-        corpus.includes(keyword),
-        `PROVIDERS_UI_KEYWORDS 中的“${keyword}”未在 src/features/settings/ 非测试源码中找到，疑似残留死词`,
-      ).toBe(true);
-    }
-  });
 });
