@@ -33,7 +33,8 @@ pub use common::{
 };
 pub use compaction::{
     CompactSessionInput, CompactSessionOutcomeDto, CompactSessionResultDto,
-    CompactionTriggerKindDto, ContextStatusDto, ContextUsageSourceDto, SessionCompactionDto,
+    CompactionTriggerKindDto, ContextStatusDto, ContextTokenBreakdownDto, ContextUsageSourceDto,
+    SessionCompactionDto,
 };
 pub use model_catalog::{
     ContextPricingTierDto, FlatModelPricingDto, ModelOverrideDto, ModelPricingDto,

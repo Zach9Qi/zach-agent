@@ -1150,9 +1150,14 @@
   },
   "contextStatus": {
     "usedTokens": 64000,
-    "systemTokens": 1800,
-    "toolsTokens": 3200,
-    "messagesTokens": 59000,
+    "breakdown": {
+      "systemTokens": 1800,
+      "toolsTokens": 3200,
+      "summaryTokens": 6400,
+      "conversationTokens": 24600,
+      "toolIoTokens": 24800,
+      "mediaTokens": 3200
+    },
     "windowTokens": 200000,
     "windowTokensKnown": true,
     "inputBudgetTokens": 168000,
@@ -1201,9 +1206,14 @@
       ],
       "contextStatus": {
         "usedTokens": 64000,
-        "systemTokens": 1800,
-        "toolsTokens": 3200,
-        "messagesTokens": 59000,
+        "breakdown": {
+          "systemTokens": 1800,
+          "toolsTokens": 3200,
+          "summaryTokens": 6400,
+          "conversationTokens": 24600,
+          "toolIoTokens": 24800,
+          "mediaTokens": 3200
+        },
         "windowTokens": 200000,
         "windowTokensKnown": true,
         "inputBudgetTokens": 168000,
@@ -1279,9 +1289,14 @@
       "stepIndex": 0,
       "status": {
         "usedTokens": 64000,
-        "systemTokens": 1800,
-        "toolsTokens": 3200,
-        "messagesTokens": 59000,
+        "breakdown": {
+          "systemTokens": 1800,
+          "toolsTokens": 3200,
+          "summaryTokens": 6400,
+          "conversationTokens": 24600,
+          "toolIoTokens": 24800,
+          "mediaTokens": 3200
+        },
         "windowTokens": 200000,
         "windowTokensKnown": true,
         "inputBudgetTokens": 168000,

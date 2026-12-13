@@ -29,9 +29,14 @@ const BASE_SESSION: SessionSummaryDto = {
 
 const BASE_CONTEXT: ContextStatusDto = {
   usedTokens: 52_000,
-  systemTokens: 2_000,
-  toolsTokens: 10_000,
-  messagesTokens: 40_000,
+  breakdown: {
+    systemTokens: 2_000,
+    toolsTokens: 10_000,
+    summaryTokens: 0,
+    conversationTokens: 25_000,
+    toolIoTokens: 15_000,
+    mediaTokens: 0,
+  },
   windowTokens: 100_000,
   windowTokensKnown: true,
   inputBudgetTokens: 90_000,
@@ -79,7 +84,13 @@ describe("App 上下文压缩端到端接线（/compact、取消、流事件）"
     const afterStatus: ContextStatusDto = {
       ...BASE_CONTEXT,
       usedTokens: 12_000,
-      messagesTokens: 8_000,
+      breakdown: {
+        ...BASE_CONTEXT.breakdown,
+        toolsTokens: 2_000,
+        summaryTokens: 4_000,
+        conversationTokens: 4_000,
+        toolIoTokens: 0,
+      },
       usageSource: "estimated",
     };
     harness.nextCompactResult = {
@@ -409,7 +420,17 @@ describe("App 上下文压缩端到端接线（/compact、取消、流事件）"
         messages: harness.messagesBySession.get("sess-1") ?? [],
         isActive: false,
         compactions: [created],
-        contextStatus: { ...BASE_CONTEXT, usedTokens: 12_000, messagesTokens: 8_000 },
+        contextStatus: {
+          ...BASE_CONTEXT,
+          usedTokens: 12_000,
+          breakdown: {
+            ...BASE_CONTEXT.breakdown,
+            toolsTokens: 2_000,
+            summaryTokens: 4_000,
+            conversationTokens: 4_000,
+            toolIoTokens: 0,
+          },
+        },
       },
     };
 

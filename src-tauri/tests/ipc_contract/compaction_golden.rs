@@ -1,11 +1,12 @@
 use agent_core::{
     AgentEvent, CompactionDetails, CompactionRecord, CompactionTriggerKind, ContextTelemetry,
-    ContextUsageSource, SessionRecord, TokenUsage,
+    ContextTokenBreakdown, ContextUsageSource, SessionRecord, TokenUsage,
 };
 use agent_runtime::{
     ChatStreamEnvelope, CompactSessionInput, CompactSessionOutcomeDto, CompactSessionResultDto,
-    CompactionTriggerKindDto, ContextStatusDto, ContextUsageSourceDto, SessionCompactionDto,
-    SetCompactionSettingsInput, project_agent_event, project_session_detail_with_context,
+    CompactionTriggerKindDto, ContextStatusDto, ContextTokenBreakdownDto, ContextUsageSourceDto,
+    SessionCompactionDto, SetCompactionSettingsInput, project_agent_event,
+    project_session_detail_with_context,
 };
 use serde_json::json;
 
@@ -44,9 +45,14 @@ fn make_golden_compaction_record() -> CompactionRecord {
 fn make_golden_telemetry() -> ContextTelemetry {
     ContextTelemetry {
         used_tokens: 64_000,
-        system_tokens: 1_800,
-        tools_tokens: 3_200,
-        messages_tokens: 59_000,
+        breakdown: ContextTokenBreakdown {
+            system_tokens: 1_800,
+            tools_tokens: 3_200,
+            summary_tokens: 6_400,
+            conversation_tokens: 24_600,
+            tool_io_tokens: 24_800,
+            media_tokens: 3_200,
+        },
         window_tokens: 200_000,
         window_tokens_known: true,
         input_budget_tokens: 168_000,
@@ -156,6 +162,19 @@ fn compaction_result_dtos_align_with_golden_fixture() {
     assert_eq!(
         serde_json::to_value(ctx_dto).unwrap(),
         golden["contextStatus"]
+    );
+    assert!(
+        serde_json::from_value::<ContextTokenBreakdownDto>(json!({
+            "systemTokens": 0,
+            "toolsTokens": 0,
+            "summaryTokens": 0,
+            "conversationTokens": 0,
+            "toolIoTokens": 0,
+            "mediaTokens": 0,
+            "extra": 1
+        }))
+        .is_err(),
+        "ContextTokenBreakdownDto 必须拒绝未知字段"
     );
 
     let session_rec = SessionRecord {

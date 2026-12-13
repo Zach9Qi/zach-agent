@@ -277,3 +277,288 @@ fn image_ref_estimation_uses_fixed_image_token_constant() {
     assert_eq!(estimate_message_tokens(&short_ref), expected);
     assert_eq!(estimate_message_tokens(&long_ref), expected);
 }
+
+#[test]
+fn estimated_breakdown_classifies_all_six_modules_and_preserves_request_total() {
+    let tools = vec![ToolDefinition {
+        name: "file_read".into(),
+        description: "读取工作区文件".into(),
+        input_schema: json!({
+            "type": "object",
+            "properties": { "path": { "type": "string" } }
+        }),
+        strict: Some(true),
+    }];
+    let messages = vec![
+        Message {
+            role: Role::User,
+            content: vec![ContentBlock::Text {
+                text: "<conversation_summary>前序摘要</conversation_summary>".into(),
+            }],
+        },
+        Message {
+            role: Role::User,
+            content: vec![
+                ContentBlock::Text {
+                    text: "请看这张截图".into(),
+                },
+                ContentBlock::ImageRef {
+                    attachment_id: "att-1".into(),
+                    seq_no: 1,
+                    filename: "shot.png".into(),
+                    media_type: "image/png".into(),
+                    reattached: false,
+                },
+            ],
+        },
+        Message {
+            role: Role::Assistant,
+            content: vec![
+                ContentBlock::Thinking {
+                    text: "先读取文件".into(),
+                    opaque: None,
+                },
+                ContentBlock::ToolUse {
+                    id: "call_1".into(),
+                    name: "file_read".into(),
+                    input: json!({ "path": "src/main.rs" }),
+                },
+            ],
+        },
+        Message {
+            role: Role::Tool,
+            content: vec![ContentBlock::ToolResult {
+                tool_use_id: "call_1".into(),
+                content: vec![
+                    ToolResultContent::Text("fn main() {}".into()),
+                    ToolResultContent::Image(ImageSource::Base64 {
+                        media_type: "image/png".into(),
+                        data: "AA==".into(),
+                    }),
+                ],
+                is_error: false,
+            }],
+        },
+    ];
+
+    let breakdown = compute_estimated_breakdown(Some("你是架构助手"), &tools, &messages, true);
+    let expected_total = estimate_request_tokens(Some("你是架构助手"), &tools, &messages);
+    assert_eq!(breakdown.total(), expected_total);
+    assert_eq!(
+        breakdown.system_tokens,
+        estimate_system_tokens(Some("你是架构助手"))
+    );
+    assert_eq!(breakdown.tools_tokens, estimate_tools_tokens(&tools));
+    assert_eq!(
+        breakdown.summary_tokens,
+        estimate_message_tokens(&messages[0])
+    );
+    assert!(breakdown.conversation_tokens > 0);
+    assert!(breakdown.tool_io_tokens > 0);
+    // 用户 ImageRef 含块头 + ToolResult 内图片（不含 ToolResult 块头）
+    assert_eq!(
+        breakdown.media_tokens,
+        (BLOCK_OVERHEAD_TOKENS + IMAGE_TOKEN_ESTIMATE) + IMAGE_TOKEN_ESTIMATE
+    );
+
+    // has_leading_summary == false 时，即便首条消息形似摘要文本也归入 conversation_tokens。
+    let without_summary = compute_estimated_breakdown(None, &[], &messages[..1], false);
+    assert_eq!(without_summary.system_tokens, 0);
+    assert_eq!(without_summary.tools_tokens, 0);
+    assert_eq!(without_summary.summary_tokens, 0);
+    assert_eq!(without_summary.tool_io_tokens, 0);
+    assert_eq!(without_summary.media_tokens, 0);
+    assert_eq!(
+        without_summary.conversation_tokens,
+        estimate_request_tokens(None, &[], &messages[..1])
+    );
+}
+
+#[test]
+fn estimated_breakdown_overhead_does_not_pollute_zero_modules() {
+    // 1. 纯图片消息：MESSAGE_OVERHEAD 与 REQUEST_OVERHEAD 必须全归 media_tokens，不污染 conversation_tokens。
+    let image_only = vec![Message {
+        role: Role::User,
+        content: vec![ContentBlock::Image {
+            source: ImageSource::Url {
+                url: "https://example.com/only.png".into(),
+            },
+        }],
+    }];
+    let img_bd = compute_estimated_breakdown(None, &[], &image_only, false);
+    assert_eq!(img_bd.system_tokens, 0);
+    assert_eq!(img_bd.tools_tokens, 0);
+    assert_eq!(img_bd.summary_tokens, 0);
+    assert_eq!(img_bd.conversation_tokens, 0);
+    assert_eq!(img_bd.tool_io_tokens, 0);
+    assert_eq!(
+        img_bd.media_tokens,
+        estimate_request_tokens(None, &[], &image_only)
+    );
+
+    // 2. 纯摘要锚点：REQUEST_OVERHEAD 归入 summary_tokens，其余 5 项全为 0。
+    let summary_only = vec![Message {
+        role: Role::User,
+        content: vec![ContentBlock::Text {
+            text: "<conversation_summary>仅摘要</conversation_summary>".into(),
+        }],
+    }];
+    let sum_bd = compute_estimated_breakdown(None, &[], &summary_only, true);
+    assert_eq!(sum_bd.conversation_tokens, 0);
+    assert_eq!(sum_bd.tool_io_tokens, 0);
+    assert_eq!(sum_bd.media_tokens, 0);
+    assert_eq!(
+        sum_bd.summary_tokens,
+        estimate_request_tokens(None, &[], &summary_only)
+    );
+
+    // 3. 无消息时：仅统计 system + tools，不额外追加 REQUEST_OVERHEAD。
+    let empty_bd = compute_estimated_breakdown(Some("sys"), &[], &[], false);
+    assert_eq!(empty_bd.system_tokens, estimate_system_tokens(Some("sys")));
+    assert_eq!(empty_bd.total(), empty_bd.system_tokens);
+}
+
+#[test]
+fn normalize_breakdown_largest_remainder_invariants() {
+    use agent_core::ContextTokenBreakdown;
+
+    let cases = [
+        // 放大与最大余额分配
+        (
+            ContextTokenBreakdown {
+                system_tokens: 0,
+                tools_tokens: 1,
+                summary_tokens: 1,
+                conversation_tokens: 1,
+                tool_io_tokens: 0,
+                media_tokens: 0,
+            },
+            10,
+        ),
+        // 缩小且保持 0 项恒为 0
+        (
+            ContextTokenBreakdown {
+                system_tokens: 1_200,
+                tools_tokens: 3_400,
+                summary_tokens: 0,
+                conversation_tokens: 8_900,
+                tool_io_tokens: 21_500,
+                media_tokens: 3_200,
+            },
+            25_000,
+        ),
+        // 目标远大于原始估算
+        (
+            ContextTokenBreakdown {
+                system_tokens: 0,
+                tools_tokens: 500,
+                summary_tokens: 2_000,
+                conversation_tokens: 3_000,
+                tool_io_tokens: 12_000,
+                media_tokens: 1_600,
+            },
+            180_000,
+        ),
+        // 极端小目标（小于非零模块数）
+        (
+            ContextTokenBreakdown {
+                system_tokens: 100,
+                tools_tokens: 200,
+                summary_tokens: 300,
+                conversation_tokens: 400,
+                tool_io_tokens: 500,
+                media_tokens: 600,
+            },
+            3,
+        ),
+        // 相等直接保留
+        (
+            ContextTokenBreakdown {
+                system_tokens: 10,
+                tools_tokens: 20,
+                summary_tokens: 30,
+                conversation_tokens: 40,
+                tool_io_tokens: 50,
+                media_tokens: 60,
+            },
+            210,
+        ),
+        // 大整数 u64 边界无溢出
+        (
+            ContextTokenBreakdown {
+                system_tokens: u64::MAX / 16,
+                tools_tokens: u64::MAX / 8,
+                summary_tokens: 0,
+                conversation_tokens: u64::MAX / 4,
+                tool_io_tokens: u64::MAX / 8,
+                media_tokens: 0,
+            },
+            u64::MAX - 7,
+        ),
+    ];
+
+    for (raw, target) in cases {
+        let out = normalize_breakdown_to_total(raw, target);
+        assert_eq!(out.total(), target, "归一化总和必须严格等于目标总量");
+
+        let raw_arr = [
+            raw.system_tokens,
+            raw.tools_tokens,
+            raw.summary_tokens,
+            raw.conversation_tokens,
+            raw.tool_io_tokens,
+            raw.media_tokens,
+        ];
+        let out_arr = [
+            out.system_tokens,
+            out.tools_tokens,
+            out.summary_tokens,
+            out.conversation_tokens,
+            out.tool_io_tokens,
+            out.media_tokens,
+        ];
+        let raw_total = u128::from(raw.total());
+
+        for i in 0..6 {
+            if raw_arr[i] == 0 {
+                assert_eq!(out_arr[i], 0, "0 值模块绝不允许归一化为非零");
+            }
+            // 最大余额法保证每项误差严格 < 1 token：|out_i * raw_total - raw_i * target| < raw_total
+            let lhs = u128::from(out_arr[i]) * raw_total;
+            let rhs = u128::from(raw_arr[i]) * u128::from(target);
+            assert!(
+                lhs.abs_diff(rhs) < raw_total,
+                "第 {i} 项归一化误差达到或超过 1 token"
+            );
+            for j in 0..6 {
+                if raw_arr[i] > raw_arr[j] {
+                    assert!(
+                        out_arr[i] >= out_arr[j],
+                        "归一化必须保持单调保序: raw[{i}]={} > raw[{j}]={} => out[{i}]={} >= out[{j}]={}",
+                        raw_arr[i],
+                        raw_arr[j],
+                        out_arr[i],
+                        out_arr[j]
+                    );
+                } else if raw_arr[i] == raw_arr[j] {
+                    assert!(
+                        out_arr[i].abs_diff(out_arr[j]) <= 1,
+                        "等权模块归一化差值不得超过 1 token: raw[{i}]==raw[{j}]={} => out[{i}]={}, out[{j}]={}",
+                        raw_arr[i],
+                        out_arr[i],
+                        out_arr[j]
+                    );
+                }
+            }
+        }
+    }
+
+    // 边界：target == 0 => 全 0；raw 全 0 且 target > 0 => 兜底归入 conversation_tokens。
+    assert_eq!(
+        normalize_breakdown_to_total(cases[1].0, 0),
+        ContextTokenBreakdown::default()
+    );
+    let fallback = normalize_breakdown_to_total(ContextTokenBreakdown::default(), 42);
+    assert_eq!(fallback.conversation_tokens, 42);
+    assert_eq!(fallback.total(), 42);
+}

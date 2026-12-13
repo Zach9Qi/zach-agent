@@ -558,7 +558,7 @@ async fn model_context_windows_override_and_compaction_settings_flow_into_turn_a
     assert_eq!(first_call.auto_compact_enabled, Some(false));
     assert_eq!(first_call.auto_compact_threshold_percent, Some(60));
 
-    // get_session_detail 返回覆写窗口、三分项遥测以及按阈值 60% 计算的 autoCompactThresholdTokens。
+    // get_session_detail 返回覆写窗口、六模块分布遥测以及按阈值 60% 计算的 autoCompactThresholdTokens。
     let detail = runtime
         .get_session_detail(SessionIdInput {
             session_id: ack1.session_id.clone(),
@@ -569,10 +569,19 @@ async fn model_context_windows_override_and_compaction_settings_flow_into_turn_a
         .context_status
         .expect("配置激活模型后 contextStatus 必须存在");
     assert_eq!(ctx_status.window_tokens, 24_000);
-    assert!(ctx_status.messages_tokens > 0);
+    let bd = ctx_status.breakdown;
+    assert_eq!(bd.system_tokens, 0);
+    assert!(bd.conversation_tokens > 0);
+    assert_eq!(bd.summary_tokens, 0);
+    assert_eq!(bd.media_tokens, 0);
     assert_eq!(
         ctx_status.used_tokens,
-        ctx_status.system_tokens + ctx_status.tools_tokens + ctx_status.messages_tokens
+        bd.system_tokens
+            + bd.tools_tokens
+            + bd.summary_tokens
+            + bd.conversation_tokens
+            + bd.tool_io_tokens
+            + bd.media_tokens
     );
     assert!(
         ctx_status.auto_compact_threshold_tokens <= (ctx_status.input_budget_tokens * 60) / 100 + 1

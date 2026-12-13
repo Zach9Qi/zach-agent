@@ -570,9 +570,14 @@ describe("App 桌面工作台：独立设置页、服务商同步与模型连通
       initialContextStatus: {
         "s-ctx": {
           usedTokens: 40_000,
-          systemTokens: 2_000,
-          toolsTokens: 8_000,
-          messagesTokens: 30_000,
+          breakdown: {
+            systemTokens: 2_000,
+            toolsTokens: 8_000,
+            summaryTokens: 0,
+            conversationTokens: 20_000,
+            toolIoTokens: 10_000,
+            mediaTokens: 0,
+          },
           windowTokens: 100_000,
           windowTokensKnown: true,
           inputBudgetTokens: 90_000,

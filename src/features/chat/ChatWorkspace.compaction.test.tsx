@@ -13,9 +13,14 @@ afterEach(cleanup);
 function makeStatus(override?: Partial<ContextStatusDto>): ContextStatusDto {
   return {
     usedTokens: 64_000,
-    systemTokens: 4_000,
-    toolsTokens: 10_000,
-    messagesTokens: 50_000,
+    breakdown: {
+      systemTokens: 4_000,
+      toolsTokens: 10_000,
+      summaryTokens: 0,
+      conversationTokens: 30_000,
+      toolIoTokens: 20_000,
+      mediaTokens: 0,
+    },
     windowTokens: 100_000,
     windowTokensKnown: true,
     inputBudgetTokens: 90_000,

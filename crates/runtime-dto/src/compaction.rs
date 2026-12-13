@@ -1,6 +1,9 @@
 //! 上下文压缩检查点、水位状态与手动压缩 IPC DTO（契约见 ADR-0025 第 5 节）。
 
-use agent_core::{CompactionRecord, CompactionTriggerKind, ContextTelemetry, ContextUsageSource};
+use agent_core::{
+    CompactionRecord, CompactionTriggerKind, ContextTelemetry, ContextTokenBreakdown,
+    ContextUsageSource,
+};
 use serde::{Deserialize, Serialize};
 
 use super::common::non_blank_model;
@@ -141,7 +144,43 @@ impl SessionCompactionDto {
     }
 }
 
-/// 当前会话上下文预算与分类 Token 占比水位 DTO（契约见 ADR-0025 第 5 节）。
+/// 上下文六大模块的估算 Token 分布 DTO（总和严格等于 `ContextStatusDto::used_tokens`）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+#[cfg_attr(
+    feature = "ts-export",
+    derive(ts_rs::TS),
+    ts(export, rename = "ContextTokenBreakdown", export_to = "chat/")
+)]
+pub struct ContextTokenBreakdownDto {
+    #[cfg_attr(feature = "ts-export", ts(type = "number"))]
+    pub system_tokens: u64,
+    #[cfg_attr(feature = "ts-export", ts(type = "number"))]
+    pub tools_tokens: u64,
+    #[cfg_attr(feature = "ts-export", ts(type = "number"))]
+    pub summary_tokens: u64,
+    #[cfg_attr(feature = "ts-export", ts(type = "number"))]
+    pub conversation_tokens: u64,
+    #[cfg_attr(feature = "ts-export", ts(type = "number"))]
+    pub tool_io_tokens: u64,
+    #[cfg_attr(feature = "ts-export", ts(type = "number"))]
+    pub media_tokens: u64,
+}
+
+impl From<ContextTokenBreakdown> for ContextTokenBreakdownDto {
+    fn from(value: ContextTokenBreakdown) -> Self {
+        Self {
+            system_tokens: value.system_tokens,
+            tools_tokens: value.tools_tokens,
+            summary_tokens: value.summary_tokens,
+            conversation_tokens: value.conversation_tokens,
+            tool_io_tokens: value.tool_io_tokens,
+            media_tokens: value.media_tokens,
+        }
+    }
+}
+
+/// 当前会话上下文预算与六模块估算分布水位 DTO（契约见 ADR-0025 第 5 节与 T-126）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 #[cfg_attr(
@@ -152,12 +191,7 @@ impl SessionCompactionDto {
 pub struct ContextStatusDto {
     #[cfg_attr(feature = "ts-export", ts(type = "number"))]
     pub used_tokens: u64,
-    #[cfg_attr(feature = "ts-export", ts(type = "number"))]
-    pub system_tokens: u64,
-    #[cfg_attr(feature = "ts-export", ts(type = "number"))]
-    pub tools_tokens: u64,
-    #[cfg_attr(feature = "ts-export", ts(type = "number"))]
-    pub messages_tokens: u64,
+    pub breakdown: ContextTokenBreakdownDto,
     #[cfg_attr(feature = "ts-export", ts(type = "number"))]
     pub window_tokens: u64,
     pub window_tokens_known: bool,
@@ -175,9 +209,7 @@ impl From<ContextTelemetry> for ContextStatusDto {
     fn from(telemetry: ContextTelemetry) -> Self {
         Self {
             used_tokens: telemetry.used_tokens,
-            system_tokens: telemetry.system_tokens,
-            tools_tokens: telemetry.tools_tokens,
-            messages_tokens: telemetry.messages_tokens,
+            breakdown: ContextTokenBreakdownDto::from(telemetry.breakdown),
             window_tokens: telemetry.window_tokens,
             window_tokens_known: telemetry.window_tokens_known,
             input_budget_tokens: telemetry.input_budget_tokens,

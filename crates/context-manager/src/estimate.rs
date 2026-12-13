@@ -1,9 +1,9 @@
-//! 离线确定性 Token 估算与三项分布拆分（纯整数饱和算术，零外部依赖与网络访问）。
+//! 离线确定性 Token 估算、六模块分布拆分与最大余额等比归一化（纯整数饱和算术，零外部依赖与网络访问）。
 
 pub use agent_core::estimate_text_tokens;
 use agent_core::{
-    ContentBlock, Message, ReasoningOpaque, ToolDefinition, ToolResultContent,
-    tokens_from_char_counts,
+    ContentBlock, ContextTokenBreakdown, Message, ReasoningOpaque, Role, ToolDefinition,
+    ToolResultContent, tokens_from_char_counts,
 };
 use serde_json::Value;
 
@@ -17,15 +17,6 @@ pub const TOOL_RESULT_OVERHEAD_TOKENS: u64 = 8;
 pub const THINKING_OVERHEAD_TOKENS: u64 = 4;
 pub const OPAQUE_OVERHEAD_TOKENS: u64 = 4;
 pub const IMAGE_TOKEN_ESTIMATE: u64 = 1_600;
-
-/// 用于 `ContextTelemetry` 的三项分摊计数（严格满足 `system + tools + messages == used`）。
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub(crate) struct TokenBreakdown {
-    pub used: u64,
-    pub system: u64,
-    pub tools: u64,
-    pub messages: u64,
-}
 
 /// 向下对齐至不超过 `max_bytes` 的合法 UTF-8 字符边界。
 pub(crate) fn floor_char_boundary(s: &str, max_bytes: usize) -> usize {
@@ -109,39 +100,96 @@ fn estimate_opaque_tokens(opaque: &ReasoningOpaque) -> u64 {
         .saturating_add(item_id_tokens)
 }
 
-fn estimate_block_tokens(block: &ContentBlock) -> u64 {
-    let body = match block {
-        ContentBlock::Text { text } => estimate_text_tokens(text),
+/// 将单个内容块按 `(conversation, tool_io, media)` 精确拆分，三者之和严格等于该块总估算。
+fn estimate_block_module_tokens(block: &ContentBlock) -> (u64, u64, u64) {
+    match block {
+        ContentBlock::Text { text } => (
+            BLOCK_OVERHEAD_TOKENS.saturating_add(estimate_text_tokens(text)),
+            0,
+            0,
+        ),
         // 图片与引用锚点按固定视觉 token 常量估算，绝不读取 Base64、URL 或文件长度以免撑爆窗口。
-        ContentBlock::Image { .. } | ContentBlock::ImageRef { .. } => IMAGE_TOKEN_ESTIMATE,
-        ContentBlock::ToolUse { id, name, input } => TOOL_USE_OVERHEAD_TOKENS
-            .saturating_add(estimate_text_tokens(id))
-            .saturating_add(estimate_text_tokens(name))
-            .saturating_add(estimate_json_tokens(input)),
+        ContentBlock::Image { .. } | ContentBlock::ImageRef { .. } => (
+            0,
+            0,
+            BLOCK_OVERHEAD_TOKENS.saturating_add(IMAGE_TOKEN_ESTIMATE),
+        ),
+        ContentBlock::ToolUse { id, name, input } => (
+            0,
+            BLOCK_OVERHEAD_TOKENS
+                .saturating_add(TOOL_USE_OVERHEAD_TOKENS)
+                .saturating_add(estimate_text_tokens(id))
+                .saturating_add(estimate_text_tokens(name))
+                .saturating_add(estimate_json_tokens(input)),
+            0,
+        ),
         ContentBlock::ToolResult {
             tool_use_id,
             content,
             is_error: _,
         } => {
-            let mut total =
-                TOOL_RESULT_OVERHEAD_TOKENS.saturating_add(estimate_text_tokens(tool_use_id));
+            let mut tool_io = BLOCK_OVERHEAD_TOKENS
+                .saturating_add(TOOL_RESULT_OVERHEAD_TOKENS)
+                .saturating_add(estimate_text_tokens(tool_use_id));
+            let mut media = 0u64;
             for item in content {
-                let item_tokens = match item {
-                    ToolResultContent::Text(text) => estimate_text_tokens(text),
-                    ToolResultContent::Image(_) => IMAGE_TOKEN_ESTIMATE,
-                };
-                total = total.saturating_add(item_tokens);
+                match item {
+                    ToolResultContent::Text(text) => {
+                        tool_io = tool_io.saturating_add(estimate_text_tokens(text));
+                    }
+                    ToolResultContent::Image(_) => {
+                        media = media.saturating_add(IMAGE_TOKEN_ESTIMATE);
+                    }
+                }
             }
-            total
+            (0, tool_io, media)
         }
-        ContentBlock::Thinking { text, opaque } => THINKING_OVERHEAD_TOKENS
-            .saturating_add(estimate_text_tokens(text))
-            .saturating_add(opaque.as_ref().map_or(0, estimate_opaque_tokens)),
-        ContentBlock::RedactedThinking { opaque } => {
-            THINKING_OVERHEAD_TOKENS.saturating_add(estimate_opaque_tokens(opaque))
-        }
-    };
-    BLOCK_OVERHEAD_TOKENS.saturating_add(body)
+        ContentBlock::Thinking { text, opaque } => (
+            BLOCK_OVERHEAD_TOKENS
+                .saturating_add(THINKING_OVERHEAD_TOKENS)
+                .saturating_add(estimate_text_tokens(text))
+                .saturating_add(opaque.as_ref().map_or(0, estimate_opaque_tokens)),
+            0,
+            0,
+        ),
+        ContentBlock::RedactedThinking { opaque } => (
+            BLOCK_OVERHEAD_TOKENS
+                .saturating_add(THINKING_OVERHEAD_TOKENS)
+                .saturating_add(estimate_opaque_tokens(opaque)),
+            0,
+            0,
+        ),
+    }
+}
+
+fn estimate_block_tokens(block: &ContentBlock) -> u64 {
+    let (conv, tool_io, media) = estimate_block_module_tokens(block);
+    conv.saturating_add(tool_io).saturating_add(media)
+}
+
+/// 将单条非摘要消息拆分为 `(conversation, tool_io, media)`，并把 `MESSAGE_OVERHEAD_TOKENS` 归入已非零类别以免污染 0 值模块。
+fn estimate_message_module_tokens(message: &Message) -> (u64, u64, u64) {
+    let mut conv = 0u64;
+    let mut tool_io = 0u64;
+    let mut media = 0u64;
+    for block in &message.content {
+        let (c, t, m) = estimate_block_module_tokens(block);
+        conv = conv.saturating_add(c);
+        tool_io = tool_io.saturating_add(t);
+        media = media.saturating_add(m);
+    }
+    if conv > 0 {
+        conv = conv.saturating_add(MESSAGE_OVERHEAD_TOKENS);
+    } else if tool_io > 0 {
+        tool_io = tool_io.saturating_add(MESSAGE_OVERHEAD_TOKENS);
+    } else if media > 0 {
+        media = media.saturating_add(MESSAGE_OVERHEAD_TOKENS);
+    } else if message.role == Role::Tool {
+        tool_io = tool_io.saturating_add(MESSAGE_OVERHEAD_TOKENS);
+    } else {
+        conv = conv.saturating_add(MESSAGE_OVERHEAD_TOKENS);
+    }
+    (conv, tool_io, media)
 }
 
 pub(crate) fn estimate_system_tokens(system: Option<&str>) -> u64 {
@@ -197,49 +245,125 @@ pub fn estimate_request_tokens(
         .saturating_add(estimate_messages_tokens(messages))
 }
 
-/// 计算 `Estimated` 模式下的三项分摊与总计：无消息时不额外分摊请求头，有消息时精确对齐 `estimate_request_tokens`。
+/// 计算 `Estimated` 模式下的六模块估算分布：
+/// 无消息时不额外分摊请求头；有消息时 6 项总和精确对齐 `estimate_request_tokens`，且不污染原本为 0 的模块。
 pub(crate) fn compute_estimated_breakdown(
     system: Option<&str>,
     tools: &[ToolDefinition],
     messages: &[Message],
-) -> TokenBreakdown {
-    let sys = estimate_system_tokens(system);
-    let tool_tokens = estimate_tools_tokens(tools);
+    has_leading_summary: bool,
+) -> ContextTokenBreakdown {
+    let system_tokens = estimate_system_tokens(system);
+    let tools_tokens = estimate_tools_tokens(tools);
     if messages.is_empty() {
-        let used = sys.saturating_add(tool_tokens);
-        return TokenBreakdown {
-            used,
-            system: sys,
-            tools: tool_tokens,
-            messages: 0,
+        return ContextTokenBreakdown {
+            system_tokens,
+            tools_tokens,
+            ..ContextTokenBreakdown::default()
         };
     }
-    let msg_tokens = REQUEST_OVERHEAD_TOKENS.saturating_add(estimate_messages_tokens(messages));
-    let used = sys.saturating_add(tool_tokens).saturating_add(msg_tokens);
-    TokenBreakdown {
-        used,
-        system: sys,
-        tools: tool_tokens,
-        messages: msg_tokens,
+
+    let mut summary_tokens = 0u64;
+    let mut conversation_tokens = 0u64;
+    let mut tool_io_tokens = 0u64;
+    let mut media_tokens = 0u64;
+
+    for (idx, msg) in messages.iter().enumerate() {
+        if idx == 0 && has_leading_summary {
+            summary_tokens = summary_tokens.saturating_add(estimate_message_tokens(msg));
+        } else {
+            let (c, t, m) = estimate_message_module_tokens(msg);
+            conversation_tokens = conversation_tokens.saturating_add(c);
+            tool_io_tokens = tool_io_tokens.saturating_add(t);
+            media_tokens = media_tokens.saturating_add(m);
+        }
+    }
+
+    if conversation_tokens > 0 {
+        conversation_tokens = conversation_tokens.saturating_add(REQUEST_OVERHEAD_TOKENS);
+    } else if tool_io_tokens > 0 {
+        tool_io_tokens = tool_io_tokens.saturating_add(REQUEST_OVERHEAD_TOKENS);
+    } else if media_tokens > 0 {
+        media_tokens = media_tokens.saturating_add(REQUEST_OVERHEAD_TOKENS);
+    } else if summary_tokens > 0 {
+        summary_tokens = summary_tokens.saturating_add(REQUEST_OVERHEAD_TOKENS);
+    } else {
+        conversation_tokens = conversation_tokens.saturating_add(REQUEST_OVERHEAD_TOKENS);
+    }
+
+    ContextTokenBreakdown {
+        system_tokens,
+        tools_tokens,
+        summary_tokens,
+        conversation_tokens,
+        tool_io_tokens,
+        media_tokens,
     }
 }
 
-/// 计算 `ExactPlusDelta` 模式下的三项分摊：系统提示与工具定义受 `used_tokens` 封顶，差值全额归入消息与摘要项。
-pub(crate) fn compute_exact_breakdown(
-    system: Option<&str>,
-    tools: &[ToolDefinition],
-    used_tokens: u64,
-) -> TokenBreakdown {
-    let raw_sys = estimate_system_tokens(system);
-    let raw_tools = estimate_tools_tokens(tools);
-    let sys = raw_sys.min(used_tokens);
-    let tool_tokens = raw_tools.min(used_tokens.saturating_sub(sys));
-    let msg_tokens = used_tokens.saturating_sub(sys.saturating_add(tool_tokens));
-    TokenBreakdown {
-        used: used_tokens,
-        system: sys,
-        tools: tool_tokens,
-        messages: msg_tokens,
+/// 纯 `u128` 整数最大余额（Hamilton）等比归一化：
+/// 将本地估算 6 模块权重映射到真实/混合总量 `target_used`，严格守恒总和、保持 0 值项恒 0 且单调保序。
+pub(crate) fn normalize_breakdown_to_total(
+    raw: ContextTokenBreakdown,
+    target_used: u64,
+) -> ContextTokenBreakdown {
+    if target_used == 0 {
+        return ContextTokenBreakdown::default();
+    }
+
+    let raw_vals = [
+        raw.system_tokens,
+        raw.tools_tokens,
+        raw.summary_tokens,
+        raw.conversation_tokens,
+        raw.tool_io_tokens,
+        raw.media_tokens,
+    ];
+    let raw_total: u128 = raw_vals.iter().map(|&v| u128::from(v)).sum();
+    if raw_total == 0 {
+        return ContextTokenBreakdown {
+            conversation_tokens: target_used,
+            ..ContextTokenBreakdown::default()
+        };
+    }
+    let target = u128::from(target_used);
+    if raw_total == target {
+        return raw;
+    }
+
+    let mut floors = [0u64; 6];
+    let mut remainders = [0u128; 6];
+    let mut floor_sum = 0u64;
+
+    for i in 0..6 {
+        let numerator = u128::from(raw_vals[i]) * target;
+        let floor = u64::try_from(numerator / raw_total).unwrap_or(u64::MAX);
+        floors[i] = floor;
+        remainders[i] = numerator % raw_total;
+        floor_sum = floor_sum.saturating_add(floor);
+    }
+
+    let leftover = usize::try_from(target_used.saturating_sub(floor_sum)).unwrap_or(0);
+    if leftover > 0 {
+        let mut candidates: Vec<usize> = (0..6).filter(|&i| raw_vals[i] > 0).collect();
+        candidates.sort_by(|&a, &b| {
+            remainders[b]
+                .cmp(&remainders[a])
+                .then_with(|| raw_vals[b].cmp(&raw_vals[a]))
+                .then_with(|| a.cmp(&b))
+        });
+        for idx in candidates.into_iter().take(leftover) {
+            floors[idx] = floors[idx].saturating_add(1);
+        }
+    }
+
+    ContextTokenBreakdown {
+        system_tokens: floors[0],
+        tools_tokens: floors[1],
+        summary_tokens: floors[2],
+        conversation_tokens: floors[3],
+        tool_io_tokens: floors[4],
+        media_tokens: floors[5],
     }
 }
 

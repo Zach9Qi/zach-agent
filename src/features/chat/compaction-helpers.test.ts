@@ -19,9 +19,14 @@ import {
 function makeContextStatus(override?: Partial<ContextStatusDto>): ContextStatusDto {
   return {
     usedTokens: 42_000,
-    systemTokens: 2_000,
-    toolsTokens: 8_000,
-    messagesTokens: 32_000,
+    breakdown: {
+      systemTokens: 2_000,
+      toolsTokens: 8_000,
+      summaryTokens: 0,
+      conversationTokens: 22_000,
+      toolIoTokens: 10_000,
+      mediaTokens: 0,
+    },
     windowTokens: 100_000,
     windowTokensKnown: true,
     inputBudgetTokens: 90_000,
