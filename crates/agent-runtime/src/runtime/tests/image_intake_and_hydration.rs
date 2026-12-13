@@ -180,7 +180,6 @@ async fn seed_hydration_session() -> (Arc<InMemoryStorage>, String) {
                     byte_size: recs[0].byte_size,
                     width: recs[0].width,
                     height: recs[0].height,
-                    reattached: false,
                 }],
             }),
         )
@@ -206,7 +205,7 @@ fn single_user_request(blocks: Vec<ContentBlock>) -> ModelRequest {
 }
 
 #[tokio::test]
-async fn image_hydration_hook_handles_active_reattached_and_missing() {
+async fn image_hydration_hook_resets_1_based_index_per_user_message_and_degrades_missing() {
     let (storage, att_id) = seed_hydration_session().await;
     let vision_hook = ImageHydrationHook::new(
         "s-hyd".into(),
@@ -216,47 +215,81 @@ async fn image_hydration_hook_handles_active_reattached_and_missing() {
         Vec::new(),
         ProviderImageBudget::default(),
     );
-    let mut req = single_user_request(vec![
-        ContentBlock::ImageRef {
-            attachment_id: att_id.clone(),
-            seq_no: 1,
-            filename: "a.png".into(),
-            media_type: "image/png".into(),
-            byte_size: 67,
-            width: 1,
-            height: 1,
-            reattached: false,
-        },
-        ContentBlock::ImageRef {
-            attachment_id: att_id,
-            seq_no: 1,
-            filename: "a.png".into(),
-            media_type: "image/png".into(),
-            byte_size: 67,
-            width: 1,
-            height: 1,
-            reattached: true,
-        },
-        ContentBlock::ImageRef {
-            attachment_id: "missing-att".into(),
-            seq_no: 9,
-            filename: "gone.png".into(),
-            media_type: "image/png".into(),
-            byte_size: 12,
-            width: 1,
-            height: 1,
-            reattached: false,
-        },
-        ContentBlock::Text {
-            text: "请分析".into(),
-        },
-    ]);
+    let mut req = ModelRequest {
+        model: "claude-sonnet-4-5".into(),
+        system: None,
+        messages: vec![
+            Message {
+                role: Role::User,
+                content: vec![
+                    ContentBlock::ImageRef {
+                        attachment_id: att_id.clone(),
+                        seq_no: 4,
+                        filename: "a.png".into(),
+                        media_type: "image/png".into(),
+                        byte_size: 67,
+                        width: 1,
+                        height: 1,
+                    },
+                    ContentBlock::ImageRef {
+                        attachment_id: att_id.clone(),
+                        seq_no: 5,
+                        filename: "b.png".into(),
+                        media_type: "image/png".into(),
+                        byte_size: 67,
+                        width: 1,
+                        height: 1,
+                    },
+                    ContentBlock::ImageRef {
+                        attachment_id: "missing-att".into(),
+                        seq_no: 9,
+                        filename: "gone.png".into(),
+                        media_type: "image/png".into(),
+                        byte_size: 12,
+                        width: 1,
+                        height: 1,
+                    },
+                    ContentBlock::Text {
+                        text: "请分析".into(),
+                    },
+                ],
+            },
+            Message {
+                role: Role::Assistant,
+                content: vec![ContentBlock::Text {
+                    text: "收到".into(),
+                }],
+            },
+            Message {
+                role: Role::User,
+                content: vec![
+                    ContentBlock::ImageRef {
+                        attachment_id: att_id,
+                        seq_no: 12,
+                        filename: "c.png".into(),
+                        media_type: "image/png".into(),
+                        byte_size: 67,
+                        width: 1,
+                        height: 1,
+                    },
+                    ContentBlock::Text {
+                        text: "追问".into(),
+                    },
+                ],
+            },
+        ],
+        tools: Vec::new(),
+        max_tokens: None,
+        temperature: None,
+        stop_sequences: Vec::new(),
+        reasoning: None,
+    };
     vision_hook.before_model(0, &mut req).await.unwrap();
     assert_eq!(req.messages[0].content.len(), 6);
     assert_eq!(
         req.messages[0].content[0],
         ContentBlock::Text {
-            text: "[Image #1 | filename: a.png]".into()
+            text: "[Image 1]".into()
         }
     );
     assert!(matches!(
@@ -268,7 +301,7 @@ async fn image_hydration_hook_handles_active_reattached_and_missing() {
     assert_eq!(
         req.messages[0].content[2],
         ContentBlock::Text {
-            text: "[Re-attached Image #1 | filename: a.png]".into()
+            text: "[Image 2]".into()
         }
     );
     assert!(matches!(
@@ -278,13 +311,30 @@ async fn image_hydration_hook_handles_active_reattached_and_missing() {
     assert_eq!(
         req.messages[0].content[4],
         ContentBlock::Text {
-            text: "[Image #9 | filename: gone.png | local image cleaned up or missing]".into()
+            text: "[Image 3: unavailable]".into()
         }
     );
     assert_eq!(
         req.messages[0].content[5],
         ContentBlock::Text {
             text: "请分析".into()
+        }
+    );
+    assert_eq!(req.messages[2].content.len(), 3);
+    assert_eq!(
+        req.messages[2].content[0],
+        ContentBlock::Text {
+            text: "[Image 1]".into()
+        }
+    );
+    assert!(matches!(
+        req.messages[2].content[1],
+        ContentBlock::Image { .. }
+    ));
+    assert_eq!(
+        req.messages[2].content[2],
+        ContentBlock::Text {
+            text: "追问".into()
         }
     );
 }
@@ -300,21 +350,61 @@ async fn image_hydration_hook_handles_non_vision_downgrade_and_expired_cleanup()
         Vec::new(),
         ProviderImageBudget::default(),
     );
-    let mut downgraded = single_user_request(vec![
-        ContentBlock::ImageRef {
-            attachment_id: att_id.clone(),
-            seq_no: 1,
-            filename: "a.png".into(),
-            media_type: "image/png".into(),
-            byte_size: 67,
-            width: 1,
-            height: 1,
-            reattached: false,
-        },
-        ContentBlock::Text {
-            text: "文字总结".into(),
-        },
-    ]);
+    let mut downgraded = ModelRequest {
+        model: "text-only".into(),
+        system: None,
+        messages: vec![
+            Message {
+                role: Role::User,
+                content: vec![
+                    ContentBlock::ImageRef {
+                        attachment_id: att_id.clone(),
+                        seq_no: 3,
+                        filename: "a.png".into(),
+                        media_type: "image/png".into(),
+                        byte_size: 67,
+                        width: 1,
+                        height: 1,
+                    },
+                    ContentBlock::ImageRef {
+                        attachment_id: att_id.clone(),
+                        seq_no: 4,
+                        filename: "b.png".into(),
+                        media_type: "image/png".into(),
+                        byte_size: 67,
+                        width: 1,
+                        height: 1,
+                    },
+                    ContentBlock::Text {
+                        text: "文字总结".into(),
+                    },
+                ],
+            },
+            Message {
+                role: Role::Assistant,
+                content: vec![ContentBlock::Text {
+                    text: "收到".into(),
+                }],
+            },
+            Message {
+                role: Role::User,
+                content: vec![ContentBlock::ImageRef {
+                    attachment_id: att_id.clone(),
+                    seq_no: 5,
+                    filename: "c.png".into(),
+                    media_type: "image/png".into(),
+                    byte_size: 67,
+                    width: 1,
+                    height: 1,
+                }],
+            },
+        ],
+        tools: Vec::new(),
+        max_tokens: None,
+        temperature: None,
+        stop_sequences: Vec::new(),
+        reasoning: None,
+    };
     non_vision_hook
         .before_model(0, &mut downgraded)
         .await
@@ -322,8 +412,19 @@ async fn image_hydration_hook_handles_non_vision_downgrade_and_expired_cleanup()
     assert_eq!(
         downgraded.messages[0].content[0],
         ContentBlock::Text {
-            text: "[Image #1 | filename: a.png | omitted: active model does not support vision]"
-                .into()
+            text: "[Image 1 omitted: active model does not support vision]".into()
+        }
+    );
+    assert_eq!(
+        downgraded.messages[0].content[1],
+        ContentBlock::Text {
+            text: "[Image 2 omitted: active model does not support vision]".into()
+        }
+    );
+    assert_eq!(
+        downgraded.messages[2].content[0],
+        ContentBlock::Text {
+            text: "[Image 1 omitted: active model does not support vision]".into()
         }
     );
 
@@ -340,208 +441,197 @@ async fn image_hydration_hook_handles_non_vision_downgrade_and_expired_cleanup()
     );
     let mut expired_req = single_user_request(vec![ContentBlock::ImageRef {
         attachment_id: att_id,
-        seq_no: 1,
+        seq_no: 7,
         filename: "a.png".into(),
         media_type: "image/png".into(),
         byte_size: 67,
         width: 1,
         height: 1,
-        reattached: false,
     }]);
     vision_hook.before_model(0, &mut expired_req).await.unwrap();
     assert_eq!(
         expired_req.messages[0].content,
         vec![ContentBlock::Text {
-            text: "[Image #1 | filename: a.png | local image cleaned up or missing]".into()
+            text: "[Image 1: unavailable]".into()
         }]
     );
 }
 
-async fn seed_compacted_reattach_session(
-    storage: &Arc<InMemoryStorage>,
-    sid: &str,
-) -> (String, u64, u32, u32) {
-    use agent_core::{
-        ApprovalMode, CompactionDetails, CompactionRecord, CompactionTriggerKind, SessionRecord,
-    };
-
-    storage
-        .create_session(SessionRecord {
-            id: sid.into(),
-            title: sid.into(),
-            model: None,
-            workspace_root: None,
-            approval_mode: ApprovalMode::default(),
-            created_at_ms: 1,
-            updated_at_ms: 1,
-        })
-        .await
-        .expect("创建测试会话失败");
-
-    let (_, recs) = storage
-        .persist_user_message_with_attachments(
-            sid,
-            vec![NewAttachment {
-                filename: "a.png".into(),
-                media_type: "image/png".into(),
-                bytes: valid_1x1_png_bytes(),
-            }],
-            10,
-            Box::new(|recs| Message {
-                role: Role::User,
-                content: vec![ContentBlock::ImageRef {
-                    attachment_id: recs[0].id.clone(),
-                    seq_no: recs[0].seq_no.expect("seq_no"),
-                    filename: recs[0].filename.clone(),
-                    media_type: recs[0].media_type.clone(),
-                    byte_size: recs[0].byte_size,
-                    width: recs[0].width,
-                    height: recs[0].height,
-                    reattached: false,
-                }],
-            }),
-        )
-        .await
-        .expect("写入用户图失败");
-    storage
-        .append_compaction(&CompactionRecord {
-            id: format!("cmp-{sid}"),
-            session_id: sid.into(),
-            anchor_turn_seq: 0,
-            source_max_seq: 0,
-            first_kept_seq: 1,
-            summary_text: "摘要".into(),
-            details: CompactionDetails {
-                trigger_kind: CompactionTriggerKind::Manual,
-                model: None,
-                tokens_before: 100,
-                tokens_after: 50,
-                usage: None,
-                cost_micro_usd: None,
-                read_files: Vec::new(),
-                modified_files: Vec::new(),
-                focus_prompt: None,
-            },
-            created_at_ms: 20,
-        })
-        .await
-        .expect("写入压缩检查点失败");
-    (
-        recs[0].id.clone(),
-        recs[0].byte_size,
-        recs[0].width,
-        recs[0].height,
-    )
-}
-
 #[tokio::test]
-async fn resolve_reattached_under_non_vision_rejects_active_and_allows_missing() {
-    use super::super::turn_runner::prep::resolve_reattached_attachments;
-
-    let storage = Arc::new(InMemoryStorage::new());
-    let (att_id, byte_size, width, height) =
-        seed_compacted_reattach_session(&storage, "s-re").await;
-
-    // 1. 活跃附件：supports_vision == Some(false) 必须拒绝
-    let active_err = resolve_reattached_attachments(
-        storage.as_ref(),
-        "s-re",
-        std::slice::from_ref(&att_id),
-        0,
-        Some(false),
-        "text-only",
-    )
-    .await
-    .expect_err("活跃附件在非视觉模型下回注应被拒绝");
-    assert_eq!(active_err.code, crate::dto::IpcErrorCode::InvalidInput);
-
-    // 2. 物理文件丢失但 session_attachments 行仍在（AttachmentContent::Missing）：放行并由水化钩子降级
+async fn image_hydration_hook_degrades_missing_blob_for_vision_and_non_vision() {
+    let (storage, att_id) = seed_hydration_session().await;
     storage.clear_attachment_blobs_for_test();
-    let missing_reattached = resolve_reattached_attachments(
-        storage.as_ref(),
-        "s-re",
-        std::slice::from_ref(&att_id),
-        0,
-        Some(false),
-        "text-only",
-    )
-    .await
-    .expect("Missing 状态的历史引用应允许非视觉模型回注并降级");
-    assert_eq!(missing_reattached.len(), 1);
 
-    let reattached_block = || ContentBlock::ImageRef {
+    let make_ref = || ContentBlock::ImageRef {
         attachment_id: att_id.clone(),
-        seq_no: 1,
-        filename: "a.png".into(),
+        seq_no: 8,
+        filename: "missing-blob.png".into(),
         media_type: "image/png".into(),
-        byte_size,
-        width,
-        height,
-        reattached: true,
+        byte_size: 67,
+        width: 1,
+        height: 1,
     };
-    let hook = ImageHydrationHook::new(
-        "s-re".into(),
+
+    let non_vision_hook = ImageHydrationHook::new(
+        "s-hyd".into(),
         Arc::clone(&storage) as Arc<dyn Storage>,
         Some(false),
         None,
         Vec::new(),
         ProviderImageBudget::default(),
     );
-    let mut degraded_req = single_user_request(vec![reattached_block()]);
-    hook.before_model(0, &mut degraded_req)
+    let mut non_vision_req = single_user_request(vec![make_ref()]);
+    non_vision_hook
+        .before_model(0, &mut non_vision_req)
         .await
-        .expect("非视觉水化钩子应对缺失图片完成降级");
+        .unwrap();
     assert_eq!(
-        degraded_req.messages[0].content,
+        non_vision_req.messages[0].content,
         vec![ContentBlock::Text {
-            text: "[Image #1 | filename: a.png | omitted: active model does not support vision]"
-                .into()
+            text: "[Image 1 omitted: active model does not support vision]".into()
         }]
     );
 
     let vision_hook = ImageHydrationHook::new(
-        "s-re".into(),
-        storage,
+        "s-hyd".into(),
+        storage as Arc<dyn Storage>,
         Some(true),
         None,
         Vec::new(),
         ProviderImageBudget::default(),
     );
-    let mut missing_req = single_user_request(vec![reattached_block()]);
-    vision_hook
-        .before_model(0, &mut missing_req)
-        .await
-        .expect("视觉水化钩子应对 Missing 图片降级为缺失文本");
+    let mut vision_req = single_user_request(vec![make_ref()]);
+    vision_hook.before_model(0, &mut vision_req).await.unwrap();
     assert_eq!(
-        missing_req.messages[0].content,
+        vision_req.messages[0].content,
         vec![ContentBlock::Text {
-            text: "[Image #1 | filename: a.png | local image cleaned up or missing]".into()
+            text: "[Image 1: unavailable]".into()
         }]
     );
 }
 
 #[tokio::test]
-async fn resolve_reattached_under_non_vision_allows_lru_evicted_attachment() {
-    use super::super::turn_runner::prep::resolve_reattached_attachments;
-
+async fn image_hydration_hook_degrades_failed_user_attachment_with_local_1_based_index() {
     let storage = Arc::new(InMemoryStorage::new());
-    let (att_id, ..) = seed_compacted_reattach_session(&storage, "s-lru").await;
-
     storage
-        .cleanup_attachments(0, &[])
+        .create_session(agent_core::SessionRecord {
+            id: "s-fail".into(),
+            title: "fail".into(),
+            model: None,
+            workspace_root: None,
+            approval_mode: Default::default(),
+            created_at_ms: 1,
+            updated_at_ms: 1,
+        })
         .await
-        .expect("LRU 清理失败");
-    let evicted = resolve_reattached_attachments(
-        storage.as_ref(),
-        "s-lru",
-        std::slice::from_ref(&att_id),
-        0,
-        Some(false),
-        "text-only",
-    )
-    .await
-    .expect("LRU 淘汰后的引用 ID 在非视觉模型下应正常放行");
-    assert!(evicted.is_empty());
+        .unwrap();
+
+    let mut bad_bytes = valid_1x1_png_bytes();
+    bad_bytes.push(0); // 确保与正常 1x1 PNG 产生不同的 SHA-256
+    let (_, records) = storage
+        .persist_user_message_with_attachments(
+            "s-fail",
+            vec![
+                NewAttachment {
+                    filename: "ok.png".into(),
+                    media_type: "image/png".into(),
+                    bytes: valid_1x1_png_bytes(),
+                },
+                NewAttachment {
+                    filename: "bad.png".into(),
+                    media_type: "image/png".into(),
+                    bytes: bad_bytes,
+                },
+            ],
+            100,
+            Box::new(|recs| Message {
+                role: Role::User,
+                content: recs
+                    .iter()
+                    .map(|rec| ContentBlock::ImageRef {
+                        attachment_id: rec.id.clone(),
+                        seq_no: rec.seq_no.unwrap(),
+                        filename: rec.filename.clone(),
+                        media_type: rec.media_type.clone(),
+                        byte_size: rec.byte_size,
+                        width: rec.width,
+                        height: rec.height,
+                    })
+                    .collect(),
+            }),
+        )
+        .await
+        .unwrap();
+    storage.corrupt_attachment_blob_for_test(&records[1].sha256, b"not-a-valid-png".to_vec());
+
+    let hook = ImageHydrationHook::new(
+        "s-fail".into(),
+        storage as Arc<dyn Storage>,
+        Some(true),
+        None,
+        Vec::new(),
+        ProviderImageBudget::default(),
+    );
+    let make_ref = |rec: &agent_core::SessionAttachmentRecord| ContentBlock::ImageRef {
+        attachment_id: rec.id.clone(),
+        seq_no: rec.seq_no.unwrap(),
+        filename: rec.filename.clone(),
+        media_type: rec.media_type.clone(),
+        byte_size: rec.byte_size,
+        width: rec.width,
+        height: rec.height,
+    };
+    let mut req = ModelRequest {
+        model: "claude-sonnet-4-5".into(),
+        system: None,
+        messages: vec![
+            Message {
+                role: Role::User,
+                content: vec![make_ref(&records[0]), make_ref(&records[1])],
+            },
+            Message {
+                role: Role::Assistant,
+                content: vec![ContentBlock::Text { text: "ok".into() }],
+            },
+            Message {
+                role: Role::User,
+                content: vec![make_ref(&records[0])],
+            },
+        ],
+        tools: Vec::new(),
+        max_tokens: None,
+        temperature: None,
+        stop_sequences: Vec::new(),
+        reasoning: None,
+    };
+    hook.before_model(0, &mut req).await.unwrap();
+
+    assert_eq!(req.messages[0].content.len(), 3);
+    assert_eq!(
+        req.messages[0].content[0],
+        ContentBlock::Text {
+            text: "[Image 1]".into()
+        }
+    );
+    assert!(matches!(
+        req.messages[0].content[1],
+        ContentBlock::Image { .. }
+    ));
+    assert!(
+        matches!(
+            &req.messages[0].content[2],
+            ContentBlock::Text { text }
+                if text.starts_with("[Image 2 omitted: image preparation failed (") && text.ends_with(")]")
+        ),
+        "损坏用户附件应降级为局部 1-based failed 占位，实际: {:?}",
+        req.messages[0].content[2]
+    );
+    assert_eq!(
+        req.messages[2].content[0],
+        ContentBlock::Text {
+            text: "[Image 1]".into()
+        }
+    );
 }
 
 #[tokio::test]

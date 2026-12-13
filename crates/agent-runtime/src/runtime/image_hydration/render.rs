@@ -1,4 +1,4 @@
-//! 水化后消息槽位回填、非视觉降级渲染与占位文案格式化（见 ADR-0030）。
+//! 水化后消息槽位回填、非视觉降级渲染与占位文案格式化（见 ADR-0031）。
 
 use agent_core::{ContentBlock, ImageSource, ModelRequest, Role, ToolImageRef, ToolResultContent};
 
@@ -21,19 +21,21 @@ pub(super) fn downgrade_non_vision_request(request: &mut ModelRequest) {
             Role::User => {
                 let original = std::mem::take(&mut msg.content);
                 let mut out = Vec::with_capacity(original.len());
+                let mut image_index = 0usize;
                 for block in original {
                     match block {
                         ContentBlock::Image { .. } => out.push(ContentBlock::Text {
                             text: "[image | omitted: active model does not support vision]"
                                 .to_owned(),
                         }),
-                        ContentBlock::ImageRef {
-                            seq_no, filename, ..
-                        } => out.push(ContentBlock::Text {
-                            text: format!(
-                                "[Image #{seq_no} | filename: {filename} | omitted: active model does not support vision]"
-                            ),
-                        }),
+                        ContentBlock::ImageRef { .. } => {
+                            image_index += 1;
+                            out.push(ContentBlock::Text {
+                                text: format!(
+                                    "[Image {image_index} omitted: active model does not support vision]"
+                                ),
+                            });
+                        }
                         other => out.push(other),
                     }
                 }
@@ -78,13 +80,17 @@ pub(super) fn apply_slots(request: &mut ModelRequest, slots: Vec<ImageSlot>) {
             Role::User => {
                 let original = std::mem::take(&mut msg.content);
                 let mut hydrated = Vec::with_capacity(original.len().saturating_mul(2));
+                let mut image_index = 0usize;
                 for block in original {
                     match block {
                         ContentBlock::ImageRef { .. } | ContentBlock::Image { .. } => {
+                            if matches!(block, ContentBlock::ImageRef { .. }) {
+                                image_index += 1;
+                            }
                             let slot = slot_iter
                                 .next()
                                 .expect("slot count matches request image blocks");
-                            render_user_slot(slot, &mut hydrated);
+                            render_user_slot(slot, image_index, &mut hydrated);
                         }
                         other => hydrated.push(other),
                     }
@@ -117,21 +123,13 @@ pub(super) fn apply_slots(request: &mut ModelRequest, slots: Vec<ImageSlot>) {
     }
 }
 
-fn render_user_slot(slot: ImageSlot, out: &mut Vec<ContentBlock>) {
+fn render_user_slot(slot: ImageSlot, image_index: usize, out: &mut Vec<ContentBlock>) {
     match slot.source {
-        SlotSource::UserAttachment {
-            seq_no,
-            filename,
-            reattached,
-            ..
-        } => match slot.state {
+        SlotSource::UserAttachment { .. } => match slot.state {
             SlotState::Ready(prepared) => {
-                let anchor = if reattached {
-                    format!("[Re-attached Image #{seq_no} | filename: {filename}]")
-                } else {
-                    format!("[Image #{seq_no} | filename: {filename}]")
-                };
-                out.push(ContentBlock::Text { text: anchor });
+                out.push(ContentBlock::Text {
+                    text: format!("[Image {image_index}]"),
+                });
                 if prepared.animated_gif_extracted {
                     out.push(ContentBlock::Text {
                         text: ANIMATED_GIF_NOTICE.to_owned(),
@@ -145,14 +143,10 @@ fn render_user_slot(slot: ImageSlot, out: &mut Vec<ContentBlock>) {
                 });
             }
             SlotState::Unavailable(_) => out.push(ContentBlock::Text {
-                text: format!(
-                    "[Image #{seq_no} | filename: {filename} | local image cleaned up or missing]"
-                ),
+                text: format!("[Image {image_index}: unavailable]"),
             }),
             SlotState::Failed(reason) => out.push(ContentBlock::Text {
-                text: format!(
-                    "[Image #{seq_no} | filename: {filename} | omitted: image preparation failed ({reason})]"
-                ),
+                text: format!("[Image {image_index} omitted: image preparation failed ({reason})]"),
             }),
             SlotState::Passthrough(source) => out.push(ContentBlock::Image { source }),
             SlotState::Pending => {}

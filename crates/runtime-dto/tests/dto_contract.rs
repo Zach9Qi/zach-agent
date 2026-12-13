@@ -352,13 +352,21 @@ fn image_attachment_dtos_redaction_and_zero_null_contract() {
         serde_json::from_value::<ReadImageFilesInput>(json!({ "paths": [], "extra": 1 })).is_err()
     );
     assert!(serde_json::from_value::<ReadImageFilesInput>(json!({})).is_err());
+    assert!(
+        serde_json::from_value::<SendMessageInput>(json!({
+            "sessionId": null,
+            "content": "",
+            "attachments": [{ "filename": "a.png", "mediaType": "image/png", "base64Data": "AA==" }]
+        }))
+        .is_ok()
+    );
     assert!(serde_json::from_value::<SendMessageInput>(json!({
         "sessionId": null,
-        "content": "",
+        "content": "看看图1",
         "attachments": [{ "filename": "a.png", "mediaType": "image/png", "base64Data": "AA==" }],
         "referencedAttachmentIds": ["att-1"]
     }))
-    .is_ok());
+    .is_err());
 }
 
 #[test]

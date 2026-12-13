@@ -77,7 +77,6 @@ async fn atomic_pure_image_turn_emits_persisted_supports_rewind_and_validates_ge
                 workspace_root: None,
                 approval_mode: None,
                 attachments: vec![sample_png_input("dir/bug [1]|v2.png")],
-                referenced_attachment_ids: Vec::new(),
             },
             sink,
         )
@@ -108,10 +107,7 @@ async fn atomic_pure_image_turn_emits_persisted_supports_rewind_and_validates_ge
         let body0: Value = serde_json::from_str(&reqs[0].body).unwrap();
         let user_content = body0["messages"][0]["content"].as_array().unwrap();
         assert_eq!(user_content.len(), 2);
-        assert_eq!(
-            user_content[0]["text"],
-            "[Image #1 | filename: bug 1v2.png]"
-        );
+        assert_eq!(user_content[0]["text"], "[Image 1]");
         assert_eq!(user_content[1]["type"], "image");
     }
 
@@ -315,24 +311,21 @@ async fn non_vision_model_guards_new_image_and_downgrades_active_history() {
 }
 
 #[tokio::test]
-async fn cross_compaction_reattach_prefix_stability_non_vision_guard_and_retention() {
-    let tmp = temp_dir("img-reattach");
+async fn multi_turn_per_message_image_numbering_resets_and_preserves_prefix_after_compaction() {
+    let tmp = temp_dir("img-per-msg");
     let storage = Arc::new(InMemoryStorage::new());
     let driver = Arc::new(MemoryDriver::default());
-    let creds = Arc::new(TestCredentialStore::with_driver("img-reattach", driver));
+    let creds = Arc::new(TestCredentialStore::with_driver("img-per-msg", driver));
     let (base_url, recorded) = spawn_http_server(vec![
-        MockReply::sse(anthropic_sse_text("第1轮看图完成")),
-        MockReply::sse(anthropic_sse_text("第2轮追问完成")),
-        // 第3轮 compact_session 摘要调用
+        MockReply::sse(anthropic_sse_text("第1轮看2张图完成")),
+        MockReply::sse(anthropic_sse_text("第2轮看第3张图完成")),
+        MockReply::sse(anthropic_sse_text("第3轮非视觉自由文本追问完成")),
+        // 第4次调用：compact_session 摘要生成
         MockReply::sse(anthropic_sse_text(
-            "## 当前目标与约束\n排查 [Image #1 | err.png]\n## 已完成进展与关键决策\n无\n## 涉及文件与变更\n无\n## 未解决问题与下一步\n无\n## 用户指定保留重点\n无",
+            "## 当前目标与约束\n排查 [Image 1]\n## 已完成进展与关键决策\n无\n## 涉及文件与变更\n无\n## 未解决问题与下一步\n无\n## 用户指定保留重点\n无",
         )),
-        // 第4轮 切非视觉发自由文本 `#1`（无 referencedAttachmentIds），不得误触发回注或拦截
-        MockReply::sse(anthropic_sse_text("非视觉自由文本正常完成")),
-        // 第5轮 切回视觉并显式带 referencedAttachmentIds 回注
-        MockReply::sse(anthropic_sse_text("回注看图完成")),
-        // 第6轮 再次文本追问：回注消息留在活跃窗口，前缀保持稳定
-        MockReply::sse(anthropic_sse_text("二连追问完成")),
+        // 第5次调用：压缩后非视觉纯文本追问
+        MockReply::sse(anthropic_sse_text("压缩与清理后继续追问完成")),
     ])
     .await;
 
@@ -343,151 +336,14 @@ async fn cross_compaction_reattach_prefix_stability_non_vision_guard_and_retenti
     );
     setup_vision_profile(&runtime, &base_url).await;
 
-    let (s1, c1) = capture_channel(None);
-    let mut input1 = SendMessageInput {
-        session_id: None,
-        content: "看下 err.png".into(),
-        ..Default::default()
-    };
-    input1.attachments.push(sample_png_input("err.png"));
-    let ack1 = runtime.send_message(input1, s1).await.unwrap();
-    c1.wait_finished().await;
-    let sid = ack1.session_id.clone();
-    let att1 = ack1.attachments[0].clone();
-
-    send_text_turn(&runtime, &sid, "再看下下文").await;
-
-    runtime
-        .compact_session(CompactSessionInput {
-            session_id: sid.clone(),
-            focus: None,
-        })
-        .await
-        .unwrap();
-    runtime
-        .set_active_model(agent_runtime::SetActiveModelInput {
-            profile_id: TEST_CUSTOM_PROFILE_ID.into(),
-            model: catalog_text_only_model(),
-        })
-        .await
-        .unwrap();
-
-    // 1) 自由文本提及 "修复 PR #1"（无 referencedAttachmentIds）：不得误阻断也不得回注
-    send_text_turn(&runtime, &sid, "修复 PR #1").await;
-
-    // 2) 非视觉显式带 referencedAttachmentIds 命中已退出窗口的未过期图：必须前置拒绝
-    let (s_bad_ref, _) = capture_channel(None);
-    let err_reattach = runtime
-        .send_message(
-            SendMessageInput {
-                session_id: Some(sid.clone()),
-                content: "看回图 1".into(),
-                referenced_attachment_ids: vec![att1.id.clone()],
-                ..Default::default()
-            },
-            s_bad_ref,
-        )
-        .await
-        .expect_err("非视觉显式引用已出窗未过期图必须前置拒绝");
-    assert_eq!(err_reattach.code, IpcErrorCode::InvalidInput);
-
-    // 3) 切回视觉模型并显式引用 att1.id -> 持久化 reattached: true 且投影不重复挂载
-    runtime
-        .set_active_model(agent_runtime::SetActiveModelInput {
-            profile_id: TEST_CUSTOM_PROFILE_ID.into(),
-            model: catalog_vision_model(),
-        })
-        .await
-        .unwrap();
-
-    let (s5, c5) = capture_channel(None);
-    let ack5 = runtime
-        .send_message(
-            SendMessageInput {
-                session_id: Some(sid.clone()),
-                content: "再次对比图片".into(),
-                referenced_attachment_ids: vec![att1.id.clone(), att1.id.clone()],
-                ..Default::default()
-            },
-            s5,
-        )
-        .await
-        .unwrap();
-    c5.wait_finished().await;
-    assert!(
-        ack5.attachments.is_empty(),
-        "纯回注不新建 session_attachments"
-    );
-
-    send_text_turn(&runtime, &sid, "继续追问").await;
-
-    // 核查请求体序列：idx 3 = 自由文本 #1（无回注），idx 4 = 显式回注，idx 5 = 同窗口追问前缀稳定
-    {
-        let reqs = recorded.lock().unwrap();
-        assert!(!reqs[3].body.contains("[Re-attached Image #1"));
-        assert!(
-            reqs[4]
-                .body
-                .contains("[Re-attached Image #1 | filename: err.png]")
-        );
-        let body5: Value = serde_json::from_str(&reqs[4].body).unwrap();
-        let body6: Value = serde_json::from_str(&reqs[5].body).unwrap();
-        let reattached_msg_in_5 = body5["messages"].as_array().unwrap().last().unwrap();
-        let reattached_msg_in_6 = body6["messages"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .find(|m| m.to_string().contains("[Re-attached Image #1"))
-            .unwrap();
-        assert_eq!(
-            reattached_msg_in_5, reattached_msg_in_6,
-            "跨多轮前缀必须稳定以保 Prompt Cache"
-        );
-    }
-
-    // 核查 session_projection 仅 Turn 1 带 attachments
-    let detail = runtime
-        .get_session_detail(SessionIdInput { session_id: sid })
-        .await
-        .unwrap();
-    let msgs_with_att: Vec<_> = detail
-        .messages
-        .iter()
-        .filter(|m| !m.attachments.is_empty())
-        .collect();
-    assert_eq!(msgs_with_att.len(), 1);
-    assert_eq!(msgs_with_att[0].attachments[0].seq_no, 1);
-}
-
-#[tokio::test]
-async fn non_vision_model_allows_evicted_reattached_history_after_compaction() {
-    let tmp = temp_dir("img-nonvision-evicted");
-    let storage = Arc::new(InMemoryStorage::new());
-    let driver = Arc::new(MemoryDriver::default());
-    let creds = Arc::new(TestCredentialStore::with_driver("img-evicted", driver));
-    let (base_url, recorded) = spawn_http_server(vec![
-        MockReply::sse(anthropic_sse_text("看图完成")),
-        MockReply::sse(anthropic_sse_text(
-            "## 当前目标与约束\n排查 [Image #1 | err.png]\n## 已完成进展与关键决策\n无\n## 涉及文件与变更\n无\n## 未解决问题与下一步\n无\n## 用户指定保留重点\n无",
-        )),
-        MockReply::sse(anthropic_sse_text("LRU清理后放行")),
-    ])
-    .await;
-
-    let runtime = Arc::new(
-        ChatRuntime::with_components(tmp.config_dir(), creds, no_proxy_client())
-            .unwrap()
-            .with_storage(Arc::clone(&storage) as Arc<dyn Storage>),
-    );
-    setup_vision_profile(&runtime, &base_url).await;
-
+    // 1) 第 1 轮上传 2 张图（seq_no = 1, 2）
     let (s1, c1) = capture_channel(None);
     let ack1 = runtime
         .send_message(
             SendMessageInput {
                 session_id: None,
-                content: "看下 err.png".into(),
-                attachments: vec![sample_png_input("err.png")],
+                content: "对比这两张".into(),
+                attachments: vec![sample_png_input("err1.png"), sample_png_input("err2.png")],
                 ..Default::default()
             },
             s1,
@@ -497,6 +353,68 @@ async fn non_vision_model_allows_evicted_reattached_history_after_compaction() {
     c1.wait_finished().await;
     let sid = ack1.session_id.clone();
 
+    // 2) 第 2 轮上传 1 张图（全局 seq_no = 3），水化必须重新从 [Image 1] 编号
+    let (s2, c2) = capture_channel(None);
+    let ack2 = runtime
+        .send_message(
+            SendMessageInput {
+                session_id: Some(sid.clone()),
+                content: "再看这一张".into(),
+                attachments: vec![sample_png_input("err3.png")],
+                ..Default::default()
+            },
+            s2,
+        )
+        .await
+        .unwrap();
+    assert_eq!(ack2.attachments[0].seq_no, 3);
+    c2.wait_finished().await;
+
+    // 3) 切换非视觉模型发送含 `#1` 的纯文本追问：不阻断、不回注，活跃历史图按单条消息 1-based 降级
+    runtime
+        .set_active_model(agent_runtime::SetActiveModelInput {
+            profile_id: TEST_CUSTOM_PROFILE_ID.into(),
+            model: catalog_text_only_model(),
+        })
+        .await
+        .unwrap();
+    send_text_turn(&runtime, &sid, "修复 PR #1 的样式").await;
+
+    {
+        let reqs = recorded.lock().unwrap();
+        let body1: Value = serde_json::from_str(&reqs[0].body).unwrap();
+        let body2: Value = serde_json::from_str(&reqs[1].body).unwrap();
+        let body3: Value = serde_json::from_str(&reqs[2].body).unwrap();
+
+        let msg1_in_1 = &body1["messages"][0];
+        let msg1_in_2 = &body2["messages"][0];
+        assert_eq!(msg1_in_1, msg1_in_2, "跨轮历史用户图消息必须保持前缀一致");
+        assert_eq!(msg1_in_2["content"][0]["text"], "[Image 1]");
+        assert_eq!(msg1_in_2["content"][2]["text"], "[Image 2]");
+
+        let msg2_in_2 = &body2["messages"][2];
+        assert_eq!(
+            msg2_in_2["content"][0]["text"], "[Image 1]",
+            "第 2 轮新消息即使全局 seq_no=3 也必须重新从 [Image 1] 编号"
+        );
+        assert!(!reqs[1].body.contains("[Image #"));
+        assert!(!reqs[1].body.contains("err3.png"));
+
+        assert_eq!(
+            body3["messages"][0]["content"][0]["text"],
+            "[Image 1 omitted: active model does not support vision]"
+        );
+        assert_eq!(
+            body3["messages"][0]["content"][1]["text"],
+            "[Image 2 omitted: active model does not support vision]"
+        );
+        assert_eq!(
+            body3["messages"][2]["content"][0]["text"],
+            "[Image 1 omitted: active model does not support vision]"
+        );
+    }
+
+    // 4) 压缩 + LRU 清理后继续在非视觉模型发送纯文本
     runtime
         .compact_session(CompactSessionInput {
             session_id: sid.clone(),
@@ -505,28 +423,7 @@ async fn non_vision_model_allows_evicted_reattached_history_after_compaction() {
         .await
         .unwrap();
     storage.cleanup_attachments(0, &[]).await.unwrap();
-    runtime
-        .set_active_model(agent_runtime::SetActiveModelInput {
-            profile_id: TEST_CUSTOM_PROFILE_ID.into(),
-            model: catalog_text_only_model(),
-        })
-        .await
-        .unwrap();
-
-    let (s2, c2) = capture_channel(None);
-    runtime
-        .send_message(
-            SendMessageInput {
-                session_id: Some(sid),
-                content: "LRU清理后引用旧图继续追问".into(),
-                referenced_attachment_ids: vec![ack1.attachments[0].id.clone()],
-                ..Default::default()
-            },
-            s2,
-        )
-        .await
-        .expect("LRU 清理后的 referencedAttachmentIds 在非视觉模型下必须放行");
-    c2.wait_finished().await;
+    send_text_turn(&runtime, &sid, "压缩清理后继续追问").await;
     assert!(
         recorded
             .lock()
@@ -534,7 +431,7 @@ async fn non_vision_model_allows_evicted_reattached_history_after_compaction() {
             .last()
             .unwrap()
             .body
-            .contains("LRU清理后引用旧图继续追问")
+            .contains("压缩清理后继续追问")
     );
 }
 
@@ -660,7 +557,7 @@ async fn overflow_recovery_rehydrates_image_refs_deterministically_and_bad_attac
         MockReply::error(400, overflow_err),
         // OverflowRecovery 自动压缩摘要请求
         MockReply::sse(anthropic_sse_text(
-            "## 当前目标与约束\n保留 [Image #1 | first.png]\n## 已完成进展与关键决策\n无\n## 涉及文件与变更\n无\n## 未解决问题与下一步\n无\n## 用户指定保留重点\n无",
+            "## 当前目标与约束\n保留 [Image 1]\n## 已完成进展与关键决策\n无\n## 涉及文件与变更\n无\n## 未解决问题与下一步\n无\n## 用户指定保留重点\n无",
         )),
         // 压缩重算后第 2 轮重放请求
         MockReply::sse(anthropic_sse_text("超窗恢复后完成")),
@@ -746,12 +643,22 @@ async fn overflow_recovery_rehydrates_image_refs_deterministically_and_bad_attac
 
     let reqs = recorded.lock().unwrap();
     assert_eq!(reqs.len(), 4);
-    // 恢复后的重放请求仍包含已水化的图片 #2 且不发未水化 ImageRef
-    assert!(reqs[3].body.contains("[Image #2 | filename: second.png]"));
+    // 恢复后的重放请求仍包含已水化的局部 1-based 图片锚点且不发未水化 ImageRef
+    let body3: Value = serde_json::from_str(&reqs[3].body).unwrap();
+    let user_blocks = body3["messages"].as_array().unwrap().last().unwrap()["content"]
+        .as_array()
+        .unwrap();
     assert!(
-        reqs[3].body.contains("[Image #1 | first.png]")
-            || reqs[2].body.contains("[Image #1 | first.png]")
+        user_blocks.iter().any(|b| b["text"] == "[Image 1]"),
+        "重放请求应包含局部 1-based 图片锚点 [Image 1]，实际: {user_blocks:?}"
     );
+    assert!(
+        user_blocks.iter().any(|b| b["type"] == "image"),
+        "重放请求应包含水化后的 Base64 图片块，实际: {user_blocks:?}"
+    );
+    assert!(!reqs[3].body.contains("[Image #"));
+    assert!(!reqs[3].body.contains("second.png"));
+    assert!(reqs[2].body.contains("[Image 1]"));
 }
 
 #[tokio::test]

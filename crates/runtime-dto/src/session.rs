@@ -35,10 +35,6 @@ pub struct SendMessageInput {
         ts(optional, as = "Option<Vec<ImageAttachmentInput>>")
     )]
     pub attachments: Vec<ImageAttachmentInput>,
-    /// 结构化显式引用的历史附件 ID（用于跨压缩回注，绝不解析正文 `#N`）。
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    #[cfg_attr(feature = "ts-export", ts(optional, as = "Option<Vec<String>>"))]
-    pub referenced_attachment_ids: Vec<String>,
 }
 
 /// `send_message` 立即返回的启动确认。
@@ -326,7 +322,7 @@ pub struct ChatMessageDto {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     #[cfg_attr(feature = "ts-export", ts(optional, as = "Option<Vec<TraceStepDto>>"))]
     pub steps: Vec<TraceStepDto>,
-    /// 本条用户消息实际新上传的附件列表（不含跨压缩回注块）；无附件时省略序列化。
+    /// 本条用户消息附带的图片附件列表；无附件时省略序列化。
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     #[cfg_attr(
         feature = "ts-export",
