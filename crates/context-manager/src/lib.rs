@@ -107,9 +107,5 @@ impl Context for ContextManagerPlugin {
 }
 
 #[cfg(test)]
-#[path = "tests.rs"]
-mod manifest_tests;
-
-#[cfg(test)]
 #[path = "tests/pipeline.rs"]
 mod pipeline_tests;

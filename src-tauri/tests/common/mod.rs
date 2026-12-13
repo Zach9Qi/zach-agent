@@ -1,9 +1,8 @@
-//! `src-tauri` 集成测试公共夹具：内存/故障钥匙串驱动、自动清理临时目录、无代理 HTTP 客户端与共享 Rust 词法器。
+//! `src-tauri` 集成测试公共夹具：内存/故障钥匙串驱动、自动清理临时目录与无代理 HTTP 客户端。
 
 #![allow(dead_code)]
 
 pub mod http_mock;
-pub mod rust_lexer;
 
 use std::collections::HashMap;
 use std::fs;

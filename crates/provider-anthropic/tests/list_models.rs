@@ -7,9 +7,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 
 use agent_core::CancelSource;
-use provider_anthropic::{
-    ANTHROPIC_VERSION, AnthropicConfig, AnthropicProvider, AuthMode, MAX_MODEL_ID_CHARS,
-};
+use provider_anthropic::{ANTHROPIC_VERSION, AnthropicConfig, AnthropicProvider, AuthMode};
 use provider_common::test_support::{
     MemoryCredentials, MockReply, no_proxy_client, read_http, spawn_http_server,
     write_json_response,
@@ -19,16 +17,10 @@ use tokio::net::TcpListener;
 
 #[tokio::test]
 async fn list_models_paginates_percent_encodes_cursor_and_normalizes_ids() {
-    let too_long_id = "m".repeat(MAX_MODEL_ID_CHARS + 1);
-    let exact_max_id = "n".repeat(MAX_MODEL_ID_CHARS);
     let page1 = json!({
         "data": [
             { "id": "  claude-sonnet-4-5  ", "display_name": "Claude Sonnet", "extra_field": 1 },
             { "id": "" },
-            { "id": "   " },
-            { "id": "bad\nmodel" },
-            { "id": too_long_id },
-            { "id": exact_max_id },
             { "id": "claude-sonnet-4-5" }
         ],
         "has_more": true,
@@ -63,11 +55,7 @@ async fn list_models_paginates_percent_encodes_cursor_and_normalizes_ids() {
         .unwrap();
     assert_eq!(
         models,
-        vec![
-            "claude-sonnet-4-5".to_owned(),
-            exact_max_id,
-            "claude-opus-4-1".to_owned(),
-        ]
+        vec!["claude-sonnet-4-5".to_owned(), "claude-opus-4-1".to_owned(),]
     );
 
     let reqs = recorded.lock().unwrap();

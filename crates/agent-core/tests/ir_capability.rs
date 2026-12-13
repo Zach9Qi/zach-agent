@@ -6,90 +6,33 @@
 
 use std::collections::HashMap;
 use std::fmt;
-use std::future::Future;
 use std::pin::Pin;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Barrier, Mutex};
 use std::task::{Context as TaskContext, Poll, Wake, Waker};
 use std::thread;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use agent_core::{
     AgentEvent, ApprovalDecision, ApprovalHandler, ApprovalMode, ApprovalPrompt, ApprovalRequest,
     BeforeToolCall, BoxFuture, CancelSource, CancelToken, CapturedFileChange, ContentBlock,
     Context as ContextPlugin, ContextInput, CoreError, CredentialStore, FileSnapshotPreState,
     FileSnapshotRecord, Hook, ImageSource, Message, ModelProvider, ModelRequest, ModelResponse,
-    ModelStream, ModelStreamEvent, PartialUsage, PathAccessKind, PreparedContext, ProtocolKind,
-    ReasoningConfig, ReasoningEffort, ReasoningOpaque, RememberOption, RememberPayload,
-    RememberScope, Role, RunOutcome, RunResult, SecretString, SessionRecord, ShellKind, StopReason,
-    Storage, StoredMessage, StreamBlockDelta, StreamBlockKind, TokenUsage, Tool, ToolCallContext,
+    ModelStreamEvent, PartialUsage, PathAccessKind, PreparedContext, ProtocolKind, ReasoningConfig,
+    ReasoningEffort, ReasoningOpaque, RememberOption, RememberPayload, RememberScope, Role,
+    RunOutcome, RunResult, SecretString, SessionRecord, ShellKind, StopReason, Storage,
+    StoredMessage, StreamBlockDelta, StreamBlockKind, TokenUsage, Tool, ToolCallContext,
     ToolCapability, ToolDefinition, ToolHookDecision, ToolOutput, ToolResultContent, TraceEntry,
     TraceStepStatus, TraceToolRecord, TraceToolStatus, TurnOutcomeRecord,
 };
-use futures_core::Stream;
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 use serde_json::json;
 
-struct CountingWake {
-    wakes: AtomicUsize,
-}
-
-impl CountingWake {
-    fn new() -> Arc<Self> {
-        Arc::new(Self {
-            wakes: AtomicUsize::new(0),
-        })
-    }
-
-    fn count(&self) -> usize {
-        self.wakes.load(Ordering::SeqCst)
-    }
-}
-
-impl Wake for CountingWake {
-    fn wake(self: Arc<Self>) {
-        self.wakes.fetch_add(1, Ordering::SeqCst);
-    }
-
-    fn wake_by_ref(self: &Arc<Self>) {
-        self.wakes.fetch_add(1, Ordering::SeqCst);
-    }
-}
-
-struct ThreadUnparkWake {
-    thread: thread::Thread,
-}
-
-impl Wake for ThreadUnparkWake {
-    fn wake(self: Arc<Self>) {
-        self.thread.unpark();
-    }
-
-    fn wake_by_ref(self: &Arc<Self>) {
-        self.thread.unpark();
-    }
-}
-
-/// 零外部运行时的同步轮询辅助，仅用于驱动内存就绪或靠线程 unpark 唤醒的 Future。
-fn block_on_with_timeout<F: Future>(fut: F, timeout: Duration) -> F::Output {
-    let mut fut = Box::pin(fut);
-    let wake = Arc::new(ThreadUnparkWake {
-        thread: thread::current(),
-    });
-    let waker = Waker::from(wake);
-    let mut cx = TaskContext::from_waker(&waker);
-    let deadline = Instant::now() + timeout;
-
-    loop {
-        if let Poll::Ready(value) = fut.as_mut().poll(&mut cx) {
-            return value;
-        }
-        let now = Instant::now();
-        assert!(now < deadline, "等待 Future 就绪超时（可能丢失唤醒或死锁）");
-        thread::park_timeout(deadline - now);
-    }
-}
+use super::common::async_driver::{CountingWake, block_on_with_timeout};
+use super::common::mocks::{
+    MockTool, ProviderStep, RecordingContext, RecordingStorage, ScriptedProvider, StreamAction,
+};
 
 fn assert_json_roundtrip<T>(value: &T) -> T
 where
@@ -1134,402 +1077,6 @@ fn cancel_token_concurrent_poll_and_cancel_never_loses_wakeup_or_deadlocks() {
 
 // --- SPI 对象安全与默认契约测试桩 ---
 
-struct StubStream {
-    items: Vec<Result<ModelStreamEvent, CoreError>>,
-}
-
-impl Stream for StubStream {
-    type Item = Result<ModelStreamEvent, CoreError>;
-
-    fn poll_next(mut self: Pin<&mut Self>, _cx: &mut TaskContext<'_>) -> Poll<Option<Self::Item>> {
-        if self.items.is_empty() {
-            Poll::Ready(None)
-        } else {
-            Poll::Ready(Some(self.items.remove(0)))
-        }
-    }
-}
-
-struct MockProvider;
-
-impl ModelProvider for MockProvider {
-    fn id(&self) -> &str {
-        "mock-provider"
-    }
-
-    fn protocol(&self) -> ProtocolKind {
-        ProtocolKind::AnthropicMessages
-    }
-
-    fn stream(
-        &self,
-        _request: ModelRequest,
-        cancel: CancelToken,
-    ) -> BoxFuture<'_, Result<ModelStream, CoreError>> {
-        Box::pin(async move {
-            if cancel.is_cancelled() {
-                return Err(CoreError::Cancelled);
-            }
-            let stream: ModelStream = Box::pin(StubStream {
-                items: vec![Ok(ModelStreamEvent::MessageStop)],
-            });
-            Ok(stream)
-        })
-    }
-}
-
-struct MockTool;
-
-impl Tool for MockTool {
-    fn definition(&self) -> ToolDefinition {
-        ToolDefinition {
-            name: "echo".into(),
-            description: "回显参数".into(),
-            input_schema: json!({ "type": "object" }),
-            strict: None,
-        }
-    }
-
-    fn execute(
-        &self,
-        call: ToolCallContext,
-        cancel: CancelToken,
-        _progress: agent_core::ToolProgress,
-    ) -> BoxFuture<'_, Result<ToolOutput, CoreError>> {
-        Box::pin(async move {
-            if cancel.is_cancelled() {
-                return Err(CoreError::Cancelled);
-            }
-            Ok(ToolOutput {
-                content: vec![ToolResultContent::Text(call.arguments.to_string())],
-                is_error: false,
-                display_text: None,
-            })
-        })
-    }
-}
-
-#[derive(Default)]
-struct MemoryStorage {
-    sessions: Mutex<HashMap<String, SessionRecord>>,
-    messages: Mutex<HashMap<String, Vec<StoredMessage>>>,
-    traces: Mutex<HashMap<String, Vec<TraceEntry>>>,
-    turn_outcomes: Mutex<HashMap<String, Vec<TurnOutcomeRecord>>>,
-    compactions: Mutex<HashMap<String, Vec<agent_core::CompactionRecord>>>,
-}
-
-impl Storage for MemoryStorage {
-    fn create_session(&self, session: SessionRecord) -> BoxFuture<'_, Result<(), CoreError>> {
-        Box::pin(async move {
-            self.sessions
-                .lock()
-                .expect("test lock")
-                .insert(session.id.clone(), session);
-            Ok(())
-        })
-    }
-
-    fn get_session<'a>(
-        &'a self,
-        session_id: &'a str,
-    ) -> BoxFuture<'a, Result<Option<SessionRecord>, CoreError>> {
-        Box::pin(async move {
-            Ok(self
-                .sessions
-                .lock()
-                .expect("test lock")
-                .get(session_id)
-                .cloned())
-        })
-    }
-
-    fn list_sessions(&self) -> BoxFuture<'_, Result<Vec<SessionRecord>, CoreError>> {
-        Box::pin(async move {
-            Ok(self
-                .sessions
-                .lock()
-                .expect("test lock")
-                .values()
-                .cloned()
-                .collect())
-        })
-    }
-
-    fn append_messages<'a>(
-        &'a self,
-        session_id: &'a str,
-        messages: &'a [StoredMessage],
-    ) -> BoxFuture<'a, Result<(), CoreError>> {
-        Box::pin(async move {
-            self.messages
-                .lock()
-                .expect("test lock")
-                .entry(session_id.to_owned())
-                .or_default()
-                .extend_from_slice(messages);
-            Ok(())
-        })
-    }
-
-    fn load_messages<'a>(
-        &'a self,
-        session_id: &'a str,
-    ) -> BoxFuture<'a, Result<Vec<StoredMessage>, CoreError>> {
-        Box::pin(async move {
-            Ok(self
-                .messages
-                .lock()
-                .expect("test lock")
-                .get(session_id)
-                .cloned()
-                .unwrap_or_default())
-        })
-    }
-
-    fn append_traces<'a>(
-        &'a self,
-        session_id: &'a str,
-        entries: &'a [TraceEntry],
-    ) -> BoxFuture<'a, Result<(), CoreError>> {
-        Box::pin(async move {
-            self.traces
-                .lock()
-                .expect("test lock")
-                .entry(session_id.to_owned())
-                .or_default()
-                .extend_from_slice(entries);
-            Ok(())
-        })
-    }
-
-    fn load_traces<'a>(
-        &'a self,
-        session_id: &'a str,
-    ) -> BoxFuture<'a, Result<Vec<TraceEntry>, CoreError>> {
-        Box::pin(async move {
-            Ok(self
-                .traces
-                .lock()
-                .expect("test lock")
-                .get(session_id)
-                .cloned()
-                .unwrap_or_default())
-        })
-    }
-
-    fn rename_session<'a>(
-        &'a self,
-        session_id: &'a str,
-        title: &'a str,
-    ) -> BoxFuture<'a, Result<Option<SessionRecord>, CoreError>> {
-        Box::pin(async move {
-            if session_id.trim().is_empty() || title.trim().is_empty() {
-                return Err(CoreError::InvalidInput {
-                    message: "session_id 与 title 不能为空".into(),
-                });
-            }
-            let mut guard = self.sessions.lock().expect("test lock");
-            let Some(record) = guard.get_mut(session_id) else {
-                return Ok(None);
-            };
-            record.title = title.to_owned();
-            Ok(Some(record.clone()))
-        })
-    }
-
-    fn update_session_workspace<'a>(
-        &'a self,
-        session_id: &'a str,
-        workspace_root: Option<&'a str>,
-    ) -> BoxFuture<'a, Result<Option<SessionRecord>, CoreError>> {
-        Box::pin(async move {
-            if session_id.trim().is_empty() {
-                return Err(CoreError::InvalidInput {
-                    message: "session_id 不能为空".into(),
-                });
-            }
-            if let Some(ws) = workspace_root
-                && (ws.trim().is_empty() || ws.contains('\0'))
-            {
-                return Err(CoreError::InvalidInput {
-                    message: "workspace_root 不能为空或包含空字符".into(),
-                });
-            }
-            let mut guard = self.sessions.lock().expect("test lock");
-            let Some(record) = guard.get_mut(session_id) else {
-                return Ok(None);
-            };
-            record.workspace_root = workspace_root.map(str::to_owned);
-            Ok(Some(record.clone()))
-        })
-    }
-
-    fn update_session_approval_mode<'a>(
-        &'a self,
-        session_id: &'a str,
-        mode: ApprovalMode,
-    ) -> BoxFuture<'a, Result<Option<SessionRecord>, CoreError>> {
-        Box::pin(async move {
-            let mut guard = self.sessions.lock().expect("test lock");
-            let Some(record) = guard.get_mut(session_id) else {
-                return Ok(None);
-            };
-            record.approval_mode = mode;
-            Ok(Some(record.clone()))
-        })
-    }
-
-    fn delete_session<'a>(&'a self, session_id: &'a str) -> BoxFuture<'a, Result<bool, CoreError>> {
-        Box::pin(async move {
-            if session_id.trim().is_empty() {
-                return Err(CoreError::InvalidInput {
-                    message: "session_id 不能为空".into(),
-                });
-            }
-            let removed = self
-                .sessions
-                .lock()
-                .expect("test lock")
-                .remove(session_id)
-                .is_some();
-            self.messages.lock().expect("test lock").remove(session_id);
-            self.traces.lock().expect("test lock").remove(session_id);
-            self.turn_outcomes
-                .lock()
-                .expect("test lock")
-                .remove(session_id);
-            Ok(removed)
-        })
-    }
-
-    fn record_turn_outcome<'a>(
-        &'a self,
-        record: &'a TurnOutcomeRecord,
-    ) -> BoxFuture<'a, Result<(), CoreError>> {
-        Box::pin(async move {
-            let mut outcomes = self.turn_outcomes.lock().expect("test lock");
-            let list = outcomes.entry(record.session_id.clone()).or_default();
-            if let Some(existing) = list
-                .iter_mut()
-                .find(|item| item.turn_seq == record.turn_seq)
-            {
-                *existing = record.clone();
-            } else {
-                list.push(record.clone());
-            }
-            Ok(())
-        })
-    }
-
-    fn load_turn_outcomes<'a>(
-        &'a self,
-        session_id: &'a str,
-    ) -> BoxFuture<'a, Result<Vec<TurnOutcomeRecord>, CoreError>> {
-        Box::pin(async move {
-            let mut list = self
-                .turn_outcomes
-                .lock()
-                .expect("test lock")
-                .get(session_id)
-                .cloned()
-                .unwrap_or_default();
-            list.sort_by_key(|item| item.turn_seq);
-            Ok(list)
-        })
-    }
-
-    fn append_file_snapshots<'a>(
-        &'a self,
-        _session_id: &'a str,
-        _snapshots: &'a [FileSnapshotRecord],
-    ) -> BoxFuture<'a, Result<(), CoreError>> {
-        Box::pin(async move { Ok(()) })
-    }
-
-    fn load_file_snapshots_from<'a>(
-        &'a self,
-        _session_id: &'a str,
-        _from_turn_seq: u64,
-    ) -> BoxFuture<'a, Result<Vec<FileSnapshotRecord>, CoreError>> {
-        Box::pin(async move { Ok(Vec::new()) })
-    }
-
-    fn append_compaction<'a>(
-        &'a self,
-        record: &'a agent_core::CompactionRecord,
-    ) -> BoxFuture<'a, Result<(), CoreError>> {
-        Box::pin(async move {
-            self.compactions
-                .lock()
-                .expect("test lock")
-                .entry(record.session_id.clone())
-                .or_default()
-                .push(record.clone());
-            Ok(())
-        })
-    }
-
-    fn load_compactions<'a>(
-        &'a self,
-        session_id: &'a str,
-    ) -> BoxFuture<'a, Result<Vec<agent_core::CompactionRecord>, CoreError>> {
-        Box::pin(async move {
-            Ok(self
-                .compactions
-                .lock()
-                .expect("test lock")
-                .get(session_id)
-                .cloned()
-                .unwrap_or_default())
-        })
-    }
-
-    fn rewind_session_to<'a>(
-        &'a self,
-        session_id: &'a str,
-        from_seq: u64,
-        from_turn_seq: u64,
-    ) -> BoxFuture<'a, Result<SessionRecord, CoreError>> {
-        Box::pin(async move {
-            let mut sessions = self.sessions.lock().expect("test lock");
-            let Some(record) = sessions.get_mut(session_id) else {
-                return Err(CoreError::InvalidInput {
-                    message: format!("会话 `{session_id}` 不存在"),
-                });
-            };
-            if let Some(msgs) = self.messages.lock().expect("test lock").get_mut(session_id) {
-                msgs.retain(|m| m.seq < from_seq);
-            }
-            if let Some(traces) = self.traces.lock().expect("test lock").get_mut(session_id) {
-                traces.retain(|t| t.turn_seq < from_turn_seq);
-            }
-            if let Some(outcomes) = self
-                .turn_outcomes
-                .lock()
-                .expect("test lock")
-                .get_mut(session_id)
-            {
-                outcomes.retain(|item| item.turn_seq < from_turn_seq);
-            }
-            Ok(record.clone())
-        })
-    }
-}
-
-struct PassThroughContext;
-
-impl ContextPlugin for PassThroughContext {
-    fn prepare(&self, input: ContextInput) -> BoxFuture<'_, Result<PreparedContext, CoreError>> {
-        Box::pin(async move {
-            Ok(PreparedContext {
-                system: input.system,
-                messages: input.history.into_iter().map(|m| m.message).collect(),
-                telemetry: agent_core::ContextTelemetry::default(),
-            })
-        })
-    }
-}
-
 /// 不覆盖任何方法，用于验证 `Hook` 四个默认 no-op 实现。
 struct NoopHook;
 
@@ -1622,10 +1169,16 @@ fn assert_error_traits<E: std::error::Error + Send + Sync + 'static>() {}
 
 fn make_plugin_bundle() -> PluginBundle {
     PluginBundle {
-        provider: Arc::new(MockProvider),
-        tools: vec![Arc::new(MockTool)],
-        storage: Arc::new(MemoryStorage::default()),
-        context: Arc::new(PassThroughContext),
+        provider: ScriptedProvider::with_id(
+            "mock-provider",
+            vec![ProviderStep::Stream(vec![StreamAction::Emit(Ok(
+                ModelStreamEvent::MessageStop,
+            ))])],
+            true,
+        ),
+        tools: vec![MockTool::echo_cancellable("echo")],
+        storage: RecordingStorage::new(),
+        context: RecordingContext::new(None, None),
         hooks: vec![Arc::new(NoopHook)],
         approval: Some(Arc::new(AutoApprove)),
         credentials: Arc::new(MemoryCredentialStore {
@@ -2050,7 +1603,7 @@ fn spi_storage_dyn_contract_covers_turn_outcomes_cascade_delete_and_noop() {
 
 #[test]
 fn spi_storage_default_cost_aggregation_covers_none_zero_and_compactions() {
-    let storage: Arc<dyn Storage> = Arc::new(MemoryStorage::default());
+    let storage: Arc<dyn Storage> = RecordingStorage::new();
     let mk_sess = |id: &str| SessionRecord {
         id: id.into(),
         title: id.into(),
@@ -2848,8 +2401,8 @@ fn image_filename_sanitization_and_batch_validation_hold() {
 fn storage_spi_attachment_defaults_fail_explicitly_and_noop_storage_overrides() {
     use agent_core::{AttachmentCleanupReport, NewAttachment, NoopStorage};
 
-    // 未覆写新方法的 MemoryStorage 测试桩直接复用默认不支持报错
-    let stub: Arc<dyn Storage> = Arc::new(MemoryStorage::default());
+    // 未覆写新方法的 RecordingStorage 测试桩直接复用默认不支持报错
+    let stub: Arc<dyn Storage> = RecordingStorage::new();
     assert!(matches!(
         block_on_with_timeout(
             stub.persist_user_message_with_attachments(

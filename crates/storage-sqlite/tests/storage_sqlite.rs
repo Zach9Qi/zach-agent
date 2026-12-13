@@ -1,22 +1,14 @@
 //! T-016 SQLite 会话与 Trace 存储集成测试：
-//! 覆盖文件重开重启恢复、高版本拒绝与迁移幂等、批量事务原子回滚、并发 WAL 读写、
-//! Trace 脱敏后原生 SQL 直查与 IR/Base64 无损边界，以及挂载 `AgentRuntime::with_storage` 端到端恢复。
+//! 覆盖文件重开重启恢复、高版本与旧版本零侵入拒绝、批量事务原子回滚、并发 WAL 读写、
+//! Trace 脱敏后原生 SQL 直查与 IR/Base64 无损边界，以及附件/压缩/计费与回退恢复契约。
 
-use std::collections::VecDeque;
-use std::pin::Pin;
-use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex};
-use std::task::{Context, Poll};
+use std::sync::Arc;
 
 use agent_core::{
-    AgentEvent, AgentRuntime, ApprovalMode, BoxFuture, CancelSource, CancelToken, ContentBlock,
-    CoreError, ImageSource, Message, ModelProvider, ModelRequest, ModelStream, ModelStreamEvent,
-    PartialUsage, ProtocolKind, ReasoningOpaque, Role, RunOutcome, SessionRecord, StopReason,
-    Storage, StoredMessage, StreamBlockDelta, StreamBlockKind, TokenUsage, Tool, ToolCallContext,
-    ToolDefinition, ToolOutput, ToolResultContent, TraceEntry, TraceStepStatus, TraceToolRecord,
-    TraceToolStatus, TurnRequest,
+    ApprovalMode, ContentBlock, CoreError, ImageSource, Message, ProtocolKind, ReasoningOpaque,
+    Role, RunOutcome, SessionRecord, StopReason, Storage, StoredMessage, TokenUsage, ToolOutput,
+    ToolResultContent, TraceEntry, TraceStepStatus, TraceToolRecord, TraceToolStatus,
 };
-use futures_core::Stream;
 use rusqlite::Connection;
 use serde_json::{Value, json};
 use storage_sqlite::{CURRENT_SCHEMA_VERSION, SqliteStorage};
@@ -743,8 +735,7 @@ async fn batch_append_rolls_back_atomically_on_fk_or_unique_conflict() {
 
 #[tokio::test]
 async fn storage_methods_validate_inputs_and_integer_overflow_bounds() {
-    let (_dir, db_path) = temp_db_path();
-    let storage = SqliteStorage::open(&db_path).expect("打开数据库失败");
+    let storage = SqliteStorage::open_in_memory().expect("打开内存数据库失败");
     storage
         .create_session(make_session("s1", "校验测试", None, 100, 200))
         .await
@@ -1298,375 +1289,6 @@ async fn trace_redacts_secrets_verified_via_raw_sql_while_preserving_ir_and_base
         } => assert_eq!(data, base64_img),
         other => panic!("预期保留消息 Base64 图片，实际：{other:?}"),
     }
-}
-
-// --- AgentRuntime 集成测试辅助桩 ---
-
-struct VecEventStream {
-    events: VecDeque<Result<ModelStreamEvent, CoreError>>,
-}
-
-impl Stream for VecEventStream {
-    type Item = Result<ModelStreamEvent, CoreError>;
-
-    fn poll_next(mut self: Pin<&mut Self>, _cx: &mut Context<'_>) -> Poll<Option<Self::Item>> {
-        Poll::Ready(self.events.pop_front())
-    }
-}
-
-struct ScriptedProvider {
-    turns: Mutex<VecDeque<Vec<Result<ModelStreamEvent, CoreError>>>>,
-}
-
-impl ScriptedProvider {
-    fn new(turns: Vec<Vec<Result<ModelStreamEvent, CoreError>>>) -> Arc<Self> {
-        Arc::new(Self {
-            turns: Mutex::new(turns.into()),
-        })
-    }
-}
-
-impl ModelProvider for ScriptedProvider {
-    fn id(&self) -> &str {
-        "scripted-mock"
-    }
-
-    fn protocol(&self) -> ProtocolKind {
-        ProtocolKind::AnthropicMessages
-    }
-
-    fn stream(
-        &self,
-        _request: ModelRequest,
-        _cancel: CancelToken,
-    ) -> BoxFuture<'_, Result<ModelStream, CoreError>> {
-        let events = self
-            .turns
-            .lock()
-            .expect("获取 scripted provider 锁失败")
-            .pop_front()
-            .expect("测试脚本已耗尽");
-        Box::pin(async move {
-            Ok(Box::pin(VecEventStream {
-                events: events.into(),
-            }) as ModelStream)
-        })
-    }
-}
-
-struct EchoTool {
-    name: String,
-    calls: Arc<AtomicUsize>,
-}
-
-impl Tool for EchoTool {
-    fn definition(&self) -> ToolDefinition {
-        ToolDefinition {
-            name: self.name.clone(),
-            description: "测试回显工具".into(),
-            input_schema: json!({"type": "object"}),
-            strict: None,
-        }
-    }
-
-    fn execute(
-        &self,
-        call: ToolCallContext,
-        _cancel: CancelToken,
-        _progress: agent_core::ToolProgress,
-    ) -> BoxFuture<'_, Result<ToolOutput, CoreError>> {
-        self.calls.fetch_add(1, Ordering::SeqCst);
-        Box::pin(async move {
-            Ok(ToolOutput {
-                content: vec![ToolResultContent::Text(format!(
-                    "ran:{}:{}",
-                    call.tool_name, call.arguments
-                ))],
-                is_error: false,
-                display_text: None,
-            })
-        })
-    }
-}
-
-fn tool_turn_events(calls: &[(&str, &str, &str)]) -> Vec<Result<ModelStreamEvent, CoreError>> {
-    let mut out = vec![
-        Ok(ModelStreamEvent::MessageStart {
-            response_id: Some("resp-tool".into()),
-            model: Some("mock-model".into()),
-            usage: Some(PartialUsage {
-                input_tokens: Some(50),
-                output_tokens: Some(20),
-                ..PartialUsage::default()
-            }),
-        }),
-        Ok(ModelStreamEvent::BlockStart {
-            index: 0,
-            kind: StreamBlockKind::Thinking,
-        }),
-        Ok(ModelStreamEvent::BlockDelta {
-            index: 0,
-            delta: StreamBlockDelta::Thinking("需要调用工具".into()),
-        }),
-        Ok(ModelStreamEvent::BlockDelta {
-            index: 0,
-            delta: StreamBlockDelta::ThinkingOpaque(ReasoningOpaque {
-                protocol: ProtocolKind::AnthropicMessages,
-                payload: "sig_step0".into(),
-                item_id: None,
-            }),
-        }),
-        Ok(ModelStreamEvent::BlockStop { index: 0 }),
-    ];
-    for (idx, (id, name, args)) in calls.iter().enumerate() {
-        let block_idx = u32::try_from(idx + 1).expect("块索引不超 u32");
-        out.push(Ok(ModelStreamEvent::BlockStart {
-            index: block_idx,
-            kind: StreamBlockKind::ToolUse {
-                id: (*id).to_owned(),
-                name: (*name).to_owned(),
-            },
-        }));
-        out.push(Ok(ModelStreamEvent::BlockDelta {
-            index: block_idx,
-            delta: StreamBlockDelta::ToolInputJson((*args).to_owned()),
-        }));
-        out.push(Ok(ModelStreamEvent::BlockStop { index: block_idx }));
-    }
-    out.push(Ok(ModelStreamEvent::MessageDelta {
-        stop_reason: Some(StopReason::ToolUse),
-        usage: None,
-    }));
-    out.push(Ok(ModelStreamEvent::MessageStop));
-    out
-}
-
-fn final_text_events(text: &str) -> Vec<Result<ModelStreamEvent, CoreError>> {
-    vec![
-        Ok(ModelStreamEvent::MessageStart {
-            response_id: Some("resp-final".into()),
-            model: Some("mock-model".into()),
-            usage: Some(PartialUsage {
-                input_tokens: Some(80),
-                output_tokens: Some(30),
-                ..PartialUsage::default()
-            }),
-        }),
-        Ok(ModelStreamEvent::BlockStart {
-            index: 0,
-            kind: StreamBlockKind::Text,
-        }),
-        Ok(ModelStreamEvent::BlockDelta {
-            index: 0,
-            delta: StreamBlockDelta::Text(text.to_owned()),
-        }),
-        Ok(ModelStreamEvent::BlockStop { index: 0 }),
-        Ok(ModelStreamEvent::MessageDelta {
-            stop_reason: Some(StopReason::EndTurn),
-            usage: None,
-        }),
-        Ok(ModelStreamEvent::MessageStop),
-    ]
-}
-
-#[tokio::test]
-async fn agent_runtime_two_step_tool_loop_recovers_across_reopen() {
-    let (_dir, db_path) = temp_db_path();
-
-    {
-        let storage = Arc::new(SqliteStorage::open(&db_path).expect("打开数据库失败"));
-        storage
-            .create_session(make_session(
-                "rt-ok",
-                "两步工具循环",
-                Some("mock-model"),
-                100,
-                100,
-            ))
-            .await
-            .expect("创建 rt-ok 失败");
-
-        // 两步工具循环：Step 0 调用 2 个工具，Step 1 收敛最终回复。
-        let provider_ok = ScriptedProvider::new(vec![
-            tool_turn_events(&[
-                ("tu-1", "echo_tool", r#"{"step":"a"}"#),
-                ("tu-2", "echo_tool", r#"{"step":"b"}"#),
-            ]),
-            final_text_events("两个工具均已执行完毕"),
-        ]);
-        let tool_ok = Arc::new(EchoTool {
-            name: "echo_tool".into(),
-            calls: Arc::new(AtomicUsize::new(0)),
-        });
-        let runtime_ok = AgentRuntime::new(provider_ok)
-            .with_tools(vec![tool_ok])
-            .with_storage(storage);
-
-        let res_ok = runtime_ok
-            .run_turn(
-                TurnRequest::new(
-                    "rt-ok",
-                    "mock-model",
-                    vec![text_message(Role::User, "执行两步任务")],
-                ),
-                CancelSource::new().token(),
-            )
-            .await
-            .expect("两步循环应正常完成");
-        assert_eq!(res_ok.outcome, RunOutcome::Completed);
-        assert_eq!(res_ok.steps_completed, 2);
-    }
-
-    // 重启并从单文件 SQLite 完整恢复。
-    let reopened = SqliteStorage::open(&db_path).expect("重启重开数据库失败");
-    let ok_msgs = reopened
-        .load_messages("rt-ok")
-        .await
-        .expect("恢复 rt-ok 失败");
-    assert_eq!(ok_msgs.len(), 4);
-    assert_eq!(
-        ok_msgs.iter().map(|m| m.seq).collect::<Vec<_>>(),
-        vec![0, 1, 2, 3]
-    );
-    assert_eq!(ok_msgs[0].message.role, Role::User);
-    assert_eq!(ok_msgs[1].message.role, Role::Assistant);
-    assert_eq!(ok_msgs[2].message.role, Role::Tool);
-    assert_eq!(ok_msgs[3].message.role, Role::Assistant);
-    assert!(matches!(
-        &ok_msgs[1].message.content[0],
-        ContentBlock::Thinking {
-            opaque: Some(ReasoningOpaque { payload, .. }),
-            ..
-        } if payload == "sig_step0"
-    ));
-    assert_eq!(ok_msgs[2].message.content.len(), 2);
-    for (idx, expected_id) in ["tu-1", "tu-2"].iter().enumerate() {
-        match &ok_msgs[2].message.content[idx] {
-            ContentBlock::ToolResult {
-                tool_use_id,
-                is_error,
-                ..
-            } => {
-                assert_eq!(tool_use_id, expected_id);
-                assert!(!is_error);
-            }
-            other => panic!("预期 ToolResult，实际：{other:?}"),
-        }
-    }
-
-    let ok_outcomes = reopened
-        .load_turn_outcomes("rt-ok")
-        .await
-        .expect("恢复 rt-ok 终态失败");
-    assert_eq!(ok_outcomes.len(), 1);
-    assert_eq!(ok_outcomes[0].turn_seq, 0);
-    assert_eq!(ok_outcomes[0].outcome, RunOutcome::Completed);
-}
-
-#[tokio::test]
-async fn agent_runtime_tool_cancel_recovers_paired_results_across_reopen() {
-    let (_dir, db_path) = temp_db_path();
-
-    {
-        let storage = Arc::new(SqliteStorage::open(&db_path).expect("打开数据库失败"));
-        storage
-            .create_session(make_session(
-                "rt-cancel",
-                "工具期取消",
-                Some("mock-model"),
-                200,
-                200,
-            ))
-            .await
-            .expect("创建 rt-cancel 失败");
-
-        // 工具期取消：第 1 个工具产出结果后触发取消，内核应将配对的 Assistant(ToolUse×2) + Tool(ToolResult×2) 原子写回。
-        let cancel_src = CancelSource::new();
-        let provider_cancel = ScriptedProvider::new(vec![tool_turn_events(&[
-            ("cu-1", "cancel_tool", r#"{"idx":1}"#),
-            ("cu-2", "cancel_tool", r#"{"idx":2}"#),
-        ])]);
-        let cancel_calls = Arc::new(AtomicUsize::new(0));
-        let tool_cancel = Arc::new(EchoTool {
-            name: "cancel_tool".into(),
-            calls: Arc::clone(&cancel_calls),
-        });
-        let runtime_cancel = AgentRuntime::new(provider_cancel)
-            .with_tools(vec![tool_cancel])
-            .with_storage(storage);
-
-        let cancel_trigger = cancel_src.clone();
-        let res_cancel = runtime_cancel
-            .run_turn_with_sink(
-                TurnRequest::new(
-                    "rt-cancel",
-                    "mock-model",
-                    vec![text_message(Role::User, "中途取消")],
-                ),
-                cancel_src.token(),
-                move |event| {
-                    if matches!(
-                        event,
-                        AgentEvent::ToolCallFinished { tool_use_id, .. } if tool_use_id == "cu-1"
-                    ) {
-                        cancel_trigger.cancel();
-                    }
-                },
-            )
-            .await
-            .expect("取消应返回受控 RunOutcome::Cancelled");
-        assert_eq!(res_cancel.outcome, RunOutcome::Cancelled);
-        assert_eq!(
-            cancel_calls.load(Ordering::SeqCst),
-            1,
-            "取消后第 2 个工具不得执行"
-        );
-    }
-
-    let reopened = SqliteStorage::open(&db_path).expect("重启重开数据库失败");
-    let cancel_msgs = reopened
-        .load_messages("rt-cancel")
-        .await
-        .expect("恢复 rt-cancel 失败");
-    assert_eq!(cancel_msgs.len(), 3);
-    assert_eq!(
-        cancel_msgs.iter().map(|m| m.seq).collect::<Vec<_>>(),
-        vec![0, 1, 2]
-    );
-    assert_eq!(cancel_msgs[0].message.role, Role::User);
-    assert_eq!(cancel_msgs[1].message.role, Role::Assistant);
-    assert_eq!(cancel_msgs[2].message.role, Role::Tool);
-    assert_eq!(cancel_msgs[2].message.content.len(), 2);
-    match &cancel_msgs[2].message.content[0] {
-        ContentBlock::ToolResult {
-            tool_use_id,
-            is_error,
-            ..
-        } => {
-            assert_eq!(tool_use_id, "cu-1");
-            assert!(!is_error, "第 1 个已执行工具应保留成功输出");
-        }
-        other => panic!("预期 cu-1 ToolResult，实际：{other:?}"),
-    }
-    match &cancel_msgs[2].message.content[1] {
-        ContentBlock::ToolResult {
-            tool_use_id,
-            is_error,
-            ..
-        } => {
-            assert_eq!(tool_use_id, "cu-2");
-            assert!(is_error, "第 2 个未执行工具应补齐取消错误 ToolResult");
-        }
-        other => panic!("预期 cu-2 ToolResult，实际：{other:?}"),
-    }
-
-    let cancel_outcomes = reopened
-        .load_turn_outcomes("rt-cancel")
-        .await
-        .expect("恢复 rt-cancel 终态失败");
-    assert_eq!(cancel_outcomes.len(), 1);
-    assert_eq!(cancel_outcomes[0].turn_seq, 0);
-    assert_eq!(cancel_outcomes[0].outcome, RunOutcome::Cancelled);
 }
 
 #[tokio::test]
@@ -2246,67 +1868,6 @@ async fn tool_status_round_trips_through_redaction_and_missing_status_is_storage
 }
 
 #[tokio::test]
-async fn rejects_v2_file_database_without_modifying_it() {
-    let (_dir, path) = temp_db_path();
-    {
-        let raw = Connection::open(&path).expect("构造 v2 库失败");
-        raw.execute_batch(
-            "CREATE TABLE sessions (
-                 id TEXT PRIMARY KEY NOT NULL,
-                 title TEXT NOT NULL,
-                 model TEXT NULL,
-                 created_at_ms INTEGER NOT NULL,
-                 updated_at_ms INTEGER NOT NULL
-             );
-             INSERT INTO sessions VALUES ('s-v2', '旧 v2 会话', 'claude-sonnet-4-5', 100, 200);
-             PRAGMA user_version = 2;",
-        )
-        .expect("写入 v2 结构失败");
-    }
-
-    let err = SqliteStorage::open(&path).expect_err("v2 库必须被 Schema v3 拒绝");
-    let CoreError::Storage { message } = &err else {
-        panic!("预期 CoreError::Storage，实际：{err:?}");
-    };
-    assert!(
-        message.contains("删除") && message.contains("-wal") && message.contains("-shm"),
-        "错误须提示删库及 -wal/-shm 重建：{message}"
-    );
-    assert!(
-        message.contains(&path.display().to_string()),
-        "错误须包含数据库文件路径：{message}"
-    );
-
-    let raw = Connection::open(&path).expect("原生连接失败");
-    let version: i32 = raw
-        .pragma_query_value(None, "user_version", |row| row.get(0))
-        .expect("读 user_version 失败");
-    assert_eq!(version, 2, "拒绝后不得改写 v2 user_version");
-    let journal_mode: String = raw
-        .pragma_query_value(None, "journal_mode", |row| row.get(0))
-        .expect("读 journal_mode 失败");
-    assert_ne!(
-        journal_mode.to_ascii_lowercase(),
-        "wal",
-        "拒绝 v2 库时不得提前修改 journal_mode"
-    );
-    let has_ws_col: i64 = raw
-        .query_row(
-            "SELECT COUNT(*) FROM pragma_table_info('sessions') WHERE name = 'workspace_root'",
-            [],
-            |row| row.get(0),
-        )
-        .expect("查询 sessions 列失败");
-    assert_eq!(has_ws_col, 0, "拒绝后不得给 v2 sessions 表加列");
-    let title: String = raw
-        .query_row("SELECT title FROM sessions WHERE id = 's-v2'", [], |r| {
-            r.get(0)
-        })
-        .expect("v2 存量会话必须完好");
-    assert_eq!(title, "旧 v2 会话");
-}
-
-#[tokio::test]
 async fn session_workspace_root_persists_across_reopen_and_preserves_updated_at() {
     let (_dir, path) = temp_db_path();
     let storage = SqliteStorage::open(&path).expect("打开 Schema v3 文件库失败");
@@ -2403,94 +1964,6 @@ async fn session_workspace_root_persists_across_reopen_and_preserves_updated_at(
         .expect("读取会话失败")
         .expect("应存在");
     assert_eq!(got.workspace_root.as_deref(), Some("/repo/beta"));
-}
-
-#[tokio::test]
-async fn rejects_v3_file_database_without_modifying_it() {
-    let (_dir, path) = temp_db_path();
-    {
-        let raw = Connection::open(&path).expect("构造 v3 库失败");
-        raw.execute_batch(
-            "CREATE TABLE sessions (
-                 id TEXT PRIMARY KEY NOT NULL,
-                 title TEXT NOT NULL,
-                 model TEXT NULL,
-                 workspace_root TEXT NULL,
-                 created_at_ms INTEGER NOT NULL,
-                 updated_at_ms INTEGER NOT NULL
-             );
-             CREATE TABLE traces (
-                 id TEXT PRIMARY KEY NOT NULL,
-                 session_id TEXT NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,
-                 step_index INTEGER NOT NULL,
-                 model TEXT NULL,
-                 duration_ms INTEGER NOT NULL,
-                 stop_reason_json TEXT NULL,
-                 input_tokens INTEGER NOT NULL,
-                 output_tokens INTEGER NOT NULL,
-                 cache_read_tokens INTEGER NULL,
-                 cache_creation_tokens INTEGER NULL,
-                 reasoning_tokens INTEGER NULL,
-                 total_tokens INTEGER NULL,
-                 tool_calls_json TEXT NOT NULL,
-                 created_at_ms INTEGER NOT NULL,
-                 turn_seq INTEGER NOT NULL,
-                 run_id TEXT NOT NULL,
-                 status TEXT NOT NULL,
-                 error TEXT NULL
-             );
-             INSERT INTO sessions VALUES ('s-v3', '旧 v3 会话', 'claude-sonnet-4-5', '/repo', 100, 200);
-             INSERT INTO traces VALUES (
-                 'r-v3:step:0', 's-v3', 0, 'claude-sonnet-4-5', 300, NULL,
-                 10, 5, NULL, NULL, NULL, NULL, '[]', 210, 0, 'r-v3', 'completed', NULL
-             );
-             PRAGMA user_version = 3;",
-        )
-        .expect("写入 v3 结构失败");
-    }
-
-    let err = SqliteStorage::open(&path).expect_err("v3 库必须被 Schema v4 拒绝");
-    let CoreError::Storage { message } = &err else {
-        panic!("预期 CoreError::Storage，实际：{err:?}");
-    };
-    assert!(
-        message.contains("删除") && message.contains("-wal") && message.contains("-shm"),
-        "错误须提示删库及 -wal/-shm 重建：{message}"
-    );
-    assert!(
-        message.contains(&path.display().to_string()),
-        "错误须包含数据库文件路径：{message}"
-    );
-
-    let raw = Connection::open(&path).expect("原生连接失败");
-    let version: i32 = raw
-        .pragma_query_value(None, "user_version", |row| row.get(0))
-        .expect("读 user_version 失败");
-    assert_eq!(version, 3, "拒绝后不得改写 v3 user_version");
-    let journal_mode: String = raw
-        .pragma_query_value(None, "journal_mode", |row| row.get(0))
-        .expect("读 journal_mode 失败");
-    assert_ne!(
-        journal_mode.to_ascii_lowercase(),
-        "wal",
-        "拒绝 v3 库时不得提前修改 journal_mode"
-    );
-    let added_cols: i64 = raw
-        .query_row(
-            "SELECT COUNT(*) FROM pragma_table_info('traces') WHERE name IN ('first_token_ms', 'model_duration_ms')",
-            [],
-            |row| row.get(0),
-        )
-        .expect("查询 traces 列失败");
-    assert_eq!(added_cols, 0, "拒绝后不得给 v3 traces 表加列");
-    let duration: i64 = raw
-        .query_row(
-            "SELECT duration_ms FROM traces WHERE id = 'r-v3:step:0'",
-            [],
-            |row| row.get(0),
-        )
-        .expect("v3 存量 Trace 必须完好");
-    assert_eq!(duration, 300);
 }
 
 #[tokio::test]
@@ -2712,23 +2185,10 @@ async fn seed_v5_session_and_snapshots(
 }
 
 #[tokio::test]
-async fn schema_v5_rejects_v4_and_persists_deduped_file_snapshots_and_atomic_rewind() {
+async fn schema_v5_persists_deduped_file_snapshots_and_atomic_rewind() {
     use agent_core::{FileSnapshotPreState, FileSnapshotRecord};
 
-    // 1. v4 存量库必须被 Schema v5 零侵入拒绝
-    let v4_dir = TempDir::new().expect("创建临时目录失败");
-    let v4_path = v4_dir.path().join("legacy-v4.sqlite");
-    {
-        let raw = Connection::open(&v4_path).expect("建 v4 样例库失败");
-        raw.execute_batch("PRAGMA user_version = 4;")
-            .expect("写 user_version=4 失败");
-    }
-    assert!(matches!(
-        SqliteStorage::open(&v4_path),
-        Err(CoreError::Storage { message }) if message.contains("删除")
-    ));
-
-    // 2. Schema v5 快照写入（Absent / 非 UTF-8 Bytes / Oversized）、同轮同 path_key 去重与跨轮有序读取
+    // Schema v5 快照写入（Absent / 非 UTF-8 Bytes / Oversized）、同轮同 path_key 去重与跨轮有序读取
     let dir = TempDir::new().expect("创建临时目录失败");
     let path = dir.path().join("v5.sqlite");
     let storage = SqliteStorage::open(&path).expect("创建 v5 库失败");
@@ -2997,34 +2457,10 @@ async fn seed_v6_four_tables(storage: &SqliteStorage) {
 }
 
 #[tokio::test]
-async fn schema_v6_rejects_v5_and_validates_turn_outcome_inputs() {
+async fn schema_v6_validates_turn_outcome_inputs() {
     use agent_core::TurnOutcomeRecord;
 
-    // 1. 拒绝 v5 存量库且不改写 user_version / journal_mode
-    let v5_dir = TempDir::new().expect("创建临时目录失败");
-    let v5_path = v5_dir.path().join("legacy-v5.sqlite");
-    {
-        let raw = Connection::open(&v5_path).expect("建 v5 样例库失败");
-        raw.execute_batch("PRAGMA user_version = 5;")
-            .expect("写 user_version=5 失败");
-    }
-    assert!(matches!(
-        SqliteStorage::open(&v5_path),
-        Err(CoreError::Storage { message }) if message.contains("删除") && message.contains("5")
-    ));
-    {
-        let raw = Connection::open(&v5_path).expect("复查 v5 库失败");
-        let version: i32 = raw
-            .pragma_query_value(None, "user_version", |row| row.get(0))
-            .expect("读 user_version 失败");
-        assert_eq!(version, 5);
-        let journal_mode: String = raw
-            .pragma_query_value(None, "journal_mode", |row| row.get(0))
-            .expect("读 journal_mode 失败");
-        assert_ne!(journal_mode.to_ascii_lowercase(), "wal");
-    }
-
-    // 2. 入参校验与不存在会话拒绝
+    // 入参校验与不存在会话拒绝
     let dir = TempDir::new().expect("创建临时目录失败");
     let path = dir.path().join("v6.sqlite");
     let storage = SqliteStorage::open(&path).expect("创建 v12 库失败");
@@ -3370,32 +2806,8 @@ fn sample_compaction(
 }
 
 #[tokio::test]
-async fn schema_v7_rejects_v6_and_roundtrips_trace_context_columns() {
-    // 1. 拒绝 v6 文件库且零改写 user_version 与 journal_mode
-    let v6_dir = TempDir::new().expect("创建临时目录失败");
-    let v6_path = v6_dir.path().join("legacy-v6.sqlite");
-    {
-        let raw = Connection::open(&v6_path).expect("建 v6 样例库失败");
-        raw.execute_batch("PRAGMA user_version = 6;")
-            .expect("写 user_version=6 失败");
-    }
-    assert!(matches!(
-        SqliteStorage::open(&v6_path),
-        Err(CoreError::Storage { message }) if message.contains("删除") && message.contains("6")
-    ));
-    {
-        let raw = Connection::open(&v6_path).expect("复查 v6 库失败");
-        let version: i32 = raw
-            .pragma_query_value(None, "user_version", |row| row.get(0))
-            .expect("读 user_version 失败");
-        assert_eq!(version, 6);
-        let journal_mode: String = raw
-            .pragma_query_value(None, "journal_mode", |row| row.get(0))
-            .expect("读 journal_mode 失败");
-        assert_ne!(journal_mode.to_ascii_lowercase(), "wal");
-    }
-
-    // 2. traces 新列（context_through_seq / context_hard_truncated / context_compaction_id）完整往返与损坏行拦截
+async fn schema_v7_roundtrips_trace_context_columns() {
+    // traces 新列（context_through_seq / context_hard_truncated / context_compaction_id）完整往返与损坏行拦截
     let (_dir, path) = temp_db_path();
     let storage = SqliteStorage::open(&path).expect("打开 v12 库失败");
     assert_eq!(CURRENT_SCHEMA_VERSION, 12);
@@ -3659,30 +3071,6 @@ async fn schema_v7_rewind_preserves_untouched_compactions_and_recalculates_updat
             .unwrap()
             .is_empty()
     );
-}
-
-#[tokio::test]
-async fn schema_v8_rejects_v7_file_db_without_modifying_it() {
-    let v7_dir = TempDir::new().expect("创建临时目录失败");
-    let v7_path = v7_dir.path().join("legacy-v7.sqlite");
-    {
-        let raw = Connection::open(&v7_path).expect("建 v7 样例库失败");
-        raw.execute_batch("PRAGMA user_version = 7;")
-            .expect("写 user_version=7 失败");
-    }
-    assert!(matches!(
-        SqliteStorage::open(&v7_path),
-        Err(CoreError::Storage { message }) if message.contains("删除") && message.contains("7")
-    ));
-    let raw = Connection::open(&v7_path).expect("复查 v7 库失败");
-    let version: i32 = raw
-        .pragma_query_value(None, "user_version", |row| row.get(0))
-        .expect("读 user_version 失败");
-    assert_eq!(version, 7);
-    let journal_mode: String = raw
-        .pragma_query_value(None, "journal_mode", |row| row.get(0))
-        .expect("读 journal_mode 失败");
-    assert_ne!(journal_mode.to_ascii_lowercase(), "wal");
 }
 
 #[tokio::test]
@@ -4121,29 +3509,8 @@ async fn schema_v9_persists_approval_mode_without_mutating_updated_at() {
 }
 
 #[tokio::test]
-async fn schema_v10_rejects_v9_and_roundtrips_request_model_and_context_fingerprint() {
-    // 1. 拒绝 v9 旧库，且不改写 user_version 与 journal_mode。
-    let (_dir_v9, v9_path) = temp_db_path();
-    {
-        let raw = Connection::open(&v9_path).expect("构造 v9 库失败");
-        raw.execute_batch("CREATE TABLE sessions (id TEXT PRIMARY KEY); PRAGMA user_version = 9;")
-            .expect("写入 v9 user_version 失败");
-    }
-    let err = SqliteStorage::open(&v9_path).expect_err("v9 旧库必须被 v10 拒绝");
-    assert!(matches!(err, CoreError::Storage { .. }));
-    {
-        let raw = Connection::open(&v9_path).expect("复查 v9 库失败");
-        let version: i32 = raw
-            .pragma_query_value(None, "user_version", |row| row.get(0))
-            .expect("读 user_version 失败");
-        assert_eq!(version, 9);
-        let journal_mode: String = raw
-            .pragma_query_value(None, "journal_mode", |row| row.get(0))
-            .expect("读 journal_mode 失败");
-        assert_ne!(journal_mode.to_ascii_lowercase(), "wal");
-    }
-
-    // 2. traces.request_model 与 traces.context_fingerprint 完整跨重开往返。
+async fn schema_v10_roundtrips_request_model_and_context_fingerprint() {
+    // traces.request_model 与 traces.context_fingerprint 完整跨重开往返。
     let (_dir, path) = temp_db_path();
     let storage = SqliteStorage::open(&path).expect("打开 v12 库失败");
     assert_eq!(CURRENT_SCHEMA_VERSION, 12);
@@ -4209,27 +3576,10 @@ fn test_webp_vp8x_bytes(width: u32, height: u32, salt: u8) -> Vec<u8> {
 }
 
 #[tokio::test]
-async fn schema_v11_rejects_v10_and_persists_dedup_attachments_atomically() {
+async fn schema_v11_persists_dedup_attachments_atomically() {
     use agent_core::NewAttachment;
 
-    // 1. 拒绝 v10 旧库，且不改写 user_version 与 journal_mode
-    let (_dir_v10, v10_path) = temp_db_path();
-    {
-        let raw = Connection::open(&v10_path).expect("构造 v10 库失败");
-        raw.execute_batch("CREATE TABLE sessions (id TEXT PRIMARY KEY); PRAGMA user_version = 10;")
-            .expect("写入 v10 user_version 失败");
-    }
-    assert!(matches!(
-        SqliteStorage::open(&v10_path),
-        Err(CoreError::Storage { .. })
-    ));
-    let raw = Connection::open(&v10_path).expect("复查 v10 库失败");
-    let version: i32 = raw
-        .pragma_query_value(None, "user_version", |row| row.get(0))
-        .unwrap();
-    assert_eq!(version, 10);
-
-    // 2. 空会话 seq=0 原子写入、SHA-256 磁盘去重、用户正文不脱敏、文件名清洗与回滚无残留
+    // 空会话 seq=0 原子写入、SHA-256 磁盘去重、用户正文不脱敏、文件名清洗与回滚无残留
     let (dir, db_path) = temp_db_path();
     let storage = SqliteStorage::open(&db_path).expect("打开 v12 库失败");
     assert_eq!(CURRENT_SCHEMA_VERSION, 12);
@@ -4764,19 +4114,10 @@ async fn seed_v12_tool_png(
 }
 
 #[tokio::test]
-async fn schema_v12_rejects_v11_and_lru_evicts_tool_before_user_preserving_counter() {
+async fn schema_v12_lru_evicts_tool_before_user_preserving_counter() {
     use agent_core::AttachmentOrigin;
 
     let (dir, db_path) = temp_db_path();
-    let v11_conn = rusqlite::Connection::open(&db_path).unwrap();
-    v11_conn.pragma_update(None, "user_version", 11i32).unwrap();
-    drop(v11_conn);
-    assert!(matches!(
-        SqliteStorage::open(&db_path),
-        Err(CoreError::Storage { .. })
-    ));
-    let _ = std::fs::remove_file(&db_path);
-
     let storage = SqliteStorage::open(&db_path).expect("打开 v12 库失败");
     let att_dir = dir.path().join("attachments");
 

@@ -1,6 +1,11 @@
-//! `manifest.rs` 与 `layering.rs` 共用的微内核禁用依赖真相源。
+//! `manifest.rs` 与 `layering.rs` 共用的微内核禁用依赖真相源及集成测试公共夹具。
 //!
 //! 两处结构测试共用同一份清单与匹配函数，消除重复维护导致的清单漂移。
+
+#![allow(dead_code)]
+
+pub mod async_driver;
+pub mod mocks;
 
 /// 精确禁止的 crate 名（归一化连字符后匹配，避免 `.contains()` 误伤 `oauth2` 等合法依赖）。
 pub const EXACT_FORBIDDEN_CRATES: [&str; 21] = [

@@ -1,23 +1,21 @@
 //! `tool-terminal` 集成测试：真实子进程执行（Windows 走 PowerShell，Unix 走 `/bin/sh`）、环境隔离、非交互 EOF、
-//! 海量输出截断、超时/取消/`race_cancel` 孙进程树清理、纵深防御与 `AgentRuntime` 审批闭环集成。
+//! 海量输出截断、超时/取消/`race_cancel` 孙进程树清理与纵深防御。
 
 use std::collections::VecDeque;
 use std::ffi::OsString;
 use std::fs;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::pin::Pin;
 use std::sync::{Arc, Mutex};
 use std::task::{Context as TaskContext, Poll};
 use std::time::{Duration, Instant};
 
 use agent_core::{
-    AgentEvent, AgentRuntime, ApprovalBroker, ApprovalDecision, BoxFuture, CancelSource,
-    CancelToken, ContentBlock, CoreError, Message, ModelProvider, ModelRequest, ModelStream,
-    ModelStreamEvent, PartialUsage, ProtocolKind, Role, RunOutcome, StopReason, StreamBlockDelta,
-    StreamBlockKind, Tool, ToolCallContext, ToolOutput, ToolOutputChannel, ToolOutputDelta,
-    ToolProgress, ToolResultContent, TurnRequest,
+    AgentRuntime, BoxFuture, CancelSource, CancelToken, ContentBlock, CoreError, Message,
+    ModelProvider, ModelRequest, ModelStream, ModelStreamEvent, PartialUsage, ProtocolKind, Role,
+    RunOutcome, StopReason, StreamBlockDelta, StreamBlockKind, Tool, ToolCallContext, ToolOutput,
+    ToolOutputChannel, ToolOutputDelta, ToolProgress, ToolResultContent, TurnRequest,
 };
-use approval_policy::{ApprovalPolicyEngine, PolicyConfig};
 use futures_core::Stream;
 use serde_json::{Value, json};
 use tempfile::TempDir;
@@ -79,22 +77,13 @@ impl Stream for VecModelStream {
 
 struct ScriptedProvider {
     turns: Mutex<VecDeque<Vec<Result<ModelStreamEvent, CoreError>>>>,
-    seen_requests: Mutex<Vec<ModelRequest>>,
 }
 
 impl ScriptedProvider {
     fn new(turns: Vec<Vec<Result<ModelStreamEvent, CoreError>>>) -> Arc<Self> {
         Arc::new(Self {
             turns: Mutex::new(turns.into()),
-            seen_requests: Mutex::new(Vec::new()),
         })
-    }
-
-    fn seen_requests(&self) -> Vec<ModelRequest> {
-        self.seen_requests
-            .lock()
-            .expect("seen_requests lock")
-            .clone()
     }
 }
 
@@ -109,13 +98,9 @@ impl ModelProvider for ScriptedProvider {
 
     fn stream(
         &self,
-        request: ModelRequest,
+        _request: ModelRequest,
         _cancel: CancelToken,
     ) -> BoxFuture<'_, Result<ModelStream, CoreError>> {
-        self.seen_requests
-            .lock()
-            .expect("seen_requests lock")
-            .push(request);
         let events = self
             .turns
             .lock()
@@ -164,67 +149,11 @@ fn tool_use_turn(
     ]
 }
 
-fn final_text_turn(text: &str) -> Vec<Result<ModelStreamEvent, CoreError>> {
-    vec![
-        Ok(ModelStreamEvent::MessageStart {
-            response_id: Some("resp_final".into()),
-            model: Some("mock-model".into()),
-            usage: Some(PartialUsage {
-                input_tokens: Some(15),
-                output_tokens: Some(6),
-                ..Default::default()
-            }),
-        }),
-        Ok(ModelStreamEvent::BlockStart {
-            index: 0,
-            kind: StreamBlockKind::Text,
-        }),
-        Ok(ModelStreamEvent::BlockDelta {
-            index: 0,
-            delta: StreamBlockDelta::Text(text.into()),
-        }),
-        Ok(ModelStreamEvent::BlockStop { index: 0 }),
-        Ok(ModelStreamEvent::MessageDelta {
-            stop_reason: Some(StopReason::EndTurn),
-            usage: None,
-        }),
-        Ok(ModelStreamEvent::MessageStop),
-    ]
-}
-
 fn user_message(text: &str) -> Message {
     Message {
         role: Role::User,
         content: vec![ContentBlock::Text { text: text.into() }],
     }
-}
-
-fn extract_tool_results(messages: &[Message]) -> Vec<(String, String, bool)> {
-    let mut out = Vec::new();
-    for msg in messages {
-        if msg.role != Role::Tool {
-            continue;
-        }
-        for block in &msg.content {
-            if let ContentBlock::ToolResult {
-                tool_use_id,
-                content,
-                is_error,
-            } = block
-            {
-                let text = content
-                    .iter()
-                    .filter_map(|c| match c {
-                        ToolResultContent::Text(s) => Some(s.as_str()),
-                        ToolResultContent::Image(_) => None,
-                    })
-                    .collect::<Vec<_>>()
-                    .join("\n");
-                out.push((tool_use_id.clone(), text, *is_error));
-            }
-        }
-    }
-    out
 }
 
 // --- 跨平台进程树测试辅助 ---
@@ -873,191 +802,6 @@ async fn defense_in_depth_rejects_bad_commands_and_illegal_cwds_without_spawning
         recorded.lock().expect("delta lock").is_empty(),
         "拒绝执行的命令或越界 cwd 不得拉起进程，也不得发出任何增量"
     );
-}
-
-#[tokio::test]
-async fn agent_runtime_with_policy_engine_and_broker_denies_high_risk_and_gates_normal_commands() {
-    let temp = TempDir::new().expect("创建临时目录失败");
-    let workspace = temp.path();
-
-    let terminal_tool = Arc::new(
-        TerminalTool::new(TerminalConfig::new(workspace, test_shell()))
-            .expect("终端工具初始化失败"),
-    );
-    let policy_cfg = PolicyConfig::new(Some(workspace))
-        .with_shell_kind(Some(terminal_tool.config().shell.kind))
-        .with_protected_paths(vec!["**/.env".to_owned(), "secrets/**".to_owned()]);
-    let engine = Arc::new(ApprovalPolicyEngine::new(policy_cfg).expect("策略引擎初始化失败"));
-
-    // 场景 1：高危命令由 Hook 直接 Deny，绝不触发 ApprovalRequested，也不产生副作用
-    {
-        let high_risk_marker = workspace.join("high_risk_marker.txt");
-        let provider = ScriptedProvider::new(vec![
-            tool_use_turn(
-                "call_hr_1",
-                TOOL_EXEC,
-                &json!({ "command": "echo bad > high_risk_marker.txt && rm -rf /" }),
-            ),
-            final_text_turn("高危命令已被策略拦截"),
-        ]);
-        let broker = Arc::new(ApprovalBroker::new());
-        let runtime = AgentRuntime::new(provider.clone())
-            .with_tools(vec![terminal_tool.clone()])
-            .with_hooks(vec![engine.clone()])
-            .with_approval_handler(broker.clone());
-
-        let cancel = CancelSource::new();
-        let mut events = Vec::new();
-        let res = runtime
-            .run_turn_with_sink(
-                TurnRequest::new("sess_hr", "mock-model", vec![user_message("执行高危命令")]),
-                cancel.token(),
-                |ev| events.push(ev.clone()),
-            )
-            .await
-            .expect("run_turn 应正常完成");
-
-        assert_eq!(res.outcome, RunOutcome::Completed);
-        assert!(!high_risk_marker.exists(), "高危命令绝不能执行");
-        assert!(
-            !events
-                .iter()
-                .any(|ev| matches!(ev, AgentEvent::ApprovalRequested { .. })),
-            "高危基线直拒不得触及 ApprovalBroker"
-        );
-        let tool_results = extract_tool_results(&provider.seen_requests()[1].messages);
-        assert_eq!(tool_results.len(), 1);
-        assert!(tool_results[0].2);
-    }
-
-    // 场景 2：普通待审命令经 ApprovalBroker 批准后真实执行
-    {
-        let approved_marker: PathBuf = workspace.join("approved_ok.txt");
-        let provider = ScriptedProvider::new(vec![
-            tool_use_turn(
-                "call_approve_1",
-                TOOL_EXEC,
-                &json!({ "command": if cfg!(windows) {
-                    "Set-Content -Path approved_ok.txt -Value approved-payload; Write-Output ran-ok"
-                } else {
-                    "echo approved-payload > approved_ok.txt && echo ran-ok"
-                } }),
-            ),
-            final_text_turn("命令已批准并执行完成"),
-        ]);
-        let broker = Arc::new(ApprovalBroker::new());
-        let runtime = Arc::new(
-            AgentRuntime::new(provider.clone())
-                .with_tools(vec![terminal_tool.clone()])
-                .with_hooks(vec![engine.clone()])
-                .with_approval_handler(broker.clone()),
-        );
-
-        let notify = Arc::new(Notify::new());
-        let notify_waiter = Arc::clone(&notify);
-        let broker_worker = Arc::clone(&broker);
-        let resolver = tokio::spawn(async move {
-            notify_waiter.notified().await;
-            let pending = broker_worker.pending_requests();
-            assert_eq!(pending.len(), 1);
-            assert_eq!(pending[0].prompt.tool_use_id, "call_approve_1");
-            assert!(broker_worker.resolve("call_approve_1", ApprovalDecision::Approve));
-        });
-
-        let cancel = CancelSource::new();
-        let mut events = Vec::new();
-        let notify_cb = Arc::clone(&notify);
-        let res = runtime
-            .run_turn_with_sink(
-                TurnRequest::new(
-                    "sess_approve",
-                    "mock-model",
-                    vec![user_message("执行普通终端命令")],
-                ),
-                cancel.token(),
-                |ev| {
-                    if matches!(ev, AgentEvent::ApprovalRequested { .. }) {
-                        notify_cb.notify_one();
-                    }
-                    events.push(ev.clone());
-                },
-            )
-            .await
-            .expect("批准后应正常完成");
-
-        resolver.await.expect("审批协程不应 panic");
-        assert_eq!(res.outcome, RunOutcome::Completed);
-        assert!(approved_marker.exists(), "批准后命令必须真实执行");
-        let tool_results = extract_tool_results(&provider.seen_requests()[1].messages);
-        assert_eq!(tool_results.len(), 1);
-        assert!(!tool_results[0].2, "批准执行成功 is_error 必须为 false");
-        assert!(
-            tool_results[0].1.contains("ran-ok"),
-            "{}",
-            tool_results[0].1
-        );
-    }
-
-    // 场景 3：普通待审命令经 ApprovalBroker 拒绝后跳过执行
-    {
-        let rejected_marker = workspace.join("rejected_should_not_exist.txt");
-        let provider = ScriptedProvider::new(vec![
-            tool_use_turn(
-                "call_reject_1",
-                TOOL_EXEC,
-                &json!({ "command": "echo nope > rejected_should_not_exist.txt" }),
-            ),
-            final_text_turn("已按拒绝跳过命令"),
-        ]);
-        let broker = Arc::new(ApprovalBroker::new());
-        let runtime = Arc::new(
-            AgentRuntime::new(provider.clone())
-                .with_tools(vec![terminal_tool.clone()])
-                .with_hooks(vec![engine.clone()])
-                .with_approval_handler(broker.clone()),
-        );
-
-        let notify = Arc::new(Notify::new());
-        let notify_waiter = Arc::clone(&notify);
-        let broker_worker = Arc::clone(&broker);
-        let resolver = tokio::spawn(async move {
-            notify_waiter.notified().await;
-            assert!(broker_worker.resolve(
-                "call_reject_1",
-                ApprovalDecision::Deny {
-                    reason: Some("用户拒绝执行终端命令".into()),
-                },
-            ));
-        });
-
-        let cancel = CancelSource::new();
-        let notify_cb = Arc::clone(&notify);
-        let res = runtime
-            .run_turn_with_sink(
-                TurnRequest::new(
-                    "sess_reject",
-                    "mock-model",
-                    vec![user_message("执行待拒绝命令")],
-                ),
-                cancel.token(),
-                |ev| {
-                    if matches!(ev, AgentEvent::ApprovalRequested { .. }) {
-                        notify_cb.notify_one();
-                    }
-                },
-            )
-            .await
-            .expect("拒绝后应正常回喂模型完成");
-
-        resolver.await.expect("审批协程不应 panic");
-        assert_eq!(res.outcome, RunOutcome::Completed);
-        assert!(!rejected_marker.exists(), "用户拒绝后绝不能拉起终端进程");
-        let tool_results = extract_tool_results(&provider.seen_requests()[1].messages);
-        assert_eq!(
-            tool_results,
-            vec![("call_reject_1".into(), "用户拒绝执行终端命令".into(), true)]
-        );
-    }
 }
 
 #[tokio::test]

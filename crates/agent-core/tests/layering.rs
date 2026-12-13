@@ -73,12 +73,170 @@ fn forbidden_in_closure(lock: &Table, root: &str) -> Vec<String> {
     offending
 }
 
+/// 最小化的 Rust 源码扫描辅助（仅剥离注释、字符与字符串字面量，产出带 1-based 行号的标识符/标点流）。
+fn skip_quoted_or_raw_string(chars: &[char], start: usize, line: &mut usize) -> Option<usize> {
+    let c = chars[start];
+    if c == 'r' || (matches!(c, 'b' | 'c') && chars.get(start + 1) == Some(&'r')) {
+        if start > 0 && (chars[start - 1].is_alphanumeric() || chars[start - 1] == '_') {
+            return None;
+        }
+        let mut i = if c == 'r' { start + 1 } else { start + 2 };
+        let mut hashes = 0usize;
+        while chars.get(i) == Some(&'#') {
+            hashes += 1;
+            i += 1;
+        }
+        if chars.get(i) != Some(&'"') {
+            return None;
+        }
+        i += 1;
+        while i < chars.len() {
+            if chars[i] == '\n' {
+                *line += 1;
+            }
+            if chars[i] == '"' && (0..hashes).all(|k| chars.get(i + 1 + k) == Some(&'#')) {
+                return Some(i + 1 + hashes);
+            }
+            i += 1;
+        }
+        return Some(chars.len());
+    }
+    if c == '"' || (matches!(c, 'b' | 'c') && chars.get(start + 1) == Some(&'"')) {
+        let mut i = if c == '"' { start + 1 } else { start + 2 };
+        while i < chars.len() {
+            let ch = chars[i];
+            if ch == '\n' {
+                *line += 1;
+            }
+            if ch == '\\' && i + 1 < chars.len() {
+                if chars[i + 1] == '\n' {
+                    *line += 1;
+                }
+                i += 2;
+                continue;
+            }
+            i += 1;
+            if ch == '"' {
+                break;
+            }
+        }
+        return Some(i);
+    }
+    None
+}
+
+fn char_literal_len(chars: &[char], start: usize) -> Option<usize> {
+    match (chars.get(start + 1), chars.get(start + 2)) {
+        (Some('\\'), Some(esc)) if *esc != '\n' => chars[start + 3..]
+            .iter()
+            .position(|&ch| ch == '\'' || ch == '\n')
+            .and_then(|p| (chars[start + 3 + p] == '\'').then_some(p + 4)),
+        (Some(ch), Some('\'')) if *ch != '\n' && *ch != '\'' => Some(3),
+        _ => None,
+    }
+}
+
+fn code_tokens(source: &str) -> Vec<(usize, String)> {
+    let chars: Vec<char> = source.chars().collect();
+    let len = chars.len();
+    let mut i = 0usize;
+    let mut line = 1usize;
+    let mut block_depth = 0usize;
+    let mut out = Vec::new();
+    while i < len {
+        let c = chars[i];
+        if c == '\n' {
+            line += 1;
+            i += 1;
+            continue;
+        }
+        if block_depth > 0 {
+            if c == '/' && chars.get(i + 1) == Some(&'*') {
+                block_depth += 1;
+                i += 2;
+            } else if c == '*' && chars.get(i + 1) == Some(&'/') {
+                block_depth -= 1;
+                i += 2;
+            } else {
+                i += 1;
+            }
+            continue;
+        }
+        if c == '/' && chars.get(i + 1) == Some(&'/') {
+            while i < len && chars[i] != '\n' {
+                i += 1;
+            }
+            continue;
+        }
+        if c == '/' && chars.get(i + 1) == Some(&'*') {
+            block_depth = 1;
+            i += 2;
+            continue;
+        }
+        if let Some(next_i) = skip_quoted_or_raw_string(&chars, i, &mut line) {
+            i = next_i;
+            continue;
+        }
+        if c == 'b'
+            && !(i > 0 && (chars[i - 1].is_alphanumeric() || chars[i - 1] == '_'))
+            && chars.get(i + 1) == Some(&'\'')
+            && let Some(skip) = char_literal_len(&chars, i + 1)
+        {
+            i += 1 + skip;
+            continue;
+        }
+        if c == '\''
+            && let Some(skip) = char_literal_len(&chars, i)
+        {
+            i += skip;
+            continue;
+        }
+        if c.is_whitespace() {
+            i += 1;
+            continue;
+        }
+        if c.is_alphanumeric() || c == '_' {
+            let start = i;
+            while i < len && (chars[i].is_alphanumeric() || chars[i] == '_') {
+                i += 1;
+            }
+            out.push((line, chars[start..i].iter().collect()));
+            continue;
+        }
+        if c == ':' && chars.get(i + 1) == Some(&':') {
+            out.push((line, "::".to_owned()));
+            i += 2;
+            continue;
+        }
+        out.push((line, c.to_string()));
+        i += 1;
+    }
+    out
+}
+
+fn rust_files(dir: &Path) -> Vec<PathBuf> {
+    let mut files = Vec::new();
+    if !dir.is_dir() {
+        return files;
+    }
+    for entry in std::fs::read_dir(dir).unwrap_or_else(|e| panic!("读取 {dir:?} 失败：{e}")) {
+        let path = entry.expect("读取目录项失败").path();
+        if path.is_dir() {
+            files.extend(rust_files(&path));
+        } else if path.extension().is_some_and(|ext| ext == "rs") {
+            files.push(path);
+        }
+    }
+    files.sort();
+    files
+}
+
 /// 在一段 Rust 源码里找出引用禁止 crate 的行，返回 (行号, 行内容)。
 ///
-/// 复用共享 `test_rust_lexer::code_tokens`（保留 `#[cfg(test)]` 内容，确保内核内联单测也受约束），
+/// 剥离注释与字面量（保留 `#[cfg(test)]` 内容，确保内核内联单测也受约束），
 /// 识别 `tokio::`、`::tokio::`、`use tokio;`、`extern crate h2;` 以及单行/多行顶层分组导入 `use { ... }`。
 fn forbidden_uses(source: &str) -> Vec<(usize, String)> {
-    let toks = test_rust_lexer::code_tokens(source);
+    let toks = code_tokens(source);
     let raw_lines: Vec<&str> = source.lines().collect();
     let mut state = UseScanState::default();
     let mut hits: Vec<(usize, String)> = Vec::new();
@@ -566,7 +724,7 @@ fn agent_core_dependency_closure_has_no_desktop_shell() {
 fn agent_core_sources_do_not_reference_desktop_shell() {
     let src = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
     let mut offending = Vec::new();
-    for file in test_rust_lexer::rust_files(&src) {
+    for file in rust_files(&src) {
         let text = std::fs::read_to_string(&file).expect("读取源码失败");
         for (line, code) in forbidden_uses(&text) {
             offending.push(format!("{}:{line}: {code}", file.display()));
