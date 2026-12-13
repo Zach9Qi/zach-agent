@@ -391,14 +391,15 @@ export function describeToolTarget(args: unknown): string {
   return "";
 }
 
-/** 工具出参的纯文本视图：图片只显示来源摘要，base64 数据不展开。 */
+/** 工具出参的纯文本视图：图片只显示来源摘要与尺寸元数据，严禁展开 Base64。 */
 export function formatToolOutput(output: ToolOutputDto): string {
   return output.content
     .map((item) => {
       if (item.type === "text") return item.text;
-      return item.source.type === "url"
-        ? `[图片] ${item.source.url}`
-        : `[图片 ${item.source.mediaType}]`;
+      if (item.type === "image") return `[图片] ${item.source.url}`;
+      const ref = item.imageRef;
+      const label = ref.kind === "local_file" ? ref.displayPath : (ref.sourceLabel ?? ref.attachmentId);
+      return `[图片] ${label} (${ref.mediaType}, ${ref.width}×${ref.height})`;
     })
     .join("\n");
 }

@@ -6,7 +6,7 @@ use agent_core::{
 };
 use provider_common::{
     encode_image_url, render_tool_result_text, serialize_tool_use_arguments,
-    validate_request_basics,
+    unhydrated_tool_image_ref_error, validate_request_basics,
 };
 use serde::Serialize;
 use serde_json::Value;
@@ -226,15 +226,19 @@ fn encode_assistant_message(msg: &Message) -> Result<Option<WireMessage>, CoreEr
 fn render_chat_tool_result(
     content: &[ToolResultContent],
     is_error: bool,
-) -> (String, Vec<ImageSource>) {
+) -> Result<(String, Vec<ImageSource>), CoreError> {
     let mut images = Vec::new();
     for item in content {
-        if let ToolResultContent::Image(source) = item {
-            images.push(source.clone());
+        match item {
+            ToolResultContent::Image(source) => images.push(source.clone()),
+            ToolResultContent::ImageRef(img_ref) => {
+                return Err(unhydrated_tool_image_ref_error(img_ref));
+            }
+            ToolResultContent::Text(_) => {}
         }
     }
     if images.is_empty() {
-        return (render_tool_result_text(content, is_error), images);
+        return Ok((render_tool_result_text(content, is_error), images));
     }
 
     let mut segments = Vec::with_capacity(content.len());
@@ -248,6 +252,9 @@ fn render_chat_tool_result(
             ToolResultContent::Image(_) => {
                 segments.push("[tool image attached in following user message]".to_owned());
             }
+            ToolResultContent::ImageRef(img_ref) => {
+                return Err(unhydrated_tool_image_ref_error(img_ref));
+            }
         }
     }
     let joined = segments.join("\n");
@@ -256,7 +263,7 @@ fn render_chat_tool_result(
     } else {
         joined
     };
-    (rendered, images)
+    Ok((rendered, images))
 }
 
 fn flush_pending_tool_images(
@@ -297,7 +304,7 @@ fn encode_tool_messages(
                 content,
                 is_error,
             } => {
-                let (rendered, images) = render_chat_tool_result(content, *is_error);
+                let (rendered, images) = render_chat_tool_result(content, *is_error)?;
                 out.push(WireMessage::Tool {
                     role: "tool",
                     tool_call_id: tool_use_id.clone(),

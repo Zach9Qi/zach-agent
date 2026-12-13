@@ -30,25 +30,98 @@ describe("tool-output-parsers 工具出参解析", () => {
     });
   });
 
-  it("extractReadImage 仅允许安全光栅图并拒绝错误状态或 SVG", () => {
+  it("extractReadImage 仅提取安全光栅引用元数据，拒绝错误状态、零宽高与 SVG", () => {
     expect(
       extractReadImage({
         isError: false,
         content: [
-          { type: "text", text: "[image chart.png 1200B]" },
-          { type: "image", source: { type: "base64", mediaType: "image/png", data: "AAAA" } },
+          { type: "text", text: "[image chart.png 800x600 2048B]" },
+          {
+            type: "image_ref",
+            imageRef: {
+              kind: "local_file",
+              displayPath: "chart.png",
+              mediaType: "image/png",
+              width: 800,
+              height: 600,
+              byteSize: 2048,
+            },
+          },
         ],
       }),
     ).toEqual({
+      kind: "local_file",
+      displayPath: "chart.png",
       mediaType: "image/png",
-      data: "AAAA",
-      summaryText: "[image chart.png 1200B]",
+      width: 800,
+      height: 600,
+      byteSize: 2048,
+      summaryText: "[image chart.png 800x600 2048B]",
     });
 
     expect(
       extractReadImage({
         isError: false,
-        content: [{ type: "image", source: { type: "base64", mediaType: "image/svg+xml", data: "PHN2Zz4=" } }],
+        content: [
+          {
+            type: "image_ref",
+            imageRef: {
+              kind: "attachment",
+              attachmentId: "tool-att-1",
+              mediaType: "image/webp",
+              width: 320,
+              height: 240,
+              byteSize: 4096,
+              sourceLabel: "browser:shot",
+            },
+          },
+        ],
+      }),
+    ).toEqual({
+      kind: "attachment",
+      attachmentId: "tool-att-1",
+      mediaType: "image/webp",
+      width: 320,
+      height: 240,
+      byteSize: 4096,
+      sourceLabel: "browser:shot",
+    });
+
+    expect(
+      extractReadImage({
+        isError: false,
+        content: [
+          {
+            type: "image_ref",
+            imageRef: {
+              kind: "attachment",
+              attachmentId: "tool-att-svg",
+              mediaType: "image/svg+xml",
+              width: 100,
+              height: 100,
+              byteSize: 10,
+            },
+          },
+        ],
+      }),
+    ).toBeNull();
+
+    expect(
+      extractReadImage({
+        isError: false,
+        content: [
+          {
+            type: "image_ref",
+            imageRef: {
+              kind: "local_file",
+              displayPath: "bad.png",
+              mediaType: "image/png",
+              width: 0,
+              height: 10,
+              byteSize: 10,
+            },
+          },
+        ],
       }),
     ).toBeNull();
   });

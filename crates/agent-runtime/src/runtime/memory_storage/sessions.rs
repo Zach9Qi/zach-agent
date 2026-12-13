@@ -58,6 +58,7 @@ impl InMemoryStorage {
         messages: &[StoredMessage],
     ) -> Result<(), CoreError> {
         validate_non_empty_id("session_id", session_id)?;
+        agent_core::validate_no_inline_base64_messages(messages)?;
         if messages.is_empty() {
             return Ok(());
         }

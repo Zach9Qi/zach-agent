@@ -18,6 +18,7 @@ pub(crate) fn prepare_messages_batch(
     session_id: &str,
     messages: &[StoredMessage],
 ) -> Result<Vec<PreparedMessageRow>, CoreError> {
+    agent_core::validate_no_inline_base64_messages(messages)?;
     let mut prepared = Vec::with_capacity(messages.len());
     for item in messages {
         validate_non_empty("message.id", &item.id)?;

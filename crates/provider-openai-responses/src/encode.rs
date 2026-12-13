@@ -6,7 +6,7 @@ use agent_core::{
 };
 use provider_common::{
     encode_image_url, render_tool_result_text, serialize_tool_use_arguments,
-    validate_request_basics,
+    unhydrated_tool_image_ref_error, validate_request_basics,
 };
 use serde::Serialize;
 use serde_json::Value;
@@ -235,12 +235,20 @@ fn encode_assistant_items(
 fn encode_tool_result_output(
     content: &[ToolResultContent],
     is_error: bool,
-) -> WireFunctionCallOutput {
+) -> Result<WireFunctionCallOutput, CoreError> {
+    if let Some(unhydrated) = content.iter().find_map(|item| match item {
+        ToolResultContent::ImageRef(img_ref) => Some(img_ref),
+        _ => None,
+    }) {
+        return Err(unhydrated_tool_image_ref_error(unhydrated));
+    }
     let has_image = content
         .iter()
         .any(|item| matches!(item, ToolResultContent::Image(_)));
     if !has_image {
-        return WireFunctionCallOutput::Text(render_tool_result_text(content, is_error));
+        return Ok(WireFunctionCallOutput::Text(render_tool_result_text(
+            content, is_error,
+        )));
     }
 
     let mut parts = Vec::with_capacity(content.len() + usize::from(is_error));
@@ -270,9 +278,12 @@ fn encode_tool_result_output(
                     image_url: encode_image_url(source),
                 });
             }
+            ToolResultContent::ImageRef(img_ref) => {
+                return Err(unhydrated_tool_image_ref_error(img_ref));
+            }
         }
     }
-    WireFunctionCallOutput::Parts(parts)
+    Ok(WireFunctionCallOutput::Parts(parts))
 }
 
 fn encode_tool_items(msg: &Message, out: &mut Vec<WireInputItem>) -> Result<(), CoreError> {
@@ -285,7 +296,7 @@ fn encode_tool_items(msg: &Message, out: &mut Vec<WireInputItem>) -> Result<(), 
             } => {
                 out.push(WireInputItem::FunctionCallOutput {
                     call_id: tool_use_id.clone(),
-                    output: encode_tool_result_output(content, *is_error),
+                    output: encode_tool_result_output(content, *is_error)?,
                 });
             }
             ContentBlock::ImageRef {
