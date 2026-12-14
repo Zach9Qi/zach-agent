@@ -11,6 +11,7 @@ import type {
 } from "@/types/ipc-chat";
 import type { ApprovalDecision, ApprovalMode, IpcError } from "@/types/ipc-common";
 import type { SecurityPolicyDto, SetWorkspaceContentTrustInput } from "@/types/ipc-policy";
+import type { PresetSummaryDto } from "@/types/ipc-prompts";
 import type { ReasoningEffort, RuntimeStatusDto } from "@/types/ipc-provider";
 import type { TerminalShellSyntax } from "@/types/ipc-terminal";
 import type {
@@ -29,6 +30,7 @@ import { WorkspaceContentTrustDialog } from "./composer/WorkspaceContentTrustDia
 import { ChatMessageList } from "./message/ChatMessageList";
 import { computeSessionMetrics } from "./metrics/session-metrics";
 import { SessionMetricsBar } from "./metrics/SessionMetricsBar";
+import type { PromptPreviewTarget } from "./state/preset-helpers";
 import {
   approvalCardKey,
   hasTimelineCarryingChatError,
@@ -89,6 +91,18 @@ export interface ChatApprovalModeSlice {
   onClearError?: () => void;
 }
 
+export interface ChatPresetSlice {
+  presetId: string | null;
+  presets: readonly PresetSummaryDto[];
+  loading?: boolean;
+  presetsError?: IpcError | null;
+  saving?: boolean;
+  error?: IpcError | null;
+  onSelect?: (presetId: string | null) => Promise<boolean>;
+  onClearError?: () => void;
+  onRetryLoad?: () => void;
+}
+
 export interface ChatRewindSlice {
   busy?: boolean;
   onRequest?: (message: ChatMessage) => void;
@@ -118,11 +132,13 @@ export interface ChatWorkspaceProps {
   conversation: ChatConversationSlice;
   workspace?: ChatWorkspaceBindingSlice;
   approvalMode?: ChatApprovalModeSlice;
+  preset?: ChatPresetSlice;
   approvals?: ChatApprovalSlice;
   rewind?: ChatRewindSlice;
   compaction?: ChatCompactionSlice;
   scroll?: ChatScrollSlice;
   onOpenSettings: (tab?: SettingsTabId) => void;
+  onOpenPromptSettings?: () => void;
 }
 
 function formatErrorHint(error: IpcError): string {
@@ -164,11 +180,13 @@ export function ChatWorkspace({
   conversation,
   workspace,
   approvalMode,
+  preset,
   approvals,
   rewind,
   compaction,
   scroll,
   onOpenSettings,
+  onOpenPromptSettings,
 }: ChatWorkspaceProps) {
   const sessionLoading = conversation.loading ?? false;
   const { messages, isStreaming, error: chatError } = conversation;
@@ -185,6 +203,8 @@ export function ChatWorkspace({
   const onResolveApproval = approvals?.onResolve ?? NOOP;
   const approvalModeError = approvalMode?.error ?? null;
   const onClearApprovalModeError = approvalMode?.onClearError ?? NOOP;
+  const presetError = preset?.error ?? null;
+  const onClearPresetError = preset?.onClearError ?? NOOP;
 
   const rewindBusy = rewind?.busy ?? false;
   const onRequestRewind = rewind?.onRequest ?? NOOP;
@@ -201,6 +221,7 @@ export function ChatWorkspace({
   const onScrollToBottom = scroll?.onScrollToBottom ?? NOOP;
 
   const [approvalModePopoverOpen, setApprovalModePopoverOpen] = useState(false);
+  const [presetPopoverOpen, setPresetPopoverOpen] = useState(false);
 
   const hasPendingApproval = approvalItems.some(isPendingApproval);
 
@@ -235,6 +256,15 @@ export function ChatWorkspace({
       streamCompactingTrigger,
     }),
     [compactionItems, isManualCompacting, streamCompactingTrigger],
+  );
+  const promptPreviewTarget = useMemo<PromptPreviewTarget>(
+    () => ({
+      sessionId: conversation.sessionId ?? null,
+      presetId: preset?.presetId ?? null,
+      workspaceRoot,
+      approvalMode: approvalMode?.mode ?? null,
+    }),
+    [approvalMode?.mode, conversation.sessionId, preset?.presetId, workspaceRoot],
   );
   const showContextInBar =
     hasConversation && isDisplayableExactContextStatus(contextStatus);
@@ -339,6 +369,24 @@ export function ChatWorkspace({
     </div>
   );
 
+  const presetErrorBar = presetError && !presetPopoverOpen && (
+    <div
+      role="alert"
+      className="mb-2 flex items-center justify-between gap-2 rounded-sm bg-danger-soft px-3 py-2 text-ui text-danger"
+    >
+      <span className="min-w-0 flex-1 break-words">{presetError.message}</span>
+      <Button
+        variant="plain"
+        size="icon-sm"
+        aria-label="关闭角色预设错误提示"
+        className="shrink-0"
+        onClick={onClearPresetError}
+      >
+        <X size={13} strokeWidth={1.6} aria-hidden />
+      </Button>
+    </div>
+  );
+
   const composerForm = (
     <ChatComposer
       sessionKey={sessionKey}
@@ -348,12 +396,14 @@ export function ChatWorkspace({
       conversation={conversation}
       {...(workspace ? { workspace } : {})}
       {...(approvalMode ? { approvalMode } : {})}
+      {...(preset ? { preset: { ...preset, onOpenChange: setPresetPopoverOpen } } : {})}
       rewindBusy={rewindBusy}
       isManualCompacting={isManualCompacting}
       hasPendingApproval={hasPendingApproval}
       onCancelCompaction={onCancelCompaction}
       onApprovalModePopoverOpenChange={setApprovalModePopoverOpen}
       onOpenSettings={onOpenSettings}
+      {...(onOpenPromptSettings ? { onOpenPromptSettings } : {})}
     />
   );
 
@@ -436,6 +486,7 @@ export function ChatWorkspace({
           {composerErrorAlert}
           {compactionNoticeBar}
           {approvalModeErrorBar}
+          {presetErrorBar}
           {composerForm}
           {showMetricsBar && (
             <SessionMetricsBar
@@ -446,6 +497,8 @@ export function ChatWorkspace({
                     context: {
                       status: contextStatus,
                       active,
+                      isDesktop,
+                      previewTarget: promptPreviewTarget,
                     },
                   }
                 : {})}

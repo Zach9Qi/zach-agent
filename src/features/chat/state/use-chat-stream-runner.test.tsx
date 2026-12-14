@@ -800,4 +800,53 @@ describe("useChatStreamRunner 锚点与终态时间对齐", () => {
     expect(result.current.chat.currentMessages).toHaveLength(1);
     expect(result.current.chat.currentChatError).toEqual(rejectErr);
   });
+
+  it("新会话首轮发送在选中非通用预设时透传 presetId 并持久化 ack.presetId；切回通用时不附带 presetId", async () => {
+    const coord = createChatCoordinator();
+    const resetPendingPreset = vi.fn();
+    let pendingPreset: string | null = "code-assistant";
+    let presetSaving = true;
+    const { result } = renderHook(() => {
+      const chat = useChatSessions({ isDesktop: true, coord, pruneStaleApprovals: vi.fn(), clearSessionApprovals: vi.fn() });
+      const runner = useChatStreamRunner(
+        createRunnerProps({
+          coord,
+          activeSessionId: chat.activeSessionId,
+          newSessionViewId: chat.newSessionViewId,
+          readDraft: chat.readDraft,
+          countUserMessages: chat.countUserMessages,
+          sessionSink: chat.streamSink,
+          isPresetSaving: () => presetSaving,
+          getPendingNewPresetId: () => pendingPreset,
+          resetPendingPreset,
+        }),
+      );
+      return { chat, runner };
+    });
+    act(() => result.current.chat.handleDraftChange({ commandId: null, text: "带预设首发", attachments: [] }));
+    await act(async () => { result.current.runner.handleSend(); await Promise.resolve(); });
+    expect(sendMessageMock).not.toHaveBeenCalled();
+
+    presetSaving = false;
+    sendMessageMock.mockImplementationOnce(async (_input: SendMessageInput, options: SendMessageStreamOptions) => {
+      const ack: StartRunAck = { sessionId: "sess-preset-1", runId: "run-preset-1", approvalMode: "auto_edit", presetId: "code-assistant" };
+      options.onAck?.(ack);
+      return ack;
+    });
+    await act(async () => { result.current.runner.handleSend(); await Promise.resolve(); });
+    expect(sendMessageMock.mock.calls[0]?.[0]).toMatchObject({ sessionId: null, content: "带预设首发", presetId: "code-assistant" });
+    expect(resetPendingPreset).toHaveBeenCalledTimes(1);
+    expect(result.current.chat.sessions.find((s) => s.id === "sess-preset-1")?.presetId).toBe("code-assistant");
+
+    pendingPreset = null;
+    act(() => result.current.chat.startNewSession());
+    act(() => result.current.chat.handleDraftChange({ commandId: null, text: "通用模式发送", attachments: [] }));
+    sendMessageMock.mockImplementationOnce(async (_input: SendMessageInput, options: SendMessageStreamOptions) => {
+      const ack: StartRunAck = { sessionId: "sess-general-2", runId: "run-gen-2", approvalMode: "auto_edit" };
+      options.onAck?.(ack);
+      return ack;
+    });
+    await act(async () => { result.current.runner.handleSend(); await Promise.resolve(); });
+    expect("presetId" in (sendMessageMock.mock.calls[1]?.[0] ?? {})).toBe(false);
+  });
 });

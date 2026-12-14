@@ -1,9 +1,11 @@
-import { useCallback, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 
 import { useStickToBottom } from "@/lib/ui/use-stick-to-bottom";
 import type { SessionSummaryDto } from "@/types/ipc-chat";
 import type { ApprovalMode } from "@/types/ipc-common";
 import type { SecurityPolicyDto, SetWorkspaceContentTrustInput } from "@/types/ipc-policy";
+import type { PresetSummaryDto } from "@/types/ipc-prompts";
+import type { ReasoningEffort, RuntimeStatusDto } from "@/types/ipc-provider";
 import type { WorkbenchView } from "@/types/ui-navigation";
 
 import type {
@@ -11,17 +13,20 @@ import type {
   ChatApprovalSlice,
   ChatCompactionSlice,
   ChatConversationSlice,
+  ChatPresetSlice,
   ChatRewindSlice,
   ChatScrollSlice,
   ChatWorkspaceBindingSlice,
 } from "../ChatWorkspace";
 import { resolveComposerSubmission } from "../composer/slash-commands";
 import { createChatCoordinator } from "./chat-coordinator";
+import { resolvePresetDefaultEffort, resolvePresetDefaultModel } from "./preset-helpers";
 import { useChatSessions } from "./use-chat-sessions";
 import { useChatStreamRunner } from "./use-chat-stream-runner";
 import { useSessionApprovalMode } from "./use-session-approval-mode";
 import { useSessionApprovals } from "./use-session-approvals";
 import { useSessionCompaction } from "./use-session-compaction";
+import { useSessionPreset } from "./use-session-preset";
 import { useSessionRewind } from "./use-session-rewind";
 import { useSessionWorkspace } from "./use-session-workspace";
 
@@ -30,12 +35,16 @@ export interface UseChatDomainOptions {
   view: WorkbenchView;
   activeModel: string | null | undefined;
   defaultApprovalMode: ApprovalMode;
+  runtimeStatus?: RuntimeStatusDto | null;
   securityPolicy?: SecurityPolicyDto | null;
   onRunStarted: () => void;
   onWorkspaceTrustGranted: () => void;
   onSetWorkspaceContentTrust?: (
     input: SetWorkspaceContentTrustInput,
   ) => Promise<SecurityPolicyDto>;
+  onApplyPresetModel?: (profileId: string, model: string) => Promise<void>;
+  onApplyPresetReasoningEffort?: (effort: ReasoningEffort | null) => Promise<void>;
+  onRestoreChatDefaults?: () => Promise<RuntimeStatusDto | undefined>;
 }
 
 /**
@@ -48,12 +57,25 @@ export function useChatDomain({
   view,
   activeModel,
   defaultApprovalMode,
+  runtimeStatus,
   securityPolicy,
   onRunStarted,
   onWorkspaceTrustGranted,
   onSetWorkspaceContentTrust,
+  onApplyPresetModel,
+  onApplyPresetReasoningEffort,
+  onRestoreChatDefaults,
 }: UseChatDomainOptions) {
   const [coordinator] = useState(createChatCoordinator);
+  const manualModelOverrideRef = useRef(false);
+  const manualEffortOverrideRef = useRef(false);
+  const appliedPresetRuntimeRef = useRef(false);
+  const presetSuggestSeqRef = useRef(0);
+  const runtimeStatusRef = useRef(runtimeStatus);
+
+  useEffect(() => {
+    runtimeStatusRef.current = runtimeStatus;
+  }, [runtimeStatus]);
 
   const approvals = useSessionApprovals(isDesktop, onWorkspaceTrustGranted);
   const chatSessions = useChatSessions({
@@ -93,6 +115,84 @@ export function useChatDomain({
     onApprovalModePersisted: chatSessions.applyApprovalModePersisted,
   });
 
+  const { applySuggestedNewMode } = approvalMode;
+
+  const applyDraftPresetDefaults = useCallback(
+    (selectedPreset: PresetSummaryDto | null, reason: "init" | "user_select") => {
+      applySuggestedNewMode(selectedPreset?.defaultApprovalMode ?? null);
+
+      const statusSnapshot = runtimeStatusRef.current;
+      const modelTarget = !manualModelOverrideRef.current
+        ? resolvePresetDefaultModel(statusSnapshot, selectedPreset?.defaultModel)
+        : null;
+      const effortTarget = !manualEffortOverrideRef.current
+        ? resolvePresetDefaultEffort(statusSnapshot, selectedPreset?.defaultReasoningEffort)
+        : ({ apply: false } as const);
+
+      if (modelTarget === null && !effortTarget.apply) {
+        if (
+          reason === "user_select" &&
+          appliedPresetRuntimeRef.current &&
+          !manualModelOverrideRef.current &&
+          !manualEffortOverrideRef.current &&
+          onRestoreChatDefaults
+        ) {
+          appliedPresetRuntimeRef.current = false;
+          presetSuggestSeqRef.current += 1;
+          void onRestoreChatDefaults().catch(() => undefined);
+        }
+        return;
+      }
+
+      const seq = ++presetSuggestSeqRef.current;
+      appliedPresetRuntimeRef.current = true;
+      void (async () => {
+        try {
+          if (modelTarget !== null && onApplyPresetModel) {
+            const latest = runtimeStatusRef.current;
+            if (
+              latest?.activeProfileId !== modelTarget.profileId ||
+              latest?.activeModel !== modelTarget.model
+            ) {
+              await onApplyPresetModel(modelTarget.profileId, modelTarget.model);
+            }
+          }
+          if (
+            presetSuggestSeqRef.current !== seq ||
+            coordinator.getActiveSessionId() !== null ||
+            coordinator.isCurrentViewRunning()
+          ) {
+            return;
+          }
+          if (effortTarget.apply && onApplyPresetReasoningEffort) {
+            const latest = runtimeStatusRef.current;
+            if (latest?.reasoningEffort !== effortTarget.effort) {
+              await onApplyPresetReasoningEffort(effortTarget.effort);
+            }
+          }
+        } catch {
+          // 预设建议模型/思考回显失败时保持当前可用选型，不阻断预设切换。
+        }
+      })();
+    },
+    [
+      applySuggestedNewMode,
+      coordinator,
+      onApplyPresetModel,
+      onApplyPresetReasoningEffort,
+      onRestoreChatDefaults,
+    ],
+  );
+
+  const preset = useSessionPreset({
+    isDesktop,
+    sessions: chatSessions.sessions,
+    activeSessionId: chatSessions.activeSessionId,
+    coord: coordinator,
+    onPresetPersisted: chatSessions.applyPresetPersisted,
+    onApplyDraftPresetDefaults: applyDraftPresetDefaults,
+  });
+
   const rewind = useSessionRewind({
     isDesktop,
     activeSessionId: chatSessions.activeSessionId,
@@ -110,6 +210,16 @@ export function useChatDomain({
     isAtBottom,
   } = useStickToBottom(sessionKey);
 
+  const { resetPendingPreset } = preset;
+
+  const handleResetPendingPresetOnRun = useCallback(() => {
+    presetSuggestSeqRef.current += 1;
+    manualModelOverrideRef.current = false;
+    manualEffortOverrideRef.current = false;
+    appliedPresetRuntimeRef.current = false;
+    resetPendingPreset();
+  }, [resetPendingPreset]);
+
   const runner = useChatStreamRunner({
     isDesktop,
     view,
@@ -125,6 +235,9 @@ export function useChatDomain({
     isApprovalModeSaving: approvalMode.isApprovalModeSaving,
     getPendingNewApprovalMode: approvalMode.getPendingNewApprovalMode,
     resetPendingApprovalMode: approvalMode.resetPendingApprovalMode,
+    isPresetSaving: preset.isPresetSaving,
+    getPendingNewPresetId: preset.getPendingNewPresetId,
+    resetPendingPreset: handleResetPendingPresetOnRun,
     pinChatToBottom: pinToBottom,
     onRunStarted,
     sessionSink: chatSessions.streamSink,
@@ -166,19 +279,39 @@ export function useChatDomain({
       : chatSessions.currentCompactionNotice;
 
   function startNewSession() {
+    presetSuggestSeqRef.current += 1;
+    manualModelOverrideRef.current = false;
+    manualEffortOverrideRef.current = false;
+    appliedPresetRuntimeRef.current = false;
     rewind.resetForSessionChange();
     compaction.dismissNewSessionNotice();
     chatSessions.startNewSession();
     workspace.resetPendingWorkspace();
     approvalMode.resetPendingApprovalMode();
+    preset.resetPendingPreset();
+    if (preset.defaultPresetId !== null) {
+      const matched = preset.presets.find((item) => item.id === preset.defaultPresetId) ?? null;
+      approvalMode.applySuggestedNewMode(matched?.defaultApprovalMode ?? null);
+    }
+  }
+
+  function reapplyDefaultPresetRuntimeDefaults() {
+    if (coordinator.getActiveSessionId() !== null || coordinator.isCurrentViewRunning()) return;
+    if (preset.defaultPresetId === null) return;
+    const matched = preset.presets.find((item) => item.id === preset.defaultPresetId) ?? null;
+    if (matched) {
+      applyDraftPresetDefaults(matched, "init");
+    }
   }
 
   function selectSession(sessionId: string) {
+    presetSuggestSeqRef.current += 1;
     rewind.resetForSessionChange();
     compaction.dismissNewSessionNotice();
     workspace.dismissTrustPrompt();
     workspace.clearWorkspaceError();
     approvalMode.onClearError();
+    preset.onClearError();
     chatSessions.selectSession(sessionId);
   }
 
@@ -189,8 +322,13 @@ export function useChatDomain({
     }
     const result = await chatSessions.deleteSessionById(sessionId);
     if (result.clearedActive) {
+      presetSuggestSeqRef.current += 1;
+      manualModelOverrideRef.current = false;
+      manualEffortOverrideRef.current = false;
+      appliedPresetRuntimeRef.current = false;
       workspace.resetPendingWorkspace();
       approvalMode.resetPendingApprovalMode();
+      preset.resetPendingPreset();
     }
     return result.deleted;
   }
@@ -256,12 +394,36 @@ export function useChatDomain({
     onDismissTrustPrompt: workspace.dismissTrustPrompt,
   } satisfies ChatWorkspaceBindingSlice;
 
+  const markManualModelOverride = useCallback(() => {
+    if (coordinator.getActiveSessionId() === null) {
+      manualModelOverrideRef.current = true;
+    }
+  }, [coordinator]);
+
+  const markManualEffortOverride = useCallback(() => {
+    if (coordinator.getActiveSessionId() === null) {
+      manualEffortOverrideRef.current = true;
+    }
+  }, [coordinator]);
+
   const approvalModeSlice: ChatApprovalModeSlice = {
     mode: approvalMode.mode,
     saving: approvalMode.saving,
     error: approvalMode.error,
     onSelect: approvalMode.onSelect,
     onClearError: approvalMode.onClearError,
+  };
+
+  const presetSlice: ChatPresetSlice = {
+    presetId: preset.presetId,
+    presets: preset.presets,
+    loading: preset.presetsLoading,
+    presetsError: preset.presetsError,
+    saving: preset.saving,
+    error: preset.error,
+    onSelect: preset.onSelect,
+    onClearError: preset.onClearError,
+    onRetryLoad: preset.refreshPresets,
   };
 
   const approvalsSlice: ChatApprovalSlice = {
@@ -318,6 +480,7 @@ export function useChatDomain({
       conversation: conversationSlice,
       workspace: workspaceSlice,
       approvalMode: approvalModeSlice,
+      preset: presetSlice,
       approvals: approvalsSlice,
       rewind: rewindSlice,
       rewindDialog,
@@ -330,5 +493,9 @@ export function useChatDomain({
     dismissContentTrustPrompt: workspace.dismissTrustPrompt,
     clearMissingApiKeyErrors: chatSessions.clearMissingApiKeyErrors,
     refreshActiveSessionContextStatus,
+    refreshPresets: preset.refreshPresets,
+    reapplyDefaultPresetRuntimeDefaults,
+    markManualModelOverride,
+    markManualEffortOverride,
   };
 }

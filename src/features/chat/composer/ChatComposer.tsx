@@ -19,6 +19,7 @@ import { useAttachmentUi, useComposerAttachments } from "../attachments/use-comp
 import type {
   ChatApprovalModeSlice,
   ChatConversationSlice,
+  ChatPresetSlice,
   ChatRuntimeSlice,
   ChatWorkspaceBindingSlice,
 } from "../ChatWorkspace";
@@ -28,6 +29,7 @@ import { clampSelectionToSegments, type EditorSelection } from "./composer-edito
 import { segmentsFromTextOrSegments, type ComposerSegment } from "./composer-segments";
 import { ComposerEditor, type ComposerEditorHandle } from "./ComposerEditor";
 import { ImageRefMenu } from "./ImageRefMenu";
+import { PresetSwitcher } from "./PresetSwitcher";
 import { applyComposerSegmentsChange, resolveComposerSubmission } from "./slash-commands";
 import { SlashCommandMenu } from "./SlashCommandMenu";
 import { useComposerMenus } from "./use-composer-menus";
@@ -41,12 +43,14 @@ export interface ChatComposerProps {
   conversation: ChatConversationSlice;
   workspace?: ChatWorkspaceBindingSlice;
   approvalMode?: ChatApprovalModeSlice;
+  preset?: ChatPresetSlice & { onOpenChange?: (open: boolean) => void };
   rewindBusy: boolean;
   isManualCompacting: boolean;
   hasPendingApproval: boolean;
   onCancelCompaction: () => void;
   onApprovalModePopoverOpenChange: (open: boolean) => void;
   onOpenSettings: (tab?: SettingsTabId) => void;
+  onOpenPromptSettings?: () => void;
 }
 
 const NOOP_ASYNC_FALSE = async () => false;
@@ -67,12 +71,14 @@ export function ChatComposer({
   conversation,
   workspace,
   approvalMode,
+  preset,
   rewindBusy,
   isManualCompacting,
   hasPendingApproval,
   onCancelCompaction,
   onApprovalModePopoverOpenChange,
   onOpenSettings,
+  onOpenPromptSettings,
 }: ChatComposerProps) {
   const sessionLoading = conversation.loading ?? false;
   const { messages, draft, isStreaming } = conversation;
@@ -90,6 +96,10 @@ export function ChatComposer({
   const approvalModeSaving = approvalMode?.saving ?? false;
   const approvalModeError = approvalMode?.error ?? null;
   const onClearApprovalModeError = approvalMode?.onClearError ?? NOOP;
+
+  const presetSaving = preset?.saving ?? false;
+  const presetError = preset?.error ?? null;
+  const onClearPresetError = preset?.onClearError ?? NOOP;
 
   const anchorRef = useRef<HTMLDivElement>(null);
   const editorRef = useRef<ComposerEditorHandle | null>(null);
@@ -129,6 +139,7 @@ export function ChatComposer({
     sessionLoading ||
     workspaceSaving ||
     approvalModeSaving ||
+    presetSaving ||
     rewindBusy;
 
   const baseComposerReady = isDesktop && !isComposerBusy;
@@ -417,7 +428,13 @@ export function ChatComposer({
               active={active}
               workspaceRoot={workspaceRoot}
               recentWorkspaces={recentWorkspaces}
-              disabled={isStreaming || isManualCompacting || sessionLoading || approvalModeSaving}
+              disabled={
+                isStreaming ||
+                isManualCompacting ||
+                sessionLoading ||
+                approvalModeSaving ||
+                presetSaving
+              }
               saving={workspaceSaving}
               error={workspaceError}
               {...(workspace?.securityPolicy !== undefined
@@ -442,13 +459,40 @@ export function ChatComposer({
                   isManualCompacting ||
                   sessionLoading ||
                   rewindBusy ||
-                  workspaceSaving
+                  workspaceSaving ||
+                  presetSaving
                 }
                 saving={approvalModeSaving}
                 error={approvalModeError}
                 onSelectMode={approvalMode.onSelect ?? NOOP_ASYNC_FALSE}
                 onClearError={onClearApprovalModeError}
                 onOpenChange={onApprovalModePopoverOpenChange}
+              />
+            )}
+            {preset && (
+              <PresetSwitcher
+                key={`preset:${sessionKey}`}
+                isDesktop={isDesktop}
+                active={active}
+                presetId={preset.presetId}
+                presets={preset.presets}
+                loading={preset.loading ?? false}
+                presetsError={preset.presetsError ?? null}
+                disabled={
+                  isStreaming ||
+                  isManualCompacting ||
+                  sessionLoading ||
+                  rewindBusy ||
+                  workspaceSaving ||
+                  approvalModeSaving
+                }
+                saving={presetSaving}
+                error={presetError}
+                onSelectPreset={preset.onSelect ?? NOOP_ASYNC_FALSE}
+                onClearError={onClearPresetError}
+                {...(preset.onRetryLoad ? { onRetryLoad: preset.onRetryLoad } : {})}
+                {...(preset.onOpenChange ? { onOpenChange: preset.onOpenChange } : {})}
+                {...(onOpenPromptSettings ? { onOpenPromptSettings } : {})}
               />
             )}
           </div>
