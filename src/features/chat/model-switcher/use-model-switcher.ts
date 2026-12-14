@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { useLayoutEffect, useMemo, useRef, useState } from "react";
 
 import { tokenizeQuery } from "@/lib/search-query";
 import type { SegmentedOption } from "@/lib/ui/segmented-control";
@@ -32,7 +32,7 @@ import {
   type ResolvedModelEntry,
 } from "./model-switcher-filter";
 
-const DEFAULT_THINKING_EFFORT: ReasoningEffort = "medium";
+const DEFAULT_THINKING_EFFORT: ReasoningEffort = "high";
 const MAX_SPLIT_POPOVER_HEIGHT = 380;
 const MIN_SPLIT_POPOVER_HEIGHT = 160;
 const SPLIT_POPOVER_PREFERRED_WIDTH = 496;
@@ -95,7 +95,6 @@ export function useModelSwitcher({
   const globalSearchRef = useRef<HTMLInputElement>(null);
   const providerSearchRef = useRef<HTMLInputElement>(null);
   const localSearchRef = useRef<HTMLInputElement>(null);
-  const lastSelectedEffortRef = useRef<ReasoningEffort>(DEFAULT_THINKING_EFFORT);
 
   const profiles = useMemo(() => runtimeStatus?.profiles ?? [], [runtimeStatus?.profiles]);
   const activeProfileId = runtimeStatus?.activeProfileId ?? null;
@@ -108,12 +107,6 @@ export function useModelSwitcher({
     () => runtimeStatus?.supportedReasoningEfforts ?? [],
     [runtimeStatus?.supportedReasoningEfforts],
   );
-
-  useEffect(() => {
-    if (persistedEffort !== null) {
-      lastSelectedEffortRef.current = persistedEffort;
-    }
-  }, [persistedEffort]);
 
   const effortOptions = useMemo<SegmentedOption<ReasoningEffort>[]>(
     () =>
@@ -252,6 +245,13 @@ export function useModelSwitcher({
     ? pendingEffort.effort
     : persistedEffort;
   const thinkingEnabled = displayedEffort !== null;
+  const isManualDefaultInvalidated =
+    isDesktop &&
+    runtimeStatus !== null &&
+    profiles.length > 0 &&
+    runtimeStatus.defaultModelMode === "manual" &&
+    runtimeStatus.defaultModel === null &&
+    (!activeProfile || !activeModel);
 
   const triggerText = !isDesktop
     ? "模型（预览）"
@@ -261,7 +261,11 @@ export function useModelSwitcher({
         ? activeModel
         : activeProfile
           ? `${activeProfile.name}（无模型）`
-          : "未配置模型";
+          : isManualDefaultInvalidated
+            ? "默认模型已失效"
+            : profiles.length > 0
+              ? "未选择模型"
+              : "未配置模型";
 
   const triggerLabel =
     isDesktop && activeModel && displayedEffort
@@ -301,9 +305,6 @@ export function useModelSwitcher({
     setError(null);
     try {
       await onSetReasoningEffort(effort);
-      if (effort !== null) {
-        lastSelectedEffortRef.current = effort;
-      }
     } catch (err) {
       setError(normalizeIpcError(err));
     } finally {
@@ -316,7 +317,7 @@ export function useModelSwitcher({
       void applyGlobalEffort(null);
       return;
     }
-    const candidate = lastSelectedEffortRef.current;
+    const candidate = runtimeStatus?.defaultReasoningEffort ?? DEFAULT_THINKING_EFFORT;
     const nextEffort = supportedEfforts.includes(candidate)
       ? candidate
       : (supportedEfforts.find((item) => item === DEFAULT_THINKING_EFFORT) ??
@@ -389,6 +390,7 @@ export function useModelSwitcher({
     error,
     busy,
     showSplitWorkbench,
+    isManualDefaultInvalidated,
     activeProfile,
     activeProfileId,
     activeModel,

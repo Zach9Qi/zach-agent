@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 
 import { normalizeIpcError } from "@/services/ipc-error";
 import {
+  applyChatDefaults,
   deleteProviderProfile,
   getRuntimeStatus,
   getSecurityPolicy,
@@ -12,6 +13,8 @@ import {
   saveSecurityPolicy,
   setActiveModel,
   setCompactionSettings,
+  setDefaultModelPolicy,
+  setDefaultReasoningEffort,
   setMaxSteps,
   setModelFavorite,
   setReasoningEffort,
@@ -31,6 +34,7 @@ import type {
   RuntimeStatusDto,
   SaveProviderProfileInput,
   SetCompactionSettingsInput,
+  SetDefaultModelPolicyInput,
   SyncProviderModelsInput,
   SyncProviderModelsResult,
   TestProviderModelInput,
@@ -71,6 +75,11 @@ export function useRuntimeSettings({ isDesktop, onApiKeyReady }: UseRuntimeSetti
   // 终端 shell 拉取与写入共享单调序号，拦截过期探测回写刚保存的新值。
   const terminalShellSeqRef = useRef(0);
   const mountedRef = useRef(true);
+  const onApiKeyReadyRef = useRef(onApiKeyReady);
+
+  useEffect(() => {
+    onApiKeyReadyRef.current = onApiKeyReady;
+  }, [onApiKeyReady]);
 
   useEffect(() => {
     mountedRef.current = true;
@@ -129,7 +138,7 @@ export function useRuntimeSettings({ isDesktop, onApiKeyReady }: UseRuntimeSetti
     };
   }, [isDesktop]);
 
-  function applyUpdatedRuntimeStatus(updated: RuntimeStatusDto) {
+  const applyUpdatedRuntimeStatus = useCallback((updated: RuntimeStatusDto) => {
     statusSeqRef.current += 1;
     setRuntimeStatus(updated);
     setRuntimeError(null);
@@ -137,9 +146,9 @@ export function useRuntimeSettings({ isDesktop, onApiKeyReady }: UseRuntimeSetti
       ? updated.profiles.find((p) => p.id === updated.activeProfileId)
       : undefined;
     if (activeProfile?.apiKeyConfigured) {
-      onApiKeyReady();
+      onApiKeyReadyRef.current();
     }
-  }
+  }, []);
 
   const refreshRuntimeStatus = useCallback(() => {
     if (!isDesktop) return;
@@ -198,14 +207,47 @@ export function useRuntimeSettings({ isDesktop, onApiKeyReady }: UseRuntimeSetti
   }
 
   async function handleSelectActiveModel(profileId: string, model: string): Promise<void> {
+    const seq = ++statusSeqRef.current;
     const updated = await setActiveModel({ profileId, model });
+    if (!mountedRef.current || statusSeqRef.current !== seq) return;
     applyUpdatedRuntimeStatus(updated);
   }
 
   async function handleSetReasoningEffort(effort: ReasoningEffort | null): Promise<void> {
+    const seq = ++statusSeqRef.current;
     const updated = await setReasoningEffort({ effort });
+    if (!mountedRef.current || statusSeqRef.current !== seq) return;
     applyUpdatedRuntimeStatus(updated);
   }
+
+  async function handleSetDefaultModelPolicy(
+    input: SetDefaultModelPolicyInput,
+  ): Promise<RuntimeStatusDto | undefined> {
+    const seq = ++statusSeqRef.current;
+    const updated = await setDefaultModelPolicy(input);
+    if (!mountedRef.current || statusSeqRef.current !== seq) return undefined;
+    applyUpdatedRuntimeStatus(updated);
+    return updated;
+  }
+
+  async function handleSetDefaultReasoningEffort(
+    effort: ReasoningEffort | null,
+  ): Promise<RuntimeStatusDto | undefined> {
+    const seq = ++statusSeqRef.current;
+    const updated = await setDefaultReasoningEffort({ effort });
+    if (!mountedRef.current || statusSeqRef.current !== seq) return undefined;
+    applyUpdatedRuntimeStatus(updated);
+    return updated;
+  }
+
+  const handleApplyChatDefaults = useCallback(async (): Promise<RuntimeStatusDto | undefined> => {
+    if (!isDesktop) return undefined;
+    const seq = ++statusSeqRef.current;
+    const updated = await applyChatDefaults();
+    if (!mountedRef.current || statusSeqRef.current !== seq) return undefined;
+    applyUpdatedRuntimeStatus(updated);
+    return updated;
+  }, [applyUpdatedRuntimeStatus, isDesktop]);
 
   async function handleSetModelFavorite(
     profileId: string,
@@ -341,6 +383,8 @@ export function useRuntimeSettings({ isDesktop, onApiKeyReady }: UseRuntimeSetti
     onTestModel: handleTestModel,
     onSetMaxSteps: handleSetMaxSteps,
     onSetCompactionSettings: handleSetCompactionSettings,
+    onSetDefaultModelPolicy: handleSetDefaultModelPolicy,
+    onSetDefaultReasoningEffort: handleSetDefaultReasoningEffort,
   };
 
   const settingsSecurity: SettingsSecuritySlice = {
@@ -366,6 +410,9 @@ export function useRuntimeSettings({ isDesktop, onApiKeyReady }: UseRuntimeSetti
     refreshSecurityPolicy,
     refreshTerminalShells,
     handleSelectActiveModel,
+    setDefaultModelPolicy: handleSetDefaultModelPolicy,
+    setDefaultReasoningEffort: handleSetDefaultReasoningEffort,
+    applyChatDefaults: handleApplyChatDefaults,
     chatRuntime: {
       status: runtimeStatus,
       loading: runtimeLoading,

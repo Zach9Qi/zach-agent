@@ -179,7 +179,7 @@ export function makeDefaultStatus(options: {
     reasoningEffort:
       options.runtimeStatus && "reasoningEffort" in options.runtimeStatus
         ? (options.runtimeStatus.reasoningEffort ?? null)
-        : null,
+        : "high",
     defaultReasoningEffort:
       options.runtimeStatus && "defaultReasoningEffort" in options.runtimeStatus
         ? (options.runtimeStatus.defaultReasoningEffort ?? null)
