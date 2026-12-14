@@ -98,18 +98,22 @@ fn skill_discovery_priority_metadata_merge_and_untrusted_isolation() {
         "displayName: 覆盖展示名\ninvocation: auto\nrestrictedTools:\n  - read\n",
     );
 
-    // 3. 工作区两级技能目录：.zach/skills > .agents/skills > 全局（不扫描 .claude/skills）
+    // 3. 工作区技能仅扫描通用 .agents/skills（不扫描 .zach/skills 与 .claude/skills）
     write_file(
         &ws.join(".claude/skills/shared-skill/SKILL.md"),
         "---\nname: shared-skill\ndescription: Claude tier\n---\nCLAUDE_BODY",
     );
     write_file(
         &ws.join(".agents/skills/shared-skill/SKILL.md"),
-        "---\nname: shared-skill\ndescription: Agents tier\n---\nAGENTS_BODY",
+        "---\nname: shared-skill\ndescription: Agents tier wins\n---\nAGENTS_BODY",
     );
     write_file(
         &ws.join(".zach/skills/shared-skill/SKILL.md"),
-        "---\nname: shared-skill\ndescription: Zach tier wins\n---\nZACH_BODY",
+        "---\nname: shared-skill\ndescription: Zach tier ignored\n---\nZACH_BODY",
+    );
+    write_file(
+        &ws.join(".zach/skills/zach-only/SKILL.md"),
+        "---\nname: zach-only\ndescription: From zach dir\n---\nZACH_ONLY_BODY",
     );
     write_file(
         &ws.join(".claude/skills/claude-only/SKILL.md"),
@@ -119,7 +123,7 @@ fn skill_discovery_priority_metadata_merge_and_untrusted_isolation() {
         &ws.join(".agents/skills/agent-only/SKILL.md"),
         "---\nname: agent-only\ndescription: From agents dir\ndisable-model-invocation: true\n---\nAGENT_ONLY_BODY",
     );
-    // 独立覆盖中低优先级顺序：.agents/skills > user_global，且 .claude/skills 不覆盖全局
+    // 独立验证覆盖顺序：.agents/skills > user_global，且 .zach/skills、.claude/skills 均不覆盖全局
     write_file(
         &cfg.join("skills/agents-vs-global/SKILL.md"),
         "---\nname: agents-vs-global\ndescription: global\n---\nG",
@@ -136,10 +140,10 @@ fn skill_discovery_priority_metadata_merge_and_untrusted_isolation() {
         &ws.join(".claude/skills/claude-vs-global/SKILL.md"),
         "---\nname: claude-vs-global\ndescription: claude ignored\n---\nC",
     );
-    // 同工作区内符号链接指向高优先级技能目录时应安全去重而不报错
+    // 同工作区内符号链接指向已有技能目录时应安全去重而不报错
     create_dir_link(
-        &ws.join(".agents/skills/shared-alias"),
-        &ws.join(".zach/skills/shared-skill"),
+        &ws.join(".agents/skills/zz-shared-alias"),
+        &ws.join(".agents/skills/shared-skill"),
     );
 
     // 未信任工作区（workspace_trusted == false）：工作区技能完全不可见
@@ -181,7 +185,7 @@ fn skill_discovery_priority_metadata_merge_and_untrusted_isolation() {
     assert_eq!(global_only.context_mode, SkillContextMode::Fork);
     assert!(!global_only.readonly);
 
-    // 已信任工作区：.zach/skills 覆盖 .agents/skills 与全局同名技能，.claude/skills 不被发现
+    // 已信任工作区：仅 .agents/skills 生效并覆盖全局同名技能，.zach/skills 与 .claude/skills 均不被发现
     let trusted = discover_skills(Some(&cfg), Some(&ws), true);
     assert!(trusted.diagnostics.is_empty(), "{:?}", trusted.diagnostics);
     let shared = trusted
@@ -190,11 +194,13 @@ fn skill_discovery_priority_metadata_merge_and_untrusted_isolation() {
         .find(|s| s.id == "shared-skill")
         .unwrap();
     assert_eq!(shared.source, AssetSource::Workspace);
-    assert_eq!(shared.description, "Zach tier wins");
-    assert_eq!(shared.source_path, ".zach/skills/shared-skill/SKILL.md");
+    assert_eq!(shared.description, "Agents tier wins");
+    assert_eq!(shared.source_path, ".agents/skills/shared-skill/SKILL.md");
     assert!(shared.readonly);
 
+    assert!(trusted.skills.iter().all(|s| s.id != "zach-only"));
     assert!(trusted.skills.iter().all(|s| s.id != "claude-only"));
+    assert!(trusted.skills.iter().all(|s| s.id != "zz-shared-alias"));
     let agent_only = trusted
         .skills
         .iter()

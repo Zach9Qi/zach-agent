@@ -163,7 +163,7 @@ export function RulesView({ controller }: RulesViewProps) {
         ) : workspaceRules.length === 0 ? (
           <div className="px-4 py-4 text-ui text-fg-secondary">
             {workspaceRoot
-              ? "当前受信任工作区未发现工作区规则或 AGENTS.md 文件。"
+              ? "当前受信任工作区未发现 .agents/rules/ 或 AGENTS.md 文件。"
               : "未关联打开的工作区目录；打开并信任项目后将在此展示其只读规则（合并上限 32 KiB）。"}
           </div>
         ) : (

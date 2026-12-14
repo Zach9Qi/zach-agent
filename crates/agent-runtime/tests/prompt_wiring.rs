@@ -348,10 +348,10 @@ async fn workspace_content_trust_and_external_toggle_control_l2_in_turn_and_prev
     let tmp = temp_dir("trust-gate");
     let ws = tmp.workspace("repo");
     fs::write(ws.join("AGENTS.md"), "L2_EXTERNAL_AGENTS_SECRET").unwrap();
-    fs::create_dir_all(ws.join(".zach").join("rules")).unwrap();
+    fs::create_dir_all(ws.join(".agents").join("rules")).unwrap();
     fs::write(
-        ws.join(".zach").join("rules").join("r1.md"),
-        "L2_ZACH_RULE_MARKER",
+        ws.join(".agents").join("rules").join("r1.md"),
+        "L2_AGENTS_RULE_MARKER",
     )
     .unwrap();
 
@@ -407,7 +407,7 @@ async fn workspace_content_trust_and_external_toggle_control_l2_in_turn_and_prev
     assert!(trusted_preview.workspace_trusted);
     let session_seg = segment_text(&trusted_preview, PromptSegmentKindDto::Session);
     assert!(session_seg.contains("L2_EXTERNAL_AGENTS_SECRET"));
-    assert!(session_seg.contains("L2_ZACH_RULE_MARKER"));
+    assert!(session_seg.contains("L2_AGENTS_RULE_MARKER"));
     assert!(
         trusted_preview
             .sources
@@ -429,7 +429,7 @@ async fn workspace_content_trust_and_external_toggle_control_l2_in_turn_and_prev
         .expect("已信任发送失败");
     let _ = cap2.wait_finished().await;
 
-    // 验证撤销前 externalInstructionsEnabled=false 会屏蔽 AGENTS.md 但保留 .zach/rules。
+    // 验证撤销前 externalInstructionsEnabled=false 会屏蔽 AGENTS.md 但保留 .agents/rules。
     fs::write(
         tmp.config_dir().join("settings.json"),
         r#"{"externalInstructionsEnabled":false}"#,
@@ -445,7 +445,7 @@ async fn workspace_content_trust_and_external_toggle_control_l2_in_turn_and_prev
         .unwrap();
     let no_ext_session = segment_text(&no_ext_preview, PromptSegmentKindDto::Session);
     assert!(!no_ext_session.contains("L2_EXTERNAL_AGENTS_SECRET"));
-    assert!(no_ext_session.contains("L2_ZACH_RULE_MARKER"));
+    assert!(no_ext_session.contains("L2_AGENTS_RULE_MARKER"));
 
     // 撤销内容信任后预览立即屏蔽 L2（使用已规范化的工作区键，避免 Windows 8.3 短路径错配）。
     runtime
@@ -471,7 +471,7 @@ async fn workspace_content_trust_and_external_toggle_control_l2_in_turn_and_prev
     let reqs = recorded.lock().unwrap();
     assert!(!recorded_system_text(&reqs[0]).contains("L2_"));
     assert!(recorded_system_text(&reqs[1]).contains("L2_EXTERNAL_AGENTS_SECRET"));
-    assert!(recorded_system_text(&reqs[1]).contains("L2_ZACH_RULE_MARKER"));
+    assert!(recorded_system_text(&reqs[1]).contains("L2_AGENTS_RULE_MARKER"));
 }
 
 fn write_test_preset_fixtures(cfg: &std::path::Path) {

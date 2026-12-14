@@ -1,7 +1,7 @@
 //! 快捷模板（`templates/*.md`）安全发现、YAML frontmatter 解析与单遍防注入变量展开（ADR-0032 第 5 节）。
 //!
 //! 约束：
-//! - 作用域优先级：`已信任工作区 .zach/templates/*.md > 用户全局 <app_config_dir>/templates/*.md`；未信任工作区绝不扫描；
+//! - 作用域优先级：`已信任工作区 .agents/templates/*.md > 用户全局 <app_config_dir>/templates/*.md`；未信任工作区绝不扫描；
 //! - 保留系统斜杠命令名（`compact`、`skill`）禁止注册为模板；
 //! - 展开器严格单遍扫描原始模板正文，替换值（`{{input}}`、`{{date}}`、`{{arg}}`）绝不二次扫描，未知占位符原样保留；
 //! - 快捷模板仅展开为用户消息原文，绝不进入 `SystemPrompt` 与模型 L1 目录。
@@ -168,7 +168,7 @@ pub fn discover_global_templates(app_config_dir: Option<&Path>) -> TemplateDisco
     discover_templates(app_config_dir, None, false)
 }
 
-/// 发现已信任工作区 `.zach/templates/*.md`；未信任或未绑定工作区时直接返回空。
+/// 发现已信任工作区 `.agents/templates/*.md`；未信任或未绑定工作区时直接返回空。
 #[must_use]
 pub fn discover_workspace_templates(
     workspace_root: Option<&Path>,
@@ -197,7 +197,7 @@ pub fn discover_templates(
     {
         scan_template_dir(
             &validator,
-            ".zach/templates",
+            ".agents/templates",
             AssetSource::Workspace,
             &mut seen_paths,
             &mut by_id,

@@ -180,7 +180,7 @@ pub fn discover_global_rules(app_config_dir: Option<&Path>) -> RuleDiscoveryRepo
     RuleDiscoveryReport { rules, diagnostics }
 }
 
-/// 发现已信任工作区规则（`.zach/rules/*.md` 及受控加载的 `AGENTS.md`）。
+/// 发现已信任工作区规则（`.agents/rules/*.md` 及受控加载的 `AGENTS.md`）。
 ///
 /// 安全红线：当 `workspace_trusted == false` 或 `workspace_root == None` 时直接返回空，绝不访问任何工作区文件。
 #[must_use]
@@ -206,7 +206,8 @@ pub fn discover_workspace_rules(
 
     let mut seen = HashSet::new();
     let mut rules = Vec::new();
-    for (rel_path, resolved) in scan_markdown_entries(&validator, ".zach/rules", &mut diagnostics) {
+    for (rel_path, resolved) in scan_markdown_entries(&validator, ".agents/rules", &mut diagnostics)
+    {
         if let Some(rule) = load_rule_file(
             rel_path,
             &resolved,
