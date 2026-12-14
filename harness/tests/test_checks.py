@@ -1892,6 +1892,33 @@ class GateTest(IsolatedGitTestCase):
             errs = rust_deps.check_rust_deps(repo)
             self.assertTrue(any("context-manager" in e and "tauri-plugin-opener" in e for e in errs), errs)
 
+        # 4) prompt-kit 隔离与禁止反向引用守卫（T-151）
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = Path(tmp)
+            (repo / "Cargo.toml").write_text('[workspace]\nmembers = ["crates/*"]\n', encoding="utf-8")
+            pk = repo / "crates" / "prompt-kit"
+            (pk / "src").mkdir(parents=True)
+            (pk / "src" / "lib.rs").write_text("// missing forbid unsafe\n", encoding="utf-8")
+            (pk / "Cargo.toml").write_text(
+                '[package]\nname = "prompt-kit"\nversion = "0.1.0"\n'
+                '[lints]\nworkspace = true\n'
+                '[dependencies]\ntokio = "1"\nruntime-dto = { path = "../runtime-dto" }\n',
+                encoding="utf-8",
+            )
+            cm = repo / "crates" / "context-manager"
+            cm.mkdir(parents=True)
+            (cm / "Cargo.toml").write_text(
+                '[package]\nname = "context-manager"\nversion = "0.1.0"\n'
+                '[lints]\nworkspace = true\n'
+                '[dependencies]\nprompt-kit = { path = "../prompt-kit" }\n',
+                encoding="utf-8",
+            )
+            errs = rust_deps.check_rust_deps(repo)
+            self.assertTrue(any("prompt-kit/src/lib.rs" in e and "forbid(unsafe_code)" in e for e in errs), errs)
+            self.assertTrue(any("prompt-kit" in e and "tokio" in e for e in errs), errs)
+            self.assertTrue(any("prompt-kit" in e and "runtime-dto" in e for e in errs), errs)
+            self.assertTrue(any("context-manager" in e and "prompt-kit" in e for e in errs), errs)
+
 
 if __name__ == "__main__":
     unittest.main()
