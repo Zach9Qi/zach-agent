@@ -172,7 +172,7 @@ async fn recent_models_record_only_on_send_enforce_lru_cap_and_clean_on_delete()
         .collect();
     let (mock_url, _) = spawn_http_server(sse_replies).await;
 
-    let mut oa_nokey = custom_chat_profile_input(
+    let oa_nokey = custom_chat_profile_input(
         "oa-1",
         "OpenAI 网关",
         mock_url.clone(),
@@ -180,7 +180,6 @@ async fn recent_models_record_only_on_send_enforce_lru_cap_and_clean_on_delete()
         &[],
         None,
     );
-    oa_nokey.activate = Some(true);
     let saved = runtime.save_provider_profile(oa_nokey).await.unwrap();
     assert!(saved.recent_models.is_empty());
 
@@ -214,7 +213,7 @@ async fn recent_models_record_only_on_send_enforce_lru_cap_and_clean_on_delete()
     assert!(switched.recent_models.is_empty());
 
     // 配密钥后用 12 个模型发送消息：上限 10 个，LRU 淘汰 model-01 / model-02。
-    let mut oa_keyed = custom_chat_profile_input(
+    let oa_keyed = custom_chat_profile_input(
         "oa-1",
         "OpenAI 网关",
         mock_url,
@@ -222,7 +221,6 @@ async fn recent_models_record_only_on_send_enforce_lru_cap_and_clean_on_delete()
         &[],
         Some("sk-recent-key"),
     );
-    oa_keyed.activate = Some(true);
     runtime.save_provider_profile(oa_keyed).await.unwrap();
 
     for model in &models_many {

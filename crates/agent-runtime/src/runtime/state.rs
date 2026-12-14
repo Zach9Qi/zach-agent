@@ -19,7 +19,8 @@ use provider_openai_responses::OpenAiResponsesProvider;
 
 use crate::approval::SessionTrust;
 use crate::config_store::ConfigPaths;
-use crate::dto::{IpcError, ProtocolKindDto, to_ipc_error};
+use crate::default_model::apply_default_model_to_store;
+use crate::dto::{IpcError, ProtocolKindDto, ReasoningEffortDto, to_ipc_error};
 use crate::policy_config::{
     PersistentPolicyConfig, load_policy_config_or_default, save_policy_config_atomic,
 };
@@ -36,7 +37,7 @@ use super::memory_storage::InMemoryStorage;
 use super::provider_builders;
 use super::registry::RunRegistry;
 
-/// 配置与写锁域：管理三份 JSON 配置文件的路径、内存快照及串行写锁屏障。
+/// 配置与写锁域：管理三份 JSON 配置文件的路径、内存快照、写锁屏障及进程内运行态思考等级。
 pub(super) struct RuntimeConfigState {
     providers_path: PathBuf,
     providers: RwLock<ProviderStoreConfig>,
@@ -44,6 +45,7 @@ pub(super) struct RuntimeConfigState {
     settings_path: PathBuf,
     settings: RwLock<AppSettingsConfig>,
     settings_write_lock: tokio::sync::Mutex<()>,
+    runtime_reasoning_effort: RwLock<Option<ReasoningEffortDto>>,
     policy_path: PathBuf,
     policy: Arc<RwLock<PersistentPolicyConfig>>,
     policy_write_lock: tokio::sync::Mutex<()>,
@@ -52,8 +54,11 @@ pub(super) struct RuntimeConfigState {
 impl RuntimeConfigState {
     pub(super) fn load(config_dir: &Path) -> Self {
         let paths = ConfigPaths::in_dir(config_dir);
-        let initial_providers = load_provider_store_or_default(&paths.providers);
+        let mut initial_providers = load_provider_store_or_default(&paths.providers);
+        // 启动阶段仅在内存中按默认模型策略解析活跃槽位，不产生磁盘写入以维持空配置目录隔离（T-147）。
+        apply_default_model_to_store(&mut initial_providers);
         let initial_settings = load_settings_config_or_default(&paths.settings);
+        let initial_runtime_effort = initial_settings.default_reasoning_effort;
         let initial_policy = load_policy_config_or_default(&paths.policy);
         Self {
             providers_path: paths.providers,
@@ -62,6 +67,7 @@ impl RuntimeConfigState {
             settings_path: paths.settings,
             settings: RwLock::new(initial_settings),
             settings_write_lock: tokio::sync::Mutex::new(()),
+            runtime_reasoning_effort: RwLock::new(initial_runtime_effort),
             policy_path: paths.policy,
             policy: Arc::new(RwLock::new(initial_policy)),
             policy_write_lock: tokio::sync::Mutex::new(()),
@@ -127,6 +133,14 @@ impl RuntimeConfigState {
 
     pub(super) fn settings_snapshot(&self) -> AppSettingsConfig {
         read_unpoisoned(&self.settings).clone()
+    }
+
+    pub(super) fn runtime_reasoning_effort(&self) -> Option<ReasoningEffortDto> {
+        *read_unpoisoned(&self.runtime_reasoning_effort)
+    }
+
+    pub(super) fn set_runtime_reasoning_effort(&self, effort: Option<ReasoningEffortDto>) {
+        *write_unpoisoned(&self.runtime_reasoning_effort) = effort;
     }
 
     pub(super) fn policy_snapshot(&self) -> PersistentPolicyConfig {

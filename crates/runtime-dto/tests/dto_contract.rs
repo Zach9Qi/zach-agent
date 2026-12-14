@@ -10,15 +10,17 @@ use agent_core::{
 };
 use runtime_dto::{
     ChatMessageDto, ChatMessageRoleDto, ChatStreamEnvelope, ChatStreamEvent, ContextStatusDto,
-    ContextTokenBreakdownDto, CopyImageInput, ImageAttachmentInput, IpcError, IpcErrorCode,
-    ModelOverrideDto, PartialUsageDto, PickImageFilesInput, PickedImageFileDto,
-    PickedImageFilesDto, ProviderPresetIdDto, ReadImageFilesInput, ResolvedModelMetaDto,
-    RunFinishedOutcomeDto, SaveImageAck, SaveImageInput, SaveProviderProfileInput,
-    SaveSecurityPolicyInput, SendMessageInput, SessionAttachmentDto, SessionCompactionDto,
-    StartRunAck, StopReasonDto, SyncProviderModelsInput, TerminalShellKindDto,
-    TerminalShellPreferenceDto, TerminalWriteInput, TestProviderModelInput, TokenUsageDto,
-    ToolOutputDto, ToolResultContentDto, TraceStepDto, TraceStepStatusDto, non_blank_model,
-    project_agent_event, project_message_start_usage, project_partial_usage, to_ipc_error,
+    ContextTokenBreakdownDto, CopyImageInput, DefaultModelModeDto, ImageAttachmentInput, IpcError,
+    IpcErrorCode, ModelOverrideDto, ModelRefDto, PartialUsageDto, PickImageFilesInput,
+    PickedImageFileDto, PickedImageFilesDto, PlatformDto, ProviderPresetIdDto, ReadImageFilesInput,
+    ReasoningEffortDto, ResolvedModelMetaDto, RunFinishedOutcomeDto, RuntimeStatusDto,
+    SaveImageAck, SaveImageInput, SaveProviderProfileInput, SaveSecurityPolicyInput,
+    SendMessageInput, SessionAttachmentDto, SessionCompactionDto, SetDefaultModelPolicyInput,
+    SetDefaultReasoningEffortInput, StartRunAck, StopReasonDto, SyncProviderModelsInput,
+    TerminalShellKindDto, TerminalShellPreferenceDto, TerminalWriteInput, TestProviderModelInput,
+    TokenUsageDto, ToolOutputDto, ToolResultContentDto, TraceStepDto, TraceStepStatusDto,
+    non_blank_model, project_agent_event, project_message_start_usage, project_partial_usage,
+    to_ipc_error,
 };
 use serde_json::json;
 
@@ -1000,5 +1002,142 @@ fn input_dtos_redact_debug_reject_legacy_fields_and_ipc_error_redacts_patterns()
             "height": 20,
             "byteSize": 128
         })
+    );
+}
+
+#[test]
+fn default_model_and_reasoning_effort_dto_contract_and_removed_fields() {
+    assert_eq!(DefaultModelModeDto::default(), DefaultModelModeDto::Recent);
+    assert_eq!(
+        serde_json::to_value(DefaultModelModeDto::Recent).unwrap(),
+        json!("recent")
+    );
+    assert_eq!(
+        serde_json::to_value(DefaultModelModeDto::Manual).unwrap(),
+        json!("manual")
+    );
+
+    let policy_recent: SetDefaultModelPolicyInput =
+        serde_json::from_value(json!({ "mode": "recent" })).unwrap();
+    assert_eq!(policy_recent.mode, DefaultModelModeDto::Recent);
+    assert_eq!(policy_recent.default_model, None);
+
+    let policy_manual: SetDefaultModelPolicyInput = serde_json::from_value(json!({
+        "mode": "manual",
+        "defaultModel": { "profileId": "p1", "model": "m1" }
+    }))
+    .unwrap();
+    assert_eq!(policy_manual.mode, DefaultModelModeDto::Manual);
+    assert_eq!(
+        policy_manual.default_model,
+        Some(ModelRefDto {
+            profile_id: "p1".into(),
+            model: "m1".into(),
+        })
+    );
+    assert!(
+        serde_json::from_value::<SetDefaultModelPolicyInput>(json!({
+            "mode": "recent",
+            "extra": true
+        }))
+        .is_err()
+    );
+
+    let effort_null: SetDefaultReasoningEffortInput =
+        serde_json::from_value(json!({ "effort": null })).unwrap();
+    assert_eq!(effort_null.effort, None);
+    let effort_high: SetDefaultReasoningEffortInput =
+        serde_json::from_value(json!({ "effort": "high" })).unwrap();
+    assert_eq!(effort_high.effort, Some(ReasoningEffortDto::High));
+    assert!(
+        serde_json::from_value::<SetDefaultReasoningEffortInput>(json!({
+            "effort": "high",
+            "extra": 1
+        }))
+        .is_err()
+    );
+
+    // SaveProviderProfileInput 已移除 activate 与 preferredModel，传入应因 deny_unknown_fields 失败。
+    assert!(
+        serde_json::from_value::<SaveProviderProfileInput>(json!({
+            "id": "p1",
+            "name": "P1",
+            "preset": "anthropic"
+        }))
+        .is_ok()
+    );
+    for removed in [
+        json!({ "id": "p1", "name": "P1", "preset": "anthropic", "activate": true }),
+        json!({ "id": "p1", "name": "P1", "preset": "anthropic", "preferredModel": "m1" }),
+    ] {
+        assert!(
+            serde_json::from_value::<SaveProviderProfileInput>(removed.clone()).is_err(),
+            "SaveProviderProfileInput 必须拒绝已移除字段：{removed}"
+        );
+    }
+
+    let status = RuntimeStatusDto {
+        platform: PlatformDto::Windows,
+        active_profile_id: Some("p1".into()),
+        active_model: Some("m1".into()),
+        default_model_mode: DefaultModelModeDto::Manual,
+        default_model: Some(ModelRefDto {
+            profile_id: "p1".into(),
+            model: "m1".into(),
+        }),
+        reasoning_effort: Some(ReasoningEffortDto::Medium),
+        default_reasoning_effort: Some(ReasoningEffortDto::High),
+        supported_reasoning_efforts: vec![ReasoningEffortDto::High],
+        profiles: vec![],
+        provider_presets: vec![],
+        favorite_models: vec![],
+        recent_models: vec![],
+        max_steps: None,
+        auto_compact_enabled: true,
+        auto_compact_threshold_percent: 85,
+    };
+    let status_val = serde_json::to_value(&status).unwrap();
+    assert_eq!(status_val["defaultModelMode"], json!("manual"));
+    assert_eq!(
+        status_val["defaultModel"],
+        json!({ "profileId": "p1", "model": "m1" })
+    );
+    assert_eq!(status_val["reasoningEffort"], json!("medium"));
+    assert_eq!(status_val["defaultReasoningEffort"], json!("high"));
+}
+
+#[cfg(feature = "ts-export")]
+#[test]
+fn default_model_and_reasoning_effort_dtos_export_clean_ts() {
+    use ts_rs::TS;
+
+    let cfg = ts_rs::Config::default();
+    let mode_ts = DefaultModelModeDto::decl(&cfg);
+    assert!(
+        mode_ts.contains("\"recent\"") && mode_ts.contains("\"manual\""),
+        "DefaultModelMode TS 声明不符：{mode_ts}"
+    );
+    let policy_ts = SetDefaultModelPolicyInput::decl(&cfg);
+    assert!(
+        policy_ts.contains("mode: DefaultModelMode")
+            && policy_ts.contains("defaultModel: ModelRefDto | null"),
+        "SetDefaultModelPolicyInput TS 声明不符：{policy_ts}"
+    );
+    let effort_ts = SetDefaultReasoningEffortInput::decl(&cfg);
+    assert!(
+        effort_ts.contains("effort: ReasoningEffort | null"),
+        "SetDefaultReasoningEffortInput TS 声明不符：{effort_ts}"
+    );
+    let save_ts = SaveProviderProfileInput::decl(&cfg);
+    assert!(
+        !save_ts.contains("activate") && !save_ts.contains("preferredModel"),
+        "SaveProviderProfileInput 不得再导出 activate 或 preferredModel：{save_ts}"
+    );
+    let status_ts = RuntimeStatusDto::decl(&cfg);
+    assert!(
+        status_ts.contains("defaultModelMode: DefaultModelMode")
+            && status_ts.contains("defaultModel: ModelRefDto | null")
+            && status_ts.contains("defaultReasoningEffort: ReasoningEffort | null"),
+        "RuntimeStatusDto TS 声明缺少新字段：{status_ts}"
     );
 }

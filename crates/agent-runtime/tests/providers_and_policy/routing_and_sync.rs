@@ -59,7 +59,7 @@ async fn save_four_protocol_profiles(
     chat_url: String,
     resp_url: String,
 ) {
-    let mut ant1 = custom_anthropic_profile_input(
+    let ant1 = custom_anthropic_profile_input(
         "ant-1",
         "Anthropic 官方",
         ant1_url,
@@ -68,8 +68,6 @@ async fn save_four_protocol_profiles(
         &["claude-custom-1"],
         Some("sk-ant-key-one"),
     );
-    ant1.activate = Some(true);
-    ant1.preferred_model = Some("claude-sonnet-4-5".into());
     runtime
         .save_provider_profile(ant1)
         .await
@@ -256,7 +254,7 @@ async fn provider_profile_model_removal_and_delete_converge_active_state() {
     let service = "zach-agent-t024-state";
     let (runtime, driver) = make_runtime(&tmp, service);
 
-    let mut ant1 = custom_anthropic_profile_input(
+    let ant1 = custom_anthropic_profile_input(
         "ant-1",
         "Anthropic 官方",
         "https://ant1.example".into(),
@@ -265,11 +263,9 @@ async fn provider_profile_model_removal_and_delete_converge_active_state() {
         &[],
         Some("sk-ant-1"),
     );
-    ant1.activate = Some(true);
-    ant1.preferred_model = Some("claude-sonnet-4-5".into());
     runtime.save_provider_profile(ant1).await.unwrap();
 
-    let mut resp = custom_responses_profile_input(
+    let resp = custom_responses_profile_input(
         "resp-official",
         "OpenAI Responses",
         "https://resp.example".into(),
@@ -277,9 +273,14 @@ async fn provider_profile_model_removal_and_delete_converge_active_state() {
         &[],
         Some("sk-resp-4"),
     );
-    resp.activate = Some(true);
-    resp.preferred_model = Some("gpt-5".into());
     runtime.save_provider_profile(resp).await.unwrap();
+    runtime
+        .set_active_model(SetActiveModelInput {
+            profile_id: "resp-official".into(),
+            model: "gpt-5".into(),
+        })
+        .await
+        .unwrap();
 
     // set_active_model 拒绝不属于目标 Profile 的模型。
     assert_eq!(
@@ -295,7 +296,7 @@ async fn provider_profile_model_removal_and_delete_converge_active_state() {
     );
 
     // 编辑移除当前激活模型时，自动顺延到剩余首个模型。
-    let mut edit_o4 = custom_responses_profile_input(
+    let edit_o4 = custom_responses_profile_input(
         "resp-official",
         "OpenAI Responses",
         "https://resp.example".into(),
@@ -303,13 +304,12 @@ async fn provider_profile_model_removal_and_delete_converge_active_state() {
         &["o4-mini"],
         None,
     );
-    edit_o4.activate = None;
     let edited = runtime.save_provider_profile(edit_o4).await.unwrap();
     assert_eq!(edited.active_profile_id.as_deref(), Some("resp-official"));
     assert_eq!(edited.active_model.as_deref(), Some("o4-mini"));
 
-    // 清空激活配置全部模型后 activeModel 收敛 None，且 send_message 拒建会话。
-    let mut clear_models = custom_responses_profile_input(
+    // 清空 resp-official 全部模型时（recent 模式）回退至 ant-1；全部服务商均无模型时收敛 None 且 send_message 拒建会话。
+    let clear_models = custom_responses_profile_input(
         "resp-official",
         "OpenAI Responses",
         "https://resp.example".into(),
@@ -317,8 +317,24 @@ async fn provider_profile_model_removal_and_delete_converge_active_state() {
         &[],
         None,
     );
-    clear_models.activate = None;
-    let no_model_status = runtime.save_provider_profile(clear_models).await.unwrap();
+    let fallback_status = runtime.save_provider_profile(clear_models).await.unwrap();
+    assert_eq!(fallback_status.active_profile_id.as_deref(), Some("ant-1"));
+    assert_eq!(
+        fallback_status.active_model.as_deref(),
+        Some("claude-sonnet-4-5")
+    );
+
+    let clear_ant = custom_anthropic_profile_input(
+        "ant-1",
+        "Anthropic 官方",
+        "https://ant1.example".into(),
+        AuthModeDto::ApiKey,
+        &[],
+        &[],
+        None,
+    );
+    let no_model_status = runtime.save_provider_profile(clear_ant).await.unwrap();
+    assert_eq!(no_model_status.active_profile_id, None);
     assert_eq!(no_model_status.active_model, None);
 
     let sessions_before = runtime.list_sessions().await.unwrap().len();
@@ -344,6 +360,34 @@ async fn provider_profile_model_removal_and_delete_converge_active_state() {
         runtime.list_sessions().await.unwrap().len(),
         sessions_before
     );
+
+    // 恢复 ant-1 模型并重激活 resp-official，再测试删除顺延。
+    let restore_ant = custom_anthropic_profile_input(
+        "ant-1",
+        "Anthropic 官方",
+        "https://ant1.example".into(),
+        AuthModeDto::ApiKey,
+        &["claude-sonnet-4-5"],
+        &[],
+        None,
+    );
+    runtime.save_provider_profile(restore_ant).await.unwrap();
+    let restore_resp = custom_responses_profile_input(
+        "resp-official",
+        "OpenAI Responses",
+        "https://resp.example".into(),
+        &["gpt-5"],
+        &[],
+        None,
+    );
+    runtime.save_provider_profile(restore_resp).await.unwrap();
+    runtime
+        .set_active_model(SetActiveModelInput {
+            profile_id: "resp-official".into(),
+            model: "gpt-5".into(),
+        })
+        .await
+        .unwrap();
 
     // 删除不存在 Profile 报错；删除真实 Profile 清钥匙串并顺延激活项。
     assert_eq!(

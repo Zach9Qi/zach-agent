@@ -5,6 +5,7 @@
 //! 严格纯同步、零网络、零异步运行时、零协议适配器、零终端/审批引擎/工具/存储/桌面壳依赖。
 
 pub mod config_store;
+pub mod default_model;
 pub mod model_catalog;
 pub mod model_overrides;
 pub mod model_refs;
@@ -15,6 +16,10 @@ pub mod settings_config;
 
 pub use config_store::{
     ConfigPaths, POLICY_CONFIG_FILENAME, PROVIDERS_CONFIG_FILENAME, SETTINGS_CONFIG_FILENAME,
+};
+pub use default_model::{
+    apply_default_model_to_store, reconcile_store_after_profiles_change, resolve_default_model,
+    validate_default_model_in_store,
 };
 pub use model_catalog::{
     CatalogIndex, CatalogModelSpec, ModelCatalog, calculate_step_cost_micro_usd, embedded_catalog,
@@ -46,8 +51,8 @@ pub use provider_presets::{
     find_provider_preset, list_provider_preset_dtos, resolve_connection_spec,
 };
 pub use settings_config::{
-    AppSettingsConfig, MAX_MAX_STEPS, MIN_MAX_STEPS, load_settings_config_or_default,
-    save_settings_config_atomic, validate_app_settings_config,
+    AppSettingsConfig, DEFAULT_REASONING_EFFORT, MAX_MAX_STEPS, MIN_MAX_STEPS,
+    load_settings_config_or_default, save_settings_config_atomic, validate_app_settings_config,
     validate_auto_compact_threshold_percent, validate_max_steps,
     validate_universal_reasoning_effort,
 };

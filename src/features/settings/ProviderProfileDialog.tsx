@@ -139,7 +139,7 @@ export function ProviderProfileDialog({
     }
   }
 
-  async function handleSaveSubmit(event: FormEvent<HTMLFormElement>, activateAfterSave = false) {
+  async function handleSaveSubmit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     if (!configReady || editorBusy) return;
 
@@ -190,7 +190,6 @@ export function ProviderProfileDialog({
 
     try {
       const payload = buildSaveProfilePayload(draft, {
-        activate: activateAfterSave || draft.isNew || draft.id === activeProfileId,
         maxOutputTokens,
         modelOverrides: parsedOverrides.value,
         savedKeyConfigured: effectiveKeyConfigured,

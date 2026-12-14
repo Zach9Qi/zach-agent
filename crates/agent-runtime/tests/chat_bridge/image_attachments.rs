@@ -186,11 +186,9 @@ async fn setup_vision_profile(runtime: &ChatRuntime, base_url: &str) {
         }),
         max_output_tokens: None,
         synced_models: Vec::new(),
-        custom_models: vec![vision_model.clone(), text_only_model],
+        custom_models: vec![vision_model, text_only_model],
         api_key: Some(SecretString::new("sk-ant-valid-002")),
         clear_api_key: false,
-        activate: Some(true),
-        preferred_model: Some(vision_model),
         model_overrides: Default::default(),
     };
     runtime
@@ -1368,6 +1366,13 @@ async fn existing_session_near_limit_images_reject_synchronously_without_appendi
     );
     cfg.id = "anthropic-bytes".into();
     runtime.save_provider_profile(cfg).await.unwrap();
+    runtime
+        .set_active_model(SetActiveModelInput {
+            profile_id: "anthropic-bytes".into(),
+            model: TEST_MODEL.into(),
+        })
+        .await
+        .unwrap();
 
     let (sink_big1, cap_big1) = capture_channel(Some(Arc::clone(&runtime)));
     let ack_big1 = runtime

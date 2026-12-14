@@ -351,6 +351,8 @@ fn enforces_store_cross_field_invariants_and_falls_back_on_t057_shape_or_corrupt
     let multi = ProviderStoreConfig {
         active_profile_id: Some("chat-relay".into()),
         active_model: Some("deepseek-chat".into()),
+        default_model_mode: Default::default(),
+        default_model: None,
         favorite_models: vec![ModelRefConfig {
             profile_id: "ant-main".into(),
             model: "claude-opus-4-1".into(),

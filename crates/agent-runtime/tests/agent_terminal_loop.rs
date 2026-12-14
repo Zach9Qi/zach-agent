@@ -88,8 +88,6 @@ async fn make_configured_runtime(tag: &str, base_url: String) -> (TempDir, ChatR
             synced_models: vec!["claude-sonnet-4-5".into()],
             custom_models: Vec::new(),
             model_overrides: Default::default(),
-            activate: Some(true),
-            preferred_model: Some("claude-sonnet-4-5".into()),
         })
         .await
         .expect("保存测试 provider 失败");

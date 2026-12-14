@@ -4,6 +4,7 @@ use std::sync::Arc;
 
 use agent_core::{CredentialStore, SecretString};
 
+use crate::default_model::reconcile_store_after_profiles_change;
 use crate::dto::{
     IpcError, ProviderPresetIdDto, RefreshProviderModelsInput, RuntimeStatusDto,
     SyncProviderModelsInput, SyncProviderModelsResult,
@@ -177,16 +178,7 @@ impl ChatRuntime {
         }
 
         profile.synced_models = synced_models;
-
-        if next_store.active_profile_id.as_deref() == Some(profile_id.as_str()) {
-            let keep_current = next_store
-                .active_model
-                .as_deref()
-                .is_some_and(|model| profile.contains_model(model));
-            if !keep_current {
-                next_store.active_model = profile.first_available_model().map(str::to_owned);
-            }
-        }
+        reconcile_store_after_profiles_change(&mut next_store, Some(&profile_id));
 
         let validated_store = validate_provider_store_config(&next_store)?;
         self.persist_provider_store(&write_guard, validated_store)

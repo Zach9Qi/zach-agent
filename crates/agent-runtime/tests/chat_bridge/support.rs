@@ -46,8 +46,6 @@ pub fn anthropic_profile_input(
         custom_models: vec![model.to_owned()],
         api_key,
         clear_api_key,
-        activate: Some(true),
-        preferred_model: Some(model.to_owned()),
         model_overrides: Default::default(),
     }
 }

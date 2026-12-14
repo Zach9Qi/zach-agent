@@ -5,7 +5,10 @@
   "component_complexity": {},
   "dead_exports": [
     "src/services/chat.ts#copyImage",
-    "src/services/chat.ts#saveImage"
+    "src/services/chat.ts#saveImage",
+    "src/services/settings.ts#applyChatDefaults",
+    "src/services/settings.ts#setDefaultModelPolicy",
+    "src/services/settings.ts#setDefaultReasoningEffort"
   ],
   "dead_reexports": {},
   "unused_css_tokens": []

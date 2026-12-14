@@ -167,7 +167,7 @@ async fn refresh_provider_models_writes_back_and_converges_active_and_custom_mod
     ])
     .await;
 
-    let mut empty_in = custom_chat_profile_input(
+    let empty_in = custom_chat_profile_input(
         "refresh-main",
         "刷新主配置",
         mock_url.clone(),
@@ -175,9 +175,8 @@ async fn refresh_provider_models_writes_back_and_converges_active_and_custom_mod
         &[],
         Some("sk-refresh-key-1"),
     );
-    empty_in.activate = Some(true);
     let initial = runtime.save_provider_profile(empty_in).await.unwrap();
-    assert_eq!(initial.active_profile_id.as_deref(), Some("refresh-main"));
+    assert_eq!(initial.active_profile_id, None);
     assert_eq!(initial.active_model, None);
 
     // 第 1 次刷新：activeModel 由 None 变为首个模型并落盘。
@@ -207,7 +206,7 @@ async fn refresh_provider_models_writes_back_and_converges_active_and_custom_mod
     );
 
     // 添加 customModels 与收藏，切到 deepseek-flash。
-    let mut with_custom = custom_chat_profile_input(
+    let with_custom = custom_chat_profile_input(
         "refresh-main",
         "刷新主配置",
         mock_url,
@@ -215,8 +214,6 @@ async fn refresh_provider_models_writes_back_and_converges_active_and_custom_mod
         &["manual-keep"],
         None,
     );
-    with_custom.activate = Some(true);
-    with_custom.preferred_model = Some("deepseek-flash".into());
     runtime.save_provider_profile(with_custom).await.unwrap();
     for model in ["deepseek-v4-pro", "manual-keep"] {
         runtime
@@ -297,7 +294,7 @@ async fn refresh_provider_models_falls_back_to_synced_custom_or_none_on_disappea
     ])
     .await;
 
-    let mut prof = custom_chat_profile_input(
+    let prof = custom_chat_profile_input(
         "refresh-main",
         "刷新主配置",
         mock_url.clone(),
@@ -305,8 +302,6 @@ async fn refresh_provider_models_falls_back_to_synced_custom_or_none_on_disappea
         &["manual-keep"],
         Some("sk-refresh-key-2"),
     );
-    prof.activate = Some(true);
-    prof.preferred_model = Some("deepseek-v5b".into());
     runtime.save_provider_profile(prof).await.unwrap();
 
     // activeModel 消失且新列表非空 -> 顺延到首个 synced 模型 deepseek-v6。
@@ -333,8 +328,8 @@ async fn refresh_provider_models_falls_back_to_synced_custom_or_none_on_disappea
     assert!(p5.synced_models.is_empty());
     assert_eq!(p5.custom_models, vec!["manual-keep"]);
 
-    // 清空 customModels 后上游返回空数组 -> activeModel 收敛为 None。
-    let mut clear_custom = custom_chat_profile_input(
+    // 清空 customModels 后上游返回空数组 -> activeProfileId 与 activeModel 均收敛为 None。
+    let clear_custom = custom_chat_profile_input(
         "refresh-main",
         "刷新主配置",
         mock_url,
@@ -342,8 +337,6 @@ async fn refresh_provider_models_falls_back_to_synced_custom_or_none_on_disappea
         &[],
         None,
     );
-    clear_custom.activate = Some(true);
-    clear_custom.preferred_model = Some("deepseek-v6".into());
     runtime.save_provider_profile(clear_custom).await.unwrap();
     let r6 = runtime
         .refresh_provider_models(RefreshProviderModelsInput {
@@ -351,7 +344,7 @@ async fn refresh_provider_models_falls_back_to_synced_custom_or_none_on_disappea
         })
         .await
         .unwrap();
-    assert_eq!(r6.active_profile_id.as_deref(), Some("refresh-main"));
+    assert_eq!(r6.active_profile_id, None);
     assert_eq!(r6.active_model, None);
     assert!(
         r6.profiles
@@ -378,7 +371,7 @@ async fn refresh_provider_models_is_lock_free_during_network_and_preserves_non_t
     )])
     .await;
 
-    let mut p_bg_in = custom_chat_profile_input(
+    let p_bg_in = custom_chat_profile_input(
         "p-bg",
         "后台刷新配置",
         mock_url,
@@ -386,8 +379,6 @@ async fn refresh_provider_models_is_lock_free_during_network_and_preserves_non_t
         &["keep-bg-custom"],
         Some("sk-bg-key"),
     );
-    p_bg_in.activate = Some(true);
-    p_bg_in.preferred_model = Some("old-bg-model".into());
     runtime.save_provider_profile(p_bg_in).await.unwrap();
     runtime
         .save_provider_profile(preset_profile_input(

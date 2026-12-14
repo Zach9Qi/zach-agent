@@ -147,8 +147,9 @@ impl ChatRuntime {
             )
             .await?;
 
-        let reasoning_effort = settings_snapshot
-            .reasoning_effort
+        let reasoning_effort = self
+            .config
+            .runtime_reasoning_effort()
             .map(ReasoningEffort::from);
         let max_steps = settings_snapshot.max_steps.and_then(NonZeroU32::new);
         let terminal_shell = settings_snapshot.terminal_shell;

@@ -46,8 +46,6 @@ async fn preset_rejects_custom_payload_and_profile_preset_cannot_mutate() {
             custom_models: vec!["deepseek-chat".into()],
             api_key: Some(SecretString::new("sk-should-not-save")),
             clear_api_key: false,
-            activate: Some(false),
-            preferred_model: None,
             model_overrides: Default::default(),
         })
         .await
@@ -371,8 +369,6 @@ async fn custom_openai_chat_local_compat_and_anthropic_bearer_sync_inheritance()
             custom_models: Vec::new(),
             api_key: Some(SecretString::new("sk-local-chat")),
             clear_api_key: false,
-            activate: Some(true),
-            preferred_model: Some("local-model".into()),
             model_overrides: Default::default(),
         })
         .await

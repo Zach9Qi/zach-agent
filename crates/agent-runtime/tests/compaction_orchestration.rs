@@ -171,7 +171,7 @@ fn custom_profile_input(
     protocol: ProtocolKindDto,
     base_url: String,
     models: &[&str],
-    preferred: &str,
+    _preferred: &str,
     model_context_windows: BTreeMap<String, u64>,
 ) -> SaveProviderProfileInput {
     let model_overrides = model_context_windows
@@ -202,8 +202,6 @@ fn custom_profile_input(
         custom_models: models.iter().map(|s| (*s).to_owned()).collect(),
         api_key: Some(agent_core::SecretString::new("sk-test-compaction-key")),
         clear_api_key: false,
-        activate: Some(true),
-        preferred_model: Some(preferred.into()),
         model_overrides,
     }
 }
@@ -228,6 +226,13 @@ async fn save_custom_profile(
         ))
         .await
         .expect("保存测试连接配置失败");
+    runtime
+        .set_active_model(agent_runtime::SetActiveModelInput {
+            profile_id: profile_id.into(),
+            model: preferred.into(),
+        })
+        .await
+        .expect("激活测试模型失败");
 }
 
 async fn seed_two_turn_session(runtime: &ChatRuntime, sid: &str, model: &str) {

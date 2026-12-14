@@ -101,7 +101,10 @@ impl ChatRuntime {
                 settings.terminal_shell,
             )
             .await;
-        let reasoning_effort = settings.reasoning_effort.map(ReasoningEffort::from);
+        let reasoning_effort = self
+            .config
+            .runtime_reasoning_effort()
+            .map(ReasoningEffort::from);
         let resolved_window = resolve_window_and_anthropic_output(
             &active.active_profile,
             &active.active_connection,

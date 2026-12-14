@@ -773,6 +773,7 @@ const EXPECTED_GENERATED_IPC_FILES = [
 
 const EXPECTED_TAURI_COMMANDS = [
   "app_info",
+  "apply_chat_defaults",
   "cancel_run",
   "compact_session",
   "copy_image",
@@ -797,6 +798,8 @@ const EXPECTED_TAURI_COMMANDS = [
   "send_message",
   "set_active_model",
   "set_compaction_settings",
+  "set_default_model_policy",
+  "set_default_reasoning_effort",
   "set_max_steps",
   "set_model_favorite",
   "set_reasoning_effort",
@@ -832,6 +835,8 @@ const INPUT_CONTRACT_EXPECTATIONS: readonly FieldExpectation[] = [
   { typeName: "SaveProviderProfileInput", field: "customModels", optional: false, nullable: false },
   { typeName: "SaveProviderProfileInput", field: "modelOverrides", optional: false, nullable: false },
   { typeName: "SetReasoningEffortInput", field: "effort", optional: false, nullable: true },
+  { typeName: "SetDefaultModelPolicyInput", field: "defaultModel", optional: false, nullable: true },
+  { typeName: "SetDefaultReasoningEffortInput", field: "effort", optional: false, nullable: true },
   { typeName: "SetMaxStepsInput", field: "maxSteps", optional: false, nullable: true },
   { typeName: "SetTerminalShellInput", field: "shell", optional: false, nullable: true },
   { typeName: "SendMessageInput", field: "sessionId", optional: true, nullable: true },

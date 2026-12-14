@@ -426,7 +426,6 @@ export function buildSaveProfilePayload(
   current: ProfileDraft,
   options: {
     clearApiKey?: boolean;
-    activate?: boolean;
     maxOutputTokens?: number | null;
     modelOverrides?: Record<string, ModelOverrideDto>;
     savedKeyConfigured?: boolean;
@@ -440,11 +439,6 @@ export function buildSaveProfilePayload(
     current.apiKeyInput === "" &&
     hasCustomOriginChanged(current.savedBaseUrl, current.baseUrl);
   const clearApiKey = (options.clearApiKey ?? false) || autoClearForUnkeyedOriginChange;
-  const available = combineModels(current.syncedModels, current.customModels);
-  const preferred =
-    current.preferredModel && available.some((m) => m.id === current.preferredModel)
-      ? current.preferredModel
-      : (available[0]?.id ?? null);
   const parsedMaxTokens =
     options.maxOutputTokens !== undefined
       ? options.maxOutputTokens
@@ -466,8 +460,6 @@ export function buildSaveProfilePayload(
     customModels: current.customModels,
     ...(!clearApiKey && current.apiKeyInput !== "" ? { apiKey: current.apiKeyInput } : {}),
     ...(clearApiKey ? { clearApiKey: true } : {}),
-    ...(options.activate !== undefined ? { activate: options.activate } : {}),
-    ...(preferred !== null ? { preferredModel: preferred } : {}),
     modelOverrides,
   };
 }

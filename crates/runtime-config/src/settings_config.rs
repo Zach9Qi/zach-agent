@@ -1,9 +1,10 @@
 //! 通用运行偏好配置管理与原子落盘（`settings.json`，契约见 ADR-0021 第 1 节、ADR-0022 第 7 节与 ADR-0025 第 1 节）。
 //!
 //! 约束：
-//! - 缺失、损坏、含未知字段或非对象 JSON 时回退默认
-//!   `{ maxSteps: null, reasoningEffort: null, terminalShell: null, autoCompactEnabled: true, autoCompactThresholdPercent: 85 }`；
-//! - 加载路径中越界的 `maxSteps`、非跨协议通用档位的 `reasoningEffort` 与未知 `terminalShell` 字符串重置为 `None`，
+//! - 缺失、损坏、含未知字段（含旧键 `reasoningEffort`）或非对象 JSON 时回退默认
+//!   `{ maxSteps: null, defaultReasoningEffort: "high", terminalShell: null, autoCompactEnabled: true, autoCompactThresholdPercent: 85 }`；
+//! - 加载路径中越界的 `maxSteps` 与未知 `terminalShell` 字符串重置为 `None`，
+//!   非跨协议通用档位的 `defaultReasoningEffort` 清洗回默认 `high`（显式 `null` 保留关闭），
 //!   越界的 `autoCompactThresholdPercent` 静默回落 `85`，
 //!   均不报错也不波及同文件其余有效字段。
 
@@ -26,6 +27,13 @@ pub const MIN_MAX_STEPS: u32 = 1;
 /// 单轮最大执行步数允许最大值（ADR-0014 决策 7）。
 pub const MAX_MAX_STEPS: u32 = 1_000;
 
+/// 新配置持久化默认思考推理强度（T-147：默认开启且为 `high`）。
+pub const DEFAULT_REASONING_EFFORT: Option<ReasoningEffortDto> = Some(ReasoningEffortDto::High);
+
+const fn default_reasoning_effort() -> Option<ReasoningEffortDto> {
+    DEFAULT_REASONING_EFFORT
+}
+
 const fn default_auto_compact_enabled() -> bool {
     true
 }
@@ -44,8 +52,8 @@ const fn default_loaded_auto_compact_threshold_percent() -> u64 {
 pub struct AppSettingsConfig {
     #[serde(default)]
     pub max_steps: Option<u32>,
-    #[serde(default)]
-    pub reasoning_effort: Option<ReasoningEffortDto>,
+    #[serde(default = "default_reasoning_effort")]
+    pub default_reasoning_effort: Option<ReasoningEffortDto>,
     #[serde(default)]
     pub terminal_shell: Option<TerminalShellPreferenceDto>,
     #[serde(default = "default_auto_compact_enabled")]
@@ -58,7 +66,7 @@ impl Default for AppSettingsConfig {
     fn default() -> Self {
         Self {
             max_steps: None,
-            reasoning_effort: None,
+            default_reasoning_effort: default_reasoning_effort(),
             terminal_shell: None,
             auto_compact_enabled: default_auto_compact_enabled(),
             auto_compact_threshold_percent: default_auto_compact_threshold_percent(),
@@ -77,7 +85,7 @@ pub fn validate_max_steps(raw: Option<u32>) -> Result<Option<u32>, IpcError> {
     }
 }
 
-/// 校验全局思考推理强度：`None` 表示关闭思考开关，非空时须属于跨协议通用档位（`UNIVERSAL_REASONING_EFFORTS`）。
+/// 校验思考推理强度：`None` 表示关闭思考开关，非空时须属于跨协议通用档位（`UNIVERSAL_REASONING_EFFORTS`）。
 pub fn validate_universal_reasoning_effort(
     raw: Option<ReasoningEffortDto>,
 ) -> Result<Option<ReasoningEffortDto>, IpcError> {
@@ -108,12 +116,13 @@ pub fn validate_app_settings_config(
     config: &AppSettingsConfig,
 ) -> Result<AppSettingsConfig, IpcError> {
     let max_steps = validate_max_steps(config.max_steps)?;
-    let reasoning_effort = validate_universal_reasoning_effort(config.reasoning_effort)?;
+    let default_reasoning_effort =
+        validate_universal_reasoning_effort(config.default_reasoning_effort)?;
     let auto_compact_threshold_percent =
         validate_auto_compact_threshold_percent(config.auto_compact_threshold_percent)?;
     Ok(AppSettingsConfig {
         max_steps,
-        reasoning_effort,
+        default_reasoning_effort,
         terminal_shell: config.terminal_shell,
         auto_compact_enabled: config.auto_compact_enabled,
         auto_compact_threshold_percent,
@@ -127,10 +136,10 @@ fn sanitize_loaded_settings_bounds(settings: &mut AppSettingsConfig) {
     {
         settings.max_steps = None;
     }
-    if let Some(effort) = settings.reasoning_effort
+    if let Some(effort) = settings.default_reasoning_effort
         && !UNIVERSAL_REASONING_EFFORTS.contains(&ReasoningEffort::from(effort))
     {
-        settings.reasoning_effort = None;
+        settings.default_reasoning_effort = DEFAULT_REASONING_EFFORT;
     }
     if !(MIN_AUTO_COMPACT_THRESHOLD_PERCENT..=MAX_AUTO_COMPACT_THRESHOLD_PERCENT)
         .contains(&settings.auto_compact_threshold_percent)
@@ -145,8 +154,8 @@ fn sanitize_loaded_settings_bounds(settings: &mut AppSettingsConfig) {
 struct LoadedAppSettingsConfig {
     #[serde(default)]
     max_steps: Option<u32>,
-    #[serde(default)]
-    reasoning_effort: Option<ReasoningEffortDto>,
+    #[serde(default = "default_reasoning_effort")]
+    default_reasoning_effort: Option<ReasoningEffortDto>,
     #[serde(default)]
     terminal_shell: Option<String>,
     #[serde(default = "default_auto_compact_enabled")]
@@ -155,10 +164,10 @@ struct LoadedAppSettingsConfig {
     auto_compact_threshold_percent: u64,
 }
 
-/// 从磁盘加载 `settings.json`；文件不存在、损坏、含未知字段或非对象时回退默认配置。
+/// 从磁盘加载 `settings.json`；文件不存在、损坏、含未知字段（含旧键 `reasoningEffort`）或非对象时回退默认配置。
 ///
-/// 越界的 `maxSteps`、非通用 `reasoningEffort`、未知 `terminalShell` 字符串与越界的 `autoCompactThresholdPercent`
-/// 在加载期分别回退默认值且不报错。
+/// 越界的 `maxSteps`、非通用 `defaultReasoningEffort`（清洗回 `high`，显式 `null` 保留关闭）、
+/// 未知 `terminalShell` 字符串与越界的 `autoCompactThresholdPercent` 在加载期分别回退默认值且不报错。
 #[must_use]
 pub fn load_settings_config_or_default(path: &Path) -> AppSettingsConfig {
     let Ok(text) = fs::read_to_string(path) else {
@@ -169,7 +178,7 @@ pub fn load_settings_config_or_default(path: &Path) -> AppSettingsConfig {
     };
     let mut parsed = AppSettingsConfig {
         max_steps: raw.max_steps,
-        reasoning_effort: raw.reasoning_effort,
+        default_reasoning_effort: raw.default_reasoning_effort,
         terminal_shell: raw
             .terminal_shell
             .as_deref()

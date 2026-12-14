@@ -14,13 +14,14 @@ use agent_runtime::{
     RevokeWorkspaceTrustInput, RewindPreviewDto, RewindSessionInput, RewindSessionResultDto,
     RuntimeStatusDto, SaveImageAck, SaveImageInput, SaveProviderProfileInput,
     SaveSecurityPolicyInput, SecurityPolicyDto, SendMessageInput, SessionDetailDto, SessionIdInput,
-    SessionSummaryDto, SetActiveModelInput, SetCompactionSettingsInput, SetMaxStepsInput,
-    SetModelFavoriteInput, SetReasoningEffortInput, SetSessionApprovalModeInput,
-    SetSessionWorkspaceInput, SetTerminalShellInput, StartRunAck, StreamSink,
-    SyncProviderModelsInput, SyncProviderModelsResult, TerminalAttachInput, TerminalCloseInput,
-    TerminalCreateInput, TerminalRegistryEventDto, TerminalRegistrySink, TerminalResizeInput,
-    TerminalSessionDto, TerminalShellsDto, TerminalSnapshotDto, TerminalStreamEventDto,
-    TerminalStreamSink, TerminalWriteInput, TestProviderModelInput, TestProviderModelResult,
+    SessionSummaryDto, SetActiveModelInput, SetCompactionSettingsInput, SetDefaultModelPolicyInput,
+    SetDefaultReasoningEffortInput, SetMaxStepsInput, SetModelFavoriteInput,
+    SetReasoningEffortInput, SetSessionApprovalModeInput, SetSessionWorkspaceInput,
+    SetTerminalShellInput, StartRunAck, StreamSink, SyncProviderModelsInput,
+    SyncProviderModelsResult, TerminalAttachInput, TerminalCloseInput, TerminalCreateInput,
+    TerminalRegistryEventDto, TerminalRegistrySink, TerminalResizeInput, TerminalSessionDto,
+    TerminalShellsDto, TerminalSnapshotDto, TerminalStreamEventDto, TerminalStreamSink,
+    TerminalWriteInput, TestProviderModelInput, TestProviderModelResult,
 };
 use tauri::ipc::Channel;
 use tauri::{AppHandle, Manager, Runtime, State};
@@ -142,13 +143,39 @@ pub async fn set_active_model(
     state.set_active_model(input).await
 }
 
-/// 设置或关闭全局思考推理强度（`effort: null` 关闭思考开关，非空为跨协议通用档位）。
+/// 设置或关闭当前运行态思考推理强度（`effort: null` 关闭思考开关，非空为跨协议通用档位；仅更新内存态）。
 #[tauri::command]
 pub async fn set_reasoning_effort(
     state: State<'_, ChatRuntime>,
     input: SetReasoningEffortInput,
 ) -> Result<RuntimeStatusDto, IpcError> {
     state.set_reasoning_effort(input).await
+}
+
+/// 设置持久化默认模型策略（`recent` 或 `manual`，原子落盘 `providers.json`）。
+#[tauri::command]
+pub async fn set_default_model_policy(
+    state: State<'_, ChatRuntime>,
+    input: SetDefaultModelPolicyInput,
+) -> Result<RuntimeStatusDto, IpcError> {
+    state.set_default_model_policy(input).await
+}
+
+/// 设置持久化默认思考推理强度（原子落盘 `settings.json`，不强改当前进行中会话思考等级）。
+#[tauri::command]
+pub async fn set_default_reasoning_effort(
+    state: State<'_, ChatRuntime>,
+    input: SetDefaultReasoningEffortInput,
+) -> Result<RuntimeStatusDto, IpcError> {
+    state.set_default_reasoning_effort(input).await
+}
+
+/// 按当前默认模型策略与默认思考等级重置运行态（供新建对话与空草稿同步调用）。
+#[tauri::command]
+pub async fn apply_chat_defaults(
+    state: State<'_, ChatRuntime>,
+) -> Result<RuntimeStatusDto, IpcError> {
+    state.apply_chat_defaults().await
 }
 
 /// 收藏或取消收藏指定连接配置下的可用模型。

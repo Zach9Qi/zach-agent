@@ -45,12 +45,13 @@ pub use policy::{
     SecurityPolicyDto, WorkspaceExtraDirDto, WorkspaceTrustEntryDto,
 };
 pub use provider::{
-    AuthModeDto, CustomConnectionDto, DeleteProviderProfileInput, ModelRefDto, ProtocolKindDto,
-    ProviderPresetDto, ProviderPresetIdDto, ProviderProfileDto, ReasoningEffortDto,
-    RefreshProviderModelsInput, RuntimeStatusDto, SaveProviderProfileInput, SetActiveModelInput,
-    SetCompactionSettingsInput, SetMaxStepsInput, SetModelFavoriteInput, SetReasoningEffortInput,
-    SyncProviderModelsInput, SyncProviderModelsResult, TestProviderModelInput,
-    TestProviderModelResult,
+    AuthModeDto, CustomConnectionDto, DefaultModelModeDto, DeleteProviderProfileInput, ModelRefDto,
+    ProtocolKindDto, ProviderPresetDto, ProviderPresetIdDto, ProviderProfileDto,
+    ReasoningEffortDto, RefreshProviderModelsInput, RuntimeStatusDto, SaveProviderProfileInput,
+    SetActiveModelInput, SetCompactionSettingsInput, SetDefaultModelPolicyInput,
+    SetDefaultReasoningEffortInput, SetMaxStepsInput, SetModelFavoriteInput,
+    SetReasoningEffortInput, SyncProviderModelsInput, SyncProviderModelsResult,
+    TestProviderModelInput, TestProviderModelResult,
 };
 pub use session::{
     CancelRunAck, CancelRunInput, ChatMessageDto, ChatMessageRoleDto, DeleteSessionAck,

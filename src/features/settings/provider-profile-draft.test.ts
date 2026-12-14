@@ -322,7 +322,6 @@ describe("provider-profile-draft 纯函数", () => {
     };
 
     const presetPayload = buildSaveProfilePayload(presetDraft, {
-      activate: true,
       maxOutputTokens: 16384,
     });
     expect(presetPayload.preset).toBe("anthropic");
@@ -330,6 +329,8 @@ describe("provider-profile-draft 纯函数", () => {
     expect(presetPayload.maxOutputTokens).toBe(16384);
     expect(presetPayload.apiKey).toBe("sk-ant-temp");
     expect(presetPayload.clearApiKey).toBeUndefined();
+    expect("activate" in presetPayload).toBe(false);
+    expect("preferredModel" in presetPayload).toBe(false);
 
     const cleared = buildSaveProfilePayload(presetDraft, { clearApiKey: true });
     expect(cleared.clearApiKey).toBe(true);
@@ -347,7 +348,7 @@ describe("provider-profile-draft 纯函数", () => {
       "chat-gw",
       "deepseek-chat",
     );
-    const customChatOffPayload = buildSaveProfilePayload(customChatOffDraft, { activate: false });
+    const customChatOffPayload = buildSaveProfilePayload(customChatOffDraft, {});
     expect(customChatOffPayload.preset).toBe("custom");
     expect(customChatOffPayload.custom).toEqual({
       protocol: "openai_chat_completions",
@@ -367,7 +368,7 @@ describe("provider-profile-draft 纯函数", () => {
     });
 
     const customChatOnDraft = { ...customChatOffDraft, includeUsage: true };
-    const customChatOnPayload = buildSaveProfilePayload(customChatOnDraft, { activate: false });
+    const customChatOnPayload = buildSaveProfilePayload(customChatOnDraft, {});
     expect(customChatOnPayload.custom).toEqual({
       protocol: "openai_chat_completions",
       baseUrl: "https://gateway.internal.example",
@@ -411,7 +412,7 @@ describe("provider-profile-draft 纯函数", () => {
       ),
       apiKeyInput: "sk-ds-1",
     };
-    const newDeepSeekPayload = buildSaveProfilePayload(newDeepSeekDraft, { activate: true });
+    const newDeepSeekPayload = buildSaveProfilePayload(newDeepSeekDraft, {});
     const savedDeepSeek: ProviderProfileDto = {
       id: newDeepSeekDraft.id,
       name: newDeepSeekDraft.name,

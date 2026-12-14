@@ -306,7 +306,10 @@ describe("ChatWorkspace 键盘交互、流式状态、空态与回底控件", ()
   it("ChatEmptyState 正确区分无连接配置、无可用模型、未配密钥与就绪四态且不硬编码 Anthropic", () => {
     const emptyBase = {
       platform: "windows" as const,
+      defaultModelMode: "recent" as const,
+      defaultModel: null,
       reasoningEffort: null,
+      defaultReasoningEffort: "high" as const,
       supportedReasoningEfforts: UNIVERSAL_EFFORTS,
       maxSteps: null,
       autoCompactEnabled: true,

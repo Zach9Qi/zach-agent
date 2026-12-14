@@ -3,8 +3,8 @@ use std::sync::Arc;
 
 use agent_core::RememberPayload;
 use agent_runtime::{
-    AuthModeDto, ChatRuntime, IpcErrorCode, ReasoningEffortDto, SendMessageInput, SetMaxStepsInput,
-    SetReasoningEffortInput, SetTerminalShellInput, TerminalShellKindDto,
+    AuthModeDto, ChatRuntime, IpcErrorCode, ReasoningEffortDto, SendMessageInput,
+    SetDefaultReasoningEffortInput, SetMaxStepsInput, SetTerminalShellInput, TerminalShellKindDto,
     TerminalShellPreferenceDto, TerminalShellSyntaxDto,
 };
 use serde_json::Value;
@@ -163,7 +163,7 @@ async fn terminal_shell_windows_validation_approval_clearing_and_settings_preser
         .unwrap();
     assert!(!runtime.session_trust().has_any_for_session("sess-a"));
 
-    // 6. 切回 gitBash，再调用 set_max_steps / set_reasoning_effort，settings.json 保留 terminalShell。
+    // 6. 切回 gitBash，再调用 set_max_steps / set_default_reasoning_effort，settings.json 保留 terminalShell。
     runtime
         .set_terminal_shell(SetTerminalShellInput {
             shell: Some(TerminalShellPreferenceDto::GitBash),
@@ -177,7 +177,7 @@ async fn terminal_shell_windows_validation_approval_clearing_and_settings_preser
         .await
         .unwrap();
     runtime
-        .set_reasoning_effort(SetReasoningEffortInput {
+        .set_default_reasoning_effort(SetDefaultReasoningEffortInput {
             effort: Some(ReasoningEffortDto::High),
         })
         .await
@@ -186,7 +186,7 @@ async fn terminal_shell_windows_validation_approval_clearing_and_settings_preser
         serde_json::from_str(&fs::read_to_string(tmp.settings_path()).unwrap()).unwrap();
     assert_eq!(disk_json["terminalShell"], "gitBash");
     assert_eq!(disk_json["maxSteps"], 40);
-    assert_eq!(disk_json["reasoningEffort"], "high");
+    assert_eq!(disk_json["defaultReasoningEffort"], "high");
 }
 
 #[tokio::test]
@@ -210,7 +210,7 @@ async fn terminal_shell_uninstall_fallback_and_auto_reset_preserve_session_rules
     let runtime = ChatRuntime::with_components(tmp.config_dir(), creds, no_proxy_client())
         .unwrap()
         .with_shell_probe(Arc::clone(&probe) as Arc<dyn ShellProbe>);
-    let mut prof = custom_anthropic_profile_input(
+    let prof = custom_anthropic_profile_input(
         "ant-shell",
         "Anthropic Shell",
         base_url,
@@ -219,8 +219,6 @@ async fn terminal_shell_uninstall_fallback_and_auto_reset_preserve_session_rules
         &[],
         Some("sk-ant-shell-key"),
     );
-    prof.activate = Some(true);
-    prof.preferred_model = Some("claude-sonnet-4-5".into());
     runtime.save_provider_profile(prof).await.unwrap();
     runtime
         .set_terminal_shell(SetTerminalShellInput {

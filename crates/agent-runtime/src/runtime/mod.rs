@@ -9,6 +9,7 @@ mod approval_flow;
 mod compact_ops;
 mod context_support;
 mod cost_support;
+mod default_model_ops;
 mod image_export;
 mod image_hydration;
 mod image_intake;

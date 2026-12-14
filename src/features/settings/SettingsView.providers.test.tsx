@@ -38,7 +38,8 @@ describe("SettingsView 服务商连接配置弹窗与高级参数", () => {
     await user.click(within(dialog).getByRole("button", { name: /^claude-custom-preview/ }));
     await user.click(within(dialog).getByRole("button", { name: "保存配置" }));
     expect("apiKey" in (submitted[0] ?? {})).toBe(false);
-    expect(submitted[0]?.preferredModel).toBe("claude-custom-preview");
+    expect("activate" in (submitted[0] ?? {})).toBe(false);
+    expect("preferredModel" in (submitted[0] ?? {})).toBe(false);
     expect(onRefreshModels).not.toHaveBeenCalled();
 
     await user.click(screen.getByRole("button", { name: "编辑 Anthropic 官方" }));
