@@ -1,6 +1,6 @@
 //! 水平衡（water-filling）文本预算分配与 UTF-8 安全截断兜底。
 
-use agent_core::{ContentBlock, Message, ToolDefinition, ToolResultContent};
+use agent_core::{ContentBlock, Message, SystemPrompt, ToolDefinition, ToolResultContent};
 
 use crate::estimate::{
     ImageTokenContext, estimate_request_tokens_for, estimate_text_tokens,
@@ -68,7 +68,7 @@ fn truncate_text_to_token_budget(text: &str, max_tokens: u64, preserve_non_empty
 pub(super) fn try_truncate_latest_group_tool_results(
     anchor_user: &Message,
     mut latest_group: Vec<Message>,
-    system: Option<&str>,
+    system: Option<&SystemPrompt>,
     tools: &[ToolDefinition],
     input_budget: u64,
     img_ctx: Option<ImageTokenContext<'_>>,
@@ -143,7 +143,7 @@ pub(super) fn try_truncate_latest_group_tool_results(
 
 pub(super) fn truncate_anchor_user_to_budget(
     mut anchor_user: Message,
-    system: Option<&str>,
+    system: Option<&SystemPrompt>,
     tools: &[ToolDefinition],
     input_budget: u64,
     img_ctx: Option<ImageTokenContext<'_>>,

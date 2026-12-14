@@ -244,6 +244,7 @@ async fn seed_two_turn_session(runtime: &ChatRuntime, sid: &str, model: &str) {
             model: Some(model.into()),
             workspace_root: None,
             approval_mode: agent_core::ApprovalMode::default(),
+            preset_id: None,
             created_at_ms: 1_000,
             updated_at_ms: 2_000,
         })
@@ -950,6 +951,7 @@ async fn compact_session_validates_inputs_handles_compacted_skipped_and_hooks() 
             model: Some("claude-sonnet-4-5".into()),
             workspace_root: None,
             approval_mode: agent_core::ApprovalMode::default(),
+            preset_id: None,
             created_at_ms: 1_000,
             updated_at_ms: 1_100,
         })
@@ -1076,6 +1078,7 @@ async fn compact_session_rejects_missing_and_blank_api_keys_without_occupying_sl
             model: Some("claude-sonnet-4-5".into()),
             workspace_root: None,
             approval_mode: agent_core::ApprovalMode::default(),
+            preset_id: None,
             created_at_ms: 1_000,
             updated_at_ms: 1_100,
         })
@@ -1994,6 +1997,7 @@ async fn auto_compaction_turn_streams_post_model_exact_with_summary_breakdown_ma
             model: Some("gpt-4o".into()),
             workspace_root: None,
             approval_mode: agent_core::ApprovalMode::AutoEdit,
+            preset_id: None,
             created_at_ms: 1_000,
             updated_at_ms: 2_000,
         })

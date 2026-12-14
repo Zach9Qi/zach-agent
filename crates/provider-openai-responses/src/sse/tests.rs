@@ -6,7 +6,7 @@ use std::collections::VecDeque;
 use agent_core::{
     ContentBlock, CoreError, ImageSource, Message, ModelRequest, ModelStreamEvent, PartialUsage,
     ProtocolKind, ReasoningConfig, ReasoningEffort, ReasoningOpaque, ResponseAccumulator, Role,
-    SecretString, StopReason, StreamBlockDelta, StreamBlockKind, ToolResultContent,
+    SecretString, StopReason, StreamBlockDelta, StreamBlockKind, SystemPrompt, ToolResultContent,
 };
 use provider_common::{CONTEXT_LENGTH_EXCEEDED_CODE, SseEventDecoder};
 use serde::Deserialize;
@@ -202,7 +202,7 @@ fn decodes_real_shape_fixture_byte_by_byte_with_crlf_and_roundtrips_followup_req
     // 无损重编码为下一轮请求，并与夹具快照精确对比
     let followup = ModelRequest {
         model: "o4-mini-2025-04-16".into(),
-        system: Some("你是桌面开发助手".into()),
+        system: Some(SystemPrompt::from_plain("你是桌面开发助手")),
         messages: vec![
             Message {
                 role: Role::User,

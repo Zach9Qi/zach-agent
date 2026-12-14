@@ -16,8 +16,27 @@ pub struct SessionRecord {
     pub workspace_root: Option<String>,
     #[serde(default)]
     pub approval_mode: ApprovalMode,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub preset_id: Option<String>,
     pub created_at_ms: i64,
     pub updated_at_ms: i64,
+}
+
+/// 校验可选角色预设 ID：允许 `None`，`Some` 不得为空/纯空白或包含控制字符（含 `\0`）。
+pub fn validate_optional_preset_id(preset_id: Option<&str>) -> Result<(), crate::CoreError> {
+    if let Some(id) = preset_id {
+        if id.trim().is_empty() {
+            return Err(crate::CoreError::InvalidInput {
+                message: "preset_id 不能为空或纯空白".into(),
+            });
+        }
+        if id.chars().any(char::is_control) {
+            return Err(crate::CoreError::InvalidInput {
+                message: "preset_id 不能包含控制字符".into(),
+            });
+        }
+    }
+    Ok(())
 }
 
 /// 持久化消息记录（承载协议无关 IR）。

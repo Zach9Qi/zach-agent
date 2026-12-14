@@ -7,8 +7,8 @@ use std::sync::Arc;
 use agent_core::{
     AgentRuntime, BoxFuture, CancelSource, ContentBlock, CoreError, CredentialStore, Message,
     ModelProvider, ModelRequest, ProtocolKind, ReasoningConfig, ReasoningEffort, ReasoningOpaque,
-    ResponseAccumulator, Role, RunOutcome, StopReason, Tool, ToolCallContext, ToolDefinition,
-    ToolOutput, ToolResultContent, TurnRequest,
+    ResponseAccumulator, Role, RunOutcome, StopReason, SystemPrompt, Tool, ToolCallContext,
+    ToolDefinition, ToolOutput, ToolResultContent, TurnRequest,
 };
 use provider_anthropic::{ANTHROPIC_VERSION, AnthropicConfig, AnthropicProvider, AuthMode};
 use provider_common::test_support::{
@@ -20,7 +20,7 @@ use serde_json::{Value, json};
 fn sample_request() -> ModelRequest {
     ModelRequest {
         model: "claude-sonnet-4-5-20250929".into(),
-        system: Some("你是桌面开发助手".into()),
+        system: Some(SystemPrompt::from_plain("你是桌面开发助手")),
         messages: vec![
             Message {
                 role: Role::User,

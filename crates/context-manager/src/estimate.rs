@@ -3,7 +3,7 @@
 pub use agent_core::estimate_text_tokens;
 use agent_core::{
     ContentBlock, ContextTokenBreakdown, DEFAULT_OUTBOUND_IMAGE_MAX_DIM, Message, ProtocolKind,
-    ReasoningOpaque, Role, ToolDefinition, ToolImageRef, ToolResultContent,
+    ReasoningOpaque, Role, SystemPrompt, ToolDefinition, ToolImageRef, ToolResultContent,
     compute_outbound_image_dimensions, outbound_image_max_edge, tokens_from_char_counts,
 };
 use serde_json::Value;
@@ -301,10 +301,11 @@ fn estimate_message_module_tokens(
     (conv, tool_io, media)
 }
 
-pub(crate) fn estimate_system_tokens(system: Option<&str>) -> u64 {
+pub(crate) fn estimate_system_tokens(system: Option<&SystemPrompt>) -> u64 {
     match system {
-        Some(text) if !text.is_empty() => {
-            SYSTEM_OVERHEAD_TOKENS.saturating_add(estimate_text_tokens(text))
+        Some(prompt) if !prompt.is_empty() => {
+            let flattened = prompt.flatten_text();
+            SYSTEM_OVERHEAD_TOKENS.saturating_add(estimate_text_tokens(&flattened))
         }
         _ => 0,
     }
@@ -356,7 +357,7 @@ pub(crate) fn estimate_messages_tokens_for(
 /// 估算整次模型输入请求（含 `system`、`tools` 与 `messages`）的 Token 数（无协议上下文时图片按兜底常量计）。
 #[must_use]
 pub fn estimate_request_tokens(
-    system: Option<&str>,
+    system: Option<&SystemPrompt>,
     tools: &[ToolDefinition],
     messages: &[Message],
 ) -> u64 {
@@ -366,7 +367,7 @@ pub fn estimate_request_tokens(
 /// 在指定协议与模型上下文中估算整次模型输入请求的 Token 数。
 #[must_use]
 pub fn estimate_request_tokens_for(
-    system: Option<&str>,
+    system: Option<&SystemPrompt>,
     tools: &[ToolDefinition],
     messages: &[Message],
     img_ctx: Option<ImageTokenContext<'_>>,
@@ -380,7 +381,7 @@ pub fn estimate_request_tokens_for(
 /// 计算 `Estimated` 模式下的六模块估算分布：
 /// 无消息时不额外分摊请求头；有消息时 6 项总和精确对齐 `estimate_request_tokens_for`，且不污染原本为 0 的模块。
 pub(crate) fn compute_estimated_breakdown(
-    system: Option<&str>,
+    system: Option<&SystemPrompt>,
     tools: &[ToolDefinition],
     messages: &[Message],
     has_leading_summary: bool,

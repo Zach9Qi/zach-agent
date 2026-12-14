@@ -3,7 +3,7 @@
 use serde::{Deserialize, Serialize};
 
 use crate::error::CoreError;
-use crate::ir::{ProtocolKind, TokenUsage, ToolDefinition};
+use crate::ir::{ProtocolKind, SystemPrompt, TokenUsage, ToolDefinition};
 use crate::records::StoredMessage;
 
 /// 上下文压缩的触发来源。
@@ -163,13 +163,14 @@ pub struct ContextTelemetry {
     pub applied_hard_truncate: bool,
 }
 
-/// 计算单步模型请求上下文配置指纹（覆盖协议、系统指令与完整工具定义，128 位 FNV-1a 十六进制串）。
+/// 计算单步模型请求上下文配置指纹（覆盖协议、三段系统提示与完整工具定义，128 位 FNV-1a 十六进制串）。
 ///
-/// 用于跨轮与刷新时校验协议、工作区工具集或系统指令是否发生变化，变化时立即失效旧用量锚点。
+/// 用于跨轮与刷新时校验协议、工作区工具集或系统提示三段是否发生变化，变化时立即失效旧用量锚点；
+/// `SystemPrompt.cache_key` 仅用于协议缓存路由，不参与指纹计算。
 #[must_use]
 pub fn compute_context_fingerprint(
     protocol: ProtocolKind,
-    system: Option<&str>,
+    system: Option<&SystemPrompt>,
     tools: &[ToolDefinition],
 ) -> String {
     const FNV_OFFSET_BASIS_128: u128 = 0x6c62_272e_07bb_0142_62b8_2175_6295_c58d;
@@ -195,10 +196,22 @@ pub fn compute_context_fingerprint(
     };
     update_len_prefixed(&mut hash, protocol_tag.as_bytes());
 
-    match system {
-        Some(text) => {
+    match system.filter(|prompt| !prompt.is_empty()) {
+        Some(prompt) => {
             update_bytes(&mut hash, &[1]);
-            update_len_prefixed(&mut hash, text.as_bytes());
+            for segment in [
+                prompt.static_text(),
+                prompt.session_text(),
+                prompt.dynamic_text(),
+            ] {
+                match segment {
+                    Some(text) => {
+                        update_bytes(&mut hash, &[1]);
+                        update_len_prefixed(&mut hash, text.as_bytes());
+                    }
+                    None => update_bytes(&mut hash, &[0]),
+                }
+            }
         }
         None => update_bytes(&mut hash, &[0]),
     }
@@ -227,7 +240,7 @@ pub struct CompactionRequest {
     pub protocol: ProtocolKind,
     pub model: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub system: Option<String>,
+    pub system: Option<SystemPrompt>,
     pub history: Vec<StoredMessage>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub tools: Vec<ToolDefinition>,

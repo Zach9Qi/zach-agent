@@ -21,12 +21,13 @@ use agent_core::{
     ModelStreamEvent, PartialUsage, PathAccessKind, PreparedContext, ProtocolKind, ReasoningConfig,
     ReasoningEffort, ReasoningOpaque, RememberOption, RememberPayload, RememberScope, Role,
     RunOutcome, RunResult, SecretString, SessionRecord, ShellKind, StopReason, Storage,
-    StoredMessage, StreamBlockDelta, StreamBlockKind, TokenUsage, Tool, ToolCallContext,
-    ToolCapability, ToolDefinition, ToolHookDecision, ToolImageRef, ToolOutput, ToolResultContent,
-    TraceEntry, TraceStepStatus, TraceToolRecord, TraceToolStatus, TurnOutcomeRecord,
-    decode_base64_strict, encode_base64, is_valid_sha256_hex, message_contains_inline_base64,
-    tool_output_contains_inline_base64, validate_no_inline_base64_messages,
-    validate_no_inline_base64_traces,
+    StoredMessage, StreamBlockDelta, StreamBlockKind, SystemPrompt, TokenUsage, Tool,
+    ToolCallContext, ToolCapability, ToolDefinition, ToolHookDecision, ToolImageRef, ToolOutput,
+    ToolResultContent, TraceEntry, TraceStepStatus, TraceToolRecord, TraceToolStatus,
+    TurnOutcomeRecord, decode_base64_strict, encode_base64, is_valid_sha256_hex,
+    message_contains_inline_base64, tool_output_contains_inline_base64,
+    validate_no_inline_base64_messages, validate_no_inline_base64_traces,
+    validate_optional_preset_id,
 };
 use serde::Serialize;
 use serde::de::DeserializeOwned;
@@ -61,7 +62,7 @@ fn sample_full_usage() -> TokenUsage {
 fn sample_multimodal_request() -> ModelRequest {
     ModelRequest {
         model: "claude-sonnet-4-5".into(),
-        system: Some("你是桌面开发助手".into()),
+        system: Some(SystemPrompt::from_plain("你是桌面开发助手")),
         messages: vec![
             Message {
                 role: Role::User,
@@ -684,22 +685,25 @@ fn ir_roundtrip_covers_file_snapshots_outcomes_and_storage_records() {
         model: Some("claude-sonnet-4-5".into()),
         workspace_root: Some("/tmp/workspace".into()),
         approval_mode: ApprovalMode::FullAuto,
+        preset_id: Some("code-assistant".into()),
         created_at_ms: 1_700_000_000_000,
         updated_at_ms: 1_700_000_005_000,
     };
     assert_json_roundtrip(&session);
-    // workspace_root 为 None 时序列化必须省略该字段，反序列化缺省回落 None。
+    // workspace_root 与 preset_id 为 None 时序列化必须省略该字段，反序列化缺省回落 None。
     let session_no_ws = SessionRecord {
         id: "sess_2".into(),
         title: "纯对话".into(),
         model: None,
         workspace_root: None,
         approval_mode: ApprovalMode::AutoEdit,
+        preset_id: None,
         created_at_ms: 1_700_000_000_000,
         updated_at_ms: 1_700_000_000_000,
     };
     let no_ws_val = serde_json::to_value(&session_no_ws).unwrap();
     assert!(no_ws_val.get("workspace_root").is_none());
+    assert!(no_ws_val.get("preset_id").is_none());
     assert_json_roundtrip(&session_no_ws);
 
     let stored = StoredMessage {
@@ -1206,7 +1210,7 @@ fn spi_provider_context_hook_tool_and_approval_traits_are_dyn_compatible() {
     // Context + Hook 默认 no-op + ModelProvider + Tool + ApprovalHandler 动态分发
     let mut request = ModelRequest {
         model: "claude-sonnet-4-5".into(),
-        system: Some("sys".into()),
+        system: Some(SystemPrompt::from_plain("sys")),
         messages: vec![Message {
             role: Role::User,
             content: vec![ContentBlock::Text {
@@ -1362,6 +1366,7 @@ fn spi_storage_dyn_contract_covers_crud_rename_and_workspace_updates() {
         model: None,
         workspace_root: None,
         approval_mode: ApprovalMode::AutoEdit,
+        preset_id: None,
         created_at_ms: 1,
         updated_at_ms: 2,
     };
@@ -1506,6 +1511,7 @@ fn spi_storage_dyn_contract_covers_turn_outcomes_cascade_delete_and_noop() {
         model: None,
         workspace_root: None,
         approval_mode: ApprovalMode::AutoEdit,
+        preset_id: None,
         created_at_ms: 1,
         updated_at_ms: 2,
     };
@@ -1613,6 +1619,7 @@ fn spi_storage_default_cost_aggregation_covers_none_zero_and_compactions() {
         model: None,
         workspace_root: None,
         approval_mode: ApprovalMode::AutoEdit,
+        preset_id: None,
         created_at_ms: 1,
         updated_at_ms: 1,
     };
@@ -2028,11 +2035,12 @@ fn compaction_ir_roundtrip_and_validation() {
             std::slice::from_ref(&tool_a)
         )
     );
+    let sys_plain = SystemPrompt::from_plain("sys");
     assert_ne!(
         fp1,
         agent_core::compute_context_fingerprint(
             ProtocolKind::AnthropicMessages,
-            Some("sys"),
+            Some(&sys_plain),
             std::slice::from_ref(&tool_a)
         )
     );
@@ -2480,6 +2488,13 @@ fn storage_spi_attachment_defaults_fail_explicitly_and_noop_storage_overrides() 
             m: agent_core::ApprovalMode,
         ) -> BoxFuture<'a, Result<Option<SessionRecord>, CoreError>> {
             self.0.update_session_approval_mode(id, m)
+        }
+        fn update_session_preset<'a>(
+            &'a self,
+            id: &'a str,
+            preset_id: Option<&'a str>,
+        ) -> BoxFuture<'a, Result<Option<SessionRecord>, CoreError>> {
+            self.0.update_session_preset(id, preset_id)
         }
         fn delete_session<'a>(&'a self, id: &'a str) -> BoxFuture<'a, Result<bool, CoreError>> {
             self.0.delete_session(id)
@@ -3141,5 +3156,230 @@ fn outbound_image_dimensions_align_known_models_and_conservatively_default_unkno
             "claude-opus-4-7"
         ),
         (0, 100)
+    );
+}
+
+#[test]
+fn system_prompt_flatten_empty_roundtrip_and_segmented_fingerprint_invariants() {
+    // 1. 空态与空白过滤不变量（cache_key 不影响 is_empty() 与 flatten_text()）
+    let empty = SystemPrompt::default();
+    assert!(empty.is_empty());
+    assert_eq!(empty.flatten_text(), "");
+    assert_eq!(empty.static_text(), None);
+    assert_eq!(empty.session_text(), None);
+    assert_eq!(empty.dynamic_text(), None);
+    assert_eq!(empty.normalized_cache_key(), None);
+    assert_eq!(serde_json::to_value(&empty).unwrap(), json!({}));
+    assert_json_roundtrip(&empty);
+
+    assert!(SystemPrompt::from_plain("").is_empty());
+    assert!(SystemPrompt::from_plain("   \t\n ").is_empty());
+    let plain = SystemPrompt::from_plain("L0 kernel");
+    assert!(!plain.is_empty());
+    assert_eq!(plain.static_blocks, vec!["L0 kernel"]);
+    assert!(plain.session_blocks.is_empty());
+    assert!(plain.dynamic_tail.is_empty());
+    assert_eq!(plain.flatten_text(), "L0 kernel");
+
+    let blank_only_with_key = SystemPrompt {
+        static_blocks: vec!["".into(), "   \t ".into()],
+        session_blocks: vec!["\n\n".into()],
+        dynamic_tail: vec!["  ".into()],
+        cache_key: Some("  key-only  ".into()),
+    };
+    assert!(blank_only_with_key.is_empty());
+    assert_eq!(blank_only_with_key.flatten_text(), "");
+    assert_eq!(blank_only_with_key.normalized_cache_key(), Some("key-only"));
+
+    // 2. 三段顺序与空白块过滤确定性拼接
+    let full = SystemPrompt {
+        static_blocks: vec!["  ".into(), "S0".into(), "".into(), "S1".into()],
+        session_blocks: vec!["M0".into(), "\t".into(), "M1".into()],
+        dynamic_tail: vec!["D0".into(), "   ".into()],
+        cache_key: Some("cache-key-1".into()),
+    };
+    assert!(!full.is_empty());
+    assert_eq!(full.static_text().as_deref(), Some("S0\n\nS1"));
+    assert_eq!(full.session_text().as_deref(), Some("M0\n\nM1"));
+    assert_eq!(full.dynamic_text().as_deref(), Some("D0"));
+    assert_eq!(full.flatten_text(), "S0\n\nS1\n\nM0\n\nM1\n\nD0");
+    assert_json_roundtrip(&full);
+
+    // 3. compute_context_fingerprint 段边界分隔与 cache_key 无关性
+    let split_a_b = SystemPrompt {
+        static_blocks: vec!["a".into()],
+        session_blocks: vec!["b".into()],
+        dynamic_tail: Vec::new(),
+        cache_key: None,
+    };
+    let merged_ab_in_static = SystemPrompt {
+        static_blocks: vec!["a\n\nb".into()],
+        session_blocks: Vec::new(),
+        dynamic_tail: Vec::new(),
+        cache_key: None,
+    };
+    let split_static_dynamic = SystemPrompt {
+        static_blocks: vec!["a".into()],
+        session_blocks: Vec::new(),
+        dynamic_tail: vec!["b".into()],
+        cache_key: None,
+    };
+    let split_session_dynamic = SystemPrompt {
+        static_blocks: Vec::new(),
+        session_blocks: vec!["a".into()],
+        dynamic_tail: vec!["b".into()],
+        cache_key: None,
+    };
+    assert_eq!(split_a_b.flatten_text(), merged_ab_in_static.flatten_text());
+    assert_eq!(
+        split_a_b.flatten_text(),
+        split_static_dynamic.flatten_text()
+    );
+    assert_eq!(
+        split_a_b.flatten_text(),
+        split_session_dynamic.flatten_text()
+    );
+
+    let fp_a_b = agent_core::compute_context_fingerprint(
+        ProtocolKind::AnthropicMessages,
+        Some(&split_a_b),
+        &[],
+    );
+    let fp_merged = agent_core::compute_context_fingerprint(
+        ProtocolKind::AnthropicMessages,
+        Some(&merged_ab_in_static),
+        &[],
+    );
+    let fp_sd = agent_core::compute_context_fingerprint(
+        ProtocolKind::AnthropicMessages,
+        Some(&split_static_dynamic),
+        &[],
+    );
+    let fp_md = agent_core::compute_context_fingerprint(
+        ProtocolKind::AnthropicMessages,
+        Some(&split_session_dynamic),
+        &[],
+    );
+    assert_ne!(fp_a_b, fp_merged, "跨段切分不同必须产生不同指纹");
+    assert_ne!(fp_a_b, fp_sd);
+    assert_ne!(fp_a_b, fp_md);
+    assert_ne!(fp_merged, fp_sd);
+    assert_ne!(fp_sd, fp_md);
+
+    // 仅变更 cache_key 或增删空白块不得改变指纹
+    let with_key_1 = SystemPrompt {
+        static_blocks: vec!["  ".into(), "a".into()],
+        session_blocks: vec!["b".into(), "".into()],
+        dynamic_tail: vec!["\n".into()],
+        cache_key: Some("route-1".into()),
+    };
+    let with_key_2 = SystemPrompt {
+        cache_key: Some("route-2".into()),
+        ..split_a_b.clone()
+    };
+    assert_eq!(
+        fp_a_b,
+        agent_core::compute_context_fingerprint(
+            ProtocolKind::AnthropicMessages,
+            Some(&with_key_1),
+            &[]
+        )
+    );
+    assert_eq!(
+        fp_a_b,
+        agent_core::compute_context_fingerprint(
+            ProtocolKind::AnthropicMessages,
+            Some(&with_key_2),
+            &[]
+        )
+    );
+
+    // 全空 SystemPrompt（无论是否带 cache_key）与 None 指纹等价
+    let fp_none =
+        agent_core::compute_context_fingerprint(ProtocolKind::AnthropicMessages, None, &[]);
+    assert_eq!(
+        fp_none,
+        agent_core::compute_context_fingerprint(ProtocolKind::AnthropicMessages, Some(&empty), &[])
+    );
+    assert_eq!(
+        fp_none,
+        agent_core::compute_context_fingerprint(
+            ProtocolKind::AnthropicMessages,
+            Some(&blank_only_with_key),
+            &[]
+        )
+    );
+}
+
+#[test]
+fn validate_optional_preset_id_and_storage_update_session_preset_contract() {
+    assert!(validate_optional_preset_id(None).is_ok());
+    assert!(validate_optional_preset_id(Some("code-assistant")).is_ok());
+    for bad in [
+        "",
+        "   ",
+        "\t",
+        "bad\0id",
+        "line\nbreak",
+        "cr\rchar",
+        "ctrl\x1f",
+    ] {
+        assert!(
+            matches!(
+                validate_optional_preset_id(Some(bad)),
+                Err(CoreError::InvalidInput { .. })
+            ),
+            "非法 preset_id 必须拒绝：{bad:?}"
+        );
+    }
+
+    let storage: Arc<dyn Storage> = RecordingStorage::new();
+    let rec = SessionRecord {
+        id: "s-preset".into(),
+        title: "预设测试".into(),
+        model: None,
+        workspace_root: None,
+        approval_mode: ApprovalMode::AutoEdit,
+        preset_id: None,
+        created_at_ms: 100,
+        updated_at_ms: 200,
+    };
+    block_on_with_timeout(storage.create_session(rec), Duration::from_secs(1)).unwrap();
+
+    let updated = block_on_with_timeout(
+        storage.update_session_preset("s-preset", Some("code-assistant")),
+        Duration::from_secs(1),
+    )
+    .unwrap()
+    .expect("应返回更新后的会话");
+    assert_eq!(updated.preset_id.as_deref(), Some("code-assistant"));
+    assert_eq!(updated.updated_at_ms, 200, "更新预设不得修改 updated_at_ms");
+
+    let cleared = block_on_with_timeout(
+        storage.update_session_preset("s-preset", None),
+        Duration::from_secs(1),
+    )
+    .unwrap()
+    .expect("清空预设应返回更新后的会话");
+    assert_eq!(cleared.preset_id, None);
+    assert_eq!(cleared.updated_at_ms, 200);
+
+    assert_eq!(
+        block_on_with_timeout(
+            storage.update_session_preset("missing", Some("code-assistant")),
+            Duration::from_secs(1),
+        )
+        .unwrap(),
+        None
+    );
+
+    let noop: Arc<dyn Storage> = Arc::new(agent_core::NoopStorage);
+    assert_eq!(
+        block_on_with_timeout(
+            noop.update_session_preset("s-preset", Some("code-assistant")),
+            Duration::from_secs(1),
+        )
+        .unwrap(),
+        None
     );
 }

@@ -82,6 +82,7 @@ pub(super) fn plain_session() -> SessionRecord {
         created_at_ms: 0,
         updated_at_ms: 0,
         approval_mode: Default::default(),
+        preset_id: None,
     }
 }
 

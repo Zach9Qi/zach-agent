@@ -171,7 +171,7 @@ impl Context for SystemPromptContext {
         let system = self.system.clone();
         Box::pin(async move {
             let mut prepared = self.inner.prepare(input).await?;
-            prepared.system = Some(system);
+            prepared.system = Some(agent_core::SystemPrompt::from_plain(system));
             Ok(prepared)
         })
     }

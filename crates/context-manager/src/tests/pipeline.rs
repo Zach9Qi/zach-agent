@@ -11,8 +11,8 @@ use agent_core::{
     CompactionTriggerKind, ContentBlock, Context, ContextInput, ContextUsageSource, CoreError,
     ImageSource, LastStepUsage, Message, ModelProvider, ModelRequest, ModelStream,
     ModelStreamEvent, PartialUsage, PostModelContextInput, ProtocolKind, Role, StopReason,
-    StoredMessage, StreamBlockDelta, StreamBlockKind, TokenUsage, ToolDefinition, ToolImageRef,
-    ToolResultContent,
+    StoredMessage, StreamBlockDelta, StreamBlockKind, SystemPrompt, TokenUsage, ToolDefinition,
+    ToolImageRef, ToolResultContent,
 };
 use futures_core::Stream;
 use serde_json::json;
@@ -228,7 +228,7 @@ fn layer0_waterline_populates_breakdown_exact_plus_delta_and_threshold_clamping(
             session_id: "s1".into(),
             protocol: ProtocolKind::AnthropicMessages,
             model: "claude-sonnet-4-5".into(),
-            system: Some("系统提示".into()),
+            system: Some(SystemPrompt::from_plain("系统提示")),
             history: history.clone(),
             tools: sample_tools(),
             latest_compaction: Some(cp.clone()),
@@ -271,7 +271,7 @@ fn layer0_waterline_populates_breakdown_exact_plus_delta_and_threshold_clamping(
             session_id: "s1".into(),
             protocol: ProtocolKind::AnthropicMessages,
             model: "claude-sonnet-4-5".into(),
-            system: Some("系统提示".into()),
+            system: Some(SystemPrompt::from_plain("系统提示")),
             history: history.clone(),
             tools: sample_tools(),
             latest_compaction: Some(cp.clone()),
@@ -374,7 +374,7 @@ fn layer0_exact_plus_delta_caps_breakdown_on_tiny_last_usage() {
             session_id: "s1".into(),
             protocol: ProtocolKind::AnthropicMessages,
             model: "claude-sonnet-4-5".into(),
-            system: Some("A".repeat(400)),
+            system: Some(SystemPrompt::from_plain("A".repeat(400))),
             history: vec![stored(0, user_text("hi"))],
             tools: sample_tools(),
             latest_compaction: None,
@@ -556,7 +556,12 @@ fn layer2_compact_splits_turns_merges_inventory_disables_tools_and_supports_shor
             session_id: "s1".into(),
             protocol: ProtocolKind::AnthropicMessages,
             model: "claude-sonnet-4-5".into(),
-            system: Some("sys".into()),
+            system: Some(SystemPrompt {
+                static_blocks: vec!["L0-sys".into()],
+                session_blocks: vec!["L1-preset".into()],
+                dynamic_tail: vec!["2026-12-14".into()],
+                cache_key: Some("k".into()),
+            }),
             history: history.clone(),
             tools: sample_tools(),
             latest_compaction: Some(prev_cp.clone()),
@@ -587,6 +592,12 @@ fn layer2_compact_splits_turns_merges_inventory_disables_tools_and_supports_shor
     assert_eq!(reqs.len(), 1);
     assert!(reqs[0].tools.is_empty(), "摘要调用禁工具");
     assert_eq!(reqs[0].reasoning, None, "摘要调用关闭推理");
+    let summary_sys = reqs[0].system.as_ref().expect("摘要调用必须携带系统提示词");
+    assert_eq!(summary_sys.static_blocks.len(), 1);
+    assert!(summary_sys.session_blocks.is_empty());
+    assert!(summary_sys.dynamic_tail.is_empty());
+    assert_eq!(summary_sys.cache_key, None);
+    assert!(record.details.tokens_before > record.details.tokens_after);
     let req_json = serde_json::to_string(&reqs[0]).expect("serialize");
     assert!(req_json.contains("前序摘要"));
     assert!(req_json.contains("保留 API 契约"));
@@ -721,7 +732,7 @@ fn layer2_compact_respects_cancel_and_pretruncates_giant_transcript() {
     .expect("产出检查点");
     assert_eq!(rec.summary_text, "compact summary");
     let sent = &ok_provider.requests()[0];
-    assert!(estimate_request_tokens(sent.system.as_deref(), &sent.tools, &sent.messages) <= 1_500);
+    assert!(estimate_request_tokens(sent.system.as_ref(), &sent.tools, &sent.messages) <= 1_500);
 }
 
 #[test]
@@ -1216,7 +1227,11 @@ fn layer2_compact_formats_image_ref_markers_and_prompts_retention() {
     assert_eq!(record.anchor_turn_seq, 2);
     let reqs = provider.requests();
     assert_eq!(reqs.len(), 1);
-    let system_prompt = reqs[0].system.as_deref().unwrap_or_default();
+    let system_prompt = reqs[0]
+        .system
+        .as_ref()
+        .map(SystemPrompt::flatten_text)
+        .unwrap_or_default();
     assert!(
         !system_prompt.contains("[Image #N | filename]") && !system_prompt.contains("回注"),
         "摘要系统提示词不应包含跨轮 #N 回注与文件名指令: {system_prompt}"
@@ -1452,7 +1467,7 @@ fn observe_step_usage_emits_exact_six_module_telemetry_and_preserves_unpaired_to
             session_id: "s-post-exact".into(),
             protocol: ProtocolKind::AnthropicMessages,
             model: "claude-sonnet-4-5".into(),
-            system: Some("你是严谨的工程师".into()),
+            system: Some(SystemPrompt::from_plain("你是严谨的工程师")),
             history: vec![stored(2, user_text("帮我看看 Cargo.toml"))],
             tools: vec![tool_def.clone()],
             latest_compaction: Some(cp),

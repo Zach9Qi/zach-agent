@@ -29,7 +29,7 @@ use agent_core::{
     ApprovalMode, AttachmentBlob, AttachmentCleanupReport, AttachmentMessageBuilder, BoxFuture,
     CompactionRecord, CoreError, FileSnapshotRecord, NewAttachment, SessionAttachmentRecord,
     SessionRecord, Storage, StoredMessage, ToolOutput, TraceEntry, TurnOutcomeRecord,
-    UserAttachmentInput,
+    UserAttachmentInput, validate_optional_preset_id,
 };
 use rusqlite::Connection;
 use serde_json::Value;
@@ -46,7 +46,8 @@ use crate::costs::{load_all_session_costs_micro_usd_sync, load_session_cost_micr
 use crate::messages::{append_messages_sync, load_messages_sync, prepare_messages_batch};
 use crate::sessions::{
     create_session_sync, delete_session_sync, get_session_sync, list_sessions_sync,
-    rename_session_sync, update_session_approval_mode_sync, update_session_workspace_sync,
+    rename_session_sync, update_session_approval_mode_sync, update_session_preset_sync,
+    update_session_workspace_sync,
 };
 use crate::snapshots::{
     append_file_snapshots_sync, load_file_snapshots_from_sync, prepare_snapshots_batch,
@@ -185,6 +186,7 @@ impl Storage for SqliteStorage {
         Box::pin(async move {
             validate_non_empty("session.id", &session.id)?;
             validate_optional_workspace_root(session.workspace_root.as_deref())?;
+            validate_optional_preset_id(session.preset_id.as_deref())?;
             self.run_blocking("create_session", move |conn| {
                 create_session_sync(conn, &session)
             })
@@ -330,6 +332,23 @@ impl Storage for SqliteStorage {
             let sid = session_id.to_owned();
             self.run_blocking("update_session_approval_mode", move |conn| {
                 update_session_approval_mode_sync(conn, &sid, mode)
+            })
+            .await
+        })
+    }
+
+    fn update_session_preset<'a>(
+        &'a self,
+        session_id: &'a str,
+        preset_id: Option<&'a str>,
+    ) -> BoxFuture<'a, Result<Option<SessionRecord>, CoreError>> {
+        Box::pin(async move {
+            validate_non_empty("session_id", session_id)?;
+            validate_optional_preset_id(preset_id)?;
+            let sid = session_id.to_owned();
+            let preset = preset_id.map(str::to_owned);
+            self.run_blocking("update_session_preset", move |conn| {
+                update_session_preset_sync(conn, &sid, preset.as_deref())
             })
             .await
         })

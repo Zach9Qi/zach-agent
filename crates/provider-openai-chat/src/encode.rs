@@ -2,7 +2,7 @@
 
 use agent_core::{
     ContentBlock, CoreError, ImageSource, Message, ModelRequest, ReasoningEffort, Role,
-    ToolResultContent,
+    SystemPrompt, ToolResultContent,
 };
 use provider_common::{
     encode_image_url, render_tool_result_text, serialize_tool_use_arguments,
@@ -319,14 +319,19 @@ pub(crate) fn encode_request(
     validate_request_basics(request)?;
 
     let mut messages = Vec::with_capacity(request.messages.len() + 1);
-    if let Some(system) = request.system.as_deref().filter(|s| !s.is_empty()) {
+    if let Some(system) = request
+        .system
+        .as_ref()
+        .map(SystemPrompt::flatten_text)
+        .filter(|s| !s.is_empty())
+    {
         let role = match config.system_role {
             SystemRole::Developer => "developer",
             SystemRole::System => "system",
         };
         messages.push(WireMessage::System {
             role,
-            content: system.to_owned(),
+            content: system,
         });
     }
 

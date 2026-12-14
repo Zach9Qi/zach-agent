@@ -265,6 +265,7 @@ async fn updating_workspace_slot_blocks_concurrent_send_delete_and_workspace_cha
             model: Some(TEST_MODEL.into()),
             workspace_root: None,
             approval_mode: ApprovalMode::AutoEdit,
+            preset_id: None,
             created_at_ms: 100,
             updated_at_ms: 100,
         })

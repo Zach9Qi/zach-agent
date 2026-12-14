@@ -7,7 +7,8 @@ use std::task::Poll;
 use agent_core::{
     CancelToken, CompactionDetails, CompactionRecord, CompactionRequest, ContentBlock, CoreError,
     Message, ModelProvider, ModelRequest, ModelStreamEvent, ResponseAccumulator, Role,
-    StoredMessage, ToolResultContent, compute_input_budget, effective_output_tokens, now_unix_ms,
+    StoredMessage, SystemPrompt, ToolResultContent, compute_input_budget, effective_output_tokens,
+    now_unix_ms,
 };
 
 use crate::config::{ContextManagerConfig, SUMMARY_OUTPUT_MAX_TOKENS, effective_budget_config};
@@ -68,7 +69,7 @@ pub(crate) async fn compact_context(
         collect_file_inventory(plan.to_summarize, req.latest_compaction.as_ref());
 
     let tokens_before = estimate_tokens_before(
-        &req.system,
+        req.system.as_ref(),
         &req.tools,
         &sorted_history,
         req.latest_compaction.as_ref(),
@@ -96,7 +97,7 @@ pub(crate) async fn compact_context(
 
     let summary_request = ModelRequest {
         model: req.model.clone(),
-        system: Some(SUMMARY_SYSTEM_PROMPT.to_owned()),
+        system: Some(SystemPrompt::from_plain(SUMMARY_SYSTEM_PROMPT)),
         messages: vec![Message {
             role: Role::User,
             content: vec![ContentBlock::Text { text: prompt_text }],
@@ -148,7 +149,7 @@ pub(crate) async fn compact_context(
     post_messages.push(anchor_msg);
     post_messages.extend(plan.kept.iter().map(|m| m.message.clone()));
     record.details.tokens_after = estimate_request_tokens_for(
-        req.system.as_deref(),
+        req.system.as_ref(),
         &req.tools,
         &post_messages,
         post_img_ctx,
@@ -159,7 +160,7 @@ pub(crate) async fn compact_context(
 }
 
 fn estimate_tokens_before(
-    system: &Option<String>,
+    system: Option<&SystemPrompt>,
     tools: &[agent_core::ToolDefinition],
     sorted_history: &[StoredMessage],
     latest_compaction: Option<&CompactionRecord>,
@@ -167,7 +168,7 @@ fn estimate_tokens_before(
 ) -> u64 {
     let assembled = assemble_sequenced_messages(sorted_history.to_vec(), latest_compaction);
     let messages: Vec<Message> = assembled.into_iter().map(|m| m.message).collect();
-    estimate_request_tokens_for(system.as_deref(), tools, &messages, img_ctx)
+    estimate_request_tokens_for(system, tools, &messages, img_ctx)
 }
 
 fn format_message_for_transcript(item: &StoredMessage) -> String {
@@ -279,7 +280,8 @@ fn build_bounded_summary_prompt(
         .collect::<Vec<_>>()
         .join("\n---\n");
 
-    let wrapper_overhead = estimate_system_tokens(Some(SUMMARY_SYSTEM_PROMPT))
+    let summary_system = SystemPrompt::from_plain(SUMMARY_SYSTEM_PROMPT);
+    let wrapper_overhead = estimate_system_tokens(Some(&summary_system))
         .saturating_add(estimate_text_tokens(&header))
         .saturating_add(64);
     let transcript_budget = input_budget.saturating_sub(wrapper_overhead);
