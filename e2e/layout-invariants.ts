@@ -129,12 +129,16 @@ export async function measureSettingsControls(
         const rect = el.getBoundingClientRect();
         const inputLabel = accessibleName(el);
 
-        // 检查 1：同行相邻输入控件与非绝对定位操作按钮高度一致（允许 ≤ 1px 像素舍入差）。
+        // 检查 1：沿单行紧密外包容器上溯（穿透 SearchField 内部层与合规宽度包装盒，遇 [data-settings-row] 或多行容器即停），
+        // 校验同行相邻输入控件与非绝对定位操作按钮高度一致（允许 ≤ 1px 像素舍入差）。
         let rowParent: Element | null = el.parentElement;
-        for (let depth = 0; depth < 2 && rowParent && rowParent !== root; depth += 1) {
+        for (let depth = 0; depth < 4 && rowParent && rowParent !== root; depth += 1) {
           if (rowParent.hasAttribute("data-settings-row")) break;
           const style = window.getComputedStyle(rowParent);
-          if (style.display.includes("flex") && style.flexDirection.startsWith("row")) {
+          const isFlexRow = style.display.includes("flex") && style.flexDirection.startsWith("row");
+          const parentRect = rowParent.getBoundingClientRect();
+          if (!isFlexRow && parentRect.height > rect.height + 24) break;
+          if (isFlexRow) {
             const inputCenterY = rect.top + rect.height / 2;
             for (const child of Array.from(rowParent.children)) {
               if (child === el || child.contains(el)) continue;
@@ -191,10 +195,16 @@ export async function measureSettingsControls(
               const padX =
                 (Number.parseFloat(hostStyle.paddingLeft) || 0) +
                 (Number.parseFloat(hostStyle.paddingRight) || 0);
-              const siblingsWidth = Array.from(flexHost.children)
-                .filter((child) => child !== box && visible(child))
+              const borderX =
+                (Number.parseFloat(hostStyle.borderLeftWidth) || 0) +
+                (Number.parseFloat(hostStyle.borderRightWidth) || 0);
+              const colGap = Number.parseFloat(hostStyle.columnGap) || 0;
+              const visibleChildren = Array.from(flexHost.children).filter(visible);
+              const totalGap = Math.max(0, visibleChildren.length - 1) * colGap;
+              const siblingsWidth = visibleChildren
+                .filter((child) => child !== box)
                 .reduce((sum, child) => sum + child.getBoundingClientRect().width, 0);
-              const availableForBox = hostRect.width - padX - siblingsWidth;
+              const availableForBox = hostRect.width - padX - borderX - totalGap - siblingsWidth;
               const isArtificiallyCapped = availableForBox - rect.width > 40;
               if (isArtificiallyCapped && Math.abs(rect.width - fieldWidth) > 1) {
                 reasons.push(`width=${Math.round(rect.width)}px(!=${fieldWidth}px)`);

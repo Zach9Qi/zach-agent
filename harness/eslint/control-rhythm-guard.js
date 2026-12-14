@@ -1,7 +1,7 @@
 // control-rhythm-guard（G-15 / H-069）：
 // 机械守卫控件尺寸档位与宽度体系，防止业务代码绕过原语尺寸造成同屏按钮高矮参差、输入框魔法宽度漂移：
 // 1) missingButtonSize：来自 src/lib/ui/button 的 <Button> 须显式传 size 档位（圆形悬浮钮 rounded-full 与窗口三键 rounded-none 除外）；
-// 2) buttonSizeOverride：已传 size 的 <Button>（或 SegmentedControl）禁止通过 className 覆写高度/纵向内边距/字号；
+// 2) buttonSizeOverride：已传 size（或含属性展开）的 <Button> / <SegmentedControl> 禁止通过 className 覆写高度/纵向内边距/字号；
 // 3) magicControlWidth：禁止在受控输入/选择/搜索原语外层套单子魔法宽度包装盒（如 max-w-[260px]），宽度须走 CONTROL_WIDTH_CLASS 档位或流式填满。
 // 存量违规登记在 harness/arch-baseline.json#control_rhythm 棘轮只减不增，任何新增违规立即阻断。
 import { readFileSync } from "node:fs";
@@ -24,7 +24,7 @@ const CONTROLLED_INPUT_MODULES = new Map([
 // 圆形悬浮按钮（发送/停止/回底）与 Windows/Linux 窗口三键（rounded-none）不属于常规按钮尺寸档位。
 const SPECIAL_BUTTON_GEOMETRY = new Set(["rounded-full", "rounded-none"]);
 
-// 已声明 size 的 <Button> / <SegmentedControl> 禁止通过 className 覆盖高度、纵向内边距或字号档位。
+// 已声明 size（或透传展开）的 <Button> / <SegmentedControl> 禁止通过 className 覆盖高度、纵向内边距或字号档位。
 const SIZE_OVERRIDE_CLASS =
   /^(?:(?:h|min-h|max-h|size)-(?:\d|\[|px$|full$|auto$|fit$|min$|max$|screen$|svh$|dvh$|lvh$)|(?:p|py|pt|pb)-(?:\d|\[|px$)|text-(?:meta|ui|body|heading|title|code)$)/;
 
@@ -86,19 +86,35 @@ function stripVariantAndImportant(/** @type {string} */ token) {
   return { base, hasVariant };
 }
 
+/** 沿 ESLint 词法作用域链查找同名 const 声明的初始化表达式（忽略参数 prop 与非 const 变量，消除跨作用域串扰与声明顺序依赖）。 */
+function resolveScopedConstInit(/** @type {AnyNode} */ idNode, /** @type {any} */ startScope) {
+  for (let scope = startScope; scope; scope = scope.upper) {
+    const variable = scope.set?.get(idNode.name);
+    if (!variable) continue;
+    if (variable.defs.length !== 1) return null;
+    const def = variable.defs[0];
+    if (def?.type !== "Variable" || def.parent?.kind !== "const") return null;
+    return def.node?.init ?? null;
+  }
+  return null;
+}
+
 function collectClassStrings(
   /** @type {AnyNode | null | undefined} */ node,
-  /** @type {Map<string, string[]>} */ constStrings,
+  /** @type {any} */ sourceCode,
   /** @type {string[]} */ out,
   /** @type {boolean} */ unconditionalOnly,
+  /** @type {Set<AnyNode>} */ visited,
 ) {
-  if (!node) return;
+  if (!node || visited.has(node)) return;
+  visited.add(node);
+
   if (node.type === "Literal" && typeof node.value === "string") {
     out.push(node.value);
     return;
   }
   if (node.type === "JSXExpressionContainer") {
-    collectClassStrings(node.expression, constStrings, out, unconditionalOnly);
+    collectClassStrings(node.expression, sourceCode, out, unconditionalOnly, visited);
     return;
   }
   if (node.type === "TemplateLiteral") {
@@ -107,33 +123,41 @@ function collectClassStrings(
     }
     if (!unconditionalOnly) {
       for (const expr of node.expressions ?? []) {
-        collectClassStrings(expr, constStrings, out, false);
+        collectClassStrings(expr, sourceCode, out, false, visited);
       }
     }
     return;
   }
-  if (node.type === "Identifier" && constStrings.has(node.name)) {
-    out.push(...(constStrings.get(node.name) ?? []));
+  if (node.type === "Identifier") {
+    const scope = sourceCode.getScope(node);
+    const init = resolveScopedConstInit(node, scope);
+    if (init) {
+      collectClassStrings(init, sourceCode, out, unconditionalOnly, visited);
+    }
     return;
   }
-  if (node.type === "TSAsExpression" || node.type === "TSSatisfiesExpression") {
-    collectClassStrings(node.expression, constStrings, out, unconditionalOnly);
+  if (
+    node.type === "TSAsExpression" ||
+    node.type === "TSSatisfiesExpression" ||
+    node.type === "ParenthesizedExpression"
+  ) {
+    collectClassStrings(node.expression, sourceCode, out, unconditionalOnly, visited);
     return;
   }
   if (node.type === "CallExpression") {
     for (const arg of node.arguments ?? []) {
-      collectClassStrings(arg, constStrings, out, unconditionalOnly);
+      collectClassStrings(arg, sourceCode, out, unconditionalOnly, visited);
     }
     return;
   }
   if (node.type === "ArrayExpression") {
     for (const el of node.elements ?? []) {
-      collectClassStrings(el, constStrings, out, unconditionalOnly);
+      collectClassStrings(el, sourceCode, out, unconditionalOnly, visited);
     }
     return;
   }
   if (node.type === "SpreadElement") {
-    collectClassStrings(node.argument, constStrings, out, unconditionalOnly);
+    collectClassStrings(node.argument, sourceCode, out, unconditionalOnly, visited);
     return;
   }
   if (node.type === "ObjectExpression" && !unconditionalOnly) {
@@ -142,25 +166,25 @@ function collectClassStrings(
         if (!prop.computed && prop.key?.type === "Literal" && typeof prop.key.value === "string") {
           out.push(prop.key.value);
         }
-        collectClassStrings(prop.value, constStrings, out, false);
+        collectClassStrings(prop.value, sourceCode, out, false, visited);
       }
     }
     return;
   }
   if (!unconditionalOnly) {
     if (node.type === "ConditionalExpression") {
-      collectClassStrings(node.consequent, constStrings, out, false);
-      collectClassStrings(node.alternate, constStrings, out, false);
+      collectClassStrings(node.consequent, sourceCode, out, false, visited);
+      collectClassStrings(node.alternate, sourceCode, out, false, visited);
     } else if (node.type === "LogicalExpression") {
-      collectClassStrings(node.left, constStrings, out, false);
-      collectClassStrings(node.right, constStrings, out, false);
+      collectClassStrings(node.left, sourceCode, out, false, visited);
+      collectClassStrings(node.right, sourceCode, out, false, visited);
     }
   }
 }
 
 function getClassTokens(
   /** @type {AnyNode} */ opening,
-  /** @type {Map<string, string[]>} */ constStrings,
+  /** @type {any} */ sourceCode,
   /** @type {boolean} */ unconditionalOnly,
 ) {
   /** @type {string[]} */
@@ -169,7 +193,7 @@ function getClassTokens(
     if (attr.type !== "JSXAttribute") continue;
     const name = attr.name?.name;
     if (name !== "className" && name !== "class") continue;
-    collectClassStrings(attr.value, constStrings, raw, unconditionalOnly);
+    collectClassStrings(attr.value, sourceCode, raw, unconditionalOnly, new Set());
   }
   return raw.flatMap((s) => s.split(/\s+/).filter(Boolean));
 }
@@ -199,7 +223,29 @@ function inspectSizeProp(/** @type {AnyNode} */ opening) {
   return { hasSpread, hasDefinedSize };
 }
 
-function findSingleChildWrapper(/** @type {AnyNode | null | undefined} */ childEl) {
+function isOnlyMeaningfulChild(/** @type {AnyNode} */ container, /** @type {AnyNode} */ target) {
+  let meaningful = 0;
+  let containsTarget = false;
+  for (const child of container.children ?? []) {
+    if (child.type === "JSXText") {
+      if (child.value.trim().length > 0) meaningful += 1;
+    } else if (child.type === "JSXExpressionContainer") {
+      if (child.expression?.type !== "JSXEmptyExpression") {
+        meaningful += 1;
+        if (child === target) containsTarget = true;
+      }
+    } else {
+      meaningful += 1;
+      if (child === target) containsTarget = true;
+    }
+  }
+  return meaningful === 1 && containsTarget;
+}
+
+/** 沿单子包装链向上收集全部直接包裹该控件的单子 JSXElement（穿透条件表达式与 JSXFragment，遇多子节点或非 JSX 容器停止）。 */
+function collectSingleChildWrappers(/** @type {AnyNode | null | undefined} */ childEl) {
+  /** @type {AnyNode[]} */
+  const wrappers = [];
   let cur = childEl;
   while (cur?.parent) {
     const p = cur.parent;
@@ -212,25 +258,20 @@ function findSingleChildWrapper(/** @type {AnyNode | null | undefined} */ childE
       cur = p;
       continue;
     }
-    if (p.type !== "JSXElement") return null;
-    let meaningful = 0;
-    let containsCur = false;
-    for (const child of p.children ?? []) {
-      if (child.type === "JSXText") {
-        if (child.value.trim().length > 0) meaningful += 1;
-      } else if (child.type === "JSXExpressionContainer") {
-        if (child.expression?.type !== "JSXEmptyExpression") {
-          meaningful += 1;
-          if (child === cur) containsCur = true;
-        }
-      } else {
-        meaningful += 1;
-        if (child === cur) containsCur = true;
-      }
+    if (p.type === "JSXFragment") {
+      if (!isOnlyMeaningfulChild(p, cur)) break;
+      cur = p;
+      continue;
     }
-    return meaningful === 1 && containsCur ? p : null;
+    if (p.type === "JSXElement") {
+      if (!isOnlyMeaningfulChild(p, cur)) break;
+      wrappers.push(p);
+      cur = p;
+      continue;
+    }
+    break;
   }
-  return null;
+  return wrappers;
 }
 
 /** @type {import("eslint").Rule.RuleModule} */
@@ -262,6 +303,7 @@ export const controlRhythmRule = {
     const options = context.options[0] ?? {};
     const baseline = options.baseline ?? DEFAULT_BASELINE;
     const relPath = normalizeRepoRelPath(context.filename ?? "");
+    const sourceCode = context.sourceCode;
 
     /** @type {Set<string>} */
     const buttonLocalNames = new Set();
@@ -270,13 +312,8 @@ export const controlRhythmRule = {
     /** @type {Map<string, string>} */
     const controlledInputLocalNames = new Map();
 
-    /** @type {Map<string, string[]>} */
-    const constAllStrings = new Map();
-    /** @type {Map<string, string[]>} */
-    const constUnconditionalStrings = new Map();
-
-    /** @type {Array<{ node: AnyNode, messageId: string, data: Record<string, string> }>} */
-    const violations = [];
+    /** @type {AnyNode[]} */
+    const candidateOpenings = [];
 
     return {
       ImportDeclaration(/** @type {AnyNode} */ node) {
@@ -305,110 +342,107 @@ export const controlRhythmRule = {
         }
       },
 
-      VariableDeclarator(/** @type {AnyNode} */ node) {
-        if (node.id?.type !== "Identifier" || !node.init) return;
-        /** @type {string[]} */
-        const allCollected = [];
-        collectClassStrings(node.init, constAllStrings, allCollected, false);
-        if (allCollected.length > 0) constAllStrings.set(node.id.name, allCollected);
-
-        /** @type {string[]} */
-        const unconditionalCollected = [];
-        collectClassStrings(node.init, constUnconditionalStrings, unconditionalCollected, true);
-        if (unconditionalCollected.length > 0) {
-          constUnconditionalStrings.set(node.id.name, unconditionalCollected);
-        }
-      },
-
       JSXOpeningElement(/** @type {AnyNode} */ opening) {
         if (opening.name?.type !== "JSXIdentifier") return;
-        const tag = opening.name.name;
+        candidateOpenings.push(opening);
+      },
 
-        if (buttonLocalNames.has(tag)) {
-          const { hasSpread, hasDefinedSize } = inspectSizeProp(opening);
-          const unconditionalTokens = getClassTokens(opening, constUnconditionalStrings, true);
-          const isSpecialGeometry = unconditionalTokens.some((tok) => {
-            const { base, hasVariant } = stripVariantAndImportant(tok);
-            return !hasVariant && SPECIAL_BUTTON_GEOMETRY.has(base);
-          });
+      "Program:exit"() {
+        /** @type {Array<{ node: AnyNode, messageId: string, data: Record<string, string> }>} */
+        const violations = [];
+        /** @type {Set<AnyNode>} */
+        const reportedWrappers = new Set();
 
-          if (!hasDefinedSize) {
-            if (!hasSpread && !isSpecialGeometry) {
+        for (const opening of candidateOpenings) {
+          const tag = opening.name.name;
+
+          if (buttonLocalNames.has(tag)) {
+            const { hasSpread, hasDefinedSize } = inspectSizeProp(opening);
+            const unconditionalTokens = getClassTokens(opening, sourceCode, true);
+            const isSpecialGeometry = unconditionalTokens.some((tok) => {
+              const { base, hasVariant } = stripVariantAndImportant(tok);
+              return !hasVariant && SPECIAL_BUTTON_GEOMETRY.has(base);
+            });
+
+            if (isSpecialGeometry) continue;
+            if (!hasDefinedSize && !hasSpread) {
               violations.push({
                 node: opening.name,
                 messageId: "missingButtonSize",
                 data: {},
               });
+              continue;
             }
-            return;
+
+            // 已显式传 size 或经 {...props} 透传时，仍须拦截 className 覆写高度/纵向内边距/字号。
+            const allTokens = getClassTokens(opening, sourceCode, false);
+            const badOverrides = allTokens.filter((tok) => {
+              const { base } = stripVariantAndImportant(tok);
+              return SIZE_OVERRIDE_CLASS.test(base);
+            });
+            if (badOverrides.length > 0) {
+              violations.push({
+                node: opening.name,
+                messageId: "buttonSizeOverride",
+                data: { component: "Button", tokens: [...new Set(badOverrides)].join(" ") },
+              });
+            }
+            continue;
           }
 
-          const allTokens = getClassTokens(opening, constAllStrings, false);
-          const badOverrides = allTokens.filter((tok) => {
-            const { base } = stripVariantAndImportant(tok);
-            return SIZE_OVERRIDE_CLASS.test(base);
-          });
-          if (badOverrides.length > 0) {
-            violations.push({
-              node: opening.name,
-              messageId: "buttonSizeOverride",
-              data: { component: "Button", tokens: [...new Set(badOverrides)].join(" ") },
+          if (segmentedLocalNames.has(tag)) {
+            const allTokens = getClassTokens(opening, sourceCode, false);
+            const badOverrides = allTokens.filter((tok) => {
+              const { base } = stripVariantAndImportant(tok);
+              return SIZE_OVERRIDE_CLASS.test(base);
             });
+            if (badOverrides.length > 0) {
+              violations.push({
+                node: opening.name,
+                messageId: "buttonSizeOverride",
+                data: { component: "SegmentedControl", tokens: [...new Set(badOverrides)].join(" ") },
+              });
+              continue;
+            }
+            const badSelfWidths = allTokens.filter((tok) => {
+              const { base } = stripVariantAndImportant(tok);
+              return WIDTH_CLASS.test(base) && !ALLOWED_WRAPPER_WIDTH.has(base);
+            });
+            if (badSelfWidths.length > 0) {
+              violations.push({
+                node: opening.name,
+                messageId: "magicControlWidth",
+                data: { component: "SegmentedControl", tokens: [...new Set(badSelfWidths)].join(" ") },
+              });
+            }
+            continue;
           }
-          return;
+
+          const canonicalInputName = controlledInputLocalNames.get(tag);
+          if (canonicalInputName) {
+            const wrappers = collectSingleChildWrappers(opening.parent);
+            for (const wrapperEl of wrappers) {
+              if (reportedWrappers.has(wrapperEl)) continue;
+              const parentTokens = getClassTokens(wrapperEl.openingElement, sourceCode, false);
+              const badWidths = parentTokens.filter((tok) => {
+                const { base } = stripVariantAndImportant(tok);
+                return WIDTH_CLASS.test(base) && !ALLOWED_WRAPPER_WIDTH.has(base);
+              });
+              if (badWidths.length > 0) {
+                reportedWrappers.add(wrapperEl);
+                violations.push({
+                  node: wrapperEl.openingElement,
+                  messageId: "magicControlWidth",
+                  data: {
+                    component: canonicalInputName,
+                    tokens: [...new Set(badWidths)].join(" "),
+                  },
+                });
+              }
+            }
+          }
         }
 
-        if (segmentedLocalNames.has(tag)) {
-          const allTokens = getClassTokens(opening, constAllStrings, false);
-          const badOverrides = allTokens.filter((tok) => {
-            const { base } = stripVariantAndImportant(tok);
-            return SIZE_OVERRIDE_CLASS.test(base);
-          });
-          if (badOverrides.length > 0) {
-            violations.push({
-              node: opening.name,
-              messageId: "buttonSizeOverride",
-              data: { component: "SegmentedControl", tokens: [...new Set(badOverrides)].join(" ") },
-            });
-            return;
-          }
-          const badSelfWidths = allTokens.filter((tok) => {
-            const { base } = stripVariantAndImportant(tok);
-            return WIDTH_CLASS.test(base) && !ALLOWED_WRAPPER_WIDTH.has(base);
-          });
-          if (badSelfWidths.length > 0) {
-            violations.push({
-              node: opening.name,
-              messageId: "magicControlWidth",
-              data: { component: "SegmentedControl", tokens: [...new Set(badSelfWidths)].join(" ") },
-            });
-          }
-          return;
-        }
-
-        const canonicalInputName = controlledInputLocalNames.get(tag);
-        if (canonicalInputName) {
-          const parentEl = findSingleChildWrapper(opening.parent);
-          if (!parentEl) return;
-          const parentTokens = getClassTokens(parentEl.openingElement, constAllStrings, false);
-          const badWidths = parentTokens.filter((tok) => {
-            const { base } = stripVariantAndImportant(tok);
-            return WIDTH_CLASS.test(base) && !ALLOWED_WRAPPER_WIDTH.has(base);
-          });
-          if (badWidths.length > 0) {
-            violations.push({
-              node: parentEl.openingElement,
-              messageId: "magicControlWidth",
-              data: {
-                component: canonicalInputName,
-                tokens: [...new Set(badWidths)].join(" "),
-              },
-            });
-          }
-        }
-      },
-
-      "Program:exit"() {
         const limit = Object.prototype.hasOwnProperty.call(baseline, relPath)
           ? Number(baseline[relPath])
           : 0;

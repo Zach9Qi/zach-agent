@@ -171,6 +171,12 @@ describe("design-guard：ESLint 启用校验与核心正反冒烟", () => {
       RHYTHM_RULE,
     );
     await expectBlocked(
+      'import { Button } from "@/lib/ui/button";\nexport const C = (extra: Record<string, unknown>) => <Button {...extra} className="h-7 text-ui">覆写</Button>;\n',
+      "禁止在 className 中覆写高度",
+      SAMPLE_FILE,
+      RHYTHM_RULE,
+    );
+    await expectBlocked(
       'import { SegmentedControl } from "@/lib/ui/segmented-control";\nexport const C = () => <SegmentedControl size="md" className="w-[180px]" value="a" options={[]} onValueChange={() => {}} />;\n',
       "禁止手写非档位魔法宽度",
       SAMPLE_FILE,
@@ -188,13 +194,33 @@ describe("design-guard：ESLint 启用校验与核心正反冒烟", () => {
       SAMPLE_FILE,
       RHYTHM_RULE,
     );
+    await expectBlocked(
+      'import { SearchField } from "@/lib/ui/search-field";\nexport const C = () => <div className="max-w-[260px]"><div className="min-w-0 flex-1"><SearchField value="" onValueChange={() => {}} aria-label="搜" /></div></div>;\n',
+      "max-w-[260px]",
+      SAMPLE_FILE,
+      RHYTHM_RULE,
+    );
+    await expectBlocked(
+      'import { SearchField } from "@/lib/ui/search-field";\nexport const C = () => <div className="w-[180px]"><><SearchField value="" onValueChange={() => {}} aria-label="搜" /></></div>;\n',
+      "w-[180px]",
+      SAMPLE_FILE,
+      RHYTHM_RULE,
+    );
+    await expectBlocked(
+      'import { SearchField } from "@/lib/ui/search-field";\nexport const C = () => <div className={TAIL_CLS}><SearchField value="" onValueChange={() => {}} aria-label="搜" /></div>;\nconst TAIL_CLS = "max-w-[260px]";\n',
+      "max-w-[260px]",
+      SAMPLE_FILE,
+      RHYTHM_RULE,
+    );
 
     const legalRhythm = [
       'import { Button } from "@/lib/ui/button";',
       'import { SearchField } from "@/lib/ui/search-field";',
-      'export const C = (extra: Record<string, unknown>) => (',
+      'export const Helper = () => { const btnCls = "h-7"; return <button className={btnCls}>x</button>; };',
+      'export const C = ({ btnCls, extra }: { btnCls?: string; extra: Record<string, unknown> }) => (',
       '  <div>',
       '    <Button variant="ink" size="md" className="shrink-0 px-4">保存</Button>',
+      '    <Button variant="plain" size="sm" className={btnCls}>作用域隔离</Button>',
       '    <Button variant="ink" className="size-8 rounded-full" aria-label="发送" />',
       '    <Button variant="danger" className="h-10 w-11 rounded-none" aria-label="关闭" />',
       '    <Button {...extra}>透传</Button>',
