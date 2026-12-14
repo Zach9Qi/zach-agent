@@ -221,6 +221,7 @@ impl ChatRuntime {
                     model: Some(active_model.to_owned()),
                     workspace_root: new_session_workspace.clone(),
                     approval_mode: resolved_mode,
+                    preset_id: None,
                     created_at_ms: now,
                     updated_at_ms: now,
                 };

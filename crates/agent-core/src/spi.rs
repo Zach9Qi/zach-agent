@@ -20,7 +20,7 @@ use crate::ir::{
     AttachmentCleanupReport, CapturedFileChange, CompactionRecord, ContextTelemetry,
     FileSnapshotRecord, LastStepUsage, Message, ModelRequest, ModelStreamEvent, NewAttachment,
     PathAccessKind, ProtocolKind, SessionAttachmentRecord, SessionRecord, StoredMessage,
-    TokenUsage, ToolDefinition, TraceEntry, TurnOutcomeRecord,
+    SystemPrompt, TokenUsage, ToolDefinition, TraceEntry, TurnOutcomeRecord,
 };
 pub use crate::progress::ToolProgress;
 pub(crate) use crate::progress::{ProgressQueue, lock_queue};
@@ -56,7 +56,7 @@ pub struct ContextInput {
     pub protocol: ProtocolKind,
     pub model: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub system: Option<String>,
+    pub system: Option<SystemPrompt>,
     pub history: Vec<StoredMessage>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub tools: Vec<ToolDefinition>,
@@ -81,7 +81,7 @@ pub struct ContextInput {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PreparedContext {
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub system: Option<String>,
+    pub system: Option<SystemPrompt>,
     pub messages: Vec<Message>,
     #[serde(default)]
     pub telemetry: ContextTelemetry,
@@ -94,7 +94,7 @@ pub struct PostModelContextInput {
     pub protocol: ProtocolKind,
     pub model: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub system: Option<String>,
+    pub system: Option<SystemPrompt>,
     pub history: Vec<StoredMessage>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub tools: Vec<ToolDefinition>,
@@ -264,6 +264,14 @@ pub trait Storage: Send + Sync {
         &'a self,
         session_id: &'a str,
         mode: ApprovalMode,
+    ) -> BoxFuture<'a, Result<Option<SessionRecord>, CoreError>>;
+
+    /// 更新或清空指定会话绑定的角色预设 ID：仅更新 `preset_id`，不修改 `updated_at_ms`。
+    /// 未命中返回 `Ok(None)`；`session_id` 为空或 `preset_id` 为空/纯空白/含控制字符（含 `\0`）返回 `CoreError::InvalidInput`。
+    fn update_session_preset<'a>(
+        &'a self,
+        session_id: &'a str,
+        preset_id: Option<&'a str>,
     ) -> BoxFuture<'a, Result<Option<SessionRecord>, CoreError>>;
 
     /// 删除指定会话及其关联消息、Trace、文件快照与回合终态记录（级联清理），返回是否实际删除。

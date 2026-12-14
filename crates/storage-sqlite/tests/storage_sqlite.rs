@@ -33,6 +33,7 @@ fn make_session(
         model: model.map(str::to_owned),
         workspace_root: None,
         approval_mode: ApprovalMode::AutoEdit,
+        preset_id: None,
         created_at_ms: created,
         updated_at_ms: updated,
     }
@@ -1700,8 +1701,8 @@ async fn file_db_orders_traces_by_turn_across_reopen_and_rejects_unknown_status(
     let version: i32 = raw
         .pragma_query_value(None, "user_version", |row| row.get(0))
         .expect("读 user_version 失败");
-    assert_eq!(version, 13);
-    assert_eq!(CURRENT_SCHEMA_VERSION, 13);
+    assert_eq!(version, 14);
+    assert_eq!(CURRENT_SCHEMA_VERSION, 14);
     let index_names: Vec<String> = raw
         .prepare("SELECT name FROM sqlite_master WHERE type = 'index' AND tbl_name = 'traces' AND name LIKE 'idx_%'")
         .expect("查询索引失败")
@@ -1739,6 +1740,7 @@ async fn persists_status_and_redacts_trace_error_and_exposes_shared_redaction_he
             model: None,
             workspace_root: None,
             approval_mode: ApprovalMode::AutoEdit,
+            preset_id: None,
             created_at_ms: 1,
             updated_at_ms: 1,
         })
@@ -1918,6 +1920,7 @@ async fn session_workspace_root_persists_across_reopen_and_preserves_updated_at(
             model: Some("claude-sonnet-4-5".into()),
             workspace_root: Some("/repo/alpha".into()),
             approval_mode: ApprovalMode::AutoEdit,
+            preset_id: None,
             created_at_ms: 1000,
             updated_at_ms: 2000,
         })
@@ -1937,6 +1940,7 @@ async fn session_workspace_root_persists_across_reopen_and_preserves_updated_at(
                 model: None,
                 workspace_root: Some("   ".into()),
                 approval_mode: ApprovalMode::AutoEdit,
+                preset_id: None,
                 created_at_ms: 1,
                 updated_at_ms: 1,
             })
@@ -1951,6 +1955,7 @@ async fn session_workspace_root_persists_across_reopen_and_preserves_updated_at(
                 model: None,
                 workspace_root: Some("/repo\0bad".into()),
                 approval_mode: ApprovalMode::AutoEdit,
+                preset_id: None,
                 created_at_ms: 1,
                 updated_at_ms: 1,
             })
@@ -2105,6 +2110,7 @@ async fn seed_v5_session_and_snapshots(
             model: Some("claude-sonnet-4-5".into()),
             workspace_root: Some("/repo".into()),
             approval_mode: ApprovalMode::AutoEdit,
+            preset_id: None,
             created_at_ms: 1_000,
             updated_at_ms: 1_000,
         })
@@ -2503,7 +2509,7 @@ async fn schema_v6_validates_turn_outcome_inputs() {
     let dir = TempDir::new().expect("创建临时目录失败");
     let path = dir.path().join("v6.sqlite");
     let storage = SqliteStorage::open(&path).expect("创建 v13 库失败");
-    assert_eq!(CURRENT_SCHEMA_VERSION, 13);
+    assert_eq!(CURRENT_SCHEMA_VERSION, 14);
 
     for bad in [
         TurnOutcomeRecord {
@@ -2849,7 +2855,7 @@ async fn schema_v7_roundtrips_trace_context_columns() {
     // traces 新列（context_through_seq / context_hard_truncated / context_compaction_id）完整往返与损坏行拦截
     let (_dir, path) = temp_db_path();
     let storage = SqliteStorage::open(&path).expect("打开 v13 库失败");
-    assert_eq!(CURRENT_SCHEMA_VERSION, 13);
+    assert_eq!(CURRENT_SCHEMA_VERSION, 14);
     storage
         .create_session(make_session("sess-v7", "v7 会话", None, 1_000, 1_000))
         .await
@@ -3117,7 +3123,7 @@ async fn schema_v8_roundtrips_cost_and_aggregates_session_costs() {
     // 1. traces.cost_micro_usd 与 CompactionDetails.cost_micro_usd 精确往返（含 NULL 与 0 免费）
     let (_dir, path) = temp_db_path();
     let storage = SqliteStorage::open(&path).expect("打开 v13 库失败");
-    assert_eq!(CURRENT_SCHEMA_VERSION, 13);
+    assert_eq!(CURRENT_SCHEMA_VERSION, 14);
 
     for (sid, title) in [
         ("sess-unpriced", "纯未定价"),
@@ -3490,7 +3496,7 @@ async fn busy_timeout_expires_and_returns_storage_error_under_long_exclusive_loc
 async fn schema_v9_persists_approval_mode_without_mutating_updated_at() {
     let (_dir, path) = temp_db_path();
     let storage = SqliteStorage::open(&path).expect("打开 v13 库失败");
-    assert_eq!(CURRENT_SCHEMA_VERSION, 13);
+    assert_eq!(CURRENT_SCHEMA_VERSION, 14);
 
     storage
         .create_session(SessionRecord {
@@ -3499,6 +3505,7 @@ async fn schema_v9_persists_approval_mode_without_mutating_updated_at() {
             model: None,
             workspace_root: Some("/repo".into()),
             approval_mode: ApprovalMode::ReadOnly,
+            preset_id: None,
             created_at_ms: 1000,
             updated_at_ms: 2000,
         })
@@ -3552,7 +3559,7 @@ async fn schema_v10_roundtrips_request_model_and_context_fingerprint() {
     // traces.request_model 与 traces.context_fingerprint 完整跨重开往返。
     let (_dir, path) = temp_db_path();
     let storage = SqliteStorage::open(&path).expect("打开 v13 库失败");
-    assert_eq!(CURRENT_SCHEMA_VERSION, 13);
+    assert_eq!(CURRENT_SCHEMA_VERSION, 14);
     storage
         .create_session(make_session("sess-v10", "v10 会话", None, 1_000, 1_000))
         .await
@@ -3621,7 +3628,7 @@ async fn schema_v13_persists_dedup_attachments_and_same_message_duplicates() {
     // 空会话 seq=0 原子写入、同消息重复图 INSERT OR IGNORE、跨会话/跨来源 SHA-256 全局去重、用户正文不脱敏与回滚无残留
     let (dir, db_path) = temp_db_path();
     let storage = SqliteStorage::open(&db_path).expect("打开 v13 库失败");
-    assert_eq!(CURRENT_SCHEMA_VERSION, 13);
+    assert_eq!(CURRENT_SCHEMA_VERSION, 14);
     for sid in ["s1", "s2"] {
         storage
             .create_session(make_session(sid, sid, None, 1_000, 1_000))
@@ -4848,4 +4855,163 @@ async fn schema_v13_five_round_large_image_dedup_keeps_exact_single_disk_copy() 
         );
         assert_eq!((file_count, disk_bytes), (3, raw_total));
     }
+}
+
+#[tokio::test]
+async fn schema_v14_persists_preset_id_validates_inputs_and_rejects_v13_database() {
+    let (_dir, path) = temp_db_path();
+    let storage = SqliteStorage::open(&path).expect("打开 Schema v14 库失败");
+    assert_eq!(CURRENT_SCHEMA_VERSION, 14);
+
+    // 1. create_session 支持 preset_id 持久化并校验非法预设 ID
+    storage
+        .create_session(SessionRecord {
+            id: "sess-preset".into(),
+            title: "预设会话".into(),
+            model: Some("claude-sonnet-4-5".into()),
+            workspace_root: Some("/repo".into()),
+            approval_mode: ApprovalMode::AutoEdit,
+            preset_id: Some("code-assistant".into()),
+            created_at_ms: 1_000,
+            updated_at_ms: 2_000,
+        })
+        .await
+        .expect("创建带 preset_id 会话失败");
+    storage
+        .create_session(make_session("sess-plain", "无预设会话", None, 1_500, 1_500))
+        .await
+        .expect("创建无预设会话失败");
+
+    for bad in ["", "   ", "\t", "bad\0id", "a\nb", "a\rb", "a\x1fb"] {
+        assert!(
+            matches!(
+                storage
+                    .create_session(SessionRecord {
+                        id: "sess-invalid".into(),
+                        title: "非法".into(),
+                        model: None,
+                        workspace_root: None,
+                        approval_mode: ApprovalMode::AutoEdit,
+                        preset_id: Some(bad.into()),
+                        created_at_ms: 1,
+                        updated_at_ms: 1,
+                    })
+                    .await,
+                Err(CoreError::InvalidInput { .. })
+            ),
+            "create_session 非法 preset_id 必须拒绝：{bad:?}"
+        );
+        assert!(
+            matches!(
+                storage
+                    .update_session_preset("sess-preset", Some(bad))
+                    .await,
+                Err(CoreError::InvalidInput { .. })
+            ),
+            "update_session_preset 非法 preset_id 必须拒绝：{bad:?}"
+        );
+    }
+    assert!(matches!(
+        storage
+            .update_session_preset("   ", Some("code-assistant"))
+            .await,
+        Err(CoreError::InvalidInput { .. })
+    ));
+
+    // 2. 不存在会话返回 Ok(None)
+    assert_eq!(
+        storage
+            .update_session_preset("missing-sess", Some("code-assistant"))
+            .await
+            .expect("缺失会话不得报存储错"),
+        None
+    );
+
+    // 3. 更新与清空 preset_id 保持 updated_at_ms 不变，rewind 也完整保留 preset_id
+    let switched = storage
+        .update_session_preset("sess-preset", Some("writer"))
+        .await
+        .expect("切换预设失败")
+        .expect("会话应存在");
+    assert_eq!(switched.preset_id.as_deref(), Some("writer"));
+    assert_eq!(
+        switched.updated_at_ms, 2_000,
+        "更新预设不得修改 updated_at_ms"
+    );
+
+    let rewound = storage
+        .rewind_session_to("sess-preset", 0, 0)
+        .await
+        .expect("回退会话应成功");
+    assert_eq!(rewound.preset_id.as_deref(), Some("writer"));
+
+    let cleared = storage
+        .update_session_preset("sess-preset", None)
+        .await
+        .expect("清空预设失败")
+        .expect("会话应存在");
+    assert_eq!(cleared.preset_id, None);
+    assert_eq!(
+        cleared.updated_at_ms, 1_000,
+        "清空预设不得修改回退后的 updated_at_ms"
+    );
+
+    let restored = storage
+        .update_session_preset("sess-plain", Some("code-assistant"))
+        .await
+        .expect("设置预设失败")
+        .expect("会话应存在");
+    assert_eq!(restored.preset_id.as_deref(), Some("code-assistant"));
+    assert_eq!(restored.updated_at_ms, 1_500);
+    drop(storage);
+
+    // 4. 关闭重开后持久化值保持一致
+    let reopened = SqliteStorage::open(&path).expect("重开 Schema v14 库失败");
+    assert_eq!(
+        reopened
+            .get_session("sess-preset")
+            .await
+            .unwrap()
+            .unwrap()
+            .preset_id,
+        None
+    );
+    assert_eq!(
+        reopened
+            .get_session("sess-plain")
+            .await
+            .unwrap()
+            .unwrap()
+            .preset_id
+            .as_deref(),
+        Some("code-assistant")
+    );
+    let listed = reopened.list_sessions().await.unwrap();
+    assert_eq!(listed.len(), 2);
+    assert_eq!(listed[0].id, "sess-plain");
+    assert_eq!(listed[0].preset_id.as_deref(), Some("code-assistant"));
+    assert_eq!(listed[1].id, "sess-preset");
+    assert_eq!(listed[1].preset_id, None);
+
+    // 5. user_version = 13 旧库文件必须被拒绝且原文件零改写
+    let (_v13_dir, v13_path) = temp_db_path();
+    {
+        let raw = Connection::open(&v13_path).unwrap();
+        raw.execute_batch(
+            "CREATE TABLE sessions (id TEXT PRIMARY KEY NOT NULL, title TEXT NOT NULL);
+             INSERT INTO sessions (id, title) VALUES ('legacy-v13', 'old');
+             PRAGMA user_version = 13;",
+        )
+        .unwrap();
+    }
+    let bytes_before = std::fs::read(&v13_path).unwrap();
+    let v13_err = SqliteStorage::open(&v13_path)
+        .err()
+        .expect("v13 旧库文件必须拒绝打开");
+    assert!(matches!(v13_err, CoreError::Storage { .. }));
+    assert_eq!(
+        std::fs::read(&v13_path).unwrap(),
+        bytes_before,
+        "拒绝打开 v13 旧库后不得改写原文件字节"
+    );
 }

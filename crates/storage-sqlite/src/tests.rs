@@ -79,6 +79,7 @@ async fn in_memory_storage_roundtrip_and_validation_errors() {
             model: Some("gpt-5".into()),
             workspace_root: None,
             approval_mode: ApprovalMode::AutoEdit,
+            preset_id: None,
             created_at_ms: 10,
             updated_at_ms: 10,
         })
@@ -313,6 +314,7 @@ async fn corrupted_db_rows_return_storage_error_without_panicking() {
             model: None,
             workspace_root: None,
             approval_mode: ApprovalMode::AutoEdit,
+            preset_id: None,
             created_at_ms: 1,
             updated_at_ms: 1,
         })
@@ -368,6 +370,7 @@ async fn corrupt_row_decode_matrix_and_overflow_inputs_return_expected_errors() 
             model: Some("gpt-5".into()),
             workspace_root: Some("/ws".into()),
             approval_mode: ApprovalMode::AutoEdit,
+            preset_id: None,
             created_at_ms: 100,
             updated_at_ms: 100,
         })

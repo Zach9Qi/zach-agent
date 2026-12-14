@@ -10,8 +10,9 @@ use std::task::{Context as TaskContext, Poll, Waker};
 use agent_core::{
     AgentRuntime, BoxFuture, CancelSource, CancelToken, ContentBlock, CoreError, Message,
     ModelProvider, ModelRequest, ModelStream, ModelStreamEvent, ProtocolKind, Role, RunOutcome,
-    SessionRecord, StopReason, Storage, StoredMessage, StreamBlockDelta, StreamBlockKind, Tool,
-    ToolCallContext, ToolDefinition, ToolOutput, ToolResultContent, TraceEntry, TurnRequest,
+    SessionRecord, StopReason, Storage, StoredMessage, StreamBlockDelta, StreamBlockKind,
+    SystemPrompt, Tool, ToolCallContext, ToolDefinition, ToolOutput, ToolResultContent, TraceEntry,
+    TurnRequest,
 };
 use context_manager::{ContextBudgetConfig, ContextManagerPlugin, estimate_request_tokens};
 use futures_core::Stream;
@@ -221,6 +222,19 @@ impl Storage for MemoryStorage {
         let mut sessions = self.sessions.lock().expect("sessions 锁中毒");
         let updated = sessions.get_mut(session_id).map(|s| {
             s.approval_mode = approval_mode;
+            s.clone()
+        });
+        Box::pin(std::future::ready(Ok(updated)))
+    }
+
+    fn update_session_preset<'a>(
+        &'a self,
+        session_id: &'a str,
+        preset_id: Option<&'a str>,
+    ) -> BoxFuture<'a, Result<Option<SessionRecord>, CoreError>> {
+        let mut sessions = self.sessions.lock().expect("sessions 锁中毒");
+        let updated = sessions.get_mut(session_id).map(|s| {
+            s.preset_id = preset_id.map(ToOwned::to_owned);
             s.clone()
         });
         Box::pin(std::future::ready(Ok(updated)))
@@ -462,7 +476,7 @@ fn react_multi_step_prunes_older_tool_groups_while_storage_keeps_full_history() 
             }],
         }],
     );
-    req.system = Some("你是严格遵循工具结果的代码助手".into());
+    req.system = Some(SystemPrompt::from_plain("你是严格遵循工具结果的代码助手"));
     req.max_context_tokens = Some(1_200);
 
     let cancel = CancelSource::new();
@@ -493,7 +507,7 @@ fn react_multi_step_prunes_older_tool_groups_while_storage_keeps_full_history() 
     );
     assert!(step2_json.contains("STEP_TWO"));
     assert!(
-        estimate_request_tokens(step2.system.as_deref(), &step2.tools, &step2.messages) <= 900,
+        estimate_request_tokens(step2.system.as_ref(), &step2.tools, &step2.messages) <= 900,
         "发往模型的请求必须落在输入预算 900 以内"
     );
 

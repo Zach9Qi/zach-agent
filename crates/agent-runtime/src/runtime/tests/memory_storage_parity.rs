@@ -28,6 +28,7 @@ async fn in_memory_runtime_rewind_truncates_turn_outcomes_and_rename_enforces_va
             model: Some("claude-sonnet-4-5".into()),
             workspace_root: None,
             approval_mode: agent_core::ApprovalMode::default(),
+            preset_id: None,
             created_at_ms: 1_000,
             updated_at_ms: 1_000,
         })
@@ -135,6 +136,7 @@ async fn in_memory_storage_rejects_inline_base64_messages_and_traces() {
             model: None,
             workspace_root: None,
             approval_mode: ApprovalMode::ReadOnly,
+            preset_id: None,
             created_at_ms: 1_000,
             updated_at_ms: 1_000,
         })
@@ -325,6 +327,7 @@ async fn in_memory_lru_evicts_by_session_updated_at_and_skips_running_sessions()
                 model: None,
                 workspace_root: None,
                 approval_mode: agent_core::ApprovalMode::default(),
+                preset_id: None,
                 created_at_ms: ts,
                 updated_at_ms: ts,
             })
@@ -423,6 +426,7 @@ async fn in_memory_dedup_same_message_and_reclaims_shared_blobs_on_delete_and_re
                 model: None,
                 workspace_root: None,
                 approval_mode: agent_core::ApprovalMode::default(),
+                preset_id: None,
                 created_at_ms: 10,
                 updated_at_ms: 10,
             })
@@ -537,6 +541,7 @@ async fn in_memory_staged_blob_grace_protection_and_concurrent_reclaim_parity() 
             model: None,
             workspace_root: None,
             approval_mode: agent_core::ApprovalMode::default(),
+            preset_id: None,
             created_at_ms: 10,
             updated_at_ms: 10,
         })
@@ -689,6 +694,7 @@ async fn in_memory_inline_null_promoted_to_staged_survives_rewind_delete_and_act
                 model: None,
                 workspace_root: None,
                 approval_mode: agent_core::ApprovalMode::default(),
+                preset_id: None,
                 created_at_ms: ts,
                 updated_at_ms: ts,
             })
@@ -852,5 +858,137 @@ async fn in_memory_inline_null_promoted_to_staged_survives_rewind_delete_and_act
             .await
             .unwrap()
             .is_some()
+    );
+}
+
+/// 与 `storage-sqlite` 的 `schema_v14_persists_preset_id_validates_inputs_and_rejects_v13_database` 同场景对拍：
+/// 验证 `InMemoryStorage` 对 `preset_id` 持久化、`update_session_preset` 不改 `updated_at_ms`、缺失返回 `Ok(None)` 与非法入参校验完全一致。
+#[tokio::test]
+async fn in_memory_update_session_preset_parity_with_sqlite_v14() {
+    use agent_core::{ApprovalMode, CoreError, Storage};
+
+    let storage = crate::InMemoryStorage::new();
+    storage
+        .create_session(SessionRecord {
+            id: "sess-preset".into(),
+            title: "预设会话".into(),
+            model: Some("claude-sonnet-4-5".into()),
+            workspace_root: Some("/repo".into()),
+            approval_mode: ApprovalMode::AutoEdit,
+            preset_id: Some("code-assistant".into()),
+            created_at_ms: 1_000,
+            updated_at_ms: 2_000,
+        })
+        .await
+        .expect("创建带 preset_id 会话失败");
+    storage
+        .create_session(SessionRecord {
+            id: "sess-plain".into(),
+            title: "无预设会话".into(),
+            model: None,
+            workspace_root: None,
+            approval_mode: ApprovalMode::AutoEdit,
+            preset_id: None,
+            created_at_ms: 1_500,
+            updated_at_ms: 1_500,
+        })
+        .await
+        .expect("创建无预设会话失败");
+
+    for bad in ["", "   ", "\t", "bad\0id", "a\nb", "a\rb", "a\x1fb"] {
+        assert!(
+            matches!(
+                storage
+                    .create_session(SessionRecord {
+                        id: "sess-invalid".into(),
+                        title: "非法".into(),
+                        model: None,
+                        workspace_root: None,
+                        approval_mode: ApprovalMode::AutoEdit,
+                        preset_id: Some(bad.into()),
+                        created_at_ms: 1,
+                        updated_at_ms: 1,
+                    })
+                    .await,
+                Err(CoreError::InvalidInput { .. })
+            ),
+            "create_session 非法 preset_id 必须拒绝：{bad:?}"
+        );
+        assert!(
+            matches!(
+                storage
+                    .update_session_preset("sess-preset", Some(bad))
+                    .await,
+                Err(CoreError::InvalidInput { .. })
+            ),
+            "update_session_preset 非法 preset_id 必须拒绝：{bad:?}"
+        );
+    }
+    assert!(matches!(
+        storage
+            .update_session_preset("   ", Some("code-assistant"))
+            .await,
+        Err(CoreError::InvalidInput { .. })
+    ));
+
+    assert_eq!(
+        storage
+            .update_session_preset("missing-sess", Some("code-assistant"))
+            .await
+            .expect("缺失会话不得报错"),
+        None
+    );
+
+    let switched = storage
+        .update_session_preset("sess-preset", Some("writer"))
+        .await
+        .expect("切换预设失败")
+        .expect("会话应存在");
+    assert_eq!(switched.preset_id.as_deref(), Some("writer"));
+    assert_eq!(
+        switched.updated_at_ms, 2_000,
+        "更新预设不得修改 updated_at_ms"
+    );
+
+    let rewound = storage
+        .rewind_session_to("sess-preset", 0, 0)
+        .await
+        .expect("回退会话应成功");
+    assert_eq!(rewound.preset_id.as_deref(), Some("writer"));
+
+    let cleared = storage
+        .update_session_preset("sess-preset", None)
+        .await
+        .expect("清空预设失败")
+        .expect("会话应存在");
+    assert_eq!(cleared.preset_id, None);
+    assert_eq!(cleared.updated_at_ms, 1_000);
+
+    let restored = storage
+        .update_session_preset("sess-plain", Some("code-assistant"))
+        .await
+        .expect("设置预设失败")
+        .expect("会话应存在");
+    assert_eq!(restored.preset_id.as_deref(), Some("code-assistant"));
+    assert_eq!(restored.updated_at_ms, 1_500);
+
+    assert_eq!(
+        storage
+            .get_session("sess-preset")
+            .await
+            .unwrap()
+            .unwrap()
+            .preset_id,
+        None
+    );
+    assert_eq!(
+        storage
+            .get_session("sess-plain")
+            .await
+            .unwrap()
+            .unwrap()
+            .preset_id
+            .as_deref(),
+        Some("code-assistant")
     );
 }

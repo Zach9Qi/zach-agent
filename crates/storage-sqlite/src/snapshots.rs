@@ -7,6 +7,7 @@ use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
 
 use crate::attachment_cleanup::{current_grace_cutoff_ms, reclaim_unreferenced_blobs_in_tx};
 use crate::attachments::BlobStorage;
+use crate::sessions::SESSION_SELECT_COLUMNS;
 
 pub(crate) fn map_session_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<SessionRecord> {
     let raw_mode: String = row.get(4)?;
@@ -26,8 +27,9 @@ pub(crate) fn map_session_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<Sessi
         model: row.get(2)?,
         workspace_root: row.get(3)?,
         approval_mode,
-        created_at_ms: row.get(5)?,
-        updated_at_ms: row.get(6)?,
+        preset_id: row.get(5)?,
+        created_at_ms: row.get(6)?,
+        updated_at_ms: row.get(7)?,
     })
 }
 
@@ -457,9 +459,11 @@ pub(crate) fn rewind_session_to_sync(
 
     let updated = tx
         .query_row(
-            "SELECT id, title, model, workspace_root, approval_mode, created_at_ms, updated_at_ms
-             FROM sessions
-             WHERE id = ?1",
+            &format!(
+                "SELECT {SESSION_SELECT_COLUMNS}
+                 FROM sessions
+                 WHERE id = ?1"
+            ),
             params![session_id],
             map_session_row,
         )

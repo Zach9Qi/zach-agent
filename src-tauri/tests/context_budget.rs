@@ -52,6 +52,7 @@ async fn seed_two_long_turns_with_opaque(
             updated_at_ms: 1000,
             workspace_root: None,
             approval_mode: Default::default(),
+            preset_id: None,
         })
         .await
         .expect("创建测试会话失败");

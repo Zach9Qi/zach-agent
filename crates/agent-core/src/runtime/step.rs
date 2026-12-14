@@ -6,7 +6,7 @@ use crate::compaction::{CompactionTriggerKind, compute_context_fingerprint};
 use crate::error::CoreError;
 use crate::ir::{
     AgentEvent, ContentBlock, Message, ModelRequest, ModelResponse, ModelStreamEvent, Role,
-    RunResult, ToolDefinition, ToolResultContent,
+    RunResult, SystemPrompt, ToolDefinition, ToolResultContent,
 };
 use crate::spi::{ContextInput, PostModelContextInput, PreparedContext};
 
@@ -22,7 +22,7 @@ use super::trace::StepTrace;
 /// 经 `before_model` 钩子生效后的轻量调用元数据（不含已水化大图消息），供步末精确遥测复用。
 pub(super) struct EffectiveModelCall {
     pub(super) model: String,
-    pub(super) system: Option<String>,
+    pub(super) system: Option<SystemPrompt>,
     pub(super) tools: Vec<ToolDefinition>,
     pub(super) max_output_tokens: Option<u64>,
 }
@@ -188,7 +188,7 @@ impl AgentRuntime {
         }
         step.observe_context_fingerprint(compute_context_fingerprint(
             self.provider.protocol(),
-            model_request.system.as_deref(),
+            model_request.system.as_ref(),
             &model_request.tools,
         ));
         let effective = EffectiveModelCall {

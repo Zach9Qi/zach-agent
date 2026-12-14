@@ -23,7 +23,9 @@ use serde::{Deserialize, Serialize};
 use crate::cancel::CancelToken;
 use crate::compaction::CompactionTriggerKind;
 use crate::error::CoreError;
-use crate::ir::{AgentEvent, LastStepUsage, Message, ReasoningConfig, Role, RunResult, StopReason};
+use crate::ir::{
+    AgentEvent, LastStepUsage, Message, ReasoningConfig, Role, RunResult, StopReason, SystemPrompt,
+};
 use crate::spi::{
     ApprovalHandler, BoxFuture, Context, CostCalculator, Hook, ModelProvider, Storage, Tool,
 };
@@ -49,7 +51,7 @@ pub struct TurnRequest {
     pub model: String,
     pub messages: Vec<Message>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub system: Option<String>,
+    pub system: Option<SystemPrompt>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub max_tokens: Option<u32>,
     #[serde(default, skip_serializing_if = "Option::is_none")]

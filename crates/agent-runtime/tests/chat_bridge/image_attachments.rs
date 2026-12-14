@@ -1026,6 +1026,13 @@ impl Storage for CountingAttachmentStorage {
         self.inner
             .update_session_approval_mode(session_id, approval_mode)
     }
+    fn update_session_preset<'a>(
+        &'a self,
+        session_id: &'a str,
+        preset_id: Option<&'a str>,
+    ) -> agent_core::BoxFuture<'a, Result<Option<SessionRecord>, agent_core::CoreError>> {
+        self.inner.update_session_preset(session_id, preset_id)
+    }
     fn delete_session<'a>(
         &'a self,
         session_id: &'a str,

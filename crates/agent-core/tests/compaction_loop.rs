@@ -13,8 +13,8 @@ use agent_core::{
     CostCalculator, Hook, LastStepUsage, Message, ModelProvider, ModelRequest, ModelStream,
     ModelStreamEvent, NoopStorage, PartialUsage, PostModelContextInput, PreparedContext,
     ProtocolKind, Role, RunOutcome, StopReason, Storage, StoredMessage, StreamBlockDelta,
-    StreamBlockKind, TokenUsage, Tool, ToolCallContext, ToolDefinition, ToolOutput, ToolProgress,
-    TurnRequest, lock_unpoisoned, run_compaction,
+    StreamBlockKind, SystemPrompt, TokenUsage, Tool, ToolCallContext, ToolDefinition, ToolOutput,
+    ToolProgress, TurnRequest, lock_unpoisoned, run_compaction,
 };
 use serde_json::json;
 
@@ -1326,7 +1326,7 @@ fn step_trace_records_rewritten_request_model_and_context_fingerprint_after_befo
             request: &'a mut ModelRequest,
         ) -> BoxFuture<'a, Result<(), CoreError>> {
             request.model = "rewritten-alias".into();
-            request.system = Some("hook-injected-system".into());
+            request.system = Some(SystemPrompt::from_plain("hook-injected-system"));
             request.tools.push(self.extra_tool.clone());
             Box::pin(std::future::ready(Ok(())))
         }
@@ -1384,9 +1384,10 @@ fn step_trace_records_rewritten_request_model_and_context_fingerprint_after_befo
         strict: Some(true),
     };
     let expected_tools = vec![base_tool.definition(), extra_tool.clone()];
+    let hook_sys = SystemPrompt::from_plain("hook-injected-system");
     let expected_fp = agent_core::compute_context_fingerprint(
         ProtocolKind::AnthropicMessages,
-        Some("hook-injected-system"),
+        Some(&hook_sys),
         &expected_tools,
     );
 
@@ -1492,7 +1493,7 @@ fn post_model_exact_context_emitted_in_order_and_forwards_before_model_rewrites(
             request: &'a mut ModelRequest,
         ) -> BoxFuture<'a, Result<(), CoreError>> {
             request.model = "rewritten-model".into();
-            request.system = Some("hook-system".into());
+            request.system = Some(SystemPrompt::from_plain("hook-system"));
             request.max_tokens = Some(2_048);
             request.tools.push(self.extra_tool.clone());
             Box::pin(std::future::ready(Ok(())))
@@ -1590,7 +1591,10 @@ fn post_model_exact_context_emitted_in_order_and_forwards_before_model_rewrites(
     let captured = lock_unpoisoned(&observed);
     assert_eq!(captured.len(), 2);
     assert_eq!(captured[0].model, "rewritten-model");
-    assert_eq!(captured[0].system.as_deref(), Some("hook-system"));
+    assert_eq!(
+        captured[0].system,
+        Some(SystemPrompt::from_plain("hook-system"))
+    );
     assert_eq!(captured[0].max_output_tokens, Some(2_048));
     assert!(
         captured[0].tools.iter().any(|t| t.name == extra_tool.name),

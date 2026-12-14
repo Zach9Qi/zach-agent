@@ -1,7 +1,8 @@
 #![cfg(test)]
 
 use agent_core::{
-    ContentBlock, ImageSource, ProtocolKind, ReasoningOpaque, Role, ToolImageRef, ToolResultContent,
+    ContentBlock, ImageSource, ProtocolKind, ReasoningOpaque, Role, SystemPrompt, ToolImageRef,
+    ToolResultContent,
 };
 use serde_json::json;
 
@@ -153,9 +154,10 @@ fn request_estimator_covers_system_tools_and_all_six_content_blocks() {
         },
     ];
 
-    let with_sys_and_tools = estimate_request_tokens(Some("你是助手"), &tools, &messages);
+    let sys = SystemPrompt::from_plain("你是助手");
+    let with_sys_and_tools = estimate_request_tokens(Some(&sys), &tools, &messages);
     let without_sys = estimate_request_tokens(None, &tools, &messages);
-    let without_tools = estimate_request_tokens(Some("你是助手"), &[], &messages);
+    let without_tools = estimate_request_tokens(Some(&sys), &[], &messages);
     assert!(with_sys_and_tools > without_sys);
     assert!(with_sys_and_tools > without_tools);
 
@@ -341,13 +343,13 @@ fn estimated_breakdown_classifies_all_six_modules_and_preserves_request_total() 
         },
     ];
 
-    let breakdown =
-        compute_estimated_breakdown(Some("你是架构助手"), &tools, &messages, true, None);
-    let expected_total = estimate_request_tokens(Some("你是架构助手"), &tools, &messages);
+    let arch_sys = SystemPrompt::from_plain("你是架构助手");
+    let breakdown = compute_estimated_breakdown(Some(&arch_sys), &tools, &messages, true, None);
+    let expected_total = estimate_request_tokens(Some(&arch_sys), &tools, &messages);
     assert_eq!(breakdown.total(), expected_total);
     assert_eq!(
         breakdown.system_tokens,
-        estimate_system_tokens(Some("你是架构助手"))
+        estimate_system_tokens(Some(&arch_sys))
     );
     assert_eq!(breakdown.tools_tokens, estimate_tools_tokens(&tools));
     assert_eq!(
@@ -414,8 +416,12 @@ fn estimated_breakdown_overhead_does_not_pollute_zero_modules() {
     );
 
     // 3. 无消息时：仅统计 system + tools，不额外追加 REQUEST_OVERHEAD。
-    let empty_bd = compute_estimated_breakdown(Some("sys"), &[], &[], false, None);
-    assert_eq!(empty_bd.system_tokens, estimate_system_tokens(Some("sys")));
+    let short_sys = SystemPrompt::from_plain("sys");
+    let empty_bd = compute_estimated_breakdown(Some(&short_sys), &[], &[], false, None);
+    assert_eq!(
+        empty_bd.system_tokens,
+        estimate_system_tokens(Some(&short_sys))
+    );
     assert_eq!(empty_bd.total(), empty_bd.system_tokens);
 }
 
@@ -800,4 +806,35 @@ fn dimension_and_protocol_aware_image_token_estimation_matches_provider_formulas
     );
     // 112/28 = 4 => 16 tokens + BLOCK_OVERHEAD (2) + MESSAGE_OVERHEAD (4) = 22
     assert_eq!(small_tokens, 22);
+}
+
+#[test]
+fn three_segment_system_prompt_estimation_ignores_cache_key_and_blank_blocks() {
+    assert_eq!(estimate_system_tokens(None), 0);
+    assert_eq!(estimate_system_tokens(Some(&SystemPrompt::default())), 0);
+    let blank_with_key = SystemPrompt {
+        static_blocks: vec!["".into(), "   \t ".into()],
+        session_blocks: vec!["\n".into()],
+        dynamic_tail: vec!["  ".into()],
+        cache_key: Some("very-long-cache-key-must-not-count".repeat(50)),
+    };
+    assert_eq!(estimate_system_tokens(Some(&blank_with_key)), 0);
+
+    let segmented = SystemPrompt {
+        static_blocks: vec!["L0 kernel".into(), " ".into()],
+        session_blocks: vec!["L1 预设".into(), "".into(), "L2 规则".into()],
+        dynamic_tail: vec!["2026-12-14".into()],
+        cache_key: None,
+    };
+    let with_huge_key = SystemPrompt {
+        cache_key: Some("k".repeat(10_000)),
+        ..segmented.clone()
+    };
+    let expected = SYSTEM_OVERHEAD_TOKENS + estimate_text_tokens(&segmented.flatten_text());
+    assert_eq!(estimate_system_tokens(Some(&segmented)), expected);
+    assert_eq!(
+        estimate_system_tokens(Some(&with_huge_key)),
+        expected,
+        "cache_key 不得计入正文 token 估算"
+    );
 }

@@ -28,11 +28,12 @@ struct WireCacheControl {
 const EPHEMERAL: WireCacheControl = WireCacheControl { kind: "ephemeral" };
 
 #[derive(Debug, Serialize)]
-struct WireSystemBlock<'a> {
+struct WireSystemBlock {
     #[serde(rename = "type")]
     kind: &'static str,
-    text: &'a str,
-    cache_control: WireCacheControl,
+    text: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    cache_control: Option<WireCacheControl>,
 }
 
 #[derive(Debug, Serialize)]
@@ -42,8 +43,8 @@ struct WireRequest<'a> {
     stream: bool,
     /// 顶层自动缓存：服务端把断点放在最后一个可缓存块并随对话前移。
     cache_control: WireCacheControl,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    system: Option<[WireSystemBlock<'a>; 1]>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    system: Vec<WireSystemBlock>,
     messages: Vec<WireMessage>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     tools: Vec<WireTool<'a>>,
@@ -306,19 +307,37 @@ pub(crate) fn encode_request(request: &ModelRequest) -> Result<Value, CoreError>
         });
     }
 
-    // 稳定断点覆盖不随上下文裁剪变化的前缀（tools -> system）：有 system 时打在 system 块上，
-    // 否则打在最后一个工具定义上；消息侧断点交给顶层自动缓存，显式断点至多 1 个。
-    let system = request
-        .system
-        .as_deref()
-        .filter(|s| !s.is_empty())
-        .map(|text| {
-            [WireSystemBlock {
+    // 三段式前缀缓存断点映射（ADR-0032 第 1 节）：
+    // static_blocks 与 session_blocks 各自打 ephemeral 断点，dynamic_tail 不打断点；
+    // 结合顶层自动缓存总断点数恒 <= 3（严守 Anthropic 4 断点上限）；
+    // 仅当无系统缓存断点时回退在 tools[last] 打断点。
+    let mut system = Vec::new();
+    let mut has_system_cache_breakpoint = false;
+    if let Some(prompt) = request.system.as_ref() {
+        if let Some(text) = prompt.static_text() {
+            system.push(WireSystemBlock {
                 kind: "text",
                 text,
-                cache_control: EPHEMERAL,
-            }]
-        });
+                cache_control: Some(EPHEMERAL),
+            });
+            has_system_cache_breakpoint = true;
+        }
+        if let Some(text) = prompt.session_text() {
+            system.push(WireSystemBlock {
+                kind: "text",
+                text,
+                cache_control: Some(EPHEMERAL),
+            });
+            has_system_cache_breakpoint = true;
+        }
+        if let Some(text) = prompt.dynamic_text() {
+            system.push(WireSystemBlock {
+                kind: "text",
+                text,
+                cache_control: None,
+            });
+        }
+    }
     let last_tool = request.tools.len().checked_sub(1);
     let tools = request
         .tools
@@ -328,7 +347,8 @@ pub(crate) fn encode_request(request: &ModelRequest) -> Result<Value, CoreError>
             name: &tool.name,
             description: &tool.description,
             input_schema: &tool.input_schema,
-            cache_control: (system.is_none() && Some(index) == last_tool).then_some(EPHEMERAL),
+            cache_control: (!has_system_cache_breakpoint && Some(index) == last_tool)
+                .then_some(EPHEMERAL),
         })
         .collect();
     let stop_sequences = request.stop_sequences.iter().map(String::as_str).collect();

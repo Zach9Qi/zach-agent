@@ -117,6 +117,14 @@ impl Storage for InterceptCreateStorage {
         Box::pin(async { Ok(None) })
     }
 
+    fn update_session_preset<'a>(
+        &'a self,
+        _session_id: &'a str,
+        _preset_id: Option<&'a str>,
+    ) -> BoxFuture<'a, Result<Option<SessionRecord>, CoreError>> {
+        Box::pin(async { Ok(None) })
+    }
+
     fn delete_session<'a>(
         &'a self,
         _session_id: &'a str,

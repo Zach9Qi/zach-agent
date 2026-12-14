@@ -3,7 +3,8 @@
 use std::collections::HashSet;
 
 use agent_core::{
-    ApprovalMode, CoreError, SessionRecord, StoredMessage, read_unpoisoned, write_unpoisoned,
+    ApprovalMode, CoreError, SessionRecord, StoredMessage, read_unpoisoned,
+    validate_optional_preset_id, write_unpoisoned,
 };
 
 use super::attachments::{current_grace_cutoff_ms, reclaim_unreferenced_memory_blobs};
@@ -13,6 +14,7 @@ impl InMemoryStorage {
     pub(super) fn create_session_sync(&self, session: SessionRecord) -> Result<(), CoreError> {
         validate_non_empty_id("session.id", &session.id)?;
         validate_optional_workspace_root(session.workspace_root.as_deref())?;
+        validate_optional_preset_id(session.preset_id.as_deref())?;
         let mut guard = write_unpoisoned(&self.inner);
         if guard.sessions.contains_key(&session.id) {
             return Err(CoreError::Storage {
@@ -167,6 +169,21 @@ impl InMemoryStorage {
             return Ok(None);
         };
         record.approval_mode = mode;
+        Ok(Some(record.clone()))
+    }
+
+    pub(super) fn update_session_preset_sync(
+        &self,
+        session_id: &str,
+        preset_id: Option<&str>,
+    ) -> Result<Option<SessionRecord>, CoreError> {
+        validate_non_empty_id("session_id", session_id)?;
+        validate_optional_preset_id(preset_id)?;
+        let mut guard = write_unpoisoned(&self.inner);
+        let Some(record) = guard.sessions.get_mut(session_id) else {
+            return Ok(None);
+        };
+        record.preset_id = preset_id.map(str::to_owned);
         Ok(Some(record.clone()))
     }
 

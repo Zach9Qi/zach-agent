@@ -219,7 +219,7 @@ pub(crate) fn prepare_context(
     let assembled = assemble_sequenced_messages(history, latest_compaction.as_ref());
     let mut cleaned = sanitize_sequenced_history(assembled);
     if cleaned.is_empty() {
-        let breakdown = compute_estimated_breakdown(system.as_deref(), &tools, &[], false, img_ctx);
+        let breakdown = compute_estimated_breakdown(system.as_ref(), &tools, &[], false, img_ctx);
         let used = breakdown.total();
         return Ok(PreparedContext {
             system,
@@ -247,7 +247,7 @@ pub(crate) fn prepare_context(
     let has_leading_summary = cleaned.first().is_some_and(|item| item.seq.is_none());
     let plain_messages: Vec<Message> = cleaned.iter().map(|item| item.message.clone()).collect();
     let offline = compute_estimated_breakdown(
-        system.as_deref(),
+        system.as_ref(),
         &tools,
         &plain_messages,
         has_leading_summary,
@@ -321,14 +321,14 @@ pub(crate) fn prepare_context(
 
     let truncated = apply_hard_truncate_with_origin(
         plain_messages,
-        system.as_deref(),
+        system.as_ref(),
         &tools,
         hard_budget,
         img_ctx,
     );
     let post_has_summary = has_leading_summary && truncated.kept_first_message;
     let post_breakdown = compute_estimated_breakdown(
-        system.as_deref(),
+        system.as_ref(),
         &tools,
         &truncated.messages,
         post_has_summary,
@@ -431,7 +431,7 @@ pub(crate) fn observe_post_model_context(
         plain_messages.push(clean_assistant);
     }
     let offline = compute_estimated_breakdown(
-        system.as_deref(),
+        system.as_ref(),
         &tools,
         &plain_messages,
         has_leading_summary,

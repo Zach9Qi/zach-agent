@@ -277,6 +277,13 @@ impl Storage for PanickingLoadStorage {
     ) -> BoxFuture<'a, Result<Option<SessionRecord>, CoreError>> {
         self.inner.update_session_approval_mode(session_id, mode)
     }
+    fn update_session_preset<'a>(
+        &'a self,
+        session_id: &'a str,
+        preset_id: Option<&'a str>,
+    ) -> BoxFuture<'a, Result<Option<SessionRecord>, CoreError>> {
+        self.inner.update_session_preset(session_id, preset_id)
+    }
     fn delete_session<'a>(&'a self, session_id: &'a str) -> BoxFuture<'a, Result<bool, CoreError>> {
         self.inner.delete_session(session_id)
     }

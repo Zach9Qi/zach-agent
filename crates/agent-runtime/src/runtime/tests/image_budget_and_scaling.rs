@@ -108,6 +108,7 @@ async fn create_session_with_attachments(
             model: None,
             workspace_root: None,
             approval_mode: Default::default(),
+            preset_id: None,
             created_at_ms: 1,
             updated_at_ms: 1,
         })
@@ -236,6 +237,7 @@ async fn tool_oversized_png_is_scaled_in_memory_without_mutating_stored_blob() {
             model: None,
             workspace_root: None,
             approval_mode: Default::default(),
+            preset_id: None,
             created_at_ms: 1,
             updated_at_ms: 1,
         })
@@ -719,6 +721,13 @@ impl Storage for CountingLoadStorage {
     ) -> agent_core::BoxFuture<'a, Result<Option<SessionRecord>, CoreError>> {
         self.inner
             .update_session_approval_mode(session_id, approval_mode)
+    }
+    fn update_session_preset<'a>(
+        &'a self,
+        session_id: &'a str,
+        preset_id: Option<&'a str>,
+    ) -> agent_core::BoxFuture<'a, Result<Option<SessionRecord>, CoreError>> {
+        self.inner.update_session_preset(session_id, preset_id)
     }
     fn delete_session<'a>(
         &'a self,

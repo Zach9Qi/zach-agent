@@ -18,11 +18,11 @@ use agent_core::{
     Context as ContextPlugin, ContextInput, CoreError, Hook, ImageSource, Message, ModelProvider,
     ModelRequest, ModelResponse, ModelStream, ModelStreamEvent, PartialUsage, PreparedContext,
     ProtocolKind, ReasoningOpaque, RememberOption, RememberPayload, ResponseAccumulator, Role,
-    RunOutcome, StopReason, Storage, StoredMessage, StreamBlockDelta, StreamBlockKind, TokenUsage,
-    Tool, ToolCallContext, ToolDefinition, ToolHookDecision, ToolImageRef, ToolOutput,
-    ToolOutputChannel, ToolOutputDelta, ToolProgress, ToolResultContent, TraceStepStatus,
-    TraceToolStatus, TurnOutcomeRecord, TurnRequest, message_contains_inline_base64,
-    tool_output_contains_inline_base64,
+    RunOutcome, StopReason, Storage, StoredMessage, StreamBlockDelta, StreamBlockKind,
+    SystemPrompt, TokenUsage, Tool, ToolCallContext, ToolDefinition, ToolHookDecision,
+    ToolImageRef, ToolOutput, ToolOutputChannel, ToolOutputDelta, ToolProgress, ToolResultContent,
+    TraceStepStatus, TraceToolStatus, TurnOutcomeRecord, TurnRequest,
+    message_contains_inline_base64, tool_output_contains_inline_base64,
 };
 use futures_core::Stream;
 use serde_json::json;
@@ -653,7 +653,7 @@ fn executes_multi_tool_turn_in_order_routes_unknown_tools_and_passes_prepared_co
         .with_context(Arc::clone(&context) as Arc<dyn ContextPlugin>);
 
     let mut req = TurnRequest::new("sess_tools", "mock-model", vec![user_text("run tools")]);
-    req.system = Some("raw-system".into());
+    req.system = Some(SystemPrompt::from_plain("raw-system"));
     req.max_context_tokens = Some(4096);
 
     let result = block_on_with_timeout(
@@ -732,7 +732,10 @@ fn executes_multi_tool_turn_in_order_routes_unknown_tools_and_passes_prepared_co
     // 验证模型实际收到的是 Context::prepare 改写后的 PreparedContext
     let model_reqs = provider.recorded_requests();
     assert_eq!(model_reqs.len(), 2);
-    assert_eq!(model_reqs[1].system.as_deref(), Some("prepared-system"));
+    assert_eq!(
+        model_reqs[1].system,
+        Some(SystemPrompt::from_plain("prepared-system"))
+    );
     assert_eq!(model_reqs[1].messages.len(), 4);
     assert_eq!(
         model_reqs[1].messages[0],
@@ -1465,7 +1468,10 @@ fn enforces_hook_priority_after_tool_mutation_and_before_model_abort() {
     assert_eq!(res2.outcome, RunOutcome::Completed);
 
     let reqs2 = provider2.recorded_requests();
-    assert_eq!(reqs2[0].system.as_deref(), Some("hook-injected-system"));
+    assert_eq!(
+        reqs2[0].system,
+        Some(SystemPrompt::from_plain("hook-injected-system"))
+    );
     assert_eq!(
         reqs2[1].messages[2].content[0],
         ContentBlock::ToolResult {

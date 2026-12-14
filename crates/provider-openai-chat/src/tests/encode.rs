@@ -3,7 +3,8 @@
 
 use agent_core::{
     ContentBlock, CoreError, ImageSource, Message, ModelRequest, ProtocolKind, ReasoningConfig,
-    ReasoningEffort, ReasoningOpaque, Role, ToolDefinition, ToolImageRef, ToolResultContent,
+    ReasoningEffort, ReasoningOpaque, Role, SystemPrompt, ToolDefinition, ToolImageRef,
+    ToolResultContent,
 };
 use serde_json::{Value, json};
 
@@ -14,7 +15,7 @@ use crate::{MaxTokensParam, OpenAiChatConfig, SystemRole};
 fn encodes_full_request_drops_all_thinking_skips_empty_assistant_and_splits_tool_results() {
     let request = ModelRequest {
         model: "gpt-4o-2024-11-20".into(),
-        system: Some("你是桌面开发助手".into()),
+        system: Some(SystemPrompt::from_plain("你是桌面开发助手")),
         messages: vec![
             Message {
                 role: Role::User,
@@ -273,7 +274,7 @@ fn encodes_full_request_drops_all_thinking_skips_empty_assistant_and_splits_tool
 fn supports_compat_options_and_omits_optional_fields() {
     let req = ModelRequest {
         model: "deepseek-chat".into(),
-        system: Some("系统提示".into()),
+        system: Some(SystemPrompt::from_plain("系统提示")),
         messages: vec![
             Message {
                 role: Role::User,
@@ -334,9 +335,9 @@ fn supports_compat_options_and_omits_optional_fields() {
         json!({ "role": "tool", "tool_call_id": "call_only", "content": "" })
     );
 
-    // system: Some("") 不得生成空 developer/system 消息
+    // system 为空串时不得生成空 developer/system 消息
     let mut empty_sys_req = req;
-    empty_sys_req.system = Some(String::new());
+    empty_sys_req.system = Some(SystemPrompt::from_plain(""));
     let empty_sys_body = encode_request(&empty_sys_req, &compat_cfg).expect("空 system 应正常编码");
     assert_eq!(empty_sys_body["messages"][0]["role"], "user");
     assert_eq!(
@@ -408,7 +409,7 @@ fn validates_preconditions_and_filters_role_mismatched_blocks() {
 
     // 5. 仅含 system 与全空消息时报错
     let mut only_system = base.clone();
-    only_system.system = Some("仅系统提示".into());
+    only_system.system = Some(SystemPrompt::from_plain("仅系统提示"));
     only_system.messages = vec![Message {
         role: Role::User,
         content: vec![ContentBlock::Text {
@@ -884,4 +885,61 @@ fn fails_closed_on_unhydrated_tool_image_ref() {
         matches!(encode_request(&req, &cfg), Err(CoreError::Internal { .. })),
         "未水化 ToolResultContent::ImageRef 必须 fail-closed 返回 CoreError::Internal"
     );
+}
+
+#[test]
+fn encodes_three_segment_system_prompt_into_messages_0_without_prompt_cache_key() {
+    let req = ModelRequest {
+        model: "gpt-4o".into(),
+        system: Some(SystemPrompt {
+            static_blocks: vec!["L0".into(), "  ".into()],
+            session_blocks: vec!["L1".into(), "".into(), "L2".into()],
+            dynamic_tail: vec!["L3".into()],
+            cache_key: Some("must-not-emit-on-chat".into()),
+        }),
+        messages: vec![Message {
+            role: Role::User,
+            content: vec![ContentBlock::Text { text: "hi".into() }],
+        }],
+        tools: vec![],
+        max_tokens: None,
+        temperature: None,
+        stop_sequences: vec![],
+        reasoning: None,
+    };
+
+    let dev_body = encode_request(&req, &OpenAiChatConfig::default()).expect("默认配置编码应成功");
+    assert!(dev_body.get("prompt_cache_key").is_none());
+    assert_eq!(
+        dev_body["messages"][0],
+        json!({ "role": "developer", "content": "L0\n\nL1\n\nL2\n\nL3" })
+    );
+    assert_eq!(
+        dev_body["messages"][1],
+        json!({ "role": "user", "content": "hi" })
+    );
+
+    let sys_cfg = OpenAiChatConfig {
+        system_role: SystemRole::System,
+        ..OpenAiChatConfig::default()
+    };
+    let sys_body = encode_request(&req, &sys_cfg).expect("system 角色编码应成功");
+    assert!(sys_body.get("prompt_cache_key").is_none());
+    assert_eq!(
+        sys_body["messages"][0],
+        json!({ "role": "system", "content": "L0\n\nL1\n\nL2\n\nL3" })
+    );
+
+    // 三段全空白（即使带 cache_key）不得注入空系统消息
+    let mut blank_req = req;
+    blank_req.system = Some(SystemPrompt {
+        static_blocks: vec!["   ".into()],
+        session_blocks: Vec::new(),
+        dynamic_tail: Vec::new(),
+        cache_key: Some("ignored".into()),
+    });
+    let blank_body = encode_request(&blank_req, &sys_cfg).expect("空白 system 编码应成功");
+    assert!(blank_body.get("prompt_cache_key").is_none());
+    assert_eq!(blank_body["messages"].as_array().unwrap().len(), 1);
+    assert_eq!(blank_body["messages"][0]["role"], "user");
 }
