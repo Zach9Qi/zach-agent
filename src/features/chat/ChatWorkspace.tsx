@@ -11,7 +11,7 @@ import type {
 } from "@/types/ipc-chat";
 import type { ApprovalDecision, ApprovalMode, IpcError } from "@/types/ipc-common";
 import type { SecurityPolicyDto, SetWorkspaceContentTrustInput } from "@/types/ipc-policy";
-import type { PresetSummaryDto } from "@/types/ipc-prompts";
+import type { PresetSummaryDto, SkillSummaryDto, TemplateSummaryDto } from "@/types/ipc-prompts";
 import type { ReasoningEffort, RuntimeStatusDto } from "@/types/ipc-provider";
 import type { TerminalShellSyntax } from "@/types/ipc-terminal";
 import type {
@@ -31,6 +31,7 @@ import { ChatMessageList } from "./message/ChatMessageList";
 import { computeSessionMetrics } from "./metrics/session-metrics";
 import { SessionMetricsBar } from "./metrics/SessionMetricsBar";
 import type { PromptPreviewTarget } from "./state/preset-helpers";
+import { usePromptAssets } from "./state/use-prompt-assets";
 import {
   approvalCardKey,
   hasTimelineCarryingChatError,
@@ -48,6 +49,11 @@ export interface ChatRuntimeSlice {
   onSetModelFavorite?: (profileId: string, model: string, favorite: boolean) => Promise<void>;
 }
 
+export interface ChatPromptAssetsSlice {
+  readonly templates: readonly TemplateSummaryDto[];
+  readonly skills: readonly SkillSummaryDto[];
+}
+
 export interface ChatConversationSlice {
   sessionId?: string | null;
   loading?: boolean;
@@ -56,7 +62,7 @@ export interface ChatConversationSlice {
   isStreaming: boolean;
   error: IpcError | null;
   onDraftChange: (value: ComposerDraft) => void;
-  onSend: () => void;
+  onSend: (draftOverride?: ComposerDraft) => void;
   onStop: () => void;
   focusComposerSignal?: number;
 }
@@ -222,6 +228,28 @@ export function ChatWorkspace({
 
   const [approvalModePopoverOpen, setApprovalModePopoverOpen] = useState(false);
   const [presetPopoverOpen, setPresetPopoverOpen] = useState(false);
+
+  const rawPromptAssets = usePromptAssets({
+    isDesktop,
+    active,
+    sessionKey,
+    workspaceRoot,
+    securityPolicy: workspace?.securityPolicy,
+  });
+
+  const activePresetAllowedSkills =
+    preset?.presetId !== null && preset?.presetId !== undefined
+      ? preset.presets.find((item) => item.id === preset.presetId)?.allowedSkills
+      : undefined;
+
+  const promptAssets = useMemo<ChatPromptAssetsSlice>(() => {
+    if (activePresetAllowedSkills === undefined) return rawPromptAssets;
+    const allowSet = new Set(activePresetAllowedSkills);
+    return {
+      templates: rawPromptAssets.templates,
+      skills: rawPromptAssets.skills.filter((skill) => allowSet.has(skill.id)),
+    };
+  }, [activePresetAllowedSkills, rawPromptAssets]);
 
   const hasPendingApproval = approvalItems.some(isPendingApproval);
 
@@ -395,13 +423,15 @@ export function ChatWorkspace({
       runtime={runtime}
       conversation={conversation}
       {...(workspace ? { workspace } : {})}
-      {...(approvalMode ? { approvalMode } : {})}
+      {...(approvalMode
+        ? { approvalMode: { ...approvalMode, onOpenChange: setApprovalModePopoverOpen } }
+        : {})}
       {...(preset ? { preset: { ...preset, onOpenChange: setPresetPopoverOpen } } : {})}
+      promptAssets={promptAssets}
       rewindBusy={rewindBusy}
       isManualCompacting={isManualCompacting}
       hasPendingApproval={hasPendingApproval}
       onCancelCompaction={onCancelCompaction}
-      onApprovalModePopoverOpenChange={setApprovalModePopoverOpen}
       onOpenSettings={onOpenSettings}
       {...(onOpenPromptSettings ? { onOpenPromptSettings } : {})}
     />

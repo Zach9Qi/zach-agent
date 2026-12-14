@@ -410,8 +410,8 @@ export function useChatDomain({
     return result.deleted;
   }
 
-  function handleComposerSubmit() {
-    const currentDraft = chatSessions.readDraft(chatSessions.activeSessionId);
+  function handleComposerSubmit(draftOverride?: Parameters<typeof runner.handleSend>[0]) {
+    const currentDraft = draftOverride ?? chatSessions.readDraft(chatSessions.activeSessionId);
     const submission = resolveComposerSubmission(currentDraft);
     if (submission.kind === "blocked") {
       return;
@@ -425,7 +425,7 @@ export function useChatDomain({
         }
       }
     }
-    runner.handleSend();
+    runner.handleSend(draftOverride);
   }
 
   function handleDismissCompactionNotice() {

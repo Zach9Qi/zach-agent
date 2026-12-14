@@ -7,7 +7,6 @@
     "src/services/chat.ts#copyImage",
     "src/services/chat.ts#saveImage",
     "src/services/prompts.ts#deletePromptAsset",
-    "src/services/prompts.ts#getPromptAssetsSnapshot",
     "src/services/prompts.ts#importSkillDirectory",
     "src/services/prompts.ts#openPromptAssetsDir",
     "src/services/prompts.ts#savePromptAsset",

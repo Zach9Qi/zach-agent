@@ -528,36 +528,13 @@ describe("useChatStreamRunner 锚点与终态时间对齐", () => {
 
     const status = {
       usedTokens: 50_000,
-      breakdown: {
-        systemTokens: 1_000,
-        toolsTokens: 2_000,
-        summaryTokens: 0,
-        conversationTokens: 30_000,
-        toolIoTokens: 17_000,
-        mediaTokens: 0,
-      },
-      windowTokens: 100_000,
-      windowTokensKnown: true,
-      inputBudgetTokens: 90_000,
-      autoCompactThresholdTokens: 76_500,
-      usageSource: "exact" as const,
-      compactionRecommended: false,
-      appliedMicroPrune: false,
-      appliedHardTruncate: false,
+      breakdown: { systemTokens: 1_000, toolsTokens: 2_000, summaryTokens: 0, conversationTokens: 30_000, toolIoTokens: 17_000, mediaTokens: 0 },
+      windowTokens: 100_000, windowTokensKnown: true, inputBudgetTokens: 90_000, autoCompactThresholdTokens: 76_500,
+      usageSource: "exact" as const, compactionRecommended: false, appliedMicroPrune: false, appliedHardTruncate: false,
     };
     const compaction = {
-      id: "cmp-stream",
-      sessionId: "sess-ctx",
-      anchorTurnSeq: 1,
-      sourceMaxSeq: 2,
-      firstKeptSeq: 3,
-      summaryText: "摘要",
-      triggerKind: "auto" as const,
-      tokensBefore: 50_000,
-      tokensAfter: 12_000,
-      readFiles: [],
-      modifiedFiles: [],
-      createdAtMs: 1000,
+      id: "cmp-stream", sessionId: "sess-ctx", anchorTurnSeq: 1, sourceMaxSeq: 2, firstKeptSeq: 3, summaryText: "摘要",
+      triggerKind: "auto" as const, tokensBefore: 50_000, tokensAfter: 12_000, readFiles: [], modifiedFiles: [], createdAtMs: 1000,
     };
 
     emit({ sessionId: "sess-ctx", runId: "run-ctx", seq: 0, type: "context_status_updated", stepIndex: 0, status });
@@ -632,16 +609,8 @@ describe("useChatStreamRunner 锚点与终态时间对齐", () => {
 
       now = 10_500;
       const approvalReq: ChatStreamEnvelope = {
-        sessionId: "sess-flow",
-        runId: "run-flow",
-        seq: 2,
-        type: "approval_requested",
-        stepIndex: 0,
-        toolUseId: "tu-flow-1",
-        toolName: "exec",
-        arguments: { command: "pwd" },
-        reason: "需要确认执行命令",
-        rememberOptions: [],
+        sessionId: "sess-flow", runId: "run-flow", seq: 2, type: "approval_requested",
+        stepIndex: 0, toolUseId: "tu-flow-1", toolName: "exec", arguments: { command: "pwd" }, reason: "需要确认执行命令", rememberOptions: [],
       };
       emit(approvalReq);
       expect(approvalsActions.recordApprovalRequested).toHaveBeenCalledTimes(1);
@@ -650,14 +619,8 @@ describe("useChatStreamRunner 锚点与终态时间对齐", () => {
 
       now = 15_500;
       const approvalRes: ChatStreamEnvelope = {
-        sessionId: "sess-flow",
-        runId: "run-flow",
-        seq: 3,
-        type: "approval_resolved",
-        stepIndex: 0,
-        toolUseId: "tu-flow-1",
-        approved: true,
-        reason: "allowed_once",
+        sessionId: "sess-flow", runId: "run-flow", seq: 3, type: "approval_resolved",
+        stepIndex: 0, toolUseId: "tu-flow-1", approved: true, reason: "allowed_once",
       };
       emit(approvalRes);
       expect(approvalsActions.recordApprovalResolved).toHaveBeenCalledTimes(1);
@@ -666,13 +629,8 @@ describe("useChatStreamRunner 锚点与终态时间对齐", () => {
       expect(getTranscripts()["sess-flow"]?.messages[1]?.steps?.[0]?.excludedWaitMs).toBe(5_000);
 
       emit({
-        sessionId: "sess-flow",
-        runId: "run-flow",
-        seq: 4,
-        type: "run_finished",
-        outcome: "completed",
-        usage: { inputTokens: 800, outputTokens: 20 },
-        finishedAtMs: 16_000,
+        sessionId: "sess-flow", runId: "run-flow", seq: 4, type: "run_finished",
+        outcome: "completed", usage: { inputTokens: 800, outputTokens: 20 }, finishedAtMs: 16_000,
       });
       expect(approvalsActions.abortRunApprovals).toHaveBeenCalledWith("sess-flow", "run-flow");
 
@@ -689,21 +647,10 @@ describe("useChatStreamRunner 锚点与终态时间对齐", () => {
 
   it("send_message 同步拒收时在新会话与已有会话中均完整保留草稿正文、待发图片顺序且允许原样重试", async () => {
     const mkInline = (id: string, b64: string) => ({
-      id,
-      source: "inline" as const,
-      mediaType: "image/png",
-      base64Data: b64,
-      byteSize: 256,
-      previewUrl: `data:image/png;base64,${b64}`,
+      id, source: "inline" as const, mediaType: "image/png", base64Data: b64, byteSize: 256, previewUrl: `data:image/png;base64,${b64}`,
     });
     const mkBlobRef = (id: string, hexChar: string) => ({
-      id,
-      source: "blob_ref" as const,
-      sha256: hexChar.repeat(64),
-      mediaType: "image/png",
-      width: 1080,
-      height: 10000,
-      byteSize: 2_000_000,
+      id, source: "blob_ref" as const, sha256: hexChar.repeat(64), mediaType: "image/png", width: 1080, height: 10000, byteSize: 2_000_000,
     });
     const att1 = mkBlobRef("att-1", "1");
     const att2 = mkInline("att-2", "Ag==");
@@ -861,5 +808,48 @@ describe("useChatStreamRunner 锚点与终态时间对齐", () => {
     });
     await act(async () => { result.current.runner.handleSend(); await Promise.resolve(); });
     expect(sendMessageMock.mock.calls[2]?.[0]).toMatchObject({ sessionId: null, content: "显式切回通用发送", presetId: null });
+  });
+
+  it("透传展开后模板正文与 explicitSkills：失败完整保留胶囊与参数，成功后清空", async () => {
+    const coord = createChatCoordinator();
+    const { result } = renderHook(() => {
+      const chat = useChatSessions({ isDesktop: true, coord, pruneStaleApprovals: vi.fn(), clearSessionApprovals: vi.fn() });
+      const runner = useChatStreamRunner(
+        createRunnerProps({ coord, activeSessionId: chat.activeSessionId, newSessionViewId: chat.newSessionViewId, readDraft: chat.readDraft, countUserMessages: chat.countUserMessages, sessionSink: chat.streamSink }),
+      );
+      return { chat, runner };
+    });
+
+    const tplDraft = {
+      commandId: null,
+      text: "保留 {{date}} 文本",
+      template: { id: "tr", title: "翻译", description: "", args: [{ name: "lang", required: true }], body: "语言={{lang}}\n{{input}}" },
+      templateArgs: { lang: "日语" },
+    };
+    act(() => result.current.chat.handleDraftChange(tplDraft));
+    sendMessageMock.mockImplementationOnce(async (_input: SendMessageInput, options: SendMessageStreamOptions) => {
+      const ack: StartRunAck = { sessionId: "sess-tpl", runId: "run-tpl", approvalMode: "auto_edit" };
+      options.onAck?.(ack);
+      return ack;
+    });
+    await act(async () => { result.current.runner.handleSend(); await Promise.resolve(); });
+    expect(sendMessageMock.mock.calls[0]?.[0]).toMatchObject({ content: "语言=日语\n保留 {{date}} 文本" });
+    expect(result.current.chat.currentDraft).toEqual({ commandId: null, text: "" });
+
+    act(() => result.current.chat.startNewSession());
+    const skillDraft = { commandId: null, text: "检查预发脚本", explicitSkills: ["manual-deploy"] };
+    act(() => result.current.chat.handleDraftChange(skillDraft));
+    sendMessageMock.mockRejectedValueOnce({ code: "PROVIDER_ERROR", message: "请求超时", retryable: true });
+    await act(async () => { result.current.runner.handleSend(); await Promise.resolve(); });
+    expect(sendMessageMock.mock.calls[1]?.[0]).toMatchObject({ content: "检查预发脚本", explicitSkills: ["manual-deploy"] });
+    expect(result.current.chat.currentDraft).toEqual(skillDraft);
+
+    sendMessageMock.mockImplementationOnce(async (_input: SendMessageInput, options: SendMessageStreamOptions) => {
+      const ack: StartRunAck = { sessionId: "sess-tpl", runId: "run-skill-ok", approvalMode: "auto_edit" };
+      options.onAck?.(ack);
+      return ack;
+    });
+    await act(async () => { result.current.runner.handleSend(); await Promise.resolve(); });
+    expect(result.current.chat.currentDraft).toEqual({ commandId: null, text: "" });
   });
 });
