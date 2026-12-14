@@ -45,6 +45,10 @@ export interface UseChatStreamRunnerOptions {
   isApprovalModeSaving?: () => boolean;
   getPendingNewApprovalMode?: () => ApprovalMode | null;
   resetPendingApprovalMode?: () => void;
+  isPresetSaving?: () => boolean;
+  hasExplicitNewPreset?: () => boolean;
+  getPendingNewPresetId?: () => string | null;
+  resetPendingPreset?: () => void;
   pinChatToBottom: () => void;
   onRunStarted?: () => void;
   sessionSink: StreamSessionSink;
@@ -237,6 +241,7 @@ interface RunAckContext {
   activeModel: string | null | undefined;
   resetPendingWorkspace: () => void;
   resetPendingApprovalMode?: () => void;
+  resetPendingPreset?: () => void;
   onRunStarted?: () => void;
   sessionSink: StreamSessionSink;
 }
@@ -255,6 +260,7 @@ function applyRunAck(ack: StartRunAck, ctx: RunAckContext) {
   if (shouldFocusNewSession) {
     ctx.resetPendingWorkspace();
     ctx.resetPendingApprovalMode?.();
+    ctx.resetPendingPreset?.();
   }
 
   if (ack.attachments?.length) {
@@ -265,6 +271,7 @@ function applyRunAck(ack: StartRunAck, ctx: RunAckContext) {
     ackSessionId: ack.sessionId,
     runId: ack.runId,
     approvalMode: ack.approvalMode,
+    ...(ack.presetId !== undefined ? { presetId: ack.presetId } : {}),
     ...(ack.workspaceRoot !== undefined ? { workspaceRoot: ack.workspaceRoot } : {}),
     ...(ack.attachments?.length ? { attachments: ack.attachments } : {}),
     sessionIdForRequest: ctx.sessionIdForRequest,
@@ -299,6 +306,10 @@ export function useChatStreamRunner({
   isApprovalModeSaving,
   getPendingNewApprovalMode,
   resetPendingApprovalMode,
+  isPresetSaving,
+  hasExplicitNewPreset,
+  getPendingNewPresetId,
+  resetPendingPreset,
   pinChatToBottom,
   onRunStarted,
   sessionSink,
@@ -364,7 +375,7 @@ export function useChatStreamRunner({
   }, [currentIsStreaming, view, handleStop]);
 
   function handleSend() {
-    if (!isDesktop || isWorkspaceSaving() || isApprovalModeSaving?.()) return;
+    if (!isDesktop || isWorkspaceSaving() || isApprovalModeSaving?.() || isPresetSaving?.()) return;
     const target = coord.getSendTarget();
     const rawDraft = readDraft(target.sessionIdForRequest);
     const draft: ComposerDraft =
@@ -381,6 +392,10 @@ export function useChatStreamRunner({
     const workspaceForNewSession = sessionIdForRequest === null ? getPendingNewWorkspace() : null;
     const approvalModeForNewSession =
       sessionIdForRequest === null ? (getPendingNewApprovalMode?.() ?? null) : null;
+    const presetIdForNewSession =
+      sessionIdForRequest === null ? (getPendingNewPresetId?.() ?? null) : null;
+    const hasExplicitPresetForNewSession =
+      sessionIdForRequest === null ? (hasExplicitNewPreset?.() ?? false) : false;
 
     // 用户此前即便在翻看历史，发送后也回到底部并恢复跟随，看到自己的消息与本轮回复。
     pinChatToBottom();
@@ -451,6 +466,7 @@ export function useChatStreamRunner({
       activeModel,
       resetPendingWorkspace,
       ...(resetPendingApprovalMode ? { resetPendingApprovalMode } : {}),
+      ...(resetPendingPreset ? { resetPendingPreset } : {}),
       ...(onRunStarted ? { onRunStarted } : {}),
       sessionSink,
     };
@@ -464,6 +480,10 @@ export function useChatStreamRunner({
           : {}),
         ...(sessionIdForRequest === null && approvalModeForNewSession !== null
           ? { approvalMode: approvalModeForNewSession }
+          : {}),
+        ...(sessionIdForRequest === null &&
+        (presetIdForNewSession !== null || hasExplicitPresetForNewSession)
+          ? { presetId: presetIdForNewSession }
           : {}),
         ...(pendingAttachments.length > 0
           ? {

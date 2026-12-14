@@ -216,6 +216,7 @@ function WorkbenchShell() {
                       onSetContentTrust: runtime.handleSetWorkspaceContentTrust,
                     }}
                     approvalMode={chat.approvalMode}
+                    preset={chat.preset}
                     approvals={chat.approvals}
                     rewind={chat.rewind}
                     compaction={chat.compaction}

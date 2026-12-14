@@ -50,10 +50,14 @@ export function useWorkbenchController(
     view,
     activeModel: runtime.activeModel,
     defaultApprovalMode: runtime.defaultApprovalMode,
+    runtimeStatus: runtime.chatRuntime.status,
     securityPolicy: runtime.securityPolicy,
     onRunStarted: runtime.refreshRuntimeStatus,
     onWorkspaceTrustGranted: runtime.refreshSecurityPolicy,
     onSetWorkspaceContentTrust: runtime.handleSetWorkspaceContentTrust,
+    onApplyPresetModel: runtime.handleSelectActiveModel,
+    onApplyPresetReasoningEffort: runtime.chatRuntime.onSetReasoningEffort,
+    onRestoreChatDefaults: runtime.applyChatDefaults,
   });
 
   useEffect(() => {
@@ -114,12 +118,18 @@ export function useWorkbenchController(
   function handleBackToChat() {
     setView("chat");
     chat.refreshActiveSessionContextStatus();
+    chat.refreshPresets();
   }
 
   function handleNewSession() {
-    chat.startNewSession();
+    const targetViewId = chat.startNewSession();
     setView("chat");
-    void runtime.applyChatDefaults().catch(() => undefined);
+    void runtime
+      .applyChatDefaults()
+      .then((restoredStatus) =>
+        chat.reapplyDefaultPresetRuntimeDefaults(targetViewId, restoredStatus),
+      )
+      .catch(() => undefined);
   }
 
   async function syncDraftDefaultsAfterSave(
@@ -155,8 +165,16 @@ export function useWorkbenchController(
     profileId: string,
     model: string,
   ): Promise<void> {
+    chat.markManualModelOverride();
     await runtime.handleSelectActiveModel(profileId, model);
     chat.refreshActiveSessionContextStatus();
+  }
+
+  async function handleSetReasoningEffortWithOverride(
+    effort: ReasoningEffort | null,
+  ): Promise<void> {
+    chat.markManualEffortOverride();
+    await runtime.chatRuntime.onSetReasoningEffort(effort);
   }
 
   return {
@@ -172,6 +190,10 @@ export function useWorkbenchController(
     terminals,
     runtime: {
       ...runtime,
+      chatRuntime: {
+        ...runtime.chatRuntime,
+        onSetReasoningEffort: handleSetReasoningEffortWithOverride,
+      },
       settingsRuntime: {
         ...runtime.settingsRuntime,
         onSetDefaultModelPolicy: handleSetDefaultModelPolicyWithSync,

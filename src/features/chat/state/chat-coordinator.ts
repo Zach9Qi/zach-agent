@@ -104,6 +104,7 @@ export interface SessionStoreCoordPort {
   markUserActed(): void;
   recordWorkspacePersisted(sessionId: string): void;
   recordApprovalModePersisted(sessionId: string): void;
+  recordPresetPersisted(sessionId: string): void;
   recordSessionRenamed(sessionId: string, title: string): void;
   recordSessionDeleted(sessionId: string): {
     readonly clearedActive: boolean;
@@ -351,6 +352,10 @@ export function createChatCoordinator(): ChatCoordinator {
     },
 
     recordApprovalModePersisted(sessionId: string) {
+      invalidateSummarySync(sessionId);
+    },
+
+    recordPresetPersisted(sessionId: string) {
       invalidateSummarySync(sessionId);
     },
 
