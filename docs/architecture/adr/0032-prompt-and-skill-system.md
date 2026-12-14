@@ -24,7 +24,7 @@ updated: 2026-12-14
    - **4 级编译与单轮冻结**：
      - `L0`（`static_blocks`）：内置极简通用平台内核（`< 500` tokens，仅含诚实原则、工具协议、数据与指令隔离、安全底线，不含编程假设）；未选预设时直接以 L0 运行。
      - `L1`（`session_blocks`）：会话绑定可选 `Preset`（首发仅内置只读 `code-assistant`「代码助手」，允许复制派生与用户自建任意领域预设）+ 用户画像 `<app_config_dir>/profile.md` + 全局 Rules（`rules/*.md`）+ 生效技能 L1 索引（`name` + `description`）。
-     - `L2`（`session_blocks`）：仅当会话绑定 `workspace_root` **且** `policy.json` 记为 `contentTrust == "trusted"` 时加载工作区规则（`.zach/rules/*.md`；当 `settings.externalInstructionsEnabled == true` 时再加载根目录 `AGENTS.md` / `CLAUDE.md`，按规范化真实路径去重避免软链重复注入）与局部技能（`.zach/skills/`、`.agents/skills/`、`.claude/skills/`）；无工作区或未信任时 L2 为空。
+     - `L2`（`session_blocks`）：仅当会话绑定 `workspace_root` **且** `policy.json` 记为 `contentTrust == "trusted"` 时加载工作区规则（`.zach/rules/*.md`；当 `settings.externalInstructionsEnabled == true` 时再加载根目录 `AGENTS.md`，按规范化真实路径去重避免软链重复注入）与局部技能（`.zach/skills/`、`.agents/skills/`）；无工作区或未信任时 L2 为空。
      - `L3`（`dynamic_tail`）：仅含本地日期 `YYYY-MM-DD`（严禁放小时/分钟/秒破坏缓存）、当前 `ApprovalMode`、工作区绑定与信任状态及本轮显式 `/skill:<name>` 提示。
    - **确定性排序、防逃逸与显式预算**：全部发现目录按规范化 UTF-8 相对路径字典序排序；读取任何磁盘资产前均经 `workspace-sandbox` 校验规范化路径仍落在对应根（`<app_config_dir>` 或 `workspace_root`）内且为常规文件，并施加单文件读取上限 `256 KiB` 防内存耗尽；Rules 实行逐层 UTF-8 安全字符边界截断（单条 `8 KiB`、全局总计 `24 KiB`、空间总计 `32 KiB`），全部截断、解析错误或缺失预设（优雅降级至 L0）均生成结构化 `PromptDiagnostic` 供检视，绝不静默丢弃或阻断发消息。
    - **单次 Turn 快照冻结与 Preset 默认值边界**：`turn_runner/prep.rs` 在每轮第 0 步前冻结 `CompiledPrompt` 快照，整轮多步循环内不重扫磁盘；`PromptCacheKey` 取自 `preset_id` 与规范化 `workspace_root` 的确定性 SHA-256 前缀。Preset 声明的可选 `defaultModel` / `defaultReasoningEffort` / `defaultApprovalMode` 仅作为新建会话或空草稿切换预设时的初始建议值，绝不静默覆盖运行中会话的用户显式选择；`allowedTools` / `allowedSkills` 仅作白名单收窄，绝不放宽工具边界或审批。

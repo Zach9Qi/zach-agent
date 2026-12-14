@@ -180,7 +180,7 @@ pub fn discover_global_rules(app_config_dir: Option<&Path>) -> RuleDiscoveryRepo
     RuleDiscoveryReport { rules, diagnostics }
 }
 
-/// 发现已信任工作区规则（`.zach/rules/*.md` 及受控兼容的 `AGENTS.md`/`CLAUDE.md`）。
+/// 发现已信任工作区规则（`.zach/rules/*.md` 及受控加载的 `AGENTS.md`）。
 ///
 /// 安全红线：当 `workspace_trusted == false` 或 `workspace_root == None` 时直接返回空，绝不访问任何工作区文件。
 #[must_use]
@@ -219,23 +219,18 @@ pub fn discover_workspace_rules(
         }
     }
 
-    if external_instructions_enabled {
-        for rel_path in ["AGENTS.md", "CLAUDE.md"] {
-            let Some(resolved) = validate_existing_file(&validator, rel_path, &mut diagnostics)
-            else {
-                continue;
-            };
-            if let Some(rule) = load_rule_file(
-                rel_path.to_owned(),
-                &resolved,
-                AssetSource::Workspace,
-                &mut seen,
-                true,
-                &mut diagnostics,
-            ) {
-                rules.push(rule);
-            }
-        }
+    if external_instructions_enabled
+        && let Some(resolved) = validate_existing_file(&validator, "AGENTS.md", &mut diagnostics)
+        && let Some(rule) = load_rule_file(
+            "AGENTS.md".to_owned(),
+            &resolved,
+            AssetSource::Workspace,
+            &mut seen,
+            true,
+            &mut diagnostics,
+        )
+    {
+        rules.push(rule);
     }
 
     RuleDiscoveryReport { rules, diagnostics }

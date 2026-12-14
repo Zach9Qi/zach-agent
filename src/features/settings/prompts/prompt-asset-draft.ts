@@ -384,7 +384,7 @@ export function splitRulesByScope(rules: readonly RuleSummaryDto[]): {
 const PRESET_DIAGNOSTIC_CODES = new Set(["preset_missing", "preset_id_conflict", "profile_truncated"]);
 const SKILL_DIAGNOSTIC_CODES = new Set(["skill_missing_tools", "skill_id_conflict"]);
 const TEMPLATE_DIAGNOSTIC_CODES = new Set(["template_id_conflict"]);
-const SKILL_PATH_ROOTS = ["skills", ".zach/skills", ".agents/skills", ".claude/skills"];
+const SKILL_PATH_ROOTS = ["skills", ".zach/skills", ".agents/skills"];
 const TEMPLATE_PATH_ROOTS = ["templates", ".zach/templates"];
 
 function matchesPathRoot(sourcePath: string | undefined, roots: readonly string[]): boolean {

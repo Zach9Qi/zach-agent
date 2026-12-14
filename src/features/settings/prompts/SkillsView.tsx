@@ -347,7 +347,7 @@ export function SkillsView({ controller, active = true }: SkillsViewProps) {
             workspaceRoot={workspaceRoot}
             workspaceTrusted={workspaceTrusted}
             assetLabel="工作区技能"
-            trustedEmptyHint="当前受信任工作区未发现 .zach/skills/、.agents/skills/ 或 .claude/skills/ 技能。"
+            trustedEmptyHint="当前受信任工作区未发现 .zach/skills/ 或 .agents/skills/ 技能。"
             unboundEmptyHint="未关联打开的工作区目录；打开并信任项目后将在此展示其只读技能。"
           />
         ) : (
