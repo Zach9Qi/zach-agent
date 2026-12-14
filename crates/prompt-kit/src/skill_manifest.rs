@@ -48,7 +48,7 @@ pub(crate) struct SkillExtensionsYaml {
 }
 
 impl SkillExtensionsYaml {
-    fn normalized_invocation(&self) -> Option<SkillInvocationMode> {
+    pub(crate) fn normalized_invocation(&self) -> Option<SkillInvocationMode> {
         self.invocation.or_else(|| {
             self.disable_model_invocation.map(|dis| {
                 if dis {

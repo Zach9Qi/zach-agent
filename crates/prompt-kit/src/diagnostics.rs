@@ -25,6 +25,7 @@ pub enum PromptDiagnosticKind {
     AssetReadError,
     SkillMissingTools,
     SkillIdConflict,
+    TemplateIdConflict,
 }
 
 impl PromptDiagnosticKind {
@@ -42,6 +43,7 @@ impl PromptDiagnosticKind {
             Self::AssetReadError => "asset_read_error",
             Self::SkillMissingTools => "skill_missing_tools",
             Self::SkillIdConflict => "skill_id_conflict",
+            Self::TemplateIdConflict => "template_id_conflict",
         }
     }
 }

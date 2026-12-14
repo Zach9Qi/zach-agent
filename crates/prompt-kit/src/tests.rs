@@ -9,8 +9,12 @@ use std::process::Command;
 mod core_and_presets;
 #[path = "tests/security_and_budget.rs"]
 mod security_and_budget;
+#[path = "tests/skill_import.rs"]
+mod skill_import;
 #[path = "tests/skills_and_tools.rs"]
 mod skills_and_tools;
+#[path = "tests/templates_and_store.rs"]
+mod templates_and_store;
 
 pub(crate) fn write_file(path: &Path, content: &str) {
     if let Some(parent) = path.parent() {

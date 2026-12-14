@@ -303,3 +303,43 @@ pub struct SkillCompileOptions {
     pub available_tools: Vec<String>,
     pub explicit_skills: Vec<String>,
 }
+
+/// 本地资产 CRUD、快捷模板校验与外部技能导入的统一结构化错误。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum PromptAssetError {
+    /// 非法 slug、保留系统斜杠名、试图写删内置只读 `code-assistant` 或参数格式不合法。
+    InvalidInput(String),
+    /// 目标资产已存在且未启用覆写。
+    Conflict(String),
+    /// 目标资产或源目录不存在。
+    NotFound(String),
+    /// 符号链接/重解析点、路径逃逸或非预期特殊文件类型被安全策略阻断。
+    SecurityViolation(String),
+    /// 超出文件数或总字节数等资源硬上限。
+    LimitExceeded(String),
+    /// 磁盘读写、YAML 编解码或原子替换失败。
+    Io(String),
+}
+
+impl PromptAssetError {
+    /// 返回人类可读错误说明切片。
+    #[must_use]
+    pub fn message(&self) -> &str {
+        match self {
+            Self::InvalidInput(msg)
+            | Self::Conflict(msg)
+            | Self::NotFound(msg)
+            | Self::SecurityViolation(msg)
+            | Self::LimitExceeded(msg)
+            | Self::Io(msg) => msg,
+        }
+    }
+}
+
+impl fmt::Display for PromptAssetError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.message())
+    }
+}
+
+impl std::error::Error for PromptAssetError {}

@@ -10,6 +10,7 @@
 //!
 //! 零异步运行时、零网络/HTTP、零数据库、零桌面壳依赖。
 
+pub mod asset_store;
 pub mod budget;
 pub mod builtin;
 pub mod cache_key;
@@ -20,11 +21,19 @@ pub mod frontmatter;
 pub mod fs_guard;
 pub mod presets;
 pub mod skill_hook;
+pub mod skill_import;
 mod skill_manifest;
 pub mod skill_tools;
 pub mod skills;
+pub mod templates;
 pub mod types;
 
+pub use asset_store::{
+    SavePresetInput, SaveProfileInput, SaveRuleInput, SaveTemplateInput, clear_profile,
+    delete_preset, delete_rule, delete_skill, delete_template, read_profile, save_preset,
+    save_profile, save_rule, save_template, set_rule_enabled, validate_asset_slug,
+    validate_preset_writable_id, validate_template_slug,
+};
 pub use budget::{
     BudgetedRule, apply_profile_budget, apply_rule_layer_budget, truncate_utf8_to_bytes,
 };
@@ -42,6 +51,10 @@ pub use frontmatter::{
 };
 pub use fs_guard::read_bounded_utf8;
 pub use skill_hook::{SkillRuntimeBundle, SkillToolRestrictionHook};
+pub use skill_import::{
+    ImportSkillOptions, ImportedSkillSummary, MAX_SKILL_IMPORT_FILES, MAX_SKILL_IMPORT_TOTAL_BYTES,
+    import_skill_directory,
+};
 pub use skill_tools::{
     ActiveSkillsTracker, LoadSkillTool, ReadSkillResourceTool, TOOL_LOAD_SKILL,
     TOOL_READ_SKILL_RESOURCE,
@@ -50,12 +63,17 @@ pub use skills::{
     discover_global_skills, discover_skills, discover_workspace_skills, filter_authorized_skills,
     format_skill_index_block, is_windows_reserved_name, read_skill_instructions, validate_skill_id,
 };
+pub use templates::{
+    ExpandTemplateInput, PromptTemplate, RESERVED_TEMPLATE_SLUGS, TemplateArgSpec,
+    TemplateDiscoveryReport, discover_global_templates, discover_templates,
+    discover_workspace_templates, expand_template, expand_template_body, is_reserved_template_slug,
+};
 pub use types::{
     AssetSource, BUILTIN_CODE_ASSISTANT_ID, CompiledPrompt, EffectivePromptBreakdown,
     FilteredSkills, GLOBAL_RULES_BUDGET_BYTES, LoadedPromptSource, MAX_ASSET_FILE_READ_BYTES,
-    PresetSpec, PromptCacheKey, PromptLayer, RuleDocument, SINGLE_RULE_BUDGET_BYTES,
-    SkillCompileOptions, SkillContextMode, SkillDiscoveryReport, SkillInvocationMode,
-    SkillMissingToolsInfo, SkillSpec, WORKSPACE_RULES_BUDGET_BYTES,
+    PresetSpec, PromptAssetError, PromptCacheKey, PromptLayer, RuleDocument,
+    SINGLE_RULE_BUDGET_BYTES, SkillCompileOptions, SkillContextMode, SkillDiscoveryReport,
+    SkillInvocationMode, SkillMissingToolsInfo, SkillSpec, WORKSPACE_RULES_BUDGET_BYTES,
 };
 
 #[cfg(test)]
