@@ -8,23 +8,24 @@ use std::sync::Arc;
 
 use agent_runtime::{
     AppInfo, CancelRunAck, CancelRunInput, ChatRuntime, ChatStreamEnvelope, CompactSessionInput,
-    CompactSessionResultDto, DeleteProviderProfileInput, DeleteSessionAck, IpcError,
-    PickImageFilesInput, PickedImageFilesDto, ReadImageFilesInput, RefreshProviderModelsInput,
-    RenameSessionInput, ResolveApprovalAck, ResolveApprovalInput, RevokeWorkspaceTrustInput,
-    RewindPreviewDto, RewindSessionInput, RewindSessionResultDto, RuntimeStatusDto,
-    SaveProviderProfileInput, SaveSecurityPolicyInput, SecurityPolicyDto, SendMessageInput,
-    SessionDetailDto, SessionIdInput, SessionSummaryDto, SetActiveModelInput,
-    SetCompactionSettingsInput, SetMaxStepsInput, SetModelFavoriteInput, SetReasoningEffortInput,
-    SetSessionApprovalModeInput, SetSessionWorkspaceInput, SetTerminalShellInput, StartRunAck,
-    StreamSink, SyncProviderModelsInput, SyncProviderModelsResult, TerminalAttachInput,
-    TerminalCloseInput, TerminalCreateInput, TerminalRegistryEventDto, TerminalRegistrySink,
-    TerminalResizeInput, TerminalSessionDto, TerminalShellsDto, TerminalSnapshotDto,
-    TerminalStreamEventDto, TerminalStreamSink, TerminalWriteInput, TestProviderModelInput,
-    TestProviderModelResult,
+    CompactSessionResultDto, CopyImageInput, DeleteProviderProfileInput, DeleteSessionAck,
+    IpcError, PickImageFilesInput, PickedImageFilesDto, ReadImageFilesInput,
+    RefreshProviderModelsInput, RenameSessionInput, ResolveApprovalAck, ResolveApprovalInput,
+    RevokeWorkspaceTrustInput, RewindPreviewDto, RewindSessionInput, RewindSessionResultDto,
+    RuntimeStatusDto, SaveImageAck, SaveImageInput, SaveProviderProfileInput,
+    SaveSecurityPolicyInput, SecurityPolicyDto, SendMessageInput, SessionDetailDto, SessionIdInput,
+    SessionSummaryDto, SetActiveModelInput, SetCompactionSettingsInput, SetMaxStepsInput,
+    SetModelFavoriteInput, SetReasoningEffortInput, SetSessionApprovalModeInput,
+    SetSessionWorkspaceInput, SetTerminalShellInput, StartRunAck, StreamSink,
+    SyncProviderModelsInput, SyncProviderModelsResult, TerminalAttachInput, TerminalCloseInput,
+    TerminalCreateInput, TerminalRegistryEventDto, TerminalRegistrySink, TerminalResizeInput,
+    TerminalSessionDto, TerminalShellsDto, TerminalSnapshotDto, TerminalStreamEventDto,
+    TerminalStreamSink, TerminalWriteInput, TestProviderModelInput, TestProviderModelResult,
 };
 use tauri::ipc::Channel;
 use tauri::{AppHandle, Manager, Runtime, State};
 
+use crate::image_export::{copy_image_to_clipboard, save_image_via_dialog};
 use crate::image_intake::{pick_image_files_via_dialog, read_image_files_from_paths};
 
 /// 将 Tauri `Channel<ChatStreamEnvelope>` 适配为无头 [`StreamSink`] 的桌面薄桥接。
@@ -371,6 +372,24 @@ pub async fn read_image_files<R: Runtime>(
     input: ReadImageFilesInput,
 ) -> Result<PickedImageFilesDto, IpcError> {
     read_image_files_from_paths(&app, input).await
+}
+
+/// 将受控图片原件解码为 RGBA 像素并写入系统剪贴板。
+#[tauri::command]
+pub async fn copy_image<R: Runtime>(
+    app: AppHandle<R>,
+    input: CopyImageInput,
+) -> Result<(), IpcError> {
+    copy_image_to_clipboard(&app, input).await
+}
+
+/// 先校验图片原件再拉起原生保存框将未重编码原字节写入本地文件。
+#[tauri::command]
+pub async fn save_image<R: Runtime>(
+    app: AppHandle<R>,
+    input: SaveImageInput,
+) -> Result<SaveImageAck, IpcError> {
+    save_image_via_dialog(&app, input).await
 }
 
 /// 创建全局人类交互真 PTY 终端（严检 `cwd` 有效性并规范化路径）。

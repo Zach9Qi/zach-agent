@@ -5,14 +5,11 @@ use std::sync::Arc;
 
 use agent_core::{
     ApprovalMode, ContentBlock, CredentialStore, FileSnapshotRecorder, Hook, LastStepUsage,
-    MAX_IMAGES_PER_MESSAGE, MAX_USER_IMAGE_BYTES, Message, NewAttachment, ReasoningConfig,
-    ReasoningEffort, Role, SessionAttachmentRecord, SessionRecord, ShellKind, Storage, Tool,
-    TurnRequest, UserAttachmentInput, is_valid_sha256_hex, now_unix_ms,
-    validate_new_user_attachment, validate_user_attachment_inputs,
+    MAX_IMAGES_PER_MESSAGE, Message, ReasoningConfig, ReasoningEffort, Role,
+    SessionAttachmentRecord, SessionRecord, ShellKind, Storage, Tool, TurnRequest,
+    UserAttachmentInput, is_valid_sha256_hex, now_unix_ms, validate_user_attachment_inputs,
 };
 use approval_policy::ApprovalPolicyEngine;
-use base64::Engine as _;
-use base64::engine::general_purpose::STANDARD;
 use terminal_pty::ResolvedShell;
 
 use crate::approval::{
@@ -29,6 +26,7 @@ use super::super::context_support::{
     ActiveModelSnapshot, resolve_active_profile_and_model_from_store, resolve_initial_last_usage,
     resolve_window_and_anthropic_output,
 };
+use super::super::image_export::decode_and_validate_inline_attachment;
 use super::super::image_hydration::{ImageHydrationHook, PreloadedStep0Images};
 use super::super::image_prepare::ProviderImageBudget;
 use super::super::progress::LiveModelProgressTracker;
@@ -406,22 +404,8 @@ pub(super) fn parse_and_validate_new_attachments(
                 media_type,
                 base64_data,
             } => {
-                let trimmed = base64_data.trim();
-                if trimmed.is_empty() || trimmed.len() > MAX_USER_IMAGE_BYTES.saturating_mul(2) {
-                    return Err(IpcError::invalid_input(
-                        "图片 Base64 数据为空或超出大小限制",
-                    ));
-                }
-                let bytes = STANDARD
-                    .decode(trimmed)
-                    .map_err(|_| IpcError::invalid_input("图片 Base64 编码格式无效"))?;
-                let mut att = NewAttachment {
-                    media_type: media_type.clone(),
-                    bytes,
-                };
-                let validated =
-                    validate_new_user_attachment(&att).map_err(|err| to_ipc_error(&err))?;
-                att.media_type = validated.media_type;
+                let (att, _validated) =
+                    decode_and_validate_inline_attachment(media_type, base64_data)?;
                 parsed.push(UserAttachmentInput::Inline(att));
             }
         }

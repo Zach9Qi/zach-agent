@@ -137,3 +137,42 @@ pub struct ReadImageFilesInput {
     #[cfg_attr(feature = "ts-export", ts(optional = nullable))]
     pub max_count: Option<u32>,
 }
+
+/// `copy_image` 入参；复用受控 `ImageAttachmentInput`（`BlobRef` 或 `Inline`），`Debug` 自动脱敏。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+#[cfg_attr(
+    feature = "ts-export",
+    derive(ts_rs::TS),
+    ts(export, export_to = "chat/")
+)]
+pub struct CopyImageInput {
+    pub source: ImageAttachmentInput,
+}
+
+/// `save_image` 入参；支持 `BlobRef` / `Inline` 图片源与可选建议文件名。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+#[cfg_attr(
+    feature = "ts-export",
+    derive(ts_rs::TS),
+    ts(export, export_to = "chat/")
+)]
+pub struct SaveImageInput {
+    pub source: ImageAttachmentInput,
+    #[serde(default)]
+    #[cfg_attr(feature = "ts-export", ts(optional = nullable))]
+    pub suggested_name: Option<String>,
+}
+
+/// `save_image` 确认回执（用户取消保存框返回 `{ saved: false }`，不泄露宿主机路径）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+#[cfg_attr(
+    feature = "ts-export",
+    derive(ts_rs::TS),
+    ts(export, export_to = "chat/")
+)]
+pub struct SaveImageAck {
+    pub saved: bool,
+}

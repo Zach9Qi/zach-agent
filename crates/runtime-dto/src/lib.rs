@@ -24,8 +24,8 @@ pub use approval::{
     RememberPayload, RememberScope, ResolveApprovalAck, ResolveApprovalInput, ShellKind,
 };
 pub use attachments::{
-    ImageAttachmentInput, PickImageFilesInput, PickedImageFileDto, PickedImageFilesDto,
-    ReadImageFilesInput, SessionAttachmentDto,
+    CopyImageInput, ImageAttachmentInput, PickImageFilesInput, PickedImageFileDto,
+    PickedImageFilesDto, ReadImageFilesInput, SaveImageAck, SaveImageInput, SessionAttachmentDto,
 };
 pub use common::{
     AppInfo, IpcError, IpcErrorCode, PlatformDto, non_blank_model, redact_sensitive_text,

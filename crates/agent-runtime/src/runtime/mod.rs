@@ -9,6 +9,7 @@ mod approval_flow;
 mod compact_ops;
 mod context_support;
 mod cost_support;
+mod image_export;
 mod image_hydration;
 mod image_intake;
 mod image_prepare;
@@ -42,6 +43,10 @@ use crate::approval::SessionTrust;
 use crate::dto::{ChatStreamEnvelope, TerminalRegistryEventDto, TerminalStreamEventDto};
 
 pub use compact_ops::MAX_COMPACT_FOCUS_CHARS;
+pub use image_export::{
+    DecodedRgbaImage, ValidatedImageBytes, build_suggested_image_filename,
+    sanitize_suggested_image_stem,
+};
 pub use image_intake::{intake_image_pathbufs, intake_image_paths};
 pub use memory_storage::InMemoryStorage;
 pub use model_probe::DEFAULT_MODEL_PROBE_TIMEOUT;

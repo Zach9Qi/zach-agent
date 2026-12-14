@@ -1,7 +1,7 @@
 // Tauri 模拟内核组合入口与 IPC 命令路由分发器。
 
 import type { AppInfo } from "../../types/ipc-app-info";
-import type { CancelRunInput, ChatMessageDto, CompactSessionInput, ContextStatusDto, PickImageFilesInput, ReadImageFilesInput, RenameSessionInput, ResolveApprovalInput, RewindSessionInput, SessionAttachmentDto, SessionCompactionDto, SessionIdInput, SessionSummaryDto, SetSessionApprovalModeInput, SetSessionWorkspaceInput } from "../../types/ipc-chat";
+import type { CancelRunInput, ChatMessageDto, CompactSessionInput, ContextStatusDto, CopyImageInput, ImageAttachmentInput, PickImageFilesInput, ReadImageFilesInput, RenameSessionInput, ResolveApprovalInput, RewindSessionInput, SaveImageAck, SaveImageInput, SessionAttachmentDto, SessionCompactionDto, SessionIdInput, SessionSummaryDto, SetSessionApprovalModeInput, SetSessionWorkspaceInput } from "../../types/ipc-chat";
 import type { Platform, RememberOption } from "../../types/ipc-common";
 import type { RevokeWorkspaceTrustInput, SaveSecurityPolicyInput } from "../../types/ipc-policy";
 import type { DeleteProviderProfileInput, RefreshProviderModelsInput, RuntimeStatusDto, SaveProviderProfileInput, SetActiveModelInput, SetCompactionSettingsInput, SetMaxStepsInput, SetModelFavoriteInput, SetReasoningEffortInput, SyncProviderModelsInput, TestProviderModelInput } from "../../types/ipc-provider";
@@ -237,6 +237,18 @@ export function createTauriMockCore(config: TauriMockCoreConfig): TauriMockCore 
         }
         return Promise.resolve(next);
       }
+      case "copy_image": {
+        const input = args.input as CopyImageInput | undefined;
+        const err = validateMockImageSource(input?.source);
+        if (err) return Promise.reject(invalidInput(err));
+        return Promise.resolve(undefined);
+      }
+      case "save_image": {
+        const input = args.input as SaveImageInput | undefined;
+        const err = validateMockImageSource(input?.source);
+        if (err) return Promise.reject(invalidInput(err));
+        return Promise.resolve({ saved: true } satisfies SaveImageAck);
+      }
       case "compact_session":
         return handleCompactSession(ctx, args.input as CompactSessionInput | undefined);
       case "sync_provider_models":
@@ -357,4 +369,13 @@ export function createTauriMockCore(config: TauriMockCoreConfig): TauriMockCore 
     dialogPaths,
     resolveApprovalOutcomes: ctx.resolveApprovalOutcomes,
   };
+}
+
+function validateMockImageSource(source: ImageAttachmentInput | undefined): string | null {
+  if (!source) return "缺少图片源参数";
+  if (source.kind === "blob_ref") {
+    return /^[0-9a-f]{64}$/.test(source.sha256) ? null : "图片附件引用 SHA-256 格式无效";
+  }
+  if (!source.base64Data.trim()) return "图片 Base64 数据为空";
+  return null;
 }

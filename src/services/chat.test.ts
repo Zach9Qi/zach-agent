@@ -5,7 +5,9 @@ import type { ChatStreamEnvelope, StartRunAck } from "@/types/ipc-chat";
 import {
   attachmentUrl,
   compactSession,
+  copyImage,
   pickWorkspaceDirectory,
+  saveImage,
   sendMessage,
   setSessionWorkspace,
   watchImageDrops,
@@ -218,6 +220,16 @@ describe("chat IPC 流式 Channel 与预览守卫", () => {
     await expect(compactSession({ sessionId: "s1" })).rejects.toMatchObject({
       code: "INTERNAL_ERROR",
     });
+    await expect(
+      copyImage({ source: { kind: "blob_ref", sha256: "a".repeat(64) } }),
+    ).rejects.toMatchObject({
+      code: "INTERNAL_ERROR",
+    });
+    await expect(
+      saveImage({ source: { kind: "blob_ref", sha256: "a".repeat(64) }, suggestedName: "x.png" }),
+    ).rejects.toMatchObject({
+      code: "INTERNAL_ERROR",
+    });
     expect(spy).not.toHaveBeenCalled();
   });
 
@@ -374,5 +386,55 @@ describe("chat IPC 流式 Channel 与预览守卫", () => {
     expect(attachmentUrl(`${validSha.slice(0, 63)}g`, "image/png")).toBeNull();
     expect(attachmentUrl(validSha, "image/svg+xml")).toBeNull();
     expect(attachmentUrl(validSha, "application/octet-stream")).toBeNull();
+  });
+
+  it("copyImage 与 saveImage 在桌面态转发 IPC 入参并规范化宿主机错误", async () => {
+    const invoke = vi.fn(async (cmd: string, args: Record<string, unknown> = {}) => {
+      if (cmd === "copy_image") {
+        const input = args.input as { source: { kind: string; sha256?: string } };
+        if (input.source.sha256 === "bad") {
+          throw { code: "INVALID_INPUT", message: "图片附件引用无效", retryable: false };
+        }
+        return undefined;
+      }
+      if (cmd === "save_image") {
+        const input = args.input as { suggestedName?: string | null };
+        return { saved: input.suggestedName !== "cancel" };
+      }
+      return undefined;
+    });
+
+    const win = window as TauriTestWindow;
+    win.isTauri = true;
+    win.__TAURI_INTERNALS__ = {
+      invoke,
+      transformCallback: () => 1,
+      unregisterCallback: () => undefined,
+      metadata: { currentWindow: { label: "main" }, currentWebview: { label: "main", windowLabel: "main" } },
+    };
+
+    const sha = "b".repeat(64);
+    await expect(copyImage({ source: { kind: "blob_ref", sha256: sha } })).resolves.toBeUndefined();
+    expect(invoke).toHaveBeenNthCalledWith(
+      1,
+      "copy_image",
+      { input: { source: { kind: "blob_ref", sha256: sha } } },
+      undefined,
+    );
+
+    const inlineInput = {
+      source: { kind: "inline" as const, mediaType: "image/png", base64Data: "AAAA" },
+      suggestedName: "clip.png",
+    };
+    await expect(saveImage(inlineInput)).resolves.toEqual({ saved: true });
+    expect(invoke).toHaveBeenNthCalledWith(2, "save_image", { input: inlineInput }, undefined);
+
+    await expect(
+      saveImage({ source: { kind: "blob_ref", sha256: sha }, suggestedName: "cancel" }),
+    ).resolves.toEqual({ saved: false });
+
+    await expect(
+      copyImage({ source: { kind: "blob_ref", sha256: "bad" } }),
+    ).rejects.toMatchObject({ code: "INVALID_INPUT", message: "图片附件引用无效" });
   });
 });

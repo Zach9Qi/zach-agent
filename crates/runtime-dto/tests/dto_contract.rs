@@ -10,15 +10,15 @@ use agent_core::{
 };
 use runtime_dto::{
     ChatMessageDto, ChatMessageRoleDto, ChatStreamEnvelope, ChatStreamEvent, ContextStatusDto,
-    ContextTokenBreakdownDto, ImageAttachmentInput, IpcError, IpcErrorCode, ModelOverrideDto,
-    PartialUsageDto, PickImageFilesInput, PickedImageFileDto, PickedImageFilesDto,
-    ProviderPresetIdDto, ReadImageFilesInput, ResolvedModelMetaDto, RunFinishedOutcomeDto,
-    SaveProviderProfileInput, SaveSecurityPolicyInput, SendMessageInput, SessionAttachmentDto,
-    SessionCompactionDto, StartRunAck, StopReasonDto, SyncProviderModelsInput,
-    TerminalShellKindDto, TerminalShellPreferenceDto, TerminalWriteInput, TestProviderModelInput,
-    TokenUsageDto, ToolOutputDto, ToolResultContentDto, TraceStepDto, TraceStepStatusDto,
-    non_blank_model, project_agent_event, project_message_start_usage, project_partial_usage,
-    to_ipc_error,
+    ContextTokenBreakdownDto, CopyImageInput, ImageAttachmentInput, IpcError, IpcErrorCode,
+    ModelOverrideDto, PartialUsageDto, PickImageFilesInput, PickedImageFileDto,
+    PickedImageFilesDto, ProviderPresetIdDto, ReadImageFilesInput, ResolvedModelMetaDto,
+    RunFinishedOutcomeDto, SaveImageAck, SaveImageInput, SaveProviderProfileInput,
+    SaveSecurityPolicyInput, SendMessageInput, SessionAttachmentDto, SessionCompactionDto,
+    StartRunAck, StopReasonDto, SyncProviderModelsInput, TerminalShellKindDto,
+    TerminalShellPreferenceDto, TerminalWriteInput, TestProviderModelInput, TokenUsageDto,
+    ToolOutputDto, ToolResultContentDto, TraceStepDto, TraceStepStatusDto, non_blank_model,
+    project_agent_event, project_message_start_usage, project_partial_usage, to_ipc_error,
 };
 use serde_json::json;
 
@@ -391,6 +391,60 @@ fn image_attachment_dtos_redaction_and_zero_null_contract() {
         }))
         .is_err()
     );
+
+    let copy_inline = CopyImageInput {
+        source: ImageAttachmentInput::Inline {
+            media_type: "image/png".into(),
+            base64_data: "SECRET_COPY_BASE64".into(),
+        },
+    };
+    assert!(!format!("{copy_inline:?}").contains("SECRET_COPY_BASE64"));
+    assert!(
+        serde_json::from_value::<CopyImageInput>(json!({
+            "source": { "kind": "blob_ref", "sha256": "a".repeat(64) }
+        }))
+        .is_ok()
+    );
+    assert!(serde_json::from_value::<CopyImageInput>(json!({})).is_err());
+    assert!(
+        serde_json::from_value::<CopyImageInput>(json!({
+            "source": { "kind": "blob_ref", "sha256": "a".repeat(64) },
+            "extra": 1
+        }))
+        .is_err()
+    );
+
+    let save_inline = SaveImageInput {
+        source: ImageAttachmentInput::Inline {
+            media_type: "image/png".into(),
+            base64_data: "SECRET_SAVE_BASE64".into(),
+        },
+        suggested_name: Some("shot.png".into()),
+    };
+    assert!(!format!("{save_inline:?}").contains("SECRET_SAVE_BASE64"));
+    assert!(
+        serde_json::from_value::<SaveImageInput>(json!({
+            "source": { "kind": "blob_ref", "sha256": "a".repeat(64) }
+        }))
+        .is_ok()
+    );
+    assert!(
+        serde_json::from_value::<SaveImageInput>(json!({
+            "source": { "kind": "blob_ref", "sha256": "a".repeat(64) },
+            "suggestedName": null
+        }))
+        .is_ok()
+    );
+    assert!(
+        serde_json::from_value::<SaveImageInput>(json!({
+            "source": { "kind": "blob_ref", "sha256": "a".repeat(64) },
+            "extra": true
+        }))
+        .is_err()
+    );
+    let save_ack_val = serde_json::to_value(SaveImageAck { saved: false }).unwrap();
+    assert!(!contains_json_null(&save_ack_val));
+    assert_eq!(save_ack_val, json!({ "saved": false }));
 }
 
 #[test]
@@ -503,6 +557,22 @@ fn attachment_dtos_export_clean_ts_without_null_outputs() {
             && tool_ref_ts.contains("byteSize: number")
             && !tool_ref_ts.contains("kind")
             && !tool_ref_ts.contains("null")
+    );
+    let copy_input_ts = CopyImageInput::decl(&cfg);
+    assert!(
+        copy_input_ts.contains("source: ImageAttachmentInput") && !copy_input_ts.contains("null"),
+        "CopyImageInput TS 声明不符：{copy_input_ts}"
+    );
+    let save_input_ts = SaveImageInput::decl(&cfg);
+    assert!(
+        save_input_ts.contains("source: ImageAttachmentInput")
+            && save_input_ts.contains("suggestedName?: string | null"),
+        "SaveImageInput TS 声明不符：{save_input_ts}"
+    );
+    let save_ack_ts = SaveImageAck::decl(&cfg);
+    assert!(
+        save_ack_ts.contains("saved: boolean") && !save_ack_ts.contains("null"),
+        "SaveImageAck TS 声明不符：{save_ack_ts}"
     );
 }
 

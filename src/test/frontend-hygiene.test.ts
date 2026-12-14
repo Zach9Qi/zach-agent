@@ -775,6 +775,7 @@ const EXPECTED_TAURI_COMMANDS = [
   "app_info",
   "cancel_run",
   "compact_session",
+  "copy_image",
   "delete_provider_profile",
   "delete_session",
   "get_runtime_status",
@@ -790,6 +791,7 @@ const EXPECTED_TAURI_COMMANDS = [
   "resolve_approval",
   "revoke_workspace_trust",
   "rewind_session",
+  "save_image",
   "save_provider_profile",
   "save_security_policy",
   "send_message",
@@ -837,6 +839,9 @@ const INPUT_CONTRACT_EXPECTATIONS: readonly FieldExpectation[] = [
   { typeName: "SaveProviderProfileInput", field: "clearApiKey", optional: true, nullable: false },
   { typeName: "ReadImageFilesInput", field: "paths", optional: false, nullable: false },
   { typeName: "ReadImageFilesInput", field: "maxCount", optional: true, nullable: true },
+  { typeName: "CopyImageInput", field: "source", optional: false, nullable: false },
+  { typeName: "SaveImageInput", field: "source", optional: false, nullable: false },
+  { typeName: "SaveImageInput", field: "suggestedName", optional: true, nullable: true },
 ];
 
 function isTsNullType(node: ts.TypeNode | undefined): boolean {
