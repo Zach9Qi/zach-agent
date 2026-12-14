@@ -745,12 +745,16 @@ async fn set_workspace_content_trust_and_save_security_policy_serialize_via_writ
     assert_eq!(disk_policy.workspace_trust.len(), workspaces.len());
 
     for (ws_root, expected_decision) in &workspaces {
+        // Windows CI 的 temp_dir 可能返回 8.3 短路径（如 RUNNER~1），落盘键经 canonicalize 展开为完整路径；
+        // 运行时查询统一使用规范化后的 workspace_root。
+        let canonical_ws =
+            agent_runtime::validate_and_canonicalize_workspace_root(ws_root).unwrap();
         let entry = disk_policy
-            .find_workspace_trust(ws_root)
+            .find_workspace_trust(&canonical_ws)
             .expect("并发写锁后不得丢失任何工作区的 contentTrust 条目");
         assert_eq!(entry.content_trust, Some(*expected_decision));
         assert_eq!(
-            disk_policy.is_workspace_content_trusted(ws_root),
+            disk_policy.is_workspace_content_trusted(&canonical_ws),
             *expected_decision == WorkspaceContentTrustDto::Trusted
         );
     }
