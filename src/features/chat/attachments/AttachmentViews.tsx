@@ -1,12 +1,14 @@
 import { ImageOff, X } from "lucide-react";
 import { useCallback, useMemo, useState, type ReactNode } from "react";
 
+import { cn } from "@/lib/cn";
 import { Button } from "@/lib/ui/button";
 import { Dialog } from "@/lib/ui/dialog";
 import { attachmentUrl } from "@/services/chat";
 import type { SessionAttachmentDto } from "@/types/ipc-chat";
 import type { PendingImageAttachment } from "@/types/ui-chat";
 
+import { resolvePendingAttachmentUrl } from "./image-attachments";
 import {
   AttachmentUiContext,
   useAttachmentUi,
@@ -30,15 +32,6 @@ function AttachmentLightbox({
       title={lightboxImage?.title ?? ""}
       size="lg"
       onClose={onClose}
-      footer={
-        lightboxImage ? (
-          <div className="flex items-center justify-end gap-2">
-            <Button variant="plain" size="sm" onClick={onClose}>
-              关闭
-            </Button>
-          </div>
-        ) : undefined
-      }
     >
       {lightboxImage && (
         <div className="flex min-h-[180px] items-center justify-center rounded-sm bg-surface-subtle p-3">
@@ -193,7 +186,7 @@ export function MessageAttachments({ attachments }: { attachments: readonly Sess
 
 function ComposerPendingThumb({ item, label }: { item: PendingImageAttachment; label: string }) {
   const [failedUrl, setFailedUrl] = useState<string | null>(null);
-  const src = item.source === "blob_ref" ? attachmentUrl(item.sha256, item.mediaType) : item.previewUrl;
+  const src = resolvePendingAttachmentUrl(item);
   if (src === null || failedUrl === src) {
     return (
       <span role="img" aria-label={`${label}（图片不可用）`} className="flex size-full items-center justify-center text-fg-secondary">
@@ -207,13 +200,17 @@ function ComposerPendingThumb({ item, label }: { item: PendingImageAttachment; l
 export function ComposerAttachmentStrip({
   items,
   error,
+  highlightedAttachmentId = null,
   onInsertRef,
+  onHoverAttachment,
   onRemove,
   onClearError,
 }: {
   items: readonly PendingImageAttachment[];
   error: string | null;
-  onInsertRef: (index: number) => void;
+  highlightedAttachmentId?: string | null;
+  onInsertRef: (attachmentId: string) => void;
+  onHoverAttachment?: (attachmentId: string | null) => void;
   onRemove: (id: string) => void;
   onClearError: () => void;
 }) {
@@ -225,14 +222,24 @@ export function ComposerAttachmentStrip({
           {items.map((item, idx) => {
             const index = idx + 1;
             const label = `图 ${index}`;
+            const isHighlighted = highlightedAttachmentId === item.id;
             return (
               <div key={item.id} className="relative size-14 shrink-0">
                 <button
                   type="button"
                   title={`插入${label}`}
                   aria-label={`插入${label}`}
-                  onClick={() => onInsertRef(index)}
-                  className="relative flex size-full items-center justify-center overflow-hidden rounded-sm border border-hairline bg-surface-subtle transition-colors duration-140 ease-apple hover:border-border-strong focus-visible:ring-2 focus-visible:ring-accent focus-visible:outline-none"
+                  data-active={isHighlighted ? "true" : undefined}
+                  onMouseDown={(event) => event.preventDefault()}
+                  onMouseEnter={() => onHoverAttachment?.(item.id)}
+                  onMouseLeave={() => onHoverAttachment?.(null)}
+                  onClick={() => onInsertRef(item.id)}
+                  className={cn(
+                    "relative flex size-full items-center justify-center overflow-hidden rounded-sm border bg-surface-subtle transition-colors duration-140 ease-apple focus-visible:ring-2 focus-visible:ring-accent focus-visible:outline-none",
+                    isHighlighted
+                      ? "border-accent ring-1 ring-accent"
+                      : "border-hairline hover:border-border-strong",
+                  )}
                 >
                   <ComposerPendingThumb item={item} label={label} />
                   <AttachmentIndexBadge index={index} />

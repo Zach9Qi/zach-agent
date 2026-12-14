@@ -73,7 +73,8 @@ describe("AttachmentProvider 与 MessageAttachments（attachment:// 直连）", 
     expect(lightboxImg).toHaveAttribute("src", `http://attachment.localhost/${attachments[0]?.sha256}.png`);
     expect(lightboxImg).toHaveAttribute("loading", "lazy");
 
-    await user.click(within(dialog).getByRole("button", { name: "关闭" }));
+    expect(within(dialog).queryByRole("button", { name: "关闭" })).toBeNull();
+    await user.click(within(dialog).getByRole("button", { name: "关闭对话框" }));
     expect(screen.queryByRole("dialog")).toBeNull();
   });
 
@@ -124,7 +125,8 @@ describe("AttachmentProvider 与 MessageAttachments（attachment:// 直连）", 
     expect(within(dialog).getByText("图片不可用")).toBeInTheDocument();
     expect(within(dialog).queryByRole("img")).toBeNull();
 
-    await user.click(within(dialog).getByRole("button", { name: "关闭" }));
+    expect(within(dialog).queryByRole("button", { name: "关闭" })).toBeNull();
+    await user.click(within(dialog).getByRole("button", { name: "关闭对话框" }));
     expect(screen.queryByRole("dialog")).toBeNull();
 
     await user.click(screen.getByRole("button", { name: "查看图 1" }));

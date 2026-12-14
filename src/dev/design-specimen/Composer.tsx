@@ -3,9 +3,10 @@ import { useId, useRef, useState } from "react";
 
 import { cn } from "@/lib/cn";
 import { Button } from "@/lib/ui/button";
-import { useAutoResizeTextarea } from "@/lib/ui/use-auto-resize-textarea";
 import { useDismissibleLayer } from "@/lib/ui/use-dismissible-layer";
 import type { ApprovalMode } from "@/types/ipc-common";
+
+import { useAutoResizeTextarea } from "./use-auto-resize-textarea";
 
 const SPECIMEN_MODE_META: Record<
   ApprovalMode,

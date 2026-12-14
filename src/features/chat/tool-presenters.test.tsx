@@ -187,7 +187,7 @@ describe("presentTool 展开区（组件渲染、交互与安全边界）", () =
       "src",
       `http://attachment.localhost/${validSha}.png`,
     );
-    await user.click(within(dialog).getByRole("button", { name: "关闭" }));
+    await user.click(within(dialog).getByRole("button", { name: "关闭对话框" }));
     expect(screen.queryByRole("dialog")).toBeNull();
 
     fireEvent.error(img);

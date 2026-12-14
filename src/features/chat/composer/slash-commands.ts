@@ -5,11 +5,23 @@ import { matchesQuery } from "@/lib/search-query";
 import { findEdgeEnabledIndex, findNextEnabledIndex } from "@/lib/ui/option-navigation";
 import type { PendingImageAttachment } from "@/types/ui-chat";
 
+import {
+  areComposerSegmentsEqual,
+  hasImageRefSegments,
+  normalizeComposerSegments,
+  removeAttachmentRefsFromSegments,
+  serializeComposerSegments,
+  type ComposerSegment,
+} from "./composer-segments";
+
+export type { ComposerSegment };
+
 export type SlashCommandId = "compact";
 
 export interface ComposerDraft {
   readonly commandId: SlashCommandId | null;
   readonly text: string;
+  readonly segments?: readonly ComposerSegment[];
   readonly attachments?: readonly PendingImageAttachment[];
 }
 
@@ -24,6 +36,7 @@ export function plainDraft(text: string): ComposerDraft {
 
 export function areComposerDraftsEqual(a: ComposerDraft, b: ComposerDraft): boolean {
   if (a.commandId !== b.commandId || a.text !== b.text) return false;
+  if (!areComposerSegmentsEqual(a.segments, b.segments)) return false;
   const aAtt = a.attachments ?? [];
   const bAtt = b.attachments ?? [];
   return aAtt.length === bAtt.length && aAtt.every((item, i) => item.id === bAtt[i]?.id);
@@ -158,7 +171,7 @@ export function filterSlashCommands(
  * 命令态或含多个 `/` 的路径（如 `/usr/local/bin`）返回 `null`，自动退出菜单。
  */
 export function extractSlashQuery(draft: ComposerDraft): string | null {
-  if (draft.commandId !== null) return null;
+  if (draft.commandId !== null || hasImageRefSegments(draft.segments)) return null;
   const match = SLASH_QUERY_RE.exec(draft.text);
   return match ? (match[1] ?? "") : null;
 }
@@ -189,6 +202,69 @@ export function applyComposerTextChange(
     : plainDraft(nextText);
 }
 
+/**
+ * 响应包含行内图片引用胶囊的分段草稿变更：
+ * - 无图片胶囊时自动退化为普通文本草稿（不挂载 `segments`），并复用斜杠命令自动拆分规则；
+ * - 含图片胶囊时始终保持 `text` 与 `segments` 按当前待发附件顺序实时同步。
+ */
+export function applyComposerSegmentsChange(
+  currentDraft: ComposerDraft,
+  rawSegments: readonly ComposerSegment[],
+  nextAttachments?: readonly PendingImageAttachment[],
+): ComposerDraft {
+  const attachments = nextAttachments ?? currentDraft.attachments;
+  const normalized = normalizeComposerSegments(rawSegments);
+  const text = serializeComposerSegments(normalized, attachments);
+  const hasAttachments = Boolean(attachments && attachments.length > 0);
+
+  if (!hasImageRefSegments(normalized)) {
+    const baseDraft: ComposerDraft = {
+      commandId: currentDraft.commandId,
+      text: currentDraft.text,
+      ...(hasAttachments && attachments ? { attachments } : {}),
+    };
+    return applyComposerTextChange(baseDraft, text);
+  }
+
+  return {
+    commandId: currentDraft.commandId,
+    text,
+    segments: normalized,
+    ...(hasAttachments && attachments ? { attachments } : {}),
+  };
+}
+
+/**
+ * 从待发附件条移除单张图片时同步更新草稿：
+ * 清理指向被删图片的胶囊，并将剩余胶囊与 `draft.text` 按新顺序自动重编号。
+ */
+export function removePendingAttachmentFromDraft(
+  currentDraft: ComposerDraft,
+  attachmentId: string,
+): ComposerDraft {
+  const nextAttachments = (currentDraft.attachments ?? []).filter((item) => item.id !== attachmentId);
+  const carry = nextAttachments.length > 0 ? { attachments: nextAttachments } : {};
+  if (!hasImageRefSegments(currentDraft.segments)) {
+    return {
+      commandId: currentDraft.commandId,
+      text: currentDraft.text,
+      ...carry,
+    };
+  }
+  const nextSegments = removeAttachmentRefsFromSegments(
+    currentDraft.segments ?? [],
+    nextAttachments,
+  );
+  const nextHasRefs = hasImageRefSegments(nextSegments);
+  const nextText = serializeComposerSegments(nextSegments, nextAttachments);
+  return {
+    commandId: currentDraft.commandId,
+    text: nextText,
+    ...(nextHasRefs ? { segments: nextSegments } : {}),
+    ...carry,
+  };
+}
+
 /** 识别不含参数的精确单段已知命令（大小写不敏感，如 `/compact`、`/COMPACT`）。 */
 export function findExactSlashCommand(rawText: string): SlashCommandDefinition | null {
   const match = NON_EMPTY_SINGLE_SLASH_RE.exec(rawText.trim());
@@ -214,7 +290,7 @@ function parsePlainSlashCommand(
  * 返回 true，阻断回车与发送按钮提交，防误将未确认的斜杠文本发送给模型。
  */
 export function isUnknownSingleSegmentSlash(draft: ComposerDraft): boolean {
-  if (draft.commandId !== null) return false;
+  if (draft.commandId !== null || hasImageRefSegments(draft.segments)) return false;
   const trimmed = draft.text.trim();
   if (!SLASH_QUERY_RE.test(trimmed)) return false;
   return findExactSlashCommand(trimmed) === null;

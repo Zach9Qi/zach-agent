@@ -1,3 +1,4 @@
+import { attachmentUrl } from "@/services/chat";
 import type { PickedImageFileDto } from "@/types/ipc-chat";
 import type { RuntimeStatusDto } from "@/types/ipc-provider";
 import type { PendingImageAttachment } from "@/types/ui-chat";
@@ -123,7 +124,8 @@ export function isActiveModelVisionBlocked(
   return profile?.resolvedModels[status.activeModel]?.supportsVision === false;
 }
 
-export function insertPendingImageRef(text: string, start: number, end: number, index: number) {
-  const insertion = `图 ${index} `;
-  return { text: `${text.slice(0, start)}${insertion}${text.slice(end)}`, cursor: start + insertion.length };
+export function resolvePendingAttachmentUrl(item: PendingImageAttachment): string | null {
+  return item.source === "blob_ref"
+    ? attachmentUrl(item.sha256, item.mediaType)
+    : item.previewUrl;
 }

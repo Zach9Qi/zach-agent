@@ -1,15 +1,16 @@
 import { AlertCircle, ArrowUp, Eye, ImagePlus, Square, X } from "lucide-react";
-import { useEffect, useId, useMemo, useRef, useState, type FormEvent, type KeyboardEvent } from "react";
+import { useEffect, useMemo, useRef, useState, type FormEvent } from "react";
 
 import { cn } from "@/lib/cn";
 import { Button } from "@/lib/ui/button";
-import { findEdgeEnabledIndex } from "@/lib/ui/option-navigation";
-import { useAutoResizeTextarea } from "@/lib/ui/use-auto-resize-textarea";
 import type { SettingsTabId } from "@/types/ui-navigation";
 
 import { ComposerAttachmentStrip } from "../attachments/AttachmentViews";
-import { MAX_IMAGES_PER_MESSAGE } from "../attachments/image-attachments";
-import { useComposerAttachments } from "../attachments/use-composer-attachments";
+import {
+  MAX_IMAGES_PER_MESSAGE,
+  resolvePendingAttachmentUrl,
+} from "../attachments/image-attachments";
+import { useAttachmentUi, useComposerAttachments } from "../attachments/use-composer-attachments";
 import type {
   ChatApprovalModeSlice,
   ChatConversationSlice,
@@ -17,26 +18,14 @@ import type {
   ChatWorkspaceBindingSlice,
 } from "../ChatWorkspace";
 import { ModelSwitcher } from "../model-switcher/ModelSwitcher";
-import {
-  hasVisibleOpenDialog,
-  isApprovalModeCycleShortcut,
-  nextApprovalMode,
-} from "./approval-mode-options";
 import { ApprovalModeSwitcher } from "./ApprovalModeSwitcher";
-import {
-  applyComposerTextChange,
-  extractSlashQuery,
-  filterSlashCommands,
-  findExactSlashCommand,
-  getSlashCommand,
-  plainDraft,
-  resolveComposerSubmission,
-  resolveSlashMenuNavigation,
-  slashCommandOptionId,
-  type SlashCommandContext,
-  type SlashCommandId,
-} from "./slash-commands";
+import { clampSelectionToSegments, type EditorSelection } from "./composer-editor-dom";
+import { segmentsFromTextOrSegments, type ComposerSegment } from "./composer-segments";
+import { ComposerEditor, type ComposerEditorHandle } from "./ComposerEditor";
+import { ImageRefMenu } from "./ImageRefMenu";
+import { applyComposerSegmentsChange, resolveComposerSubmission } from "./slash-commands";
 import { SlashCommandMenu } from "./SlashCommandMenu";
+import { useComposerMenus } from "./use-composer-menus";
 import { WorkspacePicker } from "./WorkspacePicker";
 
 export interface ChatComposerProps {
@@ -61,8 +50,9 @@ const NOOP = () => undefined;
 const EMPTY_STRINGS: readonly string[] = [];
 
 /**
- * 独立悬浮输入舱（T-121）：
- * 承载顶部结构化命令胶囊、自适应 `<textarea>`（保留原生 `textbox` 角色）、`/` 命令说明菜单与底部工具栏。
+ * 独立悬浮输入舱（T-121 / T-144）：
+ * 承载顶部待发图片条、结构化命令胶囊、带原子图片胶囊的富文本输入器（保留 `textbox` 角色）、
+ * `/` 斜杠命令菜单、`#` 待发图片菜单与底部工具栏。
  */
 export function ChatComposer({
   sessionKey,
@@ -97,15 +87,27 @@ export function ChatComposer({
   const onClearApprovalModeError = approvalMode?.onClearError ?? NOOP;
 
   const anchorRef = useRef<HTMLDivElement>(null);
-  const textareaRef = useRef<HTMLTextAreaElement>(null);
+  const editorRef = useRef<ComposerEditorHandle | null>(null);
+  const editorDomRef = useRef<HTMLDivElement | null>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
   const handledFocusSignalRef = useRef(focusComposerSignal);
-  const menuId = useId();
 
-  const [dismissedMenuKey, setDismissedMenuKey] = useState<string | null>(null);
-  const [highlightedId, setHighlightedId] = useState<SlashCommandId | null>(null);
+  const [editorSelection, setEditorSelection] = useState<EditorSelection>({ start: 0, end: 0 });
+  const [hoverState, setHoverState] = useState<{
+    readonly attachmentId: string;
+    readonly source: "chip" | "thumb";
+  } | null>(null);
 
-  useAutoResizeTextarea(textareaRef, draft.text);
+  const { openLightbox } = useAttachmentUi();
+
+  const segments = useMemo(
+    () => segmentsFromTextOrSegments(draft.text, draft.segments),
+    [draft.segments, draft.text],
+  );
+  const clampedSelection = useMemo(
+    () => clampSelectionToSegments(editorSelection, segments),
+    [editorSelection, segments],
+  );
 
   // 回退确认弹窗关闭并提交新消息列表后，由单调递增信号驱动聚焦输入框并将光标移至文末，
   // 晚于 Dialog 卸载清理阶段执行，避免 previousFocusRef 回焦抢占焦点（ADR-0023 第 5 节）；
@@ -113,40 +115,8 @@ export function ChatComposer({
   useEffect(() => {
     if (focusComposerSignal <= handledFocusSignalRef.current) return;
     handledFocusSignalRef.current = focusComposerSignal;
-    const textarea = textareaRef.current;
-    if (!textarea) return;
-    textarea.focus();
-    const length = textarea.value.length;
-    textarea.setSelectionRange(length, length);
+    editorRef.current?.focusEnd();
   }, [focusComposerSignal]);
-
-  const commandContext = useMemo<SlashCommandContext>(
-    () => ({
-      isDesktop,
-      hasMessages: messages.length > 0,
-      isStreaming,
-      isManualCompacting,
-      sessionLoading,
-      workspaceSaving,
-      approvalModeSaving,
-      rewindBusy,
-    }),
-    [
-      approvalModeSaving,
-      isDesktop,
-      isManualCompacting,
-      isStreaming,
-      messages.length,
-      rewindBusy,
-      sessionLoading,
-      workspaceSaving,
-    ],
-  );
-
-  const activeCommand = draft.commandId !== null ? getSlashCommand(draft.commandId) : null;
-  const activeCommandAvailability = activeCommand
-    ? activeCommand.evaluateAvailability(commandContext)
-    : null;
 
   const isComposerBusy =
     isStreaming ||
@@ -155,40 +125,6 @@ export function ChatComposer({
     workspaceSaving ||
     approvalModeSaving ||
     rewindBusy;
-
-  const slashQuery = extractSlashQuery(draft);
-  const currentMenuKey = slashQuery !== null ? `${sessionKey}:${draft.text}` : null;
-  const menuSuppressed = !active || isComposerBusy;
-
-  // 切离对话页或进入运行/压缩/保存/回退态时立即收敛菜单，并在恢复前台后保持关闭，避免意外弹回。
-  if (menuSuppressed && currentMenuKey !== null && dismissedMenuKey !== currentMenuKey) {
-    setDismissedMenuKey(currentMenuKey);
-  }
-
-  const menuOpen =
-    !menuSuppressed && currentMenuKey !== null && dismissedMenuKey !== currentMenuKey;
-
-  const menuItems = useMemo(
-    () => (slashQuery !== null ? filterSlashCommands(slashQuery, commandContext) : []),
-    [commandContext, slashQuery],
-  );
-
-  const highlightedIndex = useMemo(() => {
-    if (!menuOpen || menuItems.length === 0) return -1;
-    if (highlightedId !== null) {
-      const idx = menuItems.findIndex(
-        (item) => item.definition.id === highlightedId && !item.disabled,
-      );
-      if (idx >= 0) return idx;
-    }
-    return findEdgeEnabledIndex(menuItems, true);
-  }, [highlightedId, menuItems, menuOpen]);
-
-  const highlightedItem = highlightedIndex >= 0 ? (menuItems[highlightedIndex] ?? null) : null;
-  const activeDescendantId =
-    menuOpen && highlightedItem
-      ? slashCommandOptionId(menuId, highlightedItem.definition.id)
-      : undefined;
 
   const baseComposerReady = isDesktop && !isComposerBusy;
 
@@ -199,42 +135,43 @@ export function ChatComposer({
     disabled: isComposerBusy,
     draft,
     runtimeStatus: runtime.status,
-    textareaRef,
+    editorRef,
     onDraftChange: conversation.onDraftChange,
   });
   const { visionBlocked } = img;
 
   const submission = resolveComposerSubmission(draft);
+  const submitGuardRef = useRef<() => void>(NOOP);
+
+  const menus = useComposerMenus({
+    sessionKey,
+    isDesktop,
+    active,
+    isComposerBusy,
+    isStreaming,
+    isManualCompacting,
+    sessionLoading,
+    workspaceSaving,
+    approvalModeSaving,
+    rewindBusy,
+    hasMessages: messages.length > 0,
+    draft,
+    segments,
+    pendingAttachments: img.pendingAttachments,
+    clampedSelection,
+    editorRef,
+    approvalMode,
+    onDraftChange: conversation.onDraftChange,
+    onStop: conversation.onStop,
+    onCancelCompaction,
+    onSubmitDraft: () => submitGuardRef.current(),
+  });
+
+  const { activeCommand, activeCommandAvailability } = menus;
   const canSend =
     activeCommandAvailability !== null
       ? baseComposerReady && activeCommandAvailability.enabled
       : baseComposerReady && !visionBlocked && submission.kind !== "blocked";
-
-  function activateSlashCommand(commandId: SlashCommandId) {
-    setDismissedMenuKey(null);
-    setHighlightedId(null);
-    conversation.onDraftChange({
-      commandId,
-      text: "",
-      ...(draft.attachments?.length ? { attachments: draft.attachments } : {}),
-    });
-    textareaRef.current?.focus();
-  }
-
-  function exitCommandMode() {
-    setDismissedMenuKey(draft.text !== "" ? `${sessionKey}:${draft.text}` : null);
-    setHighlightedId(null);
-    conversation.onDraftChange({
-      ...plainDraft(draft.text),
-      ...(draft.attachments?.length ? { attachments: draft.attachments } : {}),
-    });
-    textareaRef.current?.focus();
-  }
-
-  function handleTextChange(nextText: string) {
-    setDismissedMenuKey(null);
-    conversation.onDraftChange(applyComposerTextChange(draft, nextText));
-  }
 
   function submitDraft() {
     if (!canSend) return;
@@ -242,115 +179,56 @@ export function ChatComposer({
     conversation.onSend();
   }
 
+  useEffect(() => {
+    submitGuardRef.current = submitDraft;
+  });
+
+  const activeHoveredAttachmentId = useMemo(() => {
+    if (hoverState === null) return null;
+    if (!img.pendingAttachments.some((item) => item.id === hoverState.attachmentId)) {
+      return null;
+    }
+    if (
+      hoverState.source === "chip" &&
+      !segments.some(
+        (seg) => seg.kind === "image_ref" && seg.attachmentId === hoverState.attachmentId,
+      )
+    ) {
+      return null;
+    }
+    return hoverState.attachmentId;
+  }, [hoverState, img.pendingAttachments, segments]);
+
+  const highlightedAttachmentId =
+    menus.imageMenu.highlightedAttachmentId ?? activeHoveredAttachmentId;
+
+  function handleHoverFromThumb(attachmentId: string | null) {
+    setHoverState(attachmentId !== null ? { attachmentId, source: "thumb" } : null);
+  }
+
+  function handleHoverFromChip(attachmentId: string | null) {
+    setHoverState(attachmentId !== null ? { attachmentId, source: "chip" } : null);
+  }
+
+  function handleSegmentsChange(nextSegments: readonly ComposerSegment[]) {
+    menus.clearDismissedMenus();
+    conversation.onDraftChange(applyComposerSegmentsChange(draft, nextSegments));
+  }
+
+  function handleOpenPendingLightbox(attachmentId: string) {
+    const idx = img.pendingAttachments.findIndex((item) => item.id === attachmentId);
+    if (idx < 0) return;
+    const item = img.pendingAttachments[idx];
+    if (!item) return;
+    const url = resolvePendingAttachmentUrl(item);
+    if (url === null) return;
+    const label = `图 ${idx + 1}`;
+    openLightbox({ url, title: label, alt: label });
+  }
+
   function handleSubmit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     submitDraft();
-  }
-
-  function handleKeyDown(event: KeyboardEvent<HTMLTextAreaElement>) {
-    if (isApprovalModeCycleShortcut(event)) {
-      if (menuOpen) {
-        event.preventDefault();
-        return;
-      }
-      if (active && baseComposerReady && approvalMode?.onSelect && !hasVisibleOpenDialog()) {
-        event.preventDefault();
-        void approvalMode.onSelect(nextApprovalMode(approvalMode.mode));
-      }
-      return;
-    }
-
-    if (
-      menuOpen &&
-      event.key === "Tab" &&
-      !event.shiftKey &&
-      !event.ctrlKey &&
-      !event.metaKey &&
-      !event.altKey &&
-      !event.nativeEvent.isComposing
-    ) {
-      if (highlightedItem && !highlightedItem.disabled) {
-        event.preventDefault();
-        activateSlashCommand(highlightedItem.definition.id);
-      }
-      return;
-    }
-
-    if (
-      menuOpen &&
-      menuItems.length > 0 &&
-      !event.ctrlKey &&
-      !event.metaKey &&
-      !event.altKey &&
-      !event.nativeEvent.isComposing
-    ) {
-      const nav = resolveSlashMenuNavigation(event.key, menuItems, highlightedIndex);
-      if (nav.handled) {
-        event.preventDefault();
-        if (nav.targetIndex >= 0) {
-          setHighlightedId(menuItems[nav.targetIndex]?.definition.id ?? null);
-        }
-        return;
-      }
-    }
-
-    if (
-      activeCommand !== null &&
-      event.key === "Backspace" &&
-      !event.ctrlKey &&
-      !event.metaKey &&
-      !event.altKey &&
-      !event.nativeEvent.isComposing
-    ) {
-      const target = event.currentTarget;
-      if (target.selectionStart === 0 && target.selectionEnd === 0) {
-        event.preventDefault();
-        exitCommandMode();
-        return;
-      }
-    }
-
-    if (event.key === "Escape" && (isStreaming || isManualCompacting)) {
-      event.preventDefault();
-      event.stopPropagation();
-      if (isStreaming) {
-        conversation.onStop();
-      } else {
-        onCancelCompaction();
-      }
-      return;
-    }
-
-    if (
-      event.key === "Escape" &&
-      !event.nativeEvent.isComposing &&
-      activeCommand !== null &&
-      !menuOpen
-    ) {
-      event.preventDefault();
-      event.stopPropagation();
-      exitCommandMode();
-      return;
-    }
-
-    if (event.key === "Enter" && !event.shiftKey && !event.nativeEvent.isComposing) {
-      event.preventDefault();
-      if (menuOpen) {
-        const exactCommand = findExactSlashCommand(draft.text);
-        const isExactCommandHighlighted =
-          exactCommand !== null &&
-          (highlightedItem === null || highlightedItem.definition.id === exactCommand.id);
-        if (isExactCommandHighlighted) {
-          submitDraft();
-          return;
-        }
-        if (highlightedItem && !highlightedItem.disabled) {
-          activateSlashCommand(highlightedItem.definition.id);
-        }
-        return;
-      }
-      submitDraft();
-    }
   }
 
   const placeholder = !isDesktop
@@ -368,24 +246,27 @@ export function ChatComposer({
   return (
     <div ref={anchorRef} className="relative">
       <SlashCommandMenu
-        open={menuOpen}
-        menuId={menuId}
+        open={menus.slashMenu.open}
+        menuId={menus.slashMenu.menuId}
         anchorRef={anchorRef}
-        dismissAnchorRef={textareaRef}
-        items={menuItems}
-        highlightedIndex={highlightedIndex}
-        onHighlight={(index) => {
-          const item = menuItems[index];
-          if (item && !item.disabled) {
-            setHighlightedId(item.definition.id);
-          }
-        }}
-        onSelect={activateSlashCommand}
-        onDismiss={() => {
-          if (currentMenuKey !== null) {
-            setDismissedMenuKey(currentMenuKey);
-          }
-        }}
+        dismissAnchorRef={editorDomRef}
+        items={menus.slashMenu.items}
+        highlightedIndex={menus.slashMenu.highlightedIndex}
+        onHighlight={menus.slashMenu.onHighlight}
+        onSelect={menus.slashMenu.onSelect}
+        onDismiss={menus.slashMenu.onDismiss}
+      />
+
+      <ImageRefMenu
+        open={menus.imageMenu.open}
+        menuId={menus.imageMenu.menuId}
+        anchorRef={anchorRef}
+        dismissAnchorRef={editorDomRef}
+        items={menus.imageMenu.items}
+        highlightedIndex={menus.imageMenu.highlightedIndex}
+        onHighlight={menus.imageMenu.onHighlight}
+        onSelect={menus.imageMenu.onSelect}
+        onDismiss={menus.imageMenu.onDismiss}
       />
 
       <form
@@ -401,7 +282,12 @@ export function ChatComposer({
         <ComposerAttachmentStrip
           items={img.pendingAttachments}
           error={img.attachmentError}
-          onInsertRef={img.handleInsertPendingRef}
+          highlightedAttachmentId={highlightedAttachmentId}
+          onInsertRef={(attachmentId) => {
+            menus.clearDismissedMenus();
+            img.handleInsertPendingRef(attachmentId);
+          }}
+          onHoverAttachment={handleHoverFromThumb}
           onRemove={img.handleRemovePending}
           onClearError={img.clearAttachmentError}
         />
@@ -419,7 +305,7 @@ export function ChatComposer({
                 type="button"
                 aria-label="退出命令"
                 title="退出命令（Backspace / Esc）"
-                onClick={exitCommandMode}
+                onClick={menus.exitCommandMode}
                 className="inline-flex size-4 items-center justify-center rounded-xs text-accent transition-colors duration-140 ease-apple hover:bg-fill-hover focus-visible:ring-2 focus-visible:ring-accent focus-visible:outline-none"
               >
                 <X size={11} strokeWidth={1.8} aria-hidden />
@@ -438,18 +324,22 @@ export function ChatComposer({
           </div>
         )}
 
-        <textarea
-          ref={textareaRef}
-          aria-label="输入消息"
-          aria-controls={menuOpen ? menuId : undefined}
-          aria-activedescendant={activeDescendantId}
-          rows={1}
-          value={draft.text}
-          onChange={(event) => handleTextChange(event.target.value)}
-          onPaste={img.handlePaste}
-          onKeyDown={handleKeyDown}
+        <ComposerEditor
+          editorRef={editorRef}
+          domRef={editorDomRef}
+          sessionKey={sessionKey}
+          segments={segments}
+          attachments={img.pendingAttachments}
           placeholder={placeholder}
-          className="block max-h-[min(140px,22vh)] min-h-11 w-full resize-none overflow-y-auto bg-transparent text-body text-fg outline-none placeholder:text-fg-tertiary"
+          ariaControls={menus.activeControlsId}
+          ariaActiveDescendant={menus.activeDescendantId}
+          highlightedAttachmentId={highlightedAttachmentId}
+          onSegmentsChange={handleSegmentsChange}
+          onSelectionChange={setEditorSelection}
+          onKeyDown={menus.handleKeyDown}
+          onPasteImage={img.handlePaste}
+          onHoverAttachment={handleHoverFromChip}
+          onOpenAttachmentLightbox={handleOpenPendingLightbox}
         />
 
         {visionBlocked && (
