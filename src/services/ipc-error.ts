@@ -3,6 +3,7 @@ import type { IpcError, IpcErrorCode } from "@/types/ipc-common";
 const IPC_ERROR_CODES: ReadonlySet<IpcErrorCode> = new Set([
   "INVALID_INPUT",
   "INVALID_WORKSPACE",
+  "CONFLICT",
   "MISSING_API_KEY",
   "CREDENTIAL_ERROR",
   "RUN_ALREADY_ACTIVE",

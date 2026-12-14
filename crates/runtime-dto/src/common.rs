@@ -61,6 +61,7 @@ impl PlatformDto {
 pub enum IpcErrorCode {
     InvalidInput,
     InvalidWorkspace,
+    Conflict,
     MissingApiKey,
     CredentialError,
     RunAlreadyActive,
@@ -97,6 +98,15 @@ impl IpcError {
     pub fn invalid_workspace(message: impl Into<String>) -> Self {
         Self {
             code: IpcErrorCode::InvalidWorkspace,
+            message: redact_sensitive_text(&message.into()),
+            retryable: false,
+        }
+    }
+
+    #[must_use]
+    pub fn conflict(message: impl Into<String>) -> Self {
+        Self {
+            code: IpcErrorCode::Conflict,
             message: redact_sensitive_text(&message.into()),
             retryable: false,
         }

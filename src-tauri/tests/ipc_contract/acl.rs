@@ -169,7 +169,7 @@ fn all_window_and_plugin_acl_fixtures(
     fixtures
 }
 
-/// 全部 47 项应用命令的表驱动 ACL 拒绝夹具（与 `config_contract::EXPECTED_COMMANDS` 精确对齐）。
+/// 全部 53 项应用命令的表驱动 ACL 拒绝夹具（与 `config_contract::EXPECTED_COMMANDS` 精确对齐）。
 /// 每行格式：`命令名`（空对象）、`命令名|内层 input JSON` 或 `命令名|@顶层原始 JSON`。
 const ACL_COMMAND_TABLE: &str = r#"
 app_info
@@ -195,6 +195,12 @@ set_workspace_content_trust|{"workspaceRoot":"/repo/app","decision":"trusted"}
 list_presets
 set_session_preset|{"sessionId":"s1","presetId":"code-assistant"}
 get_effective_prompt_preview|{}
+get_prompt_assets_snapshot|{}
+save_prompt_asset|{"kind":"rule","id":"acl-r1","title":"R1","description":"","enabled":true,"body":"b"}
+delete_prompt_asset|{"kind":"rule","id":"acl-r1"}
+import_skill_directory|{"sourceDir":"/nonexistent/skill"}
+update_prompt_settings|{"defaultPresetId":null,"externalInstructionsEnabled":true}
+open_prompt_assets_dir|{"kind":"rules"}
 send_message|@{"input":{"sessionId":null,"content":"hi"},"onEvent":"__CHANNEL__:1"}
 cancel_run|{"sessionId":"s1"}
 list_sessions
@@ -561,6 +567,7 @@ fn acl_allows_chat_session_approval_rewind_and_window_commands_from_main_local_o
         let preview_val: Value = invoke_ok_input(&main_window, "get_effective_prompt_preview", json!({}));
         assert!(preview_val["segments"].as_array().is_some_and(|a| a.len() == 3));
         assert_invalid_input(&main_window, "set_session_preset", json!({ "sessionId": "non-existent-acl-session", "presetId": null }));
+        assert_acl_allows_prompt_management_commands(&main_window);
 
         // 12 项窗口/WebView/插件权限必须与 config_contract 一一对齐；main 本地源均应通过 ACL。
         let window_and_plugin_fixtures = all_window_and_plugin_acl_fixtures("main", true);
@@ -583,6 +590,70 @@ fn acl_allows_chat_session_approval_rewind_and_window_commands_from_main_local_o
         "MockRuntime 应触发 RunEvent::Ready 并完成对话/会话类 ACL 正向断言"
     );
     rt.shutdown_background();
+}
+
+fn assert_acl_allows_prompt_management_commands(main_window: &MockWin) {
+    let snap: Value = invoke_ok_input(main_window, "get_prompt_assets_snapshot", json!({}));
+    assert!(snap["presets"].as_array().is_some_and(|a| !a.is_empty()));
+
+    let saved: Value = invoke_ok_input(
+        main_window,
+        "save_prompt_asset",
+        json!({ "kind": "rule", "id": "acl-r1", "title": "R1", "description": "", "enabled": true, "body": "ok" }),
+    );
+    assert!(
+        saved["rules"]
+            .as_array()
+            .is_some_and(|a| a.iter().any(|r| r["id"] == "acl-r1"))
+    );
+    let deleted: Value = invoke_ok_input(
+        main_window,
+        "delete_prompt_asset",
+        json!({ "kind": "rule", "id": "acl-r1" }),
+    );
+    assert!(deleted["rules"].as_array().is_some_and(|a| a.is_empty()));
+
+    assert_invalid_input(
+        main_window,
+        "delete_prompt_asset",
+        json!({ "kind": "preset", "id": "code-assistant" }),
+    );
+    assert_invalid_input(
+        main_window,
+        "import_skill_directory",
+        json!({ "sourceDir": "relative/bad" }),
+    );
+    assert_invalid_input(
+        main_window,
+        "update_prompt_settings",
+        json!({ "defaultPresetId": "missing", "externalInstructionsEnabled": true }),
+    );
+    let updated: Value = invoke_ok_input(
+        main_window,
+        "update_prompt_settings",
+        json!({ "defaultPresetId": "code-assistant", "externalInstructionsEnabled": false }),
+    );
+    assert_eq!(updated["defaultPresetId"], "code-assistant");
+
+    // 闭集枚举拒绝任意路径与未知字段，且错误来自反序列化而非 ACL（不弹窗）。
+    for bad in [
+        json!({ "kind": "/etc/passwd" }),
+        json!({ "kind": "root", "path": "/etc" }),
+    ] {
+        let err = tauri::test::get_ipc_response(
+            main_window,
+            make_invoke(
+                "open_prompt_assets_dir",
+                local_origin(),
+                json!({ "input": bad }),
+            ),
+        )
+        .expect_err("open_prompt_assets_dir 必须拒绝非法枚举或未知字段");
+        assert!(
+            !is_acl_error_text(&err.to_string()),
+            "应由反序列化拒绝：{err}"
+        );
+    }
 }
 
 #[test]

@@ -48,9 +48,14 @@ pub use policy::{
 };
 pub use prompts::{
     EffectivePromptPreviewDto, EffectiveSkillSummaryDto, GetEffectivePromptPreviewInput,
-    ListPresetsResultDto, PresetSummaryDto, PromptAssetScopeDto, PromptDiagnosticDto,
-    PromptDiagnosticSeverityDto, PromptLayerDto, PromptSegmentKindDto, PromptSegmentPreviewDto,
-    PromptSourceDto, SetSessionPresetInput, SystemPromptBreakdownDto,
+    GetPromptAssetsSnapshotInput, ImportSkillDirectoryInput, ImportSkillDirectoryResultDto,
+    ListPresetsResultDto, OpenPromptAssetsDirInput, PresetAssetDto, PresetSummaryDto,
+    ProfileAssetDto, PromptAssetDeleteInput, PromptAssetDirKind, PromptAssetSaveInput,
+    PromptAssetScopeDto, PromptAssetsSnapshotDto, PromptDiagnosticDto, PromptDiagnosticSeverityDto,
+    PromptLayerDto, PromptSegmentKindDto, PromptSegmentPreviewDto, PromptSettingsDto,
+    PromptSourceDto, RuleSummaryDto, SetSessionPresetInput, SkillContextModeDto,
+    SkillInvocationModeDto, SkillSummaryDto, SystemPromptBreakdownDto, TemplateArgSpecDto,
+    TemplateSummaryDto, UpdatePromptSettingsInput,
 };
 pub use provider::{
     AuthModeDto, CustomConnectionDto, DefaultModelModeDto, DeleteProviderProfileInput, ModelRefDto,

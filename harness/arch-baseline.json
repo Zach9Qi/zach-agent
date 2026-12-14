@@ -5,7 +5,13 @@
   "component_complexity": {},
   "dead_exports": [
     "src/services/chat.ts#copyImage",
-    "src/services/chat.ts#saveImage"
+    "src/services/chat.ts#saveImage",
+    "src/services/prompts.ts#deletePromptAsset",
+    "src/services/prompts.ts#getPromptAssetsSnapshot",
+    "src/services/prompts.ts#importSkillDirectory",
+    "src/services/prompts.ts#openPromptAssetsDir",
+    "src/services/prompts.ts#savePromptAsset",
+    "src/services/prompts.ts#updatePromptSettings"
   ],
   "dead_reexports": {},
   "unused_css_tokens": [],

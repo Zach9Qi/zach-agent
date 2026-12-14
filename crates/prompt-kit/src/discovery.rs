@@ -9,7 +9,9 @@ use crate::frontmatter::{AssetFrontmatter, clean_optional_text, parse_markdown_f
 use crate::fs_guard::{
     init_validator, read_bounded_utf8, scan_markdown_entries, validate_existing_file,
 };
-use crate::types::{AssetSource, PromptDiagnostic, PromptDiagnosticKind, RuleDocument};
+use crate::types::{
+    AssetSource, PROFILE_FILENAME, PromptDiagnostic, PromptDiagnosticKind, RuleDocument,
+};
 
 pub use crate::presets::{PresetDiscoveryReport, discover_presets};
 
@@ -122,7 +124,8 @@ pub fn discover_profile(app_config_dir: Option<&Path>) -> ProfileDiscoveryReport
             diagnostics,
         };
     };
-    let Some(resolved) = validate_existing_file(&validator, "profile.md", &mut diagnostics) else {
+    let Some(resolved) = validate_existing_file(&validator, PROFILE_FILENAME, &mut diagnostics)
+    else {
         return ProfileDiscoveryReport {
             profile: None,
             diagnostics,
@@ -130,7 +133,7 @@ pub fn discover_profile(app_config_dir: Option<&Path>) -> ProfileDiscoveryReport
     };
     let mut seen = HashSet::new();
     let profile = load_rule_file(
-        "profile.md".to_owned(),
+        PROFILE_FILENAME.to_owned(),
         &resolved,
         AssetSource::UserGlobal,
         &mut seen,

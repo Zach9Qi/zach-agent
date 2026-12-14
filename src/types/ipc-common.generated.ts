@@ -14,6 +14,7 @@ export type IpcError = { code: IpcErrorCode; message: string; retryable: boolean
 export type IpcErrorCode =
   | "INVALID_INPUT"
   | "INVALID_WORKSPACE"
+  | "CONFLICT"
   | "MISSING_API_KEY"
   | "CREDENTIAL_ERROR"
   | "RUN_ALREADY_ACTIVE"

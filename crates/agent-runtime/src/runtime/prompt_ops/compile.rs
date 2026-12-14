@@ -1,87 +1,62 @@
-//! 提示词编译、共享工具集收窄、角色预设切换与生效预览查询（ADR-0032 第 2、3、5 节）。
+//! 回合前提示词编译、共享工具集收窄与生效预览 DTO 构造（ADR-0032 第 2、4 节）。
 
 use std::collections::{BTreeMap, HashSet};
 use std::path::PathBuf;
 use std::sync::Arc;
 
 use agent_core::{
-    ActiveSkillReinjection, ApprovalMode, CompactionRecord, ProtocolKind, StoredMessage, Tool,
-    ToolDefinition, compute_context_fingerprint, estimate_text_tokens, validate_optional_preset_id,
+    ActiveSkillReinjection, ApprovalMode, CompactionRecord, StoredMessage, Tool, ToolDefinition,
+    estimate_text_tokens,
 };
 use approval_policy::{ApprovalPolicyEngine, NoopTrustLookup, TrustLookup};
 use prompt_kit::{
-    AssetSource, CompilePromptInput, CompiledPrompt, DiagnosticSeverity, EffectivePromptBreakdown,
-    LoadedPromptSource, PresetSpec, PromptCompiler, PromptDiagnostic, PromptLayer,
-    SkillCompileOptions, SkillRuntimeBundle, discover_presets,
+    CompilePromptInput, CompiledPrompt, EffectivePromptBreakdown, LoadedPromptSource,
+    PromptCompiler, PromptLayer, SkillCompileOptions, SkillRuntimeBundle,
 };
 use terminal_pty::ResolvedShell;
 
 use crate::approval::{WorkspaceRuntimeServices, build_tools_and_engine_with_runtime_services};
 use crate::dto::{
-    EffectivePromptPreviewDto, GetEffectivePromptPreviewInput, IpcError, ListPresetsResultDto,
-    PresetSummaryDto, PromptAssetScopeDto, PromptDiagnosticDto, PromptDiagnosticSeverityDto,
-    PromptLayerDto, PromptSegmentKindDto, PromptSegmentPreviewDto, PromptSourceDto,
-    ReasoningEffortDto, SessionSummaryDto, SetSessionPresetInput, SystemPromptBreakdownDto,
-    TerminalShellPreferenceDto, redact_sensitive_text, to_ipc_error,
+    EffectivePromptPreviewDto, IpcError, PromptLayerDto, PromptSegmentKindDto,
+    PromptSegmentPreviewDto, PromptSourceDto, SystemPromptBreakdownDto, TerminalShellPreferenceDto,
 };
 use crate::policy_config::PersistentPolicyConfig;
-use crate::workspace::validate_and_canonicalize_workspace_root;
 
-use super::ChatRuntime;
-use super::context_support::resolve_active_profile_and_model_from_store;
-use super::skill_state::{
+use super::super::ChatRuntime;
+use super::super::skill_state::{
     collect_authorized_skill_contents, derive_authorized_active_skill_ids,
     skill_spec_to_summary_dto,
 };
+use super::{asset_source_to_scope, diagnostic_to_dto, preset_spec_to_dto};
 
-pub(super) struct CompiledToolsetBundle {
-    pub(super) compiled: CompiledPrompt,
-    pub(super) workspace_trusted: bool,
-    pub(super) tools: Vec<Arc<dyn Tool>>,
-    pub(super) engine: Arc<ApprovalPolicyEngine>,
-    pub(super) skill_bundle: Option<SkillRuntimeBundle>,
-    pub(super) initial_active_skill_ids: Vec<String>,
-    pub(super) authorized_skill_contents: BTreeMap<String, ActiveSkillReinjection>,
+pub(in crate::runtime) struct CompiledToolsetBundle {
+    pub(in crate::runtime) compiled: CompiledPrompt,
+    pub(in crate::runtime) workspace_trusted: bool,
+    pub(in crate::runtime) tools: Vec<Arc<dyn Tool>>,
+    pub(in crate::runtime) engine: Arc<ApprovalPolicyEngine>,
+    pub(in crate::runtime) skill_bundle: Option<SkillRuntimeBundle>,
+    pub(in crate::runtime) initial_active_skill_ids: Vec<String>,
+    pub(in crate::runtime) authorized_skill_contents: BTreeMap<String, ActiveSkillReinjection>,
 }
 
 #[derive(Default)]
-pub(super) struct ActiveSkillSessionSource<'a> {
-    pub(super) explicit_skills: &'a [String],
-    pub(super) latest_compaction: Option<&'a CompactionRecord>,
-    pub(super) history: &'a [StoredMessage],
-    pub(super) preload_all_authorized_contents: bool,
+pub(in crate::runtime) struct ActiveSkillSessionSource<'a> {
+    pub(in crate::runtime) explicit_skills: &'a [String],
+    pub(in crate::runtime) latest_compaction: Option<&'a CompactionRecord>,
+    pub(in crate::runtime) history: &'a [StoredMessage],
+    pub(in crate::runtime) preload_all_authorized_contents: bool,
 }
 
-pub(super) struct SessionPromptToolSnapshot {
-    pub(super) compiled: CompiledPrompt,
-    pub(super) workspace_trusted: bool,
-    pub(super) external_instructions_enabled: bool,
-    pub(super) canonical_workspace: Option<String>,
-    pub(super) tools: Vec<ToolDefinition>,
-}
-
-struct PreviewTargetContext {
-    requested_preset_id: Option<String>,
-    canonical_workspace: Option<String>,
-    approval_mode: ApprovalMode,
-}
-
-pub(super) fn normalize_optional_preset_id(raw: Option<&str>) -> Result<Option<String>, IpcError> {
-    validate_optional_preset_id(raw).map_err(|err| to_ipc_error(&err))?;
-    match raw {
-        None => Ok(None),
-        Some(value) => {
-            let trimmed = value.trim();
-            if trimmed.contains('/') || trimmed.contains('\\') {
-                return Err(IpcError::invalid_input("presetId 不能包含路径分隔符"));
-            }
-            Ok(Some(trimmed.to_owned()))
-        }
-    }
+pub(in crate::runtime) struct SessionPromptToolSnapshot {
+    pub(in crate::runtime) compiled: CompiledPrompt,
+    pub(in crate::runtime) workspace_trusted: bool,
+    pub(in crate::runtime) external_instructions_enabled: bool,
+    pub(in crate::runtime) canonical_workspace: Option<String>,
+    pub(in crate::runtime) tools: Vec<ToolDefinition>,
 }
 
 /// 按预设 `allowed_tools` 对当前已装配工具集做严格交集收窄（保留随技能快照装配的受控技能工具）。
-pub(super) fn filter_tools_by_preset(
+fn filter_tools_by_preset(
     tools: &mut Vec<Arc<dyn Tool>>,
     compiled: &CompiledPrompt,
     skill_tool_names: &HashSet<String>,
@@ -100,165 +75,9 @@ pub(super) fn filter_tools_by_preset(
 }
 
 impl ChatRuntime {
-    /// 列出全部已启用的角色预设及当前全局默认预设 ID。
-    #[must_use]
-    pub fn list_presets(&self) -> ListPresetsResultDto {
-        let settings = self.config.settings_snapshot();
-        let report = discover_presets(Some(self.config.config_dir()));
-        let presets = report
-            .presets
-            .into_iter()
-            .filter(|preset| preset.enabled)
-            .map(preset_spec_to_dto)
-            .collect();
-        ListPresetsResultDto {
-            default_preset_id: settings.default_preset_id,
-            presets,
-        }
-    }
-
-    /// 切换空/闲置会话的角色预设（传入 `None` 清空回通用 L0）；运行中会话拒绝变更。
-    pub async fn set_session_preset(
-        &self,
-        input: SetSessionPresetInput,
-    ) -> Result<SessionSummaryDto, IpcError> {
-        if input.session_id.trim().is_empty() {
-            return Err(IpcError::invalid_input("sessionId 不能为空"));
-        }
-        let normalized = normalize_optional_preset_id(input.preset_id.as_deref())?;
-        let _guard = self
-            .sessions
-            .runs()
-            .try_acquire_preset_update(&input.session_id)?;
-        if let Some(ref target_id) = normalized {
-            let report = discover_presets(Some(self.config.config_dir()));
-            if !report
-                .presets
-                .iter()
-                .any(|preset| preset.enabled && preset.id == *target_id)
-            {
-                return Err(IpcError::invalid_input(format!(
-                    "角色预设 `{target_id}` 不存在或未启用"
-                )));
-            }
-        }
-        let Some(updated) = self
-            .sessions
-            .storage()
-            .update_session_preset(&input.session_id, normalized.as_deref())
-            .await
-            .map_err(|err| to_ipc_error(&err))?
-        else {
-            return Err(IpcError::invalid_input(format!(
-                "会话 `{}` 不存在",
-                input.session_id
-            )));
-        };
-        let cost = self
-            .sessions
-            .storage()
-            .load_session_cost_micro_usd(&updated.id)
-            .await
-            .map_err(|err| to_ipc_error(&err))?;
-        Ok(SessionSummaryDto::from_record_with_cost(
-            updated, false, cost,
-        ))
-    }
-
-    /// 只读计算会话或草稿上下文的生效提示词分段、来源清单、按层估算 Token、收窄后工具集与全部诊断。
-    pub async fn get_effective_prompt_preview(
-        &self,
-        input: GetEffectivePromptPreviewInput,
-    ) -> Result<EffectivePromptPreviewDto, IpcError> {
-        let policy = self.config.policy_snapshot();
-        let settings = self.config.settings_snapshot();
-        let providers = self.config.providers_snapshot();
-
-        let target = self.resolve_preview_target(input, &policy).await?;
-        let snapshot = self
-            .compile_read_only_prompt_and_tools(
-                target.requested_preset_id.as_deref(),
-                target.canonical_workspace.as_deref(),
-                target.approval_mode,
-                &policy,
-                settings.external_instructions_enabled,
-                settings.terminal_shell,
-            )
-            .await;
-
-        let context_fingerprint = resolve_active_profile_and_model_from_store(&providers)
-            .ok()
-            .map(|active| {
-                let protocol: ProtocolKind = active.active_connection.protocol.into();
-                compute_context_fingerprint(
-                    protocol,
-                    Some(&snapshot.compiled.system),
-                    &snapshot.tools,
-                )
-            });
-
-        Ok(build_effective_prompt_preview_dto(
-            snapshot,
-            target.approval_mode,
-            context_fingerprint,
-        ))
-    }
-
-    async fn resolve_preview_target(
-        &self,
-        input: GetEffectivePromptPreviewInput,
-        policy: &PersistentPolicyConfig,
-    ) -> Result<PreviewTargetContext, IpcError> {
-        if let Some(session_id) = input.session_id {
-            if session_id.trim().is_empty() {
-                return Err(IpcError::invalid_input("sessionId 不能为空白"));
-            }
-            if input.preset_id.is_some()
-                || input.workspace_root.is_some()
-                || input.approval_mode.is_some()
-            {
-                return Err(IpcError::invalid_input(
-                    "传入 sessionId 预览已有会话时不能同时传入 presetId/workspaceRoot/approvalMode",
-                ));
-            }
-            let Some(session) = self
-                .sessions
-                .storage()
-                .get_session(&session_id)
-                .await
-                .map_err(|err| to_ipc_error(&err))?
-            else {
-                return Err(IpcError::invalid_input(format!(
-                    "会话 `{session_id}` 不存在"
-                )));
-            };
-            let canonical_workspace = session
-                .workspace_root
-                .as_deref()
-                .and_then(|raw| validate_and_canonicalize_workspace_root(raw).ok());
-            return Ok(PreviewTargetContext {
-                requested_preset_id: session.preset_id,
-                canonical_workspace,
-                approval_mode: session.approval_mode,
-            });
-        }
-
-        let requested_preset_id = normalize_optional_preset_id(input.preset_id.as_deref())?;
-        let canonical_workspace = input
-            .workspace_root
-            .as_deref()
-            .map(validate_and_canonicalize_workspace_root)
-            .transpose()?;
-        Ok(PreviewTargetContext {
-            requested_preset_id,
-            canonical_workspace,
-            approval_mode: input.approval_mode.unwrap_or(policy.default_mode),
-        })
-    }
-
     /// `turn_runner/prep`、`context_support`、`compact_ops` 与预览共用的提示词编译 + 技能/工具集装配入口。
     #[allow(clippy::too_many_arguments)]
-    pub(super) fn compile_prompt_and_bundle(
+    pub(in crate::runtime) fn compile_prompt_and_bundle(
         &self,
         preset_id: Option<&str>,
         canonical_workspace: Option<&str>,
@@ -357,7 +176,7 @@ impl ChatRuntime {
     }
 
     /// 只读编译会话提示词并解析收窄后的 `ToolDefinition` 清单，供上下文预算、压缩与生效预览共用。
-    pub(super) async fn compile_read_only_prompt_and_tools(
+    pub(in crate::runtime) async fn compile_read_only_prompt_and_tools(
         &self,
         preset_id: Option<&str>,
         canonical_workspace: Option<&str>,
@@ -432,30 +251,6 @@ impl ChatRuntime {
     }
 }
 
-pub(super) fn asset_source_to_scope(source: AssetSource) -> PromptAssetScopeDto {
-    match source {
-        AssetSource::Builtin => PromptAssetScopeDto::Builtin,
-        AssetSource::UserGlobal => PromptAssetScopeDto::Global,
-        AssetSource::Workspace => PromptAssetScopeDto::Workspace,
-        AssetSource::CapabilityPack { .. } => PromptAssetScopeDto::CapabilityPack,
-    }
-}
-
-fn preset_spec_to_dto(spec: PresetSpec) -> PresetSummaryDto {
-    PresetSummaryDto {
-        id: spec.id,
-        name: spec.name,
-        description: spec.description,
-        scope: asset_source_to_scope(spec.source),
-        readonly: spec.readonly,
-        default_model: spec.default_model,
-        default_reasoning_effort: spec.default_reasoning_effort.map(ReasoningEffortDto::from),
-        default_approval_mode: spec.default_approval_mode,
-        allowed_tools: spec.allowed_tools,
-        allowed_skills: spec.allowed_skills,
-    }
-}
-
 fn prompt_layer_to_dto(layer: PromptLayer) -> PromptLayerDto {
     match layer {
         PromptLayer::CoreL0 => PromptLayerDto::CoreL0,
@@ -476,22 +271,6 @@ fn source_to_dto(source: LoadedPromptSource) -> PromptSourceDto {
         original_bytes: source.original_bytes,
         kept_bytes: source.kept_bytes,
         truncated: source.truncated,
-    }
-}
-
-fn diagnostic_to_dto(diag: PromptDiagnostic) -> PromptDiagnosticDto {
-    let severity = match diag.severity {
-        DiagnosticSeverity::Info => PromptDiagnosticSeverityDto::Info,
-        DiagnosticSeverity::Warning => PromptDiagnosticSeverityDto::Warning,
-        DiagnosticSeverity::Error => PromptDiagnosticSeverityDto::Error,
-    };
-    PromptDiagnosticDto {
-        code: diag.code,
-        severity,
-        message: redact_sensitive_text(&diag.message),
-        source_path: diag.source_path,
-        original_bytes: diag.original_bytes,
-        kept_bytes: diag.kept_bytes,
     }
 }
 
@@ -534,7 +313,7 @@ fn build_segment_preview(
     }
 }
 
-fn build_effective_prompt_preview_dto(
+pub(super) fn build_effective_prompt_preview_dto(
     snapshot: SessionPromptToolSnapshot,
     approval_mode: ApprovalMode,
     context_fingerprint: Option<String>,

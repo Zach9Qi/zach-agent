@@ -11,6 +11,8 @@ pub use crate::diagnostics::{DiagnosticSeverity, PromptDiagnostic, PromptDiagnos
 
 /// 内置只读「代码助手」预设唯一标识。
 pub const BUILTIN_CODE_ASSISTANT_ID: &str = "code-assistant";
+/// 用户全局个人画像标准文件名（大小写敏感平台必须统一小写）。
+pub const PROFILE_FILENAME: &str = "profile.md";
 /// 单资产文件物理读取上限（256 KiB，防止恶意超大文件耗尽内存）。
 pub const MAX_ASSET_FILE_READ_BYTES: usize = 256 * 1024;
 /// 单条规则（及个人画像）字节上限（8 KiB）。

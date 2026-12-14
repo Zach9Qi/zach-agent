@@ -50,6 +50,7 @@ pub(super) struct RuntimeConfigState {
     policy_path: PathBuf,
     policy: Arc<RwLock<PersistentPolicyConfig>>,
     policy_write_lock: tokio::sync::Mutex<()>,
+    prompt_assets_write_lock: tokio::sync::Mutex<()>,
 }
 
 impl RuntimeConfigState {
@@ -73,6 +74,7 @@ impl RuntimeConfigState {
             policy_path: paths.policy,
             policy: Arc::new(RwLock::new(initial_policy)),
             policy_write_lock: tokio::sync::Mutex::new(()),
+            prompt_assets_write_lock: tokio::sync::Mutex::new(()),
         }
     }
 
@@ -163,6 +165,11 @@ impl RuntimeConfigState {
 
     pub(super) async fn lock_policy_write(&self) -> tokio::sync::MutexGuard<'_, ()> {
         self.policy_write_lock.lock().await
+    }
+
+    /// 串行化本地提示词资产写入/删除/导入/目录创建与设置引用校验（与 `settings_write_lock` 严格保序：`prompt_assets` 先于 `settings`）。
+    pub(super) async fn lock_prompt_assets_write(&self) -> tokio::sync::MutexGuard<'_, ()> {
+        self.prompt_assets_write_lock.lock().await
     }
 
     /// 在调用方已持有 `providers_write_lock` 的前提下原子写盘并刷新内存快照。

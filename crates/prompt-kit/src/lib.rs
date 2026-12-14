@@ -71,7 +71,7 @@ pub use templates::{
 pub use types::{
     AssetSource, BUILTIN_CODE_ASSISTANT_ID, CompiledPrompt, EffectivePromptBreakdown,
     FilteredSkills, GLOBAL_RULES_BUDGET_BYTES, LoadedPromptSource, MAX_ASSET_FILE_READ_BYTES,
-    PresetSpec, PromptAssetError, PromptCacheKey, PromptLayer, RuleDocument,
+    PROFILE_FILENAME, PresetSpec, PromptAssetError, PromptCacheKey, PromptLayer, RuleDocument,
     SINGLE_RULE_BUDGET_BYTES, SkillCompileOptions, SkillContextMode, SkillDiscoveryReport,
     SkillInvocationMode, SkillMissingToolsInfo, SkillSpec, WORKSPACE_RULES_BUDGET_BYTES,
 };
