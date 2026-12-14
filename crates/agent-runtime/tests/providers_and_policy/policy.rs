@@ -6,8 +6,9 @@ use agent_core::{
     ToolCapability, ToolHookDecision, write_unpoisoned,
 };
 use agent_runtime::{
-    ChatRuntime, DEFAULT_PROTECTED_PATHS, PersistentPolicyConfig, RevokeTrustTargetDto,
-    RevokeWorkspaceTrustInput, RuntimeTrustView, SaveSecurityPolicyInput, SessionTrust,
+    ChatRuntime, DEFAULT_PROTECTED_PATHS, IpcErrorCode, PersistentPolicyConfig,
+    RevokeTrustTargetDto, RevokeWorkspaceTrustInput, RuntimeTrustView, SaveSecurityPolicyInput,
+    SessionTrust, SetWorkspaceContentTrustInput, WorkspaceContentTrustDto,
     WorkspaceRuntimeServices, build_policy_config, build_tools_and_engine_with_runtime_services,
     normalize_trust_path_key,
 };
@@ -415,6 +416,7 @@ async fn save_security_policy_prunes_newly_forbidden_extra_dirs_and_load_isolate
                     },
                 ],
                 allowed_tools: Vec::new(),
+                content_trust: None,
             },
         )]),
     };
@@ -480,4 +482,280 @@ async fn save_security_policy_prunes_newly_forbidden_extra_dirs_and_load_isolate
     assert_eq!(sanitized.command_prefixes[0].prefix, vec!["cargo", "check"]);
     assert_eq!(sanitized.extra_dirs.len(), 1);
     assert_eq!(sanitized.extra_dirs[0].canonical_dir, safe_norm);
+}
+
+#[tokio::test]
+async fn workspace_content_trust_validates_paths_merges_keys_and_never_relaxes_approvals() {
+    let tmp = temp_dir("content-trust-ops");
+    let ws = tmp.workspace("repo");
+    let file_path = ws.join("readme.md");
+    fs::write(&file_path, "hello").unwrap();
+    let missing = tmp.path.join("not-existing-dir");
+
+    let creds = Arc::new(TestCredentialStore::with_driver(
+        "zach-agent-t150-trust",
+        Arc::new(MemoryDriver::default()),
+    ));
+    let runtime = ChatRuntime::with_components(tmp.config_dir(), creds, no_proxy_client())
+        .unwrap()
+        .with_policy_path(tmp.policy_path());
+
+    // 1. 拒绝相对路径、空白、控制字符、NUL、不存在路径与非目录，全部返回 INVALID_INPUT 且零写盘。
+    for bad in [
+        "",
+        "   ",
+        ".",
+        "relative/dir",
+        "../parent",
+        "/tmp/has\0nul",
+        "/tmp/has\nctrl",
+        file_path.to_str().unwrap(),
+        missing.to_str().unwrap(),
+    ] {
+        let err = runtime
+            .set_workspace_content_trust(SetWorkspaceContentTrustInput {
+                workspace_root: bad.to_owned(),
+                decision: WorkspaceContentTrustDto::Trusted,
+            })
+            .await
+            .expect_err(&format!("非法工作区路径 `{bad}` 必须拒绝"));
+        assert_eq!(err.code, IpcErrorCode::InvalidInput, "路径：{bad}");
+    }
+    assert!(!tmp.policy_path().exists(), "全部失败后不得写盘");
+
+    // 2. 合法目录规范化落盘，仅写 content_trust，不写入任何审批授权且不改变 defaultMode。
+    let ws_str = ws.to_str().unwrap().to_owned();
+    let trusted = runtime
+        .set_workspace_content_trust(SetWorkspaceContentTrustInput {
+            workspace_root: ws_str.clone(),
+            decision: WorkspaceContentTrustDto::Trusted,
+        })
+        .await
+        .unwrap();
+    assert_eq!(trusted.default_mode, ApprovalMode::AutoEdit);
+    assert_eq!(trusted.workspace_trust.len(), 1);
+    let (stored_key, entry) = trusted.workspace_trust.iter().next().unwrap();
+    assert_eq!(entry.content_trust, Some(WorkspaceContentTrustDto::Trusted));
+    assert!(entry.command_prefixes.is_empty());
+    assert!(entry.extra_dirs.is_empty());
+    assert!(entry.allowed_tools.is_empty());
+
+    // 3. 等价路径写法（含 `..` 或 Windows 盘符大小写/斜杠差异）复用同一键，绝不裂变重复条目。
+    let alt_path = ws.join("..").join("repo");
+    let switched = runtime
+        .set_workspace_content_trust(SetWorkspaceContentTrustInput {
+            workspace_root: alt_path.to_str().unwrap().to_owned(),
+            decision: WorkspaceContentTrustDto::Untrusted,
+        })
+        .await
+        .unwrap();
+    assert_eq!(switched.workspace_trust.len(), 1);
+    assert_eq!(
+        switched
+            .workspace_trust
+            .get(stored_key)
+            .unwrap()
+            .content_trust,
+        Some(WorkspaceContentTrustDto::Untrusted)
+    );
+    #[cfg(windows)]
+    {
+        let lowered_slash = stored_key.to_ascii_lowercase().replace('\\', "/") + "/";
+        let back = runtime
+            .set_workspace_content_trust(SetWorkspaceContentTrustInput {
+                workspace_root: lowered_slash,
+                decision: WorkspaceContentTrustDto::Trusted,
+            })
+            .await
+            .unwrap();
+        assert_eq!(back.workspace_trust.len(), 1);
+        assert_eq!(
+            back.workspace_trust.get(stored_key).unwrap().content_trust,
+            Some(WorkspaceContentTrustDto::Trusted)
+        );
+    }
+    #[cfg(not(windows))]
+    {
+        let trailing = format!("{stored_key}/");
+        let back = runtime
+            .set_workspace_content_trust(SetWorkspaceContentTrustInput {
+                workspace_root: trailing,
+                decision: WorkspaceContentTrustDto::Trusted,
+            })
+            .await
+            .unwrap();
+        assert_eq!(back.workspace_trust.len(), 1);
+        assert_eq!(
+            back.workspace_trust.get(stored_key).unwrap().content_trust,
+            Some(WorkspaceContentTrustDto::Trusted)
+        );
+    }
+
+    // 4. save_security_policy 绝不静默删除仅含 contentTrust 的条目，且拒绝伪造 workspaceTrust/contentTrust。
+    for forged in [
+        json!({ "defaultMode": "auto_edit", "protectedPaths": [], "workspaceTrust": {} }),
+        json!({ "defaultMode": "auto_edit", "protectedPaths": [], "contentTrust": "trusted" }),
+    ] {
+        assert!(serde_json::from_value::<SaveSecurityPolicyInput>(forged).is_err());
+    }
+    let after_save = runtime
+        .save_security_policy(sample_security_policy_input())
+        .await
+        .unwrap();
+    assert_eq!(after_save.default_mode, ApprovalMode::ReadOnly);
+    assert_eq!(
+        after_save
+            .workspace_trust
+            .get(stored_key)
+            .expect("save_security_policy 不得删除仅含 contentTrust 的条目")
+            .content_trust,
+        Some(WorkspaceContentTrustDto::Trusted)
+    );
+
+    // 5. contentTrust == Trusted 绝不放宽 ApprovalPolicyEngine 的命令审批与禁用路径护栏。
+    let loaded_policy = agent_runtime::load_policy_config_or_default(&tmp.policy_path());
+    assert!(loaded_policy.is_workspace_content_trusted(stored_key));
+    let shell = crate::common::test_shell();
+    let policy_arc = Arc::new(RwLock::new(loaded_policy.clone()));
+    let trust = Arc::new(RuntimeTrustView::new(
+        "s1".into(),
+        Some(stored_key.clone()),
+        Some(shell.kind),
+        Arc::new(SessionTrust::new()),
+        policy_arc,
+    ));
+    let engine = ApprovalPolicyEngine::new(build_policy_config(
+        Some(stored_key),
+        ApprovalMode::AutoEdit,
+        &loaded_policy,
+        Some(&shell),
+        Vec::new(),
+        trust,
+    ))
+    .unwrap();
+    let cmd_args = json!({ "command": "cargo test" });
+    let exec_decision = engine.evaluate(&BeforeToolCall {
+        session_id: "s1",
+        step_index: 0,
+        tool_use_id: "tu-ct-1",
+        tool_name: "exec",
+        capability: ToolCapability::ShellExec,
+        paths: Vec::new(),
+        command: Some("cargo test".into()),
+        arguments: &cmd_args,
+    });
+    assert!(
+        matches!(exec_decision, ToolHookDecision::RequireApproval(_)),
+        "contentTrust == trusted 不得绕过命令审批"
+    );
+
+    // 6. 定向撤销 content_trust 与全量撤销 All。
+    let revoked_ct = runtime
+        .revoke_workspace_trust(RevokeWorkspaceTrustInput {
+            workspace_key: stored_key.clone(),
+            target: RevokeTrustTargetDto::ContentTrust,
+        })
+        .await
+        .unwrap();
+    assert!(
+        revoked_ct.workspace_trust.is_empty(),
+        "仅含 contentTrust 时定向撤销应移除该空工作区键"
+    );
+
+    let re_trusted = runtime
+        .set_workspace_content_trust(SetWorkspaceContentTrustInput {
+            workspace_root: ws_str,
+            decision: WorkspaceContentTrustDto::Untrusted,
+        })
+        .await
+        .unwrap();
+    assert_eq!(re_trusted.workspace_trust.len(), 1);
+    let revoked_all = runtime
+        .revoke_workspace_trust(RevokeWorkspaceTrustInput {
+            workspace_key: stored_key.clone(),
+            target: RevokeTrustTargetDto::All,
+        })
+        .await
+        .unwrap();
+    assert!(revoked_all.workspace_trust.is_empty());
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn set_workspace_content_trust_and_save_security_policy_serialize_via_write_lock() {
+    let tmp = temp_dir("content-trust-concurrency");
+    let workspaces: Vec<(String, WorkspaceContentTrustDto)> = (0..8)
+        .map(|idx| {
+            let dir = tmp.workspace(&format!("ws-{idx}"));
+            let decision = if idx % 2 == 0 {
+                WorkspaceContentTrustDto::Trusted
+            } else {
+                WorkspaceContentTrustDto::Untrusted
+            };
+            (dir.to_string_lossy().into_owned(), decision)
+        })
+        .collect();
+
+    let creds = Arc::new(TestCredentialStore::with_driver(
+        "zach-agent-t150-concurrent-lock",
+        Arc::new(MemoryDriver::default()),
+    ));
+    let runtime = Arc::new(
+        ChatRuntime::with_components(tmp.config_dir(), creds, no_proxy_client())
+            .unwrap()
+            .with_policy_path(tmp.policy_path()),
+    );
+
+    let mut handles = Vec::new();
+    for (ws_root, decision) in workspaces.clone() {
+        let rt = Arc::clone(&runtime);
+        handles.push(tokio::spawn(async move {
+            rt.set_workspace_content_trust(SetWorkspaceContentTrustInput {
+                workspace_root: ws_root,
+                decision,
+            })
+            .await
+            .map(|_| ())
+        }));
+    }
+    for _ in 0..4 {
+        let rt = Arc::clone(&runtime);
+        handles.push(tokio::spawn(async move {
+            rt.save_security_policy(SaveSecurityPolicyInput {
+                default_mode: ApprovalMode::ReadOnly,
+                protected_paths: vec!["**/.env".into(), "**/*.concurrent-secret".into()],
+            })
+            .await
+            .map(|_| ())
+        }));
+    }
+
+    for handle in handles {
+        handle.await.unwrap().unwrap();
+    }
+
+    let mem_policy = runtime.get_security_policy();
+    let disk_policy = agent_runtime::load_policy_config_or_default(&tmp.policy_path());
+    assert_eq!(mem_policy.default_mode, ApprovalMode::ReadOnly);
+    assert_eq!(disk_policy.default_mode, ApprovalMode::ReadOnly);
+    assert_eq!(
+        disk_policy.protected_paths,
+        vec!["**/.env", "**/*.concurrent-secret"]
+    );
+    assert_eq!(mem_policy.workspace_trust.len(), workspaces.len());
+    assert_eq!(disk_policy.workspace_trust.len(), workspaces.len());
+
+    for (ws_root, expected_decision) in &workspaces {
+        // Windows CI 的 temp_dir 可能返回 8.3 短路径（如 RUNNER~1），落盘键经 canonicalize 展开为完整路径；
+        // 运行时查询统一使用规范化后的 workspace_root。
+        let canonical_ws =
+            agent_runtime::validate_and_canonicalize_workspace_root(ws_root).unwrap();
+        let entry = disk_policy
+            .find_workspace_trust(&canonical_ws)
+            .expect("并发写锁后不得丢失任何工作区的 contentTrust 条目");
+        assert_eq!(entry.content_trust, Some(*expected_decision));
+        assert_eq!(
+            disk_policy.is_workspace_content_trusted(&canonical_ws),
+            *expected_decision == WorkspaceContentTrustDto::Trusted
+        );
+    }
 }

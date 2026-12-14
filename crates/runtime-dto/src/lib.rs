@@ -42,7 +42,8 @@ pub use model_catalog::{
 };
 pub use policy::{
     CommandPrefixRuleDto, RevokeTrustTargetDto, RevokeWorkspaceTrustInput, SaveSecurityPolicyInput,
-    SecurityPolicyDto, WorkspaceExtraDirDto, WorkspaceTrustEntryDto,
+    SecurityPolicyDto, SetWorkspaceContentTrustInput, WorkspaceContentTrustDto,
+    WorkspaceExtraDirDto, WorkspaceTrustEntryDto,
 };
 pub use provider::{
     AuthModeDto, CustomConnectionDto, DefaultModelModeDto, DeleteProviderProfileInput, ModelRefDto,

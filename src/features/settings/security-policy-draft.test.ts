@@ -33,10 +33,13 @@ describe("security-policy-draft 纯函数", () => {
     expect(formatPathAccessLabel("write")).toBe("读写");
   });
 
-  it("formatRevokeTargetKey 为全部四类撤销目标生成唯一确定键", () => {
+  it("formatRevokeTargetKey 为全部五类撤销目标生成唯一确定键", () => {
     expect(formatRevokeTargetKey({ workspaceKey: "/repo/a", target: { kind: "all" } })).toBe(
       "/repo/a:all",
     );
+    expect(
+      formatRevokeTargetKey({ workspaceKey: "/repo/a", target: { kind: "content_trust" } }),
+    ).toBe("/repo/a:content_trust");
     expect(
       formatRevokeTargetKey({
         workspaceKey: "/repo/a",

@@ -806,6 +806,7 @@ const EXPECTED_TAURI_COMMANDS = [
   "set_session_approval_mode",
   "set_session_workspace",
   "set_terminal_shell",
+  "set_workspace_content_trust",
   "sync_provider_models",
   "terminal_attach",
   "terminal_close",
@@ -847,6 +848,8 @@ const INPUT_CONTRACT_EXPECTATIONS: readonly FieldExpectation[] = [
   { typeName: "CopyImageInput", field: "source", optional: false, nullable: false },
   { typeName: "SaveImageInput", field: "source", optional: false, nullable: false },
   { typeName: "SaveImageInput", field: "suggestedName", optional: true, nullable: true },
+  { typeName: "SetWorkspaceContentTrustInput", field: "workspaceRoot", optional: false, nullable: false },
+  { typeName: "SetWorkspaceContentTrustInput", field: "decision", optional: false, nullable: false },
 ];
 
 function isTsNullType(node: ts.TypeNode | undefined): boolean {

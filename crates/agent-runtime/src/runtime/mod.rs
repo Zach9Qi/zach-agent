@@ -17,6 +17,7 @@ mod image_prepare;
 mod memory_storage;
 mod model_probe;
 mod model_sync;
+mod policy_ops;
 mod profile_ops;
 mod progress;
 pub mod provider_builders;

@@ -3,9 +3,10 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use agent_runtime::{
-    CancelRunAck, ChatRuntime, DeleteSessionAck, ModelRefDto, PickedImageFilesDto,
-    ReasoningEffortDto, ResolveApprovalAck, RuntimeStatusDto, SecurityPolicyDto, SessionDetailDto,
-    SessionSummaryDto, StartRunAck, TerminalSessionDto, TerminalShellsDto, TerminalSnapshotDto,
+    ApprovalMode, CancelRunAck, ChatRuntime, DefaultModelModeDto, DeleteSessionAck, ModelRefDto,
+    PickedImageFilesDto, ReasoningEffortDto, ResolveApprovalAck, RuntimeStatusDto,
+    SecurityPolicyDto, SessionDetailDto, SessionSummaryDto, StartRunAck, TerminalSessionDto,
+    TerminalShellsDto, TerminalSnapshotDto, WorkspaceContentTrustDto,
 };
 use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
@@ -14,8 +15,13 @@ use zach_agent_lib::{KeychainCredentialStore, configure_builder, handle_run_even
 
 use crate::common::http_mock::{anthropic_sse_text, spawn_sse_server};
 use crate::common::{MemoryDriver, TempDir, no_proxy_client};
+use crate::config_contract::{
+    EXPECTED_COMMANDS, EXPECTED_PLUGIN_PERMISSIONS, EXPECTED_WINDOW_PERMISSIONS,
+};
 
 use super::support::{local_origin, make_invoke, remote_origin, temp_config_dir};
+
+type MockWin = WebviewWindow<tauri::test::MockRuntime>;
 
 fn build_mock_app(
     tag: &str,
@@ -32,22 +38,18 @@ fn build_mock_app(
     (tmp, app)
 }
 
-fn invoke_local_ok<T: DeserializeOwned>(
-    window: &WebviewWindow<tauri::test::MockRuntime>,
-    cmd: &str,
-    body: Value,
-) -> T {
+fn invoke_local_ok<T: DeserializeOwned>(window: &MockWin, cmd: &str, body: Value) -> T {
     tauri::test::get_ipc_response(window, make_invoke(cmd, local_origin(), body))
         .unwrap_or_else(|e| panic!("main 本地源调用 {cmd} 应通过 ACL，实际错误：{e}"))
         .deserialize()
         .unwrap_or_else(|e| panic!("反序列化 {cmd} 返回失败：{e}"))
 }
 
-fn invoke_local_business_err_code(
-    window: &WebviewWindow<tauri::test::MockRuntime>,
-    cmd: &str,
-    body: Value,
-) -> String {
+fn invoke_ok_input<T: DeserializeOwned>(window: &MockWin, cmd: &str, input: Value) -> T {
+    invoke_local_ok(window, cmd, json!({ "input": input }))
+}
+
+fn invoke_local_business_err_code(window: &MockWin, cmd: &str, body: Value) -> String {
     let err = tauri::test::get_ipc_response(window, make_invoke(cmd, local_origin(), body))
         .expect_err(&format!("预期 {cmd} 返回业务错误而非成功"));
     let val: Value =
@@ -58,18 +60,20 @@ fn invoke_local_business_err_code(
         .to_owned()
 }
 
+fn assert_invalid_input(window: &MockWin, cmd: &str, input: Value) {
+    assert_eq!(
+        invoke_local_business_err_code(window, cmd, json!({ "input": input })),
+        "INVALID_INPUT",
+        "命令 {cmd} 应通过 ACL 并返回 INVALID_INPUT"
+    );
+}
+
 fn is_acl_error_text(text: &str) -> bool {
     let lower = text.to_ascii_lowercase();
     lower.contains("not allowed") || text.contains("ACL") || lower.contains("permission")
 }
 
-fn assert_acl_denied(
-    window: &WebviewWindow<tauri::test::MockRuntime>,
-    origin: tauri::Url,
-    cmd: &str,
-    body: Value,
-    context: &str,
-) {
+fn assert_acl_denied(window: &MockWin, origin: tauri::Url, cmd: &str, body: Value, context: &str) {
     let err = tauri::test::get_ipc_response(window, make_invoke(cmd, origin, body))
         .expect_err(&format!("{context} 调用 {cmd} 必须被 ACL 拒绝"));
     let text = err.to_string();
@@ -79,27 +83,25 @@ fn assert_acl_denied(
     );
 }
 
-fn save_acl_mock_profile(
-    main_window: &WebviewWindow<tauri::test::MockRuntime>,
-    base_url: &str,
-) -> Value {
-    invoke_local_ok(
+fn assert_acl_not_denied(window: &MockWin, cmd: &str, body: Value) {
+    if let Err(err) = tauri::test::get_ipc_response(window, make_invoke(cmd, local_origin(), body))
+    {
+        let text = err.to_string();
+        assert!(
+            !is_acl_error_text(&text),
+            "main 本地源调用 {cmd} 应通过 ACL，却收到权限拒绝：{text}"
+        );
+    }
+}
+
+fn save_acl_mock_profile(main_window: &MockWin, base_url: &str) -> Value {
+    invoke_ok_input(
         main_window,
         "save_provider_profile",
         json!({
-            "input": {
-                "id": "acl-mock",
-                "name": "Anthropic",
-                "preset": "custom",
-                "custom": {
-                    "protocol": "anthropic_messages",
-                    "baseUrl": base_url,
-                    "authMode": "api_key"
-                },
-                "syncedModels": [],
-                "customModels": ["claude-sonnet-4-5"],
-                "apiKey": "sk-ant-acl-test-123456"
-            }
+            "id": "acl-mock", "name": "Anthropic", "preset": "custom",
+            "custom": { "protocol": "anthropic_messages", "baseUrl": base_url, "authMode": "api_key" },
+            "syncedModels": [], "customModels": ["claude-sonnet-4-5"], "apiKey": "sk-ant-acl-test-123456"
         }),
     )
 }
@@ -109,30 +111,21 @@ fn permission_to_acl_fixture(
     label: &str,
     positive_safe_arg: bool,
 ) -> (&'static str, Value) {
+    let lbl = || json!({ "label": label });
+    let bg = || json!({ "label": label, "value": "#161920" });
     match permission {
-        "core:window:allow-start-dragging" => {
-            ("plugin:window|start_dragging", json!({ "label": label }))
+        "core:window:allow-start-dragging" => ("plugin:window|start_dragging", lbl()),
+        "core:window:allow-minimize" => ("plugin:window|minimize", lbl()),
+        "core:window:allow-toggle-maximize" => ("plugin:window|toggle_maximize", lbl()),
+        "core:window:allow-internal-toggle-maximize" => {
+            ("plugin:window|internal_toggle_maximize", lbl())
         }
-        "core:window:allow-minimize" => ("plugin:window|minimize", json!({ "label": label })),
-        "core:window:allow-toggle-maximize" => {
-            ("plugin:window|toggle_maximize", json!({ "label": label }))
+        "core:window:allow-is-maximized" => ("plugin:window|is_maximized", lbl()),
+        "core:window:allow-close" => ("plugin:window|close", lbl()),
+        "core:window:allow-set-background-color" => ("plugin:window|set_background_color", bg()),
+        "core:webview:allow-set-webview-background-color" => {
+            ("plugin:webview|set_webview_background_color", bg())
         }
-        "core:window:allow-internal-toggle-maximize" => (
-            "plugin:window|internal_toggle_maximize",
-            json!({ "label": label }),
-        ),
-        "core:window:allow-is-maximized" => {
-            ("plugin:window|is_maximized", json!({ "label": label }))
-        }
-        "core:window:allow-close" => ("plugin:window|close", json!({ "label": label })),
-        "core:window:allow-set-background-color" => (
-            "plugin:window|set_background_color",
-            json!({ "label": label, "value": "#161920" }),
-        ),
-        "core:webview:allow-set-webview-background-color" => (
-            "plugin:webview|set_webview_background_color",
-            json!({ "label": label, "value": "#161920" }),
-        ),
         "core:event:allow-listen" => (
             "plugin:event|listen",
             json!({ "event": "tauri://drag-drop", "target": { "kind": "Webview", "label": label }, "handler": 1 }),
@@ -141,7 +134,7 @@ fn permission_to_acl_fixture(
             "plugin:event|unlisten",
             json!({ "event": "tauri://drag-drop", "eventId": 1 }),
         ),
-        // 正向仅校验 ACL 放行与入参解析边界（传非对象/非法类型阻断触发宿主机系统文件框或外部浏览器）。
+        // 正向仅校验 ACL 放行与入参解析边界（传非法类型阻断触发宿主机系统文件框或外部浏览器）。
         "dialog:allow-open" => (
             "plugin:dialog|open",
             if positive_safe_arg {
@@ -166,163 +159,90 @@ fn all_window_and_plugin_acl_fixtures(
     label: &str,
     positive_safe_arg: bool,
 ) -> Vec<(&'static str, Value)> {
-    let mut fixtures: Vec<(&'static str, Value)> =
-        crate::config_contract::EXPECTED_WINDOW_PERMISSIONS
-            .iter()
-            .chain(crate::config_contract::EXPECTED_PLUGIN_PERMISSIONS.iter())
-            .map(|perm| permission_to_acl_fixture(perm, label, positive_safe_arg))
-            .collect();
+    let mut fixtures: Vec<(&'static str, Value)> = EXPECTED_WINDOW_PERMISSIONS
+        .iter()
+        .chain(EXPECTED_PLUGIN_PERMISSIONS.iter())
+        .map(|perm| permission_to_acl_fixture(perm, label, positive_safe_arg))
+        .collect();
     // close 会关闭 main 测试窗口，正向顺序执行时必须放到最后。
     fixtures.sort_by_key(|(cmd, _)| u8::from(*cmd == "plugin:window|close"));
     fixtures
 }
 
-fn assert_acl_not_denied(window: &WebviewWindow<tauri::test::MockRuntime>, cmd: &str, body: Value) {
-    if let Err(err) = tauri::test::get_ipc_response(window, make_invoke(cmd, local_origin(), body))
-    {
-        let text = err.to_string();
-        assert!(
-            !is_acl_error_text(&text),
-            "main 本地源调用 {cmd} 应通过 ACL，却收到权限拒绝：{text}"
-        );
-    }
-}
+/// 全部 44 项应用命令的表驱动 ACL 拒绝夹具（与 `config_contract::EXPECTED_COMMANDS` 精确对齐）。
+/// 每行格式：`命令名`（空对象）、`命令名|内层 input JSON` 或 `命令名|@顶层原始 JSON`。
+const ACL_COMMAND_TABLE: &str = r#"
+app_info
+get_runtime_status
+save_provider_profile|{"id":"ant-1","name":"Anthropic","preset":"anthropic"}
+delete_provider_profile|{"profileId":"ant-1"}
+set_active_model|{"profileId":"ant-1","model":"claude-sonnet-4-5"}
+set_reasoning_effort|{"effort":"high"}
+set_default_model_policy|{"mode":"recent","defaultModel":null}
+set_default_reasoning_effort|{"effort":"high"}
+apply_chat_defaults
+set_model_favorite|{"profileId":"ant-1","model":"claude-sonnet-4-5","favorite":true}
+set_max_steps|{"maxSteps":16}
+get_terminal_shells
+set_terminal_shell|{"shell":null}
+sync_provider_models|{"preset":"anthropic"}
+refresh_provider_models|{"profileId":"ant-1"}
+test_provider_model|{"profileId":"ant-1","preset":"anthropic","model":"claude-sonnet-4-5"}
+get_security_policy
+save_security_policy|{"defaultMode":"auto_edit","protectedPaths":[]}
+revoke_workspace_trust|{"workspaceKey":"/repo/app","target":{"kind":"all"}}
+set_workspace_content_trust|{"workspaceRoot":"/repo/app","decision":"trusted"}
+send_message|@{"input":{"sessionId":null,"content":"hi"},"onEvent":"__CHANNEL__:1"}
+cancel_run|{"sessionId":"s1"}
+list_sessions
+get_session_detail|{"sessionId":"s1"}
+rename_session|{"sessionId":"s1","title":"新标题"}
+delete_session|{"sessionId":"s1"}
+set_session_workspace|{"sessionId":"s1","workspaceRoot":null}
+set_session_approval_mode|{"sessionId":"s1","approvalMode":"auto_edit"}
+resolve_approval|{"sessionId":"s1","runId":"r1","toolUseId":"tu-1","decision":{"kind":"approve_once"}}
+preview_rewind|{"sessionId":"s1","messageId":"s1:msg:0"}
+rewind_session|{"sessionId":"s1","messageId":"s1:msg:0"}
+compact_session|{"sessionId":"s1","focus":null}
+set_compaction_settings|{"autoCompactEnabled":true,"autoCompactThresholdPercent":80}
+pick_image_files|{}
+read_image_files|{"paths":[]}
+copy_image|{"source":{"kind":"blob_ref","sha256":"invalid"}}
+save_image|{"source":{"kind":"blob_ref","sha256":"invalid"}}
+terminal_create|{}
+terminal_attach|@{"input":{"terminalId":"term_1"},"onData":"__CHANNEL__:2"}
+terminal_watch_status|@{"onStatus":"__CHANNEL__:3"}
+terminal_write_input|{"terminalId":"term_1","data":"echo hi\r"}
+terminal_resize|{"terminalId":"term_1","cols":100,"rows":30}
+terminal_close|{"terminalId":"term_1"}
+terminal_list_sessions
+"#;
 
 fn all_acl_command_fixtures() -> Vec<(&'static str, Value)> {
-    let bad_img = json!({ "input": { "source": { "kind": "blob_ref", "sha256": "invalid" } } });
-    vec![
-        ("app_info", json!({})),
-        ("get_runtime_status", json!({})),
-        (
-            "save_provider_profile",
-            json!({
-                "input": { "id": "ant-1", "name": "Anthropic", "preset": "anthropic" }
-            }),
-        ),
-        (
-            "delete_provider_profile",
-            json!({ "input": { "profileId": "ant-1" } }),
-        ),
-        (
-            "set_active_model",
-            json!({ "input": { "profileId": "ant-1", "model": "claude-sonnet-4-5" } }),
-        ),
-        (
-            "set_reasoning_effort",
-            json!({ "input": { "effort": "high" } }),
-        ),
-        (
-            "set_default_model_policy",
-            json!({ "input": { "mode": "recent", "defaultModel": null } }),
-        ),
-        (
-            "set_default_reasoning_effort",
-            json!({ "input": { "effort": "high" } }),
-        ),
-        ("apply_chat_defaults", json!({})),
-        (
-            "set_model_favorite",
-            json!({ "input": { "profileId": "ant-1", "model": "claude-sonnet-4-5", "favorite": true } }),
-        ),
-        ("set_max_steps", json!({ "input": { "maxSteps": 16 } })),
-        ("get_terminal_shells", json!({})),
-        ("set_terminal_shell", json!({ "input": { "shell": null } })),
-        (
-            "sync_provider_models",
-            json!({ "input": { "preset": "anthropic" } }),
-        ),
-        (
-            "refresh_provider_models",
-            json!({ "input": { "profileId": "ant-1" } }),
-        ),
-        (
-            "test_provider_model",
-            json!({ "input": { "profileId": "ant-1", "preset": "anthropic", "model": "claude-sonnet-4-5" } }),
-        ),
-        ("get_security_policy", json!({})),
-        (
-            "save_security_policy",
-            json!({ "input": { "defaultMode": "auto_edit", "protectedPaths": [] } }),
-        ),
-        (
-            "revoke_workspace_trust",
-            json!({ "input": { "workspaceKey": "/repo/app", "target": { "kind": "all" } } }),
-        ),
-        (
-            "send_message",
-            json!({ "input": { "sessionId": null, "content": "hi" }, "onEvent": "__CHANNEL__:1" }),
-        ),
-        ("cancel_run", json!({ "input": { "sessionId": "s1" } })),
-        ("list_sessions", json!({})),
-        (
-            "get_session_detail",
-            json!({ "input": { "sessionId": "s1" } }),
-        ),
-        (
-            "rename_session",
-            json!({ "input": { "sessionId": "s1", "title": "新标题" } }),
-        ),
-        ("delete_session", json!({ "input": { "sessionId": "s1" } })),
-        (
-            "set_session_workspace",
-            json!({ "input": { "sessionId": "s1", "workspaceRoot": null } }),
-        ),
-        (
-            "set_session_approval_mode",
-            json!({ "input": { "sessionId": "s1", "approvalMode": "auto_edit" } }),
-        ),
-        (
-            "resolve_approval",
-            json!({ "input": { "sessionId": "s1", "runId": "r1", "toolUseId": "tu-1", "decision": { "kind": "approve_once" } } }),
-        ),
-        (
-            "preview_rewind",
-            json!({ "input": { "sessionId": "s1", "messageId": "s1:msg:0" } }),
-        ),
-        (
-            "rewind_session",
-            json!({ "input": { "sessionId": "s1", "messageId": "s1:msg:0" } }),
-        ),
-        (
-            "compact_session",
-            json!({ "input": { "sessionId": "s1", "focus": null } }),
-        ),
-        (
-            "set_compaction_settings",
-            json!({ "input": { "autoCompactEnabled": true, "autoCompactThresholdPercent": 80 } }),
-        ),
-        ("pick_image_files", json!({ "input": {} })),
-        ("read_image_files", json!({ "input": { "paths": [] } })),
-        ("copy_image", bad_img.clone()),
-        ("save_image", bad_img),
-        ("terminal_create", json!({ "input": {} })),
-        (
-            "terminal_attach",
-            json!({ "input": { "terminalId": "term_1" }, "onData": "__CHANNEL__:2" }),
-        ),
-        (
-            "terminal_watch_status",
-            json!({ "onStatus": "__CHANNEL__:3" }),
-        ),
-        (
-            "terminal_write_input",
-            json!({ "input": { "terminalId": "term_1", "data": "echo hi\r" } }),
-        ),
-        (
-            "terminal_resize",
-            json!({ "input": { "terminalId": "term_1", "cols": 100, "rows": 30 } }),
-        ),
-        (
-            "terminal_close",
-            json!({ "input": { "terminalId": "term_1" } }),
-        ),
-        ("terminal_list_sessions", json!({})),
-    ]
+    ACL_COMMAND_TABLE
+        .lines()
+        .map(str::trim)
+        .filter(|line| !line.is_empty())
+        .map(|line| match line.split_once('|') {
+            None => (line, json!({})),
+            Some((cmd, raw)) if raw.starts_with('@') => (
+                cmd,
+                serde_json::from_str(&raw[1..]).expect("ACL 夹具 JSON 非法"),
+            ),
+            Some((cmd, raw)) => (
+                cmd,
+                json!({ "input": serde_json::from_str::<Value>(raw).expect("ACL 夹具 JSON 非法") }),
+            ),
+        })
+        .collect()
 }
 
 #[test]
 fn acl_allows_config_provider_shell_and_policy_commands_from_main_local_origin() {
-    let (_tmp, app) = build_mock_app("acl-allow-cfg", "zach-agent-acl-cfg-test");
+    let (tmp, app) = build_mock_app("acl-allow-cfg", "zach-agent-acl-cfg-test");
+    let trust_ws = tmp.path.join("ws-content-trust");
+    std::fs::create_dir_all(&trust_ws).expect("创建临时信任测试目录失败");
+    let trust_ws_str = trust_ws.to_string_lossy().into_owned();
     let verified = Arc::new(AtomicBool::new(false));
     let verified_cb = Arc::clone(&verified);
 
@@ -348,103 +268,70 @@ fn acl_allows_config_provider_shell_and_policy_commands_from_main_local_origin()
         assert_eq!(status_json["providerPresets"].as_array().unwrap().len(), 7);
 
         let saved_json = save_acl_mock_profile(&main_window, "http://127.0.0.1:9");
-        assert_eq!(
-            saved_json["profiles"].as_array().unwrap()[0]["apiKeyConfigured"],
-            true
-        );
+        assert_eq!(saved_json["profiles"].as_array().unwrap()[0]["apiKeyConfigured"], true);
 
-        let active_dto: RuntimeStatusDto = invoke_local_ok(
+        let active_dto: RuntimeStatusDto = invoke_ok_input(
             &main_window,
             "set_active_model",
-            json!({ "input": { "profileId": "acl-mock", "model": "claude-sonnet-4-5" } }),
+            json!({ "profileId": "acl-mock", "model": "claude-sonnet-4-5" }),
         );
         assert_eq!(active_dto.active_model.as_deref(), Some("claude-sonnet-4-5"));
 
-        let effort_dto: RuntimeStatusDto = invoke_local_ok(
-            &main_window,
-            "set_reasoning_effort",
-            json!({ "input": { "effort": "low" } }),
-        );
+        let effort_dto: RuntimeStatusDto =
+            invoke_ok_input(&main_window, "set_reasoning_effort", json!({ "effort": "low" }));
         assert_eq!(effort_dto.reasoning_effort, Some(ReasoningEffortDto::Low));
-        let p_in = json!({ "input": { "mode": "manual", "defaultModel": { "profileId": "acl-mock", "model": "claude-sonnet-4-5" } } });
-        let policy_dto: RuntimeStatusDto = invoke_local_ok(&main_window, "set_default_model_policy", p_in);
-        assert_eq!(policy_dto.default_model_mode, agent_runtime::DefaultModelModeDto::Manual);
-        let bad_p = json!({ "input": { "mode": "manual", "defaultModel": null } });
-        assert_eq!(invoke_local_business_err_code(&main_window, "set_default_model_policy", bad_p), "INVALID_INPUT");
-        let def_e: RuntimeStatusDto = invoke_local_ok(&main_window, "set_default_reasoning_effort", json!({ "input": { "effort": "medium" } }));
+
+        let policy_dto: RuntimeStatusDto = invoke_ok_input(
+            &main_window,
+            "set_default_model_policy",
+            json!({ "mode": "manual", "defaultModel": { "profileId": "acl-mock", "model": "claude-sonnet-4-5" } }),
+        );
+        assert_eq!(policy_dto.default_model_mode, DefaultModelModeDto::Manual);
+        assert_invalid_input(
+            &main_window,
+            "set_default_model_policy",
+            json!({ "mode": "manual", "defaultModel": null }),
+        );
+        let def_e: RuntimeStatusDto = invoke_ok_input(
+            &main_window,
+            "set_default_reasoning_effort",
+            json!({ "effort": "medium" }),
+        );
         assert_eq!(def_e.default_reasoning_effort, Some(ReasoningEffortDto::Medium));
-        let applied: RuntimeStatusDto = invoke_local_ok(&main_window, "apply_chat_defaults", json!({}));
+        let applied: RuntimeStatusDto =
+            invoke_local_ok(&main_window, "apply_chat_defaults", json!({}));
         assert_eq!(applied.reasoning_effort, Some(ReasoningEffortDto::Medium));
 
-        let fav_dto: RuntimeStatusDto = invoke_local_ok(
+        let fav_dto: RuntimeStatusDto = invoke_ok_input(
             &main_window,
             "set_model_favorite",
-            json!({
-                "input": { "profileId": "acl-mock", "model": "claude-sonnet-4-5", "favorite": true }
-            }),
+            json!({ "profileId": "acl-mock", "model": "claude-sonnet-4-5", "favorite": true }),
         );
         assert_eq!(
             fav_dto.favorite_models,
-            vec![ModelRefDto {
-                profile_id: "acl-mock".into(),
-                model: "claude-sonnet-4-5".into(),
-            }]
+            vec![ModelRefDto { profile_id: "acl-mock".into(), model: "claude-sonnet-4-5".into() }]
         );
-        assert!(
-            fav_dto.recent_models.is_empty(),
-            "仅切换选中模型不得写入最近使用记录"
-        );
+        assert!(fav_dto.recent_models.is_empty(), "仅切换选中模型不得写入最近使用记录");
 
-        let steps_dto: RuntimeStatusDto = invoke_local_ok(
-            &main_window,
-            "set_max_steps",
-            json!({ "input": { "maxSteps": 12 } }),
-        );
+        let steps_dto: RuntimeStatusDto =
+            invoke_ok_input(&main_window, "set_max_steps", json!({ "maxSteps": 12 }));
         assert_eq!(steps_dto.max_steps, Some(12));
 
-        let compact_cfg_dto: RuntimeStatusDto = invoke_local_ok(
+        let compact_cfg_dto: RuntimeStatusDto = invoke_ok_input(
             &main_window,
             "set_compaction_settings",
-            json!({ "input": { "autoCompactEnabled": false, "autoCompactThresholdPercent": 72 } }),
+            json!({ "autoCompactEnabled": false, "autoCompactThresholdPercent": 72 }),
         );
         assert!(!compact_cfg_dto.auto_compact_enabled);
         assert_eq!(compact_cfg_dto.auto_compact_threshold_percent, 72);
 
         // 业务错误返回 INVALID_INPUT 证明 ACL 已放行且入参绑定正确。
-        assert_eq!(
-            invoke_local_business_err_code(
-                &main_window,
-                "delete_provider_profile",
-                json!({ "input": { "profileId": "non-existent-profile" } }),
-            ),
-            "INVALID_INPUT"
-        );
-        assert_eq!(
-            invoke_local_business_err_code(
-                &main_window,
-                "sync_provider_models",
-                json!({ "input": { "preset": "anthropic", "apiKey": "" } }),
-            ),
-            "INVALID_INPUT"
-        );
-        assert_eq!(
-            invoke_local_business_err_code(
-                &main_window,
-                "refresh_provider_models",
-                json!({ "input": { "profileId": "non-existent-profile" } }),
-            ),
-            "INVALID_INPUT"
-        );
-        assert_eq!(
-            invoke_local_business_err_code(
-                &main_window,
-                "test_provider_model",
-                json!({ "input": { "preset": "anthropic", "model": "   " } }),
-            ),
-            "INVALID_INPUT"
-        );
+        assert_invalid_input(&main_window, "delete_provider_profile", json!({ "profileId": "non-existent-profile" }));
+        assert_invalid_input(&main_window, "sync_provider_models", json!({ "preset": "anthropic", "apiKey": "" }));
+        assert_invalid_input(&main_window, "refresh_provider_models", json!({ "profileId": "non-existent-profile" }));
+        assert_invalid_input(&main_window, "test_provider_model", json!({ "preset": "anthropic", "model": "   " }));
 
-        assert_acl_allows_terminal_and_policy_commands(&main_window);
+        assert_acl_allows_terminal_and_policy_commands(&main_window, &trust_ws_str);
         assert_acl_allows_attachment_commands(&main_window);
 
         verified_cb.store(true, Ordering::SeqCst);
@@ -456,102 +343,104 @@ fn acl_allows_config_provider_shell_and_policy_commands_from_main_local_origin()
     );
 }
 
-fn assert_acl_allows_terminal_and_policy_commands(
-    main_window: &tauri::WebviewWindow<tauri::test::MockRuntime>,
-) {
+fn assert_acl_allows_terminal_and_policy_commands(main_window: &MockWin, trust_ws: &str) {
     let _shells_dto: TerminalShellsDto =
         invoke_local_ok(main_window, "get_terminal_shells", json!({}));
-    let set_shell_dto: TerminalShellsDto = invoke_local_ok(
-        main_window,
-        "set_terminal_shell",
-        json!({ "input": { "shell": null } }),
-    );
+    let set_shell_dto: TerminalShellsDto =
+        invoke_ok_input(main_window, "set_terminal_shell", json!({ "shell": null }));
     assert_eq!(set_shell_dto.selected, None);
 
     let policy_dto: SecurityPolicyDto =
         invoke_local_ok(main_window, "get_security_policy", json!({}));
-    assert_eq!(
-        policy_dto.default_mode,
-        agent_runtime::ApprovalMode::AutoEdit
-    );
+    assert_eq!(policy_dto.default_mode, ApprovalMode::AutoEdit);
 
-    let saved_policy: SecurityPolicyDto = invoke_local_ok(
+    let saved_policy: SecurityPolicyDto = invoke_ok_input(
         main_window,
         "save_security_policy",
-        json!({
-            "input": {
-                "defaultMode": "read_only",
-                "protectedPaths": ["**/.env"]
-            }
-        }),
+        json!({ "defaultMode": "read_only", "protectedPaths": ["**/.env"] }),
     );
-    assert_eq!(
-        saved_policy.default_mode,
-        agent_runtime::ApprovalMode::ReadOnly
-    );
+    assert_eq!(saved_policy.default_mode, ApprovalMode::ReadOnly);
     assert_eq!(saved_policy.protected_paths, vec!["**/.env"]);
 
-    let revoked_policy: SecurityPolicyDto = invoke_local_ok(
+    let revoked_policy: SecurityPolicyDto = invoke_ok_input(
         main_window,
         "revoke_workspace_trust",
-        json!({
-            "input": {
-                "workspaceKey": "/nonexistent/acl-workspace",
-                "target": { "kind": "all" }
-            }
-        }),
+        json!({ "workspaceKey": "/nonexistent/acl-workspace", "target": { "kind": "all" } }),
     );
     assert_eq!(revoked_policy.protected_paths, vec!["**/.env"]);
 
-    // 反向契约：save_security_policy 严禁通过未知字段直接写入 workspaceTrust
-    let hijack_err = tauri::test::get_ipc_response(
+    // set_workspace_content_trust：正向放行、切换、定向撤销与非法路径拒绝。
+    let trusted_policy: SecurityPolicyDto = invoke_ok_input(
         main_window,
-        make_invoke(
-            "save_security_policy",
-            local_origin(),
-            json!({
-                "input": {
-                    "defaultMode": "auto_edit",
-                    "protectedPaths": ["**/.env"],
-                    "workspaceTrust": {}
-                }
-            }),
-        ),
-    )
-    .expect_err("save_security_policy 不得允许携带 workspaceTrust");
-    let hijack_text = hijack_err.to_string();
-    assert!(
-        !is_acl_error_text(&hijack_text),
-        "save_security_policy 拒绝 workspaceTrust 应来自参数反序列化而非 ACL：{hijack_text}"
+        "set_workspace_content_trust",
+        json!({ "workspaceRoot": trust_ws, "decision": "trusted" }),
     );
+    assert_eq!(trusted_policy.workspace_trust.len(), 1);
+    let (stored_key, stored_entry) = trusted_policy.workspace_trust.iter().next().unwrap();
+    assert_eq!(
+        stored_entry.content_trust,
+        Some(WorkspaceContentTrustDto::Trusted)
+    );
+    assert!(stored_entry.command_prefixes.is_empty());
+
+    let untrusted_policy: SecurityPolicyDto = invoke_ok_input(
+        main_window,
+        "set_workspace_content_trust",
+        json!({ "workspaceRoot": trust_ws, "decision": "untrusted" }),
+    );
+    assert_eq!(
+        untrusted_policy
+            .workspace_trust
+            .get(stored_key)
+            .unwrap()
+            .content_trust,
+        Some(WorkspaceContentTrustDto::Untrusted)
+    );
+    let cleared_ct: SecurityPolicyDto = invoke_ok_input(
+        main_window,
+        "revoke_workspace_trust",
+        json!({ "workspaceKey": stored_key, "target": { "kind": "content_trust" } }),
+    );
+    assert!(cleared_ct.workspace_trust.is_empty());
+    assert_invalid_input(
+        main_window,
+        "set_workspace_content_trust",
+        json!({ "workspaceRoot": "relative/not-allowed", "decision": "trusted" }),
+    );
+
+    // 反向契约：save_security_policy 严禁通过未知字段直接写入 workspaceTrust 或 contentTrust。
+    for forged in [
+        json!({ "defaultMode": "auto_edit", "protectedPaths": ["**/.env"], "workspaceTrust": {} }),
+        json!({ "defaultMode": "auto_edit", "protectedPaths": ["**/.env"], "contentTrust": "trusted" }),
+    ] {
+        let hijack_err = tauri::test::get_ipc_response(
+            main_window,
+            make_invoke(
+                "save_security_policy",
+                local_origin(),
+                json!({ "input": forged }),
+            ),
+        )
+        .expect_err("save_security_policy 不得允许携带 workspaceTrust 或 contentTrust");
+        let hijack_text = hijack_err.to_string();
+        assert!(
+            !is_acl_error_text(&hijack_text),
+            "save_security_policy 拒绝伪造字段应来自参数反序列化而非 ACL：{hijack_text}"
+        );
+    }
 }
 
-fn assert_acl_allows_attachment_commands(
-    main_window: &tauri::WebviewWindow<tauri::test::MockRuntime>,
-) {
+fn assert_acl_allows_attachment_commands(main_window: &MockWin) {
     // maxCount: 0 在弹出系统文件框之前即由参数校验拒绝，安全验证 ACL 放行与输入绑定。
-    assert_eq!(
-        invoke_local_business_err_code(
-            main_window,
-            "pick_image_files",
-            json!({ "input": { "maxCount": 0 } }),
-        ),
-        "INVALID_INPUT"
-    );
-
-    assert_eq!(
-        invoke_local_business_err_code(
-            main_window,
-            "read_image_files",
-            json!({ "input": { "paths": [], "maxCount": 0 } }),
-        ),
-        "INVALID_INPUT"
-    );
-    let empty_drop: PickedImageFilesDto = invoke_local_ok(
+    assert_invalid_input(main_window, "pick_image_files", json!({ "maxCount": 0 }));
+    assert_invalid_input(
         main_window,
         "read_image_files",
-        json!({ "input": { "paths": [] } }),
+        json!({ "paths": [], "maxCount": 0 }),
     );
+
+    let empty_drop: PickedImageFilesDto =
+        invoke_ok_input(main_window, "read_image_files", json!({ "paths": [] }));
     assert!(empty_drop.files.is_empty());
     assert_eq!(empty_drop.rejected_count, 0);
 
@@ -566,26 +455,20 @@ fn assert_acl_allows_attachment_commands(
         json!({ "event": "tauri://drag-drop", "eventId": event_id }),
     );
     let blob = |s: &str| json!({ "kind": "blob_ref", "sha256": s });
-    let bad = |src: Value| json!({ "input": { "source": src, "suggestedName": "p.png" } });
+    let bad = |src: Value| json!({ "source": src, "suggestedName": "p.png" });
     let png_b64 = concat!(
         "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR4",
         "2mNk+A8AAQUBAScY42YAAAAASUVORK5CYII="
     );
     let spoof = json!({ "kind": "inline", "mediaType": "image/jpeg", "base64Data": png_b64 });
-    for (cmd, payload) in [
-        (
-            "copy_image",
-            json!({ "input": { "source": blob("invalid") } }),
-        ),
-        ("save_image", bad(blob("invalid"))),
-        ("save_image", bad(blob(&"0".repeat(64)))),
-        ("save_image", bad(spoof)),
-    ] {
-        assert_eq!(
-            invoke_local_business_err_code(main_window, cmd, payload),
-            "INVALID_INPUT"
-        );
-    }
+    assert_invalid_input(
+        main_window,
+        "copy_image",
+        json!({ "source": blob("invalid") }),
+    );
+    assert_invalid_input(main_window, "save_image", bad(blob("invalid")));
+    assert_invalid_input(main_window, "save_image", bad(blob(&"0".repeat(64))));
+    assert_invalid_input(main_window, "save_image", bad(spoof));
 }
 
 #[test]
@@ -596,7 +479,6 @@ fn acl_allows_chat_session_approval_rewind_and_window_commands_from_main_local_o
         .build()
         .unwrap();
     let (base_url, _recorded) = rt.block_on(spawn_sse_server(vec![anthropic_sse_text("ok")]));
-
     let (_tmp, app) = build_mock_app("acl-allow-chat", "zach-agent-acl-chat-test");
     let verified = Arc::new(AtomicBool::new(false));
     let verified_cb = Arc::clone(&verified);
@@ -613,118 +495,74 @@ fn acl_allows_chat_session_approval_rewind_and_window_commands_from_main_local_o
         let ack: StartRunAck = invoke_local_ok(
             &main_window,
             "send_message",
-            json!({
-                "input": { "sessionId": null, "content": "ping" },
-                "onEvent": "__CHANNEL__:1"
-            }),
+            json!({ "input": { "sessionId": null, "content": "ping" }, "onEvent": "__CHANNEL__:1" }),
         );
         assert!(!ack.session_id.is_empty());
         assert!(!ack.run_id.is_empty());
 
-        let _cancel_ack: CancelRunAck = invoke_local_ok(
+        let _cancel_ack: CancelRunAck = invoke_ok_input(
             &main_window,
             "cancel_run",
-            json!({ "input": { "sessionId": ack.session_id, "runId": ack.run_id } }),
+            json!({ "sessionId": ack.session_id, "runId": ack.run_id }),
         );
 
         let sessions: Vec<SessionSummaryDto> =
             invoke_local_ok(&main_window, "list_sessions", json!({}));
-        assert!(
-            sessions.iter().any(|s| s.id == ack.session_id),
-            "list_sessions 应包含新建会话"
-        );
+        assert!(sessions.iter().any(|s| s.id == ack.session_id), "list_sessions 应包含新建会话");
 
-        let detail: SessionDetailDto = invoke_local_ok(
-            &main_window,
-            "get_session_detail",
-            json!({ "input": { "sessionId": ack.session_id } }),
-        );
+        let detail: SessionDetailDto =
+            invoke_ok_input(&main_window, "get_session_detail", json!({ "sessionId": ack.session_id }));
         assert_eq!(detail.session.id, ack.session_id);
 
-        let renamed: SessionSummaryDto = invoke_local_ok(
+        let renamed: SessionSummaryDto = invoke_ok_input(
             &main_window,
             "rename_session",
-            json!({ "input": { "sessionId": ack.session_id, "title": "ACL 重命名测试" } }),
+            json!({ "sessionId": ack.session_id, "title": "ACL 重命名测试" }),
         );
         assert_eq!(renamed.title, "ACL 重命名测试");
 
-        let delete_ack: DeleteSessionAck = invoke_local_ok(
+        let delete_ack: DeleteSessionAck = invoke_ok_input(
             &main_window,
             "delete_session",
-            json!({ "input": { "sessionId": "non-existent-acl-session" } }),
+            json!({ "sessionId": "non-existent-acl-session" }),
         );
         assert!(!delete_ack.deleted);
 
-        assert_eq!(
-            invoke_local_business_err_code(
-                &main_window,
-                "set_session_workspace",
-                json!({ "input": { "sessionId": "non-existent-acl-session", "workspaceRoot": null } }),
-            ),
-            "INVALID_INPUT"
+        assert_invalid_input(
+            &main_window,
+            "set_session_workspace",
+            json!({ "sessionId": "non-existent-acl-session", "workspaceRoot": null }),
+        );
+        assert_invalid_input(
+            &main_window,
+            "set_session_approval_mode",
+            json!({ "sessionId": "non-existent-acl-session", "approvalMode": "full_auto" }),
         );
 
-        assert_eq!(
-            invoke_local_business_err_code(
-                &main_window,
-                "set_session_approval_mode",
-                json!({ "input": { "sessionId": "non-existent-acl-session", "approvalMode": "full_auto" } }),
-            ),
-            "INVALID_INPUT"
-        );
-
-        let resolve_ack: ResolveApprovalAck = invoke_local_ok(
+        let resolve_ack: ResolveApprovalAck = invoke_ok_input(
             &main_window,
             "resolve_approval",
             json!({
-                "input": {
-                    "sessionId": ack.session_id,
-                    "runId": "run-not-matching",
-                    "toolUseId": "tu-1",
-                    "decision": { "kind": "approve_once" }
-                }
+                "sessionId": ack.session_id, "runId": "run-not-matching",
+                "toolUseId": "tu-1", "decision": { "kind": "approve_once" }
             }),
         );
         assert!(!resolve_ack.resolved);
 
-        for cmd in ["preview_rewind", "rewind_session"] {
-            assert_eq!(
-                invoke_local_business_err_code(
-                    &main_window,
-                    cmd,
-                    json!({
-                        "input": {
-                            "sessionId": "non-existent-acl-session",
-                            "messageId": "non-existent-acl-session:msg:0"
-                        }
-                    }),
-                ),
-                "INVALID_INPUT"
-            );
-        }
-        assert_eq!(
-            invoke_local_business_err_code(
-                &main_window,
-                "compact_session",
-                json!({ "input": { "sessionId": "non-existent-acl-session" } }),
-            ),
-            "INVALID_INPUT"
-        );
+        let rewind_in = json!({ "sessionId": "non-existent-acl-session", "messageId": "non-existent-acl-session:msg:0" });
+        assert_invalid_input(&main_window, "preview_rewind", rewind_in.clone());
+        assert_invalid_input(&main_window, "rewind_session", rewind_in);
+        assert_invalid_input(&main_window, "compact_session", json!({ "sessionId": "non-existent-acl-session" }));
 
         // 12 项窗口/WebView/插件权限必须与 config_contract 一一对齐；main 本地源均应通过 ACL。
         let window_and_plugin_fixtures = all_window_and_plugin_acl_fixtures("main", true);
-        let covered_cmds: BTreeSet<&str> =
-            window_and_plugin_fixtures.iter().map(|(c, _)| *c).collect();
+        let covered_cmds: BTreeSet<&str> = window_and_plugin_fixtures.iter().map(|(c, _)| *c).collect();
         assert_eq!(
             covered_cmds.len(),
-            crate::config_contract::EXPECTED_WINDOW_PERMISSIONS.len()
-                + crate::config_contract::EXPECTED_PLUGIN_PERMISSIONS.len()
+            EXPECTED_WINDOW_PERMISSIONS.len() + EXPECTED_PLUGIN_PERMISSIONS.len()
         );
-        let is_max: bool = invoke_local_ok(
-            &main_window,
-            "plugin:window|is_maximized",
-            json!({ "label": "main" }),
-        );
+        let is_max: bool =
+            invoke_local_ok(&main_window, "plugin:window|is_maximized", json!({ "label": "main" }));
         assert!(!is_max);
         for (cmd, body) in window_and_plugin_fixtures {
             assert_acl_not_denied(&main_window, cmd, body);
@@ -736,7 +574,6 @@ fn acl_allows_chat_session_approval_rewind_and_window_commands_from_main_local_o
         verified.load(Ordering::SeqCst),
         "MockRuntime 应触发 RunEvent::Ready 并完成对话/会话类 ACL 正向断言"
     );
-
     rt.shutdown_background();
 }
 
@@ -759,6 +596,12 @@ fn acl_rejects_non_main_window_remote_origin_and_undeclared_event_emit() {
                 .expect("创建辅助窗口失败");
 
         let all_commands = all_acl_command_fixtures();
+        let fixture_names: BTreeSet<&str> = all_commands.iter().map(|(c, _)| *c).collect();
+        let expected_names: BTreeSet<&str> = EXPECTED_COMMANDS.iter().copied().collect();
+        assert_eq!(
+            fixture_names, expected_names,
+            "ACL_COMMAND_FIXTURES 必须与 config_contract::EXPECTED_COMMANDS 完全一致"
+        );
         for (cmd, body) in &all_commands {
             assert_acl_denied(
                 &secondary_window,
@@ -777,27 +620,30 @@ fn acl_rejects_non_main_window_remote_origin_and_undeclared_event_emit() {
         }
 
         // 未声明的 plugin:event|emit(_to)、plugin:dialog|save 与越权窗口/来源调用必须被 ACL 拒绝。
-        assert_acl_denied(
-            &main_window,
-            local_origin(),
-            "plugin:event|emit",
-            json!({ "event": "chat-stream", "payload": null }),
-            "main 本地源未声明事件广播",
-        );
-        assert_acl_denied(
-            &main_window,
-            local_origin(),
-            "plugin:event|emit_to",
-            json!({ "target": { "kind": "Any" }, "event": "chat-stream", "payload": null }),
-            "main 本地源未声明定向事件广播",
-        );
-        assert_acl_denied(
-            &main_window,
-            local_origin(),
-            "plugin:dialog|save",
-            json!({}),
-            "main 本地源未声明 dialog|save",
-        );
+        for (cmd, body, ctx) in [
+            (
+                "plugin:event|emit",
+                json!({ "event": "chat-stream", "payload": null }),
+                "main 本地源未声明事件广播",
+            ),
+            (
+                "plugin:event|emit_to",
+                json!({ "target": { "kind": "Any" }, "event": "chat-stream", "payload": null }),
+                "main 本地源未声明定向事件广播",
+            ),
+            (
+                "plugin:dialog|save",
+                json!({}),
+                "main 本地源未声明 dialog|save",
+            ),
+            (
+                "plugin:webview|set_webview_zoom",
+                json!({ "label": "main", "value": 1.25 }),
+                "main 本地源未声明 webview 缩放",
+            ),
+        ] {
+            assert_acl_denied(&main_window, local_origin(), cmd, body, ctx);
+        }
         for (cmd, body) in all_window_and_plugin_acl_fixtures("secondary", false) {
             assert_acl_denied(&secondary_window, local_origin(), cmd, body, "非 main 窗口");
         }
@@ -817,13 +663,6 @@ fn acl_rejects_non_main_window_remote_origin_and_undeclared_event_emit() {
                 &format!("opener scope 拦截 {bad_url}"),
             );
         }
-        assert_acl_denied(
-            &main_window,
-            local_origin(),
-            "plugin:webview|set_webview_zoom",
-            json!({ "label": "main", "value": 1.25 }),
-            "main 本地源未声明 webview 缩放",
-        );
 
         verified_cb.store(true, Ordering::SeqCst);
         secondary_window.close().expect("关闭辅助测试窗口失败");
@@ -868,20 +707,12 @@ fn acl_allows_terminal_commands_and_exit_event_shuts_down_live_ptys() {
         );
         assert!(initial_watch.is_empty());
 
-        // 非法 cwd 走通 ACL 后由业务校验返回 INVALID_INPUT。
-        assert_eq!(
-            invoke_local_business_err_code(
-                &main_window,
-                "terminal_create",
-                json!({ "input": { "cwd": "relative/not-allowed" } }),
-            ),
-            "INVALID_INPUT"
-        );
+        assert_invalid_input(&main_window, "terminal_create", json!({ "cwd": "relative/not-allowed" }));
 
-        let created: TerminalSessionDto = invoke_local_ok(
+        let created: TerminalSessionDto = invoke_ok_input(
             &main_window,
             "terminal_create",
-            json!({ "input": { "cwd": cwd_str, "cols": 96, "rows": 28 } }),
+            json!({ "cwd": cwd_str, "cols": 96, "rows": 28 }),
         );
         assert_eq!(created.cols, 96);
         assert_eq!(created.rows, 28);
@@ -893,58 +724,41 @@ fn acl_allows_terminal_commands_and_exit_event_shuts_down_live_ptys() {
         let snapshot: TerminalSnapshotDto = invoke_local_ok(
             &main_window,
             "terminal_attach",
-            json!({
-                "input": { "terminalId": created.terminal_id },
-                "onData": "__CHANNEL__:11"
-            }),
+            json!({ "input": { "terminalId": created.terminal_id }, "onData": "__CHANNEL__:11" }),
         );
         assert_eq!(snapshot.terminal_id, created.terminal_id);
 
-        let (): () = invoke_local_ok(
+        let (): () = invoke_ok_input(
             &main_window,
             "terminal_write_input",
-            json!({ "input": { "terminalId": created.terminal_id, "data": "\r" } }),
+            json!({ "terminalId": created.terminal_id, "data": "\r" }),
         );
-        assert_eq!(
-            invoke_local_business_err_code(
-                &main_window,
-                "terminal_write_input",
-                json!({
-                    "input": {
-                        "terminalId": created.terminal_id,
-                        "data": "x".repeat(terminal_pty::MAX_INPUT_WRITE_BYTES + 1)
-                    }
-                }),
-            ),
-            "INVALID_INPUT"
+        assert_invalid_input(
+            &main_window,
+            "terminal_write_input",
+            json!({ "terminalId": created.terminal_id, "data": "x".repeat(terminal_pty::MAX_INPUT_WRITE_BYTES + 1) }),
         );
 
-        let (): () = invoke_local_ok(
+        let (): () = invoke_ok_input(
             &main_window,
             "terminal_resize",
-            json!({ "input": { "terminalId": created.terminal_id, "cols": 110, "rows": 32 } }),
+            json!({ "terminalId": created.terminal_id, "cols": 110, "rows": 32 }),
         );
-        assert_eq!(
-            invoke_local_business_err_code(
-                &main_window,
-                "terminal_resize",
-                json!({ "input": { "terminalId": created.terminal_id, "cols": 0, "rows": 24 } }),
-            ),
-            "INVALID_INPUT"
+        assert_invalid_input(
+            &main_window,
+            "terminal_resize",
+            json!({ "terminalId": created.terminal_id, "cols": 0, "rows": 24 }),
         );
 
-        let (): () = invoke_local_ok(
+        let (): () = invoke_ok_input(
             &main_window,
             "terminal_close",
-            json!({ "input": { "terminalId": created.terminal_id } }),
+            json!({ "terminalId": created.terminal_id }),
         );
 
         // 再建一个活跃终端并保留至窗口关闭，验证 RunEvent::Exit -> handle_run_event -> shutdown_terminals 回收。
-        let survivor: TerminalSessionDto = invoke_local_ok(
-            &main_window,
-            "terminal_create",
-            json!({ "input": { "cwd": cwd_str } }),
-        );
+        let survivor: TerminalSessionDto =
+            invoke_ok_input(&main_window, "terminal_create", json!({ "cwd": cwd_str }));
         assert!(!survivor.terminal_id.is_empty());
 
         verified_cb.store(true, Ordering::SeqCst);

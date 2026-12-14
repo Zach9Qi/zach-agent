@@ -3,7 +3,7 @@
 //! 安全不变量：
 //! - 顶层仅保留 `{ defaultMode, protectedPaths, workspaceTrust }`；
 //! - 全部高危命令 7 类基线与路径越界/软链/受保护路径底线由策略引擎硬编码强制执行，不可经配置关闭；
-//! - `workspaceTrust` 仅能经 `resolve_approval` 增量写入、经 `revoke_workspace_trust` 单向收缩，严禁经 `save_security_policy` 构造或改写；
+//! - `workspaceTrust` 的审批项仅能经 `resolve_approval` 增量写入，内容信任仅能经 `set_workspace_content_trust` 写入，经 `revoke_workspace_trust` 单向收缩，严禁经 `save_security_policy` 构造或改写；
 //! - 落盘与内存校验同步复检命令前缀白名单、危险参数禁区及禁止记忆目录（盘符根/系统根/家目录/`protectedPaths`）。
 
 #[cfg(test)]
@@ -18,7 +18,8 @@ use serde::{Deserialize, Serialize};
 use workspace_sandbox::is_forbidden_remember_directory;
 
 use runtime_dto::{
-    CommandPrefixRuleDto, IpcError, RevokeTrustTargetDto, SecurityPolicyDto, WorkspaceTrustEntryDto,
+    CommandPrefixRuleDto, IpcError, RevokeTrustTargetDto, SecurityPolicyDto,
+    WorkspaceContentTrustDto, WorkspaceTrustEntryDto,
 };
 
 use validation::{
@@ -98,6 +99,31 @@ impl PersistentPolicyConfig {
             .iter()
             .find(|(key, _)| trust_paths_equivalent(key, &query_key))
             .map(|(_, entry)| entry)
+    }
+
+    /// 查询指定工作区目录是否已显式授予内容信任（仅 `Some(Trusted)` 返回 `true`，缺失或 `Untrusted` 均 fail-closed）。
+    #[must_use]
+    pub fn is_workspace_content_trusted(&self, workspace_root: &str) -> bool {
+        self.find_workspace_trust(workspace_root)
+            .is_some_and(|entry| entry.content_trust == Some(WorkspaceContentTrustDto::Trusted))
+    }
+
+    /// 在 `policy_write_lock` 保护下记录或切换指定工作区目录的内容信任状态（仅修改 `content_trust`，不触碰其余三项审批授权）。
+    ///
+    /// 通过 `trust_paths_equivalent` 复用既有等价工作区键，避免因盘符大小写或斜杠差异裂变重复键；返回是否实际发生变更。
+    pub fn set_workspace_content_trust(
+        &mut self,
+        canonical_workspace_root: &str,
+        decision: WorkspaceContentTrustDto,
+    ) -> Result<bool, IpcError> {
+        let ws_key =
+            find_or_canonical_workspace_key(&self.workspace_trust, canonical_workspace_root)?;
+        let entry = self.workspace_trust.entry(ws_key).or_default();
+        if entry.content_trust == Some(decision) {
+            return Ok(false);
+        }
+        entry.content_trust = Some(decision);
+        Ok(true)
     }
 
     /// 在 `policy_write_lock` 保护下增量追加单条“记住授权”载荷，并返回精确回滚增量凭据。
@@ -234,7 +260,7 @@ impl PersistentPolicyConfig {
     ) -> Result<bool, IpcError> {
         let normalized_ws = normalize_trust_path_key(workspace_key)?;
         match target {
-            RevokeTrustTargetDto::All => {}
+            RevokeTrustTargetDto::All | RevokeTrustTargetDto::ContentTrust => {}
             RevokeTrustTargetDto::CommandPrefix { prefix, .. } => {
                 validate_raw_prefix_tokens(prefix)?;
             }
@@ -300,6 +326,14 @@ impl PersistentPolicyConfig {
                         prune_if_empty(&mut self.workspace_trust, &key);
                     }
                 }
+                RevokeTrustTargetDto::ContentTrust => {
+                    if let Some(entry) = self.workspace_trust.get_mut(&key) {
+                        if entry.content_trust.take().is_some() {
+                            changed = true;
+                        }
+                        prune_if_empty(&mut self.workspace_trust, &key);
+                    }
+                }
             }
         }
         Ok(changed)
@@ -312,9 +346,7 @@ impl PersistentPolicyConfig {
             entry.extra_dirs.retain(|dir| {
                 !is_forbidden_remember_directory(Path::new(&dir.canonical_dir), protected)
             });
-            !(entry.command_prefixes.is_empty()
-                && entry.extra_dirs.is_empty()
-                && entry.allowed_tools.is_empty())
+            !entry.is_empty()
         });
     }
 }
