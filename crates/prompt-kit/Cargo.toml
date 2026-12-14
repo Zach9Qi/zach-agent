@@ -1,0 +1,22 @@
+[package]
+name = "prompt-kit"
+version = "0.1.0"
+description = "zach-agent 纯 Rust 提示词与技能资产底座：L0 内核、预设、画像/规则发现、预算诊断与三段编译器"
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish = false
+
+[dependencies]
+agent-core = { path = "../agent-core" }
+serde = { workspace = true }
+serde-saphyr = { workspace = true }
+serde_json = { workspace = true }
+sha2 = { workspace = true }
+workspace-sandbox = { path = "../workspace-sandbox" }
+
+[dev-dependencies]
+tempfile = { workspace = true }
+
+[lints]
+workspace = true
