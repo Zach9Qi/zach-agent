@@ -27,7 +27,7 @@ pub struct RuleDiscoveryReport {
     pub diagnostics: Vec<PromptDiagnostic>,
 }
 
-fn build_rule_from_parsed(
+pub(crate) fn build_rule_from_parsed(
     rel_path: String,
     source: AssetSource,
     fm: AssetFrontmatter,

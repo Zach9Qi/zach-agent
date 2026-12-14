@@ -39,6 +39,7 @@ export interface RunAcceptedPayload {
   runId: string;
   workspaceRoot?: string;
   approvalMode: ApprovalMode;
+  presetId?: string;
   sessionIdForRequest: string | null;
   shouldFocusNewSession: boolean;
   content: string;
@@ -181,13 +182,13 @@ export function upsertSessionSummary(
 }
 
 /**
- * 局部合并单字段持久化回写（workspaceRoot 或 approvalMode），避免覆盖同会话本地重命名标题或并发更新的另一字段。
+ * 局部合并单字段持久化回写（workspaceRoot、approvalMode 或 presetId），避免覆盖同会话本地重命名标题或并发更新的另一字段。
  */
 export function mergePersistedSessionField(
   prev: readonly SessionSummaryDto[],
   updated: SessionSummaryDto,
   isSessionRunning: (sessionId: string) => boolean,
-  field: "workspaceRoot" | "approvalMode",
+  field: "workspaceRoot" | "approvalMode" | "presetId",
 ): SessionSummaryDto[] {
   return prev.map((item) => {
     if (item.id !== updated.id) return item;
@@ -202,6 +203,12 @@ export function mergePersistedSessionField(
       } else {
         delete next.workspaceRoot;
       }
+    } else if (field === "presetId") {
+      if (updated.presetId !== undefined) {
+        next.presetId = updated.presetId;
+      } else {
+        delete next.presetId;
+      }
     } else {
       next.approvalMode = updated.approvalMode;
     }
@@ -215,6 +222,7 @@ export function upsertAcceptedSessionSummary(
     ackSessionId: string;
     content: string;
     approvalMode: ApprovalMode;
+    presetId?: string;
     activeModel?: string | null;
     workspaceRoot?: string;
     attachments?: SessionAttachmentDto[];
@@ -244,6 +252,7 @@ export function upsertAcceptedSessionSummary(
     id: params.ackSessionId,
     title: params.content.trim() ? deriveTitleFromContent(params.content) : fallbackImageTitle,
     approvalMode: params.approvalMode,
+    ...(params.presetId !== undefined ? { presetId: params.presetId } : {}),
     ...(params.activeModel ? { model: params.activeModel } : {}),
     ...(params.workspaceRoot !== undefined ? { workspaceRoot: params.workspaceRoot } : {}),
     createdAtMs: params.now,

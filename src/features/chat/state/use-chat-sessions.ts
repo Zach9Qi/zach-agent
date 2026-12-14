@@ -138,13 +138,14 @@ export function useChatSessions({
     };
   }, [coord, isDesktop]);
 
-  function startNewSession() {
+  function startNewSession(): number {
     const nextViewId = coord.beginNewSessionView();
     setActiveTarget({ activeSessionId: null, newSessionViewId: nextViewId });
     setLoadingSessionId(null);
     setNewSessionError(null);
     setSidebarError(null);
     setDrafts((prev) => ({ ...prev, [NEW_SESSION_DRAFT_KEY]: EMPTY_COMPOSER_DRAFT }));
+    return nextViewId;
   }
 
   function selectSession(sessionId: string) {
@@ -300,10 +301,15 @@ export function useChatSessions({
   const sessionTitle = currentSessionSummary?.title ?? deriveSessionTitle(currentMessages);
   const isCurrentSessionLoading =
     activeSessionId !== null && loadingSessionId === activeSessionId && currentMessages.length === 0;
+  // 冷启动在 listSessions() 结束且已拾取首条会话、等待 getSessionDetail() 完成期间，activeSessionId 暂仍为 null；
+  // 显式暴露解析未决态，防止提前误判为空白草稿态而触发默认预设模型覆盖。
+  const isColdStartSessionResolving =
+    sessionsLoading || (activeSessionId === null && loadingSessionId !== null);
 
   return {
     sessions,
     sessionsLoading,
+    isColdStartSessionResolving,
     sidebarError,
     activeSessionId,
     newSessionViewId,

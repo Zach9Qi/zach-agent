@@ -152,6 +152,17 @@ export function useSessionTranscriptActions({
     [coord, setLoadingSessionId, setSessions],
   );
 
+  const applyPresetPersisted = useCallback(
+    (updated: SessionSummaryDto) => {
+      coord.recordPresetPersisted(updated.id);
+      setSessions((prev) =>
+        mergePersistedSessionField(prev, updated, coord.isSessionRunning, "presetId"),
+      );
+      setLoadingSessionId((prev) => (prev === updated.id ? null : prev));
+    },
+    [coord, setLoadingSessionId, setSessions],
+  );
+
   const applyWorkspacePersistError = useCallback(
     (sessionId: string, error: IpcError) => {
       setTranscripts((prev) => updateInvalidWorkspaceError(prev, sessionId, error));
@@ -186,6 +197,7 @@ export function useSessionTranscriptActions({
           ackSessionId: payload.ackSessionId,
           content: payload.content,
           approvalMode: payload.approvalMode,
+          ...(payload.presetId !== undefined ? { presetId: payload.presetId } : {}),
           ...(payload.activeModel !== undefined ? { activeModel: payload.activeModel } : {}),
           ...(payload.workspaceRoot !== undefined ? { workspaceRoot: payload.workspaceRoot } : {}),
           ...(payload.attachments?.length ? { attachments: payload.attachments } : {}),
@@ -414,6 +426,7 @@ export function useSessionTranscriptActions({
     clearMissingApiKeyErrors,
     applyWorkspacePersisted,
     applyApprovalModePersisted,
+    applyPresetPersisted,
     applyWorkspacePersistError,
     clearNewSessionWorkspaceError,
     applyRewindResult,
