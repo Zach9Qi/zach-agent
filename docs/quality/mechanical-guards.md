@@ -1,6 +1,6 @@
 ---
 status: active
-updated: 2026-12-13
+updated: 2026-12-14
 ---
 
 # 可程序化架构与代码质量约束清单（Harness 接入指南）
@@ -42,6 +42,7 @@ updated: 2026-12-13
 | `G-12` | 生产代码静默吞错（`let _ = fallible()`）与零散锁中毒忽略 | 各 workspace crate 根入口（`lib.rs`/`main.rs`）声明 `#![cfg_attr(not(test), deny(clippy::let_underscore_must_use))]`，随日常 `cargo clippy --workspace --lib --bins -- -D warnings` 对全部生产目标生效；最佳努力资源清理用显式具名 `agent_core::ignore_cleanup_err(res)`，锁中毒恢复用 `agent_core::{lock,read,write}_unpoisoned` | `crates/agent-core/src/sync.rs` + 各 crate 入口 + `Cargo.toml` |
 | `G-13` | 测试体量失控、`tauri-mock` 双维护税与 `crates/` 重复 `Cargo.toml`/`forbid(unsafe_code)` 单测 | `harness/policy.json` `tests.budgets` 锁定 `*.test.tsx`（≤ 450 行及 3 项显式棘轮白名单）、`App*.test.tsx`（≤ 4 文件 / 450 行）、`src/test/tauri-mock/**`（≤ 2000 行且禁 `*tauri-mock*.test.*`）、`src-tauri/tests/**`（≤ 2953 行）、`e2e/*.spec.ts`（≤ 6 文件 / 单文件 ≤ 720 行 / 总计 ≤ 2950 行）；同检 `crates/` 非白名单手工读 `Cargo.toml` 或扫 `forbid(unsafe_code)` 测试，并将 `tool-fs`/`tool-terminal` 纳入 `rust_deps.py` `_FORBID_UNSAFE_CRATES` | `harness/bin/lib/test_guards.py` + `rust_deps.py` + `harness/policy.json` |
 | `G-14` | 测试代码耦合 CSS 类名/非白名单 `data-*`、新增 `src/test/` `?raw` 文本扫源码及 E2E 琐碎样式断言 | ESLint 插件按测试域分别启用 `no-brittle-selectors`（`src/**/*.test.tsx`）、`no-raw-glob-source-scan`（`src/test/**/*.{ts,tsx}` 仅放行白名单 CSS 扫描）与 `no-trivial-e2e-css`（`e2e/**/*.ts` 禁 `cursor` 等非物理布局属性），正反样例锁在 `src/test/test-guard.test.ts` | `harness/eslint/test-guard.js` + `eslint.config.js` |
+| `G-15` | 按钮绕过 `Button size` 档位手写高度/字号、受控输入外包魔法宽度（如 `max-w-[260px]`）及设置页/弹窗跨区控件高矮错位（`H-069`） | 1) ESLint `design/control-rhythm`（`harness/eslint/control-rhythm-guard.js`）拦截 `<Button>` 省略 `size`（`rounded-full` 悬浮圆钮与 `rounded-none` 窗口三键除外）、已设 `size` 的 `<Button>`/`<SegmentedControl>` 用 `className` 覆写高度/纵向内边距/字号、以及 `SearchField`/`Select`/`TextField`/`DefaultModelPicker` 单子父容器手写非档位宽度，存量登记 `arch-baseline.json#control_rhythm` 经 `hx check arch` 与 `design-guard.test.ts` 精确零僵尸棘轮锁紧；2) `e2e/layout-invariants.ts` 将几何测量扩展至 `[data-settings-row]` 之外的全部可见输入/搜索/下拉框（高度、限宽档位与同行紧邻按钮等高），存量以双向精确基线（`knownScopedInputDebt` / `knownInlinePairDebt`）防反弹与防僵尸 | `harness/eslint/control-rhythm-guard.js` + `harness/bin/lib/arch.py` + `e2e/layout-invariants.ts` |
 
 ## 五、接入顺序与 `hx gate` 集成方式
 

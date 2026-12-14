@@ -1124,6 +1124,7 @@ class ArchTest(IsolatedGitTestCase):
                         "dead_exports": ["src/Comp.tsx#Comp"],
                         "dead_reexports": {"src/Comp.tsx": 1},
                         "unused_css_tokens": ["--color-demo"],
+                        "control_rhythm": {"src/Comp.tsx": 1},
                     }),
                     encoding="utf-8",
                 )
@@ -1146,6 +1147,7 @@ class ArchTest(IsolatedGitTestCase):
                         "component_complexity": {"src/Missing.tsx#X": {"useState": 8}},
                         "dead_exports": ["src/Missing.tsx#dead"],
                         "unused_css_tokens": ["bad-token"],
+                        "control_rhythm": {"src/Missing.tsx": 1, "src/Comp.tsx": 0},
                     }),
                     encoding="utf-8",
                 )
@@ -1153,6 +1155,8 @@ class ArchTest(IsolatedGitTestCase):
                 self.assertTrue(any("component_complexity" in e for e in errs_meta), errs_meta)
                 self.assertTrue(any("dead_exports" in e for e in errs_meta), errs_meta)
                 self.assertTrue(any("unused_css_tokens" in e for e in errs_meta), errs_meta)
+                self.assertTrue(any("control_rhythm[src/Missing.tsx]" in e for e in errs_meta), errs_meta)
+                self.assertTrue(any("control_rhythm[src/Comp.tsx]" in e for e in errs_meta), errs_meta)
 
     def test_repo_arch_and_clippy_too_many_lines_config_pass(self):
         clippy_cfg = tomllib.loads(read("clippy.toml"))

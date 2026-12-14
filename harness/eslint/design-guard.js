@@ -5,6 +5,7 @@
 import { readdirSync, readFileSync } from "node:fs";
 import { createRequire } from "node:module";
 
+import { controlRhythmRule } from "./control-rhythm-guard.js";
 import { createJsxStructureChecks } from "./design-guard-jsx.js";
 
 const DOC = "docs/design/anti-patterns.md 第 1 节";
@@ -579,5 +580,8 @@ const rule = {
 
 export default {
   meta: { name: "design-guard" },
-  rules: { "design-guard": rule },
+  rules: {
+    "design-guard": rule,
+    "control-rhythm": controlRhythmRule,
+  },
 };
