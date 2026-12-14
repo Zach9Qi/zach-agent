@@ -122,6 +122,13 @@ export default tseslint.config(
     plugins: { design: designGuard },
     rules: { "design/design-guard": "error" },
   },
+  // 控件尺寸档位与宽度体系棘轮守卫（G-15 / H-069）：禁止 Button 省略 size 或覆写高度/字号、禁止受控输入原语外包魔法宽度。
+  {
+    files: ["src/**/*.{ts,tsx}"],
+    ignores: ["src/test/**", "src/**/*.test.*", "src/**/*.spec.*"],
+    plugins: { design: designGuard },
+    rules: { "design/control-rhythm": "error" },
+  },
   // 该测试以字符串保存全部违规样例，开着规则会拦住样例本身；规则行为由它对内存片段 lintText 校验，不依赖这里。
   {
     files: ["src/test/design-guard.test.ts"],

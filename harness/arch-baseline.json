@@ -8,5 +8,23 @@
     "src/services/chat.ts#saveImage"
   ],
   "dead_reexports": {},
-  "unused_css_tokens": []
+  "unused_css_tokens": [],
+  "control_rhythm": {
+    "src/dev/design-specimen/ApprovalCard.tsx": 4,
+    "src/dev/design-specimen/Composer.tsx": 3,
+    "src/dev/design-specimen/Conversation.tsx": 1,
+    "src/dev/design-specimen/DesignSpecimen.tsx": 1,
+    "src/dev/design-specimen/Workbench.tsx": 2,
+    "src/features/chat/ChatWorkspace.tsx": 4,
+    "src/features/chat/MarkdownContent.tsx": 1,
+    "src/features/chat/approval/ApprovalCard.tsx": 4,
+    "src/features/chat/composer/ApprovalModeSwitcher.tsx": 1,
+    "src/features/chat/composer/ChatEmptyState.tsx": 5,
+    "src/features/chat/composer/WorkspacePicker.tsx": 3,
+    "src/features/chat/model-switcher/ModelSwitcher.tsx": 2,
+    "src/features/settings/ModelOverrideControl.tsx": 2,
+    "src/features/settings/ModelTestSection.tsx": 1,
+    "src/features/settings/model-probe-state.tsx": 3,
+    "src/features/window-chrome/SessionList.tsx": 6
+  }
 }

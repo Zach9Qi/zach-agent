@@ -42,53 +42,201 @@ export async function assertChatLayoutInvariants(
 // 与 harness/eslint/design-guard.js 的 NON_TEXT_INPUT_TYPES 保持同一份清单。
 const NON_TEXT_INPUT_TYPES = ["checkbox", "radio", "range", "hidden", "submit", "reset", "button", "image"];
 
+export interface ScopedInputRhythmIssue {
+  label: string;
+  height: number;
+  width: number;
+  reasons: string[];
+}
+
 export interface SettingsControlMetrics {
   fieldWidths: number[];
   fieldHeights: number[];
   fieldRights: number[];
   segmentedHeights: number[];
   untiered: string[];
+  scopedInputRhythmIssues: ScopedInputRhythmIssue[];
+  inlinePairHeightMismatches: string[];
 }
 
-// 设置行控件宽度与高度阶梯（docs/design/patterns.md 第 7 节“行内控件宽度与高度”）：
-// 同一作用域内所有 field 档控件（TextField、Select、FieldCluster）等宽（240px）、同高（32px）且右缘对齐；
-// 行内默认 md 档 SegmentedControl 同样保持 32px 高度，防止高矮参差与按选项文字缩窄静默回归。
-export async function measureSettingsControls(scope: Locator): Promise<SettingsControlMetrics> {
-  return scope.evaluate((root, nonTextTypes) => {
-    const inputSelector = `[data-settings-row] input${nonTextTypes.map((t) => `:not([type="${t}"])`).join("")}`;
-    const visible = (el: Element) => {
-      const rect = el.getBoundingClientRect();
-      return rect.width > 0 && rect.height > 0;
-    };
-    const fields = [...root.querySelectorAll('[data-settings-row] [data-control-width="field"]')].filter(visible);
-    const segmented = [
-      ...root.querySelectorAll('[data-settings-row] [role="radiogroup"][data-control-size="md"]'),
-    ].filter(visible);
-    const untiered = [
-      ...root.querySelectorAll(
-        `[data-settings-row] [role="combobox"], ${inputSelector}, [data-settings-row] textarea`,
-      ),
-    ]
-      .filter(visible)
-      .filter((el) => !el.hasAttribute("data-control-width"))
-      .map((el) => el.outerHTML.slice(0, 120));
-    return {
-      fieldWidths: fields.map((el) => el.getBoundingClientRect().width),
-      fieldHeights: fields.map((el) => el.getBoundingClientRect().height),
-      fieldRights: fields.map((el) => el.getBoundingClientRect().right),
-      segmentedHeights: segmented.map((el) => el.getBoundingClientRect().height),
-      untiered,
-    };
-  }, NON_TEXT_INPUT_TYPES);
+export interface AssertSettingsControlOptions {
+  minFields?: number;
+  fieldWidthPx?: number;
+  controlHeightPx?: number;
+  /** 已知待修的跨区输入/搜索框高度或宽度偏差（按可访问名登记），双向棘轮：新增报错、已修未删同样报错。 */
+  knownScopedInputDebt?: readonly string[];
+  /** 已知待修的同行输入与按钮高度不一致（按 `输入名 ↔ 按钮名` 登记），双向棘轮。 */
+  knownInlinePairDebt?: readonly string[];
+}
+
+// 设置行控件宽度与高度阶梯（docs/design/patterns.md 第 7 节“行内控件宽度与高度”）及跨区节奏守卫（G-15）：
+// 1) 同一作用域内所有 field 档控件（TextField、Select、FieldCluster）等宽（240px）、同高（32px）且右缘对齐；
+// 2) 行内默认 md 档 SegmentedControl 同样保持 32px 高度；
+// 3) [data-settings-row] 之外的可见文本输入/搜索/下拉框同样校验高度与限宽档位，同行紧邻按钮须与输入控件等高。
+export async function measureSettingsControls(
+  scope: Locator,
+  options?: { fieldWidthPx?: number; controlHeightPx?: number },
+): Promise<SettingsControlMetrics> {
+  const expectedWidth = options?.fieldWidthPx ?? 240;
+  const expectedHeight = options?.controlHeightPx ?? 32;
+  return scope.evaluate(
+    (root, { nonTextTypes, fieldWidth, controlHeight }) => {
+      const nonTextExclusion = nonTextTypes.map((t) => `:not([type="${t}"])`).join("");
+      const inputSelector = `[data-settings-row] input${nonTextExclusion}`;
+      const anyTextInputSelector = `input${nonTextExclusion}, [role="searchbox"], [role="combobox"]`;
+      const visible = (el: Element) => {
+        const rect = el.getBoundingClientRect();
+        return rect.width > 0 && rect.height > 0;
+      };
+      const accessibleName = (el: Element): string => {
+        const aria = el.getAttribute("aria-label")?.trim();
+        if (aria) return aria;
+        if (el instanceof HTMLElement && el.id) {
+          const byFor = root.querySelector(`label[for="${CSS.escape(el.id)}"]`)?.textContent?.trim();
+          if (byFor) return byFor;
+        }
+        const placeholder = el.getAttribute("placeholder")?.trim();
+        if (placeholder) return placeholder;
+        const text = el.textContent?.trim();
+        if (text) return text.slice(0, 40);
+        return el.tagName.toLowerCase();
+      };
+
+      const fields = [...root.querySelectorAll('[data-settings-row] [data-control-width="field"]')].filter(visible);
+      const segmented = [
+        ...root.querySelectorAll('[data-settings-row] [role="radiogroup"][data-control-size="md"]'),
+      ].filter(visible);
+      const untiered = [
+        ...root.querySelectorAll(
+          `[data-settings-row] [role="combobox"], ${inputSelector}, [data-settings-row] textarea`,
+        ),
+      ]
+        .filter(visible)
+        .filter((el) => !el.hasAttribute("data-control-width"))
+        .map((el) => el.outerHTML.slice(0, 120));
+
+      const scopedInputRhythmIssues: Array<{
+        label: string;
+        height: number;
+        width: number;
+        reasons: string[];
+      }> = [];
+      const inlinePairHeightMismatches: string[] = [];
+      const seenPairs = new Set<string>();
+
+      const allInputs = [...root.querySelectorAll(anyTextInputSelector)].filter(visible);
+      for (const el of allInputs) {
+        const rect = el.getBoundingClientRect();
+        const inputLabel = accessibleName(el);
+
+        // 检查 1：同行相邻输入控件与非绝对定位操作按钮高度一致（允许 ≤ 1px 像素舍入差）。
+        let rowParent: Element | null = el.parentElement;
+        for (let depth = 0; depth < 2 && rowParent && rowParent !== root; depth += 1) {
+          if (rowParent.hasAttribute("data-settings-row")) break;
+          const style = window.getComputedStyle(rowParent);
+          if (style.display.includes("flex") && style.flexDirection.startsWith("row")) {
+            const inputCenterY = rect.top + rect.height / 2;
+            for (const child of Array.from(rowParent.children)) {
+              if (child === el || child.contains(el)) continue;
+              const btn =
+                child.tagName === "BUTTON"
+                  ? child
+                  : child.children.length === 1 && child.children[0]?.tagName === "BUTTON"
+                    ? child.children[0]
+                    : null;
+              if (!btn || !visible(btn) || btn === el) continue;
+              const btnStyle = window.getComputedStyle(btn);
+              if (btnStyle.position === "absolute" || btnStyle.position === "fixed") continue;
+              const btnRect = btn.getBoundingClientRect();
+              const btnCenterY = btnRect.top + btnRect.height / 2;
+              if (Math.abs(btnCenterY - inputCenterY) > Math.max(btnRect.height, rect.height) / 2) {
+                continue;
+              }
+              if (Math.abs(btnRect.height - rect.height) > 1) {
+                const pairKey = `${inputLabel} ↔ ${accessibleName(btn)}`;
+                if (!seenPairs.has(pairKey)) {
+                  seenPairs.add(pairKey);
+                  inlinePairHeightMismatches.push(pairKey);
+                }
+              }
+            }
+          }
+          rowParent = rowParent.parentElement;
+        }
+
+        // 检查 2：[data-settings-row] 之外的独立输入/搜索/下拉框同样守卫高度与限宽档位。
+        if (el.closest("[data-settings-row]")) continue;
+        const reasons: string[] = [];
+        if (Math.abs(rect.height - controlHeight) > 1) {
+          reasons.push(`height=${Math.round(rect.height)}px(!=${controlHeight}px)`);
+        }
+
+        const widthTier = el.getAttribute("data-control-width") ?? el.closest("[data-control-width]")?.getAttribute("data-control-width");
+        if (widthTier !== "fill" && widthTier !== "compact") {
+          // 沿等宽单层包装盒上溯到最近 flex-row 容器，判定该输入框是否被人为限宽而非铺满剩余空间。
+          let box: Element = el;
+          while (box.parentElement && box.parentElement !== root) {
+            const pRect = box.parentElement.getBoundingClientRect();
+            if (Math.abs(pRect.width - rect.width) <= 2) {
+              box = box.parentElement;
+            } else {
+              break;
+            }
+          }
+          const flexHost = box.parentElement;
+          if (flexHost && flexHost !== root) {
+            const hostStyle = window.getComputedStyle(flexHost);
+            if (hostStyle.display.includes("flex") && hostStyle.flexDirection.startsWith("row")) {
+              const hostRect = flexHost.getBoundingClientRect();
+              const padX =
+                (Number.parseFloat(hostStyle.paddingLeft) || 0) +
+                (Number.parseFloat(hostStyle.paddingRight) || 0);
+              const siblingsWidth = Array.from(flexHost.children)
+                .filter((child) => child !== box && visible(child))
+                .reduce((sum, child) => sum + child.getBoundingClientRect().width, 0);
+              const availableForBox = hostRect.width - padX - siblingsWidth;
+              const isArtificiallyCapped = availableForBox - rect.width > 40;
+              if (isArtificiallyCapped && Math.abs(rect.width - fieldWidth) > 1) {
+                reasons.push(`width=${Math.round(rect.width)}px(!=${fieldWidth}px)`);
+              }
+            }
+          }
+        }
+
+        if (reasons.length > 0) {
+          scopedInputRhythmIssues.push({
+            label: inputLabel,
+            height: rect.height,
+            width: rect.width,
+            reasons,
+          });
+        }
+      }
+
+      return {
+        fieldWidths: fields.map((el) => el.getBoundingClientRect().width),
+        fieldHeights: fields.map((el) => el.getBoundingClientRect().height),
+        fieldRights: fields.map((el) => el.getBoundingClientRect().right),
+        segmentedHeights: segmented.map((el) => el.getBoundingClientRect().height),
+        untiered,
+        scopedInputRhythmIssues,
+        inlinePairHeightMismatches,
+      };
+    },
+    { nonTextTypes: NON_TEXT_INPUT_TYPES, fieldWidth: expectedWidth, controlHeight: expectedHeight },
+  );
 }
 
 export async function assertSettingsControlWidths(
   scope: Locator,
-  options?: { minFields?: number; fieldWidthPx?: number; controlHeightPx?: number },
+  options?: AssertSettingsControlOptions,
 ): Promise<SettingsControlMetrics> {
   const expectedWidth = options?.fieldWidthPx ?? 240;
   const expectedHeight = options?.controlHeightPx ?? 32;
-  const metrics = await measureSettingsControls(scope);
+  const metrics = await measureSettingsControls(scope, {
+    fieldWidthPx: expectedWidth,
+    controlHeightPx: expectedHeight,
+  });
   expect(metrics.untiered).toEqual([]);
   expect(metrics.fieldWidths.length).toBeGreaterThanOrEqual(options?.minFields ?? 1);
   for (const width of metrics.fieldWidths) {
@@ -101,6 +249,19 @@ export async function assertSettingsControlWidths(
   if (rights.length > 0) {
     expect(Math.max(...rights) - Math.min(...rights)).toBeLessThanOrEqual(1);
   }
+  const actualScopedDebt = [...new Set(metrics.scopedInputRhythmIssues.map((i) => i.label))].sort();
+  const expectedScopedDebt = [...new Set(options?.knownScopedInputDebt ?? [])].sort();
+  expect(
+    actualScopedDebt,
+    `跨区输入/搜索框节奏校验未通过（新增违规须修复，已修复存量须移除 knownScopedInputDebt）：${JSON.stringify(metrics.scopedInputRhythmIssues)}`,
+  ).toEqual(expectedScopedDebt);
+
+  const actualPairDebt = [...new Set(metrics.inlinePairHeightMismatches)].sort();
+  const expectedPairDebt = [...new Set(options?.knownInlinePairDebt ?? [])].sort();
+  expect(
+    actualPairDebt,
+    `同行输入控件与相邻按钮高度不一致（新增须修复，已修复须移除 knownInlinePairDebt）：${JSON.stringify(actualPairDebt)}`,
+  ).toEqual(expectedPairDebt);
   return metrics;
 }
 

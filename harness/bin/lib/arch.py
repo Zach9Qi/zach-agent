@@ -63,6 +63,16 @@ def _validate_extra_baselines(raw: dict, baseline_rel: str, seen: set[str]) -> l
         not isinstance(t, str) or not t.startswith("--") for t in unused_tokens
     ):
         errors.append(f"{baseline_rel}: unused_css_tokens 必须是 `--` 开头的 CSS Token 字符串数组。")
+
+    control_rhythm = raw.get("control_rhythm", {})
+    if not isinstance(control_rhythm, dict):
+        errors.append(f"{baseline_rel}: control_rhythm 必须是对象。")
+    else:
+        for p, val in control_rhythm.items():
+            if p not in seen:
+                errors.append(f"{baseline_rel}: control_rhythm[{p}] 文件不存在或不在扫描范围内。")
+            elif not isinstance(val, int) or isinstance(val, bool) or val <= 0:
+                errors.append(f"{baseline_rel}: control_rhythm[{p}] 必须是正整数。")
     return errors
 
 

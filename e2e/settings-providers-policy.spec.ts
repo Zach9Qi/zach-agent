@@ -219,7 +219,10 @@ for (const scheme of DUAL_SCHEMES) {
         testRegion.boundingBox(),
       ]);
       expect(Boolean(addedBox && quickAddBox && defaultBox && testRegionBox && quickAddBox.y > addedBox.y && defaultBox.y > quickAddBox.y && testRegionBox.y > defaultBox.y)).toBe(true);
-      await assertSettingsControlWidths(page.getByRole("main"), { minFields: 1 });
+      await assertSettingsControlWidths(page.getByRole("main"), {
+        minFields: 1,
+        knownScopedInputDebt: ["搜索待测模型"],
+      });
       await saveAcceptanceScreenshot(page, testInfo, `t063-model-plaza-all-${scheme}.png`);
 
       const testModelList = testRegion.getByRole("list", { name: "待测模型列表" });
@@ -339,7 +342,10 @@ for (const scheme of DUAL_SCHEMES) {
         const modelList = profileDialog.getByRole("list", { name: "模型列表" });
         await settleTransitions(page);
         await expect(profileDialog.getByText(/首选模型/)).toHaveCount(0);
-        await assertSettingsControlWidths(profileDialog, { minFields: 4 });
+        await assertSettingsControlWidths(profileDialog, {
+          minFields: 4,
+          knownScopedInputDebt: ["筛选可用模型"],
+        });
         const clusterMetrics = await profileDialog.evaluate((dialogEl) => {
           const clusters = [...dialogEl.querySelectorAll('div[data-control-width="field"]')].filter(
             (el) => {
@@ -446,7 +452,10 @@ for (const scheme of DUAL_SCHEMES) {
         await selectCustomOption(page, "接口类型", "OpenAI Chat Completions");
         await addDialog.getByRole("button", { name: /高级选项/ }).click();
         await settleTransitions(page);
-        await assertSettingsControlWidths(addDialog, { minFields: 6 });
+        await assertSettingsControlWidths(addDialog, {
+          minFields: 6,
+          knownScopedInputDebt: ["筛选可用模型"],
+        });
         await saveAcceptanceScreenshot(page, testInfo, `t060-custom-openai-chat-advanced-${scheme}.png`);
         await addDialog.getByRole("button", { name: "取消" }).click();
 
@@ -467,7 +476,10 @@ for (const scheme of DUAL_SCHEMES) {
         await modeRadios.getByRole("radio", { name: "指定模型" }).click();
         const pickerBtn = defaultGroup.getByRole("combobox", { name: "指定模型" });
         await expect(pickerBtn).toContainText("请选择默认模型");
-        await assertSettingsControlWidths(page.getByRole("main"), { minFields: 2 });
+        await assertSettingsControlWidths(page.getByRole("main"), {
+          minFields: 2,
+          knownScopedInputDebt: ["搜索待测模型"],
+        });
         await modeRadios.getByRole("radio", { name: "最近使用" }).click();
         await expect(pickerBtn).toHaveCount(0);
         expect((await readInvokedCalls(page)).map((c) => c.cmd)).not.toContain("set_default_model_policy");
