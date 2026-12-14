@@ -194,61 +194,101 @@ impl ChatRuntime {
         .map_err(|_| IpcError::internal_error("读取提示词资产快照后台任务异常终止"))
     }
 
-    /// 2. 校验并原子保存用户全局提示词资产（`profile` / `preset` / `rule` / `template`），返回最新全局快照。
+    async fn clear_dangling_default_preset_if_matches(
+        &self,
+        settings_guard: &tokio::sync::MutexGuard<'_, ()>,
+        target_preset_id: &str,
+    ) -> Result<(), IpcError> {
+        let mut next_settings = self.config.settings_snapshot();
+        if next_settings.default_preset_id.as_deref() != Some(target_preset_id) {
+            return Ok(());
+        }
+        next_settings.default_preset_id = None;
+        let validated = validate_app_settings_config(&next_settings)?;
+        self.config
+            .persist_settings(settings_guard, validated)
+            .await
+    }
+
+    async fn run_asset_mutation_with_snapshot<F>(
+        &self,
+        cleared_preset_id: Option<String>,
+        mutate: F,
+    ) -> Result<PromptAssetsSnapshotDto, IpcError>
+    where
+        F: FnOnce(&Path) -> Result<(), IpcError> + Send + 'static,
+    {
+        let policy = self.config.policy_snapshot();
+        let settings = self.config.settings_snapshot();
+        let available_tools = self
+            .compute_available_tools(None, &policy, settings.terminal_shell)
+            .await?;
+
+        // 严格遵守状态锁序：`prompt_assets_write_lock` 必须先于 `settings_write_lock`。
+        let _assets_guard = self.config.lock_prompt_assets_write().await;
+        let settings_guard = if cleared_preset_id.is_some() {
+            Some(self.config.lock_settings_write().await)
+        } else {
+            None
+        };
+        let config_dir = self.config.config_dir().to_path_buf();
+        tokio::task::spawn_blocking(move || mutate(&config_dir))
+            .await
+            .map_err(|_| IpcError::internal_error("更新提示词资产后台任务异常终止"))??;
+
+        if let (Some(guard), Some(preset_id)) =
+            (settings_guard.as_ref(), cleared_preset_id.as_deref())
+        {
+            self.clear_dangling_default_preset_if_matches(guard, preset_id)
+                .await?;
+        }
+
+        let config_dir = self.config.config_dir().to_path_buf();
+        let settings_latest = self.config.settings_snapshot();
+        tokio::task::spawn_blocking(move || {
+            collect_prompt_assets_snapshot(
+                &config_dir,
+                None,
+                false,
+                &settings_latest,
+                &available_tools,
+            )
+        })
+        .await
+        .map_err(|_| IpcError::internal_error("读取提示词资产快照后台任务异常终止"))
+    }
+
+    /// 2. 校验并原子保存用户全局提示词资产（`profile` / `preset` / `rule` / `template`），若禁用默认预设则同步清理配置引用，返回最新全局快照。
     pub async fn save_prompt_asset(
         &self,
         input: PromptAssetSaveInput,
     ) -> Result<PromptAssetsSnapshotDto, IpcError> {
         validate_save_input(&input)?;
-        let policy = self.config.policy_snapshot();
-        let settings = self.config.settings_snapshot();
-        let available_tools = self
-            .compute_available_tools(None, &policy, settings.terminal_shell)
-            .await?;
-
-        let _assets_guard = self.config.lock_prompt_assets_write().await;
-        let config_dir = self.config.config_dir().to_path_buf();
-        let settings_latest = self.config.settings_snapshot();
-        tokio::task::spawn_blocking(move || {
-            apply_save_to_disk(&config_dir, input)?;
-            Ok(collect_prompt_assets_snapshot(
-                &config_dir,
-                None,
-                false,
-                &settings_latest,
-                &available_tools,
-            ))
+        let disabled_preset_id = match &input {
+            PromptAssetSaveInput::Preset {
+                id, enabled: false, ..
+            } => Some(id.clone()),
+            _ => None,
+        };
+        self.run_asset_mutation_with_snapshot(disabled_preset_id, move |config_dir| {
+            apply_save_to_disk(config_dir, input)
         })
         .await
-        .map_err(|_| IpcError::internal_error("保存提示词资产后台任务异常终止"))?
     }
 
-    /// 3. 校验并删除用户全局提示词资产（严禁删除内置 `code-assistant` 与空间/能力包只读项），返回最新全局快照。
+    /// 3. 校验并删除用户全局提示词资产（严禁删除内置 `code-assistant` 与空间/能力包只读项），若删除默认预设则同步清理配置引用，返回最新全局快照。
     pub async fn delete_prompt_asset(
         &self,
         input: PromptAssetDeleteInput,
     ) -> Result<PromptAssetsSnapshotDto, IpcError> {
-        let policy = self.config.policy_snapshot();
-        let settings = self.config.settings_snapshot();
-        let available_tools = self
-            .compute_available_tools(None, &policy, settings.terminal_shell)
-            .await?;
-
-        let _assets_guard = self.config.lock_prompt_assets_write().await;
-        let config_dir = self.config.config_dir().to_path_buf();
-        let settings_latest = self.config.settings_snapshot();
-        tokio::task::spawn_blocking(move || {
-            apply_delete_to_disk(&config_dir, input)?;
-            Ok(collect_prompt_assets_snapshot(
-                &config_dir,
-                None,
-                false,
-                &settings_latest,
-                &available_tools,
-            ))
+        let deleted_preset_id = match &input {
+            PromptAssetDeleteInput::Preset { id, .. } => Some(id.clone()),
+            _ => None,
+        };
+        self.run_asset_mutation_with_snapshot(deleted_preset_id, move |config_dir| {
+            apply_delete_to_disk(config_dir, input)
         })
         .await
-        .map_err(|_| IpcError::internal_error("删除提示词资产后台任务异常终止"))?
     }
 
     /// 4. 校验源目录并安全导入至 `<app_config_dir>/skills/<id>/`（拒绝符号链接/重解析点、超限与未开启覆写冲突）。

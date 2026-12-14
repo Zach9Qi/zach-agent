@@ -234,13 +234,14 @@ export function handleGetPromptAssetsSnapshot(ctx: MockRuntimeContext, input?: G
 export function handleSavePromptAsset(ctx: MockRuntimeContext, input?: PromptAssetSaveInput): Promise<PromptAssetsSnapshotDto> {
   if (!input) return Promise.reject(invalidInput("提示词资产参数不能为空"));
   if (input.kind === "profile") {
-    ctx.promptAssets.profile = { enabled: input.enabled, body: input.body, sourcePath: "PROFILE.md" };
+    ctx.promptAssets.profile = { enabled: input.enabled, body: input.body, sourcePath: "profile.md" };
   } else {
     const id = input.id.trim();
     if (!id) return Promise.reject(invalidInput("资产 ID 不能为空"));
     if (input.kind === "preset") {
       if (ctx.promptAssets.presets.some((p) => p.id === id && p.readonly)) return Promise.reject(invalidInput("内置预设不可写"));
       upsertGlobalAsset(ctx.promptAssets.presets, { id, name: input.name, description: input.description, scope: "global", readonly: false, enabled: input.enabled, body: input.body, sourcePath: `presets/${id}.md`, ...(input.defaultModel ? { defaultModel: input.defaultModel } : {}), ...(input.defaultReasoningEffort ? { defaultReasoningEffort: input.defaultReasoningEffort } : {}), ...(input.defaultApprovalMode ? { defaultApprovalMode: input.defaultApprovalMode } : {}), ...(input.allowedTools ? { allowedTools: [...input.allowedTools] } : {}), ...(input.allowedSkills ? { allowedSkills: [...input.allowedSkills] } : {}) });
+      if (!input.enabled && ctx.promptAssets.settings.defaultPresetId === id) delete ctx.promptAssets.settings.defaultPresetId;
       syncPresetsFromAssets(ctx);
     } else if (input.kind === "rule") {
       upsertGlobalAsset(ctx.promptAssets.rules, { id, title: input.title, description: input.description, enabled: input.enabled, scope: "global", readonly: false, sourcePath: `rules/${id}.md`, paths: [...input.paths], body: input.body });

@@ -88,7 +88,7 @@ async fn snapshot_respects_workspace_trust_external_toggle_budget_diagnostics_an
 
     // 全局画像（>8KiB 触发 profile_truncated）、全局启用/禁用预设、全局规则（>8KiB 触发 rule_truncated）、技能与模板
     write_file(
-        &cfg.join("PROFILE.md"),
+        &cfg.join(prompt_kit::PROFILE_FILENAME),
         &format!("---\nenabled: true\n---\n{}", "P".repeat(10_000)),
     );
     write_file(
@@ -140,6 +140,9 @@ async fn snapshot_respects_workspace_trust_external_toggle_budget_diagnostics_an
         .unwrap();
     assert!(!no_ws.workspace_trusted);
     assert_eq!(no_ws.workspace_root, None);
+    let profile_no_ws = no_ws.profile.as_ref().expect("应发现全局小写 profile.md");
+    assert!(profile_no_ws.enabled);
+    assert_eq!(profile_no_ws.source_path, prompt_kit::PROFILE_FILENAME);
     let global_skill_no_ws = no_ws
         .skills
         .iter()
@@ -503,6 +506,21 @@ async fn save_and_delete_prompt_assets_roundtrip_and_readonly_or_reserved_guards
         fs::read_to_string(outside.join("important.txt")).unwrap(),
         "DO_NOT_DELETE"
     );
+
+    // 超过 256 KiB 写入前即被拒绝，且不得生成损坏资产文件
+    let oversized_err = runtime
+        .save_prompt_asset(PromptAssetSaveInput::Rule {
+            id: "too-large-rule".into(),
+            title: "过大规则".into(),
+            description: String::new(),
+            enabled: true,
+            paths: vec![],
+            body: "B".repeat(prompt_kit::MAX_ASSET_FILE_READ_BYTES + 128),
+        })
+        .await
+        .unwrap_err();
+    assert_eq!(oversized_err.code, IpcErrorCode::InvalidInput);
+    assert!(!cfg.join("rules/too-large-rule.md").exists());
 }
 
 #[tokio::test]
@@ -756,6 +774,81 @@ async fn update_prompt_settings_validates_preset_reference_and_persists_across_r
         .unwrap();
     assert_eq!(cleared.default_preset_id, None);
     assert!(cleared.external_instructions_enabled);
+
+    // 将 enabled-one 设为默认预设后，禁用或删除该预设都必须同步清空 settings.defaultPresetId
+    reloaded
+        .update_prompt_settings(UpdatePromptSettingsInput {
+            default_preset_id: Some("enabled-one".into()),
+            external_instructions_enabled: true,
+        })
+        .await
+        .unwrap();
+    let after_disable = reloaded
+        .save_prompt_asset(PromptAssetSaveInput::Preset {
+            id: "enabled-one".into(),
+            name: "启用预设".into(),
+            description: String::new(),
+            enabled: false,
+            body: "active".into(),
+            default_model: None,
+            default_reasoning_effort: None,
+            default_approval_mode: None,
+            allowed_tools: None,
+            allowed_skills: None,
+        })
+        .await
+        .unwrap();
+    assert_eq!(after_disable.settings.default_preset_id, None);
+    assert_eq!(reloaded.list_presets().default_preset_id, None);
+    let follow_up = reloaded
+        .update_prompt_settings(UpdatePromptSettingsInput {
+            default_preset_id: after_disable.settings.default_preset_id.clone(),
+            external_instructions_enabled: false,
+        })
+        .await
+        .unwrap();
+    assert!(!follow_up.external_instructions_enabled);
+
+    // 重新启用并设为默认预设后删除之，同样需同步清空并跨重启生效
+    reloaded
+        .save_prompt_asset(PromptAssetSaveInput::Preset {
+            id: "enabled-one".into(),
+            name: "启用预设".into(),
+            description: String::new(),
+            enabled: true,
+            body: "active".into(),
+            default_model: None,
+            default_reasoning_effort: None,
+            default_approval_mode: None,
+            allowed_tools: None,
+            allowed_skills: None,
+        })
+        .await
+        .unwrap();
+    reloaded
+        .update_prompt_settings(UpdatePromptSettingsInput {
+            default_preset_id: Some("enabled-one".into()),
+            external_instructions_enabled: true,
+        })
+        .await
+        .unwrap();
+    let after_delete = reloaded
+        .delete_prompt_asset(PromptAssetDeleteInput::Preset {
+            id: "enabled-one".into(),
+            scope: Some(PromptAssetScopeDto::Global),
+        })
+        .await
+        .unwrap();
+    assert_eq!(after_delete.settings.default_preset_id, None);
+    assert_eq!(reloaded.list_presets().default_preset_id, None);
+    let restarted = make_runtime(&tmp);
+    let restarted_snap = restarted
+        .get_prompt_assets_snapshot(GetPromptAssetsSnapshotInput {
+            workspace_root: None,
+        })
+        .await
+        .unwrap();
+    assert_eq!(restarted_snap.settings.default_preset_id, None);
 }
 
 #[tokio::test]

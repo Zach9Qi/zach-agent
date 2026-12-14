@@ -29,7 +29,8 @@ use crate::templates::{
     normalize_and_validate_args,
 };
 use crate::types::{
-    AssetSource, BUILTIN_CODE_ASSISTANT_ID, PresetSpec, PromptAssetError, RuleDocument,
+    AssetSource, BUILTIN_CODE_ASSISTANT_ID, MAX_ASSET_FILE_READ_BYTES, PROFILE_FILENAME,
+    PresetSpec, PromptAssetError, RuleDocument,
 };
 
 const MAX_ASSET_SLUG_LEN: usize = 64;
@@ -142,16 +143,16 @@ pub fn read_profile(app_config_dir: &Path) -> Result<Option<RuleDocument>, Promp
     let Some(safe_dir) = verify_existing_dir_no_create(app_config_dir, &[])? else {
         return Ok(None);
     };
-    let path = safe_dir.join("profile.md");
-    if !probe_regular_non_link(&path, "profile.md")? {
+    let path = safe_dir.join(PROFILE_FILENAME);
+    if !probe_regular_non_link(&path, PROFILE_FILENAME)? {
         return Ok(None);
     }
-    let raw = read_checked_utf8(&path, "profile.md")?;
+    let raw = read_checked_utf8(&path, PROFILE_FILENAME)?;
     let parsed = parse_markdown_frontmatter::<AssetFrontmatter>(&raw).map_err(|err| {
-        PromptAssetError::InvalidInput(format!("解析 `profile.md` frontmatter 失败：{err}"))
+        PromptAssetError::InvalidInput(format!("解析 `{PROFILE_FILENAME}` frontmatter 失败：{err}"))
     })?;
     Ok(Some(build_rule_from_parsed(
-        "profile.md".to_owned(),
+        PROFILE_FILENAME.to_owned(),
         AssetSource::UserGlobal,
         parsed.frontmatter,
         parsed.body,
@@ -168,9 +169,15 @@ pub fn save_profile(
         enabled: Some(input.enabled),
         ..AssetFrontmatter::default()
     };
-    write_markdown_asset(app_config_dir, "profile.md", "profile.md", &fm, &body)?;
+    write_markdown_asset(
+        app_config_dir,
+        PROFILE_FILENAME,
+        PROFILE_FILENAME,
+        &fm,
+        &body,
+    )?;
     Ok(build_rule_from_parsed(
-        "profile.md".to_owned(),
+        PROFILE_FILENAME.to_owned(),
         AssetSource::UserGlobal,
         fm,
         body,
@@ -182,7 +189,7 @@ pub fn clear_profile(app_config_dir: &Path) -> Result<bool, PromptAssetError> {
     let Some(safe_dir) = verify_existing_dir_no_create(app_config_dir, &[])? else {
         return Ok(false);
     };
-    remove_checked_file(&safe_dir.join("profile.md"), "profile.md")
+    remove_checked_file(&safe_dir.join(PROFILE_FILENAME), PROFILE_FILENAME)
 }
 
 /// 原子创建或覆写用户全局角色预设 `<app_config_dir>/presets/<id>.md`。
@@ -425,6 +432,12 @@ fn write_markdown_asset<T: Serialize>(
     body: &str,
 ) -> Result<(), PromptAssetError> {
     let doc = render_markdown_doc(frontmatter, body).map_err(PromptAssetError::Io)?;
+    if doc.len() > MAX_ASSET_FILE_READ_BYTES {
+        return Err(PromptAssetError::LimitExceeded(format!(
+            "资产文件 `{rel_path}` 大小 {} 字节超过单文件读取上限 {MAX_ASSET_FILE_READ_BYTES} 字节",
+            doc.len()
+        )));
+    }
     let dir = ensure_safe_asset_dir(target_dir)?;
     let path = dir.join(file_name);
     let _existed = probe_regular_non_link(&path, rel_path)?;
