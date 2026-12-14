@@ -88,6 +88,13 @@ impl Storage for GatedDeleteStorage {
     ) -> BoxFuture<'a, Result<Option<SessionRecord>, CoreError>> {
         self.inner.update_session_approval_mode(session_id, mode)
     }
+    fn update_session_preset<'a>(
+        &'a self,
+        session_id: &'a str,
+        preset_id: Option<&'a str>,
+    ) -> BoxFuture<'a, Result<Option<SessionRecord>, CoreError>> {
+        self.inner.update_session_preset(session_id, preset_id)
+    }
     fn delete_session<'a>(&'a self, session_id: &'a str) -> BoxFuture<'a, Result<bool, CoreError>> {
         let entered = Arc::clone(&self.entered);
         let release = Arc::clone(&self.release);
@@ -266,6 +273,7 @@ async fn deleting_slot_blocks_concurrent_send_duplicate_delete_and_ignores_cance
             model: Some(TEST_MODEL.into()),
             workspace_root: None,
             approval_mode: ApprovalMode::default(),
+            preset_id: None,
             created_at_ms: 100,
             updated_at_ms: 100,
         })
@@ -366,6 +374,7 @@ async fn toctou_delete_during_precheck_window_releases_running_slot_without_leak
             model: Some(TEST_MODEL.into()),
             workspace_root: None,
             approval_mode: ApprovalMode::default(),
+            preset_id: None,
             created_at_ms: 100,
             updated_at_ms: 100,
         })

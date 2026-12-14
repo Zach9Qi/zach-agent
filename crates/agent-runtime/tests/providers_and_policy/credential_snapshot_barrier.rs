@@ -34,6 +34,7 @@ async fn seed_two_turn_session(runtime: &ChatRuntime, sid: &str, model: &str) {
             model: Some(model.into()),
             workspace_root: None,
             approval_mode: agent_core::ApprovalMode::default(),
+            preset_id: None,
             created_at_ms: 1_000,
             updated_at_ms: 2_000,
         })

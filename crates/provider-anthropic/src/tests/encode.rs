@@ -3,7 +3,8 @@
 
 use agent_core::{
     ContentBlock, CoreError, ImageSource, Message, ModelRequest, ProtocolKind, ReasoningConfig,
-    ReasoningEffort, ReasoningOpaque, Role, ToolDefinition, ToolImageRef, ToolResultContent,
+    ReasoningEffort, ReasoningOpaque, Role, SystemPrompt, ToolDefinition, ToolImageRef,
+    ToolResultContent,
 };
 use serde_json::{Value, json};
 
@@ -34,7 +35,7 @@ fn tool(name: &str) -> ToolDefinition {
 fn multi_step_request(system: Option<&str>, tools: Vec<ToolDefinition>) -> ModelRequest {
     ModelRequest {
         model: "claude-sonnet-4-5".into(),
-        system: system.map(Into::into),
+        system: system.map(SystemPrompt::from_plain),
         messages: vec![
             Message {
                 role: Role::User,
@@ -144,7 +145,7 @@ fn enables_automatic_caching_with_one_stable_breakpoint() {
 fn encodes_full_request_filters_foreign_thinking_and_merges_adjacent_users() {
     let request = ModelRequest {
         model: "claude-sonnet-4-5-20250929".into(),
-        system: Some("你是桌面开发助手".into()),
+        system: Some(SystemPrompt::from_plain("你是桌面开发助手")),
         messages: vec![
             Message {
                 role: Role::User,
@@ -386,7 +387,7 @@ fn encodes_full_request_filters_foreign_thinking_and_merges_adjacent_users() {
 fn omits_empty_optional_fields_and_rejects_all_empty_messages() {
     let minimal = ModelRequest {
         model: "claude-sonnet-4-5".into(),
-        system: Some(String::new()),
+        system: Some(SystemPrompt::from_plain("")),
         messages: vec![Message {
             role: Role::User,
             content: vec![ContentBlock::Text {
@@ -780,4 +781,112 @@ fn fails_closed_on_unhydrated_tool_image_ref() {
         matches!(encode_request(&req), Err(CoreError::Internal { .. })),
         "未水化 ToolResultContent::ImageRef 必须 fail-closed 返回 CoreError::Internal"
     );
+}
+
+#[test]
+fn encodes_three_segment_system_prompt_breakpoints_and_enforces_four_breakpoint_budget() {
+    let make_req = |prompt: SystemPrompt, tools: Vec<ToolDefinition>| {
+        let mut req = multi_step_request(None, tools);
+        req.system = Some(prompt);
+        req
+    };
+
+    // 1. 三段均非空：输出 3 个 WireSystemBlock，仅前 2 块打 ephemeral，第 3 块省略 cache_control，
+    //    工具不重复打断点，顶层保留 ephemeral，总断点数 == 3 <= 3，且不发 prompt_cache_key。
+    let full = SystemPrompt {
+        static_blocks: vec!["L0-a".into(), "  ".into(), "L0-b".into()],
+        session_blocks: vec!["L1-preset".into(), "L2-rules".into()],
+        dynamic_tail: vec!["date: 2026-12-14".into(), "mode: auto_edit".into()],
+        cache_key: Some("sha256-ignored-on-anthropic".into()),
+    };
+    let body = encode_request(&make_req(full, vec![tool("read_file"), tool("grep")]))
+        .expect("三段请求编码应成功");
+    assert!(body.get("prompt_cache_key").is_none());
+    assert_eq!(body["cache_control"], json!({ "type": "ephemeral" }));
+    assert_eq!(
+        body["system"],
+        json!([
+            {
+                "type": "text",
+                "text": "L0-a\n\nL0-b",
+                "cache_control": { "type": "ephemeral" }
+            },
+            {
+                "type": "text",
+                "text": "L1-preset\n\nL2-rules",
+                "cache_control": { "type": "ephemeral" }
+            },
+            {
+                "type": "text",
+                "text": "date: 2026-12-14\n\nmode: auto_edit"
+            }
+        ])
+    );
+    for t in body["tools"].as_array().expect("tools 应为数组") {
+        assert!(
+            t.get("cache_control").is_none(),
+            "系统已含缓存断点时工具不得重复打断点"
+        );
+    }
+    assert_eq!(count_cache_controls(&body), 3);
+
+    // 2. 仅 dynamic_tail 非空（无系统缓存断点）且存在工具：
+    //    system 输出 1 块且无 cache_control，回退在最后一个工具打 ephemeral，总断点数 == 2。
+    let dynamic_only = SystemPrompt {
+        static_blocks: vec!["   ".into()],
+        session_blocks: Vec::new(),
+        dynamic_tail: vec!["date: 2026-12-14".into()],
+        cache_key: None,
+    };
+    let body = encode_request(&make_req(
+        dynamic_only,
+        vec![tool("read_file"), tool("list_dir")],
+    ))
+    .expect("仅 dynamic_tail 编码应成功");
+    assert_eq!(
+        body["system"],
+        json!([{
+            "type": "text",
+            "text": "date: 2026-12-14"
+        }])
+    );
+    let tools = body["tools"].as_array().expect("tools 应为数组");
+    assert!(tools[0].get("cache_control").is_none());
+    assert_eq!(tools[1]["cache_control"], json!({ "type": "ephemeral" }));
+    assert_eq!(count_cache_controls(&body), 2);
+
+    // 3. 仅 session_blocks + dynamic_tail：仅 session block 打断点，工具不打断点，总断点数 == 2。
+    let session_and_dynamic = SystemPrompt {
+        static_blocks: Vec::new(),
+        session_blocks: vec!["L1".into()],
+        dynamic_tail: vec!["L3".into()],
+        cache_key: None,
+    };
+    let body = encode_request(&make_req(session_and_dynamic, vec![tool("read_file")]))
+        .expect("session+dynamic 编码应成功");
+    assert_eq!(
+        body["system"],
+        json!([
+            { "type": "text", "text": "L1", "cache_control": { "type": "ephemeral" } },
+            { "type": "text", "text": "L3" }
+        ])
+    );
+    assert!(body["tools"][0].get("cache_control").is_none());
+    assert_eq!(count_cache_controls(&body), 2);
+
+    // 4. 三段全空白（即使带 cache_key）：省略 system，工具末尾回退打断点，总断点数 == 2。
+    let all_blank = SystemPrompt {
+        static_blocks: vec!["".into(), " \t ".into()],
+        session_blocks: vec!["\n".into()],
+        dynamic_tail: vec!["  ".into()],
+        cache_key: Some("k".into()),
+    };
+    let body = encode_request(&make_req(all_blank, vec![tool("read_file")]))
+        .expect("全空白 system 编码应成功");
+    assert!(body.get("system").is_none());
+    assert_eq!(
+        body["tools"][0]["cache_control"],
+        json!({ "type": "ephemeral" })
+    );
+    assert_eq!(count_cache_controls(&body), 2);
 }

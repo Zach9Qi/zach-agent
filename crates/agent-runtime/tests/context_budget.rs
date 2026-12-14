@@ -622,7 +622,7 @@ fn prepare_pruned_parallel_tool_context() -> (Vec<ToolDefinition>, PreparedConte
             session_id: "tri-proto".into(),
             protocol: ProtocolKind::AnthropicMessages,
             model: "claude-sonnet-4-5".into(),
-            system: Some("你是严谨的桌面助手".into()),
+            system: Some(agent_core::SystemPrompt::from_plain("你是严谨的桌面助手")),
             history: dirty_parallel_tool_history()
                 .into_iter()
                 .enumerate()

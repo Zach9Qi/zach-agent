@@ -2,7 +2,7 @@
 
 use agent_core::{
     ContentBlock, CoreError, Message, ModelRequest, ProtocolKind, ReasoningEffort, ReasoningOpaque,
-    Role, ToolResultContent,
+    Role, SystemPrompt, ToolResultContent,
 };
 use provider_common::{
     encode_image_url, render_tool_result_text, serialize_tool_use_arguments,
@@ -21,7 +21,9 @@ struct WireRequest<'a> {
     #[serde(skip_serializing_if = "Option::is_none")]
     previous_response_id: Option<&'a str>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    instructions: Option<&'a str>,
+    instructions: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    prompt_cache_key: Option<&'a str>,
     input: Vec<WireInputItem>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     tools: Vec<WireTool<'a>>,
@@ -351,7 +353,15 @@ pub(crate) fn encode_request(
         })
         .collect();
 
-    let instructions = request.system.as_deref().filter(|s| !s.is_empty());
+    let instructions = request
+        .system
+        .as_ref()
+        .map(SystemPrompt::flatten_text)
+        .filter(|s| !s.is_empty());
+    let prompt_cache_key = request
+        .system
+        .as_ref()
+        .and_then(SystemPrompt::normalized_cache_key);
 
     let (reasoning, include) = match request.reasoning.as_ref().map(|r| r.effort) {
         Some(effort) => (
@@ -370,6 +380,7 @@ pub(crate) fn encode_request(
         store,
         previous_response_id,
         instructions,
+        prompt_cache_key,
         input,
         tools,
         max_output_tokens: request.max_tokens,

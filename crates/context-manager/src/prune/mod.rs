@@ -6,7 +6,7 @@ mod truncate;
 #[cfg(test)]
 mod tests;
 
-use agent_core::{Message, ToolDefinition};
+use agent_core::{Message, SystemPrompt, ToolDefinition};
 
 use crate::estimate::{
     ImageTokenContext, estimate_message_tokens_for, estimate_messages_tokens_for,
@@ -34,7 +34,7 @@ pub(crate) struct HardTruncateResult {
 /// 对已经过协议清洗与第 1 层微裁剪的消息列表执行第 3 层两级硬裁剪与 UTF-8 安全截断兜底，并返回原首条消息保留状态。
 pub(crate) fn apply_hard_truncate_with_origin(
     cleaned: Vec<Message>,
-    system: Option<&str>,
+    system: Option<&SystemPrompt>,
     tools: &[ToolDefinition],
     input_budget: u64,
     img_ctx: Option<ImageTokenContext<'_>>,

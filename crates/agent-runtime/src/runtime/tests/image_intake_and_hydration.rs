@@ -204,6 +204,7 @@ async fn seed_hydration_session() -> (Arc<InMemoryStorage>, String) {
             model: None,
             workspace_root: None,
             approval_mode: Default::default(),
+            preset_id: None,
             created_at_ms: 1,
             updated_at_ms: 1,
         })
@@ -546,6 +547,7 @@ async fn image_hydration_hook_degrades_failed_user_attachment_with_local_1_based
             model: None,
             workspace_root: None,
             approval_mode: Default::default(),
+            preset_id: None,
             created_at_ms: 1,
             updated_at_ms: 1,
         })
@@ -661,6 +663,7 @@ async fn image_hydration_hook_handles_tool_image_refs_missing_corrupt_and_non_vi
             model: None,
             workspace_root: None,
             approval_mode: Default::default(),
+            preset_id: None,
             created_at_ms: 1,
             updated_at_ms: 1,
         })
@@ -922,6 +925,7 @@ async fn load_verified_attachment_validates_blob_ref_and_inline_sources() {
             model: None,
             workspace_root: None,
             approval_mode: Default::default(),
+            preset_id: None,
             created_at_ms: 1,
             updated_at_ms: 1,
         })
@@ -1059,6 +1063,7 @@ async fn decode_attachment_for_clipboard_handles_png_exif_jpeg_webp_and_gif_firs
             model: None,
             workspace_root: None,
             approval_mode: Default::default(),
+            preset_id: None,
             created_at_ms: 1,
             updated_at_ms: 1,
         })

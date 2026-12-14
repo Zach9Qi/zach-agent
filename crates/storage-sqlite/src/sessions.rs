@@ -7,22 +7,23 @@ use crate::attachment_cleanup::{current_grace_cutoff_ms, reclaim_unreferenced_bl
 use crate::attachments::BlobStorage;
 use crate::snapshots::map_session_row;
 
-const SESSION_SELECT_COLUMNS: &str =
-    "id, title, model, workspace_root, approval_mode, created_at_ms, updated_at_ms";
+pub(crate) const SESSION_SELECT_COLUMNS: &str =
+    "id, title, model, workspace_root, approval_mode, preset_id, created_at_ms, updated_at_ms";
 
 pub(crate) fn create_session_sync(
     conn: &Connection,
     session: &SessionRecord,
 ) -> Result<(), CoreError> {
     conn.execute(
-        "INSERT INTO sessions (id, title, model, workspace_root, approval_mode, created_at_ms, updated_at_ms)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+        "INSERT INTO sessions (id, title, model, workspace_root, approval_mode, preset_id, created_at_ms, updated_at_ms)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
         params![
             session.id,
             session.title,
             session.model,
             session.workspace_root,
             session.approval_mode.as_str(),
+            session.preset_id,
             session.created_at_ms,
             session.updated_at_ms,
         ],
@@ -204,6 +205,50 @@ pub(crate) fn update_session_approval_mode_sync(
         })?;
     tx.commit().map_err(|err| CoreError::Storage {
         message: format!("提交更新会话审批模式事务失败: {err}"),
+    })?;
+    Ok(updated)
+}
+
+pub(crate) fn update_session_preset_sync(
+    conn: &mut Connection,
+    session_id: &str,
+    preset_id: Option<&str>,
+) -> Result<Option<SessionRecord>, CoreError> {
+    let tx = conn
+        .transaction_with_behavior(TransactionBehavior::Immediate)
+        .map_err(|err| CoreError::Storage {
+            message: format!("开启更新会话预设事务失败: {err}"),
+        })?;
+    let affected = tx
+        .execute(
+            "UPDATE sessions SET preset_id = ?1 WHERE id = ?2",
+            params![preset_id, session_id],
+        )
+        .map_err(|err| CoreError::Storage {
+            message: format!("更新会话 `{session_id}` 预设失败: {err}"),
+        })?;
+    if affected == 0 {
+        tx.commit().map_err(|err| CoreError::Storage {
+            message: format!("提交更新会话预设事务失败: {err}"),
+        })?;
+        return Ok(None);
+    }
+    let updated = tx
+        .query_row(
+            &format!(
+                "SELECT {SESSION_SELECT_COLUMNS}
+                 FROM sessions
+                 WHERE id = ?1"
+            ),
+            params![session_id],
+            map_session_row,
+        )
+        .optional()
+        .map_err(|err| CoreError::Storage {
+            message: format!("查询更新预设后的会话 `{session_id}` 失败: {err}"),
+        })?;
+    tx.commit().map_err(|err| CoreError::Storage {
+        message: format!("提交更新会话预设事务失败: {err}"),
     })?;
     Ok(updated)
 }

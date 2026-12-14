@@ -48,19 +48,19 @@ pub use ir::{
     PartialUsage, PathAccessKind, ProtocolKind, ReasoningConfig, ReasoningEffort, ReasoningOpaque,
     RememberOption, RememberPayload, RememberScope, Role, RunOutcome, RunResult,
     STAGED_ATTACHMENT_GRACE_MS, SessionAttachmentRecord, SessionRecord, ShellKind, StopReason,
-    StoredMessage, StreamBlockDelta, StreamBlockKind, TokenUsage, ToolDefinition, ToolImageRef,
-    ToolOutput, ToolOutputChannel, ToolOutputDelta, ToolResultContent, TraceEntry, TraceStepStatus,
-    TraceToolRecord, TraceToolStatus, TurnOutcomeRecord, UNIVERSAL_REASONING_EFFORTS,
-    ValidatedAttachment, build_user_message_with_attachment_records, check_image_pixel_bounds,
-    compute_outbound_image_dimensions, decode_base64_strict, encode_base64, inspect_image_bytes,
-    is_valid_sha256_hex, message_contains_inline_base64, outbound_image_max_edge,
-    scale_dimensions_to_max_edge, tool_output_contains_inline_base64,
+    StoredMessage, StreamBlockDelta, StreamBlockKind, SystemPrompt, TokenUsage, ToolDefinition,
+    ToolImageRef, ToolOutput, ToolOutputChannel, ToolOutputDelta, ToolResultContent, TraceEntry,
+    TraceStepStatus, TraceToolRecord, TraceToolStatus, TurnOutcomeRecord,
+    UNIVERSAL_REASONING_EFFORTS, ValidatedAttachment, build_user_message_with_attachment_records,
+    check_image_pixel_bounds, compute_outbound_image_dimensions, decode_base64_strict,
+    encode_base64, inspect_image_bytes, is_valid_sha256_hex, message_contains_inline_base64,
+    outbound_image_max_edge, scale_dimensions_to_max_edge, tool_output_contains_inline_base64,
     validate_new_attachment_with_limit, validate_new_tool_attachment, validate_new_user_attachment,
     validate_no_inline_base64_messages, validate_no_inline_base64_traces,
     validate_user_attachment_inputs,
 };
 pub use model_id::{DEFAULT_API_PATH_PREFIX, MAX_MODEL_ID_CHARS, normalize_model_id};
-pub use records::{UserAttachmentInput, sum_recorded_cost_micro_usd};
+pub use records::{UserAttachmentInput, sum_recorded_cost_micro_usd, validate_optional_preset_id};
 pub use runtime::{
     AgentRuntime, CompactionExecutionOutcome, CompactionRunEnv, NoopStorage, PassThroughContext,
     TurnRequest, duration_to_ms, is_first_token_event, now_unix_ms, run_compaction,

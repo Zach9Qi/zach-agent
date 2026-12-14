@@ -62,6 +62,7 @@ async fn seed_session(runtime: &ChatRuntime, session_id: &str, workspace_root: O
             model: Some("claude-sonnet-4-5".to_owned()),
             workspace_root: ws,
             approval_mode: agent_core::ApprovalMode::default(),
+            preset_id: None,
             created_at_ms: now,
             updated_at_ms: now,
         })

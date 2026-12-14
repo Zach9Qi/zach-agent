@@ -177,6 +177,7 @@ fn project_session_detail_excludes_tool_results_opaque_and_all_secret_patterns()
         created_at_ms: 1000,
         updated_at_ms: 2000,
         approval_mode: Default::default(),
+        preset_id: None,
     };
     let detail = project_session_detail(session, &redact_check_messages(), &[], &[], false);
     assert_eq!(detail.messages.len(), 5);
@@ -389,6 +390,7 @@ fn project_session_detail_merges_steps_traces_costs_and_redacts_errors() {
         created_at_ms: 1_733_200_000_000,
         updated_at_ms: 1_733_200_100_000,
         approval_mode: Default::default(),
+        preset_id: None,
     };
     let secret_args = json!({ "cmd": "env", "api_key": "sk-ant-api03-GOLDENSECRET01" });
     let messages = sample_multi_tool_messages(&secret_args);
@@ -584,6 +586,7 @@ fn project_session_detail_projects_user_image_refs_directly_from_messages() {
         created_at_ms: 1000,
         updated_at_ms: 3000,
         approval_mode: Default::default(),
+        preset_id: None,
     };
     let expected_sha = "a".repeat(64);
     let messages = vec![

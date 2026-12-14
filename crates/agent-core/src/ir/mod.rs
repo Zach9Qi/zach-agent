@@ -305,7 +305,7 @@ pub struct ToolDefinition {
 pub struct ModelRequest {
     pub model: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub system: Option<String>,
+    pub system: Option<SystemPrompt>,
     pub messages: Vec<Message>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub tools: Vec<ToolDefinition>,
@@ -435,11 +435,13 @@ mod approval;
 mod events;
 mod image;
 mod image_outbound;
+mod system_prompt;
 
 pub use approval::*;
 pub use events::*;
 pub use image::*;
 pub use image_outbound::*;
+pub use system_prompt::*;
 
 /// 检查单条工具输出中是否仍残留内联 `ImageSource::Base64` 载荷。
 #[must_use]

@@ -1,6 +1,6 @@
 use agent_core::{
     ContentBlock, ContextInput, CoreError, ImageSource, Message, ProtocolKind, ReasoningOpaque,
-    Role, ToolDefinition, ToolResultContent,
+    Role, SystemPrompt, ToolDefinition, ToolResultContent,
 };
 use serde_json::json;
 
@@ -78,7 +78,7 @@ fn make_input(history: Vec<Message>, max_context_tokens: Option<u64>) -> Context
         session_id: "s1".into(),
         protocol: ProtocolKind::AnthropicMessages,
         model: "claude-sonnet-4-5".into(),
-        system: Some("保持简洁".into()),
+        system: Some(SystemPrompt::from_plain("保持简洁")),
         history: stored_history(history),
         tools: Vec::new(),
         latest_compaction: None,
@@ -116,7 +116,7 @@ fn empty_or_no_valid_user_history_returns_empty_messages() {
         .prepare_sync(make_input(vec![], Some(2000)))
         .expect("空历史合法");
     assert!(empty.messages.is_empty());
-    assert_eq!(empty.system.as_deref(), Some("保持简洁"));
+    assert_eq!(empty.system, Some(SystemPrompt::from_plain("保持简洁")));
 
     let no_user = plugin
         .prepare_sync(make_input(
@@ -192,8 +192,9 @@ fn level1_drops_oldest_complete_user_turns_preserving_order() {
         user_msg("第三轮最新问题"),
     ];
 
-    let t23_tokens = estimate_request_tokens(Some("保持简洁"), &[], &history[2..]);
-    let all_tokens = estimate_request_tokens(Some("保持简洁"), &[], &history);
+    let concise = SystemPrompt::from_plain("保持简洁");
+    let t23_tokens = estimate_request_tokens(Some(&concise), &[], &history[2..]);
+    let all_tokens = estimate_request_tokens(Some(&concise), &[], &history);
     assert!(all_tokens > t23_tokens);
     let target_window = (t23_tokens.saturating_mul(4) / 3).saturating_add(16);
     assert!(target_window * 3 / 4 < all_tokens);
@@ -202,7 +203,7 @@ fn level1_drops_oldest_complete_user_turns_preserving_order() {
         .prepare_sync(make_input(history.clone(), Some(target_window)))
         .expect("多轮裁剪成功");
 
-    assert_eq!(prepared.system.as_deref(), Some("保持简洁"));
+    assert_eq!(prepared.system, Some(concise));
     assert_eq!(prepared.messages, history[2..].to_vec());
     assert!(prepared.telemetry.applied_hard_truncate);
 }
@@ -237,8 +238,9 @@ fn level2_pins_anchor_user_and_drops_oldest_atomic_parallel_tool_groups() {
     ];
 
     let expected_kept = vec![anchor.clone(), g2_asst, g2_res_a, g2_res_b];
-    let kept_tokens = estimate_request_tokens(Some("保持简洁"), &[], &expected_kept);
-    let all_tokens = estimate_request_tokens(Some("保持简洁"), &[], &history);
+    let concise = SystemPrompt::from_plain("保持简洁");
+    let kept_tokens = estimate_request_tokens(Some(&concise), &[], &expected_kept);
+    let all_tokens = estimate_request_tokens(Some(&concise), &[], &history);
     let window = (kept_tokens.saturating_mul(4) / 3).saturating_add(20);
     assert!(window * 3 / 4 < all_tokens);
 
@@ -275,7 +277,8 @@ fn stage4_truncates_oversized_tool_result_utf8_safely_with_cjk_and_emoji() {
     assert!(
         truncated.ends_with(TRUNCATION_NOTICE) || truncated.ends_with(COMPACT_TRUNCATION_NOTICE)
     );
-    let final_tokens = estimate_request_tokens(Some("保持简洁"), &[], &prepared.messages);
+    let concise = SystemPrompt::from_plain("保持简洁");
+    let final_tokens = estimate_request_tokens(Some(&concise), &[], &prepared.messages);
     assert!(
         final_tokens <= 300,
         "400 窗口 25% 预留后输入预算为 300，实际={final_tokens}"
@@ -448,7 +451,8 @@ fn water_filling_keeps_short_tool_result_intact_and_truncates_only_large_one() {
     assert!(
         truncated.ends_with(TRUNCATION_NOTICE) || truncated.ends_with(COMPACT_TRUNCATION_NOTICE)
     );
-    assert!(estimate_request_tokens(Some("保持简洁"), &[], &prepared.messages) <= 375);
+    let concise = SystemPrompt::from_plain("保持简洁");
+    assert!(estimate_request_tokens(Some(&concise), &[], &prepared.messages) <= 375);
 }
 
 #[test]

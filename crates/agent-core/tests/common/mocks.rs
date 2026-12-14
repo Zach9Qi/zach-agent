@@ -15,8 +15,9 @@ use agent_core::{
     FileSnapshotRecord, Hook, Message, ModelProvider, ModelRequest, ModelStream, ModelStreamEvent,
     NewAttachment, PartialUsage, PreparedContext, ProtocolKind, RememberOption, Role,
     SessionAttachmentRecord, SessionRecord, StopReason, Storage, StoredMessage, StreamBlockDelta,
-    StreamBlockKind, Tool, ToolCallContext, ToolDefinition, ToolHookDecision, ToolOutput,
-    ToolProgress, ToolResultContent, TraceEntry, TurnOutcomeRecord, inspect_image_bytes,
+    StreamBlockKind, SystemPrompt, Tool, ToolCallContext, ToolDefinition, ToolHookDecision,
+    ToolOutput, ToolProgress, ToolResultContent, TraceEntry, TurnOutcomeRecord,
+    inspect_image_bytes, validate_optional_preset_id,
 };
 use futures_core::Stream;
 use serde_json::json;
@@ -723,6 +724,27 @@ impl Storage for RecordingStorage {
         })
     }
 
+    fn update_session_preset<'a>(
+        &'a self,
+        session_id: &'a str,
+        preset_id: Option<&'a str>,
+    ) -> BoxFuture<'a, Result<Option<SessionRecord>, CoreError>> {
+        Box::pin(async move {
+            if session_id.trim().is_empty() {
+                return Err(CoreError::InvalidInput {
+                    message: "session_id 不能为空".into(),
+                });
+            }
+            validate_optional_preset_id(preset_id)?;
+            let mut guard = self.sessions.lock().expect("storage sessions lock");
+            let Some(record) = guard.get_mut(session_id) else {
+                return Ok(None);
+            };
+            record.preset_id = preset_id.map(str::to_owned);
+            Ok(Some(record.clone()))
+        })
+    }
+
     fn delete_session<'a>(&'a self, session_id: &'a str) -> BoxFuture<'a, Result<bool, CoreError>> {
         Box::pin(async move {
             if session_id.trim().is_empty() {
@@ -909,7 +931,7 @@ impl Storage for RecordingStorage {
 
 pub struct RecordingContext {
     inputs: Mutex<Vec<ContextInput>>,
-    override_system: Option<String>,
+    override_system: Option<SystemPrompt>,
     tag_prefix: Option<String>,
     fail_error: Option<CoreError>,
 }
@@ -918,7 +940,7 @@ impl RecordingContext {
     pub fn new(override_system: Option<&str>, tag_prefix: Option<&str>) -> Arc<Self> {
         Arc::new(Self {
             inputs: Mutex::new(Vec::new()),
-            override_system: override_system.map(str::to_owned),
+            override_system: override_system.map(SystemPrompt::from_plain),
             tag_prefix: tag_prefix.map(str::to_owned),
             fail_error: None,
         })
@@ -1061,7 +1083,7 @@ impl Hook for MutatingHook {
             return Box::pin(std::future::ready(Err(err.clone())));
         }
         if let Some(sys) = &self.append_system {
-            request.system = Some(sys.clone());
+            request.system = Some(SystemPrompt::from_plain(sys.clone()));
         }
         Box::pin(std::future::ready(Ok(())))
     }

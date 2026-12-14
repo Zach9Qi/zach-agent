@@ -3,7 +3,8 @@
 
 use agent_core::{
     ContentBlock, CoreError, ImageSource, Message, ModelRequest, ProtocolKind, ReasoningConfig,
-    ReasoningEffort, ReasoningOpaque, Role, ToolDefinition, ToolImageRef, ToolResultContent,
+    ReasoningEffort, ReasoningOpaque, Role, SystemPrompt, ToolDefinition, ToolImageRef,
+    ToolResultContent,
 };
 use serde_json::{Value, json};
 
@@ -14,7 +15,7 @@ use crate::OpenAiResponsesConfig;
 fn encodes_stateless_request_with_reasoning_roundtrip_foreign_filtering_and_tool_degradation() {
     let request = ModelRequest {
         model: "o4-mini-2025-04-16".into(),
-        system: Some("你是桌面开发助手".into()),
+        system: Some(SystemPrompt::from_plain("你是桌面开发助手")),
         messages: vec![
             Message {
                 role: Role::User,
@@ -342,7 +343,7 @@ fn encodes_stateless_request_with_reasoning_roundtrip_foreign_filtering_and_tool
 fn supports_stateful_mode_previous_response_id_and_item_id_only_reasoning() {
     let request = ModelRequest {
         model: "o4-mini".into(),
-        system: Some(String::new()),
+        system: Some(SystemPrompt::from_plain("")),
         messages: vec![
             Message {
                 role: Role::User,
@@ -537,7 +538,7 @@ fn validates_preconditions_and_filters_role_mismatched_blocks() {
 
     // 6. 仅含 system 与过滤后全空消息时返回 InvalidInput
     let mut all_empty = base.clone();
-    all_empty.system = Some("仅系统提示".into());
+    all_empty.system = Some(SystemPrompt::from_plain("仅系统提示"));
     all_empty.messages = vec![
         Message {
             role: Role::User,
@@ -791,4 +792,75 @@ fn fails_closed_on_unhydrated_tool_image_ref() {
         matches!(encode_request(&req, &cfg), Err(CoreError::Internal { .. })),
         "未水化 ToolResultContent::ImageRef 必须 fail-closed 返回 CoreError::Internal"
     );
+}
+
+#[test]
+fn encodes_three_segment_system_prompt_instructions_and_prompt_cache_key() {
+    let cfg = OpenAiResponsesConfig::default();
+    let base_msg = vec![Message {
+        role: Role::User,
+        content: vec![ContentBlock::Text { text: "hi".into() }],
+    }];
+
+    // 1. 三段（含空白块）确定性拼接为 instructions，非空白 cache_key 写入顶层 prompt_cache_key
+    let req = ModelRequest {
+        model: "gpt-5".into(),
+        system: Some(SystemPrompt {
+            static_blocks: vec!["L0".into(), "  ".into()],
+            session_blocks: vec!["".into(), "L1".into(), "L2".into()],
+            dynamic_tail: vec!["L3".into()],
+            cache_key: Some("  preset-code-ws-abc  ".into()),
+        }),
+        messages: base_msg.clone(),
+        tools: vec![],
+        max_tokens: None,
+        temperature: None,
+        stop_sequences: vec![],
+        reasoning: None,
+    };
+    let body = encode_request(&req, &cfg).expect("三段请求编码应成功");
+    assert_eq!(body["instructions"], "L0\n\nL1\n\nL2\n\nL3");
+    assert_eq!(body["prompt_cache_key"], "preset-code-ws-abc");
+
+    // 2. cache_key 为空或纯空白时省略 prompt_cache_key
+    for blank_key in [None, Some(String::new()), Some("   \t ".into())] {
+        let req_blank_key = ModelRequest {
+            model: "gpt-5".into(),
+            system: Some(SystemPrompt {
+                static_blocks: vec!["L0".into()],
+                session_blocks: Vec::new(),
+                dynamic_tail: Vec::new(),
+                cache_key: blank_key,
+            }),
+            messages: base_msg.clone(),
+            tools: vec![],
+            max_tokens: None,
+            temperature: None,
+            stop_sequences: vec![],
+            reasoning: None,
+        };
+        let body = encode_request(&req_blank_key, &cfg).expect("空白 cache_key 应正常编码");
+        assert_eq!(body["instructions"], "L0");
+        assert!(body.get("prompt_cache_key").is_none());
+    }
+
+    // 3. 三段全空白时省略 instructions，若带非空 cache_key 仍保留顶层 prompt_cache_key
+    let req_key_only = ModelRequest {
+        model: "gpt-5".into(),
+        system: Some(SystemPrompt {
+            static_blocks: vec![" ".into()],
+            session_blocks: Vec::new(),
+            dynamic_tail: Vec::new(),
+            cache_key: Some("route-only".into()),
+        }),
+        messages: base_msg,
+        tools: vec![],
+        max_tokens: None,
+        temperature: None,
+        stop_sequences: vec![],
+        reasoning: None,
+    };
+    let body = encode_request(&req_key_only, &cfg).expect("仅 cache_key 编码应成功");
+    assert!(body.get("instructions").is_none());
+    assert_eq!(body["prompt_cache_key"], "route-only");
 }

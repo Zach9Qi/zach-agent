@@ -359,6 +359,7 @@ async fn set_session_approval_mode_and_slot_exclusion_behavior() {
             model: None,
             workspace_root: None,
             approval_mode: ApprovalMode::AutoEdit,
+            preset_id: None,
             created_at_ms: 1000,
             updated_at_ms: 2000,
         })
