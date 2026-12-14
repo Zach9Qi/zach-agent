@@ -21,7 +21,7 @@ import {
   EMPTY_COMPOSER_DRAFT,
   extractSlashQuery,
   isUnknownSingleSegmentSlash,
-  materializePlainTemplateDraft,
+  materializePlainSlashDraft,
   plainDraft,
   resolveComposerSubmission,
   updateDraftTemplateArg,
@@ -451,12 +451,79 @@ describe("T-160 三分组菜单筛选、单遍模板展开与 /skill:<slug> 校�
     });
     expect(
       resolveComposerSubmission(
-        materializePlainTemplateDraft(plainDraft("/ws-review 检查鉴权"), SAMPLE_TEMPLATES),
-        assets,
+        materializePlainSlashDraft(plainDraft("/ws-review 检查鉴权"), assets),
       ),
     ).toEqual({
       kind: "message",
       content: "审查：检查鉴权",
+    });
+
+    // 含行内 image_ref 胶囊的普通态模板草稿与大小写异构 /skill:<slug> 同样在提交前实体化归一
+    const imgAttachment = {
+      id: "att-1",
+      fileName: "a.png",
+      mediaType: "image/png" as const,
+      byteSize: 4,
+      width: 10,
+      height: 10,
+      previewUrl: "data:image/png;base64,AA==",
+      base64Data: "AA==",
+      source: "inline" as const,
+    };
+    const imageTemplateDraft = materializePlainSlashDraft(
+      {
+        commandId: null,
+        text: "/ws-review 图 1",
+        segments: [
+          { kind: "text", text: "/ws-review " },
+          { kind: "image_ref", attachmentId: "att-1" },
+        ],
+        attachments: [imgAttachment],
+      },
+      assets,
+    );
+    expect(resolveComposerSubmission(imageTemplateDraft)).toEqual({
+      kind: "message",
+      content: "审查：图 1",
+    });
+    expect(imageTemplateDraft.attachments).toHaveLength(1);
+
+    const mixedCaseAssets = {
+      ...assets,
+      skills: [
+        {
+          id: "CodeReview",
+          name: "CodeReview",
+          displayName: "CodeReview",
+          description: "代码审查",
+          scope: "global" as const,
+          readonly: true,
+          sourcePath: "skills/CodeReview/SKILL.md",
+          domains: [],
+          invocation: "manual_only" as const,
+          requiredTools: [],
+          missingTools: [],
+          contextMode: "inline" as const,
+        },
+      ],
+    };
+    expect(
+      resolveComposerSubmission(
+        materializePlainSlashDraft(plainDraft("/skill:codereview 请看"), mixedCaseAssets),
+      ),
+    ).toEqual({
+      kind: "message",
+      content: "请看",
+      explicitSkills: ["CodeReview"],
+    });
+    expect(
+      resolveComposerSubmission(
+        materializePlainSlashDraft(plainDraft("/skill:codereview"), mixedCaseAssets),
+      ),
+    ).toEqual({
+      kind: "message",
+      content: "/skill:CodeReview",
+      explicitSkills: ["CodeReview"],
     });
   });
 });

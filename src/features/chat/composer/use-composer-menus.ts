@@ -104,7 +104,10 @@ export function useComposerMenus({
   const imageMenuId = useId();
 
   const [dismissedMenuKey, setDismissedMenuKey] = useState<string | null>(null);
-  const [highlightedKey, setHighlightedKey] = useState<string | null>(null);
+  const [highlightState, setHighlightState] = useState<{
+    readonly menuKey: string;
+    readonly itemKey: string;
+  } | null>(null);
   const [dismissedImageMenuKey, setDismissedImageMenuKey] = useState<string | null>(null);
   const [highlightedImageId, setHighlightedImageId] = useState<string | null>(null);
 
@@ -163,6 +166,11 @@ export function useComposerMenus({
   );
   const menuItems = menuData.items;
   const menuGroups = menuData.groups;
+
+  const highlightedKey =
+    currentMenuKey !== null && highlightState?.menuKey === currentMenuKey
+      ? highlightState.itemKey
+      : null;
 
   const highlightedIndex = useMemo(() => {
     if (!menuOpen || menuItems.length === 0) return -1;
@@ -243,7 +251,7 @@ export function useComposerMenus({
 
   function activateSlashMenuItem(item: SlashMenuItem) {
     setDismissedMenuKey(null);
-    setHighlightedKey(null);
+    setHighlightState(null);
     setDismissedImageMenuKey(null);
     setHighlightedImageId(null);
     if (item.kind === "system") {
@@ -258,7 +266,7 @@ export function useComposerMenus({
 
   function exitCommandMode() {
     setDismissedMenuKey(draft.text !== "" ? `${sessionKey}:${draft.text}` : null);
-    setHighlightedKey(null);
+    setHighlightState(null);
     onDraftChange(clearDraftCommand(draft));
     editorRef.current?.focus();
   }
@@ -354,8 +362,9 @@ export function useComposerMenus({
       const nav = resolveSlashMenuNavigation(event.key, menuItems, highlightedIndex);
       if (nav.handled) {
         event.preventDefault();
-        if (nav.targetIndex >= 0) {
-          setHighlightedKey(menuItems[nav.targetIndex]?.key ?? null);
+        if (nav.targetIndex >= 0 && currentMenuKey !== null) {
+          const itemKey = menuItems[nav.targetIndex]?.key ?? null;
+          setHighlightState(itemKey ? { menuKey: currentMenuKey, itemKey } : null);
         }
         return;
       }
@@ -413,7 +422,8 @@ export function useComposerMenus({
         const exactCommand = findExactSlashCommand(draft.text);
         const isExactCommandHighlighted =
           exactCommand !== null &&
-          (highlightedItem === null ||
+          (highlightedKey === null ||
+            highlightedItem === null ||
             (highlightedItem.kind === "system" && highlightedItem.commandId === exactCommand.id));
         if (isExactCommandHighlighted) {
           onSubmitDraft();
@@ -445,8 +455,8 @@ export function useComposerMenus({
       highlightedIndex,
       onHighlight: (index: number) => {
         const item = menuItems[index];
-        if (item && !item.disabled) {
-          setHighlightedKey(item.key);
+        if (item && !item.disabled && currentMenuKey !== null) {
+          setHighlightState({ menuKey: currentMenuKey, itemKey: item.key });
         }
       },
       onSelect: activateSlashMenuItem,

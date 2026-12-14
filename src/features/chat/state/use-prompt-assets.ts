@@ -58,20 +58,19 @@ export function usePromptAssets({
     skills: EMPTY_SKILLS,
   });
 
-  const wasActiveRef = useRef(active);
   const loadSeqRef = useRef(0);
   const loadedContextKeyRef = useRef<string | null>(null);
 
   useEffect(() => {
-    const becameActive = !wasActiveRef.current && active;
-    wasActiveRef.current = active;
-    if (!isDesktop || !active) return;
-
-    const contextKey = `${sessionKey}|${workspaceRoot ?? ""}|${trustSignature}`;
-    if (!becameActive && loadedContextKeyRef.current === contextKey) {
+    if (!isDesktop || !active) {
+      loadedContextKeyRef.current = null;
       return;
     }
-    loadedContextKeyRef.current = contextKey;
+
+    const contextKey = `${sessionKey}|${workspaceRoot ?? ""}|${trustSignature}`;
+    if (loadedContextKeyRef.current === contextKey) {
+      return;
+    }
 
     let cancelled = false;
     const seq = ++loadSeqRef.current;
@@ -80,6 +79,7 @@ export function usePromptAssets({
     getPromptAssetsSnapshot(input).then(
       (snapshot) => {
         if (cancelled || loadSeqRef.current !== seq) return;
+        loadedContextKeyRef.current = contextKey;
         const templates = Array.isArray(snapshot?.templates)
           ? filterSafeTemplates(snapshot.templates)
           : [];
@@ -93,6 +93,7 @@ export function usePromptAssets({
       },
       () => {
         if (cancelled || loadSeqRef.current !== seq) return;
+        loadedContextKeyRef.current = null;
         setLoaded((prev) => ({
           workspaceRoot,
           trustSignature,

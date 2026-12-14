@@ -396,17 +396,22 @@ export function removePendingAttachmentFromDraft(
   };
 }
 
-/** 将普通态输入的精确/带参 `/<template>` 转为带模板快照的草稿，供直发兜底展开。 */
-export function materializePlainTemplateDraft(
+/** 将普通态输入的精确/带参 `/<template>` 或 `/skill:<slug>` 实体化为带完整快照与规范技能 ID 的提交草稿。 */
+export function materializePlainSlashDraft(
   draft: ComposerDraft,
-  templates?: readonly TemplateSummaryDto[],
+  assets?: SlashCommandAssets,
 ): ComposerDraft {
-  if (hasActiveComposerCommand(draft) || hasImageRefSegments(draft.segments)) {
+  if (hasActiveComposerCommand(draft)) {
     return draft;
   }
-  const parsed = parseSlashTarget(draft.text, templates ? { templates } : undefined, false);
-  if (parsed?.kind !== "template") return draft;
-  return draftForTemplate(parsed.template, parsed.rest, draft.attachments);
+  const parsed = parseSlashTarget(draft.text, assets, false);
+  if (parsed?.kind === "template") {
+    return draftForTemplate(parsed.template, parsed.rest, draft.attachments);
+  }
+  if (parsed?.kind === "skill") {
+    return draftForExplicitSkill(parsed.skillId, parsed.rest, draft.attachments);
+  }
+  return draft;
 }
 
 /**
@@ -520,9 +525,10 @@ export function resolveComposerSubmission(
   }
   if (target?.kind === "skill") {
     const rest = target.rest.trim();
+    const content = rest !== "" ? rest : hasAttachments ? "" : `/skill:${target.skillId}`;
     return {
       kind: "message",
-      content: rest !== "" ? rest : `/skill:${target.skillId}`,
+      content,
       explicitSkills: [target.skillId],
     };
   }

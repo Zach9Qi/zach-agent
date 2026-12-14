@@ -33,7 +33,7 @@ import { ImageRefMenu } from "./ImageRefMenu";
 import { PresetSwitcher } from "./PresetSwitcher";
 import {
   applyComposerSegmentsChange,
-  materializePlainTemplateDraft,
+  materializePlainSlashDraft,
   resolveComposerSubmission,
   updateDraftTemplateArg,
 } from "./slash-commands";
@@ -206,7 +206,10 @@ export function ChatComposer({
   function submitDraft() {
     if (!canSend) return;
     img.clearAttachmentError();
-    const materialized = materializePlainTemplateDraft(draft, templates);
+    const materialized = materializePlainSlashDraft(draft, {
+      ...(templates ? { templates } : {}),
+      ...(skills ? { skills } : {}),
+    });
     if (materialized !== draft) {
       conversation.onSend(materialized);
     } else {

@@ -1,6 +1,6 @@
 import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { useState } from "react";
+import { StrictMode, useState } from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import type * as PromptsServiceModule from "@/services/prompts";
@@ -150,11 +150,13 @@ function makePolicy(trust?: "trusted" | "untrusted"): SecurityPolicyDto {
 function ControlledPromptsWorkspace({
   sessionKey = "sess-1",
   workspaceRoot = "/repo/app",
+  messages = SAMPLE_MESSAGES,
   securityPolicy,
   onSend = vi.fn(),
 }: {
   sessionKey?: string;
   workspaceRoot?: string | null;
+  messages?: ChatMessage[];
   securityPolicy?: SecurityPolicyDto;
   onSend?: (draft: ComposerDraft, resolved: ReturnType<typeof resolveComposerSubmission>) => void;
 }) {
@@ -171,7 +173,7 @@ function ControlledPromptsWorkspace({
         ...(securityPolicy ? { securityPolicy } : {}),
       }}
       conversation={{
-        messages: SAMPLE_MESSAGES,
+        messages,
         draft,
         isStreaming: false,
         error: null,
@@ -397,7 +399,8 @@ describe("ChatWorkspace / 三分组菜单、模板参数展开与显式技能调
     expect(onSend).toHaveBeenLastCalledWith(
       {
         commandId: null,
-        text: "/skill:custom-ops",
+        text: "",
+        explicitSkills: ["custom-ops"],
       },
       {
         kind: "message",
@@ -405,5 +408,41 @@ describe("ChatWorkspace / 三分组菜单、模板参数展开与显式技能调
         explicitSkills: ["custom-ops"],
       },
     );
+  });
+
+  it("StrictMode 首屏无工作区仍加载资产，禁用 /compact 不误触发同名候选", async () => {
+    const user = userEvent.setup({ delay: null });
+    const base = makeSnapshot();
+    getPromptAssetsSnapshotMock.mockResolvedValue({
+      ...base,
+      templates: [
+        ...base.templates,
+        {
+          id: "compact-summary",
+          title: "压缩摘要",
+          description: "compact 扩展模板",
+          scope: "global",
+          readonly: false,
+          sourcePath: "templates/compact-summary.md",
+          args: [],
+          body: "SUMMARY={{input}}",
+        },
+      ],
+    });
+    render(
+      <StrictMode>
+        <ControlledPromptsWorkspace sessionKey="new:0" workspaceRoot={null} messages={[]} />
+      </StrictMode>,
+    );
+    const editor = screen.getByRole("textbox", { name: "输入消息" });
+    await user.click(editor);
+    await user.type(editor, "/");
+    await waitFor(() =>
+      expect(screen.getByRole("option", { name: /\/translate/ })).toBeInTheDocument(),
+    );
+    expect(screen.getByRole("option", { name: /\/skill:manual-deploy/ })).toBeInTheDocument();
+    await user.type(editor, "compact");
+    await user.keyboard("{Enter}");
+    expect(screen.queryByRole("button", { name: "退出命令" })).toBeNull();
   });
 });
