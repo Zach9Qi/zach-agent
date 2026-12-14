@@ -13,9 +13,10 @@ use serde_json::json;
 use crate::dto::{
     ApprovalDecisionDto, ChatStreamEvent, IpcErrorCode, ResolveApprovalInput, RevokeTrustTargetDto,
     RevokeWorkspaceTrustInput, RunFinishedOutcomeDto, SaveSecurityPolicyInput,
-    SetSessionApprovalModeInput, TokenUsageDto,
+    SetSessionApprovalModeInput, SetWorkspaceContentTrustInput, TokenUsageDto,
+    WorkspaceContentTrustDto,
 };
-use crate::policy_config::DEFAULT_PROTECTED_PATHS;
+use crate::policy_config::{DEFAULT_PROTECTED_PATHS, load_policy_config_or_default};
 use crate::workspace::validate_and_canonicalize_workspace_root;
 
 use super::super::registry::{RunApprovalContext, RunTerminalGuard, StreamEmitter};
@@ -625,4 +626,117 @@ async fn concurrent_workspace_remember_cancel_never_clobbers_other_sessions_trus
     runtime.sessions.runs().release("s-c1", "run-c1");
     runtime.sessions.runs().release("s-c2", "run-c2");
     runtime.sessions.runs().release("s-c3", "run-c3");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn set_workspace_content_trust_reads_snapshot_inside_write_lock_barrier() {
+    let dir = TempTestDir::new("content-trust-write-lock-barrier");
+    let (canonical, _ext_dir, ctx) = make_workspace_context(&dir);
+    let runtime = Arc::new(build_test_runtime(
+        &dir,
+        Arc::new(MapCredentials::default()),
+    ));
+    let shell = ctx.shell_kind.unwrap();
+
+    let (cancel, broker) = runtime
+        .sessions
+        .runs()
+        .try_acquire("s-ct-lock", "run-ct-lock")
+        .unwrap();
+    runtime
+        .sessions
+        .runs()
+        .set_running_approval_context("s-ct-lock", "run-ct-lock", ctx);
+    let wait = broker.request_approval(
+        make_exec_request_with_remember("s-ct-lock", "call-ct-lock", shell),
+        cancel.token(),
+    );
+
+    // 先占住 policy_write_lock 并派发 set_workspace_content_trust，使其在锁外完成路径规范化并阻塞在写锁前；
+    // 随后在仍持有写锁时写入一条已有工具授权，再并发派发 resolve_approval(Workspace) 与 save_security_policy。
+    // 若 set_workspace_content_trust 在取锁前读取过过期快照，放锁后必定覆写丢失 pre_lock_tool 或并发写入项。
+    let gate = runtime.config.lock_policy_write().await;
+
+    let rt_trust = Arc::clone(&runtime);
+    let ws_for_trust = canonical.clone();
+    let t_trust = tokio::spawn(async move {
+        rt_trust
+            .set_workspace_content_trust(SetWorkspaceContentTrustInput {
+                workspace_root: ws_for_trust,
+                decision: WorkspaceContentTrustDto::Trusted,
+            })
+            .await
+    });
+    tokio::time::sleep(std::time::Duration::from_millis(30)).await;
+
+    let mut pre_policy = runtime.config.policy_snapshot();
+    pre_policy
+        .apply_remember_payload(
+            &canonical,
+            &RememberPayload::Tool {
+                tool_name: "pre_lock_tool".into(),
+            },
+        )
+        .unwrap();
+    runtime
+        .config
+        .persist_policy(&gate, pre_policy)
+        .await
+        .unwrap();
+
+    let rt_approve = Arc::clone(&runtime);
+    let t_approve = tokio::spawn(async move {
+        rt_approve
+            .resolve_approval(ResolveApprovalInput {
+                session_id: "s-ct-lock".into(),
+                run_id: "run-ct-lock".into(),
+                tool_use_id: "call-ct-lock".into(),
+                decision: ApprovalDecisionDto::ApproveAndRemember {
+                    option_id: "cmd_prefix:cargo_test".into(),
+                    scope: RememberScope::Workspace,
+                },
+            })
+            .await
+    });
+
+    let rt_save = Arc::clone(&runtime);
+    let t_save = tokio::spawn(async move {
+        rt_save
+            .save_security_policy(SaveSecurityPolicyInput {
+                default_mode: ApprovalMode::ReadOnly,
+                protected_paths: vec!["**/.env".into(), "**/*.barrier-secret".into()],
+            })
+            .await
+    });
+
+    tokio::task::yield_now().await;
+    drop(gate);
+
+    assert!(t_trust.await.unwrap().is_ok());
+    assert!(t_approve.await.unwrap().unwrap().resolved);
+    assert!(t_save.await.unwrap().is_ok());
+    assert_eq!(wait.await.unwrap(), ApprovalDecision::Approve);
+
+    let mem = runtime.get_security_policy();
+    let disk = load_policy_config_or_default(runtime.config.policy_path());
+    assert_eq!(mem.default_mode, ApprovalMode::ReadOnly);
+    assert_eq!(disk.default_mode, ApprovalMode::ReadOnly);
+    assert_eq!(disk.protected_paths, vec!["**/.env", "**/*.barrier-secret"]);
+    for entry in [
+        mem.workspace_trust
+            .get(&canonical)
+            .expect("内存策略缺少工作区条目"),
+        disk.find_workspace_trust(&canonical)
+            .expect("磁盘 policy.json 缺少工作区条目"),
+    ] {
+        assert_eq!(entry.content_trust, Some(WorkspaceContentTrustDto::Trusted));
+        assert_eq!(entry.allowed_tools, vec!["pre_lock_tool"]);
+        assert_eq!(entry.command_prefixes.len(), 1);
+        assert_eq!(
+            entry.command_prefixes[0].prefix,
+            vec!["cargo".to_owned(), "test".to_owned()]
+        );
+    }
+
+    runtime.sessions.runs().release("s-ct-lock", "run-ct-lock");
 }

@@ -679,3 +679,79 @@ async fn workspace_content_trust_validates_paths_merges_keys_and_never_relaxes_a
         .unwrap();
     assert!(revoked_all.workspace_trust.is_empty());
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn set_workspace_content_trust_and_save_security_policy_serialize_via_write_lock() {
+    let tmp = temp_dir("content-trust-concurrency");
+    let workspaces: Vec<(String, WorkspaceContentTrustDto)> = (0..8)
+        .map(|idx| {
+            let dir = tmp.workspace(&format!("ws-{idx}"));
+            let decision = if idx % 2 == 0 {
+                WorkspaceContentTrustDto::Trusted
+            } else {
+                WorkspaceContentTrustDto::Untrusted
+            };
+            (dir.to_string_lossy().into_owned(), decision)
+        })
+        .collect();
+
+    let creds = Arc::new(TestCredentialStore::with_driver(
+        "zach-agent-t150-concurrent-lock",
+        Arc::new(MemoryDriver::default()),
+    ));
+    let runtime = Arc::new(
+        ChatRuntime::with_components(tmp.config_dir(), creds, no_proxy_client())
+            .unwrap()
+            .with_policy_path(tmp.policy_path()),
+    );
+
+    let mut handles = Vec::new();
+    for (ws_root, decision) in workspaces.clone() {
+        let rt = Arc::clone(&runtime);
+        handles.push(tokio::spawn(async move {
+            rt.set_workspace_content_trust(SetWorkspaceContentTrustInput {
+                workspace_root: ws_root,
+                decision,
+            })
+            .await
+            .map(|_| ())
+        }));
+    }
+    for _ in 0..4 {
+        let rt = Arc::clone(&runtime);
+        handles.push(tokio::spawn(async move {
+            rt.save_security_policy(SaveSecurityPolicyInput {
+                default_mode: ApprovalMode::ReadOnly,
+                protected_paths: vec!["**/.env".into(), "**/*.concurrent-secret".into()],
+            })
+            .await
+            .map(|_| ())
+        }));
+    }
+
+    for handle in handles {
+        handle.await.unwrap().unwrap();
+    }
+
+    let mem_policy = runtime.get_security_policy();
+    let disk_policy = agent_runtime::load_policy_config_or_default(&tmp.policy_path());
+    assert_eq!(mem_policy.default_mode, ApprovalMode::ReadOnly);
+    assert_eq!(disk_policy.default_mode, ApprovalMode::ReadOnly);
+    assert_eq!(
+        disk_policy.protected_paths,
+        vec!["**/.env", "**/*.concurrent-secret"]
+    );
+    assert_eq!(mem_policy.workspace_trust.len(), workspaces.len());
+    assert_eq!(disk_policy.workspace_trust.len(), workspaces.len());
+
+    for (ws_root, expected_decision) in &workspaces {
+        let entry = disk_policy
+            .find_workspace_trust(ws_root)
+            .expect("并发写锁后不得丢失任何工作区的 contentTrust 条目");
+        assert_eq!(entry.content_trust, Some(*expected_decision));
+        assert_eq!(
+            disk_policy.is_workspace_content_trusted(ws_root),
+            *expected_decision == WorkspaceContentTrustDto::Trusted
+        );
+    }
+}

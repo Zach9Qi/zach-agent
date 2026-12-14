@@ -348,12 +348,29 @@ fn content_trust_merge_precedence_prune_preservation_and_targeted_revoke() {
     );
     assert!(cfg.workspace_trust.is_empty());
 
+    let tmp_mixed = std::env::temp_dir().join(format!("zach-pol-mixed-{}", std::process::id()));
+    let mixed_ext = tmp_mixed.join("shared");
+    fs::create_dir_all(&mixed_ext).unwrap();
+    let mixed_ext_str = strip_display_path(&mixed_ext)
+        .to_string_lossy()
+        .into_owned();
+    let expected_prefixes = vec![CommandPrefixRuleDto {
+        shell: ShellKind::Pwsh,
+        prefix: vec!["cargo".to_owned(), "test".to_owned()],
+    }];
+    let expected_extra_dirs = vec![WorkspaceExtraDirDto {
+        canonical_dir: mixed_ext_str,
+        access: PathAccessKind::Read,
+    }];
+    let expected_tools = vec!["custom_fetch".to_owned()];
+
     cfg.workspace_trust.insert(
         r"C:\Repo\Mixed".to_owned(),
         WorkspaceTrustEntryDto {
-            allowed_tools: vec!["custom_fetch".to_owned()],
+            command_prefixes: expected_prefixes.clone(),
+            extra_dirs: expected_extra_dirs.clone(),
+            allowed_tools: expected_tools.clone(),
             content_trust: Some(WorkspaceContentTrustDto::Trusted),
-            ..Default::default()
         },
     );
     assert!(
@@ -364,21 +381,53 @@ fn content_trust_merge_precedence_prune_preservation_and_targeted_revoke() {
         .find_workspace_trust(r"C:\Repo\Mixed")
         .expect("存在其余审批项时撤销 content_trust 应保留工作区键");
     assert_eq!(mixed.content_trust, None);
-    assert_eq!(mixed.allowed_tools, vec!["custom_fetch"]);
+    assert_eq!(mixed.command_prefixes, expected_prefixes);
+    assert_eq!(mixed.extra_dirs, expected_extra_dirs);
+    assert_eq!(mixed.allowed_tools, expected_tools);
+    assert!(
+        !cfg.is_workspace_content_trusted(r"C:\Repo\Mixed"),
+        "工作区已有审批项但 contentTrust 为 None 时必须 fail-closed 返回 false"
+    );
     assert!(
         !cfg.revoke_workspace_trust(r"C:\Repo\Mixed", &RevokeTrustTargetDto::ContentTrust)
             .unwrap(),
         "重复撤销已为空的 content_trust 应返回 false"
     );
 
-    // 5. All 清空全部 4 项（含 content_trust）。
+    // set_workspace_content_trust 切换 Trusted 与 Untrusted 时绝不得清空既有三类审批授权。
     assert!(
         cfg.set_workspace_content_trust(r"c:\repo\mixed", WorkspaceContentTrustDto::Trusted)
             .unwrap()
     );
+    assert!(cfg.is_workspace_content_trusted(r"C:\Repo\Mixed"));
+    let after_trusted = cfg.find_workspace_trust(r"C:\Repo\Mixed").unwrap();
+    assert_eq!(
+        after_trusted.content_trust,
+        Some(WorkspaceContentTrustDto::Trusted)
+    );
+    assert_eq!(after_trusted.command_prefixes, expected_prefixes);
+    assert_eq!(after_trusted.extra_dirs, expected_extra_dirs);
+    assert_eq!(after_trusted.allowed_tools, expected_tools);
+
+    assert!(
+        cfg.set_workspace_content_trust(r"C:\Repo\Mixed\", WorkspaceContentTrustDto::Untrusted)
+            .unwrap()
+    );
+    assert!(!cfg.is_workspace_content_trusted(r"C:\Repo\Mixed"));
+    let after_untrusted = cfg.find_workspace_trust(r"C:\Repo\Mixed").unwrap();
+    assert_eq!(
+        after_untrusted.content_trust,
+        Some(WorkspaceContentTrustDto::Untrusted)
+    );
+    assert_eq!(after_untrusted.command_prefixes, expected_prefixes);
+    assert_eq!(after_untrusted.extra_dirs, expected_extra_dirs);
+    assert_eq!(after_untrusted.allowed_tools, expected_tools);
+
+    // 5. All 清空全部 4 项（含 content_trust）。
     assert!(
         cfg.revoke_workspace_trust(r"C:\Repo\Mixed", &RevokeTrustTargetDto::All)
             .unwrap()
     );
     assert!(cfg.workspace_trust.is_empty());
+    let _ = fs::remove_dir_all(&tmp_mixed);
 }
