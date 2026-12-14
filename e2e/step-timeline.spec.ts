@@ -583,7 +583,7 @@ for (const scheme of DUAL_SCHEMES) {
         const dialog = page.getByRole("dialog");
         await expect(dialog.getByRole("heading", { name: title })).toBeVisible();
         await expect.poll(() => dialog.getByRole("img", { name: title }).evaluate((n) => (n as HTMLImageElement).naturalWidth)).toBe(1);
-        await dialog.getByRole("button", { name: "关闭", exact: true }).click();
+        await dialog.getByRole("button", { name: "关闭对话框", exact: true }).click();
         await expect(page.getByRole("dialog")).toHaveCount(0);
       };
 
