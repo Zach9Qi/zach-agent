@@ -107,7 +107,7 @@ fn parse_osc633_property(rest: &str) -> Option<Osc633Event> {
 /// 生成 128-bit（32 位小写十六进制）密码学随机标识（用于隔离临时初始化脚本目录名）。
 pub fn generate_nonce() -> Result<String, getrandom::Error> {
     let mut bytes = [0u8; 16];
-    getrandom::getrandom(&mut bytes)?;
+    getrandom::fill(&mut bytes)?;
     let mut hex = String::with_capacity(32);
     const HEX: &[u8; 16] = b"0123456789abcdef";
     for b in bytes {
