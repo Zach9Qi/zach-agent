@@ -5,8 +5,8 @@ use std::time::Duration;
 use agent_runtime::{
     ApprovalMode, AuthModeDto, ChatRuntime, ChatStreamEvent, CustomConnectionDto, IpcErrorCode,
     ProtocolKindDto, ProviderPresetIdDto, ReasoningEffortDto, RunFinishedOutcomeDto,
-    SendMessageInput, SetActiveModelInput, SetMaxStepsInput, SetReasoningEffortInput,
-    SyncProviderModelsInput,
+    SendMessageInput, SetActiveModelInput, SetDefaultReasoningEffortInput, SetMaxStepsInput,
+    SetReasoningEffortInput, SyncProviderModelsInput,
 };
 use serde_json::{Value, json};
 use tokio::sync::Notify;
@@ -40,8 +40,6 @@ async fn reasoning_effort_max_output_tokens_and_cross_protocol_persistence_rules
             key,
         );
         input.max_output_tokens = max_out;
-        input.activate = Some(true);
-        input.preferred_model = Some("m1".into());
         input
     };
 
@@ -80,7 +78,7 @@ async fn reasoning_effort_max_output_tokens_and_cross_protocol_persistence_rules
         );
     }
 
-    // 2. 全局推理强度只写 settings.json（不碰 providers.json），拒绝 Off / Minimal。
+    // 2. 运行态推理强度仅改内存不写盘，默认推理强度只写 settings.json（不碰 providers.json），两者均拒绝 Off / Minimal。
     let providers_before = fs::read_to_string(tmp.providers_path()).unwrap();
     assert!(!tmp.settings_path().exists());
     let st = runtime
@@ -90,11 +88,18 @@ async fn reasoning_effort_max_output_tokens_and_cross_protocol_persistence_rules
         .await
         .unwrap();
     assert_eq!(st.reasoning_effort, Some(ReasoningEffortDto::XHigh));
+    assert!(!tmp.settings_path().exists());
     assert_eq!(
         fs::read_to_string(tmp.providers_path()).unwrap(),
         providers_before
     );
 
+    runtime
+        .set_default_reasoning_effort(SetDefaultReasoningEffortInput {
+            effort: Some(ReasoningEffortDto::High),
+        })
+        .await
+        .unwrap();
     let settings_before_invalid = fs::read_to_string(tmp.settings_path()).unwrap();
     for bad_effort in [ReasoningEffortDto::Off, ReasoningEffortDto::Minimal] {
         assert_eq!(
@@ -144,7 +149,7 @@ async fn reasoning_effort_max_output_tokens_and_cross_protocol_persistence_rules
         disk_before_sync
     );
 
-    let mut switch_in = custom_chat_profile_input(
+    let switch_in = custom_chat_profile_input(
         "p-switch",
         "协议切换测试",
         "https://chat.example.com".into(),
@@ -152,8 +157,6 @@ async fn reasoning_effort_max_output_tokens_and_cross_protocol_persistence_rules
         &[],
         Some("sk-switch-1"),
     );
-    switch_in.activate = Some(true);
-    switch_in.preferred_model = Some("m1".into());
     assert_eq!(
         runtime
             .save_provider_profile(switch_in)
@@ -175,7 +178,7 @@ async fn set_max_steps_enforces_bounds_and_isolates_settings_from_providers() {
     let tmp = temp_dir("t030-max-steps");
     let (runtime, _) = make_runtime(&tmp, "zach-agent-t030-steps");
 
-    let mut p1 = custom_anthropic_profile_input(
+    let p1 = custom_anthropic_profile_input(
         "p1",
         "Anthropic 1",
         "https://api.anthropic.com".into(),
@@ -184,11 +187,9 @@ async fn set_max_steps_enforces_bounds_and_isolates_settings_from_providers() {
         &[],
         Some("sk-ant-steps"),
     );
-    p1.activate = Some(true);
-    p1.preferred_model = Some("m1".into());
     runtime.save_provider_profile(p1).await.unwrap();
     runtime
-        .set_reasoning_effort(SetReasoningEffortInput { effort: None })
+        .set_default_reasoning_effort(SetDefaultReasoningEffortInput { effort: None })
         .await
         .unwrap();
 
@@ -229,7 +230,7 @@ async fn set_max_steps_enforces_bounds_and_isolates_settings_from_providers() {
             settings_json,
             json!({
                 "maxSteps": good_steps,
-                "reasoningEffort": null,
+                "defaultReasoningEffort": null,
                 "terminalShell": null,
                 "autoCompactEnabled": true,
                 "autoCompactThresholdPercent": 85
@@ -282,7 +283,7 @@ async fn send_message_snapshots_effort_and_max_steps_across_mid_run_mutations() 
     .await;
 
     let runtime = make_echo_runtime(&tmp, "zach-agent-t030-snap");
-    let mut prof = custom_anthropic_profile_input(
+    let prof = custom_anthropic_profile_input(
         "ant-snap",
         "Anthropic 快照测试",
         snap_url,
@@ -291,8 +292,6 @@ async fn send_message_snapshots_effort_and_max_steps_across_mid_run_mutations() 
         &[],
         Some("sk-ant-snap-secret-999"),
     );
-    prof.activate = Some(true);
-    prof.preferred_model = Some("m1".into());
     runtime.save_provider_profile(prof).await.unwrap();
     runtime
         .set_reasoning_effort(SetReasoningEffortInput {
@@ -392,7 +391,7 @@ async fn send_message_applies_model_effort_and_runs_past_16_steps_when_unbounded
     let (url, recorded) = spawn_http_server(replies).await;
 
     let runtime = make_echo_runtime(&tmp, "zach-agent-t030-unbounded");
-    let mut prof = custom_anthropic_profile_input(
+    let prof = custom_anthropic_profile_input(
         "ant-snap",
         "Anthropic 快照测试",
         url,
@@ -401,8 +400,6 @@ async fn send_message_applies_model_effort_and_runs_past_16_steps_when_unbounded
         &[],
         Some("sk-ant-snap-secret-999"),
     );
-    prof.activate = Some(true);
-    prof.preferred_model = Some("m2".into());
     runtime.save_provider_profile(prof).await.unwrap();
     runtime
         .set_active_model(SetActiveModelInput {
@@ -503,7 +500,7 @@ async fn send_message_surfaces_redacted_provider_400_without_retry() {
     let (err_url, recorded) = spawn_http_server(vec![MockReply::error(400, err_body)]).await;
 
     let runtime = make_echo_runtime(&tmp, "zach-agent-t030-400");
-    let mut prof = custom_anthropic_profile_input(
+    let prof = custom_anthropic_profile_input(
         "ant-snap",
         "Anthropic 400 测试",
         err_url,
@@ -512,8 +509,6 @@ async fn send_message_surfaces_redacted_provider_400_without_retry() {
         &[],
         Some("sk-ant-snap-secret-999"),
     );
-    prof.activate = Some(true);
-    prof.preferred_model = Some("m2".into());
     runtime.save_provider_profile(prof).await.unwrap();
     runtime
         .set_reasoning_effort(SetReasoningEffortInput {

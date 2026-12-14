@@ -11,12 +11,13 @@ use std::fs;
 use std::path::Path;
 
 use runtime_dto::{
-    AuthModeDto, CustomConnectionDto, IpcError, ModelOverrideDto, ProtocolKindDto,
-    ProviderPresetIdDto, ProviderProfileDto,
+    AuthModeDto, CustomConnectionDto, DefaultModelModeDto, IpcError, ModelOverrideDto,
+    ProtocolKindDto, ProviderPresetIdDto, ProviderProfileDto,
 };
 use serde::{Deserialize, Serialize};
 
 use crate::config_store::{PROVIDERS_CONFIG_FILENAME, write_json_atomic};
+use crate::default_model::{sanitize_loaded_default_model, validate_default_model_in_store};
 use crate::model_catalog::resolve_models;
 use crate::model_overrides::{ModelOverrideConfig, validate_model_overrides};
 pub use crate::model_refs::{
@@ -204,6 +205,10 @@ impl ProviderProfileConfig {
 pub struct ProviderStoreConfig {
     pub active_profile_id: Option<String>,
     pub active_model: Option<String>,
+    #[serde(default)]
+    pub default_model_mode: DefaultModelModeDto,
+    #[serde(default)]
+    pub default_model: Option<ModelRefConfig>,
     #[serde(default)]
     pub favorite_models: Vec<ModelRefConfig>,
     #[serde(default)]
@@ -520,6 +525,11 @@ pub fn validate_provider_store_config(
         }
     };
 
+    let default_model = validate_default_model_in_store(
+        config.default_model_mode,
+        config.default_model.as_ref(),
+        &profiles,
+    )?;
     let favorite_models = converge_model_refs(&profiles, &config.favorite_models, None);
     let recent_models =
         converge_model_refs(&profiles, &config.recent_models, Some(MAX_RECENT_MODELS));
@@ -527,6 +537,8 @@ pub fn validate_provider_store_config(
     Ok(ProviderStoreConfig {
         active_profile_id,
         active_model,
+        default_model_mode: config.default_model_mode,
+        default_model,
         favorite_models,
         recent_models,
         profiles,
@@ -548,6 +560,7 @@ fn sanitize_loaded_store_bounds(store: &mut ProviderStoreConfig) {
             profile.max_output_tokens = None;
         }
     }
+    sanitize_loaded_default_model(store);
 }
 
 /// 从磁盘加载 `providers.json`；文件不存在、损坏、含旧形状/未知字段或不符合核心跨字段不变量时回退默认配置。

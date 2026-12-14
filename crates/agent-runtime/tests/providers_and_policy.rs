@@ -2,6 +2,7 @@
 
 mod config_isolation;
 mod credential_snapshot_barrier;
+mod default_model_and_thinking;
 mod effort_and_steps;
 mod favorites_and_recents;
 mod model_probe;

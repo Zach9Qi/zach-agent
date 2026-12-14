@@ -4,12 +4,12 @@ import type { AppInfo } from "../../types/ipc-app-info";
 import type { CancelRunInput, ChatMessageDto, CompactSessionInput, ContextStatusDto, CopyImageInput, ImageAttachmentInput, PickImageFilesInput, ReadImageFilesInput, RenameSessionInput, ResolveApprovalInput, RewindSessionInput, SaveImageAck, SaveImageInput, SessionAttachmentDto, SessionCompactionDto, SessionIdInput, SessionSummaryDto, SetSessionApprovalModeInput, SetSessionWorkspaceInput } from "../../types/ipc-chat";
 import type { Platform, RememberOption } from "../../types/ipc-common";
 import type { RevokeWorkspaceTrustInput, SaveSecurityPolicyInput } from "../../types/ipc-policy";
-import type { DeleteProviderProfileInput, RefreshProviderModelsInput, RuntimeStatusDto, SaveProviderProfileInput, SetActiveModelInput, SetCompactionSettingsInput, SetMaxStepsInput, SetModelFavoriteInput, SetReasoningEffortInput, SyncProviderModelsInput, TestProviderModelInput } from "../../types/ipc-provider";
+import type { DeleteProviderProfileInput, RefreshProviderModelsInput, RuntimeStatusDto, SaveProviderProfileInput, SetActiveModelInput, SetCompactionSettingsInput, SetDefaultModelPolicyInput, SetDefaultReasoningEffortInput, SetMaxStepsInput, SetModelFavoriteInput, SetReasoningEffortInput, SyncProviderModelsInput, TestProviderModelInput } from "../../types/ipc-provider";
 import type { SetTerminalShellInput, TerminalAttachInput, TerminalCloseInput, TerminalCreateInput, TerminalResizeInput, TerminalWriteInput } from "../../types/ipc-terminal";
 import { cloneDto, invalidInput, makeDefaultSecurityPolicy, makeDefaultStatus, makeDefaultTerminalShells } from "./defaults";
 import { handleRevokeWorkspaceTrust, handleSaveSecurityPolicy } from "./policy";
 import { applyRefreshedModels, handleRefreshProviderModels, handleSyncProviderModels, handleTestProviderModel } from "./provider-models";
-import { handleDeleteProviderProfile, handleSaveProviderProfile, handleSetActiveModel, handleSetCompactionSettings, handleSetMaxSteps, handleSetModelFavorite, handleSetReasoningEffort } from "./providers";
+import { handleApplyChatDefaults, handleDeleteProviderProfile, handleSaveProviderProfile, handleSetActiveModel, handleSetCompactionSettings, handleSetDefaultModelPolicy, handleSetDefaultReasoningEffort, handleSetMaxSteps, handleSetModelFavorite, handleSetReasoningEffort } from "./providers";
 import { concludeRun, handleSendMessage, sendEnvelope } from "./session-stream";
 import { handleCancelRun, handleCompactSession, handleDeleteSession, handleGetSessionDetail, handleListSessions, handlePreviewRewind, handleRenameSession, handleResolveApproval, handleRewindSession, handleSetSessionApprovalMode, handleSetSessionWorkspace } from "./sessions";
 import { createTerminalController } from "./terminal";
@@ -202,6 +202,15 @@ export function createTauriMockCore(config: TauriMockCoreConfig): TauriMockCore 
         return handleSetModelFavorite(ctx, args.input as SetModelFavoriteInput | undefined);
       case "set_reasoning_effort":
         return handleSetReasoningEffort(ctx, args.input as SetReasoningEffortInput | undefined);
+      case "set_default_model_policy":
+        return handleSetDefaultModelPolicy(ctx, args.input as SetDefaultModelPolicyInput | undefined);
+      case "set_default_reasoning_effort":
+        return handleSetDefaultReasoningEffort(
+          ctx,
+          args.input as SetDefaultReasoningEffortInput | undefined,
+        );
+      case "apply_chat_defaults":
+        return handleApplyChatDefaults(ctx);
       case "set_max_steps":
         return handleSetMaxSteps(ctx, args.input as SetMaxStepsInput | undefined);
       case "set_compaction_settings":

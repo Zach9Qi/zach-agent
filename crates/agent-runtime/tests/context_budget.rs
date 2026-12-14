@@ -170,12 +170,17 @@ async fn chat_runtime_resolves_and_injects_model_window_across_three_protocols()
                 custom_models: vec![model.into()],
                 api_key: Some(agent_core::SecretString::new("sk-test-key")),
                 clear_api_key: false,
-                activate: Some(true),
-                preferred_model: Some(model.into()),
                 model_overrides: Default::default(),
             })
             .await
             .expect("保存测试配置失败");
+        runtime
+            .set_active_model(agent_runtime::SetActiveModelInput {
+                profile_id: id.into(),
+                model: model.into(),
+            })
+            .await
+            .expect("切换测试模型失败");
 
         let (channel, events) = make_event_collector();
         let (_ack, handle) = runtime
@@ -254,8 +259,6 @@ async fn anthropic_max_tokens_aligns_context_input_and_wire_body_across_effort_a
             custom_models: vec!["claude-sonnet-4-5".into()],
             api_key: Some(agent_core::SecretString::new("sk-ant-ctx-max")),
             clear_api_key: false,
-            activate: Some(true),
-            preferred_model: Some("claude-sonnet-4-5".into()),
             model_overrides: Default::default(),
         })
         .await
@@ -325,8 +328,6 @@ async fn anthropic_max_tokens_aligns_context_input_and_wire_body_across_effort_a
             custom_models: vec!["claude-sonnet-4-5".into()],
             api_key: None,
             clear_api_key: false,
-            activate: Some(true),
-            preferred_model: Some("claude-sonnet-4-5".into()),
             model_overrides: Default::default(),
         })
         .await
@@ -424,8 +425,6 @@ async fn anthropic_model_override_max_output_precedence_and_window_clamp() {
             custom_models: vec!["claude-sonnet-4-5".into(), "claude-small-win".into()],
             api_key: Some(agent_core::SecretString::new("sk-ant-ov-max")),
             clear_api_key: false,
-            activate: Some(true),
-            preferred_model: Some("claude-sonnet-4-5".into()),
             model_overrides,
         })
         .await

@@ -104,12 +104,17 @@ async fn save_billing_profile(
             ],
             api_key: api_key.map(SecretString::new),
             clear_api_key: false,
-            activate: Some(true),
-            preferred_model: Some(preferred_model.to_owned()),
             model_overrides: overrides,
         })
         .await
         .expect("保存测试计费配置失败");
+    runtime
+        .set_active_model(agent_runtime::SetActiveModelInput {
+            profile_id: TEST_CUSTOM_PROFILE_ID.to_owned(),
+            model: preferred_model.to_owned(),
+        })
+        .await
+        .expect("激活测试计费模型失败");
 }
 
 async fn run_turn_and_collect(

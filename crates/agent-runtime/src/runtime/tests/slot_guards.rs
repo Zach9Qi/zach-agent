@@ -204,8 +204,6 @@ async fn configure_active_profile(runtime: &ChatRuntime) {
             custom_models: vec![],
             api_key: Some(SecretString::new("sk-ant-test-secret")),
             clear_api_key: false,
-            activate: Some(true),
-            preferred_model: Some("claude-sonnet-4-5".into()),
             model_overrides: Default::default(),
         })
         .await

@@ -20,6 +20,8 @@ export type CustomConnectionDto = {
   includeUsage?: boolean;
 };
 
+export type DefaultModelMode = "recent" | "manual";
+
 export type DeleteProviderProfileInput = { profileId: string };
 
 export type FlatModelPricingDto = {
@@ -93,7 +95,10 @@ export type RuntimeStatusDto = {
   platform: Platform;
   activeProfileId: string | null;
   activeModel: string | null;
+  defaultModelMode: DefaultModelMode;
+  defaultModel: ModelRefDto | null;
   reasoningEffort: ReasoningEffort | null;
+  defaultReasoningEffort: ReasoningEffort | null;
   supportedReasoningEfforts: Array<ReasoningEffort>;
   profiles: Array<ProviderProfileDto>;
   providerPresets: Array<ProviderPresetDto>;
@@ -114,14 +119,16 @@ export type SaveProviderProfileInput = {
   customModels: Array<string>;
   apiKey?: string | null;
   clearApiKey?: boolean;
-  activate?: boolean | null;
-  preferredModel?: string | null;
   modelOverrides: Record<string, ModelOverrideDto>;
 };
 
 export type SetActiveModelInput = { profileId: string; model: string };
 
 export type SetCompactionSettingsInput = { autoCompactEnabled: boolean; autoCompactThresholdPercent: number };
+
+export type SetDefaultModelPolicyInput = { mode: DefaultModelMode; defaultModel: ModelRefDto | null };
+
+export type SetDefaultReasoningEffortInput = { effort: ReasoningEffort | null };
 
 export type SetMaxStepsInput = { maxSteps: number | null };
 

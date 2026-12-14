@@ -98,9 +98,7 @@ fn save_acl_mock_profile(
                 },
                 "syncedModels": [],
                 "customModels": ["claude-sonnet-4-5"],
-                "apiKey": "sk-ant-acl-test-123456",
-                "activate": true,
-                "preferredModel": "claude-sonnet-4-5"
+                "apiKey": "sk-ant-acl-test-123456"
             }
         }),
     )
@@ -214,6 +212,15 @@ fn all_acl_command_fixtures() -> Vec<(&'static str, Value)> {
             json!({ "input": { "effort": "high" } }),
         ),
         (
+            "set_default_model_policy",
+            json!({ "input": { "mode": "recent", "defaultModel": null } }),
+        ),
+        (
+            "set_default_reasoning_effort",
+            json!({ "input": { "effort": "high" } }),
+        ),
+        ("apply_chat_defaults", json!({})),
+        (
             "set_model_favorite",
             json!({ "input": { "profileId": "ant-1", "model": "claude-sonnet-4-5", "favorite": true } }),
         ),
@@ -235,28 +242,15 @@ fn all_acl_command_fixtures() -> Vec<(&'static str, Value)> {
         ("get_security_policy", json!({})),
         (
             "save_security_policy",
-            json!({
-                "input": {
-                    "defaultMode": "auto_edit",
-                    "protectedPaths": []
-                }
-            }),
+            json!({ "input": { "defaultMode": "auto_edit", "protectedPaths": [] } }),
         ),
         (
             "revoke_workspace_trust",
-            json!({
-                "input": {
-                    "workspaceKey": "/repo/app",
-                    "target": { "kind": "all" }
-                }
-            }),
+            json!({ "input": { "workspaceKey": "/repo/app", "target": { "kind": "all" } } }),
         ),
         (
             "send_message",
-            json!({
-                "input": { "sessionId": null, "content": "hi" },
-                "onEvent": "__CHANNEL__:1"
-            }),
+            json!({ "input": { "sessionId": null, "content": "hi" }, "onEvent": "__CHANNEL__:1" }),
         ),
         ("cancel_run", json!({ "input": { "sessionId": "s1" } })),
         ("list_sessions", json!({})),
@@ -279,14 +273,7 @@ fn all_acl_command_fixtures() -> Vec<(&'static str, Value)> {
         ),
         (
             "resolve_approval",
-            json!({
-                "input": {
-                    "sessionId": "s1",
-                    "runId": "r1",
-                    "toolUseId": "tu-1",
-                    "decision": { "kind": "approve_once" }
-                }
-            }),
+            json!({ "input": { "sessionId": "s1", "runId": "r1", "toolUseId": "tu-1", "decision": { "kind": "approve_once" } } }),
         ),
         (
             "preview_rewind",
@@ -353,40 +340,41 @@ fn acl_allows_config_provider_shell_and_policy_commands_from_main_local_origin()
         let status_json: Value = invoke_local_ok(&main_window, "get_runtime_status", json!({}));
         assert_eq!(status_json["activeProfileId"], Value::Null);
         assert_eq!(status_json["activeModel"], Value::Null);
+        assert_eq!(status_json["defaultModelMode"], json!("recent"));
+        assert_eq!(status_json["defaultModel"], Value::Null);
+        assert_eq!(status_json["defaultReasoningEffort"], json!("high"));
+        assert_eq!(status_json["reasoningEffort"], json!("high"));
         assert_eq!(status_json["profiles"], json!([]));
-        assert_eq!(
-            status_json["providerPresets"]
-                .as_array()
-                .expect("providerPresets 应为数组")
-                .len(),
-            7
-        );
+        assert_eq!(status_json["providerPresets"].as_array().unwrap().len(), 7);
 
         let saved_json = save_acl_mock_profile(&main_window, "http://127.0.0.1:9");
-        let saved_mock = saved_json["profiles"]
-            .as_array()
-            .expect("profiles 应为数组")
-            .iter()
-            .find(|p| p["id"] == "acl-mock")
-            .expect("应包含新建的 acl-mock 配置");
-        assert_eq!(saved_mock["apiKeyConfigured"], true);
+        assert_eq!(
+            saved_json["profiles"].as_array().unwrap()[0]["apiKeyConfigured"],
+            true
+        );
 
         let active_dto: RuntimeStatusDto = invoke_local_ok(
             &main_window,
             "set_active_model",
             json!({ "input": { "profileId": "acl-mock", "model": "claude-sonnet-4-5" } }),
         );
-        assert_eq!(
-            active_dto.active_model.as_deref(),
-            Some("claude-sonnet-4-5")
-        );
+        assert_eq!(active_dto.active_model.as_deref(), Some("claude-sonnet-4-5"));
 
         let effort_dto: RuntimeStatusDto = invoke_local_ok(
             &main_window,
             "set_reasoning_effort",
-            json!({ "input": { "effort": "high" } }),
+            json!({ "input": { "effort": "low" } }),
         );
-        assert_eq!(effort_dto.reasoning_effort, Some(ReasoningEffortDto::High));
+        assert_eq!(effort_dto.reasoning_effort, Some(ReasoningEffortDto::Low));
+        let p_in = json!({ "input": { "mode": "manual", "defaultModel": { "profileId": "acl-mock", "model": "claude-sonnet-4-5" } } });
+        let policy_dto: RuntimeStatusDto = invoke_local_ok(&main_window, "set_default_model_policy", p_in);
+        assert_eq!(policy_dto.default_model_mode, agent_runtime::DefaultModelModeDto::Manual);
+        let bad_p = json!({ "input": { "mode": "manual", "defaultModel": null } });
+        assert_eq!(invoke_local_business_err_code(&main_window, "set_default_model_policy", bad_p), "INVALID_INPUT");
+        let def_e: RuntimeStatusDto = invoke_local_ok(&main_window, "set_default_reasoning_effort", json!({ "input": { "effort": "medium" } }));
+        assert_eq!(def_e.default_reasoning_effort, Some(ReasoningEffortDto::Medium));
+        let applied: RuntimeStatusDto = invoke_local_ok(&main_window, "apply_chat_defaults", json!({}));
+        assert_eq!(applied.reasoning_effort, Some(ReasoningEffortDto::Medium));
 
         let fav_dto: RuntimeStatusDto = invoke_local_ok(
             &main_window,

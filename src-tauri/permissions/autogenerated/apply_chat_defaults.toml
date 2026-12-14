@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-apply-chat-defaults"
+description = "Enables the apply_chat_defaults command without any pre-configured scope."
+commands.allow = ["apply_chat_defaults"]
+
+[[permission]]
+identifier = "deny-apply-chat-defaults"
+description = "Denies the apply_chat_defaults command without any pre-configured scope."
+commands.deny = ["apply_chat_defaults"]

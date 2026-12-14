@@ -174,7 +174,7 @@ async fn send_message_write_lock_barrier_blocks_cross_origin_toctou() {
     .await;
     let (new_url, new_reqs) = spawn_http_server(vec![]).await;
 
-    let mut initial = custom_chat_profile_input(
+    let initial = custom_chat_profile_input(
         "send-race",
         "对话并发测试",
         old_url.clone(),
@@ -182,8 +182,6 @@ async fn send_message_write_lock_barrier_blocks_cross_origin_toctou() {
         &[],
         Some("sk-old-send-key"),
     );
-    initial.activate = Some(true);
-    initial.preferred_model = Some("deepseek-chat".into());
     runtime.save_provider_profile(initial).await.unwrap();
 
     let race_key = profile_credential_key("send-race");
@@ -199,7 +197,7 @@ async fn send_message_write_lock_barrier_blocks_cross_origin_toctou() {
 
     let rt_save = Arc::clone(&runtime);
     let save_task = tokio::spawn(async move {
-        let mut updated = custom_chat_profile_input(
+        let updated = custom_chat_profile_input(
             "send-race",
             "切到新主机",
             new_url,
@@ -207,8 +205,6 @@ async fn send_message_write_lock_barrier_blocks_cross_origin_toctou() {
             &[],
             Some("sk-new-send-secret"),
         );
-        updated.activate = Some(true);
-        updated.preferred_model = Some("deepseek-chat".into());
         rt_save.save_provider_profile(updated).await
     });
     tokio::time::timeout(Duration::from_secs(2), set_written.notified())
@@ -260,7 +256,7 @@ async fn send_message_write_lock_barrier_blocks_cross_origin_toctou() {
     );
 
     // 读密钥挂起期间被并发删除配置：必须报配置变更冲突而非 MissingApiKey，且不建会话、不发请求。
-    let mut del_profile = custom_anthropic_profile_input(
+    let del_profile = custom_anthropic_profile_input(
         "send-del",
         "读密钥期删除",
         old_url,
@@ -269,9 +265,14 @@ async fn send_message_write_lock_barrier_blocks_cross_origin_toctou() {
         &[],
         Some("sk-ant-del"),
     );
-    del_profile.activate = Some(true);
-    del_profile.preferred_model = Some("claude-sonnet-4-5".into());
     runtime.save_provider_profile(del_profile).await.unwrap();
+    runtime
+        .set_active_model(agent_runtime::SetActiveModelInput {
+            profile_id: "send-del".into(),
+            model: "claude-sonnet-4-5".into(),
+        })
+        .await
+        .unwrap();
 
     let entered = Arc::new(Notify::new());
     let release = Arc::new(Notify::new());
@@ -336,7 +337,7 @@ async fn compact_session_write_lock_barrier_blocks_cross_origin_toctou() {
     .await;
     let (new_url, new_reqs) = spawn_http_server(vec![]).await;
 
-    let mut initial = custom_chat_profile_input(
+    let initial = custom_chat_profile_input(
         "cmp-race",
         "压缩并发测试",
         old_url,
@@ -344,8 +345,6 @@ async fn compact_session_write_lock_barrier_blocks_cross_origin_toctou() {
         &[],
         Some("sk-old-cmp-key"),
     );
-    initial.activate = Some(true);
-    initial.preferred_model = Some("deepseek-chat".into());
     runtime.save_provider_profile(initial).await.unwrap();
     seed_two_turn_session(&runtime, "sess-cmp-race", "deepseek-chat").await;
 
@@ -362,7 +361,7 @@ async fn compact_session_write_lock_barrier_blocks_cross_origin_toctou() {
 
     let rt_save = Arc::clone(&runtime);
     let save_task = tokio::spawn(async move {
-        let mut updated = custom_chat_profile_input(
+        let updated = custom_chat_profile_input(
             "cmp-race",
             "切到新主机",
             new_url,
@@ -370,8 +369,6 @@ async fn compact_session_write_lock_barrier_blocks_cross_origin_toctou() {
             &[],
             Some("sk-new-cmp-secret"),
         );
-        updated.activate = Some(true);
-        updated.preferred_model = Some("deepseek-chat".into());
         rt_save.save_provider_profile(updated).await
     });
     tokio::time::timeout(Duration::from_secs(2), set_written.notified())
@@ -444,7 +441,7 @@ async fn send_message_and_compact_freeze_credential_snapshot_across_key_overwrit
     .with_tools(vec![mutate_tool])
     .with_hooks(vec![mutate_compact_hook]);
 
-    let mut profile = custom_anthropic_profile_input(
+    let profile = custom_anthropic_profile_input(
         "freeze-ant",
         "长回合快照验证",
         server_url,
@@ -453,8 +450,6 @@ async fn send_message_and_compact_freeze_credential_snapshot_across_key_overwrit
         &[],
         Some("sk-initial-turn-snapshot"),
     );
-    profile.activate = Some(true);
-    profile.preferred_model = Some("claude-sonnet-4-5".into());
     runtime.save_provider_profile(profile).await.unwrap();
 
     // 1. send_message：Step 0 -> MutateKeyTool 覆写全局钥匙串 -> Step 1 必须仍携带启动时冻结的旧密钥。

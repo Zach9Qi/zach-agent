@@ -64,7 +64,7 @@ async fn test_provider_model_probes_three_protocols_and_ephemeral_key_without_si
     ))])
     .await;
 
-    let mut ant_in = custom_anthropic_profile_input(
+    let ant_in = custom_anthropic_profile_input(
         "ant-custom",
         "Anthropic 网关",
         ant_url.clone(),
@@ -73,8 +73,6 @@ async fn test_provider_model_probes_three_protocols_and_ephemeral_key_without_si
         &[],
         Some("sk-ant-saved-111"),
     );
-    ant_in.activate = Some(true);
-    ant_in.preferred_model = Some("claude-sonnet-4-5".into());
     runtime.save_provider_profile(ant_in).await.unwrap();
     runtime
         .save_provider_profile(custom_chat_profile_input(

@@ -491,8 +491,6 @@ async fn streaming_tool_sgr_deltas_preserve_clean_color_and_redact_split_secrets
             synced_models: vec!["claude-sonnet-4-5".into()],
             custom_models: Vec::new(),
             model_overrides: Default::default(),
-            activate: Some(true),
-            preferred_model: Some("claude-sonnet-4-5".into()),
         })
         .await
         .expect("保存测试连接配置失败");

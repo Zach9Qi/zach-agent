@@ -2,11 +2,12 @@
 
 use agent_core::{SecretString, UNIVERSAL_REASONING_EFFORTS, ignore_cleanup_err};
 
+use crate::default_model::reconcile_store_after_profiles_change;
 use crate::dto::{
     DeleteProviderProfileInput, IpcError, ModelRefDto, PlatformDto, ProviderPresetIdDto,
     ReasoningEffortDto, RevokeWorkspaceTrustInput, RuntimeStatusDto, SaveProviderProfileInput,
     SaveSecurityPolicyInput, SecurityPolicyDto, SetActiveModelInput, SetCompactionSettingsInput,
-    SetMaxStepsInput, SetModelFavoriteInput, SetReasoningEffortInput, to_ipc_error,
+    SetMaxStepsInput, SetModelFavoriteInput, to_ipc_error,
 };
 use crate::model_overrides::validate_model_override_dtos;
 use crate::policy_config::{
@@ -21,7 +22,7 @@ use crate::provider_config::{
 use crate::provider_presets::{list_provider_preset_dtos, resolve_connection_spec};
 use crate::settings_config::{
     AppSettingsConfig, validate_app_settings_config, validate_auto_compact_threshold_percent,
-    validate_max_steps, validate_universal_reasoning_effort,
+    validate_max_steps,
 };
 
 use super::ChatRuntime;
@@ -85,7 +86,10 @@ impl ChatRuntime {
             platform: PlatformDto::current(),
             active_profile_id: providers.active_profile_id.clone(),
             active_model: providers.active_model.clone(),
-            reasoning_effort: settings.reasoning_effort,
+            default_model_mode: providers.default_model_mode,
+            default_model: providers.default_model.as_ref().map(ModelRefDto::from),
+            reasoning_effort: self.config.runtime_reasoning_effort(),
+            default_reasoning_effort: settings.default_reasoning_effort,
             supported_reasoning_efforts: UNIVERSAL_REASONING_EFFORTS
                 .iter()
                 .copied()
@@ -160,19 +164,6 @@ impl ChatRuntime {
             model_overrides,
         };
 
-        let preferred_model = match input.preferred_model {
-            Some(raw) => {
-                let normalized = validate_model(&raw)?;
-                if !next_profile.contains_model(&normalized) {
-                    return Err(IpcError::invalid_input(format!(
-                        "首选模型 `{normalized}` 不属于本次配置的可用模型列表"
-                    )));
-                }
-                Some(normalized)
-            }
-            None => None,
-        };
-
         let secret_to_save = match input.api_key {
             Some(secret) => {
                 let raw = secret.expose();
@@ -196,10 +187,6 @@ impl ChatRuntime {
         let write_guard = self.config.lock_providers_write().await;
 
         let mut next_store = self.config.providers_snapshot();
-        let editing_same_active = next_store.active_profile_id.as_deref() == Some(id.as_str());
-        let should_recompute_active = input.activate == Some(true)
-            || next_store.active_profile_id.is_none()
-            || editing_same_active;
 
         let is_new_profile =
             if let Some(existing) = next_store.profiles.iter_mut().find(|p| p.id == id) {
@@ -216,23 +203,7 @@ impl ChatRuntime {
                 true
             };
 
-        if should_recompute_active {
-            let resolved_model = preferred_model
-                .or_else(|| {
-                    if editing_same_active {
-                        next_store
-                            .active_model
-                            .as_deref()
-                            .filter(|m| next_profile.contains_model(m))
-                            .map(str::to_owned)
-                    } else {
-                        None
-                    }
-                })
-                .or_else(|| next_profile.first_available_model().map(str::to_owned));
-            next_store.active_profile_id = Some(id.clone());
-            next_store.active_model = resolved_model;
-        }
+        reconcile_store_after_profiles_change(&mut next_store, Some(&id));
 
         let validated_store = validate_provider_store_config(&next_store)?;
         let credential_key = next_profile.credential_key();
@@ -272,22 +243,7 @@ impl ChatRuntime {
         };
 
         next_store.profiles.remove(pos);
-        if next_store.active_profile_id.as_deref() == Some(profile_id.as_str()) {
-            if let Some(candidate) = next_store
-                .profiles
-                .iter()
-                .find(|p| p.first_available_model().is_some())
-            {
-                next_store.active_profile_id = Some(candidate.id.clone());
-                next_store.active_model = candidate.first_available_model().map(str::to_owned);
-            } else if let Some(first) = next_store.profiles.first() {
-                next_store.active_profile_id = Some(first.id.clone());
-                next_store.active_model = None;
-            } else {
-                next_store.active_profile_id = None;
-                next_store.active_model = None;
-            }
-        }
+        reconcile_store_after_profiles_change(&mut next_store, None);
 
         let validated_store = validate_provider_store_config(&next_store)?;
 
@@ -422,16 +378,6 @@ impl ChatRuntime {
 
         let providers = self.config.providers_snapshot();
         Ok(self.build_runtime_status_dto(&providers, &validated).await)
-    }
-
-    /// 设置或关闭全局思考推理强度（只写 `settings.json`，`None` 关闭思考开关，非空取跨协议通用档位）。
-    pub async fn set_reasoning_effort(
-        &self,
-        input: SetReasoningEffortInput,
-    ) -> Result<RuntimeStatusDto, IpcError> {
-        let effort = validate_universal_reasoning_effort(input.effort)?;
-        self.update_settings_and_status(|settings| settings.reasoning_effort = effort)
-            .await
     }
 
     /// 设置或清除全局单轮最大执行步数（只写 `settings.json`，`None` 不设上限，非空须在 `1..=1000`，ADR-0021 第 1 节）。

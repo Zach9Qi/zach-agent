@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-set-default-model-policy"
+description = "Enables the set_default_model_policy command without any pre-configured scope."
+commands.allow = ["set_default_model_policy"]
+
+[[permission]]
+identifier = "deny-set-default-model-policy"
+description = "Denies the set_default_model_policy command without any pre-configured scope."
+commands.deny = ["set_default_model_policy"]

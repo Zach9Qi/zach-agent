@@ -12,6 +12,8 @@ import type {
   SaveProviderProfileInput,
   SetActiveModelInput,
   SetCompactionSettingsInput,
+  SetDefaultModelPolicyInput,
+  SetDefaultReasoningEffortInput,
   SetMaxStepsInput,
   SetModelFavoriteInput,
   SetReasoningEffortInput,
@@ -74,10 +76,47 @@ export async function setReasoningEffort(
   input: SetReasoningEffortInput,
 ): Promise<RuntimeStatusDto> {
   if (!isTauriDesktop()) {
-    throw previewRuntimeUnavailableError("设置全局思考强度");
+    throw previewRuntimeUnavailableError("设置当前思考强度");
   }
   try {
     return await invoke<RuntimeStatusDto>("set_reasoning_effort", { input });
+  } catch (error) {
+    throw normalizeIpcError(error);
+  }
+}
+
+export async function setDefaultModelPolicy(
+  input: SetDefaultModelPolicyInput,
+): Promise<RuntimeStatusDto> {
+  if (!isTauriDesktop()) {
+    throw previewRuntimeUnavailableError("设置默认模型策略");
+  }
+  try {
+    return await invoke<RuntimeStatusDto>("set_default_model_policy", { input });
+  } catch (error) {
+    throw normalizeIpcError(error);
+  }
+}
+
+export async function setDefaultReasoningEffort(
+  input: SetDefaultReasoningEffortInput,
+): Promise<RuntimeStatusDto> {
+  if (!isTauriDesktop()) {
+    throw previewRuntimeUnavailableError("设置默认思考等级");
+  }
+  try {
+    return await invoke<RuntimeStatusDto>("set_default_reasoning_effort", { input });
+  } catch (error) {
+    throw normalizeIpcError(error);
+  }
+}
+
+export async function applyChatDefaults(): Promise<RuntimeStatusDto> {
+  if (!isTauriDesktop()) {
+    throw previewRuntimeUnavailableError("套用默认模型与思考等级");
+  }
+  try {
+    return await invoke<RuntimeStatusDto>("apply_chat_defaults");
   } catch (error) {
     throw normalizeIpcError(error);
   }

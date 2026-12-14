@@ -49,8 +49,6 @@ pub fn preset_profile_input(
         custom_models: custom.iter().map(|s| (*s).to_owned()).collect(),
         api_key: api_key.map(SecretString::new),
         clear_api_key: false,
-        activate: Some(false),
-        preferred_model: None,
         model_overrides: Default::default(),
     }
 }
@@ -78,8 +76,6 @@ pub fn custom_chat_profile_input(
         custom_models: custom.iter().map(|s| (*s).to_owned()).collect(),
         api_key: api_key.map(SecretString::new),
         clear_api_key: false,
-        activate: Some(false),
-        preferred_model: None,
         model_overrides: Default::default(),
     }
 }
@@ -108,8 +104,6 @@ pub fn custom_anthropic_profile_input(
         custom_models: custom.iter().map(|s| (*s).to_owned()).collect(),
         api_key: api_key.map(SecretString::new),
         clear_api_key: false,
-        activate: Some(false),
-        preferred_model: None,
         model_overrides: Default::default(),
     }
 }
@@ -137,8 +131,6 @@ pub fn custom_responses_profile_input(
         custom_models: custom.iter().map(|s| (*s).to_owned()).collect(),
         api_key: api_key.map(SecretString::new),
         clear_api_key: false,
-        activate: Some(false),
-        preferred_model: None,
         model_overrides: Default::default(),
     }
 }

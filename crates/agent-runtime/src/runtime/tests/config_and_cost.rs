@@ -30,8 +30,6 @@ async fn persist_connection_store_keeps_five_config_ops_and_keychain_atomicity_c
             custom_models: vec![],
             api_key: Some(SecretString::new("sk-saved-1")),
             clear_api_key: false,
-            activate: Some(true),
-            preferred_model: Some("gpt-5".into()),
             model_overrides: Default::default(),
         })
         .await
@@ -107,7 +105,7 @@ fn build_openai_override_save_input(
     id: &str,
     name: &str,
     api_key: Option<&str>,
-    preferred: Option<&str>,
+    _preferred: Option<&str>,
     model_overrides: std::collections::BTreeMap<String, crate::dto::ModelOverrideDto>,
 ) -> SaveProviderProfileInput {
     SaveProviderProfileInput {
@@ -120,8 +118,6 @@ fn build_openai_override_save_input(
         custom_models: vec![],
         api_key: api_key.map(SecretString::new),
         clear_api_key: false,
-        activate: Some(true),
-        preferred_model: preferred.map(str::to_owned),
         model_overrides,
     }
 }

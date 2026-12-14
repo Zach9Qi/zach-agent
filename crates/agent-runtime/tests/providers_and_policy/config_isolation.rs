@@ -87,7 +87,7 @@ async fn empty_dir_and_legacy_connection_json_are_ignored_and_settings_isolated(
         settings_val,
         json!({
             "maxSteps": 40,
-            "reasoningEffort": null,
+            "defaultReasoningEffort": "high",
             "terminalShell": null,
             "autoCompactEnabled": true,
             "autoCompactThresholdPercent": 85
@@ -112,7 +112,7 @@ async fn empty_dir_and_legacy_connection_json_are_ignored_and_settings_isolated(
         .unwrap()
         .modified()
         .unwrap();
-    let mut p_with_settings = preset_profile_input(
+    let p_with_settings = preset_profile_input(
         "p-with-settings",
         "保留已有 settings",
         ProviderPresetIdDto::Openai,
@@ -120,8 +120,6 @@ async fn empty_dir_and_legacy_connection_json_are_ignored_and_settings_isolated(
         &[],
         Some("sk-with-settings-1"),
     );
-    p_with_settings.activate = Some(true);
-    p_with_settings.preferred_model = Some("gpt-5".into());
     legacy_runtime
         .save_provider_profile(p_with_settings)
         .await
@@ -141,7 +139,7 @@ async fn empty_dir_and_legacy_connection_json_are_ignored_and_settings_isolated(
     let providers_only_tmp = temp_dir("t057-providers-only");
     let (providers_only_rt, _) =
         make_runtime(&providers_only_tmp, "zach-agent-t057-providers-only");
-    let mut p_only = preset_profile_input(
+    let p_only = preset_profile_input(
         "p-only",
         "仅服务商配置",
         ProviderPresetIdDto::Openai,
@@ -149,8 +147,6 @@ async fn empty_dir_and_legacy_connection_json_are_ignored_and_settings_isolated(
         &[],
         Some("sk-only-1"),
     );
-    p_only.activate = Some(true);
-    p_only.preferred_model = Some("gpt-5".into());
     providers_only_rt
         .save_provider_profile(p_only)
         .await
@@ -220,7 +216,7 @@ async fn with_policy_path_replaces_only_policy_file_without_touching_default_dir
 async fn corrupt_settings_or_providers_json_stays_isolated_and_concurrent_writes_succeed() {
     let isolate_tmp = temp_dir("t057-isolate");
     let (iso_rt, iso_driver) = make_runtime(&isolate_tmp, "zach-agent-t057-iso");
-    let mut keep_in = preset_profile_input(
+    let keep_in = preset_profile_input(
         "p-keep",
         "保留服务商",
         ProviderPresetIdDto::Openai,
@@ -228,8 +224,6 @@ async fn corrupt_settings_or_providers_json_stays_isolated_and_concurrent_writes
         &[],
         Some("sk-keep-1"),
     );
-    keep_in.activate = Some(true);
-    keep_in.preferred_model = Some("gpt-5".into());
     iso_rt.save_provider_profile(keep_in).await.unwrap();
     let valid_providers_raw = fs::read_to_string(isolate_tmp.providers_path()).unwrap();
 
@@ -305,7 +299,7 @@ async fn corrupt_settings_or_providers_json_stays_isolated_and_concurrent_writes
         },
         async move {
             for idx in 1..=3 {
-                let mut input = preset_profile_input(
+                let input = preset_profile_input(
                     &format!("conc-{idx}"),
                     &format!("并发配置 {idx}"),
                     ProviderPresetIdDto::Openai,
@@ -313,8 +307,6 @@ async fn corrupt_settings_or_providers_json_stays_isolated_and_concurrent_writes
                     &[],
                     Some(&format!("sk-conc-{idx}")),
                 );
-                input.activate = Some(true);
-                input.preferred_model = Some("gpt-5".into());
                 rt_b.save_provider_profile(input).await?;
             }
             Ok::<_, agent_runtime::IpcError>(())
@@ -334,7 +326,7 @@ async fn corrupt_settings_or_providers_json_stays_isolated_and_concurrent_writes
     .unwrap();
     let conc_status = conc_reloaded.get_runtime_status().await;
     assert_eq!(conc_status.max_steps, Some(36));
-    assert_eq!(conc_status.active_profile_id.as_deref(), Some("conc-3"));
+    assert_eq!(conc_status.active_profile_id.as_deref(), Some("conc-1"));
     for pid in ["conc-1", "conc-2", "conc-3"] {
         assert!(conc_status.profiles.iter().any(|p| p.id == pid));
     }

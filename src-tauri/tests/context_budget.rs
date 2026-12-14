@@ -158,8 +158,6 @@ async fn chat_runtime_with_sqlite_trims_outbound_request_but_retains_full_histor
             custom_models: vec!["gpt-4".into()],
             api_key: Some(agent_core::SecretString::new("sk-gpt4-test")),
             clear_api_key: false,
-            activate: Some(true),
-            preferred_model: Some("gpt-4".into()),
             model_overrides: BTreeMap::from([(
                 "gpt-4".into(),
                 ModelOverrideDto {

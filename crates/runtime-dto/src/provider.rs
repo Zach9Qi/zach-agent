@@ -201,6 +201,20 @@ pub struct ProviderProfileDto {
     pub resolved_models: BTreeMap<String, ResolvedModelMetaDto>,
 }
 
+/// 默认模型选择策略 DTO（`recent`：最近使用过的模型；`manual`：手工指定具体服务商与模型）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+#[cfg_attr(
+    feature = "ts-export",
+    derive(ts_rs::TS),
+    ts(export, rename = "DefaultModelMode", export_to = "provider/")
+)]
+pub enum DefaultModelModeDto {
+    #[default]
+    Recent,
+    Manual,
+}
+
 /// 跨服务商指向具体模型的轻量引用 DTO（收藏与最近使用模型列表，均不含密钥）。
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -228,7 +242,13 @@ pub struct RuntimeStatusDto {
     pub active_profile_id: Option<String>,
     pub active_model: Option<String>,
     #[serde(default)]
+    pub default_model_mode: DefaultModelModeDto,
+    #[serde(default)]
+    pub default_model: Option<ModelRefDto>,
+    #[serde(default)]
     pub reasoning_effort: Option<ReasoningEffortDto>,
+    #[serde(default)]
+    pub default_reasoning_effort: Option<ReasoningEffortDto>,
     pub supported_reasoning_efforts: Vec<ReasoningEffortDto>,
     pub profiles: Vec<ProviderProfileDto>,
     pub provider_presets: Vec<ProviderPresetDto>,
@@ -273,12 +293,6 @@ pub struct SaveProviderProfileInput {
     #[cfg_attr(feature = "ts-export", ts(optional, as = "Option<bool>"))]
     pub clear_api_key: bool,
     #[serde(default)]
-    #[cfg_attr(feature = "ts-export", ts(optional = nullable))]
-    pub activate: Option<bool>,
-    #[serde(default)]
-    #[cfg_attr(feature = "ts-export", ts(optional = nullable))]
-    pub preferred_model: Option<String>,
-    #[serde(default)]
     #[cfg_attr(feature = "ts-export", ts(type = "Record<string, ModelOverrideDto>"))]
     pub model_overrides: BTreeMap<String, ModelOverrideDto>,
 }
@@ -295,8 +309,6 @@ impl fmt::Debug for SaveProviderProfileInput {
             .field("custom_models", &self.custom_models)
             .field("api_key", &self.api_key.as_ref().map(|_| "[REDACTED]"))
             .field("clear_api_key", &self.clear_api_key)
-            .field("activate", &self.activate)
-            .field("preferred_model", &self.preferred_model)
             .field("model_overrides", &self.model_overrides)
             .finish()
     }
@@ -327,7 +339,7 @@ pub struct SetActiveModelInput {
     pub model: String,
 }
 
-/// 设置或关闭全局思考推理强度的入参（`effort: None` 表示关闭思考开关，非空取跨协议通用档位）。
+/// 设置或关闭当前运行态思考推理强度的入参（`effort: None` 表示关闭思考开关，非空取跨协议通用档位；仅更新内存运行态，不改写默认配置）。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 #[cfg_attr(
@@ -336,6 +348,33 @@ pub struct SetActiveModelInput {
     ts(export, export_to = "provider/")
 )]
 pub struct SetReasoningEffortInput {
+    #[serde(default)]
+    pub effort: Option<ReasoningEffortDto>,
+}
+
+/// 设置持久化默认模型策略的入参（`manual` 必须附带有效 `defaultModel`，`recent` 禁止附带）。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+#[cfg_attr(
+    feature = "ts-export",
+    derive(ts_rs::TS),
+    ts(export, export_to = "provider/")
+)]
+pub struct SetDefaultModelPolicyInput {
+    pub mode: DefaultModelModeDto,
+    #[serde(default)]
+    pub default_model: Option<ModelRefDto>,
+}
+
+/// 设置持久化默认思考推理强度的入参（`effort: None` 表示默认关闭思考，非空取跨协议通用档位）。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+#[cfg_attr(
+    feature = "ts-export",
+    derive(ts_rs::TS),
+    ts(export, export_to = "provider/")
+)]
+pub struct SetDefaultReasoningEffortInput {
     #[serde(default)]
     pub effort: Option<ReasoningEffortDto>,
 }

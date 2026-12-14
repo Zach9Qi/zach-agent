@@ -21,7 +21,10 @@ function makeStatus(overrides: Partial<RuntimeStatusDto> = {}): RuntimeStatusDto
     platform: "windows",
     activeProfileId: "default",
     activeModel: "gpt-4o",
+    defaultModelMode: "recent",
+    defaultModel: null,
     reasoningEffort: null,
+    defaultReasoningEffort: "high",
     supportedReasoningEfforts: [],
     profiles: [
       {

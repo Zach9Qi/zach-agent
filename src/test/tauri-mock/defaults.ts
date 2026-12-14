@@ -171,10 +171,19 @@ export function makeDefaultStatus(options: {
       options.runtimeStatus && "activeModel" in options.runtimeStatus
         ? (options.runtimeStatus.activeModel ?? null)
         : defaultActiveModel,
+    defaultModelMode: options.runtimeStatus?.defaultModelMode ?? "recent",
+    defaultModel:
+      options.runtimeStatus && "defaultModel" in options.runtimeStatus
+        ? cloneDto(options.runtimeStatus.defaultModel ?? null)
+        : null,
     reasoningEffort:
       options.runtimeStatus && "reasoningEffort" in options.runtimeStatus
         ? (options.runtimeStatus.reasoningEffort ?? null)
         : null,
+    defaultReasoningEffort:
+      options.runtimeStatus && "defaultReasoningEffort" in options.runtimeStatus
+        ? (options.runtimeStatus.defaultReasoningEffort ?? null)
+        : "high",
     supportedReasoningEfforts: [...(options.runtimeStatus?.supportedReasoningEfforts ?? UNIVERSAL_EFFORTS)],
     maxSteps:
       options.runtimeStatus && "maxSteps" in options.runtimeStatus

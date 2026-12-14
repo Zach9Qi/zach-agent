@@ -40,7 +40,7 @@ fn defaults_and_missing_file_load_expected_values() {
         defaults,
         AppSettingsConfig {
             max_steps: None,
-            reasoning_effort: None,
+            default_reasoning_effort: Some(ReasoningEffortDto::High),
             terminal_shell: None,
             auto_compact_enabled: true,
             auto_compact_threshold_percent: DEFAULT_AUTO_COMPACT_THRESHOLD_PERCENT,
@@ -94,7 +94,7 @@ fn validates_bounds_and_rejects_invalid_save_without_disk_write() {
         assert_invalid_save(
             &path,
             &AppSettingsConfig {
-                reasoning_effort: Some(bad_effort),
+                default_reasoning_effort: Some(bad_effort),
                 ..Default::default()
             },
         );
@@ -124,13 +124,20 @@ fn loads_valid_sanitizes_out_of_range_and_preserves_missing_field_defaults() {
 
     let cases = [
         (
-            r#"{"maxSteps": 25, "reasoningEffort": "high", "terminalShell": "gitBash", "autoCompactEnabled": false, "autoCompactThresholdPercent": 65}"#.to_owned(),
+            r#"{"maxSteps": 25, "defaultReasoningEffort": "low", "terminalShell": "gitBash", "autoCompactEnabled": false, "autoCompactThresholdPercent": 65}"#.to_owned(),
             AppSettingsConfig {
                 max_steps: Some(25),
-                reasoning_effort: Some(ReasoningEffortDto::High),
+                default_reasoning_effort: Some(ReasoningEffortDto::Low),
                 terminal_shell: Some(TerminalShellPreferenceDto::GitBash),
                 auto_compact_enabled: false,
                 auto_compact_threshold_percent: 65,
+            },
+        ),
+        (
+            r#"{"defaultReasoningEffort": null}"#.to_owned(),
+            AppSettingsConfig {
+                default_reasoning_effort: None,
+                ..Default::default()
             },
         ),
         ("{}".to_owned(), AppSettingsConfig::default()),
@@ -146,17 +153,20 @@ fn loads_valid_sanitizes_out_of_range_and_preserves_missing_field_defaults() {
             r#"{"maxSteps": 5000}"#.to_owned(),
             AppSettingsConfig::default(),
         ),
+        // 单协议思考强度值清洗为默认 high，不波及同文件其余有效字段。
         (
-            r#"{"maxSteps": 12, "reasoningEffort": "none"}"#.to_owned(),
+            r#"{"maxSteps": 12, "defaultReasoningEffort": "none"}"#.to_owned(),
             AppSettingsConfig {
                 max_steps: Some(12),
+                default_reasoning_effort: Some(ReasoningEffortDto::High),
                 ..Default::default()
             },
         ),
         (
-            r#"{"maxSteps": 12, "reasoningEffort": "minimal"}"#.to_owned(),
+            r#"{"maxSteps": 12, "defaultReasoningEffort": "minimal"}"#.to_owned(),
             AppSettingsConfig {
                 max_steps: Some(12),
+                default_reasoning_effort: Some(ReasoningEffortDto::High),
                 ..Default::default()
             },
         ),
@@ -166,28 +176,28 @@ fn loads_valid_sanitizes_out_of_range_and_preserves_missing_field_defaults() {
     }
     for bad_shell in ["cmd", "sh", "fish"] {
         let raw = format!(
-            r#"{{"maxSteps": 40, "reasoningEffort": "high", "terminalShell": "{bad_shell}"}}"#
+            r#"{{"maxSteps": 40, "defaultReasoningEffort": "high", "terminalShell": "{bad_shell}"}}"#
         );
         assert_load(
             &path,
             &raw,
             &AppSettingsConfig {
                 max_steps: Some(40),
-                reasoning_effort: Some(ReasoningEffortDto::High),
+                default_reasoning_effort: Some(ReasoningEffortDto::High),
                 ..Default::default()
             },
         );
     }
     for bad_pct in [0u64, 49, 86, 255, 300] {
         let raw = format!(
-            r#"{{"maxSteps": 40, "reasoningEffort": "high", "terminalShell": "pwsh", "autoCompactEnabled": false, "autoCompactThresholdPercent": {bad_pct}}}"#
+            r#"{{"maxSteps": 40, "defaultReasoningEffort": "high", "terminalShell": "pwsh", "autoCompactEnabled": false, "autoCompactThresholdPercent": {bad_pct}}}"#
         );
         assert_load(
             &path,
             &raw,
             &AppSettingsConfig {
                 max_steps: Some(40),
-                reasoning_effort: Some(ReasoningEffortDto::High),
+                default_reasoning_effort: Some(ReasoningEffortDto::High),
                 terminal_shell: Some(TerminalShellPreferenceDto::Pwsh),
                 auto_compact_enabled: false,
                 auto_compact_threshold_percent: 85,
@@ -206,6 +216,8 @@ fn falls_back_on_corrupt_unknown_or_non_object_and_saves_atomically() {
     for bad_raw in [
         "{ not valid json",
         r#"{"maxSteps": 25, "extra": true}"#,
+        // 旧键 reasoningEffort 属于未知字段，整文件回退默认配置（含 defaultReasoningEffort: "high"）。
+        r#"{"maxSteps": 25, "reasoningEffort": "low"}"#,
         r#"{"activeProfileId": "anthropic", "profiles": [], "maxSteps": 25}"#,
         "[]",
         "123",
@@ -213,7 +225,7 @@ fn falls_back_on_corrupt_unknown_or_non_object_and_saves_atomically() {
         "null",
         r#"{"maxSteps": -1}"#,
         r#"{"maxSteps": "25"}"#,
-        r#"{"reasoningEffort": "invalid_tier"}"#,
+        r#"{"defaultReasoningEffort": "invalid_tier"}"#,
         r#"{"maxSteps": 40, "terminalShell": 123}"#,
         r#"{"autoCompactThresholdPercent": -1}"#,
         r#"{"autoCompactThresholdPercent": "85"}"#,
@@ -226,7 +238,7 @@ fn falls_back_on_corrupt_unknown_or_non_object_and_saves_atomically() {
 
     let cfg = AppSettingsConfig {
         max_steps: Some(40),
-        reasoning_effort: Some(ReasoningEffortDto::XHigh),
+        default_reasoning_effort: Some(ReasoningEffortDto::XHigh),
         terminal_shell: Some(TerminalShellPreferenceDto::Pwsh),
         auto_compact_enabled: false,
         auto_compact_threshold_percent: 70,
@@ -235,7 +247,7 @@ fn falls_back_on_corrupt_unknown_or_non_object_and_saves_atomically() {
     let disk_json: Value = serde_json::from_str(&fs::read_to_string(&path).unwrap()).unwrap();
     assert_eq!(
         disk_json,
-        json!({ "maxSteps": 40, "reasoningEffort": "xhigh", "terminalShell": "pwsh", "autoCompactEnabled": false, "autoCompactThresholdPercent": 70 })
+        json!({ "maxSteps": 40, "defaultReasoningEffort": "xhigh", "terminalShell": "pwsh", "autoCompactEnabled": false, "autoCompactThresholdPercent": 70 })
     );
     assert_eq!(load_settings_config_or_default(&path), cfg);
 
@@ -252,7 +264,7 @@ fn falls_back_on_corrupt_unknown_or_non_object_and_saves_atomically() {
     let cleared_json: Value = serde_json::from_str(&fs::read_to_string(&path).unwrap()).unwrap();
     assert_eq!(
         cleared_json,
-        json!({ "maxSteps": null, "reasoningEffort": null, "terminalShell": null, "autoCompactEnabled": true, "autoCompactThresholdPercent": 85 })
+        json!({ "maxSteps": null, "defaultReasoningEffort": "high", "terminalShell": null, "autoCompactEnabled": true, "autoCompactThresholdPercent": 85 })
     );
     let names: Vec<String> = fs::read_dir(path.parent().unwrap())
         .unwrap()

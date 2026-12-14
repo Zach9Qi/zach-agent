@@ -44,8 +44,6 @@ pub async fn save_anthropic_profile(
             custom_models: vec![TEST_MODEL.into()],
             api_key: Some(SecretString::new(api_key)),
             clear_api_key: false,
-            activate: Some(true),
-            preferred_model: Some(TEST_MODEL.into()),
             model_overrides: Default::default(),
         })
         .await

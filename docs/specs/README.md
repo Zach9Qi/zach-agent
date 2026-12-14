@@ -9,7 +9,7 @@ updated: 2026-12-14
 
 任务状态只写在各 spec 的 frontmatter `status` 中（`todo / doing / blocked / done`）。验收通过准备提 PR 时，在同一 PR 内把对应 spec 的 frontmatter `status` 改为 `done`；卡住时改成 `blocked` 并在 spec 的“待澄清”写明原因。按表中顺序取第一个 frontmatter 为 `todo` 且依赖已完成的任务。
 
-里程碑收尾时只将已完成条目归档至 `archive-M*.md` 子索引，不移动原 `T-xxx-*.md` 文件，以保持 ADR 与跨文档链接稳定（下一可用编号：`T-147`）。
+里程碑收尾时只将已完成条目归档至 `archive-M*.md` 子索引，不移动原 `T-xxx-*.md` 文件，以保持 ADR 与跨文档链接稳定（下一可用编号：`T-149`）。
 
 | 任务 | 规格 | 风险 | 依赖 |
 |---|---|---|---|
@@ -45,6 +45,8 @@ updated: 2026-12-14
 | T-144 | [输入舱行内图片引用胶囊、`#` 待发选图菜单与极简灯箱去底栏](T-144-composer-image-chips-and-lightbox-cleanup.md) | medium | T-143 |
 | T-145 | [图片原件受控复制剪贴板与另存为宿主能力及 IPC 契约](T-145-image-copy-save-ipc.md) | high | T-143 |
 | T-146 | [图片预览灯箱顶栏复制与下载按钮 UI](T-146-lightbox-copy-download-ui.md) | medium | T-144, T-145 |
+| T-147 | [默认模型与默认思考等级配置契约、运行时策略与 IPC](T-147-default-model-and-reasoning-effort-contract.md) | high | - |
+| T-148 | [模型广场「默认模型与思考」设置 UI、弹窗解耦与对话重置连线](T-148-default-model-and-reasoning-effort-ui.md) | medium | T-147 |
 
 ## 已归档索引
 - [M1（含工程骨架与设计系统，T-001～T-034，共 33 项）](archive-M1.md)

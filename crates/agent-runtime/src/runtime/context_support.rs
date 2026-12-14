@@ -328,7 +328,10 @@ impl ChatRuntime {
         };
         let settings = self.config.settings_snapshot();
         let policy = self.config.policy_snapshot();
-        let reasoning_effort = settings.reasoning_effort.map(ReasoningEffort::from);
+        let reasoning_effort = self
+            .config
+            .runtime_reasoning_effort()
+            .map(ReasoningEffort::from);
         let resolved_window = resolve_window_and_anthropic_output(
             &active.active_profile,
             &active.active_connection,
