@@ -1,6 +1,6 @@
 ---
 status: active
-updated: 2026-12-13
+updated: 2026-12-14
 ---
 
 # 执行计划
@@ -13,6 +13,7 @@ updated: 2026-12-13
 
 当前进行中的计划：
 - [M1 日常主力使用的极简多模型桌面助手](active/M1-desktop-assistant.md)
+- [统一提示词与技能（Prompt & Skill）体系（ADR-0032）](active/prompt-and-skill-system.md)
 
 已完成的计划：
 - [极简 SHA-256 单轨去重图片链路重构](completed/minimal-image-pipeline.md)
