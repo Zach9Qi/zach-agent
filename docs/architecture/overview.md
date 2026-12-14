@@ -10,13 +10,13 @@ updated: 2026-12-14
 ## 技术栈基线
 - **桌面壳与后端**：Tauri 2 + Rust（Cargo Workspace 多 crate 组织）
 - **前端构建与运行时**：React + TypeScript + Vite，包管理与脚本运行时统一使用 **Bun**（同时作为 M2 用户级 TypeScript 插件宿主运行时）
-- **样式与 UI 组件体系**：**Tailwind CSS**（语义化 CSS 变量承载 Apple 亮/暗双色灰阶、圆角、阴影与毛玻璃 token）+ **Radix UI 无头原语（shadcn/ui 源码级组件模式）** + `unplugin-icons` 构建期内联 Iconify 图标（`@iconify-json/lucide` 常规线性图标与品牌 logo 集）
+- **样式与 UI 组件体系**：**Tailwind CSS**（语义化 CSS 变量承载 Apple 亮/暗双色灰阶、圆角、阴影与毛玻璃 token）+ **源码级无头 UI 原语（`src/lib/ui/` 自研实现）** + `unplugin-icons` 构建期内联 Iconify 图标（`@iconify-json/lucide` 常规线性图标与品牌 logo 集）
 - **测试体系**：前端单测用 Vitest（`bun run test`），Rust 端用 `cargo test --workspace`，CI 端到端冒烟用 Playwright（`bun run test:e2e`），平时视觉与交互验收优先用 Claude / Antigravity 内置浏览器
 
-### 为什么选择 Radix UI 无头原语（shadcn/ui 模式）+ Tailwind CSS
-1. **贴合苹果官网设计语言**：不携带 Ant Design / MUI 等后台组件库的固有视觉烙印，100% 由项目语义化 token 控制留白、中性灰阶、无边框微阴影层次与毛玻璃质感，同时免费获得键盘导航、焦点陷阱与 ARIA 无障碍能力。
-2. **契合定制化内联时间轴**：核心交互（汇总胶囊原位展开结构化步骤时间轴、流内权限审批卡、声明式插件配置表单）基于 `Collapsible`、`Tabs`、`Dialog` 原语配合 `motion` 布局动画可直接拼装，无需对抗黑盒组件样式覆盖。
-3. **契合分层门禁与 AI 维护**：基础组件源码直接位于仓库 `src/lib/ui/` 内，类型透明且严格受前端单向依赖 lint 约束。
+### 为什么选择源码级无头 UI 原语（`src/lib/ui/`）+ Tailwind CSS
+1. **贴合苹果官网设计语言**：不携带 Ant Design / MUI 等后台组件库的固有视觉烙印，100% 由项目语义化 token 控制留白、中性灰阶、无边框微阴影层次与毛玻璃质感，同时获得受控的键盘导航、焦点陷阱与 ARIA 无障碍能力。
+2. **契合定制化内联时间轴**：核心交互（汇总胶囊原位展开结构化步骤时间轴、流内权限审批卡、声明式插件配置表单）基于 `Collapse`、`Dialog`、`Select`、`SegmentedControl` 等源码级原语配合 CSS 过渡即可直接拼装，无需对抗黑盒组件样式覆盖。
+3. **契合分层门禁与 AI 维护**：基础组件源码直接位于仓库 `src/lib/ui/` 内，零第三方 UI 原语运行时包依赖，类型透明且严格受前端单向依赖 lint 约束。
 
 ## 目录与 Workspace 约定
 | 路径 | 职责 |

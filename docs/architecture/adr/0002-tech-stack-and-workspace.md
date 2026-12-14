@@ -1,6 +1,6 @@
 ---
 status: accepted
-updated: 2026-11-30
+updated: 2026-12-14
 ---
 
 # ADR-0002 技术栈、UI 原语方案与微内核 Cargo Workspace
@@ -20,7 +20,7 @@ T-001 要把仓库从只有 harness 变成能 `bun run tauri dev` 启动的桌�
 | 包管理与脚本 | Bun（`packageManager: bun@1.4.4`，锁文件 `bun.lock`） | 1.4.4 |
 | 前端 | React / Vite / @vitejs/plugin-react | 19.3.1 / 8.4.0 / 6.3.0 |
 | 样式 | Tailwind CSS（`@tailwindcss/vite` 插件，CSS-first `@theme` 配置） | 4.3.5 |
-| UI 原语 | @radix-ui/react-slot + clsx + tailwind-merge | 1.5.0 / 2.1.1 / 3.7.1 |
+| UI 原语 | clsx + tailwind-merge（`src/lib/ui/` 自研零 Radix 原语；原 `@radix-ui/react-slot` 已移除） | 2.1.1 / 3.7.1 |
 | 类型检查 | TypeScript 7（`@typescript/native`，提供 `tsc`） | 7.0.2 |
 | Lint | ESLint flat config + typescript-eslint（strict）+ react-hooks + react-refresh | 10.16.0 / 8.74.0 |
 | 单测 | Vitest + jsdom + Testing Library | 5.1.2 / 31.0.1 / 16.3.3 |
@@ -53,7 +53,7 @@ typescript-eslint 支持 TS 7.1 的新 API 后（跟踪 typescript-eslint/typesc
 ### 5. 样式与 UI 原语
 
 - 颜色走语义变量：`src/styles.css` 在 `:root` 与 `prefers-color-scheme: dark` 中定义 Apple 系统灰阶与强调色，`@theme` 把它们映射为 `bg-surface`、`text-fg`、`text-fg-secondary`、`bg-danger-soft` 等类名。组件里不写色值。
-- `src/lib/ui/` 放源码级基础组件（shadcn/ui 模式），首个组件 `Button` 基于 Radix `Slot` 支持 `asChild`。其余 Radix 原语、`lucide-react`、`motion` 在第一个用到它们的任务里再引入，避免装了不用的依赖。
+- `src/lib/ui/` 放源码级无头基础组件（自研零 Radix 原语，保留 Tailwind + `clsx`/`tailwind-merge` 组合）：首个组件 `Button` 早期曾基于 Radix `Slot` 支持 `asChild`，后续全仓原语收敛为零 Radix 实现且 `Button` 零 `asChild` 调用，已移除 `asChild` 与 `@radix-ui/react-slot`；常规图标亦已统一为构建期内联 `~icons/lucide/*`。其余 UI 依赖在真正用到时再引入，避免装了不用的依赖。
 
 ### 6. 前端分层落地
 
