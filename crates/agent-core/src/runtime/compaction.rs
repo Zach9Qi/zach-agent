@@ -325,5 +325,7 @@ fn build_compaction_request(
         trigger_kind,
         focus_prompt: None,
         extra_instructions: None,
+        active_skill_ids: state.current_active_skill_ids(),
+        authorized_skill_contents: request.authorized_skill_contents.clone(),
     }
 }

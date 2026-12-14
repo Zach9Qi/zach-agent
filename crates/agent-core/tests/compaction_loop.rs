@@ -1,6 +1,6 @@
 //! `AgentRuntime` 检查点式压缩编排、步前 `Auto`、双路径超窗恢复、熔断与真实用量纪律测试（T-083 A3）。
 
-use std::collections::VecDeque;
+use std::collections::{BTreeMap, VecDeque};
 use std::num::NonZeroU32;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
@@ -17,6 +17,8 @@ use agent_core::{
     ToolProgress, TurnRequest, lock_unpoisoned, run_compaction,
 };
 use serde_json::json;
+
+use agent_core::{ActiveSkillReinjection, sync_active_skill_ids};
 
 use super::common::async_driver::block_on_timeout;
 use super::common::mocks::{
@@ -41,6 +43,7 @@ fn sample_record(id: &str, session_id: &str) -> CompactionRecord {
             modified_files: Vec::new(),
             focus_prompt: None,
             cost_micro_usd: None,
+            active_skill_ids: Vec::new(),
         },
         created_at_ms: 1_700_000_000_000,
     }
@@ -325,6 +328,8 @@ fn compaction_helper_handles_skip_override_validation_after_hook_and_cancel() {
         trigger_kind: CompactionTriggerKind::Manual,
         focus_prompt: None,
         extra_instructions: None,
+        active_skill_ids: Vec::new(),
+        authorized_skill_contents: BTreeMap::new(),
     };
 
     // 1. Skip 短路：不调用 Context::compact，不发事件，不落库
@@ -1787,4 +1792,287 @@ fn post_model_exact_context_skips_when_cancelled_on_model_completed_for_text_and
             "{sid} 取消分支不得发射步末 Exact ContextStatusUpdated"
         );
     }
+}
+
+#[test]
+fn in_turn_load_skill_syncs_active_skills_across_auto_and_overflow_compactions() {
+    type ScriptedReply = Result<Vec<Result<ModelStreamEvent, CoreError>>, CoreError>;
+    struct ScriptedSkillModel(Mutex<VecDeque<ScriptedReply>>);
+    impl ModelProvider for ScriptedSkillModel {
+        fn id(&self) -> &'static str {
+            "scripted-skill-model"
+        }
+
+        fn protocol(&self) -> ProtocolKind {
+            ProtocolKind::AnthropicMessages
+        }
+
+        fn stream(
+            &self,
+            _req: ModelRequest,
+            _cancel: CancelToken,
+        ) -> BoxFuture<'_, Result<ModelStream, CoreError>> {
+            let next = lock_unpoisoned(&self.0).pop_front().unwrap_or_else(|| {
+                Ok(vec![
+                    Ok(ModelStreamEvent::BlockStart {
+                        index: 0,
+                        kind: StreamBlockKind::Text,
+                    }),
+                    Ok(ModelStreamEvent::BlockDelta {
+                        index: 0,
+                        delta: StreamBlockDelta::Text("done".into()),
+                    }),
+                    Ok(ModelStreamEvent::BlockStop { index: 0 }),
+                    Ok(ModelStreamEvent::MessageDelta {
+                        stop_reason: Some(StopReason::EndTurn),
+                        usage: Some(PartialUsage {
+                            input_tokens: Some(100),
+                            output_tokens: Some(10),
+                            ..Default::default()
+                        }),
+                    }),
+                    Ok(ModelStreamEvent::MessageStop),
+                ])
+            });
+            Box::pin(async move {
+                let events = next?;
+                Ok(Box::pin(VecEventStream(events.into())) as ModelStream)
+            })
+        }
+    }
+
+    struct RecordingSkillContext {
+        prepare_skills: Mutex<Vec<Vec<String>>>,
+        post_model_skills: Mutex<Vec<Vec<String>>>,
+        compact_requests: Mutex<Vec<CompactionRequest>>,
+        recommend_auto_on_prepare_call: usize,
+        prepare_calls: AtomicUsize,
+    }
+
+    impl Context for RecordingSkillContext {
+        fn prepare(
+            &self,
+            input: ContextInput,
+        ) -> BoxFuture<'_, Result<PreparedContext, CoreError>> {
+            let idx = self.prepare_calls.fetch_add(1, Ordering::SeqCst);
+            lock_unpoisoned(&self.prepare_skills).push(input.active_skill_ids.clone());
+            let recommend = idx == self.recommend_auto_on_prepare_call;
+            let messages = input.history.into_iter().map(|m| m.message).collect();
+            let telemetry = ContextTelemetry {
+                compaction_recommended: recommend,
+                ..Default::default()
+            };
+            Box::pin(std::future::ready(Ok(PreparedContext {
+                system: input.system,
+                messages,
+                telemetry,
+            })))
+        }
+
+        fn observe_step_usage(&self, input: PostModelContextInput) -> Option<ContextTelemetry> {
+            lock_unpoisoned(&self.post_model_skills).push(input.active_skill_ids);
+            Some(ContextTelemetry {
+                usage_source: ContextUsageSource::Exact,
+                used_tokens: input.usage.input_tokens,
+                ..Default::default()
+            })
+        }
+
+        fn compact<'a>(
+            &'a self,
+            req: CompactionRequest,
+            _provider: &'a dyn ModelProvider,
+            _cancel: CancelToken,
+        ) -> BoxFuture<'a, Result<Option<CompactionRecord>, CoreError>> {
+            lock_unpoisoned(&self.compact_requests).push(req.clone());
+            let record = CompactionRecord {
+                id: format!("cmp-{}", req.trigger_kind as u8),
+                session_id: req.session_id.clone(),
+                anchor_turn_seq: 0,
+                source_max_seq: 0,
+                first_kept_seq: 1,
+                summary_text: "summary".into(),
+                details: CompactionDetails {
+                    trigger_kind: req.trigger_kind,
+                    model: Some(req.model),
+                    tokens_before: 1_000,
+                    tokens_after: 300,
+                    usage: None,
+                    cost_micro_usd: None,
+                    read_files: Vec::new(),
+                    modified_files: Vec::new(),
+                    focus_prompt: None,
+                    active_skill_ids: req.active_skill_ids,
+                },
+                created_at_ms: 1_700_000_000_000,
+            };
+            Box::pin(std::future::ready(Ok(Some(record))))
+        }
+    }
+
+    struct DynamicLoadSkillTool;
+    impl Tool for DynamicLoadSkillTool {
+        fn definition(&self) -> ToolDefinition {
+            ToolDefinition {
+                name: "load_skill".into(),
+                description: "load skill".into(),
+                input_schema: json!({"type": "object", "properties": {"name": {"type": "string"}}}),
+                strict: None,
+            }
+        }
+
+        fn execute(
+            &self,
+            call: ToolCallContext,
+            _cancel: CancelToken,
+            _progress: ToolProgress,
+        ) -> BoxFuture<'_, Result<ToolOutput, CoreError>> {
+            let name = call
+                .arguments
+                .get("name")
+                .and_then(|v| v.as_str())
+                .unwrap_or("")
+                .to_owned();
+            let output = if name == "denied" {
+                ToolOutput {
+                    content: vec![agent_core::ToolResultContent::Text("denied".into())],
+                    is_error: true,
+                    display_text: None,
+                }
+            } else {
+                ToolOutput {
+                    content: vec![agent_core::ToolResultContent::Text(format!(
+                        "loaded {name}"
+                    ))],
+                    is_error: false,
+                    display_text: None,
+                }
+            };
+            Box::pin(std::future::ready(Ok(output)))
+        }
+    }
+
+    let tool_call_event = |id: &str, skill: &str| -> Vec<Result<ModelStreamEvent, CoreError>> {
+        vec![
+            Ok(ModelStreamEvent::BlockStart {
+                index: 0,
+                kind: StreamBlockKind::ToolUse {
+                    id: id.into(),
+                    name: "load_skill".into(),
+                },
+            }),
+            Ok(ModelStreamEvent::BlockDelta {
+                index: 0,
+                delta: StreamBlockDelta::ToolInputJson(json!({ "name": skill }).to_string()),
+            }),
+            Ok(ModelStreamEvent::BlockStop { index: 0 }),
+            Ok(ModelStreamEvent::MessageDelta {
+                stop_reason: Some(StopReason::ToolUse),
+                usage: Some(PartialUsage {
+                    input_tokens: Some(400),
+                    output_tokens: Some(30),
+                    ..Default::default()
+                }),
+            }),
+            Ok(ModelStreamEvent::MessageStop),
+        ]
+    };
+    let mut authorized = BTreeMap::new();
+    for id in ["alpha", "beta"] {
+        authorized.insert(
+            id.into(),
+            ActiveSkillReinjection {
+                skill_id: id.into(),
+                display_name: id.to_uppercase(),
+                content: format!("# {id}"),
+            },
+        );
+    }
+
+    // 1) CompactionDetails 兼容旧 JSON 缺省反序列化 + sync_active_skill_ids LRU 序
+    let legacy_json = r#"{"trigger_kind":"manual","tokens_before":100,"tokens_after":20}"#;
+    let legacy: CompactionDetails = serde_json::from_str(legacy_json).expect("兼容无技能旧JSON");
+    assert!(legacy.active_skill_ids.is_empty());
+
+    // 2) 同轮 load_skill("beta") + 失败 load_skill("denied") 后进入步前 Auto 压缩
+    let auto_ctx = Arc::new(RecordingSkillContext {
+        prepare_skills: Mutex::new(Vec::new()),
+        post_model_skills: Mutex::new(Vec::new()),
+        compact_requests: Mutex::new(Vec::new()),
+        recommend_auto_on_prepare_call: 2,
+        prepare_calls: AtomicUsize::new(0),
+    });
+    let auto_provider = Arc::new(ScriptedSkillModel(Mutex::new(VecDeque::from([
+        Ok(tool_call_event("tu-beta", "beta")),
+        Ok(tool_call_event("tu-denied", "denied")),
+    ]))));
+    let mut auto_req = TurnRequest::new("s-auto-skill", "m", vec![user_msg("go")]);
+    auto_req.initial_active_skill_ids = vec!["alpha".into()];
+    auto_req.authorized_skill_contents = authorized.clone();
+    let auto_runtime = AgentRuntime::new(auto_provider)
+        .with_storage(MemoryTestStorage::with_messages(Vec::new()))
+        .with_context(Arc::clone(&auto_ctx) as Arc<dyn Context>)
+        .with_tools(vec![Arc::new(DynamicLoadSkillTool)]);
+    block_on_timeout(auto_runtime.run_turn(auto_req, CancelSource::new().token()))
+        .expect("Auto 压缩技能透传轮应完成");
+
+    let compact_reqs = lock_unpoisoned(&auto_ctx.compact_requests);
+    assert_eq!(compact_reqs.len(), 1);
+    assert_eq!(compact_reqs[0].trigger_kind, CompactionTriggerKind::Auto);
+    assert_eq!(
+        compact_reqs[0].active_skill_ids,
+        vec!["alpha".to_owned(), "beta".to_owned()]
+    );
+    assert_eq!(compact_reqs[0].authorized_skill_contents, authorized);
+    let post_skills = lock_unpoisoned(&auto_ctx.post_model_skills);
+    assert_eq!(
+        *post_skills,
+        vec![
+            vec!["alpha".to_owned()],
+            vec!["alpha".to_owned(), "beta".to_owned()],
+            vec!["alpha".to_owned(), "beta".to_owned()],
+        ]
+    );
+    assert_eq!(
+        lock_unpoisoned(&auto_ctx.prepare_skills).last(),
+        Some(&vec!["alpha".to_owned(), "beta".to_owned()])
+    );
+
+    // 3) 同轮 load_skill("beta") 后下一模型步触发 PreOutputOverflow -> OverflowRecovery 压缩
+    let overflow_ctx = Arc::new(RecordingSkillContext {
+        prepare_skills: Mutex::new(Vec::new()),
+        post_model_skills: Mutex::new(Vec::new()),
+        compact_requests: Mutex::new(Vec::new()),
+        recommend_auto_on_prepare_call: usize::MAX,
+        prepare_calls: AtomicUsize::new(0),
+    });
+    let overflow_provider = Arc::new(ScriptedSkillModel(Mutex::new(VecDeque::from([
+        Ok(tool_call_event("tu-beta-2", "beta")),
+        Ok(tool_call_event("tu-alpha-touch", "alpha")),
+        Err(overflow_err()),
+    ]))));
+    let mut overflow_req = TurnRequest::new("s-ovf-skill", "m", vec![user_msg("go")]);
+    overflow_req.initial_active_skill_ids = vec!["alpha".into()];
+    overflow_req.authorized_skill_contents = authorized.clone();
+    let overflow_runtime = AgentRuntime::new(overflow_provider)
+        .with_storage(MemoryTestStorage::with_messages(Vec::new()))
+        .with_context(Arc::clone(&overflow_ctx) as Arc<dyn Context>)
+        .with_tools(vec![Arc::new(DynamicLoadSkillTool)]);
+    block_on_timeout(overflow_runtime.run_turn(overflow_req, CancelSource::new().token()))
+        .expect("OverflowRecovery 技能透传轮应完成");
+
+    let ovf_compacts = lock_unpoisoned(&overflow_ctx.compact_requests);
+    assert_eq!(ovf_compacts.len(), 1);
+    assert_eq!(
+        ovf_compacts[0].trigger_kind,
+        CompactionTriggerKind::OverflowRecovery
+    );
+    assert_eq!(
+        ovf_compacts[0].active_skill_ids,
+        vec!["beta".to_owned(), "alpha".to_owned()]
+    );
+    assert_eq!(
+        sync_active_skill_ids(&["alpha".into(), "beta".into()], &[]),
+        vec!["alpha".to_owned(), "beta".to_owned()]
+    );
 }

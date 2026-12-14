@@ -642,6 +642,8 @@ fn prepare_pruned_parallel_tool_context() -> (Vec<ToolDefinition>, PreparedConte
             max_output_tokens: None,
             auto_compact_enabled: None,
             auto_compact_threshold_percent: None,
+            active_skill_ids: Vec::new(),
+            authorized_skill_contents: Default::default(),
         })
         .expect("裁剪失败");
     (tools, prepared)

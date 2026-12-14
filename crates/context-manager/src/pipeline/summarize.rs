@@ -1,14 +1,15 @@
 //! 第 2 层滚动增量明文摘要生成：复用会话激活模型、禁工具、关推理、防摘要超窗且支持取消。
 
+use std::collections::BTreeMap;
 use std::future::{Future, poll_fn};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::task::Poll;
 
 use agent_core::{
-    CancelToken, CompactionDetails, CompactionRecord, CompactionRequest, ContentBlock, CoreError,
-    Message, ModelProvider, ModelRequest, ModelStreamEvent, ResponseAccumulator, Role,
-    StoredMessage, SystemPrompt, ToolResultContent, compute_input_budget, effective_output_tokens,
-    now_unix_ms,
+    ActiveSkillReinjection, CancelToken, CompactionDetails, CompactionRecord, CompactionRequest,
+    ContentBlock, CoreError, Message, ModelProvider, ModelRequest, ModelStreamEvent,
+    ResponseAccumulator, Role, StoredMessage, SystemPrompt, ToolResultContent,
+    compute_input_budget, effective_output_tokens, now_unix_ms,
 };
 
 use crate::config::{ContextManagerConfig, SUMMARY_OUTPUT_MAX_TOKENS, effective_budget_config};
@@ -17,6 +18,7 @@ use crate::estimate::{
     take_utf8_prefix_within_tokens, take_utf8_suffix_within_tokens,
 };
 
+use super::active_skills::select_and_format_active_skills;
 use super::file_inventory::collect_file_inventory;
 use super::split::plan_compaction;
 use super::waterline::{assemble_sequenced_messages, format_summary_anchor_message};
@@ -73,8 +75,11 @@ pub(crate) async fn compact_context(
         &req.tools,
         &sorted_history,
         req.latest_compaction.as_ref(),
+        &req.authorized_skill_contents,
         img_ctx,
     );
+    let (retained_skill_ids, _) =
+        select_and_format_active_skills(&req.active_skill_ids, &req.authorized_skill_contents);
 
     let summary_reserve = effective_output_tokens(window, &base_budget_cfg)
         .min(u64::from(SUMMARY_OUTPUT_MAX_TOKENS))
@@ -136,6 +141,7 @@ pub(crate) async fn compact_context(
             read_files,
             modified_files,
             focus_prompt: req.focus_prompt,
+            active_skill_ids: retained_skill_ids,
         },
         created_at_ms,
     };
@@ -144,7 +150,7 @@ pub(crate) async fn compact_context(
         protocol: req.protocol,
         model: record.details.model.as_deref().unwrap_or(""),
     });
-    let anchor_msg = format_summary_anchor_message(&record);
+    let anchor_msg = format_summary_anchor_message(&record, &req.authorized_skill_contents);
     let mut post_messages = Vec::with_capacity(1 + plan.kept.len());
     post_messages.push(anchor_msg);
     post_messages.extend(plan.kept.iter().map(|m| m.message.clone()));
@@ -164,9 +170,14 @@ fn estimate_tokens_before(
     tools: &[agent_core::ToolDefinition],
     sorted_history: &[StoredMessage],
     latest_compaction: Option<&CompactionRecord>,
+    authorized_skill_contents: &BTreeMap<String, ActiveSkillReinjection>,
     img_ctx: Option<ImageTokenContext<'_>>,
 ) -> u64 {
-    let assembled = assemble_sequenced_messages(sorted_history.to_vec(), latest_compaction);
+    let assembled = assemble_sequenced_messages(
+        sorted_history.to_vec(),
+        latest_compaction,
+        authorized_skill_contents,
+    );
     let messages: Vec<Message> = assembled.into_iter().map(|m| m.message).collect();
     estimate_request_tokens_for(system, tools, &messages, img_ctx)
 }

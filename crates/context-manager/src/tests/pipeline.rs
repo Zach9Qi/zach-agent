@@ -204,6 +204,7 @@ fn sample_waterline_compaction() -> CompactionRecord {
             read_files: vec!["README.md".into()],
             modified_files: vec!["src/lib.rs".into()],
             focus_prompt: None,
+            active_skill_ids: Vec::new(),
         },
         created_at_ms: 10,
     }
@@ -238,6 +239,8 @@ fn layer0_waterline_populates_breakdown_exact_plus_delta_and_threshold_clamping(
             max_output_tokens: None,
             auto_compact_enabled: None,
             auto_compact_threshold_percent: None,
+            active_skill_ids: Vec::new(),
+            authorized_skill_contents: Default::default(),
         })
         .expect("Estimated 准备成功");
 
@@ -285,7 +288,9 @@ fn layer0_waterline_populates_breakdown_exact_plus_delta_and_threshold_clamping(
             window_tokens_known: None,
             max_output_tokens: None,
             auto_compact_enabled: Some(true),
-            auto_compact_threshold_percent: Some(99), // 钳位到 85% -> 165_648
+            auto_compact_threshold_percent: Some(99),
+            active_skill_ids: Vec::new(),
+            authorized_skill_contents: Default::default(), // 钳位到 85% -> 165_648
         })
         .expect("ExactPlusDelta 准备成功");
 
@@ -331,6 +336,8 @@ fn layer0_waterline_populates_breakdown_exact_plus_delta_and_threshold_clamping(
             max_output_tokens: None,
             auto_compact_enabled: Some(true),
             auto_compact_threshold_percent: Some(50),
+            active_skill_ids: Vec::new(),
+            authorized_skill_contents: Default::default(),
         })
         .expect("zero usage");
     assert_eq!(
@@ -358,6 +365,8 @@ fn layer0_waterline_populates_breakdown_exact_plus_delta_and_threshold_clamping(
             max_output_tokens: None,
             auto_compact_enabled: None,
             auto_compact_threshold_percent: None,
+            active_skill_ids: Vec::new(),
+            authorized_skill_contents: Default::default(),
         })
         .expect("stale usage");
     assert_eq!(
@@ -389,6 +398,8 @@ fn layer0_exact_plus_delta_caps_breakdown_on_tiny_last_usage() {
             max_output_tokens: None,
             auto_compact_enabled: None,
             auto_compact_threshold_percent: None,
+            active_skill_ids: Vec::new(),
+            authorized_skill_contents: Default::default(),
         })
         .expect("breakdown bounded");
     assert_eq!(out.telemetry.used_tokens, 15);
@@ -430,6 +441,8 @@ fn layer1_micro_prune_keeps_early_turns_untouched_and_soft_prunes_huge_tool_resu
             max_output_tokens: None,
             auto_compact_enabled: None,
             auto_compact_threshold_percent: None,
+            active_skill_ids: Vec::new(),
+            authorized_skill_contents: Default::default(),
         })
         .expect("微裁剪成功");
 
@@ -481,6 +494,8 @@ fn layer1_micro_prune_protects_latest_step_tool_result_within_32kib_while_prunin
             max_output_tokens: None,
             auto_compact_enabled: None,
             auto_compact_threshold_percent: None,
+            active_skill_ids: Vec::new(),
+            authorized_skill_contents: Default::default(),
         })
         .expect("小窗口保护成功");
 
@@ -532,6 +547,7 @@ fn layer2_compact_splits_turns_merges_inventory_disables_tools_and_supports_shor
             read_files: vec!["a.rs".into(), "b.rs".into()],
             modified_files: vec!["m0.rs".into()],
             focus_prompt: None,
+            active_skill_ids: Vec::new(),
         },
         created_at_ms: 1,
     };
@@ -570,6 +586,8 @@ fn layer2_compact_splits_turns_merges_inventory_disables_tools_and_supports_shor
             trigger_kind: CompactionTriggerKind::Manual,
             focus_prompt: Some("保留 API 契约".into()),
             extra_instructions: None,
+            active_skill_ids: Vec::new(),
+            authorized_skill_contents: Default::default(),
         },
         provider.as_ref(),
         CancelSource::new().token(),
@@ -617,6 +635,8 @@ fn layer2_compact_splits_turns_merges_inventory_disables_tools_and_supports_shor
             trigger_kind: CompactionTriggerKind::Auto,
             focus_prompt: None,
             extra_instructions: None,
+            active_skill_ids: Vec::new(),
+            authorized_skill_contents: Default::default(),
         },
         provider.as_ref(),
         CancelSource::new().token(),
@@ -655,6 +675,8 @@ fn layer2_single_huge_turn_cuts_at_atomic_tool_group_and_never_splits_tool_pairs
             trigger_kind: CompactionTriggerKind::Auto,
             focus_prompt: None,
             extra_instructions: None,
+            active_skill_ids: Vec::new(),
+            authorized_skill_contents: Default::default(),
         },
         provider.as_ref(),
         CancelSource::new().token(),
@@ -696,6 +718,8 @@ fn layer2_compact_respects_cancel_and_pretruncates_giant_transcript() {
             trigger_kind: CompactionTriggerKind::Manual,
             focus_prompt: None,
             extra_instructions: None,
+            active_skill_ids: Vec::new(),
+            authorized_skill_contents: Default::default(),
         },
         hang_provider.as_ref(),
         cancel.token(),
@@ -724,6 +748,8 @@ fn layer2_compact_respects_cancel_and_pretruncates_giant_transcript() {
             trigger_kind: CompactionTriggerKind::OverflowRecovery,
             focus_prompt: None,
             extra_instructions: None,
+            active_skill_ids: Vec::new(),
+            authorized_skill_contents: Default::default(),
         },
         ok_provider.as_ref(),
         CancelSource::new().token(),
@@ -774,6 +800,8 @@ fn layer0_exact_plus_delta_exceeding_input_budget_tightens_and_triggers_layer3()
             max_output_tokens: None,
             auto_compact_enabled: None,
             auto_compact_threshold_percent: None,
+            active_skill_ids: Vec::new(),
+            authorized_skill_contents: Default::default(),
         })
         .expect("收紧预算后第 3 层裁剪成功");
 
@@ -866,6 +894,8 @@ fn layer2_compact_cancels_mid_async_stream_wait_and_pending_stream_future() {
         trigger_kind: CompactionTriggerKind::Manual,
         focus_prompt: None,
         extra_instructions: None,
+        active_skill_ids: Vec::new(),
+        authorized_skill_contents: Default::default(),
     };
 
     for hang_in_stream_future in [true, false] {
@@ -906,6 +936,8 @@ fn layer0_distinguishes_exact_from_delta_deducts_reasoning_and_tracks_known_wind
             max_output_tokens: None,
             auto_compact_enabled: None,
             auto_compact_threshold_percent: None,
+            active_skill_ids: Vec::new(),
+            authorized_skill_contents: Default::default(),
         })
         .expect("Exact 准备成功");
     assert_eq!(exact.telemetry.usage_source, ContextUsageSource::Exact);
@@ -933,6 +965,8 @@ fn layer0_distinguishes_exact_from_delta_deducts_reasoning_and_tracks_known_wind
             max_output_tokens: None,
             auto_compact_enabled: None,
             auto_compact_threshold_percent: None,
+            active_skill_ids: Vec::new(),
+            authorized_skill_contents: Default::default(),
         })
         .expect("饱和扣减成功");
     assert_eq!(saturated.telemetry.usage_source, ContextUsageSource::Exact);
@@ -963,6 +997,8 @@ fn layer0_distinguishes_exact_from_delta_deducts_reasoning_and_tracks_known_wind
             max_output_tokens: None,
             auto_compact_enabled: None,
             auto_compact_threshold_percent: None,
+            active_skill_ids: Vec::new(),
+            authorized_skill_contents: Default::default(),
         })
         .expect("ExactPlusDelta 准备成功");
     assert_eq!(
@@ -995,6 +1031,8 @@ fn layer0_distinguishes_exact_from_delta_deducts_reasoning_and_tracks_known_wind
             max_output_tokens: None,
             auto_compact_enabled: None,
             auto_compact_threshold_percent: None,
+            active_skill_ids: Vec::new(),
+            authorized_skill_contents: Default::default(),
         })
         .expect("悬空锚点准备成功");
     assert_eq!(
@@ -1054,6 +1092,8 @@ fn layer0_small_window_micro_prune_downgrades_exact_to_exact_plus_delta() {
             max_output_tokens: None,
             auto_compact_enabled: None,
             auto_compact_threshold_percent: None,
+            active_skill_ids: Vec::new(),
+            authorized_skill_contents: Default::default(),
         })
         .expect("小窗微裁剪准备成功");
     assert!(pruned_small_window.telemetry.applied_micro_prune);
@@ -1111,6 +1151,8 @@ fn layer0_small_window_micro_prune_downgrades_exact_to_exact_plus_delta() {
             max_output_tokens: None,
             auto_compact_enabled: None,
             auto_compact_threshold_percent: None,
+            active_skill_ids: Vec::new(),
+            authorized_skill_contents: Default::default(),
         })
         .expect("大窗微裁剪准备成功");
     assert!(pruned_large_window.telemetry.applied_micro_prune);
@@ -1139,6 +1181,8 @@ fn layer0_small_window_micro_prune_downgrades_exact_to_exact_plus_delta() {
             max_output_tokens: None,
             auto_compact_enabled: None,
             auto_compact_threshold_percent: None,
+            active_skill_ids: Vec::new(),
+            authorized_skill_contents: Default::default(),
         })
         .expect("默认窗口准备成功");
     assert!(
@@ -1217,6 +1261,8 @@ fn layer2_compact_formats_image_ref_markers_and_prompts_retention() {
             trigger_kind: CompactionTriggerKind::Manual,
             focus_prompt: None,
             extra_instructions: None,
+            active_skill_ids: Vec::new(),
+            authorized_skill_contents: Default::default(),
         },
         provider.as_ref(),
         CancelSource::new().token(),
@@ -1269,6 +1315,7 @@ fn sample_six_module_compaction() -> CompactionRecord {
             read_files: vec!["src/app.rs".into()],
             modified_files: vec![],
             focus_prompt: None,
+            active_skill_ids: Vec::new(),
         },
         created_at_ms: 1_000,
     }
@@ -1324,6 +1371,8 @@ fn layer0_exact_tracks_six_module_breakdown_and_ignores_plain_summary_tag() {
             max_output_tokens: None,
             auto_compact_enabled: None,
             auto_compact_threshold_percent: None,
+            active_skill_ids: Vec::new(),
+            authorized_skill_contents: Default::default(),
         })
         .expect("exact 准备成功");
 
@@ -1357,6 +1406,8 @@ fn layer0_exact_tracks_six_module_breakdown_and_ignores_plain_summary_tag() {
             max_output_tokens: None,
             auto_compact_enabled: None,
             auto_compact_threshold_percent: None,
+            active_skill_ids: Vec::new(),
+            authorized_skill_contents: Default::default(),
         })
         .expect("fake summary");
     assert_eq!(fake_summary.telemetry.breakdown.summary_tokens, 0);
@@ -1391,6 +1442,8 @@ fn layer3_hard_truncate_updates_summary_breakdown_on_drop_and_keep() {
             max_output_tokens: Some(64),
             auto_compact_enabled: None,
             auto_compact_threshold_percent: None,
+            active_skill_ids: Vec::new(),
+            authorized_skill_contents: Default::default(),
         })
         .expect("硬裁剪丢弃摘要应成功");
     assert!(hard_drop_summary.telemetry.applied_hard_truncate);
@@ -1419,6 +1472,8 @@ fn layer3_hard_truncate_updates_summary_breakdown_on_drop_and_keep() {
             max_output_tokens: Some(64),
             auto_compact_enabled: None,
             auto_compact_threshold_percent: None,
+            active_skill_ids: Vec::new(),
+            authorized_skill_contents: Default::default(),
         })
         .expect("仅剩摘要触发截断应成功");
     assert!(hard_keep_only_summary.telemetry.applied_hard_truncate);
@@ -1483,6 +1538,8 @@ fn observe_step_usage_emits_exact_six_module_telemetry_and_preserves_unpaired_to
             max_output_tokens: None,
             auto_compact_enabled: Some(true),
             auto_compact_threshold_percent: Some(80),
+            active_skill_ids: Vec::new(),
+            authorized_skill_contents: Default::default(),
         })
         .expect("合法权威用量必须返回 Exact 步末遥测");
     assert_eq!(observed.usage_source, ContextUsageSource::Exact);
@@ -1523,6 +1580,8 @@ fn observe_step_usage_emits_exact_six_module_telemetry_and_preserves_unpaired_to
             max_output_tokens: None,
             auto_compact_enabled: Some(false),
             auto_compact_threshold_percent: None,
+            active_skill_ids: Vec::new(),
+            authorized_skill_contents: Default::default(),
         })
         .expect("饱和扣减后仍应返回 Exact");
     assert_eq!(saturated.used_tokens, 5_000);
@@ -1585,6 +1644,8 @@ fn observe_step_usage_sets_compaction_recommended_and_strips_empty_assistant_blo
         max_output_tokens: None,
         auto_compact_enabled: Some(auto_compact_enabled),
         auto_compact_threshold_percent: Some(75),
+        active_skill_ids: Vec::new(),
+        authorized_skill_contents: Default::default(),
     };
     let high_enabled = plugin
         .observe_step_usage(make_high_water_input(true))
@@ -1632,6 +1693,8 @@ fn observe_step_usage_returns_none_on_zero_input_invalid_window_or_tight_micro_p
                 max_output_tokens: None,
                 auto_compact_enabled: None,
                 auto_compact_threshold_percent: None,
+                active_skill_ids: Vec::new(),
+                authorized_skill_contents: Default::default(),
             })
             .is_none(),
         "input_tokens == 0 必须返回 None"
@@ -1659,6 +1722,8 @@ fn observe_step_usage_returns_none_on_zero_input_invalid_window_or_tight_micro_p
                 max_output_tokens: None,
                 auto_compact_enabled: None,
                 auto_compact_threshold_percent: None,
+                active_skill_ids: Vec::new(),
+                authorized_skill_contents: Default::default(),
             })
             .is_none(),
         "非法窗口预算必须返回 None"
@@ -1712,6 +1777,8 @@ fn observe_step_usage_returns_none_on_zero_input_invalid_window_or_tight_micro_p
                 max_output_tokens: Some(1_024),
                 auto_compact_enabled: None,
                 auto_compact_threshold_percent: None,
+                active_skill_ids: Vec::new(),
+                authorized_skill_contents: Default::default(),
             })
             .is_none(),
         "小窗微裁剪软上限收紧时必须与 prepare_context 保持一致，不得输出 Exact"
@@ -1802,6 +1869,8 @@ fn layer1_micro_prune_collapses_older_tool_images_keeps_latest_step_and_user_ima
             max_output_tokens: None,
             auto_compact_enabled: None,
             auto_compact_threshold_percent: None,
+            active_skill_ids: Vec::new(),
+            authorized_skill_contents: Default::default(),
         })
         .expect("微裁剪旧步工具图成功");
 
@@ -1917,6 +1986,8 @@ fn layer0_waterline_invalidates_anchor_on_newly_pruned_tool_image_and_preserves_
             max_output_tokens: None,
             auto_compact_enabled: None,
             auto_compact_threshold_percent: None,
+            active_skill_ids: Vec::new(),
+            authorized_skill_contents: Default::default(),
         })
         .expect("多步准备成功");
     assert_eq!(
@@ -1954,6 +2025,8 @@ fn layer0_waterline_invalidates_anchor_on_newly_pruned_tool_image_and_preserves_
             max_output_tokens: None,
             auto_compact_enabled: None,
             auto_compact_threshold_percent: None,
+            active_skill_ids: Vec::new(),
+            authorized_skill_contents: Default::default(),
         })
         .expect("追问首轮准备成功");
     assert_eq!(
@@ -1992,6 +2065,8 @@ fn layer0_waterline_invalidates_anchor_on_newly_pruned_tool_image_and_preserves_
             max_output_tokens: None,
             auto_compact_enabled: None,
             auto_compact_threshold_percent: None,
+            active_skill_ids: Vec::new(),
+            authorized_skill_contents: Default::default(),
         })
         .expect("后续轮次准备成功");
     assert_eq!(
@@ -2056,6 +2131,8 @@ fn layer0_small_window_tool_image_prune_keeps_post_model_exact_without_text_cap_
             max_output_tokens: Some(1_024),
             auto_compact_enabled: None,
             auto_compact_threshold_percent: None,
+            active_skill_ids: Vec::new(),
+            authorized_skill_contents: Default::default(),
         })
         .expect("仅旧图折叠不触发小窗文本上限收紧，应保留步末 Exact");
     assert_eq!(telemetry.usage_source, ContextUsageSource::Exact);
@@ -2120,6 +2197,8 @@ fn layer1_tool_image_pruning_and_media_estimate_stay_consistent_across_all_three
                 max_output_tokens: None,
                 auto_compact_enabled: None,
                 auto_compact_threshold_percent: None,
+                active_skill_ids: Vec::new(),
+                authorized_skill_contents: Default::default(),
             })
             .expect("三协议上下文准备均应成功");
         // 旧步图片已折叠，仅剩最新步 1 张工具图片（IMAGE_TOKEN_ESTIMATE = 1600）
@@ -2192,6 +2271,8 @@ fn layer1_micro_prune_folds_old_tool_image_ref_and_keeps_latest_step_ref() {
             max_output_tokens: None,
             auto_compact_enabled: None,
             auto_compact_threshold_percent: None,
+            active_skill_ids: Vec::new(),
+            authorized_skill_contents: Default::default(),
         })
         .expect("微裁剪 ToolImageRef 应成功");
     assert!(out.telemetry.applied_micro_prune);
@@ -2254,6 +2335,8 @@ fn layer1_micro_prune_folds_old_tool_image_ref_and_keeps_latest_step_ref() {
             max_output_tokens: None,
             auto_compact_enabled: None,
             auto_compact_threshold_percent: None,
+            active_skill_ids: Vec::new(),
+            authorized_skill_contents: Default::default(),
         })
         .expect("Claude 4.7+ 上下文准备应成功");
     assert_eq!(
@@ -2283,6 +2366,8 @@ fn layer1_micro_prune_folds_old_tool_image_ref_and_keeps_latest_step_ref() {
             max_output_tokens: None,
             auto_compact_enabled: None,
             auto_compact_threshold_percent: None,
+            active_skill_ids: Vec::new(),
+            authorized_skill_contents: Default::default(),
         })
         .expect("未知模型上下文准备应成功");
     assert_eq!(

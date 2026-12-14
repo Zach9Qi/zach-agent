@@ -203,6 +203,22 @@ pub struct SystemPromptBreakdownDto {
     pub total_tokens: u64,
 }
 
+/// 生效提示词预览中单条已授权 L1 技能索引摘要（独立于后续 `list_skills` 契约，零 `null` 字段）。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+#[cfg_attr(
+    feature = "ts-export",
+    derive(ts_rs::TS),
+    ts(export, export_to = "prompts/")
+)]
+pub struct EffectiveSkillSummaryDto {
+    pub id: String,
+    pub display_name: String,
+    pub description: String,
+    pub scope: PromptAssetScopeDto,
+    pub manual_only: bool,
+}
+
 /// `get_effective_prompt_preview` 返回的只读生效提示词、工具收窄与诊断快照。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -228,6 +244,13 @@ pub struct EffectivePromptPreviewDto {
     pub approval_mode: ApprovalMode,
     pub local_date: String,
     pub effective_tools: Vec<String>,
+    /// 当前会话已授权并进入 L1 索引的技能摘要（零技能或全被停用/缺少必需工具时省略）。
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[cfg_attr(
+        feature = "ts-export",
+        ts(optional, as = "Option<Vec<EffectiveSkillSummaryDto>>")
+    )]
+    pub skill_index: Vec<EffectiveSkillSummaryDto>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "ts-export", ts(optional))]
     pub context_fingerprint: Option<String>,

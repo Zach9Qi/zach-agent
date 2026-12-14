@@ -48,6 +48,10 @@ pub(super) struct TurnState {
     pub(super) consecutive_compaction_failures: u32,
     /// 当前步是否由上一步超窗恢复推进而来（防止连续无进展超窗死循环）。
     pub(super) awaiting_overflow_retry: bool,
+    /// 本轮或最新压缩检查点确立的基线活跃技能 ID（LRU 从旧到新）。
+    pub(super) base_active_skill_ids: Vec<String>,
+    /// `history` 中需基于新增 `load_skill` 调用继续累加同步活跃技能的起始游标。
+    pub(super) active_skill_history_cursor: usize,
 }
 
 impl TurnState {
@@ -83,9 +87,19 @@ impl TurnState {
     }
 
     pub(super) fn apply_compacted_record(&mut self, record: CompactionRecord) {
+        self.base_active_skill_ids = record.details.active_skill_ids.clone();
+        self.active_skill_history_cursor = self.history.len();
         self.latest_compaction = Some(record);
         self.last_usage = None;
         self.consecutive_compaction_failures = 0;
+    }
+
+    pub(super) fn current_active_skill_ids(&self) -> Vec<String> {
+        let tail = self
+            .history
+            .get(self.active_skill_history_cursor..)
+            .unwrap_or(&[]);
+        crate::compaction::sync_active_skill_ids(&self.base_active_skill_ids, tail)
     }
 
     pub(super) fn record_trace_persisted(&mut self, created_at_ms: i64) {

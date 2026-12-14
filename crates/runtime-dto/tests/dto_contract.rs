@@ -610,6 +610,7 @@ fn compaction_dtos_and_events_redact_secrets_and_omit_nulls() {
             read_files: vec![],
             modified_files: vec![],
             focus_prompt: Some("focus Bearer tok_focus_333".into()),
+            active_skill_ids: Vec::new(),
         },
         created_at_ms: 1_733_100_060_000,
     };
@@ -1348,6 +1349,7 @@ fn prompt_dtos_enforce_deny_unknown_fields_and_omit_nulls() {
         approval_mode: ApprovalMode::AutoEdit,
         local_date: "2026-12-14".into(),
         effective_tools: vec![],
+        skill_index: vec![],
         context_fingerprint: None,
         segments: vec![PromptSegmentPreviewDto {
             kind: PromptSegmentKindDto::Static,
@@ -1379,6 +1381,36 @@ fn prompt_dtos_enforce_deny_unknown_fields_and_omit_nulls() {
     };
     let preview_val = serde_json::to_value(&preview).unwrap();
     assert!(!preview_val.to_string().contains("null"), "{preview_val}");
+    assert!(preview_val.get("skillIndex").is_none());
+
+    let parsed_send: SendMessageInput = serde_json::from_value(json!({
+        "content": "hello",
+        "explicitSkills": ["code-review", "deploy-check"]
+    }))
+    .unwrap();
+    assert_eq!(
+        parsed_send.explicit_skills,
+        vec!["code-review", "deploy-check"]
+    );
+    let default_send: SendMessageInput = serde_json::from_value(json!({
+        "content": "hi"
+    }))
+    .unwrap();
+    assert!(default_send.explicit_skills.is_empty());
+
+    let mut preview_with_skill = preview;
+    preview_with_skill.skill_index = vec![runtime_dto::EffectiveSkillSummaryDto {
+        id: "code-review".into(),
+        display_name: "Code Review".into(),
+        description: "Review diffs".into(),
+        scope: PromptAssetScopeDto::Workspace,
+        manual_only: true,
+    }];
+    preview_with_skill.breakdown.skill_index_tokens = 42;
+    let skill_preview_val = serde_json::to_value(&preview_with_skill).unwrap();
+    assert!(!skill_preview_val.to_string().contains("null"));
+    assert_eq!(skill_preview_val["skillIndex"][0]["id"], "code-review");
+    assert_eq!(skill_preview_val["breakdown"]["skillIndexTokens"], 42);
 
     let record = agent_core::SessionRecord {
         id: "s-p".into(),
@@ -1398,10 +1430,10 @@ fn prompt_dtos_enforce_deny_unknown_fields_and_omit_nulls() {
 #[test]
 fn prompt_dtos_export_clean_ts_without_bigint_or_null_outputs() {
     use runtime_dto::{
-        EffectivePromptPreviewDto, GetEffectivePromptPreviewInput, ListPresetsResultDto,
-        PresetSummaryDto, PromptAssetScopeDto, PromptDiagnosticDto, PromptDiagnosticSeverityDto,
-        PromptLayerDto, PromptSegmentKindDto, PromptSegmentPreviewDto, PromptSourceDto,
-        SessionSummaryDto, SetSessionPresetInput, SystemPromptBreakdownDto,
+        EffectivePromptPreviewDto, EffectiveSkillSummaryDto, GetEffectivePromptPreviewInput,
+        ListPresetsResultDto, PresetSummaryDto, PromptAssetScopeDto, PromptDiagnosticDto,
+        PromptDiagnosticSeverityDto, PromptLayerDto, PromptSegmentKindDto, PromptSegmentPreviewDto,
+        PromptSourceDto, SessionSummaryDto, SetSessionPresetInput, SystemPromptBreakdownDto,
     };
     use ts_rs::TS;
 
@@ -1417,6 +1449,7 @@ fn prompt_dtos_export_clean_ts_without_bigint_or_null_outputs() {
         PromptSourceDto::decl(&cfg),
         PromptSegmentPreviewDto::decl(&cfg),
         SystemPromptBreakdownDto::decl(&cfg),
+        EffectiveSkillSummaryDto::decl(&cfg),
         EffectivePromptPreviewDto::decl(&cfg),
         SessionSummaryDto::decl(&cfg),
         StartRunAck::decl(&cfg),
@@ -1427,6 +1460,11 @@ fn prompt_dtos_export_clean_ts_without_bigint_or_null_outputs() {
     assert!(SessionSummaryDto::decl(&cfg).contains("presetId?: string"));
     assert!(StartRunAck::decl(&cfg).contains("presetId?: string"));
     assert!(SendMessageInput::decl(&cfg).contains("presetId?: string | null"));
+    assert!(SendMessageInput::decl(&cfg).contains("explicitSkills?: Array<string>"));
+    assert!(
+        EffectivePromptPreviewDto::decl(&cfg)
+            .contains("skillIndex?: Array<EffectiveSkillSummaryDto>")
+    );
     assert!(SetSessionPresetInput::decl(&cfg).contains("presetId?: string | null"));
     assert!(GetEffectivePromptPreviewInput::decl(&cfg).contains("sessionId?: string | null"));
 }

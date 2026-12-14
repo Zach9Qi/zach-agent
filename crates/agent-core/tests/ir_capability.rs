@@ -1249,6 +1249,8 @@ fn spi_provider_context_hook_tool_and_approval_traits_are_dyn_compatible() {
         max_output_tokens: Some(4096),
         auto_compact_enabled: None,
         auto_compact_threshold_percent: None,
+        active_skill_ids: Vec::new(),
+        authorized_skill_contents: std::collections::BTreeMap::new(),
     };
     assert_json_roundtrip(&context_input);
     let prepared = block_on_with_timeout(
@@ -1916,6 +1918,7 @@ fn sample_compaction_record() -> agent_core::CompactionRecord {
             read_files: vec!["src/lib.rs".into()],
             modified_files: vec!["src/spi.rs".into()],
             focus_prompt: Some("保留 Schema 不变量".into()),
+            active_skill_ids: Vec::new(),
         },
         created_at_ms: 1_733_500_000_000,
     }
@@ -2142,6 +2145,8 @@ fn context_compact_borrow_across_await_and_hook_defaults() {
         trigger_kind: CompactionTriggerKind::Manual,
         focus_prompt: None,
         extra_instructions: None,
+        active_skill_ids: Vec::new(),
+        authorized_skill_contents: std::collections::BTreeMap::new(),
     };
     assert_json_roundtrip(&req);
     let cancel = CancelSource::new().token();

@@ -35,7 +35,10 @@ pub use estimate::{
     estimate_message_tokens_for, estimate_request_tokens, estimate_request_tokens_for,
     estimate_text_tokens,
 };
-pub use pipeline::MICRO_PRUNE_NOTICE_MARKER;
+pub use pipeline::{
+    ACTIVE_SKILL_REINJECT_SINGLE_MAX_TOKENS, ACTIVE_SKILL_REINJECT_TOTAL_MAX_TOKENS,
+    MICRO_PRUNE_NOTICE_MARKER,
+};
 pub use prune::{COMPACT_TRUNCATION_NOTICE, TRUNCATION_NOTICE};
 
 /// 实现 `agent_core::Context` SPI 的四层渐进式上下文管理插件。
@@ -108,6 +111,9 @@ impl Context for ContextManagerPlugin {
     }
 }
 
+#[cfg(test)]
+#[path = "tests/active_skills.rs"]
+mod active_skills_tests;
 #[cfg(test)]
 #[path = "tests/pipeline.rs"]
 mod pipeline_tests;

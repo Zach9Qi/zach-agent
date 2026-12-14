@@ -90,6 +90,9 @@ impl ChatRuntime {
                 preset_id: resolved_preset,
                 compiled,
                 bundle: bound_bundle,
+                skill_bundle,
+                initial_active_skill_ids,
+                authorized_skill_contents,
             },
             initial_last_usage,
         ) = self
@@ -109,6 +112,7 @@ impl ChatRuntime {
             &run_id,
             resolved_workspace.as_deref(),
             bound_bundle,
+            skill_bundle,
             &policy_snapshot,
             shell_snapshot.as_ref().map(|shell| shell.kind),
             snapshot_hook,
@@ -172,6 +176,8 @@ impl ChatRuntime {
             initial_last_usage,
             input.content,
             pre_persisted_user_seq,
+            initial_active_skill_ids,
+            authorized_skill_contents,
         );
 
         // 仅在实际发起会话轮次并通过全部前置校验与工具/适配器装配后记录最近使用模型。
@@ -237,6 +243,7 @@ impl ChatRuntime {
             .resolve_run_workspace_and_session(
                 session_id,
                 session_target,
+                &prep.explicit_skills,
                 policy_snapshot,
                 prep.external_instructions_enabled,
                 shell_snapshot,

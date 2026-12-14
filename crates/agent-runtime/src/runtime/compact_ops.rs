@@ -16,6 +16,7 @@ use super::context_support::{
     resolve_active_profile_and_model_from_store, resolve_window_and_anthropic_output,
 };
 use super::cost_support::RuntimeCostCalculator;
+use super::skill_state::{collect_authorized_skill_contents, derive_authorized_active_skill_ids};
 
 /// `compact_session` 可选 `focus` 指引允许的最大字符数。
 pub const MAX_COMPACT_FOCUS_CHARS: usize = 1_000;
@@ -127,6 +128,14 @@ impl ChatRuntime {
         )?;
         let cost_calculator = RuntimeCostCalculator::from_profile(&active.active_profile);
 
+        let latest_compaction = compactions.last().cloned();
+        let active_skill_ids = derive_authorized_active_skill_ids(
+            &snapshot.compiled.skills,
+            latest_compaction.as_ref(),
+            &messages,
+        );
+        let authorized_skill_contents =
+            collect_authorized_skill_contents(&snapshot.compiled.skills, Some(&active_skill_ids));
         let request = CompactionRequest {
             session_id: input.session_id.clone(),
             protocol: active.active_connection.protocol.into(),
@@ -134,12 +143,14 @@ impl ChatRuntime {
             system: Some(snapshot.compiled.system),
             history: messages,
             tools: snapshot.tools,
-            latest_compaction: compactions.last().cloned(),
+            latest_compaction,
             max_context_tokens: Some(resolved_window.max_context_tokens),
             max_output_tokens: resolved_window.anthropic_max_output,
             trigger_kind: CompactionTriggerKind::Manual,
             focus_prompt,
             extra_instructions: None,
+            active_skill_ids,
+            authorized_skill_contents,
         };
 
         let outcome = run_compaction(

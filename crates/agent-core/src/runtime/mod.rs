@@ -14,6 +14,7 @@ mod tool_dispatch;
 mod tool_image_ext;
 mod trace;
 
+use std::collections::BTreeMap;
 use std::fmt;
 use std::num::NonZeroU32;
 use std::sync::Arc;
@@ -21,7 +22,7 @@ use std::sync::Arc;
 use serde::{Deserialize, Serialize};
 
 use crate::cancel::CancelToken;
-use crate::compaction::CompactionTriggerKind;
+use crate::compaction::{ActiveSkillReinjection, CompactionTriggerKind};
 use crate::error::CoreError;
 use crate::ir::{
     AgentEvent, LastStepUsage, Message, ReasoningConfig, Role, RunResult, StopReason, SystemPrompt,
@@ -83,6 +84,12 @@ pub struct TurnRequest {
     /// 已由上层原子落盘的用户消息序号；存在时复用该记录作本轮锚点并跳过追加。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pre_persisted_user_seq: Option<u64>,
+    /// 本轮初始已激活的技能 ID 列表（按 LRU 从旧到新排列，已按当前授权策略收敛）。
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub initial_active_skill_ids: Vec<String>,
+    /// 本轮已授权且可读取正文的技能快照，供活跃技能微裁剪豁免与压缩重注使用。
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub authorized_skill_contents: BTreeMap<String, ActiveSkillReinjection>,
 }
 
 impl TurnRequest {
@@ -110,6 +117,8 @@ impl TurnRequest {
             auto_compact_threshold_percent: None,
             initial_last_usage: None,
             pre_persisted_user_seq: None,
+            initial_active_skill_ids: Vec::new(),
+            authorized_skill_contents: BTreeMap::new(),
         }
     }
 }

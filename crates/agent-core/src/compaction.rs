@@ -1,10 +1,20 @@
 //! 上下文遥测、检查点式摘要压缩 IR 与压缩 SPI 请求/Hook 契约（ADR-0025 第 2 节）。
 
+use std::collections::{BTreeMap, HashMap};
+
 use serde::{Deserialize, Serialize};
 
 use crate::error::CoreError;
-use crate::ir::{ProtocolKind, SystemPrompt, TokenUsage, ToolDefinition};
+use crate::ir::{ContentBlock, ProtocolKind, Role, SystemPrompt, TokenUsage, ToolDefinition};
 use crate::records::StoredMessage;
+
+/// 压缩重注专用的已授权活跃技能指令正文快照（纯数据结构，不含磁盘 IO 与 YAML 解析）。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ActiveSkillReinjection {
+    pub skill_id: String,
+    pub display_name: String,
+    pub content: String,
+}
 
 /// 上下文压缩的触发来源。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -34,6 +44,8 @@ pub struct CompactionDetails {
     pub modified_files: Vec<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub focus_prompt: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub active_skill_ids: Vec<String>,
 }
 
 /// 持久化于存储层的非破坏性会话压缩检查点（ADR-0025 第 2、4 节）。
@@ -255,6 +267,10 @@ pub struct CompactionRequest {
     pub focus_prompt: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub extra_instructions: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub active_skill_ids: Vec<String>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub authorized_skill_contents: BTreeMap<String, ActiveSkillReinjection>,
 }
 
 /// 传给 `Hook::before_compact` 的可变压缩上下文。
@@ -280,4 +296,69 @@ pub enum CompactionHookDecision {
     Continue,
     Skip { reason: String },
     Override { record: Box<CompactionRecord> },
+}
+
+/// 从 `load_skill` 工具入参中提取去首尾空白后的非空技能 ID。
+#[must_use]
+pub fn extract_load_skill_name(input: &serde_json::Value) -> Option<&str> {
+    input
+        .get("name")
+        .and_then(serde_json::Value::as_str)
+        .map(str::trim)
+        .filter(|name| !name.is_empty())
+}
+
+fn push_lru_skill_id(order: &mut Vec<String>, skill_id: &str) {
+    let trimmed = skill_id.trim();
+    if trimmed.is_empty() {
+        return;
+    }
+    order.retain(|existing| existing != trimmed);
+    order.push(trimmed.to_owned());
+}
+
+/// 依据基线活跃技能（LRU 从旧到新）与增量历史中最新成功配对的 `load_skill` 调用，同步计算活跃技能 ID 列表。
+#[must_use]
+pub fn sync_active_skill_ids(initial_ids: &[String], messages: &[StoredMessage]) -> Vec<String> {
+    let mut order = Vec::with_capacity(initial_ids.len());
+    for id in initial_ids {
+        push_lru_skill_id(&mut order, id);
+    }
+    if messages.is_empty() {
+        return order;
+    }
+
+    let mut ordered: Vec<&StoredMessage> = messages.iter().collect();
+    ordered.sort_by_key(|msg| msg.seq);
+
+    let mut pending_load_skills: HashMap<&str, &str> = HashMap::new();
+    for msg in ordered {
+        match msg.message.role {
+            Role::Assistant => {
+                for block in &msg.message.content {
+                    if let ContentBlock::ToolUse { id, name, input } = block
+                        && name == "load_skill"
+                        && let Some(skill_id) = extract_load_skill_name(input)
+                    {
+                        pending_load_skills.insert(id.as_str(), skill_id);
+                    }
+                }
+            }
+            Role::User | Role::Tool => {
+                for block in &msg.message.content {
+                    if let ContentBlock::ToolResult {
+                        tool_use_id,
+                        is_error,
+                        ..
+                    } = block
+                        && !*is_error
+                        && let Some(skill_id) = pending_load_skills.remove(tool_use_id.as_str())
+                    {
+                        push_lru_skill_id(&mut order, skill_id);
+                    }
+                }
+            }
+        }
+    }
+    order
 }

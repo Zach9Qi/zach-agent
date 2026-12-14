@@ -412,6 +412,7 @@ fn project_session_detail_merges_steps_traces_costs_and_redacts_errors() {
             read_files: Vec::new(),
             modified_files: Vec::new(),
             focus_prompt: None,
+            active_skill_ids: Vec::new(),
         },
         created_at_ms: 30,
     }];

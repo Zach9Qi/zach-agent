@@ -1,9 +1,11 @@
 //! 第 0 层混合水位观测、检查点摘要锚点重构、第 1 层调度与第 3 层降级衔接。
 
+use std::collections::BTreeMap;
+
 use agent_core::{
-    CompactionRecord, ContentBlock, ContextInput, ContextTelemetry, ContextTokenBreakdown,
-    ContextUsageSource, CoreError, Message, PostModelContextInput, PreparedContext, Role,
-    StoredMessage, compute_input_budget,
+    ActiveSkillReinjection, CompactionRecord, ContentBlock, ContextInput, ContextTelemetry,
+    ContextTokenBreakdown, ContextUsageSource, CoreError, Message, PostModelContextInput,
+    PreparedContext, Role, StoredMessage, compute_input_budget,
 };
 
 use crate::config::{
@@ -17,10 +19,14 @@ use crate::estimate::{
 };
 use crate::prune::{SequencedMessage, apply_hard_truncate_with_origin, sanitize_sequenced_history};
 
+use super::active_skills::select_and_format_active_skills;
 use super::micro_prune::{MicroPruneOutcome, apply_micro_prune, compute_latest_step_start_idx};
 
-/// 根据检查点记录合成首条 `Role::User` 摘要锚点正文（第 0 层送模与第 2 层计算 `tokens_after` 共用）。
-pub(super) fn format_summary_anchor_message(record: &CompactionRecord) -> Message {
+/// 根据检查点记录与授权技能正文映射合成首条 `Role::User` 摘要锚点正文（第 0 层送模与第 2 层计算 `tokens_after` 共用）。
+pub(super) fn format_summary_anchor_message(
+    record: &CompactionRecord,
+    authorized_skill_contents: &BTreeMap<String, ActiveSkillReinjection>,
+) -> Message {
     let mut sections = format!(
         "<conversation_summary checkpoint=\"{}\" through_seq=\"{}\" first_kept_seq=\"{}\">\n{}\n</conversation_summary>",
         record.id, record.source_max_seq, record.first_kept_seq, record.summary_text
@@ -39,6 +45,14 @@ pub(super) fn format_summary_anchor_message(record: &CompactionRecord) -> Messag
         }
         sections.push_str("\n</workspace_files>");
     }
+    let (_, active_skills_block) = select_and_format_active_skills(
+        &record.details.active_skill_ids,
+        authorized_skill_contents,
+    );
+    if let Some(block) = active_skills_block {
+        sections.push('\n');
+        sections.push_str(&block);
+    }
     Message {
         role: Role::User,
         content: vec![ContentBlock::Text { text: sections }],
@@ -49,6 +63,7 @@ pub(super) fn format_summary_anchor_message(record: &CompactionRecord) -> Messag
 pub(super) fn assemble_sequenced_messages(
     mut history: Vec<StoredMessage>,
     latest_compaction: Option<&CompactionRecord>,
+    authorized_skill_contents: &BTreeMap<String, ActiveSkillReinjection>,
 ) -> Vec<SequencedMessage> {
     history.sort_by_key(|m| m.seq);
     let min_kept_seq = latest_compaction.map_or(0, |cp| cp.first_kept_seq);
@@ -56,7 +71,7 @@ pub(super) fn assemble_sequenced_messages(
     if let Some(cp) = latest_compaction {
         out.push(SequencedMessage {
             seq: None,
-            message: format_summary_anchor_message(cp),
+            message: format_summary_anchor_message(cp, authorized_skill_contents),
         });
     }
     for item in history {
@@ -185,6 +200,55 @@ fn build_telemetry(
     }
 }
 
+#[allow(clippy::too_many_arguments)]
+fn compute_pre_truncate_waterline(
+    config: &ContextManagerConfig,
+    cleaned: &[SequencedMessage],
+    latest_compaction: Option<&CompactionRecord>,
+    last_usage: Option<agent_core::LastStepUsage>,
+    micro_prune_outcome: &MicroPruneOutcome,
+    offline: ContextTokenBreakdown,
+    input_budget: u64,
+    img_ctx: Option<ImageTokenContext<'_>>,
+) -> (ContextUsageSource, u64, ContextTokenBreakdown) {
+    let min_kept_seq = latest_compaction.map_or(0, |cp| cp.first_kept_seq);
+    let exact_usage = last_usage.filter(|u| {
+        u.input_tokens > 0
+            && u.through_seq >= min_kept_seq
+            && cleaned.iter().any(|item| item.seq == Some(u.through_seq))
+            && !has_newly_pruned_image_at_anchor(
+                cleaned,
+                &micro_prune_outcome.pruned_image_seqs,
+                u.through_seq,
+            )
+    });
+    let micro_prune_cap_tightened =
+        is_micro_prune_text_cap_tightened(config, micro_prune_outcome.applied_text, input_budget);
+    let Some(anchor) = exact_usage else {
+        return (ContextUsageSource::Estimated, offline.total(), offline);
+    };
+    let mut has_delta_messages = false;
+    let mut delta_tokens = 0u64;
+    for item in cleaned {
+        if item.seq.is_some_and(|seq| seq > anchor.through_seq) {
+            has_delta_messages = true;
+            delta_tokens =
+                delta_tokens.saturating_add(estimate_message_tokens_for(&item.message, img_ctx));
+        }
+    }
+    let carried_output_tokens = anchor.output_tokens.saturating_sub(anchor.reasoning_tokens);
+    let total = anchor
+        .input_tokens
+        .saturating_add(carried_output_tokens)
+        .saturating_add(delta_tokens);
+    let source = if !has_delta_messages && !micro_prune_cap_tightened {
+        ContextUsageSource::Exact
+    } else {
+        ContextUsageSource::ExactPlusDelta
+    };
+    (source, total, normalize_breakdown_to_total(offline, total))
+}
+
 /// 第 0、1、3 层上下文准备与水位评估主入口（第 2 层 `Context::compact` 由运行时按推荐或超窗信号触发）。
 pub(crate) fn prepare_context(
     config: &ContextManagerConfig,
@@ -209,6 +273,8 @@ pub(crate) fn prepare_context(
         tools,
         latest_compaction,
         last_usage,
+        active_skill_ids,
+        authorized_skill_contents,
         ..
     } = input;
     let img_ctx = Some(ImageTokenContext {
@@ -216,7 +282,11 @@ pub(crate) fn prepare_context(
         model: &model,
     });
 
-    let assembled = assemble_sequenced_messages(history, latest_compaction.as_ref());
+    let assembled = assemble_sequenced_messages(
+        history,
+        latest_compaction.as_ref(),
+        &authorized_skill_contents,
+    );
     let mut cleaned = sanitize_sequenced_history(assembled);
     if cleaned.is_empty() {
         let breakdown = compute_estimated_breakdown(system.as_ref(), &tools, &[], false, img_ctx);
@@ -238,7 +308,7 @@ pub(crate) fn prepare_context(
 
     // 第 1 层：低水位零前缀扰动，针对超软上限文本头尾软截断，并将更早步工具图片折叠为占位文本。
     let micro_prune_outcome = if config.micro_prune_enabled {
-        apply_micro_prune(config, &mut cleaned, input_budget)
+        apply_micro_prune(config, &mut cleaned, input_budget, &active_skill_ids)
     } else {
         MicroPruneOutcome::default()
     };
@@ -254,44 +324,16 @@ pub(crate) fn prepare_context(
         img_ctx,
     );
     let offline_used = offline.total();
-    let min_kept_seq = latest_compaction.as_ref().map_or(0, |cp| cp.first_kept_seq);
-
-    let exact_usage = last_usage.filter(|u| {
-        u.input_tokens > 0
-            && u.through_seq >= min_kept_seq
-            && cleaned.iter().any(|item| item.seq == Some(u.through_seq))
-            && !has_newly_pruned_image_at_anchor(
-                &cleaned,
-                &micro_prune_outcome.pruned_image_seqs,
-                u.through_seq,
-            )
-    });
-    let micro_prune_cap_tightened =
-        is_micro_prune_text_cap_tightened(config, micro_prune_outcome.applied_text, input_budget);
-    let (pre_source, pre_used, pre_breakdown) = if let Some(anchor) = exact_usage {
-        let mut has_delta_messages = false;
-        let mut delta_tokens = 0u64;
-        for item in &cleaned {
-            if item.seq.is_some_and(|seq| seq > anchor.through_seq) {
-                has_delta_messages = true;
-                delta_tokens = delta_tokens
-                    .saturating_add(estimate_message_tokens_for(&item.message, img_ctx));
-            }
-        }
-        let carried_output_tokens = anchor.output_tokens.saturating_sub(anchor.reasoning_tokens);
-        let total = anchor
-            .input_tokens
-            .saturating_add(carried_output_tokens)
-            .saturating_add(delta_tokens);
-        let source = if !has_delta_messages && !micro_prune_cap_tightened {
-            ContextUsageSource::Exact
-        } else {
-            ContextUsageSource::ExactPlusDelta
-        };
-        (source, total, normalize_breakdown_to_total(offline, total))
-    } else {
-        (ContextUsageSource::Estimated, offline_used, offline)
-    };
+    let (pre_source, pre_used, pre_breakdown) = compute_pre_truncate_waterline(
+        config,
+        &cleaned,
+        latest_compaction.as_ref(),
+        last_usage,
+        &micro_prune_outcome,
+        offline,
+        input_budget,
+        img_ctx,
+    );
 
     let compaction_recommended = auto_compact_enabled && pre_used >= threshold;
     let needs_hard_truncate = offline_used > input_budget || pre_used > input_budget;
@@ -402,6 +444,8 @@ pub(crate) fn observe_post_model_context(
         latest_compaction,
         assistant_message,
         usage,
+        active_skill_ids,
+        authorized_skill_contents,
         ..
     } = input;
     let img_ctx = Some(ImageTokenContext {
@@ -409,10 +453,19 @@ pub(crate) fn observe_post_model_context(
         model: &model,
     });
 
-    let assembled = assemble_sequenced_messages(history, latest_compaction.as_ref());
+    let assembled = assemble_sequenced_messages(
+        history,
+        latest_compaction.as_ref(),
+        &authorized_skill_contents,
+    );
     let mut cleaned = sanitize_sequenced_history(assembled);
     let micro_prune_outcome = if config.micro_prune_enabled {
-        apply_micro_prune(config, &mut cleaned, envelope.input_budget)
+        apply_micro_prune(
+            config,
+            &mut cleaned,
+            envelope.input_budget,
+            &active_skill_ids,
+        )
     } else {
         MicroPruneOutcome::default()
     };

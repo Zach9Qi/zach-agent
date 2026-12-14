@@ -3,7 +3,7 @@
 //! 全部异步 trait 使用 `BoxFuture` / `BoxStream` 而非 RPITIT，
 //! 以便宿主按 `Arc<dyn Trait>` 动态组合异构插件。
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::future::Future;
 use std::pin::Pin;
 
@@ -12,7 +12,9 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use crate::cancel::CancelToken;
-pub use crate::compaction::{CompactionHookContext, CompactionHookDecision, CompactionRequest};
+pub use crate::compaction::{
+    ActiveSkillReinjection, CompactionHookContext, CompactionHookDecision, CompactionRequest,
+};
 use crate::error::CoreError;
 pub use crate::ir::ToolOutput;
 use crate::ir::{
@@ -75,6 +77,10 @@ pub struct ContextInput {
     pub auto_compact_enabled: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub auto_compact_threshold_percent: Option<u8>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub active_skill_ids: Vec<String>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub authorized_skill_contents: BTreeMap<String, ActiveSkillReinjection>,
 }
 
 /// `Context::prepare` 裁剪或组装后的模型输入上下文与水位遥测。
@@ -114,6 +120,10 @@ pub struct PostModelContextInput {
     pub auto_compact_enabled: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub auto_compact_threshold_percent: Option<u8>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub active_skill_ids: Vec<String>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub authorized_skill_contents: BTreeMap<String, ActiveSkillReinjection>,
 }
 
 /// `Hook::before_tool` 返回的策略裁决。

@@ -381,6 +381,7 @@ async fn run_usage_filter_case(
                 read_files: vec![],
                 modified_files: vec![],
                 focus_prompt: None,
+                active_skill_ids: vec![],
             },
             created_at_ms: 1_250,
         };

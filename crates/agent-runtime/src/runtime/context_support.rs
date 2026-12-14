@@ -18,6 +18,7 @@ use crate::session_projection::project_session_detail_with_context;
 use crate::workspace::validate_and_canonicalize_workspace_root;
 
 use super::ChatRuntime;
+use super::skill_state::{collect_authorized_skill_contents, derive_authorized_active_skill_ids};
 
 /// 当前激活配置、连接参数与有效模型名的只读快照。
 pub(super) struct ActiveModelSnapshot {
@@ -300,6 +301,13 @@ impl ChatRuntime {
         let expected_fingerprint =
             compute_context_fingerprint(protocol, Some(&snapshot.compiled.system), &snapshot.tools);
         let latest_compaction = compactions.last().cloned();
+        let active_skill_ids = derive_authorized_active_skill_ids(
+            &snapshot.compiled.skills,
+            latest_compaction.as_ref(),
+            messages,
+        );
+        let authorized_skill_contents =
+            collect_authorized_skill_contents(&snapshot.compiled.skills, Some(&active_skill_ids));
         let last_usage = resolve_initial_last_usage(
             traces,
             &active.active_model,
@@ -323,6 +331,8 @@ impl ChatRuntime {
                 max_output_tokens: resolved_window.anthropic_max_output,
                 auto_compact_enabled: Some(settings.auto_compact_enabled),
                 auto_compact_threshold_percent: Some(settings.auto_compact_threshold_percent),
+                active_skill_ids,
+                authorized_skill_contents,
             })
             .await
             .map_err(|err| to_ipc_error(&err))?;

@@ -47,10 +47,10 @@ pub use policy::{
     WorkspaceExtraDirDto, WorkspaceTrustEntryDto,
 };
 pub use prompts::{
-    EffectivePromptPreviewDto, GetEffectivePromptPreviewInput, ListPresetsResultDto,
-    PresetSummaryDto, PromptAssetScopeDto, PromptDiagnosticDto, PromptDiagnosticSeverityDto,
-    PromptLayerDto, PromptSegmentKindDto, PromptSegmentPreviewDto, PromptSourceDto,
-    SetSessionPresetInput, SystemPromptBreakdownDto,
+    EffectivePromptPreviewDto, EffectiveSkillSummaryDto, GetEffectivePromptPreviewInput,
+    ListPresetsResultDto, PresetSummaryDto, PromptAssetScopeDto, PromptDiagnosticDto,
+    PromptDiagnosticSeverityDto, PromptLayerDto, PromptSegmentKindDto, PromptSegmentPreviewDto,
+    PromptSourceDto, SetSessionPresetInput, SystemPromptBreakdownDto,
 };
 pub use provider::{
     AuthModeDto, CustomConnectionDto, DefaultModelModeDto, DeleteProviderProfileInput, ModelRefDto,

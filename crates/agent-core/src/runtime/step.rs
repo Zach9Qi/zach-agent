@@ -72,6 +72,8 @@ impl AgentRuntime {
             max_output_tokens: request.max_tokens.map(u64::from),
             auto_compact_enabled: request.auto_compact_enabled,
             auto_compact_threshold_percent: request.auto_compact_threshold_percent,
+            active_skill_ids: state.current_active_skill_ids(),
+            authorized_skill_contents: request.authorized_skill_contents.clone(),
         };
         let prepared = match race_cancel(cancel, self.context.prepare(input)).await {
             Ok(prepared) => prepared,
@@ -233,6 +235,8 @@ impl AgentRuntime {
             max_output_tokens: effective.max_output_tokens,
             auto_compact_enabled: request.auto_compact_enabled,
             auto_compact_threshold_percent: request.auto_compact_threshold_percent,
+            active_skill_ids: state.current_active_skill_ids(),
+            authorized_skill_contents: request.authorized_skill_contents.clone(),
         };
         if let Some(telemetry) = self.context.observe_step_usage(input) {
             emit_event(

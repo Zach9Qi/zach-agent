@@ -88,6 +88,8 @@ fn make_input(history: Vec<Message>, max_context_tokens: Option<u64>) -> Context
         max_output_tokens: None,
         auto_compact_enabled: None,
         auto_compact_threshold_percent: None,
+        active_skill_ids: Vec::new(),
+        authorized_skill_contents: Default::default(),
     }
 }
 
@@ -497,6 +499,8 @@ fn tool_definitions_overhead_counts_against_budget() {
             max_output_tokens: None,
             auto_compact_enabled: None,
             auto_compact_threshold_percent: None,
+            active_skill_ids: Vec::new(),
+            authorized_skill_contents: Default::default(),
         })
         .expect("计入 tools 开销后裁剪成功");
 
@@ -599,6 +603,8 @@ fn tight_budget_uses_compact_truncation_notice_with_utf8_prefix() {
             max_output_tokens: None,
             auto_compact_enabled: None,
             auto_compact_threshold_percent: None,
+            active_skill_ids: Vec::new(),
+            authorized_skill_contents: Default::default(),
         })
         .expect("紧凑截断分支成功");
 
@@ -656,6 +662,8 @@ fn max_output_tokens_overrides_default_reserve_and_none_uses_config_reserve() {
             max_output_tokens: None,
             auto_compact_enabled: None,
             auto_compact_threshold_percent: None,
+            active_skill_ids: Vec::new(),
+            authorized_skill_contents: Default::default(),
         })
         .expect("默认预留应成功");
     assert_eq!(kept_default.messages.len(), history.len());
@@ -675,6 +683,8 @@ fn max_output_tokens_overrides_default_reserve_and_none_uses_config_reserve() {
             max_output_tokens: Some(48_976),
             auto_compact_enabled: None,
             auto_compact_threshold_percent: None,
+            active_skill_ids: Vec::new(),
+            authorized_skill_contents: Default::default(),
         })
         .expect("显式输出预留裁剪应成功");
     assert!(trimmed.messages.len() < 17);

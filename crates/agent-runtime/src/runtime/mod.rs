@@ -26,6 +26,7 @@ mod pty_ops;
 mod registry;
 mod rewind_ops;
 mod session_ops;
+mod skill_state;
 mod snapshot_hook;
 mod state;
 mod terminal_ops;

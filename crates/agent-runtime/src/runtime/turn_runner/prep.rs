@@ -1,16 +1,17 @@
 //! 单轮对话发起前的输入校验、配置解析、工作区工具装配与 `TurnRequest` 构造。
 
+use std::collections::BTreeMap;
 use std::num::NonZeroU32;
 use std::sync::Arc;
 
 use agent_core::{
-    ApprovalMode, ContentBlock, CredentialStore, FileSnapshotRecorder, Hook, LastStepUsage,
-    MAX_IMAGES_PER_MESSAGE, Message, ReasoningConfig, ReasoningEffort, Role,
+    ActiveSkillReinjection, ApprovalMode, ContentBlock, CredentialStore, FileSnapshotRecorder,
+    Hook, LastStepUsage, MAX_IMAGES_PER_MESSAGE, Message, ReasoningConfig, ReasoningEffort, Role,
     SessionAttachmentRecord, SessionRecord, ShellKind, Storage, SystemPrompt, Tool, TurnRequest,
     UserAttachmentInput, is_valid_sha256_hex, now_unix_ms, validate_user_attachment_inputs,
 };
 use approval_policy::ApprovalPolicyEngine;
-use prompt_kit::CompiledPrompt;
+use prompt_kit::{CompiledPrompt, SkillRuntimeBundle};
 use terminal_pty::ResolvedShell;
 
 use crate::approval::{RuntimeTrustView, WorkspaceRuntimeServices};
@@ -29,9 +30,12 @@ use super::super::image_export::decode_and_validate_inline_attachment;
 use super::super::image_hydration::{ImageHydrationHook, PreloadedStep0Images};
 use super::super::image_prepare::ProviderImageBudget;
 use super::super::progress::LiveModelProgressTracker;
-use super::super::prompt_ops::{CompiledToolsetBundle, normalize_optional_preset_id};
+use super::super::prompt_ops::{
+    ActiveSkillSessionSource, CompiledToolsetBundle, normalize_optional_preset_id,
+};
 use super::super::registry::RunApprovalContext;
 use super::super::session_ops::derive_session_title;
+use super::super::skill_state::validate_and_normalize_explicit_skills;
 use super::super::snapshot_hook::TurnFileSnapshotHook;
 
 pub(super) struct TurnModelSnapshot {
@@ -55,6 +59,7 @@ pub(super) struct ValidatedRunPrep {
     pub(super) credentials: Arc<dyn CredentialStore>,
     pub(super) model: TurnModelSnapshot,
     pub(super) new_attachments: Vec<UserAttachmentInput>,
+    pub(super) explicit_skills: Vec<String>,
 }
 
 pub(super) type WorkspaceBundle = (Vec<Arc<dyn Tool>>, Arc<ApprovalPolicyEngine>);
@@ -65,6 +70,9 @@ pub(super) struct ResolvedTurnContext {
     pub(super) preset_id: Option<String>,
     pub(super) compiled: CompiledPrompt,
     pub(super) bundle: WorkspaceBundle,
+    pub(super) skill_bundle: Option<SkillRuntimeBundle>,
+    pub(super) initial_active_skill_ids: Vec<String>,
+    pub(super) authorized_skill_contents: BTreeMap<String, ActiveSkillReinjection>,
 }
 
 pub(super) enum RunSessionTarget<'a> {
@@ -115,6 +123,7 @@ impl ChatRuntime {
         }
 
         let requested_preset_id = normalize_optional_preset_id(input.preset_id.as_deref())?;
+        let explicit_skills = validate_and_normalize_explicit_skills(&input.explicit_skills)?;
 
         let existing_session_id = match input.session_id.as_ref() {
             Some(raw) => {
@@ -196,13 +205,50 @@ impl ChatRuntime {
                 auto_compact_threshold_percent: settings_snapshot.auto_compact_threshold_percent,
             },
             new_attachments,
+            explicit_skills,
         })
     }
 
+    #[allow(clippy::too_many_arguments)]
+    fn build_turn_toolset_bundle(
+        &self,
+        session_id: &str,
+        resolved_ws: Option<&str>,
+        mode: ApprovalMode,
+        preset_id: Option<&str>,
+        policy_snapshot: &PersistentPolicyConfig,
+        external_instructions_enabled: bool,
+        shell_snapshot: Option<&ResolvedShell>,
+        services: WorkspaceRuntimeServices,
+        skill_source: ActiveSkillSessionSource<'_>,
+    ) -> Result<CompiledToolsetBundle, IpcError> {
+        let effective_shell_kind = resolved_ws.and_then(|_| shell_snapshot.map(|shell| shell.kind));
+        let trust = Arc::new(RuntimeTrustView::new(
+            session_id.to_owned(),
+            resolved_ws.map(str::to_owned),
+            effective_shell_kind,
+            Arc::clone(self.approvals.session_trust()),
+            self.config.policy_handle(),
+        ));
+        self.compile_prompt_and_bundle(
+            preset_id,
+            resolved_ws,
+            mode,
+            policy_snapshot,
+            external_instructions_enabled,
+            shell_snapshot,
+            trust,
+            services,
+            skill_source,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
     pub(super) async fn resolve_run_workspace_and_session(
         &self,
         session_id: &str,
         target: RunSessionTarget<'_>,
+        explicit_skills: &[String],
         policy_snapshot: &PersistentPolicyConfig,
         external_instructions_enabled: bool,
         shell_snapshot: Option<&ResolvedShell>,
@@ -213,29 +259,8 @@ impl ChatRuntime {
             pty_manager: Some(Arc::clone(self.terminals.pty())),
             exec_log_dir: Some(self.config.session_exec_log_dir(session_id)),
         };
-        let build_for = |resolved_ws: Option<&str>, mode: ApprovalMode, preset_id: Option<&str>| {
-            let effective_shell_kind =
-                resolved_ws.and_then(|_| shell_snapshot.map(|shell| shell.kind));
-            let trust = Arc::new(RuntimeTrustView::new(
-                session_id.to_owned(),
-                resolved_ws.map(str::to_owned),
-                effective_shell_kind,
-                Arc::clone(self.approvals.session_trust()),
-                self.config.policy_handle(),
-            ));
-            self.compile_prompt_and_bundle(
-                preset_id,
-                resolved_ws,
-                mode,
-                policy_snapshot,
-                external_instructions_enabled,
-                shell_snapshot,
-                trust,
-                services,
-            )
-        };
 
-        match target {
+        let (workspace_root, approval_mode, preset_id, compiled_bundle) = match target {
             RunSessionTarget::New {
                 content,
                 has_attachments,
@@ -245,15 +270,21 @@ impl ChatRuntime {
                 preset_id,
             } => {
                 let resolved_mode = approval_mode.unwrap_or(policy_snapshot.default_mode);
-                let CompiledToolsetBundle {
-                    compiled,
-                    tools,
-                    engine,
-                    ..
-                } = build_for(
+                let compiled_bundle = self.build_turn_toolset_bundle(
+                    session_id,
                     new_session_workspace.as_deref(),
                     resolved_mode,
                     preset_id.as_deref(),
+                    policy_snapshot,
+                    external_instructions_enabled,
+                    shell_snapshot,
+                    services,
+                    ActiveSkillSessionSource {
+                        explicit_skills,
+                        latest_compaction: None,
+                        history: &[],
+                        preload_all_authorized_contents: true,
+                    },
                 )?;
                 let now = now_unix_ms();
                 let record = SessionRecord {
@@ -271,13 +302,12 @@ impl ChatRuntime {
                     .create_session(record)
                     .await
                     .map_err(|err| to_ipc_error(&err))?;
-                Ok(ResolvedTurnContext {
-                    workspace_root: new_session_workspace,
-                    approval_mode: resolved_mode,
+                (
+                    new_session_workspace,
+                    resolved_mode,
                     preset_id,
-                    compiled,
-                    bundle: (tools, engine),
-                })
+                    compiled_bundle,
+                )
             }
             RunSessionTarget::Existing {
                 requested_preset_id,
@@ -301,30 +331,58 @@ impl ChatRuntime {
                         "已有会话不能在 send_message 中传入不同的 presetId，请调用 set_session_preset",
                     ));
                 }
+                let messages = self
+                    .sessions
+                    .storage()
+                    .load_messages(session_id)
+                    .await
+                    .map_err(|err| to_ipc_error(&err))?;
+                let compactions = self
+                    .sessions
+                    .storage()
+                    .load_compactions(session_id)
+                    .await
+                    .map_err(|err| to_ipc_error(&err))?;
                 let resolved_ws = session
                     .workspace_root
                     .as_deref()
                     .map(validate_and_canonicalize_workspace_root)
                     .transpose()?;
-                let CompiledToolsetBundle {
-                    compiled,
-                    tools,
-                    engine,
-                    ..
-                } = build_for(
+                let compiled_bundle = self.build_turn_toolset_bundle(
+                    session_id,
                     resolved_ws.as_deref(),
                     session.approval_mode,
                     session.preset_id.as_deref(),
+                    policy_snapshot,
+                    external_instructions_enabled,
+                    shell_snapshot,
+                    services,
+                    ActiveSkillSessionSource {
+                        explicit_skills,
+                        latest_compaction: compactions.last(),
+                        history: &messages,
+                        preload_all_authorized_contents: true,
+                    },
                 )?;
-                Ok(ResolvedTurnContext {
-                    workspace_root: resolved_ws,
-                    approval_mode: session.approval_mode,
-                    preset_id: session.preset_id,
-                    compiled,
-                    bundle: (tools, engine),
-                })
+                (
+                    resolved_ws,
+                    session.approval_mode,
+                    session.preset_id,
+                    compiled_bundle,
+                )
             }
-        }
+        };
+
+        Ok(ResolvedTurnContext {
+            workspace_root,
+            approval_mode,
+            preset_id,
+            compiled: compiled_bundle.compiled,
+            bundle: (compiled_bundle.tools, compiled_bundle.engine),
+            skill_bundle: compiled_bundle.skill_bundle,
+            initial_active_skill_ids: compiled_bundle.initial_active_skill_ids,
+            authorized_skill_contents: compiled_bundle.authorized_skill_contents,
+        })
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -334,6 +392,7 @@ impl ChatRuntime {
         run_id: &str,
         resolved_workspace: Option<&str>,
         bundle: WorkspaceBundle,
+        skill_bundle: Option<SkillRuntimeBundle>,
         policy_snapshot: &PersistentPolicyConfig,
         shell_kind: Option<ShellKind>,
         snapshot_hook: Arc<TurnFileSnapshotHook>,
@@ -351,6 +410,10 @@ impl ChatRuntime {
             };
 
         let mut run_hooks: Vec<Arc<dyn Hook>> = vec![policy_engine];
+        if let Some(bundle) = skill_bundle {
+            // 与 ApprovalPolicyEngine 并存，依赖 AgentRuntime 的 `Deny > RequireApproval > Allow` 收紧工具边界。
+            run_hooks.push(bundle.hook());
+        }
         if let Some(ref hook) = active_snapshot_hook {
             run_hooks.push(Arc::clone(hook) as Arc<dyn Hook>);
         }
@@ -406,6 +469,7 @@ pub(super) async fn load_initial_last_usage(
     ))
 }
 
+#[allow(clippy::too_many_arguments)]
 pub(super) fn build_turn_request(
     session_id: &str,
     run_id: &str,
@@ -414,6 +478,8 @@ pub(super) fn build_turn_request(
     initial_last_usage: Option<LastStepUsage>,
     content: String,
     pre_persisted_user_seq: Option<u64>,
+    initial_active_skill_ids: Vec<String>,
+    authorized_skill_contents: BTreeMap<String, ActiveSkillReinjection>,
 ) -> TurnRequest {
     let resolved_window = resolve_window_and_anthropic_output(
         &snapshot.active.active_profile,
@@ -448,6 +514,8 @@ pub(super) fn build_turn_request(
     turn_request.auto_compact_threshold_percent = Some(snapshot.auto_compact_threshold_percent);
     turn_request.initial_last_usage = initial_last_usage;
     turn_request.pre_persisted_user_seq = pre_persisted_user_seq;
+    turn_request.initial_active_skill_ids = initial_active_skill_ids;
+    turn_request.authorized_skill_contents = authorized_skill_contents;
     // Trace 以宿主 run_id 为前缀，流事件信封与落盘 Trace 共用同一运行标识。
     turn_request.run_id = Some(run_id.to_owned());
     turn_request
