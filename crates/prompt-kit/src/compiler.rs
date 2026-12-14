@@ -145,16 +145,11 @@ fn resolve_active_preset(
         .map(str::trim)
         .filter(|id| !id.is_empty())
         .map(str::to_owned);
-    let effective = raw_preset_id.and_then(|raw| {
-        let trimmed = raw.trim();
-        let found = (!trimmed.is_empty())
-            .then(|| {
-                preset_report
-                    .presets
-                    .into_iter()
-                    .find(|p| p.enabled && p.id == trimmed)
-            })
-            .flatten();
+    let effective = requested.as_deref().and_then(|trimmed| {
+        let found = preset_report
+            .presets
+            .into_iter()
+            .find(|p| p.enabled && p.id == trimmed);
         if found.is_none() {
             diagnostics.push(PromptDiagnostic::warning(
                 PromptDiagnosticKind::PresetMissing,

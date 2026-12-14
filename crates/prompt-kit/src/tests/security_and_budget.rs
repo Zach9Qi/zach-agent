@@ -287,6 +287,36 @@ fn deterministic_order_utf8_layer_budgets_and_diagnostics() {
             && d.original_bytes == Some(8_100)
             && d.kept_bytes.is_some_and(|k| k < 8_100)
     }));
+
+    // 截断后仅剩前导空白的规则不得消耗剩余预算，后续紧凑规则仍可完整写入
+    let ws_rules = vec![
+        RuleDocument {
+            id: "01".to_owned(),
+            title: "01".to_owned(),
+            description: String::new(),
+            enabled: true,
+            source: AssetSource::Workspace,
+            source_path: ".zach/rules/01-lead-space.md".to_owned(),
+            body: "    ABC".to_owned(),
+            paths: Vec::new(),
+        },
+        RuleDocument {
+            id: "02".to_owned(),
+            title: "02".to_owned(),
+            description: String::new(),
+            enabled: true,
+            source: AssetSource::Workspace,
+            source_path: ".zach/rules/02-fit.md".to_owned(),
+            body: "XYZ".to_owned(),
+            paths: Vec::new(),
+        },
+    ];
+    let (kept_ws, ws_diags) = crate::apply_rule_layer_budget(ws_rules, 8, 3, "工作区规则");
+    assert_eq!(kept_ws.len(), 1);
+    assert_eq!(kept_ws[0].rule.source_path, ".zach/rules/02-fit.md");
+    assert_eq!(kept_ws[0].kept_body, "XYZ");
+    assert_eq!(ws_diags.len(), 1);
+    assert_eq!(ws_diags[0].kept_bytes, Some(0));
 }
 
 #[test]

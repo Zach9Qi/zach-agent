@@ -33,13 +33,16 @@ fn truncate_rule_body(
     layer_label: &str,
 ) -> (String, u64, u64, bool, Option<PromptDiagnostic>) {
     let original_bytes = u64::try_from(body.len()).unwrap_or(u64::MAX);
-    let kept = truncate_utf8_to_bytes(body, effective_cap);
+    let mut kept = truncate_utf8_to_bytes(body, effective_cap);
+    if kept.trim().is_empty() {
+        kept = "";
+    }
     let kept_bytes = u64::try_from(kept.len()).unwrap_or(u64::MAX);
     let truncated = kept.len() < body.len();
     let diag = if truncated {
-        let msg = if effective_cap == 0 {
+        let msg = if kept_bytes == 0 {
             format!(
-                "{layer_label}预算已耗尽，已截断省略 `{source_path}`（原 {original_bytes} 字节，保留 0 字节）"
+                "{layer_label}预算不足，已截断省略 `{source_path}`（原 {original_bytes} 字节，保留 0 字节）"
             )
         } else {
             format!(

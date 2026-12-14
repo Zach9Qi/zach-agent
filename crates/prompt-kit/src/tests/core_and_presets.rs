@@ -31,17 +31,24 @@ fn l0_core_kernel_is_compact_and_free_of_coding_assumptions() {
         );
     }
 
-    // 未指定 preset_id 时仅 L0 入 static_blocks，不含任何编程预设内容
-    let compiled = PromptCompiler::compile(&CompilePromptInput {
-        local_date: Some("2026-12-14".to_owned()),
-        ..CompilePromptInput::default()
-    });
-    assert_eq!(compiled.system.static_blocks, vec![BUILTIN_CORE_KERNEL]);
-    assert!(compiled.system.session_blocks.is_empty());
-    assert!(compiled.effective_preset.is_none());
-    assert!(compiled.diagnostics.is_empty());
-    assert_eq!(compiled.breakdown.l0_core_tokens, tokens);
-    assert_eq!(compiled.breakdown.preset_tokens, 0);
+    // 未指定或纯空白 preset_id 时均仅 L0 入 static_blocks，不产出空预设名警告
+    for blank in [None, Some("   ".to_owned())] {
+        let compiled = PromptCompiler::compile(&CompilePromptInput {
+            preset_id: blank,
+            local_date: Some("2026-12-14".to_owned()),
+            ..CompilePromptInput::default()
+        });
+        assert_eq!(compiled.system.static_blocks, vec![BUILTIN_CORE_KERNEL]);
+        assert!(compiled.system.session_blocks.is_empty());
+        assert!(compiled.effective_preset.is_none());
+        assert!(
+            compiled.diagnostics.is_empty(),
+            "{:?}",
+            compiled.diagnostics
+        );
+        assert_eq!(compiled.breakdown.l0_core_tokens, tokens);
+        assert_eq!(compiled.breakdown.preset_tokens, 0);
+    }
 }
 
 #[test]
