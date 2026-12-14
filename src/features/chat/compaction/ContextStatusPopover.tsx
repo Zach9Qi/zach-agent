@@ -1,3 +1,5 @@
+import ChevronRight from "~icons/lucide/chevron-right";
+import FileText from "~icons/lucide/file-text";
 import Layers from "~icons/lucide/layers";
 import X from "~icons/lucide/x";
 import { useId, useLayoutEffect, useRef, useState } from "react";
@@ -5,12 +7,17 @@ import { useId, useLayoutEffect, useRef, useState } from "react";
 import { Button } from "@/lib/ui/button";
 import { useDismissibleLayer } from "@/lib/ui/use-dismissible-layer";
 import type { ContextStatusDto } from "@/types/ipc-chat";
+import type {
+  EffectivePromptPreviewDto,
+  GetEffectivePromptPreviewInput,
+} from "@/types/ipc-prompts";
 
 import {
   computeAvailablePopoverHeightAbove,
   computePopoverHorizontalBounds,
   observePopoverBounds,
 } from "../composer/popover-bounds";
+import type { PromptPreviewTarget } from "../state/preset-helpers";
 import { formatTokenCount } from "../timeline/step-format";
 
 import {
@@ -20,6 +27,7 @@ import {
   resolveContextPressureLevel,
   type ContextPressureLevel,
 } from "./compaction-helpers";
+import { EffectivePromptDialog } from "./EffectivePromptDialog";
 
 const MAX_POPOVER_HEIGHT = 440;
 const MIN_POPOVER_HEIGHT = 180;
@@ -28,6 +36,9 @@ const CONTEXT_POPOVER_PREFERRED_WIDTH = 288;
 export interface ContextStatusPopoverProps {
   status: ContextStatusDto;
   active?: boolean;
+  isDesktop?: boolean;
+  previewTarget?: PromptPreviewTarget;
+  loadPromptPreview?: (input: GetEffectivePromptPreviewInput) => Promise<EffectivePromptPreviewDto>;
 }
 
 const VALUE_TONE_CLASS: Record<ContextPressureLevel, string> = {
@@ -45,9 +56,17 @@ const BAR_PRIMARY_CLASS: Record<ContextPressureLevel, string> = {
 /**
  * 输入舱下方会话指标带中的「上下文」交互微项与向上弹出的只读上下文占用与六模块估算浮层（T-085 / T-120 / T-127 / ADR-0025）。
  */
-function ContextStatusPopoverContent({ status, active = true }: ContextStatusPopoverProps) {
+function ContextStatusPopoverContent({
+  status,
+  active = true,
+  isDesktop = true,
+  previewTarget,
+  loadPromptPreview,
+}: ContextStatusPopoverProps) {
   const [open, setOpen] = useState(false);
+  const [promptDialogOpen, setPromptDialogOpen] = useState(false);
   const effectiveOpen = open && active;
+  const effectivePromptDialogOpen = promptDialogOpen && active;
   const containerRef = useRef<HTMLDivElement>(null);
   const triggerRef = useRef<HTMLButtonElement>(null);
   const dialogRef = useRef<HTMLDivElement>(null);
@@ -257,10 +276,48 @@ function ContextStatusPopoverContent({ status, active = true }: ContextStatusPop
             </div>
           )}
 
-          <p className="mt-2.5 border-t border-hairline pt-2 text-meta text-fg-secondary">
-            输入 <code className="font-mono text-fg">/compact</code> 可手动压缩上下文
-          </p>
+          <div className="mt-2.5 space-y-1.5 border-t border-hairline pt-2">
+            <Button
+              variant="plain"
+              size="sm"
+              className="w-full justify-between px-2 text-fg"
+              onClick={() => {
+                triggerRef.current?.focus();
+                setOpen(false);
+                setPromptDialogOpen(true);
+              }}
+            >
+              <span className="inline-flex items-center gap-1.5">
+                <FileText
+                  size={13}
+                  strokeWidth={1.6}
+                  aria-hidden
+                  className="shrink-0 text-fg-secondary"
+                />
+                <span>查看生效提示词与诊断</span>
+              </span>
+              <ChevronRight
+                size={13}
+                strokeWidth={1.6}
+                aria-hidden
+                className="shrink-0 text-fg-secondary"
+              />
+            </Button>
+            <p className="text-meta text-fg-secondary">
+              输入 <code className="font-mono text-fg">/compact</code> 可手动压缩上下文
+            </p>
+          </div>
         </div>
+      )}
+
+      {effectivePromptDialogOpen && (
+        <EffectivePromptDialog
+          open
+          isDesktop={isDesktop}
+          {...(previewTarget !== undefined ? { previewTarget } : {})}
+          {...(loadPromptPreview ? { loadPreview: loadPromptPreview } : {})}
+          onClose={() => setPromptDialogOpen(false)}
+        />
       )}
     </div>
   );

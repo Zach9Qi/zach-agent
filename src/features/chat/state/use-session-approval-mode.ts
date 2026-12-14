@@ -24,11 +24,13 @@ export function useSessionApprovalMode({
   onApprovalModePersisted,
 }: UseSessionApprovalModeOptions) {
   const [pendingNewMode, setPendingNewMode] = useState<ApprovalMode | null>(null);
+  const [suggestedNewMode, setSuggestedNewMode] = useState<ApprovalMode | null>(null);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<IpcError | null>(null);
 
   const mountedRef = useRef(true);
   const pendingNewModeRef = useRef<ApprovalMode | null>(null);
+  const suggestedNewModeRef = useRef<ApprovalMode | null>(null);
   const savingRef = useRef(false);
 
   useEffect(() => {
@@ -40,8 +42,15 @@ export function useSessionApprovalMode({
 
   const resetPendingApprovalMode = useCallback(() => {
     pendingNewModeRef.current = null;
+    suggestedNewModeRef.current = null;
     setPendingNewMode(null);
+    setSuggestedNewMode(null);
     setError(null);
+  }, []);
+
+  const applySuggestedNewMode = useCallback((mode: ApprovalMode | null) => {
+    suggestedNewModeRef.current = mode;
+    setSuggestedNewMode(mode);
   }, []);
 
   const clearApprovalModeError = useCallback(() => {
@@ -49,7 +58,11 @@ export function useSessionApprovalMode({
   }, []);
 
   const isApprovalModeSaving = useCallback(() => savingRef.current, []);
-  const getPendingNewApprovalMode = useCallback(() => pendingNewModeRef.current, []);
+  const getPendingNewApprovalMode = useCallback(
+    () => pendingNewModeRef.current ?? suggestedNewModeRef.current,
+    [],
+  );
+  const hasExplicitNewApprovalMode = useCallback(() => pendingNewModeRef.current !== null, []);
 
   const selectApprovalMode = useCallback(
     async (nextMode: ApprovalMode): Promise<boolean> => {
@@ -95,7 +108,7 @@ export function useSessionApprovalMode({
     activeSessionId !== null ? sessions.find((item) => item.id === activeSessionId) : undefined;
   const currentApprovalMode: ApprovalMode =
     activeSessionId === null
-      ? (pendingNewMode ?? defaultMode)
+      ? (pendingNewMode ?? suggestedNewMode ?? defaultMode)
       : (activeSession?.approvalMode ?? defaultMode);
 
   return {
@@ -106,6 +119,8 @@ export function useSessionApprovalMode({
     onClearError: clearApprovalModeError,
     isApprovalModeSaving,
     getPendingNewApprovalMode,
+    hasExplicitNewApprovalMode,
+    applySuggestedNewMode,
     resetPendingApprovalMode,
   };
 }

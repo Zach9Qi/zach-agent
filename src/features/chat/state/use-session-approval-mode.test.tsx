@@ -202,4 +202,41 @@ describe("useSessionApprovalMode 会话权限模式状态与持久化", () => {
     });
     expect(result.current.error).toBeNull();
   });
+
+  it("预设建议默认权限在未手动覆盖前生效，但绝不覆盖显式选中的模式", async () => {
+    const coord = createChatCoordinator();
+    const { result } = renderHook(() =>
+      useSessionApprovalMode({
+        isDesktop: true,
+        sessions: [],
+        activeSessionId: null,
+        defaultMode: "auto_edit",
+        coord,
+        onApprovalModePersisted: vi.fn(),
+      }),
+    );
+
+    expect(result.current.hasExplicitNewApprovalMode()).toBe(false);
+    act(() => {
+      result.current.applySuggestedNewMode("read_only");
+    });
+    expect(result.current.mode).toBe("read_only");
+    expect(result.current.getPendingNewApprovalMode()).toBe("read_only");
+
+    // 显式手选后，后续预设建议不能静默覆写
+    await act(async () => {
+      await result.current.onSelect("full_auto");
+    });
+    expect(result.current.hasExplicitNewApprovalMode()).toBe(true);
+    act(() => {
+      result.current.applySuggestedNewMode("read_only");
+    });
+    expect(result.current.mode).toBe("full_auto");
+
+    act(() => {
+      result.current.resetPendingApprovalMode();
+    });
+    expect(result.current.hasExplicitNewApprovalMode()).toBe(false);
+    expect(result.current.mode).toBe("auto_edit");
+  });
 });

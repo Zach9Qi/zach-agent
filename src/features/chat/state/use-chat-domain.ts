@@ -1,9 +1,11 @@
-import { useCallback, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 
 import { useStickToBottom } from "@/lib/ui/use-stick-to-bottom";
 import type { SessionSummaryDto } from "@/types/ipc-chat";
 import type { ApprovalMode } from "@/types/ipc-common";
 import type { SecurityPolicyDto, SetWorkspaceContentTrustInput } from "@/types/ipc-policy";
+import type { PresetSummaryDto } from "@/types/ipc-prompts";
+import type { ReasoningEffort, RuntimeStatusDto } from "@/types/ipc-provider";
 import type { WorkbenchView } from "@/types/ui-navigation";
 
 import type {
@@ -11,17 +13,20 @@ import type {
   ChatApprovalSlice,
   ChatCompactionSlice,
   ChatConversationSlice,
+  ChatPresetSlice,
   ChatRewindSlice,
   ChatScrollSlice,
   ChatWorkspaceBindingSlice,
 } from "../ChatWorkspace";
 import { resolveComposerSubmission } from "../composer/slash-commands";
 import { createChatCoordinator } from "./chat-coordinator";
+import { syncDraftPresetRuntime } from "./preset-helpers";
 import { useChatSessions } from "./use-chat-sessions";
 import { useChatStreamRunner } from "./use-chat-stream-runner";
 import { useSessionApprovalMode } from "./use-session-approval-mode";
 import { useSessionApprovals } from "./use-session-approvals";
 import { useSessionCompaction } from "./use-session-compaction";
+import { useSessionPreset } from "./use-session-preset";
 import { useSessionRewind } from "./use-session-rewind";
 import { useSessionWorkspace } from "./use-session-workspace";
 
@@ -30,12 +35,16 @@ export interface UseChatDomainOptions {
   view: WorkbenchView;
   activeModel: string | null | undefined;
   defaultApprovalMode: ApprovalMode;
+  runtimeStatus?: RuntimeStatusDto | null;
   securityPolicy?: SecurityPolicyDto | null;
   onRunStarted: () => void;
   onWorkspaceTrustGranted: () => void;
   onSetWorkspaceContentTrust?: (
     input: SetWorkspaceContentTrustInput,
   ) => Promise<SecurityPolicyDto>;
+  onApplyPresetModel?: (profileId: string, model: string) => Promise<void>;
+  onApplyPresetReasoningEffort?: (effort: ReasoningEffort | null) => Promise<void>;
+  onRestoreChatDefaults?: () => Promise<RuntimeStatusDto | undefined>;
 }
 
 /**
@@ -48,12 +57,27 @@ export function useChatDomain({
   view,
   activeModel,
   defaultApprovalMode,
+  runtimeStatus,
   securityPolicy,
   onRunStarted,
   onWorkspaceTrustGranted,
   onSetWorkspaceContentTrust,
+  onApplyPresetModel,
+  onApplyPresetReasoningEffort,
+  onRestoreChatDefaults,
 }: UseChatDomainOptions) {
   const [coordinator] = useState(createChatCoordinator);
+  const manualModelOverrideRef = useRef(false);
+  const manualEffortOverrideRef = useRef(false);
+  const presetFlowRef = useRef({
+    model: false,
+    effort: false,
+    coldStartSettled: false,
+    deferredAfterReady: false,
+  });
+  const presetSuggestSeqRef = useRef(0);
+  const runtimeStatusRef = useRef(runtimeStatus);
+  const coldStartResolvingRef = useRef(false);
 
   const approvals = useSessionApprovals(isDesktop, onWorkspaceTrustGranted);
   const chatSessions = useChatSessions({
@@ -63,7 +87,12 @@ export function useChatDomain({
     clearSessionApprovals: approvals.clearSessionApprovals,
   });
 
-  const { applyWorkspacePersisted, refreshSessionContextStatus } = chatSessions;
+  useEffect(() => {
+    runtimeStatusRef.current = runtimeStatus;
+    coldStartResolvingRef.current = chatSessions.isColdStartSessionResolving;
+  }, [chatSessions.isColdStartSessionResolving, runtimeStatus]);
+
+  const { applyWorkspacePersisted, applyPresetPersisted, refreshSessionContextStatus } = chatSessions;
 
   const handleWorkspacePersisted = useCallback(
     (updated: SessionSummaryDto) => {
@@ -71,6 +100,14 @@ export function useChatDomain({
       refreshSessionContextStatus(updated.id);
     },
     [applyWorkspacePersisted, refreshSessionContextStatus],
+  );
+
+  const handlePresetPersisted = useCallback(
+    (updated: SessionSummaryDto) => {
+      applyPresetPersisted(updated);
+      refreshSessionContextStatus(updated.id);
+    },
+    [applyPresetPersisted, refreshSessionContextStatus],
   );
 
   const workspace = useSessionWorkspace({
@@ -93,6 +130,128 @@ export function useChatDomain({
     onApprovalModePersisted: chatSessions.applyApprovalModePersisted,
   });
 
+  const { applySuggestedNewMode } = approvalMode;
+
+  const applyDraftPresetDefaults = useCallback(
+    (
+      selectedPreset: PresetSummaryDto | null,
+      reason: "init" | "user_select",
+      statusOverride?: RuntimeStatusDto,
+    ) => {
+      applySuggestedNewMode(selectedPreset?.defaultApprovalMode ?? null);
+
+      if (statusOverride) {
+        runtimeStatusRef.current = statusOverride;
+      }
+
+      if (reason === "init" && (coldStartResolvingRef.current || !runtimeStatusRef.current)) {
+        presetFlowRef.current.deferredAfterReady = true;
+        return;
+      }
+
+      if (reason === "user_select") {
+        presetFlowRef.current.coldStartSettled = true;
+      }
+
+      if (!runtimeStatusRef.current) {
+        presetFlowRef.current.deferredAfterReady = true;
+        return;
+      }
+
+      presetFlowRef.current.coldStartSettled = true;
+      presetFlowRef.current.deferredAfterReady = false;
+      const seq = ++presetSuggestSeqRef.current;
+      void syncDraftPresetRuntime({
+        selectedPreset,
+        reason,
+        seq,
+        getSeq: () => presetSuggestSeqRef.current,
+        isDraftStillEligible: () =>
+          coordinator.getActiveSessionId() === null && !coordinator.isCurrentViewRunning(),
+        getLatestStatus: () => runtimeStatusRef.current,
+        setLatestStatus: (next) => {
+          runtimeStatusRef.current = next;
+        },
+        isManualModelOverridden: () => manualModelOverrideRef.current,
+        isManualEffortOverridden: () => manualEffortOverrideRef.current,
+        appliedFlags: presetFlowRef.current,
+        onApplyPresetModel,
+        onApplyPresetReasoningEffort,
+        onRestoreChatDefaults,
+      });
+    },
+    [
+      applySuggestedNewMode,
+      coordinator,
+      onApplyPresetModel,
+      onApplyPresetReasoningEffort,
+      onRestoreChatDefaults,
+    ],
+  );
+
+  const preset = useSessionPreset({
+    isDesktop,
+    sessions: chatSessions.sessions,
+    activeSessionId: chatSessions.activeSessionId,
+    coord: coordinator,
+    onPresetPersisted: handlePresetPersisted,
+    onApplyDraftPresetDefaults: applyDraftPresetDefaults,
+  });
+
+  const {
+    presets: availablePresets,
+    presetsLoading,
+    defaultPresetId,
+    presetId: activePresetId,
+    hasExplicitNewPreset,
+    resetPendingPreset,
+  } = preset;
+
+  useEffect(() => {
+    if (!isDesktop) return;
+    if (chatSessions.activeSessionId !== null) {
+      presetFlowRef.current.coldStartSettled = true;
+      presetFlowRef.current.deferredAfterReady = false;
+      return;
+    }
+    if (chatSessions.isColdStartSessionResolving || presetsLoading || !runtimeStatus) {
+      return;
+    }
+    if (presetFlowRef.current.coldStartSettled && !presetFlowRef.current.deferredAfterReady) {
+      return;
+    }
+
+    presetFlowRef.current.coldStartSettled = true;
+    presetFlowRef.current.deferredAfterReady = false;
+    if (coordinator.getActiveSessionId() !== null || coordinator.isCurrentViewRunning()) {
+      return;
+    }
+
+    const explicit = hasExplicitNewPreset();
+    const matched =
+      activePresetId !== null
+        ? (availablePresets.find((item) => item.id === activePresetId) ?? null)
+        : null;
+    if (!explicit) {
+      if (matched) {
+        applyDraftPresetDefaults(matched, "init", runtimeStatus);
+      }
+      return;
+    }
+    applyDraftPresetDefaults(matched, "user_select", runtimeStatus);
+  }, [
+    activePresetId,
+    applyDraftPresetDefaults,
+    availablePresets,
+    chatSessions.activeSessionId,
+    chatSessions.isColdStartSessionResolving,
+    coordinator,
+    hasExplicitNewPreset,
+    isDesktop,
+    presetsLoading,
+    runtimeStatus,
+  ]);
+
   const rewind = useSessionRewind({
     isDesktop,
     activeSessionId: chatSessions.activeSessionId,
@@ -110,6 +269,15 @@ export function useChatDomain({
     isAtBottom,
   } = useStickToBottom(sessionKey);
 
+  const handleResetPendingPresetOnRun = useCallback(() => {
+    presetSuggestSeqRef.current += 1;
+    manualModelOverrideRef.current = false;
+    manualEffortOverrideRef.current = false;
+    presetFlowRef.current.model = false;
+    presetFlowRef.current.effort = false;
+    resetPendingPreset();
+  }, [resetPendingPreset]);
+
   const runner = useChatStreamRunner({
     isDesktop,
     view,
@@ -125,6 +293,10 @@ export function useChatDomain({
     isApprovalModeSaving: approvalMode.isApprovalModeSaving,
     getPendingNewApprovalMode: approvalMode.getPendingNewApprovalMode,
     resetPendingApprovalMode: approvalMode.resetPendingApprovalMode,
+    isPresetSaving: preset.isPresetSaving,
+    hasExplicitNewPreset,
+    getPendingNewPresetId: preset.getPendingNewPresetId,
+    resetPendingPreset: handleResetPendingPresetOnRun,
     pinChatToBottom: pinToBottom,
     onRunStarted,
     sessionSink: chatSessions.streamSink,
@@ -165,20 +337,58 @@ export function useChatDomain({
       ? compaction.newSessionNotice
       : chatSessions.currentCompactionNotice;
 
-  function startNewSession() {
-    rewind.resetForSessionChange();
-    compaction.dismissNewSessionNotice();
-    chatSessions.startNewSession();
+  function resetDraftPresetAndPendingStates() {
+    presetSuggestSeqRef.current += 1;
+    manualModelOverrideRef.current = false;
+    manualEffortOverrideRef.current = false;
+    presetFlowRef.current.model = false;
+    presetFlowRef.current.effort = false;
+    presetFlowRef.current.coldStartSettled = true;
+    presetFlowRef.current.deferredAfterReady = false;
     workspace.resetPendingWorkspace();
     approvalMode.resetPendingApprovalMode();
+    resetPendingPreset();
+  }
+
+  function startNewSession(): number {
+    rewind.resetForSessionChange();
+    compaction.dismissNewSessionNotice();
+    const nextViewId = chatSessions.startNewSession();
+    resetDraftPresetAndPendingStates();
+    if (defaultPresetId !== null) {
+      const matched = availablePresets.find((item) => item.id === defaultPresetId) ?? null;
+      approvalMode.applySuggestedNewMode(matched?.defaultApprovalMode ?? null);
+    }
+    return nextViewId;
+  }
+
+  function reapplyDefaultPresetRuntimeDefaults(
+    expectedViewId?: number,
+    restoredStatus?: RuntimeStatusDto,
+  ) {
+    const sendTarget = coordinator.getSendTarget();
+    if (sendTarget.sessionIdForRequest !== null || coordinator.isCurrentViewRunning()) return;
+    if (expectedViewId !== undefined && sendTarget.capturedNewViewId !== expectedViewId) return;
+    if (hasExplicitNewPreset() || manualModelOverrideRef.current || manualEffortOverrideRef.current) {
+      return;
+    }
+    if (defaultPresetId === null) return;
+    const matched = availablePresets.find((item) => item.id === defaultPresetId) ?? null;
+    if (matched) {
+      applyDraftPresetDefaults(matched, "init", restoredStatus);
+    }
   }
 
   function selectSession(sessionId: string) {
+    presetSuggestSeqRef.current += 1;
+    presetFlowRef.current.coldStartSettled = true;
+    presetFlowRef.current.deferredAfterReady = false;
     rewind.resetForSessionChange();
     compaction.dismissNewSessionNotice();
     workspace.dismissTrustPrompt();
     workspace.clearWorkspaceError();
     approvalMode.onClearError();
+    preset.onClearError();
     chatSessions.selectSession(sessionId);
   }
 
@@ -189,8 +399,13 @@ export function useChatDomain({
     }
     const result = await chatSessions.deleteSessionById(sessionId);
     if (result.clearedActive) {
-      workspace.resetPendingWorkspace();
-      approvalMode.resetPendingApprovalMode();
+      resetDraftPresetAndPendingStates();
+      if (defaultPresetId !== null) {
+        const matched = availablePresets.find((item) => item.id === defaultPresetId) ?? null;
+        if (matched) {
+          applyDraftPresetDefaults(matched, "init");
+        }
+      }
     }
     return result.deleted;
   }
@@ -256,12 +471,36 @@ export function useChatDomain({
     onDismissTrustPrompt: workspace.dismissTrustPrompt,
   } satisfies ChatWorkspaceBindingSlice;
 
+  const markManualModelOverride = useCallback(() => {
+    if (coordinator.getActiveSessionId() === null) {
+      manualModelOverrideRef.current = true;
+    }
+  }, [coordinator]);
+
+  const markManualEffortOverride = useCallback(() => {
+    if (coordinator.getActiveSessionId() === null) {
+      manualEffortOverrideRef.current = true;
+    }
+  }, [coordinator]);
+
   const approvalModeSlice: ChatApprovalModeSlice = {
     mode: approvalMode.mode,
     saving: approvalMode.saving,
     error: approvalMode.error,
     onSelect: approvalMode.onSelect,
     onClearError: approvalMode.onClearError,
+  };
+
+  const presetSlice: ChatPresetSlice = {
+    presetId: preset.presetId,
+    presets: preset.presets,
+    loading: preset.presetsLoading,
+    presetsError: preset.presetsError,
+    saving: preset.saving,
+    error: preset.error,
+    onSelect: preset.onSelect,
+    onClearError: preset.onClearError,
+    onRetryLoad: preset.refreshPresets,
   };
 
   const approvalsSlice: ChatApprovalSlice = {
@@ -318,6 +557,7 @@ export function useChatDomain({
       conversation: conversationSlice,
       workspace: workspaceSlice,
       approvalMode: approvalModeSlice,
+      preset: presetSlice,
       approvals: approvalsSlice,
       rewind: rewindSlice,
       rewindDialog,
@@ -330,5 +570,9 @@ export function useChatDomain({
     dismissContentTrustPrompt: workspace.dismissTrustPrompt,
     clearMissingApiKeyErrors: chatSessions.clearMissingApiKeyErrors,
     refreshActiveSessionContextStatus,
+    refreshPresets: preset.refreshPresets,
+    reapplyDefaultPresetRuntimeDefaults,
+    markManualModelOverride,
+    markManualEffortOverride,
   };
 }
