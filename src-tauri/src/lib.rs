@@ -5,6 +5,7 @@ mod attachment_protocol;
 mod commands;
 #[cfg(feature = "e2e-harness")]
 mod e2e_harness;
+mod image_export;
 mod image_intake;
 mod keychain;
 mod navigation;
@@ -13,6 +14,7 @@ use std::sync::Arc;
 
 use agent_core::CredentialStore;
 use attachment_protocol::{AttachmentRoot, handle_attachment_request};
+use image_export::SystemClipboard;
 use storage_sqlite::SqliteStorage;
 use tauri::Manager;
 
@@ -268,6 +270,7 @@ pub fn configure_builder<R: tauri::Runtime>(
         builder = builder.manage(injected);
     }
     let builder = builder
+        .manage(SystemClipboard::default())
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_opener::init())
         .register_uri_scheme_protocol("attachment", |ctx, request| {
@@ -365,6 +368,8 @@ pub fn configure_builder<R: tauri::Runtime>(
             commands::set_compaction_settings,
             commands::pick_image_files,
             commands::read_image_files,
+            commands::copy_image,
+            commands::save_image,
             commands::terminal_create,
             commands::terminal_attach,
             commands::terminal_watch_status,
@@ -380,10 +385,13 @@ pub fn handle_run_event<R: tauri::Runtime>(
     app_handle: &tauri::AppHandle<R>,
     event: &tauri::RunEvent,
 ) {
-    if matches!(event, tauri::RunEvent::Exit)
-        && let Some(runtime) = app_handle.try_state::<ChatRuntime>()
-    {
-        runtime.shutdown_terminals();
+    if matches!(event, tauri::RunEvent::Exit) {
+        if let Some(runtime) = app_handle.try_state::<ChatRuntime>() {
+            runtime.shutdown_terminals();
+        }
+        if let Some(clipboard) = app_handle.try_state::<SystemClipboard>() {
+            clipboard.clear_for_exit();
+        }
     }
 }
 

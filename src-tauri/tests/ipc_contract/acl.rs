@@ -191,6 +191,7 @@ fn assert_acl_not_denied(window: &WebviewWindow<tauri::test::MockRuntime>, cmd: 
 }
 
 fn all_acl_command_fixtures() -> Vec<(&'static str, Value)> {
+    let bad_img = json!({ "input": { "source": { "kind": "blob_ref", "sha256": "invalid" } } });
     vec![
         ("app_info", json!({})),
         ("get_runtime_status", json!({})),
@@ -305,6 +306,8 @@ fn all_acl_command_fixtures() -> Vec<(&'static str, Value)> {
         ),
         ("pick_image_files", json!({ "input": {} })),
         ("read_image_files", json!({ "input": { "paths": [] } })),
+        ("copy_image", bad_img.clone()),
+        ("save_image", bad_img),
         ("terminal_create", json!({ "input": {} })),
         (
             "terminal_attach",
@@ -574,6 +577,27 @@ fn assert_acl_allows_attachment_commands(
         "plugin:event|unlisten",
         json!({ "event": "tauri://drag-drop", "eventId": event_id }),
     );
+    let blob = |s: &str| json!({ "kind": "blob_ref", "sha256": s });
+    let bad = |src: Value| json!({ "input": { "source": src, "suggestedName": "p.png" } });
+    let png_b64 = concat!(
+        "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR4",
+        "2mNk+A8AAQUBAScY42YAAAAASUVORK5CYII="
+    );
+    let spoof = json!({ "kind": "inline", "mediaType": "image/jpeg", "base64Data": png_b64 });
+    for (cmd, payload) in [
+        (
+            "copy_image",
+            json!({ "input": { "source": blob("invalid") } }),
+        ),
+        ("save_image", bad(blob("invalid"))),
+        ("save_image", bad(blob(&"0".repeat(64)))),
+        ("save_image", bad(spoof)),
+    ] {
+        assert_eq!(
+            invoke_local_business_err_code(main_window, cmd, payload),
+            "INVALID_INPUT"
+        );
+    }
 }
 
 #[test]

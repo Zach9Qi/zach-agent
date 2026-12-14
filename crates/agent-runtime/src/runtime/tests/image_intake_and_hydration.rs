@@ -1,18 +1,26 @@
 use std::fs;
+use std::io::Cursor;
 #[cfg(windows)]
 use std::path::Path;
 use std::sync::Arc;
 
 use agent_core::{
-    ContentBlock, Hook, ImageSource, MAX_USER_IMAGE_BYTES, Message, ModelRequest, NewAttachment,
-    Role, Storage, ToolImageRef, ToolResultContent, UserAttachmentInput,
+    ContentBlock, Hook, ImageFormat, ImageSource, MAX_USER_IMAGE_BYTES, Message, ModelRequest,
+    NewAttachment, Role, Storage, ToolImageRef, ToolResultContent, UserAttachmentInput,
 };
+use base64::Engine as _;
+use base64::engine::general_purpose::STANDARD;
+use image::codecs::gif::{GifEncoder, Repeat};
+use image::codecs::jpeg::JpegEncoder;
+use image::{Delay, DynamicImage, Frame, Rgb, RgbImage, Rgba, RgbaImage};
+use runtime_dto::{ImageAttachmentInput, IpcErrorCode};
 
+use super::super::image_export::{build_suggested_image_filename, sanitize_suggested_image_stem};
 use super::super::image_hydration::ImageHydrationHook;
 use super::super::image_intake::{intake_image_pathbufs, intake_image_paths};
 use super::super::image_prepare::ProviderImageBudget;
 use super::super::memory_storage::InMemoryStorage;
-use super::TempTestDir;
+use super::{MapCredentials, TempTestDir, build_test_runtime};
 
 fn valid_1x1_png_bytes() -> Vec<u8> {
     let mut bytes = vec![
@@ -815,4 +823,368 @@ async fn image_hydration_hook_handles_tool_image_refs_missing_corrupt_and_non_vi
             is_error: false,
         }]
     );
+}
+
+fn encode_real_png(width: u32, height: u32, pixel: [u8; 4]) -> Vec<u8> {
+    let mut img = RgbaImage::new(width, height);
+    for px in img.pixels_mut() {
+        *px = Rgba(pixel);
+    }
+    let mut out = Vec::new();
+    DynamicImage::ImageRgba8(img)
+        .write_to(&mut Cursor::new(&mut out), image::ImageFormat::Png)
+        .expect("编码测试 PNG 失败");
+    out
+}
+
+fn encode_real_webp(width: u32, height: u32) -> Vec<u8> {
+    let mut img = RgbImage::new(width, height);
+    for (x, y, px) in img.enumerate_pixels_mut() {
+        *px = Rgb([((x * 40) % 255) as u8, ((y * 50) % 255) as u8, 180]);
+    }
+    let mut out = Vec::new();
+    DynamicImage::ImageRgb8(img)
+        .write_to(&mut Cursor::new(&mut out), image::ImageFormat::WebP)
+        .expect("编码测试 WebP 失败");
+    out
+}
+
+fn encode_real_gif_two_frames(width: u32, height: u32) -> Vec<u8> {
+    let mut out = Vec::new();
+    {
+        let mut encoder = GifEncoder::new(&mut out);
+        encoder.set_repeat(Repeat::Infinite).expect("设置 GIF 重复");
+        for pixel in [Rgba([220, 10, 20, 255]), Rgba([10, 20, 220, 255])] {
+            let mut buf = RgbaImage::new(width, height);
+            for px in buf.pixels_mut() {
+                *px = pixel;
+            }
+            encoder
+                .encode_frame(Frame::from_parts(
+                    buf,
+                    0,
+                    0,
+                    Delay::from_numer_denom_ms(100, 1),
+                ))
+                .expect("编码 GIF 测试帧失败");
+        }
+    }
+    out
+}
+
+fn encode_exif_rotated_jpeg(width: u32, height: u32) -> Vec<u8> {
+    let mut rgb = RgbImage::new(width, height);
+    for (x, y, px) in rgb.enumerate_pixels_mut() {
+        *px = Rgb([10 + x as u8 * 20, 40 + y as u8 * 30, 160]);
+    }
+    let mut jpeg = Vec::new();
+    JpegEncoder::new_with_quality(&mut jpeg, 90)
+        .encode_image(&rgb)
+        .expect("编码 JPEG 失败");
+
+    let mut tiff = Vec::new();
+    tiff.extend_from_slice(b"II");
+    tiff.extend_from_slice(&42u16.to_le_bytes());
+    tiff.extend_from_slice(&8u32.to_le_bytes());
+    tiff.extend_from_slice(&1u16.to_le_bytes());
+    tiff.extend_from_slice(&0x0112u16.to_le_bytes());
+    tiff.extend_from_slice(&3u16.to_le_bytes());
+    tiff.extend_from_slice(&1u32.to_le_bytes());
+    tiff.extend_from_slice(&6u16.to_le_bytes());
+    tiff.extend_from_slice(&0u16.to_le_bytes());
+    tiff.extend_from_slice(&0u32.to_le_bytes());
+
+    let mut app1 = Vec::with_capacity(6 + tiff.len());
+    app1.extend_from_slice(b"Exif\0\0");
+    app1.extend_from_slice(&tiff);
+    let seg_len = (app1.len() + 2) as u16;
+
+    let mut out = Vec::with_capacity(jpeg.len() + app1.len() + 4);
+    out.extend_from_slice(&jpeg[0..2]);
+    out.extend_from_slice(&[0xFF, 0xE1]);
+    out.extend_from_slice(&seg_len.to_be_bytes());
+    out.extend_from_slice(&app1);
+    out.extend_from_slice(&jpeg[2..]);
+    out
+}
+
+#[tokio::test]
+async fn load_verified_attachment_validates_blob_ref_and_inline_sources() {
+    let dir = TempTestDir::new("img_export_load");
+    let mem_storage = Arc::new(InMemoryStorage::new());
+    let runtime = build_test_runtime(&dir, Arc::new(MapCredentials::default()))
+        .with_storage(Arc::clone(&mem_storage) as Arc<dyn Storage>);
+    runtime
+        .storage()
+        .create_session(agent_core::SessionRecord {
+            id: "s-exp".into(),
+            title: "export".into(),
+            model: None,
+            workspace_root: None,
+            approval_mode: Default::default(),
+            created_at_ms: 1,
+            updated_at_ms: 1,
+        })
+        .await
+        .unwrap();
+
+    let good_png = encode_real_png(3, 2, [12, 34, 56, 255]);
+    let corrupt_png = encode_real_png(2, 2, [99, 88, 77, 255]);
+    let oversized_png = encode_real_png(4, 4, [1, 2, 3, 255]);
+    let (_, recs) = runtime
+        .storage()
+        .persist_user_message_with_attachments(
+            "s-exp",
+            vec![
+                UserAttachmentInput::Inline(NewAttachment {
+                    media_type: "image/png".into(),
+                    bytes: good_png.clone(),
+                }),
+                UserAttachmentInput::Inline(NewAttachment {
+                    media_type: "image/png".into(),
+                    bytes: corrupt_png,
+                }),
+                UserAttachmentInput::Inline(NewAttachment {
+                    media_type: "image/png".into(),
+                    bytes: oversized_png,
+                }),
+            ],
+            10,
+            Box::new(|recs| Message {
+                role: Role::User,
+                content: recs
+                    .iter()
+                    .map(|rec| ContentBlock::ImageRef {
+                        sha256: rec.sha256.clone(),
+                        media_type: rec.media_type.clone(),
+                        byte_size: rec.byte_size,
+                        width: rec.width,
+                        height: rec.height,
+                    })
+                    .collect(),
+            }),
+        )
+        .await
+        .unwrap();
+
+    let good_sha = recs[0].sha256.clone();
+    let corrupt_sha = recs[1].sha256.clone();
+    let oversized_sha = recs[2].sha256.clone();
+
+    let loaded = runtime
+        .load_verified_attachment(&ImageAttachmentInput::BlobRef {
+            sha256: good_sha.clone(),
+        })
+        .await
+        .expect("有效 BlobRef 应加载并校验成功");
+    assert_eq!(loaded.format, ImageFormat::Png);
+    assert_eq!(loaded.media_type, "image/png");
+    assert_eq!(loaded.bytes, good_png);
+
+    mem_storage.corrupt_attachment_blob_for_test(&corrupt_sha, encode_real_webp(2, 2));
+    let err = runtime
+        .load_verified_attachment(&ImageAttachmentInput::BlobRef {
+            sha256: corrupt_sha,
+        })
+        .await
+        .expect_err("魔数与记录 MIME 不一致必须拒绝");
+    assert_eq!(err.code, IpcErrorCode::InvalidInput);
+
+    let mut too_large = encode_real_png(2, 2, [1, 2, 3, 255]);
+    too_large.resize(MAX_USER_IMAGE_BYTES + 1, 0);
+    mem_storage.corrupt_attachment_blob_for_test(&oversized_sha, too_large);
+    let too_large_err = runtime
+        .load_verified_attachment(&ImageAttachmentInput::BlobRef {
+            sha256: oversized_sha,
+        })
+        .await
+        .expect_err("超过 20 MiB 的 BlobRef 必须拒绝");
+    assert_eq!(too_large_err.code, IpcErrorCode::InvalidInput);
+
+    let bad_hash = runtime
+        .load_verified_attachment(&ImageAttachmentInput::BlobRef {
+            sha256: "ABC".into(),
+        })
+        .await
+        .expect_err("非法 sha256 必须拒绝");
+    assert_eq!(bad_hash.code, IpcErrorCode::InvalidInput);
+
+    let missing = runtime
+        .load_verified_attachment(&ImageAttachmentInput::BlobRef {
+            sha256: "f".repeat(64),
+        })
+        .await
+        .expect_err("缺失 BlobRef 必须拒绝");
+    assert_eq!(missing.code, IpcErrorCode::InvalidInput);
+
+    let webp_bytes = encode_real_webp(4, 3);
+    let inline_ok = runtime
+        .load_verified_attachment(&ImageAttachmentInput::Inline {
+            media_type: "image/webp".into(),
+            base64_data: STANDARD.encode(&webp_bytes),
+        })
+        .await
+        .expect("有效 Inline WebP 应校验通过");
+    assert_eq!(inline_ok.format, ImageFormat::Webp);
+    assert_eq!(inline_ok.bytes, webp_bytes);
+
+    let bad_b64 = runtime
+        .load_verified_attachment(&ImageAttachmentInput::Inline {
+            media_type: "image/png".into(),
+            base64_data: "!!!not_base64!!!".into(),
+        })
+        .await
+        .expect_err("非法 Base64 必须拒绝");
+    assert_eq!(bad_b64.code, IpcErrorCode::InvalidInput);
+
+    let mime_spoof = runtime
+        .load_verified_attachment(&ImageAttachmentInput::Inline {
+            media_type: "image/png".into(),
+            base64_data: STANDARD.encode(&webp_bytes),
+        })
+        .await
+        .expect_err("MIME 伪造必须拒绝");
+    assert_eq!(mime_spoof.code, IpcErrorCode::InvalidInput);
+}
+
+#[tokio::test]
+async fn decode_attachment_for_clipboard_handles_png_exif_jpeg_webp_and_gif_first_frame() {
+    let dir = TempTestDir::new("img_export_decode");
+    let runtime = build_test_runtime(&dir, Arc::new(MapCredentials::default()));
+    runtime
+        .storage()
+        .create_session(agent_core::SessionRecord {
+            id: "s-dec".into(),
+            title: "decode".into(),
+            model: None,
+            workspace_root: None,
+            approval_mode: Default::default(),
+            created_at_ms: 1,
+            updated_at_ms: 1,
+        })
+        .await
+        .unwrap();
+
+    let png_bytes = encode_real_png(3, 2, [44, 155, 222, 255]);
+    let (_, recs) = runtime
+        .storage()
+        .persist_user_message_with_attachments(
+            "s-dec",
+            vec![UserAttachmentInput::Inline(NewAttachment {
+                media_type: "image/png".into(),
+                bytes: png_bytes,
+            })],
+            20,
+            Box::new(|recs| Message {
+                role: Role::User,
+                content: vec![ContentBlock::ImageRef {
+                    sha256: recs[0].sha256.clone(),
+                    media_type: recs[0].media_type.clone(),
+                    byte_size: recs[0].byte_size,
+                    width: recs[0].width,
+                    height: recs[0].height,
+                }],
+            }),
+        )
+        .await
+        .unwrap();
+
+    let decoded_png = runtime
+        .decode_attachment_for_clipboard(&ImageAttachmentInput::BlobRef {
+            sha256: recs[0].sha256.clone(),
+        })
+        .await
+        .expect("PNG 剪贴板解码应成功");
+    assert_eq!((decoded_png.width, decoded_png.height), (3, 2));
+    assert_eq!(&decoded_png.rgba_bytes[0..4], &[44, 155, 222, 255]);
+
+    let exif_jpeg = encode_exif_rotated_jpeg(6, 3);
+    let decoded_jpeg = runtime
+        .decode_attachment_for_clipboard(&ImageAttachmentInput::Inline {
+            media_type: "image/jpeg".into(),
+            base64_data: STANDARD.encode(&exif_jpeg),
+        })
+        .await
+        .expect("带 EXIF 旋转 JPEG 解码应成功");
+    assert_eq!(
+        (decoded_jpeg.width, decoded_jpeg.height),
+        (3, 6),
+        "EXIF Orientation 6 必须交换宽高"
+    );
+    assert_eq!(decoded_jpeg.rgba_bytes.len(), 3 * 6 * 4);
+
+    let webp = encode_real_webp(5, 4);
+    let decoded_webp = runtime
+        .decode_attachment_for_clipboard(&ImageAttachmentInput::Inline {
+            media_type: "image/webp".into(),
+            base64_data: STANDARD.encode(&webp),
+        })
+        .await
+        .expect("WebP 剪贴板解码应成功");
+    assert_eq!((decoded_webp.width, decoded_webp.height), (5, 4));
+
+    let gif = encode_real_gif_two_frames(2, 2);
+    let decoded_gif = runtime
+        .decode_attachment_for_clipboard(&ImageAttachmentInput::Inline {
+            media_type: "image/gif".into(),
+            base64_data: STANDARD.encode(&gif),
+        })
+        .await
+        .expect("动图 GIF 首帧解码应成功");
+    assert_eq!((decoded_gif.width, decoded_gif.height), (2, 2));
+    assert!(
+        decoded_gif.rgba_bytes[0] > 180 && decoded_gif.rgba_bytes[2] < 40,
+        "动图 GIF 必须抽取第一帧红像素而非后帧蓝像素: {:?}",
+        &decoded_gif.rgba_bytes[0..4]
+    );
+
+    let corrupt_stream_err = runtime
+        .decode_attachment_for_clipboard(&ImageAttachmentInput::Inline {
+            media_type: "image/png".into(),
+            base64_data: STANDARD.encode(valid_1x1_png_bytes()),
+        })
+        .await
+        .expect_err("合法 PNG 头但缺失/损坏像素流时解码必须返回 InvalidInput");
+    assert_eq!(corrupt_stream_err.code, IpcErrorCode::InvalidInput);
+}
+
+#[test]
+fn sanitize_suggested_image_stem_and_filename_cover_edge_cases() {
+    assert_eq!(sanitize_suggested_image_stem(None), "image");
+    assert_eq!(sanitize_suggested_image_stem(Some("")), "image");
+    assert_eq!(sanitize_suggested_image_stem(Some("   ")), "image");
+    assert_eq!(sanitize_suggested_image_stem(Some("...")), "image");
+    assert_eq!(sanitize_suggested_image_stem(Some("dir/")), "image");
+    assert_eq!(
+        sanitize_suggested_image_stem(Some(r"C:\Users\a\clip_1.JPEG")),
+        "clip_1"
+    );
+    assert_eq!(
+        sanitize_suggested_image_stem(Some("../../etc/photo.webp")),
+        "photo"
+    );
+    assert_eq!(
+        sanitize_suggested_image_stem(Some("a<b>c:d\"e|f?g*.png")),
+        "abcdefg"
+    );
+    assert_eq!(sanitize_suggested_image_stem(Some("CON.png")), "_CON");
+    assert_eq!(sanitize_suggested_image_stem(Some("lpt1")), "_lpt1");
+    assert_eq!(
+        sanitize_suggested_image_stem(Some("NUL.backup.gif")),
+        "_NUL.backup"
+    );
+    assert_eq!(sanitize_suggested_image_stem(Some("conin$.png")), "_conin$");
+
+    assert_eq!(
+        build_suggested_image_filename(Some("shot.webp"), ImageFormat::Jpeg),
+        "shot.jpg"
+    );
+    assert_eq!(
+        build_suggested_image_filename(None, ImageFormat::Png),
+        "image.png"
+    );
+    let long = "图".repeat(60);
+    let built = build_suggested_image_filename(Some(&long), ImageFormat::Webp);
+    assert!(built.ends_with(".webp"));
+    assert!(built.len() <= 125);
 }

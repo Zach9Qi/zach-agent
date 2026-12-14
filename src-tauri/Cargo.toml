@@ -29,6 +29,7 @@ e2e-harness = [
 [dependencies]
 agent-core = { path = "../crates/agent-core" }
 agent-runtime = { path = "../crates/agent-runtime" }
+arboard = "3.6.1"
 # 各平台原生后端在下方按 target 追加特性；不开任何后端特性时 keyring 只剩 mock 存储。
 keyring = "3.6.3"
 reqwest = { version = "0.13.5", default-features = false, features = ["json", "stream", "native-tls", "http2", "charset", "system-proxy"], optional = true }
@@ -41,6 +42,7 @@ tauri-plugin-wdio-webdriver = { version = "2.0.0-next.1", optional = true }
 
 # Linux 选 zbus 纯 Rust Secret Service + crypto-rust，避免依赖 libdbus 开发包，无头 CI 也能编译。
 [target.'cfg(target_os = "linux")'.dependencies]
+arboard = { version = "3.6.1", features = ["wayland-data-control"] }
 keyring = { version = "3.6.3", features = ["async-secret-service", "async-io", "crypto-rust"] }
 
 [target.'cfg(target_os = "macos")'.dependencies]

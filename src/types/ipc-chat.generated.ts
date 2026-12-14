@@ -80,6 +80,8 @@ export type ContextTokenBreakdown = {
 
 export type ContextUsageSource = "exact" | "exact_plus_delta" | "estimated";
 
+export type CopyImageInput = { source: ImageAttachmentInput };
+
 export type DeleteSessionAck = { deleted: boolean };
 
 export type ImageAttachmentInput =
@@ -155,6 +157,10 @@ export type RewindSessionResultDto = {
 };
 
 export type RunFinishedOutcome = "completed" | "cancelled" | "max_steps_exceeded" | "failed";
+
+export type SaveImageAck = { saved: boolean };
+
+export type SaveImageInput = { source: ImageAttachmentInput; suggestedName?: string | null };
 
 export type SendMessageInput = {
   sessionId?: string | null;

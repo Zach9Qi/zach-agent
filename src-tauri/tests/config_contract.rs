@@ -38,6 +38,8 @@ const EXPECTED_COMMANDS: &[&str] = &[
     "set_compaction_settings",
     "pick_image_files",
     "read_image_files",
+    "copy_image",
+    "save_image",
     "terminal_create",
     "terminal_attach",
     "terminal_watch_status",

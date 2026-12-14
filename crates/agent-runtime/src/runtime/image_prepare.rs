@@ -90,7 +90,7 @@ pub(crate) const fn base64_encoded_len(raw_len: usize) -> usize {
     raw_len.div_ceil(3).saturating_mul(4)
 }
 
-fn image_decode_limits() -> Limits {
+pub(crate) fn image_decode_limits() -> Limits {
     let mut limits = Limits::default();
     limits.max_image_width = Some(MAX_IMAGE_RAW_DIMENSION);
     limits.max_image_height = Some(MAX_IMAGE_RAW_DIMENSION);
@@ -98,13 +98,32 @@ fn image_decode_limits() -> Limits {
     limits
 }
 
-fn to_image_crate_format(format: ImageFormat) -> image::ImageFormat {
+pub(crate) fn to_image_crate_format(format: ImageFormat) -> image::ImageFormat {
     match format {
         ImageFormat::Png => image::ImageFormat::Png,
         ImageFormat::Jpeg => image::ImageFormat::Jpeg,
         ImageFormat::Webp => image::ImageFormat::WebP,
         ImageFormat::Gif => image::ImageFormat::Gif,
     }
+}
+
+/// 按既定内存与尺寸上限解码光栅图像，并修正 EXIF 方向（动图仅取首帧）。
+pub(crate) fn decode_raster_image_with_orientation(
+    bytes: &[u8],
+    format: ImageFormat,
+) -> Result<DynamicImage, String> {
+    let mut reader = ImageReader::with_format(Cursor::new(bytes), to_image_crate_format(format));
+    reader.limits(image_decode_limits());
+    let mut decoder = reader
+        .into_decoder()
+        .map_err(|err| format!("failed to initialize image decoder: {err}"))?;
+    let orientation = decoder.orientation().unwrap_or(Orientation::NoTransforms);
+    let mut img = DynamicImage::from_decoder(decoder)
+        .map_err(|err| format!("failed to decode image pixels: {err}"))?;
+    if orientation != Orientation::NoTransforms {
+        img.apply_orientation(orientation);
+    }
+    Ok(img)
 }
 
 fn jpeg_has_non_identity_orientation(bytes: &[u8]) -> bool {
@@ -402,17 +421,7 @@ pub(crate) fn prepare_outbound_image(
         return prepare_gif(bytes, width, height, max_edge, max_base64_bytes);
     }
 
-    let mut reader = ImageReader::with_format(Cursor::new(bytes), to_image_crate_format(format));
-    reader.limits(image_decode_limits());
-    let mut decoder = reader
-        .into_decoder()
-        .map_err(|err| format!("failed to initialize image decoder: {err}"))?;
-    let orientation = decoder.orientation().unwrap_or(Orientation::NoTransforms);
-    let mut img = DynamicImage::from_decoder(decoder)
-        .map_err(|err| format!("failed to decode image pixels: {err}"))?;
-    if orientation != Orientation::NoTransforms {
-        img.apply_orientation(orientation);
-    }
+    let img = decode_raster_image_with_orientation(bytes, format)?;
     encode_within_budget(img, max_edge, max_base64_bytes, false)
 }
 

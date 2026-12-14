@@ -3,7 +3,10 @@
   "allow_too_many_lines": {},
   "max_inline_test_lines": {},
   "component_complexity": {},
-  "dead_exports": [],
+  "dead_exports": [
+    "src/services/chat.ts#copyImage",
+    "src/services/chat.ts#saveImage"
+  ],
   "dead_reexports": {},
   "unused_css_tokens": []
 }

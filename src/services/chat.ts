@@ -8,6 +8,7 @@ import type {
   ChatStreamEnvelope,
   CompactSessionInput,
   CompactSessionResultDto,
+  CopyImageInput,
   DeleteSessionAck,
   PickedImageFilesDto,
   PickImageFilesInput,
@@ -18,6 +19,8 @@ import type {
   RewindPreviewDto,
   RewindSessionInput,
   RewindSessionResultDto,
+  SaveImageAck,
+  SaveImageInput,
   SendMessageInput,
   SessionDetailDto,
   SessionIdInput,
@@ -247,6 +250,28 @@ export async function pickImageFiles(input: PickImageFilesInput = {}): Promise<P
   if (!isTauriDesktop()) return { files: [], rejectedCount: 0 };
   try {
     return await invoke<PickedImageFilesDto>("pick_image_files", { input });
+  } catch (error) {
+    throw normalizeIpcError(error);
+  }
+}
+
+export async function copyImage(input: CopyImageInput): Promise<void> {
+  if (!isTauriDesktop()) {
+    throw previewRuntimeUnavailableError("复制图片到剪贴板");
+  }
+  try {
+    await invoke("copy_image", { input });
+  } catch (error) {
+    throw normalizeIpcError(error);
+  }
+}
+
+export async function saveImage(input: SaveImageInput): Promise<SaveImageAck> {
+  if (!isTauriDesktop()) {
+    throw previewRuntimeUnavailableError("保存图片到本地磁盘");
+  }
+  try {
+    return await invoke<SaveImageAck>("save_image", { input });
   } catch (error) {
     throw normalizeIpcError(error);
   }
