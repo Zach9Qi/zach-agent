@@ -347,6 +347,22 @@ describe("ChatWorkspace 键盘交互、流式状态、空态与回底控件", ()
     });
     expect(screen.getByRole("heading", { level: 1, name: "尚未配置模型连接" })).toBeInTheDocument();
 
+    rerender(
+      renderRuntime({
+        ...emptyBase,
+        defaultModelMode: "manual",
+        defaultModel: null,
+        activeProfileId: null,
+        activeModel: null,
+        profiles: [gwProfile(["deepseek-chat"], true)],
+      }),
+    );
+    expect(screen.getByRole("heading", { level: 1, name: "原指定的默认模型已失效" })).toBeInTheDocument();
+    expect(screen.getByText(/重新指定默认模型/)).toBeInTheDocument();
+
+    rerender(renderRuntime({ ...emptyBase, defaultModelMode: "manual", defaultModel: null, activeProfileId: "chat-relay", activeModel: "deepseek-chat", profiles: [gwProfile(["deepseek-chat"], true)] }));
+    expect(screen.getByRole("heading", { level: 1, name: "开始新对话" })).toBeInTheDocument();
+
     rerender(renderRuntime({ ...emptyBase, activeProfileId: "chat-relay", activeModel: null, profiles: [gwProfile([], true)] }));
     expect(screen.getByRole("heading", { level: 1, name: "尚未选择可用模型" })).toBeInTheDocument();
     expect(screen.getByText(/请为「企业内部网关」/)).toBeInTheDocument();

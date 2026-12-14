@@ -8,7 +8,7 @@ import type { RefreshProviderModelsOutcome } from "./provider-profile-draft";
 import { baseStatus, buildSavedStatus, pasteInto, pickCustomSelectOption, renderSettings } from "./tests/settings-harness.test.helper";
 
 describe("SettingsView 服务商连接配置弹窗与高级参数", () => {
-  it("编辑预设：只读预设无协议/URL、留空不传 apiKey、新密钥同步刷新、行内清除更新占位；支持首选模型与错误留窗", async () => {
+  it("编辑预设：只读预设无协议/URL、留空不传 apiKey、新密钥同步刷新、行内清除更新占位；无首选模型勾选且支持错误留窗", async () => {
     const user = userEvent.setup({ delay: null });
     const submitted: SaveProviderProfileInput[] = [];
     const onSaveProfile = vi.fn(async (input: SaveProviderProfileInput) => {
@@ -35,7 +35,7 @@ describe("SettingsView 服务商连接配置弹窗与高级参数", () => {
     expect(within(dialog).queryByLabelText("Base URL")).toBeNull();
     expect(within(dialog).getByLabelText("API 密钥")).toHaveAttribute("placeholder", "已配置，留空保持不变");
 
-    await user.click(within(dialog).getByRole("button", { name: /^claude-custom-preview/ }));
+    expect(within(dialog).queryByRole("button", { name: /^claude-custom-preview/ })).toBeNull();
     await user.click(within(dialog).getByRole("button", { name: "保存配置" }));
     expect("apiKey" in (submitted[0] ?? {})).toBe(false);
     expect("activate" in (submitted[0] ?? {})).toBe(false);
@@ -102,10 +102,11 @@ describe("SettingsView 服务商连接配置弹窗与高级参数", () => {
     resolveSave(baseStatus);
     await vi.waitFor(() => { expect(screen.queryByRole("dialog")).toBeNull(); });
 
-    // 删除二次确认聚焦取消 -> 失败留窗 -> 重试锁定直到解决
-    await user.click(screen.getByRole("button", { name: "删除 Anthropic 公司中转" }));
+    // 删除二次确认聚焦取消（不再提示全局“正在使用此服务商”） -> 失败留窗 -> 重试锁定直到解决
+    await user.click(screen.getByRole("button", { name: "删除 Anthropic 官方" }));
     const confirm1 = screen.getByRole("dialog", { name: "删除服务商" });
     expect(within(confirm1).getByRole("button", { name: "取消" })).toHaveFocus();
+    expect(within(confirm1).queryByText(/当前正在使用此服务商/)).toBeNull();
     await user.click(within(confirm1).getByRole("button", { name: "确认删除" }));
     expect(await within(confirm1).findByRole("alert")).toHaveTextContent("钥匙串清理失败");
 

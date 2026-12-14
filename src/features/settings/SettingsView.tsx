@@ -15,9 +15,11 @@ import type {
   SecurityPolicyDto,
 } from "@/types/ipc-policy";
 import type {
+  ReasoningEffort,
   RuntimeStatusDto,
   SaveProviderProfileInput,
   SetCompactionSettingsInput,
+  SetDefaultModelPolicyInput,
   SyncProviderModelsInput,
   SyncProviderModelsResult,
   TestProviderModelInput,
@@ -61,6 +63,12 @@ export interface SettingsRuntimeSlice {
   onSetMaxSteps?: (maxSteps: number | null) => Promise<void>;
   onSetCompactionSettings?: (
     input: SetCompactionSettingsInput,
+  ) => Promise<RuntimeStatusDto | undefined>;
+  onSetDefaultModelPolicy?: (
+    input: SetDefaultModelPolicyInput,
+  ) => Promise<RuntimeStatusDto | undefined>;
+  onSetDefaultReasoningEffort?: (
+    effort: ReasoningEffort | null,
   ) => Promise<RuntimeStatusDto | undefined>;
 }
 
@@ -406,6 +414,10 @@ export function SettingsView({
                       onSyncModels={runtime.onSyncModels}
                       onRefreshModels={runtime.onRefreshModels ?? NOOP_REFRESH_MODELS}
                       {...(runtime.onTestModel ? { onTestModel: runtime.onTestModel } : {})}
+                      onSetDefaultModelPolicy={runtime.onSetDefaultModelPolicy ?? NOOP_ASYNC_VOID}
+                      onSetDefaultReasoningEffort={
+                        runtime.onSetDefaultReasoningEffort ?? NOOP_ASYNC_VOID
+                      }
                     />
                   </>
                 )}

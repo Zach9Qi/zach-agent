@@ -50,6 +50,7 @@ export function ModelSwitcher({
     error,
     busy,
     showSplitWorkbench,
+    isManualDefaultInvalidated,
     activeProfile,
     activeProfileId,
     activeModel,
@@ -215,6 +216,25 @@ export function ModelSwitcher({
                   preventEnterSubmit
                 />
               </div>
+
+              {isManualDefaultInvalidated && (
+                <div
+                  role="status"
+                  className="flex shrink-0 items-center justify-between gap-2 border-b border-hairline bg-warning-soft px-2.5 py-1.5 text-meta text-warning"
+                >
+                  <span className="min-w-0 flex-1">
+                    原指定的默认模型已失效，可在下方临时选择或前往重新指定
+                  </span>
+                  <Button
+                    variant="plain"
+                    size="xs"
+                    className="shrink-0 text-warning hover:text-warning"
+                    onClick={handleManageClick}
+                  >
+                    前往重设
+                  </Button>
+                </div>
+              )}
 
               {isGlobalSearching ? (
                 <ModelSwitcherGlobalResults

@@ -70,6 +70,9 @@ const refreshProviderModelsMock = vi.fn();
 const saveSecurityPolicyMock = vi.fn();
 const revokeWorkspaceTrustMock = vi.fn();
 const setTerminalShellMock = vi.fn();
+const setDefaultModelPolicyMock = vi.fn();
+const setDefaultReasoningEffortMock = vi.fn();
+const applyChatDefaultsMock = vi.fn();
 
 vi.mock("@/services/settings", () => ({
   getRuntimeStatus: () => getRuntimeStatusMock(),
@@ -81,6 +84,9 @@ vi.mock("@/services/settings", () => ({
   saveSecurityPolicy: (input: unknown) => saveSecurityPolicyMock(input),
   revokeWorkspaceTrust: (input: unknown) => revokeWorkspaceTrustMock(input),
   setTerminalShell: (input: unknown) => setTerminalShellMock(input),
+  setDefaultModelPolicy: (input: unknown) => setDefaultModelPolicyMock(input),
+  setDefaultReasoningEffort: (input: unknown) => setDefaultReasoningEffortMock(input),
+  applyChatDefaults: () => applyChatDefaultsMock(),
   setActiveModel: vi.fn(),
   setCompactionSettings: vi.fn(),
   setMaxSteps: vi.fn(),
@@ -214,5 +220,58 @@ describe("useRuntimeSettings 纪元并发与序列号防覆盖守卫", () => {
       await Promise.resolve();
     });
     expect(result.current.settingsTerminal.shells?.selected).toBe("bash");
+  });
+
+  it("statusSeqRef 拦截过期 setDefaultModelPolicy、setDefaultReasoningEffort 与 applyChatDefaults 覆写", async () => {
+    const baseStatus = makeStatus();
+    getRuntimeStatusMock.mockResolvedValue(baseStatus);
+    getSecurityPolicyMock.mockResolvedValue(makePolicy());
+    getTerminalShellsMock.mockResolvedValue(makeShells());
+
+    const { result } = renderHook(() => useRuntimeSettings({ isDesktop: true, onApiKeyReady: vi.fn() }));
+    await act(async () => {
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+
+    const slowPolicy = deferred<RuntimeStatusDto>();
+    const fastDefaults = deferred<RuntimeStatusDto>();
+    setDefaultModelPolicyMock.mockReturnValueOnce(slowPolicy.promise);
+    applyChatDefaultsMock.mockReturnValueOnce(fastDefaults.promise);
+
+    let stalePolicyPromise!: ReturnType<typeof result.current.setDefaultModelPolicy>;
+    let freshDefaultsPromise!: ReturnType<typeof result.current.applyChatDefaults>;
+    act(() => {
+      stalePolicyPromise = result.current.setDefaultModelPolicy({
+        mode: "manual",
+        defaultModel: { profileId: "default", model: "stale-model" },
+      });
+      freshDefaultsPromise = result.current.applyChatDefaults();
+    });
+
+    await act(async () => {
+      fastDefaults.resolve({ ...baseStatus, activeModel: "fresh-default", reasoningEffort: "low" });
+      expect((await freshDefaultsPromise)?.activeModel).toBe("fresh-default");
+    });
+
+    await act(async () => {
+      slowPolicy.resolve({ ...baseStatus, activeModel: "stale-model", defaultModelMode: "manual" });
+      expect(await stalePolicyPromise).toBeUndefined();
+    });
+    expect(result.current.settingsRuntime.status?.activeModel).toBe("fresh-default");
+
+    const slowEffort = deferred<RuntimeStatusDto>();
+    setDefaultReasoningEffortMock.mockReturnValueOnce(slowEffort.promise);
+    let staleEffortPromise!: ReturnType<typeof result.current.setDefaultReasoningEffort>;
+    act(() => {
+      staleEffortPromise = result.current.setDefaultReasoningEffort("max");
+      result.current.refreshRuntimeStatus();
+    });
+
+    await act(async () => {
+      slowEffort.resolve({ ...baseStatus, defaultReasoningEffort: "max" });
+      expect(await staleEffortPromise).toBeUndefined();
+    });
+    expect(result.current.settingsRuntime.status?.defaultReasoningEffort).toBe("high");
   });
 });

@@ -18,7 +18,7 @@ import {
   saveAcceptanceScreenshot,
   shouldRunFunctionalScheme,
 } from "./screenshot";
-import { installTauriMock } from "./tauri-mock";
+import { installTauriMock, readInvokedCalls } from "./tauri-mock";
 import type { TauriMockHandlers } from "./tauri-mock";
 
 function createMultiProviderMockOptions(): TauriMockHandlers {
@@ -54,25 +54,10 @@ function createMultiProviderMockOptions(): TauriMockHandlers {
           apiKeyConfigured: true,
           modelOverrides: {},
           resolvedModels: {
-            "claude-sonnet-4-5": {
-              contextWindow: 1_000_000,
-              maxOutputTokens: 64_000,
-              pricing: { inputPerMillion: 3, outputPerMillion: 15, cacheReadPerMillion: 0.3 },
-              supportsVision: true,
-            },
-            "claude-3-7-sonnet": {
-              contextWindow: 200_000,
-              pricing: { inputPerMillion: 3, outputPerMillion: 15 },
-              supportsVision: true,
-            },
-            "claude-opus-4-1": {
-              contextWindow: 200_000,
-              pricing: { inputPerMillion: 15, outputPerMillion: 75 },
-              supportsVision: true,
-            },
-            "claude-custom-lab": {
-              contextWindow: 200_000,
-            },
+            "claude-sonnet-4-5": { contextWindow: 1_000_000, maxOutputTokens: 64_000, pricing: { inputPerMillion: 3, outputPerMillion: 15, cacheReadPerMillion: 0.3 }, supportsVision: true },
+            "claude-3-7-sonnet": { contextWindow: 200_000, pricing: { inputPerMillion: 3, outputPerMillion: 15 }, supportsVision: true },
+            "claude-opus-4-1": { contextWindow: 200_000, pricing: { inputPerMillion: 15, outputPerMillion: 75 }, supportsVision: true },
+            "claude-custom-lab": { contextWindow: 200_000 },
           },
         },
         {
@@ -81,11 +66,7 @@ function createMultiProviderMockOptions(): TauriMockHandlers {
           preset: "custom",
           protocol: "anthropic_messages",
           baseUrl: "https://relay.anthropic.example.com",
-          custom: {
-            protocol: "anthropic_messages",
-            baseUrl: "https://relay.anthropic.example.com",
-            authMode: "bearer",
-          },
+          custom: { protocol: "anthropic_messages", baseUrl: "https://relay.anthropic.example.com", authMode: "bearer" },
           maxOutputTokens: 8192,
           syncedModels: ["claude-sonnet-4-5"],
           customModels: [],
@@ -93,11 +74,7 @@ function createMultiProviderMockOptions(): TauriMockHandlers {
           apiKeyConfigured: false,
           modelOverrides: {},
           resolvedModels: {
-            "claude-sonnet-4-5": {
-              contextWindow: 1_000_000,
-              pricing: { inputPerMillion: 3, outputPerMillion: 15 },
-              supportsVision: true,
-            },
+            "claude-sonnet-4-5": { contextWindow: 1_000_000, pricing: { inputPerMillion: 3, outputPerMillion: 15 }, supportsVision: true },
           },
         },
         {
@@ -106,11 +83,7 @@ function createMultiProviderMockOptions(): TauriMockHandlers {
           preset: "custom",
           protocol: "openai_chat_completions",
           baseUrl: "https://chat-gw.example.com",
-          custom: {
-            protocol: "openai_chat_completions",
-            baseUrl: "https://chat-gw.example.com",
-            includeUsage: true,
-          },
+          custom: { protocol: "openai_chat_completions", baseUrl: "https://chat-gw.example.com", includeUsage: true },
           maxOutputTokens: null,
           syncedModels: ["deepseek-chat", "qwen-max"],
           customModels: [],
@@ -118,16 +91,8 @@ function createMultiProviderMockOptions(): TauriMockHandlers {
           apiKeyConfigured: true,
           modelOverrides: {},
           resolvedModels: {
-            "deepseek-chat": {
-              contextWindow: 128_000,
-              pricing: { inputPerMillion: 0.28, outputPerMillion: 0.42 },
-              supportsVision: false,
-            },
-            "qwen-max": {
-              contextWindow: 131_072,
-              pricing: { inputPerMillion: 1.6, outputPerMillion: 6.4 },
-              supportsVision: false,
-            },
+            "deepseek-chat": { contextWindow: 128_000, pricing: { inputPerMillion: 0.28, outputPerMillion: 0.42 }, supportsVision: false },
+            "qwen-max": { contextWindow: 131_072, pricing: { inputPerMillion: 1.6, outputPerMillion: 6.4 }, supportsVision: false },
           },
         },
         {
@@ -143,16 +108,8 @@ function createMultiProviderMockOptions(): TauriMockHandlers {
           apiKeyConfigured: true,
           modelOverrides: {},
           resolvedModels: {
-            "gpt-5": {
-              contextWindow: 400_000,
-              pricing: { inputPerMillion: 1.25, outputPerMillion: 10 },
-              supportsVision: true,
-            },
-            "o4-mini": {
-              contextWindow: 200_000,
-              pricing: { inputPerMillion: 1.1, outputPerMillion: 4.4 },
-              supportsVision: true,
-            },
+            "gpt-5": { contextWindow: 400_000, pricing: { inputPerMillion: 1.25, outputPerMillion: 10 }, supportsVision: true },
+            "o4-mini": { contextWindow: 200_000, pricing: { inputPerMillion: 1.1, outputPerMillion: 4.4 }, supportsVision: true },
           },
         },
       ],
@@ -196,7 +153,7 @@ for (const scheme of DUAL_SCHEMES) {
       await assertSidebarWidth(getSidebar(page), 220);
 
       // 1. ModelSwitcher 固定高度分栏浮层几何、无等宽字体与高度零抖动。
-      await page.getByRole("button", { name: "模型配置：claude-sonnet-4-5" }).click();
+      await page.getByRole("button", { name: "模型配置：claude-sonnet-4-5 · 高" }).click();
       const switcherDialog = page.getByRole("dialog", { name: "切换模型" });
       await expect(switcherDialog).toBeVisible();
       const switcherNav = switcherDialog.getByRole("navigation", { name: "模型分类与服务商" });
@@ -222,11 +179,16 @@ for (const scheme of DUAL_SCHEMES) {
         .evaluate((el) => window.getComputedStyle(el).fontFamily.toLowerCase());
       expect(modelFontFamily).not.toMatch(/mono|consolas|menlo|cascadia/);
 
-      await switcherDialog.getByRole("switch", { name: "思考" }).click();
-      await switcherDialog
-        .getByRole("radiogroup", { name: "思考强度" })
-        .getByRole("radio", { name: "高", exact: true })
-        .click();
+      const thinkingSwitch = switcherDialog.getByRole("switch", { name: "思考" });
+      await expect(thinkingSwitch).toHaveAttribute("aria-checked", "true");
+      await thinkingSwitch.click();
+      await expect(thinkingSwitch).toHaveAttribute("aria-checked", "false");
+      const collapsedBox = await switcherDialog.boundingBox();
+      expect(Math.abs((collapsedBox?.height ?? 0) - (initialBox?.height ?? 0))).toBeLessThanOrEqual(1);
+      await thinkingSwitch.click();
+      await expect(
+        switcherDialog.getByRole("radiogroup", { name: "思考强度" }).getByRole("radio", { name: "高", exact: true }),
+      ).toHaveAttribute("aria-checked", "true");
       const afterEffortBox = await switcherDialog.boundingBox();
       expect(Math.abs((afterEffortBox?.height ?? 0) - (initialBox?.height ?? 0))).toBeLessThanOrEqual(1);
       await settleTransitions(page);
@@ -250,9 +212,14 @@ for (const scheme of DUAL_SCHEMES) {
 
       const quickAddHeading = page.getByRole("heading", { level: 2, name: "快速添加" });
       const testRegion = page.getByRole("region", { name: "模型测试" });
-      const quickAddBox = await quickAddHeading.boundingBox();
-      const testRegionBox = await testRegion.boundingBox();
-      expect(quickAddBox && testRegionBox && testRegionBox.y > quickAddBox.y).toBe(true);
+      const [addedBox, quickAddBox, defaultBox, testRegionBox] = await Promise.all([
+        page.getByRole("heading", { level: 2, name: "已添加服务商" }).boundingBox(),
+        quickAddHeading.boundingBox(),
+        page.getByRole("group", { name: "默认模型与思考" }).boundingBox(),
+        testRegion.boundingBox(),
+      ]);
+      expect(Boolean(addedBox && quickAddBox && defaultBox && testRegionBox && quickAddBox.y > addedBox.y && defaultBox.y > quickAddBox.y && testRegionBox.y > defaultBox.y)).toBe(true);
+      await assertSettingsControlWidths(page.getByRole("main"), { minFields: 1 });
       await saveAcceptanceScreenshot(page, testInfo, `t063-model-plaza-all-${scheme}.png`);
 
       const testModelList = testRegion.getByRole("list", { name: "待测模型列表" });
@@ -371,6 +338,7 @@ for (const scheme of DUAL_SCHEMES) {
         await profileDialog.getByRole("button", { name: /高级选项/ }).click();
         const modelList = profileDialog.getByRole("list", { name: "模型列表" });
         await settleTransitions(page);
+        await expect(profileDialog.getByText(/首选模型/)).toHaveCount(0);
         await assertSettingsControlWidths(profileDialog, { minFields: 4 });
         const clusterMetrics = await profileDialog.evaluate((dialogEl) => {
           const clusters = [...dialogEl.querySelectorAll('div[data-control-width="field"]')].filter(
@@ -482,14 +450,59 @@ for (const scheme of DUAL_SCHEMES) {
         await saveAcceptanceScreenshot(page, testInfo, `t060-custom-openai-chat-advanced-${scheme}.png`);
         await addDialog.getByRole("button", { name: "取消" }).click();
 
-        // 3. 删除确认弹窗默认焦点安全（落于取消按钮）。
+        // 3. 删除确认弹窗默认焦点安全（落于取消按钮），且无当前使用耦合文案。
         await page.getByRole("button", { name: "删除 Anthropic 企业中转" }).click();
         const deleteDialog = page.getByRole("dialog", { name: "删除服务商" });
         await expect(deleteDialog.getByRole("button", { name: "取消" })).toBeFocused();
+        await expect(deleteDialog.getByText(/当前正在使用/)).toHaveCount(0);
         await settleTransitions(page);
         await saveAcceptanceScreenshot(page, testInfo, `t029-settings-delete-confirm-${scheme}.png`);
         await deleteDialog.getByRole("button", { name: "取消" }).click();
         await expect(deleteDialog).toHaveCount(0);
+
+        // 4. 默认模型与思考：未选拦截、Portal 筛选、思考同步、新建重置与失效引导。
+        const defaultGroup = page.getByRole("group", { name: "默认模型与思考" });
+        const modeRadios = defaultGroup.getByRole("radiogroup", { name: "默认模型" });
+        await expect(modeRadios.getByRole("radio", { name: "最近使用" })).toHaveAttribute("aria-checked", "true");
+        await modeRadios.getByRole("radio", { name: "指定模型" }).click();
+        const pickerBtn = defaultGroup.getByRole("combobox", { name: "指定模型" });
+        await expect(pickerBtn).toContainText("请选择默认模型");
+        await assertSettingsControlWidths(page.getByRole("main"), { minFields: 2 });
+        await modeRadios.getByRole("radio", { name: "最近使用" }).click();
+        await expect(pickerBtn).toHaveCount(0);
+        expect((await readInvokedCalls(page)).map((c) => c.cmd)).not.toContain("set_default_model_policy");
+
+        await modeRadios.getByRole("radio", { name: "指定模型" }).click();
+        await pickerBtn.click();
+        const listbox = page.getByRole("listbox", { name: "可选默认模型" });
+        await expect(listbox.getByRole("group", { name: /Anthropic 官方/ }).getByRole("option", { name: /claude-sonnet-4-5/ })).toContainText("Anthropic 官方");
+        await page.getByRole("searchbox", { name: "搜索默认模型" }).fill("claude-3-7");
+        await settleTransitions(page);
+        await saveAcceptanceScreenshot(page, testInfo, `t148-default-model-popover-${scheme}.png`);
+        await listbox.getByRole("group", { name: /Anthropic 官方/ }).getByRole("option", { name: /claude-3-7-sonnet/ }).click();
+        await selectCustomOption(page, "默认思考等级", "低");
+
+        await page.getByRole("button", { name: "返回对话" }).click();
+        const composerBtn = page.getByRole("button", { name: "模型配置：claude-3-7-sonnet · 低" });
+        await composerBtn.click();
+        const switcher = page.getByRole("dialog", { name: "切换模型" });
+        await switcher.getByRole("radiogroup", { name: "思考强度" }).getByRole("radio", { name: "中", exact: true }).click();
+        await switcher.getByRole("button", { name: "claude-sonnet-4-5", exact: true }).click();
+        await expect(page.getByRole("button", { name: "模型配置：claude-sonnet-4-5 · 中" })).toBeVisible();
+        await page.getByRole("button", { name: "新建会话" }).click();
+        await expect(composerBtn).toBeVisible();
+
+        await openSettingsTab(page, "模型广场");
+        await pickerBtn.click();
+        await page.getByRole("listbox", { name: "可选默认模型" }).getByRole("group", { name: /Anthropic 企业中转/ }).getByRole("option", { name: /claude-sonnet-4-5/ }).click();
+        await page.getByRole("button", { name: "删除 Anthropic 企业中转" }).click();
+        await page.getByRole("dialog", { name: "删除服务商" }).getByRole("button", { name: "确认删除" }).click();
+        await expect(defaultGroup.getByText("原指定的默认模型已失效，请重新指定")).toBeVisible();
+        await page.getByRole("button", { name: "返回对话" }).click();
+        await expect(page.getByRole("heading", { level: 1, name: "原指定的默认模型已失效" })).toBeVisible();
+        await page.getByRole("button", { name: "模型配置：默认模型已失效" }).click();
+        await page.getByRole("dialog", { name: "切换模型" }).getByRole("button", { name: "前往重设" }).click();
+        await expect(defaultGroup.getByText("原指定的默认模型已失效，请重新指定")).toBeVisible();
 
         expectNoRuntimeErrors(errors);
       });

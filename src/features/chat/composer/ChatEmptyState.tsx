@@ -83,7 +83,7 @@ export function ChatEmptyState({
       ? (runtimeStatus.profiles.find((p) => p.id === runtimeStatus.activeProfileId) ?? null)
       : null;
 
-  if (runtimeStatus && (!activeProfile || runtimeStatus.profiles.length === 0)) {
+  if (runtimeStatus && runtimeStatus.profiles.length === 0) {
     return (
       <div className="flex flex-1 flex-col items-center justify-center px-4 py-12 text-center @lg:px-6">
         <SlidersHorizontal size={24} strokeWidth={1.6} aria-hidden className="text-fg-tertiary" />
@@ -98,13 +98,35 @@ export function ChatEmptyState({
     );
   }
 
-  if (runtimeStatus && activeProfile && !runtimeStatus.activeModel) {
+  if (
+    runtimeStatus &&
+    runtimeStatus.defaultModelMode === "manual" &&
+    runtimeStatus.defaultModel === null &&
+    (!activeProfile || !runtimeStatus.activeModel)
+  ) {
+    return (
+      <div className="flex flex-1 flex-col items-center justify-center px-4 py-12 text-center @lg:px-6">
+        <SlidersHorizontal size={24} strokeWidth={1.6} aria-hidden className="text-fg-tertiary" />
+        <h1 className="mt-3 text-heading text-fg">原指定的默认模型已失效</h1>
+        <p className="mt-1.5 max-w-[360px] text-ui text-balance text-fg-secondary">
+          请前往模型广场重新指定默认模型，或在下方模型选择器临时切换可用模型
+        </p>
+        <Button variant="outline" className="mt-4 h-8 px-3.5" onClick={() => onOpenSettings("providers")}>
+          前往设置
+        </Button>
+      </div>
+    );
+  }
+
+  if (runtimeStatus && (!activeProfile || !runtimeStatus.activeModel)) {
     return (
       <div className="flex flex-1 flex-col items-center justify-center px-4 py-12 text-center @lg:px-6">
         <SlidersHorizontal size={24} strokeWidth={1.6} aria-hidden className="text-fg-tertiary" />
         <h1 className="mt-3 text-heading text-fg">尚未选择可用模型</h1>
         <p className="mt-1.5 max-w-[360px] text-ui text-balance text-fg-secondary">
-          请为「{activeProfile.name}」同步或添加可用模型
+          {activeProfile
+            ? `请为「${activeProfile.name}」同步或添加可用模型`
+            : "请前往模型广场为服务商同步或添加可用模型"}
         </p>
         <Button variant="outline" className="mt-4 h-8 px-3.5" onClick={() => onOpenSettings("providers")}>
           前往设置

@@ -17,6 +17,7 @@ import type {
   RuntimeStatusDto,
   SaveProviderProfileInput,
   SetCompactionSettingsInput,
+  SetDefaultModelPolicyInput,
   SyncProviderModelsInput,
   SyncProviderModelsResult,
   TestProviderModelInput,
@@ -247,6 +248,12 @@ export interface RenderSettingsOverrides {
   onSetCompactionSettings?: (
     input: SetCompactionSettingsInput,
   ) => Promise<RuntimeStatusDto | undefined>;
+  onSetDefaultModelPolicy?: (
+    input: SetDefaultModelPolicyInput,
+  ) => Promise<RuntimeStatusDto | undefined>;
+  onSetDefaultReasoningEffort?: (
+    effort: ReasoningEffort | null,
+  ) => Promise<RuntimeStatusDto | undefined>;
   onSetTerminalShell?: (
     shell: TerminalShellPreference | null,
   ) => Promise<TerminalShellsDto | undefined>;
@@ -325,6 +332,12 @@ export function buildSettingsProps(overrides?: RenderSettingsOverrides): {
     onSetCompactionSettings: (
       input: SetCompactionSettingsInput,
     ) => Promise<RuntimeStatusDto | undefined>;
+    onSetDefaultModelPolicy: (
+      input: SetDefaultModelPolicyInput,
+    ) => Promise<RuntimeStatusDto | undefined>;
+    onSetDefaultReasoningEffort: (
+      effort: ReasoningEffort | null,
+    ) => Promise<RuntimeStatusDto | undefined>;
     onSetTerminalShell: (
       shell: TerminalShellPreference | null,
     ) => Promise<TerminalShellsDto | undefined>;
@@ -380,6 +393,23 @@ export function buildSettingsProps(overrides?: RenderSettingsOverrides): {
         autoCompactThresholdPercent: input.autoCompactThresholdPercent,
       }),
     );
+  const onSetDefaultModelPolicy =
+    overrides?.onSetDefaultModelPolicy ??
+    vi.fn(
+      async (input: SetDefaultModelPolicyInput): Promise<RuntimeStatusDto> => ({
+        ...(initialStatus ?? baseStatus),
+        defaultModelMode: input.mode,
+        defaultModel: input.defaultModel,
+      }),
+    );
+  const onSetDefaultReasoningEffort =
+    overrides?.onSetDefaultReasoningEffort ??
+    vi.fn(
+      async (effort: ReasoningEffort | null): Promise<RuntimeStatusDto> => ({
+        ...(initialStatus ?? baseStatus),
+        defaultReasoningEffort: effort,
+      }),
+    );
   const onSetTerminalShell =
     overrides?.onSetTerminalShell ??
     vi.fn(async (shell: TerminalShellPreference | null): Promise<TerminalShellsDto> => {
@@ -431,6 +461,8 @@ export function buildSettingsProps(overrides?: RenderSettingsOverrides): {
       onTestModel,
       onSetMaxSteps,
       onSetCompactionSettings,
+      onSetDefaultModelPolicy,
+      onSetDefaultReasoningEffort,
     },
     security: {
       policy: initialPolicy,
@@ -459,6 +491,8 @@ export function buildSettingsProps(overrides?: RenderSettingsOverrides): {
       onTestModel,
       onSetMaxSteps,
       onSetCompactionSettings,
+      onSetDefaultModelPolicy,
+      onSetDefaultReasoningEffort,
       onSetTerminalShell,
       onSaveSecurityPolicy,
       onRevokeWorkspaceTrust,

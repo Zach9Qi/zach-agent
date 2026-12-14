@@ -8,7 +8,6 @@ import type { ProviderProfileDto } from "@/types/ipc-provider";
 
 export interface ProviderDeleteDialogProps {
   target: ProviderProfileDto;
-  isActiveProfile: boolean;
   configReady: boolean;
   onClose: () => void;
   onDeleted: (profileId: string) => void;
@@ -17,7 +16,6 @@ export interface ProviderDeleteDialogProps {
 
 export function ProviderDeleteDialog({
   target,
-  isActiveProfile,
   configReady,
   onClose,
   onDeleted,
@@ -86,16 +84,9 @@ export function ProviderDeleteDialog({
         </div>
       }
     >
-      <div className="space-y-2 text-ui text-fg">
-        <p className="break-words">
-          确定删除「{target.name}」吗？此操作将同时清除已保存的 API 密钥，且无法撤销。
-        </p>
-        {isActiveProfile && (
-          <p className="text-meta text-fg-secondary">
-            当前正在使用此服务商，删除后将自动切换至其他可用服务商或清空当前模型。
-          </p>
-        )}
-      </div>
+      <p className="text-ui break-words text-fg">
+        确定删除「{target.name}」吗？此操作将同时清除已保存的 API 密钥，且无法撤销。
+      </p>
     </Dialog>
   );
 }

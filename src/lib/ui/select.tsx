@@ -16,6 +16,7 @@ import { cn } from "@/lib/cn";
 
 import { CONTROL_WIDTH_CLASS } from "./control-width";
 import { findEdgeEnabledIndex, findNextEnabledIndex } from "./option-navigation";
+import { computeMenuPlacement, type MenuPlacement } from "./popover-placement";
 import { useDismissibleLayer } from "./use-dismissible-layer";
 
 export interface SelectOption<T extends string = string> {
@@ -40,51 +41,6 @@ export interface SelectProps<T extends string = string> {
   size?: "sm" | "md";
   // 不收 className：宽度固定取 field 档（docs/design/patterns.md 第 7 节“行内控件宽度”），
   // 否则触发器按选中文字撑开，与同组输入框参差。
-}
-
-interface MenuPlacement {
-  top?: number;
-  bottom?: number;
-  left: number;
-  minWidth: number;
-  maxHeight: number;
-}
-
-const VIEWPORT_MARGIN = 8;
-const MENU_GAP = 4;
-const MAX_MENU_HEIGHT = 260;
-
-function computePlacement(triggerRect: DOMRect, menuWidth = 0): MenuPlacement {
-  const viewportWidth = window.innerWidth;
-  const viewportHeight = window.innerHeight;
-  const minWidth = Math.max(triggerRect.width, 120);
-  const effectiveWidth = Math.max(minWidth, menuWidth);
-  // 触发器位于视口右半区且弹层更宽时优先右对齐触发器，避免突出设置卡片右边界。
-  const preferRightAlign =
-    effectiveWidth > triggerRect.width && triggerRect.left + triggerRect.width / 2 > viewportWidth / 2;
-  const preferredLeft = preferRightAlign ? triggerRect.right - effectiveWidth : triggerRect.left;
-  const maxLeft = Math.max(VIEWPORT_MARGIN, viewportWidth - VIEWPORT_MARGIN - effectiveWidth);
-  const left = Math.min(Math.max(VIEWPORT_MARGIN, preferredLeft), maxLeft);
-
-  const spaceBelow = viewportHeight - triggerRect.bottom - VIEWPORT_MARGIN;
-  const spaceAbove = triggerRect.top - VIEWPORT_MARGIN;
-  const openUpward = spaceBelow < 180 && spaceAbove > spaceBelow;
-
-  if (openUpward) {
-    return {
-      bottom: Math.max(VIEWPORT_MARGIN, viewportHeight - triggerRect.top + MENU_GAP),
-      left,
-      minWidth,
-      maxHeight: Math.min(MAX_MENU_HEIGHT, Math.max(120, spaceAbove - MENU_GAP)),
-    };
-  }
-
-  return {
-    top: triggerRect.bottom + MENU_GAP,
-    left,
-    minWidth,
-    maxHeight: Math.min(MAX_MENU_HEIGHT, Math.max(120, spaceBelow - MENU_GAP)),
-  };
 }
 
 function resolveTriggerLabel(el: HTMLButtonElement | null): string | undefined {
@@ -149,7 +105,7 @@ export function Select<T extends string = string>({
       if (disabled) return;
       const triggerEl = triggerRef.current;
       if (triggerEl) {
-        setPlacement(computePlacement(triggerEl.getBoundingClientRect()));
+        setPlacement(computeMenuPlacement(triggerEl.getBoundingClientRect()));
         setFallbackListboxLabel(
           ariaLabel || ariaLabelledBy ? undefined : resolveTriggerLabel(triggerEl),
         );
@@ -185,7 +141,7 @@ export function Select<T extends string = string>({
     const triggerEl = triggerRef.current;
     const menuEl = listboxRef.current;
     if (!triggerEl || !menuEl) return;
-    const next = computePlacement(
+    const next = computeMenuPlacement(
       triggerEl.getBoundingClientRect(),
       menuEl.getBoundingClientRect().width,
     );
@@ -236,7 +192,7 @@ export function Select<T extends string = string>({
         return;
       }
       const menuWidth = listboxRef.current?.getBoundingClientRect().width ?? 0;
-      setPlacement(computePlacement(rect, menuWidth));
+      setPlacement(computeMenuPlacement(rect, menuWidth));
     };
 
     window.addEventListener("resize", handleReposition);

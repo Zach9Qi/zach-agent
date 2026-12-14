@@ -13,6 +13,11 @@ import {
   type ThemePreference,
 } from "@/lib/theme";
 import { isTauriDesktop } from "@/services/window";
+import type {
+  ReasoningEffort,
+  RuntimeStatusDto,
+  SetDefaultModelPolicyInput,
+} from "@/types/ipc-provider";
 import type { RightPaneModuleId, SettingsTabId, WorkbenchView } from "@/types/ui-navigation";
 
 /**
@@ -52,6 +57,13 @@ export function useWorkbenchController(
   useEffect(() => {
     clearMissingApiKeyErrorsRef.current = chat.clearMissingApiKeyErrors;
   }, [chat.clearMissingApiKeyErrors]);
+
+  const isEmptyNewSessionIdle =
+    chat.viewModel.conversation.sessionId === null && !chat.viewModel.conversation.isStreaming;
+  const isEmptyNewSessionIdleRef = useRef(isEmptyNewSessionIdle);
+  useEffect(() => {
+    isEmptyNewSessionIdleRef.current = isEmptyNewSessionIdle;
+  }, [isEmptyNewSessionIdle]);
 
   const windowMaximized = useWindowMaximized(
     isDesktop && (runtime.effectivePlatform === "windows" || runtime.effectivePlatform === "linux"),
@@ -102,6 +114,37 @@ export function useWorkbenchController(
   function handleNewSession() {
     chat.startNewSession();
     setView("chat");
+    void runtime.applyChatDefaults().catch(() => undefined);
+  }
+
+  async function handleSetDefaultModelPolicyWithSync(
+    input: SetDefaultModelPolicyInput,
+  ): Promise<RuntimeStatusDto | undefined> {
+    const updated = await runtime.setDefaultModelPolicy(input);
+    if (!updated) return undefined;
+    if (isEmptyNewSessionIdleRef.current) {
+      try {
+        return (await runtime.applyChatDefaults()) ?? updated;
+      } catch {
+        return updated;
+      }
+    }
+    return updated;
+  }
+
+  async function handleSetDefaultReasoningEffortWithSync(
+    effort: ReasoningEffort | null,
+  ): Promise<RuntimeStatusDto | undefined> {
+    const updated = await runtime.setDefaultReasoningEffort(effort);
+    if (!updated) return undefined;
+    if (isEmptyNewSessionIdleRef.current) {
+      try {
+        return (await runtime.applyChatDefaults()) ?? updated;
+      } catch {
+        return updated;
+      }
+    }
+    return updated;
   }
 
   function handleSelectSession(sessionId: string) {
@@ -128,7 +171,14 @@ export function useWorkbenchController(
     windowMaximized,
     rightPane,
     terminals,
-    runtime,
+    runtime: {
+      ...runtime,
+      settingsRuntime: {
+        ...runtime.settingsRuntime,
+        onSetDefaultModelPolicy: handleSetDefaultModelPolicyWithSync,
+        onSetDefaultReasoningEffort: handleSetDefaultReasoningEffortWithSync,
+      },
+    },
     chat: chat.viewModel,
     setSettingsTab,
     handleThemeChange,
