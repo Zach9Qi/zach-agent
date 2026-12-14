@@ -454,10 +454,14 @@ export function SettingsView({
                         tabId="prompts"
                         label="指令与技能"
                         onJump={() => {
-                          if (!searchMatch.promptsPresets && searchMatch.promptsRules) {
-                            setPromptSubTab("rules");
-                          } else if (searchMatch.promptsPresets && !searchMatch.promptsRules) {
-                            setPromptSubTab("presets");
+                          const matchedSubTabs: PromptAssetsSubTab[] = [];
+                          if (searchMatch.promptsPresets) matchedSubTabs.push("presets");
+                          if (searchMatch.promptsRules) matchedSubTabs.push("rules");
+                          if (searchMatch.promptsSkills) matchedSubTabs.push("skills");
+                          if (searchMatch.promptsTemplates) matchedSubTabs.push("templates");
+                          const targetSubTab = matchedSubTabs[0];
+                          if (targetSubTab && !matchedSubTabs.includes(promptSubTab)) {
+                            setPromptSubTab(targetSubTab);
                           }
                           selectTab("prompts");
                         }}
@@ -466,6 +470,7 @@ export function SettingsView({
                     <PromptAssetsSection
                       controller={prompts}
                       isDesktop={isDesktop}
+                      active={showPrompts}
                       subTab={promptSubTab}
                       onSubTabChange={setPromptSubTab}
                       searchMatchHint={
@@ -473,6 +478,8 @@ export function SettingsView({
                           ? {
                               presets: searchMatch.promptsPresets,
                               rules: searchMatch.promptsRules,
+                              skills: searchMatch.promptsSkills,
+                              templates: searchMatch.promptsTemplates,
                             }
                           : null
                       }

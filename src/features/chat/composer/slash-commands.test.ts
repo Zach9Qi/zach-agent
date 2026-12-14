@@ -27,7 +27,7 @@ import {
   updateDraftTemplateArg,
 } from "./slash-commands";
 import { buildSlashCommandMenu, slashMenuOptionId } from "./slash-menu-builder";
-import { expandPromptTemplate, expandTemplateBody } from "./template-expansion";
+import { expandPromptTemplate, expandTemplateBody } from "@/shared/prompt-template";
 
 const READY_CTX: SlashCommandContext = {
   isDesktop: true,

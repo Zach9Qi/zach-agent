@@ -13,9 +13,9 @@ updated: 2026-12-14
 
 当前进行中的计划：
 - [M1 日常主力使用的极简多模型桌面助手](active/M1-desktop-assistant.md)
-- [统一提示词与技能（Prompt & Skill）体系（ADR-0032）](active/prompt-and-skill-system.md)
 
 已完成的计划：
+- [统一提示词与技能（Prompt & Skill）体系（ADR-0032）](completed/prompt-and-skill-system.md)
 - [极简 SHA-256 单轨去重图片链路重构](completed/minimal-image-pipeline.md)
 - [M1.5 全仓架构边界重组与去债重构](completed/M1.5-architecture-refactor.md)
 - [受控终端 shell 可选择](completed/terminal-shell-selection.md)

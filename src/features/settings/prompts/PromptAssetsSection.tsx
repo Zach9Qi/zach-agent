@@ -6,29 +6,39 @@ import { SegmentedControl, type SegmentedOption } from "@/lib/ui/segmented-contr
 import { PresetsAndProfileView } from "./PresetsAndProfileView";
 import type { PromptAssetsSubTab } from "./prompt-asset-draft";
 import { RulesView } from "./RulesView";
+import { SkillsView } from "./SkillsView";
+import { TemplatesView } from "./TemplatesView";
 import type { PromptAssetsController } from "./use-prompt-assets";
+
+export interface PromptAssetsSearchHint {
+  presets: boolean;
+  rules: boolean;
+  skills: boolean;
+  templates: boolean;
+}
 
 export interface PromptAssetsSectionProps {
   controller?: PromptAssetsController | undefined;
   isDesktop?: boolean;
+  active?: boolean;
   subTab?: PromptAssetsSubTab;
   onSubTabChange?: (tab: PromptAssetsSubTab) => void;
   /** 搜索命中特定子视图时透传提示，空表示正常展示 SegmentedControl。 */
-  searchMatchHint?: {
-    presets: boolean;
-    rules: boolean;
-  } | null;
+  searchMatchHint?: PromptAssetsSearchHint | null;
 }
 
 const PROMPT_ASSETS_SUB_TABS: readonly SegmentedOption<PromptAssetsSubTab>[] = [
   { value: "presets", label: "预设与画像" },
   { value: "rules", label: "规则" },
+  { value: "skills", label: "技能" },
+  { value: "templates", label: "快捷模板" },
 ];
 
-/** 设置页「指令与技能」容器：T-161 挂载「预设与画像」「规则」，为 T-162 预留技能/模板扩展点。 */
+/** 设置页「指令与技能」容器：挂载「预设与画像」「规则」「技能」「快捷模板」4 个子视图。 */
 export function PromptAssetsSection({
   controller,
   isDesktop = true,
+  active = true,
   subTab: controlledSubTab,
   onSubTabChange,
   searchMatchHint = null,
@@ -58,7 +68,7 @@ export function PromptAssetsSection({
   if (!snapshot && loading) {
     return (
       <div className="rounded-sm border border-hairline bg-surface-canvas px-4 py-4 text-ui text-fg-secondary">
-        正在读取本地预设、画像与规则配置…
+        正在读取本地预设、规则、技能与模板配置…
       </div>
     );
   }
@@ -82,7 +92,12 @@ export function PromptAssetsSection({
 
   const showPresetsInSearch = Boolean(searchMatchHint?.presets);
   const showRulesInSearch = Boolean(searchMatchHint?.rules);
-  const isFilteredSearch = Boolean(searchMatchHint && (showPresetsInSearch || showRulesInSearch));
+  const showSkillsInSearch = Boolean(searchMatchHint?.skills);
+  const showTemplatesInSearch = Boolean(searchMatchHint?.templates);
+  const isFilteredSearch = Boolean(
+    searchMatchHint &&
+      (showPresetsInSearch || showRulesInSearch || showSkillsInSearch || showTemplatesInSearch),
+  );
 
   return (
     <div className="space-y-6">
@@ -114,11 +129,19 @@ export function PromptAssetsSection({
         <div className="space-y-6">
           {showPresetsInSearch && <PresetsAndProfileView controller={controller} />}
           {showRulesInSearch && <RulesView controller={controller} />}
+          {showSkillsInSearch && (
+            <SkillsView controller={controller} active={active} />
+          )}
+          {showTemplatesInSearch && <TemplatesView controller={controller} />}
         </div>
       ) : subTab === "presets" ? (
         <PresetsAndProfileView controller={controller} />
-      ) : (
+      ) : subTab === "rules" ? (
         <RulesView controller={controller} />
+      ) : subTab === "skills" ? (
+        <SkillsView controller={controller} active={active} />
+      ) : (
+        <TemplatesView controller={controller} />
       )}
     </div>
   );

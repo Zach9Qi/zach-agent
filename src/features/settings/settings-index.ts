@@ -5,6 +5,8 @@ import type {
   PresetAssetDto,
   PromptAssetsSnapshotDto,
   RuleSummaryDto,
+  SkillSummaryDto,
+  TemplateSummaryDto,
 } from "@/types/ipc-prompts";
 import type { ProviderProfileDto } from "@/types/ipc-provider";
 import type { SettingsTabId } from "@/types/ui-navigation";
@@ -35,6 +37,8 @@ export const SEARCH_EXAMPLE_KEYWORDS = [
   "终端",
   "角色预设",
   "规则",
+  "技能",
+  "快捷模板",
   "权限模式",
   "敏感文件保护",
   "工作区信任",
@@ -316,7 +320,6 @@ export const PROMPTS_PRESETS_KEYWORDS = [
   "预设",
   "画像",
   "指令",
-  "技能",
 ].join(" ");
 
 export const PROMPTS_RULES_KEYWORDS = [
@@ -333,7 +336,39 @@ export const PROMPTS_RULES_KEYWORDS = [
   "rules",
   "rule",
   "指令",
+].join(" ");
+
+export const PROMPTS_SKILLS_KEYWORDS = [
+  "指令与技能",
   "技能",
+  "全局技能",
+  "工作区技能",
+  "导入技能",
+  "触发方式",
+  "自动触发",
+  "仅手动",
+  "SKILL.md",
+  "zach.yaml",
+  "prompts",
+  "skills",
+  "skill",
+  "指令",
+].join(" ");
+
+export const PROMPTS_TEMPLATES_KEYWORDS = [
+  "指令与技能",
+  "快捷模板",
+  "全局快捷模板",
+  "工作区快捷模板",
+  "新建模板",
+  "模板标题",
+  "模板参数",
+  "单遍展开",
+  "模板",
+  "prompts",
+  "templates",
+  "template",
+  "指令",
 ].join(" ");
 
 export const ABOUT_SECTION_KEYWORDS = [
@@ -410,6 +445,30 @@ export function ruleMatchesQuery(rule: RuleSummaryDto, query: string): boolean {
   );
 }
 
+export function skillMatchesQuery(skill: SkillSummaryDto, query: string): boolean {
+  return matchesQuery(
+    query,
+    skill.id,
+    skill.name,
+    skill.displayName,
+    skill.description,
+    skill.sourcePath,
+    ...skill.domains,
+  );
+}
+
+export function templateMatchesQuery(template: TemplateSummaryDto, query: string): boolean {
+  return matchesQuery(
+    query,
+    template.id,
+    `/${template.id}`,
+    template.title,
+    template.description,
+    template.sourcePath,
+    ...template.args.flatMap((arg) => [arg.name, arg.label ?? ""]),
+  );
+}
+
 export interface SettingsSearchMatch {
   general: boolean;
   generalAppearance: boolean;
@@ -420,6 +479,8 @@ export interface SettingsSearchMatch {
   prompts: boolean;
   promptsPresets: boolean;
   promptsRules: boolean;
+  promptsSkills: boolean;
+  promptsTemplates: boolean;
   securityMode: boolean;
   securityProtectedPaths: boolean;
   securityWorkspaceTrust: boolean;
@@ -443,6 +504,8 @@ export function evaluateSettingsSearch(
       prompts: true,
       promptsPresets: true,
       promptsRules: true,
+      promptsSkills: true,
+      promptsTemplates: true,
       securityMode: true,
       securityProtectedPaths: true,
       securityWorkspaceTrust: true,
@@ -469,7 +532,13 @@ export function evaluateSettingsSearch(
   const promptsRules =
     matchesQuery(query, PROMPTS_RULES_KEYWORDS) ||
     (promptAssets?.rules ?? []).some((rule) => ruleMatchesQuery(rule, query));
-  const prompts = promptsPresets || promptsRules;
+  const promptsSkills =
+    matchesQuery(query, PROMPTS_SKILLS_KEYWORDS) ||
+    (promptAssets?.skills ?? []).some((skill) => skillMatchesQuery(skill, query));
+  const promptsTemplates =
+    matchesQuery(query, PROMPTS_TEMPLATES_KEYWORDS) ||
+    (promptAssets?.templates ?? []).some((tpl) => templateMatchesQuery(tpl, query));
+  const prompts = promptsPresets || promptsRules || promptsSkills || promptsTemplates;
 
   const securityMode = matchesQuery(query, SECURITY_MODE_KEYWORDS);
   const protectedPaths = policy?.protectedPaths ?? [];
@@ -494,6 +563,8 @@ export function evaluateSettingsSearch(
     prompts,
     promptsPresets,
     promptsRules,
+    promptsSkills,
+    promptsTemplates,
     securityMode,
     securityProtectedPaths,
     securityWorkspaceTrust,

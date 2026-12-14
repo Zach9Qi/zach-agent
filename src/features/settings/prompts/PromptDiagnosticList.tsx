@@ -9,7 +9,7 @@ export interface PromptDiagnosticListProps {
   ariaLabel: string;
 }
 
-/** 展示提示词资产截断与解析失败等内联诊断提示（规则与预设子视图共用）。 */
+/** 展示提示词资产截断与解析失败等内联诊断提示（各子视图共用）。 */
 export function PromptDiagnosticList({ diagnostics, ariaLabel }: PromptDiagnosticListProps) {
   if (diagnostics.length === 0) {
     return null;
@@ -38,6 +38,37 @@ export function PromptDiagnosticList({ diagnostics, ariaLabel }: PromptDiagnosti
           </div>
         );
       })}
+    </div>
+  );
+}
+
+export interface WorkspaceScopeEmptyNoticeProps {
+  workspaceRoot?: string | undefined;
+  workspaceTrusted: boolean;
+  assetLabel: string;
+  trustedEmptyHint: string;
+  unboundEmptyHint: string;
+}
+
+/** 未信任或空工作区只读资产提示块（规则、技能、快捷模板子视图共用）。 */
+export function WorkspaceScopeEmptyNotice({
+  workspaceRoot,
+  workspaceTrusted,
+  assetLabel,
+  trustedEmptyHint,
+  unboundEmptyHint,
+}: WorkspaceScopeEmptyNoticeProps) {
+  if (workspaceRoot && !workspaceTrusted) {
+    return (
+      <div className="px-4 py-4 text-ui text-fg-secondary">
+        当前工作区（<span className="font-mono text-meta">{workspaceRoot}</span>
+        ）尚未受信任，已跳过加载{assetLabel}；前往「安全与权限」信任该工作区后生效。
+      </div>
+    );
+  }
+  return (
+    <div className="px-4 py-4 text-ui text-fg-secondary">
+      {workspaceRoot ? trustedEmptyHint : unboundEmptyHint}
     </div>
   );
 }

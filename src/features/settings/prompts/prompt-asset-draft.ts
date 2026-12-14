@@ -1,15 +1,17 @@
+import { isReservedTemplateSlug } from "@/shared/prompt-template";
 import type { SelectOption } from "@/lib/ui/select";
 import type { ApprovalMode } from "@/types/ipc-common";
 import type {
   PresetAssetDto,
   PromptAssetSaveInput,
+  PromptAssetScope,
   PromptDiagnosticDto,
   RuleSummaryDto,
 } from "@/types/ipc-prompts";
 import type { ReasoningEffort } from "@/types/ipc-provider";
 
-/** 设置页「指令与技能」子视图标识（T-162 将在此扩充 `"skills" | "templates"`）。 */
-export type PromptAssetsSubTab = "presets" | "rules";
+/** 设置页「指令与技能」子视图标识。 */
+export type PromptAssetsSubTab = "presets" | "rules" | "skills" | "templates";
 
 export const GENERAL_PRESET_VALUE = "__general__";
 export const UNSET_SELECT_VALUE = "__unset__";
@@ -77,11 +79,12 @@ const WINDOWS_RESERVED_NAMES = new Set([
   "LPT9",
 ]);
 
-/** 校验自定义预设或规则 ID（对齐后端 `validate_asset_slug` 与内置保留 ID 约束）。 */
-export function validateAssetSlug(raw: string, kind: "preset" | "rule"): string | null {
+/** 校验自定义预设、规则或快捷模板 ID（对齐后端 `validate_asset_slug` 与内置保留 ID 约束）。 */
+export function validateAssetSlug(raw: string, kind: "preset" | "rule" | "template"): string | null {
   const id = raw.trim();
   if (!id) {
-    return kind === "preset" ? "请输入预设 ID" : "请输入规则 ID";
+    if (kind === "preset") return "请输入预设 ID";
+    return kind === "rule" ? "请输入规则 ID" : "请输入模板 ID";
   }
   if (id.length > 64) {
     return "ID 长度不能超过 64 个字符";
@@ -95,6 +98,9 @@ export function validateAssetSlug(raw: string, kind: "preset" | "rule"): string 
   }
   if (kind === "preset" && id === "code-assistant") {
     return "内置只读预设 code-assistant 不可覆写，请使用其他 ID";
+  }
+  if (kind === "template" && isReservedTemplateSlug(id)) {
+    return `模板 ID「${id}」与系统保留斜杠命令冲突，请使用其他 ID`;
   }
   return null;
 }
@@ -137,7 +143,7 @@ function formatCommaList(items?: readonly string[]): string {
   return items && items.length > 0 ? items.join(", ") : "";
 }
 
-function hasControlChars(text: string): boolean {
+export function hasControlChars(text: string): boolean {
   for (let i = 0; i < text.length; i += 1) {
     const code = text.charCodeAt(i);
     if (code < 32 || code === 127) return true;
@@ -349,36 +355,53 @@ export function formatPresetSummaryMeta(preset: PresetAssetDto): string | null {
   return parts.length > 0 ? parts.join(" · ") : null;
 }
 
+export function splitAssetsByScope<T extends { scope: PromptAssetScope; readonly: boolean }>(
+  items: readonly T[],
+): {
+  globalItems: T[];
+  readonlyItems: T[];
+} {
+  const globalItems: T[] = [];
+  const readonlyItems: T[] = [];
+  for (const item of items) {
+    if (item.scope === "global" && !item.readonly) {
+      globalItems.push(item);
+    } else {
+      readonlyItems.push(item);
+    }
+  }
+  return { globalItems, readonlyItems };
+}
+
 export function splitRulesByScope(rules: readonly RuleSummaryDto[]): {
   globalRules: RuleSummaryDto[];
   workspaceRules: RuleSummaryDto[];
 } {
-  const globalRules: RuleSummaryDto[] = [];
-  const workspaceRules: RuleSummaryDto[] = [];
-  for (const rule of rules) {
-    if (rule.scope === "global" && !rule.readonly) {
-      globalRules.push(rule);
-    } else {
-      workspaceRules.push(rule);
-    }
-  }
-  return { globalRules, workspaceRules };
+  const { globalItems, readonlyItems } = splitAssetsByScope(rules);
+  return { globalRules: globalItems, workspaceRules: readonlyItems };
 }
 
 const PRESET_DIAGNOSTIC_CODES = new Set(["preset_missing", "preset_id_conflict", "profile_truncated"]);
-const SKILL_OR_TEMPLATE_DIAGNOSTIC_CODES = new Set([
-  "skill_missing_tools",
-  "skill_id_conflict",
-  "template_id_conflict",
-]);
-const SKILL_OR_TEMPLATE_PREFIXES = ["skills/", ".zach/skills/", "templates/", ".zach/templates/"];
+const SKILL_DIAGNOSTIC_CODES = new Set(["skill_missing_tools", "skill_id_conflict"]);
+const TEMPLATE_DIAGNOSTIC_CODES = new Set(["template_id_conflict"]);
+const SKILL_PATH_ROOTS = ["skills", ".zach/skills", ".agents/skills", ".claude/skills"];
+const TEMPLATE_PATH_ROOTS = ["templates", ".zach/templates"];
+
+function matchesPathRoot(sourcePath: string | undefined, roots: readonly string[]): boolean {
+  if (!sourcePath) return false;
+  return roots.some((root) => sourcePath === root || sourcePath.startsWith(`${root}/`));
+}
 
 export function partitionDiagnostics(diagnostics: readonly PromptDiagnosticDto[]): {
   presetDiagnostics: PromptDiagnosticDto[];
   ruleDiagnostics: PromptDiagnosticDto[];
+  skillDiagnostics: PromptDiagnosticDto[];
+  templateDiagnostics: PromptDiagnosticDto[];
 } {
   const presetDiagnostics: PromptDiagnosticDto[] = [];
   const ruleDiagnostics: PromptDiagnosticDto[] = [];
+  const skillDiagnostics: PromptDiagnosticDto[] = [];
+  const templateDiagnostics: PromptDiagnosticDto[] = [];
   for (const item of diagnostics) {
     if (
       PRESET_DIAGNOSTIC_CODES.has(item.code) ||
@@ -386,14 +409,18 @@ export function partitionDiagnostics(diagnostics: readonly PromptDiagnosticDto[]
       item.sourcePath?.startsWith("presets/")
     ) {
       presetDiagnostics.push(item);
+    } else if (SKILL_DIAGNOSTIC_CODES.has(item.code) || matchesPathRoot(item.sourcePath, SKILL_PATH_ROOTS)) {
+      skillDiagnostics.push(item);
     } else if (
-      !SKILL_OR_TEMPLATE_DIAGNOSTIC_CODES.has(item.code) &&
-      !SKILL_OR_TEMPLATE_PREFIXES.some((prefix) => item.sourcePath?.startsWith(prefix))
+      TEMPLATE_DIAGNOSTIC_CODES.has(item.code) ||
+      matchesPathRoot(item.sourcePath, TEMPLATE_PATH_ROOTS)
     ) {
+      templateDiagnostics.push(item);
+    } else {
       ruleDiagnostics.push(item);
     }
   }
-  return { presetDiagnostics, ruleDiagnostics };
+  return { presetDiagnostics, ruleDiagnostics, skillDiagnostics, templateDiagnostics };
 }
 
 export function formatDiagnosticMeta(diag: PromptDiagnosticDto): string | null {

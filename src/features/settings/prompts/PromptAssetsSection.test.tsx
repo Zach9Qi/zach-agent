@@ -24,6 +24,9 @@ vi.mock("@/services/prompts", () => ({
   getPromptAssetsSnapshot: (input?: { workspaceRoot?: string | null }) => getSnapshotMock(input),
   savePromptAsset: (input: PromptAssetSaveInput) => saveAssetMock(input),
   deletePromptAsset: (input: PromptAssetDeleteInput) => deleteAssetMock(input),
+  importSkillDirectory: vi.fn(),
+  pickSkillDirectory: vi.fn(async () => null),
+  watchSkillDirectoryDrops: vi.fn(async () => {}),
   updatePromptSettings: (input: UpdatePromptSettingsInput) => updateSettingsMock(input),
   openPromptAssetsDir: (input: OpenPromptAssetsDirInput) => openDirMock(input),
 }));
@@ -393,5 +396,25 @@ describe("PromptAssetsSection 与 usePromptAssets 状态管理", () => {
     await user.click(within(wsRow).getByRole("button", { name: "查看" }));
     const readonlyDialog = screen.getByRole("dialog", { name: "查看工作区规则「AGENTS.md 仓库规范」" });
     expect(within(readonlyDialog).queryByRole("alert")).toBeNull();
+  });
+
+  it("顶部 SegmentedControl 完整覆盖 4 个子视图并可切入「技能」与「快捷模板」", async () => {
+    const user = userEvent.setup({ delay: null });
+    getSnapshotMock.mockResolvedValue(makeSnapshot({ workspaceRoot: "/repo/alpha" }));
+    render(<PromptAssetsHarness workspaceRoot="/repo/alpha" />);
+
+    const tabs = await screen.findByRole("radiogroup", { name: "指令与技能视图" });
+    expect(within(tabs).getAllByRole("radio").map((r) => r.textContent)).toEqual([
+      "预设与画像",
+      "规则",
+      "技能",
+      "快捷模板",
+    ]);
+
+    await user.click(within(tabs).getByRole("radio", { name: "技能" }));
+    expect(screen.getByRole("group", { name: "全局技能" })).toBeVisible();
+
+    await user.click(within(tabs).getByRole("radio", { name: "快捷模板" }));
+    expect(screen.getByRole("group", { name: "全局快捷模板" })).toBeVisible();
   });
 });

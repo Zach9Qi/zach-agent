@@ -5,7 +5,7 @@ import { resolveWorkspaceContentTrust } from "@/shared/workspace-trust";
 import type { SecurityPolicyDto } from "@/types/ipc-policy";
 import type { SkillSummaryDto, TemplateSummaryDto } from "@/types/ipc-prompts";
 
-import { filterSafeTemplates } from "../composer/template-expansion";
+import { filterSafeTemplates } from "@/shared/prompt-template";
 
 export interface UsePromptAssetsOptions {
   isDesktop: boolean;

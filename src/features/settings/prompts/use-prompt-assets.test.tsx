@@ -2,6 +2,8 @@ import { act, renderHook } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import type {
+  ImportSkillDirectoryInput,
+  ImportSkillDirectoryResultDto,
   PromptAssetDeleteInput,
   PromptAssetSaveInput,
   PromptAssetsSnapshotDto,
@@ -15,12 +17,14 @@ import { usePromptAssets } from "./use-prompt-assets";
 const getSnapshotMock = vi.fn<(input?: { workspaceRoot?: string | null }) => Promise<PromptAssetsSnapshotDto>>();
 const saveAssetMock = vi.fn<(input: PromptAssetSaveInput) => Promise<PromptAssetsSnapshotDto>>();
 const deleteAssetMock = vi.fn<(input: PromptAssetDeleteInput) => Promise<PromptAssetsSnapshotDto>>();
+const importSkillMock = vi.fn<(input: ImportSkillDirectoryInput) => Promise<ImportSkillDirectoryResultDto>>();
 const updateSettingsMock = vi.fn<(input: UpdatePromptSettingsInput) => Promise<PromptSettingsDto>>();
 
 vi.mock("@/services/prompts", () => ({
   getPromptAssetsSnapshot: (input?: { workspaceRoot?: string | null }) => getSnapshotMock(input),
   savePromptAsset: (input: PromptAssetSaveInput) => saveAssetMock(input),
   deletePromptAsset: (input: PromptAssetDeleteInput) => deleteAssetMock(input),
+  importSkillDirectory: (input: ImportSkillDirectoryInput) => importSkillMock(input),
   updatePromptSettings: (input: UpdatePromptSettingsInput) => updateSettingsMock(input),
   openPromptAssetsDir: vi.fn(async () => {}),
 }));
@@ -209,13 +213,145 @@ describe("usePromptAssets 读写队列与序号解耦并发测试", () => {
   });
 
   it("partitionDiagnostics 正确分流 profile.md 与技能/模板诊断", () => {
-    const { presetDiagnostics, ruleDiagnostics } = partitionDiagnostics([
-      { code: "frontmatter_parse_error", severity: "error", message: "profile bad", sourcePath: "profile.md" },
-      { code: "rule_budget_truncated", severity: "warning", message: "rule truncated", sourcePath: "rules/a.md" },
-      { code: "frontmatter_parse_error", severity: "error", message: "skill bad", sourcePath: ".zach/skills/s1/SKILL.md" },
-      { code: "frontmatter_parse_error", severity: "error", message: "tpl bad", sourcePath: "templates/t1.md" },
-    ]);
+    const { presetDiagnostics, ruleDiagnostics, skillDiagnostics, templateDiagnostics } =
+      partitionDiagnostics([
+        { code: "frontmatter_parse_error", severity: "error", message: "profile bad", sourcePath: "profile.md" },
+        { code: "rule_budget_truncated", severity: "warning", message: "rule truncated", sourcePath: "rules/a.md" },
+        { code: "frontmatter_parse_error", severity: "error", message: "skill bad", sourcePath: ".zach/skills/s1/SKILL.md" },
+        { code: "skill_missing_tools", severity: "warning", message: "missing tool", sourcePath: ".agents/skills/s2/SKILL.md" },
+        { code: "frontmatter_parse_error", severity: "error", message: "tpl bad", sourcePath: "templates/t1.md" },
+      ]);
     expect(presetDiagnostics.map((d) => d.sourcePath)).toEqual(["profile.md"]);
     expect(ruleDiagnostics.map((d) => d.sourcePath)).toEqual(["rules/a.md"]);
+    expect(skillDiagnostics.map((d) => d.sourcePath)).toEqual([
+      ".zach/skills/s1/SKILL.md",
+      ".agents/skills/s2/SKILL.md",
+    ]);
+    expect(templateDiagnostics.map((d) => d.sourcePath)).toEqual(["templates/t1.md"]);
+  });
+
+  it("importSkill 区分 CONFLICT 与一般错误，并在成功导入后刷新快照；模板乐观写入与回滚正常", async () => {
+    const baseSnap = makeSnapshot({ workspaceRoot: "/repo/a" });
+    const importedSkill = {
+      id: "doc-sync",
+      name: "doc-sync",
+      displayName: "文档同步",
+      description: "同步文档与索引",
+      scope: "global" as const,
+      readonly: false,
+      sourcePath: "skills/doc-sync/SKILL.md",
+      domains: [],
+      invocation: "auto" as const,
+      requiredTools: [],
+      missingTools: [],
+      contextMode: "inline" as const,
+    };
+    const afterImportSnap = makeSnapshot({ workspaceRoot: "/repo/a", skills: [importedSkill] });
+    const onPresetsMutated = vi.fn();
+
+    getSnapshotMock.mockResolvedValueOnce(baseSnap).mockResolvedValueOnce(afterImportSnap);
+    importSkillMock
+      .mockRejectedValueOnce({ code: "CONFLICT", message: "技能 doc-sync 已存在", retryable: false })
+      .mockResolvedValueOnce({
+        skill: importedSkill,
+        fileCount: 3,
+        totalBytes: 1024,
+        replacedExisting: true,
+      })
+      .mockRejectedValueOnce({ code: "INVALID_INPUT", message: "缺少 SKILL.md", retryable: false });
+    saveAssetMock.mockRejectedValueOnce({ code: "STORAGE_ERROR", message: "模板写盘失败", retryable: false });
+
+    const { result } = renderHook(() =>
+      usePromptAssets({ enabled: true, workspaceRoot: "/repo/a", onPresetsMutated }),
+    );
+    await act(async () => {
+      await Promise.resolve();
+    });
+
+    // 1. CONFLICT (overwrite=false) 返回 conflict=true 且不污染 errors.skill
+    let conflictRes!: Awaited<ReturnType<typeof result.current.importSkill>>;
+    await act(async () => {
+      conflictRes = await result.current.importSkill({ sourceDir: "/tmp/doc-sync", overwrite: false });
+    });
+    expect(conflictRes.ok).toBe(false);
+    if (!conflictRes.ok) {
+      expect(conflictRes.conflict).toBe(true);
+    }
+    expect(result.current.errors.skill).toBeNull();
+
+    // 2. overwrite=true 成功后刷新快照并通知预设/资产监听方
+    let okRes!: Awaited<ReturnType<typeof result.current.importSkill>>;
+    await act(async () => {
+      okRes = await result.current.importSkill({ sourceDir: "/tmp/doc-sync", overwrite: true });
+    });
+    expect(okRes.ok).toBe(true);
+    expect(result.current.snapshot?.skills.map((s) => s.id)).toEqual(["doc-sync"]);
+    expect(onPresetsMutated).toHaveBeenCalled();
+
+    // 3. 一般错误写入 errors.skill
+    let errRes!: Awaited<ReturnType<typeof result.current.importSkill>>;
+    await act(async () => {
+      errRes = await result.current.importSkill({ sourceDir: "/tmp/bad", overwrite: false });
+    });
+    expect(errRes.ok).toBe(false);
+    if (!errRes.ok) {
+      expect(errRes.conflict).toBe(false);
+    }
+    expect(result.current.errors.skill?.message).toBe("缺少 SKILL.md");
+
+    // 4. 模板保存失败触发乐观回滚并写入 errors.template
+    let saveOk = true;
+    await act(async () => {
+      saveOk = await result.current.saveAsset({
+        kind: "template",
+        id: "tpl-fail",
+        title: "失败模板",
+        description: "",
+        args: [],
+        body: "Hello {{input}}",
+      });
+    });
+    expect(saveOk).toBe(false);
+    expect(result.current.snapshot?.templates).toEqual([]);
+    expect(result.current.errors.template?.message).toBe("模板写盘失败");
+  });
+
+  it("前序乐观写入失败紧接 importSkill 失败时回滚队列尾部残留状态", async () => {
+    const baseSnap = makeSnapshot({ workspaceRoot: "/repo/a" });
+    const pendingSave = createDeferred<never>();
+    getSnapshotMock.mockResolvedValueOnce(baseSnap);
+    saveAssetMock.mockReturnValueOnce(pendingSave.promise);
+    importSkillMock.mockRejectedValueOnce({ code: "CONFLICT", message: "同名冲突", retryable: false });
+
+    const { result } = renderHook(() =>
+      usePromptAssets({ enabled: true, workspaceRoot: "/repo/a" }),
+    );
+    await act(async () => {
+      await Promise.resolve();
+    });
+
+    let savePromise!: Promise<boolean>;
+    let importPromise!: Promise<Awaited<ReturnType<typeof result.current.importSkill>>>;
+    act(() => {
+      savePromise = result.current.saveAsset({
+        kind: "template",
+        id: "ghost-tpl",
+        title: "幽灵模板",
+        description: "",
+        args: [],
+        body: "ghost",
+      });
+      importPromise = result.current.importSkill({ sourceDir: "/tmp/dup", overwrite: false });
+    });
+
+    expect(result.current.snapshot?.templates.map((t) => t.id)).toEqual(["ghost-tpl"]);
+
+    await act(async () => {
+      pendingSave.reject({ code: "STORAGE_ERROR", message: "写入失败", retryable: false });
+      await Promise.all([savePromise, importPromise]);
+    });
+
+    expect(result.current.snapshot?.templates).toEqual([]);
+    expect(result.current.errors.template?.message).toBe("写入失败");
   });
 });
