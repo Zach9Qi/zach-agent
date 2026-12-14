@@ -49,6 +49,17 @@ export interface ScopedInputRhythmIssue {
   reasons: string[];
 }
 
+export interface FramedButtonHeightIssue {
+  label: string;
+  variant: string;
+  height: number;
+}
+
+export interface SectionHeaderGapIssue {
+  title: string;
+  gap: number;
+}
+
 export interface SettingsControlMetrics {
   fieldWidths: number[];
   fieldHeights: number[];
@@ -57,6 +68,8 @@ export interface SettingsControlMetrics {
   untiered: string[];
   scopedInputRhythmIssues: ScopedInputRhythmIssue[];
   inlinePairHeightMismatches: string[];
+  framedButtonHeightIssues: FramedButtonHeightIssue[];
+  sectionHeaderGapIssues: SectionHeaderGapIssue[];
 }
 
 export interface AssertSettingsControlOptions {
@@ -67,12 +80,18 @@ export interface AssertSettingsControlOptions {
   knownScopedInputDebt?: readonly string[];
   /** 已知待修的同行输入与按钮高度不一致（按 `输入名 ↔ 按钮名` 登记），双向棘轮。 */
   knownInlinePairDebt?: readonly string[];
+  /** 已知待修的跨区实框/实心页面级按钮高度偏差（按可访问名登记），双向棘轮。 */
+  knownFramedButtonDebt?: readonly string[];
+  /** 已知待修的同作用域分组头到内容体间距偏差（按分组标题登记），双向棘轮。 */
+  knownSectionHeaderGapDebt?: readonly string[];
 }
 
 // 设置行控件宽度与高度阶梯（docs/design/patterns.md 第 7 节“行内控件宽度与高度”）及跨区节奏守卫（G-15）：
 // 1) 同一作用域内所有 field 档控件（TextField、Select、FieldCluster）等宽（240px）、同高（32px）且右缘对齐；
 // 2) 行内默认 md 档 SegmentedControl 同样保持 32px 高度；
-// 3) [data-settings-row] 之外的可见文本输入/搜索/下拉框同样校验高度与限宽档位，同行紧邻按钮须与输入控件等高。
+// 3) [data-settings-row] 之外的可见文本输入/搜索/下拉框同样校验高度与限宽档位，同行紧邻按钮须与输入控件等高；
+// 4) 跨区实框/实心页面级按钮（outline / ink / destructive，跳过列表项内按钮及特殊几何钮）保持同高（32px）；
+// 5) 同作用域分组（[data-settings-section]）标题行到内容体间距统一为 8px（mb-2）。
 export async function measureSettingsControls(
   scope: Locator,
   options?: { fieldWidthPx?: number; controlHeightPx?: number },
@@ -223,6 +242,57 @@ export async function measureSettingsControls(
         }
       }
 
+      // 检查 3（H-070）：跨区实框/实心页面级按钮等高守卫，跳过列表项内紧凑操作、圆形悬浮钮与窗口三键。
+      const framedButtonHeightIssues: Array<{
+        label: string;
+        variant: string;
+        height: number;
+      }> = [];
+      const framedButtons = [
+        ...root.querySelectorAll(
+          'button[data-button-variant="outline"], button[data-button-variant="ink"], button[data-button-variant="destructive"]',
+        ),
+      ].filter(visible);
+      for (const btn of framedButtons) {
+        if (btn.closest("li")) continue;
+        if (btn.classList.contains("rounded-full") || btn.classList.contains("rounded-none")) {
+          continue;
+        }
+        const rect = btn.getBoundingClientRect();
+        if (Math.abs(rect.height - controlHeight) > 1) {
+          framedButtonHeightIssues.push({
+            label: accessibleName(btn),
+            variant: btn.getAttribute("data-button-variant") ?? "",
+            height: Math.round(rect.height * 10) / 10,
+          });
+        }
+      }
+
+      // 检查 4（H-070）：同作用域分组头（[data-settings-section-header]）到紧随可见内容体的间距统一为 8px（mb-2）。
+      const sectionHeaderGapIssues: Array<{ title: string; gap: number }> = [];
+      const sections = [
+        ...(root.matches("[data-settings-section]") ? [root] : []),
+        ...root.querySelectorAll("[data-settings-section]"),
+      ].filter(visible);
+      for (const section of sections) {
+        const header = [...section.querySelectorAll("[data-settings-section-header]")].find(
+          (el) => el.closest("[data-settings-section]") === section,
+        );
+        if (!header || !visible(header)) continue;
+        let next: Element | null = header.nextElementSibling;
+        while (next && !visible(next)) {
+          next = next.nextElementSibling;
+        }
+        if (!next) continue;
+        const gap = next.getBoundingClientRect().top - header.getBoundingClientRect().bottom;
+        if (Math.abs(gap - 8) > 1) {
+          sectionHeaderGapIssues.push({
+            title: header.textContent?.trim().slice(0, 30) || "section",
+            gap: Math.round(gap),
+          });
+        }
+      }
+
       return {
         fieldWidths: fields.map((el) => el.getBoundingClientRect().width),
         fieldHeights: fields.map((el) => el.getBoundingClientRect().height),
@@ -231,6 +301,8 @@ export async function measureSettingsControls(
         untiered,
         scopedInputRhythmIssues,
         inlinePairHeightMismatches,
+        framedButtonHeightIssues,
+        sectionHeaderGapIssues,
       };
     },
     { nonTextTypes: NON_TEXT_INPUT_TYPES, fieldWidth: expectedWidth, controlHeight: expectedHeight },
@@ -272,6 +344,20 @@ export async function assertSettingsControlWidths(
     actualPairDebt,
     `同行输入控件与相邻按钮高度不一致（新增须修复，已修复须移除 knownInlinePairDebt）：${JSON.stringify(actualPairDebt)}`,
   ).toEqual(expectedPairDebt);
+
+  const actualFramedDebt = [...new Set(metrics.framedButtonHeightIssues.map((i) => i.label))].sort();
+  const expectedFramedDebt = [...new Set(options?.knownFramedButtonDebt ?? [])].sort();
+  expect(
+    actualFramedDebt,
+    `跨区实框/实心页面级按钮高度未统一为 ${expectedHeight}px（新增违规须修复，已修复存量须移除 knownFramedButtonDebt）：${JSON.stringify(metrics.framedButtonHeightIssues)}`,
+  ).toEqual(expectedFramedDebt);
+
+  const actualGapDebt = [...new Set(metrics.sectionHeaderGapIssues.map((i) => i.title))].sort();
+  const expectedGapDebt = [...new Set(options?.knownSectionHeaderGapDebt ?? [])].sort();
+  expect(
+    actualGapDebt,
+    `同作用域分组头到内容体间距偏离 8px（新增违规须修复，已修复存量须移除 knownSectionHeaderGapDebt）：${JSON.stringify(metrics.sectionHeaderGapIssues)}`,
+  ).toEqual(expectedGapDebt);
   return metrics;
 }
 

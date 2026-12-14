@@ -9,7 +9,7 @@ updated: 2026-12-14
 
 每条写清：现象（附 PR、CI 运行或命令输出里的证据）、建议的机械化方案，以及**替换/删除什么**（写不出来默认只记录不实施）。同一问题出现两次以上才值得改 harness。
 
-已修复条目归档于 [completed/harness-changelog.md](completed/harness-changelog.md)（下一可用编号：`H-070`）。
+已修复条目归档于 [completed/harness-changelog.md](completed/harness-changelog.md)（下一可用编号：`H-071`）。
 
 | 编号 | 现象 | 证据 | 建议 | 替换/删除 | 状态 |
 |---|---|---|---|---|---|

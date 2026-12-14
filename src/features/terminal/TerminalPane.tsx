@@ -90,7 +90,7 @@ export function TerminalPane({
             <Button size="xs" variant="plain" onClick={actions.onRefresh}>
               重试
             </Button>
-            <Button size="icon-xs" aria-label="关闭终端报错" onClick={actions.onDismissError}>
+            <Button size="icon-sm" aria-label="关闭终端报错" onClick={actions.onDismissError}>
               <X size={12} strokeWidth={1.6} aria-hidden />
             </Button>
           </div>

@@ -144,7 +144,7 @@ describe("design-guard：ESLint 启用校验与核心正反冒烟", () => {
     expect(missingReason.map((e) => e.message).join("\n")).toContain("design-waiver 必须写明原因");
   });
 
-  it("G-15 control-rhythm：拦截 Button 漏 size/高度字号覆写与受控输入魔法宽度，放行特例与合规档位", async () => {
+  it("G-15 control-rhythm：拦截 Button 尺寸绕过/魔法宽度/同排异高/分组头非 md，放行特例与合规档位", async () => {
     const sampleCfg = (await realEslint.calculateConfigForFile(SAMPLE_FILE)) as { rules?: Record<string, unknown> };
     const testCfg = (await realEslint.calculateConfigForFile("src/features/sample/Sample.test.tsx")) as {
       rules?: Record<string, unknown>;
@@ -212,10 +212,49 @@ describe("design-guard：ESLint 启用校验与核心正反冒烟", () => {
       SAMPLE_FILE,
       RHYTHM_RULE,
     );
+    // H-070 规则 4：同横向动作条并排按钮高度档位不一致（含逻辑条件穿透与 SettingsSection action 槽）
+    await expectBlocked(
+      'import { Button } from "@/lib/ui/button";\nexport const C = () => <div className="flex items-center gap-2"><Button size="sm">取消</Button><Button size="md">保存</Button></div>;\n',
+      "sm(28px) 与 md(32px)",
+      SAMPLE_FILE,
+      RHYTHM_RULE,
+    );
+    await expectBlocked(
+      'import { Button } from "@/lib/ui/button";\nexport const C = ({ ok }: { ok: boolean }) => <div className="inline-flex items-center gap-1"><Button size="xs">复制</Button>{ok && <Button size="sm">展开</Button>}</div>;\n',
+      "xs(24px) 与 sm(28px)",
+      SAMPLE_FILE,
+      RHYTHM_RULE,
+    );
+    await expectBlocked(
+      'import { Button } from "@/lib/ui/button";\nimport { SettingsSection } from "@/shared/settings-group";\nexport const C = () => <SettingsSection title="x" action={<><Button variant="plain" size="sm">清空</Button><Button variant="ink" size="md">测试</Button></>} />;\n',
+      "sm(28px) 与 md(32px)",
+      SAMPLE_FILE,
+      RHYTHM_RULE,
+    );
+    // H-070 规则 5：SettingsGroup / SettingsSection action 槽内实框/实心按钮须使用 size="md"（支持别名与嵌套容器）
+    await expectBlocked(
+      'import { Button } from "@/lib/ui/button";\nimport { SettingsSection as Sec } from "@/shared/settings-group";\nexport const C = () => <Sec title="x" action={<Button variant="outline" size="sm">添加</Button>} />;\n',
+      'size="md"',
+      SAMPLE_FILE,
+      RHYTHM_RULE,
+    );
+    await expectBlocked(
+      'import { Button } from "@/lib/ui/button";\nimport { SettingsGroup } from "@/shared/settings-group";\nexport const C = () => <SettingsGroup title="y" action={<Button variant="ink" size="sm">测试</Button>} />;\n',
+      'size="md"',
+      SAMPLE_FILE,
+      RHYTHM_RULE,
+    );
+    await expectBlocked(
+      'import { Button } from "@/lib/ui/button";\nimport { SettingsGroup } from "@/shared/settings-group";\nexport const C = () => <SettingsGroup title="z" action={<div><Button variant="destructive" size="xs">删除</Button></div>} />;\n',
+      'size="md"',
+      SAMPLE_FILE,
+      RHYTHM_RULE,
+    );
 
     const legalRhythm = [
       'import { Button } from "@/lib/ui/button";',
       'import { SearchField } from "@/lib/ui/search-field";',
+      'import { SettingsGroup, SettingsSection } from "@/shared/settings-group";',
       'export const Helper = () => { const btnCls = "h-7"; return <button className={btnCls}>x</button>; };',
       'export const C = ({ btnCls, extra }: { btnCls?: string; extra: Record<string, unknown> }) => (',
       '  <div>',
@@ -225,6 +264,13 @@ describe("design-guard：ESLint 启用校验与核心正反冒烟", () => {
       '    <Button variant="danger" className="h-10 w-11 rounded-none" aria-label="关闭" />',
       '    <Button {...extra}>透传</Button>',
       '    <div className="w-60 max-w-full"><SearchField value="" onValueChange={() => {}} aria-label="搜" /></div>',
+      '    <div className="flex items-center gap-2"><Button size="sm">筛选</Button><Button size="icon-md" aria-label="刷新" /></div>',
+      '    <div className="inline-flex items-center gap-1"><Button size="xs">复制</Button><Button size="icon-sm" aria-label="编辑" /></div>',
+      '    <div className="flex flex-col gap-2"><Button size="sm">次动作</Button><Button size="md">主动作</Button></div>',
+      '    <div className="flex items-center justify-between"><Button size="sm">返回</Button><div><Button size="md">嵌套区</Button></div></div>',
+      '    <SettingsGroup title="x" action={<Button variant="plain" size="sm">同步</Button>} />',
+      '    <SettingsSection title="y" action={<Button variant="outline" size="md">添加</Button>} />',
+      '    <SettingsGroup title="z" action={<Button size="sm">恢复默认</Button>} />',
       '  </div>',
       ');',
       "",
