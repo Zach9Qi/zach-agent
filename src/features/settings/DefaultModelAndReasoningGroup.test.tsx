@@ -193,4 +193,67 @@ describe("DefaultModelAndReasoningGroup 默认模型与思考配置", () => {
     await pasteInto(user, settingsSearch, "推理强度");
     expect(screen.getByRole("group", { name: "默认模型与思考" })).toBeVisible();
   });
+
+  it("并发抢占返回 undefined 时回落真实 runtimeStatus；浮层清空按钮回车只清空且 Tab 离开收起", async () => {
+    const user = userEvent.setup({ delay: null });
+    const statusWithTwo: RuntimeStatusDto = {
+      ...baseStatus,
+      defaultModelMode: "manual",
+      defaultModel: { profileId: "gw-a", model: "claude-sonnet-4-5" },
+      defaultReasoningEffort: "high",
+      profiles: [
+        makeProfile({
+          id: "gw-a",
+          name: "自用网关",
+          syncedModels: ["claude-sonnet-4-5", "gpt-5"],
+        }),
+      ],
+    };
+    const onSetDefaultModelPolicy = vi
+      .fn<(input: SetDefaultModelPolicyInput) => Promise<RuntimeStatusDto | undefined>>()
+      .mockResolvedValueOnce(undefined)
+      .mockResolvedValueOnce(undefined);
+    const onSetDefaultReasoningEffort = vi
+      .fn<(effort: ReasoningEffort | null) => Promise<RuntimeStatusDto | undefined>>()
+      .mockResolvedValueOnce(undefined);
+
+    renderSettings({
+      initialTab: "providers",
+      runtimeStatus: statusWithTwo,
+      onSetDefaultModelPolicy,
+      onSetDefaultReasoningEffort,
+      aboutSlot: null,
+    });
+
+    const group = screen.getByRole("group", { name: "默认模型与思考" });
+    const modeGroup = within(group).getByRole("radiogroup", { name: "默认模型" });
+
+    // 1. 思考等级与默认模型策略被 statusSeqRef 抢占丢弃（返回 undefined）时不覆盖本地态，回落原 runtimeStatus
+    await pickCustomSelectOption(user, "默认思考等级", "最大");
+    expect(onSetDefaultReasoningEffort).toHaveBeenCalledWith("max");
+    expect(within(group).getByRole("combobox", { name: "默认思考等级" })).toHaveTextContent("高");
+
+    await user.click(within(modeGroup).getByRole("radio", { name: "最近使用" }));
+    expect(onSetDefaultModelPolicy).toHaveBeenCalledWith({ mode: "recent", defaultModel: null });
+    expect(within(modeGroup).getByRole("radio", { name: "指定模型" })).toHaveAttribute("aria-checked", "true");
+
+    await user.click(within(group).getByRole("combobox", { name: "指定模型" }));
+    await user.click(within(screen.getByRole("listbox", { name: "可选默认模型" })).getByRole("option", { name: "gpt-5" }));
+    expect(within(group).getByRole("combobox", { name: "指定模型" })).toHaveTextContent("claude-sonnet-4-5");
+
+    // 2. 浮层搜索框清空按钮按 Enter 仅清空并保持打开、不误选；Tab 移出末按钮时关闭浮层
+    await user.click(within(group).getByRole("combobox", { name: "指定模型" }));
+    const searchInput = screen.getByRole("searchbox", { name: "搜索默认模型" });
+    await pasteInto(user, searchInput, "gpt");
+    const clearBtn = screen.getByRole("button", { name: "清空默认模型搜索" });
+    await user.tab();
+    expect(clearBtn).toHaveFocus();
+    await user.keyboard("{Enter}");
+    expect(searchInput).toHaveValue("");
+    expect(screen.getByRole("listbox", { name: "可选默认模型" })).toBeInTheDocument();
+    expect(onSetDefaultModelPolicy).toHaveBeenCalledTimes(2);
+
+    await user.tab();
+    expect(screen.queryByRole("listbox", { name: "可选默认模型" })).toBeNull();
+  });
 });

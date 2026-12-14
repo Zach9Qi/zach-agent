@@ -117,34 +117,28 @@ export function useWorkbenchController(
     void runtime.applyChatDefaults().catch(() => undefined);
   }
 
+  async function syncDraftDefaultsAfterSave(
+    updated: RuntimeStatusDto | undefined,
+  ): Promise<RuntimeStatusDto | undefined> {
+    if (!updated) return undefined;
+    if (!isEmptyNewSessionIdleRef.current) return updated;
+    try {
+      return await runtime.applyChatDefaults();
+    } catch {
+      return updated;
+    }
+  }
+
   async function handleSetDefaultModelPolicyWithSync(
     input: SetDefaultModelPolicyInput,
   ): Promise<RuntimeStatusDto | undefined> {
-    const updated = await runtime.setDefaultModelPolicy(input);
-    if (!updated) return undefined;
-    if (isEmptyNewSessionIdleRef.current) {
-      try {
-        return (await runtime.applyChatDefaults()) ?? updated;
-      } catch {
-        return updated;
-      }
-    }
-    return updated;
+    return syncDraftDefaultsAfterSave(await runtime.setDefaultModelPolicy(input));
   }
 
   async function handleSetDefaultReasoningEffortWithSync(
     effort: ReasoningEffort | null,
   ): Promise<RuntimeStatusDto | undefined> {
-    const updated = await runtime.setDefaultReasoningEffort(effort);
-    if (!updated) return undefined;
-    if (isEmptyNewSessionIdleRef.current) {
-      try {
-        return (await runtime.applyChatDefaults()) ?? updated;
-      } catch {
-        return updated;
-      }
-    }
-    return updated;
+    return syncDraftDefaultsAfterSave(await runtime.setDefaultReasoningEffort(effort));
   }
 
   function handleSelectSession(sessionId: string) {

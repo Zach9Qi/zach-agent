@@ -154,12 +154,14 @@ export function DefaultModelAndReasoningGroup({
     try {
       const updated = await onSetDefaultModelPolicy({ mode: "recent", defaultModel: null });
       if (!mountedRef.current) return;
-      setCommittedPolicy({
-        sourceKey: policySourceKey,
-        mode: updated?.defaultModelMode ?? "recent",
-        defaultModel: updated?.defaultModel ?? null,
-      });
-      setManualDraftSourceKey(null);
+      if (updated) {
+        setCommittedPolicy({
+          sourceKey: policySourceKey,
+          mode: updated.defaultModelMode,
+          defaultModel: updated.defaultModel,
+        });
+        setManualDraftSourceKey(null);
+      }
     } catch (err) {
       if (mountedRef.current) {
         setError(normalizeIpcError(err));
@@ -187,12 +189,14 @@ export function DefaultModelAndReasoningGroup({
     try {
       const updated = await onSetDefaultModelPolicy({ mode: "manual", defaultModel: ref });
       if (!mountedRef.current) return;
-      setCommittedPolicy({
-        sourceKey: policySourceKey,
-        mode: updated?.defaultModelMode ?? "manual",
-        defaultModel: updated !== undefined ? updated.defaultModel : ref,
-      });
-      setManualDraftSourceKey(null);
+      if (updated) {
+        setCommittedPolicy({
+          sourceKey: policySourceKey,
+          mode: updated.defaultModelMode,
+          defaultModel: updated.defaultModel,
+        });
+        setManualDraftSourceKey(null);
+      }
     } catch (err) {
       if (mountedRef.current) {
         setError(normalizeIpcError(err));
@@ -214,10 +218,12 @@ export function DefaultModelAndReasoningGroup({
     try {
       const updated = await onSetDefaultReasoningEffort(nextEffort);
       if (!mountedRef.current) return;
-      setCommittedEffort({
-        sourceKey: effortSourceKey,
-        effort: updated !== undefined ? updated.defaultReasoningEffort : nextEffort,
-      });
+      if (updated) {
+        setCommittedEffort({
+          sourceKey: effortSourceKey,
+          effort: updated.defaultReasoningEffort,
+        });
+      }
     } catch (err) {
       if (mountedRef.current) {
         setError(normalizeIpcError(err));

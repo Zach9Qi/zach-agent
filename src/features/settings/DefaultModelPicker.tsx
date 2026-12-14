@@ -287,7 +287,26 @@ export function DefaultModelPicker({
   }
 
   function handlePopoverKeyDown(event: ReactKeyboardEvent<HTMLDivElement>) {
-    if (!effectiveOpen || flatItems.length === 0) return;
+    if (!effectiveOpen) return;
+    if (event.key === "Tab") {
+      const tabbables = popoverRef.current
+        ? Array.from(
+            popoverRef.current.querySelectorAll<HTMLElement>(
+              'input:not([disabled]), button:not([disabled]), [tabindex]:not([tabindex="-1"])',
+            ),
+          )
+        : [];
+      const atBoundary =
+        tabbables.length === 0 ||
+        (event.shiftKey
+          ? event.target === tabbables[0]
+          : event.target === tabbables[tabbables.length - 1]);
+      if (atBoundary) {
+        closePopover(false);
+      }
+      return;
+    }
+    if (flatItems.length === 0) return;
     if (event.key === "ArrowDown") {
       event.preventDefault();
       const base = effectiveHighlightedIndex >= 0 ? effectiveHighlightedIndex : -1;
@@ -296,7 +315,13 @@ export function DefaultModelPicker({
       event.preventDefault();
       const base = effectiveHighlightedIndex >= 0 ? effectiveHighlightedIndex : 0;
       setHighlightedIndex((base - 1 + flatItems.length) % flatItems.length);
-    } else if (event.key === "Enter" && !event.nativeEvent.isComposing) {
+    } else if (
+      event.key === "Enter" &&
+      !event.nativeEvent.isComposing &&
+      !(event.target instanceof Element && event.target.closest("button")) &&
+      (event.target === searchInputRef.current ||
+        (event.target instanceof Node && listboxRef.current?.contains(event.target)))
+    ) {
       const target =
         effectiveHighlightedIndex >= 0 ? flatItems[effectiveHighlightedIndex] : undefined;
       if (target) {
