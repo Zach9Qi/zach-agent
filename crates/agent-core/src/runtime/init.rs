@@ -97,6 +97,7 @@ impl AgentRuntime {
                     );
                 }
             };
+        let active_skill_history_cursor = history.len();
 
         let mut next_seq = history.last().map_or(0, |m| m.seq.saturating_add(1));
         let mut turn_seq = last_user_seq(&history).unwrap_or(0);
@@ -187,6 +188,8 @@ impl AgentRuntime {
             last_usage: request.initial_last_usage,
             consecutive_compaction_failures: 0,
             awaiting_overflow_retry: false,
+            base_active_skill_ids: request.initial_active_skill_ids.clone(),
+            active_skill_history_cursor,
         })
     }
 }

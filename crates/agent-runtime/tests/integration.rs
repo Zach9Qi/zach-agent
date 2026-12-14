@@ -10,5 +10,6 @@ mod context_budget;
 mod ipc_projection;
 mod prompt_wiring;
 mod providers_and_policy;
+mod skill_runtime;
 mod stream_redact;
 mod terminal_orchestration;

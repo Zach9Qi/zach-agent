@@ -169,6 +169,7 @@ export type SendMessageInput = {
   approvalMode?: ApprovalMode | null;
   presetId?: string | null;
   attachments?: Array<ImageAttachmentInput>;
+  explicitSkills?: Array<string>;
 };
 
 export type SessionAttachmentDto = {

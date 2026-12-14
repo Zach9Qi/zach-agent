@@ -2,7 +2,9 @@
 
 use std::collections::HashMap;
 
-use agent_core::{ContentBlock, ImageSource, Role, ToolImageRef, ToolResultContent};
+use agent_core::{
+    ContentBlock, ImageSource, Role, ToolImageRef, ToolResultContent, extract_load_skill_name,
+};
 
 use crate::config::ContextManagerConfig;
 use crate::estimate::{
@@ -14,9 +16,15 @@ use crate::prune::SequencedMessage;
 /// 第 1 层头尾软保护插入正文中的可检索标识片段。
 pub const MICRO_PRUNE_NOTICE_MARKER: &str = "已按软保护头尾截断";
 
-fn collect_tool_source_hints(messages: &[SequencedMessage]) -> HashMap<String, String> {
-    let mut hints = HashMap::new();
+struct ToolUseMeta {
+    source_hint: String,
+    active_load_skill_id: Option<String>,
+}
+
+fn collect_tool_use_meta(messages: &[SequencedMessage]) -> HashMap<String, ToolUseMeta> {
+    let mut meta = HashMap::new();
     for item in messages {
+        let is_assistant = item.message.role == Role::Assistant;
         for block in &item.message.content {
             if let ContentBlock::ToolUse { id, name, input } = block {
                 let raw_path = input
@@ -34,11 +42,22 @@ fn collect_tool_source_hints(messages: &[SequencedMessage]) -> HashMap<String, S
                 } else {
                     raw_hint
                 };
-                hints.insert(id.clone(), final_hint);
+                let active_load_skill_id = if is_assistant && name == "load_skill" {
+                    extract_load_skill_name(input).map(str::to_owned)
+                } else {
+                    None
+                };
+                meta.insert(
+                    id.clone(),
+                    ToolUseMeta {
+                        source_hint: final_hint,
+                        active_load_skill_id,
+                    },
+                );
             }
         }
     }
-    hints
+    meta
 }
 
 fn count_lines_in_slice(slice: &str) -> usize {
@@ -170,11 +189,12 @@ fn build_pruned_image_ref_notice(source_hint: &str, img_ref: &ToolImageRef) -> S
     format_folded_tool_image_notice(source_hint, &detail)
 }
 
-/// 扫描全部 `ToolResult`：对超第 1 层软上限的文本执行头尾截断，并对更早步工具图片执行轻量文本占位折叠。
+/// 扫描全部 `ToolResult`：对超第 1 层软上限的文本执行头尾截断（豁免活跃期 `load_skill` 输出），并对更早步工具图片执行轻量文本占位折叠。
 pub(super) fn apply_micro_prune(
     config: &ContextManagerConfig,
     messages: &mut [SequencedMessage],
     input_budget: u64,
+    active_skill_ids: &[String],
 ) -> MicroPruneOutcome {
     let token_cap = config.micro_prune_soft_cap_tokens.min(input_budget / 3);
     let byte_cap = config.micro_prune_soft_cap_bytes;
@@ -183,7 +203,7 @@ pub(super) fn apply_micro_prune(
         return MicroPruneOutcome::default();
     }
 
-    let hints = collect_tool_source_hints(messages);
+    let tool_meta = collect_tool_use_meta(messages);
     let latest_step_start_idx = compute_latest_step_start_idx(messages);
     let mut outcome = MicroPruneOutcome::default();
 
@@ -200,21 +220,28 @@ pub(super) fn apply_micro_prune(
         for block in &mut item.message.content {
             if let ContentBlock::ToolResult {
                 tool_use_id,
+                is_error,
                 content,
-                ..
             } = block
             {
-                let source_hint = hints.get(tool_use_id).map_or("tool_result", String::as_str);
+                let meta = tool_meta.get(tool_use_id);
+                let source_hint = meta.map_or("tool_result", |m| m.source_hint.as_str());
+                let exempt_active_skill = !*is_error
+                    && meta
+                        .and_then(|m| m.active_load_skill_id.as_deref())
+                        .is_some_and(|skill_id| active_skill_ids.iter().any(|id| id == skill_id));
                 for entry in content {
                     match entry {
                         ToolResultContent::Text(text) => {
-                            if let Some(pruned) = soft_prune_single_text(
-                                text,
-                                source_hint,
-                                config,
-                                effective_token_cap,
-                                byte_cap,
-                            ) {
+                            if !exempt_active_skill
+                                && let Some(pruned) = soft_prune_single_text(
+                                    text,
+                                    source_hint,
+                                    config,
+                                    effective_token_cap,
+                                    byte_cap,
+                                )
+                            {
                                 *text = pruned;
                                 outcome.applied_text = true;
                             }

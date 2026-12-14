@@ -2845,6 +2845,7 @@ fn sample_compaction(
             modified_files: vec!["src/schema.rs".into()],
             focus_prompt: focus_prompt.map(str::to_owned),
             cost_micro_usd: None,
+            active_skill_ids: Vec::new(),
         },
         created_at_ms,
     }

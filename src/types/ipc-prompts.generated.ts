@@ -13,11 +13,20 @@ export type EffectivePromptPreviewDto = {
   approvalMode: ApprovalMode;
   localDate: string;
   effectiveTools: Array<string>;
+  skillIndex?: Array<EffectiveSkillSummaryDto>;
   contextFingerprint?: string;
   segments: Array<PromptSegmentPreviewDto>;
   breakdown: SystemPromptBreakdownDto;
   sources: Array<PromptSourceDto>;
   diagnostics: Array<PromptDiagnosticDto>;
+};
+
+export type EffectiveSkillSummaryDto = {
+  id: string;
+  displayName: string;
+  description: string;
+  scope: PromptAssetScope;
+  manualOnly: boolean;
 };
 
 export type GetEffectivePromptPreviewInput = {

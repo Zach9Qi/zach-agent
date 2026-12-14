@@ -1342,6 +1342,8 @@ async fn preflight_active_history_aligns_with_context_manager_micro_prune_for_co
             max_output_tokens: None,
             auto_compact_enabled: None,
             auto_compact_threshold_percent: None,
+            active_skill_ids: Vec::new(),
+            authorized_skill_contents: Default::default(),
         })
         .await
         .unwrap();

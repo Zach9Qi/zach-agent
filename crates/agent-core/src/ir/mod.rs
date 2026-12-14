@@ -4,8 +4,8 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 pub use crate::compaction::{
-    CompactionDetails, CompactionRecord, CompactionTriggerKind, ContextTelemetry,
-    ContextUsageSource, LastStepUsage,
+    ActiveSkillReinjection, CompactionDetails, CompactionRecord, CompactionTriggerKind,
+    ContextTelemetry, ContextUsageSource, LastStepUsage,
 };
 pub use crate::records::{
     AttachmentCleanupReport, CapturedFileChange, FileSnapshotPreState, FileSnapshotRecord,

@@ -477,6 +477,7 @@ async fn corrupt_row_decode_matrix_and_overflow_inputs_return_expected_errors() 
                 read_files: Vec::new(),
                 modified_files: Vec::new(),
                 focus_prompt: None,
+                active_skill_ids: Vec::new(),
             },
             created_at_ms: 104,
         })

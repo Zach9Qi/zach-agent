@@ -1,17 +1,18 @@
 //! 提示词编译、共享工具集收窄、角色预设切换与生效预览查询（ADR-0032 第 2、3、5 节）。
 
+use std::collections::{BTreeMap, HashSet};
 use std::path::PathBuf;
 use std::sync::Arc;
 
 use agent_core::{
-    ApprovalMode, ProtocolKind, Tool, ToolDefinition, compute_context_fingerprint,
-    estimate_text_tokens, validate_optional_preset_id,
+    ActiveSkillReinjection, ApprovalMode, CompactionRecord, ProtocolKind, StoredMessage, Tool,
+    ToolDefinition, compute_context_fingerprint, estimate_text_tokens, validate_optional_preset_id,
 };
 use approval_policy::{ApprovalPolicyEngine, NoopTrustLookup, TrustLookup};
 use prompt_kit::{
     AssetSource, CompilePromptInput, CompiledPrompt, DiagnosticSeverity, EffectivePromptBreakdown,
     LoadedPromptSource, PresetSpec, PromptCompiler, PromptDiagnostic, PromptLayer,
-    discover_presets,
+    SkillCompileOptions, SkillRuntimeBundle, discover_presets,
 };
 use terminal_pty::ResolvedShell;
 
@@ -28,12 +29,27 @@ use crate::workspace::validate_and_canonicalize_workspace_root;
 
 use super::ChatRuntime;
 use super::context_support::resolve_active_profile_and_model_from_store;
+use super::skill_state::{
+    collect_authorized_skill_contents, derive_authorized_active_skill_ids,
+    skill_spec_to_summary_dto,
+};
 
 pub(super) struct CompiledToolsetBundle {
     pub(super) compiled: CompiledPrompt,
     pub(super) workspace_trusted: bool,
     pub(super) tools: Vec<Arc<dyn Tool>>,
     pub(super) engine: Arc<ApprovalPolicyEngine>,
+    pub(super) skill_bundle: Option<SkillRuntimeBundle>,
+    pub(super) initial_active_skill_ids: Vec<String>,
+    pub(super) authorized_skill_contents: BTreeMap<String, ActiveSkillReinjection>,
+}
+
+#[derive(Default)]
+pub(super) struct ActiveSkillSessionSource<'a> {
+    pub(super) explicit_skills: &'a [String],
+    pub(super) latest_compaction: Option<&'a CompactionRecord>,
+    pub(super) history: &'a [StoredMessage],
+    pub(super) preload_all_authorized_contents: bool,
 }
 
 pub(super) struct SessionPromptToolSnapshot {
@@ -64,8 +80,12 @@ pub(super) fn normalize_optional_preset_id(raw: Option<&str>) -> Result<Option<S
     }
 }
 
-/// 按预设 `allowed_tools` 对当前已装配工具集做严格交集收窄（绝不扩大工具集合或权限边界）。
-pub(super) fn filter_tools_by_preset(tools: &mut Vec<Arc<dyn Tool>>, compiled: &CompiledPrompt) {
+/// 按预设 `allowed_tools` 对当前已装配工具集做严格交集收窄（保留随技能快照装配的受控技能工具）。
+pub(super) fn filter_tools_by_preset(
+    tools: &mut Vec<Arc<dyn Tool>>,
+    compiled: &CompiledPrompt,
+    skill_tool_names: &HashSet<String>,
+) {
     let Some(whitelist) = compiled
         .effective_preset
         .as_ref()
@@ -75,7 +95,7 @@ pub(super) fn filter_tools_by_preset(tools: &mut Vec<Arc<dyn Tool>>, compiled: &
     };
     tools.retain(|tool| {
         let name = tool.definition().name;
-        whitelist.iter().any(|allowed| allowed == &name)
+        skill_tool_names.contains(&name) || whitelist.iter().any(|allowed| allowed == &name)
     });
 }
 
@@ -236,7 +256,7 @@ impl ChatRuntime {
         })
     }
 
-    /// `turn_runner/prep`、`context_support`、`compact_ops` 与预览共用的提示词编译 + 工具集收窄入口。
+    /// `turn_runner/prep`、`context_support`、`compact_ops` 与预览共用的提示词编译 + 技能/工具集装配入口。
     #[allow(clippy::too_many_arguments)]
     pub(super) fn compile_prompt_and_bundle(
         &self,
@@ -248,33 +268,91 @@ impl ChatRuntime {
         shell: Option<&ResolvedShell>,
         trust: Arc<dyn TrustLookup>,
         services: WorkspaceRuntimeServices,
+        skill_source: ActiveSkillSessionSource<'_>,
     ) -> Result<CompiledToolsetBundle, IpcError> {
         let workspace_trusted =
             canonical_workspace.is_some_and(|ws| policy.is_workspace_content_trusted(ws));
-        let compiled = PromptCompiler::compile(&CompilePromptInput {
-            app_config_dir: Some(self.config.config_dir().to_path_buf()),
-            preset_id: preset_id.map(str::to_owned),
-            workspace_root: canonical_workspace.map(PathBuf::from),
-            workspace_trusted,
-            external_instructions_enabled,
+        let (mut base_tools, base_engine) = build_tools_and_engine_with_runtime_services(
+            canonical_workspace,
             approval_mode,
-            local_date: None,
-        });
+            policy,
+            Arc::clone(&trust),
+            self.orchestrator.tools(),
+            shell,
+            services.clone(),
+        )?;
+        let available_tools: Vec<String> = base_tools
+            .iter()
+            .map(|tool| tool.definition().name)
+            .collect();
+        let compiled = PromptCompiler::compile_with_skills(
+            &CompilePromptInput {
+                app_config_dir: Some(self.config.config_dir().to_path_buf()),
+                preset_id: preset_id.map(str::to_owned),
+                workspace_root: canonical_workspace.map(PathBuf::from),
+                workspace_trusted,
+                external_instructions_enabled,
+                approval_mode,
+                local_date: None,
+            },
+            &SkillCompileOptions {
+                available_tools,
+                explicit_skills: skill_source.explicit_skills.to_vec(),
+            },
+        );
+        if compiled.skills.is_empty() {
+            filter_tools_by_preset(&mut base_tools, &compiled, &HashSet::new());
+            return Ok(CompiledToolsetBundle {
+                compiled,
+                workspace_trusted,
+                tools: base_tools,
+                engine: base_engine,
+                skill_bundle: None,
+                initial_active_skill_ids: Vec::new(),
+                authorized_skill_contents: BTreeMap::new(),
+            });
+        }
+
+        let initial_active_skill_ids = derive_authorized_active_skill_ids(
+            &compiled.skills,
+            skill_source.latest_compaction,
+            skill_source.history,
+        );
+        let authorized_skill_contents = if skill_source.preload_all_authorized_contents {
+            collect_authorized_skill_contents(&compiled.skills, None)
+        } else {
+            BTreeMap::new()
+        };
+        let skill_bundle = SkillRuntimeBundle::new(
+            compiled.skills.clone(),
+            initial_active_skill_ids.clone(),
+            skill_source.explicit_skills.to_vec(),
+        );
+        let skill_tools = skill_bundle.tools();
+        let skill_tool_names: HashSet<String> =
+            skill_tools.iter().map(|t| t.definition().name).collect();
+        let mut combined_extra: Vec<Arc<dyn Tool>> =
+            Vec::with_capacity(self.orchestrator.tools().len() + skill_tools.len());
+        combined_extra.extend(self.orchestrator.tools().iter().cloned());
+        combined_extra.extend(skill_tools);
         let (mut tools, engine) = build_tools_and_engine_with_runtime_services(
             canonical_workspace,
             approval_mode,
             policy,
             trust,
-            self.orchestrator.tools(),
+            &combined_extra,
             shell,
             services,
         )?;
-        filter_tools_by_preset(&mut tools, &compiled);
+        filter_tools_by_preset(&mut tools, &compiled, &skill_tool_names);
         Ok(CompiledToolsetBundle {
             compiled,
             workspace_trusted,
             tools,
             engine,
+            skill_bundle: Some(skill_bundle),
+            initial_active_skill_ids,
+            authorized_skill_contents,
         })
     }
 
@@ -307,6 +385,7 @@ impl ChatRuntime {
             shell.as_ref(),
             Arc::new(NoopTrustLookup),
             services,
+            ActiveSkillSessionSource::default(),
         ) {
             let tools = bundle
                 .tools
@@ -335,6 +414,7 @@ impl ChatRuntime {
                     pty_manager: Some(Arc::clone(self.terminals.pty())),
                     ..WorkspaceRuntimeServices::default()
                 },
+                ActiveSkillSessionSource::default(),
             )
             .expect("无工作区只读提示词与工具装配不应失败");
         let tools = fallback_bundle
@@ -352,7 +432,7 @@ impl ChatRuntime {
     }
 }
 
-fn asset_source_to_scope(source: AssetSource) -> PromptAssetScopeDto {
+pub(super) fn asset_source_to_scope(source: AssetSource) -> PromptAssetScopeDto {
     match source {
         AssetSource::Builtin => PromptAssetScopeDto::Builtin,
         AssetSource::UserGlobal => PromptAssetScopeDto::Global,
@@ -478,6 +558,11 @@ fn build_effective_prompt_preview_dto(
         ),
     ];
     let effective_tools = snapshot.tools.into_iter().map(|def| def.name).collect();
+    let skill_index = compiled
+        .skills
+        .iter()
+        .map(skill_spec_to_summary_dto)
+        .collect();
     EffectivePromptPreviewDto {
         cache_key: compiled.cache_key.into(),
         requested_preset_id: compiled.requested_preset_id,
@@ -490,6 +575,7 @@ fn build_effective_prompt_preview_dto(
         approval_mode,
         local_date: compiled.local_date,
         effective_tools,
+        skill_index,
         context_fingerprint,
         segments,
         breakdown: breakdown_to_dto(compiled.breakdown),

@@ -26,9 +26,10 @@ pub use accumulator::ResponseAccumulator;
 pub use approval::ApprovalBroker;
 pub use cancel::{CancelFuture, CancelSource, CancelToken};
 pub use compaction::{
-    CompactionDetails, CompactionHookContext, CompactionHookDecision, CompactionRecord,
-    CompactionRequest, CompactionTriggerKind, ContextTelemetry, ContextTokenBreakdown,
-    ContextUsageSource, LastStepUsage, compute_context_fingerprint,
+    ActiveSkillReinjection, CompactionDetails, CompactionHookContext, CompactionHookDecision,
+    CompactionRecord, CompactionRequest, CompactionTriggerKind, ContextTelemetry,
+    ContextTokenBreakdown, ContextUsageSource, LastStepUsage, compute_context_fingerprint,
+    extract_load_skill_name, sync_active_skill_ids,
 };
 pub use context_budget::{
     ContextBudgetConfig, DEFAULT_AUTO_COMPACT_THRESHOLD_PERCENT, DEFAULT_CONTEXT_WINDOW_TOKENS,
