@@ -119,6 +119,27 @@ fn skill_discovery_priority_metadata_merge_and_untrusted_isolation() {
         &ws.join(".agents/skills/agent-only/SKILL.md"),
         "---\nname: agent-only\ndescription: From agents dir\n---\nAGENT_ONLY_BODY",
     );
+    // 独立覆盖中低优先级顺序：.agents/skills > .claude/skills > user_global
+    write_file(
+        &cfg.join("skills/agents-vs-claude/SKILL.md"),
+        "---\nname: agents-vs-claude\ndescription: global\n---\nG",
+    );
+    write_file(
+        &ws.join(".claude/skills/agents-vs-claude/SKILL.md"),
+        "---\nname: agents-vs-claude\ndescription: claude\n---\nC",
+    );
+    write_file(
+        &ws.join(".agents/skills/agents-vs-claude/SKILL.md"),
+        "---\nname: agents-vs-claude\ndescription: agents wins\n---\nA",
+    );
+    write_file(
+        &cfg.join("skills/claude-vs-global/SKILL.md"),
+        "---\nname: claude-vs-global\ndescription: global\n---\nG",
+    );
+    write_file(
+        &ws.join(".claude/skills/claude-vs-global/SKILL.md"),
+        "---\nname: claude-vs-global\ndescription: claude wins\n---\nC",
+    );
     // 同工作区内符号链接指向高优先级技能目录时应安全去重而不报错
     create_dir_link(
         &ws.join(".claude/skills/shared-alias"),
@@ -144,6 +165,8 @@ fn skill_discovery_priority_metadata_merge_and_untrusted_isolation() {
             .map(|s| (s.id.as_str(), s.source.clone()))
             .collect::<Vec<_>>(),
         vec![
+            ("agents-vs-claude", AssetSource::UserGlobal),
+            ("claude-vs-global", AssetSource::UserGlobal),
             ("global-only", AssetSource::UserGlobal),
             ("shared-skill", AssetSource::UserGlobal),
         ]
@@ -182,6 +205,24 @@ fn skill_discovery_priority_metadata_merge_and_untrusted_isolation() {
         .unwrap();
     assert_eq!(claude_only.invocation, SkillInvocationMode::ManualOnly);
     assert!(trusted.skills.iter().any(|s| s.id == "agent-only"));
+    assert_eq!(
+        trusted
+            .skills
+            .iter()
+            .find(|s| s.id == "agents-vs-claude")
+            .unwrap()
+            .source_path,
+        ".agents/skills/agents-vs-claude/SKILL.md"
+    );
+    assert_eq!(
+        trusted
+            .skills
+            .iter()
+            .find(|s| s.id == "claude-vs-global")
+            .unwrap()
+            .source_path,
+        ".claude/skills/claude-vs-global/SKILL.md"
+    );
 }
 
 #[test]
@@ -230,6 +271,18 @@ fn skill_discovery_blocks_escapes_and_malformed_zach_yaml() {
         &cfg.join("skills/broken-zach/zach.yaml"),
         "restrictedTools: [unclosed",
     );
+    // 超出 256 KiB 的 zach.yaml 必须 fail-closed，防止截断丢失尾部安全收窄配置
+    write_file(
+        &cfg.join("skills/huge-zach/SKILL.md"),
+        "---\nname: huge-zach\ndescription: ok\n---\nSHOULD_NOT_LOAD",
+    );
+    write_file(
+        &cfg.join("skills/huge-zach/zach.yaml"),
+        &format!(
+            "displayName: Huge\n{}\nrestrictedTools: [read]\n",
+            "# padding\n".repeat(30_000)
+        ),
+    );
     // 同级目录下两个不同文件夹声明相同 id
     write_file(
         &cfg.join("skills/a-dup/SKILL.md"),
@@ -267,6 +320,14 @@ fn skill_discovery_blocks_escapes_and_malformed_zach_yaml() {
             && d.source_path.as_deref() == Some("skills/broken-zach/zach.yaml")
     }));
     assert!(report.diagnostics.iter().any(|d| {
+        d.kind == PromptDiagnosticKind::FileReadCapped
+            && d.source_path.as_deref() == Some("skills/huge-zach/zach.yaml")
+    }));
+    assert!(report.diagnostics.iter().any(|d| {
+        d.kind == PromptDiagnosticKind::FrontmatterParseError
+            && d.source_path.as_deref() == Some("skills/huge-zach/zach.yaml")
+    }));
+    assert!(report.diagnostics.iter().any(|d| {
         d.kind == PromptDiagnosticKind::SkillIdConflict
             && d.source_path.as_deref() == Some("skills/b-dup/SKILL.md")
     }));
@@ -279,7 +340,7 @@ fn l1_index_filters_required_tools_and_preserves_cache_prefix() {
 
     write_file(
         &cfg.join("presets/narrow.md"),
-        "---\nname: 窄技能预设\nallowedSkills:\n  - ready-skill\n  - missing-dep-skill\n---\nPreset body.",
+        "---\nname: 窄技能预设\nallowedTools:\n  - read\n  - grep\nallowedSkills:\n  - ready-skill\n  - missing-dep-skill\n---\nPreset body.",
     );
     write_file(
         &cfg.join("skills/ready-skill/SKILL.md"),
@@ -311,7 +372,7 @@ fn l1_index_filters_required_tools_and_preserves_cache_prefix() {
     let compiled_b = PromptCompiler::compile_with_skills(
         &input,
         &SkillCompileOptions {
-            available_tools: vec!["read".to_owned(), "grep".to_owned()],
+            available_tools: vec!["read".to_owned(), "grep".to_owned(), "exec".to_owned()],
             explicit_skills: vec!["ready-skill".to_owned(), "excluded-skill".to_owned()],
         },
     );
@@ -345,7 +406,9 @@ fn l1_index_filters_required_tools_and_preserves_cache_prefix() {
         Some("skills/missing-dep-skill/SKILL.md")
     );
 
-    // explicit_skills 仅进 L3 dynamic_tail，不改变 static_blocks、session_blocks 与 cache_key
+    // explicit_skills 仅进 L3 dynamic_tail，不改变 static_blocks、session_blocks 与 cache_key；
+    // 且 compiled_b 即使传入基线 exec 仍被预设 allowedTools 收窄，结果与 compiled_a 一致。
+    assert_eq!(compiled_b.skills.len(), 1);
     assert_eq!(
         compiled_a.system.static_blocks,
         compiled_b.system.static_blocks

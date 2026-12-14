@@ -95,6 +95,18 @@ impl PromptCompiler {
         );
 
         let (skills, hidden_skills) = if let Some(opts) = skill_opts {
+            let effective_tools: Vec<String> = match effective_preset
+                .as_ref()
+                .and_then(|preset| preset.allowed_tools.as_deref())
+            {
+                Some(allowed) => opts
+                    .available_tools
+                    .iter()
+                    .filter(|tool| allowed.iter().any(|a| a == *tool))
+                    .cloned()
+                    .collect(),
+                None => opts.available_tools.clone(),
+            };
             append_skill_index_block(
                 app_dir,
                 input.workspace_root.as_deref(),
@@ -102,7 +114,7 @@ impl PromptCompiler {
                 effective_preset
                     .as_ref()
                     .and_then(|preset| preset.allowed_skills.as_deref()),
-                &opts.available_tools,
+                &effective_tools,
                 &mut session_blocks,
                 &mut sources,
                 &mut breakdown,

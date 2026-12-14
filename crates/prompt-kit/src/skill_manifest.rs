@@ -291,7 +291,20 @@ pub(crate) fn load_optional_zach_yaml(
         );
         return None;
     }
+    let before_read = diags.len();
     let raw = read_bounded_utf8(&path, &zach_rel, diags)?;
+    if diags[before_read..]
+        .iter()
+        .any(|d| d.kind == PromptDiagnosticKind::FileReadCapped)
+    {
+        warn(
+            diags,
+            PromptDiagnosticKind::FrontmatterParseError,
+            format!("技能配置 `{zach_rel}` 超出 256 KiB 读取上限，安全起见已拒绝加载该技能"),
+            Some(zach_rel),
+        );
+        return None;
+    }
     if raw.trim().is_empty() {
         return Some(SkillExtensionsYaml::default());
     }
