@@ -19,7 +19,7 @@ use crate::types::{
     SkillDiscoveryReport, SkillInvocationMode, SkillMissingToolsInfo, SkillSpec,
 };
 
-const WORKSPACE_SKILL_DIRS: &[&str] = &[".zach/skills", ".agents/skills", ".claude/skills"];
+const WORKSPACE_SKILL_DIRS: &[&str] = &[".zach/skills", ".agents/skills"];
 const MAX_SKILL_ID_LEN: usize = 64;
 const WINDOWS_RESERVED_NAMES: &[&str] = &[
     "CON", "PRN", "AUX", "NUL", "COM1", "COM2", "COM3", "COM4", "COM5", "COM6", "COM7", "COM8",
@@ -62,7 +62,7 @@ pub fn discover_global_skills(app_config_dir: Option<&Path>) -> SkillDiscoveryRe
     discover_skills(app_config_dir, None, false)
 }
 
-/// 发现已信任工作区技能（`.zach/skills` > `.agents/skills` > `.claude/skills`）；未信任或未绑定直接返回空。
+/// 发现已信任工作区技能（`.zach/skills` > `.agents/skills`）；未信任或未绑定直接返回空。
 #[must_use]
 pub fn discover_workspace_skills(
     workspace_root: Option<&Path>,

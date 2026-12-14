@@ -98,7 +98,7 @@ fn skill_discovery_priority_metadata_merge_and_untrusted_isolation() {
         "displayName: 覆盖展示名\ninvocation: auto\nrestrictedTools:\n  - read\n",
     );
 
-    // 3. 工作区三级技能目录：.zach/skills > .agents/skills > .claude/skills > 全局
+    // 3. 工作区两级技能目录：.zach/skills > .agents/skills > 全局（不扫描 .claude/skills）
     write_file(
         &ws.join(".claude/skills/shared-skill/SKILL.md"),
         "---\nname: shared-skill\ndescription: Claude tier\n---\nCLAUDE_BODY",
@@ -113,24 +113,20 @@ fn skill_discovery_priority_metadata_merge_and_untrusted_isolation() {
     );
     write_file(
         &ws.join(".claude/skills/claude-only/SKILL.md"),
-        "---\nname: claude-only\ndescription: From claude dir\ndisable-model-invocation: true\n---\nCLAUDE_ONLY_BODY",
+        "---\nname: claude-only\ndescription: From claude dir\n---\nCLAUDE_ONLY_BODY",
     );
     write_file(
         &ws.join(".agents/skills/agent-only/SKILL.md"),
-        "---\nname: agent-only\ndescription: From agents dir\n---\nAGENT_ONLY_BODY",
+        "---\nname: agent-only\ndescription: From agents dir\ndisable-model-invocation: true\n---\nAGENT_ONLY_BODY",
     );
-    // 独立覆盖中低优先级顺序：.agents/skills > .claude/skills > user_global
+    // 独立覆盖中低优先级顺序：.agents/skills > user_global，且 .claude/skills 不覆盖全局
     write_file(
-        &cfg.join("skills/agents-vs-claude/SKILL.md"),
-        "---\nname: agents-vs-claude\ndescription: global\n---\nG",
-    );
-    write_file(
-        &ws.join(".claude/skills/agents-vs-claude/SKILL.md"),
-        "---\nname: agents-vs-claude\ndescription: claude\n---\nC",
+        &cfg.join("skills/agents-vs-global/SKILL.md"),
+        "---\nname: agents-vs-global\ndescription: global\n---\nG",
     );
     write_file(
-        &ws.join(".agents/skills/agents-vs-claude/SKILL.md"),
-        "---\nname: agents-vs-claude\ndescription: agents wins\n---\nA",
+        &ws.join(".agents/skills/agents-vs-global/SKILL.md"),
+        "---\nname: agents-vs-global\ndescription: agents wins\n---\nA",
     );
     write_file(
         &cfg.join("skills/claude-vs-global/SKILL.md"),
@@ -138,11 +134,11 @@ fn skill_discovery_priority_metadata_merge_and_untrusted_isolation() {
     );
     write_file(
         &ws.join(".claude/skills/claude-vs-global/SKILL.md"),
-        "---\nname: claude-vs-global\ndescription: claude wins\n---\nC",
+        "---\nname: claude-vs-global\ndescription: claude ignored\n---\nC",
     );
     // 同工作区内符号链接指向高优先级技能目录时应安全去重而不报错
     create_dir_link(
-        &ws.join(".claude/skills/shared-alias"),
+        &ws.join(".agents/skills/shared-alias"),
         &ws.join(".zach/skills/shared-skill"),
     );
 
@@ -165,7 +161,7 @@ fn skill_discovery_priority_metadata_merge_and_untrusted_isolation() {
             .map(|s| (s.id.as_str(), s.source.clone()))
             .collect::<Vec<_>>(),
         vec![
-            ("agents-vs-claude", AssetSource::UserGlobal),
+            ("agents-vs-global", AssetSource::UserGlobal),
             ("claude-vs-global", AssetSource::UserGlobal),
             ("global-only", AssetSource::UserGlobal),
             ("shared-skill", AssetSource::UserGlobal),
@@ -185,7 +181,7 @@ fn skill_discovery_priority_metadata_merge_and_untrusted_isolation() {
     assert_eq!(global_only.context_mode, SkillContextMode::Fork);
     assert!(!global_only.readonly);
 
-    // 已信任工作区：.zach/skills 覆盖 .agents/.claude 与全局同名技能
+    // 已信任工作区：.zach/skills 覆盖 .agents/skills 与全局同名技能，.claude/skills 不被发现
     let trusted = discover_skills(Some(&cfg), Some(&ws), true);
     assert!(trusted.diagnostics.is_empty(), "{:?}", trusted.diagnostics);
     let shared = trusted
@@ -198,30 +194,31 @@ fn skill_discovery_priority_metadata_merge_and_untrusted_isolation() {
     assert_eq!(shared.source_path, ".zach/skills/shared-skill/SKILL.md");
     assert!(shared.readonly);
 
-    let claude_only = trusted
+    assert!(trusted.skills.iter().all(|s| s.id != "claude-only"));
+    let agent_only = trusted
         .skills
         .iter()
-        .find(|s| s.id == "claude-only")
+        .find(|s| s.id == "agent-only")
         .unwrap();
-    assert_eq!(claude_only.invocation, SkillInvocationMode::ManualOnly);
-    assert!(trusted.skills.iter().any(|s| s.id == "agent-only"));
+    assert_eq!(agent_only.invocation, SkillInvocationMode::ManualOnly);
     assert_eq!(
         trusted
             .skills
             .iter()
-            .find(|s| s.id == "agents-vs-claude")
+            .find(|s| s.id == "agents-vs-global")
             .unwrap()
             .source_path,
-        ".agents/skills/agents-vs-claude/SKILL.md"
+        ".agents/skills/agents-vs-global/SKILL.md"
     );
+    let claude_vs_global = trusted
+        .skills
+        .iter()
+        .find(|s| s.id == "claude-vs-global")
+        .unwrap();
+    assert_eq!(claude_vs_global.source, AssetSource::UserGlobal);
     assert_eq!(
-        trusted
-            .skills
-            .iter()
-            .find(|s| s.id == "claude-vs-global")
-            .unwrap()
-            .source_path,
-        ".claude/skills/claude-vs-global/SKILL.md"
+        claude_vs_global.source_path,
+        "skills/claude-vs-global/SKILL.md"
     );
 }
 

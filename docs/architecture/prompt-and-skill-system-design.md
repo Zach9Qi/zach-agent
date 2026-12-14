@@ -5,7 +5,7 @@ updated: 2026-12-14
 
 # 统一提示词与技能（Prompt & Skill）体系设计方案
 
-结论：为 `zach-agent` 建立面向通用与研发双场景的「**5 正交原语 + 4 级作用域 + 确定性分段编译器 + 受控技能工具**」统一体系。底层以本地可读 Markdown/YAML 为单一真源并原生兼容 `agentskills.io`（`SKILL.md`）与 `AGENTS.md`/`CLAUDE.md`；首发默认走极简通用内核并仅内置 1 个「代码助手」预设，同时开放自定义任意领域预设；外部目录首次打开时一次性整体确认工作区信任，管理界面收口至设置页独立分类「指令与技能」并复用输入舱胶囊与 `/` 菜单。核心编排下沉至独立纯 Rust crate `crates/prompt-kit`（零 Tauri/DB/网络依赖），与既有 `context-manager`（ADR-0025）、`approval-policy`（ADR-0028）及规划中的 M2 `ts-plugin-host` 无冲突集成。
+结论：为 `zach-agent` 建立面向通用与研发双场景的「**5 正交原语 + 4 级作用域 + 确定性分段编译器 + 受控技能工具**」统一体系。底层以本地可读 Markdown/YAML 为单一真源并原生兼容 `agentskills.io`（`SKILL.md`）与 `AGENTS.md`；首发默认走极简通用内核并仅内置 1 个「代码助手」预设，同时开放自定义任意领域预设；外部目录首次打开时一次性整体确认工作区信任，管理界面收口至设置页独立分类「指令与技能」并复用输入舱胶囊与 `/` 菜单。核心编排下沉至独立纯 Rust crate `crates/prompt-kit`（零 Tauri/DB/网络依赖），与既有 `context-manager`（ADR-0025）、`approval-policy`（ADR-0028）及规划中的 M2 `ts-plugin-host` 无冲突集成。
 
 行业背景与主流 Agent 对比见 [主流 Agent 提示词管理与 Skill 加载体系调研](../archive/2026-12-prompt-and-skill-ecosystem-research.md)。
 
@@ -41,7 +41,7 @@ updated: 2026-12-14
    - 用户全局 Rules（`rules/*.md`）、全局 Skills（`skills/<id>/SKILL.md`）与快捷 Templates（`templates/*.md`）。
 3. **L2 空间层（Optional Space：工作区目录 / 未来知识库）**：
    - 未绑定 `workspace_root` 时，L2 自动为空（零路径假设），平滑服务纯通用问答、研究写作与外部插件任务；
-   - 绑定本地目录且**该工作区已获整体信任**时，自动加载项目指令（`.zach/rules/*.md`、兼容 `AGENTS.md` / `CLAUDE.md`）与局部技能（`.zach/skills/`、兼容 `.agents/skills/` / `.claude/skills/`）；
+   - 绑定本地目录且**该工作区已获整体信任**时，自动加载项目指令（`.zach/rules/*.md`、通用 `AGENTS.md`）与局部技能（`.zach/skills/`、通用 `.agents/skills/`）；
    - 未来 M3 知识库挂载后，每个知识库作为独立 Space 复用同一 `SpaceContext` 抽象。
 4. **L3 会话运行态层（Turn Dynamic）**：当前权限模式、绑定状态、日期（仅精确到 `YYYY-MM-DD`，不放分钟/秒破坏缓存）、本会话已激活 Skills、条件触发 Rules 与用户本轮 `/skill:<name>` 点名。
 

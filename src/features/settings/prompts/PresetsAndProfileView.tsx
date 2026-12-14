@@ -130,8 +130,8 @@ export function PresetsAndProfileView({ controller }: PresetsAndProfileViewProps
           />
           <SettingsRow
             kind="action"
-            label="加载外部项目指令（AGENTS.md / CLAUDE.md）"
-            description="仅在受信任的工作区根目录生效，关闭后不读取外部协定文件。"
+            label="加载外部项目指令（AGENTS.md）"
+            description="仅在受信任的工作区根目录生效，关闭后不读取根目录 AGENTS.md。"
             control={(ids) => (
               <Switch
                 {...ids}

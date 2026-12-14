@@ -60,7 +60,7 @@ fn untrusted_or_unbound_workspace_never_loads_workspace_rules() {
     assert!(!text_no_ext.contains("SECRET_AGENTS_MD"));
     assert!(!text_no_ext.contains("SECRET_CLAUDE_MD"));
 
-    // 4. 已信任且开启 external_instructions_enabled 时完整加载
+    // 4. 已信任且开启 external_instructions_enabled 时加载 .zach/rules/*.md 与 AGENTS.md，不加载 CLAUDE.md
     let trusted_with_ext = PromptCompiler::compile(&CompilePromptInput {
         app_config_dir: Some(config_dir),
         workspace_root: Some(ws),
@@ -72,7 +72,7 @@ fn untrusted_or_unbound_workspace_never_loads_workspace_rules() {
     let text_ext = trusted_with_ext.system.flatten_text();
     assert!(text_ext.contains("SECRET_ZACH_RULE"));
     assert!(text_ext.contains("SECRET_AGENTS_MD"));
-    assert!(text_ext.contains("SECRET_CLAUDE_MD"));
+    assert!(!text_ext.contains("SECRET_CLAUDE_MD"));
 }
 
 #[test]
@@ -90,7 +90,7 @@ fn symlink_escape_is_blocked_and_oom_cap_truncates_safely() {
     // 越界目录联接/软链与悬空链接均必须触发 path_escape_blocked（三平台无需特权稳定覆盖）
     create_dir_link(&ws.join("AGENTS.md"), &outside);
     create_dir_link(&config_dir.join("rules/evil.md"), &outside);
-    create_dangling_link(&ws.join("CLAUDE.md"), &scratch);
+    create_dangling_link(&ws.join(".zach/rules/dangling.md"), &scratch);
 
     // 若当前平台允许文件符号链接，再额外覆盖文件级软链逃逸
     let file_link_path = ws.join(".zach/rules/evil_file.md");
@@ -126,7 +126,10 @@ fn symlink_escape_is_blocked_and_oom_cap_truncates_safely() {
         escaped_paths.contains(&"rules/evil.md"),
         "{escaped_paths:?}"
     );
-    assert!(escaped_paths.contains(&"CLAUDE.md"), "{escaped_paths:?}");
+    assert!(
+        escaped_paths.contains(&".zach/rules/dangling.md"),
+        "{escaped_paths:?}"
+    );
     if tested_file_link {
         assert!(
             escaped_paths.contains(&".zach/rules/evil_file.md"),
@@ -149,28 +152,35 @@ fn symlink_escape_is_blocked_and_oom_cap_truncates_safely() {
 }
 
 #[test]
-fn canonical_path_deduplication_prevents_double_injection_for_agents_and_claude_links() {
+fn canonical_path_deduplication_prevents_double_injection_for_linked_rules() {
     let tmp = TempDir::new().expect("创建临时目录失败");
     let ws = tmp.path().join("ws");
     let agents_path = ws.join("AGENTS.md");
-    let claude_path = ws.join("CLAUDE.md");
+    let alias_path = ws.join(".zach/rules/alias.md");
     write_file(&agents_path, "UNIQUE_SHARED_INSTRUCTION_MARKER");
 
-    if try_create_file_link(&claude_path, &agents_path) {
+    if try_create_file_link(&alias_path, &agents_path) {
         let report = discover_workspace_rules(Some(&ws), true, true);
         assert_eq!(report.rules.len(), 1, "{:?}", report.rules);
-        assert_eq!(report.rules[0].source_path, "AGENTS.md");
+        assert_eq!(report.rules[0].source_path, ".zach/rules/alias.md");
     } else {
-        // 无文件软链特权的 Windows 上：验证目录联接路径规范化，并通过同真实路径去重加载覆盖 AGENTS.md/CLAUDE.md 去重路径
-        create_dir_link(&ws.join(".zach").join("rules"), &ws.join("real_rules"));
-        write_file(&ws.join("real_rules").join("shared.md"), "SHARED_DIR_RULE");
-        let report = discover_workspace_rules(Some(&ws), true, false);
+        // 无文件软链特权的 Windows 上：验证目录联接路径规范化，并通过同真实路径去重加载覆盖工作区规则与 AGENTS.md 去重路径
+        let ws_junction = tmp.path().join("ws_junction");
+        create_dir_link(
+            &ws_junction.join(".zach").join("rules"),
+            &ws_junction.join("real_rules"),
+        );
+        write_file(
+            &ws_junction.join("real_rules").join("shared.md"),
+            "SHARED_DIR_RULE",
+        );
+        let report = discover_workspace_rules(Some(&ws_junction), true, false);
         assert_eq!(report.rules.len(), 1);
 
         let mut seen = std::collections::HashSet::new();
         let mut diags = Vec::new();
         let first = crate::discovery::load_rule_file(
-            "AGENTS.md".to_owned(),
+            ".zach/rules/alias.md".to_owned(),
             &agents_path,
             AssetSource::Workspace,
             &mut seen,
@@ -178,7 +188,7 @@ fn canonical_path_deduplication_prevents_double_injection_for_agents_and_claude_
             &mut diags,
         );
         let second = crate::discovery::load_rule_file(
-            "CLAUDE.md".to_owned(),
+            "AGENTS.md".to_owned(),
             &agents_path,
             AssetSource::Workspace,
             &mut seen,
