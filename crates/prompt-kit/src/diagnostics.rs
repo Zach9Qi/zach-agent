@@ -23,6 +23,8 @@ pub enum PromptDiagnosticKind {
     ProfileTruncated,
     FrontmatterParseError,
     AssetReadError,
+    SkillMissingTools,
+    SkillIdConflict,
 }
 
 impl PromptDiagnosticKind {
@@ -38,6 +40,8 @@ impl PromptDiagnosticKind {
             Self::ProfileTruncated => "profile_truncated",
             Self::FrontmatterParseError => "frontmatter_parse_error",
             Self::AssetReadError => "asset_read_error",
+            Self::SkillMissingTools => "skill_missing_tools",
+            Self::SkillIdConflict => "skill_id_conflict",
         }
     }
 }

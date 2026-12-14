@@ -220,4 +220,86 @@ pub struct CompiledPrompt {
     pub breakdown: EffectivePromptBreakdown,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub diagnostics: Vec<PromptDiagnostic>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub skills: Vec<SkillSpec>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub hidden_skills: Vec<SkillMissingToolsInfo>,
+}
+
+/// 技能触发方式：`Auto` 允许模型按索引自动加载；`ManualOnly` 须由用户 `/skill:<id>` 显式指定。
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SkillInvocationMode {
+    #[default]
+    Auto,
+    #[serde(alias = "manual-only", alias = "manualOnly")]
+    ManualOnly,
+}
+
+/// 技能执行上下文模式（P4 预留 `Fork` 子 Agent 委托）。
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SkillContextMode {
+    #[default]
+    Inline,
+    Fork,
+}
+
+/// 已发现并经信任与路径安全校验的技能元数据规格（L1 索引与运行时授权快照）。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SkillSpec {
+    pub id: String,
+    pub name: String,
+    pub display_name: String,
+    pub description: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub compatibility: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub icon: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub domains: Vec<String>,
+    #[serde(default)]
+    pub invocation: SkillInvocationMode,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub required_tools: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub restricted_tools: Option<Vec<String>>,
+    #[serde(default)]
+    pub context_mode: SkillContextMode,
+    pub source: AssetSource,
+    pub readonly: bool,
+    pub source_path: String,
+    #[serde(skip)]
+    pub canonical_dir: PathBuf,
+}
+
+/// 技能发现报告（按优先级合并去重并按 `id` 字典序排列）。
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct SkillDiscoveryReport {
+    pub skills: Vec<SkillSpec>,
+    pub diagnostics: Vec<PromptDiagnostic>,
+}
+
+/// 因缺失 `requiredTools` 而被当前会话隐藏的技能记录。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SkillMissingToolsInfo {
+    pub skill_id: String,
+    pub display_name: String,
+    pub missing_tools: Vec<String>,
+    pub source_path: String,
+}
+
+/// 经预设 `allowedSkills` 与 `requiredTools` 过滤后的技能结果。
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct FilteredSkills {
+    pub available: Vec<SkillSpec>,
+    pub hidden_missing_tools: Vec<SkillMissingToolsInfo>,
+    pub diagnostics: Vec<PromptDiagnostic>,
+}
+
+/// 附加技能编译上下文（供 `PromptCompiler::compile_with_skills` 使用）。
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct SkillCompileOptions {
+    pub available_tools: Vec<String>,
+    pub explicit_skills: Vec<String>,
 }
