@@ -320,4 +320,92 @@ describe("App 桌面工作台：右侧终端联动与弹窗快捷键收敛", () 
     await user.click(screen.getByRole("button", { name: "返回对话" }));
     expect(screen.getByRole("button", { name: "模型配置：claude-opus-4-1 · 极高" })).toBeVisible();
   });
+
+  it("外部目录首次信任弹窗加载态防误弹、默焦暂不信任、跨设置页串行一致与已决目录不重复弹窗", async () => {
+    const user = userEvent.setup({ delay: null });
+    setWindowWidth(1280);
+    const harness = setupDesktopMock({
+      platform: "windows",
+      apiKeyConfigured: true,
+      deferSecurityPolicy: true,
+    });
+    render(<App />);
+    await screen.findByRole("heading", { level: 1, name: "开始新对话" });
+
+    // 1. securityPolicy 尚未加载完成（null）时绑定目录，绝不误判为未决并弹出信任确认框。
+    harness.dialogPaths.push("C:\\Users\\demo\\loading-dir");
+    await user.click(screen.getByRole("button", { name: "绑定会话工作区" }));
+    await user.click(screen.getByRole("button", { name: "打开文件夹..." }));
+    expect(screen.getByRole("button", { name: "当前工作区：C:\\Users\\demo\\loading-dir" })).toBeVisible();
+    expect(screen.queryByRole("dialog", { name: "是否信任此工作区内容？" })).toBeNull();
+
+    // 2. securityPolicy 加载完成后再绑定未决目录：弹出一次 Dialog，默焦「暂不信任」；确认「信任此工作区」后立即切设置改默认模式。
+    await act(async () => {
+      harness.resolveDeferredSecurityPolicy?.();
+      await Promise.resolve();
+    });
+    harness.dialogPaths.push("C:\\Users\\demo\\ext-repo");
+    await user.click(screen.getByRole("button", { name: "当前工作区：C:\\Users\\demo\\loading-dir" }));
+    await user.click(screen.getByRole("button", { name: "打开文件夹..." }));
+
+    const trustDialog = await screen.findByRole("dialog", { name: "是否信任此工作区内容？" });
+    expect(within(trustDialog).getByRole("button", { name: "暂不信任" })).toHaveFocus();
+
+    harness.deferNextContentTrust = true;
+    await user.click(within(trustDialog).getByRole("button", { name: "信任此工作区" }));
+
+    // 完成异步写入后立即切往设置页并修改默认模式，验证不以旧快照覆盖刚写入的 contentTrust。
+    await act(async () => {
+      harness.resolveDeferredContentTrust?.();
+      await Promise.resolve();
+    });
+    await waitFor(() => {
+      expect(screen.queryByRole("dialog", { name: "是否信任此工作区内容？" })).toBeNull();
+    });
+
+    await user.click(screen.getByRole("button", { name: "设置" }));
+    await user.click(await screen.findByRole("tab", { name: "安全与权限" }));
+    const modeGroup = screen.getByRole("radiogroup", { name: "新会话默认权限模式" });
+    await user.click(within(modeGroup).getByRole("radio", { name: "仅查看" }));
+
+    const trustRegion = await screen.findByRole("region", { name: "C:\\Users\\demo\\ext-repo" });
+    expect(within(trustRegion).getByText("已信任")).toBeVisible();
+    expect(within(modeGroup).getByRole("radio", { name: "仅查看" })).toHaveAttribute(
+      "aria-checked",
+      "true",
+    );
+
+    // 3. 返回对话后新建会话并再次选择同一目录（含大小写/斜杠等价路径），绝不重复弹窗。
+    await user.click(screen.getByRole("button", { name: "返回对话" }));
+    await user.click(screen.getByRole("button", { name: "新建会话" }));
+    harness.dialogPaths.push("c:/users/demo/ext-repo/");
+    await user.click(screen.getByRole("button", { name: "绑定会话工作区" }));
+    await user.click(screen.getByRole("button", { name: "打开文件夹..." }));
+    expect(screen.getByRole("button", { name: "当前工作区：c:/users/demo/ext-repo/" })).toBeVisible();
+    expect(screen.queryByRole("dialog", { name: "是否信任此工作区内容？" })).toBeNull();
+
+    // 4. 在工作区胶囊切换信任并挂起写入，立即切设置页修改默认模式：验证串行排队不互相覆盖。
+    const savesBeforeToggle = harness.savePolicyInputs.length;
+    await user.click(screen.getByRole("button", { name: "当前工作区：c:/users/demo/ext-repo/" }));
+    harness.deferNextContentTrust = true;
+    await user.click(screen.getByRole("switch", { name: "信任工作区内容：ext-repo" }));
+    await user.click(screen.getByRole("button", { name: "设置" }));
+    await user.click(await screen.findByRole("tab", { name: "安全与权限" }));
+    await user.click(
+      within(screen.getByRole("radiogroup", { name: "新会话默认权限模式" })).getByRole("radio", {
+        name: "完全自主",
+      }),
+    );
+    expect(harness.savePolicyInputs).toHaveLength(savesBeforeToggle);
+
+    await act(async () => {
+      harness.resolveDeferredContentTrust?.();
+      await Promise.resolve();
+    });
+    await waitFor(() => {
+      expect(harness.savePolicyInputs).toHaveLength(savesBeforeToggle + 1);
+    });
+    const normalizedRegion = await screen.findByRole("region", { name: "c:/users/demo/ext-repo/" });
+    expect(within(normalizedRegion).getByText("暂不信任")).toBeVisible();
+  });
 });

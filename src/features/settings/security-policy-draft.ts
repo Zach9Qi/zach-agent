@@ -1,6 +1,12 @@
 import type { SegmentedOption } from "@/lib/ui/segmented-control";
+import { areWorkspacePathsEquivalent } from "@/lib/workspace-path";
 import type { ApprovalMode, PathAccessKind } from "@/types/ipc-common";
-import type { RevokeWorkspaceTrustInput, SaveSecurityPolicyInput } from "@/types/ipc-policy";
+import type {
+  RevokeWorkspaceTrustInput,
+  SaveSecurityPolicyInput,
+  SetWorkspaceContentTrustInput,
+  WorkspaceTrustEntryDto,
+} from "@/types/ipc-policy";
 import type { TerminalShellKind } from "@/types/ipc-terminal";
 
 export const DEFAULT_APPROVAL_MODE: ApprovalMode = "auto_edit";
@@ -16,7 +22,8 @@ export type SecurityPolicyMutation =
   | { kind: "add_path"; pattern: string }
   | { kind: "remove_path"; pattern: string }
   | { kind: "reset_paths"; defaultPaths: readonly string[] }
-  | { kind: "revoke_trust"; input: RevokeWorkspaceTrustInput };
+  | { kind: "revoke_trust"; input: RevokeWorkspaceTrustInput }
+  | { kind: "set_content_trust"; input: SetWorkspaceContentTrustInput };
 
 export function applyPolicyMutation(
   base: SaveSecurityPolicyInput,
@@ -36,6 +43,7 @@ export function applyPolicyMutation(
     case "reset_paths":
       return { ...base, protectedPaths: [...mutation.defaultPaths] };
     case "revoke_trust":
+    case "set_content_trust":
       return base;
   }
 }
@@ -47,6 +55,42 @@ export function foldPolicyMutations(
   let current = base;
   for (const mutation of mutations) {
     current = applyPolicyMutation(current, mutation);
+  }
+  return current;
+}
+
+function applyWorkspaceTrustMutation(
+  base: Readonly<Record<string, WorkspaceTrustEntryDto>>,
+  mutation: SecurityPolicyMutation,
+): Record<string, WorkspaceTrustEntryDto> {
+  if (mutation.kind !== "set_content_trust") {
+    return { ...base };
+  }
+  const rawRoot = mutation.input.workspaceRoot.trim();
+  if (!rawRoot) return { ...base };
+  const matchedKey = Object.keys(base).find((key) => areWorkspacePathsEquivalent(key, rawRoot));
+  const targetKey = matchedKey ?? rawRoot;
+  const existing = base[targetKey] ?? {
+    commandPrefixes: [],
+    extraDirs: [],
+    allowedTools: [],
+  };
+  return {
+    ...base,
+    [targetKey]: {
+      ...existing,
+      contentTrust: mutation.input.decision,
+    },
+  };
+}
+
+export function foldWorkspaceTrustMutations(
+  base: Readonly<Record<string, WorkspaceTrustEntryDto>>,
+  mutations: readonly SecurityPolicyMutation[],
+): Record<string, WorkspaceTrustEntryDto> {
+  let current: Record<string, WorkspaceTrustEntryDto> = { ...base };
+  for (const mutation of mutations) {
+    current = applyWorkspaceTrustMutation(current, mutation);
   }
   return current;
 }

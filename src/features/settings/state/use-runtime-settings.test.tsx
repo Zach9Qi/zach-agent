@@ -69,6 +69,7 @@ const deleteProviderProfileMock = vi.fn();
 const refreshProviderModelsMock = vi.fn();
 const saveSecurityPolicyMock = vi.fn();
 const revokeWorkspaceTrustMock = vi.fn();
+const setWorkspaceContentTrustMock = vi.fn();
 const setTerminalShellMock = vi.fn();
 const setDefaultModelPolicyMock = vi.fn();
 const setDefaultReasoningEffortMock = vi.fn();
@@ -83,6 +84,7 @@ vi.mock("@/services/settings", () => ({
   refreshProviderModels: (input: unknown) => refreshProviderModelsMock(input),
   saveSecurityPolicy: (input: unknown) => saveSecurityPolicyMock(input),
   revokeWorkspaceTrust: (input: unknown) => revokeWorkspaceTrustMock(input),
+  setWorkspaceContentTrust: (input: unknown) => setWorkspaceContentTrustMock(input),
   setTerminalShell: (input: unknown) => setTerminalShellMock(input),
   setDefaultModelPolicy: (input: unknown) => setDefaultModelPolicyMock(input),
   setDefaultReasoningEffort: (input: unknown) => setDefaultReasoningEffortMock(input),
@@ -273,5 +275,98 @@ describe("useRuntimeSettings 纪元并发与序列号防覆盖守卫", () => {
       expect(await staleEffortPromise).toBeUndefined();
     });
     expect(result.current.settingsRuntime.status?.defaultReasoningEffort).toBe("high");
+  });
+
+  it("跨工作区与设置页串行化：setWorkspaceContentTrust、saveSecurityPolicy 与 refreshSecurityPolicy 严格排队且不以旧快照覆盖新信任态", async () => {
+    const basePolicy = makePolicy();
+    getRuntimeStatusMock.mockResolvedValue(makeStatus());
+    getSecurityPolicyMock.mockResolvedValueOnce(basePolicy);
+    getTerminalShellsMock.mockResolvedValue(makeShells());
+
+    const { result } = renderHook(() => useRuntimeSettings({ isDesktop: true, onApiKeyReady: vi.fn() }));
+    await act(async () => {
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+
+    // 1. 聊天工作区发起 setWorkspaceContentTrust（挂起未返回），随后立刻切入设置页触发 refreshSecurityPolicy 与 saveSecurityPolicy。
+    const trustDeferred = deferred<SecurityPolicyDto>();
+    const saveDeferred = deferred<SecurityPolicyDto>();
+    const refreshedPolicy: SecurityPolicyDto = {
+      ...basePolicy,
+      workspaceTrust: {
+        "/repo/ext": { commandPrefixes: [], extraDirs: [], allowedTools: [], contentTrust: "trusted" },
+      },
+    };
+    const savedPolicy: SecurityPolicyDto = {
+      ...refreshedPolicy,
+      defaultMode: "read_only",
+    };
+
+    setWorkspaceContentTrustMock.mockReturnValueOnce(trustDeferred.promise);
+    getSecurityPolicyMock.mockResolvedValueOnce(refreshedPolicy);
+    saveSecurityPolicyMock.mockReturnValueOnce(saveDeferred.promise);
+
+    let trustPromise!: Promise<SecurityPolicyDto>;
+    let savePromise!: Promise<void>;
+    act(() => {
+      trustPromise = result.current.handleSetWorkspaceContentTrust({
+        workspaceRoot: "/repo/ext",
+        decision: "trusted",
+      });
+      result.current.refreshSecurityPolicy();
+      savePromise = result.current.settingsSecurity.onSavePolicy({
+        defaultMode: "read_only",
+        protectedPaths: basePolicy.protectedPaths,
+      });
+    });
+
+    // 在 setWorkspaceContentTrust 尚未返回前，后续 refresh 与 save 均不得提前发出。
+    expect(setWorkspaceContentTrustMock).toHaveBeenCalledTimes(1);
+    expect(getSecurityPolicyMock).toHaveBeenCalledTimes(1);
+    expect(saveSecurityPolicyMock).toHaveBeenCalledTimes(0);
+
+    await act(async () => {
+      trustDeferred.resolve(refreshedPolicy);
+      await trustPromise;
+    });
+    expect(result.current.securityPolicy?.workspaceTrust["/repo/ext"]?.contentTrust).toBe("trusted");
+
+    await act(async () => {
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(getSecurityPolicyMock).toHaveBeenCalledTimes(2);
+    expect(saveSecurityPolicyMock).toHaveBeenCalledTimes(1);
+
+    await act(async () => {
+      saveDeferred.resolve(savedPolicy);
+      await savePromise;
+    });
+
+    expect(result.current.securityPolicy).toEqual(savedPolicy);
+
+    // 2. 前序写操作失败不阻塞后续安全策略写入。
+    setWorkspaceContentTrustMock.mockRejectedValueOnce(new Error("trust write failed"));
+    const afterFailureSaved: SecurityPolicyDto = {
+      ...savedPolicy,
+      defaultMode: "full_auto",
+    };
+    saveSecurityPolicyMock.mockResolvedValueOnce(afterFailureSaved);
+
+    await act(async () => {
+      await expect(
+        result.current.handleSetWorkspaceContentTrust({
+          workspaceRoot: "/repo/ext",
+          decision: "untrusted",
+        }),
+      ).rejects.toThrow("trust write failed");
+      await result.current.settingsSecurity.onSavePolicy({
+        defaultMode: "full_auto",
+        protectedPaths: basePolicy.protectedPaths,
+      });
+    });
+    expect(result.current.securityPolicy?.defaultMode).toBe("full_auto");
+    expect(result.current.securityPolicy?.workspaceTrust["/repo/ext"]?.contentTrust).toBe("trusted");
   });
 });

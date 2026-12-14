@@ -2,13 +2,22 @@ import Check from "~icons/lucide/check";
 import ChevronDown from "~icons/lucide/chevron-down";
 import Folder from "~icons/lucide/folder";
 import FolderOpen from "~icons/lucide/folder-open";
+import ShieldCheck from "~icons/lucide/shield-check";
 import X from "~icons/lucide/x";
-import { useId, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from "react";
 
 import { Button } from "@/lib/ui/button";
+import { Switch } from "@/lib/ui/switch";
 import { useDismissibleLayer } from "@/lib/ui/use-dismissible-layer";
 import { workspaceBasename } from "@/lib/workspace-path";
+import { normalizeIpcError } from "@/services/chat";
+import { formatContentTrustLabel, resolveWorkspaceContentTrust } from "@/shared/workspace-trust";
 import type { IpcError } from "@/types/ipc-common";
+import type {
+  SecurityPolicyDto,
+  SetWorkspaceContentTrustInput,
+  WorkspaceContentTrust,
+} from "@/types/ipc-policy";
 
 import {
   computeAvailablePopoverHeightAbove,
@@ -24,10 +33,14 @@ export interface WorkspacePickerProps {
   disabled: boolean;
   saving: boolean;
   error: IpcError | null;
+  securityPolicy?: SecurityPolicyDto | null;
   onPickDirectory: () => Promise<boolean>;
   onSelectWorkspace?: (path: string) => Promise<boolean>;
   onClearWorkspace: () => Promise<boolean>;
   onClearError: () => void;
+  onSetContentTrust?: (
+    input: SetWorkspaceContentTrustInput,
+  ) => Promise<SecurityPolicyDto> | Promise<void>;
 }
 
 const MAX_WORKSPACE_POPOVER_HEIGHT = 360;
@@ -46,17 +59,33 @@ function WorkspacePickerContent({
   disabled,
   saving,
   error,
+  securityPolicy,
   onPickDirectory,
   onSelectWorkspace,
   onClearWorkspace,
   onClearError,
+  onSetContentTrust,
 }: WorkspacePickerContentProps) {
   const [open, setOpen] = useState(false);
+  const [trustSaving, setTrustSaving] = useState(false);
+  const [trustError, setTrustError] = useState<IpcError | null>(null);
+  const [optimisticTrust, setOptimisticTrust] = useState<{
+    root: string;
+    decision: WorkspaceContentTrust;
+  } | null>(null);
   const containerRef = useRef<HTMLDivElement>(null);
   const triggerRef = useRef<HTMLButtonElement>(null);
   const dialogRef = useRef<HTMLDivElement>(null);
+  const mountedRef = useRef(true);
   const dialogId = useId();
   const titleId = useId();
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
 
   const effectiveOpen = open && !suppressed;
 
@@ -114,9 +143,38 @@ function WorkspacePickerContent({
       const next = !prev;
       if (next) {
         onClearError();
+        setTrustError(null);
       }
       return next;
     });
+  }
+
+  async function handleToggleContentTrust(nextDecision: WorkspaceContentTrust) {
+    if (
+      !isDesktop ||
+      disabled ||
+      saving ||
+      trustSaving ||
+      workspaceRoot === null ||
+      !onSetContentTrust
+    ) {
+      return;
+    }
+    setTrustSaving(true);
+    setTrustError(null);
+    setOptimisticTrust({ root: workspaceRoot, decision: nextDecision });
+    try {
+      await onSetContentTrust({ workspaceRoot, decision: nextDecision });
+    } catch (err: unknown) {
+      if (mountedRef.current) {
+        setTrustError(normalizeIpcError(err));
+      }
+    } finally {
+      if (mountedRef.current) {
+        setOptimisticTrust(null);
+        setTrustSaving(false);
+      }
+    }
   }
 
   async function handlePickNative() {
@@ -157,6 +215,22 @@ function WorkspacePickerContent({
     : isDesktop
       ? "无工作区"
       : "工作区不可用";
+
+  const contentTrustStatus = resolveWorkspaceContentTrust(securityPolicy, workspaceRoot);
+  const activeOptimisticDecision =
+    optimisticTrust && workspaceRoot !== null && optimisticTrust.root === workspaceRoot
+      ? optimisticTrust.decision
+      : undefined;
+  const resolvedDecision: WorkspaceContentTrust | undefined =
+    activeOptimisticDecision ??
+    (contentTrustStatus.status === "trusted"
+      ? "trusted"
+      : contentTrustStatus.status === "untrusted"
+        ? "untrusted"
+        : undefined);
+  const showContentTrustSection =
+    isDesktop && workspaceRoot !== null && securityPolicy !== undefined && onSetContentTrust !== undefined;
+  const contentTrustBusy = saving || trustSaving;
 
   return (
     <div ref={containerRef} className="relative min-w-0 max-w-[200px]">
@@ -297,6 +371,52 @@ function WorkspacePickerContent({
                   className="mt-1.5 rounded-sm bg-danger-soft px-2.5 py-1.5 break-words text-meta text-danger"
                 >
                   {error.message}
+                </div>
+              )}
+
+              {showContentTrustSection && workspaceRoot !== null && (
+                <div className="mt-1.5 border-t border-hairline px-1.5 pt-2 pb-1">
+                  <div className="flex items-center justify-between gap-2">
+                    <div className="flex min-w-0 flex-1 items-center gap-2">
+                      <ShieldCheck
+                        size={14}
+                        strokeWidth={1.6}
+                        aria-hidden
+                        className={
+                          resolvedDecision === "trusted"
+                            ? "shrink-0 text-accent"
+                            : "shrink-0 text-fg-secondary"
+                        }
+                      />
+                      <div className="min-w-0 flex-1">
+                        <div className="truncate text-ui text-fg">信任工作区内容</div>
+                        <div className="text-meta text-fg-secondary">
+                          {contentTrustStatus.status === "loading" && !activeOptimisticDecision
+                            ? "正在读取状态…"
+                            : formatContentTrustLabel(resolvedDecision)}
+                        </div>
+                      </div>
+                    </div>
+                    <Switch
+                      checked={resolvedDecision === "trusted"}
+                      disabled={
+                        contentTrustBusy ||
+                        (contentTrustStatus.status === "loading" && !activeOptimisticDecision)
+                      }
+                      aria-label={`信任工作区内容：${workspaceBasename(workspaceRoot)}`}
+                      onCheckedChange={(checked) =>
+                        void handleToggleContentTrust(checked ? "trusted" : "untrusted")
+                      }
+                    />
+                  </div>
+                  {trustError && (
+                    <div
+                      role="alert"
+                      className="mt-1.5 rounded-sm bg-danger-soft px-2.5 py-1.5 break-words text-meta text-danger"
+                    >
+                      {trustError.message}
+                    </div>
+                  )}
                 </div>
               )}
 

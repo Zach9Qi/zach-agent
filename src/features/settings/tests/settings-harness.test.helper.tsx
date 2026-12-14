@@ -9,6 +9,7 @@ import type {
   RevokeWorkspaceTrustInput,
   SaveSecurityPolicyInput,
   SecurityPolicyDto,
+  SetWorkspaceContentTrustInput,
 } from "@/types/ipc-policy";
 import type {
   ProviderPresetDto,
@@ -259,6 +260,9 @@ export interface RenderSettingsOverrides {
   ) => Promise<TerminalShellsDto | undefined>;
   onSaveSecurityPolicy?: (input: SaveSecurityPolicyInput) => Promise<void>;
   onRevokeWorkspaceTrust?: (input: RevokeWorkspaceTrustInput) => Promise<SecurityPolicyDto>;
+  onSetWorkspaceContentTrust?: (
+    input: SetWorkspaceContentTrustInput,
+  ) => Promise<SecurityPolicyDto>;
   aboutSlot?: ReactNode;
 }
 
@@ -347,6 +351,9 @@ export function buildSettingsProps(overrides?: RenderSettingsOverrides): {
     ) => Promise<TerminalShellsDto | undefined>;
     onSaveSecurityPolicy: (input: SaveSecurityPolicyInput) => Promise<void>;
     onRevokeWorkspaceTrust: (input: RevokeWorkspaceTrustInput) => Promise<SecurityPolicyDto>;
+    onSetWorkspaceContentTrust: (
+      input: SetWorkspaceContentTrustInput,
+    ) => Promise<SecurityPolicyDto>;
     onBack: () => void;
   };
 } {
@@ -440,6 +447,23 @@ export function buildSettingsProps(overrides?: RenderSettingsOverrides): {
     vi.fn(async (input: RevokeWorkspaceTrustInput): Promise<SecurityPolicyDto> => {
       return applyMockWorkspaceTrustRevoke(initialPolicy ?? basePolicy, input);
     });
+  const onSetWorkspaceContentTrust =
+    overrides?.onSetWorkspaceContentTrust ??
+    vi.fn(async (input: SetWorkspaceContentTrustInput): Promise<SecurityPolicyDto> => {
+      const base = initialPolicy ?? basePolicy;
+      const existing = base.workspaceTrust[input.workspaceRoot] ?? {
+        commandPrefixes: [],
+        extraDirs: [],
+        allowedTools: [],
+      };
+      return {
+        ...base,
+        workspaceTrust: {
+          ...base.workspaceTrust,
+          [input.workspaceRoot]: { ...existing, contentTrust: input.decision },
+        },
+      };
+    });
   const onBack = overrides?.onBack ?? vi.fn();
 
   const props: SettingsViewProps = {
@@ -474,6 +498,7 @@ export function buildSettingsProps(overrides?: RenderSettingsOverrides): {
       error: overrides?.securityPolicyError ?? null,
       onSavePolicy: onSaveSecurityPolicy,
       onRevokeWorkspaceTrust,
+      onSetWorkspaceContentTrust,
     },
     terminal: {
       shells: initialShells,
@@ -500,6 +525,7 @@ export function buildSettingsProps(overrides?: RenderSettingsOverrides): {
       onSetTerminalShell,
       onSaveSecurityPolicy,
       onRevokeWorkspaceTrust,
+      onSetWorkspaceContentTrust,
       onBack,
     },
   };
