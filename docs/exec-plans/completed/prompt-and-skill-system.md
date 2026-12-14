@@ -72,7 +72,7 @@ updated: 2026-12-14
 ## 决策日志
 
 - 2026-12-14：基于已合入的 `docs/architecture/prompt-and-skill-system-design.md`（PR #275）起草 ADR-0032 并拆立 `T-149`～`T-162`（14 任务 / 9 波次 / 5 处双轨并行）：将 `crates/prompt-kit` 与 `agent-runtime`/IPC 拆成独立 PR 以确保每批生产代码 `<= 800` 行；将 `src-tauri/src/commands.rs` 在 `T-150` 前置拆分为 `commands/` 子模块防越 650 行上限；将 P3 管理端收口为 6 个强类型粗粒度命令并把设置页 4 子视图拆为 `T-161` + `T-162` 两批防超行；在 Wave 4 后设置 P1 最小可运行垂直切片人类实测门。
-- 2026-12-14：Wave 8～9 落地后将公共模板展开纯函数从 `features/chat/composer/template-expansion.ts` 下沉至 `src/shared/prompt-template.ts`，确保设置页快捷模板预览与输入舱展开复用单一真相源且遵守前端分层禁跨 feature 规则；在 `T-162` 对 `e2e/settings-providers-policy.spec.ts` 执行白区瘦身，接入设置页第 5 分类 4 子视图亮/暗双模式视觉与控件宽度断言并保持单文件 `554 / 720` 行、全 `e2e/` `2802 / 2950` 行。
+- 2026-12-14：Wave 8～9 落地后将公共模板展开纯函数从 `features/chat/composer/template-expansion.ts` 下沉至 `src/shared/prompt-template.ts`，确保设置页快捷模板预览与输入舱展开复用单一真相源且遵守前端分层禁跨 feature 规则；在 `T-162` 对 `e2e/settings-providers-policy.spec.ts` 执行白区瘦身，接入设置页第 5 分类 4 子视图亮/暗双模式视觉与控件宽度断言并保持单文件 `565 / 720` 行、全 `e2e/` `2889 / 2950` 行（`test_guards.py` `splitlines()` 口径）。
 
 ## 进展
 

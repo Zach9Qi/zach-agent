@@ -427,6 +427,13 @@ export function usePromptAssets(options: UsePromptAssetsOptions): PromptAssetsCo
           onPresetsMutatedRef.current?.();
           return { ok: true, result };
         } catch (error) {
+          if (
+            mountedRef.current &&
+            writeEpoch === writeSeqRef.current &&
+            committedSnapshotRef.current
+          ) {
+            setDisplayedSnapshot(committedSnapshotRef.current);
+          }
           const normalized = normalizeIpcError(error);
           const conflict = normalized.code === "CONFLICT" && !input.overwrite;
           if (mountedRef.current && !conflict) {
@@ -448,7 +455,7 @@ export function usePromptAssets(options: UsePromptAssetsOptions): PromptAssetsCo
       );
       return task;
     },
-    [commitSnapshot, setDomainError],
+    [commitSnapshot, setDisplayedSnapshot, setDomainError],
   );
 
   const notifyAssetsChanged = useCallback(async () => {

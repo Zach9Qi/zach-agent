@@ -315,4 +315,43 @@ describe("usePromptAssets 读写队列与序号解耦并发测试", () => {
     expect(result.current.snapshot?.templates).toEqual([]);
     expect(result.current.errors.template?.message).toBe("模板写盘失败");
   });
+
+  it("前序乐观写入失败紧接 importSkill 失败时回滚队列尾部残留状态", async () => {
+    const baseSnap = makeSnapshot({ workspaceRoot: "/repo/a" });
+    const pendingSave = createDeferred<never>();
+    getSnapshotMock.mockResolvedValueOnce(baseSnap);
+    saveAssetMock.mockReturnValueOnce(pendingSave.promise);
+    importSkillMock.mockRejectedValueOnce({ code: "CONFLICT", message: "同名冲突", retryable: false });
+
+    const { result } = renderHook(() =>
+      usePromptAssets({ enabled: true, workspaceRoot: "/repo/a" }),
+    );
+    await act(async () => {
+      await Promise.resolve();
+    });
+
+    let savePromise!: Promise<boolean>;
+    let importPromise!: Promise<Awaited<ReturnType<typeof result.current.importSkill>>>;
+    act(() => {
+      savePromise = result.current.saveAsset({
+        kind: "template",
+        id: "ghost-tpl",
+        title: "幽灵模板",
+        description: "",
+        args: [],
+        body: "ghost",
+      });
+      importPromise = result.current.importSkill({ sourceDir: "/tmp/dup", overwrite: false });
+    });
+
+    expect(result.current.snapshot?.templates.map((t) => t.id)).toEqual(["ghost-tpl"]);
+
+    await act(async () => {
+      pendingSave.reject({ code: "STORAGE_ERROR", message: "写入失败", retryable: false });
+      await Promise.all([savePromise, importPromise]);
+    });
+
+    expect(result.current.snapshot?.templates).toEqual([]);
+    expect(result.current.errors.template?.message).toBe("写入失败");
+  });
 });

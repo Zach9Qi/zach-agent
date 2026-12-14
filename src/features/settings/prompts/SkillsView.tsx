@@ -150,8 +150,10 @@ export function SkillsView({ controller, active = true }: SkillsViewProps) {
         } else {
           setIsDraggingOver(false);
           if (event.paths.length === 0) {
+            setImportNotice(null);
             setDropError("未检测到有效的本地技能目录路径");
           } else if (event.paths.length > 1) {
+            setImportNotice(null);
             setDropError("每次仅支持拖入 1 个技能目录");
           } else {
             const firstPath = event.paths[0];
@@ -201,6 +203,8 @@ export function SkillsView({ controller, active = true }: SkillsViewProps) {
 
   const handleConfirmOverwrite = async () => {
     if (!conflict) return;
+    setDropError(null);
+    setImportNotice(null);
     const outcome = await importSkill({ sourceDir: conflict.sourceDir, overwrite: true });
     if (!mountedRef.current) return;
     if (outcome.ok) {
@@ -215,6 +219,7 @@ export function SkillsView({ controller, active = true }: SkillsViewProps) {
     if (!deleteTarget) return;
     const ok = await deleteAsset({ kind: "skill", id: deleteTarget.id, scope: "global" });
     if (ok && mountedRef.current) {
+      setImportNotice(null);
       setDeleteTarget(null);
     }
   };
