@@ -168,7 +168,7 @@ describe("ChatWorkspace ModelSwitcher 分栏切换、搜索与思考档位", () 
   });
 
 
-  it("ModelSwitcher 全局思考开关与跨协议通用档位保活浮层、记忆上次档位、失败回退且 Esc 不触发停止生成", async () => {
+  it("ModelSwitcher 全局思考开关重开优先恢复 defaultReasoningEffort ?? high、支持列表兜底、失败回退且 Esc 不触发停止生成", async () => {
     const user = userEvent.setup({ delay: null });
     const onSelectActiveModel = vi.fn().mockResolvedValue(undefined);
     const onStop = vi.fn();
@@ -182,22 +182,24 @@ describe("ChatWorkspace ModelSwitcher 分栏切换、搜索与思考档位", () 
     expect(thinkingSwitch).toHaveAttribute("aria-checked", "false");
     expect(within(dialog).queryByRole("radiogroup", { name: "思考强度" })).toBeNull();
 
+    // readyStatus.defaultReasoningEffort 为 "high" -> 开启思考优先恢复 "high"（不再硬编码 "medium"）
     await user.click(thinkingSwitch);
-    expect(onSetReasoningEffort).toHaveBeenCalledWith("medium");
+    expect(onSetReasoningEffort).toHaveBeenCalledWith("high");
     expect(onSelectActiveModel).not.toHaveBeenCalled();
     const effortGroup = within(dialog).getByRole("radiogroup", { name: "思考强度" });
     expect(within(effortGroup).getAllByRole("radio").map((node) => node.textContent)).toEqual(["低", "中", "高", "极高", "最高"]);
-    expect(within(effortGroup).getByRole("radio", { name: "中" })).toHaveAttribute("aria-checked", "true");
-    expect(screen.getByRole("button", { name: "模型配置：claude-sonnet-4-5 · 中" })).toBeVisible();
+    expect(within(effortGroup).getByRole("radio", { name: "高" })).toHaveAttribute("aria-checked", "true");
+    expect(screen.getByRole("button", { name: "模型配置：claude-sonnet-4-5 · 高" })).toBeVisible();
 
-    await user.click(within(effortGroup).getByRole("radio", { name: "高" }));
-    expect(onSetReasoningEffort).toHaveBeenLastCalledWith("high");
+    await user.click(within(effortGroup).getByRole("radio", { name: "低" }));
+    expect(onSetReasoningEffort).toHaveBeenLastCalledWith("low");
 
     ctrl.failNextEffort();
     await user.click(within(effortGroup).getByRole("radio", { name: "极高" }));
     expect(await within(dialog).findByRole("alert")).toHaveTextContent("写入推理强度失败");
-    expect(within(effortGroup).getByRole("radio", { name: "高" })).toHaveAttribute("aria-checked", "true");
+    expect(within(effortGroup).getByRole("radio", { name: "低" })).toHaveAttribute("aria-checked", "true");
 
+    // 关闭后再开启，仍按 defaultReasoningEffort ("high") 恢复
     await user.click(thinkingSwitch);
     expect(onSetReasoningEffort).toHaveBeenLastCalledWith(null);
     await user.click(thinkingSwitch);
@@ -206,22 +208,6 @@ describe("ChatWorkspace ModelSwitcher 分栏切换、搜索与思考档位", () 
     await user.keyboard("{Escape}");
     expect(screen.queryByRole("dialog", { name: "切换模型" })).toBeNull();
     expect(onStop).not.toHaveBeenCalled();
-  });
-
-  it("冷启动已持久化思考档位时关闭开关再重新开启仍恢复原档位", async () => {
-    const user = userEvent.setup({ delay: null });
-    const { onSetReasoningEffort } = renderStatefulWorkspace({
-      initialStatus: { ...structuredClone(readyStatus), reasoningEffort: "xhigh" },
-    });
-
-    await user.click(screen.getByRole("button", { name: "模型配置：claude-sonnet-4-5 · 极高" }));
-    const thinkingSwitch = within(screen.getByRole("dialog", { name: "切换模型" })).getByRole("switch", { name: "思考" });
-    expect(thinkingSwitch).toHaveAttribute("aria-checked", "true");
-
-    await user.click(thinkingSwitch);
-    expect(onSetReasoningEffort).toHaveBeenLastCalledWith(null);
-    await user.click(thinkingSwitch);
-    expect(onSetReasoningEffort).toHaveBeenLastCalledWith("xhigh");
   });
 
   it("ModelSwitcher 支持左右栏独立搜索、收藏回滚与取消末项自动清筛", async () => {

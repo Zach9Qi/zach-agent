@@ -131,9 +131,15 @@ describe("SettingsView 模型广场、按需同步与独立模型测试区", () 
     await user.click(within(orCard).getByRole("button", { name: "刷新 OpenRouter 聚合 模型列表" }));
     expect(await screen.findByRole("alert")).toHaveTextContent("拉取超时");
 
-    // 快速添加位于测试区上方并预选打开弹窗
+    // 分组顺序：已添加服务商 -> 快速添加 -> 默认模型与思考 -> 模型测试
+    const quickAddHeading = screen.getByRole("heading", { level: 2, name: "快速添加" });
+    const defaultModelGroup = screen.getByRole("group", { name: "默认模型与思考" });
     expect(
-      screen.getByRole("heading", { level: 2, name: "快速添加" }).compareDocumentPosition(testRegion) &
+      quickAddHeading.compareDocumentPosition(defaultModelGroup) &
+        Node.DOCUMENT_POSITION_FOLLOWING,
+    ).toBe(Node.DOCUMENT_POSITION_FOLLOWING);
+    expect(
+      defaultModelGroup.compareDocumentPosition(testRegion) &
         Node.DOCUMENT_POSITION_FOLLOWING,
     ).toBe(Node.DOCUMENT_POSITION_FOLLOWING);
     await user.click(screen.getByRole("button", { name: "DeepSeek" }));
@@ -141,9 +147,10 @@ describe("SettingsView 模型广场、按需同步与独立模型测试区", () 
     await user.click(within(screen.getByRole("dialog", { name: "添加服务商" })).getByRole("button", { name: "取消" }));
     unmount();
 
-    // 零配置与零模型空态
+    // 零配置与零模型空态：「默认模型与思考」始终常驻显示
     const uEmpty = renderSettings({ initialTab: "providers", runtimeStatus: { ...baseStatus, activeProfileId: null, activeModel: null, profiles: [] }, aboutSlot: null });
     expect(screen.queryByRole("region", { name: "模型测试" })).toBeNull();
+    expect(screen.getByRole("group", { name: "默认模型与思考" })).toBeVisible();
     uEmpty.unmount();
 
     const nokeyProfile = customGw({

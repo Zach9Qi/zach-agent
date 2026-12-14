@@ -3,7 +3,7 @@ import userEvent from "@testing-library/user-event";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { App } from "./App";
-import { resetDesktopTestEnv, setupDesktopMock } from "./tests/desktop-harness.test.helper";
+import { makeDefaultStatus, resetDesktopTestEnv, setupDesktopMock } from "./tests/desktop-harness.test.helper";
 
 afterEach(() => {
   resetDesktopTestEnv();
@@ -243,5 +243,81 @@ describe("App 桌面工作台：右侧终端联动与弹窗快捷键收敛", () 
       window.dispatchEvent(new KeyboardEvent("keydown", { key: "j", ctrlKey: true, bubbles: true }));
     });
     expect(await screen.findByRole("complementary", { name: "右侧工作面板" })).toBeVisible();
+  });
+
+  it("空草稿态改默认模型与思考立即套用，有会话时不打断当前选型直至点击新建会话重置", async () => {
+    const user = userEvent.setup({ delay: null });
+    setWindowWidth(1280);
+    const base = makeDefaultStatus("windows", true);
+    const firstProfile = base.profiles[0];
+    if (!firstProfile) throw new Error("expected default profile");
+    const harness = setupDesktopMock({
+      platform: "windows",
+      apiKeyConfigured: true,
+      initialStatus: {
+        ...base,
+        activeProfileId: firstProfile.id,
+        activeModel: "claude-sonnet-4-5",
+        reasoningEffort: "high",
+        defaultReasoningEffort: "high",
+        profiles: [
+          {
+            ...firstProfile,
+            syncedModels: ["claude-sonnet-4-5", "claude-opus-4-1"],
+          },
+        ],
+      },
+      initialSessions: [
+        {
+          id: "s-active",
+          title: "进行中会话",
+          model: "claude-sonnet-4-5",
+          approvalMode: "auto_edit",
+          createdAtMs: 1000,
+          updatedAtMs: 2000,
+          isActive: false,
+        },
+      ],
+      initialMessages: {
+        "s-active": [{ id: "m-1", role: "user", content: "继续聊", createdAtMs: 1000 }],
+      },
+    });
+    render(<App />);
+    await screen.findByText("继续聊");
+
+    // 1. 当前处于已有会话（activeSessionId !== null）：修改默认模型与默认思考不调用 apply_chat_defaults，保留当前模型
+    await user.click(screen.getByRole("button", { name: "设置" }));
+    await user.click(await screen.findByRole("tab", { name: "模型广场" }));
+    const group = screen.getByRole("group", { name: "默认模型与思考" });
+    await user.click(within(within(group).getByRole("radiogroup", { name: "默认模型" })).getByRole("radio", { name: "指定模型" }));
+    await user.click(within(group).getByRole("combobox", { name: "指定模型" }));
+    await user.click(within(screen.getByRole("listbox", { name: "可选默认模型" })).getByRole("option", { name: "claude-opus-4-1" }));
+    await user.click(within(group).getByRole("combobox", { name: "默认思考等级" }));
+    await user.click(within(screen.getByRole("listbox")).getByRole("option", { name: "低" }));
+    expect(harness.invoke.mock.calls.filter(([cmd]) => cmd === "apply_chat_defaults")).toHaveLength(0);
+
+    await user.click(screen.getByRole("button", { name: "返回对话" }));
+    expect(screen.getByRole("button", { name: "模型配置：claude-sonnet-4-5 · 高" })).toBeVisible();
+
+    // 2. 点击「新建会话」触发 apply_chat_defaults，按默认配置重置为 claude-opus-4-1 · 低
+    await user.click(screen.getByRole("button", { name: "新建会话" }));
+    await waitFor(() => {
+      expect(screen.getByRole("button", { name: "模型配置：claude-opus-4-1 · 低" })).toBeVisible();
+    });
+    const defaultsCallsAfterNew = harness.invoke.mock.calls.filter(([cmd]) => cmd === "apply_chat_defaults").length;
+    expect(defaultsCallsAfterNew).toBe(1);
+
+    // 3. 当前处于空草稿态（activeSessionId === null && !isStreaming）：修改默认思考自动调用 apply_chat_defaults 同步刷新空输入舱
+    await user.click(screen.getByRole("button", { name: "设置" }));
+    await user.click(await screen.findByRole("tab", { name: "模型广场" }));
+    await user.click(within(screen.getByRole("group", { name: "默认模型与思考" })).getByRole("combobox", { name: "默认思考等级" }));
+    await user.click(within(screen.getByRole("listbox")).getByRole("option", { name: "极高" }));
+    await waitFor(() => {
+      expect(harness.invoke.mock.calls.filter(([cmd]) => cmd === "apply_chat_defaults").length).toBe(
+        defaultsCallsAfterNew + 1,
+      );
+    });
+    await user.click(screen.getByRole("button", { name: "返回对话" }));
+    expect(screen.getByRole("button", { name: "模型配置：claude-opus-4-1 · 极高" })).toBeVisible();
   });
 });

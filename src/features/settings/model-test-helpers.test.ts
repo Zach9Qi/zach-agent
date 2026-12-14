@@ -9,14 +9,13 @@ import {
   buildBatchTargets,
   buildTestableModelEntries,
   filterTestableModelEntries,
-  findDuplicateModelNames,
   makeModelProbeKey,
   pruneSelectedKeys,
-  resolveProviderDisplayLabels,
   resolveSelectionSummary,
   summarizeProbeStates,
   toggleSelectAllFiltered,
 } from "./model-test-helpers";
+import { findDuplicateModelNames, resolveProviderDisplayLabels } from "./provider-model-labels";
 
 const SAMPLE_PROFILES: ProviderProfileDto[] = [
   {

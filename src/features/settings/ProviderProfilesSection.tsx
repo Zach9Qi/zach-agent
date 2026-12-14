@@ -9,14 +9,17 @@ import type { IpcError } from "@/types/ipc-common";
 import type {
   ProviderPresetId,
   ProviderProfileDto,
+  ReasoningEffort,
   RuntimeStatusDto,
   SaveProviderProfileInput,
+  SetDefaultModelPolicyInput,
   SyncProviderModelsInput,
   SyncProviderModelsResult,
   TestProviderModelInput,
   TestProviderModelResult,
 } from "@/types/ipc-provider";
 
+import { DefaultModelAndReasoningGroup } from "./DefaultModelAndReasoningGroup";
 import { ModelTestSection } from "./ModelTestSection";
 import {
   createDraftFromProfile,
@@ -41,6 +44,12 @@ export interface ProviderProfilesSectionProps {
   onSyncModels: (input: SyncProviderModelsInput) => Promise<SyncProviderModelsResult>;
   onRefreshModels: (profileId: string) => Promise<RefreshProviderModelsOutcome>;
   onTestModel?: (input: TestProviderModelInput) => Promise<TestProviderModelResult>;
+  onSetDefaultModelPolicy: (
+    input: SetDefaultModelPolicyInput,
+  ) => Promise<RuntimeStatusDto | undefined>;
+  onSetDefaultReasoningEffort: (
+    effort: ReasoningEffort | null,
+  ) => Promise<RuntimeStatusDto | undefined>;
 }
 
 export function ProviderProfilesSection({
@@ -54,6 +63,8 @@ export function ProviderProfilesSection({
   onSyncModels,
   onRefreshModels,
   onTestModel,
+  onSetDefaultModelPolicy,
+  onSetDefaultReasoningEffort,
 }: ProviderProfilesSectionProps) {
   const [editorInitialDraft, setEditorInitialDraft] = useState<ProfileDraft | null>(null);
   const [deleteTarget, setDeleteTarget] = useState<ProviderProfileDto | null>(null);
@@ -73,8 +84,6 @@ export function ProviderProfilesSection({
   const configReady = isDesktop && runtimeStatus !== null;
   const profiles = runtimeStatus?.profiles ?? [];
   const providerPresets = runtimeStatus?.providerPresets ?? [];
-  const activeProfileId = runtimeStatus?.activeProfileId ?? null;
-  const activeModel = runtimeStatus?.activeModel ?? null;
   const interactionLocked = editorInitialDraft !== null || deleteTarget !== null;
 
   const {
@@ -113,7 +122,7 @@ export function ProviderProfilesSection({
     if (!configReady || interactionLocked) return;
     setPageError(null);
     setPageFeedback(null);
-    setEditorInitialDraft(createDraftFromProfile(profile, activeProfileId, activeModel));
+    setEditorInitialDraft(createDraftFromProfile(profile));
   }
 
   function openDeleteDialog(profile: ProviderProfileDto) {
@@ -323,6 +332,13 @@ export function ProviderProfilesSection({
         </div>
       )}
 
+      <DefaultModelAndReasoningGroup
+        isDesktop={isDesktop}
+        runtimeStatus={runtimeStatus}
+        onSetDefaultModelPolicy={onSetDefaultModelPolicy}
+        onSetDefaultReasoningEffort={onSetDefaultReasoningEffort}
+      />
+
       {configReady && visibleProfiles.length > 0 && onTestModel && (
         <ModelTestSection
           profiles={visibleProfiles}
@@ -344,8 +360,6 @@ export function ProviderProfilesSection({
           existingProfileIds={profiles.map((p) => p.id)}
           existingProfileNames={profiles.map((p) => p.name)}
           liveProfile={liveEditingProfile}
-          activeProfileId={activeProfileId}
-          activeModel={activeModel}
           configReady={configReady}
           onClose={() => setEditorInitialDraft(null)}
           onSaved={(result) => void handleProfileSaved(result)}
@@ -359,7 +373,6 @@ export function ProviderProfilesSection({
         <ProviderDeleteDialog
           key={deleteTarget.id}
           target={deleteTarget}
-          isActiveProfile={deleteTarget.id === activeProfileId}
           configReady={configReady}
           onClose={() => setDeleteTarget(null)}
           onDeleted={(deletedId) => {

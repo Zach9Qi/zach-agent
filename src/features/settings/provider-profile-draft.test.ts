@@ -140,7 +140,7 @@ describe("provider-profile-draft 纯函数", () => {
     expect(first.protocol).toBe("anthropic_messages");
     expect(first.supportsModelListing).toBe(true);
     expect(first.customModels).toEqual([]);
-    expect(first.preferredModel).toBeNull();
+    expect("preferredModel" in first).toBe(false);
 
     const fallbackCustom = createNewDraft([], [], []);
     expect(fallbackCustom.preset).toBe("custom");
@@ -156,7 +156,6 @@ describe("provider-profile-draft 纯函数", () => {
       apiKeyInput: "sk-temp-keep",
       syncedModels: ["claude-sonnet-4-5"],
       customModels: ["manual-old"],
-      preferredModel: "claude-sonnet-4-5",
     };
 
     // 未手改名称，切到智谱（supportsModelListing: false）-> 预填默认模型、更新名称、保留密钥。
@@ -166,10 +165,9 @@ describe("provider-profile-draft 纯函数", () => {
     expect(draft.supportsModelListing).toBe(false);
     expect(draft.syncedModels).toEqual([]);
     expect(draft.customModels).toEqual(["glm-5.4"]);
-    expect(draft.preferredModel).toBe("glm-5.4");
     expect(draft.apiKeyInput).toBe("sk-temp-keep");
 
-    // 切到通义 -> 替换 defaultModels 且首选首个模型。
+    // 切到通义 -> 替换 defaultModels。
     draft = applyPresetChangeToDraft(
       draft,
       "dashscope",
@@ -180,7 +178,6 @@ describe("provider-profile-draft 纯函数", () => {
     expect(draft.preset).toBe("dashscope");
     expect(draft.name).toBe("通义（DashScope）");
     expect(draft.customModels).toEqual(["qwen4-max", "qwen3.7-plus", "qwen3.8-flash"]);
-    expect(draft.preferredModel).toBe("qwen4-max");
     expect(draft.apiKeyInput).toBe("sk-temp-keep");
 
     // 切到自定义 -> 名称预填为空、Base URL 为空、模型清空、密钥保留。
@@ -190,7 +187,6 @@ describe("provider-profile-draft 纯函数", () => {
     expect(draft.baseUrl).toBe("");
     expect(draft.supportsModelListing).toBe(true);
     expect(draft.customModels).toEqual([]);
-    expect(draft.preferredModel).toBeNull();
     expect(draft.apiKeyInput).toBe("sk-temp-keep");
 
     // 用户手改名称后切回 DeepSeek -> 保留手改名称与密钥。
@@ -207,11 +203,7 @@ describe("provider-profile-draft 纯函数", () => {
     expect(draft.apiKeyInput).toBe("sk-temp-keep");
 
     // 编辑已保存配置禁止切换服务商与预设协议。
-    const editingPreset = createDraftFromProfile(
-      samplePresetProfile,
-      "ant-main",
-      "claude-sonnet-4-5",
-    );
+    const editingPreset = createDraftFromProfile(samplePresetProfile);
     expect(
       applyPresetChangeToDraft(editingPreset, "deepseek", TEST_PRESETS, ["ant-main"], []),
     ).toBe(editingPreset);
@@ -268,24 +260,23 @@ describe("provider-profile-draft 纯函数", () => {
     }
   });
 
-  it("手动增删与同步模型严格保留自定义模型并维护 preferredModel 回退", () => {
+  it("手动增删与同步模型严格保留自定义模型且不再持有 preferredModel", () => {
     let draft = createNewDraft(TEST_PRESETS, [], []);
     draft = addManualModelToDraft(draft, " custom-a ");
     expect(draft.customModels).toEqual(["custom-a"]);
-    expect(draft.preferredModel).toBe("custom-a");
 
     // 重复添加幂等返回原引用
     expect(addManualModelToDraft(draft, "custom-a")).toBe(draft);
 
-    // 同步不覆盖 customModels，且保留现有 preferredModel
+    // 同步不覆盖 customModels
     draft = applySyncedModelsToDraft(draft, ["gpt-5", "gpt-5-mini"]);
     expect(draft.syncedModels).toEqual(["gpt-5", "gpt-5-mini"]);
     expect(draft.customModels).toEqual(["custom-a"]);
-    expect(draft.preferredModel).toBe("custom-a");
 
-    // 移除 preferredModel 后回退至首个可用模型
+    // 移除模型
     draft = removeModelFromDraft(draft, "custom-a");
-    expect(draft.preferredModel).toBe("gpt-5");
+    expect(draft.customModels).toEqual([]);
+    expect("preferredModel" in draft).toBe(false);
   });
 
   it("hasCustomOriginChanged 正确归一化 scheme/host/port，忽略路径变化与非法 URL", () => {
@@ -317,7 +308,7 @@ describe("provider-profile-draft 纯函数", () => {
 
   it("buildSaveProfilePayload 与 buildSyncModelsPayload 按规则输出载荷（开启用量省 includeUsage、无密钥改源自动 clearApiKey）", () => {
     const presetDraft = {
-      ...createDraftFromProfile(samplePresetProfile, "ant-main", "claude-sonnet-4-5"),
+      ...createDraftFromProfile(samplePresetProfile),
       apiKeyInput: "sk-ant-temp",
     };
 
@@ -343,11 +334,7 @@ describe("provider-profile-draft 纯函数", () => {
     });
 
     // 自定义 OpenAI Chat 关闭用量传 includeUsage: false；开启时不传 includeUsage。
-    const customChatOffDraft = createDraftFromProfile(
-      sampleCustomChatProfile,
-      "chat-gw",
-      "deepseek-chat",
-    );
+    const customChatOffDraft = createDraftFromProfile(sampleCustomChatProfile);
     const customChatOffPayload = buildSaveProfilePayload(customChatOffDraft, {});
     expect(customChatOffPayload.preset).toBe("custom");
     expect(customChatOffPayload.custom).toEqual({
@@ -377,7 +364,7 @@ describe("provider-profile-draft 纯函数", () => {
 
     // 编辑自定义配置且未存密钥，修改 Base URL 源且未填新密钥 -> 自动带 clearApiKey: true。
     const unkeyedMovedOriginDraft = {
-      ...createDraftFromProfile(sampleUnkeyedCustomProfile, null, null),
+      ...createDraftFromProfile(sampleUnkeyedCustomProfile),
       baseUrl: "https://other.internal.example",
     };
     const unkeyedMovedPayload = buildSaveProfilePayload(unkeyedMovedOriginDraft, {});
@@ -386,7 +373,7 @@ describe("provider-profile-draft 纯函数", () => {
 
     // 同源改路径不自动带 clearApiKey。
     const unkeyedSameOriginDraft = {
-      ...createDraftFromProfile(sampleUnkeyedCustomProfile, null, null),
+      ...createDraftFromProfile(sampleUnkeyedCustomProfile),
       baseUrl: "https://gateway.internal.example/v2",
     };
     expect(buildSaveProfilePayload(unkeyedSameOriginDraft, {}).clearApiKey).toBeUndefined();
@@ -445,7 +432,7 @@ describe("provider-profile-draft 纯函数", () => {
 
     // 2. 编辑已有配置：填新密钥 -> true
     const editKeyDraft = {
-      ...createDraftFromProfile(samplePresetProfile, "ant-main", "claude-sonnet-4-5"),
+      ...createDraftFromProfile(samplePresetProfile),
       apiKeyInput: "sk-ant-rotated",
     };
     expect(
@@ -458,7 +445,7 @@ describe("provider-profile-draft 纯函数", () => {
 
     // 3. 编辑自定义配置：改 Base URL（同源改路径） -> true；仅加尾斜杠 -> false
     const editUrlDraft = {
-      ...createDraftFromProfile(sampleCustomChatProfile, "chat-gw", "deepseek-chat"),
+      ...createDraftFromProfile(sampleCustomChatProfile),
       baseUrl: "https://gateway.internal.example/v2",
     };
     expect(
@@ -470,7 +457,7 @@ describe("provider-profile-draft 纯函数", () => {
     ).toBe(true);
 
     const trailingSlashOnlyDraft = {
-      ...createDraftFromProfile(sampleCustomChatProfile, "chat-gw", "deepseek-chat"),
+      ...createDraftFromProfile(sampleCustomChatProfile),
       baseUrl: "https://gateway.internal.example/",
     };
     expect(
@@ -483,7 +470,7 @@ describe("provider-profile-draft 纯函数", () => {
 
     // 4. 编辑自定义配置：改接口类型 -> true
     const editProtocolDraft = applyProtocolChangeToDraft(
-      createDraftFromProfile(sampleCustomChatProfile, "chat-gw", "deepseek-chat"),
+      createDraftFromProfile(sampleCustomChatProfile),
       "openai_responses",
     );
     expect(
@@ -496,7 +483,7 @@ describe("provider-profile-draft 纯函数", () => {
 
     // 5. 只改名称 -> false
     const renameOnlyDraft = {
-      ...createDraftFromProfile(samplePresetProfile, "ant-main", "claude-sonnet-4-5"),
+      ...createDraftFromProfile(samplePresetProfile),
       name: "Anthropic 改名",
     };
     expect(
@@ -509,7 +496,7 @@ describe("provider-profile-draft 纯函数", () => {
 
     // 6. 只改高级项（maxOutputTokens / includeUsage） -> false
     const editAdvancedPresetDraft = {
-      ...createDraftFromProfile(samplePresetProfile, "ant-main", "claude-sonnet-4-5"),
+      ...createDraftFromProfile(samplePresetProfile),
       maxOutputTokensInput: "16384",
     };
     expect(
@@ -521,7 +508,7 @@ describe("provider-profile-draft 纯函数", () => {
     ).toBe(false);
 
     const editAdvancedCustomDraft = {
-      ...createDraftFromProfile(sampleCustomChatProfile, "chat-gw", "deepseek-chat"),
+      ...createDraftFromProfile(sampleCustomChatProfile),
       includeUsage: true,
     };
     expect(
@@ -593,7 +580,7 @@ describe("provider-profile-draft 纯函数", () => {
         },
       },
     };
-    let draft = createDraftFromProfile(profileWithOverrides, "ant-main", "claude-sonnet-4-5");
+    let draft = createDraftFromProfile(profileWithOverrides);
     expect(draft.modelOverrideInputs).toEqual({
       "claude-sonnet-4-5": {
         contextWindow: "200000",
@@ -752,22 +739,18 @@ describe("provider-profile-draft 纯函数", () => {
     });
 
     // 极小正单价（< 1e-6）往返草稿初始化不得转为科学计数法而触发校验失败。
-    const tinyPriceDraft = createDraftFromProfile(
-      {
-        ...samplePresetProfile,
-        modelOverrides: {
-          "claude-sonnet-4-5": {
-            pricing: {
-              inputPerMillion: 0.0000005,
-              outputPerMillion: 0.0000015,
-              cacheReadPerMillion: 1e-8,
-            },
+    const tinyPriceDraft = createDraftFromProfile({
+      ...samplePresetProfile,
+      modelOverrides: {
+        "claude-sonnet-4-5": {
+          pricing: {
+            inputPerMillion: 0.0000005,
+            outputPerMillion: 0.0000015,
+            cacheReadPerMillion: 1e-8,
           },
         },
       },
-      "ant-main",
-      "claude-sonnet-4-5",
-    );
+    });
     expect(tinyPriceDraft.modelOverrideInputs["claude-sonnet-4-5"]).toEqual({
       contextWindow: "",
       maxOutputTokens: "",

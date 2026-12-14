@@ -60,7 +60,6 @@ export interface ProfileDraft {
   supportsModelListing: boolean;
   syncedModels: string[];
   customModels: string[];
-  preferredModel: string | null;
   baseModelOverrides: Record<string, ModelOverrideDto>;
   modelOverrideInputs: Record<string, ModelOverrideDraftInput>;
   resolvedModels: Record<string, ResolvedModelMetaDto>;
@@ -187,16 +186,7 @@ function normalizeComparableBaseUrl(raw: string): string {
   return raw.trim().replace(/\/+$/, "");
 }
 
-export function createDraftFromProfile(
-  profile: ProviderProfileDto,
-  activeProfileId: string | null,
-  activeModel: string | null,
-): ProfileDraft {
-  const available = combineModels(profile.syncedModels, profile.customModels);
-  const preferred =
-    activeProfileId === profile.id && activeModel && available.some((m) => m.id === activeModel)
-      ? activeModel
-      : (available[0]?.id ?? null);
+export function createDraftFromProfile(profile: ProviderProfileDto): ProfileDraft {
   return {
     isNew: false,
     id: profile.id,
@@ -211,7 +201,6 @@ export function createDraftFromProfile(
     supportsModelListing: profile.supportsModelListing,
     syncedModels: [...profile.syncedModels],
     customModels: [...profile.customModels],
-    preferredModel: preferred,
     baseModelOverrides: cloneModelOverrides(profile.modelOverrides),
     modelOverrideInputs: toModelOverrideDraftInputs(profile.modelOverrides),
     resolvedModels: cloneResolvedModels(profile.resolvedModels),
@@ -243,7 +232,6 @@ function buildPresetDraftFields(
     supportsModelListing: preset ? preset.supportsModelListing : true,
     syncedModels: [] as string[],
     customModels: defaultModels,
-    preferredModel: defaultModels[0] ?? null,
     baseModelOverrides: {} as Record<string, ModelOverrideDto>,
     modelOverrideInputs: {} as Record<string, ModelOverrideDraftInput>,
     resolvedModels: {} as Record<string, ResolvedModelMetaDto>,
@@ -304,7 +292,6 @@ export function addManualModelToDraft(prev: ProfileDraft, rawModelId: string): P
   return {
     ...prev,
     customModels: [...prev.customModels, trimmed],
-    preferredModel: prev.preferredModel ?? trimmed,
   };
 }
 
@@ -312,14 +299,11 @@ export function removeModelFromDraft(prev: ProfileDraft, modelId: string): Profi
   const nextSynced = prev.syncedModels.filter((m) => m !== modelId);
   const nextCustom = prev.customModels.filter((m) => m !== modelId);
   const remaining = combineModels(nextSynced, nextCustom);
-  const nextPreferred =
-    prev.preferredModel === modelId ? (remaining[0]?.id ?? null) : prev.preferredModel;
   const remainingIds = new Set(remaining.map((m) => m.id));
   return {
     ...prev,
     syncedModels: nextSynced,
     customModels: nextCustom,
-    preferredModel: nextPreferred,
     baseModelOverrides: pruneRecordByModels(prev.baseModelOverrides, remainingIds, (v) =>
       v.pricing ? { ...v, pricing: { ...v.pricing } } : { ...v },
     ),
@@ -358,10 +342,6 @@ export function applySyncedModelsToDraft(
   // 严格保留 customModels，仅替换 syncedModels（ADR-0013 第 2 节）。
   const syncedCopy = [...nextSynced];
   const available = combineModels(syncedCopy, prev.customModels);
-  const nextPreferred =
-    prev.preferredModel && available.some((m) => m.id === prev.preferredModel)
-      ? prev.preferredModel
-      : (available[0]?.id ?? null);
   const availableIds = new Set(available.map((m) => m.id));
   const mergedResolved = nextResolvedModels
     ? { ...prev.resolvedModels, ...cloneResolvedModels(nextResolvedModels) }
@@ -369,7 +349,6 @@ export function applySyncedModelsToDraft(
   return {
     ...prev,
     syncedModels: syncedCopy,
-    preferredModel: nextPreferred,
     baseModelOverrides: pruneRecordByModels(prev.baseModelOverrides, availableIds, (v) =>
       v.pricing ? { ...v, pricing: { ...v.pricing } } : { ...v },
     ),

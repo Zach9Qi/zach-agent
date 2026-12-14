@@ -1,10 +1,8 @@
-import Check from "~icons/lucide/check";
 import Eye from "~icons/lucide/eye";
 import RefreshCw from "~icons/lucide/refresh-cw";
 import X from "~icons/lucide/x";
 import { useRef, useState } from "react";
 
-import { cn } from "@/lib/cn";
 import { Button } from "@/lib/ui/button";
 import { ModelName } from "@/shared/model-name";
 import { combineModels } from "@/shared/provider-models";
@@ -34,7 +32,6 @@ export interface ProviderModelsGroupProps {
   onSyncModels: () => void;
   onAddManualModel: (modelId: string) => void;
   onRemoveModel: (modelId: string) => void;
-  onSelectPreferredModel: (modelId: string) => void;
   onToggleOverrideEditor: (modelId: string | null) => void;
   onChangeModelOverride: (modelId: string, nextInput: ModelOverrideDraftInput) => void;
 }
@@ -48,7 +45,6 @@ export function ProviderModelsGroup({
   onSyncModels,
   onAddManualModel,
   onRemoveModel,
-  onSelectPreferredModel,
   onToggleOverrideEditor,
   onChangeModelOverride,
 }: ProviderModelsGroupProps) {
@@ -176,7 +172,6 @@ export function ProviderModelsGroup({
             className="max-h-[240px] divide-y divide-hairline overflow-y-auto rounded-sm border border-hairline bg-surface-canvas"
           >
             {filteredDraftModels.map((entry) => {
-              const isPreferred = draft.preferredModel === entry.id;
               const overrideInput =
                 draft.modelOverrideInputs[entry.id] ?? EMPTY_MODEL_OVERRIDE_INPUT;
               const resolvedMeta = draft.resolvedModels[entry.id];
@@ -187,35 +182,16 @@ export function ProviderModelsGroup({
               );
               const isOverrideOpen = overrideEditor.modelId === entry.id;
               return (
-                <li key={entry.id} className={isPreferred ? "bg-fill-selected" : undefined}>
-                  <div
-                    className={cn(
-                      "relative isolate flex items-center justify-between gap-1.5 pr-1.5 text-ui transition-colors duration-140 ease-apple",
-                      !isPreferred && "hover:bg-fill-hover",
-                    )}
-                  >
-                    <button
-                      type="button"
-                      onClick={() => onSelectPreferredModel(entry.id)}
-                      className={cn(
-                        "flex min-w-0 flex-1 items-center gap-2 py-2 pr-1.5 pl-3 text-left transition-colors duration-140 ease-apple focus-visible:outline-none",
-                        "after:absolute after:inset-0",
-                        "focus-visible:after:ring-2 focus-visible:after:ring-inset focus-visible:after:ring-accent",
-                        isPreferred ? "font-medium text-fg" : "text-fg",
+                <li key={entry.id}>
+                  <div className="flex items-center justify-between gap-1.5 py-1.5 pr-1.5 pl-3 text-ui transition-colors duration-140 ease-apple hover:bg-fill-hover">
+                    <span className="flex min-w-0 flex-1 items-center gap-1.5">
+                      <ModelName model={entry.id} />
+                      {!entry.synced && entry.custom && (
+                        <span className="shrink-0 text-meta text-fg-secondary">自定义</span>
                       )}
-                    >
-                      <span className="flex size-3.5 shrink-0 items-center justify-center">
-                        {isPreferred && <Check size={14} strokeWidth={1.8} aria-hidden />}
-                      </span>
-                      <span className="flex min-w-0 flex-1 items-center gap-1.5">
-                        <ModelName model={entry.id} selected={isPreferred} />
-                        {!entry.synced && entry.custom && (
-                          <span className="shrink-0 text-meta text-fg-secondary">自定义</span>
-                        )}
-                      </span>
-                    </button>
+                    </span>
 
-                    <div className="relative z-10 flex shrink-0 items-center gap-0.5">
+                    <div className="flex shrink-0 items-center gap-0.5">
                       {resolvedMeta?.supportsVision === true && (
                         <span
                           role="img"

@@ -45,8 +45,6 @@ export interface ProviderProfileDialogProps {
   existingProfileIds: readonly string[];
   existingProfileNames: readonly string[];
   liveProfile: ProviderProfileDto | null;
-  activeProfileId: string | null;
-  activeModel: string | null;
   configReady: boolean;
   onClose: () => void;
   onSaved: (event: ProviderProfileSavedEvent) => void;
@@ -61,8 +59,6 @@ export function ProviderProfileDialog({
   existingProfileIds,
   existingProfileNames,
   liveProfile,
-  activeProfileId,
-  activeModel,
   configReady,
   onClose,
   onSaved,
@@ -214,7 +210,7 @@ export function ProviderProfileDialog({
     setDialogFeedback(null);
 
     const snapshot: ProfileDraft = liveProfile
-      ? createDraftFromProfile(liveProfile, activeProfileId, activeModel)
+      ? createDraftFromProfile(liveProfile)
       : draft;
 
     try {
@@ -334,9 +330,6 @@ export function ProviderProfileDialog({
             setOverrideEditor((prev) =>
               prev.modelId === modelId ? { modelId: null, revealNonce: prev.revealNonce } : prev,
             );
-          }}
-          onSelectPreferredModel={(modelId) => {
-            setDraft((prev) => ({ ...prev, preferredModel: modelId }));
           }}
           onToggleOverrideEditor={(modelId) => {
             setOverrideEditor((prev) => ({ modelId, revealNonce: prev.revealNonce }));

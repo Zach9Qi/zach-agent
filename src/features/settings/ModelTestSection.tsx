@@ -22,14 +22,13 @@ import {
   buildBatchTargets,
   buildTestableModelEntries,
   filterTestableModelEntries,
-  findDuplicateModelNames,
   pruneSelectedKeys,
-  resolveProviderDisplayLabels,
   resolveSelectionSummary,
   summarizeProbeStates,
   toggleSelectAllFiltered,
   type TestableModelEntry,
 } from "./model-test-helpers";
+import { findDuplicateModelNames, resolveProviderDisplayLabels } from "./provider-model-labels";
 
 export interface ModelTestSectionProps {
   profiles: readonly ProviderProfileDto[];
