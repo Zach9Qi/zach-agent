@@ -16,35 +16,53 @@ pub struct ParsedMarkdown<T> {
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AssetFrontmatter {
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub id: Option<String>,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub name: Option<String>,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub title: Option<String>,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub description: Option<String>,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub enabled: Option<bool>,
-    #[serde(default, alias = "default_model")]
+    #[serde(
+        default,
+        alias = "default_model",
+        skip_serializing_if = "Option::is_none"
+    )]
     pub default_model: Option<String>,
     #[serde(
         default,
         alias = "default_reasoning_effort",
+        skip_serializing_if = "Option::is_none",
         deserialize_with = "deserialize_optional_reasoning_effort"
     )]
     pub default_reasoning_effort: Option<ReasoningEffort>,
     #[serde(
         default,
         alias = "default_approval_mode",
+        skip_serializing_if = "Option::is_none",
         deserialize_with = "deserialize_optional_approval_mode"
     )]
     pub default_approval_mode: Option<ApprovalMode>,
-    #[serde(default, alias = "allowed_tools")]
+    #[serde(
+        default,
+        alias = "allowed_tools",
+        skip_serializing_if = "Option::is_none"
+    )]
     pub allowed_tools: Option<Vec<String>>,
-    #[serde(default, alias = "allowed_skills")]
+    #[serde(
+        default,
+        alias = "allowed_skills",
+        skip_serializing_if = "Option::is_none"
+    )]
     pub allowed_skills: Option<Vec<String>>,
-    #[serde(default, deserialize_with = "deserialize_null_default_vec")]
+    #[serde(
+        default,
+        skip_serializing_if = "Vec::is_empty",
+        deserialize_with = "deserialize_null_default_vec"
+    )]
     pub paths: Vec<String>,
 }
 
@@ -182,6 +200,27 @@ pub fn parse_markdown_frontmatter<T: DeserializeOwned + Default>(
 /// 将任意可序列化结构输出为标准 YAML 文本（供资产落盘与往返测试使用）。
 pub fn serialize_yaml_string<T: Serialize>(value: &T) -> Result<String, String> {
     serde_saphyr::to_string(value).map_err(|err| err.to_string())
+}
+
+/// 将 YAML frontmatter 与 Markdown 正文渲染为规范、可无损往返读取的文档文本。
+pub(crate) fn render_markdown_doc<T: Serialize>(
+    frontmatter: &T,
+    body: &str,
+) -> Result<String, String> {
+    let yaml_raw = serialize_yaml_string(frontmatter)?;
+    let yaml_trimmed = yaml_raw.trim();
+    let yaml_block = if yaml_trimmed.is_empty() {
+        "{}"
+    } else {
+        yaml_trimmed
+    };
+    let clean_body = body.replace("\r\n", "\n");
+    let clean_body = clean_body.trim_matches(['\r', '\n']);
+    if clean_body.is_empty() {
+        Ok(format!("---\n{yaml_block}\n---\n"))
+    } else {
+        Ok(format!("---\n{yaml_block}\n---\n\n{clean_body}\n"))
+    }
 }
 
 /// 清理可选字符串（去首尾空白并将空串归一为 `None`）。
