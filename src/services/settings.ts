@@ -4,6 +4,7 @@ import type {
   RevokeWorkspaceTrustInput,
   SaveSecurityPolicyInput,
   SecurityPolicyDto,
+  SetWorkspaceContentTrustInput,
 } from "@/types/ipc-policy";
 import type {
   DeleteProviderProfileInput,
@@ -250,6 +251,19 @@ export async function revokeWorkspaceTrust(
   }
   try {
     return await invoke<SecurityPolicyDto>("revoke_workspace_trust", { input });
+  } catch (error) {
+    throw normalizeIpcError(error);
+  }
+}
+
+export async function setWorkspaceContentTrust(
+  input: SetWorkspaceContentTrustInput,
+): Promise<SecurityPolicyDto> {
+  if (!isTauriDesktop()) {
+    throw previewRuntimeUnavailableError("设置工作区内容信任");
+  }
+  try {
+    return await invoke<SecurityPolicyDto>("set_workspace_content_trust", { input });
   } catch (error) {
     throw normalizeIpcError(error);
   }

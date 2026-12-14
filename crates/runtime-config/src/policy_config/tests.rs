@@ -6,7 +6,7 @@ use workspace_sandbox::strip_display_path;
 
 use runtime_dto::{
     CommandPrefixRuleDto, RevokeTrustTargetDto, RevokeWorkspaceTrustInput, SaveSecurityPolicyInput,
-    WorkspaceExtraDirDto, WorkspaceTrustEntryDto,
+    WorkspaceContentTrustDto, WorkspaceExtraDirDto, WorkspaceTrustEntryDto,
 };
 
 use super::*;
@@ -60,6 +60,7 @@ fn merges_equivalent_windows_keys_and_upgrades_read_to_write_only() {
                 access: PathAccessKind::Write,
             }],
             allowed_tools: vec!["custom_fetch".to_owned()],
+            content_trust: Some(WorkspaceContentTrustDto::Trusted),
         },
     );
     raw.workspace_trust.insert(
@@ -74,6 +75,7 @@ fn merges_equivalent_windows_keys_and_upgrades_read_to_write_only() {
                 access: PathAccessKind::Read,
             }],
             allowed_tools: vec![],
+            content_trust: Some(WorkspaceContentTrustDto::Untrusted),
         },
     );
 
@@ -84,6 +86,11 @@ fn merges_equivalent_windows_keys_and_upgrades_read_to_write_only() {
     assert_eq!(entry.extra_dirs.len(), 1);
     assert_eq!(entry.extra_dirs[0].access, PathAccessKind::Write);
     assert_eq!(entry.allowed_tools, vec!["custom_fetch"]);
+    assert_eq!(
+        entry.content_trust,
+        Some(WorkspaceContentTrustDto::Untrusted),
+        "等价键冲突时必须按 fail-closed 保留 Untrusted"
+    );
 
     let _ = fs::remove_dir_all(&tmp);
 }
@@ -180,6 +187,7 @@ fn revoke_workspace_trust_supports_all_and_targeted_items() {
             }],
             extra_dirs: vec![],
             allowed_tools: vec!["custom_fetch".to_owned()],
+            content_trust: None,
         },
     );
     let changed = cfg
@@ -226,4 +234,151 @@ fn rejects_forbidden_dirs_and_dangerous_command_prefixes() {
         );
         assert!(err_cmd.is_err());
     }
+}
+
+#[test]
+fn content_trust_merge_precedence_prune_preservation_and_targeted_revoke() {
+    // 1. 等价键合并顺序无关：Untrusted > Trusted > None
+    for (first, second, expected) in [
+        (
+            Some(WorkspaceContentTrustDto::Trusted),
+            Some(WorkspaceContentTrustDto::Untrusted),
+            Some(WorkspaceContentTrustDto::Untrusted),
+        ),
+        (
+            Some(WorkspaceContentTrustDto::Untrusted),
+            Some(WorkspaceContentTrustDto::Trusted),
+            Some(WorkspaceContentTrustDto::Untrusted),
+        ),
+        (
+            None,
+            Some(WorkspaceContentTrustDto::Trusted),
+            Some(WorkspaceContentTrustDto::Trusted),
+        ),
+        (
+            Some(WorkspaceContentTrustDto::Trusted),
+            None,
+            Some(WorkspaceContentTrustDto::Trusted),
+        ),
+        (
+            None,
+            Some(WorkspaceContentTrustDto::Untrusted),
+            Some(WorkspaceContentTrustDto::Untrusted),
+        ),
+    ] {
+        let mut raw = PersistentPolicyConfig::default();
+        raw.workspace_trust.insert(
+            r"C:\Repo\App".to_owned(),
+            WorkspaceTrustEntryDto {
+                content_trust: first,
+                ..Default::default()
+            },
+        );
+        raw.workspace_trust.insert(
+            r"c:\repo\app\".to_owned(),
+            WorkspaceTrustEntryDto {
+                content_trust: second,
+                ..Default::default()
+            },
+        );
+        let merged = validate_persistent_policy_config(&raw).unwrap();
+        assert_eq!(merged.workspace_trust.len(), 1);
+        assert_eq!(
+            merged
+                .find_workspace_trust(r"C:\Repo\App")
+                .unwrap()
+                .content_trust,
+            expected
+        );
+    }
+
+    // 2. prune_forbidden_extra_dirs 必须复用 entry.is_empty()，保留仅含 contentTrust 的条目。
+    let mut cfg = PersistentPolicyConfig::default();
+    cfg.protected_paths.push("**/secrets_zone/**".to_owned());
+    cfg.workspace_trust.insert(
+        "/repo/only-trust".to_owned(),
+        WorkspaceTrustEntryDto {
+            extra_dirs: vec![WorkspaceExtraDirDto {
+                canonical_dir: "/tmp/secrets_zone/sub".to_owned(),
+                access: PathAccessKind::Read,
+            }],
+            content_trust: Some(WorkspaceContentTrustDto::Trusted),
+            ..Default::default()
+        },
+    );
+    cfg.workspace_trust.insert(
+        "/repo/no-trust".to_owned(),
+        WorkspaceTrustEntryDto {
+            extra_dirs: vec![WorkspaceExtraDirDto {
+                canonical_dir: "/tmp/secrets_zone/sub".to_owned(),
+                access: PathAccessKind::Read,
+            }],
+            content_trust: None,
+            ..Default::default()
+        },
+    );
+    cfg.prune_forbidden_extra_dirs();
+    assert!(!cfg.workspace_trust.contains_key("/repo/no-trust"));
+    let kept = cfg
+        .workspace_trust
+        .get("/repo/only-trust")
+        .expect("仅含 contentTrust 的工作区条目不得被 prune_forbidden_extra_dirs 静默删除");
+    assert!(kept.extra_dirs.is_empty());
+    assert_eq!(kept.content_trust, Some(WorkspaceContentTrustDto::Trusted));
+
+    // 3. set_workspace_content_trust 等价归并、幂等与 fail-closed 查询。
+    assert!(!cfg.is_workspace_content_trusted("/repo/unknown"));
+    assert!(cfg.is_workspace_content_trusted("/repo/only-trust"));
+    assert!(
+        !cfg.set_workspace_content_trust("/repo/only-trust/", WorkspaceContentTrustDto::Trusted)
+            .unwrap(),
+        "重复写入相同决策应幂等返回 false"
+    );
+    assert!(
+        cfg.set_workspace_content_trust("/repo/only-trust/", WorkspaceContentTrustDto::Untrusted)
+            .unwrap()
+    );
+    assert!(!cfg.is_workspace_content_trusted("/repo/only-trust"));
+    assert_eq!(cfg.workspace_trust.len(), 1);
+
+    // 4. 定向撤销 content_trust：仅含 content_trust 时移除工作区键；伴随其他授权时仅置 None。
+    assert!(
+        cfg.revoke_workspace_trust("/repo/only-trust", &RevokeTrustTargetDto::ContentTrust)
+            .unwrap()
+    );
+    assert!(cfg.workspace_trust.is_empty());
+
+    cfg.workspace_trust.insert(
+        r"C:\Repo\Mixed".to_owned(),
+        WorkspaceTrustEntryDto {
+            allowed_tools: vec!["custom_fetch".to_owned()],
+            content_trust: Some(WorkspaceContentTrustDto::Trusted),
+            ..Default::default()
+        },
+    );
+    assert!(
+        cfg.revoke_workspace_trust(r"c:\repo\mixed\", &RevokeTrustTargetDto::ContentTrust)
+            .unwrap()
+    );
+    let mixed = cfg
+        .find_workspace_trust(r"C:\Repo\Mixed")
+        .expect("存在其余审批项时撤销 content_trust 应保留工作区键");
+    assert_eq!(mixed.content_trust, None);
+    assert_eq!(mixed.allowed_tools, vec!["custom_fetch"]);
+    assert!(
+        !cfg.revoke_workspace_trust(r"C:\Repo\Mixed", &RevokeTrustTargetDto::ContentTrust)
+            .unwrap(),
+        "重复撤销已为空的 content_trust 应返回 false"
+    );
+
+    // 5. All 清空全部 4 项（含 content_trust）。
+    assert!(
+        cfg.set_workspace_content_trust(r"c:\repo\mixed", WorkspaceContentTrustDto::Trusted)
+            .unwrap()
+    );
+    assert!(
+        cfg.revoke_workspace_trust(r"C:\Repo\Mixed", &RevokeTrustTargetDto::All)
+            .unwrap()
+    );
+    assert!(cfg.workspace_trust.is_empty());
 }

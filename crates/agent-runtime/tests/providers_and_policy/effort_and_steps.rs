@@ -233,7 +233,9 @@ async fn set_max_steps_enforces_bounds_and_isolates_settings_from_providers() {
                 "defaultReasoningEffort": null,
                 "terminalShell": null,
                 "autoCompactEnabled": true,
-                "autoCompactThresholdPercent": 85
+                "autoCompactThresholdPercent": 85,
+                "defaultPresetId": null,
+                "externalInstructionsEnabled": true
             })
         );
     }
