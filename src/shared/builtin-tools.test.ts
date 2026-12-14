@@ -1,14 +1,12 @@
 // @vitest-environment node
-import {
-  FilePen,
-  FilePlus2,
-  FileText,
-  FolderOpen,
-  List,
-  Search,
-  Terminal,
-  Wrench,
-} from "lucide-react";
+import FilePen from "~icons/lucide/file-pen";
+import FilePlus2 from "~icons/lucide/file-plus-2";
+import FileText from "~icons/lucide/file-text";
+import FolderOpen from "~icons/lucide/folder-open";
+import List from "~icons/lucide/list";
+import Search from "~icons/lucide/search";
+import Terminal from "~icons/lucide/terminal";
+import Wrench from "~icons/lucide/wrench";
 import { describe, expect, it } from "vitest";
 
 import { BUILTIN_TOOL_ICONS, getBuiltinToolIcon } from "./builtin-tool-icons";

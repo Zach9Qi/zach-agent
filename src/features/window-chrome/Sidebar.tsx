@@ -1,4 +1,5 @@
-import { Settings, SquarePen } from "lucide-react";
+import Settings from "~icons/lucide/settings";
+import SquarePen from "~icons/lucide/square-pen";
 
 import { ListRow } from "@/lib/ui/list-row";
 import type { SessionSummaryDto } from "@/types/ipc-chat";

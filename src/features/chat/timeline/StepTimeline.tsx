@@ -1,7 +1,11 @@
 // 汇总条与双模式时间轴壳组件：运行中默认进入过程叙事流，大循环结束默认切回按步回溯视图（正常完成自动收折，
 // 点开后全步展开；异常终态保持展开）；外层展开时提供克制的“按步 / 过程”视图切换（patterns.md 第 4 节、T-052）。
 
-import { AlignLeft, ChevronRight, Clock, ListChecks, ListTree } from "lucide-react";
+import AlignLeft from "~icons/lucide/align-left";
+import ChevronRight from "~icons/lucide/chevron-right";
+import Clock from "~icons/lucide/clock";
+import ListChecks from "~icons/lucide/list-checks";
+import ListTree from "~icons/lucide/list-tree";
 import { memo, useId, useMemo, useState } from "react";
 
 import { cn } from "@/lib/cn";

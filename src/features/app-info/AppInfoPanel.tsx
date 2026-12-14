@@ -1,4 +1,8 @@
-import { Check, Copy, Cpu, Layers, Monitor } from "lucide-react";
+import Check from "~icons/lucide/check";
+import Copy from "~icons/lucide/copy";
+import Cpu from "~icons/lucide/cpu";
+import Layers from "~icons/lucide/layers";
+import Monitor from "~icons/lucide/monitor";
 import { useEffect, useState } from "react";
 
 import { Button } from "@/lib/ui/button";

@@ -87,8 +87,21 @@ describe("design-guard：ESLint 启用校验与核心正反冒烟", () => {
     await expectBlocked('export const C = () => <div className="backdrop-blur-sm" />;\n', "禁用裸模糊");
     await expectBlocked('export const C = () => <div className="bg-[#123456]" />;\n', "语义 Token 类");
     await expectBlocked('export const C = () => <div style={{ color: "#fff" }} />;\n', "--*");
-    await expectBlocked('import { Sparkles } from "lucide-react";\nexport const C = Sparkles;\n', "Terminal");
-    await expectBlocked("export const C = () => <button>\u{1F680} 发送</button>;\n", "lucide-react");
+    await expectBlocked('import Sparkles from "~icons/lucide/sparkles";\nexport const C = Sparkles;\n', "terminal");
+    await expectBlocked('import Brain from "~icons/lucide/BrainCircuit";\nexport const C = Brain;\n', "terminal");
+    await expectBlocked('import Wand from "~icons/lucide/wand-2";\nexport const C = Wand;\n', "terminal");
+    await expectBlocked(
+      'import OpenAi from "~icons/logos/openai-icon";\nexport const C = OpenAi;\n',
+      "provider-icon.tsx",
+    );
+    await expectBlocked(
+      'import BotLogo from "~icons/lobe-icons/bot";\nexport const C = BotLogo;\n',
+      "terminal",
+      "src/shared/provider-icon.tsx",
+    );
+    await expectBlocked('import { Sparkles } from "lucide-react";\nexport const C = Sparkles;\n', "terminal");
+    await expectBlocked('import { Terminal } from "lucide-react";\nexport const C = Terminal;\n', "~icons/lucide/");
+    await expectBlocked("export const C = () => <button>\u{1F680} 发送</button>;\n", "~icons/lucide/*");
     await expectBlocked('export const C = () => <p className="text-fg-tertiary">文本</p>;\n', "text-fg-secondary");
     await expectBlocked(
       'export const C = () => <nav className="bg-surface-sidebar"><div className="bg-danger-soft">错误</div></nav>;\n',
@@ -102,12 +115,18 @@ describe("design-guard：ESLint 启用校验与核心正反冒烟", () => {
 
   it("正向与豁免冒烟：语义 Token 类、合法图标/布局、有因 design-waiver 放行而无因报错", async () => {
     const legal = [
-      'import { Terminal } from "lucide-react";',
+      'import Terminal from "~icons/lucide/terminal";',
       'export const C = () => <div className="w-[248px] bg-ink text-fg-secondary shadow-composer bg-accent/10" style={{ width: 248 }}><Terminal /></div>;',
       'export const swatch = "bg-blue-500"; // design-waiver: 展示原始色卡',
       "",
     ].join("\n");
     expect(await guard(legal)).toEqual([]);
+    expect(
+      await guard(
+        'import ClaudeLogo from "~icons/lobe-icons/claude-color";\nexport const L = ClaudeLogo;\n',
+        "src/shared/provider-icon.tsx",
+      ),
+    ).toEqual([]);
 
     const missingReason = await guard('export const swatch = "bg-blue-500"; // design-waiver:\n');
     expect(missingReason).toHaveLength(2);

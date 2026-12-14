@@ -1,6 +1,6 @@
 ---
 status: active
-updated: 2026-12-09
+updated: 2026-12-14
 ---
 
 # 视觉去 AI 味黑名单与反模式
@@ -21,10 +21,10 @@ updated: 2026-12-09
 | 裸毛玻璃模糊类 | `backdrop-blur-sm`、`backdrop-blur-2xl`、`blur-md` | 全站禁用裸模糊与毛玻璃，改用实体中性表面 `bg-surface-canvas` / `bg-surface-raised` |
 | 循环与夸张动画 | `animate-bounce`、`animate-ping`、`animate-pulse`、`animate-spin` | `duration-140` / `duration-180` 过渡；运行态指示点与运行中回到底部图标只用 `animate-breathe` |
 | 带透明度的焦点指示 | `ring-accent/35`、`focus-visible:outline-accent/50` | 实色 `ring-accent` / `outline-accent`（≥ 3:1） |
-| AI 俗套图标 | 从 `lucide-react` 导入 `Sparkle`、`Sparkles`、`Stars`、`Wand`、`Wand2`、`WandSparkles`、`Bot`、`BrainCircuit`、`Rocket`、`Flame`，含别名 `SparklesIcon`、`LucideSparkles`，深路径 `lucide-react/icons/sparkles`，命名空间导入后的 `L.Sparkles` / `icons.Bot`，以及 `<DynamicIcon name="sparkles" />`；`~icons/<集合>/<图标>` 虚拟模块里的同类图标（`~icons/ph/sparkle-fill`、`~icons/mdi/robot`、`~icons/fa6-solid/wand-magic-sparkles`，剥掉 `-fill`、`-outline`、`-2` 等风格后缀后比对），厂商图标原语里同样拦截 | 中性语义图标（`Terminal`、`FileText`、`Search`、`SlidersHorizontal`、`Plus`） |
-| 非品牌位置的 Iconify 图标 | 在 `src/shared/provider-icon.tsx` 与 `src/shared/terminal-shell-icon.tsx` 之外引入 `~icons/*`（含 `/~icons/*`、`virtual:icons/*`、`virtual/icons/*` 等价写法，如 `~icons/logos/openai-icon`、`~icons/mdi/home`） | 厂商标识用 `ProviderIcon` / `ProviderIconTile`，终端 shell 标识用 `TerminalShellIcon`，常规交互图标用 `lucide-react` |
+| AI 俗套图标 | 从 `~icons/<集合>/<图标>`（含 `~icons/lucide/*` 与品牌图标原语）引入俗套图标（`~icons/lucide/sparkles`、`~icons/lucide/wand-2`、`~icons/ph/sparkle-fill`、`~icons/mdi/robot`、`~icons/fa6-solid/wand-magic-sparkles`，剥掉 `-fill`、`-outline`、`-2` 等风格后缀后比对），或引入旧版 `lucide-react` 俗套图标及 `<DynamicIcon name="sparkles" />` | 中性语义图标（`~icons/lucide/terminal`、`file-text`、`search`、`sliders-horizontal`、`plus`） |
+| 非品牌位置的非 Lucide Iconify 图标 | 在 `src/shared/provider-icon.tsx` 与 `src/shared/terminal-shell-icon.tsx` 之外引入非 `lucide` 集合的 `~icons/*`（含 `/~icons/*`、`virtual:icons/*`、`virtual/icons/*`，如 `~icons/logos/openai-icon`、`~icons/mdi/home`），或重新引入已淘汰的 `lucide-react` | 厂商标识用 `ProviderIcon` / `ProviderIconTile`，终端 shell 标识用 `TerminalShellIcon`，常规交互图标统一用 `~icons/lucide/*` |
 | 内联视觉样式 | `style={{ color: … }}`、`style={{ background: … }}`、`style={{ fontFamily: … }}`、`style={styles}` | `style` 只允许字面量对象，键限白名单：`width`/`height`/`min*`/`max*`、`inset`/`top`/`right`/`bottom`/`left`、`transform`/`translate`、`flexBasis`、`gridTemplateColumns`/`gridTemplateRows` 与 `--*` CSS 变量；其余键与非字面量对象一律拦截。`--*` 只能是新变量，不得改写 `src/styles.css` 已声明的 Token 或 Tailwind 内部 `--tw-*`（`style` 与 `[--accent:…]` 一样） |
-| 界面文案与代码 Emoji | 按钮或提示中写图标 Emoji | 统一用 `lucide-react` 线性图标 |
+| 界面文案与代码 Emoji | 按钮或提示中写图标 Emoji | 统一用 `~icons/lucide/*` 线性图标 |
 | 原生表单控件 | 任意位置的原生 `<select>`；`<SettingsRow control={(ids) => <input {...ids} className="w-44" />} />` 这类控件槽里的原生文本 `<input>`（缺省、文本类或动态 `type`）与 `<textarea>` | `Select`、`TextField`（输入框 + 按钮用 `FieldCluster`），宽度只取 [patterns.md](patterns.md) 第 7 节“行内控件宽度”的档位；checkbox / radio 等非文本 input 放行 |
 
 布局类任意值（`max-w-[840px]`、`w-[248px]`、`grid-cols-[1fr_auto]`）不在拦截范围内。

@@ -1,4 +1,7 @@
-import { CircleX, MessageSquarePlus, Terminal, X } from "lucide-react";
+import CircleX from "~icons/lucide/circle-x";
+import MessageSquarePlus from "~icons/lucide/message-square-plus";
+import Terminal from "~icons/lucide/terminal";
+import X from "~icons/lucide/x";
 import { useEffect, useId, useRef, useState } from "react";
 
 import { cn } from "@/lib/cn";

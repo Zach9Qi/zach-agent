@@ -1,4 +1,11 @@
-import { BookOpen, ChartColumn, Ellipsis, PanelLeft, Puzzle, Settings, SquarePen, Terminal } from "lucide-react";
+import BookOpen from "~icons/lucide/book-open";
+import ChartColumn from "~icons/lucide/chart-column";
+import Ellipsis from "~icons/lucide/ellipsis";
+import PanelLeft from "~icons/lucide/panel-left";
+import Puzzle from "~icons/lucide/puzzle";
+import Settings from "~icons/lucide/settings";
+import SquarePen from "~icons/lucide/square-pen";
+import Terminal from "~icons/lucide/terminal";
 import { useState } from "react";
 
 import { cn } from "@/lib/cn";

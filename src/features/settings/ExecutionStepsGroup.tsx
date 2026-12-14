@@ -1,4 +1,4 @@
-import { Gauge } from "lucide-react";
+import Gauge from "~icons/lucide/gauge";
 import { useState } from "react";
 
 import { parseBoundedIntInput } from "@/lib/format";

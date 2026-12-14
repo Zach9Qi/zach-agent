@@ -1,4 +1,6 @@
-import { Check, ChevronDown, X } from "lucide-react";
+import Check from "~icons/lucide/check";
+import ChevronDown from "~icons/lucide/chevron-down";
+import X from "~icons/lucide/x";
 import { useEffect, useId, useLayoutEffect, useRef, useState, type KeyboardEvent } from "react";
 
 import { cn } from "@/lib/cn";

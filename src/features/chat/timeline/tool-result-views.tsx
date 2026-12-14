@@ -1,5 +1,5 @@
 // 只读详情与结构化输出子视图（read / write / grep / terminals）：从 tool-presenters.tsx 拆分出保持单文件内聚（T-096）。
-import { ImageOff } from "lucide-react";
+import ImageOff from "~icons/lucide/image-off";
 import { Fragment, useState, type ReactNode } from "react";
 
 import { cn } from "@/lib/cn";

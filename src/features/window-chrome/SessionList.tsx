@@ -1,4 +1,7 @@
-import { Check, Pencil, Trash2, X } from "lucide-react";
+import Check from "~icons/lucide/check";
+import Pencil from "~icons/lucide/pencil";
+import Trash2 from "~icons/lucide/trash-2";
+import X from "~icons/lucide/x";
 import { useEffect, useRef, useState } from "react";
 
 import { cn } from "@/lib/cn";

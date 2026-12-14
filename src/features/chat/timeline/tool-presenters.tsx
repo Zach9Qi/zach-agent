@@ -2,9 +2,9 @@
 // 其余名字（含 M2 插件工具）一律走通用兜底，不按名字猜测，避免名字带 read 的插件被当成文件工具。
 // 入参与出参都是宿主脱敏后的数据，字段缺失或类型不对时只丢弃派生部分，不抛异常。
 
-import type { LucideIcon } from "lucide-react";
 import type { ReactNode } from "react";
 
+import type { IconComponent } from "@/lib/icon-types";
 import { workspaceBasename } from "@/lib/workspace-path";
 import { BUILTIN_TOOL_ICONS, getBuiltinToolIcon } from "@/shared/builtin-tool-icons";
 import {
@@ -47,7 +47,7 @@ import {
 } from "./tool-result-views";
 
 export interface ToolPresentation {
-  icon: LucideIcon;
+  icon: IconComponent;
   action: string;
   target: string;
   runningLabel: string;

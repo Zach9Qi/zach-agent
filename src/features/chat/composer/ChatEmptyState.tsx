@@ -1,4 +1,8 @@
-import { KeyRound, MessageSquare, Monitor, SlidersHorizontal, Terminal } from "lucide-react";
+import KeyRound from "~icons/lucide/key-round";
+import MessageSquare from "~icons/lucide/message-square";
+import Monitor from "~icons/lucide/monitor";
+import SlidersHorizontal from "~icons/lucide/sliders-horizontal";
+import Terminal from "~icons/lucide/terminal";
 
 import { Button } from "@/lib/ui/button";
 import type { IpcError } from "@/types/ipc-common";

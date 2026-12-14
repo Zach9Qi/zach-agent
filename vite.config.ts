@@ -12,9 +12,17 @@ import { defineConfig } from "vitest/config";
 // 监听 localhost 时 Vite 可能只绑定 IPv6 的 ::1，tauri dev 按 IPv4 探测会一直等待。
 const devHost = process.env.TAURI_DEV_HOST ?? "127.0.0.1";
 
+const LUCIDE_ROOT_ATTR_RE =
+  /\s(?:fill="none"|stroke="currentColor"|stroke-linecap="round"|stroke-linejoin="round"|stroke-width="2")(?=\s|\/?>)/g;
+const NON_DOM_KEBAB_ATTR_RE = /\b(?!aria-|data-)([a-z]+)-([a-z][a-z0-9-]*)=/g;
+
+function toCamelCaseAttr(_match: string, head: string, tail: string): string {
+  return `${head}${tail.replace(/(^|-)([a-z0-9])/g, (_all, _dash, ch: string) => ch.toUpperCase())}=`;
+}
+
 // 把含 <defs> 内部 id（如 linearGradient）的图标改写为按实例 React.useId() 作用域化，
 // 防止同页挂载多份同品牌图标且首个位于 hidden 容器时 url(#id) 或 href="#id" 解析到隐藏节点导致图标变空白。
-async function compileReactIcon(svg: string): Promise<string> {
+async function compileBrandIcon(svg: string): Promise<string> {
   const jsx = await transformSvgr(svg, {
     plugins: ["@svgr/plugin-jsx"],
     ref: true,
@@ -45,10 +53,82 @@ async function compileReactIcon(svg: string): Promise<string> {
   return scoped;
 }
 
+// @iconify-json/lucide 将默认描边/填充属性写在子元素（<g>/<path>）上且不含 <defs> 渐变：
+// 构建期将其提升到根 <svg> 并支持 `size` / `strokeWidth` props 与 `className="fill-current"` 继承，
+// 同时绕开 SVGR/Babel 转换以压降冷编译与 Vitest 启动开销；若含 <defs> 或非常规语法则回退 SVGR。
+async function compileLucideIcon(svg: string, icon: string): Promise<string> {
+  const bodyMatch = /^<svg\b([^>]*)>([\s\S]*)<\/svg>\s*$/.exec(svg.trim());
+  if (!bodyMatch) return compileBrandIcon(svg);
+  const [, rootAttrs = "", rawBody = ""] = bodyMatch;
+  if (
+    rawBody.includes("<defs") ||
+    rawBody.includes("url(#") ||
+    rawBody.includes('href="#') ||
+    rawBody.includes("{") ||
+    rawBody.includes("}") ||
+    /\bclass=/.test(rawBody)
+  ) {
+    return compileBrandIcon(svg);
+  }
+  const hasStroke = rawBody.includes('stroke="currentColor"');
+  const viewBox = /\bviewBox="([^"]+)"/.exec(rootAttrs)?.[1] ?? "0 0 24 24";
+  let body = rawBody.replace(LUCIDE_ROOT_ATTR_RE, "").trim();
+  // 仅当整段 body 被单一无属性 <g>...</g> 包裹且内部无其他 <g> 时才剥除，避免破坏兄弟/嵌套分组。
+  if (body.startsWith("<g>") && body.endsWith("</g>")) {
+    const inner = body.slice(3, -4);
+    if (!inner.includes("<g") && !inner.includes("</g>")) {
+      body = inner;
+    }
+  }
+  const jsxBody = body.replace(NON_DOM_KEBAB_ATTR_RE, toCamelCaseAttr);
+  const displayName = JSON.stringify(`Lucide(${icon})`);
+  const strokeLines = hasStroke
+    ? [
+        '      stroke="currentColor"',
+        "      strokeWidth={strokeWidth}",
+        '      strokeLinecap="round"',
+        '      strokeLinejoin="round"',
+      ]
+    : [];
+  const params = hasStroke
+    ? "{ size = 24, width, height, strokeWidth = 2, title, ...props }"
+    : "{ size = 24, width, height, title, ...props }";
+  return [
+    'import * as React from "react";',
+    `const LucideIcon = React.forwardRef(function LucideIcon(${params}, ref) {`,
+    "  return (",
+    "    <svg",
+    "      ref={ref}",
+    '      xmlns="http://www.w3.org/2000/svg"',
+    "      width={width ?? size}",
+    "      height={height ?? size}",
+    `      viewBox=${JSON.stringify(viewBox)}`,
+    '      fill="none"',
+    ...strokeLines,
+    "      {...props}",
+    "    >",
+    "      {title ? <title>{title}</title> : null}",
+    `      ${jsxBody}`,
+    "    </svg>",
+    "  );",
+    "});",
+    `LucideIcon.displayName = ${displayName};`,
+    "export default LucideIcon;",
+    "",
+  ].join("\n");
+}
+
+async function compileReactIcon(svg: string, collection: string, icon: string): Promise<string> {
+  if (collection === "lucide") {
+    return compileLucideIcon(svg, icon);
+  }
+  return compileBrandIcon(svg);
+}
+
 export default defineConfig({
-  // 厂商与终端 shell 官方 logo 在构建期由 unplugin-icons 从本地 Iconify JSON 集
-  // （@proj-airi/lobe-icons、@iconify-json/{devicon,vscode-icons,logos}）按需内联，
-  // 运行时不联网；常规交互图标仍走 lucide-react。
+  // 全站图标统一在构建期由 unplugin-icons 从本地 Iconify JSON 集按需内联，运行时不联网：
+  // 常规交互图标走 @iconify-json/lucide（~icons/lucide/*），厂商与终端 shell 官方 logo
+  // 走 @proj-airi/lobe-icons 与 @iconify-json/{devicon,vscode-icons,logos}。
   plugins: [
     react(),
     // Vitest 仅通过 ?raw 读取 Token 样式源码，跳过 @tailwindcss/vite 避免测试启动时触发全仓 CSS 扫描编译。

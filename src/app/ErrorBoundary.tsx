@@ -1,4 +1,4 @@
-import { CircleAlert } from "lucide-react";
+import CircleAlert from "~icons/lucide/circle-alert";
 import { Component, type ErrorInfo, type ReactNode } from "react";
 
 import { Button } from "@/lib/ui/button";

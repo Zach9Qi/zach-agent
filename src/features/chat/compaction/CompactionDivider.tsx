@@ -1,4 +1,5 @@
-import { ChevronRight, Minimize2 } from "lucide-react";
+import ChevronRight from "~icons/lucide/chevron-right";
+import Minimize2 from "~icons/lucide/minimize-2";
 import { memo, useId, useState } from "react";
 
 import { Collapse } from "@/lib/ui/collapse";

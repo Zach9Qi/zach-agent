@@ -1,4 +1,4 @@
-import { TriangleAlert } from "lucide-react";
+import TriangleAlert from "~icons/lucide/triangle-alert";
 import { useRef } from "react";
 
 import { Button } from "@/lib/ui/button";

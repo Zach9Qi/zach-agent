@@ -54,6 +54,11 @@ describe("前端分层：ESLint 配置启用与核心正反冒烟", () => {
       'import type { TimelineStep } from "@/types/ui-chat";\nexport type S = TimelineStep;\n',
       "ipc-*.ts",
     );
+    const ipcIcon = await lint(
+      "src/types/ipc-sample.ts",
+      'import Terminal from "~icons/lucide/terminal";\nexport const I = Terminal;\n',
+    );
+    expect(ipcIcon.some((m) => m.ruleId === "no-restricted-imports" && m.message.includes("types-ipc"))).toBe(true);
     await expectSingleViolation(
       "src/app/hooks/sample.ts",
       'import { listSessions } from "@/services/chat";\nexport const f = listSessions;\n',

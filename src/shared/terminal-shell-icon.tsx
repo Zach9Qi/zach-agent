@@ -1,4 +1,4 @@
-import { Terminal } from "lucide-react";
+import Terminal from "~icons/lucide/terminal";
 import type { ComponentType, SVGProps } from "react";
 import GitLogo from "~icons/devicon/git";
 import PwshLogo from "~icons/devicon/powershell";

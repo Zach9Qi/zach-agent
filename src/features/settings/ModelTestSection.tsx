@@ -1,4 +1,7 @@
-import { Check, Minus, Play, Square } from "lucide-react";
+import Check from "~icons/lucide/check";
+import Minus from "~icons/lucide/minus";
+import Play from "~icons/lucide/play";
+import Square from "~icons/lucide/square";
 import { useEffect, useMemo, useRef, useState } from "react";
 
 import { cn } from "@/lib/cn";

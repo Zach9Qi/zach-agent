@@ -1,4 +1,6 @@
-import { Folder, FolderOpen, Wrench } from "lucide-react";
+import Folder from "~icons/lucide/folder";
+import FolderOpen from "~icons/lucide/folder-open";
+import Wrench from "~icons/lucide/wrench";
 import { useId } from "react";
 
 import { Button } from "@/lib/ui/button";

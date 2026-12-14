@@ -1,4 +1,7 @@
-import { Check, Copy, Square, SquareCheck } from "lucide-react";
+import Check from "~icons/lucide/check";
+import Copy from "~icons/lucide/copy";
+import Square from "~icons/lucide/square";
+import SquareCheck from "~icons/lucide/square-check";
 import {
   createContext,
   memo,

@@ -218,7 +218,24 @@ export default tseslint.config(
             { from: TYPES_UI, allow: { to: TYPES_UI } },
             {
               from: TYPES_IPC,
-              disallow: { to: { module: { origin: "external", source: ["react", "react-*", "lucide-react"] } } },
+              disallow: {
+                to: {
+                  module: {
+                    origin: "external",
+                    source: [
+                      "react",
+                      "react-*",
+                      "lucide-react",
+                      "~icons",
+                      "~icons/**",
+                      "/~icons/**",
+                      "virtual:icons",
+                      "virtual:icons/**",
+                      "virtual/icons/**",
+                    ],
+                  },
+                },
+              },
               message: "types-ipc（src/types/ipc-*.ts）只能放纯后端 IPC DTO，不能依赖 UI 框架包",
             },
             {
@@ -386,6 +403,38 @@ export default tseslint.config(
     files: [`src/services/**/*.${SCRIPT_EXTS}`],
     rules: {
       "no-restricted-syntax": ["error", ...FORBIDDEN_EVENT_MODULE_SYNTAX],
+    },
+  },
+  {
+    // virtual/未落盘的 ~icons/* 模块不经过磁盘解析，用 AST 级 no-restricted-imports 兜底禁止 types-ipc 依赖 UI 框架与图标。
+    files: [`src/types/**/ipc-*.${SCRIPT_EXTS}`],
+    rules: {
+      "no-restricted-imports": [
+        "error",
+        {
+          paths: [
+            {
+              name: "@tauri-apps/api/event",
+              message:
+                "禁止导入 @tauri-apps/api/event（ACL 仅放行 main 窗口 listen/unlisten 供受控拖放使用），业务事件推送请改用 tauri::ipc::Channel",
+            },
+            {
+              name: "react",
+              message: "types-ipc（src/types/ipc-*.ts）只能放纯后端 IPC DTO，不能依赖 UI 框架包",
+            },
+            {
+              name: "lucide-react",
+              message: "types-ipc（src/types/ipc-*.ts）只能放纯后端 IPC DTO，不能依赖 UI 框架包",
+            },
+          ],
+          patterns: [
+            {
+              group: ["react-*", "~icons/*", "/~icons/*", "virtual:icons/*", "virtual/icons/*"],
+              message: "types-ipc（src/types/ipc-*.ts）只能放纯后端 IPC DTO，不能依赖 UI 框架包或图标模块",
+            },
+          ],
+        },
+      ],
     },
   },
 );

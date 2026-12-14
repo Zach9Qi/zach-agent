@@ -1,4 +1,6 @@
-import { ArrowLeft, ChevronRight, Search } from "lucide-react";
+import ArrowLeft from "~icons/lucide/arrow-left";
+import ChevronRight from "~icons/lucide/chevron-right";
+import Search from "~icons/lucide/search";
 import { useEffect, useId, useMemo, useState, useSyncExternalStore, type ReactNode } from "react";
 
 import { cn } from "@/lib/cn";

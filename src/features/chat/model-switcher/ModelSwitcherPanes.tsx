@@ -1,4 +1,5 @@
-import { Clock, Star } from "lucide-react";
+import Clock from "~icons/lucide/clock";
+import Star from "~icons/lucide/star";
 import type { RefObject } from "react";
 
 import { cn } from "@/lib/cn";
