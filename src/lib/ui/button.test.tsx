@@ -19,14 +19,4 @@ describe("Button", () => {
 
     expect(screen.getByRole("button", { name: "提交" })).toHaveAttribute("type", "submit");
   });
-
-  it("asChild 时不给子元素强加 type 属性", () => {
-    render(
-      <Button asChild>
-        <a href="#docs">文档</a>
-      </Button>,
-    );
-
-    expect(screen.getByRole("link", { name: "文档" })).not.toHaveAttribute("type");
-  });
 });

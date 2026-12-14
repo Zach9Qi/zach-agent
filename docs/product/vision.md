@@ -1,6 +1,6 @@
 ---
 status: active
-updated: 2026-12-11
+updated: 2026-12-14
 ---
 
 # 产品愿景
@@ -43,5 +43,5 @@ updated: 2026-12-11
 
 ## 约束
 - **目标平台**：首发对齐 Windows 与 macOS 双桌面端交互与窗口体验；Linux 保持编译与核心单测通过。
-- **技术栈**：Tauri 2 + Rust（Cargo Workspace）+ Vite + React + TypeScript + Bun + Tailwind CSS（配合 Radix UI 无头原语组件体系），依赖包优先选用当前最新稳定版。
+- **技术栈**：Tauri 2 + Rust（Cargo Workspace）+ Vite + React + TypeScript + Bun + Tailwind CSS（配合自研源码级无头 UI 原语体系），依赖包优先选用当前最新稳定版。
 - **安全与隐私**：API 密钥仅存操作系统钥匙串，严禁进入前端持久化存储或明文日志；默认拒绝未授权目录读写与高危命令。

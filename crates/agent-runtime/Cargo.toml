@@ -15,29 +15,28 @@ path = "tests/integration.rs"
 [dependencies]
 agent-core = { path = "../agent-core" }
 approval-policy = { path = "../approval-policy" }
-base64 = "0.23.1"
+base64 = { workspace = true }
 command-guard = { path = "../command-guard" }
 context-manager = { path = "../context-manager" }
 image = { version = "0.25.10", default-features = false, features = ["png", "jpeg", "webp", "gif"] }
 provider-anthropic = { path = "../provider-anthropic" }
 provider-openai-chat = { path = "../provider-openai-chat" }
 provider-openai-responses = { path = "../provider-openai-responses" }
-reqwest = { version = "0.13.5", default-features = false, features = ["json", "stream", "native-tls", "http2", "charset", "system-proxy"] }
+reqwest = { workspace = true }
 runtime-config = { path = "../runtime-config" }
 runtime-dto = { path = "../runtime-dto" }
 security-redact = { path = "../security-redact" }
-serde = { version = "1.0.229", features = ["derive"] }
-serde_json = "1.0.154"
-sha2 = "0.11.2"
+serde_json = { workspace = true }
+sha2 = { workspace = true }
 terminal-pty = { path = "../terminal-pty" }
-tokio = { version = "1.54.1", features = ["rt", "sync", "time", "macros"] }
+tokio = { workspace = true, features = ["rt", "sync", "time", "macros"] }
 tool-fs = { path = "../tool-fs" }
 tool-terminal = { path = "../tool-terminal" }
 workspace-sandbox = { path = "../workspace-sandbox" }
 
 [dev-dependencies]
 provider-common = { path = "../provider-common", features = ["test-support"] }
-tokio = { version = "1.54.1", features = ["net", "io-util", "rt-multi-thread"] }
+tokio = { workspace = true, features = ["net", "io-util", "rt-multi-thread"] }
 
 [lints]
 workspace = true

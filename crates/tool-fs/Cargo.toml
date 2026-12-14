@@ -18,15 +18,15 @@ globset = "0.4.20"
 ignore = "0.4.33"
 regex = "1.13.2"
 security-redact = { path = "../security-redact" }
-serde = { version = "1.0.229", features = ["derive"] }
-serde_json = "1.0.154"
+serde = { workspace = true }
+serde_json = { workspace = true }
 similar = "2.7.0"
-tokio = { version = "1.54.1", features = ["rt", "macros"] }
+tokio = { workspace = true, features = ["rt", "macros"] }
 workspace-sandbox = { path = "../workspace-sandbox" }
 
 [lints]
 workspace = true
 
 [dev-dependencies]
-tempfile = "3.27.0"
-tokio = { version = "1.54.1", features = ["macros", "rt-multi-thread", "sync", "time"] }
+tempfile = { workspace = true }
+tokio = { workspace = true, features = ["macros", "rt-multi-thread", "sync", "time"] }
