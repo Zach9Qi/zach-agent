@@ -2,6 +2,7 @@ import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react
 
 import { useChatDomain } from "@/features/chat/state/use-chat-domain";
 import { useRightPane } from "@/features/right-pane/state/use-right-pane";
+import { usePromptAssets } from "@/features/settings/prompts/use-prompt-assets";
 import { useRuntimeSettings } from "@/features/settings/state/use-runtime-settings";
 import { useTerminalSessions } from "@/features/terminal/state/use-terminal-sessions";
 import { useWindowBackground } from "@/features/window-chrome/use-window-background";
@@ -13,6 +14,7 @@ import {
   type ThemePreference,
 } from "@/lib/theme";
 import { isTauriDesktop } from "@/services/window";
+import { resolveWorkspaceContentTrust } from "@/shared/workspace-trust";
 import type {
   ReasoningEffort,
   RuntimeStatusDto,
@@ -60,6 +62,20 @@ export function useWorkbenchController(
     onRestoreChatDefaults: runtime.applyChatDefaults,
   });
 
+  const workspaceRoot = chat.viewModel.workspace.root;
+  const workspaceContentTrust = resolveWorkspaceContentTrust(runtime.securityPolicy, workspaceRoot);
+  const workspaceTrustKey =
+    workspaceContentTrust.status === "trusted" || workspaceContentTrust.status === "untrusted"
+      ? `${workspaceContentTrust.status}:${workspaceContentTrust.workspaceKey}`
+      : workspaceContentTrust.status;
+
+  const prompts = usePromptAssets({
+    enabled: isDesktop && view === "settings",
+    workspaceRoot,
+    workspaceTrustKey,
+    onPresetsMutated: chat.refreshPresets,
+  });
+
   useEffect(() => {
     clearMissingApiKeyErrorsRef.current = chat.clearMissingApiKeyErrors;
   }, [chat.clearMissingApiKeyErrors]);
@@ -67,6 +83,7 @@ export function useWorkbenchController(
   const isEmptyNewSessionIdle =
     chat.viewModel.conversation.sessionId === null && !chat.viewModel.conversation.isStreaming;
   const isEmptyNewSessionIdleRef = useRef(isEmptyNewSessionIdle);
+
   useEffect(() => {
     isEmptyNewSessionIdleRef.current = isEmptyNewSessionIdle;
   }, [isEmptyNewSessionIdle]);
@@ -188,6 +205,7 @@ export function useWorkbenchController(
     windowMaximized,
     rightPane,
     terminals,
+    prompts,
     runtime: {
       ...runtime,
       chatRuntime: {

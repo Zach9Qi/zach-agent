@@ -94,7 +94,7 @@ Agent 执行推理、中间正文输出、文件读写与命令执行时，按�
 ## 7. 独立设置页、现代控件与文案减负原则
 
 - **非必要零说明原则（T-062）**：全应用控件本身已一目了然的位置（主题、名称、路径、权限动作、默认空态、通用输入框快捷键等）严禁堆砌 `description` 解释小字或复述型页眉副标题；输入格式校验与边界约束后置到提交失败时的内联报错；界面不直出后端内部标识（如 `file_read`、`terminal_exec`）或架构词（如“三层拦截”“持久化”）。
-- **独立全页设置结构**：与对话页同构的 `40px` 底座顶栏 + 等高圆角嵌面（切页零跳动）：顶栏左 `220px` 放返回钮与“设置”（macOS 留 `72px`），右仅留 Windows/Linux 三键；左栏 `w-[220px]` 放 `SearchField` 与分类 Tab（选中态 `bg-surface-raised shadow-card` 配 `text-accent` 图标）；右栏 `rounded-sm bg-surface-canvas shadow-sheet` 主体居中 `max-w-[760px] mx-auto px-6 pt-5 pb-12`（`space-y-6`），搜索跨分类即时筛选。
+- **独立全页设置结构**：与对话页同构的 `40px` 底座顶栏 + 等高圆角嵌面（切页零跳动）：顶栏左 `220px` 放返回钮与“设置”（macOS 留 `72px`），右仅留 Windows/Linux 三键；左栏 `w-[220px]` 放 `SearchField` 与 5 分类 Tab（含指令与技能，选中态 `bg-surface-raised shadow-card` 配 `text-accent` 图标）；右栏 `rounded-sm bg-surface-canvas shadow-sheet` 主体居中 `max-w-[760px] mx-auto px-6 pt-5 pb-12`（`space-y-6`），搜索跨分类即时筛选。
 - **现代控件选型**：
   - **2–3 项小集合互斥切换**：统一复用 `src/lib/ui/segmented-control.tsx` 的 `SegmentedControl`（`role="radiogroup"` + `role="radio"`、键盘左右/Home/End 导航、`bg-control-track control-track-inset` 微内凹槽 + `bg-control-active control-thumb-raised` 轻微立体抬升滑块），替代呆板的 2–3 项下拉框（如新会话默认权限模式）；默认 `md` 档高 `32px`（`h-8`，`text-ui`），与 `TextField`、`Select`、`Button size="md"` 同高同字号。
   - **二元开关（Switch 原语）**：统一复用 `src/lib/ui/switch.tsx` 的 `Switch`（不收 `className`，`h-5.5 w-10` 轨道，关闭态 `bg-control-track control-track-inset`、开启态 `bg-accent`，圆点始终使用洁净亮白 `bg-control-knob control-thumb-raised`），替代各处手写 `role="switch"`。
@@ -107,6 +107,7 @@ Agent 执行推理、中间正文输出、文件读写与命令执行时，按�
   - **即时保存优先**：设置项变更（外观、默认权限模式、敏感文件保护、撤销持久信任等）优先采用自动即时保存（带并发串行化与失败回滚报错），去掉底部常驻大按钮的心智负担，且不在分组标题右侧常驻多余的“已保存”小字，仅在失败时内联报错并回滚。
   - **短模式集合**：禁用路径等短等宽模式列表采用流式 Tag 胶囊组（`flex flex-wrap gap-1.5`，单项 `bg-surface-raised border-hairline rounded-xs`），替代占满整宽的沉重竖表。
 - **模型广场（T-063 / T-148）**：按「已添加服务商」→「快速添加」→「默认模型与思考」（常驻）→「模型测试」编排。服务商卡 `grid-cols-1 md:grid-cols-2` 单层抬升（`rounded-md bg-surface-raised shadow-card`），展图标、名称（缺密钥显琥珀 `未配密钥`）、摘要与刷新/编辑/删除（编辑无“首选模型”，删除无全局占用提示）；「快速添加」为单行抬升按钮（空态双列）；「默认模型与思考」以 `SettingsGroup` 放「默认模型」`SegmentedControl`（`最近使用` / `指定模型`，保内容宽右对齐，切 `指定模型` 先入草稿）、`manual` 展开的「指定模型」组合框（`field` 240×32px + `Portal` 内嵌 `SearchField sm` 与服务商分组，复用同名消歧）及「默认思考等级」`Select`（`field` 宽，含关闭与 5 档，即存与回滚）；「模型测试」标题行 `mb-2`、主动作钮 `size="md"`（32px），工具栏左放「全选」与计数、右放 `w-60 max-w-full` `SearchField md` 与上方右缘对齐，支持并发/单测、常显服务商标识与行下报错 `重试`。
+- **指令与技能（T-161）**：顶部 `SegmentedControl` 切「预设与画像」「规则」；默认预设/外置指令与规则开关即存回滚，`code-assistant` 只读可复制，工作区规则只读可查并内联诊断。
 - **模态对话框原语（Dialog）**：设置中的多字段复合表单及不可逆危险删除确认统一复用 `src/lib/ui/dialog.tsx`（`bg-surface-scrim` 遮罩、`bg-surface-raised` 抬升面板、`rounded-lg`、`shadow-popover`、固定顶底栏与可滚动主体、`Tab` 焦点陷阱与关闭回焦）；层级 `z-40` 低于 `Select`（`z-50`）并在冒泡阶段响应 `Escape`；高危删除确认默认焦点落在安全的「取消」按钮，主危险动作使用 `Button variant="destructive"`。
 - **分组与行原语**：卡片、网格等自定义区块与列表分组统一经 `src/shared/settings-group.tsx` 的 `SettingsSection` / `SettingsGroup` 共用 8px（`mb-2`）标题行（标题 `text-meta font-medium text-fg-secondary` 居左、可选 `status` 与右侧 `action`，分组头实框/实心按钮强制 `size="md"`，轻量 `plain` 文字钮可用 `size="sm"`，不把组级动作伪装成独立数据行）；`SettingsGroup` 附带 `bg-surface-raised shadow-card rounded-md` 列表容器（行间 `1px border-hairline`，首末无横线）。
 - `SettingsSection` / `SettingsGroup` / `SettingsRow` 均不收 `className`；`SettingsRow` 支持可选左侧 `icon` 线性图标，控件经 `control` 渲染函数展开属性：表单控件（`kind="field"`）由 label 关联，按钮行（`kind="action"`）保自身文字作名称并将标签与说明进 `aria-describedby`。标签与说明带 `break-words`，防长串盖住控件。

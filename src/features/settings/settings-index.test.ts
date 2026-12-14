@@ -2,6 +2,7 @@
 import { describe, expect, it } from "vitest";
 
 import type { SecurityPolicyDto } from "@/types/ipc-policy";
+import type { PromptAssetsSnapshotDto } from "@/types/ipc-prompts";
 
 import {
   evaluateSettingsSearch,
@@ -14,6 +15,7 @@ function hasAnyMatch(match: SettingsSearchMatch): boolean {
   return (
     match.general ||
     match.providers ||
+    match.prompts ||
     match.securityMode ||
     match.securityProtectedPaths ||
     match.securityWorkspaceTrust ||
@@ -23,7 +25,13 @@ function hasAnyMatch(match: SettingsSearchMatch): boolean {
 
 describe("settings-index 搜索语料与静态设置项一致性守卫", () => {
   it("全部设置分类名称与空搜索态示例提示词均能命中至少一个分类，且无冗余分类副标题字段", () => {
-    expect(SETTINGS_TABS.map((tab) => tab.id)).toEqual(["general", "providers", "security", "about"]);
+    expect(SETTINGS_TABS.map((tab) => tab.id)).toEqual([
+      "general",
+      "providers",
+      "prompts",
+      "security",
+      "about",
+    ]);
     for (const tab of SETTINGS_TABS) {
       expect("description" in tab).toBe(false);
       expect(hasAnyMatch(evaluateSettingsSearch(tab.label, [], null)), `分类标题：${tab.label}`).toBe(
@@ -47,6 +55,9 @@ describe("settings-index 搜索语料与静态设置项一致性守卫", () => {
         emptyMatch.generalCompaction &&
         emptyMatch.generalTerminal &&
         emptyMatch.providers &&
+        emptyMatch.prompts &&
+        emptyMatch.promptsPresets &&
+        emptyMatch.promptsRules &&
         emptyMatch.securityMode &&
         emptyMatch.securityProtectedPaths &&
         emptyMatch.securityWorkspaceTrust &&
@@ -145,6 +156,13 @@ describe("settings-index 搜索语料与静态设置项一致性守卫", () => {
       { query: "关于", check: (m) => m.about },
       { query: "运行环境", check: (m) => m.about },
       { query: "版本信息", check: (m) => m.about },
+      { query: "指令与技能", check: (m) => m.prompts && m.promptsPresets && m.promptsRules },
+      { query: "角色预设", check: (m) => m.prompts && m.promptsPresets },
+      { query: "个人画像", check: (m) => m.prompts && m.promptsPresets },
+      { query: "外置指令", check: (m) => m.prompts && m.promptsPresets },
+      { query: "全局规则", check: (m) => m.prompts && m.promptsRules && !m.promptsPresets },
+      { query: "工作区规则", check: (m) => m.prompts && m.promptsRules && !m.promptsPresets },
+      { query: "代码助手", check: (m) => m.prompts && m.promptsPresets },
     ];
 
     for (const { query, check } of expectedRoutes) {
@@ -228,4 +246,51 @@ describe("settings-index 搜索语料与静态设置项一致性守卫", () => {
     }
   });
 
+  it("支持按动态角色预设与规则名称、ID 及路径条件跨分类检索", () => {
+    const promptAssets: PromptAssetsSnapshotDto = {
+      workspaceRoot: "/repo/client-alpha",
+      workspaceTrusted: true,
+      settings: { defaultPresetId: "rust-mentor", externalInstructionsEnabled: true },
+      presets: [
+        {
+          id: "rust-mentor",
+          name: "Rust 安全导师",
+          description: "聚焦生命周期与零拷贝设计",
+          scope: "global",
+          readonly: false,
+          enabled: true,
+          body: "Focus on lifetimes",
+          defaultModel: "claude-sonnet-4-5",
+        },
+      ],
+      rules: [
+        {
+          id: "sqlx-strict",
+          title: "SQLx 查询强校验",
+          description: "禁止裸拼 SQL 字符串",
+          enabled: true,
+          scope: "global",
+          readonly: false,
+          sourcePath: "rules/sqlx-strict.md",
+          paths: ["crates/storage-sqlite/**/*.rs"],
+          body: "Always bind parameters",
+        },
+      ],
+      skills: [],
+      templates: [],
+      diagnostics: [],
+    };
+
+    for (const presetQuery of ["Rust 安全导师", "rust-mentor", "零拷贝"]) {
+      const m = evaluateSettingsSearch(presetQuery, [], null, promptAssets);
+      expect(m.promptsPresets, `预设查询“${presetQuery}”应命中 promptsPresets`).toBe(true);
+      expect(m.promptsRules).toBe(false);
+    }
+
+    for (const ruleQuery of ["SQLx 查询强校验", "sqlx-strict", "storage-sqlite"]) {
+      const m = evaluateSettingsSearch(ruleQuery, [], null, promptAssets);
+      expect(m.promptsRules, `规则查询“${ruleQuery}”应命中 promptsRules`).toBe(true);
+      expect(m.promptsPresets).toBe(false);
+    }
+  });
 });

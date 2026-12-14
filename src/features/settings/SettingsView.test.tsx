@@ -2,8 +2,10 @@ import { fireEvent, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { describe, expect, it, vi } from "vitest";
 
+import type { PromptAssetsSnapshotDto } from "@/types/ipc-prompts";
 import type { TerminalShellsDto } from "@/types/ipc-terminal";
 
+import type { PromptAssetsController } from "./prompts/use-prompt-assets";
 import { SettingsView } from "./SettingsView";
 import {
   basePolicy,
@@ -19,13 +21,13 @@ const viewProps = (overrides: Parameters<typeof buildSettingsProps>[0]) =>
   buildSettingsProps({ isDesktop: true, runtimeStatus: baseStatus, securityPolicy: basePolicy, aboutSlot: null, ...overrides }).props;
 
 describe("SettingsView 导航、搜索、通用配置与懒挂载", () => {
-  it("独立导航含 4 个分类 Tab，支持外观切换、跨分类搜索、键盘导航与草稿保留", async () => {
+  it("独立导航含 5 个分类 Tab，支持外观切换、跨分类搜索、键盘导航与草稿保留", async () => {
     const user = userEvent.setup({ delay: null });
     const { onThemeChange, onBack } = renderSettings();
 
     const nav = screen.getByRole("navigation", { name: "设置导航" });
     expect(within(nav).getByRole("tab", { name: "通用" })).toHaveAttribute("aria-selected", "true");
-    for (const tab of ["模型广场", "安全与权限", "关于"]) {
+    for (const tab of ["模型广场", "指令与技能", "安全与权限", "关于"]) {
       expect(within(nav).getByRole("tab", { name: tab })).toBeInTheDocument();
     }
 
@@ -261,20 +263,62 @@ describe("SettingsView 导航、搜索、通用配置与懒挂载", () => {
     expect(screen.getByLabelText("自动压缩触发阈值")).toBeDisabled();
   });
 
-  it("4 个分类 Tab 按需懒挂并离页保活草稿", async () => {
+  it("5 个分类 Tab 按需懒挂并离页保活草稿与子视图状态", async () => {
     const user = userEvent.setup({ delay: null });
     let aboutMountCount = 0;
     function AboutProbe() {
       aboutMountCount += 1;
       return <section aria-label="关于探针">关于探针内容</section>;
     }
-    const { rerender } = renderSettings({ initialTab: "general", aboutSlot: <AboutProbe /> });
+    const promptSnapshot: PromptAssetsSnapshotDto = {
+      workspaceTrusted: false,
+      settings: { defaultPresetId: "code-assistant", externalInstructionsEnabled: true },
+      presets: [
+        {
+          id: "code-assistant",
+          name: "代码助手",
+          description: "默认代码协作助手",
+          scope: "builtin",
+          readonly: true,
+          enabled: true,
+          body: "Builtin",
+        },
+      ],
+      rules: [],
+      skills: [],
+      templates: [],
+      diagnostics: [],
+    };
+    const promptsController: PromptAssetsController = {
+      snapshot: promptSnapshot,
+      loading: false,
+      loadError: null,
+      pending: false,
+      errors: { settings: null, profile: null, preset: null, rule: null, dir: null },
+      clearError: vi.fn(),
+      refresh: vi.fn(async () => {}),
+      updateSettings: vi.fn(async () => true),
+      saveAsset: vi.fn(async () => true),
+      deleteAsset: vi.fn(async () => true),
+      openDir: vi.fn(async () => {}),
+      notifyAssetsChanged: vi.fn(async () => {}),
+    };
+    const { rerender } = renderSettings({
+      initialTab: "general",
+      prompts: promptsController,
+      aboutSlot: <AboutProbe />,
+    });
 
     expect(screen.queryByRole("region", { name: "模型测试", hidden: true })).toBeNull();
     expect(screen.queryByRole("button", { name: "添加服务商", hidden: true })).toBeNull();
+    expect(screen.queryByRole("radiogroup", { name: "指令与技能视图", hidden: true })).toBeNull();
     expect(screen.queryByRole("radiogroup", { name: "新会话默认权限模式", hidden: true })).toBeNull();
     expect(screen.queryByRole("region", { name: "关于探针", hidden: true })).toBeNull();
     expect(aboutMountCount).toBe(0);
+
+    await user.click(screen.getByRole("tab", { name: "指令与技能" }));
+    await user.click(screen.getByRole("radio", { name: "规则" }));
+    expect(screen.getByRole("radio", { name: "规则" })).toHaveAttribute("aria-checked", "true");
 
     const searchInput = screen.getByRole("searchbox", { name: "搜索设置" });
     await pasteInto(user, searchInput, "敏感文件保护");
@@ -282,15 +326,97 @@ describe("SettingsView 导航、搜索、通用配置与懒挂载", () => {
     expect(aboutMountCount).toBe(0);
 
     await user.clear(searchInput);
+    await user.click(screen.getByRole("tab", { name: "指令与技能" }));
+    expect(screen.getByRole("radio", { name: "规则" })).toHaveAttribute("aria-checked", "true");
+
     await user.click(screen.getByRole("tab", { name: "安全与权限" }));
     expect(screen.getByLabelText("新增敏感文件保护路径")).toHaveValue("**/*.draft-secret");
 
-    rerender(<SettingsView {...viewProps({ activeTab: "about", aboutSlot: <AboutProbe /> })} />);
+    rerender(<SettingsView {...viewProps({ activeTab: "about", prompts: promptsController, aboutSlot: <AboutProbe /> })} />);
     expect(screen.getByRole("region", { name: "关于探针" })).toBeVisible();
     expect(aboutMountCount).toBeGreaterThanOrEqual(1);
 
-    rerender(<SettingsView {...viewProps({ activeTab: "general", aboutSlot: <AboutProbe /> })} />);
+    rerender(<SettingsView {...viewProps({ activeTab: "general", prompts: promptsController, aboutSlot: <AboutProbe /> })} />);
     const keptProbe = screen.getByRole("region", { name: "关于探针", hidden: true });
     expect(keptProbe.closest('[role="tabpanel"]')).toHaveAttribute("hidden");
+  });
+
+  it("侧栏搜索跨分类命中「指令与技能」动态预设与规则并过滤子视图，点击查看全部直达对应子视图", async () => {
+    const user = userEvent.setup({ delay: null });
+    const promptSnapshot: PromptAssetsSnapshotDto = {
+      workspaceTrusted: false,
+      settings: { defaultPresetId: "code-assistant", externalInstructionsEnabled: true },
+      presets: [
+        {
+          id: "code-assistant",
+          name: "代码助手",
+          description: "默认代码协作助手",
+          scope: "builtin",
+          readonly: true,
+          enabled: true,
+          body: "Builtin",
+        },
+        {
+          id: "arch-advisor",
+          name: "架构顾问",
+          description: "边界审视",
+          scope: "global",
+          readonly: false,
+          enabled: true,
+          body: "Focus on layering",
+        },
+      ],
+      rules: [
+        {
+          id: "rust-strict",
+          title: "Rust 错误规范",
+          description: "禁 unwrap",
+          enabled: true,
+          scope: "global",
+          readonly: false,
+          sourcePath: "rules/rust-strict.md",
+          paths: [],
+          body: "No unwrap",
+        },
+      ],
+      skills: [],
+      templates: [],
+      diagnostics: [],
+    };
+    const promptsController: PromptAssetsController = {
+      snapshot: promptSnapshot,
+      loading: false,
+      loadError: null,
+      pending: false,
+      errors: { settings: null, profile: null, preset: null, rule: null, dir: null },
+      clearError: vi.fn(),
+      refresh: vi.fn(async () => {}),
+      updateSettings: vi.fn(async () => true),
+      saveAsset: vi.fn(async () => true),
+      deleteAsset: vi.fn(async () => true),
+      openDir: vi.fn(async () => {}),
+      notifyAssetsChanged: vi.fn(async () => {}),
+    };
+    renderSettings({ initialTab: "general", prompts: promptsController, aboutSlot: null });
+
+    const searchInput = screen.getByRole("searchbox", { name: "搜索设置" });
+    await pasteInto(user, searchInput, "Rust 错误规范");
+
+    expect(screen.getByRole("button", { name: "进入指令与技能分类" })).toBeVisible();
+    expect(screen.queryByRole("radiogroup", { name: "指令与技能视图" })).toBeNull();
+    expect(screen.getByText("Rust 错误规范")).toBeVisible();
+    expect(screen.queryByText("默认预设与外置指令")).toBeNull();
+
+    await user.click(screen.getByRole("button", { name: "进入指令与技能分类" }));
+    expect(searchInput).toHaveValue("");
+    expect(screen.getByRole("tab", { name: "指令与技能" })).toHaveAttribute("aria-selected", "true");
+    expect(screen.getByRole("radio", { name: "规则" })).toHaveAttribute("aria-checked", "true");
+
+    await pasteInto(user, searchInput, "架构顾问");
+    expect(screen.getByText("默认预设与外置指令")).toBeVisible();
+    expect(screen.queryByText("Rust 错误规范")).toBeNull();
+
+    await user.click(screen.getByRole("button", { name: "进入指令与技能分类" }));
+    expect(screen.getByRole("radio", { name: "预设与画像" })).toHaveAttribute("aria-checked", "true");
   });
 });
