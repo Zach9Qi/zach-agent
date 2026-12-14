@@ -1,8 +1,11 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 
+import { areWorkspacePathsEquivalent } from "@/lib/workspace-path";
 import { normalizeIpcError, pickWorkspaceDirectory, setSessionWorkspace } from "@/services/chat";
+import { resolveWorkspaceContentTrust } from "@/shared/workspace-trust";
 import type { SessionSummaryDto } from "@/types/ipc-chat";
 import type { IpcError } from "@/types/ipc-common";
+import type { SecurityPolicyDto } from "@/types/ipc-policy";
 
 import type { WorkspaceCoordPort } from "./chat-coordinator";
 import { computeRecentWorkspaces } from "./session-helpers";
@@ -12,6 +15,7 @@ export interface UseSessionWorkspaceOptions {
   sessions: readonly SessionSummaryDto[];
   activeSessionId: string | null;
   coord: WorkspaceCoordPort;
+  securityPolicy?: SecurityPolicyDto | null;
   onWorkspacePersisted: (updated: SessionSummaryDto) => void;
   onWorkspacePersistError: (sessionId: string, error: IpcError) => void;
   onClearNewSessionWorkspaceError: () => void;
@@ -22,6 +26,7 @@ export function useSessionWorkspace({
   sessions,
   activeSessionId,
   coord,
+  securityPolicy,
   onWorkspacePersisted,
   onWorkspacePersistError,
   onClearNewSessionWorkspaceError,
@@ -30,10 +35,16 @@ export function useSessionWorkspace({
   const [pickedWorkspaces, setPickedWorkspaces] = useState<string[]>([]);
   const [workspaceSaving, setWorkspaceSaving] = useState(false);
   const [workspaceError, setWorkspaceError] = useState<IpcError | null>(null);
+  const [pendingTrustPromptRoot, setPendingTrustPromptRoot] = useState<string | null>(null);
 
   const mountedRef = useRef(true);
   const pendingNewWorkspaceRef = useRef<string | null>(null);
   const workspaceSavingRef = useRef(false);
+  const securityPolicyRef = useRef<SecurityPolicyDto | null | undefined>(securityPolicy);
+
+  useEffect(() => {
+    securityPolicyRef.current = securityPolicy;
+  }, [securityPolicy]);
 
   useEffect(() => {
     mountedRef.current = true;
@@ -46,10 +57,24 @@ export function useSessionWorkspace({
     setPickedWorkspaces((prev) => [path, ...prev.filter((item) => item !== path)]);
   }, []);
 
+  const dismissTrustPrompt = useCallback(() => {
+    setPendingTrustPromptRoot(null);
+  }, []);
+
+  const maybeQueueTrustPrompt = useCallback((boundRoot: string | null) => {
+    if (!boundRoot) {
+      setPendingTrustPromptRoot(null);
+      return;
+    }
+    const status = resolveWorkspaceContentTrust(securityPolicyRef.current ?? null, boundRoot);
+    setPendingTrustPromptRoot(status.status === "undecided" ? boundRoot : null);
+  }, []);
+
   const resetPendingWorkspace = useCallback(() => {
     pendingNewWorkspaceRef.current = null;
     setPendingNewWorkspace(null);
     setWorkspaceError(null);
+    setPendingTrustPromptRoot(null);
   }, []);
 
   const clearWorkspaceError = useCallback(() => {
@@ -73,6 +98,7 @@ export function useSessionWorkspace({
       }
       setWorkspaceError(null);
       onClearNewSessionWorkspaceError();
+      maybeQueueTrustPrompt(nextPath);
       return true;
     }
 
@@ -89,6 +115,9 @@ export function useSessionWorkspace({
         rememberWorkspace(updated.workspaceRoot);
       }
       onWorkspacePersisted(updated);
+      if (coord.isActiveSession(targetSessionId)) {
+        maybeQueueTrustPrompt(updated.workspaceRoot ?? nextPath);
+      }
       return true;
     } catch (error: unknown) {
       if (mountedRef.current) {
@@ -143,15 +172,25 @@ export function useSessionWorkspace({
     [pickedWorkspaces, sessions],
   );
 
+  const activeTrustPromptRoot =
+    pendingTrustPromptRoot !== null &&
+    currentWorkspaceRoot !== null &&
+    areWorkspacePathsEquivalent(currentWorkspaceRoot, pendingTrustPromptRoot) &&
+    resolveWorkspaceContentTrust(securityPolicy ?? null, pendingTrustPromptRoot).status === "undecided"
+      ? pendingTrustPromptRoot
+      : null;
+
   return {
     currentWorkspaceRoot,
     recentWorkspaces,
     workspaceSaving,
     workspaceError,
+    activeTrustPromptRoot,
     isWorkspaceSaving,
     getPendingNewWorkspace,
     resetPendingWorkspace,
     clearWorkspaceError,
+    dismissTrustPrompt,
     handlePickWorkspace,
     handleSelectWorkspace,
     handleClearWorkspace,

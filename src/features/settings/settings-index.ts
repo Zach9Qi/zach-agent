@@ -1,4 +1,5 @@
 import { matchesQuery, tokenizeQuery } from "@/lib/search-query";
+import { formatContentTrustLabel } from "@/shared/workspace-trust";
 import type { SecurityPolicyDto, WorkspaceTrustEntryDto } from "@/types/ipc-policy";
 import type { ProviderProfileDto } from "@/types/ipc-provider";
 import type { SettingsTabId } from "@/types/ui-navigation";
@@ -255,6 +256,11 @@ export const SECURITY_WORKSPACE_TRUST_KEYWORDS = [
   "安全与权限",
   "工作区持久信任",
   "工作区信任",
+  "工作区规则与技能内容信任",
+  "工作区内容信任",
+  "内容信任",
+  "规则与技能",
+  "未确认",
   "命令前缀",
   "额外目录",
   "额外授权目录",
@@ -264,6 +270,8 @@ export const SECURITY_WORKSPACE_TRUST_KEYWORDS = [
   "撤销",
   "清空",
   "workspaceTrust",
+  "contentTrust",
+  "content_trust",
   "commandPrefixes",
   "command prefix",
   "extraDirs",
@@ -317,6 +325,7 @@ export function workspaceTrustEntryMatchesQuery(
   return matchesQuery(
     query,
     workspaceKey,
+    ...(entry.contentTrust ? [entry.contentTrust, formatContentTrustLabel(entry.contentTrust)] : []),
     ...entry.allowedTools,
     ...entry.extraDirs.flatMap((dir) => [
       dir.canonicalDir,

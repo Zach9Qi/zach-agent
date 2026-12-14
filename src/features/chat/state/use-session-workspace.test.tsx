@@ -2,6 +2,7 @@ import { act, renderHook } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import type { SessionSummaryDto } from "@/types/ipc-chat";
+import type { SecurityPolicyDto } from "@/types/ipc-policy";
 
 import { createChatCoordinator } from "./chat-coordinator";
 import { useSessionWorkspace } from "./use-session-workspace";
@@ -149,5 +150,119 @@ describe("useSessionWorkspace 工作区绑定、防重入与错误双路恢复",
       expect(await result.current.handlePickWorkspace()).toBe(false);
     });
     expect(result.current.workspaceError).toMatchObject({ code: "INTERNAL_ERROR", message: "dialog failed" });
+  });
+
+  it("内容信任判定守卫：securityPolicy 为 null 时不弹窗，已决等价路径不重弹，未决目录仅绑定时触发且可关闭", async () => {
+    const coord = createChatCoordinator();
+    const makePolicy = (workspaceTrust: SecurityPolicyDto["workspaceTrust"]): SecurityPolicyDto => ({
+      defaultMode: "auto_edit",
+      protectedPaths: ["**/.env"],
+      defaultProtectedPaths: ["**/.env"],
+      workspaceTrust,
+    });
+
+    let persistedSessions: SessionSummaryDto[] = [makeSummary("s1")];
+    const { result, rerender } = renderHook(
+      ({
+        activeSessionId,
+        securityPolicy,
+        sessions,
+      }: {
+        activeSessionId: string | null;
+        securityPolicy: SecurityPolicyDto | null;
+        sessions: readonly SessionSummaryDto[];
+      }) =>
+        useSessionWorkspace({
+          isDesktop: true,
+          sessions,
+          activeSessionId,
+          coord,
+          securityPolicy,
+          onWorkspacePersisted: (updated) => {
+            persistedSessions = persistedSessions.map((item) =>
+              item.id === updated.id ? updated : item,
+            );
+          },
+          onWorkspacePersistError: vi.fn(),
+          onClearNewSessionWorkspaceError: vi.fn(),
+        }),
+      {
+        initialProps: {
+          activeSessionId: null as string | null,
+          securityPolicy: null as SecurityPolicyDto | null,
+          sessions: persistedSessions as readonly SessionSummaryDto[],
+        },
+      },
+    );
+
+    // 1. securityPolicy === null 加载态时绑定外部目录绝不弹出弹窗。
+    pickWorkspaceMock.mockResolvedValueOnce("C:\\Users\\Demo\\Undecided");
+    await act(async () => {
+      expect(await result.current.handlePickWorkspace()).toBe(true);
+    });
+    expect(result.current.activeTrustPromptRoot).toBeNull();
+
+    // 即使随后 securityPolicy 加载完成，也不得被动突弹。
+    const emptyPolicy = makePolicy({});
+    rerender({ activeSessionId: null, securityPolicy: emptyPolicy, sessions: persistedSessions });
+    expect(result.current.activeTrustPromptRoot).toBeNull();
+
+    // 2. securityPolicy !== null 且目录未决时触发一次弹窗，dismissTrustPrompt 可保留未决关闭。
+    await act(async () => {
+      expect(await result.current.handleSelectWorkspace("C:\\Users\\Demo\\ProjectA")).toBe(true);
+    });
+    expect(result.current.activeTrustPromptRoot).toBe("C:\\Users\\Demo\\ProjectA");
+
+    act(() => {
+      result.current.dismissTrustPrompt();
+    });
+    expect(result.current.activeTrustPromptRoot).toBeNull();
+
+    // 3. 当 policy 已记录（含 Windows 盘符大小写/斜杠等价形式与 untrusted），绑定或切换均不再弹窗。
+    const decidedPolicy = makePolicy({
+      "C:\\Users\\Demo\\ProjectA": {
+        commandPrefixes: [],
+        extraDirs: [],
+        allowedTools: [],
+        contentTrust: "trusted",
+      },
+      "/repo/untrusted": {
+        commandPrefixes: [],
+        extraDirs: [],
+        allowedTools: [],
+        contentTrust: "untrusted",
+      },
+    });
+    rerender({ activeSessionId: "s1", securityPolicy: decidedPolicy, sessions: persistedSessions });
+    coord.beginSelectSession("s1");
+
+    setWorkspaceMock.mockResolvedValueOnce(makeSummary("s1", "c:/users/demo/projecta/"));
+    await act(async () => {
+      expect(await result.current.handleSelectWorkspace("c:/users/demo/projecta/")).toBe(true);
+    });
+    rerender({ activeSessionId: "s1", securityPolicy: decidedPolicy, sessions: persistedSessions });
+    expect(result.current.activeTrustPromptRoot).toBeNull();
+
+    setWorkspaceMock.mockResolvedValueOnce(makeSummary("s1", "/repo/untrusted"));
+    await act(async () => {
+      expect(await result.current.handleSelectWorkspace("/repo/untrusted")).toBe(true);
+    });
+    rerender({ activeSessionId: "s1", securityPolicy: decidedPolicy, sessions: persistedSessions });
+    expect(result.current.activeTrustPromptRoot).toBeNull();
+
+    // 4. 绑定未决目录时弹出，解除绑定工作区后弹窗态清空。
+    setWorkspaceMock.mockResolvedValueOnce(makeSummary("s1", "/repo/new-undecided"));
+    await act(async () => {
+      expect(await result.current.handleSelectWorkspace("/repo/new-undecided")).toBe(true);
+    });
+    rerender({ activeSessionId: "s1", securityPolicy: decidedPolicy, sessions: persistedSessions });
+    expect(result.current.activeTrustPromptRoot).toBe("/repo/new-undecided");
+
+    setWorkspaceMock.mockResolvedValueOnce(makeSummary("s1"));
+    await act(async () => {
+      expect(await result.current.handleClearWorkspace()).toBe(true);
+    });
+    rerender({ activeSessionId: "s1", securityPolicy: decidedPolicy, sessions: persistedSessions });
+    expect(result.current.activeTrustPromptRoot).toBeNull();
   });
 });

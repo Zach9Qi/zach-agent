@@ -3,6 +3,7 @@ import { useCallback, useMemo, useState } from "react";
 import { useStickToBottom } from "@/lib/ui/use-stick-to-bottom";
 import type { SessionSummaryDto } from "@/types/ipc-chat";
 import type { ApprovalMode } from "@/types/ipc-common";
+import type { SecurityPolicyDto, SetWorkspaceContentTrustInput } from "@/types/ipc-policy";
 import type { WorkbenchView } from "@/types/ui-navigation";
 
 import type {
@@ -29,8 +30,12 @@ export interface UseChatDomainOptions {
   view: WorkbenchView;
   activeModel: string | null | undefined;
   defaultApprovalMode: ApprovalMode;
+  securityPolicy?: SecurityPolicyDto | null;
   onRunStarted: () => void;
   onWorkspaceTrustGranted: () => void;
+  onSetWorkspaceContentTrust?: (
+    input: SetWorkspaceContentTrustInput,
+  ) => Promise<SecurityPolicyDto>;
 }
 
 /**
@@ -43,8 +48,10 @@ export function useChatDomain({
   view,
   activeModel,
   defaultApprovalMode,
+  securityPolicy,
   onRunStarted,
   onWorkspaceTrustGranted,
+  onSetWorkspaceContentTrust,
 }: UseChatDomainOptions) {
   const [coordinator] = useState(createChatCoordinator);
 
@@ -71,6 +78,7 @@ export function useChatDomain({
     sessions: chatSessions.sessions,
     activeSessionId: chatSessions.activeSessionId,
     coord: coordinator,
+    ...(securityPolicy !== undefined ? { securityPolicy } : {}),
     onWorkspacePersisted: handleWorkspacePersisted,
     onWorkspacePersistError: chatSessions.applyWorkspacePersistError,
     onClearNewSessionWorkspaceError: chatSessions.clearNewSessionWorkspaceError,
@@ -168,6 +176,7 @@ export function useChatDomain({
   function selectSession(sessionId: string) {
     rewind.resetForSessionChange();
     compaction.dismissNewSessionNotice();
+    workspace.dismissTrustPrompt();
     workspace.clearWorkspaceError();
     approvalMode.onClearError();
     chatSessions.selectSession(sessionId);
@@ -176,6 +185,7 @@ export function useChatDomain({
   async function deleteSession(sessionId: string): Promise<boolean> {
     if (chatSessions.activeSessionId === sessionId) {
       rewind.resetForSessionChange();
+      workspace.dismissTrustPrompt();
     }
     const result = await chatSessions.deleteSessionById(sessionId);
     if (result.clearedActive) {
@@ -236,10 +246,14 @@ export function useChatDomain({
     recent: workspace.recentWorkspaces,
     saving: workspace.workspaceSaving,
     error: workspace.workspaceError,
+    ...(securityPolicy !== undefined ? { securityPolicy } : {}),
+    pendingTrustPromptRoot: workspace.activeTrustPromptRoot,
     onPick: workspace.handlePickWorkspace,
     onSelect: workspace.handleSelectWorkspace,
     onClear: workspace.handleClearWorkspace,
     onClearError: workspace.clearWorkspaceError,
+    ...(onSetWorkspaceContentTrust ? { onSetContentTrust: onSetWorkspaceContentTrust } : {}),
+    onDismissTrustPrompt: workspace.dismissTrustPrompt,
   } satisfies ChatWorkspaceBindingSlice;
 
   const approvalModeSlice: ChatApprovalModeSlice = {
@@ -313,6 +327,7 @@ export function useChatDomain({
     startNewSession,
     selectSession,
     resetRewindForViewChange: rewind.resetForSessionChange,
+    dismissContentTrustPrompt: workspace.dismissTrustPrompt,
     clearMissingApiKeyErrors: chatSessions.clearMissingApiKeyErrors,
     refreshActiveSessionContextStatus,
   };

@@ -139,6 +139,9 @@ describe("settings-index 搜索语料与静态设置项一致性守卫", () => {
       { query: "command prefix", check: (m) => m.securityWorkspaceTrust },
       { query: "extraDirs", check: (m) => m.securityWorkspaceTrust },
       { query: "allowedTools", check: (m) => m.securityWorkspaceTrust },
+      { query: "内容信任", check: (m) => m.securityWorkspaceTrust },
+      { query: "工作区规则与技能内容信任", check: (m) => m.securityWorkspaceTrust },
+      { query: "contentTrust", check: (m) => m.securityWorkspaceTrust },
       { query: "关于", check: (m) => m.about },
       { query: "运行环境", check: (m) => m.about },
       { query: "版本信息", check: (m) => m.about },
@@ -202,6 +205,7 @@ describe("settings-index 搜索语料与静态设置项一致性守卫", () => {
           commandPrefixes: [{ shell: "gitBash", prefix: ["cargo", "check"] }],
           extraDirs: [{ canonicalDir: "/opt/shared-assets", access: "read" }],
           allowedTools: ["mcp_slack_post"],
+          contentTrust: "trusted",
         },
       },
     };
@@ -216,6 +220,7 @@ describe("settings-index 搜索语料与静态设置项一致性守卫", () => {
       "cargo check",
       "/opt/shared-assets",
       "mcp_slack_post",
+      "已信任",
     ]) {
       const m = evaluateSettingsSearch(trustQuery, [], policy);
       expect(m.securityWorkspaceTrust, `动态工作区信任查询“${trustQuery}”应命中`).toBe(true);
