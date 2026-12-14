@@ -116,22 +116,24 @@ export function Composer() {
         </p>
       )}
       <div className="mt-2 flex items-center gap-1.5 border-t border-hairline pt-2">
-        <Button className="h-7 gap-1.5 rounded-sm border border-hairline bg-surface-subtle px-2 text-fg hover:border-border-strong hover:bg-fill-hover">
+        <Button size="sm" className="gap-1.5 border border-hairline bg-surface-subtle px-2 text-fg hover:border-border-strong hover:bg-fill-hover">
           默认模型
           <ChevronDown size={14} strokeWidth={1.6} aria-hidden className="text-fg-secondary" />
         </Button>
         <Button
+          size="icon-md"
           aria-label="挂载工作区文件"
-          className="size-7 rounded-sm border border-hairline bg-surface-subtle hover:border-border-strong hover:bg-fill-hover"
+          className="rounded-sm border border-hairline bg-surface-subtle hover:border-border-strong hover:bg-fill-hover"
         >
           <Paperclip size={15} strokeWidth={1.6} aria-hidden />
         </Button>
         <div ref={modeContainerRef} className="relative">
           <Button
+            size="sm"
             aria-label={`权限模式：${currentMeta.label}`}
             aria-expanded={modeOpen}
             aria-haspopup="dialog"
-            className="h-7 gap-1.5 rounded-sm border border-hairline bg-surface-subtle px-2 text-fg hover:border-border-strong hover:bg-fill-hover"
+            className="gap-1.5 border border-hairline bg-surface-subtle px-2 text-fg hover:border-border-strong hover:bg-fill-hover"
             onClick={() => setModeOpen((prev) => !prev)}
           >
             <ModeIcon size={14} strokeWidth={1.6} aria-hidden className={currentMeta.iconClassName} />

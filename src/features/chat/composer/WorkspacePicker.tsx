@@ -162,6 +162,7 @@ function WorkspacePickerContent({
     <div ref={containerRef} className="relative min-w-0 max-w-[200px]">
       <Button
         ref={triggerRef}
+        size="sm"
         aria-label={workspaceRoot ? `当前工作区：${workspaceRoot}` : "绑定会话工作区"}
         aria-expanded={effectiveOpen}
         aria-controls={effectiveOpen ? dialogId : undefined}
@@ -171,7 +172,7 @@ function WorkspacePickerContent({
           (isDesktop ? "未绑定工作区（仅纯对话）" : "浏览器预览模式下工作区不可用")
         }
         disabled={disabled || saving}
-        className={`h-7 max-w-full min-w-0 gap-1.5 rounded-sm border border-hairline bg-surface-subtle px-2 hover:border-border-strong hover:bg-fill-hover ${
+        className={`max-w-full min-w-0 gap-1.5 border border-hairline bg-surface-subtle px-2 hover:border-border-strong hover:bg-fill-hover ${
           workspaceRoot ? "text-fg" : "text-fg-secondary"
         }`}
         onClick={handleToggle}
@@ -198,9 +199,9 @@ function WorkspacePickerContent({
               会话工作区
             </h2>
             <Button
+              size="icon-sm"
               aria-label="关闭工作区面板"
               title="关闭"
-              className="size-6 rounded-xs"
               onClick={() => setOpen(false)}
             >
               <X size={14} strokeWidth={1.6} aria-hidden />
@@ -302,7 +303,8 @@ function WorkspacePickerContent({
               <div className="mt-1.5 border-t border-hairline pt-1.5">
                 <Button
                   variant="plain"
-                  className="h-8 w-full justify-start gap-2 px-2 text-fg-secondary"
+                  size="md"
+                  className="w-full justify-start gap-2 px-2 text-fg-secondary"
                   disabled={saving}
                   onClick={() => void handlePickNative()}
                 >

@@ -356,9 +356,10 @@ export function ApprovalCard({
             />
             <Button
               variant="plain"
-              size="icon-md"
+              size="md"
               aria-label="收起纠正反馈"
               title="收起纠正反馈"
+              className="w-8 shrink-0 px-0"
               disabled={submitting}
               onClick={() => {
                 setFeedback("");
@@ -385,7 +386,8 @@ export function ApprovalCard({
             <div className="flex flex-wrap items-center gap-1">
               <Button
                 variant="plain"
-                className="-ml-2 h-7 px-2"
+                size="sm"
+                className="-ml-2.5"
                 aria-describedby={rememberDescId}
                 title={`仅在当前会话内记住：${stripInlineBackticks(activeRememberOption.label)}`}
                 disabled={submitting}
@@ -401,7 +403,7 @@ export function ApprovalCard({
               </Button>
               <Button
                 variant="plain"
-                className="h-7 px-2"
+                size="sm"
                 aria-describedby={rememberDescId}
                 title={
                   hasWorkspace
@@ -425,7 +427,7 @@ export function ApprovalCard({
             <Button
               ref={denyRef}
               variant="outline"
-              className="h-7 px-3"
+              size="sm"
               disabled={submitting}
               onClick={submitDeny}
             >
@@ -433,7 +435,7 @@ export function ApprovalCard({
             </Button>
             <Button
               variant="ink"
-              className="h-7 px-3"
+              size="sm"
               disabled={submitting}
               onClick={() => onResolve(item, { kind: "approve_once" })}
             >

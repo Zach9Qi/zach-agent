@@ -77,8 +77,9 @@ function CodeBlock({ language, code }: { language: string | null; code: string }
       <div className="flex h-8 items-center justify-between gap-2 pr-1 pl-3">
         <span className="truncate text-meta text-fg-secondary">{language}</span>
         <Button
+          size="icon-md"
           aria-label={copied ? "已复制" : "复制代码"}
-          className="size-7 shrink-0 rounded-xs"
+          className="shrink-0"
           onClick={() => void copy(code)}
         >
           {copied ? (

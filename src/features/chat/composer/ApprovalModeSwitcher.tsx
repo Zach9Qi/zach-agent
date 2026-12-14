@@ -153,6 +153,7 @@ function ApprovalModeSwitcherContent({
     <div ref={containerRef} className="relative min-w-0">
       <Button
         ref={triggerRef}
+        size="sm"
         data-approval-mode-trigger
         aria-label={`权限模式：${meta.label}`}
         aria-expanded={effectiveOpen}
@@ -160,7 +161,7 @@ function ApprovalModeSwitcherContent({
         aria-haspopup="dialog"
         title={`${meta.label} — ${meta.description}（输入框内按 Shift+Tab 切换）`}
         disabled={disabled || saving}
-        className="h-7 max-w-full min-w-0 gap-1.5 rounded-sm border border-hairline bg-surface-subtle px-2 text-fg hover:border-border-strong hover:bg-fill-hover"
+        className="max-w-full min-w-0 gap-1.5 border border-hairline bg-surface-subtle px-2 text-fg hover:border-border-strong hover:bg-fill-hover"
         onClick={handleToggle}
       >
         <TriggerIcon

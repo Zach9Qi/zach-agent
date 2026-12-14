@@ -35,7 +35,7 @@ export function ChatEmptyState({
         <p role="status" className="mt-1.5 max-w-[380px] text-ui text-balance text-fg-secondary">
           对话与本地工具仅在桌面应用中可用
         </p>
-        <Button variant="outline" className="mt-4 h-8 px-3.5" onClick={() => onOpenSettings("general")}>
+        <Button variant="outline" size="md" className="mt-4 px-3.5" onClick={() => onOpenSettings("general")}>
           打开设置
         </Button>
       </div>
@@ -91,7 +91,7 @@ export function ChatEmptyState({
         <p className="mt-1.5 max-w-[360px] text-ui text-balance text-fg-secondary">
           添加一个模型服务商即可开始对话
         </p>
-        <Button variant="outline" className="mt-4 h-8 px-3.5" onClick={() => onOpenSettings("providers")}>
+        <Button variant="outline" size="md" className="mt-4 px-3.5" onClick={() => onOpenSettings("providers")}>
           前往设置
         </Button>
       </div>
@@ -111,7 +111,7 @@ export function ChatEmptyState({
         <p className="mt-1.5 max-w-[360px] text-ui text-balance text-fg-secondary">
           请前往模型广场重新指定默认模型，或在下方模型选择器临时切换可用模型
         </p>
-        <Button variant="outline" className="mt-4 h-8 px-3.5" onClick={() => onOpenSettings("providers")}>
+        <Button variant="outline" size="md" className="mt-4 px-3.5" onClick={() => onOpenSettings("providers")}>
           前往设置
         </Button>
       </div>
@@ -128,7 +128,7 @@ export function ChatEmptyState({
             ? `请为「${activeProfile.name}」同步或添加可用模型`
             : "请前往模型广场为服务商同步或添加可用模型"}
         </p>
-        <Button variant="outline" className="mt-4 h-8 px-3.5" onClick={() => onOpenSettings("providers")}>
+        <Button variant="outline" size="md" className="mt-4 px-3.5" onClick={() => onOpenSettings("providers")}>
           前往设置
         </Button>
       </div>
@@ -143,7 +143,7 @@ export function ChatEmptyState({
         <p className="mt-1.5 max-w-[360px] text-ui text-balance text-fg-secondary">
           为「{activeProfile.name}」配置 API 密钥后即可对话
         </p>
-        <Button variant="outline" className="mt-4 h-8 px-3.5" onClick={() => onOpenSettings("providers")}>
+        <Button variant="outline" size="md" className="mt-4 px-3.5" onClick={() => onOpenSettings("providers")}>
           前往设置
         </Button>
       </div>

@@ -48,7 +48,7 @@ export function ModelProbeButton({
       <span
         role="status"
         aria-label={buildProbeLabel("排队测试", modelId, contextLabel, "")}
-        className="inline-flex h-7 shrink-0 items-center px-2 text-meta text-fg-secondary"
+        className="inline-flex h-7 shrink-0 items-center px-2.5 text-meta text-fg-secondary"
       >
         排队中
       </span>
@@ -60,7 +60,7 @@ export function ModelProbeButton({
       <span
         role="status"
         aria-label={buildProbeLabel("正在测试", modelId, contextLabel, "")}
-        className="inline-flex h-7 shrink-0 items-center gap-1.5 px-2 text-meta text-fg-secondary"
+        className="inline-flex h-7 shrink-0 items-center gap-1.5 px-2.5 text-meta text-fg-secondary"
       >
         <span className="size-1.5 rounded-full bg-accent dot-accent-halo animate-breathe" aria-hidden />
         <span>测试中</span>
@@ -73,9 +73,10 @@ export function ModelProbeButton({
     return (
       <Button
         variant="plain"
+        size="sm"
         aria-label={`${buildProbeLabel("重新测试", modelId, contextLabel)}（上次耗时 ${latencyLabel}）`}
         title="点击重新测试连通性"
-        className="h-7 shrink-0 gap-1 px-2 text-meta text-success hover:text-success"
+        className="shrink-0 text-success hover:text-success"
         disabled={disabled}
         onClick={onTest}
       >
@@ -89,9 +90,10 @@ export function ModelProbeButton({
     return (
       <Button
         variant="plain"
+        size="sm"
         aria-label={buildProbeLabel("重试测试", modelId, contextLabel)}
         title="重试连通性测试"
-        className="h-7 shrink-0 gap-1 px-2 text-meta text-fg-secondary hover:text-fg"
+        className="shrink-0 text-fg-secondary hover:text-fg"
         disabled={disabled}
         onClick={onTest}
       >
@@ -104,9 +106,10 @@ export function ModelProbeButton({
   return (
     <Button
       variant="plain"
+      size="sm"
       aria-label={buildProbeLabel("测试", modelId, contextLabel)}
       title="测试实际连通性"
-      className="h-7 shrink-0 gap-1 px-2 text-meta text-fg-secondary hover:text-fg"
+      className="shrink-0 text-fg-secondary hover:text-fg"
       disabled={disabled}
       onClick={onTest}
     >

@@ -192,16 +192,18 @@ export function SessionList({
                         />
                         <Button
                           type="submit"
+                          size="icon-sm"
                           aria-label="确认重命名"
                           disabled={submitting}
-                          className="size-6 shrink-0 rounded-xs text-fg"
+                          className="shrink-0 text-fg"
                         >
                           <Check {...ACTION_ICON} />
                         </Button>
                         <Button
+                          size="icon-sm"
                           aria-label="取消重命名"
                           disabled={submitting}
-                          className="size-6 shrink-0 rounded-xs"
+                          className="shrink-0"
                           onClick={() => cancelRename(session.id)}
                         >
                           <X {...ACTION_ICON} />
@@ -230,18 +232,20 @@ export function SessionList({
                         <span className="min-w-0 flex-1 truncate text-meta text-fg">删除此会话？</span>
                         <Button
                           ref={cancelDeleteBtnRef}
+                          size="xs"
                           aria-label="取消删除"
                           disabled={submitting}
-                          className="h-6 shrink-0 rounded-xs px-1.5 text-meta"
+                          className="shrink-0 px-1.5"
                           onClick={() => cancelDeleteConfirm(session.id)}
                         >
                           取消
                         </Button>
                         <Button
                           variant="danger"
+                          size="xs"
                           aria-label="确认删除"
                           disabled={submitting || isRunning}
-                          className="h-6 shrink-0 rounded-xs px-1.5 text-meta text-danger"
+                          className="shrink-0 px-1.5 text-danger"
                           onClick={() => void commitDelete(session.id)}
                         >
                           删除
@@ -285,19 +289,19 @@ export function SessionList({
                       </button>
                       <div className="flex w-0 shrink-0 items-center gap-0.5 overflow-hidden opacity-0 transition-opacity duration-140 ease-apple group-focus-within:w-auto group-focus-within:overflow-visible group-focus-within:pr-1 group-focus-within:opacity-100 group-hover:w-auto group-hover:overflow-visible group-hover:pr-1 group-hover:opacity-100">
                         <Button
+                          size="icon-sm"
                           aria-label={`重命名会话：${session.title}`}
                           title="重命名"
-                          className="size-6 rounded-xs"
                           onClick={() => startRename(session)}
                         >
                           <Pencil {...ACTION_ICON} />
                         </Button>
                         <Button
                           variant="danger"
+                          size="icon-sm"
                           aria-label={`删除会话：${session.title}`}
                           title={isRunning ? "生成中不可删除" : "删除"}
                           disabled={isRunning}
-                          className="size-6 rounded-xs"
                           onClick={() => startDeleteConfirm(session.id)}
                         >
                           <Trash2 {...ACTION_ICON} />

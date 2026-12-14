@@ -136,8 +136,9 @@ export function ApprovalCard({
             />
             <Button
               variant="plain"
-              size="icon-md"
+              size="md"
               aria-label="收起纠正反馈"
+              className="w-8 shrink-0 px-0"
               onClick={() => {
                 setFeedback("");
                 setFeedbackOpen(false);
@@ -154,7 +155,8 @@ export function ApprovalCard({
             <div className="flex flex-wrap items-center gap-1">
               <Button
                 variant="plain"
-                className="-ml-2 h-7 px-2"
+                size="sm"
+                className="-ml-2.5"
                 aria-describedby={rememberDescId}
                 onClick={() => setDecision("session")}
               >
@@ -162,7 +164,7 @@ export function ApprovalCard({
               </Button>
               <Button
                 variant="plain"
-                className="h-7 px-2"
+                size="sm"
                 aria-describedby={rememberDescId}
                 disabled={!hasWorkspace}
                 onClick={() => setDecision("workspace")}
@@ -172,10 +174,10 @@ export function ApprovalCard({
             </div>
           )}
           <div className="ml-auto flex items-center gap-2">
-            <Button ref={denyRef} variant="outline" className="h-7 px-3" onClick={() => setDecision("deny")}>
+            <Button ref={denyRef} variant="outline" size="sm" onClick={() => setDecision("deny")}>
               拒绝
             </Button>
-            <Button variant="ink" className="h-7 px-3" onClick={() => setDecision("once")}>
+            <Button variant="ink" size="sm" onClick={() => setDecision("once")}>
               仅本次允许
             </Button>
           </div>

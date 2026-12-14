@@ -145,7 +145,7 @@ export function ProviderModelsGroup({
             clearLabel="清空模型筛选"
             placeholder="搜索模型…"
             disabled={combinedDraftModels.length === 0}
-            size="sm"
+            size="md"
             surface="canvas"
             preventEnterSubmit
           />
