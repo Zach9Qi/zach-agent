@@ -30,17 +30,17 @@ updated: 2026-12-14
    - **单次 Turn 快照冻结与 Preset 默认值边界**：`turn_runner/prep.rs` 在每轮第 0 步前冻结 `CompiledPrompt` 快照，整轮多步循环内不重扫磁盘；`PromptCacheKey` 取自 `preset_id` 与规范化 `workspace_root` 的确定性 SHA-256 前缀。Preset 声明的可选 `defaultModel` / `defaultReasoningEffort` / `defaultApprovalMode` 仅作为新建会话或空草稿切换预设时的初始建议值，绝不静默覆盖运行中会话的用户显式选择；`allowedTools` / `allowedSkills` 仅作白名单收窄，绝不放宽工具边界或审批。
 
 3. **Schema v14、工作区一次性整体信任与配置收口**
-   - SQLite 升至 `CURRENT_SCHEMA_VERSION = 14`（删库重建，无迁移）：`sessions` 表新增可空列 `preset_id TEXT`；`Storage` trait 与 `InMemoryStorage` 新增 `update_session_preset`（仅改 `preset_id`，不改 `updated_at_ms`）；`SessionRecordDto`、`SendMessageInput` 与 `StartRunAck` 同步增补 `presetId`。
-   - `crates/runtime-config`：`settings.json`（`AppSettingsConfig`）增 `defaultPresetId: Option<String>`（默认 `None`）与 `externalInstructionsEnabled: bool`（默认 `true`）；`policy.json` 的 `WorkspaceTrustEntryDto` 增 `contentTrust: Option<WorkspaceContentTrustDto>`（`trusted` / `untrusted`，缺省 `None` 按未决拒绝处理即 fail-closed，`is_empty()` 同步纳入判定），`RevokeTrustTargetDto` 增 `ContentTrust`（`All` 清空全部 4 项），新增专用 `set_workspace_content_trust` 命令（Rust 侧经 `WorkspacePathValidator` 与 `trust_paths_equivalent` 归并路径），维持 `SaveSecurityPolicyInput` 禁止写 `workspaceTrust` 的红线。
+   - SQLite 升至 `CURRENT_SCHEMA_VERSION = 14`（删库重建，无迁移）：`sessions` 表新增可空列 `preset_id TEXT`；`Storage` trait 与 `InMemoryStorage` 新增 `update_session_preset`（仅改 `preset_id`，不改 `updated_at_ms`）；`SessionSummaryDto`（`crates/runtime-dto/src/session.rs`）、`SendMessageInput` 与 `StartRunAck` 同步增补 `presetId`。
+   - `crates/runtime-config`：`settings.json`（`AppSettingsConfig`）增 `defaultPresetId: Option<String>`（默认 `None`）与 `externalInstructionsEnabled: bool`（默认 `true`）；`policy.json` 的 `WorkspaceTrustEntryDto` 增 `contentTrust: Option<WorkspaceContentTrustDto>`（`#[serde(rename_all = "snake_case")]`，序列化为 `"trusted"` / `"untrusted"`，缺省 `None` 按未决拒绝即 fail-closed，`is_empty()` 与 `prune_forbidden_extra_dirs` 统一复用判空，`merge_workspace_entry` 冲突时 fail-closed 保留 `untrusted`），`RevokeTrustTargetDto` 增 `ContentTrust`（`All` 清空全部 4 项），新增专用 `set_workspace_content_trust` 命令（Rust 侧经 `WorkspacePathValidator` 与 `trust_paths_equivalent` 归并路径），维持 `SaveSecurityPolicyInput` 禁止写 `workspaceTrust` 的红线。
    - **一次性弹窗与安全边界（严守 ADR-0028）**：首次绑定 `contentTrust == None` 的外部目录弹出唯一一次 `Dialog`（默焦「暂不信任」，主动作「信任此工作区」），结果落盘后不再重复打扰，可在「安全与权限 → 工作区持久信任」与工作区胶囊随时切换或撤销。`contentTrust == trusted` 仅授权加载 L2 规则/技能/模板，绝不放宽 `ApprovalMode`、硬边界守卫、`protectedPaths` 或命令审批。
 
 4. **标准 `SKILL.md` 渐进加载、受控只读工具与压缩存活**
    - 兼容 `agentskills.io` 目录结构（`SKILL.md` + 推荐旁路 `zach.yaml` 扩展 `displayName`/`icon`/`domains`/`invocation`/`requiredTools`/`restrictedTools`/`contextMode`，向下兼容 `SKILL.md` `metadata` 块，并存时 `zach.yaml` 优先）。同名优先级：`已信任空间级 > 用户全局 > 内置`。缺失 `requiredTools` 时从模型 L1 目录隐藏并记录诊断。
-   - 在 `crates/prompt-kit` 实现两个 `ToolCapability::ReadOnly`、不依赖 `workspace_root` 的内置只读工具（仅当当前会话存在 `>= 1` 个可用技能时经 `approval/assembly.rs` 的 `extra_tools` 装配，零技能会话零 Schema Token 开销）：
+   - 在 `crates/prompt-kit` 实现两个 `ToolCapability::ReadOnly`、不依赖 `workspace_root` 的内置只读工具（仅当当前会话存在 `>= 1` 个可用技能时经 `approval/assembly.rs` 的 `extra_tools` 装配，零技能会话零 Schema Token 开销；两者 `Tool::extract_paths()` 均返回空切片，避免全局 `<app_config_dir>/skills/` 误触工作区外审批，沙箱由工具内部担保）：
      - `load_skill({ name })`：按索引加载已授权技能 `SKILL.md` 正文，以标准 `ToolResult` 进消息流（零修改 `system` 前缀）；若技能设 `invocation: manual_only` 且不在本轮 `SendMessageInput.explicitSkills` 白名单内，直接报错拒绝。
-     - `read_skill_resource({ skill, path })`：仅允许读取**已激活且仍获当前作用域授权**技能目录下 `references/` 或 `assets/` 的相对路径 UTF-8 文本（单文件上限 `256 KiB`），经 `workspace-sandbox` 强校验阻断 `..`、绝对路径、符号链接逃逸与 `scripts/` 越界读取。`scripts/` 仅作被动文本，绝不隐式执行。
-   - `SkillToolRestrictionHook`（实现 `Hook::before_tool`，置于 `crates/prompt-kit`，不触碰 `approval-policy` 守住 `G-11`）：对已激活技能声明的 `restrictedTools` 仅返回 `Deny` 收窄，绝不跳过审批。
-   - **活跃技能推导与压缩重注**：会话活跃技能由「最新压缩检查点 `CompactionDetails.active_skill_ids` + 检查点之后成功 `load_skill` 消息 + 本轮运行态追踪器」确定性按 LRU 推导（重启与会话回退天然一致，无需新建 SQLite 表）；`CompactionDetails` 增 `active_skill_ids: Vec<String>`（存于既有 `details_json`，不再升 Schema 版本）；`context-manager` 在 Layer 1 微裁剪中保留当前活跃技能的 `load_skill` 输出，并在 Auto / Manual / OverflowRecovery 压缩后的 `<conversation_summary>` 锚点消息后按 `4,000` tokens/技能、`16,000` tokens 总上限（按 LRU 保留、超长保留头部并标截断）重注 `<active_skills>`（仅重注当前仍获授权的技能）。
+     - `read_skill_resource({ skill, path })`：仅允许读取**已激活且仍获当前作用域授权**技能目录下 `references/` 或 `assets/` 的相对路径 UTF-8 文本（单文件上限 `256 KiB`），经 `WorkspacePathValidator::new(canonical_skill_dir, &[])` 与规范化相对路径前缀校验阻断 `..`、绝对路径、符号链接逃逸与 `scripts/` 越界读取。`scripts/` 仅作被动文本，绝不隐式执行。
+   - `SkillToolRestrictionHook`（实现 `Hook::before_tool`，置于 `crates/prompt-kit`，不触碰 `approval-policy` 守住 `G-11`）：仅对声明非空 `restrictedTools` 的已激活技能取允许交集返回 `Deny` 收窄（未声明该字段的技能既不收窄他人亦不放宽约束，`load_skill`/`read_skill_resource` 不受误锁），绝不跳过审批。
+   - **活跃技能推导、轮内保活与压缩重注**：会话活跃技能由「最新压缩检查点 `CompactionDetails.active_skill_ids` + 检查点之后成功 `load_skill` 消息 + 本轮 `TurnState.history` 中新增成功 `load_skill` 调用」确定性按 LRU 推导（重启与会话回退天然一致，无需新建 SQLite 表）；`TurnRequest` 携带经信任校验的预授权技能快照与初始活跃 ID，由 `agent-core` 运行循环（`step.rs` / `compaction.rs`）实时同步并传入 `ContextInput`、`PostModelContextInput` 及 Auto/OverflowRecovery `CompactionRequest`；`CompactionDetails` 增 `active_skill_ids: Vec<String>`（存于既有 `details_json`，不再升 Schema 版本）；`context-manager` 的 `apply_micro_prune` 关联消息内 `ToolUse` 与 `ToolResult` 以豁免当前活跃技能的 `load_skill` 输出，并在 Auto / Manual / OverflowRecovery 压缩后的 `<conversation_summary>` 锚点消息后按 `4,000` tokens/技能、`16,000` tokens 总上限（按 LRU 保留、超长保留头部并标截断）重注 `<active_skills>`（仅重注当前仍获授权的技能）。
 
 5. **快捷模板、本地资产安全 CRUD、IPC 分域与「静谧精密」UI 落点**
    - `templates/*.md`（frontmatter 含 `title`/`description`/`args`）按单遍扫描展开 `{{input}}`/`{{date}}`/`{{arg}}`（替换值不二次扫描防变量注入），直接展开为用户消息原文，绝不进入 `SystemPrompt` 与模型目录。
@@ -61,7 +61,7 @@ updated: 2026-12-14
 ## 后果（好的和坏的）
 
 - **正向后果**：补齐主链 `system: None` 空白，通用与代码双场景共享一套确定性分层缓存管线；无工作区会话同样具备 L0 内核、预设、全局规则、快捷模板与只读技能加载能力；14 个任务经 9 波次拆分且 5 个波次支持双 worktree 并行，每批生产 diff 严格落在 `<= 800` 行内，P1 垂直切片可独立实测后再铺开 P2/P3。
-- **负向后果与注意点**：`T-149` 升至 SQLite Schema v14 会触发旧本地库重建（首个正式版前预期行为）；`T-150` 起须注意 `src/test/tauri-mock/`（当前 1954/2000 行）与 `src-tauri/tests/`（当前 2877/2953 行）余量，须先收敛冗余夹具再加新命令映射；`T-160`/`T-161` 并行合入时需在第二合入方做 1 行 `arch-baseline.json#dead_exports` rebase 对齐。
+- **负向后果与注意点**：`T-149` 升至 SQLite Schema v14 会触发旧本地库重建（首个正式版前预期行为）；按 `test_guards.py` 实测 `origin/main` 基线，`src/test/tauri-mock/` 当前 `1965 / 2000` 行（余 35 行）、`src-tauri/tests/` 当前 `2927 / 2953` 行（余 26 行）、`e2e/*.spec.ts` 当前 `2918 / 2950` 行（余 32 行），前置波次须先收紧重复测试/Mock 夹具再加新命令与 E2E 断言，严禁放宽 `harness/policy.json`；`T-160`/`T-161` 并行合入时需在第二合入方做 1 行 `arch-baseline.json#dead_exports` rebase 对齐。
 
 ## 如何机械地守住这个决策
 

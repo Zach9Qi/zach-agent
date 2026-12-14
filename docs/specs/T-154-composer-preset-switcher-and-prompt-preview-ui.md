@@ -13,8 +13,8 @@ task: T-154
 ## 范围
 
 - **做**：
-  - `src/features/chat/composer/`：新增 `PresetSwitcher.tsx`，嵌入 `ChatComposer.tsx` 底部工具行（与模型胶囊、工作区胶囊、权限模式胶囊同排，窄栏自适应截断）；默认显示「通用」（对应 `presetId: null`），浮层列出「通用」、内置「代码助手」与用户自定义预设；预留可选 `onOpenPromptSettings` 属性（待 `T-161` 落地设置页第 5 分类后点亮右上线性跳转图标，本任务无死按钮）。
-  - `src/features/chat/`：在 `ChatWorkspace.tsx` 与会话发送/新建状态中接入 `presetId`（空草稿切换预设更新本地草稿并按预设可选建议项回显权限模式/模型，不静默覆写用户显式选择；已有闲置会话切换预设调用 `setSessionPreset`；运行中禁用切换）。
+  - `src/features/chat/composer/`：新增 `PresetSwitcher.tsx`，嵌入 `ChatComposer.tsx` 底部工具行（与模型胶囊、工作区胶囊、权限模式胶囊同排，窄栏自适应截断）；默认按 `listPresets()` 返回的 `defaultPresetId`（为空时「通用」`null`）初始化，浮层列出「通用」、内置「代码助手」与用户自定义预设；**提前将可选回调 `onOpenPromptSettings?: () => void` 从 `ChatWorkspaceProps` → `ChatComposerProps` → `PresetSwitcher` 透传就绪**（本任务中未传入 `onOpenPromptSettings` 时隐藏设置跳转图标，无死按钮，使 Wave 8 的 `T-161` 仅需在 `App.tsx` 传入回调而无需碰 `ChatWorkspace.tsx`/`ChatComposer.tsx`，彻底消除与 `T-160` 的并行冲突）。
+  - `src/features/chat/`：在 `ChatWorkspace.tsx` 与会话发送/新建状态中接入 `SessionSummaryDto.presetId` 与 `ListPresetsResultDto`（空草稿切换预设更新本地草稿并按 `PresetSummaryDto` 可选建议字段回显权限模式/模型，不静默覆写用户显式选择；已有闲置会话切换预设调用 `setSessionPreset` 并用返回的 `SessionSummaryDto` 同步会话列表；运行中禁用切换）。
   - `src/features/chat/compaction/ContextStatusPopover.tsx`（及配套只读 `EffectivePromptDialog.tsx`）：在现有 `shadow-popover` 底部操作区新增轻量「查看生效提示词与诊断」入口，点开标准 `Dialog` 按需调用 `getEffectivePromptPreview` 展示三段实际送模内容、来源文件清单、按层估算 token 分布及预算截断/缺失预设警告，不新增画布独立按钮。
   - `harness/arch-baseline.json`：清零 `T-153` 暂记的 `src/services/prompts.ts` 3 项死导出。
 - **不做**：
@@ -37,7 +37,7 @@ task: T-154
 ## 设计要点
 
 - **按需拉取预览**：`getEffectivePromptPreview` 仅在用户点击「查看生效提示词与诊断」打开只读弹窗时调用，不在每次流式事件或每次悬停时轮询，零常驻性能开销。
-- **无占位按钮**：在 `T-161` 落地「设置 → 指令与技能」前，不渲染点击无反应的设置图标按钮，避免空壳入口。
+- **无占位按钮且为 Wave 8 并行预铺线**：`ChatWorkspaceProps -> ChatComposerProps -> PresetSwitcher` 预先透传可选 `onOpenPromptSettings?: () => void`；未传入时不渲染设置图标按钮避免空壳入口，待 `T-161` 仅在 `App.tsx` 传入 `() => openSettings("prompts")` 即可点亮直达，与 `T-160` 零文件交集。
 
 ## 待澄清
 

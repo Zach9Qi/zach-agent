@@ -1,6 +1,6 @@
 ---
 status: active
-updated: 2026-12-13
+updated: 2026-12-14
 ---
 
 # harness 改进清单
@@ -9,7 +9,7 @@ updated: 2026-12-13
 
 每条写清：现象（附 PR、CI 运行或命令输出里的证据）、建议的机械化方案，以及**替换/删除什么**（写不出来默认只记录不实施）。同一问题出现两次以上才值得改 harness。
 
-已修复条目归档于 [completed/harness-changelog.md](completed/harness-changelog.md)（下一可用编号：`H-068`）。
+已修复条目归档于 [completed/harness-changelog.md](completed/harness-changelog.md)（下一可用编号：`H-069`）。
 
 | 编号 | 现象 | 证据 | 建议 | 替换/删除 | 状态 |
 |---|---|---|---|---|---|
@@ -18,3 +18,4 @@ updated: 2026-12-13
 | H-065 | `frontend-hygiene.test.ts` 的 `scanDeadExports` 不追踪对象字面量属性及 `src/test/` 内嵌夹具状态，精简测试或假后端时易残留未读 mock 状态字段（如未消费的 `invalidWorkspaces`） | `PR #250` 独立审查 `minor` / `gate_gap`（`e2e/tauri-mock.ts`、`src/test/tauri-mock/{types,router}.ts` 遗留死字段） | 评估在 `frontend-hygiene` 或按需 CI 脚本中接入轻量死代码/死属性扫描（如 `knip` 聚焦 `src/test/` 与 `src/`），清理零引用的 mock 字段与测试夹具导出 | 替代手工排查 mock 类型遗留字段 | 待观察 |
 | H-066 | 部分功能单测绕过共享 `src/test/tauri-mock-core.ts`，直接给 `window.__TAURI_INTERNALS__` 赋值私有替身，且 `__TAURI_INTERNALS__` 与 `__TAURI_EVENT_PLUGIN_INTERNALS__` 注入分散在多份测试助手中，新增或改造 Tauri 原语时易出现部分测试桩漏同步 | `docs/adr-0031-minimal-image-pipeline` 独立审查 `major` / `gate_gap`（`src/features/chat/image-attachments.test.tsx:83-100`、`src/app/tests/desktop-harness.test.helper.ts:504-518`） | 收拢 `__TAURI_INTERNALS__` 与 `__TAURI_EVENT_PLUGIN_INTERNALS__` 到单一共享辅助函数 `installTauriTestBridge(win, core)`，并在 `harness/eslint/test-guard.js` 禁止测试文件直接手写 `window.__TAURI_INTERNALS__` 赋值（里程碑收尾统一处理） | 替代散落在 feature/app 测试中的私有 `__TAURI_INTERNALS__` 替身 | 待观察 |
 | H-067 | Mock HTTP 队列耗尽后端口直接关闭会导致非预期上游请求因 TCP 拒连而表现为 `RunFinished(Failed)`；若失败路径测试仅断言 `Failed` 而未校验 `error.code` 或在队列末尾设哨兵回复，会掩盖前置拦截未触发的假阳性 | `T-136` 首轮独立审查 `major` / `gate_gap`（`crates/agent-runtime/tests/chat_bridge/image_attachments.rs:1777` 与 `crates/agent-runtime/tests/common/http_mock.rs:319-321`） | 为 `http_mock` 增加期望后续零请求的哨兵模式或统计连接拒收/额外访问，并在集成测试断言 `RunFinished(Failed)` 时要求同时校验 `error.code`（待再次出现同类端到端假阳性后实施） | 替代仅靠手工补尾部 `MockReply` 与人工检查 `error.code` | 待观察 |
+| H-068 | `hx check docs` 当前仅校验 Markdown 链接目标，不校验 `docs/specs/T-*.md` 正文反引号内引用的仓库源码/测试文件路径是否仍存在（可能误引用已删除的历史测试文件） | `docs/adr-0032-prompt-and-skill-specs` 首轮独立审查 `major` / `gate_gap`（`T-150` 误引已于 `53ce76c` 删除的 `src-tauri/tests/layering.rs`） | 在 `hx check docs` 中对活跃（`status: todo/doing`）spec 的验收集与改动范围中明确出现的 `src-tauri/tests/*.rs`、`crates/*/tests/*.rs` 等既有文件路径做存在性提醒（排除标记为“新增”的路径；待里程碑收尾评估实施） | 替代人工逐条核对 spec 中引用的既有测试文件路径 | 待观察 |

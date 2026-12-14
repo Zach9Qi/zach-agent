@@ -19,7 +19,7 @@ task: T-162
     - `TemplatesView.tsx`：展示全局与已信任空间快捷模板清单（`/name`、参数列表、描述），支持新建/编辑 `Dialog`（含单遍展开即时预览）与删除确认 `Dialog`；
     - `settings-index.ts`：补齐「技能」「快捷模板」「导入技能」等静态搜索词及动态技能/模板名检索。
   - `harness/arch-baseline.json`：清零最后 1 项死导出 `src/services/prompts.ts#importSkillDirectory`。
-  - `e2e/settings-providers-policy.spec.ts`：追加精简用例验证设置页 5 分类导航、「指令与技能」4 子视图切换、`assertSettingsControlWidths` 对齐不变量及亮/暗双模式截图（严格控制单文件 `<= 720` 行、全 `e2e/` 总计 `<= 2950` 行，绝不新增第 7 个 E2E 文件）。
+  - `e2e/settings-providers-policy.spec.ts`：先按 [测试策略](../quality/testing-strategy.md) 白区瘦身规则清理本文件内已被 Vitest 覆盖的冗余纯 Mock 表单步骤（腾出 `>= 40` 行余量）或合并复用既有设置巡检用例，再接入第 5 分类「指令与技能」4 子视图切换、`assertSettingsControlWidths` 对齐不变量及亮/暗双模式截图（严格控制单文件 `<= 720` 行、全 `e2e/*.spec.ts` 总计 `<= 2950` 行，绝不新增第 7 个 E2E 文件、不放宽 `policy.json`）。
   - 文档归档：待 `T-157`、`T-160`、`T-161` 与本任务验收全部通过后，将 [ADR-0032](../architecture/adr/0032-prompt-and-skill-system.md) 状态改为 `accepted`（同步更新 `docs/architecture/adr/README.md`），将执行计划移至 `docs/exec-plans/completed/prompt-and-skill-system.md` 并更新 `docs/exec-plans/README.md` 与 `docs/design/patterns.md`。
 - **不做**：
   - 不修改 Rust 后端、IPC 契约或 `harness/policy.json` 预算阈值；不实施 P4（M2 Capability Pack 与 M3 知识库条件规则）。
@@ -41,7 +41,7 @@ task: T-162
 
 ## 设计要点
 
-- **E2E 预算精控**：当前 `e2e/` 合计约 2846 / 2950 行（`settings-providers-policy.spec.ts` 约 598 / 720 行），本任务仅追加 ~60–80 行高价值增量测试（复用既有设置导航与 `assertSettingsControlWidths` 辅助函数，不重复铺设独立 CRUD 多幕剧），确保严格满足 `policy.json`。
+- **E2E 预算精控**：按 `test_guards.py` 实测 `origin/main` 基线，全 `e2e/*.spec.ts` 合计 `2918 / 2950` 行（仅余 32 行；`settings-providers-policy.spec.ts` 为 `594 / 720` 行）。因此本任务绝不直接追加 60+ 行新用例，而是先瘦身既有纯 Mock CRUD 重复段（白区可直删，零 waiver）腾出空间，并将第 5 分类「指令与技能」与 `assertSettingsControlWidths` 验证并入既有设置布局巡检流，确保净增严格受控在 `<= 2950` 总行上限内；详细业务 CRUD 交互覆盖放在 Vitest 组件单测。
 - **原生拖放复用**：技能目录拖放遵循 ADR-0031 路径，通过 `src/services/` 封装 `getCurrentWebview().onDragDropEvent`（`services` 层唯一允许导入 `@tauri-apps/*`），不绕过前端分层 lint。
 
 ## 待澄清

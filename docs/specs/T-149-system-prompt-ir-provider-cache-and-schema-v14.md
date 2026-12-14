@@ -42,7 +42,7 @@ task: T-149
 
 ## 设计要点
 
-- **零 `runtime-dto` 耦合实现 Wave 1 并行**：本任务刻意不改 `crates/runtime-dto/src/session.rs` 的 `SessionRecordDto`（由 `T-153` 统一透出 `presetId`），也不碰 `crates/runtime-config`、`src-tauri/src/` 与 `src-tauri/tests/{config_contract,ipc_contract/acl}.rs`（仅 1 行补 `src-tauri/tests/context_budget.rs` 的 `SessionRecord` 字面量），确保与 `T-150` 在 Wave 1 双 worktree 并行零冲突。
+- **零 `runtime-dto` 耦合实现 Wave 1 并行**：本任务刻意不改 `crates/runtime-dto/src/session.rs` 的 `SessionSummaryDto`（由 `T-153` 统一透出 `presetId`），也不碰 `crates/runtime-config`、`src-tauri/src/` 与 `src-tauri/tests/{config_contract,ipc_contract/acl}.rs`（仅 1 行补 `src-tauri/tests/context_budget.rs` 的 `SessionRecord` 字面量），确保与 `T-150` 在 Wave 1 双 worktree 并行零冲突。
 - **全仓 `Storage` trait 穷举清单**：`Storage::update_session_preset` 须同步落位于全部 14 处 `impl Storage`（`agent-core` 3 处、`context-manager` 1 处、`storage-sqlite` 1 处、`agent-runtime` 9 处）。
 - **`agent-core` 零依赖红线**：`SystemPrompt` 与辅助方法保持纯 `std` + `serde`，绝不引入 YAML/IO/哈希第三方库；文件拆分维持每个生产文件 `<= 650` 行。
 

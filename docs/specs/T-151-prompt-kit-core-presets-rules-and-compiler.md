@@ -14,7 +14,7 @@ task: T-151
 
 - **做**：
   - 根 `Cargo.toml` `[workspace.dependencies]` 引入纯 Rust 轻量 YAML 解析依赖（零 C FFI / 零异步与网络，如 `serde-saphyr` 或 `yaml-rust2`）；新建 `crates/prompt-kit/`（首行 `#![forbid(unsafe_code)]`，`[lints] workspace = true`，依赖仅限 `agent-core`、`workspace-sandbox`、`serde`、`serde_json`、`sha2` 与该 YAML 库）。
-  - `harness/bin/lib/rust_deps.py`：在 `_FORBIDDEN_CLOSURES` 登记 `"prompt-kit"` 禁用闭包（`_SYNC_NO_IO` 及 `runtime-dto`/`runtime-config`/`agent-runtime`/`approval-policy`/`context-manager`/`provider-*`/`tool-*`/`terminal-pty`），在 `runtime-dto`/`runtime-config`/`context-manager`/`approval-policy` 禁用项补入 `"prompt-kit"`，并将 `"prompt-kit"` 加入 `_FORBID_UNSAFE_CRATES`（属收紧门禁，非放宽）。
+  - `harness/bin/lib/rust_deps.py`：在 `_FORBIDDEN_CLOSURES` 登记 `"prompt-kit"` 禁用闭包（`_SYNC_NO_IO` 及精确 crate 名 `runtime-dto`、`runtime-config`、`agent-runtime`、`approval-policy`、`context-manager`、`provider-common`、`provider-anthropic`、`provider-openai-chat`、`provider-openai-responses`、`tool-fs`、`tool-terminal`、`terminal-pty`，不使用 `_matches_forbidden` 不支持的 `*` 通配符），在 `runtime-dto`/`runtime-config`/`context-manager`/`approval-policy` 禁用项补入 `"prompt-kit"`，并将 `"prompt-kit"` 加入 `_FORBID_UNSAFE_CRATES`（属收紧门禁，非放宽）。
   - 实现内置资产：L0 通用平台内核（`< 500` tokens，零编程假设）与唯一内置只读预设 `code-assistant`（「代码助手」）。
   - 实现资产解析与安全发现：
     - 用户全局（`<app_config_dir>`）：`profile.md`、`presets/*.md`、`rules/*.md`（支持 YAML frontmatter：`name`/`title`/`description`/`enabled`/`defaultModel`/`defaultReasoningEffort`/`defaultApprovalMode`/`allowedTools`/`allowedSkills`）；

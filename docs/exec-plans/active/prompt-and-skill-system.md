@@ -45,16 +45,16 @@ updated: 2026-12-14
 | Wave 1 | 并行 A | [T-149](../../specs/T-149-system-prompt-ir-provider-cache-and-schema-v14.md) | P1 | - | high | todo | `agent-core` / 3 `provider-*` / `context-manager` / `storage-sqlite` / `agent-runtime` 编译适配 |
 | Wave 1 | 并行 B | [T-150](../../specs/T-150-workspace-content-trust-config-ipc-and-commands-split.md) | P1 | - | high | todo | `runtime-dto/policy` / `runtime-config` / `agent-runtime/policy_ops` / `src-tauri/commands/` 拆分 / `tauri-mock` |
 | Wave 2 | 并行 A | [T-151](../../specs/T-151-prompt-kit-core-presets-rules-and-compiler.md) | P1 | T-149 | high | todo | 新增 `crates/prompt-kit/`、根 `Cargo.toml`、`harness/bin/lib/rust_deps.py` |
-| Wave 2 | 并行 B | [T-152](../../specs/T-152-workspace-content-trust-dialog-and-security-ui.md) | P1 | T-150 | medium | todo | `src/features/chat/composer/WorkspacePicker*`、`src/features/settings/Security*`、`arch-baseline.json` |
+| Wave 2 | 并行 B | [T-152](../../specs/T-152-workspace-content-trust-dialog-and-security-ui.md) | P1 | T-150 | medium | todo | `App`/`workbench-controller`、`WorkspacePicker*`、`Security*`、`use-runtime-settings`、`arch-baseline.json` |
 | Wave 3 | 串行汇聚 | [T-153](../../specs/T-153-runtime-prompt-wiring-prompts-ipc-and-preview.md) | P1 | T-150, T-151 | high | todo | `agent-runtime` P1 接线、`runtime-dto/prompts`、第 7 域 `sync-ipc-types`、`commands/prompts.rs`、`services/prompts.ts` |
-| Wave 4 | P1 收官 | [T-154](../../specs/T-154-composer-preset-switcher-and-prompt-preview-ui.md) | P1 | T-152, T-153 | medium | todo | `src/features/chat/composer/PresetSwitcher*`、`ContextStatusPopover.tsx`（完成后交人类实测） |
+| Wave 4 | P1 收官 | [T-154](../../specs/T-154-composer-preset-switcher-and-prompt-preview-ui.md) | P1 | T-152, T-153 | medium | todo | `PresetSwitcher*`（预透传 `onOpenPromptSettings`）、`ContextStatusPopover.tsx`（完成后交人类实测） |
 | Wave 5 | 串行起跑 | [T-155](../../specs/T-155-prompt-kit-skills-discovery-tools-and-restriction-hook.md) | P2 | T-151 | high | todo | 仅 `crates/prompt-kit/`（P1 实测通过后启动） |
-| Wave 6 | 并行 A | [T-156](../../specs/T-156-runtime-skills-assembly-and-compaction-reinjection.md) | P2 | T-153, T-155 | high | todo | `agent-core/compaction`、`context-manager`、`agent-runtime`、`runtime-dto/{session,prompts}`（零新 IPC 命令） |
+| Wave 6 | 并行 A | [T-156](../../specs/T-156-runtime-skills-assembly-and-compaction-reinjection.md) | P2 | T-153, T-155 | high | todo | `agent-core/{compaction,runtime}`、`context-manager`、`agent-runtime`、`runtime-dto/{session,prompts}`（零新 IPC 命令） |
 | Wave 6 | 并行 B | [T-158](../../specs/T-158-prompt-kit-templates-asset-store-and-skill-import.md) | P3 | T-155 | high | todo | 仅 `crates/prompt-kit/`（模板、资产存储与安全导入，不碰 `agent-core`/`runtime`） |
 | Wave 7 | 并行 A | [T-157](../../specs/T-157-timeline-skill-loading-and-resource-rows-ui.md) | P2 | T-156 | medium | todo | 仅 `src/shared/builtin-tool*.ts`、`src/features/chat/timeline/` |
 | Wave 7 | 并行 B | [T-159](../../specs/T-159-runtime-prompt-assets-crud-and-import-ipc.md) | P3 | T-156, T-158 | high | todo | `agent-runtime/prompt_ops`、`runtime-dto/prompts`、`commands/prompts.rs`、`services/prompts.ts`、`tauri-mock` |
-| Wave 8 | 并行 A | [T-160](../../specs/T-160-composer-slash-three-group-menu-and-templates-ui.md) | P3 | T-159 | medium | todo | `src/features/chat/composer/{slash-commands,SlashCommandMenu,ChatComposer,use-composer-menus}`、`ChatWorkspace.tsx` |
-| Wave 8 | 并行 B | [T-161](../../specs/T-161-settings-prompts-category-presets-and-rules-ui.md) | P3 | T-154, T-159 | medium | todo | `src/features/settings/`（第 5 分类与前 2 子视图）、`App.tsx`、`PresetSwitcher.tsx`、`patterns.md` |
+| Wave 8 | 并行 A | [T-160](../../specs/T-160-composer-slash-three-group-menu-and-templates-ui.md) | P3 | T-159 | medium | todo | `src/features/chat/{composer/*,state/use-chat-stream-runner.ts,ChatWorkspace.tsx}` |
+| Wave 8 | 并行 B | [T-161](../../specs/T-161-settings-prompts-category-presets-and-rules-ui.md) | P3 | T-154, T-159 | medium | todo | `src/types/ui-navigation.ts`、`src/features/settings/`、`App.tsx`（消费 `T-154` 预透传回调）、`patterns.md` |
 | Wave 9 | 串行收尾 | [T-162](../../specs/T-162-settings-skills-templates-e2e-and-adr0032-closure.md) | P3 | T-157, T-160, T-161 | medium | todo | `src/features/settings/prompts/{SkillsView,TemplatesView}`、`e2e/settings-providers-policy.spec.ts`、ADR 归档 |
 
 ## 并行协作与预算约束操作规则
@@ -65,9 +65,9 @@ updated: 2026-12-14
    - `T-153` 暂记 `prompts.ts` 3 个导出进 `dead_exports`，由 `T-154` 清零；
    - `T-156` 零新增 IPC 命令、零死导出；
    - `T-159` 暂记 `prompts.ts` 6 个管理导出进 `dead_exports`：`T-160` 消费 `getPromptAssetsSnapshot`，`T-161` 消费 `getPromptAssetsSnapshot` 与读写/开目录 4 项（Wave 8 若并行合入，后合入方对 `arch-baseline.json` 做 1 行 rebase 移除已消条目），余下 `importSkillDirectory` 由 `T-162` 清零。
-3. **测试与 Mock 行数硬预算（不放宽 `harness/policy.json`）**：
-   - `src/test/tauri-mock/` 当前 `1954 / 2000` 行、`src-tauri/tests/` 当前 `2877 / 2953` 行：`T-150`、`T-153`、`T-159` 在加新命令映射前须表驱动收紧重复夹具，保持全仓预算不超限；
-   - `e2e/` 当前 `2846 / 2950` 行（6/6 文件）：常规 UI 任务（`T-152`/`T-154`/`T-157`/`T-160`）走 `design-guard` + 主会话内置浏览器双模式视觉验收，不新增 E2E 文件；仅 `T-162` 在既有 `e2e/settings-providers-policy.spec.ts` 增量追加精简设置页第 5 分类与控件宽度断言（控制 `<= 720` 行/文件、总计 `<= 2950` 行）。
+3. **测试与 Mock 行数硬预算（按 `test_guards.py` 口径实测 `origin/main`，绝不放宽 `harness/policy.json`）**：
+   - `src-tauri/tests/` 当前 `2927 / 2953` 行（仅余 26 行）、`src/test/tauri-mock/` 当前 `1965 / 2000` 行（仅余 35 行）：`T-150` 须前置将 `acl.rs`（966 行）与 `tauri-mock` 重复夹具重构为紧凑表驱动（各腾出 `>= 100` 行净余量，零缩减红区断言覆盖），确保 `T-150`/`T-153`/`T-159` 新增 10 个命令后持续低于硬上限；
+   - `e2e/*.spec.ts` 当前 `2918 / 2950` 行（6/6 文件，仅余 32 行；`settings-providers-policy.spec.ts` 为 `594 / 720` 行）：常规 UI 任务（`T-152`/`T-154`/`T-157`/`T-160`）走 `design-guard` + 主会话内置浏览器双模式验收，不改 E2E；`T-162` 须先按白区瘦身规则收敛 `settings-providers-policy.spec.ts` 内已被 Vitest 覆盖的冗余纯 Mock 用例（腾出 `>= 40` 行余量）或合并进既有设置布局不变量用例，再增量补齐第 5 分类与 `assertSettingsControlWidths` 验证，保持总计 `<= 2950` 行且单文件 `<= 720` 行。
 
 ## 决策日志
 
