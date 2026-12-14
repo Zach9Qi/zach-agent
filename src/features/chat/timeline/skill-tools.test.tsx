@@ -60,7 +60,7 @@ describe("技能只读工具 presenter 与时间轴 UI（T-157）", () => {
             skillId: "pr-review",
             displayName: "PR 审查",
             source: "workspace",
-            sourcePath: ".zach/skills/pr-review/SKILL.md",
+            sourcePath: ".agents/skills/pr-review/SKILL.md",
             truncated: false,
           }),
         },
@@ -109,7 +109,7 @@ describe("技能只读工具 presenter 与时间轴 UI（T-157）", () => {
                   skillId: "pr-review",
                   displayName: "PR 审查",
                   source: "workspace",
-                  sourcePath: ".zach/skills/pr-review/SKILL.md",
+                  sourcePath: ".agents/skills/pr-review/SKILL.md",
                   truncated: true,
                 }),
               },
@@ -120,7 +120,7 @@ describe("技能只读工具 presenter 与时间轴 UI（T-157）", () => {
     );
     const region = screen.getByRole("region", { name: "技能详情" });
     expect(region).toHaveTextContent("PR 审查");
-    expect(region).toHaveTextContent("工作区 · .zach/skills/pr-review/SKILL.md · 已截断");
+    expect(region).toHaveTextContent("工作区 · .agents/skills/pr-review/SKILL.md · 已截断");
     expect(region).toHaveTextContent("Check tests");
     expect(region).toHaveTextContent("[truncated: SKILL.md exceeded 256 KiB read limit]");
 

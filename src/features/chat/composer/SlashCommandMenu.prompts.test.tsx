@@ -88,7 +88,7 @@ function makeSnapshot(overrides?: Partial<PromptAssetsSnapshotDto>): PromptAsset
         description: "分析 diff 与回归风险",
         scope: "workspace",
         readonly: true,
-        sourcePath: ".zach/skills/pr-review/SKILL.md",
+        sourcePath: ".agents/skills/pr-review/SKILL.md",
         domains: ["code"],
         invocation: "auto",
         requiredTools: [],

@@ -134,11 +134,11 @@ function createMultiProviderMockOptions(): TauriMockHandlers {
       ],
       skills: [
         { id: "release-notes", name: "release-notes", displayName: "发布说明整理", description: "整理变更日志与门禁清单", scope: "global", readonly: false, sourcePath: "skills/release-notes/SKILL.md", domains: ["docs"], invocation: "auto", requiredTools: [], missingTools: [], contextMode: "inline" },
-        { id: "repo-audit", name: "repo-audit", displayName: "仓库安全审计", description: "检查敏感路径与权限边界", scope: "workspace", readonly: true, sourcePath: ".zach/skills/repo-audit/SKILL.md", domains: ["security"], invocation: "manual_only", requiredTools: ["terminal_exec"], missingTools: ["terminal_exec"], contextMode: "inline" },
+        { id: "repo-audit", name: "repo-audit", displayName: "仓库安全审计", description: "检查敏感路径与权限边界", scope: "workspace", readonly: true, sourcePath: ".agents/skills/repo-audit/SKILL.md", domains: ["security"], invocation: "manual_only", requiredTools: ["terminal_exec"], missingTools: ["terminal_exec"], contextMode: "inline" },
       ],
       templates: [
         { id: "review", title: "代码审查", description: "检查改动正确性与边界条件", scope: "global", readonly: false, sourcePath: "templates/review.md", args: [{ name: "scope", label: "范围", defaultValue: "src/", required: true }], body: "请围绕 {{scope}} 审查：{{input}}" },
-        { id: "release-check", title: "发布检查单", description: "仓库标准发布核对模板", scope: "workspace", readonly: true, sourcePath: ".zach/templates/release-check.md", args: [{ name: "version", required: true }], body: "Verify {{version}}: {{input}}" },
+        { id: "release-check", title: "发布检查单", description: "仓库标准发布核对模板", scope: "workspace", readonly: true, sourcePath: ".agents/templates/release-check.md", args: [{ name: "version", required: true }], body: "Verify {{version}}: {{input}}" },
       ],
     },
   };

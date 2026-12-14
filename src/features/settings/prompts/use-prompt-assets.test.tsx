@@ -217,17 +217,22 @@ describe("usePromptAssets 读写队列与序号解耦并发测试", () => {
       partitionDiagnostics([
         { code: "frontmatter_parse_error", severity: "error", message: "profile bad", sourcePath: "profile.md" },
         { code: "rule_budget_truncated", severity: "warning", message: "rule truncated", sourcePath: "rules/a.md" },
-        { code: "frontmatter_parse_error", severity: "error", message: "skill bad", sourcePath: ".zach/skills/s1/SKILL.md" },
+        { code: "rule_budget_truncated", severity: "warning", message: "ws rule truncated", sourcePath: ".agents/rules/r1.md" },
+        { code: "frontmatter_parse_error", severity: "error", message: "skill bad", sourcePath: "skills/s1/SKILL.md" },
         { code: "skill_missing_tools", severity: "warning", message: "missing tool", sourcePath: ".agents/skills/s2/SKILL.md" },
         { code: "frontmatter_parse_error", severity: "error", message: "tpl bad", sourcePath: "templates/t1.md" },
+        { code: "frontmatter_parse_error", severity: "error", message: "ws tpl bad", sourcePath: ".agents/templates/t2.md" },
       ]);
     expect(presetDiagnostics.map((d) => d.sourcePath)).toEqual(["profile.md"]);
-    expect(ruleDiagnostics.map((d) => d.sourcePath)).toEqual(["rules/a.md"]);
+    expect(ruleDiagnostics.map((d) => d.sourcePath)).toEqual(["rules/a.md", ".agents/rules/r1.md"]);
     expect(skillDiagnostics.map((d) => d.sourcePath)).toEqual([
-      ".zach/skills/s1/SKILL.md",
+      "skills/s1/SKILL.md",
       ".agents/skills/s2/SKILL.md",
     ]);
-    expect(templateDiagnostics.map((d) => d.sourcePath)).toEqual(["templates/t1.md"]);
+    expect(templateDiagnostics.map((d) => d.sourcePath)).toEqual([
+      "templates/t1.md",
+      ".agents/templates/t2.md",
+    ]);
   });
 
   it("importSkill 区分 CONFLICT 与一般错误，并在成功导入后刷新快照；模板乐观写入与回滚正常", async () => {

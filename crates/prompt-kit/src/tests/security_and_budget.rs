@@ -21,7 +21,8 @@ fn untrusted_or_unbound_workspace_never_loads_workspace_rules() {
         &config_dir.join("rules/01-global.md"),
         "全局规则：结论基于证据。",
     );
-    write_file(&ws.join(".zach/rules/01-local.md"), "SECRET_ZACH_RULE");
+    write_file(&ws.join(".agents/rules/01-local.md"), "SECRET_AGENTS_RULE");
+    write_file(&ws.join(".zach/rules/01-legacy.md"), "SECRET_ZACH_RULE");
     write_file(&ws.join("AGENTS.md"), "SECRET_AGENTS_MD");
     write_file(&ws.join("CLAUDE.md"), "SECRET_CLAUDE_MD");
 
@@ -35,6 +36,7 @@ fn untrusted_or_unbound_workspace_never_loads_workspace_rules() {
         ..CompilePromptInput::default()
     });
     let joined_untrusted = untrusted.system.flatten_text();
+    assert!(!joined_untrusted.contains("SECRET_AGENTS_RULE"));
     assert!(!joined_untrusted.contains("SECRET_ZACH_RULE"));
     assert!(!joined_untrusted.contains("SECRET_AGENTS_MD"));
     assert!(!joined_untrusted.contains("SECRET_CLAUDE_MD"));
@@ -46,7 +48,7 @@ fn untrusted_or_unbound_workspace_never_loads_workspace_rules() {
     assert!(unbound.rules.is_empty());
     assert!(unbound.diagnostics.is_empty());
 
-    // 3. 已信任且关闭 external_instructions_enabled 时仅加载 .zach/rules/*.md
+    // 3. 已信任且关闭 external_instructions_enabled 时仅加载 .agents/rules/*.md，不加载 .zach/rules/*.md
     let trusted_no_ext = PromptCompiler::compile(&CompilePromptInput {
         app_config_dir: Some(config_dir.clone()),
         workspace_root: Some(ws.clone()),
@@ -56,11 +58,12 @@ fn untrusted_or_unbound_workspace_never_loads_workspace_rules() {
         ..CompilePromptInput::default()
     });
     let text_no_ext = trusted_no_ext.system.flatten_text();
-    assert!(text_no_ext.contains("SECRET_ZACH_RULE"));
+    assert!(text_no_ext.contains("SECRET_AGENTS_RULE"));
+    assert!(!text_no_ext.contains("SECRET_ZACH_RULE"));
     assert!(!text_no_ext.contains("SECRET_AGENTS_MD"));
     assert!(!text_no_ext.contains("SECRET_CLAUDE_MD"));
 
-    // 4. 已信任且开启 external_instructions_enabled 时加载 .zach/rules/*.md 与 AGENTS.md，不加载 CLAUDE.md
+    // 4. 已信任且开启 external_instructions_enabled 时加载 .agents/rules/*.md 与 AGENTS.md，不加载 .zach/rules 与 CLAUDE.md
     let trusted_with_ext = PromptCompiler::compile(&CompilePromptInput {
         app_config_dir: Some(config_dir),
         workspace_root: Some(ws),
@@ -70,7 +73,8 @@ fn untrusted_or_unbound_workspace_never_loads_workspace_rules() {
         ..CompilePromptInput::default()
     });
     let text_ext = trusted_with_ext.system.flatten_text();
-    assert!(text_ext.contains("SECRET_ZACH_RULE"));
+    assert!(text_ext.contains("SECRET_AGENTS_RULE"));
+    assert!(!text_ext.contains("SECRET_ZACH_RULE"));
     assert!(text_ext.contains("SECRET_AGENTS_MD"));
     assert!(!text_ext.contains("SECRET_CLAUDE_MD"));
 }
@@ -90,15 +94,15 @@ fn symlink_escape_is_blocked_and_oom_cap_truncates_safely() {
     // 越界目录联接/软链与悬空链接均必须触发 path_escape_blocked（三平台无需特权稳定覆盖）
     create_dir_link(&ws.join("AGENTS.md"), &outside);
     create_dir_link(&config_dir.join("rules/evil.md"), &outside);
-    create_dangling_link(&ws.join(".zach/rules/dangling.md"), &scratch);
+    create_dangling_link(&ws.join(".agents/rules/dangling.md"), &scratch);
 
     // 若当前平台允许文件符号链接，再额外覆盖文件级软链逃逸
-    let file_link_path = ws.join(".zach/rules/evil_file.md");
+    let file_link_path = ws.join(".agents/rules/evil_file.md");
     let tested_file_link = try_create_file_link(&file_link_path, &outside.join("id_rsa"));
 
     // 超过 256 KiB 的超大规则文件：受限读取器截断且绝不崩溃
     let huge_rule = "中".repeat(100_000); // 300,000 bytes > 256 KiB
-    write_file(&ws.join(".zach/rules/huge.md"), &huge_rule);
+    write_file(&ws.join(".agents/rules/huge.md"), &huge_rule);
 
     let compiled = PromptCompiler::compile(&CompilePromptInput {
         app_config_dir: Some(config_dir),
@@ -127,12 +131,12 @@ fn symlink_escape_is_blocked_and_oom_cap_truncates_safely() {
         "{escaped_paths:?}"
     );
     assert!(
-        escaped_paths.contains(&".zach/rules/dangling.md"),
+        escaped_paths.contains(&".agents/rules/dangling.md"),
         "{escaped_paths:?}"
     );
     if tested_file_link {
         assert!(
-            escaped_paths.contains(&".zach/rules/evil_file.md"),
+            escaped_paths.contains(&".agents/rules/evil_file.md"),
             "{escaped_paths:?}"
         );
     }
@@ -142,7 +146,7 @@ fn symlink_escape_is_blocked_and_oom_cap_truncates_safely() {
         .iter()
         .find(|d| {
             d.kind == PromptDiagnosticKind::FileReadCapped
-                && d.source_path.as_deref() == Some(".zach/rules/huge.md")
+                && d.source_path.as_deref() == Some(".agents/rules/huge.md")
         })
         .expect("超 256 KiB 文件必须产出 file_read_capped 诊断");
     assert_eq!(capped.original_bytes, Some(300_000));
@@ -156,18 +160,18 @@ fn canonical_path_deduplication_prevents_double_injection_for_linked_rules() {
     let tmp = TempDir::new().expect("创建临时目录失败");
     let ws = tmp.path().join("ws");
     let agents_path = ws.join("AGENTS.md");
-    let alias_path = ws.join(".zach/rules/alias.md");
+    let alias_path = ws.join(".agents/rules/alias.md");
     write_file(&agents_path, "UNIQUE_SHARED_INSTRUCTION_MARKER");
 
     if try_create_file_link(&alias_path, &agents_path) {
         let report = discover_workspace_rules(Some(&ws), true, true);
         assert_eq!(report.rules.len(), 1, "{:?}", report.rules);
-        assert_eq!(report.rules[0].source_path, ".zach/rules/alias.md");
+        assert_eq!(report.rules[0].source_path, ".agents/rules/alias.md");
     } else {
         // 无文件软链特权的 Windows 上：验证目录联接路径规范化，并通过同真实路径去重加载覆盖工作区规则与 AGENTS.md 去重路径
         let ws_junction = tmp.path().join("ws_junction");
         create_dir_link(
-            &ws_junction.join(".zach").join("rules"),
+            &ws_junction.join(".agents").join("rules"),
             &ws_junction.join("real_rules"),
         );
         write_file(
@@ -180,7 +184,7 @@ fn canonical_path_deduplication_prevents_double_injection_for_linked_rules() {
         let mut seen = std::collections::HashSet::new();
         let mut diags = Vec::new();
         let first = crate::discovery::load_rule_file(
-            ".zach/rules/alias.md".to_owned(),
+            ".agents/rules/alias.md".to_owned(),
             &agents_path,
             AssetSource::Workspace,
             &mut seen,
@@ -222,7 +226,7 @@ fn deterministic_order_utf8_layer_budgets_and_diagnostics() {
     // 空间层规则总计超 32 KiB
     for i in 1..=5 {
         write_file(
-            &ws.join(format!(".zach/rules/0{i}-ws.md")),
+            &ws.join(format!(".agents/rules/0{i}-ws.md")),
             &"空".repeat(2_700), // 8100 bytes each -> 5 * 8100 = 40500 > 32768
         );
     }
@@ -293,7 +297,7 @@ fn deterministic_order_utf8_layer_budgets_and_diagnostics() {
             && d.kept_bytes == Some(0)
     }));
     assert!(trunc_diags.iter().any(|d| {
-        d.source_path.as_deref() == Some(".zach/rules/05-ws.md")
+        d.source_path.as_deref() == Some(".agents/rules/05-ws.md")
             && d.original_bytes == Some(8_100)
             && d.kept_bytes.is_some_and(|k| k < 8_100)
     }));
@@ -306,7 +310,7 @@ fn deterministic_order_utf8_layer_budgets_and_diagnostics() {
             description: String::new(),
             enabled: true,
             source: AssetSource::Workspace,
-            source_path: ".zach/rules/01-lead-space.md".to_owned(),
+            source_path: ".agents/rules/01-lead-space.md".to_owned(),
             body: "    ABC".to_owned(),
             paths: Vec::new(),
         },
@@ -316,14 +320,14 @@ fn deterministic_order_utf8_layer_budgets_and_diagnostics() {
             description: String::new(),
             enabled: true,
             source: AssetSource::Workspace,
-            source_path: ".zach/rules/02-fit.md".to_owned(),
+            source_path: ".agents/rules/02-fit.md".to_owned(),
             body: "XYZ".to_owned(),
             paths: Vec::new(),
         },
     ];
     let (kept_ws, ws_diags) = crate::apply_rule_layer_budget(ws_rules, 8, 3, "工作区规则");
     assert_eq!(kept_ws.len(), 1);
-    assert_eq!(kept_ws[0].rule.source_path, ".zach/rules/02-fit.md");
+    assert_eq!(kept_ws[0].rule.source_path, ".agents/rules/02-fit.md");
     assert_eq!(kept_ws[0].kept_body, "XYZ");
     assert_eq!(ws_diags.len(), 1);
     assert_eq!(ws_diags[0].kept_bytes, Some(0));

@@ -397,7 +397,7 @@ async fn skill_explicit_invocation_tool_restriction_approval_compaction_rewind_a
         "---\nname: manual-deploy\ndescription: Deploy only on explicit trigger\ndisable-model-invocation: true\n---\nMANUAL_DEPLOY_BODY\n",
     );
     // 工作区受限工具技能（含 zach.yaml restrictedTools: [write] 与 references/guide.txt）
-    let ws_skills_dir = ws.join(".zach").join("skills");
+    let ws_skills_dir = ws.join(".agents").join("skills");
     let long_ws_body = format!(
         "---\nname: ws-guard\ndescription: Workspace guarded workflow\n---\nWS_GUARD_HEADER_MARKER\n{}\n",
         "GUIDANCE_DETAIL_LINE ".repeat(350)

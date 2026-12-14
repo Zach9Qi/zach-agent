@@ -117,15 +117,15 @@ async fn snapshot_respects_workspace_trust_external_toggle_budget_diagnostics_an
         "# WS AGENTS RULE\nWORKSPACE_EXTERNAL",
     );
     write_file(
-        &ws.join(".zach/rules/ws-rule.md"),
+        &ws.join(".agents/rules/ws-rule.md"),
         "---\ntitle: 工作区内部规则\n---\nWS_INTERNAL",
     );
     write_file(
-        &ws.join(".zach/skills/ws-skill/SKILL.md"),
+        &ws.join(".agents/skills/ws-skill/SKILL.md"),
         "---\nname: ws-skill\ndescription: 工作区技能\n---\nWS_SKILL",
     );
     write_file(
-        &ws.join(".zach/templates/ws-tpl.md"),
+        &ws.join(".agents/templates/ws-tpl.md"),
         "---\ntitle: 工作区模板\n---\nWS_TPL",
     );
 
@@ -210,7 +210,7 @@ async fn snapshot_respects_workspace_trust_external_toggle_budget_diagnostics_an
         vec!["missing_custom_tool".to_owned()]
     );
 
-    // 3. 设为 Trusted 后：工作区 .zach/* 与 AGENTS.md 均以 readonly=true 出现在快照中
+    // 3. 设为 Trusted 后：工作区 .agents/* 与 AGENTS.md 均以 readonly=true 出现在快照中
     runtime
         .set_workspace_content_trust(SetWorkspaceContentTrustInput {
             workspace_root: ws_raw.clone(),
@@ -247,7 +247,7 @@ async fn snapshot_respects_workspace_trust_external_toggle_budget_diagnostics_an
             .any(|t| t.id == "ws-tpl" && t.scope == PromptAssetScopeDto::Workspace && t.readonly)
     );
 
-    // 4. 关闭 external_instructions_enabled：仅 AGENTS.md 等外部指令不再发现，.zach/rules 保留
+    // 4. 关闭 external_instructions_enabled：仅 AGENTS.md 等外部指令不再发现，.agents/rules 保留
     let updated_settings = runtime
         .update_prompt_settings(UpdatePromptSettingsInput {
             default_preset_id: None,

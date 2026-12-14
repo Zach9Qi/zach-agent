@@ -335,7 +335,7 @@ describe("settings-index 搜索语料与静态设置项一致性守卫", () => {
           description: "核查 IPC 权限与沙箱路径",
           scope: "workspace",
           readonly: true,
-          sourcePath: ".zach/skills/tauri-audit/SKILL.md",
+          sourcePath: ".agents/skills/tauri-audit/SKILL.md",
           domains: ["desktop-ipc", "capability"],
           invocation: "manual_only",
           requiredTools: [],

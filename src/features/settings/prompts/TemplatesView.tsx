@@ -153,7 +153,7 @@ export function TemplatesView({ controller }: TemplatesViewProps) {
             workspaceRoot={workspaceRoot}
             workspaceTrusted={workspaceTrusted}
             assetLabel="工作区快捷模板"
-            trustedEmptyHint="当前受信任工作区未发现 .zach/templates/ 快捷模板。"
+            trustedEmptyHint="当前受信任工作区未发现 .agents/templates/ 快捷模板。"
             unboundEmptyHint="未关联打开的工作区目录；打开并信任项目后将在此展示其只读快捷模板。"
           />
         ) : (

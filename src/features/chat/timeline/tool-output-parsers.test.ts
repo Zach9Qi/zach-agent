@@ -221,7 +221,7 @@ describe("tool-output-parsers 工具出参解析", () => {
           skillId: "pr-review",
           displayName: "PR 审查",
           source: "workspace",
-          sourcePath: ".zach/skills/pr-review/SKILL.md",
+          sourcePath: ".agents/skills/pr-review/SKILL.md",
           truncated: false,
         }),
       ),
@@ -229,7 +229,7 @@ describe("tool-output-parsers 工具出参解析", () => {
       skillId: "pr-review",
       displayName: "PR 审查",
       source: "workspace",
-      sourcePath: ".zach/skills/pr-review/SKILL.md",
+      sourcePath: ".agents/skills/pr-review/SKILL.md",
       truncated: false,
     });
 

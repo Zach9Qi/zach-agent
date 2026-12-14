@@ -60,14 +60,18 @@ fn template_discovery_priority_untrusted_isolation_and_reserved_slash_names() {
     );
     create_dir_link(&cfg.join("templates/evil.md"), &outside);
 
-    // 工作区模板（同名 translate 覆盖全局，另有一条仅工作区模板）
+    // 工作区模板（同名 translate 覆盖全局，另有一条仅工作区模板；.zach/templates 不再扫描）
     write_file(
-        &ws.join(".zach/templates/translate.md"),
+        &ws.join(".agents/templates/translate.md"),
         "---\ntitle: 空间翻译\ndescription: 空间覆盖描述\nargs:\n  - name: lang\n    defaultValue: English\n---\n空间={{date}}|{{input}}|{{lang}}",
     );
     write_file(
-        &ws.join(".zach/templates/ws-review.md"),
+        &ws.join(".agents/templates/ws-review.md"),
         "---\ntitle: PR 评审\n---\nSECRET_WS_TEMPLATE_MARKER {{input}}",
+    );
+    write_file(
+        &ws.join(".zach/templates/legacy-zach.md"),
+        "---\ntitle: 旧私有目录\n---\nIGNORED_LEGACY_ZACH_TEMPLATE",
     );
 
     // 1. 未信任或未绑定工作区：绝不扫描工作区模板
@@ -147,6 +151,7 @@ fn template_discovery_priority_untrusted_isolation_and_reserved_slash_names() {
     assert!(tr_ws.readonly);
     assert_eq!(tr_ws.title, "空间翻译");
     assert!(trusted.templates.iter().any(|t| t.id == "ws-review"));
+    assert!(trusted.templates.iter().all(|t| t.id != "legacy-zach"));
     let ids: Vec<_> = trusted.templates.iter().map(|t| t.id.as_str()).collect();
     let mut sorted_ids = ids.clone();
     sorted_ids.sort_unstable();

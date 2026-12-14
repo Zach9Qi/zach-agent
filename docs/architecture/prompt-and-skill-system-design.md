@@ -41,7 +41,7 @@ updated: 2026-12-14
    - 用户全局 Rules（`rules/*.md`）、全局 Skills（`skills/<id>/SKILL.md`）与快捷 Templates（`templates/*.md`）。
 3. **L2 空间层（Optional Space：工作区目录 / 未来知识库）**：
    - 未绑定 `workspace_root` 时，L2 自动为空（零路径假设），平滑服务纯通用问答、研究写作与外部插件任务；
-   - 绑定本地目录且**该工作区已获整体信任**时，自动加载项目指令（`.zach/rules/*.md`、通用 `AGENTS.md`）与局部技能（`.zach/skills/`、通用 `.agents/skills/`）；
+   - 绑定本地目录且**该工作区已获整体信任**时，自动加载项目指令（`.agents/rules/*.md`、通用 `AGENTS.md`）、局部技能（`.agents/skills/`）与工作区快捷模板（`.agents/templates/*.md`）；
    - 未来 M3 知识库挂载后，每个知识库作为独立 Space 复用同一 `SpaceContext` 抽象。
 4. **L3 会话运行态层（Turn Dynamic）**：当前权限模式、绑定状态、日期（仅精确到 `YYYY-MM-DD`，不放分钟/秒破坏缓存）、本会话已激活 Skills、条件触发 Rules 与用户本轮 `/skill:<name>` 点名。
 
