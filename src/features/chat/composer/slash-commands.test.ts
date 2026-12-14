@@ -1,22 +1,33 @@
 // @vitest-environment node
 import { describe, expect, it } from "vitest";
 
+import type { SkillSummaryDto, TemplateSummaryDto } from "@/types/ipc-prompts";
+
 import {
-  applyComposerTextChange,
-  areComposerDraftsEqual,
-  EMPTY_COMPOSER_DRAFT,
-  extractSlashQuery,
   filterSlashCommands,
   findExactSlashCommand,
   getSlashCommand,
-  isUnknownSingleSegmentSlash,
-  plainDraft,
-  resolveComposerSubmission,
   resolveSlashMenuNavigation,
   SLASH_COMMANDS,
   slashCommandOptionId,
   type SlashCommandContext,
+} from "./slash-command-registry";
+import {
+  applyComposerTextChange,
+  areComposerDraftsEqual,
+  clearDraftCommand,
+  draftForExplicitSkill,
+  draftForTemplate,
+  EMPTY_COMPOSER_DRAFT,
+  extractSlashQuery,
+  isUnknownSingleSegmentSlash,
+  materializePlainTemplateDraft,
+  plainDraft,
+  resolveComposerSubmission,
+  updateDraftTemplateArg,
 } from "./slash-commands";
+import { buildSlashCommandMenu, slashMenuOptionId } from "./slash-menu-builder";
+import { expandPromptTemplate, expandTemplateBody } from "./template-expansion";
 
 const READY_CTX: SlashCommandContext = {
   isDesktop: true,
@@ -231,5 +242,221 @@ describe("applyComposerTextChange、findExactSlashCommand 与 resolveComposerSub
       targetIndex: -1,
     });
     expect(resolveSlashMenuNavigation("a", enabled, 0)).toEqual({ handled: false });
+  });
+});
+
+const SAMPLE_TEMPLATES: readonly TemplateSummaryDto[] = [
+  {
+    id: "translate",
+    title: "翻译润色",
+    description: "译为目标语言",
+    scope: "global",
+    readonly: false,
+    sourcePath: "templates/translate.md",
+    args: [{ name: "lang", label: "目标语言", defaultValue: "中文", required: true }],
+    body: "日期={{date}}\n语言={{lang}}\n内容={{input}}\n未知={{unknown}}",
+  },
+  {
+    id: "ws-review",
+    title: "PR 评审",
+    description: "工作区评审模板",
+    scope: "workspace",
+    readonly: true,
+    sourcePath: ".zach/templates/ws-review.md",
+    args: [],
+    body: "审查：{{input}}",
+  },
+  {
+    id: "compact",
+    title: "伪造压缩",
+    description: "不应劫持内置命令",
+    scope: "global",
+    readonly: false,
+    sourcePath: "templates/compact.md",
+    args: [],
+    body: "HIJACK",
+  },
+];
+
+const SAMPLE_SKILLS: readonly SkillSummaryDto[] = [
+  {
+    id: "pr-review",
+    name: "pr-review",
+    displayName: "PR 审查",
+    description: "检查改动风险",
+    scope: "workspace",
+    readonly: true,
+    sourcePath: ".zach/skills/pr-review/SKILL.md",
+    domains: ["code"],
+    invocation: "auto",
+    requiredTools: [],
+    missingTools: [],
+    contextMode: "inline",
+  },
+  {
+    id: "manual-deploy",
+    name: "manual-deploy",
+    displayName: "预发发布",
+    description: "需手动点名执行",
+    scope: "global",
+    readonly: false,
+    sourcePath: "skills/manual-deploy/SKILL.md",
+    domains: ["ops"],
+    invocation: "manual_only",
+    requiredTools: [],
+    missingTools: [],
+    contextMode: "inline",
+  },
+  {
+    id: "broken-skill",
+    name: "broken-skill",
+    displayName: "缺工具技能",
+    description: "缺少 exec 应被隐藏",
+    scope: "global",
+    readonly: false,
+    sourcePath: "skills/broken-skill/SKILL.md",
+    domains: [],
+    invocation: "auto",
+    requiredTools: ["exec"],
+    missingTools: ["exec"],
+    contextMode: "inline",
+  },
+];
+
+describe("T-160 三分组菜单筛选、单遍模板展开与 /skill:<slug> 校验", () => {
+  it("expandTemplateBody 严格单遍扫描防注入、处理畸形边界并原样保留未知占位符", () => {
+    const out = expandTemplateBody(
+      "日期={{date}}\n内容={{input}}\n语言={{lang}}\n未知={{unknown}}",
+      {
+        input: "请把 {{date}} 和 {{lang}} 当作字面量",
+        date: "2026-12-14 23:59:59",
+        args: { lang: "Rust {{input}} {{date}}" },
+      },
+    );
+    expect(out).toBe(
+      "日期=2026-12-14\n内容=请把 {{date}} 和 {{lang}} 当作字面量\n语言=Rust {{input}} {{date}}\n未知={{unknown}}",
+    );
+
+    const edge = expandPromptTemplate(
+      {
+        args: [{ name: "lang", defaultValue: "中文", required: false }],
+        body: "{{lang}}|{{bad {{input}}|{{line1\n{{date}}|{{empty: {{}}|{{ a b }}|{{unclosed",
+      },
+      { input: "OK", date: "2026-12-14" },
+    );
+    expect(edge).toBe("中文|{{bad OK|{{line1\n2026-12-14|{{empty: {{}}|{{ a b }}|{{unclosed");
+  });
+
+  it("buildSlashCommandMenu 按三分组筛选、自动隐藏空组、剔除保留名模板并含 manual_only 技能", () => {
+    const emptyAssetsMenu = buildSlashCommandMenu("", READY_CTX);
+    expect(emptyAssetsMenu.groups.map((g) => g.label)).toEqual(["系统命令"]);
+    expect(emptyAssetsMenu.items).toHaveLength(1);
+
+    const fullMenu = buildSlashCommandMenu("", READY_CTX, {
+      templates: SAMPLE_TEMPLATES,
+      skills: SAMPLE_SKILLS,
+    });
+    expect(fullMenu.groups.map((g) => g.label)).toEqual(["系统命令", "快捷模板", "技能"]);
+    expect(fullMenu.groups[1]?.items.map((i) => i.command)).toEqual(["/translate", "/ws-review"]);
+    expect(fullMenu.groups[2]?.items.map((i) => i.command)).toEqual([
+      "/skill:pr-review",
+      "/skill:manual-deploy",
+    ]);
+    expect(fullMenu.groups[2]?.items[1]?.scopeLabel).toBe("仅手动");
+    const firstSystem = fullMenu.groups[0]?.items[0];
+    const firstSkill = fullMenu.groups[2]?.items[0];
+    if (!firstSystem || !firstSkill) throw new Error("缺少预期的菜单项");
+    expect(slashMenuOptionId("m", firstSystem)).toBe("m-option-compact");
+    expect(slashMenuOptionId("m", firstSkill)).toBe("m-option-skill-pr-review");
+
+    // 关键字跨组筛选仅保留命中的组
+    const skillOnly = buildSlashCommandMenu("skill:manual", READY_CTX, {
+      templates: SAMPLE_TEMPLATES,
+      skills: SAMPLE_SKILLS,
+    });
+    expect(skillOnly.groups.map((g) => g.label)).toEqual(["技能"]);
+    expect(skillOnly.items.map((i) => i.command)).toEqual(["/skill:manual-deploy"]);
+
+    const translateOnly = buildSlashCommandMenu("翻译", READY_CTX, {
+      templates: SAMPLE_TEMPLATES,
+      skills: SAMPLE_SKILLS,
+    });
+    expect(translateOnly.groups.map((g) => g.label)).toEqual(["快捷模板"]);
+  });
+
+  it("放行 /skill:<slug> 与已发现模板 slug，且 /compact 恒优先不被同名模板劫持", () => {
+    const assets = { templates: SAMPLE_TEMPLATES, skills: SAMPLE_SKILLS, date: "2026-12-14" };
+
+    expect(isUnknownSingleSegmentSlash(plainDraft("/skill:deploy-prod"), assets)).toBe(false);
+    expect(isUnknownSingleSegmentSlash(plainDraft("/skill:pr-review"), assets)).toBe(false);
+    expect(isUnknownSingleSegmentSlash(plainDraft("/translate"), assets)).toBe(false);
+    expect(isUnknownSingleSegmentSlash(plainDraft("/skill"), assets)).toBe(true);
+    expect(isUnknownSingleSegmentSlash(plainDraft("/skill:"), assets)).toBe(true);
+    expect(isUnknownSingleSegmentSlash(plainDraft("/missing-tpl"), assets)).toBe(true);
+
+    // /compact 恒走系统压缩命令
+    expect(applyComposerTextChange(EMPTY_COMPOSER_DRAFT, "/compact 重点", assets)).toEqual({
+      commandId: "compact",
+      text: "重点",
+    });
+    expect(resolveComposerSubmission(plainDraft("/compact"), assets)).toEqual({
+      kind: "command",
+      commandId: "compact",
+      argsText: "",
+    });
+
+    // 空格进入技能或模板胶囊态，退出后恢复普通文本
+    const skillDraft = applyComposerTextChange(EMPTY_COMPOSER_DRAFT, "/skill:pr-review 请审查", assets);
+    expect(skillDraft).toEqual({
+      commandId: null,
+      text: "请审查",
+      explicitSkills: ["pr-review"],
+    });
+    expect(extractSlashQuery(skillDraft)).toBeNull();
+    expect(resolveComposerSubmission(skillDraft, assets)).toEqual({
+      kind: "message",
+      content: "请审查",
+      explicitSkills: ["pr-review"],
+    });
+    expect(resolveComposerSubmission(plainDraft("/skill:manual-deploy"), assets)).toEqual({
+      kind: "message",
+      content: "/skill:manual-deploy",
+      explicitSkills: ["manual-deploy"],
+    });
+    expect(clearDraftCommand(skillDraft)).toEqual({ commandId: null, text: "请审查" });
+
+    // 模板草稿校验必填参数并执行单遍展开
+    const translateTemplate = SAMPLE_TEMPLATES[0];
+    if (!translateTemplate) throw new Error("缺少 translate 模板夹具");
+    const tplDraft = draftForTemplate(translateTemplate, "保留 {{date}} 原文");
+    expect(areComposerDraftsEqual(tplDraft, updateDraftTemplateArg(tplDraft, "lang", "日语"))).toBe(
+      false,
+    );
+    expect(
+      resolveComposerSubmission(updateDraftTemplateArg(tplDraft, "lang", "日语"), assets),
+    ).toEqual({
+      kind: "message",
+      content: "日期=2026-12-14\n语言=日语\n内容=保留 {{date}} 原文\n未知={{unknown}}",
+    });
+    expect(
+      resolveComposerSubmission(updateDraftTemplateArg(tplDraft, "lang", "   "), assets),
+    ).toEqual({
+      kind: "blocked",
+      reason: "missing_required_args",
+    });
+    expect(resolveComposerSubmission(draftForExplicitSkill("manual-deploy"), assets)).toEqual({
+      kind: "message",
+      content: "/skill:manual-deploy",
+      explicitSkills: ["manual-deploy"],
+    });
+    expect(
+      resolveComposerSubmission(
+        materializePlainTemplateDraft(plainDraft("/ws-review 检查鉴权"), SAMPLE_TEMPLATES),
+        assets,
+      ),
+    ).toEqual({
+      kind: "message",
+      content: "审查：检查鉴权",
+    });
   });
 });

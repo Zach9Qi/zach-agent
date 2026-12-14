@@ -6,7 +6,10 @@ import type { ApprovalMode } from "@/types/ipc-common";
 import type { ChatMessage } from "@/types/ui-chat";
 import type { WorkbenchView } from "@/types/ui-navigation";
 
-import type { ComposerDraft } from "../composer/slash-commands";
+import {
+  resolveComposerSubmission,
+  type ComposerDraft,
+} from "../composer/slash-commands";
 import { createFrameBatcher } from "../timeline/frame-batcher";
 import {
   applyStepEvent,
@@ -374,13 +377,16 @@ export function useChatStreamRunner({
     };
   }, [currentIsStreaming, view, handleStop]);
 
-  function handleSend() {
+  function handleSend(draftOverride?: ComposerDraft) {
     if (!isDesktop || isWorkspaceSaving() || isApprovalModeSaving?.() || isPresetSaving?.()) return;
     const target = coord.getSendTarget();
-    const rawDraft = readDraft(target.sessionIdForRequest);
+    const rawDraft = draftOverride ?? readDraft(target.sessionIdForRequest);
     const draft: ComposerDraft =
       typeof rawDraft === "string" ? { commandId: null, text: rawDraft } : rawDraft;
-    const content = draft.text.trim();
+    const submission = resolveComposerSubmission(draft);
+    if (submission.kind !== "message") return;
+    const content = submission.content;
+    const explicitSkills = submission.explicitSkills;
     const pendingAttachments = draft.attachments ?? [];
     if (content === "" && pendingAttachments.length === 0) return;
 
@@ -493,6 +499,9 @@ export function useChatStreamRunner({
                   : { kind: "inline" as const, mediaType: item.mediaType, base64Data: item.base64Data },
               ),
             }
+          : {}),
+        ...(explicitSkills && explicitSkills.length > 0
+          ? { explicitSkills: [...explicitSkills] }
           : {}),
       },
       {

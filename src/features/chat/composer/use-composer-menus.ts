@@ -1,6 +1,7 @@
 import { useId, useMemo, useState, type KeyboardEvent, type RefObject } from "react";
 
 import { findEdgeEnabledIndex } from "@/lib/ui/option-navigation";
+import type { SkillSummaryDto, TemplateSummaryDto } from "@/types/ipc-prompts";
 import type { PendingImageAttachment } from "@/types/ui-chat";
 
 import type { ChatApprovalModeSlice } from "../ChatWorkspace";
@@ -19,18 +20,31 @@ import {
 } from "./composer-segments";
 import type { ComposerEditorHandle } from "./ComposerEditor";
 import {
-  applyComposerSegmentsChange,
-  extractSlashQuery,
-  filterSlashCommands,
   findExactSlashCommand,
   getSlashCommand,
-  plainDraft,
   resolveSlashMenuNavigation,
-  slashCommandOptionId,
-  type ComposerDraft,
+  type SlashCommandAssets,
   type SlashCommandContext,
-  type SlashCommandId,
+} from "./slash-command-registry";
+import {
+  applyComposerSegmentsChange,
+  clearDraftCommand,
+  draftForExplicitSkill,
+  draftForSlashCommand,
+  draftForTemplate,
+  extractSlashQuery,
+  hasActiveComposerCommand,
+  isUnknownSingleSegmentSlash,
+  type ComposerDraft,
 } from "./slash-commands";
+import {
+  buildSlashCommandMenu,
+  slashMenuOptionId,
+  type SlashMenuItem,
+} from "./slash-menu-builder";
+
+const EMPTY_TEMPLATES: readonly TemplateSummaryDto[] = [];
+const EMPTY_SKILLS: readonly SkillSummaryDto[] = [];
 
 export interface UseComposerMenusOptions {
   sessionKey: string;
@@ -50,6 +64,8 @@ export interface UseComposerMenusOptions {
   clampedSelection: EditorSelection;
   editorRef: RefObject<ComposerEditorHandle | null>;
   approvalMode?: ChatApprovalModeSlice | undefined;
+  templates?: readonly TemplateSummaryDto[] | undefined;
+  skills?: readonly SkillSummaryDto[] | undefined;
   onDraftChange: (next: ComposerDraft) => void;
   onStop: () => void;
   onCancelCompaction: () => void;
@@ -57,7 +73,7 @@ export interface UseComposerMenusOptions {
 }
 
 /**
- * 协调输入舱的 `/` 斜杠命令菜单、`#` 待发图片选择菜单与全局键盘路由（T-121 / T-144）。
+ * 协调输入舱的 `/` 三分组命令菜单、`#` 待发图片选择菜单与全局键盘路由（T-121 / T-144 / T-160）。
  */
 export function useComposerMenus({
   sessionKey,
@@ -77,6 +93,8 @@ export function useComposerMenus({
   clampedSelection,
   editorRef,
   approvalMode,
+  templates = EMPTY_TEMPLATES,
+  skills = EMPTY_SKILLS,
   onDraftChange,
   onStop,
   onCancelCompaction,
@@ -86,7 +104,7 @@ export function useComposerMenus({
   const imageMenuId = useId();
 
   const [dismissedMenuKey, setDismissedMenuKey] = useState<string | null>(null);
-  const [highlightedId, setHighlightedId] = useState<SlashCommandId | null>(null);
+  const [highlightedKey, setHighlightedKey] = useState<string | null>(null);
   const [dismissedImageMenuKey, setDismissedImageMenuKey] = useState<string | null>(null);
   const [highlightedImageId, setHighlightedImageId] = useState<string | null>(null);
 
@@ -113,10 +131,16 @@ export function useComposerMenus({
     ],
   );
 
+  const slashAssets = useMemo<SlashCommandAssets>(
+    () => ({ templates, skills }),
+    [skills, templates],
+  );
+
   const activeCommand = draft.commandId !== null ? getSlashCommand(draft.commandId) : null;
   const activeCommandAvailability = activeCommand
     ? activeCommand.evaluateAvailability(commandContext)
     : null;
+  const hasChipMode = hasActiveComposerCommand(draft);
 
   const slashQuery = extractSlashQuery(draft);
   const currentMenuKey = slashQuery !== null ? `${sessionKey}:${draft.text}` : null;
@@ -130,21 +154,24 @@ export function useComposerMenus({
   const menuOpen =
     !menuSuppressed && currentMenuKey !== null && dismissedMenuKey !== currentMenuKey;
 
-  const menuItems = useMemo(
-    () => (slashQuery !== null ? filterSlashCommands(slashQuery, commandContext) : []),
-    [commandContext, slashQuery],
+  const menuData = useMemo(
+    () =>
+      slashQuery !== null
+        ? buildSlashCommandMenu(slashQuery, commandContext, slashAssets)
+        : { groups: [], items: [] },
+    [commandContext, slashAssets, slashQuery],
   );
+  const menuItems = menuData.items;
+  const menuGroups = menuData.groups;
 
   const highlightedIndex = useMemo(() => {
     if (!menuOpen || menuItems.length === 0) return -1;
-    if (highlightedId !== null) {
-      const idx = menuItems.findIndex(
-        (item) => item.definition.id === highlightedId && !item.disabled,
-      );
+    if (highlightedKey !== null) {
+      const idx = menuItems.findIndex((item) => item.key === highlightedKey && !item.disabled);
       if (idx >= 0) return idx;
     }
     return findEdgeEnabledIndex(menuItems, true);
-  }, [highlightedId, menuItems, menuOpen]);
+  }, [highlightedKey, menuItems, menuOpen]);
 
   const highlightedItem = highlightedIndex >= 0 ? (menuItems[highlightedIndex] ?? null) : null;
 
@@ -202,7 +229,7 @@ export function useComposerMenus({
   const activeControlsId = menuOpen ? menuId : imageMenuOpen ? imageMenuId : undefined;
   const activeDescendantId =
     menuOpen && highlightedItem
-      ? slashCommandOptionId(menuId, highlightedItem.definition.id)
+      ? slashMenuOptionId(menuId, highlightedItem)
       : imageMenuOpen && highlightedImageCandidate
         ? `${imageMenuId}-option-${highlightedImageCandidate.attachment.id}`
         : undefined;
@@ -214,27 +241,25 @@ export function useComposerMenus({
     setDismissedImageMenuKey(null);
   }
 
-  function activateSlashCommand(commandId: SlashCommandId) {
+  function activateSlashMenuItem(item: SlashMenuItem) {
     setDismissedMenuKey(null);
-    setHighlightedId(null);
+    setHighlightedKey(null);
     setDismissedImageMenuKey(null);
     setHighlightedImageId(null);
-    onDraftChange({
-      commandId,
-      text: "",
-      ...(draft.attachments?.length ? { attachments: draft.attachments } : {}),
-    });
+    if (item.kind === "system") {
+      onDraftChange(draftForSlashCommand(item.commandId, draft.attachments));
+    } else if (item.kind === "template") {
+      onDraftChange(draftForTemplate(item.template, "", draft.attachments));
+    } else {
+      onDraftChange(draftForExplicitSkill(item.skill.id, "", draft.attachments));
+    }
     editorRef.current?.focus(0);
   }
 
   function exitCommandMode() {
     setDismissedMenuKey(draft.text !== "" ? `${sessionKey}:${draft.text}` : null);
-    setHighlightedId(null);
-    onDraftChange({
-      ...plainDraft(draft.text),
-      ...(draft.segments?.length ? { segments: draft.segments } : {}),
-      ...(draft.attachments?.length ? { attachments: draft.attachments } : {}),
-    });
+    setHighlightedKey(null);
+    onDraftChange(clearDraftCommand(draft));
     editorRef.current?.focus();
   }
 
@@ -248,7 +273,7 @@ export function useComposerMenus({
     );
     setDismissedImageMenuKey(null);
     setHighlightedImageId(null);
-    onDraftChange(applyComposerSegmentsChange(draft, nextSegments));
+    onDraftChange(applyComposerSegmentsChange(draft, nextSegments, undefined, slashAssets));
     editorRef.current?.focus(cursor);
   }
 
@@ -313,7 +338,7 @@ export function useComposerMenus({
     ) {
       if (highlightedItem && !highlightedItem.disabled) {
         event.preventDefault();
-        activateSlashCommand(highlightedItem.definition.id);
+        activateSlashMenuItem(highlightedItem);
       }
       return;
     }
@@ -330,14 +355,14 @@ export function useComposerMenus({
       if (nav.handled) {
         event.preventDefault();
         if (nav.targetIndex >= 0) {
-          setHighlightedId(menuItems[nav.targetIndex]?.definition.id ?? null);
+          setHighlightedKey(menuItems[nav.targetIndex]?.key ?? null);
         }
         return;
       }
     }
 
     if (
-      activeCommand !== null &&
+      hasChipMode &&
       event.key === "Backspace" &&
       !event.ctrlKey &&
       !event.metaKey &&
@@ -366,7 +391,7 @@ export function useComposerMenus({
     if (
       event.key === "Escape" &&
       !event.nativeEvent.isComposing &&
-      activeCommand !== null &&
+      hasChipMode &&
       !menuOpen &&
       !imageMenuOpen
     ) {
@@ -388,13 +413,18 @@ export function useComposerMenus({
         const exactCommand = findExactSlashCommand(draft.text);
         const isExactCommandHighlighted =
           exactCommand !== null &&
-          (highlightedItem === null || highlightedItem.definition.id === exactCommand.id);
+          (highlightedItem === null ||
+            (highlightedItem.kind === "system" && highlightedItem.commandId === exactCommand.id));
         if (isExactCommandHighlighted) {
           onSubmitDraft();
           return;
         }
         if (highlightedItem && !highlightedItem.disabled) {
-          activateSlashCommand(highlightedItem.definition.id);
+          activateSlashMenuItem(highlightedItem);
+          return;
+        }
+        if (menuItems.length === 0 && !isUnknownSingleSegmentSlash(draft, slashAssets)) {
+          onSubmitDraft();
         }
         return;
       }
@@ -410,15 +440,16 @@ export function useComposerMenus({
     slashMenu: {
       open: menuOpen,
       menuId,
+      groups: menuGroups,
       items: menuItems,
       highlightedIndex,
       onHighlight: (index: number) => {
         const item = menuItems[index];
         if (item && !item.disabled) {
-          setHighlightedId(item.definition.id);
+          setHighlightedKey(item.key);
         }
       },
-      onSelect: activateSlashCommand,
+      onSelect: activateSlashMenuItem,
       onDismiss: () => {
         if (currentMenuKey !== null) {
           setDismissedMenuKey(currentMenuKey);

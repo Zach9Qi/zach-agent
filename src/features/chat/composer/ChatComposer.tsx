@@ -3,7 +3,6 @@ import ArrowUp from "~icons/lucide/arrow-up";
 import Eye from "~icons/lucide/eye";
 import ImagePlus from "~icons/lucide/image-plus";
 import Square from "~icons/lucide/square";
-import X from "~icons/lucide/x";
 import { useEffect, useMemo, useRef, useState, type FormEvent } from "react";
 
 import { cn } from "@/lib/cn";
@@ -20,6 +19,7 @@ import type {
   ChatApprovalModeSlice,
   ChatConversationSlice,
   ChatPresetSlice,
+  ChatPromptAssetsSlice,
   ChatRuntimeSlice,
   ChatWorkspaceBindingSlice,
 } from "../ChatWorkspace";
@@ -27,10 +27,16 @@ import { ModelSwitcher } from "../model-switcher/ModelSwitcher";
 import { ApprovalModeSwitcher } from "./ApprovalModeSwitcher";
 import { clampSelectionToSegments, type EditorSelection } from "./composer-editor-dom";
 import { segmentsFromTextOrSegments, type ComposerSegment } from "./composer-segments";
+import { ComposerCommandBar } from "./ComposerCommandBar";
 import { ComposerEditor, type ComposerEditorHandle } from "./ComposerEditor";
 import { ImageRefMenu } from "./ImageRefMenu";
 import { PresetSwitcher } from "./PresetSwitcher";
-import { applyComposerSegmentsChange, resolveComposerSubmission } from "./slash-commands";
+import {
+  applyComposerSegmentsChange,
+  materializePlainTemplateDraft,
+  resolveComposerSubmission,
+  updateDraftTemplateArg,
+} from "./slash-commands";
 import { SlashCommandMenu } from "./SlashCommandMenu";
 import { useComposerMenus } from "./use-composer-menus";
 import { WorkspacePicker } from "./WorkspacePicker";
@@ -42,13 +48,13 @@ export interface ChatComposerProps {
   runtime: ChatRuntimeSlice;
   conversation: ChatConversationSlice;
   workspace?: ChatWorkspaceBindingSlice;
-  approvalMode?: ChatApprovalModeSlice;
+  approvalMode?: ChatApprovalModeSlice & { onOpenChange?: (open: boolean) => void };
   preset?: ChatPresetSlice & { onOpenChange?: (open: boolean) => void };
+  promptAssets?: ChatPromptAssetsSlice;
   rewindBusy: boolean;
   isManualCompacting: boolean;
   hasPendingApproval: boolean;
   onCancelCompaction: () => void;
-  onApprovalModePopoverOpenChange: (open: boolean) => void;
   onOpenSettings: (tab?: SettingsTabId) => void;
   onOpenPromptSettings?: () => void;
 }
@@ -72,11 +78,11 @@ export function ChatComposer({
   workspace,
   approvalMode,
   preset,
+  promptAssets,
   rewindBusy,
   isManualCompacting,
   hasPendingApproval,
   onCancelCompaction,
-  onApprovalModePopoverOpenChange,
   onOpenSettings,
   onOpenPromptSettings,
 }: ChatComposerProps) {
@@ -156,7 +162,13 @@ export function ChatComposer({
   });
   const { visionBlocked } = img;
 
-  const submission = resolveComposerSubmission(draft);
+  const templates = promptAssets?.templates;
+  const skills = promptAssets?.skills;
+
+  const submission = resolveComposerSubmission(draft, {
+    ...(templates ? { templates } : {}),
+    ...(skills ? { skills } : {}),
+  });
   const submitGuardRef = useRef<() => void>(NOOP);
 
   const menus = useComposerMenus({
@@ -177,6 +189,8 @@ export function ChatComposer({
     clampedSelection,
     editorRef,
     approvalMode,
+    templates,
+    skills,
     onDraftChange: conversation.onDraftChange,
     onStop: conversation.onStop,
     onCancelCompaction,
@@ -192,7 +206,12 @@ export function ChatComposer({
   function submitDraft() {
     if (!canSend) return;
     img.clearAttachmentError();
-    conversation.onSend();
+    const materialized = materializePlainTemplateDraft(draft, templates);
+    if (materialized !== draft) {
+      conversation.onSend(materialized);
+    } else {
+      conversation.onSend();
+    }
   }
 
   useEffect(() => {
@@ -228,7 +247,16 @@ export function ChatComposer({
 
   function handleSegmentsChange(nextSegments: readonly ComposerSegment[]) {
     menus.clearDismissedMenus();
-    conversation.onDraftChange(applyComposerSegmentsChange(draft, nextSegments));
+    conversation.onDraftChange(
+      applyComposerSegmentsChange(draft, nextSegments, undefined, {
+        ...(templates ? { templates } : {}),
+        ...(skills ? { skills } : {}),
+      }),
+    );
+  }
+
+  function handleTemplateArgChange(argName: string, value: string) {
+    conversation.onDraftChange(updateDraftTemplateArg(draft, argName, value));
   }
 
   function handleOpenPendingLightbox(attachmentId: string) {
@@ -255,7 +283,11 @@ export function ChatComposer({
         ? "请先处理上方审批请求"
         : activeCommand !== null
           ? activeCommand.composerPlaceholder
-          : "输入消息…";
+          : draft.template
+            ? "输入模板内容，Enter 发送"
+            : draft.explicitSkills?.length
+              ? "输入任务描述，Enter 发送"
+              : "输入消息…";
 
   const submitLabel = activeCommand !== null ? activeCommand.submitLabel : "发送";
 
@@ -266,6 +298,7 @@ export function ChatComposer({
         menuId={menus.slashMenu.menuId}
         anchorRef={anchorRef}
         dismissAnchorRef={editorDomRef}
+        groups={menus.slashMenu.groups}
         items={menus.slashMenu.items}
         highlightedIndex={menus.slashMenu.highlightedIndex}
         onHighlight={menus.slashMenu.onHighlight}
@@ -307,38 +340,15 @@ export function ChatComposer({
           onRemove={img.handleRemovePending}
           onClearError={img.clearAttachmentError}
         />
-        {activeCommand !== null && (
-          <div
-            data-composer-command-bar
-            className="mb-2 flex min-w-0 items-center gap-2 border-b border-hairline pb-2"
-          >
-            <span
-              data-composer-command-chip={activeCommand.id}
-              className="inline-flex shrink-0 items-center gap-1 rounded-xs border border-accent-border bg-accent-tint px-1.5 py-0.5 font-mono text-meta font-medium text-accent"
-            >
-              <span>{activeCommand.command}</span>
-              <button
-                type="button"
-                aria-label="退出命令"
-                title="退出命令（Backspace / Esc）"
-                onClick={menus.exitCommandMode}
-                className="inline-flex size-4 items-center justify-center rounded-xs text-accent transition-colors duration-140 ease-apple hover:bg-fill-hover focus-visible:ring-2 focus-visible:ring-accent focus-visible:outline-none"
-              >
-                <X size={11} strokeWidth={1.8} aria-hidden />
-              </button>
-            </span>
-            <span className="min-w-0 flex-1 truncate text-meta text-fg-secondary">
-              {activeCommand.description}
-            </span>
-            {activeCommandAvailability &&
-              !activeCommandAvailability.enabled &&
-              activeCommandAvailability.disabledReason && (
-                <span className="shrink-0 text-meta text-fg-secondary">
-                  {activeCommandAvailability.disabledReason}
-                </span>
-              )}
-          </div>
-        )}
+        <ComposerCommandBar
+          draft={draft}
+          activeCommand={activeCommand}
+          activeCommandAvailability={activeCommandAvailability}
+          skills={skills ?? []}
+          onExit={menus.exitCommandMode}
+          onTemplateArgChange={handleTemplateArgChange}
+          onSubmit={() => submitGuardRef.current()}
+        />
 
         <ComposerEditor
           editorRef={editorRef}
@@ -466,7 +476,7 @@ export function ChatComposer({
                 error={approvalModeError}
                 onSelectMode={approvalMode.onSelect ?? NOOP_ASYNC_FALSE}
                 onClearError={onClearApprovalModeError}
-                onOpenChange={onApprovalModePopoverOpenChange}
+                {...(approvalMode.onOpenChange ? { onOpenChange: approvalMode.onOpenChange } : {})}
               />
             )}
             {preset && (
