@@ -5,6 +5,9 @@ import {
   extractReadImage,
   parseGrepOutput,
   parseReadTextOutput,
+  parseSkillBoundedTextOutput,
+  parseSkillLoadDisplayMeta,
+  parseSkillResourceDisplayMeta,
   parseTerminalsOutput,
 } from "./tool-output-parsers";
 
@@ -203,6 +206,67 @@ describe("tool-output-parsers 工具出参解析", () => {
       header: "id=term_1 state=exited(0) cwd=/repo",
       body: "tail output",
       truncatedNotice: "[truncated: 4096B omitted]",
+    });
+  });
+
+  it("parseSkillLoadDisplayMeta / parseSkillResourceDisplayMeta / parseSkillBoundedTextOutput 安全解析元数据与截断提示", () => {
+    expect(parseSkillLoadDisplayMeta(undefined)).toBeNull();
+    expect(parseSkillLoadDisplayMeta("not-json")).toBeNull();
+    expect(parseSkillLoadDisplayMeta("[REDACTED]")).toBeNull();
+    expect(parseSkillLoadDisplayMeta(JSON.stringify({ truncated: true }))).toBeNull();
+
+    expect(
+      parseSkillLoadDisplayMeta(
+        JSON.stringify({
+          skillId: "pr-review",
+          displayName: "PR 审查",
+          source: "workspace",
+          sourcePath: ".zach/skills/pr-review/SKILL.md",
+          truncated: false,
+        }),
+      ),
+    ).toEqual({
+      skillId: "pr-review",
+      displayName: "PR 审查",
+      source: "workspace",
+      sourcePath: ".zach/skills/pr-review/SKILL.md",
+      truncated: false,
+    });
+
+    expect(
+      parseSkillResourceDisplayMeta(
+        JSON.stringify({
+          skillId: "pr-review",
+          displayName: "PR 审查",
+          relativePath: "references/checklist.md",
+          truncated: true,
+        }),
+      ),
+    ).toEqual({
+      skillId: "pr-review",
+      displayName: "PR 审查",
+      relativePath: "references/checklist.md",
+      truncated: true,
+    });
+
+    expect(parseSkillBoundedTextOutput("# 技能指引\r\n正文")).toEqual({
+      body: "# 技能指引\n正文",
+    });
+    expect(
+      parseSkillBoundedTextOutput(
+        "# 技能指引\r\n内容\r\n\r\n[truncated: SKILL.md exceeded 256 KiB read limit]",
+      ),
+    ).toEqual({
+      body: "# 技能指引\n内容",
+      truncatedNotice: "[truncated: SKILL.md exceeded 256 KiB read limit]",
+    });
+    expect(
+      parseSkillBoundedTextOutput(
+        "参考内容\n\n[truncated: skill resource exceeded 256 KiB read limit]",
+      ),
+    ).toEqual({
+      body: "参考内容",
+      truncatedNotice: "[truncated: skill resource exceeded 256 KiB read limit]",
     });
   });
 });

@@ -1,4 +1,5 @@
-// 内置工具出参解析纯函数（read / grep / terminals），零 React/DOM 依赖（T-096）。
+// 内置工具出参解析纯函数（read / grep / terminals / load_skill / read_skill_resource），零 React/DOM 依赖（T-096）。
+import { asArgRecord } from "@/shared/builtin-tools";
 import type { ToolOutputDto } from "@/types/ipc-chat";
 
 export type ParsedReadTextOutput =
@@ -322,4 +323,96 @@ export function parseTerminalsOutput(raw: string, hasId: boolean): ParsedTermina
   return truncatedNotice
     ? { kind: "list", rows, truncatedNotice }
     : { kind: "list", rows };
+}
+
+export interface ParsedSkillLoadMeta {
+  skillId?: string;
+  displayName?: string;
+  source?: string;
+  sourcePath?: string;
+  truncated: boolean;
+}
+
+export interface ParsedSkillResourceMeta {
+  skillId?: string;
+  displayName?: string;
+  relativePath?: string;
+  truncated: boolean;
+}
+
+const SKILL_BOUNDED_TRUNCATED_RE =
+  /\r?\n\r?\n(\[truncated: (?:SKILL\.md|skill resource) exceeded [^\]]+\])$/;
+
+/** 从对象记录中提取去除首尾空白后的非空字符串字段；缺失或非字符串返回 undefined。 */
+export function readTrimmedField(
+  record: Record<string, unknown>,
+  key: string,
+): string | undefined {
+  const value = record[key];
+  if (typeof value !== "string") return undefined;
+  const trimmed = value.trim();
+  return trimmed.length > 0 ? trimmed : undefined;
+}
+
+function parseDisplayMetaRecord(displayText: string | undefined): Record<string, unknown> | null {
+  if (typeof displayText !== "string" || displayText.trim().length === 0) return null;
+  try {
+    return asArgRecord(JSON.parse(displayText));
+  } catch {
+    return null;
+  }
+}
+
+/** 解析 `load_skill` 写入 `displayText` 的 JSON 元数据；异常或缺失字段安全忽略。 */
+export function parseSkillLoadDisplayMeta(
+  displayText: string | undefined,
+): ParsedSkillLoadMeta | null {
+  const record = parseDisplayMetaRecord(displayText);
+  if (!record) return null;
+  const skillId = readTrimmedField(record, "skillId");
+  const displayName = readTrimmedField(record, "displayName");
+  const source = readTrimmedField(record, "source");
+  const sourcePath = readTrimmedField(record, "sourcePath");
+  if (!skillId && !displayName && !source && !sourcePath) return null;
+  return {
+    ...(skillId ? { skillId } : {}),
+    ...(displayName ? { displayName } : {}),
+    ...(source ? { source } : {}),
+    ...(sourcePath ? { sourcePath } : {}),
+    truncated: record.truncated === true,
+  };
+}
+
+/** 解析 `read_skill_resource` 写入 `displayText` 的 JSON 元数据；异常或缺失字段安全忽略。 */
+export function parseSkillResourceDisplayMeta(
+  displayText: string | undefined,
+): ParsedSkillResourceMeta | null {
+  const record = parseDisplayMetaRecord(displayText);
+  if (!record) return null;
+  const skillId = readTrimmedField(record, "skillId");
+  const displayName = readTrimmedField(record, "displayName");
+  const relativePath = readTrimmedField(record, "relativePath");
+  if (!skillId && !displayName && !relativePath) return null;
+  return {
+    ...(skillId ? { skillId } : {}),
+    ...(displayName ? { displayName } : {}),
+    ...(relativePath ? { relativePath } : {}),
+    truncated: record.truncated === true,
+  };
+}
+
+/** 剥离技能正文或参考资源末尾的 256 KiB 有界截断说明，分离纯净文本与提示。 */
+export function parseSkillBoundedTextOutput(raw: string): {
+  body: string;
+  truncatedNotice?: string;
+} {
+  const normalized = raw.replace(/\r\n/g, "\n");
+  const match = SKILL_BOUNDED_TRUNCATED_RE.exec(normalized);
+  if (!match?.[1]) {
+    return { body: normalized };
+  }
+  return {
+    body: normalized.slice(0, match.index),
+    truncatedNotice: match[1],
+  };
 }

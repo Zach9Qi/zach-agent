@@ -1,4 +1,4 @@
-// 工具调用展示注册表：按 toolName 精确匹配 7 个受控内置工具（crates/tool-fs、crates/tool-terminal），
+// 工具调用展示注册表：按 toolName 精确匹配 9 个受控内置工具（crates/tool-fs、crates/tool-terminal、crates/prompt-kit），
 // 其余名字（含 M2 插件工具）一律走通用兜底，不按名字猜测，避免名字带 read 的插件被当成文件工具。
 // 入参与出参都是宿主脱敏后的数据，字段缺失或类型不对时只丢弃派生部分，不抛异常。
 
@@ -36,8 +36,12 @@ import {
 import {
   extractReadImage,
   parseGrepOutput,
+  parseSkillLoadDisplayMeta,
+  parseSkillResourceDisplayMeta,
   parseTerminalsOutput,
+  readTrimmedField,
 } from "./tool-output-parsers";
+import { SkillLoadDetailView, SkillResourceDetailView } from "./skill-tool-views";
 import {
   FramedTextDetail,
   GrepDetailView,
@@ -418,6 +422,56 @@ function presentTerminals(call: TimelineToolCall): ToolPresentation {
   };
 }
 
+function presentLoadSkill(call: TimelineToolCall): ToolPresentation {
+  const args = argRecord(call.arguments);
+  const skillName = readTrimmedField(args, "name");
+  const isError = call.status === "error" || Boolean(call.output?.isError);
+  const meta = isError ? null : parseSkillLoadDisplayMeta(call.output?.displayText);
+  const target = meta?.displayName ?? meta?.skillId ?? skillName ?? "";
+  return {
+    icon: BUILTIN_TOOL_ICONS.load_skill,
+    action: "加载技能",
+    target,
+    runningLabel: withSubject("正在加载技能", target || undefined),
+    detailSurface: "framed",
+    detail: (
+      <SkillLoadDetailView
+        skillName={skillName}
+        meta={meta}
+        raw={outputText(call)}
+        placeholder={outputPlaceholder(call)}
+        isError={isError}
+      />
+    ),
+  };
+}
+
+function presentReadSkillResource(call: TimelineToolCall): ToolPresentation {
+  const args = argRecord(call.arguments);
+  const skillId = readTrimmedField(args, "skill");
+  const resourcePath = readTrimmedField(args, "path");
+  const isError = call.status === "error" || Boolean(call.output?.isError);
+  const meta = isError ? null : parseSkillResourceDisplayMeta(call.output?.displayText);
+  const target = joinTarget([skillId ?? meta?.skillId, meta?.relativePath ?? resourcePath]);
+  return {
+    icon: BUILTIN_TOOL_ICONS.read_skill_resource,
+    action: "读取技能参考",
+    target,
+    runningLabel: withSubject("正在读取技能参考", target || undefined),
+    detailSurface: "framed",
+    detail: (
+      <SkillResourceDetailView
+        skillId={skillId}
+        resourcePath={resourcePath}
+        meta={meta}
+        raw={outputText(call)}
+        placeholder={outputPlaceholder(call)}
+        isError={isError}
+      />
+    ),
+  };
+}
+
 function presentGeneric(call: TimelineToolCall): ToolPresentation {
   const target = describeToolTarget(call.arguments);
   const text = outputText(call);
@@ -454,6 +508,8 @@ const BUILTIN_PRESENTERS: Readonly<Record<BuiltinToolName, BuiltinPresenter>> = 
   find: presentFind,
   exec: presentExec,
   terminals: presentTerminals,
+  load_skill: presentLoadSkill,
+  read_skill_resource: presentReadSkillResource,
 };
 
 export function presentTool(

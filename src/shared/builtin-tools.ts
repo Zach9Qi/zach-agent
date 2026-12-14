@@ -1,7 +1,16 @@
 // 内置受控工具的展示元数据与纯入参解析辅助（零 React/DOM 依赖）：
 // 供审批卡、工具调用展示器与过程投影共同复用。
 
-export type BuiltinToolName = "read" | "write" | "edit" | "grep" | "find" | "exec" | "terminals";
+export type BuiltinToolName =
+  | "read"
+  | "write"
+  | "edit"
+  | "grep"
+  | "find"
+  | "exec"
+  | "terminals"
+  | "load_skill"
+  | "read_skill_resource";
 
 export type BuiltinToolCategory = "exploration" | "mutation" | "terminal";
 
@@ -62,6 +71,20 @@ export const BUILTIN_TOOL_META: Readonly<Record<BuiltinToolName, BuiltinToolMeta
     category: "terminal",
     label: "终端管理",
     approvalTitle: "请求查看终端会话",
+  },
+  load_skill: {
+    key: "load_skill",
+    toolName: "load_skill",
+    category: "exploration",
+    label: "加载技能",
+    approvalTitle: "请求加载技能",
+  },
+  read_skill_resource: {
+    key: "read_skill_resource",
+    toolName: "read_skill_resource",
+    category: "exploration",
+    label: "读取技能参考",
+    approvalTitle: "请求读取技能参考",
   },
 };
 
