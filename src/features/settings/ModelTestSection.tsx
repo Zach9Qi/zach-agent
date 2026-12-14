@@ -181,8 +181,8 @@ export function ModelTestSection({
   }
 
   return (
-    <section aria-label="模型测试" className="space-y-2.5">
-      <div className="flex flex-wrap items-center justify-between gap-2 px-1">
+    <section aria-label="模型测试">
+      <div className="mb-2 flex flex-wrap items-center justify-between gap-2 px-1">
         <div className="flex min-w-0 items-center gap-2">
           <h2 className="text-meta font-medium text-fg-secondary">模型测试</h2>
           {summaryText && (
@@ -195,7 +195,7 @@ export function ModelTestSection({
           {probeSummary.failedEntries.length > 0 && !batchRunning && (
             <Button
               variant="plain"
-              size="sm"
+              size="md"
               disabled={!configReady}
               onClick={() => onTestBatch(probeSummary.failedEntries)}
             >
@@ -203,23 +203,23 @@ export function ModelTestSection({
             </Button>
           )}
           {hasAnyResult && !batchRunning && (
-            <Button variant="plain" size="sm" onClick={onClearResults}>
+            <Button variant="plain" size="md" onClick={onClearResults}>
               清空结果
             </Button>
           )}
           {batchRunning ? (
-            <Button variant="outline" size="sm" onClick={onStopBatch}>
-              <Square size={11} strokeWidth={1.8} aria-hidden />
+            <Button variant="outline" size="md" onClick={onStopBatch}>
+              <Square size={12} strokeWidth={1.8} aria-hidden />
               <span>停止测试</span>
             </Button>
           ) : (
             <Button
               variant="ink"
-              size="sm"
+              size="md"
               disabled={!configReady || selectedTargets.length === 0}
               onClick={() => onTestBatch(selectedTargets)}
             >
-              <Play size={12} strokeWidth={1.8} aria-hidden />
+              <Play size={13} strokeWidth={1.8} aria-hidden />
               <span>
                 {selectedTargets.length > 0 ? `批量测试 (${selectedTargets.length})` : "批量测试"}
               </span>
@@ -239,7 +239,7 @@ export function ModelTestSection({
               <div
                 role="group"
                 aria-label="按服务商筛选待测模型"
-                className="flex flex-wrap items-center gap-1 border-b border-hairline bg-surface-subtle px-3 py-2"
+                className="flex flex-wrap items-center gap-1 border-b border-hairline bg-surface-subtle px-4 py-2"
               >
                 <button
                   type="button"
@@ -284,8 +284,8 @@ export function ModelTestSection({
               </div>
             )}
 
-            <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-2 border-b border-hairline px-3 py-2">
-              <div className="flex shrink-0 items-center gap-2">
+            <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-2 border-b border-hairline px-4 py-2.5">
+              <div className="flex min-w-0 flex-wrap items-center gap-x-2.5 gap-y-1">
                 <label
                   className={cn(
                     "inline-flex items-center gap-2.5 text-meta text-fg select-none",
@@ -303,8 +303,15 @@ export function ModelTestSection({
                   />
                   <span>全选</span>
                 </label>
+                <span aria-hidden className="h-3 w-px bg-hairline" />
+                <span className="text-meta text-fg-secondary tabular-nums">
+                  {trimmedQuery || effectiveProviderFilter !== ALL_PROVIDERS_FILTER
+                    ? `${filteredEntries.length} / ${entries.length}`
+                    : `${entries.length} 个模型`}
+                </span>
                 {selectedTargets.length > 0 && (
                   <>
+                    <span aria-hidden className="h-3 w-px bg-hairline" />
                     <span className="text-meta text-fg-secondary tabular-nums">
                       已选 {selectedTargets.length} 个
                     </span>
@@ -321,24 +328,17 @@ export function ModelTestSection({
                 )}
               </div>
 
-              <div className="flex min-w-[200px] flex-1 items-center justify-end gap-2">
-                <div className="w-full max-w-[260px]">
-                  <SearchField
-                    value={query}
-                    onValueChange={setQuery}
-                    aria-label="搜索待测模型"
-                    clearLabel="清空测试模型搜索"
-                    placeholder={showProviderTabs ? "搜索模型或服务商…" : "搜索模型…"}
-                    size="sm"
-                    surface="subtle"
-                    preventEnterSubmit
-                  />
-                </div>
-                <span className="shrink-0 text-meta text-fg-secondary tabular-nums">
-                  {trimmedQuery || effectiveProviderFilter !== ALL_PROVIDERS_FILTER
-                    ? `${filteredEntries.length} / ${entries.length}`
-                    : `${entries.length} 个模型`}
-                </span>
+              <div className="ml-auto w-60 max-w-full shrink-0">
+                <SearchField
+                  value={query}
+                  onValueChange={setQuery}
+                  aria-label="搜索待测模型"
+                  clearLabel="清空测试模型搜索"
+                  placeholder={showProviderTabs ? "搜索模型或服务商…" : "搜索模型…"}
+                  size="md"
+                  surface="subtle"
+                  preventEnterSubmit
+                />
               </div>
             </div>
 
@@ -379,7 +379,7 @@ export function ModelTestSection({
                       >
                         <label
                           className={cn(
-                            "flex min-w-0 flex-1 items-center gap-2.5 py-2 pr-2 pl-3 select-none",
+                            "flex min-w-0 flex-1 items-center gap-2.5 py-2 pr-2 pl-4 select-none",
                             rowDisabled ? "opacity-80" : "cursor-pointer",
                           )}
                         >
@@ -431,7 +431,7 @@ export function ModelTestSection({
                       </div>
 
                       {probe?.status === "error" && (
-                        <ModelProbeErrorRow message={probe.message} indentClass="pl-9.5" />
+                        <ModelProbeErrorRow message={probe.message} indentClass="pl-10.5" />
                       )}
                     </li>
                   );

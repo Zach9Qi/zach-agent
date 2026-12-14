@@ -221,7 +221,6 @@ for (const scheme of DUAL_SCHEMES) {
       expect(Boolean(addedBox && quickAddBox && defaultBox && testRegionBox && quickAddBox.y > addedBox.y && defaultBox.y > quickAddBox.y && testRegionBox.y > defaultBox.y)).toBe(true);
       await assertSettingsControlWidths(page.getByRole("main"), {
         minFields: 1,
-        knownScopedInputDebt: ["搜索待测模型"],
       });
       await saveAcceptanceScreenshot(page, testInfo, `t063-model-plaza-all-${scheme}.png`);
 
@@ -344,7 +343,6 @@ for (const scheme of DUAL_SCHEMES) {
         await expect(profileDialog.getByText(/首选模型/)).toHaveCount(0);
         await assertSettingsControlWidths(profileDialog, {
           minFields: 4,
-          knownScopedInputDebt: ["筛选可用模型"],
         });
         const clusterMetrics = await profileDialog.evaluate((dialogEl) => {
           const clusters = [...dialogEl.querySelectorAll('div[data-control-width="field"]')].filter(
@@ -454,7 +452,6 @@ for (const scheme of DUAL_SCHEMES) {
         await settleTransitions(page);
         await assertSettingsControlWidths(addDialog, {
           minFields: 6,
-          knownScopedInputDebt: ["筛选可用模型"],
         });
         await saveAcceptanceScreenshot(page, testInfo, `t060-custom-openai-chat-advanced-${scheme}.png`);
         await addDialog.getByRole("button", { name: "取消" }).click();
@@ -478,7 +475,6 @@ for (const scheme of DUAL_SCHEMES) {
         await expect(pickerBtn).toContainText("请选择默认模型");
         await assertSettingsControlWidths(page.getByRole("main"), {
           minFields: 2,
-          knownScopedInputDebt: ["搜索待测模型"],
         });
         await modeRadios.getByRole("radio", { name: "最近使用" }).click();
         await expect(pickerBtn).toHaveCount(0);

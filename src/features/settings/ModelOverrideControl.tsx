@@ -38,10 +38,11 @@ export function ModelOverrideButton({
       <Button
         ref={buttonRef}
         variant="plain"
+        size="sm"
         aria-label={`设置模型 ${modelId} 覆写（输入无效）`}
         aria-expanded={expanded}
         title={preview.errorMessage}
-        className="h-7 shrink-0 gap-1 px-2 text-meta text-danger hover:text-danger"
+        className="shrink-0 text-danger hover:text-danger"
         disabled={disabled}
         onClick={onToggle}
       >
@@ -69,10 +70,11 @@ export function ModelOverrideButton({
     <Button
       ref={buttonRef}
       variant="plain"
+      size="sm"
       aria-label={ariaLabel}
       aria-expanded={expanded}
       title={tooltip}
-      className="h-7 shrink-0 gap-1 px-2 text-meta text-fg-secondary tabular-nums hover:text-fg"
+      className="shrink-0 text-fg-secondary tabular-nums hover:text-fg"
       disabled={disabled}
       onClick={onToggle}
     >

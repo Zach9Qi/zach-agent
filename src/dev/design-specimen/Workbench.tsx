@@ -77,7 +77,7 @@ export function Workbench() {
             </span>
             <span className="truncate text-ui font-semibold text-fg">zach-agent</span>
           </span>
-          <Button aria-label={collapsed ? "展开侧栏" : "收起侧栏"} className="size-7 shrink-0" onClick={() => setCollapsed((v) => !v)}>
+          <Button size="icon-md" aria-label={collapsed ? "展开侧栏" : "收起侧栏"} className="shrink-0" onClick={() => setCollapsed((v) => !v)}>
             <PanelLeft {...ICON} />
           </Button>
         </div>
@@ -85,7 +85,7 @@ export function Workbench() {
         <h2 data-tauri-drag-region className={cn("min-w-0 flex-1 truncate text-ui font-medium text-fg", !collapsed && "pl-1")}>
           {title}
         </h2>
-        <Button aria-label="更多操作" className="size-7 shrink-0">
+        <Button size="icon-md" aria-label="更多操作" className="shrink-0">
           <Ellipsis {...ICON} />
         </Button>
       </header>

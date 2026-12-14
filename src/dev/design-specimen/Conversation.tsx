@@ -18,7 +18,7 @@ function UserMessage({ children }: { children: ReactNode }) {
 
 function IconAction({ label, children }: { label: string; children: ReactNode }) {
   return (
-    <Button aria-label={label} className="size-7">
+    <Button size="icon-md" aria-label={label}>
       {children}
     </Button>
   );

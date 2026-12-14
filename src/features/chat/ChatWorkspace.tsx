@@ -239,7 +239,8 @@ export function ChatWorkspace({
       {(chatError.code === "MISSING_API_KEY" || chatError.code === "CREDENTIAL_ERROR") && (
         <Button
           variant="outline"
-          className="ml-auto h-7 shrink-0 px-2.5"
+          size="sm"
+          className="ml-auto shrink-0"
           onClick={() => onOpenSettings("providers")}
         >
           前往设置
@@ -249,14 +250,14 @@ export function ChatWorkspace({
         <div className="ml-auto flex shrink-0 items-center gap-1.5">
           <Button
             variant="outline"
-            className="h-7 px-2.5"
+            size="sm"
             disabled={!isDesktop || isStreaming || isManualCompacting || workspaceSaving}
             onClick={() => void onPickWorkspace()}
           >
             重选工作区
           </Button>
           <Button
-            className="h-7 px-2.5"
+            size="sm"
             disabled={!isDesktop || isStreaming || isManualCompacting || workspaceSaving}
             onClick={() => void onClearWorkspace()}
           >
@@ -288,7 +289,8 @@ export function ChatWorkspace({
             compactionNotice.errorCode === "CREDENTIAL_ERROR") && (
             <Button
               variant="outline"
-              className="ml-auto h-7 shrink-0 px-2.5"
+              size="sm"
+              className="ml-auto shrink-0"
               onClick={() => onOpenSettings("providers")}
             >
               前往设置

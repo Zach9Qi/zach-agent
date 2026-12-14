@@ -105,11 +105,12 @@ export function ModelSwitcher({
     <div ref={containerRef} className="relative min-w-0">
       <Button
         ref={triggerRef}
+        size="sm"
         aria-label={`模型配置：${triggerLabel}`}
         aria-expanded={open}
         aria-controls={open ? dialogId : undefined}
         aria-haspopup="dialog"
-        className="h-7 max-w-full min-w-0 gap-1.5 rounded-sm border border-hairline bg-surface-subtle px-2 text-fg tabular-nums hover:border-border-strong hover:bg-fill-hover"
+        className="max-w-full min-w-0 gap-1.5 border border-hairline bg-surface-subtle px-2 text-fg tabular-nums hover:border-border-strong hover:bg-fill-hover"
         onClick={() => (open ? closePopover() : openPopover())}
       >
         {activeProfile && (
@@ -171,7 +172,8 @@ export function ModelSwitcher({
               <div className="mt-1.5 border-t border-hairline pt-1.5">
                 <Button
                   variant="plain"
-                  className="h-7 w-full justify-start gap-2 px-2 text-fg-secondary"
+                  size="sm"
+                  className="w-full justify-start gap-2 px-2 text-fg-secondary"
                   onClick={handleManageClick}
                 >
                   <Blocks size={14} strokeWidth={1.6} aria-hidden />
