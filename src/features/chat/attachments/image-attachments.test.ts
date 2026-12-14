@@ -16,7 +16,6 @@ import {
 } from "../state/session-helpers";
 import { readyStatus } from "../tests/chat-workspace-fixtures.test.helper";
 import {
-  insertPendingImageRef,
   isActiveModelVisionBlocked,
   MAX_IMAGES_PER_MESSAGE,
   MAX_USER_IMAGE_BYTES,
@@ -148,10 +147,6 @@ describe("纯图提交、乐观合并、局部插标与非视觉守卫", () => {
     const imageOnlyDraft: ComposerDraft = { commandId: null, text: "   ", attachments: [makePending(1)] };
     expect(resolveComposerSubmission(imageOnlyDraft)).toEqual({ kind: "message", content: "" });
     expect(applyComposerTextChange(imageOnlyDraft, "对比图 1").attachments).toHaveLength(1);
-    expect(insertPendingImageRef("对比和原图", 2, 2, 1)).toEqual({
-      text: "对比图 1 和原图",
-      cursor: 6,
-    });
     expect(plainDraft("图 1 ")).toEqual({ commandId: null, text: "图 1 " });
 
     const summaries = upsertAcceptedSessionSummary([], {

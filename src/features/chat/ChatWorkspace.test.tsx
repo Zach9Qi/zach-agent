@@ -354,7 +354,7 @@ describe("ChatWorkspace 键盘交互、流式状态、空态与回底控件", ()
 
     rerender(renderRuntime(readyStatus));
     expect(screen.getByRole("heading", { level: 1, name: "开始新对话" })).toBeInTheDocument();
-    expect(screen.getByLabelText("输入消息")).toHaveAttribute("placeholder", "输入消息…");
+    expect(screen.getByLabelText("输入消息")).toHaveAttribute("aria-placeholder", "输入消息…");
   });
 
 

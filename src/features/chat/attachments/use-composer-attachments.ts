@@ -16,9 +16,14 @@ import type { PickedImageFileDto } from "@/types/ipc-chat";
 import type { RuntimeStatusDto } from "@/types/ipc-provider";
 import type { PendingImageAttachment } from "@/types/ui-chat";
 
-import type { ComposerDraft } from "../composer/slash-commands";
+import type { ComposerEditorHandle } from "../composer/ComposerEditor";
+import { insertImageRefSegment, segmentsFromTextOrSegments } from "../composer/composer-segments";
 import {
-  insertPendingImageRef,
+  applyComposerSegmentsChange,
+  removePendingAttachmentFromDraft,
+  type ComposerDraft,
+} from "../composer/slash-commands";
+import {
   isActiveModelVisionBlocked,
   MAX_IMAGES_PER_MESSAGE,
   mergePendingAttachments,
@@ -55,7 +60,7 @@ export interface UseComposerAttachmentsOptions {
   disabled: boolean;
   draft: ComposerDraft;
   runtimeStatus: RuntimeStatusDto | null;
-  textareaRef: RefObject<HTMLTextAreaElement | null>;
+  editorRef: RefObject<ComposerEditorHandle | null>;
   onDraftChange: (next: ComposerDraft) => void;
 }
 
@@ -66,7 +71,7 @@ export function useComposerAttachments({
   disabled,
   draft,
   runtimeStatus,
-  textareaRef,
+  editorRef,
   onDraftChange,
 }: UseComposerAttachmentsOptions) {
   const [isDraggingOver, setIsDraggingOver] = useState(false);
@@ -156,41 +161,32 @@ export function useComposerAttachments({
     };
   }, [active, ingestPickedFiles, isDesktop]);
 
-  const focusWithCursor = useCallback(
-    (cursor: number) => {
-      requestAnimationFrame(() => {
-        const el = textareaRef.current;
-        if (!el) return;
-        el.focus();
-        el.setSelectionRange(cursor, cursor);
-      });
-    },
-    [textareaRef],
-  );
-
   const handleInsertPendingRef = useCallback(
-    (index: number) => {
-      const el = textareaRef.current;
-      const start = el?.selectionStart ?? draft.text.length;
-      const end = el?.selectionEnd ?? start;
-      const { text, cursor } = insertPendingImageRef(draft.text, start, end, index);
-      onDraftChange({ ...draft, text });
-      focusWithCursor(cursor);
+    (attachmentId: string) => {
+      if (!pendingAttachments.some((item) => item.id === attachmentId)) return;
+      const currentSegments = segmentsFromTextOrSegments(draft.text, draft.segments);
+      const sel = editorRef.current?.getSelection() ?? {
+        start: draft.text.length,
+        end: draft.text.length,
+      };
+      const { segments: nextSegments, cursor } = insertImageRefSegment(
+        currentSegments,
+        sel.start,
+        sel.end,
+        attachmentId,
+      );
+      onDraftChange(applyComposerSegmentsChange(draft, nextSegments));
+      editorRef.current?.focus(cursor);
     },
-    [draft, focusWithCursor, onDraftChange, textareaRef],
+    [draft, editorRef, onDraftChange, pendingAttachments],
   );
 
   const handleRemovePending = useCallback(
     (id: string) => {
-      const next = pendingAttachments.filter((item) => item.id !== id);
       setSessionAttachmentError(stateRef.current.sessionKey, null);
-      onDraftChange({
-        commandId: draft.commandId,
-        text: draft.text,
-        ...(next.length > 0 ? { attachments: next } : {}),
-      });
+      onDraftChange(removePendingAttachmentFromDraft(draft, id));
     },
-    [draft.commandId, draft.text, onDraftChange, pendingAttachments, setSessionAttachmentError],
+    [draft, onDraftChange, setSessionAttachmentError],
   );
 
   const handlePickDesktopImages = useCallback(async () => {
@@ -211,7 +207,7 @@ export function useComposerAttachments({
   }, [disabled, ingestPickedFiles, pendingAttachments.length, setSessionAttachmentError]);
 
   const handlePaste = useCallback(
-    (event: ClipboardEvent<HTMLTextAreaElement>) => {
+    (event: ClipboardEvent<HTMLElement>): boolean => {
       const files: File[] = [];
       for (const item of Array.from(event.clipboardData?.items ?? [])) {
         if (item.kind === "file" && item.type.startsWith("image/")) {
@@ -219,9 +215,10 @@ export function useComposerAttachments({
           if (file) files.push(file);
         }
       }
-      if (files.length === 0) return;
+      if (files.length === 0) return false;
       event.preventDefault();
       void ingestBrowserFiles(files);
+      return true;
     },
     [ingestBrowserFiles],
   );

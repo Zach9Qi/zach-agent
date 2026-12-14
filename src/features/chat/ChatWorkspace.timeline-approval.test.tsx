@@ -89,7 +89,7 @@ describe("ChatWorkspace 步骤时间轴、审批卡归属路由与错误收口",
     });
     const card = screen.getByRole("group", { name: "请求查找工作区文件" });
     expect(card.querySelector("pre")).toHaveTextContent("C:\\work\\zach-agent");
-    expect(screen.getByLabelText("输入消息")).toHaveAttribute("placeholder", "请先处理上方审批请求");
+    expect(screen.getByLabelText("输入消息")).toHaveAttribute("aria-placeholder", "请先处理上方审批请求");
 
     rerender(
       <ChatWorkspace
@@ -101,7 +101,7 @@ describe("ChatWorkspace 步骤时间轴、审批卡归属路由与错误收口",
         approvals={{ items: [{ ...pendingCard, status: "approved", submittedDecision: { kind: "approve_once" } }] }}
       />,
     );
-    expect(screen.getByLabelText("输入消息")).toHaveAttribute("placeholder", "输入消息…");
+    expect(screen.getByLabelText("输入消息")).toHaveAttribute("aria-placeholder", "输入消息…");
     expect(screen.queryByRole("group")).toBeNull();
   });
 

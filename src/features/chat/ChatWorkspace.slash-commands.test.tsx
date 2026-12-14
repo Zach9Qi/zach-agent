@@ -125,8 +125,8 @@ describe("ChatWorkspace 斜杠命令菜单与结构化命令输入态（T-121）
     expect(onSend).not.toHaveBeenCalled();
     expect(screen.queryByRole("listbox", { name: "斜杠命令" })).toBeNull();
     expect(textarea).toHaveFocus();
-    expect(textarea).toHaveValue("");
-    expect(textarea).toHaveAttribute("placeholder", "保留重点（可选），Enter 执行");
+    expect(textarea).toHaveTextContent("");
+    expect(textarea).toHaveAttribute("aria-placeholder", "保留重点（可选），Enter 执行");
     expect(screen.getByRole("button", { name: "退出命令" })).toBeInTheDocument();
     expect(screen.getByText("压缩对话历史")).toBeInTheDocument();
 
@@ -157,17 +157,17 @@ describe("ChatWorkspace 斜杠命令菜单与结构化命令输入态（T-121）
     const originalScrollIntoView = HTMLElement.prototype.scrollIntoView;
     HTMLElement.prototype.scrollIntoView = scrollIntoView;
     try {
-      const textarea = screen.getByRole("textbox", { name: "输入消息" }) as HTMLTextAreaElement;
-      await user.click(textarea);
-      await user.type(textarea, "/");
+      const editor = screen.getByRole("textbox", { name: "输入消息" });
+      await user.click(editor);
+      await user.type(editor, "/");
 
       const option = within(screen.getByRole("listbox", { name: "斜杠命令" })).getByRole("option");
       expect(scrollIntoView).toHaveBeenCalledWith({ block: "nearest" });
 
-      fireEvent.keyDown(textarea, { key: "ArrowDown" });
-      fireEvent.keyDown(textarea, { key: "ArrowUp" });
-      fireEvent.keyDown(textarea, { key: "Home" });
-      fireEvent.keyDown(textarea, { key: "End" });
+      fireEvent.keyDown(editor, { key: "ArrowDown" });
+      fireEvent.keyDown(editor, { key: "ArrowUp" });
+      fireEvent.keyDown(editor, { key: "Home" });
+      fireEvent.keyDown(editor, { key: "End" });
       expect(option).toHaveAttribute("aria-selected", "true");
 
       // IME 合成态按 Enter 不选中也不发送。
@@ -177,7 +177,7 @@ describe("ChatWorkspace 斜杠命令菜单与结构化命令输入态（T-121）
         cancelable: true,
       });
       Object.defineProperty(composingEnter, "isComposing", { value: true });
-      fireEvent(textarea, composingEnter);
+      fireEvent(editor, composingEnter);
       expect(screen.getByRole("listbox", { name: "斜杠命令" })).toBeInTheDocument();
       expect(onSend).not.toHaveBeenCalled();
 
@@ -187,37 +187,47 @@ describe("ChatWorkspace 斜杠命令菜单与结构化命令输入态（T-121）
       expect(onSend).not.toHaveBeenCalled();
 
       // 路径 ①：点击胶囊 × 退出命令态并保留已输入的文本。
-      await user.type(textarea, "保留接口设计");
+      await user.type(editor, "保留接口设计");
       await user.click(screen.getByRole("button", { name: "退出命令" }));
       expect(screen.queryByRole("button", { name: "退出命令" })).toBeNull();
-      expect(textarea).toHaveValue("保留接口设计");
-      expect(textarea).toHaveFocus();
+      expect(editor).toHaveTextContent("保留接口设计");
+      expect(editor).toHaveFocus();
 
       // 空格触发大小写不敏感进入命令态，验证路径 ②：行首无选区 Backspace 退出，非行首不退出。
-      await user.clear(textarea);
-      await user.type(textarea, "/COMPACT ");
+      await user.clear(editor);
+      await user.type(editor, "/COMPACT ");
       expect(screen.getByRole("button", { name: "退出命令" })).toBeInTheDocument();
-      await user.type(textarea, "abc");
-      textarea.setSelectionRange(1, 2);
-      fireEvent.keyDown(textarea, { key: "Backspace" });
+      await user.type(editor, "abc");
+      const setRange = (start: number, end: number) => {
+        const textNode = editor.firstChild;
+        if (!textNode) throw new Error("缺少文本节点");
+        const range = document.createRange();
+        range.setStart(textNode, start);
+        range.setEnd(textNode, end);
+        const sel = window.getSelection();
+        sel?.removeAllRanges();
+        sel?.addRange(range);
+      };
+      setRange(1, 2);
+      fireEvent.keyDown(editor, { key: "Backspace" });
       expect(screen.getByRole("button", { name: "退出命令" })).toBeInTheDocument();
 
-      textarea.setSelectionRange(0, 0);
-      fireEvent.keyDown(textarea, { key: "Backspace" });
+      setRange(0, 0);
+      fireEvent.keyDown(editor, { key: "Backspace" });
       expect(screen.queryByRole("button", { name: "退出命令" })).toBeNull();
-      expect(textarea).toHaveValue("abc");
+      expect(editor).toHaveTextContent("abc");
 
       // 整段粘贴 /compact 保留重点 进入命令态并可提交，再验证路径 ③：Escape 退出命令态。
-      await user.clear(textarea);
+      await user.clear(editor);
       await user.paste("/compact 保留重点");
       expect(screen.getByRole("button", { name: "退出命令" })).toBeInTheDocument();
-      expect(textarea).toHaveValue("保留重点");
+      expect(editor).toHaveTextContent("保留重点");
       await user.keyboard("{Enter}");
       expect(onSend).toHaveBeenLastCalledWith({ commandId: "compact", text: "保留重点" });
 
       await user.keyboard("{Escape}");
       expect(screen.queryByRole("button", { name: "退出命令" })).toBeNull();
-      expect(textarea).toHaveValue("保留重点");
+      expect(editor).toHaveTextContent("保留重点");
     } finally {
       HTMLElement.prototype.scrollIntoView = originalScrollIntoView;
     }

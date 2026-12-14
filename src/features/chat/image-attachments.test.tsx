@@ -211,7 +211,8 @@ describe("ChatWorkspace 多模态交互：极简缩略图、局部角标、极�
     );
     expect(mock.calls).not.toContain("get_attachment_data");
 
-    await user.click(within(dialog).getByRole("button", { name: "关闭" }));
+    expect(within(dialog).queryByRole("button", { name: "关闭" })).toBeNull();
+    await user.click(within(dialog).getByRole("button", { name: "关闭对话框" }));
     expect(screen.queryByRole("dialog")).toBeNull();
 
     // 4. 点击不可用占位不会打开灯箱
@@ -405,7 +406,7 @@ describe("ChatWorkspace 多模态交互：极简缩略图、局部角标、极�
     );
     expect(screen.queryByText("b.png")).toBeNull();
 
-    // 3. 点击 × 移除第 2 张不冒泡触发插入；点击第 1 张插入 "图 1 "，移除第 1 张后原第 2 张重排为 1
+    // 3. 点击 × 移除第 2 张不冒泡触发插入；点击第 1 张插入图片胶囊（序列化 "图 1 "），移除第 1 张后自动清理对应胶囊并重排剩图
     await user.click(screen.getByRole("button", { name: "移除图 2" }));
     expect(drafts.at(-1)?.text).toBe("");
     expect(screen.queryByRole("button", { name: "插入图 2" })).toBeNull();
@@ -415,8 +416,11 @@ describe("ChatWorkspace 多模态交互：极简缩略图、局部角标、极�
     await screen.findByRole("button", { name: "插入图 2" });
     await user.click(screen.getByRole("button", { name: "插入图 1" }));
     expect(drafts.at(-1)?.text).toBe("图 1 ");
+    const editor = screen.getByRole("textbox", { name: "输入消息" });
+    expect(within(editor).getByRole("button", { name: "查看图 1" })).toBeInTheDocument();
     await user.click(screen.getByRole("button", { name: "移除图 1" }));
-    expect(drafts.at(-1)?.text).toBe("图 1 ");
+    expect(drafts.at(-1)?.text).toBe("");
+    expect(within(editor).queryByRole("button", { name: "查看图 1" })).toBeNull();
     expect(await screen.findByRole("button", { name: "插入图 1" })).toBeInTheDocument();
   });
 });
