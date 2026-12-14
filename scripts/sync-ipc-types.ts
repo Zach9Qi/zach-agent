@@ -18,6 +18,7 @@ export const IPC_DOMAINS = [
   "app-info",
   "chat",
   "policy",
+  "prompts",
   "provider",
   "terminal",
 ] as const;
@@ -317,7 +318,7 @@ export function domainFileName(domain: IpcDomain): string {
   return `ipc-${domain}.generated.ts`;
 }
 
-/** 从 ts-rs 导出的分域目录聚合渲染 6 份确定性 `ipc-*.generated.ts` 内容，并强制校验零 `bigint`/零 `any`/≤ 500 行。 */
+/** 从 ts-rs 导出的分域目录聚合渲染 7 份确定性 `ipc-*.generated.ts` 内容，并强制校验零 `bigint`/零 `any`/≤ 500 行。 */
 export function renderDomainFilesFromBindings(bindingsDir: string): Record<IpcDomain, string> {
   if (!existsSync(bindingsDir)) {
     throw new Error(`ts-rs 绑定目录不存在：${bindingsDir}`);
@@ -509,7 +510,7 @@ export function runCli(argv: readonly string[]): number {
       const lines = rendered[d].split("\n").length - 1;
       return `${domainFileName(d)}=${lines}行`;
     }).join(", ");
-    process.stdout.write(`已同步 6 份 IPC TS 契约文件：${summary}\n`);
+    process.stdout.write(`已同步 7 份 IPC TS 契约文件：${summary}\n`);
     return 0;
   } finally {
     if (tempDir) {

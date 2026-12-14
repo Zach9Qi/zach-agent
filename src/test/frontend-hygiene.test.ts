@@ -767,6 +767,7 @@ const EXPECTED_GENERATED_IPC_FILES = [
   "src/types/ipc-chat.generated.ts",
   "src/types/ipc-common.generated.ts",
   "src/types/ipc-policy.generated.ts",
+  "src/types/ipc-prompts.generated.ts",
   "src/types/ipc-provider.generated.ts",
   "src/types/ipc-terminal.generated.ts",
 ] as const;
@@ -779,10 +780,12 @@ const EXPECTED_TAURI_COMMANDS = [
   "copy_image",
   "delete_provider_profile",
   "delete_session",
+  "get_effective_prompt_preview",
   "get_runtime_status",
   "get_security_policy",
   "get_session_detail",
   "get_terminal_shells",
+  "list_presets",
   "list_sessions",
   "pick_image_files",
   "preview_rewind",
@@ -804,6 +807,7 @@ const EXPECTED_TAURI_COMMANDS = [
   "set_model_favorite",
   "set_reasoning_effort",
   "set_session_approval_mode",
+  "set_session_preset",
   "set_session_workspace",
   "set_terminal_shell",
   "set_workspace_content_trust",
@@ -1006,7 +1010,7 @@ describe("G-09 ts-rs 生成契约与前端 invoke 命令集守卫", () => {
     expect(strictIssues.some((m) => m.includes("SetMaxStepsInput.maxSteps"))).toBe(true);
   });
 
-  it("真仓断言：6 份生成产物零 bigint/any、services invoke 命令集对齐、窄化类型与 strictRequiredInputs 无漂移", () => {
+  it("真仓断言：7 份生成产物零 bigint/any、services invoke 命令集对齐、窄化类型与 strictRequiredInputs 无漂移", () => {
     const typeSources = readFilesInDirByExts("src/types", [".ts"]);
     const generatedSources = new Map(
       [...typeSources.entries()].filter(([path]) => /^src\/types\/ipc-[^/]+\.generated\.ts$/.test(path)),

@@ -4,6 +4,7 @@ import type { AppInfo } from "../../types/ipc-app-info";
 import type { CancelRunInput, ChatMessageDto, CompactSessionInput, ContextStatusDto, CopyImageInput, ImageAttachmentInput, PickImageFilesInput, PickedImageFilesDto, ReadImageFilesInput, RenameSessionInput, ResolveApprovalInput, RewindSessionInput, SaveImageAck, SaveImageInput, SessionAttachmentDto, SessionCompactionDto, SessionIdInput, SessionSummaryDto, SetSessionApprovalModeInput, SetSessionWorkspaceInput } from "../../types/ipc-chat";
 import type { Platform, RememberOption } from "../../types/ipc-common";
 import type { RevokeWorkspaceTrustInput, SaveSecurityPolicyInput, SetWorkspaceContentTrustInput } from "../../types/ipc-policy";
+import type { GetEffectivePromptPreviewInput, SetSessionPresetInput } from "../../types/ipc-prompts";
 import type { DeleteProviderProfileInput, RefreshProviderModelsInput, RuntimeStatusDto, SaveProviderProfileInput, SetActiveModelInput, SetCompactionSettingsInput, SetDefaultModelPolicyInput, SetDefaultReasoningEffortInput, SetMaxStepsInput, SetModelFavoriteInput, SetReasoningEffortInput, SyncProviderModelsInput, TestProviderModelInput } from "../../types/ipc-provider";
 import type { SetTerminalShellInput, TerminalAttachInput, TerminalCloseInput, TerminalCreateInput, TerminalResizeInput, TerminalWriteInput } from "../../types/ipc-terminal";
 import { cloneDto, invalidInput, makeDefaultSecurityPolicy, makeDefaultStatus, makeDefaultTerminalShells } from "./defaults";
@@ -11,7 +12,7 @@ import { handleRevokeWorkspaceTrust, handleSaveSecurityPolicy, handleSetWorkspac
 import { applyRefreshedModels, handleRefreshProviderModels, handleSyncProviderModels, handleTestProviderModel } from "./provider-models";
 import { handleApplyChatDefaults, handleDeleteProviderProfile, handleSaveProviderProfile, handleSetActiveModel, handleSetCompactionSettings, handleSetDefaultModelPolicy, handleSetDefaultReasoningEffort, handleSetMaxSteps, handleSetModelFavorite, handleSetReasoningEffort } from "./providers";
 import { concludeRun, handleSendMessage, sendEnvelope } from "./session-stream";
-import { handleCancelRun, handleCompactSession, handleDeleteSession, handleGetSessionDetail, handleListSessions, handlePreviewRewind, handleRenameSession, handleResolveApproval, handleRewindSession, handleSetSessionApprovalMode, handleSetSessionWorkspace } from "./sessions";
+import { handleCancelRun, handleCompactSession, handleDeleteSession, handleGetEffectivePromptPreview, handleGetSessionDetail, handleListPresets, handleListSessions, handlePreviewRewind, handleRenameSession, handleResolveApproval, handleRewindSession, handleSetSessionApprovalMode, handleSetSessionPreset, handleSetSessionWorkspace } from "./sessions";
 import { createTerminalController } from "./terminal";
 import type { ActiveMockRun, ChannelPacket, CommandOutcome, MockRuntimeContext, RecordedInvokeCall, TauriEventPluginInternals, TauriInternalsBridge, TauriMockCore, TauriMockCoreConfig } from "./types";
 
@@ -90,6 +91,9 @@ export function createTauriMockCore(config: TauriMockCoreConfig): TauriMockCore 
     pushPacket,
     status: initialStatus,
     policy: makeDefaultSecurityPolicy(config.securityPolicy),
+    presets: cloneDto(config.presets ?? {
+      presets: [{ id: "code-assistant", name: "代码助手", description: "内置只读代码助手预设", scope: "builtin", readonly: true }],
+    }),
     terminalShells: makeDefaultTerminalShells(initialStatus.platform, config.terminalShells),
     sessions,
     messagesBySession,
@@ -123,6 +127,9 @@ export function createTauriMockCore(config: TauriMockCoreConfig): TauriMockCore 
     save_security_policy: (a) => handleSaveSecurityPolicy(ctx, a.input as (SaveSecurityPolicyInput & Record<string, unknown>) | undefined),
     revoke_workspace_trust: (a) => handleRevokeWorkspaceTrust(ctx, a.input as RevokeWorkspaceTrustInput | undefined),
     set_workspace_content_trust: (a) => handleSetWorkspaceContentTrust(ctx, a.input as SetWorkspaceContentTrustInput | undefined),
+    list_presets: () => handleListPresets(ctx),
+    set_session_preset: (a) => handleSetSessionPreset(ctx, a.input as SetSessionPresetInput | undefined),
+    get_effective_prompt_preview: (a) => handleGetEffectivePromptPreview(ctx, a.input as GetEffectivePromptPreviewInput | undefined),
     list_sessions: () => handleListSessions(ctx),
     get_session_detail: (a) => handleGetSessionDetail(ctx, a.input as SessionIdInput | undefined),
     rename_session: (a) => handleRenameSession(ctx, a.input as RenameSessionInput | undefined),

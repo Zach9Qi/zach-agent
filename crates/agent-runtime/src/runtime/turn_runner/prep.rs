@@ -6,15 +6,14 @@ use std::sync::Arc;
 use agent_core::{
     ApprovalMode, ContentBlock, CredentialStore, FileSnapshotRecorder, Hook, LastStepUsage,
     MAX_IMAGES_PER_MESSAGE, Message, ReasoningConfig, ReasoningEffort, Role,
-    SessionAttachmentRecord, SessionRecord, ShellKind, Storage, Tool, TurnRequest,
+    SessionAttachmentRecord, SessionRecord, ShellKind, Storage, SystemPrompt, Tool, TurnRequest,
     UserAttachmentInput, is_valid_sha256_hex, now_unix_ms, validate_user_attachment_inputs,
 };
 use approval_policy::ApprovalPolicyEngine;
+use prompt_kit::CompiledPrompt;
 use terminal_pty::ResolvedShell;
 
-use crate::approval::{
-    RuntimeTrustView, WorkspaceRuntimeServices, build_tools_and_engine_with_runtime_services,
-};
+use crate::approval::{RuntimeTrustView, WorkspaceRuntimeServices};
 use crate::dto::{
     ImageAttachmentInput, IpcError, SendMessageInput, TerminalShellPreferenceDto, to_ipc_error,
 };
@@ -30,6 +29,7 @@ use super::super::image_export::decode_and_validate_inline_attachment;
 use super::super::image_hydration::{ImageHydrationHook, PreloadedStep0Images};
 use super::super::image_prepare::ProviderImageBudget;
 use super::super::progress::LiveModelProgressTracker;
+use super::super::prompt_ops::{CompiledToolsetBundle, normalize_optional_preset_id};
 use super::super::registry::RunApprovalContext;
 use super::super::session_ops::derive_session_title;
 use super::super::snapshot_hook::TurnFileSnapshotHook;
@@ -48,6 +48,9 @@ pub(super) struct ValidatedRunPrep {
     pub(super) existing_session_id: Option<String>,
     pub(super) new_session_workspace: Option<String>,
     pub(super) new_session_approval_mode: Option<ApprovalMode>,
+    pub(super) requested_preset_id: Option<String>,
+    pub(super) new_session_preset_id: Option<String>,
+    pub(super) external_instructions_enabled: bool,
     pub(super) terminal_shell: Option<TerminalShellPreferenceDto>,
     pub(super) credentials: Arc<dyn CredentialStore>,
     pub(super) model: TurnModelSnapshot,
@@ -56,6 +59,14 @@ pub(super) struct ValidatedRunPrep {
 
 pub(super) type WorkspaceBundle = (Vec<Arc<dyn Tool>>, Arc<ApprovalPolicyEngine>);
 
+pub(super) struct ResolvedTurnContext {
+    pub(super) workspace_root: Option<String>,
+    pub(super) approval_mode: ApprovalMode,
+    pub(super) preset_id: Option<String>,
+    pub(super) compiled: CompiledPrompt,
+    pub(super) bundle: WorkspaceBundle,
+}
+
 pub(super) enum RunSessionTarget<'a> {
     New {
         content: &'a str,
@@ -63,8 +74,11 @@ pub(super) enum RunSessionTarget<'a> {
         active_model: &'a str,
         workspace: Option<String>,
         approval_mode: Option<ApprovalMode>,
+        preset_id: Option<String>,
     },
-    Existing,
+    Existing {
+        requested_preset_id: Option<&'a str>,
+    },
 }
 
 pub(super) struct HydrationHookConfig {
@@ -100,19 +114,28 @@ impl ChatRuntime {
             ));
         }
 
+        let requested_preset_id = normalize_optional_preset_id(input.preset_id.as_deref())?;
+
         let existing_session_id = match input.session_id.as_ref() {
             Some(raw) => {
                 if raw.trim().is_empty() {
                     return Err(IpcError::invalid_input("sessionId 不能为空白"));
                 }
-                let found = self
+                let Some(found) = self
                     .sessions
                     .storage()
                     .get_session(raw)
                     .await
-                    .map_err(|err| to_ipc_error(&err))?;
-                if found.is_none() {
+                    .map_err(|err| to_ipc_error(&err))?
+                else {
                     return Err(IpcError::invalid_input(format!("会话 `{raw}` 不存在")));
+                };
+                if let Some(ref req_preset) = requested_preset_id
+                    && found.preset_id.as_deref() != Some(req_preset.as_str())
+                {
+                    return Err(IpcError::invalid_input(
+                        "已有会话不能在 send_message 中传入不同的 presetId，请调用 set_session_preset",
+                    ));
                 }
                 Some(raw.clone())
             }
@@ -153,10 +176,16 @@ impl ChatRuntime {
             .map(ReasoningEffort::from);
         let max_steps = settings_snapshot.max_steps.and_then(NonZeroU32::new);
         let terminal_shell = settings_snapshot.terminal_shell;
+        let new_session_preset_id = requested_preset_id
+            .clone()
+            .or_else(|| settings_snapshot.default_preset_id.clone());
         Ok(ValidatedRunPrep {
             existing_session_id,
             new_session_workspace,
             new_session_approval_mode: input.approval_mode,
+            requested_preset_id,
+            new_session_preset_id,
+            external_instructions_enabled: settings_snapshot.external_instructions_enabled,
             terminal_shell,
             credentials,
             model: TurnModelSnapshot {
@@ -175,15 +204,16 @@ impl ChatRuntime {
         session_id: &str,
         target: RunSessionTarget<'_>,
         policy_snapshot: &PersistentPolicyConfig,
+        external_instructions_enabled: bool,
         shell_snapshot: Option<&ResolvedShell>,
         snapshot_hook: Arc<TurnFileSnapshotHook>,
-    ) -> Result<(Option<String>, ApprovalMode, WorkspaceBundle), IpcError> {
+    ) -> Result<ResolvedTurnContext, IpcError> {
         let services = WorkspaceRuntimeServices {
             snapshot_recorder: Some(snapshot_hook as Arc<dyn FileSnapshotRecorder>),
             pty_manager: Some(Arc::clone(self.terminals.pty())),
             exec_log_dir: Some(self.config.session_exec_log_dir(session_id)),
         };
-        let build_for = |resolved_ws: Option<&str>, mode: ApprovalMode| {
+        let build_for = |resolved_ws: Option<&str>, mode: ApprovalMode, preset_id: Option<&str>| {
             let effective_shell_kind =
                 resolved_ws.and_then(|_| shell_snapshot.map(|shell| shell.kind));
             let trust = Arc::new(RuntimeTrustView::new(
@@ -193,13 +223,14 @@ impl ChatRuntime {
                 Arc::clone(self.approvals.session_trust()),
                 self.config.policy_handle(),
             ));
-            build_tools_and_engine_with_runtime_services(
+            self.compile_prompt_and_bundle(
+                preset_id,
                 resolved_ws,
                 mode,
                 policy_snapshot,
-                trust,
-                self.orchestrator.tools(),
+                external_instructions_enabled,
                 shell_snapshot,
+                trust,
                 services,
             )
         };
@@ -211,9 +242,19 @@ impl ChatRuntime {
                 active_model,
                 workspace: new_session_workspace,
                 approval_mode,
+                preset_id,
             } => {
                 let resolved_mode = approval_mode.unwrap_or(policy_snapshot.default_mode);
-                let bundle = build_for(new_session_workspace.as_deref(), resolved_mode)?;
+                let CompiledToolsetBundle {
+                    compiled,
+                    tools,
+                    engine,
+                    ..
+                } = build_for(
+                    new_session_workspace.as_deref(),
+                    resolved_mode,
+                    preset_id.as_deref(),
+                )?;
                 let now = now_unix_ms();
                 let record = SessionRecord {
                     id: session_id.to_owned(),
@@ -221,7 +262,7 @@ impl ChatRuntime {
                     model: Some(active_model.to_owned()),
                     workspace_root: new_session_workspace.clone(),
                     approval_mode: resolved_mode,
-                    preset_id: None,
+                    preset_id: preset_id.clone(),
                     created_at_ms: now,
                     updated_at_ms: now,
                 };
@@ -230,10 +271,18 @@ impl ChatRuntime {
                     .create_session(record)
                     .await
                     .map_err(|err| to_ipc_error(&err))?;
-                Ok((new_session_workspace, resolved_mode, bundle))
+                Ok(ResolvedTurnContext {
+                    workspace_root: new_session_workspace,
+                    approval_mode: resolved_mode,
+                    preset_id,
+                    compiled,
+                    bundle: (tools, engine),
+                })
             }
-            RunSessionTarget::Existing => {
-                // 抢占 Running 槽位后二次读库确认会话存在及最终 workspace_root/approval_mode，消除与并发修改的 TOCTOU。
+            RunSessionTarget::Existing {
+                requested_preset_id,
+            } => {
+                // 抢占 Running 槽位后二次读库确认会话存在及最终 workspace_root/approval_mode/preset_id，消除与并发修改的 TOCTOU。
                 let Some(session) = self
                     .sessions
                     .storage()
@@ -245,13 +294,35 @@ impl ChatRuntime {
                         "会话 `{session_id}` 不存在"
                     )));
                 };
+                if let Some(req_preset) = requested_preset_id
+                    && session.preset_id.as_deref() != Some(req_preset)
+                {
+                    return Err(IpcError::invalid_input(
+                        "已有会话不能在 send_message 中传入不同的 presetId，请调用 set_session_preset",
+                    ));
+                }
                 let resolved_ws = session
                     .workspace_root
                     .as_deref()
                     .map(validate_and_canonicalize_workspace_root)
                     .transpose()?;
-                let bundle = build_for(resolved_ws.as_deref(), session.approval_mode)?;
-                Ok((resolved_ws, session.approval_mode, bundle))
+                let CompiledToolsetBundle {
+                    compiled,
+                    tools,
+                    engine,
+                    ..
+                } = build_for(
+                    resolved_ws.as_deref(),
+                    session.approval_mode,
+                    session.preset_id.as_deref(),
+                )?;
+                Ok(ResolvedTurnContext {
+                    workspace_root: resolved_ws,
+                    approval_mode: session.approval_mode,
+                    preset_id: session.preset_id,
+                    compiled,
+                    bundle: (tools, engine),
+                })
             }
         }
     }
@@ -339,6 +410,7 @@ pub(super) fn build_turn_request(
     session_id: &str,
     run_id: &str,
     snapshot: TurnModelSnapshot,
+    system: Option<SystemPrompt>,
     initial_last_usage: Option<LastStepUsage>,
     content: String,
     pre_persisted_user_seq: Option<u64>,
@@ -362,6 +434,7 @@ pub(super) fn build_turn_request(
         snapshot.active.active_model,
         initial_messages,
     );
+    turn_request.system = system;
     turn_request.max_context_tokens = Some(resolved_window.max_context_tokens);
     turn_request.window_tokens_known = Some(resolved_window.window_tokens_known);
     turn_request.reasoning = snapshot

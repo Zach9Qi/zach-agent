@@ -11,6 +11,7 @@ mod common;
 mod compaction;
 mod model_catalog;
 mod policy;
+mod prompts;
 mod provider;
 mod session;
 mod stream;
@@ -44,6 +45,12 @@ pub use policy::{
     CommandPrefixRuleDto, RevokeTrustTargetDto, RevokeWorkspaceTrustInput, SaveSecurityPolicyInput,
     SecurityPolicyDto, SetWorkspaceContentTrustInput, WorkspaceContentTrustDto,
     WorkspaceExtraDirDto, WorkspaceTrustEntryDto,
+};
+pub use prompts::{
+    EffectivePromptPreviewDto, GetEffectivePromptPreviewInput, ListPresetsResultDto,
+    PresetSummaryDto, PromptAssetScopeDto, PromptDiagnosticDto, PromptDiagnosticSeverityDto,
+    PromptLayerDto, PromptSegmentKindDto, PromptSegmentPreviewDto, PromptSourceDto,
+    SetSessionPresetInput, SystemPromptBreakdownDto,
 };
 pub use provider::{
     AuthModeDto, CustomConnectionDto, DefaultModelModeDto, DeleteProviderProfileInput, ModelRefDto,

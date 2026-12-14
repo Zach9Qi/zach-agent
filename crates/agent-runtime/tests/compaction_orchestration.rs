@@ -14,10 +14,10 @@ use agent_core::{
 use agent_runtime::{
     CancelRunInput, ChatRuntime, ChatStreamEvent, CompactSessionInput, CompactSessionOutcomeDto,
     CompactionTriggerKindDto, ContextUsageSourceDto, CustomConnectionDto, DeleteSessionAck,
-    IpcErrorCode, MAX_COMPACT_FOCUS_CHARS, ProtocolKindDto, ProviderPresetIdDto,
-    RenameSessionInput, RewindSessionInput, RunFinishedOutcomeDto, SaveProviderProfileInput,
-    SendMessageInput, SessionIdInput, SetCompactionSettingsInput, SetSessionWorkspaceInput,
-    StopReasonDto, TraceStepStatusDto, project_agent_event,
+    GetEffectivePromptPreviewInput, IpcErrorCode, MAX_COMPACT_FOCUS_CHARS, ProtocolKindDto,
+    ProviderPresetIdDto, RenameSessionInput, RewindSessionInput, RunFinishedOutcomeDto,
+    SaveProviderProfileInput, SendMessageInput, SessionIdInput, SetCompactionSettingsInput,
+    SetSessionWorkspaceInput, StopReasonDto, TraceStepStatusDto, project_agent_event,
 };
 use context_manager::ContextManagerPlugin;
 use serde_json::json;
@@ -576,7 +576,10 @@ async fn model_context_windows_override_and_compaction_settings_flow_into_turn_a
         .expect("配置激活模型后 contextStatus 必须存在");
     assert_eq!(ctx_status.window_tokens, 24_000);
     let bd = ctx_status.breakdown;
-    assert_eq!(bd.system_tokens, 0);
+    assert!(
+        bd.system_tokens > 0,
+        "接入 L0 后系统提示词估算 Token 必须大于 0"
+    );
     assert!(bd.conversation_tokens > 0);
     assert_eq!(bd.summary_tokens, 0);
     assert_eq!(bd.media_tokens, 0);
@@ -663,16 +666,13 @@ async fn cross_turn_last_usage_filter_enforces_all_invariants_in_turn_runner_and
     )
     .await;
 
-    let aux_tool_defs: Vec<agent_core::ToolDefinition> =
-        tool_terminal::builtin_terminal_aux_tools(Arc::new(terminal_pty::PtyManager::new()))
-            .into_iter()
-            .map(|tool| tool.definition())
-            .collect();
-    let expected_fp = agent_core::compute_context_fingerprint(
-        agent_core::ProtocolKind::OpenAiChatCompletions,
-        None,
-        &aux_tool_defs,
-    );
+    let preview = runtime
+        .get_effective_prompt_preview(GetEffectivePromptPreviewInput::default())
+        .await
+        .expect("读取生效提示词预览失败");
+    let expected_fp = preview
+        .context_fingerprint
+        .expect("存在激活模型时必须返回 contextFingerprint");
 
     // 用独立 session 隔离 7 种边界条件，验证 get_session_detail 与 turn_runner 行为完全同源。
     // Case 1：完全合法（含带日期上游 model、reasoning_tokens 与尾随 Failed），静止态应返回 Exact 且跨轮复用 last_usage。

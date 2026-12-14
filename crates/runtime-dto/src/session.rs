@@ -28,6 +28,10 @@ pub struct SendMessageInput {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "ts-export", ts(optional = nullable, as = "Option<crate::ts_export::ApprovalModeProxy>"))]
     pub approval_mode: Option<ApprovalMode>,
+    /// 新建会话时绑定角色预设，或继续已有会话时校验归属预设一致。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts-export", ts(optional = nullable))]
+    pub preset_id: Option<String>,
     /// 随本轮消息新上传的图片附件列表；省略或空时按纯文本处理。
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     #[cfg_attr(
@@ -53,6 +57,10 @@ pub struct StartRunAck {
     pub workspace_root: Option<String>,
     #[cfg_attr(feature = "ts-export", ts(as = "crate::ts_export::ApprovalModeProxy"))]
     pub approval_mode: ApprovalMode,
+    /// 本轮会话生效角色预设 ID；通用无预设模式省略序列化。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts-export", ts(optional))]
+    pub preset_id: Option<String>,
     /// 本轮原子落盘的新图片附件权威编号与元数据；无新图时省略序列化。
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     #[cfg_attr(
@@ -162,6 +170,10 @@ pub struct SessionSummaryDto {
     pub workspace_root: Option<String>,
     #[cfg_attr(feature = "ts-export", ts(as = "crate::ts_export::ApprovalModeProxy"))]
     pub approval_mode: ApprovalMode,
+    /// 会话绑定的角色预设 ID；未绑定角色预设的通用会话省略序列化。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts-export", ts(optional))]
+    pub preset_id: Option<String>,
     #[cfg_attr(feature = "ts-export", ts(type = "number"))]
     pub created_at_ms: i64,
     #[cfg_attr(feature = "ts-export", ts(type = "number"))]
@@ -193,6 +205,7 @@ impl SessionSummaryDto {
             model: record.model,
             workspace_root: record.workspace_root,
             approval_mode: record.approval_mode,
+            preset_id: record.preset_id,
             created_at_ms: record.created_at_ms,
             updated_at_ms: record.updated_at_ms,
             is_active,

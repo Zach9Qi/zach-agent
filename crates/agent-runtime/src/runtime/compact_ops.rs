@@ -9,6 +9,7 @@ use crate::dto::{
     CompactSessionInput, CompactSessionOutcomeDto, CompactSessionResultDto, IpcError,
     SessionCompactionDto, to_ipc_error,
 };
+use crate::workspace::validate_and_canonicalize_workspace_root;
 
 use super::ChatRuntime;
 use super::context_support::{
@@ -94,10 +95,17 @@ impl ChatRuntime {
             .await
             .map_err(|err| to_ipc_error(&err))?;
 
-        let tools = self
-            .resolve_session_tool_definitions(
-                session.workspace_root.as_deref(),
+        let canonical_workspace = session
+            .workspace_root
+            .as_deref()
+            .and_then(|ws| validate_and_canonicalize_workspace_root(ws).ok());
+        let snapshot = self
+            .compile_read_only_prompt_and_tools(
+                session.preset_id.as_deref(),
+                canonical_workspace.as_deref(),
+                session.approval_mode,
                 &policy,
+                settings.external_instructions_enabled,
                 settings.terminal_shell,
             )
             .await;
@@ -123,9 +131,9 @@ impl ChatRuntime {
             session_id: input.session_id.clone(),
             protocol: active.active_connection.protocol.into(),
             model: active.active_model,
-            system: None,
+            system: Some(snapshot.compiled.system),
             history: messages,
-            tools,
+            tools: snapshot.tools,
             latest_compaction: compactions.last().cloned(),
             max_context_tokens: Some(resolved_window.max_context_tokens),
             max_output_tokens: resolved_window.anthropic_max_output,

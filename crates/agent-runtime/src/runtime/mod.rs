@@ -20,6 +20,7 @@ mod model_sync;
 mod policy_ops;
 mod profile_ops;
 mod progress;
+mod prompt_ops;
 pub mod provider_builders;
 mod pty_ops;
 mod registry;

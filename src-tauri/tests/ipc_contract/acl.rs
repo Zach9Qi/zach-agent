@@ -169,7 +169,7 @@ fn all_window_and_plugin_acl_fixtures(
     fixtures
 }
 
-/// 全部 44 项应用命令的表驱动 ACL 拒绝夹具（与 `config_contract::EXPECTED_COMMANDS` 精确对齐）。
+/// 全部 47 项应用命令的表驱动 ACL 拒绝夹具（与 `config_contract::EXPECTED_COMMANDS` 精确对齐）。
 /// 每行格式：`命令名`（空对象）、`命令名|内层 input JSON` 或 `命令名|@顶层原始 JSON`。
 const ACL_COMMAND_TABLE: &str = r#"
 app_info
@@ -192,6 +192,9 @@ get_security_policy
 save_security_policy|{"defaultMode":"auto_edit","protectedPaths":[]}
 revoke_workspace_trust|{"workspaceKey":"/repo/app","target":{"kind":"all"}}
 set_workspace_content_trust|{"workspaceRoot":"/repo/app","decision":"trusted"}
+list_presets
+set_session_preset|{"sessionId":"s1","presetId":"code-assistant"}
+get_effective_prompt_preview|{}
 send_message|@{"input":{"sessionId":null,"content":"hi"},"onEvent":"__CHANNEL__:1"}
 cancel_run|{"sessionId":"s1"}
 list_sessions
@@ -553,6 +556,11 @@ fn acl_allows_chat_session_approval_rewind_and_window_commands_from_main_local_o
         assert_invalid_input(&main_window, "preview_rewind", rewind_in.clone());
         assert_invalid_input(&main_window, "rewind_session", rewind_in);
         assert_invalid_input(&main_window, "compact_session", json!({ "sessionId": "non-existent-acl-session" }));
+        let presets_val: Value = invoke_local_ok(&main_window, "list_presets", json!({}));
+        assert!(presets_val["presets"].as_array().is_some_and(|a| !a.is_empty()));
+        let preview_val: Value = invoke_ok_input(&main_window, "get_effective_prompt_preview", json!({}));
+        assert!(preview_val["segments"].as_array().is_some_and(|a| a.len() == 3));
+        assert_invalid_input(&main_window, "set_session_preset", json!({ "sessionId": "non-existent-acl-session", "presetId": null }));
 
         // 12 项窗口/WebView/插件权限必须与 config_contract 一一对齐；main 本地源均应通过 ACL。
         let window_and_plugin_fixtures = all_window_and_plugin_acl_fixtures("main", true);

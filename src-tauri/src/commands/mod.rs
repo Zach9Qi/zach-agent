@@ -5,6 +5,7 @@
 
 pub(crate) mod chat;
 pub(crate) mod policy;
+pub(crate) mod prompts;
 pub(crate) mod providers;
 pub(crate) mod terminal;
 

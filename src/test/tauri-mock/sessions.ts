@@ -18,6 +18,12 @@ import type {
   SetSessionApprovalModeInput,
   SetSessionWorkspaceInput,
 } from "../../types/ipc-chat";
+import type {
+  EffectivePromptPreviewDto,
+  GetEffectivePromptPreviewInput,
+  ListPresetsResultDto,
+  SetSessionPresetInput,
+} from "../../types/ipc-prompts";
 import { cloneDto, invalidInput } from "./defaults";
 import { concludeRun, isSessionRunning, listSortedSessions, sendEnvelope } from "./session-stream";
 import type { MockRuntimeContext } from "./types";
@@ -113,6 +119,7 @@ export function handleSetSessionWorkspace(
     id: found.id,
     title: found.title,
     approvalMode: found.approvalMode,
+    ...(found.presetId !== undefined ? { presetId: found.presetId } : {}),
     ...(found.model !== undefined ? { model: found.model } : {}),
     ...(nextWorkspace !== undefined ? { workspaceRoot: nextWorkspace } : {}),
     createdAtMs: found.createdAtMs,
@@ -136,6 +143,69 @@ export function handleSetSessionApprovalMode(
   };
   ctx.sessions.set(found.id, updated);
   return Promise.resolve(updated);
+}
+
+export function handleListPresets(ctx: MockRuntimeContext): Promise<ListPresetsResultDto> {
+  return Promise.resolve(cloneDto(ctx.presets));
+}
+
+export function handleSetSessionPreset(
+  ctx: MockRuntimeContext,
+  input: SetSessionPresetInput | undefined,
+): Promise<SessionSummaryDto> {
+  const found = input?.sessionId ? ctx.sessions.get(input.sessionId) : undefined;
+  if (!found || !input) return Promise.reject(invalidInput("会话不存在"));
+  if (isSessionRunning(ctx, found.id)) {
+    return Promise.reject({ code: "RUN_ALREADY_ACTIVE", message: `会话 \`${found.id}\` 正在生成中，无法切换角色预设`, retryable: false });
+  }
+  if (input.presetId !== undefined && input.presetId !== null && input.presetId.trim() === "") {
+    return Promise.reject(invalidInput("preset_id 不能为空或纯空白"));
+  }
+  const nextPreset = input.presetId?.trim() || undefined;
+  if (nextPreset !== undefined && !ctx.presets.presets.some((p) => p.id === nextPreset)) {
+    return Promise.reject(invalidInput(`角色预设 \`${nextPreset}\` 不存在或未启用`));
+  }
+  const updated: SessionSummaryDto = { ...found, isActive: false };
+  if (nextPreset === undefined) {
+    delete updated.presetId;
+  } else {
+    updated.presetId = nextPreset;
+  }
+  ctx.sessions.set(found.id, updated);
+  return Promise.resolve(updated);
+}
+
+export function handleGetEffectivePromptPreview(
+  ctx: MockRuntimeContext,
+  input: GetEffectivePromptPreviewInput | undefined,
+): Promise<EffectivePromptPreviewDto> {
+  if (ctx.config.effectivePromptPreview) return Promise.resolve(cloneDto(ctx.config.effectivePromptPreview));
+  const session = input?.sessionId ? ctx.sessions.get(input.sessionId) : undefined;
+  if (input?.sessionId && !session) return Promise.reject(invalidInput(`会话 \`${input.sessionId}\` 不存在`));
+  const presetId = session ? session.presetId : (input?.presetId ?? undefined);
+  const workspaceRoot = session ? session.workspaceRoot : (input?.workspaceRoot ?? undefined);
+  const approvalMode = session ? session.approvalMode : (input?.approvalMode ?? ctx.policy.defaultMode);
+  const preset = presetId ? ctx.presets.presets.find((p) => p.id === presetId) : undefined;
+  const workspaceTrusted = Boolean(workspaceRoot && ctx.policy.workspaceTrust[workspaceRoot]?.contentTrust === "trusted");
+  return Promise.resolve({
+    cacheKey: "mock-cache-key",
+    ...(presetId !== undefined ? { requestedPresetId: presetId } : {}),
+    ...(preset ? { effectivePreset: cloneDto(preset) } : {}),
+    ...(workspaceRoot !== undefined ? { workspaceRoot } : {}),
+    workspaceTrusted,
+    externalInstructionsEnabled: true,
+    approvalMode,
+    localDate: "2026-12-14",
+    effectiveTools: [],
+    segments: [
+      { kind: "static", text: "核心行为与安全底线", estimatedTokens: 64, blockCount: 1 },
+      { kind: "session", text: preset ? `## Preset: ${preset.name} (${preset.id})` : "", estimatedTokens: preset ? 24 : 0, blockCount: preset ? 1 : 0 },
+      { kind: "dynamic", text: `日期：2026-12-14`, estimatedTokens: 16, blockCount: 1 },
+    ],
+    breakdown: { l0CoreTokens: 64, presetTokens: preset ? 24 : 0, profileTokens: 0, globalRulesTokens: 0, workspaceRulesTokens: 0, skillIndexTokens: 0, dynamicTailTokens: 16, totalTokens: preset ? 104 : 80 },
+    sources: [],
+    diagnostics: [],
+  });
 }
 
 export function handleResolveApproval(

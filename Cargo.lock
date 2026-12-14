@@ -39,6 +39,7 @@ dependencies = [
  "command-guard",
  "context-manager",
  "image",
+ "prompt-kit",
  "provider-anthropic",
  "provider-common",
  "provider-openai-chat",
