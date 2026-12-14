@@ -10,11 +10,15 @@ use crate::cache_key::{build_prompt_cache_key, normalize_workspace_identity, res
 use crate::discovery::{
     discover_global_rules, discover_presets, discover_profile, discover_workspace_rules,
 };
+use crate::skills::{
+    discover_skills, filter_authorized_skills, format_skill_index_block, format_skill_summary_line,
+};
 pub use crate::types::CompilePromptInput;
 use crate::types::{
     AssetSource, CompiledPrompt, EffectivePromptBreakdown, GLOBAL_RULES_BUDGET_BYTES,
     LoadedPromptSource, PresetSpec, PromptDiagnostic, PromptDiagnosticKind, PromptLayer,
-    RuleDocument, SINGLE_RULE_BUDGET_BYTES, WORKSPACE_RULES_BUDGET_BYTES,
+    RuleDocument, SINGLE_RULE_BUDGET_BYTES, SkillCompileOptions, SkillMissingToolsInfo, SkillSpec,
+    WORKSPACE_RULES_BUDGET_BYTES,
 };
 
 /// 三段式系统提示词与前缀缓存键编译器。
@@ -22,9 +26,25 @@ use crate::types::{
 pub struct PromptCompiler;
 
 impl PromptCompiler {
-    /// 同步执行 L0/L1/L2/L3 四层发现、预算裁决与三段 `SystemPrompt` 装配。
+    /// 同步执行 L0/L1/L2/L3 四层发现、预算裁决与三段 `SystemPrompt` 装配（兼容 P1 无技能上下文调用）。
     #[must_use]
     pub fn compile(input: &CompilePromptInput) -> CompiledPrompt {
+        Self::compile_internal(input, None)
+    }
+
+    /// 同步执行包含 Skill 发现、`requiredTools` / `allowedSkills` 过滤、L1 索引与 L3 显式点名提示的完整编译。
+    #[must_use]
+    pub fn compile_with_skills(
+        input: &CompilePromptInput,
+        skill_opts: &SkillCompileOptions,
+    ) -> CompiledPrompt {
+        Self::compile_internal(input, Some(skill_opts))
+    }
+
+    fn compile_internal(
+        input: &CompilePromptInput,
+        skill_opts: Option<&SkillCompileOptions>,
+    ) -> CompiledPrompt {
         let mut diagnostics = Vec::new();
         let mut sources = Vec::new();
         let mut session_blocks = Vec::new();
@@ -74,6 +94,24 @@ impl PromptCompiler {
             &mut diagnostics,
         );
 
+        let (skills, hidden_skills) = if let Some(opts) = skill_opts {
+            append_skill_index_block(
+                app_dir,
+                input.workspace_root.as_deref(),
+                input.workspace_trusted,
+                effective_preset
+                    .as_ref()
+                    .and_then(|preset| preset.allowed_skills.as_deref()),
+                &opts.available_tools,
+                &mut session_blocks,
+                &mut sources,
+                &mut breakdown,
+                &mut diagnostics,
+            )
+        } else {
+            (Vec::new(), Vec::new())
+        };
+
         if input.workspace_trusted && input.workspace_root.is_some() {
             let ws_report = discover_workspace_rules(
                 input.workspace_root.as_deref(),
@@ -97,11 +135,13 @@ impl PromptCompiler {
         let (normalized_workspace_root, workspace_cache_key) =
             normalize_workspace_identity(input.workspace_root.as_deref(), input.workspace_trusted);
         let local_date = resolve_safe_date(input.local_date.as_deref());
+        let authorized_explicit = collect_authorized_explicit_skills(skill_opts, &skills);
         let dynamic_block = build_dynamic_tail_block(
             &local_date,
             input.approval_mode,
             normalized_workspace_root.as_deref(),
             input.workspace_trusted,
+            &authorized_explicit,
         );
         breakdown.dynamic_tail_tokens = estimate_text_tokens(&dynamic_block);
 
@@ -126,6 +166,8 @@ impl PromptCompiler {
             sources,
             breakdown,
             diagnostics,
+            skills,
+            hidden_skills,
         }
     }
 }
@@ -249,19 +291,82 @@ fn push_budgeted_source(
     session_blocks.push(block);
 }
 
+#[allow(clippy::too_many_arguments)]
+fn append_skill_index_block(
+    app_dir: Option<&Path>,
+    workspace_root: Option<&Path>,
+    workspace_trusted: bool,
+    allowed_skills: Option<&[String]>,
+    available_tools: &[String],
+    session_blocks: &mut Vec<String>,
+    sources: &mut Vec<LoadedPromptSource>,
+    breakdown: &mut EffectivePromptBreakdown,
+    diagnostics: &mut Vec<PromptDiagnostic>,
+) -> (Vec<SkillSpec>, Vec<SkillMissingToolsInfo>) {
+    let report = discover_skills(app_dir, workspace_root, workspace_trusted);
+    diagnostics.extend(report.diagnostics);
+    let filtered = filter_authorized_skills(report.skills, allowed_skills, available_tools);
+    diagnostics.extend(filtered.diagnostics);
+
+    if let Some(block) = format_skill_index_block(&filtered.available) {
+        breakdown.skill_index_tokens = estimate_text_tokens(&block);
+        for skill in &filtered.available {
+            let line_bytes =
+                u64::try_from(format_skill_summary_line(skill).len()).unwrap_or(u64::MAX);
+            sources.push(LoadedPromptSource {
+                layer: PromptLayer::SkillIndexL1,
+                source: skill.source.clone(),
+                source_path: skill.source_path.clone(),
+                original_bytes: line_bytes,
+                kept_bytes: line_bytes,
+                truncated: false,
+            });
+        }
+        session_blocks.push(block);
+    }
+
+    (filtered.available, filtered.hidden_missing_tools)
+}
+
+fn collect_authorized_explicit_skills(
+    skill_opts: Option<&SkillCompileOptions>,
+    authorized: &[SkillSpec],
+) -> Vec<String> {
+    let Some(opts) = skill_opts else {
+        return Vec::new();
+    };
+    let mut out = Vec::new();
+    for raw in &opts.explicit_skills {
+        let trimmed = raw.trim();
+        if trimmed.is_empty() || out.iter().any(|existing| existing == trimmed) {
+            continue;
+        }
+        if authorized.iter().any(|skill| skill.id == trimmed) {
+            out.push(trimmed.to_owned());
+        }
+    }
+    out
+}
+
 fn build_dynamic_tail_block(
     local_date: &str,
     approval_mode: ApprovalMode,
     normalized_workspace_root: Option<&str>,
     workspace_trusted: bool,
+    explicit_skills: &[String],
 ) -> String {
     let workspace_line = match normalized_workspace_root {
         Some(root) if workspace_trusted => format!("{root} (trusted)"),
         Some(root) => format!("{root} (untrusted)"),
         None => "none".to_owned(),
     };
-    format!(
+    let mut tail = format!(
         "Runtime Context:\n- Date: {local_date}\n- Approval Mode: {}\n- Workspace: {workspace_line}",
         approval_mode.as_str()
-    )
+    );
+    if !explicit_skills.is_empty() {
+        tail.push_str("\n- Explicit Skills Requested: ");
+        tail.push_str(&explicit_skills.join(", "));
+    }
+    tail
 }

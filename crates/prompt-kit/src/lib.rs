@@ -19,6 +19,10 @@ pub mod discovery;
 pub mod frontmatter;
 pub mod fs_guard;
 pub mod presets;
+pub mod skill_hook;
+mod skill_manifest;
+pub mod skill_tools;
+pub mod skills;
 pub mod types;
 
 pub use budget::{
@@ -37,11 +41,21 @@ pub use frontmatter::{
     parse_markdown_frontmatter, parse_yaml_with_budget, serialize_yaml_string, split_frontmatter,
 };
 pub use fs_guard::read_bounded_utf8;
+pub use skill_hook::{SkillRuntimeBundle, SkillToolRestrictionHook};
+pub use skill_tools::{
+    ActiveSkillsTracker, LoadSkillTool, ReadSkillResourceTool, TOOL_LOAD_SKILL,
+    TOOL_READ_SKILL_RESOURCE,
+};
+pub use skills::{
+    discover_global_skills, discover_skills, discover_workspace_skills, filter_authorized_skills,
+    format_skill_index_block, is_windows_reserved_name, read_skill_instructions, validate_skill_id,
+};
 pub use types::{
     AssetSource, BUILTIN_CODE_ASSISTANT_ID, CompiledPrompt, EffectivePromptBreakdown,
-    GLOBAL_RULES_BUDGET_BYTES, LoadedPromptSource, MAX_ASSET_FILE_READ_BYTES, PresetSpec,
-    PromptCacheKey, PromptLayer, RuleDocument, SINGLE_RULE_BUDGET_BYTES,
-    WORKSPACE_RULES_BUDGET_BYTES,
+    FilteredSkills, GLOBAL_RULES_BUDGET_BYTES, LoadedPromptSource, MAX_ASSET_FILE_READ_BYTES,
+    PresetSpec, PromptCacheKey, PromptLayer, RuleDocument, SINGLE_RULE_BUDGET_BYTES,
+    SkillCompileOptions, SkillContextMode, SkillDiscoveryReport, SkillInvocationMode,
+    SkillMissingToolsInfo, SkillSpec, WORKSPACE_RULES_BUDGET_BYTES,
 };
 
 #[cfg(test)]
