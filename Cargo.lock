@@ -47,7 +47,6 @@ dependencies = [
  "runtime-config",
  "runtime-dto",
  "security-redact",
- "serde",
  "serde_json",
  "sha2 0.11.2",
  "terminal-pty",
@@ -102,7 +101,6 @@ version = "0.1.0"
 dependencies = [
  "agent-core",
  "command-guard",
- "serde",
  "serde_json",
  "tempfile",
  "workspace-sandbox",
@@ -737,9 +735,7 @@ version = "0.1.0"
 dependencies = [
  "agent-core",
  "futures-core",
- "serde",
  "serde_json",
- "toml",
 ]
 
 [[package]]
@@ -3552,7 +3548,6 @@ name = "provider-anthropic"
 version = "0.1.0"
 dependencies = [
  "agent-core",
- "bytes",
  "provider-common",
  "reqwest",
  "serde",
@@ -3580,7 +3575,6 @@ name = "provider-openai-chat"
 version = "0.1.0"
 dependencies = [
  "agent-core",
- "bytes",
  "provider-common",
  "reqwest",
  "serde",
@@ -3593,7 +3587,6 @@ name = "provider-openai-responses"
 version = "0.1.0"
 dependencies = [
  "agent-core",
- "bytes",
  "provider-common",
  "reqwest",
  "serde",
@@ -4094,7 +4087,6 @@ dependencies = [
 name = "security-redact"
 version = "0.1.0"
 dependencies = [
- "serde",
  "serde_json",
 ]
 
@@ -4504,7 +4496,6 @@ dependencies = [
  "agent-core",
  "rusqlite",
  "security-redact",
- "serde",
  "serde_json",
  "sha2 0.11.2",
  "tempfile",
@@ -5070,14 +5061,13 @@ dependencies = [
  "agent-core",
  "base64 0.23.1",
  "command-guard",
- "getrandom 0.2.17",
+ "getrandom 0.4.3",
  "nix 0.29.0",
  "portable-pty",
  "security-redact",
  "serde",
  "tempfile",
  "tokio",
- "toml",
  "vt100",
  "win32job",
  "windows-registry",
@@ -5319,7 +5309,6 @@ dependencies = [
  "command-guard",
  "futures-core",
  "nix 0.29.0",
- "serde",
  "serde_json",
  "tempfile",
  "terminal-pty",
