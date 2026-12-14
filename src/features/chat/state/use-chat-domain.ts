@@ -20,7 +20,7 @@ import type {
 } from "../ChatWorkspace";
 import { resolveComposerSubmission } from "../composer/slash-commands";
 import { createChatCoordinator } from "./chat-coordinator";
-import { resolvePresetDefaultEffort, resolvePresetDefaultModel } from "./preset-helpers";
+import { syncDraftPresetRuntime } from "./preset-helpers";
 import { useChatSessions } from "./use-chat-sessions";
 import { useChatStreamRunner } from "./use-chat-stream-runner";
 import { useSessionApprovalMode } from "./use-session-approval-mode";
@@ -69,13 +69,15 @@ export function useChatDomain({
   const [coordinator] = useState(createChatCoordinator);
   const manualModelOverrideRef = useRef(false);
   const manualEffortOverrideRef = useRef(false);
-  const appliedPresetRuntimeRef = useRef(false);
+  const presetFlowRef = useRef({
+    model: false,
+    effort: false,
+    coldStartSettled: false,
+    deferredAfterReady: false,
+  });
   const presetSuggestSeqRef = useRef(0);
   const runtimeStatusRef = useRef(runtimeStatus);
-
-  useEffect(() => {
-    runtimeStatusRef.current = runtimeStatus;
-  }, [runtimeStatus]);
+  const coldStartResolvingRef = useRef(false);
 
   const approvals = useSessionApprovals(isDesktop, onWorkspaceTrustGranted);
   const chatSessions = useChatSessions({
@@ -85,7 +87,12 @@ export function useChatDomain({
     clearSessionApprovals: approvals.clearSessionApprovals,
   });
 
-  const { applyWorkspacePersisted, refreshSessionContextStatus } = chatSessions;
+  useEffect(() => {
+    runtimeStatusRef.current = runtimeStatus;
+    coldStartResolvingRef.current = chatSessions.isColdStartSessionResolving;
+  }, [chatSessions.isColdStartSessionResolving, runtimeStatus]);
+
+  const { applyWorkspacePersisted, applyPresetPersisted, refreshSessionContextStatus } = chatSessions;
 
   const handleWorkspacePersisted = useCallback(
     (updated: SessionSummaryDto) => {
@@ -93,6 +100,14 @@ export function useChatDomain({
       refreshSessionContextStatus(updated.id);
     },
     [applyWorkspacePersisted, refreshSessionContextStatus],
+  );
+
+  const handlePresetPersisted = useCallback(
+    (updated: SessionSummaryDto) => {
+      applyPresetPersisted(updated);
+      refreshSessionContextStatus(updated.id);
+    },
+    [applyPresetPersisted, refreshSessionContextStatus],
   );
 
   const workspace = useSessionWorkspace({
@@ -118,62 +133,52 @@ export function useChatDomain({
   const { applySuggestedNewMode } = approvalMode;
 
   const applyDraftPresetDefaults = useCallback(
-    (selectedPreset: PresetSummaryDto | null, reason: "init" | "user_select") => {
+    (
+      selectedPreset: PresetSummaryDto | null,
+      reason: "init" | "user_select",
+      statusOverride?: RuntimeStatusDto,
+    ) => {
       applySuggestedNewMode(selectedPreset?.defaultApprovalMode ?? null);
 
-      const statusSnapshot = runtimeStatusRef.current;
-      const modelTarget = !manualModelOverrideRef.current
-        ? resolvePresetDefaultModel(statusSnapshot, selectedPreset?.defaultModel)
-        : null;
-      const effortTarget = !manualEffortOverrideRef.current
-        ? resolvePresetDefaultEffort(statusSnapshot, selectedPreset?.defaultReasoningEffort)
-        : ({ apply: false } as const);
+      if (statusOverride) {
+        runtimeStatusRef.current = statusOverride;
+      }
 
-      if (modelTarget === null && !effortTarget.apply) {
-        if (
-          reason === "user_select" &&
-          appliedPresetRuntimeRef.current &&
-          !manualModelOverrideRef.current &&
-          !manualEffortOverrideRef.current &&
-          onRestoreChatDefaults
-        ) {
-          appliedPresetRuntimeRef.current = false;
-          presetSuggestSeqRef.current += 1;
-          void onRestoreChatDefaults().catch(() => undefined);
-        }
+      if (reason === "init" && (coldStartResolvingRef.current || !runtimeStatusRef.current)) {
+        presetFlowRef.current.deferredAfterReady = true;
         return;
       }
 
+      if (reason === "user_select") {
+        presetFlowRef.current.coldStartSettled = true;
+      }
+
+      if (!runtimeStatusRef.current) {
+        presetFlowRef.current.deferredAfterReady = true;
+        return;
+      }
+
+      presetFlowRef.current.coldStartSettled = true;
+      presetFlowRef.current.deferredAfterReady = false;
       const seq = ++presetSuggestSeqRef.current;
-      appliedPresetRuntimeRef.current = true;
-      void (async () => {
-        try {
-          if (modelTarget !== null && onApplyPresetModel) {
-            const latest = runtimeStatusRef.current;
-            if (
-              latest?.activeProfileId !== modelTarget.profileId ||
-              latest?.activeModel !== modelTarget.model
-            ) {
-              await onApplyPresetModel(modelTarget.profileId, modelTarget.model);
-            }
-          }
-          if (
-            presetSuggestSeqRef.current !== seq ||
-            coordinator.getActiveSessionId() !== null ||
-            coordinator.isCurrentViewRunning()
-          ) {
-            return;
-          }
-          if (effortTarget.apply && onApplyPresetReasoningEffort) {
-            const latest = runtimeStatusRef.current;
-            if (latest?.reasoningEffort !== effortTarget.effort) {
-              await onApplyPresetReasoningEffort(effortTarget.effort);
-            }
-          }
-        } catch {
-          // 预设建议模型/思考回显失败时保持当前可用选型，不阻断预设切换。
-        }
-      })();
+      void syncDraftPresetRuntime({
+        selectedPreset,
+        reason,
+        seq,
+        getSeq: () => presetSuggestSeqRef.current,
+        isDraftStillEligible: () =>
+          coordinator.getActiveSessionId() === null && !coordinator.isCurrentViewRunning(),
+        getLatestStatus: () => runtimeStatusRef.current,
+        setLatestStatus: (next) => {
+          runtimeStatusRef.current = next;
+        },
+        isManualModelOverridden: () => manualModelOverrideRef.current,
+        isManualEffortOverridden: () => manualEffortOverrideRef.current,
+        appliedFlags: presetFlowRef.current,
+        onApplyPresetModel,
+        onApplyPresetReasoningEffort,
+        onRestoreChatDefaults,
+      });
     },
     [
       applySuggestedNewMode,
@@ -189,9 +194,63 @@ export function useChatDomain({
     sessions: chatSessions.sessions,
     activeSessionId: chatSessions.activeSessionId,
     coord: coordinator,
-    onPresetPersisted: chatSessions.applyPresetPersisted,
+    onPresetPersisted: handlePresetPersisted,
     onApplyDraftPresetDefaults: applyDraftPresetDefaults,
   });
+
+  const {
+    presets: availablePresets,
+    presetsLoading,
+    defaultPresetId,
+    presetId: activePresetId,
+    hasExplicitNewPreset,
+    resetPendingPreset,
+  } = preset;
+
+  useEffect(() => {
+    if (!isDesktop) return;
+    if (chatSessions.activeSessionId !== null) {
+      presetFlowRef.current.coldStartSettled = true;
+      presetFlowRef.current.deferredAfterReady = false;
+      return;
+    }
+    if (chatSessions.isColdStartSessionResolving || presetsLoading || !runtimeStatus) {
+      return;
+    }
+    if (presetFlowRef.current.coldStartSettled && !presetFlowRef.current.deferredAfterReady) {
+      return;
+    }
+
+    presetFlowRef.current.coldStartSettled = true;
+    presetFlowRef.current.deferredAfterReady = false;
+    if (coordinator.getActiveSessionId() !== null || coordinator.isCurrentViewRunning()) {
+      return;
+    }
+
+    const explicit = hasExplicitNewPreset();
+    const matched =
+      activePresetId !== null
+        ? (availablePresets.find((item) => item.id === activePresetId) ?? null)
+        : null;
+    if (!explicit) {
+      if (matched) {
+        applyDraftPresetDefaults(matched, "init", runtimeStatus);
+      }
+      return;
+    }
+    applyDraftPresetDefaults(matched, "user_select", runtimeStatus);
+  }, [
+    activePresetId,
+    applyDraftPresetDefaults,
+    availablePresets,
+    chatSessions.activeSessionId,
+    chatSessions.isColdStartSessionResolving,
+    coordinator,
+    hasExplicitNewPreset,
+    isDesktop,
+    presetsLoading,
+    runtimeStatus,
+  ]);
 
   const rewind = useSessionRewind({
     isDesktop,
@@ -210,13 +269,12 @@ export function useChatDomain({
     isAtBottom,
   } = useStickToBottom(sessionKey);
 
-  const { resetPendingPreset } = preset;
-
   const handleResetPendingPresetOnRun = useCallback(() => {
     presetSuggestSeqRef.current += 1;
     manualModelOverrideRef.current = false;
     manualEffortOverrideRef.current = false;
-    appliedPresetRuntimeRef.current = false;
+    presetFlowRef.current.model = false;
+    presetFlowRef.current.effort = false;
     resetPendingPreset();
   }, [resetPendingPreset]);
 
@@ -236,6 +294,7 @@ export function useChatDomain({
     getPendingNewApprovalMode: approvalMode.getPendingNewApprovalMode,
     resetPendingApprovalMode: approvalMode.resetPendingApprovalMode,
     isPresetSaving: preset.isPresetSaving,
+    hasExplicitNewPreset,
     getPendingNewPresetId: preset.getPendingNewPresetId,
     resetPendingPreset: handleResetPendingPresetOnRun,
     pinChatToBottom: pinToBottom,
@@ -278,34 +337,52 @@ export function useChatDomain({
       ? compaction.newSessionNotice
       : chatSessions.currentCompactionNotice;
 
-  function startNewSession() {
+  function resetDraftPresetAndPendingStates() {
     presetSuggestSeqRef.current += 1;
     manualModelOverrideRef.current = false;
     manualEffortOverrideRef.current = false;
-    appliedPresetRuntimeRef.current = false;
-    rewind.resetForSessionChange();
-    compaction.dismissNewSessionNotice();
-    chatSessions.startNewSession();
+    presetFlowRef.current.model = false;
+    presetFlowRef.current.effort = false;
+    presetFlowRef.current.coldStartSettled = true;
+    presetFlowRef.current.deferredAfterReady = false;
     workspace.resetPendingWorkspace();
     approvalMode.resetPendingApprovalMode();
-    preset.resetPendingPreset();
-    if (preset.defaultPresetId !== null) {
-      const matched = preset.presets.find((item) => item.id === preset.defaultPresetId) ?? null;
-      approvalMode.applySuggestedNewMode(matched?.defaultApprovalMode ?? null);
-    }
+    resetPendingPreset();
   }
 
-  function reapplyDefaultPresetRuntimeDefaults() {
-    if (coordinator.getActiveSessionId() !== null || coordinator.isCurrentViewRunning()) return;
-    if (preset.defaultPresetId === null) return;
-    const matched = preset.presets.find((item) => item.id === preset.defaultPresetId) ?? null;
+  function startNewSession(): number {
+    rewind.resetForSessionChange();
+    compaction.dismissNewSessionNotice();
+    const nextViewId = chatSessions.startNewSession();
+    resetDraftPresetAndPendingStates();
+    if (defaultPresetId !== null) {
+      const matched = availablePresets.find((item) => item.id === defaultPresetId) ?? null;
+      approvalMode.applySuggestedNewMode(matched?.defaultApprovalMode ?? null);
+    }
+    return nextViewId;
+  }
+
+  function reapplyDefaultPresetRuntimeDefaults(
+    expectedViewId?: number,
+    restoredStatus?: RuntimeStatusDto,
+  ) {
+    const sendTarget = coordinator.getSendTarget();
+    if (sendTarget.sessionIdForRequest !== null || coordinator.isCurrentViewRunning()) return;
+    if (expectedViewId !== undefined && sendTarget.capturedNewViewId !== expectedViewId) return;
+    if (hasExplicitNewPreset() || manualModelOverrideRef.current || manualEffortOverrideRef.current) {
+      return;
+    }
+    if (defaultPresetId === null) return;
+    const matched = availablePresets.find((item) => item.id === defaultPresetId) ?? null;
     if (matched) {
-      applyDraftPresetDefaults(matched, "init");
+      applyDraftPresetDefaults(matched, "init", restoredStatus);
     }
   }
 
   function selectSession(sessionId: string) {
     presetSuggestSeqRef.current += 1;
+    presetFlowRef.current.coldStartSettled = true;
+    presetFlowRef.current.deferredAfterReady = false;
     rewind.resetForSessionChange();
     compaction.dismissNewSessionNotice();
     workspace.dismissTrustPrompt();
@@ -322,13 +399,13 @@ export function useChatDomain({
     }
     const result = await chatSessions.deleteSessionById(sessionId);
     if (result.clearedActive) {
-      presetSuggestSeqRef.current += 1;
-      manualModelOverrideRef.current = false;
-      manualEffortOverrideRef.current = false;
-      appliedPresetRuntimeRef.current = false;
-      workspace.resetPendingWorkspace();
-      approvalMode.resetPendingApprovalMode();
-      preset.resetPendingPreset();
+      resetDraftPresetAndPendingStates();
+      if (defaultPresetId !== null) {
+        const matched = availablePresets.find((item) => item.id === defaultPresetId) ?? null;
+        if (matched) {
+          applyDraftPresetDefaults(matched, "init");
+        }
+      }
     }
     return result.deleted;
   }

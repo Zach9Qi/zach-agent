@@ -41,4 +41,4 @@ task: T-154
 
 ## 待澄清
 
-- 无。
+- 后端 Follow-up IPC：前端已区分「未修改新会话（省略 `presetId`）」与「显式切回通用（传 `presetId: null`）」，因当前后端 `SendMessageInput.preset_id`（`crates/runtime-dto/src/session.rs` 的 `Option<String>`）反序列化无法区分未传与显式 `null`（本纯 UI 工作区禁改 `crates/`），需独立小范围 IPC PR 补齐（含 `crates/agent-runtime/tests/prompt_wiring.rs` 用例）以在全局 `defaultPresetId` 非空时支持新建会话首轮显式切回通用。

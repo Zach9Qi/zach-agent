@@ -4,6 +4,9 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 
 import type { PresetSummaryDto } from "@/types/ipc-prompts";
 
+import { ChatWorkspace } from "../ChatWorkspace";
+import { readyStatus } from "../tests/chat-workspace-fixtures.test.helper";
+import { EMPTY_COMPOSER_DRAFT } from "./slash-commands";
 import { PresetSwitcher } from "./PresetSwitcher";
 
 afterEach(cleanup);
@@ -188,5 +191,51 @@ describe("PresetSwitcher 输入舱预设胶囊与浮层", () => {
     expect(screen.getByRole("status")).toHaveTextContent(
       "当前为浏览器预览模式，切换角色预设仅在桌面应用中可用。",
     );
+  });
+
+  it("经 ChatWorkspace -> ChatComposer 透传 onOpenPromptSettings 并在流式运行态锁死胶囊按钮", async () => {
+    const user = userEvent.setup({ delay: null });
+    const onOpenPromptSettings = vi.fn();
+    const baseProps = {
+      sessionKey: "sess-ws",
+      isDesktop: true,
+      onOpenSettings: vi.fn(),
+      onOpenPromptSettings,
+      runtime: { status: readyStatus, loading: false, error: null },
+      preset: {
+        presetId: "code-assistant",
+        presets: PRESETS,
+        loading: false,
+        presetsError: null,
+        saving: false,
+        error: null,
+        onSelect: vi.fn().mockResolvedValue(true),
+        onClearError: vi.fn(),
+      },
+    };
+    const conversationBase = {
+      sessionId: "sess-ws",
+      messages: [],
+      draft: EMPTY_COMPOSER_DRAFT,
+      error: null,
+      onDraftChange: vi.fn(),
+      onSend: vi.fn(),
+      onStop: vi.fn(),
+    };
+
+    const { rerender } = render(
+      <ChatWorkspace {...baseProps} conversation={{ ...conversationBase, isStreaming: false }} />,
+    );
+
+    const trigger = screen.getByRole("button", { name: "角色预设：编程助手" });
+    expect(trigger).toBeEnabled();
+    await user.click(trigger);
+    await user.click(screen.getByRole("button", { name: "管理指令与预设" }));
+    expect(onOpenPromptSettings).toHaveBeenCalledTimes(1);
+
+    rerender(
+      <ChatWorkspace {...baseProps} conversation={{ ...conversationBase, isStreaming: true }} />,
+    );
+    expect(screen.getByRole("button", { name: "角色预设：编程助手" })).toBeDisabled();
   });
 });

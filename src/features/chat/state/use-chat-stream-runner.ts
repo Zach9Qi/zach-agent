@@ -46,6 +46,7 @@ export interface UseChatStreamRunnerOptions {
   getPendingNewApprovalMode?: () => ApprovalMode | null;
   resetPendingApprovalMode?: () => void;
   isPresetSaving?: () => boolean;
+  hasExplicitNewPreset?: () => boolean;
   getPendingNewPresetId?: () => string | null;
   resetPendingPreset?: () => void;
   pinChatToBottom: () => void;
@@ -306,6 +307,7 @@ export function useChatStreamRunner({
   getPendingNewApprovalMode,
   resetPendingApprovalMode,
   isPresetSaving,
+  hasExplicitNewPreset,
   getPendingNewPresetId,
   resetPendingPreset,
   pinChatToBottom,
@@ -392,6 +394,8 @@ export function useChatStreamRunner({
       sessionIdForRequest === null ? (getPendingNewApprovalMode?.() ?? null) : null;
     const presetIdForNewSession =
       sessionIdForRequest === null ? (getPendingNewPresetId?.() ?? null) : null;
+    const hasExplicitPresetForNewSession =
+      sessionIdForRequest === null ? (hasExplicitNewPreset?.() ?? false) : false;
 
     // 用户此前即便在翻看历史，发送后也回到底部并恢复跟随，看到自己的消息与本轮回复。
     pinChatToBottom();
@@ -477,7 +481,8 @@ export function useChatStreamRunner({
         ...(sessionIdForRequest === null && approvalModeForNewSession !== null
           ? { approvalMode: approvalModeForNewSession }
           : {}),
-        ...(sessionIdForRequest === null && presetIdForNewSession !== null
+        ...(sessionIdForRequest === null &&
+        (presetIdForNewSession !== null || hasExplicitPresetForNewSession)
           ? { presetId: presetIdForNewSession }
           : {}),
         ...(pendingAttachments.length > 0

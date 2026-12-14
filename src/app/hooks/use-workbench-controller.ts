@@ -122,11 +122,13 @@ export function useWorkbenchController(
   }
 
   function handleNewSession() {
-    chat.startNewSession();
+    const targetViewId = chat.startNewSession();
     setView("chat");
     void runtime
       .applyChatDefaults()
-      .then(() => chat.reapplyDefaultPresetRuntimeDefaults())
+      .then((restoredStatus) =>
+        chat.reapplyDefaultPresetRuntimeDefaults(targetViewId, restoredStatus),
+      )
       .catch(() => undefined);
   }
 

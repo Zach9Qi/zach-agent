@@ -1,6 +1,6 @@
 import { profileAvailableModels } from "@/shared/provider-models";
 import type { ApprovalMode } from "@/types/ipc-common";
-import type { GetEffectivePromptPreviewInput } from "@/types/ipc-prompts";
+import type { GetEffectivePromptPreviewInput, PresetSummaryDto } from "@/types/ipc-prompts";
 import type { ReasoningEffort, RuntimeStatusDto } from "@/types/ipc-provider";
 
 export interface ResolvedModelTarget {
@@ -106,4 +106,132 @@ export function buildEffectivePromptPreviewInput(
     input.approvalMode = target.approvalMode;
   }
   return input;
+}
+
+export interface PresetAppliedRuntimeFlags {
+  model: boolean;
+  effort: boolean;
+}
+
+export interface SyncDraftPresetRuntimeParams {
+  selectedPreset: PresetSummaryDto | null;
+  reason: "init" | "user_select";
+  seq: number;
+  getSeq: () => number;
+  isDraftStillEligible: () => boolean;
+  getLatestStatus: () => RuntimeStatusDto | null | undefined;
+  setLatestStatus: (next: RuntimeStatusDto) => void;
+  isManualModelOverridden: () => boolean;
+  isManualEffortOverridden: () => boolean;
+  appliedFlags: PresetAppliedRuntimeFlags;
+  onApplyPresetModel?: ((profileId: string, model: string) => Promise<void>) | undefined;
+  onApplyPresetReasoningEffort?: ((effort: ReasoningEffort | null) => Promise<void>) | undefined;
+  onRestoreChatDefaults?: (() => Promise<RuntimeStatusDto | undefined>) | undefined;
+}
+
+/**
+ * 同步空白草稿预设声明的推荐模型与思考强度：
+ * 若从曾写入运行态的预设切换到未覆盖某一项的新预设/通用（且该项未被手动覆盖），
+ * 先恢复全局默认基线并保留另一轴的手动选择，再按顺序叠加目标预设声明项。
+ */
+export async function syncDraftPresetRuntime({
+  selectedPreset,
+  reason,
+  seq,
+  getSeq,
+  isDraftStillEligible,
+  getLatestStatus,
+  setLatestStatus,
+  isManualModelOverridden,
+  isManualEffortOverridden,
+  appliedFlags,
+  onApplyPresetModel,
+  onApplyPresetReasoningEffort,
+  onRestoreChatDefaults,
+}: SyncDraftPresetRuntimeParams): Promise<void> {
+  const statusSnapshot = getLatestStatus();
+  if (!statusSnapshot || !isDraftStillEligible()) return;
+
+  const manualModel = isManualModelOverridden();
+  const manualEffort = isManualEffortOverridden();
+  const modelTarget = !manualModel
+    ? resolvePresetDefaultModel(statusSnapshot, selectedPreset?.defaultModel)
+    : null;
+  const effortTarget = !manualEffort
+    ? resolvePresetDefaultEffort(statusSnapshot, selectedPreset?.defaultReasoningEffort)
+    : ({ apply: false } as const);
+
+  const needsModelRestore =
+    reason === "user_select" && appliedFlags.model && modelTarget === null && !manualModel;
+  const needsEffortRestore =
+    reason === "user_select" && appliedFlags.effort && !effortTarget.apply && !manualEffort;
+  const shouldRestore = (needsModelRestore || needsEffortRestore) && Boolean(onRestoreChatDefaults);
+
+  if (modelTarget === null && !effortTarget.apply && !shouldRestore) {
+    return;
+  }
+
+  const isStale = () => getSeq() !== seq || !isDraftStillEligible();
+
+  try {
+    if (shouldRestore && onRestoreChatDefaults) {
+      const preservedManualModel =
+        manualModel && statusSnapshot.activeProfileId && statusSnapshot.activeModel
+          ? { profileId: statusSnapshot.activeProfileId, model: statusSnapshot.activeModel }
+          : null;
+      const preservedManualEffort = manualEffort
+        ? (statusSnapshot.reasoningEffort ?? null)
+        : undefined;
+
+      const restored = await onRestoreChatDefaults();
+      if (restored) {
+        setLatestStatus(restored);
+      }
+      appliedFlags.model = false;
+      appliedFlags.effort = false;
+      if (isStale()) return;
+
+      const afterRestore = restored ?? getLatestStatus();
+      if (
+        preservedManualModel &&
+        onApplyPresetModel &&
+        (afterRestore?.activeProfileId !== preservedManualModel.profileId ||
+          afterRestore?.activeModel !== preservedManualModel.model)
+      ) {
+        await onApplyPresetModel(preservedManualModel.profileId, preservedManualModel.model);
+        if (isStale()) return;
+      }
+
+      if (
+        preservedManualEffort !== undefined &&
+        onApplyPresetReasoningEffort &&
+        ((restored ?? getLatestStatus())?.reasoningEffort ?? null) !== preservedManualEffort
+      ) {
+        await onApplyPresetReasoningEffort(preservedManualEffort);
+        if (isStale()) return;
+      }
+    }
+
+    if (modelTarget !== null && onApplyPresetModel && !isManualModelOverridden()) {
+      const latest = getLatestStatus();
+      if (
+        latest?.activeProfileId !== modelTarget.profileId ||
+        latest?.activeModel !== modelTarget.model
+      ) {
+        await onApplyPresetModel(modelTarget.profileId, modelTarget.model);
+        appliedFlags.model = true;
+      }
+      if (isStale()) return;
+    }
+
+    if (effortTarget.apply && onApplyPresetReasoningEffort && !isManualEffortOverridden()) {
+      const latest = getLatestStatus();
+      if ((latest?.reasoningEffort ?? null) !== effortTarget.effort) {
+        await onApplyPresetReasoningEffort(effortTarget.effort);
+        appliedFlags.effort = true;
+      }
+    }
+  } catch {
+    // 预设建议模型/思考回显失败时保持当前可用选型，不阻断预设切换。
+  }
 }

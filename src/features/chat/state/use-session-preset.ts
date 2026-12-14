@@ -124,6 +124,8 @@ export function useSessionPreset({
 
   const isPresetSaving = useCallback(() => savingRef.current, []);
 
+  const hasExplicitNewPreset = useCallback(() => pendingNewPresetRef.current !== null, []);
+
   const getPendingNewPresetId = useCallback(
     (): string | null =>
       pendingNewPresetRef.current !== null
@@ -214,6 +216,7 @@ export function useSessionPreset({
     onClearError: clearPresetError,
     refreshPresets,
     isPresetSaving,
+    hasExplicitNewPreset,
     getPendingNewPresetId,
     resetPendingPreset,
   };

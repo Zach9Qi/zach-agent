@@ -1,11 +1,13 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 
+import type { PresetSummaryDto } from "@/types/ipc-prompts";
 import type { RuntimeStatusDto } from "@/types/ipc-provider";
 
 import {
   buildEffectivePromptPreviewInput,
   resolvePresetDefaultEffort,
   resolvePresetDefaultModel,
+  syncDraftPresetRuntime,
 } from "./preset-helpers";
 
 function makeRuntimeStatus(overrides?: Partial<RuntimeStatusDto>): RuntimeStatusDto {
@@ -139,5 +141,84 @@ describe("preset-helpers 纯函数解析", () => {
       workspaceRoot: "C:/repo",
       approvalMode: "read_only",
     });
+  });
+
+  it("syncDraftPresetRuntime 在双推荐预设切至单推荐预设时先还原全局基线再叠加，并保留另一轴手动选择", async () => {
+    let status = makeRuntimeStatus({
+      activeProfileId: "ant-configured",
+      activeModel: "claude-opus-4-1",
+      reasoningEffort: "high",
+    });
+    const flags = { model: true, effort: true };
+    const onRestoreChatDefaults = vi.fn(async () => {
+      status = makeRuntimeStatus({
+        activeProfileId: "openai-main",
+        activeModel: "gpt-5.4",
+        reasoningEffort: "medium",
+      });
+      return status;
+    });
+    const onApplyPresetModel = vi.fn(async (profileId: string, model: string) => {
+      status = { ...status, activeProfileId: profileId, activeModel: model };
+    });
+    const onApplyPresetReasoningEffort = vi.fn(async (effort: RuntimeStatusDto["reasoningEffort"]) => {
+      status = { ...status, reasoningEffort: effort };
+    });
+
+    const presetB: PresetSummaryDto = {
+      id: "effort-only",
+      name: "仅思考预设",
+      description: "仅声明思考强度",
+      scope: "global",
+      readonly: false,
+      defaultReasoningEffort: "low",
+    };
+
+    await syncDraftPresetRuntime({
+      selectedPreset: presetB,
+      reason: "user_select",
+      seq: 1,
+      getSeq: () => 1,
+      isDraftStillEligible: () => true,
+      getLatestStatus: () => status,
+      setLatestStatus: (next) => {
+        status = next;
+      },
+      isManualModelOverridden: () => false,
+      isManualEffortOverridden: () => false,
+      appliedFlags: flags,
+      onApplyPresetModel,
+      onApplyPresetReasoningEffort,
+      onRestoreChatDefaults,
+    });
+
+    expect(onRestoreChatDefaults).toHaveBeenCalledTimes(1);
+    expect(onApplyPresetModel).not.toHaveBeenCalled();
+    expect(onApplyPresetReasoningEffort).toHaveBeenCalledWith("low");
+    expect(status.activeModel).toBe("gpt-5.4");
+    expect(status.reasoningEffort).toBe("low");
+    expect(flags).toEqual({ model: false, effort: true });
+
+    // 手动锁定 effort="max" 后切回「通用」触发还原 model，且保住手动 effort="max"
+    flags.model = true;
+    status = { ...status, activeProfileId: "ant-configured", activeModel: "claude-opus-4-1", reasoningEffort: "high" };
+    await syncDraftPresetRuntime({
+      selectedPreset: null,
+      reason: "user_select",
+      seq: 2,
+      getSeq: () => 2,
+      isDraftStillEligible: () => true,
+      getLatestStatus: () => status,
+      setLatestStatus: (next) => {
+        status = next;
+      },
+      isManualModelOverridden: () => false,
+      isManualEffortOverridden: () => true,
+      appliedFlags: flags,
+      onApplyPresetModel,
+      onApplyPresetReasoningEffort,
+      onRestoreChatDefaults,
+    });
+    expect(onApplyPresetReasoningEffort).toHaveBeenLastCalledWith("high");
   });
 });
