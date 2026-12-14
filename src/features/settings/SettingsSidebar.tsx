@@ -1,4 +1,5 @@
 import Blocks from "~icons/lucide/blocks";
+import FileText from "~icons/lucide/file-text";
 import Info from "~icons/lucide/info";
 import Shield from "~icons/lucide/shield";
 import SlidersHorizontal from "~icons/lucide/sliders-horizontal";
@@ -18,6 +19,8 @@ export function SettingsTabIcon({ tabId, active = false }: { tabId: SettingsTabI
       return <SlidersHorizontal {...iconProps} />;
     case "providers":
       return <Blocks {...iconProps} />;
+    case "prompts":
+      return <FileText {...iconProps} />;
     case "security":
       return <Shield {...iconProps} />;
     case "about":
@@ -46,6 +49,7 @@ export function SettingsSidebar({
   const tabRefs = useRef<Record<SettingsTabId, HTMLButtonElement | null>>({
     general: null,
     providers: null,
+    prompts: null,
     security: null,
     about: null,
   });

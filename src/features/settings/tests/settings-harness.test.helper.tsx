@@ -27,6 +27,7 @@ import type {
 import type { TerminalShellPreference, TerminalShellsDto } from "@/types/ipc-terminal";
 
 import type { RefreshProviderModelsOutcome } from "../provider-profile-draft";
+import type { PromptAssetsController } from "../prompts/use-prompt-assets";
 import { SettingsView, type SettingsTabId, type SettingsViewProps } from "../SettingsView";
 
 export const UNIVERSAL_EFFORTS: ReasoningEffort[] = ["low", "medium", "high", "xhigh", "max"];
@@ -231,6 +232,7 @@ export interface RenderSettingsOverrides {
   onTabChange?: (tab: SettingsTabId) => void;
   onBack?: () => void;
   renderTopBar?: (leadingAction: ReactNode) => ReactNode;
+  prompts?: PromptAssetsController;
   runtimeStatus?: RuntimeStatusDto | null;
   runtimeLoading?: boolean;
   runtimeError?: IpcError | null;
@@ -492,6 +494,7 @@ export function buildSettingsProps(overrides?: RenderSettingsOverrides): {
       onSetDefaultModelPolicy,
       onSetDefaultReasoningEffort,
     },
+    ...(overrides?.prompts !== undefined ? { prompts: overrides.prompts } : {}),
     security: {
       policy: initialPolicy,
       loading: overrides?.securityPolicyLoading ?? false,

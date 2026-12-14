@@ -4,6 +4,7 @@ import { vi } from "vitest";
 import type { ApprovalDecision, IpcError } from "@/types/ipc-common";
 import type { ReasoningEffort, RuntimeStatusDto } from "@/types/ipc-provider";
 import type { ApprovalCardItem, ChatMessage } from "@/types/ui-chat";
+import type { SettingsTabId } from "@/types/ui-navigation";
 
 import { ChatWorkspace } from "../ChatWorkspace";
 import { plainDraft, type ComposerDraft } from "../composer/slash-commands";
@@ -76,7 +77,7 @@ export function renderWorkspace(overrides?: {
   onDraftChange?: (value: ComposerDraft) => void;
   onSend?: () => void;
   onStop?: () => void;
-  onOpenSettings?: (tab?: "general" | "providers" | "security" | "about") => void;
+  onOpenSettings?: (tab?: SettingsTabId) => void;
   onSelectActiveModel?: (profileId: string, model: string) => Promise<void>;
   onSetReasoningEffort?: (effort: ReasoningEffort | null) => Promise<void>;
   onSetModelFavorite?: (profileId: string, model: string, favorite: boolean) => Promise<void>;

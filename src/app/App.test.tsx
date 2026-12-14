@@ -252,4 +252,37 @@ describe("App 桌面工作台：窗口壳层与冷启动降级", () => {
     await screen.findByText("旧提问二");
     expect(screen.getByRole("alert")).toHaveTextContent("工作区路径不可用：目录已删除");
   });
+
+  it("输入舱预设胶囊齿轮直达设置「指令与技能」，新建预设后返回对话即时同步切换列表", async () => {
+    const user = userEvent.setup({ delay: null });
+    setupDesktopMock();
+    render(<App />);
+
+    const presetTrigger = await screen.findByRole("button", { name: /^角色预设：/ });
+    await user.click(presetTrigger);
+
+    const settingsShortcut = screen.getByRole("button", { name: "管理指令与预设" });
+    await user.click(settingsShortcut);
+
+    expect(screen.getByRole("tab", { name: "指令与技能" })).toHaveAttribute("aria-selected", "true");
+    expect(await screen.findByText("内置只读")).toBeVisible();
+
+    await user.click(screen.getByRole("button", { name: "新建预设" }));
+    const createDialog = screen.getByRole("dialog", { name: "新建角色预设" });
+    await pasteInto(within(createDialog).getByLabelText("预设名称"), "架构顾问", user);
+    await pasteInto(within(createDialog).getByLabelText("简要说明"), "系统设计与边界拆解", user);
+    await pasteInto(
+      within(createDialog).getByLabelText("角色提示词正文（Markdown）"),
+      "Focus on boundaries.",
+      user,
+    );
+    await user.click(within(createDialog).getByRole("button", { name: "创建预设" }));
+
+    expect(await screen.findByText("架构顾问")).toBeVisible();
+
+    await user.click(screen.getByRole("button", { name: "返回对话" }));
+    const refreshedTrigger = await screen.findByRole("button", { name: /^角色预设：/ });
+    await user.click(refreshedTrigger);
+    expect(screen.getByRole("radio", { name: /架构顾问/ })).toBeVisible();
+  });
 });

@@ -6,11 +6,7 @@
   "dead_exports": [
     "src/services/chat.ts#copyImage",
     "src/services/chat.ts#saveImage",
-    "src/services/prompts.ts#deletePromptAsset",
-    "src/services/prompts.ts#importSkillDirectory",
-    "src/services/prompts.ts#openPromptAssetsDir",
-    "src/services/prompts.ts#savePromptAsset",
-    "src/services/prompts.ts#updatePromptSettings"
+    "src/services/prompts.ts#importSkillDirectory"
   ],
   "dead_reexports": {},
   "unused_css_tokens": [],

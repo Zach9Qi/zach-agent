@@ -71,6 +71,7 @@ function WorkbenchShell() {
     windowMaximized,
     rightPane,
     terminals,
+    prompts,
     runtime,
     chat,
     setSettingsTab,
@@ -205,6 +206,7 @@ function WorkbenchShell() {
                     isDesktop={isDesktop}
                     active={!isSettings}
                     onOpenSettings={openSettings}
+                    onOpenPromptSettings={() => openSettings("prompts")}
                     runtime={{
                       ...runtime.chatRuntime,
                       onSelectModel: handleSelectModelWithContextRefresh,
@@ -279,6 +281,7 @@ function WorkbenchShell() {
               onThemeChange: handleThemeChange,
             }}
             runtime={runtime.settingsRuntime}
+            prompts={prompts}
             security={runtime.settingsSecurity}
             terminal={runtime.settingsTerminal}
             aboutSlot={

@@ -1,6 +1,11 @@
 import { matchesQuery, tokenizeQuery } from "@/lib/search-query";
 import { formatContentTrustLabel } from "@/shared/workspace-trust";
 import type { SecurityPolicyDto, WorkspaceTrustEntryDto } from "@/types/ipc-policy";
+import type {
+  PresetAssetDto,
+  PromptAssetsSnapshotDto,
+  RuleSummaryDto,
+} from "@/types/ipc-prompts";
 import type { ProviderProfileDto } from "@/types/ipc-provider";
 import type { SettingsTabId } from "@/types/ui-navigation";
 
@@ -16,6 +21,7 @@ export interface SettingsTabMeta {
 export const SETTINGS_TABS: readonly SettingsTabMeta[] = [
   { id: "general", label: "通用" },
   { id: "providers", label: "模型广场" },
+  { id: "prompts", label: "指令与技能" },
   { id: "security", label: "安全与权限" },
   { id: "about", label: "关于" },
 ];
@@ -27,6 +33,8 @@ export const SEARCH_EXAMPLE_KEYWORDS = [
   "模型",
   "密钥",
   "终端",
+  "角色预设",
+  "规则",
   "权限模式",
   "敏感文件保护",
   "工作区信任",
@@ -287,6 +295,47 @@ export const SECURITY_WORKSPACE_TRUST_KEYWORDS = [
   "revoke",
 ].join(" ");
 
+export const PROMPTS_PRESETS_KEYWORDS = [
+  "指令与技能",
+  "预设与画像",
+  "默认预设与外置指令",
+  "新建会话默认预设",
+  "默认预设",
+  "角色预设",
+  "个人画像",
+  "外置指令",
+  "加载外部项目指令",
+  "AGENTS.md",
+  "CLAUDE.md",
+  "profile.md",
+  "代码助手",
+  "code-assistant",
+  "prompts",
+  "preset",
+  "profile",
+  "预设",
+  "画像",
+  "指令",
+  "技能",
+].join(" ");
+
+export const PROMPTS_RULES_KEYWORDS = [
+  "指令与技能",
+  "规则",
+  "全局规则",
+  "工作区规则",
+  "规则标题",
+  "规则正文",
+  "路径匹配",
+  "AGENTS.md",
+  "CLAUDE.md",
+  "prompts",
+  "rules",
+  "rule",
+  "指令",
+  "技能",
+].join(" ");
+
 export const ABOUT_SECTION_KEYWORDS = [
   "关于",
   "运行环境",
@@ -340,6 +389,27 @@ export function workspaceTrustEntryMatchesQuery(
   );
 }
 
+export function presetMatchesQuery(preset: PresetAssetDto, query: string): boolean {
+  return matchesQuery(
+    query,
+    preset.id,
+    preset.name,
+    preset.description,
+    preset.defaultModel ?? "",
+  );
+}
+
+export function ruleMatchesQuery(rule: RuleSummaryDto, query: string): boolean {
+  return matchesQuery(
+    query,
+    rule.id,
+    rule.title,
+    rule.description,
+    rule.sourcePath,
+    ...rule.paths,
+  );
+}
+
 export interface SettingsSearchMatch {
   general: boolean;
   generalAppearance: boolean;
@@ -347,6 +417,9 @@ export interface SettingsSearchMatch {
   generalCompaction: boolean;
   generalTerminal: boolean;
   providers: boolean;
+  prompts: boolean;
+  promptsPresets: boolean;
+  promptsRules: boolean;
   securityMode: boolean;
   securityProtectedPaths: boolean;
   securityWorkspaceTrust: boolean;
@@ -357,6 +430,7 @@ export function evaluateSettingsSearch(
   query: string,
   profiles: readonly ProviderProfileDto[],
   policy: SecurityPolicyDto | null,
+  promptAssets: PromptAssetsSnapshotDto | null = null,
 ): SettingsSearchMatch {
   if (tokenizeQuery(query).length === 0) {
     return {
@@ -366,6 +440,9 @@ export function evaluateSettingsSearch(
       generalCompaction: true,
       generalTerminal: true,
       providers: true,
+      prompts: true,
+      promptsPresets: true,
+      promptsRules: true,
       securityMode: true,
       securityProtectedPaths: true,
       securityWorkspaceTrust: true,
@@ -385,6 +462,14 @@ export function evaluateSettingsSearch(
   const providers =
     matchesQuery(query, PROVIDERS_SECTION_KEYWORDS) ||
     profiles.some((profile) => profileMatchesQuery(profile, query));
+
+  const promptsPresets =
+    matchesQuery(query, PROMPTS_PRESETS_KEYWORDS) ||
+    (promptAssets?.presets ?? []).some((preset) => presetMatchesQuery(preset, query));
+  const promptsRules =
+    matchesQuery(query, PROMPTS_RULES_KEYWORDS) ||
+    (promptAssets?.rules ?? []).some((rule) => ruleMatchesQuery(rule, query));
+  const prompts = promptsPresets || promptsRules;
 
   const securityMode = matchesQuery(query, SECURITY_MODE_KEYWORDS);
   const protectedPaths = policy?.protectedPaths ?? [];
@@ -406,6 +491,9 @@ export function evaluateSettingsSearch(
     generalCompaction,
     generalTerminal,
     providers,
+    prompts,
+    promptsPresets,
+    promptsRules,
     securityMode,
     securityProtectedPaths,
     securityWorkspaceTrust,
@@ -417,6 +505,7 @@ export function collectMatchedSettingsTabs(match: SettingsSearchMatch): Settings
   const tabs: SettingsTabId[] = [];
   if (match.general) tabs.push("general");
   if (match.providers) tabs.push("providers");
+  if (match.prompts) tabs.push("prompts");
   if (match.securityMode || match.securityProtectedPaths || match.securityWorkspaceTrust) {
     tabs.push("security");
   }
