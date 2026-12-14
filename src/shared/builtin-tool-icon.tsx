@@ -1,4 +1,4 @@
-import { Wrench } from "lucide-react";
+import Wrench from "~icons/lucide/wrench";
 
 import { BUILTIN_TOOL_ICONS } from "./builtin-tool-icons";
 import { isBuiltinToolName } from "./builtin-tools";

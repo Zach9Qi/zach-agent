@@ -1,4 +1,4 @@
-import { ChevronRight } from "lucide-react";
+import ChevronRight from "~icons/lucide/chevron-right";
 import { useEffect, useId, useRef } from "react";
 
 import { Button } from "@/lib/ui/button";

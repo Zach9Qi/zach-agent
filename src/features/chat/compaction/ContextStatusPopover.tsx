@@ -1,4 +1,5 @@
-import { Layers, X } from "lucide-react";
+import Layers from "~icons/lucide/layers";
+import X from "~icons/lucide/x";
 import { useId, useLayoutEffect, useRef, useState } from "react";
 
 import { Button } from "@/lib/ui/button";

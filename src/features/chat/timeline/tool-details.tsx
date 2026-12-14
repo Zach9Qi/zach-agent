@@ -3,7 +3,8 @@
 // 「单层 bg-surface-subtle + border-b border-hairline 固定顶栏 + max-h-72 滚动视口」风格，
 // 移除冗余原始工具名（BuiltinDetail）且绝不框套框（T-096）。
 
-import { Check, Copy } from "lucide-react";
+import Check from "~icons/lucide/check";
+import Copy from "~icons/lucide/copy";
 import { Fragment, useLayoutEffect, useRef, type ReactNode } from "react";
 
 import { cn } from "@/lib/cn";

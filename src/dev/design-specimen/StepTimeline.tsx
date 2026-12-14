@@ -1,4 +1,9 @@
-import { ChevronRight, FileText, Lightbulb, ListChecks, Search, Terminal } from "lucide-react";
+import ChevronRight from "~icons/lucide/chevron-right";
+import FileText from "~icons/lucide/file-text";
+import Lightbulb from "~icons/lucide/lightbulb";
+import ListChecks from "~icons/lucide/list-checks";
+import Search from "~icons/lucide/search";
+import Terminal from "~icons/lucide/terminal";
 import { useId, useState } from "react";
 
 import { cn } from "@/lib/cn";

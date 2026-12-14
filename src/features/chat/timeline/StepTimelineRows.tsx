@@ -1,14 +1,12 @@
 // 步骤时间轴内的四类子行（推理、模型响应、工具调用、异常/中止）与可展开详情壳。
 
-import {
-  CircleSlash,
-  CircleX,
-  Lightbulb,
-  MessageSquareText,
-  type LucideIcon,
-} from "lucide-react";
+import CircleSlash from "~icons/lucide/circle-slash";
+import CircleX from "~icons/lucide/circle-x";
+import Lightbulb from "~icons/lucide/lightbulb";
+import MessageSquareText from "~icons/lucide/message-square-text";
 import { Fragment, useId, useState, type ReactNode } from "react";
 
+import type { IconComponent } from "@/lib/icon-types";
 import { cn } from "@/lib/cn";
 import { firstNonEmptyLine } from "@/lib/format";
 import { Collapse } from "@/lib/ui/collapse";
@@ -46,7 +44,7 @@ const DETAIL_BLOCK_TERMINAL =
 
 interface ExpandableRowProps {
   label: string;
-  icon: LucideIcon;
+  icon: IconComponent;
   action: string;
   target: string;
   danger?: boolean;

@@ -1,4 +1,7 @@
-import { PanelBottom, PanelLeft, PanelRight, Terminal } from "lucide-react";
+import PanelBottom from "~icons/lucide/panel-bottom";
+import PanelLeft from "~icons/lucide/panel-left";
+import PanelRight from "~icons/lucide/panel-right";
+import Terminal from "~icons/lucide/terminal";
 import type { ReactNode } from "react";
 
 import { cn } from "@/lib/cn";
@@ -17,7 +20,7 @@ function ignoreFailure(action: () => Promise<void>) {
 }
 
 // Windows 11 原生标题栏三键使用统一 12×12 视口与 10×10 视觉外框（所有水平/垂直线落在 .5 像素中心），
-// 避免 lucide-react 中 Square(18/24) 与 Minus(14/24)、X(12/24) 比例悬殊，并在最大化态切换为标准重叠双框还原图标。
+// 避免 Lucide 图标集中 Square(18/24) 与 Minus(14/24)、X(12/24) 比例悬殊，并在最大化态切换为标准重叠双框还原图标。
 function WindowMinimizeIcon() {
   return (
     <svg

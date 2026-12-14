@@ -1,5 +1,6 @@
 // 响应式 Diff 视图（@container <640px 单栏 Unified ↔ >=640px 双栏 Side-by-Side Split，T-096）。
-import { Columns2, Rows2 } from "lucide-react";
+import Columns2 from "~icons/lucide/columns-2";
+import Rows2 from "~icons/lucide/rows-2";
 import { Fragment, useMemo, useRef, useState } from "react";
 
 import { cn } from "@/lib/cn";

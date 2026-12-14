@@ -1,4 +1,5 @@
-import { Eye, Terminal } from "lucide-react";
+import Eye from "~icons/lucide/eye";
+import Terminal from "~icons/lucide/terminal";
 import { useState } from "react";
 
 import type { RightPaneModuleId } from "@/types/ui-navigation";

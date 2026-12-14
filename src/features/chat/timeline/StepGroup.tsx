@@ -1,7 +1,8 @@
 // 单步聚合容器：双行结构化步头（首行步序+模型名+整步耗时，次行左对齐极简微分组指标带），
 // 严禁卡片套框、彩色左竖条、彩色胶囊、渐变与阴影（ADR-0017/0019、patterns.md 第 4 节）。
 
-import { ChevronRight, Clock } from "lucide-react";
+import ChevronRight from "~icons/lucide/chevron-right";
+import Clock from "~icons/lucide/clock";
 import { memo, useId, useState } from "react";
 
 import { cn } from "@/lib/cn";

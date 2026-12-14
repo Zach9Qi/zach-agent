@@ -1,4 +1,4 @@
-import { ImageOff } from "lucide-react";
+import ImageOff from "~icons/lucide/image-off";
 import { useEffect, useLayoutEffect, useRef, useState, type RefObject } from "react";
 
 import { cn } from "@/lib/cn";

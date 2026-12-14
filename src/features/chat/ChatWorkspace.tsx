@@ -1,4 +1,6 @@
-import { ArrowDown, ChevronsDown, X } from "lucide-react";
+import ArrowDown from "~icons/lucide/arrow-down";
+import ChevronsDown from "~icons/lucide/chevrons-down";
+import X from "~icons/lucide/x";
 import { useMemo, useState } from "react";
 
 import { Button } from "@/lib/ui/button";

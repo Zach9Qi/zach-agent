@@ -1,4 +1,6 @@
-import { Check, Copy, RotateCcw } from "lucide-react";
+import Check from "~icons/lucide/check";
+import Copy from "~icons/lucide/copy";
+import RotateCcw from "~icons/lucide/rotate-ccw";
 
 import { Button } from "@/lib/ui/button";
 import { useCopyFeedback } from "@/lib/ui/use-copy-feedback";

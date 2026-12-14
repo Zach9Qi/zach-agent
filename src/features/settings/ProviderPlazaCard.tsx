@@ -1,4 +1,6 @@
-import { Pencil, RefreshCw, Trash2 } from "lucide-react";
+import Pencil from "~icons/lucide/pencil";
+import RefreshCw from "~icons/lucide/refresh-cw";
+import Trash2 from "~icons/lucide/trash-2";
 
 import { Button } from "@/lib/ui/button";
 import { ProviderIconTile } from "@/shared/provider-icon";

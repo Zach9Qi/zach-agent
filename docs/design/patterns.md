@@ -1,11 +1,11 @@
 ---
 status: active
-updated: 2026-12-12
+updated: 2026-12-14
 ---
 
 # 核心界面原型与组件模式
 
-本文件定义 `zach-agent` 主工作台、核心 Agent 交互组件与设置视图的布局和细节规范。颜色、字号、圆角、阴影与动效一律使用 [tokens.md](tokens.md) 的语义类（如 `text-ui`、`rounded-sm`、`shadow-composer`），不写任意值括号；布局尺寸（宽、高、间距）可以用 Tailwind 间距类或 `max-w-[680px]` 这类布局括号。图标尺寸写 `lucide-react` 的 `size` 属性。
+本文件定义 `zach-agent` 主工作台、核心 Agent 交互组件与设置视图的布局和细节规范。颜色、字号、圆角、阴影与动效一律使用 [tokens.md](tokens.md) 的语义类（如 `text-ui`、`rounded-sm`、`shadow-composer`），不写任意值括号；布局尺寸（宽、高、间距）可以用 Tailwind 间距类或 `max-w-[680px]` 这类布局括号。图标尺寸写 `size` 属性。
 
 ## 1. 统一底座顶栏、等高独立嵌面与双停靠工作面板
 
@@ -118,8 +118,8 @@ Agent 执行推理、中间正文输出、文件读写与命令执行时，按�
 
 ## 8. 图标与空白/错误态
 
-- **图标规范**：常规交互图标统一使用 `lucide-react`（`strokeWidth={1.6}`；导航/按钮 `16px`，时间轴/元信息 `14px`，微分组 `12px`，空状态主图标 `24px text-fg-tertiary`）。品牌彩色标识收口在 `src/shared/provider-icon.tsx` 与 `src/shared/terminal-shell-icon.tsx`。
-- **品牌彩色只用于厂商与终端 shell 标识**：官方 logo 由 `unplugin-icons` 在构建期从本地 Iconify JSON 集（`@proj-airi/lobe-icons` 与 `@iconify-json/{devicon,vscode-icons,logos}`）按需内联，运行时不联网（禁用 `@iconify/react`）。内置 AI 服务商映射见 `provider-icon.tsx`（自定义网关用 lucide `Server`）；受控终端 shell 映射见 `terminal-shell-icon.tsx`（PowerShell 7 黑底与 Windows PowerShell 5.1 蓝底按官方区分，Git Bash / bash / zsh 用各自官方标识，「自动」与 `/bin/sh` 用 lucide `Terminal`）。含 `<defs>` 渐变的图标在编译期用 `React.useId()` 作用域化 `id` / `url(#...)` / `href="#..."`，防多实例或隐藏副本冲突。品牌色不外溢为按钮、徽章或文字色；`~icons` 仅允许在上述两原语引入，由 `design-guard` 拦截（见 [anti-patterns.md](anti-patterns.md) 第 1 节）。
+- **图标规范**：常规交互图标统一经 `unplugin-icons` 构建期内联 `@iconify-json/lucide`（`~icons/lucide/*`，`strokeWidth={1.6}`；导航/按钮 `16px`，时间轴/元信息 `14px`，微分组 `12px`，空态 `24px text-fg-tertiary`），运行时零图标库依赖、不联网（禁 `@iconify/react` 与 `lucide-react`）。品牌标识收口于 `src/shared/provider-icon.tsx` 与 `src/shared/terminal-shell-icon.tsx`。
+- **品牌彩色仅限厂商与 shell 标识**：官方 logo 由 `unplugin-icons` 内联本地 Iconify JSON 集（`@proj-airi/lobe-icons`、`@iconify-json/{devicon,vscode-icons,logos}`）。内置 AI 服务商见 `provider-icon.tsx`（自定义网关用 `~icons/lucide/server`）；终端 shell 见 `terminal-shell-icon.tsx`（PowerShell 7 黑底与 Windows PowerShell 5.1 蓝底区分，Git Bash / bash / zsh 用各自官方标识，「自动」与 `/bin/sh` 用 `~icons/lucide/terminal`）。含 `<defs>` 渐变的图标在编译期用 `React.useId()` 作用域化 `id` / `url(#...)` / `href="#..."`。品牌色不外溢；非 `lucide` 的 `~icons/*` 仅限上述两原语引入，由 `design-guard` 拦截（见 [anti-patterns.md](anti-patterns.md) 第 1 节）。
 - **暗色可读性**：单色标识（OpenAI、OpenRouter、Moonshot）直接采用 `fill="currentColor"`，随容器语义前景色（`text-fg` / `text-fg-secondary`）在亮/暗与强制主题下自动切换，无需渲染双份 SVG；彩色标识（Anthropic、DeepSeek、智谱、DashScope）自带高对比品牌色，亮暗画布均清晰可辨。
 - **空状态**：居中 1 个 `24px` 线性图标 + 1 句事实标题（`text-heading`）+ 仅在需要下一步引导时配 1 句精简事实说明（`text-ui text-fg-secondary`）与最多 1 个主动作按钮（常规可直接使用的新对话空态不堆砌多余说明），不放营销口号、插画或彩色渐变卡片。
 - **错误提示**：内联显示在触发位置附近（`bg-danger-soft text-danger rounded-sm px-3 py-2 text-ui`），写明具体错误原因与可执行的下一步操作；同一错误只在一处呈现（对话步内失败由时间轴异常行/报错工具行唯一承接，不再在输入舱上方重复横幅；模型测试失败仅在模型行下展示原因；弹窗表单校验统一收口到底栏报错条）。

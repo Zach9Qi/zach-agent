@@ -1,6 +1,6 @@
 ---
 status: active
-updated: 2026-12-12
+updated: 2026-12-14
 ---
 
 # 架构总览
@@ -10,7 +10,7 @@ updated: 2026-12-12
 ## 技术栈基线
 - **桌面壳与后端**：Tauri 2 + Rust（Cargo Workspace 多 crate 组织）
 - **前端构建与运行时**：React + TypeScript + Vite，包管理与脚本运行时统一使用 **Bun**（同时作为 M2 用户级 TypeScript 插件宿主运行时）
-- **样式与 UI 组件体系**：**Tailwind CSS**（语义化 CSS 变量承载 Apple 亮/暗双色灰阶、圆角、阴影与毛玻璃 token）+ **Radix UI 无头原语（shadcn/ui 源码级组件模式）** + `lucide-react` 线性图标 + `motion` 动画库
+- **样式与 UI 组件体系**：**Tailwind CSS**（语义化 CSS 变量承载 Apple 亮/暗双色灰阶、圆角、阴影与毛玻璃 token）+ **Radix UI 无头原语（shadcn/ui 源码级组件模式）** + `unplugin-icons` 构建期内联 Iconify 图标（`@iconify-json/lucide` 常规线性图标与品牌 logo 集）
 - **测试体系**：前端单测用 Vitest（`bun run test`），Rust 端用 `cargo test --workspace`，CI 端到端冒烟用 Playwright（`bun run test:e2e`），平时视觉与交互验收优先用 Claude / Antigravity 内置浏览器
 
 ### 为什么选择 Radix UI 无头原语（shadcn/ui 模式）+ Tailwind CSS

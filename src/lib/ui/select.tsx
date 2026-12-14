@@ -1,4 +1,5 @@
-import { Check, ChevronsUpDown } from "lucide-react";
+import Check from "~icons/lucide/check";
+import ChevronsUpDown from "~icons/lucide/chevrons-up-down";
 import {
   useCallback,
   useEffect,

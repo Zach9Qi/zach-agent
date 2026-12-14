@@ -1,4 +1,7 @@
-import { Blocks, Info, Shield, SlidersHorizontal } from "lucide-react";
+import Blocks from "~icons/lucide/blocks";
+import Info from "~icons/lucide/info";
+import Shield from "~icons/lucide/shield";
+import SlidersHorizontal from "~icons/lucide/sliders-horizontal";
 import { useRef, type KeyboardEvent } from "react";
 
 import { cn } from "@/lib/cn";

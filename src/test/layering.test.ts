@@ -54,6 +54,41 @@ describe("前端分层：ESLint 配置启用与核心正反冒烟", () => {
       'import type { TimelineStep } from "@/types/ui-chat";\nexport type S = TimelineStep;\n',
       "ipc-*.ts",
     );
+    for (const source of [
+      "~icons/lucide/terminal",
+      "/~icons/lucide/terminal",
+      "virtual:icons/lucide/terminal",
+      "virtual/icons/lucide/terminal",
+      "lucide-react/icons/terminal",
+    ]) {
+      const ipcIcon = await lint(
+        "src/types/ipc-sample.ts",
+        `import Terminal from "${source}";\nexport const I = Terminal;\n`,
+      );
+      expect(
+        ipcIcon.some((m) => m.ruleId === "no-restricted-imports" && m.message.includes("types-ipc")),
+        `src/types/ipc-sample.ts: ${source}`,
+      ).toBe(true);
+    }
+
+    for (const snippet of [
+      'export const load = () => import("~icons/lucide/terminal");\n',
+      'export const load = () => import("/~icons/lucide/terminal");\n',
+      "export const load = () => import(`~icons/lucide/terminal`);\n",
+      "export const load = () => import(`/~icons/lucide/terminal`);\n",
+    ]) {
+      const ipcDynamic = await lint("src/types/ipc-sample.ts", snippet);
+      expect(
+        ipcDynamic.some((m) => m.ruleId === "no-restricted-syntax" && m.message.includes("types-ipc")),
+        `src/types/ipc-sample.ts: ${snippet}`,
+      ).toBe(true);
+    }
+
+    const ipcDynamicEvent = await lint(
+      "src/types/ipc-sample.ts",
+      'export const load = () => import("@tauri-apps/api/event");\n',
+    );
+    expect(ipcDynamicEvent.some((m) => m.ruleId === "no-restricted-syntax")).toBe(true);
     await expectSingleViolation(
       "src/app/hooks/sample.ts",
       'import { listSessions } from "@/services/chat";\nexport const f = listSessions;\n',

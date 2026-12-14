@@ -1,4 +1,5 @@
-import { PanelBottom, PanelRight } from "lucide-react";
+import PanelBottom from "~icons/lucide/panel-bottom";
+import PanelRight from "~icons/lucide/panel-right";
 import { useId, useLayoutEffect, useRef, useState } from "react";
 import type { KeyboardEvent, ReactNode } from "react";
 
