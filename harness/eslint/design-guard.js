@@ -423,11 +423,12 @@ const rule = {
 
     /** @param {ValueNode} sourceNode @param {AstNode[]} [namedIds] */
     function checkImportSource(sourceNode, namedIds = []) {
-      if (typeof sourceNode.value !== "string") return;
-      if (LUCIDE_PKG.test(sourceNode.value)) {
-        const deep = LUCIDE_DEEP.exec(sourceNode.value);
+      const sourceValue = staticString(sourceNode);
+      if (sourceValue === null) return;
+      if (LUCIDE_PKG.test(sourceValue)) {
+        const deep = LUCIDE_DEEP.exec(sourceValue);
         if (deep && AI_ICON_KEBAB.test(deep[1] ?? "")) {
-          report(sourceNode, "icon", { name: sourceNode.value });
+          report(sourceNode, "icon", { name: sourceValue });
           return;
         }
         let reportedAi = false;
@@ -440,16 +441,16 @@ const rule = {
           }
         }
         if (!reportedAi) {
-          report(sourceNode, "legacyLucide", { name: sourceNode.value });
+          report(sourceNode, "legacyLucide", { name: sourceValue });
         }
         return;
       }
-      if (!ICONIFY_PREFIX.test(sourceNode.value)) return;
-      const { collection, icon, valid } = parseIconifyPath(sourceNode.value);
+      if (!ICONIFY_PREFIX.test(sourceValue)) return;
+      const { collection, icon, valid } = parseIconifyPath(sourceValue);
       if (AI_ICON_ICONIFY.test(icon.replace(ICONIFY_STYLE_SUFFIX, ""))) {
-        report(sourceNode, "icon", { name: sourceNode.value });
+        report(sourceNode, "icon", { name: sourceValue });
       } else if (!(valid && collection === "lucide") && !brandIconFile) {
-        report(sourceNode, "brandIcon", { name: sourceNode.value });
+        report(sourceNode, "brandIcon", { name: sourceValue });
       }
     }
 
@@ -533,7 +534,7 @@ const rule = {
         checkImportSource(node.source);
       },
       ImportExpression(node) {
-        if (node.source.type === "Literal") checkImportSource(node.source);
+        checkImportSource(/** @type {ValueNode} */ (/** @type {unknown} */ (node.source)));
       },
       JSXAttribute(/** @type {unknown} */ node) {
         const attr = /** @type {{ name: { type: string, name?: string }, value: ValueNode | null }} */ (node);

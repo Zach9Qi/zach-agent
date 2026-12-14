@@ -49,6 +49,22 @@ const FORBIDDEN_DRAG_DROP_SYNTAX = [
       "仅允许在 src/services/** 导入或调用 onDragDropEvent，请改用 @/services/chat 的 watchImageDrops",
   },
 ];
+const TYPES_IPC_FORBIDDEN_UI_SOURCE =
+  "/^(?:react(?:\\/|-|$)|lucide-react(?:\\/|$)|\\/?~icons\\/|virtual[:/]icons\\/)/";
+const FORBIDDEN_TYPES_IPC_DYNAMIC_SYNTAX = [
+  {
+    selector: `ImportExpression[source.value=${TYPES_IPC_FORBIDDEN_UI_SOURCE}]`,
+    message: "types-ipc（src/types/ipc-*.ts）只能放纯后端 IPC DTO，不能动态导入 UI 框架包或图标模块",
+  },
+  {
+    selector: `ImportExpression[source.type="TemplateLiteral"][source.expressions.length=0][source.quasis.0.value.cooked=${TYPES_IPC_FORBIDDEN_UI_SOURCE}]`,
+    message: "types-ipc（src/types/ipc-*.ts）只能放纯后端 IPC DTO，不能动态导入 UI 框架包或图标模块",
+  },
+  {
+    selector: `CallExpression[callee.name="require"][arguments.0.value=${TYPES_IPC_FORBIDDEN_UI_SOURCE}]`,
+    message: "types-ipc（src/types/ipc-*.ts）只能放纯后端 IPC DTO，不能引入 UI 框架包或图标模块",
+  },
+];
 
 export default tseslint.config(
   { ignores: ["dist", "coverage", "target", "src-tauri", "node_modules", "playwright-report", "test-results", ".claude"] },
@@ -406,7 +422,8 @@ export default tseslint.config(
     },
   },
   {
-    // virtual/未落盘的 ~icons/* 模块不经过磁盘解析，用 AST 级 no-restricted-imports 兜底禁止 types-ipc 依赖 UI 框架与图标。
+    // virtual/未落盘的 ~icons/* 模块不经过磁盘解析，用 AST 级 no-restricted-imports（regex）与 no-restricted-syntax
+    // 兜底禁止 types-ipc 静态/动态引入 UI 框架与全部 4 种 Iconify 虚拟前缀。
     files: [`src/types/**/ipc-*.${SCRIPT_EXTS}`],
     rules: {
       "no-restricted-imports": [
@@ -429,11 +446,17 @@ export default tseslint.config(
           ],
           patterns: [
             {
-              group: ["react-*", "~icons/*", "/~icons/*", "virtual:icons/*", "virtual/icons/*"],
+              regex: "^(?:react-|lucide-react/|/?~icons/|virtual[:/]icons/)",
               message: "types-ipc（src/types/ipc-*.ts）只能放纯后端 IPC DTO，不能依赖 UI 框架包或图标模块",
             },
           ],
         },
+      ],
+      "no-restricted-syntax": [
+        "error",
+        ...FORBIDDEN_EVENT_MODULE_SYNTAX,
+        ...FORBIDDEN_DRAG_DROP_SYNTAX,
+        ...FORBIDDEN_TYPES_IPC_DYNAMIC_SYNTAX,
       ],
     },
   },

@@ -101,6 +101,9 @@ describe("design-guard：ESLint 启用校验与核心正反冒烟", () => {
     );
     await expectBlocked('import { Sparkles } from "lucide-react";\nexport const C = Sparkles;\n', "terminal");
     await expectBlocked('import { Terminal } from "lucide-react";\nexport const C = Terminal;\n', "~icons/lucide/");
+    await expectBlocked("export const load = () => import(`~icons/lucide/sparkles`);\n", "terminal");
+    await expectBlocked("export const load = () => import(`~icons/logos/openai-icon`);\n", "provider-icon.tsx");
+    await expectBlocked("export const load = () => import(`lucide-react`);\n", "~icons/lucide/");
     await expectBlocked("export const C = () => <button>\u{1F680} 发送</button>;\n", "~icons/lucide/*");
     await expectBlocked('export const C = () => <p className="text-fg-tertiary">文本</p>;\n', "text-fg-secondary");
     await expectBlocked(
