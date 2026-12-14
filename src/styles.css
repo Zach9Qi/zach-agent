@@ -429,13 +429,6 @@
   box-shadow: var(--dot-accent-ring);
 }
 
-/* 输入舱富文本编辑器的空态占位文案（contentEditable 无原生 placeholder 伪元素）。 */
-[data-composer-editor][data-empty="true"]::before {
-  content: attr(data-placeholder);
-  color: var(--fg-tertiary);
-  pointer-events: none;
-}
-
 /* 不放进 @layer：未分层规则优先于 Tailwind 工具类层，animate-breathe 才能被停掉。 */
 @media (prefers-reduced-motion: reduce) {
   *,

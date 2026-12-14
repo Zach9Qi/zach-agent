@@ -132,7 +132,7 @@ export function ImageRefMenu({
               )}
             >
               <MenuOptionThumb item={item} />
-              <span className="font-mono text-ui font-medium text-fg tabular-nums">
+              <span className="text-ui font-medium text-fg tabular-nums">
                 {item.label}
               </span>
             </button>

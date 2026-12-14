@@ -167,5 +167,45 @@ describe("ChatComposer 行内图片胶囊、# 待发选图菜单与联动灯箱�
     await user.keyboard("{Backspace}");
     expect(within(editor).queryByRole("button", { name: "查看图 2" })).toBeNull();
     expect(editor).toHaveTextContent("看下");
+    // 悬停 [图 2] 胶囊时直接按 Backspace 删除胶囊，卸载后缩略图高亮立即清除不滞留
+    await user.type(editor, "a");
+    await user.keyboard("{Backspace}");
+    await user.click(screen.getByRole("button", { name: "插入图 2" }));
+    const chip2Again = within(editor).getByRole("button", { name: "查看图 2" });
+    await user.hover(chip2Again);
+    expect(screen.getByRole("button", { name: "插入图 2" })).toHaveAttribute("data-active", "true");
+    await user.keyboard("{Backspace}{Backspace}");
+    expect(within(editor).queryByRole("button", { name: "查看图 2" })).toBeNull();
+    expect(screen.getByRole("button", { name: "插入图 2" })).not.toHaveAttribute("data-active");
+  });
+
+  it("空输入舱启动中文 IME 合成时立即隐藏占位文案，取消合成恢复占位、上屏后保持隐藏并提交正文", () => {
+    render(
+      <ComposerHarness
+        initialDraft={{
+          commandId: null,
+          text: "",
+        }}
+      />,
+    );
+
+    const editor = screen.getByRole("textbox", { name: "输入消息" });
+    expect(screen.getByText("输入消息…")).toBeInTheDocument();
+
+    // 1. 开始 IME 合成（输入拼音未上屏）-> 占位文案立即隐藏
+    fireEvent.compositionStart(editor);
+    expect(screen.queryByText("输入消息…")).toBeNull();
+
+    // 2. 取消合成（内容仍为空）-> 占位文案恢复
+    fireEvent.compositionEnd(editor);
+    expect(screen.getByText("输入消息…")).toBeInTheDocument();
+
+    // 3. 再次合成并上屏“你好” -> 占位保持隐藏且正文落入编辑器
+    fireEvent.compositionStart(editor);
+    expect(screen.queryByText("输入消息…")).toBeNull();
+    editor.textContent = "你好";
+    fireEvent.compositionEnd(editor);
+    expect(screen.queryByText("输入消息…")).toBeNull();
+    expect(editor).toHaveTextContent("你好");
   });
 });

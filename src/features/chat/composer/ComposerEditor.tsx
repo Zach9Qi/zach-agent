@@ -74,6 +74,20 @@ function ComposerImageChip({
   onHover: (attachmentId: string | null) => void;
   onOpenLightbox: (attachmentId: string) => void;
 }) {
+  const hoveredRef = useRef(false);
+  const onHoverRef = useRef(onHover);
+  useEffect(() => {
+    onHoverRef.current = onHover;
+  });
+  useEffect(() => {
+    return () => {
+      if (hoveredRef.current) {
+        hoveredRef.current = false;
+        onHoverRef.current(null);
+      }
+    };
+  }, []);
+
   const label = `图 ${index}`;
   return (
     <button
@@ -84,8 +98,14 @@ function ComposerImageChip({
       aria-label={`查看${label}`}
       title={`点击查看${label}`}
       onMouseDown={(event) => event.preventDefault()}
-      onMouseEnter={() => onHover(attachmentId)}
-      onMouseLeave={() => onHover(null)}
+      onMouseEnter={() => {
+        hoveredRef.current = true;
+        onHover(attachmentId);
+      }}
+      onMouseLeave={() => {
+        hoveredRef.current = false;
+        onHover(null);
+      }}
       onClick={(event) => {
         event.preventDefault();
         event.stopPropagation();
@@ -128,6 +148,7 @@ export function ComposerEditor({
   onOpenAttachmentLightbox,
 }: ComposerEditorProps) {
   const [chipStore] = useState(createChipHostStore);
+  const [isComposing, setIsComposing] = useState(false);
   const chipHosts = useSyncExternalStore(
     chipStore.subscribe,
     chipStore.getSnapshot,
@@ -225,7 +246,7 @@ export function ComposerEditor({
       parsed.chipHosts.every((host, i) => host.element === prevHosts[i]?.element);
     const segmentsInSync = areComposerSegmentsEqual(parsed.segments, segments);
 
-    if (!segmentsInSync || !hostsInSync || (segments.length === 0 && parsed.hasSoleEmptyBr)) {
+    if (!segmentsInSync || !hostsInSync || parsed.hasNonCanonicalDom) {
       const wasFocused = document.activeElement === el;
       const fallbackSelection = getEditorSelection(el) ?? lastSelectionRef.current;
       const nextHosts = reconcileEditorDom(el, segments, prevHosts);
@@ -290,21 +311,27 @@ export function ComposerEditor({
     const el = domRef.current;
     if (!el) return;
     const parsed = parseEditorDom(el, validAttachmentIds);
-    if (parsed.segments.length === 0 && parsed.hasSoleEmptyBr) {
-      el.replaceChildren();
-    }
-    chipStore.setEntries(parsed.chipHosts);
-    const live = getEditorSelection(el);
-    if (live) {
-      const clamped = clampSelectionToSegments(live, parsed.segments);
-      lastSelectionRef.current = clamped;
-      onSelectionChange(clamped);
+    const liveBeforeReconcile = getEditorSelection(el);
+    const clampedSelection = liveBeforeReconcile
+      ? clampSelectionToSegments(liveBeforeReconcile, parsed.segments)
+      : {
+          start: segmentsLength(parsed.segments),
+          end: segmentsLength(parsed.segments),
+        };
+
+    if (parsed.hasNonCanonicalDom) {
+      const wasFocused = document.activeElement === el;
+      const nextHosts = reconcileEditorDom(el, parsed.segments, chipStore.getSnapshot());
+      chipStore.setEntries(nextHosts);
+      if (wasFocused) {
+        setEditorSelection(el, clampedSelection.start, clampedSelection.end);
+      }
     } else {
-      const end = segmentsLength(parsed.segments);
-      const fallback = { start: end, end };
-      lastSelectionRef.current = fallback;
-      onSelectionChange(fallback);
+      chipStore.setEntries(parsed.chipHosts);
     }
+
+    lastSelectionRef.current = clampedSelection;
+    onSelectionChange(clampedSelection);
     onSegmentsChange(parsed.segments);
   }
 
@@ -315,10 +342,12 @@ export function ComposerEditor({
 
   function handleCompositionStart() {
     isComposingRef.current = true;
+    setIsComposing(true);
   }
 
   function handleCompositionEnd() {
     isComposingRef.current = false;
+    setIsComposing(false);
     commitDomSnapshot();
   }
 
@@ -439,10 +468,18 @@ export function ComposerEditor({
     }
   }
 
-  const isEmpty = segments.length === 0;
+  const isEmpty = !isComposing && segments.length === 0;
 
   return (
-    <>
+    <div className="relative">
+      {isEmpty && (
+        <span
+          aria-hidden
+          className="pointer-events-none absolute inset-x-0 top-0 truncate text-body text-fg-tertiary select-none"
+        >
+          {placeholder}
+        </span>
+      )}
       <div
         ref={domRef}
         role="textbox"
@@ -452,8 +489,6 @@ export function ComposerEditor({
         aria-controls={ariaControls}
         aria-activedescendant={ariaActiveDescendant}
         data-composer-editor
-        data-empty={isEmpty ? "true" : "false"}
-        data-placeholder={placeholder}
         contentEditable
         suppressContentEditableWarning
         spellCheck={false}
@@ -490,6 +525,6 @@ export function ComposerEditor({
           host.key,
         );
       })}
-    </>
+    </div>
   );
 }

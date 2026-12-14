@@ -103,7 +103,7 @@ function isChipHostElement(node: Node): node is HTMLSpanElement {
 export interface ParsedEditorDom {
   readonly segments: ComposerSegment[];
   readonly chipHosts: ChipHostEntry[];
-  readonly hasSoleEmptyBr: boolean;
+  readonly hasNonCanonicalDom: boolean;
 }
 
 export function parseEditorDom(
@@ -113,24 +113,39 @@ export function parseEditorDom(
   const raw: ComposerSegment[] = [];
   const chipHosts: ChipHostEntry[] = [];
   let emittedAny = false;
-  let hasSoleEmptyBr = false;
+  let hasNonCanonicalDom = false;
+  let trailingBrCount = 0;
 
-  const walk = (node: Node, insideBlock: boolean) => {
+  const rootChildren = Array.from(root.childNodes);
+
+  const walk = (node: Node, insideBlock: boolean, isRootDirect: boolean, rootIndex: number) => {
     if (node.nodeType === Node.TEXT_NODE) {
       const value = (node.nodeValue ?? "").replace(/\r\n?/g, "\n");
       if (value !== "") {
+        if (isRootDirect && rootIndex > 0 && rootChildren[rootIndex - 1]?.nodeType === Node.TEXT_NODE) {
+          hasNonCanonicalDom = true;
+        }
         raw.push({ kind: "text", text: value });
         emittedAny = true;
+      } else if (isRootDirect) {
+        hasNonCanonicalDom = true;
       }
       return;
     }
 
-    if (node.nodeType !== Node.ELEMENT_NODE) return;
+    if (node.nodeType !== Node.ELEMENT_NODE) {
+      hasNonCanonicalDom = true;
+      return;
+    }
 
     if (isChipHostElement(node)) {
       const attachmentId = node.dataset.imageRefId ?? "";
       if (validAttachmentIds && !validAttachmentIds.has(attachmentId)) {
+        hasNonCanonicalDom = true;
         return;
+      }
+      if (!isRootDirect) {
+        hasNonCanonicalDom = true;
       }
       let key = node.dataset.imageChipKey;
       if (!key) {
@@ -147,9 +162,15 @@ export function parseEditorDom(
     const tag = el.tagName.toLowerCase();
 
     if (tag === "br") {
-      if (el.dataset.editorTrailingBr === "true") return;
+      if (el.dataset.editorTrailingBr === "true") {
+        trailingBrCount += 1;
+        if (!isRootDirect || rootIndex !== rootChildren.length - 1 || trailingBrCount > 1) {
+          hasNonCanonicalDom = true;
+        }
+        return;
+      }
+      hasNonCanonicalDom = true;
       if (isSoleEmptyRootBr(root, el)) {
-        hasSoleEmptyBr = true;
         return;
       }
       if (insideBlock && el.parentNode && el.parentNode.childNodes.length === 1) {
@@ -160,30 +181,40 @@ export function parseEditorDom(
       return;
     }
 
+    hasNonCanonicalDom = true;
+
     if (isBlockTag(tag)) {
       if (emittedAny) {
         raw.push({ kind: "text", text: "\n" });
       }
       emittedAny = true;
       for (const child of Array.from(el.childNodes)) {
-        walk(child, true);
+        walk(child, true, false, -1);
       }
       return;
     }
 
     for (const child of Array.from(el.childNodes)) {
-      walk(child, insideBlock);
+      walk(child, insideBlock, false, -1);
     }
   };
 
-  for (const child of Array.from(root.childNodes)) {
-    walk(child, false);
+  for (let i = 0; i < rootChildren.length; i += 1) {
+    const child = rootChildren[i];
+    if (child) walk(child, false, true, i);
+  }
+
+  const segments = normalizeComposerSegments(raw);
+  const lastSegment = segments.at(-1);
+  const expectsTrailingBr = Boolean(lastSegment?.kind === "text" && lastSegment.text.endsWith("\n"));
+  if (trailingBrCount !== (expectsTrailingBr ? 1 : 0)) {
+    hasNonCanonicalDom = true;
   }
 
   return {
-    segments: normalizeComposerSegments(raw),
+    segments,
     chipHosts,
-    hasSoleEmptyBr,
+    hasNonCanonicalDom,
   };
 }
 

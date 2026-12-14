@@ -93,7 +93,10 @@ export function ChatComposer({
   const handledFocusSignalRef = useRef(focusComposerSignal);
 
   const [editorSelection, setEditorSelection] = useState<EditorSelection>({ start: 0, end: 0 });
-  const [hoveredAttachmentId, setHoveredAttachmentId] = useState<string | null>(null);
+  const [hoverState, setHoverState] = useState<{
+    readonly attachmentId: string;
+    readonly source: "chip" | "thumb";
+  } | null>(null);
 
   const { openLightbox } = useAttachmentUi();
 
@@ -180,14 +183,32 @@ export function ChatComposer({
     submitGuardRef.current = submitDraft;
   });
 
-  const activeHoveredAttachmentId =
-    hoveredAttachmentId !== null &&
-    img.pendingAttachments.some((item) => item.id === hoveredAttachmentId)
-      ? hoveredAttachmentId
-      : null;
+  const activeHoveredAttachmentId = useMemo(() => {
+    if (hoverState === null) return null;
+    if (!img.pendingAttachments.some((item) => item.id === hoverState.attachmentId)) {
+      return null;
+    }
+    if (
+      hoverState.source === "chip" &&
+      !segments.some(
+        (seg) => seg.kind === "image_ref" && seg.attachmentId === hoverState.attachmentId,
+      )
+    ) {
+      return null;
+    }
+    return hoverState.attachmentId;
+  }, [hoverState, img.pendingAttachments, segments]);
 
   const highlightedAttachmentId =
-    activeHoveredAttachmentId ?? menus.imageMenu.highlightedAttachmentId;
+    menus.imageMenu.highlightedAttachmentId ?? activeHoveredAttachmentId;
+
+  function handleHoverFromThumb(attachmentId: string | null) {
+    setHoverState(attachmentId !== null ? { attachmentId, source: "thumb" } : null);
+  }
+
+  function handleHoverFromChip(attachmentId: string | null) {
+    setHoverState(attachmentId !== null ? { attachmentId, source: "chip" } : null);
+  }
 
   function handleSegmentsChange(nextSegments: readonly ComposerSegment[]) {
     menus.clearDismissedMenus();
@@ -266,7 +287,7 @@ export function ChatComposer({
             menus.clearDismissedMenus();
             img.handleInsertPendingRef(attachmentId);
           }}
-          onHoverAttachment={setHoveredAttachmentId}
+          onHoverAttachment={handleHoverFromThumb}
           onRemove={img.handleRemovePending}
           onClearError={img.clearAttachmentError}
         />
@@ -317,7 +338,7 @@ export function ChatComposer({
           onSelectionChange={setEditorSelection}
           onKeyDown={menus.handleKeyDown}
           onPasteImage={img.handlePaste}
-          onHoverAttachment={setHoveredAttachmentId}
+          onHoverAttachment={handleHoverFromChip}
           onOpenAttachmentLightbox={handleOpenPendingLightbox}
         />
 
