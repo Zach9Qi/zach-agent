@@ -286,8 +286,6 @@ export function ProviderProfilesSection({
               <ProviderPlazaCard
                 key={profile.id}
                 profile={profile}
-                isCurrent={profile.id === activeProfileId}
-                activeModel={activeModel}
                 configReady={configReady}
                 refreshing={Boolean(refreshingIds[profile.id])}
                 onRefresh={() => void handleRefreshProfileModels(profile)}
