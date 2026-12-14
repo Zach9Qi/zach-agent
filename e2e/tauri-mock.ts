@@ -29,6 +29,7 @@ import type {
 } from "../src/types/ipc-chat";
 import type { IpcError, Platform } from "../src/types/ipc-common";
 import type { SecurityPolicyDto } from "../src/types/ipc-policy";
+import type { ListPresetsResultDto, PromptAssetsSnapshotDto } from "../src/types/ipc-prompts";
 import type { ProviderPresetDto, RuntimeStatusDto } from "../src/types/ipc-provider";
 import type {
   TerminalSessionDto,
@@ -56,6 +57,8 @@ export interface TauriMockHandlers {
   runtimeStatus?: Partial<RuntimeStatusDto>;
   terminalShells?: Partial<TerminalShellsDto>;
   securityPolicy?: Partial<SecurityPolicyDto>;
+  presets?: ListPresetsResultDto;
+  promptAssets?: Partial<PromptAssetsSnapshotDto>;
   syncModelsResponse?: string[] | IpcError;
   refreshModelsResponse?: string[] | IpcError;
   refreshModelsResponses?: MockRefreshModelsOutcome[];

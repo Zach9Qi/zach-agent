@@ -10,7 +10,7 @@ import {
   type SlashCommandContext,
   type SlashCommandId,
 } from "./slash-command-registry";
-import { filterSafeTemplates } from "./template-expansion";
+import { filterSafeTemplates } from "@/shared/prompt-template";
 
 export type SlashMenuGroupKey = "system" | "template" | "skill";
 

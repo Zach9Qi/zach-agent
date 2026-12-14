@@ -58,6 +58,8 @@ describe("settings-index 搜索语料与静态设置项一致性守卫", () => {
         emptyMatch.prompts &&
         emptyMatch.promptsPresets &&
         emptyMatch.promptsRules &&
+        emptyMatch.promptsSkills &&
+        emptyMatch.promptsTemplates &&
         emptyMatch.securityMode &&
         emptyMatch.securityProtectedPaths &&
         emptyMatch.securityWorkspaceTrust &&
@@ -156,13 +158,62 @@ describe("settings-index 搜索语料与静态设置项一致性守卫", () => {
       { query: "关于", check: (m) => m.about },
       { query: "运行环境", check: (m) => m.about },
       { query: "版本信息", check: (m) => m.about },
-      { query: "指令与技能", check: (m) => m.prompts && m.promptsPresets && m.promptsRules },
+      {
+        query: "指令与技能",
+        check: (m) =>
+          m.prompts &&
+          m.promptsPresets &&
+          m.promptsRules &&
+          m.promptsSkills &&
+          m.promptsTemplates,
+      },
       { query: "角色预设", check: (m) => m.prompts && m.promptsPresets },
       { query: "个人画像", check: (m) => m.prompts && m.promptsPresets },
       { query: "外置指令", check: (m) => m.prompts && m.promptsPresets },
       { query: "全局规则", check: (m) => m.prompts && m.promptsRules && !m.promptsPresets },
       { query: "工作区规则", check: (m) => m.prompts && m.promptsRules && !m.promptsPresets },
       { query: "代码助手", check: (m) => m.prompts && m.promptsPresets },
+      { query: "技能", check: (m) => m.prompts && m.promptsSkills },
+      {
+        query: "全局技能",
+        check: (m) =>
+          m.prompts &&
+          m.promptsSkills &&
+          !m.promptsPresets &&
+          !m.promptsRules &&
+          !m.promptsTemplates,
+      },
+      {
+        query: "工作区技能",
+        check: (m) =>
+          m.prompts &&
+          m.promptsSkills &&
+          !m.promptsPresets &&
+          !m.promptsRules &&
+          !m.promptsTemplates,
+      },
+      {
+        query: "导入技能",
+        check: (m) =>
+          m.prompts &&
+          m.promptsSkills &&
+          !m.promptsPresets &&
+          !m.promptsRules &&
+          !m.promptsTemplates,
+      },
+      { query: "仅手动", check: (m) => m.prompts && m.promptsSkills },
+      {
+        query: "快捷模板",
+        check: (m) =>
+          m.prompts &&
+          m.promptsTemplates &&
+          !m.promptsPresets &&
+          !m.promptsRules &&
+          !m.promptsSkills,
+      },
+      { query: "全局快捷模板", check: (m) => m.prompts && m.promptsTemplates },
+      { query: "工作区快捷模板", check: (m) => m.prompts && m.promptsTemplates },
+      { query: "单遍展开", check: (m) => m.prompts && m.promptsTemplates },
     ];
 
     for (const { query, check } of expectedRoutes) {
@@ -246,7 +297,7 @@ describe("settings-index 搜索语料与静态设置项一致性守卫", () => {
     }
   });
 
-  it("支持按动态角色预设与规则名称、ID 及路径条件跨分类检索", () => {
+  it("支持按动态角色预设、规则、技能与快捷模板名称、ID 及元数据跨分类检索", () => {
     const promptAssets: PromptAssetsSnapshotDto = {
       workspaceRoot: "/repo/client-alpha",
       workspaceTrusted: true,
@@ -276,8 +327,34 @@ describe("settings-index 搜索语料与静态设置项一致性守卫", () => {
           body: "Always bind parameters",
         },
       ],
-      skills: [],
-      templates: [],
+      skills: [
+        {
+          id: "tauri-audit",
+          name: "tauri-audit",
+          displayName: "桌面边界审计",
+          description: "核查 IPC 权限与沙箱路径",
+          scope: "workspace",
+          readonly: true,
+          sourcePath: ".zach/skills/tauri-audit/SKILL.md",
+          domains: ["desktop-ipc", "capability"],
+          invocation: "manual_only",
+          requiredTools: [],
+          missingTools: [],
+          contextMode: "inline",
+        },
+      ],
+      templates: [
+        {
+          id: "pr-summary",
+          title: "变更摘要生成",
+          description: "输出改动清单与门禁结果",
+          scope: "global",
+          readonly: false,
+          sourcePath: "templates/pr-summary.md",
+          args: [{ name: "module", label: "目标模块", required: true }],
+          body: "Summarize {{module}} {{input}}",
+        },
+      ],
       diagnostics: [],
     };
 
@@ -291,6 +368,18 @@ describe("settings-index 搜索语料与静态设置项一致性守卫", () => {
       const m = evaluateSettingsSearch(ruleQuery, [], null, promptAssets);
       expect(m.promptsRules, `规则查询“${ruleQuery}”应命中 promptsRules`).toBe(true);
       expect(m.promptsPresets).toBe(false);
+    }
+
+    for (const skillQuery of ["桌面边界审计", "tauri-audit", "desktop-ipc"]) {
+      const m = evaluateSettingsSearch(skillQuery, [], null, promptAssets);
+      expect(m.promptsSkills, `技能查询“${skillQuery}”应命中 promptsSkills`).toBe(true);
+      expect(m.promptsTemplates).toBe(false);
+    }
+
+    for (const tplQuery of ["变更摘要生成", "/pr-summary", "目标模块"]) {
+      const m = evaluateSettingsSearch(tplQuery, [], null, promptAssets);
+      expect(m.promptsTemplates, `模板查询“${tplQuery}”应命中 promptsTemplates`).toBe(true);
+      expect(m.promptsSkills).toBe(false);
     }
   });
 });

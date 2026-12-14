@@ -4,12 +4,15 @@ import { normalizeIpcError } from "@/services/ipc-error";
 import {
   deletePromptAsset,
   getPromptAssetsSnapshot,
+  importSkillDirectory,
   openPromptAssetsDir,
   savePromptAsset,
   updatePromptSettings,
 } from "@/services/prompts";
 import type { IpcError } from "@/types/ipc-common";
 import type {
+  ImportSkillDirectoryInput,
+  ImportSkillDirectoryResultDto,
   PromptAssetDeleteInput,
   PromptAssetDirKind,
   PromptAssetSaveInput,
@@ -17,13 +20,31 @@ import type {
   UpdatePromptSettingsInput,
 } from "@/types/ipc-prompts";
 
-export type PromptAssetMutationDomain = "settings" | "profile" | "preset" | "rule";
+import {
+  applyOptimisticDelete,
+  applyOptimisticSave,
+  applyOptimisticSettings,
+  mergeWorkspaceContextIfOmitted,
+  normalizeWorkspaceRoot,
+  resolveAssetDomain,
+  upsertById,
+} from "./prompt-asset-optimistic";
+
+export type PromptAssetMutationDomain =
+  | "settings"
+  | "profile"
+  | "preset"
+  | "rule"
+  | "skill"
+  | "template";
 
 export interface PromptAssetMutationErrors {
   settings: IpcError | null;
   profile: IpcError | null;
   preset: IpcError | null;
   rule: IpcError | null;
+  skill: IpcError | null;
+  template: IpcError | null;
   dir: IpcError | null;
 }
 
@@ -32,8 +53,14 @@ const EMPTY_MUTATION_ERRORS: PromptAssetMutationErrors = {
   profile: null,
   preset: null,
   rule: null,
+  skill: null,
+  template: null,
   dir: null,
 };
+
+export type ImportSkillOutcome =
+  | { ok: true; result: ImportSkillDirectoryResultDto }
+  | { ok: false; conflict: boolean; error: IpcError };
 
 export interface UsePromptAssetsOptions {
   enabled: boolean;
@@ -54,187 +81,10 @@ export interface PromptAssetsController {
   updateSettings: (input: UpdatePromptSettingsInput) => Promise<boolean>;
   saveAsset: (input: PromptAssetSaveInput) => Promise<boolean>;
   deleteAsset: (input: PromptAssetDeleteInput) => Promise<boolean>;
+  importSkill: (input: ImportSkillDirectoryInput) => Promise<ImportSkillOutcome>;
   openDir: (kind: PromptAssetDirKind) => Promise<void>;
-  // 供 T-162 挂载 SkillsView / TemplatesView 导入后统一刷新快照与预设列表
+  // 供 SkillsView / TemplatesView 导入后统一刷新快照与预设列表
   notifyAssetsChanged: () => Promise<void>;
-}
-
-function normalizeWorkspaceRoot(value?: string | null): string | null {
-  const trimmed = value?.trim();
-  return trimmed ? trimmed : null;
-}
-
-function applyOptimisticSettings(
-  prev: PromptAssetsSnapshotDto,
-  input: UpdatePromptSettingsInput,
-): PromptAssetsSnapshotDto {
-  const presetId = input.defaultPresetId?.trim();
-  return {
-    ...prev,
-    settings: {
-      ...(presetId ? { defaultPresetId: presetId } : {}),
-      externalInstructionsEnabled: input.externalInstructionsEnabled,
-    },
-  };
-}
-
-function upsertById<T extends { id: string; scope: string }>(
-  items: readonly T[],
-  nextItem: T,
-): T[] {
-  const index = items.findIndex((item) => item.id === nextItem.id && item.scope === nextItem.scope);
-  if (index === -1) {
-    return [...items, nextItem];
-  }
-  const next = [...items];
-  next[index] = nextItem;
-  return next;
-}
-
-function applyOptimisticSave(
-  prev: PromptAssetsSnapshotDto,
-  input: PromptAssetSaveInput,
-): PromptAssetsSnapshotDto {
-  if (input.kind === "profile") {
-    return {
-      ...prev,
-      profile: {
-        enabled: input.enabled,
-        body: input.body,
-        sourcePath: prev.profile?.sourcePath ?? "profile.md",
-      },
-    };
-  }
-  if (input.kind === "preset") {
-    const existing = prev.presets.find((item) => item.id === input.id && item.scope === "global");
-    const nextPreset = {
-      id: input.id,
-      name: input.name,
-      description: input.description,
-      scope: "global" as const,
-      readonly: false,
-      enabled: input.enabled,
-      body: input.body,
-      ...(existing?.sourcePath ? { sourcePath: existing.sourcePath } : {}),
-      ...(input.defaultModel ? { defaultModel: input.defaultModel } : {}),
-      ...(input.defaultReasoningEffort
-        ? { defaultReasoningEffort: input.defaultReasoningEffort }
-        : {}),
-      ...(input.defaultApprovalMode ? { defaultApprovalMode: input.defaultApprovalMode } : {}),
-      ...(input.allowedTools && input.allowedTools.length > 0
-        ? { allowedTools: [...input.allowedTools] }
-        : {}),
-      ...(input.allowedSkills && input.allowedSkills.length > 0
-        ? { allowedSkills: [...input.allowedSkills] }
-        : {}),
-    };
-    const clearDefault = !input.enabled && prev.settings.defaultPresetId === input.id;
-    return {
-      ...prev,
-      settings: clearDefault
-        ? { externalInstructionsEnabled: prev.settings.externalInstructionsEnabled }
-        : prev.settings,
-      presets: upsertById(prev.presets, nextPreset),
-    };
-  }
-  if (input.kind === "rule") {
-    const existing = prev.rules.find((item) => item.id === input.id && item.scope === "global");
-    const nextRule = {
-      id: input.id,
-      title: input.title,
-      description: input.description,
-      enabled: input.enabled,
-      scope: "global" as const,
-      readonly: false,
-      sourcePath: existing?.sourcePath ?? `rules/${input.id}.md`,
-      paths: [...input.paths],
-      body: input.body,
-    };
-    return {
-      ...prev,
-      rules: upsertById(prev.rules, nextRule),
-    };
-  }
-  return prev;
-}
-
-function applyOptimisticDelete(
-  prev: PromptAssetsSnapshotDto,
-  input: PromptAssetDeleteInput,
-): PromptAssetsSnapshotDto {
-  if (input.kind === "profile") {
-    const next = { ...prev };
-    delete next.profile;
-    return next;
-  }
-  const scopeFilter = input.scope ?? null;
-  const matchesTarget = (item: { id: string; scope: string; readonly: boolean }) =>
-    item.id === input.id &&
-    (scopeFilter ? item.scope === scopeFilter : item.scope === "global") &&
-    !item.readonly;
-  if (input.kind === "preset") {
-    const clearDefault = prev.settings.defaultPresetId === input.id;
-    return {
-      ...prev,
-      settings: clearDefault
-        ? { externalInstructionsEnabled: prev.settings.externalInstructionsEnabled }
-        : prev.settings,
-      presets: prev.presets.filter((item) => !matchesTarget(item)),
-    };
-  }
-  if (input.kind === "rule") {
-    return {
-      ...prev,
-      rules: prev.rules.filter((item) => !matchesTarget(item)),
-    };
-  }
-  return prev;
-}
-
-function mergeWorkspaceContextIfOmitted(
-  serverSnap: PromptAssetsSnapshotDto,
-  previousSnap: PromptAssetsSnapshotDto | null,
-  expectedWorkspaceRoot: string | null,
-): { merged: PromptAssetsSnapshotDto; needsWorkspaceRefresh: boolean } {
-  if (!expectedWorkspaceRoot || serverSnap.workspaceRoot === expectedWorkspaceRoot) {
-    return { merged: serverSnap, needsWorkspaceRefresh: false };
-  }
-  if (!previousSnap || previousSnap.workspaceRoot !== expectedWorkspaceRoot) {
-    return { merged: serverSnap, needsWorkspaceRefresh: true };
-  }
-  // 后端 save/delete 当前返回全局快照（workspaceRoot 为空），先保留已有工作区只读规则避免闪烁，再异步补全最新快照。
-  return {
-    merged: {
-      ...serverSnap,
-      workspaceRoot: previousSnap.workspaceRoot,
-      workspaceTrusted: previousSnap.workspaceTrusted,
-      rules: [
-        ...serverSnap.rules.filter((r) => r.scope !== "workspace"),
-        ...previousSnap.rules.filter((r) => r.scope === "workspace"),
-      ],
-      skills: [
-        ...serverSnap.skills.filter((s) => s.scope !== "workspace"),
-        ...previousSnap.skills.filter((s) => s.scope === "workspace"),
-      ],
-      templates: [
-        ...serverSnap.templates.filter((t) => t.scope !== "workspace"),
-        ...previousSnap.templates.filter((t) => t.scope === "workspace"),
-      ],
-    },
-    needsWorkspaceRefresh: true,
-  };
-}
-
-function resolveSaveDomain(input: PromptAssetSaveInput): PromptAssetMutationDomain {
-  if (input.kind === "profile") return "profile";
-  if (input.kind === "preset") return "preset";
-  return "rule";
-}
-
-function resolveDeleteDomain(input: PromptAssetDeleteInput): PromptAssetMutationDomain {
-  if (input.kind === "profile") return "profile";
-  if (input.kind === "preset") return "preset";
-  return "rule";
 }
 
 /** 管理设置页「指令与技能」资产快照读取、并发防竞态与序列化乐观写回。 */
@@ -489,58 +339,49 @@ export function usePromptAssets(options: UsePromptAssetsOptions): PromptAssetsCo
     [commitSnapshot, enqueueMutation, refreshWorkspaceAfterMutation],
   );
 
+  const commitMutatedAssetSnapshot = useCallback(
+    async (
+      kind: PromptAssetSaveInput["kind"] | PromptAssetDeleteInput["kind"],
+      serverSnap: PromptAssetsSnapshotDto,
+      writeEpoch: number,
+    ) => {
+      const currentRoot = workspaceRootRef.current;
+      const { merged, needsWorkspaceRefresh } = mergeWorkspaceContextIfOmitted(
+        serverSnap,
+        committedSnapshotRef.current,
+        currentRoot,
+      );
+      commitSnapshot(merged, writeEpoch === writeSeqRef.current);
+      if (kind === "preset") {
+        onPresetsMutatedRef.current?.();
+      }
+      if (needsWorkspaceRefresh) {
+        await refreshWorkspaceAfterMutation(currentRoot, writeEpoch, loadSeqRef.current);
+      }
+    },
+    [commitSnapshot, refreshWorkspaceAfterMutation],
+  );
+
   const saveAsset = useCallback(
-    (input: PromptAssetSaveInput): Promise<boolean> => {
-      const domain = resolveSaveDomain(input);
-      return enqueueMutation(
-        domain,
+    (input: PromptAssetSaveInput): Promise<boolean> =>
+      enqueueMutation(
+        resolveAssetDomain(input.kind),
         (prev) => applyOptimisticSave(prev, input),
         () => savePromptAsset(input),
-        async (serverSnap, writeEpoch) => {
-          const currentRoot = workspaceRootRef.current;
-          const { merged, needsWorkspaceRefresh } = mergeWorkspaceContextIfOmitted(
-            serverSnap,
-            committedSnapshotRef.current,
-            currentRoot,
-          );
-          commitSnapshot(merged, writeEpoch === writeSeqRef.current);
-          if (input.kind === "preset") {
-            onPresetsMutatedRef.current?.();
-          }
-          if (needsWorkspaceRefresh) {
-            await refreshWorkspaceAfterMutation(currentRoot, writeEpoch, loadSeqRef.current);
-          }
-        },
-      );
-    },
-    [commitSnapshot, enqueueMutation, refreshWorkspaceAfterMutation],
+        (serverSnap, writeEpoch) => commitMutatedAssetSnapshot(input.kind, serverSnap, writeEpoch),
+      ),
+    [commitMutatedAssetSnapshot, enqueueMutation],
   );
 
   const deleteAsset = useCallback(
-    (input: PromptAssetDeleteInput): Promise<boolean> => {
-      const domain = resolveDeleteDomain(input);
-      return enqueueMutation(
-        domain,
+    (input: PromptAssetDeleteInput): Promise<boolean> =>
+      enqueueMutation(
+        resolveAssetDomain(input.kind),
         (prev) => applyOptimisticDelete(prev, input),
         () => deletePromptAsset(input),
-        async (serverSnap, writeEpoch) => {
-          const currentRoot = workspaceRootRef.current;
-          const { merged, needsWorkspaceRefresh } = mergeWorkspaceContextIfOmitted(
-            serverSnap,
-            committedSnapshotRef.current,
-            currentRoot,
-          );
-          commitSnapshot(merged, writeEpoch === writeSeqRef.current);
-          if (input.kind === "preset") {
-            onPresetsMutatedRef.current?.();
-          }
-          if (needsWorkspaceRefresh) {
-            await refreshWorkspaceAfterMutation(currentRoot, writeEpoch, loadSeqRef.current);
-          }
-        },
-      );
-    },
-    [commitSnapshot, enqueueMutation, refreshWorkspaceAfterMutation],
+        (serverSnap, writeEpoch) => commitMutatedAssetSnapshot(input.kind, serverSnap, writeEpoch),
+      ),
+    [commitMutatedAssetSnapshot, enqueueMutation],
   );
 
   const openDir = useCallback(
@@ -553,6 +394,61 @@ export function usePromptAssets(options: UsePromptAssetsOptions): PromptAssetsCo
       }
     },
     [setDomainError],
+  );
+
+  const importSkill = useCallback(
+    (input: ImportSkillDirectoryInput): Promise<ImportSkillOutcome> => {
+      const writeEpoch = ++writeSeqRef.current;
+      pendingWritesRef.current += 1;
+      setPendingCount((count) => count + 1);
+      setDomainError("skill", null);
+
+      const task = writeQueueRef.current.then(async (): Promise<ImportSkillOutcome> => {
+        try {
+          const result = await importSkillDirectory(input);
+          const currentRoot = workspaceRootRef.current;
+          const baseSnap = committedSnapshotRef.current;
+          const fallbackSnap = baseSnap
+            ? { ...baseSnap, skills: upsertById(baseSnap.skills, result.skill) }
+            : null;
+          let resolvedSnap = fallbackSnap;
+          try {
+            resolvedSnap = await getPromptAssetsSnapshot({ workspaceRoot: currentRoot });
+          } catch {
+            // 保留已导入技能的乐观合并结果，不因附带重拉失败阻断成功反馈
+          }
+          if (
+            mountedRef.current &&
+            resolvedSnap &&
+            workspaceRootRef.current === currentRoot
+          ) {
+            commitSnapshot(resolvedSnap, writeEpoch === writeSeqRef.current);
+          }
+          onPresetsMutatedRef.current?.();
+          return { ok: true, result };
+        } catch (error) {
+          const normalized = normalizeIpcError(error);
+          const conflict = normalized.code === "CONFLICT" && !input.overwrite;
+          if (mountedRef.current && !conflict) {
+            setDomainError("skill", normalized);
+          }
+          return { ok: false, conflict, error: normalized };
+        } finally {
+          pendingWritesRef.current = Math.max(0, pendingWritesRef.current - 1);
+          completedWriteSeqRef.current += 1;
+          if (mountedRef.current) {
+            setPendingCount((count) => Math.max(0, count - 1));
+          }
+        }
+      });
+
+      writeQueueRef.current = task.then(
+        () => undefined,
+        () => undefined,
+      );
+      return task;
+    },
+    [commitSnapshot, setDomainError],
   );
 
   const notifyAssetsChanged = useCallback(async () => {
@@ -571,6 +467,7 @@ export function usePromptAssets(options: UsePromptAssetsOptions): PromptAssetsCo
     updateSettings,
     saveAsset,
     deleteAsset,
+    importSkill,
     openDir,
     notifyAssetsChanged,
   };

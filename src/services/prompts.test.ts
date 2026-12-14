@@ -5,26 +5,35 @@ import {
   getPromptAssetsSnapshot,
   importSkillDirectory,
   openPromptAssetsDir,
+  pickSkillDirectory,
   savePromptAsset,
   updatePromptSettings,
+  watchSkillDirectoryDrops,
 } from "./prompts";
 
-interface TauriTestWindow extends Window {
+type TauriTestWindow = Omit<Window, "__TAURI_EVENT_PLUGIN_INTERNALS__"> & {
   isTauri?: boolean;
+  __TAURI_EVENT_PLUGIN_INTERNALS__?: {
+    unregisterListener: (event: string, eventId: number) => void;
+  };
   __TAURI_INTERNALS__?: {
-    invoke: (cmd: string, args?: unknown) => Promise<unknown>;
+    invoke: (cmd: string, args?: Record<string, unknown>) => Promise<unknown>;
+    transformCallback?: () => number;
+    unregisterCallback?: () => void;
     metadata: {
       currentWindow: { label: string };
       currentWebview: { label: string; windowLabel: string };
     };
   };
-}
+};
 
-function installDesktop(invoke: (cmd: string, args?: unknown) => Promise<unknown>) {
+function installDesktop(invoke: (cmd: string, args?: Record<string, unknown>) => Promise<unknown>) {
   const win = window as TauriTestWindow;
   win.isTauri = true;
   win.__TAURI_INTERNALS__ = {
     invoke,
+    transformCallback: () => 1,
+    unregisterCallback: () => undefined,
     metadata: {
       currentWindow: { label: "main" },
       currentWebview: { label: "main", windowLabel: "main" },
@@ -36,6 +45,7 @@ afterEach(() => {
   const win = window as TauriTestWindow;
   delete win.isTauri;
   delete win.__TAURI_INTERNALS__;
+  delete win.__TAURI_EVENT_PLUGIN_INTERNALS__;
 });
 
 describe("prompts IPC 服务封装", () => {
@@ -112,5 +122,52 @@ describe("prompts IPC 服务封装", () => {
       ["open_prompt_assets_dir", { input: { kind: "templates" } }],
       ["import_skill_directory", { input: { sourceDir: "/tmp/my-skill", overwrite: false } }],
     ]);
+  });
+
+  it("pickSkillDirectory 区分浏览器预览与桌面端路径选择，watchSkillDirectoryDrops 在竞态中止时清理全部监听", async () => {
+    await expect(pickSkillDirectory()).resolves.toBeNull();
+
+    const listeners = new Map<string, number>();
+    const unregistered: string[] = [];
+    const gate: { release?: () => void } = {};
+    let nextEvId = 1;
+
+    const invoke = vi.fn((cmd: string, args: Record<string, unknown> = {}) => {
+      if (cmd === "plugin:dialog|open") {
+        return Promise.resolve("/tmp/custom-skill");
+      }
+      if (cmd === "plugin:event|listen") {
+        const ev = String(args.event);
+        const evId = nextEvId++;
+        listeners.set(ev, evId);
+        if (ev === "tauri://drag-leave") {
+          return new Promise<number>((resolve) => {
+            gate.release = () => resolve(evId);
+          });
+        }
+        return Promise.resolve(evId);
+      }
+      if (cmd === "plugin:event|unlisten") {
+        listeners.delete(String(args.event));
+      }
+      return Promise.resolve(undefined);
+    });
+    installDesktop(invoke);
+    (window as TauriTestWindow).__TAURI_EVENT_PLUGIN_INTERNALS__ = {
+      unregisterListener(ev) {
+        unregistered.push(ev);
+      },
+    };
+
+    await expect(pickSkillDirectory()).resolves.toBe("/tmp/custom-skill");
+
+    const controller = new AbortController();
+    const pending = watchSkillDirectoryDrops({ signal: controller.signal, onEvent: vi.fn() });
+    await vi.waitFor(() => expect(gate.release).toBeTypeOf("function"));
+    controller.abort();
+    gate.release?.();
+    await pending;
+    expect(unregistered).toHaveLength(4);
+    expect(listeners.size).toBe(0);
   });
 });

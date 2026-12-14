@@ -22,7 +22,7 @@ import {
   expandPromptTemplate,
   filterSafeTemplates,
   isReservedTemplateSlug,
-} from "./template-expansion";
+} from "@/shared/prompt-template";
 
 export interface ComposerTemplateRef {
   readonly id: string;

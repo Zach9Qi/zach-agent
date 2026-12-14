@@ -77,7 +77,7 @@ export async function sendChatMessage(
   }
 }
 
-export type SettingsTabName = "通用" | "模型广场" | "安全与权限" | "关于";
+export type SettingsTabName = "通用" | "模型广场" | "指令与技能" | "安全与权限" | "关于";
 
 /** 从主工作台进入独立设置页并可选切换至指定 Tab。 */
 export async function openSettingsTab(page: Page, tab?: SettingsTabName): Promise<void> {

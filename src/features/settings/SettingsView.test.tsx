@@ -5,7 +5,7 @@ import { describe, expect, it, vi } from "vitest";
 import type { PromptAssetsSnapshotDto } from "@/types/ipc-prompts";
 import type { TerminalShellsDto } from "@/types/ipc-terminal";
 
-import type { PromptAssetsController } from "./prompts/use-prompt-assets";
+import type { ImportSkillOutcome, PromptAssetsController } from "./prompts/use-prompt-assets";
 import { SettingsView } from "./SettingsView";
 import {
   basePolicy,
@@ -19,6 +19,28 @@ import {
 
 const viewProps = (overrides: Parameters<typeof buildSettingsProps>[0]) =>
   buildSettingsProps({ isDesktop: true, runtimeStatus: baseStatus, securityPolicy: basePolicy, aboutSlot: null, ...overrides }).props;
+
+function makeMockPromptsController(snapshot: PromptAssetsSnapshotDto): PromptAssetsController {
+  return {
+    snapshot,
+    loading: false,
+    loadError: null,
+    pending: false,
+    errors: { settings: null, profile: null, preset: null, rule: null, skill: null, template: null, dir: null },
+    clearError: vi.fn(),
+    refresh: vi.fn(async () => {}),
+    updateSettings: vi.fn(async () => true),
+    saveAsset: vi.fn(async () => true),
+    deleteAsset: vi.fn(async () => true),
+    importSkill: vi.fn(async (): Promise<ImportSkillOutcome> => ({
+      ok: false,
+      conflict: false,
+      error: { code: "INVALID_INPUT", message: "mock", retryable: false },
+    })),
+    openDir: vi.fn(async () => {}),
+    notifyAssetsChanged: vi.fn(async () => {}),
+  };
+}
 
 describe("SettingsView 导航、搜索、通用配置与懒挂载", () => {
   it("独立导航含 5 个分类 Tab，支持外观切换、跨分类搜索、键盘导航与草稿保留", async () => {
@@ -273,36 +295,13 @@ describe("SettingsView 导航、搜索、通用配置与懒挂载", () => {
     const promptSnapshot: PromptAssetsSnapshotDto = {
       workspaceTrusted: false,
       settings: { defaultPresetId: "code-assistant", externalInstructionsEnabled: true },
-      presets: [
-        {
-          id: "code-assistant",
-          name: "代码助手",
-          description: "默认代码协作助手",
-          scope: "builtin",
-          readonly: true,
-          enabled: true,
-          body: "Builtin",
-        },
-      ],
+      presets: [{ id: "code-assistant", name: "代码助手", description: "默认代码协作助手", scope: "builtin", readonly: true, enabled: true, body: "Builtin" }],
       rules: [],
       skills: [],
       templates: [],
       diagnostics: [],
     };
-    const promptsController: PromptAssetsController = {
-      snapshot: promptSnapshot,
-      loading: false,
-      loadError: null,
-      pending: false,
-      errors: { settings: null, profile: null, preset: null, rule: null, dir: null },
-      clearError: vi.fn(),
-      refresh: vi.fn(async () => {}),
-      updateSettings: vi.fn(async () => true),
-      saveAsset: vi.fn(async () => true),
-      deleteAsset: vi.fn(async () => true),
-      openDir: vi.fn(async () => {}),
-      notifyAssetsChanged: vi.fn(async () => {}),
-    };
+    const promptsController = makeMockPromptsController(promptSnapshot);
     const { rerender } = renderSettings({
       initialTab: "general",
       prompts: promptsController,
@@ -347,56 +346,21 @@ describe("SettingsView 导航、搜索、通用配置与懒挂载", () => {
       workspaceTrusted: false,
       settings: { defaultPresetId: "code-assistant", externalInstructionsEnabled: true },
       presets: [
-        {
-          id: "code-assistant",
-          name: "代码助手",
-          description: "默认代码协作助手",
-          scope: "builtin",
-          readonly: true,
-          enabled: true,
-          body: "Builtin",
-        },
-        {
-          id: "arch-advisor",
-          name: "架构顾问",
-          description: "边界审视",
-          scope: "global",
-          readonly: false,
-          enabled: true,
-          body: "Focus on layering",
-        },
+        { id: "code-assistant", name: "代码助手", description: "默认代码协作助手", scope: "builtin", readonly: true, enabled: true, body: "Builtin" },
+        { id: "arch-advisor", name: "架构顾问", description: "边界审视", scope: "global", readonly: false, enabled: true, body: "Focus on layering" },
       ],
       rules: [
-        {
-          id: "rust-strict",
-          title: "Rust 错误规范",
-          description: "禁 unwrap",
-          enabled: true,
-          scope: "global",
-          readonly: false,
-          sourcePath: "rules/rust-strict.md",
-          paths: [],
-          body: "No unwrap",
-        },
+        { id: "rust-strict", title: "Rust 错误规范", description: "禁 unwrap", enabled: true, scope: "global", readonly: false, sourcePath: "rules/rust-strict.md", paths: [], body: "No unwrap" },
       ],
-      skills: [],
-      templates: [],
+      skills: [
+        { id: "repo-audit", name: "repo-audit", displayName: "仓库安全审计", description: "检查敏感路径与权限", scope: "global", readonly: false, sourcePath: "skills/repo-audit/SKILL.md", domains: ["security"], invocation: "manual_only", requiredTools: [], missingTools: [], contextMode: "inline" },
+      ],
+      templates: [
+        { id: "quick-review", title: "快速代码审查", description: "聚焦边界条件", scope: "global", readonly: false, sourcePath: "templates/quick-review.md", args: [], body: "Review {{input}}" },
+      ],
       diagnostics: [],
     };
-    const promptsController: PromptAssetsController = {
-      snapshot: promptSnapshot,
-      loading: false,
-      loadError: null,
-      pending: false,
-      errors: { settings: null, profile: null, preset: null, rule: null, dir: null },
-      clearError: vi.fn(),
-      refresh: vi.fn(async () => {}),
-      updateSettings: vi.fn(async () => true),
-      saveAsset: vi.fn(async () => true),
-      deleteAsset: vi.fn(async () => true),
-      openDir: vi.fn(async () => {}),
-      notifyAssetsChanged: vi.fn(async () => {}),
-    };
+    const promptsController = makeMockPromptsController(promptSnapshot);
     renderSettings({ initialTab: "general", prompts: promptsController, aboutSlot: null });
 
     const searchInput = screen.getByRole("searchbox", { name: "搜索设置" });
@@ -411,6 +375,16 @@ describe("SettingsView 导航、搜索、通用配置与懒挂载", () => {
     expect(searchInput).toHaveValue("");
     expect(screen.getByRole("tab", { name: "指令与技能" })).toHaveAttribute("aria-selected", "true");
     expect(screen.getByRole("radio", { name: "规则" })).toHaveAttribute("aria-checked", "true");
+
+    await pasteInto(user, searchInput, "仓库安全审计");
+    expect(screen.getByText("仓库安全审计")).toBeVisible();
+    await user.click(screen.getByRole("button", { name: "进入指令与技能分类" }));
+    expect(screen.getByRole("radio", { name: "技能" })).toHaveAttribute("aria-checked", "true");
+
+    await pasteInto(user, searchInput, "快速代码审查");
+    expect(screen.getByText("快速代码审查")).toBeVisible();
+    await user.click(screen.getByRole("button", { name: "进入指令与技能分类" }));
+    expect(screen.getByRole("radio", { name: "快捷模板" })).toHaveAttribute("aria-checked", "true");
 
     await pasteInto(user, searchInput, "架构顾问");
     expect(screen.getByText("默认预设与外置指令")).toBeVisible();
