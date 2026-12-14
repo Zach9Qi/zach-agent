@@ -1468,3 +1468,238 @@ fn prompt_dtos_export_clean_ts_without_bigint_or_null_outputs() {
     assert!(SetSessionPresetInput::decl(&cfg).contains("presetId?: string | null"));
     assert!(GetEffectivePromptPreviewInput::decl(&cfg).contains("sessionId?: string | null"));
 }
+
+#[test]
+fn prompt_management_dtos_enforce_deny_unknown_fields_closed_dir_enum_and_zero_nulls() {
+    use agent_core::ApprovalMode;
+    use runtime_dto::{
+        GetPromptAssetsSnapshotInput, ImportSkillDirectoryInput, ImportSkillDirectoryResultDto,
+        OpenPromptAssetsDirInput, PresetAssetDto, ProfileAssetDto, PromptAssetDeleteInput,
+        PromptAssetDirKind, PromptAssetSaveInput, PromptAssetScopeDto, PromptAssetsSnapshotDto,
+        PromptSettingsDto, ReasoningEffortDto, RuleSummaryDto, SkillContextModeDto,
+        SkillInvocationModeDto, SkillSummaryDto, TemplateArgSpecDto, TemplateSummaryDto,
+        UpdatePromptSettingsInput,
+    };
+
+    assert_eq!(IpcError::conflict("x").code, IpcErrorCode::Conflict);
+
+    // 闭集目录枚举仅接受 5 个枚举值且拒绝未知字段/路径字符串
+    for (wire, expected) in [
+        ("root", PromptAssetDirKind::Root),
+        ("presets", PromptAssetDirKind::Presets),
+        ("rules", PromptAssetDirKind::Rules),
+        ("skills", PromptAssetDirKind::Skills),
+        ("templates", PromptAssetDirKind::Templates),
+    ] {
+        let parsed: OpenPromptAssetsDirInput =
+            serde_json::from_value(json!({ "kind": wire })).unwrap();
+        assert_eq!(parsed.kind, expected);
+    }
+    for bad_dir in [
+        json!({ "kind": "/etc/passwd" }),
+        json!({ "kind": "../skills" }),
+        json!({ "kind": "root", "path": "C:/" }),
+    ] {
+        assert!(serde_json::from_value::<OpenPromptAssetsDirInput>(bad_dir).is_err());
+    }
+
+    assert!(serde_json::from_value::<GetPromptAssetsSnapshotInput>(json!({})).is_ok());
+    assert!(serde_json::from_value::<GetPromptAssetsSnapshotInput>(json!({ "extra": 1 })).is_err());
+
+    assert!(
+        serde_json::from_value::<UpdatePromptSettingsInput>(json!({
+            "defaultPresetId": null,
+            "externalInstructionsEnabled": false
+        }))
+        .is_ok()
+    );
+    assert!(
+        serde_json::from_value::<UpdatePromptSettingsInput>(json!({
+            "externalInstructionsEnabled": true,
+            "extra": 1
+        }))
+        .is_err()
+    );
+
+    let save_preset: PromptAssetSaveInput = serde_json::from_value(json!({
+        "kind": "preset",
+        "id": "writer",
+        "name": "写作",
+        "description": "结构清晰",
+        "enabled": true,
+        "body": "正文",
+        "defaultApprovalMode": "read_only"
+    }))
+    .unwrap();
+    assert!(matches!(save_preset, PromptAssetSaveInput::Preset { .. }));
+    assert!(
+        serde_json::from_value::<PromptAssetSaveInput>(json!({
+            "kind": "profile",
+            "enabled": true,
+            "body": "hi",
+            "extra": 1
+        }))
+        .is_err()
+    );
+    assert!(
+        serde_json::from_value::<PromptAssetSaveInput>(json!({
+            "kind": "skill",
+            "id": "x"
+        }))
+        .is_err()
+    );
+    assert!(
+        serde_json::from_value::<PromptAssetDeleteInput>(json!({
+            "kind": "profile",
+            "id": "x"
+        }))
+        .is_err()
+    );
+    assert!(
+        serde_json::from_value::<PromptAssetDeleteInput>(json!({
+            "kind": "preset",
+            "id": "p1",
+            "extra": 1
+        }))
+        .is_err()
+    );
+    assert!(serde_json::from_value::<PromptAssetDeleteInput>(json!({ "kind": "profile" })).is_ok());
+    assert!(
+        serde_json::from_value::<PromptAssetDeleteInput>(json!({
+            "kind": "rule",
+            "id": "r1",
+            "scope": "workspace"
+        }))
+        .is_ok()
+    );
+    assert!(
+        serde_json::from_value::<ImportSkillDirectoryInput>(json!({
+            "sourceDir": "/tmp/skill",
+            "extra": true
+        }))
+        .is_err()
+    );
+
+    let snapshot = PromptAssetsSnapshotDto {
+        workspace_root: None,
+        workspace_trusted: false,
+        settings: PromptSettingsDto {
+            default_preset_id: None,
+            external_instructions_enabled: true,
+        },
+        profile: Some(ProfileAssetDto {
+            enabled: true,
+            body: "偏好简洁".into(),
+            source_path: "profile.md".into(),
+        }),
+        presets: vec![PresetAssetDto {
+            id: "code-assistant".into(),
+            name: "代码助手".into(),
+            description: "代码".into(),
+            scope: PromptAssetScopeDto::Builtin,
+            readonly: true,
+            enabled: true,
+            body: "kernel".into(),
+            source_path: None,
+            default_model: None,
+            default_reasoning_effort: Some(ReasoningEffortDto::High),
+            default_approval_mode: Some(ApprovalMode::AutoEdit),
+            allowed_tools: None,
+            allowed_skills: None,
+        }],
+        rules: vec![RuleSummaryDto {
+            id: "r1".into(),
+            title: "R1".into(),
+            description: String::new(),
+            enabled: true,
+            scope: PromptAssetScopeDto::Global,
+            readonly: false,
+            source_path: "rules/r1.md".into(),
+            paths: vec![],
+            body: "body".into(),
+        }],
+        skills: vec![SkillSummaryDto {
+            id: "s1".into(),
+            name: "s1".into(),
+            display_name: "S1".into(),
+            description: "desc".into(),
+            scope: PromptAssetScopeDto::Global,
+            readonly: false,
+            source_path: "skills/s1/SKILL.md".into(),
+            compatibility: None,
+            icon: None,
+            domains: vec![],
+            invocation: SkillInvocationModeDto::ManualOnly,
+            required_tools: vec![],
+            restricted_tools: None,
+            missing_tools: vec![],
+            context_mode: SkillContextModeDto::Inline,
+        }],
+        templates: vec![TemplateSummaryDto {
+            id: "t1".into(),
+            title: "T1".into(),
+            description: String::new(),
+            scope: PromptAssetScopeDto::Global,
+            readonly: false,
+            source_path: "templates/t1.md".into(),
+            args: vec![TemplateArgSpecDto {
+                name: "topic".into(),
+                label: None,
+                description: None,
+                default_value: None,
+                required: true,
+            }],
+            body: "hello {{topic}}".into(),
+        }],
+        diagnostics: vec![],
+    };
+    let snap_val = serde_json::to_value(&snapshot).unwrap();
+    assert!(!contains_json_null(&snap_val), "{snap_val}");
+
+    let import_res = ImportSkillDirectoryResultDto {
+        skill: snapshot.skills[0].clone(),
+        file_count: 2,
+        total_bytes: 512,
+        replaced_existing: false,
+    };
+    assert!(!contains_json_null(
+        &serde_json::to_value(&import_res).unwrap()
+    ));
+}
+
+#[cfg(feature = "ts-export")]
+#[test]
+fn prompt_management_dtos_export_clean_ts_without_bigint_or_null_outputs() {
+    use runtime_dto::{
+        ImportSkillDirectoryInput, ImportSkillDirectoryResultDto, OpenPromptAssetsDirInput,
+        PresetAssetDto, ProfileAssetDto, PromptAssetDeleteInput, PromptAssetDirKind,
+        PromptAssetSaveInput, PromptAssetsSnapshotDto, PromptSettingsDto, RuleSummaryDto,
+        SkillContextModeDto, SkillInvocationModeDto, SkillSummaryDto, TemplateArgSpecDto,
+        TemplateSummaryDto, UpdatePromptSettingsInput,
+    };
+    use ts_rs::TS;
+
+    let cfg = ts_rs::Config::default();
+    for decl in [
+        PromptAssetDirKind::decl(&cfg),
+        SkillInvocationModeDto::decl(&cfg),
+        SkillContextModeDto::decl(&cfg),
+        PromptSettingsDto::decl(&cfg),
+        ProfileAssetDto::decl(&cfg),
+        PresetAssetDto::decl(&cfg),
+        RuleSummaryDto::decl(&cfg),
+        SkillSummaryDto::decl(&cfg),
+        TemplateArgSpecDto::decl(&cfg),
+        TemplateSummaryDto::decl(&cfg),
+        PromptAssetsSnapshotDto::decl(&cfg),
+        ImportSkillDirectoryResultDto::decl(&cfg),
+    ] {
+        assert!(!decl.contains("bigint"), "导出含禁止的 bigint：{decl}");
+        assert!(!decl.contains("null"), "输出 DTO 不得含 null：{decl}");
+    }
+    assert!(OpenPromptAssetsDirInput::decl(&cfg).contains("kind: PromptAssetDirKind"));
+    assert!(UpdatePromptSettingsInput::decl(&cfg).contains("defaultPresetId?: string | null"));
+    assert!(ImportSkillDirectoryInput::decl(&cfg).contains("overwrite?: boolean"));
+    assert!(PromptAssetSaveInput::decl(&cfg).contains("\"template\""));
+    assert!(PromptAssetDeleteInput::decl(&cfg).contains("\"skill\""));
+}

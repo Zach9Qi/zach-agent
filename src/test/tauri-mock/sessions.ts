@@ -18,12 +18,7 @@ import type {
   SetSessionApprovalModeInput,
   SetSessionWorkspaceInput,
 } from "../../types/ipc-chat";
-import type {
-  EffectivePromptPreviewDto,
-  GetEffectivePromptPreviewInput,
-  ListPresetsResultDto,
-  SetSessionPresetInput,
-} from "../../types/ipc-prompts";
+import type { EffectivePromptPreviewDto, GetEffectivePromptPreviewInput, GetPromptAssetsSnapshotInput, ImportSkillDirectoryInput, ImportSkillDirectoryResultDto, ListPresetsResultDto, OpenPromptAssetsDirInput, PromptAssetDeleteInput, PromptAssetSaveInput, PromptAssetsSnapshotDto, PromptSettingsDto, SetSessionPresetInput, SkillSummaryDto, UpdatePromptSettingsInput } from "../../types/ipc-prompts";
 import { cloneDto, invalidInput } from "./defaults";
 import { concludeRun, isSessionRunning, listSortedSessions, sendEnvelope } from "./session-stream";
 import type { MockRuntimeContext } from "./types";
@@ -206,6 +201,95 @@ export function handleGetEffectivePromptPreview(
     sources: [],
     diagnostics: [],
   });
+}
+
+function syncPresetsFromAssets(ctx: MockRuntimeContext): void {
+  const { presets, settings } = ctx.promptAssets;
+  ctx.presets = {
+    ...(settings.defaultPresetId !== undefined ? { defaultPresetId: settings.defaultPresetId } : {}),
+    presets: presets.filter((p) => p.enabled).map((p) => ({
+      id: p.id, name: p.name, description: p.description, scope: p.scope, readonly: p.readonly,
+      ...(p.defaultModel !== undefined ? { defaultModel: p.defaultModel } : {}),
+      ...(p.defaultReasoningEffort !== undefined ? { defaultReasoningEffort: p.defaultReasoningEffort } : {}),
+      ...(p.defaultApprovalMode !== undefined ? { defaultApprovalMode: p.defaultApprovalMode } : {}),
+      ...(p.allowedTools !== undefined ? { allowedTools: p.allowedTools } : {}),
+      ...(p.allowedSkills !== undefined ? { allowedSkills: p.allowedSkills } : {}),
+    })),
+  };
+}
+
+function upsertGlobalAsset<T extends { id: string; readonly: boolean }>(list: T[], next: T): void {
+  const idx = list.findIndex((x) => x.id === next.id && !x.readonly);
+  if (idx >= 0) list[idx] = next; else list.push(next);
+}
+
+export function handleGetPromptAssetsSnapshot(ctx: MockRuntimeContext, input?: GetPromptAssetsSnapshotInput): Promise<PromptAssetsSnapshotDto> {
+  const workspaceRoot = input?.workspaceRoot?.trim() || ctx.promptAssets.workspaceRoot;
+  const workspaceTrusted = Boolean(workspaceRoot && (ctx.policy.workspaceTrust[workspaceRoot]?.contentTrust === "trusted" || ctx.promptAssets.workspaceTrusted));
+  const keep = <T extends { scope: string }>(items: readonly T[]) => cloneDto(items.filter((x) => workspaceTrusted || x.scope !== "workspace"));
+  const snap = cloneDto(ctx.promptAssets);
+  return Promise.resolve({ ...snap, ...(workspaceRoot !== undefined ? { workspaceRoot } : {}), workspaceTrusted, rules: keep(snap.rules), skills: keep(snap.skills), templates: keep(snap.templates) });
+}
+
+export function handleSavePromptAsset(ctx: MockRuntimeContext, input?: PromptAssetSaveInput): Promise<PromptAssetsSnapshotDto> {
+  if (!input) return Promise.reject(invalidInput("提示词资产参数不能为空"));
+  if (input.kind === "profile") {
+    ctx.promptAssets.profile = { enabled: input.enabled, body: input.body, sourcePath: "PROFILE.md" };
+  } else {
+    const id = input.id.trim();
+    if (!id) return Promise.reject(invalidInput("资产 ID 不能为空"));
+    if (input.kind === "preset") {
+      if (ctx.promptAssets.presets.some((p) => p.id === id && p.readonly)) return Promise.reject(invalidInput("内置预设不可写"));
+      upsertGlobalAsset(ctx.promptAssets.presets, { id, name: input.name, description: input.description, scope: "global", readonly: false, enabled: input.enabled, body: input.body, sourcePath: `presets/${id}.md`, ...(input.defaultModel ? { defaultModel: input.defaultModel } : {}), ...(input.defaultReasoningEffort ? { defaultReasoningEffort: input.defaultReasoningEffort } : {}), ...(input.defaultApprovalMode ? { defaultApprovalMode: input.defaultApprovalMode } : {}), ...(input.allowedTools ? { allowedTools: [...input.allowedTools] } : {}), ...(input.allowedSkills ? { allowedSkills: [...input.allowedSkills] } : {}) });
+      syncPresetsFromAssets(ctx);
+    } else if (input.kind === "rule") {
+      upsertGlobalAsset(ctx.promptAssets.rules, { id, title: input.title, description: input.description, enabled: input.enabled, scope: "global", readonly: false, sourcePath: `rules/${id}.md`, paths: [...input.paths], body: input.body });
+    } else {
+      if (id === "compact" || id === "skill") return Promise.reject(invalidInput("模板 ID 与内置保留命令冲突"));
+      upsertGlobalAsset(ctx.promptAssets.templates, { id, title: input.title, description: input.description, scope: "global", readonly: false, sourcePath: `templates/${id}.md`, args: cloneDto(input.args), body: input.body });
+    }
+  }
+  return handleGetPromptAssetsSnapshot(ctx);
+}
+
+export function handleDeletePromptAsset(ctx: MockRuntimeContext, input?: PromptAssetDeleteInput): Promise<PromptAssetsSnapshotDto> {
+  if (!input) return Promise.reject(invalidInput("删除参数不能为空"));
+  if (input.kind === "profile") { delete ctx.promptAssets.profile; return handleGetPromptAssetsSnapshot(ctx); }
+  if (input.scope && input.scope !== "global") return Promise.reject(invalidInput("仅允许删除全局可写资产"));
+  const remove = <T extends { id: string; scope: string; readonly: boolean }>(list: T[]) => {
+    const idx = list.findIndex((x) => x.id === input.id && x.scope === "global" && !x.readonly);
+    return idx >= 0 ? (list.splice(idx, 1), true) : false;
+  };
+  const targets: Record<"preset" | "rule" | "skill" | "template", Array<{ id: string; scope: string; readonly: boolean }>> = {
+    preset: ctx.promptAssets.presets, rule: ctx.promptAssets.rules, skill: ctx.promptAssets.skills, template: ctx.promptAssets.templates,
+  };
+  if (!remove(targets[input.kind])) return Promise.reject(invalidInput("目标资产不存在或只读"));
+  if (input.kind === "preset") { if (ctx.promptAssets.settings.defaultPresetId === input.id) delete ctx.promptAssets.settings.defaultPresetId; syncPresetsFromAssets(ctx); }
+  return handleGetPromptAssetsSnapshot(ctx);
+}
+
+export function handleImportSkillDirectory(ctx: MockRuntimeContext, input?: ImportSkillDirectoryInput): Promise<ImportSkillDirectoryResultDto> {
+  const dir = input?.sourceDir?.trim();
+  const id = dir?.replace(/[/\\]+$/, "").split(/[/\\]/).pop()?.toLowerCase().replace(/[^a-z0-9-]+/g, "-") ?? "";
+  if (!dir || !id) return Promise.reject(invalidInput("技能源目录路径无效"));
+  const existingIdx = ctx.promptAssets.skills.findIndex((s) => s.id === id && s.scope === "global");
+  if (existingIdx >= 0 && !input?.overwrite) return Promise.reject({ code: "CONFLICT", message: `技能 ${id} 已存在`, retryable: false });
+  const skill: SkillSummaryDto = { id, name: id, displayName: id, description: "导入技能", scope: "global", readonly: false, sourcePath: `skills/${id}/SKILL.md`, domains: [], invocation: "auto", requiredTools: [], missingTools: [], contextMode: "inline" };
+  upsertGlobalAsset(ctx.promptAssets.skills, skill);
+  return Promise.resolve({ skill: cloneDto(skill), fileCount: 1, totalBytes: 256, replacedExisting: existingIdx >= 0 });
+}
+
+export function handleUpdatePromptSettings(ctx: MockRuntimeContext, input?: UpdatePromptSettingsInput): Promise<PromptSettingsDto> {
+  if (!input) return Promise.reject(invalidInput("设置参数不能为空"));
+  const defaultPresetId = input.defaultPresetId?.trim() || undefined;
+  if (defaultPresetId && !ctx.promptAssets.presets.some((p) => p.id === defaultPresetId && p.enabled)) return Promise.reject(invalidInput(`默认角色预设 \`${defaultPresetId}\` 不存在或未启用`));
+  ctx.promptAssets.settings = { ...(defaultPresetId !== undefined ? { defaultPresetId } : {}), externalInstructionsEnabled: input.externalInstructionsEnabled };
+  syncPresetsFromAssets(ctx);
+  return Promise.resolve(cloneDto(ctx.promptAssets.settings));
+}
+
+export function handleOpenPromptAssetsDir(input?: OpenPromptAssetsDirInput): Promise<void> {
+  return input && ["root", "presets", "rules", "skills", "templates"].includes(input.kind) ? Promise.resolve() : Promise.reject(invalidInput("目录类型无效"));
 }
 
 export function handleResolveApproval(

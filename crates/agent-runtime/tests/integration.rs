@@ -8,6 +8,7 @@ mod chat_bridge;
 mod compaction_orchestration;
 mod context_budget;
 mod ipc_projection;
+mod prompt_assets;
 mod prompt_wiring;
 mod providers_and_policy;
 mod skill_runtime;

@@ -2,6 +2,7 @@
 
 import type { IpcError, Platform } from "../../types/ipc-common";
 import type { SecurityPolicyDto } from "../../types/ipc-policy";
+import type { ListPresetsResultDto, PromptAssetsSnapshotDto } from "../../types/ipc-prompts";
 import type { ModelRefDto, ProviderPresetDto, ProviderProfileDto, ReasoningEffort, RuntimeStatusDto } from "../../types/ipc-provider";
 import type { TerminalShellOptionDto, TerminalShellsDto } from "../../types/ipc-terminal";
 
@@ -152,4 +153,15 @@ export function parseChannelToken(raw: unknown): { token: string; id: number } {
   const match = /^__CHANNEL__:(\d+)$/.exec(serialized);
   if (!match?.[1]) throw new Error(`send_message 缺少有效 Channel 参数：${serialized}`);
   return { token: serialized, id: Number(match[1]) };
+}
+
+export function makeDefaultPromptAssets(presets: ListPresetsResultDto, override?: Partial<PromptAssetsSnapshotDto>): PromptAssetsSnapshotDto {
+  return {
+    ...(override?.workspaceRoot !== undefined ? { workspaceRoot: override.workspaceRoot } : {}),
+    workspaceTrusted: override?.workspaceTrusted ?? false,
+    settings: cloneDto(override?.settings ?? { ...(presets.defaultPresetId !== undefined ? { defaultPresetId: presets.defaultPresetId } : {}), externalInstructionsEnabled: true }),
+    ...(override?.profile ? { profile: cloneDto(override.profile) } : {}),
+    presets: cloneDto(override?.presets ?? presets.presets.map((p) => ({ ...p, enabled: true, body: "", ...(p.readonly ? {} : { sourcePath: `presets/${p.id}.md` }) }))),
+    rules: cloneDto(override?.rules ?? []), skills: cloneDto(override?.skills ?? []), templates: cloneDto(override?.templates ?? []), diagnostics: cloneDto(override?.diagnostics ?? []),
+  };
 }

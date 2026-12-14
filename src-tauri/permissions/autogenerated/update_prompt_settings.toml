@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-update-prompt-settings"
+description = "Enables the update_prompt_settings command without any pre-configured scope."
+commands.allow = ["update_prompt_settings"]
+
+[[permission]]
+identifier = "deny-update-prompt-settings"
+description = "Denies the update_prompt_settings command without any pre-configured scope."
+commands.deny = ["update_prompt_settings"]

@@ -3,10 +3,20 @@
 //! 导出至独立第 7 域 `prompts/`，保持与 `prompt-kit` 领域枚举一致的线协议语义，
 //! 不引入 `prompt-kit` 依赖，并严格遵守输出零 `null`、零 `bigint` 与输入 `deny_unknown_fields`。
 
+mod manage;
+
 use agent_core::ApprovalMode;
 use serde::{Deserialize, Serialize};
 
 use super::provider::ReasoningEffortDto;
+
+pub use manage::{
+    GetPromptAssetsSnapshotInput, ImportSkillDirectoryInput, ImportSkillDirectoryResultDto,
+    OpenPromptAssetsDirInput, PresetAssetDto, ProfileAssetDto, PromptAssetDeleteInput,
+    PromptAssetDirKind, PromptAssetSaveInput, PromptAssetsSnapshotDto, PromptSettingsDto,
+    RuleSummaryDto, SkillContextModeDto, SkillInvocationModeDto, SkillSummaryDto,
+    TemplateArgSpecDto, TemplateSummaryDto, UpdatePromptSettingsInput,
+};
 
 /// 提示词与技能资产来源作用域（ADR-0032 第 2、6 节）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
