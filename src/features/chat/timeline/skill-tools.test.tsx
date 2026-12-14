@@ -153,6 +153,56 @@ describe("技能只读工具 presenter 与时间轴 UI（T-157）", () => {
     expect(region).toHaveTextContent("references/checklist.md");
     expect(region).toHaveTextContent("PR 审查 (pr-review)");
     expect(region).toHaveTextContent("verify dark mode");
+
+    rerender(
+      <section aria-label="技能详情">
+        {
+          presentTool(
+            makeSkillCall("load_skill", { name: "pr-review" }, { output: "" }),
+          ).detail
+        }
+      </section>,
+    );
+    expect(region).toHaveTextContent("空指令正文");
+
+    rerender(
+      <section aria-label="技能详情">
+        {
+          presentTool(
+            makeSkillCall("read_skill_resource", { skill: "pr-review", path: "references/empty.md" }, { output: "" }),
+          ).detail
+        }
+      </section>,
+    );
+    expect(region).toHaveTextContent("空文件");
+
+    rerender(
+      <section aria-label="技能详情">
+        {
+          presentTool(
+            makeSkillCall("load_skill", { name: "deploy-prod" }, { output: "", isError: true }),
+          ).detail
+        }
+      </section>,
+    );
+    expect(region).toHaveTextContent("deploy-prod");
+    expect(region).toHaveTextContent("无输出");
+
+    rerender(
+      <section aria-label="技能详情">
+        {
+          presentTool(
+            makeSkillCall(
+              "read_skill_resource",
+              { skill: "pr-review", path: "scripts/run.sh" },
+              { output: "已拒绝越界技能资源路径 `scripts/run.sh`", isError: true },
+            ),
+          ).detail
+        }
+      </section>,
+    );
+    expect(region).toHaveTextContent("scripts/run.sh");
+    expect(region).toHaveTextContent("已拒绝越界技能资源路径 `scripts/run.sh`");
   });
 
   it("时间轴渲染：按步与过程流不显原始工具名，失败态独立露出且流式/历史完全同构", async () => {

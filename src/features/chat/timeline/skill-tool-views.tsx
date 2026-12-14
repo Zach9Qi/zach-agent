@@ -38,12 +38,13 @@ function SkillBoundedDetail({
   isError: boolean;
 }) {
   if (isError || raw === undefined) {
+    const fallbackText = raw && raw.trim().length > 0 ? raw : placeholder;
     return (
       <FramedTextDetail
-        text={raw ?? placeholder}
+        text={fallbackText}
         headerLabel={headerLabel}
         headerMeta={headerMeta}
-        copyText={raw || undefined}
+        copyText={raw && raw.trim().length > 0 ? raw : undefined}
       />
     );
   }
