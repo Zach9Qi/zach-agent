@@ -16,7 +16,11 @@ import {
 export const RECENT_VISIBLE_BLOCKS = 6;
 export const MIN_FOLDED_PREFIX_BLOCKS = 4;
 
-function classifyExplorationCall(call: TimelineToolCall): "file" | "dir" | "search" {
+type ExplorationCallKind = "file" | "dir" | "search" | "skill" | "skill_resource";
+
+function classifyExplorationCall(call: TimelineToolCall): ExplorationCallKind {
+  if (call.toolName === "load_skill") return "skill";
+  if (call.toolName === "read_skill_resource") return "skill_resource";
   if (call.toolName === "grep") return "search";
   if (call.toolName === "find") {
     const record = asArgRecord(call.arguments);
@@ -272,26 +276,53 @@ export function buildProcessBlocks({
   });
 }
 
-/** 格式化探索簇语义摘要，如“已查阅 3 个文件、1 个目录”或“正在查阅 2 个文件”。 */
+/** 格式化探索簇语义摘要，如“已查阅 3 个文件、1 个目录”、“已加载 1 个技能”或“正在查阅 2 个文件”。 */
 export function formatExplorationSummary(
   block: Extract<ProcessBlock, { kind: "exploration" }>,
 ): string {
   let fileCount = 0;
   let dirCount = 0;
   let searchCount = 0;
+  let skillCount = 0;
+  let skillResourceCount = 0;
+  let exploreRunning = false;
+  let skillRunning = false;
+  let resourceRunning = false;
   for (const item of block.items) {
+    const running = item.call.status === "running";
     const kind = classifyExplorationCall(item.call);
-    if (kind === "dir") dirCount += 1;
-    else if (kind === "search") searchCount += 1;
-    else fileCount += 1;
+    if (kind === "dir") {
+      dirCount += 1;
+      if (running) exploreRunning = true;
+    } else if (kind === "search") {
+      searchCount += 1;
+      if (running) exploreRunning = true;
+    } else if (kind === "skill") {
+      skillCount += 1;
+      if (running) skillRunning = true;
+    } else if (kind === "skill_resource") {
+      skillResourceCount += 1;
+      if (running) resourceRunning = true;
+    } else {
+      fileCount += 1;
+      if (running) exploreRunning = true;
+    }
   }
-  const hasRunning = block.items.some((item) => item.call.status === "running");
-  const verb = hasRunning ? "正在查阅" : "已查阅";
-  const parts: string[] = [];
-  if (fileCount > 0) parts.push(`${fileCount} 个文件`);
-  if (dirCount > 0) parts.push(`${dirCount} 个目录`);
-  if (searchCount > 0) parts.push(`${searchCount} 次搜索`);
-  return `${verb} ${parts.join("、")}`;
+  const segments: string[] = [];
+  const exploreParts: string[] = [];
+  if (fileCount > 0) exploreParts.push(`${fileCount} 个文件`);
+  if (dirCount > 0) exploreParts.push(`${dirCount} 个目录`);
+  if (searchCount > 0) exploreParts.push(`${searchCount} 次搜索`);
+  if (exploreParts.length > 0) {
+    segments.push(`${exploreRunning ? "正在查阅" : "已查阅"} ${exploreParts.join("、")}`);
+  }
+  if (skillCount > 0) {
+    segments.push(`${skillRunning ? "正在加载" : "已加载"} ${skillCount} 个技能`);
+  }
+  if (skillResourceCount > 0) {
+    segments.push(`${resourceRunning ? "正在读取" : "已读取"} ${skillResourceCount} 份技能参考`);
+  }
+  return segments.join(" · ");
 }
 
 /** 为 edit 入参提取中性灰阶行变更统计（如 `+12 -4`、`+3`、`-2`），无法 diff 或无变更返回 null。 */
@@ -367,6 +398,8 @@ export function formatFoldedPrefixSummary(folded: readonly ProcessBlock[]): stri
   let readFiles = 0;
   let listedDirs = 0;
   let searches = 0;
+  let loadedSkills = 0;
+  let readSkillResources = 0;
   let editedFiles = 0;
   let commands = 0;
   let otherTools = 0;
@@ -379,6 +412,8 @@ export function formatFoldedPrefixSummary(folded: readonly ProcessBlock[]): stri
       const kind = classifyExplorationCall(call);
       if (kind === "dir") listedDirs += 1;
       else if (kind === "search") searches += 1;
+      else if (kind === "skill") loadedSkills += 1;
+      else if (kind === "skill_resource") readSkillResources += 1;
       else readFiles += 1;
     } else if (category === "mutation") editedFiles += 1;
     else if (call.toolName === "exec") commands += 1;
@@ -403,6 +438,8 @@ export function formatFoldedPrefixSummary(folded: readonly ProcessBlock[]): stri
   if (exploreParts.length > 0) {
     parts.push(exploreParts.join("、"));
   }
+  if (loadedSkills > 0) parts.push(`加载 ${loadedSkills} 个技能`);
+  if (readSkillResources > 0) parts.push(`读取 ${readSkillResources} 份技能参考`);
   if (editedFiles > 0) parts.push(`修改 ${editedFiles} 个文件`);
   if (commands > 0) parts.push(`运行 ${commands} 次命令`);
   if (otherTools > 0) parts.push(`执行 ${otherTools} 项工具`);

@@ -116,6 +116,7 @@ export function CodeSurface({
   headerLabel,
   headerMeta,
   copyText,
+  copyLabel = "复制代码",
   footerNotice,
   maxHeightClassName = "max-h-72",
   framed = true,
@@ -128,6 +129,7 @@ export function CodeSurface({
   headerLabel?: string | undefined;
   headerMeta?: string | undefined;
   copyText?: string | undefined;
+  copyLabel?: string | undefined;
   footerNotice?: string | undefined;
   maxHeightClassName?: string | undefined;
   framed?: boolean | undefined;
@@ -142,7 +144,7 @@ export function CodeSurface({
       headerLabel={headerLabel}
       headerMeta={headerMeta}
       copyText={copyText ?? (framed ? code : undefined)}
-      copyLabel="复制代码"
+      copyLabel={copyLabel}
       maxHeightClassName={maxHeightClassName}
       framed={framed}
     >
