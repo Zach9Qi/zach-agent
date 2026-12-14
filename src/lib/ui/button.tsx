@@ -49,6 +49,8 @@ export function Button({
         className,
       )}
       {...props}
+      data-button-variant={variant}
+      data-control-size={size}
     />
   );
 }

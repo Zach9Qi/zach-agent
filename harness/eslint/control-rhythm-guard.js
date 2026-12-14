@@ -1,12 +1,28 @@
-// control-rhythm-guard（G-15 / H-069）：
-// 机械守卫控件尺寸档位与宽度体系，防止业务代码绕过原语尺寸造成同屏按钮高矮参差、输入框魔法宽度漂移：
+// control-rhythm-guard（G-15 / H-069 / H-070）：
+// 机械守卫控件尺寸档位、宽度体系与横向按钮高度节奏：
 // 1) missingButtonSize：来自 src/lib/ui/button 的 <Button> 须显式传 size 档位（圆形悬浮钮 rounded-full 与窗口三键 rounded-none 除外）；
 // 2) buttonSizeOverride：已传 size（或含属性展开）的 <Button> / <SegmentedControl> 禁止通过 className 覆写高度/纵向内边距/字号；
-// 3) magicControlWidth：禁止在受控输入/选择/搜索原语外层套单子魔法宽度包装盒（如 max-w-[260px]），宽度须走 CONTROL_WIDTH_CLASS 档位或流式填满。
+// 3) magicControlWidth：禁止在受控输入/选择/搜索原语外层套单子魔法宽度包装盒（如 max-w-[260px]），宽度须走 CONTROL_WIDTH_CLASS 档位或流式填满；
+// 4) siblingButtonSizeMismatch：同横向 flex 容器或 SettingsGroup/SettingsSection action 槽内并排 <Button> 须处于同一高度桶（20/24/28/32px）；
+// 5) sectionActionButtonSize：SettingsGroup/SettingsSection action 槽内实框/实心 <Button>（outline/ink/destructive）须使用 size="md"（32px）。
 // 存量违规登记在 harness/arch-baseline.json#control_rhythm 棘轮只减不增，任何新增违规立即阻断。
 import { readFileSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+
+import {
+  collectDirectButtonBranches,
+  collectDirectButtonBranchesFromChildren,
+  collectSingleChildWrappers,
+  collectSubtreeButtons,
+  getClassTokens,
+  getJsxAttr,
+  inspectSizeProp,
+  isHorizontalFlexContainer,
+  isSpecialButtonGeometry,
+  readStaticStringAttr,
+  stripVariantAndImportant,
+} from "./control-rhythm-helpers.js";
 
 const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../..");
 const BASELINE_PATH = path.join(REPO_ROOT, "harness", "arch-baseline.json");
@@ -14,6 +30,8 @@ const DOC = "docs/design/anti-patterns.md 第 1 节与 docs/quality/mechanical-g
 
 const BUTTON_MODULE = "src/lib/ui/button";
 const SEGMENTED_MODULE = "src/lib/ui/segmented-control";
+const SETTINGS_GROUP_MODULE = "src/shared/settings-group";
+const SETTINGS_GROUP_EXPORTS = new Set(["SettingsGroup", "SettingsSection"]);
 const CONTROLLED_INPUT_MODULES = new Map([
   ["src/lib/ui/search-field", new Set(["SearchField"])],
   ["src/lib/ui/select", new Set(["Select"])],
@@ -21,8 +39,18 @@ const CONTROLLED_INPUT_MODULES = new Map([
   ["src/features/settings/DefaultModelPicker", new Set(["DefaultModelPicker"])],
 ]);
 
-// 圆形悬浮按钮（发送/停止/回底）与 Windows/Linux 窗口三键（rounded-none）不属于常规按钮尺寸档位。
-const SPECIAL_BUTTON_GEOMETRY = new Set(["rounded-full", "rounded-none"]);
+// Button 6 档标准 size 对应的物理高度桶（px）：同桶内允许文本按钮与图标按钮并排。
+const BUTTON_SIZE_HEIGHT_BUCKET = new Map([
+  ["icon-xs", 20],
+  ["xs", 24],
+  ["icon-sm", 24],
+  ["sm", 28],
+  ["icon-md", 28],
+  ["md", 32],
+]);
+
+// 设置分组头 action 槽内强制 size="md"（32px）的实框/实心按钮变体（缺省 variant 为 plain，允许 sm）。
+const SOLID_BUTTON_VARIANTS = new Set(["outline", "ink", "destructive"]);
 
 // 已声明 size（或透传展开）的 <Button> / <SegmentedControl> 禁止通过 className 覆盖高度、纵向内边距或字号档位。
 const SIZE_OVERRIDE_CLASS =
@@ -33,14 +61,13 @@ const WIDTH_CLASS = /^(?:w|min-w|max-w)-/;
 const ALLOWED_WRAPPER_WIDTH = new Set(["w-full", "w-auto", "w-60", "w-24", "max-w-full", "min-w-0"]);
 
 /** @typedef {{ type: string, [key: string]: any }} AnyNode */
+/** @typedef {{ node: AnyNode, messageId: string, data: Record<string, string> }} Violation */
 
 /** @returns {Record<string, number>} */
 function loadDefaultControlRhythmBaseline() {
   try {
     const raw = JSON.parse(readFileSync(BASELINE_PATH, "utf8"));
-    return raw && typeof raw.control_rhythm === "object" && raw.control_rhythm
-      ? raw.control_rhythm
-      : {};
+    return raw && typeof raw.control_rhythm === "object" && raw.control_rhythm ? raw.control_rhythm : {};
   } catch {
     return {};
   }
@@ -51,227 +78,104 @@ const DEFAULT_BASELINE = loadDefaultControlRhythmBaseline();
 function normalizeRepoRelPath(/** @type {string} */ filename) {
   const norm = filename.replaceAll("\\", "/");
   const rootNorm = REPO_ROOT.replaceAll("\\", "/").replace(/\/$/, "");
-  if (norm.toLowerCase().startsWith(`${rootNorm.toLowerCase()}/`)) {
-    return norm.slice(rootNorm.length + 1);
-  }
+  if (norm.toLowerCase().startsWith(`${rootNorm.toLowerCase()}/`)) return norm.slice(rootNorm.length + 1);
   return norm.replace(/^\.?\//, "");
 }
 
 /** 将 import 源路径解析为相对仓库根且不含扩展名的 posix 路径（支持 @/ 别名与相对路径）。 */
 function resolveImportModulePath(/** @type {string} */ importerRelPath, /** @type {string} */ source) {
   let target;
-  if (source.startsWith("@/")) {
-    target = `src/${source.slice(2)}`;
-  } else if (source.startsWith(".")) {
-    target = path.posix.normalize(path.posix.join(path.posix.dirname(importerRelPath), source));
-  } else {
-    return null;
-  }
+  if (source.startsWith("@/")) target = `src/${source.slice(2)}`;
+  else if (source.startsWith(".")) target = path.posix.normalize(path.posix.join(path.posix.dirname(importerRelPath), source));
+  else return null;
   return target.replace(/\.(?:[cm]?[jt]sx?)$/, "");
 }
 
-function stripVariantAndImportant(/** @type {string} */ token) {
-  const cleaned = token.replace(/^!|!$/g, "");
-  let depth = 0;
-  let lastColon = -1;
-  for (let i = 0; i < cleaned.length; i += 1) {
-    const ch = cleaned[i];
-    if (ch === "[" || ch === "(") depth += 1;
-    else if (ch === "]" || ch === ")") depth -= 1;
-    else if (ch === ":" && depth === 0) lastColon = i;
-  }
-  const hasVariant = lastColon >= 0;
-  const rawUtility = hasVariant ? cleaned.slice(lastColon + 1) : cleaned;
-  const base = rawUtility.replace(/^[!-]/, "");
-  return { base, hasVariant };
-}
-
-/** 沿 ESLint 词法作用域链查找同名 const 声明的初始化表达式（忽略参数 prop 与非 const 变量，消除跨作用域串扰与声明顺序依赖）。 */
-function resolveScopedConstInit(/** @type {AnyNode} */ idNode, /** @type {any} */ startScope) {
-  for (let scope = startScope; scope; scope = scope.upper) {
-    const variable = scope.set?.get(idNode.name);
-    if (!variable) continue;
-    if (variable.defs.length !== 1) return null;
-    const def = variable.defs[0];
-    if (def?.type !== "Variable" || def.parent?.kind !== "const") return null;
-    return def.node?.init ?? null;
+/**
+ * 在同横向动作条的各互斥渲染分支中查找首个不同高度桶的并排 Button 组合。
+ * @param {AnyNode[][]} branches
+ * @param {any} sourceCode
+ */
+function findSiblingSizeMismatch(branches, sourceCode) {
+  for (const buttons of branches) {
+    /** @type {{ size: string, height: number } | null} */
+    let first = null;
+    for (const opening of buttons) {
+      if (isSpecialButtonGeometry(opening, sourceCode)) continue;
+      const sizeProp = readStaticStringAttr(opening, "size", sourceCode);
+      if (sizeProp.state !== "static") continue;
+      const height = BUTTON_SIZE_HEIGHT_BUCKET.get(sizeProp.value);
+      if (height === undefined) continue;
+      if (!first) {
+        first = { size: sizeProp.value, height };
+        continue;
+      }
+      if (height !== first.height) {
+        return {
+          node: opening.name,
+          first: `${first.size}(${first.height}px)`,
+          second: `${sizeProp.value}(${height}px)`,
+        };
+      }
+    }
   }
   return null;
 }
 
-function collectClassStrings(
-  /** @type {AnyNode | null | undefined} */ node,
-  /** @type {any} */ sourceCode,
-  /** @type {string[]} */ out,
-  /** @type {boolean} */ unconditionalOnly,
-  /** @type {Set<AnyNode>} */ visited,
+/**
+ * 校验 SettingsGroup / SettingsSection 的 action 属性槽（规则 4 场景 2 + 规则 5）。
+ * @param {AnyNode} actionValue
+ * @param {string} containerName
+ * @param {Set<string>} buttonLocalNames
+ * @param {any} sourceCode
+ * @param {Set<AnyNode>} reportedActionButtons
+ * @param {Violation[]} violations
+ */
+function checkSectionActionSlot(
+  actionValue,
+  containerName,
+  buttonLocalNames,
+  sourceCode,
+  reportedActionButtons,
+  violations,
 ) {
-  if (!node || visited.has(node)) return;
-  visited.add(node);
+  const actionBranches = collectDirectButtonBranches(actionValue, buttonLocalNames, sourceCode, new Set());
+  const mismatch = findSiblingSizeMismatch(actionBranches, sourceCode);
+  if (mismatch) {
+    violations.push({
+      node: mismatch.node,
+      messageId: "siblingButtonSizeMismatch",
+      data: { first: mismatch.first, second: mismatch.second },
+    });
+  }
 
-  if (node.type === "Literal" && typeof node.value === "string") {
-    out.push(node.value);
-    return;
-  }
-  if (node.type === "JSXExpressionContainer") {
-    collectClassStrings(node.expression, sourceCode, out, unconditionalOnly, visited);
-    return;
-  }
-  if (node.type === "TemplateLiteral") {
-    for (const q of node.quasis ?? []) {
-      if (typeof q?.value?.cooked === "string") out.push(q.value.cooked);
-    }
-    if (!unconditionalOnly) {
-      for (const expr of node.expressions ?? []) {
-        collectClassStrings(expr, sourceCode, out, false, visited);
-      }
-    }
-    return;
-  }
-  if (node.type === "Identifier") {
-    const scope = sourceCode.getScope(node);
-    const init = resolveScopedConstInit(node, scope);
-    if (init) {
-      collectClassStrings(init, sourceCode, out, unconditionalOnly, visited);
-    }
-    return;
-  }
-  if (
-    node.type === "TSAsExpression" ||
-    node.type === "TSSatisfiesExpression" ||
-    node.type === "ParenthesizedExpression"
-  ) {
-    collectClassStrings(node.expression, sourceCode, out, unconditionalOnly, visited);
-    return;
-  }
-  if (node.type === "CallExpression") {
-    for (const arg of node.arguments ?? []) {
-      collectClassStrings(arg, sourceCode, out, unconditionalOnly, visited);
-    }
-    return;
-  }
-  if (node.type === "ArrayExpression") {
-    for (const el of node.elements ?? []) {
-      collectClassStrings(el, sourceCode, out, unconditionalOnly, visited);
-    }
-    return;
-  }
-  if (node.type === "SpreadElement") {
-    collectClassStrings(node.argument, sourceCode, out, unconditionalOnly, visited);
-    return;
-  }
-  if (node.type === "ObjectExpression" && !unconditionalOnly) {
-    for (const prop of node.properties ?? []) {
-      if (prop.type === "Property") {
-        if (!prop.computed && prop.key?.type === "Literal" && typeof prop.key.value === "string") {
-          out.push(prop.key.value);
-        }
-        collectClassStrings(prop.value, sourceCode, out, false, visited);
-      }
-    }
-    return;
-  }
-  if (!unconditionalOnly) {
-    if (node.type === "ConditionalExpression") {
-      collectClassStrings(node.consequent, sourceCode, out, false, visited);
-      collectClassStrings(node.alternate, sourceCode, out, false, visited);
-    } else if (node.type === "LogicalExpression") {
-      collectClassStrings(node.left, sourceCode, out, false, visited);
-      collectClassStrings(node.right, sourceCode, out, false, visited);
-    }
-  }
-}
-
-function getClassTokens(
-  /** @type {AnyNode} */ opening,
-  /** @type {any} */ sourceCode,
-  /** @type {boolean} */ unconditionalOnly,
-) {
-  /** @type {string[]} */
-  const raw = [];
-  for (const attr of opening?.attributes ?? []) {
-    if (attr.type !== "JSXAttribute") continue;
-    const name = attr.name?.name;
-    if (name !== "className" && name !== "class") continue;
-    collectClassStrings(attr.value, sourceCode, raw, unconditionalOnly, new Set());
-  }
-  return raw.flatMap((s) => s.split(/\s+/).filter(Boolean));
-}
-
-function inspectSizeProp(/** @type {AnyNode} */ opening) {
-  let hasSpread = false;
-  let hasDefinedSize = false;
-  for (const attr of opening?.attributes ?? []) {
-    if (attr.type === "JSXSpreadAttribute") {
-      hasSpread = true;
-      continue;
-    }
-    if (attr.type !== "JSXAttribute" || attr.name?.name !== "size") continue;
-    if (attr.value === null || attr.value === undefined) continue;
-    if (attr.value.type === "JSXExpressionContainer") {
-      const expr = attr.value.expression;
-      if (
-        !expr ||
-        (expr.type === "Identifier" && expr.name === "undefined") ||
-        (expr.type === "Literal" && (expr.value === null || expr.value === ""))
-      ) {
-        continue;
-      }
-    }
-    hasDefinedSize = true;
-  }
-  return { hasSpread, hasDefinedSize };
-}
-
-function isOnlyMeaningfulChild(/** @type {AnyNode} */ container, /** @type {AnyNode} */ target) {
-  let meaningful = 0;
-  let containsTarget = false;
-  for (const child of container.children ?? []) {
-    if (child.type === "JSXText") {
-      if (child.value.trim().length > 0) meaningful += 1;
-    } else if (child.type === "JSXExpressionContainer") {
-      if (child.expression?.type !== "JSXEmptyExpression") {
-        meaningful += 1;
-        if (child === target) containsTarget = true;
-      }
-    } else {
-      meaningful += 1;
-      if (child === target) containsTarget = true;
-    }
-  }
-  return meaningful === 1 && containsTarget;
-}
-
-/** 沿单子包装链向上收集全部直接包裹该控件的单子 JSXElement（穿透条件表达式与 JSXFragment，遇多子节点或非 JSX 容器停止）。 */
-function collectSingleChildWrappers(/** @type {AnyNode | null | undefined} */ childEl) {
   /** @type {AnyNode[]} */
-  const wrappers = [];
-  let cur = childEl;
-  while (cur?.parent) {
-    const p = cur.parent;
-    if (
-      p.type === "JSXExpressionContainer" ||
-      p.type === "LogicalExpression" ||
-      p.type === "ConditionalExpression" ||
-      p.type === "ParenthesizedExpression"
-    ) {
-      cur = p;
-      continue;
-    }
-    if (p.type === "JSXFragment") {
-      if (!isOnlyMeaningfulChild(p, cur)) break;
-      cur = p;
-      continue;
-    }
-    if (p.type === "JSXElement") {
-      if (!isOnlyMeaningfulChild(p, cur)) break;
-      wrappers.push(p);
-      cur = p;
-      continue;
-    }
-    break;
+  const subtreeButtons = [];
+  collectSubtreeButtons(actionValue, buttonLocalNames, sourceCode, new Set(), subtreeButtons);
+  for (const btnOpening of subtreeButtons) {
+    if (reportedActionButtons.has(btnOpening)) continue;
+    if (isSpecialButtonGeometry(btnOpening, sourceCode)) continue;
+    const variantProp = readStaticStringAttr(btnOpening, "variant", sourceCode);
+    const effectiveVariant =
+      variantProp.state === "missing" ? "plain" : variantProp.state === "static" ? variantProp.value : null;
+    if (!effectiveVariant || !SOLID_BUTTON_VARIANTS.has(effectiveVariant)) continue;
+
+    const sizeProp = readStaticStringAttr(btnOpening, "size", sourceCode);
+    if (sizeProp.state !== "static" || sizeProp.value === "md") continue;
+
+    reportedActionButtons.add(btnOpening);
+    const height = BUTTON_SIZE_HEIGHT_BUCKET.get(sizeProp.value);
+    violations.push({
+      node: btnOpening.name,
+      messageId: "sectionActionButtonSize",
+      data: {
+        container: containerName,
+        variant: effectiveVariant,
+        size: sizeProp.value,
+        heightNote: height === undefined ? "" : `（${height}px）`,
+      },
+    });
   }
-  return wrappers;
 }
 
 /** @type {import("eslint").Rule.RuleModule} */
@@ -279,7 +183,7 @@ export const controlRhythmRule = {
   meta: {
     type: "problem",
     docs: {
-      description: "守卫 Button 尺寸档位与受控输入原语宽度体系，存量按 arch-baseline.json#control_rhythm 棘轮收紧（G-15）",
+      description: "守卫 Button 尺寸档位、受控输入宽度体系、同横向条并排按钮等高与设置分组头实框按钮 md 规范（G-15）",
     },
     schema: [
       {
@@ -297,6 +201,8 @@ export const controlRhythmRule = {
       missingButtonSize: `Button 必须显式传入 size 档位（xs / sm / md / icon-xs / icon-sm / icon-md），禁止省略后靠 className 手写高度（圆形悬浮钮 rounded-full 与窗口三键 rounded-none 除外）{{budgetNote}}，见 ${DOC}`,
       buttonSizeOverride: `<{{component}}> 已走尺寸档位，禁止在 className 中覆写高度/纵向内边距/字号（命中 "{{tokens}}"），请直接切换对应 size 档位{{budgetNote}}，见 ${DOC}`,
       magicControlWidth: `受控输入/选择/搜索组件 <{{component}}> 外层容器禁止手写非档位魔法宽度 "{{tokens}}"：请改用 CONTROL_WIDTH_CLASS（w-60 field / w-24 compact / w-full fill）或流式布局{{budgetNote}}，见 ${DOC}`,
+      siblingButtonSizeMismatch: `同横向动作条内并排 Button 高度档位不一致（{{first}} 与 {{second}}），请统一同排按钮高度桶（20/24/28/32px）{{budgetNote}}，见 ${DOC}`,
+      sectionActionButtonSize: `<{{container}}> 的 action 槽内实框/实心 Button（variant="{{variant}}"）须使用 size="md"（32px），当前为 size="{{size}}"{{heightNote}}{{budgetNote}}，见 ${DOC}`,
     },
   },
   create(context) {
@@ -309,6 +215,8 @@ export const controlRhythmRule = {
     const buttonLocalNames = new Set();
     /** @type {Set<string>} */
     const segmentedLocalNames = new Set();
+    /** @type {Map<string, string>} */
+    const settingsGroupLocalNames = new Map();
     /** @type {Map<string, string>} */
     const controlledInputLocalNames = new Map();
 
@@ -333,53 +241,41 @@ export const controlRhythmRule = {
             buttonLocalNames.add(local);
           } else if (resolved === SEGMENTED_MODULE && imported === "SegmentedControl") {
             segmentedLocalNames.add(local);
+          } else if (resolved === SETTINGS_GROUP_MODULE && SETTINGS_GROUP_EXPORTS.has(imported)) {
+            settingsGroupLocalNames.set(local, imported);
           } else {
             const allowedExports = CONTROLLED_INPUT_MODULES.get(resolved);
-            if (allowedExports?.has(imported)) {
-              controlledInputLocalNames.set(local, imported);
-            }
+            if (allowedExports?.has(imported)) controlledInputLocalNames.set(local, imported);
           }
         }
       },
 
       JSXOpeningElement(/** @type {AnyNode} */ opening) {
-        if (opening.name?.type !== "JSXIdentifier") return;
         candidateOpenings.push(opening);
       },
 
       "Program:exit"() {
-        /** @type {Array<{ node: AnyNode, messageId: string, data: Record<string, string> }>} */
+        /** @type {Violation[]} */
         const violations = [];
         /** @type {Set<AnyNode>} */
         const reportedWrappers = new Set();
+        /** @type {Set<AnyNode>} */
+        const reportedActionButtons = new Set();
 
         for (const opening of candidateOpenings) {
-          const tag = opening.name.name;
+          const tag = opening.name?.type === "JSXIdentifier" ? opening.name.name : null;
 
-          if (buttonLocalNames.has(tag)) {
+          if (tag && buttonLocalNames.has(tag)) {
             const { hasSpread, hasDefinedSize } = inspectSizeProp(opening);
-            const unconditionalTokens = getClassTokens(opening, sourceCode, true);
-            const isSpecialGeometry = unconditionalTokens.some((tok) => {
-              const { base, hasVariant } = stripVariantAndImportant(tok);
-              return !hasVariant && SPECIAL_BUTTON_GEOMETRY.has(base);
-            });
-
-            if (isSpecialGeometry) continue;
+            if (isSpecialButtonGeometry(opening, sourceCode)) continue;
             if (!hasDefinedSize && !hasSpread) {
-              violations.push({
-                node: opening.name,
-                messageId: "missingButtonSize",
-                data: {},
-              });
+              violations.push({ node: opening.name, messageId: "missingButtonSize", data: {} });
               continue;
             }
 
             // 已显式传 size 或经 {...props} 透传时，仍须拦截 className 覆写高度/纵向内边距/字号。
             const allTokens = getClassTokens(opening, sourceCode, false);
-            const badOverrides = allTokens.filter((tok) => {
-              const { base } = stripVariantAndImportant(tok);
-              return SIZE_OVERRIDE_CLASS.test(base);
-            });
+            const badOverrides = allTokens.filter((tok) => SIZE_OVERRIDE_CLASS.test(stripVariantAndImportant(tok).base));
             if (badOverrides.length > 0) {
               violations.push({
                 node: opening.name,
@@ -390,12 +286,9 @@ export const controlRhythmRule = {
             continue;
           }
 
-          if (segmentedLocalNames.has(tag)) {
+          if (tag && segmentedLocalNames.has(tag)) {
             const allTokens = getClassTokens(opening, sourceCode, false);
-            const badOverrides = allTokens.filter((tok) => {
-              const { base } = stripVariantAndImportant(tok);
-              return SIZE_OVERRIDE_CLASS.test(base);
-            });
+            const badOverrides = allTokens.filter((tok) => SIZE_OVERRIDE_CLASS.test(stripVariantAndImportant(tok).base));
             if (badOverrides.length > 0) {
               violations.push({
                 node: opening.name,
@@ -418,10 +311,9 @@ export const controlRhythmRule = {
             continue;
           }
 
-          const canonicalInputName = controlledInputLocalNames.get(tag);
+          const canonicalInputName = tag ? controlledInputLocalNames.get(tag) : undefined;
           if (canonicalInputName) {
-            const wrappers = collectSingleChildWrappers(opening.parent);
-            for (const wrapperEl of wrappers) {
+            for (const wrapperEl of collectSingleChildWrappers(opening.parent)) {
               if (reportedWrappers.has(wrapperEl)) continue;
               const parentTokens = getClassTokens(wrapperEl.openingElement, sourceCode, false);
               const badWidths = parentTokens.filter((tok) => {
@@ -433,28 +325,56 @@ export const controlRhythmRule = {
                 violations.push({
                   node: wrapperEl.openingElement,
                   messageId: "magicControlWidth",
-                  data: {
-                    component: canonicalInputName,
-                    tokens: [...new Set(badWidths)].join(" "),
-                  },
+                  data: { component: canonicalInputName, tokens: [...new Set(badWidths)].join(" ") },
                 });
               }
             }
           }
+
+          const canonicalGroupName = tag ? settingsGroupLocalNames.get(tag) : undefined;
+          if (canonicalGroupName && buttonLocalNames.size > 0) {
+            const actionAttr = getJsxAttr(opening, "action");
+            if (actionAttr?.value) {
+              checkSectionActionSlot(
+                actionAttr.value,
+                canonicalGroupName,
+                buttonLocalNames,
+                sourceCode,
+                reportedActionButtons,
+                violations,
+              );
+            }
+          }
+
+          if (
+            buttonLocalNames.size > 0 &&
+            opening.parent?.type === "JSXElement" &&
+            (opening.parent.children?.length ?? 0) > 0 &&
+            isHorizontalFlexContainer(opening, sourceCode)
+          ) {
+            const branches = collectDirectButtonBranchesFromChildren(
+              opening.parent.children,
+              buttonLocalNames,
+              sourceCode,
+              new Set(),
+            );
+            const mismatch = findSiblingSizeMismatch(branches, sourceCode);
+            if (mismatch) {
+              violations.push({
+                node: mismatch.node,
+                messageId: "siblingButtonSizeMismatch",
+                data: { first: mismatch.first, second: mismatch.second },
+              });
+            }
+          }
         }
 
-        const limit = Object.prototype.hasOwnProperty.call(baseline, relPath)
-          ? Number(baseline[relPath])
-          : 0;
+        const limit = Object.prototype.hasOwnProperty.call(baseline, relPath) ? Number(baseline[relPath]) : 0;
         if (violations.length <= limit) return;
         const budgetNote =
           limit > 0 ? `（当前文件共 ${violations.length} 处，基线上限 ${limit}，禁止新增）` : "";
         for (const item of violations) {
-          context.report({
-            node: item.node,
-            messageId: item.messageId,
-            data: { ...item.data, budgetNote },
-          });
+          context.report({ node: item.node, messageId: item.messageId, data: { ...item.data, budgetNote } });
         }
       },
     };

@@ -1,7 +1,49 @@
 import { useId, type ReactNode } from "react";
 
-// 设置页与插件声明式面板共用的分组行（docs/design/patterns.md 第 7 节）。
-// 两个组件都不收 className：插件 Schema 只能传数据，不能注入样式，否则同一套设置会长出多种外观。
+// 设置页与插件声明式面板共用的分组区块与分组行（docs/design/patterns.md 第 7 节）。
+// 全部原语都不收 className：插件 Schema 只能传数据，各设置区块也共享同一标题行间距，避免自行漂移。
+
+export interface SettingsSectionProps {
+  title: string;
+  // 标题旁的精简只读反馈状态（如同步进度或批量测试汇总）。
+  status?: ReactNode;
+  // 标题行右侧的动作插槽（实框/实心按钮须使用 size="md"，轻量 plain 文字钮可用 size="sm"）。
+  action?: ReactNode;
+  children: ReactNode;
+}
+
+export function SettingsSection({ title, status, action, children }: SettingsSectionProps) {
+  const titleId = useId();
+  const hasHeaderExtras = Boolean(status || action);
+
+  return (
+    <section aria-labelledby={titleId} data-settings-section>
+      {hasHeaderExtras ? (
+        <div
+          data-settings-section-header
+          className="mb-2 flex flex-wrap items-center justify-between gap-2 px-1"
+        >
+          <div className="flex min-w-0 items-center gap-2">
+            <h2 id={titleId} className="text-meta font-medium text-fg-secondary">
+              {title}
+            </h2>
+            {status}
+          </div>
+          {action && <div className="flex shrink-0 items-center gap-1.5">{action}</div>}
+        </div>
+      ) : (
+        <h2
+          id={titleId}
+          data-settings-section-header
+          className="mb-2 px-1 text-meta font-medium text-fg-secondary"
+        >
+          {title}
+        </h2>
+      )}
+      {children}
+    </section>
+  );
+}
 
 export interface SettingsGroupProps {
   title: string;
@@ -13,13 +55,16 @@ export interface SettingsGroupProps {
 export function SettingsGroup({ title, action, children }: SettingsGroupProps) {
   const titleId = useId();
   return (
-    <div role="group" aria-labelledby={titleId}>
-      <div className="mb-2 flex items-center justify-between gap-2 px-1">
+    <div role="group" aria-labelledby={titleId} data-settings-section>
+      <div
+        data-settings-section-header
+        className="mb-2 flex items-center justify-between gap-2 px-1"
+      >
         {/* 不用 h2/h3：分组可能嵌在不同层级的页面里，标题层级由外层决定，这里只提供可访问名称。 */}
         <div id={titleId} className="text-meta font-medium text-fg-secondary">
           {title}
         </div>
-        {action && <div className="shrink-0">{action}</div>}
+        {action && <div className="flex shrink-0 items-center gap-1.5">{action}</div>}
       </div>
       {/* divide-y 只在相邻行之间画线，首行上方与末行下方不会出现分隔线；抬升纯白/深卡片配合细腻轮廓确立层次。 */}
       <div className="divide-y divide-hairline rounded-md bg-surface-raised shadow-card">

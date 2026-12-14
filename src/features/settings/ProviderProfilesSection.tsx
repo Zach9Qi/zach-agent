@@ -4,6 +4,7 @@ import { useEffect, useRef, useState } from "react";
 import { matchesQuery, tokenizeQuery } from "@/lib/search-query";
 import { Button } from "@/lib/ui/button";
 import { ProviderIcon, ProviderIconTile } from "@/shared/provider-icon";
+import { SettingsSection } from "@/shared/settings-group";
 import { normalizeIpcError } from "@/services/chat";
 import type { IpcError } from "@/types/ipc-common";
 import type {
@@ -236,30 +237,29 @@ export function ProviderProfilesSection({
 
   return (
     <div className="space-y-6">
-      <div className="space-y-2">
-        <div className="flex items-center justify-between gap-3 px-1">
-          <div className="flex min-w-0 items-center gap-2">
-            <h2 className="text-meta font-medium text-fg-secondary">已添加服务商</h2>
-            {pageFeedback && (
-              <span role="status" className="truncate text-meta text-fg-secondary">
-                {pageFeedback}
-              </span>
-            )}
-          </div>
-          {matchesSectionOverview && (
+      <SettingsSection
+        title="已添加服务商"
+        status={
+          pageFeedback ? (
+            <span role="status" className="truncate text-meta text-fg-secondary">
+              {pageFeedback}
+            </span>
+          ) : undefined
+        }
+        action={
+          matchesSectionOverview ? (
             <Button
               variant="outline"
               size="md"
-              className="shrink-0"
               disabled={!configReady}
               onClick={() => openNewEditor()}
             >
               <Plus size={14} strokeWidth={1.6} aria-hidden />
               <span>添加服务商</span>
             </Button>
-          )}
-        </div>
-
+          ) : undefined
+        }
+      >
         {listStatusNote && (
           <div
             role="status"
@@ -304,7 +304,7 @@ export function ProviderProfilesSection({
             ))}
           </div>
         )}
-      </div>
+      </SettingsSection>
 
       {sectionAlertMessage && (
         <div role="alert" className="rounded-sm bg-danger-soft px-3 py-2 text-ui text-danger">
@@ -313,8 +313,7 @@ export function ProviderProfilesSection({
       )}
 
       {configReady && profiles.length > 0 && matchesSectionOverview && quickAddPresets.length > 0 && (
-        <div className="space-y-2">
-          <h2 className="px-1 text-meta font-medium text-fg-secondary">快速添加</h2>
+        <SettingsSection title="快速添加">
           <div className="grid grid-cols-2 gap-2 sm:grid-cols-3">
             {quickAddPresets.map((item) => (
               <button
@@ -329,7 +328,7 @@ export function ProviderProfilesSection({
               </button>
             ))}
           </div>
-        </div>
+        </SettingsSection>
       )}
 
       <DefaultModelAndReasoningGroup

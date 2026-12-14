@@ -9,6 +9,7 @@ import { Button } from "@/lib/ui/button";
 import { ModelName } from "@/shared/model-name";
 import { ProviderIcon } from "@/shared/provider-icon";
 import { combineModels } from "@/shared/provider-models";
+import { SettingsSection } from "@/shared/settings-group";
 import { SearchField } from "@/lib/ui/search-field";
 import type { ProviderProfileDto } from "@/types/ipc-provider";
 
@@ -181,17 +182,17 @@ export function ModelTestSection({
   }
 
   return (
-    <section aria-label="模型测试">
-      <div className="mb-2 flex flex-wrap items-center justify-between gap-2 px-1">
-        <div className="flex min-w-0 items-center gap-2">
-          <h2 className="text-meta font-medium text-fg-secondary">模型测试</h2>
-          {summaryText && (
-            <span role="status" className="truncate text-meta text-fg-secondary tabular-nums">
-              {summaryText}
-            </span>
-          )}
-        </div>
-        <div className="flex shrink-0 items-center gap-1.5">
+    <SettingsSection
+      title="模型测试"
+      status={
+        summaryText ? (
+          <span role="status" className="truncate text-meta text-fg-secondary tabular-nums">
+            {summaryText}
+          </span>
+        ) : undefined
+      }
+      action={
+        <>
           {probeSummary.failedEntries.length > 0 && !batchRunning && (
             <Button
               variant="plain"
@@ -225,9 +226,9 @@ export function ModelTestSection({
               </span>
             </Button>
           )}
-        </div>
-      </div>
-
+        </>
+      }
+    >
       <div className="overflow-hidden rounded-md bg-surface-raised shadow-card">
         {entries.length === 0 ? (
           <div className="px-4 py-4 text-center text-meta text-fg-secondary">
@@ -441,6 +442,6 @@ export function ModelTestSection({
           </>
         )}
       </div>
-    </section>
+    </SettingsSection>
   );
 }
