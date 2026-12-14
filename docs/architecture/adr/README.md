@@ -1,6 +1,6 @@
 ---
 status: active
-updated: 2026-12-13
+updated: 2026-12-14
 ---
 
 # 架构决策记录（ADR）
@@ -40,3 +40,4 @@ updated: 2026-12-13
 | [0029](0029-runtime-crate-split-frontend-state-and-ts-codegen.md) | 无头运行时子 crate 拆分、前端领域状态机下沉与 `ts-rs` 契约代码生成（演进 0003、0010、0024、0026、0027、0028） | accepted |
 | [0030](0030-multimodal-image-attachments-and-retention.md) | 统一多模态图片外置存储、工具读图全链路水化与三级静默清理 | superseded（已被 0031 取代） |
 | [0031](0031-minimal-dedup-image-pipeline.md) | 极简 SHA-256 单轨去重图片链路与受控协议渲染（取代 ADR-0030） | accepted |
+| [0032](0032-prompt-and-skill-system.md) | 统一提示词与技能（Prompt & Skill）体系契约（演进 0007、0008、0010、0025、0028、0029） | proposed |

@@ -9,7 +9,7 @@ updated: 2026-12-14
 
 任务状态只写在各 spec 的 frontmatter `status` 中（`todo / doing / blocked / done`）。验收通过准备提 PR 时，在同一 PR 内把对应 spec 的 frontmatter `status` 改为 `done`；卡住时改成 `blocked` 并在 spec 的“待澄清”写明原因。按表中顺序取第一个 frontmatter 为 `todo` 且依赖已完成的任务。
 
-里程碑收尾时只将已完成条目归档至 `archive-M*.md` 子索引，不移动原 `T-xxx-*.md` 文件，以保持 ADR 与跨文档链接稳定（下一可用编号：`T-149`）。
+里程碑收尾时只将已完成条目归档至 `archive-M*.md` 子索引，不移动原 `T-xxx-*.md` 文件，以保持 ADR 与跨文档链接稳定（下一可用编号：`T-163`）。
 
 | 任务 | 规格 | 风险 | 依赖 |
 |---|---|---|---|
@@ -47,6 +47,20 @@ updated: 2026-12-14
 | T-146 | [图片预览灯箱顶栏复制与下载按钮 UI](T-146-lightbox-copy-download-ui.md) | medium | T-144, T-145 |
 | T-147 | [默认模型与默认思考等级配置契约、运行时策略与 IPC](T-147-default-model-and-reasoning-effort-contract.md) | high | - |
 | T-148 | [模型广场「默认模型与思考」设置 UI、弹窗解耦与对话重置连线](T-148-default-model-and-reasoning-effort-ui.md) | medium | T-147 |
+| T-149 | [三段 `SystemPrompt` IR、三协议缓存适配与 SQLite Schema v14 会话预设底座](T-149-system-prompt-ir-provider-cache-and-schema-v14.md) | high | - |
+| T-150 | [`WorkspaceContentTrust` 与 `settings.json` 配置契约、`commands/` 拆分及信任 IPC](T-150-workspace-content-trust-config-ipc-and-commands-split.md) | high | - |
+| T-151 | [新建纯 Rust `crates/prompt-kit`（L0 内核、内置代码助手、画像/规则发现与三段编译器）](T-151-prompt-kit-core-presets-rules-and-compiler.md) | high | T-149 |
+| T-152 | [外部目录首次一次性信任 `Dialog` 与「安全与权限」信任态管理 UI](T-152-workspace-content-trust-dialog-and-security-ui.md) | medium | T-150 |
+| T-153 | [`agent-runtime` P1 提示词冻结编译接线、第 7 域 `prompts` IPC 与预览契约](T-153-runtime-prompt-wiring-prompts-ipc-and-preview.md) | high | T-150, T-151 |
+| T-154 | [输入舱轻量预设胶囊与上下文 Popover 生效提示词/诊断只读检视（P1 垂直切片收官）](T-154-composer-preset-switcher-and-prompt-preview-ui.md) | medium | T-152, T-153 |
+| T-155 | [`crates/prompt-kit` 标准 `SKILL.md`/`zach.yaml` 发现解析、受控只读工具与 `SkillToolRestrictionHook`](T-155-prompt-kit-skills-discovery-tools-and-restriction-hook.md) | high | T-151 |
+| T-156 | [`agent-runtime` 技能工具装配、`explicitSkills` 契约与 `context-manager` 压缩期活跃技能重注](T-156-runtime-skills-assembly-and-compaction-reinjection.md) | high | T-153, T-155 |
+| T-157 | [步骤时间轴与过程叙事流接入 `load_skill` / `read_skill_resource` 技能展示行 UI](T-157-timeline-skill-loading-and-resource-rows-ui.md) | medium | T-156 |
+| T-158 | [`crates/prompt-kit` 快捷模板引擎、本地资产原子读写与技能目录安全导入](T-158-prompt-kit-templates-asset-store-and-skill-import.md) | high | T-155 |
+| T-159 | [P3 后端/IPC 接线（资产快照、强类型 CRUD、技能目录导入与目录打开 6 命令）](T-159-runtime-prompt-assets-crud-and-import-ipc.md) | high | T-156, T-158 |
+| T-160 | [输入舱 `/` 菜单三分组（系统命令 / 快捷模板 / 技能）、模板展开与显式技能调用 UI](T-160-composer-slash-three-group-menu-and-templates-ui.md) | medium | T-159 |
+| T-161 | [设置页第 5 分类「指令与技能」壳层、全站搜索与「预设与画像」「规则」前两子视图 UI](T-161-settings-prompts-category-presets-and-rules-ui.md) | medium | T-154, T-159 |
+| T-162 | [设置页「技能」「快捷模板」后两子视图、双模式 E2E 验收与 ADR-0032 归档收尾](T-162-settings-skills-templates-e2e-and-adr0032-closure.md) | medium | T-157, T-160, T-161 |
 
 ## 已归档索引
 - [M1（含工程骨架与设计系统，T-001～T-034，共 33 项）](archive-M1.md)
