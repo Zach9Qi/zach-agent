@@ -141,6 +141,9 @@ export function handleSendMessage(
     ? ctx.sessions.get(sessionId)?.workspaceRoot
     : input.workspaceRoot?.trim() || undefined;
   const existingSession = input.sessionId ? ctx.sessions.get(sessionId) : undefined;
+  if (input.presetId !== undefined && input.presetId !== null && input.presetId.trim() === "") {
+    return Promise.reject(invalidInput("preset_id 不能为空或纯空白"));
+  }
   const requestedPresetId = input.presetId?.trim() || undefined;
   if (existingSession && requestedPresetId !== undefined && requestedPresetId !== existingSession.presetId) {
     return Promise.reject(invalidInput("已有会话不能在 send_message 中传入不同的 presetId，请调用 set_session_preset"));

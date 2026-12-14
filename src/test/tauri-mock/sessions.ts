@@ -158,7 +158,10 @@ export function handleSetSessionPreset(
   if (isSessionRunning(ctx, found.id)) {
     return Promise.reject({ code: "RUN_ALREADY_ACTIVE", message: `会话 \`${found.id}\` 正在生成中，无法切换角色预设`, retryable: false });
   }
-  const nextPreset = input.presetId ?? undefined;
+  if (input.presetId !== undefined && input.presetId !== null && input.presetId.trim() === "") {
+    return Promise.reject(invalidInput("preset_id 不能为空或纯空白"));
+  }
+  const nextPreset = input.presetId?.trim() || undefined;
   if (nextPreset !== undefined && !ctx.presets.presets.some((p) => p.id === nextPreset)) {
     return Promise.reject(invalidInput(`角色预设 \`${nextPreset}\` 不存在或未启用`));
   }

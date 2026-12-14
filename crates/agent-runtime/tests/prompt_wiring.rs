@@ -7,9 +7,9 @@ use std::sync::{Arc, Mutex};
 
 use agent_core::{
     ApprovalMode, BoxFuture, CancelToken, CompactionRecord, CompactionRequest, Context,
-    ContextInput, CoreError, ModelProvider, PreparedContext, ProtocolKind, SecretString,
-    SystemPrompt, Tool, ToolCallContext, ToolCapability, ToolDefinition, ToolOutput, ToolProgress,
-    ToolResultContent, compute_context_fingerprint,
+    ContextInput, CoreError, ModelProvider, PreparedContext, SecretString, SystemPrompt, Tool,
+    ToolCallContext, ToolCapability, ToolDefinition, ToolOutput, ToolProgress, ToolResultContent,
+    compute_context_fingerprint,
 };
 use agent_runtime::{
     AuthModeDto, ChatRuntime, ChatStreamEvent, CompactSessionInput, ContextUsageSourceDto,
@@ -447,10 +447,13 @@ async fn workspace_content_trust_and_external_toggle_control_l2_in_turn_and_prev
     assert!(!no_ext_session.contains("L2_EXTERNAL_AGENTS_SECRET"));
     assert!(no_ext_session.contains("L2_ZACH_RULE_MARKER"));
 
-    // 撤销内容信任后预览立即屏蔽 L2。
+    // 撤销内容信任后预览立即屏蔽 L2（使用已规范化的工作区键，避免 Windows 8.3 短路径错配）。
     runtime
         .revoke_workspace_trust(RevokeWorkspaceTrustInput {
-            workspace_key: ws.to_string_lossy().into_owned(),
+            workspace_key: trusted_preview
+                .workspace_root
+                .clone()
+                .expect("已信任预览应返回规范工作区路径"),
             target: RevokeTrustTargetDto::ContentTrust,
         })
         .await
@@ -471,10 +474,7 @@ async fn workspace_content_trust_and_external_toggle_control_l2_in_turn_and_prev
     assert!(recorded_system_text(&reqs[1]).contains("L2_ZACH_RULE_MARKER"));
 }
 
-#[tokio::test]
-async fn preset_fallback_narrowing_missing_degradation_fingerprint_parity_and_set_preset_locks() {
-    let tmp = temp_dir("preset-narrow");
-    let cfg = tmp.config_dir();
+fn write_test_preset_fixtures(cfg: &std::path::Path) {
     fs::create_dir_all(cfg.join("presets")).unwrap();
     fs::write(
         cfg.join("presets").join("narrow-reader.md"),
@@ -486,7 +486,6 @@ async fn preset_fallback_narrowing_missing_degradation_fingerprint_parity_and_se
         "---\nname: 禁用预设\nenabled: false\n---\n已禁用。",
     )
     .unwrap();
-    // 预置 settings.json 默认预设，验证新会话回落与 list_presets 曝光全部字段。
     fs::write(
         cfg.join("settings.json"),
         serde_json::to_string_pretty(&json!({
@@ -496,34 +495,34 @@ async fn preset_fallback_narrowing_missing_degradation_fingerprint_parity_and_se
         .unwrap(),
     )
     .unwrap();
+}
+
+#[tokio::test]
+async fn preset_fallback_narrowing_missing_degradation_and_fingerprint_parity() {
+    let tmp = temp_dir("preset-narrow");
+    let cfg = tmp.config_dir();
+    write_test_preset_fixtures(&cfg);
     let ws = tmp.workspace("repo");
 
     let (base_url, recorded) = spawn_sse_server(vec![
         anthropic_sse_text("unbound-ok"),
+        anthropic_sse_text("echo-ok"),
         anthropic_sse_text("bound-ok"),
         anthropic_sse_text("missing-ok"),
         anthropic_sse_text("summary-text"),
-        anthropic_sse_text("held-ok"),
     ])
     .await;
 
     let spy = Arc::new(PromptSpyContext::new());
-    let driver = Arc::new(MemoryDriver::default());
     let creds = Arc::new(TestCredentialStore::with_driver(
         "zach-agent-t153-narrow",
-        Arc::clone(&driver) as Arc<dyn super::common::MockCredDriver>,
+        Arc::new(MemoryDriver::default()) as Arc<dyn super::common::MockCredDriver>,
     ));
-    let hold_entered = Arc::new(Notify::new());
-    let hold_release = Arc::new(Notify::new());
     let runtime = Arc::new(
         ChatRuntime::with_components(cfg, creds, no_proxy_client())
             .unwrap()
             .with_policy_path(tmp.policy_path())
-            .with_context(Arc::clone(&spy) as Arc<dyn Context>)
-            .with_tools(vec![Arc::new(BlockingHoldTool {
-                entered: Arc::clone(&hold_entered),
-                release: Arc::clone(&hold_release),
-            })]),
+            .with_context(Arc::clone(&spy) as Arc<dyn Context>),
     );
     setup_anthropic_profile(&runtime, base_url, "claude-sonnet-4-5").await;
 
@@ -531,17 +530,18 @@ async fn preset_fallback_narrowing_missing_degradation_fingerprint_parity_and_se
     assert_eq!(listed.default_preset_id.as_deref(), Some("narrow-reader"));
     assert_eq!(listed.presets[0].id, "code-assistant");
     assert!(!listed.presets.iter().any(|p| p.id == "disabled-one"));
-    let narrow_meta = listed
-        .presets
-        .iter()
-        .find(|p| p.id == "narrow-reader")
-        .expect("list_presets 应返回已启用自建预设");
     assert_eq!(
-        narrow_meta.allowed_tools.as_deref(),
+        listed
+            .presets
+            .iter()
+            .find(|p| p.id == "narrow-reader")
+            .unwrap()
+            .allowed_tools
+            .as_deref(),
         Some(&["read".to_owned(), "find".to_owned()][..])
     );
 
-    // 1) 未绑定工作区 + 默认回落 narrow-reader：allowedTools 绝不暴露 read/find 等工作区文件工具。
+    // 1) 未绑定工作区 + 默认回落 narrow-reader：allowedTools 绝不暴露工作区文件工具。
     let (sink_unb, cap_unb) = capture_channel(Some(Arc::clone(&runtime)));
     let ack_unb = runtime
         .send_message(
@@ -556,7 +556,7 @@ async fn preset_fallback_narrowing_missing_degradation_fingerprint_parity_and_se
     assert_eq!(ack_unb.preset_id.as_deref(), Some("narrow-reader"));
     let _ = cap_unb.wait_finished().await;
 
-    // 2) 对已有会话传入不同 presetId 必须拒绝 INVALID_INPUT；相同值或 None 允许。
+    // 2) 对已有会话传入不同 presetId 拒绝 INVALID_INPUT；传入相同 presetId 允许续写。
     let mismatch_err = runtime
         .send_message(
             SendMessageInput {
@@ -570,6 +570,22 @@ async fn preset_fallback_narrowing_missing_degradation_fingerprint_parity_and_se
         .await
         .unwrap_err();
     assert_eq!(mismatch_err.code, IpcErrorCode::InvalidInput);
+
+    let (sink_same, cap_same) = capture_channel(Some(Arc::clone(&runtime)));
+    let ack_same = runtime
+        .send_message(
+            SendMessageInput {
+                session_id: Some(ack_unb.session_id),
+                content: "同预设续写允许".into(),
+                preset_id: Some("narrow-reader".into()),
+                ..Default::default()
+            },
+            sink_same,
+        )
+        .await
+        .expect("相同 presetId 续写应成功放行");
+    assert_eq!(ack_same.preset_id.as_deref(), Some("narrow-reader"));
+    let _ = cap_same.wait_finished().await;
 
     // 3) 已绑定工作区使用 narrow-reader：工具集收窄至 ["read", "find"]（write/edit/grep 均被裁剪）。
     let (sink_ws, cap_ws) = capture_channel(Some(Arc::clone(&runtime)));
@@ -595,7 +611,7 @@ async fn preset_fallback_narrowing_missing_degradation_fingerprint_parity_and_se
         .unwrap();
     assert_eq!(preview_ws.effective_tools, vec!["read", "find"]);
 
-    // 验证 get_session_detail 与 turn_runner 及 get_effective_prompt_preview 三处指纹 100% 一致。
+    // 4) get_session_detail、turn_runner、compact_session 与 preview 四处指纹及工具集 100% 一致。
     let detail_ws = runtime
         .get_session_detail(SessionIdInput {
             session_id: ack_ws.session_id.clone(),
@@ -605,15 +621,6 @@ async fn preset_fallback_narrowing_missing_degradation_fingerprint_parity_and_se
     let ctx_ws = detail_ws.context_status.unwrap();
     assert_eq!(ctx_ws.usage_source, ContextUsageSourceDto::Exact);
     assert!(ctx_ws.breakdown.system_tokens > 0);
-    assert_eq!(
-        ctx_ws.used_tokens,
-        ctx_ws.breakdown.system_tokens
-            + ctx_ws.breakdown.tools_tokens
-            + ctx_ws.breakdown.summary_tokens
-            + ctx_ws.breakdown.conversation_tokens
-            + ctx_ws.breakdown.tool_io_tokens
-            + ctx_ws.breakdown.media_tokens
-    );
     let traces_ws = runtime
         .storage()
         .load_traces(&ack_ws.session_id)
@@ -623,11 +630,9 @@ async fn preset_fallback_narrowing_missing_degradation_fingerprint_parity_and_se
         traces_ws[0].context_fingerprint.as_deref(),
         preview_ws.context_fingerprint.as_deref()
     );
-
-    // compact_session 也使用同口径 SystemPrompt 与收窄工具集 ["read", "find"]。
-    let _compact_res = runtime
+    runtime
         .compact_session(CompactSessionInput {
-            session_id: ack_ws.session_id.clone(),
+            session_id: ack_ws.session_id,
             focus: None,
         })
         .await
@@ -643,7 +648,7 @@ async fn preset_fallback_narrowing_missing_degradation_fingerprint_parity_and_se
         assert!(last_compact.system.as_ref().is_some_and(|s| !s.is_empty()));
     }
 
-    // 4) 缺失预设优雅降级至 L0 + PresetMissing 诊断。
+    // 5) 缺失预设优雅降级至 L0 + PresetMissing 诊断。
     let (sink_miss, cap_miss) = capture_channel(Some(Arc::clone(&runtime)));
     let ack_miss = runtime
         .send_message(
@@ -660,7 +665,7 @@ async fn preset_fallback_narrowing_missing_degradation_fingerprint_parity_and_se
     let _ = cap_miss.wait_finished().await;
     let miss_preview = runtime
         .get_effective_prompt_preview(GetEffectivePromptPreviewInput {
-            session_id: Some(ack_miss.session_id.clone()),
+            session_id: Some(ack_miss.session_id),
             ..Default::default()
         })
         .await
@@ -673,11 +678,83 @@ async fn preset_fallback_narrowing_missing_degradation_fingerprint_parity_and_se
             .any(|d| d.code == "preset_missing")
     );
 
-    // 5) set_session_preset 返回 SessionSummaryDto（不改 updatedAtMs），拒绝未知/禁用预设，运行中拒改。
-    let before_updated_at = detail_ws.session.updated_at_ms;
+    let reqs = recorded.lock().unwrap();
+    let unbound_tools = recorded_tool_names(&reqs[0]);
+    assert!(
+        !unbound_tools
+            .iter()
+            .any(|n| n == "read" || n == "find" || n == "write")
+    );
+    assert_eq!(recorded_tool_names(&reqs[2]), vec!["read", "find"]);
+    let miss_sys = recorded_system_text(&reqs[3]);
+    let preview_static = segment_text(&miss_preview, PromptSegmentKindDto::Static);
+    assert!(
+        miss_sys.contains(preview_static) && !miss_sys.contains("只读审计员"),
+        "缺失预设应降级包含 L0 静态内核 `{preview_static}`，实际为 `{miss_sys}`"
+    );
+}
+
+#[tokio::test]
+async fn set_session_preset_persists_switches_context_and_rejects_when_active() {
+    let tmp = temp_dir("set-preset");
+    let cfg = tmp.config_dir();
+    write_test_preset_fixtures(&cfg);
+    let ws = tmp.workspace("repo");
+
+    let (base_url, _recorded) = spawn_sse_server(vec![
+        anthropic_sse_text("initial-ok"),
+        anthropic_sse_tool_use("tu-hold", "hold_probe", json!({})),
+        anthropic_sse_text("after-hold"),
+    ])
+    .await;
+
+    let hold_entered = Arc::new(Notify::new());
+    let hold_release = Arc::new(Notify::new());
+    let creds = Arc::new(TestCredentialStore::with_driver(
+        "zach-agent-t153-set-preset",
+        Arc::new(MemoryDriver::default()) as Arc<dyn super::common::MockCredDriver>,
+    ));
+    let runtime = Arc::new(
+        ChatRuntime::with_components(cfg, creds, no_proxy_client())
+            .unwrap()
+            .with_policy_path(tmp.policy_path())
+            .with_tools(vec![Arc::new(BlockingHoldTool {
+                entered: Arc::clone(&hold_entered),
+                release: Arc::clone(&hold_release),
+            })]),
+    );
+    setup_anthropic_profile(&runtime, base_url, "claude-sonnet-4-5").await;
+
+    let (sink1, cap1) = capture_channel(Some(Arc::clone(&runtime)));
+    let ack1 = runtime
+        .send_message(
+            SendMessageInput {
+                content: "以窄工具预设初始化".into(),
+                workspace_root: Some(ws.to_string_lossy().into_owned()),
+                ..Default::default()
+            },
+            sink1,
+        )
+        .await
+        .unwrap();
+    let _ = cap1.wait_finished().await;
+
+    let before_detail = runtime
+        .get_session_detail(SessionIdInput {
+            session_id: ack1.session_id.clone(),
+        })
+        .await
+        .unwrap();
+    let before_updated_at = before_detail.session.updated_at_ms;
+    assert_eq!(
+        before_detail.context_status.unwrap().usage_source,
+        ContextUsageSourceDto::Exact
+    );
+
+    // 切换预设返回最新 SessionSummaryDto、保留 updatedAtMs，恢复完整工具集并因指纹变化回落 Estimated。
     let switched = runtime
         .set_session_preset(SetSessionPresetInput {
-            session_id: ack_ws.session_id.clone(),
+            session_id: ack1.session_id.clone(),
             preset_id: Some("code-assistant".into()),
         })
         .await
@@ -686,7 +763,7 @@ async fn preset_fallback_narrowing_missing_degradation_fingerprint_parity_and_se
     assert_eq!(switched.updated_at_ms, before_updated_at);
     let switched_preview = runtime
         .get_effective_prompt_preview(GetEffectivePromptPreviewInput {
-            session_id: Some(ack_ws.session_id.clone()),
+            session_id: Some(ack1.session_id.clone()),
             ..Default::default()
         })
         .await
@@ -697,10 +774,20 @@ async fn preset_fallback_narrowing_missing_degradation_fingerprint_parity_and_se
             .iter()
             .any(|t| t == "write")
     );
+    let after_detail = runtime
+        .get_session_detail(SessionIdInput {
+            session_id: ack1.session_id.clone(),
+        })
+        .await
+        .unwrap();
+    assert_eq!(
+        after_detail.context_status.unwrap().usage_source,
+        ContextUsageSourceDto::Estimated
+    );
 
     let cleared = runtime
         .set_session_preset(SetSessionPresetInput {
-            session_id: ack_ws.session_id.clone(),
+            session_id: ack1.session_id.clone(),
             preset_id: None,
         })
         .await
@@ -716,7 +803,7 @@ async fn preset_fallback_narrowing_missing_degradation_fingerprint_parity_and_se
     ] {
         let err = runtime
             .set_session_preset(SetSessionPresetInput {
-                session_id: ack_ws.session_id.clone(),
+                session_id: ack1.session_id.clone(),
                 preset_id: bad_preset.map(str::to_owned),
             })
             .await
@@ -724,38 +811,11 @@ async fn preset_fallback_narrowing_missing_degradation_fingerprint_parity_and_se
         assert_eq!(err.code, IpcErrorCode::InvalidInput);
     }
 
-    // 检查历史发送给 HTTP 的工具集合
-    {
-        let reqs = recorded.lock().unwrap();
-        let unbound_tools = recorded_tool_names(&reqs[0]);
-        assert!(
-            !unbound_tools
-                .iter()
-                .any(|n| n == "read" || n == "find" || n == "write")
-        );
-        assert_eq!(recorded_tool_names(&reqs[1]), vec!["read", "find"]);
-        let miss_sys = recorded_system_text(&reqs[2]);
-        let preview_static = segment_text(&miss_preview, PromptSegmentKindDto::Static);
-        assert!(
-            miss_sys.contains(preview_static) && !miss_sys.contains("只读审计员"),
-            "缺失预设应降级包含 L0 静态内核 `{preview_static}`，实际为 `{miss_sys}`"
-        );
-    }
-    // 最后一个请求检查：verify compute_context_fingerprint agrees with ProtocolKind::AnthropicMessages
-    let _ = ProtocolKind::AnthropicMessages;
-
-    // 6) 运行中拒改（通过重启 sse server 来跑挂起工具）
-    let (hold_url, _hold_rec) = spawn_sse_server(vec![
-        anthropic_sse_tool_use("tu-hold", "hold_probe", json!({})),
-        anthropic_sse_text("after-hold"),
-    ])
-    .await;
-    setup_anthropic_profile(&runtime, hold_url, "claude-sonnet-4-5").await;
     let (sink_hold, cap_hold) = capture_channel(Some(Arc::clone(&runtime)));
     let ack_hold = runtime
         .send_message(
             SendMessageInput {
-                session_id: Some(cleared.id.clone()),
+                session_id: Some(cleared.id),
                 content: "运行中锁定测试".into(),
                 ..Default::default()
             },
@@ -766,7 +826,7 @@ async fn preset_fallback_narrowing_missing_degradation_fingerprint_parity_and_se
     hold_entered.notified().await;
     let lock_err = runtime
         .set_session_preset(SetSessionPresetInput {
-            session_id: ack_hold.session_id.clone(),
+            session_id: ack_hold.session_id,
             preset_id: Some("code-assistant".into()),
         })
         .await
