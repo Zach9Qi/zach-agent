@@ -1,13 +1,8 @@
-import Eye from "~icons/lucide/eye";
 import Pencil from "~icons/lucide/pencil";
 import RefreshCw from "~icons/lucide/refresh-cw";
 import Trash2 from "~icons/lucide/trash-2";
 
 import { Button } from "@/lib/ui/button";
-import {
-  formatContextWindowCompact,
-  formatModelMetaTooltip,
-} from "@/shared/model-metadata";
 import { ProviderIconTile } from "@/shared/provider-icon";
 import { combineModels } from "@/shared/provider-models";
 import type { ProviderProfileDto } from "@/types/ipc-provider";
@@ -16,8 +11,6 @@ import { formatCustomHost } from "./provider-profile-draft";
 
 export interface ProviderPlazaCardProps {
   profile: ProviderProfileDto;
-  isCurrent: boolean;
-  activeModel: string | null;
   configReady: boolean;
   refreshing: boolean;
   onRefresh: () => void;
@@ -27,8 +20,6 @@ export interface ProviderPlazaCardProps {
 
 export function ProviderPlazaCard({
   profile,
-  isCurrent,
-  activeModel,
   configReady,
   refreshing,
   onRefresh,
@@ -36,15 +27,6 @@ export function ProviderPlazaCard({
   onDelete,
 }: ProviderPlazaCardProps) {
   const models = combineModels(profile.syncedModels, profile.customModels);
-  const soleModelId = models.length === 1 ? models[0]?.id : undefined;
-  const featuredModel =
-    isCurrent && activeModel
-      ? activeModel
-      : soleModelId && profile.resolvedModels[soleModelId]
-        ? soleModelId
-        : null;
-  const featuredMeta = featuredModel ? profile.resolvedModels[featuredModel] : undefined;
-  const featuredTooltip = featuredMeta ? formatModelMetaTooltip(featuredMeta) : undefined;
 
   const summaryParts: string[] = [`${models.length} 个模型`];
   if (profile.preset === "custom" && profile.baseUrl) {
@@ -62,46 +44,13 @@ export function ProviderPlazaCard({
         <div className="min-w-0 flex-1">
           <div className="flex flex-wrap items-center gap-1.5">
             <span className="truncate text-ui font-semibold text-fg">{profile.name}</span>
-            {isCurrent && (
-              <span className="rounded-xs bg-accent-soft px-1.5 py-0.5 text-meta leading-none font-medium text-accent">
-                使用中
-              </span>
-            )}
             {!profile.apiKeyConfigured && (
               <span className="text-meta text-warning">未配密钥</span>
             )}
           </div>
-          {featuredModel && (
-            <p
-              title={featuredTooltip || featuredModel}
-              className="mt-0.5 truncate text-meta text-fg-secondary tabular-nums"
-            >
-              {featuredModel}
-            </p>
-          )}
-          <div className="mt-0.5 flex items-center gap-2 text-meta text-fg-secondary tabular-nums">
-            {featuredMeta && (
-              <span className="inline-flex shrink-0 items-center gap-1">
-                {featuredMeta.supportsVision === true && (
-                  <span
-                    role="img"
-                    aria-label="支持视觉"
-                    title="支持视觉"
-                    className="inline-flex shrink-0 items-center text-fg-secondary"
-                  >
-                    <Eye size={12} strokeWidth={1.6} aria-hidden />
-                  </span>
-                )}
-                <span
-                  title={featuredTooltip}
-                  className="shrink-0 font-mono text-meta whitespace-nowrap tabular-nums"
-                >
-                  {formatContextWindowCompact(featuredMeta.contextWindow)}
-                </span>
-              </span>
-            )}
-            <span className="min-w-0 truncate">{summaryParts.join(" · ")}</span>
-          </div>
+          <p className="mt-0.5 truncate text-meta text-fg-secondary tabular-nums">
+            {summaryParts.join(" · ")}
+          </p>
         </div>
 
         <div className="flex shrink-0 items-center gap-0.5">

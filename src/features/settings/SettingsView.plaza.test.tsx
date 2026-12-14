@@ -102,6 +102,9 @@ describe("SettingsView 模型广场、按需同步与独立模型测试区", () 
     const { unmount } = renderSettings({ initialTab: "providers", runtimeStatus: multiStatus, onRefreshModels, aboutSlot: null });
     const orCard = screen.getByRole("article", { name: "OpenRouter 聚合" });
     expect(orCard).not.toHaveTextContent("openrouter.ai");
+    expect(orCard).not.toHaveTextContent("使用中");
+    expect(orCard).not.toHaveTextContent("openrouter-model-2");
+    expect(orCard).toHaveTextContent("19 个模型");
     expect(within(orCard).queryByRole("button", { name: /展开|收起/ })).toBeNull();
     expect(screen.getByRole("article", { name: "OpenAI Chat 网关" })).toHaveTextContent("chat-gw.example.com");
 
@@ -217,7 +220,7 @@ describe("SettingsView 模型广场、按需同步与独立模型测试区", () 
     expect(within(testRegion).getByRole("button", { name: "批量测试" })).toBeDisabled();
   });
 
-  it("多服务商并发单方失效释放队列，清除密钥/保存丢弃迟到响应，同名服务商展示主机名区分与卡片 metadata", async () => {
+  it("多服务商并发单方失效释放队列，清除密钥/保存丢弃迟到响应，同名服务商展示主机名区分与卡片统一极简摘要", async () => {
     const user = userEvent.setup({ delay: null });
     const pendingProbes: Array<{ profileId?: string | null; model: string; resolve: (res: { model: string; latencyMs: number }) => void }> = [];
     const onTestModel = vi.fn(
@@ -254,7 +257,7 @@ describe("SettingsView 模型广场、按需同步与独立模型测试区", () 
     expect(within(testRegion).queryByText("已连通 · 999ms")).toBeNull();
     unmount();
 
-    // 同名服务商主机区分 + 卡片 metadata 展示
+    // 同名服务商主机区分 + 卡片统一极简摘要（单模型与激活服务商均不额外展示使用中徽章或模型详情）
     const richStatus: RuntimeStatusDto = {
       ...baseStatus,
       activeProfileId: "dup-a",
@@ -283,9 +286,10 @@ describe("SettingsView 模型广场、按需同步与独立模型测试区", () 
     expect(within(r2).queryByRole("checkbox", { name: "选择 自用网关 · b.example.com 的 claude-sonnet-4-5" })).toBeNull();
 
     const cards = screen.getAllByRole("article", { name: "自用网关" });
-    expect(cards[0]).toHaveTextContent("claude-sonnet-4-5");
-    expect(within(cards[0] as HTMLElement).getByRole("img", { name: "支持视觉" })).toBeVisible();
-    expect(within(cards[0] as HTMLElement).getByText("1M")).toHaveAttribute("title", expect.stringContaining("支持视觉"));
-    expect(within(cards[0] as HTMLElement).getByText("1M")).toHaveAttribute("title", expect.stringContaining("输入 $3 / 输出 $15"));
+    expect(cards[0]).toHaveTextContent("1 个模型 · a.example.com");
+    expect(cards[0]).not.toHaveTextContent("使用中");
+    expect(cards[0]).not.toHaveTextContent("claude-sonnet-4-5");
+    expect(within(cards[0] as HTMLElement).queryByRole("img", { name: "支持视觉" })).toBeNull();
+    expect(within(cards[0] as HTMLElement).queryByText("1M")).toBeNull();
   });
 });
