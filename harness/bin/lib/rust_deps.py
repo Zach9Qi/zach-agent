@@ -38,7 +38,7 @@ _FORBIDDEN_CLOSURES: dict[str, frozenset[str]] = {
         "zach-agent", "tauri", "wry", "tao", "keyring", "storage-sqlite", "rusqlite", "libsqlite3-sys",
     }),
     "approval-policy": frozenset({
-        "tool-fs", "tool-terminal", "runtime-dto", "runtime-config", "agent-runtime",
+        "tool-fs", "tool-terminal", "runtime-dto", "runtime-config", "agent-runtime", "prompt-kit",
         "zach-agent", "tauri", "wry", "tao", "keyring", "storage-sqlite", "rusqlite", "libsqlite3-sys",
     }),
     "tool-fs": frozenset({"approval-policy"}),
@@ -50,7 +50,7 @@ _FORBIDDEN_CLOSURES: dict[str, frozenset[str]] = {
         "zach-agent", "tauri", "wry", "tao", "rusqlite", "libsqlite3-sys", "keyring",
     }),
     "context-manager": frozenset({
-        "runtime-dto", "runtime-config", "agent-runtime", "approval-policy", "storage-sqlite",
+        "runtime-dto", "runtime-config", "agent-runtime", "approval-policy", "prompt-kit", "storage-sqlite",
         "provider-anthropic", "provider-openai-chat", "provider-openai-responses", "provider-common",
         "tool-fs", "tool-terminal", "zach-agent", "tauri", "wry", "tao", "tokio", "async-std",
         "smol", "reqwest", "hyper", "rusqlite", "libsqlite3-sys", "keyring",
@@ -61,13 +61,19 @@ _FORBIDDEN_CLOSURES: dict[str, frozenset[str]] = {
         "agent-runtime", "reqwest", "hyper",
     }),
     "runtime-dto": _SYNC_NO_IO | frozenset({
-        "runtime-config", "agent-runtime", "approval-policy", "command-guard", "workspace-sandbox",
+        "runtime-config", "agent-runtime", "approval-policy", "prompt-kit", "command-guard", "workspace-sandbox",
         "terminal-pty", "provider-common", "provider-anthropic", "provider-openai-chat",
         "provider-openai-responses", "tool-fs", "tool-terminal", "context-manager", "url", "ts-rs",
     }),
     "runtime-config": _SYNC_NO_IO | frozenset({
-        "agent-runtime", "approval-policy", "terminal-pty", "provider-common", "provider-anthropic",
+        "agent-runtime", "approval-policy", "prompt-kit", "terminal-pty", "provider-common", "provider-anthropic",
         "provider-openai-chat", "provider-openai-responses", "tool-fs", "tool-terminal", "context-manager",
+    }),
+    "prompt-kit": _SYNC_NO_IO | frozenset({
+        "runtime-dto", "runtime-config", "agent-runtime", "approval-policy",
+        "context-manager", "provider-common", "provider-anthropic",
+        "provider-openai-chat", "provider-openai-responses",
+        "tool-fs", "tool-terminal", "terminal-pty",
     }),
 }
 
@@ -76,7 +82,7 @@ _REQUIRED_OPTIONAL_INACTIVE: dict[str, tuple[str, ...]] = {
     "zach-agent": ("tauri-plugin-wdio-webdriver", "reqwest", "serde-json"),
 }
 _NO_DEFAULT_TS_RS_PKGS = ("runtime-dto", "runtime-config", "agent-runtime", "zach-agent")
-_FORBID_UNSAFE_CRATES = ("runtime-dto", "runtime-config", "terminal-pty", "tool-fs", "tool-terminal")
+_FORBID_UNSAFE_CRATES = ("prompt-kit", "runtime-dto", "runtime-config", "terminal-pty", "tool-fs", "tool-terminal")
 
 
 @dataclass(frozen=True)
