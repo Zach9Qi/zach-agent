@@ -75,6 +75,7 @@ async fn atomic_pure_image_turn_emits_persisted_supports_rewind_and_uses_default
                 workspace_root: None,
                 approval_mode: None,
                 attachments: vec![sample_png_input("dir/bug [1]|v2.png")],
+                ..Default::default()
             },
             sink,
         )

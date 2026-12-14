@@ -78,44 +78,31 @@ impl ChatRuntime {
         let preflight_images = preflight_ctx.prepared;
         let preloaded_step0: PreloadedStep0Images = Arc::new(Mutex::new(None));
 
-        // 在 `Running` 槽位保护下传递本轮模型名给 `resolve_run_workspace_and_session`。
-        let session_target = if is_new_session {
-            RunSessionTarget::New {
-                content: &input.content,
-                has_attachments: !prep.new_attachments.is_empty(),
-                active_model: &prep.model.active.active_model,
-                workspace: prep.new_session_workspace,
-                approval_mode: prep.new_session_approval_mode,
-            }
-        } else {
-            RunSessionTarget::Existing
-        };
         let snapshot_hook = Arc::new(TurnFileSnapshotHook::new(
             session_id.clone(),
             run_id.clone(),
             Arc::clone(self.sessions.storage()),
         ));
-        let (resolved_workspace, resolved_approval_mode, bound_bundle) = self
-            .resolve_run_workspace_and_session(
+        let (
+            prep::ResolvedTurnContext {
+                workspace_root: resolved_workspace,
+                approval_mode: resolved_approval_mode,
+                preset_id: resolved_preset,
+                compiled,
+                bundle: bound_bundle,
+            },
+            initial_last_usage,
+        ) = self
+            .resolve_turn_context_and_usage(
                 &session_id,
-                session_target,
+                is_new_session,
+                &input.content,
+                &prep,
                 &policy_snapshot,
                 shell_snapshot.as_ref(),
                 Arc::clone(&snapshot_hook),
             )
             .await?;
-
-        let initial_last_usage = if is_new_session {
-            None
-        } else {
-            self.load_session_initial_usage(
-                &session_id,
-                &bound_bundle.0,
-                &prep.model.active.active_model,
-                prep.model.active.active_connection.protocol.into(),
-            )
-            .await?
-        };
 
         let assembled = self.assemble_run_tools_and_hooks(
             &session_id,
@@ -181,6 +168,7 @@ impl ChatRuntime {
             &session_id,
             &run_id,
             prep.model,
+            Some(compiled.system),
             initial_last_usage,
             input.content,
             pre_persisted_user_seq,
@@ -213,10 +201,61 @@ impl ChatRuntime {
                 run_id,
                 workspace_root: resolved_workspace,
                 approval_mode: resolved_approval_mode,
+                preset_id: resolved_preset,
                 attachments: ack_attachments,
             },
             join_handle,
         ))
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    async fn resolve_turn_context_and_usage(
+        &self,
+        session_id: &str,
+        is_new_session: bool,
+        content: &str,
+        prep: &prep::ValidatedRunPrep,
+        policy_snapshot: &crate::policy_config::PersistentPolicyConfig,
+        shell_snapshot: Option<&terminal_pty::ResolvedShell>,
+        snapshot_hook: Arc<TurnFileSnapshotHook>,
+    ) -> Result<(prep::ResolvedTurnContext, Option<agent_core::LastStepUsage>), IpcError> {
+        let session_target = if is_new_session {
+            RunSessionTarget::New {
+                content,
+                has_attachments: !prep.new_attachments.is_empty(),
+                active_model: &prep.model.active.active_model,
+                workspace: prep.new_session_workspace.clone(),
+                approval_mode: prep.new_session_approval_mode,
+                preset_id: prep.new_session_preset_id.clone(),
+            }
+        } else {
+            RunSessionTarget::Existing {
+                requested_preset_id: prep.requested_preset_id.as_deref(),
+            }
+        };
+        let resolved = self
+            .resolve_run_workspace_and_session(
+                session_id,
+                session_target,
+                policy_snapshot,
+                prep.external_instructions_enabled,
+                shell_snapshot,
+                snapshot_hook,
+            )
+            .await?;
+        let initial_last_usage = if is_new_session {
+            None
+        } else {
+            self.load_session_initial_usage(
+                session_id,
+                Some(&resolved.compiled.system),
+                &resolved.bundle.0,
+                &prep.model.active.active_model,
+                prep.model.active.active_connection.protocol.into(),
+            )
+            .await?
+        };
+        Ok((resolved, initial_last_usage))
     }
 
     async fn prepare_turn_images(
@@ -262,6 +301,7 @@ impl ChatRuntime {
     async fn load_session_initial_usage(
         &self,
         session_id: &str,
+        system: Option<&agent_core::SystemPrompt>,
         tools: &[Arc<dyn agent_core::Tool>],
         active_model: &str,
         protocol: agent_core::ProtocolKind,
@@ -269,7 +309,7 @@ impl ChatRuntime {
         let tool_definitions: Vec<agent_core::ToolDefinition> =
             tools.iter().map(|tool| tool.definition()).collect();
         let expected_fingerprint =
-            agent_core::compute_context_fingerprint(protocol, None, &tool_definitions);
+            agent_core::compute_context_fingerprint(protocol, system, &tool_definitions);
         load_initial_last_usage(
             self.sessions.storage().as_ref(),
             session_id,

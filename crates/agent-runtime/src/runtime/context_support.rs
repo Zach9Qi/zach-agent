@@ -7,20 +7,11 @@ use std::sync::Arc;
 use agent_core::{
     BoxFuture, CompactionRecord, ContextBudgetConfig, ContextInput, CoreError, CredentialStore,
     LastStepUsage, ProtocolKind, ReasoningEffort, SecretString, SessionRecord, StoredMessage,
-    ToolDefinition, TraceEntry, TraceStepStatus, compute_context_fingerprint,
-    effective_output_tokens,
+    TraceEntry, TraceStepStatus, compute_context_fingerprint, effective_output_tokens,
 };
 
-use agent_core::ApprovalMode;
-use approval_policy::NoopTrustLookup;
-
-use crate::approval::{WorkspaceRuntimeServices, build_tools_and_engine_with_runtime_services};
-use crate::dto::{
-    ContextStatusDto, IpcError, ProtocolKindDto, SessionDetailDto, TerminalShellPreferenceDto,
-    to_ipc_error,
-};
+use crate::dto::{ContextStatusDto, IpcError, ProtocolKindDto, SessionDetailDto, to_ipc_error};
 use crate::model_catalog::{has_known_context_window, resolve_model_meta};
-use crate::policy_config::PersistentPolicyConfig;
 use crate::provider_config::{ProviderProfileConfig, ProviderStoreConfig};
 use crate::provider_presets::ResolvedConnection;
 use crate::session_projection::project_session_detail_with_context;
@@ -268,53 +259,6 @@ impl ChatRuntime {
         )))
     }
 
-    /// 组装会话在当前工作区与策略配置下可见的 `ToolDefinition` 清单；
-    /// 未绑定工作区或历史目录不可用时，仍保留全局用户终端只读观测工具与运行时附加工具。
-    pub(super) async fn resolve_session_tool_definitions(
-        &self,
-        workspace_root: Option<&str>,
-        policy: &PersistentPolicyConfig,
-        terminal_shell: Option<TerminalShellPreferenceDto>,
-    ) -> Vec<ToolDefinition> {
-        let extra_tools = self.orchestrator.tools();
-        if let Some(ws) = workspace_root
-            && let Ok(canonical_ws) = validate_and_canonicalize_workspace_root(ws)
-        {
-            let shell = self
-                .terminals
-                .resolve_turn_shell_snapshot(terminal_shell)
-                .await
-                .ok()
-                .flatten();
-            if let Ok((tools, _engine)) = build_tools_and_engine_with_runtime_services(
-                Some(&canonical_ws),
-                ApprovalMode::AutoEdit,
-                policy,
-                Arc::new(NoopTrustLookup),
-                extra_tools,
-                shell.as_ref(),
-                WorkspaceRuntimeServices {
-                    pty_manager: Some(Arc::clone(self.terminals.pty())),
-                    ..WorkspaceRuntimeServices::default()
-                },
-            ) {
-                return tools.into_iter().map(|tool| tool.definition()).collect();
-            }
-        }
-        let mut defs: Vec<ToolDefinition> =
-            tool_terminal::builtin_terminal_aux_tools(Arc::clone(self.terminals.pty()))
-                .into_iter()
-                .map(|tool| tool.definition())
-                .collect();
-        for tool in extra_tools {
-            let def = tool.definition();
-            if !defs.iter().any(|existing| existing.name == def.name) {
-                defs.push(def);
-            }
-        }
-        defs
-    }
-
     async fn compute_context_status_for_session(
         &self,
         session: &SessionRecord,
@@ -338,15 +282,23 @@ impl ChatRuntime {
             &active.active_model,
             reasoning_effort,
         );
-        let tools = self
-            .resolve_session_tool_definitions(
-                session.workspace_root.as_deref(),
+        let canonical_workspace = session
+            .workspace_root
+            .as_deref()
+            .and_then(|ws| validate_and_canonicalize_workspace_root(ws).ok());
+        let snapshot = self
+            .compile_read_only_prompt_and_tools(
+                session.preset_id.as_deref(),
+                canonical_workspace.as_deref(),
+                session.approval_mode,
                 &policy,
+                settings.external_instructions_enabled,
                 settings.terminal_shell,
             )
             .await;
         let protocol: ProtocolKind = active.active_connection.protocol.into();
-        let expected_fingerprint = compute_context_fingerprint(protocol, None, &tools);
+        let expected_fingerprint =
+            compute_context_fingerprint(protocol, Some(&snapshot.compiled.system), &snapshot.tools);
         let latest_compaction = compactions.last().cloned();
         let last_usage = resolve_initial_last_usage(
             traces,
@@ -361,9 +313,9 @@ impl ChatRuntime {
                 session_id: session.id.clone(),
                 protocol,
                 model: active.active_model,
-                system: None,
+                system: Some(snapshot.compiled.system),
                 history: messages.to_vec(),
-                tools,
+                tools: snapshot.tools,
                 latest_compaction,
                 last_usage,
                 max_context_tokens: Some(resolved_window.max_context_tokens),

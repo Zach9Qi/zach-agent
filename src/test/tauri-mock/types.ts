@@ -4,6 +4,7 @@ import type { AppInfo } from "../../types/ipc-app-info";
 import type { ChatMessageDto, ChatStreamEnvelope, ChatStreamEvent, ContextStatusDto, PickedImageFilesDto, RewindPreviewDto, RunFinishedOutcome, SessionAttachmentDto, SessionCompactionDto, SessionDetailDto, SessionSummaryDto, StartRunAck } from "../../types/ipc-chat";
 import type { IpcError, Platform, RememberOption } from "../../types/ipc-common";
 import type { SecurityPolicyDto } from "../../types/ipc-policy";
+import type { EffectivePromptPreviewDto, ListPresetsResultDto } from "../../types/ipc-prompts";
 import type { ProviderPresetDto, RuntimeStatusDto } from "../../types/ipc-provider";
 import type { TerminalRegistryEvent, TerminalSessionDto, TerminalShellsDto } from "../../types/ipc-terminal";
 
@@ -102,6 +103,8 @@ export interface TauriMockCoreConfig {
   initialStatus?: RuntimeStatusDto;
   terminalShells?: Partial<TerminalShellsDto>;
   securityPolicy?: Partial<SecurityPolicyDto>;
+  presets?: ListPresetsResultDto;
+  effectivePromptPreview?: EffectivePromptPreviewDto;
   syncModelsResponse?: string[] | IpcError;
   refreshModelsResponse?: string[] | IpcError;
   refreshModelsResponses?: MockRefreshModelsOutcome[];
@@ -186,6 +189,7 @@ export interface MockRuntimeContext {
   readonly pushPacket: (channelId: number, packet: Omit<ChannelPacket, "index">) => void;
   status: RuntimeStatusDto;
   policy: SecurityPolicyDto;
+  presets: ListPresetsResultDto;
   terminalShells: TerminalShellsDto;
   readonly sessions: Map<string, SessionSummaryDto>;
   readonly messagesBySession: Map<string, ChatMessageDto[]>;

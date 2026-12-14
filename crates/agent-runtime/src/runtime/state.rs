@@ -39,6 +39,7 @@ use super::registry::RunRegistry;
 
 /// 配置与写锁域：管理三份 JSON 配置文件的路径、内存快照、写锁屏障及进程内运行态思考等级。
 pub(super) struct RuntimeConfigState {
+    config_dir: PathBuf,
     providers_path: PathBuf,
     providers: RwLock<ProviderStoreConfig>,
     providers_write_lock: tokio::sync::Mutex<()>,
@@ -61,6 +62,7 @@ impl RuntimeConfigState {
         let initial_runtime_effort = initial_settings.default_reasoning_effort;
         let initial_policy = load_policy_config_or_default(&paths.policy);
         Self {
+            config_dir: config_dir.to_path_buf(),
             providers_path: paths.providers,
             providers: RwLock::new(initial_providers),
             providers_write_lock: tokio::sync::Mutex::new(()),
@@ -72,6 +74,10 @@ impl RuntimeConfigState {
             policy: Arc::new(RwLock::new(initial_policy)),
             policy_write_lock: tokio::sync::Mutex::new(()),
         }
+    }
+
+    pub(super) fn config_dir(&self) -> &Path {
+        &self.config_dir
     }
 
     pub(super) fn providers_path(&self) -> &Path {

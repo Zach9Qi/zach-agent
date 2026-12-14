@@ -167,6 +167,7 @@ export type SendMessageInput = {
   content: string;
   workspaceRoot?: string | null;
   approvalMode?: ApprovalMode | null;
+  presetId?: string | null;
   attachments?: Array<ImageAttachmentInput>;
 };
 
@@ -222,6 +223,7 @@ export type SessionSummaryDto = {
   model?: string;
   workspaceRoot?: string;
   approvalMode: ApprovalMode;
+  presetId?: string;
   createdAtMs: number;
   updatedAtMs: number;
   isActive: boolean;
@@ -237,6 +239,7 @@ export type StartRunAck = {
   runId: string;
   workspaceRoot?: string;
   approvalMode: ApprovalMode;
+  presetId?: string;
   attachments?: Array<SessionAttachmentDto>;
 };
 

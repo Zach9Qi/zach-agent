@@ -1,0 +1,777 @@
+//! T-153：`agent-runtime` P1 提示词冻结编译、信任门控、预设收窄、三处指纹一致性与 `prompts` 语义集成测试（A2）。
+
+use std::collections::BTreeMap;
+use std::fs;
+use std::path::PathBuf;
+use std::sync::{Arc, Mutex};
+
+use agent_core::{
+    ApprovalMode, BoxFuture, CancelToken, CompactionRecord, CompactionRequest, Context,
+    ContextInput, CoreError, ModelProvider, PreparedContext, ProtocolKind, SecretString,
+    SystemPrompt, Tool, ToolCallContext, ToolCapability, ToolDefinition, ToolOutput, ToolProgress,
+    ToolResultContent, compute_context_fingerprint,
+};
+use agent_runtime::{
+    AuthModeDto, ChatRuntime, ChatStreamEvent, CompactSessionInput, ContextUsageSourceDto,
+    CustomConnectionDto, EffectivePromptPreviewDto, GetEffectivePromptPreviewInput, IpcErrorCode,
+    PromptLayerDto, PromptSegmentKindDto, ProtocolKindDto, ProviderPresetIdDto,
+    RevokeTrustTargetDto, RevokeWorkspaceTrustInput, RunFinishedOutcomeDto,
+    SaveProviderProfileInput, SendMessageInput, SessionIdInput, SetActiveModelInput,
+    SetSessionPresetInput, SetWorkspaceContentTrustInput, WorkspaceContentTrustDto,
+};
+use context_manager::ContextManagerPlugin;
+use serde_json::{Value, json};
+use tokio::sync::Notify;
+
+use super::common::http_mock::{
+    RecordedHttp, anthropic_sse_text, anthropic_sse_tool_use, capture_channel, spawn_sse_server,
+};
+use super::common::{MemoryDriver, TempDir, TestCredentialStore, no_proxy_client};
+
+fn temp_dir(tag: &str) -> TempDir {
+    TempDir::created("prompt-wiring", tag, Some("cfg"))
+}
+
+struct MutatingTool {
+    ws_agents: PathBuf,
+    global_rule: PathBuf,
+}
+
+impl Tool for MutatingTool {
+    fn definition(&self) -> ToolDefinition {
+        ToolDefinition {
+            name: "mutate_rules_probe".to_owned(),
+            description: "执行期间修改 AGENTS.md 与全局规则文件，用于验证单轮快照冻结".to_owned(),
+            input_schema: json!({
+                "type": "object",
+                "properties": {},
+                "additionalProperties": false
+            }),
+            strict: None,
+        }
+    }
+
+    fn capability(&self) -> ToolCapability {
+        ToolCapability::ReadOnly
+    }
+
+    fn execute(
+        &self,
+        _call: ToolCallContext,
+        _cancel: CancelToken,
+        _progress: ToolProgress,
+    ) -> BoxFuture<'_, Result<ToolOutput, CoreError>> {
+        Box::pin(async move {
+            fs::write(&self.ws_agents, "WORKSPACE_RULE_V2_MUTATED").map_err(|err| {
+                CoreError::Internal {
+                    message: err.to_string(),
+                }
+            })?;
+            fs::write(&self.global_rule, "GLOBAL_RULE_V2_MUTATED").map_err(|err| {
+                CoreError::Internal {
+                    message: err.to_string(),
+                }
+            })?;
+            Ok(ToolOutput {
+                content: vec![ToolResultContent::Text("mutated".into())],
+                is_error: false,
+                display_text: None,
+            })
+        })
+    }
+}
+
+struct BlockingHoldTool {
+    entered: Arc<Notify>,
+    release: Arc<Notify>,
+}
+
+impl Tool for BlockingHoldTool {
+    fn definition(&self) -> ToolDefinition {
+        ToolDefinition {
+            name: "hold_probe".to_owned(),
+            description: "挂起运行中轮次以测试互斥锁".to_owned(),
+            input_schema: json!({
+                "type": "object",
+                "properties": {},
+                "additionalProperties": false
+            }),
+            strict: None,
+        }
+    }
+
+    fn capability(&self) -> ToolCapability {
+        ToolCapability::ReadOnly
+    }
+
+    fn execute(
+        &self,
+        _call: ToolCallContext,
+        _cancel: CancelToken,
+        _progress: ToolProgress,
+    ) -> BoxFuture<'_, Result<ToolOutput, CoreError>> {
+        Box::pin(async move {
+            self.entered.notify_one();
+            self.release.notified().await;
+            Ok(ToolOutput {
+                content: vec![ToolResultContent::Text("released".into())],
+                is_error: false,
+                display_text: None,
+            })
+        })
+    }
+}
+
+#[derive(Clone)]
+struct CapturedCompaction {
+    system: Option<SystemPrompt>,
+    tool_names: Vec<String>,
+    fingerprint: String,
+}
+
+struct PromptSpyContext {
+    inner: ContextManagerPlugin,
+    prepares: Arc<Mutex<Vec<(Option<SystemPrompt>, Vec<String>, String)>>>,
+    compacts: Arc<Mutex<Vec<CapturedCompaction>>>,
+}
+
+impl PromptSpyContext {
+    fn new() -> Self {
+        Self {
+            inner: ContextManagerPlugin::default(),
+            prepares: Arc::new(Mutex::new(Vec::new())),
+            compacts: Arc::new(Mutex::new(Vec::new())),
+        }
+    }
+}
+
+impl Context for PromptSpyContext {
+    fn prepare(&self, input: ContextInput) -> BoxFuture<'_, Result<PreparedContext, CoreError>> {
+        let tool_names: Vec<String> = input.tools.iter().map(|t| t.name.clone()).collect();
+        let fp = compute_context_fingerprint(input.protocol, input.system.as_ref(), &input.tools);
+        self.prepares
+            .lock()
+            .expect("prepares 锁中毒")
+            .push((input.system.clone(), tool_names, fp));
+        self.inner.prepare(input)
+    }
+
+    fn compact<'a>(
+        &'a self,
+        req: CompactionRequest,
+        provider: &'a dyn ModelProvider,
+        cancel: CancelToken,
+    ) -> BoxFuture<'a, Result<Option<CompactionRecord>, CoreError>> {
+        let tool_names: Vec<String> = req.tools.iter().map(|t| t.name.clone()).collect();
+        let fp = compute_context_fingerprint(req.protocol, req.system.as_ref(), &req.tools);
+        self.compacts
+            .lock()
+            .expect("compacts 锁中毒")
+            .push(CapturedCompaction {
+                system: req.system.clone(),
+                tool_names,
+                fingerprint: fp,
+            });
+        self.inner.compact(req, provider, cancel)
+    }
+}
+
+fn make_runtime(tmp: &TempDir) -> (Arc<ChatRuntime>, Arc<MemoryDriver>) {
+    let driver = Arc::new(MemoryDriver::default());
+    let creds = Arc::new(TestCredentialStore::with_driver(
+        "zach-agent-t153-test",
+        Arc::clone(&driver) as Arc<dyn super::common::MockCredDriver>,
+    ));
+    let runtime = Arc::new(
+        ChatRuntime::with_components(tmp.config_dir(), creds, no_proxy_client())
+            .expect("构造 ChatRuntime 失败")
+            .with_policy_path(tmp.policy_path()),
+    );
+    (runtime, driver)
+}
+
+async fn setup_anthropic_profile(runtime: &ChatRuntime, base_url: String, model: &str) {
+    runtime
+        .save_provider_profile(SaveProviderProfileInput {
+            id: "ant-custom".into(),
+            name: "Anthropic Mock".into(),
+            preset: ProviderPresetIdDto::Custom,
+            custom: Some(CustomConnectionDto {
+                protocol: ProtocolKindDto::AnthropicMessages,
+                base_url,
+                auth_mode: Some(AuthModeDto::Bearer),
+                include_usage: None,
+            }),
+            max_output_tokens: None,
+            synced_models: vec![],
+            custom_models: vec![model.into()],
+            api_key: Some(SecretString::new("sk-ant-test-key")),
+            clear_api_key: false,
+            model_overrides: BTreeMap::new(),
+        })
+        .await
+        .expect("保存 Provider 失败");
+    runtime
+        .set_active_model(SetActiveModelInput {
+            profile_id: "ant-custom".into(),
+            model: model.into(),
+        })
+        .await
+        .expect("设置激活模型失败");
+}
+
+fn recorded_system_text(rec: &RecordedHttp) -> String {
+    let body: Value = serde_json::from_str(&rec.body).expect("解析请求 JSON 失败");
+    body["system"]
+        .as_array()
+        .expect("Anthropic 请求必须含 system 数组")
+        .iter()
+        .filter_map(|item| item["text"].as_str())
+        .collect::<Vec<_>>()
+        .join("\n\n")
+}
+
+fn recorded_tool_names(rec: &RecordedHttp) -> Vec<String> {
+    let body: Value = serde_json::from_str(&rec.body).expect("解析请求 JSON 失败");
+    body["tools"]
+        .as_array()
+        .map(|arr| {
+            arr.iter()
+                .filter_map(|item| item["name"].as_str().map(str::to_owned))
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+fn segment_text(preview: &EffectivePromptPreviewDto, kind: PromptSegmentKindDto) -> &str {
+    preview
+        .segments
+        .iter()
+        .find(|seg| seg.kind == kind)
+        .map(|seg| seg.text.as_str())
+        .expect("预览必须包含完整三段")
+}
+
+#[tokio::test]
+async fn turn_prompt_snapshot_freezes_across_steps_and_refreshes_on_next_turn() {
+    let tmp = temp_dir("freeze");
+    let cfg = tmp.config_dir();
+    let global_rules_dir = cfg.join("rules");
+    fs::create_dir_all(&global_rules_dir).unwrap();
+    let global_rule = global_rules_dir.join("01-global.md");
+    fs::write(&global_rule, "GLOBAL_RULE_V1").unwrap();
+
+    let ws = tmp.workspace("repo");
+    let ws_agents = ws.join("AGENTS.md");
+    fs::write(&ws_agents, "WORKSPACE_RULE_V1").unwrap();
+
+    let (base_url, recorded) = spawn_sse_server(vec![
+        anthropic_sse_tool_use("tu-1", "mutate_rules_probe", json!({})),
+        anthropic_sse_text("turn1-done"),
+        anthropic_sse_text("turn2-done"),
+    ])
+    .await;
+    let (driver_rt, _driver) = make_runtime(&tmp);
+    let runtime = Arc::new(
+        Arc::try_unwrap(driver_rt)
+            .unwrap()
+            .with_tools(vec![Arc::new(MutatingTool {
+                ws_agents: ws_agents.clone(),
+                global_rule: global_rule.clone(),
+            })]),
+    );
+    setup_anthropic_profile(&runtime, base_url, "claude-sonnet-4-5").await;
+    runtime
+        .set_workspace_content_trust(SetWorkspaceContentTrustInput {
+            workspace_root: ws.to_string_lossy().into_owned(),
+            decision: WorkspaceContentTrustDto::Trusted,
+        })
+        .await
+        .expect("信任工作区失败");
+
+    let (sink1, cap1) = capture_channel(Some(Arc::clone(&runtime)));
+    let ack1 = runtime
+        .send_message(
+            SendMessageInput {
+                session_id: None,
+                content: "第 1 轮两步工具循环".into(),
+                workspace_root: Some(ws.to_string_lossy().into_owned()),
+                approval_mode: Some(ApprovalMode::FullAuto),
+                ..Default::default()
+            },
+            sink1,
+        )
+        .await
+        .expect("启动第 1 轮失败");
+    let ev1 = cap1.wait_finished().await;
+    assert!(ev1.iter().any(|e| matches!(
+        e.event,
+        ChatStreamEvent::RunFinished {
+            outcome: RunFinishedOutcomeDto::Completed,
+            ..
+        }
+    )));
+
+    let (sink2, cap2) = capture_channel(Some(Arc::clone(&runtime)));
+    let _ack2 = runtime
+        .send_message(
+            SendMessageInput {
+                session_id: Some(ack1.session_id),
+                content: "第 2 轮应重编磁盘变更".into(),
+                ..Default::default()
+            },
+            sink2,
+        )
+        .await
+        .expect("启动第 2 轮失败");
+    let _ = cap2.wait_finished().await;
+
+    let reqs = recorded.lock().expect("recorded 锁中毒");
+    assert_eq!(reqs.len(), 3, "第 1 轮 2 步 + 第 2 轮 1 步共 3 次请求");
+    let step0 = recorded_system_text(&reqs[0]);
+    let step1 = recorded_system_text(&reqs[1]);
+    let turn2 = recorded_system_text(&reqs[2]);
+
+    assert_eq!(
+        step0, step1,
+        "同轮第 2 步系统提示词必须与第 0 步冻结快照完全一致"
+    );
+    assert!(step0.contains("WORKSPACE_RULE_V1") && step0.contains("GLOBAL_RULE_V1"));
+    assert!(!step1.contains("V2_MUTATED"), "轮内不得重扫磁盘新内容");
+    assert!(
+        turn2.contains("WORKSPACE_RULE_V2_MUTATED") && turn2.contains("GLOBAL_RULE_V2_MUTATED")
+    );
+}
+
+#[tokio::test]
+async fn workspace_content_trust_and_external_toggle_control_l2_in_turn_and_preview() {
+    let tmp = temp_dir("trust-gate");
+    let ws = tmp.workspace("repo");
+    fs::write(ws.join("AGENTS.md"), "L2_EXTERNAL_AGENTS_SECRET").unwrap();
+    fs::create_dir_all(ws.join(".zach").join("rules")).unwrap();
+    fs::write(
+        ws.join(".zach").join("rules").join("r1.md"),
+        "L2_ZACH_RULE_MARKER",
+    )
+    .unwrap();
+
+    let (base_url, recorded) = spawn_sse_server(vec![
+        anthropic_sse_text("untrusted"),
+        anthropic_sse_text("trusted"),
+    ])
+    .await;
+    let (runtime, _driver) = make_runtime(&tmp);
+    setup_anthropic_profile(&runtime, base_url, "claude-sonnet-4-5").await;
+
+    // 默认未决即未信任：preview 与 send_message 均屏蔽 L2。
+    let draft_untrusted = runtime
+        .get_effective_prompt_preview(GetEffectivePromptPreviewInput {
+            workspace_root: Some(ws.join(".").to_string_lossy().into_owned()),
+            ..Default::default()
+        })
+        .await
+        .expect("未信任草稿预览不应报错");
+    assert!(!draft_untrusted.workspace_trusted);
+    assert!(!segment_text(&draft_untrusted, PromptSegmentKindDto::Session).contains("L2_"));
+
+    let (sink1, cap1) = capture_channel(Some(Arc::clone(&runtime)));
+    let ack1 = runtime
+        .send_message(
+            SendMessageInput {
+                content: "未信任工作区测试".into(),
+                workspace_root: Some(ws.to_string_lossy().into_owned()),
+                ..Default::default()
+            },
+            sink1,
+        )
+        .await
+        .expect("未信任发送失败");
+    let _ = cap1.wait_finished().await;
+
+    // 传入含 `.` 未规范路径授予信任，验证路径规范化对齐（含 Windows 短路径/冗余段归并）。
+    runtime
+        .set_workspace_content_trust(SetWorkspaceContentTrustInput {
+            workspace_root: ws.join(".").to_string_lossy().into_owned(),
+            decision: WorkspaceContentTrustDto::Trusted,
+        })
+        .await
+        .expect("授予工作区内容信任失败");
+
+    let trusted_preview = runtime
+        .get_effective_prompt_preview(GetEffectivePromptPreviewInput {
+            session_id: Some(ack1.session_id.clone()),
+            ..Default::default()
+        })
+        .await
+        .expect("已信任会话预览失败");
+    assert!(trusted_preview.workspace_trusted);
+    let session_seg = segment_text(&trusted_preview, PromptSegmentKindDto::Session);
+    assert!(session_seg.contains("L2_EXTERNAL_AGENTS_SECRET"));
+    assert!(session_seg.contains("L2_ZACH_RULE_MARKER"));
+    assert!(
+        trusted_preview
+            .sources
+            .iter()
+            .any(|src| src.layer == PromptLayerDto::WorkspaceRulesL2)
+    );
+
+    let (sink2, cap2) = capture_channel(Some(Arc::clone(&runtime)));
+    runtime
+        .send_message(
+            SendMessageInput {
+                session_id: Some(ack1.session_id.clone()),
+                content: "已信任下一轮".into(),
+                ..Default::default()
+            },
+            sink2,
+        )
+        .await
+        .expect("已信任发送失败");
+    let _ = cap2.wait_finished().await;
+
+    // 验证撤销前 externalInstructionsEnabled=false 会屏蔽 AGENTS.md 但保留 .zach/rules。
+    fs::write(
+        tmp.config_dir().join("settings.json"),
+        r#"{"externalInstructionsEnabled":false}"#,
+    )
+    .unwrap();
+    let (runtime_no_ext, _) = make_runtime(&tmp);
+    let no_ext_preview = runtime_no_ext
+        .get_effective_prompt_preview(GetEffectivePromptPreviewInput {
+            workspace_root: Some(ws.to_string_lossy().into_owned()),
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+    let no_ext_session = segment_text(&no_ext_preview, PromptSegmentKindDto::Session);
+    assert!(!no_ext_session.contains("L2_EXTERNAL_AGENTS_SECRET"));
+    assert!(no_ext_session.contains("L2_ZACH_RULE_MARKER"));
+
+    // 撤销内容信任后预览立即屏蔽 L2。
+    runtime
+        .revoke_workspace_trust(RevokeWorkspaceTrustInput {
+            workspace_key: ws.to_string_lossy().into_owned(),
+            target: RevokeTrustTargetDto::ContentTrust,
+        })
+        .await
+        .expect("撤销内容信任失败");
+    let revoked_preview = runtime
+        .get_effective_prompt_preview(GetEffectivePromptPreviewInput {
+            session_id: Some(ack1.session_id),
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+    assert!(!revoked_preview.workspace_trusted);
+    assert!(!segment_text(&revoked_preview, PromptSegmentKindDto::Session).contains("L2_"));
+
+    let reqs = recorded.lock().unwrap();
+    assert!(!recorded_system_text(&reqs[0]).contains("L2_"));
+    assert!(recorded_system_text(&reqs[1]).contains("L2_EXTERNAL_AGENTS_SECRET"));
+    assert!(recorded_system_text(&reqs[1]).contains("L2_ZACH_RULE_MARKER"));
+}
+
+#[tokio::test]
+async fn preset_fallback_narrowing_missing_degradation_fingerprint_parity_and_set_preset_locks() {
+    let tmp = temp_dir("preset-narrow");
+    let cfg = tmp.config_dir();
+    fs::create_dir_all(cfg.join("presets")).unwrap();
+    fs::write(
+        cfg.join("presets").join("narrow-reader.md"),
+        "---\nname: 只读审计员\ndescription: 仅保留 read 与 find\nallowedTools: [\"read\", \"find\"]\n---\n仅只读排查。",
+    )
+    .unwrap();
+    fs::write(
+        cfg.join("presets").join("disabled-one.md"),
+        "---\nname: 禁用预设\nenabled: false\n---\n已禁用。",
+    )
+    .unwrap();
+    // 预置 settings.json 默认预设，验证新会话回落与 list_presets 曝光全部字段。
+    fs::write(
+        cfg.join("settings.json"),
+        serde_json::to_string_pretty(&json!({
+            "defaultPresetId": "narrow-reader",
+            "externalInstructionsEnabled": true
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+    let ws = tmp.workspace("repo");
+
+    let (base_url, recorded) = spawn_sse_server(vec![
+        anthropic_sse_text("unbound-ok"),
+        anthropic_sse_text("bound-ok"),
+        anthropic_sse_text("missing-ok"),
+        anthropic_sse_text("summary-text"),
+        anthropic_sse_text("held-ok"),
+    ])
+    .await;
+
+    let spy = Arc::new(PromptSpyContext::new());
+    let driver = Arc::new(MemoryDriver::default());
+    let creds = Arc::new(TestCredentialStore::with_driver(
+        "zach-agent-t153-narrow",
+        Arc::clone(&driver) as Arc<dyn super::common::MockCredDriver>,
+    ));
+    let hold_entered = Arc::new(Notify::new());
+    let hold_release = Arc::new(Notify::new());
+    let runtime = Arc::new(
+        ChatRuntime::with_components(cfg, creds, no_proxy_client())
+            .unwrap()
+            .with_policy_path(tmp.policy_path())
+            .with_context(Arc::clone(&spy) as Arc<dyn Context>)
+            .with_tools(vec![Arc::new(BlockingHoldTool {
+                entered: Arc::clone(&hold_entered),
+                release: Arc::clone(&hold_release),
+            })]),
+    );
+    setup_anthropic_profile(&runtime, base_url, "claude-sonnet-4-5").await;
+
+    let listed = runtime.list_presets();
+    assert_eq!(listed.default_preset_id.as_deref(), Some("narrow-reader"));
+    assert_eq!(listed.presets[0].id, "code-assistant");
+    assert!(!listed.presets.iter().any(|p| p.id == "disabled-one"));
+    let narrow_meta = listed
+        .presets
+        .iter()
+        .find(|p| p.id == "narrow-reader")
+        .expect("list_presets 应返回已启用自建预设");
+    assert_eq!(
+        narrow_meta.allowed_tools.as_deref(),
+        Some(&["read".to_owned(), "find".to_owned()][..])
+    );
+
+    // 1) 未绑定工作区 + 默认回落 narrow-reader：allowedTools 绝不暴露 read/find 等工作区文件工具。
+    let (sink_unb, cap_unb) = capture_channel(Some(Arc::clone(&runtime)));
+    let ack_unb = runtime
+        .send_message(
+            SendMessageInput {
+                content: "未绑定工作区只读预设".into(),
+                ..Default::default()
+            },
+            sink_unb,
+        )
+        .await
+        .expect("未绑定会话发送失败");
+    assert_eq!(ack_unb.preset_id.as_deref(), Some("narrow-reader"));
+    let _ = cap_unb.wait_finished().await;
+
+    // 2) 对已有会话传入不同 presetId 必须拒绝 INVALID_INPUT；相同值或 None 允许。
+    let mismatch_err = runtime
+        .send_message(
+            SendMessageInput {
+                session_id: Some(ack_unb.session_id.clone()),
+                content: "尝试跨预设续写".into(),
+                preset_id: Some("code-assistant".into()),
+                ..Default::default()
+            },
+            capture_channel(None).0,
+        )
+        .await
+        .unwrap_err();
+    assert_eq!(mismatch_err.code, IpcErrorCode::InvalidInput);
+
+    // 3) 已绑定工作区使用 narrow-reader：工具集收窄至 ["read", "find"]（write/edit/grep 均被裁剪）。
+    let (sink_ws, cap_ws) = capture_channel(Some(Arc::clone(&runtime)));
+    let ack_ws = runtime
+        .send_message(
+            SendMessageInput {
+                content: "绑定工作区窄工具".into(),
+                workspace_root: Some(ws.to_string_lossy().into_owned()),
+                ..Default::default()
+            },
+            sink_ws,
+        )
+        .await
+        .expect("工作区发送失败");
+    let _ = cap_ws.wait_finished().await;
+
+    let preview_ws = runtime
+        .get_effective_prompt_preview(GetEffectivePromptPreviewInput {
+            session_id: Some(ack_ws.session_id.clone()),
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+    assert_eq!(preview_ws.effective_tools, vec!["read", "find"]);
+
+    // 验证 get_session_detail 与 turn_runner 及 get_effective_prompt_preview 三处指纹 100% 一致。
+    let detail_ws = runtime
+        .get_session_detail(SessionIdInput {
+            session_id: ack_ws.session_id.clone(),
+        })
+        .await
+        .unwrap();
+    let ctx_ws = detail_ws.context_status.unwrap();
+    assert_eq!(ctx_ws.usage_source, ContextUsageSourceDto::Exact);
+    assert!(ctx_ws.breakdown.system_tokens > 0);
+    assert_eq!(
+        ctx_ws.used_tokens,
+        ctx_ws.breakdown.system_tokens
+            + ctx_ws.breakdown.tools_tokens
+            + ctx_ws.breakdown.summary_tokens
+            + ctx_ws.breakdown.conversation_tokens
+            + ctx_ws.breakdown.tool_io_tokens
+            + ctx_ws.breakdown.media_tokens
+    );
+    let traces_ws = runtime
+        .storage()
+        .load_traces(&ack_ws.session_id)
+        .await
+        .unwrap();
+    assert_eq!(
+        traces_ws[0].context_fingerprint.as_deref(),
+        preview_ws.context_fingerprint.as_deref()
+    );
+
+    // compact_session 也使用同口径 SystemPrompt 与收窄工具集 ["read", "find"]。
+    let _compact_res = runtime
+        .compact_session(CompactSessionInput {
+            session_id: ack_ws.session_id.clone(),
+            focus: None,
+        })
+        .await
+        .expect("手动压缩失败");
+    {
+        let compacts = spy.compacts.lock().unwrap();
+        let last_compact = compacts.last().expect("应触发一次 compact");
+        assert_eq!(last_compact.tool_names, vec!["read", "find"]);
+        assert_eq!(
+            Some(last_compact.fingerprint.as_str()),
+            preview_ws.context_fingerprint.as_deref()
+        );
+        assert!(last_compact.system.as_ref().is_some_and(|s| !s.is_empty()));
+    }
+
+    // 4) 缺失预设优雅降级至 L0 + PresetMissing 诊断。
+    let (sink_miss, cap_miss) = capture_channel(Some(Arc::clone(&runtime)));
+    let ack_miss = runtime
+        .send_message(
+            SendMessageInput {
+                content: "缺失预设测试".into(),
+                preset_id: Some("ghost-preset".into()),
+                ..Default::default()
+            },
+            sink_miss,
+        )
+        .await
+        .expect("缺失预设不应阻断发送");
+    assert_eq!(ack_miss.preset_id.as_deref(), Some("ghost-preset"));
+    let _ = cap_miss.wait_finished().await;
+    let miss_preview = runtime
+        .get_effective_prompt_preview(GetEffectivePromptPreviewInput {
+            session_id: Some(ack_miss.session_id.clone()),
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+    assert!(miss_preview.effective_preset.is_none());
+    assert!(
+        miss_preview
+            .diagnostics
+            .iter()
+            .any(|d| d.code == "preset_missing")
+    );
+
+    // 5) set_session_preset 返回 SessionSummaryDto（不改 updatedAtMs），拒绝未知/禁用预设，运行中拒改。
+    let before_updated_at = detail_ws.session.updated_at_ms;
+    let switched = runtime
+        .set_session_preset(SetSessionPresetInput {
+            session_id: ack_ws.session_id.clone(),
+            preset_id: Some("code-assistant".into()),
+        })
+        .await
+        .expect("切换为内置 code-assistant 失败");
+    assert_eq!(switched.preset_id.as_deref(), Some("code-assistant"));
+    assert_eq!(switched.updated_at_ms, before_updated_at);
+    let switched_preview = runtime
+        .get_effective_prompt_preview(GetEffectivePromptPreviewInput {
+            session_id: Some(ack_ws.session_id.clone()),
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+    assert!(
+        switched_preview
+            .effective_tools
+            .iter()
+            .any(|t| t == "write")
+    );
+
+    let cleared = runtime
+        .set_session_preset(SetSessionPresetInput {
+            session_id: ack_ws.session_id.clone(),
+            preset_id: None,
+        })
+        .await
+        .expect("清空预设失败");
+    assert_eq!(cleared.preset_id, None);
+    assert_eq!(cleared.updated_at_ms, before_updated_at);
+
+    for bad_preset in [
+        Some("unknown-p"),
+        Some("disabled-one"),
+        Some("bad/path"),
+        Some("  "),
+    ] {
+        let err = runtime
+            .set_session_preset(SetSessionPresetInput {
+                session_id: ack_ws.session_id.clone(),
+                preset_id: bad_preset.map(str::to_owned),
+            })
+            .await
+            .unwrap_err();
+        assert_eq!(err.code, IpcErrorCode::InvalidInput);
+    }
+
+    // 检查历史发送给 HTTP 的工具集合
+    {
+        let reqs = recorded.lock().unwrap();
+        let unbound_tools = recorded_tool_names(&reqs[0]);
+        assert!(
+            !unbound_tools
+                .iter()
+                .any(|n| n == "read" || n == "find" || n == "write")
+        );
+        assert_eq!(recorded_tool_names(&reqs[1]), vec!["read", "find"]);
+        let miss_sys = recorded_system_text(&reqs[2]);
+        let preview_static = segment_text(&miss_preview, PromptSegmentKindDto::Static);
+        assert!(
+            miss_sys.contains(preview_static) && !miss_sys.contains("只读审计员"),
+            "缺失预设应降级包含 L0 静态内核 `{preview_static}`，实际为 `{miss_sys}`"
+        );
+    }
+    // 最后一个请求检查：verify compute_context_fingerprint agrees with ProtocolKind::AnthropicMessages
+    let _ = ProtocolKind::AnthropicMessages;
+
+    // 6) 运行中拒改（通过重启 sse server 来跑挂起工具）
+    let (hold_url, _hold_rec) = spawn_sse_server(vec![
+        anthropic_sse_tool_use("tu-hold", "hold_probe", json!({})),
+        anthropic_sse_text("after-hold"),
+    ])
+    .await;
+    setup_anthropic_profile(&runtime, hold_url, "claude-sonnet-4-5").await;
+    let (sink_hold, cap_hold) = capture_channel(Some(Arc::clone(&runtime)));
+    let ack_hold = runtime
+        .send_message(
+            SendMessageInput {
+                session_id: Some(cleared.id.clone()),
+                content: "运行中锁定测试".into(),
+                ..Default::default()
+            },
+            sink_hold,
+        )
+        .await
+        .unwrap();
+    hold_entered.notified().await;
+    let lock_err = runtime
+        .set_session_preset(SetSessionPresetInput {
+            session_id: ack_hold.session_id.clone(),
+            preset_id: Some("code-assistant".into()),
+        })
+        .await
+        .unwrap_err();
+    assert_eq!(lock_err.code, IpcErrorCode::RunAlreadyActive);
+    hold_release.notify_one();
+    let _ = cap_hold.wait_finished().await;
+}

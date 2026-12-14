@@ -140,6 +140,12 @@ export function handleSendMessage(
   const effectiveWorkspaceRoot = input.sessionId
     ? ctx.sessions.get(sessionId)?.workspaceRoot
     : input.workspaceRoot?.trim() || undefined;
+  const existingSession = input.sessionId ? ctx.sessions.get(sessionId) : undefined;
+  const requestedPresetId = input.presetId?.trim() || undefined;
+  if (existingSession && requestedPresetId !== undefined && requestedPresetId !== existingSession.presetId) {
+    return Promise.reject(invalidInput("已有会话不能在 send_message 中传入不同的 presetId，请调用 set_session_preset"));
+  }
+  const effectivePresetId = existingSession ? existingSession.presetId : (requestedPresetId ?? ctx.presets.defaultPresetId);
 
   const createdAttachments: SessionAttachmentDto[] = [];
   for (const att of incomingAttachments) {
@@ -171,6 +177,7 @@ export function handleSendMessage(
       model: ctx.status.activeModel,
       ...(effectiveWorkspaceRoot !== undefined ? { workspaceRoot: effectiveWorkspaceRoot } : {}),
       approvalMode: input.approvalMode ?? ctx.policy.defaultMode,
+      ...(effectivePresetId !== undefined ? { presetId: effectivePresetId } : {}),
       createdAtMs: now,
       updatedAtMs: now,
       isActive: false,
@@ -261,11 +268,13 @@ export function handleSendMessage(
 
   const ackWorkspace = ctx.sessions.get(sessionId)?.workspaceRoot ?? effectiveWorkspaceRoot;
   const ackApprovalMode = ctx.sessions.get(sessionId)?.approvalMode ?? ctx.policy.defaultMode;
+  const ackPresetId = ctx.sessions.get(sessionId)?.presetId ?? effectivePresetId;
   const ack: StartRunAck = {
     sessionId,
     runId,
     approvalMode: ackApprovalMode,
     ...(ackWorkspace !== undefined ? { workspaceRoot: ackWorkspace } : {}),
+    ...(ackPresetId !== undefined ? { presetId: ackPresetId } : {}),
     ...(createdAttachments.length > 0 ? { attachments: createdAttachments } : {}),
   };
   return ctx.hooks?.interceptSendMessage?.(ack) ?? Promise.resolve(ack);

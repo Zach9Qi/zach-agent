@@ -274,6 +274,20 @@ impl RunRegistry {
         })
     }
 
+    /// 抢占指定会话的预设更新独占槽位；若该会话处于任意活跃态，立即返回 `RUN_ALREADY_ACTIVE`。
+    pub fn try_acquire_preset_update(
+        &self,
+        session_id: &str,
+    ) -> Result<WorkspaceSlotGuard<'_>, IpcError> {
+        let mut guard = lock_unpoisoned(&self.active);
+        reject_if_busy(&guard, session_id, "切换角色预设")?;
+        guard.insert(session_id.to_owned(), SessionSlot::UpdatingWorkspace);
+        Ok(WorkspaceSlotGuard {
+            runs: self,
+            session_id: session_id.to_owned(),
+        })
+    }
+
     /// 校验指定会话当前未占用任何活跃槽位；若存在活跃槽位，立即返回 `RUN_ALREADY_ACTIVE`（供 `preview_rewind` 使用）。
     pub fn ensure_idle(&self, session_id: &str) -> Result<(), IpcError> {
         let guard = lock_unpoisoned(&self.active);

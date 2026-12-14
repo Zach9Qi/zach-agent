@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-get-effective-prompt-preview"
+description = "Enables the get_effective_prompt_preview command without any pre-configured scope."
+commands.allow = ["get_effective_prompt_preview"]
+
+[[permission]]
+identifier = "deny-get-effective-prompt-preview"
+description = "Denies the get_effective_prompt_preview command without any pre-configured scope."
+commands.deny = ["get_effective_prompt_preview"]

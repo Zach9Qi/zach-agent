@@ -299,6 +299,7 @@ fn image_attachment_dtos_redaction_and_zero_null_contract() {
         run_id: "r1".into(),
         workspace_root: None,
         approval_mode: Default::default(),
+        preset_id: None,
         attachments: Vec::new(),
     };
     assert!(
@@ -1275,4 +1276,157 @@ fn workspace_content_trust_dtos_export_clean_ts() {
         revoke_ts.contains("\"content_trust\""),
         "RevokeTrustTarget TS 声明缺少 content_trust：{revoke_ts}"
     );
+}
+
+#[test]
+fn prompt_dtos_enforce_deny_unknown_fields_and_omit_nulls() {
+    use agent_core::ApprovalMode;
+    use runtime_dto::{
+        EffectivePromptPreviewDto, GetEffectivePromptPreviewInput, ListPresetsResultDto,
+        PresetSummaryDto, PromptAssetScopeDto, PromptDiagnosticDto, PromptDiagnosticSeverityDto,
+        PromptLayerDto, PromptSegmentKindDto, PromptSegmentPreviewDto, PromptSourceDto,
+        SessionSummaryDto, SetSessionPresetInput, SystemPromptBreakdownDto,
+    };
+
+    assert!(
+        serde_json::from_value::<SetSessionPresetInput>(json!({
+            "sessionId": "s1",
+            "presetId": "code-assistant",
+            "extra": true
+        }))
+        .is_err()
+    );
+    assert!(
+        serde_json::from_value::<GetEffectivePromptPreviewInput>(json!({
+            "sessionId": "s1",
+            "extra": 1
+        }))
+        .is_err()
+    );
+    let clear_preset: SetSessionPresetInput = serde_json::from_value(json!({
+        "sessionId": "s1",
+        "presetId": null
+    }))
+    .unwrap();
+    assert_eq!(clear_preset.preset_id, None);
+    let send_with_preset: SendMessageInput = serde_json::from_value(json!({
+        "sessionId": null,
+        "content": "hello",
+        "presetId": "code-assistant"
+    }))
+    .unwrap();
+    assert_eq!(
+        send_with_preset.preset_id.as_deref(),
+        Some("code-assistant")
+    );
+
+    let list_res = ListPresetsResultDto {
+        default_preset_id: None,
+        presets: vec![PresetSummaryDto {
+            id: "code-assistant".into(),
+            name: "代码助手".into(),
+            description: "代码助手".into(),
+            scope: PromptAssetScopeDto::Builtin,
+            readonly: true,
+            default_model: None,
+            default_reasoning_effort: None,
+            default_approval_mode: None,
+            allowed_tools: None,
+            allowed_skills: None,
+        }],
+    };
+    let list_val = serde_json::to_value(&list_res).unwrap();
+    assert!(!list_val.to_string().contains("null"), "{list_val}");
+
+    let preview = EffectivePromptPreviewDto {
+        cache_key: "abc".into(),
+        requested_preset_id: None,
+        effective_preset: None,
+        workspace_root: None,
+        workspace_trusted: false,
+        external_instructions_enabled: true,
+        approval_mode: ApprovalMode::AutoEdit,
+        local_date: "2026-12-14".into(),
+        effective_tools: vec![],
+        context_fingerprint: None,
+        segments: vec![PromptSegmentPreviewDto {
+            kind: PromptSegmentKindDto::Static,
+            text: "core".into(),
+            estimated_tokens: 10,
+            block_count: 1,
+        }],
+        breakdown: SystemPromptBreakdownDto {
+            l0_core_tokens: 10,
+            total_tokens: 10,
+            ..Default::default()
+        },
+        sources: vec![PromptSourceDto {
+            layer: PromptLayerDto::GlobalRulesL1,
+            scope: PromptAssetScopeDto::Global,
+            source_path: "rules/a.md".into(),
+            original_bytes: 12,
+            kept_bytes: 12,
+            truncated: false,
+        }],
+        diagnostics: vec![PromptDiagnosticDto {
+            code: "rule_truncated".into(),
+            severity: PromptDiagnosticSeverityDto::Warning,
+            message: "truncated".into(),
+            source_path: None,
+            original_bytes: Some(9000),
+            kept_bytes: Some(8192),
+        }],
+    };
+    let preview_val = serde_json::to_value(&preview).unwrap();
+    assert!(!preview_val.to_string().contains("null"), "{preview_val}");
+
+    let record = agent_core::SessionRecord {
+        id: "s-p".into(),
+        title: "t".into(),
+        model: None,
+        workspace_root: None,
+        approval_mode: ApprovalMode::AutoEdit,
+        preset_id: Some("code-assistant".into()),
+        created_at_ms: 1,
+        updated_at_ms: 2,
+    };
+    let summary = SessionSummaryDto::from_record_with_cost(record, false, None);
+    assert_eq!(summary.preset_id.as_deref(), Some("code-assistant"));
+}
+
+#[cfg(feature = "ts-export")]
+#[test]
+fn prompt_dtos_export_clean_ts_without_bigint_or_null_outputs() {
+    use runtime_dto::{
+        EffectivePromptPreviewDto, GetEffectivePromptPreviewInput, ListPresetsResultDto,
+        PresetSummaryDto, PromptAssetScopeDto, PromptDiagnosticDto, PromptDiagnosticSeverityDto,
+        PromptLayerDto, PromptSegmentKindDto, PromptSegmentPreviewDto, PromptSourceDto,
+        SessionSummaryDto, SetSessionPresetInput, SystemPromptBreakdownDto,
+    };
+    use ts_rs::TS;
+
+    let cfg = ts_rs::Config::default();
+    for decl in [
+        PromptAssetScopeDto::decl(&cfg),
+        PromptDiagnosticSeverityDto::decl(&cfg),
+        PromptLayerDto::decl(&cfg),
+        PromptSegmentKindDto::decl(&cfg),
+        PresetSummaryDto::decl(&cfg),
+        ListPresetsResultDto::decl(&cfg),
+        PromptDiagnosticDto::decl(&cfg),
+        PromptSourceDto::decl(&cfg),
+        PromptSegmentPreviewDto::decl(&cfg),
+        SystemPromptBreakdownDto::decl(&cfg),
+        EffectivePromptPreviewDto::decl(&cfg),
+        SessionSummaryDto::decl(&cfg),
+        StartRunAck::decl(&cfg),
+    ] {
+        assert!(!decl.contains("bigint"), "导出含禁止的 bigint：{decl}");
+        assert!(!decl.contains("null"), "输出 DTO 不得含 null：{decl}");
+    }
+    assert!(SessionSummaryDto::decl(&cfg).contains("presetId?: string"));
+    assert!(StartRunAck::decl(&cfg).contains("presetId?: string"));
+    assert!(SendMessageInput::decl(&cfg).contains("presetId?: string | null"));
+    assert!(SetSessionPresetInput::decl(&cfg).contains("presetId?: string | null"));
+    assert!(GetEffectivePromptPreviewInput::decl(&cfg).contains("sessionId?: string | null"));
 }

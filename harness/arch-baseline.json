@@ -6,6 +6,9 @@
   "dead_exports": [
     "src/services/chat.ts#copyImage",
     "src/services/chat.ts#saveImage",
+    "src/services/prompts.ts#getEffectivePromptPreview",
+    "src/services/prompts.ts#listPresets",
+    "src/services/prompts.ts#setSessionPreset",
     "src/services/settings.ts#setWorkspaceContentTrust"
   ],
   "dead_reexports": {},
