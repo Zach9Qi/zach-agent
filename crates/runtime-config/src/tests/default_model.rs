@@ -181,6 +181,49 @@ fn resolve_apply_and_reconcile_follow_recent_and_manual_policies() {
     assert_eq!(manual_store.active_profile_id, None);
     assert_eq!(manual_store.active_model, None);
 
+    // 3b. reconcile：manual 默认模型仍有效、临时激活的另一模型被删除/移除时回落到指定默认模型；
+    //     已失效态（default_model = None）下临时激活模型被删除时仍收敛为 (None, None) 不静默跳选。
+    let mut manual_recover_store = ProviderStoreConfig {
+        active_profile_id: Some("p2".into()),
+        active_model: Some("m3".into()),
+        default_model_mode: DefaultModelModeDto::Manual,
+        default_model: Some(ModelRefConfig {
+            profile_id: "p1".into(),
+            model: "m1".into(),
+        }),
+        profiles: vec![p1.clone()],
+        ..Default::default()
+    };
+    reconcile_store_after_profiles_change(&mut manual_recover_store, None);
+    assert_eq!(
+        manual_recover_store.default_model_mode,
+        DefaultModelModeDto::Manual
+    );
+    assert_eq!(
+        manual_recover_store.default_model,
+        Some(ModelRefConfig {
+            profile_id: "p1".into(),
+            model: "m1".into(),
+        })
+    );
+    assert_eq!(
+        manual_recover_store.active_profile_id.as_deref(),
+        Some("p1")
+    );
+    assert_eq!(manual_recover_store.active_model.as_deref(), Some("m1"));
+
+    let mut manual_invalidated_active_gone = ProviderStoreConfig {
+        active_profile_id: Some("p2".into()),
+        active_model: Some("m3".into()),
+        default_model_mode: DefaultModelModeDto::Manual,
+        default_model: None,
+        profiles: vec![p1.clone()],
+        ..Default::default()
+    };
+    reconcile_store_after_profiles_change(&mut manual_invalidated_active_gone, None);
+    assert_eq!(manual_invalidated_active_gone.active_profile_id, None);
+    assert_eq!(manual_invalidated_active_gone.active_model, None);
+
     // 4. reconcile：recent 模式下活跃模型消失时先收敛 recent_models 再取队首。
     let mut recent_store = ProviderStoreConfig {
         active_profile_id: Some("p1".into()),

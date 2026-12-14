@@ -9,7 +9,8 @@ import type {
   TestProviderModelInput,
   TestProviderModelResult,
 } from "../../types/ipc-provider";
-import { cloneDto, convergeModelRefs, DEFAULT_SYNCED_MODELS, invalidInput, isIpcErrorLike } from "./defaults";
+import { cloneDto, DEFAULT_SYNCED_MODELS, invalidInput, isIpcErrorLike } from "./defaults";
+import { syncMockActiveAndRefs } from "./providers";
 import type { MockRefreshModelsOutcome, MockRuntimeContext, MockTestModelOutcome } from "./types";
 
 export function applyRefreshedModels(
@@ -24,19 +25,7 @@ export function applyRefreshedModels(
       ? { ...p, ...(overrideName !== undefined ? { name: overrideName } : {}), syncedModels: dedupedSynced }
       : p,
   );
-  const updatedProfile = nextProfiles.find((p) => p.id === profileId);
-  const available = updatedProfile ? [...updatedProfile.syncedModels, ...updatedProfile.customModels] : [];
-  let nextActiveModel = ctx.status.activeModel;
-  if (ctx.status.activeProfileId === profileId && (!nextActiveModel || !available.includes(nextActiveModel))) {
-    nextActiveModel = available[0] ?? null;
-  }
-  ctx.status = {
-    ...ctx.status,
-    profiles: nextProfiles,
-    activeModel: nextActiveModel,
-    favoriteModels: convergeModelRefs(nextProfiles, ctx.status.favoriteModels),
-    recentModels: convergeModelRefs(nextProfiles, ctx.status.recentModels, 10),
-  };
+  ctx.status = syncMockActiveAndRefs(ctx.status, nextProfiles, profileId);
   return cloneDto(ctx.status);
 }
 

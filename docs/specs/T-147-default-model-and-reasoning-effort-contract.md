@@ -39,7 +39,7 @@ task: T-147
    - `apply_chat_defaults`（无入参，返回 `RuntimeStatusDto`）：按当前默认模型策略重设 `activeProfileId`/`activeModel`（仅在 `providers.json` 状态变化时写盘），并将内存态 `runtime_reasoning_effort` 重置为 `settings.default_reasoning_effort`。
 7. **服务商增删改刷新解耦**：
    - `save_provider_profile` 不再抢切已有有效活跃模型；仅当 `active_profile_id.is_none() && default_model_mode == recent` 且保存配置含可用模型时首次补齐首个模型。`refresh_provider_models` 在首次同步出可用模型且仍满足该条件时同样补齐首个模型。
-   - 编辑、同步刷新或删除服务商后先用新 `profiles` 执行 `converge_model_refs`：若 `manual` 目标已消失，置 `default_model = None`（保持 `manual`）并清空活跃模型；若 `recent` 活跃模型消失，按已收敛 `recent_models[0]` 或首个可用模型回退，无可用模型时清空为 `(None, None)`。
+   - 编辑、同步刷新或删除服务商后先用新 `profiles` 执行 `converge_model_refs`：若 `manual` 目标已消失，置 `default_model = None`（保持 `manual`）并清空活跃模型；若 `manual` 目标仍有效但临时活跃模型消失，恢复至该指定默认模型；若 `recent` 活跃模型消失，按已收敛 `recent_models[0]` 或首个可用模型回退，无可用模型时清空为 `(None, None)`。
 8. **IPC 与前端最小编译边界**：`src-tauri` 注册并授权 `set_default_model_policy`、`set_default_reasoning_effort`、`apply_chat_defaults`；运行 `bun run ipc:sync`；`src/services/settings.ts` 导出 3 个新函数并暂入 `harness/arch-baseline.json#dead_exports`；`src/test/frontend-hygiene.test.ts` 与 `src/test/tauri-mock/` 同步命令数及新字段（`makeDefaultStatus.reasoningEffort` 暂维持原测试默认 `null` 至 `T-148`）；`provider-profile-draft.ts` 停止发送已删除字段并补齐受影响测试夹具的 `RuntimeStatusDto` 字段。
 
 ## 验收项

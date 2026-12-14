@@ -140,7 +140,7 @@ pub fn apply_default_model_to_store(store: &mut ProviderStoreConfig) -> bool {
 /// 2. 若 `manual` 绑定目标已消失，置 `default_model = None`（保持 `manual`）并清空活跃模型；
 /// 3. 保留仍然有效的活跃模型（不抢切）；
 /// 4. 若当前无有效活跃模型：
-///    - `manual` 模式清空为 `(None, None)`，绝不静默跳选；
+///    - `manual` 模式按 `resolve_default_model` 回填：若 `default_model` 仍有效则恢复为指定默认模型，已失效为 `None` 时保持 `(None, None)` 不静默跳选；
 ///    - `recent` 模式按 `recent_models[0]` -> 优先同配置/刚更新配置首个模型 -> 任意可用首模型回退，全空时置 `(None, None)`。
 pub fn reconcile_store_after_profiles_change(
     store: &mut ProviderStoreConfig,
@@ -172,8 +172,9 @@ pub fn reconcile_store_after_profiles_change(
     }
 
     if store.default_model_mode == DefaultModelModeDto::Manual {
-        store.active_profile_id = None;
-        store.active_model = None;
+        let (next_profile, next_model) = resolve_default_model(store);
+        store.active_profile_id = next_profile;
+        store.active_model = next_model;
         return;
     }
 

@@ -455,3 +455,104 @@ async fn manual_default_invalidation_clears_without_fallback_across_delete_edit_
     );
     let _ = ProtocolKindDto::OpenAiChatCompletions;
 }
+
+#[tokio::test]
+async fn manual_default_still_valid_recovers_active_when_temporary_active_provider_or_model_is_removed()
+ {
+    let tmp = temp_dir("t147-manual-recover-active");
+    let (refresh_url, _) = spawn_http_server(vec![MockReply::raw(json_ok_http_response(
+        &json!({ "data": [{ "id": "m-other-only" }] }).to_string(),
+    ))])
+    .await;
+    let (runtime, _) = make_runtime(&tmp, "zach-agent-t147-manual-recover");
+
+    runtime
+        .save_provider_profile(preset_profile_input(
+            "p-default",
+            "默认服务商",
+            ProviderPresetIdDto::Anthropic,
+            &["claude-sonnet-4-5"],
+            &[],
+            Some("sk-default"),
+        ))
+        .await
+        .unwrap();
+    runtime
+        .save_provider_profile(custom_chat_profile_input(
+            "p-temp",
+            "临时服务商",
+            refresh_url,
+            &["m-temp", "m-other-only"],
+            &[],
+            Some("sk-temp"),
+        ))
+        .await
+        .unwrap();
+
+    // 1. 绑定 manual -> p-default/claude-sonnet-4-5，再临时切换到 p-temp/m-temp。
+    runtime
+        .set_default_model_policy(SetDefaultModelPolicyInput {
+            mode: DefaultModelModeDto::Manual,
+            default_model: Some(ModelRefDto {
+                profile_id: "p-default".into(),
+                model: "claude-sonnet-4-5".into(),
+            }),
+        })
+        .await
+        .unwrap();
+    runtime
+        .set_active_model(SetActiveModelInput {
+            profile_id: "p-temp".into(),
+            model: "m-temp".into(),
+        })
+        .await
+        .unwrap();
+
+    // 2. 刷新下线临时模型 m-temp：因 manual 默认模型仍有效，活跃模型回落至 p-default/claude-sonnet-4-5。
+    let after_refresh = runtime
+        .refresh_provider_models(RefreshProviderModelsInput {
+            profile_id: "p-temp".into(),
+        })
+        .await
+        .unwrap();
+    assert_eq!(
+        after_refresh.default_model_mode,
+        DefaultModelModeDto::Manual
+    );
+    assert_eq!(
+        after_refresh.default_model,
+        Some(ModelRefDto {
+            profile_id: "p-default".into(),
+            model: "claude-sonnet-4-5".into(),
+        })
+    );
+    assert_eq!(
+        after_refresh.active_profile_id.as_deref(),
+        Some("p-default")
+    );
+    assert_eq!(
+        after_refresh.active_model.as_deref(),
+        Some("claude-sonnet-4-5")
+    );
+
+    // 3. 再次临时切换到 p-temp/m-other-only 后删除 p-temp：同样回落至 p-default/claude-sonnet-4-5。
+    runtime
+        .set_active_model(SetActiveModelInput {
+            profile_id: "p-temp".into(),
+            model: "m-other-only".into(),
+        })
+        .await
+        .unwrap();
+    let after_delete = runtime
+        .delete_provider_profile(DeleteProviderProfileInput {
+            profile_id: "p-temp".into(),
+        })
+        .await
+        .unwrap();
+    assert_eq!(after_delete.default_model_mode, DefaultModelModeDto::Manual);
+    assert_eq!(after_delete.active_profile_id.as_deref(), Some("p-default"));
+    assert_eq!(
+        after_delete.active_model.as_deref(),
+        Some("claude-sonnet-4-5")
+    );
+}

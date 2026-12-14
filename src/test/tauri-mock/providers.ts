@@ -87,7 +87,7 @@ function resolveMockDefault(status: RuntimeStatusDto, profiles: readonly Provide
   return p ? { profileId: p.id, model: firstModelOf(p) as string } : null;
 }
 
-function syncMockActiveAndRefs(status: RuntimeStatusDto, profiles: ProviderProfileDto[], touchedId?: string): RuntimeStatusDto {
+export function syncMockActiveAndRefs(status: RuntimeStatusDto, profiles: ProviderProfileDto[], touchedId?: string): RuntimeStatusDto {
   const favoriteModels = convergeModelRefs(profiles, status.favoriteModels);
   const recentModels = convergeModelRefs(profiles, status.recentModels, 10);
   const manualLost = status.defaultModelMode === "manual" && status.defaultModel && !hasModel(profiles, status.defaultModel.profileId, status.defaultModel.model);
@@ -98,7 +98,8 @@ function syncMockActiveAndRefs(status: RuntimeStatusDto, profiles: ProviderProfi
     return { ...status, profiles, favoriteModels, recentModels };
   }
   if (status.defaultModelMode === "manual") {
-    return { ...status, profiles, activeProfileId: null, activeModel: null, favoriteModels, recentModels };
+    const picked = resolveMockDefault(status, profiles, recentModels);
+    return { ...status, profiles, activeProfileId: picked?.profileId ?? null, activeModel: picked?.model ?? null, favoriteModels, recentModels };
   }
   const byId = (id: string | null | undefined) => {
     const p = id ? profiles.find((item) => item.id === id) : undefined;
