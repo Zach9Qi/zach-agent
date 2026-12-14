@@ -1,12 +1,12 @@
-//! `capabilities/default.json` 最小权限与 `build.rs` / `lib.rs` / `commands.rs` / `permissions/` 命令注册一致性校验。
+//! `capabilities/default.json` 最小权限与 `build.rs` / `lib.rs` / `commands/` / `permissions/` 命令注册一致性校验。
 
 use std::collections::BTreeSet;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use serde::Deserialize;
 use serde_json::Value;
 
-const EXPECTED_COMMANDS: &[&str] = &[
+pub(crate) const EXPECTED_COMMANDS: &[&str] = &[
     "app_info",
     "get_runtime_status",
     "save_provider_profile",
@@ -26,6 +26,7 @@ const EXPECTED_COMMANDS: &[&str] = &[
     "get_security_policy",
     "save_security_policy",
     "revoke_workspace_trust",
+    "set_workspace_content_trust",
     "send_message",
     "cancel_run",
     "list_sessions",
@@ -214,6 +215,37 @@ fn parse_command_fn_names(source: &str) -> Vec<String> {
     out
 }
 
+fn collect_rs_files(dir: &Path, out: &mut Vec<PathBuf>) {
+    let entries =
+        std::fs::read_dir(dir).unwrap_or_else(|err| panic!("读取 {} 失败：{err}", dir.display()));
+    for entry in entries {
+        let path = entry.expect("读取目录项失败").path();
+        if path.is_dir() {
+            collect_rs_files(&path, out);
+        } else if path.extension().is_some_and(|ext| ext == "rs") {
+            out.push(path);
+        }
+    }
+}
+
+fn parse_commands_dir_fn_names(relative_dir: &str) -> Vec<String> {
+    let dir = manifest_dir().join(relative_dir);
+    let mut files = Vec::new();
+    collect_rs_files(&dir, &mut files);
+    files.sort();
+    assert!(
+        !files.is_empty(),
+        "{relative_dir} 目录中未发现任何 .rs 源文件"
+    );
+    let mut out = Vec::new();
+    for file in files {
+        let text = std::fs::read_to_string(&file)
+            .unwrap_or_else(|err| panic!("读取 {} 失败：{err}", file.display()));
+        out.extend(parse_command_fn_names(&text));
+    }
+    out
+}
+
 #[test]
 fn capabilities_directory_contains_only_default_json() {
     let entries: Vec<String> = read_dir_filenames("capabilities").into_iter().collect();
@@ -340,11 +372,12 @@ fn build_rs_commands_lib_commands_and_capabilities_are_in_sync() {
             parse_generate_handler_commands(&read_text("src/lib.rs")),
         ),
         (
-            "src/commands.rs",
-            parse_command_fn_names(&read_text("src/commands.rs")),
+            "src/commands/**/*.rs",
+            parse_commands_dir_fn_names("src/commands"),
         ),
     ] {
-        let actual: BTreeSet<String> = parsed.into_iter().collect();
+        let actual: BTreeSet<String> = parsed.iter().cloned().collect();
+        assert_eq!(parsed.len(), actual.len(), "{src} 存在重复注册的命令");
         assert_eq!(actual, expected_cmds, "{src} 命令列表不一致");
     }
 

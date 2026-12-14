@@ -10,7 +10,10 @@ use workspace_sandbox::{
     is_forbidden_remember_directory, strip_display_path, workspace_roots_equivalent,
 };
 
-use runtime_dto::{CommandPrefixRuleDto, IpcError, WorkspaceExtraDirDto, WorkspaceTrustEntryDto};
+use runtime_dto::{
+    CommandPrefixRuleDto, IpcError, WorkspaceContentTrustDto, WorkspaceExtraDirDto,
+    WorkspaceTrustEntryDto,
+};
 
 use crate::config_store::{POLICY_CONFIG_FILENAME, write_json_atomic};
 
@@ -204,6 +207,22 @@ fn merge_extra_dir(out: &mut Vec<WorkspaceExtraDirDto>, incoming: WorkspaceExtra
     out.push(incoming);
 }
 
+/// 合并等价工作区键的内容信任状态：冲突时按 fail-closed 优先保留 `Untrusted`（`Untrusted > Trusted > None`）。
+const fn merge_content_trust(
+    current: Option<WorkspaceContentTrustDto>,
+    incoming: Option<WorkspaceContentTrustDto>,
+) -> Option<WorkspaceContentTrustDto> {
+    match (current, incoming) {
+        (Some(WorkspaceContentTrustDto::Untrusted), _)
+        | (_, Some(WorkspaceContentTrustDto::Untrusted)) => {
+            Some(WorkspaceContentTrustDto::Untrusted)
+        }
+        (Some(WorkspaceContentTrustDto::Trusted), _)
+        | (_, Some(WorkspaceContentTrustDto::Trusted)) => Some(WorkspaceContentTrustDto::Trusted),
+        (None, None) => None,
+    }
+}
+
 fn merge_workspace_entry(
     target: &mut WorkspaceTrustEntryDto,
     incoming: &WorkspaceTrustEntryDto,
@@ -233,6 +252,7 @@ fn merge_workspace_entry(
             Err(_) => {}
         }
     }
+    target.content_trust = merge_content_trust(target.content_trust, incoming.content_trust);
     Ok(())
 }
 

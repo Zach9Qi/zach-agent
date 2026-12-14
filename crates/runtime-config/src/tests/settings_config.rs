@@ -6,9 +6,9 @@ use runtime_dto::{IpcErrorCode, ReasoningEffortDto, TerminalShellPreferenceDto};
 use serde_json::{Value, json};
 
 use crate::settings_config::{
-    AppSettingsConfig, load_settings_config_or_default, save_settings_config_atomic,
-    validate_auto_compact_threshold_percent, validate_max_steps,
-    validate_universal_reasoning_effort,
+    AppSettingsConfig, is_valid_preset_slug, load_settings_config_or_default,
+    save_settings_config_atomic, validate_auto_compact_threshold_percent,
+    validate_default_preset_id, validate_max_steps, validate_universal_reasoning_effort,
 };
 
 fn test_path(tag: &str) -> (std::path::PathBuf, std::path::PathBuf) {
@@ -44,6 +44,8 @@ fn defaults_and_missing_file_load_expected_values() {
             terminal_shell: None,
             auto_compact_enabled: true,
             auto_compact_threshold_percent: DEFAULT_AUTO_COMPACT_THRESHOLD_PERCENT,
+            default_preset_id: None,
+            external_instructions_enabled: true,
         }
     );
     assert_eq!(load_settings_config_or_default(&path), defaults);
@@ -74,6 +76,16 @@ fn validates_bounds_and_rejects_invalid_save_without_disk_write() {
         assert_eq!(
             validate_auto_compact_threshold_percent(valid_pct).unwrap(),
             valid_pct
+        );
+    }
+    assert_eq!(validate_default_preset_id(None).unwrap(), None);
+    for valid_slug in ["a", "0", "code-assistant", "rust_dev-2", &"a".repeat(64)] {
+        assert!(is_valid_preset_slug(valid_slug));
+        assert_eq!(
+            validate_default_preset_id(Some(valid_slug))
+                .unwrap()
+                .as_deref(),
+            Some(valid_slug)
         );
     }
 
@@ -114,6 +126,42 @@ fn validates_bounds_and_rejects_invalid_save_without_disk_write() {
             },
         );
     }
+    let too_long_slug = "a".repeat(65);
+    for bad_slug in [
+        "",
+        "   ",
+        " code-assistant",
+        "code-assistant ",
+        "Code-Assistant",
+        "-leading-dash",
+        "_leading_underscore",
+        "../evil",
+        "a/b",
+        "my preset",
+        "con",
+        "nul",
+        "prn",
+        "aux",
+        "com1",
+        "lpt9",
+        too_long_slug.as_str(),
+    ] {
+        assert!(
+            !is_valid_preset_slug(bad_slug),
+            "非法 slug 不得通过：{bad_slug:?}"
+        );
+        assert_eq!(
+            validate_default_preset_id(Some(bad_slug)).unwrap_err().code,
+            IpcErrorCode::InvalidInput
+        );
+        assert_invalid_save(
+            &path,
+            &AppSettingsConfig {
+                default_preset_id: Some(bad_slug.to_owned()),
+                ..Default::default()
+            },
+        );
+    }
     assert!(!path.exists(), "校验失败不得创建 settings.json");
 }
 
@@ -124,6 +172,19 @@ fn loads_valid_sanitizes_out_of_range_and_preserves_missing_field_defaults() {
 
     let cases = [
         (
+            r#"{"maxSteps": 25, "defaultReasoningEffort": "low", "terminalShell": "gitBash", "autoCompactEnabled": false, "autoCompactThresholdPercent": 65, "defaultPresetId": "code-assistant", "externalInstructionsEnabled": false}"#.to_owned(),
+            AppSettingsConfig {
+                max_steps: Some(25),
+                default_reasoning_effort: Some(ReasoningEffortDto::Low),
+                terminal_shell: Some(TerminalShellPreferenceDto::GitBash),
+                auto_compact_enabled: false,
+                auto_compact_threshold_percent: 65,
+                default_preset_id: Some("code-assistant".to_owned()),
+                external_instructions_enabled: false,
+            },
+        ),
+        // 缺失新字段时，defaultPresetId 回落 None，externalInstructionsEnabled 回落 true。
+        (
             r#"{"maxSteps": 25, "defaultReasoningEffort": "low", "terminalShell": "gitBash", "autoCompactEnabled": false, "autoCompactThresholdPercent": 65}"#.to_owned(),
             AppSettingsConfig {
                 max_steps: Some(25),
@@ -131,6 +192,8 @@ fn loads_valid_sanitizes_out_of_range_and_preserves_missing_field_defaults() {
                 terminal_shell: Some(TerminalShellPreferenceDto::GitBash),
                 auto_compact_enabled: false,
                 auto_compact_threshold_percent: 65,
+                default_preset_id: None,
+                external_instructions_enabled: true,
             },
         ),
         (
@@ -201,6 +264,24 @@ fn loads_valid_sanitizes_out_of_range_and_preserves_missing_field_defaults() {
                 terminal_shell: Some(TerminalShellPreferenceDto::Pwsh),
                 auto_compact_enabled: false,
                 auto_compact_threshold_percent: 85,
+                default_preset_id: None,
+                external_instructions_enabled: true,
+            },
+        );
+    }
+    // 非法空白或非 slug 的 defaultPresetId 清洗为 None，不波及同文件其余有效字段。
+    for bad_slug in ["", "   ", "My Preset", "../evil", "con", "UpperCase"] {
+        let raw = format!(
+            r#"{{"maxSteps": 40, "defaultPresetId": "{bad_slug}", "externalInstructionsEnabled": false}}"#
+        );
+        assert_load(
+            &path,
+            &raw,
+            &AppSettingsConfig {
+                max_steps: Some(40),
+                default_preset_id: None,
+                external_instructions_enabled: false,
+                ..Default::default()
             },
         );
     }
@@ -231,6 +312,9 @@ fn falls_back_on_corrupt_unknown_or_non_object_and_saves_atomically() {
         r#"{"autoCompactThresholdPercent": "85"}"#,
         r#"{"autoCompactThresholdPercent": null}"#,
         r#"{"autoCompactEnabled": "true"}"#,
+        r#"{"defaultPresetId": 123}"#,
+        r#"{"externalInstructionsEnabled": "false"}"#,
+        r#"{"externalInstructionsEnabled": null}"#,
         r#"{"maxSteps": 40, "attachmentRetentionDays": 30}"#,
     ] {
         assert_load(&path, bad_raw, &AppSettingsConfig::default());
@@ -242,12 +326,22 @@ fn falls_back_on_corrupt_unknown_or_non_object_and_saves_atomically() {
         terminal_shell: Some(TerminalShellPreferenceDto::Pwsh),
         auto_compact_enabled: false,
         auto_compact_threshold_percent: 70,
+        default_preset_id: Some("code-assistant".to_owned()),
+        external_instructions_enabled: false,
     };
     save_settings_config_atomic(&path, &cfg).unwrap();
     let disk_json: Value = serde_json::from_str(&fs::read_to_string(&path).unwrap()).unwrap();
     assert_eq!(
         disk_json,
-        json!({ "maxSteps": 40, "defaultReasoningEffort": "xhigh", "terminalShell": "pwsh", "autoCompactEnabled": false, "autoCompactThresholdPercent": 70 })
+        json!({
+            "maxSteps": 40,
+            "defaultReasoningEffort": "xhigh",
+            "terminalShell": "pwsh",
+            "autoCompactEnabled": false,
+            "autoCompactThresholdPercent": 70,
+            "defaultPresetId": "code-assistant",
+            "externalInstructionsEnabled": false
+        })
     );
     assert_eq!(load_settings_config_or_default(&path), cfg);
 
@@ -264,7 +358,15 @@ fn falls_back_on_corrupt_unknown_or_non_object_and_saves_atomically() {
     let cleared_json: Value = serde_json::from_str(&fs::read_to_string(&path).unwrap()).unwrap();
     assert_eq!(
         cleared_json,
-        json!({ "maxSteps": null, "defaultReasoningEffort": "high", "terminalShell": null, "autoCompactEnabled": true, "autoCompactThresholdPercent": 85 })
+        json!({
+            "maxSteps": null,
+            "defaultReasoningEffort": "high",
+            "terminalShell": null,
+            "autoCompactEnabled": true,
+            "autoCompactThresholdPercent": 85,
+            "defaultPresetId": null,
+            "externalInstructionsEnabled": true
+        })
     );
     let names: Vec<String> = fs::read_dir(path.parent().unwrap())
         .unwrap()

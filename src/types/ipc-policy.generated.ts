@@ -9,7 +9,8 @@ export type RevokeTrustTarget =
   | { "kind": "all" }
   | { "kind": "command_prefix"; shell: TerminalShellKind; prefix: Array<string> }
   | { "kind": "extra_dir"; canonicalDir: string }
-  | { "kind": "tool"; toolName: string };
+  | { "kind": "tool"; toolName: string }
+  | { "kind": "content_trust" };
 
 export type RevokeWorkspaceTrustInput = { workspaceKey: string; target: RevokeTrustTarget };
 
@@ -22,10 +23,15 @@ export type SecurityPolicyDto = {
   workspaceTrust: Record<string, WorkspaceTrustEntryDto>;
 };
 
+export type SetWorkspaceContentTrustInput = { workspaceRoot: string; decision: WorkspaceContentTrust };
+
+export type WorkspaceContentTrust = "trusted" | "untrusted";
+
 export type WorkspaceExtraDirDto = { canonicalDir: string; access: PathAccessKind };
 
 export type WorkspaceTrustEntryDto = {
   commandPrefixes: Array<CommandPrefixRuleDto>;
   extraDirs: Array<WorkspaceExtraDirDto>;
   allowedTools: Array<string>;
+  contentTrust?: WorkspaceContentTrust;
 };

@@ -83,5 +83,7 @@ export function formatRevokeTargetKey(input: RevokeWorkspaceTrustInput): string 
       return `${input.workspaceKey}:dir:${input.target.canonicalDir}`;
     case "tool":
       return `${input.workspaceKey}:tool:${input.target.toolName}`;
+    case "content_trust":
+      return `${input.workspaceKey}:content_trust`;
   }
 }

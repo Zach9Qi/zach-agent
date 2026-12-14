@@ -1,29 +1,12 @@
 // Provider 配置维护与通用运行偏好的薄命令 stub。
 
-import type {
-  DeleteProviderProfileInput,
-  ModelRefDto,
-  ProviderProfileDto,
-  RuntimeStatusDto,
-  SaveProviderProfileInput,
-  SetActiveModelInput,
-  SetCompactionSettingsInput,
-  SetDefaultModelPolicyInput,
-  SetDefaultReasoningEffortInput,
-  SetMaxStepsInput,
-  SetModelFavoriteInput,
-  SetReasoningEffortInput,
-} from "../../types/ipc-provider";
+import type { DeleteProviderProfileInput, ModelRefDto, ProviderProfileDto, RuntimeStatusDto, SaveProviderProfileInput, SetActiveModelInput, SetCompactionSettingsInput, SetDefaultModelPolicyInput, SetDefaultReasoningEffortInput, SetMaxStepsInput, SetModelFavoriteInput, SetReasoningEffortInput } from "../../types/ipc-provider";
 import { cloneDto, convergeModelRefs, invalidInput } from "./defaults";
 import type { MockRuntimeContext } from "./types";
 
 function resolveConn(ctx: MockRuntimeContext, input: SaveProviderProfileInput) {
   if (input.preset === "custom" && input.custom) {
-    return {
-      protocol: input.custom.protocol,
-      baseUrl: input.custom.baseUrl.trim().replace(/\/+$/, ""),
-      supportsModelListing: true,
-    };
+    return { protocol: input.custom.protocol, baseUrl: input.custom.baseUrl.trim().replace(/\/+$/, ""), supportsModelListing: true };
   }
   const matched = ctx.status.providerPresets.find((p) => p.id === input.preset);
   return {
@@ -33,10 +16,7 @@ function resolveConn(ctx: MockRuntimeContext, input: SaveProviderProfileInput) {
   };
 }
 
-export function handleSaveProviderProfile(
-  ctx: MockRuntimeContext,
-  input: SaveProviderProfileInput | undefined,
-): Promise<RuntimeStatusDto> {
+export function handleSaveProviderProfile(ctx: MockRuntimeContext, input: SaveProviderProfileInput | undefined): Promise<RuntimeStatusDto> {
   if (!input?.id.trim()) return Promise.reject(invalidInput("profile id 不能为空"));
   const conn = resolveConn(ctx, input);
   const trimmedId = input.id.trim();
@@ -50,9 +30,7 @@ export function handleSaveProviderProfile(
     preset: input.preset,
     protocol: conn.protocol,
     baseUrl: conn.baseUrl,
-    ...(input.preset === "custom" && input.custom
-      ? { custom: { ...input.custom, baseUrl: conn.baseUrl } }
-      : {}),
+    ...(input.preset === "custom" && input.custom ? { custom: { ...input.custom, baseUrl: conn.baseUrl } } : {}),
     maxOutputTokens: input.maxOutputTokens ?? null,
     syncedModels: [...input.syncedModels],
     customModels: [...input.customModels],
@@ -169,24 +147,14 @@ export function handleApplyChatDefaults(ctx: MockRuntimeContext): Promise<Runtim
   return Promise.resolve(cloneDto(ctx.status));
 }
 
-export function handleSetMaxSteps(
-  ctx: MockRuntimeContext,
-  input: SetMaxStepsInput | undefined,
-): Promise<RuntimeStatusDto> {
+export function handleSetMaxSteps(ctx: MockRuntimeContext, input: SetMaxStepsInput | undefined): Promise<RuntimeStatusDto> {
   if (!input) return Promise.reject(invalidInput("缺少 input 参数"));
   ctx.status = { ...ctx.status, maxSteps: input.maxSteps };
   return Promise.resolve(cloneDto(ctx.status));
 }
 
-export function handleSetCompactionSettings(
-  ctx: MockRuntimeContext,
-  input: SetCompactionSettingsInput | undefined,
-): Promise<RuntimeStatusDto> {
+export function handleSetCompactionSettings(ctx: MockRuntimeContext, input: SetCompactionSettingsInput | undefined): Promise<RuntimeStatusDto> {
   if (!input) return Promise.reject(invalidInput("缺少 input 参数"));
-  ctx.status = {
-    ...ctx.status,
-    autoCompactEnabled: input.autoCompactEnabled,
-    autoCompactThresholdPercent: input.autoCompactThresholdPercent,
-  };
+  ctx.status = { ...ctx.status, autoCompactEnabled: input.autoCompactEnabled, autoCompactThresholdPercent: input.autoCompactThresholdPercent };
   return Promise.resolve(cloneDto(ctx.status));
 }

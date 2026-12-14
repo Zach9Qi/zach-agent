@@ -22,6 +22,7 @@ fn main() {
             "get_security_policy",
             "save_security_policy",
             "revoke_workspace_trust",
+            "set_workspace_content_trust",
             "send_message",
             "cancel_run",
             "list_sessions",

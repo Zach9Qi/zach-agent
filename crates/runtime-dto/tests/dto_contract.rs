@@ -13,14 +13,15 @@ use runtime_dto::{
     ContextTokenBreakdownDto, CopyImageInput, DefaultModelModeDto, ImageAttachmentInput, IpcError,
     IpcErrorCode, ModelOverrideDto, ModelRefDto, PartialUsageDto, PickImageFilesInput,
     PickedImageFileDto, PickedImageFilesDto, PlatformDto, ProviderPresetIdDto, ReadImageFilesInput,
-    ReasoningEffortDto, ResolvedModelMetaDto, RunFinishedOutcomeDto, RuntimeStatusDto,
-    SaveImageAck, SaveImageInput, SaveProviderProfileInput, SaveSecurityPolicyInput,
-    SendMessageInput, SessionAttachmentDto, SessionCompactionDto, SetDefaultModelPolicyInput,
-    SetDefaultReasoningEffortInput, StartRunAck, StopReasonDto, SyncProviderModelsInput,
+    ReasoningEffortDto, ResolvedModelMetaDto, RevokeTrustTargetDto, RevokeWorkspaceTrustInput,
+    RunFinishedOutcomeDto, RuntimeStatusDto, SaveImageAck, SaveImageInput,
+    SaveProviderProfileInput, SaveSecurityPolicyInput, SendMessageInput, SessionAttachmentDto,
+    SessionCompactionDto, SetDefaultModelPolicyInput, SetDefaultReasoningEffortInput,
+    SetWorkspaceContentTrustInput, StartRunAck, StopReasonDto, SyncProviderModelsInput,
     TerminalShellKindDto, TerminalShellPreferenceDto, TerminalWriteInput, TestProviderModelInput,
     TokenUsageDto, ToolOutputDto, ToolResultContentDto, TraceStepDto, TraceStepStatusDto,
-    non_blank_model, project_agent_event, project_message_start_usage, project_partial_usage,
-    to_ipc_error,
+    WorkspaceContentTrustDto, WorkspaceTrustEntryDto, non_blank_model, project_agent_event,
+    project_message_start_usage, project_partial_usage, to_ipc_error,
 };
 use serde_json::json;
 
@@ -1139,5 +1140,139 @@ fn default_model_and_reasoning_effort_dtos_export_clean_ts() {
             && status_ts.contains("defaultModel: ModelRefDto | null")
             && status_ts.contains("defaultReasoningEffort: ReasoningEffort | null"),
         "RuntimeStatusDto TS 声明缺少新字段：{status_ts}"
+    );
+}
+
+#[test]
+fn workspace_content_trust_dtos_enforce_wire_format_is_empty_and_deny_unknown_fields() {
+    assert_eq!(
+        serde_json::to_value(WorkspaceContentTrustDto::Trusted).unwrap(),
+        json!("trusted")
+    );
+    assert_eq!(
+        serde_json::to_value(WorkspaceContentTrustDto::Untrusted).unwrap(),
+        json!("untrusted")
+    );
+    for bad in [json!("Trusted"), json!("allow"), json!(""), json!(true)] {
+        assert!(serde_json::from_value::<WorkspaceContentTrustDto>(bad).is_err());
+    }
+
+    let input: SetWorkspaceContentTrustInput = serde_json::from_value(json!({
+        "workspaceRoot": "/repo/app",
+        "decision": "trusted"
+    }))
+    .unwrap();
+    assert_eq!(input.workspace_root, "/repo/app");
+    assert_eq!(input.decision, WorkspaceContentTrustDto::Trusted);
+    for bad in [
+        json!({ "workspaceRoot": "/repo/app", "decision": "trusted", "extra": 1 }),
+        json!({ "workspaceRoot": "/repo/app", "decision": "trusted", "allowedTools": ["read"] }),
+        json!({ "workspaceRoot": "/repo/app" }),
+        json!({ "decision": "untrusted" }),
+    ] {
+        assert!(
+            serde_json::from_value::<SetWorkspaceContentTrustInput>(bad.clone()).is_err(),
+            "SetWorkspaceContentTrustInput 必须拒绝非法或含未知字段入参：{bad}"
+        );
+    }
+
+    let empty = WorkspaceTrustEntryDto::default();
+    assert!(empty.is_empty());
+    let empty_val = serde_json::to_value(&empty).unwrap();
+    assert!(empty_val.get("contentTrust").is_none());
+    assert!(!contains_json_null(&empty_val));
+
+    let from_null: WorkspaceTrustEntryDto =
+        serde_json::from_value(json!({ "contentTrust": null })).unwrap();
+    assert!(from_null.is_empty());
+    assert_eq!(from_null.content_trust, None);
+
+    let trusted_only = WorkspaceTrustEntryDto {
+        content_trust: Some(WorkspaceContentTrustDto::Trusted),
+        ..WorkspaceTrustEntryDto::default()
+    };
+    assert!(!trusted_only.is_empty());
+    assert_eq!(
+        serde_json::to_value(&trusted_only).unwrap()["contentTrust"],
+        json!("trusted")
+    );
+    let untrusted_only = WorkspaceTrustEntryDto {
+        content_trust: Some(WorkspaceContentTrustDto::Untrusted),
+        ..WorkspaceTrustEntryDto::default()
+    };
+    assert!(!untrusted_only.is_empty());
+    assert_eq!(
+        serde_json::to_value(&untrusted_only).unwrap()["contentTrust"],
+        json!("untrusted")
+    );
+
+    let revoke_ct: RevokeWorkspaceTrustInput = serde_json::from_value(json!({
+        "workspaceKey": "/repo/app",
+        "target": { "kind": "content_trust" }
+    }))
+    .unwrap();
+    assert_eq!(revoke_ct.target, RevokeTrustTargetDto::ContentTrust);
+    assert_eq!(
+        serde_json::to_value(&RevokeTrustTargetDto::ContentTrust).unwrap(),
+        json!({ "kind": "content_trust" })
+    );
+    assert!(
+        serde_json::from_value::<WorkspaceTrustEntryDto>(json!({
+            "contentTrust": "trusted",
+            "extra": true
+        }))
+        .is_err()
+    );
+    assert!(
+        serde_json::from_value::<RevokeWorkspaceTrustInput>(json!({
+            "workspaceKey": "/repo/app",
+            "target": { "kind": "content_trust" },
+            "extra": true
+        }))
+        .is_err()
+    );
+    assert!(
+        serde_json::from_value::<RevokeTrustTargetDto>(json!({ "kind": "unknown_target" }))
+            .is_err()
+    );
+
+    for bad_policy in [
+        json!({ "defaultMode": "auto_edit", "protectedPaths": [], "workspaceTrust": {} }),
+        json!({ "defaultMode": "auto_edit", "protectedPaths": [], "contentTrust": "trusted" }),
+    ] {
+        assert!(
+            serde_json::from_value::<SaveSecurityPolicyInput>(bad_policy.clone()).is_err(),
+            "SaveSecurityPolicyInput 必须拒绝 workspaceTrust/contentTrust：{bad_policy}"
+        );
+    }
+}
+
+#[cfg(feature = "ts-export")]
+#[test]
+fn workspace_content_trust_dtos_export_clean_ts() {
+    use ts_rs::TS;
+
+    let cfg = ts_rs::Config::default();
+    let trust_ts = WorkspaceContentTrustDto::decl(&cfg);
+    assert!(
+        trust_ts.contains("\"trusted\"") && trust_ts.contains("\"untrusted\""),
+        "WorkspaceContentTrust TS 声明不符：{trust_ts}"
+    );
+    let input_ts = SetWorkspaceContentTrustInput::decl(&cfg);
+    assert!(
+        input_ts.contains("workspaceRoot: string")
+            && input_ts.contains("decision: WorkspaceContentTrust")
+            && !input_ts.contains("null"),
+        "SetWorkspaceContentTrustInput TS 声明不符：{input_ts}"
+    );
+    let entry_ts = WorkspaceTrustEntryDto::decl(&cfg);
+    assert!(
+        entry_ts.contains("contentTrust?: WorkspaceContentTrust") && !entry_ts.contains("null"),
+        "WorkspaceTrustEntryDto TS 声明不符：{entry_ts}"
+    );
+    let revoke_ts = RevokeTrustTargetDto::decl(&cfg);
+    assert!(
+        revoke_ts.contains("\"content_trust\""),
+        "RevokeTrustTarget TS 声明缺少 content_trust：{revoke_ts}"
     );
 }

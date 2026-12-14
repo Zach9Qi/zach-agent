@@ -282,6 +282,7 @@ export function applyMockWorkspaceTrustRevoke(
     commandPrefixes: [...entry.commandPrefixes],
     extraDirs: [...entry.extraDirs],
     allowedTools: [...entry.allowedTools],
+    ...(entry.contentTrust !== undefined ? { contentTrust: entry.contentTrust } : {}),
   };
   if (input.target.kind === "command_prefix") {
     const target = input.target;
@@ -298,17 +299,20 @@ export function applyMockWorkspaceTrustRevoke(
     nextEntry.extraDirs = nextEntry.extraDirs.filter(
       (dir) => dir.canonicalDir !== target.canonicalDir,
     );
-  } else {
+  } else if (input.target.kind === "tool") {
     const target = input.target;
     nextEntry.allowedTools = nextEntry.allowedTools.filter(
       (toolName) => toolName !== target.toolName,
     );
+  } else if (input.target.kind === "content_trust") {
+    Reflect.deleteProperty(nextEntry, "contentTrust");
   }
 
   if (
     nextEntry.commandPrefixes.length === 0 &&
     nextEntry.extraDirs.length === 0 &&
-    nextEntry.allowedTools.length === 0
+    nextEntry.allowedTools.length === 0 &&
+    nextEntry.contentTrust === undefined
   ) {
     return { ...policy, workspaceTrust: withoutKey() };
   }
