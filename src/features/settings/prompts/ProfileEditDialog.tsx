@@ -39,7 +39,7 @@ function ProfileEditDialogBody({
       open
       size="lg"
       title="编辑个人画像（profile.md）"
-      description="个人画像会注入每轮对话的 L1 系统提示词，适合记录常用技术栈、语言与代码偏好。"
+      description="个人画像会自动融入每轮对话的系统指令，适合记录常用技术栈、语言与代码偏好。"
       closeDisabled={pending}
       onClose={onClose}
       onSubmit={() => void handleSubmit()}
@@ -98,7 +98,7 @@ function ProfileEditDialogBody({
   );
 }
 
-/** 个人画像（profile.md）编辑弹窗，持久化用户长期偏好并注入 L1 系统提示词。 */
+/** 个人画像（profile.md）编辑弹窗，持久化用户长期偏好并融入对话系统指令。 */
 export function ProfileEditDialog(props: ProfileEditDialogProps) {
   if (!props.open) {
     return null;

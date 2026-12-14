@@ -340,4 +340,83 @@ describe("SettingsView 导航、搜索、通用配置与懒挂载", () => {
     const keptProbe = screen.getByRole("region", { name: "关于探针", hidden: true });
     expect(keptProbe.closest('[role="tabpanel"]')).toHaveAttribute("hidden");
   });
+
+  it("侧栏搜索跨分类命中「指令与技能」动态预设与规则并过滤子视图，点击查看全部直达对应子视图", async () => {
+    const user = userEvent.setup({ delay: null });
+    const promptSnapshot: PromptAssetsSnapshotDto = {
+      workspaceTrusted: false,
+      settings: { defaultPresetId: "code-assistant", externalInstructionsEnabled: true },
+      presets: [
+        {
+          id: "code-assistant",
+          name: "代码助手",
+          description: "默认代码协作助手",
+          scope: "builtin",
+          readonly: true,
+          enabled: true,
+          body: "Builtin",
+        },
+        {
+          id: "arch-advisor",
+          name: "架构顾问",
+          description: "边界审视",
+          scope: "global",
+          readonly: false,
+          enabled: true,
+          body: "Focus on layering",
+        },
+      ],
+      rules: [
+        {
+          id: "rust-strict",
+          title: "Rust 错误规范",
+          description: "禁 unwrap",
+          enabled: true,
+          scope: "global",
+          readonly: false,
+          sourcePath: "rules/rust-strict.md",
+          paths: [],
+          body: "No unwrap",
+        },
+      ],
+      skills: [],
+      templates: [],
+      diagnostics: [],
+    };
+    const promptsController: PromptAssetsController = {
+      snapshot: promptSnapshot,
+      loading: false,
+      loadError: null,
+      pending: false,
+      errors: { settings: null, profile: null, preset: null, rule: null, dir: null },
+      clearError: vi.fn(),
+      refresh: vi.fn(async () => {}),
+      updateSettings: vi.fn(async () => true),
+      saveAsset: vi.fn(async () => true),
+      deleteAsset: vi.fn(async () => true),
+      openDir: vi.fn(async () => {}),
+      notifyAssetsChanged: vi.fn(async () => {}),
+    };
+    renderSettings({ initialTab: "general", prompts: promptsController, aboutSlot: null });
+
+    const searchInput = screen.getByRole("searchbox", { name: "搜索设置" });
+    await pasteInto(user, searchInput, "Rust 错误规范");
+
+    expect(screen.getByRole("button", { name: "进入指令与技能分类" })).toBeVisible();
+    expect(screen.queryByRole("radiogroup", { name: "指令与技能视图" })).toBeNull();
+    expect(screen.getByText("Rust 错误规范")).toBeVisible();
+    expect(screen.queryByText("默认预设与外置指令")).toBeNull();
+
+    await user.click(screen.getByRole("button", { name: "进入指令与技能分类" }));
+    expect(searchInput).toHaveValue("");
+    expect(screen.getByRole("tab", { name: "指令与技能" })).toHaveAttribute("aria-selected", "true");
+    expect(screen.getByRole("radio", { name: "规则" })).toHaveAttribute("aria-checked", "true");
+
+    await pasteInto(user, searchInput, "架构顾问");
+    expect(screen.getByText("默认预设与外置指令")).toBeVisible();
+    expect(screen.queryByText("Rust 错误规范")).toBeNull();
+
+    await user.click(screen.getByRole("button", { name: "进入指令与技能分类" }));
+    expect(screen.getByRole("radio", { name: "预设与画像" })).toHaveAttribute("aria-checked", "true");
+  });
 });

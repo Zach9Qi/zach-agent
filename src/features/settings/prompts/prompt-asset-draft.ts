@@ -371,6 +371,7 @@ const SKILL_OR_TEMPLATE_DIAGNOSTIC_CODES = new Set([
   "skill_id_conflict",
   "template_id_conflict",
 ]);
+const SKILL_OR_TEMPLATE_PREFIXES = ["skills/", ".zach/skills/", "templates/", ".zach/templates/"];
 
 export function partitionDiagnostics(diagnostics: readonly PromptDiagnosticDto[]): {
   presetDiagnostics: PromptDiagnosticDto[];
@@ -379,9 +380,16 @@ export function partitionDiagnostics(diagnostics: readonly PromptDiagnosticDto[]
   const presetDiagnostics: PromptDiagnosticDto[] = [];
   const ruleDiagnostics: PromptDiagnosticDto[] = [];
   for (const item of diagnostics) {
-    if (PRESET_DIAGNOSTIC_CODES.has(item.code) || item.sourcePath?.startsWith("presets/")) {
+    if (
+      PRESET_DIAGNOSTIC_CODES.has(item.code) ||
+      item.sourcePath === "profile.md" ||
+      item.sourcePath?.startsWith("presets/")
+    ) {
       presetDiagnostics.push(item);
-    } else if (!SKILL_OR_TEMPLATE_DIAGNOSTIC_CODES.has(item.code)) {
+    } else if (
+      !SKILL_OR_TEMPLATE_DIAGNOSTIC_CODES.has(item.code) &&
+      !SKILL_OR_TEMPLATE_PREFIXES.some((prefix) => item.sourcePath?.startsWith(prefix))
+    ) {
       ruleDiagnostics.push(item);
     }
   }

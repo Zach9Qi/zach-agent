@@ -33,7 +33,7 @@ export function PromptDiagnosticList({ diagnostics, ariaLabel }: PromptDiagnosti
             <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0" aria-hidden="true" />
             <div className="min-w-0 space-y-0.5">
               <p>{diagnostic.message}</p>
-              {meta && <p className="font-mono text-meta opacity-90">{meta}</p>}
+              {meta && <p className="break-all font-mono text-meta opacity-90">{meta}</p>}
             </div>
           </div>
         );

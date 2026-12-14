@@ -254,10 +254,22 @@ export function usePromptAssets(options: UsePromptAssetsOptions): PromptAssetsCo
 
   const snapshotRef = useRef<PromptAssetsSnapshotDto | null>(null);
   const committedSnapshotRef = useRef<PromptAssetsSnapshotDto | null>(null);
-  const requestSeqRef = useRef(0);
+  const loadSeqRef = useRef(0);
+  const refreshTokenRef = useRef(0);
+  const writeSeqRef = useRef(0);
+  const completedWriteSeqRef = useRef(0);
+  const pendingWritesRef = useRef(0);
   const writeQueueRef = useRef<Promise<void>>(Promise.resolve());
   const workspaceRootRef = useRef<string | null>(normalizedWorkspaceRoot);
   const onPresetsMutatedRef = useRef(onPresetsMutated);
+  const mountedRef = useRef(true);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
 
   useEffect(() => {
     workspaceRootRef.current = normalizedWorkspaceRoot;
@@ -290,38 +302,80 @@ export function usePromptAssets(options: UsePromptAssetsOptions): PromptAssetsCo
     [],
   );
 
+  const fetchLatestSettledSnapshot = useCallback(
+    async (
+      loadSeq: number,
+      getTargetRoot: () => string | null,
+      isStillActive: () => boolean,
+    ): Promise<PromptAssetsSnapshotDto | null> => {
+      while (isStillActive() && loadSeq === loadSeqRef.current) {
+        if (pendingWritesRef.current > 0) {
+          await writeQueueRef.current;
+          continue;
+        }
+        const startWriteSeq = writeSeqRef.current;
+        const startCompletedWriteSeq = completedWriteSeqRef.current;
+        const next = await getPromptAssetsSnapshot({ workspaceRoot: getTargetRoot() });
+        if (!isStillActive() || loadSeq !== loadSeqRef.current) {
+          return null;
+        }
+        // 读盘期间若有写入入队或完成，该快照可能读到写前旧盘，待写队列排空后再重拉以免覆盖新写入。
+        if (
+          pendingWritesRef.current > 0 ||
+          writeSeqRef.current !== startWriteSeq ||
+          completedWriteSeqRef.current !== startCompletedWriteSeq
+        ) {
+          await writeQueueRef.current;
+          continue;
+        }
+        return next;
+      }
+      return null;
+    },
+    [],
+  );
+
   const refresh = useCallback(async () => {
-    const seq = ++requestSeqRef.current;
+    const loadSeq = ++loadSeqRef.current;
+    const refreshToken = ++refreshTokenRef.current;
     const requestedRoot = workspaceRootRef.current;
     setManualRefreshing(true);
     setLoadError(null);
     try {
-      const next = await getPromptAssetsSnapshot({ workspaceRoot: requestedRoot });
-      if (seq !== requestSeqRef.current) return;
+      const next = await fetchLatestSettledSnapshot(
+        loadSeq,
+        () => requestedRoot,
+        () => mountedRef.current,
+      );
+      if (!mountedRef.current || loadSeq !== loadSeqRef.current || !next) return;
       commitSnapshot(next, true);
     } catch (error) {
-      if (seq !== requestSeqRef.current) return;
+      if (!mountedRef.current || loadSeq !== loadSeqRef.current) return;
       setLoadError(normalizeIpcError(error));
     } finally {
-      if (seq === requestSeqRef.current) {
+      if (mountedRef.current && refreshToken === refreshTokenRef.current) {
         setManualRefreshing(false);
       }
     }
-  }, [commitSnapshot]);
+  }, [commitSnapshot, fetchLatestSettledSnapshot]);
 
   useEffect(() => {
     if (!enabled || !fetchKey) return;
     let active = true;
-    const seq = ++requestSeqRef.current;
-    getPromptAssetsSnapshot({ workspaceRoot: normalizedWorkspaceRoot }).then(
+    const loadSeq = ++loadSeqRef.current;
+    fetchLatestSettledSnapshot(
+      loadSeq,
+      () => normalizedWorkspaceRoot,
+      () => active,
+    ).then(
       (next) => {
-        if (!active || seq !== requestSeqRef.current) return;
+        if (!active || loadSeq !== loadSeqRef.current || !next) return;
         commitSnapshot(next, true);
         setLoadError(null);
         setSettledKey(fetchKey);
       },
       (error: unknown) => {
-        if (!active || seq !== requestSeqRef.current) return;
+        if (!active || loadSeq !== loadSeqRef.current) return;
         setLoadError(normalizeIpcError(error));
         setSettledKey(fetchKey);
       },
@@ -329,9 +383,29 @@ export function usePromptAssets(options: UsePromptAssetsOptions): PromptAssetsCo
     return () => {
       active = false;
     };
-  }, [enabled, normalizedWorkspaceRoot, fetchKey, commitSnapshot]);
+  }, [enabled, normalizedWorkspaceRoot, fetchKey, commitSnapshot, fetchLatestSettledSnapshot]);
 
   const loading = manualRefreshing || (enabled && settledKey !== fetchKey);
+
+  const refreshWorkspaceAfterMutation = useCallback(
+    async (currentRoot: string | null, writeEpoch: number, expectedLoadSeq: number) => {
+      if (!currentRoot) return;
+      try {
+        const refreshed = await getPromptAssetsSnapshot({ workspaceRoot: currentRoot });
+        if (
+          mountedRef.current &&
+          writeEpoch === writeSeqRef.current &&
+          expectedLoadSeq === loadSeqRef.current &&
+          workspaceRootRef.current === currentRoot
+        ) {
+          commitSnapshot(refreshed, true);
+        }
+      } catch {
+        // 保留已合并的持久化快照，不回滚已提交的写操作
+      }
+    },
+    [commitSnapshot],
+  );
 
   const enqueueMutation = useCallback(
     <T>(
@@ -340,7 +414,8 @@ export function usePromptAssets(options: UsePromptAssetsOptions): PromptAssetsCo
       execute: (writeEpoch: number) => Promise<T>,
       onSuccess: (result: T, writeEpoch: number) => Promise<void> | void,
     ): Promise<boolean> => {
-      const writeEpoch = ++requestSeqRef.current;
+      const writeEpoch = ++writeSeqRef.current;
+      pendingWritesRef.current += 1;
       setPendingCount((count) => count + 1);
       setDomainError(domain, null);
 
@@ -354,13 +429,23 @@ export function usePromptAssets(options: UsePromptAssetsOptions): PromptAssetsCo
           await onSuccess(result, writeEpoch);
           return true;
         } catch (error) {
-          if (writeEpoch === requestSeqRef.current && committedSnapshotRef.current) {
+          if (
+            mountedRef.current &&
+            writeEpoch === writeSeqRef.current &&
+            committedSnapshotRef.current
+          ) {
             setDisplayedSnapshot(committedSnapshotRef.current);
           }
-          setDomainError(domain, normalizeIpcError(error));
+          if (mountedRef.current) {
+            setDomainError(domain, normalizeIpcError(error));
+          }
           return false;
         } finally {
-          setPendingCount((count) => Math.max(0, count - 1));
+          pendingWritesRef.current = Math.max(0, pendingWritesRef.current - 1);
+          completedWriteSeqRef.current += 1;
+          if (mountedRef.current) {
+            setPendingCount((count) => Math.max(0, count - 1));
+          }
         }
       });
 
@@ -375,20 +460,19 @@ export function usePromptAssets(options: UsePromptAssetsOptions): PromptAssetsCo
 
   const updateSettings = useCallback(
     (input: UpdatePromptSettingsInput): Promise<boolean> => {
-      const previousExternalEnabled =
-        committedSnapshotRef.current?.settings.externalInstructionsEnabled;
       return enqueueMutation(
         "settings",
         (prev) => applyOptimisticSettings(prev, input),
         () => updatePromptSettings(input),
         async (nextSettings, writeEpoch) => {
           const base = committedSnapshotRef.current;
+          const previousExternalEnabled = base?.settings.externalInstructionsEnabled;
           if (base) {
             const nextSnap: PromptAssetsSnapshotDto = {
               ...base,
               settings: nextSettings,
             };
-            commitSnapshot(nextSnap, writeEpoch === requestSeqRef.current);
+            commitSnapshot(nextSnap, writeEpoch === writeSeqRef.current);
           }
           onPresetsMutatedRef.current?.();
           const currentRoot = workspaceRootRef.current;
@@ -397,19 +481,12 @@ export function usePromptAssets(options: UsePromptAssetsOptions): PromptAssetsCo
             previousExternalEnabled !== undefined &&
             previousExternalEnabled !== nextSettings.externalInstructionsEnabled
           ) {
-            try {
-              const refreshed = await getPromptAssetsSnapshot({ workspaceRoot: currentRoot });
-              if (writeEpoch === requestSeqRef.current) {
-                commitSnapshot(refreshed, true);
-              }
-            } catch {
-              // settings 已确认持久化，软刷新工作区指令失败时不回滚设置
-            }
+            await refreshWorkspaceAfterMutation(currentRoot, writeEpoch, loadSeqRef.current);
           }
         },
       );
     },
-    [commitSnapshot, enqueueMutation],
+    [commitSnapshot, enqueueMutation, refreshWorkspaceAfterMutation],
   );
 
   const saveAsset = useCallback(
@@ -426,24 +503,17 @@ export function usePromptAssets(options: UsePromptAssetsOptions): PromptAssetsCo
             committedSnapshotRef.current,
             currentRoot,
           );
-          commitSnapshot(merged, writeEpoch === requestSeqRef.current);
+          commitSnapshot(merged, writeEpoch === writeSeqRef.current);
           if (input.kind === "preset") {
             onPresetsMutatedRef.current?.();
           }
-          if (needsWorkspaceRefresh && currentRoot) {
-            try {
-              const refreshed = await getPromptAssetsSnapshot({ workspaceRoot: currentRoot });
-              if (writeEpoch === requestSeqRef.current) {
-                commitSnapshot(refreshed, true);
-              }
-            } catch {
-              // 保留已合并的工作区规则与保存后的全局资产状态
-            }
+          if (needsWorkspaceRefresh) {
+            await refreshWorkspaceAfterMutation(currentRoot, writeEpoch, loadSeqRef.current);
           }
         },
       );
     },
-    [commitSnapshot, enqueueMutation],
+    [commitSnapshot, enqueueMutation, refreshWorkspaceAfterMutation],
   );
 
   const deleteAsset = useCallback(
@@ -460,24 +530,17 @@ export function usePromptAssets(options: UsePromptAssetsOptions): PromptAssetsCo
             committedSnapshotRef.current,
             currentRoot,
           );
-          commitSnapshot(merged, writeEpoch === requestSeqRef.current);
+          commitSnapshot(merged, writeEpoch === writeSeqRef.current);
           if (input.kind === "preset") {
             onPresetsMutatedRef.current?.();
           }
-          if (needsWorkspaceRefresh && currentRoot) {
-            try {
-              const refreshed = await getPromptAssetsSnapshot({ workspaceRoot: currentRoot });
-              if (writeEpoch === requestSeqRef.current) {
-                commitSnapshot(refreshed, true);
-              }
-            } catch {
-              // 保留已合并的快照状态
-            }
+          if (needsWorkspaceRefresh) {
+            await refreshWorkspaceAfterMutation(currentRoot, writeEpoch, loadSeqRef.current);
           }
         },
       );
     },
-    [commitSnapshot, enqueueMutation],
+    [commitSnapshot, enqueueMutation, refreshWorkspaceAfterMutation],
   );
 
   const openDir = useCallback(

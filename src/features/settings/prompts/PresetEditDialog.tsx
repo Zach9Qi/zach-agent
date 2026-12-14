@@ -245,7 +245,7 @@ function PresetEditDialogBody({
                   mono
                   value={draft.allowedToolsInput}
                   disabled={pending}
-                  placeholder="例如：read_file, search_files"
+                  placeholder="例如：read, grep, find"
                   onChange={(event) =>
                     setDraft((prev) => ({ ...prev, allowedToolsInput: event.target.value }))
                   }

@@ -14,6 +14,7 @@ import {
   type ThemePreference,
 } from "@/lib/theme";
 import { isTauriDesktop } from "@/services/window";
+import { resolveWorkspaceContentTrust } from "@/shared/workspace-trust";
 import type {
   ReasoningEffort,
   RuntimeStatusDto,
@@ -62,9 +63,11 @@ export function useWorkbenchController(
   });
 
   const workspaceRoot = chat.viewModel.workspace.root;
-  const workspaceTrustKey = workspaceRoot
-    ? JSON.stringify(runtime.securityPolicy?.workspaceTrust?.[workspaceRoot] ?? null)
-    : "none";
+  const workspaceContentTrust = resolveWorkspaceContentTrust(runtime.securityPolicy, workspaceRoot);
+  const workspaceTrustKey =
+    workspaceContentTrust.status === "trusted" || workspaceContentTrust.status === "untrusted"
+      ? `${workspaceContentTrust.status}:${workspaceContentTrust.workspaceKey}`
+      : workspaceContentTrust.status;
 
   const prompts = usePromptAssets({
     enabled: isDesktop && view === "settings",

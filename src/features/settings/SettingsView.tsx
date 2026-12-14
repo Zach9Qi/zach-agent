@@ -30,6 +30,7 @@ import type { TerminalShellPreference, TerminalShellsDto } from "@/types/ipc-ter
 
 import { CompactionSettingsGroup } from "./CompactionSettingsGroup";
 import { ExecutionStepsGroup } from "./ExecutionStepsGroup";
+import type { PromptAssetsSubTab } from "./prompts/prompt-asset-draft";
 import { PromptAssetsSection } from "./prompts/PromptAssetsSection";
 import type { PromptAssetsController } from "./prompts/use-prompt-assets";
 import type { RefreshProviderModelsOutcome } from "./provider-profile-draft";
@@ -163,6 +164,7 @@ export function SettingsView({
   aboutSlot,
 }: SettingsViewProps) {
   const [internalTab, setInternalTab] = useState<SettingsTabId>(initialTab);
+  const [promptSubTab, setPromptSubTab] = useState<PromptAssetsSubTab>("presets");
   const [searchQuery, setSearchQuery] = useState("");
   const [visitedTabsStore] = useState(() => createVisitedTabsStore(controlledTab ?? initialTab));
   const visitedTabs = useSyncExternalStore(
@@ -451,12 +453,21 @@ export function SettingsView({
                       <SearchCategoryHeader
                         tabId="prompts"
                         label="指令与技能"
-                        onJump={selectTab}
+                        onJump={() => {
+                          if (!searchMatch.promptsPresets && searchMatch.promptsRules) {
+                            setPromptSubTab("rules");
+                          } else if (searchMatch.promptsPresets && !searchMatch.promptsRules) {
+                            setPromptSubTab("presets");
+                          }
+                          selectTab("prompts");
+                        }}
                       />
                     )}
                     <PromptAssetsSection
                       controller={prompts}
                       isDesktop={isDesktop}
+                      subTab={promptSubTab}
+                      onSubTabChange={setPromptSubTab}
                       searchMatchHint={
                         isSearching
                           ? {

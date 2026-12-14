@@ -24,7 +24,6 @@ export function RulesView({ controller }: RulesViewProps) {
   const { snapshot, pending, errors, clearError, saveAsset, deleteAsset, openDir } = controller;
   const [ruleDialog, setRuleDialog] = useState<RuleDialogState | null>(null);
   const [deleteTarget, setDeleteTarget] = useState<PromptAssetDeleteTarget | null>(null);
-  const [deleteError, setDeleteError] = useState<string | null>(null);
 
   if (!snapshot) {
     return null;
@@ -48,12 +47,9 @@ export function RulesView({ controller }: RulesViewProps) {
 
   const handleConfirmDelete = async () => {
     if (!deleteTarget) return;
-    setDeleteError(null);
     const ok = await deleteAsset({ kind: "rule", id: deleteTarget.id, scope: "global" });
     if (ok) {
       setDeleteTarget(null);
-    } else {
-      setDeleteError("删除规则失败，请稍后重试。");
     }
   };
 
@@ -95,19 +91,19 @@ export function RulesView({ controller }: RulesViewProps) {
           ) : (
             <ul aria-label="全局规则列表" className="divide-y divide-hairline">
               {globalRules.map((rule) => (
-                <li key={rule.id} className="flex items-start justify-between gap-4 px-4 py-3">
+                <li key={rule.sourcePath} className="flex items-start justify-between gap-4 px-4 py-3">
                   <div className="min-w-0 flex-1 space-y-1">
                     <div className="flex flex-wrap items-center gap-2">
                       <span className="text-ui font-medium text-fg">{rule.title}</span>
                       <code className="font-mono text-meta text-fg-secondary">{rule.id}</code>
-                      <span className="rounded-sm border border-hairline bg-surface-muted px-1.5 py-0.5 text-meta text-fg-secondary">
+                      <span className="rounded-sm border border-hairline bg-surface-subtle px-1.5 py-0.5 text-meta text-fg-secondary">
                         {rule.paths.length > 0 ? `路径限定 ${rule.paths.length} 项` : "全会话生效"}
                       </span>
                     </div>
                     <p className="text-meta text-fg-secondary">
                       {rule.description || "暂无规则说明"}
                     </p>
-                    <p className="font-mono text-meta text-fg-secondary">{rule.sourcePath}</p>
+                    <p className="break-all font-mono text-meta text-fg-secondary">{rule.sourcePath}</p>
                   </div>
 
                   <div className="flex shrink-0 items-center gap-2">
@@ -135,7 +131,6 @@ export function RulesView({ controller }: RulesViewProps) {
                       aria-label={`删除规则 ${rule.title}`}
                       onClick={() => {
                         clearError("rule");
-                        setDeleteError(null);
                         setDeleteTarget({ kind: "rule", id: rule.id, label: rule.title });
                       }}
                     >
@@ -152,7 +147,7 @@ export function RulesView({ controller }: RulesViewProps) {
             {errors.dir.message}
           </div>
         )}
-        {errors.rule && !ruleDialog && !deleteTarget && (
+        {errors.rule && (!ruleDialog || ruleDialog.mode === "readonly") && !deleteTarget && (
           <div role="alert" className="rounded-sm bg-danger-soft px-3 py-2 text-ui text-danger">
             {errors.rule.message}
           </div>
@@ -175,18 +170,18 @@ export function RulesView({ controller }: RulesViewProps) {
           <ul aria-label="工作区规则列表" className="divide-y divide-hairline">
             {workspaceRules.map((rule) => (
               <li
-                key={`${rule.scope}-${rule.id}`}
+                key={`${rule.scope}:${rule.sourcePath}`}
                 className="flex items-start justify-between gap-4 px-4 py-3"
               >
                 <div className="min-w-0 flex-1 space-y-1">
                   <div className="flex flex-wrap items-center gap-2">
                     <span className="text-ui font-medium text-fg">{rule.title}</span>
                     <code className="font-mono text-meta text-fg-secondary">{rule.id}</code>
-                    <span className="rounded-sm border border-hairline bg-surface-muted px-1.5 py-0.5 text-meta text-fg-secondary">
+                    <span className="rounded-sm border border-hairline bg-surface-subtle px-1.5 py-0.5 text-meta text-fg-secondary">
                       工作区只读
                     </span>
                     {!rule.enabled && (
-                      <span className="rounded-sm border border-hairline bg-surface-muted px-1.5 py-0.5 text-meta text-fg-secondary">
+                      <span className="rounded-sm border border-hairline bg-surface-subtle px-1.5 py-0.5 text-meta text-fg-secondary">
                         已禁用
                       </span>
                     )}
@@ -194,7 +189,7 @@ export function RulesView({ controller }: RulesViewProps) {
                   <p className="text-meta text-fg-secondary">
                     {rule.description || "由工作区仓库文件提供"}
                   </p>
-                  <p className="font-mono text-meta text-fg-secondary">{rule.sourcePath}</p>
+                  <p className="break-all font-mono text-meta text-fg-secondary">{rule.sourcePath}</p>
                 </div>
 
                 <div className="flex shrink-0 items-center gap-1.5">
@@ -221,16 +216,21 @@ export function RulesView({ controller }: RulesViewProps) {
         rules={rules}
         pending={pending}
         error={errors.rule}
-        onClose={() => setRuleDialog(null)}
+        onClose={() => {
+          if (ruleDialog && ruleDialog.mode !== "readonly") {
+            clearError("rule");
+          }
+          setRuleDialog(null);
+        }}
         onSave={saveAsset}
       />
 
       <PromptAssetDeleteDialog
         target={deleteTarget}
         pending={pending}
-        errorMessage={deleteError ?? errors.rule?.message ?? null}
+        errorMessage={errors.rule?.message ?? null}
         onClose={() => {
-          setDeleteError(null);
+          clearError("rule");
           setDeleteTarget(null);
         }}
         onConfirm={handleConfirmDelete}

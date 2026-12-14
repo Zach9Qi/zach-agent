@@ -31,60 +31,15 @@ vi.mock("@/services/prompts", () => ({
 function makeSnapshot(overrides: Partial<PromptAssetsSnapshotDto> = {}): PromptAssetsSnapshotDto {
   return {
     workspaceTrusted: true,
-    settings: {
-      defaultPresetId: "code-assistant",
-      externalInstructionsEnabled: true,
-    },
-    profile: {
-      enabled: true,
-      body: "Always keep TypeScript strict.",
-      sourcePath: "profile.md",
-    },
+    settings: { defaultPresetId: "code-assistant", externalInstructionsEnabled: true },
+    profile: { enabled: true, body: "Always keep TypeScript strict.", sourcePath: "profile.md" },
     presets: [
-      {
-        id: "code-assistant",
-        name: "代码助手",
-        description: "内置全能代码协作助手",
-        scope: "builtin",
-        readonly: true,
-        enabled: true,
-        body: "Builtin assistant prompt",
-      },
-      {
-        id: "security-auditor",
-        name: "安全审查员",
-        description: "偏重权限与边界审计",
-        scope: "global",
-        readonly: false,
-        enabled: true,
-        body: "Audit trust boundaries carefully.",
-        defaultReasoningEffort: "high",
-        allowedTools: ["read_file"],
-      },
+      { id: "code-assistant", name: "代码助手", description: "内置全能代码协作助手", scope: "builtin", readonly: true, enabled: true, body: "Builtin assistant prompt" },
+      { id: "security-auditor", name: "安全审查员", description: "偏重权限与边界审计", scope: "global", readonly: false, enabled: true, body: "Audit trust boundaries carefully.", defaultReasoningEffort: "high", allowedTools: ["read"] },
     ],
     rules: [
-      {
-        id: "ts-strict",
-        title: "TS 严格类型规范",
-        description: "禁止隐式 any",
-        enabled: true,
-        scope: "global",
-        readonly: false,
-        sourcePath: "rules/ts-strict.md",
-        paths: ["src/**/*.ts"],
-        body: "Never use any.",
-      },
-      {
-        id: "workspace-agents",
-        title: "AGENTS.md 仓库规范",
-        description: "受信任项目协定",
-        enabled: true,
-        scope: "workspace",
-        readonly: true,
-        sourcePath: "AGENTS.md",
-        paths: [],
-        body: "Run hx gate before pushing.",
-      },
+      { id: "ts-strict", title: "TS 严格类型规范", description: "禁止隐式 any", enabled: true, scope: "global", readonly: false, sourcePath: "rules/ts-strict.md", paths: ["src/**/*.ts"], body: "Never use any." },
+      { id: "workspace-agents", title: "AGENTS.md 仓库规范", description: "受信任项目协定", enabled: true, scope: "workspace", readonly: true, sourcePath: "AGENTS.md", paths: [], body: "Run hx gate before pushing." },
     ],
     skills: [],
     templates: [],
@@ -102,24 +57,13 @@ function PromptAssetsHarness({
   workspaceTrustKey?: string;
   onPresetsMutated?: () => void;
 }) {
-  const controller = usePromptAssets({
-    enabled: true,
-    workspaceRoot,
-    workspaceTrustKey,
-    onPresetsMutated,
-  });
+  const controller = usePromptAssets({ enabled: true, workspaceRoot, workspaceTrustKey, onPresetsMutated });
   return <PromptAssetsSection controller={controller} isDesktop />;
 }
 
-async function pasteInto(
-  user: ReturnType<typeof userEvent.setup>,
-  element: Element,
-  value: string,
-) {
+async function pasteInto(user: ReturnType<typeof userEvent.setup>, element: Element, value: string) {
   await user.click(element);
-  if (value) {
-    await user.paste(value);
-  }
+  if (value) await user.paste(value);
 }
 
 function createDeferred<T>() {
@@ -375,5 +319,79 @@ describe("PromptAssetsSection 与 usePromptAssets 状态管理", () => {
     const viewDialog = screen.getByRole("dialog", { name: "查看工作区规则「AGENTS.md 仓库规范」" });
     expect(within(viewDialog).getByLabelText("规则正文（Markdown）")).toHaveAttribute("readonly");
     await user.click(within(viewDialog).getByRole("button", { name: "关闭" }));
+  });
+
+  it("支持默认预设失败回滚、悬空预设下切换外置指令、删除真实报错与取消清错及只读弹窗隔离", async () => {
+    const user = userEvent.setup({ delay: null });
+    const snap = makeSnapshot({
+      settings: { defaultPresetId: "deleted-preset", externalInstructionsEnabled: true },
+      diagnostics: [
+        {
+          code: "frontmatter_parse_error",
+          severity: "error",
+          message: "profile.md Frontmatter 格式无效",
+          sourcePath: "profile.md",
+        },
+      ],
+    });
+    getSnapshotMock.mockResolvedValue(snap);
+    render(<PromptAssetsHarness workspaceRoot="/repo/alpha" />);
+
+    const defaultSelect = await screen.findByRole("combobox", { name: "新建会话默认预设" });
+    expect(defaultSelect).toHaveTextContent("通用（无角色预设）");
+    expect(screen.getByText("profile.md Frontmatter 格式无效")).toBeVisible();
+
+    // 悬空默认预设时拨动外置指令开关传 null，避免提交失效 ID 遭后端拒保存。
+    updateSettingsMock.mockResolvedValueOnce({ externalInstructionsEnabled: false });
+    await user.click(screen.getByRole("switch", { name: "加载外部项目指令" }));
+    expect(updateSettingsMock).toHaveBeenLastCalledWith({
+      defaultPresetId: null,
+      externalInstructionsEnabled: false,
+    });
+
+    // 默认预设 Select 切换失败时回滚展示并呈现错误提示。
+    updateSettingsMock.mockRejectedValueOnce({
+      code: "STORAGE_ERROR",
+      message: "默认预设写入失败",
+      retryable: false,
+    });
+    await user.click(defaultSelect);
+    await user.click(within(screen.getByRole("listbox")).getByRole("option", { name: "安全审查员" }));
+    expect(await screen.findByRole("alert")).toHaveTextContent("默认预设写入失败");
+    expect(defaultSelect).toHaveTextContent("通用（无角色预设）");
+
+    // 删除失败展示后端真实错误，点击取消关闭弹窗后同步清错不泄漏。
+    deleteAssetMock.mockRejectedValueOnce({
+      code: "IO_ERROR",
+      message: "预设文件正在被占用",
+      retryable: true,
+    });
+    await user.click(screen.getByRole("button", { name: "删除预设 安全审查员" }));
+    const deleteDialog = screen.getByRole("dialog", { name: "删除预设「安全审查员」？" });
+    await user.click(within(deleteDialog).getByRole("button", { name: "确认删除" }));
+    expect(within(deleteDialog).getByRole("alert")).toHaveTextContent("预设文件正在被占用");
+    await user.click(within(deleteDialog).getByRole("button", { name: "取消" }));
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(screen.queryByText("预设文件正在被占用")).toBeNull();
+
+    // 切到规则页：profile.md 诊断不串入规则栏；全局规则报错时打开只读工作区弹窗不泄漏写入错误。
+    await user.click(screen.getByRole("radio", { name: "规则" }));
+    expect(screen.queryByText("profile.md Frontmatter 格式无效")).toBeNull();
+    saveAssetMock.mockRejectedValueOnce({
+      code: "STORAGE_ERROR",
+      message: "写回规则失败",
+      retryable: false,
+    });
+    await user.click(screen.getByRole("switch", { name: "启用规则 TS 严格类型规范" }));
+    expect(await screen.findByRole("alert")).toHaveTextContent("写回规则失败");
+
+    const wsRow = within(screen.getByRole("list", { name: "工作区规则列表" }))
+      .getByText("AGENTS.md 仓库规范")
+      .closest("li");
+    expect(wsRow).not.toBeNull();
+    if (!wsRow) return;
+    await user.click(within(wsRow).getByRole("button", { name: "查看" }));
+    const readonlyDialog = screen.getByRole("dialog", { name: "查看工作区规则「AGENTS.md 仓库规范」" });
+    expect(within(readonlyDialog).queryByRole("alert")).toBeNull();
   });
 });

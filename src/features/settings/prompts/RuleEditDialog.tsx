@@ -57,7 +57,7 @@ function RuleEditDialogBody({
 
   const dialogDescription = isReadonly
     ? `来自受信任工作区（${state.rule.sourcePath}），由仓库文件维护，不可在设置中修改。`
-    : "全局规则保存在 rules/ 目录，已启用规则会自动注入 L1 系统提示词（单层上限 24 KiB）。";
+    : "全局规则保存在 rules/ 目录，已启用规则会自动融入对话系统指令（合并上限 24 KiB）。";
 
   const handleTitleChange = (value: string) => {
     setValidationError(null);
@@ -90,7 +90,7 @@ function RuleEditDialogBody({
     }
   };
 
-  const displayError = validationError ?? error?.message ?? null;
+  const displayError = isReadonly ? null : (validationError ?? error?.message ?? null);
 
   return (
     <Dialog

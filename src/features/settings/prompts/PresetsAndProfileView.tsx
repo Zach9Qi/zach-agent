@@ -60,7 +60,6 @@ export function PresetsAndProfileView({ controller }: PresetsAndProfileViewProps
   const [profileOpen, setProfileOpen] = useState(false);
   const [presetDialog, setPresetDialog] = useState<PresetDialogState | null>(null);
   const [deleteTarget, setDeleteTarget] = useState<PromptAssetDeleteTarget | null>(null);
-  const [deleteError, setDeleteError] = useState<string | null>(null);
 
   if (!snapshot) {
     return null;
@@ -85,7 +84,7 @@ export function PresetsAndProfileView({ controller }: PresetsAndProfileViewProps
 
   const handleExternalToggle = (checked: boolean) => {
     void updateSettings({
-      defaultPresetId: settings.defaultPresetId ?? null,
+      defaultPresetId: hasDanglingDefault ? null : (settings.defaultPresetId ?? null),
       externalInstructionsEnabled: checked,
     });
   };
@@ -100,12 +99,9 @@ export function PresetsAndProfileView({ controller }: PresetsAndProfileViewProps
 
   const handleConfirmDelete = async () => {
     if (!deleteTarget) return;
-    setDeleteError(null);
     const ok = await deleteAsset({ kind: "preset", id: deleteTarget.id, scope: "global" });
     if (ok) {
       setDeleteTarget(null);
-    } else {
-      setDeleteError("删除预设失败，请稍后重试。");
     }
   };
 
@@ -231,12 +227,12 @@ export function PresetsAndProfileView({ controller }: PresetsAndProfileViewProps
                         </span>
                       )}
                       {preset.readonly && (
-                        <span className="rounded-sm border border-hairline bg-surface-muted px-1.5 py-0.5 text-meta text-fg-secondary">
+                        <span className="rounded-sm border border-hairline bg-surface-subtle px-1.5 py-0.5 text-meta text-fg-secondary">
                           内置只读
                         </span>
                       )}
                       {!preset.enabled && (
-                        <span className="rounded-sm border border-hairline bg-surface-muted px-1.5 py-0.5 text-meta text-fg-secondary">
+                        <span className="rounded-sm border border-hairline bg-surface-subtle px-1.5 py-0.5 text-meta text-fg-secondary">
                           已禁用
                         </span>
                       )}
@@ -294,7 +290,6 @@ export function PresetsAndProfileView({ controller }: PresetsAndProfileViewProps
                           aria-label={`删除预设 ${preset.name}`}
                           onClick={() => {
                             clearError("preset");
-                            setDeleteError(null);
                             setDeleteTarget({
                               kind: "preset",
                               id: preset.id,
@@ -331,7 +326,10 @@ export function PresetsAndProfileView({ controller }: PresetsAndProfileViewProps
         profile={profile}
         pending={pending}
         error={errors.profile}
-        onClose={() => setProfileOpen(false)}
+        onClose={() => {
+          clearError("profile");
+          setProfileOpen(false);
+        }}
         onSave={handleSaveProfile}
       />
 
@@ -340,16 +338,19 @@ export function PresetsAndProfileView({ controller }: PresetsAndProfileViewProps
         presets={presets}
         pending={pending}
         error={errors.preset}
-        onClose={() => setPresetDialog(null)}
+        onClose={() => {
+          clearError("preset");
+          setPresetDialog(null);
+        }}
         onSave={handleSavePreset}
       />
 
       <PromptAssetDeleteDialog
         target={deleteTarget}
         pending={pending}
-        errorMessage={deleteError ?? errors.preset?.message ?? null}
+        errorMessage={errors.preset?.message ?? null}
         onClose={() => {
-          setDeleteError(null);
+          clearError("preset");
           setDeleteTarget(null);
         }}
         onConfirm={handleConfirmDelete}

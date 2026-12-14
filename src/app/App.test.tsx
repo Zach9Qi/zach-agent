@@ -285,4 +285,59 @@ describe("App 桌面工作台：窗口壳层与冷启动降级", () => {
     await user.click(refreshedTrigger);
     expect(screen.getByRole("radio", { name: /架构顾问/ })).toBeVisible();
   });
+
+  it("工作区路径与安全策略键大小写或尾斜杠不同时，切换内容信任仍会触发提示词资产刷新", async () => {
+    const user = userEvent.setup({ delay: null });
+    const harness = setupDesktopMock({
+      initialSessions: [
+        {
+          id: "s-trust",
+          title: "等价路径会话",
+          workspaceRoot: "c:\\repo\\app\\",
+          approvalMode: "auto_edit",
+          createdAtMs: 1000,
+          updatedAtMs: 1000,
+          isActive: true,
+        },
+      ],
+      initialMessages: {
+        "s-trust": [{ id: "m1", role: "user", content: "hi", createdAtMs: 1000 }],
+      },
+      initialPolicy: {
+        defaultMode: "auto_edit",
+        protectedPaths: [],
+        defaultProtectedPaths: [],
+        workspaceTrust: {
+          "C:\\repo\\app": {
+            commandPrefixes: [],
+            extraDirs: [],
+            allowedTools: [],
+            contentTrust: "untrusted",
+          },
+        },
+      },
+    });
+    render(<App />);
+
+    await screen.findByText("hi");
+    await user.click(screen.getByRole("button", { name: "设置" }));
+    await screen.findByRole("tab", { name: "指令与技能" });
+    await waitFor(() => {
+      expect(
+        harness.invoke.mock.calls.some(([cmd]) => cmd === "get_prompt_assets_snapshot"),
+      ).toBe(true);
+    });
+    const beforeRefreshCount = harness.invoke.mock.calls.filter(
+      ([cmd]) => cmd === "get_prompt_assets_snapshot",
+    ).length;
+
+    await user.click(screen.getByRole("tab", { name: "安全与权限" }));
+    await user.click(await screen.findByRole("button", { name: "设为已信任" }));
+
+    await waitFor(() => {
+      expect(
+        harness.invoke.mock.calls.filter(([cmd]) => cmd === "get_prompt_assets_snapshot").length,
+      ).toBeGreaterThan(beforeRefreshCount);
+    });
+  });
 });
