@@ -6,6 +6,7 @@ import {
   applyPolicyMutation,
   DEFAULT_APPROVAL_MODE,
   foldPolicyMutations,
+  foldWorkspaceTrustMutations,
   formatPathAccessLabel,
   formatRevokeTargetKey,
   formatShellDisplayLabel,
@@ -83,5 +84,44 @@ describe("security-policy-draft 纯函数", () => {
       defaultMode: "read_only",
       protectedPaths: ["**/.env", "**/*.pem"],
     });
+  });
+
+  it("foldWorkspaceTrustMutations 归并等价路径更新 contentTrust 且保留既有规则", () => {
+    const baseTrust = {
+      "C:\\Repo\\Alpha": {
+        commandPrefixes: [],
+        extraDirs: [],
+        allowedTools: ["mcp_fetch"],
+        contentTrust: "untrusted" as const,
+      },
+    };
+    const folded = foldWorkspaceTrustMutations(baseTrust, [
+      {
+        kind: "set_content_trust",
+        input: { workspaceRoot: "c:/repo/alpha/", decision: "trusted" },
+      },
+      {
+        kind: "set_content_trust",
+        input: { workspaceRoot: "/repo/beta", decision: "untrusted" },
+      },
+    ]);
+    expect(folded["C:\\Repo\\Alpha"]).toEqual({
+      commandPrefixes: [],
+      extraDirs: [],
+      allowedTools: ["mcp_fetch"],
+      contentTrust: "trusted",
+    });
+    expect(folded["/repo/beta"]).toEqual({
+      commandPrefixes: [],
+      extraDirs: [],
+      allowedTools: [],
+      contentTrust: "untrusted",
+    });
+    expect(
+      applyPolicyMutation(
+        { defaultMode: "auto_edit", protectedPaths: ["**/.env"] },
+        { kind: "set_content_trust", input: { workspaceRoot: "/repo/beta", decision: "trusted" } },
+      ),
+    ).toEqual({ defaultMode: "auto_edit", protectedPaths: ["**/.env"] });
   });
 });

@@ -8,8 +8,7 @@
     "src/services/chat.ts#saveImage",
     "src/services/prompts.ts#getEffectivePromptPreview",
     "src/services/prompts.ts#listPresets",
-    "src/services/prompts.ts#setSessionPreset",
-    "src/services/settings.ts#setWorkspaceContentTrust"
+    "src/services/prompts.ts#setSessionPreset"
   ],
   "dead_reexports": {},
   "unused_css_tokens": [],

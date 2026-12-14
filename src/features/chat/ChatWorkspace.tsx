@@ -10,6 +10,7 @@ import type {
   SessionCompactionDto,
 } from "@/types/ipc-chat";
 import type { ApprovalDecision, ApprovalMode, IpcError } from "@/types/ipc-common";
+import type { SecurityPolicyDto, SetWorkspaceContentTrustInput } from "@/types/ipc-policy";
 import type { ReasoningEffort, RuntimeStatusDto } from "@/types/ipc-provider";
 import type { TerminalShellSyntax } from "@/types/ipc-terminal";
 import type {
@@ -24,6 +25,7 @@ import { isDisplayableExactContextStatus } from "./compaction/compaction-helpers
 import { ChatComposer } from "./composer/ChatComposer";
 import { ChatEmptyState } from "./composer/ChatEmptyState";
 import type { ComposerDraft } from "./composer/slash-commands";
+import { WorkspaceContentTrustDialog } from "./composer/WorkspaceContentTrustDialog";
 import { ChatMessageList } from "./message/ChatMessageList";
 import { computeSessionMetrics } from "./metrics/session-metrics";
 import { SessionMetricsBar } from "./metrics/SessionMetricsBar";
@@ -62,10 +64,16 @@ export interface ChatWorkspaceBindingSlice {
   recent?: readonly string[];
   saving?: boolean;
   error?: IpcError | null;
+  securityPolicy?: SecurityPolicyDto | null;
+  pendingTrustPromptRoot?: string | null;
   onPick?: () => Promise<boolean>;
   onSelect?: (path: string) => Promise<boolean>;
   onClear?: () => Promise<boolean>;
   onClearError?: () => void;
+  onSetContentTrust?: (
+    input: SetWorkspaceContentTrustInput,
+  ) => Promise<SecurityPolicyDto> | Promise<void>;
+  onDismissTrustPrompt?: () => void;
 }
 
 export interface ChatApprovalSlice {
@@ -169,6 +177,9 @@ export function ChatWorkspace({
   const workspaceSaving = workspace?.saving ?? false;
   const onPickWorkspace = workspace?.onPick ?? NOOP_ASYNC_FALSE;
   const onClearWorkspace = workspace?.onClear ?? NOOP_ASYNC_FALSE;
+  const trustPromptRoot = active ? (workspace?.pendingTrustPromptRoot ?? null) : null;
+  const onSetContentTrust = workspace?.onSetContentTrust;
+  const onDismissTrustPrompt = workspace?.onDismissTrustPrompt ?? NOOP;
 
   const approvalItems = approvals?.items ?? EMPTY_APPROVALS;
   const onResolveApproval = approvals?.onResolve ?? NOOP;
@@ -443,6 +454,16 @@ export function ChatWorkspace({
         </div>
       </div>
       </div>
+      {trustPromptRoot !== null && onSetContentTrust && (
+        <WorkspaceContentTrustDialog
+          workspaceRoot={trustPromptRoot}
+          onConfirm={async (decision) => {
+            await onSetContentTrust({ workspaceRoot: trustPromptRoot, decision });
+            onDismissTrustPrompt();
+          }}
+          onClose={onDismissTrustPrompt}
+        />
+      )}
     </AttachmentProvider>
   );
 }

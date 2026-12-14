@@ -210,7 +210,11 @@ function WorkbenchShell() {
                       onSelectModel: handleSelectModelWithContextRefresh,
                     }}
                     conversation={chat.conversation}
-                    workspace={chat.workspace}
+                    workspace={{
+                      ...chat.workspace,
+                      securityPolicy: runtime.securityPolicy,
+                      onSetContentTrust: runtime.handleSetWorkspaceContentTrust,
+                    }}
                     approvalMode={chat.approvalMode}
                     approvals={chat.approvals}
                     rewind={chat.rewind}

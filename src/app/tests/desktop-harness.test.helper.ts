@@ -34,7 +34,11 @@ import type {
   StartRunAck,
 } from "@/types/ipc-chat";
 import type { IpcError, Platform } from "@/types/ipc-common";
-import type { SaveSecurityPolicyInput, SecurityPolicyDto } from "@/types/ipc-policy";
+import type {
+  SaveSecurityPolicyInput,
+  SecurityPolicyDto,
+  SetWorkspaceContentTrustInput,
+} from "@/types/ipc-policy";
 import type {
   DeleteProviderProfileInput,
   ProviderPresetDto,
@@ -99,6 +103,7 @@ export interface DesktopTestHarness {
   testModelLatencyMs?: number | undefined;
   failNextTestModel?: IpcError | undefined;
   savePolicyInputs: SaveSecurityPolicyInput[];
+  setContentTrustInputs: SetWorkspaceContentTrustInput[];
   renameInputs: RenameSessionInput[];
   deleteInputs: SessionIdInput[];
   workspaceInputs: SetSessionWorkspaceInput[];
@@ -140,6 +145,9 @@ export interface DesktopTestHarness {
   deferDetailFor?: Set<string> | undefined;
   deferredDetails: DeferredDetailRequest[];
   resolveDeferredList?: (() => void) | undefined;
+  resolveDeferredSecurityPolicy?: (() => void) | undefined;
+  deferNextContentTrust?: boolean | undefined;
+  resolveDeferredContentTrust?: (() => void) | undefined;
 }
 
 export const DEFAULT_DENIED_PATTERNS: string[] = [...CORE_DEFAULT_DENIED_PATTERNS];
@@ -175,6 +183,7 @@ export function setupDesktopMock(options?: {
   initialTerminalReplay?: Record<string, string>;
   terminalCreateError?: IpcError;
   deferInitialList?: boolean;
+  deferSecurityPolicy?: boolean;
   failRuntimeStatus?: IpcError;
   failSecurityPolicy?: IpcError;
   failTerminalShells?: IpcError;
@@ -194,6 +203,7 @@ export function setupDesktopMock(options?: {
   const refreshModelsInputs: RefreshProviderModelsInput[] = [];
   const testModelInputs: TestProviderModelInput[] = [];
   const savePolicyInputs: SaveSecurityPolicyInput[] = [];
+  const setContentTrustInputs: SetWorkspaceContentTrustInput[] = [];
   const renameInputs: RenameSessionInput[] = [];
   const deleteInputs: SessionIdInput[] = [];
   const workspaceInputs: SetSessionWorkspaceInput[] = [];
@@ -204,6 +214,7 @@ export function setupDesktopMock(options?: {
   const deferredDetails: DeferredDetailRequest[] = [];
   const deferredRefreshes: DeferredRefreshRequest[] = [];
   let deferFirstList = Boolean(options?.deferInitialList);
+  let deferFirstSecurityPolicy = Boolean(options?.deferSecurityPolicy);
 
   const takeError = <T>(get: () => T | undefined, clear: () => void): T | undefined => {
     const err = get();
@@ -242,7 +253,21 @@ export function setupDesktopMock(options?: {
           case "get_runtime_status":
             return harness.failRuntimeStatus ? Promise.reject(harness.failRuntimeStatus) : undefined;
           case "get_security_policy":
-            return harness.failSecurityPolicy ? Promise.reject(harness.failSecurityPolicy) : undefined;
+            if (harness.failSecurityPolicy) {
+              return Promise.reject(harness.failSecurityPolicy);
+            }
+            if (deferFirstSecurityPolicy) {
+              deferFirstSecurityPolicy = false;
+              return new Promise<SecurityPolicyDto>((resolve, reject) => {
+                harness.resolveDeferredSecurityPolicy = () => {
+                  harness.resolveDeferredSecurityPolicy = undefined;
+                  void core
+                    .invoke("get_security_policy")
+                    .then((res) => resolve(res as SecurityPolicyDto), reject);
+                };
+              });
+            }
+            return undefined;
           case "get_terminal_shells":
             return harness.failTerminalShells ? Promise.reject(harness.failTerminalShells) : undefined;
           case "list_sessions": {
@@ -265,6 +290,20 @@ export function setupDesktopMock(options?: {
           }
           case "save_security_policy":
             savePolicyInputs.push(args.input as SaveSecurityPolicyInput);
+            return undefined;
+          case "set_workspace_content_trust":
+            setContentTrustInputs.push(args.input as SetWorkspaceContentTrustInput);
+            if (harness.deferNextContentTrust) {
+              harness.deferNextContentTrust = false;
+              return new Promise<SecurityPolicyDto>((resolve, reject) => {
+                harness.resolveDeferredContentTrust = () => {
+                  harness.resolveDeferredContentTrust = undefined;
+                  void core
+                    .invoke("set_workspace_content_trust", args)
+                    .then((res) => resolve(res as SecurityPolicyDto), reject);
+                };
+              });
+            }
             return undefined;
           case "rename_session":
             renameInputs.push(args.input as RenameSessionInput);
@@ -480,6 +519,7 @@ export function setupDesktopMock(options?: {
     refreshModelsInputs,
     testModelInputs,
     savePolicyInputs,
+    setContentTrustInputs,
     renameInputs,
     deleteInputs,
     workspaceInputs,

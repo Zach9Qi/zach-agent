@@ -420,10 +420,16 @@ export function ChatComposer({
               disabled={isStreaming || isManualCompacting || sessionLoading || approvalModeSaving}
               saving={workspaceSaving}
               error={workspaceError}
+              {...(workspace?.securityPolicy !== undefined
+                ? { securityPolicy: workspace.securityPolicy }
+                : {})}
               onPickDirectory={onPickWorkspace}
               onSelectWorkspace={onSelectWorkspace}
               onClearWorkspace={onClearWorkspace}
               onClearError={onClearWorkspaceError}
+              {...(workspace?.onSetContentTrust
+                ? { onSetContentTrust: workspace.onSetContentTrust }
+                : {})}
             />
             {approvalMode && (
               <ApprovalModeSwitcher

@@ -19,6 +19,7 @@ import {
   setModelFavorite,
   setReasoningEffort,
   setTerminalShell,
+  setWorkspaceContentTrust,
   syncProviderModels,
   testProviderModel,
 } from "@/services/settings";
@@ -28,6 +29,7 @@ import type {
   RevokeWorkspaceTrustInput,
   SaveSecurityPolicyInput,
   SecurityPolicyDto,
+  SetWorkspaceContentTrustInput,
 } from "@/types/ipc-policy";
 import type {
   ReasoningEffort,
@@ -72,6 +74,14 @@ export function useRuntimeSettings({ isDesktop, onApiKeyReady }: UseRuntimeSetti
   const statusSeqRef = useRef(0);
   // 安全策略读取与保存/撤销共享单调序号，防止并发刷新用旧快照覆盖刚写入的工作区信任。
   const securityPolicySeqRef = useRef(0);
+  // 全应用共享的安全策略串行写入/刷新队列：跨聊天工作区与设置页排序执行，杜绝并发落盘互相覆盖。
+  const securityQueueRef = useRef<{
+    running: boolean;
+    items: Array<() => Promise<void>>;
+  }>({
+    running: false,
+    items: [],
+  });
   // 终端 shell 拉取与写入共享单调序号，拦截过期探测回写刚保存的新值。
   const terminalShellSeqRef = useRef(0);
   const mountedRef = useRef(true);
@@ -325,44 +335,96 @@ export function useRuntimeSettings({ isDesktop, onApiKeyReady }: UseRuntimeSetti
     }
   }
 
+  const enqueueSecurityTask = useCallback(<T>(task: () => Promise<T>): Promise<T> => {
+    return new Promise<T>((resolve, reject) => {
+      const runItem = async () => {
+        try {
+          resolve(await task());
+        } catch (error) {
+          reject(error);
+        }
+      };
+      const queue = securityQueueRef.current;
+      if (queue.running) {
+        queue.items.push(runItem);
+        return;
+      }
+      queue.running = true;
+      void (async () => {
+        try {
+          await runItem();
+          while (queue.items.length > 0) {
+            const next = queue.items.shift();
+            if (next) {
+              await next();
+            }
+          }
+        } finally {
+          queue.running = false;
+        }
+      })();
+    });
+  }, []);
+
   const refreshSecurityPolicy = useCallback(() => {
     if (!isDesktop) return;
-    const seq = ++securityPolicySeqRef.current;
-    getSecurityPolicy().then(
-      (policy) => {
+    void enqueueSecurityTask(async () => {
+      const seq = ++securityPolicySeqRef.current;
+      try {
+        const policy = await getSecurityPolicy();
         if (!mountedRef.current || securityPolicySeqRef.current !== seq) return;
         setSecurityPolicy(policy);
         setSecurityPolicyError(null);
         setSecurityPolicyLoading(false);
-      },
-      () => {
+      } catch {
         // 后台同步失败保持既有策略快照，避免设置页打开时闪烁覆盖。
-      },
-    );
-  }, [isDesktop]);
+      }
+    });
+  }, [enqueueSecurityTask, isDesktop]);
 
-  async function handleSaveSecurityPolicy(input: SaveSecurityPolicyInput): Promise<void> {
-    const seq = ++securityPolicySeqRef.current;
-    const updated = await saveSecurityPolicy(input);
-    if (mountedRef.current && securityPolicySeqRef.current === seq) {
-      setSecurityPolicy(updated);
-      setSecurityPolicyError(null);
-      setSecurityPolicyLoading(false);
-    }
-  }
+  const handleSaveSecurityPolicy = useCallback(
+    (input: SaveSecurityPolicyInput): Promise<void> =>
+      enqueueSecurityTask(async () => {
+        const seq = ++securityPolicySeqRef.current;
+        const updated = await saveSecurityPolicy(input);
+        if (mountedRef.current && securityPolicySeqRef.current === seq) {
+          setSecurityPolicy(updated);
+          setSecurityPolicyError(null);
+          setSecurityPolicyLoading(false);
+        }
+      }),
+    [enqueueSecurityTask],
+  );
 
-  async function handleRevokeWorkspaceTrust(
-    input: RevokeWorkspaceTrustInput,
-  ): Promise<SecurityPolicyDto> {
-    const seq = ++securityPolicySeqRef.current;
-    const updated = await revokeWorkspaceTrust(input);
-    if (mountedRef.current && securityPolicySeqRef.current === seq) {
-      setSecurityPolicy(updated);
-      setSecurityPolicyError(null);
-      setSecurityPolicyLoading(false);
-    }
-    return updated;
-  }
+  const handleRevokeWorkspaceTrust = useCallback(
+    (input: RevokeWorkspaceTrustInput): Promise<SecurityPolicyDto> =>
+      enqueueSecurityTask(async () => {
+        const seq = ++securityPolicySeqRef.current;
+        const updated = await revokeWorkspaceTrust(input);
+        if (mountedRef.current && securityPolicySeqRef.current === seq) {
+          setSecurityPolicy(updated);
+          setSecurityPolicyError(null);
+          setSecurityPolicyLoading(false);
+        }
+        return updated;
+      }),
+    [enqueueSecurityTask],
+  );
+
+  const handleSetWorkspaceContentTrust = useCallback(
+    (input: SetWorkspaceContentTrustInput): Promise<SecurityPolicyDto> =>
+      enqueueSecurityTask(async () => {
+        const seq = ++securityPolicySeqRef.current;
+        const updated = await setWorkspaceContentTrust(input);
+        if (mountedRef.current && securityPolicySeqRef.current === seq) {
+          setSecurityPolicy(updated);
+          setSecurityPolicyError(null);
+          setSecurityPolicyLoading(false);
+        }
+        return updated;
+      }),
+    [enqueueSecurityTask],
+  );
 
   const effectivePlatform: Platform | null = runtimeStatus
     ? runtimeStatus.platform
@@ -393,6 +455,7 @@ export function useRuntimeSettings({ isDesktop, onApiKeyReady }: UseRuntimeSetti
     error: securityPolicyError,
     onSavePolicy: handleSaveSecurityPolicy,
     onRevokeWorkspaceTrust: handleRevokeWorkspaceTrust,
+    onSetWorkspaceContentTrust: handleSetWorkspaceContentTrust,
   };
 
   const settingsTerminal: SettingsTerminalSlice = {
@@ -406,10 +469,12 @@ export function useRuntimeSettings({ isDesktop, onApiKeyReady }: UseRuntimeSetti
     effectivePlatform,
     activeModel: runtimeStatus?.activeModel,
     defaultApprovalMode,
+    securityPolicy,
     refreshRuntimeStatus,
     refreshSecurityPolicy,
     refreshTerminalShells,
     handleSelectActiveModel,
+    handleSetWorkspaceContentTrust,
     setDefaultModelPolicy: handleSetDefaultModelPolicy,
     setDefaultReasoningEffort: handleSetDefaultReasoningEffort,
     applyChatDefaults: handleApplyChatDefaults,

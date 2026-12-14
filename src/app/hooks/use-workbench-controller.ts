@@ -50,8 +50,10 @@ export function useWorkbenchController(
     view,
     activeModel: runtime.activeModel,
     defaultApprovalMode: runtime.defaultApprovalMode,
+    securityPolicy: runtime.securityPolicy,
     onRunStarted: runtime.refreshRuntimeStatus,
     onWorkspaceTrustGranted: runtime.refreshSecurityPolicy,
+    onSetWorkspaceContentTrust: runtime.handleSetWorkspaceContentTrust,
   });
 
   useEffect(() => {
@@ -75,7 +77,9 @@ export function useWorkbenchController(
     moduleIds: rightPaneModuleIds,
     sidebarCollapsed,
     setSidebarCollapsed,
-    shortcutDisabled: chat.viewModel.rewindDialog !== null,
+    shortcutDisabled:
+      chat.viewModel.rewindDialog !== null ||
+      chat.viewModel.workspace.pendingTrustPromptRoot !== null,
   });
 
   const terminals = useTerminalSessions({
@@ -100,6 +104,7 @@ export function useWorkbenchController(
 
   function openSettings(tab: SettingsTabId = "general") {
     chat.resetRewindForViewChange();
+    chat.dismissContentTrustPrompt();
     setSettingsTab(tab);
     setView("settings");
     runtime.refreshTerminalShells();

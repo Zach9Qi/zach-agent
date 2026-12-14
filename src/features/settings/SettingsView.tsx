@@ -13,6 +13,7 @@ import type {
   RevokeWorkspaceTrustInput,
   SaveSecurityPolicyInput,
   SecurityPolicyDto,
+  SetWorkspaceContentTrustInput,
 } from "@/types/ipc-policy";
 import type {
   ReasoningEffort,
@@ -78,6 +79,9 @@ export interface SettingsSecuritySlice {
   error?: IpcError | null;
   onSavePolicy: (input: SaveSecurityPolicyInput) => Promise<void>;
   onRevokeWorkspaceTrust?: (input: RevokeWorkspaceTrustInput) => Promise<SecurityPolicyDto>;
+  onSetWorkspaceContentTrust?: (
+    input: SetWorkspaceContentTrustInput,
+  ) => Promise<SecurityPolicyDto>;
 }
 
 export interface SettingsTerminalSlice {
@@ -447,6 +451,9 @@ export function SettingsView({
                       onSavePolicy={security.onSavePolicy}
                       {...(security.onRevokeWorkspaceTrust
                         ? { onRevokeWorkspaceTrust: security.onRevokeWorkspaceTrust }
+                        : {})}
+                      {...(security.onSetWorkspaceContentTrust
+                        ? { onSetWorkspaceContentTrust: security.onSetWorkspaceContentTrust }
                         : {})}
                     />
                   </>
