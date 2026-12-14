@@ -13,7 +13,6 @@
         "@xterm/xterm": "^6.0.0",
         "clsx": "^2.1.1",
         "lowlight": "^3.3.0",
-        "lucide-react": "^1.84.0",
         "react": "^19.3.1",
         "react-dom": "^19.3.1",
         "react-markdown": "^10.1.0",
@@ -24,6 +23,7 @@
         "@eslint/js": "^10.0.1",
         "@iconify-json/devicon": "^1.2.89",
         "@iconify-json/logos": "^1.2.21",
+        "@iconify-json/lucide": "^1.2.166",
         "@iconify-json/vscode-icons": "^1.2.105",
         "@playwright/test": "^1.65.1",
         "@proj-airi/lobe-icons": "^1.0.19",
@@ -136,6 +136,8 @@
     "@iconify-json/devicon": ["@iconify-json/devicon@1.2.89", "", { "dependencies": { "@iconify/types": "*" } }, "sha512-KxV7lHS5Rd6yEXNhckz+c1TdeqaMFSFMd4c/9VR0Hx3I/8v8bk3AeZEAElPvIlcjs188B/gszIMEpbzXyELzVQ=="],
 
     "@iconify-json/logos": ["@iconify-json/logos@1.2.21", "", { "dependencies": { "@iconify/types": "*" } }, "sha512-iGTg0qaVfEvrmz7Cml9zDlv8S5wSOjn9Jg4MoTml9o/GKpMDbeF/tgtbPfR7/0UhzMnBfmmiKeyG6hlR3KpaaA=="],
+
+    "@iconify-json/lucide": ["@iconify-json/lucide@1.2.166", "", { "dependencies": { "@iconify/types": "*" } }, "sha512-PTGV6/FqmU+9aNHZJpsSnoNqFgOa65B3q2M4zdjWMyoVKi0FhxPev268OeK2jpWDLYM2cfdxIEsAVBYRDIt6Qg=="],
 
     "@iconify-json/vscode-icons": ["@iconify-json/vscode-icons@1.2.105", "", { "dependencies": { "@iconify/types": "*" } }, "sha512-NHiHqkRCptAYUNxIw+MoEab9BJciZI+f7opqslEWpHEFCTwALI87haHRzkwDf7j2l+FyKo8aFhkiB4lYQjVd6Q=="],
 
@@ -888,8 +890,6 @@
     "lowlight": ["lowlight@3.3.0", "", { "dependencies": { "@types/hast": "^3.0.0", "devlop": "^1.0.0", "highlight.js": "~11.11.0" } }, "sha512-0JNhgFoPvP6U6lE/UdVsSq99tn6DhjjpAj5MxG49ewd2mOBVtwWYIT8ClyABhq198aXXODMU6Ox8DrGy/CpTZQ=="],
 
     "lru-cache": ["lru-cache@11.5.4", "https://registry.npmmirror.com/lru-cache/-/lru-cache-11.5.4.tgz", {}, "sha512-B8nJCTi8JuSaDBg0tBdnImV6j5O2CXaqKfdj24ZTCFbyivN8KZ2Z+RL3aHjwJAfLutD9cNnObG4SIgW4gMufiw=="],
-
-    "lucide-react": ["lucide-react@1.84.0", "https://registry.npmmirror.com/lucide-react/-/lucide-react-1.84.0.tgz", { "peerDependencies": { "@types/react": "*", "react": "^16.5.1 || ^17.0.0 || ^18.0.0 || ^19.0.0" }, "optionalPeers": ["@types/react"] }, "sha512-kTIK/SVxMHW/d7hpjgleufRON3s6iWOvv7w9C8AeGQDYM4tDyWp58xltDHzlh7+x2uydNevrr7FgiAv0/dynLA=="],
 
     "lz-string": ["lz-string@1.5.0", "https://registry.npmmirror.com/lz-string/-/lz-string-1.5.0.tgz", { "bin": { "lz-string": "bin/bin.js" } }, "sha512-h5bgJWpxJNswbU7qCrV0tIKQCaS3blPDrqKWx+QxzuzL1zGUzij9XCWLrSLsJPu5t+eWA/ycetzYAO5IOMcWAQ=="],
 

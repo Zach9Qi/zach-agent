@@ -1,4 +1,8 @@
-import { Check, ChevronDown, Folder, FolderOpen, X } from "lucide-react";
+import Check from "~icons/lucide/check";
+import ChevronDown from "~icons/lucide/chevron-down";
+import Folder from "~icons/lucide/folder";
+import FolderOpen from "~icons/lucide/folder-open";
+import X from "~icons/lucide/x";
 import { useId, useLayoutEffect, useMemo, useRef, useState } from "react";
 
 import { Button } from "@/lib/ui/button";

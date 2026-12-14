@@ -1,4 +1,5 @@
-import { Terminal, TriangleAlert } from "lucide-react";
+import Terminal from "~icons/lucide/terminal";
+import TriangleAlert from "~icons/lucide/triangle-alert";
 import { useEffect, useMemo, useRef, useState } from "react";
 
 import { Select, type SelectOption } from "@/lib/ui/select";

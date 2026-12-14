@@ -1,4 +1,6 @@
-import { Plus, RotateCcw, X } from "lucide-react";
+import Plus from "~icons/lucide/plus";
+import RotateCcw from "~icons/lucide/rotate-ccw";
+import X from "~icons/lucide/x";
 import { useState } from "react";
 
 import { Button } from "@/lib/ui/button";

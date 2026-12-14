@@ -1,4 +1,6 @@
-import { Blocks, ChevronDown, X } from "lucide-react";
+import Blocks from "~icons/lucide/blocks";
+import ChevronDown from "~icons/lucide/chevron-down";
+import X from "~icons/lucide/x";
 import { useId } from "react";
 
 import { cn } from "@/lib/cn";

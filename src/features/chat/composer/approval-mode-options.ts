@@ -1,12 +1,15 @@
-import { Eye, ShieldAlert, ShieldCheck, type LucideIcon } from "lucide-react";
+import Eye from "~icons/lucide/eye";
+import ShieldAlert from "~icons/lucide/shield-alert";
+import ShieldCheck from "~icons/lucide/shield-check";
 
+import type { IconComponent } from "@/lib/icon-types";
 import type { ApprovalMode } from "@/types/ipc-common";
 
 export interface ApprovalModeMeta {
   readonly value: ApprovalMode;
   readonly label: string;
   readonly description: string;
-  readonly icon: LucideIcon;
+  readonly icon: IconComponent;
   readonly iconClassName: string;
   readonly disabled?: boolean;
 }

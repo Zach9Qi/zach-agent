@@ -1,4 +1,4 @@
-import { Server } from "lucide-react";
+import Server from "~icons/lucide/server";
 import type { ComponentType, SVGProps } from "react";
 import ClaudeLogo from "~icons/lobe-icons/claude-color";
 import DeepSeekLogo from "~icons/lobe-icons/deepseek-color";

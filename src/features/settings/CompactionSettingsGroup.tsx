@@ -1,4 +1,5 @@
-import { Minimize2, SlidersHorizontal } from "lucide-react";
+import Minimize2 from "~icons/lucide/minimize-2";
+import SlidersHorizontal from "~icons/lucide/sliders-horizontal";
 import { useEffect, useRef, useState } from "react";
 
 import { parseBoundedIntInput } from "@/lib/format";

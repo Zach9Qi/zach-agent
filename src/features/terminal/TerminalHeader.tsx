@@ -1,4 +1,6 @@
-import { Eraser, Plus, X } from "lucide-react";
+import Eraser from "~icons/lucide/eraser";
+import Plus from "~icons/lucide/plus";
+import X from "~icons/lucide/x";
 import { useRef, type KeyboardEvent } from "react";
 
 import { cn } from "@/lib/cn";

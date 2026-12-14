@@ -1,4 +1,7 @@
-import { CircleSlash, CircleX, MessageSquarePlus, X } from "lucide-react";
+import CircleSlash from "~icons/lucide/circle-slash";
+import CircleX from "~icons/lucide/circle-x";
+import MessageSquarePlus from "~icons/lucide/message-square-plus";
+import X from "~icons/lucide/x";
 import { useEffect, useId, useRef, useState, type ReactNode } from "react";
 
 import { cn } from "@/lib/cn";

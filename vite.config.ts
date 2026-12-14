@@ -1,54 +1,22 @@
 import os from "node:os";
 import { fileURLToPath } from "node:url";
 
-import { transform as transformSvgr } from "@svgr/core";
 import tailwindcss from "@tailwindcss/vite";
 import react from "@vitejs/plugin-react";
 import { ExternalPackageIconLoader } from "unplugin-icons/loaders";
 import Icons from "unplugin-icons/vite";
 import { defineConfig } from "vitest/config";
 
+import { compileReactIcon } from "./scripts/vite-icon-compiler.ts";
+
 // Tauri CLI 通过 TAURI_DEV_HOST 告知移动端调试地址。桌面开发时固定监听 127.0.0.1：
 // 监听 localhost 时 Vite 可能只绑定 IPv6 的 ::1，tauri dev 按 IPv4 探测会一直等待。
 const devHost = process.env.TAURI_DEV_HOST ?? "127.0.0.1";
 
-// 把含 <defs> 内部 id（如 linearGradient）的图标改写为按实例 React.useId() 作用域化，
-// 防止同页挂载多份同品牌图标且首个位于 hidden 容器时 url(#id) 或 href="#id" 解析到隐藏节点导致图标变空白。
-async function compileReactIcon(svg: string): Promise<string> {
-  const jsx = await transformSvgr(svg, {
-    plugins: ["@svgr/plugin-jsx"],
-    ref: true,
-    titleProp: true,
-  });
-  const ids = [...new Set([...jsx.matchAll(/\bid="([^"]+)"/g)].map((m) => m[1] ?? ""))].filter(
-    (id) =>
-      id !== "" &&
-      (jsx.includes(`url(#${id})`) ||
-        jsx.includes(`href="#${id}"`) ||
-        jsx.includes(`xlinkHref="#${id}"`)),
-  );
-  if (ids.length === 0) return jsx;
-
-  let scoped = jsx
-    .replace("}, ref) => <svg", "}, ref) => {\n  const __uid = React.useId();\n  return <svg")
-    .replace("</svg>;", "</svg>;\n};");
-  for (const id of ids) {
-    const escaped = id.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-    scoped = scoped
-      .replace(new RegExp(`\\bid="${escaped}"`, "g"), `id={\`\${__uid}-${id}\`}`)
-      .replace(new RegExp(`"url\\(#${escaped}\\)"`, "g"), `{\`url(#\${__uid}-${id})\`}`)
-      .replace(
-        new RegExp(`\\b(xlinkHref|href)="#${escaped}"`, "g"),
-        `$1={\`#\${__uid}-${id}\`}`,
-      );
-  }
-  return scoped;
-}
-
 export default defineConfig({
-  // 厂商与终端 shell 官方 logo 在构建期由 unplugin-icons 从本地 Iconify JSON 集
-  // （@proj-airi/lobe-icons、@iconify-json/{devicon,vscode-icons,logos}）按需内联，
-  // 运行时不联网；常规交互图标仍走 lucide-react。
+  // 全站图标统一在构建期由 unplugin-icons 从本地 Iconify JSON 集按需内联，运行时不联网：
+  // 常规交互图标走 @iconify-json/lucide（~icons/lucide/*），厂商与终端 shell 官方 logo
+  // 走 @proj-airi/lobe-icons 与 @iconify-json/{devicon,vscode-icons,logos}。
   plugins: [
     react(),
     // Vitest 仅通过 ?raw 读取 Token 样式源码，跳过 @tailwindcss/vite 避免测试启动时触发全仓 CSS 扫描编译。

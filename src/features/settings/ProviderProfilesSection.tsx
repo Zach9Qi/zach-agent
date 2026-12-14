@@ -1,4 +1,4 @@
-import { Plus } from "lucide-react";
+import Plus from "~icons/lucide/plus";
 import { useEffect, useRef, useState } from "react";
 
 import { matchesQuery, tokenizeQuery } from "@/lib/search-query";

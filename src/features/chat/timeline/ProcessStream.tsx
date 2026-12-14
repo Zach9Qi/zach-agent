@@ -1,7 +1,9 @@
 // 运行态过程叙事流：去掉“第 K 步”边界与步级遥测，按语义块（叙述正文、实时思考、跨步探索簇、
 // 变更与终端里程碑、流内审批与超长前序按需折叠）连续呈现工作过程（T-052、patterns.md 第 4 节）。
 
-import { ChevronRight, Lightbulb, Search } from "lucide-react";
+import ChevronRight from "~icons/lucide/chevron-right";
+import Lightbulb from "~icons/lucide/lightbulb";
+import Search from "~icons/lucide/search";
 import { useEffect, useId, useRef, useState } from "react";
 
 import { cn } from "@/lib/cn";

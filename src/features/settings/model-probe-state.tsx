@@ -1,4 +1,7 @@
-import { Activity, AlertCircle, Check, RotateCw } from "lucide-react";
+import Activity from "~icons/lucide/activity";
+import AlertCircle from "~icons/lucide/alert-circle";
+import Check from "~icons/lucide/check";
+import RotateCw from "~icons/lucide/rotate-cw";
 
 import { cn } from "@/lib/cn";
 import { formatDuration } from "@/lib/format";

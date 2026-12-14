@@ -1,4 +1,12 @@
-import { ArrowUp, Check, ChevronDown, Eye, Paperclip, ShieldAlert, ShieldCheck, Square, X } from "lucide-react";
+import ArrowUp from "~icons/lucide/arrow-up";
+import Check from "~icons/lucide/check";
+import ChevronDown from "~icons/lucide/chevron-down";
+import Eye from "~icons/lucide/eye";
+import Paperclip from "~icons/lucide/paperclip";
+import ShieldAlert from "~icons/lucide/shield-alert";
+import ShieldCheck from "~icons/lucide/shield-check";
+import Square from "~icons/lucide/square";
+import X from "~icons/lucide/x";
 import { useId, useRef, useState } from "react";
 
 import { cn } from "@/lib/cn";

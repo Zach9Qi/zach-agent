@@ -1,6 +1,8 @@
 // 步骤时间轴内指标微分组与展开区详情网格展示原语（ADR-0018 / ADR-0019、T-041）。
 
-import { ArrowDown, ArrowUp, Gauge } from "lucide-react";
+import ArrowDown from "~icons/lucide/arrow-down";
+import ArrowUp from "~icons/lucide/arrow-up";
+import Gauge from "~icons/lucide/gauge";
 
 import { cn } from "@/lib/cn";
 import { formatDuration, formatExactDuration, formatLiveDuration } from "@/lib/format";

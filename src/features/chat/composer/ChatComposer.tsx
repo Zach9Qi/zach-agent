@@ -1,4 +1,9 @@
-import { AlertCircle, ArrowUp, Eye, ImagePlus, Square, X } from "lucide-react";
+import AlertCircle from "~icons/lucide/alert-circle";
+import ArrowUp from "~icons/lucide/arrow-up";
+import Eye from "~icons/lucide/eye";
+import ImagePlus from "~icons/lucide/image-plus";
+import Square from "~icons/lucide/square";
+import X from "~icons/lucide/x";
 import { useEffect, useMemo, useRef, useState, type FormEvent } from "react";
 
 import { cn } from "@/lib/cn";

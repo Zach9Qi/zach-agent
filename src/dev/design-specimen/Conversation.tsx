@@ -1,4 +1,5 @@
-import { Copy, RotateCcw } from "lucide-react";
+import Copy from "~icons/lucide/copy";
+import RotateCcw from "~icons/lucide/rotate-ccw";
 import type { ReactNode } from "react";
 
 import { Button } from "@/lib/ui/button";

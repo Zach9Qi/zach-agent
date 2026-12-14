@@ -1,4 +1,7 @@
-import { Check, Eye, RefreshCw, X } from "lucide-react";
+import Check from "~icons/lucide/check";
+import Eye from "~icons/lucide/eye";
+import RefreshCw from "~icons/lucide/refresh-cw";
+import X from "~icons/lucide/x";
 import { useRef, useState } from "react";
 
 import { cn } from "@/lib/cn";

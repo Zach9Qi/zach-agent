@@ -1,5 +1,6 @@
 // 对齐 InlineTerminalDetail 风格的非终端详情壳与语法高亮代码视图组件（T-096）。
-import { Check, Copy } from "lucide-react";
+import Check from "~icons/lucide/check";
+import Copy from "~icons/lucide/copy";
 import { useMemo, type ReactNode } from "react";
 
 import { cn } from "@/lib/cn";

@@ -1,4 +1,7 @@
-import { CircleDollarSign, Clock, Database, Gauge } from "lucide-react";
+import CircleDollarSign from "~icons/lucide/circle-dollar-sign";
+import Clock from "~icons/lucide/clock";
+import Database from "~icons/lucide/database";
+import Gauge from "~icons/lucide/gauge";
 import { Fragment, type ReactNode } from "react";
 
 import { formatDuration } from "@/lib/format";

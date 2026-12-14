@@ -1,4 +1,6 @@
-import { Plus, Terminal, X } from "lucide-react";
+import Plus from "~icons/lucide/plus";
+import Terminal from "~icons/lucide/terminal";
+import X from "~icons/lucide/x";
 
 import { cn } from "@/lib/cn";
 import { Button } from "@/lib/ui/button";

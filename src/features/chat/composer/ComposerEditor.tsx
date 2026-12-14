@@ -1,4 +1,4 @@
-import { Image } from "lucide-react";
+import Image from "~icons/lucide/image";
 import {
   useEffect,
   useImperativeHandle,
