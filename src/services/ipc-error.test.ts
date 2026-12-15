@@ -85,4 +85,78 @@ describe("ipc-error：结构化 IPC 错误判定与规范化", () => {
       expect(isIpcError({ code, message: "msg", retryable: false }), code).toBe(true);
     }
   });
+
+  it("isIpcError 与 normalizeIpcError 合法校验并透传 category 与 retryAfterMs", () => {
+    const rateLimited = {
+      code: "PROVIDER_ERROR",
+      message: "限流",
+      retryable: true,
+      category: "rate_limited",
+      retryAfterMs: 90_000,
+    } as const;
+    expect(isIpcError(rateLimited)).toBe(true);
+    expect(normalizeIpcError(rateLimited)).toEqual(rateLimited);
+
+    const authErr = {
+      code: "MISSING_API_KEY",
+      message: "未配置密钥",
+      retryable: false,
+      category: "auth",
+    } as const;
+    expect(isIpcError(authErr)).toBe(true);
+    expect(normalizeIpcError(authErr)).toEqual(authErr);
+
+    // 非法 category 或负数/NaN retryAfterMs：isIpcError 返回 false，normalizeIpcError 剥离非法字段
+    expect(
+      isIpcError({
+        code: "PROVIDER_ERROR",
+        message: "x",
+        retryable: false,
+        category: "bogus",
+      }),
+    ).toBe(false);
+    expect(
+      isIpcError({
+        code: "PROVIDER_ERROR",
+        message: "x",
+        retryable: true,
+        retryAfterMs: -10,
+      }),
+    ).toBe(false);
+    expect(
+      normalizeIpcError({
+        code: "PROVIDER_ERROR",
+        message: "保留消息",
+        retryable: false,
+        category: "bogus",
+        retryAfterMs: Number.NaN,
+      }),
+    ).toEqual({
+      code: "PROVIDER_ERROR",
+      message: "保留消息",
+      retryable: false,
+    });
+    expect(
+      normalizeIpcError({
+        code: "PROVIDER_ERROR",
+        message: "欠费",
+        category: "billing",
+      }),
+    ).toEqual({
+      code: "PROVIDER_ERROR",
+      message: "欠费",
+      retryable: false,
+      category: "billing",
+    });
+
+    const catBlock = /export type ErrorCategoryDto =([\s\S]*?);/.exec(IPC_COMMON_DTS)?.[1] ?? "";
+    const generatedCategories = [...catBlock.matchAll(/"([a-z_]+)"/g)].map((m) => m[1] ?? "");
+    expect(generatedCategories.length).toBe(6);
+    for (const category of generatedCategories) {
+      expect(
+        isIpcError({ code: "PROVIDER_ERROR", message: "msg", retryable: false, category }),
+        category,
+      ).toBe(true);
+    }
+  });
 });

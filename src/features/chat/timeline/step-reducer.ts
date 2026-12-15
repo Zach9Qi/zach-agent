@@ -322,6 +322,9 @@ export function applyStepEvent(
           status: "completed",
         };
       });
+    case "step_attempt_failed":
+    case "step_retry_scheduled":
+    case "step_retry_resolved":
     case "run_started":
     case "user_message_committed":
     case "context_status_updated":

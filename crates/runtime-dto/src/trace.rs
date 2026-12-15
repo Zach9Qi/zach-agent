@@ -1,6 +1,9 @@
 //! 步骤 Trace 历史投影、停止原因与经脱敏的工具输出 DTO。
 
-use agent_core::{ImageSource, StopReason, ToolImageRef, ToolOutput, ToolResultContent};
+use agent_core::{
+    ImageSource, StopReason, ToolImageRef, ToolOutput, ToolResultContent, TraceAttemptRecord,
+    TraceAttemptStatus,
+};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
@@ -214,6 +217,82 @@ pub struct TraceToolCallDto {
     pub status: ToolCallStatusDto,
 }
 
+/// 单步内一次模型调用尝试的终态 DTO（ADR-0034 第 3 节）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+#[cfg_attr(
+    feature = "ts-export",
+    derive(ts_rs::TS),
+    ts(export, export_to = "chat/")
+)]
+pub enum TraceAttemptStatusDto {
+    Completed,
+    Failed,
+    Cancelled,
+}
+
+impl From<TraceAttemptStatus> for TraceAttemptStatusDto {
+    fn from(status: TraceAttemptStatus) -> Self {
+        match status {
+            TraceAttemptStatus::Completed => Self::Completed,
+            TraceAttemptStatus::Failed => Self::Failed,
+            TraceAttemptStatus::Cancelled => Self::Cancelled,
+        }
+    }
+}
+
+/// 时间轴中单步内一次模型调用尝试的脱敏观测投影（ADR-0034 第 3 节）。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+#[cfg_attr(
+    feature = "ts-export",
+    derive(ts_rs::TS),
+    ts(export, export_to = "chat/")
+)]
+pub struct TraceAttemptDto {
+    pub attempt_index: u32,
+    pub model: String,
+    pub status: TraceAttemptStatusDto,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts-export", ts(optional))]
+    pub error_code: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts-export", ts(optional))]
+    pub error_message: Option<String>,
+    #[cfg_attr(feature = "ts-export", ts(type = "number"))]
+    pub duration_ms: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts-export", ts(optional, type = "number"))]
+    pub first_token_ms: Option<u64>,
+    pub had_partial_output: bool,
+    #[cfg_attr(feature = "ts-export", ts(type = "number"))]
+    pub created_at_ms: i64,
+}
+
+impl TraceAttemptDto {
+    /// 从内核 `TraceAttemptRecord` 构造经 `security-redact` 脱敏的传输投影。
+    #[must_use]
+    pub fn redacted(record: &TraceAttemptRecord) -> Self {
+        Self {
+            attempt_index: record.attempt_index,
+            model: record.model.clone(),
+            status: TraceAttemptStatusDto::from(record.status),
+            error_code: record
+                .error_code
+                .as_deref()
+                .map(security_redact::redact_text),
+            error_message: record
+                .error_message
+                .as_deref()
+                .map(security_redact::redact_text),
+            duration_ms: record.duration_ms,
+            first_token_ms: record.first_token_ms,
+            had_partial_output: record.had_partial_output,
+            created_at_ms: record.created_at_ms,
+        }
+    }
+}
+
 /// 时间轴中单个 ReAct 步骤的投影（契约见 ADR-0011 第 4 节、ADR-0017 第 1 节）。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -256,6 +335,13 @@ pub struct TraceStepDto {
     #[cfg_attr(feature = "ts-export", ts(optional))]
     pub text: Option<String>,
     pub tool_calls: Vec<TraceToolCallDto>,
+    /// 本步模型调用各次尝试的时间轴明细（未发生重试/失败时为空并省略序列化；ADR-0034 第 3 节）。
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[cfg_attr(
+        feature = "ts-export",
+        ts(optional, as = "Option<Vec<TraceAttemptDto>>")
+    )]
+    pub attempts: Vec<TraceAttemptDto>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "ts-export", ts(optional))]
     pub error: Option<String>,

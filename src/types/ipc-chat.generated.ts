@@ -31,6 +31,9 @@ export type ChatStreamEvent =
   | { "type": "run_started" }
   | { "type": "user_message_committed"; messageId: string; turnSeq: number; createdAtMs: number }
   | { "type": "step_started"; stepIndex: number; model?: string }
+  | { "type": "step_attempt_failed"; stepIndex: number; attemptIndex: number; model: string; recovery: ProviderRecoveryActionDto; errorCode?: string; errorMessage: string; retryAfterMs?: number; hadPartialOutput: boolean; durationMs: number; firstTokenMs?: number }
+  | { "type": "step_retry_scheduled"; stepIndex: number; attemptIndex: number; maxAttempts: number; delayMs: number; reason: string; recovery: ProviderRecoveryActionDto; resetDraft: boolean }
+  | { "type": "step_retry_resolved"; stepIndex: number; attemptIndex: number; resolution: RetryResolutionDto }
   | { "type": "text_delta"; stepIndex: number; blockIndex: number; delta: string }
   | { "type": "thinking_delta"; stepIndex: number; blockIndex: number; delta: string }
   | { "type": "redacted_thinking"; stepIndex: number; blockIndex: number }
@@ -111,6 +114,12 @@ export type PickedImageFilesDto = { files: Array<PickedImageFileDto>; rejectedCo
 
 export type PickImageFilesInput = { maxCount?: number | null };
 
+export type ProviderRecoveryActionDto =
+  | "transient_transport"
+  | "rate_limited_or_overloaded"
+  | "context_overflow"
+  | "fatal";
+
 export type ReadImageFilesInput = { paths: Array<string>; maxCount?: number | null };
 
 export type RenameSessionInput = { sessionId: string; title: string };
@@ -123,6 +132,8 @@ export type ResolveApprovalInput = {
   toolUseId: string;
   decision: ApprovalDecision;
 };
+
+export type RetryResolutionDto = "triggered" | "skipped_wait" | "cancelled";
 
 export type RewindAffectedFileDto = {
   displayPath: string;
@@ -211,6 +222,7 @@ export type SessionDetailDto = {
   session: SessionSummaryDto;
   messages: Array<ChatMessageDto>;
   isActive: boolean;
+  resumable: boolean;
   compactions: Array<SessionCompactionDto>;
   contextStatus?: ContextStatusDto;
   costSummary?: SessionCostSummaryDto;
@@ -282,6 +294,20 @@ export type ToolResultContentDto =
   | { "type": "image"; source: ImageSourceDto }
   | { "type": "image_ref"; imageRef: ToolImageRefDto };
 
+export type TraceAttemptDto = {
+  attemptIndex: number;
+  model: string;
+  status: TraceAttemptStatusDto;
+  errorCode?: string;
+  errorMessage?: string;
+  durationMs: number;
+  firstTokenMs?: number;
+  hadPartialOutput: boolean;
+  createdAtMs: number;
+};
+
+export type TraceAttemptStatusDto = "completed" | "failed" | "cancelled";
+
 export type TraceStepDto = {
   id: string;
   stepIndex: number;
@@ -296,6 +322,7 @@ export type TraceStepDto = {
   hasRedactedThinking?: boolean;
   text?: string;
   toolCalls: Array<TraceToolCallDto>;
+  attempts?: Array<TraceAttemptDto>;
   error?: string;
   status: TraceStepStatus;
 };

@@ -29,8 +29,8 @@ pub use attachments::{
     PickedImageFilesDto, ReadImageFilesInput, SaveImageAck, SaveImageInput, SessionAttachmentDto,
 };
 pub use common::{
-    AppInfo, IpcError, IpcErrorCode, PlatformDto, non_blank_model, redact_sensitive_text,
-    to_ipc_error,
+    AppInfo, ErrorCategoryDto, IpcError, IpcErrorCode, PlatformDto, non_blank_model,
+    redact_sensitive_text, to_ipc_error,
 };
 pub use compaction::{
     CompactSessionInput, CompactSessionOutcomeDto, CompactSessionResultDto,
@@ -74,8 +74,9 @@ pub use session::{
     SetSessionApprovalModeInput, SetSessionWorkspaceInput, StartRunAck, TokenUsageDto,
 };
 pub use stream::{
-    ChatStreamEnvelope, ChatStreamEvent, PartialUsageDto, ToolOutputChannelDto,
-    project_agent_event, project_message_start_usage, project_partial_usage,
+    ChatStreamEnvelope, ChatStreamEvent, PartialUsageDto, ProviderRecoveryActionDto,
+    RetryResolutionDto, ToolOutputChannelDto, project_agent_event, project_message_start_usage,
+    project_partial_usage,
 };
 pub use terminal::{
     SetTerminalShellInput, TerminalAttachInput, TerminalCloseInput, TerminalCommandStateDto,
@@ -86,5 +87,6 @@ pub use terminal::{
 };
 pub use trace::{
     ImageSourceDto, StopReasonDto, ToolCallStatusDto, ToolImageRefDto, ToolOutputDto,
-    ToolResultContentDto, TraceStepDto, TraceStepStatusDto, TraceToolCallDto,
+    ToolResultContentDto, TraceAttemptDto, TraceAttemptStatusDto, TraceStepDto, TraceStepStatusDto,
+    TraceToolCallDto,
 };

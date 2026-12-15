@@ -448,6 +448,9 @@ pub struct SessionDetailDto {
     pub session: SessionSummaryDto,
     pub messages: Vec<ChatMessageDto>,
     pub is_active: bool,
+    /// 当前会话末回合是否满足检查点续跑条件（ADR-0034 第 4 节）。
+    #[serde(default)]
+    pub resumable: bool,
     #[serde(default)]
     pub compactions: Vec<SessionCompactionDto>,
     #[serde(default, skip_serializing_if = "Option::is_none")]

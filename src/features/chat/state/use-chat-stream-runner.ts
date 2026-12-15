@@ -222,6 +222,9 @@ function processStreamEnvelope(envelope: ChatStreamEnvelope, ctx: StreamEventCon
         envelope.error,
       );
       break;
+    case "step_attempt_failed":
+    case "step_retry_scheduled":
+    case "step_retry_resolved":
     case "run_started":
       break;
     default: {

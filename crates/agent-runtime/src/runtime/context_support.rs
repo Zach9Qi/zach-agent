@@ -14,7 +14,7 @@ use crate::dto::{ContextStatusDto, IpcError, ProtocolKindDto, SessionDetailDto, 
 use crate::model_catalog::{has_known_context_window, resolve_model_meta};
 use crate::provider_config::{ProviderProfileConfig, ProviderStoreConfig};
 use crate::provider_presets::ResolvedConnection;
-use crate::session_projection::project_session_detail_with_context;
+use crate::session_projection::project_session_detail_with_slot_state;
 use crate::workspace::validate_and_canonicalize_workspace_root;
 
 use super::ChatRuntime;
@@ -345,6 +345,16 @@ impl ChatRuntime {
         session: SessionRecord,
         is_active: bool,
     ) -> Result<SessionDetailDto, IpcError> {
+        self.build_session_detail_with_slot(session, is_active, is_active)
+            .await
+    }
+
+    async fn build_session_detail_with_slot(
+        &self,
+        session: SessionRecord,
+        is_active: bool,
+        has_exclusive_slot: bool,
+    ) -> Result<SessionDetailDto, IpcError> {
         let storage = self.sessions.storage();
         let messages = storage
             .load_messages(&session.id)
@@ -365,7 +375,7 @@ impl ChatRuntime {
         let context_status = self
             .compute_context_status_for_session(&session, &messages, &traces, &compactions)
             .await?;
-        Ok(project_session_detail_with_context(
+        Ok(project_session_detail_with_slot_state(
             session,
             &messages,
             &traces,
@@ -373,6 +383,7 @@ impl ChatRuntime {
             &compactions,
             context_status,
             is_active,
+            has_exclusive_slot,
         ))
     }
 
@@ -393,7 +404,28 @@ impl ChatRuntime {
             )));
         };
         let is_active = self.sessions.is_active(&session.id);
-        self.build_session_detail_from_session(session, is_active)
+        let has_exclusive_slot = self.sessions.runs().has_active_slot(&session.id);
+        self.build_session_detail_with_slot(session, is_active, has_exclusive_slot)
+            .await
+    }
+
+    /// 在持有 `Compacting` 槽位即将释放前投影空闲态 `SessionDetailDto`（`is_active = false`、`has_exclusive_slot = false`）。
+    pub(super) async fn load_and_project_idle_session_detail(
+        &self,
+        session_id: &str,
+    ) -> Result<SessionDetailDto, IpcError> {
+        let Some(session) = self
+            .sessions
+            .storage()
+            .get_session(session_id)
+            .await
+            .map_err(|err| to_ipc_error(&err))?
+        else {
+            return Err(IpcError::invalid_input(format!(
+                "会话 `{session_id}` 不存在"
+            )));
+        };
+        self.build_session_detail_with_slot(session, false, false)
             .await
     }
 }

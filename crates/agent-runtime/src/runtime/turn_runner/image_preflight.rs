@@ -330,3 +330,21 @@ pub(in crate::runtime) async fn preflight_turn_image_budget(
         new_attachments: prepared_new,
     })
 }
+
+pub(super) fn populate_step0_preloaded(
+    preloaded_step0: &super::super::image_hydration::PreloadedStep0Images,
+    supports_vision: Option<bool>,
+    preflight: PreflightPreparedImages,
+    ack_attachments: &[crate::dto::SessionAttachmentDto],
+) {
+    if supports_vision == Some(false) {
+        return;
+    }
+    let mut map = preflight.by_sha256;
+    for (dto, prepared) in ack_attachments.iter().zip(preflight.new_attachments) {
+        map.insert(dto.sha256.clone(), prepared);
+    }
+    if !map.is_empty() {
+        *agent_core::lock_unpoisoned(preloaded_step0) = Some(map);
+    }
+}
