@@ -1,0 +1,37 @@
+---
+status: active
+updated: 2026-12-15
+---
+
+# 执行计划：执行韧性、可恢复回合与统一 RunControl
+
+依据 [ADR-0034](../../architecture/adr/0034-resilience-resumable-turns-and-run-control.md) 与 [docs/product/](../../product/README.md) 规划两条演进阶段：Phase 1 交付后端传输韧性、检查点续跑与桌面端重试/续跑最小可运行垂直切片；待 Phase 1 人类实测反馈后，再展开 Phase 2 的运行中插队（Steer）与完成后排队（Follow-up）任务。
+
+## Phase 1：执行韧性、检查点续跑与垂直切片 UI（已拆 Spec）
+
+| 任务 | 规格 | 风险 | 依赖 | 范围摘要 |
+|---|---|---|---|---|
+| T-166 | [T-166](../../specs/T-166-error-taxonomy-phased-timeouts-attempts-and-retry-engine.md) | high | - | `ProviderRecoveryAction` 与伪 429 欠费区分；`provider-common` 单次直出、三阶段超时与 `ResettableHttpClient`；`agent-core` `RetryPolicy`/`RetrySleeper`/`RunControl`/单步 `Attempt` 隔离与 3 个内核 `AgentEvent`；`v15` `attempts_json` |
+| T-167 | [T-167](../../specs/T-167-runtime-run-control-resume-session-and-ipc.md) | high | T-166 | `agent-runtime` 统一 `RunControl`（`cancel` + `skip_retry_wait`）、`resume_session` 入口、四类可续跑判定与 `SessionDetailDto.resumable`、`session_projection` 存根去重、3 个 `ChatStreamEvent` DTO、Tauri IPC 命令与最小 TS 服务消费 |
+| T-168 | [T-168](../../specs/T-168-desktop-retry-attempts-and-resume-ui.md) | medium | T-167 | 重试等待态（原因/次数/倒计时/「立即重试」/「停止」）、中途断流清残字与折叠 `Attempt` 时间轴、四类中断态「重试 / 继续」（含可切换模型提示）及鉴权/欠费仅「前往设置」 |
+
+交付顺序：严格按 `T-166 -> T-167 -> T-168` 串行合入，每批独立过 `hx gate`；`T-168` 合并后由人类进行桌面端实测，再开启 Phase 2 规格拆解。
+
+## Phase 2：运行中插队 Steer 与 Follow-up 排队（待 Phase 1 实测后展开）
+
+Phase 2 语义已在 [ADR-0034](../../architecture/adr/0034-resilience-resumable-turns-and-run-control.md) 第 6 节定型，当前仅保留路线占位，不预先创建 Spec：
+
+1. **后端占位（`agent-runtime` + `runtime-dto` + `src-tauri`）**：
+   - 扩展 `RunControl` 接入 `steer` 与 `follow_up` 队列动作及对应流/队列状态同步事件与 IPC 命令。
+   - 未消费项仅驻留内存，不写入 `messages` 表，直到检查点原子消费时才落盘，保证与 `Rewind` 锚点互不冲突。
+   - `Steer` 按 `all` 合并消费：工具串行期间等待当前工具完成，跳过本批剩余工具并补写 `ToolResult("因用户新指令跳过")`；重试退避中立即唤醒重调；审批挂起期间在 `approval_flow.rs` 的 `resolve_lock` 临界区内校验挂起上下文并以 `ApprovalDecision::Deny { reason: Some("因用户新指令跳过") }` 解锁后跳过剩余工具。
+   - 失败或 `Esc` 停止时暂停消费并保留队列项；`Follow-up` 由 `agent-runtime` 在当前轮 `Completed` 后按 `one-at-a-time` 自动触发下一轮。
+2. **前端占位（`src/features/chat/`）**：
+   - 运行中按 `Enter` 默认提交为 `Steer`，输入舱提供轻量切换/快捷键改为 `Follow-up`。
+   - 输入舱上方渲染待发队列条，支持编辑、撤回、删除及 `Steer` / `Follow-up` 一键互转；运行失败或取消后保留未消费条目由用户处置。
+
+## 关键约束与退出条件
+
+- Phase 1 不允许引入 `todo!()` / `unimplemented!()` 占位分支，亦不引入模型自动降级。
+- `agent-core` 维持零 `tokio`/`reqwest` 传递依赖（`crates/agent-core/tests/layering.rs` 守卫）。
+- Phase 1 退出标准：`T-166 ~ T-168` 全部 `done`，桌面端在断流重连、超 60s 限流快速失败、切换模型续跑及进程重启恢复四类实测场景下均表现稳定。
