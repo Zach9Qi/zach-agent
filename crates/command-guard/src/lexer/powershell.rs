@@ -1,18 +1,17 @@
-//! PowerShell 5.1 / 7 专用词法器：注释、Here-String、分组/子表达式消费与语句切分。
+//! PowerShell 5.1 / 7 专用词法器：分组/子表达式消费与语句切分。
 //!
 //! 严格遵循 PowerShell 真实词法语义（D-006 / T-165）：
 //! - 反斜杠 `\` 永远为普通字面字符，不转义 `;`、`|`、`"` 或换行；
 //! - 唯一转义字符为反引号 `` ` ``（引号外兼作 `` `\n `` / `` `\r\n `` 行续行符）；
-//! - 单引号 `'...'` 仅支持 `''` 转义；双引号 `"..."` 支持 `` ` `` 与 `""` 转义并提取内部 `$(...)`；
-//! - 支持 Here-String（`@'...\n'@` 与 `@"...\n"@`）、块注释 `<# ... #>` 与词首行注释 `# ...`；
-//! - 引号外提取 `$(...)`、`@(...)`、`(...)` 与非变量脚本块 `{ ... }`（跳过 `${var}` 变量定界）；
-//! - 保留管道后调用操作符 `&` 与点源操作符 `.`，避免破坏 `irm ... | & iex` 管道基线。
+//! - 统一识别 ASCII 与 Unicode 智能单/双引号族，支持 Here-String、`<# ... #>` 块注释与 `#` 行注释；
+//! - 保留行尾单 `|` 跨行管道续行与管道后 `&`/`.` 调用符；
+//! - 仅对非外层命令组位置的分组/子表达式入队 `subcommands`，避免嵌套括号触发指数级重复递归。
 
 use crate::LexParseIssue;
 
-use super::powershell_tokens::{
-    consume_here_string, consume_ps_var_braces, is_ps_line_comment_start, skip_ps_block_comment,
-    skip_ps_line_comment, try_start_here_string,
+use super::powershell_scan::{
+    consume_here_string, consume_ps_var_braces, is_ps_double_quote, is_ps_line_comment_start,
+    is_ps_single_quote, skip_ps_block_comment, skip_ps_line_comment, try_start_here_string,
 };
 use super::{StatementSplitResult, flush_non_empty, push_unique_issue};
 
@@ -25,6 +24,23 @@ fn at_ps_call_position(current: &str) -> bool {
     }
     let after_pipe = trimmed.rsplit_once('|').map_or(trimmed, |(_, r)| r).trim();
     !after_pipe.is_empty() && after_pipe.split_whitespace().all(|tok| tok == "!")
+}
+
+fn at_ps_group_position(current: &str) -> bool {
+    let trimmed = current.trim_end();
+    if trimmed.is_empty() || trimmed.ends_with('|') {
+        return true;
+    }
+    let after_pipe = trimmed.rsplit_once('|').map_or(trimmed, |(_, r)| r).trim();
+    !after_pipe.is_empty()
+        && after_pipe
+            .split_whitespace()
+            .all(|tok| matches!(tok, "!" | "&" | "."))
+}
+
+fn ends_with_single_pipe(current: &str) -> bool {
+    let trimmed = current.trim_end();
+    trimmed.ends_with('|') && !trimmed.ends_with("||")
 }
 
 /// 跳过引号外注释、Here-String、`${...}` 变量定界与反引号转义，若命中则将原切片追加到 `out` 并返回新下标。
@@ -52,8 +68,8 @@ pub(super) fn try_copy_ps_trivia_or_escape(
         }
         return Some(next_i);
     }
-    if let Some((quote, body_start)) = try_start_here_string(chars, i) {
-        let (next_i, _) = consume_here_string(chars, body_start, quote, None, issues);
+    if let Some((is_double, body_start)) = try_start_here_string(chars, i) {
+        let (next_i, _) = consume_here_string(chars, body_start, is_double, None, issues);
         out.extend(&chars[i..next_i]);
         return Some(next_i);
     }
@@ -70,7 +86,7 @@ pub(super) fn try_copy_ps_trivia_or_escape(
     None
 }
 
-/// 在单引号/双引号内部推进一拍并追加字符到 `out`；若当前处于引号内返回 `Some(next_i)`。
+/// 在单引号/双引号族内部推进一拍并追加字符到 `out`；若当前处于引号内返回 `Some(next_i)`。
 pub(super) fn step_ps_quoted_slice(
     chars: &[char],
     i: usize,
@@ -83,9 +99,9 @@ pub(super) fn step_ps_quoted_slice(
     let ch = chars[i];
     if *in_single {
         out.push(ch);
-        if ch == '\'' {
-            if chars.get(i + 1) == Some(&'\'') {
-                out.push('\'');
+        if is_ps_single_quote(ch) {
+            if chars.get(i + 1).is_some_and(|&n| is_ps_single_quote(n)) {
+                out.push(chars[i + 1]);
                 return Some(i + 2);
             }
             *in_single = false;
@@ -105,9 +121,9 @@ pub(super) fn step_ps_quoted_slice(
             return Some(next_i);
         }
         out.push(ch);
-        if ch == '"' {
-            if chars.get(i + 1) == Some(&'"') {
-                out.push('"');
+        if is_ps_double_quote(ch) {
+            if chars.get(i + 1).is_some_and(|&n| is_ps_double_quote(n)) {
+                out.push(chars[i + 1]);
                 return Some(i + 2);
             }
             *in_double = false;
@@ -117,7 +133,7 @@ pub(super) fn step_ps_quoted_slice(
     None
 }
 
-pub(super) fn consume_ps_delimited(
+pub(crate) fn consume_ps_delimited(
     chars: &[char],
     start: usize,
     open: char,
@@ -158,20 +174,32 @@ pub(super) fn consume_ps_delimited(
             continue;
         }
         let ch = chars[i];
-        match ch {
-            '\'' => in_single = true,
-            '"' => in_double = true,
-            c if c == open => depth += 1,
-            c if c == close => {
-                depth -= 1;
-                i += 1;
-                if depth == 0 {
-                    return (i, content, true);
-                }
-                content.push(ch);
-                continue;
+        if is_ps_single_quote(ch) {
+            in_single = true;
+            content.push(ch);
+            i += 1;
+            continue;
+        }
+        if is_ps_double_quote(ch) {
+            in_double = true;
+            content.push(ch);
+            i += 1;
+            continue;
+        }
+        if ch == open {
+            depth += 1;
+            content.push(ch);
+            i += 1;
+            continue;
+        }
+        if ch == close {
+            depth -= 1;
+            i += 1;
+            if depth == 0 {
+                return (i, content, true);
             }
-            _ => {}
+            content.push(ch);
+            continue;
         }
         content.push(ch);
         i += 1;
@@ -240,9 +268,13 @@ impl<'a> PsStatementSplitter<'a> {
     fn step_single_quote(&mut self) {
         let ch = self.chars[self.idx];
         self.current.push(ch);
-        if ch == '\'' {
-            if self.chars.get(self.idx + 1) == Some(&'\'') {
-                self.current.push('\'');
+        if is_ps_single_quote(ch) {
+            if self
+                .chars
+                .get(self.idx + 1)
+                .is_some_and(|&n| is_ps_single_quote(n))
+            {
+                self.current.push(self.chars[self.idx + 1]);
                 self.idx += 2;
                 return;
             }
@@ -266,10 +298,14 @@ impl<'a> PsStatementSplitter<'a> {
             }
             return;
         }
-        if ch == '"' {
+        if is_ps_double_quote(ch) {
             self.current.push(ch);
-            if self.chars.get(i + 1) == Some(&'"') {
-                self.current.push('"');
+            if self
+                .chars
+                .get(i + 1)
+                .is_some_and(|&n| is_ps_double_quote(n))
+            {
+                self.current.push(self.chars[i + 1]);
                 self.idx = i + 2;
                 return;
             }
@@ -316,24 +352,24 @@ impl<'a> PsStatementSplitter<'a> {
             self.idx = skip_ps_line_comment(self.chars, i);
             return true;
         }
-        if let Some((quote, body_start)) = try_start_here_string(self.chars, i) {
+        if let Some((is_double, body_start)) = try_start_here_string(self.chars, i) {
             let (next_i, _) = consume_here_string(
                 self.chars,
                 body_start,
-                quote,
+                is_double,
                 Some(&mut self.subcommands),
                 Some(&mut self.parse_issues),
             );
             self.push_slice(i, next_i);
             return true;
         }
-        if ch == '\'' {
+        if is_ps_single_quote(ch) {
             self.in_single = true;
             self.current.push(ch);
             self.idx = i + 1;
             return true;
         }
-        if ch == '"' {
+        if is_ps_double_quote(ch) {
             self.in_double = true;
             self.current.push(ch);
             self.idx = i + 1;
@@ -378,25 +414,32 @@ impl<'a> PsStatementSplitter<'a> {
             self.push_slice(i, next_i);
             return true;
         }
+        let is_outer_group_pos = at_ps_group_position(&self.current);
         if matches!(ch, '$' | '@') && self.chars.get(i + 1) == Some(&'(') {
             let (next_i, extracted, _) =
                 consume_ps_delimited(self.chars, i + 2, '(', ')', 0, Some(&mut self.parse_issues));
             self.push_slice(i, next_i);
-            self.subcommands.push(extracted);
+            if !is_outer_group_pos {
+                self.subcommands.push(extracted);
+            }
             return true;
         }
         if ch == '(' {
             let (next_i, extracted, _) =
                 consume_ps_delimited(self.chars, i + 1, '(', ')', 0, Some(&mut self.parse_issues));
             self.push_slice(i, next_i);
-            self.subcommands.push(extracted);
+            if !is_outer_group_pos {
+                self.subcommands.push(extracted);
+            }
             return true;
         }
         if ch == '{' {
             let (next_i, extracted, _) =
                 consume_ps_delimited(self.chars, i + 1, '{', '}', 0, Some(&mut self.parse_issues));
             self.push_slice(i, next_i);
-            self.subcommands.push(extracted);
+            if !is_outer_group_pos {
+                self.subcommands.push(extracted);
+            }
             return true;
         }
         false
@@ -407,8 +450,18 @@ impl<'a> PsStatementSplitter<'a> {
         let len = self.chars.len();
         let ch = self.chars[i];
 
-        if matches!(ch, '\n' | '\r' | ';') {
+        if ch == ';' {
             flush_non_empty(&mut self.statements, &mut self.current);
+            self.idx = i + 1;
+            return true;
+        }
+        if matches!(ch, '\n' | '\r') {
+            if ends_with_single_pipe(&self.current) {
+                // PowerShell 行尾管道符 `|` 后换行属于跨行管道续行，不得切断管道语句
+                self.current.push(' ');
+            } else {
+                flush_non_empty(&mut self.statements, &mut self.current);
+            }
             self.idx = i + 1;
             return true;
         }

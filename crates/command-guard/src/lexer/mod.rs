@@ -2,12 +2,19 @@
 
 mod pipeline;
 mod powershell;
+mod powershell_scan;
 mod powershell_tokens;
 mod statements;
 
 pub(crate) use pipeline::{split_pipeline_segments, tokenize_simple_command};
-pub(crate) use powershell_tokens::unwrap_powershell_outer_group;
-pub(crate) use statements::split_statements_and_extract_subs;
+pub(crate) use powershell_scan::{
+    consume_here_string, is_ps_double_quote, is_ps_line_comment_start, is_ps_single_quote,
+    skip_ps_block_comment, skip_ps_line_comment, try_start_here_string,
+};
+pub(crate) use powershell_tokens::{
+    extract_ps_leading_group_if_unwrapped, unwrap_powershell_outer_group,
+};
+pub(crate) use statements::{is_posix_line_comment_start, split_statements_and_extract_subs};
 
 use crate::{LexParseIssue, ShellSyntax};
 

@@ -83,7 +83,28 @@ pub(crate) fn detect_scriptblock_remote_execution(raw: &str) -> Option<HighRiskM
     None
 }
 
-/// 提取 `iex` / `Invoke-Expression` 的内联命令字符串参数（支持 `-Command` / `-c` / `-Command:<值>` 与位置参数）。
+fn is_ps_common_value_param(name: &str) -> bool {
+    const VALUE_ALIASES: &[&str] = &[
+        "ea", "ev", "wa", "wv", "infa", "iv", "ov", "ob", "pv", "proga",
+    ];
+    const VALUE_NAMES: &[&str] = &[
+        "erroraction",
+        "errorvariable",
+        "warningaction",
+        "warningvariable",
+        "informationaction",
+        "informationvariable",
+        "outvariable",
+        "outbuffer",
+        "pipelinevariable",
+        "progressaction",
+    ];
+    VALUE_ALIASES.contains(&name)
+        || (name.len() >= 2 && VALUE_NAMES.iter().any(|full| full.starts_with(name)))
+}
+
+/// 提取 `iex` / `Invoke-Expression` 的内联命令字符串参数（支持 `-Command` / `-c` / `-Command:<值>`、
+/// 跳过 PowerShell 通用带值参数如 `-ErrorAction SilentlyContinue` 与位置参数）。
 pub(crate) fn extract_iex_inline_script(args: &[String]) -> Option<String> {
     let mut i = 0usize;
     while i < args.len() {
@@ -106,7 +127,11 @@ pub(crate) fn extract_iex_inline_script(args: &[String]) -> Option<String> {
                     return Some(next.clone());
                 }
             }
-            i += 1;
+            if inline_val.is_none() && is_ps_common_value_param(&opt_name) {
+                i += 2;
+            } else {
+                i += 1;
+            }
             continue;
         }
         return Some(args[i..].join(" "));

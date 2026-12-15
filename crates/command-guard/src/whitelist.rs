@@ -2,7 +2,7 @@
 
 use crate::analyze_internal;
 use crate::lexer::{split_pipeline_segments_for, split_statements_and_extract_subs_for};
-use crate::unwrap::normalize_program_name;
+use crate::unwrap::normalize_program_name_for;
 
 /// 真正执行命令的 Shell 语法族，决定引号、重定向、分号与转义复检规则。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -390,7 +390,7 @@ fn parse_safe_single_command(raw: &str, syntax: ShellSyntax) -> Option<SafeSingl
     if !starts_with_bare_token(raw, first) || !is_valid_bare_command_word(first) {
         return None;
     }
-    let prog_base = normalize_program_name(first);
+    let prog_base = normalize_program_name_for(first, syntax);
     if has_dangerous_tool_args(&prog_base, &simple.tokens[1..]) {
         return None;
     }

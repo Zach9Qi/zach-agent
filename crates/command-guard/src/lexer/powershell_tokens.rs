@@ -1,127 +1,14 @@
-//! PowerShell 基础扫描原语、管道段切分、简单命令词元化与外层命令组/脚本块解包。
+//! PowerShell 管道段切分、简单命令词元化与外层命令组/脚本块解包。
 
-use crate::{LexParseIssue, ShellSyntax};
+use crate::ShellSyntax;
 
 use super::powershell::{consume_ps_delimited, step_ps_quoted_slice, try_copy_ps_trivia_or_escape};
-use super::{flush_non_empty, is_only_shell_redirections_for, push_unique_issue};
-
-pub(super) fn is_ps_line_comment_start(chars: &[char], i: usize) -> bool {
-    chars[i] == '#'
-        && (i == 0
-            || chars[i - 1].is_whitespace()
-            || matches!(chars[i - 1], ';' | '|' | '&' | '(' | '{' | '>'))
-}
-
-pub(super) fn skip_ps_block_comment(chars: &[char], start: usize) -> (usize, bool) {
-    let mut i = start + 2;
-    while i + 1 < chars.len() {
-        if chars[i] == '#' && chars[i + 1] == '>' {
-            return (i + 2, true);
-        }
-        i += 1;
-    }
-    (chars.len(), false)
-}
-
-pub(super) fn skip_ps_line_comment(chars: &[char], start: usize) -> usize {
-    let mut i = start + 1;
-    while i < chars.len() && !matches!(chars[i], '\n' | '\r') {
-        i += 1;
-    }
-    i
-}
-
-/// 若 `start` 指向 `@'` 或 `@"` 且随后仅跟可选水平空白与换行，则返回 `(引号字符, 正文起始下标)`。
-pub(super) fn try_start_here_string(chars: &[char], start: usize) -> Option<(char, usize)> {
-    if chars[start] != '@' {
-        return None;
-    }
-    let quote = *chars.get(start + 1)?;
-    if quote != '\'' && quote != '"' {
-        return None;
-    }
-    let mut i = start + 2;
-    while i < chars.len() && matches!(chars[i], ' ' | '\t') {
-        i += 1;
-    }
-    if i < chars.len() && chars[i] == '\r' {
-        i += 1;
-        if i < chars.len() && chars[i] == '\n' {
-            i += 1;
-        }
-        return Some((quote, i));
-    }
-    if i < chars.len() && chars[i] == '\n' {
-        return Some((quote, i + 1));
-    }
-    None
-}
-
-pub(super) fn consume_here_string(
-    chars: &[char],
-    body_start: usize,
-    quote: char,
-    mut subs: Option<&mut Vec<String>>,
-    mut issues: Option<&mut Vec<LexParseIssue>>,
-) -> (usize, String) {
-    let len = chars.len();
-    let mut i = body_start;
-    let mut at_line_start = true;
-    let mut body = String::new();
-
-    while i < len {
-        if at_line_start && chars[i] == quote && chars.get(i + 1) == Some(&'@') {
-            return (i + 2, body);
-        }
-        let ch = chars[i];
-        if quote == '"' && ch == '`' && i + 1 < len {
-            let next = chars[i + 1];
-            body.push(next);
-            at_line_start = matches!(next, '\n' | '\r');
-            i += 2;
-            continue;
-        }
-        if quote == '"' && ch == '$' && chars.get(i + 1) == Some(&'(') {
-            let (next_i, extracted, _) =
-                consume_ps_delimited(chars, i + 2, '(', ')', 0, issues.as_deref_mut());
-            body.extend(&chars[i..next_i]);
-            if let Some(sub_vec) = subs.as_deref_mut() {
-                sub_vec.push(extracted);
-            }
-            at_line_start = next_i > i && matches!(chars[next_i - 1], '\n' | '\r');
-            i = next_i;
-            continue;
-        }
-        body.push(ch);
-        at_line_start = matches!(ch, '\n' | '\r');
-        i += 1;
-    }
-
-    if let Some(issue_vec) = issues {
-        let issue = if quote == '\'' {
-            LexParseIssue::UnclosedSingleQuote
-        } else {
-            LexParseIssue::UnclosedDoubleQuote
-        };
-        push_unique_issue(issue_vec, issue);
-    }
-    (len, body)
-}
-
-pub(super) fn consume_ps_var_braces(chars: &[char], start: usize) -> usize {
-    let mut i = start + 2;
-    while i < chars.len() {
-        if chars[i] == '`' && i + 1 < chars.len() {
-            i += 2;
-            continue;
-        }
-        if chars[i] == '}' {
-            return i + 1;
-        }
-        i += 1;
-    }
-    chars.len()
-}
+use super::powershell_scan::{
+    consume_here_string, decode_ps_double_quote_escape, is_ps_double_quote,
+    is_ps_line_comment_start, is_ps_single_quote, skip_ps_block_comment, skip_ps_line_comment,
+    try_start_here_string,
+};
+use super::{flush_non_empty, is_only_shell_redirections_for};
 
 pub(crate) fn split_powershell_pipeline_segments(stmt: &str) -> Vec<String> {
     let chars: Vec<char> = stmt.chars().collect();
@@ -153,37 +40,23 @@ pub(crate) fn split_powershell_pipeline_segments(stmt: &str) -> Vec<String> {
         }
 
         let ch = chars[i];
+        if is_ps_single_quote(ch) {
+            in_single = true;
+            current.push(ch);
+            i += 1;
+            continue;
+        }
+        if is_ps_double_quote(ch) {
+            in_double = true;
+            current.push(ch);
+            i += 1;
+            continue;
+        }
         match ch {
-            '\'' => {
-                in_single = true;
-                current.push(ch);
-                i += 1;
-            }
-            '"' => {
-                in_double = true;
-                current.push(ch);
-                i += 1;
-            }
-            '(' => {
-                paren_depth += 1;
-                current.push(ch);
-                i += 1;
-            }
-            ')' => {
-                paren_depth = paren_depth.saturating_sub(1);
-                current.push(ch);
-                i += 1;
-            }
-            '{' => {
-                brace_depth += 1;
-                current.push(ch);
-                i += 1;
-            }
-            '}' => {
-                brace_depth = brace_depth.saturating_sub(1);
-                current.push(ch);
-                i += 1;
-            }
+            '(' => paren_depth += 1,
+            ')' => paren_depth = paren_depth.saturating_sub(1),
+            '{' => brace_depth += 1,
+            '}' => brace_depth = brace_depth.saturating_sub(1),
             '|' if paren_depth == 0 && brace_depth == 0 => {
                 if chars.get(i + 1) == Some(&'|') {
                     current.push('|');
@@ -193,19 +66,208 @@ pub(crate) fn split_powershell_pipeline_segments(stmt: &str) -> Vec<String> {
                     flush_non_empty(&mut segments, &mut current);
                     i += 1;
                 }
+                continue;
             }
-            _ => {
-                current.push(ch);
-                i += 1;
-            }
+            _ => {}
         }
+        current.push(ch);
+        i += 1;
     }
 
     flush_non_empty(&mut segments, &mut current);
     segments
 }
 
+const MAX_LITERAL_GROUP_EXPAND_DEPTH: usize = 4;
+
+/// 尝试将词元位置的 `@(...)` / `$(...)` / `(...)` 简单字面量列表（如 `@('C:\')`、`("Remove-Item")`、`@('./a','C:\')`）
+/// 扁平展开为词元切片；若内部含复合分隔符或多词命令则返回 `None`，保留原词元。
+fn try_expand_ps_literal_group(
+    chars: &[char],
+    start: usize,
+    expand_depth: usize,
+) -> Option<(usize, Vec<String>)> {
+    if expand_depth >= MAX_LITERAL_GROUP_EXPAND_DEPTH {
+        return None;
+    }
+    let body_start = if chars[start] == '(' {
+        start + 1
+    } else if matches!(chars[start], '@' | '$') && chars.get(start + 1) == Some(&'(') {
+        start + 2
+    } else {
+        return None;
+    };
+    let (next_i, inner, closed) = consume_ps_delimited(chars, body_start, '(', ')', 0, None);
+    if !closed || inner.trim().is_empty() {
+        return None;
+    }
+    // 按顶层逗号拆分并确认无未加引号的复合操作符
+    let parts = split_ps_top_level_commas(&inner)?;
+    let mut expanded = Vec::with_capacity(parts.len());
+    for part in parts {
+        let sub_tokens = tokenize_powershell_command_inner(part.trim(), expand_depth + 1);
+        if sub_tokens.len() != 1 {
+            return None;
+        }
+        expanded.push(sub_tokens.into_iter().next()?);
+    }
+    Some((next_i, expanded))
+}
+
+fn split_ps_top_level_commas(inner: &str) -> Option<Vec<String>> {
+    let chars: Vec<char> = inner.chars().collect();
+    let mut i = 0usize;
+    let mut in_single = false;
+    let mut in_double = false;
+    let mut depth = 0usize;
+    let mut current = String::new();
+    let mut parts = Vec::new();
+
+    while i < chars.len() {
+        let ch = chars[i];
+        if in_single {
+            current.push(ch);
+            if is_ps_single_quote(ch) {
+                if chars.get(i + 1).is_some_and(|&n| is_ps_single_quote(n)) {
+                    current.push(chars[i + 1]);
+                    i += 2;
+                    continue;
+                }
+                in_single = false;
+            }
+            i += 1;
+            continue;
+        }
+        if in_double {
+            if ch == '`' && i + 1 < chars.len() {
+                current.push(ch);
+                current.push(chars[i + 1]);
+                i += 2;
+                continue;
+            }
+            if ch == '$' && chars.get(i + 1) == Some(&'(') {
+                return None;
+            }
+            current.push(ch);
+            if is_ps_double_quote(ch) {
+                if chars.get(i + 1).is_some_and(|&n| is_ps_double_quote(n)) {
+                    current.push(chars[i + 1]);
+                    i += 2;
+                    continue;
+                }
+                in_double = false;
+            }
+            i += 1;
+            continue;
+        }
+        if is_ps_single_quote(ch) {
+            in_single = true;
+            current.push(ch);
+            i += 1;
+            continue;
+        }
+        if is_ps_double_quote(ch) {
+            in_double = true;
+            current.push(ch);
+            i += 1;
+            continue;
+        }
+        if matches!(ch, ';' | '|' | '&' | '\n' | '\r') {
+            return None;
+        }
+        if matches!(ch, '(' | '{') {
+            depth += 1;
+        } else if matches!(ch, ')' | '}') {
+            depth = depth.saturating_sub(1);
+        } else if ch == ',' && depth == 0 {
+            let trimmed = current.trim();
+            if trimmed.is_empty() {
+                return None;
+            }
+            parts.push(trimmed.to_owned());
+            current.clear();
+            i += 1;
+            continue;
+        }
+        current.push(ch);
+        i += 1;
+    }
+
+    let trimmed = current.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    parts.push(trimmed.to_owned());
+    Some(parts)
+}
+
+fn step_ps_token_in_quote(
+    chars: &[char],
+    i: usize,
+    in_single: &mut bool,
+    in_double: &mut bool,
+    current: &mut String,
+) -> Option<usize> {
+    let ch = chars[i];
+    if *in_single {
+        if is_ps_single_quote(ch) {
+            if chars.get(i + 1).is_some_and(|&n| is_ps_single_quote(n)) {
+                current.push('\'');
+                return Some(i + 2);
+            }
+            *in_single = false;
+        } else {
+            current.push(ch);
+        }
+        return Some(i + 1);
+    }
+    if *in_double {
+        if ch == '`' && i + 1 < chars.len() {
+            let (next_i, decoded) = decode_ps_double_quote_escape(chars, i);
+            if let Some(c) = decoded {
+                current.push(c);
+            }
+            return Some(next_i);
+        }
+        if is_ps_double_quote(ch) {
+            if chars.get(i + 1).is_some_and(|&n| is_ps_double_quote(n)) {
+                current.push('"');
+                return Some(i + 2);
+            }
+            *in_double = false;
+        } else {
+            current.push(ch);
+        }
+        return Some(i + 1);
+    }
+    None
+}
+
 pub(crate) fn tokenize_powershell_command(raw: &str) -> Vec<String> {
+    tokenize_powershell_command_inner(raw, 0)
+}
+
+fn at_ps_cmd_head(tokens: &[String]) -> bool {
+    let mut idx = 0usize;
+    while idx < tokens.len() {
+        let tok = tokens[idx].as_str();
+        if matches!(tok, "!" | "&" | ".") {
+            idx += 1;
+            continue;
+        }
+        if tok.starts_with('$')
+            && tok.len() > 1
+            && tokens.get(idx + 1).is_some_and(|next| next == "=")
+        {
+            idx += 2;
+            continue;
+        }
+        return false;
+    }
+    true
+}
+
+fn tokenize_powershell_command_inner(raw: &str, expand_depth: usize) -> Vec<String> {
     let chars: Vec<char> = raw.chars().collect();
     let len = chars.len();
     let mut i = 0usize;
@@ -216,41 +278,14 @@ pub(crate) fn tokenize_powershell_command(raw: &str) -> Vec<String> {
     let mut in_double = false;
 
     while i < len {
-        let ch = chars[i];
-        if in_single {
-            if ch == '\'' {
-                if chars.get(i + 1) == Some(&'\'') {
-                    current.push('\'');
-                    i += 2;
-                    continue;
-                }
-                in_single = false;
-            } else {
-                current.push(ch);
-            }
-            i += 1;
-            continue;
-        }
-        if in_double {
-            if ch == '`' && i + 1 < len {
-                current.push(chars[i + 1]);
-                i += 2;
-                continue;
-            }
-            if ch == '"' {
-                if chars.get(i + 1) == Some(&'"') {
-                    current.push('"');
-                    i += 2;
-                    continue;
-                }
-                in_double = false;
-            } else {
-                current.push(ch);
-            }
-            i += 1;
+        if let Some(next_i) =
+            step_ps_token_in_quote(&chars, i, &mut in_single, &mut in_double, &mut current)
+        {
+            i = next_i;
             continue;
         }
 
+        let ch = chars[i];
         if ch.is_whitespace() {
             if has_token {
                 tokens.push(std::mem::take(&mut current));
@@ -276,27 +311,59 @@ pub(crate) fn tokenize_powershell_command(raw: &str) -> Vec<String> {
             i = skip_ps_line_comment(&chars, i);
             continue;
         }
-        if let Some((quote, body_start)) = try_start_here_string(&chars, i) {
-            let (next_i, body) = consume_here_string(&chars, body_start, quote, None, None);
+        if let Some((is_double, body_start)) = try_start_here_string(&chars, i) {
+            let (next_i, body) = consume_here_string(&chars, body_start, is_double, None, None);
             has_token = true;
             current.push_str(&body);
             i = next_i;
             continue;
         }
 
-        if ch == '&' && !has_token && chars.get(i + 1) != Some(&'>') {
-            tokens.push("&".to_owned());
+        // 独立拆分紧贴前导调用符 `&`、点源符 `.`（后跟引号或分组）与简单字面量列表 `@(...)`/`(...)`
+        if !has_token {
+            if ch == '&' && chars.get(i + 1) != Some(&'>') {
+                tokens.push("&".to_owned());
+                i += 1;
+                continue;
+            }
+            if ch == '.'
+                && at_ps_cmd_head(&tokens)
+                && chars.get(i + 1).is_some_and(|&n| {
+                    is_ps_single_quote(n) || is_ps_double_quote(n) || matches!(n, '(' | '{')
+                })
+            {
+                tokens.push(".".to_owned());
+                i += 1;
+                continue;
+            }
+            if let Some((next_i, expanded)) = try_expand_ps_literal_group(&chars, i, expand_depth) {
+                tokens.extend(expanded);
+                i = next_i;
+                continue;
+            }
+        }
+
+        // 支持无空格变量赋值前缀 `$null=Remove-Item ...`
+        if ch == '='
+            && tokens.is_empty()
+            && current.starts_with('$')
+            && current.len() > 1
+            && chars.get(i + 1) != Some(&'=')
+        {
+            tokens.push(std::mem::take(&mut current));
+            tokens.push("=".to_owned());
+            has_token = false;
             i += 1;
             continue;
         }
 
         has_token = true;
-        if ch == '\'' {
+        if is_ps_single_quote(ch) {
             in_single = true;
             i += 1;
             continue;
         }
-        if ch == '"' {
+        if is_ps_double_quote(ch) {
             in_double = true;
             i += 1;
             continue;
@@ -333,10 +400,9 @@ fn strip_ps_leading_call_prefix(mut s: &str) -> &str {
     loop {
         let trimmed = s.trim_start();
         if let Some(rest) = trimmed.strip_prefix('!')
-            && rest
-                .chars()
-                .next()
-                .is_some_and(|c| c.is_whitespace() || matches!(c, '(' | '{' | '&' | '.'))
+            && rest.chars().next().is_some_and(|c| {
+                c.is_whitespace() || matches!(c, '(' | '{' | '&' | '.' | '$' | '@')
+            })
         {
             s = rest;
             continue;
@@ -345,7 +411,7 @@ fn strip_ps_leading_call_prefix(mut s: &str) -> &str {
             && rest
                 .chars()
                 .next()
-                .is_some_and(|c| c.is_whitespace() || matches!(c, '(' | '{'))
+                .is_some_and(|c| c.is_whitespace() || matches!(c, '(' | '{' | '$' | '@'))
         {
             s = rest;
             continue;
@@ -354,7 +420,7 @@ fn strip_ps_leading_call_prefix(mut s: &str) -> &str {
             && rest
                 .chars()
                 .next()
-                .is_some_and(|c| c.is_whitespace() || matches!(c, '(' | '{'))
+                .is_some_and(|c| c.is_whitespace() || matches!(c, '(' | '{' | '$' | '@'))
         {
             s = rest;
             continue;
@@ -363,29 +429,50 @@ fn strip_ps_leading_call_prefix(mut s: &str) -> &str {
     }
 }
 
-/// 按 PowerShell 真实语法解包外层命令组 `(...)` 或脚本块 `{ ... }`（兼容前导 `&`、`.`、`!` 及尾部重定向）。
-pub(crate) fn unwrap_powershell_outer_group(s: &str) -> Option<(&str, &str)> {
+fn parse_ps_leading_group(s: &str) -> Option<(&str, &str)> {
     let trimmed = strip_ps_leading_call_prefix(s).trim_end();
     if trimmed.len() < 2 {
         return None;
     }
-    let (open, close) = match trimmed.as_bytes()[0] {
-        b'(' => ('(', ')'),
-        b'{' => ('{', '}'),
-        _ => return None,
+    let bytes = trimmed.as_bytes();
+    let (body_offset, open, close) = if bytes[0] == b'(' {
+        (1usize, '(', ')')
+    } else if bytes[0] == b'{' {
+        (1usize, '{', '}')
+    } else if bytes.len() >= 3 && matches!(bytes[0], b'$' | b'@') && bytes[1] == b'(' {
+        (2usize, '(', ')')
+    } else {
+        return None;
     };
 
     let chars: Vec<(usize, char)> = trimmed.char_indices().collect();
     let plain: Vec<char> = chars.iter().map(|(_, c)| *c).collect();
-    let (next_idx, _, closed) = consume_ps_delimited(&plain, 1, open, close, 0, None);
+    let (next_idx, _, closed) = consume_ps_delimited(&plain, body_offset, open, close, 0, None);
     if !closed || next_idx == 0 {
         return None;
     }
     let close_byte = chars[next_idx - 1].0;
-    let inner = trimmed[1..close_byte].trim();
+    let inner = trimmed[body_offset..close_byte].trim();
     let trailing = trimmed[close_byte + close.len_utf8()..].trim();
+    Some((inner, trailing))
+}
+
+/// 按 PowerShell 真实语法解包外层命令组 `(...)`/`$(...)`/`@(...)` 或脚本块 `{ ... }`（兼容前导 `&`/`.`/`!` 及尾部重定向）。
+pub(crate) fn unwrap_powershell_outer_group(s: &str) -> Option<(&str, &str)> {
+    let (inner, trailing) = parse_ps_leading_group(s)?;
     if trailing.is_empty() || is_only_shell_redirections_for(trailing, ShellSyntax::PowerShell) {
         Some((inner, trailing))
+    } else {
+        None
+    }
+}
+
+/// 当语句段前导为 PowerShell 分组/脚本块但尾部含非重定向后缀（如 `(Remove-Item ...).ToString()`）时，
+/// 单独提取一次前导分组内部脚本，供上层在不重复入队的前提下递归扫描。
+pub(crate) fn extract_ps_leading_group_if_unwrapped(s: &str) -> Option<&str> {
+    let (inner, trailing) = parse_ps_leading_group(s)?;
+    if !trailing.is_empty() && !is_only_shell_redirections_for(trailing, ShellSyntax::PowerShell) {
+        Some(inner)
     } else {
         None
     }

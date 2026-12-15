@@ -23,12 +23,13 @@ use baseline::{
     detect_raw_device_redirection, is_remote_downloader, is_script_interpreter, is_stream_decoder,
 };
 use lexer::{
-    push_unique_issue, split_pipeline_segments_for, split_statements_and_extract_subs_for,
-    tokenize_simple_command_for,
+    extract_ps_leading_group_if_unwrapped, push_unique_issue, split_pipeline_segments_for,
+    split_statements_and_extract_subs_for, tokenize_simple_command_for,
 };
 use powershell_baseline::detect_scriptblock_remote_execution;
 use unwrap::{
-    extract_effective_command_for, extract_shell_inline_script, unwrap_outer_command_group_for,
+    extract_effective_command_for, extract_shell_inline_script, normalize_program_name_for,
+    strip_matching_outer_quotes, unwrap_outer_command_group_for,
 };
 
 const MAX_RECURSION_DEPTH: usize = 16;
@@ -100,12 +101,27 @@ impl InternalCommandReport {
 }
 
 /// 执行高危基线与有效可执行命令统一校验（按真实 `ShellSyntax` 驱动词法切分，覆盖 7 类基线与跨壳嵌套子脚本）。
+///
+/// 深度超限（`RecursionLimitExceeded`）按 fail-closed 原则直接命中高危基线，防止深层嵌套括号绕过分析。
 #[must_use]
 pub fn inspect_command_high_risk_baseline(
     raw_command: &str,
     syntax: ShellSyntax,
 ) -> HighRiskBaselineReport {
-    let internal = analyze_internal(raw_command, syntax);
+    let mut internal = analyze_internal(raw_command, syntax);
+    if internal
+        .parse_issues
+        .contains(&LexParseIssue::RecursionLimitExceeded)
+    {
+        push_unique_high_risk(
+            &mut internal.high_risk_matches,
+            HighRiskMatch {
+                category: HighRiskCategory::EncodedScriptExecution,
+                snippet: raw_command.trim().to_owned(),
+                reason: "命令嵌套深度超过安全分析上限，拒绝执行以防止基线绕过".to_owned(),
+            },
+        );
+    }
     HighRiskBaselineReport {
         high_risk_matches: internal.high_risk_matches,
         has_executable_command: !internal.simple_commands.is_empty(),
@@ -125,6 +141,36 @@ fn push_unique_high_risk(matches: &mut Vec<HighRiskMatch>, hit: HighRiskMatch) {
     {
         matches.push(hit);
     }
+}
+
+fn push_unique_nested_script(
+    nested: &mut Vec<(String, ShellSyntax)>,
+    script: String,
+    syntax: ShellSyntax,
+) {
+    let trimmed = script.trim();
+    if trimmed.is_empty() {
+        return;
+    }
+    let key = trimmed.to_owned();
+    if !nested.iter().any(|(s, syn)| s == &key && *syn == syntax) {
+        nested.push((key, syntax));
+    }
+}
+
+/// 当双引号包裹的程序名含 PowerShell 控制字符转义（如 `"c`u`r`l"` 将 `` `r `` 解码为 `\r`）时，
+/// 额外按字面去反引号形式还原保守程序名，防止双引号内反引号混淆逃逸管道/单命令基线。
+fn fallback_ps_literal_program(seg_trimmed: &str, prog: &str) -> Option<String> {
+    if !prog.chars().any(char::is_control) || !seg_trimmed.contains('`') {
+        return None;
+    }
+    let rest = seg_trimmed
+        .trim_start()
+        .trim_start_matches(['&', '.'])
+        .trim_start();
+    let first_raw = rest.split_whitespace().next()?;
+    let stripped = strip_matching_outer_quotes(first_raw).replace('`', "");
+    (!stripped.is_empty()).then(|| normalize_program_name_for(&stripped, ShellSyntax::PowerShell))
 }
 
 fn analyze_recursive(
@@ -150,8 +196,10 @@ fn analyze_recursive(
         push_unique_issue(&mut out.parse_issues, issue);
     }
 
-    let mut nested_scripts: Vec<(String, ShellSyntax)> =
-        split.subcommands.into_iter().map(|s| (s, syntax)).collect();
+    let mut nested_scripts: Vec<(String, ShellSyntax)> = Vec::new();
+    for sub in split.subcommands {
+        push_unique_nested_script(&mut nested_scripts, sub, syntax);
+    }
 
     for stmt_raw in split.statements {
         let trimmed = stmt_raw.trim();
@@ -235,18 +283,34 @@ fn analyze_recursive(
                 continue;
             }
 
+            if syntax == ShellSyntax::PowerShell
+                && let Some(inner) = extract_ps_leading_group_if_unwrapped(seg_trimmed)
+            {
+                push_unique_nested_script(&mut nested_scripts, inner.to_owned(), syntax);
+            }
+
             let tokens = tokenize_simple_command_for(seg_trimmed, syntax);
             let normalized_program = {
                 let effective = extract_effective_command_for(&tokens, syntax);
-                nested_scripts.extend(effective.extra_scripts.into_iter().map(|s| (s, syntax)));
+                for extra in effective.extra_scripts {
+                    push_unique_nested_script(&mut nested_scripts, extra, syntax);
+                }
 
-                if let Some(prog) = effective.program.as_deref()
+                let resolved_prog = effective.program.map(|p| {
+                    if syntax == ShellSyntax::PowerShell {
+                        fallback_ps_literal_program(seg_trimmed, &p).unwrap_or(p)
+                    } else {
+                        p
+                    }
+                });
+
+                if let Some(prog) = resolved_prog.as_deref()
                     && let Some((inline_script, sub_syntax)) =
                         extract_shell_inline_script(prog, effective.args, syntax)
                 {
-                    nested_scripts.push((inline_script, sub_syntax));
+                    push_unique_nested_script(&mut nested_scripts, inline_script, sub_syntax);
                 }
-                effective.program
+                resolved_prog
             };
 
             let simple = ParsedSimpleCommand {

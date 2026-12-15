@@ -1,5 +1,9 @@
 //! 磁盘格式化、分区与裸设备直接写入高危基线检测。
 
+use crate::lexer::{
+    consume_here_string, is_posix_line_comment_start, is_ps_double_quote, is_ps_line_comment_start,
+    is_ps_single_quote, skip_ps_block_comment, skip_ps_line_comment, try_start_here_string,
+};
 use crate::{HighRiskCategory, HighRiskMatch, ShellSyntax};
 
 use super::delete::fold_segments;
@@ -106,6 +110,20 @@ fn is_dd_raw_device_output(arg: &str) -> bool {
     false
 }
 
+fn strip_redirection_target_quotes(chars: &[char], is_ps: bool) -> String {
+    chars
+        .iter()
+        .copied()
+        .filter(|&c| {
+            if is_ps {
+                !is_ps_single_quote(c) && !is_ps_double_quote(c) && c != '`'
+            } else {
+                c != '\'' && c != '"'
+            }
+        })
+        .collect()
+}
+
 pub(crate) fn detect_raw_device_redirection(raw: &str, syntax: ShellSyntax) -> Option<String> {
     let chars: Vec<char> = raw.chars().collect();
     let len = chars.len();
@@ -117,8 +135,8 @@ pub(crate) fn detect_raw_device_redirection(raw: &str, syntax: ShellSyntax) -> O
     while i < len {
         let ch = chars[i];
         if in_single {
-            if ch == '\'' {
-                if is_ps && chars.get(i + 1) == Some(&'\'') {
+            if (is_ps && is_ps_single_quote(ch)) || (!is_ps && ch == '\'') {
+                if is_ps && chars.get(i + 1).is_some_and(|&n| is_ps_single_quote(n)) {
                     i += 2;
                     continue;
                 }
@@ -133,8 +151,8 @@ pub(crate) fn detect_raw_device_redirection(raw: &str, syntax: ShellSyntax) -> O
                     i += 2;
                     continue;
                 }
-                if ch == '"' {
-                    if chars.get(i + 1) == Some(&'"') {
+                if is_ps_double_quote(ch) {
+                    if chars.get(i + 1).is_some_and(|&n| is_ps_double_quote(n)) {
                         i += 2;
                         continue;
                     }
@@ -152,19 +170,56 @@ pub(crate) fn detect_raw_device_redirection(raw: &str, syntax: ShellSyntax) -> O
             i += 1;
             continue;
         }
-        if is_ps && ch == '`' && i + 1 < len {
-            i += 2;
-            continue;
-        }
-        if ch == '\'' {
-            in_single = true;
-            i += 1;
-            continue;
-        }
-        if ch == '"' {
-            in_double = true;
-            i += 1;
-            continue;
+        if is_ps {
+            if ch == '<' && chars.get(i + 1) == Some(&'#') {
+                let (next_i, _) = skip_ps_block_comment(&chars, i);
+                i = next_i;
+                continue;
+            }
+            if is_ps_line_comment_start(&chars, i) {
+                i = skip_ps_line_comment(&chars, i);
+                continue;
+            }
+            if let Some((is_double, body_start)) = try_start_here_string(&chars, i) {
+                let (next_i, _) = consume_here_string(&chars, body_start, is_double, None, None);
+                i = next_i;
+                continue;
+            }
+            if ch == '`' && i + 1 < len {
+                i += 2;
+                continue;
+            }
+            if is_ps_single_quote(ch) {
+                in_single = true;
+                i += 1;
+                continue;
+            }
+            if is_ps_double_quote(ch) {
+                in_double = true;
+                i += 1;
+                continue;
+            }
+        } else {
+            if is_posix_line_comment_start(&chars, i) {
+                while i < len && !matches!(chars[i], '\n' | '\r') {
+                    i += 1;
+                }
+                continue;
+            }
+            if ch == '\\' && i + 1 < len {
+                i += 2;
+                continue;
+            }
+            if ch == '\'' {
+                in_single = true;
+                i += 1;
+                continue;
+            }
+            if ch == '"' {
+                in_double = true;
+                i += 1;
+                continue;
+            }
         }
         if ch == '>' {
             i += 1;
@@ -183,11 +238,7 @@ pub(crate) fn detect_raw_device_redirection(raw: &str, syntax: ShellSyntax) -> O
                 i += 1;
             }
             if start < i {
-                let target: String = chars[start..i]
-                    .iter()
-                    .copied()
-                    .filter(|c| *c != '\'' && *c != '"' && (!is_ps || *c != '`'))
-                    .collect();
+                let target = strip_redirection_target_quotes(&chars[start..i], is_ps);
                 if is_raw_device_path(&target) {
                     return Some(target);
                 }

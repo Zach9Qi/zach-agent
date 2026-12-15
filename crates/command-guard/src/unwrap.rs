@@ -3,7 +3,8 @@
 use crate::ShellSyntax;
 use crate::lexer::{
     RedirectionTokenKind, classify_redirection_token, is_only_shell_redirections,
-    strip_leading_bangs, unwrap_powershell_outer_group,
+    is_posix_line_comment_start, is_ps_double_quote, is_ps_single_quote, strip_leading_bangs,
+    unwrap_powershell_outer_group,
 };
 use crate::powershell_baseline::{extract_iex_inline_script, normalize_dash_flag};
 
@@ -35,6 +36,7 @@ pub(crate) fn unwrap_outer_command_group(s: &str) -> Option<(&str, &str)> {
     };
 
     let chars: Vec<(usize, char)> = trimmed.char_indices().collect();
+    let plain: Vec<char> = chars.iter().map(|(_, c)| *c).collect();
     let mut i = 1usize;
     let mut depth = 1usize;
     let mut in_single = false;
@@ -70,6 +72,12 @@ pub(crate) fn unwrap_outer_command_group(s: &str) -> Option<(&str, &str)> {
                 in_backtick = false;
             }
             i += 1;
+            continue;
+        }
+        if is_posix_line_comment_start(&plain, i) {
+            while i < plain.len() && !matches!(plain[i], '\n' | '\r') {
+                i += 1;
+            }
             continue;
         }
         if ch == '$' && i + 1 < chars.len() && chars[i + 1].1 == '\'' {
@@ -168,16 +176,21 @@ fn is_windows_backslash_command_path(token: &str) -> bool {
         .any(|ext| lower.ends_with(ext))
 }
 
-/// 归一化可执行程序名：
-/// - 含 Unix `/` 的路径先按 `/` 取末段，再无条件剥离壳层反斜杠与 PowerShell 反引号转义（阻止 `/bin/r\m`、`c`u`rl` 绕过）；
-/// - 明确 Windows 反斜杠路径形态按 `\` 取末段并剥离 PowerShell 反引号转义；
-/// - 其余命令词元无条件剥离反斜杠与反引号转义（阻止 `r\m`、`p\ython3`、`i`e`x` 绕过）；
+/// 按目标 `ShellSyntax` 归一化可执行程序名：
+/// - PowerShell 下反斜杠 `\` 永不为转义符（支持 `Microsoft.PowerShell.Management\Remove-Item`、`Storage\Format-Volume` 模块限定名与 Windows 路径），一律按 `\` 或 `/` 取末段再剥离反引号；
+/// - POSIX 下保留路径末段抽取与反斜杠去混淆（阻止 `/bin/r\m`、`r\m` 绕过）；
 /// - 统一剥离 `.exe`/`.cmd`/`.bat`/`.com` 后缀并转 ASCII 小写。
-pub(crate) fn normalize_program_name(token: &str) -> String {
+pub(crate) fn normalize_program_name_for(token: &str, syntax: ShellSyntax) -> String {
     let raw_name = if token.contains('/') {
         let tail = token.rsplit('/').next().unwrap_or(token);
-        tail.replace(['\\', '`'], "")
-    } else if is_windows_backslash_command_path(token) {
+        if syntax == ShellSyntax::PowerShell {
+            tail.rsplit('\\').next().unwrap_or(tail).replace('`', "")
+        } else {
+            tail.replace(['\\', '`'], "")
+        }
+    } else if (syntax == ShellSyntax::PowerShell && token.contains('\\'))
+        || is_windows_backslash_command_path(token)
+    {
         token.rsplit('\\').next().unwrap_or(token).replace('`', "")
     } else {
         token.replace(['\\', '`'], "")
@@ -212,14 +225,17 @@ pub(crate) fn unescape_posix_shell_chars(s: &str) -> String {
     out
 }
 
-/// 剥离首尾空白及最外层成对单引号或双引号（用于 PowerShell 冒号绑定参数值剥离）。
+/// 剥离首尾空白及最外层成对单引号或双引号（含 PowerShell Unicode 智能引号族）。
 pub(crate) fn strip_matching_outer_quotes(s: &str) -> &str {
     let trimmed = s.trim();
-    if trimmed.len() >= 2
-        && ((trimmed.starts_with('"') && trimmed.ends_with('"'))
-            || (trimmed.starts_with('\'') && trimmed.ends_with('\'')))
+    let mut chars = trimmed.chars();
+    let (Some(first), Some(last)) = (chars.next(), chars.next_back()) else {
+        return trimmed;
+    };
+    if (is_ps_double_quote(first) && is_ps_double_quote(last))
+        || (is_ps_single_quote(first) && is_ps_single_quote(last))
     {
-        &trimmed[1..trimmed.len() - 1]
+        &trimmed[first.len_utf8()..trimmed.len() - last.len_utf8()]
     } else {
         trimmed
     }
@@ -323,11 +339,19 @@ pub(crate) fn extract_effective_command_for(
 
     while idx < tokens.len() {
         let tok = &tokens[idx];
-        if syntax == ShellSyntax::PowerShell
-            && (tok == "&" || (tok == "." && idx + 1 < tokens.len()))
-        {
-            idx += 1;
-            continue;
+        if syntax == ShellSyntax::PowerShell {
+            if tok == "&" || (tok == "." && idx + 1 < tokens.len()) {
+                idx += 1;
+                continue;
+            }
+            if tok.starts_with('$')
+                && tok.len() > 1
+                && tokens.get(idx + 1).is_some_and(|next| next == "=")
+                && idx + 2 < tokens.len()
+            {
+                idx += 2;
+                continue;
+            }
         }
         // 剥离前导 POSIX 逻辑取反符 `!`（如 `! rm -rf /`、`! curl ... | sh`）与环境变量赋值
         if tok == "!" || is_env_assignment(tok) {
@@ -346,7 +370,7 @@ pub(crate) fn extract_effective_command_for(
             }
             RedirectionTokenKind::NotRedirection => {}
         }
-        let prog = normalize_program_name(tok);
+        let prog = normalize_program_name_for(tok, syntax);
         match prog.as_str() {
             "env" => skip_env_wrapper(tokens, &mut idx, &mut extra_scripts),
             "command" | "builtin" | "nohup" | "time" => skip_wrapper_flags(tokens, &mut idx, &[]),
