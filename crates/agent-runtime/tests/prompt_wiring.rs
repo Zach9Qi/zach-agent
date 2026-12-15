@@ -847,6 +847,7 @@ async fn prompt_cache_invariants_runtime_context_delta_extended_ttl_and_forked_c
         anthropic_sse_text("turn2-reply"),
         anthropic_sse_text("turn3-reply"),
         anthropic_sse_text("## 当前目标与约束\nForked 缓存复用摘要"),
+        anthropic_sse_text("turn4-after-compact"),
     ])
     .await;
 
@@ -961,14 +962,39 @@ async fn prompt_cache_invariants_runtime_context_delta_extended_ttl_and_forked_c
         })
         .await
         .expect("手动压缩失败");
-    assert!(compact_res.compaction.is_some());
+    let compact_rec = compact_res.compaction.expect("手动压缩应产出检查点");
+    assert!(
+        compact_rec.first_kept_seq > 0,
+        "压缩检查点应推进并折叠走首轮消息，实际 first_kept_seq={}",
+        compact_rec.first_kept_seq
+    );
+
+    // Turn 4: 压缩折叠走首轮 Date 后，下一轮应基于活跃窗口重注缺失的 Date，且 SystemPrompt 保持字节一致。
+    let (sink4, cap4) = capture_channel(Some(Arc::clone(&runtime)));
+    runtime
+        .send_message(
+            SendMessageInput {
+                session_id: Some(ack1.session_id.clone()),
+                content: "第四轮压缩后提问".into(),
+                ..Default::default()
+            },
+            sink4,
+        )
+        .await
+        .expect("第 4 轮发送失败");
+    let _ = cap4.wait_finished().await;
 
     let reqs = recorded.lock().unwrap();
-    assert_eq!(reqs.len(), 4, "3 轮主对话 + 1 次 Forked 压缩共 4 次请求");
+    assert_eq!(
+        reqs.len(),
+        5,
+        "3 轮主对话 + 1 次 Forked 压缩 + 1 轮压缩后对话共 5 次请求"
+    );
     let b0: Value = serde_json::from_str(&reqs[0].body).unwrap();
     let b1: Value = serde_json::from_str(&reqs[1].body).unwrap();
     let b2: Value = serde_json::from_str(&reqs[2].body).unwrap();
     let b3: Value = serde_json::from_str(&reqs[3].body).unwrap();
+    let b4: Value = serde_json::from_str(&reqs[4].body).unwrap();
 
     // 默认 TTL（5m）不带 ttl 字段，延长 TTL（1h）在顶层与 system 块均带 ttl="1h"。
     assert_eq!(b0["cache_control"], json!({ "type": "ephemeral" }));
@@ -1025,5 +1051,17 @@ async fn prompt_cache_invariants_runtime_context_delta_extended_ttl_and_forked_c
             .unwrap()
             .to_string()
             .contains("聚焦缓存一致性")
+    );
+
+    // 压缩后第 4 轮：SystemPrompt 字节一致，且末尾用户消息因活跃历史不含 Date 而重新注入 Date。
+    assert_eq!(b4["system"], b2["system"]);
+    let turn4_last_user = b4["messages"]
+        .as_array()
+        .and_then(|msgs| msgs.last())
+        .expect("第 4 轮末尾应为用户消息")
+        .to_string();
+    assert!(
+        turn4_last_user.contains("<runtime_context>") && turn4_last_user.contains("Date:"),
+        "压缩折叠首轮后，第 4 轮应基于活跃窗口重注含 Date 的 RuntimeContext：{turn4_last_user}"
     );
 }

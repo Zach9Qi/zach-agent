@@ -10,8 +10,8 @@ use agent_core::{
     ActiveSkillReinjection, CancelToken, CompactionDetails, CompactionRecord, CompactionRequest,
     CompactionTriggerKind, ContentBlock, ContextBudgetConfig, CoreError, Message, ModelProvider,
     ModelRequest, ModelResponse, ModelStreamEvent, PromptCachePolicy, ResponseAccumulator, Role,
-    StoredMessage, SystemPrompt, ToolResultContent, compute_input_budget, effective_output_tokens,
-    now_unix_ms,
+    StopReason, StoredMessage, SystemPrompt, ToolResultContent, compute_input_budget,
+    effective_output_tokens, now_unix_ms,
 };
 
 use crate::config::{
@@ -372,7 +372,10 @@ async fn try_forked_summary_call(
                 .content
                 .iter()
                 .any(|block| matches!(block, ContentBlock::ToolUse { .. }));
-            if !text.trim().is_empty() && !has_tool_use {
+            if !text.trim().is_empty()
+                && !has_tool_use
+                && resp.stop_reason != StopReason::ContextWindowExceeded
+            {
                 Ok(Some((resp, text)))
             } else {
                 Ok(None)

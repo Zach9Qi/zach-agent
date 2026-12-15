@@ -2595,3 +2595,247 @@ fn layer2_forked_compaction_falls_back_to_disabled_cache_transcript_on_tool_use_
         "transcript 兜底格式化时跳过 RuntimeContext 块"
     );
 }
+
+#[test]
+fn layer2_forked_compaction_fallback_covers_over_budget_empty_text_error_and_stream_overflow() {
+    use std::collections::VecDeque;
+    use std::sync::Mutex;
+
+    type ScriptedStep = Result<Vec<Result<ModelStreamEvent, CoreError>>, CoreError>;
+    struct ScriptedFallbackProvider {
+        replies: Mutex<VecDeque<ScriptedStep>>,
+        calls: Mutex<Vec<ModelRequest>>,
+    }
+    impl ModelProvider for ScriptedFallbackProvider {
+        fn id(&self) -> &str {
+            "scripted-fallback"
+        }
+        fn protocol(&self) -> ProtocolKind {
+            ProtocolKind::AnthropicMessages
+        }
+        fn stream(
+            &self,
+            request: ModelRequest,
+            _cancel: CancelToken,
+        ) -> BoxFuture<'_, Result<ModelStream, CoreError>> {
+            self.calls.lock().unwrap().push(request);
+            let step = self
+                .replies
+                .lock()
+                .unwrap()
+                .pop_front()
+                .expect("测试预置响应不足");
+            Box::pin(async move {
+                let events = step?;
+                Ok(Box::pin(VecStream(events.into())) as ModelStream)
+            })
+        }
+    }
+
+    let ok_text_events = |text: &str, stop_reason: StopReason| -> ScriptedStep {
+        Ok(vec![
+            Ok(ModelStreamEvent::MessageStart {
+                response_id: Some("resp".into()),
+                model: Some("claude-sonnet-4-6".into()),
+                usage: None,
+            }),
+            Ok(ModelStreamEvent::BlockStart {
+                index: 0,
+                kind: StreamBlockKind::Text,
+            }),
+            Ok(ModelStreamEvent::BlockDelta {
+                index: 0,
+                delta: StreamBlockDelta::Text(text.into()),
+            }),
+            Ok(ModelStreamEvent::BlockStop { index: 0 }),
+            Ok(ModelStreamEvent::MessageDelta {
+                stop_reason: Some(stop_reason),
+                usage: None,
+            }),
+            Ok(ModelStreamEvent::MessageStop),
+        ])
+    };
+    let thinking_blank_events = || -> ScriptedStep {
+        Ok(vec![
+            Ok(ModelStreamEvent::MessageStart {
+                response_id: Some("blank".into()),
+                model: Some("claude-sonnet-4-6".into()),
+                usage: None,
+            }),
+            Ok(ModelStreamEvent::BlockStart {
+                index: 0,
+                kind: StreamBlockKind::Thinking,
+            }),
+            Ok(ModelStreamEvent::BlockDelta {
+                index: 0,
+                delta: StreamBlockDelta::Thinking("internal thought".into()),
+            }),
+            Ok(ModelStreamEvent::BlockStop { index: 0 }),
+            Ok(ModelStreamEvent::BlockStart {
+                index: 1,
+                kind: StreamBlockKind::Text,
+            }),
+            Ok(ModelStreamEvent::BlockDelta {
+                index: 1,
+                delta: StreamBlockDelta::Text("  \n\t ".into()),
+            }),
+            Ok(ModelStreamEvent::BlockStop { index: 1 }),
+            Ok(ModelStreamEvent::MessageDelta {
+                stop_reason: Some(StopReason::EndTurn),
+                usage: None,
+            }),
+            Ok(ModelStreamEvent::MessageStop),
+        ])
+    };
+
+    let plugin = ContextManagerPlugin::default();
+    let base_history = vec![
+        stored(0, user_text("turn 0 question")),
+        stored(1, asst_text("turn 0 answer")),
+        stored(2, user_text("turn 1 question")),
+        stored(3, asst_text("turn 1 answer")),
+    ];
+    let make_req = |history: Vec<StoredMessage>,
+                    window: u64,
+                    trigger_kind: CompactionTriggerKind| CompactionRequest {
+        session_id: "s-fb".into(),
+        protocol: ProtocolKind::AnthropicMessages,
+        model: "claude-sonnet-4-6".into(),
+        system: Some(SystemPrompt::from_plain("L0")),
+        history,
+        tools: sample_tools(),
+        latest_compaction: None,
+        max_context_tokens: Some(window),
+        max_output_tokens: None,
+        trigger_kind,
+        focus_prompt: None,
+        extra_instructions: None,
+        active_skill_ids: Vec::new(),
+        authorized_skill_contents: Default::default(),
+        reasoning: None,
+        cache_policy: agent_core::PromptCachePolicy::enabled_extended(),
+    };
+
+    // 1) 超 forked_input_budget 预检：不发 Forked 请求，直接走 Disabled 缓存的 <transcript>（仅 1 次调用）
+    let long_history = vec![
+        stored(0, user_text(&"A".repeat(12_000))),
+        stored(1, asst_text(&"B".repeat(12_000))),
+        stored(2, user_text("keep recent")),
+        stored(3, asst_text("keep ans")),
+    ];
+    let over_budget_provider = ScriptedFallbackProvider {
+        replies: Mutex::new(VecDeque::from([ok_text_events(
+            "over-budget fallback",
+            StopReason::EndTurn,
+        )])),
+        calls: Mutex::new(Vec::new()),
+    };
+    let rec1 = block_on(plugin.compact(
+        make_req(long_history, 4_096, CompactionTriggerKind::Auto),
+        &over_budget_provider,
+        CancelSource::new().token(),
+    ))
+    .expect("超预算降级应成功")
+    .expect("应产出检查点");
+    assert!(rec1.summary_text.contains("over-budget fallback"));
+    let calls1 = over_budget_provider.calls.lock().unwrap();
+    assert_eq!(
+        calls1.len(),
+        1,
+        "超预算预检应跳过 Forked，仅发起 1 次兜底请求"
+    );
+    assert_eq!(
+        calls1[0].cache_policy,
+        agent_core::PromptCachePolicy::Disabled
+    );
+    assert!(calls1[0].tools.is_empty());
+
+    // 2) Forked 仅返回 Thinking + 纯空白文本 -> 降级至 Disabled 缓存兜底
+    let blank_provider = ScriptedFallbackProvider {
+        replies: Mutex::new(VecDeque::from([
+            thinking_blank_events(),
+            ok_text_events("blank fallback", StopReason::EndTurn),
+        ])),
+        calls: Mutex::new(Vec::new()),
+    };
+    let rec2 = block_on(plugin.compact(
+        make_req(base_history.clone(), 200_000, CompactionTriggerKind::Manual),
+        &blank_provider,
+        CancelSource::new().token(),
+    ))
+    .expect("空白文本降级应成功")
+    .expect("应产出检查点");
+    assert!(rec2.summary_text.contains("blank fallback"));
+    let calls2 = blank_provider.calls.lock().unwrap();
+    assert_eq!(calls2.len(), 2);
+    assert_eq!(
+        calls2[0].cache_policy,
+        agent_core::PromptCachePolicy::enabled_extended()
+    );
+    assert_eq!(
+        calls2[1].cache_policy,
+        agent_core::PromptCachePolicy::Disabled
+    );
+    assert!(calls2[1].tools.is_empty());
+
+    // 3) Forked 返回 Provider ContextWindowExceeded 错误 -> 自动降级并禁用兜底缓存
+    let auto_plugin = ContextManagerPlugin::new(crate::ContextManagerConfig {
+        keep_recent_tokens: 1,
+        ..crate::ContextManagerConfig::default()
+    });
+    let err_overflow_provider = ScriptedFallbackProvider {
+        replies: Mutex::new(VecDeque::from([
+            Err(CoreError::Provider {
+                code: Some("context_length_exceeded".into()),
+                message: "prompt is too long".into(),
+                status_code: Some(400),
+                retryable: false,
+            }),
+            ok_text_events("err-overflow fallback", StopReason::EndTurn),
+        ])),
+        calls: Mutex::new(Vec::new()),
+    };
+    let rec3 = block_on(auto_plugin.compact(
+        make_req(base_history.clone(), 200_000, CompactionTriggerKind::Auto),
+        &err_overflow_provider,
+        CancelSource::new().token(),
+    ))
+    .expect("Provider 超窗错误降级应成功")
+    .expect("应产出检查点");
+    assert!(rec3.summary_text.contains("err-overflow fallback"));
+    let calls3 = err_overflow_provider.calls.lock().unwrap();
+    assert_eq!(calls3.len(), 2);
+    assert_eq!(
+        calls3[1].cache_policy,
+        agent_core::PromptCachePolicy::Disabled
+    );
+    assert!(calls3[1].tools.is_empty());
+
+    // 4) Forked 流式返回 StopReason::ContextWindowExceeded 且含部分文本 -> 禁止落盘残缺文本，必须降级兜底
+    let stream_overflow_provider = ScriptedFallbackProvider {
+        replies: Mutex::new(VecDeque::from([
+            ok_text_events("半截截断残缺摘要", StopReason::ContextWindowExceeded),
+            ok_text_events("stream-overflow fallback", StopReason::EndTurn),
+        ])),
+        calls: Mutex::new(Vec::new()),
+    };
+    let rec4 = block_on(plugin.compact(
+        make_req(base_history, 200_000, CompactionTriggerKind::Manual),
+        &stream_overflow_provider,
+        CancelSource::new().token(),
+    ))
+    .expect("流式超窗降级应成功")
+    .expect("应产出检查点");
+    assert!(
+        !rec4.summary_text.contains("半截截断残缺摘要"),
+        "绝不得将 StopReason::ContextWindowExceeded 的残缺文本落盘"
+    );
+    assert!(rec4.summary_text.contains("stream-overflow fallback"));
+    let calls4 = stream_overflow_provider.calls.lock().unwrap();
+    assert_eq!(calls4.len(), 2);
+    assert_eq!(
+        calls4[1].cache_policy,
+        agent_core::PromptCachePolicy::Disabled
+    );
+    assert!(calls4[1].tools.is_empty());
+}
