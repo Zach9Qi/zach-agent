@@ -15,16 +15,17 @@ pub(crate) use pipeline::{
 };
 
 use crate::powershell_baseline::{check_powershell_single_command, split_escaped_whitespace};
-use crate::unwrap::{extract_effective_command, normalize_posix_dash_flag};
-use crate::{HighRiskCategory, HighRiskMatch, ParsedSimpleCommand};
+use crate::unwrap::{extract_effective_command_for, normalize_posix_dash_flag};
+use crate::{HighRiskCategory, HighRiskMatch, ParsedSimpleCommand, ShellSyntax};
 
 /// 单命令级高危基线分发入口：覆盖裸设备重定向、PowerShell 专项、破坏性删除、磁盘格式化、关机重启与提权/根目录权限变更。
 pub(crate) fn check_single_command_baseline(
     cmd: &ParsedSimpleCommand,
+    syntax: ShellSyntax,
     matches: &mut Vec<HighRiskMatch>,
 ) {
     // 裸设备重定向写入检测（例如 `> /dev/sda`、`> \\.\PhysicalDrive0`，排除 `/dev/null`）
-    if let Some(dev_target) = detect_raw_device_redirection(&cmd.raw) {
+    if let Some(dev_target) = detect_raw_device_redirection(&cmd.raw, syntax) {
         matches.push(HighRiskMatch {
             category: HighRiskCategory::DiskFormatOrRawWrite,
             snippet: cmd.raw.clone(),
@@ -32,17 +33,21 @@ pub(crate) fn check_single_command_baseline(
         });
     }
 
-    let effective = extract_effective_command(&cmd.tokens);
-    let Some(prog) = effective.program else {
+    let effective = extract_effective_command_for(&cmd.tokens, syntax);
+    let Some(prog) = cmd
+        .normalized_program
+        .as_deref()
+        .or(effective.program.as_deref())
+    else {
         return;
     };
     let args = effective.args;
 
-    if check_powershell_single_command(prog.as_str(), &cmd.raw, args, matches) {
+    if check_powershell_single_command(prog, &cmd.raw, args, matches) {
         return;
     }
 
-    match prog.as_str() {
+    match prog {
         // 1. 破坏性递归删除
         "rm" => delete::check_rm_command(&cmd.raw, &split_escaped_whitespace(args), matches),
         "del" | "erase" => delete::check_windows_recursive_delete_command(

@@ -23,11 +23,14 @@ use baseline::{
     detect_raw_device_redirection, is_remote_downloader, is_script_interpreter, is_stream_decoder,
 };
 use lexer::{
-    push_unique_issue, split_pipeline_segments, split_statements_and_extract_subs,
-    tokenize_simple_command,
+    extract_ps_leading_group_if_unwrapped, push_unique_issue, split_pipeline_segments_for,
+    split_statements_and_extract_subs_for, tokenize_simple_command_for,
 };
-use powershell_baseline::{detect_scriptblock_remote_execution, strip_powershell_backticks};
-use unwrap::{extract_effective_command, extract_shell_inline_script, unwrap_outer_command_group};
+use powershell_baseline::detect_scriptblock_remote_execution;
+use unwrap::{
+    extract_effective_command_for, extract_shell_inline_script, normalize_program_name_for,
+    strip_matching_outer_quotes, unwrap_outer_command_group_for,
+};
 
 const MAX_RECURSION_DEPTH: usize = 16;
 
@@ -70,6 +73,7 @@ impl HighRiskBaselineReport {
 pub(crate) enum LexParseIssue {
     UnclosedSingleQuote,
     UnclosedDoubleQuote,
+    UnclosedBlockComment,
     UnclosedSubstitution,
     TrailingEscape,
     AnsiCQuoting,
@@ -96,65 +100,106 @@ impl InternalCommandReport {
     }
 }
 
-/// 执行高危基线与有效可执行命令统一校验（含 7 类基线、嵌套子脚本与 PowerShell 反引号绕过扫描）。
+/// 执行高危基线与有效可执行命令统一校验（按真实 `ShellSyntax` 驱动词法切分，覆盖 7 类基线与跨壳嵌套子脚本）。
+///
+/// 深度超限（`RecursionLimitExceeded`）按 fail-closed 原则直接命中高危基线，防止深层嵌套括号绕过分析。
 #[must_use]
-pub fn inspect_command_high_risk_baseline(raw_command: &str) -> HighRiskBaselineReport {
-    let internal = analyze_internal(raw_command);
+pub fn inspect_command_high_risk_baseline(
+    raw_command: &str,
+    syntax: ShellSyntax,
+) -> HighRiskBaselineReport {
+    let mut internal = analyze_internal(raw_command, syntax);
+    if internal
+        .parse_issues
+        .contains(&LexParseIssue::RecursionLimitExceeded)
+    {
+        push_unique_high_risk(
+            &mut internal.high_risk_matches,
+            HighRiskMatch {
+                category: HighRiskCategory::EncodedScriptExecution,
+                snippet: raw_command.trim().to_owned(),
+                reason: "命令嵌套深度超过安全分析上限，拒绝执行以防止基线绕过".to_owned(),
+            },
+        );
+    }
     HighRiskBaselineReport {
         high_risk_matches: internal.high_risk_matches,
         has_executable_command: !internal.simple_commands.is_empty(),
     }
 }
 
-pub(crate) fn analyze_internal(raw_command: &str) -> InternalCommandReport {
+pub(crate) fn analyze_internal(raw_command: &str, syntax: ShellSyntax) -> InternalCommandReport {
     let mut report = InternalCommandReport::default();
-    analyze_recursive(raw_command, 0, &mut report);
-    merge_debackticked_baseline(raw_command, 0, &mut report);
+    analyze_recursive(raw_command, syntax, 0, &mut report);
     report
 }
 
-fn merge_debackticked_baseline(raw: &str, depth: usize, out: &mut InternalCommandReport) {
-    if depth > MAX_RECURSION_DEPTH || !raw.contains('`') {
-        return;
-    }
-    let debackticked = strip_powershell_backticks(raw);
-    if debackticked == raw {
-        return;
-    }
-    let mut ps_report = InternalCommandReport::default();
-    analyze_recursive(&debackticked, depth + 1, &mut ps_report);
-    let orig_snippet = raw.trim();
-    for mut hit in ps_report.high_risk_matches {
-        hit.snippet = orig_snippet.to_owned();
-        if !out
-            .high_risk_matches
-            .iter()
-            .any(|m| m.category == hit.category && m.reason == hit.reason)
-        {
-            out.high_risk_matches.push(hit);
-        }
+fn push_unique_high_risk(matches: &mut Vec<HighRiskMatch>, hit: HighRiskMatch) {
+    if !matches
+        .iter()
+        .any(|m| m.category == hit.category && m.reason == hit.reason && m.snippet == hit.snippet)
+    {
+        matches.push(hit);
     }
 }
 
-fn analyze_recursive(raw: &str, depth: usize, out: &mut InternalCommandReport) {
+fn push_unique_nested_script(
+    nested: &mut Vec<(String, ShellSyntax)>,
+    script: String,
+    syntax: ShellSyntax,
+) {
+    let trimmed = script.trim();
+    if trimmed.is_empty() {
+        return;
+    }
+    let key = trimmed.to_owned();
+    if !nested.iter().any(|(s, syn)| s == &key && *syn == syntax) {
+        nested.push((key, syntax));
+    }
+}
+
+/// 当双引号包裹的程序名含 PowerShell 控制字符转义（如 `"c`u`r`l"` 将 `` `r `` 解码为 `\r`）时，
+/// 额外按字面去反引号形式还原保守程序名，防止双引号内反引号混淆逃逸管道/单命令基线。
+fn fallback_ps_literal_program(seg_trimmed: &str, prog: &str) -> Option<String> {
+    if !prog.chars().any(char::is_control) || !seg_trimmed.contains('`') {
+        return None;
+    }
+    let rest = seg_trimmed
+        .trim_start()
+        .trim_start_matches(['&', '.'])
+        .trim_start();
+    let first_raw = rest.split_whitespace().next()?;
+    let stripped = strip_matching_outer_quotes(first_raw).replace('`', "");
+    (!stripped.is_empty()).then(|| normalize_program_name_for(&stripped, ShellSyntax::PowerShell))
+}
+
+fn analyze_recursive(
+    raw: &str,
+    syntax: ShellSyntax,
+    depth: usize,
+    out: &mut InternalCommandReport,
+) {
     if depth > MAX_RECURSION_DEPTH {
         push_unique_issue(&mut out.parse_issues, LexParseIssue::RecursionLimitExceeded);
         return;
     }
 
     if let Some(hit) = detect_fork_bomb(raw) {
-        out.high_risk_matches.push(hit);
+        push_unique_high_risk(&mut out.high_risk_matches, hit);
     }
     if let Some(hit) = detect_scriptblock_remote_execution(raw) {
-        out.high_risk_matches.push(hit);
+        push_unique_high_risk(&mut out.high_risk_matches, hit);
     }
 
-    let split = split_statements_and_extract_subs(raw);
+    let split = split_statements_and_extract_subs_for(raw, syntax);
     for issue in split.parse_issues {
         push_unique_issue(&mut out.parse_issues, issue);
     }
 
-    let mut nested_scripts = split.subcommands;
+    let mut nested_scripts: Vec<(String, ShellSyntax)> = Vec::new();
+    for sub in split.subcommands {
+        push_unique_nested_script(&mut nested_scripts, sub, syntax);
+    }
 
     for stmt_raw in split.statements {
         let trimmed = stmt_raw.trim();
@@ -162,22 +207,25 @@ fn analyze_recursive(raw: &str, depth: usize, out: &mut InternalCommandReport) {
             continue;
         }
 
-        let pipe_segments = split_pipeline_segments(trimmed);
+        let pipe_segments = split_pipeline_segments_for(trimmed, syntax);
 
         if pipe_segments.len() == 1
             && let Some((inner_group, trailing)) =
-                unwrap_outer_command_group(pipe_segments[0].trim())
+                unwrap_outer_command_group_for(pipe_segments[0].trim(), syntax)
         {
             if !trailing.is_empty()
-                && let Some(dev_target) = detect_raw_device_redirection(trailing)
+                && let Some(dev_target) = detect_raw_device_redirection(trailing, syntax)
             {
-                out.high_risk_matches.push(HighRiskMatch {
-                    category: HighRiskCategory::DiskFormatOrRawWrite,
-                    snippet: trimmed.to_owned(),
-                    reason: format!("禁止重定向直接写入裸设备 `{dev_target}`"),
-                });
+                push_unique_high_risk(
+                    &mut out.high_risk_matches,
+                    HighRiskMatch {
+                        category: HighRiskCategory::DiskFormatOrRawWrite,
+                        snippet: trimmed.to_owned(),
+                        reason: format!("禁止重定向直接写入裸设备 `{dev_target}`"),
+                    },
+                );
             }
-            analyze_recursive(inner_group, depth + 1, out);
+            analyze_recursive(inner_group, syntax, depth + 1, out);
             continue;
         }
 
@@ -190,19 +238,24 @@ fn analyze_recursive(raw: &str, depth: usize, out: &mut InternalCommandReport) {
                 continue;
             }
 
-            if let Some((inner_group, trailing)) = unwrap_outer_command_group(seg_trimmed) {
+            if let Some((inner_group, trailing)) =
+                unwrap_outer_command_group_for(seg_trimmed, syntax)
+            {
                 if !trailing.is_empty()
-                    && let Some(dev_target) = detect_raw_device_redirection(trailing)
+                    && let Some(dev_target) = detect_raw_device_redirection(trailing, syntax)
                 {
-                    out.high_risk_matches.push(HighRiskMatch {
-                        category: HighRiskCategory::DiskFormatOrRawWrite,
-                        snippet: seg_trimmed.to_owned(),
-                        reason: format!("禁止重定向直接写入裸设备 `{dev_target}`"),
-                    });
+                    push_unique_high_risk(
+                        &mut out.high_risk_matches,
+                        HighRiskMatch {
+                            category: HighRiskCategory::DiskFormatOrRawWrite,
+                            snippet: seg_trimmed.to_owned(),
+                            reason: format!("禁止重定向直接写入裸设备 `{dev_target}`"),
+                        },
+                    );
                 }
 
                 let mut group_report = InternalCommandReport::default();
-                analyze_recursive(inner_group, depth + 1, &mut group_report);
+                analyze_recursive(inner_group, syntax, depth + 1, &mut group_report);
 
                 let roles = PipelineStageRoles {
                     is_downloader: group_report
@@ -220,7 +273,9 @@ fn analyze_recursive(raw: &str, depth: usize, out: &mut InternalCommandReport) {
                 for issue in group_report.parse_issues {
                     push_unique_issue(&mut out.parse_issues, issue);
                 }
-                out.high_risk_matches.extend(group_report.high_risk_matches);
+                for hit in group_report.high_risk_matches {
+                    push_unique_high_risk(&mut out.high_risk_matches, hit);
+                }
                 for inner_cmd in group_report.simple_commands {
                     simple_cmds.push(inner_cmd.clone());
                     out.simple_commands.push(inner_cmd);
@@ -228,17 +283,34 @@ fn analyze_recursive(raw: &str, depth: usize, out: &mut InternalCommandReport) {
                 continue;
             }
 
-            let tokens = tokenize_simple_command(seg_trimmed);
-            let normalized_program = {
-                let effective = extract_effective_command(&tokens);
-                nested_scripts.extend(effective.extra_scripts);
+            if syntax == ShellSyntax::PowerShell
+                && let Some(inner) = extract_ps_leading_group_if_unwrapped(seg_trimmed)
+            {
+                push_unique_nested_script(&mut nested_scripts, inner.to_owned(), syntax);
+            }
 
-                if let Some(prog) = effective.program.as_deref()
-                    && let Some(inline_script) = extract_shell_inline_script(prog, effective.args)
-                {
-                    nested_scripts.push(inline_script);
+            let tokens = tokenize_simple_command_for(seg_trimmed, syntax);
+            let normalized_program = {
+                let effective = extract_effective_command_for(&tokens, syntax);
+                for extra in effective.extra_scripts {
+                    push_unique_nested_script(&mut nested_scripts, extra, syntax);
                 }
-                effective.program
+
+                let resolved_prog = effective.program.map(|p| {
+                    if syntax == ShellSyntax::PowerShell {
+                        fallback_ps_literal_program(seg_trimmed, &p).unwrap_or(p)
+                    } else {
+                        p
+                    }
+                });
+
+                if let Some(prog) = resolved_prog.as_deref()
+                    && let Some((inline_script, sub_syntax)) =
+                        extract_shell_inline_script(prog, effective.args, syntax)
+                {
+                    push_unique_nested_script(&mut nested_scripts, inline_script, sub_syntax);
+                }
+                resolved_prog
             };
 
             let simple = ParsedSimpleCommand {
@@ -252,24 +324,26 @@ fn analyze_recursive(raw: &str, depth: usize, out: &mut InternalCommandReport) {
                 is_decoder: is_stream_decoder(&simple),
             });
 
-            check_single_command_baseline(&simple, &mut out.high_risk_matches);
+            let mut cmd_matches = Vec::new();
+            check_single_command_baseline(&simple, syntax, &mut cmd_matches);
+            for hit in cmd_matches {
+                push_unique_high_risk(&mut out.high_risk_matches, hit);
+            }
             out.simple_commands.push(simple.clone());
             simple_cmds.push(simple);
         }
 
-        check_pipeline_baseline(
-            trimmed,
-            &stage_roles,
-            &simple_cmds,
-            &mut out.high_risk_matches,
-        );
+        let mut pipe_matches = Vec::new();
+        check_pipeline_baseline(trimmed, &stage_roles, &simple_cmds, &mut pipe_matches);
+        for hit in pipe_matches {
+            push_unique_high_risk(&mut out.high_risk_matches, hit);
+        }
     }
 
-    for sub in nested_scripts {
+    for (sub, sub_syntax) in nested_scripts {
         let trimmed = sub.trim();
         if !trimmed.is_empty() {
-            analyze_recursive(trimmed, depth + 1, out);
-            merge_debackticked_baseline(trimmed, depth + 1, out);
+            analyze_recursive(trimmed, sub_syntax, depth + 1, out);
         }
     }
 }

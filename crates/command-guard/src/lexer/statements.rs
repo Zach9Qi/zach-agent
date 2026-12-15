@@ -4,6 +4,18 @@ use crate::LexParseIssue;
 
 use super::{StatementSplitResult, flush_non_empty, push_unique_issue};
 
+pub(crate) fn is_posix_line_comment_start(chars: &[char], i: usize) -> bool {
+    chars[i] == '#'
+        && (i == 0
+            || chars[i - 1].is_whitespace()
+            || matches!(chars[i - 1], ';' | '|' | '&' | '(' | ')'))
+}
+
+fn ends_with_posix_pipe(current: &str) -> bool {
+    let trimmed = current.trim_end();
+    trimmed.ends_with("|&") || (trimmed.ends_with('|') && !trimmed.ends_with("||"))
+}
+
 fn at_command_group_position(current: &str) -> bool {
     let trimmed = current.trim_end();
     if trimmed.is_empty() || trimmed.ends_with('|') || trimmed.ends_with("|&") {
@@ -145,6 +157,16 @@ impl<'a> StatementSplitter<'a> {
         let len = self.chars.len();
         let ch = self.chars[i];
 
+        // POSIX 词首行注释 `# ...` 跳过至行尾（保留换行作为语句分隔符，排除 `{` 以免误伤 `${#var}` 与 `{#1,#2}`）
+        if is_posix_line_comment_start(self.chars, i) {
+            let mut next = i + 1;
+            while next < len && !matches!(self.chars[next], '\n' | '\r') {
+                next += 1;
+            }
+            self.idx = next;
+            return true;
+        }
+
         if ch == '$' && i + 1 < len && self.chars[i + 1] == '\'' {
             // ANSI-C quoting ($'...') 可用 \xHH / \uHHHH 混淆任意命令名
             push_unique_issue(&mut self.parse_issues, LexParseIssue::AnsiCQuoting);
@@ -217,9 +239,18 @@ impl<'a> StatementSplitter<'a> {
         let len = self.chars.len();
         let ch = self.chars[i];
 
-        // 语句分隔符：换行或分号
-        if ch == '\n' || ch == '\r' || ch == ';' {
+        // 语句分隔符：分号或非跨行管道续行的换行
+        if ch == ';' {
             flush_non_empty(&mut self.statements, &mut self.current);
+            self.idx = i + 1;
+            return true;
+        }
+        if ch == '\n' || ch == '\r' {
+            if ends_with_posix_pipe(&self.current) {
+                self.current.push(' ');
+            } else {
+                flush_non_empty(&mut self.statements, &mut self.current);
+            }
             self.idx = i + 1;
             return true;
         }
@@ -366,6 +397,13 @@ fn consume_delimited_group(
             }
             content.push(ch);
             i += 1;
+            continue;
+        }
+        if is_posix_line_comment_start(chars, i) {
+            while i < len && !matches!(chars[i], '\n' | '\r') {
+                content.push(chars[i]);
+                i += 1;
+            }
             continue;
         }
         if ch == '$' && i + 1 < len && chars[i + 1] == '\'' {

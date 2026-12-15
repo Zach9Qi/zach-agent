@@ -22,7 +22,7 @@ use agent_core::{
     BoxFuture, CancelToken, CoreError, ExtractedPathArg, PathAccessKind, Tool, ToolCallContext,
     ToolCapability, ToolDefinition, ToolOutput, ToolProgress, ToolResultContent,
 };
-use command_guard::inspect_command_high_risk_baseline;
+use command_guard::{ShellSyntax, inspect_command_high_risk_baseline};
 use serde_json::{Value, json};
 pub use terminal_pty::MAX_EPHEMERAL_COMMAND_UTF16_UNITS as MAX_COMMAND_UTF16_UNITS;
 use workspace_sandbox::WorkspacePathValidator;
@@ -105,7 +105,12 @@ impl TerminalTool {
         }
         check_command_length(command)?;
 
-        let report = inspect_command_high_risk_baseline(command);
+        let syntax = if self.config.shell.kind.is_powershell() {
+            ShellSyntax::PowerShell
+        } else {
+            ShellSyntax::Posix
+        };
+        let report = inspect_command_high_risk_baseline(command, syntax);
         if self.config.enable_high_risk_baseline && !report.high_risk_matches.is_empty() {
             let details: Vec<String> = report
                 .high_risk_matches

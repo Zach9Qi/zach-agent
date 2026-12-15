@@ -1,6 +1,6 @@
 //! 管道段切分与简单命令词元化。
 
-use super::flush_non_empty;
+use super::{flush_non_empty, is_posix_line_comment_start};
 
 /// 沿未加引号的 `|` 与 `|&` 将单条管道语句拆分为多个简单命令段（跳过嵌套 `(...)`/`{...}`/`...` 与 `$'...'` 内部）。
 pub(crate) fn split_pipeline_segments(stmt: &str) -> Vec<String> {
@@ -51,6 +51,13 @@ pub(crate) fn split_pipeline_segments(stmt: &str) -> Vec<String> {
                 in_backtick = false;
             }
             i += 1;
+            continue;
+        }
+
+        if is_posix_line_comment_start(&chars, i) {
+            while i < len && !matches!(chars[i], '\n' | '\r') {
+                i += 1;
+            }
             continue;
         }
 

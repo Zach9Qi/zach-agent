@@ -1,12 +1,46 @@
 //! 引号与转义感知的复合命令词法切分器（语句、管道、简单命令词元与重定向识别）。
 
 mod pipeline;
+mod powershell;
+mod powershell_scan;
+mod powershell_tokens;
 mod statements;
 
 pub(crate) use pipeline::{split_pipeline_segments, tokenize_simple_command};
-pub(crate) use statements::split_statements_and_extract_subs;
+pub(crate) use powershell_scan::{
+    consume_here_string, is_ps_double_quote, is_ps_line_comment_start, is_ps_single_quote,
+    skip_ps_block_comment, skip_ps_line_comment, try_start_here_string,
+};
+pub(crate) use powershell_tokens::{
+    extract_ps_leading_group_if_unwrapped, unwrap_powershell_outer_group,
+};
+pub(crate) use statements::{is_posix_line_comment_start, split_statements_and_extract_subs};
 
-use crate::LexParseIssue;
+use crate::{LexParseIssue, ShellSyntax};
+
+pub(crate) fn split_statements_and_extract_subs_for(
+    raw: &str,
+    syntax: ShellSyntax,
+) -> StatementSplitResult {
+    match syntax {
+        ShellSyntax::Posix => split_statements_and_extract_subs(raw),
+        ShellSyntax::PowerShell => powershell::split_powershell_statements_and_extract_subs(raw),
+    }
+}
+
+pub(crate) fn split_pipeline_segments_for(stmt: &str, syntax: ShellSyntax) -> Vec<String> {
+    match syntax {
+        ShellSyntax::Posix => split_pipeline_segments(stmt),
+        ShellSyntax::PowerShell => powershell_tokens::split_powershell_pipeline_segments(stmt),
+    }
+}
+
+pub(crate) fn tokenize_simple_command_for(raw: &str, syntax: ShellSyntax) -> Vec<String> {
+    match syntax {
+        ShellSyntax::Posix => tokenize_simple_command(raw),
+        ShellSyntax::PowerShell => powershell_tokens::tokenize_powershell_command(raw),
+    }
+}
 
 pub(crate) struct StatementSplitResult {
     pub(crate) statements: Vec<String>,
@@ -51,7 +85,11 @@ pub(crate) fn strip_leading_bangs(mut s: &str) -> &str {
 
 /// 判断命令组闭合符后的尾部是否仅由合法 shell 重定向构成（如 `2>&1`、`>/dev/null`、`</dev/null`、`2> err.log`）。
 pub(crate) fn is_only_shell_redirections(trailing: &str) -> bool {
-    let tokens = tokenize_simple_command(trailing);
+    is_only_shell_redirections_for(trailing, ShellSyntax::Posix)
+}
+
+pub(crate) fn is_only_shell_redirections_for(trailing: &str, syntax: ShellSyntax) -> bool {
+    let tokens = tokenize_simple_command_for(trailing, syntax);
     if tokens.is_empty() {
         return true;
     }
