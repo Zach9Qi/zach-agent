@@ -8,6 +8,7 @@ use workspace_sandbox::{
     PathCheckOutcome, WorkspacePathValidator, is_symlink_or_reparse_link, snapshot_path_key,
 };
 
+use crate::compiler::{escape_xml_attr, escape_xml_text};
 use crate::frontmatter::{clean_optional_text, parse_markdown_frontmatter};
 use crate::fs_guard::{init_validator, read_bounded_utf8};
 use crate::skill_manifest::{
@@ -337,38 +338,41 @@ fn single_line(raw: &str) -> String {
 
 #[must_use]
 pub(crate) fn format_skill_summary_line(skill: &SkillSpec) -> String {
+    let id_attr = escape_xml_attr(&skill.id);
     let display = single_line(&skill.display_name);
-    let label = if display == skill.id {
-        format!("`{}`", skill.id)
+    let name_attr = if display.is_empty() || display == skill.id {
+        String::new()
     } else {
-        format!("`{}` ({display})", skill.id)
+        format!(" name=\"{}\"", escape_xml_attr(&display))
     };
-    let manual = if skill.invocation == SkillInvocationMode::ManualOnly {
-        " [manual_only]"
+    let manual_attr = if skill.invocation == SkillInvocationMode::ManualOnly {
+        " manual_only=\"true\""
     } else {
         ""
     };
     let desc = single_line(&skill.description);
     if desc.is_empty() {
-        format!("- {label}{manual}")
+        format!("<skill id=\"{id_attr}\"{name_attr}{manual_attr} />")
     } else {
-        format!("- {label}{manual}: {desc}")
+        let escaped_desc = escape_xml_text(&desc);
+        format!("<skill id=\"{id_attr}\"{name_attr}{manual_attr}>{escaped_desc}</skill>")
     }
 }
 
-/// 生成供注入 `SystemPrompt.session_blocks` 的 L1 技能索引块（零技能时返回 `None`）。
+/// 生成供注入 `SystemPrompt.session_blocks` 的 L1 `<available_skills>` XML 索引块（零技能时返回 `None`）。
 #[must_use]
 pub fn format_skill_index_block(skills: &[SkillSpec]) -> Option<String> {
     if skills.is_empty() {
         return None;
     }
     let mut out = String::from(
-        "## Available Skills\n\nUse `load_skill` to load full instructions for a skill when relevant (skills marked `[manual_only]` require explicit `/skill:<id>` user invocation):",
+        "<available_skills>\nUse `load_skill` to load full instructions for a skill when relevant (skills marked `manual_only=\"true\"` require explicit `/skill:<id>` user invocation).",
     );
     for skill in skills {
         out.push('\n');
         out.push_str(&format_skill_summary_line(skill));
     }
+    out.push_str("\n</available_skills>");
     Some(out)
 }
 

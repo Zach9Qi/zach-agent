@@ -210,3 +210,76 @@ fn preset_id_conflict_protects_builtin_and_handles_invalid_yaml_gracefully() {
                 && d.source_path.as_deref() == Some("presets/broken.md"))
     );
 }
+
+#[test]
+fn compiled_prompt_wraps_external_and_dynamic_blocks_in_light_xml_with_escaping() {
+    let tmp = TempDir::new().expect("创建临时目录失败");
+    let cfg = tmp.path().join("config");
+    let ws = tmp.path().join("ws");
+
+    write_file(&cfg.join("profile.md"), "偏好简洁中文。");
+    write_file(&cfg.join("rules/01-style.md"), "## 内文标题\n保持克制。");
+    write_file(&ws.join(".agents/rules/01-test.md"), "遵循测试分层。");
+    write_file(
+        &ws.join("AGENTS.md"),
+        "# 仓库规范\n## 红线\n使用 `Vec<String>`。",
+    );
+    write_file(
+        &cfg.join("skills/review/SKILL.md"),
+        "---\nname: review\ndescription: \"Check <tags> & </skill> injection\"\nmetadata:\n  displayName: '代码\"审查\"'\n  invocation: manual_only\n---\nL2_REVIEW_BODY",
+    );
+    write_file(
+        &cfg.join("skills/plain/SKILL.md"),
+        "---\nname: plain\n---\nL2_PLAIN_BODY",
+    );
+
+    let compiled = PromptCompiler::compile_with_skills(
+        &CompilePromptInput {
+            app_config_dir: Some(cfg),
+            preset_id: Some(BUILTIN_CODE_ASSISTANT_ID.to_owned()),
+            workspace_root: Some(ws),
+            workspace_trusted: true,
+            external_instructions_enabled: true,
+            approval_mode: ApprovalMode::AutoEdit,
+            local_date: Some("2026-12-15".to_owned()),
+        },
+        &crate::SkillCompileOptions {
+            available_tools: vec!["read".to_owned()],
+            explicit_skills: vec!["review".to_owned()],
+        },
+    );
+
+    // L0 保持裸文本不包 XML
+    assert_eq!(compiled.system.static_blocks, vec![BUILTIN_CORE_KERNEL]);
+    assert!(!compiled.system.static_blocks[0].starts_with('<'));
+
+    let session = compiled.system.session_text().expect("session 段非空");
+    assert!(session.contains(
+        "<preset id=\"code-assistant\">\nYou are operating under the Code Assistant preset"
+    ));
+    assert!(session.contains("\n</preset>"));
+    assert!(!session.contains("## Preset:"));
+    assert!(!session.contains("代码助手"));
+    assert!(session.contains("<user_profile>\n偏好简洁中文。\n</user_profile>"));
+    assert!(session.contains(
+        "<global_rule path=\"rules/01-style.md\">\n## 内文标题\n保持克制。\n</global_rule>"
+    ));
+    assert!(session.contains(
+        "<workspace_rule path=\".agents/rules/01-test.md\">\n遵循测试分层。\n</workspace_rule>"
+    ));
+    assert!(session.contains("<workspace_rule path=\"AGENTS.md\">\n# 仓库规范\n## 红线\n使用 `Vec<String>`。\n</workspace_rule>"));
+    assert!(session.contains("<available_skills>\nUse `load_skill`"));
+    assert!(session.contains(
+        "<skill id=\"review\" name=\"代码&quot;审查&quot;\" manual_only=\"true\">Check &lt;tags&gt; &amp; &lt;/skill&gt; injection</skill>"
+    ));
+    assert!(session.contains("<skill id=\"plain\" />"));
+    assert!(session.contains("\n</available_skills>"));
+
+    let tail = compiled.system.dynamic_text().expect("dynamic 段非空");
+    assert!(
+        tail.starts_with(
+            "<runtime_context>\nDate: 2026-12-15\nApproval Mode: auto_edit\nWorkspace: "
+        )
+    );
+    assert!(tail.contains("(trusted)\nExplicit Skills Requested: review\n</runtime_context>"));
+}
