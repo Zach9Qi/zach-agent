@@ -25,7 +25,8 @@ use crate::cancel::CancelToken;
 use crate::compaction::{ActiveSkillReinjection, CompactionTriggerKind};
 use crate::error::CoreError;
 use crate::ir::{
-    AgentEvent, LastStepUsage, Message, ReasoningConfig, Role, RunResult, StopReason, SystemPrompt,
+    AgentEvent, LastStepUsage, Message, PromptCachePolicy, ReasoningConfig, Role, RunResult,
+    StopReason, SystemPrompt,
 };
 use crate::spi::{
     ApprovalHandler, BoxFuture, Context, CostCalculator, Hook, ModelProvider, Storage, Tool,
@@ -90,6 +91,9 @@ pub struct TurnRequest {
     /// 本轮已授权且可读取正文的技能快照，供活跃技能微裁剪豁免与压缩重注使用。
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub authorized_skill_contents: BTreeMap<String, ActiveSkillReinjection>,
+    /// 本轮模型调用的前缀缓存策略（默认 `Enabled { ttl: Default }`）。
+    #[serde(default)]
+    pub cache_policy: PromptCachePolicy,
 }
 
 impl TurnRequest {
@@ -119,6 +123,7 @@ impl TurnRequest {
             pre_persisted_user_seq: None,
             initial_active_skill_ids: Vec::new(),
             authorized_skill_contents: BTreeMap::new(),
+            cache_policy: PromptCachePolicy::default(),
         }
     }
 }

@@ -16,6 +16,7 @@ export type EffectivePromptPreviewDto = {
   skillIndex?: Array<EffectiveSkillSummaryDto>;
   contextFingerprint?: string;
   segments: Array<PromptSegmentPreviewDto>;
+  turnContextPreview: string;
   breakdown: SystemPromptBreakdownDto;
   sources: Array<PromptSourceDto>;
   diagnostics: Array<PromptDiagnosticDto>;
@@ -128,10 +129,9 @@ export type PromptLayer =
   | "profile_l1"
   | "global_rules_l1"
   | "workspace_rules_l2"
-  | "skill_index_l1"
-  | "dynamic_l3";
+  | "skill_index_l1";
 
-export type PromptSegmentKind = "static" | "session" | "dynamic";
+export type PromptSegmentKind = "static" | "session";
 
 export type PromptSegmentPreviewDto = {
   kind: PromptSegmentKind;
@@ -140,7 +140,11 @@ export type PromptSegmentPreviewDto = {
   blockCount: number;
 };
 
-export type PromptSettingsDto = { defaultPresetId?: string; externalInstructionsEnabled: boolean };
+export type PromptSettingsDto = {
+  defaultPresetId?: string;
+  externalInstructionsEnabled: boolean;
+  extendedPromptCacheTtl: boolean;
+};
 
 export type PromptSourceDto = {
   layer: PromptLayer;
@@ -194,7 +198,7 @@ export type SystemPromptBreakdownDto = {
   globalRulesTokens: number;
   workspaceRulesTokens: number;
   skillIndexTokens: number;
-  dynamicTailTokens: number;
+  workspaceContextTokens: number;
   totalTokens: number;
 };
 
@@ -217,4 +221,8 @@ export type TemplateSummaryDto = {
   body: string;
 };
 
-export type UpdatePromptSettingsInput = { defaultPresetId?: string | null; externalInstructionsEnabled: boolean };
+export type UpdatePromptSettingsInput = {
+  defaultPresetId?: string | null;
+  externalInstructionsEnabled: boolean;
+  extendedPromptCacheTtl: boolean;
+};

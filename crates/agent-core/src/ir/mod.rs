@@ -249,6 +249,12 @@ pub enum ContentBlock {
     Text {
         text: String,
     },
+    /// 轮次运行时上下文块（本地日期、审批模式变更、显式技能点名等）：
+    /// 仅附着在 `Role::User` 消息随消息落盘以保持历史前缀 Append-Only 稳定，
+    /// 出站由三协议编码为文本块，前端会话投影自动隐藏（ADR-0033 第 1 节）。
+    RuntimeContext {
+        text: String,
+    },
     Image {
         source: ImageSource,
     },
@@ -317,6 +323,8 @@ pub struct ModelRequest {
     pub stop_sequences: Vec<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reasoning: Option<ReasoningConfig>,
+    #[serde(default)]
+    pub cache_policy: PromptCachePolicy,
 }
 
 /// 模型生成结束原因，覆盖三大协议已知枚举并以 `Other` 承接未知扩展值。

@@ -19,8 +19,10 @@ pub const DEFAULT_MICRO_PRUNE_SOFT_CAP_TOKENS: u64 = 12_000;
 pub const DEFAULT_MICRO_PRUNE_KEEP_HEAD_BYTES: usize = 2_048;
 /// 第 1 层头尾软保护保留的尾部最大字节数。
 pub const DEFAULT_MICRO_PRUNE_KEEP_TAIL_BYTES: usize = 2_048;
-/// 第 2 层滚动增量摘要调用的输出上限（tokens）。
+/// 第 2 层滚动增量摘要调用的输出上限（tokens，无推理）。
 pub const SUMMARY_OUTPUT_MAX_TOKENS: u32 = 4_096;
+/// 第 2 层 Forked 压缩复用主对话推理强度时的输出上限（tokens，给思考与摘要留足空间）。
+pub const SUMMARY_OUTPUT_MAX_TOKENS_WITH_REASONING: u32 = 8_192;
 
 /// 控制第 0～3 层管线行为的确定性配置。
 #[derive(Debug, Clone, PartialEq, Eq)]

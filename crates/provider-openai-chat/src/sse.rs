@@ -110,6 +110,9 @@ struct WireUsage {
     total_tokens: Option<u64>,
     #[serde(default)]
     prompt_tokens_details: Option<WirePromptTokensDetails>,
+    /// 兼容 DeepSeek 等网关直接在顶层上报的缓存命中计数。
+    #[serde(default)]
+    prompt_cache_hit_tokens: Option<u64>,
     #[serde(default)]
     completion_tokens_details: Option<WireCompletionTokensDetails>,
 }
@@ -484,7 +487,10 @@ impl SseEventDecoder for SseDecoder {
 }
 
 fn normalize_usage(usage: WireUsage) -> Option<PartialUsage> {
-    let cache_read_tokens = usage.prompt_tokens_details.and_then(|d| d.cached_tokens);
+    let cache_read_tokens = usage
+        .prompt_tokens_details
+        .and_then(|d| d.cached_tokens)
+        .or(usage.prompt_cache_hit_tokens);
     let reasoning_tokens = usage
         .completion_tokens_details
         .and_then(|d| d.reasoning_tokens);

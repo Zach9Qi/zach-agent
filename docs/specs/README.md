@@ -1,6 +1,6 @@
 ---
 status: active
-updated: 2026-12-14
+updated: 2026-12-15
 ---
 
 # 任务规格
@@ -9,7 +9,7 @@ updated: 2026-12-14
 
 任务状态只写在各 spec 的 frontmatter `status` 中（`todo / doing / blocked / done`）。验收通过准备提 PR 时，在同一 PR 内把对应 spec 的 frontmatter `status` 改为 `done`；卡住时改成 `blocked` 并在 spec 的“待澄清”写明原因。按表中顺序取第一个 frontmatter 为 `todo` 且依赖已完成的任务。
 
-里程碑收尾时只将已完成条目归档至 `archive-M*.md` 子索引，不移动原 `T-xxx-*.md` 文件，以保持 ADR 与跨文档链接稳定（下一可用编号：`T-163`）。
+里程碑收尾时只将已完成条目归档至 `archive-M*.md` 子索引，不移动原 `T-xxx-*.md` 文件，以保持 ADR 与跨文档链接稳定（下一可用编号：`T-165`）。
 
 | 任务 | 规格 | 风险 | 依赖 |
 |---|---|---|---|
@@ -61,6 +61,8 @@ updated: 2026-12-14
 | T-160 | [输入舱 `/` 菜单三分组（系统命令 / 快捷模板 / 技能）、模板展开与显式技能调用 UI](T-160-composer-slash-three-group-menu-and-templates-ui.md) | medium | T-159 |
 | T-161 | [设置页第 5 分类「指令与技能」壳层、全站搜索与「预设与画像」「规则」前两子视图 UI](T-161-settings-prompts-category-presets-and-rules-ui.md) | medium | T-154, T-159 |
 | T-162 | [设置页「技能」「快捷模板」后两子视图、双模式 E2E 验收与 ADR-0032 归档收尾](T-162-settings-skills-templates-e2e-and-adr0032-closure.md) | medium | T-157, T-160, T-161 |
+| T-163 | [Prompt Caching 根本重构：双段不可变系统前缀、增量 RuntimeContext、Forked 压缩与三协议缓存策略](T-163-prompt-caching-core-refactor.md) | high | T-162 |
+| T-164 | [生效提示词预览升级（双段不可变前缀 + 轮次动态上下文）与延长缓存保留设置 UI](T-164-prompt-preview-and-extended-cache-ttl-ui.md) | medium | T-163 |
 
 ## 已归档索引
 - [M1（含工程骨架与设计系统，T-001～T-034，共 33 项）](archive-M1.md)

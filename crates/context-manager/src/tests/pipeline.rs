@@ -567,17 +567,22 @@ fn layer2_compact_splits_turns_merges_inventory_disables_tools_and_supports_shor
         stored(10, asst_text("a2")),
     ];
 
+    let expected_system = SystemPrompt {
+        static_blocks: vec!["L0-sys".into()],
+        session_blocks: vec!["L1-preset".into()],
+        cache_key: Some("k".into()),
+    };
+    let expected_reasoning = Some(agent_core::ReasoningConfig {
+        effort: agent_core::ReasoningEffort::High,
+    });
+    let expected_cache_policy = agent_core::PromptCachePolicy::enabled_extended();
+
     let record = block_on(plugin.compact(
         CompactionRequest {
             session_id: "s1".into(),
             protocol: ProtocolKind::AnthropicMessages,
             model: "claude-sonnet-4-5".into(),
-            system: Some(SystemPrompt {
-                static_blocks: vec!["L0-sys".into()],
-                session_blocks: vec!["L1-preset".into()],
-                dynamic_tail: vec!["2026-12-14".into()],
-                cache_key: Some("k".into()),
-            }),
+            system: Some(expected_system.clone()),
             history: history.clone(),
             tools: sample_tools(),
             latest_compaction: Some(prev_cp.clone()),
@@ -588,6 +593,8 @@ fn layer2_compact_splits_turns_merges_inventory_disables_tools_and_supports_shor
             extra_instructions: None,
             active_skill_ids: Vec::new(),
             authorized_skill_contents: Default::default(),
+            reasoning: expected_reasoning.clone(),
+            cache_policy: expected_cache_policy,
         },
         provider.as_ref(),
         CancelSource::new().token(),
@@ -606,15 +613,17 @@ fn layer2_compact_splits_turns_merges_inventory_disables_tools_and_supports_shor
         Some("保留 API 契约")
     );
 
+    // Forked Cache-Preserving Compaction 主路径：原样复用主对话的 system、tools、reasoning、cache_policy 与完整前缀消息
     let reqs = provider.requests();
     assert_eq!(reqs.len(), 1);
-    assert!(reqs[0].tools.is_empty(), "摘要调用禁工具");
-    assert_eq!(reqs[0].reasoning, None, "摘要调用关闭推理");
-    let summary_sys = reqs[0].system.as_ref().expect("摘要调用必须携带系统提示词");
-    assert_eq!(summary_sys.static_blocks.len(), 1);
-    assert!(summary_sys.session_blocks.is_empty());
-    assert!(summary_sys.dynamic_tail.is_empty());
-    assert_eq!(summary_sys.cache_key, None);
+    assert_eq!(reqs[0].system.as_ref(), Some(&expected_system));
+    assert_eq!(reqs[0].tools, sample_tools());
+    assert_eq!(reqs[0].reasoning, expected_reasoning);
+    assert_eq!(reqs[0].cache_policy, expected_cache_policy);
+    assert!(
+        reqs[0].messages.len() >= 2,
+        "Forked 压缩须复用完整历史前缀并在末尾追加摘要指令"
+    );
     assert!(record.details.tokens_before > record.details.tokens_after);
     let req_json = serde_json::to_string(&reqs[0]).expect("serialize");
     assert!(req_json.contains("前序摘要"));
@@ -637,6 +646,8 @@ fn layer2_compact_splits_turns_merges_inventory_disables_tools_and_supports_shor
             extra_instructions: None,
             active_skill_ids: Vec::new(),
             authorized_skill_contents: Default::default(),
+            reasoning: None,
+            cache_policy: agent_core::PromptCachePolicy::default(),
         },
         provider.as_ref(),
         CancelSource::new().token(),
@@ -677,6 +688,8 @@ fn layer2_single_huge_turn_cuts_at_atomic_tool_group_and_never_splits_tool_pairs
             extra_instructions: None,
             active_skill_ids: Vec::new(),
             authorized_skill_contents: Default::default(),
+            reasoning: None,
+            cache_policy: agent_core::PromptCachePolicy::default(),
         },
         provider.as_ref(),
         CancelSource::new().token(),
@@ -720,6 +733,8 @@ fn layer2_compact_respects_cancel_and_pretruncates_giant_transcript() {
             extra_instructions: None,
             active_skill_ids: Vec::new(),
             authorized_skill_contents: Default::default(),
+            reasoning: None,
+            cache_policy: agent_core::PromptCachePolicy::default(),
         },
         hang_provider.as_ref(),
         cancel.token(),
@@ -750,6 +765,8 @@ fn layer2_compact_respects_cancel_and_pretruncates_giant_transcript() {
             extra_instructions: None,
             active_skill_ids: Vec::new(),
             authorized_skill_contents: Default::default(),
+            reasoning: None,
+            cache_policy: agent_core::PromptCachePolicy::enabled_extended(),
         },
         ok_provider.as_ref(),
         CancelSource::new().token(),
@@ -758,6 +775,13 @@ fn layer2_compact_respects_cancel_and_pretruncates_giant_transcript() {
     .expect("产出检查点");
     assert_eq!(rec.summary_text, "compact summary");
     let sent = &ok_provider.requests()[0];
+    assert_eq!(
+        sent.cache_policy,
+        agent_core::PromptCachePolicy::Disabled,
+        "OverflowRecovery 走一次性 transcript 兜底必须禁用缓存避免 1.25x 写溢价"
+    );
+    assert!(sent.tools.is_empty());
+    assert_eq!(sent.reasoning, None);
     assert!(estimate_request_tokens(sent.system.as_ref(), &sent.tools, &sent.messages) <= 1_500);
 }
 
@@ -896,6 +920,8 @@ fn layer2_compact_cancels_mid_async_stream_wait_and_pending_stream_future() {
         extra_instructions: None,
         active_skill_ids: Vec::new(),
         authorized_skill_contents: Default::default(),
+        reasoning: None,
+        cache_policy: agent_core::PromptCachePolicy::default(),
     };
 
     for hang_in_stream_future in [true, false] {
@@ -1263,6 +1289,8 @@ fn layer2_compact_formats_image_ref_markers_and_prompts_retention() {
             extra_instructions: None,
             active_skill_ids: Vec::new(),
             authorized_skill_contents: Default::default(),
+            reasoning: None,
+            cache_policy: agent_core::PromptCachePolicy::default(),
         },
         provider.as_ref(),
         CancelSource::new().token(),
@@ -1273,6 +1301,11 @@ fn layer2_compact_formats_image_ref_markers_and_prompts_retention() {
     assert_eq!(record.anchor_turn_seq, 2);
     let reqs = provider.requests();
     assert_eq!(reqs.len(), 1);
+    assert_eq!(
+        reqs[0].cache_policy,
+        agent_core::PromptCachePolicy::Disabled,
+        "含未水化 ImageRef 自动降级 transcript 兜底并禁用缓存写入"
+    );
     let system_prompt = reqs[0]
         .system
         .as_ref()
@@ -2376,5 +2409,189 @@ fn layer1_micro_prune_folds_old_tool_image_ref_and_keeps_latest_step_ref() {
             + crate::BLOCK_OVERHEAD_TOKENS
             + crate::MESSAGE_OVERHEAD_TOKENS
             + crate::REQUEST_OVERHEAD_TOKENS
+    );
+}
+
+#[test]
+fn layer2_forked_compaction_falls_back_to_disabled_cache_transcript_on_tool_use_and_keeps_runtime_context()
+ {
+    use std::sync::Mutex;
+
+    struct TwoPhaseSummaryProvider {
+        calls: Mutex<Vec<ModelRequest>>,
+    }
+    impl ModelProvider for TwoPhaseSummaryProvider {
+        fn id(&self) -> &str {
+            "two-phase"
+        }
+        fn protocol(&self) -> ProtocolKind {
+            ProtocolKind::AnthropicMessages
+        }
+        fn stream(
+            &self,
+            request: ModelRequest,
+            _cancel: CancelToken,
+        ) -> BoxFuture<'_, Result<ModelStream, CoreError>> {
+            let mut guard = self.calls.lock().unwrap();
+            let call_idx = guard.len();
+            guard.push(request);
+            let events = if call_idx == 0 {
+                // 首次 Forked 调用模拟模型忽略禁工具提示而发出 ToolUse
+                vec![
+                    Ok(ModelStreamEvent::MessageStart {
+                        response_id: Some("fork-1".into()),
+                        model: Some("claude-sonnet-4-6".into()),
+                        usage: None,
+                    }),
+                    Ok(ModelStreamEvent::BlockStart {
+                        index: 0,
+                        kind: StreamBlockKind::ToolUse {
+                            id: "t1".into(),
+                            name: "read".into(),
+                        },
+                    }),
+                    Ok(ModelStreamEvent::BlockDelta {
+                        index: 0,
+                        delta: StreamBlockDelta::ToolInputJson("{\"path\":\"a.rs\"}".into()),
+                    }),
+                    Ok(ModelStreamEvent::BlockStop { index: 0 }),
+                    Ok(ModelStreamEvent::MessageDelta {
+                        stop_reason: Some(StopReason::ToolUse),
+                        usage: None,
+                    }),
+                    Ok(ModelStreamEvent::MessageStop),
+                ]
+            } else {
+                // 降级兜底调用返回正常明文摘要
+                vec![
+                    Ok(ModelStreamEvent::MessageStart {
+                        response_id: Some("fallback-2".into()),
+                        model: Some("claude-sonnet-4-6".into()),
+                        usage: None,
+                    }),
+                    Ok(ModelStreamEvent::BlockStart {
+                        index: 0,
+                        kind: StreamBlockKind::Text,
+                    }),
+                    Ok(ModelStreamEvent::BlockDelta {
+                        index: 0,
+                        delta: StreamBlockDelta::Text("## 当前目标与约束\nfallback summary".into()),
+                    }),
+                    Ok(ModelStreamEvent::BlockStop { index: 0 }),
+                    Ok(ModelStreamEvent::MessageDelta {
+                        stop_reason: Some(StopReason::EndTurn),
+                        usage: None,
+                    }),
+                    Ok(ModelStreamEvent::MessageStop),
+                ]
+            };
+            Box::pin(std::future::ready(Ok(
+                Box::pin(VecStream(events.into())) as ModelStream
+            )))
+        }
+    }
+
+    let plugin = ContextManagerPlugin::default();
+    let rt_block =
+        "<runtime_context>\nDate: 2026-12-15\nApproval Mode: auto_edit\n</runtime_context>";
+    let history = vec![
+        stored(
+            0,
+            Message {
+                role: Role::User,
+                content: vec![
+                    ContentBlock::Text {
+                        text: "turn 0".into(),
+                    },
+                    ContentBlock::RuntimeContext {
+                        text: rt_block.into(),
+                    },
+                ],
+            },
+        ),
+        stored(1, asst_text("ans 0")),
+        stored(2, user_text("turn 1")),
+        stored(3, asst_text("ans 1")),
+    ];
+
+    // 1. prepare_context 保留 User 消息中的 RuntimeContext 且计入 conversation_tokens
+    let prepared = plugin
+        .prepare_sync(ContextInput {
+            session_id: "s-rt".into(),
+            protocol: ProtocolKind::AnthropicMessages,
+            model: "claude-sonnet-4-6".into(),
+            system: Some(SystemPrompt::from_plain("L0")),
+            history: history.clone(),
+            tools: sample_tools(),
+            latest_compaction: None,
+            last_usage: None,
+            max_context_tokens: Some(200_000),
+            window_tokens_known: Some(true),
+            max_output_tokens: None,
+            auto_compact_enabled: None,
+            auto_compact_threshold_percent: None,
+            active_skill_ids: Vec::new(),
+            authorized_skill_contents: Default::default(),
+        })
+        .expect("prepare ok");
+    assert_eq!(prepared.messages[0].content.len(), 2);
+    assert!(matches!(
+        prepared.messages[0].content[1],
+        ContentBlock::RuntimeContext { .. }
+    ));
+
+    // 2. Forked 遇到 ToolUse 自动降级到 Disabled cache 的 transcript 兜底
+    let provider = TwoPhaseSummaryProvider {
+        calls: Mutex::new(Vec::new()),
+    };
+    let record = block_on(plugin.compact(
+        CompactionRequest {
+            session_id: "s-rt".into(),
+            protocol: ProtocolKind::AnthropicMessages,
+            model: "claude-sonnet-4-6".into(),
+            system: Some(SystemPrompt::from_plain("L0")),
+            history,
+            tools: sample_tools(),
+            latest_compaction: None,
+            max_context_tokens: Some(200_000),
+            max_output_tokens: None,
+            trigger_kind: CompactionTriggerKind::Manual,
+            focus_prompt: None,
+            extra_instructions: None,
+            active_skill_ids: Vec::new(),
+            authorized_skill_contents: Default::default(),
+            reasoning: Some(agent_core::ReasoningConfig {
+                effort: agent_core::ReasoningEffort::Medium,
+            }),
+            cache_policy: agent_core::PromptCachePolicy::enabled_extended(),
+        },
+        &provider,
+        CancelSource::new().token(),
+    ))
+    .expect("降级后应成功生成摘要")
+    .expect("产出检查点");
+
+    assert!(record.summary_text.contains("fallback summary"));
+    let calls = provider.calls.lock().unwrap();
+    assert_eq!(calls.len(), 2, "先走 Forked 再降级至 transcript 兜底");
+    assert_eq!(
+        calls[0].cache_policy,
+        agent_core::PromptCachePolicy::enabled_extended()
+    );
+    assert_eq!(calls[0].tools, sample_tools());
+    assert_eq!(
+        calls[0].messages[0], prepared.messages[0],
+        "Forked 路径前缀须与 prepare_context 完全一致（含 RuntimeContext）"
+    );
+    assert_eq!(
+        calls[1].cache_policy,
+        agent_core::PromptCachePolicy::Disabled
+    );
+    assert!(calls[1].tools.is_empty());
+    assert_eq!(calls[1].reasoning, None);
+    let fallback_json = serde_json::to_string(&calls[1]).unwrap();
+    assert!(
+        !fallback_json.contains("<runtime_context>"),
+        "transcript 兜底格式化时跳过 RuntimeContext 块"
     );
 }

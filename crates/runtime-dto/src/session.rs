@@ -39,7 +39,7 @@ pub struct SendMessageInput {
         ts(optional, as = "Option<Vec<ImageAttachmentInput>>")
     )]
     pub attachments: Vec<ImageAttachmentInput>,
-    /// 本轮由用户显式点名的技能 ID 列表（如 `/skill:<id>`）；允许触发 `manual_only` 技能并在 L3 dynamic_tail 中强化激活。
+    /// 本轮由用户显式点名的技能 ID 列表（如 `/skill:<id>`）；允许触发 `manual_only` 技能并在本轮 `RuntimeContext` 块中强化激活。
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     #[cfg_attr(feature = "ts-export", ts(optional, as = "Option<Vec<String>>"))]
     pub explicit_skills: Vec<String>,

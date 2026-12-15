@@ -55,7 +55,6 @@ pub enum PromptLayer {
     GlobalRulesL1,
     WorkspaceRulesL2,
     SkillIndexL1,
-    DynamicL3,
 }
 
 /// 角色预设规格（内置只读 `code-assistant` 或用户自建 `presets/*.md`）。
@@ -128,7 +127,7 @@ pub struct LoadedPromptSource {
     pub truncated: bool,
 }
 
-/// 按提示词层级拆分的确定性 Token 估算明细。
+/// 按提示词层级拆分的确定性 Token 估算明细（仅统计不可变 `SystemPrompt` 两段，ADR-0033 第 1 节）。
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct EffectivePromptBreakdown {
     pub l0_core_tokens: u64,
@@ -137,7 +136,7 @@ pub struct EffectivePromptBreakdown {
     pub global_rules_tokens: u64,
     pub workspace_rules_tokens: u64,
     pub skill_index_tokens: u64,
-    pub dynamic_tail_tokens: u64,
+    pub workspace_context_tokens: u64,
 }
 
 impl EffectivePromptBreakdown {
@@ -150,8 +149,17 @@ impl EffectivePromptBreakdown {
             .saturating_add(self.global_rules_tokens)
             .saturating_add(self.workspace_rules_tokens)
             .saturating_add(self.skill_index_tokens)
-            .saturating_add(self.dynamic_tail_tokens)
+            .saturating_add(self.workspace_context_tokens)
     }
+}
+
+/// 轮次级动态运行时上下文（绝不进入 `SystemPrompt`，由运行时按变更增量附着于当轮 `Role::User` 消息）。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TurnRuntimeContext {
+    pub local_date: String,
+    pub approval_mode: ApprovalMode,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub explicit_skills: Vec<String>,
 }
 
 /// 确定性前缀缓存路由键（基于生效 `preset_id` 与规范化 `workspace_root` 的 SHA-256 前缀）。
@@ -217,6 +225,7 @@ pub struct CompiledPrompt {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub normalized_workspace_root: Option<String>,
     pub local_date: String,
+    pub turn_context: TurnRuntimeContext,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub sources: Vec<LoadedPromptSource>,
     pub breakdown: EffectivePromptBreakdown,

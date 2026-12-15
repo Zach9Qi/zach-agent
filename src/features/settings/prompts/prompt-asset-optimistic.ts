@@ -37,6 +37,7 @@ export function applyOptimisticSettings(
     settings: {
       ...(presetId ? { defaultPresetId: presetId } : {}),
       externalInstructionsEnabled: input.externalInstructionsEnabled,
+      extendedPromptCacheTtl: input.extendedPromptCacheTtl,
     },
   };
 }
@@ -83,7 +84,10 @@ export function applyOptimisticSave(
     return {
       ...prev,
       settings: clearDefault
-        ? { externalInstructionsEnabled: prev.settings.externalInstructionsEnabled }
+        ? {
+            externalInstructionsEnabled: prev.settings.externalInstructionsEnabled,
+            extendedPromptCacheTtl: prev.settings.extendedPromptCacheTtl,
+          }
         : prev.settings,
       presets: upsertById(prev.presets, nextPreset),
     };
@@ -143,7 +147,10 @@ export function applyOptimisticDelete(
     return {
       ...prev,
       settings: clearDefault
-        ? { externalInstructionsEnabled: prev.settings.externalInstructionsEnabled }
+        ? {
+            externalInstructionsEnabled: prev.settings.externalInstructionsEnabled,
+            extendedPromptCacheTtl: prev.settings.extendedPromptCacheTtl,
+          }
         : prev.settings,
       presets: prev.presets.filter((item) => !matchesTarget(item)),
     };

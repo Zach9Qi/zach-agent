@@ -59,6 +59,8 @@ pub struct OpenAiChatConfig {
     pub system_role: SystemRole,
     pub max_tokens_param: MaxTokensParam,
     pub include_usage: bool,
+    /// 仅 OpenAI 官方端点开启 `prompt_cache_key` 及模型安全保留参数透传；第三方兼容网关保持 `false`（ADR-0033 第 2 节）。
+    pub supports_prompt_cache_params: bool,
     pub max_retries: u32,
     pub initial_backoff: Duration,
     pub max_backoff: Duration,
@@ -76,6 +78,7 @@ impl Default for OpenAiChatConfig {
             system_role: SystemRole::Developer,
             max_tokens_param: MaxTokensParam::MaxCompletionTokens,
             include_usage: true,
+            supports_prompt_cache_params: false,
             max_retries: retry.max_retries,
             initial_backoff: retry.initial_backoff,
             max_backoff: retry.max_backoff,

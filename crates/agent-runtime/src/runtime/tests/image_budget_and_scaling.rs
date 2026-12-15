@@ -163,6 +163,7 @@ fn bare_request(messages: Vec<Message>) -> ModelRequest {
         temperature: None,
         stop_sequences: Vec::new(),
         reasoning: None,
+        cache_policy: agent_core::PromptCachePolicy::default(),
     }
 }
 

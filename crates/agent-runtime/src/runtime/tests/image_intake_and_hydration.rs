@@ -248,6 +248,7 @@ fn single_user_request(blocks: Vec<ContentBlock>) -> ModelRequest {
         temperature: None,
         stop_sequences: Vec::new(),
         reasoning: None,
+        cache_policy: agent_core::PromptCachePolicy::default(),
     }
 }
 
@@ -326,6 +327,7 @@ async fn image_hydration_hook_resets_1_based_index_per_user_message_and_degrades
         temperature: None,
         stop_sequences: Vec::new(),
         reasoning: None,
+        cache_policy: agent_core::PromptCachePolicy::default(),
     };
     vision_hook.before_model(0, &mut req).await.unwrap();
     assert_eq!(req.messages[0].content.len(), 7);
@@ -444,6 +446,7 @@ async fn image_hydration_hook_handles_non_vision_downgrade_and_expired_cleanup()
         temperature: None,
         stop_sequences: Vec::new(),
         reasoning: None,
+        cache_policy: agent_core::PromptCachePolicy::default(),
     };
     non_vision_hook
         .before_model(0, &mut downgraded)
@@ -622,6 +625,7 @@ async fn image_hydration_hook_degrades_failed_user_attachment_with_local_1_based
         temperature: None,
         stop_sequences: Vec::new(),
         reasoning: None,
+        cache_policy: agent_core::PromptCachePolicy::default(),
     };
     hook.before_model(0, &mut req).await.unwrap();
 
@@ -734,6 +738,7 @@ async fn image_hydration_hook_handles_tool_image_refs_missing_corrupt_and_non_vi
         temperature: None,
         stop_sequences: Vec::new(),
         reasoning: None,
+        cache_policy: agent_core::PromptCachePolicy::default(),
     };
 
     hook.before_model(0, &mut req).await.unwrap();
@@ -802,6 +807,7 @@ async fn image_hydration_hook_handles_tool_image_refs_missing_corrupt_and_non_vi
         temperature: None,
         stop_sequences: Vec::new(),
         reasoning: None,
+        cache_policy: agent_core::PromptCachePolicy::default(),
     };
     non_vision.before_model(0, &mut nv_req).await.unwrap();
     assert_eq!(

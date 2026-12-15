@@ -32,7 +32,7 @@ vi.mock("@/services/prompts", () => ({
 function makeSnapshot(overrides: Partial<PromptAssetsSnapshotDto> = {}): PromptAssetsSnapshotDto {
   return {
     workspaceTrusted: true,
-    settings: { defaultPresetId: "code-assistant", externalInstructionsEnabled: true },
+    settings: { defaultPresetId: "code-assistant", externalInstructionsEnabled: true, extendedPromptCacheTtl: false },
     presets: [
       {
         id: "code-assistant",
@@ -93,6 +93,7 @@ describe("usePromptAssets 读写队列与序号解耦并发测试", () => {
       writePromise = result.current.updateSettings({
         defaultPresetId: "code-assistant",
         externalInstructionsEnabled: false,
+        extendedPromptCacheTtl: false,
       });
     });
     expect(result.current.snapshot?.settings.externalInstructionsEnabled).toBe(false);

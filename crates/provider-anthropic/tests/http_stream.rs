@@ -51,6 +51,7 @@ fn sample_request() -> ModelRequest {
         temperature: None,
         stop_sequences: vec![],
         reasoning: None,
+        cache_policy: agent_core::PromptCachePolicy::default(),
     }
 }
 

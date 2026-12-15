@@ -6,12 +6,13 @@ use std::sync::Arc;
 
 use agent_core::{
     ActiveSkillReinjection, ApprovalMode, ContentBlock, CredentialStore, FileSnapshotRecorder,
-    Hook, LastStepUsage, MAX_IMAGES_PER_MESSAGE, Message, ReasoningConfig, ReasoningEffort, Role,
-    SessionAttachmentRecord, SessionRecord, ShellKind, Storage, SystemPrompt, Tool, TurnRequest,
-    UserAttachmentInput, is_valid_sha256_hex, now_unix_ms, validate_user_attachment_inputs,
+    Hook, LastStepUsage, MAX_IMAGES_PER_MESSAGE, Message, PromptCachePolicy, ReasoningConfig,
+    ReasoningEffort, Role, SessionAttachmentRecord, SessionRecord, ShellKind, Storage,
+    StoredMessage, SystemPrompt, Tool, TurnRequest, UserAttachmentInput, is_valid_sha256_hex,
+    now_unix_ms, validate_user_attachment_inputs,
 };
 use approval_policy::ApprovalPolicyEngine;
-use prompt_kit::{CompiledPrompt, SkillRuntimeBundle};
+use prompt_kit::{CompiledPrompt, SkillRuntimeBundle, render_turn_runtime_context_delta};
 use terminal_pty::ResolvedShell;
 
 use crate::approval::{RuntimeTrustView, WorkspaceRuntimeServices};
@@ -44,6 +45,7 @@ pub(super) struct TurnModelSnapshot {
     pub(super) max_steps: Option<NonZeroU32>,
     pub(super) auto_compact_enabled: bool,
     pub(super) auto_compact_threshold_percent: u8,
+    pub(super) extended_prompt_cache_ttl: bool,
 }
 
 const SEND_CONFLICT_MESSAGE: &str = "连接配置在发起对话期间已变更，请重试";
@@ -73,6 +75,7 @@ pub(super) struct ResolvedTurnContext {
     pub(super) skill_bundle: Option<SkillRuntimeBundle>,
     pub(super) initial_active_skill_ids: Vec<String>,
     pub(super) authorized_skill_contents: BTreeMap<String, ActiveSkillReinjection>,
+    pub(super) turn_runtime_context_delta: Option<String>,
 }
 
 pub(super) enum RunSessionTarget<'a> {
@@ -203,6 +206,7 @@ impl ChatRuntime {
                 max_steps,
                 auto_compact_enabled: settings_snapshot.auto_compact_enabled,
                 auto_compact_threshold_percent: settings_snapshot.auto_compact_threshold_percent,
+                extended_prompt_cache_ttl: settings_snapshot.extended_prompt_cache_ttl,
             },
             new_attachments,
             explicit_skills,
@@ -260,118 +264,131 @@ impl ChatRuntime {
             exec_log_dir: Some(self.config.session_exec_log_dir(session_id)),
         };
 
-        let (workspace_root, approval_mode, preset_id, compiled_bundle) = match target {
-            RunSessionTarget::New {
-                content,
-                has_attachments,
-                active_model,
-                workspace: new_session_workspace,
-                approval_mode,
-                preset_id,
-            } => {
-                let resolved_mode = approval_mode.unwrap_or(policy_snapshot.default_mode);
-                let compiled_bundle = self.build_turn_toolset_bundle(
-                    session_id,
-                    new_session_workspace.as_deref(),
-                    resolved_mode,
-                    preset_id.as_deref(),
-                    policy_snapshot,
-                    external_instructions_enabled,
-                    shell_snapshot,
-                    services,
-                    ActiveSkillSessionSource {
-                        explicit_skills,
-                        latest_compaction: None,
-                        history: &[],
-                        preload_all_authorized_contents: true,
-                    },
-                )?;
-                let now = now_unix_ms();
-                let record = SessionRecord {
-                    id: session_id.to_owned(),
-                    title: derive_session_title(content, has_attachments),
-                    model: Some(active_model.to_owned()),
-                    workspace_root: new_session_workspace.clone(),
-                    approval_mode: resolved_mode,
-                    preset_id: preset_id.clone(),
-                    created_at_ms: now,
-                    updated_at_ms: now,
-                };
-                self.sessions
-                    .storage()
-                    .create_session(record)
-                    .await
-                    .map_err(|err| to_ipc_error(&err))?;
-                (
-                    new_session_workspace,
-                    resolved_mode,
+        let (workspace_root, approval_mode, preset_id, compiled_bundle, turn_runtime_context_delta) =
+            match target {
+                RunSessionTarget::New {
+                    content,
+                    has_attachments,
+                    active_model,
+                    workspace: new_session_workspace,
+                    approval_mode,
                     preset_id,
-                    compiled_bundle,
-                )
-            }
-            RunSessionTarget::Existing {
-                requested_preset_id,
-            } => {
-                // 抢占 Running 槽位后二次读库确认会话存在及最终 workspace_root/approval_mode/preset_id，消除与并发修改的 TOCTOU。
-                let Some(session) = self
-                    .sessions
-                    .storage()
-                    .get_session(session_id)
-                    .await
-                    .map_err(|err| to_ipc_error(&err))?
-                else {
-                    return Err(IpcError::invalid_input(format!(
-                        "会话 `{session_id}` 不存在"
-                    )));
-                };
-                if let Some(req_preset) = requested_preset_id
-                    && session.preset_id.as_deref() != Some(req_preset)
-                {
-                    return Err(IpcError::invalid_input(
-                        "已有会话不能在 send_message 中传入不同的 presetId，请调用 set_session_preset",
-                    ));
+                } => {
+                    let resolved_mode = approval_mode.unwrap_or(policy_snapshot.default_mode);
+                    let compiled_bundle = self.build_turn_toolset_bundle(
+                        session_id,
+                        new_session_workspace.as_deref(),
+                        resolved_mode,
+                        preset_id.as_deref(),
+                        policy_snapshot,
+                        external_instructions_enabled,
+                        shell_snapshot,
+                        services,
+                        ActiveSkillSessionSource {
+                            explicit_skills,
+                            latest_compaction: None,
+                            history: &[],
+                            preload_all_authorized_contents: true,
+                        },
+                    )?;
+                    let delta = render_turn_runtime_context_delta(
+                        &compiled_bundle.compiled.turn_context,
+                        &[],
+                    );
+                    let now = now_unix_ms();
+                    let record = SessionRecord {
+                        id: session_id.to_owned(),
+                        title: derive_session_title(content, has_attachments),
+                        model: Some(active_model.to_owned()),
+                        workspace_root: new_session_workspace.clone(),
+                        approval_mode: resolved_mode,
+                        preset_id: preset_id.clone(),
+                        created_at_ms: now,
+                        updated_at_ms: now,
+                    };
+                    self.sessions
+                        .storage()
+                        .create_session(record)
+                        .await
+                        .map_err(|err| to_ipc_error(&err))?;
+                    (
+                        new_session_workspace,
+                        resolved_mode,
+                        preset_id,
+                        compiled_bundle,
+                        delta,
+                    )
                 }
-                let messages = self
-                    .sessions
-                    .storage()
-                    .load_messages(session_id)
-                    .await
-                    .map_err(|err| to_ipc_error(&err))?;
-                let compactions = self
-                    .sessions
-                    .storage()
-                    .load_compactions(session_id)
-                    .await
-                    .map_err(|err| to_ipc_error(&err))?;
-                let resolved_ws = session
-                    .workspace_root
-                    .as_deref()
-                    .map(validate_and_canonicalize_workspace_root)
-                    .transpose()?;
-                let compiled_bundle = self.build_turn_toolset_bundle(
-                    session_id,
-                    resolved_ws.as_deref(),
-                    session.approval_mode,
-                    session.preset_id.as_deref(),
-                    policy_snapshot,
-                    external_instructions_enabled,
-                    shell_snapshot,
-                    services,
-                    ActiveSkillSessionSource {
-                        explicit_skills,
-                        latest_compaction: compactions.last(),
-                        history: &messages,
-                        preload_all_authorized_contents: true,
-                    },
-                )?;
-                (
-                    resolved_ws,
-                    session.approval_mode,
-                    session.preset_id,
-                    compiled_bundle,
-                )
-            }
-        };
+                RunSessionTarget::Existing {
+                    requested_preset_id,
+                } => {
+                    // 抢占 Running 槽位后二次读库确认会话存在及最终 workspace_root/approval_mode/preset_id，消除与并发修改的 TOCTOU。
+                    let Some(session) = self
+                        .sessions
+                        .storage()
+                        .get_session(session_id)
+                        .await
+                        .map_err(|err| to_ipc_error(&err))?
+                    else {
+                        return Err(IpcError::invalid_input(format!(
+                            "会话 `{session_id}` 不存在"
+                        )));
+                    };
+                    if let Some(req_preset) = requested_preset_id
+                        && session.preset_id.as_deref() != Some(req_preset)
+                    {
+                        return Err(IpcError::invalid_input(
+                            "已有会话不能在 send_message 中传入不同的 presetId，请调用 set_session_preset",
+                        ));
+                    }
+                    let messages = self
+                        .sessions
+                        .storage()
+                        .load_messages(session_id)
+                        .await
+                        .map_err(|err| to_ipc_error(&err))?;
+                    let compactions = self
+                        .sessions
+                        .storage()
+                        .load_compactions(session_id)
+                        .await
+                        .map_err(|err| to_ipc_error(&err))?;
+                    let resolved_ws = session
+                        .workspace_root
+                        .as_deref()
+                        .map(validate_and_canonicalize_workspace_root)
+                        .transpose()?;
+                    let compiled_bundle = self.build_turn_toolset_bundle(
+                        session_id,
+                        resolved_ws.as_deref(),
+                        session.approval_mode,
+                        session.preset_id.as_deref(),
+                        policy_snapshot,
+                        external_instructions_enabled,
+                        shell_snapshot,
+                        services,
+                        ActiveSkillSessionSource {
+                            explicit_skills,
+                            latest_compaction: compactions.last(),
+                            history: &messages,
+                            preload_all_authorized_contents: true,
+                        },
+                    )?;
+                    let active_messages =
+                        extract_active_history_messages(&messages, compactions.last());
+                    let delta = render_turn_runtime_context_delta(
+                        &compiled_bundle.compiled.turn_context,
+                        &active_messages,
+                    );
+                    (
+                        resolved_ws,
+                        session.approval_mode,
+                        session.preset_id,
+                        compiled_bundle,
+                        delta,
+                    )
+                }
+            };
 
         Ok(ResolvedTurnContext {
             workspace_root,
@@ -382,6 +399,7 @@ impl ChatRuntime {
             skill_bundle: compiled_bundle.skill_bundle,
             initial_active_skill_ids: compiled_bundle.initial_active_skill_ids,
             authorized_skill_contents: compiled_bundle.authorized_skill_contents,
+            turn_runtime_context_delta,
         })
     }
 
@@ -469,6 +487,16 @@ pub(super) async fn load_initial_last_usage(
     ))
 }
 
+fn extract_active_history_messages(
+    messages: &[StoredMessage],
+    latest_compaction: Option<&agent_core::CompactionRecord>,
+) -> Vec<Message> {
+    let min_kept_seq = latest_compaction.map_or(0, |cp| cp.first_kept_seq);
+    let mut kept: Vec<&StoredMessage> = messages.iter().filter(|m| m.seq >= min_kept_seq).collect();
+    kept.sort_by_key(|m| m.seq);
+    kept.into_iter().map(|m| m.message.clone()).collect()
+}
+
 #[allow(clippy::too_many_arguments)]
 pub(super) fn build_turn_request(
     session_id: &str,
@@ -477,6 +505,7 @@ pub(super) fn build_turn_request(
     system: Option<SystemPrompt>,
     initial_last_usage: Option<LastStepUsage>,
     content: String,
+    turn_runtime_context: Option<String>,
     pre_persisted_user_seq: Option<u64>,
     initial_active_skill_ids: Vec<String>,
     authorized_skill_contents: BTreeMap<String, ActiveSkillReinjection>,
@@ -490,9 +519,13 @@ pub(super) fn build_turn_request(
     let initial_messages = if pre_persisted_user_seq.is_some() {
         Vec::new()
     } else {
+        let mut blocks = vec![ContentBlock::Text { text: content }];
+        if let Some(rt_text) = turn_runtime_context {
+            blocks.push(ContentBlock::RuntimeContext { text: rt_text });
+        }
         vec![Message {
             role: Role::User,
-            content: vec![ContentBlock::Text { text: content }],
+            content: blocks,
         }]
     };
     let mut turn_request = TurnRequest::new(
@@ -516,6 +549,8 @@ pub(super) fn build_turn_request(
     turn_request.pre_persisted_user_seq = pre_persisted_user_seq;
     turn_request.initial_active_skill_ids = initial_active_skill_ids;
     turn_request.authorized_skill_contents = authorized_skill_contents;
+    turn_request.cache_policy =
+        PromptCachePolicy::from_extended_ttl(snapshot.extended_prompt_cache_ttl);
     // Trace 以宿主 run_id 为前缀，流事件信封与落盘 Trace 共用同一运行标识。
     turn_request.run_id = Some(run_id.to_owned());
     turn_request
@@ -560,8 +595,9 @@ pub(super) fn parse_and_validate_new_attachments(
 pub(super) fn build_user_attachment_message(
     content: String,
     new_records: &[SessionAttachmentRecord],
+    turn_runtime_context: Option<String>,
 ) -> Message {
-    let mut blocks = Vec::with_capacity(new_records.len() + 1);
+    let mut blocks = Vec::with_capacity(new_records.len() + 2);
     for rec in new_records {
         blocks.push(ContentBlock::ImageRef {
             sha256: rec.sha256.clone(),
@@ -573,6 +609,9 @@ pub(super) fn build_user_attachment_message(
     }
     if !content.trim().is_empty() {
         blocks.push(ContentBlock::Text { text: content });
+    }
+    if let Some(rt_text) = turn_runtime_context {
+        blocks.push(ContentBlock::RuntimeContext { text: rt_text });
     }
     Message {
         role: Role::User,

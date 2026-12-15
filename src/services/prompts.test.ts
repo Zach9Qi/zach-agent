@@ -55,7 +55,7 @@ describe("prompts IPC 服务封装", () => {
     await expect(savePromptAsset({ kind: "profile", enabled: true, body: "hi" })).rejects.toMatchObject(previewErr);
     await expect(deletePromptAsset({ kind: "profile" })).rejects.toMatchObject(previewErr);
     await expect(importSkillDirectory({ sourceDir: "/tmp/skill" })).rejects.toMatchObject(previewErr);
-    await expect(updatePromptSettings({ externalInstructionsEnabled: true })).rejects.toMatchObject(previewErr);
+    await expect(updatePromptSettings({ externalInstructionsEnabled: true, extendedPromptCacheTtl: false })).rejects.toMatchObject(previewErr);
     await expect(openPromptAssetsDir({ kind: "root" })).rejects.toMatchObject(previewErr);
   });
 
@@ -65,14 +65,14 @@ describe("prompts IPC 服务封装", () => {
         throw { code: "CONFLICT", message: "技能已存在", retryable: false };
       }
       if (cmd === "update_prompt_settings") {
-        return { externalInstructionsEnabled: false };
+        return { externalInstructionsEnabled: false, extendedPromptCacheTtl: true };
       }
       if (cmd === "open_prompt_assets_dir") {
         return undefined;
       }
       return {
         workspaceTrusted: false,
-        settings: { externalInstructionsEnabled: true },
+        settings: { externalInstructionsEnabled: true, extendedPromptCacheTtl: false },
         presets: [],
         rules: [],
         skills: [],
@@ -92,8 +92,11 @@ describe("prompts IPC 服务封装", () => {
       body: "请审查 {{scope}}",
     });
     await deletePromptAsset({ kind: "template", id: "review", scope: "global" });
-    await expect(updatePromptSettings({ defaultPresetId: null, externalInstructionsEnabled: false })).resolves.toEqual({
+    await expect(
+      updatePromptSettings({ defaultPresetId: null, externalInstructionsEnabled: false, extendedPromptCacheTtl: true }),
+    ).resolves.toEqual({
       externalInstructionsEnabled: false,
+      extendedPromptCacheTtl: true,
     });
     await expect(openPromptAssetsDir({ kind: "templates" })).resolves.toBeUndefined();
     await expect(importSkillDirectory({ sourceDir: "/tmp/my-skill", overwrite: false })).rejects.toMatchObject({
@@ -118,7 +121,7 @@ describe("prompts IPC 服务封装", () => {
         },
       ],
       ["delete_prompt_asset", { input: { kind: "template", id: "review", scope: "global" } }],
-      ["update_prompt_settings", { input: { defaultPresetId: null, externalInstructionsEnabled: false } }],
+      ["update_prompt_settings", { input: { defaultPresetId: null, externalInstructionsEnabled: false, extendedPromptCacheTtl: true } }],
       ["open_prompt_assets_dir", { input: { kind: "templates" } }],
       ["import_skill_directory", { input: { sourceDir: "/tmp/my-skill", overwrite: false } }],
     ]);

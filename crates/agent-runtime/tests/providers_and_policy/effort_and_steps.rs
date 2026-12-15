@@ -235,7 +235,8 @@ async fn set_max_steps_enforces_bounds_and_isolates_settings_from_providers() {
                 "autoCompactEnabled": true,
                 "autoCompactThresholdPercent": 85,
                 "defaultPresetId": null,
-                "externalInstructionsEnabled": true
+                "externalInstructionsEnabled": true,
+                "extendedPromptCacheTtl": false
             })
         );
     }

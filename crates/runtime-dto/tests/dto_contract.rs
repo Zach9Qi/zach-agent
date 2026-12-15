@@ -1357,9 +1357,13 @@ fn prompt_dtos_enforce_deny_unknown_fields_and_omit_nulls() {
             estimated_tokens: 10,
             block_count: 1,
         }],
+        turn_context_preview:
+            "<runtime_context>\nDate: 2026-12-14\nApproval Mode: auto_edit\n</runtime_context>"
+                .into(),
         breakdown: SystemPromptBreakdownDto {
             l0_core_tokens: 10,
-            total_tokens: 10,
+            workspace_context_tokens: 5,
+            total_tokens: 15,
             ..Default::default()
         },
         sources: vec![PromptSourceDto {
@@ -1382,6 +1386,11 @@ fn prompt_dtos_enforce_deny_unknown_fields_and_omit_nulls() {
     let preview_val = serde_json::to_value(&preview).unwrap();
     assert!(!preview_val.to_string().contains("null"), "{preview_val}");
     assert!(preview_val.get("skillIndex").is_none());
+    assert_eq!(
+        preview_val["turnContextPreview"],
+        "<runtime_context>\nDate: 2026-12-14\nApproval Mode: auto_edit\n</runtime_context>"
+    );
+    assert_eq!(preview_val["breakdown"]["workspaceContextTokens"], 5);
 
     let parsed_send: SendMessageInput = serde_json::from_value(json!({
         "content": "hello",
@@ -1407,10 +1416,16 @@ fn prompt_dtos_enforce_deny_unknown_fields_and_omit_nulls() {
         manual_only: true,
     }];
     preview_with_skill.breakdown.skill_index_tokens = 42;
+    preview_with_skill.turn_context_preview =
+        "<runtime_context>\nDate: 2026-12-14\n</runtime_context>".into();
     let skill_preview_val = serde_json::to_value(&preview_with_skill).unwrap();
     assert!(!skill_preview_val.to_string().contains("null"));
     assert_eq!(skill_preview_val["skillIndex"][0]["id"], "code-review");
     assert_eq!(skill_preview_val["breakdown"]["skillIndexTokens"], 42);
+    assert_eq!(
+        skill_preview_val["turnContextPreview"],
+        "<runtime_context>\nDate: 2026-12-14\n</runtime_context>"
+    );
 
     let record = agent_core::SessionRecord {
         id: "s-p".into(),
@@ -1465,6 +1480,13 @@ fn prompt_dtos_export_clean_ts_without_bigint_or_null_outputs() {
         EffectivePromptPreviewDto::decl(&cfg)
             .contains("skillIndex?: Array<EffectiveSkillSummaryDto>")
     );
+    assert!(EffectivePromptPreviewDto::decl(&cfg).contains("turnContextPreview: string"));
+    assert!(PromptSegmentKindDto::decl(&cfg).contains("\"static\""));
+    assert!(PromptSegmentKindDto::decl(&cfg).contains("\"session\""));
+    assert!(!PromptSegmentKindDto::decl(&cfg).contains("\"dynamic\""));
+    assert!(!PromptLayerDto::decl(&cfg).contains("\"dynamic_l3\""));
+    assert!(SystemPromptBreakdownDto::decl(&cfg).contains("workspaceContextTokens: number"));
+    assert!(!SystemPromptBreakdownDto::decl(&cfg).contains("dynamicTailTokens"));
     assert!(SetSessionPresetInput::decl(&cfg).contains("presetId?: string | null"));
     assert!(GetEffectivePromptPreviewInput::decl(&cfg).contains("sessionId?: string | null"));
 }
@@ -1509,7 +1531,8 @@ fn prompt_management_dtos_enforce_deny_unknown_fields_closed_dir_enum_and_zero_n
     assert!(
         serde_json::from_value::<UpdatePromptSettingsInput>(json!({
             "defaultPresetId": null,
-            "externalInstructionsEnabled": false
+            "externalInstructionsEnabled": false,
+            "extendedPromptCacheTtl": true
         }))
         .is_ok()
     );
@@ -1586,6 +1609,7 @@ fn prompt_management_dtos_enforce_deny_unknown_fields_closed_dir_enum_and_zero_n
         settings: PromptSettingsDto {
             default_preset_id: None,
             external_instructions_enabled: true,
+            extended_prompt_cache_ttl: false,
         },
         profile: Some(ProfileAssetDto {
             enabled: true,
@@ -1698,7 +1722,9 @@ fn prompt_management_dtos_export_clean_ts_without_bigint_or_null_outputs() {
         assert!(!decl.contains("null"), "输出 DTO 不得含 null：{decl}");
     }
     assert!(OpenPromptAssetsDirInput::decl(&cfg).contains("kind: PromptAssetDirKind"));
+    assert!(PromptSettingsDto::decl(&cfg).contains("extendedPromptCacheTtl: boolean"));
     assert!(UpdatePromptSettingsInput::decl(&cfg).contains("defaultPresetId?: string | null"));
+    assert!(UpdatePromptSettingsInput::decl(&cfg).contains("extendedPromptCacheTtl: boolean"));
     assert!(ImportSkillDirectoryInput::decl(&cfg).contains("overwrite?: boolean"));
     assert!(PromptAssetSaveInput::decl(&cfg).contains("\"template\""));
     assert!(PromptAssetDeleteInput::decl(&cfg).contains("\"skill\""));

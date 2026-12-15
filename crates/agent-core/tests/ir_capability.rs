@@ -81,6 +81,9 @@ fn sample_multimodal_request() -> ModelRequest {
                             url: "https://example.invalid/screenshot.png".into(),
                         },
                     },
+                    ContentBlock::RuntimeContext {
+                        text: "<runtime_context>\nDate: 2026-12-15\n</runtime_context>".into(),
+                    },
                 ],
             },
             Message {
@@ -178,6 +181,7 @@ fn sample_multimodal_request() -> ModelRequest {
         reasoning: Some(ReasoningConfig {
             effort: ReasoningEffort::High,
         }),
+        cache_policy: agent_core::PromptCachePolicy::enabled_extended(),
     }
 }
 
@@ -211,6 +215,7 @@ fn ir_roundtrip_covers_model_request_protocols_and_reasoning_efforts() {
         temperature: None,
         stop_sequences: vec![],
         reasoning: None,
+        cache_policy: agent_core::PromptCachePolicy::default(),
     };
     assert_json_roundtrip(&minimal_request);
 
@@ -1222,6 +1227,7 @@ fn spi_provider_context_hook_tool_and_approval_traits_are_dyn_compatible() {
         temperature: None,
         stop_sequences: vec![],
         reasoning: None,
+        cache_policy: agent_core::PromptCachePolicy::default(),
     };
 
     let context_input = ContextInput {
@@ -2123,6 +2129,7 @@ fn context_compact_borrow_across_await_and_hook_defaults() {
                     temperature: None,
                     stop_sequences: Vec::new(),
                     reasoning: None,
+                    cache_policy: agent_core::PromptCachePolicy::Disabled,
                 };
                 let _stream = provider.stream(model_req, cancel).await?;
                 let _provider_id = provider.id();
@@ -2147,6 +2154,8 @@ fn context_compact_borrow_across_await_and_hook_defaults() {
         extra_instructions: None,
         active_skill_ids: Vec::new(),
         authorized_skill_contents: std::collections::BTreeMap::new(),
+        reasoning: None,
+        cache_policy: agent_core::PromptCachePolicy::default(),
     };
     assert_json_roundtrip(&req);
     let cancel = CancelSource::new().token();
@@ -3172,7 +3181,6 @@ fn system_prompt_flatten_empty_roundtrip_and_segmented_fingerprint_invariants() 
     assert_eq!(empty.flatten_text(), "");
     assert_eq!(empty.static_text(), None);
     assert_eq!(empty.session_text(), None);
-    assert_eq!(empty.dynamic_text(), None);
     assert_eq!(empty.normalized_cache_key(), None);
     assert_eq!(serde_json::to_value(&empty).unwrap(), json!({}));
     assert_json_roundtrip(&empty);
@@ -3183,66 +3191,49 @@ fn system_prompt_flatten_empty_roundtrip_and_segmented_fingerprint_invariants() 
     assert!(!plain.is_empty());
     assert_eq!(plain.static_blocks, vec!["L0 kernel"]);
     assert!(plain.session_blocks.is_empty());
-    assert!(plain.dynamic_tail.is_empty());
     assert_eq!(plain.flatten_text(), "L0 kernel");
 
     let blank_only_with_key = SystemPrompt {
         static_blocks: vec!["".into(), "   \t ".into()],
         session_blocks: vec!["\n\n".into()],
-        dynamic_tail: vec!["  ".into()],
         cache_key: Some("  key-only  ".into()),
     };
     assert!(blank_only_with_key.is_empty());
     assert_eq!(blank_only_with_key.flatten_text(), "");
     assert_eq!(blank_only_with_key.normalized_cache_key(), Some("key-only"));
 
-    // 2. 三段顺序与空白块过滤确定性拼接
+    // 2. 两段顺序与空白块过滤确定性拼接
     let full = SystemPrompt {
         static_blocks: vec!["  ".into(), "S0".into(), "".into(), "S1".into()],
         session_blocks: vec!["M0".into(), "\t".into(), "M1".into()],
-        dynamic_tail: vec!["D0".into(), "   ".into()],
         cache_key: Some("cache-key-1".into()),
     };
     assert!(!full.is_empty());
     assert_eq!(full.static_text().as_deref(), Some("S0\n\nS1"));
     assert_eq!(full.session_text().as_deref(), Some("M0\n\nM1"));
-    assert_eq!(full.dynamic_text().as_deref(), Some("D0"));
-    assert_eq!(full.flatten_text(), "S0\n\nS1\n\nM0\n\nM1\n\nD0");
+    assert_eq!(full.flatten_text(), "S0\n\nS1\n\nM0\n\nM1");
     assert_json_roundtrip(&full);
 
     // 3. compute_context_fingerprint 段边界分隔与 cache_key 无关性
     let split_a_b = SystemPrompt {
         static_blocks: vec!["a".into()],
         session_blocks: vec!["b".into()],
-        dynamic_tail: Vec::new(),
         cache_key: None,
     };
     let merged_ab_in_static = SystemPrompt {
         static_blocks: vec!["a\n\nb".into()],
         session_blocks: Vec::new(),
-        dynamic_tail: Vec::new(),
         cache_key: None,
     };
-    let split_static_dynamic = SystemPrompt {
-        static_blocks: vec!["a".into()],
-        session_blocks: Vec::new(),
-        dynamic_tail: vec!["b".into()],
-        cache_key: None,
-    };
-    let split_session_dynamic = SystemPrompt {
+    let merged_ab_in_session = SystemPrompt {
         static_blocks: Vec::new(),
-        session_blocks: vec!["a".into()],
-        dynamic_tail: vec!["b".into()],
+        session_blocks: vec!["a\n\nb".into()],
         cache_key: None,
     };
     assert_eq!(split_a_b.flatten_text(), merged_ab_in_static.flatten_text());
     assert_eq!(
         split_a_b.flatten_text(),
-        split_static_dynamic.flatten_text()
-    );
-    assert_eq!(
-        split_a_b.flatten_text(),
-        split_session_dynamic.flatten_text()
+        merged_ab_in_session.flatten_text()
     );
 
     let fp_a_b = agent_core::compute_context_fingerprint(
@@ -3250,32 +3241,24 @@ fn system_prompt_flatten_empty_roundtrip_and_segmented_fingerprint_invariants() 
         Some(&split_a_b),
         &[],
     );
-    let fp_merged = agent_core::compute_context_fingerprint(
+    let fp_merged_static = agent_core::compute_context_fingerprint(
         ProtocolKind::AnthropicMessages,
         Some(&merged_ab_in_static),
         &[],
     );
-    let fp_sd = agent_core::compute_context_fingerprint(
+    let fp_merged_session = agent_core::compute_context_fingerprint(
         ProtocolKind::AnthropicMessages,
-        Some(&split_static_dynamic),
+        Some(&merged_ab_in_session),
         &[],
     );
-    let fp_md = agent_core::compute_context_fingerprint(
-        ProtocolKind::AnthropicMessages,
-        Some(&split_session_dynamic),
-        &[],
-    );
-    assert_ne!(fp_a_b, fp_merged, "跨段切分不同必须产生不同指纹");
-    assert_ne!(fp_a_b, fp_sd);
-    assert_ne!(fp_a_b, fp_md);
-    assert_ne!(fp_merged, fp_sd);
-    assert_ne!(fp_sd, fp_md);
+    assert_ne!(fp_a_b, fp_merged_static, "跨段切分不同必须产生不同指纹");
+    assert_ne!(fp_a_b, fp_merged_session);
+    assert_ne!(fp_merged_static, fp_merged_session);
 
     // 仅变更 cache_key 或增删空白块不得改变指纹
     let with_key_1 = SystemPrompt {
         static_blocks: vec!["  ".into(), "a".into()],
         session_blocks: vec!["b".into(), "".into()],
-        dynamic_tail: vec!["\n".into()],
         cache_key: Some("route-1".into()),
     };
     let with_key_2 = SystemPrompt {
@@ -3314,6 +3297,32 @@ fn system_prompt_flatten_empty_roundtrip_and_segmented_fingerprint_invariants() 
             &[]
         )
     );
+
+    // 4. PromptCachePolicy 与 PromptCacheTtl 默认与往返契约（ADR-0033）
+    assert_eq!(
+        agent_core::PromptCachePolicy::default(),
+        agent_core::PromptCachePolicy::enabled_default()
+    );
+    assert_eq!(
+        agent_core::PromptCachePolicy::from_extended_ttl(false),
+        agent_core::PromptCachePolicy::Enabled {
+            ttl: agent_core::PromptCacheTtl::Default
+        }
+    );
+    assert_eq!(
+        agent_core::PromptCachePolicy::from_extended_ttl(true),
+        agent_core::PromptCachePolicy::Enabled {
+            ttl: agent_core::PromptCacheTtl::Extended
+        }
+    );
+    assert_eq!(agent_core::PromptCachePolicy::Disabled.enabled_ttl(), None);
+    assert_eq!(
+        agent_core::PromptCachePolicy::enabled_extended().enabled_ttl(),
+        Some(agent_core::PromptCacheTtl::Extended)
+    );
+    assert_json_roundtrip(&agent_core::PromptCachePolicy::enabled_default());
+    assert_json_roundtrip(&agent_core::PromptCachePolicy::enabled_extended());
+    assert_json_roundtrip(&agent_core::PromptCachePolicy::Disabled);
 }
 
 #[test]

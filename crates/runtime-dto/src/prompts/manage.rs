@@ -78,7 +78,7 @@ pub struct GetPromptAssetsSnapshotInput {
     pub workspace_root: Option<String>,
 }
 
-/// 提示词与外部指令全局设置（对应 `settings.json` 的 `defaultPresetId` 与 `externalInstructionsEnabled`）。
+/// 提示词、外部指令与缓存保留全局设置（对应 `settings.json`）。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 #[cfg_attr(
@@ -91,9 +91,10 @@ pub struct PromptSettingsDto {
     #[cfg_attr(feature = "ts-export", ts(optional))]
     pub default_preset_id: Option<String>,
     pub external_instructions_enabled: bool,
+    pub extended_prompt_cache_ttl: bool,
 }
 
-/// `update_prompt_settings` 入参：校验 `defaultPresetId` 与 `externalInstructionsEnabled` 后原子更新 `settings.json`。
+/// `update_prompt_settings` 入参：校验后原子更新 `settings.json` 中的提示词与缓存保留偏好。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 #[cfg_attr(
@@ -106,6 +107,7 @@ pub struct UpdatePromptSettingsInput {
     #[cfg_attr(feature = "ts-export", ts(optional = nullable))]
     pub default_preset_id: Option<String>,
     pub external_instructions_enabled: bool,
+    pub extended_prompt_cache_ttl: bool,
 }
 
 /// 用户全局个人画像 `profile.md` 资产快照。

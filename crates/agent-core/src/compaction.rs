@@ -5,7 +5,10 @@ use std::collections::{BTreeMap, HashMap};
 use serde::{Deserialize, Serialize};
 
 use crate::error::CoreError;
-use crate::ir::{ContentBlock, ProtocolKind, Role, SystemPrompt, TokenUsage, ToolDefinition};
+use crate::ir::{
+    ContentBlock, PromptCachePolicy, ProtocolKind, ReasoningConfig, Role, SystemPrompt, TokenUsage,
+    ToolDefinition,
+};
 use crate::records::StoredMessage;
 
 /// 压缩重注专用的已授权活跃技能指令正文快照（纯数据结构，不含磁盘 IO 与 YAML 解析）。
@@ -175,9 +178,9 @@ pub struct ContextTelemetry {
     pub applied_hard_truncate: bool,
 }
 
-/// 计算单步模型请求上下文配置指纹（覆盖协议、三段系统提示与完整工具定义，128 位 FNV-1a 十六进制串）。
+/// 计算单步模型请求上下文配置指纹（覆盖协议、双段不可变系统提示与完整工具定义，128 位 FNV-1a 十六进制串）。
 ///
-/// 用于跨轮与刷新时校验协议、工作区工具集或系统提示三段是否发生变化，变化时立即失效旧用量锚点；
+/// 用于跨轮与刷新时校验协议、工作区工具集或系统提示两段是否发生变化，变化时立即失效旧用量锚点；
 /// `SystemPrompt.cache_key` 仅用于协议缓存路由，不参与指纹计算。
 #[must_use]
 pub fn compute_context_fingerprint(
@@ -211,11 +214,7 @@ pub fn compute_context_fingerprint(
     match system.filter(|prompt| !prompt.is_empty()) {
         Some(prompt) => {
             update_bytes(&mut hash, &[1]);
-            for segment in [
-                prompt.static_text(),
-                prompt.session_text(),
-                prompt.dynamic_text(),
-            ] {
+            for segment in [prompt.static_text(), prompt.session_text()] {
                 match segment {
                     Some(text) => {
                         update_bytes(&mut hash, &[1]);
@@ -271,6 +270,12 @@ pub struct CompactionRequest {
     pub active_skill_ids: Vec<String>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub authorized_skill_contents: BTreeMap<String, ActiveSkillReinjection>,
+    /// 主对话生效的推理强度配置：Forked 压缩原样透传以避免修改 `thinking` 击穿前缀缓存（ADR-0033 第 3 节）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reasoning: Option<ReasoningConfig>,
+    /// 主对话生效的提示词缓存策略：Forked 压缩沿用同级 TTL 复用热缓存，兜底路径强制切为 `Disabled`。
+    #[serde(default)]
+    pub cache_policy: PromptCachePolicy,
 }
 
 /// 传给 `Hook::before_compact` 的可变压缩上下文。

@@ -237,6 +237,7 @@ fn decodes_real_shape_fixture_byte_by_byte_with_crlf_and_roundtrips_followup_req
         temperature: None,
         stop_sequences: vec![],
         reasoning: None,
+        cache_policy: agent_core::PromptCachePolicy::default(),
     };
 
     let encoded = encode_request(&followup, &OpenAiChatConfig::default()).expect("往返重编码失败");
@@ -663,4 +664,21 @@ fn maps_context_overflow_finish_reasons_and_error_chunks_without_breaking_length
             ..
         } if c == "rate_limit_exceeded"
     ));
+}
+
+#[test]
+fn falls_back_to_prompt_cache_hit_tokens_for_compat_gateways() {
+    let sse = concat!(
+        "data: {\"id\":\"ds-1\",\"model\":\"deepseek-chat\",\"choices\":[{\"index\":0,\"delta\":{\"content\":\"ok\"},\"finish_reason\":\"stop\"}],\"usage\":{\"prompt_tokens\":1000,\"completion_tokens\":20,\"total_tokens\":1020,\"prompt_cache_hit_tokens\":768}}\n\n",
+        "data: [DONE]\n\n"
+    );
+    let usage = decode_in_chunks(sse.as_bytes(), 17)
+        .into_iter()
+        .find_map(|item| match item.ok()? {
+            ModelStreamEvent::MessageDelta { usage, .. } => usage,
+            _ => None,
+        })
+        .expect("应解析出 DeepSeek 风格 usage");
+    assert_eq!(usage.input_tokens, Some(1000));
+    assert_eq!(usage.cache_read_tokens, Some(768));
 }

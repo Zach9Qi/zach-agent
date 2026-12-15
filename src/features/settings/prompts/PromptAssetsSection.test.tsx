@@ -34,7 +34,7 @@ vi.mock("@/services/prompts", () => ({
 function makeSnapshot(overrides: Partial<PromptAssetsSnapshotDto> = {}): PromptAssetsSnapshotDto {
   return {
     workspaceTrusted: true,
-    settings: { defaultPresetId: "code-assistant", externalInstructionsEnabled: true },
+    settings: { defaultPresetId: "code-assistant", externalInstructionsEnabled: true, extendedPromptCacheTtl: false },
     profile: { enabled: true, body: "Always keep TypeScript strict.", sourcePath: "profile.md" },
     presets: [
       { id: "code-assistant", name: "代码助手", description: "内置全能代码协作助手", scope: "builtin", readonly: true, enabled: true, body: "Builtin assistant prompt" },
@@ -170,12 +170,14 @@ describe("PromptAssetsSection 与 usePromptAssets 状态管理", () => {
     updateSettingsMock.mockResolvedValueOnce({
       defaultPresetId: "security-auditor",
       externalInstructionsEnabled: true,
+      extendedPromptCacheTtl: false,
     });
     await user.click(screen.getByRole("combobox", { name: "新建会话默认预设" }));
     await user.click(within(screen.getByRole("listbox")).getByRole("option", { name: "安全审查员" }));
     expect(updateSettingsMock).toHaveBeenLastCalledWith({
       defaultPresetId: "security-auditor",
       externalInstructionsEnabled: true,
+      extendedPromptCacheTtl: false,
     });
     expect(onPresetsMutated).toHaveBeenCalled();
 
@@ -327,7 +329,7 @@ describe("PromptAssetsSection 与 usePromptAssets 状态管理", () => {
   it("支持默认预设失败回滚、悬空预设下切换外置指令、删除真实报错与取消清错及只读弹窗隔离", async () => {
     const user = userEvent.setup({ delay: null });
     const snap = makeSnapshot({
-      settings: { defaultPresetId: "deleted-preset", externalInstructionsEnabled: true },
+      settings: { defaultPresetId: "deleted-preset", externalInstructionsEnabled: true, extendedPromptCacheTtl: false },
       diagnostics: [
         {
           code: "frontmatter_parse_error",
@@ -345,11 +347,12 @@ describe("PromptAssetsSection 与 usePromptAssets 状态管理", () => {
     expect(screen.getByText("profile.md Frontmatter 格式无效")).toBeVisible();
 
     // 悬空默认预设时拨动外置指令开关传 null，避免提交失效 ID 遭后端拒保存。
-    updateSettingsMock.mockResolvedValueOnce({ externalInstructionsEnabled: false });
+    updateSettingsMock.mockResolvedValueOnce({ externalInstructionsEnabled: false, extendedPromptCacheTtl: false });
     await user.click(screen.getByRole("switch", { name: "加载外部项目指令" }));
     expect(updateSettingsMock).toHaveBeenLastCalledWith({
       defaultPresetId: null,
       externalInstructionsEnabled: false,
+      extendedPromptCacheTtl: false,
     });
 
     // 默认预设 Select 切换失败时回滚展示并呈现错误提示。

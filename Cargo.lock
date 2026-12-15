@@ -36,6 +36,7 @@ dependencies = [
  "agent-core",
  "approval-policy",
  "base64 0.23.1",
+ "chrono",
  "command-guard",
  "context-manager",
  "image",

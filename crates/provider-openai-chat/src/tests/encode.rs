@@ -148,6 +148,7 @@ fn encodes_full_request_drops_all_thinking_skips_empty_assistant_and_splits_tool
         reasoning: Some(ReasoningConfig {
             effort: ReasoningEffort::High,
         }),
+        cache_policy: agent_core::PromptCachePolicy::default(),
     };
 
     let body = encode_request(&request, &OpenAiChatConfig::default()).expect("编码合法请求应成功");
@@ -304,6 +305,7 @@ fn supports_compat_options_and_omits_optional_fields() {
         temperature: None,
         stop_sequences: vec![],
         reasoning: None,
+        cache_policy: agent_core::PromptCachePolicy::default(),
     };
 
     let compat_cfg = OpenAiChatConfig {
@@ -363,6 +365,7 @@ fn validates_preconditions_and_filters_role_mismatched_blocks() {
         temperature: None,
         stop_sequences: vec![],
         reasoning: None,
+        cache_policy: agent_core::PromptCachePolicy::default(),
     };
     let cfg = OpenAiChatConfig::default();
 
@@ -495,6 +498,7 @@ fn validates_preconditions_and_filters_role_mismatched_blocks() {
         temperature: None,
         stop_sequences: vec![],
         reasoning: None,
+        cache_policy: agent_core::PromptCachePolicy::default(),
     };
     let encoded_img =
         encode_request(&image_only_and_multi_text, &cfg).expect("纯图片与多段文本应编码成功");
@@ -532,6 +536,7 @@ fn encodes_all_seven_reasoning_efforts_and_omits_when_none() {
         temperature: None,
         stop_sequences: vec![],
         reasoning: None,
+        cache_policy: agent_core::PromptCachePolicy::default(),
     };
     let cfg = OpenAiChatConfig::default();
 
@@ -581,6 +586,7 @@ fn fails_closed_on_unhydrated_image_ref() {
             temperature: None,
             stop_sequences: vec![],
             reasoning: None,
+            cache_policy: agent_core::PromptCachePolicy::default(),
         };
         assert!(
             matches!(encode_request(&req, &cfg), Err(CoreError::Internal { .. })),
@@ -624,6 +630,7 @@ fn pure_text_tool_results_do_not_emit_extra_user_message() {
         temperature: None,
         stop_sequences: vec![],
         reasoning: None,
+        cache_policy: agent_core::PromptCachePolicy::default(),
     };
     let body = encode_request(&req, &cfg).expect("编码成功");
     let messages = body["messages"].as_array().expect("messages 数组");
@@ -711,6 +718,7 @@ fn flushes_tool_images_before_mid_conversation_roles_keeps_adjacent_tool_groups_
         temperature: None,
         stop_sequences: vec![],
         reasoning: None,
+        cache_policy: agent_core::PromptCachePolicy::default(),
     };
 
     let body = encode_request(&req, &cfg).expect("编码成功");
@@ -814,6 +822,7 @@ fn aggregates_parallel_multi_tool_images_into_single_trailing_user_message() {
         temperature: None,
         stop_sequences: vec![],
         reasoning: None,
+        cache_policy: agent_core::PromptCachePolicy::default(),
     };
 
     let body = encode_request(&req, &cfg).expect("编码成功");
@@ -880,6 +889,7 @@ fn fails_closed_on_unhydrated_tool_image_ref() {
         temperature: None,
         stop_sequences: vec![],
         reasoning: None,
+        cache_policy: agent_core::PromptCachePolicy::default(),
     };
     assert!(
         matches!(encode_request(&req, &cfg), Err(CoreError::Internal { .. })),
@@ -888,37 +898,70 @@ fn fails_closed_on_unhydrated_tool_image_ref() {
 }
 
 #[test]
-fn encodes_three_segment_system_prompt_into_messages_0_without_prompt_cache_key() {
+fn encodes_two_segment_system_prompt_official_cache_params_and_runtime_context() {
     let req = ModelRequest {
-        model: "gpt-4o".into(),
+        model: "gpt-5.1".into(),
         system: Some(SystemPrompt {
             static_blocks: vec!["L0".into(), "  ".into()],
             session_blocks: vec!["L1".into(), "".into(), "L2".into()],
-            dynamic_tail: vec!["L3".into()],
-            cache_key: Some("must-not-emit-on-chat".into()),
+            cache_key: Some("pk-official-chat".into()),
         }),
         messages: vec![Message {
             role: Role::User,
-            content: vec![ContentBlock::Text { text: "hi".into() }],
+            content: vec![
+                ContentBlock::Text { text: "hi".into() },
+                ContentBlock::RuntimeContext {
+                    text: "<runtime_context>\nDate: 2026-12-15\n</runtime_context>".into(),
+                },
+            ],
         }],
         tools: vec![],
         max_tokens: None,
         temperature: None,
         stop_sequences: vec![],
         reasoning: None,
+        cache_policy: agent_core::PromptCachePolicy::default(),
     };
 
-    let dev_body = encode_request(&req, &OpenAiChatConfig::default()).expect("默认配置编码应成功");
-    assert!(dev_body.get("prompt_cache_key").is_none());
+    // 1. 默认配置（第三方兼容网关安全模式）：不发 prompt_cache_key / retention / options
+    let compat_body =
+        encode_request(&req, &OpenAiChatConfig::default()).expect("默认配置编码应成功");
+    assert!(compat_body.get("prompt_cache_key").is_none());
+    assert!(compat_body.get("prompt_cache_retention").is_none());
+    assert!(compat_body.get("prompt_cache_options").is_none());
     assert_eq!(
-        dev_body["messages"][0],
-        json!({ "role": "developer", "content": "L0\n\nL1\n\nL2\n\nL3" })
+        compat_body["messages"][0],
+        json!({ "role": "developer", "content": "L0\n\nL1\n\nL2" })
     );
     assert_eq!(
-        dev_body["messages"][1],
-        json!({ "role": "user", "content": "hi" })
+        compat_body["messages"][1],
+        json!({
+            "role": "user",
+            "content": [
+                { "type": "text", "text": "hi" },
+                { "type": "text", "text": "<runtime_context>\nDate: 2026-12-15\n</runtime_context>" }
+            ]
+        })
     );
 
+    // 2. 官方 OpenAI 端点（supports_prompt_cache_params = true）：透传 prompt_cache_key 与模型分流保留参数
+    let official_cfg = OpenAiChatConfig {
+        supports_prompt_cache_params: true,
+        ..OpenAiChatConfig::default()
+    };
+    let official_body = encode_request(&req, &official_cfg).expect("官方端点编码应成功");
+    assert_eq!(official_body["prompt_cache_key"], "pk-official-chat");
+    assert_eq!(official_body["prompt_cache_retention"], "24h");
+    assert!(official_body.get("prompt_cache_options").is_none());
+
+    // 3. 官方端点 + Disabled：省略全部缓存字段
+    let mut disabled = req.clone();
+    disabled.cache_policy = agent_core::PromptCachePolicy::Disabled;
+    let dis_body = encode_request(&disabled, &official_cfg).expect("禁用缓存编码应成功");
+    assert!(dis_body.get("prompt_cache_key").is_none());
+    assert!(dis_body.get("prompt_cache_retention").is_none());
+
+    // 4. system 角色与全空白系统提示词
     let sys_cfg = OpenAiChatConfig {
         system_role: SystemRole::System,
         ..OpenAiChatConfig::default()
@@ -927,15 +970,13 @@ fn encodes_three_segment_system_prompt_into_messages_0_without_prompt_cache_key(
     assert!(sys_body.get("prompt_cache_key").is_none());
     assert_eq!(
         sys_body["messages"][0],
-        json!({ "role": "system", "content": "L0\n\nL1\n\nL2\n\nL3" })
+        json!({ "role": "system", "content": "L0\n\nL1\n\nL2" })
     );
 
-    // 三段全空白（即使带 cache_key）不得注入空系统消息
     let mut blank_req = req;
     blank_req.system = Some(SystemPrompt {
         static_blocks: vec!["   ".into()],
         session_blocks: Vec::new(),
-        dynamic_tail: Vec::new(),
         cache_key: Some("ignored".into()),
     });
     let blank_body = encode_request(&blank_req, &sys_cfg).expect("空白 system 编码应成功");

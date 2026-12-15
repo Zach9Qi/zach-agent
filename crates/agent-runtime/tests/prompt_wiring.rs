@@ -17,7 +17,8 @@ use agent_runtime::{
     PromptLayerDto, PromptSegmentKindDto, ProtocolKindDto, ProviderPresetIdDto,
     RevokeTrustTargetDto, RevokeWorkspaceTrustInput, RunFinishedOutcomeDto,
     SaveProviderProfileInput, SendMessageInput, SessionIdInput, SetActiveModelInput,
-    SetSessionPresetInput, SetWorkspaceContentTrustInput, WorkspaceContentTrustDto,
+    SetSessionApprovalModeInput, SetSessionPresetInput, SetWorkspaceContentTrustInput,
+    UpdatePromptSettingsInput, WorkspaceContentTrustDto,
 };
 use context_manager::ContextManagerPlugin;
 use serde_json::{Value, json};
@@ -249,7 +250,7 @@ fn segment_text(preview: &EffectivePromptPreviewDto, kind: PromptSegmentKindDto)
         .iter()
         .find(|seg| seg.kind == kind)
         .map(|seg| seg.text.as_str())
-        .expect("预览必须包含完整三段")
+        .expect("预览必须包含对应分段")
 }
 
 #[tokio::test]
@@ -834,4 +835,195 @@ async fn set_session_preset_persists_switches_context_and_rejects_when_active() 
     assert_eq!(lock_err.code, IpcErrorCode::RunAlreadyActive);
     hold_release.notify_one();
     let _ = cap_hold.wait_finished().await;
+}
+
+#[tokio::test]
+async fn prompt_cache_invariants_runtime_context_delta_extended_ttl_and_forked_compaction() {
+    let tmp = temp_dir("cache-invariants");
+    let ws = tmp.workspace("repo");
+
+    let (base_url, recorded) = spawn_sse_server(vec![
+        anthropic_sse_text("turn1-reply"),
+        anthropic_sse_text("turn2-reply"),
+        anthropic_sse_text("turn3-reply"),
+        anthropic_sse_text("## 当前目标与约束\nForked 缓存复用摘要"),
+    ])
+    .await;
+
+    let (runtime, _driver) = make_runtime(&tmp);
+    setup_anthropic_profile(&runtime, base_url, "claude-sonnet-4-5").await;
+
+    // Turn 1: 首轮附带含本地日期与审批模式的 RuntimeContext，且对前端投影完全隐藏。
+    let (sink1, cap1) = capture_channel(Some(Arc::clone(&runtime)));
+    let ack1 = runtime
+        .send_message(
+            SendMessageInput {
+                content: "第一轮普通提问".into(),
+                workspace_root: Some(ws.to_string_lossy().into_owned()),
+                approval_mode: Some(ApprovalMode::AutoEdit),
+                ..Default::default()
+            },
+            sink1,
+        )
+        .await
+        .expect("第 1 轮发送失败");
+    let _ = cap1.wait_finished().await;
+
+    let detail1 = runtime
+        .get_session_detail(SessionIdInput {
+            session_id: ack1.session_id.clone(),
+        })
+        .await
+        .unwrap();
+    assert_eq!(detail1.messages[0].content, "第一轮普通提问");
+    assert!(!detail1.messages[0].content.contains("<runtime_context>"));
+
+    let preview1 = runtime
+        .get_effective_prompt_preview(GetEffectivePromptPreviewInput {
+            session_id: Some(ack1.session_id.clone()),
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+    assert_eq!(preview1.segments.len(), 2);
+    assert!(preview1.turn_context_preview.contains("<runtime_context>"));
+    assert!(
+        preview1
+            .turn_context_preview
+            .contains("Approval Mode: auto_edit")
+    );
+    assert!(preview1.breakdown.workspace_context_tokens > 0);
+
+    // Turn 2: 同日同审批模式、无显式技能 -> SystemPrompt 字节一致，且第 2 轮不重复注入 RuntimeContext。
+    let (sink2, cap2) = capture_channel(Some(Arc::clone(&runtime)));
+    runtime
+        .send_message(
+            SendMessageInput {
+                session_id: Some(ack1.session_id.clone()),
+                content: "第二轮普通提问".into(),
+                ..Default::default()
+            },
+            sink2,
+        )
+        .await
+        .expect("第 2 轮发送失败");
+    let _ = cap2.wait_finished().await;
+
+    // Turn 3: 切换审批模式并开启延长缓存保留（extendedPromptCacheTtl=true）->
+    // SystemPrompt 文本与指纹不变，缓存控制升级为 1h，仅第 3 轮用户消息附带 Approval Mode 增量。
+    runtime
+        .set_session_approval_mode(SetSessionApprovalModeInput {
+            session_id: ack1.session_id.clone(),
+            approval_mode: ApprovalMode::ReadOnly,
+        })
+        .await
+        .expect("切换审批模式失败");
+    let preview3 = runtime
+        .get_effective_prompt_preview(GetEffectivePromptPreviewInput {
+            session_id: Some(ack1.session_id.clone()),
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+    assert_eq!(
+        preview3.context_fingerprint, preview1.context_fingerprint,
+        "审批模式迁出 SystemPrompt 后切换审批模式不得改变上下文指纹"
+    );
+
+    runtime
+        .update_prompt_settings(UpdatePromptSettingsInput {
+            default_preset_id: None,
+            external_instructions_enabled: true,
+            extended_prompt_cache_ttl: true,
+        })
+        .await
+        .expect("开启延长缓存保留失败");
+
+    let (sink3, cap3) = capture_channel(Some(Arc::clone(&runtime)));
+    runtime
+        .send_message(
+            SendMessageInput {
+                session_id: Some(ack1.session_id.clone()),
+                content: "第三轮切换只读模式".into(),
+                ..Default::default()
+            },
+            sink3,
+        )
+        .await
+        .expect("第 3 轮发送失败");
+    let _ = cap3.wait_finished().await;
+
+    // 手动压缩：走 Forked Cache-Preserving Compaction 主路径，复用 Turn 3 同源 system/tools/cache_control 与历史前缀。
+    let compact_res = runtime
+        .compact_session(CompactSessionInput {
+            session_id: ack1.session_id.clone(),
+            focus: Some("聚焦缓存一致性".into()),
+        })
+        .await
+        .expect("手动压缩失败");
+    assert!(compact_res.compaction.is_some());
+
+    let reqs = recorded.lock().unwrap();
+    assert_eq!(reqs.len(), 4, "3 轮主对话 + 1 次 Forked 压缩共 4 次请求");
+    let b0: Value = serde_json::from_str(&reqs[0].body).unwrap();
+    let b1: Value = serde_json::from_str(&reqs[1].body).unwrap();
+    let b2: Value = serde_json::from_str(&reqs[2].body).unwrap();
+    let b3: Value = serde_json::from_str(&reqs[3].body).unwrap();
+
+    // 默认 TTL（5m）不带 ttl 字段，延长 TTL（1h）在顶层与 system 块均带 ttl="1h"。
+    assert_eq!(b0["cache_control"], json!({ "type": "ephemeral" }));
+    assert_eq!(
+        b1["system"], b0["system"],
+        "第 2 轮 SystemPrompt 必须与第 1 轮字节一致"
+    );
+    assert_eq!(
+        b1["messages"][0], b0["messages"][0],
+        "第 1 轮历史不得被改写"
+    );
+    assert!(
+        b0["messages"][0].to_string().contains("<runtime_context>")
+            && b0["messages"][0]
+                .to_string()
+                .contains("Approval Mode: auto_edit")
+    );
+    assert!(
+        !b1["messages"][2].to_string().contains("<runtime_context>"),
+        "第 2 轮同日同模式不得重复注入 RuntimeContext：{}",
+        b1["messages"][2]
+    );
+
+    assert_eq!(
+        recorded_system_text(&reqs[2]),
+        recorded_system_text(&reqs[0])
+    );
+    assert_eq!(
+        b2["cache_control"],
+        json!({ "type": "ephemeral", "ttl": "1h" })
+    );
+    assert_eq!(
+        b2["system"][0]["cache_control"],
+        json!({ "type": "ephemeral", "ttl": "1h" })
+    );
+    let turn3_user_str = b2["messages"][4].to_string();
+    assert!(
+        turn3_user_str.contains("Approval Mode: read_only") && !turn3_user_str.contains("Date:"),
+        "第 3 轮仅应增量注入变更的 Approval Mode，不重复 Date：{turn3_user_str}"
+    );
+
+    // Forked Compaction 主路径断言：精确复用 system/tools/cache_control 与前置消息。
+    assert_eq!(b3["system"], b2["system"]);
+    assert_eq!(b3["tools"], b2["tools"]);
+    assert_eq!(
+        b3["cache_control"],
+        json!({ "type": "ephemeral", "ttl": "1h" })
+    );
+    let compact_msgs = b3["messages"].as_array().unwrap();
+    assert_eq!(compact_msgs[0], b2["messages"][0]);
+    assert!(
+        compact_msgs
+            .last()
+            .unwrap()
+            .to_string()
+            .contains("聚焦缓存一致性")
+    );
 }

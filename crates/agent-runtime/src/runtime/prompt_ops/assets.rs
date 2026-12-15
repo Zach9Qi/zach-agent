@@ -117,6 +117,7 @@ fn collect_prompt_assets_snapshot(
         settings: PromptSettingsDto {
             default_preset_id: settings.default_preset_id.clone(),
             external_instructions_enabled: settings.external_instructions_enabled,
+            extended_prompt_cache_ttl: settings.extended_prompt_cache_ttl,
         },
         profile,
         presets,
@@ -321,7 +322,7 @@ impl ChatRuntime {
         .map_err(|_| IpcError::internal_error("导入技能目录后台任务异常终止"))?
     }
 
-    /// 5. 校验 `defaultPresetId`（允许 `None` 或已启用已知预设）与 `externalInstructionsEnabled` 并原子更新 `settings.json`。
+    /// 5. 校验 `defaultPresetId`（允许 `None` 或已启用已知预设）、`externalInstructionsEnabled` 与 `extendedPromptCacheTtl` 并原子更新 `settings.json`。
     pub async fn update_prompt_settings(
         &self,
         input: UpdatePromptSettingsInput,
@@ -351,6 +352,7 @@ impl ChatRuntime {
         let mut next_settings = self.config.settings_snapshot();
         next_settings.default_preset_id = validated_preset_id;
         next_settings.external_instructions_enabled = input.external_instructions_enabled;
+        next_settings.extended_prompt_cache_ttl = input.extended_prompt_cache_ttl;
         let validated = validate_app_settings_config(&next_settings)?;
         self.config
             .persist_settings(&settings_guard, validated.clone())
@@ -359,6 +361,7 @@ impl ChatRuntime {
         Ok(PromptSettingsDto {
             default_preset_id: validated.default_preset_id,
             external_instructions_enabled: validated.external_instructions_enabled,
+            extended_prompt_cache_ttl: validated.extended_prompt_cache_ttl,
         })
     }
 

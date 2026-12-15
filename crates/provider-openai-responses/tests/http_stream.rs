@@ -53,6 +53,7 @@ fn sample_request() -> ModelRequest {
         reasoning: Some(ReasoningConfig {
             effort: ReasoningEffort::Medium,
         }),
+        cache_policy: agent_core::PromptCachePolicy::default(),
     }
 }
 

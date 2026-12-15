@@ -62,10 +62,9 @@ pub enum PromptLayerDto {
     GlobalRulesL1,
     WorkspaceRulesL2,
     SkillIndexL1,
-    DynamicL3,
 }
 
-/// 三段式系统提示词分段类型（对应 `SystemPrompt` 的静默前缀、会话块与动态尾注）。
+/// 双段不可变系统提示词分段类型（对应 `SystemPrompt` 的静态内核与会话前缀，ADR-0033 第 1 节）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 #[cfg_attr(
@@ -76,7 +75,6 @@ pub enum PromptLayerDto {
 pub enum PromptSegmentKindDto {
     Static,
     Session,
-    Dynamic,
 }
 
 /// 可选角色预设摘要与建议默认值（`list_presets` 与生效预览共用）。
@@ -170,7 +168,7 @@ pub struct PromptSourceDto {
     pub truncated: bool,
 }
 
-/// 三段式系统提示词的单段实发预览。
+/// 两段式系统提示词的单段实发预览。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 #[cfg_attr(
@@ -208,7 +206,7 @@ pub struct SystemPromptBreakdownDto {
     #[cfg_attr(feature = "ts-export", ts(type = "number"))]
     pub skill_index_tokens: u64,
     #[cfg_attr(feature = "ts-export", ts(type = "number"))]
-    pub dynamic_tail_tokens: u64,
+    pub workspace_context_tokens: u64,
     #[cfg_attr(feature = "ts-export", ts(type = "number"))]
     pub total_tokens: u64,
 }
@@ -265,6 +263,8 @@ pub struct EffectivePromptPreviewDto {
     #[cfg_attr(feature = "ts-export", ts(optional))]
     pub context_fingerprint: Option<String>,
     pub segments: Vec<PromptSegmentPreviewDto>,
+    /// 下一轮随用户消息按变更增量注入的运行时上下文完整预览（不进入 `SystemPrompt`，ADR-0033 第 1 节）。
+    pub turn_context_preview: String,
     pub breakdown: SystemPromptBreakdownDto,
     pub sources: Vec<PromptSourceDto>,
     pub diagnostics: Vec<PromptDiagnosticDto>,

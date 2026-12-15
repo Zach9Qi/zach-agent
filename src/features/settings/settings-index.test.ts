@@ -301,7 +301,7 @@ describe("settings-index 搜索语料与静态设置项一致性守卫", () => {
     const promptAssets: PromptAssetsSnapshotDto = {
       workspaceRoot: "/repo/client-alpha",
       workspaceTrusted: true,
-      settings: { defaultPresetId: "rust-mentor", externalInstructionsEnabled: true },
+      settings: { defaultPresetId: "rust-mentor", externalInstructionsEnabled: true, extendedPromptCacheTtl: false },
       presets: [
         {
           id: "rust-mentor",

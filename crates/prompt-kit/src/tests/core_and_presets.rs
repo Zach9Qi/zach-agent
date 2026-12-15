@@ -274,12 +274,18 @@ fn compiled_prompt_wraps_external_and_dynamic_blocks_in_light_xml_with_escaping(
     ));
     assert!(session.contains("<skill id=\"plain\" />"));
     assert!(session.contains("\n</available_skills>"));
-
-    let tail = compiled.system.dynamic_text().expect("dynamic 段非空");
+    assert!(session.contains("<workspace_context>\nWorkspace: "));
+    assert!(session.contains("(trusted)\n</workspace_context>"));
     assert!(
-        tail.starts_with(
-            "<runtime_context>\nDate: 2026-12-15\nApproval Mode: auto_edit\nWorkspace: "
-        )
+        !session.contains("Date:")
+            && !session.contains("Approval Mode:")
+            && !session.contains("Explicit Skills Requested:"),
+        "轮次级动态上下文不得进入不可变 SystemPrompt 前缀"
     );
-    assert!(tail.contains("(trusted)\nExplicit Skills Requested: review\n</runtime_context>"));
+
+    let full_ctx = crate::render_turn_runtime_context_full(&compiled.turn_context);
+    assert_eq!(
+        full_ctx,
+        "<runtime_context>\nDate: 2026-12-15\nApproval Mode: auto_edit\nExplicit Skills Requested: review\n</runtime_context>"
+    );
 }

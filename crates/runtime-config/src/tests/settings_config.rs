@@ -46,6 +46,7 @@ fn defaults_and_missing_file_load_expected_values() {
             auto_compact_threshold_percent: DEFAULT_AUTO_COMPACT_THRESHOLD_PERCENT,
             default_preset_id: None,
             external_instructions_enabled: true,
+            extended_prompt_cache_ttl: false,
         }
     );
     assert_eq!(load_settings_config_or_default(&path), defaults);
@@ -172,7 +173,7 @@ fn loads_valid_sanitizes_out_of_range_and_preserves_missing_field_defaults() {
 
     let cases = [
         (
-            r#"{"maxSteps": 25, "defaultReasoningEffort": "low", "terminalShell": "gitBash", "autoCompactEnabled": false, "autoCompactThresholdPercent": 65, "defaultPresetId": "code-assistant", "externalInstructionsEnabled": false}"#.to_owned(),
+            r#"{"maxSteps": 25, "defaultReasoningEffort": "low", "terminalShell": "gitBash", "autoCompactEnabled": false, "autoCompactThresholdPercent": 65, "defaultPresetId": "code-assistant", "externalInstructionsEnabled": false, "extendedPromptCacheTtl": true}"#.to_owned(),
             AppSettingsConfig {
                 max_steps: Some(25),
                 default_reasoning_effort: Some(ReasoningEffortDto::Low),
@@ -181,9 +182,10 @@ fn loads_valid_sanitizes_out_of_range_and_preserves_missing_field_defaults() {
                 auto_compact_threshold_percent: 65,
                 default_preset_id: Some("code-assistant".to_owned()),
                 external_instructions_enabled: false,
+                extended_prompt_cache_ttl: true,
             },
         ),
-        // 缺失新字段时，defaultPresetId 回落 None，externalInstructionsEnabled 回落 true。
+        // 缺失新字段时，defaultPresetId 回落 None，externalInstructionsEnabled 回落 true，extendedPromptCacheTtl 回落 false。
         (
             r#"{"maxSteps": 25, "defaultReasoningEffort": "low", "terminalShell": "gitBash", "autoCompactEnabled": false, "autoCompactThresholdPercent": 65}"#.to_owned(),
             AppSettingsConfig {
@@ -194,6 +196,7 @@ fn loads_valid_sanitizes_out_of_range_and_preserves_missing_field_defaults() {
                 auto_compact_threshold_percent: 65,
                 default_preset_id: None,
                 external_instructions_enabled: true,
+                extended_prompt_cache_ttl: false,
             },
         ),
         (
@@ -266,6 +269,7 @@ fn loads_valid_sanitizes_out_of_range_and_preserves_missing_field_defaults() {
                 auto_compact_threshold_percent: 85,
                 default_preset_id: None,
                 external_instructions_enabled: true,
+                extended_prompt_cache_ttl: false,
             },
         );
     }
@@ -315,6 +319,8 @@ fn falls_back_on_corrupt_unknown_or_non_object_and_saves_atomically() {
         r#"{"defaultPresetId": 123}"#,
         r#"{"externalInstructionsEnabled": "false"}"#,
         r#"{"externalInstructionsEnabled": null}"#,
+        r#"{"extendedPromptCacheTtl": "true"}"#,
+        r#"{"extendedPromptCacheTtl": null}"#,
         r#"{"maxSteps": 40, "attachmentRetentionDays": 30}"#,
     ] {
         assert_load(&path, bad_raw, &AppSettingsConfig::default());
@@ -328,6 +334,7 @@ fn falls_back_on_corrupt_unknown_or_non_object_and_saves_atomically() {
         auto_compact_threshold_percent: 70,
         default_preset_id: Some("code-assistant".to_owned()),
         external_instructions_enabled: false,
+        extended_prompt_cache_ttl: true,
     };
     save_settings_config_atomic(&path, &cfg).unwrap();
     let disk_json: Value = serde_json::from_str(&fs::read_to_string(&path).unwrap()).unwrap();
@@ -340,7 +347,8 @@ fn falls_back_on_corrupt_unknown_or_non_object_and_saves_atomically() {
             "autoCompactEnabled": false,
             "autoCompactThresholdPercent": 70,
             "defaultPresetId": "code-assistant",
-            "externalInstructionsEnabled": false
+            "externalInstructionsEnabled": false,
+            "extendedPromptCacheTtl": true
         })
     );
     assert_eq!(load_settings_config_or_default(&path), cfg);
@@ -365,7 +373,8 @@ fn falls_back_on_corrupt_unknown_or_non_object_and_saves_atomically() {
             "autoCompactEnabled": true,
             "autoCompactThresholdPercent": 85,
             "defaultPresetId": null,
-            "externalInstructionsEnabled": true
+            "externalInstructionsEnabled": true,
+            "extendedPromptCacheTtl": false
         })
     );
     let names: Vec<String> = fs::read_dir(path.parent().unwrap())

@@ -330,6 +330,8 @@ fn compaction_helper_handles_skip_override_validation_after_hook_and_cancel() {
         extra_instructions: None,
         active_skill_ids: Vec::new(),
         authorized_skill_contents: BTreeMap::new(),
+        reasoning: None,
+        cache_policy: agent_core::PromptCachePolicy::default(),
     };
 
     // 1. Skip 短路：不调用 Context::compact，不发事件，不落库

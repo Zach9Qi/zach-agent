@@ -409,21 +409,15 @@ fn l1_index_filters_required_tools_and_preserves_cache_prefix() {
         Some("skills/missing-dep-skill/SKILL.md")
     );
 
-    // explicit_skills 仅进 L3 dynamic_tail，不改变 static_blocks、session_blocks 与 cache_key；
+    // explicit_skills 仅进 turn_context，完全不改变 SystemPrompt 与 cache_key；
     // 且 compiled_b 即使传入基线 exec 仍被预设 allowedTools 收窄，结果与 compiled_a 一致。
     assert_eq!(compiled_b.skills.len(), 1);
-    assert_eq!(
-        compiled_a.system.static_blocks,
-        compiled_b.system.static_blocks
-    );
-    assert_eq!(
-        compiled_a.system.session_blocks,
-        compiled_b.system.session_blocks
-    );
+    assert_eq!(compiled_a.system, compiled_b.system);
     assert_eq!(compiled_a.cache_key, compiled_b.cache_key);
-    let tail_b = compiled_b.system.dynamic_text().unwrap();
-    assert!(tail_b.contains("ready-skill"));
-    assert!(!tail_b.contains("excluded-skill"));
+    assert_eq!(compiled_b.turn_context.explicit_skills, vec!["ready-skill"]);
+    let full_b = crate::render_turn_runtime_context_full(&compiled_b.turn_context);
+    assert!(full_b.contains("ready-skill"));
+    assert!(!full_b.contains("excluded-skill"));
 }
 
 #[test]

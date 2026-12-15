@@ -31,6 +31,7 @@ fn empty_model_request(model: &str) -> ModelRequest {
         temperature: None,
         stop_sequences: Vec::new(),
         reasoning: None,
+        cache_policy: agent_core::PromptCachePolicy::default(),
     }
 }
 

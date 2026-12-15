@@ -507,7 +507,7 @@ async fn skill_explicit_invocation_tool_restriction_approval_compaction_rewind_a
     )));
     let session_id = ack1.session_id.clone();
 
-    // Turn 2: 带 explicitSkills=["manual-deploy"] -> L3 dynamic_tail 包含并允许加载
+    // Turn 2: 带 explicitSkills=["manual-deploy"] -> SystemPrompt 不变，仅在用户消息 RuntimeContext 中注入并允许加载
     let (sink2, cap2) = capture_channel(Some(Arc::clone(&runtime)));
     let _ack2 = runtime
         .send_message(
@@ -747,8 +747,24 @@ async fn skill_explicit_invocation_tool_restriction_approval_compaction_rewind_a
 
     let reqs = recorded.lock().unwrap();
     // req 0..=1: Turn 1; req 2..=3: Turn 2; req 4..=8: Turn 3; req 9: Turn 4; req 10: Compact; req 11..=12: Turn 5; req 13: Turn 6
+    let turn1_sys = recorded_system_text(&reqs[0]);
     let turn2_sys = recorded_system_text(&reqs[2]);
+    assert_eq!(
+        turn2_sys, turn1_sys,
+        "显式点名技能不得改写 SystemPrompt 前缀，以保持跨轮前缀缓存命中"
+    );
     assert!(turn2_sys.contains("manual-deploy"));
+    let turn2_json: Value = serde_json::from_str(&reqs[2].body).expect("解析 Turn 2 请求失败");
+    let turn2_user_msg = turn2_json["messages"]
+        .as_array()
+        .and_then(|msgs| msgs.last())
+        .expect("Turn 2 末尾应为用户消息");
+    assert!(
+        turn2_user_msg
+            .to_string()
+            .contains("Explicit Skills Requested: manual-deploy"),
+        "Turn 2 用户消息应附带显式点名技能 RuntimeContext：{turn2_user_msg}"
+    );
     assert_eq!(
         recorded_system_text(&reqs[4]),
         recorded_system_text(&reqs[5]),

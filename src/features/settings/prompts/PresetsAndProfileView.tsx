@@ -79,6 +79,7 @@ export function PresetsAndProfileView({ controller }: PresetsAndProfileViewProps
     void updateSettings({
       defaultPresetId: nextValue === GENERAL_PRESET_VALUE ? null : nextValue,
       externalInstructionsEnabled: settings.externalInstructionsEnabled,
+      extendedPromptCacheTtl: settings.extendedPromptCacheTtl,
     });
   };
 
@@ -86,6 +87,7 @@ export function PresetsAndProfileView({ controller }: PresetsAndProfileViewProps
     void updateSettings({
       defaultPresetId: hasDanglingDefault ? null : (settings.defaultPresetId ?? null),
       externalInstructionsEnabled: checked,
+      extendedPromptCacheTtl: settings.extendedPromptCacheTtl,
     });
   };
 

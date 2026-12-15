@@ -13,7 +13,7 @@ pub(crate) struct SequencedMessage {
 
 fn is_non_empty_user_content(block: &ContentBlock) -> bool {
     match block {
-        ContentBlock::Text { text } => !text.is_empty(),
+        ContentBlock::Text { text } | ContentBlock::RuntimeContext { text } => !text.is_empty(),
         ContentBlock::Image { .. } | ContentBlock::ImageRef { .. } => true,
         ContentBlock::ToolUse { .. }
         | ContentBlock::ToolResult { .. }
@@ -51,11 +51,12 @@ fn sanitize_assistant_non_tool_blocks(content: Vec<ContentBlock>) -> Vec<Content
             ContentBlock::Text { text } => !text.is_empty(),
             ContentBlock::Thinking { text, opaque } => !text.is_empty() || opaque.is_some(),
             ContentBlock::RedactedThinking { .. } => true,
-            // 助手消息中的孤立 ToolUse（无配对）与错位 Image/ImageRef/ToolResult 一律剔除。
+            // 助手消息中的孤立 ToolUse（无配对）与错位 Image/ImageRef/ToolResult/RuntimeContext 一律剔除。
             ContentBlock::ToolUse { .. }
             | ContentBlock::Image { .. }
             | ContentBlock::ImageRef { .. }
-            | ContentBlock::ToolResult { .. } => false,
+            | ContentBlock::ToolResult { .. }
+            | ContentBlock::RuntimeContext { .. } => false,
         })
         .collect()
 }
@@ -175,7 +176,8 @@ fn sanitize_tool_pair_cluster(
             }
             ContentBlock::Image { .. }
             | ContentBlock::ImageRef { .. }
-            | ContentBlock::ToolResult { .. } => false,
+            | ContentBlock::ToolResult { .. }
+            | ContentBlock::RuntimeContext { .. } => false,
         })
         .cloned()
         .collect();

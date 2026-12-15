@@ -29,6 +29,7 @@ vi.mock("@/services/prompts", () => ({
   updatePromptSettings: (input: UpdatePromptSettingsInput) =>
     vi.fn<() => Promise<PromptSettingsDto>>().mockResolvedValue({
       externalInstructionsEnabled: input.externalInstructionsEnabled,
+      extendedPromptCacheTtl: input.extendedPromptCacheTtl,
     })(),
   openPromptAssetsDir: (input: OpenPromptAssetsDirInput) => openDirMock(input),
 }));
@@ -37,7 +38,7 @@ function makeSnapshot(overrides: Partial<PromptAssetsSnapshotDto> = {}): PromptA
   return {
     workspaceRoot: "/repo/alpha",
     workspaceTrusted: true,
-    settings: { externalInstructionsEnabled: true },
+    settings: { externalInstructionsEnabled: true, extendedPromptCacheTtl: false },
     presets: [],
     rules: [],
     skills: [],

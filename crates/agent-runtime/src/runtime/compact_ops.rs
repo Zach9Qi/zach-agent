@@ -2,7 +2,7 @@
 
 use agent_core::{
     CompactionExecutionOutcome, CompactionRequest, CompactionRunEnv, CompactionTriggerKind,
-    CoreError, ReasoningEffort, run_compaction,
+    CoreError, PromptCachePolicy, ReasoningConfig, ReasoningEffort, run_compaction,
 };
 
 use crate::dto::{
@@ -151,6 +151,8 @@ impl ChatRuntime {
             extra_instructions: None,
             active_skill_ids,
             authorized_skill_contents,
+            reasoning: reasoning_effort.map(|effort| ReasoningConfig { effort }),
+            cache_policy: PromptCachePolicy::from_extended_ttl(settings.extended_prompt_cache_ttl),
         };
 
         let outcome = run_compaction(

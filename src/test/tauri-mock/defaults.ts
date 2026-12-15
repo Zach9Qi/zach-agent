@@ -159,7 +159,7 @@ export function makeDefaultPromptAssets(presets: ListPresetsResultDto, override?
   return {
     ...(override?.workspaceRoot !== undefined ? { workspaceRoot: override.workspaceRoot } : {}),
     workspaceTrusted: override?.workspaceTrusted ?? false,
-    settings: cloneDto(override?.settings ?? { ...(presets.defaultPresetId !== undefined ? { defaultPresetId: presets.defaultPresetId } : {}), externalInstructionsEnabled: true }),
+    settings: cloneDto(override?.settings ?? { ...(presets.defaultPresetId !== undefined ? { defaultPresetId: presets.defaultPresetId } : {}), externalInstructionsEnabled: true, extendedPromptCacheTtl: false }),
     ...(override?.profile ? { profile: cloneDto(override.profile) } : {}),
     presets: cloneDto(override?.presets ?? presets.presets.map((p) => ({ ...p, enabled: true, body: "", ...(p.readonly ? {} : { sourcePath: `presets/${p.id}.md` }) }))),
     rules: cloneDto(override?.rules ?? []), skills: cloneDto(override?.skills ?? []), templates: cloneDto(override?.templates ?? []), diagnostics: cloneDto(override?.diagnostics ?? []),

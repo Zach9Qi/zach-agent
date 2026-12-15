@@ -92,7 +92,8 @@ async fn empty_dir_and_legacy_connection_json_are_ignored_and_settings_isolated(
             "autoCompactEnabled": true,
             "autoCompactThresholdPercent": 85,
             "defaultPresetId": null,
-            "externalInstructionsEnabled": true
+            "externalInstructionsEnabled": true,
+            "extendedPromptCacheTtl": false
         })
     );
     let mut legacy_dir_names: Vec<String> = fs::read_dir(legacy_tmp.config_dir())

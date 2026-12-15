@@ -91,7 +91,7 @@ fn is_yyyy_mm_dd(s: &str) -> bool {
         && b[8..10].iter().all(u8::is_ascii_digit)
 }
 
-/// 将显式或当前日期归一为精确到天的 `YYYY-MM-DD`，确保绝不把时分秒写进 `dynamic_tail`。
+/// 将显式或当前日期归一为精确到天的 `YYYY-MM-DD`，确保绝不把时分秒写进运行时上下文。
 pub(crate) fn resolve_safe_date(explicit: Option<&str>) -> String {
     if let Some(raw) = explicit {
         let trimmed = raw.trim();

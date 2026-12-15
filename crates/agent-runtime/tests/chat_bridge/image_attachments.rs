@@ -103,15 +103,20 @@ async fn atomic_pure_image_turn_emits_persisted_supports_rewind_and_uses_default
         }
     ));
 
-    // Provider 收到交错文本锚点 + Base64 图片（不含空 Text 块）
+    // Provider 收到交错文本锚点 + Base64 图片 + 首轮运行时上下文（不含空 Text 块）
     {
         let reqs = recorded.lock().unwrap();
         assert_eq!(reqs.len(), 1);
         let body0: Value = serde_json::from_str(&reqs[0].body).unwrap();
         let user_content = body0["messages"][0]["content"].as_array().unwrap();
-        assert_eq!(user_content.len(), 2);
+        assert_eq!(user_content.len(), 3);
         assert_eq!(user_content[0]["text"], "[Image 1]");
         assert_eq!(user_content[1]["type"], "image");
+        assert!(
+            user_content[2]["text"]
+                .as_str()
+                .is_some_and(|t| t.contains("<runtime_context>"))
+        );
     }
 
     let detail = runtime

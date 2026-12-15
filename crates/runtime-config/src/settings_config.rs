@@ -114,6 +114,9 @@ pub struct AppSettingsConfig {
     pub default_preset_id: Option<String>,
     #[serde(default = "default_external_instructions_enabled")]
     pub external_instructions_enabled: bool,
+    /// 是否启用延长缓存保留（Anthropic 1h TTL / OpenAI 新代付费 12h；默认 `false`，ADR-0033 第 2、4 节）。
+    #[serde(default)]
+    pub extended_prompt_cache_ttl: bool,
 }
 
 impl Default for AppSettingsConfig {
@@ -126,6 +129,7 @@ impl Default for AppSettingsConfig {
             auto_compact_threshold_percent: default_auto_compact_threshold_percent(),
             default_preset_id: None,
             external_instructions_enabled: default_external_instructions_enabled(),
+            extended_prompt_cache_ttl: false,
         }
     }
 }
@@ -196,6 +200,7 @@ pub fn validate_app_settings_config(
         auto_compact_threshold_percent,
         default_preset_id,
         external_instructions_enabled: config.external_instructions_enabled,
+        extended_prompt_cache_ttl: config.extended_prompt_cache_ttl,
     })
 }
 
@@ -241,6 +246,8 @@ struct LoadedAppSettingsConfig {
     default_preset_id: Option<String>,
     #[serde(default = "default_external_instructions_enabled")]
     external_instructions_enabled: bool,
+    #[serde(default)]
+    extended_prompt_cache_ttl: bool,
 }
 
 /// 从磁盘加载 `settings.json`；文件不存在、损坏、含未知字段（含旧键 `reasoningEffort`）或非对象时回退默认配置。
@@ -268,6 +275,7 @@ pub fn load_settings_config_or_default(path: &Path) -> AppSettingsConfig {
             .unwrap_or(DEFAULT_AUTO_COMPACT_THRESHOLD_PERCENT),
         default_preset_id: raw.default_preset_id,
         external_instructions_enabled: raw.external_instructions_enabled,
+        extended_prompt_cache_ttl: raw.extended_prompt_cache_ttl,
     };
     sanitize_loaded_settings_bounds(&mut parsed);
     validate_app_settings_config(&parsed).unwrap_or_default()
