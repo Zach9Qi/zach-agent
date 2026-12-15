@@ -1871,11 +1871,12 @@ class GateTest(IsolatedGitTestCase):
         with tempfile.TemporaryDirectory() as tmp:
             base = Path(tmp)
             repo, _ = clone_initial_git_repo(base / "main")
+            shutil.copyfile(ROOT / ".gitignore", repo / ".gitignore")
             (repo / "bun.lock").write_text("lock-v1\n", encoding="utf-8")
             (repo / "node_modules" / "demo-pkg").mkdir(parents=True)
             (repo / "node_modules" / "demo-pkg" / "index.js").write_text("module.exports = 1;\n", encoding="utf-8")
-            subprocess.run(["git", "add", "bun.lock"], cwd=repo, check=True, capture_output=True)
-            subprocess.run(["git", "commit", "-m", "chore: 添加 bun.lock"], cwd=repo, check=True, capture_output=True)
+            subprocess.run(["git", "add", ".gitignore", "bun.lock"], cwd=repo, check=True, capture_output=True)
+            subprocess.run(["git", "commit", "-m", "chore: 添加 .gitignore 与 bun.lock"], cwd=repo, check=True, capture_output=True)
 
             # 1) 主检出执行不做任何修改
             with mock.patch.object(core, "ROOT", repo):
@@ -1884,7 +1885,7 @@ class GateTest(IsolatedGitTestCase):
                     hx._prep_worktree_node_modules()
             self.assertEqual(buf_main.getvalue(), "")
 
-            # 2) linked worktree 锁文件一致：自动联接主检出 node_modules
+            # 2) linked worktree 锁文件一致：自动联接主检出 node_modules，且 .gitignore 必须忽略联接/符号链接
             wt_ok = base / "wt-ok"
             subprocess.run(["git", "worktree", "add", "-b", "task/T-201", str(wt_ok)], cwd=repo, check=True, capture_output=True)
             wt_nm = wt_ok / "node_modules"
@@ -1893,12 +1894,17 @@ class GateTest(IsolatedGitTestCase):
                     buf_ok = io.StringIO()
                     with contextlib.redirect_stdout(buf_ok):
                         hx._prep_worktree_node_modules()
+                    st = subprocess.run(
+                        ["git", "status", "--porcelain"], cwd=wt_ok, check=True, capture_output=True, text=True,
+                    )
+                    self.assertEqual(st.stdout.strip(), "", f"node_modules 联接不应污染 git status：{st.stdout!r}")
+                    self.assertNotIn("node_modules", core.changes("HEAD"))
                 self.assertIn("已联接主检出 node_modules", buf_ok.getvalue())
                 self.assertTrue((wt_nm / "demo-pkg" / "index.js").is_file())
             finally:
                 if wt_nm.is_symlink():
                     wt_nm.unlink()
-                elif wt_nm.exists():
+                elif os.path.lexists(wt_nm):
                     os.rmdir(wt_nm)
 
             # 3) linked worktree 锁文件不一致：跳过联接并提示运行 bun install

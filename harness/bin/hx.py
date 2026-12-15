@@ -428,7 +428,7 @@ def _prep_worktree_node_modules() -> None:
     if common.name != ".git" or os.path.normcase(str(main_root)) == os.path.normcase(str(wt_root)):
         return
     wt_nm, main_nm = core.ROOT / "node_modules", main_root / "node_modules"
-    if wt_nm.exists() or wt_nm.is_symlink() or not main_nm.is_dir():
+    if os.path.lexists(wt_nm) or not main_nm.is_dir():
         return
     wt_lock, main_lock = core.ROOT / "bun.lock", main_root / "bun.lock"
     try:

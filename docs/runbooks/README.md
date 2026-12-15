@@ -26,7 +26,7 @@ updated: 2026-12-13
 | `reviewer` | Opus（`effort: high`） | pro | 继承主模型（`thinking: high`） | 门禁全绿后按风险分级静态审查 |
 
 - **并行、操作级流水线与上下文控制**：同 worktree 写代码单线程，不让两个代理同时改同一组文件；多任务并行用原生 `git worktree` 或 Claude `EnterWorktree`（新 worktree 进目录先跑 `python harness/bin/hx.py setup` 秒级联接 `node_modules`；`hx gate` 自动接入已装 `sccache`，静态检查无锁并发、重型套件经 `<git-common-dir>/hx-heavy.lock` 跨 worktree 互斥排队且支持 `--no-wait` 探测，Windows 下 `zach-agent.exe` 被占用时按 worktree 哈希隔离回退 target）。推进多任务执行计划时按三档操作级并发控制重叠：
-  1. `prefetch`（全任务默认）：只要下个任务 spec 冻结，上游进入 `gate`、`review` 或 `PR CI` 等待态时立即后台派 `explorer` 调研，结果写入 `<git-common-dir>/hx-prefetch/<T-xxx>.md`（不入 git，跨 worktree 共享，`SessionStart` 自动提示路径）；
+  1. `prefetch`（全任务默认）：只要下个任务 spec 冻结，上游进入 `gate`、`review` 或 `PR CI` 等待态时立即后台派 `explorer` 调研，由主控将摘要写入 `<git-common-dir>/hx-prefetch/<T-xxx>.md`（不入 git，跨 worktree 共享，`SessionStart` 自动提示路径）；
   2. `parallel-impl`：`write_scope` 无交集或仅依赖已冻结契约的任务，直接多 worktree 并发 `impl`；
   3. `serial-impl`：强代码/Schema/SPI 耦合的下游只并发预取调研，`impl` 严格等上游合并 `main` 后从干净 `main` 拉起，不做高风险投机叠分支。
   Claude 侧需低成本子代理实现时直接传 `model: sonnet`。单个任务目标控制生产代码 ≤ 800 行、总 diff ≤ 1,500 行；涉后端/IPC 的逻辑改动与纯 UI 排版调整分 PR 交付；口头新交互或视觉大改先用 3～5 条要点确认语义、显隐条件与边界再改码（大范围重设计推荐先 `/grill-me`）；**涉桌面交互/新面板的多批次改造，先交最小可运行垂直切片给人类实测后再铺开后续批次**；高风险规划单批建议 ≤ 3 份 spec 或 1 个高风险域。**单个实现上下文最多交付 1 个中/大型功能 PR**（续推下个 PR 前须新开会话或 `/compact`）；薄主控编排会话不亲自读写大段业务源码，可通过独立 worktree 子代理与后台非阻塞 `gh pr checks <PR> --watch --fail-fast` 事件唤醒按操作级流水线推进整份执行计划；大范围只读检索优先交 `explorer` 防上下文撞破 512k 墙；已注入 `AGENTS.md` 时按需读本手册与策略，不每次开局全量冷读。Windows PowerShell 5.1 发 PR 正文统一用 `--body-file` 或单引号 here-string（`@'...'@`），避免双引号破坏反引号与转义。
