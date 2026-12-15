@@ -1,6 +1,6 @@
 ---
 status: active
-updated: 2026-12-14
+updated: 2026-12-15
 ---
 
 # 视觉去 AI 味黑名单与反模式
@@ -14,6 +14,7 @@ updated: 2026-12-14
 | 禁止模式 | 典型违规示例 | 正确替代 |
 |---|---|---|
 | 散装 Tailwind 调色板 | `bg-blue-500`、`text-gray-400`、`border-slate-200`、`hover:text-zinc-600`、`text-white`、`bg-black/50` | [tokens.md](tokens.md) 语义类：`bg-ink`、`text-fg-secondary`、`border-hairline`、`text-on-ink` |
+| 未声明的语义颜色或字号类 | `bg-surface-muted`、`border-border`、`text-muted-foreground`、`text-sm`、`bg-card`（`@theme` 已清空默认色板与字号，编译期静默失效） | 仅使用 `src/styles.css` `@theme` 声明的语义颜色/字号类（`bg-surface-subtle`、`border-hairline`、`text-fg-secondary`、`text-ui`）及 `transparent`/`current`/`inherit` |
 | 视觉任意值括号 | `bg-[#f5f5f7]`、`text-[rgb(0,0,0)]`、`rounded-[14px]`、`text-[13px]`、`shadow-[0_0_20px_…]`、`backdrop-blur-[8px]`、`animate-[spin_1s]` | 语义 Token 类；缺档时先在 `src/styles.css` 与 tokens.md 增补 |
 | 硬编码色值属性 | `fill="#0071e3"`、`stroke="rgb(0 0 0)"`、图标 `color="#0071e3"`、`stopColor="#fff"` | `fill="currentColor"` 配语义文字色 |
 | 装饰性背景渐变 | `bg-gradient-to-r`、`bg-linear-to-br`、`bg-radial`、`bg-conic`、`from-indigo-500` | 实体中性表面 `bg-surface-canvas` / `bg-surface-sidebar` / `bg-surface-subtle`；正文退到输入舱之后只用 `.composer-fade` |

@@ -1,6 +1,6 @@
 ---
 status: active
-updated: 2026-12-14
+updated: 2026-12-15
 ---
 
 # 可程序化架构与代码质量约束清单（Harness 接入指南）
@@ -31,7 +31,7 @@ updated: 2026-12-14
 |---|---|---|---|
 | `G-07` | 多套脱敏/路径沙箱/命令分析实现各自演化（全仓曾有 5 套脱敏、3 套 `denied_path_patterns`、2 套词法器） | Rust 结构测试（先去注释/字符串）按**底层扫描原语函数名**实施禁令：除 `crates/security-redact` 外禁止定义 `fn redact_sk_tokens`/`fn redact_prefixed_secret`/`fn redact_sensitive_text`/`fn is_secret_token_char`（允许 `storage-sqlite`/`dto` 写委托给 `security_redact` 的字段遍历薄包装）；除 `crates/workspace-sandbox` 外禁止定义 `fn strip_display_path`/`fn matches_inside_path_pattern`/`fn is_windows_drive_absolute`；除 `crates/command-guard` 外禁止定义 `fn has_unquoted_redirection_or_wildcard` | `src-tauri/tests/workspace_layering.rs` |
 | `G-08` | 多协议 Provider 复制 HTTP 重试/SSE 切行导致行为漂移（如 Anthropic 中文吞字、501 重试分歧） | 结构测试断言所有 `crates/provider-*`（除 `provider-common`）的 `Cargo.toml` `[dependencies]` 必含 `provider-common`，且 `src/` 去注释源码中不得重定义 `fn is_retryable_status`/`fn parse_retry_after`/`fn backoff_delay`/`fn read_bounded_body`/`fn cancellable_sleep`/`fn normalize_model_id` | `src-tauri/tests/workspace_layering.rs` |
-| `G-09` | 双端枚举/错误码失步与 CSS 暗色变量/渐变漏防（含 `H-040`） | 1) 扩展 `ipc-golden-contract.test.ts`：遍历 `crates/agent-runtime/src/dto/**/*.rs` 以及 `src/types/**/*.ts`、`src/services/chat.ts`，全量映射全部 24 个 DTO 枚举与 `IPC_ERROR_CODES` 运行时集合并断言变体 100% 相等（含新增未登记枚举兜底）；2) 在 Python 门禁 `harness/bin/lib/css_guard.py`（由 `hx check arch` 调用，不走 JS ESLint）扫描 `src/**/*.css`，除白名单 `src/styles.css` `@utility composer-fade` 块内单条 `linear-gradient(` 外禁止出现渐变（覆盖 `H-040`） | `src/test/ipc-golden-contract.test.ts` + `harness/bin/lib/css_guard.py` |
+| `G-09` | 双端枚举/错误码失步、CSS 暗色变量/渐变漏防（`H-040`）与未声明语义颜色/字号类静默失效（`H-071`） | 1) 扩展 `ipc-golden-contract.test.ts`：遍历 `crates/agent-runtime/src/dto/**/*.rs` 以及 `src/types/**/*.ts`、`src/services/chat.ts`，全量映射全部 DTO 枚举与 `IPC_ERROR_CODES` 运行时集合并断言变体 100% 相等（含新增未登记枚举兜底）；2) 在 Python 门禁 `harness/bin/lib/css_guard.py`（由 `hx check arch` 调用，不走 JS ESLint）扫描 `src/**/*.css`，除白名单 `src/styles.css` `@utility composer-fade` 块内单条 `linear-gradient(` 外禁止出现渐变（覆盖 `H-040`）；3) `harness/eslint/unknown-color-guard.js` 接入 `design-guard.js`，动态提取 `src/styles.css` `@theme` 声明的 `--color-*` 与 `--text-*`，在明确类名上下文中拦截未声明颜色/字号类（如 `bg-surface-muted`、`border-border`、`text-sm`，覆盖 `H-071`） | `src/test/ipc-golden-contract.test.ts` + `harness/bin/lib/css_guard.py` + `harness/eslint/unknown-color-guard.js` |
 
 ## 四、反补丁（Anti-Band-Aid）与正确性守卫
 

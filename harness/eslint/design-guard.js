@@ -7,6 +7,11 @@ import { createRequire } from "node:module";
 
 import { controlRhythmRule } from "./control-rhythm-guard.js";
 import { createJsxStructureChecks } from "./design-guard-jsx.js";
+import {
+  createUnknownColorChecker,
+  isAdjacentToTemplateInterpolation,
+  isDeclaredColorClassContext,
+} from "./unknown-color-guard.js";
 
 const DOC = "docs/design/anti-patterns.md 第 1 节";
 
@@ -36,6 +41,7 @@ function readAllStylesCss() {
   return parts.join("\n");
 }
 const STYLES_CSS = readAllStylesCss();
+const isUndeclaredColorOrTextClass = createUnknownColorChecker(STYLES_CSS);
 const SEMANTIC_COLORS = [...STYLES_CSS.matchAll(/--color-([a-z][a-z-]*)\s*:/g)].map((m) => m[1] ?? "");
 // Token 真相源声明的全部变量名：放行 --* 是为了布局用的新变量，局部改写这些 Token 等于绕开整套语义类。
 // Tailwind 的 --tw-* 内部变量（阴影、焦点环颜色等）同理。
@@ -268,6 +274,7 @@ const rule = {
     schema: [],
     messages: {
       palette: `散装调色板类 "{{token}}"：改用语义类（bg-ink、text-fg-secondary、border-hairline、text-on-ink 等，见 docs/design/tokens.md），见 ${DOC}“散装 Tailwind 调色板”`,
+      unknownColor: `未声明的语义颜色或字号类 "{{token}}"（src/styles.css 的 @theme 已清空默认色板与字号，该类编译期不会生成 CSS）：请改用 docs/design/tokens.md 已声明的语义类（如 bg-surface-subtle、border-hairline、text-fg-secondary、text-ui），见 ${DOC}“未声明的语义颜色或字号类”`,
       arbitrary: `视觉任意值 "{{token}}"：改用语义 Token 类，缺档时先在 src/styles.css 与 docs/design/tokens.md 增补，见 ${DOC}“视觉任意值括号”`,
       gradient: `渐变类 "{{token}}"：改用实体中性表面 bg-surface-canvas / bg-surface-sidebar / bg-surface-subtle，见 ${DOC}“装饰性背景渐变”`,
       shadow: `阴影类 "{{token}}"：悬浮输入舱用 shadow-composer，弹层用 shadow-popover，其余零阴影，见 ${DOC}“超标阴影与发光阴影”`,
@@ -403,6 +410,20 @@ const rule = {
         const parsed = parseClass(token);
         if (parsed.base === "text-fg-tertiary" && !isAllowedFgTertiary(node, parsed.variants)) {
           report(node, "fgTertiary", { token }, spanLoc(node, index, token.length));
+          continue;
+        }
+        if (
+          !isAdjacentToTemplateInterpolation(node, text, position, tokens.length) &&
+          isUndeclaredColorOrTextClass(parsed.base) &&
+          isDeclaredColorClassContext(node, tokens, position, {
+            classSlot,
+            classPassThrough: CLASS_PASS_THROUGH,
+            classTokenRe: CLASS_TOKEN,
+            classMarkerRe: CLASS_MARKER,
+            wordClassRe: WORD_CLASS,
+          })
+        ) {
+          report(node, "unknownColor", { token }, spanLoc(node, index, token.length));
         }
       }
       if (EMOJI.test(text)) report(node, "emoji", {}, spanLoc(node, raw.search(EMOJI), 1));
