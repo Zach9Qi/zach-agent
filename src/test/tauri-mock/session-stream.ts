@@ -1,16 +1,32 @@
 // 对话流式推流状态机与 send_message 薄命令 stub。
 
-import type {
-  ChatStreamEnvelope,
-  RunFinishedOutcome,
-  SendMessageInput,
-  SessionAttachmentDto,
-  SessionSummaryDto,
-  StartRunAck,
-} from "../../types/ipc-chat";
+import type { ChatStreamEnvelope, ResumeSessionInput, RunFinishedOutcome, SendMessageInput, SessionAttachmentDto, SessionSummaryDto, SkipRetryWaitAck, SkipRetryWaitInput, StartRunAck } from "../../types/ipc-chat";
 import type { IpcError } from "../../types/ipc-common";
 import { invalidInput, parseChannelToken, recordRecentModel } from "./defaults";
-import type { ActiveMockRun, MockRuntimeContext } from "./types";
+import type { ActiveMockRun, MockRuntimeContext, MockSendPlan } from "./types";
+
+const outcomesByCtx = new WeakMap<MockRuntimeContext, Map<string, RunFinishedOutcome>>();
+const pendingRetryByRun = new WeakMap<ActiveMockRun, { stepIndex: number; attemptIndex: number }>();
+
+function outcomeMap(ctx: MockRuntimeContext): Map<string, RunFinishedOutcome> {
+  let map = outcomesByCtx.get(ctx);
+  if (!map) { map = new Map(); outcomesByCtx.set(ctx, map); }
+  return map;
+}
+
+export function clearMockSessionOutcome(ctx: MockRuntimeContext, sessionId: string): void {
+  outcomesByCtx.get(ctx)?.delete(sessionId);
+}
+
+export function isMockResumable(ctx: MockRuntimeContext, sessionId: string): boolean {
+  if (isSessionRunning(ctx, sessionId)) return false;
+  const last = (ctx.messagesBySession.get(sessionId) ?? []).at(-1);
+  if (!last) return false;
+  const outcome = outcomesByCtx.get(ctx)?.get(sessionId);
+  if (outcome !== undefined) return outcome !== "completed";
+  if (last.role === "user") return true;
+  return last.status === "failed" || last.status === "cancelled" || last.status === "max_steps_exceeded";
+}
 
 export function isSessionRunning(ctx: MockRuntimeContext, sessionId: string): boolean {
   for (const run of ctx.runs.values()) {
@@ -25,26 +41,13 @@ export function listSortedSessions(ctx: MockRuntimeContext): SessionSummaryDto[]
     .sort((a, b) => b.updatedAtMs - a.updatedAtMs || b.createdAtMs - a.createdAtMs || a.id.localeCompare(b.id));
 }
 
-function persistAssistantBuffer(
-  ctx: MockRuntimeContext,
-  run: ActiveMockRun,
-  outcome: RunFinishedOutcome,
-  finishedAtMs: number,
-): void {
+function persistAssistantBuffer(ctx: MockRuntimeContext, run: ActiveMockRun, outcome: RunFinishedOutcome, finishedAtMs: number): void {
   if (run.assistantText.length === 0 || !ctx.sessions.has(run.sessionId)) return;
   const list = ctx.messagesBySession.get(run.sessionId) ?? [];
-  list.push({
-    id: `mock-asst-${++ctx.messageCounter}`,
-    role: "assistant",
-    content: run.assistantText,
-    createdAtMs: finishedAtMs,
-    status: outcome,
-  });
+  list.push({ id: `mock-asst-${++ctx.messageCounter}`, role: "assistant", content: run.assistantText, createdAtMs: finishedAtMs, status: outcome });
   ctx.messagesBySession.set(run.sessionId, list);
   const existing = ctx.sessions.get(run.sessionId);
-  if (existing) {
-    ctx.sessions.set(run.sessionId, { ...existing, updatedAtMs: Math.max(existing.updatedAtMs, finishedAtMs) });
-  }
+  if (existing) ctx.sessions.set(run.sessionId, { ...existing, updatedAtMs: Math.max(existing.updatedAtMs, finishedAtMs) });
 }
 
 export function sendEnvelope(
@@ -57,8 +60,18 @@ export function sendEnvelope(
     run.assistantText += envelope.delta;
     run.lastStepIndex = envelope.stepIndex;
     run.lastStepFinished = false;
+  } else if (envelope.type === "step_retry_scheduled") {
+    if (envelope.resetDraft) run.assistantText = "";
+    pendingRetryByRun.set(run, { stepIndex: envelope.stepIndex, attemptIndex: envelope.attemptIndex });
+    run.lastStepIndex = envelope.stepIndex;
+    run.lastStepFinished = false;
+  } else if (envelope.type === "step_retry_resolved") {
+    pendingRetryByRun.delete(run);
+    run.lastStepIndex = envelope.stepIndex;
+    run.lastStepFinished = false;
   } else if (
     envelope.type === "step_started" ||
+    envelope.type === "step_attempt_failed" ||
     envelope.type === "model_progress" ||
     envelope.type === "model_finished" ||
     envelope.type === "thinking_delta" ||
@@ -78,38 +91,69 @@ export function sendEnvelope(
     ctx.pendingApprovalSteps.delete(`${run.runId}:${envelope.toolUseId}`);
     ctx.pendingApprovalOptions.delete(`${run.runId}:${envelope.toolUseId}`);
   } else if (envelope.type === "step_finished") {
+    pendingRetryByRun.delete(run);
     run.lastStepIndex = envelope.stepIndex;
     run.lastStepFinished = true;
   } else if (envelope.type === "run_finished" && ctx.streamMode === "manual") {
     run.finished = true;
+    pendingRetryByRun.delete(run);
+    outcomeMap(ctx).set(run.sessionId, envelope.outcome);
     persistAssistantBuffer(ctx, run, envelope.outcome, envelope.finishedAtMs);
   }
   ctx.pushPacket(run.channelId, { message: envelope });
 }
 
-export function concludeRun(
-  ctx: MockRuntimeContext,
-  run: ActiveMockRun,
-  outcome: RunFinishedOutcome,
-  error?: IpcError,
-): void {
+export function concludeRun(ctx: MockRuntimeContext, run: ActiveMockRun, outcome: RunFinishedOutcome, error?: IpcError): void {
   if (run.finished) return;
   run.finished = true;
+  pendingRetryByRun.delete(run);
   for (const timer of run.timers) ctx.clearTimer(timer);
   run.timers.length = 0;
   const finishedAtMs = Date.now();
+  outcomeMap(ctx).set(run.sessionId, outcome);
   persistAssistantBuffer(ctx, run, outcome, finishedAtMs);
-  sendEnvelope(ctx, run, {
-    sessionId: run.sessionId,
-    runId: run.runId,
-    seq: run.seq++,
-    type: "run_finished",
-    outcome,
-    usage: { inputTokens: 16, outputTokens: 24 },
-    finishedAtMs,
-    ...(error ? { error } : {}),
-  });
+  sendEnvelope(ctx, run, { sessionId: run.sessionId, runId: run.runId, seq: run.seq++, type: "run_finished", outcome, usage: { inputTokens: 16, outputTokens: 24 }, finishedAtMs, ...(error ? { error } : {}) });
   ctx.pushPacket(run.channelId, { end: true });
+}
+
+function scheduleAutoStream(
+  ctx: MockRuntimeContext,
+  run: ActiveMockRun,
+  plan: Extract<MockSendPlan, { kind: "stream" }>,
+  committedUser?: { messageId: string; turnSeq: number; createdAtMs: number },
+): void {
+  const { sessionId, runId } = run;
+  let elapsed = 0;
+  run.timers.push(ctx.scheduleTimer(() => {
+    if (run.finished) return;
+    sendEnvelope(ctx, run, { sessionId, runId, seq: run.seq++, type: "run_started" });
+    if (committedUser) {
+      sendEnvelope(ctx, run, { sessionId, runId, seq: run.seq++, type: "user_message_committed", ...committedUser });
+    }
+    sendEnvelope(ctx, run, { sessionId, runId, seq: run.seq++, type: "step_started", stepIndex: 0, ...(ctx.status.activeModel ? { model: ctx.status.activeModel } : {}) });
+  }, 0));
+  for (const chunk of plan.chunks) {
+    elapsed += chunk.delayMs ?? 15;
+    run.timers.push(ctx.scheduleTimer(() => {
+      if (run.finished) return;
+      if (chunk.thinking !== undefined) sendEnvelope(ctx, run, { sessionId, runId, seq: run.seq++, type: "thinking_delta", stepIndex: 0, blockIndex: 0, delta: chunk.thinking });
+      if (chunk.delta !== undefined) sendEnvelope(ctx, run, { sessionId, runId, seq: run.seq++, type: "text_delta", stepIndex: 0, blockIndex: 0, delta: chunk.delta });
+      if (chunk.event !== undefined) sendEnvelope(ctx, run, { sessionId, runId, seq: run.seq++, ...chunk.event });
+    }, elapsed));
+  }
+  if (!plan.holdOpen) {
+    run.timers.push(ctx.scheduleTimer(() => {
+      if (run.finished) return;
+      if (!run.lastStepFinished) {
+        sendEnvelope(ctx, run, {
+          sessionId, runId, seq: run.seq++, type: "step_finished", stepIndex: run.lastStepIndex,
+          durationMs: elapsed + 15, usage: { inputTokens: 12, outputTokens: plan.chunks.length },
+          stopReason: { kind: "end_turn" }, model: ctx.status.activeModel ?? "claude-sonnet-4-5",
+        });
+      }
+      concludeRun(ctx, run, plan.outcome ?? "completed", plan.error);
+    }, elapsed + 15));
+  }
 }
 
 export function handleSendMessage(
@@ -203,70 +247,17 @@ export function handleSendMessage(
   });
   ctx.messagesBySession.set(sessionId, history);
 
+  clearMockSessionOutcome(ctx, sessionId);
   const runId = (plan?.kind === "stream" ? plan.runId : undefined) ?? `run-${++ctx.runCounter}`;
   const run: ActiveMockRun = {
-    sessionId,
-    runId,
-    channelId,
-    seq: 0,
-    finished: false,
-    assistantText: "",
-    lastStepIndex: 0,
-    lastStepFinished: false,
-    timers: [],
+    sessionId, runId, channelId, seq: 0, finished: false, assistantText: "", lastStepIndex: 0, lastStepFinished: false, timers: [],
   };
   ctx.runs.set(runId, run);
   ctx.channels.set(runId, channelToken);
   ctx.status = { ...ctx.status, recentModels: recordRecentModel(ctx.status.recentModels, activeProfile.id, ctx.status.activeModel) };
 
   if (ctx.streamMode === "auto" && plan?.kind === "stream") {
-    let elapsed = 0;
-    run.timers.push(
-      ctx.scheduleTimer(() => {
-        if (run.finished) return;
-        sendEnvelope(ctx, run, { sessionId, runId, seq: run.seq++, type: "run_started" });
-        sendEnvelope(ctx, run, { sessionId, runId, seq: run.seq++, type: "user_message_committed", messageId: committedUserId, turnSeq, createdAtMs: now });
-        sendEnvelope(ctx, run, { sessionId, runId, seq: run.seq++, type: "step_started", stepIndex: 0, ...(ctx.status.activeModel ? { model: ctx.status.activeModel } : {}) });
-      }, 0),
-    );
-    for (const chunk of plan.chunks) {
-      elapsed += chunk.delayMs ?? 15;
-      run.timers.push(
-        ctx.scheduleTimer(() => {
-          if (run.finished) return;
-          if (chunk.thinking !== undefined) {
-            sendEnvelope(ctx, run, { sessionId, runId, seq: run.seq++, type: "thinking_delta", stepIndex: 0, blockIndex: 0, delta: chunk.thinking });
-          }
-          if (chunk.delta !== undefined) {
-            sendEnvelope(ctx, run, { sessionId, runId, seq: run.seq++, type: "text_delta", stepIndex: 0, blockIndex: 0, delta: chunk.delta });
-          }
-          if (chunk.event !== undefined) {
-            sendEnvelope(ctx, run, { sessionId, runId, seq: run.seq++, ...chunk.event });
-          }
-        }, elapsed),
-      );
-    }
-    if (!plan.holdOpen) {
-      run.timers.push(
-        ctx.scheduleTimer(() => {
-          if (run.finished) return;
-          if (!run.lastStepFinished) {
-            sendEnvelope(ctx, run, {
-              sessionId,
-              runId,
-              seq: run.seq++,
-              type: "step_finished",
-              stepIndex: run.lastStepIndex,
-              durationMs: elapsed + 15,
-              usage: { inputTokens: 12, outputTokens: plan.chunks.length },
-              stopReason: { kind: "end_turn" },
-              model: ctx.status.activeModel ?? "claude-sonnet-4-5",
-            });
-          }
-          concludeRun(ctx, run, plan.outcome ?? "completed", plan.error);
-        }, elapsed + 15),
-      );
-    }
+    scheduleAutoStream(ctx, run, plan, { messageId: committedUserId, turnSeq, createdAtMs: now });
   }
 
   const ackWorkspace = ctx.sessions.get(sessionId)?.workspaceRoot ?? effectiveWorkspaceRoot;
@@ -281,4 +272,47 @@ export function handleSendMessage(
     ...(createdAttachments.length > 0 ? { attachments: createdAttachments } : {}),
   };
   return ctx.hooks?.interceptSendMessage?.(ack) ?? Promise.resolve(ack);
+}
+
+export function handleResumeSession(ctx: MockRuntimeContext, args: Record<string, unknown>): Promise<StartRunAck> {
+  const sessionId = (args.input as ResumeSessionInput | undefined)?.sessionId?.trim() ?? "";
+  if (!sessionId) return Promise.reject(invalidInput("sessionId 不能为空"));
+  const session = ctx.sessions.get(sessionId);
+  if (!session) return Promise.reject(invalidInput(`会话 \`${sessionId}\` 不存在`));
+  if (isSessionRunning(ctx, sessionId)) return Promise.reject({ code: "RUN_ALREADY_ACTIVE", message: `会话 \`${sessionId}\` 正在生成中`, retryable: false });
+  if (!isMockResumable(ctx, sessionId)) return Promise.reject({ code: "CONFLICT", message: `会话 \`${sessionId}\` 当前不满足检查点续跑条件`, retryable: false });
+  const activeProfile = ctx.status.profiles.find((p) => p.id === ctx.status.activeProfileId) ?? null;
+  if (!activeProfile || !ctx.status.activeModel) return Promise.reject(invalidInput("尚未配置激活的模型连接"));
+  if (!activeProfile.apiKeyConfigured) return Promise.reject({ code: "MISSING_API_KEY", message: `未配置「${activeProfile.name}」的 API Key`, retryable: false });
+  const plan = ctx.streamMode === "auto" ? (ctx.sendPlans.shift() ?? { kind: "stream" as const, chunks: [{ delayMs: 20, delta: "已从检查点继续完成" }] }) : undefined;
+  if (plan?.kind === "reject") return Promise.reject(plan.error);
+  const { token: channelToken, id: channelId } = parseChannelToken(args.onEvent);
+  const runId = (plan?.kind === "stream" ? plan.runId : undefined) ?? `run-${++ctx.runCounter}`;
+  const run: ActiveMockRun = { sessionId, runId, channelId, seq: 0, finished: false, assistantText: "", lastStepIndex: 0, lastStepFinished: false, timers: [] };
+  ctx.runs.set(runId, run);
+  ctx.channels.set(runId, channelToken);
+  ctx.sessions.set(sessionId, { ...session, updatedAtMs: Math.max(session.updatedAtMs, Date.now()) });
+  ctx.status = { ...ctx.status, recentModels: recordRecentModel(ctx.status.recentModels, activeProfile.id, ctx.status.activeModel) };
+  if (ctx.streamMode === "auto" && plan?.kind === "stream") scheduleAutoStream(ctx, run, plan);
+  return Promise.resolve({
+    sessionId, runId, approvalMode: session.approvalMode,
+    ...(session.workspaceRoot !== undefined ? { workspaceRoot: session.workspaceRoot } : {}),
+    ...(session.presetId !== undefined ? { presetId: session.presetId } : {}),
+  });
+}
+
+export function handleSkipRetryWait(ctx: MockRuntimeContext, input: SkipRetryWaitInput | undefined): Promise<SkipRetryWaitAck> {
+  if (!input?.sessionId?.trim()) return Promise.reject(invalidInput("sessionId 不能为空"));
+  if (input.runId !== undefined && input.runId.trim() === "") return Promise.reject(invalidInput("runId 不能为空白"));
+  if (ctx.streamMode === "manual") return Promise.resolve({ accepted: true });
+  for (const run of ctx.runs.values()) {
+    if (run.sessionId === input.sessionId && (!input.runId || run.runId === input.runId) && !run.finished) {
+      const waiting = pendingRetryByRun.get(run);
+      if (!waiting) return Promise.resolve({ accepted: false });
+      pendingRetryByRun.delete(run);
+      sendEnvelope(ctx, run, { sessionId: run.sessionId, runId: run.runId, seq: run.seq++, type: "step_retry_resolved", stepIndex: waiting.stepIndex, attemptIndex: waiting.attemptIndex, resolution: "skipped_wait" });
+      return Promise.resolve({ accepted: true });
+    }
+  }
+  return Promise.resolve({ accepted: false });
 }

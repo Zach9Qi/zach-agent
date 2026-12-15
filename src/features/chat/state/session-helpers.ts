@@ -28,6 +28,7 @@ export const EMPTY_COMPACTIONS: readonly SessionCompactionDto[] = [];
 export interface SessionTranscriptState {
   messages: ChatMessage[];
   error: IpcError | null;
+  resumable?: boolean;
   compactions?: SessionCompactionDto[];
   contextStatus?: ContextStatusDto | null;
   streamCompactingTrigger?: CompactionTriggerKind | null;
@@ -47,6 +48,7 @@ export interface RunAcceptedPayload {
   assistantMessageId: string;
   activeModel?: string | null;
   attachments?: SessionAttachmentDto[];
+  isResume?: boolean;
 }
 
 /** 面向 useChatStreamRunner 的领域写入端口，避免向外泄露内部 React setState。 */
@@ -65,7 +67,7 @@ export interface StreamSessionSink {
     updater: (item: ChatMessage) => ChatMessage,
     overrideError?: IpcError,
   ): void;
-  markSessionIdle(sessionId: string): void;
+  markSessionIdle(sessionId: string, resumable?: boolean): void;
   updateContextStatus(sessionId: string, status: ContextStatusDto): void;
   setStreamCompacting(sessionId: string, triggerKind: CompactionTriggerKind | null): void;
   recordStreamCompacted(sessionId: string, compaction: SessionCompactionDto): void;
@@ -271,14 +273,54 @@ export function appendAcceptedRunMessages(
     userMessageId: string;
     assistantMessageId: string;
     attachments?: SessionAttachmentDto[];
+    isResume?: boolean;
   },
 ): Record<string, SessionTranscriptState> {
   const existing = prev[params.ackSessionId] ?? { messages: [], error: null };
+  if (params.isResume) {
+    const last = existing.messages.at(-1);
+    const nextMessages: ChatMessage[] =
+      last && last.role === "assistant" && last.id === params.assistantMessageId
+        ? existing.messages.map((item) => {
+            if (item.id !== params.assistantMessageId) return item;
+            const next: ChatMessage = {
+              ...item,
+              status: "streaming",
+              runId: params.runId,
+              isThinking: false,
+              content: item.steps?.length ? joinStepTexts(item.steps) : "",
+            };
+            delete next.error;
+            return next;
+          })
+        : [
+            ...existing.messages,
+            {
+              id: params.assistantMessageId,
+              role: "assistant",
+              content: "",
+              status: "streaming",
+              runId: params.runId,
+            },
+          ];
+    return {
+      ...prev,
+      [params.ackSessionId]: {
+        ...existing,
+        error: null,
+        resumable: false,
+        streamCompactingTrigger: null,
+        compactionNotice: null,
+        messages: nextMessages,
+      },
+    };
+  }
   return {
     ...prev,
     [params.ackSessionId]: {
       ...existing,
       error: null,
+      resumable: false,
       streamCompactingTrigger: null,
       compactionNotice: null,
       messages: [
@@ -462,7 +504,11 @@ export function omitRecordKey<T>(
 }
 
 export function transcriptFromDetail(
-  detail: { compactions: SessionCompactionDto[]; contextStatus?: ContextStatusDto },
+  detail: {
+    compactions: SessionCompactionDto[];
+    contextStatus?: ContextStatusDto;
+    resumable?: boolean;
+  },
   messages: ChatMessage[],
   error: IpcError | null = null,
   compactionNotice: CompactionNotice | null = null,
@@ -470,6 +516,7 @@ export function transcriptFromDetail(
   return {
     messages,
     error,
+    resumable: detail.resumable ?? false,
     compactions: detail.compactions,
     contextStatus: detail.contextStatus ?? null,
     streamCompactingTrigger: null,

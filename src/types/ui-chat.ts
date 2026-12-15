@@ -2,6 +2,7 @@
 
 import type {
   PartialTokenUsageDto,
+  ProviderRecoveryActionDto,
   RunFinishedOutcome,
   SessionAttachmentDto,
   TokenUsageDto,
@@ -31,6 +32,14 @@ export type TimelineToolCall = Omit<TraceToolCallDto, "status"> & {
   excludedWaitMs?: number;
 };
 
+export interface StepRetryWait {
+  attemptIndex: number;
+  maxAttempts: number;
+  delayMs: number;
+  reason: string;
+  recovery: ProviderRecoveryActionDto;
+}
+
 export type TimelineStep = Omit<TraceStepDto, "toolCalls" | "status"> & {
   status: TimelineStepStatus;
   toolCalls: TimelineToolCall[];
@@ -43,6 +52,8 @@ export type TimelineStep = Omit<TraceStepDto, "toolCalls" | "status"> & {
   excludedWaitMs?: number;
   thinkingStartedAtMs?: number;
   thinkingDurationMs?: number;
+  // 当前步重试退避等待瞬态元数据（仅视图层，经 stripLiveOutput / closeRunningSteps 剥离；ADR-0034 第 3 节）。
+  retryWait?: StepRetryWait;
 };
 
 export type ChatMessageStatus = "streaming" | RunFinishedOutcome;
