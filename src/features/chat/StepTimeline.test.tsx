@@ -19,7 +19,7 @@ describe("StepTimeline", () => {
 
     const capsule = screen.getByRole("button", { name: "已完成 1 步 1.5s ↑100 ↓20" });
     expect(capsule).toHaveAttribute("aria-expanded", "false");
-    // eslint-disable-next-line test-guard/no-brittle-selectors -- 验证完成态胶囊不渲染运行态呼吸脉冲动画元素
+    // 完成态胶囊不渲染运行态呼吸脉冲动画元素
     expect(capsule.querySelector('[aria-hidden="true"] .animate-ping')).toBeNull();
     await user.click(capsule);
     expect(capsule).toHaveAttribute("aria-expanded", "true");

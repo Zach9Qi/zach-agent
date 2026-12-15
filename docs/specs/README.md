@@ -5,7 +5,7 @@ updated: 2026-12-15
 
 # 任务规格
 
-这张表就是当前活跃任务表。每个任务一份 spec，文件名 `T-xxx-短名.md`，模板在 harness/templates/spec.md，验收项写在 spec 里。
+这张表就是当前活跃任务表。每个任务一份 spec，文件名 `T-xxx-短名.md`，验收项写在 spec 里。
 
 任务状态只写在各 spec 的 frontmatter `status` 中（`todo / doing / blocked / done`）。验收通过准备提 PR 时，在同一 PR 内把对应 spec 的 frontmatter `status` 改为 `done`；卡住时改成 `blocked` 并在 spec 的“待澄清”写明原因。按表中顺序取第一个 frontmatter 为 `todo` 且依赖已完成的任务。
 

@@ -32,7 +32,6 @@ updated: 2026-12-14
 | `src-tauri/` | **纯桌面宿主薄壳**：窗口装配与导航、Tauri plugin 初始化、操作系统钥匙串适配、capabilities 最小权限声明（含终端 7 项命令与 `RunEvent::Exit` PTY 清理）、以薄 `#[tauri::command]` 与 `TauriChannelSink` 转发至 `agent-runtime::ChatRuntime` |
 | `src/` | React 前端（左中右三栏无边框桌面界面、会话流与带内嵌终端样式的步骤时间轴、按需展开的全局用户 `@xterm/xterm` 终端面板、设置与管理视图） |
 | `e2e/` | Playwright 端到端测试 |
-| `harness/` | 代理钩子守卫、机械检查（`hx gate` / `hx check`）与子代理定义，见 [ADR-0016](adr/0016-harness-v3.md) |
 | `docs/` | 产品、架构、规格与计划的系统记录 |
 
 ## 分层规则

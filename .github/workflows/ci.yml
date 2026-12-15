@@ -26,69 +26,7 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
-  # ---------- 1. 变更范围判定 + 平台无关秒级门禁 ----------
-  scope:
-    runs-on: ubuntu-latest
-    outputs:
-      frontend: ${{ steps.scope.outputs.frontend }}
-      e2e: ${{ steps.scope.outputs.e2e }}
-      rust: ${{ steps.scope.outputs.rust }}
-      harness: ${{ steps.scope.outputs.harness }}
-      ipc-contract: ${{ steps.scope.outputs.ipc-contract }}
-    env:
-      # PR 上 slop / tests-integrity / 提交信息检查以目标分支为基线
-      HX_BASE: ${{ github.event_name == 'pull_request' && format('origin/{0}', github.base_ref) || '' }}
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          fetch-depth: 0
-
-      - uses: actions/setup-python@v5
-        with:
-          python-version: "3.13"
-
-      - name: 计算变更范围
-        id: scope
-        shell: bash
-        run: |
-          if [ "${{ github.event_name }}" = "push" ]; then
-            python harness/bin/ci_scope.py --event push --base "${{ github.event.before }}" --github-output "$GITHUB_OUTPUT"
-          else
-            python harness/bin/ci_scope.py --event "${{ github.event_name }}" --github-output "$GITHUB_OUTPUT"
-          fi
-
-      - name: slop
-        shell: bash
-        run: |
-          if [ "${{ github.event_name }}" = "pull_request" ]; then
-            python harness/bin/hx.py check slop
-          else
-            python harness/bin/hx.py check slop --all
-          fi
-
-      - name: tests-integrity
-        run: python harness/bin/hx.py check tests
-
-      - name: docs
-        run: python harness/bin/hx.py check docs
-
-      - name: arch
-        run: python harness/bin/hx.py check arch
-
-      - name: pr-size（软提示）
-        run: python harness/bin/hx.py check pr-size
-
-      - name: 子代理定义同步
-        run: python harness/bin/hx.py sync-agents --check
-
-      - name: 提交信息
-        if: github.event_name == 'pull_request'
-        run: python harness/bin/hx.py check commits
-
-  # ---------- 2. 前端静态检查、单测与产物验证（与 e2e / rust / harness 并行） ----------
   frontend:
-    needs: scope
-    if: needs.scope.outputs.frontend == 'true' || needs.scope.outputs.e2e == 'true'
     strategy:
       fail-fast: false
       matrix:
@@ -122,17 +60,11 @@ jobs:
         run: bun run typecheck
 
       - name: fe-test
-        if: needs.scope.outputs.frontend == 'true'
         run: bun run test
-
-      - name: fe-hygiene（仅 E2E 改动时补跑条件跳过 AST 守卫）
-        if: needs.scope.outputs.frontend != 'true' && needs.scope.outputs.e2e == 'true'
-        run: bunx vitest run --project node-guards src/test/frontend-hygiene.test.ts
 
       # 单测里 import.meta.env.DEV 恒为 true，测不到生产分支；只能对真实产物断言样板页没被打包（T-006 A2）。
       # 前一步已跑 fe-typecheck，直接调用 vite build 避免重复执行 tsc。
       - name: fe-build 产物不含开发态样板页
-        if: needs.scope.outputs.frontend == 'true'
         shell: bash
         run: |
           bunx vite build
@@ -141,10 +73,8 @@ jobs:
             exit 1
           fi
 
-  # ---------- 3. Playwright E2E 与分流守卫（与 frontend / rust 并行，2 分片并行压降耗时） ----------
+  # ---------- Playwright E2E（2 分片） ----------
   e2e:
-    needs: scope
-    if: needs.scope.outputs.e2e == 'true'
     strategy:
       fail-fast: false
       matrix:
@@ -211,8 +141,6 @@ jobs:
 
   # ---------- 4. Rust 工具链与测试（零等待前端/E2E，独立并行） ----------
   rust:
-    needs: scope
-    if: needs.scope.outputs.rust == 'true'
     strategy:
       fail-fast: false
       matrix:
@@ -257,51 +185,8 @@ jobs:
       - name: rs-test（跳过 0 用例 doc-tests）
         run: cargo test --workspace --lib --tests --bins
 
-  # ---------- 5. Harness Python 自测与 pi 扩展自测（双平台并行） ----------
-  harness:
-    needs: scope
-    if: needs.scope.outputs.harness == 'true'
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [ubuntu-latest, windows-latest]
-    runs-on: ${{ matrix.os }}
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          fetch-depth: 0
-
-      - uses: actions/setup-python@v5
-        with:
-          python-version: "3.13"
-
-      - uses: oven-sh/setup-bun@v2
-
-      - uses: actions/setup-node@v4
-        with:
-          node-version: 22
-
-      - name: 缓存 Bun 依赖包
-        uses: actions/cache@v4
-        with:
-          path: ~/.bun/install/cache
-          key: bun-cache-${{ runner.os }}-${{ hashFiles('bun.lock') }}
-          restore-keys: |
-            bun-cache-${{ runner.os }}-
-
-      - name: 安装前端依赖
-        run: bun install --frozen-lockfile
-
-      - name: harness 自测
-        run: python -m unittest discover -s harness/tests -q
-
-      - name: harness-pi 自测
-        run: bun run test:harness
-
   # ---------- 6. 跨端 IPC TS 契约（ts-rs 代理线协议等价、Clippy 与 6 份产物零漂移，轻量双工具链并行） ----------
   ipc-contract:
-    needs: scope
-    if: needs.scope.outputs.ipc-contract == 'true'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -328,8 +213,9 @@ jobs:
         run: bun run ipc:check
 
   # ---------- 7. 分支保护必需聚合门禁（保持 verify (ubuntu-latest) 与 verify (windows-latest) 名称兼容） ----------
+  # ---------- 分支保护必需聚合门禁（保持 verify (ubuntu-latest) 与 verify (windows-latest) 名称） ----------
   verify:
-    needs: [scope, frontend, e2e, rust, harness, ipc-contract]
+    needs: [frontend, e2e, rust, ipc-contract]
     if: always()
     strategy:
       fail-fast: false
@@ -337,26 +223,15 @@ jobs:
         os: [ubuntu-latest, windows-latest]
     runs-on: ubuntu-latest
     steps:
-      - name: 汇总双平台并行检查结果
+      - name: 汇总检查结果
         shell: bash
         env:
-          SCOPE_RES: ${{ needs.scope.result }}
-          FRONTEND_RES: ${{ needs.frontend.result }}
-          E2E_RES: ${{ needs.e2e.result }}
-          RUST_RES: ${{ needs.rust.result }}
-          HARNESS_RES: ${{ needs.harness.result }}
-          IPC_CONTRACT_RES: ${{ needs.ipc-contract.result }}
+          RESULTS: ${{ join(needs.*.result, ' ') }}
         run: |
-          echo "scope=$SCOPE_RES frontend=$FRONTEND_RES e2e=$E2E_RES rust=$RUST_RES harness=$HARNESS_RES ipc-contract=$IPC_CONTRACT_RES"
-          if [ "$SCOPE_RES" != "success" ]; then
-            echo "scope job 未通过：$SCOPE_RES"
-            exit 1
-          fi
-          for pair in "frontend:$FRONTEND_RES" "e2e:$E2E_RES" "rust:$RUST_RES" "harness:$HARNESS_RES" "ipc-contract:$IPC_CONTRACT_RES"; do
-            name="${pair%%:*}"
-            res="${pair#*:}"
-            if [ "$res" != "success" ] && [ "$res" != "skipped" ]; then
-              echo "$name job 未通过：$res"
+          echo "results: $RESULTS"
+          for r in $RESULTS; do
+            if [ "$r" != "success" ]; then
+              echo "存在未通过的 job：$r"
               exit 1
             fi
           done

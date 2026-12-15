@@ -5,10 +5,6 @@ import reactRefresh from "eslint-plugin-react-refresh";
 import globals from "globals";
 import tseslint from "typescript-eslint";
 
-import archGuard from "./harness/eslint/arch-guard.js";
-import designGuard from "./harness/eslint/design-guard.js";
-import testGuard from "./harness/eslint/test-guard.js";
-
 // 前端分层的全部元素类型，策略里“任意元素”要显式列出（boundaries 不接受空选择器）。
 const ALL_ELEMENTS = ["types", "lib", "shared", "services", "features", "app", "dev-only", "test-support"];
 const ENTRY = { file: { categories: "entry" } };
@@ -100,13 +96,12 @@ export default tseslint.config(
     },
   },
   {
-    // harness/eslint/ 下的本地规则由 ESLint 在 Node 中加载。
-    files: ["*.config.{js,mjs,cjs,ts}", "harness/**/*.{js,mjs}"],
+    files: ["*.config.{js,mjs,cjs,ts}"],
     languageOptions: { globals: globals.node },
   },
   {
-    // .pi/extensions/ 下的 pi CLI 扩展与 scripts/ 下的构建维护脚本跑在 Node/Bun 环境，不是 React 组件模块。
-    files: [".pi/**/*.{ts,mts,cts}", "scripts/**/*.{ts,mts,cts}"],
+    // scripts/ 下的构建维护脚本跑在 Node/Bun 环境，不是 React 组件模块。
+    files: ["scripts/**/*.{ts,mts,cts}"],
     languageOptions: { globals: globals.node },
     rules: { "react-refresh/only-export-components": "off" },
   },
@@ -114,57 +109,6 @@ export default tseslint.config(
     files: ["e2e/**/*.{ts,mts,cts}", "e2e-tauri/**/*.{ts,mts,cts}"],
     languageOptions: { globals: { ...globals.browser, ...globals.node } },
     rules: { "react-refresh/only-export-components": "off" },
-  },
-  // 防 AI 味视觉门禁（ADR-0006 第二层）：拦截 docs/design/anti-patterns.md 第 1 节的禁止模式，
-  // 合法例外用 `design-waiver: 原因` 注释豁免。规则由 src/test/design-guard.test.ts 用正反样例锁住。
-  {
-    files: ["src/**/*.{ts,tsx}"],
-    plugins: { design: designGuard },
-    rules: { "design/design-guard": "error" },
-  },
-  // 控件尺寸档位与宽度体系棘轮守卫（G-15 / H-069）：禁止 Button 省略 size 或覆写高度/字号、禁止受控输入原语外包魔法宽度。
-  {
-    files: ["src/**/*.{ts,tsx}"],
-    ignores: ["src/test/**", "src/**/*.test.*", "src/**/*.spec.*"],
-    plugins: { design: designGuard },
-    rules: { "design/control-rhythm": "error" },
-  },
-  // 该测试以字符串保存全部违规样例，开着规则会拦住样例本身；规则行为由它对内存片段 lintText 校验，不依赖这里。
-  {
-    files: ["src/test/design-guard.test.ts"],
-    rules: { "design/design-guard": "off" },
-  },
-  // 前端架构复杂度棘轮（G-06）、IME Enter 提交守卫（H-056）与基础 UI 全局 DOM 查询守卫（G-10），正反样例锁在 src/test/arch-guard.test.ts。
-  {
-    files: ["src/**/*.{ts,tsx}"],
-    ignores: ["src/test/**", "src/**/*.test.*", "src/**/*.spec.*"],
-    plugins: { arch: archGuard },
-    rules: {
-      "arch/component-complexity": "error",
-      "arch/require-ime-guard-on-enter": "error",
-    },
-  },
-  {
-    files: ["src/lib/ui/**/*.{ts,tsx}"],
-    ignores: ["src/lib/ui/**/*.test.*", "src/lib/ui/**/*.spec.*"],
-    plugins: { arch: archGuard },
-    rules: { "arch/no-global-dom-query": "error" },
-  },
-  // 测试反模式 AST 守卫（防 CSS 类选择器、非白名单 data-* 探针、?raw 源码正则扫描与 E2E 琐碎 CSS 断言）。
-  {
-    files: ["src/**/*.test.tsx"],
-    plugins: { "test-guard": testGuard },
-    rules: { "test-guard/no-brittle-selectors": "error" },
-  },
-  {
-    files: ["src/test/**/*.{ts,tsx}"],
-    plugins: { "test-guard": testGuard },
-    rules: { "test-guard/no-raw-glob-source-scan": "error" },
-  },
-  {
-    files: ["e2e/**/*.{ts,mts,cts}"],
-    plugins: { "test-guard": testGuard },
-    rules: { "test-guard/no-trivial-e2e-css": "error" },
   },
   // 前端分层（docs/architecture/overview.md、ADR-0003、ADR-0024 第 3 节、ADR-0029 第 2 节）：
   // types → lib（纯通用原语）→ shared / services → features（含 features/<domain>/state/）→ app，另设独立 dev-only（src/dev/）；

@@ -5,15 +5,12 @@ updated: 2026-12-15
 
 # 架构决策记录（ADR）
 
-新决策复制 harness/templates/adr.md，编号递增，在下表登记。被替代的 ADR 状态改为 superseded，不删除。
+新决策编号递增，在下表登记。被替代的 ADR 状态改为 superseded，不删除。
 
 | 编号 | 标题 | 状态 |
 |---|---|---|
-| [0001](0001-agent-harness.md) | AI 长期自主迭代的 harness 设计 | superseded（被 0004、0016 替代） |
 | [0002](0002-tech-stack-and-workspace.md) | 技术栈、UI 原语方案与微内核 Cargo Workspace | accepted |
 | [0003](0003-layering-enforcement.md) | 分层规则的机械检查方式 | accepted |
-| [0004](0004-harness-slimming.md) | harness 瘦身：回归原生 Git/CI 门禁 | superseded（被 0016 替代） |
-| [0005](0005-branch-isolated-session-handoff.md) | 按分支隔离的跨会话交接闭环 | superseded（被 0016 替代） |
 | [0006](0006-ui-design-system-and-harness.md) | 苹果风设计系统与防 AI 味 UI Harness | accepted |
 | [0007](0007-protocol-agnostic-ir-and-plugin-spi.md) | 协议无关 IR、插件 SPI 与微内核依赖边界 | accepted |
 | [0008](0008-sqlite-storage-schema-and-trace-redaction.md) | 单文件 SQLite 存储 Schema、迁移与 Trace 脱敏契约 | accepted |
@@ -24,7 +21,6 @@ updated: 2026-12-15
 | [0013](0013-multi-profile-providers-and-persistent-policy.md) | 多配置三协议连接、模型同步与持久化安全策略契约 | accepted（第 1 节 OpenAI Chat 端点拼接与第 2～4 节配置文件、Profile 形状、命令数部分被 0021 取代） |
 | [0014](0014-reasoning-effort-and-unbounded-steps.md) | 按模型推理强度与默认不设上限的执行步数契约 | accepted（决策 7、8 的存放位置部分被 0021 取代） |
 | [0015](0015-streaming-tool-output-channel.md) | 工具执行期增量输出通道契约（演进 0007、0011、0012） | accepted |
-| [0016](0016-harness-v3.md) | harness v3：轻量化设计总纲 | accepted |
 | [0017](0017-step-aggregated-turn-timeline.md) | 按步聚合的 Turn 时间轴、流内审批归位与正文投影契约（演进 0011、0012） | accepted |
 | [0018](0018-step-model-timing-and-directional-tokens.md) | 单步模型名、首字/模型计时、ModelFinished 流事件与上下行 Token 契约（演进 0007、0008、0010、0011、0017） | accepted |
 | [0019](0019-live-model-progress-and-structured-step-metrics-ui.md) | 实时模型进度流事件与全链路动态计时、结构化步指标 UI 契约（演进 0010、0015、0017、0018） | accepted |

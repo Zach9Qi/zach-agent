@@ -5,11 +5,9 @@ updated: 2026-12-14
 
 # 执行计划
 
-- active/：进行中的跨任务计划，建议同时不超过 3 个。模板在 harness/templates/exec-plan.md。
+- active/：进行中的跨任务计划，建议同时不超过 3 个。
 - completed/：完成的计划，保留决策日志供以后查。
 - [tech-debt.md](tech-debt.md)：已知技术债，每个里程碑结束时整理，择机排成任务。
-- [harness-backlog.md](harness-backlog.md)：代理对 harness 的改进建议，实施时单独开 PR。
-- [completed/harness-changelog.md](completed/harness-changelog.md)：已修复或已作废的 harness 改进归档。
 
 当前进行中的计划：
 - [M1 日常主力使用的极简多模型桌面助手](active/M1-desktop-assistant.md)

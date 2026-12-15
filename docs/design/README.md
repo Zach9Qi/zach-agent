@@ -27,5 +27,4 @@ updated: 2026-12-14
 
 - 技术与门禁架构决策：[ADR-0006 苹果风设计系统与防 AI 味 UI Harness](../architecture/adr/0006-ui-design-system-and-harness.md)
 - 基线落地规格：[T-004 语义 Token 真相源与对比度测试](../specs/T-004-ui-design-system.md)、[T-005 防 AI 味 UI 门禁](../specs/T-005-ui-design-guard.md)、[T-006 开发态 Design Specimen 视觉样板页](../specs/T-006-design-specimen.md)
-- 文案与代码去 AI 腔：[anti-slop.md](../quality/anti-slop.md)
 - 产品范围与平台约束：[vision.md](../product/vision.md)
