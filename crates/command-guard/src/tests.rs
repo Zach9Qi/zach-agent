@@ -1,7 +1,7 @@
 #![cfg(test)]
 
 use super::{
-    HighRiskCategory, InternalCommandReport, LexParseIssue, analyze_internal,
+    HighRiskCategory, InternalCommandReport, LexParseIssue, ShellSyntax, analyze_internal,
     inspect_command_high_risk_baseline,
 };
 use crate::lexer::{split_pipeline_segments, split_statements_and_extract_subs};
@@ -10,7 +10,11 @@ struct CompatAnalyzer;
 
 impl CompatAnalyzer {
     fn analyze(&self, raw: &str) -> InternalCommandReport {
-        analyze_internal(raw)
+        analyze_internal(raw, ShellSyntax::Posix)
+    }
+
+    fn analyze_ps(&self, raw: &str) -> InternalCommandReport {
+        analyze_internal(raw, ShellSyntax::PowerShell)
     }
 }
 
@@ -128,8 +132,12 @@ fn recursively_extracts_command_substitutions_and_flags_unparseable_constructs()
             .parse_issues
             .contains(&LexParseIssue::AnsiCQuoting)
     );
-    assert!(!inspect_command_high_risk_baseline(" ; ; && ").has_executable_command);
-    assert!(inspect_command_high_risk_baseline("git status").has_executable_command);
+    assert!(
+        !inspect_command_high_risk_baseline(" ; ; && ", ShellSyntax::Posix).has_executable_command
+    );
+    assert!(
+        inspect_command_high_risk_baseline("git status", ShellSyntax::Posix).has_executable_command
+    );
 }
 
 #[test]
@@ -684,7 +692,7 @@ fn powershell_backtick_obfuscation_cannot_bypass_high_risk_baseline() {
         ),
     ];
     for (cmd, expected) in obfuscated {
-        let res = a.analyze(cmd);
+        let res = a.analyze_ps(cmd);
         assert!(
             res.high_risk_matches
                 .iter()
@@ -714,6 +722,12 @@ fn powershell_backtick_obfuscation_cannot_bypass_high_risk_baseline() {
             !res.has_high_risk(),
             "无害命令 `{benign}` 不应误报高危，实际: {:?}",
             res.high_risk_matches
+        );
+        let res_ps = a.analyze_ps(benign);
+        assert!(
+            !res_ps.has_high_risk(),
+            "PowerShell 无害命令 `{benign}` 不应误报高危，实际: {:?}",
+            res_ps.high_risk_matches
         );
     }
 }

@@ -421,12 +421,21 @@ fn msvcrt_split(line: &str) -> Vec<String> {
 }
 
 fn assert_native_argv_matches_posix_tokens(raw: &str) {
-    let analysis = analyze_internal(raw);
+    let analysis = analyze_internal(raw, ShellSyntax::Posix);
+    let ps_analysis = analyze_internal(raw, ShellSyntax::PowerShell);
     assert!(
         analysis.parse_issues.is_empty() && analysis.simple_commands.len() == 1,
         "判为安全的 `{raw}` 必须能被 POSIX 词法器无歧义地拆成 1 条简单命令"
     );
+    assert!(
+        ps_analysis.parse_issues.is_empty() && ps_analysis.simple_commands.len() == 1,
+        "判为安全的 `{raw}` 必须能被 PowerShell 词法器无歧义地拆成 1 条简单命令"
+    );
     let posix_tokens = &analysis.simple_commands[0].tokens;
+    assert_eq!(
+        &ps_analysis.simple_commands[0].tokens, posix_tokens,
+        "判为安全的 `{raw}` 在 PowerShell 与 POSIX 词法器下的词元必须完全一致"
+    );
     let native = msvcrt_split(&legacy_join(&apply_powershell_parameter_rules(
         posix_tokens,
     )));

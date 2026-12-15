@@ -1,7 +1,7 @@
 //! 按当前 Shell 语法执行的保守单命令安全前缀抽取、二次复检匹配与内置只读白名单。
 
 use crate::analyze_internal;
-use crate::lexer::{split_pipeline_segments, split_statements_and_extract_subs};
+use crate::lexer::{split_pipeline_segments_for, split_statements_and_extract_subs_for};
 use crate::unwrap::normalize_program_name;
 
 /// 真正执行命令的 Shell 语法族，决定引号、重定向、分号与转义复检规则。
@@ -365,7 +365,7 @@ fn parse_safe_single_command(raw: &str, syntax: ShellSyntax) -> Option<SafeSingl
         return None;
     }
 
-    let report = analyze_internal(raw);
+    let report = analyze_internal(raw, syntax);
     if report.has_high_risk()
         || !report.parse_issues.is_empty()
         || report.simple_commands.len() != 1
@@ -373,14 +373,14 @@ fn parse_safe_single_command(raw: &str, syntax: ShellSyntax) -> Option<SafeSingl
         return None;
     }
 
-    let split = split_statements_and_extract_subs(raw);
+    let split = split_statements_and_extract_subs_for(raw, syntax);
     if !split.parse_issues.is_empty()
         || !split.subcommands.is_empty()
         || split.statements.len() != 1
     {
         return None;
     }
-    let pipe_segments = split_pipeline_segments(&split.statements[0]);
+    let pipe_segments = split_pipeline_segments_for(&split.statements[0], syntax);
     if pipe_segments.len() != 1 {
         return None;
     }

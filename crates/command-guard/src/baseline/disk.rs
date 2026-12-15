@@ -1,6 +1,6 @@
 //! 磁盘格式化、分区与裸设备直接写入高危基线检测。
 
-use crate::{HighRiskCategory, HighRiskMatch};
+use crate::{HighRiskCategory, HighRiskMatch, ShellSyntax};
 
 use super::delete::fold_segments;
 
@@ -106,9 +106,10 @@ fn is_dd_raw_device_output(arg: &str) -> bool {
     false
 }
 
-pub(crate) fn detect_raw_device_redirection(raw: &str) -> Option<String> {
+pub(crate) fn detect_raw_device_redirection(raw: &str, syntax: ShellSyntax) -> Option<String> {
     let chars: Vec<char> = raw.chars().collect();
     let len = chars.len();
+    let is_ps = syntax == ShellSyntax::PowerShell;
     let mut i = 0usize;
     let mut in_single = false;
     let mut in_double = false;
@@ -117,20 +118,42 @@ pub(crate) fn detect_raw_device_redirection(raw: &str) -> Option<String> {
         let ch = chars[i];
         if in_single {
             if ch == '\'' {
+                if is_ps && chars.get(i + 1) == Some(&'\'') {
+                    i += 2;
+                    continue;
+                }
                 in_single = false;
             }
             i += 1;
             continue;
         }
         if in_double {
-            if ch == '\\' && i + 1 < len {
-                i += 2;
-                continue;
-            }
-            if ch == '"' {
-                in_double = false;
+            if is_ps {
+                if ch == '`' && i + 1 < len {
+                    i += 2;
+                    continue;
+                }
+                if ch == '"' {
+                    if chars.get(i + 1) == Some(&'"') {
+                        i += 2;
+                        continue;
+                    }
+                    in_double = false;
+                }
+            } else {
+                if ch == '\\' && i + 1 < len {
+                    i += 2;
+                    continue;
+                }
+                if ch == '"' {
+                    in_double = false;
+                }
             }
             i += 1;
+            continue;
+        }
+        if is_ps && ch == '`' && i + 1 < len {
+            i += 2;
             continue;
         }
         if ch == '\'' {
@@ -163,7 +186,7 @@ pub(crate) fn detect_raw_device_redirection(raw: &str) -> Option<String> {
                 let target: String = chars[start..i]
                     .iter()
                     .copied()
-                    .filter(|c| *c != '\'' && *c != '"')
+                    .filter(|c| *c != '\'' && *c != '"' && (!is_ps || *c != '`'))
                     .collect();
                 if is_raw_device_path(&target) {
                     return Some(target);

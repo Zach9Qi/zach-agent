@@ -117,7 +117,7 @@ impl ApprovalPolicyEngine {
         };
 
         if let Some(raw_cmd) = call.command.as_deref()
-            && let Err(deny_reason) = validate_command_step1(raw_cmd)
+            && let Err(deny_reason) = validate_command_step1(raw_cmd, self.effective_shell_syntax())
         {
             return ToolHookDecision::Deny {
                 reason: deny_reason,
@@ -417,14 +417,14 @@ const fn shell_kind_to_syntax(kind: ShellKind) -> ShellSyntax {
     }
 }
 
-fn validate_command_step1(raw_cmd: &str) -> Result<(), String> {
+fn validate_command_step1(raw_cmd: &str, syntax: ShellSyntax) -> Result<(), String> {
     if raw_cmd.trim().is_empty() {
         return Err("命令参数不能为空".to_owned());
     }
     if raw_cmd.contains('\0') {
         return Err("命令参数包含非法空字符 (\\0)".to_owned());
     }
-    let report = inspect_command_high_risk_baseline(raw_cmd);
+    let report = inspect_command_high_risk_baseline(raw_cmd, syntax);
     if !report.high_risk_matches.is_empty() {
         let details: Vec<String> = report
             .high_risk_matches

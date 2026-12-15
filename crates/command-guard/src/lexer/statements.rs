@@ -145,6 +145,20 @@ impl<'a> StatementSplitter<'a> {
         let len = self.chars.len();
         let ch = self.chars[i];
 
+        // POSIX 词首行注释 `# ...` 跳过至行尾（保留换行作为语句分隔符，防止注释内未闭合引号吞掉后续语句）
+        if ch == '#'
+            && (i == 0
+                || self.chars[i - 1].is_whitespace()
+                || matches!(self.chars[i - 1], ';' | '|' | '&' | '(' | '{'))
+        {
+            let mut next = i + 1;
+            while next < len && !matches!(self.chars[next], '\n' | '\r') {
+                next += 1;
+            }
+            self.idx = next;
+            return true;
+        }
+
         if ch == '$' && i + 1 < len && self.chars[i + 1] == '\'' {
             // ANSI-C quoting ($'...') 可用 \xHH / \uHHHH 混淆任意命令名
             push_unique_issue(&mut self.parse_issues, LexParseIssue::AnsiCQuoting);

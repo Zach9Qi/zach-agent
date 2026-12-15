@@ -1,15 +1,23 @@
 //! 命令组解包、程序名归一化、包装器剥离与内联脚本提取。
 
+use crate::ShellSyntax;
 use crate::lexer::{
     RedirectionTokenKind, classify_redirection_token, is_only_shell_redirections,
-    strip_leading_bangs,
+    strip_leading_bangs, unwrap_powershell_outer_group,
 };
-use crate::powershell_baseline::normalize_dash_flag;
+use crate::powershell_baseline::{extract_iex_inline_script, normalize_dash_flag};
 
 pub(crate) struct EffectiveCommand<'a> {
     pub(crate) program: Option<String>,
     pub(crate) args: &'a [String],
     pub(crate) extra_scripts: Vec<String>,
+}
+
+pub(crate) fn unwrap_outer_command_group_for(s: &str, syntax: ShellSyntax) -> Option<(&str, &str)> {
+    match syntax {
+        ShellSyntax::Posix => unwrap_outer_command_group(s),
+        ShellSyntax::PowerShell => unwrap_powershell_outer_group(s),
+    }
 }
 
 /// 检测整段文本是否由外层配对的子壳 `(...)` 或花括号命令组 `{ ... }` 构成
@@ -304,14 +312,23 @@ fn skip_wrapper_flags(tokens: &[String], idx: &mut usize, value_flags: &[&str]) 
     }
 }
 
-/// 剥离前导环境变量赋值与常见命令包装器（`env`/`command`/`nohup`/`time`/`nice`/`timeout`/`stdbuf`/`exec`/`xargs`），
+/// 剥离前导环境变量赋值、PowerShell 调用/点源符（`&`/`.`）与常见命令包装器（`env`/`command`/`nohup`/`time`/`nice`/`timeout`/`stdbuf`/`exec`/`xargs`），
 /// 正确消费其带值选项，并收集 `env -S` 携带的额外内联脚本。
-pub(crate) fn extract_effective_command(tokens: &[String]) -> EffectiveCommand<'_> {
+pub(crate) fn extract_effective_command_for(
+    tokens: &[String],
+    syntax: ShellSyntax,
+) -> EffectiveCommand<'_> {
     let mut idx = 0usize;
     let mut extra_scripts = Vec::new();
 
     while idx < tokens.len() {
         let tok = &tokens[idx];
+        if syntax == ShellSyntax::PowerShell
+            && (tok == "&" || (tok == "." && idx + 1 < tokens.len()))
+        {
+            idx += 1;
+            continue;
+        }
         // 剥离前导 POSIX 逻辑取反符 `!`（如 `! rm -rf /`、`! curl ... | sh`）与环境变量赋值
         if tok == "!" || is_env_assignment(tok) {
             idx += 1;
@@ -369,12 +386,24 @@ pub(crate) fn extract_effective_command(tokens: &[String]) -> EffectiveCommand<'
     }
 }
 
-/// 提取 `sh -c "..."`、`bash -c -- "..."`、`cmd /c "..."`、`powershell -Command:...` 与省略 `-Command` 的位置内联脚本。
-pub(crate) fn extract_shell_inline_script(prog: &str, args: &[String]) -> Option<String> {
+/// 提取 `sh -c "..."`、`bash -c -- "..."`、`cmd /c "..."`、`powershell -Command:...` 与 `iex "..."` 内联脚本，
+/// 并返回该子脚本应采用的真实目标 `ShellSyntax`。
+pub(crate) fn extract_shell_inline_script(
+    prog: &str,
+    args: &[String],
+    current_syntax: ShellSyntax,
+) -> Option<(String, ShellSyntax)> {
     match prog {
-        "sh" | "bash" | "zsh" | "dash" | "ash" | "ksh" => extract_posix_shell_inline_script(args),
-        "cmd" => extract_cmd_inline_script(args),
-        "powershell" | "pwsh" => extract_powershell_inline_script(args),
+        "sh" | "bash" | "zsh" | "dash" | "ash" | "ksh" => {
+            extract_posix_shell_inline_script(args).map(|s| (s, ShellSyntax::Posix))
+        }
+        "cmd" => extract_cmd_inline_script(args).map(|s| (s, current_syntax)),
+        "powershell" | "pwsh" => {
+            extract_powershell_inline_script(args).map(|s| (s, ShellSyntax::PowerShell))
+        }
+        "iex" | "invoke-expression" => {
+            extract_iex_inline_script(args).map(|s| (s, ShellSyntax::PowerShell))
+        }
         _ => None,
     }
 }
