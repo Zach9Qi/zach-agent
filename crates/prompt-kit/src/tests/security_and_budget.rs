@@ -334,12 +334,14 @@ fn deterministic_order_utf8_layer_budgets_and_diagnostics() {
 }
 
 #[test]
-fn dynamic_tail_omits_time_of_day_and_cache_key_is_deterministic() {
+fn turn_context_omits_time_of_day_keeps_system_immutable_and_emits_deltas_only_on_change() {
+    use agent_core::{ContentBlock, Message, Role};
+
     let tmp = TempDir::new().expect("创建临时目录失败");
     let ws = tmp.path().join("project");
     fs::create_dir_all(&ws).expect("创建工作区失败");
 
-    // 即使传入带时分秒的日期串，dynamic_tail 也不得包含小时/分钟/秒
+    // 即使传入带时分秒的日期串与不同审批模式，SystemPrompt 两段保持完全字节一致
     let a = PromptCompiler::compile(&CompilePromptInput {
         preset_id: Some("code-assistant".to_owned()),
         workspace_root: Some(ws.clone()),
@@ -353,7 +355,7 @@ fn dynamic_tail_omits_time_of_day_and_cache_key_is_deterministic() {
         workspace_root: Some(ws.join(".")),
         workspace_trusted: true,
         approval_mode: ApprovalMode::ReadOnly,
-        local_date: Some("2026-12-14".to_owned()),
+        local_date: Some("2026-12-15".to_owned()),
         ..CompilePromptInput::default()
     });
     let c = PromptCompiler::compile(&CompilePromptInput {
@@ -365,12 +367,101 @@ fn dynamic_tail_omits_time_of_day_and_cache_key_is_deterministic() {
     });
 
     assert_eq!(a.local_date, "2026-12-14");
-    assert_eq!(a.system.dynamic_tail.len(), 1);
-    let tail = &a.system.dynamic_tail[0];
-    assert!(tail.contains("2026-12-14"));
-    assert!(tail.contains("full_auto"));
-    assert!(tail.contains("(trusted)"));
-    assert!(!tail.contains("23:59:59"));
+    assert_eq!(a.turn_context.local_date, "2026-12-14");
+    assert_eq!(a.turn_context.approval_mode, ApprovalMode::FullAuto);
+    assert_eq!(
+        a.system, b.system,
+        "切换审批模式或跨日不得改变不可变 SystemPrompt，避免击穿整段历史前缀缓存"
+    );
+    let session = a.system.session_text().expect("session 段应含工作区上下文");
+    assert!(session.contains("<workspace_context>"));
+    assert!(session.contains("(trusted)"));
+    assert!(!session.contains("23:59:59"));
+    assert!(!session.contains("full_auto"));
+
+    // 增量注入不变量：首轮全量 -> 同日同模式返回 None -> 仅切模式只发 Mode -> 仅跨日只发 Date -> 显式技能仅当轮输出
+    let d1 = crate::render_turn_runtime_context_delta(&a.turn_context, &[])
+        .expect("首轮无历史基线应注入完整运行时上下文");
+    assert_eq!(
+        d1,
+        "<runtime_context>\nDate: 2026-12-14\nApproval Mode: full_auto\n</runtime_context>"
+    );
+    let mut history = vec![Message {
+        role: Role::User,
+        content: vec![
+            ContentBlock::Text {
+                text: "turn 1".into(),
+            },
+            ContentBlock::RuntimeContext { text: d1 },
+        ],
+    }];
+    assert_eq!(
+        crate::render_turn_runtime_context_delta(&a.turn_context, &history),
+        None,
+        "同日同审批模式且无显式技能点名时必须返回 None"
+    );
+
+    let mode_changed = crate::TurnRuntimeContext {
+        local_date: "2026-12-14".into(),
+        approval_mode: ApprovalMode::AutoEdit,
+        explicit_skills: Vec::new(),
+    };
+    let d2 = crate::render_turn_runtime_context_delta(&mode_changed, &history)
+        .expect("审批模式变化应仅输出 Approval Mode 增量行");
+    assert_eq!(
+        d2,
+        "<runtime_context>\nApproval Mode: auto_edit\n</runtime_context>"
+    );
+    history.push(Message {
+        role: Role::User,
+        content: vec![
+            ContentBlock::Text {
+                text: "turn 2".into(),
+            },
+            ContentBlock::RuntimeContext { text: d2 },
+        ],
+    });
+    // 跨历史多轮分别追踪最近 Date 与最近 Approval Mode
+    assert_eq!(
+        crate::render_turn_runtime_context_delta(&mode_changed, &history),
+        None
+    );
+
+    let skill_turn = crate::TurnRuntimeContext {
+        local_date: "2026-12-14".into(),
+        approval_mode: ApprovalMode::AutoEdit,
+        explicit_skills: vec!["review".into()],
+    };
+    let d3 = crate::render_turn_runtime_context_delta(&skill_turn, &history)
+        .expect("显式技能点名应仅输出 Explicit Skills Requested 行");
+    assert_eq!(
+        d3,
+        "<runtime_context>\nExplicit Skills Requested: review\n</runtime_context>"
+    );
+    history.push(Message {
+        role: Role::User,
+        content: vec![
+            ContentBlock::Text {
+                text: "turn 3".into(),
+            },
+            ContentBlock::RuntimeContext { text: d3 },
+        ],
+    });
+    assert_eq!(
+        crate::render_turn_runtime_context_delta(&mode_changed, &history),
+        None,
+        "显式技能下一轮恢复普通提问时不重复注入且不改写历史"
+    );
+
+    let next_day = crate::TurnRuntimeContext {
+        local_date: "2026-12-15".into(),
+        approval_mode: ApprovalMode::AutoEdit,
+        explicit_skills: Vec::new(),
+    };
+    assert_eq!(
+        crate::render_turn_runtime_context_delta(&next_day, &history).as_deref(),
+        Some("<runtime_context>\nDate: 2026-12-15\n</runtime_context>")
+    );
 
     assert_eq!(a.cache_key, b.cache_key);
     assert_eq!(a.system.normalized_cache_key(), Some(a.cache_key.as_str()));

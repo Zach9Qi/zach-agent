@@ -252,6 +252,7 @@ async fn snapshot_respects_workspace_trust_external_toggle_budget_diagnostics_an
         .update_prompt_settings(UpdatePromptSettingsInput {
             default_preset_id: None,
             external_instructions_enabled: false,
+            extended_prompt_cache_ttl: false,
         })
         .await
         .unwrap();
@@ -692,6 +693,7 @@ async fn update_prompt_settings_validates_preset_reference_and_persists_across_r
         .update_prompt_settings(UpdatePromptSettingsInput {
             default_preset_id: Some("nonexistent-preset".into()),
             external_instructions_enabled: true,
+            extended_prompt_cache_ttl: false,
         })
         .await
         .unwrap_err();
@@ -716,6 +718,7 @@ async fn update_prompt_settings_validates_preset_reference_and_persists_across_r
         .update_prompt_settings(UpdatePromptSettingsInput {
             default_preset_id: Some("disabled-one".into()),
             external_instructions_enabled: true,
+            extended_prompt_cache_ttl: false,
         })
         .await
         .unwrap_err();
@@ -741,11 +744,13 @@ async fn update_prompt_settings_validates_preset_reference_and_persists_across_r
         .update_prompt_settings(UpdatePromptSettingsInput {
             default_preset_id: Some("enabled-one".into()),
             external_instructions_enabled: false,
+            extended_prompt_cache_ttl: true,
         })
         .await
         .unwrap();
     assert_eq!(saved.default_preset_id.as_deref(), Some("enabled-one"));
     assert!(!saved.external_instructions_enabled);
+    assert!(saved.extended_prompt_cache_ttl);
 
     let reloaded = make_runtime(&tmp);
     let snap = reloaded
@@ -759,6 +764,7 @@ async fn update_prompt_settings_validates_preset_reference_and_persists_across_r
         Some("enabled-one")
     );
     assert!(!snap.settings.external_instructions_enabled);
+    assert!(snap.settings.extended_prompt_cache_ttl);
     assert_eq!(
         reloaded.list_presets().default_preset_id.as_deref(),
         Some("enabled-one")
@@ -769,17 +775,20 @@ async fn update_prompt_settings_validates_preset_reference_and_persists_across_r
         .update_prompt_settings(UpdatePromptSettingsInput {
             default_preset_id: None,
             external_instructions_enabled: true,
+            extended_prompt_cache_ttl: false,
         })
         .await
         .unwrap();
     assert_eq!(cleared.default_preset_id, None);
     assert!(cleared.external_instructions_enabled);
+    assert!(!cleared.extended_prompt_cache_ttl);
 
     // 将 enabled-one 设为默认预设后，禁用或删除该预设都必须同步清空 settings.defaultPresetId
     reloaded
         .update_prompt_settings(UpdatePromptSettingsInput {
             default_preset_id: Some("enabled-one".into()),
             external_instructions_enabled: true,
+            extended_prompt_cache_ttl: false,
         })
         .await
         .unwrap();
@@ -804,6 +813,7 @@ async fn update_prompt_settings_validates_preset_reference_and_persists_across_r
         .update_prompt_settings(UpdatePromptSettingsInput {
             default_preset_id: after_disable.settings.default_preset_id.clone(),
             external_instructions_enabled: false,
+            extended_prompt_cache_ttl: false,
         })
         .await
         .unwrap();
@@ -829,6 +839,7 @@ async fn update_prompt_settings_validates_preset_reference_and_persists_across_r
         .update_prompt_settings(UpdatePromptSettingsInput {
             default_preset_id: Some("enabled-one".into()),
             external_instructions_enabled: true,
+            extended_prompt_cache_ttl: false,
         })
         .await
         .unwrap();

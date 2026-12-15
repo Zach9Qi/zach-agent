@@ -404,7 +404,8 @@ fn sanitize_post_model_assistant_message(message: Message) -> Option<Message> {
             ContentBlock::RedactedThinking { .. } | ContentBlock::ToolUse { .. } => true,
             ContentBlock::Image { .. }
             | ContentBlock::ImageRef { .. }
-            | ContentBlock::ToolResult { .. } => false,
+            | ContentBlock::ToolResult { .. }
+            | ContentBlock::RuntimeContext { .. } => false,
         })
         .collect();
     (!content.is_empty()).then_some(Message {

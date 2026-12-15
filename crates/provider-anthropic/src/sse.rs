@@ -36,11 +36,19 @@ struct MessageStartBody {
 }
 
 #[derive(Debug, Default, Deserialize)]
+struct WireCacheCreationBreakdown {
+    ephemeral_5m_input_tokens: Option<u64>,
+    ephemeral_1h_input_tokens: Option<u64>,
+}
+
+#[derive(Debug, Default, Deserialize)]
 struct WireUsage {
     input_tokens: Option<u64>,
     output_tokens: Option<u64>,
     cache_read_input_tokens: Option<u64>,
     cache_creation_input_tokens: Option<u64>,
+    #[serde(default)]
+    cache_creation: Option<WireCacheCreationBreakdown>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -439,21 +447,33 @@ impl SseEventDecoder for SseDecoder {
 }
 
 fn normalize_start_usage(usage: WireUsage) -> PartialUsage {
+    let cache_creation_tokens = usage.cache_creation_input_tokens.or_else(|| {
+        usage.cache_creation.and_then(|detail| {
+            let has_any = detail.ephemeral_5m_input_tokens.is_some()
+                || detail.ephemeral_1h_input_tokens.is_some();
+            has_any.then(|| {
+                detail
+                    .ephemeral_5m_input_tokens
+                    .unwrap_or(0)
+                    .saturating_add(detail.ephemeral_1h_input_tokens.unwrap_or(0))
+            })
+        })
+    });
     let has_any_input = usage.input_tokens.is_some()
         || usage.cache_read_input_tokens.is_some()
-        || usage.cache_creation_input_tokens.is_some();
+        || cache_creation_tokens.is_some();
     let input_tokens = has_any_input.then(|| {
         usage
             .input_tokens
             .unwrap_or(0)
             .saturating_add(usage.cache_read_input_tokens.unwrap_or(0))
-            .saturating_add(usage.cache_creation_input_tokens.unwrap_or(0))
+            .saturating_add(cache_creation_tokens.unwrap_or(0))
     });
     PartialUsage {
         input_tokens,
         output_tokens: usage.output_tokens,
         cache_read_tokens: usage.cache_read_input_tokens,
-        cache_creation_tokens: usage.cache_creation_input_tokens,
+        cache_creation_tokens,
         reasoning_tokens: None,
         total_tokens: None,
     }

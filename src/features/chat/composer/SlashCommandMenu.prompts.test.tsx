@@ -48,7 +48,7 @@ const SAMPLE_MESSAGES: ChatMessage[] = [
 function makeSnapshot(overrides?: Partial<PromptAssetsSnapshotDto>): PromptAssetsSnapshotDto {
   return {
     workspaceTrusted: true,
-    settings: { externalInstructionsEnabled: true },
+    settings: { externalInstructionsEnabled: true, extendedPromptCacheTtl: false },
     presets: [],
     rules: [],
     templates: [

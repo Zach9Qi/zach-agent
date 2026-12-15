@@ -294,7 +294,7 @@ describe("SettingsView 导航、搜索、通用配置与懒挂载", () => {
     }
     const promptSnapshot: PromptAssetsSnapshotDto = {
       workspaceTrusted: false,
-      settings: { defaultPresetId: "code-assistant", externalInstructionsEnabled: true },
+      settings: { defaultPresetId: "code-assistant", externalInstructionsEnabled: true, extendedPromptCacheTtl: false },
       presets: [{ id: "code-assistant", name: "代码助手", description: "默认代码协作助手", scope: "builtin", readonly: true, enabled: true, body: "Builtin" }],
       rules: [],
       skills: [],
@@ -344,7 +344,7 @@ describe("SettingsView 导航、搜索、通用配置与懒挂载", () => {
     const user = userEvent.setup({ delay: null });
     const promptSnapshot: PromptAssetsSnapshotDto = {
       workspaceTrusted: false,
-      settings: { defaultPresetId: "code-assistant", externalInstructionsEnabled: true },
+      settings: { defaultPresetId: "code-assistant", externalInstructionsEnabled: true, extendedPromptCacheTtl: false },
       presets: [
         { id: "code-assistant", name: "代码助手", description: "默认代码协作助手", scope: "builtin", readonly: true, enabled: true, body: "Builtin" },
         { id: "arch-advisor", name: "架构顾问", description: "边界审视", scope: "global", readonly: false, enabled: true, body: "Focus on layering" },

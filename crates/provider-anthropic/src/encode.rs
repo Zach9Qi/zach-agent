@@ -1,8 +1,8 @@
 //! 将协议无关 `ModelRequest` 编码为 Anthropic Messages (`/v1/messages`) JSON 请求体。
 
 use agent_core::{
-    ContentBlock, CoreError, ImageSource, ModelRequest, ProtocolKind, ReasoningEffort, Role,
-    ToolResultContent,
+    ContentBlock, CoreError, ImageSource, ModelRequest, PromptCachePolicy, PromptCacheTtl,
+    ProtocolKind, ReasoningEffort, Role, ToolResultContent,
 };
 use provider_common::{
     normalize_tool_use_input_value, unhydrated_image_ref_error, unhydrated_tool_image_ref_error,
@@ -18,14 +18,36 @@ enum WireRole {
     Assistant,
 }
 
-/// 提示缓存断点，固定使用官方默认 5 分钟 TTL。
+/// 提示缓存断点：默认 5 分钟 TTL（省略 `ttl` 字段）或扩展 `1h` TTL（ADR-0033 第 2 节）。
 #[derive(Debug, Clone, Copy, Serialize)]
 struct WireCacheControl {
     #[serde(rename = "type")]
     kind: &'static str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    ttl: Option<&'static str>,
 }
 
-const EPHEMERAL: WireCacheControl = WireCacheControl { kind: "ephemeral" };
+const EPHEMERAL_5M: WireCacheControl = WireCacheControl {
+    kind: "ephemeral",
+    ttl: None,
+};
+
+const EPHEMERAL_1H: WireCacheControl = WireCacheControl {
+    kind: "ephemeral",
+    ttl: Some("1h"),
+};
+
+const fn wire_cache_control_for(policy: PromptCachePolicy) -> Option<WireCacheControl> {
+    match policy {
+        PromptCachePolicy::Enabled {
+            ttl: PromptCacheTtl::Default,
+        } => Some(EPHEMERAL_5M),
+        PromptCachePolicy::Enabled {
+            ttl: PromptCacheTtl::Extended,
+        } => Some(EPHEMERAL_1H),
+        PromptCachePolicy::Disabled => None,
+    }
+}
 
 #[derive(Debug, Serialize)]
 struct WireSystemBlock {
@@ -41,8 +63,9 @@ struct WireRequest<'a> {
     model: &'a str,
     max_tokens: u32,
     stream: bool,
-    /// 顶层自动缓存：服务端把断点放在最后一个可缓存块并随对话前移。
-    cache_control: WireCacheControl,
+    /// 顶层自动缓存：`Disabled` 时省略，避免一次性冷启动摘要等调用多付 1.25x 写缓存溢价。
+    #[serde(skip_serializing_if = "Option::is_none")]
+    cache_control: Option<WireCacheControl>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     system: Vec<WireSystemBlock>,
     messages: Vec<WireMessage>,
@@ -141,6 +164,13 @@ fn encode_block(role: Role, block: &ContentBlock) -> Result<Option<WireContentBl
     match block {
         ContentBlock::Text { text } => {
             if text.is_empty() {
+                Ok(None)
+            } else {
+                Ok(Some(WireContentBlock::Text { text: text.clone() }))
+            }
+        }
+        ContentBlock::RuntimeContext { text } => {
+            if role != Role::User || text.is_empty() {
                 Ok(None)
             } else {
                 Ok(Some(WireContentBlock::Text { text: text.clone() }))
@@ -307,10 +337,11 @@ pub(crate) fn encode_request(request: &ModelRequest) -> Result<Value, CoreError>
         });
     }
 
-    // 三段式前缀缓存断点映射（ADR-0032 第 1 节）：
-    // static_blocks 与 session_blocks 各自打 ephemeral 断点，dynamic_tail 不打断点；
-    // 结合顶层自动缓存总断点数恒 <= 3（严守 Anthropic 4 断点上限）；
-    // 仅当无系统缓存断点时回退在 tools[last] 打断点。
+    // 双段不可变前缀缓存断点映射（ADR-0033 第 1、2 节）：
+    // - `Disabled` 时顶层与所有 `system`/`tools` 块均不打 `cache_control`；
+    // - `Enabled` 时 `static_blocks` 与 `session_blocks` 各自打同级 TTL 断点（结合顶层自动缓存总断点数恒 <= 3，
+    //   严守 4 断点上限与长 TTL 不晚于短 TTL 规则）；仅当无系统缓存断点时回退在 `tools[last]` 打断点。
+    let active_cache_control = wire_cache_control_for(request.cache_policy);
     let mut system = Vec::new();
     let mut has_system_cache_breakpoint = false;
     if let Some(prompt) = request.system.as_ref() {
@@ -318,24 +349,17 @@ pub(crate) fn encode_request(request: &ModelRequest) -> Result<Value, CoreError>
             system.push(WireSystemBlock {
                 kind: "text",
                 text,
-                cache_control: Some(EPHEMERAL),
+                cache_control: active_cache_control,
             });
-            has_system_cache_breakpoint = true;
+            has_system_cache_breakpoint = active_cache_control.is_some();
         }
         if let Some(text) = prompt.session_text() {
             system.push(WireSystemBlock {
                 kind: "text",
                 text,
-                cache_control: Some(EPHEMERAL),
+                cache_control: active_cache_control,
             });
-            has_system_cache_breakpoint = true;
-        }
-        if let Some(text) = prompt.dynamic_text() {
-            system.push(WireSystemBlock {
-                kind: "text",
-                text,
-                cache_control: None,
-            });
+            has_system_cache_breakpoint = active_cache_control.is_some();
         }
     }
     let last_tool = request.tools.len().checked_sub(1);
@@ -347,8 +371,11 @@ pub(crate) fn encode_request(request: &ModelRequest) -> Result<Value, CoreError>
             name: &tool.name,
             description: &tool.description,
             input_schema: &tool.input_schema,
-            cache_control: (!has_system_cache_breakpoint && Some(index) == last_tool)
-                .then_some(EPHEMERAL),
+            cache_control: (active_cache_control.is_some()
+                && !has_system_cache_breakpoint
+                && Some(index) == last_tool)
+                .then_some(active_cache_control)
+                .flatten(),
         })
         .collect();
     let stop_sequences = request.stop_sequences.iter().map(String::as_str).collect();
@@ -364,7 +391,7 @@ pub(crate) fn encode_request(request: &ModelRequest) -> Result<Value, CoreError>
         model: &request.model,
         max_tokens,
         stream: true,
-        cache_control: EPHEMERAL,
+        cache_control: active_cache_control,
         system,
         messages,
         tools,

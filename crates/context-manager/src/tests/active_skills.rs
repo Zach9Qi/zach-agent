@@ -219,7 +219,6 @@ fn compaction_reinjects_active_skills_with_lru_4k_and_16k_caps_across_all_trigge
     let base_system = SystemPrompt {
         static_blocks: vec!["L0".into()],
         session_blocks: vec!["L1".into()],
-        dynamic_tail: vec!["tail".into()],
         cache_key: Some("cache-key-fixed".into()),
     };
 
@@ -278,6 +277,8 @@ fn compaction_reinjects_active_skills_with_lru_4k_and_16k_caps_across_all_trigge
                     "s5".into(),
                 ],
                 authorized_skill_contents: authorized.clone(),
+                reasoning: None,
+                cache_policy: agent_core::PromptCachePolicy::default(),
             },
             &StubSummaryProvider,
             CancelSource::new().token(),

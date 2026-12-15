@@ -248,6 +248,7 @@ fn decodes_real_shape_fixture_byte_by_byte_with_crlf_and_roundtrips_followup_req
         reasoning: Some(ReasoningConfig {
             effort: ReasoningEffort::Medium,
         }),
+        cache_policy: agent_core::PromptCachePolicy::default(),
     };
 
     let actual_followup = encode_request(&followup, &OpenAiResponsesConfig::default())

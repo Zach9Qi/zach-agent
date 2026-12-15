@@ -187,6 +187,7 @@ fn encodes_stateless_request_with_reasoning_roundtrip_foreign_filtering_and_tool
         reasoning: Some(ReasoningConfig {
             effort: ReasoningEffort::High,
         }),
+        cache_policy: agent_core::PromptCachePolicy::default(),
     };
 
     let body = encode_request(&request, &OpenAiResponsesConfig::default())
@@ -405,6 +406,7 @@ fn supports_stateful_mode_previous_response_id_and_item_id_only_reasoning() {
         temperature: None,
         stop_sequences: vec![],
         reasoning: None,
+        cache_policy: agent_core::PromptCachePolicy::default(),
     };
 
     let stateful_cfg = OpenAiResponsesConfig {
@@ -482,6 +484,7 @@ fn validates_preconditions_and_filters_role_mismatched_blocks() {
         temperature: None,
         stop_sequences: vec![],
         reasoning: None,
+        cache_policy: agent_core::PromptCachePolicy::default(),
     };
     let cfg = OpenAiResponsesConfig::default();
 
@@ -629,6 +632,7 @@ fn encodes_all_seven_reasoning_efforts_and_omits_when_none() {
         temperature: None,
         stop_sequences: vec![],
         reasoning: None,
+        cache_policy: agent_core::PromptCachePolicy::default(),
     };
     let cfg = OpenAiResponsesConfig::default();
 
@@ -683,6 +687,7 @@ fn fails_closed_on_unhydrated_image_ref() {
             temperature: None,
             stop_sequences: vec![],
             reasoning: None,
+            cache_policy: agent_core::PromptCachePolicy::default(),
         };
         assert!(
             matches!(encode_request(&req, &cfg), Err(CoreError::Internal { .. })),
@@ -737,6 +742,7 @@ fn pure_text_tool_output_stays_string_while_image_only_error_keeps_marker() {
         temperature: None,
         stop_sequences: vec![],
         reasoning: None,
+        cache_policy: agent_core::PromptCachePolicy::default(),
     };
     let body = encode_request(&req, &cfg).expect("编码成功");
     let input = body["input"].as_array().expect("input 数组");
@@ -787,6 +793,7 @@ fn fails_closed_on_unhydrated_tool_image_ref() {
         temperature: None,
         stop_sequences: vec![],
         reasoning: None,
+        cache_policy: agent_core::PromptCachePolicy::default(),
     };
     assert!(
         matches!(encode_request(&req, &cfg), Err(CoreError::Internal { .. })),
@@ -795,20 +802,24 @@ fn fails_closed_on_unhydrated_tool_image_ref() {
 }
 
 #[test]
-fn encodes_three_segment_system_prompt_instructions_and_prompt_cache_key() {
+fn encodes_two_segment_system_prompt_cache_policies_retention_and_runtime_context() {
     let cfg = OpenAiResponsesConfig::default();
     let base_msg = vec![Message {
         role: Role::User,
-        content: vec![ContentBlock::Text { text: "hi".into() }],
+        content: vec![
+            ContentBlock::Text { text: "hi".into() },
+            ContentBlock::RuntimeContext {
+                text: "<runtime_context>\nDate: 2026-12-15\n</runtime_context>".into(),
+            },
+        ],
     }];
 
-    // 1. 三段（含空白块）确定性拼接为 instructions，非空白 cache_key 写入顶层 prompt_cache_key
+    // 1. 双段确定性拼接为 instructions，免费 24h 模型自动发 prompt_cache_retention="24h" 与 prompt_cache_key
     let req = ModelRequest {
-        model: "gpt-5".into(),
+        model: "gpt-5.4".into(),
         system: Some(SystemPrompt {
             static_blocks: vec!["L0".into(), "  ".into()],
             session_blocks: vec!["".into(), "L1".into(), "L2".into()],
-            dynamic_tail: vec!["L3".into()],
             cache_key: Some("  preset-code-ws-abc  ".into()),
         }),
         messages: base_msg.clone(),
@@ -817,19 +828,63 @@ fn encodes_three_segment_system_prompt_instructions_and_prompt_cache_key() {
         temperature: None,
         stop_sequences: vec![],
         reasoning: None,
+        cache_policy: agent_core::PromptCachePolicy::default(),
     };
-    let body = encode_request(&req, &cfg).expect("三段请求编码应成功");
-    assert_eq!(body["instructions"], "L0\n\nL1\n\nL2\n\nL3");
+    let body = encode_request(&req, &cfg).expect("双段请求编码应成功");
+    assert_eq!(body["instructions"], "L0\n\nL1\n\nL2");
     assert_eq!(body["prompt_cache_key"], "preset-code-ws-abc");
+    assert_eq!(body["prompt_cache_retention"], "24h");
+    assert!(body.get("prompt_cache_options").is_none());
+    assert_eq!(
+        body["input"][0]["content"],
+        json!([
+            { "type": "input_text", "text": "hi" },
+            { "type": "input_text", "text": "<runtime_context>\nDate: 2026-12-15\n</runtime_context>" }
+        ])
+    );
 
-    // 2. cache_key 为空或纯空白时省略 prompt_cache_key
+    // 2. Disabled：同时省略 prompt_cache_key、prompt_cache_retention 与 prompt_cache_options
+    let mut disabled = req.clone();
+    disabled.cache_policy = agent_core::PromptCachePolicy::Disabled;
+    let dis_body = encode_request(&disabled, &cfg).expect("禁用缓存编码应成功");
+    assert!(dis_body.get("prompt_cache_key").is_none());
+    assert!(dis_body.get("prompt_cache_retention").is_none());
+    assert!(dis_body.get("prompt_cache_options").is_none());
+
+    // 3. 新代付费长缓存模型（gpt-6-astra）：Default 省略，Extended 发 prompt_cache_options.ttl="12h"
+    let mut gpt6 = req.clone();
+    gpt6.model = "gpt-6-astra".into();
+    let gpt6_def = encode_request(&gpt6, &cfg).expect("gpt-6 默认编码应成功");
+    assert!(gpt6_def.get("prompt_cache_retention").is_none());
+    assert!(gpt6_def.get("prompt_cache_options").is_none());
+    gpt6.cache_policy = agent_core::PromptCachePolicy::enabled_extended();
+    let gpt6_ext = encode_request(&gpt6, &cfg).expect("gpt-6 扩展编码应成功");
+    assert!(gpt6_ext.get("prompt_cache_retention").is_none());
+    assert_eq!(gpt6_ext["prompt_cache_options"], json!({ "ttl": "12h" }));
+
+    // 4. 不支持模型（gpt-4o / o4-mini）与关闭 retention 开关的自定义端点绝不发保留字段
+    let mut gpt4o = req.clone();
+    gpt4o.model = "gpt-4o".into();
+    gpt4o.cache_policy = agent_core::PromptCachePolicy::enabled_extended();
+    let gpt4o_body = encode_request(&gpt4o, &cfg).expect("gpt-4o 编码应成功");
+    assert!(gpt4o_body.get("prompt_cache_retention").is_none());
+    assert!(gpt4o_body.get("prompt_cache_options").is_none());
+
+    let custom_cfg = OpenAiResponsesConfig {
+        supports_prompt_cache_retention: false,
+        ..OpenAiResponsesConfig::default()
+    };
+    let custom_body = encode_request(&req, &custom_cfg).expect("关闭 retention 编码应成功");
+    assert_eq!(custom_body["prompt_cache_key"], "preset-code-ws-abc");
+    assert!(custom_body.get("prompt_cache_retention").is_none());
+
+    // 5. cache_key 为空或纯空白时省略 prompt_cache_key
     for blank_key in [None, Some(String::new()), Some("   \t ".into())] {
         let req_blank_key = ModelRequest {
             model: "gpt-5".into(),
             system: Some(SystemPrompt {
                 static_blocks: vec!["L0".into()],
                 session_blocks: Vec::new(),
-                dynamic_tail: Vec::new(),
                 cache_key: blank_key,
             }),
             messages: base_msg.clone(),
@@ -838,19 +893,19 @@ fn encodes_three_segment_system_prompt_instructions_and_prompt_cache_key() {
             temperature: None,
             stop_sequences: vec![],
             reasoning: None,
+            cache_policy: agent_core::PromptCachePolicy::default(),
         };
         let body = encode_request(&req_blank_key, &cfg).expect("空白 cache_key 应正常编码");
         assert_eq!(body["instructions"], "L0");
         assert!(body.get("prompt_cache_key").is_none());
     }
 
-    // 3. 三段全空白时省略 instructions，若带非空 cache_key 仍保留顶层 prompt_cache_key
+    // 6. 两段全空白时省略 instructions，若带非空 cache_key 仍保留顶层 prompt_cache_key
     let req_key_only = ModelRequest {
         model: "gpt-5".into(),
         system: Some(SystemPrompt {
             static_blocks: vec![" ".into()],
             session_blocks: Vec::new(),
-            dynamic_tail: Vec::new(),
             cache_key: Some("route-only".into()),
         }),
         messages: base_msg,
@@ -859,6 +914,7 @@ fn encodes_three_segment_system_prompt_instructions_and_prompt_cache_key() {
         temperature: None,
         stop_sequences: vec![],
         reasoning: None,
+        cache_policy: agent_core::PromptCachePolicy::default(),
     };
     let body = encode_request(&req_key_only, &cfg).expect("仅 cache_key 编码应成功");
     assert!(body.get("instructions").is_none());

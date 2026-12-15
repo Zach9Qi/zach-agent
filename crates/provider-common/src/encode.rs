@@ -1,7 +1,145 @@
 //! 三协议模型适配器共享的请求基础校验与出站内容块编码辅助。
 
-use agent_core::{CoreError, ImageSource, ModelRequest, ToolImageRef, ToolResultContent};
+use agent_core::{
+    CoreError, ImageSource, ModelRequest, PromptCachePolicy, PromptCacheTtl, ToolImageRef,
+    ToolResultContent,
+};
+use serde::Serialize;
 use serde_json::{Map, Value};
+
+/// OpenAI 官方 API 的提示词缓存保留参数指令（供 Responses 与官方 Chat 适配器共享，ADR-0033 第 2 节）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum OpenAiCacheRetentionDirective {
+    /// 不发送保留参数（禁用缓存、非官方网关、不支持模型或新一代模型使用默认 30m）。
+    None,
+    /// 发送 `prompt_cache_retention: "24h"`（免费 24h 模型族：`gpt-4.1*`、`gpt-5`、`gpt-5.1*`..`gpt-5.5*`）。
+    Retention24h,
+    /// 发送 `prompt_cache_options: { "ttl": "12h" }`（`gpt-5.6*`、`gpt-6*` 族系且启用 `Extended`）。
+    OptionsTtl12h,
+}
+
+/// OpenAI 新一代模型 `prompt_cache_options` 线协议载荷。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+pub struct OpenAiWirePromptCacheOptions {
+    pub ttl: &'static str,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum OpenAiRetentionFamily {
+    Free24h,
+    PaidOptionsTtl,
+    Unsupported,
+}
+
+fn strip_vendor_and_tag(model: &str) -> String {
+    let lower = model.trim().to_ascii_lowercase();
+    let bare = lower
+        .rsplit('/')
+        .find(|part| !part.is_empty())
+        .unwrap_or(&lower);
+    bare.split([':', '@']).next().unwrap_or(bare).to_owned()
+}
+
+fn matches_exact_or_hyphen(bare: &str, prefix: &str) -> bool {
+    bare == prefix
+        || bare
+            .strip_prefix(prefix)
+            .is_some_and(|rest| rest.starts_with('-'))
+}
+
+fn classify_openai_retention_family(model: &str) -> OpenAiRetentionFamily {
+    let bare = strip_vendor_and_tag(model);
+    if matches_exact_or_hyphen(&bare, "gpt-4.1") || matches_exact_or_hyphen(&bare, "gpt-5") {
+        return OpenAiRetentionFamily::Free24h;
+    }
+    let Some(after_gpt) = bare.strip_prefix("gpt-") else {
+        return OpenAiRetentionFamily::Unsupported;
+    };
+    let major_digits_len = after_gpt.bytes().take_while(u8::is_ascii_digit).count();
+    if major_digits_len == 0 {
+        return OpenAiRetentionFamily::Unsupported;
+    }
+    let Ok(major) = after_gpt[..major_digits_len].parse::<u32>() else {
+        return OpenAiRetentionFamily::Unsupported;
+    };
+    let rest = &after_gpt[major_digits_len..];
+
+    if major == 5 {
+        let Some(after_dot) = rest.strip_prefix('.') else {
+            return OpenAiRetentionFamily::Unsupported;
+        };
+        let minor_len = after_dot.bytes().take_while(u8::is_ascii_digit).count();
+        if minor_len == 0 {
+            return OpenAiRetentionFamily::Unsupported;
+        }
+        let tail = &after_dot[minor_len..];
+        if !tail.is_empty() && !tail.starts_with('-') {
+            return OpenAiRetentionFamily::Unsupported;
+        }
+        let Ok(minor) = after_dot[..minor_len].parse::<u32>() else {
+            return OpenAiRetentionFamily::Unsupported;
+        };
+        return match minor {
+            1..=5 => OpenAiRetentionFamily::Free24h,
+            6.. => OpenAiRetentionFamily::PaidOptionsTtl,
+            _ => OpenAiRetentionFamily::Unsupported,
+        };
+    }
+
+    if major >= 6 {
+        if rest.is_empty() || rest.starts_with('-') {
+            return OpenAiRetentionFamily::PaidOptionsTtl;
+        }
+        if let Some(after_dot) = rest.strip_prefix('.') {
+            let minor_len = after_dot.bytes().take_while(u8::is_ascii_digit).count();
+            if minor_len > 0 {
+                let tail = &after_dot[minor_len..];
+                if tail.is_empty() || tail.starts_with('-') {
+                    return OpenAiRetentionFamily::PaidOptionsTtl;
+                }
+            }
+        }
+    }
+
+    OpenAiRetentionFamily::Unsupported
+}
+
+/// 按模型家族、缓存策略与端点能力决定是否发送 OpenAI 扩展缓存保留参数（零 HTTP 400 风险）。
+#[must_use]
+pub fn resolve_openai_cache_retention(
+    model: &str,
+    policy: PromptCachePolicy,
+    supports_cache_params: bool,
+) -> OpenAiCacheRetentionDirective {
+    if !supports_cache_params {
+        return OpenAiCacheRetentionDirective::None;
+    }
+    let Some(ttl) = policy.enabled_ttl() else {
+        return OpenAiCacheRetentionDirective::None;
+    };
+    match classify_openai_retention_family(model) {
+        OpenAiRetentionFamily::Free24h => OpenAiCacheRetentionDirective::Retention24h,
+        OpenAiRetentionFamily::PaidOptionsTtl => match ttl {
+            PromptCacheTtl::Extended => OpenAiCacheRetentionDirective::OptionsTtl12h,
+            PromptCacheTtl::Default => OpenAiCacheRetentionDirective::None,
+        },
+        OpenAiRetentionFamily::Unsupported => OpenAiCacheRetentionDirective::None,
+    }
+}
+
+/// 将保留指令投影为 `(prompt_cache_retention, prompt_cache_options)` 线协议字段对。
+#[must_use]
+pub const fn openai_retention_wire_fields(
+    directive: OpenAiCacheRetentionDirective,
+) -> (Option<&'static str>, Option<OpenAiWirePromptCacheOptions>) {
+    match directive {
+        OpenAiCacheRetentionDirective::None => (None, None),
+        OpenAiCacheRetentionDirective::Retention24h => (Some("24h"), None),
+        OpenAiCacheRetentionDirective::OptionsTtl12h => {
+            (None, Some(OpenAiWirePromptCacheOptions { ttl: "12h" }))
+        }
+    }
+}
 
 /// 校验所有协议共同的 `ModelRequest` 基础字段：`model` 非空、`max_tokens` 非 0、`temperature` 有限。
 pub fn validate_request_basics(request: &ModelRequest) -> Result<(), CoreError> {
@@ -114,7 +252,9 @@ pub fn render_tool_result_text(content: &[ToolResultContent], is_error: bool) ->
 
 #[cfg(test)]
 mod tests {
-    use agent_core::{CoreError, ImageSource, ModelRequest, ToolImageRef, ToolResultContent};
+    use agent_core::{
+        CoreError, ImageSource, ModelRequest, PromptCachePolicy, ToolImageRef, ToolResultContent,
+    };
     use serde_json::json;
 
     use super::{
@@ -132,6 +272,7 @@ mod tests {
             temperature: Some(0.5),
             stop_sequences: Vec::new(),
             reasoning: None,
+            cache_policy: PromptCachePolicy::default(),
         }
     }
 
@@ -224,6 +365,115 @@ mod tests {
         assert_eq!(
             rendered,
             "[tool_error]\nok\n[image omitted: image/webp]\n[image omitted: url]\n[image omitted: image/png (4x4)]"
+        );
+    }
+
+    #[test]
+    fn resolves_openai_cache_retention_across_model_families_and_policies() {
+        use super::{
+            OpenAiCacheRetentionDirective as Dir, OpenAiWirePromptCacheOptions,
+            openai_retention_wire_fields, resolve_openai_cache_retention,
+        };
+        use agent_core::PromptCachePolicy;
+
+        let default_pol = PromptCachePolicy::enabled_default();
+        let extended_pol = PromptCachePolicy::enabled_extended();
+
+        // 1. 免费 24h 模型族（gpt-4.1* / gpt-5 / gpt-5.1..5.5）在 Default 与 Extended 下均自动启用 24h
+        for model in [
+            "gpt-4.1",
+            "gpt-4.1-mini",
+            "openai/GPT-5",
+            "gpt-5-codex",
+            "gpt-5.1",
+            "gpt-5.2-pro",
+            "gpt-5.3-codex",
+            "gpt-5.4-nano",
+            "gpt-5.5-pro",
+        ] {
+            assert_eq!(
+                resolve_openai_cache_retention(model, default_pol, true),
+                Dir::Retention24h,
+                "model={model} default"
+            );
+            assert_eq!(
+                resolve_openai_cache_retention(model, extended_pol, true),
+                Dir::Retention24h,
+                "model={model} extended"
+            );
+            assert_eq!(
+                resolve_openai_cache_retention(model, PromptCachePolicy::Disabled, true),
+                Dir::None,
+                "model={model} disabled"
+            );
+            assert_eq!(
+                resolve_openai_cache_retention(model, default_pol, false),
+                Dir::None,
+                "model={model} unsupported endpoint"
+            );
+        }
+
+        // 2. 新一代付费长保留模型族（gpt-5.6+ / gpt-6*）：仅 Extended 发 12h，Default 走官方 30m 默认
+        for model in [
+            "gpt-5.6",
+            "gpt-5.6-luna",
+            "gpt-5.10-pro",
+            "gpt-6",
+            "gpt-6-astra",
+            "gpt-6.1-sol",
+            "gpt-6.3-astra-healthcare",
+            "openai/gpt-6.2-sol:latest",
+        ] {
+            assert_eq!(
+                resolve_openai_cache_retention(model, default_pol, true),
+                Dir::None,
+                "model={model} default should omit paid ttl"
+            );
+            assert_eq!(
+                resolve_openai_cache_retention(model, extended_pol, true),
+                Dir::OptionsTtl12h,
+                "model={model} extended should use 12h options"
+            );
+            assert_eq!(
+                resolve_openai_cache_retention(model, PromptCachePolicy::Disabled, true),
+                Dir::None,
+                "model={model} disabled"
+            );
+        }
+
+        // 3. 不支持扩展保留的模型（gpt-4o / o3 / o4-mini / 未知模型）绝不发送保留参数以防 HTTP 400
+        for model in [
+            "gpt-4o",
+            "gpt-4o-mini",
+            "gpt-4o-2024-11-20",
+            "gpt-4-turbo",
+            "o1",
+            "o3-mini",
+            "o4-mini-2025-04-16",
+            "gpt-daybreak-blue-latest",
+            "deepseek-chat",
+            "custom-model",
+        ] {
+            assert_eq!(
+                resolve_openai_cache_retention(model, default_pol, true),
+                Dir::None,
+                "model={model} default"
+            );
+            assert_eq!(
+                resolve_openai_cache_retention(model, extended_pol, true),
+                Dir::None,
+                "model={model} extended"
+            );
+        }
+
+        assert_eq!(openai_retention_wire_fields(Dir::None), (None, None));
+        assert_eq!(
+            openai_retention_wire_fields(Dir::Retention24h),
+            (Some("24h"), None)
+        );
+        assert_eq!(
+            openai_retention_wire_fields(Dir::OptionsTtl12h),
+            (None, Some(OpenAiWirePromptCacheOptions { ttl: "12h" }))
         );
     }
 }

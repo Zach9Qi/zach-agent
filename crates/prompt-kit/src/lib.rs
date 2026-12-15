@@ -26,6 +26,7 @@ mod skill_manifest;
 pub mod skill_tools;
 pub mod skills;
 pub mod templates;
+pub mod turn_context;
 pub mod types;
 
 pub use asset_store::{
@@ -68,12 +69,14 @@ pub use templates::{
     TemplateDiscoveryReport, discover_global_templates, discover_templates,
     discover_workspace_templates, expand_template, expand_template_body, is_reserved_template_slug,
 };
+pub use turn_context::{render_turn_runtime_context_delta, render_turn_runtime_context_full};
 pub use types::{
     AssetSource, BUILTIN_CODE_ASSISTANT_ID, CompiledPrompt, EffectivePromptBreakdown,
     FilteredSkills, GLOBAL_RULES_BUDGET_BYTES, LoadedPromptSource, MAX_ASSET_FILE_READ_BYTES,
     PROFILE_FILENAME, PresetSpec, PromptAssetError, PromptCacheKey, PromptLayer, RuleDocument,
     SINGLE_RULE_BUDGET_BYTES, SkillCompileOptions, SkillContextMode, SkillDiscoveryReport,
-    SkillInvocationMode, SkillMissingToolsInfo, SkillSpec, WORKSPACE_RULES_BUDGET_BYTES,
+    SkillInvocationMode, SkillMissingToolsInfo, SkillSpec, TurnRuntimeContext,
+    WORKSPACE_RULES_BUDGET_BYTES,
 };
 
 #[cfg(test)]

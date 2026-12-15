@@ -38,6 +38,8 @@ pub struct OpenAiResponsesConfig {
     pub store: Option<bool>,
     /// 显式有状态调用方可选传入的上一轮响应 ID；默认 `None`。
     pub previous_response_id: Option<String>,
+    /// 是否向官方 OpenAI 端点按模型族发送扩展缓存保留参数（`prompt_cache_retention` / `prompt_cache_options`）。
+    pub supports_prompt_cache_retention: bool,
     pub max_retries: u32,
     pub initial_backoff: Duration,
     pub max_backoff: Duration,
@@ -53,6 +55,7 @@ impl Default for OpenAiResponsesConfig {
             extra_headers: Vec::new(),
             store: None,
             previous_response_id: None,
+            supports_prompt_cache_retention: true,
             max_retries: retry.max_retries,
             initial_backoff: retry.initial_backoff,
             max_backoff: retry.max_backoff,

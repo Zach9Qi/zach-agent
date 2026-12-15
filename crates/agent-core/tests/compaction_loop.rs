@@ -12,9 +12,10 @@ use agent_core::{
     ContextInput, ContextTelemetry, ContextTokenBreakdown, ContextUsageSource, CoreError,
     CostCalculator, Hook, LastStepUsage, Message, ModelProvider, ModelRequest, ModelStream,
     ModelStreamEvent, NoopStorage, PartialUsage, PostModelContextInput, PreparedContext,
-    ProtocolKind, Role, RunOutcome, StopReason, Storage, StoredMessage, StreamBlockDelta,
-    StreamBlockKind, SystemPrompt, TokenUsage, Tool, ToolCallContext, ToolDefinition, ToolOutput,
-    ToolProgress, TurnRequest, lock_unpoisoned, run_compaction,
+    PromptCachePolicy, ProtocolKind, ReasoningConfig, ReasoningEffort, Role, RunOutcome,
+    StopReason, Storage, StoredMessage, StreamBlockDelta, StreamBlockKind, SystemPrompt,
+    TokenUsage, Tool, ToolCallContext, ToolDefinition, ToolOutput, ToolProgress, TurnRequest,
+    lock_unpoisoned, run_compaction,
 };
 use serde_json::json;
 
@@ -330,6 +331,8 @@ fn compaction_helper_handles_skip_override_validation_after_hook_and_cancel() {
         extra_instructions: None,
         active_skill_ids: Vec::new(),
         authorized_skill_contents: BTreeMap::new(),
+        reasoning: None,
+        cache_policy: agent_core::PromptCachePolicy::default(),
     };
 
     // 1. Skip 短路：不调用 Context::compact，不发事件，不落库
@@ -1797,7 +1800,18 @@ fn post_model_exact_context_skips_when_cancelled_on_model_completed_for_text_and
 #[test]
 fn in_turn_load_skill_syncs_active_skills_across_auto_and_overflow_compactions() {
     type ScriptedReply = Result<Vec<Result<ModelStreamEvent, CoreError>>, CoreError>;
-    struct ScriptedSkillModel(Mutex<VecDeque<ScriptedReply>>);
+    struct ScriptedSkillModel {
+        replies: Mutex<VecDeque<ScriptedReply>>,
+        seen_requests: Mutex<Vec<ModelRequest>>,
+    }
+    impl ScriptedSkillModel {
+        fn new(replies: VecDeque<ScriptedReply>) -> Self {
+            Self {
+                replies: Mutex::new(replies),
+                seen_requests: Mutex::new(Vec::new()),
+            }
+        }
+    }
     impl ModelProvider for ScriptedSkillModel {
         fn id(&self) -> &'static str {
             "scripted-skill-model"
@@ -1809,31 +1823,34 @@ fn in_turn_load_skill_syncs_active_skills_across_auto_and_overflow_compactions()
 
         fn stream(
             &self,
-            _req: ModelRequest,
+            req: ModelRequest,
             _cancel: CancelToken,
         ) -> BoxFuture<'_, Result<ModelStream, CoreError>> {
-            let next = lock_unpoisoned(&self.0).pop_front().unwrap_or_else(|| {
-                Ok(vec![
-                    Ok(ModelStreamEvent::BlockStart {
-                        index: 0,
-                        kind: StreamBlockKind::Text,
-                    }),
-                    Ok(ModelStreamEvent::BlockDelta {
-                        index: 0,
-                        delta: StreamBlockDelta::Text("done".into()),
-                    }),
-                    Ok(ModelStreamEvent::BlockStop { index: 0 }),
-                    Ok(ModelStreamEvent::MessageDelta {
-                        stop_reason: Some(StopReason::EndTurn),
-                        usage: Some(PartialUsage {
-                            input_tokens: Some(100),
-                            output_tokens: Some(10),
-                            ..Default::default()
+            lock_unpoisoned(&self.seen_requests).push(req);
+            let next = lock_unpoisoned(&self.replies)
+                .pop_front()
+                .unwrap_or_else(|| {
+                    Ok(vec![
+                        Ok(ModelStreamEvent::BlockStart {
+                            index: 0,
+                            kind: StreamBlockKind::Text,
                         }),
-                    }),
-                    Ok(ModelStreamEvent::MessageStop),
-                ])
-            });
+                        Ok(ModelStreamEvent::BlockDelta {
+                            index: 0,
+                            delta: StreamBlockDelta::Text("done".into()),
+                        }),
+                        Ok(ModelStreamEvent::BlockStop { index: 0 }),
+                        Ok(ModelStreamEvent::MessageDelta {
+                            stop_reason: Some(StopReason::EndTurn),
+                            usage: Some(PartialUsage {
+                                input_tokens: Some(100),
+                                output_tokens: Some(10),
+                                ..Default::default()
+                            }),
+                        }),
+                        Ok(ModelStreamEvent::MessageStop),
+                    ])
+                });
             Box::pin(async move {
                 let events = next?;
                 Ok(Box::pin(VecEventStream(events.into())) as ModelStream)
@@ -2002,23 +2019,38 @@ fn in_turn_load_skill_syncs_active_skills_across_auto_and_overflow_compactions()
         recommend_auto_on_prepare_call: 2,
         prepare_calls: AtomicUsize::new(0),
     });
-    let auto_provider = Arc::new(ScriptedSkillModel(Mutex::new(VecDeque::from([
+    let auto_provider = Arc::new(ScriptedSkillModel::new(VecDeque::from([
         Ok(tool_call_event("tu-beta", "beta")),
         Ok(tool_call_event("tu-denied", "denied")),
-    ]))));
+    ])));
+    let expected_reasoning = Some(ReasoningConfig {
+        effort: ReasoningEffort::High,
+    });
+    let expected_cache_policy = PromptCachePolicy::enabled_extended();
     let mut auto_req = TurnRequest::new("s-auto-skill", "m", vec![user_msg("go")]);
     auto_req.initial_active_skill_ids = vec!["alpha".into()];
     auto_req.authorized_skill_contents = authorized.clone();
-    let auto_runtime = AgentRuntime::new(auto_provider)
+    auto_req.reasoning = expected_reasoning.clone();
+    auto_req.cache_policy = expected_cache_policy;
+    let auto_runtime = AgentRuntime::new(Arc::clone(&auto_provider) as Arc<dyn ModelProvider>)
         .with_storage(MemoryTestStorage::with_messages(Vec::new()))
         .with_context(Arc::clone(&auto_ctx) as Arc<dyn Context>)
         .with_tools(vec![Arc::new(DynamicLoadSkillTool)]);
     block_on_timeout(auto_runtime.run_turn(auto_req, CancelSource::new().token()))
         .expect("Auto 压缩技能透传轮应完成");
 
+    let seen_auto_reqs = lock_unpoisoned(&auto_provider.seen_requests);
+    assert!(!seen_auto_reqs.is_empty());
+    for req in seen_auto_reqs.iter() {
+        assert_eq!(req.reasoning, expected_reasoning);
+        assert_eq!(req.cache_policy, expected_cache_policy);
+    }
+
     let compact_reqs = lock_unpoisoned(&auto_ctx.compact_requests);
     assert_eq!(compact_reqs.len(), 1);
     assert_eq!(compact_reqs[0].trigger_kind, CompactionTriggerKind::Auto);
+    assert_eq!(compact_reqs[0].reasoning, expected_reasoning);
+    assert_eq!(compact_reqs[0].cache_policy, expected_cache_policy);
     assert_eq!(
         compact_reqs[0].active_skill_ids,
         vec!["alpha".to_owned(), "beta".to_owned()]
@@ -2046,14 +2078,16 @@ fn in_turn_load_skill_syncs_active_skills_across_auto_and_overflow_compactions()
         recommend_auto_on_prepare_call: usize::MAX,
         prepare_calls: AtomicUsize::new(0),
     });
-    let overflow_provider = Arc::new(ScriptedSkillModel(Mutex::new(VecDeque::from([
+    let overflow_provider = Arc::new(ScriptedSkillModel::new(VecDeque::from([
         Ok(tool_call_event("tu-beta-2", "beta")),
         Ok(tool_call_event("tu-alpha-touch", "alpha")),
         Err(overflow_err()),
-    ]))));
+    ])));
     let mut overflow_req = TurnRequest::new("s-ovf-skill", "m", vec![user_msg("go")]);
     overflow_req.initial_active_skill_ids = vec!["alpha".into()];
     overflow_req.authorized_skill_contents = authorized.clone();
+    overflow_req.reasoning = expected_reasoning.clone();
+    overflow_req.cache_policy = PromptCachePolicy::Disabled;
     let overflow_runtime = AgentRuntime::new(overflow_provider)
         .with_storage(MemoryTestStorage::with_messages(Vec::new()))
         .with_context(Arc::clone(&overflow_ctx) as Arc<dyn Context>)
@@ -2067,6 +2101,8 @@ fn in_turn_load_skill_syncs_active_skills_across_auto_and_overflow_compactions()
         ovf_compacts[0].trigger_kind,
         CompactionTriggerKind::OverflowRecovery
     );
+    assert_eq!(ovf_compacts[0].reasoning, expected_reasoning);
+    assert_eq!(ovf_compacts[0].cache_policy, PromptCachePolicy::Disabled);
     assert_eq!(
         ovf_compacts[0].active_skill_ids,
         vec!["beta".to_owned(), "alpha".to_owned()]

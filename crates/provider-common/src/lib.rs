@@ -26,9 +26,10 @@ pub use crate::client::{
     prepare_authenticated_headers,
 };
 pub use crate::encode::{
-    encode_image_url, normalize_tool_use_input_value, render_tool_result_text,
-    serialize_tool_use_arguments, unhydrated_image_ref_error, unhydrated_tool_image_ref_error,
-    validate_request_basics,
+    OpenAiCacheRetentionDirective, OpenAiWirePromptCacheOptions, encode_image_url,
+    normalize_tool_use_input_value, openai_retention_wire_fields, render_tool_result_text,
+    resolve_openai_cache_retention, serialize_tool_use_arguments, unhydrated_image_ref_error,
+    unhydrated_tool_image_ref_error, validate_request_basics,
 };
 pub use crate::error::{
     CONTEXT_LENGTH_EXCEEDED_CODE, HttpErrorDetail, HttpErrorEnvelope,

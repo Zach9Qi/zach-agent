@@ -169,6 +169,7 @@ impl AgentRuntime {
             temperature: request.temperature,
             stop_sequences: request.stop_sequences.clone(),
             reasoning: request.reasoning.clone(),
+            cache_policy: request.cache_policy,
         };
 
         for hook in &self.hooks {

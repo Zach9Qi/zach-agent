@@ -8,7 +8,6 @@ import type {
 const SEGMENT_TITLES: Record<PromptSegmentKind, string> = {
   static: "L0 静态段",
   session: "L1+L2 会话段",
-  dynamic: "L3 动态尾段",
 };
 
 const LAYER_LABELS: Record<PromptLayer, string> = {
@@ -18,7 +17,6 @@ const LAYER_LABELS: Record<PromptLayer, string> = {
   global_rules_l1: "L1 全局规则",
   workspace_rules_l2: "L2 工作区规则",
   skill_index_l1: "L1 技能索引",
-  dynamic_l3: "L3 动态尾注",
 };
 
 const SCOPE_LABELS: Record<PromptAssetScope, string> = {
@@ -64,7 +62,7 @@ const BREAKDOWN_ORDER: ReadonlyArray<{
   { key: "globalRulesTokens", label: "L1 全局规则" },
   { key: "workspaceRulesTokens", label: "L2 工作区规则" },
   { key: "skillIndexTokens", label: "L1 技能索引" },
-  { key: "dynamicTailTokens", label: "L3 动态尾注", alwaysShow: true },
+  { key: "workspaceContextTokens", label: "L2 工作区上下文" },
 ];
 
 export function buildPromptBreakdownItems(

@@ -64,13 +64,8 @@ function makePreviewDto(override?: Partial<EffectivePromptPreviewDto>): Effectiv
         estimatedTokens: 640,
         blockCount: 2,
       },
-      {
-        kind: "dynamic",
-        text: "",
-        estimatedTokens: 45,
-        blockCount: 1,
-      },
     ],
+    turnContextPreview: "<runtime_context>\nDate: 2026-12-14\nApproval Mode: auto_edit\n</runtime_context>",
     breakdown: {
       l0CoreTokens: 950,
       presetTokens: 420,
@@ -78,7 +73,7 @@ function makePreviewDto(override?: Partial<EffectivePromptPreviewDto>): Effectiv
       globalRulesTokens: 100,
       workspaceRulesTokens: 120,
       skillIndexTokens: 0,
-      dynamicTailTokens: 45,
+      workspaceContextTokens: 45,
       totalTokens: 1_715,
     },
     sources: [

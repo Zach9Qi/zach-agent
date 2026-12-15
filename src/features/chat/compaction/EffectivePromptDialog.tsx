@@ -94,7 +94,7 @@ interface PreviewLoadOutcome {
 /**
  * 生效系统提示词与编译诊断只读检视对话框（ADR-0032 第 5 节）：
  * 仅在打开时按需调用 `getEffectivePromptPreview`，依次展示概览与按层估算分布、
- * 来源文件清单、三段只读正文折叠视图与结构化诊断告警。
+ * 来源文件清单、两段只读正文折叠视图与结构化诊断告警。
  */
 export function EffectivePromptDialog({
   open,
@@ -109,7 +109,6 @@ export function EffectivePromptDialog({
   const [expandedSegments, setExpandedSegments] = useState<Record<PromptSegmentKind, boolean>>({
     static: true,
     session: false,
-    dynamic: false,
   });
 
   const targetSessionId = previewTarget?.sessionId ?? null;

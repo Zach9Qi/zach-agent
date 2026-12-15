@@ -93,6 +93,7 @@ impl ChatRuntime {
                 skill_bundle,
                 initial_active_skill_ids,
                 authorized_skill_contents,
+                turn_runtime_context_delta,
             },
             initial_last_usage,
         ) = self
@@ -158,6 +159,7 @@ impl ChatRuntime {
                 &session_id,
                 &input.content,
                 prep.new_attachments,
+                turn_runtime_context_delta.clone(),
             )
             .await?;
 
@@ -175,6 +177,7 @@ impl ChatRuntime {
             Some(compiled.system),
             initial_last_usage,
             input.content,
+            turn_runtime_context_delta,
             pre_persisted_user_seq,
             initial_active_skill_ids,
             authorized_skill_contents,
@@ -332,12 +335,14 @@ impl ChatRuntime {
         session_id: &str,
         content: &str,
         new_attachments: Vec<UserAttachmentInput>,
+        turn_runtime_context: Option<String>,
     ) -> Result<(Vec<SessionAttachmentDto>, Option<u64>), IpcError> {
         match persist_turn_attachments_if_needed(
             self.sessions.storage().as_ref(),
             session_id,
             content,
             new_attachments,
+            turn_runtime_context,
         )
         .await
         {
@@ -366,6 +371,7 @@ async fn persist_turn_attachments_if_needed(
     session_id: &str,
     content: &str,
     new_attachments: Vec<UserAttachmentInput>,
+    turn_runtime_context: Option<String>,
 ) -> Result<(Vec<SessionAttachmentDto>, Option<u64>), IpcError> {
     if new_attachments.is_empty() {
         return Ok((Vec::new(), None));
@@ -376,7 +382,9 @@ async fn persist_turn_attachments_if_needed(
             session_id,
             new_attachments,
             now_unix_ms(),
-            Box::new(move |new_recs| build_user_attachment_message(msg_content, new_recs)),
+            Box::new(move |new_recs| {
+                build_user_attachment_message(msg_content, new_recs, turn_runtime_context)
+            }),
         )
         .await
         .map_err(|err| to_ipc_error(&err))?;

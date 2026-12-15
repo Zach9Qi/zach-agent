@@ -195,9 +195,9 @@ export function handleGetEffectivePromptPreview(
     segments: [
       { kind: "static", text: "核心行为与安全底线", estimatedTokens: 64, blockCount: 1 },
       { kind: "session", text: preset ? `## Preset: ${preset.name} (${preset.id})` : "", estimatedTokens: preset ? 24 : 0, blockCount: preset ? 1 : 0 },
-      { kind: "dynamic", text: `日期：2026-12-14`, estimatedTokens: 16, blockCount: 1 },
     ],
-    breakdown: { l0CoreTokens: 64, presetTokens: preset ? 24 : 0, profileTokens: 0, globalRulesTokens: 0, workspaceRulesTokens: 0, skillIndexTokens: 0, dynamicTailTokens: 16, totalTokens: preset ? 104 : 80 },
+    turnContextPreview: `<runtime_context>\nDate: 2026-12-14\nApproval Mode: ${approvalMode}\n</runtime_context>`,
+    breakdown: { l0CoreTokens: 64, presetTokens: preset ? 24 : 0, profileTokens: 0, globalRulesTokens: 0, workspaceRulesTokens: 0, skillIndexTokens: 0, workspaceContextTokens: workspaceRoot ? 16 : 0, totalTokens: 64 + (preset ? 24 : 0) + (workspaceRoot ? 16 : 0) },
     sources: [],
     diagnostics: [],
   });
@@ -284,7 +284,7 @@ export function handleUpdatePromptSettings(ctx: MockRuntimeContext, input?: Upda
   if (!input) return Promise.reject(invalidInput("设置参数不能为空"));
   const defaultPresetId = input.defaultPresetId?.trim() || undefined;
   if (defaultPresetId && !ctx.promptAssets.presets.some((p) => p.id === defaultPresetId && p.enabled)) return Promise.reject(invalidInput(`默认角色预设 \`${defaultPresetId}\` 不存在或未启用`));
-  ctx.promptAssets.settings = { ...(defaultPresetId !== undefined ? { defaultPresetId } : {}), externalInstructionsEnabled: input.externalInstructionsEnabled };
+  ctx.promptAssets.settings = { ...(defaultPresetId !== undefined ? { defaultPresetId } : {}), externalInstructionsEnabled: input.externalInstructionsEnabled, extendedPromptCacheTtl: input.extendedPromptCacheTtl };
   syncPresetsFromAssets(ctx);
   return Promise.resolve(cloneDto(ctx.promptAssets.settings));
 }

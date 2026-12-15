@@ -170,6 +170,7 @@ fn decodes_real_shape_fixture_byte_by_byte_with_crlf_and_roundtrips_followup_req
         temperature: None,
         stop_sequences: vec![],
         reasoning: None,
+        cache_policy: agent_core::PromptCachePolicy::default(),
     };
 
     let encoded = encode_request(&followup).expect("往返重编码失败");
@@ -729,4 +730,27 @@ fn classifies_compatible_gateway_sse_transient_errors_and_http_statuses() {
             ..
         } if c == "invalid_api_key"
     ));
+}
+
+#[test]
+fn falls_back_to_nested_cache_creation_ttl_breakdown_when_flat_field_absent() {
+    let sse = concat!(
+        "event: message_start\n",
+        "data: {\"type\":\"message_start\",\"message\":{\"id\":\"m1\",\"model\":\"claude-sonnet-4-6\",\"usage\":{\"input_tokens\":100,\"cache_read_input_tokens\":400,\"cache_creation\":{\"ephemeral_5m_input_tokens\":50,\"ephemeral_1h_input_tokens\":250}}}}\n\n",
+        "event: message_delta\n",
+        "data: {\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"end_turn\"},\"usage\":{\"output_tokens\":20}}\n\n",
+        "event: message_stop\n",
+        "data: {\"type\":\"message_stop\"}\n\n"
+    );
+    let events = decode_in_chunks(sse.as_bytes(), 19);
+    let start_usage = events
+        .into_iter()
+        .find_map(|item| match item.ok()? {
+            ModelStreamEvent::MessageStart { usage, .. } => usage,
+            _ => None,
+        })
+        .expect("应解析出 message_start 用量");
+    assert_eq!(start_usage.cache_creation_tokens, Some(300));
+    assert_eq!(start_usage.cache_read_tokens, Some(400));
+    assert_eq!(start_usage.input_tokens, Some(800));
 }

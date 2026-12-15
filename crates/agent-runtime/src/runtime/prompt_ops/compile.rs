@@ -12,6 +12,7 @@ use approval_policy::{ApprovalPolicyEngine, NoopTrustLookup, TrustLookup};
 use prompt_kit::{
     CompilePromptInput, CompiledPrompt, EffectivePromptBreakdown, LoadedPromptSource,
     PromptCompiler, PromptLayer, SkillCompileOptions, SkillRuntimeBundle,
+    render_turn_runtime_context_full,
 };
 use terminal_pty::ResolvedShell;
 
@@ -53,6 +54,11 @@ pub(in crate::runtime) struct SessionPromptToolSnapshot {
     pub(in crate::runtime) external_instructions_enabled: bool,
     pub(in crate::runtime) canonical_workspace: Option<String>,
     pub(in crate::runtime) tools: Vec<ToolDefinition>,
+}
+
+/// 返回宿主机当前本地时区日期（`YYYY-MM-DD`），避免回退 UTC 导致东八区白昼跨日击穿缓存（ADR-0033 第 1 节）。
+pub(in crate::runtime) fn current_local_date() -> String {
+    chrono::Local::now().format("%Y-%m-%d").to_string()
 }
 
 /// 按预设 `allowed_tools` 对当前已装配工具集做严格交集收窄（保留随技能快照装配的受控技能工具）。
@@ -112,7 +118,7 @@ impl ChatRuntime {
                 workspace_trusted,
                 external_instructions_enabled,
                 approval_mode,
-                local_date: None,
+                local_date: Some(current_local_date()),
             },
             &SkillCompileOptions {
                 available_tools,
@@ -259,7 +265,6 @@ fn prompt_layer_to_dto(layer: PromptLayer) -> PromptLayerDto {
         PromptLayer::GlobalRulesL1 => PromptLayerDto::GlobalRulesL1,
         PromptLayer::WorkspaceRulesL2 => PromptLayerDto::WorkspaceRulesL2,
         PromptLayer::SkillIndexL1 => PromptLayerDto::SkillIndexL1,
-        PromptLayer::DynamicL3 => PromptLayerDto::DynamicL3,
     }
 }
 
@@ -282,7 +287,7 @@ fn breakdown_to_dto(breakdown: EffectivePromptBreakdown) -> SystemPromptBreakdow
         global_rules_tokens: breakdown.global_rules_tokens,
         workspace_rules_tokens: breakdown.workspace_rules_tokens,
         skill_index_tokens: breakdown.skill_index_tokens,
-        dynamic_tail_tokens: breakdown.dynamic_tail_tokens,
+        workspace_context_tokens: breakdown.workspace_context_tokens,
         total_tokens: breakdown.total_tokens(),
     }
 }
@@ -330,12 +335,8 @@ pub(super) fn build_effective_prompt_preview_dto(
             compiled.system.session_text(),
             &compiled.system.session_blocks,
         ),
-        build_segment_preview(
-            PromptSegmentKindDto::Dynamic,
-            compiled.system.dynamic_text(),
-            &compiled.system.dynamic_tail,
-        ),
     ];
+    let turn_context_preview = render_turn_runtime_context_full(&compiled.turn_context);
     let effective_tools = snapshot.tools.into_iter().map(|def| def.name).collect();
     let skill_index = compiled
         .skills
@@ -357,6 +358,7 @@ pub(super) fn build_effective_prompt_preview_dto(
         skill_index,
         context_fingerprint,
         segments,
+        turn_context_preview,
         breakdown: breakdown_to_dto(compiled.breakdown),
         sources: compiled.sources.into_iter().map(source_to_dto).collect(),
         diagnostics: compiled

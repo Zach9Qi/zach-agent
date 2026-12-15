@@ -1,8 +1,8 @@
-//! 三段式确定性提示词编译器（`L0 -> L1 -> L2 -> L3`）。
+//! 双段不可变系统提示词编译器与轮次运行时上下文分离器（`L0 -> L1/L2` + `TurnRuntimeContext`，ADR-0033）。
 
 use std::path::Path;
 
-use agent_core::{ApprovalMode, SystemPrompt, estimate_text_tokens};
+use agent_core::{SystemPrompt, estimate_text_tokens};
 
 use crate::budget::{BudgetedRule, apply_profile_budget, apply_rule_layer_budget};
 use crate::builtin::BUILTIN_CORE_KERNEL;
@@ -18,21 +18,21 @@ use crate::types::{
     AssetSource, CompiledPrompt, EffectivePromptBreakdown, GLOBAL_RULES_BUDGET_BYTES,
     LoadedPromptSource, PresetSpec, PromptDiagnostic, PromptDiagnosticKind, PromptLayer,
     RuleDocument, SINGLE_RULE_BUDGET_BYTES, SkillCompileOptions, SkillMissingToolsInfo, SkillSpec,
-    WORKSPACE_RULES_BUDGET_BYTES,
+    TurnRuntimeContext, WORKSPACE_RULES_BUDGET_BYTES,
 };
 
-/// 三段式系统提示词与前缀缓存键编译器。
+/// 双段不可变系统提示词与前缀缓存键编译器。
 #[derive(Debug, Clone, Copy, Default)]
 pub struct PromptCompiler;
 
 impl PromptCompiler {
-    /// 同步执行 L0/L1/L2/L3 四层发现、预算裁决与三段 `SystemPrompt` 装配（兼容 P1 无技能上下文调用）。
+    /// 同步执行 L0/L1/L2 发现、预算裁决与双段 `SystemPrompt` + `TurnRuntimeContext` 装配。
     #[must_use]
     pub fn compile(input: &CompilePromptInput) -> CompiledPrompt {
         Self::compile_internal(input, None)
     }
 
-    /// 同步执行包含 Skill 发现、`requiredTools` / `allowedSkills` 过滤、L1 索引与 L3 显式点名提示的完整编译。
+    /// 同步执行包含 Skill 发现、`requiredTools` / `allowedSkills` 过滤、L1 索引与显式点名轮次上下文的完整编译。
     #[must_use]
     pub fn compile_with_skills(
         input: &CompilePromptInput,
@@ -146,16 +146,21 @@ impl PromptCompiler {
 
         let (normalized_workspace_root, workspace_cache_key) =
             normalize_workspace_identity(input.workspace_root.as_deref(), input.workspace_trusted);
-        let local_date = resolve_safe_date(input.local_date.as_deref());
-        let authorized_explicit = collect_authorized_explicit_skills(skill_opts, &skills);
-        let dynamic_block = build_dynamic_tail_block(
-            &local_date,
-            input.approval_mode,
+        if let Some(workspace_block) = build_workspace_context_block(
             normalized_workspace_root.as_deref(),
             input.workspace_trusted,
-            &authorized_explicit,
-        );
-        breakdown.dynamic_tail_tokens = estimate_text_tokens(&dynamic_block);
+        ) {
+            breakdown.workspace_context_tokens = estimate_text_tokens(&workspace_block);
+            session_blocks.push(workspace_block);
+        }
+
+        let local_date = resolve_safe_date(input.local_date.as_deref());
+        let authorized_explicit = collect_authorized_explicit_skills(skill_opts, &skills);
+        let turn_context = TurnRuntimeContext {
+            local_date: local_date.clone(),
+            approval_mode: input.approval_mode,
+            explicit_skills: authorized_explicit,
+        };
 
         let cache_key = build_prompt_cache_key(
             effective_preset.as_ref().map(|p| p.id.as_str()),
@@ -164,7 +169,6 @@ impl PromptCompiler {
         let system = SystemPrompt {
             static_blocks,
             session_blocks,
-            dynamic_tail: vec![dynamic_block],
             cache_key: Some(cache_key.as_str().to_owned()),
         };
 
@@ -175,6 +179,7 @@ impl PromptCompiler {
             effective_preset,
             normalized_workspace_root,
             local_date,
+            turn_context,
             sources,
             breakdown,
             diagnostics,
@@ -365,28 +370,20 @@ fn collect_authorized_explicit_skills(
     out
 }
 
-fn build_dynamic_tail_block(
-    local_date: &str,
-    approval_mode: ApprovalMode,
+fn build_workspace_context_block(
     normalized_workspace_root: Option<&str>,
     workspace_trusted: bool,
-    explicit_skills: &[String],
-) -> String {
-    let workspace_line = match normalized_workspace_root {
-        Some(root) if workspace_trusted => format!("{root} (trusted)"),
-        Some(root) => format!("{root} (untrusted)"),
-        None => "none".to_owned(),
+) -> Option<String> {
+    let root = normalized_workspace_root?;
+    let trust = if workspace_trusted {
+        "trusted"
+    } else {
+        "untrusted"
     };
-    let mut tail = format!(
-        "<runtime_context>\nDate: {local_date}\nApproval Mode: {}\nWorkspace: {workspace_line}",
-        approval_mode.as_str()
-    );
-    if !explicit_skills.is_empty() {
-        tail.push_str("\nExplicit Skills Requested: ");
-        tail.push_str(&explicit_skills.join(", "));
-    }
-    tail.push_str("\n</runtime_context>");
-    tail
+    Some(format!(
+        "<workspace_context>\nWorkspace: {} ({trust})\n</workspace_context>",
+        escape_xml_text(root)
+    ))
 }
 
 /// 转义 XML 属性值中的特殊字符，防止外部路径或元数据破坏容器标签边界。

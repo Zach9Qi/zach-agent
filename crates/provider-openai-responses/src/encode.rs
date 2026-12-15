@@ -5,7 +5,8 @@ use agent_core::{
     Role, SystemPrompt, ToolResultContent,
 };
 use provider_common::{
-    encode_image_url, render_tool_result_text, serialize_tool_use_arguments,
+    OpenAiWirePromptCacheOptions, encode_image_url, openai_retention_wire_fields,
+    render_tool_result_text, resolve_openai_cache_retention, serialize_tool_use_arguments,
     unhydrated_image_ref_error, unhydrated_tool_image_ref_error, validate_request_basics,
 };
 use serde::Serialize;
@@ -24,6 +25,10 @@ struct WireRequest<'a> {
     instructions: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     prompt_cache_key: Option<&'a str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    prompt_cache_retention: Option<&'static str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    prompt_cache_options: Option<OpenAiWirePromptCacheOptions>,
     input: Vec<WireInputItem>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     tools: Vec<WireTool<'a>>,
@@ -105,7 +110,7 @@ fn encode_user_message(msg: &Message) -> Result<Option<WireInputItem>, CoreError
     let mut parts = Vec::with_capacity(msg.content.len());
     for block in &msg.content {
         match block {
-            ContentBlock::Text { text } => {
+            ContentBlock::Text { text } | ContentBlock::RuntimeContext { text } => {
                 if !text.is_empty() {
                     parts.push(WireMessageContent::InputText { text: text.clone() });
                 }
@@ -215,8 +220,10 @@ fn encode_assistant_items(
             ContentBlock::ImageRef { sha256, .. } => {
                 return Err(unhydrated_image_ref_error(sha256));
             }
-            // 助手消息中不应携带 Image 或 ToolResult，静默过滤。
-            ContentBlock::Image { .. } | ContentBlock::ToolResult { .. } => {}
+            // 助手消息中不应携带 Image、ToolResult 或 RuntimeContext，静默过滤。
+            ContentBlock::Image { .. }
+            | ContentBlock::ToolResult { .. }
+            | ContentBlock::RuntimeContext { .. } => {}
         }
     }
     Ok(())
@@ -359,9 +366,16 @@ pub(crate) fn encode_request(
         .map(SystemPrompt::flatten_text)
         .filter(|s| !s.is_empty());
     let prompt_cache_key = request
-        .system
-        .as_ref()
+        .cache_policy
+        .enabled_ttl()
+        .and(request.system.as_ref())
         .and_then(SystemPrompt::normalized_cache_key);
+    let (prompt_cache_retention, prompt_cache_options) =
+        openai_retention_wire_fields(resolve_openai_cache_retention(
+            &request.model,
+            request.cache_policy,
+            config.supports_prompt_cache_retention,
+        ));
 
     let (reasoning, include) = match request.reasoning.as_ref().map(|r| r.effort) {
         Some(effort) => (
@@ -381,6 +395,8 @@ pub(crate) fn encode_request(
         previous_response_id,
         instructions,
         prompt_cache_key,
+        prompt_cache_retention,
+        prompt_cache_options,
         input,
         tools,
         max_output_tokens: request.max_tokens,

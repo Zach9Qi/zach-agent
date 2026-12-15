@@ -231,19 +231,26 @@ impl ProviderStoreConfig {
     }
 }
 
+/// 判断 `baseUrl` 的主机名小写是否全等 OpenAI 官方主机 `api.openai.com`。
+#[must_use]
+pub fn is_openai_official_host(base_url: &str) -> bool {
+    let Ok(parsed) = url::Url::parse(base_url.trim()) else {
+        return false;
+    };
+    parsed
+        .host_str()
+        .is_some_and(|host| host.eq_ignore_ascii_case(OPENAI_OFFICIAL_HOST))
+}
+
 /// 按自定义 OpenAI Chat 的 `baseUrl` 主机名推断系统提示词角色（ADR-0021 第 3 节）。
 ///
 /// 仅当解析出的主机名小写全等 `api.openai.com` 时返回 `OpenAiChatSystemRole::Developer`，其余一律返回 `OpenAiChatSystemRole::System`。
 #[must_use]
 pub fn infer_openai_chat_system_role(base_url: &str) -> OpenAiChatSystemRole {
-    let Ok(parsed) = url::Url::parse(base_url.trim()) else {
-        return OpenAiChatSystemRole::System;
-    };
-    match parsed.host_str() {
-        Some(host) if host.eq_ignore_ascii_case(OPENAI_OFFICIAL_HOST) => {
-            OpenAiChatSystemRole::Developer
-        }
-        _ => OpenAiChatSystemRole::System,
+    if is_openai_official_host(base_url) {
+        OpenAiChatSystemRole::Developer
+    } else {
+        OpenAiChatSystemRole::System
     }
 }
 

@@ -199,7 +199,7 @@ fn estimate_block_module_tokens(
     img_ctx: Option<ImageTokenContext<'_>>,
 ) -> (u64, u64, u64) {
     match block {
-        ContentBlock::Text { text } => (
+        ContentBlock::Text { text } | ContentBlock::RuntimeContext { text } => (
             BLOCK_OVERHEAD_TOKENS.saturating_add(estimate_text_tokens(text)),
             0,
             0,

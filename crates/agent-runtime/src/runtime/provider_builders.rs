@@ -51,6 +51,7 @@ pub fn to_openai_chat_config(
         credential_key,
         system_role: system_role_from_config(resolved.system_role),
         include_usage: resolved.include_usage,
+        supports_prompt_cache_params: resolved.supports_openai_cache_params,
         ..OpenAiChatConfig::default()
     };
     if let Some(id) = provider_id {
@@ -74,6 +75,7 @@ pub fn to_openai_responses_config(
         credential_key,
         store: None,
         previous_response_id: None,
+        supports_prompt_cache_retention: resolved.supports_openai_cache_params,
         ..OpenAiResponsesConfig::default()
     };
     if let Some(id) = provider_id {
@@ -115,6 +117,7 @@ mod tests {
         assert_eq!(ds_cfg.api_path_prefix, "");
         assert_eq!(ds_cfg.system_role, SystemRole::System);
         assert!(ds_cfg.include_usage);
+        assert!(!ds_cfg.supports_prompt_cache_params);
         assert_eq!(ds_cfg.max_tokens_param, MaxTokensParam::default());
         assert!(
             to_anthropic_config(&ds_resolved, Some(&deepseek.id), deepseek.credential_key())
@@ -165,6 +168,7 @@ mod tests {
         assert_eq!(oa_cfg.provider_id, "oa-1");
         assert_eq!(oa_cfg.base_url, "https://api.openai.com");
         assert_eq!(oa_cfg.store, None);
+        assert!(oa_cfg.supports_prompt_cache_retention);
 
         let custom_openai = ProviderProfileConfig {
             id: "custom-oa".into(),
@@ -189,6 +193,7 @@ mod tests {
         .unwrap();
         assert_eq!(custom_oa_cfg.api_path_prefix, "/v1");
         assert_eq!(custom_oa_cfg.system_role, SystemRole::Developer);
+        assert!(custom_oa_cfg.supports_prompt_cache_params);
         assert!(!custom_oa_cfg.include_usage);
 
         let custom_ant_default = ProviderProfileConfig {

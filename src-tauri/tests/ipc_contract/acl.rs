@@ -199,7 +199,7 @@ get_prompt_assets_snapshot|{}
 save_prompt_asset|{"kind":"rule","id":"acl-r1","title":"R1","description":"","enabled":true,"body":"b"}
 delete_prompt_asset|{"kind":"rule","id":"acl-r1"}
 import_skill_directory|{"sourceDir":"/nonexistent/skill"}
-update_prompt_settings|{"defaultPresetId":null,"externalInstructionsEnabled":true}
+update_prompt_settings|{"defaultPresetId":null,"externalInstructionsEnabled":true,"extendedPromptCacheTtl":false}
 open_prompt_assets_dir|{"kind":"rules"}
 send_message|@{"input":{"sessionId":null,"content":"hi"},"onEvent":"__CHANNEL__:1"}
 cancel_run|{"sessionId":"s1"}
@@ -565,7 +565,7 @@ fn acl_allows_chat_session_approval_rewind_and_window_commands_from_main_local_o
         let presets_val: Value = invoke_local_ok(&main_window, "list_presets", json!({}));
         assert!(presets_val["presets"].as_array().is_some_and(|a| !a.is_empty()));
         let preview_val: Value = invoke_ok_input(&main_window, "get_effective_prompt_preview", json!({}));
-        assert!(preview_val["segments"].as_array().is_some_and(|a| a.len() == 3));
+        assert!(preview_val["segments"].as_array().is_some_and(|a| a.len() == 2) && preview_val["turnContextPreview"].as_str().is_some_and(|s| s.contains("<runtime_context>")));
         assert_invalid_input(&main_window, "set_session_preset", json!({ "sessionId": "non-existent-acl-session", "presetId": null }));
         assert_acl_allows_prompt_management_commands(&main_window);
 
@@ -626,14 +626,15 @@ fn assert_acl_allows_prompt_management_commands(main_window: &MockWin) {
     assert_invalid_input(
         main_window,
         "update_prompt_settings",
-        json!({ "defaultPresetId": "missing", "externalInstructionsEnabled": true }),
+        json!({ "defaultPresetId": "missing", "externalInstructionsEnabled": true, "extendedPromptCacheTtl": false }),
     );
     let updated: Value = invoke_ok_input(
         main_window,
         "update_prompt_settings",
-        json!({ "defaultPresetId": "code-assistant", "externalInstructionsEnabled": false }),
+        json!({ "defaultPresetId": "code-assistant", "externalInstructionsEnabled": false, "extendedPromptCacheTtl": true }),
     );
     assert_eq!(updated["defaultPresetId"], "code-assistant");
+    assert_eq!(updated["extendedPromptCacheTtl"], true);
 
     // 闭集枚举拒绝任意路径与未知字段，且错误来自反序列化而非 ACL（不弹窗）。
     for bad in [

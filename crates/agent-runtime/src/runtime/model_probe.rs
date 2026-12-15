@@ -10,8 +10,8 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use agent_core::{
-    CancelSource, ContentBlock, CredentialStore, Message, ModelRequest, ModelStreamEvent, Role,
-    SecretString, duration_to_ms,
+    CancelSource, ContentBlock, CredentialStore, Message, ModelRequest, ModelStreamEvent,
+    PromptCachePolicy, Role, SecretString, duration_to_ms,
 };
 
 use crate::dto::{
@@ -218,5 +218,6 @@ fn build_probe_request(protocol: ProtocolKindDto, model: &str) -> ModelRequest {
         temperature: None,
         stop_sequences: Vec::new(),
         reasoning: None,
+        cache_policy: PromptCachePolicy::Disabled,
     }
 }

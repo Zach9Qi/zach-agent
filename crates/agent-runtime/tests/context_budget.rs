@@ -772,6 +772,7 @@ async fn pruned_parallel_tool_history_encodes_cleanly_across_all_three_providers
         temperature: None,
         stop_sequences: Vec::new(),
         reasoning: None,
+        cache_policy: agent_core::PromptCachePolicy::default(),
     };
 
     let cancel = CancelSource::new();

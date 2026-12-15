@@ -809,13 +809,12 @@ fn dimension_and_protocol_aware_image_token_estimation_matches_provider_formulas
 }
 
 #[test]
-fn three_segment_system_prompt_estimation_ignores_cache_key_and_blank_blocks() {
+fn two_segment_system_prompt_estimation_ignores_cache_key_and_blank_blocks() {
     assert_eq!(estimate_system_tokens(None), 0);
     assert_eq!(estimate_system_tokens(Some(&SystemPrompt::default())), 0);
     let blank_with_key = SystemPrompt {
         static_blocks: vec!["".into(), "   \t ".into()],
         session_blocks: vec!["\n".into()],
-        dynamic_tail: vec!["  ".into()],
         cache_key: Some("very-long-cache-key-must-not-count".repeat(50)),
     };
     assert_eq!(estimate_system_tokens(Some(&blank_with_key)), 0);
@@ -823,7 +822,6 @@ fn three_segment_system_prompt_estimation_ignores_cache_key_and_blank_blocks() {
     let segmented = SystemPrompt {
         static_blocks: vec!["L0 kernel".into(), " ".into()],
         session_blocks: vec!["L1 预设".into(), "".into(), "L2 规则".into()],
-        dynamic_tail: vec!["2026-12-14".into()],
         cache_key: None,
     };
     let with_huge_key = SystemPrompt {

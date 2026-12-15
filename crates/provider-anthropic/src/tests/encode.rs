@@ -83,6 +83,7 @@ fn multi_step_request(system: Option<&str>, tools: Vec<ToolDefinition>) -> Model
         temperature: None,
         stop_sequences: vec![],
         reasoning: None,
+        cache_policy: agent_core::PromptCachePolicy::default(),
     }
 }
 
@@ -270,6 +271,7 @@ fn encodes_full_request_filters_foreign_thinking_and_merges_adjacent_users() {
         reasoning: Some(ReasoningConfig {
             effort: ReasoningEffort::High,
         }),
+        cache_policy: agent_core::PromptCachePolicy::default(),
     };
 
     let body = encode_request(&request).expect("编码合法请求应成功");
@@ -399,6 +401,7 @@ fn omits_empty_optional_fields_and_rejects_all_empty_messages() {
         temperature: None,
         stop_sequences: vec![],
         reasoning: None,
+        cache_policy: agent_core::PromptCachePolicy::default(),
     };
     let encoded = encode_request(&minimal).expect("最小请求应编码成功");
     let obj = encoded.as_object().expect("请求体必须为 JSON 对象");
@@ -427,6 +430,7 @@ fn omits_empty_optional_fields_and_rejects_all_empty_messages() {
         temperature: None,
         stop_sequences: vec![],
         reasoning: None,
+        cache_policy: agent_core::PromptCachePolicy::default(),
     };
     assert!(encode_request(&empty_after_filter).is_err());
 }
@@ -482,6 +486,7 @@ fn handles_empty_tool_result_null_tool_input_and_user_tool_ordering() {
         temperature: None,
         stop_sequences: vec![],
         reasoning: None,
+        cache_policy: agent_core::PromptCachePolicy::default(),
     };
     let body = encode_request(&req).expect("编码应成功");
     assert_eq!(
@@ -515,6 +520,7 @@ fn validates_preconditions_and_drops_role_mismatched_or_empty_redacted_blocks() 
         temperature: None,
         stop_sequences: vec![],
         reasoning: None,
+        cache_policy: agent_core::PromptCachePolicy::default(),
     };
 
     // 1. 空白模型名
@@ -657,6 +663,7 @@ fn encodes_all_five_efforts_default_max_tokens_and_rejects_unsupported_or_temp_c
         temperature: None,
         stop_sequences: vec![],
         reasoning: None,
+        cache_policy: agent_core::PromptCachePolicy::default(),
     };
 
     // 1. reasoning = None：不发 thinking 与 output_config，默认 max_tokens = 32_000，且允许 temperature。
@@ -743,6 +750,7 @@ fn fails_closed_on_unhydrated_image_ref() {
             temperature: None,
             stop_sequences: vec![],
             reasoning: None,
+            cache_policy: agent_core::PromptCachePolicy::default(),
         };
         assert!(
             matches!(encode_request(&req), Err(CoreError::Internal { .. })),
@@ -776,6 +784,7 @@ fn fails_closed_on_unhydrated_tool_image_ref() {
         temperature: None,
         stop_sequences: vec![],
         reasoning: None,
+        cache_policy: agent_core::PromptCachePolicy::default(),
     };
     assert!(
         matches!(encode_request(&req), Err(CoreError::Internal { .. })),
@@ -784,23 +793,24 @@ fn fails_closed_on_unhydrated_tool_image_ref() {
 }
 
 #[test]
-fn encodes_three_segment_system_prompt_breakpoints_and_enforces_four_breakpoint_budget() {
+fn encodes_two_segment_system_prompt_cache_policies_ttl_and_runtime_context() {
     let make_req = |prompt: SystemPrompt, tools: Vec<ToolDefinition>| {
         let mut req = multi_step_request(None, tools);
         req.system = Some(prompt);
         req
     };
 
-    // 1. 三段均非空：输出 3 个 WireSystemBlock，仅前 2 块打 ephemeral，第 3 块省略 cache_control，
-    //    工具不重复打断点，顶层保留 ephemeral，总断点数 == 3 <= 3，且不发 prompt_cache_key。
+    // 1. 双段非空 + Default 5m：static 与 session 各自打 ephemeral，工具不重复打断点，总断点数 == 3 <= 4
     let full = SystemPrompt {
         static_blocks: vec!["L0-a".into(), "  ".into(), "L0-b".into()],
         session_blocks: vec!["L1-preset".into(), "L2-rules".into()],
-        dynamic_tail: vec!["date: 2026-12-14".into(), "mode: auto_edit".into()],
         cache_key: Some("sha256-ignored-on-anthropic".into()),
     };
-    let body = encode_request(&make_req(full, vec![tool("read_file"), tool("grep")]))
-        .expect("三段请求编码应成功");
+    let body = encode_request(&make_req(
+        full.clone(),
+        vec![tool("read_file"), tool("grep")],
+    ))
+    .expect("双段请求编码应成功");
     assert!(body.get("prompt_cache_key").is_none());
     assert_eq!(body["cache_control"], json!({ "type": "ephemeral" }));
     assert_eq!(
@@ -815,10 +825,6 @@ fn encodes_three_segment_system_prompt_breakpoints_and_enforces_four_breakpoint_
                 "type": "text",
                 "text": "L1-preset\n\nL2-rules",
                 "cache_control": { "type": "ephemeral" }
-            },
-            {
-                "type": "text",
-                "text": "date: 2026-12-14\n\nmode: auto_edit"
             }
         ])
     );
@@ -830,55 +836,60 @@ fn encodes_three_segment_system_prompt_breakpoints_and_enforces_four_breakpoint_
     }
     assert_eq!(count_cache_controls(&body), 3);
 
-    // 2. 仅 dynamic_tail 非空（无系统缓存断点）且存在工具：
-    //    system 输出 1 块且无 cache_control，回退在最后一个工具打 ephemeral，总断点数 == 2。
-    let dynamic_only = SystemPrompt {
-        static_blocks: vec!["   ".into()],
-        session_blocks: Vec::new(),
-        dynamic_tail: vec!["date: 2026-12-14".into()],
-        cache_key: None,
-    };
-    let body = encode_request(&make_req(
-        dynamic_only,
-        vec![tool("read_file"), tool("list_dir")],
-    ))
-    .expect("仅 dynamic_tail 编码应成功");
+    // 2. Extended 1h TTL：顶层与系统块统一使用 {"type":"ephemeral","ttl":"1h"}
+    let mut extended_req = make_req(full.clone(), vec![tool("read_file")]);
+    extended_req.cache_policy = agent_core::PromptCachePolicy::enabled_extended();
+    let ext_body = encode_request(&extended_req).expect("1h TTL 编码应成功");
     assert_eq!(
-        body["system"],
-        json!([{
-            "type": "text",
-            "text": "date: 2026-12-14"
-        }])
+        ext_body["cache_control"],
+        json!({ "type": "ephemeral", "ttl": "1h" })
     );
-    let tools = body["tools"].as_array().expect("tools 应为数组");
-    assert!(tools[0].get("cache_control").is_none());
-    assert_eq!(tools[1]["cache_control"], json!({ "type": "ephemeral" }));
-    assert_eq!(count_cache_controls(&body), 2);
+    assert_eq!(
+        ext_body["system"][0]["cache_control"],
+        json!({ "type": "ephemeral", "ttl": "1h" })
+    );
+    assert_eq!(
+        ext_body["system"][1]["cache_control"],
+        json!({ "type": "ephemeral", "ttl": "1h" })
+    );
+    assert_eq!(count_cache_controls(&ext_body), 3);
 
-    // 3. 仅 session_blocks + dynamic_tail：仅 session block 打断点，工具不打断点，总断点数 == 2。
-    let session_and_dynamic = SystemPrompt {
+    // 3. Disabled：彻底省略顶层、系统块与工具上的所有 cache_control（零 1.25x 写溢价）
+    let mut disabled_req = make_req(full, vec![tool("read_file")]);
+    disabled_req.cache_policy = agent_core::PromptCachePolicy::Disabled;
+    let dis_body = encode_request(&disabled_req).expect("禁用缓存编码应成功");
+    assert!(dis_body.get("cache_control").is_none());
+    assert_eq!(
+        dis_body["system"],
+        json!([
+            { "type": "text", "text": "L0-a\n\nL0-b" },
+            { "type": "text", "text": "L1-preset\n\nL2-rules" }
+        ])
+    );
+    assert!(dis_body["tools"][0].get("cache_control").is_none());
+    assert_eq!(count_cache_controls(&dis_body), 0);
+
+    // 4. 仅 session_blocks 非空：仅 session block 打断点，工具不打断点，总断点数 == 2
+    let session_only = SystemPrompt {
         static_blocks: Vec::new(),
         session_blocks: vec!["L1".into()],
-        dynamic_tail: vec!["L3".into()],
         cache_key: None,
     };
-    let body = encode_request(&make_req(session_and_dynamic, vec![tool("read_file")]))
-        .expect("session+dynamic 编码应成功");
+    let body = encode_request(&make_req(session_only, vec![tool("read_file")]))
+        .expect("仅 session 编码应成功");
     assert_eq!(
         body["system"],
         json!([
-            { "type": "text", "text": "L1", "cache_control": { "type": "ephemeral" } },
-            { "type": "text", "text": "L3" }
+            { "type": "text", "text": "L1", "cache_control": { "type": "ephemeral" } }
         ])
     );
     assert!(body["tools"][0].get("cache_control").is_none());
     assert_eq!(count_cache_controls(&body), 2);
 
-    // 4. 三段全空白（即使带 cache_key）：省略 system，工具末尾回退打断点，总断点数 == 2。
+    // 5. 两段全空白（即使带 cache_key）：省略 system，工具末尾回退打断点，总断点数 == 2
     let all_blank = SystemPrompt {
         static_blocks: vec!["".into(), " \t ".into()],
         session_blocks: vec!["\n".into()],
-        dynamic_tail: vec!["  ".into()],
         cache_key: Some("k".into()),
     };
     let body = encode_request(&make_req(all_blank, vec![tool("read_file")]))
@@ -889,4 +900,48 @@ fn encodes_three_segment_system_prompt_breakpoints_and_enforces_four_breakpoint_
         json!({ "type": "ephemeral" })
     );
     assert_eq!(count_cache_controls(&body), 2);
+
+    // 6. ContentBlock::RuntimeContext 仅在 Role::User 出站编码为文本块，Role::Assistant 静默丢弃
+    let rt_req = ModelRequest {
+        model: "claude-sonnet-4-6".into(),
+        system: None,
+        messages: vec![
+            Message {
+                role: Role::User,
+                content: vec![
+                    ContentBlock::Text { text: "hi".into() },
+                    ContentBlock::RuntimeContext {
+                        text: "<runtime_context>\nDate: 2026-12-15\n</runtime_context>".into(),
+                    },
+                ],
+            },
+            Message {
+                role: Role::Assistant,
+                content: vec![
+                    ContentBlock::Text { text: "ok".into() },
+                    ContentBlock::RuntimeContext {
+                        text: "must-drop-on-assistant".into(),
+                    },
+                ],
+            },
+        ],
+        tools: vec![],
+        max_tokens: Some(128),
+        temperature: None,
+        stop_sequences: vec![],
+        reasoning: None,
+        cache_policy: agent_core::PromptCachePolicy::default(),
+    };
+    let rt_body = encode_request(&rt_req).expect("RuntimeContext 编码应成功");
+    assert_eq!(
+        rt_body["messages"][0]["content"],
+        json!([
+            { "type": "text", "text": "hi" },
+            { "type": "text", "text": "<runtime_context>\nDate: 2026-12-15\n</runtime_context>" }
+        ])
+    );
+    assert_eq!(
+        rt_body["messages"][1]["content"],
+        json!([{ "type": "text", "text": "ok" }])
+    );
 }

@@ -8,7 +8,8 @@ use agent_core::DEFAULT_API_PATH_PREFIX;
 use runtime_dto::{AuthModeDto, IpcError, ProtocolKindDto, ProviderPresetDto, ProviderPresetIdDto};
 
 use crate::provider_config::{
-    CustomConnectionConfig, infer_openai_chat_system_role, validate_custom_connection,
+    CustomConnectionConfig, infer_openai_chat_system_role, is_openai_official_host,
+    validate_custom_connection,
 };
 
 /// OpenAI Chat Completions 顶层 `system` 提示词在 `messages[0]` 中使用的角色名（后端内部非 IPC 枚举）。
@@ -66,6 +67,7 @@ impl ProviderPresetSpec {
             system_role: self.system_role.unwrap_or(OpenAiChatSystemRole::System),
             include_usage: self.include_usage.unwrap_or(true),
             supports_model_listing: self.supports_model_listing,
+            supports_openai_cache_params: self.id == ProviderPresetIdDto::Openai,
         }
     }
 }
@@ -169,6 +171,8 @@ pub struct ResolvedConnection {
     pub system_role: OpenAiChatSystemRole,
     pub include_usage: bool,
     pub supports_model_listing: bool,
+    /// 连接端点是否支持 OpenAI 官方提示词缓存路由与保留参数（`prompt_cache_key` / `prompt_cache_retention` / `prompt_cache_options`）。
+    pub supports_openai_cache_params: bool,
 }
 
 impl ResolvedConnection {
@@ -226,6 +230,7 @@ pub fn resolve_connection_spec(
                 system_role,
                 include_usage: normalized.include_usage.unwrap_or(true),
                 supports_model_listing: true,
+                supports_openai_cache_params: is_openai_official_host(&normalized.base_url),
             };
             Ok((resolved, Some(normalized)))
         }
@@ -390,12 +395,14 @@ mod tests {
         assert_eq!(anthropic.api_path_prefix, "/v1");
         assert_eq!(anthropic.auth_mode, AuthModeDto::ApiKey);
         assert!(anthropic.supports_model_listing);
+        assert!(!anthropic.supports_openai_cache_params);
 
         let (openai, _) = resolve_connection_spec(ProviderPresetIdDto::Openai, None).unwrap();
         assert_eq!(openai.protocol, ProtocolKindDto::OpenAiResponses);
         assert_eq!(openai.base_url, "https://api.openai.com");
         assert_eq!(openai.api_path_prefix, "/v1");
         assert!(openai.supports_model_listing);
+        assert!(openai.supports_openai_cache_params);
 
         let (deepseek, _) = resolve_connection_spec(ProviderPresetIdDto::Deepseek, None).unwrap();
         assert_eq!(deepseek.protocol, ProtocolKindDto::OpenAiChatCompletions);
@@ -404,6 +411,7 @@ mod tests {
         assert_eq!(deepseek.system_role, OpenAiChatSystemRole::System);
         assert!(deepseek.include_usage);
         assert!(deepseek.supports_model_listing);
+        assert!(!deepseek.supports_openai_cache_params);
 
         let (openrouter, _) =
             resolve_connection_spec(ProviderPresetIdDto::Openrouter, None).unwrap();
@@ -436,6 +444,31 @@ mod tests {
         assert_eq!(dashscope.system_role, OpenAiChatSystemRole::System);
         assert!(dashscope.include_usage);
         assert!(!dashscope.supports_model_listing);
+        assert!(!dashscope.supports_openai_cache_params);
+
+        let (custom_openai_chat, _) = resolve_connection_spec(
+            ProviderPresetIdDto::Custom,
+            Some(&CustomConnectionConfig {
+                protocol: ProtocolKindDto::OpenAiChatCompletions,
+                base_url: "https://api.openai.com".into(),
+                auth_mode: None,
+                include_usage: None,
+            }),
+        )
+        .unwrap();
+        assert!(custom_openai_chat.supports_openai_cache_params);
+
+        let (custom_gateway, _) = resolve_connection_spec(
+            ProviderPresetIdDto::Custom,
+            Some(&CustomConnectionConfig {
+                protocol: ProtocolKindDto::OpenAiResponses,
+                base_url: "https://relay.example.com".into(),
+                auth_mode: None,
+                include_usage: None,
+            }),
+        )
+        .unwrap();
+        assert!(!custom_gateway.supports_openai_cache_params);
 
         assert!(find_provider_preset(ProviderPresetIdDto::Custom).is_none());
     }
