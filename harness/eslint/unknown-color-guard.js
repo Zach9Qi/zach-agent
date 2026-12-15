@@ -218,7 +218,7 @@ function isAllowedNonColorSuffix(prefix, suffix, themeTexts) {
       return (
         /^\d+$/.test(suffix) ||
         BORDER_NON_COLOR_EXACT.has(suffix) ||
-        /^spacing-(?:[xy]-)?\d+$/.test(suffix)
+        /^spacing-(?:[xy]-)?(?:\d+|px)$/.test(suffix)
       );
     case "divide":
       return DIVIDE_NON_COLOR_EXACT.has(suffix) || /^[xy]-\d+$/.test(suffix);

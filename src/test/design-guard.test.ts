@@ -158,7 +158,7 @@ describe("design-guard：ESLint 启用校验与核心正反冒烟", () => {
       'export const EVENT = { type: "text-delta", mode: "border-box" };',
       'export const fmt = (k: string) => k;',
       'export const C = ({ tone }: { tone: string }) => (',
-      '  <div className={`flex bg-${tone} bg-surface-subtle/80 border border-hairline border-t-2 border-b-border-strong divide-y divide-hairline ring-1 ring-inset ring-accent outline-none outline-offset-2 text-ui text-left text-ellipsis bg-transparent bg-clip-text fill-none stroke-2`}>',
+      '  <div className={`flex bg-${tone} bg-surface-subtle/80 border border-hairline border-t-2 border-b-border-strong border-spacing-px divide-y divide-hairline ring-1 ring-inset ring-accent outline-none outline-offset-2 text-ui text-left text-ellipsis bg-transparent bg-clip-text fill-none stroke-2`}>',
       '    <span className={fmt("text-delta")} />',
       '  </div>',
       ');',
