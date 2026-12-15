@@ -12,11 +12,11 @@ task: T-167
 
 1. 在 `agent-runtime` 用统一 `RunControl` 取代 `RunRegistry` 内零散 `CancelSource`，实装 `cancel` 与 `skip_retry_wait` 内部能力。
 2. 拆分 `ChatRuntime::send_message` 与 `ChatRuntime::resume_session`，按末轮 `last_user_seq` 对齐覆盖四类中断状态与切换模型后接力，保持工作区文件快照钩子与历史失败步/费用口径完整，保证 `step_index` 严格单调无碰撞。
-3. 扩充已被既有入口引用的 `runtime-dto` 流/错误/投影契约（`IpcError`、`ChatStreamEvent`、`TraceStepDto`、`SessionDetailDto`）并同步 `bun run ipc:sync` 与前端 3 处最小穷举编译对齐，确保全仓零死导出且单批文件数控制在 ≤ 20。
+3. 扩充已被既有入口引用的 `runtime-dto` 流/错误/投影契约（`IpcError`、`ChatStreamEvent`、`TraceStepDto`、`SessionDetailDto`）并同步 `bun run ipc:sync` 与前端 3 处最小穷举编译对齐（含既有 TS 测试夹具与 `src/test/tauri-mock/sessions.ts` 的 `resumable: false` 静态默认值补齐），确保全仓零死导出。
 
 ## 非目标
 
-- 不在 `runtime-dto` 新增尚未被前端消费的命令 DTO（`ResumeSessionInput` / `SkipRetryWaitInput` / `SkipRetryWaitAck`），不在 `src-tauri` 注册 `resume_session` / `skip_retry_wait` 命令与权限文件，也不改动 `src/services/chat.ts`、`src/test/frontend-hygiene.test.ts` 或 `src/test/tauri-mock/`（上述命令桥接与最小前端消费在 `T-168` 一次性闭合，避免 H-045 死导出与超大 PR）。
+- 不在 `runtime-dto` 新增尚未被前端消费的命令 DTO（`ResumeSessionInput` / `SkipRetryWaitInput` / `SkipRetryWaitAck`），不在 `src-tauri` 注册 `resume_session` / `skip_retry_wait` 命令与权限文件，也不改动 `src/services/chat.ts` 或 `src/test/frontend-hygiene.test.ts`；仅允许为 `SessionDetailDto.resumable` 必填字段在既有 TS 测试夹具与 `src/test/tauri-mock/sessions.ts` 补齐 `resumable: false` 静态默认值，严禁新增命令路由或 Mock 处理器（上述命令桥接与最小前端消费在 `T-168` 一次性闭合，避免 H-045 死导出与超大 PR）。
 - 不实现 Phase 2 `Steer` / `Follow-up` 队列与命令（留待 Phase 1 人类实测后拆 Spec）。
 
 ## 详细设计
@@ -38,7 +38,7 @@ task: T-167
 - `crates/runtime-dto/src/{common,stream,trace,session}.rs`：
   - `IpcError` 新增 `category: Option<ErrorCategoryDto>`（`#[serde(rename_all = "snake_case")]`：`Transient | RateLimited | Auth | Billing | ContextOverflow | Fatal`）与 `retry_after_ms: Option<u64>`；`Auth` 同时覆盖 HTTP `401/403` 及无 `status_code` 的 SSE 错误码（`authentication_error` / `invalid_api_key` / `permission_denied`），`Billing` 覆盖 `insufficient_quota` / `quota_exceeded` / `billing_hard_limit_reached`。
   - `ChatStreamEvent` 新增 `StepAttemptFailed`、`StepRetryScheduled`、`StepRetryResolved`（附带被同文件直接引用的 `ProviderRecoveryActionDto`、`RetryResolutionDto`）；`TraceStepDto` 新增 `attempts: Vec<TraceAttemptDto>`；`SessionDetailDto` 新增 `resumable: bool`。
-- 运行 `bun run ipc:sync` 同步 `src/types/ipc-{common,chat}.generated.ts`（全部新增类型均在同文件内被既有已消费顶层类型直接引用，零孤立死导出），仅在 `src/services/ipc-error.ts`、`src/features/chat/timeline/step-reducer.ts` 与 `src/features/chat/state/use-chat-stream-runner.ts` 做新增 `ChatStreamEvent` 变体与 `IpcError` 字段的最小穷举编译对齐。新测例并入既有测试文件，总变更文件控制在 20 个以内。
+- 运行 `bun run ipc:sync` 同步 `src/types/ipc-{common,chat}.generated.ts`（全部新增类型均在同文件内被既有已消费顶层类型直接引用，零孤立死导出），仅在 `src/services/ipc-error.ts`、`src/features/chat/timeline/step-reducer.ts` 与 `src/features/chat/state/use-chat-stream-runner.ts` 做新增 `ChatStreamEvent` 变体与 `IpcError` 字段的最小穷举编译对齐，并在既有 TS 测试夹具与 `src/test/tauri-mock/sessions.ts` 仅补齐 `SessionDetailDto.resumable: false` 静态默认值（严禁新增命令路由或 Mock 处理器）。新测例并入既有测试文件。
 
 ## 验收标准（含单一归属层验证）
 

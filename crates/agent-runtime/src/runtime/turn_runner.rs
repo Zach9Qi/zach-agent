@@ -9,7 +9,7 @@ mod prep;
 
 use std::sync::{Arc, Mutex};
 
-use agent_core::{AgentRuntime, Storage, UserAttachmentInput, lock_unpoisoned, now_unix_ms};
+use agent_core::{AgentRuntime, Storage, UserAttachmentInput, now_unix_ms};
 
 use crate::dto::{
     CancelRunAck, CancelRunInput, IpcError, SendMessageInput, SessionAttachmentDto, StartRunAck,
@@ -25,8 +25,10 @@ use super::snapshot_hook::TurnFileSnapshotHook;
 use super::{ChatRuntime, StreamSink};
 
 pub(super) use background::spawn_background_turn;
+#[cfg(test)]
+use image_preflight::populate_step0_preloaded;
 #[cfg(not(test))]
-use image_preflight::{PreflightTurnInput, preflight_turn_image_budget};
+use image_preflight::{PreflightTurnInput, populate_step0_preloaded, preflight_turn_image_budget};
 #[cfg(test)]
 pub(in crate::runtime) use image_preflight::{
     PreflightTurnInput, preflight_turn_image_budget, select_step0_active_history,
@@ -131,7 +133,13 @@ impl ChatRuntime {
     async fn verify_resume_checkpoint_under_slot(
         &self,
         session_id: &str,
-    ) -> Result<crate::session_projection::ResumableTurnCheckpoint, IpcError> {
+    ) -> Result<
+        (
+            crate::session_projection::ResumableTurnCheckpoint,
+            Vec<String>,
+        ),
+        IpcError,
+    > {
         let storage = self.sessions.storage();
         if storage
             .get_session(session_id)
@@ -155,9 +163,17 @@ impl ChatRuntime {
             .load_turn_outcomes(session_id)
             .await
             .map_err(|err| to_ipc_error(&err))?;
-        resolve_resumable_turn_checkpoint(&messages, &traces, &outcomes, false).ok_or_else(|| {
-            IpcError::conflict(format!("会话 `{session_id}` 当前不满足检查点续跑条件"))
-        })
+        let cp = resolve_resumable_turn_checkpoint(&messages, &traces, &outcomes, false)
+            .ok_or_else(|| {
+                IpcError::conflict(format!("会话 `{session_id}` 当前不满足检查点续跑条件"))
+            })?;
+        // 从锚定用户消息的 RuntimeContext 块还原该轮显式点名技能（已删/禁用项由后续编译优雅过滤）。
+        let resumed_skills = messages
+            .iter()
+            .find(|m| m.seq == cp.last_user_seq)
+            .map(|m| prompt_kit::extract_explicit_skills_from_user_message(&m.message))
+            .unwrap_or_default();
+        Ok((cp, resumed_skills))
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -262,14 +278,18 @@ impl ChatRuntime {
         let mut acquire_guard = SlotAcquireGuard::new(self.sessions.runs(), &session_id, &run_id);
 
         // 续跑模式在抢占 Running 槽位后原子复检会话存在、可续跑条件与步号起点，消除与并发改动的 TOCTOU。
-        let resume_checkpoint = if matches!(payload, LaunchPayload::Resume) {
-            Some(
-                self.verify_resume_checkpoint_under_slot(&session_id)
-                    .await?,
-            )
-        } else {
-            None
-        };
+        let (resume_checkpoint, resumed_explicit_skills) =
+            if matches!(payload, LaunchPayload::Resume) {
+                let (cp, skills) = self
+                    .verify_resume_checkpoint_under_slot(&session_id)
+                    .await?;
+                (Some(cp), Some(skills))
+            } else {
+                (None, None)
+            };
+        let effective_explicit_skills = resumed_explicit_skills
+            .as_deref()
+            .unwrap_or(explicit_skills);
 
         let policy_snapshot = self.config.policy_snapshot();
         // 每轮开始按本轮偏好快照解析一次 shell（ADR-0022 第 5 节）：同一快照注入终端工具、策略语法、审批钩子与审批上下文，
@@ -304,7 +324,7 @@ impl ChatRuntime {
                 &session_id,
                 is_new_session,
                 session_target,
-                explicit_skills,
+                effective_explicit_skills,
                 &config,
                 &policy_snapshot,
                 shell_snapshot.as_ref(),
@@ -629,22 +649,4 @@ enum LaunchPayload {
         attachments: Vec<UserAttachmentInput>,
     },
     Resume,
-}
-
-fn populate_step0_preloaded(
-    preloaded_step0: &PreloadedStep0Images,
-    supports_vision: Option<bool>,
-    preflight: image_preflight::PreflightPreparedImages,
-    ack_attachments: &[SessionAttachmentDto],
-) {
-    if supports_vision == Some(false) {
-        return;
-    }
-    let mut map = preflight.by_sha256;
-    for (dto, prepared) in ack_attachments.iter().zip(preflight.new_attachments) {
-        map.insert(dto.sha256.clone(), prepared);
-    }
-    if !map.is_empty() {
-        *lock_unpoisoned(preloaded_step0) = Some(map);
-    }
 }

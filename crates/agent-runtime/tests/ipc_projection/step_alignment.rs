@@ -1283,3 +1283,170 @@ fn path2_overflow_and_failed_attempts_preserve_step_history_monotonic_indices_an
         "历史 Path 2 步与续跑成功步费用必须共同计入汇总"
     );
 }
+
+#[test]
+fn resumable_checkpoint_trace_fallbacks_cover_missing_and_superseded_turn_outcomes() {
+    use agent_runtime::{ResumableTurnCheckpoint, resolve_resumable_turn_checkpoint};
+
+    let messages = vec![
+        user_q("u0", 0),
+        stored(
+            "a1",
+            1,
+            Role::Assistant,
+            vec![ContentBlock::ToolUse {
+                id: "tu-fb".into(),
+                name: "read".into(),
+                input: json!({ "path": "a.rs" }),
+            }],
+        ),
+        stored(
+            "t2",
+            2,
+            Role::Tool,
+            vec![ContentBlock::ToolResult {
+                tool_use_id: "tu-fb".into(),
+                content: vec![ToolResultContent::Text("ok".into())],
+                is_error: false,
+            }],
+        ),
+    ];
+
+    let resumable_cases: &[(&str, TraceStepStatus, Option<StopReason>)] = &[
+        ("Failed", TraceStepStatus::Failed, None),
+        ("Cancelled", TraceStepStatus::Cancelled, None),
+        (
+            "Completed(ToolUse)",
+            TraceStepStatus::Completed,
+            Some(StopReason::ToolUse),
+        ),
+        (
+            "Completed(ContextWindowExceeded)",
+            TraceStepStatus::Completed,
+            Some(StopReason::ContextWindowExceeded),
+        ),
+        ("Completed(None)", TraceStepStatus::Completed, None),
+    ];
+    let non_resumable_cases: &[(&str, TraceStepStatus, Option<StopReason>)] = &[
+        (
+            "Completed(EndTurn)",
+            TraceStepStatus::Completed,
+            Some(StopReason::EndTurn),
+        ),
+        (
+            "Completed(MaxTokens)",
+            TraceStepStatus::Completed,
+            Some(StopReason::MaxTokens),
+        ),
+        (
+            "Completed(StopSequence)",
+            TraceStepStatus::Completed,
+            Some(StopReason::StopSequence),
+        ),
+    ];
+
+    // 1. 缺失 turn_outcomes 时，4 类未竟末步 Trace 兜底均判定可续跑且 next_step_index = step + 1
+    for &(label, status, ref stop) in resumable_cases {
+        let trace = trace_from(&TraceSpec {
+            run: "r-missing",
+            turn: 0,
+            step: 2,
+            status,
+            stop: stop.clone(),
+            tool_use_ids: &[],
+            created: 20,
+        });
+        assert_eq!(
+            resolve_resumable_turn_checkpoint(&messages, std::slice::from_ref(&trace), &[], false),
+            Some(ResumableTurnCheckpoint {
+                last_user_seq: 0,
+                next_step_index: 3,
+            }),
+            "缺失 turn_outcomes 且末步为 {label} 必须可续跑"
+        );
+        assert!(is_session_resumable(
+            &messages,
+            std::slice::from_ref(&trace),
+            &[],
+            false
+        ));
+    }
+    for &(label, status, ref stop) in non_resumable_cases {
+        let trace = trace_from(&TraceSpec {
+            run: "r-done",
+            turn: 0,
+            step: 2,
+            status,
+            stop: stop.clone(),
+            tool_use_ids: &[],
+            created: 20,
+        });
+        assert_eq!(
+            resolve_resumable_turn_checkpoint(&messages, std::slice::from_ref(&trace), &[], false),
+            None,
+            "缺失 turn_outcomes 但末步为 {label} 不可续跑"
+        );
+    }
+
+    // 2. 旧 run_id 的 Completed 终态被更晚无 turn_outcomes 的新 run 覆盖时，回退新 run 末步 Trace 判定
+    let prior_trace = trace_from(&TraceSpec {
+        run: "r-old",
+        turn: 0,
+        step: 1,
+        status: TraceStepStatus::Completed,
+        stop: Some(StopReason::EndTurn),
+        tool_use_ids: &[],
+        created: 10,
+    });
+    let stale_completed = TurnOutcomeRecord {
+        session_id: "s-plain".into(),
+        turn_seq: 0,
+        run_id: "r-old".into(),
+        outcome: RunOutcome::Completed,
+        finished_at_ms: 15,
+    };
+    for &(label, status, ref stop) in resumable_cases {
+        let newer_trace = trace_from(&TraceSpec {
+            run: "r-new",
+            turn: 0,
+            step: 4,
+            status,
+            stop: stop.clone(),
+            tool_use_ids: &[],
+            created: 30,
+        });
+        let traces = [prior_trace.clone(), newer_trace];
+        assert_eq!(
+            resolve_resumable_turn_checkpoint(
+                &messages,
+                &traces,
+                std::slice::from_ref(&stale_completed),
+                false,
+            ),
+            Some(ResumableTurnCheckpoint {
+                last_user_seq: 0,
+                next_step_index: 5,
+            }),
+            "旧 run_id 终态被更晚无 turn_outcomes 运行({label})覆盖后必须可续跑"
+        );
+    }
+    let newer_completed = trace_from(&TraceSpec {
+        run: "r-new",
+        turn: 0,
+        step: 4,
+        status: TraceStepStatus::Completed,
+        stop: Some(StopReason::EndTurn),
+        tool_use_ids: &[],
+        created: 30,
+    });
+    assert_eq!(
+        resolve_resumable_turn_checkpoint(
+            &messages,
+            &[prior_trace, newer_completed],
+            std::slice::from_ref(&stale_completed),
+            false,
+        ),
+        None,
+        "新 run 末步为 Completed(EndTurn) 时不可续跑"
+    );
+}

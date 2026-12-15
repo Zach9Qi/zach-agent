@@ -9,7 +9,7 @@ updated: 2026-12-15
 
 每条写清：现象（附 PR、CI 运行或命令输出里的证据）、建议的机械化方案，以及**替换/删除什么**（写不出来默认只记录不实施）。同一问题出现两次以上才值得改 harness。
 
-已修复条目归档于 [completed/harness-changelog.md](completed/harness-changelog.md)（下一可用编号：`H-073`）。
+已修复条目归档于 [completed/harness-changelog.md](completed/harness-changelog.md)（下一可用编号：`H-074`）。
 
 | 编号 | 现象 | 证据 | 建议 | 替换/删除 | 状态 |
 |---|---|---|---|---|---|
@@ -20,3 +20,4 @@ updated: 2026-12-15
 | H-067 | Mock HTTP 队列耗尽后端口直接关闭会导致非预期上游请求因 TCP 拒连而表现为 `RunFinished(Failed)`；若失败路径测试仅断言 `Failed` 而未校验 `error.code` 或在队列末尾设哨兵回复，会掩盖前置拦截未触发的假阳性 | `T-136` 首轮独立审查 `major` / `gate_gap`（`crates/agent-runtime/tests/chat_bridge/image_attachments.rs:1777` 与 `crates/agent-runtime/tests/common/http_mock.rs:319-321`） | 为 `http_mock` 增加期望后续零请求的哨兵模式或统计连接拒收/额外访问，并在集成测试断言 `RunFinished(Failed)` 时要求同时校验 `error.code`（待再次出现同类端到端假阳性后实施） | 替代仅靠手工补尾部 `MockReply` 与人工检查 `error.code` | 待观察 |
 | H-068 | `hx check docs` 当前仅校验 Markdown 链接目标，不校验 `docs/specs/T-*.md` 正文反引号内引用的仓库源码/测试文件路径是否仍存在（可能误引用已删除的历史测试文件） | `docs/adr-0032-prompt-and-skill-specs` 首轮独立审查 `major` / `gate_gap`（`T-150` 误引已于 `53ce76c` 删除的 `src-tauri/tests/layering.rs`） | 在 `hx check docs` 中对活跃（`status: todo/doing`）spec 的验收集与改动范围中明确出现的 `src-tauri/tests/*.rs`、`crates/*/tests/*.rs` 等既有文件路径做存在性提醒（排除标记为“新增”的路径；待里程碑收尾评估实施） | 替代人工逐条核对 spec 中引用的既有测试文件路径 | 待观察 |
 | H-072 | `hx check docs` 当前对涉及 `AgentEvent`/`Storage` 的 `high` 风险 spec 发出提醒，但不提醒改动既有历史投影或契约模块（如 `session_projection.rs`）时核对是否演进取代旧 ADR 与既有用例断言 | `docs/adr-0034-resilience-and-run-control` 首轮独立审查 `major` / `gate_gap`（`T-167` 初稿忽略较早 `run_id` 存根条款与 `ADR-0017` 及 `step_alignment.rs:196-426` 3 项既有测试冲突） | 在 `hx check docs` 扩展对提及 `session_projection` 等核心投影/契约模块的 `high` 风险 spec 提醒核对既有 ADR 与回归用例（待同类问题出现 2 次以上后于里程碑收尾实施） | 无（增量提醒，替代纯人工回溯旧 ADR 回归断言） | 待观察 |
+| H-073 | `harness/bin/lib/test_guards.py` 当前不扫描 `crates/*/tests/` 中单个 `#[test]` / `#[tokio::test]` 函数体行数上限，易出现数百行串行多幕“巨型集成测”绕过精简测试准则 | `T-167` 首轮独立审查 `minor` / `gate_gap`（`crates/agent-runtime/tests/chat_bridge/cancel_and_panics.rs:853` 出现 301 行与 550 行串行多幕测试函数） | 在 `harness/bin/lib/test_guards.py` 增加对 `crates/*/tests/` 单个 `#[test]` / `#[tokio::test]` 函数体行数上限扫描（配棘轮基线拦截新增超长测例，里程碑收尾统一处理） | 替代纯人工在审查中逐个核对 Rust 集成测试函数体长度 | 待观察 |

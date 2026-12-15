@@ -546,14 +546,14 @@ fn partial_text_drop_sse(partial: &str) -> String {
     .concat()
 }
 
-#[tokio::test]
-async fn run_control_wakes_retry_wait_for_skip_and_cancel_and_resets_live_progress() {
-    // 1. 断流残字后进入重试等待 -> skip_retry_wait 立即唤醒、重置 LiveModelProgressTracker 并落盘 attempts
-    let tmp = temp_dir("run-control-skip");
+fn make_gated_retry_runtime(
+    tmp: &crate::common::TempDir,
+    service_tag: &str,
+) -> (Arc<ChatRuntime>, Arc<Notify>, Arc<Notify>) {
     let sleep_entered = Arc::new(Notify::new());
     let sleep_release = Arc::new(Notify::new());
     let driver = Arc::new(MemoryDriver::default());
-    let creds = Arc::new(TestCredentialStore::with_driver("zach-agent-rc", driver));
+    let creds = Arc::new(TestCredentialStore::with_driver(service_tag, driver));
     let runtime = Arc::new(
         ChatRuntime::with_components(tmp.config_dir(), creds, no_proxy_client())
             .unwrap()
@@ -562,7 +562,54 @@ async fn run_control_wakes_retry_wait_for_skip_and_cancel_and_resets_live_progre
                 release: Arc::clone(&sleep_release),
             })),
     );
+    (runtime, sleep_entered, sleep_release)
+}
 
+async fn seed_stored_session(
+    runtime: &ChatRuntime,
+    id: &str,
+    title: &str,
+    workspace_root: Option<String>,
+) {
+    runtime
+        .storage()
+        .create_session(SessionRecord {
+            id: id.into(),
+            title: title.into(),
+            model: Some(TEST_MODEL.into()),
+            workspace_root,
+            approval_mode: ApprovalMode::FullAuto,
+            preset_id: None,
+            created_at_ms: 100,
+            updated_at_ms: 200,
+        })
+        .await
+        .unwrap();
+}
+
+fn text_stored_msg(
+    session_id: &str,
+    seq: u64,
+    role: Role,
+    text: &str,
+    created_at_ms: i64,
+) -> StoredMessage {
+    StoredMessage {
+        id: format!("{session_id}:msg:{seq}"),
+        session_id: session_id.into(),
+        seq,
+        message: Message {
+            role,
+            content: vec![ContentBlock::Text { text: text.into() }],
+        },
+        created_at_ms,
+    }
+}
+
+#[tokio::test]
+async fn run_control_skip_retry_wait_wakes_backoff_and_resets_live_progress() {
+    let tmp = temp_dir("run-control-skip");
+    let (runtime, sleep_entered, _sleep_release) = make_gated_retry_runtime(&tmp, "zach-agent-rc");
     let (base_url, _) = spawn_http_server(vec![
         MockReply::MidStreamDrop(partial_text_drop_sse("半截输出")),
         MockReply::sse(anthropic_sse_text("重试成功答复")),
@@ -579,7 +626,6 @@ async fn run_control_wakes_retry_wait_for_skip_and_cancel_and_resets_live_progre
         .await
         .unwrap();
 
-    // 空白入参校验
     assert_eq!(
         runtime.skip_retry_wait("  ", None).unwrap_err().code,
         IpcErrorCode::InvalidInput
@@ -676,7 +722,6 @@ async fn run_control_wakes_retry_wait_for_skip_and_cancel_and_resets_live_progre
         .expect("应发射 StepRetryResolved(skipped_wait)");
     assert!(failed_pos < sched_pos && sched_pos < resolved_pos);
 
-    // 第 2 次尝试必须重新发射 ModelProgress.first_token_ms，且与 ModelFinished.first_token_ms 一致而非累加 70ms 退避时长
     let attempt1_progress_ft = envs[resolved_pos..]
         .iter()
         .find_map(|e| match &e.event {
@@ -706,7 +751,7 @@ async fn run_control_wakes_retry_wait_for_skip_and_cancel_and_resets_live_progre
 
     let detail = runtime
         .get_session_detail(SessionIdInput {
-            session_id: ack.session_id.clone(),
+            session_id: ack.session_id,
         })
         .await
         .unwrap();
@@ -720,30 +765,21 @@ async fn run_control_wakes_retry_wait_for_skip_and_cancel_and_resets_live_progre
         detail.messages[1].steps[0].attempts[1].status,
         TraceAttemptStatusDto::Completed
     );
+}
 
-    // 2. 重试退避期间 cancel_run 立即唤醒并以 Cancelled 结束，且会话可续跑
-    let sleep_entered2 = Arc::new(Notify::new());
-    let sleep_release2 = Arc::new(Notify::new());
-    let tmp2 = temp_dir("run-control-cancel");
-    let driver2 = Arc::new(MemoryDriver::default());
-    let creds2 = Arc::new(TestCredentialStore::with_driver("zach-agent-rc2", driver2));
-    let runtime2 = Arc::new(
-        ChatRuntime::with_components(tmp2.config_dir(), creds2, no_proxy_client())
-            .unwrap()
-            .with_retry_sleeper(Arc::new(GatedRetrySleeper {
-                entered: Arc::clone(&sleep_entered2),
-                release: Arc::clone(&sleep_release2),
-            })),
-    );
-    let (base_url2, _) = spawn_http_server(vec![MockReply::Error {
+#[tokio::test]
+async fn run_control_cancel_during_retry_wait_and_active_slot_guards() {
+    let tmp = temp_dir("run-control-cancel");
+    let (runtime, sleep_entered, _sleep_release) = make_gated_retry_runtime(&tmp, "zach-agent-rc2");
+    let (base_url, _) = spawn_http_server(vec![MockReply::Error {
         status: 503,
         body: r#"{"error":{"type":"api_error","message":"overloaded"}}"#.into(),
     }])
     .await;
-    runtime2
+    runtime
         .save_provider_profile(anthropic_profile_input(
             TEST_MODEL,
-            base_url2,
+            base_url,
             AuthModeDto::ApiKey,
             Some(SecretString::new("sk-ant-rc-cancel")),
             false,
@@ -751,55 +787,42 @@ async fn run_control_wakes_retry_wait_for_skip_and_cancel_and_resets_live_progre
         .await
         .unwrap();
 
-    let (ch2, cap2) = capture_channel(Some(Arc::clone(&runtime2)));
-    let ack2 = runtime2
+    let (ch, cap) = capture_channel(Some(Arc::clone(&runtime)));
+    let ack = runtime
         .send_message(
             SendMessageInput {
                 session_id: None,
                 content: "退避中取消".into(),
                 ..Default::default()
             },
-            ch2,
+            ch,
         )
         .await
         .unwrap();
-    tokio::time::timeout(Duration::from_secs(3), sleep_entered2.notified())
+    tokio::time::timeout(Duration::from_secs(3), sleep_entered.notified())
         .await
         .expect("应进入重试退避等待");
 
-    // 活跃槽位期间：get_session_detail.resumable 为 false，且并发 resume_session 被拒
-    let active_detail = runtime2
+    // 活跃槽位期间：get_session_detail.resumable 为 false，并发 resume_session 返回 RunAlreadyActive
+    let active_detail = runtime
         .get_session_detail(SessionIdInput {
-            session_id: ack2.session_id.clone(),
+            session_id: ack.session_id.clone(),
         })
         .await
         .unwrap();
     assert!(active_detail.is_active && !active_detail.resumable);
     let (ch_busy, _) = capture_channel(None);
     assert_eq!(
-        runtime2
-            .resume_session(&ack2.session_id, ch_busy)
+        runtime
+            .resume_session(&ack.session_id, ch_busy)
             .await
             .unwrap_err()
             .code,
         IpcErrorCode::RunAlreadyActive
     );
-    // 无头入口输入校验与未命中路径
-    assert_eq!(
-        runtime2.skip_retry_wait("  ", None).unwrap_err().code,
-        IpcErrorCode::InvalidInput
-    );
-    assert_eq!(
-        runtime2
-            .skip_retry_wait(&ack2.session_id, Some(" "))
-            .unwrap_err()
-            .code,
-        IpcErrorCode::InvalidInput
-    );
-    assert!(!runtime2.skip_retry_wait("ghost-session", None).unwrap());
     let (ch_blank, _) = capture_channel(None);
     assert_eq!(
-        runtime2
+        runtime
             .resume_session("  ", ch_blank)
             .await
             .unwrap_err()
@@ -808,7 +831,7 @@ async fn run_control_wakes_retry_wait_for_skip_and_cancel_and_resets_live_progre
     );
     let (ch_ghost, _) = capture_channel(None);
     assert_eq!(
-        runtime2
+        runtime
             .resume_session("ghost-session", ch_ghost)
             .await
             .unwrap_err()
@@ -817,16 +840,16 @@ async fn run_control_wakes_retry_wait_for_skip_and_cancel_and_resets_live_progre
     );
 
     assert!(
-        runtime2
+        runtime
             .cancel_run(CancelRunInput {
-                session_id: ack2.session_id.clone(),
-                run_id: Some(ack2.run_id.clone()),
+                session_id: ack.session_id.clone(),
+                run_id: Some(ack.run_id.clone()),
             })
             .unwrap()
             .accepted
     );
-    let envs2 = cap2.wait_finished().await;
-    assert!(envs2.iter().any(|e| matches!(
+    let envs = cap.wait_finished().await;
+    assert!(envs.iter().any(|e| matches!(
         &e.event,
         ChatStreamEvent::StepRetryResolved {
             resolution: RetryResolutionDto::Cancelled,
@@ -834,24 +857,23 @@ async fn run_control_wakes_retry_wait_for_skip_and_cancel_and_resets_live_progre
         }
     )));
     assert!(matches!(
-        envs2.last().unwrap().event,
+        envs.last().unwrap().event,
         ChatStreamEvent::RunFinished {
             outcome: RunFinishedOutcomeDto::Cancelled,
             ..
         }
     ));
-    let detail2 = runtime2
+    let detail = runtime
         .get_session_detail(SessionIdInput {
-            session_id: ack2.session_id,
+            session_id: ack.session_id,
         })
         .await
         .unwrap();
-    assert!(detail2.resumable, "退避中取消后会话必须可续跑");
+    assert!(detail.resumable, "退避中取消后会话必须可续跑");
 }
 
 #[tokio::test]
-async fn resume_session_covers_four_modes_model_switch_workspace_snapshots_and_guards() {
-    // 场景 A：Failed 后切换模型 -> resume_session 用新模型接力、不写多余 User、不推 UserMessageCommitted、保留失败步与单调 step_index
+async fn resume_session_after_failure_switches_model_and_preserves_monotonic_steps() {
     let tmp = temp_dir("resume-failed-switch");
     let (runtime, _) = make_runtime(&tmp);
     let (base_url, recorded) = spawn_http_server(vec![
@@ -892,16 +914,16 @@ async fn resume_session_covers_four_modes_model_switch_workspace_snapshots_and_g
             ..
         }
     ));
+    assert!(
+        runtime
+            .get_session_detail(SessionIdInput {
+                session_id: ack1.session_id.clone(),
+            })
+            .await
+            .unwrap()
+            .resumable
+    );
 
-    let failed_detail = runtime
-        .get_session_detail(SessionIdInput {
-            session_id: ack1.session_id.clone(),
-        })
-        .await
-        .unwrap();
-    assert!(failed_detail.resumable);
-
-    // 切换活跃模型为 claude-opus-4-1 再调用 resume_session
     runtime
         .set_active_model(SetActiveModelInput {
             profile_id: TEST_CUSTOM_PROFILE_ID.into(),
@@ -909,7 +931,6 @@ async fn resume_session_covers_four_modes_model_switch_workspace_snapshots_and_g
         })
         .await
         .unwrap();
-
     let (ch2, cap2) = capture_channel(Some(Arc::clone(&runtime)));
     let _ack2 = runtime.resume_session(&ack1.session_id, ch2).await.unwrap();
     let envs2 = cap2.wait_finished().await;
@@ -927,14 +948,12 @@ async fn resume_session_covers_four_modes_model_switch_workspace_snapshots_and_g
         }
     ));
 
-    // 验证发往上游的第 2 次请求使用新模型
     let reqs = recorded.lock().unwrap();
     assert_eq!(reqs.len(), 2);
     assert_eq!(reqs[0].body_json()["model"], TEST_MODEL);
     assert_eq!(reqs[1].body_json()["model"], "claude-opus-4-1");
     drop(reqs);
 
-    // 验证存储层仅 1 条 User 消息，且投影保留失败步 + 单调 step_index [0, 1]
     let stored_msgs = runtime
         .storage()
         .load_messages(&ack1.session_id)
@@ -947,35 +966,43 @@ async fn resume_session_covers_four_modes_model_switch_workspace_snapshots_and_g
             .count(),
         1
     );
-    let resumed_detail = runtime
+    let detail = runtime
         .get_session_detail(SessionIdInput {
             session_id: ack1.session_id.clone(),
         })
         .await
         .unwrap();
-    assert!(!resumed_detail.resumable);
-    assert_eq!(resumed_detail.messages.len(), 2);
-    let steps = &resumed_detail.messages[1].steps;
+    assert!(!detail.resumable);
+    assert_eq!(detail.messages.len(), 2);
+    let steps = &detail.messages[1].steps;
     assert_eq!(steps.len(), 2);
-    assert_eq!(steps[0].step_index, 0);
-    assert_eq!(steps[0].status, TraceStepStatusDto::Failed);
-    assert_eq!(steps[1].step_index, 1);
-    assert_eq!(steps[1].status, TraceStepStatusDto::Completed);
+    assert_eq!(
+        (steps[0].step_index, steps[0].status),
+        (0, TraceStepStatusDto::Failed)
+    );
+    assert_eq!(
+        (steps[1].step_index, steps[1].status),
+        (1, TraceStepStatusDto::Completed)
+    );
 
-    // 已完成会话再次调用 resume_session 必须返回 CONFLICT
     let (ch_dup, _) = capture_channel(None);
-    let conflict_err = runtime
-        .resume_session(&ack1.session_id, ch_dup)
-        .await
-        .expect_err("已完成会话不得再次续跑");
-    assert_eq!(conflict_err.code, IpcErrorCode::Conflict);
+    assert_eq!(
+        runtime
+            .resume_session(&ack1.session_id, ch_dup)
+            .await
+            .unwrap_err()
+            .code,
+        IpcErrorCode::Conflict
+    );
+}
 
-    // 场景 B：MaxStepsExceeded 续跑获得新一轮 max_steps 预算且步号单调递增
-    let tmp_ms = temp_dir("resume-max-steps");
-    let driver_ms = Arc::new(MemoryDriver::default());
-    let creds_ms = Arc::new(TestCredentialStore::with_driver("zach-agent-ms", driver_ms));
-    let runtime_ms = Arc::new(
-        ChatRuntime::with_components(tmp_ms.config_dir(), creds_ms, no_proxy_client())
+#[tokio::test]
+async fn resume_session_after_max_steps_grants_fresh_budget() {
+    let tmp = temp_dir("resume-max-steps");
+    let driver = Arc::new(MemoryDriver::default());
+    let creds = Arc::new(TestCredentialStore::with_driver("zach-agent-ms", driver));
+    let runtime = Arc::new(
+        ChatRuntime::with_components(tmp.config_dir(), creds, no_proxy_client())
             .unwrap()
             .with_max_steps(1)
             .with_tools(vec![Arc::new(ScriptedTool {
@@ -987,15 +1014,15 @@ async fn resume_session_covers_four_modes_model_switch_workspace_snapshots_and_g
                 }),
             })]),
     );
-    let (base_url_ms, _) = spawn_http_server(vec![
+    let (base_url, _) = spawn_http_server(vec![
         MockReply::sse(anthropic_sse_tool_use("tu_ms_0", "ping_tool", json!({}))),
         MockReply::sse(anthropic_sse_text("超步续跑完成")),
     ])
     .await;
-    runtime_ms
+    runtime
         .save_provider_profile(anthropic_profile_input(
             TEST_MODEL,
-            base_url_ms,
+            base_url,
             AuthModeDto::ApiKey,
             Some(SecretString::new("sk-ant-ms-1")),
             false,
@@ -1003,8 +1030,8 @@ async fn resume_session_covers_four_modes_model_switch_workspace_snapshots_and_g
         .await
         .unwrap();
 
-    let (ch_ms1, cap_ms1) = capture_channel(Some(Arc::clone(&runtime_ms)));
-    let ack_ms = runtime_ms
+    let (ch1, cap1) = capture_channel(Some(Arc::clone(&runtime)));
+    let ack = runtime
         .send_message(
             SendMessageInput {
                 session_id: None,
@@ -1012,56 +1039,56 @@ async fn resume_session_covers_four_modes_model_switch_workspace_snapshots_and_g
                 approval_mode: Some(ApprovalMode::FullAuto),
                 ..Default::default()
             },
-            ch_ms1,
+            ch1,
         )
         .await
         .unwrap();
-    let envs_ms1 = cap_ms1.wait_finished().await;
+    let envs1 = cap1.wait_finished().await;
     assert!(matches!(
-        envs_ms1.last().unwrap().event,
+        envs1.last().unwrap().event,
         ChatStreamEvent::RunFinished {
             outcome: RunFinishedOutcomeDto::MaxStepsExceeded,
             ..
         }
     ));
-    let (ch_ms2, cap_ms2) = capture_channel(Some(Arc::clone(&runtime_ms)));
-    runtime_ms
-        .resume_session(&ack_ms.session_id, ch_ms2)
-        .await
-        .unwrap();
-    let envs_ms2 = cap_ms2.wait_finished().await;
+
+    let (ch2, cap2) = capture_channel(Some(Arc::clone(&runtime)));
+    runtime.resume_session(&ack.session_id, ch2).await.unwrap();
+    let envs2 = cap2.wait_finished().await;
     assert!(matches!(
-        envs_ms2.last().unwrap().event,
+        envs2.last().unwrap().event,
         ChatStreamEvent::RunFinished {
             outcome: RunFinishedOutcomeDto::Completed,
             ..
         }
     ));
-    let detail_ms = runtime_ms
+    let detail = runtime
         .get_session_detail(SessionIdInput {
-            session_id: ack_ms.session_id,
+            session_id: ack.session_id,
         })
         .await
         .unwrap();
-    assert!(!detail_ms.resumable);
+    assert!(!detail.resumable);
     assert_eq!(
-        detail_ms.messages[1]
+        detail.messages[1]
             .steps
             .iter()
             .map(|s| s.step_index)
             .collect::<Vec<_>>(),
         vec![0, 1]
     );
+}
 
-    // 场景 C：Turn 0 Completed + Turn 1 落盘 User 即崩溃（无 trace/turn_outcomes）可续跑；MaxTokens Completed 不可续跑
-    let tmp_crash = temp_dir("resume-crash-and-max-tokens");
-    let (runtime_crash, _) = make_runtime(&tmp_crash);
-    let (base_url_crash, _) =
+#[tokio::test]
+async fn resume_session_recovers_turn1_crash_and_rejects_max_tokens_completed() {
+    let tmp = temp_dir("resume-crash-and-max-tokens");
+    let (runtime, _) = make_runtime(&tmp);
+    let (base_url, _) =
         spawn_http_server(vec![MockReply::sse(anthropic_sse_text("崩溃恢复成功"))]).await;
-    runtime_crash
+    runtime
         .save_provider_profile(anthropic_profile_input(
             TEST_MODEL,
-            base_url_crash,
+            base_url,
             AuthModeDto::ApiKey,
             Some(SecretString::new("sk-ant-crash-1")),
             false,
@@ -1069,66 +1096,21 @@ async fn resume_session_covers_four_modes_model_switch_workspace_snapshots_and_g
         .await
         .unwrap();
 
-    runtime_crash
-        .storage()
-        .create_session(SessionRecord {
-            id: "sess-crash".into(),
-            title: "崩溃恢复".into(),
-            model: Some(TEST_MODEL.into()),
-            workspace_root: None,
-            approval_mode: ApprovalMode::FullAuto,
-            preset_id: None,
-            created_at_ms: 100,
-            updated_at_ms: 200,
-        })
-        .await
-        .unwrap();
-    runtime_crash
+    // Turn 0 Completed + Turn 1 落盘 User 即崩溃（无 trace/turn_outcomes）
+    seed_stored_session(&runtime, "sess-crash", "崩溃恢复", None).await;
+    runtime
         .storage()
         .append_messages(
             "sess-crash",
             &[
-                StoredMessage {
-                    id: "sess-crash:msg:0".into(),
-                    session_id: "sess-crash".into(),
-                    seq: 0,
-                    message: Message {
-                        role: Role::User,
-                        content: vec![ContentBlock::Text {
-                            text: "第 0 轮".into(),
-                        }],
-                    },
-                    created_at_ms: 100,
-                },
-                StoredMessage {
-                    id: "sess-crash:msg:1".into(),
-                    session_id: "sess-crash".into(),
-                    seq: 1,
-                    message: Message {
-                        role: Role::Assistant,
-                        content: vec![ContentBlock::Text {
-                            text: "第 0 轮答复".into(),
-                        }],
-                    },
-                    created_at_ms: 110,
-                },
-                StoredMessage {
-                    id: "sess-crash:msg:2".into(),
-                    session_id: "sess-crash".into(),
-                    seq: 2,
-                    message: Message {
-                        role: Role::User,
-                        content: vec![ContentBlock::Text {
-                            text: "第 1 轮崩溃前消息".into(),
-                        }],
-                    },
-                    created_at_ms: 200,
-                },
+                text_stored_msg("sess-crash", 0, Role::User, "第 0 轮", 100),
+                text_stored_msg("sess-crash", 1, Role::Assistant, "第 0 轮答复", 110),
+                text_stored_msg("sess-crash", 2, Role::User, "第 1 轮崩溃前消息", 200),
             ],
         )
         .await
         .unwrap();
-    runtime_crash
+    runtime
         .storage()
         .record_turn_outcome(&TurnOutcomeRecord {
             session_id: "sess-crash".into(),
@@ -1139,34 +1121,25 @@ async fn resume_session_covers_four_modes_model_switch_workspace_snapshots_and_g
         })
         .await
         .unwrap();
-
     assert!(
-        runtime_crash
+        runtime
             .get_session_detail(SessionIdInput {
-                session_id: "sess-crash".into()
+                session_id: "sess-crash".into(),
             })
             .await
             .unwrap()
             .resumable
     );
-    let (ch_c, cap_c) = capture_channel(Some(Arc::clone(&runtime_crash)));
-    runtime_crash
-        .resume_session("sess-crash", ch_c)
-        .await
-        .unwrap();
-    let envs_c = cap_c.wait_finished().await;
+    let (ch_c, cap_c) = capture_channel(Some(Arc::clone(&runtime)));
+    runtime.resume_session("sess-crash", ch_c).await.unwrap();
     assert!(matches!(
-        envs_c.last().unwrap().event,
+        cap_c.wait_finished().await.last().unwrap().event,
         ChatStreamEvent::RunFinished {
             outcome: RunFinishedOutcomeDto::Completed,
             ..
         }
     ));
-    let crash_msgs = runtime_crash
-        .storage()
-        .load_messages("sess-crash")
-        .await
-        .unwrap();
+    let crash_msgs = runtime.storage().load_messages("sess-crash").await.unwrap();
     assert_eq!(
         crash_msgs
             .iter()
@@ -1176,38 +1149,14 @@ async fn resume_session_covers_four_modes_model_switch_workspace_snapshots_and_g
         "崩溃续跑不得追加第 3 条 User 消息"
     );
 
-    // MaxTokens 已 Completed 不可续跑反例
-    runtime_crash
-        .storage()
-        .create_session(SessionRecord {
-            id: "sess-mt".into(),
-            title: "MaxTokens".into(),
-            model: Some(TEST_MODEL.into()),
-            workspace_root: None,
-            approval_mode: ApprovalMode::FullAuto,
-            preset_id: None,
-            created_at_ms: 100,
-            updated_at_ms: 200,
-        })
-        .await
-        .unwrap();
-    runtime_crash
+    // MaxTokens 补写 [Assistant, Tool] 且已 Completed 不可续跑
+    seed_stored_session(&runtime, "sess-mt", "MaxTokens", None).await;
+    runtime
         .storage()
         .append_messages(
             "sess-mt",
             &[
-                StoredMessage {
-                    id: "sess-mt:msg:0".into(),
-                    session_id: "sess-mt".into(),
-                    seq: 0,
-                    message: Message {
-                        role: Role::User,
-                        content: vec![ContentBlock::Text {
-                            text: "写代码".into(),
-                        }],
-                    },
-                    created_at_ms: 100,
-                },
+                text_stored_msg("sess-mt", 0, Role::User, "写代码", 100),
                 StoredMessage {
                     id: "sess-mt:msg:1".into(),
                     session_id: "sess-mt".into(),
@@ -1240,7 +1189,7 @@ async fn resume_session_covers_four_modes_model_switch_workspace_snapshots_and_g
         )
         .await
         .unwrap();
-    runtime_crash
+    runtime
         .storage()
         .append_traces(
             "sess-mt",
@@ -1271,7 +1220,7 @@ async fn resume_session_covers_four_modes_model_switch_workspace_snapshots_and_g
         )
         .await
         .unwrap();
-    runtime_crash
+    runtime
         .storage()
         .record_turn_outcome(&TurnOutcomeRecord {
             session_id: "sess-mt".into(),
@@ -1283,9 +1232,9 @@ async fn resume_session_covers_four_modes_model_switch_workspace_snapshots_and_g
         .await
         .unwrap();
     assert!(
-        !runtime_crash
+        !runtime
             .get_session_detail(SessionIdInput {
-                session_id: "sess-mt".into()
+                session_id: "sess-mt".into(),
             })
             .await
             .unwrap()
@@ -1293,22 +1242,24 @@ async fn resume_session_covers_four_modes_model_switch_workspace_snapshots_and_g
     );
     let (ch_mt, _) = capture_channel(None);
     assert_eq!(
-        runtime_crash
+        runtime
             .resume_session("sess-mt", ch_mt)
             .await
             .unwrap_err()
             .code,
         IpcErrorCode::Conflict
     );
+}
 
-    // 场景 D：绑定工作区会话续跑修改文件，TurnFileSnapshotHook 锁定 turn_seq 锚点并正常落盘 file_snapshots
-    let tmp_ws = temp_dir("resume-workspace-snap");
-    let ws_dir = tmp_ws.path.join("ws");
+#[tokio::test]
+async fn resume_session_in_workspace_persists_file_snapshots_on_anchored_turn() {
+    let tmp = temp_dir("resume-workspace-snap");
+    let ws_dir = tmp.path.join("ws");
     std::fs::create_dir_all(&ws_dir).unwrap();
     let note_path = ws_dir.join("note.txt");
     std::fs::write(&note_path, b"before-resume").unwrap();
-    let (runtime_ws, _) = make_runtime(&tmp_ws);
-    let (base_url_ws, _) = spawn_http_server(vec![
+    let (runtime, _) = make_runtime(&tmp);
+    let (base_url, _) = spawn_http_server(vec![
         MockReply::sse(anthropic_sse_tool_use(
             "tu_write_1",
             "write",
@@ -1317,10 +1268,10 @@ async fn resume_session_covers_four_modes_model_switch_workspace_snapshots_and_g
         MockReply::sse(anthropic_sse_text("已更新工作区文件")),
     ])
     .await;
-    runtime_ws
+    runtime
         .save_provider_profile(anthropic_profile_input(
             TEST_MODEL,
-            base_url_ws,
+            base_url,
             AuthModeDto::ApiKey,
             Some(SecretString::new("sk-ant-ws-1")),
             false,
@@ -1328,40 +1279,28 @@ async fn resume_session_covers_four_modes_model_switch_workspace_snapshots_and_g
         .await
         .unwrap();
 
-    runtime_ws
-        .storage()
-        .create_session(SessionRecord {
-            id: "sess-ws".into(),
-            title: "工作区续跑".into(),
-            model: Some(TEST_MODEL.into()),
-            workspace_root: Some(ws_dir.to_string_lossy().into_owned()),
-            approval_mode: ApprovalMode::FullAuto,
-            preset_id: None,
-            created_at_ms: 100,
-            updated_at_ms: 100,
-        })
-        .await
-        .unwrap();
-    runtime_ws
+    seed_stored_session(
+        &runtime,
+        "sess-ws",
+        "工作区续跑",
+        Some(ws_dir.to_string_lossy().into_owned()),
+    )
+    .await;
+    runtime
         .storage()
         .append_messages(
             "sess-ws",
-            &[StoredMessage {
-                id: "sess-ws:msg:0".into(),
-                session_id: "sess-ws".into(),
-                seq: 0,
-                message: Message {
-                    role: Role::User,
-                    content: vec![ContentBlock::Text {
-                        text: "修改 note.txt".into(),
-                    }],
-                },
-                created_at_ms: 100,
-            }],
+            &[text_stored_msg(
+                "sess-ws",
+                0,
+                Role::User,
+                "修改 note.txt",
+                100,
+            )],
         )
         .await
         .unwrap();
-    runtime_ws
+    runtime
         .storage()
         .record_turn_outcome(&TurnOutcomeRecord {
             session_id: "sess-ws".into(),
@@ -1373,18 +1312,17 @@ async fn resume_session_covers_four_modes_model_switch_workspace_snapshots_and_g
         .await
         .unwrap();
 
-    let (ch_ws, cap_ws) = capture_channel(Some(Arc::clone(&runtime_ws)));
-    runtime_ws.resume_session("sess-ws", ch_ws).await.unwrap();
-    let envs_ws = cap_ws.wait_finished().await;
+    let (ch, cap) = capture_channel(Some(Arc::clone(&runtime)));
+    runtime.resume_session("sess-ws", ch).await.unwrap();
     assert!(matches!(
-        envs_ws.last().unwrap().event,
+        cap.wait_finished().await.last().unwrap().event,
         ChatStreamEvent::RunFinished {
             outcome: RunFinishedOutcomeDto::Completed,
             ..
         }
     ));
     assert_eq!(std::fs::read(&note_path).unwrap(), b"after-resume");
-    let snaps = runtime_ws
+    let snaps = runtime
         .storage()
         .load_file_snapshots_from("sess-ws", 0)
         .await
