@@ -893,7 +893,38 @@ describe("T-039/T-052 实时进度、审批等待计时与思考瞬态生命周�
     expect(steps[0]?.text).toBeUndefined();
     expect(steps[0]?.textBlocks).toBeUndefined();
     expect(steps[0]?.thinkingText).toBeUndefined();
-    expect(steps[0]?.retryWait).toMatchObject({ attemptIndex: 1, maxAttempts: 5, delayMs: 1500, reason: "连接超时" });
+    expect(steps[0]?.retryWait).toMatchObject({
+      attemptIndex: 1,
+      maxAttempts: 5,
+      delayMs: 1500,
+      scheduledAtMs: 1210,
+      reason: "连接超时",
+    });
+
+    // 再次排期重试时更新 scheduledAtMs 并完整保留历史 attempts 记录（T-171）。
+    const rescheduled = applyStepEvent(
+      steps,
+      "run-r",
+      {
+        type: "step_retry_scheduled",
+        stepIndex: 0,
+        attemptIndex: 2,
+        maxAttempts: 5,
+        delayMs: 3000,
+        reason: "上游限流",
+        recovery: "rate_limited_or_overloaded",
+        resetDraft: false,
+      },
+      2800,
+    );
+    expect(rescheduled[0]?.retryWait).toMatchObject({
+      attemptIndex: 2,
+      maxAttempts: 5,
+      delayMs: 3000,
+      scheduledAtMs: 2800,
+      reason: "上游限流",
+    });
+    expect(rescheduled[0]?.attempts).toHaveLength(1);
 
     // stripLiveOutput 与 closeRunningSteps 必须剥离 retryWait 但保留 attempts 审计记录。
     const stripped = stripLiveOutput(steps);

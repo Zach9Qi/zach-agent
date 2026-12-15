@@ -18,6 +18,7 @@ import type { TerminalShellSyntax } from "@/types/ipc-terminal";
 import type {
   ApprovalCardItem,
   ChatMessageStatus,
+  StepRetryWait,
   TimelineStep,
 } from "@/types/ui-chat";
 
@@ -56,6 +57,14 @@ function inferTimelineStatus(steps: readonly TimelineStep[], running: boolean): 
   if (steps.some((step) => step.status === "failed")) return "failed";
   if (steps.some((step) => step.status === "cancelled")) return "cancelled";
   return "completed";
+}
+
+function formatRetryCountdown(wait: StepRetryWait, nowMs: number): string {
+  const delayMs = Number.isFinite(wait.delayMs) ? Math.max(0, wait.delayMs) : 0;
+  const scheduledAtMs = Number.isFinite(wait.scheduledAtMs) ? wait.scheduledAtMs : nowMs;
+  const remainingMs = Math.max(0, delayMs - Math.max(0, nowMs - scheduledAtMs));
+  const remainingSec = Math.ceil(remainingMs / 1000);
+  return remainingSec > 0 ? `剩余 ${remainingSec}s` : "即将重试";
 }
 
 export interface StepRetryControl {
@@ -124,24 +133,25 @@ export const StepTimeline = memo(function StepTimeline({
 
   const listId = useId();
 
-  // 仅当存在运行中且非审批挂起的计时目标时开启 100ms 时钟，空闲/暂停/卸载零后台定时器（ADR-0019 第 2 节）。
+  // 仅当存在运行中且非审批挂起的计时目标（含重试退避倒计时）时开启时钟，空闲/暂停/卸载零后台定时器（ADR-0019 第 2 节、ADR-0034 第 5 节）。
   const hasActiveTicker =
     isRunning &&
     !hasPendingApproval &&
-    steps.some((step) => {
-      if (step.status !== "running") return false;
-      const stepApprovals = approvalsByStepId?.get(step.id) ?? [];
-      const stepPaused = step.pausedAtMs !== undefined || stepApprovals.some(isPendingApproval);
-      if (stepPaused) return false;
-      return (
-        step.startedAtMs !== undefined ||
-        step.thinkingStartedAtMs !== undefined ||
-        step.toolCalls.some(
-          (call) =>
-            call.status === "running" && call.startedAtMs !== undefined && call.pausedAtMs === undefined,
-        )
-      );
-    });
+    (Boolean(activeRetryWait) ||
+      steps.some((step) => {
+        if (step.status !== "running") return false;
+        const stepApprovals = approvalsByStepId?.get(step.id) ?? [];
+        const stepPaused = step.pausedAtMs !== undefined || stepApprovals.some(isPendingApproval);
+        if (stepPaused) return false;
+        return (
+          step.startedAtMs !== undefined ||
+          step.thinkingStartedAtMs !== undefined ||
+          step.toolCalls.some(
+            (call) =>
+              call.status === "running" && call.startedAtMs !== undefined && call.pausedAtMs === undefined,
+          )
+        );
+      }));
   const nowMs = useLiveClock(hasActiveTicker);
 
   function handleOuterToggle() {
@@ -323,7 +333,7 @@ export const StepTimeline = memo(function StepTimeline({
               />
               <div className="min-w-0 flex-1">
                 <p className="text-meta font-medium text-warning tabular-nums">
-                  {`等待重试 · 第 ${Math.min(activeRetryWait.attemptIndex + 1, activeRetryWait.maxAttempts)}/${activeRetryWait.maxAttempts} 次尝试${activeRetryWait.delayMs > 0 ? ` · ${formatDuration(activeRetryWait.delayMs)}` : ""}`}
+                  {`等待重试 · 第 ${Math.min(activeRetryWait.attemptIndex + 1, activeRetryWait.maxAttempts)}/${activeRetryWait.maxAttempts} 次尝试 · ${formatRetryCountdown(activeRetryWait, nowMs)}`}
                 </p>
                 {activeRetryWait.reason.trim() !== "" && (
                   <p className="mt-0.5 break-words text-meta text-warning">
