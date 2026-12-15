@@ -221,4 +221,44 @@ describe("Dialog 模态对话框原语", () => {
     await user.click(backdrop);
     expect(screen.getByRole("dialog", { name: "测试对话框" })).toBeInTheDocument();
   });
+
+  it("支持通过 headerActions 在关闭按钮左侧挂载顶栏操作并参与键盘焦点循环", async () => {
+    const user = userEvent.setup({ delay: null });
+    const onAction = vi.fn();
+    const onClose = vi.fn();
+
+    render(
+      <Dialog
+        open
+        title="带顶栏操作的对话框"
+        onClose={onClose}
+        headerActions={
+          <Button variant="plain" size="icon-md" aria-label="顶栏操作" onClick={onAction}>
+            动作
+          </Button>
+        }
+      >
+        <p>仅展示内容</p>
+      </Dialog>,
+    );
+
+    const dialog = screen.getByRole("dialog", { name: "带顶栏操作的对话框" });
+    const actionBtn = within(dialog).getByRole("button", { name: "顶栏操作" });
+    const closeBtn = within(dialog).getByRole("button", { name: "关闭对话框" });
+
+    // headerActions 渲染于关闭按钮左侧（DOM 先序且在同一顶栏动作容器中）。
+    expect(actionBtn.compareDocumentPosition(closeBtn) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+
+    // 内容区无可聚焦控件时默认落焦于顶栏首个可用动作，且 Tab 在顶栏动作与关闭按钮间循环。
+    expect(actionBtn).toHaveFocus();
+    await user.click(actionBtn);
+    expect(onAction).toHaveBeenCalledOnce();
+    expect(onClose).not.toHaveBeenCalled();
+
+    actionBtn.focus();
+    await user.tab();
+    expect(closeBtn).toHaveFocus();
+    await user.tab();
+    expect(actionBtn).toHaveFocus();
+  });
 });

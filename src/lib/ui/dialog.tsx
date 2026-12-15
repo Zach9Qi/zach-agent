@@ -22,6 +22,7 @@ export interface DialogProps {
   size?: DialogSize;
   closeDisabled?: boolean;
   initialFocusRef?: RefObject<HTMLElement | null>;
+  headerActions?: ReactNode;
   onClose: () => void;
   onSubmit?: (event: FormEvent<HTMLFormElement>) => void;
   footer?: ReactNode;
@@ -61,6 +62,7 @@ export function Dialog({
   size = "md",
   closeDisabled = false,
   initialFocusRef,
+  headerActions,
   onClose,
   onSubmit,
   footer,
@@ -198,7 +200,12 @@ export function Dialog({
           SIZE_CLASSES[size],
         )}
       >
-        <div className="flex shrink-0 items-start justify-between gap-3 border-b border-hairline px-5 py-4">
+        <div
+          className={cn(
+            "flex shrink-0 justify-between gap-3 border-b border-hairline px-5 py-4",
+            description ? "items-start" : "items-center",
+          )}
+        >
           <div className="min-w-0 flex-1">
             <h2 id={titleId} className="truncate text-heading text-fg">
               {title}
@@ -209,21 +216,24 @@ export function Dialog({
               </p>
             )}
           </div>
-          <Button
-            variant="plain"
-            size="icon-md"
-            aria-label="关闭对话框"
-            title="关闭"
-            disabled={closeDisabled}
-            className="shrink-0"
-            onClick={() => {
-              if (!closeDisabled) {
-                onClose();
-              }
-            }}
-          >
-            <X size={16} strokeWidth={1.6} aria-hidden />
-          </Button>
+          <div className="flex shrink-0 items-center gap-1">
+            {headerActions}
+            <Button
+              variant="plain"
+              size="icon-md"
+              aria-label="关闭对话框"
+              title="关闭"
+              disabled={closeDisabled}
+              className="shrink-0"
+              onClick={() => {
+                if (!closeDisabled) {
+                  onClose();
+                }
+              }}
+            >
+              <X size={16} strokeWidth={1.6} aria-hidden />
+            </Button>
+          </div>
         </div>
 
         {onSubmit ? (

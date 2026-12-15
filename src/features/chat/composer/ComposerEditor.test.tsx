@@ -1,7 +1,7 @@
 import { fireEvent, render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { useState } from "react";
-import { describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 
 import type { PendingImageAttachment } from "@/types/ui-chat";
 
@@ -11,6 +11,22 @@ import type { ComposerDraft } from "./slash-commands";
 
 const SAMPLE_PNG_B64 =
   "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+X2dIAAAAASUVORK5CYII=";
+const SAMPLE_SHA = "b".repeat(64);
+
+type ComposerTauriWindow = Window & {
+  isTauri?: boolean;
+  __TAURI_INTERNALS__?: {
+    convertFileSrc: (filePath: string, protocol?: string) => string;
+    invoke: (cmd: string, args?: Record<string, unknown>) => Promise<unknown>;
+  };
+};
+
+afterEach(() => {
+  const win = window as ComposerTauriWindow;
+  delete win.isTauri;
+  delete win.__TAURI_INTERNALS__;
+  vi.restoreAllMocks();
+});
 
 function makePending(idx: number): PendingImageAttachment {
   return {
@@ -207,5 +223,82 @@ describe("ChatComposer 行内图片胶囊、# 待发选图菜单与联动灯箱�
     fireEvent.compositionEnd(editor);
     expect(screen.queryByText("输入消息…")).toBeNull();
     expect(editor).toHaveTextContent("你好");
+  });
+
+  it("输入舱待发胶囊（含 blob_ref 与 inline）打开灯箱时补齐 source 与标题建议名支持复制/下载", async () => {
+    const user = userEvent.setup({ delay: null });
+    const invoke = vi.fn<(cmd: string, args?: Record<string, unknown>) => Promise<unknown>>(async (cmd) => {
+      if (cmd === "save_image") return { saved: true };
+      if (cmd === "get_prompt_assets_snapshot") {
+        return {
+          presets: [],
+          rules: [],
+          skills: [],
+          templates: [],
+          diagnostics: [],
+          externalInstructionsEnabled: true,
+        };
+      }
+      return undefined;
+    });
+    const win = window as ComposerTauriWindow;
+    win.isTauri = true;
+    win.__TAURI_INTERNALS__ = {
+      convertFileSrc: (filePath: string, protocol = "asset") => `http://${protocol}.localhost/${filePath}`,
+      invoke: (cmd, args) => invoke(cmd, args),
+    };
+
+    const blobPending: PendingImageAttachment = {
+      id: "pending-blob",
+      source: "blob_ref",
+      sha256: SAMPLE_SHA,
+      mediaType: "image/png",
+      width: 320,
+      height: 240,
+      byteSize: 2048,
+    };
+    const inlinePending = makePending(2);
+
+    render(
+      <ComposerHarness
+        initialDraft={{
+          commandId: null,
+          text: "",
+          attachments: [blobPending, inlinePending],
+        }}
+      />,
+    );
+
+    const editor = screen.getByRole("textbox", { name: "输入消息" });
+    await user.click(screen.getByRole("button", { name: "插入图 1" }));
+    await user.click(screen.getByRole("button", { name: "插入图 2" }));
+
+    // 1. blob_ref 待发胶囊 -> 灯箱复制/下载传 kind: "blob_ref" 与 suggestedName: "图 1"
+    await user.click(within(editor).getByRole("button", { name: "查看图 1" }));
+    const blobDialog = await screen.findByRole("dialog");
+    await user.click(within(blobDialog).getByRole("button", { name: "复制图片" }));
+    expect(invoke).toHaveBeenCalledWith("copy_image", {
+      input: { source: { kind: "blob_ref", sha256: SAMPLE_SHA } },
+    });
+    await user.click(within(blobDialog).getByRole("button", { name: "下载图片" }));
+    expect(invoke).toHaveBeenCalledWith("save_image", {
+      input: { source: { kind: "blob_ref", sha256: SAMPLE_SHA }, suggestedName: "图 1" },
+    });
+    await user.click(within(blobDialog).getByRole("button", { name: "关闭对话框" }));
+
+    // 2. inline 待发胶囊 -> 灯箱复制/下载传 kind: "inline" 与 suggestedName: "图 2"
+    await user.click(within(editor).getByRole("button", { name: "查看图 2" }));
+    const inlineDialog = await screen.findByRole("dialog");
+    await user.click(within(inlineDialog).getByRole("button", { name: "复制图片" }));
+    expect(invoke).toHaveBeenCalledWith("copy_image", {
+      input: { source: { kind: "inline", mediaType: "image/png", base64Data: SAMPLE_PNG_B64 } },
+    });
+    await user.click(within(inlineDialog).getByRole("button", { name: "下载图片" }));
+    expect(invoke).toHaveBeenCalledWith("save_image", {
+      input: {
+        source: { kind: "inline", mediaType: "image/png", base64Data: SAMPLE_PNG_B64 },
+        suggestedName: "图 2",
+      },
+    });
   });
 });

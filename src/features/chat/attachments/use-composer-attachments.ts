@@ -12,7 +12,7 @@ import {
 } from "react";
 
 import { normalizeIpcError, pickImageFiles, watchImageDrops } from "@/services/chat";
-import type { PickedImageFileDto } from "@/types/ipc-chat";
+import type { ImageAttachmentInput, PickedImageFileDto } from "@/types/ipc-chat";
 import type { RuntimeStatusDto } from "@/types/ipc-provider";
 import type { PendingImageAttachment } from "@/types/ui-chat";
 
@@ -35,6 +35,8 @@ export interface LightboxImage {
   url: string;
   title: string;
   alt?: string;
+  source?: ImageAttachmentInput;
+  suggestedName?: string;
 }
 
 export interface AttachmentUiContextValue {

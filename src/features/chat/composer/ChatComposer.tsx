@@ -7,6 +7,7 @@ import { useEffect, useMemo, useRef, useState, type FormEvent } from "react";
 
 import { cn } from "@/lib/cn";
 import { Button } from "@/lib/ui/button";
+import type { ImageAttachmentInput } from "@/types/ipc-chat";
 import type { SettingsTabId } from "@/types/ui-navigation";
 
 import { ComposerAttachmentStrip } from "../attachments/AttachmentViews";
@@ -270,7 +271,11 @@ export function ChatComposer({
     const url = resolvePendingAttachmentUrl(item);
     if (url === null) return;
     const label = `图 ${idx + 1}`;
-    openLightbox({ url, title: label, alt: label });
+    const source: ImageAttachmentInput =
+      item.source === "blob_ref"
+        ? { kind: "blob_ref", sha256: item.sha256 }
+        : { kind: "inline", mediaType: item.mediaType, base64Data: item.base64Data };
+    openLightbox({ url, title: label, alt: label, source, suggestedName: label });
   }
 
   function handleSubmit(event: FormEvent<HTMLFormElement>) {

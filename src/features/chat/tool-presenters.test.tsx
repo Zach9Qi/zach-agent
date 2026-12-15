@@ -15,6 +15,7 @@ interface TauriConvertWindow extends Window {
   isTauri?: boolean;
   __TAURI_INTERNALS__?: {
     convertFileSrc?: (filePath: string, protocol?: string) => string;
+    invoke?: (cmd: string, args?: Record<string, unknown>) => Promise<unknown>;
   };
 }
 
@@ -148,10 +149,14 @@ describe("presentTool 展开区（组件渲染、交互与安全边界）", () =
     nonDesktop.unmount();
 
     // 桌面桥接就绪时直接以 lazy loading <img src={attachmentUrl} /> 渲染，并在 onError 后切为「图片不可用」
+    const invoke = vi.fn<(cmd: string, args?: Record<string, unknown>) => Promise<unknown>>(async (cmd) =>
+      cmd === "save_image" ? { saved: true } : undefined,
+    );
     const win = window as TauriConvertWindow;
     win.isTauri = true;
     win.__TAURI_INTERNALS__ = {
       convertFileSrc: (filePath: string, protocol?: string) => `http://${protocol}.localhost/${filePath}`,
+      invoke: (cmd, args) => invoke(cmd, args),
     };
     const desktop = render(
       <AttachmentProvider sessionId="sess-tool">
@@ -179,7 +184,7 @@ describe("presentTool 展开区（组件渲染、交互与安全边界）", () =
     expect(img.src).toBe(`http://attachment.localhost/${validSha}.png`);
     expect(img).toHaveAttribute("loading", "lazy");
 
-    // 点击工具读图卡片通过 AttachmentProvider 共用灯箱打开大图，关闭后仍留在原详情中
+    // 点击工具读图卡片通过 AttachmentProvider 共用灯箱打开大图，顶栏复制/下载携带路径与 blob_ref
     await user.click(screen.getByRole("button", { name: "查看shot.png" }));
     const dialog = await screen.findByRole("dialog");
     expect(within(dialog).getByRole("heading", { name: "shot.png" })).toBeInTheDocument();
@@ -187,6 +192,14 @@ describe("presentTool 展开区（组件渲染、交互与安全边界）", () =
       "src",
       `http://attachment.localhost/${validSha}.png`,
     );
+    await user.click(within(dialog).getByRole("button", { name: "复制图片" }));
+    expect(invoke).toHaveBeenCalledWith("copy_image", {
+      input: { source: { kind: "blob_ref", sha256: validSha } },
+    });
+    await user.click(within(dialog).getByRole("button", { name: "下载图片" }));
+    expect(invoke).toHaveBeenCalledWith("save_image", {
+      input: { source: { kind: "blob_ref", sha256: validSha }, suggestedName: "shot.png" },
+    });
     await user.click(within(dialog).getByRole("button", { name: "关闭对话框" }));
     expect(screen.queryByRole("dialog")).toBeNull();
 
