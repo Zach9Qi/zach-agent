@@ -3,8 +3,8 @@
 use std::collections::{BTreeMap, VecDeque};
 
 use agent_core::{
-    CoreError, ModelStreamEvent, PartialUsage, ProviderRecoveryAction, SecretString, StopReason,
-    StreamBlockDelta, StreamBlockKind,
+    CoreError, ModelStreamEvent, PartialUsage, SecretString, StopReason, StreamBlockDelta,
+    StreamBlockKind,
 };
 use provider_common::{
     SseEventDecoder, SseFrame, SseLineFramer, deserialize_null_default, invalid_utf8_error,
@@ -209,8 +209,7 @@ impl SseDecoder {
                 out.push_back(Err(CoreError::Provider {
                     code: Some("invalid_sse_event".into()),
                     message: format!("解析 OpenAI Chat Completions SSE 分片结构失败: {err}"),
-                    recovery: ProviderRecoveryAction::Fatal,
-                    retry_after_ms: None,
+                    retryable: false,
                     status_code: None,
                 }));
                 return;
@@ -399,8 +398,7 @@ impl SseDecoder {
                 message: format!(
                     "OpenAI Chat Completions 工具调用分片 index={upstream_index} 缺少 id 或 function.name"
                 ),
-                recovery: ProviderRecoveryAction::Fatal,
-                retry_after_ms: None,
+                retryable: false,
                 status_code: None,
             }));
             return;

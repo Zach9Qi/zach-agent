@@ -95,7 +95,6 @@ function makeDetail(session: SessionSummaryDto, usageSource: "exact" | "estimate
     messages: [{ id: "m1", role: "user", content: "历史消息", createdAtMs: 1000 }],
     compactions: [],
     isActive: false,
-    resumable: false,
     contextStatus: {
       usedTokens: 12000,
       breakdown: {

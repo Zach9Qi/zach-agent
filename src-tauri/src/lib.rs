@@ -367,8 +367,6 @@ pub fn configure_builder<R: tauri::Runtime>(
             commands::prompts::update_prompt_settings,
             commands::prompts::open_prompt_assets_dir,
             commands::chat::send_message,
-            commands::chat::resume_session,
-            commands::chat::skip_retry_wait,
             commands::chat::cancel_run,
             commands::chat::list_sessions,
             commands::chat::get_session_detail,

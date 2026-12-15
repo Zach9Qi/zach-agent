@@ -2,12 +2,12 @@
 
 use std::collections::HashSet;
 
-use agent_core::{CoreError, ProviderRecoveryAction, SecretString};
+use agent_core::{CoreError, SecretString};
 use serde::{Deserialize, Deserializer};
 use serde_json::Value;
 
 use crate::error::{
-    build_normalized_provider_error, classify_http_status, is_context_window_exceeded_error,
+    build_normalized_provider_error, is_context_window_exceeded_error, is_retryable_status,
     redact_message, value_to_code_string,
 };
 use crate::normalize_model_id;
@@ -43,8 +43,7 @@ pub fn parse_openai_models_response(
         serde_json::from_slice(body).map_err(|err| CoreError::Provider {
             code: Some("invalid_response".into()),
             message: redact_message(&format!("解析模型列表响应 JSON 失败: {err}"), active_secret),
-            recovery: ProviderRecoveryAction::Fatal,
-            retry_after_ms: None,
+            retryable: false,
             status_code: None,
         })?;
     let mut models = Vec::new();
@@ -59,29 +58,25 @@ pub fn parse_openai_models_response(
     Ok(models)
 }
 
-/// 按流式 SSE 错误码/类型归类可重试恢复动作（覆盖 Anthropic 与 OpenAI 协议族及兼容网关常见瞬态码）。
-#[must_use]
-pub fn classify_sse_error_code(code: Option<&str>) -> Option<ProviderRecoveryAction> {
-    match code.map(str::trim) {
-        Some(
-            "rate_limit_exceeded"
-            | "rate_limit_error"
-            | "too_many_requests"
-            | "overloaded"
-            | "overloaded_error"
-            | "model_overloaded",
-        ) => Some(ProviderRecoveryAction::RateLimitedOrOverloaded),
-        Some(
-            "server_error" | "timeout" | "timeout_error" | "service_unavailable" | "api_error",
-        ) => Some(ProviderRecoveryAction::TransientTransport),
-        _ => None,
-    }
-}
-
 /// 判断流式 SSE 错误码/类型是否属于可安全重试的瞬态故障（覆盖 Anthropic 与 OpenAI 协议族及兼容网关常见瞬态码）。
 #[must_use]
 pub fn is_retryable_error_code(code: Option<&str>) -> bool {
-    classify_sse_error_code(code).is_some()
+    matches!(
+        code,
+        Some(
+            "rate_limit_exceeded"
+                | "rate_limit_error"
+                | "server_error"
+                | "overloaded"
+                | "overloaded_error"
+                | "model_overloaded"
+                | "too_many_requests"
+                | "timeout"
+                | "timeout_error"
+                | "service_unavailable"
+                | "api_error"
+        )
+    )
 }
 
 /// 解析单帧 SSE 文本负载为 JSON `Value`，统一处理 EOF 尾部半截 JSON 与 `event: error` 纯文本错误。
@@ -109,8 +104,7 @@ pub fn parse_sse_json_frame(
                     None,
                     Some("stream_error"),
                     trimmed,
-                    ProviderRecoveryAction::Fatal,
-                    None,
+                    false,
                     active_secret,
                 ))
             } else {
@@ -180,18 +174,9 @@ pub fn parse_sse_error(
     let (code, kind, raw_msg, status_code) =
         extract_sse_error_fields(err_val, default_message, ignore_error_type);
 
-    let code_recovery = classify_sse_error_code(code.as_deref())
-        .or_else(|| classify_sse_error_code(kind.as_deref()));
-    let status_recovery = status_code.map(classify_http_status);
-    let default_recovery = match (code_recovery, status_recovery) {
-        (Some(ProviderRecoveryAction::RateLimitedOrOverloaded), _)
-        | (_, Some(ProviderRecoveryAction::RateLimitedOrOverloaded)) => {
-            ProviderRecoveryAction::RateLimitedOrOverloaded
-        }
-        (Some(recovery), _) => recovery,
-        (None, Some(recovery)) => recovery,
-        (None, None) => ProviderRecoveryAction::Fatal,
-    };
+    let retryable = status_code.is_some_and(is_retryable_status)
+        || is_retryable_error_code(code.as_deref())
+        || is_retryable_error_code(kind.as_deref());
 
     build_normalized_provider_error(
         status_code,
@@ -199,24 +184,22 @@ pub fn parse_sse_error(
         kind,
         default_code,
         &raw_msg,
-        default_recovery,
-        None,
+        retryable,
         active_secret,
     )
 }
 
 #[cfg(test)]
 mod tests {
-    use agent_core::{CoreError, ProviderRecoveryAction};
+    use agent_core::CoreError;
     use serde::Deserialize;
     use serde_json::json;
 
     use super::{
-        classify_sse_error_code, deserialize_null_default, is_openai_error_context_overflow,
-        is_retryable_error_code, parse_openai_models_response, parse_sse_error,
-        parse_sse_json_frame,
+        deserialize_null_default, is_openai_error_context_overflow, is_retryable_error_code,
+        parse_openai_models_response, parse_sse_error, parse_sse_json_frame,
     };
-    use crate::error::{CONTEXT_LENGTH_EXCEEDED_CODE, INSUFFICIENT_QUOTA_CODE};
+    use crate::error::CONTEXT_LENGTH_EXCEEDED_CODE;
 
     #[derive(Debug, Deserialize, PartialEq, Eq)]
     struct Sample {
@@ -247,14 +230,7 @@ mod tests {
 
     #[test]
     fn classifies_retryable_error_codes_and_parses_sse_frames() {
-        assert_eq!(
-            classify_sse_error_code(Some("rate_limit_exceeded")),
-            Some(ProviderRecoveryAction::RateLimitedOrOverloaded)
-        );
-        assert_eq!(
-            classify_sse_error_code(Some("server_error")),
-            Some(ProviderRecoveryAction::TransientTransport)
-        );
+        assert!(is_retryable_error_code(Some("rate_limit_exceeded")));
         assert!(is_retryable_error_code(Some("model_overloaded")));
         assert!(!is_retryable_error_code(Some("invalid_api_key")));
         assert!(!is_retryable_error_code(None));
@@ -267,7 +243,7 @@ mod tests {
             parse_sse_json_frame("plain failure", Some("error"), true, "Test", None),
             Err(CoreError::Provider {
                 code: Some(ref c),
-                recovery: ProviderRecoveryAction::Fatal,
+                retryable: false,
                 ..
             }) if c == "stream_error"
         ));
@@ -275,7 +251,7 @@ mod tests {
             parse_sse_json_frame("{bad", None, false, "Test", None),
             Err(CoreError::Provider {
                 code: Some(ref c),
-                recovery: ProviderRecoveryAction::Fatal,
+                retryable: false,
                 ..
             }) if c == "invalid_sse_json"
         ));
@@ -291,32 +267,10 @@ mod tests {
             err,
             CoreError::Provider {
                 code: Some(ref c),
-                recovery: ProviderRecoveryAction::RateLimitedOrOverloaded,
+                retryable: true,
                 ..
             } if c == "rate_limit_exceeded"
         ));
-
-        // SSE 内嵌伪 429 欠费帧：即使带 status=429 与 rate_limit_error，也必须判 Fatal 并规范化错误码
-        for billing_frame in [
-            json!({"status": 429, "type": "rate_limit_error", "code": "insufficient_quota", "message": "You exceeded your current quota"}),
-            json!({"status": 429, "error": {"type": "rate_limit_error", "code": "billing_hard_limit_reached", "message": "hard limit"}}),
-            json!({"status": 429, "error": {"type": "rate_limit_error", "code": 5001, "message": "quota exceeded"}}),
-        ] {
-            let parsed =
-                parse_sse_error(&billing_frame, Some("stream_error"), "fallback", true, None);
-            assert!(
-                matches!(
-                    parsed,
-                    CoreError::Provider {
-                        code: Some(ref c),
-                        recovery: ProviderRecoveryAction::Fatal,
-                        retry_after_ms: None,
-                        ..
-                    } if matches!(c.as_str(), INSUFFICIENT_QUOTA_CODE | "quota_exceeded" | "billing_hard_limit_reached")
-                ),
-                "SSE 欠费帧必须判 Fatal：{parsed:?}"
-            );
-        }
     }
 
     #[test]
@@ -334,7 +288,7 @@ mod tests {
                 err,
                 CoreError::Provider {
                     code: Some(ref c),
-                    recovery: ProviderRecoveryAction::ContextOverflow,
+                    retryable: false,
                     ..
                 } if c == CONTEXT_LENGTH_EXCEEDED_CODE
             ));
@@ -352,7 +306,7 @@ mod tests {
             plain_overflow,
             Err(CoreError::Provider {
                 code: Some(ref c),
-                recovery: ProviderRecoveryAction::ContextOverflow,
+                retryable: false,
                 ..
             }) if c == CONTEXT_LENGTH_EXCEEDED_CODE
         ));

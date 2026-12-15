@@ -4,8 +4,6 @@
 //! 推理摘要、工具入出参与错误文本在出 Rust 前经 `security-redact` 统一脱敏；
 //! 助手 `ContentBlock::Text`（`ChatMessageDto.content` 与 `TraceStepDto.text`）不经 `redact_text`，避免误伤示例代码。
 
-mod resumable;
-
 use std::collections::HashMap;
 
 use agent_core::{
@@ -17,11 +15,7 @@ use crate::dto::{
     ChatMessageDto, ChatMessageRoleDto, ContextStatusDto, RunFinishedOutcomeDto,
     SessionAttachmentDto, SessionCompactionDto, SessionCostSummaryDto, SessionDetailDto,
     SessionSummaryDto, StopReasonDto, TokenUsageDto, ToolCallStatusDto, ToolOutputDto,
-    TraceAttemptDto, TraceStepDto, TraceStepStatusDto, TraceToolCallDto,
-};
-
-pub use resumable::{
-    ResumableTurnCheckpoint, is_session_resumable, resolve_resumable_turn_checkpoint,
+    TraceStepDto, TraceStepStatusDto, TraceToolCallDto,
 };
 
 /// 以 `Role::User` 划分的一个逻辑回合；`user == None` 为首条 User 之前的虚拟前置区间。
@@ -68,30 +62,6 @@ pub fn project_session_detail_with_context(
     compactions: &[CompactionRecord],
     context_status: Option<ContextStatusDto>,
     is_active: bool,
-) -> SessionDetailDto {
-    project_session_detail_with_slot_state(
-        session,
-        stored_messages,
-        traces,
-        turn_outcomes,
-        compactions,
-        context_status,
-        is_active,
-        is_active,
-    )
-}
-
-#[allow(clippy::too_many_arguments)]
-#[must_use]
-pub(crate) fn project_session_detail_with_slot_state(
-    session: SessionRecord,
-    stored_messages: &[StoredMessage],
-    traces: &[TraceEntry],
-    turn_outcomes: &[TurnOutcomeRecord],
-    compactions: &[CompactionRecord],
-    context_status: Option<ContextStatusDto>,
-    is_active: bool,
-    has_exclusive_slot: bool,
 ) -> SessionDetailDto {
     let mut sorted: Vec<&StoredMessage> = stored_messages.iter().collect();
     sorted.sort_by(|a, b| {
@@ -196,18 +166,11 @@ pub(crate) fn project_session_detail_with_slot_state(
         .collect();
     let cost_summary = compute_session_cost_summary(traces, compactions);
     let total_cost_micro_usd = cost_summary.map(|summary| summary.total_micro_usd);
-    let resumable = is_session_resumable(
-        stored_messages,
-        traces,
-        turn_outcomes,
-        is_active || has_exclusive_slot,
-    );
 
     SessionDetailDto {
         session: SessionSummaryDto::from_record_with_cost(session, is_active, total_cost_micro_usd),
         messages: projected,
         is_active,
-        resumable,
         compactions: projected_compactions,
         context_status,
         cost_summary,
@@ -458,11 +421,6 @@ fn step_from_trace(trace: &TraceEntry, message: Option<&StoredMessage>) -> Trace
                 },
             })
             .collect(),
-        attempts: trace
-            .attempts
-            .iter()
-            .map(TraceAttemptDto::redacted)
-            .collect(),
         error: trace.error.as_deref().map(security_redact::redact_text),
         status: match trace.status {
             TraceStepStatus::Completed => TraceStepStatusDto::Completed,
@@ -517,7 +475,6 @@ fn fallback_step(
         has_redacted_thinking: has_redacted.then_some(true),
         text,
         tool_calls,
-        attempts: Vec::new(),
         error: None,
         status: TraceStepStatusDto::Completed,
     })

@@ -37,8 +37,6 @@ pub(crate) const EXPECTED_COMMANDS: &[&str] = &[
     "update_prompt_settings",
     "open_prompt_assets_dir",
     "send_message",
-    "resume_session",
-    "skip_retry_wait",
     "cancel_run",
     "list_sessions",
     "get_session_detail",

@@ -6,7 +6,8 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use agent_core::{ignore_cleanup_err, now_unix_ms};
 
 use crate::dto::{
-    ChatStreamEnvelope, ChatStreamEvent, IpcError, RunFinishedOutcomeDto, TokenUsageDto,
+    ChatStreamEnvelope, ChatStreamEvent, IpcError, IpcErrorCode, RunFinishedOutcomeDto,
+    TokenUsageDto,
 };
 
 use super::super::StreamSink;
@@ -105,7 +106,11 @@ impl Drop for RunTerminalGuard {
             outcome: RunFinishedOutcomeDto::Failed,
             usage: TokenUsageDto::default(),
             finished_at_ms: now_unix_ms(),
-            error: Some(IpcError::internal_error("后台对话任务异常中止")),
+            error: Some(IpcError {
+                code: IpcErrorCode::InternalError,
+                message: "后台对话任务异常中止".to_owned(),
+                retryable: false,
+            }),
         });
     }
 }

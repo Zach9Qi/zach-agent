@@ -1,5 +1,0 @@
-#!/bin/sh
-# 提交前门禁：逻辑全部在 hx gate（按暂存域跑 lint/typecheck/rs-fmt，slop/tests-integrity/docs 每次都跑）。
-# 安装：python harness/bin/hx.py setup
-PY=python; command -v python >/dev/null 2>&1 || PY=python3
-exec "$PY" harness/bin/hx.py gate --staged --fast

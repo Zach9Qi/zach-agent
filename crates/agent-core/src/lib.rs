@@ -17,8 +17,6 @@ pub mod ir;
 pub mod model_id;
 mod progress;
 pub mod records;
-pub mod retry;
-pub mod run_control;
 pub mod runtime;
 pub mod secret;
 pub mod spi;
@@ -40,7 +38,7 @@ pub use context_budget::{
     MIN_AUTO_COMPACT_THRESHOLD_PERCENT, compute_input_budget, effective_output_tokens,
     estimate_text_tokens, tokens_from_char_counts,
 };
-pub use error::{CoreError, ProviderRecoveryAction};
+pub use error::CoreError;
 pub use ir::{
     AgentEvent, ApprovalDecision, ApprovalMode, ApprovalPrompt, ApprovalRequest, AttachmentBlob,
     AttachmentCleanupReport, CapturedFileChange, ContentBlock, DEFAULT_OUTBOUND_IMAGE_MAX_DIM,
@@ -49,28 +47,22 @@ pub use ir::{
     MAX_OUTBOUND_IMAGE_BYTES, MAX_TOOL_IMAGE_BYTES, MAX_TOTAL_ATTACHMENT_BYTES,
     MAX_USER_IMAGE_BYTES, Message, ModelRequest, ModelResponse, ModelStreamEvent, NewAttachment,
     PartialUsage, PathAccessKind, PromptCachePolicy, PromptCacheTtl, ProtocolKind, ReasoningConfig,
-    ReasoningEffort, ReasoningOpaque, RememberOption, RememberPayload, RememberScope,
-    RetryResolution, Role, RunOutcome, RunResult, STAGED_ATTACHMENT_GRACE_MS,
-    SessionAttachmentRecord, SessionRecord, ShellKind, StopReason, StoredMessage, StreamBlockDelta,
-    StreamBlockKind, SystemPrompt, TokenUsage, ToolDefinition, ToolImageRef, ToolOutput,
-    ToolOutputChannel, ToolOutputDelta, ToolResultContent, TraceAttemptRecord, TraceAttemptStatus,
-    TraceEntry, TraceStepStatus, TraceToolRecord, TraceToolStatus, TurnOutcomeRecord,
-    UNIVERSAL_REASONING_EFFORTS, ValidatedAttachment, build_user_message_with_attachment_records,
-    check_image_pixel_bounds, compute_outbound_image_dimensions, decode_base64_strict,
-    encode_base64, inspect_image_bytes, is_valid_sha256_hex, message_contains_inline_base64,
-    outbound_image_max_edge, scale_dimensions_to_max_edge, tool_output_contains_inline_base64,
+    ReasoningEffort, ReasoningOpaque, RememberOption, RememberPayload, RememberScope, Role,
+    RunOutcome, RunResult, STAGED_ATTACHMENT_GRACE_MS, SessionAttachmentRecord, SessionRecord,
+    ShellKind, StopReason, StoredMessage, StreamBlockDelta, StreamBlockKind, SystemPrompt,
+    TokenUsage, ToolDefinition, ToolImageRef, ToolOutput, ToolOutputChannel, ToolOutputDelta,
+    ToolResultContent, TraceEntry, TraceStepStatus, TraceToolRecord, TraceToolStatus,
+    TurnOutcomeRecord, UNIVERSAL_REASONING_EFFORTS, ValidatedAttachment,
+    build_user_message_with_attachment_records, check_image_pixel_bounds,
+    compute_outbound_image_dimensions, decode_base64_strict, encode_base64, inspect_image_bytes,
+    is_valid_sha256_hex, message_contains_inline_base64, outbound_image_max_edge,
+    scale_dimensions_to_max_edge, tool_output_contains_inline_base64,
     validate_new_attachment_with_limit, validate_new_tool_attachment, validate_new_user_attachment,
     validate_no_inline_base64_messages, validate_no_inline_base64_traces,
     validate_user_attachment_inputs,
 };
 pub use model_id::{DEFAULT_API_PATH_PREFIX, MAX_MODEL_ID_CHARS, normalize_model_id};
 pub use records::{UserAttachmentInput, sum_recorded_cost_micro_usd, validate_optional_preset_id};
-pub use retry::{
-    DEFAULT_RETRY_BASE_DELAY_MS, DEFAULT_RETRY_JITTER_PERCENT, DEFAULT_RETRY_MAX_RETRIES,
-    DEFAULT_RETRY_MAX_WAIT_MS, RetryDecision, RetryPolicy, SUMMARY_RETRY_BASE_DELAY_MS,
-    SUMMARY_RETRY_MAX_RETRIES, SUMMARY_RETRY_MAX_WAIT_MS, format_wait_duration,
-};
-pub use run_control::{RetryWaitGuard, RunControl, RunControlToken, SkipWaitFuture};
 pub use runtime::{
     AgentRuntime, CompactionExecutionOutcome, CompactionRunEnv, NoopStorage, PassThroughContext,
     TurnRequest, duration_to_ms, is_first_token_event, now_unix_ms, run_compaction,
@@ -79,8 +71,8 @@ pub use secret::SecretString;
 pub use spi::{
     ApprovalHandler, AttachmentMessageBuilder, BeforeToolCall, BoxFuture, BoxStream, Context,
     ContextInput, CostCalculator, CredentialStore, ExtractedPathArg, FileSnapshotRecorder, Hook,
-    ModelProvider, ModelStream, NoopRetrySleeper, PostModelContextInput, PreparedContext,
-    RetrySleeper, Storage, Tool, ToolCallContext, ToolCapability, ToolHookDecision, ToolProgress,
+    ModelProvider, ModelStream, PostModelContextInput, PreparedContext, Storage, Tool,
+    ToolCallContext, ToolCapability, ToolHookDecision, ToolProgress,
 };
 pub use sync::{ignore_cleanup_err, lock_unpoisoned, read_unpoisoned, write_unpoisoned};
 

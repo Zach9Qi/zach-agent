@@ -218,9 +218,10 @@ describe("ChatMessageList 流式渲染隔离与 memo 回归", () => {
       platform: "windows",
       chatError: null,
       timelineCarriesChatError: false,
-      rewind: { busy: false, onRequest: onRequestRewind },
+      rewindBusy: false,
       compaction: compactionSlice,
       onResolveApproval,
+      onRequestRewind,
     };
 
     const { rerender } = render(

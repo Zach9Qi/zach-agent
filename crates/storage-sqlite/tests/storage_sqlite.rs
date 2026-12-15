@@ -7,8 +7,7 @@ use std::sync::Arc;
 use agent_core::{
     ApprovalMode, ContentBlock, CoreError, ImageSource, Message, ProtocolKind, ReasoningOpaque,
     Role, RunOutcome, SessionRecord, StopReason, Storage, StoredMessage, TokenUsage, ToolOutput,
-    ToolResultContent, TraceAttemptRecord, TraceAttemptStatus, TraceEntry, TraceStepStatus,
-    TraceToolRecord, TraceToolStatus,
+    ToolResultContent, TraceEntry, TraceStepStatus, TraceToolRecord, TraceToolStatus,
 };
 use rusqlite::Connection;
 use serde_json::{Value, json};
@@ -71,7 +70,6 @@ fn plain_trace(id: &str, session_id: &str, step_index: u32, created_at_ms: i64) 
         context_compaction_id: None,
         context_fingerprint: None,
         cost_micro_usd: None,
-        attempts: Vec::new(),
         created_at_ms,
     }
 }
@@ -203,7 +201,6 @@ fn sample_reopen_traces() -> (TraceEntry, TraceEntry, TraceEntry, TraceEntry) {
         context_compaction_id: None,
         context_fingerprint: None,
         cost_micro_usd: None,
-        attempts: Vec::new(),
         created_at_ms: 5000,
     };
     let trace_step0_b = TraceEntry {
@@ -245,7 +242,6 @@ fn sample_reopen_traces() -> (TraceEntry, TraceEntry, TraceEntry, TraceEntry) {
         context_compaction_id: None,
         context_fingerprint: Some("0123456789abcdef0123456789abcdef".into()),
         cost_micro_usd: None,
-        attempts: Vec::new(),
         created_at_ms: 4000,
     };
     let trace_step0_early_z = TraceEntry {
@@ -273,7 +269,6 @@ fn sample_reopen_traces() -> (TraceEntry, TraceEntry, TraceEntry, TraceEntry) {
         context_compaction_id: None,
         context_fingerprint: None,
         cost_micro_usd: None,
-        attempts: Vec::new(),
         created_at_ms: 3500,
     };
     let trace_step0_a = TraceEntry {
@@ -304,7 +299,6 @@ fn sample_reopen_traces() -> (TraceEntry, TraceEntry, TraceEntry, TraceEntry) {
         context_compaction_id: None,
         context_fingerprint: None,
         cost_micro_usd: None,
-        attempts: Vec::new(),
         created_at_ms: 4000,
     };
     (
@@ -891,7 +885,6 @@ async fn concurrent_wal_reads_and_writes_across_tasks_and_instances() {
                             context_compaction_id: None,
                             context_fingerprint: None,
                             cost_micro_usd: None,
-                            attempts: Vec::new(),
                             created_at_ms: ts,
                         }],
                     )
@@ -1122,7 +1115,6 @@ fn sample_redaction_trace() -> TraceEntry {
         context_compaction_id: None,
         context_fingerprint: None,
         cost_micro_usd: None,
-        attempts: Vec::new(),
         created_at_ms: 250,
     }
 }
@@ -1440,7 +1432,6 @@ async fn rename_session_preserves_updated_at_order_and_delete_cascades_all_child
                 context_compaction_id: None,
                 context_fingerprint: None,
                 cost_micro_usd: None,
-                attempts: Vec::new(),
                 created_at_ms: 1200,
             }],
         )
@@ -1576,7 +1567,6 @@ fn v2_trace(id: &str, run_id: &str, turn_seq: u64, step_index: u32, created: i64
         context_compaction_id: None,
         context_fingerprint: None,
         cost_micro_usd: None,
-        attempts: Vec::new(),
         created_at_ms: created,
     }
 }
@@ -1711,8 +1701,8 @@ async fn file_db_orders_traces_by_turn_across_reopen_and_rejects_unknown_status(
     let version: i32 = raw
         .pragma_query_value(None, "user_version", |row| row.get(0))
         .expect("读 user_version 失败");
-    assert_eq!(version, 15);
-    assert_eq!(CURRENT_SCHEMA_VERSION, 15);
+    assert_eq!(version, 14);
+    assert_eq!(CURRENT_SCHEMA_VERSION, 14);
     let index_names: Vec<String> = raw
         .prepare("SELECT name FROM sqlite_master WHERE type = 'index' AND tbl_name = 'traces' AND name LIKE 'idx_%'")
         .expect("查询索引失败")
@@ -2444,7 +2434,6 @@ async fn seed_v6_four_tables(storage: &SqliteStorage) {
                     context_compaction_id: None,
                     context_fingerprint: None,
                     cost_micro_usd: None,
-                    attempts: Vec::new(),
                     created_at_ms: 1_300,
                 },
                 TraceEntry {
@@ -2468,7 +2457,6 @@ async fn seed_v6_four_tables(storage: &SqliteStorage) {
                     context_compaction_id: None,
                     context_fingerprint: None,
                     cost_micro_usd: None,
-                    attempts: Vec::new(),
                     created_at_ms: 3_200,
                 },
             ],
@@ -2521,7 +2509,7 @@ async fn schema_v6_validates_turn_outcome_inputs() {
     let dir = TempDir::new().expect("创建临时目录失败");
     let path = dir.path().join("v6.sqlite");
     let storage = SqliteStorage::open(&path).expect("创建 v13 库失败");
-    assert_eq!(CURRENT_SCHEMA_VERSION, 15);
+    assert_eq!(CURRENT_SCHEMA_VERSION, 14);
 
     for bad in [
         TurnOutcomeRecord {
@@ -2867,8 +2855,8 @@ fn sample_compaction(
 async fn schema_v7_roundtrips_trace_context_columns() {
     // traces 新列（context_through_seq / context_hard_truncated / context_compaction_id）完整往返与损坏行拦截
     let (_dir, path) = temp_db_path();
-    let storage = SqliteStorage::open(&path).expect("打开 v15 库失败");
-    assert_eq!(CURRENT_SCHEMA_VERSION, 15);
+    let storage = SqliteStorage::open(&path).expect("打开 v13 库失败");
+    assert_eq!(CURRENT_SCHEMA_VERSION, 14);
     storage
         .create_session(make_session("sess-v7", "v7 会话", None, 1_000, 1_000))
         .await
@@ -3135,8 +3123,8 @@ async fn schema_v7_rewind_preserves_untouched_compactions_and_recalculates_updat
 async fn schema_v8_roundtrips_cost_and_aggregates_session_costs() {
     // 1. traces.cost_micro_usd 与 CompactionDetails.cost_micro_usd 精确往返（含 NULL 与 0 免费）
     let (_dir, path) = temp_db_path();
-    let storage = SqliteStorage::open(&path).expect("打开 v15 库失败");
-    assert_eq!(CURRENT_SCHEMA_VERSION, 15);
+    let storage = SqliteStorage::open(&path).expect("打开 v13 库失败");
+    assert_eq!(CURRENT_SCHEMA_VERSION, 14);
 
     for (sid, title) in [
         ("sess-unpriced", "纯未定价"),
@@ -3508,8 +3496,8 @@ async fn busy_timeout_expires_and_returns_storage_error_under_long_exclusive_loc
 #[tokio::test]
 async fn schema_v9_persists_approval_mode_without_mutating_updated_at() {
     let (_dir, path) = temp_db_path();
-    let storage = SqliteStorage::open(&path).expect("打开 v15 库失败");
-    assert_eq!(CURRENT_SCHEMA_VERSION, 15);
+    let storage = SqliteStorage::open(&path).expect("打开 v13 库失败");
+    assert_eq!(CURRENT_SCHEMA_VERSION, 14);
 
     storage
         .create_session(SessionRecord {
@@ -3571,8 +3559,8 @@ async fn schema_v9_persists_approval_mode_without_mutating_updated_at() {
 async fn schema_v10_roundtrips_request_model_and_context_fingerprint() {
     // traces.request_model 与 traces.context_fingerprint 完整跨重开往返。
     let (_dir, path) = temp_db_path();
-    let storage = SqliteStorage::open(&path).expect("打开 v15 库失败");
-    assert_eq!(CURRENT_SCHEMA_VERSION, 15);
+    let storage = SqliteStorage::open(&path).expect("打开 v13 库失败");
+    assert_eq!(CURRENT_SCHEMA_VERSION, 14);
     storage
         .create_session(make_session("sess-v10", "v10 会话", None, 1_000, 1_000))
         .await
@@ -3641,7 +3629,7 @@ async fn schema_v13_persists_dedup_attachments_and_same_message_duplicates() {
     // 空会话 seq=0 原子写入、同消息重复图 INSERT OR IGNORE、跨会话/跨来源 SHA-256 全局去重、用户正文不脱敏与回滚无残留
     let (dir, db_path) = temp_db_path();
     let storage = SqliteStorage::open(&db_path).expect("打开 v13 库失败");
-    assert_eq!(CURRENT_SCHEMA_VERSION, 15);
+    assert_eq!(CURRENT_SCHEMA_VERSION, 14);
     for sid in ["s1", "s2"] {
         storage
             .create_session(make_session(sid, sid, None, 1_000, 1_000))
@@ -4874,7 +4862,7 @@ async fn schema_v13_five_round_large_image_dedup_keeps_exact_single_disk_copy() 
 async fn schema_v14_persists_preset_id_validates_inputs_and_rejects_v13_database() {
     let (_dir, path) = temp_db_path();
     let storage = SqliteStorage::open(&path).expect("打开 Schema v14 库失败");
-    assert_eq!(CURRENT_SCHEMA_VERSION, 15);
+    assert_eq!(CURRENT_SCHEMA_VERSION, 14);
 
     // 1. create_session 支持 preset_id 持久化并校验非法预设 ID
     storage
@@ -5026,165 +5014,5 @@ async fn schema_v14_persists_preset_id_validates_inputs_and_rejects_v13_database
         std::fs::read(&v13_path).unwrap(),
         bytes_before,
         "拒绝打开 v13 旧库后不得改写原文件字节"
-    );
-}
-
-#[tokio::test]
-async fn schema_v15_roundtrips_trace_attempts_redacts_errors_and_rejects_v14() {
-    let (_dir, path) = temp_db_path();
-    let storage = SqliteStorage::open(&path).expect("打开 v15 库失败");
-    assert_eq!(CURRENT_SCHEMA_VERSION, 15);
-
-    storage
-        .create_session(make_session("sess-v15", "v15 尝试轨迹", None, 1_000, 1_000))
-        .await
-        .expect("创建会话失败");
-
-    // 1. 越界 attempt.duration_ms / first_token_ms 拒绝写入
-    let mut bad_dur = plain_trace("run-v15-bad:step:0", "sess-v15", 0, 1_100);
-    bad_dur.attempts = vec![TraceAttemptRecord {
-        attempt_index: 0,
-        model: "gpt-5".into(),
-        status: TraceAttemptStatus::Failed,
-        duration_ms: u64::MAX,
-        first_token_ms: None,
-        had_partial_output: false,
-        error_code: Some("stream_idle_timeout".into()),
-        error_message: Some("timeout".into()),
-        created_at_ms: 1_100,
-    }];
-    assert!(matches!(
-        storage.append_traces("sess-v15", &[bad_dur]).await,
-        Err(CoreError::InvalidInput { .. })
-    ));
-
-    let mut bad_ttfb = plain_trace("run-v15-bad2:step:0", "sess-v15", 0, 1_100);
-    bad_ttfb.attempts = vec![TraceAttemptRecord {
-        attempt_index: 0,
-        model: "gpt-5".into(),
-        status: TraceAttemptStatus::Failed,
-        duration_ms: 100,
-        first_token_ms: Some((i64::MAX as u64) + 1),
-        had_partial_output: true,
-        error_code: Some("stream_disconnected".into()),
-        error_message: Some("drop".into()),
-        created_at_ms: 1_100,
-    }];
-    assert!(matches!(
-        storage.append_traces("sess-v15", &[bad_ttfb]).await,
-        Err(CoreError::InvalidInput { .. })
-    ));
-
-    // 2. 写入含中途残字失败尝试 + 最终成功尝试的 Trace，验证落库脱敏与重开无损往返
-    let mut trace = plain_trace("run-v15-ok:step:0", "sess-v15", 0, 1_200);
-    trace.run_id = "run-v15-ok".into();
-    trace.attempts = vec![
-        TraceAttemptRecord {
-            attempt_index: 0,
-            model: "claude-sonnet-4-5".into(),
-            status: TraceAttemptStatus::Failed,
-            duration_ms: 1_520,
-            first_token_ms: Some(120),
-            had_partial_output: true,
-            error_code: Some("stream_disconnected".into()),
-            error_message: Some(
-                "连接中断 Authorization: Bearer sk-ant-api03-V15SECRETTOKEN999".into(),
-            ),
-            created_at_ms: 1_150,
-        },
-        TraceAttemptRecord {
-            attempt_index: 1,
-            model: "claude-sonnet-4-5".into(),
-            status: TraceAttemptStatus::Completed,
-            duration_ms: 480,
-            first_token_ms: Some(95),
-            had_partial_output: false,
-            error_code: None,
-            error_message: None,
-            created_at_ms: 1_200,
-        },
-    ];
-    storage
-        .append_traces("sess-v15", &[trace])
-        .await
-        .expect("写入 v15 Trace 失败");
-    drop(storage);
-
-    // 原生 SQL 直查确认 attempts_json 中绝不含明文秘钥
-    {
-        let raw = Connection::open(&path).expect("打开原生连接失败");
-        let raw_json: String = raw
-            .query_row(
-                "SELECT attempts_json FROM traces WHERE id = 'run-v15-ok:step:0'",
-                [],
-                |r| r.get(0),
-            )
-            .expect("读取 attempts_json 失败");
-        assert!(!raw_json.contains("V15SECRETTOKEN999"));
-        assert!(raw_json.contains("[REDACTED]"));
-    }
-
-    let reopened = SqliteStorage::open(&path).expect("重开 v15 库失败");
-    let loaded = reopened
-        .load_traces("sess-v15")
-        .await
-        .expect("加载 v15 Trace 失败");
-    assert_eq!(loaded.len(), 1);
-    assert_eq!(loaded[0].attempts.len(), 2);
-    let first = &loaded[0].attempts[0];
-    assert_eq!(first.attempt_index, 0);
-    assert_eq!(first.model, "claude-sonnet-4-5");
-    assert_eq!(first.status, TraceAttemptStatus::Failed);
-    assert_eq!(first.duration_ms, 1_520);
-    assert_eq!(first.first_token_ms, Some(120));
-    assert!(first.had_partial_output);
-    assert_eq!(first.error_code.as_deref(), Some("stream_disconnected"));
-    assert!(
-        !first
-            .error_message
-            .as_deref()
-            .unwrap_or("")
-            .contains("V15SECRETTOKEN999")
-    );
-    assert!(
-        first
-            .error_message
-            .as_deref()
-            .unwrap_or("")
-            .contains("[REDACTED]")
-    );
-    assert_eq!(first.created_at_ms, 1_150);
-
-    let second = &loaded[0].attempts[1];
-    assert_eq!(second.attempt_index, 1);
-    assert_eq!(second.model, "claude-sonnet-4-5");
-    assert_eq!(second.status, TraceAttemptStatus::Completed);
-    assert_eq!(second.duration_ms, 480);
-    assert_eq!(second.first_token_ms, Some(95));
-    assert!(!second.had_partial_output);
-    assert_eq!(second.error_code, None);
-    assert_eq!(second.error_message, None);
-    assert_eq!(second.created_at_ms, 1_200);
-
-    // 3. user_version = 14 旧库文件必须被拒绝且原文件零改写
-    let (_v14_dir, v14_path) = temp_db_path();
-    {
-        let raw = Connection::open(&v14_path).unwrap();
-        raw.execute_batch(
-            "CREATE TABLE sessions (id TEXT PRIMARY KEY NOT NULL, title TEXT NOT NULL);
-             INSERT INTO sessions (id, title) VALUES ('legacy-v14', 'old');
-             PRAGMA user_version = 14;",
-        )
-        .unwrap();
-    }
-    let bytes_before = std::fs::read(&v14_path).unwrap();
-    let v14_err = SqliteStorage::open(&v14_path)
-        .err()
-        .expect("v14 旧库文件必须拒绝打开");
-    assert!(matches!(v14_err, CoreError::Storage { .. }));
-    assert_eq!(
-        std::fs::read(&v14_path).unwrap(),
-        bytes_before,
-        "拒绝打开 v14 旧库后不得改写原文件字节"
     );
 }

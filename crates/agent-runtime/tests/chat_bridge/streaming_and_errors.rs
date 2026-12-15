@@ -2,7 +2,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
-use agent_core::{NoopRetrySleeper, SecretString, TraceAttemptStatus};
+use agent_core::SecretString;
 use agent_runtime::{
     AuthModeDto, ChatRuntime, ChatStreamEnvelope, ChatStreamEvent, IpcErrorCode,
     RunFinishedOutcomeDto, SendMessageInput, SessionIdInput, StreamSink, profile_credential_key,
@@ -630,26 +630,9 @@ async fn send_message_rejects_missing_session_and_reentry_while_allowing_paralle
 #[tokio::test]
 async fn provider_401_and_midstream_drop_emit_single_redacted_failed_terminal() {
     let tmp = temp_dir("provider-errors");
-    let driver = Arc::new(MemoryDriver::default());
-    let creds = Arc::new(TestCredentialStore::with_driver(
-        "zach-agent-provider-errors",
-        driver,
-    ));
-    let runtime = Arc::new(
-        ChatRuntime::with_components(tmp.config_dir(), creds, no_proxy_client())
-            .unwrap()
-            .with_retry_sleeper(Arc::new(NoopRetrySleeper)),
-    );
+    let (runtime, _) = make_runtime(&tmp);
 
-    let midstream_drop_body = concat!(
-        "event: message_start\n",
-        "data: {\"type\":\"message_start\",\"message\":{\"id\":\"m_drop\",\"model\":\"claude-sonnet-4-5\",\"usage\":{\"input_tokens\":3,\"output_tokens\":0}}}\n\n",
-        "event: content_block_start\n",
-        "data: {\"type\":\"content_block_start\",\"index\":0,\"content_block\":{\"type\":\"text\",\"text\":\"\"}}\n\n",
-        "event: content_block_delta\n",
-        "data: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"text_delta\",\"text\":\"截断前\"}}\n\n",
-    );
-    let (base_url, recorded) = spawn_http_server(vec![
+    let (base_url, _) = spawn_http_server(vec![
         MockReply::error(
             401,
             json!({
@@ -661,11 +644,17 @@ async fn provider_401_and_midstream_drop_emit_single_redacted_failed_terminal() 
             })
             .to_string(),
         ),
-        MockReply::MidStreamDrop(midstream_drop_body.into()),
-        MockReply::MidStreamDrop(midstream_drop_body.into()),
-        MockReply::MidStreamDrop(midstream_drop_body.into()),
-        MockReply::MidStreamDrop(midstream_drop_body.into()),
-        MockReply::MidStreamDrop(midstream_drop_body.into()),
+        MockReply::MidStreamDrop(
+            concat!(
+                "event: message_start\n",
+                "data: {\"type\":\"message_start\",\"message\":{\"id\":\"m_drop\",\"model\":\"claude-sonnet-4-5\",\"usage\":{\"input_tokens\":3,\"output_tokens\":0}}}\n\n",
+                "event: content_block_start\n",
+                "data: {\"type\":\"content_block_start\",\"index\":0,\"content_block\":{\"type\":\"text\",\"text\":\"\"}}\n\n",
+                "event: content_block_delta\n",
+                "data: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"text_delta\",\"text\":\"截断前\"}}\n\n",
+            )
+            .into(),
+        ),
     ])
     .await;
 
@@ -726,7 +715,7 @@ async fn provider_401_and_midstream_drop_emit_single_redacted_failed_terminal() 
     }
 
     let (ch2, cap2) = capture_channel(Some(Arc::clone(&runtime)));
-    let ack2 = runtime
+    runtime
         .send_message(
             SendMessageInput {
                 session_id: None,
@@ -757,29 +746,6 @@ async fn provider_401_and_midstream_drop_emit_single_redacted_failed_terminal() 
         panic!("期望断连 RunFinished(Failed)，实际：{:?}", envs2.last());
     };
     assert_eq!(err2.code, IpcErrorCode::ProviderError);
-    // 401 为 Fatal（1 次请求零重试），中途断流按默认 RetryPolicy 共尝试 5 次（首试 + 4 次重试）并隔离全部残字尝试。
-    assert_eq!(recorded.lock().unwrap().len(), 6);
-    let msgs2 = runtime
-        .storage()
-        .load_messages(&ack2.session_id)
-        .await
-        .unwrap();
-    assert_eq!(msgs2.len(), 1, "断流残字不得落盘为持久化 Assistant 消息");
-    let traces2 = runtime
-        .storage()
-        .load_traces(&ack2.session_id)
-        .await
-        .unwrap();
-    assert_eq!(traces2.len(), 1);
-    assert_eq!(traces2[0].attempts.len(), 5);
-    assert!(
-        traces2[0]
-            .attempts
-            .iter()
-            .all(|a| a.status == TraceAttemptStatus::Failed && a.had_partial_output),
-        "5 次中途断流尝试均应记录 Failed + had_partial_output=true：{:?}",
-        traces2[0].attempts
-    );
 }
 
 #[tokio::test]

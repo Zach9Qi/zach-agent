@@ -69,10 +69,7 @@ pub use templates::{
     TemplateDiscoveryReport, discover_global_templates, discover_templates,
     discover_workspace_templates, expand_template, expand_template_body, is_reserved_template_slug,
 };
-pub use turn_context::{
-    extract_explicit_skills_from_user_message, render_turn_runtime_context_delta,
-    render_turn_runtime_context_full,
-};
+pub use turn_context::{render_turn_runtime_context_delta, render_turn_runtime_context_full};
 pub use types::{
     AssetSource, BUILTIN_CODE_ASSISTANT_ID, CompiledPrompt, EffectivePromptBreakdown,
     FilteredSkills, GLOBAL_RULES_BUDGET_BYTES, LoadedPromptSource, MAX_ASSET_FILE_READ_BYTES,

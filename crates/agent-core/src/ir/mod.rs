@@ -9,9 +9,8 @@ pub use crate::compaction::{
 };
 pub use crate::records::{
     AttachmentCleanupReport, CapturedFileChange, FileSnapshotPreState, FileSnapshotRecord,
-    NewAttachment, SessionAttachmentRecord, SessionRecord, StoredMessage, TraceAttemptRecord,
-    TraceAttemptStatus, TraceEntry, TraceStepStatus, TraceToolRecord, TraceToolStatus,
-    TurnOutcomeRecord,
+    NewAttachment, SessionAttachmentRecord, SessionRecord, StoredMessage, TraceEntry,
+    TraceStepStatus, TraceToolRecord, TraceToolStatus, TurnOutcomeRecord,
 };
 
 /// 上游模型协议类别，用于标记不透明推理载荷的来源并在跨协议切换时鉴权。

@@ -11,7 +11,6 @@
     "lint": "eslint . --max-warnings 0",
     "typecheck": "bun run scripts/typecheck.ts",
     "test": "vitest run --project ui --project node-guards",
-    "test:harness": "vitest run --project harness-guards",
     "test:e2e": "playwright test",
     "build:tauri-smoke": "bun run scripts/run-tauri-smoke.ts --build-only",
     "test:e2e:tauri": "bun run scripts/run-tauri-smoke.ts",

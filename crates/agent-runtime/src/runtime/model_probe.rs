@@ -15,8 +15,8 @@ use agent_core::{
 };
 
 use crate::dto::{
-    ErrorCategoryDto, IpcError, IpcErrorCode, ProtocolKindDto, ProviderPresetIdDto,
-    TestProviderModelInput, TestProviderModelResult, to_ipc_error,
+    IpcError, IpcErrorCode, ProtocolKindDto, ProviderPresetIdDto, TestProviderModelInput,
+    TestProviderModelResult, to_ipc_error,
 };
 use crate::provider_config::{CustomConnectionConfig, validate_model, validate_profile_id};
 use crate::provider_presets::{ResolvedConnection, resolve_connection_spec};
@@ -108,8 +108,6 @@ impl ChatRuntime {
                     code: IpcErrorCode::ProviderError,
                     message: PROBE_EMPTY_STREAM_MESSAGE.to_owned(),
                     retryable: true,
-                    category: Some(ErrorCategoryDto::Transient),
-                    retry_after_ms: None,
                 })
             }
         };
@@ -122,8 +120,6 @@ impl ChatRuntime {
                     code: IpcErrorCode::ProviderError,
                     message: PROBE_TIMEOUT_MESSAGE.to_owned(),
                     retryable: true,
-                    category: Some(ErrorCategoryDto::Transient),
-                    retry_after_ms: None,
                 })
             }
         }

@@ -3,53 +3,20 @@
 use std::future::poll_fn;
 use std::time::Duration;
 
-use agent_core::{CancelToken, CoreError, CredentialStore, ProviderRecoveryAction, SecretString};
+use agent_core::{CancelToken, CoreError, CredentialStore, SecretString};
 use bytes::Bytes;
 use futures_core::Stream;
-use reqwest::header::{AUTHORIZATION, HeaderMap, HeaderName, HeaderValue};
+use reqwest::header::{AUTHORIZATION, HeaderMap, HeaderName, HeaderValue, RETRY_AFTER};
 
-use crate::error::{
-    connect_timeout_error, map_http_error_with_retry_after, map_transport_error,
-    models_timeout_error,
-};
-pub use crate::retry_after::{
-    MAX_PARSED_RETRY_AFTER_MS, MAX_RETRY_AFTER_SECS, parse_retry_after, parse_retry_after_ms,
-};
+use crate::error::{map_http_error, map_transport_error, models_timeout_error};
+
+/// `Retry-After` 最大允许等待秒数（300 秒封顶）。
+pub const MAX_RETRY_AFTER_SECS: u64 = 300;
 
 /// 非 2xx HTTP 错误响应体读取上限（4 KiB，防上游超大错误体引发 OOM）。
 pub const MAX_ERROR_BODY_BYTES: usize = 4096;
 
-/// 默认流式 POST 建连 + 响应头超时（30 秒）。
-pub const DEFAULT_STREAM_CONNECT_HEADERS_TIMEOUT_MS: u64 = 30_000;
-
-/// 默认流式首事件（TTFB）超时（120 秒）。
-pub const DEFAULT_STREAM_FIRST_EVENT_TIMEOUT_MS: u64 = 120_000;
-
-/// 默认流式 SSE 帧间空闲超时（180 秒）。
-pub const DEFAULT_STREAM_IDLE_TIMEOUT_MS: u64 = 180_000;
-
-/// 流式模型请求三阶段超时配置（ADR-0034 第 2 节）。
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct StreamTimeoutConfig {
-    /// TCP/TLS 建连与等待 HTTP 响应头超时（默认 `30_000 ms`）。
-    pub connect_and_headers: Duration,
-    /// HTTP 200 后等待首个 SSE 事件（TTFB）超时（默认 `120_000 ms`）。
-    pub first_event: Duration,
-    /// 收到首个事件后任意两帧 SSE 之间的空闲超时（默认 `180_000 ms`）。
-    pub idle: Duration,
-}
-
-impl Default for StreamTimeoutConfig {
-    fn default() -> Self {
-        Self {
-            connect_and_headers: Duration::from_millis(DEFAULT_STREAM_CONNECT_HEADERS_TIMEOUT_MS),
-            first_event: Duration::from_millis(DEFAULT_STREAM_FIRST_EVENT_TIMEOUT_MS),
-            idle: Duration::from_millis(DEFAULT_STREAM_IDLE_TIMEOUT_MS),
-        }
-    }
-}
-
-/// 非流式 GET（`list_models`）重试与指数退避参数配置。
+/// 重试与指数退避参数配置。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct RetryConfig {
     pub max_retries: u32,
@@ -180,6 +147,24 @@ pub fn insert_bearer_auth_header(
     Ok(())
 }
 
+/// 解析 HTTP `Retry-After` 秒数头（支持非负整数与有限浮点数，封顶 [`MAX_RETRY_AFTER_SECS`]）。
+#[must_use]
+pub fn parse_retry_after(headers: &HeaderMap) -> Option<Duration> {
+    let raw = headers.get(RETRY_AFTER)?.to_str().ok()?.trim();
+    if let Ok(secs) = raw.parse::<u64>() {
+        return Some(Duration::from_secs(secs.min(MAX_RETRY_AFTER_SECS)));
+    }
+    if let Ok(secs_f) = raw.parse::<f64>()
+        && secs_f.is_finite()
+        && secs_f >= 0.0
+    {
+        return Some(Duration::from_secs_f64(
+            secs_f.min(MAX_RETRY_AFTER_SECS as f64),
+        ));
+    }
+    None
+}
+
 /// 计算第 `attempt` 次（0-based）重试的指数退避时长，封顶 `max_backoff`。
 #[must_use]
 pub fn backoff_delay(config: &RetryConfig, attempt: u32) -> Duration {
@@ -239,8 +224,7 @@ pub async fn read_bounded_body(
         return Err(CoreError::Provider {
             code: Some("response_too_large".into()),
             message: format!("模型列表响应体超过 {max_bytes} 字节上限"),
-            recovery: ProviderRecoveryAction::Fatal,
-            retry_after_ms: None,
+            retryable: false,
             status_code: Some(status),
         });
     }
@@ -260,8 +244,7 @@ pub async fn read_bounded_body(
                     return Err(CoreError::Provider {
                         code: Some("response_too_large".into()),
                         message: format!("模型列表响应体超过 {max_bytes} 字节上限"),
-                        recovery: ProviderRecoveryAction::Fatal,
-                        retry_after_ms: None,
+                        retryable: false,
                         status_code: Some(status),
                     });
                 }
@@ -271,11 +254,7 @@ pub async fn read_bounded_body(
                 if cancel.is_cancelled() {
                     return Err(CoreError::Cancelled);
                 }
-                return Err(map_transport_error(
-                    &err,
-                    ProviderRecoveryAction::TransientTransport,
-                    active_secret,
-                ));
+                return Err(map_transport_error(&err, true, active_secret));
             }
             None => return Ok(buf),
         }
@@ -328,57 +307,73 @@ pub async fn read_error_body_with_deadline(
     Ok(buf)
 }
 
-/// 发起单次直出的流式 POST 建连请求（关闭传输层静默重试，`max_retries = 0`；受建连+响应头超时约束）。
-pub async fn send_post_stream(
+/// 发起带退避重试的流式 POST 建连请求，返回 2xx `reqwest::Response`。
+pub async fn send_post_stream_with_retry(
     client: &reqwest::Client,
     endpoint: &str,
     headers: &HeaderMap,
     body: Bytes,
-    timeouts: StreamTimeoutConfig,
+    retry: RetryConfig,
     cancel: &CancelToken,
     active_secret: Option<&SecretString>,
 ) -> Result<reqwest::Response, CoreError> {
-    if cancel.is_cancelled() {
-        return Err(CoreError::Cancelled);
-    }
-
-    let req = client.post(endpoint).headers(headers.clone()).body(body);
-    let response_res = tokio::select! {
-        biased;
-        () = cancel.cancelled() => return Err(CoreError::Cancelled),
-        () = tokio::time::sleep(timeouts.connect_and_headers) => {
-            return Err(connect_timeout_error(timeouts.connect_and_headers));
+    for attempt in 0..=retry.max_retries {
+        if cancel.is_cancelled() {
+            return Err(CoreError::Cancelled);
         }
-        res = req.send() => res,
-    };
 
-    match response_res {
-        Ok(response) if response.status().is_success() => Ok(response),
-        Ok(response) => {
-            let status = response.status().as_u16();
-            let retry_after_ms = parse_retry_after_ms(response.headers());
-            let err_deadline = tokio::time::Instant::now() + timeouts.connect_and_headers;
-            let err_body =
-                read_error_body_with_deadline(response, cancel, Some(err_deadline)).await?;
-            Err(map_http_error_with_retry_after(
-                status,
-                &err_body,
-                retry_after_ms,
-                active_secret,
-            ))
-        }
-        Err(err) => {
-            if cancel.is_cancelled() {
-                return Err(CoreError::Cancelled);
+        let req = client
+            .post(endpoint)
+            .headers(headers.clone())
+            .body(body.clone());
+
+        let response_res = tokio::select! {
+            biased;
+            () = cancel.cancelled() => return Err(CoreError::Cancelled),
+            res = req.send() => res,
+        };
+
+        match response_res {
+            Ok(response) if response.status().is_success() => {
+                return Ok(response);
             }
-            let recovery = if err.is_builder() {
-                ProviderRecoveryAction::Fatal
-            } else {
-                ProviderRecoveryAction::TransientTransport
-            };
-            Err(map_transport_error(&err, recovery, active_secret))
+            Ok(response) => {
+                let status = response.status().as_u16();
+                let retry_after = parse_retry_after(response.headers());
+                let err_body = read_error_body(response, cancel).await?;
+                let err = map_http_error(status, &err_body, active_secret);
+                let err_retryable = matches!(
+                    err,
+                    CoreError::Provider {
+                        retryable: true,
+                        ..
+                    }
+                );
+                if err_retryable && attempt < retry.max_retries {
+                    let delay = retry_after.unwrap_or_else(|| backoff_delay(&retry, attempt));
+                    cancellable_sleep(delay, cancel).await?;
+                    continue;
+                }
+                return Err(err);
+            }
+            Err(err) => {
+                if cancel.is_cancelled() {
+                    return Err(CoreError::Cancelled);
+                }
+                let retryable = err.is_connect() || err.is_timeout() || err.is_request();
+                if retryable && attempt < retry.max_retries {
+                    let delay = backoff_delay(&retry, attempt);
+                    cancellable_sleep(delay, cancel).await?;
+                    continue;
+                }
+                return Err(map_transport_error(&err, retryable, active_secret));
+            }
         }
     }
+
+    Err(CoreError::Internal {
+        message: "重试循环异常结束".into(),
+    })
 }
 
 /// 有界 GET 重试请求选项（用于模型列表拉取，收束参数表）。
@@ -447,18 +442,15 @@ pub async fn fetch_get_bounded_with_retry(
             Ok(response) => {
                 let status = response.status().as_u16();
                 let retry_after = parse_retry_after(response.headers());
-                let retry_after_ms = parse_retry_after_ms(response.headers());
                 let err_body =
                     read_error_body_with_deadline(response, cancel, Some(attempt_deadline)).await?;
-                let err = map_http_error_with_retry_after(
-                    status,
-                    &err_body,
-                    retry_after_ms,
-                    active_secret,
-                );
+                let err = map_http_error(status, &err_body, active_secret);
                 let err_retryable = matches!(
                     err,
-                    CoreError::Provider { recovery, .. } if recovery.is_retryable()
+                    CoreError::Provider {
+                        retryable: true,
+                        ..
+                    }
                 );
                 if err_retryable && attempt < retry.max_retries {
                     let delay = retry_after.unwrap_or_else(|| backoff_delay(&retry, attempt));
@@ -477,12 +469,7 @@ pub async fn fetch_get_bounded_with_retry(
                     cancellable_sleep_until(delay, total_deadline, cancel).await?;
                     continue;
                 }
-                let recovery = if retryable {
-                    ProviderRecoveryAction::TransientTransport
-                } else {
-                    ProviderRecoveryAction::Fatal
-                };
-                return Err(map_transport_error(&err, recovery, active_secret));
+                return Err(map_transport_error(&err, retryable, active_secret));
             }
         }
     }

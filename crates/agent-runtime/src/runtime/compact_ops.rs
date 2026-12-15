@@ -182,7 +182,7 @@ impl ChatRuntime {
         // 在 `Compacting` 槽位保护下完成最新详情与上下文水位投影，防止 `delete_session` / `send_message` / `rewind_session` 在此期间并发插队。
         // `SessionExecutionState::is_active` 仅对 `Running` 为真，故投影得到的 `detail.is_active` 仍为 `false`。
         let detail = self
-            .load_and_project_idle_session_detail(&input.session_id)
+            .load_and_project_session_detail(&input.session_id)
             .await?;
         drop(slot_guard);
         Ok(CompactSessionResultDto {

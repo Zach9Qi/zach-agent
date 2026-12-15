@@ -7,7 +7,6 @@ mod compaction;
 mod defaults;
 mod futures;
 mod init;
-mod retry_loop;
 mod state;
 mod step;
 mod tool_approval;
@@ -24,16 +23,13 @@ use serde::{Deserialize, Serialize};
 
 use crate::cancel::CancelToken;
 use crate::compaction::{ActiveSkillReinjection, CompactionTriggerKind};
-use crate::error::{CoreError, ProviderRecoveryAction};
+use crate::error::CoreError;
 use crate::ir::{
     AgentEvent, LastStepUsage, Message, PromptCachePolicy, ReasoningConfig, Role, RunResult,
     StopReason, SystemPrompt,
 };
-use crate::retry::RetryPolicy;
-use crate::run_control::RunControlToken;
 use crate::spi::{
-    ApprovalHandler, BoxFuture, Context, CostCalculator, Hook, ModelProvider, NoopRetrySleeper,
-    RetrySleeper, Storage, Tool,
+    ApprovalHandler, BoxFuture, Context, CostCalculator, Hook, ModelProvider, Storage, Tool,
 };
 
 pub use compaction::{CompactionExecutionOutcome, CompactionRunEnv, run_compaction};
@@ -89,12 +85,6 @@ pub struct TurnRequest {
     /// 已由上层原子落盘的用户消息序号；存在时复用该记录作本轮锚点并跳过追加。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pre_persisted_user_seq: Option<u64>,
-    /// 是否为检查点续跑模式（`true` 时沿用已有用户消息锚点，仅在前端流桥接层跳过重复的用户提交事件）。
-    #[serde(default)]
-    pub resume_turn: bool,
-    /// 本轮首个执行步的起始 `step_index`（默认 `0`；续跑时从该 `turn_seq` 已落盘最大 `step_index + 1` 起算）。
-    #[serde(default)]
-    pub initial_step_index: u32,
     /// 本轮初始已激活的技能 ID 列表（按 LRU 从旧到新排列，已按当前授权策略收敛）。
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub initial_active_skill_ids: Vec<String>,
@@ -131,8 +121,6 @@ impl TurnRequest {
             auto_compact_threshold_percent: None,
             initial_last_usage: None,
             pre_persisted_user_seq: None,
-            resume_turn: false,
-            initial_step_index: 0,
             initial_active_skill_ids: Vec::new(),
             authorized_skill_contents: BTreeMap::new(),
             cache_policy: PromptCachePolicy::default(),
@@ -149,8 +137,6 @@ pub struct AgentRuntime {
     hooks: Vec<Arc<dyn Hook>>,
     approval: Option<Arc<dyn ApprovalHandler>>,
     cost_calculator: Option<Arc<dyn CostCalculator>>,
-    retry_policy: RetryPolicy,
-    retry_sleeper: Arc<dyn RetrySleeper>,
 }
 
 impl fmt::Debug for AgentRuntime {
@@ -178,8 +164,6 @@ impl AgentRuntime {
             hooks: Vec::new(),
             approval: None,
             cost_calculator: None,
-            retry_policy: RetryPolicy::default(),
-            retry_sleeper: Arc::new(NoopRetrySleeper),
         }
     }
 
@@ -225,20 +209,6 @@ impl AgentRuntime {
         self
     }
 
-    /// 覆写单步模型调用重试策略（默认最多重试 4 次、60s 封顶快败）。
-    #[must_use]
-    pub fn with_retry_policy(mut self, retry_policy: RetryPolicy) -> Self {
-        self.retry_policy = retry_policy;
-        self
-    }
-
-    /// 注入退避休眠实现（生产环境由 `agent-runtime` 注入 `TokioRetrySleeper`）。
-    #[must_use]
-    pub fn with_retry_sleeper(mut self, retry_sleeper: Arc<dyn RetrySleeper>) -> Self {
-        self.retry_sleeper = retry_sleeper;
-        self
-    }
-
     /// 执行单轮 ReAct 循环。
     pub fn run_turn(
         &self,
@@ -261,34 +231,20 @@ impl AgentRuntime {
     where
         F: FnMut(&AgentEvent) + Send + 'a,
     {
-        self.run_turn_with_control(request, RunControlToken::from_cancel(cancel), event_sink)
-    }
-
-    /// 使用统一 `RunControlToken`（同时支持 `cancel` 与分代 `skip_retry_wait`）执行单轮 ReAct 循环。
-    pub fn run_turn_with_control<'a, F>(
-        &'a self,
-        request: TurnRequest,
-        control: RunControlToken,
-        event_sink: F,
-    ) -> BoxFuture<'a, Result<RunResult, CoreError>>
-    where
-        F: FnMut(&AgentEvent) + Send + 'a,
-    {
-        Box::pin(self.execute_turn(request, control, event_sink))
+        Box::pin(self.execute_turn(request, cancel, event_sink))
     }
 
     async fn execute_turn<F>(
         &self,
         request: TurnRequest,
-        control: RunControlToken,
+        cancel: CancelToken,
         mut event_sink: F,
     ) -> Result<RunResult, CoreError>
     where
         F: FnMut(&AgentEvent) + Send,
     {
-        let cancel = control.cancel_token();
         let mut state = match self
-            .init_turn_state(&request, cancel, &mut event_sink)
+            .init_turn_state(&request, &cancel, &mut event_sink)
             .await
         {
             StepFlow::Continue(state) => state,
@@ -296,9 +252,9 @@ impl AgentRuntime {
         };
 
         let limit = request.max_steps.map_or(u32::MAX, NonZeroU32::get);
-        let mut step_index: u32 = request.initial_step_index;
+        let mut step_index: u32 = 0;
         while state.steps_completed < limit {
-            if control.is_cancelled() {
+            if cancel.is_cancelled() {
                 // 步间取消：本步尚未开始，直接通过显式 TurnOutcomeRecord 落盘终态，不写入伪步骤 Trace（ADR-0024 第 2 节）。
                 return state
                     .finish_cancelled(&*self.storage, &self.hooks, &mut event_sink)
@@ -306,7 +262,7 @@ impl AgentRuntime {
             }
 
             match self
-                .run_single_step(step_index, &request, &mut state, &control, &mut event_sink)
+                .run_single_step(step_index, &request, &mut state, &cancel, &mut event_sink)
                 .await
             {
                 SingleStepFlow::AdvanceStep => {
@@ -329,13 +285,12 @@ impl AgentRuntime {
         step_index: u32,
         request: &TurnRequest,
         state: &mut TurnState,
-        control: &RunControlToken,
+        cancel: &CancelToken,
         event_sink: &mut F,
     ) -> SingleStepFlow
     where
         F: FnMut(&AgentEvent) + Send,
     {
-        let cancel = control.cancel_token();
         emit_event(
             &self.hooks,
             event_sink,
@@ -370,7 +325,7 @@ impl AgentRuntime {
                     prepared_call.model_request,
                     state,
                     &mut step,
-                    control,
+                    cancel,
                     event_sink,
                 )
                 .await
@@ -588,8 +543,7 @@ impl AgentRuntime {
                                 "模型在超窗恢复或连续压缩失败熔断后仍返回 context_window_exceeded"
                                     .into(),
                             status_code: None,
-                            recovery: ProviderRecoveryAction::ContextOverflow,
-                            retry_after_ms: None,
+                            retryable: false,
                             code: Some("context_length_exceeded".into()),
                         },
                     )

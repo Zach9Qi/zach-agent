@@ -64,13 +64,11 @@ export const readyStatus: RuntimeStatusDto = {
 };
 
 export function renderWorkspace(overrides?: {
-  sessionId?: string | null;
   isDesktop?: boolean;
   runtimeStatus?: RuntimeStatusDto | null;
   messages?: ChatMessage[];
   draft?: string | ComposerDraft;
   isStreaming?: boolean;
-  resumable?: boolean;
   chatError?: IpcError | null;
   workspaceRoot?: string | null;
   recentWorkspaces?: readonly string[];
@@ -79,8 +77,6 @@ export function renderWorkspace(overrides?: {
   onDraftChange?: (value: ComposerDraft) => void;
   onSend?: () => void;
   onStop?: () => void;
-  onResumeSession?: () => void;
-  onSkipRetryWait?: () => void;
   onOpenSettings?: (tab?: SettingsTabId) => void;
   onSelectActiveModel?: (profileId: string, model: string) => Promise<void>;
   onSetReasoningEffort?: (effort: ReasoningEffort | null) => Promise<void>;
@@ -113,7 +109,6 @@ export function renderWorkspace(overrides?: {
           : {}),
       }}
       conversation={{
-        ...(overrides?.sessionId !== undefined ? { sessionId: overrides.sessionId } : {}),
         messages: overrides?.messages ?? [],
         draft:
           overrides?.draft === undefined
@@ -122,13 +117,10 @@ export function renderWorkspace(overrides?: {
               ? plainDraft(overrides.draft)
               : overrides.draft,
         isStreaming: overrides?.isStreaming ?? false,
-        ...(overrides?.resumable !== undefined ? { resumable: overrides.resumable } : {}),
         error: overrides?.chatError ?? null,
         onDraftChange: overrides?.onDraftChange ?? vi.fn(),
         onSend: overrides?.onSend ?? vi.fn(),
         onStop: overrides?.onStop ?? vi.fn(),
-        ...(overrides?.onResumeSession ? { onResumeSession: overrides.onResumeSession } : {}),
-        ...(overrides?.onSkipRetryWait ? { onSkipRetryWait: overrides.onSkipRetryWait } : {}),
         ...(overrides?.focusComposerSignal !== undefined
           ? { focusComposerSignal: overrides.focusComposerSignal }
           : {}),

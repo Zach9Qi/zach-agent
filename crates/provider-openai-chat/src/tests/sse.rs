@@ -5,8 +5,8 @@ use std::collections::VecDeque;
 
 use agent_core::{
     ContentBlock, CoreError, ImageSource, Message, ModelRequest, ModelStreamEvent, PartialUsage,
-    ProviderRecoveryAction, ResponseAccumulator, Role, SecretString, StopReason, StreamBlockDelta,
-    StreamBlockKind, SystemPrompt, ToolResultContent,
+    ResponseAccumulator, Role, SecretString, StopReason, StreamBlockDelta, StreamBlockKind,
+    SystemPrompt, ToolResultContent,
 };
 use provider_common::{CONTEXT_LENGTH_EXCEEDED_CODE, SseEventDecoder};
 use serde::Deserialize;
@@ -296,12 +296,11 @@ fn handles_sse_embedded_error_multiline_data_null_error_and_truncated_eof() {
         CoreError::Provider {
             code,
             message,
-            recovery,
+            retryable,
             status_code,
-            ..
         } => {
             assert_eq!(code.as_deref(), Some("rate_limit_exceeded"));
-            assert_eq!(*recovery, ProviderRecoveryAction::RateLimitedOrOverloaded);
+            assert!(retryable);
             assert_eq!(*status_code, None);
             assert!(
                 !message.contains("sk-proj-leak-probe-777888"),
@@ -349,7 +348,7 @@ fn handles_sse_embedded_error_multiline_data_null_error_and_truncated_eof() {
     assert!(matches!(
         trunc_err,
         CoreError::Provider {
-            recovery: ProviderRecoveryAction::TransientTransport,
+            retryable: true,
             ..
         }
     ));
@@ -363,7 +362,7 @@ fn handles_sse_embedded_error_multiline_data_null_error_and_truncated_eof() {
     assert!(matches!(
         utf8_err,
         CoreError::Provider {
-            recovery: ProviderRecoveryAction::Fatal,
+            retryable: false,
             ..
         }
     ));
@@ -376,7 +375,7 @@ fn handles_sse_embedded_error_multiline_data_null_error_and_truncated_eof() {
     assert!(matches!(
         json_err,
         CoreError::Provider {
-            recovery: ProviderRecoveryAction::Fatal,
+            retryable: false,
             ..
         }
     ));
@@ -397,7 +396,7 @@ fn handles_incomplete_tool_calls_duplicate_id_echo_and_reused_upstream_index() {
         err,
         CoreError::Provider {
             code: Some(ref c),
-            recovery: ProviderRecoveryAction::Fatal,
+            retryable: false,
             ..
         } if c == "invalid_sse_event"
     ));
@@ -481,7 +480,7 @@ fn tolerates_null_choices_and_indices_and_classifies_mid_line_eof_as_disconnecte
         cut_json_err,
         CoreError::Provider {
             code: Some(ref c),
-            recovery: ProviderRecoveryAction::TransientTransport,
+            retryable: true,
             ..
         } if c == "stream_disconnected"
     ));
@@ -500,7 +499,7 @@ fn tolerates_null_choices_and_indices_and_classifies_mid_line_eof_as_disconnecte
         cut_utf8_err,
         CoreError::Provider {
             code: Some(ref c),
-            recovery: ProviderRecoveryAction::TransientTransport,
+            retryable: true,
             ..
         } if c == "stream_disconnected"
     ));
@@ -521,11 +520,11 @@ fn redacts_unprefixed_active_secret_in_sse_embedded_and_plain_errors() {
         CoreError::Provider {
             code,
             message,
-            recovery,
+            retryable,
             ..
         } => {
             assert_eq!(code.as_deref(), Some("5001"));
-            assert_eq!(recovery, ProviderRecoveryAction::Fatal);
+            assert!(!retryable);
             assert!(!message.contains(secret), "残留自定义密钥：{message}");
             assert!(!message.contains("tok_88"));
             assert!(message.contains("失败原因"));
@@ -620,7 +619,7 @@ fn maps_context_overflow_finish_reasons_and_error_chunks_without_breaking_length
             CoreError::Provider {
                 code,
                 message,
-                recovery,
+                retryable,
                 ..
             } => {
                 assert_eq!(
@@ -628,7 +627,7 @@ fn maps_context_overflow_finish_reasons_and_error_chunks_without_breaking_length
                     Some(CONTEXT_LENGTH_EXCEEDED_CODE),
                     "raw={raw}"
                 );
-                assert_eq!(recovery, ProviderRecoveryAction::ContextOverflow);
+                assert!(!retryable);
                 assert!(!message.contains("gw-chat-overflow-secret-55"));
             }
             other => panic!("预期 Provider 错误，实际：{other:?}"),
@@ -645,7 +644,7 @@ fn maps_context_overflow_finish_reasons_and_error_chunks_without_breaking_length
         missing_done_err,
         CoreError::Provider {
             code: Some(ref c),
-            recovery: ProviderRecoveryAction::ContextOverflow,
+            retryable: false,
             ..
         } if c == CONTEXT_LENGTH_EXCEEDED_CODE
     ));
@@ -660,7 +659,7 @@ fn maps_context_overflow_finish_reasons_and_error_chunks_without_breaking_length
         err,
         CoreError::Provider {
             code: Some(ref c),
-            recovery: ProviderRecoveryAction::RateLimitedOrOverloaded,
+            retryable: true,
             status_code: Some(429),
             ..
         } if c == "rate_limit_exceeded"

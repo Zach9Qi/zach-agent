@@ -3,8 +3,8 @@
 use std::collections::{BTreeSet, VecDeque};
 
 use agent_core::{
-    CoreError, ModelStreamEvent, ProtocolKind, ProviderRecoveryAction, ReasoningOpaque,
-    SecretString, StopReason, StreamBlockDelta, StreamBlockKind,
+    CoreError, ModelStreamEvent, ProtocolKind, ReasoningOpaque, SecretString, StopReason,
+    StreamBlockDelta, StreamBlockKind,
 };
 use provider_common::{is_openai_error_context_overflow, parse_sse_error};
 use serde_json::Value;
@@ -210,8 +210,7 @@ impl OutputItemStateMachine {
                         message: format!(
                             "OpenAI Responses function_call 项 output_index={output_index} 缺少 call_id 或 name"
                         ),
-                        recovery: ProviderRecoveryAction::Fatal,
-                        retry_after_ms: None,
+                        retryable: false,
                         status_code: None,
                     }));
                     return;
@@ -255,8 +254,7 @@ impl OutputItemStateMachine {
                 message: format!(
                     "OpenAI Responses function_call 项 output_index={output_index} 缺少 call_id 或 name"
                 ),
-                recovery: ProviderRecoveryAction::Fatal,
-                retry_after_ms: None,
+                retryable: false,
                 status_code: None,
             }));
             return;

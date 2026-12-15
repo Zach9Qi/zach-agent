@@ -14,7 +14,6 @@ import { presentTool } from "./tool-presenters";
 export function isStepWaitingForFirstToken(step: TimelineStep): boolean {
   return (
     step.status === "running" &&
-    step.retryWait === undefined &&
     step.startedAtMs !== undefined &&
     step.firstTokenMs === undefined &&
     step.modelDurationMs === undefined &&
@@ -43,9 +42,6 @@ export function resolveStreamingPhase(
 ): string {
   if (hasPendingApproval) return "等待审批";
   const steps = message.steps ?? [];
-  if (steps.some((step) => step.status === "running" && step.retryWait !== undefined)) {
-    return "等待重试";
-  }
   const runningTool = describeRunningAction(steps);
   if (runningTool !== null) return runningTool;
   if (steps.some((step) => step.toolCalls.some((call) => call.status === "running"))) {
@@ -294,20 +290,9 @@ export function resolveToolErrorDisplay(
   return { text: "执行失败", isAlert: false };
 }
 
-/** 判定错误是否属于必须跳转设置修复的鉴权/计费/凭据类错误（仅呈现「前往设置」，绝不呈现「重试 / 继续」）。 */
-export function isSettingsFixRequiredError(error: IpcError | null | undefined): boolean {
-  if (!error) return false;
-  return (
-    error.category === "auth" ||
-    error.category === "billing" ||
-    error.code === "MISSING_API_KEY" ||
-    error.code === "CREDENTIAL_ERROR"
-  );
-}
-
 /**
  * 判断当前会话的 chatError 是否已由最新失败回合的步骤时间轴（异常行或报错工具行）完整承接：
- * 需要输入舱快捷修复按钮（缺密钥、钥匙串、鉴权/计费、工作区失效）的错误保留输入舱横幅，
+ * 需要输入舱快捷修复按钮（缺密钥、钥匙串、工作区失效）的错误保留输入舱横幅，
  * 其余仅在时间轴实际完整展示同一失败原因时收口输入舱横幅，避免一错两显或吞错。
  */
 export function hasTimelineCarryingChatError(
@@ -316,7 +301,11 @@ export function hasTimelineCarryingChatError(
   approvals: readonly ApprovalCardItem[] = [],
 ): boolean {
   if (!chatError) return false;
-  if (isSettingsFixRequiredError(chatError) || chatError.code === "INVALID_WORKSPACE") {
+  if (
+    chatError.code === "MISSING_API_KEY" ||
+    chatError.code === "CREDENTIAL_ERROR" ||
+    chatError.code === "INVALID_WORKSPACE"
+  ) {
     return false;
   }
   const last = messages.at(-1);

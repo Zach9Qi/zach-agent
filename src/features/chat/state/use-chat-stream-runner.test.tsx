@@ -727,7 +727,6 @@ describe("useChatStreamRunner 锚点与终态时间对齐", () => {
       messages: [{ id: "m0", role: "user", content: "历史消息", createdAtMs: 1 }],
       compactions: [],
       isActive: false,
-      resumable: false,
     });
     await act(async () => {
       result.current.chat.selectSession("sess-exist");
