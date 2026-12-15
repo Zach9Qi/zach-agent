@@ -43,4 +43,3 @@ updated: 2026-12-15
 | [0032](0032-prompt-and-skill-system.md) | 统一提示词与技能（Prompt & Skill）体系契约（演进 0007、0008、0010、0025、0028、0029） | accepted（第 1、2 节动态尾注与缓存编码策略由 0033 演进） |
 | [0033](0033-prompt-caching-architecture.md) | Prompt Caching 架构重构：不可变系统前缀、增量运行时上下文、Forked 压缩与三协议缓存策略（演进 0007、0025、0032） | accepted |
 | [0034](0034-resilience-resumable-turns-and-run-control.md) | 执行韧性、可恢复回合（Resumable Turns）与统一 RunControl 架构（演进 0007、0008、0010、0011、0017、0018、0019、0023、0024、0028、0029） | accepted |
-| [0035](0035-harness-operation-scheduling.md) | 操作依赖、质量证据与 Rust 工具边界 | proposed |

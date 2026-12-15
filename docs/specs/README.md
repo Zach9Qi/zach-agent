@@ -9,7 +9,7 @@ updated: 2026-12-15
 
 任务状态只写在各 spec 的 frontmatter `status` 中（`todo / doing / blocked / done`）。验收通过准备提 PR 时，在同一 PR 内把对应 spec 的 frontmatter `status` 改为 `done`；卡住时改成 `blocked` 并在 spec 的“待澄清”写明原因。按表中顺序取第一个 frontmatter 为 `todo` 且依赖已完成的任务。
 
-里程碑收尾时只将已完成条目归档至 `archive-M*.md` 子索引，不移动原 `T-xxx-*.md` 文件，以保持 ADR 与跨文档链接稳定（下一可用编号：`T-171`）。
+里程碑收尾时只将已完成条目归档至 `archive-M*.md` 子索引，不移动原 `T-xxx-*.md` 文件，以保持 ADR 与跨文档链接稳定（下一可用编号：`T-169`）。
 
 | 任务 | 规格 | 风险 | 依赖 |
 |---|---|---|---|
@@ -17,8 +17,6 @@ updated: 2026-12-15
 | T-166 | [精确错误恢复分类、分阶段超时、Attempt 隔离与单层重试引擎](T-166-error-taxonomy-phased-timeouts-attempts-and-retry-engine.md) | high | - |
 | T-167 | [无头运行时 RunControl、通用检查点续跑与流/投影 DTO 契约](T-167-runtime-run-control-resume-session-and-ipc.md) | high | T-166 |
 | T-168 | [Tauri `resume_session` / `skip_retry_wait` 命令桥接与最小可运行桌面端闭环](T-168-desktop-retry-attempts-and-resume-ui.md) | high | T-167 |
-| T-169 | [Rust 原生操作调度与故障恢复](T-169-harness-operation-runtime.md) | high | - |
-| T-170 | [Rust 质量检查与跨宿主切换](T-170-harness-quality-cutover.md) | high | T-169（切换） |
 
 ## 已归档索引
 - [M1（含工程骨架与设计系统，T-001～T-034，共 33 项）](archive-M1.md)
