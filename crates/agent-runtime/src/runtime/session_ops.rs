@@ -1,14 +1,17 @@
 //! 会话列表、详情投影、重命名、删除与工作区绑定操作。
 
+use std::sync::Arc;
+
 use agent_core::ignore_cleanup_err;
 
 use crate::dto::{
-    DeleteSessionAck, IpcError, RenameSessionInput, SessionDetailDto, SessionIdInput,
-    SessionSummaryDto, SetSessionApprovalModeInput, SetSessionWorkspaceInput, to_ipc_error,
+    DeleteSessionAck, IpcError, RenameSessionInput, ResumeSessionInput, SessionDetailDto,
+    SessionIdInput, SessionSummaryDto, SetSessionApprovalModeInput, SetSessionWorkspaceInput,
+    SkipRetryWaitAck, SkipRetryWaitInput, StartRunAck, to_ipc_error,
 };
 use crate::workspace::validate_and_canonicalize_workspace_root;
 
-use super::ChatRuntime;
+use super::{ChatRuntime, StreamSink};
 
 const SESSION_TITLE_MAX_CHARS: usize = 48;
 const SESSION_TITLE_MAX_RENAME_CHARS: usize = 120;
@@ -181,6 +184,24 @@ impl ChatRuntime {
         Ok(SessionSummaryDto::from_record_with_cost(
             updated, false, cost,
         ))
+    }
+
+    /// 按命令 DTO 入参从已落盘检查点续跑会话（薄委托 [`Self::resume_session`]）。
+    pub async fn resume_session_input(
+        &self,
+        input: ResumeSessionInput,
+        sink: Arc<dyn StreamSink>,
+    ) -> Result<StartRunAck, IpcError> {
+        self.resume_session(&input.session_id, sink).await
+    }
+
+    /// 按命令 DTO 入参跳过当前重试退避等待（薄委托 [`Self::skip_retry_wait`]）。
+    pub fn skip_retry_wait_input(
+        &self,
+        input: SkipRetryWaitInput,
+    ) -> Result<SkipRetryWaitAck, IpcError> {
+        let accepted = self.skip_retry_wait(&input.session_id, input.run_id.as_deref())?;
+        Ok(SkipRetryWaitAck { accepted })
     }
 }
 

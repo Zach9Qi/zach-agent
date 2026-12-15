@@ -68,10 +68,11 @@ pub use provider::{
 };
 pub use session::{
     CancelRunAck, CancelRunInput, ChatMessageDto, ChatMessageRoleDto, DeleteSessionAck,
-    RenameSessionInput, RewindAffectedFileDto, RewindFileActionDto, RewindPreviewDto,
-    RewindSessionInput, RewindSessionResultDto, RunFinishedOutcomeDto, SendMessageInput,
-    SessionCostSummaryDto, SessionDetailDto, SessionIdInput, SessionSummaryDto,
-    SetSessionApprovalModeInput, SetSessionWorkspaceInput, StartRunAck, TokenUsageDto,
+    RenameSessionInput, ResumeSessionInput, RewindAffectedFileDto, RewindFileActionDto,
+    RewindPreviewDto, RewindSessionInput, RewindSessionResultDto, RunFinishedOutcomeDto,
+    SendMessageInput, SessionCostSummaryDto, SessionDetailDto, SessionIdInput, SessionSummaryDto,
+    SetSessionApprovalModeInput, SetSessionWorkspaceInput, SkipRetryWaitAck, SkipRetryWaitInput,
+    StartRunAck, TokenUsageDto,
 };
 pub use stream::{
     ChatStreamEnvelope, ChatStreamEvent, PartialUsageDto, ProviderRecoveryActionDto,

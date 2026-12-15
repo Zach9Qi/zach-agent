@@ -1,9 +1,15 @@
 import { useCallback, useEffect, useRef, useState, type RefObject } from "react";
 
-import { cancelRun, normalizeIpcError, sendMessage } from "@/services/chat";
+import {
+  cancelRun,
+  normalizeIpcError,
+  resumeSession,
+  sendMessage,
+  skipRetryWait,
+} from "@/services/chat";
 import type { ChatStreamEnvelope, StartRunAck } from "@/types/ipc-chat";
-import type { ApprovalMode } from "@/types/ipc-common";
-import type { ChatMessage } from "@/types/ui-chat";
+import type { ApprovalMode, IpcError } from "@/types/ipc-common";
+import type { ChatMessage, TimelineStep } from "@/types/ui-chat";
 import type { WorkbenchView } from "@/types/ui-navigation";
 
 import {
@@ -11,6 +17,7 @@ import {
   type ComposerDraft,
 } from "../composer/slash-commands";
 import { createFrameBatcher } from "../timeline/frame-batcher";
+import { isSettingsFixRequiredError } from "../timeline/step-projection";
 import {
   applyStepEvent,
   closeRunningSteps,
@@ -41,6 +48,11 @@ export interface UseChatStreamRunnerOptions {
   newSessionViewId: number;
   readDraft: (sessionId: string | null) => ComposerDraft | string;
   countUserMessages: (sessionId: string) => number;
+  getResumeContext?: (sessionId: string) => {
+    resumable: boolean;
+    error: IpcError | null;
+    messages: readonly ChatMessage[];
+  };
   activeModel: string | null | undefined;
   isWorkspaceSaving: () => boolean;
   getPendingNewWorkspace: () => string | null;
@@ -192,11 +204,29 @@ function processStreamEnvelope(envelope: ChatStreamEnvelope, ctx: StreamEventCon
 
       ctx.coord.completeRun(envelope.sessionId, ctx.runState, terminalSnapshot);
       sessionSink.setStreamCompacting(envelope.sessionId, null);
-      sessionSink.markSessionIdle(envelope.sessionId);
+      sessionSink.markSessionIdle(envelope.sessionId, envelope.outcome !== "completed");
       sessionSink.refreshSessionsList();
       sessionSink.refreshSessionContextStatus(envelope.sessionId);
       break;
     }
+    case "step_retry_scheduled": {
+      const steps = ctx.runState.steps;
+      if (envelope.resetDraft) {
+        const nextContent = joinStepTexts(steps);
+        ctx.runState.streamedText = nextContent;
+        sessionSink.updateAssistantMessage(envelope.sessionId, ctx.assistantMessageId, (item) => ({
+          ...item,
+          steps,
+          content: nextContent,
+          isThinking: false,
+        }));
+      } else {
+        syncSteps();
+      }
+      break;
+    }
+    case "step_attempt_failed":
+    case "step_retry_resolved":
     case "step_started":
     case "redacted_thinking":
     case "model_progress":
@@ -222,9 +252,6 @@ function processStreamEnvelope(envelope: ChatStreamEnvelope, ctx: StreamEventCon
         envelope.error,
       );
       break;
-    case "step_attempt_failed":
-    case "step_retry_scheduled":
-    case "step_retry_resolved":
     case "run_started":
       break;
     default: {
@@ -245,6 +272,7 @@ interface RunAckContext {
   userMessageId: string;
   assistantMessageId: string;
   activeModel: string | null | undefined;
+  isResume?: boolean;
   resetPendingWorkspace: () => void;
   resetPendingApprovalMode?: () => void;
   resetPendingPreset?: () => void;
@@ -286,6 +314,7 @@ function applyRunAck(ack: StartRunAck, ctx: RunAckContext) {
     userMessageId: ctx.userMessageId,
     assistantMessageId: ctx.assistantMessageId,
     ...(ctx.activeModel !== undefined ? { activeModel: ctx.activeModel } : {}),
+    ...(ctx.isResume ? { isResume: true } : {}),
   });
 
   if (shouldCancelImmediately) {
@@ -305,6 +334,7 @@ export function useChatStreamRunner({
   newSessionViewId,
   readDraft,
   countUserMessages,
+  getResumeContext,
   activeModel,
   isWorkspaceSaving,
   getPendingNewWorkspace,
@@ -360,6 +390,17 @@ export function useChatStreamRunner({
     });
   }, [coord, sessionSink]);
 
+  const handleSkipRetryWait = useCallback(() => {
+    if (!isDesktop) return;
+    const target = coord.getStopTarget();
+    if (!target || target.kind !== "active" || !target.run.runId) return;
+    skipRetryWait({ sessionId: target.sessionId, runId: target.run.runId }).catch(
+      (error: unknown) => {
+        sessionSink.reportSessionError(target.sessionId, normalizeIpcError(error));
+      },
+    );
+  }, [coord, isDesktop, sessionSink]);
+
   const currentIsStreaming =
     activeSessionId === null
       ? pendingNewViewIds.has(newSessionViewId)
@@ -379,6 +420,107 @@ export function useChatStreamRunner({
       window.removeEventListener("keydown", handleKeyDown);
     };
   }, [currentIsStreaming, view, handleStop]);
+
+  function launchStreamRun(params: {
+    sessionIdForRequest: string | null;
+    capturedNewViewId: number;
+    startViewSeq: number;
+    content: string;
+    userMessage: ChatMessage;
+    assistantMessageId: string;
+    expectedUserCount: number;
+    initialSteps?: TimelineStep[];
+    isResume?: boolean;
+    startRequest: (streamOptions: {
+      signal: AbortSignal;
+      onAck: (ack: StartRunAck) => void;
+      onEvent: (envelope: ChatStreamEnvelope) => void;
+    }) => Promise<StartRunAck>;
+  }) {
+    const {
+      sessionIdForRequest, capturedNewViewId, startViewSeq, content,
+      userMessage, assistantMessageId, expectedUserCount,
+      initialSteps = [], isResume = false, startRequest,
+    } = params;
+
+    // 用户此前即便在翻看历史，发送/续跑后也回到底部并恢复跟随。
+    pinChatToBottom();
+    // 令任何在途 get_session_detail 失效，防止旧快照覆盖新轮次。
+    sessionSink.clearLoadingState();
+
+    const controller = new AbortController();
+    const deltaBatcher = createFrameBatcher<ToolOutputDeltaEnvelope>((batch) => {
+      if (!mountedRef.current || batch.length === 0) return;
+      let steps = runState.steps;
+      let targetSessionId: string | null = null;
+      for (const item of batch) {
+        if (!coord.matchActiveRun(item.sessionId, item.runId, runState)) continue;
+        steps = applyStepEvent(steps, item.runId, item);
+        targetSessionId = item.sessionId;
+      }
+      if (targetSessionId === null) return;
+      runState.steps = steps;
+      sessionSink.updateAssistantMessage(targetSessionId, assistantMessageId, (item) => ({
+        ...item,
+        steps,
+      }));
+    });
+
+    const runState: SessionRunState = {
+      runId: null,
+      lastEventSeq: null,
+      assistantMessageId,
+      userMessage,
+      expectedUserCount,
+      streamedText: joinStepTexts(initialSteps),
+      steps: initialSteps,
+      deltaBatcher,
+      controller,
+      cancelRequestedBeforeAck: false,
+    };
+
+    if (sessionIdForRequest === null) {
+      coord.registerPendingNewRun(capturedNewViewId, runState);
+    } else {
+      coord.registerActiveRun(sessionIdForRequest, runState);
+    }
+    sessionSink.clearPendingSessionError(sessionIdForRequest);
+
+    const eventCtx: StreamEventContext = {
+      mountedRef, coord, runState, assistantMessageId, sessionSink, approvalsActions,
+    };
+
+    const ackCtx: RunAckContext = {
+      mountedRef, coord, runState, sessionIdForRequest, capturedNewViewId, startViewSeq,
+      content, userMessageId: userMessage.id, assistantMessageId, activeModel,
+      ...(isResume ? { isResume: true } : {}),
+      resetPendingWorkspace,
+      ...(resetPendingApprovalMode ? { resetPendingApprovalMode } : {}),
+      ...(resetPendingPreset ? { resetPendingPreset } : {}),
+      ...(onRunStarted ? { onRunStarted } : {}),
+      sessionSink,
+    };
+
+    void startRequest({
+      signal: controller.signal,
+      onAck: (ack) => applyRunAck(ack, ackCtx),
+      onEvent: (envelope) => processStreamEnvelope(envelope, eventCtx),
+    }).catch((error: unknown) => {
+      deltaBatcher.cancel();
+      if (!mountedRef.current) return;
+      const normalized = normalizeIpcError(error);
+      if (sessionIdForRequest === null) {
+        const { isStillOnOriginView } = coord.failPendingNewRun(capturedNewViewId, runState);
+        sessionSink.reportNewSessionStartError(normalized, isStillOnOriginView);
+      } else {
+        coord.failActiveRun(sessionIdForRequest, runState);
+        sessionSink.reportSessionError(sessionIdForRequest, normalized);
+        if (isResume && normalized.code === "CONFLICT") {
+          sessionSink.refreshSessionContextStatus(sessionIdForRequest);
+        }
+      }
+    });
+  }
 
   function handleSend(draftOverride?: ComposerDraft) {
     if (!isDesktop || isWorkspaceSaving() || isApprovalModeSaving?.() || isPresetSaving?.()) return;
@@ -405,124 +547,84 @@ export function useChatStreamRunner({
       sessionIdForRequest === null ? (getPendingNewPresetId?.() ?? null) : null;
     const hasExplicitPresetForNewSession =
       sessionIdForRequest === null ? (hasExplicitNewPreset?.() ?? false) : false;
-
-    // 用户此前即便在翻看历史，发送后也回到底部并恢复跟随，看到自己的消息与本轮回复。
-    pinChatToBottom();
-    // 无论新会话还是重访旧会话，发送新消息时立即令任何在途 get_session_detail 失效，防止旧快照覆盖新轮次。
-    sessionSink.clearLoadingState();
-
-    const controller = new AbortController();
-    const userMessage: ChatMessage = { id: userMessageId, role: "user", content };
     const existingUserCount =
       sessionIdForRequest === null ? 0 : countUserMessages(sessionIdForRequest);
 
-    const deltaBatcher = createFrameBatcher<ToolOutputDeltaEnvelope>((batch) => {
-      if (!mountedRef.current || batch.length === 0) return;
-      let steps = runState.steps;
-      let targetSessionId: string | null = null;
-      for (const item of batch) {
-        if (!coord.matchActiveRun(item.sessionId, item.runId, runState)) continue;
-        steps = applyStepEvent(steps, item.runId, item);
-        targetSessionId = item.sessionId;
-      }
-      if (targetSessionId === null) return;
-      runState.steps = steps;
-      sessionSink.updateAssistantMessage(targetSessionId, assistantMessageId, (item) => ({
-        ...item,
-        steps,
-      }));
-    });
-
-    const runState: SessionRunState = {
-      runId: null,
-      lastEventSeq: null,
-      assistantMessageId,
-      userMessage,
-      expectedUserCount: existingUserCount + 1,
-      streamedText: "",
-      steps: [],
-      deltaBatcher,
-      controller,
-      cancelRequestedBeforeAck: false,
-    };
-
-    if (sessionIdForRequest === null) {
-      coord.registerPendingNewRun(capturedNewViewId, runState);
-    } else {
-      coord.registerActiveRun(sessionIdForRequest, runState);
-    }
-    sessionSink.clearPendingSessionError(sessionIdForRequest);
-
-    const eventCtx: StreamEventContext = {
-      mountedRef,
-      coord,
-      runState,
-      assistantMessageId,
-      sessionSink,
-      approvalsActions,
-    };
-
-    const ackCtx: RunAckContext = {
-      mountedRef,
-      coord,
-      runState,
+    launchStreamRun({
       sessionIdForRequest,
       capturedNewViewId,
       startViewSeq,
       content,
-      userMessageId,
+      userMessage: { id: userMessageId, role: "user", content },
       assistantMessageId,
-      activeModel,
-      resetPendingWorkspace,
-      ...(resetPendingApprovalMode ? { resetPendingApprovalMode } : {}),
-      ...(resetPendingPreset ? { resetPendingPreset } : {}),
-      ...(onRunStarted ? { onRunStarted } : {}),
-      sessionSink,
-    };
+      expectedUserCount: existingUserCount + 1,
+      startRequest: (streamOptions) =>
+        sendMessage(
+          {
+            sessionId: sessionIdForRequest,
+            content,
+            ...(sessionIdForRequest === null && workspaceForNewSession !== null
+              ? { workspaceRoot: workspaceForNewSession }
+              : {}),
+            ...(sessionIdForRequest === null && approvalModeForNewSession !== null
+              ? { approvalMode: approvalModeForNewSession }
+              : {}),
+            ...(sessionIdForRequest === null &&
+            (presetIdForNewSession !== null || hasExplicitPresetForNewSession)
+              ? { presetId: presetIdForNewSession }
+              : {}),
+            ...(pendingAttachments.length > 0
+              ? {
+                  attachments: pendingAttachments.map((item) =>
+                    item.source === "blob_ref"
+                      ? { kind: "blob_ref" as const, sha256: item.sha256 }
+                      : { kind: "inline" as const, mediaType: item.mediaType, base64Data: item.base64Data },
+                  ),
+                }
+              : {}),
+            ...(explicitSkills && explicitSkills.length > 0
+              ? { explicitSkills: [...explicitSkills] }
+              : {}),
+          },
+          streamOptions,
+        ),
+    });
+  }
 
-    void sendMessage(
-      {
-        sessionId: sessionIdForRequest,
-        content,
-        ...(sessionIdForRequest === null && workspaceForNewSession !== null
-          ? { workspaceRoot: workspaceForNewSession }
-          : {}),
-        ...(sessionIdForRequest === null && approvalModeForNewSession !== null
-          ? { approvalMode: approvalModeForNewSession }
-          : {}),
-        ...(sessionIdForRequest === null &&
-        (presetIdForNewSession !== null || hasExplicitPresetForNewSession)
-          ? { presetId: presetIdForNewSession }
-          : {}),
-        ...(pendingAttachments.length > 0
-          ? {
-              attachments: pendingAttachments.map((item) =>
-                item.source === "blob_ref"
-                  ? { kind: "blob_ref" as const, sha256: item.sha256 }
-                  : { kind: "inline" as const, mediaType: item.mediaType, base64Data: item.base64Data },
-              ),
-            }
-          : {}),
-        ...(explicitSkills && explicitSkills.length > 0
-          ? { explicitSkills: [...explicitSkills] }
-          : {}),
-      },
-      {
-        signal: controller.signal,
-        onAck: (ack) => applyRunAck(ack, ackCtx),
-        onEvent: (envelope) => processStreamEnvelope(envelope, eventCtx),
-      },
-    ).catch((error: unknown) => {
-      deltaBatcher.cancel();
-      if (!mountedRef.current) return;
-      const normalized = normalizeIpcError(error);
-      if (sessionIdForRequest === null) {
-        const { isStillOnOriginView } = coord.failPendingNewRun(capturedNewViewId, runState);
-        sessionSink.reportNewSessionStartError(normalized, isStillOnOriginView);
-      } else {
-        coord.failActiveRun(sessionIdForRequest, runState);
-        sessionSink.reportSessionError(sessionIdForRequest, normalized);
-      }
+  function handleResume() {
+    if (!isDesktop || isWorkspaceSaving() || isApprovalModeSaving?.() || isPresetSaving?.()) return;
+    const target = coord.getSendTarget();
+    const sessionId = target.sessionIdForRequest;
+    if (sessionId === null) return;
+
+    const resumeCtx = getResumeContext?.(sessionId);
+    const history = resumeCtx?.messages ?? [];
+    const lastMsg = history.at(-1);
+    const reuseAssistant =
+      lastMsg?.role === "assistant" &&
+      (lastMsg.status === "failed" || lastMsg.status === "cancelled" || lastMsg.status === "max_steps_exceeded");
+    if (resumeCtx && (isSettingsFixRequiredError(resumeCtx.error) || (!resumeCtx.resumable && !reuseAssistant))) {
+      return;
+    }
+
+    const plan = coord.beginRunAttempt(target);
+    if (!plan) return;
+
+    const assistantMessageId = reuseAssistant ? lastMsg.id : plan.assistantMessageId;
+    const initialSteps = reuseAssistant && lastMsg.steps ? [...lastMsg.steps] : [];
+    const lastUser = history.findLast((item) => item.role === "user");
+
+    launchStreamRun({
+      sessionIdForRequest: sessionId,
+      capturedNewViewId: plan.capturedNewViewId,
+      startViewSeq: plan.startViewSeq,
+      content: "",
+      userMessage: lastUser ?? { id: plan.userMessageId, role: "user", content: "" },
+      assistantMessageId,
+      expectedUserCount: countUserMessages(sessionId),
+      initialSteps,
+      isResume: true,
+      startRequest: (streamOptions) => resumeSession({ sessionId }, streamOptions),
     });
   }
 
@@ -530,6 +632,8 @@ export function useChatStreamRunner({
     activeRunSessionIds,
     currentIsStreaming,
     handleSend,
+    handleResume,
     handleStop,
+    handleSkipRetryWait,
   };
 }

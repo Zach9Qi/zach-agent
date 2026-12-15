@@ -16,6 +16,7 @@ import type {
   RenameSessionInput,
   ResolveApprovalAck,
   ResolveApprovalInput,
+  ResumeSessionInput,
   RewindPreviewDto,
   RewindSessionInput,
   RewindSessionResultDto,
@@ -27,6 +28,8 @@ import type {
   SessionSummaryDto,
   SetSessionApprovalModeInput,
   SetSessionWorkspaceInput,
+  SkipRetryWaitAck,
+  SkipRetryWaitInput,
   StartRunAck,
 } from "@/types/ipc-chat";
 
@@ -43,8 +46,8 @@ export interface SendMessageStreamOptions {
   signal?: AbortSignal;
 }
 
-export async function sendMessage(
-  input: SendMessageInput,
+async function startStreamedRun(
+  invokeRun: (channel: Channel<ChatStreamEnvelope>) => Promise<StartRunAck>,
   options: SendMessageStreamOptions,
 ): Promise<StartRunAck> {
   if (options.signal?.aborted) {
@@ -94,7 +97,7 @@ export async function sendMessage(
   channel.onmessage = dispatch;
 
   try {
-    const ack = await invoke<StartRunAck>("send_message", { input, onEvent: channel });
+    const ack = await invokeRun(channel);
     if (closed) {
       return ack;
     }
@@ -107,6 +110,34 @@ export async function sendMessage(
     return ack;
   } catch (error) {
     cleanup();
+    throw normalizeIpcError(error);
+  }
+}
+
+export function sendMessage(
+  input: SendMessageInput,
+  options: SendMessageStreamOptions,
+): Promise<StartRunAck> {
+  return startStreamedRun(
+    (onEvent) => invoke<StartRunAck>("send_message", { input, onEvent }),
+    options,
+  );
+}
+
+export function resumeSession(
+  input: ResumeSessionInput,
+  options: SendMessageStreamOptions,
+): Promise<StartRunAck> {
+  return startStreamedRun(
+    (onEvent) => invoke<StartRunAck>("resume_session", { input, onEvent }),
+    options,
+  );
+}
+
+export async function skipRetryWait(input: SkipRetryWaitInput): Promise<SkipRetryWaitAck> {
+  try {
+    return await invoke<SkipRetryWaitAck>("skip_retry_wait", { input });
+  } catch (error) {
     throw normalizeIpcError(error);
   }
 }

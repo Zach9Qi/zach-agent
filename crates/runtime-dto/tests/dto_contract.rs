@@ -15,16 +15,16 @@ use runtime_dto::{
     ImageAttachmentInput, IpcError, IpcErrorCode, ModelOverrideDto, ModelRefDto, PartialUsageDto,
     PickImageFilesInput, PickedImageFileDto, PickedImageFilesDto, PlatformDto, ProviderPresetIdDto,
     ProviderRecoveryActionDto, ReadImageFilesInput, ReasoningEffortDto, ResolvedModelMetaDto,
-    RetryResolutionDto, RevokeTrustTargetDto, RevokeWorkspaceTrustInput, RunFinishedOutcomeDto,
-    RuntimeStatusDto, SaveImageAck, SaveImageInput, SaveProviderProfileInput,
-    SaveSecurityPolicyInput, SendMessageInput, SessionAttachmentDto, SessionCompactionDto,
-    SessionDetailDto, SessionSummaryDto, SetDefaultModelPolicyInput,
-    SetDefaultReasoningEffortInput, SetWorkspaceContentTrustInput, StartRunAck, StopReasonDto,
-    SyncProviderModelsInput, TerminalShellKindDto, TerminalShellPreferenceDto, TerminalWriteInput,
-    TestProviderModelInput, TokenUsageDto, ToolOutputDto, ToolResultContentDto, TraceAttemptDto,
-    TraceAttemptStatusDto, TraceStepDto, TraceStepStatusDto, WorkspaceContentTrustDto,
-    WorkspaceTrustEntryDto, non_blank_model, project_agent_event, project_message_start_usage,
-    project_partial_usage, to_ipc_error,
+    ResumeSessionInput, RetryResolutionDto, RevokeTrustTargetDto, RevokeWorkspaceTrustInput,
+    RunFinishedOutcomeDto, RuntimeStatusDto, SaveImageAck, SaveImageInput,
+    SaveProviderProfileInput, SaveSecurityPolicyInput, SendMessageInput, SessionAttachmentDto,
+    SessionCompactionDto, SessionDetailDto, SessionSummaryDto, SetDefaultModelPolicyInput,
+    SetDefaultReasoningEffortInput, SetWorkspaceContentTrustInput, SkipRetryWaitAck,
+    SkipRetryWaitInput, StartRunAck, StopReasonDto, SyncProviderModelsInput, TerminalShellKindDto,
+    TerminalShellPreferenceDto, TerminalWriteInput, TestProviderModelInput, TokenUsageDto,
+    ToolOutputDto, ToolResultContentDto, TraceAttemptDto, TraceAttemptStatusDto, TraceStepDto,
+    TraceStepStatusDto, WorkspaceContentTrustDto, WorkspaceTrustEntryDto, non_blank_model,
+    project_agent_event, project_message_start_usage, project_partial_usage, to_ipc_error,
 };
 use serde_json::json;
 
@@ -1983,6 +1983,39 @@ fn error_category_mapping_covers_http_and_sse_auth_billing_and_trace_attempt_con
     let detail_val = serde_json::to_value(&detail).unwrap();
     assert_eq!(detail_val["resumable"], true);
     assert!(!contains_json_null(&detail_val));
+
+    // T-168：resume_session / skip_retry_wait 命令 DTO 契约（camelCase、deny_unknown_fields、零 null）。
+    let resume_in: ResumeSessionInput =
+        serde_json::from_value(json!({ "sessionId": "s-1" })).unwrap();
+    assert_eq!(resume_in.session_id, "s-1");
+    assert!(
+        serde_json::from_value::<ResumeSessionInput>(json!({ "sessionId": "s-1", "extra": 1 }))
+            .is_err()
+    );
+    assert!(serde_json::from_value::<ResumeSessionInput>(json!({})).is_err());
+
+    let skip_minimal: SkipRetryWaitInput =
+        serde_json::from_value(json!({ "sessionId": "s-1" })).unwrap();
+    assert_eq!(skip_minimal.run_id, None);
+    let skip_minimal_val = serde_json::to_value(&skip_minimal).unwrap();
+    assert_eq!(skip_minimal_val, json!({ "sessionId": "s-1" }));
+    assert!(!contains_json_null(&skip_minimal_val));
+
+    let skip_with_run: SkipRetryWaitInput =
+        serde_json::from_value(json!({ "sessionId": "s-1", "runId": "r-1" })).unwrap();
+    assert_eq!(skip_with_run.run_id.as_deref(), Some("r-1"));
+    assert!(
+        serde_json::from_value::<SkipRetryWaitInput>(json!({
+            "sessionId": "s-1",
+            "runId": "r-1",
+            "extra": true
+        }))
+        .is_err()
+    );
+
+    let skip_ack_val = serde_json::to_value(SkipRetryWaitAck { accepted: true }).unwrap();
+    assert_eq!(skip_ack_val, json!({ "accepted": true }));
+    assert!(!contains_json_null(&skip_ack_val));
 }
 
 #[cfg(feature = "ts-export")]
@@ -2001,6 +2034,9 @@ fn resilience_dtos_export_clean_ts_without_bigint_or_null() {
         TraceStepDto::decl(&cfg),
         SessionDetailDto::decl(&cfg),
         ChatStreamEvent::decl(&cfg),
+        ResumeSessionInput::decl(&cfg),
+        SkipRetryWaitInput::decl(&cfg),
+        SkipRetryWaitAck::decl(&cfg),
     ] {
         assert!(!decl.contains("bigint"), "导出含禁止的 bigint：{decl}");
         assert!(!decl.contains("null"), "输出 DTO 不得含 null：{decl}");
@@ -2012,4 +2048,10 @@ fn resilience_dtos_export_clean_ts_without_bigint_or_null() {
     assert!(detail_ts.contains("resumable: boolean"));
     let step_ts = TraceStepDto::decl(&cfg);
     assert!(step_ts.contains("attempts?: Array<TraceAttemptDto>"));
+    let resume_in_ts = ResumeSessionInput::decl(&cfg);
+    assert!(resume_in_ts.contains("sessionId: string"));
+    let skip_in_ts = SkipRetryWaitInput::decl(&cfg);
+    assert!(skip_in_ts.contains("sessionId: string") && skip_in_ts.contains("runId?: string"));
+    let skip_ack_ts = SkipRetryWaitAck::decl(&cfg);
+    assert!(skip_ack_ts.contains("accepted: boolean"));
 }

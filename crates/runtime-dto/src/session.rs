@@ -101,6 +101,45 @@ pub struct CancelRunAck {
     pub accepted: bool,
 }
 
+/// 从已落盘历史检查点续跑指定会话的入参（ADR-0034 第 4 节）。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+#[cfg_attr(
+    feature = "ts-export",
+    derive(ts_rs::TS),
+    ts(export, export_to = "chat/")
+)]
+pub struct ResumeSessionInput {
+    pub session_id: String,
+}
+
+/// 跳过指定会话活跃运行当前重试退避等待的入参（ADR-0034 第 3 节）。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+#[cfg_attr(
+    feature = "ts-export",
+    derive(ts_rs::TS),
+    ts(export, export_to = "chat/")
+)]
+pub struct SkipRetryWaitInput {
+    pub session_id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts-export", ts(optional))]
+    pub run_id: Option<String>,
+}
+
+/// `skip_retry_wait` 的幂等应答。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+#[cfg_attr(
+    feature = "ts-export",
+    derive(ts_rs::TS),
+    ts(export, export_to = "chat/")
+)]
+pub struct SkipRetryWaitAck {
+    pub accepted: bool,
+}
+
 /// 按会话 ID 查询或删除的入参（契约见 ADR-0011 第 4 节）。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]

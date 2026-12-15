@@ -36,6 +36,7 @@ import {
   approvalCardKey,
   hasTimelineCarryingChatError,
   isPendingApproval,
+  isSettingsFixRequiredError,
   isVisibleFallbackApproval,
 } from "./timeline/step-projection";
 
@@ -60,10 +61,13 @@ export interface ChatConversationSlice {
   messages: ChatMessage[];
   draft: ComposerDraft;
   isStreaming: boolean;
+  resumable?: boolean;
   error: IpcError | null;
   onDraftChange: (value: ComposerDraft) => void;
   onSend: (draftOverride?: ComposerDraft) => void;
   onStop: () => void;
+  onResumeSession?: () => void;
+  onSkipRetryWait?: () => void;
   focusComposerSignal?: number;
 }
 
@@ -156,6 +160,18 @@ function formatErrorHint(error: IpcError): string {
     case "RUN_ALREADY_ACTIVE":
       return `当前会话仍在生成中：${error.message}。请等待完成或先停止生成。`;
     case "PROVIDER_ERROR":
+      if (error.category === "auth") {
+        return `鉴权失败：${error.message}。请前往设置检查 API 密钥或账号权限。`;
+      }
+      if (error.category === "billing") {
+        return `账户配额或余额不足：${error.message}。请前往设置检查服务商配额。`;
+      }
+      if (error.category === "rate_limited") {
+        return `请求触发限流或过载：${error.message}。可切换模型后继续。`;
+      }
+      if (error.category === "transient") {
+        return `模型服务请求失败（可重试）：${error.message}。可切换模型后继续。`;
+      }
       return error.retryable
         ? `模型服务请求失败（可重试）：${error.message}`
         : `模型服务请求失败：${error.message}`;
@@ -285,6 +301,26 @@ export function ChatWorkspace({
     }),
     [compactionItems, isManualCompacting, streamCompactingTrigger],
   );
+  const rewindListSlice = useMemo(
+    () => ({ busy: rewindBusy, onRequest: onRequestRewind }),
+    [onRequestRewind, rewindBusy],
+  );
+  const runControlSlice = useMemo(
+    () => ({
+      resumable: conversation.resumable ?? false,
+      ...(conversation.onResumeSession ? { onResumeSession: conversation.onResumeSession } : {}),
+      ...(conversation.onSkipRetryWait ? { onSkipRetryWait: conversation.onSkipRetryWait } : {}),
+      onStop: conversation.onStop,
+      onOpenSettings: () => onOpenSettings("providers"),
+    }),
+    [
+      conversation.onResumeSession,
+      conversation.onSkipRetryWait,
+      conversation.onStop,
+      conversation.resumable,
+      onOpenSettings,
+    ],
+  );
   const promptPreviewTarget = useMemo<PromptPreviewTarget>(
     () => ({
       sessionId: conversation.sessionId ?? null,
@@ -305,7 +341,7 @@ export function ChatWorkspace({
       className="mb-2 flex flex-wrap items-center justify-between gap-x-3 gap-y-2 rounded-sm bg-danger-soft px-3 py-2 text-ui text-danger"
     >
       <span className="min-w-[min(180px,100%)] flex-1 break-words">{formatErrorHint(chatError)}</span>
-      {(chatError.code === "MISSING_API_KEY" || chatError.code === "CREDENTIAL_ERROR") && (
+      {isSettingsFixRequiredError(chatError) && (
         <Button
           variant="outline"
           size="sm"
@@ -465,10 +501,10 @@ export function ChatWorkspace({
           chatError={chatError}
           timelineCarriesChatError={timelineCarriesChatError}
           latestPendingKey={latestPendingKey}
-          rewindBusy={rewindBusy}
+          rewind={rewindListSlice}
           compaction={compactionListSlice}
+          runControl={runControlSlice}
           onResolveApproval={onResolveApproval}
-          onRequestRewind={onRequestRewind}
         />
       )}
 
