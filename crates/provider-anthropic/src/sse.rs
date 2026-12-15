@@ -3,8 +3,8 @@
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
 use agent_core::{
-    CoreError, ModelStreamEvent, PartialUsage, ProtocolKind, ReasoningOpaque, SecretString,
-    StopReason, StreamBlockDelta, StreamBlockKind,
+    CoreError, ModelStreamEvent, PartialUsage, ProtocolKind, ProviderRecoveryAction,
+    ReasoningOpaque, SecretString, StopReason, StreamBlockDelta, StreamBlockKind,
 };
 use provider_common::{
     SseEventDecoder, SseFrame, SseLineFramer, invalid_utf8_error, parse_sse_error,
@@ -396,7 +396,8 @@ impl SseDecoder {
         out.push_back(Err(CoreError::Provider {
             code: Some("invalid_sse_event".into()),
             message: format!("解析 Anthropic SSE 事件 `{event}` 失败: {err}"),
-            retryable: false,
+            recovery: ProviderRecoveryAction::Fatal,
+            retry_after_ms: None,
             status_code: None,
         }));
     }

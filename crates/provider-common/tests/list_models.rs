@@ -6,7 +6,7 @@
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use agent_core::{CancelSource, CoreError, CredentialStore};
+use agent_core::{CancelSource, CoreError, CredentialStore, ProviderRecoveryAction};
 use provider_common::test_support::{
     MemoryCredentials, MockReply, no_proxy_client, read_http, spawn_http_server,
 };
@@ -121,7 +121,7 @@ async fn rejects_oversized_content_length_and_chunked_stream() {
         err_cl,
         CoreError::Provider {
             code: Some(ref c),
-            retryable: false,
+            recovery: ProviderRecoveryAction::Fatal,
             ..
         } if c == "response_too_large"
     ));
@@ -161,7 +161,7 @@ async fn rejects_oversized_content_length_and_chunked_stream() {
         err_chunked,
         CoreError::Provider {
             code: Some(ref c),
-            retryable: false,
+            recovery: ProviderRecoveryAction::Fatal,
             ..
         } if c == "response_too_large"
     ));
@@ -204,7 +204,7 @@ async fn bounds_error_body_to_4kb_and_redacts_secret_on_non_json_401() {
         err,
         CoreError::Provider {
             status_code: Some(401),
-            retryable: false,
+            recovery: ProviderRecoveryAction::Fatal,
             ..
         }
     ));
@@ -247,7 +247,7 @@ async fn does_not_retry_501_or_505_and_extracts_numeric_error_code() {
         err_501,
         CoreError::Provider {
             code: Some(ref c),
-            retryable: false,
+            recovery: ProviderRecoveryAction::Fatal,
             status_code: Some(501),
             ..
         } if c == "5015"
@@ -268,7 +268,7 @@ async fn does_not_retry_501_or_505_and_extracts_numeric_error_code() {
     assert!(matches!(
         err_505,
         CoreError::Provider {
-            retryable: false,
+            recovery: ProviderRecoveryAction::Fatal,
             status_code: Some(505),
             ..
         }
@@ -326,7 +326,7 @@ async fn retries_transient_error_and_aborts_when_retry_after_exceeds_deadline() 
         err,
         CoreError::Provider {
             code: Some(ref c),
-            retryable: true,
+            recovery: ProviderRecoveryAction::TransientTransport,
             ..
         } if c == "timeout"
     ));
@@ -387,7 +387,7 @@ async fn honors_pre_cancel_inflight_cancel_and_page_timeout() {
         err_to,
         CoreError::Provider {
             code: Some(ref c),
-            retryable: true,
+            recovery: ProviderRecoveryAction::TransientTransport,
             ..
         } if c == "timeout"
     ));

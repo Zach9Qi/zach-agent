@@ -351,6 +351,7 @@ fn make_completed_trace(spec: TraceSpec<'_>) -> TraceEntry {
         context_compaction_id: spec.context_compaction_id.map(str::to_owned),
         context_fingerprint: spec.context_fingerprint.map(str::to_owned),
         cost_micro_usd: None,
+        attempts: Vec::new(),
         created_at_ms: 1_500 + (spec.turn_seq as i64) * 100 + i64::from(spec.step_index),
     }
 }

@@ -1,6 +1,6 @@
 //! `provider-common` 上下文超窗错误归一化与防误报矩阵测试。
 
-use agent_core::{CoreError, SecretString};
+use agent_core::{CoreError, ProviderRecoveryAction, SecretString};
 use provider_common::{
     CONTEXT_LENGTH_EXCEEDED_CODE, is_context_window_exceeded_error, map_http_error,
 };
@@ -66,8 +66,9 @@ fn normalizes_http_context_overflow_across_statuses_and_formats() {
             CoreError::Provider {
                 code,
                 message,
-                retryable,
+                recovery,
                 status_code,
+                ..
             } => {
                 assert_eq!(
                     code.as_deref(),
@@ -75,7 +76,11 @@ fn normalizes_http_context_overflow_across_statuses_and_formats() {
                     "status={status} body={}",
                     String::from_utf8_lossy(body)
                 );
-                assert!(!retryable, "超窗错误必须置 retryable=false");
+                assert_eq!(
+                    recovery,
+                    ProviderRecoveryAction::ContextOverflow,
+                    "超窗错误必须置 ContextOverflow"
+                );
                 assert_eq!(status_code, Some(*status));
                 assert!(!message.contains("gw-overflow-secret-88"));
             }
@@ -86,82 +91,82 @@ fn normalizes_http_context_overflow_across_statuses_and_formats() {
 
 #[test]
 fn rejects_rate_limit_output_param_and_auth_false_positives() {
-    let negative_cases: &[(u16, &[u8], Option<&str>, bool)] = &[
+    let negative_cases: &[(u16, &[u8], Option<&str>, ProviderRecoveryAction)] = &[
         (
             413,
             br#"{"error":{"message":"Request too large for model llama-3 on tokens per minute (TPM): Limit 6000, Requested 7000","type":"tokens","code":"rate_limit_exceeded"}}"#,
             Some("rate_limit_exceeded"),
-            false,
+            ProviderRecoveryAction::Fatal,
         ),
         (
             413,
             br#"{"type":"error","error":{"type":"request_too_large","message":"Request exceeds the maximum size"}}"#,
             Some("request_too_large"),
-            false,
+            ProviderRecoveryAction::Fatal,
         ),
         (
             429,
             br#"{"error":{"message":"Rate limit reached on tokens per min (TPM): Limit 30000, Requested 35000","code":"rate_limit_exceeded"}}"#,
             Some("rate_limit_exceeded"),
-            true,
+            ProviderRecoveryAction::RateLimitedOrOverloaded,
         ),
         (
             429,
             br#"{"error":{"message":"You exceeded your current quota","code":"insufficient_quota"}}"#,
             Some("insufficient_quota"),
-            true,
+            ProviderRecoveryAction::Fatal,
         ),
         (
             400,
             br#"{"error":{"message":"Invalid 'max_tokens': 100000. This model supports at most 16384 completion tokens.","type":"invalid_request_error"}}"#,
             Some("invalid_request_error"),
-            false,
+            ProviderRecoveryAction::Fatal,
         ),
         (
             400,
             br#"{"error":{"message":"max_output_tokens (50000) exceeds the maximum number of tokens allowed (16384)","type":"invalid_request_error"}}"#,
             Some("invalid_request_error"),
-            false,
+            ProviderRecoveryAction::Fatal,
         ),
         (
             400,
             br#"{"error":{"message":"Invalid 'tools[0].function.name': string too long","code":"string_above_max_length"}}"#,
             Some("string_above_max_length"),
-            false,
+            ProviderRecoveryAction::Fatal,
         ),
         (
             400,
             br#"{"error":{"message":"Input length must not exceed 64 characters","type":"invalid_request_error"}}"#,
             Some("invalid_request_error"),
-            false,
+            ProviderRecoveryAction::Fatal,
         ),
         (
             400,
             br#"{"error":{"message":"Monthly token limit exceeded for organization","type":"billing_error"}}"#,
             Some("billing_error"),
-            false,
+            ProviderRecoveryAction::Fatal,
         ),
         (
             401,
             br#"{"error":{"type":"authentication_error","message":"context_length_exceeded spoof"}}"#,
             Some("authentication_error"),
-            false,
+            ProviderRecoveryAction::Fatal,
         ),
         (
             529,
             br#"{"type":"error","error":{"type":"overloaded_error","message":"Overloaded"}}"#,
             Some("overloaded_error"),
-            true,
+            ProviderRecoveryAction::RateLimitedOrOverloaded,
         ),
-        (413, b"", None, false),
+        (413, b"", None, ProviderRecoveryAction::Fatal),
     ];
 
-    for (status, body, expected_code, expected_retryable) in negative_cases {
+    for (status, body, expected_code, expected_recovery) in negative_cases {
         let err = map_http_error(*status, body, None);
         match err {
             CoreError::Provider {
                 code,
-                retryable,
+                recovery,
                 status_code,
                 ..
             } => {
@@ -172,7 +177,7 @@ fn rejects_rate_limit_output_param_and_auth_false_positives() {
                     String::from_utf8_lossy(body)
                 );
                 assert_eq!(code.as_deref(), *expected_code);
-                assert_eq!(retryable, *expected_retryable);
+                assert_eq!(recovery, *expected_recovery);
                 assert_eq!(status_code, Some(*status));
             }
             other => panic!("预期 Provider 错误，实际：{other:?}"),

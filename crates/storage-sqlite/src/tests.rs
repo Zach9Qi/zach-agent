@@ -150,6 +150,7 @@ async fn in_memory_storage_roundtrip_and_validation_errors() {
                     context_compaction_id: None,
                     context_fingerprint: None,
                     cost_micro_usd: None,
+                    attempts: Vec::new(),
                     created_at_ms: 22,
                 }]
             )
@@ -193,6 +194,7 @@ async fn in_memory_storage_roundtrip_and_validation_errors() {
                     context_compaction_id: None,
                     context_fingerprint: None,
                     cost_micro_usd: None,
+                    attempts: Vec::new(),
                     created_at_ms: 22,
                 }]
             )
@@ -337,9 +339,9 @@ async fn corrupted_db_rows_return_storage_error_without_panicking() {
                     id, session_id, step_index, model, duration_ms, stop_reason_json,
                     input_tokens, output_tokens, cache_read_tokens, cache_creation_tokens,
                     reasoning_tokens, total_tokens, tool_calls_json, created_at_ms,
-                    turn_seq, run_id, status
+                    turn_seq, run_id, status, attempts_json
                  ) VALUES ('bad-t', 'corrupt', -1, NULL, 10, NULL, 1, 1, NULL, NULL, NULL, NULL, '[]', 3,
-                           0, 'r', 'completed')",
+                           0, 'r', 'completed', '[]')",
                 [],
             )
             .expect("注入损坏 Trace 失败");
@@ -454,6 +456,7 @@ async fn corrupt_row_decode_matrix_and_overflow_inputs_return_expected_errors() 
                 context_compaction_id: None,
                 context_fingerprint: Some("fp-matrix".into()),
                 cost_micro_usd: Some(50),
+                attempts: Vec::new(),
                 created_at_ms: 103,
             }],
         )
@@ -592,6 +595,10 @@ async fn corrupt_row_decode_matrix_and_overflow_inputs_return_expected_errors() 
         (
             "UPDATE traces SET tool_calls_json = '{bad' WHERE id = 'tr-ok'",
             "UPDATE traces SET tool_calls_json = '[]' WHERE id = 'tr-ok'",
+        ),
+        (
+            "UPDATE traces SET attempts_json = '{bad' WHERE id = 'tr-ok'",
+            "UPDATE traces SET attempts_json = '[]' WHERE id = 'tr-ok'",
         ),
         (
             "UPDATE traces SET status = 'unknown' WHERE id = 'tr-ok'",

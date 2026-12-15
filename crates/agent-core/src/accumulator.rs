@@ -7,7 +7,7 @@ use std::collections::BTreeMap;
 
 use serde_json::{Map, Value};
 
-use crate::error::CoreError;
+use crate::error::{CoreError, ProviderRecoveryAction};
 use crate::ir::{
     ContentBlock, ModelResponse, ModelStreamEvent, PartialUsage, ReasoningOpaque, StopReason,
     StreamBlockDelta, StreamBlockKind, TokenUsage,
@@ -58,7 +58,7 @@ impl ResponseAccumulator {
     }
 
     /// 推入一条流式事件；若出现协议帧违规（如重复开启、类型不匹配或 `MessageStop` 后多余事件），
-    /// 返回 `CoreError::Provider { retryable: false, .. }`。
+    /// 返回 `CoreError::Provider { recovery: ProviderRecoveryAction::Fatal, .. }`。
     pub fn push(&mut self, event: &ModelStreamEvent) -> Result<(), CoreError> {
         if self.message_stopped {
             return Err(non_retryable_provider_error(
@@ -182,8 +182,8 @@ impl ResponseAccumulator {
 
     /// 在模型流结束时校验完整性并收敛为 `ModelResponse`。
     ///
-    /// - 未收到 `MessageStop` 或仍有块未闭合：返回 `CoreError::Provider { retryable: true, .. }`；
-    /// - 工具入参为空串 `""` 时解析为空对象 `{}`；非空畸形 JSON 返回 `retryable: false`。
+    /// - 未收到 `MessageStop` 或仍有块未闭合：返回 `CoreError::Provider { recovery: ProviderRecoveryAction::TransientTransport, .. }`；
+    /// - 工具入参为空串 `""` 时解析为空对象 `{}`；非空畸形 JSON 返回 `recovery: ProviderRecoveryAction::Fatal`。
     pub fn finish(self) -> Result<ModelResponse, CoreError> {
         // 先校验流终止与块闭合，确保半路断流产生的残缺 JSON 归类为可重试断流而非畸形 JSON。
         if !self.message_stopped {
@@ -283,7 +283,8 @@ fn non_retryable_provider_error(message: impl Into<String>) -> CoreError {
     CoreError::Provider {
         code: None,
         message: message.into(),
-        retryable: false,
+        recovery: ProviderRecoveryAction::Fatal,
+        retry_after_ms: None,
         status_code: None,
     }
 }
@@ -292,7 +293,8 @@ fn retryable_provider_error(message: impl Into<String>) -> CoreError {
     CoreError::Provider {
         code: None,
         message: message.into(),
-        retryable: true,
+        recovery: ProviderRecoveryAction::TransientTransport,
+        retry_after_ms: None,
         status_code: None,
     }
 }

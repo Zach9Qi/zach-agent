@@ -6,9 +6,9 @@ use std::sync::Arc;
 
 use agent_core::{
     AgentRuntime, BoxFuture, CancelSource, ContentBlock, CoreError, CredentialStore, Message,
-    ModelProvider, ModelRequest, ProtocolKind, ReasoningOpaque, ResponseAccumulator, Role,
-    RunOutcome, StopReason, SystemPrompt, Tool, ToolCallContext, ToolDefinition, ToolOutput,
-    ToolResultContent, TurnRequest,
+    ModelProvider, ModelRequest, ProtocolKind, ProviderRecoveryAction, ReasoningOpaque,
+    ResponseAccumulator, Role, RunOutcome, StopReason, SystemPrompt, Tool, ToolCallContext,
+    ToolDefinition, ToolOutput, ToolResultContent, TurnRequest,
 };
 use provider_common::test_support::{
     MemoryCredentials, MockReply, expect_stream_err, next_event, no_proxy_client,
@@ -316,7 +316,7 @@ async fn mid_stream_disconnect_without_done_returns_error_without_silent_retry()
     assert!(matches!(
         saw_error.expect("未收到 [DONE] 提前断连必须在流内返回错误"),
         CoreError::Provider {
-            retryable: true,
+            recovery: ProviderRecoveryAction::TransientTransport,
             ..
         }
     ));

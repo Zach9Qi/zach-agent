@@ -123,8 +123,8 @@ async fn in_memory_runtime_rewind_truncates_turn_outcomes_and_rename_enforces_va
 async fn in_memory_storage_rejects_inline_base64_messages_and_traces() {
     use agent_core::{
         ApprovalMode, ContentBlock, CoreError, ImageSource, Message, Role, StopReason, Storage,
-        TokenUsage, ToolImageRef, ToolOutput, ToolResultContent, TraceEntry, TraceStepStatus,
-        TraceToolRecord, TraceToolStatus,
+        TokenUsage, ToolImageRef, ToolOutput, ToolResultContent, TraceAttemptRecord,
+        TraceAttemptStatus, TraceEntry, TraceStepStatus, TraceToolRecord, TraceToolStatus,
     };
     use serde_json::json;
 
@@ -181,6 +181,17 @@ async fn in_memory_storage_rejects_inline_base64_messages_and_traces() {
         context_compaction_id: None,
         context_fingerprint: None,
         cost_micro_usd: None,
+        attempts: vec![TraceAttemptRecord {
+            attempt_index: 0,
+            model: "claude-sonnet-4-5".into(),
+            status: TraceAttemptStatus::Failed,
+            duration_ms: 42,
+            first_token_ms: Some(12),
+            had_partial_output: true,
+            error_code: Some("stream_disconnected".into()),
+            error_message: Some("Bearer parity_attempt_secret_99".into()),
+            created_at_ms: 1_750,
+        }],
         created_at_ms: 1_800,
     };
     storage.append_traces("s-b64", &[safe_trace]).await.unwrap();
@@ -197,6 +208,9 @@ async fn in_memory_storage_rejects_inline_base64_messages_and_traces() {
         }) if sha256 == &"b".repeat(64) && media_type == "image/png"
     ));
     assert_eq!(out.display_text.as_deref(), Some("token=[REDACTED]"));
+    let attempt_err = loaded[0].attempts[0].error_message.as_deref().unwrap_or("");
+    assert!(!attempt_err.contains("parity_attempt_secret_99"));
+    assert!(attempt_err.contains("[REDACTED]"));
 
     let bad_trace = TraceEntry {
         id: "tr-bad-b64".into(),
@@ -233,6 +247,7 @@ async fn in_memory_storage_rejects_inline_base64_messages_and_traces() {
         context_compaction_id: None,
         context_fingerprint: None,
         cost_micro_usd: None,
+        attempts: Vec::new(),
         created_at_ms: 1_900,
     };
     assert!(matches!(

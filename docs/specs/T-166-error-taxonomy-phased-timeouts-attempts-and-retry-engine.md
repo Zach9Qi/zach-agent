@@ -1,5 +1,5 @@
 ---
-status: todo
+status: done
 updated: 2026-12-15
 task: T-166
 ---
@@ -40,13 +40,13 @@ task: T-166
 
 ## 验收标准（含单一归属层验证）
 
-- [ ] `provider-common` 单测验证：HTTP 与 SSE 内嵌帧两路径的伪 `429` 欠费（`insufficient_quota`/`quota exceeded`/`billing_hard_limit_reached`）均判 `Fatal`；真 `429`/`529` 判 `RateLimitedOrOverloaded` 且保留 >60s 的原始 `retry_after_ms`；流式 POST 在故障桩下仅发起 1 次请求（`max_retries = 0`）；TTFB 与 `stream_idle_timeout` 超时归类 `TransientTransport` 且错误码为 `stream_idle_timeout`；`ResettableHttpClient` 工厂模式可重建连接池且 `from_fixed_client` 不覆写测试定制客户端。
+- [x] `provider-common` 单测验证：HTTP 与 SSE 内嵌帧两路径的伪 `429` 欠费（`insufficient_quota`/`quota exceeded`/`billing_hard_limit_reached`）均判 `Fatal`；真 `429`/`529` 判 `RateLimitedOrOverloaded` 且保留 >60s 的原始 `retry_after_ms`；流式 POST 在故障桩下仅发起 1 次请求（`max_retries = 0`）；TTFB 与 `stream_idle_timeout` 超时归类 `TransientTransport` 且错误码为 `stream_idle_timeout`；`ResettableHttpClient` 工厂模式可重建连接池且 `from_fixed_client` 不覆写测试定制客户端。
   - check: `cargo test -p provider-common`
-- [ ] `agent-core` 与 `context-manager` 单测验证：`RetryPolicy` 默认最多重试 4 次（共 5 次尝试）；`retry_after_ms > 60_000` 立即快速失败并保留剩余等待时长提示；中途断流（`had_partial_output = true`）不产生持久化 `Assistant` 消息或工具执行，正确隔离失败 `Attempt` 到 `TraceEntry.attempts` 并按序发出 `StepAttemptFailed` -> `StepRetryScheduled` -> `StepRetryResolved`；退避等待可被 `skip_retry_wait` 与 `cancel` 唤醒；摘要路径在瞬态故障下可执行轻量重试；`layering.rs` 守卫零 `tokio`/`reqwest` 依赖。
+- [x] `agent-core` 与 `context-manager` 单测验证：`RetryPolicy` 默认最多重试 4 次（共 5 次尝试）；`retry_after_ms > 60_000` 立即快速失败并保留剩余等待时长提示；中途断流（`had_partial_output = true`）不产生持久化 `Assistant` 消息或工具执行，正确隔离失败 `Attempt` 到 `TraceEntry.attempts` 并按序发出 `StepAttemptFailed` -> `StepRetryScheduled` -> `StepRetryResolved`；退避等待可被 `skip_retry_wait` 与 `cancel` 唤醒；摘要路径在瞬态故障下可执行轻量重试；`layering.rs` 守卫零 `tokio`/`reqwest` 依赖。
   - check: `cargo test -p agent-core -p context-manager`
-- [ ] `storage-sqlite` 与全仓验证：Schema `v15` `traces.attempts_json` 写入与读取往返完整；`ChatRuntime::new` / `with_components` 的 `ResettableHttpClient` 与 `TokioRetrySleeper` 注入通过全工作区编译、单测与 lint。
+- [x] `storage-sqlite` 与全仓验证：Schema `v15` `traces.attempts_json` 写入与读取往返完整；`ChatRuntime::new` / `with_components` 的 `ResettableHttpClient` 与 `TokioRetrySleeper` 注入通过全工作区编译、单测与 lint。
   - check: `cargo test -p storage-sqlite; if ($LASTEXITCODE -eq 0) { cargo test --workspace }; if ($LASTEXITCODE -eq 0) { cargo clippy --workspace --lib --bins -- -D warnings }`
-- [ ] 仓库门禁通过。
+- [x] 仓库门禁通过。
   - check: `python harness/bin/hx.py gate`
 
 ## 待澄清

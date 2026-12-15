@@ -1,11 +1,22 @@
 //! 统一 HTTP / 传输错误映射、瞬态状态码白名单与基于 `security-redact` 的错误脱敏。
 
-use agent_core::{CoreError, SecretString};
+use std::time::Duration;
+
+use agent_core::{CoreError, ProviderRecoveryAction, SecretString};
 use serde::Deserialize;
 use serde_json::Value;
 
 /// 上下文超窗错误归一化后的统一 `CoreError::Provider.code`。
 pub const CONTEXT_LENGTH_EXCEEDED_CODE: &str = "context_length_exceeded";
+
+/// 计费/配额耗尽（伪 `429`）归一化后的默认 `CoreError::Provider.code`。
+pub const INSUFFICIENT_QUOTA_CODE: &str = "insufficient_quota";
+
+/// SSE 首事件 TTFB 与帧间空闲超时统一错误码。
+pub const STREAM_IDLE_TIMEOUT_CODE: &str = "stream_idle_timeout";
+
+/// 流式 POST 建连与等待 HTTP 响应头超时错误码。
+pub const CONNECT_TIMEOUT_CODE: &str = "connect_timeout";
 
 /// 上游 JSON 错误信封（同时兼容 Anthropic `{type, error:{type, message}}` 与 OpenAI `{error:{code, type, message}}`）。
 #[derive(Debug, Deserialize)]
@@ -24,12 +35,54 @@ pub struct HttpErrorDetail {
     pub message: Option<String>,
 }
 
+/// 按 HTTP 状态码归类四态恢复动作（`429/529` 限流过载、`500/502/503/504` 瞬态传输、其余 `Fatal`）。
+#[must_use]
+pub const fn classify_http_status(status: u16) -> ProviderRecoveryAction {
+    match status {
+        429 | 529 => ProviderRecoveryAction::RateLimitedOrOverloaded,
+        500 | 502 | 503 | 504 => ProviderRecoveryAction::TransientTransport,
+        _ => ProviderRecoveryAction::Fatal,
+    }
+}
+
 /// 判断 HTTP 状态码是否属于可安全重试的瞬态服务端/限流故障。
 ///
 /// 统一收敛为 `429 | 500 | 502 | 503 | 504 | 529`，拒绝重试 `501`/`505` 等非瞬态 5xx。
 #[must_use]
 pub const fn is_retryable_status(status: u16) -> bool {
-    matches!(status, 429 | 500 | 502 | 503 | 504 | 529)
+    classify_http_status(status).is_retryable()
+}
+
+/// 识别计费/配额耗尽（欠费伪 `429`）并返回规范化错误码；优先级高于 HTTP `429` 与 `rate_limit_error`。
+fn normalize_billing_quota_code(
+    code: Option<&str>,
+    kind: Option<&str>,
+    message: &str,
+) -> Option<&'static str> {
+    for raw in [code, kind].into_iter().flatten() {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "insufficient_quota" => return Some("insufficient_quota"),
+            "quota_exceeded" => return Some("quota_exceeded"),
+            "billing_hard_limit_reached" => return Some("billing_hard_limit_reached"),
+            _ => {}
+        }
+    }
+    let msg = message.to_ascii_lowercase();
+    if msg.contains("billing_hard_limit_reached") {
+        return Some("billing_hard_limit_reached");
+    }
+    if msg.contains("quota_exceeded") {
+        return Some("quota_exceeded");
+    }
+    if msg.contains("insufficient_quota")
+        || msg.contains("quota exceeded")
+        || msg.contains("exceeded your current quota")
+        || msg.contains("check your plan and billing")
+        || msg.contains("credit balance is too low")
+    {
+        return Some(INSUFFICIENT_QUOTA_CODE);
+    }
+    None
 }
 
 /// 提取多态错误码字段（支持非空字符串与数值型 JSON `code`）。
@@ -287,38 +340,73 @@ pub fn is_context_window_exceeded_error(
     matches_context_overflow_message(&msg)
 }
 
-/// 构造已脱敏的 `CoreError::Provider`，并在命中上下文超窗时统一归一化 `code` 与 `retryable = false`。
+/// 构造已脱敏的 `CoreError::Provider`：
+/// 1. 欠费/配额耗尽信号（`insufficient_quota`/`quota_exceeded`/`billing_hard_limit_reached`/`quota exceeded`）
+///    优先级高于 HTTP `429` 与 `rate_limit_error`，一律判 `Fatal` 并规范化错误码；
+/// 2. 命中上下文超窗时归一化为 `context_length_exceeded` + `ContextOverflow`；
+/// 3. 其余按 `default_recovery` 保留 `code` 与上游 `retry_after_ms`（非可重试分类清零 `retry_after_ms`）。
 #[must_use]
+#[allow(clippy::too_many_arguments)]
 pub fn build_normalized_provider_error(
     status_code: Option<u16>,
     code: Option<String>,
     kind: Option<String>,
     default_code: Option<&str>,
     raw_message: &str,
-    default_retryable: bool,
+    default_recovery: ProviderRecoveryAction,
+    retry_after_ms: Option<u64>,
     active_secret: Option<&SecretString>,
 ) -> CoreError {
     let message = redact_message(raw_message, active_secret);
+    if let Some(billing_code) =
+        normalize_billing_quota_code(code.as_deref(), kind.as_deref(), &message)
+    {
+        return CoreError::Provider {
+            code: Some(billing_code.to_owned()),
+            message,
+            recovery: ProviderRecoveryAction::Fatal,
+            retry_after_ms: None,
+            status_code,
+        };
+    }
     if is_context_window_exceeded_error(status_code, code.as_deref(), kind.as_deref(), &message) {
         return CoreError::Provider {
             code: Some(CONTEXT_LENGTH_EXCEEDED_CODE.to_owned()),
             message,
-            retryable: false,
+            recovery: ProviderRecoveryAction::ContextOverflow,
+            retry_after_ms: None,
             status_code,
         };
     }
+    let effective_retry_after = if default_recovery.is_retryable() {
+        retry_after_ms
+    } else {
+        None
+    };
     CoreError::Provider {
         code: code.or(kind).or_else(|| default_code.map(str::to_owned)),
         message,
-        retryable: default_retryable,
+        recovery: default_recovery,
+        retry_after_ms: effective_retry_after,
         status_code,
     }
 }
 
-/// 将非 2xx HTTP 响应体映射为已脱敏的 `CoreError::Provider`。
+/// 将非 2xx HTTP 响应体映射为已脱敏的 `CoreError::Provider`（不附带 `retry_after_ms`）。
 #[must_use]
 pub fn map_http_error(status: u16, body: &[u8], active_secret: Option<&SecretString>) -> CoreError {
-    let retryable = is_retryable_status(status);
+    map_http_error_with_retry_after(status, body, None, active_secret)
+}
+
+/// 将非 2xx HTTP 响应体与解析出的完整 `retry_after_ms` 映射为已脱敏的 `CoreError::Provider`。
+#[must_use]
+pub fn map_http_error_with_retry_after(
+    status: u16,
+    body: &[u8],
+    retry_after_ms: Option<u64>,
+    active_secret: Option<&SecretString>,
+) -> CoreError {
+    let default_recovery = classify_http_status(status);
     if let Ok(parsed) = serde_json::from_slice::<HttpErrorEnvelope>(body) {
         let code_str = parsed.error.code.as_ref().and_then(value_to_code_string);
         let kind_str = parsed.error.kind.filter(|s| !s.is_empty());
@@ -333,7 +421,8 @@ pub fn map_http_error(status: u16, body: &[u8], active_secret: Option<&SecretStr
             kind_str,
             None,
             &raw_msg,
-            retryable,
+            default_recovery,
+            retry_after_ms,
             active_secret,
         );
     }
@@ -351,7 +440,8 @@ pub fn map_http_error(status: u16, body: &[u8], active_secret: Option<&SecretStr
         None,
         None,
         &raw_msg,
-        retryable,
+        default_recovery,
+        retry_after_ms,
         active_secret,
     )
 }
@@ -360,13 +450,14 @@ pub fn map_http_error(status: u16, body: &[u8], active_secret: Option<&SecretStr
 #[must_use]
 pub fn map_transport_error(
     err: &reqwest::Error,
-    retryable: bool,
+    recovery: ProviderRecoveryAction,
     active_secret: Option<&SecretString>,
 ) -> CoreError {
     CoreError::Provider {
         code: Some("transport_error".into()),
         message: redact_message(&err.to_string(), active_secret),
-        retryable,
+        recovery,
+        retry_after_ms: None,
         status_code: err.status().map(|s| s.as_u16()),
     }
 }
@@ -377,19 +468,45 @@ pub fn models_timeout_error() -> CoreError {
     CoreError::Provider {
         code: Some("timeout".into()),
         message: "拉取模型列表超时".into(),
-        retryable: true,
+        recovery: ProviderRecoveryAction::TransientTransport,
+        retry_after_ms: None,
+        status_code: None,
+    }
+}
+
+/// 流式 POST 建连与等待响应头超时错误（归类 `TransientTransport`）。
+#[must_use]
+pub fn connect_timeout_error(timeout: Duration) -> CoreError {
+    CoreError::Provider {
+        code: Some(CONNECT_TIMEOUT_CODE.into()),
+        message: format!("上游模型建连与等待响应头超时（{} ms）", timeout.as_millis()),
+        recovery: ProviderRecoveryAction::TransientTransport,
+        retry_after_ms: None,
+        status_code: None,
+    }
+}
+
+/// 流式首事件 TTFB 或帧间空闲超时统一错误（错误码 `stream_idle_timeout`，归类 `TransientTransport`）。
+#[must_use]
+pub fn stream_idle_timeout_error(message: impl Into<String>) -> CoreError {
+    CoreError::Provider {
+        code: Some(STREAM_IDLE_TIMEOUT_CODE.into()),
+        message: message.into(),
+        recovery: ProviderRecoveryAction::TransientTransport,
+        retry_after_ms: None,
         status_code: None,
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use agent_core::{CoreError, SecretString};
+    use agent_core::{CoreError, ProviderRecoveryAction, SecretString};
     use serde_json::json;
 
     use super::{
-        CONTEXT_LENGTH_EXCEEDED_CODE, is_context_window_exceeded_error, is_retryable_status,
-        map_http_error, redact_message, value_to_code_string,
+        CONTEXT_LENGTH_EXCEEDED_CODE, INSUFFICIENT_QUOTA_CODE, classify_http_status,
+        is_context_window_exceeded_error, is_retryable_status, map_http_error,
+        map_http_error_with_retry_after, redact_message, value_to_code_string,
     };
 
     #[test]
@@ -416,27 +533,47 @@ mod tests {
     }
 
     #[test]
-    fn classifies_retryable_and_non_retryable_statuses_strictly() {
-        for retryable in [429, 500, 502, 503, 504, 529] {
-            assert!(is_retryable_status(retryable), "{retryable} 应判定为可重试");
-            let err = map_http_error(retryable, b"upstream busy", None);
+    fn classifies_recovery_actions_for_http_statuses_strictly() {
+        for rate_limited in [429u16, 529u16] {
+            assert!(is_retryable_status(rate_limited));
+            assert_eq!(
+                classify_http_status(rate_limited),
+                ProviderRecoveryAction::RateLimitedOrOverloaded
+            );
+            let err =
+                map_http_error_with_retry_after(rate_limited, b"upstream busy", Some(95_000), None);
             assert!(matches!(
                 err,
                 CoreError::Provider {
-                    retryable: true,
+                    recovery: ProviderRecoveryAction::RateLimitedOrOverloaded,
+                    retry_after_ms: Some(95_000),
                     status_code: Some(s),
                     ..
-                } if s == retryable
+                } if s == rate_limited
             ));
         }
 
-        for fatal in [400, 401, 403, 404, 422, 501, 505, 506, 510, 511] {
+        for transient in [500u16, 502, 503, 504] {
+            assert!(is_retryable_status(transient));
+            let err = map_http_error(transient, b"upstream busy", None);
+            assert!(matches!(
+                err,
+                CoreError::Provider {
+                    recovery: ProviderRecoveryAction::TransientTransport,
+                    status_code: Some(s),
+                    ..
+                } if s == transient
+            ));
+        }
+
+        for fatal in [400u16, 401, 403, 404, 422, 501, 505, 506, 510, 511] {
             assert!(!is_retryable_status(fatal), "{fatal} 不得判定为可重试");
             let err = map_http_error(fatal, b"not supported", None);
             assert!(matches!(
                 err,
                 CoreError::Provider {
-                    retryable: false,
+                    recovery: ProviderRecoveryAction::Fatal,
+                    retry_after_ms: None,
                     status_code: Some(s),
                     ..
                 } if s == fatal
@@ -445,7 +582,7 @@ mod tests {
     }
 
     #[test]
-    fn maps_anthropic_openai_string_and_numeric_error_codes() {
+    fn maps_anthropic_openai_codes_and_classifies_billing_pseudo_429_as_fatal() {
         // 1. Anthropic 错误体（仅含 type，无 code）
         let ant = map_http_error(
             401,
@@ -456,11 +593,13 @@ mod tests {
             CoreError::Provider {
                 code,
                 message,
-                retryable,
+                recovery,
+                retry_after_ms,
                 status_code,
             } => {
                 assert_eq!(code.as_deref(), Some("authentication_error"));
-                assert!(!retryable);
+                assert_eq!(recovery, ProviderRecoveryAction::Fatal);
+                assert_eq!(retry_after_ms, None);
                 assert_eq!(status_code, Some(401));
                 assert!(!message.contains("tok_88"));
                 assert!(message.contains("失败原因"));
@@ -468,27 +607,53 @@ mod tests {
             other => panic!("预期 Provider 错误，实际：{other:?}"),
         }
 
-        // 2. OpenAI 数值型 code（如兼容网关返回 5001）
-        let num = map_http_error(
+        // 2. OpenAI 数值型 code（真限流 rate_limit_error）保留数值 code 且归类 RateLimitedOrOverloaded
+        let num_rate = map_http_error_with_retry_after(
             429,
-            br#"{"error":{"code":5001,"type":"rate_limit_error","message":"quota exceeded"}}"#,
+            br#"{"error":{"code":5001,"type":"rate_limit_error","message":"too many requests per minute"}}"#,
+            Some(72_000),
             None,
         );
-        match num {
+        match num_rate {
             CoreError::Provider {
                 code,
-                retryable,
+                recovery,
+                retry_after_ms,
                 status_code,
                 ..
             } => {
                 assert_eq!(code.as_deref(), Some("5001"));
-                assert!(retryable);
+                assert_eq!(recovery, ProviderRecoveryAction::RateLimitedOrOverloaded);
+                assert_eq!(retry_after_ms, Some(72_000));
                 assert_eq!(status_code, Some(429));
             }
             other => panic!("预期 Provider 错误，实际：{other:?}"),
         }
 
-        // 3. OpenAI code 为 null 时回退 type
+        // 3. 伪 429 欠费（携带 quota exceeded 且 type 为 rate_limit_error）：必须判 Fatal 并规范化错误码
+        let pseudo_429 = map_http_error_with_retry_after(
+            429,
+            br#"{"error":{"code":5001,"type":"rate_limit_error","message":"quota exceeded"}}"#,
+            Some(5_000),
+            None,
+        );
+        match pseudo_429 {
+            CoreError::Provider {
+                code,
+                recovery,
+                retry_after_ms,
+                status_code,
+                ..
+            } => {
+                assert_eq!(code.as_deref(), Some(INSUFFICIENT_QUOTA_CODE));
+                assert_eq!(recovery, ProviderRecoveryAction::Fatal);
+                assert_eq!(retry_after_ms, None);
+                assert_eq!(status_code, Some(429));
+            }
+            other => panic!("预期 Provider 错误，实际：{other:?}"),
+        }
+
+        // 4. OpenAI code 为 null 时回退 type
         let null_code = map_http_error(
             501,
             br#"{"error":{"code":null,"type":"not_implemented","message":"unsupported"}}"#,
@@ -497,12 +662,12 @@ mod tests {
         match null_code {
             CoreError::Provider {
                 code,
-                retryable,
+                recovery,
                 status_code,
                 ..
             } => {
                 assert_eq!(code.as_deref(), Some("not_implemented"));
-                assert!(!retryable);
+                assert_eq!(recovery, ProviderRecoveryAction::Fatal);
                 assert_eq!(status_code, Some(501));
             }
             other => panic!("预期 Provider 错误，实际：{other:?}"),
@@ -556,7 +721,7 @@ mod tests {
             err,
             CoreError::Provider {
                 code: Some(ref c),
-                retryable: false,
+                recovery: ProviderRecoveryAction::ContextOverflow,
                 status_code: Some(500),
                 ..
             } if c == CONTEXT_LENGTH_EXCEEDED_CODE

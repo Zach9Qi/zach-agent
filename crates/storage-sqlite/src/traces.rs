@@ -1,6 +1,9 @@
 //! Trace 表的入参校验、脱敏序列化、原子追加与按序反序列化读取。
 
-use agent_core::{CoreError, StopReason, TokenUsage, TraceEntry, TraceStepStatus, TraceToolRecord};
+use agent_core::{
+    CoreError, StopReason, TokenUsage, TraceAttemptRecord, TraceEntry, TraceStepStatus,
+    TraceToolRecord,
+};
 use rusqlite::{Connection, TransactionBehavior, params};
 
 use crate::redact;
@@ -33,6 +36,7 @@ struct PreparedTraceRow {
     context_compaction_id: Option<String>,
     context_fingerprint: Option<String>,
     cost_micro_usd: Option<i64>,
+    attempts_json: String,
 }
 
 struct RawTraceRow {
@@ -62,6 +66,7 @@ struct RawTraceRow {
     context_compaction_id: Option<String>,
     context_fingerprint: Option<String>,
     cost_micro_usd: Option<i64>,
+    attempts_json: String,
 }
 
 pub(crate) fn validate_traces_batch(
@@ -100,6 +105,10 @@ pub(crate) fn validate_traces_batch(
         for call in &entry.tool_calls {
             let _ = u64_to_i64("trace.tool_calls.duration_ms", call.duration_ms)?;
         }
+        for attempt in &entry.attempts {
+            let _ = u64_to_i64("trace.attempts.duration_ms", attempt.duration_ms)?;
+            let _ = opt_u64_to_i64("trace.attempts.first_token_ms", attempt.first_token_ms)?;
+        }
     }
     Ok(())
 }
@@ -116,11 +125,26 @@ fn prepare_traces_batch(entries: &[TraceEntry]) -> Result<Vec<PreparedTraceRow>,
                 message: format!("序列化 Trace `{}` stop_reason 失败: {err}", entry.id),
             })?;
 
-        // 强制落盘前脱敏，确保任何敏感密钥不会进入 tool_calls_json。
+        // 强制落盘前脱敏，确保任何敏感密钥不会进入 tool_calls_json 或 attempts_json。
         let redacted_calls = redact::redact_tool_records(&entry.tool_calls);
         let tool_calls_json =
             serde_json::to_string(&redacted_calls).map_err(|err| CoreError::Storage {
                 message: format!("序列化 Trace `{}` tool_calls 失败: {err}", entry.id),
+            })?;
+        let redacted_attempts: Vec<TraceAttemptRecord> = entry
+            .attempts
+            .iter()
+            .map(|attempt| TraceAttemptRecord {
+                error_message: attempt
+                    .error_message
+                    .as_deref()
+                    .map(security_redact::redact_text),
+                ..attempt.clone()
+            })
+            .collect();
+        let attempts_json =
+            serde_json::to_string(&redacted_attempts).map_err(|err| CoreError::Storage {
+                message: format!("序列化 Trace `{}` attempts 失败: {err}", entry.id),
             })?;
 
         prepared.push(PreparedTraceRow {
@@ -163,6 +187,7 @@ fn prepare_traces_batch(entries: &[TraceEntry]) -> Result<Vec<PreparedTraceRow>,
             context_compaction_id: entry.context_compaction_id.clone(),
             context_fingerprint: entry.context_fingerprint.clone(),
             cost_micro_usd: opt_u64_to_i64("trace.cost_micro_usd", entry.cost_micro_usd)?,
+            attempts_json,
         });
     }
     Ok(prepared)
@@ -197,10 +222,10 @@ pub(crate) fn append_traces_sync(
                     reasoning_tokens, total_tokens, tool_calls_json, created_at_ms,
                     turn_seq, run_id, status, error, first_token_ms, model_duration_ms,
                     context_through_seq, context_hard_truncated, context_compaction_id,
-                    context_fingerprint, cost_micro_usd
+                    context_fingerprint, cost_micro_usd, attempts_json
                  ) VALUES (
                     ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14,
-                    ?15, ?16, ?17, ?18, ?19, ?20, ?21, ?22, ?23, ?24, ?25, ?26
+                    ?15, ?16, ?17, ?18, ?19, ?20, ?21, ?22, ?23, ?24, ?25, ?26, ?27
                  )",
             )
             .map_err(|err| CoreError::Storage {
@@ -236,6 +261,7 @@ pub(crate) fn append_traces_sync(
                     item.context_compaction_id,
                     item.context_fingerprint,
                     item.cost_micro_usd,
+                    item.attempts_json,
                 ])
                 .map_err(|err| CoreError::Storage {
                     message: format!("写入 Trace `{}` 失败: {err}", item.id),
@@ -279,7 +305,7 @@ pub(crate) fn load_traces_sync(
                 reasoning_tokens, total_tokens, tool_calls_json, created_at_ms,
                 turn_seq, run_id, status, error, first_token_ms, model_duration_ms,
                 context_through_seq, context_hard_truncated, context_compaction_id,
-                context_fingerprint, cost_micro_usd
+                context_fingerprint, cost_micro_usd, attempts_json
              FROM traces
              WHERE session_id = ?1
              ORDER BY turn_seq ASC, step_index ASC, created_at_ms ASC, id ASC",
@@ -316,6 +342,7 @@ pub(crate) fn load_traces_sync(
                 context_compaction_id: row.get(23)?,
                 context_fingerprint: row.get(24)?,
                 cost_micro_usd: row.get(25)?,
+                attempts_json: row.get(26)?,
             })
         })
         .map_err(|err| CoreError::Storage {
@@ -346,6 +373,10 @@ fn decode_trace_row(raw: RawTraceRow) -> Result<TraceEntry, CoreError> {
     let tool_calls: Vec<TraceToolRecord> =
         serde_json::from_str(&raw.tool_calls_json).map_err(|err| CoreError::Storage {
             message: format!("反序列化 Trace `{}` tool_calls 失败: {err}", raw.id),
+        })?;
+    let attempts: Vec<TraceAttemptRecord> =
+        serde_json::from_str(&raw.attempts_json).map_err(|err| CoreError::Storage {
+            message: format!("反序列化 Trace `{}` attempts 失败: {err}", raw.id),
         })?;
     let usage = TokenUsage {
         input_tokens: i64_to_u64("traces.input_tokens", raw.input_tokens)?,
@@ -423,6 +454,7 @@ fn decode_trace_row(raw: RawTraceRow) -> Result<TraceEntry, CoreError> {
         context_compaction_id: raw.context_compaction_id,
         context_fingerprint: raw.context_fingerprint,
         cost_micro_usd,
+        attempts,
         created_at_ms: raw.created_at_ms,
     })
 }

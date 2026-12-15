@@ -825,3 +825,56 @@ async fn single_secret_credential_store_and_verified_load_paths() {
         .expect("空条目应返回 MISSING_API_KEY");
     assert_eq!(missing_err.code, IpcErrorCode::MissingApiKey);
 }
+
+#[tokio::test]
+async fn runtime_http_client_modes_and_tokio_retry_sleeper_wiring() {
+    use std::time::{Duration, Instant};
+
+    use agent_core::RetrySleeper;
+
+    use super::super::state::TokioRetrySleeper;
+
+    let dir_factory = TempTestDir::new("http-factory");
+    let creds_factory = Arc::new(MapCredentials::default());
+    let factory_runtime = crate::ChatRuntime::new(dir_factory.path().to_path_buf(), creds_factory)
+        .expect("构造生产运行时失败");
+    assert!(
+        factory_runtime
+            .orchestrator
+            .http_client()
+            .is_reconstructible(),
+        "ChatRuntime::new 必须使用工厂重建模式 ResettableHttpClient"
+    );
+    factory_runtime.orchestrator.http_client().reset();
+    assert_eq!(
+        factory_runtime.orchestrator.http_client().reset_count(),
+        1,
+        "工厂模式 reset 应递增重建计数"
+    );
+
+    let dir_fixed = TempTestDir::new("http-fixed");
+    let creds_fixed = Arc::new(MapCredentials::default());
+    let fixed_runtime = build_test_runtime(&dir_fixed, creds_fixed);
+    assert!(
+        !fixed_runtime
+            .orchestrator
+            .http_client()
+            .is_reconstructible(),
+        "ChatRuntime::with_components 必须以 from_fixed_client 保护定制客户端"
+    );
+    fixed_runtime.orchestrator.http_client().reset();
+    assert_eq!(
+        fixed_runtime.orchestrator.http_client().reset_count(),
+        0,
+        "固定客户端模式 reset 不得重建覆写定制客户端"
+    );
+
+    // 验证 TokioRetrySleeper 真实异步休眠且可取消
+    let sleeper = TokioRetrySleeper;
+    let started = Instant::now();
+    sleeper.sleep(Duration::from_millis(20)).await;
+    assert!(
+        started.elapsed() >= Duration::from_millis(10),
+        "TokioRetrySleeper 应真实执行异步休眠"
+    );
+}

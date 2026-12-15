@@ -5,13 +5,14 @@ use std::collections::BTreeMap;
 use std::future::{Future, poll_fn};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::task::Poll;
+use std::time::Duration;
 
 use agent_core::{
     ActiveSkillReinjection, CancelToken, CompactionDetails, CompactionRecord, CompactionRequest,
     CompactionTriggerKind, ContentBlock, ContextBudgetConfig, CoreError, Message, ModelProvider,
-    ModelRequest, ModelResponse, ModelStreamEvent, PromptCachePolicy, ResponseAccumulator, Role,
-    StopReason, StoredMessage, SystemPrompt, ToolResultContent, compute_input_budget,
-    effective_output_tokens, now_unix_ms,
+    ModelRequest, ModelResponse, ModelStreamEvent, PromptCachePolicy, ResponseAccumulator,
+    RetryDecision, RetryPolicy, RetrySleeper, Role, StopReason, StoredMessage, SystemPrompt,
+    ToolResultContent, compute_input_budget, effective_output_tokens, now_unix_ms,
 };
 
 use crate::config::{
@@ -57,6 +58,7 @@ pub(crate) async fn compact_context(
     mut req: CompactionRequest,
     provider: &dyn ModelProvider,
     cancel: CancelToken,
+    retry_sleeper: Option<&dyn RetrySleeper>,
 ) -> Result<Option<CompactionRecord>, CoreError> {
     if cancel.is_cancelled() {
         return Err(CoreError::Cancelled);
@@ -127,6 +129,7 @@ pub(crate) async fn compact_context(
             img_ctx,
             provider,
             &cancel,
+            retry_sleeper,
         )
         .await?
     } else {
@@ -145,6 +148,7 @@ pub(crate) async fn compact_context(
                 fallback_max_tokens,
                 provider,
                 &cancel,
+                retry_sleeper,
             )
             .await?
         }
@@ -218,6 +222,7 @@ async fn execute_fallback_summary_call(
     fallback_max_tokens: u32,
     provider: &dyn ModelProvider,
     cancel: &CancelToken,
+    retry_sleeper: Option<&dyn RetrySleeper>,
 ) -> Result<(ModelResponse, String), CoreError> {
     let prompt_text = build_bounded_summary_prompt(
         req.latest_compaction
@@ -245,7 +250,8 @@ async fn execute_fallback_summary_call(
         // 一次性冷启动转录本绝不会被二次复用，禁用缓存避免 Anthropic 1.25x 写溢价。
         cache_policy: PromptCachePolicy::Disabled,
     };
-    let resp = execute_cancellable_summary_call(provider, fallback_request, cancel).await?;
+    let resp =
+        execute_cancellable_summary_call(provider, fallback_request, cancel, retry_sleeper).await?;
     let text = extract_summary_text(&resp.content);
     if text.trim().is_empty() {
         return Err(CoreError::Context {
@@ -314,6 +320,7 @@ async fn try_forked_summary_call(
     img_ctx: Option<ImageTokenContext<'_>>,
     provider: &dyn ModelProvider,
     cancel: &CancelToken,
+    retry_sleeper: Option<&dyn RetrySleeper>,
 ) -> Result<Option<(ModelResponse, String)>, CoreError> {
     let assembled = assemble_sequenced_messages(
         sorted_history.to_vec(),
@@ -365,7 +372,7 @@ async fn try_forked_summary_call(
         cache_policy: req.cache_policy,
     };
 
-    match execute_cancellable_summary_call(provider, forked_request, cancel).await {
+    match execute_cancellable_summary_call(provider, forked_request, cancel, retry_sleeper).await {
         Ok(resp) => {
             let text = extract_summary_text(&resp.content);
             let has_tool_use = resp
@@ -549,6 +556,35 @@ async fn race_cancel<F: Future>(cancel: &CancelToken, fut: F) -> Result<F::Outpu
 }
 
 async fn execute_cancellable_summary_call(
+    provider: &dyn ModelProvider,
+    request: ModelRequest,
+    cancel: &CancelToken,
+    retry_sleeper: Option<&dyn RetrySleeper>,
+) -> Result<ModelResponse, CoreError> {
+    let policy = RetryPolicy::summary_default();
+    let mut retries_used: u32 = 0;
+    loop {
+        match execute_single_summary_attempt(provider, request.clone(), cancel).await {
+            Ok(resp) => return Ok(resp),
+            Err(CoreError::Cancelled) => return Err(CoreError::Cancelled),
+            Err(_) if cancel.is_cancelled() => return Err(CoreError::Cancelled),
+            Err(err) => match policy.decide(&err, retries_used) {
+                RetryDecision::Retry { delay_ms, .. } => {
+                    if let Some(sleeper) = retry_sleeper {
+                        race_cancel(cancel, sleeper.sleep(Duration::from_millis(delay_ms))).await?;
+                    } else if cancel.is_cancelled() {
+                        return Err(CoreError::Cancelled);
+                    }
+                    provider.reset_transport();
+                    retries_used = retries_used.saturating_add(1);
+                }
+                RetryDecision::Abort(final_err) => return Err(final_err),
+            },
+        }
+    }
+}
+
+async fn execute_single_summary_attempt(
     provider: &dyn ModelProvider,
     request: ModelRequest,
     cancel: &CancelToken,

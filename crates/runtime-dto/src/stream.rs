@@ -382,6 +382,10 @@ pub fn project_agent_event(event: &AgentEvent) -> Option<ChatStreamEvent> {
             step_index: *step_index,
             model: non_blank_model(model.as_deref()),
         }),
+        // 重试生命周期流 DTO 扩展留待 T-167 接入 `ChatStreamEvent`，本批次暂不向前端透传。
+        AgentEvent::StepAttemptFailed { .. }
+        | AgentEvent::StepRetryScheduled { .. }
+        | AgentEvent::StepRetryResolved { .. } => None,
         AgentEvent::ModelCompleted {
             step_index,
             response,

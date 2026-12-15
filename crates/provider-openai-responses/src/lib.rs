@@ -14,8 +14,8 @@ use agent_core::{
 };
 use provider_common::{
     DEFAULT_LIST_MODELS_PAGE_TIMEOUT, DEFAULT_LIST_MODELS_TOTAL_TIMEOUT, ProviderRequestContext,
-    RetryConfig, build_bearer_headers, build_default_client, fetch_openai_models,
-    open_json_sse_stream, validate_base_url_non_empty,
+    ResettableHttpClient, RetryConfig, StreamRequestContext, StreamTimeoutConfig,
+    build_bearer_headers, fetch_openai_models, open_json_sse_stream, validate_base_url_non_empty,
 };
 use reqwest::header::HeaderMap;
 
@@ -40,6 +40,9 @@ pub struct OpenAiResponsesConfig {
     pub previous_response_id: Option<String>,
     /// 是否向官方 OpenAI 端点按模型族发送扩展缓存保留参数（`prompt_cache_retention` / `prompt_cache_options`）。
     pub supports_prompt_cache_retention: bool,
+    /// 流式 POST 三阶段超时（建连/响应头、TTFB、SSE 帧间空闲）。
+    pub stream_timeouts: StreamTimeoutConfig,
+    /// 仅用于非流式 GET `list_models` 的短重试配置（流式 POST 固定零内部重试）。
     pub max_retries: u32,
     pub initial_backoff: Duration,
     pub max_backoff: Duration,
@@ -56,6 +59,7 @@ impl Default for OpenAiResponsesConfig {
             store: None,
             previous_response_id: None,
             supports_prompt_cache_retention: true,
+            stream_timeouts: StreamTimeoutConfig::default(),
             max_retries: retry.max_retries,
             initial_backoff: retry.initial_backoff,
             max_backoff: retry.max_backoff,
@@ -77,7 +81,7 @@ impl OpenAiResponsesConfig {
 pub struct OpenAiResponsesProvider {
     config: OpenAiResponsesConfig,
     credentials: Arc<dyn CredentialStore>,
-    client: reqwest::Client,
+    client: ResettableHttpClient,
 }
 
 impl fmt::Debug for OpenAiResponsesProvider {
@@ -93,21 +97,35 @@ impl fmt::Debug for OpenAiResponsesProvider {
 }
 
 impl OpenAiResponsesProvider {
-    /// 使用默认 `reqwest::Client` 创建适配器。
+    /// 使用默认可重置 `ResettableHttpClient` 创建适配器。
     pub fn new(
         config: OpenAiResponsesConfig,
         credentials: Arc<dyn CredentialStore>,
     ) -> Result<Self, CoreError> {
-        let client = build_default_client()?;
-        Ok(Self::with_client(config, credentials, client))
+        let client = ResettableHttpClient::new_default()?;
+        Ok(Self::with_resettable_client(config, credentials, client))
     }
 
-    /// 使用外部提供的 `reqwest::Client` 创建适配器（便于共享连接池或本地测试禁用代理）。
+    /// 使用外部提供的固定 `reqwest::Client` 创建适配器（测试注入的 `no_proxy` 客户端在 `reset_transport` 时不被覆盖）。
     #[must_use]
     pub fn with_client(
         config: OpenAiResponsesConfig,
         credentials: Arc<dyn CredentialStore>,
         client: reqwest::Client,
+    ) -> Self {
+        Self::with_resettable_client(
+            config,
+            credentials,
+            ResettableHttpClient::from_fixed_client(client),
+        )
+    }
+
+    /// 使用可重置 HTTP 客户端句柄创建适配器（供 `RuntimeOrchestrator` 接入连接池重建能力）。
+    #[must_use]
+    pub fn with_resettable_client(
+        config: OpenAiResponsesConfig,
+        credentials: Arc<dyn CredentialStore>,
+        client: ResettableHttpClient,
     ) -> Self {
         Self {
             config,
@@ -138,9 +156,10 @@ impl OpenAiResponsesProvider {
         }
         let base = validate_base_url_non_empty(&self.config.base_url, "OpenAI Responses")?;
         let endpoint = format!("{base}/v1/models");
+        let http_client = self.client.client();
         fetch_openai_models(
             ProviderRequestContext {
-                client: &self.client,
+                client: &http_client,
                 credentials: self.credentials.as_ref(),
                 credential_key: &self.config.credential_key,
                 endpoint: &endpoint,
@@ -167,13 +186,14 @@ impl OpenAiResponsesProvider {
 
         let encoded = encode_request(&request, &self.config)?;
         let endpoint = format!("{base}/v1/responses");
+        let http_client = self.client.client();
         open_json_sse_stream(
-            ProviderRequestContext {
-                client: &self.client,
+            StreamRequestContext {
+                client: &http_client,
                 credentials: self.credentials.as_ref(),
                 credential_key: &self.config.credential_key,
                 endpoint: &endpoint,
-                retry: self.config.retry_config(),
+                timeouts: self.config.stream_timeouts,
             },
             &encoded,
             cancel,
@@ -199,6 +219,10 @@ impl ModelProvider for OpenAiResponsesProvider {
         cancel: CancelToken,
     ) -> BoxFuture<'_, Result<ModelStream, CoreError>> {
         Box::pin(self.open_stream(request, cancel))
+    }
+
+    fn reset_transport(&self) {
+        self.client.reset();
     }
 }
 

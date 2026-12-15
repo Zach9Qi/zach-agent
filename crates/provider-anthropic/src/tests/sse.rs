@@ -4,8 +4,8 @@ use std::collections::VecDeque;
 
 use agent_core::{
     ContentBlock, CoreError, ImageSource, Message, ModelRequest, ModelStreamEvent, PartialUsage,
-    ProtocolKind, ReasoningOpaque, ResponseAccumulator, Role, SecretString, StopReason,
-    StreamBlockDelta, SystemPrompt, ToolResultContent,
+    ProtocolKind, ProviderRecoveryAction, ReasoningOpaque, ResponseAccumulator, Role, SecretString,
+    StopReason, StreamBlockDelta, SystemPrompt, ToolResultContent,
 };
 use provider_common::{CONTEXT_LENGTH_EXCEEDED_CODE, SseEventDecoder};
 use serde::Deserialize;
@@ -231,12 +231,13 @@ fn maps_sse_error_event_and_supports_multiline_data_and_truncated_eof() {
         CoreError::Provider {
             code,
             message,
-            retryable,
+            recovery,
             status_code,
+            ..
         } => {
             assert_eq!(code.as_deref(), Some("overloaded_error"));
             assert!(message.contains("Overloaded"));
-            assert!(retryable);
+            assert_eq!(recovery, ProviderRecoveryAction::RateLimitedOrOverloaded);
             assert_eq!(status_code, None);
         }
         other => panic!("预期 CoreError::Provider，实际：{other:?}"),
@@ -280,7 +281,7 @@ fn maps_sse_error_event_and_supports_multiline_data_and_truncated_eof() {
     assert!(matches!(
         cut_err,
         CoreError::Provider {
-            retryable: true,
+            recovery: ProviderRecoveryAction::TransientTransport,
             status_code: None,
             ..
         }
@@ -377,11 +378,12 @@ fn covers_non_retryable_sse_error_invalid_utf8_malformed_json_and_prefilled_tool
         CoreError::Provider {
             code,
             message,
-            retryable,
+            recovery,
             status_code,
+            ..
         } => {
             assert_eq!(code.as_deref(), Some("invalid_request_error"));
-            assert!(!retryable);
+            assert_eq!(recovery, ProviderRecoveryAction::Fatal);
             assert_eq!(status_code, None);
             assert!(!message.contains("secret_sse_token_99"));
             assert!(message.contains("[REDACTED]"));
@@ -399,7 +401,7 @@ fn covers_non_retryable_sse_error_invalid_utf8_malformed_json_and_prefilled_tool
         utf8_err,
         CoreError::Provider {
             code: Some(ref c),
-            retryable: false,
+            recovery: ProviderRecoveryAction::Fatal,
             status_code: None,
             ..
         } if c == "invalid_utf8"
@@ -415,7 +417,7 @@ fn covers_non_retryable_sse_error_invalid_utf8_malformed_json_and_prefilled_tool
         json_err,
         CoreError::Provider {
             code: Some(ref c),
-            retryable: false,
+            recovery: ProviderRecoveryAction::Fatal,
             status_code: None,
             ..
         } if c == "invalid_sse_json"
@@ -465,7 +467,7 @@ fn classifies_mid_utf8_and_mid_json_eof_as_stream_disconnected_and_redacts_activ
         utf8_eof_err,
         CoreError::Provider {
             code: Some(ref c),
-            retryable: true,
+            recovery: ProviderRecoveryAction::TransientTransport,
             ..
         } if c == "stream_disconnected"
     ));
@@ -481,7 +483,7 @@ fn classifies_mid_utf8_and_mid_json_eof_as_stream_disconnected_and_redacts_activ
         json_eof_err,
         CoreError::Provider {
             code: Some(ref c),
-            retryable: true,
+            recovery: ProviderRecoveryAction::TransientTransport,
             ..
         } if c == "stream_disconnected"
     ));
@@ -500,11 +502,11 @@ fn classifies_mid_utf8_and_mid_json_eof_as_stream_disconnected_and_redacts_activ
         CoreError::Provider {
             code,
             message,
-            retryable,
+            recovery,
             ..
         } => {
             assert_eq!(code.as_deref(), Some("authentication_error"));
-            assert!(!retryable);
+            assert_eq!(recovery, ProviderRecoveryAction::Fatal);
             assert!(!message.contains(gw_secret), "残留自定义密钥：{message}");
             assert!(!message.contains("tok_88"), "残留 Bearer 令牌：{message}");
             assert!(
@@ -569,15 +571,16 @@ fn normalizes_sse_context_overflow_errors_and_preserves_stop_reason_distinction(
             CoreError::Provider {
                 code,
                 message,
-                retryable,
+                recovery,
                 status_code,
+                ..
             } => {
                 assert_eq!(
                     code.as_deref(),
                     Some(CONTEXT_LENGTH_EXCEEDED_CODE),
                     "raw={raw}"
                 );
-                assert!(!retryable);
+                assert_eq!(recovery, ProviderRecoveryAction::ContextOverflow);
                 assert_eq!(status_code, None);
                 assert!(!message.contains("gw-ant-secret-42"));
             }
@@ -597,7 +600,7 @@ fn normalizes_sse_context_overflow_errors_and_preserves_stop_reason_distinction(
         bare_err,
         CoreError::Provider {
             code: Some(ref c),
-            retryable: false,
+            recovery: ProviderRecoveryAction::Fatal,
             ..
         } if c == "stream_error"
     ));
@@ -607,15 +610,15 @@ fn normalizes_sse_context_overflow_errors_and_preserves_stop_reason_distinction(
         (
             "event: error\ndata: {\"type\":\"error\",\"error\":{\"type\":\"rate_limit_error\",\"message\":\"tokens per minute exceeded\"}}\n\n",
             "rate_limit_error",
-            true,
+            ProviderRecoveryAction::RateLimitedOrOverloaded,
         ),
         (
             "event: error\ndata: {\"type\":\"error\",\"error\":{\"type\":\"invalid_request_error\",\"message\":\"max_tokens must be <= 4096\"}}\n\n",
             "invalid_request_error",
-            false,
+            ProviderRecoveryAction::Fatal,
         ),
     ];
-    for (raw, expected_code, expected_retryable) in negative_cases {
+    for (raw, expected_code, expected_recovery) in negative_cases {
         let err = decode_in_chunks(raw.as_bytes(), 7)
             .into_iter()
             .find_map(Result::err)
@@ -624,9 +627,9 @@ fn normalizes_sse_context_overflow_errors_and_preserves_stop_reason_distinction(
             err,
             CoreError::Provider {
                 code: Some(ref c),
-                retryable,
+                recovery,
                 ..
-            } if c == expected_code && retryable == expected_retryable
+            } if c == expected_code && recovery == expected_recovery
         ));
     }
 
@@ -701,19 +704,19 @@ fn classifies_compatible_gateway_sse_transient_errors_and_http_statuses() {
         match err {
             CoreError::Provider {
                 code,
-                retryable,
+                recovery,
                 status_code,
                 ..
             } => {
                 assert_eq!(code.as_deref(), Some(expected_code), "raw={raw}");
-                assert!(retryable, "应判定为可重试瞬态错误：raw={raw}");
+                assert!(recovery.is_retryable(), "应判定为可重试瞬态错误：raw={raw}");
                 assert_eq!(status_code, expected_status, "raw={raw}");
             }
             other => panic!("预期 CoreError::Provider，实际：{other:?}"),
         }
     }
 
-    // 非瞬态状态码（如 400）与不可重试业务码仍保持 retryable = false，且透传 status_code
+    // 非瞬态状态码（如 401）与不可重试业务码仍保持 Fatal，且透传 status_code
     let non_retryable = decode_in_chunks(
         b"event: error\ndata: {\"type\":\"error\",\"error\":{\"type\":\"invalid_api_key\",\"status\":401,\"message\":\"bad key\"}}\n\n",
         13,
@@ -725,7 +728,7 @@ fn classifies_compatible_gateway_sse_transient_errors_and_http_statuses() {
         non_retryable,
         CoreError::Provider {
             code: Some(ref c),
-            retryable: false,
+            recovery: ProviderRecoveryAction::Fatal,
             status_code: Some(401),
             ..
         } if c == "invalid_api_key"

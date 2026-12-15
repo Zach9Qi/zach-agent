@@ -1,6 +1,33 @@
-//! 统一错误类型 `CoreError`。
+//! 统一错误类型 `CoreError` 与模型提供方四态恢复动作 `ProviderRecoveryAction`。
 
 use std::fmt;
+
+use serde::{Deserialize, Serialize};
+
+/// 上游模型提供方错误的四态恢复分类（ADR-0034 第 1 节）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ProviderRecoveryAction {
+    /// 建连/响应头超时、TLS/I/O 错误、SSE 中途断流、SSE 空闲超时、HTTP 500/502/503/504。
+    TransientTransport,
+    /// 真 HTTP 429 限流或 529 过载（不含欠费/配额耗尽伪 429）。
+    RateLimitedOrOverloaded,
+    /// 上下文窗口超限（走超窗压缩恢复而非网络退避重试）。
+    ContextOverflow,
+    /// HTTP 400/401/403/404/422/501、鉴权失败、配置错误、JSON 畸形、欠费伪 429，0 次重试。
+    Fatal,
+}
+
+impl ProviderRecoveryAction {
+    /// 是否属于网络层单步自动重试覆盖的可恢复分类。
+    #[must_use]
+    pub const fn is_retryable(self) -> bool {
+        matches!(
+            self,
+            Self::TransientTransport | Self::RateLimitedOrOverloaded
+        )
+    }
+}
 
 /// 微内核与全部插件 SPI 共享的结构化错误类型。
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -9,7 +36,8 @@ pub enum CoreError {
     Provider {
         code: Option<String>,
         message: String,
-        retryable: bool,
+        recovery: ProviderRecoveryAction,
+        retry_after_ms: Option<u64>,
         status_code: Option<u16>,
     },
     /// 工具执行期宿主级失败；可恢复的工具业务报错优先以 `ToolOutput { is_error: true }` 回喂模型。
@@ -31,18 +59,27 @@ pub enum CoreError {
 }
 
 impl CoreError {
-    /// 判断错误是否为上游模型返回的上下文窗口超限错误（见 ADR-0025 第 2 节）。
+    /// 判断错误是否为上游模型返回的上下文窗口超限错误（见 ADR-0025 第 2 节、ADR-0034 第 1 节）。
     #[must_use]
     pub fn is_context_window_exceeded(&self) -> bool {
-        matches!(
-            self,
-            Self::Provider { code: Some(code), .. }
-                if {
+        match self {
+            Self::Provider {
+                recovery: ProviderRecoveryAction::ContextOverflow,
+                ..
+            } => true,
+            Self::Provider {
+                code: Some(code),
+                status_code,
+                ..
+            } => {
+                status_code.is_none_or(|s| matches!(s, 400 | 413 | 422 | 500)) && {
                     let trimmed = code.trim();
                     trimmed.eq_ignore_ascii_case("context_length_exceeded")
                         || trimmed.eq_ignore_ascii_case("model_context_window_exceeded")
                 }
-        )
+            }
+            _ => false,
+        }
     }
 }
 
