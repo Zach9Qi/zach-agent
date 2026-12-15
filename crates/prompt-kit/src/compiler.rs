@@ -85,7 +85,7 @@ impl PromptCompiler {
         append_rule_blocks(
             global_report.rules,
             PromptLayer::GlobalRulesL1,
-            "Global Rule",
+            "global_rule",
             "全局规则",
             GLOBAL_RULES_BUDGET_BYTES,
             &mut session_blocks,
@@ -134,7 +134,7 @@ impl PromptCompiler {
             append_rule_blocks(
                 ws_report.rules,
                 PromptLayer::WorkspaceRulesL2,
-                "Workspace Rule",
+                "workspace_rule",
                 "工作区规则",
                 WORKSPACE_RULES_BUDGET_BYTES,
                 &mut session_blocks,
@@ -218,8 +218,9 @@ fn resolve_active_preset(
         && !preset.body.trim().is_empty()
     {
         let block = format!(
-            "## Preset: {} ({})\n\n{}",
-            preset.name, preset.id, preset.body
+            "<preset id=\"{}\">\n{}\n</preset>",
+            escape_xml_attr(&preset.id),
+            preset.body.trim_end_matches(['\r', '\n'])
         );
         breakdown.preset_tokens = estimate_text_tokens(&block);
         let body_bytes = u64::try_from(preset.body.len()).unwrap_or(u64::MAX);
@@ -255,7 +256,10 @@ fn append_profile_block(
     let (kept, diags) = apply_profile_budget(profile, SINGLE_RULE_BUDGET_BYTES);
     diagnostics.extend(diags);
     let Some(item) = kept else { return };
-    let block = format!("## User Profile\n\n{}", item.kept_body);
+    let block = format!(
+        "<user_profile>\n{}\n</user_profile>",
+        item.kept_body.trim_end_matches(['\r', '\n'])
+    );
     breakdown.profile_tokens = estimate_text_tokens(&block);
     push_budgeted_source(PromptLayer::ProfileL1, item, block, session_blocks, sources);
 }
@@ -264,7 +268,7 @@ fn append_profile_block(
 fn append_rule_blocks(
     rules: Vec<RuleDocument>,
     layer: PromptLayer,
-    heading_prefix: &str,
+    tag_name: &str,
     layer_label: &str,
     layer_cap: usize,
     session_blocks: &mut Vec<String>,
@@ -277,8 +281,9 @@ fn append_rule_blocks(
     diagnostics.extend(diags);
     for item in kept_items {
         let block = format!(
-            "## {heading_prefix} ({})\n\n{}",
-            item.rule.source_path, item.kept_body
+            "<{tag_name} path=\"{}\">\n{}\n</{tag_name}>",
+            escape_xml_attr(&item.rule.source_path),
+            item.kept_body.trim_end_matches(['\r', '\n'])
         );
         *token_acc = token_acc.saturating_add(estimate_text_tokens(&block));
         push_budgeted_source(layer, item, block, session_blocks, sources);
@@ -373,12 +378,44 @@ fn build_dynamic_tail_block(
         None => "none".to_owned(),
     };
     let mut tail = format!(
-        "Runtime Context:\n- Date: {local_date}\n- Approval Mode: {}\n- Workspace: {workspace_line}",
+        "<runtime_context>\nDate: {local_date}\nApproval Mode: {}\nWorkspace: {workspace_line}",
         approval_mode.as_str()
     );
     if !explicit_skills.is_empty() {
-        tail.push_str("\n- Explicit Skills Requested: ");
+        tail.push_str("\nExplicit Skills Requested: ");
         tail.push_str(&explicit_skills.join(", "));
     }
+    tail.push_str("\n</runtime_context>");
     tail
+}
+
+/// 转义 XML 属性值中的特殊字符，防止外部路径或元数据破坏容器标签边界。
+#[must_use]
+pub(crate) fn escape_xml_attr(raw: &str) -> String {
+    let mut out = String::with_capacity(raw.len());
+    for ch in raw.chars() {
+        match ch {
+            '&' => out.push_str("&amp;"),
+            '"' => out.push_str("&quot;"),
+            '<' => out.push_str("&lt;"),
+            '>' => out.push_str("&gt;"),
+            _ => out.push(ch),
+        }
+    }
+    out
+}
+
+/// 转义单行 XML 文本节点中的特殊字符，防止元数据注入伪造闭合标签。
+#[must_use]
+pub(crate) fn escape_xml_text(raw: &str) -> String {
+    let mut out = String::with_capacity(raw.len());
+    for ch in raw.chars() {
+        match ch {
+            '&' => out.push_str("&amp;"),
+            '<' => out.push_str("&lt;"),
+            '>' => out.push_str("&gt;"),
+            _ => out.push(ch),
+        }
+    }
+    out
 }
