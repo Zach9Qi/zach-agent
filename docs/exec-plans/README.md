@@ -15,6 +15,9 @@ updated: 2026-12-15
 - [M1 日常主力使用的极简多模型桌面助手](active/M1-desktop-assistant.md)
 - [执行韧性、可恢复回合与统一 RunControl](active/resilience-and-run-control.md)
 
+待启动的计划：
+- [Harness v4 迁移计划](active/harness-v4-migration.md)（H-074，当前里程碑收尾后启动，先验证操作级并发再替换 Python）
+
 已完成的计划：
 - [统一提示词与技能（Prompt & Skill）体系（ADR-0032）](completed/prompt-and-skill-system.md)
 - [极简 SHA-256 单轨去重图片链路重构](completed/minimal-image-pipeline.md)
