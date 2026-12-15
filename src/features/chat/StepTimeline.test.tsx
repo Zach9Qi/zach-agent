@@ -185,4 +185,108 @@ describe("StepTimeline", () => {
     expect(within(cancelBtn).getByText("已中止")).toBeVisible();
     expect(within(cancelBtn.closest("li") as HTMLElement).queryByRole("alert")).toBeNull();
   });
+
+  it("T-171 无 attempts 时不渲染重试记录；存在多次尝试时默认折叠，按步与过程视图均可展开查看明细", async () => {
+    const user = userEvent.setup({ delay: null });
+
+    const { rerender } = render(
+      <StepTimeline
+        steps={[{ id: "no-retry:0", stepIndex: 0, model: "gpt-5", durationMs: 400, toolCalls: [], attempts: [], status: "completed" }]}
+        summary="已完成 1 步"
+      />,
+    );
+    await user.click(screen.getByRole("button", { name: /^已完成 1 步/ }));
+    expect(screen.queryByRole("button", { name: /^重试记录/ })).toBeNull();
+    await user.click(screen.getByRole("button", { name: "切换为过程视图" }));
+    expect(screen.queryByRole("button", { name: /^重试记录/ })).toBeNull();
+
+    const longModel = "accounts/fireworks/models/deepseek-v3p1-very-long-identifier";
+    const retriedStep: TimelineStep = {
+      id: "retried:0",
+      stepIndex: 0,
+      model: longModel,
+      durationMs: 2_100,
+      text: "重试后成功返回",
+      toolCalls: [],
+      status: "completed",
+      // 故意乱序输入，验证展示按 attemptIndex 递增排序且成功态不误标残字。
+      attempts: [
+        {
+          attemptIndex: 2,
+          model: longModel,
+          status: "completed",
+          durationMs: 1_200,
+          firstTokenMs: 180,
+          hadPartialOutput: true,
+          createdAtMs: 3_000,
+        },
+        {
+          attemptIndex: 0,
+          model: longModel,
+          status: "failed",
+          errorCode: "stream_idle_timeout",
+          errorMessage: "流式连接超时断开（token=[REDACTED]）",
+          durationMs: 320,
+          firstTokenMs: 80,
+          hadPartialOutput: true,
+          createdAtMs: 1_000,
+        },
+        {
+          attemptIndex: 1,
+          model: "gpt-5-mini",
+          status: "cancelled",
+          durationMs: 150,
+          hadPartialOutput: false,
+          createdAtMs: 2_000,
+        },
+      ],
+    };
+
+    rerender(
+      <StepTimeline
+        status="completed"
+        steps={[retriedStep]}
+        summary="已完成 1 步"
+      />,
+    );
+    // 切回按步视图核对默认折叠与展开详情。
+    await user.click(screen.getByRole("button", { name: "切换为按步查看" }));
+    const stepToggle = screen.getByRole("button", { name: "重试记录 · 3 次尝试（1 次失败，1 次已取消）" });
+    expect(stepToggle).toHaveAttribute("aria-expanded", "false");
+
+    await user.click(stepToggle);
+    expect(stepToggle).toHaveAttribute("aria-expanded", "true");
+    const stepDetail = screen.getByRole("region", { name: "重试尝试明细" });
+    const stepItems = within(within(stepDetail).getByRole("list", { name: "尝试时间轴" })).getAllByRole("listitem");
+    expect(stepItems).toHaveLength(3);
+
+    expect(stepItems[0]).toHaveTextContent("#1 失败");
+    expect(stepItems[0]).toHaveTextContent(longModel);
+    expect(stepItems[0]).toHaveTextContent("断流前有残字");
+    expect(stepItems[0]).toHaveTextContent("首字 80ms");
+    expect(stepItems[0]).toHaveTextContent("320ms");
+    expect(stepItems[0]).toHaveTextContent("stream_idle_timeout · 流式连接超时断开（token=[REDACTED]）");
+    expect(within(stepItems[0] as HTMLElement).getByTitle(longModel)).toBeVisible();
+
+    expect(stepItems[1]).toHaveTextContent("#2 已取消");
+    expect(stepItems[1]).toHaveTextContent("gpt-5-mini");
+    expect(stepItems[1]).toHaveTextContent("150ms");
+    expect(stepItems[1]).not.toHaveTextContent("断流前有残字");
+
+    expect(stepItems[2]).toHaveTextContent("#3 成功");
+    expect(stepItems[2]).toHaveTextContent("首字 180ms");
+    expect(stepItems[2]).toHaveTextContent("1.2s");
+    expect(stepItems[2]).not.toHaveTextContent("断流前有残字");
+
+    // 切至过程视图后同样默认折叠并可展开查看尝试明细。
+    await user.click(screen.getByRole("button", { name: "切换为过程视图" }));
+    const processToggle = screen.getByRole("button", { name: "重试记录 · 3 次尝试（1 次失败，1 次已取消）" });
+    expect(processToggle).toHaveAttribute("aria-expanded", "false");
+    await user.click(processToggle);
+    expect(processToggle).toHaveAttribute("aria-expanded", "true");
+    const processDetail = screen.getByRole("region", { name: "重试尝试明细" });
+    expect(processDetail).toHaveTextContent("#1 失败");
+    expect(processDetail).toHaveTextContent("stream_idle_timeout · 流式连接超时断开（token=[REDACTED]）");
+    expect(processDetail).toHaveTextContent("#3 成功");
+  });
 });

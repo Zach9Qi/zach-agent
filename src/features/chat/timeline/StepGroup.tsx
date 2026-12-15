@@ -43,6 +43,7 @@ import {
   RateMetric,
   TokenMicroGroup,
 } from "./step-timeline-metrics";
+import { StepAttemptsRow } from "./StepAttemptsRow";
 import { AbnormalRow, ModelRow, ReasoningRow, ToolRow } from "./StepTimelineRows";
 
 const STEP_BUTTON_BASE =
@@ -333,6 +334,12 @@ export const StepGroup = memo(function StepGroup({
           {abnormalRow && (
             <ul aria-label={`${label}状态`} className="space-y-0.5">
               <AbnormalRow key={abnormalRow.key} step={abnormalRow.step} alertError={alertError} />
+            </ul>
+          )}
+
+          {step.attempts && step.attempts.length > 0 && (
+            <ul aria-label={`${label}重试记录`} className="space-y-0.5">
+              <StepAttemptsRow attempts={step.attempts} />
             </ul>
           )}
         </div>

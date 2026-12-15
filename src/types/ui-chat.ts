@@ -36,6 +36,7 @@ export interface StepRetryWait {
   attemptIndex: number;
   maxAttempts: number;
   delayMs: number;
+  scheduledAtMs: number;
   reason: string;
   recovery: ProviderRecoveryActionDto;
 }
