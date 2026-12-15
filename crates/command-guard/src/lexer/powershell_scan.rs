@@ -134,8 +134,9 @@ pub(crate) fn consume_here_string(
             let (next_i, decoded) = decode_ps_double_quote_escape(chars, i);
             if let Some(c) = decoded {
                 body.push(c);
-                at_line_start = matches!(c, '\n' | '\r');
             }
+            // 仅源码物理换行可触发下行的 `"@` 结束符，反引号转义出的 `` `n `` / `` `r `` / `` `u{a} `` 不是物理行首
+            at_line_start = false;
             i = next_i;
             continue;
         }

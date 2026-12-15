@@ -80,7 +80,7 @@ pub(crate) fn split_powershell_pipeline_segments(stmt: &str) -> Vec<String> {
 
 const MAX_LITERAL_GROUP_EXPAND_DEPTH: usize = 4;
 
-/// 尝试将词元位置的 `@(...)` / `$(...)` / `(...)` 简单字面量列表（如 `@('C:\')`、`("Remove-Item")`、`@('./a','C:\')`）
+/// 尝试将词元位置（或 `-Param:` 冒号参数值位置）的 `@(...)` / `$(...)` / `(...)` 简单字面量列表
 /// 扁平展开为词元切片；若内部含复合分隔符或多词命令则返回 `None`，保留原词元。
 fn try_expand_ps_literal_group(
     chars: &[char],
@@ -90,6 +90,7 @@ fn try_expand_ps_literal_group(
     if expand_depth >= MAX_LITERAL_GROUP_EXPAND_DEPTH {
         return None;
     }
+    let is_array_subexpr = chars[start] == '@' && chars.get(start + 1) == Some(&'(');
     let body_start = if chars[start] == '(' {
         start + 1
     } else if matches!(chars[start], '@' | '$') && chars.get(start + 1) == Some(&'(') {
@@ -101,8 +102,8 @@ fn try_expand_ps_literal_group(
     if !closed || inner.trim().is_empty() {
         return None;
     }
-    // 按顶层逗号拆分并确认无未加引号的复合操作符
-    let parts = split_ps_top_level_commas(&inner)?;
+    // 按顶层逗号（`@(...)` 同步支持顶层物理换行分隔元素）拆分，跳过注释并拒绝未加引号 `;`/`|`/`&`
+    let parts = split_ps_top_level_items(&inner, is_array_subexpr)?;
     let mut expanded = Vec::with_capacity(parts.len());
     for part in parts {
         let sub_tokens = tokenize_powershell_command_inner(part.trim(), expand_depth + 1);
@@ -114,7 +115,7 @@ fn try_expand_ps_literal_group(
     Some((next_i, expanded))
 }
 
-fn split_ps_top_level_commas(inner: &str) -> Option<Vec<String>> {
+fn split_ps_top_level_items(inner: &str, split_on_newline: bool) -> Option<Vec<String>> {
     let chars: Vec<char> = inner.chars().collect();
     let mut i = 0usize;
     let mut in_single = false;
@@ -160,6 +161,19 @@ fn split_ps_top_level_commas(inner: &str) -> Option<Vec<String>> {
             i += 1;
             continue;
         }
+        if ch == '<' && chars.get(i + 1) == Some(&'#') {
+            let (next_i, closed) = skip_ps_block_comment(&chars, i);
+            if !closed {
+                return None;
+            }
+            current.push(' ');
+            i = next_i;
+            continue;
+        }
+        if is_ps_line_comment_start(&chars, i) {
+            i = skip_ps_line_comment(&chars, i);
+            continue;
+        }
         if is_ps_single_quote(ch) {
             in_single = true;
             current.push(ch);
@@ -172,7 +186,7 @@ fn split_ps_top_level_commas(inner: &str) -> Option<Vec<String>> {
             i += 1;
             continue;
         }
-        if matches!(ch, ';' | '|' | '&' | '\n' | '\r') {
+        if matches!(ch, ';' | '|' | '&') {
             return None;
         }
         if matches!(ch, '(' | '{') {
@@ -188,17 +202,24 @@ fn split_ps_top_level_commas(inner: &str) -> Option<Vec<String>> {
             current.clear();
             i += 1;
             continue;
+        } else if matches!(ch, '\n' | '\r') && depth == 0 && split_on_newline {
+            let trimmed = current.trim();
+            if !trimmed.is_empty() {
+                parts.push(trimmed.to_owned());
+                current.clear();
+            }
+            i += 1;
+            continue;
         }
         current.push(ch);
         i += 1;
     }
 
     let trimmed = current.trim();
-    if trimmed.is_empty() {
-        return None;
+    if !trimmed.is_empty() {
+        parts.push(trimmed.to_owned());
     }
-    parts.push(trimmed.to_owned());
-    Some(parts)
+    (!parts.is_empty()).then_some(parts)
 }
 
 fn step_ps_token_in_quote(
@@ -341,11 +362,19 @@ fn tokenize_powershell_command_inner(raw: &str, expand_depth: usize) -> Vec<Stri
                 i = next_i;
                 continue;
             }
+        } else if current.ends_with(':')
+            && current.starts_with(['-', '\u{2013}', '\u{2014}', '\u{2015}'])
+            && let Some((next_i, expanded)) = try_expand_ps_literal_group(&chars, i, expand_depth)
+        {
+            // 支持冒号绑定字面量分组 `-Path:('C:\')`、`-Path:@('C:\')`、`-LiteralPath:$('C:\')`
+            current.push_str(&expanded.join(","));
+            i = next_i;
+            continue;
         }
 
-        // 支持无空格变量赋值前缀 `$null=Remove-Item ...`
+        // 支持无空格单级及链式变量赋值前缀 `$null=Remove-Item ...`、`$a = $b=Remove-Item ...`
         if ch == '='
-            && tokens.is_empty()
+            && at_ps_cmd_head(&tokens)
             && current.starts_with('$')
             && current.len() > 1
             && chars.get(i + 1) != Some(&'=')
